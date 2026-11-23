@@ -1,2 +1,2 @@
-# hep-cli: the hepOS command-line client
+# hep-cli: the hepos command-line client
 hep-cli for hep
