@@ -923,7 +923,7 @@ func TestGatewayOpenCodeRotationNeedsOptIn(t *testing.T) {
 
 	_, stderr, code := f.run(testKey2, "gateway", "install", "--yes", "--key-stdin", "--harness", "omp")
 	if code != int(exit.Usage) || !strings.Contains(stderr, "OpenCode's key file needs the new key; re-run with "+
-		"--opencode-key-file or uninstall OpenCode (hep gateway uninstall --harness opencode)") {
+		"--opencode-key-file or uninstall OpenCode (hep gateway uninstall --harness opencode --env qa)") {
 		t.Fatalf("a new key without the opt-in = %d, %q", code, stderr)
 	}
 
@@ -1115,7 +1115,8 @@ func TestGatewayOpenCodeKeySelfHeals(t *testing.T) {
 	}
 
 	stdout, _, _ := f.run("", "gateway", "status")
-	if !strings.Contains(stdout, "OpenCode's key file is missing or holds another key") {
+	if !strings.Contains(stdout, "OpenCode's key file is missing or holds another key") ||
+		!strings.Contains(stdout, "--opencode-key-file --force --env qa`") {
 		t.Fatalf("status misses the stale key file:\n%s", stdout)
 	}
 

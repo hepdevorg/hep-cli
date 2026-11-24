@@ -41,6 +41,10 @@ type Change struct {
 	// values are the managed values the change touches; a diff shows only
 	// those.
 	values []ValueRecord
+	// journal is the path the file's record is under when it is another
+	// path to the same file (a re-run through a symlink); the record moves
+	// to Path once the write settles.
+	journal string
 }
 
 // planned is the changes of one install or uninstall of one harness.
@@ -126,6 +130,10 @@ func planInstall(previous *Install, items []Item, force bool) (*planned, error) 
 			return nil, err
 		}
 
+		if change != nil && oldPath != "" && oldPath != path {
+			change.journal = oldPath
+		}
+
 		out.records[path] = record
 		out.add(change)
 	}
@@ -197,6 +205,10 @@ func planFile(path string, old *FileRecord, items []Item, force bool, found *con
 		return nil, nil, err
 	}
 
+	if err = movedTarget(path, old, id.target); err != nil {
+		return nil, nil, err
+	}
+
 	content, exists, mode, err := readFile(path)
 	if err != nil {
 		return nil, nil, err
@@ -205,7 +217,7 @@ func planFile(path string, old *FileRecord, items []Item, force bool, found *con
 	record := &FileRecord{Existed: exists, Mode: mode}
 	if old != nil {
 		record.Existed, record.Backup, record.CreatedDirs, record.Mode = old.Existed, old.Backup, old.CreatedDirs, old.Mode
-		record.Written, record.Pristine = old.Written, old.Pristine
+		record.Written, record.Pristine, record.BackupHash = old.Written, old.Pristine, old.BackupHash
 	}
 
 	record.Target = id.target
@@ -400,22 +412,31 @@ func planRemoval(path string, record *FileRecord, force bool, found *conflicts, 
 	return nil
 }
 
+// movedTarget refuses a path that now names another file than the one hep
+// changed: changing either, or binding the other's backup to it, could lose
+// someone's configuration. --force does not override it.
+func movedTarget(path string, record *FileRecord, target string) error {
+	if record == nil || record.Target == "" || record.Target == target {
+		return nil
+	}
+
+	message := fmt.Sprintf("%s now resolves to %s, not to %s, which hep changed; nothing was changed", path,
+		target, record.Target)
+	if record.Backup != "" {
+		message += " and its backup " + record.Backup + " stays"
+	}
+
+	return exit.New(exit.Conflict, message+". Point the path back, or restore the file by hand")
+}
+
 func removal(path string, record *FileRecord, force bool, found *conflicts) (*Change, error) {
 	id, err := identify(path)
 	if err != nil {
 		return nil, err
 	}
 
-	// The path now names another file than the one hep changed: restoring
-	// either (or deleting the backup) could lose someone's configuration.
-	if record.Target != "" && id.target != record.Target {
-		message := fmt.Sprintf("%s now resolves to %s, not to %s, which hep changed; nothing was changed", path,
-			id.target, record.Target)
-		if record.Backup != "" {
-			message += " and its backup " + record.Backup + " stays"
-		}
-
-		return nil, exit.New(exit.Conflict, message+". Point the path back, or restore the file by hand")
+	if err = movedTarget(path, record, id.target); err != nil {
+		return nil, err
 	}
 
 	content, exists, mode, err := readFile(path)
@@ -438,7 +459,7 @@ func removal(path string, record *FileRecord, force bool, found *conflicts) (*Ch
 	hasBackup := false
 
 	if record.Existed && record.Backup != "" && (!exists || (record.Pristine && digest(content) == record.Written)) {
-		if backup, hasBackup, _, err = readFile(record.Backup); err != nil {
+		if backup, hasBackup, err = readBackup(record.Backup, record.BackupHash); err != nil {
 			return nil, err
 		}
 	}
@@ -538,24 +559,15 @@ func (m *Manifest) applyChange(dir string, install *Install, change *Change, now
 		// it stays (planRemoval reports it as kept).
 		pending.Removes = change.Restore
 	} else {
-		// Only a person's file is backed up, once, and never a secret. A
-		// backup an earlier uninstall kept, with these very bytes, serves.
+		// Only a person's file is backed up, once, and never a secret: a new
+		// file hep creates (O_EXCL), whose hash uninstall checks.
 		if record.Existed && record.Backup == "" && change.Existed && !change.Secret {
-			kept, err := m.keptBackup(change.Path, change.Before)
+			backup, err := backupName(change.Path, now)
 			if err != nil {
 				return err
 			}
 
-			if kept != "" {
-				record.Backup = kept
-			} else {
-				backup, err := backupName(change.Path, now)
-				if err != nil {
-					return err
-				}
-
-				record.Backup, pending.Creates = backup, backup
-			}
+			record.Backup, record.BackupHash, pending.Creates = backup, digest(change.Before), backup
 		}
 
 		if !change.Existed && len(record.CreatedDirs) == 0 {
@@ -574,10 +586,17 @@ func (m *Manifest) applyChange(dir string, install *Install, change *Change, now
 		pending.Next = record
 	}
 
-	current := install.Files[change.Path]
+	// The pending write goes on the file's existing record, so there is one
+	// record per file even before the write settles.
+	key := change.Path
+	if change.journal != "" {
+		key, pending.Moves = change.journal, change.Path
+	}
+
+	current := install.Files[key]
 	if current == nil {
 		current = &FileRecord{Existed: change.Existed}
-		install.Files[change.Path] = current
+		install.Files[key] = current
 	}
 
 	current.Pending = pending
@@ -594,12 +613,12 @@ func (m *Manifest) applyChange(dir string, install *Install, change *Change, now
 			return err
 		}
 
-		m.abandon(install, change.Path)
+		m.abandon(install, key)
 
 		return errors.Join(err, m.save(dir))
 	}
 
-	m.adopt(install, change.Path, pending.Next)
+	m.adopt(install, key, pending)
 
 	if pending.Removes != "" {
 		m.orphans = append(m.orphans, pending.Removes)

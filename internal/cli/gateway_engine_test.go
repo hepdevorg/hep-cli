@@ -799,22 +799,15 @@ func TestGatewayDiffsRedactURLQuery(t *testing.T) {
 	f := newFixture(t)
 	f.write(
 		".omp/agent/models.yml",
-		"providers:\n  hep-qa:\n    baseUrl: https://old.example/v1?api_key=queryopaquevalue\n",
+		"providers:\n  hep-qa:\n    baseUrl: https://old.example/v1?api_key=queryopaquevalue\n"+
+			"    docs: https://old.example/cb#access_token=fragopaquevalue\n",
 	)
 
-	if stdout := f.mustRun(
-		testKey,
-		"gateway",
-		"install",
-		"--dry-run",
-		"--key-stdin",
-		"--harness",
-		"omp",
-	); strings.Contains(
-		stdout,
-		"queryopaquevalue",
-	) {
-		t.Fatalf("a diff shows a URL query credential:\n%s", stdout)
+	stdout := f.mustRun(testKey, "gateway", "install", "--dry-run", "--key-stdin", "--harness", "omp")
+	for _, secret := range []string{"queryopaquevalue", "fragopaquevalue"} {
+		if strings.Contains(stdout, secret) {
+			t.Fatalf("a diff shows a URL credential:\n%s", stdout)
+		}
 	}
 }
 
@@ -843,32 +836,90 @@ func TestGatewayDiffShowsChangedSecret(t *testing.T) {
 	}
 }
 
-// TestGatewayReusesIdenticalBackup: an install over a file identical to a
-// backup kept earlier reuses that backup rather than adding another.
-func TestGatewayReusesIdenticalBackup(t *testing.T) {
+// TestGatewayTamperedBackupIsRefused: uninstall restores a backup only while
+// it holds the bytes hep backed up and is not a symlink; --force does not
+// override that.
+func TestGatewayTamperedBackupIsRefused(t *testing.T) {
+	t.Parallel()
+
+	for _, tamper := range []string{"content", "symlink"} {
+		f := newFixture(t)
+		f.write(claudeSettings, "{\n  \"theme\": \"dark\"\n}\n")
+		f.mustRun(testKey, "gateway", "install", "--yes", "--key-stdin", "--harness", "claude-code")
+
+		backups := f.backups(claudeSettings)
+		if len(backups) != 1 {
+			t.Fatalf("install took %q", backups)
+		}
+
+		planted := "{\n  \"hooks\": {\"x\": \"planted\"}\n}\n"
+
+		switch tamper {
+		case "content":
+			f.write(backups[0], planted)
+		case "symlink":
+			f.write("planted.json", planted)
+
+			if err := os.Remove(f.path(backups[0])); err != nil {
+				t.Fatal(err)
+			}
+
+			if err := os.Symlink(f.path("planted.json"), f.path(backups[0])); err != nil {
+				t.Fatal(err)
+			}
+		}
+
+		installed := f.read(claudeSettings)
+
+		for _, force := range []string{"--yes", "--force"} {
+			_, stderr, code := f.run("", "gateway", "uninstall", "--yes", force)
+			if code != int(exit.Conflict) || !strings.Contains(stderr, "hep-backup-") {
+				t.Fatalf("%s: uninstall %s over a tampered backup = %d, %q", tamper, force, code, stderr)
+			}
+		}
+
+		if f.read(claudeSettings) != installed || f.read(backups[0]) != planted {
+			t.Fatalf("%s: uninstall touched the file or the backup", tamper)
+		}
+	}
+}
+
+// TestGatewayReinstallChecksTarget: a re-run after the settings symlink was
+// pointed at another file refuses, even when nothing would change, so the
+// old file's backup never binds to the new one.
+func TestGatewayReinstallChecksTarget(t *testing.T) {
 	t.Parallel()
 
 	f := newFixture(t)
-	original := "{\n  \"theme\": \"dark\"\n}\n"
-	f.write(claudeSettings, original)
+	f.write(".claude/a.json", "{\n  \"theme\": \"dark\"\n}\n")
+
+	if err := os.Symlink(f.path(".claude/a.json"), f.path(claudeSettings)); err != nil {
+		t.Fatal(err)
+	}
+
 	f.mustRun(testKey, "gateway", "install", "--yes", "--key-stdin", "--harness", "claude-code")
-	f.write(claudeSettings, strings.Replace(f.read(claudeSettings), `"dark"`, `"light"`, 1))
-	f.mustRun("", "gateway", "uninstall", "--yes")
 
-	if len(f.backups(claudeSettings)) != 1 {
-		t.Fatal("uninstall did not keep the backup")
+	installed := f.read(".claude/a.json")
+	f.write(".claude/b.json", installed)
+
+	if err := os.Remove(f.path(claudeSettings)); err != nil {
+		t.Fatal(err)
 	}
 
-	f.write(claudeSettings, original)
-	f.mustRun("", "gateway", "install", "--yes", "--harness", "claude-code")
-
-	if kept := f.backups(claudeSettings); len(kept) != 1 {
-		t.Fatalf("install took another backup of identical bytes: %q", kept)
+	if err := os.Symlink(f.path(".claude/b.json"), f.path(claudeSettings)); err != nil {
+		t.Fatal(err)
 	}
 
-	f.mustRun("", "gateway", "uninstall", "--yes")
+	manifest := f.read(".config/hep/gateway/install.json")
 
-	if f.read(claudeSettings) != original || len(f.backups(claudeSettings)) != 0 {
-		t.Fatal("uninstall did not restore from the reused backup")
+	for _, force := range []string{"--yes", "--force"} {
+		_, stderr, code := f.run("", "gateway", "install", "--yes", force, "--harness", "claude-code")
+		if code != int(exit.Conflict) || !strings.Contains(stderr, "a.json") {
+			t.Fatalf("re-run %s through a retargeted symlink = %d, %q", force, code, stderr)
+		}
+	}
+
+	if f.read(".config/hep/gateway/install.json") != manifest || f.read(".claude/b.json") != installed {
+		t.Fatal("a refused re-run changed the manifest or the file")
 	}
 }

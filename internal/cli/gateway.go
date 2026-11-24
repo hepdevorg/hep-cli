@@ -231,7 +231,7 @@ func runInstall(ctx context.Context, env *Env, cmd *cobra.Command, flags install
 
 	if refreshed && !flags.openCodeKeyFile {
 		return exit.New(exit.Usage, "OpenCode's key file needs the new key; re-run with --opencode-key-file "+
-			"or uninstall OpenCode (hep gateway uninstall --harness opencode)")
+			"or uninstall OpenCode (hep gateway uninstall --harness opencode --env "+run.profile.Name+")")
 	}
 
 	if err = requireKeyFileOptIn(selected, flags); err != nil {
@@ -1056,8 +1056,8 @@ func (r *gatewayRun) status(ctx context.Context) error {
 	}
 
 	if report.OpenCodeKeyStale {
-		fmt.Fprintln(w, "OpenCode's key file is missing or holds another key than the stored one; run "+
-			"`hep gateway install --harness opencode --opencode-key-file --force`.")
+		fmt.Fprintf(w, "OpenCode's key file is missing or holds another key than the stored one; run "+
+			"`hep gateway install --harness opencode --opencode-key-file --force --env %s`.\n", r.profile.Name)
 	}
 
 	if len(report.Installs) == 0 {

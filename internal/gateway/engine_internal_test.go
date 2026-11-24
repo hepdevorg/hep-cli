@@ -113,3 +113,112 @@ func TestUnsyncedKeyFileStaysPending(t *testing.T) { //nolint:paralleltest // Re
 		t.Fatalf("the unsynced key file is not pending:\n%s", body)
 	}
 }
+
+// TestSettleWaitsForSync: a landed write whose directory still cannot be
+// synced stays pending at the next load, with its backup, and settles once
+// the sync succeeds.
+func TestSettleWaitsForSync(t *testing.T) { //nolint:paralleltest // Replaces syncDir.
+	home := t.TempDir()
+	file := filepath.Join(home, "settings.json")
+
+	if err := os.WriteFile(file, []byte("{}\n"), 0o600); err != nil {
+		t.Fatal(err)
+	}
+
+	items := []Item{
+		{File: file, Kind: KindJSON, Path: []string{"apiKeyHelper"}, Value: []byte(`"helper"`), Mode: 0o600},
+	}
+	dir := applyFailingSync(t, file, items, 2)
+
+	failSync(t, home, 1)
+
+	manifest, err := loadManifest(dir)
+	if err != nil {
+		t.Fatal(err)
+	}
+
+	record := manifest.Installs["qa/test"].Files[file]
+	if record == nil || record.Pending == nil || record.Pending.Next == nil {
+		t.Fatalf("an unsynced write settled: %+v", record)
+	}
+
+	if _, err := os.Stat(record.Pending.Next.Backup); err != nil {
+		t.Fatalf("the backup is gone: %v", err)
+	}
+
+	syncDir = syncDirectory
+
+	if manifest, err = loadManifest(dir); err != nil {
+		t.Fatal(err)
+	}
+
+	if record = manifest.Installs["qa/test"].Files[file]; record == nil || record.Pending != nil {
+		t.Fatalf("a synced write did not settle: %+v", record)
+	}
+}
+
+// TestAliasReinstallKeepsOneRecord: a re-run that reaches the installed file
+// through a symlinked directory journals against the existing record, so a
+// write that is not yet durable never leaves two records for one file.
+func TestAliasReinstallKeepsOneRecord(t *testing.T) { //nolint:paralleltest // Replaces syncDir.
+	home := t.TempDir()
+	target := filepath.Join(home, "real")
+
+	if err := os.Mkdir(target, 0o700); err != nil {
+		t.Fatal(err)
+	}
+
+	if err := os.Symlink(target, filepath.Join(home, "alias")); err != nil {
+		t.Fatal(err)
+	}
+
+	file, alias := filepath.Join(target, "settings.json"), filepath.Join(home, "alias", "settings.json")
+	if err := os.WriteFile(file, []byte("{}\n"), 0o600); err != nil {
+		t.Fatal(err)
+	}
+
+	dir := filepath.Join(t.TempDir(), "hep")
+	install := &Install{Harness: "test", Env: "qa", Files: map[string]*FileRecord{}}
+	manifest := &Manifest{Version: manifestVersion, Installs: map[string]*Install{"qa/test": install}}
+
+	item := func(path, value string) []Item {
+		return []Item{{File: path, Kind: KindJSON, Path: []string{"apiKeyHelper"}, Value: []byte(value), Mode: 0o600}}
+	}
+
+	out, err := planInstall(nil, item(file, `"one"`), false)
+	if err != nil {
+		t.Fatal(err)
+	}
+
+	if err = manifest.applyChanges(dir, install, out.changes, time.Now()); err != nil {
+		t.Fatal(err)
+	}
+
+	install.Files = out.records
+
+	if err = manifest.save(dir); err != nil {
+		t.Fatal(err)
+	}
+
+	if out, err = planInstall(install, item(alias, `"two"`), false); err != nil {
+		t.Fatal(err)
+	}
+
+	failSync(t, target, 1)
+
+	if err = manifest.applyChanges(dir, install, out.changes, time.Now()); !errors.Is(err, errNotDurable) {
+		t.Fatalf("apply with a failing sync = %v", err)
+	}
+
+	syncDir = syncDirectory
+
+	loaded, err := loadManifest(dir)
+	if err != nil {
+		t.Fatal(err)
+	}
+
+	files := loaded.Installs["qa/test"].Files
+	if len(files) != 1 || files[alias] == nil || files[alias].Backup == "" {
+		t.Fatalf("records after an alias re-run: %+v", files)
+	}
+}

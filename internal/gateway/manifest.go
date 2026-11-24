@@ -8,7 +8,6 @@ import (
 	"os"
 	"path/filepath"
 	"sort"
-	"strings"
 	"syscall"
 	"time"
 
@@ -59,6 +58,9 @@ type FileRecord struct {
 	// Backup is the copy of the file taken before hep's first change; empty
 	// when the file did not exist, and never taken of a secret file.
 	Backup string `json:"backup,omitempty"`
+	// BackupHash is the hash of the bytes hep backed up; uninstall restores
+	// the backup only while it still has them.
+	BackupHash string `json:"backup_hash,omitempty"`
 	// Target is the file the path resolved to (through symlinks) when hep
 	// last planned it; installs of other environments compare targets.
 	Target string `json:"target,omitempty"`
@@ -93,6 +95,9 @@ type Pending struct {
 	Creates string `json:"creates,omitempty"`
 	// Removes is the backup that goes once the write landed.
 	Removes string `json:"removes,omitempty"`
+	// Moves is the path the record moves to once the write landed (another
+	// path to the same file); empty keeps it where it is.
+	Moves string `json:"moves,omitempty"`
 }
 
 // ValueRecord is one value hep manages in a file.
@@ -280,7 +285,12 @@ func (m *Manifest) settle() error {
 
 			switch now := fileHash(content, exists); now {
 			case pending.To:
-				m.adopt(install, path, pending.Next)
+				// The write is visible; it counts once it is durable too.
+				if !synced(path) {
+					continue
+				}
+
+				m.adopt(install, path, pending)
 
 				if pending.Removes != "" {
 					m.orphans = append(m.orphans, pending.Removes)
@@ -303,7 +313,7 @@ func (m *Manifest) settle() error {
 				}
 
 				pending.Next.Pristine = false
-				m.adopt(install, path, pending.Next)
+				m.adopt(install, path, pending)
 			}
 		}
 
@@ -315,14 +325,28 @@ func (m *Manifest) settle() error {
 	return nil
 }
 
-func (m *Manifest) adopt(install *Install, path string, next *FileRecord) {
-	if next == nil {
-		delete(install.Files, path)
+// synced syncs the directory of the file path names, reporting success.
+func synced(path string) bool {
+	target, err := resolve(path)
 
+	return err == nil && syncDir(filepath.Dir(target)) == nil
+}
+
+// adopt makes a landed write's next record the file's record, under the
+// path it moves to (a re-run through another path to the same file).
+func (m *Manifest) adopt(install *Install, path string, pending *Pending) {
+	delete(install.Files, path)
+
+	if pending.Next == nil {
 		return
 	}
 
-	install.Files[path] = next
+	if pending.Moves != "" {
+		path = pending.Moves
+	}
+
+	pending.Next.Pending = nil
+	install.Files[path] = pending.Next
 }
 
 // abandon drops the pending write of path, which did not land: the backup
@@ -353,52 +377,6 @@ func (m *Manifest) abandon(install *Install, path string) {
 			delete(m.Installs, key)
 		}
 	}
-}
-
-// keptBackup is a backup of path that holds content and that no install
-// records (one an uninstall kept), or "".
-func (m *Manifest) keptBackup(path string, content []byte) (string, error) {
-	entries, err := os.ReadDir(filepath.Dir(path))
-	if err != nil {
-		return "", err
-	}
-
-	prefix := filepath.Base(path) + ".hep-backup-"
-
-	for _, entry := range entries {
-		if !entry.Type().IsRegular() || !strings.HasPrefix(entry.Name(), prefix) {
-			continue
-		}
-
-		backup := filepath.Join(filepath.Dir(path), entry.Name())
-		if m.records(backup) {
-			continue
-		}
-
-		body, err := os.ReadFile(backup) //nolint:gosec // G304: a backup hep took next to the file.
-		if err != nil {
-			return "", err
-		}
-
-		if bytes.Equal(body, content) {
-			return backup, nil
-		}
-	}
-
-	return "", nil
-}
-
-// records reports whether an install records backup.
-func (m *Manifest) records(backup string) bool {
-	for _, install := range m.Installs {
-		for _, record := range install.Files {
-			if record.Backup == backup || (record.Pending != nil && record.Pending.Creates == backup) {
-				return true
-			}
-		}
-	}
-
-	return false
 }
 
 // fileHash is the hash of a file's content; "" is no file.

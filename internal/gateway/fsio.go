@@ -5,11 +5,13 @@ import (
 	"encoding/hex"
 	"errors"
 	"fmt"
+	"io"
 	"io/fs"
 	"os"
 	"path/filepath"
 	"slices"
 	"strconv"
+	"syscall"
 	"time"
 
 	"github.com/hepdevorg/hep-cli/internal/exit"
@@ -270,6 +272,52 @@ func backupName(path string, now time.Time) (string, error) {
 
 		name = base + "-" + strconv.Itoa(n)
 	}
+}
+
+// readBackup reads the backup hep took at path: never through a symlink,
+// only a regular file, and only while it has the bytes hep backed up (hash;
+// records from before hashes were kept have none). A missing backup is
+// (nil, false, nil); any other mismatch is a conflict --force does not
+// override.
+func readBackup(path, hash string) (content []byte, exists bool, resultErr error) {
+	tampered := exit.New(exit.Conflict, path+" is no longer the backup hep took (it changed, or is not a "+
+		"regular file); nothing was changed. Restore the file from it by hand, or remove it to restore hep's "+
+		"values one by one")
+
+	//nolint:gosec // G304: the backup hep recorded, opened without following symlinks.
+	file, err := os.OpenFile(path, os.O_RDONLY|syscall.O_NOFOLLOW|syscall.O_NONBLOCK, 0)
+	if errors.Is(err, fs.ErrNotExist) {
+		return nil, false, nil
+	}
+
+	if errors.Is(err, syscall.ELOOP) {
+		return nil, false, tampered
+	}
+
+	if err != nil {
+		return nil, false, err
+	}
+
+	defer func() { resultErr = errors.Join(resultErr, file.Close()) }()
+
+	info, err := file.Stat()
+	if err != nil {
+		return nil, false, err
+	}
+
+	if !info.Mode().IsRegular() {
+		return nil, false, tampered
+	}
+
+	if content, err = io.ReadAll(file); err != nil {
+		return nil, false, err
+	}
+
+	if hash != "" && digest(content) != hash {
+		return nil, false, tampered
+	}
+
+	return content, true, nil
 }
 
 // writeBackup durably creates the new file path (never replacing one) with
