@@ -213,19 +213,26 @@ func (s Store) Load(name string) ([]byte, Location, error) {
 	return nil, "", errors.Join(ErrUnavailable, ringErr)
 }
 
-// tombstoned reports the deletion marker; any error other than its absence
-// fails closed.
+// tombstoned reports the deletion marker. Only a private regular file owned
+// by this user counts; anything else at that path, and any error other than
+// its absence, fails closed.
 func (s Store) tombstoned(name string) (bool, error) {
-	_, err := os.Lstat(s.tombstone(name))
-	if err == nil {
-		return true, nil
-	}
+	target := s.tombstone(name)
 
+	info, err := os.Lstat(target)
 	if errors.Is(err, os.ErrNotExist) {
 		return false, nil
 	}
 
-	return false, exit.With(exit.Blocked, fmt.Errorf("check the credential deletion marker: %w", err))
+	if err != nil {
+		return false, exit.With(exit.Blocked, fmt.Errorf("check the credential deletion marker: %w", err))
+	}
+
+	if !info.Mode().IsRegular() || info.Mode().Perm()&0o077 != 0 || !ownedByMe(info) {
+		return false, exit.New(exit.Blocked, target+" must be a regular mode-0600 file owned by you")
+	}
+
+	return true, nil
 }
 
 // Delete removes the secret from both places. A secret stored nowhere is not

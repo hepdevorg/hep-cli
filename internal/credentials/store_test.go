@@ -309,6 +309,36 @@ func TestDeleteRefusesFIFOMarker(t *testing.T) {
 	}
 }
 
+// With no private file and an unreachable keyring, only a valid marker
+// lets Delete report success; a symlink or FIFO there is refused.
+func TestInvalidMarkerFailsClosed(t *testing.T) {
+	t.Parallel()
+
+	for _, plant := range []func(path string) error{
+		func(path string) error { return os.Symlink("/dev/null", path) },
+		func(path string) error { return syscall.Mkfifo(path, 0o600) },
+	} {
+		dir := filepath.Join(t.TempDir(), "credentials")
+		if err := os.Mkdir(dir, 0o700); err != nil {
+			t.Fatal(err)
+		}
+
+		if err := plant(filepath.Join(dir, "gateway-qa.deleted")); err != nil {
+			t.Fatal(err)
+		}
+
+		store := credentials.New(&fakeKeyring{broken: true}, dir)
+
+		if err := store.Delete("gateway-qa"); err == nil {
+			t.Fatal("Delete must not succeed on an invalid deletion marker")
+		}
+
+		if _, _, err := store.Load("gateway-qa"); err == nil || errors.Is(err, credentials.ErrNotFound) {
+			t.Fatalf("Load with an invalid marker = %v; want a refusal, not not_found", err)
+		}
+	}
+}
+
 func TestTooLargeDoesNotFallBack(t *testing.T) {
 	t.Parallel()
 
