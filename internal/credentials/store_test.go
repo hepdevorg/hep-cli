@@ -243,26 +243,69 @@ func TestLoadDuringDelete(t *testing.T) {
 	}
 }
 
-func TestFallbackRemovesStaleKeyringCopy(t *testing.T) {
+// A fallback save never touches the keyring: the file wins anyway, and a
+// purge could remove a newer secret a concurrent save put there.
+func TestFallbackSaveLeavesKeyringAlone(t *testing.T) {
 	t.Parallel()
 
 	ring := newRing()
 	store := credentials.New(ring, filepath.Join(t.TempDir(), "credentials"))
 
-	if _, err := store.Save("gateway-qa", []byte("old"), false); err != nil {
+	if _, err := store.Save("gateway-qa", []byte("keyring"), false); err != nil {
 		t.Fatal(err)
 	}
 
 	ring.setFails = true
 
-	location, err := store.Save("gateway-qa", []byte("new"), true)
+	location, err := store.Save("gateway-qa", []byte("file"), true)
 	if err != nil || location != credentials.InFile {
 		t.Fatalf("Save = %q, %v", location, err)
 	}
 
+	if ring.secrets[credentials.Service+"/gateway-qa"] != "keyring" {
+		t.Fatalf("a fallback save must not purge the keyring: %v", ring.secrets)
+	}
+
 	secret, _, err := store.Load("gateway-qa")
-	if err != nil || string(secret) != "new" {
-		t.Fatalf("Load = %q, %v; the keyring's stale copy must not shadow the new file", secret, err)
+	if err != nil || string(secret) != "file" {
+		t.Fatalf("Load = %q, %v; the private file wins over the keyring", secret, err)
+	}
+}
+
+// A FIFO planted as the deletion marker is refused without blocking, and the
+// private file stays.
+func TestDeleteRefusesFIFOMarker(t *testing.T) {
+	t.Parallel()
+
+	dir := filepath.Join(t.TempDir(), "credentials")
+	store := credentials.New(&fakeKeyring{broken: true}, dir)
+
+	if _, err := store.Save("gateway-qa", []byte("secret"), true); err != nil {
+		t.Fatal(err)
+	}
+
+	if err := syscall.Mkfifo(filepath.Join(dir, "gateway-qa.deleted"), 0o600); err != nil {
+		t.Fatal(err)
+	}
+
+	done := make(chan error, 1)
+
+	go func() { done <- store.Delete("gateway-qa") }()
+
+	timer := time.NewTimer(5 * time.Second)
+	defer timer.Stop()
+
+	select {
+	case err := <-done:
+		if err == nil {
+			t.Fatal("a FIFO deletion marker must be refused")
+		}
+	case <-timer.C:
+		t.Fatal("Delete blocked on a FIFO marker")
+	}
+
+	if _, err := os.Stat(filepath.Join(dir, "gateway-qa.secret")); err != nil {
+		t.Fatalf("a refused Delete must keep the private file: %v", err)
 	}
 }
 

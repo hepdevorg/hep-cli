@@ -12,7 +12,6 @@ import (
 	"path/filepath"
 	"regexp"
 	"syscall"
-	"time"
 
 	"github.com/zalando/go-keyring"
 
@@ -163,17 +162,11 @@ func (s Store) Save(name string, secret []byte, allowFile bool) (Location, error
 		return "", exit.New(exit.Blocked, "the secret is larger than a private credential file can hold")
 	}
 
+	// No keyring purge here: the file already takes precedence, and a purge
+	// could remove a newer secret a concurrent save just put in the keyring.
+	// An existing tombstone stays until a keyring save or a Delete.
 	if err = s.writeFile(name, secret); err != nil {
 		return "", err
-	}
-
-	if err = removeIfPresent(s.tombstone(name)); err != nil {
-		return InFile, err
-	}
-
-	// Best effort: an older keyring copy can no longer shadow the file.
-	if e := s.ring.Delete(Service, name); e != nil && !errors.Is(e, ErrNotFound) {
-		return InFile, nil // unreachable keyring: the file still wins
 	}
 
 	return InFile, nil
@@ -237,10 +230,11 @@ func (s Store) tombstoned(name string) (bool, error) {
 
 // Delete removes the secret from both places. A secret stored nowhere is not
 // an error. When the private file exists (the opted-in case), Delete first
-// records a tombstone, then removes the file, then the keyring copy; the
-// tombstone stays while the keyring is unreachable, so an older keyring copy
-// can never come back, and the next Load or Save clears it. With no file and
-// no tombstone, an unreachable keyring is ErrUnavailable.
+// records a durable tombstone, then removes the file, then the keyring copy;
+// the tombstone stays while the keyring is unreachable, so an older keyring
+// copy can never come back, until a keyring save or a Delete that reaches
+// the keyring clears it. With no file and no tombstone, an unreachable
+// keyring is ErrUnavailable.
 func (s Store) Delete(name string) error {
 	if err := checkName(name); err != nil {
 		return err
@@ -263,8 +257,6 @@ func (s Store) Delete(name string) error {
 		}
 	}
 
-	s.removeStaleTemps()
-
 	ringErr := s.ring.Delete(Service, name)
 	if ringErr == nil || errors.Is(ringErr, ErrNotFound) {
 		return removeIfPresent(s.tombstone(name))
@@ -282,42 +274,50 @@ func (s Store) Delete(name string) error {
 	return errors.Join(ErrUnavailable, ringErr)
 }
 
-// removeStaleTemps removes temporary files a killed save left behind; they
-// may hold a secret.
-func (s Store) removeStaleTemps() {
-	temps, err := filepath.Glob(filepath.Join(s.dir, ".secret-*"))
-	if err != nil {
-		return
-	}
-
-	for _, temp := range temps {
-		// Only leftovers: a concurrent save's temporary file is seconds old.
-		info, err := os.Lstat(temp)
-		if err != nil || time.Since(info.ModTime()) < time.Minute {
-			continue
-		}
-
-		if os.Remove(temp) != nil {
-			continue
-		}
-	}
-}
-
-func (s Store) writeTombstone(name string) error {
+// writeTombstone makes the deletion marker durable (file and directory
+// entry) before the caller removes the private file. An existing marker must
+// be a private regular file; it is opened without following symlinks or
+// blocking on a FIFO.
+func (s Store) writeTombstone(name string) (resultErr error) {
 	if err := s.privateDir(false); err != nil {
 		return err
 	}
 
-	file, err := os.OpenFile(s.tombstone(name), os.O_WRONLY|os.O_CREATE|syscall.O_NOFOLLOW, 0o600)
+	target := s.tombstone(name)
+
+	//nolint:gosec // G304: hep's own deletion marker, opened without following symlinks.
+	file, err := os.OpenFile(target, os.O_WRONLY|os.O_CREATE|syscall.O_NOFOLLOW|syscall.O_NONBLOCK, 0o600)
+	if err != nil {
+		return exit.With(exit.Blocked, fmt.Errorf("record the credential deletion marker: %w", err))
+	}
+
+	defer func() { resultErr = errors.Join(resultErr, file.Close()) }()
+
+	info, err := file.Stat()
 	if err != nil {
 		return err
 	}
 
-	if err = file.Sync(); err != nil {
-		return errors.Join(err, file.Close())
+	if !info.Mode().IsRegular() || info.Mode().Perm()&0o077 != 0 || !ownedByMe(info) {
+		return exit.New(exit.Blocked, target+" must be a regular mode-0600 file owned by you")
 	}
 
-	return file.Close()
+	if err = file.Sync(); err != nil {
+		return err
+	}
+
+	return syncDir(s.dir)
+}
+
+func syncDir(path string) (resultErr error) {
+	dir, err := os.Open(path) //nolint:gosec // G304: hep's own private credential directory.
+	if err != nil {
+		return err
+	}
+
+	defer func() { resultErr = errors.Join(resultErr, dir.Close()) }()
+
+	return dir.Sync()
 }
 
 // privateDir checks (and creates) the fallback directory: a real directory,
