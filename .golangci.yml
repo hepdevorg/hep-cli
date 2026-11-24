@@ -8,6 +8,7 @@ linters:
     - bodyclose
     - contextcheck
     - copyloopvar
+    - depguard
     - errorlint
     - forbidigo
     - gocritic
@@ -22,6 +23,14 @@ linters:
     - unconvert
     - wsl_v5
   settings:
+    depguard:
+      rules:
+        keyring:
+          files: ["$all", "!**/internal/credentials/*.go"]
+          list-mode: lax
+          deny:
+            - pkg: github.com/zalando/go-keyring
+              desc: secrets go through internal/credentials only
     govet:
       enable-all: true
       disable: [fieldalignment, shadow]
@@ -56,14 +65,14 @@ linters:
         - pattern: ^(log|slog)\.
           pkg: ^log(/slog)?$
           msg: write to the command's streams (cli.Env); hep keeps no logs
-        - pattern: ^fmt\.Print(f|ln)?$
+        - pattern: ^(fmt\.Print(f|ln)?|print|println)$
           msg: write to the command's streams (cli.Env), never the process's
         - pattern: ^os\.(Stdin|Stdout|Stderr)$
           msg: use the command's streams (cli.Env); only cmd/hep binds the process's
         - pattern: ^json\.(Marshal|MarshalIndent|Unmarshal|NewEncoder|NewDecoder)$
           pkg: ^encoding/json$
           msg: use sonic at JSON boundaries; json.RawMessage types remain permitted
-        - pattern: ^os\.(Getenv|LookupEnv|Setenv|Unsetenv|Environ|UserHomeDir|UserConfigDir)$
+        - pattern: ^(os\.(Getenv|LookupEnv|Setenv|Unsetenv|Environ|ExpandEnv|UserHomeDir|UserConfigDir|UserCacheDir)|syscall\.Getenv)$
           msg: read the environment through the injected config.Source
         - pattern: ^time\.Sleep$
           msg: coordinate with contexts, channels, and timers

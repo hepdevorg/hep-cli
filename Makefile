@@ -4,14 +4,17 @@ SHELL := /bin/sh
 GOLANGCI_VERSION := 2.15.0
 GOLANGCI_LINT ?= $(CURDIR)/.local/tools/golangci-lint
 GO_PACKAGES := ./cmd/... ./internal/...
-# Release builds: static, path-free and build-ID-free, so two builds of one
-# commit are byte-identical (`make reproducible`).
+# Release builds: built without cgo, path-free and build-ID-free, on the
+# go.mod toolchain with pinned target levels and no inherited GOFLAGS, so two
+# builds of one commit are byte-identical (`make reproducible`).
 VERSION ?=
 RELEASE_PLATFORMS := linux/amd64 linux/arm64 darwin/amd64 darwin/arm64
-RELEASE_FLAGS = -trimpath -ldflags "-s -w -buildid= -X github.com/hepdevorg/hep-cli/internal/version.Version=$(VERSION)"
+RELEASE_TOOLCHAIN := $(shell sed -n 's/^toolchain //p' go.mod)
+RELEASE_ENV = CGO_ENABLED=0 GOTOOLCHAIN=$(RELEASE_TOOLCHAIN) GOFLAGS=-mod=readonly GOAMD64=v1 GOARM64=v8.0 GOEXPERIMENT=
+RELEASE_FLAGS = -trimpath -buildvcs=true -ldflags "-s -w -buildid= -X github.com/hepdevorg/hep-cli/internal/version.Version=$(VERSION)"
 DIST ?= $(CURDIR)/.local/dist
 
-.PHONY: help tools need-golangci-lint need-version fmt fmt-check lint test race build release reproducible gate-fast gate-release
+.PHONY: help tools need-golangci-lint need-version need-clean fmt fmt-check lint test race build build-release release reproducible gate-fast gate-release
 help:
 	@printf '%s\n' \
 	  'make tools         Install the pinned native golangci-lint v2 tool' \
@@ -21,25 +24,28 @@ help:
 	  'make test          Run behavior checks' \
 	  'make race          Run behavior checks under the race detector' \
 	  'make build         Build the hep command into .local/hep' \
-	  'make release VERSION=v0.1.0-qa.1       Linux and macOS binaries plus SHA256SUMS in .local/dist/VERSION' \
-	  'make reproducible VERSION=v0.1.0-qa.1  Build the release twice and require identical checksums' \
+	  'make release VERSION=v0.1.0-qa.1       From a clean checkout of a commit on origin/main: Linux and macOS binaries, SHA256SUMS and GOVERSION in .local/dist/VERSION' \
+	  'make reproducible VERSION=v0.1.0-qa.1  Build the release twice (the second fully rebuilt) and require identical checksums' \
 	  'make gate-fast     fmt-check, lint, test' \
 	  'make gate-release  gate-fast, race, reproducible'
 tools:
 	@mkdir -p .local/tools
 	GOBIN="$(CURDIR)/.local/tools" go install github.com/golangci/golangci-lint/v2/cmd/golangci-lint@v$(GOLANGCI_VERSION)
 need-golangci-lint:
-	@version="$$($(GOLANGCI_LINT) version 2>/dev/null)"; case "$$version" in *"version $(GOLANGCI_VERSION)"*) ;; *) printf '%s\n' 'Pinned golangci-lint v$(GOLANGCI_VERSION) is required; run make tools or set GOLANGCI_LINT.' >&2; exit 1 ;; esac
+	@version="$$("$(GOLANGCI_LINT)" version 2>/dev/null)"; case "$$version" in *"version $(GOLANGCI_VERSION)"*) ;; *) printf '%s\n' 'Pinned golangci-lint v$(GOLANGCI_VERSION) is required; run make tools or set GOLANGCI_LINT.' >&2; exit 1 ;; esac
 need-version:
 	@printf '%s' '$(VERSION)' | grep -Eq '^v[0-9]+\.[0-9]+\.[0-9]+(-[0-9A-Za-z.]+)?$$' || { printf '%s\n' 'VERSION must be a semantic version such as v0.1.0-qa.1' >&2; exit 2; }
+need-clean:
+	@test -z "$$(git status --porcelain)" || { printf '%s\n' 'Releases build from a clean checkout; commit or stash your changes.' >&2; exit 1; }
+	@git fetch -q origin main && git merge-base --is-ancestor HEAD origin/main || { printf '%s\n' 'Releases build from a commit on origin/main.' >&2; exit 1; }
 fmt: need-golangci-lint
-	$(GOLANGCI_LINT) fmt $(GO_PACKAGES)
+	"$(GOLANGCI_LINT)" fmt $(GO_PACKAGES)
 fmt-check: need-golangci-lint
-	@output="$$($(GOLANGCI_LINT) fmt --diff $(GO_PACKAGES))"; status=$$?; \
+	@output="$$("$(GOLANGCI_LINT)" fmt --diff $(GO_PACKAGES))"; status=$$?; \
 	  test $$status -eq 0 || { printf '%s\n' "$$output"; exit $$status; }; \
 	  test -z "$$output" || { printf '%s\n' "$$output"; exit 1; }
 lint: need-golangci-lint
-	$(GOLANGCI_LINT) run --allow-parallel-runners $(GO_PACKAGES)
+	"$(GOLANGCI_LINT)" run --allow-parallel-runners $(GO_PACKAGES)
 test:
 	go test -count=1 $(GO_PACKAGES)
 race:
@@ -47,23 +53,26 @@ race:
 build:
 	@mkdir -p .local
 	go build -trimpath -o .local/hep ./cmd/hep
-release: need-version
-	@set -e; out="$(DIST)/$(VERSION)"; rm -rf "$$out"; mkdir -p "$$out"; \
+# build-release builds every platform into a staging directory outside the
+# checkout (an untracked artifact inside it would mark later builds modified),
+# then publishes the set to DIST/VERSION. BUILD_ARGS=-a forces a full rebuild.
+build-release: need-version
+	@set -e; stage="$$(mktemp -d)"; trap 'rm -rf "$$stage"' EXIT; \
 	  for platform in $(RELEASE_PLATFORMS); do \
 	    os=$${platform%/*}; arch=$${platform#*/}; \
-	    CGO_ENABLED=0 GOOS=$$os GOARCH=$$arch go build $(RELEASE_FLAGS) -o "$$out/hep_$(VERSION)_$${os}_$${arch}" ./cmd/hep; \
+	    $(RELEASE_ENV) GOOS=$$os GOARCH=$$arch go build $(BUILD_ARGS) $(RELEASE_FLAGS) -o "$$stage/hep_$(VERSION)_$${os}_$${arch}" ./cmd/hep; \
 	  done; \
-	  cd "$$out"; \
-	  if command -v sha256sum >/dev/null 2>&1; then sha256sum hep_* > SHA256SUMS; else shasum -a 256 hep_* > SHA256SUMS; fi; \
-	  cat SHA256SUMS
+	  $(RELEASE_ENV) go version > "$$stage/GOVERSION"; \
+	  ( cd "$$stage" && if command -v sha256sum >/dev/null 2>&1; then sha256sum hep_* > SHA256SUMS; else shasum -a 256 hep_* > SHA256SUMS; fi ); \
+	  out="$(DIST)/$(VERSION)"; rm -rf "$$out"; mkdir -p "$$out"; cp "$$stage"/* "$$out"/; \
+	  cat "$$out/SHA256SUMS" "$$out/GOVERSION"
+release: need-version need-clean build-release
 reproducible: need-version
-	@set -e; \
-	  $(MAKE) --no-print-directory release VERSION=$(VERSION) DIST="$(CURDIR)/.local/repro/a" >/dev/null; \
-	  rm -rf "$(CURDIR)/.local/repro/cache"; \
-	  GOCACHE="$(CURDIR)/.local/repro/cache" $(MAKE) --no-print-directory release VERSION=$(VERSION) DIST="$(CURDIR)/.local/repro/b" >/dev/null; \
-	  rm -rf "$(CURDIR)/.local/repro/cache"; \
-	  cmp "$(CURDIR)/.local/repro/a/$(VERSION)/SHA256SUMS" "$(CURDIR)/.local/repro/b/$(VERSION)/SHA256SUMS"; \
-	  cat "$(CURDIR)/.local/repro/a/$(VERSION)/SHA256SUMS"; \
+	@set -e; repro="$$(mktemp -d)"; trap 'rm -rf "$$repro"' EXIT; \
+	  $(MAKE) --no-print-directory build-release VERSION=$(VERSION) DIST="$$repro/a" >/dev/null; \
+	  GOCACHE="$$repro/cache" GOCACHEPROG= $(MAKE) --no-print-directory build-release VERSION=$(VERSION) DIST="$$repro/b" BUILD_ARGS=-a >/dev/null; \
+	  cmp "$$repro/a/$(VERSION)/SHA256SUMS" "$$repro/b/$(VERSION)/SHA256SUMS"; \
+	  cat "$$repro/a/$(VERSION)/SHA256SUMS" "$$repro/a/$(VERSION)/GOVERSION"; \
 	  printf '%s\n' 'Reproducible: two builds have identical checksums.'
 gate-fast: fmt-check lint test
 gate-release: gate-fast race

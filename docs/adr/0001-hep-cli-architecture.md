@@ -22,9 +22,10 @@ it serves nothing and holds no shared state.
    credential store from one `cli.Env`, so tests run real commands against fixture home
    directories, and nothing reads the process environment directly (lint-enforced).
 
-2. **Output.** Lean text by default; `--json` prints one JSON document on stdout. Errors go to
-   stderr once, as `hep: <message>`, or with `--json` as
-   `{"error":{"code":"<name>","message":"…"}}`.
+2. **Output.** Lean text by default; `--json` prints one JSON document on stdout (help stays
+   text). Errors go to stderr once, as `hep: <message>`, or with `--json` as
+   `{"error":{"code":"<name>","message":"…"}}`. Errors never echo arguments or flag values: a
+   person may have pasted a secret in the wrong place.
 
 3. **Exit codes** (`internal/exit`; values and names never change once released):
 
@@ -51,12 +52,13 @@ it serves nothing and holds no shared state.
    `~/.config/hep`). Service hosts come from profiles compiled into the binary (`--env`), never
    from downloaded files.
 
-6. **Releases.** `make release VERSION=…` builds static Linux and macOS binaries (amd64,
-   arm64) with `-trimpath` and no build ID, plus `SHA256SUMS`; `make reproducible` builds twice
-   (the second time with an empty build cache) and requires identical checksums. Internal QA
-   builds (`v0.x.y-qa.N`) may ship before the first public release (owner decision D7); the
-   public first release waits for `hep todo` and `hep approvals` (backlog decision #13,
-   hep-cli#8).
+6. **Releases.** `make release VERSION=…` builds Linux and macOS binaries (amd64, arm64)
+   without cgo, with `-trimpath`, no build ID, the `go.mod` toolchain and pinned target levels,
+   from a clean checkout of a commit on `origin/main`, plus `SHA256SUMS` and `GOVERSION`;
+   `make reproducible` builds twice (the second a full rebuild with an empty build cache) and
+   requires identical checksums. Internal QA builds (`v0.x.y-qa.N`) may ship before the first
+   public release (owner decision D7); the public first release waits for `hep todo` and
+   `hep approvals` (backlog decision #13, hep-cli#8).
 
 ## Consequences
 

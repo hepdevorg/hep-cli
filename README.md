@@ -13,9 +13,10 @@ This is not the CLI of the archived `hepdevorg/hep` proof of concept.
 
 | Command | What it does |
 |---|---|
-| `hep version [--json]` | The version, commit and platform of this build |
+| `hep version [--json]`, `hep --version` | The version, commit and platform of this build |
 
-Every command accepts `--json` for one machine-readable JSON document on stdout.
+Every command accepts `--json` for one machine-readable JSON document on stdout; help stays
+text.
 
 ### Exit codes
 
@@ -57,8 +58,10 @@ There is no CI; the local gate is the merge authority (RULES.md).
 ### Releases
 
 ```sh
-make release VERSION=v0.1.0-qa.1        # .local/dist/v0.1.0-qa.1/: Linux and macOS, amd64 and arm64, SHA256SUMS
-make reproducible VERSION=v0.1.0-qa.1   # builds twice, the second with an empty build cache; checksums must match
+make release VERSION=v0.1.0-qa.1        # clean checkout of a commit on origin/main → .local/dist/v0.1.0-qa.1/: binaries, SHA256SUMS, GOVERSION
+make reproducible VERSION=v0.1.0-qa.1   # builds twice, the second a full rebuild with an empty cache; checksums must match
 ```
 
-Release binaries are static (`CGO_ENABLED=0`), built with `-trimpath` and no build ID.
+Release binaries are built without cgo, with `-trimpath`, no build ID, the `go.mod` toolchain
+(`GOTOOLCHAIN`) and pinned target levels (`GOAMD64=v1`, `GOARM64=v8.0`), and no inherited
+`GOFLAGS`, so anyone with the same commit reproduces the checksums.

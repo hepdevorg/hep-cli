@@ -7,29 +7,44 @@ package credentials
 import (
 	"errors"
 	"fmt"
+	"io"
 	"os"
 	"path/filepath"
 	"regexp"
+	"syscall"
 
 	"github.com/zalando/go-keyring"
+
+	"github.com/hepdevorg/hep-cli/internal/exit"
 )
 
 // Service is the OS credential store service every hep secret is filed under.
 const Service = "hep"
 
+// maxSecret bounds what hep reads back from a private credential file.
+const maxSecret = 64 << 10
+
 var (
-	// ErrNotFound means no secret is stored under the name.
-	ErrNotFound = errors.New("no stored credential")
+	// ErrNotFound means no secret is stored under the name (exit not_found).
+	ErrNotFound = exit.New(exit.NotFound, "no stored credential")
+	// ErrUnavailable means the OS credential store could not be reached
+	// (locked, not configured, no session bus); exit blocked.
+	ErrUnavailable = exit.New(exit.Blocked, "the OS credential store is unavailable")
 	// ErrNoSecureStorage means the OS credential store is unavailable and the
-	// person has not opted in to the private file.
-	ErrNoSecureStorage = errors.New(
-		"the OS credential store is unavailable; unlock or configure it, or opt in with " +
-			"--allow-file-storage to keep the secret in a private mode-0600 file",
-	)
+	// person has not opted in to the private file (exit blocked).
+	ErrNoSecureStorage = exit.New(exit.Blocked,
+		"the OS credential store is unavailable; unlock or configure it, or opt in with "+
+			"--allow-file-storage to keep the secret in a private mode-0600 file")
+	// ErrTooLarge means the OS credential store refused the secret's size; the
+	// store works, so hep does not fall back to a file.
+	ErrTooLarge = errors.New("the secret is too large for the OS credential store")
+
 	validName = regexp.MustCompile(`^[a-z0-9][a-z0-9.-]{0,63}$`)
 )
 
-// Keyring is the OS credential store. OS returns the real one.
+// Keyring is the OS credential store. OS returns the real one. Get and Delete
+// report a missing secret as ErrNotFound; Set reports an oversized secret as
+// ErrTooLarge; any other error means the store is unavailable.
 type Keyring interface {
 	Get(service, user string) (string, error)
 	Set(service, user, secret string) error
@@ -47,7 +62,14 @@ func (osKeyring) Get(service, user string) (string, error) {
 	return secret, err
 }
 
-func (osKeyring) Set(service, user, secret string) error { return keyring.Set(service, user, secret) }
+func (osKeyring) Set(service, user, secret string) error {
+	err := keyring.Set(service, user, secret)
+	if errors.Is(err, keyring.ErrSetDataTooBig) {
+		return ErrTooLarge
+	}
+
+	return err
+}
 
 func (osKeyring) Delete(service, user string) error {
 	err := keyring.Delete(service, user)
@@ -86,12 +108,21 @@ func New(ring Keyring, dir string) Store {
 
 func (s Store) path(name string) string { return filepath.Join(s.dir, name+".secret") }
 
+func checkName(name string) error {
+	if !validName.MatchString(name) {
+		return exit.New(exit.Usage, "invalid credential name")
+	}
+
+	return nil
+}
+
 // Save stores secret under name in the OS credential store. When that is
-// unavailable it writes the private file only if allowFile is set. A
+// unavailable it writes the private file only if allowFile is set, and then
+// removes any older keyring copy so Load cannot return a stale secret. A
 // successful keyring write removes an older private file.
 func (s Store) Save(name string, secret []byte, allowFile bool) (Location, error) {
-	if !validName.MatchString(name) {
-		return "", fmt.Errorf("invalid credential name %q", name)
+	if err := checkName(name); err != nil {
+		return "", err
 	}
 
 	err := s.ring.Set(Service, name, string(secret))
@@ -103,6 +134,10 @@ func (s Store) Save(name string, secret []byte, allowFile bool) (Location, error
 		return InKeyring, nil
 	}
 
+	if errors.Is(err, ErrTooLarge) {
+		return "", ErrTooLarge
+	}
+
 	if !allowFile {
 		return "", errors.Join(ErrNoSecureStorage, err)
 	}
@@ -111,15 +146,23 @@ func (s Store) Save(name string, secret []byte, allowFile bool) (Location, error
 		return "", err
 	}
 
+	if e := s.ring.Delete(Service, name); e != nil && !errors.Is(e, ErrNotFound) {
+		// The keyring was unreachable a moment ago; a stale copy there would
+		// shadow the file. Say so rather than leave it silently.
+		return InFile, fmt.Errorf("stored in the private file, but could not check the OS credential store "+
+			"for an older copy (%w); remove the %q entry of service %q there", e, name, Service)
+	}
+
 	return InFile, nil
 }
 
 // Load reads the secret stored under name: the OS credential store first,
 // then the private file if one exists (it exists only because the person
-// opted in when saving).
+// opted in when saving). A secret that may sit in an unreachable keyring is
+// ErrUnavailable, not ErrNotFound.
 func (s Store) Load(name string) ([]byte, Location, error) {
-	if !validName.MatchString(name) {
-		return nil, "", fmt.Errorf("invalid credential name %q", name)
+	if err := checkName(name); err != nil {
+		return nil, "", err
 	}
 
 	secret, ringErr := s.ring.Get(Service, name)
@@ -132,40 +175,54 @@ func (s Store) Load(name string) ([]byte, Location, error) {
 		return body, InFile, nil
 	}
 
-	if errors.Is(err, os.ErrNotExist) {
-		if errors.Is(ringErr, ErrNotFound) {
-			return nil, "", ErrNotFound
-		}
-
-		return nil, "", errors.Join(ErrNotFound, fmt.Errorf("OS credential store: %w", ringErr))
+	if !errors.Is(err, os.ErrNotExist) {
+		return nil, "", err
 	}
 
-	return nil, "", err
+	if errors.Is(ringErr, ErrNotFound) {
+		return nil, "", ErrNotFound
+	}
+
+	return nil, "", errors.Join(ErrUnavailable, ringErr)
 }
 
 // Delete removes the secret from both places. A secret stored nowhere is not
-// an error.
+// an error. With the keyring unreachable, removing the private file is
+// enough when there was one (the keyring could not have been used to store
+// it); otherwise ErrUnavailable.
 func (s Store) Delete(name string) error {
-	if !validName.MatchString(name) {
-		return fmt.Errorf("invalid credential name %q", name)
-	}
-
-	ringErr := s.ring.Delete(Service, name)
-	if errors.Is(ringErr, ErrNotFound) {
-		ringErr = nil
+	if err := checkName(name); err != nil {
+		return err
 	}
 
 	fileErr := os.Remove(s.path(name))
+	removedFile := fileErr == nil
+
 	if errors.Is(fileErr, os.ErrNotExist) {
 		fileErr = nil
 	}
 
-	return errors.Join(ringErr, fileErr)
+	ringErr := s.ring.Delete(Service, name)
+
+	switch {
+	case ringErr == nil, errors.Is(ringErr, ErrNotFound):
+		ringErr = nil
+	case removedFile:
+		ringErr = nil
+	default:
+		ringErr = errors.Join(ErrUnavailable, ringErr)
+	}
+
+	return errors.Join(fileErr, ringErr)
 }
 
-func (s Store) privateDir() error {
-	if err := os.MkdirAll(s.dir, 0o700); err != nil {
-		return err
+// privateDir checks (and creates) the fallback directory: a real directory,
+// not a symlink, owned by this user, with no group or other access.
+func (s Store) privateDir(create bool) error {
+	if create {
+		if err := os.MkdirAll(s.dir, 0o700); err != nil {
+			return err
+		}
 	}
 
 	info, err := os.Lstat(s.dir)
@@ -173,22 +230,28 @@ func (s Store) privateDir() error {
 		return err
 	}
 
-	if !info.IsDir() || info.Mode().Perm()&0o077 != 0 {
-		return fmt.Errorf("%s must be a private real directory (chmod 700)", s.dir)
+	if !info.IsDir() || info.Mode().Perm()&0o077 != 0 || !ownedByMe(info) {
+		return fmt.Errorf("%s must be a private real directory owned by you (chmod 700)", s.dir)
 	}
 
 	return nil
 }
 
+func ownedByMe(info os.FileInfo) bool {
+	stat, ok := info.Sys().(*syscall.Stat_t)
+
+	return ok && int(stat.Uid) == os.Getuid()
+}
+
 func (s Store) writeFile(name string, secret []byte) (resultErr error) {
-	if err := s.privateDir(); err != nil {
+	if err := s.privateDir(true); err != nil {
 		return err
 	}
 
 	target := s.path(name)
 	if info, err := os.Lstat(target); err == nil {
-		if !info.Mode().IsRegular() || info.Mode().Perm()&0o077 != 0 {
-			return fmt.Errorf("%s must be a regular mode-0600 file", target)
+		if !info.Mode().IsRegular() || info.Mode().Perm()&0o077 != 0 || !ownedByMe(info) {
+			return fmt.Errorf("%s must be a regular mode-0600 file owned by you", target)
 		}
 	} else if !errors.Is(err, os.ErrNotExist) {
 		return err
@@ -219,29 +282,46 @@ func (s Store) writeFile(name string, secret []byte) (resultErr error) {
 		return err
 	}
 
+	// Rename replaces a symlink planted at target rather than following it.
 	return os.Rename(temp, target)
 }
 
-func (s Store) readFile(name string) ([]byte, error) {
-	info, err := os.Lstat(s.dir)
-	if err != nil {
+func (s Store) readFile(name string) (body []byte, resultErr error) {
+	if err := s.privateDir(false); err != nil {
 		return nil, err
-	}
-
-	if !info.IsDir() || info.Mode().Perm()&0o077 != 0 {
-		return nil, fmt.Errorf("%s must be a private real directory (chmod 700)", s.dir)
 	}
 
 	target := s.path(name)
 
-	info, err = os.Lstat(target)
+	//nolint:gosec // G304: hep's own credential file, opened without following symlinks.
+	file, err := os.OpenFile(target, os.O_RDONLY|syscall.O_NOFOLLOW, 0)
+	if err != nil {
+		if errors.Is(err, syscall.ELOOP) {
+			return nil, fmt.Errorf("%s must be a regular mode-0600 file owned by you, not a symlink", target)
+		}
+
+		return nil, err
+	}
+
+	defer func() { resultErr = errors.Join(resultErr, file.Close()) }()
+
+	info, err := file.Stat()
 	if err != nil {
 		return nil, err
 	}
 
-	if !info.Mode().IsRegular() || info.Mode().Perm()&0o077 != 0 {
-		return nil, fmt.Errorf("%s must be a regular mode-0600 file", target)
+	if !info.Mode().IsRegular() || info.Mode().Perm()&0o077 != 0 || !ownedByMe(info) {
+		return nil, fmt.Errorf("%s must be a regular mode-0600 file owned by you", target)
 	}
 
-	return os.ReadFile(target) //nolint:gosec // G304: the path is hep's own private credential file.
+	body, err = io.ReadAll(io.LimitReader(file, maxSecret+1))
+	if err != nil {
+		return nil, err
+	}
+
+	if len(body) > maxSecret {
+		return nil, fmt.Errorf("%s is larger than a credential can be", target)
+	}
+
+	return body, nil
 }
