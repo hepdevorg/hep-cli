@@ -107,6 +107,9 @@ type HarnessPlan struct {
 type KeptBackup struct {
 	File   string `json:"file"`
 	Backup string `json:"backup"`
+	// Changed is a backup changed after hep read it, which hep therefore
+	// did not delete after restoring File from what it read.
+	Changed bool `json:"changed,omitempty"`
 }
 
 // InstallPlan is every change an install makes; nothing is written until
@@ -134,6 +137,14 @@ func (s *Service) PlanInstall(ctx context.Context, request InstallRequest) (*Ins
 	manifest, err := loadManifest(s.Dir)
 	if err != nil {
 		return nil, err
+	}
+
+	// A command that will write (it holds the lock) waits for earlier
+	// writes to settle.
+	if s.locked.Load() {
+		if err = manifest.unsettled(); err != nil {
+			return nil, err
+		}
 	}
 
 	home, err := s.Source.Home()
@@ -230,7 +241,8 @@ func (s *Service) Apply(plan *InstallPlan) error {
 	now := s.Now()
 	manifest := plan.manifest
 
-	for _, harness := range plan.Plans {
+	for i := range plan.Plans {
+		harness := &plan.Plans[i]
 		key := installKey(plan.Profile.Name, harness.ID)
 		install := manifest.Installs[key]
 
@@ -253,7 +265,10 @@ func (s *Service) Apply(plan *InstallPlan) error {
 
 		install.Files = harness.records
 
-		if err := manifest.save(s.Dir); err != nil {
+		err := manifest.save(s.Dir)
+		harness.Kept, manifest.spared = append(harness.Kept, manifest.spared...), nil
+
+		if err != nil {
 			return err
 		}
 	}
@@ -285,6 +300,14 @@ func (s *Service) PlanUninstall(profile Profile, names []string, force bool) (*U
 	manifest, err := loadManifest(s.Dir)
 	if err != nil {
 		return nil, err
+	}
+
+	// A command that will write (it holds the lock) waits for earlier
+	// writes to settle.
+	if s.locked.Load() {
+		if err = manifest.unsettled(); err != nil {
+			return nil, err
+		}
 	}
 
 	plan := &UninstallPlan{manifest: manifest, Profile: profile}
@@ -339,7 +362,8 @@ func (s *Service) ApplyUninstall(plan *UninstallPlan) error {
 	now := s.Now()
 	manifest := plan.manifest
 
-	for _, harness := range plan.Plans {
+	for i := range plan.Plans {
+		harness := &plan.Plans[i]
 		key := installKey(plan.Profile.Name, harness.ID)
 
 		install := manifest.Installs[key]
@@ -353,7 +377,10 @@ func (s *Service) ApplyUninstall(plan *UninstallPlan) error {
 
 		delete(manifest.Installs, key)
 
-		if err := manifest.save(s.Dir); err != nil {
+		err := manifest.save(s.Dir)
+		harness.Kept, manifest.spared = append(harness.Kept, manifest.spared...), nil
+
+		if err != nil {
 			return err
 		}
 	}

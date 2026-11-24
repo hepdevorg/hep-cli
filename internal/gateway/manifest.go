@@ -8,6 +8,7 @@ import (
 	"os"
 	"path/filepath"
 	"sort"
+	"strings"
 	"syscall"
 	"time"
 
@@ -31,11 +32,25 @@ type Manifest struct {
 	// disk is the manifest as last read or written; an unchanged manifest is
 	// not rewritten.
 	disk []byte
-	// orphans are backups of writes that never landed, or of files hep no
-	// longer manages; they are removed once the manifest no longer names
-	// them.
-	orphans []string
+	// orphans are backups hep no longer needs: of writes that never landed,
+	// or restored byte for byte. They go once the manifest no longer names
+	// them, and only while still exactly what hep left.
+	orphans []orphan
+	// spared are orphans that changed since, so they stay.
+	spared []KeptBackup
+	// stuck are pending writes the last load could not settle; commands that
+	// change files refuse until they settle.
+	stuck   []string
 	Version int `json:"version"`
+}
+
+// orphan is a backup of file to remove: path still holding the bytes with
+// hash, and the same file as info when hep read it in this process.
+type orphan struct {
+	info fs.FileInfo
+	file string
+	path string
+	hash string
 }
 
 // Install is one harness installed for one environment.
@@ -98,6 +113,9 @@ type Pending struct {
 	// Moves is the path the record moves to once the write landed (another
 	// path to the same file); empty keeps it where it is.
 	Moves string `json:"moves,omitempty"`
+	// Target is the file the write went to (the path resolved); the write
+	// settles only while the path still resolves to it.
+	Target string `json:"target,omitempty"`
 }
 
 // ValueRecord is one value hep manages in a file.
@@ -278,6 +296,19 @@ func (m *Manifest) settle() error {
 				continue
 			}
 
+			// Settle only against the file hep wrote.
+			target, err := resolve(path)
+			if err != nil {
+				return err
+			}
+
+			if pending.Target != "" && target != pending.Target {
+				m.stuck = append(m.stuck, fmt.Sprintf("%s: hep wrote %s, but the path now resolves to %s",
+					path, pending.Target, target))
+
+				continue
+			}
+
 			content, exists, _, err := readFile(path)
 			if err != nil {
 				return err
@@ -286,25 +317,19 @@ func (m *Manifest) settle() error {
 			switch now := fileHash(content, exists); now {
 			case pending.To:
 				// The write is visible; it counts once it is durable too.
-				if !synced(path) {
+				if syncDir(filepath.Dir(target)) != nil {
+					m.stuck = append(m.stuck, path+": its directory cannot be synced")
+
 					continue
 				}
 
 				m.adopt(install, path, pending)
 
 				if pending.Removes != "" {
-					m.orphans = append(m.orphans, pending.Removes)
+					m.orphans = append(m.orphans, orphan{file: path, path: pending.Removes, hash: record.BackupHash})
 				}
 			case pending.From:
-				record.Pending = nil
-
-				if pending.Creates != "" {
-					m.orphans = append(m.orphans, pending.Creates)
-				}
-
-				if len(record.Values) == 0 {
-					delete(install.Files, path)
-				}
+				m.abandon(install, path, true)
 			default:
 				if pending.Next == nil {
 					record.Pending = nil
@@ -325,11 +350,15 @@ func (m *Manifest) settle() error {
 	return nil
 }
 
-// synced syncs the directory of the file path names, reporting success.
-func synced(path string) bool {
-	target, err := resolve(path)
+// unsettled refuses a command that changes files while earlier writes have
+// not settled.
+func (m *Manifest) unsettled() error {
+	if len(m.stuck) == 0 {
+		return nil
+	}
 
-	return err == nil && syncDir(filepath.Dir(target)) == nil
+	return exit.New(exit.Blocked, "hep has not finished earlier changes; nothing was changed:\n  "+
+		strings.Join(m.stuck, "\n  ")+"\nfix that (or point the path back) and re-run")
 }
 
 // adopt makes a landed write's next record the file's record, under the
@@ -350,16 +379,17 @@ func (m *Manifest) adopt(install *Install, path string, pending *Pending) {
 }
 
 // abandon drops the pending write of path, which did not land: the backup
-// it took goes, and so does a record (and an install) that existed only for
-// it.
-func (m *Manifest) abandon(install *Install, path string) {
+// it took goes when hep created it, and so does a record (and an install)
+// that existed only for the write.
+func (m *Manifest) abandon(install *Install, path string, created bool) {
 	record := install.Files[path]
 	if record == nil || record.Pending == nil {
 		return
 	}
 
-	if record.Pending.Creates != "" {
-		m.orphans = append(m.orphans, record.Pending.Creates)
+	// The backup holds the file as it was before the write.
+	if created && record.Pending.Creates != "" {
+		m.orphans = append(m.orphans, orphan{file: path, path: record.Pending.Creates, hash: record.Pending.From})
 	}
 
 	record.Pending = nil
@@ -389,14 +419,30 @@ func fileHash(content []byte, exists bool) string {
 }
 
 // save writes the manifest atomically with mode 0600 in a 0700 directory,
-// unless it is unchanged, then removes the orphaned backups.
+// unless it is unchanged, then removes the orphaned backups that are still
+// exactly what hep left; the others are spared.
 func (m *Manifest) save(dir string) error {
 	if err := m.write(dir); err != nil {
 		return err
 	}
 
-	for _, orphan := range m.orphans {
-		if err := os.Remove(orphan); err != nil && !errors.Is(err, fs.ErrNotExist) {
+	for _, o := range m.orphans {
+		_, info, err := readBackup(o.path, o.hash)
+		if errors.Is(err, errBackupChanged) || (info != nil && o.info != nil && !os.SameFile(info, o.info)) {
+			m.spared = append(m.spared, KeptBackup{File: o.file, Backup: o.path, Changed: true})
+
+			continue
+		}
+
+		if err != nil {
+			return err
+		}
+
+		if info == nil {
+			continue
+		}
+
+		if err = os.Remove(o.path); err != nil && !errors.Is(err, fs.ErrNotExist) {
 			return err
 		}
 	}

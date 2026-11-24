@@ -677,6 +677,13 @@ type harnessReport struct {
 func (r *gatewayRun) printKept(plans []gateway.HarnessPlan) {
 	for _, plan := range plans {
 		for _, kept := range plan.Kept {
+			if kept.Changed {
+				fmt.Fprintf(r.errOut(), "hep: kept the backup %s; it changed after hep read it, so %s was "+
+					"restored from what hep read before\n", kept.Backup, kept.File)
+
+				continue
+			}
+
 			fmt.Fprintf(r.errOut(), "hep: kept the backup %s; %s was not restored byte for byte\n",
 				kept.Backup, kept.File)
 		}

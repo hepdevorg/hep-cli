@@ -842,7 +842,7 @@ func TestGatewayDiffShowsChangedSecret(t *testing.T) {
 func TestGatewayTamperedBackupIsRefused(t *testing.T) {
 	t.Parallel()
 
-	for _, tamper := range []string{"content", "symlink"} {
+	for _, tamper := range []string{"content", "symlink", "unhashed"} {
 		f := newFixture(t)
 		f.write(claudeSettings, "{\n  \"theme\": \"dark\"\n}\n")
 		f.mustRun(testKey, "gateway", "install", "--yes", "--key-stdin", "--harness", "claude-code")
@@ -867,6 +867,10 @@ func TestGatewayTamperedBackupIsRefused(t *testing.T) {
 			if err := os.Symlink(f.path("planted.json"), f.path(backups[0])); err != nil {
 				t.Fatal(err)
 			}
+		case "unhashed":
+			// A record without the backup's hash cannot vouch for it.
+			planted = f.read(backups[0])
+			f.dropBackupHash()
 		}
 
 		installed := f.read(claudeSettings)
@@ -882,6 +886,31 @@ func TestGatewayTamperedBackupIsRefused(t *testing.T) {
 			t.Fatalf("%s: uninstall touched the file or the backup", tamper)
 		}
 	}
+}
+
+// dropBackupHash removes the recorded hashes of every backup.
+func (f *fixture) dropBackupHash() {
+	f.t.Helper()
+
+	const manifestFile = ".config/hep/gateway/install.json"
+
+	var manifest gateway.Manifest
+	if err := sonic.ConfigStd.Unmarshal([]byte(f.read(manifestFile)), &manifest); err != nil {
+		f.t.Fatal(err)
+	}
+
+	for _, install := range manifest.Installs {
+		for _, record := range install.Files {
+			record.BackupHash = ""
+		}
+	}
+
+	body, err := sonic.ConfigStd.MarshalIndent(&manifest, "", "  ")
+	if err != nil {
+		f.t.Fatal(err)
+	}
+
+	f.write(manifestFile, string(body))
 }
 
 // TestGatewayReinstallChecksTarget: a re-run after the settings symlink was
@@ -921,5 +950,35 @@ func TestGatewayReinstallChecksTarget(t *testing.T) {
 
 	if f.read(".config/hep/gateway/install.json") != manifest || f.read(".claude/b.json") != installed {
 		t.Fatal("a refused re-run changed the manifest or the file")
+	}
+}
+
+// TestGatewayBackupChangedAtPromptIsKept: a backup changed while uninstall
+// waits for confirmation is not deleted after the restore, and is named.
+func TestGatewayBackupChangedAtPromptIsKept(t *testing.T) {
+	t.Parallel()
+
+	f := newFixture(t)
+	original := "{\n  \"theme\": \"dark\"\n}\n"
+	f.write(claudeSettings, original)
+	f.mustRun(testKey, "gateway", "install", "--yes", "--key-stdin", "--harness", "claude-code")
+
+	backups := f.backups(claudeSettings)
+	if len(backups) != 1 {
+		t.Fatalf("install took %q", backups)
+	}
+
+	mine := "{\n  \"theme\": \"mine\"\n}\n"
+
+	f.confirmAfter(func() { f.write(backups[0], mine) })
+
+	stdout, stderr, code := f.run("", "gateway", "uninstall", "--harness", "claude-code")
+	if code != 0 {
+		t.Fatalf("uninstall = %d, %q", code, stderr)
+	}
+
+	if f.read(claudeSettings) != original || f.read(backups[0]) != mine ||
+		!strings.Contains(stdout+stderr, backups[0]) {
+		t.Fatalf("uninstall deleted or did not name a backup changed at the prompt: %q", stdout+stderr)
 	}
 }

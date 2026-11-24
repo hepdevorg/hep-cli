@@ -274,50 +274,47 @@ func backupName(path string, now time.Time) (string, error) {
 	}
 }
 
-// readBackup reads the backup hep took at path: never through a symlink,
-// only a regular file, and only while it has the bytes hep backed up (hash;
-// records from before hashes were kept have none). A missing backup is
-// (nil, false, nil); any other mismatch is a conflict --force does not
-// override.
-func readBackup(path, hash string) (content []byte, exists bool, resultErr error) {
-	tampered := exit.New(exit.Conflict, path+" is no longer the backup hep took (it changed, or is not a "+
-		"regular file); nothing was changed. Restore the file from it by hand, or remove it to restore hep's "+
-		"values one by one")
+// errBackupChanged is a backup that is no longer what hep backed up.
+var errBackupChanged = errors.New("the backup changed since hep took it")
 
+// readBackup reads the backup hep took at path: never through a symlink,
+// only a regular file, and only while it has the bytes hep backed up (hash).
+// A missing backup is (nil, nil, nil); any other mismatch is
+// errBackupChanged.
+func readBackup(path, hash string) (content []byte, info fs.FileInfo, resultErr error) {
 	//nolint:gosec // G304: the backup hep recorded, opened without following symlinks.
 	file, err := os.OpenFile(path, os.O_RDONLY|syscall.O_NOFOLLOW|syscall.O_NONBLOCK, 0)
 	if errors.Is(err, fs.ErrNotExist) {
-		return nil, false, nil
+		return nil, nil, nil
 	}
 
 	if errors.Is(err, syscall.ELOOP) {
-		return nil, false, tampered
+		return nil, nil, errBackupChanged
 	}
 
 	if err != nil {
-		return nil, false, err
+		return nil, nil, err
 	}
 
 	defer func() { resultErr = errors.Join(resultErr, file.Close()) }()
 
-	info, err := file.Stat()
-	if err != nil {
-		return nil, false, err
+	if info, err = file.Stat(); err != nil {
+		return nil, nil, err
 	}
 
 	if !info.Mode().IsRegular() {
-		return nil, false, tampered
+		return nil, nil, errBackupChanged
 	}
 
 	if content, err = io.ReadAll(file); err != nil {
-		return nil, false, err
+		return nil, nil, err
 	}
 
-	if hash != "" && digest(content) != hash {
-		return nil, false, tampered
+	if hash == "" || digest(content) != hash {
+		return nil, nil, errBackupChanged
 	}
 
-	return content, true, nil
+	return content, info, nil
 }
 
 // writeBackup durably creates the new file path (never replacing one) with

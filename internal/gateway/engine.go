@@ -41,6 +41,9 @@ type Change struct {
 	// values are the managed values the change touches; a diff shows only
 	// those.
 	values []ValueRecord
+	// backupInfo is the backup a byte-for-byte restore read; it is removed
+	// afterwards only while it is still that file with those bytes.
+	backupInfo fs.FileInfo
 	// journal is the path the file's record is under when it is another
 	// path to the same file (a re-run through a symlink); the record moves
 	// to Path once the write settles.
@@ -454,15 +457,26 @@ func removal(path string, record *FileRecord, force bool, found *conflicts) (*Ch
 		id: id, values: record.Values,
 	}
 
-	var backup []byte
-
-	hasBackup := false
+	var (
+		backup     []byte
+		backupInfo fs.FileInfo
+	)
 
 	if record.Existed && record.Backup != "" && (!exists || (record.Pristine && digest(content) == record.Written)) {
-		if backup, hasBackup, err = readBackup(record.Backup, record.BackupHash); err != nil {
+		backup, backupInfo, err = readBackup(record.Backup, record.BackupHash)
+		if errors.Is(err, errBackupChanged) {
+			return nil, exit.New(exit.Conflict, record.Backup+" is no longer the backup hep took (it changed, or "+
+				"is not a regular file); nothing was changed. Restore "+path+" from it by hand, or remove it to "+
+				"restore hep's values one by one")
+		}
+
+		if err != nil {
 			return nil, err
 		}
 	}
+
+	hasBackup := backupInfo != nil
+	change.backupInfo = backupInfo
 
 	if !exists {
 		if !hasBackup {
@@ -552,7 +566,10 @@ func (m *Manifest) applyChanges(dir string, install *Install, changes []*Change,
 
 func (m *Manifest) applyChange(dir string, install *Install, change *Change, now time.Time) error {
 	record := change.record
-	pending := &Pending{From: fileHash(change.Before, change.Existed), To: fileHash(change.After, !change.Delete)}
+	pending := &Pending{
+		From: fileHash(change.Before, change.Existed), To: fileHash(change.After, !change.Delete),
+		Target: change.id.target,
+	}
 
 	if change.release {
 		// Only a byte-for-byte restore makes the backup redundant; otherwise
@@ -605,7 +622,8 @@ func (m *Manifest) applyChange(dir string, install *Install, change *Change, now
 		return err
 	}
 
-	if err := applyOne(change, pending.Creates); err != nil {
+	created, err := applyOne(change, pending.Creates)
+	if err != nil {
 		// A write that landed but may not be durable stays pending: the next
 		// load settles it from the file. Anything else failed before the file
 		// changed.
@@ -613,7 +631,7 @@ func (m *Manifest) applyChange(dir string, install *Install, change *Change, now
 			return err
 		}
 
-		m.abandon(install, key)
+		m.abandon(install, key, created)
 
 		return errors.Join(err, m.save(dir))
 	}
@@ -621,64 +639,71 @@ func (m *Manifest) applyChange(dir string, install *Install, change *Change, now
 	m.adopt(install, key, pending)
 
 	if pending.Removes != "" {
-		m.orphans = append(m.orphans, pending.Removes)
+		m.orphans = append(m.orphans, orphan{
+			file: change.Path, path: pending.Removes, hash: record.BackupHash, info: change.backupInfo,
+		})
 	}
 
 	return nil
 }
 
 // applyOne writes one file once it is still exactly as planned (the same
-// target, file, mode and bytes), after taking backup (when not empty).
-func applyOne(change *Change, backup string) error {
+// target, file, mode and bytes), after taking backup (when not empty), and
+// reports whether it created the backup.
+func applyOne(change *Change, backup string) (created bool, err error) {
 	id, err := identify(change.Path)
 	if err != nil {
-		return err
+		return false, err
 	}
 
 	if !id.same(change.id) {
-		return errStale
+		return false, errStale
 	}
 
 	current, exists, _, err := readFile(change.Path)
 	if err != nil {
-		return err
+		return false, err
 	}
 
 	if exists != change.Existed || !bytes.Equal(current, change.Before) {
-		return errStale
+		return false, errStale
 	}
 
 	if change.Delete {
 		if err = removeFile(change.Path); err != nil {
-			return err
+			return false, err
 		}
 
 		removeEmptyDirs(change.record.CreatedDirs)
 
-		return nil
+		return false, nil
 	}
 
+	// A failed backup leaves no file of hep's: writeBackup creates its file
+	// exclusively and removes it on failure.
 	if backup != "" {
 		if err = writeBackup(backup, change.Before, change.Mode); err != nil {
-			return fmt.Errorf("back up: %w", err)
+			return false, fmt.Errorf("back up: %w", err)
 		}
+
+		created = true
 	}
 
 	if !change.Existed {
 		if _, err = makeDirs(filepath.Dir(change.Path)); err != nil {
-			return err
+			return created, err
 		}
 	}
 
 	if change.Secret {
 		if err = credentials.WritePrivateFile(change.Path, change.After); err != nil {
-			return err
+			return created, err
 		}
 
-		return notDurable(syncDir(filepath.Dir(change.Path)))
+		return created, notDurable(syncDir(filepath.Dir(change.Path)))
 	}
 
-	return writeFile(change.Path, change.After, change.Mode)
+	return created, writeFile(change.Path, change.After, change.Mode)
 }
 
 // claimed lists the values of items another install (another environment's)
