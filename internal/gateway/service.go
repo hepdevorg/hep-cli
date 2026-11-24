@@ -92,7 +92,7 @@ func (p *InstallPlan) Changed() bool {
 }
 
 // PlanInstall computes an install without writing anything.
-func (s *Service) PlanInstall(request InstallRequest) (*InstallPlan, error) {
+func (s *Service) PlanInstall(ctx context.Context, request InstallRequest) (*InstallPlan, error) {
 	manifest, err := loadManifest(s.Dir)
 	if err != nil {
 		return nil, err
@@ -115,6 +115,12 @@ func (s *Service) PlanInstall(request InstallRequest) (*InstallPlan, error) {
 	var conflictErrs []error
 
 	for _, detected := range request.Harnesses {
+		if detected.ID == "codex" && request.Auth == AuthKey {
+			if input.CodexInstructions, err = CodexInstructions(ctx, s.Run, detected.Path); err != nil {
+				return nil, err
+			}
+		}
+
 		items, err := detected.Plan(input)
 		if err != nil {
 			return nil, err

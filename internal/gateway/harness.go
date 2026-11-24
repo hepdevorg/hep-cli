@@ -1,6 +1,8 @@
 package gateway
 
 import (
+	"bytes"
+	"context"
 	"errors"
 	"fmt"
 	"io/fs"
@@ -50,6 +52,9 @@ type PlanInput struct {
 	// writes it (into a private file, never into its configuration).
 	Key         []byte
 	MakeDefault bool
+	// CodexInstructions are the base instructions of the installed Codex's
+	// own bundled model catalog, which every gateway model row reuses.
+	CodexInstructions string
 }
 
 // Harness is one coding harness hep can install into.
@@ -162,17 +167,32 @@ func absolute(in PlanInput, value string) string {
 
 // ---------------------------------------------------------------- omp
 
-// ompAgentDir follows omp's directory rules (docs/settings.md):
-// PI_CODING_AGENT_DIR replaces the agent directory; PI_CONFIG_DIR replaces
-// `.omp` under the home directory.
+// ompAgentDir follows omp's directory rules (docs/settings.md): OMP_PROFILE,
+// or PI_PROFILE without it, selects ~/.omp/profiles/<name>/agent ("default"
+// or empty is the default profile); PI_CONFIG_DIR replaces `.omp` under the
+// home directory; PI_CODING_AGENT_DIR replaces the default profile's agent
+// directory.
 func ompAgentDir(in PlanInput) string {
-	if dir := in.Source.Get("PI_CODING_AGENT_DIR"); dir != "" {
+	profile, ok := in.Source["OMP_PROFILE"]
+	if !ok {
+		profile = in.Source.Get("PI_PROFILE")
+	}
+
+	if profile == "default" {
+		profile = ""
+	}
+
+	if dir := in.Source.Get("PI_CODING_AGENT_DIR"); dir != "" && profile == "" {
 		return absolute(in, dir)
 	}
 
 	root := ".omp"
 	if dir := in.Source.Get("PI_CONFIG_DIR"); dir != "" {
 		root = dir
+	}
+
+	if profile != "" {
+		return filepath.Join(absolute(in, root), "profiles", profile, "agent")
 	}
 
 	return filepath.Join(absolute(in, root), "agent")
@@ -406,7 +426,7 @@ func planCodex(in PlanInput) ([]Item, error) {
 		return nil, err
 	}
 
-	catalogBody, err := codexCatalog(in.Models)
+	catalogBody, err := codexCatalog(in.Models, in.CodexInstructions)
 	if err != nil {
 		return nil, err
 	}
@@ -468,11 +488,13 @@ type codexTruncation struct {
 
 // codexModel is one ModelsResponse row (codex-rs ModelInfo): the required
 // fields, with a generic template for every maker until hepg serves
-// /v1/codex/models (hepg#333).
+// /v1/codex/models (hepg#333). Codex refuses a row without instructions, so
+// each row carries the installed Codex's own (codexInstructions).
 type codexModel struct {
 	TruncationPolicy           codexTruncation  `json:"truncation_policy"`
 	Slug                       string           `json:"slug"`
 	DisplayName                string           `json:"display_name"`
+	BaseInstructions           string           `json:"base_instructions"`
 	DefaultReasoningLevel      string           `json:"default_reasoning_level,omitempty"`
 	ShellType                  string           `json:"shell_type"`
 	Visibility                 string           `json:"visibility"`
@@ -485,7 +507,11 @@ type codexModel struct {
 	SupportVerbosity           bool             `json:"support_verbosity"`
 }
 
-func codexCatalog(models []Model) ([]byte, error) {
+func codexCatalog(models []Model, instructions string) ([]byte, error) {
+	if instructions == "" {
+		return nil, errors.New("codex debug models --bundled listed no base instructions to reuse")
+	}
+
 	rows := make([]codexModel, 0, len(models))
 
 	for i, model := range models {
@@ -501,7 +527,7 @@ func codexCatalog(models []Model) ([]byte, error) {
 			SupportedInAPI: true, Priority: i + 1, SupportedReasoningLevels: levels,
 			TruncationPolicy:           codexTruncation{Mode: "tokens", Limit: 10000},
 			ExperimentalSupportedTools: []string{}, InputModalities: []string{"text"},
-			ContextWindow: model.ContextLength,
+			ContextWindow: model.ContextLength, BaseInstructions: instructions,
 		}
 		if len(levels) > 0 {
 			row.DefaultReasoningLevel = levels[0].Effort
@@ -609,4 +635,51 @@ var errLoginPending = errors.New(
 func errNoModels(profile Profile) error {
 	return fmt.Errorf("%s lists no models for this key; check the workspace's provider connections in %s",
 		profile.Gateway, profile.Console)
+}
+
+// codexTemplate is the bundled model whose instructions gateway rows reuse;
+// any bundled row with instructions serves when it is missing.
+const codexTemplate = "gpt-5.5"
+
+// CodexInstructions reads the base instructions of the Codex at path from its
+// bundled catalog (`codex debug models --bundled`, no network).
+func CodexInstructions(ctx context.Context, run Runner, path string) (string, error) {
+	output, err := run(ctx, path, "debug", "models", "--bundled")
+	if err != nil {
+		return "", fmt.Errorf("read Codex's bundled models (`codex debug models --bundled`): %w", err)
+	}
+
+	// The runner merges stderr; the catalog is the JSON object in it.
+	if start := bytes.IndexByte(output, '{'); start > 0 {
+		output = output[start:]
+	}
+
+	var catalog struct {
+		Models []struct {
+			Slug             string `json:"slug"`
+			BaseInstructions string `json:"base_instructions"`
+		} `json:"models"`
+	}
+
+	if err = sonic.ConfigStd.NewDecoder(bytes.NewReader(output)).Decode(&catalog); err != nil {
+		return "", errors.New("read Codex's bundled models (`codex debug models --bundled`): not a model catalog")
+	}
+
+	instructions := ""
+
+	for _, model := range catalog.Models {
+		if model.Slug == codexTemplate && model.BaseInstructions != "" {
+			return model.BaseInstructions, nil
+		}
+
+		if instructions == "" {
+			instructions = model.BaseInstructions
+		}
+	}
+
+	if instructions == "" {
+		return "", errors.New("codex debug models --bundled listed no base instructions to reuse")
+	}
+
+	return instructions, nil
 }

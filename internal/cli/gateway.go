@@ -200,7 +200,7 @@ func runInstall(ctx context.Context, env *Env, cmd *cobra.Command, flags install
 		return err
 	}
 
-	plan, err := run.service.PlanInstall(gateway.InstallRequest{
+	plan, err := run.service.PlanInstall(ctx, gateway.InstallRequest{
 		Profile: run.profile, Auth: flags.auth, Scope: flags.scope, Harnesses: selected, Models: models,
 		Key: key, MakeDefault: flags.makeDefault, Force: flags.force,
 	})

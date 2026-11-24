@@ -53,6 +53,7 @@ type fixture struct {
 	ring     memRing
 	gateway  *httptest.Server
 	requests atomic.Int64
+	env      config.Source
 }
 
 const modelList = `{"data":[
@@ -103,6 +104,10 @@ func newFixture(t *testing.T) *fixture {
 	return f
 }
 
+// codexBundled is `codex debug models --bundled`, after a stderr line.
+const codexBundled = "WARN something\n" + `{"models":[{"slug":"gpt-6","base_instructions":"other"},` +
+	`{"slug":"gpt-5.5","base_instructions":"You are Codex."}]}`
+
 var versions = map[string]string{
 	"omp": "omp/19.1.1", "claude": "2.1.309 (Claude Code)", "codex": "codex-cli 0.164.0",
 	"opencode": "2.1.3", "pi": "1.5.2",
@@ -114,12 +119,10 @@ func (f *fixture) run(stdin string, args ...string) (stdout, stderr string, code
 	var out, errs bytes.Buffer
 
 	env := &cli.Env{
-		Stdin:  strings.NewReader(stdin),
-		Stdout: &out,
-		Stderr: &errs,
-		Source: config.Source{
-			"HOME": f.home, "PATH": filepath.Join(f.home, "bin"), "XDG_CONFIG_HOME": filepath.Join(f.home, ".config"),
-		},
+		Stdin:      strings.NewReader(stdin),
+		Stdout:     &out,
+		Stderr:     &errs,
+		Source:     f.source(),
 		Keyring:    f.ring,
 		Terminal:   func(any) bool { return false },
 		Executable: func() (string, error) { return "/opt/hep/bin/hep", nil },
@@ -131,7 +134,11 @@ func (f *fixture) run(stdin string, args ...string) (stdout, stderr string, code
 
 				return profile, err
 			},
-			Run: func(_ context.Context, path string, _ ...string) ([]byte, error) {
+			Run: func(_ context.Context, path string, args ...string) ([]byte, error) {
+				if len(args) > 0 && args[0] == "debug" {
+					return []byte(codexBundled), nil
+				}
+
 				return []byte(versions[filepath.Base(path)]), nil
 			},
 			HTTP: f.gateway.Client(),
@@ -140,6 +147,18 @@ func (f *fixture) run(stdin string, args ...string) (stdout, stderr string, code
 	code = cli.Execute(context.Background(), env, args)
 
 	return out.String(), errs.String(), code
+}
+
+// source is the fixture environment plus f.env.
+func (f *fixture) source() config.Source {
+	source := config.Source{
+		"HOME": f.home, "PATH": filepath.Join(f.home, "bin"), "XDG_CONFIG_HOME": filepath.Join(f.home, ".config"),
+	}
+	for name, value := range f.env {
+		source[name] = value
+	}
+
+	return source
 }
 
 func (f *fixture) path(rel string) string { return filepath.Join(f.home, rel) }
@@ -256,7 +275,10 @@ var harnessCases = []harnessCase{
 				`model = "claude-opus-5.5"`,
 				`web_search = "disabled"`,
 			},
-			".codex/hep-qa.models.json": {`"slug": "claude-opus-5.5"`, `"slug": "gpt-5.5"`, `"slug": "local/qwen"`},
+			".codex/hep-qa.models.json": {
+				`"slug": "claude-opus-5.5"`, `"slug": "gpt-5.5"`, `"slug": "local/qwen"`,
+				`"base_instructions": "You are Codex."`,
+			},
 		},
 		edited: ".codex/config.toml",
 		edit: func(body string) string {
@@ -505,6 +527,40 @@ func TestGatewayConfigsHoldNoKey(t *testing.T) {
 
 	if secretFiles != 1 {
 		t.Fatalf("OpenCode's key file is missing (%d)", secretFiles)
+	}
+}
+
+func TestGatewayInstallOMPProfile(t *testing.T) {
+	t.Parallel()
+
+	for _, tc := range []struct {
+		env  config.Source
+		file string
+	}{
+		{config.Source{"OMP_PROFILE": "work"}, ".omp/profiles/work/agent/models.yml"},
+		{config.Source{"PI_PROFILE": "work"}, ".omp/profiles/work/agent/models.yml"},
+		{config.Source{"OMP_PROFILE": "default", "PI_PROFILE": "work"}, ".omp/agent/models.yml"},
+		{config.Source{"OMP_PROFILE": "work", "PI_CODING_AGENT_DIR": "elsewhere"}, ".omp/profiles/work/agent/models.yml"},
+		{config.Source{"PI_CODING_AGENT_DIR": "elsewhere"}, "elsewhere/models.yml"},
+	} {
+		f := newFixture(t)
+		f.env = tc.env
+
+		if _, stderr, code := f.run(
+			testKey,
+			"gateway",
+			"install",
+			"--yes",
+			"--key-stdin",
+			"--harness",
+			"omp",
+		); code != 0 {
+			t.Fatalf("%v: install = %d, %q", tc.env, code, stderr)
+		}
+
+		if !f.exists(tc.file) {
+			t.Fatalf("%v: %s missing", tc.env, tc.file)
+		}
 	}
 }
 
