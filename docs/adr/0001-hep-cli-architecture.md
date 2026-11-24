@@ -1,0 +1,66 @@
+# ADR 0001: the hep command
+
+Status: accepted (2026-11-24).
+Sources: [hep-cli#2](https://github.com/hepdevorg/hep-cli/issues/2) (the shared binary),
+[hep-cli#3](https://github.com/hepdevorg/hep-cli/issues/3) (delivery checklist), the
+[connect-and-use spec](https://github.com/hepdevorg/planning/blob/main/products/hepg/connect-and-use/spec.md)
+(`hep gateway`, owner decision D7).
+
+## Context
+
+`hep` is the one command-line client for hepos products: `hep gateway` (hepos Gateway), then
+`hep todo` (hepos Todo) and `hep approvals` (hepos Approvals). People and coding agents run it,
+so its output, exit codes and credential handling are a contract. It is a short-lived client:
+it serves nothing and holds no shared state.
+
+## Decisions
+
+1. **Shape.** Go, one binary `hep`, a cobra command tree in `internal/cli`. Each product gets
+   one subcommand group backed by that product's own client package; hep never implements a
+   product protocol a second time (hep-cli#3). Unlike the hepos services, hep uses no Fx: a
+   command has no lifecycle beyond its run. Every command reads its streams, environment and
+   credential store from one `cli.Env`, so tests run real commands against fixture home
+   directories, and nothing reads the process environment directly (lint-enforced).
+
+2. **Output.** Lean text by default; `--json` prints one JSON document on stdout (help stays
+   text). Errors go to stderr once, as `hep: <message>`, or with `--json` as
+   `{"error":{"code":"<name>","message":"…"}}`. Errors never echo arguments or flag values: a
+   person may have pasted a secret in the wrong place.
+
+3. **Exit codes** (`internal/exit`; values and names never change once released):
+
+   | Code | Name | Meaning |
+   |---|---|---|
+   | 0 | `ok` | Done, including "nothing to change" |
+   | 1 | `failure` | Unexpected or transient failure (I/O, network, server error) |
+   | 2 | `usage` | Invalid flags or arguments; nothing changed |
+   | 3 | `not_found` | The named thing does not exist |
+   | 4 | `conflict` | The change would overwrite a person's edit; retry with `--force` |
+   | 5 | `auth` | Missing, expired or refused credentials |
+   | 6 | `blocked` | An unmet precondition outside hep's control (unsupported version, no secure storage, no terminal for a required prompt) |
+   | 7 | `waiting` | A person must decide; no hep command can make the decision |
+   | 130 | `interrupted` | Cancelled by SIGINT or SIGTERM |
+
+4. **Credentials.** Secrets (product keys, refresh tokens) live in the OS credential store
+   (Keychain, Secret Service) under service `hep`. Only when that is unavailable, and only
+   with `--allow-file-storage`, a secret goes into a mode-0600 file in the mode-0700
+   `~/.config/hep/credentials`. Secrets are never accepted on argv (no-echo prompt or stdin
+   only), never printed to a terminal, and never logged. A command that hands a secret to
+   another program (a harness's key helper) writes it only to a non-terminal stdout.
+
+5. **Configuration.** hep's own state lives under `$XDG_CONFIG_HOME/hep` (default
+   `~/.config/hep`). Service hosts come from profiles compiled into the binary (`--env`), never
+   from downloaded files.
+
+6. **Releases.** `make release VERSION=…` builds Linux and macOS binaries (amd64, arm64)
+   without cgo, with `-trimpath`, no build ID, the `go.mod` toolchain and pinned target levels,
+   from a clean checkout of a commit on `origin/main`, plus `SHA256SUMS` and `GOVERSION`;
+   `make reproducible` builds twice (the second a full rebuild with an empty build cache) and
+   requires identical checksums. Internal QA builds (`v0.x.y-qa.N`) may ship before the first
+   public release (owner decision D7); the public first release waits for `hep todo` and
+   `hep approvals` (backlog decision #13, hep-cli#8).
+
+## Consequences
+
+- Scripts and agents branch on exit codes and `--json`, never on text.
+- A machine without a keyring needs an explicit opt-in before hep writes any secret to disk.

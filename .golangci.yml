@@ -1,0 +1,100 @@
+version: "2"
+run:
+  timeout: 10m
+  tests: true
+linters:
+  default: standard
+  enable:
+    - bodyclose
+    - contextcheck
+    - copyloopvar
+    - depguard
+    - errorlint
+    - forbidigo
+    - gocritic
+    - gosec
+    - makezero
+    - misspell
+    - nilerr
+    - noctx
+    - nolintlint
+    - perfsprint
+    - revive
+    - unconvert
+    - wsl_v5
+  settings:
+    depguard:
+      rules:
+        keyring:
+          files: ["$all", "!**/internal/credentials/*.go"]
+          list-mode: lax
+          deny:
+            - pkg: github.com/zalando/go-keyring
+              desc: secrets go through internal/credentials only
+    govet:
+      enable-all: true
+      disable: [fieldalignment, shadow]
+    errcheck:
+      check-type-assertions: true
+      check-blank: true
+      exclude-functions:
+        - fmt.Fprint
+        - fmt.Fprintf
+        - fmt.Fprintln
+    nolintlint:
+      require-explanation: true
+      require-specific: true
+    revive:
+      rules:
+        - name: blank-imports
+        - name: context-as-argument
+        - name: error-return
+        - name: error-strings
+        - name: error-naming
+        - name: receiver-naming
+        - name: redefines-builtin-id
+        - name: unexported-return
+    forbidigo:
+      analyze-types: true
+      forbid:
+        - pattern: ^sync\.(Mutex|RWMutex|Map)$
+          msg: mutexes and sync.Map are prohibited; use xsync/v4 concurrent structures or sync/atomic
+        - pattern: ^xsync\..*Mutex.*$
+          pkg: ^github.com/puzpuzpuz/xsync/v4$
+          msg: mutexes are prohibited, including xsync mutexes; use concurrent structures or sync/atomic
+        - pattern: ^(log|slog)\.
+          pkg: ^log(/slog)?$
+          msg: write to the command's streams (cli.Env); hep keeps no logs
+        - pattern: ^(fmt\.Print(f|ln)?|print|println)$
+          msg: write to the command's streams (cli.Env), never the process's
+        - pattern: ^os\.(Stdin|Stdout|Stderr)$
+          msg: use the command's streams (cli.Env); only cmd/hep binds the process's
+        - pattern: ^json\.(Marshal|MarshalIndent|Unmarshal|NewEncoder|NewDecoder)$
+          pkg: ^encoding/json$
+          msg: use sonic at JSON boundaries; json.RawMessage types remain permitted
+        - pattern: ^(os\.(Getenv|LookupEnv|Setenv|Unsetenv|Environ|ExpandEnv|UserHomeDir|UserConfigDir|UserCacheDir)|syscall\.Getenv)$
+          msg: read the environment through the injected config.Source
+        - pattern: ^time\.Sleep$
+          msg: coordinate with contexts, channels, and timers
+  exclusions:
+    generated: strict
+    presets: []
+    rules:
+      - path: ^cmd/hep/main\.go$
+        linters: [forbidigo]
+        text: (os\.(Stdin|Stdout|Stderr)|os\.Environ)
+      - path: ^internal/config/config\.go$
+        linters: [forbidigo]
+        text: os\.Environ
+formatters:
+  enable: [gofumpt, goimports, golines]
+  settings:
+    goimports:
+      local-prefixes: [github.com/hepdevorg/hep-cli]
+    golines:
+      max-len: 120
+  exclusions:
+    generated: strict
+issues:
+  max-issues-per-linter: 0
+  max-same-issues: 0

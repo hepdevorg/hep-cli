@@ -1,0 +1,241 @@
+// Package cli is the hep command tree. Every command reads its environment,
+// streams and credential store from an Env, so tests run the real commands
+// against fixture home directories.
+package cli
+
+import (
+	"context"
+	"errors"
+	"fmt"
+	"io"
+	"strconv"
+	"strings"
+
+	"github.com/bytedance/sonic"
+	"github.com/spf13/cobra"
+	"github.com/spf13/pflag"
+
+	"github.com/hepdevorg/hep-cli/internal/config"
+	"github.com/hepdevorg/hep-cli/internal/credentials"
+	"github.com/hepdevorg/hep-cli/internal/exit"
+)
+
+// Env is everything a command may touch outside its own arguments.
+type Env struct {
+	Stdin  io.Reader
+	Stdout io.Writer
+	Stderr io.Writer
+	// Source is the process environment.
+	Source config.Source
+	// Keyring is the OS credential store.
+	Keyring credentials.Keyring
+	// Terminal reports whether a stream is an interactive terminal.
+	Terminal func(stream any) bool
+}
+
+// New builds the hep command tree for env.
+func New(env *Env) *cobra.Command {
+	root := &cobra.Command{
+		Use:           "hep",
+		Short:         "The hepos command-line client",
+		SilenceUsage:  true,
+		SilenceErrors: true,
+		Args:          noArgs,
+		RunE: func(cmd *cobra.Command, _ []string) error {
+			if show, err := cmd.Flags().GetBool("version"); err == nil && show {
+				return printVersion(cmd)
+			}
+
+			return cmd.Help()
+		},
+	}
+	root.SetIn(env.Stdin)
+	root.SetOut(env.Stdout)
+	root.SetErr(env.Stderr)
+	root.SetFlagErrorFunc(func(_ *cobra.Command, err error) error { return exit.With(exit.Usage, flagError(err)) })
+	root.PersistentFlags().Bool("json", false, "Print machine-readable JSON instead of text (help stays text)")
+	root.Flags().Bool("version", false, "Print the hep version (as `hep version`)")
+	root.CompletionOptions.DisableDefaultCmd = true
+	root.SetHelpCommand(helpCommand())
+
+	root.AddCommand(versionCommand())
+	requireArgs(root)
+
+	return root
+}
+
+// requireArgs gives every command without an argument validator noArgs, so
+// no command falls through to cobra's legacy validation, which echoes
+// unknown arguments.
+func requireArgs(command *cobra.Command) {
+	if command.Args == nil {
+		command.Args = noArgs
+	}
+
+	for _, child := range command.Commands() {
+		requireArgs(child)
+	}
+}
+
+// completionCommands are cobra's hidden shell-completion entry points. They
+// parse arguments outside hep's redaction and print to the process's
+// streams, so hep refuses them; it ships no shell completion.
+var completionCommands = map[string]bool{
+	cobra.ShellCompRequestCmd:       true,
+	cobra.ShellCompNoDescRequestCmd: true,
+}
+
+func refusesCompletion(args []string) bool {
+	for _, arg := range args {
+		if completionCommands[arg] {
+			return true
+		}
+	}
+
+	return false
+}
+
+// helpCommand replaces cobra's help, which ignores topics it cannot find and
+// exits 0; an unknown topic is a usage error here.
+func helpCommand() *cobra.Command {
+	return &cobra.Command{
+		Use:   "help [command]",
+		Short: "Help about any command",
+		Args:  cobra.ArbitraryArgs,
+		RunE: func(cmd *cobra.Command, args []string) error {
+			target, rest, err := cmd.Root().Find(args)
+			if err != nil || len(rest) > 0 {
+				return exit.New(exit.Usage, "unknown help topic; run `hep help` for the list of commands")
+			}
+
+			return target.Help()
+		},
+	}
+}
+
+// Execute runs the command line args and returns the process exit code. An
+// error is printed once, to stderr: as text, or as a JSON object with
+// --json. A cancelled context always ends in exit interrupted.
+func Execute(ctx context.Context, env *Env, args []string) int {
+	root := New(env)
+	root.SetArgs(args)
+
+	var err error
+
+	if refusesCompletion(args) {
+		// cobra's hidden completion handlers would parse and print outside
+		// hep's redaction; never dispatch to them.
+		err = exit.New(exit.Usage, "shell completion is not supported")
+	} else if err = ctx.Err(); err == nil {
+		err = root.ExecuteContext(ctx)
+	}
+
+	if ctx.Err() != nil {
+		if err == nil || errors.Is(err, context.Canceled) {
+			err = exit.New(exit.Interrupted, "interrupted")
+		} else {
+			err = exit.With(exit.Interrupted, fmt.Errorf("interrupted: %w", err))
+		}
+	}
+
+	if err == nil {
+		return int(exit.OK)
+	}
+
+	code := exit.CodeOf(err)
+
+	if jsonRequested(args) {
+		body, marshalErr := sonic.Marshal(map[string]any{
+			"error": map[string]string{"code": code.Name(), "message": err.Error()},
+		})
+		if marshalErr == nil {
+			fmt.Fprintln(env.Stderr, string(body))
+
+			return int(code)
+		}
+	}
+
+	fmt.Fprintln(env.Stderr, "hep:", err)
+
+	return int(code)
+}
+
+// jsonRequested reports whether --json is on, as pflag would read it: the
+// last --json or --json=<bool> before a "--" terminator wins. It scans the
+// raw arguments so even a command that failed to parse reports its error as
+// JSON.
+func jsonRequested(args []string) bool {
+	requested := false
+
+	for _, arg := range args {
+		if arg == "--" {
+			break
+		}
+
+		if arg == "--json" {
+			requested = true
+
+			continue
+		}
+
+		if value, ok := strings.CutPrefix(arg, "--json="); ok {
+			if parsed, err := strconv.ParseBool(value); err == nil {
+				requested = parsed
+			}
+		}
+	}
+
+	return requested
+}
+
+// noArgs refuses positional arguments as a usage error. It never echoes an
+// argument: a person may have pasted a secret in the wrong place.
+func noArgs(cmd *cobra.Command, args []string) error {
+	if len(args) > 0 {
+		return exit.New(exit.Usage, fmt.Sprintf("%s takes no arguments (got %d)", cmd.CommandPath(), len(args)))
+	}
+
+	return nil
+}
+
+// flagError rewrites a flag parsing error so it names the flag but never
+// echoes a value, which may be a secret pasted in the wrong place.
+func flagError(err error) error {
+	if invalid, ok := errors.AsType[*pflag.InvalidValueError](err); ok {
+		return fmt.Errorf("invalid value for --%s", invalid.GetFlag().Name)
+	}
+
+	if missing, ok := errors.AsType[*pflag.ValueRequiredError](err); ok {
+		return fmt.Errorf("flag --%s needs a value", missing.GetFlag().Name)
+	}
+
+	if _, ok := errors.AsType[*pflag.NotExistError](err); ok {
+		// Even the flag's name is not echoed: `--<pasted secret>` is a name.
+		return errors.New("unknown flag; run the command with --help for its flags")
+	}
+
+	if _, ok := errors.AsType[*pflag.InvalidSyntaxError](err); ok {
+		return errors.New("invalid flag syntax")
+	}
+
+	return errors.New("invalid flags")
+}
+
+// jsonOutput reports whether the command was asked for --json.
+func jsonOutput(cmd *cobra.Command) bool {
+	value, err := cmd.Flags().GetBool("json")
+
+	return err == nil && value
+}
+
+// printJSON writes value as one line of JSON to the command's stdout.
+func printJSON(cmd *cobra.Command, value any) error {
+	body, err := sonic.Marshal(value)
+	if err != nil {
+		return err
+	}
+
+	_, err = fmt.Fprintln(cmd.OutOrStdout(), string(body))
+
+	return err
+}
