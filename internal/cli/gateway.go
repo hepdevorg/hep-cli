@@ -139,7 +139,7 @@ func gatewayInstallCommand(env *Env) *cobra.Command {
 			"hep-v1- key in the OS credential store; harnesses read it through `hep gateway token`, so no " +
 			"configuration file holds it (OpenCode, which cannot run a helper, reads a private mode-0600 file). " +
 			"Existing files are backed up before the first change; re-running changes only what differs.",
-		RunE: func(cmd *cobra.Command, _ []string) error { return runInstall(env, cmd, flags) },
+		RunE: func(cmd *cobra.Command, _ []string) error { return runInstall(cmd.Context(), env, cmd, flags) },
 	}
 
 	f := command.Flags()
@@ -152,7 +152,12 @@ func gatewayInstallCommand(env *Env) *cobra.Command {
 	f.BoolVar(&flags.makeDefault, "make-default", false,
 		"Codex: make hepos the default provider instead of a `codex --profile` profile")
 	f.BoolVar(&flags.dryRun, "dry-run", false, "Print the changes as a diff and write nothing")
-	f.BoolVar(&flags.yes, "yes", false, "Do not ask for confirmation; without --harness, install every supported harness")
+	f.BoolVar(
+		&flags.yes,
+		"yes",
+		false,
+		"Do not ask for confirmation; without --harness, install every supported harness",
+	)
 	f.BoolVar(&flags.force, "force", false, "Overwrite managed values you changed since hep wrote them")
 	f.BoolVar(&flags.keyStdin, "key-stdin", false, "Read the hep-v1- key from stdin")
 	f.BoolVar(&flags.allowFile, "allow-file-storage", false,
@@ -161,7 +166,7 @@ func gatewayInstallCommand(env *Env) *cobra.Command {
 	return command
 }
 
-func runInstall(env *Env, cmd *cobra.Command, flags installFlags) error {
+func runInstall(ctx context.Context, env *Env, cmd *cobra.Command, flags installFlags) error {
 	if flags.auth != gateway.AuthKey && flags.auth != gateway.AuthLogin {
 		return exit.New(exit.Usage, "--auth must be key or login")
 	}
@@ -180,7 +185,7 @@ func runInstall(env *Env, cmd *cobra.Command, flags installFlags) error {
 		return err
 	}
 
-	selected, err := run.selectHarnesses(cmd.Context(), flags)
+	selected, err := run.selectHarnesses(ctx, flags)
 	if err != nil {
 		return err
 	}
@@ -190,7 +195,7 @@ func runInstall(env *Env, cmd *cobra.Command, flags installFlags) error {
 		return err
 	}
 
-	models, err := gateway.FetchModels(cmd.Context(), run.service.HTTP, run.profile, key, "hep-cli")
+	models, err := gateway.FetchModels(ctx, run.service.HTTP, run.profile, key, "hep-cli")
 	if err != nil {
 		return err
 	}
@@ -858,7 +863,10 @@ func gatewayTokenCommand(env *Env) *cobra.Command {
 			"stdout is a pipe, never to a terminal.",
 		RunE: func(cmd *cobra.Command, _ []string) error {
 			if _, ok := gateway.LookupHarness(harness); !ok {
-				return exit.New(exit.Usage, "--harness must name the harness asking (omp, claude-code, codex, opencode, pi)")
+				return exit.New(
+					exit.Usage,
+					"--harness must name the harness asking (omp, claude-code, codex, opencode, pi)",
+				)
 			}
 
 			if env.Terminal != nil && env.Terminal(env.Stdout) {

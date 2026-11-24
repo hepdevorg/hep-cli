@@ -150,6 +150,7 @@ func planFile(path string, old *FileRecord, items []Item, force bool, found *con
 	}
 
 	previous := map[string]ValueRecord{}
+
 	if old != nil {
 		for _, value := range old.Values {
 			previous[value.key()] = value
@@ -187,7 +188,7 @@ func planFile(path string, old *FileRecord, items []Item, force bool, found *con
 				value.Previous = &text
 			}
 
-			if value.Prune, err = parentMissing(value, after); err != nil {
+			if value.Prune, err = parentMissing(value, content); err != nil {
 				return nil, nil, layoutError(path, err)
 			}
 		}

@@ -124,7 +124,7 @@ func helpCommand() *cobra.Command {
 // error is printed once, to stderr: as text, or as a JSON object with
 // --json. A cancelled context always ends in exit interrupted.
 func Execute(ctx context.Context, env *Env, args []string) int {
-	root := New(env)
+	root := New(env) //nolint:contextcheck // commands take ctx from ExecuteContext below, via cmd.Context().
 	root.SetArgs(args)
 
 	var err error

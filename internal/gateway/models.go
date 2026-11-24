@@ -46,7 +46,13 @@ const maxModelList = 8 << 20
 // view=harness (hepg#333); until the gateway serves that view it keeps the
 // same entries itself: slugs, plus rows that belong to no slug. A slug takes
 // its facts from its first listed member row.
-func FetchModels(ctx context.Context, client *http.Client, profile Profile, key []byte, harness string) ([]Model, error) {
+func FetchModels(
+	ctx context.Context,
+	client *http.Client,
+	profile Profile,
+	key []byte,
+	harness string,
+) ([]Model, error) {
 	ctx, cancel := context.WithTimeout(ctx, 20*time.Second)
 	defer cancel()
 

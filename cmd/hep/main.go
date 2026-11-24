@@ -48,6 +48,7 @@ func readSecret(prompt string) ([]byte, error) {
 	fmt.Fprint(os.Stderr, prompt)
 
 	secret, err := term.ReadPassword(int(os.Stdin.Fd()))
+
 	fmt.Fprintln(os.Stderr)
 
 	return secret, err

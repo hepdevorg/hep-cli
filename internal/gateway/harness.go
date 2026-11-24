@@ -265,7 +265,13 @@ func planPi(in PlanInput) ([]Item, error) {
 		"models":  models,
 	}
 
-	value, err := item(filepath.Join(piAgentDir(in), "models.json"), KindJSON, provider, "providers", in.Profile.Provider)
+	value, err := item(
+		filepath.Join(piAgentDir(in), "models.json"),
+		KindJSON,
+		provider,
+		"providers",
+		in.Profile.Provider,
+	)
 	if err != nil {
 		return nil, err
 	}
