@@ -1,0 +1,766 @@
+package gateway
+
+import (
+	"bytes"
+	"errors"
+	"fmt"
+	"io/fs"
+	"maps"
+	"os"
+	"path/filepath"
+	"slices"
+	"sort"
+	"strings"
+	"time"
+
+	"github.com/hepdevorg/hep-cli/internal/credentials"
+	"github.com/hepdevorg/hep-cli/internal/edit"
+	"github.com/hepdevorg/hep-cli/internal/exit"
+)
+
+// Change is one file hep will write or remove.
+type Change struct {
+	record *FileRecord
+	Path   string
+	Before []byte
+	After  []byte
+	// Restore names the backup an uninstall restores byte for byte; it is
+	// removed once restored.
+	Restore string
+	Mode    fs.FileMode
+	Existed bool
+	// Delete removes the file (hep created it).
+	Delete bool
+	// Secret changes are never shown in a diff.
+	Secret bool
+	// release ends hep's management of the file (its record goes once
+	// written).
+	release bool
+	// id is the file as planned: apply refuses one that changed since.
+	id fileID
+	// values are the managed values the change touches; a diff shows only
+	// those.
+	values []ValueRecord
+	// backupInfo is the backup a byte-for-byte restore read; it is removed
+	// afterwards only while it is still that file with those bytes.
+	backupInfo fs.FileInfo
+	// journal is the path the file's record is under when it is another
+	// path to the same file (a re-run through a symlink); the record moves
+	// to Path once the write settles.
+	journal string
+}
+
+// planned is the changes of one install or uninstall of one harness.
+type planned struct {
+	records map[string]*FileRecord
+	changes []*Change
+	// kept are backups left in place: their files are not restored byte for
+	// byte.
+	kept []KeptBackup
+}
+
+func (p *planned) add(change *Change) {
+	if change != nil {
+		p.changes = append(p.changes, change)
+	}
+}
+
+// conflicts collects managed values a person changed.
+type conflicts []string
+
+func (c conflicts) err(action string) error {
+	if len(c) == 0 {
+		return nil
+	}
+
+	return exit.New(exit.Conflict, fmt.Sprintf(
+		"%s would overwrite changes made since hep wrote them:\n  %s\nre-run with --force to %s anyway",
+		action, strings.Join(c, "\n  "), action))
+}
+
+func layoutError(path string, err error) error {
+	if errors.Is(err, edit.ErrLayout) {
+		return exit.With(exit.Blocked, fmt.Errorf(
+			"%s defines the hepos provider in a layout hep cannot edit safely (%w); move or remove it by hand",
+			path, err))
+	}
+
+	return fmt.Errorf("%s: %w", path, err)
+}
+
+func describe(path string, v ValueRecord) string {
+	if v.Kind == KindFile {
+		return path
+	}
+
+	return path + " " + strings.Join(v.Path, ".")
+}
+
+// planInstall computes the changes that make the files hold items, against
+// the previous install record (nil on a first install), and the file records
+// to store once applied.
+func planInstall(previous *Install, items []Item, force bool) (*planned, error) {
+	var (
+		order  []string
+		byFile = map[string][]Item{}
+		found  conflicts
+		out    = &planned{records: map[string]*FileRecord{}}
+	)
+
+	for _, item := range items {
+		if _, ok := byFile[item.File]; !ok {
+			order = append(order, item.File)
+		}
+
+		byFile[item.File] = append(byFile[item.File], item)
+	}
+
+	// A previous record is the same file when its path or its resolved
+	// target matches, so a path that now reaches it through another symlink
+	// keeps its record rather than restoring it.
+	matched := map[string]bool{}
+
+	for _, path := range order {
+		old, oldPath, err := previousRecord(previous, path)
+		if err != nil {
+			return nil, err
+		}
+
+		matched[oldPath] = true
+
+		change, record, err := planFile(path, old, byFile[path], force, &found)
+		if err != nil {
+			return nil, err
+		}
+
+		if change != nil && oldPath != "" && oldPath != path {
+			change.journal = oldPath
+		}
+
+		out.records[path] = record
+		out.add(change)
+	}
+
+	// Files of the previous install that hep no longer writes.
+	if previous != nil {
+		for _, path := range sortedFiles(previous) {
+			if matched[path] {
+				continue
+			}
+
+			if err := planRemoval(path, previous.Files[path], force, &found, out); err != nil {
+				return nil, err
+			}
+		}
+	}
+
+	if err := found.err("install"); err != nil {
+		return nil, err
+	}
+
+	return out, nil
+}
+
+// previousRecord is previous's record of the file path names, by path or by
+// resolved target, and the path it is recorded under ("" when none).
+func previousRecord(previous *Install, path string) (*FileRecord, string, error) {
+	if previous == nil {
+		return nil, "", nil
+	}
+
+	if old := previous.Files[path]; old != nil {
+		return old, path, nil
+	}
+
+	target, err := resolve(path)
+	if err != nil {
+		return nil, "", err
+	}
+
+	for _, other := range sortedFiles(previous) {
+		record := previous.Files[other]
+		if record.Target == target {
+			return record, other, nil
+		}
+
+		if resolved, err := resolve(other); err == nil && resolved == target {
+			return record, other, nil
+		}
+	}
+
+	return nil, "", nil
+}
+
+func planFile(path string, old *FileRecord, items []Item, force bool, found *conflicts) (*Change, *FileRecord, error) {
+	// A credential file must stay private even when hep leaves it as it is.
+	for _, item := range items {
+		if item.Secret {
+			if err := privateFileError(path); err != nil {
+				return nil, nil, err
+			}
+
+			break
+		}
+	}
+
+	id, err := identify(path)
+	if err != nil {
+		return nil, nil, err
+	}
+
+	if err = movedTarget(path, old, id.target); err != nil {
+		return nil, nil, err
+	}
+
+	content, exists, mode, err := readFile(path)
+	if err != nil {
+		return nil, nil, err
+	}
+
+	record := &FileRecord{Existed: exists, Mode: mode}
+	if old != nil {
+		record.Existed, record.Backup, record.CreatedDirs, record.Mode = old.Existed, old.Backup, old.CreatedDirs, old.Mode
+		record.Written, record.Pristine, record.BackupHash = old.Written, old.Pristine, old.BackupHash
+	}
+
+	record.Target = id.target
+
+	if !exists {
+		mode = items[0].Mode
+		if mode == 0 {
+			mode = 0o600
+		}
+	}
+
+	if record.Mode == 0 {
+		record.Mode = mode
+	}
+
+	previous := map[string]ValueRecord{}
+
+	if old != nil {
+		for _, value := range old.Values {
+			previous[value.key()] = value
+		}
+	}
+
+	after := content
+	secret := false
+
+	for _, item := range items {
+		value := item.record()
+		secret = secret || item.Secret
+
+		current, present, err := getValue(value, after)
+		if err != nil {
+			return nil, nil, layoutError(path, err)
+		}
+
+		if prior, ok := previous[value.key()]; ok {
+			value.Previous, value.Prune = prior.Previous, prior.Prune
+			if (!present || digest(current) != prior.Hash) && !force {
+				*found = append(*found, describe(path, value)+" (edited)")
+			}
+
+			delete(previous, value.key())
+		} else {
+			if present && item.Secret && !force {
+				if desired, err := canonical(value, item.Value); err != nil || !bytes.Equal(desired, current) {
+					*found = append(*found, describe(path, value)+" (holds another credential)")
+				}
+			}
+
+			if present && !item.Secret {
+				text := string(current)
+				value.Previous = &text
+			}
+
+			if value.Prune, err = parentMissing(value, content); err != nil {
+				return nil, nil, layoutError(path, err)
+			}
+		}
+
+		if after, err = setValue(value, after, item.Value); err != nil {
+			return nil, nil, layoutError(path, err)
+		}
+
+		written, _, err := getValue(value, after)
+		if err != nil {
+			return nil, nil, layoutError(path, err)
+		}
+
+		value.Hash = digest(written)
+		record.Values = append(record.Values, value)
+	}
+
+	// Values hep managed before but no longer writes go back to what they were.
+	values := record.Values
+
+	for _, key := range slices.Sorted(maps.Keys(previous)) {
+		stale := previous[key]
+		if after, err = restoreValue(path, stale, after, force, found); err != nil {
+			return nil, nil, err
+		}
+
+		values = append(values[:len(values):len(values)], stale)
+	}
+
+	if exists && bytes.Equal(after, content) {
+		return nil, record, nil
+	}
+
+	return &Change{
+		record: record, Path: path, Before: content, After: after, Mode: mode, Existed: exists, Secret: secret,
+		id: id, values: values,
+	}, record, nil
+}
+
+// canonical is the canonical form of value as hep would write it.
+func canonical(value ValueRecord, raw []byte) ([]byte, error) {
+	if value.Kind == KindFile {
+		return raw, nil
+	}
+
+	var empty []byte
+
+	written, err := setValue(value, empty, raw)
+	if err != nil {
+		return nil, err
+	}
+
+	current, _, err := getValue(value, written)
+
+	return current, err
+}
+
+// restoreValue puts back what value replaced, unless a person changed it
+// since (then it is a conflict, or with force restored anyway).
+func restoreValue(path string, value ValueRecord, content []byte, force bool, found *conflicts) ([]byte, error) {
+	current, present, err := getValue(value, content)
+	if err != nil {
+		return nil, layoutError(path, err)
+	}
+
+	if !present {
+		// Gone is fine when there was nothing before hep; otherwise the
+		// person removed a value hep would restore.
+		if value.Previous == nil {
+			return content, nil
+		}
+
+		if !force {
+			*found = append(*found, describe(path, value)+" (removed)")
+
+			return content, nil
+		}
+	} else if digest(current) != value.Hash && !force {
+		*found = append(*found, describe(path, value)+" (edited)")
+
+		return content, nil
+	}
+
+	if value.Previous != nil {
+		content, err = setValue(value, content, []byte(*value.Previous))
+	} else {
+		content, err = deleteValue(value, content)
+	}
+
+	if err != nil {
+		return nil, layoutError(path, err)
+	}
+
+	return content, nil
+}
+
+// planUninstall computes the changes that remove an install.
+func planUninstall(install *Install, force bool) (*planned, error) {
+	var found conflicts
+
+	out := &planned{}
+
+	for _, path := range sortedFiles(install) {
+		if err := planRemoval(path, install.Files[path], force, &found, out); err != nil {
+			return nil, err
+		}
+	}
+
+	if err := found.err("uninstall"); err != nil {
+		return nil, err
+	}
+
+	return out, nil
+}
+
+// planRemoval plans the end of hep's management of one file. A file still
+// exactly as hep last wrote it gets its backup back byte for byte (or is
+// removed when hep created it); a file that existed before hep and is gone
+// is drift, recreated from its backup with force; otherwise each managed
+// value is restored on its own and the backup is kept.
+func planRemoval(path string, record *FileRecord, force bool, found *conflicts, out *planned) error {
+	change, err := removal(path, record, force, found)
+	if err != nil {
+		return err
+	}
+
+	out.add(change)
+
+	if record.Backup == "" || (change != nil && change.Restore != "") {
+		return nil
+	}
+
+	if _, err = os.Lstat(record.Backup); err == nil {
+		out.kept = append(out.kept, KeptBackup{File: path, Backup: record.Backup})
+	}
+
+	return nil
+}
+
+// movedTarget refuses a path that now names another file than the one hep
+// changed: changing either, or binding the other's backup to it, could lose
+// someone's configuration. --force does not override it.
+func movedTarget(path string, record *FileRecord, target string) error {
+	if record == nil || record.Target == "" || record.Target == target {
+		return nil
+	}
+
+	message := fmt.Sprintf("%s now resolves to %s, not to %s, which hep changed; nothing was changed", path,
+		target, record.Target)
+	if record.Backup != "" {
+		message += " and its backup " + record.Backup + " stays"
+	}
+
+	return exit.New(exit.Conflict, message+". Point the path back, or restore the file by hand")
+}
+
+func removal(path string, record *FileRecord, force bool, found *conflicts) (*Change, error) {
+	id, err := identify(path)
+	if err != nil {
+		return nil, err
+	}
+
+	if err = movedTarget(path, record, id.target); err != nil {
+		return nil, err
+	}
+
+	content, exists, mode, err := readFile(path)
+	if err != nil {
+		return nil, err
+	}
+
+	secret := false
+	for _, value := range record.Values {
+		secret = secret || value.Secret
+	}
+
+	change := &Change{
+		record: record, Path: path, Before: content, Mode: mode, Existed: exists, Secret: secret, release: true,
+		id: id, values: record.Values,
+	}
+
+	var (
+		backup     []byte
+		backupInfo fs.FileInfo
+	)
+
+	if record.Existed && record.Backup != "" && (!exists || (record.Pristine && digest(content) == record.Written)) {
+		backup, backupInfo, err = readBackup(record.Backup, record.BackupHash)
+		if errors.Is(err, errBackupChanged) {
+			return nil, exit.New(exit.Conflict, record.Backup+" is no longer the backup hep took (it changed, or "+
+				"is not a regular file); nothing was changed. Restore "+path+" from it by hand, or remove it to "+
+				"restore hep's values one by one")
+		}
+
+		if err != nil {
+			return nil, err
+		}
+	}
+
+	hasBackup := backupInfo != nil
+	change.backupInfo = backupInfo
+
+	if !exists {
+		if !hasBackup {
+			return nil, nil
+		}
+
+		if !force {
+			*found = append(*found, path+" (removed; --force recreates it from "+record.Backup+")")
+
+			return nil, nil
+		}
+
+		change.After, change.Restore, change.Mode = backup, record.Backup, record.Mode
+
+		return change, nil
+	}
+
+	if record.Pristine && digest(content) == record.Written {
+		if !record.Existed {
+			change.Delete = true
+
+			return change, nil
+		}
+
+		if hasBackup {
+			change.After, change.Restore = backup, record.Backup
+
+			return change, nil
+		}
+	}
+
+	after := content
+	for _, value := range record.Values {
+		if after, err = restoreValue(path, value, after, force, found); err != nil {
+			return nil, err
+		}
+	}
+
+	if !record.Existed && emptyDocument(after) {
+		change.Delete = true
+
+		return change, nil
+	}
+
+	if bytes.Equal(after, content) {
+		return nil, nil
+	}
+
+	change.After = after
+
+	return change, nil
+}
+
+func emptyDocument(content []byte) bool {
+	trimmed := strings.TrimSpace(string(content))
+
+	return trimmed == "" || trimmed == "{}"
+}
+
+func sortedFiles(install *Install) []string {
+	paths := make([]string, 0, len(install.Files))
+	for path := range install.Files {
+		paths = append(paths, path)
+	}
+
+	sort.Strings(paths)
+
+	return paths
+}
+
+// errStale is a file that changed between planning and writing.
+var errStale = exit.New(exit.Conflict, "changed after hep read it; nothing was written to it. Re-run the command")
+
+// applyChanges writes changes one file at a time. Before each write the
+// manifest records it as pending, with the backup it takes, so a failure at
+// any point leaves a manifest the next load settles: hep's values are never
+// taken for a person's, and no backup is left unrecorded.
+func (m *Manifest) applyChanges(dir string, install *Install, changes []*Change, now time.Time) error {
+	for _, change := range changes {
+		if err := m.applyChange(dir, install, change, now); err != nil {
+			return fmt.Errorf("%s: %w", change.Path, err)
+		}
+	}
+
+	return nil
+}
+
+func (m *Manifest) applyChange(dir string, install *Install, change *Change, now time.Time) error {
+	record := change.record
+	pending := &Pending{
+		From: fileHash(change.Before, change.Existed), To: fileHash(change.After, !change.Delete),
+		Target: change.id.target,
+	}
+
+	if change.release {
+		// Only a byte-for-byte restore makes the backup redundant; otherwise
+		// it stays (planRemoval reports it as kept).
+		pending.Removes = change.Restore
+	} else {
+		// Only a person's file is backed up, once, and never a secret: a new
+		// file hep creates (O_EXCL), whose hash uninstall checks.
+		if record.Existed && record.Backup == "" && change.Existed && !change.Secret {
+			backup, err := backupName(change.Path, now)
+			if err != nil {
+				return err
+			}
+
+			record.Backup, record.BackupHash, pending.Creates = backup, digest(change.Before), backup
+		}
+
+		if !change.Existed && len(record.CreatedDirs) == 0 {
+			missing, err := missingDirs(filepath.Dir(change.Path))
+			if err != nil {
+				return err
+			}
+
+			record.CreatedDirs = missing
+		}
+
+		// The backup restores the file byte for byte only while nobody else
+		// changed it between hep's writes.
+		record.Pristine = record.Written == "" || (record.Pristine && pending.From == record.Written)
+		record.Written = pending.To
+		pending.Next = record
+	}
+
+	// The pending write goes on the file's existing record, so there is one
+	// record per file even before the write settles.
+	key := change.Path
+	if change.journal != "" {
+		key, pending.Moves = change.journal, change.Path
+	}
+
+	current := install.Files[key]
+	if current == nil {
+		current = &FileRecord{Existed: change.Existed}
+		install.Files[key] = current
+	}
+
+	current.Pending = pending
+
+	if err := m.save(dir); err != nil {
+		return err
+	}
+
+	created, err := applyOne(change, pending.Creates)
+	if err != nil {
+		// A write that landed but may not be durable stays pending: the next
+		// load settles it from the file. Anything else failed before the file
+		// changed.
+		if errors.Is(err, errNotDurable) {
+			return err
+		}
+
+		m.abandon(install, key, created)
+
+		return errors.Join(err, m.save(dir))
+	}
+
+	m.adopt(install, key, pending)
+
+	if pending.Removes != "" {
+		m.orphans = append(m.orphans, orphan{
+			file: change.Path, path: pending.Removes, hash: record.BackupHash, info: change.backupInfo,
+		})
+	}
+
+	return nil
+}
+
+// applyOne writes one file once it is still exactly as planned (the same
+// target, file, mode and bytes), after taking backup (when not empty), and
+// reports whether it created the backup.
+func applyOne(change *Change, backup string) (created bool, err error) {
+	id, err := identify(change.Path)
+	if err != nil {
+		return false, err
+	}
+
+	if !id.same(change.id) {
+		return false, errStale
+	}
+
+	current, exists, _, err := readFile(change.Path)
+	if err != nil {
+		return false, err
+	}
+
+	if exists != change.Existed || !bytes.Equal(current, change.Before) {
+		return false, errStale
+	}
+
+	if change.Delete {
+		if err = removeFile(change.Path); err != nil {
+			return false, err
+		}
+
+		removeEmptyDirs(change.record.CreatedDirs)
+
+		return false, nil
+	}
+
+	// A failed backup leaves no file of hep's: writeBackup creates its file
+	// exclusively and removes it on failure.
+	if backup != "" {
+		if err = writeBackup(backup, change.Before, change.Mode); err != nil {
+			return false, fmt.Errorf("back up: %w", err)
+		}
+
+		created = true
+	}
+
+	if !change.Existed {
+		if _, err = makeDirs(filepath.Dir(change.Path)); err != nil {
+			return created, err
+		}
+	}
+
+	if change.Secret {
+		if err = credentials.WritePrivateFile(change.Path, change.After); err != nil {
+			return created, err
+		}
+
+		return created, notDurable(syncDir(filepath.Dir(change.Path)))
+	}
+
+	return created, writeFile(change.Path, change.After, change.Mode)
+}
+
+// claimed lists the values of items another install (another environment's)
+// already manages: taking them over would leave two installs restoring the
+// same setting. Files compare by their resolved targets, so paths that alias
+// one file through symlinks are one file.
+func claimed(manifest *Manifest, key string, items []Item) ([]string, error) {
+	var found []string
+
+	targets := make(map[string]string, len(items))
+
+	for _, it := range items {
+		if _, ok := targets[it.File]; ok {
+			continue
+		}
+
+		target, err := resolve(it.File)
+		if err != nil {
+			return nil, err
+		}
+
+		targets[it.File] = target
+	}
+
+	for _, other := range manifest.sortedKeys() {
+		install := manifest.Installs[other]
+		if other == key {
+			continue
+		}
+
+		for _, path := range sortedFiles(install) {
+			record := install.Files[path]
+			theirs := map[string]bool{path: true, record.Target: true}
+
+			if target, err := resolve(path); err == nil {
+				theirs[target] = true
+			}
+
+			for _, it := range items {
+				if !theirs[it.File] && !theirs[targets[it.File]] {
+					continue
+				}
+
+				want := it.record().key()
+
+				for _, value := range record.Values {
+					if value.key() == want {
+						found = append(
+							found,
+							fmt.Sprintf("%s (installed by `hep gateway install --env %s --harness %s`)",
+								describe(it.File, value), install.Env, install.Harness),
+						)
+					}
+				}
+			}
+		}
+	}
+
+	return found, nil
+}

@@ -31,6 +31,13 @@ type Env struct {
 	Keyring credentials.Keyring
 	// Terminal reports whether a stream is an interactive terminal.
 	Terminal func(stream any) bool
+	// ReadSecret prompts on the terminal and reads a line without echo.
+	ReadSecret func(prompt string) ([]byte, error)
+	// Executable is this program's path; Getwd the working directory.
+	Executable func() (string, error)
+	Getwd      func() (string, error)
+	// Gateway overrides hepos Gateway dependencies in tests; nil in hep.
+	Gateway *GatewayHooks
 }
 
 // New builds the hep command tree for env.
@@ -58,7 +65,7 @@ func New(env *Env) *cobra.Command {
 	root.CompletionOptions.DisableDefaultCmd = true
 	root.SetHelpCommand(helpCommand())
 
-	root.AddCommand(versionCommand())
+	root.AddCommand(versionCommand(), gatewayCommand(env))
 	requireArgs(root)
 
 	return root
@@ -117,7 +124,7 @@ func helpCommand() *cobra.Command {
 // error is printed once, to stderr: as text, or as a JSON object with
 // --json. A cancelled context always ends in exit interrupted.
 func Execute(ctx context.Context, env *Env, args []string) int {
-	root := New(env)
+	root := New(env) //nolint:contextcheck // commands take ctx from ExecuteContext below, via cmd.Context().
 	root.SetArgs(args)
 
 	var err error

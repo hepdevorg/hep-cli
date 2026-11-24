@@ -1,0 +1,1154 @@
+package cli
+
+import (
+	"bufio"
+	"bytes"
+	"context"
+	"errors"
+	"fmt"
+	"io"
+	"io/fs"
+	"net/http"
+	"os"
+	"path/filepath"
+	"slices"
+	"strconv"
+	"strings"
+
+	"github.com/spf13/cobra"
+
+	"github.com/hepdevorg/hep-cli/internal/credentials"
+	"github.com/hepdevorg/hep-cli/internal/exit"
+	"github.com/hepdevorg/hep-cli/internal/gateway"
+)
+
+// GatewayHooks replaces hepos Gateway dependencies in tests.
+type GatewayHooks struct {
+	// Profile replaces the compiled-in environments (a local test gateway).
+	Profile func(name string) (gateway.Profile, error)
+	// Run replaces running harness binaries for version detection.
+	Run  gateway.Runner
+	HTTP *http.Client
+}
+
+// maxKey bounds a key read from stdin or the prompt.
+const maxKey = 4 << 10
+
+func gatewayCommand(env *Env) *cobra.Command {
+	command := &cobra.Command{
+		Use:   "gateway",
+		Short: "Connect coding harnesses to hepos Gateway",
+		Long: "Install hepos Gateway as a model provider in coding harnesses (omp, Claude Code, Codex, OpenCode, " +
+			"Pi), show what is installed, and remove it again.",
+		RunE: func(cmd *cobra.Command, _ []string) error { return cmd.Help() },
+	}
+
+	command.AddCommand(
+		gatewayInstallCommand(env),
+		gatewayUninstallCommand(env),
+		gatewayStatusCommand(env),
+		gatewayTokenCommand(env),
+	)
+
+	return command
+}
+
+// gatewayRun is the shared state of one gateway command.
+type gatewayRun struct {
+	env     *Env
+	cmd     *cobra.Command
+	service *gateway.Service
+	profile gateway.Profile
+}
+
+func newGatewayRun(env *Env, cmd *cobra.Command, envName string) (*gatewayRun, error) {
+	lookup := gateway.LookupProfile
+	if env.Gateway != nil && env.Gateway.Profile != nil {
+		lookup = env.Gateway.Profile
+	}
+
+	profile, err := lookup(envName)
+	if err != nil {
+		return nil, exit.With(exit.Usage, err)
+	}
+
+	self, cwd := "hep", ""
+	if env.Executable != nil {
+		if self, err = env.Executable(); err != nil {
+			return nil, err
+		}
+	}
+
+	if env.Getwd != nil {
+		if cwd, err = env.Getwd(); err != nil {
+			return nil, err
+		}
+	}
+
+	service, err := gateway.NewService(env.Source, env.Keyring, self, cwd)
+	if err != nil {
+		return nil, err
+	}
+
+	if env.Gateway != nil {
+		if env.Gateway.Run != nil {
+			service.Run = env.Gateway.Run
+		}
+
+		if env.Gateway.HTTP != nil {
+			service.HTTP = env.Gateway.HTTP
+		}
+	}
+
+	return &gatewayRun{env: env, cmd: cmd, service: service, profile: profile}, nil
+}
+
+func (r *gatewayRun) interactive() bool {
+	return r.env.Terminal != nil && r.env.Terminal(r.env.Stdin)
+}
+
+func (r *gatewayRun) out() io.Writer { return r.cmd.OutOrStdout() }
+
+func (r *gatewayRun) errOut() io.Writer { return r.cmd.ErrOrStderr() }
+
+// home shortens paths under the home directory for display.
+func (r *gatewayRun) home(path string) string {
+	home, err := r.env.Source.Home()
+	if err == nil {
+		if rel, ok := strings.CutPrefix(path, home+string(filepath.Separator)); ok {
+			return "~/" + rel
+		}
+	}
+
+	return path
+}
+
+// ---------------------------------------------------------------- install
+
+type installFlags struct {
+	envName, auth, scope     string
+	harnesses                []string
+	makeDefault, dryRun, yes bool
+	force, keyStdin          bool
+	allowFile                bool
+	// openCodeKeyFile accepts OpenCode's plaintext key file.
+	openCodeKeyFile bool
+}
+
+func gatewayInstallCommand(env *Env) *cobra.Command {
+	var flags installFlags
+
+	command := &cobra.Command{
+		Use:   "install",
+		Short: "Install hepos Gateway as a provider in the harnesses you pick",
+		Long: "Writes each picked harness's provider configuration for hepos Gateway. Key mode stores your " +
+			"hep-v1- key in the OS credential store; harnesses read it through `hep gateway token`, so no " +
+			"configuration file holds it (OpenCode, which cannot run a helper, reads a private mode-0600 file " +
+			"and needs --opencode-key-file). " +
+			"Existing files are backed up before the first change; re-running changes only what differs.",
+		RunE: func(cmd *cobra.Command, _ []string) error { return runInstall(cmd.Context(), env, cmd, flags) },
+	}
+
+	f := command.Flags()
+	f.StringVar(&flags.envName, "env", gateway.DefaultEnv, "hepos environment: qa or prod")
+	f.StringSliceVar(&flags.harnesses, "harness", nil,
+		"Harnesses to install (omp, claude-code, codex, opencode, pi); default: pick interactively")
+	f.StringVar(&flags.auth, "auth", gateway.AuthKey, "How harnesses authenticate: key (login arrives with hepg#331)")
+	f.StringVar(&flags.scope, "scope", gateway.ScopeUser,
+		"Claude Code settings scope: user (~/.claude) or project (.claude/settings.local.json here)")
+	f.BoolVar(&flags.makeDefault, "make-default", false,
+		"Codex: make hepos the default provider instead of a `codex --profile` profile")
+	f.BoolVar(&flags.dryRun, "dry-run", false, "Print the changes as a diff and write nothing")
+	f.BoolVar(
+		&flags.yes,
+		"yes",
+		false,
+		"Do not ask for confirmation; without --harness, install every supported harness",
+	)
+	f.BoolVar(&flags.force, "force", false, "Overwrite managed values you changed since hep wrote them")
+	f.BoolVar(&flags.keyStdin, "key-stdin", false, "Read the hep-v1- key from stdin")
+	f.BoolVar(&flags.allowFile, "allow-file-storage", false,
+		"Without an OS credential store, keep the key in a private mode-0600 file")
+	f.BoolVar(&flags.openCodeKeyFile, "opencode-key-file", false,
+		"Let OpenCode, which cannot run a key helper, read the key from a plaintext mode-0600 file "+
+			"(required whenever hep writes that file)")
+
+	return command
+}
+
+func runInstall(ctx context.Context, env *Env, cmd *cobra.Command, flags installFlags) error {
+	if flags.auth != gateway.AuthKey && flags.auth != gateway.AuthLogin {
+		return exit.New(exit.Usage, "--auth must be key or login")
+	}
+
+	if flags.scope != gateway.ScopeUser && flags.scope != gateway.ScopeProject {
+		return exit.New(exit.Usage, "--scope must be user or project")
+	}
+
+	if flags.auth == gateway.AuthLogin {
+		return exit.New(exit.Blocked, "login mode needs harness sign-in on hepos Gateway (hepg#331, accounts#87), "+
+			"which is not available yet; use --auth key")
+	}
+
+	run, err := newGatewayRun(env, cmd, flags.envName)
+	if err != nil {
+		return err
+	}
+
+	selected, detected, err := run.selectHarnesses(ctx, flags)
+	if err != nil {
+		return err
+	}
+
+	// A pasted key is read before the lock: a prompt must not hold it.
+	key, stored, err := run.gatewayKey(flags.keyStdin)
+	if err != nil {
+		return err
+	}
+
+	// The lock covers the stored key and the installs, planning, confirmation
+	// and apply, so no other hep (an uninstall --logout, another key) changes
+	// the key, the files or the manifest in between.
+	if !flags.dryRun {
+		unlock, err := run.service.Lock()
+		if err != nil {
+			return err
+		}
+
+		defer unlock()
+
+		if !flags.keyStdin {
+			if err = run.keyUnchanged(key, stored); err != nil {
+				return err
+			}
+		}
+	}
+
+	selected, refreshed, err := run.refreshOpenCode(selected, detected, key)
+	if err != nil {
+		return err
+	}
+
+	if refreshed && !flags.openCodeKeyFile {
+		return exit.New(exit.Usage, "OpenCode's key file needs the new key; re-run with --opencode-key-file "+
+			"or uninstall OpenCode (hep gateway uninstall --harness opencode --env "+run.profile.Name+")")
+	}
+
+	if err = requireKeyFileOptIn(selected, flags); err != nil {
+		return err
+	}
+
+	models, skipped, err := gateway.FetchModels(ctx, run.service.HTTP, run.profile, key, "hep-cli")
+	if err != nil {
+		return err
+	}
+
+	for _, id := range skipped {
+		fmt.Fprintf(run.errOut(), "hep: skipped a model with an invalid ID: %q\n", id)
+	}
+
+	plan, err := run.service.PlanInstall(ctx, gateway.InstallRequest{
+		Profile: run.profile, Auth: flags.auth, Scope: flags.scope, Harnesses: selected, Models: models,
+		Key: key, MakeDefault: flags.makeDefault, Force: flags.force,
+	})
+	if err != nil {
+		return err
+	}
+
+	if flags.dryRun {
+		return run.printInstallPlan(plan, true)
+	}
+
+	if plan.Changed() && run.interactive() && !flags.yes {
+		run.printSummary(plan.Plans)
+
+		ok, err := run.confirm("Write these changes?")
+		if err != nil {
+			return err
+		}
+
+		if !ok {
+			return exit.New(exit.OK, "cancelled; nothing was changed")
+		}
+	}
+
+	if !stored {
+		location, err := run.service.Store.Save(run.profile.CredentialName(), key, flags.allowFile)
+		if err != nil {
+			return err
+		}
+
+		if location == credentials.InFile {
+			fmt.Fprintln(run.errOut(), "hep: the key is in a private mode-0600 file (no OS credential store).")
+		}
+	}
+
+	if err = run.service.Apply(plan); err != nil {
+		return err
+	}
+
+	run.printKept(plan.Plans)
+
+	return run.printInstallPlan(plan, false)
+}
+
+// selectHarnesses resolves --harness, or asks, or (with --yes) takes every
+// supported harness on PATH (OpenCode only with --opencode-key-file). It
+// also returns every detected harness.
+func (r *gatewayRun) selectHarnesses(
+	ctx context.Context,
+	flags installFlags,
+) (selected, detected []gateway.Detected, err error) {
+	detected = r.service.Detect(ctx)
+
+	switch {
+	case len(flags.harnesses) > 0:
+		for _, name := range flags.harnesses {
+			harness, ok := gateway.LookupHarness(strings.TrimSpace(name))
+			if !ok {
+				return nil, nil, exit.New(
+					exit.Usage,
+					"unknown harness; choose from omp, claude-code, codex, opencode, pi",
+				)
+			}
+
+			for _, d := range detected {
+				if d.ID != harness.ID {
+					continue
+				}
+
+				if err := supported(d, flags.auth); err != nil {
+					return nil, nil, err
+				}
+
+				selected = append(selected, d)
+			}
+		}
+	case r.interactive() && !flags.yes:
+		installed, err := r.service.Installed(r.profile)
+		if err != nil {
+			return nil, nil, err
+		}
+
+		if selected, err = r.pick(detected, installed, flags); err != nil {
+			return nil, nil, err
+		}
+	case !flags.yes:
+		return nil, nil, exit.New(exit.Usage, "name the harnesses with --harness, use --yes for every supported one, "+
+			"or run in a terminal to pick them")
+	default:
+		for _, d := range detected {
+			if d.Supports(flags.auth) && (d.ID != openCode || flags.openCodeKeyFile) {
+				selected = append(selected, d)
+			}
+		}
+
+		if len(selected) == 0 {
+			return nil, nil, exit.New(exit.NotFound, "no supported harness found on PATH")
+		}
+	}
+
+	if err := requireKeyFileOptIn(selected, flags); err != nil {
+		return nil, nil, err
+	}
+
+	return selected, detected, nil
+}
+
+// openCode is OpenCode's harness ID.
+const openCode = "opencode"
+
+func containsDetected(harnesses []gateway.Detected, id string) bool {
+	for _, d := range harnesses {
+		if d.ID == id {
+			return true
+		}
+	}
+
+	return false
+}
+
+// refreshOpenCode adds OpenCode when it is installed for the environment and
+// its key file lacks key: a new key, or one an earlier run stored but failed
+// to write there. added reports that it did.
+func (r *gatewayRun) refreshOpenCode(
+	selected, detected []gateway.Detected,
+	key []byte,
+) (_ []gateway.Detected, added bool, _ error) {
+	if containsDetected(selected, openCode) {
+		return selected, false, nil
+	}
+
+	installs, err := r.service.Installed(r.profile)
+	if err != nil {
+		return nil, false, err
+	}
+
+	for _, install := range installs {
+		if install.Harness != openCode || !gateway.OpenCodeKeyStale(install, r.credentialsDir(), r.profile, key) {
+			continue
+		}
+
+		for _, d := range detected {
+			if d.ID == openCode {
+				return append(selected, d), true, nil
+			}
+		}
+	}
+
+	return selected, false, nil
+}
+
+func (r *gatewayRun) credentialsDir() string { return filepath.Join(r.service.Dir, "credentials") }
+
+// errOpenCodeOptIn refuses OpenCode without --opencode-key-file.
+var errOpenCodeOptIn = exit.New(exit.Usage, "OpenCode cannot run a key helper, so hep keeps its key in a "+
+	"plaintext mode-0600 file; pass --opencode-key-file to accept that, or leave OpenCode out")
+
+// requireKeyFileOptIn refuses a selection with OpenCode without the opt-in.
+func requireKeyFileOptIn(selected []gateway.Detected, flags installFlags) error {
+	if !flags.openCodeKeyFile && containsDetected(selected, openCode) {
+		return errOpenCodeOptIn
+	}
+
+	return nil
+}
+
+func supported(d gateway.Detected, auth string) error {
+	switch {
+	case !d.Found:
+		return exit.New(exit.NotFound, d.Name+" ("+d.Binary+") is not on PATH")
+	case !d.Known:
+		return exit.New(exit.Blocked, "could not read "+d.Name+"'s version (`"+d.Binary+" --version`)")
+	case !d.Supports(auth):
+		return exit.New(exit.Blocked, fmt.Sprintf("%s %s is too old; hep needs %s or later",
+			d.Name, d.Version, d.Min(auth)))
+	}
+
+	return nil
+}
+
+// pick is the interactive multi-select. OpenCode starts unticked, and cannot
+// be ticked, without --opencode-key-file.
+func (r *gatewayRun) pick(
+	detected []gateway.Detected,
+	installed []*gateway.Install,
+	flags installFlags,
+) ([]gateway.Detected, error) {
+	ticked := make([]bool, len(detected))
+	for i, d := range detected {
+		ticked[i] = d.Supports(flags.auth) && (d.ID != openCode || flags.openCodeKeyFile)
+	}
+
+	state := map[string]string{}
+
+	for _, install := range installed {
+		label := "installed"
+		if len(gateway.Drift(install)) > 0 {
+			label = "installed, modified by you"
+		} else if install.HepVersion != "" && install.HepVersion != versionString() {
+			label = "installed by hep " + install.HepVersion + ", outdated"
+		}
+
+		state[install.Harness] = label
+	}
+
+	reader := bufio.NewReader(r.env.Stdin)
+	w := r.errOut()
+
+	for {
+		fmt.Fprintf(w, "Connect these harnesses to %s (%s):\n", r.profile.Display, r.profile.Provider)
+
+		for i, d := range detected {
+			fmt.Fprintf(w, "  %d. %s\n", i+1, pickLine(d, ticked[i], state[d.ID], flags.auth))
+		}
+
+		fmt.Fprint(w, "Type numbers to toggle (e.g. \"2 4\"), Enter to continue, q to cancel: ")
+
+		line, err := reader.ReadString('\n')
+		if err != nil && !errors.Is(err, io.EOF) {
+			return nil, err
+		}
+
+		answer := strings.TrimSpace(line)
+
+		switch {
+		case answer == "q" || (answer == "" && errors.Is(err, io.EOF) && line == ""):
+			return nil, exit.New(exit.Usage, "cancelled; nothing was changed")
+		case answer == "":
+			var selected []gateway.Detected
+
+			for i, d := range detected {
+				if ticked[i] {
+					selected = append(selected, d)
+				}
+			}
+
+			if len(selected) == 0 {
+				fmt.Fprintln(w, "Tick at least one harness, or q to cancel.")
+
+				continue
+			}
+
+			return selected, nil
+		}
+
+		for field := range strings.FieldsSeq(strings.ReplaceAll(answer, ",", " ")) {
+			n, convErr := strconv.Atoi(field)
+			if convErr != nil || n < 1 || n > len(detected) {
+				fmt.Fprintln(w, "Numbers between 1 and", len(detected), "only.")
+
+				continue
+			}
+
+			if err := supported(detected[n-1], flags.auth); err != nil {
+				fmt.Fprintln(w, err)
+
+				continue
+			}
+
+			if !ticked[n-1] && detected[n-1].ID == openCode && !flags.openCodeKeyFile {
+				fmt.Fprintln(w, errOpenCodeOptIn)
+
+				continue
+			}
+
+			ticked[n-1] = !ticked[n-1]
+		}
+	}
+}
+
+func pickLine(d gateway.Detected, ticked bool, state, auth string) string {
+	box := "[ ]"
+	if ticked {
+		box = "[x]"
+	}
+
+	switch {
+	case !d.Found:
+		return " -  " + d.Name + ": not found on PATH"
+	case !d.Known:
+		return " -  " + d.Name + ": version unknown"
+	case !d.Supports(auth):
+		return fmt.Sprintf(" -  %s %s: needs %s or later", d.Name, d.Version, d.Min(auth))
+	}
+
+	line := box + " " + d.Name + " " + d.Version.String()
+	if state != "" {
+		line += " (" + state + ")"
+	}
+
+	if d.Note != "" {
+		line += ": " + d.Note
+	}
+
+	return line
+}
+
+func (r *gatewayRun) confirm(question string) (bool, error) {
+	fmt.Fprint(r.errOut(), question+" [y/N] ")
+
+	line, err := bufio.NewReader(r.env.Stdin).ReadString('\n')
+	if err != nil && !errors.Is(err, io.EOF) {
+		return false, err
+	}
+
+	answer := strings.ToLower(strings.TrimSpace(line))
+
+	return answer == "y" || answer == "yes", nil
+}
+
+// gatewayKey returns the key to install with and whether it is already
+// stored: from stdin with --key-stdin, else the stored one, else a no-echo
+// prompt. It never echoes the key.
+func (r *gatewayRun) gatewayKey(fromStdin bool) ([]byte, bool, error) {
+	if fromStdin {
+		body, err := io.ReadAll(io.LimitReader(r.env.Stdin, maxKey+1))
+		if err != nil {
+			return nil, false, err
+		}
+
+		key, err := validKey(body)
+
+		return key, false, err
+	}
+
+	key, found, err := r.storedKey()
+	if err != nil || found {
+		return key, found, err
+	}
+
+	if !r.interactive() || r.env.ReadSecret == nil {
+		return nil, false, exit.New(exit.Auth, "no hepos Gateway key stored for --env "+r.profile.Name+
+			"; create a hep-v1- key in "+r.profile.Console+" and pipe it with --key-stdin")
+	}
+
+	body, err := r.env.ReadSecret("Paste a hepos Gateway key (hep-v1-…) from " + r.profile.Console + ": ")
+	if err != nil {
+		return nil, false, err
+	}
+
+	key, err = validKey(body)
+
+	return key, false, err
+}
+
+// storedKey loads the environment's stored key; found is false when none is
+// stored or the OS credential store is unreachable.
+func (r *gatewayRun) storedKey() (key []byte, found bool, err error) {
+	key, _, err = r.service.Store.Load(r.profile.CredentialName())
+	switch {
+	case err == nil:
+		return key, true, nil
+	case errors.Is(err, credentials.ErrNotFound) || errors.Is(err, credentials.ErrUnavailable):
+		return nil, false, nil
+	default:
+		return nil, false, err
+	}
+}
+
+// keyUnchanged refuses to go on when, while hep waited for the lock, another
+// hep stored, changed or deleted the key this run read (stored) or found
+// missing and asked for (!stored).
+func (r *gatewayRun) keyUnchanged(key []byte, stored bool) error {
+	current, found, err := r.storedKey()
+	if err != nil {
+		return err
+	}
+
+	if found != stored || (found && !bytes.Equal(current, key)) {
+		return exit.New(exit.Conflict, "another hep gateway command changed the stored key for --env "+
+			r.profile.Name+" meanwhile; re-run hep gateway install")
+	}
+
+	return nil
+}
+
+func validKey(body []byte) ([]byte, error) {
+	key := bytes.TrimSpace(body)
+
+	switch {
+	case len(key) > maxKey:
+		return nil, exit.New(exit.Usage, "the key is too long")
+	case !bytes.HasPrefix(key, []byte("hep-v1-")):
+		return nil, exit.New(exit.Usage, "a hepos Gateway key starts with hep-v1-")
+	}
+
+	for _, c := range key {
+		if c <= ' ' || c == 0x7f {
+			return nil, exit.New(exit.Usage, "the key must be one line without spaces")
+		}
+	}
+
+	return key, nil
+}
+
+func (r *gatewayRun) printSummary(plans []gateway.HarnessPlan) {
+	w := r.errOut()
+
+	for _, plan := range plans {
+		for _, change := range plan.Changes {
+			action := "update"
+
+			switch {
+			case change.Delete:
+				action = "remove"
+			case change.Restore != "":
+				action = "restore"
+			case !change.Existed:
+				action = "create"
+			}
+
+			fmt.Fprintf(w, "  %-12s %-7s %s\n", plan.Name, action, r.home(change.Path))
+		}
+	}
+}
+
+type harnessReport struct {
+	ID      string   `json:"id"`
+	Name    string   `json:"name"`
+	Files   []string `json:"files"`
+	Changed bool     `json:"changed"`
+	// Kept are backups hep leaves for the person to compare and remove.
+	Kept []gateway.KeptBackup `json:"kept,omitempty"`
+}
+
+// printKept names the backups an applied plan left in place.
+func (r *gatewayRun) printKept(plans []gateway.HarnessPlan) {
+	for _, plan := range plans {
+		for _, kept := range plan.Kept {
+			if kept.Changed {
+				fmt.Fprintf(r.errOut(), "hep: kept the backup %s; it changed after hep read it, so %s was "+
+					"restored from what hep read before\n", kept.Backup, kept.File)
+
+				continue
+			}
+
+			fmt.Fprintf(r.errOut(), "hep: kept the backup %s; %s was not restored byte for byte\n",
+				kept.Backup, kept.File)
+		}
+	}
+}
+
+type installReport struct {
+	Env       string          `json:"env"`
+	Provider  string          `json:"provider"`
+	Harnesses []harnessReport `json:"harnesses"`
+	DryRun    bool            `json:"dry_run"`
+}
+
+func (r *gatewayRun) printInstallPlan(plan *gateway.InstallPlan, dryRun bool) error {
+	report := installReport{Env: r.profile.Name, Provider: r.profile.Provider, DryRun: dryRun}
+
+	for _, harness := range plan.Plans {
+		report.Harnesses = append(report.Harnesses, harnessReport{
+			ID: harness.ID, Name: harness.Name, Files: harness.Files, Changed: len(harness.Changes) > 0,
+			Kept: harness.Kept,
+		})
+	}
+
+	if jsonOutput(r.cmd) {
+		return printJSON(r.cmd, report)
+	}
+
+	w := r.out()
+
+	if dryRun {
+		for _, harness := range plan.Plans {
+			for _, change := range harness.Changes {
+				fmt.Fprint(w, gateway.Diff(change))
+			}
+		}
+
+		if !plan.Changed() {
+			fmt.Fprintln(w, "Nothing to change.")
+		}
+
+		return nil
+	}
+
+	fmt.Fprintf(w, "%s (%s):\n", r.profile.Display, r.profile.Provider)
+
+	for _, harness := range plan.Plans {
+		status := "up to date"
+		if len(harness.Changes) > 0 {
+			status = "configured"
+		}
+
+		files := make([]string, 0, len(harness.Files))
+		for _, file := range harness.Files {
+			files = append(files, r.home(file))
+		}
+
+		fmt.Fprintf(w, "  %-12s %s: %s\n", harness.Name, status, strings.Join(files, ", "))
+	}
+
+	fmt.Fprintf(w, "Pick a %s model in each harness, for example %s/claude-opus-5.5", r.profile.Provider,
+		r.profile.Provider)
+
+	if containsHarness(plan.Plans, "claude-code") {
+		fmt.Fprint(w, " (Claude Code: the plain model ID, claude --model claude-opus-5.5)")
+	}
+
+	if containsHarness(plan.Plans, "codex") && !plan.Request.MakeDefault {
+		fmt.Fprintf(w, " (Codex: codex --profile %s)", r.profile.Provider)
+	}
+
+	fmt.Fprintln(w, ".")
+
+	return nil
+}
+
+func containsHarness(plans []gateway.HarnessPlan, id string) bool {
+	for _, plan := range plans {
+		if plan.ID == id {
+			return true
+		}
+	}
+
+	return false
+}
+
+// ---------------------------------------------------------------- uninstall
+
+func gatewayUninstallCommand(env *Env) *cobra.Command {
+	var (
+		envName                       string
+		harnesses                     []string
+		dryRun, yes, force, forgetKey bool
+	)
+
+	command := &cobra.Command{
+		Use:   "uninstall",
+		Short: "Remove hepos Gateway from harnesses and restore what was there before",
+		RunE: func(cmd *cobra.Command, _ []string) error {
+			run, err := newGatewayRun(env, cmd, envName)
+			if err != nil {
+				return err
+			}
+
+			names := make([]string, 0, len(harnesses))
+
+			for _, name := range harnesses {
+				harness, ok := gateway.LookupHarness(strings.TrimSpace(name))
+				if !ok {
+					return exit.New(exit.Usage, "unknown harness; choose from omp, claude-code, codex, opencode, pi")
+				}
+
+				names = append(names, harness.ID)
+			}
+
+			if !dryRun {
+				unlock, err := run.service.Lock()
+				if err != nil {
+					return err
+				}
+
+				defer unlock()
+			}
+
+			plan, err := run.service.PlanUninstall(run.profile, names, force)
+			if err != nil {
+				return err
+			}
+
+			if forgetKey && len(names) > 0 {
+				if err = run.refuseLogoutWhileInstalled(names); err != nil {
+					return err
+				}
+			}
+
+			if dryRun {
+				return run.printUninstall(plan, true)
+			}
+
+			if plan.Changed() && run.interactive() && !yes {
+				run.printSummary(plan.Plans)
+
+				ok, err := run.confirm("Remove hepos Gateway from these files?")
+				if err != nil {
+					return err
+				}
+
+				if !ok {
+					return exit.New(exit.OK, "cancelled; nothing was changed")
+				}
+			}
+
+			if err = run.service.ApplyUninstall(plan); err != nil {
+				return err
+			}
+
+			if forgetKey {
+				if err = run.logout(); err != nil {
+					return err
+				}
+			}
+
+			run.printKept(plan.Plans)
+
+			return run.printUninstall(plan, false)
+		},
+	}
+
+	f := command.Flags()
+	f.StringVar(&envName, "env", gateway.DefaultEnv, "hepos environment: qa or prod")
+	f.StringSliceVar(&harnesses, "harness", nil, "Harnesses to remove (default: every installed one)")
+	f.BoolVar(&dryRun, "dry-run", false, "Print the changes as a diff and write nothing")
+	f.BoolVar(&yes, "yes", false, "Do not ask for confirmation")
+	f.BoolVar(&force, "force", false, "Restore managed values even if you changed them since hep wrote them")
+	f.BoolVar(&forgetKey, "logout", false, "Also delete the stored key for this environment")
+
+	return command
+}
+
+// refuseLogoutWhileInstalled refuses --logout while installs outside names
+// still use the key.
+func (r *gatewayRun) refuseLogoutWhileInstalled(names []string) error {
+	installs, err := r.service.Installed(r.profile)
+	if err != nil {
+		return err
+	}
+
+	var remaining []string
+
+	for _, install := range installs {
+		if !slices.Contains(names, install.Harness) {
+			remaining = append(remaining, install.Harness)
+		}
+	}
+
+	if len(remaining) > 0 {
+		return exit.New(exit.Usage, "--logout deletes the key "+strings.Join(remaining, ", ")+
+			" still use; uninstall them too, or leave out --logout")
+	}
+
+	return nil
+}
+
+// logout deletes every copy of the environment's key: the stored one and
+// OpenCode's key file.
+func (r *gatewayRun) logout() error {
+	keyFile := gateway.OpenCodeKeyFile(r.credentialsDir(), r.profile)
+	if err := os.Remove(keyFile); err != nil && !errors.Is(err, fs.ErrNotExist) {
+		return err
+	}
+
+	return r.service.Store.Delete(r.profile.CredentialName())
+}
+
+func (r *gatewayRun) printUninstall(plan *gateway.UninstallPlan, dryRun bool) error {
+	report := installReport{Env: r.profile.Name, Provider: r.profile.Provider, DryRun: dryRun}
+
+	for _, harness := range plan.Plans {
+		report.Harnesses = append(report.Harnesses, harnessReport{
+			ID: harness.ID, Name: harness.Name, Files: harness.Files, Changed: len(harness.Changes) > 0,
+			Kept: harness.Kept,
+		})
+	}
+
+	if jsonOutput(r.cmd) {
+		return printJSON(r.cmd, report)
+	}
+
+	w := r.out()
+
+	if dryRun {
+		for _, harness := range plan.Plans {
+			for _, change := range harness.Changes {
+				fmt.Fprint(w, gateway.Diff(change))
+			}
+		}
+
+		if !plan.Changed() {
+			fmt.Fprintln(w, "Nothing to change.")
+		}
+
+		return nil
+	}
+
+	if len(plan.Plans) == 0 {
+		fmt.Fprintln(w, "Nothing installed for --env "+r.profile.Name+".")
+
+		return nil
+	}
+
+	for _, harness := range plan.Plans {
+		fmt.Fprintf(w, "  %-12s removed\n", harness.Name)
+	}
+
+	return nil
+}
+
+// ---------------------------------------------------------------- status
+
+type statusEntry struct {
+	Harness    string   `json:"harness"`
+	Name       string   `json:"name"`
+	Auth       string   `json:"auth"`
+	HepVersion string   `json:"hep_version"`
+	Version    string   `json:"harness_version,omitempty"`
+	Files      []string `json:"files"`
+	Drift      []string `json:"drift"`
+	// RecoveryPending are earlier changes hep could not finish; install and
+	// uninstall refuse until they are.
+	RecoveryPending []string `json:"recovery_pending,omitempty"`
+	Found           bool     `json:"found"`
+	Supported       bool     `json:"supported"`
+	Outdated        bool     `json:"outdated"`
+	InstalledAt     string   `json:"installed_at"`
+}
+
+type statusReport struct {
+	Env         string        `json:"env"`
+	Provider    string        `json:"provider"`
+	Key         string        `json:"key"`
+	ModelsError string        `json:"models_error,omitempty"`
+	Installs    []statusEntry `json:"installs"`
+	Models      int           `json:"models"`
+	// OpenCodeKeyStale: OpenCode's key file, by the manifest, holds another
+	// key than the stored one (a key change that did not reach it).
+	OpenCodeKeyStale bool `json:"opencode_key_stale"`
+}
+
+func gatewayStatusCommand(env *Env) *cobra.Command {
+	var envName string
+
+	command := &cobra.Command{
+		Use:   "status",
+		Short: "Show what hep installed, its drift, and whether the gateway accepts the key",
+		RunE: func(cmd *cobra.Command, _ []string) error {
+			run, err := newGatewayRun(env, cmd, envName)
+			if err != nil {
+				return err
+			}
+
+			return run.status(cmd.Context())
+		},
+	}
+
+	command.Flags().StringVar(&envName, "env", gateway.DefaultEnv, "hepos environment: qa or prod")
+
+	return command
+}
+
+func (r *gatewayRun) status(ctx context.Context) error {
+	installs, err := r.service.Installed(r.profile)
+	if err != nil {
+		return err
+	}
+
+	report := statusReport{Env: r.profile.Name, Provider: r.profile.Provider, Installs: []statusEntry{}}
+	detected := map[string]gateway.Detected{}
+
+	for _, d := range r.service.Detect(ctx) {
+		detected[d.ID] = d
+	}
+
+	for _, install := range installs {
+		d := detected[install.Harness]
+		entry := statusEntry{
+			Harness: install.Harness, Name: d.Name, Auth: install.Auth, HepVersion: install.HepVersion,
+			Files: []string{}, Drift: gateway.Drift(install), Found: d.Found, Supported: d.Supports(install.Auth),
+			RecoveryPending: install.RecoveryPending(),
+			Outdated:        install.HepVersion != versionString(),
+			InstalledAt:     install.InstalledAt.UTC().Format("2006-01-02T15:04:05Z"),
+		}
+
+		if d.Known {
+			entry.Version = d.Version.String()
+		}
+
+		for path := range install.Files {
+			entry.Files = append(entry.Files, path)
+		}
+
+		report.Installs = append(report.Installs, entry)
+	}
+
+	key, location, err := r.service.Store.Load(r.profile.CredentialName())
+
+	switch {
+	case err == nil:
+		report.Key = string(location)
+
+		for _, install := range installs {
+			if install.Harness == openCode && gateway.OpenCodeKeyStale(install, r.credentialsDir(), r.profile, key) {
+				report.OpenCodeKeyStale = true
+			}
+		}
+
+		models, _, err := gateway.FetchModels(ctx, r.service.HTTP, r.profile, key, "hep-cli")
+		if err != nil {
+			report.ModelsError = err.Error()
+		} else {
+			report.Models = len(models)
+		}
+	case errors.Is(err, credentials.ErrNotFound):
+		report.Key = "missing"
+	default:
+		report.Key = "unavailable"
+	}
+
+	if jsonOutput(r.cmd) {
+		return printJSON(r.cmd, report)
+	}
+
+	w := r.out()
+	fmt.Fprintf(w, "%s (%s), key: %s", r.profile.Display, r.profile.Provider, report.Key)
+
+	switch {
+	case report.ModelsError != "":
+		fmt.Fprintf(w, ", /v1/models: %s\n", report.ModelsError)
+	case report.Key == "keyring" || report.Key == "file":
+		fmt.Fprintf(w, ", /v1/models: %d models\n", report.Models)
+	default:
+		fmt.Fprintln(w)
+	}
+
+	if report.OpenCodeKeyStale {
+		fmt.Fprintf(w, "OpenCode's key file is missing or holds another key than the stored one; run "+
+			"`hep gateway install --harness opencode --opencode-key-file --force --env %s`.\n", r.profile.Name)
+	}
+
+	if len(report.Installs) == 0 {
+		fmt.Fprintln(w, "Nothing installed. Run `hep gateway install`.")
+
+		return nil
+	}
+
+	for _, entry := range report.Installs {
+		state := "ok"
+
+		switch {
+		case len(entry.RecoveryPending) > 0:
+			state = "recovery pending: " + strings.Join(entry.RecoveryPending, "; ") +
+				"; fix that and re-run `hep gateway install`"
+		case !entry.Found:
+			state = "harness not found on PATH"
+		case len(entry.Drift) > 0:
+			state = "modified: " + strings.Join(entry.Drift, "; ")
+		case entry.Outdated:
+			state = "installed by hep " + entry.HepVersion + "; re-run `hep gateway install`"
+		}
+
+		name := entry.Name
+		if name == "" {
+			name = entry.Harness
+		}
+
+		fmt.Fprintf(w, "  %-12s %-8s %s %s\n", name, entry.Version, entry.Auth, state)
+	}
+
+	return nil
+}
+
+// ---------------------------------------------------------------- token
+
+func gatewayTokenCommand(env *Env) *cobra.Command {
+	var envName, harness string
+
+	command := &cobra.Command{
+		Use:   "token",
+		Short: "Print the gateway credential for a harness's key helper (never to a terminal)",
+		Long: "Harnesses run this as their key helper. It writes the stored credential to stdout only when " +
+			"stdout is a pipe, never to a terminal.",
+		RunE: func(cmd *cobra.Command, _ []string) error {
+			if _, ok := gateway.LookupHarness(harness); !ok {
+				return exit.New(
+					exit.Usage,
+					"--harness must name the harness asking (omp, claude-code, codex, opencode, pi)",
+				)
+			}
+
+			if env.Terminal != nil && env.Terminal(env.Stdout) {
+				return exit.New(exit.Blocked, "hep gateway token writes the credential only to a program that "+
+					"reads it (a harness's key helper), never to a terminal")
+			}
+
+			run, err := newGatewayRun(env, cmd, envName)
+			if err != nil {
+				return err
+			}
+
+			key, _, err := run.service.Store.Load(run.profile.CredentialName())
+			if err != nil {
+				if errors.Is(err, credentials.ErrNotFound) {
+					return exit.New(exit.Auth, "no hepos Gateway key stored for --env "+run.profile.Name+
+						"; run `hep gateway install`")
+				}
+
+				return err
+			}
+
+			_, err = cmd.OutOrStdout().Write(key)
+
+			return err
+		},
+	}
+
+	command.Flags().StringVar(&envName, "env", gateway.DefaultEnv, "hepos environment: qa or prod")
+	command.Flags().StringVar(&harness, "harness", "", "The harness asking (omp, claude-code, codex, opencode, pi)")
+
+	return command
+}

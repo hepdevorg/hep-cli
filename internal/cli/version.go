@@ -36,3 +36,6 @@ func printVersion(cmd *cobra.Command) error {
 
 	return err
 }
+
+// versionString is this build's version, as recorded in install manifests.
+func versionString() string { return version.Current().Version }

@@ -329,20 +329,22 @@ func syncDir(path string) (resultErr error) {
 
 // privateDir checks (and creates) the fallback directory: a real directory,
 // not a symlink, owned by this user, with no group or other access.
-func (s Store) privateDir(create bool) error {
+func (s Store) privateDir(create bool) error { return privateDir(s.dir, create) }
+
+func privateDir(dir string, create bool) error {
 	if create {
-		if err := os.MkdirAll(s.dir, 0o700); err != nil {
+		if err := os.MkdirAll(dir, 0o700); err != nil {
 			return err
 		}
 	}
 
-	info, err := os.Lstat(s.dir)
+	info, err := os.Lstat(dir)
 	if err != nil {
 		return err
 	}
 
 	if !info.IsDir() || info.Mode().Perm()&0o077 != 0 || !ownedByMe(info) {
-		return exit.New(exit.Blocked, s.dir+" must be a private real directory owned by you (chmod 700)")
+		return exit.New(exit.Blocked, dir+" must be a private real directory owned by you (chmod 700)")
 	}
 
 	return nil
@@ -354,12 +356,21 @@ func ownedByMe(info os.FileInfo) bool {
 	return ok && int(stat.Uid) == os.Getuid()
 }
 
-func (s Store) writeFile(name string, secret []byte) (resultErr error) {
-	if err := s.privateDir(true); err != nil {
+func (s Store) writeFile(name string, secret []byte) error {
+	return WritePrivateFile(s.path(name), secret)
+}
+
+// WritePrivateFile writes secret to path with the checks of the fallback
+// store: path's directory is created mode 0700 and must be a private real
+// directory owned by this user; an existing path must be a regular mode-0600
+// file owned by this user (never followed through a symlink); the new file
+// is always mode 0600, written to a temporary file and renamed into place.
+func WritePrivateFile(target string, secret []byte) (resultErr error) {
+	dir := filepath.Dir(target)
+	if err := privateDir(dir, true); err != nil {
 		return err
 	}
 
-	target := s.path(name)
 	if info, err := os.Lstat(target); err == nil {
 		if !info.Mode().IsRegular() || info.Mode().Perm()&0o077 != 0 || !ownedByMe(info) {
 			return exit.New(exit.Blocked, target+" must be a regular mode-0600 file owned by you")
@@ -368,7 +379,7 @@ func (s Store) writeFile(name string, secret []byte) (resultErr error) {
 		return err
 	}
 
-	file, err := os.CreateTemp(s.dir, ".secret-*")
+	file, err := os.CreateTemp(dir, ".secret-*")
 	if err != nil {
 		return err
 	}
@@ -397,12 +408,15 @@ func (s Store) writeFile(name string, secret []byte) (resultErr error) {
 	return os.Rename(temp, target)
 }
 
-func (s Store) readFile(name string) (body []byte, resultErr error) {
-	if err := s.privateDir(false); err != nil {
+func (s Store) readFile(name string) ([]byte, error) { return ReadPrivateFile(s.path(name)) }
+
+// ReadPrivateFile reads a secret WritePrivateFile wrote, with the same
+// checks: a private real directory and a regular mode-0600 file owned by
+// this user, never followed through a symlink.
+func ReadPrivateFile(target string) (body []byte, resultErr error) {
+	if err := privateDir(filepath.Dir(target), false); err != nil {
 		return nil, err
 	}
-
-	target := s.path(name)
 
 	//nolint:gosec // G304: hep's own credential file, opened without following symlinks.
 	file, err := os.OpenFile(target, os.O_RDONLY|syscall.O_NOFOLLOW|syscall.O_NONBLOCK, 0)
