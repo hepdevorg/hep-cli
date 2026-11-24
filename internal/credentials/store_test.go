@@ -189,8 +189,8 @@ func TestStaleKeyringCopyNeverResurfaces(t *testing.T) {
 		t.Fatalf("Load after Delete = %v; the old keyring copy must stay deleted", err)
 	}
 
-	if len(ring.secrets) != 0 {
-		t.Fatalf("once the keyring is reachable, Load must finish the deletion: %v", ring.secrets)
+	if err = store.Delete("gateway-qa"); err != nil || len(ring.secrets) != 0 {
+		t.Fatalf("a Delete with the keyring reachable must remove the stale copy: %v, %v", err, ring.secrets)
 	}
 
 	if location, err = store.Save(

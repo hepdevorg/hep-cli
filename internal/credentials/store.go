@@ -12,6 +12,7 @@ import (
 	"path/filepath"
 	"regexp"
 	"syscall"
+	"time"
 
 	"github.com/zalando/go-keyring"
 
@@ -202,13 +203,8 @@ func (s Store) Load(name string) ([]byte, Location, error) {
 	}
 
 	if tombstoned {
-		// Finish the deletion now that the keyring may be reachable again.
-		if ringErr := s.ring.Delete(Service, name); ringErr == nil || errors.Is(ringErr, ErrNotFound) {
-			if err = removeIfPresent(s.tombstone(name)); err != nil {
-				return nil, "", err
-			}
-		}
-
+		// Only Delete and Save clear the keyring copy: a Load purging it could
+		// race a concurrent Save and delete the new secret.
 		return nil, "", ErrNotFound
 	}
 
@@ -295,8 +291,14 @@ func (s Store) removeStaleTemps() {
 	}
 
 	for _, temp := range temps {
+		// Only leftovers: a concurrent save's temporary file is seconds old.
+		info, err := os.Lstat(temp)
+		if err != nil || time.Since(info.ModTime()) < time.Minute {
+			continue
+		}
+
 		if os.Remove(temp) != nil {
-			continue // another run's save may have renamed it already
+			continue
 		}
 	}
 }
