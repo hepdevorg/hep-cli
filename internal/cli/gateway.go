@@ -743,11 +743,31 @@ func (r *gatewayRun) printInstallPlan(plan *gateway.InstallPlan, dryRun bool) er
 		fmt.Fprintf(w, "  %-12s %s: %s\n", harness.Name, status, strings.Join(files, ", "))
 	}
 
-	fmt.Fprintf(w, "Pick a %s model in each harness, for example %s/claude-opus-5.5", r.profile.Provider,
-		r.profile.Provider)
+	models := plan.Request.Models
+	if len(models) > 0 {
+		fmt.Fprintf(w, "Pick a %s model in each harness, for example %s/%s", r.profile.Provider,
+			r.profile.Provider, models[0].ID)
+	} else {
+		fmt.Fprintf(w, "Pick a %s model in each harness", r.profile.Provider)
+	}
 
 	if containsHarness(plan.Plans, "claude-code") {
-		fmt.Fprint(w, " (Claude Code: the plain model ID, claude --model claude-opus-5.5)")
+		// Claude Code's gateway discovery keeps only IDs naming claude or anthropic.
+		claude := ""
+
+		for _, model := range models {
+			if id := strings.ToLower(model.ID); strings.Contains(id, "claude") || strings.Contains(id, "anthropic") {
+				claude = model.ID
+
+				break
+			}
+		}
+
+		if claude != "" {
+			fmt.Fprintf(w, " (Claude Code: the plain model ID, claude --model %s)", claude)
+		} else {
+			fmt.Fprint(w, " (Claude Code lists only Claude models, and this key has none)")
+		}
 	}
 
 	if containsHarness(plan.Plans, "codex") && !plan.Request.MakeDefault {

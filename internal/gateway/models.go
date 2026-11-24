@@ -36,6 +36,7 @@ type listedModel struct {
 	DisplayName     string   `json:"display_name"`
 	DefaultLevel    string   `json:"default_reasoning_level"`
 	Members         []string `json:"members"`
+	Protocols       []string `json:"protocols"`
 	EndpointTypes   []string `json:"supported_endpoint_types"`
 	ReasoningLevels []string `json:"supported_reasoning_levels"`
 	ContextLength   int64    `json:"context_length"`
@@ -45,8 +46,9 @@ const maxModelList = 8 << 20
 
 // FetchModels reads the harness model listing with key. It asks for
 // view=harness (hepg#333); until the gateway serves that view it keeps the
-// same entries itself: slugs, plus rows that belong to no slug. A slug takes
-// its facts from its first listed member row. IDs a harness configuration
+// same entries itself: slugs, plus rows that belong to no slug, leaving out
+// rows that serve no chat protocol (rerank, embeddings). A slug takes its
+// facts from its first listed member row. IDs a harness configuration
 // cannot hold safely are left out and returned as skipped.
 func FetchModels(
 	ctx context.Context,
@@ -99,6 +101,24 @@ func FetchModels(
 	return models, skipped, nil
 }
 
+// chats reports whether a listed row serves a protocol a harness chats
+// through. A row without protocols (a gateway before they were listed) does.
+func (m *listedModel) chats() bool {
+	if len(m.Protocols) == 0 {
+		return true
+	}
+
+	for _, protocol := range m.Protocols {
+		switch protocol {
+		case "chat", "responses", "messages":
+			return true
+		}
+	}
+
+	return false
+}
+
+// harnessView keeps slugs and slug-less rows that a harness can chat with.
 func harnessView(entries []listedModel) ([]Model, []string) {
 	rows := make(map[string]listedModel, len(entries))
 
@@ -118,6 +138,10 @@ func harnessView(entries []listedModel) ([]Model, []string) {
 			model := Model{ID: entry.ID, Name: entry.DisplayName}
 			if len(entry.Members) > 0 {
 				if row, ok := rows[entry.Members[0]]; ok {
+					if !row.chats() {
+						continue
+					}
+
 					model.ContextLength = row.ContextLength
 					model.EndpointTypes = row.EndpointTypes
 					model.ReasoningLevels = row.ReasoningLevels
@@ -126,7 +150,7 @@ func harnessView(entries []listedModel) ([]Model, []string) {
 			}
 
 			models = append(models, model)
-		case entry.ModelSlug == nil:
+		case entry.ModelSlug == nil && entry.chats():
 			name := entry.DisplayName
 			if name == "" {
 				name = entry.Name
