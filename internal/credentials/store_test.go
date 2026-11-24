@@ -4,7 +4,9 @@ import (
 	"errors"
 	"os"
 	"path/filepath"
+	"syscall"
 	"testing"
+	"time"
 
 	"github.com/hepdevorg/hep-cli/internal/credentials"
 	"github.com/hepdevorg/hep-cli/internal/exit"
@@ -123,9 +125,8 @@ func TestUnavailableKeyringNeedsOptIn(t *testing.T) {
 	}
 
 	location, err := store.Save("gateway-qa", []byte("hep-v1-secret"), true)
-	if err == nil || location != credentials.InFile {
-		// The keyring cannot be checked for a stale copy, so Save says so.
-		t.Fatalf("Save with opt-in = %q, %v; want file plus a warning", location, err)
+	if err != nil || location != credentials.InFile {
+		t.Fatalf("Save with opt-in = %q, %v; want the file, no error", location, err)
 	}
 
 	assertMode(t, dir, 0o700)
@@ -142,6 +143,57 @@ func TestUnavailableKeyringNeedsOptIn(t *testing.T) {
 
 	if _, err = os.Stat(filepath.Join(dir, "gateway-qa.secret")); !errors.Is(err, os.ErrNotExist) {
 		t.Fatalf("Delete must remove the private file: %v", err)
+	}
+}
+
+// A stale keyring copy (the keyring was unreachable when a newer secret went
+// to the file, or when it was deleted) never comes back.
+func TestStaleKeyringCopyNeverResurfaces(t *testing.T) {
+	t.Parallel()
+
+	ring := newRing()
+	store := credentials.New(ring, filepath.Join(t.TempDir(), "credentials"))
+
+	if _, err := store.Save("gateway-qa", []byte("old"), false); err != nil {
+		t.Fatal(err)
+	}
+
+	ring.broken = true
+
+	if location, err := store.Save("gateway-qa", []byte("new"), true); err != nil || location != credentials.InFile {
+		t.Fatalf("Save = %q, %v", location, err)
+	}
+
+	ring.broken = false
+
+	secret, location, err := store.Load("gateway-qa")
+	if err != nil || location != credentials.InFile || string(secret) != "new" {
+		t.Fatalf("Load = %q, %q, %v; the keyring's stale copy must not shadow the newer file", secret, location, err)
+	}
+
+	ring.broken = true
+
+	if err = store.Delete("gateway-qa"); err != nil {
+		t.Fatalf("Delete with an unreachable keyring = %v", err)
+	}
+
+	ring.broken = false
+
+	if _, _, err = store.Load("gateway-qa"); !errors.Is(err, credentials.ErrNotFound) {
+		t.Fatalf("Load after Delete = %v; the old keyring copy must stay deleted", err)
+	}
+
+	if location, err = store.Save(
+		"gateway-qa",
+		[]byte("newest"),
+		false,
+	); err != nil ||
+		location != credentials.InKeyring {
+		t.Fatalf("Save after Delete = %q, %v", location, err)
+	}
+
+	if secret, _, err = store.Load("gateway-qa"); err != nil || string(secret) != "newest" {
+		t.Fatalf("Load after a new keyring Save = %q, %v", secret, err)
 	}
 }
 
@@ -190,8 +242,8 @@ func TestKeyringSaveRemovesOlderFile(t *testing.T) {
 	dir := filepath.Join(t.TempDir(), "credentials")
 	store := credentials.New(ring, dir)
 
-	if _, err := store.Save("gateway-qa", []byte("old"), true); err == nil {
-		t.Fatal("want the stale-copy warning")
+	if _, err := store.Save("gateway-qa", []byte("old"), true); err != nil {
+		t.Fatal(err)
 	}
 
 	ring.broken = false
@@ -226,6 +278,10 @@ func TestRefusesInsecureFiles(t *testing.T) {
 		if _, err := store.Save("gateway-qa", []byte("secret"), true); err == nil {
 			t.Fatal("a shared credential directory must be refused")
 		}
+
+		if _, err := os.Stat(filepath.Join(dir, "gateway-qa.secret")); !errors.Is(err, os.ErrNotExist) {
+			t.Fatalf("a refused save must not write the secret: %v", err)
+		}
 	})
 
 	t.Run("readable file", func(t *testing.T) {
@@ -233,7 +289,10 @@ func TestRefusesInsecureFiles(t *testing.T) {
 
 		dir := filepath.Join(t.TempDir(), "credentials")
 		store := credentials.New(&fakeKeyring{broken: true}, dir)
-		_, _ = store.Save("gateway-qa", []byte("secret"), true) //nolint:errcheck // the stale-copy warning is expected.
+
+		if _, err := store.Save("gateway-qa", []byte("secret"), true); err != nil {
+			t.Fatal(err)
+		}
 
 		//nolint:gosec // G302: readable on purpose, to prove it is refused.
 		if err := os.Chmod(filepath.Join(dir, "gateway-qa.secret"), 0o644); err != nil {
@@ -242,6 +301,58 @@ func TestRefusesInsecureFiles(t *testing.T) {
 
 		if _, _, err := store.Load("gateway-qa"); err == nil {
 			t.Fatal("a group- or world-readable credential file must be refused")
+		}
+	})
+
+	t.Run("fifo", func(t *testing.T) {
+		t.Parallel()
+
+		dir := filepath.Join(t.TempDir(), "credentials")
+		if err := os.Mkdir(dir, 0o700); err != nil {
+			t.Fatal(err)
+		}
+
+		if err := syscall.Mkfifo(filepath.Join(dir, "gateway-qa.secret"), 0o600); err != nil {
+			t.Fatal(err)
+		}
+
+		store := credentials.New(&fakeKeyring{broken: true}, dir)
+		done := make(chan error, 1)
+
+		go func() {
+			_, _, err := store.Load("gateway-qa")
+			done <- err
+		}()
+
+		timer := time.NewTimer(5 * time.Second)
+		defer timer.Stop()
+
+		select {
+		case err := <-done:
+			if err == nil {
+				t.Fatal("a FIFO must be refused")
+			}
+		case <-timer.C:
+			t.Fatal("Load blocked on a FIFO")
+		}
+	})
+
+	t.Run("oversized fallback secret", func(t *testing.T) {
+		t.Parallel()
+
+		dir := filepath.Join(t.TempDir(), "credentials")
+		store := credentials.New(&fakeKeyring{broken: true}, dir)
+
+		if _, err := store.Save("gateway-qa", []byte("readable"), true); err != nil {
+			t.Fatal(err)
+		}
+
+		if _, err := store.Save("gateway-qa", make([]byte, 128<<10), true); err == nil {
+			t.Fatal("a secret Load could not read back must be refused")
+		}
+
+		if secret, _, err := store.Load("gateway-qa"); err != nil || string(secret) != "readable" {
+			t.Fatalf("a refused save must keep the readable secret: %q, %v", secret, err)
 		}
 	})
 

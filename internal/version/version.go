@@ -11,6 +11,11 @@ import (
 // Development builds report "dev".
 var Version = "dev"
 
+// Commit is the release commit, set at link time by `make release`, which
+// builds without Go's VCS stamping (it would embed locally visible tags).
+// Development builds read the stamped revision instead.
+var Commit = ""
+
 // Info describes one build.
 type Info struct {
 	Version  string `json:"version"`
@@ -23,7 +28,10 @@ type Info struct {
 // Current reads the build: the linked version, and the VCS revision Go
 // stamped into the binary when it was built from a checkout.
 func Current() Info {
-	info := Info{Version: Version, Go: runtime.Version(), Platform: runtime.GOOS + "/" + runtime.GOARCH}
+	info := Info{Version: Version, Commit: Commit, Go: runtime.Version(), Platform: runtime.GOOS + "/" + runtime.GOARCH}
+	if info.Commit != "" {
+		return info
+	}
 
 	build, ok := debug.ReadBuildInfo()
 	if !ok {

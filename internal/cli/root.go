@@ -59,8 +59,30 @@ func New(env *Env) *cobra.Command {
 	root.SetHelpCommand(helpCommand())
 
 	root.AddCommand(versionCommand())
+	requireArgs(root)
 
 	return root
+}
+
+// requireArgs gives every command without an argument validator noArgs, so
+// no command falls through to cobra's legacy validation, which echoes
+// unknown arguments.
+func requireArgs(command *cobra.Command) {
+	if command.Args == nil {
+		command.Args = noArgs
+	}
+
+	for _, child := range command.Commands() {
+		requireArgs(child)
+	}
+}
+
+// completionCommands are cobra's hidden shell-completion entry points. They
+// parse arguments outside hep's redaction and print to the process's
+// streams, so hep refuses them; it ships no shell completion.
+var completionCommands = map[string]bool{
+	cobra.ShellCompRequestCmd:       true,
+	cobra.ShellCompNoDescRequestCmd: true,
 }
 
 // helpCommand replaces cobra's help, which ignores topics it cannot find and
@@ -69,6 +91,7 @@ func helpCommand() *cobra.Command {
 	return &cobra.Command{
 		Use:   "help [command]",
 		Short: "Help about any command",
+		Args:  cobra.ArbitraryArgs,
 		RunE: func(cmd *cobra.Command, args []string) error {
 			target, rest, err := cmd.Root().Find(args)
 			if err != nil || len(rest) > 0 {
@@ -86,6 +109,14 @@ func helpCommand() *cobra.Command {
 func Execute(ctx context.Context, env *Env, args []string) int {
 	root := New(env)
 	root.SetArgs(args)
+
+	for _, arg := range args {
+		if completionCommands[arg] {
+			fmt.Fprintln(env.Stderr, "hep: shell completion is not supported")
+
+			return int(exit.Usage)
+		}
+	}
 
 	var err error
 	if err = ctx.Err(); err == nil {

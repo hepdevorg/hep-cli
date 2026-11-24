@@ -5,13 +5,20 @@ GOLANGCI_VERSION := 2.15.0
 GOLANGCI_LINT ?= $(CURDIR)/.local/tools/golangci-lint
 GO_PACKAGES := ./cmd/... ./internal/...
 # Release builds: built without cgo, path-free and build-ID-free, on the
-# go.mod toolchain with pinned target levels and no inherited GOFLAGS, so two
-# builds of one commit are byte-identical (`make reproducible`).
+# go.mod toolchain with pinned target levels, no inherited GOFLAGS, no Go
+# workspace and the public module proxy and checksum database, so two builds
+# of one commit are byte-identical (`make reproducible`). Go's VCS stamping is
+# off (it embeds locally visible tags); the commit is linked in instead.
 VERSION ?=
+COMMIT := $(shell git rev-parse HEAD 2>/dev/null)
 RELEASE_PLATFORMS := linux/amd64 linux/arm64 darwin/amd64 darwin/arm64
 RELEASE_TOOLCHAIN := $(shell sed -n 's/^toolchain //p' go.mod)
-RELEASE_ENV = CGO_ENABLED=0 GOTOOLCHAIN=$(RELEASE_TOOLCHAIN) GOFLAGS=-mod=readonly GOAMD64=v1 GOARM64=v8.0 GOEXPERIMENT=
-RELEASE_FLAGS = -trimpath -buildvcs=true -ldflags "-s -w -buildid= -X github.com/hepdevorg/hep-cli/internal/version.Version=$(VERSION)"
+RELEASE_ENV = CGO_ENABLED=0 GOTOOLCHAIN=$(RELEASE_TOOLCHAIN) GOFLAGS=-mod=readonly GOWORK=off GOAMD64=v1 GOARM64=v8.0 \
+  GOEXPERIMENT= GOPROXY=https://proxy.golang.org,direct GOSUMDB=sum.golang.org GONOSUMDB= GONOSUMCHECK= GOINSECURE= \
+  GOPRIVATE=github.com/hepdevorg/*
+RELEASE_FLAGS = -trimpath -buildvcs=false -ldflags "-s -w -buildid= \
+  -X github.com/hepdevorg/hep-cli/internal/version.Version=$(VERSION) \
+  -X github.com/hepdevorg/hep-cli/internal/version.Commit=$(COMMIT)"
 DIST ?= $(CURDIR)/.local/dist
 
 .PHONY: help tools need-golangci-lint need-version need-clean fmt fmt-check lint test race build build-release release reproducible gate-fast gate-release
@@ -37,7 +44,8 @@ need-version:
 	@printf '%s' '$(VERSION)' | grep -Eq '^v[0-9]+\.[0-9]+\.[0-9]+(-[0-9A-Za-z.]+)?$$' || { printf '%s\n' 'VERSION must be a semantic version such as v0.1.0-qa.1' >&2; exit 2; }
 need-clean:
 	@test -z "$$(git status --porcelain)" || { printf '%s\n' 'Releases build from a clean checkout; commit or stash your changes.' >&2; exit 1; }
-	@git fetch -q origin main && git merge-base --is-ancestor HEAD origin/main || { printf '%s\n' 'Releases build from a commit on origin/main.' >&2; exit 1; }
+	@git fetch -q origin main || { printf '%s\n' 'Could not fetch origin/main to check the release commit.' >&2; exit 1; }
+	@git merge-base --is-ancestor HEAD origin/main || { printf '%s\n' 'Releases build from a commit on origin/main.' >&2; exit 1; }
 fmt: need-golangci-lint
 	"$(GOLANGCI_LINT)" fmt $(GO_PACKAGES)
 fmt-check: need-golangci-lint
@@ -66,7 +74,8 @@ build-release: need-version
 	  ( cd "$$stage" && if command -v sha256sum >/dev/null 2>&1; then sha256sum hep_* > SHA256SUMS; else shasum -a 256 hep_* > SHA256SUMS; fi ); \
 	  out="$(DIST)/$(VERSION)"; rm -rf "$$out"; mkdir -p "$$out"; cp "$$stage"/* "$$out"/; \
 	  cat "$$out/SHA256SUMS" "$$out/GOVERSION"
-release: need-version need-clean build-release
+release: need-version need-clean
+	@$(MAKE) --no-print-directory build-release VERSION=$(VERSION)
 reproducible: need-version
 	@set -e; repro="$$(mktemp -d)"; trap 'rm -rf "$$repro"' EXIT; \
 	  $(MAKE) --no-print-directory build-release VERSION=$(VERSION) DIST="$$repro/a" >/dev/null; \

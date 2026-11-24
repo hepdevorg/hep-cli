@@ -37,7 +37,10 @@ var (
 			"--allow-file-storage to keep the secret in a private mode-0600 file")
 	// ErrTooLarge means the OS credential store refused the secret's size; the
 	// store works, so hep does not fall back to a file.
-	ErrTooLarge = errors.New("the secret is too large for the OS credential store")
+	ErrTooLarge = exit.New(
+		exit.Blocked,
+		"the secret is too large for the OS credential store (macOS allows about 2.9 KB)",
+	)
 
 	validName = regexp.MustCompile(`^[a-z0-9][a-z0-9.-]{0,63}$`)
 )
@@ -108,6 +111,18 @@ func New(ring Keyring, dir string) Store {
 
 func (s Store) path(name string) string { return filepath.Join(s.dir, name+".secret") }
 
+// tombstone marks a secret deleted while the keyring was unreachable, so an
+// older keyring copy never comes back; a later save clears it.
+func (s Store) tombstone(name string) string { return filepath.Join(s.dir, name+".deleted") }
+
+func removeIfPresent(path string) error {
+	if err := os.Remove(path); err != nil && !errors.Is(err, os.ErrNotExist) {
+		return err
+	}
+
+	return nil
+}
+
 func checkName(name string) error {
 	if !validName.MatchString(name) {
 		return exit.New(exit.Usage, "invalid credential name")
@@ -117,9 +132,10 @@ func checkName(name string) error {
 }
 
 // Save stores secret under name in the OS credential store. When that is
-// unavailable it writes the private file only if allowFile is set, and then
-// removes any older keyring copy so Load cannot return a stale secret. A
-// successful keyring write removes an older private file.
+// unavailable it writes the private file only if allowFile is set. The file,
+// when present, wins over the keyring (Load reads it first), and a
+// successful keyring save removes it, so a stale copy never shadows a newer
+// secret.
 func (s Store) Save(name string, secret []byte, allowFile bool) (Location, error) {
 	if err := checkName(name); err != nil {
 		return "", err
@@ -127,7 +143,7 @@ func (s Store) Save(name string, secret []byte, allowFile bool) (Location, error
 
 	err := s.ring.Set(Service, name, string(secret))
 	if err == nil {
-		if e := os.Remove(s.path(name)); e != nil && !errors.Is(e, os.ErrNotExist) {
+		if e := errors.Join(removeIfPresent(s.path(name)), removeIfPresent(s.tombstone(name))); e != nil {
 			return InKeyring, fmt.Errorf("remove the private credential file: %w", e)
 		}
 
@@ -142,32 +158,33 @@ func (s Store) Save(name string, secret []byte, allowFile bool) (Location, error
 		return "", errors.Join(ErrNoSecureStorage, err)
 	}
 
+	if len(secret) > maxSecret {
+		return "", exit.New(exit.Blocked, "the secret is larger than a private credential file can hold")
+	}
+
 	if err = s.writeFile(name, secret); err != nil {
 		return "", err
 	}
 
+	if err = removeIfPresent(s.tombstone(name)); err != nil {
+		return InFile, err
+	}
+
+	// Best effort: an older keyring copy can no longer shadow the file.
 	if e := s.ring.Delete(Service, name); e != nil && !errors.Is(e, ErrNotFound) {
-		// The keyring was unreachable a moment ago; a stale copy there would
-		// shadow the file. Say so rather than leave it silently.
-		return InFile, fmt.Errorf("stored in the private file, but could not check the OS credential store "+
-			"for an older copy (%w); remove the %q entry of service %q there", e, name, Service)
+		return InFile, nil // unreachable keyring: the file still wins
 	}
 
 	return InFile, nil
 }
 
-// Load reads the secret stored under name: the OS credential store first,
-// then the private file if one exists (it exists only because the person
-// opted in when saving). A secret that may sit in an unreachable keyring is
+// Load reads the secret stored under name: the private file first, then the
+// OS credential store unless the secret was deleted while the keyring was
+// unreachable. A secret that may sit in an unreachable keyring is
 // ErrUnavailable, not ErrNotFound.
 func (s Store) Load(name string) ([]byte, Location, error) {
 	if err := checkName(name); err != nil {
 		return nil, "", err
-	}
-
-	secret, ringErr := s.ring.Get(Service, name)
-	if ringErr == nil {
-		return []byte(secret), InKeyring, nil
 	}
 
 	body, err := s.readFile(name)
@@ -179,6 +196,15 @@ func (s Store) Load(name string) ([]byte, Location, error) {
 		return nil, "", err
 	}
 
+	if _, err = os.Lstat(s.tombstone(name)); err == nil {
+		return nil, "", ErrNotFound
+	}
+
+	secret, ringErr := s.ring.Get(Service, name)
+	if ringErr == nil {
+		return []byte(secret), InKeyring, nil
+	}
+
 	if errors.Is(ringErr, ErrNotFound) {
 		return nil, "", ErrNotFound
 	}
@@ -187,9 +213,10 @@ func (s Store) Load(name string) ([]byte, Location, error) {
 }
 
 // Delete removes the secret from both places. A secret stored nowhere is not
-// an error. With the keyring unreachable, removing the private file is
-// enough when there was one (the keyring could not have been used to store
-// it); otherwise ErrUnavailable.
+// an error. When the keyring is unreachable but the private file existed (the
+// opted-in case), Delete removes the file and leaves a tombstone so an older
+// keyring copy cannot come back; with no file, an unreachable keyring is
+// ErrUnavailable.
 func (s Store) Delete(name string) error {
 	if err := checkName(name); err != nil {
 		return err
@@ -202,18 +229,37 @@ func (s Store) Delete(name string) error {
 		fileErr = nil
 	}
 
-	ringErr := s.ring.Delete(Service, name)
-
-	switch {
-	case ringErr == nil, errors.Is(ringErr, ErrNotFound):
-		ringErr = nil
-	case removedFile:
-		ringErr = nil
-	default:
-		ringErr = errors.Join(ErrUnavailable, ringErr)
+	if fileErr != nil {
+		return fileErr
 	}
 
-	return errors.Join(fileErr, ringErr)
+	ringErr := s.ring.Delete(Service, name)
+	if ringErr == nil || errors.Is(ringErr, ErrNotFound) {
+		return removeIfPresent(s.tombstone(name))
+	}
+
+	if _, err := os.Lstat(s.tombstone(name)); err == nil {
+		return nil
+	}
+
+	if !removedFile {
+		return errors.Join(ErrUnavailable, ringErr)
+	}
+
+	return s.writeTombstone(name)
+}
+
+func (s Store) writeTombstone(name string) error {
+	if err := s.privateDir(false); err != nil {
+		return err
+	}
+
+	file, err := os.OpenFile(s.tombstone(name), os.O_WRONLY|os.O_CREATE|os.O_EXCL|syscall.O_NOFOLLOW, 0o600)
+	if err != nil {
+		return err
+	}
+
+	return file.Close()
 }
 
 // privateDir checks (and creates) the fallback directory: a real directory,
@@ -294,7 +340,7 @@ func (s Store) readFile(name string) (body []byte, resultErr error) {
 	target := s.path(name)
 
 	//nolint:gosec // G304: hep's own credential file, opened without following symlinks.
-	file, err := os.OpenFile(target, os.O_RDONLY|syscall.O_NOFOLLOW, 0)
+	file, err := os.OpenFile(target, os.O_RDONLY|syscall.O_NOFOLLOW|syscall.O_NONBLOCK, 0)
 	if err != nil {
 		if errors.Is(err, syscall.ELOOP) {
 			return nil, fmt.Errorf("%s must be a regular mode-0600 file owned by you, not a symlink", target)

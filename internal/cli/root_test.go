@@ -3,10 +3,12 @@ package cli_test
 import (
 	"bytes"
 	"context"
+	"io"
 	"strings"
 	"testing"
 
 	"github.com/bytedance/sonic"
+	"github.com/spf13/cobra"
 
 	"github.com/hepdevorg/hep-cli/internal/cli"
 	"github.com/hepdevorg/hep-cli/internal/config"
@@ -116,6 +118,40 @@ func TestErrorsNeverEchoArguments(t *testing.T) {
 			if code == 0 || strings.Contains(stdout, "SENTINEL") || strings.Contains(stderr, "SENTINEL") {
 				t.Fatalf("%q %q = %d, %q, %q: the argument leaked or was accepted", mode, args, code, stdout, stderr)
 			}
+		}
+	}
+}
+
+// Every command, current and future, refuses a stray argument without
+// echoing it, and the hidden completion handlers are refused outright.
+func TestNoCommandEchoesArguments(t *testing.T) {
+	t.Parallel()
+
+	const sentinel = "hep-v1-SENTINELsecret"
+
+	var paths [][]string
+
+	var walk func(command *cobra.Command, path []string)
+
+	walk = func(command *cobra.Command, path []string) {
+		paths = append(paths, path)
+
+		for _, child := range command.Commands() {
+			walk(child, append(append([]string{}, path...), child.Name()))
+		}
+	}
+	walk(cli.New(&cli.Env{Stdin: strings.NewReader(""), Stdout: io.Discard, Stderr: io.Discard}), nil)
+
+	paths = append(paths, []string{"__complete"}, []string{"__completeNoDesc"}, []string{"--json", "__complete"})
+
+	for _, path := range paths {
+		stdout, stderr, code := run(t, append(append([]string{}, path...), sentinel)...)
+		if strings.Contains(stdout, "SENTINEL") || strings.Contains(stderr, "SENTINEL") {
+			t.Fatalf("%q echoed the argument: %q %q", path, stdout, stderr)
+		}
+
+		if len(path) > 0 && path[len(path)-1] != "help" && code != int(exit.Usage) {
+			t.Fatalf("%q with a stray argument = %d; want exit %d", path, code, exit.Usage)
 		}
 	}
 }
