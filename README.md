@@ -14,6 +14,10 @@ This is not the CLI of the archived `hepdevorg/hep` proof of concept.
 | Command | What it does |
 |---|---|
 | `hep version [--json]`, `hep --version` | The version, commit and platform of this build |
+| `hep gateway install` | Configure omp, Claude Code, Codex, OpenCode and Pi to use hepos Gateway |
+| `hep gateway status` | Each installed harness, its version, and whether the key works |
+| `hep gateway uninstall [--logout]` | Remove hepos Gateway and restore what was there before |
+| `hep gateway token --harness <id>` | Print the key for a harness's helper (refuses a terminal) |
 
 Every command accepts `--json` for one machine-readable JSON document on stdout; help stays
 text.
@@ -41,6 +45,21 @@ the service `hep`. Without one (for example WSL or a headless server), pass
 `--allow-file-storage` where a command stores a secret: hep then writes a mode-0600 file in
 `~/.config/hep/credentials` (mode 0700). Secrets are never read from arguments or printed to a
 terminal.
+
+### hepos Gateway (key mode)
+
+```sh
+hep gateway install --env qa        # pick harnesses; prompts for the key without echo
+hep gateway install --env qa --harness omp,claude-code,codex,pi --yes --key-stdin < key.txt
+```
+
+The key (`hep-v1-…`, from the console) goes into the credential store; each harness config
+calls `hep gateway token`, so no harness file holds it. OpenCode cannot run a helper, so
+selecting it needs `--allow-file-storage` (a mode-0600 key file). Existing files are backed up
+before the first change, `--dry-run` prints a redacted diff, and `hep gateway uninstall`
+restores them byte for byte. Then pick a `hep-qa/<model>` model in the harness; Codex uses
+`codex --profile hep-qa` unless installed with `--make-default`. Minimum versions: omp 19,
+Claude Code 2.1.257, Codex 0.164, OpenCode 2.1, Pi 1.5.2.
 
 ## Development
 
