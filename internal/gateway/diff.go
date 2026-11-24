@@ -23,8 +23,8 @@ const maxDiffCells = 4 << 20
 // Diff renders a change as a diff of the values hep manages in the file,
 // read through the parsed document: one `path = value` line per leaf, with
 // three lines of context. Nothing else in the file is shown, and values that
-// can hold credentials show as <redacted> (see redactLeaf); secret files show
-// only that they change.
+// can hold credentials show as <redacted> (see redactLeaf), though lines
+// compare by their real values; secret files show only that they change.
 func Diff(change *Change) string {
 	switch {
 	case change.Secret && change.Delete:
@@ -42,7 +42,7 @@ func Diff(change *Change) string {
 		from = "/dev/null"
 	}
 
-	var before, after []string
+	var before, after []line
 
 	for _, value := range change.values {
 		if change.Existed {
@@ -67,6 +67,8 @@ var (
 		`\b(?:hep-v1-|sk-|sk_|ghp_|gho_|ghs_|ghu_|github_pat_|glpat-|xox[abposr]-|AKIA|AIza)[A-Za-z0-9_\-]{8,}`)
 	// urlUserinfo is the credentials part of a URL.
 	urlUserinfo = regexp.MustCompile(`(?i)\b([a-z][a-z0-9+.-]*://)[^/\s@]+@`)
+	// urlQuery is a URL's query, which can carry an API key.
+	urlQuery = regexp.MustCompile(`(?i)\b([a-z][a-z0-9+.-]*://[^\s?#]*)\?[^\s#]*`)
 )
 
 // sensitiveKey reports whether a setting named name can hold a credential or
@@ -87,11 +89,17 @@ func sensitiveKey(name string) bool {
 	return false
 }
 
+// line is a diff line: raw holds the real value and is what lines compare
+// by; shown is what the diff prints.
+type line struct{ raw, shown string }
+
+func message(text string) line { return line{raw: text, shown: text} }
+
 // flatten appends the leaves of value in content as diff lines.
-func flatten(dst []string, path string, value ValueRecord, content []byte) []string {
+func flatten(dst []line, path string, value ValueRecord, content []byte) []line {
 	raw, present, err := getValue(value, content)
 	if err != nil {
-		return append(dst, describe(path, value)+" (cannot be read; not shown)\n")
+		return append(dst, message(describe(path, value)+" (cannot be read; not shown)\n"))
 	}
 
 	if !present {
@@ -110,11 +118,11 @@ func flatten(dst []string, path string, value ValueRecord, content []byte) []str
 
 		err, tree = toml.Unmarshal(raw, &table), table
 	default:
-		return append(dst, fmt.Sprintf("(%d bytes; not shown)\n", len(raw)))
+		return append(dst, message(fmt.Sprintf("(%d bytes; not shown)\n", len(raw))))
 	}
 
 	if err != nil {
-		return append(dst, fmt.Sprintf("(%d bytes hep cannot parse; not shown)\n", len(raw)))
+		return append(dst, message(fmt.Sprintf("(%d bytes hep cannot parse; not shown)\n", len(raw))))
 	}
 
 	var (
@@ -150,11 +158,11 @@ func appendSegment(dst []byte, segment string) []byte {
 }
 
 // walk appends one line per leaf of v, under prefix.
-func walk(dst []string, prefix []byte, sensitive bool, v any) []string {
+func walk(dst []line, prefix []byte, sensitive bool, v any) []line {
 	switch node := v.(type) {
 	case map[string]any:
 		if len(node) == 0 {
-			return append(dst, leaf(prefix, "{}"))
+			return append(dst, message(leaf(prefix, "{}")))
 		}
 
 		for _, key := range slices.Sorted(maps.Keys(node)) {
@@ -169,7 +177,7 @@ func walk(dst []string, prefix []byte, sensitive bool, v any) []string {
 		return dst
 	case []any:
 		if len(node) == 0 {
-			return append(dst, leaf(prefix, "[]"))
+			return append(dst, message(leaf(prefix, "[]")))
 		}
 
 		for i, item := range node {
@@ -179,7 +187,7 @@ func walk(dst []string, prefix []byte, sensitive bool, v any) []string {
 
 		return dst
 	default:
-		return append(dst, leaf(prefix, redactLeaf(node, sensitive)))
+		return append(dst, line{raw: leaf(prefix, render(node)), shown: leaf(prefix, redactLeaf(node, sensitive))})
 	}
 }
 
@@ -192,7 +200,8 @@ func leaf(path []byte, text string) string {
 }
 
 // redactLeaf renders a scalar: <redacted> under a sensitive key, otherwise
-// as JSON with literal credentials and URL credentials redacted.
+// as JSON with literal credentials, URL credentials and URL queries
+// redacted.
 func redactLeaf(v any, sensitive bool) string {
 	if sensitive {
 		return redacted
@@ -200,9 +209,15 @@ func redactLeaf(v any, sensitive bool) string {
 
 	if s, ok := v.(string); ok {
 		s = literalSecret.ReplaceAllString(s, redacted)
+		s = urlQuery.ReplaceAllString(s, "${1}?"+redacted)
 		v = urlUserinfo.ReplaceAllString(s, "${1}"+redacted+"@")
 	}
 
+	return render(v)
+}
+
+// render is v as JSON.
+func render(v any) string {
 	body, err := displayJSON.Marshal(v)
 	if err != nil {
 		return fmt.Sprintf("%v", v)
@@ -216,7 +231,7 @@ type op struct {
 	kind byte // ' ', '-', '+'
 }
 
-func unified(from string, a, b []string, to string) string {
+func unified(from string, a, b []line, to string) string {
 	var out strings.Builder
 
 	fmt.Fprintf(&out, "--- %s\n+++ %s\n", from, to)
@@ -285,8 +300,9 @@ func unified(from string, a, b []string, to string) string {
 	return out.String()
 }
 
-// diffOps is a longest-common-subsequence line diff.
-func diffOps(a, b []string) []op {
+// diffOps is a longest-common-subsequence line diff: lines compare by their
+// real values and show redacted.
+func diffOps(a, b []line) []op {
 	table := make([][]int, len(a)+1)
 	for i := range table {
 		table[i] = make([]int, len(b)+1)
@@ -294,7 +310,7 @@ func diffOps(a, b []string) []op {
 
 	for i := len(a) - 1; i >= 0; i-- {
 		for j := len(b) - 1; j >= 0; j-- {
-			if a[i] == b[j] {
+			if a[i].raw == b[j].raw {
 				table[i][j] = table[i+1][j+1] + 1
 			} else {
 				table[i][j] = max(table[i+1][j], table[i][j+1])
@@ -307,25 +323,25 @@ func diffOps(a, b []string) []op {
 	i, j := 0, 0
 	for i < len(a) && j < len(b) {
 		switch {
-		case a[i] == b[j]:
-			ops = append(ops, op{text: a[i], kind: ' '})
+		case a[i].raw == b[j].raw:
+			ops = append(ops, op{text: a[i].shown, kind: ' '})
 			i++
 			j++
 		case table[i+1][j] >= table[i][j+1]:
-			ops = append(ops, op{text: a[i], kind: '-'})
+			ops = append(ops, op{text: a[i].shown, kind: '-'})
 			i++
 		default:
-			ops = append(ops, op{text: b[j], kind: '+'})
+			ops = append(ops, op{text: b[j].shown, kind: '+'})
 			j++
 		}
 	}
 
 	for ; i < len(a); i++ {
-		ops = append(ops, op{text: a[i], kind: '-'})
+		ops = append(ops, op{text: a[i].shown, kind: '-'})
 	}
 
 	for ; j < len(b); j++ {
-		ops = append(ops, op{text: b[j], kind: '+'})
+		ops = append(ops, op{text: b[j].shown, kind: '+'})
 	}
 
 	return ops

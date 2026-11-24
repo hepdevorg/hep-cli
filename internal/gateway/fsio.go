@@ -101,8 +101,15 @@ func identify(path string) (fileID, error) {
 	return fileID{target: target, info: info}, err
 }
 
-// syncDir makes the entries of dir (a rename, a new or removed file) durable.
-func syncDir(dir string) (resultErr error) {
+// syncDir makes the entries of dir (a rename, a new or removed file)
+// durable; tests replace it to fail.
+var syncDir = syncDirectory
+
+// errNotDurable is a change that landed but may not survive a crash: its
+// directory could not be synced.
+var errNotDurable = errors.New("the change was written, but syncing its directory failed")
+
+func syncDirectory(dir string) (resultErr error) {
 	file, err := os.Open(dir) //nolint:gosec // G304: the directory of a file hep just changed.
 	if err != nil {
 		return err
@@ -111,6 +118,15 @@ func syncDir(dir string) (resultErr error) {
 	defer func() { resultErr = errors.Join(resultErr, file.Close()) }()
 
 	return file.Sync()
+}
+
+// notDurable marks a failed sync after a change landed.
+func notDurable(err error) error {
+	if err == nil {
+		return nil
+	}
+
+	return errors.Join(errNotDurable, err)
 }
 
 // removeFile removes path durably; a missing file is fine.
@@ -123,7 +139,7 @@ func removeFile(path string) error {
 		return err
 	}
 
-	return syncDir(filepath.Dir(path))
+	return notDurable(syncDir(filepath.Dir(path)))
 }
 
 // privateFileError refuses a credential file hep keeps that is not a
@@ -191,7 +207,7 @@ func writeFile(path string, content []byte, mode fs.FileMode) (resultErr error) 
 		return err
 	}
 
-	return syncDir(filepath.Dir(target))
+	return notDurable(syncDir(filepath.Dir(target)))
 }
 
 // missingDirs lists the directories makeDirs(dir) would create, outermost

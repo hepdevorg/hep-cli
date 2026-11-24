@@ -75,6 +75,8 @@ type fixture struct {
 	terminal bool
 	// onRingGet runs on every keyring read.
 	onRingGet func()
+	// readSecret is the terminal's no-echo prompt; nil has none.
+	readSecret func(prompt string) ([]byte, error)
 }
 
 const modelList = `{"data":[
@@ -164,6 +166,7 @@ func (f *fixture) run(stdin string, args ...string) (stdout, stderr string, code
 		Keyring:    f.ring,
 		Terminal:   func(any) bool { return f.terminal },
 		Executable: func() (string, error) { return "/opt/hep/bin/hep", nil },
+		ReadSecret: f.readSecret,
 		Getwd:      func() (string, error) { return filepath.Join(f.home, "project"), nil },
 		Gateway: &cli.GatewayHooks{
 			Profile: func(name string) (gateway.Profile, error) {
@@ -608,6 +611,8 @@ func TestGatewayInstallOMPProfile(t *testing.T) {
 		{config.Source{"PI_PROFILE": "work"}, ".omp/profiles/work/agent/models.yml"},
 		{config.Source{"OMP_PROFILE": "default", "PI_PROFILE": "work"}, ".omp/agent/models.yml"},
 		{config.Source{"OMP_PROFILE": "work", "PI_CODING_AGENT_DIR": "~/elsewhere"}, ".omp/profiles/work/agent/models.yml"},
+		// A named profile ignores PI_CODING_AGENT_DIR, so a relative one is fine.
+		{config.Source{"OMP_PROFILE": "work", "PI_CODING_AGENT_DIR": "rel"}, ".omp/profiles/work/agent/models.yml"},
 		{config.Source{"PI_CODING_AGENT_DIR": "~/elsewhere"}, "elsewhere/models.yml"},
 		// omp trims profile names; blank is the default profile.
 		{config.Source{"OMP_PROFILE": " work\n"}, ".omp/profiles/work/agent/models.yml"},
@@ -917,7 +922,8 @@ func TestGatewayOpenCodeRotationNeedsOptIn(t *testing.T) {
 	before := f.snapshot()
 
 	_, stderr, code := f.run(testKey2, "gateway", "install", "--yes", "--key-stdin", "--harness", "omp")
-	if code != int(exit.Usage) || !strings.Contains(stderr, "--opencode-key-file") {
+	if code != int(exit.Usage) || !strings.Contains(stderr, "OpenCode's key file needs the new key; re-run with "+
+		"--opencode-key-file or uninstall OpenCode (hep gateway uninstall --harness opencode)") {
 		t.Fatalf("a new key without the opt-in = %d, %q", code, stderr)
 	}
 
@@ -930,10 +936,11 @@ func TestGatewayOpenCodeRotationNeedsOptIn(t *testing.T) {
 
 func (f *fixture) storedKey() string { return f.ring.secrets[credentials.Service+"/gateway-qa"] }
 
-// TestGatewayInstallReadsKeyUnderLock: install reads the stored key only
-// while it holds hep's lock, so an uninstall --logout or another key cannot
-// land between that read and the write.
-func TestGatewayInstallReadsKeyUnderLock(t *testing.T) {
+// TestGatewayInstallRechecksKeyUnderLock: install reads the stored key again
+// once it holds hep's lock and stops when another hep changed it meanwhile,
+// so an uninstall --logout or another key cannot land between that read and
+// the write.
+func TestGatewayInstallRechecksKeyUnderLock(t *testing.T) {
 	t.Parallel()
 
 	f := newFixture(t)
@@ -942,21 +949,107 @@ func TestGatewayInstallReadsKeyUnderLock(t *testing.T) {
 		t.Fatalf("install = %d, %q", code, stderr)
 	}
 
-	reads, unlocked := 0, 0
+	before := f.snapshot()
+	changed := false
+	// Another hep's key lands while this one waits for the lock.
 	f.onRingGet = func() {
-		reads++
-
-		if !f.lockHeld() {
-			unlocked++
+		if !changed && f.lockHeld() {
+			changed = true
+			f.ring.secrets[credentials.Service+"/gateway-qa"] = testKey2
 		}
 	}
 
-	if _, stderr, code := f.run("", "gateway", "install", "--yes", "--harness", "omp,pi"); code != 0 {
-		t.Fatalf("install with the stored key = %d, %q", code, stderr)
+	_, stderr, code := f.run("", "gateway", "install", "--yes", "--harness", "omp,pi")
+	if !changed || code != int(exit.Conflict) || !strings.Contains(stderr, "re-run") {
+		t.Fatalf("install with a key changed meanwhile = %d (rechecked %v), %q", code, changed, stderr)
 	}
 
-	if reads == 0 || unlocked != 0 {
-		t.Fatalf("install read the stored key %d times, %d without the lock", reads, unlocked)
+	assertSame(t, before, f.snapshot(), "install with a key changed meanwhile")
+}
+
+// TestGatewayPastedKeyBeforeLock: the key prompt runs before hep takes its
+// lock, so a person typing never blocks another hep.
+func TestGatewayPastedKeyBeforeLock(t *testing.T) {
+	t.Parallel()
+
+	f := newFixture(t)
+
+	// Leaves hep's lock file and no stored key.
+	f.mustInstallThenLogout()
+
+	prompted, locked := false, false
+	f.terminal = true
+	f.readSecret = func(string) ([]byte, error) {
+		prompted, locked = true, f.lockHeld()
+
+		return []byte(testKey + "\n"), nil
+	}
+
+	_, stderr, code := f.run("", "gateway", "install", "--yes", "--harness", "omp")
+	if code != 0 || !prompted || locked || f.storedKey() != testKey {
+		t.Fatalf("install with a pasted key = %d (prompted %v, locked %v), %q", code, prompted, locked, stderr)
+	}
+}
+
+func (f *fixture) mustInstallThenLogout() {
+	f.t.Helper()
+
+	if _, stderr, code := f.run(testKey, "gateway", "install", "--yes", "--key-stdin", "--harness", "omp"); code != 0 {
+		f.t.Fatalf("install = %d, %q", code, stderr)
+	}
+
+	if _, stderr, code := f.run("", "gateway", "uninstall", "--yes", "--logout"); code != 0 || f.keyStored() {
+		f.t.Fatalf("uninstall --logout = %d, %q", code, stderr)
+	}
+}
+
+// TestGatewayOpenCodeKeyFileIsCompared: status and the repair read OpenCode's
+// key file itself, not only the manifest: a file someone removed or changed
+// is stale.
+func TestGatewayOpenCodeKeyFileIsCompared(t *testing.T) {
+	t.Parallel()
+
+	for _, damage := range []string{"removed", "changed"} {
+		f := newFixture(t)
+		keyFile := ".config/hep/credentials/opencode-hep-qa.key"
+
+		if _, stderr, code := f.run(testKey, "gateway", "install", "--yes", "--key-stdin", "--opencode-key-file",
+			"--harness", "omp,opencode"); code != 0 {
+			t.Fatalf("install = %d, %q", code, stderr)
+		}
+
+		if damage == "removed" {
+			if err := os.Remove(f.path(keyFile)); err != nil {
+				t.Fatal(err)
+			}
+		} else {
+			f.write(keyFile, testKey2)
+		}
+
+		if stdout, _, _ := f.run(
+			"",
+			"gateway",
+			"status",
+		); !strings.Contains(
+			stdout,
+			"OpenCode's key file is missing or holds",
+		) {
+			t.Fatalf("%s: status misses the stale key file:\n%s", damage, stdout)
+		}
+
+		_, stderr, code := f.run("", "gateway", "install", "--yes", "--harness", "omp")
+		if code != int(exit.Usage) || !strings.Contains(stderr, "OpenCode's key file needs the new key") {
+			t.Fatalf("%s: install without the opt-in = %d, %q", damage, code, stderr)
+		}
+
+		_, stderr, code = f.run("", "gateway", "install", "--yes", "--force", "--opencode-key-file", "--harness", "omp")
+		if code != 0 || f.read(keyFile) != testKey {
+			t.Fatalf("%s: repair = %d, %q", damage, code, stderr)
+		}
+
+		if stdout, _, _ := f.run("", "gateway", "status"); strings.Contains(stdout, "OpenCode's key file") {
+			t.Fatalf("%s: status still reports a stale key file:\n%s", damage, stdout)
+		}
 	}
 }
 
@@ -1022,7 +1115,7 @@ func TestGatewayOpenCodeKeySelfHeals(t *testing.T) {
 	}
 
 	stdout, _, _ := f.run("", "gateway", "status")
-	if !strings.Contains(stdout, "OpenCode's key file holds another key") {
+	if !strings.Contains(stdout, "OpenCode's key file is missing or holds another key") {
 		t.Fatalf("status misses the stale key file:\n%s", stdout)
 	}
 

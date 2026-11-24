@@ -200,9 +200,15 @@ func runInstall(ctx context.Context, env *Env, cmd *cobra.Command, flags install
 		return err
 	}
 
-	// The lock covers reading the stored key and the installs, planning,
-	// confirmation and apply, so no other hep (an uninstall --logout, another
-	// key) changes the key, the files or the manifest in between.
+	// A pasted key is read before the lock: a prompt must not hold it.
+	key, stored, err := run.gatewayKey(flags.keyStdin)
+	if err != nil {
+		return err
+	}
+
+	// The lock covers the stored key and the installs, planning, confirmation
+	// and apply, so no other hep (an uninstall --logout, another key) changes
+	// the key, the files or the manifest in between.
 	if !flags.dryRun {
 		unlock, err := run.service.Lock()
 		if err != nil {
@@ -210,15 +216,22 @@ func runInstall(ctx context.Context, env *Env, cmd *cobra.Command, flags install
 		}
 
 		defer unlock()
+
+		if !flags.keyStdin {
+			if err = run.keyUnchanged(key, stored); err != nil {
+				return err
+			}
+		}
 	}
 
-	key, stored, err := run.gatewayKey(flags.keyStdin)
+	selected, refreshed, err := run.refreshOpenCode(selected, detected, key)
 	if err != nil {
 		return err
 	}
 
-	if selected, err = run.refreshOpenCode(selected, detected, key); err != nil {
-		return err
+	if refreshed && !flags.openCodeKeyFile {
+		return exit.New(exit.Usage, "OpenCode's key file needs the new key; re-run with --opencode-key-file "+
+			"or uninstall OpenCode (hep gateway uninstall --harness opencode)")
 	}
 
 	if err = requireKeyFileOptIn(selected, flags); err != nil {
@@ -356,16 +369,19 @@ func containsDetected(harnesses []gateway.Detected, id string) bool {
 }
 
 // refreshOpenCode adds OpenCode when it is installed for the environment and
-// the manifest records another key in its key file than key: a new key, or
-// one an earlier run stored but failed to write there.
-func (r *gatewayRun) refreshOpenCode(selected, detected []gateway.Detected, key []byte) ([]gateway.Detected, error) {
+// its key file lacks key: a new key, or one an earlier run stored but failed
+// to write there. added reports that it did.
+func (r *gatewayRun) refreshOpenCode(
+	selected, detected []gateway.Detected,
+	key []byte,
+) (_ []gateway.Detected, added bool, _ error) {
 	if containsDetected(selected, openCode) {
-		return selected, nil
+		return selected, false, nil
 	}
 
 	installs, err := r.service.Installed(r.profile)
 	if err != nil {
-		return nil, err
+		return nil, false, err
 	}
 
 	for _, install := range installs {
@@ -375,12 +391,12 @@ func (r *gatewayRun) refreshOpenCode(selected, detected []gateway.Detected, key 
 
 		for _, d := range detected {
 			if d.ID == openCode {
-				return append(selected, d), nil
+				return append(selected, d), true, nil
 			}
 		}
 	}
 
-	return selected, nil
+	return selected, false, nil
 }
 
 func (r *gatewayRun) credentialsDir() string { return filepath.Join(r.service.Dir, "credentials") }
@@ -546,8 +562,6 @@ func (r *gatewayRun) confirm(question string) (bool, error) {
 // stored: from stdin with --key-stdin, else the stored one, else a no-echo
 // prompt. It never echoes the key.
 func (r *gatewayRun) gatewayKey(fromStdin bool) ([]byte, bool, error) {
-	name := r.profile.CredentialName()
-
 	if fromStdin {
 		body, err := io.ReadAll(io.LimitReader(r.env.Stdin, maxKey+1))
 		if err != nil {
@@ -559,13 +573,9 @@ func (r *gatewayRun) gatewayKey(fromStdin bool) ([]byte, bool, error) {
 		return key, false, err
 	}
 
-	key, _, err := r.service.Store.Load(name)
-	if err == nil {
-		return key, true, nil
-	}
-
-	if !errors.Is(err, credentials.ErrNotFound) && !errors.Is(err, credentials.ErrUnavailable) {
-		return nil, false, err
+	key, found, err := r.storedKey()
+	if err != nil || found {
+		return key, found, err
 	}
 
 	if !r.interactive() || r.env.ReadSecret == nil {
@@ -581,6 +591,37 @@ func (r *gatewayRun) gatewayKey(fromStdin bool) ([]byte, bool, error) {
 	key, err = validKey(body)
 
 	return key, false, err
+}
+
+// storedKey loads the environment's stored key; found is false when none is
+// stored or the OS credential store is unreachable.
+func (r *gatewayRun) storedKey() (key []byte, found bool, err error) {
+	key, _, err = r.service.Store.Load(r.profile.CredentialName())
+	switch {
+	case err == nil:
+		return key, true, nil
+	case errors.Is(err, credentials.ErrNotFound) || errors.Is(err, credentials.ErrUnavailable):
+		return nil, false, nil
+	default:
+		return nil, false, err
+	}
+}
+
+// keyUnchanged refuses to go on when, while hep waited for the lock, another
+// hep stored, changed or deleted the key this run read (stored) or found
+// missing and asked for (!stored).
+func (r *gatewayRun) keyUnchanged(key []byte, stored bool) error {
+	current, found, err := r.storedKey()
+	if err != nil {
+		return err
+	}
+
+	if found != stored || (found && !bytes.Equal(current, key)) {
+		return exit.New(exit.Conflict, "another hep gateway command changed the stored key for --env "+
+			r.profile.Name+" meanwhile; re-run hep gateway install")
+	}
+
+	return nil
 }
 
 func validKey(body []byte) ([]byte, error) {
@@ -1015,8 +1056,8 @@ func (r *gatewayRun) status(ctx context.Context) error {
 	}
 
 	if report.OpenCodeKeyStale {
-		fmt.Fprintln(w, "OpenCode's key file holds another key than the stored one; run "+
-			"`hep gateway install --harness opencode --opencode-key-file`.")
+		fmt.Fprintln(w, "OpenCode's key file is missing or holds another key than the stored one; run "+
+			"`hep gateway install --harness opencode --opencode-key-file --force`.")
 	}
 
 	if len(report.Installs) == 0 {

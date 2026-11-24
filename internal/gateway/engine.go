@@ -108,11 +108,18 @@ func planInstall(previous *Install, items []Item, force bool) (*planned, error) 
 		byFile[item.File] = append(byFile[item.File], item)
 	}
 
+	// A previous record is the same file when its path or its resolved
+	// target matches, so a path that now reaches it through another symlink
+	// keeps its record rather than restoring it.
+	matched := map[string]bool{}
+
 	for _, path := range order {
-		var old *FileRecord
-		if previous != nil {
-			old = previous.Files[path]
+		old, oldPath, err := previousRecord(previous, path)
+		if err != nil {
+			return nil, err
 		}
+
+		matched[oldPath] = true
 
 		change, record, err := planFile(path, old, byFile[path], force, &found)
 		if err != nil {
@@ -126,7 +133,7 @@ func planInstall(previous *Install, items []Item, force bool) (*planned, error) 
 	// Files of the previous install that hep no longer writes.
 	if previous != nil {
 		for _, path := range sortedFiles(previous) {
-			if _, ok := byFile[path]; ok {
+			if matched[path] {
 				continue
 			}
 
@@ -141,6 +148,36 @@ func planInstall(previous *Install, items []Item, force bool) (*planned, error) 
 	}
 
 	return out, nil
+}
+
+// previousRecord is previous's record of the file path names, by path or by
+// resolved target, and the path it is recorded under ("" when none).
+func previousRecord(previous *Install, path string) (*FileRecord, string, error) {
+	if previous == nil {
+		return nil, "", nil
+	}
+
+	if old := previous.Files[path]; old != nil {
+		return old, path, nil
+	}
+
+	target, err := resolve(path)
+	if err != nil {
+		return nil, "", err
+	}
+
+	for _, other := range sortedFiles(previous) {
+		record := previous.Files[other]
+		if record.Target == target {
+			return record, other, nil
+		}
+
+		if resolved, err := resolve(other); err == nil && resolved == target {
+			return record, other, nil
+		}
+	}
+
+	return nil, "", nil
 }
 
 func planFile(path string, old *FileRecord, items []Item, force bool, found *conflicts) (*Change, *FileRecord, error) {
@@ -369,6 +406,18 @@ func removal(path string, record *FileRecord, force bool, found *conflicts) (*Ch
 		return nil, err
 	}
 
+	// The path now names another file than the one hep changed: restoring
+	// either (or deleting the backup) could lose someone's configuration.
+	if record.Target != "" && id.target != record.Target {
+		message := fmt.Sprintf("%s now resolves to %s, not to %s, which hep changed; nothing was changed", path,
+			id.target, record.Target)
+		if record.Backup != "" {
+			message += " and its backup " + record.Backup + " stays"
+		}
+
+		return nil, exit.New(exit.Conflict, message+". Point the path back, or restore the file by hand")
+	}
+
 	content, exists, mode, err := readFile(path)
 	if err != nil {
 		return nil, err
@@ -489,14 +538,24 @@ func (m *Manifest) applyChange(dir string, install *Install, change *Change, now
 		// it stays (planRemoval reports it as kept).
 		pending.Removes = change.Restore
 	} else {
-		// Only a person's file is backed up, once, and never a secret.
+		// Only a person's file is backed up, once, and never a secret. A
+		// backup an earlier uninstall kept, with these very bytes, serves.
 		if record.Existed && record.Backup == "" && change.Existed && !change.Secret {
-			backup, err := backupName(change.Path, now)
+			kept, err := m.keptBackup(change.Path, change.Before)
 			if err != nil {
 				return err
 			}
 
-			record.Backup, pending.Creates = backup, backup
+			if kept != "" {
+				record.Backup = kept
+			} else {
+				backup, err := backupName(change.Path, now)
+				if err != nil {
+					return err
+				}
+
+				record.Backup, pending.Creates = backup, backup
+			}
 		}
 
 		if !change.Existed && len(record.CreatedDirs) == 0 {
@@ -528,7 +587,13 @@ func (m *Manifest) applyChange(dir string, install *Install, change *Change, now
 	}
 
 	if err := applyOne(change, pending.Creates); err != nil {
-		// applyOne fails only before the file changes.
+		// A write that landed but may not be durable stays pending: the next
+		// load settles it from the file. Anything else failed before the file
+		// changed.
+		if errors.Is(err, errNotDurable) {
+			return err
+		}
+
 		m.abandon(install, change.Path)
 
 		return errors.Join(err, m.save(dir))
@@ -587,7 +652,11 @@ func applyOne(change *Change, backup string) error {
 	}
 
 	if change.Secret {
-		return credentials.WritePrivateFile(change.Path, change.After)
+		if err = credentials.WritePrivateFile(change.Path, change.After); err != nil {
+			return err
+		}
+
+		return notDurable(syncDir(filepath.Dir(change.Path)))
 	}
 
 	return writeFile(change.Path, change.After, change.Mode)

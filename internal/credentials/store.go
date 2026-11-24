@@ -408,12 +408,15 @@ func WritePrivateFile(target string, secret []byte) (resultErr error) {
 	return os.Rename(temp, target)
 }
 
-func (s Store) readFile(name string) (body []byte, resultErr error) {
-	if err := s.privateDir(false); err != nil {
+func (s Store) readFile(name string) ([]byte, error) { return ReadPrivateFile(s.path(name)) }
+
+// ReadPrivateFile reads a secret WritePrivateFile wrote, with the same
+// checks: a private real directory and a regular mode-0600 file owned by
+// this user, never followed through a symlink.
+func ReadPrivateFile(target string) (body []byte, resultErr error) {
+	if err := privateDir(filepath.Dir(target), false); err != nil {
 		return nil, err
 	}
-
-	target := s.path(name)
 
 	//nolint:gosec // G304: hep's own credential file, opened without following symlinks.
 	file, err := os.OpenFile(target, os.O_RDONLY|syscall.O_NOFOLLOW|syscall.O_NONBLOCK, 0)

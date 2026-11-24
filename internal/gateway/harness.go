@@ -14,6 +14,7 @@ import (
 	"github.com/bytedance/sonic"
 
 	"github.com/hepdevorg/hep-cli/internal/config"
+	"github.com/hepdevorg/hep-cli/internal/credentials"
 	"github.com/hepdevorg/hep-cli/internal/exit"
 )
 
@@ -202,13 +203,17 @@ func ompAgentDir(in PlanInput) (string, error) {
 			"lowercase letters, digits, '.', '_' and '-', not ending in '.'")
 	}
 
-	agentDir, err := dirVar(in, "PI_CODING_AGENT_DIR")
-	if err != nil {
-		return "", err
-	}
+	// PI_CODING_AGENT_DIR replaces only the default profile's directory; a
+	// named profile ignores it.
+	if profile == "" {
+		agentDir, err := dirVar(in, "PI_CODING_AGENT_DIR")
+		if err != nil {
+			return "", err
+		}
 
-	if agentDir != "" && profile == "" {
-		return agentDir, nil
+		if agentDir != "" {
+			return agentDir, nil
+		}
 	}
 
 	// omp joins PI_CONFIG_DIR to the home directory even when it is absolute.
@@ -743,22 +748,32 @@ func OpenCodeKeyFile(credentialsDir string, profile Profile) string {
 	return filepath.Join(credentialsDir, "opencode-"+profile.Provider+".key")
 }
 
-// OpenCodeKeyStale reports whether install, an OpenCode install, records
-// another key in its key file than key; with no record of the file it is
-// stale too.
+// OpenCodeKeyStale reports whether OpenCode's key file lacks key: install
+// (an OpenCode install) records another key or no key file, or the file
+// itself is missing, unsafe to read, or holds another key.
 func OpenCodeKeyStale(install *Install, credentialsDir string, profile Profile, key []byte) bool {
-	record := install.Files[OpenCodeKeyFile(credentialsDir, profile)]
+	path := OpenCodeKeyFile(credentialsDir, profile)
+
+	record := install.Files[path]
 	if record == nil {
 		return true
 	}
 
+	recorded := false
+
 	for _, value := range record.Values {
-		if value.Kind == KindFile {
-			return value.Hash != digest(key)
+		if value.Kind == KindFile && value.Hash == digest(key) {
+			recorded = true
 		}
 	}
 
-	return true
+	if !recorded {
+		return true
+	}
+
+	current, err := credentials.ReadPrivateFile(path)
+
+	return err != nil || !bytes.Equal(current, key)
 }
 
 func planOpenCode(in PlanInput) ([]Item, error) {

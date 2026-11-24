@@ -716,3 +716,159 @@ func (f *fixture) crashBeforeRecording(rel, original string) {
 
 	f.write(manifestFile, string(body))
 }
+
+// TestGatewayReinstallThroughAlias: a re-run that reaches the same file
+// through a symlinked directory keeps managing that file; it neither
+// restores it nor records it as configured while it is not.
+func TestGatewayReinstallThroughAlias(t *testing.T) {
+	t.Parallel()
+
+	f := newFixture(t)
+	original := "{\n  \"theme\": \"dark\"\n}\n"
+	f.write(claudeSettings, original)
+
+	if err := os.Symlink(f.path(".claude"), f.path("alias")); err != nil {
+		t.Fatal(err)
+	}
+
+	f.env = map[string]string{"CLAUDE_CONFIG_DIR": f.path(".claude")}
+	f.mustRun(testKey, "gateway", "install", "--yes", "--key-stdin", "--harness", "claude-code")
+	installed := f.read(claudeSettings)
+
+	f.env = map[string]string{"CLAUDE_CONFIG_DIR": f.path("alias")}
+	f.mustRun("", "gateway", "install", "--yes", "--harness", "claude-code")
+
+	if f.read(claudeSettings) != installed {
+		t.Fatalf("a re-run through an alias changed the file:\n%s", f.read(claudeSettings))
+	}
+
+	f.mustRun("", "gateway", "uninstall", "--yes")
+
+	// The snapshot reads files; the directory alias is not one.
+	if err := os.Remove(f.path("alias")); err != nil {
+		t.Fatal(err)
+	}
+
+	if f.read(claudeSettings) != original || len(f.backups(claudeSettings)) != 0 {
+		t.Fatalf("uninstall after an alias re-run:\n%s", f.read(claudeSettings))
+	}
+}
+
+// TestGatewayUninstallChecksTarget: a settings symlink pointed at another
+// file between install and uninstall leaves both files and the backup alone.
+func TestGatewayUninstallChecksTarget(t *testing.T) {
+	t.Parallel()
+
+	f := newFixture(t)
+	original := "{\n  \"theme\": \"dark\"\n}\n"
+	f.write(".claude/a.json", original)
+
+	if err := os.Symlink(f.path(".claude/a.json"), f.path(claudeSettings)); err != nil {
+		t.Fatal(err)
+	}
+
+	f.mustRun(testKey, "gateway", "install", "--yes", "--key-stdin", "--harness", "claude-code")
+
+	installed := f.read(".claude/a.json")
+	f.write(".claude/b.json", installed)
+
+	if err := os.Remove(f.path(claudeSettings)); err != nil {
+		t.Fatal(err)
+	}
+
+	if err := os.Symlink(f.path(".claude/b.json"), f.path(claudeSettings)); err != nil {
+		t.Fatal(err)
+	}
+
+	_, stderr, code := f.run("", "gateway", "uninstall", "--yes", "--force")
+	if code != int(exit.Conflict) || !strings.Contains(stderr, "a.json") {
+		t.Fatalf("uninstall through a retargeted symlink = %d, %q", code, stderr)
+	}
+
+	if f.read(".claude/a.json") != installed || f.read(".claude/b.json") != installed ||
+		len(f.backups(claudeSettings)) != 1 {
+		t.Fatal("uninstall changed a file or the backup after the symlink moved")
+	}
+}
+
+// TestGatewayDiffsRedactURLQuery: a credential in a URL query never reaches
+// a diff.
+func TestGatewayDiffsRedactURLQuery(t *testing.T) {
+	t.Parallel()
+
+	f := newFixture(t)
+	f.write(
+		".omp/agent/models.yml",
+		"providers:\n  hep-qa:\n    baseUrl: https://old.example/v1?api_key=queryopaquevalue\n",
+	)
+
+	if stdout := f.mustRun(
+		testKey,
+		"gateway",
+		"install",
+		"--dry-run",
+		"--key-stdin",
+		"--harness",
+		"omp",
+	); strings.Contains(
+		stdout,
+		"queryopaquevalue",
+	) {
+		t.Fatalf("a diff shows a URL query credential:\n%s", stdout)
+	}
+}
+
+// TestGatewayDiffShowsChangedSecret: a changed value that renders as
+// <redacted> on both sides is still a change.
+func TestGatewayDiffShowsChangedSecret(t *testing.T) {
+	t.Parallel()
+
+	f := newFixture(t)
+	f.mustRun(testKey, "gateway", "install", "--yes", "--key-stdin", "--harness", "claude-code")
+
+	settings := f.read(claudeSettings)
+	edited := regexp.MustCompile(`"apiKeyHelper": "[^"]*"`).ReplaceAllString(settings, `"apiKeyHelper": "echo mine"`)
+
+	if edited == settings {
+		t.Fatal("no apiKeyHelper to edit")
+	}
+
+	f.write(claudeSettings, edited)
+
+	stdout := f.mustRun("", "gateway", "install", "--dry-run", "--force", "--harness", "claude-code")
+	if !strings.Contains(stdout, "-apiKeyHelper = <redacted>") ||
+		!strings.Contains(stdout, "+apiKeyHelper = <redacted>") ||
+		strings.Contains(stdout, "echo mine") {
+		t.Fatalf("the diff hides the changed helper:\n%s", stdout)
+	}
+}
+
+// TestGatewayReusesIdenticalBackup: an install over a file identical to a
+// backup kept earlier reuses that backup rather than adding another.
+func TestGatewayReusesIdenticalBackup(t *testing.T) {
+	t.Parallel()
+
+	f := newFixture(t)
+	original := "{\n  \"theme\": \"dark\"\n}\n"
+	f.write(claudeSettings, original)
+	f.mustRun(testKey, "gateway", "install", "--yes", "--key-stdin", "--harness", "claude-code")
+	f.write(claudeSettings, strings.Replace(f.read(claudeSettings), `"dark"`, `"light"`, 1))
+	f.mustRun("", "gateway", "uninstall", "--yes")
+
+	if len(f.backups(claudeSettings)) != 1 {
+		t.Fatal("uninstall did not keep the backup")
+	}
+
+	f.write(claudeSettings, original)
+	f.mustRun("", "gateway", "install", "--yes", "--harness", "claude-code")
+
+	if kept := f.backups(claudeSettings); len(kept) != 1 {
+		t.Fatalf("install took another backup of identical bytes: %q", kept)
+	}
+
+	f.mustRun("", "gateway", "uninstall", "--yes")
+
+	if f.read(claudeSettings) != original || len(f.backups(claudeSettings)) != 0 {
+		t.Fatal("uninstall did not restore from the reused backup")
+	}
+}

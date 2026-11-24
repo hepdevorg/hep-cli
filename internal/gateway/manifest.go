@@ -8,6 +8,7 @@ import (
 	"os"
 	"path/filepath"
 	"sort"
+	"strings"
 	"syscall"
 	"time"
 
@@ -352,6 +353,52 @@ func (m *Manifest) abandon(install *Install, path string) {
 			delete(m.Installs, key)
 		}
 	}
+}
+
+// keptBackup is a backup of path that holds content and that no install
+// records (one an uninstall kept), or "".
+func (m *Manifest) keptBackup(path string, content []byte) (string, error) {
+	entries, err := os.ReadDir(filepath.Dir(path))
+	if err != nil {
+		return "", err
+	}
+
+	prefix := filepath.Base(path) + ".hep-backup-"
+
+	for _, entry := range entries {
+		if !entry.Type().IsRegular() || !strings.HasPrefix(entry.Name(), prefix) {
+			continue
+		}
+
+		backup := filepath.Join(filepath.Dir(path), entry.Name())
+		if m.records(backup) {
+			continue
+		}
+
+		body, err := os.ReadFile(backup) //nolint:gosec // G304: a backup hep took next to the file.
+		if err != nil {
+			return "", err
+		}
+
+		if bytes.Equal(body, content) {
+			return backup, nil
+		}
+	}
+
+	return "", nil
+}
+
+// records reports whether an install records backup.
+func (m *Manifest) records(backup string) bool {
+	for _, install := range m.Installs {
+		for _, record := range install.Files {
+			if record.Backup == backup || (record.Pending != nil && record.Pending.Creates == backup) {
+				return true
+			}
+		}
+	}
+
+	return false
 }
 
 // fileHash is the hash of a file's content; "" is no file.
