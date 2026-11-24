@@ -85,6 +85,16 @@ var completionCommands = map[string]bool{
 	cobra.ShellCompNoDescRequestCmd: true,
 }
 
+func refusesCompletion(args []string) bool {
+	for _, arg := range args {
+		if completionCommands[arg] {
+			return true
+		}
+	}
+
+	return false
+}
+
 // helpCommand replaces cobra's help, which ignores topics it cannot find and
 // exits 0; an unknown topic is a usage error here.
 func helpCommand() *cobra.Command {
@@ -110,16 +120,13 @@ func Execute(ctx context.Context, env *Env, args []string) int {
 	root := New(env)
 	root.SetArgs(args)
 
-	for _, arg := range args {
-		if completionCommands[arg] {
-			fmt.Fprintln(env.Stderr, "hep: shell completion is not supported")
-
-			return int(exit.Usage)
-		}
-	}
-
 	var err error
-	if err = ctx.Err(); err == nil {
+
+	if refusesCompletion(args) {
+		// cobra's hidden completion handlers would parse and print outside
+		// hep's redaction; never dispatch to them.
+		err = exit.New(exit.Usage, "shell completion is not supported")
+	} else if err = ctx.Err(); err == nil {
 		err = root.ExecuteContext(ctx)
 	}
 

@@ -163,6 +163,7 @@ func TestJSONErrors(t *testing.T) {
 		{"version", "--json", "extra"},
 		{"version", "--json=1", "extra"},
 		{"version", "--json=false", "--json", "extra"},
+		{"--json", "__complete", "version"},
 	} {
 		stdout, stderr, code := run(t, args...)
 

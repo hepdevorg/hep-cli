@@ -14,7 +14,7 @@ COMMIT := $(shell git rev-parse HEAD 2>/dev/null)
 RELEASE_PLATFORMS := linux/amd64 linux/arm64 darwin/amd64 darwin/arm64
 RELEASE_TOOLCHAIN := $(shell sed -n 's/^toolchain //p' go.mod)
 RELEASE_ENV = CGO_ENABLED=0 GOTOOLCHAIN=$(RELEASE_TOOLCHAIN) GOFLAGS=-mod=readonly GOWORK=off GOAMD64=v1 GOARM64=v8.0 \
-  GOEXPERIMENT= GOPROXY=https://proxy.golang.org,direct GOSUMDB=sum.golang.org GONOSUMDB= GONOSUMCHECK= GOINSECURE= \
+  GOEXPERIMENT= GOENV=off GOPROXY=https://proxy.golang.org,direct GOSUMDB=sum.golang.org GONOSUMDB= GONOSUMCHECK= GOINSECURE= \
   GOPRIVATE=github.com/hepdevorg/*
 RELEASE_FLAGS = -trimpath -buildvcs=false -ldflags "-s -w -buildid= \
   -X github.com/hepdevorg/hep-cli/internal/version.Version=$(VERSION) \
@@ -61,9 +61,9 @@ race:
 build:
 	@mkdir -p .local
 	go build -trimpath -o .local/hep ./cmd/hep
-# build-release builds every platform into a staging directory outside the
-# checkout (an untracked artifact inside it would mark later builds modified),
-# then publishes the set to DIST/VERSION. BUILD_ARGS=-a forces a full rebuild.
+# build-release builds every platform into a staging directory and publishes
+# the complete set to DIST/VERSION only once every build succeeded.
+# BUILD_ARGS=-a forces a full rebuild.
 build-release: need-version
 	@set -e; stage="$$(mktemp -d)"; trap 'rm -rf "$$stage"' EXIT; \
 	  for platform in $(RELEASE_PLATFORMS); do \

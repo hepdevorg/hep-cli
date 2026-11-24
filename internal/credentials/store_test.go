@@ -20,6 +20,8 @@ type fakeKeyring struct {
 	broken   bool
 	setFails bool
 	tooLarge bool
+	// onDelete runs inside Delete, before it takes effect.
+	onDelete func()
 }
 
 var errUnavailable = errors.New("org.freedesktop.secrets was not provided")
@@ -53,6 +55,10 @@ func (f *fakeKeyring) Set(service, user, secret string) error {
 }
 
 func (f *fakeKeyring) Delete(service, user string) error {
+	if f.onDelete != nil {
+		f.onDelete()
+	}
+
 	if f.broken {
 		return errUnavailable
 	}
@@ -183,6 +189,10 @@ func TestStaleKeyringCopyNeverResurfaces(t *testing.T) {
 		t.Fatalf("Load after Delete = %v; the old keyring copy must stay deleted", err)
 	}
 
+	if len(ring.secrets) != 0 {
+		t.Fatalf("once the keyring is reachable, Load must finish the deletion: %v", ring.secrets)
+	}
+
 	if location, err = store.Save(
 		"gateway-qa",
 		[]byte("newest"),
@@ -194,6 +204,42 @@ func TestStaleKeyringCopyNeverResurfaces(t *testing.T) {
 
 	if secret, _, err = store.Load("gateway-qa"); err != nil || string(secret) != "newest" {
 		t.Fatalf("Load after a new keyring Save = %q, %v", secret, err)
+	}
+}
+
+// A Load that runs while Delete is removing the keyring copy never sees the
+// older secret: the tombstone is recorded before the file goes.
+func TestLoadDuringDelete(t *testing.T) {
+	t.Parallel()
+
+	ring := newRing()
+	store := credentials.New(ring, filepath.Join(t.TempDir(), "credentials"))
+
+	if _, err := store.Save("gateway-qa", []byte("old"), false); err != nil {
+		t.Fatal(err)
+	}
+
+	ring.broken = true
+
+	if _, err := store.Save("gateway-qa", []byte("new"), true); err != nil {
+		t.Fatal(err)
+	}
+
+	ring.broken = false
+
+	var during error
+
+	ring.onDelete = func() {
+		ring.onDelete = nil
+		_, _, during = store.Load("gateway-qa")
+	}
+
+	if err := store.Delete("gateway-qa"); err != nil {
+		t.Fatal(err)
+	}
+
+	if !errors.Is(during, credentials.ErrNotFound) {
+		t.Fatalf("Load during Delete = %v; want ErrNotFound, never the older keyring copy", during)
 	}
 }
 

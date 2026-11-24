@@ -196,7 +196,19 @@ func (s Store) Load(name string) ([]byte, Location, error) {
 		return nil, "", err
 	}
 
-	if _, err = os.Lstat(s.tombstone(name)); err == nil {
+	tombstoned, err := s.tombstoned(name)
+	if err != nil {
+		return nil, "", err
+	}
+
+	if tombstoned {
+		// Finish the deletion now that the keyring may be reachable again.
+		if ringErr := s.ring.Delete(Service, name); ringErr == nil || errors.Is(ringErr, ErrNotFound) {
+			if err = removeIfPresent(s.tombstone(name)); err != nil {
+				return nil, "", err
+			}
+		}
+
 		return nil, "", ErrNotFound
 	}
 
@@ -212,41 +224,81 @@ func (s Store) Load(name string) ([]byte, Location, error) {
 	return nil, "", errors.Join(ErrUnavailable, ringErr)
 }
 
+// tombstoned reports the deletion marker; any error other than its absence
+// fails closed.
+func (s Store) tombstoned(name string) (bool, error) {
+	_, err := os.Lstat(s.tombstone(name))
+	if err == nil {
+		return true, nil
+	}
+
+	if errors.Is(err, os.ErrNotExist) {
+		return false, nil
+	}
+
+	return false, exit.With(exit.Blocked, fmt.Errorf("check the credential deletion marker: %w", err))
+}
+
 // Delete removes the secret from both places. A secret stored nowhere is not
-// an error. When the keyring is unreachable but the private file existed (the
-// opted-in case), Delete removes the file and leaves a tombstone so an older
-// keyring copy cannot come back; with no file, an unreachable keyring is
-// ErrUnavailable.
+// an error. When the private file exists (the opted-in case), Delete first
+// records a tombstone, then removes the file, then the keyring copy; the
+// tombstone stays while the keyring is unreachable, so an older keyring copy
+// can never come back, and the next Load or Save clears it. With no file and
+// no tombstone, an unreachable keyring is ErrUnavailable.
 func (s Store) Delete(name string) error {
 	if err := checkName(name); err != nil {
 		return err
 	}
 
-	fileErr := os.Remove(s.path(name))
-	removedFile := fileErr == nil
-
-	if errors.Is(fileErr, os.ErrNotExist) {
-		fileErr = nil
+	hasFile := false
+	if _, err := os.Lstat(s.path(name)); err == nil {
+		hasFile = true
+	} else if !errors.Is(err, os.ErrNotExist) {
+		return err
 	}
 
-	if fileErr != nil {
-		return fileErr
+	if hasFile {
+		if err := s.writeTombstone(name); err != nil {
+			return err
+		}
+
+		if err := removeIfPresent(s.path(name)); err != nil {
+			return err
+		}
 	}
+
+	s.removeStaleTemps()
 
 	ringErr := s.ring.Delete(Service, name)
 	if ringErr == nil || errors.Is(ringErr, ErrNotFound) {
 		return removeIfPresent(s.tombstone(name))
 	}
 
-	if _, err := os.Lstat(s.tombstone(name)); err == nil {
+	tombstoned, err := s.tombstoned(name)
+	if err != nil {
+		return err
+	}
+
+	if tombstoned {
 		return nil
 	}
 
-	if !removedFile {
-		return errors.Join(ErrUnavailable, ringErr)
+	return errors.Join(ErrUnavailable, ringErr)
+}
+
+// removeStaleTemps removes temporary files a killed save left behind; they
+// may hold a secret.
+func (s Store) removeStaleTemps() {
+	temps, err := filepath.Glob(filepath.Join(s.dir, ".secret-*"))
+	if err != nil {
+		return
 	}
 
-	return s.writeTombstone(name)
+	for _, temp := range temps {
+		if os.Remove(temp) != nil {
+			continue // another run's save may have renamed it already
+		}
+	}
 }
 
 func (s Store) writeTombstone(name string) error {
@@ -254,9 +306,13 @@ func (s Store) writeTombstone(name string) error {
 		return err
 	}
 
-	file, err := os.OpenFile(s.tombstone(name), os.O_WRONLY|os.O_CREATE|os.O_EXCL|syscall.O_NOFOLLOW, 0o600)
+	file, err := os.OpenFile(s.tombstone(name), os.O_WRONLY|os.O_CREATE|syscall.O_NOFOLLOW, 0o600)
 	if err != nil {
 		return err
+	}
+
+	if err = file.Sync(); err != nil {
+		return errors.Join(err, file.Close())
 	}
 
 	return file.Close()
@@ -277,7 +333,7 @@ func (s Store) privateDir(create bool) error {
 	}
 
 	if !info.IsDir() || info.Mode().Perm()&0o077 != 0 || !ownedByMe(info) {
-		return fmt.Errorf("%s must be a private real directory owned by you (chmod 700)", s.dir)
+		return exit.New(exit.Blocked, s.dir+" must be a private real directory owned by you (chmod 700)")
 	}
 
 	return nil
@@ -297,7 +353,7 @@ func (s Store) writeFile(name string, secret []byte) (resultErr error) {
 	target := s.path(name)
 	if info, err := os.Lstat(target); err == nil {
 		if !info.Mode().IsRegular() || info.Mode().Perm()&0o077 != 0 || !ownedByMe(info) {
-			return fmt.Errorf("%s must be a regular mode-0600 file owned by you", target)
+			return exit.New(exit.Blocked, target+" must be a regular mode-0600 file owned by you")
 		}
 	} else if !errors.Is(err, os.ErrNotExist) {
 		return err
@@ -343,7 +399,7 @@ func (s Store) readFile(name string) (body []byte, resultErr error) {
 	file, err := os.OpenFile(target, os.O_RDONLY|syscall.O_NOFOLLOW|syscall.O_NONBLOCK, 0)
 	if err != nil {
 		if errors.Is(err, syscall.ELOOP) {
-			return nil, fmt.Errorf("%s must be a regular mode-0600 file owned by you, not a symlink", target)
+			return nil, exit.New(exit.Blocked, target+" must be a regular mode-0600 file owned by you, not a symlink")
 		}
 
 		return nil, err
@@ -357,7 +413,7 @@ func (s Store) readFile(name string) (body []byte, resultErr error) {
 	}
 
 	if !info.Mode().IsRegular() || info.Mode().Perm()&0o077 != 0 || !ownedByMe(info) {
-		return nil, fmt.Errorf("%s must be a regular mode-0600 file owned by you", target)
+		return nil, exit.New(exit.Blocked, target+" must be a regular mode-0600 file owned by you")
 	}
 
 	body, err = io.ReadAll(io.LimitReader(file, maxSecret+1))
