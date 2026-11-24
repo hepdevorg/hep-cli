@@ -1,0 +1,330 @@
+package gateway
+
+import (
+	"context"
+	"errors"
+	"net/http"
+	"os"
+	"path/filepath"
+	"time"
+
+	"github.com/hepdevorg/hep-cli/internal/config"
+	"github.com/hepdevorg/hep-cli/internal/credentials"
+	"github.com/hepdevorg/hep-cli/internal/exit"
+	"github.com/hepdevorg/hep-cli/internal/version"
+)
+
+// Service installs, inspects and removes hepos Gateway configuration.
+type Service struct {
+	Source config.Source
+	HTTP   *http.Client
+	Now    func() time.Time
+	Run    Runner
+	Store  credentials.Store
+	// Dir is hep's configuration directory (~/.config/hep).
+	Dir string
+	// Self is this hep executable.
+	Self string
+	// Cwd is the working directory (--scope project).
+	Cwd string
+}
+
+// NewService builds a Service for source with the OS credential store.
+func NewService(source config.Source, ring credentials.Keyring, self, cwd string) (*Service, error) {
+	dir, err := source.Dir()
+	if err != nil {
+		return nil, err
+	}
+
+	return &Service{
+		Source: source,
+		HTTP: &http.Client{
+			Timeout:       30 * time.Second,
+			CheckRedirect: func(*http.Request, []*http.Request) error { return http.ErrUseLastResponse },
+		},
+		Now:   time.Now,
+		Run:   ExecRunner(source),
+		Store: credentials.New(ring, filepath.Join(dir, "credentials")),
+		Dir:   dir,
+		Self:  self,
+		Cwd:   cwd,
+	}, nil
+}
+
+// InstallRequest is one `hep gateway install`.
+type InstallRequest struct {
+	Profile     Profile
+	Auth        string
+	Scope       string
+	Harnesses   []Detected
+	Models      []Model
+	Key         []byte
+	MakeDefault bool
+	Force       bool
+}
+
+// HarnessPlan is the changes for one harness.
+type HarnessPlan struct {
+	records map[string]*FileRecord
+	Detected
+	Changes []*Change
+	Files   []string
+}
+
+// InstallPlan is every change an install makes; nothing is written until
+// Apply.
+type InstallPlan struct {
+	manifest *Manifest
+	Profile  Profile
+	Request  InstallRequest
+	Plans    []HarnessPlan
+}
+
+// Changed reports whether applying the plan writes anything.
+func (p *InstallPlan) Changed() bool {
+	for _, plan := range p.Plans {
+		if len(plan.Changes) > 0 {
+			return true
+		}
+	}
+
+	return false
+}
+
+// PlanInstall computes an install without writing anything.
+func (s *Service) PlanInstall(request InstallRequest) (*InstallPlan, error) {
+	manifest, err := loadManifest(s.Dir)
+	if err != nil {
+		return nil, err
+	}
+
+	home, err := s.Source.Home()
+	if err != nil {
+		return nil, err
+	}
+
+	shell, path := HepCommand(s.Source, s.Self)
+	input := PlanInput{
+		Source: s.Source, HepCommand: shell, HepPath: path, Home: home, Cwd: s.Cwd,
+		CredentialsDir: filepath.Join(s.Dir, "credentials"), Profile: request.Profile, Auth: request.Auth,
+		Scope: request.Scope, Models: request.Models, Key: request.Key, MakeDefault: request.MakeDefault,
+	}
+
+	plan := &InstallPlan{manifest: manifest, Profile: request.Profile, Request: request}
+
+	var conflictErrs []error
+
+	for _, detected := range request.Harnesses {
+		items, err := detected.Plan(input)
+		if err != nil {
+			return nil, err
+		}
+
+		previous := manifest.Installs[installKey(request.Profile.Name, detected.ID)]
+
+		changes, records, err := planInstall(previous, items, request.Force)
+		if err != nil {
+			if exit.CodeOf(err) == exit.Conflict {
+				conflictErrs = append(conflictErrs, err)
+
+				continue
+			}
+
+			return nil, err
+		}
+
+		files := make([]string, 0, len(records))
+		for _, value := range items {
+			if !contains(files, value.File) {
+				files = append(files, value.File)
+			}
+		}
+
+		plan.Plans = append(plan.Plans, HarnessPlan{
+			Detected: detected, Changes: changes, Files: files, records: records,
+		})
+	}
+
+	if len(conflictErrs) > 0 {
+		return nil, errors.Join(conflictErrs...)
+	}
+
+	return plan, nil
+}
+
+func contains(values []string, value string) bool {
+	for _, v := range values {
+		if v == value {
+			return true
+		}
+	}
+
+	return false
+}
+
+// Apply writes the plan and records it in the manifest.
+func (s *Service) Apply(plan *InstallPlan) error {
+	now := s.Now()
+
+	for _, harness := range plan.Plans {
+		if err := apply(harness.Changes, now); err != nil {
+			return err
+		}
+
+		key := installKey(plan.Profile.Name, harness.ID)
+		install := plan.manifest.Installs[key]
+
+		if install == nil {
+			install = &Install{InstalledAt: now.UTC()}
+		}
+
+		install.Harness, install.Env, install.Auth = harness.ID, plan.Profile.Name, plan.Request.Auth
+		install.Scope, install.HepVersion = plan.Request.Scope, version.Current().Version
+		install.HarnessVersion, install.Files = harness.Version.String(), harness.records
+		plan.manifest.Installs[key] = install
+
+		if err := plan.manifest.save(s.Dir); err != nil {
+			return err
+		}
+	}
+
+	return nil
+}
+
+// UninstallPlan removes installs.
+type UninstallPlan struct {
+	manifest *Manifest
+	Profile  Profile
+	Plans    []HarnessPlan
+}
+
+// Changed reports whether applying the plan writes anything.
+func (p *UninstallPlan) Changed() bool {
+	for _, plan := range p.Plans {
+		if len(plan.Changes) > 0 {
+			return true
+		}
+	}
+
+	return false
+}
+
+// PlanUninstall computes the removal of the named harnesses (all installed
+// ones when names is empty) for one environment.
+func (s *Service) PlanUninstall(profile Profile, names []string, force bool) (*UninstallPlan, error) {
+	manifest, err := loadManifest(s.Dir)
+	if err != nil {
+		return nil, err
+	}
+
+	plan := &UninstallPlan{manifest: manifest, Profile: profile}
+
+	var conflictErrs []error
+
+	for _, key := range manifest.sortedKeys() {
+		install := manifest.Installs[key]
+		if install.Env != profile.Name || (len(names) > 0 && !contains(names, install.Harness)) {
+			continue
+		}
+
+		harness, _ := LookupHarness(install.Harness)
+
+		changes, err := planUninstall(install, force)
+		if err != nil {
+			if exit.CodeOf(err) == exit.Conflict {
+				conflictErrs = append(conflictErrs, err)
+
+				continue
+			}
+
+			return nil, err
+		}
+
+		plan.Plans = append(plan.Plans, HarnessPlan{
+			Detected: Detected{Harness: harness}, Changes: changes, Files: sortedFiles(install),
+		})
+	}
+
+	for _, name := range names {
+		if _, ok := manifest.Installs[installKey(profile.Name, name)]; !ok {
+			return nil, exit.New(exit.NotFound, name+" is not installed for --env "+profile.Name)
+		}
+	}
+
+	if len(conflictErrs) > 0 {
+		return nil, errors.Join(conflictErrs...)
+	}
+
+	return plan, nil
+}
+
+// ApplyUninstall writes the removal and forgets the installs.
+func (s *Service) ApplyUninstall(plan *UninstallPlan) error {
+	now := s.Now()
+
+	for _, harness := range plan.Plans {
+		if err := apply(harness.Changes, now); err != nil {
+			return err
+		}
+
+		delete(plan.manifest.Installs, installKey(plan.Profile.Name, harness.ID))
+
+		if err := plan.manifest.save(s.Dir); err != nil {
+			return err
+		}
+	}
+
+	return nil
+}
+
+// Installed lists the installs of profile.
+func (s *Service) Installed(profile Profile) ([]*Install, error) {
+	manifest, err := loadManifest(s.Dir)
+	if err != nil {
+		return nil, err
+	}
+
+	var installs []*Install
+
+	for _, key := range manifest.sortedKeys() {
+		if install := manifest.Installs[key]; install.Env == profile.Name {
+			installs = append(installs, install)
+		}
+	}
+
+	return installs, nil
+}
+
+// Drift lists the managed values of install that changed since hep wrote
+// them, and files that are gone.
+func Drift(install *Install) []string {
+	var drift []string
+
+	for _, path := range sortedFiles(install) {
+		record := install.Files[path]
+
+		content, exists, _, err := readFile(path)
+		if err != nil || !exists {
+			drift = append(drift, path+" (missing)")
+
+			continue
+		}
+
+		for _, value := range record.Values {
+			current, present, err := getValue(value, content)
+			if err != nil || !present || digest(current) != value.Hash {
+				drift = append(drift, describe(path, value))
+			}
+		}
+	}
+
+	return drift
+}
+
+// Detect finds the harnesses on PATH.
+func (s *Service) Detect(ctx context.Context) []Detected {
+	return Detect(ctx, s.Source, s.Run)
+}
+
+// Getwd is the working directory for --scope project.
+func Getwd() (string, error) { return os.Getwd() }

@@ -3,6 +3,7 @@ package main
 
 import (
 	"context"
+	"fmt"
 	"os"
 	"os/signal"
 	"syscall"
@@ -24,18 +25,32 @@ const interruptGrace = 2 * time.Second
 func main() {
 	ctx, stop := withSignals(context.Background(), os.Exit, interruptGrace)
 	env := &cli.Env{
-		Stdin:    os.Stdin,
-		Stdout:   os.Stdout,
-		Stderr:   os.Stderr,
-		Source:   config.FromEnviron(),
-		Keyring:  credentials.OS(),
-		Terminal: isTerminal,
+		Stdin:      os.Stdin,
+		Stdout:     os.Stdout,
+		Stderr:     os.Stderr,
+		Source:     config.FromEnviron(),
+		Keyring:    credentials.OS(),
+		Terminal:   isTerminal,
+		ReadSecret: readSecret,
+		Executable: os.Executable,
+		Getwd:      os.Getwd,
 	}
 
 	code := cli.Execute(ctx, env, os.Args[1:])
 
 	stop()
 	os.Exit(code)
+}
+
+// readSecret prompts on stderr and reads one line from the terminal on stdin
+// without echo.
+func readSecret(prompt string) ([]byte, error) {
+	fmt.Fprint(os.Stderr, prompt)
+
+	secret, err := term.ReadPassword(int(os.Stdin.Fd()))
+	fmt.Fprintln(os.Stderr)
+
+	return secret, err
 }
 
 // withSignals returns a context cancelled by the first SIGINT or SIGTERM.
