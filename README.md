@@ -1,7 +1,64 @@
 # hep-cli: the hepos command-line client
 
-The `hep` command for hepos products, starting with `hep todo` (hepos | Todo) and
-`hep approvals` (hepos | Approvals); see [#2](https://github.com/hepdevorg/hep-cli/issues/2).
-Nothing is built yet.
+`hep` is the command-line client for hepos products. It will host `hep gateway` (hepos
+Gateway), `hep todo` (hepos Todo) and `hep approvals` (hepos Approvals); see
+[#2](https://github.com/hepdevorg/hep-cli/issues/2) and
+[ADR 0001](docs/adr/0001-hep-cli-architecture.md). Internal QA builds ship before the first
+public release (owner decision D7); the public release waits for
+[#8](https://github.com/hepdevorg/hep-cli/issues/8).
 
 This is not the CLI of the archived `hepdevorg/hep` proof of concept.
+
+## Commands
+
+| Command | What it does |
+|---|---|
+| `hep version [--json]` | The version, commit and platform of this build |
+
+Every command accepts `--json` for one machine-readable JSON document on stdout.
+
+### Exit codes
+
+| Code | Name | Meaning |
+|---|---|---|
+| 0 | `ok` | Done, including "nothing to change" |
+| 1 | `failure` | Unexpected or transient failure |
+| 2 | `usage` | Invalid flags or arguments; nothing changed |
+| 3 | `not_found` | The named thing does not exist |
+| 4 | `conflict` | The change would overwrite your edit; retry with `--force` |
+| 5 | `auth` | Missing, expired or refused credentials |
+| 6 | `blocked` | An unmet precondition outside hep's control |
+| 7 | `waiting` | A person must decide; no hep command can |
+| 130 | `interrupted` | Cancelled |
+
+With `--json`, errors are printed to stderr as `{"error":{"code":"<name>","message":"…"}}`.
+
+### Credentials
+
+hep keeps secrets in the OS credential store (macOS Keychain, the Linux Secret Service) under
+the service `hep`. Without one (for example WSL or a headless server), pass
+`--allow-file-storage` where a command stores a secret: hep then writes a mode-0600 file in
+`~/.config/hep/credentials` (mode 0700). Secrets are never read from arguments or printed to a
+terminal.
+
+## Development
+
+Requirements: Go (see `go.mod`).
+
+```sh
+make tools          # pinned golangci-lint v2.15.0 into .local/tools
+make gate-fast      # fmt-check, lint, unit tests
+make gate-release   # gate-fast, race, reproducible release check (the merge gate; RULES.md)
+make build          # .local/hep
+```
+
+There is no CI; the local gate is the merge authority (RULES.md).
+
+### Releases
+
+```sh
+make release VERSION=v0.1.0-qa.1        # .local/dist/v0.1.0-qa.1/: Linux and macOS, amd64 and arm64, SHA256SUMS
+make reproducible VERSION=v0.1.0-qa.1   # builds twice, the second with an empty build cache; checksums must match
+```
+
+Release binaries are static (`CGO_ENABLED=0`), built with `-trimpath` and no build ID.
