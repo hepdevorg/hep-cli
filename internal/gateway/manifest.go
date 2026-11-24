@@ -64,6 +64,19 @@ type Install struct {
 	HepVersion  string                 `json:"hep_version"`
 	// HarnessVersion is the harness version detected at install.
 	HarnessVersion string `json:"harness_version,omitempty"`
+	// stuck are this install's pending writes the last load could not
+	// settle.
+	stuck []string
+}
+
+// RecoveryPending lists the earlier changes of the install hep could not
+// finish; commands that change files refuse until they are.
+func (i *Install) RecoveryPending() []string { return i.stuck }
+
+// stick records a pending write of install the load could not settle.
+func (m *Manifest) stick(install *Install, reason string) {
+	m.stuck = append(m.stuck, reason)
+	install.stuck = append(install.stuck, reason)
 }
 
 // FileRecord is one file hep changed.
@@ -303,7 +316,7 @@ func (m *Manifest) settle() error {
 			}
 
 			if pending.Target != "" && target != pending.Target {
-				m.stuck = append(m.stuck, fmt.Sprintf("%s: hep wrote %s, but the path now resolves to %s",
+				m.stick(install, fmt.Sprintf("%s: hep wrote %s, but the path now resolves to %s",
 					path, pending.Target, target))
 
 				continue
@@ -317,8 +330,10 @@ func (m *Manifest) settle() error {
 			switch now := fileHash(content, exists); now {
 			case pending.To:
 				// The write is visible; it counts once it is durable too.
-				if syncDir(filepath.Dir(target)) != nil {
-					m.stuck = append(m.stuck, path+": its directory cannot be synced")
+				// Uninstall prunes the directories it created, so the nearest
+				// one left holds the change.
+				if syncNearest(filepath.Dir(target)) != nil {
+					m.stick(install, path+": its directory cannot be synced")
 
 					continue
 				}

@@ -122,6 +122,28 @@ func syncDirectory(dir string) (resultErr error) {
 	return file.Sync()
 }
 
+// syncNearest syncs dir, or when it is gone (pruned) the nearest directory
+// above it that exists, which records its removal.
+func syncNearest(dir string) error {
+	for {
+		info, err := os.Lstat(dir)
+		if err == nil && info.IsDir() {
+			return syncDir(dir)
+		}
+
+		if err != nil && !errors.Is(err, fs.ErrNotExist) {
+			return err
+		}
+
+		parent := filepath.Dir(dir)
+		if parent == dir {
+			return syncDir(dir)
+		}
+
+		dir = parent
+	}
+}
+
 // notDurable marks a failed sync after a change landed.
 func notDurable(err error) error {
 	if err == nil {

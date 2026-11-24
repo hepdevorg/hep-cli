@@ -696,16 +696,10 @@ func (f *fixture) crashBeforeRecording(rel, original string) {
 
 	record := install.Files[f.path(rel)]
 
-	digest := func(body string) string {
-		sum := sha256.Sum256([]byte(body))
-
-		return hex.EncodeToString(sum[:])
-	}
-
 	install.Files[f.path(rel)] = &gateway.FileRecord{
 		Existed: true, Mode: record.Mode,
 		Pending: &gateway.Pending{
-			Next: record, From: digest(original), To: digest(f.read(rel)), Creates: record.Backup,
+			Next: record, From: sha(original), To: sha(f.read(rel)), Creates: record.Backup,
 		},
 	}
 
@@ -892,6 +886,19 @@ func TestGatewayTamperedBackupIsRefused(t *testing.T) {
 func (f *fixture) dropBackupHash() {
 	f.t.Helper()
 
+	f.editManifest(func(manifest *gateway.Manifest) {
+		for _, install := range manifest.Installs {
+			for _, record := range install.Files {
+				record.BackupHash = ""
+			}
+		}
+	})
+}
+
+// editManifest rewrites hep's install manifest with edit.
+func (f *fixture) editManifest(edit func(*gateway.Manifest)) {
+	f.t.Helper()
+
 	const manifestFile = ".config/hep/gateway/install.json"
 
 	var manifest gateway.Manifest
@@ -899,11 +906,7 @@ func (f *fixture) dropBackupHash() {
 		f.t.Fatal(err)
 	}
 
-	for _, install := range manifest.Installs {
-		for _, record := range install.Files {
-			record.BackupHash = ""
-		}
-	}
+	edit(&manifest)
 
 	body, err := sonic.ConfigStd.MarshalIndent(&manifest, "", "  ")
 	if err != nil {
@@ -911,6 +914,75 @@ func (f *fixture) dropBackupHash() {
 	}
 
 	f.write(manifestFile, string(body))
+}
+
+func sha(body string) string {
+	sum := sha256.Sum256([]byte(body))
+
+	return hex.EncodeToString(sum[:])
+}
+
+// TestGatewayPrunedDirectoryRecovers: an uninstall stopped after deleting a
+// file hep created and pruning its directory, before recording that, does
+// not block later commands.
+func TestGatewayPrunedDirectoryRecovers(t *testing.T) {
+	t.Parallel()
+
+	f := newFixture(t)
+	f.mustRun(testKey, "gateway", "install", "--yes", "--key-stdin", "--harness", "claude-code")
+
+	settings := f.path(claudeSettings)
+	installed := f.read(claudeSettings)
+
+	f.editManifest(func(manifest *gateway.Manifest) {
+		record := manifest.Installs["qa/claude-code"].Files[settings]
+		record.Pending = &gateway.Pending{From: sha(installed), Target: record.Target}
+	})
+
+	if err := os.RemoveAll(f.path(".claude")); err != nil {
+		t.Fatal(err)
+	}
+
+	f.mustRun("", "gateway", "install", "--yes", "--harness", "claude-code")
+
+	if !strings.Contains(f.read(claudeSettings), "apiKeyHelper") {
+		t.Fatal("the install after recovery did not configure Claude Code")
+	}
+
+	f.mustRun("", "gateway", "uninstall", "--yes")
+
+	if f.exists(".claude") {
+		t.Fatal("uninstall left the directory hep created")
+	}
+}
+
+// TestGatewayStatusShowsRecovery: status reports a pending change hep
+// cannot settle instead of "ok".
+func TestGatewayStatusShowsRecovery(t *testing.T) {
+	t.Parallel()
+
+	f := newFixture(t)
+	f.mustRun(testKey, "gateway", "install", "--yes", "--key-stdin", "--harness", "claude-code")
+
+	installed := f.read(claudeSettings)
+
+	f.editManifest(func(manifest *gateway.Manifest) {
+		record := manifest.Installs["qa/claude-code"].Files[f.path(claudeSettings)]
+		next := *record
+		record.Pending = &gateway.Pending{
+			Next: &next, From: sha("{}\n"), To: sha(installed), Target: f.path("elsewhere.json"),
+		}
+	})
+
+	stdout, _, _ := f.run("", "gateway", "status")
+	if !strings.Contains(stdout, "recovery pending") || strings.Contains(stdout, " ok") {
+		t.Fatalf("status hides a pending recovery:\n%s", stdout)
+	}
+
+	stdout, _, _ = f.run("", "gateway", "status", "--json")
+	if !strings.Contains(stdout, `"recovery_pending"`) || !strings.Contains(stdout, "elsewhere.json") {
+		t.Fatalf("status --json hides a pending recovery:\n%s", stdout)
+	}
 }
 
 // TestGatewayReinstallChecksTarget: a re-run after the settings symlink was

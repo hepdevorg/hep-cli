@@ -943,17 +943,20 @@ func (r *gatewayRun) printUninstall(plan *gateway.UninstallPlan, dryRun bool) er
 // ---------------------------------------------------------------- status
 
 type statusEntry struct {
-	Harness     string   `json:"harness"`
-	Name        string   `json:"name"`
-	Auth        string   `json:"auth"`
-	HepVersion  string   `json:"hep_version"`
-	Version     string   `json:"harness_version,omitempty"`
-	Files       []string `json:"files"`
-	Drift       []string `json:"drift"`
-	Found       bool     `json:"found"`
-	Supported   bool     `json:"supported"`
-	Outdated    bool     `json:"outdated"`
-	InstalledAt string   `json:"installed_at"`
+	Harness    string   `json:"harness"`
+	Name       string   `json:"name"`
+	Auth       string   `json:"auth"`
+	HepVersion string   `json:"hep_version"`
+	Version    string   `json:"harness_version,omitempty"`
+	Files      []string `json:"files"`
+	Drift      []string `json:"drift"`
+	// RecoveryPending are earlier changes hep could not finish; install and
+	// uninstall refuse until they are.
+	RecoveryPending []string `json:"recovery_pending,omitempty"`
+	Found           bool     `json:"found"`
+	Supported       bool     `json:"supported"`
+	Outdated        bool     `json:"outdated"`
+	InstalledAt     string   `json:"installed_at"`
 }
 
 type statusReport struct {
@@ -1007,8 +1010,9 @@ func (r *gatewayRun) status(ctx context.Context) error {
 		entry := statusEntry{
 			Harness: install.Harness, Name: d.Name, Auth: install.Auth, HepVersion: install.HepVersion,
 			Files: []string{}, Drift: gateway.Drift(install), Found: d.Found, Supported: d.Supports(install.Auth),
-			Outdated:    install.HepVersion != versionString(),
-			InstalledAt: install.InstalledAt.UTC().Format("2006-01-02T15:04:05Z"),
+			RecoveryPending: install.RecoveryPending(),
+			Outdated:        install.HepVersion != versionString(),
+			InstalledAt:     install.InstalledAt.UTC().Format("2006-01-02T15:04:05Z"),
 		}
 
 		if d.Known {
@@ -1077,6 +1081,9 @@ func (r *gatewayRun) status(ctx context.Context) error {
 		state := "ok"
 
 		switch {
+		case len(entry.RecoveryPending) > 0:
+			state = "recovery pending: " + strings.Join(entry.RecoveryPending, "; ") +
+				"; fix that and re-run `hep gateway install`"
 		case !entry.Found:
 			state = "harness not found on PATH"
 		case len(entry.Drift) > 0:
