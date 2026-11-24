@@ -5,8 +5,10 @@ import (
 	"errors"
 	"fmt"
 	"io/fs"
+	"maps"
 	"os"
 	"path/filepath"
+	"slices"
 	"sort"
 	"strings"
 	"time"
@@ -34,6 +36,26 @@ type Change struct {
 	// release ends hep's management of the file (its record goes once
 	// written).
 	release bool
+	// id is the file as planned: apply refuses one that changed since.
+	id fileID
+	// values are the managed values the change touches; a diff shows only
+	// those.
+	values []ValueRecord
+}
+
+// planned is the changes of one install or uninstall of one harness.
+type planned struct {
+	records map[string]*FileRecord
+	changes []*Change
+	// kept are backups left in place: their files are not restored byte for
+	// byte.
+	kept []KeptBackup
+}
+
+func (p *planned) add(change *Change) {
+	if change != nil {
+		p.changes = append(p.changes, change)
+	}
 }
 
 // conflicts collects managed values a person changed.
@@ -70,13 +92,12 @@ func describe(path string, v ValueRecord) string {
 // planInstall computes the changes that make the files hold items, against
 // the previous install record (nil on a first install), and the file records
 // to store once applied.
-func planInstall(previous *Install, items []Item, force bool) ([]*Change, map[string]*FileRecord, error) {
+func planInstall(previous *Install, items []Item, force bool) (*planned, error) {
 	var (
-		order   []string
-		byFile  = map[string][]Item{}
-		changes []*Change
-		found   conflicts
-		records = map[string]*FileRecord{}
+		order  []string
+		byFile = map[string][]Item{}
+		found  conflicts
+		out    = &planned{records: map[string]*FileRecord{}}
 	)
 
 	for _, item := range items {
@@ -95,42 +116,50 @@ func planInstall(previous *Install, items []Item, force bool) ([]*Change, map[st
 
 		change, record, err := planFile(path, old, byFile[path], force, &found)
 		if err != nil {
-			return nil, nil, err
+			return nil, err
 		}
 
-		records[path] = record
-
-		if change != nil {
-			changes = append(changes, change)
-		}
+		out.records[path] = record
+		out.add(change)
 	}
 
 	// Files of the previous install that hep no longer writes.
 	if previous != nil {
-		for path, old := range previous.Files {
+		for _, path := range sortedFiles(previous) {
 			if _, ok := byFile[path]; ok {
 				continue
 			}
 
-			change, err := planRemoval(path, old, force, &found)
-			if err != nil {
-				return nil, nil, err
-			}
-
-			if change != nil {
-				changes = append(changes, change)
+			if err := planRemoval(path, previous.Files[path], force, &found, out); err != nil {
+				return nil, err
 			}
 		}
 	}
 
 	if err := found.err("install"); err != nil {
-		return nil, nil, err
+		return nil, err
 	}
 
-	return changes, records, nil
+	return out, nil
 }
 
 func planFile(path string, old *FileRecord, items []Item, force bool, found *conflicts) (*Change, *FileRecord, error) {
+	// A credential file must stay private even when hep leaves it as it is.
+	for _, item := range items {
+		if item.Secret {
+			if err := privateFileError(path); err != nil {
+				return nil, nil, err
+			}
+
+			break
+		}
+	}
+
+	id, err := identify(path)
+	if err != nil {
+		return nil, nil, err
+	}
+
 	content, exists, mode, err := readFile(path)
 	if err != nil {
 		return nil, nil, err
@@ -141,6 +170,8 @@ func planFile(path string, old *FileRecord, items []Item, force bool, found *con
 		record.Existed, record.Backup, record.CreatedDirs, record.Mode = old.Existed, old.Backup, old.CreatedDirs, old.Mode
 		record.Written, record.Pristine = old.Written, old.Pristine
 	}
+
+	record.Target = id.target
 
 	if !exists {
 		mode = items[0].Mode
@@ -211,11 +242,15 @@ func planFile(path string, old *FileRecord, items []Item, force bool, found *con
 	}
 
 	// Values hep managed before but no longer writes go back to what they were.
-	for _, stale := range previous {
-		var err error
+	values := record.Values
+
+	for _, key := range slices.Sorted(maps.Keys(previous)) {
+		stale := previous[key]
 		if after, err = restoreValue(path, stale, after, force, found); err != nil {
 			return nil, nil, err
 		}
+
+		values = append(values[:len(values):len(values)], stale)
 	}
 
 	if exists && bytes.Equal(after, content) {
@@ -224,6 +259,7 @@ func planFile(path string, old *FileRecord, items []Item, force bool, found *con
 
 	return &Change{
 		record: record, Path: path, Before: content, After: after, Mode: mode, Existed: exists, Secret: secret,
+		id: id, values: values,
 	}, record, nil
 }
 
@@ -285,20 +321,14 @@ func restoreValue(path string, value ValueRecord, content []byte, force bool, fo
 }
 
 // planUninstall computes the changes that remove an install.
-func planUninstall(install *Install, force bool) ([]*Change, error) {
-	var (
-		changes []*Change
-		found   conflicts
-	)
+func planUninstall(install *Install, force bool) (*planned, error) {
+	var found conflicts
+
+	out := &planned{}
 
 	for _, path := range sortedFiles(install) {
-		change, err := planRemoval(path, install.Files[path], force, &found)
-		if err != nil {
+		if err := planRemoval(path, install.Files[path], force, &found, out); err != nil {
 			return nil, err
-		}
-
-		if change != nil {
-			changes = append(changes, change)
 		}
 	}
 
@@ -306,20 +336,42 @@ func planUninstall(install *Install, force bool) ([]*Change, error) {
 		return nil, err
 	}
 
-	return changes, nil
+	return out, nil
 }
 
-// planRemoval restores one file. A file still exactly as hep last wrote it
-// gets its backup back byte for byte (or is removed when hep created it);
-// otherwise each managed value is restored on its own.
-func planRemoval(path string, record *FileRecord, force bool, found *conflicts) (*Change, error) {
-	content, exists, mode, err := readFile(path)
+// planRemoval plans the end of hep's management of one file. A file still
+// exactly as hep last wrote it gets its backup back byte for byte (or is
+// removed when hep created it); a file that existed before hep and is gone
+// is drift, recreated from its backup with force; otherwise each managed
+// value is restored on its own and the backup is kept.
+func planRemoval(path string, record *FileRecord, force bool, found *conflicts, out *planned) error {
+	change, err := removal(path, record, force, found)
+	if err != nil {
+		return err
+	}
+
+	out.add(change)
+
+	if record.Backup == "" || (change != nil && change.Restore != "") {
+		return nil
+	}
+
+	if _, err = os.Lstat(record.Backup); err == nil {
+		out.kept = append(out.kept, KeptBackup{File: path, Backup: record.Backup})
+	}
+
+	return nil
+}
+
+func removal(path string, record *FileRecord, force bool, found *conflicts) (*Change, error) {
+	id, err := identify(path)
 	if err != nil {
 		return nil, err
 	}
 
-	if !exists {
-		return nil, nil
+	content, exists, mode, err := readFile(path)
+	if err != nil {
+		return nil, err
 	}
 
 	secret := false
@@ -328,7 +380,34 @@ func planRemoval(path string, record *FileRecord, force bool, found *conflicts) 
 	}
 
 	change := &Change{
-		record: record, Path: path, Before: content, Mode: mode, Existed: true, Secret: secret, release: true,
+		record: record, Path: path, Before: content, Mode: mode, Existed: exists, Secret: secret, release: true,
+		id: id, values: record.Values,
+	}
+
+	var backup []byte
+
+	hasBackup := false
+
+	if record.Existed && record.Backup != "" && (!exists || (record.Pristine && digest(content) == record.Written)) {
+		if backup, hasBackup, _, err = readFile(record.Backup); err != nil {
+			return nil, err
+		}
+	}
+
+	if !exists {
+		if !hasBackup {
+			return nil, nil
+		}
+
+		if !force {
+			*found = append(*found, path+" (removed; --force recreates it from "+record.Backup+")")
+
+			return nil, nil
+		}
+
+		change.After, change.Restore, change.Mode = backup, record.Backup, record.Mode
+
+		return change, nil
 	}
 
 	if record.Pristine && digest(content) == record.Written {
@@ -338,17 +417,10 @@ func planRemoval(path string, record *FileRecord, force bool, found *conflicts) 
 			return change, nil
 		}
 
-		if record.Backup != "" {
-			backup, ok, _, err := readFile(record.Backup)
-			if err != nil {
-				return nil, err
-			}
+		if hasBackup {
+			change.After, change.Restore = backup, record.Backup
 
-			if ok {
-				change.After, change.Restore = backup, record.Backup
-
-				return change, nil
-			}
+			return change, nil
 		}
 	}
 
@@ -413,7 +485,9 @@ func (m *Manifest) applyChange(dir string, install *Install, change *Change, now
 	pending := &Pending{From: fileHash(change.Before, change.Existed), To: fileHash(change.After, !change.Delete)}
 
 	if change.release {
-		pending.Removes = record.Backup
+		// Only a byte-for-byte restore makes the backup redundant; otherwise
+		// it stays (planRemoval reports it as kept).
+		pending.Removes = change.Restore
 	} else {
 		// Only a person's file is backed up, once, and never a secret.
 		if record.Existed && record.Backup == "" && change.Existed && !change.Secret {
@@ -469,9 +543,18 @@ func (m *Manifest) applyChange(dir string, install *Install, change *Change, now
 	return nil
 }
 
-// applyOne writes one file once it is still exactly as planned, after
-// taking backup (when not empty).
+// applyOne writes one file once it is still exactly as planned (the same
+// target, file, mode and bytes), after taking backup (when not empty).
 func applyOne(change *Change, backup string) error {
+	id, err := identify(change.Path)
+	if err != nil {
+		return err
+	}
+
+	if !id.same(change.id) {
+		return errStale
+	}
+
 	current, exists, _, err := readFile(change.Path)
 	if err != nil {
 		return err
@@ -482,7 +565,7 @@ func applyOne(change *Change, backup string) error {
 	}
 
 	if change.Delete {
-		if err = os.Remove(change.Path); err != nil && !errors.Is(err, fs.ErrNotExist) {
+		if err = removeFile(change.Path); err != nil {
 			return err
 		}
 
@@ -512,9 +595,25 @@ func applyOne(change *Change, backup string) error {
 
 // claimed lists the values of items another install (another environment's)
 // already manages: taking them over would leave two installs restoring the
-// same setting.
-func claimed(manifest *Manifest, key string, items []Item) []string {
+// same setting. Files compare by their resolved targets, so paths that alias
+// one file through symlinks are one file.
+func claimed(manifest *Manifest, key string, items []Item) ([]string, error) {
 	var found []string
+
+	targets := make(map[string]string, len(items))
+
+	for _, it := range items {
+		if _, ok := targets[it.File]; ok {
+			continue
+		}
+
+		target, err := resolve(it.File)
+		if err != nil {
+			return nil, err
+		}
+
+		targets[it.File] = target
+	}
 
 	for _, other := range manifest.sortedKeys() {
 		install := manifest.Installs[other]
@@ -522,22 +621,33 @@ func claimed(manifest *Manifest, key string, items []Item) []string {
 			continue
 		}
 
-		for _, it := range items {
-			record := install.Files[it.File]
-			if record == nil {
-				continue
+		for _, path := range sortedFiles(install) {
+			record := install.Files[path]
+			theirs := map[string]bool{path: true, record.Target: true}
+
+			if target, err := resolve(path); err == nil {
+				theirs[target] = true
 			}
 
-			want := it.record().key()
+			for _, it := range items {
+				if !theirs[it.File] && !theirs[targets[it.File]] {
+					continue
+				}
 
-			for _, value := range record.Values {
-				if value.key() == want {
-					found = append(found, fmt.Sprintf("%s (installed by `hep gateway install --env %s --harness %s`)",
-						describe(it.File, value), install.Env, install.Harness))
+				want := it.record().key()
+
+				for _, value := range record.Values {
+					if value.key() == want {
+						found = append(
+							found,
+							fmt.Sprintf("%s (installed by `hep gateway install --env %s --harness %s`)",
+								describe(it.File, value), install.Env, install.Harness),
+						)
+					}
 				}
 			}
 		}
 	}
 
-	return found
+	return found, nil
 }

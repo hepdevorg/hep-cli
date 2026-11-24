@@ -299,6 +299,12 @@ func TestJSONDelete(t *testing.T) {
 			path: []string{"b"},
 			want: "{\"a\": 1, // c is mine\n \"c\": 3}\n",
 		},
+		{
+			name: "last inline member keeps the previous member's comment",
+			src:  "{\"a\": 1 /* one */, \"b\": 2}\n",
+			path: []string{"b"},
+			want: "{\"a\": 1 /* one */}\n",
+		},
 	}
 
 	for _, tt := range tests {

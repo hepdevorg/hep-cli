@@ -126,10 +126,13 @@ func (r *gatewayRun) home(path string) string {
 // ---------------------------------------------------------------- install
 
 type installFlags struct {
-	envName, auth, scope       string
-	harnesses                  []string
-	makeDefault, dryRun, yes   bool
-	force, keyStdin, allowFile bool
+	envName, auth, scope     string
+	harnesses                []string
+	makeDefault, dryRun, yes bool
+	force, keyStdin          bool
+	allowFile                bool
+	// openCodeKeyFile accepts OpenCode's plaintext key file.
+	openCodeKeyFile bool
 }
 
 func gatewayInstallCommand(env *Env) *cobra.Command {
@@ -140,7 +143,8 @@ func gatewayInstallCommand(env *Env) *cobra.Command {
 		Short: "Install hepos Gateway as a provider in the harnesses you pick",
 		Long: "Writes each picked harness's provider configuration for hepos Gateway. Key mode stores your " +
 			"hep-v1- key in the OS credential store; harnesses read it through `hep gateway token`, so no " +
-			"configuration file holds it (OpenCode, which cannot run a helper, reads a private mode-0600 file). " +
+			"configuration file holds it (OpenCode, which cannot run a helper, reads a private mode-0600 file " +
+			"and needs --opencode-key-file). " +
 			"Existing files are backed up before the first change; re-running changes only what differs.",
 		RunE: func(cmd *cobra.Command, _ []string) error { return runInstall(cmd.Context(), env, cmd, flags) },
 	}
@@ -165,6 +169,9 @@ func gatewayInstallCommand(env *Env) *cobra.Command {
 	f.BoolVar(&flags.keyStdin, "key-stdin", false, "Read the hep-v1- key from stdin")
 	f.BoolVar(&flags.allowFile, "allow-file-storage", false,
 		"Without an OS credential store, keep the key in a private mode-0600 file")
+	f.BoolVar(&flags.openCodeKeyFile, "opencode-key-file", false,
+		"Let OpenCode, which cannot run a key helper, read the key from a plaintext mode-0600 file "+
+			"(required whenever hep writes that file)")
 
 	return command
 }
@@ -193,15 +200,29 @@ func runInstall(ctx context.Context, env *Env, cmd *cobra.Command, flags install
 		return err
 	}
 
+	// The lock covers reading the stored key and the installs, planning,
+	// confirmation and apply, so no other hep (an uninstall --logout, another
+	// key) changes the key, the files or the manifest in between.
+	if !flags.dryRun {
+		unlock, err := run.service.Lock()
+		if err != nil {
+			return err
+		}
+
+		defer unlock()
+	}
+
 	key, stored, err := run.gatewayKey(flags.keyStdin)
 	if err != nil {
 		return err
 	}
 
-	if !stored {
-		if selected, err = run.refreshOpenCode(selected, detected); err != nil {
-			return err
-		}
+	if selected, err = run.refreshOpenCode(selected, detected, key); err != nil {
+		return err
+	}
+
+	if err = requireKeyFileOptIn(selected, flags); err != nil {
+		return err
 	}
 
 	models, skipped, err := gateway.FetchModels(ctx, run.service.HTTP, run.profile, key, "hep-cli")
@@ -211,17 +232,6 @@ func runInstall(ctx context.Context, env *Env, cmd *cobra.Command, flags install
 
 	for _, id := range skipped {
 		fmt.Fprintf(run.errOut(), "hep: skipped a model with an invalid ID: %q\n", id)
-	}
-
-	// The lock covers plan, confirmation and apply, so no other hep changes
-	// the files or the manifest in between.
-	if !flags.dryRun {
-		unlock, err := run.service.Lock()
-		if err != nil {
-			return err
-		}
-
-		defer unlock()
 	}
 
 	plan, err := run.service.PlanInstall(ctx, gateway.InstallRequest{
@@ -264,11 +274,13 @@ func runInstall(ctx context.Context, env *Env, cmd *cobra.Command, flags install
 		return err
 	}
 
+	run.printKept(plan.Plans)
+
 	return run.printInstallPlan(plan, false)
 }
 
 // selectHarnesses resolves --harness, or asks, or (with --yes) takes every
-// supported harness on PATH (OpenCode only with --allow-file-storage). It
+// supported harness on PATH (OpenCode only with --opencode-key-file). It
 // also returns every detected harness.
 func (r *gatewayRun) selectHarnesses(
 	ctx context.Context,
@@ -305,7 +317,7 @@ func (r *gatewayRun) selectHarnesses(
 			return nil, nil, err
 		}
 
-		if selected, err = r.pick(detected, installed, flags.auth); err != nil {
+		if selected, err = r.pick(detected, installed, flags); err != nil {
 			return nil, nil, err
 		}
 	case !flags.yes:
@@ -313,7 +325,7 @@ func (r *gatewayRun) selectHarnesses(
 			"or run in a terminal to pick them")
 	default:
 		for _, d := range detected {
-			if d.Supports(flags.auth) && (d.ID != openCode || flags.allowFile) {
+			if d.Supports(flags.auth) && (d.ID != openCode || flags.openCodeKeyFile) {
 				selected = append(selected, d)
 			}
 		}
@@ -323,9 +335,8 @@ func (r *gatewayRun) selectHarnesses(
 		}
 	}
 
-	if !flags.allowFile && containsDetected(selected, openCode) {
-		return nil, nil, exit.New(exit.Usage, "OpenCode cannot run a key helper, so hep keeps its key in a "+
-			"plaintext mode-0600 file; pass --allow-file-storage to accept that, or leave OpenCode out")
+	if err := requireKeyFileOptIn(selected, flags); err != nil {
+		return nil, nil, err
 	}
 
 	return selected, detected, nil
@@ -344,9 +355,10 @@ func containsDetected(harnesses []gateway.Detected, id string) bool {
 	return false
 }
 
-// refreshOpenCode adds OpenCode to a new key's install when OpenCode is
-// installed for the environment, so its key file follows the stored key.
-func (r *gatewayRun) refreshOpenCode(selected, detected []gateway.Detected) ([]gateway.Detected, error) {
+// refreshOpenCode adds OpenCode when it is installed for the environment and
+// the manifest records another key in its key file than key: a new key, or
+// one an earlier run stored but failed to write there.
+func (r *gatewayRun) refreshOpenCode(selected, detected []gateway.Detected, key []byte) ([]gateway.Detected, error) {
 	if containsDetected(selected, openCode) {
 		return selected, nil
 	}
@@ -357,7 +369,7 @@ func (r *gatewayRun) refreshOpenCode(selected, detected []gateway.Detected) ([]g
 	}
 
 	for _, install := range installs {
-		if install.Harness != openCode {
+		if install.Harness != openCode || !gateway.OpenCodeKeyStale(install, r.credentialsDir(), r.profile, key) {
 			continue
 		}
 
@@ -369,6 +381,21 @@ func (r *gatewayRun) refreshOpenCode(selected, detected []gateway.Detected) ([]g
 	}
 
 	return selected, nil
+}
+
+func (r *gatewayRun) credentialsDir() string { return filepath.Join(r.service.Dir, "credentials") }
+
+// errOpenCodeOptIn refuses OpenCode without --opencode-key-file.
+var errOpenCodeOptIn = exit.New(exit.Usage, "OpenCode cannot run a key helper, so hep keeps its key in a "+
+	"plaintext mode-0600 file; pass --opencode-key-file to accept that, or leave OpenCode out")
+
+// requireKeyFileOptIn refuses a selection with OpenCode without the opt-in.
+func requireKeyFileOptIn(selected []gateway.Detected, flags installFlags) error {
+	if !flags.openCodeKeyFile && containsDetected(selected, openCode) {
+		return errOpenCodeOptIn
+	}
+
+	return nil
 }
 
 func supported(d gateway.Detected, auth string) error {
@@ -385,15 +412,16 @@ func supported(d gateway.Detected, auth string) error {
 	return nil
 }
 
-// pick is the interactive multi-select.
+// pick is the interactive multi-select. OpenCode starts unticked, and cannot
+// be ticked, without --opencode-key-file.
 func (r *gatewayRun) pick(
 	detected []gateway.Detected,
 	installed []*gateway.Install,
-	auth string,
+	flags installFlags,
 ) ([]gateway.Detected, error) {
 	ticked := make([]bool, len(detected))
 	for i, d := range detected {
-		ticked[i] = d.Supports(auth)
+		ticked[i] = d.Supports(flags.auth) && (d.ID != openCode || flags.openCodeKeyFile)
 	}
 
 	state := map[string]string{}
@@ -416,7 +444,7 @@ func (r *gatewayRun) pick(
 		fmt.Fprintf(w, "Connect these harnesses to %s (%s):\n", r.profile.Display, r.profile.Provider)
 
 		for i, d := range detected {
-			fmt.Fprintf(w, "  %d. %s\n", i+1, pickLine(d, ticked[i], state[d.ID], auth))
+			fmt.Fprintf(w, "  %d. %s\n", i+1, pickLine(d, ticked[i], state[d.ID], flags.auth))
 		}
 
 		fmt.Fprint(w, "Type numbers to toggle (e.g. \"2 4\"), Enter to continue, q to cancel: ")
@@ -457,8 +485,14 @@ func (r *gatewayRun) pick(
 				continue
 			}
 
-			if err := supported(detected[n-1], auth); err != nil {
+			if err := supported(detected[n-1], flags.auth); err != nil {
 				fmt.Fprintln(w, err)
+
+				continue
+			}
+
+			if !ticked[n-1] && detected[n-1].ID == openCode && !flags.openCodeKeyFile {
+				fmt.Fprintln(w, errOpenCodeOptIn)
 
 				continue
 			}
@@ -594,6 +628,18 @@ type harnessReport struct {
 	Name    string   `json:"name"`
 	Files   []string `json:"files"`
 	Changed bool     `json:"changed"`
+	// Kept are backups hep leaves for the person to compare and remove.
+	Kept []gateway.KeptBackup `json:"kept,omitempty"`
+}
+
+// printKept names the backups an applied plan left in place.
+func (r *gatewayRun) printKept(plans []gateway.HarnessPlan) {
+	for _, plan := range plans {
+		for _, kept := range plan.Kept {
+			fmt.Fprintf(r.errOut(), "hep: kept the backup %s; %s was not restored byte for byte\n",
+				kept.Backup, kept.File)
+		}
+	}
 }
 
 type installReport struct {
@@ -609,6 +655,7 @@ func (r *gatewayRun) printInstallPlan(plan *gateway.InstallPlan, dryRun bool) er
 	for _, harness := range plan.Plans {
 		report.Harnesses = append(report.Harnesses, harnessReport{
 			ID: harness.ID, Name: harness.Name, Files: harness.Files, Changed: len(harness.Changes) > 0,
+			Kept: harness.Kept,
 		})
 	}
 
@@ -650,6 +697,10 @@ func (r *gatewayRun) printInstallPlan(plan *gateway.InstallPlan, dryRun bool) er
 
 	fmt.Fprintf(w, "Pick a %s model in each harness, for example %s/claude-opus-5.5", r.profile.Provider,
 		r.profile.Provider)
+
+	if containsHarness(plan.Plans, "claude-code") {
+		fmt.Fprint(w, " (Claude Code: the plain model ID, claude --model claude-opus-5.5)")
+	}
 
 	if containsHarness(plan.Plans, "codex") && !plan.Request.MakeDefault {
 		fmt.Fprintf(w, " (Codex: codex --profile %s)", r.profile.Provider)
@@ -746,6 +797,8 @@ func gatewayUninstallCommand(env *Env) *cobra.Command {
 				}
 			}
 
+			run.printKept(plan.Plans)
+
 			return run.printUninstall(plan, false)
 		},
 	}
@@ -788,7 +841,7 @@ func (r *gatewayRun) refuseLogoutWhileInstalled(names []string) error {
 // logout deletes every copy of the environment's key: the stored one and
 // OpenCode's key file.
 func (r *gatewayRun) logout() error {
-	keyFile := gateway.OpenCodeKeyFile(filepath.Join(r.service.Dir, "credentials"), r.profile)
+	keyFile := gateway.OpenCodeKeyFile(r.credentialsDir(), r.profile)
 	if err := os.Remove(keyFile); err != nil && !errors.Is(err, fs.ErrNotExist) {
 		return err
 	}
@@ -802,6 +855,7 @@ func (r *gatewayRun) printUninstall(plan *gateway.UninstallPlan, dryRun bool) er
 	for _, harness := range plan.Plans {
 		report.Harnesses = append(report.Harnesses, harnessReport{
 			ID: harness.ID, Name: harness.Name, Files: harness.Files, Changed: len(harness.Changes) > 0,
+			Kept: harness.Kept,
 		})
 	}
 
@@ -861,6 +915,9 @@ type statusReport struct {
 	ModelsError string        `json:"models_error,omitempty"`
 	Installs    []statusEntry `json:"installs"`
 	Models      int           `json:"models"`
+	// OpenCodeKeyStale: OpenCode's key file, by the manifest, holds another
+	// key than the stored one (a key change that did not reach it).
+	OpenCodeKeyStale bool `json:"opencode_key_stale"`
 }
 
 func gatewayStatusCommand(env *Env) *cobra.Command {
@@ -923,6 +980,12 @@ func (r *gatewayRun) status(ctx context.Context) error {
 	case err == nil:
 		report.Key = string(location)
 
+		for _, install := range installs {
+			if install.Harness == openCode && gateway.OpenCodeKeyStale(install, r.credentialsDir(), r.profile, key) {
+				report.OpenCodeKeyStale = true
+			}
+		}
+
 		models, _, err := gateway.FetchModels(ctx, r.service.HTTP, r.profile, key, "hep-cli")
 		if err != nil {
 			report.ModelsError = err.Error()
@@ -949,6 +1012,11 @@ func (r *gatewayRun) status(ctx context.Context) error {
 		fmt.Fprintf(w, ", /v1/models: %d models\n", report.Models)
 	default:
 		fmt.Fprintln(w)
+	}
+
+	if report.OpenCodeKeyStale {
+		fmt.Fprintln(w, "OpenCode's key file holds another key than the stored one; run "+
+			"`hep gateway install --harness opencode --opencode-key-file`.")
 	}
 
 	if len(report.Installs) == 0 {

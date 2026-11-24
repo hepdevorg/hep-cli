@@ -11,6 +11,8 @@ import (
 	"slices"
 	"strconv"
 	"time"
+
+	"github.com/hepdevorg/hep-cli/internal/exit"
 )
 
 // readFile reads path; a missing file is (nil, false, nil). Through a
@@ -43,19 +45,112 @@ func readFile(path string) (content []byte, exists bool, mode fs.FileMode, err e
 	return content, true, info.Mode().Perm(), nil
 }
 
-// resolve follows the symlinks in path (a missing file resolves to itself;
-// a dangling symlink is an error).
+// resolve follows the symlinks in path. A missing file resolves through its
+// directory, so two paths that alias one directory resolve alike; a dangling
+// symlink is an error.
 func resolve(path string) (string, error) {
 	target, err := filepath.EvalSymlinks(path)
-	if errors.Is(err, fs.ErrNotExist) {
-		if _, lerr := os.Lstat(path); lerr == nil {
-			return "", fmt.Errorf("%s is a dangling symlink", path)
-		}
+	if !errors.Is(err, fs.ErrNotExist) {
+		return target, err
+	}
 
+	if _, lerr := os.Lstat(path); lerr == nil {
+		return "", fmt.Errorf("%s is a dangling symlink", path)
+	}
+
+	dir := filepath.Dir(path)
+	if dir == path {
 		return path, nil
 	}
 
-	return target, err
+	parent, err := resolve(dir)
+	if err != nil {
+		return "", err
+	}
+
+	return filepath.Join(parent, filepath.Base(path)), nil
+}
+
+// fileID is which file a path names: its resolved target and, when it
+// exists, the target's file info.
+type fileID struct {
+	info   fs.FileInfo
+	target string
+}
+
+// same reports whether a and b are one file with one mode.
+func (a fileID) same(b fileID) bool {
+	if a.target != b.target || (a.info == nil) != (b.info == nil) {
+		return false
+	}
+
+	return a.info == nil || (os.SameFile(a.info, b.info) && a.info.Mode() == b.info.Mode())
+}
+
+func identify(path string) (fileID, error) {
+	target, err := resolve(path)
+	if err != nil {
+		return fileID{}, err
+	}
+
+	info, err := os.Stat(target)
+	if errors.Is(err, fs.ErrNotExist) {
+		return fileID{target: target}, nil
+	}
+
+	return fileID{target: target, info: info}, err
+}
+
+// syncDir makes the entries of dir (a rename, a new or removed file) durable.
+func syncDir(dir string) (resultErr error) {
+	file, err := os.Open(dir) //nolint:gosec // G304: the directory of a file hep just changed.
+	if err != nil {
+		return err
+	}
+
+	defer func() { resultErr = errors.Join(resultErr, file.Close()) }()
+
+	return file.Sync()
+}
+
+// removeFile removes path durably; a missing file is fine.
+func removeFile(path string) error {
+	if err := os.Remove(path); err != nil {
+		if errors.Is(err, fs.ErrNotExist) {
+			return nil
+		}
+
+		return err
+	}
+
+	return syncDir(filepath.Dir(path))
+}
+
+// privateFileError refuses a credential file hep keeps that is not a
+// regular mode-0600 file owned by this user in a private directory owned by
+// this user (a missing file is fine).
+func privateFileError(path string) error {
+	info, err := os.Lstat(path)
+	if errors.Is(err, fs.ErrNotExist) {
+		return nil
+	}
+
+	if err != nil {
+		return err
+	}
+
+	dir, err := os.Lstat(filepath.Dir(path))
+	if err != nil {
+		return err
+	}
+
+	if !info.Mode().IsRegular() || info.Mode().Perm()&0o077 != 0 || !ownedByMe(info) ||
+		!dir.IsDir() || dir.Mode().Perm()&0o077 != 0 || !ownedByMe(dir) {
+		return exit.New(exit.Blocked, path+" must be a regular mode-0600 file owned by you (not a symlink) "+
+			"in a mode-0700 directory owned by you; fix or remove it and re-run")
+	}
+
+	return nil
 }
 
 // writeFile atomically replaces path (through a symlink: its target) with
@@ -92,7 +187,11 @@ func writeFile(path string, content []byte, mode fs.FileMode) (resultErr error) 
 		return err
 	}
 
-	return os.Rename(temp, target)
+	if err = os.Rename(temp, target); err != nil {
+		return err
+	}
+
+	return syncDir(filepath.Dir(target))
 }
 
 // missingDirs lists the directories makeDirs(dir) would create, outermost
@@ -132,6 +231,10 @@ func makeDirs(dir string) ([]string, error) {
 		if err := os.Mkdir(path, 0o700); err != nil && !errors.Is(err, fs.ErrExist) {
 			return missing[:i], err
 		}
+
+		if err := syncDir(filepath.Dir(path)); err != nil {
+			return missing[:i+1], err
+		}
 	}
 
 	return missing, nil
@@ -153,7 +256,8 @@ func backupName(path string, now time.Time) (string, error) {
 	}
 }
 
-// writeBackup creates the new file path (never replacing one) with content.
+// writeBackup durably creates the new file path (never replacing one) with
+// content.
 func writeBackup(path string, content []byte, mode fs.FileMode) (resultErr error) {
 	//nolint:gosec // G304: a new file next to the harness file it backs up.
 	file, err := os.OpenFile(path, os.O_WRONLY|os.O_CREATE|os.O_EXCL, mode)
@@ -171,7 +275,11 @@ func writeBackup(path string, content []byte, mode fs.FileMode) (resultErr error
 		err = file.Sync()
 	}
 
-	return errors.Join(err, file.Close())
+	if err = errors.Join(err, file.Close()); err != nil {
+		return err
+	}
+
+	return syncDir(filepath.Dir(path))
 }
 
 // removeEmptyDirs removes dirs (deepest last, as makeDirs returns them) that

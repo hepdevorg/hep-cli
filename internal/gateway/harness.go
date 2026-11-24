@@ -8,6 +8,7 @@ import (
 	"io/fs"
 	"os"
 	"path/filepath"
+	"regexp"
 	"strings"
 
 	"github.com/bytedance/sonic"
@@ -93,7 +94,7 @@ func Harnesses() []Harness {
 		},
 		{
 			ID: "opencode", Name: "OpenCode", Binary: "opencode",
-			Note:   "keeps the key in a plaintext mode-0600 file; needs --allow-file-storage",
+			Note:   "keeps the key in a plaintext mode-0600 file; needs --opencode-key-file",
 			MinKey: Version{2, 1, 0}, MinLogin: Version{2, 1, 0},
 			Plan: planOpenCode,
 		},
@@ -176,10 +177,12 @@ func dirVar(in PlanInput, name string) (string, error) {
 
 // ---------------------------------------------------------------- omp
 
-// ompAgentDir follows omp's directory rules (docs/settings.md): OMP_PROFILE,
-// or PI_PROFILE without it, selects ~/.omp/profiles/<name>/agent ("default"
-// or empty is the default profile); PI_CONFIG_DIR replaces `~/.omp`;
-// PI_CODING_AGENT_DIR replaces the default profile's agent directory.
+// ompAgentDir follows omp v19.1.1's directory rules (packages/utils/src/
+// dirs.ts): OMP_PROFILE, or PI_PROFILE when OMP_PROFILE is unset, selects
+// ~/.omp/profiles/<name>/agent (trimmed; empty or "default" is the default
+// profile); PI_CONFIG_DIR replaces `.omp` and is always joined to the home
+// directory; PI_CODING_AGENT_DIR replaces the default profile's agent
+// directory.
 func ompAgentDir(in PlanInput) (string, error) {
 	variable := "OMP_PROFILE"
 
@@ -188,12 +191,15 @@ func ompAgentDir(in PlanInput) (string, error) {
 		variable, profile = "PI_PROFILE", in.Source.Get("PI_PROFILE")
 	}
 
-	if strings.ContainsAny(profile, `/\`) || strings.Contains(profile, "..") {
-		return "", exit.New(exit.Usage, variable+" must be a profile name, without / or ..")
-	}
-
+	profile = strings.TrimSpace(profile)
 	if profile == "default" {
 		profile = ""
+	}
+
+	if profile != "" && (!ompProfileName.MatchString(profile) || strings.HasSuffix(profile, ".") ||
+		windowsReserved.MatchString(profile)) {
+		return "", exit.New(exit.Usage, variable+" is not a valid omp profile name (omp refuses it too): "+
+			"lowercase letters, digits, '.', '_' and '-', not ending in '.'")
 	}
 
 	agentDir, err := dirVar(in, "PI_CODING_AGENT_DIR")
@@ -205,14 +211,13 @@ func ompAgentDir(in PlanInput) (string, error) {
 		return agentDir, nil
 	}
 
-	root, err := dirVar(in, "PI_CONFIG_DIR")
-	if err != nil {
-		return "", err
+	// omp joins PI_CONFIG_DIR to the home directory even when it is absolute.
+	configDir := in.Source.Get("PI_CONFIG_DIR")
+	if configDir == "" {
+		configDir = ".omp"
 	}
 
-	if root == "" {
-		root = filepath.Join(in.Home, ".omp")
-	}
+	root := filepath.Join(in.Home, configDir)
 
 	if profile != "" {
 		return filepath.Join(root, "profiles", profile, "agent"), nil
@@ -220,6 +225,12 @@ func ompAgentDir(in PlanInput) (string, error) {
 
 	return filepath.Join(root, "agent"), nil
 }
+
+// ompProfileName and windowsReserved are omp's profile name rules.
+var (
+	ompProfileName  = regexp.MustCompile(`^[a-z0-9][a-z0-9._-]{0,63}$`)
+	windowsReserved = regexp.MustCompile(`(?i)^(?:CON|PRN|AUX|NUL|COM[0-9]|LPT[0-9])(?:\..*)?$`)
+)
 
 // ompModelsFile is models.yml, or an existing models.yaml without one. A
 // legacy models.json alone has not been migrated yet: omp migrates it only
@@ -730,6 +741,24 @@ var openCodeBraces = strings.NewReplacer("{", "(", "}", ")")
 // directory.
 func OpenCodeKeyFile(credentialsDir string, profile Profile) string {
 	return filepath.Join(credentialsDir, "opencode-"+profile.Provider+".key")
+}
+
+// OpenCodeKeyStale reports whether install, an OpenCode install, records
+// another key in its key file than key; with no record of the file it is
+// stale too.
+func OpenCodeKeyStale(install *Install, credentialsDir string, profile Profile, key []byte) bool {
+	record := install.Files[OpenCodeKeyFile(credentialsDir, profile)]
+	if record == nil {
+		return true
+	}
+
+	for _, value := range record.Values {
+		if value.Kind == KindFile {
+			return value.Hash != digest(key)
+		}
+	}
+
+	return true
 }
 
 func planOpenCode(in PlanInput) ([]Item, error) {

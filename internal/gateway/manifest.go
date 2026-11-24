@@ -58,6 +58,9 @@ type FileRecord struct {
 	// Backup is the copy of the file taken before hep's first change; empty
 	// when the file did not exist, and never taken of a secret file.
 	Backup string `json:"backup,omitempty"`
+	// Target is the file the path resolved to (through symlinks) when hep
+	// last planned it; installs of other environments compare targets.
+	Target string `json:"target,omitempty"`
 	// Written is the hash of the whole file after hep's last write. When the
 	// file still has it, uninstall restores the backup byte for byte.
 	Written string `json:"written"`

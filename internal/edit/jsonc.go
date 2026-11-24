@@ -594,6 +594,8 @@ func (d *jsonDoc) remove(obj jsonObject, idx int) ([]splice, error) {
 	case hasComma:
 		return []splice{{start: prevComma() + 1, end: memEnd}}, nil
 	default:
-		return []splice{{start: o.Members[idx-1].Value.EndOffset, end: valEnd}}, nil
+		// From the comma before the member: a comment between the previous
+		// value and that comma stays with the previous member.
+		return []splice{{start: prevComma(), end: valEnd}}, nil
 	}
 }

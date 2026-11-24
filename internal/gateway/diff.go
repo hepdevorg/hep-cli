@@ -2,55 +2,78 @@ package gateway
 
 import (
 	"fmt"
+	"maps"
 	"path/filepath"
 	"regexp"
+	"slices"
+	"strconv"
 	"strings"
+
+	"github.com/bytedance/sonic"
+	"github.com/pelletier/go-toml/v2"
 )
 
-// maxDiffCells bounds the line-diff table; larger files show a summary.
+// displayJSON reads values with exact numbers and writes them without HTML
+// escapes.
+var displayJSON = sonic.Config{UseNumber: true}.Froze()
+
+// maxDiffCells bounds the line-diff table; larger changes show a summary.
 const maxDiffCells = 4 << 20
 
-// Diff renders a change as a unified diff (three lines of context). Secret
-// files show only that they change; values that can hold credentials show as
-// <redacted> (see redact).
+// Diff renders a change as a diff of the values hep manages in the file,
+// read through the parsed document: one `path = value` line per leaf, with
+// three lines of context. Nothing else in the file is shown, and values that
+// can hold credentials show as <redacted> (see redactLeaf); secret files show
+// only that they change.
 func Diff(change *Change) string {
-	toml := filepath.Ext(change.Path) == ".toml"
-
 	switch {
 	case change.Secret && change.Delete:
 		return fmt.Sprintf("--- %s\n(secret file removed; not shown)\n", change.Path)
 	case change.Secret:
 		return fmt.Sprintf("+++ %s\n(secret file written, mode 0600; not shown)\n", change.Path)
-	case change.Delete:
-		return unified(change.Path, change.Before, nil, "/dev/null", toml)
-	case !change.Existed:
-		return unified("/dev/null", nil, change.After, change.Path, toml)
-	default:
-		return unified(change.Path, change.Before, change.After, change.Path, toml)
 	}
+
+	from, to := change.Path, change.Path
+
+	switch {
+	case change.Delete:
+		to = "/dev/null"
+	case !change.Existed:
+		from = "/dev/null"
+	}
+
+	var before, after []string
+
+	for _, value := range change.values {
+		if change.Existed {
+			before = flatten(before, change.Path, value, change.Before)
+		}
+
+		if !change.Delete {
+			after = flatten(after, change.Path, value, change.After)
+		}
+	}
+
+	return unified(from, before, after, to)
 }
 
 // redacted replaces a value in a diff.
 const redacted = "<redacted>"
 
 var (
-	// keyLine is a "key: value" (YAML, JSON) or "key = value" (TOML) line.
-	keyLine = regexp.MustCompile(
-		`^(\s*(?:-\s+)?)("(?:[^"\\]|\\.)*"|'[^']*'|[^\s:="'{}\[\],#]+)(\s*[:=]\s*)(.*?)(\r?\n)?$`,
-	)
-	// tomlHeader is a TOML table header.
-	tomlHeader = regexp.MustCompile(`^\s*\[\[?\s*([^\]=]+?)\s*\]\]?\s*(?:#.*)?\r?\n?$`)
 	// literalSecret is a credential written out: a bearer token or a key with
 	// a well-known prefix.
 	literalSecret = regexp.MustCompile(`(?i)\bbearer\s+[A-Za-z0-9._~+/=-]{8,}|` +
 		`\b(?:hep-v1-|sk-|sk_|ghp_|gho_|ghs_|ghu_|github_pat_|glpat-|xox[abposr]-|AKIA|AIza)[A-Za-z0-9_\-]{8,}`)
+	// urlUserinfo is the credentials part of a URL.
+	urlUserinfo = regexp.MustCompile(`(?i)\b([a-z][a-z0-9+.-]*://)[^/\s@]+@`)
 )
 
 // sensitiveKey reports whether a setting named name can hold a credential or
 // a command that prints one: helper commands, API keys, tokens, headers,
 // auth tables and Claude Code's env.
 func sensitiveKey(name string) bool {
-	name = strings.ToLower(strings.Trim(name, `"'`))
+	name = strings.ToLower(name)
 	if name == "env" {
 		return true
 	}
@@ -64,87 +87,128 @@ func sensitiveKey(name string) bool {
 	return false
 }
 
-// redact is lines as a diff shows them: the value of a sensitive setting,
-// everything nested under one, and any literal credential become <redacted>;
-// keys and layout stay. Nesting is told by indentation (JSON, YAML) or by
-// table headers (TOML).
-func redact(lines []string, toml bool) []string {
-	out := make([]string, len(lines))
-	block := -1 // indentation of the open sensitive container, or -1
-	table := false
+// flatten appends the leaves of value in content as diff lines.
+func flatten(dst []string, path string, value ValueRecord, content []byte) []string {
+	raw, present, err := getValue(value, content)
+	if err != nil {
+		return append(dst, describe(path, value)+" (cannot be read; not shown)\n")
+	}
 
-	for i, line := range lines {
-		body := strings.TrimRight(line, "\r\n")
-		eol := line[len(body):]
-		trimmed := strings.TrimLeft(body, " \t")
-		indent := len(body) - len(trimmed)
+	if !present {
+		return dst
+	}
 
-		if toml {
-			if header := tomlHeader.FindStringSubmatch(line); header != nil {
-				names := strings.Split(header[1], ".")
-				table = sensitiveKey(strings.TrimSpace(names[len(names)-1]))
-				out[i] = line
+	var tree any
 
-				continue
-			}
-		}
+	switch {
+	case value.Kind != KindFile:
+		err = decodeJSON(raw, &tree)
+	case filepath.Ext(path) == ".json":
+		err = decodeJSON(raw, &tree)
+	case filepath.Ext(path) == ".toml":
+		var table map[string]any
 
-		if block >= 0 && trimmed != "" && indent <= block {
-			block = -1
-		}
+		err, tree = toml.Unmarshal(raw, &table), table
+	default:
+		return append(dst, fmt.Sprintf("(%d bytes; not shown)\n", len(raw)))
+	}
 
-		inside := table || block >= 0
+	if err != nil {
+		return append(dst, fmt.Sprintf("(%d bytes hep cannot parse; not shown)\n", len(raw)))
+	}
 
-		match := keyLine.FindStringSubmatch(line)
-		switch {
-		case trimmed == "" || strings.Trim(trimmed, "{}[], ") == "":
-			out[i] = line
-		case match == nil && inside:
-			out[i] = body[:indent] + redacted + eol
-		case match == nil:
-			out[i] = literalSecret.ReplaceAllString(line, redacted)
-		case inside || sensitiveKey(match[2]):
-			value := strings.TrimSpace(match[4])
-			if value == "" || value == "{" || value == "[" || strings.HasPrefix(value, "|") ||
-				strings.HasPrefix(value, ">") {
-				// A container (or YAML block scalar): what it holds is
-				// redacted line by line.
-				if !inside {
-					block = indent
-				}
+	var (
+		prefix    []byte
+		sensitive bool
+	)
 
-				out[i] = line
-
-				continue
+	if value.Kind != KindFile {
+		for i, segment := range value.Path {
+			if i > 0 {
+				prefix = append(prefix, '.')
 			}
 
-			comma := ""
-			if strings.HasSuffix(value, ",") {
-				comma = ","
-			}
-
-			out[i] = match[1] + match[2] + match[3] + redacted + comma + eol
-		default:
-			out[i] = literalSecret.ReplaceAllString(line, redacted)
+			prefix = appendSegment(prefix, segment)
+			sensitive = sensitive || sensitiveKey(segment)
 		}
 	}
 
-	return out
+	return walk(dst, prefix, sensitive, tree)
 }
 
-func lines(content []byte) []string {
-	if len(content) == 0 {
-		return nil
+func decodeJSON(raw []byte, tree *any) error {
+	return displayJSON.Unmarshal(raw, tree)
+}
+
+// appendSegment appends a key, quoted unless it is a plain name.
+func appendSegment(dst []byte, segment string) []byte {
+	if segment != "" && !strings.ContainsAny(segment, ".[]= \t\"'") {
+		return append(dst, segment...)
 	}
 
-	text := string(content)
-	parts := strings.SplitAfter(text, "\n")
+	return strconv.AppendQuote(dst, segment)
+}
 
-	if parts[len(parts)-1] == "" {
-		parts = parts[:len(parts)-1]
+// walk appends one line per leaf of v, under prefix.
+func walk(dst []string, prefix []byte, sensitive bool, v any) []string {
+	switch node := v.(type) {
+	case map[string]any:
+		if len(node) == 0 {
+			return append(dst, leaf(prefix, "{}"))
+		}
+
+		for _, key := range slices.Sorted(maps.Keys(node)) {
+			path := prefix
+			if len(path) > 0 {
+				path = append(path[:len(path):len(path)], '.')
+			}
+
+			dst = walk(dst, appendSegment(path, key), sensitive || sensitiveKey(key), node[key])
+		}
+
+		return dst
+	case []any:
+		if len(node) == 0 {
+			return append(dst, leaf(prefix, "[]"))
+		}
+
+		for i, item := range node {
+			path := fmt.Appendf(prefix[:len(prefix):len(prefix)], "[%d]", i)
+			dst = walk(dst, path, sensitive, item)
+		}
+
+		return dst
+	default:
+		return append(dst, leaf(prefix, redactLeaf(node, sensitive)))
+	}
+}
+
+func leaf(path []byte, text string) string {
+	if len(path) == 0 {
+		return text + "\n"
 	}
 
-	return parts
+	return string(path) + " = " + text + "\n"
+}
+
+// redactLeaf renders a scalar: <redacted> under a sensitive key, otherwise
+// as JSON with literal credentials and URL credentials redacted.
+func redactLeaf(v any, sensitive bool) string {
+	if sensitive {
+		return redacted
+	}
+
+	if s, ok := v.(string); ok {
+		s = literalSecret.ReplaceAllString(s, redacted)
+		v = urlUserinfo.ReplaceAllString(s, "${1}"+redacted+"@")
+	}
+
+	body, err := displayJSON.Marshal(v)
+	if err != nil {
+		return fmt.Sprintf("%v", v)
+	}
+
+	return string(body)
 }
 
 type op struct {
@@ -152,22 +216,22 @@ type op struct {
 	kind byte // ' ', '-', '+'
 }
 
-func unified(from string, before, after []byte, to string, toml bool) string {
-	a, b := lines(before), lines(after)
-
+func unified(from string, a, b []string, to string) string {
 	var out strings.Builder
 
 	fmt.Fprintf(&out, "--- %s\n+++ %s\n", from, to)
 
 	if len(a)*len(b) > maxDiffCells {
-		fmt.Fprintf(&out, "(%d lines replaced by %d lines; too large to show)\n", len(a), len(b))
+		fmt.Fprintf(&out, "(%d values replaced by %d values; too many to show)\n", len(a), len(b))
 
 		return out.String()
 	}
 
-	ops := diffOps(a, b, redact(a, toml), redact(b, toml))
+	ops := diffOps(a, b)
 
 	const context = 3
+
+	changed := false
 
 	for start := 0; start < len(ops); {
 		// Find the next change.
@@ -179,6 +243,7 @@ func unified(from string, before, after []byte, to string, toml bool) string {
 			break
 		}
 
+		changed = true
 		first := max(start-context, 0)
 		end := start
 
@@ -203,54 +268,25 @@ func unified(from string, before, after []byte, to string, toml bool) string {
 			end = run
 		}
 
-		writeHunk(&out, ops, first, end)
+		out.WriteString("@@\n")
+
+		for _, o := range ops[first:end] {
+			out.WriteByte(o.kind)
+			out.WriteString(o.text)
+		}
 
 		start = end
+	}
+
+	if !changed {
+		out.WriteString("(the managed values stay; only the file's layout changes)\n")
 	}
 
 	return out.String()
 }
 
-func writeHunk(out *strings.Builder, ops []op, first, end int) {
-	oldStart, newStart := 1, 1
-
-	for _, o := range ops[:first] {
-		if o.kind != '+' {
-			oldStart++
-		}
-
-		if o.kind != '-' {
-			newStart++
-		}
-	}
-
-	oldCount, newCount := 0, 0
-
-	for _, o := range ops[first:end] {
-		if o.kind != '+' {
-			oldCount++
-		}
-
-		if o.kind != '-' {
-			newCount++
-		}
-	}
-
-	fmt.Fprintf(out, "@@ -%d,%d +%d,%d @@\n", oldStart, oldCount, newStart, newCount)
-
-	for _, o := range ops[first:end] {
-		out.WriteByte(o.kind)
-		out.WriteString(o.text)
-
-		if !strings.HasSuffix(o.text, "\n") {
-			out.WriteString("\n\\ No newline at end of file\n")
-		}
-	}
-}
-
-// diffOps is a longest-common-subsequence line diff of a and b, showing
-// their redacted lines ra and rb.
-func diffOps(a, b, ra, rb []string) []op {
+// diffOps is a longest-common-subsequence line diff.
+func diffOps(a, b []string) []op {
 	table := make([][]int, len(a)+1)
 	for i := range table {
 		table[i] = make([]int, len(b)+1)
@@ -272,24 +308,24 @@ func diffOps(a, b, ra, rb []string) []op {
 	for i < len(a) && j < len(b) {
 		switch {
 		case a[i] == b[j]:
-			ops = append(ops, op{text: ra[i], kind: ' '})
+			ops = append(ops, op{text: a[i], kind: ' '})
 			i++
 			j++
 		case table[i+1][j] >= table[i][j+1]:
-			ops = append(ops, op{text: ra[i], kind: '-'})
+			ops = append(ops, op{text: a[i], kind: '-'})
 			i++
 		default:
-			ops = append(ops, op{text: rb[j], kind: '+'})
+			ops = append(ops, op{text: b[j], kind: '+'})
 			j++
 		}
 	}
 
 	for ; i < len(a); i++ {
-		ops = append(ops, op{text: ra[i], kind: '-'})
+		ops = append(ops, op{text: a[i], kind: '-'})
 	}
 
 	for ; j < len(b); j++ {
-		ops = append(ops, op{text: rb[j], kind: '+'})
+		ops = append(ops, op{text: b[j], kind: '+'})
 	}
 
 	return ops

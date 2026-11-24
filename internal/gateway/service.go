@@ -7,6 +7,7 @@ import (
 	"net/http"
 	"os"
 	"path/filepath"
+	"slices"
 	"strings"
 	"sync/atomic"
 	"time"
@@ -96,6 +97,16 @@ type HarnessPlan struct {
 	Detected
 	Changes []*Change
 	Files   []string
+	// Kept are the backups hep leaves in place because applying the plan
+	// does not restore their files byte for byte.
+	Kept []KeptBackup
+}
+
+// KeptBackup is a backup of File that hep no longer tracks; the person
+// compares and removes it.
+type KeptBackup struct {
+	File   string `json:"file"`
+	Backup string `json:"backup"`
 }
 
 // InstallPlan is every change an install makes; nothing is written until
@@ -155,7 +166,12 @@ func (s *Service) PlanInstall(ctx context.Context, request InstallRequest) (*Ins
 
 		key := installKey(request.Profile.Name, detected.ID)
 
-		if taken := claimed(manifest, key, items); len(taken) > 0 {
+		taken, err := claimed(manifest, key, items)
+		if err != nil {
+			return nil, err
+		}
+
+		if len(taken) > 0 {
 			conflictErrs = append(conflictErrs, exit.New(exit.Conflict, fmt.Sprintf(
 				"%s would take over settings another environment's install manages:\n  %s\n"+
 					"uninstall that one first (--force does not override this)",
@@ -164,7 +180,7 @@ func (s *Service) PlanInstall(ctx context.Context, request InstallRequest) (*Ins
 			continue
 		}
 
-		changes, records, err := planInstall(manifest.Installs[key], items, request.Force)
+		out, err := planInstall(manifest.Installs[key], items, request.Force)
 		if err != nil {
 			if exit.CodeOf(err) == exit.Conflict {
 				conflictErrs = append(conflictErrs, err)
@@ -175,7 +191,7 @@ func (s *Service) PlanInstall(ctx context.Context, request InstallRequest) (*Ins
 			return nil, err
 		}
 
-		files := make([]string, 0, len(records))
+		files := make([]string, 0, len(out.records))
 		for _, value := range items {
 			if !contains(files, value.File) {
 				files = append(files, value.File)
@@ -183,7 +199,7 @@ func (s *Service) PlanInstall(ctx context.Context, request InstallRequest) (*Ins
 		}
 
 		plan.Plans = append(plan.Plans, HarnessPlan{
-			Detected: detected, Changes: changes, Files: files, records: records,
+			Detected: detected, Changes: out.changes, Files: files, records: out.records, Kept: out.kept,
 		})
 	}
 
@@ -235,13 +251,6 @@ func (s *Service) Apply(plan *InstallPlan) error {
 			return err
 		}
 
-		// Backups of files hep no longer manages go with their records.
-		for path, record := range install.Files {
-			if _, ok := harness.records[path]; !ok && record.Backup != "" {
-				manifest.orphans = append(manifest.orphans, record.Backup)
-			}
-		}
-
 		install.Files = harness.records
 
 		if err := manifest.save(s.Dir); err != nil {
@@ -290,7 +299,7 @@ func (s *Service) PlanUninstall(profile Profile, names []string, force bool) (*U
 
 		harness, _ := LookupHarness(install.Harness)
 
-		changes, err := planUninstall(install, force)
+		out, err := planUninstall(install, force)
 		if err != nil {
 			if exit.CodeOf(err) == exit.Conflict {
 				conflictErrs = append(conflictErrs, err)
@@ -302,7 +311,7 @@ func (s *Service) PlanUninstall(profile Profile, names []string, force bool) (*U
 		}
 
 		plan.Plans = append(plan.Plans, HarnessPlan{
-			Detected: Detected{Harness: harness}, Changes: changes, Files: sortedFiles(install),
+			Detected: Detected{Harness: harness}, Changes: out.changes, Files: sortedFiles(install), Kept: out.kept,
 		})
 	}
 
@@ -319,8 +328,9 @@ func (s *Service) PlanUninstall(profile Profile, names []string, force bool) (*U
 	return plan, nil
 }
 
-// ApplyUninstall writes the removal, forgets the installs and removes their
-// backups. The caller holds Lock from PlanUninstall on.
+// ApplyUninstall writes the removal and forgets the installs. A backup goes
+// only once its file is restored from it byte for byte; the plan's Kept
+// lists the others. The caller holds Lock from PlanUninstall on.
 func (s *Service) ApplyUninstall(plan *UninstallPlan) error {
 	if !s.locked.Load() {
 		return errUnlocked
@@ -339,12 +349,6 @@ func (s *Service) ApplyUninstall(plan *UninstallPlan) error {
 
 		if err := manifest.applyChanges(s.Dir, install, harness.Changes, now); err != nil {
 			return err
-		}
-
-		for _, record := range install.Files {
-			if record.Backup != "" {
-				manifest.orphans = append(manifest.orphans, record.Backup)
-			}
 		}
 
 		delete(manifest.Installs, key)
@@ -376,7 +380,8 @@ func (s *Service) Installed(profile Profile) ([]*Install, error) {
 }
 
 // Drift lists the managed values of install that changed since hep wrote
-// them, and files that are gone.
+// them, files that are gone, and credential files that are no longer
+// private.
 func Drift(install *Install) []string {
 	var drift []string
 
@@ -388,6 +393,11 @@ func Drift(install *Install) []string {
 			drift = append(drift, path+" (missing)")
 
 			continue
+		}
+
+		if slices.ContainsFunc(record.Values, func(v ValueRecord) bool { return v.Secret }) &&
+			privateFileError(path) != nil {
+			drift = append(drift, path+" (not a private mode-0600 file)")
 		}
 
 		for _, value := range record.Values {
