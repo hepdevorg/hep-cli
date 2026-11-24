@@ -8,12 +8,12 @@ import (
 	"io/fs"
 	"os"
 	"path/filepath"
-	"strconv"
 	"strings"
 
 	"github.com/bytedance/sonic"
 
 	"github.com/hepdevorg/hep-cli/internal/config"
+	"github.com/hepdevorg/hep-cli/internal/exit"
 )
 
 // Auth modes of an install.
@@ -93,6 +93,7 @@ func Harnesses() []Harness {
 		},
 		{
 			ID: "opencode", Name: "OpenCode", Binary: "opencode",
+			Note:   "keeps the key in a plaintext mode-0600 file; needs --allow-file-storage",
 			MinKey: Version{2, 1, 0}, MinLogin: Version{2, 1, 0},
 			Plan: planOpenCode,
 		},
@@ -157,59 +158,94 @@ func item(file string, kind Kind, value any, path ...string) (Item, error) {
 	return Item{File: file, Kind: kind, Path: path, Value: body, Mode: 0o600}, nil
 }
 
-func absolute(in PlanInput, value string) string {
-	if filepath.IsAbs(value) {
-		return filepath.Clean(value)
+// dirVar is the directory environment variable name, which must be absolute:
+// a harness resolves a relative one against its own working directory, which
+// hep cannot know. Unset is "".
+func dirVar(in PlanInput, name string) (string, error) {
+	dir := in.Source.Get(name)
+	if dir == "" {
+		return "", nil
 	}
 
-	return filepath.Join(in.Home, value)
+	if !filepath.IsAbs(dir) {
+		return "", exit.New(exit.Usage, name+" must be an absolute path; set it to one or unset it")
+	}
+
+	return filepath.Clean(dir), nil
 }
 
 // ---------------------------------------------------------------- omp
 
 // ompAgentDir follows omp's directory rules (docs/settings.md): OMP_PROFILE,
 // or PI_PROFILE without it, selects ~/.omp/profiles/<name>/agent ("default"
-// or empty is the default profile); PI_CONFIG_DIR replaces `.omp` under the
-// home directory; PI_CODING_AGENT_DIR replaces the default profile's agent
-// directory.
-func ompAgentDir(in PlanInput) string {
+// or empty is the default profile); PI_CONFIG_DIR replaces `~/.omp`;
+// PI_CODING_AGENT_DIR replaces the default profile's agent directory.
+func ompAgentDir(in PlanInput) (string, error) {
+	variable := "OMP_PROFILE"
+
 	profile, ok := in.Source["OMP_PROFILE"]
 	if !ok {
-		profile = in.Source.Get("PI_PROFILE")
+		variable, profile = "PI_PROFILE", in.Source.Get("PI_PROFILE")
+	}
+
+	if strings.ContainsAny(profile, `/\`) || strings.Contains(profile, "..") {
+		return "", exit.New(exit.Usage, variable+" must be a profile name, without / or ..")
 	}
 
 	if profile == "default" {
 		profile = ""
 	}
 
-	if dir := in.Source.Get("PI_CODING_AGENT_DIR"); dir != "" && profile == "" {
-		return absolute(in, dir)
+	agentDir, err := dirVar(in, "PI_CODING_AGENT_DIR")
+	if err != nil {
+		return "", err
 	}
 
-	root := ".omp"
-	if dir := in.Source.Get("PI_CONFIG_DIR"); dir != "" {
-		root = dir
+	if agentDir != "" && profile == "" {
+		return agentDir, nil
+	}
+
+	root, err := dirVar(in, "PI_CONFIG_DIR")
+	if err != nil {
+		return "", err
+	}
+
+	if root == "" {
+		root = filepath.Join(in.Home, ".omp")
 	}
 
 	if profile != "" {
-		return filepath.Join(absolute(in, root), "profiles", profile, "agent")
+		return filepath.Join(root, "profiles", profile, "agent"), nil
 	}
 
-	return filepath.Join(absolute(in, root), "agent")
+	return filepath.Join(root, "agent"), nil
 }
 
-// ompModelsFile is models.yml, or an existing models.yaml without one.
-func ompModelsFile(dir string) string {
+// ompModelsFile is models.yml, or an existing models.yaml without one. A
+// legacy models.json alone has not been migrated yet: omp migrates it only
+// while no models.yml exists, so writing one would hide its providers.
+func ompModelsFile(dir string) (string, error) {
 	yml := filepath.Join(dir, "models.yml")
 	yaml := filepath.Join(dir, "models.yaml")
 
-	if _, err := os.Stat(yml); errors.Is(err, fs.ErrNotExist) {
-		if _, err = os.Stat(yaml); err == nil {
-			return yaml
-		}
+	if _, err := os.Stat(yml); !errors.Is(err, fs.ErrNotExist) {
+		return yml, err
 	}
 
-	return yml
+	if _, err := os.Stat(yaml); !errors.Is(err, fs.ErrNotExist) {
+		return yaml, err
+	}
+
+	if _, err := os.Stat(filepath.Join(dir, "models.json")); !errors.Is(err, fs.ErrNotExist) {
+		if err != nil {
+			return "", err
+		}
+
+		return "", exit.New(exit.Blocked, filepath.Join(dir, "models.json")+
+			" has not been migrated to models.yml yet; run omp once so it migrates, then run hep gateway install again")
+	}
+
+	return yml, nil
 }
 
 func planOMP(in PlanInput) ([]Item, error) {
@@ -226,7 +262,17 @@ func planOMP(in PlanInput) ([]Item, error) {
 		"discovery": map[string]any{"type": "proxy"},
 	}
 
-	value, err := item(ompModelsFile(ompAgentDir(in)), KindYAML, provider, "providers", in.Profile.Provider)
+	dir, err := ompAgentDir(in)
+	if err != nil {
+		return nil, err
+	}
+
+	file, err := ompModelsFile(dir)
+	if err != nil {
+		return nil, err
+	}
+
+	value, err := item(file, KindYAML, provider, "providers", in.Profile.Provider)
 	if err != nil {
 		return nil, err
 	}
@@ -236,12 +282,13 @@ func planOMP(in PlanInput) ([]Item, error) {
 
 // ---------------------------------------------------------------- Pi
 
-func piAgentDir(in PlanInput) string {
-	if dir := in.Source.Get("PI_CODING_AGENT_DIR"); dir != "" {
-		return absolute(in, dir)
+func piAgentDir(in PlanInput) (string, error) {
+	dir, err := dirVar(in, "PI_CODING_AGENT_DIR")
+	if dir == "" && err == nil {
+		dir = filepath.Join(in.Home, ".pi", "agent")
 	}
 
-	return filepath.Join(in.Home, ".pi", "agent")
+	return dir, err
 }
 
 type piModel struct {
@@ -285,8 +332,13 @@ func planPi(in PlanInput) ([]Item, error) {
 		"models":  models,
 	}
 
+	dir, err := piAgentDir(in)
+	if err != nil {
+		return nil, err
+	}
+
 	value, err := item(
-		filepath.Join(piAgentDir(in), "models.json"),
+		filepath.Join(dir, "models.json"),
 		KindJSON,
 		provider,
 		"providers",
@@ -326,20 +378,77 @@ func reasons(model Model) bool {
 
 // ---------------------------------------------------------------- Claude Code
 
-func claudeSettings(in PlanInput) string {
+func claudeSettings(in PlanInput) (string, error) {
 	if in.Scope == ScopeProject {
-		return filepath.Join(in.Cwd, ".claude", "settings.local.json")
+		file := filepath.Join(in.Cwd, ".claude", "settings.local.json")
+
+		return file, insideDir(in.Cwd, file)
 	}
 
-	if dir := in.Source.Get("CLAUDE_CONFIG_DIR"); dir != "" {
-		return filepath.Join(absolute(in, dir), "settings.json")
+	dir, err := dirVar(in, "CLAUDE_CONFIG_DIR")
+	if err != nil || dir != "" {
+		return filepath.Join(dir, "settings.json"), err
 	}
 
-	return filepath.Join(in.Home, ".claude", "settings.json")
+	return filepath.Join(in.Home, ".claude", "settings.json"), nil
+}
+
+// insideDir refuses a file that resolves, through symlinks, outside root: a
+// cloned repository could point its project settings at the user's own.
+func insideDir(root, file string) error {
+	realRoot, err := resolveExisting(root)
+	if err != nil {
+		return err
+	}
+
+	realFile, err := resolveExisting(file)
+	if err != nil {
+		return err
+	}
+
+	if rel, err := filepath.Rel(realRoot, realFile); err != nil || rel == ".." ||
+		strings.HasPrefix(rel, ".."+string(filepath.Separator)) {
+		return exit.New(exit.Blocked, file+" resolves outside "+root+" (a symlink); hep will not edit it")
+	}
+
+	return nil
+}
+
+// resolveExisting follows the symlinks of path's existing part; the missing
+// rest is appended as is.
+func resolveExisting(path string) (string, error) {
+	resolved, err := filepath.EvalSymlinks(path)
+	if err == nil {
+		return resolved, nil
+	}
+
+	if !errors.Is(err, fs.ErrNotExist) {
+		return "", err
+	}
+
+	if _, lerr := os.Lstat(path); lerr == nil {
+		return "", exit.New(exit.Blocked, path+" is a dangling symlink")
+	}
+
+	parent := filepath.Dir(path)
+	if parent == path {
+		return path, nil
+	}
+
+	dir, err := resolveExisting(parent)
+	if err != nil {
+		return "", err
+	}
+
+	return filepath.Join(dir, filepath.Base(path)), nil
 }
 
 func planClaude(in PlanInput) ([]Item, error) {
-	file := claudeSettings(in)
+	file, err := claudeSettings(in)
+	if err != nil {
+		return nil, err
+	}
+
 	// Claude Code has no native sign-in for a public gateway; login mode uses
 	// the same helper, which then prints an access token (spec Step 3).
 	values := []struct {
@@ -370,12 +479,13 @@ func planClaude(in PlanInput) ([]Item, error) {
 
 // ---------------------------------------------------------------- Codex
 
-func codexHome(in PlanInput) string {
-	if dir := in.Source.Get("CODEX_HOME"); dir != "" {
-		return absolute(in, dir)
+func codexHome(in PlanInput) (string, error) {
+	dir, err := dirVar(in, "CODEX_HOME")
+	if dir == "" && err == nil {
+		dir = filepath.Join(in.Home, ".codex")
 	}
 
-	return filepath.Join(in.Home, ".codex")
+	return dir, err
 }
 
 // preferredModels picks the default model of a Codex profile: the first of
@@ -403,7 +513,11 @@ func planCodex(in PlanInput) ([]Item, error) {
 		return nil, errNoModels(in.Profile)
 	}
 
-	home := codexHome(in)
+	home, err := codexHome(in)
+	if err != nil {
+		return nil, err
+	}
+
 	config := filepath.Join(home, "config.toml")
 	catalog := filepath.Join(home, in.Profile.Provider+".models.json")
 
@@ -467,13 +581,37 @@ func planCodex(in PlanInput) ([]Item, error) {
 		"` selects " + in.Profile.Display + ".\n")
 
 	for _, s := range selection {
-		profile.WriteString(s.key + " = " + strconv.Quote(s.value) + "\n")
+		profile.WriteString(s.key + " = " + tomlString(s.value) + "\n")
 	}
 
 	return append(items, Item{
 		File: filepath.Join(home, in.Profile.Provider+".config.toml"), Kind: KindFile,
 		Value: []byte(profile.String()), Mode: 0o644,
 	}), nil
+}
+
+// tomlString is value as a TOML basic string: only the escapes TOML defines.
+func tomlString(value string) string {
+	var b strings.Builder
+
+	b.Grow(len(value) + 2)
+	b.WriteByte('"')
+
+	for _, r := range value {
+		switch {
+		case r == '"' || r == '\\':
+			b.WriteByte('\\')
+			b.WriteRune(r)
+		case r < 0x20 || r == 0x7f:
+			fmt.Fprintf(&b, `\u%04X`, r)
+		default:
+			b.WriteRune(r)
+		}
+	}
+
+	b.WriteByte('"')
+
+	return b.String()
 }
 
 type codexReasoning struct {
@@ -549,8 +687,12 @@ func codexCatalog(models []Model, instructions string) ([]byte, error) {
 
 // ---------------------------------------------------------------- OpenCode
 
-func openCodeConfig(in PlanInput) string {
-	dir := in.Source.Get("OPENCODE_CONFIG_DIR")
+func openCodeConfig(in PlanInput) (string, error) {
+	dir, err := dirVar(in, "OPENCODE_CONFIG_DIR")
+	if err != nil {
+		return "", err
+	}
+
 	if dir == "" {
 		base := in.Source.Get("XDG_CONFIG_HOME")
 		if !filepath.IsAbs(base) {
@@ -558,16 +700,14 @@ func openCodeConfig(in PlanInput) string {
 		}
 
 		dir = filepath.Join(base, "opencode")
-	} else {
-		dir = absolute(in, dir)
 	}
 
 	jsonc := filepath.Join(dir, "opencode.jsonc")
 	if _, err := os.Stat(jsonc); err == nil {
-		return jsonc
+		return jsonc, nil
 	}
 
-	return filepath.Join(dir, "opencode.json")
+	return filepath.Join(dir, "opencode.json"), nil
 }
 
 type openCodeLimit struct {
@@ -584,6 +724,14 @@ type openCodeModel struct {
 // refuses requests without one.
 const openCodeOutput = 16384
 
+var openCodeBraces = strings.NewReplacer("{", "(", "}", ")")
+
+// OpenCodeKeyFile is OpenCode's private key file in hep's credential
+// directory.
+func OpenCodeKeyFile(credentialsDir string, profile Profile) string {
+	return filepath.Join(credentialsDir, "opencode-"+profile.Provider+".key")
+}
+
 func planOpenCode(in PlanInput) ([]Item, error) {
 	if in.Auth == AuthLogin {
 		return nil, errLoginPending
@@ -595,15 +743,18 @@ func planOpenCode(in PlanInput) ([]Item, error) {
 
 	models := make(map[string]openCodeModel, len(in.Models))
 	for _, model := range in.Models {
+		// OpenCode substitutes {env:…} and {file:…} in its raw configuration
+		// text, so a name from the gateway never carries a brace.
 		models[model.ID] = openCodeModel{
-			Name: model.Name, Limit: openCodeLimit{Context: model.ContextLength, Output: openCodeOutput},
+			Name:  openCodeBraces.Replace(model.Name),
+			Limit: openCodeLimit{Context: model.ContextLength, Output: openCodeOutput},
 		}
 	}
 
 	// OpenCode runs no key helper and keeps API keys in its own database, so
 	// its key goes into a private file of hep's that the configuration
 	// references; the configuration itself never holds the key.
-	keyFile := filepath.Join(in.CredentialsDir, "opencode-"+in.Profile.Provider+".key")
+	keyFile := OpenCodeKeyFile(in.CredentialsDir, in.Profile)
 	provider := map[string]any{
 		"name":    in.Profile.Display,
 		"package": "@opencode/ai/providers/openai-compatible",
@@ -615,7 +766,12 @@ func planOpenCode(in PlanInput) ([]Item, error) {
 		"models":  models,
 	}
 
-	value, err := item(openCodeConfig(in), KindJSON, provider, "providers", in.Profile.Provider)
+	config, err := openCodeConfig(in)
+	if err != nil {
+		return nil, err
+	}
+
+	value, err := item(config, KindJSON, provider, "providers", in.Profile.Provider)
 	if err != nil {
 		return nil, err
 	}

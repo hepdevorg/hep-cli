@@ -3,7 +3,7 @@
 package gateway
 
 import (
-	"fmt"
+	"errors"
 	"sort"
 	"strings"
 )
@@ -51,7 +51,8 @@ const DefaultEnv = "qa"
 func LookupProfile(name string) (Profile, error) {
 	profile, ok := profiles[name]
 	if !ok {
-		return Profile{}, fmt.Errorf("unknown --env %q (choose %s)", name, strings.Join(EnvNames(), " or "))
+		// The rejected value is not repeated: it may be a pasted key.
+		return Profile{}, errors.New("unknown --env; choose " + strings.Join(EnvNames(), " or "))
 	}
 
 	return profile, nil

@@ -287,6 +287,18 @@ func TestJSONDelete(t *testing.T) {
 			path: []string{"a"},
 			want: `{"b": 2}`,
 		},
+		{
+			name: "inline member keeps the comment before the next member",
+			src:  "{\"providers\": {\"hep-qa\": {\"x\": 1}, /* my provider */ \"mine\": {\"y\": 2}}}\n",
+			path: []string{"providers", "hep-qa"},
+			want: "{\"providers\": {/* my provider */ \"mine\": {\"y\": 2}}}\n",
+		},
+		{
+			name: "inline member keeps a line comment before the next member",
+			src:  "{\"a\": 1, \"b\": 2, // c is mine\n \"c\": 3}\n",
+			path: []string{"b"},
+			want: "{\"a\": 1, // c is mine\n \"c\": 3}\n",
+		},
 	}
 
 	for _, tt := range tests {

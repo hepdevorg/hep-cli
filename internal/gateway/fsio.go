@@ -8,6 +8,9 @@ import (
 	"io/fs"
 	"os"
 	"path/filepath"
+	"slices"
+	"strconv"
+	"time"
 )
 
 // readFile reads path; a missing file is (nil, false, nil). Through a
@@ -40,8 +43,8 @@ func readFile(path string) (content []byte, exists bool, mode fs.FileMode, err e
 	return content, true, info.Mode().Perm(), nil
 }
 
-// resolve follows symlinks of path's final element (a missing file resolves
-// to itself).
+// resolve follows the symlinks in path (a missing file resolves to itself;
+// a dangling symlink is an error).
 func resolve(path string) (string, error) {
 	target, err := filepath.EvalSymlinks(path)
 	if errors.Is(err, fs.ErrNotExist) {
@@ -92,10 +95,9 @@ func writeFile(path string, content []byte, mode fs.FileMode) (resultErr error) 
 	return os.Rename(temp, target)
 }
 
-// makeDirs creates dir and its missing parents with mode 0700 (they may hold
-// a harness's credentials) and returns the directories it created, deepest
-// last.
-func makeDirs(dir string) ([]string, error) {
+// missingDirs lists the directories makeDirs(dir) would create, outermost
+// first.
+func missingDirs(dir string) ([]string, error) {
 	var missing []string
 
 	for current := dir; ; current = filepath.Dir(current) {
@@ -112,17 +114,64 @@ func makeDirs(dir string) ([]string, error) {
 		}
 	}
 
-	created := make([]string, 0, len(missing))
+	slices.Reverse(missing)
 
-	for i := len(missing) - 1; i >= 0; i-- {
-		if err := os.Mkdir(missing[i], 0o700); err != nil && !errors.Is(err, fs.ErrExist) {
-			return created, err
-		}
+	return missing, nil
+}
 
-		created = append(created, missing[i])
+// makeDirs creates dir and its missing parents with mode 0700 (they may hold
+// a harness's credentials) and returns the directories it created, deepest
+// last.
+func makeDirs(dir string) ([]string, error) {
+	missing, err := missingDirs(dir)
+	if err != nil {
+		return nil, err
 	}
 
-	return created, nil
+	for i, path := range missing {
+		if err := os.Mkdir(path, 0o700); err != nil && !errors.Is(err, fs.ErrExist) {
+			return missing[:i], err
+		}
+	}
+
+	return missing, nil
+}
+
+// backupName is a free name for a backup of path taken at now.
+func backupName(path string, now time.Time) (string, error) {
+	base := path + ".hep-backup-" + now.UTC().Format("20060102T150405Z")
+	name := base
+
+	for n := 2; ; n++ {
+		if _, err := os.Lstat(name); errors.Is(err, fs.ErrNotExist) {
+			return name, nil
+		} else if err != nil {
+			return "", err
+		}
+
+		name = base + "-" + strconv.Itoa(n)
+	}
+}
+
+// writeBackup creates the new file path (never replacing one) with content.
+func writeBackup(path string, content []byte, mode fs.FileMode) (resultErr error) {
+	//nolint:gosec // G304: a new file next to the harness file it backs up.
+	file, err := os.OpenFile(path, os.O_WRONLY|os.O_CREATE|os.O_EXCL, mode)
+	if err != nil {
+		return err
+	}
+
+	defer func() {
+		if resultErr != nil {
+			resultErr = errors.Join(resultErr, os.Remove(path))
+		}
+	}()
+
+	if _, err = file.Write(content); err == nil {
+		err = file.Sync()
+	}
+
+	return errors.Join(err, file.Close())
 }
 
 // removeEmptyDirs removes dirs (deepest last, as makeDirs returns them) that

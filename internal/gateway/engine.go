@@ -11,6 +11,7 @@ import (
 	"strings"
 	"time"
 
+	"github.com/hepdevorg/hep-cli/internal/credentials"
 	"github.com/hepdevorg/hep-cli/internal/edit"
 	"github.com/hepdevorg/hep-cli/internal/exit"
 )
@@ -30,6 +31,9 @@ type Change struct {
 	Delete bool
 	// Secret changes are never shown in a diff.
 	Secret bool
+	// release ends hep's management of the file (its record goes once
+	// written).
+	release bool
 }
 
 // conflicts collects managed values a person changed.
@@ -250,10 +254,18 @@ func restoreValue(path string, value ValueRecord, content []byte, force bool, fo
 	}
 
 	if !present {
-		return content, nil
-	}
+		// Gone is fine when there was nothing before hep; otherwise the
+		// person removed a value hep would restore.
+		if value.Previous == nil {
+			return content, nil
+		}
 
-	if digest(current) != value.Hash && !force {
+		if !force {
+			*found = append(*found, describe(path, value)+" (removed)")
+
+			return content, nil
+		}
+	} else if digest(current) != value.Hash && !force {
 		*found = append(*found, describe(path, value)+" (edited)")
 
 		return content, nil
@@ -315,7 +327,9 @@ func planRemoval(path string, record *FileRecord, force bool, found *conflicts) 
 		secret = secret || value.Secret
 	}
 
-	change := &Change{record: record, Path: path, Before: content, Mode: mode, Existed: true, Secret: secret}
+	change := &Change{
+		record: record, Path: path, Before: content, Mode: mode, Existed: true, Secret: secret, release: true,
+	}
 
 	if record.Pristine && digest(content) == record.Written {
 		if !record.Existed {
@@ -377,11 +391,16 @@ func sortedFiles(install *Install) []string {
 	return paths
 }
 
-// apply writes changes. Before hep's first change to an existing file it
-// keeps a backup next to it (`<file>.hep-backup-<UTC time>`, same mode).
-func apply(changes []*Change, now time.Time) error {
+// errStale is a file that changed between planning and writing.
+var errStale = exit.New(exit.Conflict, "changed after hep read it; nothing was written to it. Re-run the command")
+
+// applyChanges writes changes one file at a time. Before each write the
+// manifest records it as pending, with the backup it takes, so a failure at
+// any point leaves a manifest the next load settles: hep's values are never
+// taken for a person's, and no backup is left unrecorded.
+func (m *Manifest) applyChanges(dir string, install *Install, changes []*Change, now time.Time) error {
 	for _, change := range changes {
-		if err := applyOne(change, now); err != nil {
+		if err := m.applyChange(dir, install, change, now); err != nil {
 			return fmt.Errorf("%s: %w", change.Path, err)
 		}
 	}
@@ -389,56 +408,136 @@ func apply(changes []*Change, now time.Time) error {
 	return nil
 }
 
-func applyOne(change *Change, now time.Time) error {
+func (m *Manifest) applyChange(dir string, install *Install, change *Change, now time.Time) error {
 	record := change.record
+	pending := &Pending{From: fileHash(change.Before, change.Existed), To: fileHash(change.After, !change.Delete)}
+
+	if change.release {
+		pending.Removes = record.Backup
+	} else {
+		// Only a person's file is backed up, once, and never a secret.
+		if record.Existed && record.Backup == "" && change.Existed && !change.Secret {
+			backup, err := backupName(change.Path, now)
+			if err != nil {
+				return err
+			}
+
+			record.Backup, pending.Creates = backup, backup
+		}
+
+		if !change.Existed && len(record.CreatedDirs) == 0 {
+			missing, err := missingDirs(filepath.Dir(change.Path))
+			if err != nil {
+				return err
+			}
+
+			record.CreatedDirs = missing
+		}
+
+		// The backup restores the file byte for byte only while nobody else
+		// changed it between hep's writes.
+		record.Pristine = record.Written == "" || (record.Pristine && pending.From == record.Written)
+		record.Written = pending.To
+		pending.Next = record
+	}
+
+	current := install.Files[change.Path]
+	if current == nil {
+		current = &FileRecord{Existed: change.Existed}
+		install.Files[change.Path] = current
+	}
+
+	current.Pending = pending
+
+	if err := m.save(dir); err != nil {
+		return err
+	}
+
+	if err := applyOne(change, pending.Creates); err != nil {
+		// applyOne fails only before the file changes.
+		m.abandon(install, change.Path)
+
+		return errors.Join(err, m.save(dir))
+	}
+
+	m.adopt(install, change.Path, pending.Next)
+
+	if pending.Removes != "" {
+		m.orphans = append(m.orphans, pending.Removes)
+	}
+
+	return nil
+}
+
+// applyOne writes one file once it is still exactly as planned, after
+// taking backup (when not empty).
+func applyOne(change *Change, backup string) error {
+	current, exists, _, err := readFile(change.Path)
+	if err != nil {
+		return err
+	}
+
+	if exists != change.Existed || !bytes.Equal(current, change.Before) {
+		return errStale
+	}
 
 	if change.Delete {
-		if err := os.Remove(change.Path); err != nil && !errors.Is(err, fs.ErrNotExist) {
+		if err = os.Remove(change.Path); err != nil && !errors.Is(err, fs.ErrNotExist) {
 			return err
 		}
 
-		removeEmptyDirs(record.CreatedDirs)
+		removeEmptyDirs(change.record.CreatedDirs)
 
 		return nil
 	}
 
-	if change.Existed && record.Backup == "" && change.Restore == "" {
-		record.Backup = change.Path + ".hep-backup-" + now.UTC().Format("20060102T150405Z")
-		if err := writeFile(record.Backup, change.Before, change.Mode); err != nil {
+	if backup != "" {
+		if err = writeBackup(backup, change.Before, change.Mode); err != nil {
 			return fmt.Errorf("back up: %w", err)
 		}
 	}
 
 	if !change.Existed {
-		created, err := makeDirs(filepath.Dir(change.Path))
-		if err != nil {
-			return err
-		}
-
-		if len(record.CreatedDirs) == 0 {
-			record.CreatedDirs = created
-		}
-	}
-
-	if err := writeFile(change.Path, change.After, change.Mode); err != nil {
-		return err
-	}
-
-	// The backup restores the file byte for byte only while nobody else
-	// changed it between hep's writes.
-	if record.Written == "" {
-		record.Pristine = true
-	} else {
-		record.Pristine = record.Pristine && digest(change.Before) == record.Written
-	}
-
-	record.Written = digest(change.After)
-
-	if change.Restore != "" {
-		if err := os.Remove(change.Restore); err != nil && !errors.Is(err, fs.ErrNotExist) {
+		if _, err = makeDirs(filepath.Dir(change.Path)); err != nil {
 			return err
 		}
 	}
 
-	return nil
+	if change.Secret {
+		return credentials.WritePrivateFile(change.Path, change.After)
+	}
+
+	return writeFile(change.Path, change.After, change.Mode)
+}
+
+// claimed lists the values of items another install (another environment's)
+// already manages: taking them over would leave two installs restoring the
+// same setting.
+func claimed(manifest *Manifest, key string, items []Item) []string {
+	var found []string
+
+	for _, other := range manifest.sortedKeys() {
+		install := manifest.Installs[other]
+		if other == key {
+			continue
+		}
+
+		for _, it := range items {
+			record := install.Files[it.File]
+			if record == nil {
+				continue
+			}
+
+			want := it.record().key()
+
+			for _, value := range record.Values {
+				if value.key() == want {
+					found = append(found, fmt.Sprintf("%s (installed by `hep gateway install --env %s --harness %s`)",
+						describe(it.File, value), install.Env, install.Harness))
+				}
+			}
+		}
+	}
+
+	return found
 }

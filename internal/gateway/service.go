@@ -3,9 +3,12 @@ package gateway
 import (
 	"context"
 	"errors"
+	"fmt"
 	"net/http"
 	"os"
 	"path/filepath"
+	"strings"
+	"sync/atomic"
 	"time"
 
 	"github.com/hepdevorg/hep-cli/internal/config"
@@ -27,6 +30,30 @@ type Service struct {
 	Self string
 	// Cwd is the working directory (--scope project).
 	Cwd string
+	// locked is whether this process holds the gateway lock (Lock).
+	locked atomic.Bool
+}
+
+// errUnlocked is a write without the gateway lock.
+var errUnlocked = errors.New("gateway: Lock must be held from planning to applying")
+
+// Lock takes hep's gateway lock, which serializes every command that
+// changes harness files: hold it from PlanInstall or PlanUninstall through
+// Apply or ApplyUninstall, so no other hep process plans against files or a
+// manifest this one is about to change. It waits up to 30 seconds for
+// another hep process. The returned function releases it.
+func (s *Service) Lock() (func(), error) {
+	file, err := lock(s.Dir)
+	if err != nil {
+		return nil, err
+	}
+
+	s.locked.Store(true)
+
+	return func() {
+		s.locked.Store(false)
+		unlock(file)
+	}, nil
 }
 
 // NewService builds a Service for source with the OS credential store.
@@ -126,9 +153,18 @@ func (s *Service) PlanInstall(ctx context.Context, request InstallRequest) (*Ins
 			return nil, err
 		}
 
-		previous := manifest.Installs[installKey(request.Profile.Name, detected.ID)]
+		key := installKey(request.Profile.Name, detected.ID)
 
-		changes, records, err := planInstall(previous, items, request.Force)
+		if taken := claimed(manifest, key, items); len(taken) > 0 {
+			conflictErrs = append(conflictErrs, exit.New(exit.Conflict, fmt.Sprintf(
+				"%s would take over settings another environment's install manages:\n  %s\n"+
+					"uninstall that one first (--force does not override this)",
+				detected.Name, strings.Join(taken, "\n  "))))
+
+			continue
+		}
+
+		changes, records, err := planInstall(manifest.Installs[key], items, request.Force)
 		if err != nil {
 			if exit.CodeOf(err) == exit.Conflict {
 				conflictErrs = append(conflictErrs, err)
@@ -168,28 +204,47 @@ func contains(values []string, value string) bool {
 	return false
 }
 
-// Apply writes the plan and records it in the manifest.
+// Apply writes the plan and records it in the manifest. The caller holds
+// Lock from PlanInstall on.
 func (s *Service) Apply(plan *InstallPlan) error {
+	if !s.locked.Load() {
+		return errUnlocked
+	}
+
 	now := s.Now()
+	manifest := plan.manifest
 
 	for _, harness := range plan.Plans {
-		if err := apply(harness.Changes, now); err != nil {
-			return err
-		}
-
 		key := installKey(plan.Profile.Name, harness.ID)
-		install := plan.manifest.Installs[key]
+		install := manifest.Installs[key]
 
 		if install == nil {
 			install = &Install{InstalledAt: now.UTC()}
 		}
 
+		if install.Files == nil {
+			install.Files = map[string]*FileRecord{}
+		}
+
 		install.Harness, install.Env, install.Auth = harness.ID, plan.Profile.Name, plan.Request.Auth
 		install.Scope, install.HepVersion = plan.Request.Scope, version.Current().Version
-		install.HarnessVersion, install.Files = harness.Version.String(), harness.records
-		plan.manifest.Installs[key] = install
+		install.HarnessVersion = harness.Version.String()
+		manifest.Installs[key] = install
 
-		if err := plan.manifest.save(s.Dir); err != nil {
+		if err := manifest.applyChanges(s.Dir, install, harness.Changes, now); err != nil {
+			return err
+		}
+
+		// Backups of files hep no longer manages go with their records.
+		for path, record := range install.Files {
+			if _, ok := harness.records[path]; !ok && record.Backup != "" {
+				manifest.orphans = append(manifest.orphans, record.Backup)
+			}
+		}
+
+		install.Files = harness.records
+
+		if err := manifest.save(s.Dir); err != nil {
 			return err
 		}
 	}
@@ -264,18 +319,37 @@ func (s *Service) PlanUninstall(profile Profile, names []string, force bool) (*U
 	return plan, nil
 }
 
-// ApplyUninstall writes the removal and forgets the installs.
+// ApplyUninstall writes the removal, forgets the installs and removes their
+// backups. The caller holds Lock from PlanUninstall on.
 func (s *Service) ApplyUninstall(plan *UninstallPlan) error {
+	if !s.locked.Load() {
+		return errUnlocked
+	}
+
 	now := s.Now()
+	manifest := plan.manifest
 
 	for _, harness := range plan.Plans {
-		if err := apply(harness.Changes, now); err != nil {
+		key := installKey(plan.Profile.Name, harness.ID)
+
+		install := manifest.Installs[key]
+		if install == nil {
+			continue
+		}
+
+		if err := manifest.applyChanges(s.Dir, install, harness.Changes, now); err != nil {
 			return err
 		}
 
-		delete(plan.manifest.Installs, installKey(plan.Profile.Name, harness.ID))
+		for _, record := range install.Files {
+			if record.Backup != "" {
+				manifest.orphans = append(manifest.orphans, record.Backup)
+			}
+		}
 
-		if err := plan.manifest.save(s.Dir); err != nil {
+		delete(manifest.Installs, key)
+
+		if err := manifest.save(s.Dir); err != nil {
 			return err
 		}
 	}

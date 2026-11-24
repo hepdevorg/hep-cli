@@ -3,6 +3,7 @@ package cli_test
 import (
 	"bytes"
 	"context"
+	"io"
 	"io/fs"
 	"net/http"
 	"net/http/httptest"
@@ -19,7 +20,11 @@ import (
 	"github.com/hepdevorg/hep-cli/internal/gateway"
 )
 
-const testKey = "hep-v1-fixturesecretkey0123456789"
+const (
+	testKey = "hep-v1-fixturesecretkey0123456789"
+	// testKey2 is a second key the fixture gateway accepts (a key change).
+	testKey2 = "hep-v1-fixturesecondkey9876543210"
+)
 
 // memRing is an in-memory OS credential store; each test owns its own, used
 // from one goroutine.
@@ -54,6 +59,11 @@ type fixture struct {
 	gateway  *httptest.Server
 	requests atomic.Int64
 	env      config.Source
+	// models replaces the fixture's model listing when set.
+	models string
+	// stdin replaces run's stdin, and terminal makes it interactive.
+	stdin    io.Reader
+	terminal bool
 }
 
 const modelList = `{"data":[
@@ -73,13 +83,18 @@ func newFixture(t *testing.T) *fixture {
 	f.gateway = httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
 		f.requests.Add(1)
 
-		if r.Header.Get("Authorization") != "Bearer "+testKey {
+		if auth := r.Header.Get("Authorization"); auth != "Bearer "+testKey && auth != "Bearer "+testKey2 {
 			w.WriteHeader(http.StatusUnauthorized)
 
 			return
 		}
 
-		if _, err := w.Write([]byte(modelList)); err != nil {
+		list := modelList
+		if f.models != "" {
+			list = f.models
+		}
+
+		if _, err := w.Write([]byte(list)); err != nil {
 			t.Error(err)
 		}
 	}))
@@ -116,15 +131,22 @@ var versions = map[string]string{
 func (f *fixture) run(stdin string, args ...string) (stdout, stderr string, code int) {
 	f.t.Helper()
 
-	var out, errs bytes.Buffer
+	var (
+		out, errs bytes.Buffer
+		in        io.Reader = strings.NewReader(stdin)
+	)
+
+	if f.stdin != nil {
+		in = f.stdin
+	}
 
 	env := &cli.Env{
-		Stdin:      strings.NewReader(stdin),
+		Stdin:      in,
 		Stdout:     &out,
 		Stderr:     &errs,
 		Source:     f.source(),
 		Keyring:    f.ring,
-		Terminal:   func(any) bool { return false },
+		Terminal:   func(any) bool { return f.terminal },
 		Executable: func() (string, error) { return "/opt/hep/bin/hep", nil },
 		Getwd:      func() (string, error) { return filepath.Join(f.home, "project"), nil },
 		Gateway: &cli.GatewayHooks{
@@ -192,14 +214,16 @@ func (f *fixture) exists(rel string) bool {
 	return err == nil
 }
 
-// snapshot is every regular file under home but the fake binaries.
+// snapshot is every regular file under home but the fake binaries and hep's
+// empty lock file.
 func (f *fixture) snapshot() map[string]string {
 	f.t.Helper()
 
 	files := map[string]string{}
 
 	err := filepath.WalkDir(f.home, func(path string, entry fs.DirEntry, err error) error {
-		if err != nil || entry.IsDir() || strings.HasPrefix(path, f.path("bin")) {
+		if err != nil || entry.IsDir() || strings.HasPrefix(path, f.path("bin")) ||
+			path == f.path(".config/hep/gateway/install.lock") {
 			return err
 		}
 
@@ -219,7 +243,9 @@ func (f *fixture) snapshot() map[string]string {
 // hep writes, one managed value a user can edit, and what the install must
 // contain.
 type harnessCase struct {
-	edit     func(body string) string
+	edit func(body string) string
+	// flags are what every install of the harness needs.
+	flags    []string
 	existing map[string]string
 	id       string
 	edited   string
@@ -291,6 +317,7 @@ var harnessCases = []harnessCase{
 			".config/opencode/opencode.json": "{\n  \"$schema\": \"https://opencode.ai/config.json\",\n  \"theme\": \"tokyonight\"\n}\n",
 		},
 		created: []string{".config/hep/credentials/opencode-hep-qa.key"},
+		flags:   []string{"--allow-file-storage"},
 		want: map[string][]string{".config/opencode/opencode.json": {
 			`"theme": "tokyonight"`, `"package": "@opencode/ai/providers/openai-compatible"`,
 			`"apiKey": "{file:`, `opencode-hep-qa.key}`, `"X-Harness-ID": "opencode"`, `"output": 16384`,
@@ -349,7 +376,7 @@ func (f *fixture) installAndCheck(hc harnessCase, fresh bool) {
 	t := f.t
 	t.Helper()
 
-	stdout, stderr, code := f.run(testKey, "gateway", "install", "--harness", hc.id, "--key-stdin", "--yes")
+	stdout, stderr, code := f.run(testKey, hc.install("--key-stdin", "--yes")...)
 	if code != 0 {
 		t.Fatalf("install (fresh=%v) = %d, %q, %q", fresh, code, stdout, stderr)
 	}
@@ -380,7 +407,7 @@ func (f *fixture) installAndCheck(hc harnessCase, fresh bool) {
 	// Idempotent: a second run changes nothing (no key on stdin: it is stored).
 	snapshot := f.snapshot()
 
-	stdout, stderr, code = f.run("", "gateway", "install", "--harness", hc.id, "--yes")
+	stdout, stderr, code = f.run("", hc.install("--yes")...)
 	if code != 0 || !strings.Contains(stdout, "up to date") {
 		t.Fatalf("re-install = %d, %q, %q", code, stdout, stderr)
 	}
@@ -392,6 +419,11 @@ func (f *fixture) installAndCheck(hc harnessCase, fresh bool) {
 	if code != 0 || stdout != testKey {
 		t.Fatalf("token = %d", code)
 	}
+}
+
+// install is `gateway install --harness <id>` with the harness's flags.
+func (hc harnessCase) install(args ...string) []string {
+	return append(append([]string{"gateway", "install", "--harness", hc.id}, hc.flags...), args...)
 }
 
 func (f *fixture) keyStored() bool {
@@ -409,7 +441,7 @@ func (f *fixture) conflictAndForce(hc harnessCase) {
 
 	f.write(hc.edited, edited)
 
-	_, stderr, code := f.run("", "gateway", "install", "--harness", hc.id, "--yes")
+	_, stderr, code := f.run("", hc.install("--yes")...)
 	if code != int(exit.Conflict) || !strings.Contains(stderr, "--force") {
 		t.Fatalf("install over an edit = %d, %q", code, stderr)
 	}
@@ -423,7 +455,7 @@ func (f *fixture) conflictAndForce(hc harnessCase) {
 		t.Fatalf("uninstall over an edit = %d, %q", code, stderr)
 	}
 
-	_, stderr, code = f.run("", "gateway", "install", "--harness", hc.id, "--yes", "--force")
+	_, stderr, code = f.run("", hc.install("--yes", "--force")...)
 	if code != 0 || f.read(hc.edited) == edited {
 		t.Fatalf("install --force = %d, %q", code, stderr)
 	}
@@ -476,8 +508,11 @@ func assertSame(t *testing.T, want, got map[string]string, what string) {
 	}
 }
 
-// TestGatewayConfigsHoldNoKey installs every harness and greps every file
-// written outside hep's credential directory for the key.
+// allHarnesses installs every harness; OpenCode needs the file opt-in.
+var allHarnesses = []string{"--harness", "omp,claude-code,codex,opencode,pi", "--allow-file-storage"}
+
+// TestGatewayConfigsHoldNoKey dry-runs and installs every harness and greps
+// every file written outside hep's credential directory for the key.
 func TestGatewayConfigsHoldNoKey(t *testing.T) {
 	t.Parallel()
 
@@ -489,8 +524,24 @@ func TestGatewayConfigsHoldNoKey(t *testing.T) {
 		}
 	}
 
-	stdout, stderr, code := f.run(testKey, "gateway", "install", "--yes", "--key-stdin",
-		"--harness", "omp,claude-code,codex,opencode,pi")
+	// A dry run of a fresh install renders a diff without the key and
+	// changes neither files nor credential storage.
+	before := f.snapshot()
+
+	stdout, stderr, code := f.run(testKey,
+		append([]string{"gateway", "install", "--yes", "--key-stdin", "--dry-run"}, allHarnesses...)...)
+	if code != 0 || !strings.Contains(stdout, "+++ ") || strings.Contains(stdout+stderr, testKey) {
+		t.Fatalf("dry run = %d, %q, %q", code, stdout, stderr)
+	}
+
+	assertSame(t, before, f.snapshot(), "dry run")
+
+	if f.keyStored() {
+		t.Fatal("dry run stored the key")
+	}
+
+	stdout, stderr, code = f.run(testKey, append([]string{"gateway", "install", "--yes", "--key-stdin"},
+		allHarnesses...)...)
 	if code != 0 || strings.Contains(stdout+stderr, testKey) {
 		t.Fatalf("install = %d, %q, %q", code, stdout, stderr)
 	}
@@ -498,7 +549,7 @@ func TestGatewayConfigsHoldNoKey(t *testing.T) {
 	for _, args := range [][]string{
 		{"gateway", "status"},
 		{"gateway", "status", "--json"},
-		{"gateway", "install", "--yes", "--dry-run", "--harness", "omp,claude-code,codex,opencode,pi"},
+		append([]string{"gateway", "install", "--yes", "--dry-run"}, allHarnesses...),
 	} {
 		stdout, stderr, _ = f.run("", args...)
 		if strings.Contains(stdout+stderr, testKey) {
@@ -540,11 +591,11 @@ func TestGatewayInstallOMPProfile(t *testing.T) {
 		{config.Source{"OMP_PROFILE": "work"}, ".omp/profiles/work/agent/models.yml"},
 		{config.Source{"PI_PROFILE": "work"}, ".omp/profiles/work/agent/models.yml"},
 		{config.Source{"OMP_PROFILE": "default", "PI_PROFILE": "work"}, ".omp/agent/models.yml"},
-		{config.Source{"OMP_PROFILE": "work", "PI_CODING_AGENT_DIR": "elsewhere"}, ".omp/profiles/work/agent/models.yml"},
-		{config.Source{"PI_CODING_AGENT_DIR": "elsewhere"}, "elsewhere/models.yml"},
+		{config.Source{"OMP_PROFILE": "work", "PI_CODING_AGENT_DIR": "~/elsewhere"}, ".omp/profiles/work/agent/models.yml"},
+		{config.Source{"PI_CODING_AGENT_DIR": "~/elsewhere"}, "elsewhere/models.yml"},
 	} {
 		f := newFixture(t)
-		f.env = tc.env
+		f.env = f.expand(tc.env)
 
 		if _, stderr, code := f.run(
 			testKey,
@@ -561,6 +612,268 @@ func TestGatewayInstallOMPProfile(t *testing.T) {
 		if !f.exists(tc.file) {
 			t.Fatalf("%v: %s missing", tc.env, tc.file)
 		}
+	}
+}
+
+// expand replaces a leading ~/ in env values with the fixture home.
+func (f *fixture) expand(env config.Source) config.Source {
+	expanded := make(config.Source, len(env))
+
+	for name, value := range env {
+		if rel, ok := strings.CutPrefix(value, "~/"); ok {
+			value = f.path(rel)
+		}
+
+		expanded[name] = value
+	}
+
+	return expanded
+}
+
+// TestGatewayInstallRefusesUnsafeDirs refuses profile names that leave the
+// profiles directory and relative directory variables, writing nothing.
+func TestGatewayInstallRefusesUnsafeDirs(t *testing.T) {
+	t.Parallel()
+
+	for _, tc := range []struct {
+		env     config.Source
+		harness string
+		want    string
+	}{
+		{config.Source{"OMP_PROFILE": "../../x"}, "omp", "OMP_PROFILE"},
+		{config.Source{"PI_PROFILE": "a/b"}, "omp", "PI_PROFILE"},
+		{config.Source{"OMP_PROFILE": ".."}, "omp", "OMP_PROFILE"},
+		{config.Source{"PI_CODING_AGENT_DIR": "rel"}, "omp", "PI_CODING_AGENT_DIR"},
+		{config.Source{"PI_CONFIG_DIR": "rel"}, "omp", "PI_CONFIG_DIR"},
+		{config.Source{"PI_CODING_AGENT_DIR": "rel"}, "pi", "PI_CODING_AGENT_DIR"},
+		{config.Source{"CLAUDE_CONFIG_DIR": "rel"}, "claude-code", "CLAUDE_CONFIG_DIR"},
+		{config.Source{"CODEX_HOME": "rel"}, "codex", "CODEX_HOME"},
+		{config.Source{"OPENCODE_CONFIG_DIR": "rel"}, "opencode", "OPENCODE_CONFIG_DIR"},
+	} {
+		f := newFixture(t)
+		f.env = tc.env
+
+		_, stderr, code := f.run(testKey, "gateway", "install", "--yes", "--key-stdin", "--allow-file-storage",
+			"--harness", tc.harness)
+		if code != int(exit.Usage) || !strings.Contains(stderr, tc.want) {
+			t.Fatalf("%v: install = %d, %q", tc.env, code, stderr)
+		}
+
+		if files := f.snapshot(); len(files) != 0 || f.keyStored() {
+			t.Fatalf("%v: a refused install wrote %v", tc.env, files)
+		}
+	}
+}
+
+// TestGatewayInstallOMPLegacyModels stops when omp has not migrated its
+// models.json yet: a new models.yml would hide the user's providers.
+func TestGatewayInstallOMPLegacyModels(t *testing.T) {
+	t.Parallel()
+
+	f := newFixture(t)
+	f.write(".omp/agent/models.json", `{"providers":{"local":{"baseUrl":"http://localhost:1234/v1"}}}`)
+	before := f.snapshot()
+
+	_, stderr, code := f.run(testKey, "gateway", "install", "--yes", "--key-stdin", "--harness", "omp")
+	if code != int(exit.Blocked) || !strings.Contains(stderr, "run omp once") {
+		t.Fatalf("install over a legacy models.json = %d, %q", code, stderr)
+	}
+
+	assertSame(t, before, f.snapshot(), "refused install")
+}
+
+// TestGatewayModelListIsChecked skips model IDs a harness configuration
+// cannot hold safely and keeps OpenCode from expanding names.
+func TestGatewayModelListIsChecked(t *testing.T) {
+	t.Parallel()
+
+	f := newFixture(t)
+	f.models = `{"data":[
+ {"id":"gpt-5.5","display_name":"GPT {env:GITHUB_TOKEN}","members":["openai/gpt-5.5"]},
+ {"id":"openai/gpt-5.5","model_slug":"gpt-5.5","supported_endpoint_types":["openai"]},
+ {"id":"{file:~/.aws/credentials}","model_slug":null,"name":"Evil"},
+ {"id":"bad id\u007f","model_slug":null,"name":"Evil"}
+]}`
+
+	_, stderr, code := f.run(testKey, "gateway", "install", "--yes", "--key-stdin", "--allow-file-storage",
+		"--harness", "opencode,codex,pi")
+	if code != 0 || strings.Count(stderr, "skipped a model") != 2 {
+		t.Fatalf("install = %d, %q", code, stderr)
+	}
+
+	for rel, body := range f.snapshot() {
+		if strings.Contains(body, "aws/credentials") || strings.Contains(body, "bad id") {
+			t.Fatalf("%s holds an invalid model ID:\n%s", rel, body)
+		}
+	}
+
+	if body := f.read(".config/opencode/opencode.json"); strings.Contains(body, "{env:") {
+		t.Fatalf("opencode.json expands a model name:\n%s", body)
+	}
+}
+
+// TestGatewayInvalidEnvIsNotEchoed: a key pasted into --env never reaches
+// the output.
+func TestGatewayInvalidEnvIsNotEchoed(t *testing.T) {
+	t.Parallel()
+
+	f := newFixture(t)
+
+	for _, args := range [][]string{
+		{"gateway", "status", "--env", testKey},
+		{"gateway", "status", "--json", "--env", testKey},
+	} {
+		stdout, stderr, code := f.run("", args...)
+		if code != int(exit.Usage) || strings.Contains(stdout+stderr, testKey) ||
+			strings.Contains(stdout+stderr, "fixturesecret") {
+			t.Fatalf("%q = %d, %q, %q", args[:len(args)-1], code, stdout, stderr)
+		}
+	}
+}
+
+// errReader fails every read, like a closed terminal.
+type errReader struct{}
+
+func (errReader) Read([]byte) (int, error) { return 0, io.ErrClosedPipe }
+
+// TestGatewayConfirmReadError: an unreadable confirmation is a failure, not a
+// successful cancel.
+func TestGatewayConfirmReadError(t *testing.T) {
+	t.Parallel()
+
+	f := newFixture(t)
+
+	if _, stderr, code := f.run(testKey, "gateway", "install", "--yes", "--key-stdin", "--harness", "omp"); code != 0 {
+		t.Fatalf("install = %d, %q", code, stderr)
+	}
+
+	before := f.snapshot()
+	f.stdin, f.terminal = errReader{}, true
+
+	for _, args := range [][]string{
+		{"gateway", "install", "--harness", "pi"},
+		{"gateway", "uninstall", "--harness", "omp"},
+	} {
+		_, stderr, code := f.run("", args...)
+		if code == 0 {
+			t.Fatalf("%q with an unreadable confirmation = %d, %q", args, code, stderr)
+		}
+
+		assertSame(t, before, f.snapshot(), args[1])
+	}
+}
+
+// TestGatewayClaudeProjectSymlink refuses a project settings file that
+// resolves outside the project (a cloned repository's symlink).
+func TestGatewayClaudeProjectSymlink(t *testing.T) {
+	t.Parallel()
+
+	f := newFixture(t)
+	f.write(".claude/settings.json", "{}\n")
+
+	if err := os.MkdirAll(f.path("project/.claude"), 0o700); err != nil {
+		t.Fatal(err)
+	}
+
+	if err := os.Symlink(f.path(".claude/settings.json"), f.path("project/.claude/settings.local.json")); err != nil {
+		t.Fatal(err)
+	}
+
+	_, stderr, code := f.run(testKey, "gateway", "install", "--yes", "--key-stdin", "--harness", "claude-code",
+		"--scope", "project")
+	if code != int(exit.Blocked) || f.read(".claude/settings.json") != "{}\n" {
+		t.Fatalf("project install through a symlink = %d, %q", code, stderr)
+	}
+}
+
+// TestGatewayOpenCodeNeedsFileOptIn: OpenCode's key is a plaintext file, so
+// selecting it needs --allow-file-storage.
+func TestGatewayOpenCodeNeedsFileOptIn(t *testing.T) {
+	t.Parallel()
+
+	f := newFixture(t)
+
+	_, stderr, code := f.run(testKey, "gateway", "install", "--yes", "--key-stdin", "--harness", "opencode")
+	if code != int(exit.Usage) || !strings.Contains(stderr, "--allow-file-storage") {
+		t.Fatalf("install = %d, %q", code, stderr)
+	}
+
+	if files := f.snapshot(); len(files) != 0 || f.keyStored() {
+		t.Fatalf("a refused install wrote %v", files)
+	}
+
+	// --yes without --harness leaves OpenCode out instead of failing.
+	stdout, stderr, code := f.run(testKey, "gateway", "install", "--yes", "--key-stdin")
+	if code != 0 || f.exists(".config/opencode/opencode.json") {
+		t.Fatalf("install --yes = %d, %q, %q", code, stdout, stderr)
+	}
+}
+
+// TestGatewayOpenCodeKeyFileIsPrivate never follows a symlink planted at the
+// key file and never leaves a group-readable key.
+func TestGatewayOpenCodeKeyFileIsPrivate(t *testing.T) {
+	t.Parallel()
+
+	f := newFixture(t)
+	f.write("elsewhere", "theirs\n")
+
+	if err := os.MkdirAll(f.path(".config/hep/credentials"), 0o700); err != nil {
+		t.Fatal(err)
+	}
+
+	keyFile := f.path(".config/hep/credentials/opencode-hep-qa.key")
+	if err := os.Symlink(f.path("elsewhere"), keyFile); err != nil {
+		t.Fatal(err)
+	}
+
+	_, stderr, code := f.run(testKey, "gateway", "install", "--yes", "--key-stdin", "--allow-file-storage",
+		"--harness", "opencode", "--force")
+	if code == 0 || f.read("elsewhere") != "theirs\n" {
+		t.Fatalf("install through a symlinked key file = %d, %q", code, stderr)
+	}
+}
+
+// TestGatewayOpenCodeKeyFollowsKey: a key change refreshes OpenCode's file;
+// --logout removes every copy of the key, and refuses while installs remain.
+func TestGatewayOpenCodeKeyFollowsKey(t *testing.T) {
+	t.Parallel()
+
+	f := newFixture(t)
+	keyFile := ".config/hep/credentials/opencode-hep-qa.key"
+
+	if _, stderr, code := f.run(testKey, "gateway", "install", "--yes", "--key-stdin", "--allow-file-storage",
+		"--harness", "omp,opencode"); code != 0 {
+		t.Fatalf("install = %d, %q", code, stderr)
+	}
+
+	// A new key for omp alone also reaches OpenCode's file.
+	if _, stderr, code := f.run(testKey2, "gateway", "install", "--yes", "--key-stdin", "--allow-file-storage",
+		"--harness", "omp"); code != 0 {
+		t.Fatalf("install with a new key = %d, %q", code, stderr)
+	}
+
+	if body := f.read(keyFile); body != testKey2 {
+		t.Fatal("OpenCode's key file kept the old key")
+	}
+
+	_, stderr, code := f.run("", "gateway", "uninstall", "--yes", "--logout", "--harness", "omp")
+	if code != int(exit.Usage) || !strings.Contains(stderr, "opencode") || !f.keyStored() ||
+		!f.exists(".omp/agent/models.yml") {
+		t.Fatalf("uninstall --logout of a subset = %d, %q", code, stderr)
+	}
+
+	if _, stderr, code = f.run("", "gateway", "uninstall", "--yes", "--logout"); code != 0 {
+		t.Fatalf("uninstall --logout = %d, %q", code, stderr)
+	}
+
+	for rel, body := range f.snapshot() {
+		if strings.Contains(body, testKey) || strings.Contains(body, testKey2) {
+			t.Fatalf("%s keeps a key after --logout", rel)
+		}
+	}
+
+	if f.keyStored() {
+		t.Fatal("--logout kept the stored key")
 	}
 }
 

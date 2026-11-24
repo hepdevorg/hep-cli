@@ -7,8 +7,11 @@ import (
 	"errors"
 	"fmt"
 	"io"
+	"io/fs"
 	"net/http"
+	"os"
 	"path/filepath"
+	"slices"
 	"strconv"
 	"strings"
 
@@ -185,7 +188,7 @@ func runInstall(ctx context.Context, env *Env, cmd *cobra.Command, flags install
 		return err
 	}
 
-	selected, err := run.selectHarnesses(ctx, flags)
+	selected, detected, err := run.selectHarnesses(ctx, flags)
 	if err != nil {
 		return err
 	}
@@ -195,9 +198,30 @@ func runInstall(ctx context.Context, env *Env, cmd *cobra.Command, flags install
 		return err
 	}
 
-	models, err := gateway.FetchModels(ctx, run.service.HTTP, run.profile, key, "hep-cli")
+	if !stored {
+		if selected, err = run.refreshOpenCode(selected, detected); err != nil {
+			return err
+		}
+	}
+
+	models, skipped, err := gateway.FetchModels(ctx, run.service.HTTP, run.profile, key, "hep-cli")
 	if err != nil {
 		return err
+	}
+
+	for _, id := range skipped {
+		fmt.Fprintf(run.errOut(), "hep: skipped a model with an invalid ID: %q\n", id)
+	}
+
+	// The lock covers plan, confirmation and apply, so no other hep changes
+	// the files or the manifest in between.
+	if !flags.dryRun {
+		unlock, err := run.service.Lock()
+		if err != nil {
+			return err
+		}
+
+		defer unlock()
 	}
 
 	plan, err := run.service.PlanInstall(ctx, gateway.InstallRequest{
@@ -215,8 +239,13 @@ func runInstall(ctx context.Context, env *Env, cmd *cobra.Command, flags install
 	if plan.Changed() && run.interactive() && !flags.yes {
 		run.printSummary(plan.Plans)
 
-		if ok, err := run.confirm("Write these changes?"); err != nil || !ok {
-			return errors.Join(err, exit.New(exit.OK, "cancelled; nothing was changed"))
+		ok, err := run.confirm("Write these changes?")
+		if err != nil {
+			return err
+		}
+
+		if !ok {
+			return exit.New(exit.OK, "cancelled; nothing was changed")
 		}
 	}
 
@@ -239,17 +268,23 @@ func runInstall(ctx context.Context, env *Env, cmd *cobra.Command, flags install
 }
 
 // selectHarnesses resolves --harness, or asks, or (with --yes) takes every
-// supported harness on PATH.
-func (r *gatewayRun) selectHarnesses(ctx context.Context, flags installFlags) ([]gateway.Detected, error) {
-	detected := r.service.Detect(ctx)
+// supported harness on PATH (OpenCode only with --allow-file-storage). It
+// also returns every detected harness.
+func (r *gatewayRun) selectHarnesses(
+	ctx context.Context,
+	flags installFlags,
+) (selected, detected []gateway.Detected, err error) {
+	detected = r.service.Detect(ctx)
 
-	if len(flags.harnesses) > 0 {
-		var selected []gateway.Detected
-
+	switch {
+	case len(flags.harnesses) > 0:
 		for _, name := range flags.harnesses {
 			harness, ok := gateway.LookupHarness(strings.TrimSpace(name))
 			if !ok {
-				return nil, exit.New(exit.Usage, "unknown harness; choose from omp, claude-code, codex, opencode, pi")
+				return nil, nil, exit.New(
+					exit.Usage,
+					"unknown harness; choose from omp, claude-code, codex, opencode, pi",
+				)
 			}
 
 			for _, d := range detected {
@@ -258,40 +293,79 @@ func (r *gatewayRun) selectHarnesses(ctx context.Context, flags installFlags) ([
 				}
 
 				if err := supported(d, flags.auth); err != nil {
-					return nil, err
+					return nil, nil, err
 				}
 
 				selected = append(selected, d)
 			}
 		}
+	case r.interactive() && !flags.yes:
+		installed, err := r.service.Installed(r.profile)
+		if err != nil {
+			return nil, nil, err
+		}
 
+		if selected, err = r.pick(detected, installed, flags.auth); err != nil {
+			return nil, nil, err
+		}
+	case !flags.yes:
+		return nil, nil, exit.New(exit.Usage, "name the harnesses with --harness, use --yes for every supported one, "+
+			"or run in a terminal to pick them")
+	default:
+		for _, d := range detected {
+			if d.Supports(flags.auth) && (d.ID != openCode || flags.allowFile) {
+				selected = append(selected, d)
+			}
+		}
+
+		if len(selected) == 0 {
+			return nil, nil, exit.New(exit.NotFound, "no supported harness found on PATH")
+		}
+	}
+
+	if !flags.allowFile && containsDetected(selected, openCode) {
+		return nil, nil, exit.New(exit.Usage, "OpenCode cannot run a key helper, so hep keeps its key in a "+
+			"plaintext mode-0600 file; pass --allow-file-storage to accept that, or leave OpenCode out")
+	}
+
+	return selected, detected, nil
+}
+
+// openCode is OpenCode's harness ID.
+const openCode = "opencode"
+
+func containsDetected(harnesses []gateway.Detected, id string) bool {
+	for _, d := range harnesses {
+		if d.ID == id {
+			return true
+		}
+	}
+
+	return false
+}
+
+// refreshOpenCode adds OpenCode to a new key's install when OpenCode is
+// installed for the environment, so its key file follows the stored key.
+func (r *gatewayRun) refreshOpenCode(selected, detected []gateway.Detected) ([]gateway.Detected, error) {
+	if containsDetected(selected, openCode) {
 		return selected, nil
 	}
 
-	if r.interactive() && !flags.yes {
-		installed, err := r.service.Installed(r.profile)
-		if err != nil {
-			return nil, err
+	installs, err := r.service.Installed(r.profile)
+	if err != nil {
+		return nil, err
+	}
+
+	for _, install := range installs {
+		if install.Harness != openCode {
+			continue
 		}
 
-		return r.pick(detected, installed, flags.auth)
-	}
-
-	if !flags.yes {
-		return nil, exit.New(exit.Usage, "name the harnesses with --harness, use --yes for every supported one, "+
-			"or run in a terminal to pick them")
-	}
-
-	var selected []gateway.Detected
-
-	for _, d := range detected {
-		if d.Supports(flags.auth) {
-			selected = append(selected, d)
+		for _, d := range detected {
+			if d.ID == openCode {
+				return append(selected, d), nil
+			}
 		}
-	}
-
-	if len(selected) == 0 {
-		return nil, exit.New(exit.NotFound, "no supported harness found on PATH")
 	}
 
 	return selected, nil
@@ -625,9 +699,24 @@ func gatewayUninstallCommand(env *Env) *cobra.Command {
 				names = append(names, harness.ID)
 			}
 
+			if !dryRun {
+				unlock, err := run.service.Lock()
+				if err != nil {
+					return err
+				}
+
+				defer unlock()
+			}
+
 			plan, err := run.service.PlanUninstall(run.profile, names, force)
 			if err != nil {
 				return err
+			}
+
+			if forgetKey && len(names) > 0 {
+				if err = run.refuseLogoutWhileInstalled(names); err != nil {
+					return err
+				}
 			}
 
 			if dryRun {
@@ -637,8 +726,13 @@ func gatewayUninstallCommand(env *Env) *cobra.Command {
 			if plan.Changed() && run.interactive() && !yes {
 				run.printSummary(plan.Plans)
 
-				if ok, err := run.confirm("Remove hepos Gateway from these files?"); err != nil || !ok {
-					return errors.Join(err, exit.New(exit.OK, "cancelled; nothing was changed"))
+				ok, err := run.confirm("Remove hepos Gateway from these files?")
+				if err != nil {
+					return err
+				}
+
+				if !ok {
+					return exit.New(exit.OK, "cancelled; nothing was changed")
 				}
 			}
 
@@ -647,7 +741,7 @@ func gatewayUninstallCommand(env *Env) *cobra.Command {
 			}
 
 			if forgetKey {
-				if err = run.service.Store.Delete(run.profile.CredentialName()); err != nil {
+				if err = run.logout(); err != nil {
 					return err
 				}
 			}
@@ -665,6 +759,41 @@ func gatewayUninstallCommand(env *Env) *cobra.Command {
 	f.BoolVar(&forgetKey, "logout", false, "Also delete the stored key for this environment")
 
 	return command
+}
+
+// refuseLogoutWhileInstalled refuses --logout while installs outside names
+// still use the key.
+func (r *gatewayRun) refuseLogoutWhileInstalled(names []string) error {
+	installs, err := r.service.Installed(r.profile)
+	if err != nil {
+		return err
+	}
+
+	var remaining []string
+
+	for _, install := range installs {
+		if !slices.Contains(names, install.Harness) {
+			remaining = append(remaining, install.Harness)
+		}
+	}
+
+	if len(remaining) > 0 {
+		return exit.New(exit.Usage, "--logout deletes the key "+strings.Join(remaining, ", ")+
+			" still use; uninstall them too, or leave out --logout")
+	}
+
+	return nil
+}
+
+// logout deletes every copy of the environment's key: the stored one and
+// OpenCode's key file.
+func (r *gatewayRun) logout() error {
+	keyFile := gateway.OpenCodeKeyFile(filepath.Join(r.service.Dir, "credentials"), r.profile)
+	if err := os.Remove(keyFile); err != nil && !errors.Is(err, fs.ErrNotExist) {
+		return err
+	}
+
+	return r.service.Store.Delete(r.profile.CredentialName())
 }
 
 func (r *gatewayRun) printUninstall(plan *gateway.UninstallPlan, dryRun bool) error {
@@ -794,7 +923,7 @@ func (r *gatewayRun) status(ctx context.Context) error {
 	case err == nil:
 		report.Key = string(location)
 
-		models, err := gateway.FetchModels(ctx, r.service.HTTP, r.profile, key, "hep-cli")
+		models, _, err := gateway.FetchModels(ctx, r.service.HTTP, r.profile, key, "hep-cli")
 		if err != nil {
 			report.ModelsError = err.Error()
 		} else {

@@ -6,6 +6,7 @@ import (
 	"fmt"
 	"io"
 	"net/http"
+	"regexp"
 	"sort"
 	"time"
 
@@ -45,20 +46,21 @@ const maxModelList = 8 << 20
 // FetchModels reads the harness model listing with key. It asks for
 // view=harness (hepg#333); until the gateway serves that view it keeps the
 // same entries itself: slugs, plus rows that belong to no slug. A slug takes
-// its facts from its first listed member row.
+// its facts from its first listed member row. IDs a harness configuration
+// cannot hold safely are left out and returned as skipped.
 func FetchModels(
 	ctx context.Context,
 	client *http.Client,
 	profile Profile,
 	key []byte,
 	harness string,
-) ([]Model, error) {
+) (models []Model, skipped []string, err error) {
 	ctx, cancel := context.WithTimeout(ctx, 20*time.Second)
 	defer cancel()
 
 	request, err := http.NewRequestWithContext(ctx, http.MethodGet, profile.API()+"/models?view=harness", nil)
 	if err != nil {
-		return nil, err
+		return nil, nil, err
 	}
 
 	request.Header.Set("Authorization", "Bearer "+string(key))
@@ -67,21 +69,21 @@ func FetchModels(
 
 	response, err := client.Do(request)
 	if err != nil {
-		return nil, fmt.Errorf("list models at %s: %w", profile.Gateway, err)
+		return nil, nil, fmt.Errorf("list models at %s: %w", profile.Gateway, err)
 	}
 
 	body, readErr := io.ReadAll(io.LimitReader(response.Body, maxModelList))
 	if err = errors.Join(readErr, response.Body.Close()); err != nil {
-		return nil, fmt.Errorf("list models at %s: %w", profile.Gateway, err)
+		return nil, nil, fmt.Errorf("list models at %s: %w", profile.Gateway, err)
 	}
 
 	switch {
 	case response.StatusCode == http.StatusUnauthorized || response.StatusCode == http.StatusForbidden:
-		return nil, exit.New(exit.Auth, fmt.Sprintf(
+		return nil, nil, exit.New(exit.Auth, fmt.Sprintf(
 			"%s refused the gateway key (HTTP %d); issue a new hep-v1- key in %s",
 			profile.Gateway, response.StatusCode, profile.Console))
 	case response.StatusCode != http.StatusOK:
-		return nil, fmt.Errorf("list models at %s: HTTP %d", profile.Gateway, response.StatusCode)
+		return nil, nil, fmt.Errorf("list models at %s: HTTP %d", profile.Gateway, response.StatusCode)
 	}
 
 	var list struct {
@@ -89,13 +91,15 @@ func FetchModels(
 	}
 
 	if err = sonic.Unmarshal(body, &list); err != nil {
-		return nil, fmt.Errorf("list models at %s: invalid response", profile.Gateway)
+		return nil, nil, fmt.Errorf("list models at %s: invalid response", profile.Gateway)
 	}
 
-	return harnessView(list.Data), nil
+	models, skipped = harnessView(list.Data)
+
+	return models, skipped, nil
 }
 
-func harnessView(entries []listedModel) []Model {
+func harnessView(entries []listedModel) ([]Model, []string) {
 	rows := make(map[string]listedModel, len(entries))
 
 	for _, entry := range entries {
@@ -137,11 +141,27 @@ func harnessView(entries []listedModel) []Model {
 
 	sort.Slice(models, func(i, j int) bool { return models[i].ID < models[j].ID })
 
-	for i := range models {
-		if models[i].Name == "" {
-			models[i].Name = models[i].ID
+	kept := models[:0]
+
+	var skipped []string
+
+	for _, model := range models {
+		if !validModelID.MatchString(model.ID) {
+			skipped = append(skipped, model.ID)
+
+			continue
 		}
+
+		if model.Name == "" {
+			model.Name = model.ID
+		}
+
+		kept = append(kept, model)
 	}
 
-	return models
+	return kept, skipped
 }
+
+// validModelID is what a model ID may hold: harness configurations embed it
+// verbatim (OpenCode expands {env:…} and {file:…} in its raw text).
+var validModelID = regexp.MustCompile(`^[A-Za-z0-9._:/@+-]{1,128}$`)
