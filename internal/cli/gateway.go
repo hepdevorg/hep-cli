@@ -1302,7 +1302,7 @@ func gatewayTokenCommand(env *Env) *cobra.Command {
 		Use:   "token",
 		Short: "Print the gateway credential for a harness's key helper (never to a terminal)",
 		Long: "Harnesses run this as their key helper. For a login-mode install it prints a hepos access token " +
-			"from hep's sign-in (`hep gateway login`), refreshing it when less than two minutes remain; for a " +
+			"from hep's sign-in (`hep gateway login`), refreshing it when 11 minutes or less remain; for a " +
 			"key-mode install the stored key. It writes to stdout only when stdout is a pipe, never to a " +
 			"terminal.",
 		RunE: func(cmd *cobra.Command, _ []string) error {

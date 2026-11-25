@@ -14,9 +14,15 @@ import (
 // sessionVersion is the stored session's schema version.
 const sessionVersion = 1
 
+// helperCache is how long Claude Code (CLAUDE_CODE_API_KEY_HELPER_TTL_MS)
+// and Codex (auth.refresh_interval_ms) keep what `hep gateway token` prints
+// before asking again; hep configures both.
+const helperCache = 10 * time.Minute
+
 // refreshMargin is how long an access token must still be valid for hep to
-// hand it out again rather than refresh it first.
-const refreshMargin = 2 * time.Minute
+// hand it out again rather than refresh it first: the helpers' cache time
+// plus a minute, so a cached token never expires while a harness holds it.
+const refreshMargin = helperCache + time.Minute
 
 // Session is hep's own hepos sign-in (client hep-gateway) for one
 // environment: what `hep gateway token` hands Claude Code and Codex's

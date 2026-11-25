@@ -71,7 +71,8 @@ file:
   credential store, `--allow-file-storage` also lets Codex keep its sign-in in
   `$CODEX_HOME/secrets/gateway_oauth.json` (mode 0600).
 - Claude Code gets the same settings as in key mode; its helper `hep gateway token` prints a
-  short-lived access token from hep's sign-in, refreshed when less than two minutes remain.
+  short-lived access token from hep's sign-in, refreshed when 11 minutes or less remain (the
+  10 minutes Claude Code and Codex keep it, plus one).
 
 Installing Claude Code (or Codex before 0.166) without hep's sign-in runs `hep gateway login` in
 a terminal, and otherwise installs and says to run it. hep keeps its sign-in in the credential

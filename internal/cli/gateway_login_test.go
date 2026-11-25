@@ -568,7 +568,7 @@ func TestGatewayLoginRefusesForeignEndpoints(t *testing.T) {
 }
 
 // TestGatewayTokenInLoginMode: the helper of a login-mode install prints an
-// access token, reusing it while more than two minutes remain and
+// access token, reusing it while more than 11 minutes remain and
 // refreshing it (rotating the stored refresh token first) otherwise.
 func TestGatewayTokenInLoginMode(t *testing.T) {
 	t.Parallel()
@@ -582,15 +582,33 @@ func TestGatewayTokenInLoginMode(t *testing.T) {
 		t.Fatalf("token = %d, %q", code, first)
 	}
 
+	// Three minutes later 12 remain, more than a helper caches it for: reuse.
+	f.now = func() time.Time { return time.Now().Add(3 * time.Minute) }
+
 	again, _, _ := f.run("", "gateway", "token", "--harness", "claude-code")
 	if again != first || f.issuer.refreshes.Load() != 0 {
 		t.Fatal("a fresh access token was not reused")
 	}
 
-	// 13 minutes later two minutes or less remain: refresh.
-	f.now = func() time.Time { return time.Now().Add(13*time.Minute + 30*time.Second) }
+	// Five minutes later 10 remain: Claude Code and Codex would keep it for
+	// 10 minutes more, past its expiry, so hep refreshes.
+	f.now = func() time.Time { return time.Now().Add(5 * time.Minute) }
 
 	old := f.issuer.refreshToken()
+
+	if token, _, code := f.run("", "gateway", "token", "--harness", "claude-code"); code != 0 || token == first ||
+		f.issuer.refreshes.Load() != 1 {
+		t.Fatalf("a token expiring within the helpers' cache time was handed out again (%d)", code)
+	}
+
+	if form := *f.issuer.refreshForm.Load(); form.Get("refresh_token") != old {
+		t.Fatalf("refresh form = %v", form)
+	}
+
+	// 13 minutes later the refreshed token is short too: refresh.
+	f.now = func() time.Time { return time.Now().Add(13*time.Minute + 30*time.Second) }
+
+	old = f.issuer.refreshToken()
 
 	refreshed, _, code := f.run("", "gateway", "token", "--harness", "claude-code")
 	if code != 0 || refreshed == first || !f.issuer.validAccess("Bearer "+refreshed) {

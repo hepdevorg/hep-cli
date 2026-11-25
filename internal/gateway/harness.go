@@ -10,6 +10,7 @@ import (
 	"path/filepath"
 	"regexp"
 	"slices"
+	"strconv"
 	"strings"
 
 	"github.com/bytedance/sonic"
@@ -525,8 +526,8 @@ func planClaude(in PlanInput) ([]Item, error) {
 		{in.Profile.Gateway, []string{"env", "ANTHROPIC_BASE_URL"}},
 		{"X-Harness-ID: claude-code", []string{"env", "ANTHROPIC_CUSTOM_HEADERS"}},
 		{"1", []string{"env", "CLAUDE_CODE_ENABLE_GATEWAY_MODEL_DISCOVERY"}},
-		// Under the 15-minute access token of login mode.
-		{"600000", []string{"env", "CLAUDE_CODE_API_KEY_HELPER_TTL_MS"}},
+		// Under the 15-minute access token of login mode (helperCache).
+		{strconv.FormatInt(helperCache.Milliseconds(), 10), []string{"env", "CLAUDE_CODE_API_KEY_HELPER_TTL_MS"}},
 	}
 
 	items := make([]Item, 0, len(values))
@@ -650,7 +651,7 @@ func codexCommandAuth(in PlanInput) map[string]any {
 	return map[string]any{
 		"command":             in.HepPath,
 		"args":                tokenArgs(in, "codex"),
-		"refresh_interval_ms": 600000,
+		"refresh_interval_ms": helperCache.Milliseconds(),
 	}
 }
 
