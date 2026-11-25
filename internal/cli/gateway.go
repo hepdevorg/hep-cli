@@ -230,6 +230,12 @@ func (flags installFlags) check() error {
 		return exit.New(exit.Usage, "--key-stdin and --opencode-key-file need --auth key")
 	}
 
+	for _, name := range flags.harnesses {
+		if _, ok := gateway.LookupHarness(strings.TrimSpace(name)); !ok {
+			return exit.New(exit.Usage, "unknown harness; choose from omp, claude-code, codex, opencode, pi")
+		}
+	}
+
 	return nil
 }
 

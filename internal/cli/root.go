@@ -59,8 +59,13 @@ func (env *Env) readLine() (string, error) {
 	return env.input().ReadString('\n')
 }
 
-// New builds the hep command tree for env.
+// New builds the hep command tree for env. The tree works on its own copy
+// of env, so its stdin buffer never outlives one execution.
 func New(env *Env) *cobra.Command {
+	own := *env
+	own.lines = nil
+	env = &own
+
 	root := &cobra.Command{
 		Use:           "hep",
 		Short:         "The hepos command-line client",

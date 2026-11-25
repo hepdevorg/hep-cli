@@ -1,11 +1,14 @@
 package cli_test
 
 import (
+	"context"
+	"io"
 	"strings"
 	"testing"
 
 	"github.com/bytedance/sonic"
 
+	"github.com/hepdevorg/hep-cli/internal/cli"
 	"github.com/hepdevorg/hep-cli/internal/exit"
 )
 
@@ -57,6 +60,7 @@ func TestInstallRefusesBeforeAsking(t *testing.T) {
 		{"install", "--env", "nope"},
 		{"install", "--auth", "other"},
 		{"install", "--key-stdin"},
+		{"install", "--harness", "typo"},
 	} {
 		f := newFixture(t)
 		f.terminal = true
@@ -69,20 +73,60 @@ func TestInstallRefusesBeforeAsking(t *testing.T) {
 }
 
 // TestInstallDeclinedProductIsNotSummarized: a declined product is reported,
-// nothing is written, and no status of it is shown (or checked online).
+// nothing is written, and no status of it is shown or checked online.
 func TestInstallDeclinedProductIsNotSummarized(t *testing.T) {
 	t.Parallel()
 
 	f := newFixture(t)
-	f.terminal = true
-	before := f.snapshot()
 
-	stdout, stderr, code := f.run("\nn\n", "install", "--harness", "omp")
+	// A stored key: a status would list the gateway's models with it.
+	if _, stderr, code := f.run(testKey, "install", "gateway", "--auth", "key", "--key-stdin", "--yes",
+		"--harness", "pi"); code != 0 {
+		t.Fatalf("install = %d, %q", code, stderr)
+	}
+
+	f.terminal = true
+	before, requests := f.snapshot(), f.requests.Load()
+
+	stdout, stderr, code := f.run("\nn\n", "install", "--auth", "key", "--harness", "omp")
 	if code != 0 || !strings.Contains(stderr, "cancelled") || strings.Contains(stdout, "Installed:") {
 		t.Fatalf("declined install = %d, %q, %q", code, stdout, stderr)
 	}
 
 	assertSame(t, before, f.snapshot(), "declined install")
+
+	// One listing to plan the install, none for a status.
+	if got := f.requests.Load() - requests; got != 1 {
+		t.Fatalf("the declined install made %d gateway requests, want 1", got)
+	}
+}
+
+// TestEnvReuseReadsTheNewStdin: an Env executed again with another Stdin
+// reads that one, not what the last execution buffered.
+func TestEnvReuseReadsTheNewStdin(t *testing.T) {
+	t.Parallel()
+
+	f := newFixture(t)
+
+	var stderr strings.Builder
+
+	env := &cli.Env{
+		Stdin: strings.NewReader("q\n"), Stdout: io.Discard, Stderr: &stderr, Source: f.source(),
+		Keyring: f.ring, Terminal: func(any) bool { return true },
+	}
+
+	if code := cli.Execute(context.Background(), env, []string{"install"}); code != int(exit.Usage) {
+		t.Fatalf("first install = %d", code)
+	}
+
+	stderr.Reset()
+
+	env.Stdin = strings.NewReader("1\nq\n")
+
+	if code := cli.Execute(context.Background(), env, []string{"install"}); code != int(exit.Usage) ||
+		!strings.Contains(stderr.String(), "1. [ ] hepos Gateway") {
+		t.Fatalf("second install = %d, %q", code, stderr.String())
+	}
 }
 
 // TestInstallKeyStdinAfterPicker: the key on stdin is read through the
