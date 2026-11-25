@@ -746,13 +746,14 @@ func (r *approvalsRun) decided(ctx context.Context, report *waitReport) error {
 	}
 
 	if !classify(report, false, entry.Verdict, entry.EvidenceState) {
-		// Decided otherwise since the first read: its comments are the
-		// watched revision's current ones.
-		if view, err = r.client.Revision(ctx, report.ProposalID, report.Revision); err != nil {
-			return apiError(err)
+		// Changes requested since the first read: the comments asking for
+		// them are the watched revision's current ones. The rejection is
+		// already established, so a failed or late read keeps it.
+		if entry.Verdict == approvals.ChangesRequested {
+			if view, err = r.client.Revision(ctx, report.ProposalID, report.Revision); err == nil {
+				report.Decisions = view.Decisions
+			}
 		}
-
-		report.Decisions = view.Decisions
 
 		return nil
 	}

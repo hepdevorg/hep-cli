@@ -69,8 +69,10 @@ type approvalsFixture struct {
 	hang atomic.Bool
 	// hangRevision holds every revision read until the client gives up.
 	hangRevision atomic.Bool
-	// laterView, when set, answers every revision read after the first.
+	// laterView, when set, answers every revision read after the first;
+	// hangLater holds those reads until the client gives up instead.
 	laterView string
+	hangLater bool
 	viewCall  atomic.Int64
 }
 
@@ -266,6 +268,12 @@ func (f *approvalsFixture) serve(w http.ResponseWriter, r *http.Request) {
 
 	if f.laterView != "" && r.Method == http.MethodGet && strings.Contains(r.URL.Path, "/revisions/") &&
 		!strings.HasSuffix(r.URL.Path, "/wait") && f.viewCall.Add(1) > 1 {
+		if f.hangLater {
+			<-r.Context().Done()
+
+			return
+		}
+
 		f.reply(w, http.StatusOK, "application/json", f.laterView)
 
 		return
@@ -1249,5 +1257,23 @@ func TestApprovalsStatusRefusesARevisionNoLongerCurrent(t *testing.T) {
 	if code != 0 || status.Verdict != "approved" || status.Tally.Verdict != "approved" ||
 		len(status.Revisions) != 1 || status.Revisions[0].Verdict != "approved" {
 		t.Errorf("status decided between its reads: exit %d, %+v, %s; want approved throughout", code, status, stderr)
+	}
+}
+
+// A change request the gate establishes stays a rejection when the read of
+// its comments stalls past --timeout.
+func TestApprovalsWaitKeepsARejectionWhoseCommentsStall(t *testing.T) {
+	t.Parallel()
+
+	f := newApprovalsFixture(t)
+	f.waits = []string{`{"revision":"` + f.revision() + `","verdict":"approved"}`}
+	f.answers["GET /v1/proposals/"+proposalID+"/revisions/"+f.revision()] = f.revisionView("approved", "")
+	f.answers["GET /v1/proposals/"+proposalID+"/gate"] = `{"proposals":[` +
+		f.gateEntry(proposalID, "changes_requested", "intact") + `]}`
+	f.laterView, f.hangLater = f.revisionView("changes_requested", "Larger"), true
+
+	_, stderr, code := f.run("approvals", "wait", proposalID, "--revision", f.revision(), "--timeout", "300ms")
+	if code != int(exit.Rejected) {
+		t.Errorf("a change request whose comments stall: exit %d, %s; want %d", code, stderr, exit.Rejected)
 	}
 }
