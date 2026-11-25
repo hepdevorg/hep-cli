@@ -68,13 +68,14 @@ func toolScript(t *testing.T, tool string) string {
 // fakeRegistry is the fixture's hepos Registry: requests counts its API
 // requests, reviewer is reviewer's approved commit and skill pdf's. It
 // takes the key or a heps-api access token of the fixture's issuer; seen
-// are the Authorization headers it got, and refuseOnce answers the next
-// request 401.
+// are the Authorization headers it got, refuseOnce answers the next
+// request 401, and onRequest runs once, as the next request arrives.
 type fakeRegistry struct {
 	requests   atomic.Int64
 	reviewer   atomic.Pointer[string]
 	skill      atomic.Pointer[string]
 	seen       atomic.Pointer[[]string]
+	onRequest  atomic.Pointer[func()]
 	refuseOnce atomic.Bool
 }
 
@@ -126,6 +127,10 @@ func newRegistryFixture(t *testing.T) (*fixture, *fakeRegistry) {
 		}
 
 		fake.requests.Add(1)
+
+		if hook := fake.onRequest.Swap(nil); hook != nil {
+			(*hook)()
+		}
 
 		auth := r.Header.Get("Authorization")
 		appendTo(&fake.seen, auth)

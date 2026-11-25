@@ -66,11 +66,15 @@ session, one rotating refresh token, and one access token per audience, minted w
    `--auth login` too: its catalogue requests (`GET /v1/agents`, `/v1/skills`) and the pinned
    tools' git (`http.<git origin>/.extraHeader`, only in their environment) carry `heps-api`
    tokens, one minted before each tool runs, and a catalogue request the Registry refuses (401)
-   is sent once more with a token not sent before. The Registry writes no harness configuration
-   that reaches it later (agents and skills are files), so nothing outlives the install with a
-   token in it, and no path needs a key; hep never reads the key from heps' `GET
-   /v1/client-env`, which answers a token-authenticated request with a placeholder. Key mode
-   keeps each product's own console key: the account API refuses `hep` tokens.
+   is sent once more with a token not sent before. Every token of one install comes from the
+   sign-in it began on (the Registry picks the workspace from the bearer): once the stored
+   sign-in changes, nothing more is sent and the install stops. A dry run is read-only: it
+   sends only a cached token and never refreshes, stores or deletes the sign-in. The Registry
+   writes no harness configuration that reaches it later (agents and skills are files), so
+   nothing outlives the install with a token in it, and no path needs a key; hep never reads
+   the key from heps' `GET /v1/client-env`, which answers a token-authenticated request with a
+   placeholder. Key mode keeps each product's own console key: the account API refuses `hep`
+   tokens.
 
 8. **One MCP server, one sign-in.** hepm binds an MCP session to the bearer that opened it. Under
    a token rotated within the same sign-in the bridge reopens the session first (initialize,

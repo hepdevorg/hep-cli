@@ -778,7 +778,7 @@ func (p mcpProduct) uninstallCommand(env *Env) *cobra.Command {
 				return p.printUninstall(run, plan, false, nil, nil)
 			}
 
-			deleted, report, err := run.logoutProduct(cmd.Context(), removed)
+			deleted, report, err := run.logoutProduct(cmd.Context(), removed, false)
 
 			return errors.Join(err, p.printUninstall(run, plan, false, &deleted, report))
 		},

@@ -1,8 +1,11 @@
 package cli_test
 
 import (
+	"strconv"
 	"strings"
+	"sync/atomic"
 	"testing"
+	"time"
 
 	"github.com/bytedance/sonic"
 
@@ -156,5 +159,132 @@ func TestRegistryUninstallLogout(t *testing.T) {
 	if f.ring.secrets[credentials.Service+"/registry-qa"] != "" ||
 		!strings.Contains(stdout, "Deleted the stored hepos Registry key for --env qa") {
 		t.Fatalf("the key-mode --logout = %q", stdout)
+	}
+}
+
+// tokenNumber is which access token of the fixture's issuer auth carries
+// (its ".sig<n>" suffix), 0 for none.
+func tokenNumber(auth string) int64 {
+	_, n, ok := strings.Cut(auth, ".sig")
+	if !ok {
+		return 0
+	}
+
+	number, err := strconv.ParseInt(n, 10, 64)
+	if err != nil {
+		return 0
+	}
+
+	return number
+}
+
+// TestRegistryInstallStaysOnItsSignIn: once another `hep login` (perhaps to
+// another workspace) replaces the sign-in an install began on, nothing more
+// goes to the Registry under the new one: the install stops before any tool
+// runs and says to run it again.
+func TestRegistryInstallStaysOnItsSignIn(t *testing.T) {
+	t.Parallel()
+
+	f, fake := newRegistryFixture(t)
+	// Private files stand in for the OS credential store: two hep processes use it at once.
+	f.keyringDown = true
+	f.login("--allow-file-storage")
+
+	var before atomic.Int64
+
+	relogin := func() {
+		before.Store(f.issuer.issued.Load())
+		f.login("--allow-file-storage")
+	}
+	fake.onRequest.Store(&relogin)
+
+	_, stderr, code := f.run("", "install", "registry", "--yes", "--allow-file-storage", "--agent", "reviewer",
+		"--harness", "omp")
+	if code != int(exit.Auth) || !strings.Contains(stderr, "sign-in changed during the install") ||
+		f.exists("tools.log") {
+		t.Fatalf("install across a new sign-in = %d, %q", code, stderr)
+	}
+
+	for _, auth := range listOf(&fake.seen) {
+		if tokenNumber(auth) > before.Load() {
+			t.Fatal("a Registry request carried the new sign-in's token")
+		}
+	}
+}
+
+// TestRegistryFirstSignInToAFile: in a terminal without an OS credential
+// store, --allow-file-storage lets the install's own sign-in go to a
+// private file.
+func TestRegistryFirstSignInToAFile(t *testing.T) {
+	t.Parallel()
+
+	f, fake := newRegistryFixture(t)
+	f.keyringDown = true
+	f.terminal = true
+
+	_, stderr, code := f.run("", "install", "registry", "--yes", "--allow-file-storage", "--agent", "reviewer",
+		"--harness", "omp")
+	if code != 0 || !strings.Contains(stderr, "To sign hep in") || f.issuer.redemptions.Load() != 1 {
+		t.Fatalf("install signing in to a file = %d, %q", code, stderr)
+	}
+
+	for _, auth := range listOf(&fake.seen) {
+		if !f.issuer.validAccess(auth, registryAudience) {
+			t.Fatal("a Registry request without a heps-api token")
+		}
+	}
+}
+
+// TestRegistryDryRunReadsOnly: a dry run sends only the token hep cached,
+// and with none usable says how to get one; it never refreshes, stores or
+// deletes anything of the sign-in.
+func TestRegistryDryRunReadsOnly(t *testing.T) {
+	t.Parallel()
+
+	f, fake := newRegistryFixture(t)
+	f.login()
+
+	refreshes, session, token := f.issuer.refreshes.Load(), f.session(), f.cachedToken("registry")
+
+	stdout, stderr, code := f.run("", "install", "registry", "--dry-run", "--agent", "reviewer", "--harness", "omp")
+	if code != 0 || !strings.Contains(stdout+stderr, "agnthub") || fake.requests.Load() == 0 {
+		t.Fatalf("dry run = %d, %q, %q", code, stdout, stderr)
+	}
+
+	// The cached token runs out.
+	f.shift(15 * time.Minute)
+
+	requests := fake.requests.Load()
+
+	_, stderr, code = f.run("", "install", "registry", "--dry-run", "--agent", "reviewer", "--harness", "omp")
+	if code != int(exit.Auth) || !strings.Contains(stderr, "a dry run changes nothing") ||
+		!strings.Contains(stderr, "run `hep login --env qa`") || fake.requests.Load() != requests {
+		t.Fatalf("dry run without a usable token = %d, %q", code, stderr)
+	}
+
+	if f.issuer.refreshes.Load() != refreshes || f.session() != session || f.cachedToken("registry") != token {
+		t.Fatal("a dry run changed hep's sign-in")
+	}
+}
+
+// TestRegistryLogoutKeepsAKeyStillInUse: --logout keeps the key while a
+// key-mode placement hep could not remove (changed since) is still
+// recorded.
+func TestRegistryLogoutKeepsAKeyStillInUse(t *testing.T) {
+	t.Parallel()
+
+	f, _ := newRegistryFixture(t)
+
+	if _, stderr, code := f.installRegistryKey(testKey, "--key-stdin", "--yes", "--agent", "reviewer", "--harness",
+		"omp"); code != 0 {
+		t.Fatalf("install = %d, %q", code, stderr)
+	}
+
+	f.write(".omp/agent/agents/reviewer.md", "mine\n")
+
+	stdout, stderr, code := f.run("", "uninstall", "registry", "--yes", "--logout")
+	if code != int(exit.Blocked) || f.ring.secrets[credentials.Service+"/registry-qa"] != testKey ||
+		!strings.Contains(stdout, "Kept the stored hepos Registry key") || len(f.registryPackages()) == 0 {
+		t.Fatalf("--logout with a kept placement = %d, %q, %q", code, stdout, stderr)
 	}
 }

@@ -171,18 +171,56 @@ func (s *Service) saveSession(profile Profile, session *Session, allowFile bool)
 // valid for refreshMargin and is not rejected (one a product just refused);
 // nil otherwise, or when it cannot be read.
 func (s *Service) cachedToken(profile Profile, session *Session, audience Audience, rejected string) *AccessToken {
+	token := s.storedToken(profile, session, audience)
+	if token == nil || token.Token == rejected || !token.fresh(s.Now()) {
+		return nil
+	}
+
+	return token
+}
+
+// storedToken is session's cached access token for audience, whatever its
+// lifetime; nil when there is none of session's or it cannot be read.
+func (s *Service) storedToken(profile Profile, session *Session, audience Audience) *AccessToken {
 	body, _, err := s.Store.Load(profile.TokenName(audience))
 	if err != nil {
 		return nil
 	}
 
 	var token AccessToken
-	if sonic.Unmarshal(body, &token) != nil || token.Version != sessionVersion || token.SignIn != session.ID ||
-		token.Token == rejected || !token.fresh(s.Now()) {
+	if sonic.Unmarshal(body, &token) != nil || token.Version != sessionVersion || token.SignIn != session.ID {
 		return nil
 	}
 
 	return &token
+}
+
+// cachedUse is how long a cached token must still be valid for Cached to
+// hand it out: a read-only command's few requests.
+const cachedUse = time.Minute
+
+// Cached is the cached access token for the audience id of hep's stored
+// sign-in when it stays valid for a read-only command's requests, read
+// only: no lock, no refresh, nothing stored or deleted. It is nil when
+// there is none; a sign-in hep does not hold, or that does not grant the
+// audience, is an error, as for Mint.
+func (s *Service) Cached(profile Profile, id string) (*Minted, error) {
+	audience, ok := profile.Audience(id)
+	if !ok {
+		return nil, errors.New("hep's sign-in serves no product " + id)
+	}
+
+	session, _, err := s.usableSession(profile, audience)
+	if err != nil {
+		return nil, err
+	}
+
+	token := s.storedToken(profile, session, audience)
+	if token == nil || token.ExpiresAt.Sub(s.Now()) < cachedUse {
+		return nil, nil
+	}
+
+	return &Minted{Session: session, Audience: audience, Access: *token}, nil
 }
 
 // cacheToken keeps token for audience. A token hep could not cache is only

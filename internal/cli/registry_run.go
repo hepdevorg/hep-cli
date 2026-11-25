@@ -1110,6 +1110,9 @@ type registryUninstall struct {
 	// required or changed) that hep no longer tracks.
 	leftDependencies []string
 	restored         bool
+	// keyKept: --logout kept the key, which a key-mode install still
+	// recorded (what the tools did not remove) uses.
+	keyKept bool
 }
 
 func (r *gatewayRun) uninstallRegistry(ctx context.Context, names []string, dryRun, yes, force, logout bool) error {
@@ -1273,6 +1276,9 @@ func (r *gatewayRun) uninstallRegistry(ctx context.Context, names []string, dryR
 			removed = append(removed, install)
 		}
 
+		// What the tools did not remove (changed since, or a lock hep could
+		// not rewrite) keeps a key-mode install recorded: its key stays.
+		result.keyKept = install.Auth == gateway.AuthKey && len(left) > 0
 		logoutErr = r.registryLogout(ctx, result, removed)
 	}
 
@@ -1289,9 +1295,10 @@ func (r *gatewayRun) uninstallRegistry(ctx context.Context, names []string, dryR
 }
 
 // registryLogout is uninstall --logout of the Registry once removed went
-// (its record, when nothing is left), recorded in result.
+// (its record, when nothing is left), recorded in result; the key stays
+// while result.keyKept.
 func (r *gatewayRun) registryLogout(ctx context.Context, result *registryUninstall, removed []*gateway.Install) error {
-	deleted, report, err := r.logoutProduct(ctx, removed)
+	deleted, report, err := r.logoutProduct(ctx, removed, result.keyKept)
 	result.keyDeleted, result.logout = &deleted, report
 
 	return err
@@ -1675,10 +1682,12 @@ func dependencyLocked(lock *registry.AgnthubLock, name string) bool {
 }
 
 type registryUninstallReport struct {
-	// KeyDeleted and Logout are set by --logout: whether a stored key was
-	// deleted, and what it did to hep's sign-in.
+	// KeyDeleted, KeyKept and Logout are set by --logout: whether a stored
+	// key was deleted, or kept for a key-mode install still recorded, and
+	// what it did to hep's sign-in.
 	KeyDeleted *bool                 `json:"key_deleted,omitempty"`
 	Logout     *logoutReport         `json:"logout,omitempty"`
+	KeyKept    bool                  `json:"key_kept,omitempty"`
 	Env        string                `json:"env"`
 	Product    string                `json:"product"`
 	Removed    []registryEntryReport `json:"removed"`
@@ -1694,7 +1703,7 @@ func (r *gatewayRun) printRegistryUninstall(result *registryUninstall, notInstal
 	report := registryUninstallReport{
 		Env: r.profile.Name, Product: gateway.ProductRegistry, Removed: result.removed, Kept: result.kept,
 		Dependencies: result.leftDependencies, Restored: result.restored, DryRun: dryRun,
-		KeyDeleted: result.keyDeleted, Logout: result.logout,
+		KeyDeleted: result.keyDeleted, Logout: result.logout, KeyKept: result.keyKept,
 	}
 
 	if report.Removed == nil {
@@ -1733,6 +1742,9 @@ func (r *gatewayRun) printRegistryUninstall(result *registryUninstall, notInstal
 
 	switch {
 	case result.keyDeleted == nil:
+	case result.keyKept:
+		fmt.Fprintln(w, "Kept the stored "+registryName+" key for --env "+r.profile.Name+": what hep could not "+
+			"remove still installs with it.")
 	case *result.keyDeleted:
 		fmt.Fprintln(w, "Deleted the stored "+registryName+" key for --env "+r.profile.Name+".")
 	default:

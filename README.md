@@ -179,11 +179,18 @@ installs each skill an agent requires, whatever agnthub resolved since it planne
 backed up and restored like every file hep edits.
 
 In login mode (`--auth login`, the default) hep reaches the Registry on its sign-in (`hep
-login`; installing in a terminal without one signs in): the catalogue requests carry a
+login`; installing in a terminal without one signs in, to a private file with
+`--allow-file-storage` when there is no OS credential store): the catalogue requests carry a
 `heps-api` access token minted from it, and a request the Registry refuses (401) is sent once
 more with a token it was not sent; each tool run gets a token minted just before it (valid for
-at least 11 minutes) as git's `http.<git origin>/.extraHeader`. A sign-in that does not grant
-the Registry stops the install before any request (exit 5) with that message and `hep login`.
+at least 11 minutes) as git's `http.<git origin>/.extraHeader`. The Registry picks the workspace
+from the token, so every token of one install comes from the sign-in it began on: when another
+`hep login` (perhaps to another workspace) replaces it meanwhile, nothing more is sent and the
+install stops (exit 5); run it again. A sign-in that does not grant the Registry stops the
+install before any request (exit 5) with that message and `hep login`. A dry run changes
+nothing: it sends only the access token hep cached (one lasts about 15 minutes after `hep login`
+or an install) and never refreshes, stores or deletes any of the sign-in; with none usable it
+says to run `hep login`, then the dry run again.
 The Registry writes nothing that reaches it after the install (agents and skills are files), so
 no token outlives the run and no path needs a key; hep never takes the key from the Registry's
 `GET /v1/client-env`, which answers a token with a placeholder. In key mode (`--auth key`) it is
@@ -197,8 +204,9 @@ Registry (`url.<git origin>/.insteadOf`, with the Registry's own URLs kept), wit
 `SKILLS_DOWNLOAD_URL=<git origin>/skills-sh`, `DO_NOT_TRACK=1` and `DISABLE_TELEMETRY=1`. The
 credential is never an argument or in a file. `hep status` shows the install's auth mode and,
 in login mode, hep's sign-in. `hep uninstall registry --logout` deletes the Registry's key
-(refused while a harness left keeps a key-mode install) and signs hep out once no install of any
-product uses its sign-in; removing reads nothing from the Registry.
+(refused while a harness left keeps a key-mode install, and kept while what the tools could not
+remove still records one) and signs hep out once no install of any product uses its sign-in;
+removing reads nothing from the Registry.
 
 hep installs only where it can prove it owns what is there. Before anything changes it refuses a
 name the tools' locks (`~/.config/agnthub/global-lock.json`, the skills CLI's
