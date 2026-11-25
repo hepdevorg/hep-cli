@@ -32,6 +32,8 @@ class Host {
   readonly integrations = new Map<string, string>();
   readonly methods: Registration[] = [];
   readonly credentials = new Map<string, Credential.Value>();
+  /** Credentials the next integration read leaves out, once (a transient miss). */
+  readonly hiddenOnce = new Set<string>();
   inventories: Added[] = [];
   reloads = 0;
   actives = 0;
@@ -81,7 +83,13 @@ class Host {
 
         return { dispose: async () => undefined };
       },
-      get: async () => ({ data: { connections: [...this.credentials.keys()].map((id) => this.connection(id)) } }),
+      get: async () => {
+        const ids = [...this.credentials.keys()].filter((id) => !this.hiddenOnce.has(id));
+
+        this.hiddenOnce.clear();
+
+        return { data: { connections: ids.map((id) => this.connection(id)) } };
+      },
       connection: {
         active: async () => {
           this.actives += 1;
@@ -160,7 +168,7 @@ async function until(condition: () => boolean, turns = 1000) {
   if (turns === 1000) assert.ok(condition(), "condition never held");
 }
 
-async function start(host: Host, statusFile?: string) {
+async function start(host: Host, statusFile?: string, wait: (ms: number) => Promise<void> = async () => undefined) {
   const fake = new FakeService();
   const clock = fakeClock();
   const profile = testProfile({ harness: "opencode", client_id: "hepg-opencode", status_file: statusFile });
@@ -170,7 +178,7 @@ async function start(host: Host, statusFile?: string) {
     sleep: clock.sleep,
     hostname: () => "box",
   });
-  const stop = await setup(host.ctx as unknown as Plugin.Context, client, { wait: async () => undefined });
+  const stop = await setup(host.ctx as unknown as Plugin.Context, client, { wait });
 
   return { fake, client, stop };
 }
@@ -259,6 +267,52 @@ test("a sign-in approved after its /connect attempt was cancelled is revoked", a
   const revoke = fake.calls.find((call) => call.url.pathname === "/oauth/revoke");
 
   assert.equal(revoke?.form.get("token"), credential.refresh);
+  stop();
+});
+
+test("a sign-in OpenCode stores late, after the polling checks, is not revoked", async () => {
+  const host = new Host();
+  let callback: Promise<Credential.OAuth> | undefined;
+  // The final re-check's pause (the longest wait) is when OpenCode stores it.
+  const wait = async (ms: number) => {
+    if (ms > 500 && callback !== undefined) host.credentials.set("cred_9", await callback);
+  };
+  const { fake, stop } = await start(host, undefined, wait);
+  const [method] = host.methods;
+
+  assert.ok("authorize" in method);
+  fake.approveAfter(0);
+
+  const authorization = await method.authorize({});
+
+  assert.ok(authorization.mode === "auto");
+  callback = authorization.callback;
+  await callback;
+  await until(() => false, 200);
+  assert.equal(fake.revocations, 0);
+  stop();
+});
+
+test("a credential missing from one read only, or whose token is still stored, is not revoked", async () => {
+  const host = new Host();
+
+  signIn(host, "cred_1", "user_a", "rt-shared");
+
+  const { fake, stop } = await start(host);
+
+  // A transient miss: the next read leaves cred_1 out, the one after has it.
+  host.hiddenOnce.add("cred_1");
+  host.emit("credential.updated");
+  await host.reloaded(2);
+  assert.equal(fake.revocations, 0);
+
+  // cred_1 is gone, but its refresh token is stored under cred_2.
+  host.credentials.set("cred_2", host.credentials.get("cred_1") as Credential.Value);
+  host.credentials.delete("cred_1");
+  host.active = "cred_2";
+  host.emit("credential.updated");
+  await host.reloaded(3);
+  assert.equal(fake.revocations, 0);
   stop();
 });
 

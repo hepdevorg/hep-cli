@@ -89,6 +89,12 @@ export async function setup(ctx: Plugin.Context, gateway: Gateway, options: Setu
       await wait(500);
     }
 
+    // One more look after a longer pause before revoking: OpenCode may still
+    // be persisting it. At most about 12 s in all.
+    await wait(2000);
+
+    if (controller.signal.aborted || (await stored(refresh))) return;
+
     await gateway.revoke(refresh, controller.signal).catch(() => undefined);
     void sync();
   };
@@ -186,11 +192,26 @@ export async function setup(ctx: Plugin.Context, gateway: Gateway, options: Setu
   const revokeRemoved = async () => {
     if (known.size === 0) return;
 
-    const { data } = await ctx.integration.get({ integrationID: id });
-    const present = new Set(data.connections.flatMap((connection) => (connection.type === "credential" ? [connection.id] : [])));
+    const present = async () => {
+      const { data } = await ctx.integration.get({ integrationID: id });
 
-    for (const [connection, refresh] of known) {
-      if (present.has(connection)) continue;
+      return new Set(data.connections.flatMap((connection) => (connection.type === "credential" ? [connection.id] : [])));
+    };
+    const first = await present();
+    const missing = [...known].filter(([connection]) => !first.has(connection));
+
+    if (missing.length === 0) return;
+
+    // Revoke only what two reads a moment apart both miss and whose token
+    // OpenCode no longer stores under any credential. (OpenCode 2.1.3
+    // refreshes a credential in place, keeping its ID:
+    // packages/core/src/integration.ts:736 credentials.update(credential.id, ...).)
+    await wait(1000);
+
+    const second = await present();
+
+    for (const [connection, refresh] of missing) {
+      if (second.has(connection) || (await stored(refresh))) continue;
 
       known.delete(connection);
       await gateway.revoke(refresh, controller.signal).catch(() => undefined);
