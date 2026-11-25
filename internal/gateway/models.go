@@ -18,8 +18,10 @@ import (
 // Model is one entry of the harness model listing: a model slug, or a row
 // that belongs to no slug (owner decision D6).
 type Model struct {
-	ID              string
-	Name            string
+	ID   string
+	Name string
+	// OwnedBy is the maker the gateway names ("anthropic"), when it does.
+	OwnedBy         string
 	ContextLength   int64
 	EndpointTypes   []string
 	ReasoningLevels []string
@@ -33,6 +35,7 @@ type listedModel struct {
 	ModelSlug       *string  `json:"model_slug"`
 	ID              string   `json:"id"`
 	Name            string   `json:"name"`
+	OwnedBy         string   `json:"owned_by"`
 	DisplayName     string   `json:"display_name"`
 	DefaultLevel    string   `json:"default_reasoning_level"`
 	Members         []string `json:"members"`
@@ -142,6 +145,7 @@ func harnessView(entries []listedModel) ([]Model, []string) {
 						continue
 					}
 
+					model.OwnedBy = row.OwnedBy
 					model.ContextLength = row.ContextLength
 					model.EndpointTypes = row.EndpointTypes
 					model.ReasoningLevels = row.ReasoningLevels
@@ -157,7 +161,8 @@ func harnessView(entries []listedModel) ([]Model, []string) {
 			}
 
 			models = append(models, Model{
-				ID: entry.ID, Name: name, ContextLength: entry.ContextLength, EndpointTypes: entry.EndpointTypes,
+				ID: entry.ID, Name: name, OwnedBy: entry.OwnedBy, ContextLength: entry.ContextLength,
+				EndpointTypes:   entry.EndpointTypes,
 				ReasoningLevels: entry.ReasoningLevels, DefaultLevel: entry.DefaultLevel,
 			})
 		}
