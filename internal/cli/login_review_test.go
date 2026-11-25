@@ -237,7 +237,7 @@ func TestLoginKeepsTheUnrevokedSignIn(t *testing.T) {
 	f.issuer.revokeStatus.Store(503)
 	f.login()
 
-	if !strings.Contains(f.pendingRevoke(), `"tokens":["`+previous+`"]`) ||
+	if !strings.Contains(f.pendingRevoke(), `"token":"`+previous+`"`) ||
 		strings.Contains(f.session(), `"`+previous+`"`) {
 		t.Fatal("the replaced sign-in the issuer did not sign out was dropped")
 	}

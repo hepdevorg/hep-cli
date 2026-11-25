@@ -187,6 +187,17 @@ func str(raw json.RawMessage) string {
 	return s
 }
 
+// result reports whether data is the response to id, and whether that response is a
+// result rather than an error.
+func result(data []byte, id json.RawMessage) (answered, ok bool) {
+	var env envelope
+	if sonic.Unmarshal(data, &env) != nil || len(env.Method) > 0 || !sameID(env.ID, id) {
+		return false, false
+	}
+
+	return true, len(env.Result) > 0
+}
+
 // sameID reports whether two JSON-RPC ids are the same id, however each is spelled.
 func sameID(a, b json.RawMessage) bool {
 	ka, ok := canonicalID(a)

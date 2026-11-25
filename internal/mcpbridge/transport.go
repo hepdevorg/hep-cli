@@ -244,7 +244,6 @@ func (b *bridge) forward(ctx context.Context, msg *message) bool {
 		b.logf("hep mcp: %s: hepos answered HTTP %d", name, status)
 		b.fail(ctx, msg, codeUpstream, fmt.Sprintf("hepos answered HTTP %d", status))
 	default:
-		b.track(msg)
 		b.relayAnswer(ctx, msg, resp)
 
 		return true
@@ -319,7 +318,7 @@ func (b *bridge) relayAnswer(ctx context.Context, msg *message, resp *http.Respo
 			b.logf("hep mcp: %s: reading the hepos answer failed", msg.logName())
 			b.fail(ctx, msg, codeUpstream, msgUnreachable)
 		case len(bytes.TrimSpace(body)) > 0:
-			answered, data := b.observe(msg, body)
+			answered, data := b.observe(ctx, msg, body)
 			if answered {
 				b.answer(ctx, msg, outputLine(data))
 			} else {
@@ -341,8 +340,8 @@ func (b *bridge) relayAnswer(ctx context.Context, msg *message, resp *http.Respo
 // tools/list answer of protocol 2026-07-28 or later teaches the bridge the tools'
 // x-mcp-header arguments and loses the tools whose annotations are invalid. It records the
 // protocol version an initialize answer negotiated before the harness can send its next
-// message.
-func (b *bridge) observe(msg *message, data []byte) (bool, []byte) {
+// message, and a resource subscription the server accepted (a result, not an error).
+func (b *bridge) observe(ctx context.Context, msg *message, data []byte) (bool, []byte) {
 	ok, version := answers(msg, data)
 	if version != "" {
 		b.version.Store(&version)
@@ -350,6 +349,12 @@ func (b *bridge) observe(msg *message, data []byte) (bool, []byte) {
 
 	if ok && msg.method == "tools/list" && b.versionOf(msg) >= standardHeadersVersion {
 		data = b.learnTools(data, msg.gen)
+	}
+
+	if ok && msg.uri != "" {
+		if _, accepted := result(data, msg.id); accepted {
+			b.track(ctx, msg)
+		}
 	}
 
 	return ok, data
@@ -470,7 +475,7 @@ func (b *bridge) relayEvents(
 			return answered, false
 		}
 
-		ok, line := b.observe(msg, data)
+		ok, line := b.observe(ctx, msg, data)
 		if ok {
 			answered = true
 

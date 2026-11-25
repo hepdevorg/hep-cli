@@ -187,6 +187,9 @@ type logoutReport struct {
 	Harnesses []harnessLogout `json:"harnesses,omitempty"`
 	// KeyDeleted is whether the key-mode key was deleted.
 	KeyDeleted bool `json:"key_deleted"`
+	// PendingRevoke: earlier, replaced sign-ins the issuer did not confirm
+	// revoking; hep keeps them and tries again.
+	PendingRevoke bool `json:"pending_revoke,omitempty"`
 }
 
 // harnessLogout is one harness's own stored sign-in: signed out by hep, or
@@ -264,6 +267,13 @@ func (r *gatewayRun) signOutHep(ctx context.Context, removed []*gateway.Install,
 	signedIn, err := r.service.SignOut(ctx, r.profile)
 
 	switch {
+	case errors.Is(err, gateway.ErrPendingRevoke):
+		// The sign-in is revoked and deleted; only earlier ones are left.
+		report.PendingRevoke = true
+
+		if signedIn {
+			report.Session = "signed_out"
+		}
 	case errors.Is(err, credentials.ErrUnavailable):
 		// No sign-in in hep's file; one in the keyring cannot be reached.
 		report.Session = "unreachable"
@@ -467,6 +477,11 @@ func (r *gatewayRun) printLogout(report *logoutReport) {
 	case "unreachable":
 		fmt.Fprintf(w, "Could not reach the OS credential store to sign hep out; run `hep logout --env %s` "+
 			"once it is available.\n", r.profile.Name)
+	}
+
+	if report.PendingRevoke {
+		fmt.Fprintf(w, "The issuer did not confirm signing out earlier hep sign-ins; hep keeps them and tries "+
+			"again at the next `hep login` or `hep logout --env %s`.\n", r.profile.Name)
 	}
 
 	if report.KeyDeleted {

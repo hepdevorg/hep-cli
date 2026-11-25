@@ -166,8 +166,8 @@ func (s *Service) saveSession(profile Profile, session *Session, allowFile bool)
 	}
 
 	location, err := s.Store.Save(profile.SessionName(), body, allowFile)
-	if err == nil && location == credentials.InKeyring && !s.keyringMarked(profile) {
-		err = s.markKeyring(profile)
+	if name := profile.SessionName(); err == nil && location == credentials.InKeyring && !s.keyringMarked(name) {
+		err = s.markKeyring(name)
 	}
 
 	return location, err
@@ -251,8 +251,17 @@ func (s *Service) SignIn(
 		return nil, credentials.ErrNoSecureStorage
 	}
 
-	if _, err := s.previousSignIn(profile, allowFile); err != nil {
+	// A sign-in to replace is recorded among those to revoke, so that list
+	// must be readable too.
+	previous, err := s.previousSignIn(profile, allowFile)
+	if err != nil {
 		return nil, err
+	}
+
+	if previous != nil && previous.Issuer == profile.Issuer {
+		if _, _, err = s.loadRevokes(profile); err != nil {
+			return nil, err
+		}
 	}
 
 	id, err := newSignInID()
@@ -304,7 +313,7 @@ func (s *Service) previousSignIn(profile Profile, allowFile bool) (*Session, err
 	case exit.CodeOf(err) == exit.Auth:
 		return nil, nil
 	case allowFile && errors.Is(err, credentials.ErrUnavailable) && !s.Store.KeyringAvailable() &&
-		!s.keyringMarked(profile):
+		!s.keyringMarked(profile.SessionName()):
 		return nil, nil
 	}
 
@@ -342,7 +351,7 @@ func (s *Service) keep(
 	// overwrites it, so it is never lost unrevoked.
 	replaced := previous != nil && previous.RefreshToken != session.RefreshToken
 	if replaced && previous.Issuer == profile.Issuer {
-		if err = s.keepForRevoke(profile, previous.RefreshToken, allowFile); err != nil {
+		if err = s.keepForRevoke(profile, previous, allowFile); err != nil {
 			return nil, err
 		}
 	}
@@ -358,7 +367,7 @@ func (s *Service) keep(
 	s.cacheToken(profile, redeemed, access, inFile)
 
 	signedIn := &SignedIn{Session: session, Location: location, Replaced: replaced}
-	signedIn.RevokeErr = s.revokePending(ctx, profile, tokenTimeout, inFile)
+	signedIn.RevokeErr = s.revokePending(ctx, profile, session.ID, tokenTimeout, inFile)
 
 	for _, audience := range profile.Audiences() {
 		if _, asked := session.Granted[audience.ID]; asked {
@@ -439,7 +448,7 @@ func (s *Service) Mint(ctx context.Context, profile Profile, id, rejected string
 	// out are tried again, within a small budget; a failure only leaves them
 	// for next time.
 	//nolint:errcheck,gosec // Kept in their own secret; retried under the next lock.
-	s.revokePending(ctx, profile, mintRevokeBudget, location == credentials.InFile)
+	s.revokePending(ctx, profile, session.ID, mintRevokeBudget, location == credentials.InFile)
 
 	if access := s.cachedToken(profile, session, audience, rejected); access != nil {
 		return &Minted{Session: session, Audience: audience, Access: *access}, nil
@@ -589,7 +598,7 @@ func (s *Service) deleteSignIn(profile Profile) error {
 	s.forgetTokens(profile, "")
 
 	if err == nil && s.Store.KeyringAvailable() {
-		err = s.unmarkKeyring(profile)
+		err = s.unmarkKeyring(profile.SessionName())
 	}
 
 	return err
@@ -628,7 +637,7 @@ func (s *Service) SignOut(ctx context.Context, profile Profile) (signedIn bool, 
 		return session != nil, err
 	}
 
-	if err = s.revokePending(ctx, profile, tokenTimeout, location == credentials.InFile); err != nil {
+	if err = s.revokePending(ctx, profile, "", tokenTimeout, location == credentials.InFile); err != nil {
 		return session != nil, errors.Join(ErrPendingRevoke, err)
 	}
 

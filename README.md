@@ -48,11 +48,13 @@ that one sign-in: `hep gateway token` for Claude Code and Codex before 0.166, an
   present the same refresh token; `hep login`'s swap and `hep logout` hold the same lock.
 - Signing in again replaces the earlier sign-in and revokes it at the issuer, so a re-sign-in
   leaves no session behind. One the issuer does not confirm revoking is kept as
-  `session-<env>-revoke`, apart from the active sign-in, and revoked again at the next token
-  (within a 3-second budget), `hep login` or `hep logout`, which revokes the active sign-in
-  first. `hep login` refuses while the OS credential store cannot read the sign-in it would
-  replace; with `--allow-file-storage` it goes on only when hep never kept the sign-in there
-  (the non-secret marker `~/.config/hep/credentials/session-<env>.keyring` is absent).
+  `session-<env>-revoke` (with its issuer, to which alone it goes, and its sign-in, never
+  revoked while still active), apart from the active sign-in, and revoked again at the next
+  token (within a 3-second budget), `hep login` or `hep logout`, which revokes the active
+  sign-in first. `hep login` refuses while the OS credential store cannot read the sign-in it
+  would replace, or that list; with `--allow-file-storage` it goes on only when hep never kept
+  them there (the non-secret markers `~/.config/hep/credentials/session-<env>.keyring` and
+  `session-<env>-revoke.keyring` are absent).
 - hep keeps the sign-in in the credential store as `session-<env>` (refresh token, who, which
   workspace, which products it grants) and each product's last access token as
   `session-<env>-<product>`. Without an OS credential store pass `--allow-file-storage`.

@@ -43,11 +43,14 @@ rotating refresh token, and one access token per audience, minted with RFC 8707 
    `invalid_grant` ends the sign-in: hep deletes it.
 
 6. **A new sign-in revokes the one it replaces** (`/oauth/revoke`), while holding the lock. One
-   the issuer does not confirm is recorded first in its own secret (`session-<env>-revoke`), so
-   ending the active sign-in never drops it, and revoked again under the lock at the next mint
-   (one 3-second budget for all), login or logout (after the active sign-in). A credential store
-   that does not answer may be locked: login then refuses, unless file storage is opted in and
-   hep never kept the sign-in there (no `session-<env>.keyring` marker).
+   the issuer does not confirm is recorded first in its own secret (`session-<env>-revoke`, with
+   its issuer and sign-in ID), so ending the active sign-in never drops it, and revoked again
+   under the lock at the next mint (one 3-second budget for all), login or logout (after the
+   active sign-in); only to its own issuer, and never while it is still the active sign-in (its
+   replacement was not stored). A credential store that does not answer may be locked: login
+   then refuses, unless file storage is opted in and hep never kept the sign-in or the list
+   there (no `session-<env>.keyring` or `session-<env>-revoke.keyring` marker, each written on
+   every keychain save of its secret and removed once the keychain confirmed it gone).
 
 7. **Products choose the credential with `--auth`.** `hep gateway token --auth login` serves the
    Gateway's `hepg-data` tokens; `hep install hepm` defaults to `--auth login`, and its harness

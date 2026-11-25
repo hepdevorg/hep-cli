@@ -3,13 +3,16 @@ package gateway
 import (
 	"context"
 	"errors"
+	"fmt"
 	"os"
 	"path/filepath"
+	"slices"
 	"time"
 
 	"github.com/bytedance/sonic"
 
 	"github.com/hepdevorg/hep-cli/internal/credentials"
+	"github.com/hepdevorg/hep-cli/internal/exit"
 )
 
 // Sign-ins a new `hep login` replaced are revoked at the issuer (accounts ADR 0014). One
@@ -21,10 +24,22 @@ import (
 // what a harness waits for its helper; what is left is kept for later.
 const mintRevokeBudget = 3 * time.Second
 
-// revokeList is the stored list of replaced sign-ins' refresh tokens.
+// revokeVersion is the stored list's schema version.
+const revokeVersion = 1
+
+// pendingRevoke is one replaced sign-in still to revoke: its refresh token, the issuer it
+// goes to (no other), and the sign-in's ID, which is never revoked while it is still the
+// active one (a replacement that was never stored).
+type pendingRevoke struct {
+	Token  string `json:"token"`
+	Issuer string `json:"issuer"`
+	SignIn string `json:"sign_in"`
+}
+
+// revokeList is the stored list of replaced sign-ins still to revoke.
 type revokeList struct {
-	Tokens  []string `json:"tokens"`
-	Version int      `json:"version"`
+	Entries []pendingRevoke `json:"entries"`
+	Version int             `json:"version"`
 }
 
 // RevokeName is the credential store name of the environment's replaced sign-ins the issuer
@@ -32,16 +47,23 @@ type revokeList struct {
 func (p Profile) RevokeName() string { return p.SessionName() + "-revoke" }
 
 // loadRevokes reads the replaced sign-ins still to revoke; inFile reports whether they are
-// in hep's private file (where they are saved again).
-func (s *Service) loadRevokes(profile Profile) (tokens []string, inFile bool, _ error) {
+// in hep's private file (where they are saved again). A list the OS credential store may
+// hold but cannot read now is an error: writing one beside it would shadow it.
+func (s *Service) loadRevokes(profile Profile) (entries []pendingRevoke, inFile bool, _ error) {
 	body, location, err := s.Store.Load(profile.RevokeName())
 	if errors.Is(err, credentials.ErrNotFound) {
 		return nil, false, nil
 	}
 
-	// No OS credential store, and hep never used one here (no marker): no list can be in it.
-	if errors.Is(err, credentials.ErrUnavailable) && !s.Store.KeyringAvailable() && !s.keyringMarked(profile) {
+	// No OS credential store, and hep never kept the list in one here (no marker).
+	if errors.Is(err, credentials.ErrUnavailable) && !s.Store.KeyringAvailable() &&
+		!s.keyringMarked(profile.RevokeName()) {
 		return nil, true, nil
+	}
+
+	if errors.Is(err, credentials.ErrUnavailable) {
+		return nil, false, exit.With(exit.Blocked, fmt.Errorf("hep cannot read its list of earlier sign-ins "+
+			"still to sign out, which a new one would shadow; unlock the OS credential store first: %w", err))
 	}
 
 	if err != nil {
@@ -53,106 +75,133 @@ func (s *Service) loadRevokes(profile Profile) (tokens []string, inFile bool, _ 
 
 // decodeRevokes reads a stored list; an unreadable one holds nothing hep could revoke, and
 // is replaced.
-func decodeRevokes(body []byte) []string {
+func decodeRevokes(body []byte) []pendingRevoke {
 	var list revokeList
-	if sonic.Unmarshal(body, &list) != nil || list.Version != sessionVersion {
+	if sonic.Unmarshal(body, &list) != nil || list.Version != revokeVersion {
 		return nil
 	}
 
-	return list.Tokens
+	return list.Entries
 }
 
-func (s *Service) saveRevokes(profile Profile, tokens []string, allowFile bool) error {
-	if len(tokens) == 0 {
-		if err := s.Store.Delete(profile.RevokeName()); err != nil && !errors.Is(err, credentials.ErrNotFound) {
-			return err
+// saveRevokes stores entries (none: deletes the list), marking (or, once the OS credential
+// store confirmed it holds none, unmarking) the list's place in that store.
+func (s *Service) saveRevokes(profile Profile, entries []pendingRevoke, allowFile bool) error {
+	name := profile.RevokeName()
+
+	if len(entries) == 0 {
+		err := s.Store.Delete(name)
+		if errors.Is(err, credentials.ErrNotFound) {
+			err = nil
 		}
 
-		return nil
+		if err == nil && s.Store.KeyringAvailable() {
+			err = s.unmarkKeyring(name)
+		}
+
+		return err
 	}
 
-	body, err := sonic.ConfigStd.Marshal(revokeList{Version: sessionVersion, Tokens: tokens})
+	body, err := sonic.ConfigStd.Marshal(revokeList{Version: revokeVersion, Entries: entries})
 	if err != nil {
 		return err
 	}
 
-	_, err = s.Store.Save(profile.RevokeName(), body, allowFile)
+	location, err := s.Store.Save(name, body, allowFile)
+	if err == nil && location == credentials.InKeyring && !s.keyringMarked(name) {
+		err = s.markKeyring(name)
+	}
 
 	return err
 }
 
-// keepForRevoke records token among the sign-ins to revoke.
-func (s *Service) keepForRevoke(profile Profile, token string, allowFile bool) error {
-	tokens, inFile, err := s.loadRevokes(profile)
+// keepForRevoke records previous, a sign-in about to be replaced, among those to revoke.
+func (s *Service) keepForRevoke(profile Profile, previous *Session, allowFile bool) error {
+	entries, inFile, err := s.loadRevokes(profile)
 	if err != nil {
 		return err
 	}
 
-	return s.saveRevokes(profile, append(tokens, token), allowFile || inFile)
-}
-
-// revokePending revokes the recorded replaced sign-ins within budget, all of them sharing
-// it, and keeps the ones the issuer did not confirm or budget left untried.
-func (s *Service) revokePending(ctx context.Context, profile Profile, budget time.Duration, allowFile bool) error {
-	tokens, inFile, err := s.loadRevokes(profile)
-	if err != nil || len(tokens) == 0 {
-		return err
+	if slices.ContainsFunc(entries, func(e pendingRevoke) bool { return e.Token == previous.RefreshToken }) {
+		return nil
 	}
 
-	allowFile = allowFile || inFile
+	return s.saveRevokes(profile, append(entries, pendingRevoke{
+		Token: previous.RefreshToken, Issuer: previous.Issuer, SignIn: previous.ID,
+	}), allowFile || inFile)
+}
+
+// revokePending revokes the recorded replaced sign-ins of this issuer within budget, all of
+// them sharing it, and keeps the ones the issuer did not confirm, budget left untried,
+// another issuer's, and the active sign-in active (its replacement was never stored).
+func (s *Service) revokePending(
+	ctx context.Context,
+	profile Profile,
+	active string,
+	budget time.Duration,
+	allowFile bool,
+) error {
+	entries, inFile, err := s.loadRevokes(profile)
+	if err != nil || len(entries) == 0 {
+		return err
+	}
 
 	ctx, cancel := context.WithTimeout(context.WithoutCancel(ctx), budget)
 	defer cancel()
 
 	var (
-		left []string
+		left []pendingRevoke
 		errs []error
 	)
 
-	for i, token := range tokens {
-		if err = ctx.Err(); err != nil {
-			left, errs = append(left, tokens[i:]...), append(errs, err)
+	for _, entry := range entries {
+		if entry.Issuer != profile.Issuer || entry.SignIn == active || ctx.Err() != nil {
+			left = append(left, entry)
 
-			break
+			continue
 		}
 
-		if err = s.revoke(ctx, profile, HepClient, token); err != nil {
-			left, errs = append(left, token), append(errs, err)
+		if err = s.revoke(ctx, profile, HepClient, entry.Token); err != nil {
+			left, errs = append(left, entry), append(errs, err)
 		}
 	}
 
-	if len(left) < len(tokens) {
-		errs = append(errs, s.saveRevokes(profile, left, allowFile))
+	if err = ctx.Err(); err != nil {
+		errs = append(errs, err)
+	}
+
+	if len(left) < len(entries) {
+		errs = append(errs, s.saveRevokes(profile, left, allowFile || inFile))
 	}
 
 	return errors.Join(errs...)
 }
 
-// keyringMarker is a non-secret file hep writes whenever it stores the environment's
-// sign-in in the OS credential store: then a credential store that does not answer may be
-// locked, not absent, and may hold a sign-in a new one must not shadow unrevoked.
-func (s *Service) keyringMarker(profile Profile) string {
-	return filepath.Join(s.Dir, "credentials", profile.SessionName()+".keyring")
+// keyringMarker is a non-secret file hep writes whenever it stores the secret name in the
+// OS credential store: then a credential store that does not answer may be locked, not
+// absent, and may hold that secret, which a file must not shadow.
+func (s *Service) keyringMarker(name string) string {
+	return filepath.Join(s.Dir, "credentials", name+".keyring")
 }
 
-// markKeyring records that the sign-in is in the OS credential store.
-func (s *Service) markKeyring(profile Profile) error {
-	return credentials.WritePrivateFile(s.keyringMarker(profile), nil)
+// markKeyring records that the secret name is in the OS credential store.
+func (s *Service) markKeyring(name string) error {
+	return credentials.WritePrivateFile(s.keyringMarker(name), nil)
 }
 
 // unmarkKeyring forgets the marker once the OS credential store answered that it holds no
-// sign-in.
-func (s *Service) unmarkKeyring(profile Profile) error {
-	if err := os.Remove(s.keyringMarker(profile)); err != nil && !errors.Is(err, os.ErrNotExist) {
+// secret name.
+func (s *Service) unmarkKeyring(name string) error {
+	if err := os.Remove(s.keyringMarker(name)); err != nil && !errors.Is(err, os.ErrNotExist) {
 		return err
 	}
 
 	return nil
 }
 
-// keyringMarked reports whether a sign-in may be in the OS credential store.
-func (s *Service) keyringMarked(profile Profile) bool {
-	_, err := os.Lstat(s.keyringMarker(profile))
+// keyringMarked reports whether the secret name may be in the OS credential store.
+func (s *Service) keyringMarked(name string) bool {
+	_, err := os.Lstat(s.keyringMarker(name))
 
 	return !errors.Is(err, os.ErrNotExist)
 }

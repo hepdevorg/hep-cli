@@ -139,12 +139,16 @@ type bridge struct {
 	// subscriptions are the harness's resources/subscribe requests by URI, restored in a
 	// reopened session.
 	subscriptions *xsync.Map[string, []byte]
-	version       atomic.Pointer[string] // negotiated by initialize
-	cancel        context.CancelCauseFunc
-	mem           *budget
-	wg            sync.WaitGroup // every goroutine but the reader and writer
-	calls         sync.WaitGroup // the requests in flight
-	listening     atomic.Bool
+	// subscriptionsChanged counts accepted subscription changes, so a reopen sees one
+	// made while it ran; requestIDs numbers the bridge's own requests.
+	subscriptionsChanged atomic.Uint64
+	requestIDs           atomic.Uint64
+	version              atomic.Pointer[string] // negotiated by initialize
+	cancel               context.CancelCauseFunc
+	mem                  *budget
+	wg                   sync.WaitGroup // every goroutine but the reader and writer
+	calls                sync.WaitGroup // the requests in flight
+	listening            atomic.Bool
 }
 
 // call is one cancellable request in flight; its entry in inflight is compared by pointer.
