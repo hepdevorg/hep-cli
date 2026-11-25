@@ -216,7 +216,8 @@ func startWith(
 	}()
 
 	t.Cleanup(func() {
-		if err := r.finish(); err != nil && !errors.Is(err, mcpbridge.ErrSessionExpired) {
+		if err := r.finish(); err != nil && !errors.Is(err, mcpbridge.ErrSessionExpired) &&
+			!errors.Is(err, mcpbridge.ErrCredentialChanged) {
 			t.Errorf("Serve = %v", err)
 		}
 	})

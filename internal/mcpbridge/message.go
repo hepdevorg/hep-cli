@@ -19,19 +19,22 @@ const (
 
 // Fixed messages of the JSON-RPC errors the bridge writes. They never carry a server body.
 const (
-	msgRefused        = "hepos refused the credential; run `hep install` again or check `hep status`"
-	msgSignedOut      = "hep has no usable hepos credential; run `hep install` again or check `hep status`"
-	msgUnreachable    = "hep could not reach hepos"
-	msgSessionExpired = "the hepos MCP session expired; restart the MCP server"
-	msgStreamClosed   = "hepos closed the stream before it answered"
-	msgUnresumable    = "hepos closed the stream before it answered, and it cannot be resumed"
-	msgToolsStale     = "the hepos credential changed since this tool was listed; list the tools again, then retry"
-	msgParamTooLarge  = "an argument hepos wants as an Mcp-Param header is over 8 KiB, or an integer of over 20 digits"
-	msgUnexpectedType = "hepos answered with an unexpected content type"
-	msgTooLarge       = "message refused: over 4 MiB"
-	msgAnswerTooLarge = "hepos's answer is over 16 MiB, or hep holds too many large answers at once"
-	msgBusy           = "hep is already forwarding 32 requests; retry once one of them finishes"
-	msgReopen         = "hep could not reopen the hepos MCP session under its renewed credential; retry, or restart the MCP server"
+	msgRefused          = "hepos refused the credential; run `hep install` again or check `hep status`"
+	msgSignedOut        = "hep has no usable hepos credential; run `hep install` again or check `hep status`"
+	msgUnreachable      = "hep could not reach hepos"
+	msgSessionExpired   = "the hepos MCP session expired; restart the MCP server"
+	msgStreamClosed     = "hepos closed the stream before it answered"
+	msgUnresumable      = "hepos closed the stream before it answered, and it cannot be resumed"
+	msgToolsStale       = "the hepos credential changed since this tool was listed; list the tools again, then retry"
+	msgParamTooLarge    = "an argument hepos wants as an Mcp-Param header is over 8 KiB, or an integer of over 20 digits"
+	msgUnexpectedType   = "hepos answered with an unexpected content type"
+	msgTooLarge         = "message refused: over 4 MiB"
+	msgAnswerTooLarge   = "hepos's answer is over 16 MiB, or hep holds too many large answers at once"
+	msgBusy             = "hep is already forwarding 32 requests; retry once one of them finishes"
+	msgReopen           = "hep could not reopen the hepos MCP session under its renewed credential; retry, or restart the MCP server"
+	msgStale            = "hep's hepos credential changed while this request was sent; retry"
+	msgPrincipalChanged = "hep's hepos sign-in changed (a new `hep login`, or another key); the MCP server stops: " +
+		"restart it to use the new one"
 )
 
 // cancelledMethod is the notification that cancels a request.
@@ -45,6 +48,8 @@ type message struct {
 	name      string            // Mcp-Name: params.name or params.uri
 	version   string            // params._meta["io.modelcontextprotocol/protocolVersion"]
 	key       string            // canonicalID(id), the request's inflight key
+	session   string            // the session of the attempt that got the answer
+	uri       string            // params.uri of resources/subscribe and unsubscribe
 	raw       []byte            // the line, without its terminator
 	id        json.RawMessage   // set for a request (a message with both id and method)
 	cancels   json.RawMessage   // params.requestId of notifications/cancelled
@@ -134,6 +139,8 @@ func parseMessage(raw []byte) message {
 		msg.name = str(params.Name)
 	case "resources/read":
 		msg.name = str(params.URI)
+	case "resources/subscribe", "resources/unsubscribe":
+		msg.uri = str(params.URI)
 	case cancelledMethod:
 		msg.cancels = params.RequestID
 	}

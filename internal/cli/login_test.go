@@ -144,7 +144,7 @@ func TestLoginRevokesThePreviousSignIn(t *testing.T) {
 	f.issuer.revokeStatus.Store(503)
 
 	_, stderr, code := f.run("", "login")
-	if code != 0 || !strings.Contains(stderr, "could not sign out the earlier sign-in") ||
+	if code != 0 || !strings.Contains(stderr, "did not confirm signing out the earlier sign-in; hep keeps it") ||
 		!strings.Contains(f.session(), f.issuer.refreshToken()) {
 		t.Fatalf("login with the revocation refused = %d, %q", code, stderr)
 	}

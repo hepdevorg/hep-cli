@@ -75,6 +75,11 @@ type fakeIssuer struct {
 	// onRefresh, when set, runs as each refresh arrives, before it is
 	// answered.
 	onRefresh atomic.Pointer[func()]
+	// revokeHangs makes revocation answer only when the client gives up.
+	revokeHangs atomic.Bool
+	// revokeStatusOf, when set, decides each revocation's answer instead of
+	// revokeStatus (0: confirmed).
+	revokeStatusOf atomic.Pointer[func() int64]
 }
 
 const (
@@ -170,7 +175,18 @@ func (i *fakeIssuer) serve(w http.ResponseWriter, r *http.Request) bool {
 		i.revokes.Add(1)
 		appendTo(&i.revoked, form.Get("token"))
 
-		if status := i.revokeStatus.Load(); status != 0 {
+		if i.revokeHangs.Load() {
+			<-r.Context().Done()
+
+			return true
+		}
+
+		status := i.revokeStatus.Load()
+		if decide := i.revokeStatusOf.Load(); decide != nil {
+			status = (*decide)()
+		}
+
+		if status != 0 {
 			w.WriteHeader(int(status))
 
 			return true
@@ -387,6 +403,11 @@ func (f *fixture) session() string { return f.ring.secrets[credentials.Service+"
 // when none.
 func (f *fixture) cachedToken(id string) string {
 	return f.ring.secrets[credentials.Service+"/session-qa-"+id]
+}
+
+// pendingRevoke is hep's record of replaced sign-ins still to revoke for qa, "" when none.
+func (f *fixture) pendingRevoke() string {
+	return f.ring.secrets[credentials.Service+"/session-qa-revoke"]
 }
 
 // shift moves the clock of hep and of the issuer by d from now.

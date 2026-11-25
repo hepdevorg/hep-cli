@@ -23,6 +23,11 @@ var (
 	// errRebound: the request belongs to the session of an earlier credential (a DELETE of
 	// it, or the resumption of one of its streams), which the new one cannot reach.
 	errRebound = errors.New("the session belongs to an earlier credential")
+	// errStale: the credential is older than the one the session was opened under, even
+	// when asked for again; sending it with that session would mismatch.
+	errStale = errors.New("the credential is older than the session's")
+	// errPrincipalChanged: the credential acts for another principal than Serve's first.
+	errPrincipalChanged = errors.New("the credential acts for another principal")
 )
 
 // boundSession is the session id and the generation of the credential that opened it.
@@ -44,7 +49,7 @@ type rebind struct {
 type sessionMode int
 
 const (
-	// sessionAsIs sends the current session whatever opened it (initialize).
+	// sessionAsIs sends the current session when its credential's (initialize).
 	sessionAsIs sessionMode = iota
 	// sessionReopen reopens the session first under the request's credential.
 	sessionReopen
@@ -69,16 +74,21 @@ func (b *bridge) bind(id string, gen uint64) {
 	}
 }
 
-// sessionFor is the session a request sent with cred carries, reopening it first (once
-// for every request under cred) when an earlier credential opened it.
+// sessionFor is the session a request sent with cred carries: only one opened under that
+// very credential. It reopens it first (once for every request under cred) when an earlier
+// credential opened it; a credential older than the session's is errStale.
 func (b *bridge) sessionFor(ctx context.Context, cred Credential, mode sessionMode) (string, error) {
 	current := b.session.Load()
 
 	switch {
 	case current == nil:
 		return "", nil
-	case mode == sessionAsIs || cred.Generation <= current.gen:
+	case cred.Generation == current.gen:
 		return current.id, nil
+	case mode == sessionAsIs:
+		return "", nil
+	case cred.Generation < current.gen:
+		return "", errStale
 	case mode == sessionBound:
 		return "", errRebound
 	}
@@ -94,8 +104,11 @@ func (b *bridge) sessionFor(ctx context.Context, cred Credential, mode sessionMo
 			}
 		}
 
-		if current = b.session.Load(); current.gen >= cred.Generation {
+		switch current = b.session.Load(); {
+		case current.gen == cred.Generation:
 			return current.id, nil
+		case current.gen > cred.Generation:
+			return "", errStale
 		}
 
 		next := &rebind{gen: cred.Generation, done: make(chan struct{})}
@@ -149,7 +162,7 @@ func (b *bridge) reopen(ctx context.Context, cred Credential) (string, error) {
 
 	drain(resp)
 
-	if resp.StatusCode < 200 || resp.StatusCode > 299 {
+	if resp.StatusCode < 200 || resp.StatusCode > 299 || !b.restoreSubscriptions(ctx, cred, session) {
 		return "", errReopen
 	}
 
@@ -160,6 +173,41 @@ func (b *bridge) reopen(ctx context.Context, cred Credential) (string, error) {
 
 // initializedNotification ends a reopened session's initialization.
 const initializedNotification = `{"jsonrpc":"2.0","method":"notifications/initialized"}`
+
+// track records the harness's resource subscriptions the server accepted (msg answered
+// 2xx), which a reopened session must carry again.
+func (b *bridge) track(msg *message) {
+	switch {
+	case msg.uri == "":
+	case msg.method == "resources/subscribe":
+		b.subscriptions.Store(msg.uri, bytes.Clone(msg.raw))
+	case msg.method == "resources/unsubscribe":
+		b.subscriptions.Delete(msg.uri)
+	}
+}
+
+// restoreSubscriptions sends the harness's subscriptions again in session; the answers
+// are the bridge's. It reports whether the server accepted every one.
+func (b *bridge) restoreSubscriptions(ctx context.Context, cred Credential, session string) bool {
+	ok := true
+
+	b.subscriptions.Range(func(_ string, raw []byte) bool {
+		resp, err := b.post(ctx, cred, raw, session)
+		if err != nil {
+			ok = false
+
+			return false
+		}
+
+		drain(resp)
+
+		ok = resp.StatusCode >= 200 && resp.StatusCode <= 299
+
+		return ok
+	})
+
+	return ok
+}
 
 // post sends body under cred within session (none: "").
 func (b *bridge) post(ctx context.Context, cred Credential, body []byte, session string) (*http.Response, error) {

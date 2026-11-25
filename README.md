@@ -47,9 +47,12 @@ that one sign-in: `hep gateway token` for Claude Code and Codex before 0.166, an
   storing the successor, and reads the sign-in again after taking it, so two harnesses never
   present the same refresh token; `hep login`'s swap and `hep logout` hold the same lock.
 - Signing in again replaces the earlier sign-in and revokes it at the issuer, so a re-sign-in
-  leaves no session behind; one the issuer does not confirm revoking stays recorded and is
-  revoked again at the next token, sign-in or `hep logout`. `hep login` refuses while the OS
-  credential store cannot read the sign-in it would replace.
+  leaves no session behind. One the issuer does not confirm revoking is kept as
+  `session-<env>-revoke`, apart from the active sign-in, and revoked again at the next token
+  (within a 3-second budget), `hep login` or `hep logout`, which revokes the active sign-in
+  first. `hep login` refuses while the OS credential store cannot read the sign-in it would
+  replace; with `--allow-file-storage` it goes on only when hep never kept the sign-in there
+  (the non-secret marker `~/.config/hep/credentials/session-<env>.keyring` is absent).
 - hep keeps the sign-in in the credential store as `session-<env>` (refresh token, who, which
   workspace, which products it grants) and each product's last access token as
   `session-<env>-<product>`. Without an OS credential store pass `--allow-file-storage`.
@@ -99,7 +102,10 @@ endpoint and adds the credential its configuration names. In login mode (the def
 `hepm-data` access token minted from hep's sign-in (`hep login`; installing in a terminal
 without one signs in), renewed before it expires and after hepm refuses one (concurrent
 refusals renew once). hepm binds an MCP session to the token that opened it, so under a renewed
-token the server first reopens the session with the harness's own `initialize`. A product the
+token of the same sign-in the server first reopens the session with the harness's own
+`initialize` and resource subscriptions; a stream of the old session is not resumed. After a
+new `hep login` (perhaps to another workspace) the server answers the next request with an
+error and stops, and the harness starts it again under the new sign-in. A product the
 sign-in does not grant is answered with that message and `hep login`. In key mode it is
 hepm's own `hep-v1-` key, stored as `hepm-<env>` (the Gateway's is `gateway-<env>`):
 `hep install hepm --auth key` asks for it (make one at https://app.mcp.qa.hep.dev on QA) or

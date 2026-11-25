@@ -99,11 +99,10 @@ func (r *gatewayRun) signIn(ctx context.Context, allowFile bool) (*gateway.Signe
 		fmt.Fprintln(r.errOut(), "hep: the sign-in is in a private mode-0600 file (no OS credential store).")
 	}
 
-	// The replaced sign-in lingers in the account's list of signed-in
-	// devices until it ends.
+	// The replaced sign-in stays recorded and is revoked again later.
 	if signedIn.RevokeErr != nil {
-		fmt.Fprintln(r.errOut(), "hep: warning: could not sign out the earlier sign-in, which ends after 7 days "+
-			"unused (or sign it out in the account console): "+signedIn.RevokeErr.Error())
+		fmt.Fprintln(r.errOut(), "hep: warning: the issuer did not confirm signing out the earlier sign-in; hep "+
+			"keeps it and tries again at the next token, `hep login` or `hep logout`: "+signedIn.RevokeErr.Error())
 	}
 
 	return signedIn, nil

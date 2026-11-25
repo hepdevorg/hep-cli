@@ -223,7 +223,8 @@ func TestHepmUninstallLogoutWithoutKeyring(t *testing.T) {
 }
 
 // TestLoginKeepsTheUnrevokedSignIn: a replaced sign-in the issuer did not confirm signing
-// out stays recorded with the new one and is signed out under the lock of the next mint.
+// out stays recorded apart from the new one and is signed out under the lock of the next
+// mint.
 func TestLoginKeepsTheUnrevokedSignIn(t *testing.T) {
 	t.Parallel()
 
@@ -236,7 +237,8 @@ func TestLoginKeepsTheUnrevokedSignIn(t *testing.T) {
 	f.issuer.revokeStatus.Store(503)
 	f.login()
 
-	if !strings.Contains(f.session(), `"pending_revoke":["`+previous+`"]`) {
+	if !strings.Contains(f.pendingRevoke(), `"tokens":["`+previous+`"]`) ||
+		strings.Contains(f.session(), `"`+previous+`"`) {
 		t.Fatal("the replaced sign-in the issuer did not sign out was dropped")
 	}
 
@@ -248,7 +250,7 @@ func TestLoginKeepsTheUnrevokedSignIn(t *testing.T) {
 	}
 
 	if revoked := listOf(&f.issuer.revoked); revoked[len(revoked)-1] != previous ||
-		strings.Contains(f.session(), "pending_revoke") {
+		f.pendingRevoke() != "" {
 		t.Fatalf("the replaced sign-in was not signed out on the next mint: %q", revoked)
 	}
 }

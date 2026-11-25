@@ -2,6 +2,8 @@ package cli
 
 import (
 	"context"
+	"crypto/sha256"
+	"encoding/hex"
 	"errors"
 	"fmt"
 	"io"
@@ -155,13 +157,17 @@ func (p mcpProduct) serve(ctx context.Context, run *gatewayRun, auth string) err
 
 	// The credential hep hands the bridge, with its generation: a new one each
 	// time the credential turns out to have changed, so what the bridge learnt
-	// with the old one is not used with the new one.
+	// with the old one is not used with the new one. Its principal is the
+	// sign-in that minted it (or a digest of the key): the bridge never takes
+	// another sign-in's token (perhaps of another workspace) into its session.
 	var cached atomic.Pointer[heldCredential]
 
-	publish := func(token string, expires time.Time) mcpbridge.Credential {
+	publish := func(token, principal string, expires time.Time) mcpbridge.Credential {
 		for {
 			current := cached.Load()
-			next := &heldCredential{expires: expires, Credential: mcpbridge.Credential{Token: token, Generation: 1}}
+			next := &heldCredential{expires: expires, Credential: mcpbridge.Credential{
+				Token: token, Principal: principal, Generation: 1,
+			}}
 
 			if current != nil {
 				if current.Token == token {
@@ -206,7 +212,7 @@ func (p mcpProduct) serve(ctx context.Context, run *gatewayRun, auth string) err
 				return mcpbridge.Credential{}, err
 			}
 
-			return publish(minted.Access.Token, minted.Access.ExpiresAt), nil
+			return publish(minted.Access.Token, minted.Session.ID, minted.Access.ExpiresAt), nil
 		}
 
 		key, _, err := run.service.Store.Load(run.key.credential)
@@ -219,7 +225,9 @@ func (p mcpProduct) serve(ctx context.Context, run *gatewayRun, auth string) err
 			return mcpbridge.Credential{}, err
 		}
 
-		return publish(string(key), time.Time{}), nil
+		digest := sha256.Sum256(key)
+
+		return publish(string(key), "key:"+hex.EncodeToString(digest[:]), time.Time{}), nil
 	}
 
 	// Fail before the harness's first message when there is no credential.
@@ -227,13 +235,19 @@ func (p mcpProduct) serve(ctx context.Context, run *gatewayRun, auth string) err
 		return err
 	}
 
-	return mcpbridge.Serve(ctx, mcpbridge.Config{
+	err := mcpbridge.Serve(ctx, mcpbridge.Config{
 		Endpoint:  p.endpoint(run.profile),
 		HTTP:      client,
 		Token:     token,
 		UserAgent: "hep/" + version.Current().Version,
 		Log:       run.errOut(),
 	}, run.env.input(), run.out())
+	if errors.Is(err, mcpbridge.ErrCredentialChanged) {
+		return exit.With(exit.Auth, errors.New("hep's hepos sign-in changed while the MCP server ran; the "+
+			"harness starts it again with the new one"))
+	}
+
+	return err
 }
 
 // ---------------------------------------------------------------- install

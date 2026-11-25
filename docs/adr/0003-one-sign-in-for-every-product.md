@@ -42,13 +42,25 @@ rotating refresh token, and one access token per audience, minted with RFC 8707 
    audiences, and tells the person to run `hep login` once the product is turned on.
    `invalid_grant` ends the sign-in: hep deletes it.
 
-6. **A new sign-in revokes the one it replaces** (`/oauth/revoke`), while holding the lock.
+6. **A new sign-in revokes the one it replaces** (`/oauth/revoke`), while holding the lock. One
+   the issuer does not confirm is recorded first in its own secret (`session-<env>-revoke`), so
+   ending the active sign-in never drops it, and revoked again under the lock at the next mint
+   (one 3-second budget for all), login or logout (after the active sign-in). A credential store
+   that does not answer may be locked: login then refuses, unless file storage is opted in and
+   hep never kept the sign-in there (no `session-<env>.keyring` marker).
 
 7. **Products choose the credential with `--auth`.** `hep gateway token --auth login` serves the
    Gateway's `hepg-data` tokens; `hep install hepm` defaults to `--auth login`, and its harness
    configurations run `hep mcp serve --auth login`, which mints `hepm-data` tokens (with `mcp`)
    and mints a token it has not sent after a 401. Key mode keeps each product's own console key:
    the account API refuses `hep` tokens.
+
+8. **One MCP server, one sign-in.** hepm binds an MCP session to the bearer that opened it. Under
+   a token rotated within the same sign-in the bridge reopens the session first (initialize,
+   initialized, the harness's resource subscriptions) and never resumes the old session's
+   streams. A token of another sign-in (a new `hep login`, perhaps to another workspace, or
+   another key) is never sent: the request is answered with an error and the server stops, so
+   the harness starts it again.
 
 ## Consequences
 

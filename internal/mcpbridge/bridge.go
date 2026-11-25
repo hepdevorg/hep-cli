@@ -37,13 +37,21 @@ const (
 // restarts the MCP server to open a new one.
 var ErrSessionExpired = errors.New("the hepos MCP session expired")
 
+// ErrCredentialChanged ends Serve when the token source gives a credential of another
+// principal (a new sign-in, another workspace or key): what the bridge holds belongs to the
+// first one, so the harness restarts the MCP server rather than continue under the other.
+var ErrCredentialChanged = errors.New("hep's hepos credential changed to another sign-in")
+
 var errOutput = errors.New("writing to the harness failed")
 
 // Credential is a bearer credential (without "Bearer ") and its generation. The token source
 // gives a new, higher generation whenever it publishes a different token, and only then:
-// what the bridge learns from the server holds for one generation.
+// what the bridge learns from the server holds for one generation. Principal names whom the
+// credential acts for (one sign-in, one key): a token rotated within it keeps it, and the
+// bridge serves one principal only.
 type Credential struct {
 	Token      string
+	Principal  string
 	Generation uint64
 }
 
@@ -127,12 +135,16 @@ type bridge struct {
 	session    atomic.Pointer[boundSession]
 	initialize atomic.Pointer[[]byte] // the harness's initialize request, to reopen a session
 	rebinding  atomic.Pointer[rebind] // the reopening of the session in progress, if any
-	version    atomic.Pointer[string] // negotiated by initialize
-	cancel     context.CancelCauseFunc
-	mem        *budget
-	wg         sync.WaitGroup // every goroutine but the reader and writer
-	calls      sync.WaitGroup // the requests in flight
-	listening  atomic.Bool
+	principal  atomic.Pointer[string] // the principal of the first credential, which Serve keeps
+	// subscriptions are the harness's resources/subscribe requests by URI, restored in a
+	// reopened session.
+	subscriptions *xsync.Map[string, []byte]
+	version       atomic.Pointer[string] // negotiated by initialize
+	cancel        context.CancelCauseFunc
+	mem           *budget
+	wg            sync.WaitGroup // every goroutine but the reader and writer
+	calls         sync.WaitGroup // the requests in flight
+	listening     atomic.Bool
 }
 
 // call is one cancellable request in flight; its entry in inflight is compared by pointer.
@@ -181,15 +193,16 @@ func Serve(ctx context.Context, cfg Config, in io.Reader, out io.Writer) error {
 	defer stopCalls()
 
 	b := &bridge{
-		cfg:        cfg,
-		inputEnded: make(chan struct{}),
-		out:        make(chan output),
-		stop:       make(chan struct{}),
-		sem:        make(chan struct{}, maxInFlight),
-		inflight:   xsync.NewMap[string, *call](),
-		tools:      xsync.NewMap[string, learnedTool](),
-		cancel:     cancel,
-		mem:        &budget{limit: maxBufferedBytes},
+		cfg:           cfg,
+		inputEnded:    make(chan struct{}),
+		out:           make(chan output),
+		stop:          make(chan struct{}),
+		sem:           make(chan struct{}, maxInFlight),
+		inflight:      xsync.NewMap[string, *call](),
+		tools:         xsync.NewMap[string, learnedTool](),
+		subscriptions: xsync.NewMap[string, []byte](),
+		cancel:        cancel,
+		mem:           &budget{limit: maxBufferedBytes},
 	}
 
 	writerDone := make(chan struct{})
@@ -212,14 +225,16 @@ func Serve(ctx context.Context, cfg Config, in io.Reader, out io.Writer) error {
 	cancel(nil)
 	b.wg.Wait()
 
-	if !errors.Is(cause, ErrSessionExpired) {
+	// A session the server dropped, or one of another principal, is not closed.
+	ended := errors.Is(cause, ErrSessionExpired) || errors.Is(cause, ErrCredentialChanged)
+	if !ended {
 		b.closeSession(ctx)
 	}
 
 	close(b.stop)
 	<-writerDone
 
-	if errors.Is(cause, ErrSessionExpired) || errors.Is(cause, errOutput) {
+	if ended || errors.Is(cause, errOutput) {
 		return cause
 	}
 

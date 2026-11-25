@@ -116,6 +116,14 @@ func (b *bridge) credential(ctx context.Context, rejected uint64) (Credential, e
 		return Credential{}, errNoCredential
 	}
 
+	// Serve keeps the principal of its first credential: one of another (a new sign-in,
+	// perhaps of another workspace) never gets this session's requests, and the caller ends
+	// Serve (ErrCredentialChanged).
+	principal := cred.Principal
+	if !b.principal.CompareAndSwap(nil, &principal) && *b.principal.Load() != principal {
+		return Credential{}, errPrincipalChanged
+	}
+
 	return cred, nil
 }
 
@@ -155,7 +163,7 @@ func (b *bridge) forward(ctx context.Context, msg *message) bool {
 				return nil, err
 			}
 
-			msg.gen = gen
+			msg.gen, msg.session = gen, session
 
 			req.Header.Set("Content-Type", mediaJSON)
 			req.Header.Set("Accept", mediaJSON+", "+mediaSSE)
@@ -191,6 +199,11 @@ func (b *bridge) forward(ctx context.Context, msg *message) bool {
 		var refusal *Refusal
 
 		switch {
+		case errors.Is(err, errPrincipalChanged):
+			// Answered before Serve ends, which would drop the answer.
+			b.logf("hep mcp: %s: hep's hepos sign-in changed; the MCP server must restart", name)
+			b.fail(context.WithoutCancel(ctx), msg, codeCredential, msgPrincipalChanged)
+			b.cancel(ErrCredentialChanged)
 		case errors.Is(ctx.Err(), context.DeadlineExceeded):
 			b.logf("hep mcp: %s: hepos did not answer in time", name)
 		case ctx.Err() != nil:
@@ -200,6 +213,9 @@ func (b *bridge) forward(ctx context.Context, msg *message) bool {
 		case errors.Is(err, errNoCredential):
 			b.logf("hep mcp: %s: no usable hepos credential", name)
 			b.fail(ctx, msg, codeCredential, msgSignedOut)
+		case errors.Is(err, errStale):
+			b.logf("hep mcp: %s: the hepos credential changed while sending", name)
+			b.fail(ctx, msg, codeUpstream, msgStale)
 		case errors.Is(err, errReopen):
 			b.logf("hep mcp: %s: could not reopen the hepos session under the renewed credential", name)
 			b.fail(ctx, msg, codeUpstream, msgReopen)
@@ -228,6 +244,7 @@ func (b *bridge) forward(ctx context.Context, msg *message) bool {
 		b.logf("hep mcp: %s: hepos answered HTTP %d", name, status)
 		b.fail(ctx, msg, codeUpstream, fmt.Sprintf("hepos answered HTTP %d", status))
 	default:
+		b.track(msg)
 		b.relayAnswer(ctx, msg, resp)
 
 		return true
@@ -378,24 +395,32 @@ func (b *bridge) relayStream(ctx context.Context, msg *message, body io.ReadClos
 	}
 }
 
-// resume reopens msg's stream with GET and Last-Event-ID. again reports whether another try
-// could help.
+// resume reopens msg's stream with GET and Last-Event-ID, within the session and under the
+// credential generation of the attempt that opened it: a stream (and its event ids) belongs
+// to that session, so once either changed it is not resumed. again reports whether another
+// try could help.
 func (b *bridge) resume(ctx context.Context, msg *message, state *streamState) (answered, again, refused bool) {
 	get := b.getRequest(state.lastEventID, b.versionOf(msg))
+	gen, opened := msg.gen, msg.session
 
-	// The stream is the session's: under a renewed credential it is gone with it.
-	resp, session, err := b.send(ctx, sessionBound, func(ctx context.Context, gen uint64, session string) (
+	resp, session, err := b.send(ctx, sessionBound, func(ctx context.Context, attempt uint64, session string) (
 		*http.Request, error,
 	) {
-		msg.gen = gen
+		if attempt != gen || session != opened {
+			return nil, errRebound
+		}
 
-		return get(ctx, gen, session)
+		return get(ctx, attempt, session)
 	})
 	if err != nil {
+		if errors.Is(err, errPrincipalChanged) {
+			b.cancel(ErrCredentialChanged)
+		}
+
 		var refusal *Refusal
 
 		return false, ctx.Err() == nil && !errors.Is(err, errNoCredential) && !errors.Is(err, errRebound) &&
-			!errors.As(err, &refusal), false
+			!errors.Is(err, errPrincipalChanged) && !errors.As(err, &refusal), false
 	}
 
 	defer drain(resp)
@@ -541,6 +566,13 @@ func (b *bridge) listen(ctx context.Context) {
 
 			if errors.Is(err, errNoCredential) {
 				b.logf("hep mcp: standalone stream: no usable hepos credential")
+
+				return
+			}
+
+			if errors.Is(err, errPrincipalChanged) {
+				b.logf("hep mcp: standalone stream: hep's hepos sign-in changed; the MCP server must restart")
+				b.cancel(ErrCredentialChanged)
 
 				return
 			}
