@@ -156,6 +156,11 @@ func manifestDir(dir string) string { return filepath.Join(dir, "gateway") }
 // manifestPath is ~/.config/hep/gateway/install.json.
 func manifestPath(dir string) string { return filepath.Join(manifestDir(dir), "install.json") }
 
+// backupDir is ~/.config/hep/gateway/backups, where hep keeps the backups of
+// harness files: outside the directories it edits, where a project's backup
+// next to its settings could be committed.
+func backupDir(dir string) string { return filepath.Join(manifestDir(dir), "backups") }
+
 // lockPath is the lock every command that changes harness files holds.
 func lockPath(dir string) string { return filepath.Join(manifestDir(dir), "install.lock") }
 
@@ -209,33 +214,19 @@ func unlock(file *os.File) {
 	file.Close()
 }
 
-// privateManifestDir creates hep's gateway directory and keeps it a real
-// directory owned by this user with no group or other access, and the
-// manifest mode 0600.
+// privateManifestDir creates hep's gateway and backups directories and keeps
+// them real directories owned by this user with no group or other access,
+// and the manifest mode 0600.
 func privateManifestDir(dir string) error {
-	path := manifestDir(dir)
-	if _, err := makeDirs(path); err != nil {
-		return err
-	}
-
-	info, err := os.Lstat(path)
-	if err != nil {
-		return err
-	}
-
-	if !info.IsDir() || !ownedByMe(info) {
-		return exit.New(exit.Blocked, path+" must be a real directory owned by you")
-	}
-
-	if info.Mode().Perm()&0o077 != 0 {
-		if err = os.Chmod(path, info.Mode().Perm()&0o700); err != nil {
+	for _, path := range []string{manifestDir(dir), backupDir(dir)} {
+		if err := privateDir(path); err != nil {
 			return err
 		}
 	}
 
 	manifest := manifestPath(dir)
 
-	info, err = os.Lstat(manifest)
+	info, err := os.Lstat(manifest)
 	if errors.Is(err, fs.ErrNotExist) {
 		return nil
 	}
@@ -250,6 +241,29 @@ func privateManifestDir(dir string) error {
 
 	if info.Mode().Perm()&0o077 != 0 {
 		return os.Chmod(manifest, info.Mode().Perm()&0o600)
+	}
+
+	return nil
+}
+
+// privateDir creates path and keeps it a real directory owned by this user
+// with no group or other access.
+func privateDir(path string) error {
+	if _, err := makeDirs(path); err != nil {
+		return err
+	}
+
+	info, err := os.Lstat(path)
+	if err != nil {
+		return err
+	}
+
+	if !info.IsDir() || !ownedByMe(info) {
+		return exit.New(exit.Blocked, path+" must be a real directory owned by you")
+	}
+
+	if info.Mode().Perm()&0o077 != 0 {
+		return os.Chmod(path, info.Mode().Perm()&0o700)
 	}
 
 	return nil

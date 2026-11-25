@@ -579,7 +579,7 @@ func (m *Manifest) applyChange(dir string, install *Install, change *Change, now
 		// Only a person's file is backed up, once, and never a secret: a new
 		// file hep creates (O_EXCL), whose hash uninstall checks.
 		if record.Existed && record.Backup == "" && change.Existed && !change.Secret {
-			backup, err := backupName(change.Path, now)
+			backup, err := backupName(dir, change.Path, now)
 			if err != nil {
 				return err
 			}
@@ -682,7 +682,7 @@ func applyOne(change *Change, backup string) (created bool, err error) {
 	// A failed backup leaves no file of hep's: writeBackup creates its file
 	// exclusively and removes it on failure.
 	if backup != "" {
-		if err = writeBackup(backup, change.Before, change.Mode); err != nil {
+		if err = writeBackup(backup, change.Before); err != nil {
 			return false, fmt.Errorf("back up: %w", err)
 		}
 

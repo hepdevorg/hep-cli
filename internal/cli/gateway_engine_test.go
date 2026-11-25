@@ -246,7 +246,7 @@ func TestGatewayKeyChangeLeavesNoCopies(t *testing.T) {
 			t.Fatalf("%s holds a key after uninstall --logout", rel)
 		}
 
-		if strings.Contains(rel, ".hep-backup-") {
+		if strings.HasPrefix(rel, backupsDir+"/") {
 			t.Fatalf("uninstall left the backup %s", rel)
 		}
 	}
@@ -590,14 +590,20 @@ func TestGatewayAliasedFilesAreOneFile(t *testing.T) {
 	}
 }
 
-// backups lists the backups of rel.
+// backupsDir is where hep keeps the backups of harness files.
+const backupsDir = ".config/hep/gateway/backups"
+
+// backups lists the backups of rel: files in hep's backups directory named
+// after the hash of rel's path.
 func (f *fixture) backups(rel string) []string {
 	f.t.Helper()
+
+	prefix := backupsDir + "/" + sha(f.path(rel))[:16] + "-"
 
 	var found []string
 
 	for name := range f.snapshot() {
-		if strings.HasPrefix(name, rel+".hep-backup-") {
+		if strings.HasPrefix(name, prefix) {
 			found = append(found, name)
 		}
 	}
@@ -871,7 +877,7 @@ func TestGatewayTamperedBackupIsRefused(t *testing.T) {
 
 		for _, force := range []string{"--yes", "--force"} {
 			_, stderr, code := f.run("", "gateway", "uninstall", "--yes", force)
-			if code != int(exit.Conflict) || !strings.Contains(stderr, "hep-backup-") {
+			if code != int(exit.Conflict) || !strings.Contains(stderr, f.path(backups[0])) {
 				t.Fatalf("%s: uninstall %s over a tampered backup = %d, %q", tamper, force, code, stderr)
 			}
 		}
@@ -914,6 +920,38 @@ func (f *fixture) editManifest(edit func(*gateway.Manifest)) {
 	}
 
 	f.write(manifestFile, string(body))
+}
+
+// TestGatewayRestoresLegacyBackup: a manifest from before backups moved to
+// hep's backups directory names a backup next to the file; uninstall still
+// restores from it byte for byte and removes it.
+func TestGatewayRestoresLegacyBackup(t *testing.T) {
+	t.Parallel()
+
+	f := newFixture(t)
+	original := "{\n  // mine\n  \"theme\": \"dark\"\n}\n"
+	f.write(claudeSettings, original)
+	before := f.snapshot()
+
+	f.mustRun(testKey, "gateway", "install", "--yes", "--key-stdin", "--harness", "claude-code")
+
+	backups := f.backups(claudeSettings)
+	if len(backups) != 1 {
+		t.Fatalf("install took %q", backups)
+	}
+
+	legacy := claudeSettings + ".hep-backup-20260101T000000Z"
+	if err := os.Rename(f.path(backups[0]), f.path(legacy)); err != nil {
+		t.Fatal(err)
+	}
+
+	f.editManifest(func(manifest *gateway.Manifest) {
+		manifest.Installs["qa/claude-code"].Files[f.path(claudeSettings)].Backup = f.path(legacy)
+	})
+
+	f.mustRun("", "gateway", "uninstall", "--yes")
+
+	assertSame(t, before, withoutManifest(f.snapshot()), "uninstall from a legacy backup")
 }
 
 func sha(body string) string {
