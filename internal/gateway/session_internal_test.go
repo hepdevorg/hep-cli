@@ -259,6 +259,56 @@ func TestUnsyncedMarkerIsNotTrusted(t *testing.T) {
 	}
 }
 
+// TestUnsyncedMarkerFallsBackToTheFile: a rotated sign-in whose marker cannot be made
+// durable is kept in the private file when file storage is allowed (as for a file-backed
+// sign-in), never written to the keychain behind that marker, and never lost.
+func TestUnsyncedMarkerFallsBackToTheFile(t *testing.T) {
+	t.Parallel()
+
+	service, ring, profile := markedService(t)
+	credentialsDir := service.Dir + "/credentials"
+	first := &Session{Version: sessionVersion, ID: "a", RefreshToken: "rt-1"}
+
+	if location, err := service.saveSession(profile, first, false); err != nil || location != credentials.InKeyring {
+		t.Fatalf("first save = %q, %v", location, err)
+	}
+
+	delete(ring.seen, profile.SessionName())
+
+	// Without read permission the directory cannot be opened to sync.
+	if err := os.Chmod(credentialsDir, 0o300); err != nil { //nolint:gosec // G302: a directory that cannot sync.
+		t.Fatal(err)
+	}
+
+	t.Cleanup(func() {
+		if err := os.Chmod(credentialsDir, 0o700); err != nil { //nolint:gosec // G302: a private directory again.
+			t.Error(err)
+		}
+	})
+
+	// A later process rotates the refresh token while the marker it finds cannot sync.
+	later := &Service{Now: time.Now, Dir: service.Dir, Store: service.Store}
+	rotated := &Session{Version: sessionVersion, ID: "a", RefreshToken: "rt-2"}
+
+	location, err := later.saveSession(profile, rotated, true)
+	if err != nil || location != credentials.InFile {
+		t.Fatalf("save with file storage allowed = %q, %v; want the file", location, err)
+	}
+
+	if _, written := ring.seen[profile.SessionName()]; written {
+		t.Fatal("the sign-in reached the keychain behind a marker that may not survive a crash")
+	}
+
+	if err = os.Chmod(credentialsDir, 0o700); err != nil { //nolint:gosec // G302: a private directory again.
+		t.Fatal(err)
+	}
+
+	loaded, _, err := later.LoadSession(profile)
+	if err != nil || loaded == nil || loaded.RefreshToken != "rt-2" {
+		t.Fatalf("the rotated refresh token was lost: %+v, %v", loaded, err)
+	}
+}
+
 // TestKeychainMarkerBeforeTheWrite: the marker that a secret may be in the keychain exists
 // before the keychain holds it, for the sign-in and for the list of sign-ins to revoke.
 func TestKeychainMarkerBeforeTheWrite(t *testing.T) {

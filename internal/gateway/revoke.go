@@ -108,22 +108,27 @@ func (s *Service) saveRevokes(profile Profile, entries []pendingRevoke, allowFil
 // answers, and otherwise stores the secret in the private file only (so a
 // keychain that recovers in between never gets it unmarked); a marker found
 // in place is synced once per process before the first keychain write, since
-// an earlier sync of it may have failed.
+// an earlier sync of it may have failed. A marker that cannot be made durable
+// leaves the private file, when file storage is allowed (a file-backed
+// sign-in always is), so a rotated refresh token is never lost.
 func (s *Service) saveMarked(name string, secret []byte, allowFile bool) (credentials.Location, error) {
-	if s.keyringMarked(name) {
-		if err := s.syncMarker(name); err != nil {
+	var err error
+
+	switch {
+	case s.keyringMarked(name):
+		err = s.syncMarker(name)
+	case !s.Store.KeyringAvailable():
+		return s.Store.SaveFile(name, secret, allowFile)
+	default:
+		err = s.markKeyring(name)
+	}
+
+	if err != nil {
+		if !allowFile {
 			return "", err
 		}
 
-		return s.Store.Save(name, secret, allowFile)
-	}
-
-	if !s.Store.KeyringAvailable() {
 		return s.Store.SaveFile(name, secret, allowFile)
-	}
-
-	if err := s.markKeyring(name); err != nil {
-		return "", err
 	}
 
 	return s.Store.Save(name, secret, allowFile)
