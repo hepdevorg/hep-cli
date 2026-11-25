@@ -14,19 +14,17 @@ This is not the CLI of the archived `hepdevorg/hep` proof of concept.
 | Command | What it does |
 |---|---|
 | `hep version [--json]`, `hep --version` | The version, commit and platform of this build |
-| `hep install [product]` | Set up hepos products in your harnesses: without a product, pick them (in a terminal; `--yes` takes every one), then show what is installed. Products: `gateway` |
-| `hep status [--env]` | What hep installed, per product and harness (`--json`: one document keyed by product) |
-| `hep uninstall <product>` | Remove a product and restore what was there before |
-| `hep gateway install [--auth login\|key]` | Configure omp, Claude Code, Codex, OpenCode and Pi to use hepos Gateway (login mode by default) |
+| `hep install [product]` | Set up hepos products in your harnesses: without a product, pick them (in a terminal; `--yes` takes every one), then show what is installed. Products: `gateway` (omp, Claude Code, Codex, OpenCode and Pi; `--auth login\|key`, login by default), `hepm` |
+| `hep status [--env]` | What hep installed, per product and harness: each harness's version, its sign-in or key, the Gateway's `/v1/models` check, and drift (`--json`: one document keyed by product) |
+| `hep uninstall <product>` | Remove a product and restore what was there before (`hep uninstall gateway --logout` also signs out where possible; `hep uninstall hepm --logout` also deletes hepm's key) |
 | `hep gateway login`, `hep gateway logout` | Sign hep in to hepos (device code) for Claude Code and Codex before 0.166; sign it out |
-| `hep gateway status` | Each installed harness, its version, its sign-in or key, a `/v1/models` check, and drift |
-| `hep gateway uninstall [--logout]` | Remove hepos Gateway, restore what was there before, and sign out where possible |
 | `hep gateway token --harness <id> --auth login\|key` | Print an access token (login) or the key (key) for a harness's helper; the configuration names which (refuses a terminal) |
 | `hep approvals propose [DIR] [--policy ID] [--blocks HEP-1,…] [--pr N]` | Upload a capture bundle's missing artifacts and submit it as a revision; prints `{proposal_id, revision, verdict, console_url}` |
 | `hep approvals status ID [--revision R]` | A proposal, or one revision with its decisions, commit and covered paths |
 | `hep approvals wait ID --revision R [--timeout 10m]` | Wait for a decision on one revision (exit 0, 7, 8 or 9) |
 | `hep approvals check ID [--revision R]`, `hep approvals check --pr N [--repository …]` | Whether the current revision is approved for the local `HEAD` (exit 0, 7, 8, 9, or 3 with no linked proposal) |
 | `hep approvals withdraw ID` | Withdraw a proposal |
+| `hep mcp serve --server hepm` | The stdio MCP server harnesses start for hepos MCP Gateway; adds the stored key to each request |
 
 Every command accepts `--json` for one machine-readable JSON document on stdout; help stays
 text.
@@ -40,11 +38,47 @@ hep status --env qa
 ```
 
 `hep install` takes the products' shared flags (`--env`, `--harness`, `--yes`, `--dry-run`,
-`--force`, `--allow-file-storage`, and the Gateway's `--auth`, `--scope`, `--key-stdin`,
+`--force`, `--allow-file-storage`, `--key-stdin`, and the Gateway's `--auth`, `--scope`,
 `--make-default`, `--opencode-key-file`) and runs each picked product's installer in turn; a
-product whose changes you decline is skipped and the others go on. `hep install gateway` is
-`hep gateway install`, and `hep uninstall gateway` is `hep gateway uninstall`, flags included.
-With `--json`, name one product.
+product whose changes you decline is skipped and the others go on. With `--json`, name one
+product. Each product has its own key; `--key-stdin` reads one key per line from a pipe (never a
+terminal: there, leave it out and paste each key at the no-echo prompt), one for each picked
+product in picker order, all read and checked before any product runs.
+
+### hepos MCP Gateway (hepm)
+
+```sh
+hep install hepm --env qa --harness omp,claude-code,codex,opencode --yes --key-stdin < key.txt
+hep uninstall hepm --env qa            # keeps hepm's key
+hep uninstall hepm --env qa --logout   # also deletes it (refused while another harness still has hepm)
+```
+
+hepm serves your workspace's third-party MCP servers as one MCP server
+(`https://gw.mcp.qa.hep.dev/` on QA). `hep install hepm` adds it to each harness with an MCP client
+as a stdio server named `hepm-qa` (`hepm` on prod) that runs `hep mcp serve --env qa --server
+hepm` by hep's absolute path:
+
+| Harness | Where |
+|---|---|
+| omp | `<agent dir>/mcp.json` `mcpServers.hepm-qa` (with `cwd` your home, so one process serves every project) |
+| Claude Code | `~/.claude.json` (or `$CLAUDE_CONFIG_DIR/.claude.json`) `mcpServers.hepm-qa`, the user scope |
+| Codex | `$CODEX_HOME/config.toml` `[mcp_servers.hepm-qa]` |
+| OpenCode | `opencode.json` `mcp.hepm-qa` (`"type": "local"`) |
+| Pi (1.5.2 and later) | `<agent dir>/mcp.json` (`~/.pi/agent`, or `$PI_CODING_AGENT_DIR`) `mcpServers.hepm-qa`, as `pi mcp add` writes it |
+
+`hep mcp serve` bridges the harness's MCP messages (stdin and stdout) to
+hepm's Streamable HTTP endpoint and adds hepm's `hep-v1-` key from the credential store. hepm
+has its own key, stored as `hepm-<env>` (the Gateway's is `gateway-<env>`): `hep install hepm`
+asks for it (make one at https://app.mcp.qa.hep.dev on QA) or reads it with `--key-stdin`. The
+key stays in that process's memory and is never in a configuration file, an argument or its
+log, which names only methods and HTTP statuses. Files are backed up and restored as for the
+Gateway; the Gateway's and hepm's values share Codex's `config.toml` and each uninstall removes
+only its own. hep writes Claude Code's `.claude.json` only while holding Claude Code's own lock
+(`.claude.json.lock`, as Claude Code does, refreshed while hep holds it and checked again right
+before the file is replaced), so neither overwrites the other's change; when Claude Code keeps
+that lock for 10 s, or the lock changes under hep, hep gives up without writing. A lock nobody
+has refreshed for 10 s is never broken: hep stops and asks you to quit Claude Code and remove the
+empty `.claude.json.lock` directory.
 
 ### Exit codes
 
@@ -75,8 +109,8 @@ terminal.
 ### hepos Gateway (login mode, the default)
 
 ```sh
-hep gateway install --env qa                       # pick harnesses
-hep gateway install --env qa --harness omp,pi,opencode,codex,claude-code --yes
+hep install gateway --env qa                       # pick harnesses
+hep install gateway --env qa --harness omp,pi,opencode,codex,claude-code --yes
 hep gateway login --env qa                         # hep's own sign-in (Claude Code, Codex < 0.166)
 ```
 
@@ -88,7 +122,7 @@ file:
   `/login hep-qa`. OpenCode gets the plugin in
   `${OPENCODE_CONFIG_DIR:-~/.config/opencode}/plugins/hepos-gateway-<provider>/`; sign in with
   `/connect`. The extensions report their sign-in (no tokens) to
-  `~/.config/hep/gateway/sessions/<harness>-<env>-<hash of the extension dir>.json`, which `hep gateway status`
+  `~/.config/hep/gateway/sessions/<harness>-<env>-<hash of the extension dir>.json`, which `hep status`
   shows as "last reported by the extension".
 - Codex 0.166 and later sign in natively (`gateway_oauth`, client `hepg-codex`, browser sign-in
   on loopback port 43127). Codex 0.164–0.165 run `hep gateway token` (`auth.command`) on hep's
@@ -97,7 +131,7 @@ file:
   `model_catalog_json` in `config.toml` or the profile would hide that catalog, so login mode
   refuses it. Without an OS credential store, `--allow-file-storage` also lets Codex 0.167 and
   later keep its sign-in in `$CODEX_HOME/secrets/gateway_oauth.json` (mode 0600); hep refuses
-  Codex 0.166 there (upgrade it, or use `--auth key`). An old hep's Codex profile keeps its `model`.
+  Codex 0.166 there (upgrade it, or use `--auth key`).
 - Claude Code gets the same settings as in key mode; its helper `hep gateway token` prints a
   short-lived access token from hep's sign-in, refreshed when 11 minutes or less remain (the
   10 minutes Claude Code and Codex keep it, plus one).
@@ -105,7 +139,7 @@ file:
 Installing Claude Code (or Codex before 0.166) without hep's sign-in runs `hep gateway login` in
 a terminal, and otherwise installs and says to run it. hep keeps its sign-in in the credential
 store as `gateway-<env>-session` (refresh token, cached access token, who and which workspace).
-`hep gateway logout` revokes it at the issuer and deletes it. `hep gateway uninstall --logout`
+`hep gateway logout` revokes it at the issuer and deletes it. `hep uninstall gateway --logout`
 also signs hep out once no remaining install uses its sign-in; revokes Pi's hepos sign-in at the
 issuer and removes it with `pi auth logout <provider>` (a revoke the issuer does not confirm
 keeps Pi installed, to retry); removes every stored OpenCode account of the integration with
@@ -117,24 +151,24 @@ Re-installing in the other `--auth` mode removes the first mode's values.
 ### hepos Gateway (key mode)
 
 ```sh
-hep gateway install --env qa --auth key        # pick harnesses; prompts for the key without echo
-hep gateway install --env qa --auth key --harness omp,claude-code,codex,pi --yes --key-stdin < key.txt
+hep install gateway --env qa --auth key        # pick harnesses; prompts for the key without echo
+hep install gateway --env qa --auth key --harness omp,claude-code,codex,pi --yes --key-stdin < key.txt
 ```
 
 The key (`hep-v1-…`, from the console) goes into the credential store; each harness config
 calls `hep gateway token` by hep's absolute path (symlinks resolved), so no harness file holds
-it. That hep must be one no other user can replace: `hep gateway install` refuses (exit 6) a
+it. That hep must be one no other user can replace: `hep install gateway` refuses (exit 6) a
 `go run` build, one under `TMPDIR` (default `/tmp`), or one where the file or any directory
 above it is writable by others or owned by someone other than you or root. Where one is
 group-writable instead (Homebrew's `/usr/local/bin` on Intel macOS), it installs and warns,
 naming the path and the group. Install hep in a directory only you can write, such as
 `~/.local/bin`. After moving or upgrading hep (a Homebrew upgrade moves its Cellar path),
-re-run `hep gateway install` so the configs name the new path.
+re-run `hep install gateway` so the configs name the new path.
 OpenCode cannot run a helper, so installing it, or changing the key while it is installed,
-needs `--opencode-key-file` (a mode-0600 key file; `hep gateway status` reports when it is out
+needs `--opencode-key-file` (a mode-0600 key file; `hep status` reports when it is out
 of date). Existing files are backed up before the first change into
 `~/.config/hep/gateway/backups` (mode 0700, never next to the file), `--dry-run` prints a
-redacted diff, and `hep gateway uninstall` restores them byte for byte (a backup it could not
+redacted diff, and `hep uninstall gateway` restores them byte for byte (a backup it could not
 restore exactly is kept and named). `--scope project` (Claude Code) writes only
 `.claude/settings.local.json` in the project and refuses when it or `.claude` is a symlink, or
 when hep's configuration directory (`XDG_CONFIG_HOME/hep`) resolves inside the project's Git
@@ -145,7 +179,7 @@ Messages (`/v1/messages`: a model the gateway lists with an Anthropic endpoint, 
 without endpoint types, one by Anthropic or named `claude-*`) and to every other model over
 Chat Completions. hep fixes each model's wire from the listing at install time (for omp,
 `modelOverrides`, needed until the gateway lists endpoint types for slugs, hepg#333); re-run
-`hep gateway install` after the workspace's models change. Minimum versions: omp 19,
+`hep install gateway` after the workspace's models change. Minimum versions: omp 19,
 Claude Code 2.1.257, Codex 0.164, OpenCode 2.1, Pi 1.5.2.
 
 ### Harness extensions
@@ -155,7 +189,7 @@ binary so each hep installs exactly the version released with it): an omp extens
 extension and an OpenCode plugin. Each signs in to the hepos account issuer with the device
 grant (the person approves a code in the browser), lets the harness store and refresh the
 rotating tokens, and lists the person's gateway models from `/v1/models?view=harness`
-(reducing a plain listing the way hep does). `hep gateway install --auth login` will install them
+(reducing a plain listing the way hep does). `hep install gateway --auth login` will install them
 once [#11](https://github.com/hepdevorg/hep-cli/issues/11) (PR #29) lands; until then this is
 the layout it follows: a directory holding `index.ts` (the harness entry), `gateway.ts` (shared)
 and the `profile.json` hep writes:
@@ -169,7 +203,7 @@ and the `profile.json` hep writes:
 They have no runtime dependencies and contact only the issuer and the gateway named in
 `profile.json` (https, or http on a loopback host): the issuer's endpoints must be on its
 origin, redirects are refused, every request is bounded, and no token reaches an error, a log
-or the status file (`profile.json`'s `status_file`, mode 0600, read by `hep gateway status`).
+or the status file (`profile.json`'s `status_file`, mode 0600, read by `hep status`).
 None of the three harnesses gives an extension a logout hook. In omp and Pi, logging out deletes
 the stored tokens without revoking them. The OpenCode plugin revokes a sign-in once it sees the
 credential gone (two reads a second apart, its token stored nowhere else), so only while

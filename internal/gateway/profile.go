@@ -23,24 +23,33 @@ type Profile struct {
 	Issuer string
 	// Console is the Gateway console origin.
 	Console string
+	// Hepm is hepos MCP Gateway's data origin (third-party MCP servers),
+	// whose MCP endpoint is its root.
+	Hepm string
+	// HepmConsole is hepm's console origin, where its keys are made.
+	HepmConsole string
 }
 
 var profiles = map[string]Profile{
 	"qa": {
-		Name:     "qa",
-		Provider: "hep-qa",
-		Display:  "hepos Gateway (QA)",
-		Gateway:  "https://gw.llm.qa.hep.dev",
-		Issuer:   "https://id.qa.hep.dev",
-		Console:  "https://app.llm.qa.hep.dev",
+		Name:        "qa",
+		Provider:    "hep-qa",
+		Display:     "hepos Gateway (QA)",
+		Gateway:     "https://gw.llm.qa.hep.dev",
+		Issuer:      "https://id.qa.hep.dev",
+		Console:     "https://app.llm.qa.hep.dev",
+		Hepm:        "https://gw.mcp.qa.hep.dev",
+		HepmConsole: "https://app.mcp.qa.hep.dev",
 	},
 	"prod": {
-		Name:     "prod",
-		Provider: "hep",
-		Display:  "hepos Gateway",
-		Gateway:  "https://gw.llm.hep.dev",
-		Issuer:   "https://id.hep.dev",
-		Console:  "https://app.llm.hep.dev",
+		Name:        "prod",
+		Provider:    "hep",
+		Display:     "hepos Gateway",
+		Gateway:     "https://gw.llm.hep.dev",
+		Issuer:      "https://id.hep.dev",
+		Console:     "https://app.llm.hep.dev",
+		Hepm:        "https://gw.mcp.hep.dev",
+		HepmConsole: "https://app.mcp.hep.dev",
 	},
 }
 

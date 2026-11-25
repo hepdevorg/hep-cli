@@ -13,6 +13,7 @@ import (
 	"strings"
 
 	"github.com/bytedance/sonic"
+	"github.com/puzpuzpuz/xsync/v4"
 	"github.com/spf13/cobra"
 	"github.com/spf13/pflag"
 
@@ -44,6 +45,8 @@ type Env struct {
 	// lines reads Stdin by line for every prompt of one run, so no prompt's
 	// buffer swallows the answers to the next.
 	lines *bufio.Reader
+	// warned holds the warnings one run already showed.
+	warned *xsync.Map[string, struct{}]
 }
 
 // input is Stdin as the prompts read it: every read of one run goes through
@@ -61,11 +64,22 @@ func (env *Env) readLine() (string, error) {
 	return env.input().ReadString('\n')
 }
 
+// warnOnce returns a warning sink that shows each warning on w once per
+// run, however many products or steps hit it.
+func (env *Env) warnOnce(w io.Writer) func(text string) {
+	return func(text string) {
+		if _, seen := env.warned.LoadOrStore(text, struct{}{}); !seen {
+			fmt.Fprintln(w, "hep: warning: "+text)
+		}
+	}
+}
+
 // New builds the hep command tree for env. The tree works on its own copy
 // of env, so its stdin buffer never outlives one execution.
 func New(env *Env) *cobra.Command {
 	own := *env
 	own.lines = nil
+	own.warned = xsync.NewMap[string, struct{}]()
 	env = &own
 
 	root := &cobra.Command{
@@ -92,7 +106,7 @@ func New(env *Env) *cobra.Command {
 	root.SetHelpCommand(helpCommand())
 
 	root.AddCommand(versionCommand(), installCommand(env), uninstallCommand(env), statusCommand(env),
-		gatewayCommand(env), approvalsCommand(env))
+		gatewayCommand(env), mcpCommand(env), approvalsCommand(env))
 	requireArgs(root)
 
 	return root

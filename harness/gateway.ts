@@ -15,7 +15,7 @@ import { fileURLToPath } from "node:url";
 
 export type Harness = "omp" | "pi" | "opencode";
 
-/** profile.json, written by `hep gateway install` next to the entry. */
+/** profile.json, written by `hep install gateway` next to the entry. */
 export interface Profile {
   readonly harness: Harness;
   readonly provider: string;
@@ -153,7 +153,7 @@ export function loadProfile(url: URL): Profile {
   try {
     raw = JSON.parse(readFileSync(fileURLToPath(url), "utf8"));
   } catch {
-    throw new GatewayError("config", "hepos Gateway: profile.json is missing or invalid; run hep gateway install again");
+    throw new GatewayError("config", "hepos Gateway: profile.json is missing or invalid; run hep install gateway again");
   }
 
   return checkProfile(raw);
@@ -162,7 +162,7 @@ export function loadProfile(url: URL): Profile {
 /** Checks a parsed profile.json. */
 export function checkProfile(raw: unknown): Profile {
   const invalid = (field: string) =>
-    new GatewayError("config", `hepos Gateway: profile.json has an invalid ${field}; run hep gateway install again`);
+    new GatewayError("config", `hepos Gateway: profile.json has an invalid ${field}; run hep install gateway again`);
 
   if (!isRecord(raw)) throw invalid("document");
 
@@ -846,7 +846,7 @@ async function readLimited(response: Response, limit: number): Promise<string> {
   return Buffer.concat(chunks).toString("utf8");
 }
 
-/** status_file content: never a token (hep gateway status reads it). */
+/** status_file content: never a token (hep status reads it). */
 export interface Status {
   readonly version: 1;
   readonly signed_in: boolean;
@@ -925,7 +925,7 @@ class StatusFile {
 
         await writeAtomic(file, `${JSON.stringify(next, null, 2)}\n`);
       } catch {
-        // Status is advisory; hep gateway status reports it as stale.
+        // Status is advisory; hep status reports it as stale.
       }
     });
 

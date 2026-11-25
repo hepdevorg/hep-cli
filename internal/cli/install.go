@@ -50,7 +50,7 @@ func products() []product {
 		},
 		installCommand:   gatewayInstallCommand,
 		uninstallCommand: gatewayUninstallCommand,
-	}}
+	}, hepm.product()}
 }
 
 func productIDs() string {
@@ -102,6 +102,10 @@ func runInstallProducts(ctx context.Context, env *Env, cmd *cobra.Command, flags
 		return err
 	}
 
+	if err := flags.checkKeyStdin(env); err != nil {
+		return err
+	}
+
 	if _, err := lookupProfile(env, flags.envName); err != nil {
 		return err
 	}
@@ -125,17 +129,36 @@ func runInstallProducts(ctx context.Context, env *Env, cmd *cobra.Command, flags
 			"), use --yes for every product, or run in a terminal to pick them")
 	}
 
+	// With --key-stdin every product's key line is read and checked before
+	// any product runs, so a product that fails early can never leave its
+	// line for the next one to store.
+	keys := make([][]byte, len(chosen))
+
+	if flags.keyStdin {
+		for i, p := range chosen {
+			key, err := readKeyLine(env, p.name)
+			if err != nil {
+				return err
+			}
+
+			keys[i] = key
+		}
+	}
+
 	var (
 		errs      []error
 		installed []product
 	)
 
-	for _, p := range chosen {
+	for i, p := range chosen {
 		if len(chosen) > 1 {
 			fmt.Fprintf(cmd.ErrOrStderr(), "\n== %s\n", p.name)
 		}
 
-		err := p.install(ctx, env, cmd, flags)
+		own := flags
+		own.key = keys[i]
+
+		err := p.install(ctx, env, cmd, own)
 
 		switch {
 		case err == nil:

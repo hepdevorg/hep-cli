@@ -6,6 +6,7 @@ import (
 	"io/fs"
 	"os"
 	"path/filepath"
+	"strconv"
 	"strings"
 	"testing"
 	"time"
@@ -47,8 +48,8 @@ func applyFailingSync(t *testing.T, file string, items []Item, nth int) string {
 		t.Fatal(err)
 	}
 
-	install := &Install{Harness: "test", Env: "qa", Files: map[string]*FileRecord{}}
-	manifest := &Manifest{Version: manifestVersion, Installs: map[string]*Install{"qa/test": install}}
+	install := &Install{Product: ProductGateway, Harness: "test", Env: "qa", Files: map[string]*FileRecord{}}
+	manifest := &Manifest{Version: manifestVersion, Installs: map[string]*Install{"gateway/qa/test": install}}
 
 	failSync(t, filepath.Dir(file), nth)
 
@@ -86,7 +87,7 @@ func TestUnsyncedWriteStaysPending(t *testing.T) { //nolint:paralleltest // Repl
 		t.Fatal(err)
 	}
 
-	record := manifest.Installs["qa/test"].Files[file]
+	record := manifest.Installs["gateway/qa/test"].Files[file]
 	if record == nil || record.Pending != nil || len(record.Values) != 1 || record.Backup == "" {
 		t.Fatalf("the landed write was not recorded: %+v", record)
 	}
@@ -142,7 +143,7 @@ func TestSettleWaitsForSync(t *testing.T) { //nolint:paralleltest // Replaces sy
 		t.Fatal(err)
 	}
 
-	record := manifest.Installs["qa/test"].Files[file]
+	record := manifest.Installs["gateway/qa/test"].Files[file]
 	if record == nil || record.Pending == nil || record.Pending.Next == nil {
 		t.Fatalf("an unsynced write settled: %+v", record)
 	}
@@ -157,7 +158,7 @@ func TestSettleWaitsForSync(t *testing.T) { //nolint:paralleltest // Replaces sy
 		t.Fatal(err)
 	}
 
-	if record = manifest.Installs["qa/test"].Files[file]; record == nil || record.Pending != nil {
+	if record = manifest.Installs["gateway/qa/test"].Files[file]; record == nil || record.Pending != nil {
 		t.Fatalf("a synced write did not settle: %+v", record)
 	}
 }
@@ -183,8 +184,8 @@ func TestAliasReinstallKeepsOneRecord(t *testing.T) { //nolint:paralleltest // R
 	}
 
 	dir := filepath.Join(t.TempDir(), "hep")
-	install := &Install{Harness: "test", Env: "qa", Files: map[string]*FileRecord{}}
-	manifest := &Manifest{Version: manifestVersion, Installs: map[string]*Install{"qa/test": install}}
+	install := &Install{Product: ProductGateway, Harness: "test", Env: "qa", Files: map[string]*FileRecord{}}
+	manifest := &Manifest{Version: manifestVersion, Installs: map[string]*Install{"gateway/qa/test": install}}
 
 	item := func(path, value string) []Item {
 		return []Item{{File: path, Kind: KindJSON, Path: []string{"apiKeyHelper"}, Value: []byte(value), Mode: 0o600}}
@@ -222,7 +223,7 @@ func TestAliasReinstallKeepsOneRecord(t *testing.T) { //nolint:paralleltest // R
 		t.Fatal(err)
 	}
 
-	files := loaded.Installs["qa/test"].Files
+	files := loaded.Installs["gateway/qa/test"].Files
 	if len(files) != 1 || files[alias] == nil || files[alias].Backup == "" {
 		t.Fatalf("records after an alias re-run: %+v", files)
 	}
@@ -262,7 +263,7 @@ func claudeService(t *testing.T, original string) (*Service, InstallRequest, str
 		Self: placeHep(t, privateTestDir(t), "opt/hep/bin/hep"),
 	}
 	request := InstallRequest{
-		Profile: profile, Auth: AuthKey, Scope: ScopeUser,
+		Product: ProductGateway, Profile: profile, Auth: AuthKey, Scope: ScopeUser,
 		Harnesses: []Detected{{Harness: harness, Found: true, Known: true}},
 	}
 
@@ -293,7 +294,7 @@ func (s *Service) install(request InstallRequest) error {
 }
 
 func (s *Service) uninstall(profile Profile) error {
-	plan, err := s.PlanUninstall(profile, nil, false)
+	plan, err := s.PlanUninstall(ProductGateway, profile, nil, false)
 	if err != nil {
 		return err
 	}
@@ -387,7 +388,7 @@ func TestSettleChecksTarget(t *testing.T) { //nolint:paralleltest // Replaces sy
 		t.Fatal(err)
 	}
 
-	record := manifest.Installs["qa/test"].Files[file]
+	record := manifest.Installs["gateway/qa/test"].Files[file]
 	if record == nil || record.Pending == nil || len(manifest.stuck) == 0 {
 		t.Fatalf("a pending write settled against another file: %+v", record)
 	}
@@ -438,8 +439,8 @@ func TestBackupCreatedElsewhereIsKept(t *testing.T) { //nolint:paralleltest // R
 		t.Fatal(err)
 	}
 
-	install := &Install{Harness: "test", Env: "qa", Files: map[string]*FileRecord{}}
-	manifest := &Manifest{Version: manifestVersion, Installs: map[string]*Install{"qa/test": install}}
+	install := &Install{Product: ProductGateway, Harness: "test", Env: "qa", Files: map[string]*FileRecord{}}
+	manifest := &Manifest{Version: manifestVersion, Installs: map[string]*Install{"gateway/qa/test": install}}
 
 	if err = manifest.applyChanges(dir, install, out.changes, now); !errors.Is(err, fs.ErrExist) {
 		t.Fatalf("apply over a backup name taken meanwhile = %v", err)
@@ -494,4 +495,113 @@ func TestBackupNameEncodesPath(t *testing.T) {
 	if err != nil || info.Mode().Perm() != 0o700 {
 		t.Fatalf("%s is not mode 0700", backupDir(dir))
 	}
+}
+
+// TestOldManifestIsReset: a manifest of an earlier version is not read: hep
+// starts from an empty one, flags it as discarded when it held installs, and
+// a save replaces it.
+func TestOldManifestIsReset(t *testing.T) {
+	t.Parallel()
+
+	for _, tc := range []struct {
+		name, body string
+		discarded  bool
+	}{
+		{"version 1", `{"version":1,"installs":{"qa/omp":` + manifestRecord + `}}}`, true},
+		{"no version", `{"installs":{"gateway/qa/omp":` + manifestRecord + `,"product":"gateway"}}}`, true},
+		{"version 2", `{"version":2,"installs":{"gateway/qa/omp":` + manifestRecord + `,"product":"gateway"}}}`, true},
+		{"version 2 without installs", `{"version":2,"installs":{}}`, false},
+		{"unreadable installs", `{"version":2,"installs":[1]}`, true},
+	} {
+		dir := writeManifest(t, tc.body)
+
+		manifest, err := loadManifest(dir)
+		if err != nil {
+			t.Fatalf("%s: %v", tc.name, err)
+		}
+
+		if len(manifest.Installs) != 0 || manifest.Version != manifestVersion || manifest.discarded != tc.discarded {
+			t.Fatalf("%s: loaded %d installs, version %d, discarded %v", tc.name, len(manifest.Installs),
+				manifest.Version, manifest.discarded)
+		}
+
+		if err = manifest.save(dir); err != nil {
+			t.Fatal(err)
+		}
+
+		if _, err = os.Stat(manifestPath(dir)); !errors.Is(err, fs.ErrNotExist) {
+			t.Fatalf("%s: saving the reset manifest left the old one (%v)", tc.name, err)
+		}
+	}
+}
+
+// TestNewerManifestIsRefused: a manifest a newer hep wrote is never set
+// aside or replaced; the command stops and asks for an upgrade.
+func TestNewerManifestIsRefused(t *testing.T) {
+	t.Parallel()
+
+	body := `{"version":` + strconv.Itoa(manifestVersion+1) + `,"installs":{"x":1}}`
+	dir := writeManifest(t, body)
+
+	if _, err := loadManifest(dir); err == nil || !strings.Contains(err.Error(), "upgrade hep") {
+		t.Fatalf("load = %v", err)
+	}
+
+	if got, err := os.ReadFile(manifestPath(dir)); err != nil || string(got) != body {
+		t.Fatalf("the newer manifest changed: %v", err)
+	}
+}
+
+// TestMalformedManifestKeyIsAnError: a manifest of this version with an
+// install not keyed "<product>/<env>/<harness>" is refused, never emptied.
+func TestMalformedManifestKeyIsAnError(t *testing.T) {
+	t.Parallel()
+
+	version := strconv.Itoa(manifestVersion)
+
+	for name, body := range map[string]string{
+		"key without product": `{"version":` + version + `,"installs":{"qa/omp":` + manifestRecord + `}}}`,
+		"key of another install": `{"version":` + version + `,"installs":{"hepm/qa/omp":` + manifestRecord +
+			`,"product":"gateway"}}}`,
+		"null install": `{"version":` + version + `,"installs":{"gateway/qa/omp":null}}`,
+	} {
+		dir := writeManifest(t, body)
+
+		if _, err := loadManifest(dir); err == nil || !strings.Contains(err.Error(), "not a valid install manifest") {
+			t.Fatalf("%s: load = %v", name, err)
+		}
+
+		if got, err := os.ReadFile(manifestPath(dir)); err != nil || string(got) != body {
+			t.Fatalf("%s: the manifest changed: %v", name, err)
+		}
+	}
+
+	dir := writeManifest(t, `{"version":`+version+`,"installs":{"gateway/qa/omp":`+manifestRecord+
+		`,"product":"gateway"}}}`)
+
+	manifest, err := loadManifest(dir)
+	if err != nil || len(manifest.Installs) != 1 || manifest.discarded {
+		t.Fatalf("current manifest: %v", err)
+	}
+}
+
+// manifestRecord is one install's record, without its closing brace and product.
+const manifestRecord = `{"files":{"/x/settings.json":{"written":"h","values":[],"mode":384,` +
+	`"existed":false,"pristine":true}},"harness":"omp","env":"qa","auth":"key",` +
+	`"installed_at":"2026-01-01T00:00:00Z","hep_version":"v0"`
+
+// writeManifest writes body as the manifest of a new hep directory.
+func writeManifest(t *testing.T, body string) string {
+	t.Helper()
+
+	dir := filepath.Join(t.TempDir(), "hep")
+	if err := privateManifestDir(dir); err != nil {
+		t.Fatal(err)
+	}
+
+	if err := os.WriteFile(manifestPath(dir), []byte(body), 0o600); err != nil {
+		t.Fatal(err)
+	}
+
+	return dir
 }

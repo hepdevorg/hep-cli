@@ -2,6 +2,7 @@ package gateway
 
 import (
 	"bytes"
+	"encoding/json"
 	"errors"
 	"fmt"
 	"io/fs"
@@ -18,16 +19,21 @@ import (
 	"github.com/hepdevorg/hep-cli/internal/exit"
 )
 
-// manifestVersion is the manifest's schema version.
-const manifestVersion = 1
+// manifestVersion is the manifest's schema version. A manifest of an earlier
+// version is not read: hep starts from an empty one, and says so when it
+// held installs. A later version is refused: a newer hep wrote it.
+const manifestVersion = 3
 
-// Manifest records everything hep gateway install wrote, so a re-run changes
+// ProductGateway is hepos Gateway's product ID.
+const ProductGateway = "gateway"
+
+// Manifest records everything `hep install` wrote, so a re-run changes
 // only what differs, a person's edit is never overwritten silently, and
 // uninstall restores what was there before. A secret value is recorded only
 // by its hash; a Previous value can still hold a person's own credential, so
 // the manifest is mode 0600 in a private 0700 directory.
 type Manifest struct {
-	// Installs is keyed by "<env>/<harness>".
+	// Installs is keyed by "<product>/<env>/<harness>".
 	Installs map[string]*Install `json:"installs"`
 	// disk is the manifest as last read or written; an unchanged manifest is
 	// not rewritten.
@@ -40,8 +46,14 @@ type Manifest struct {
 	spared []KeptBackup
 	// stuck are pending writes the last load could not settle; commands that
 	// change files refuse until they settle.
-	stuck   []string
-	Version int `json:"version"`
+	stuck []string
+	// unreleased are harness locks hep could not remove after its write
+	// landed.
+	unreleased []error
+	// discarded is set when the manifest on disk was of an earlier version
+	// and held installs, which hep no longer manages.
+	discarded bool
+	Version   int `json:"version"`
 }
 
 // orphan is a backup of file to remove: path still holding the bytes with
@@ -53,15 +65,17 @@ type orphan struct {
 	hash string
 }
 
-// Install is one harness installed for one environment.
+// Install is one product installed into one harness for one environment.
 type Install struct {
 	InstalledAt time.Time              `json:"installed_at"`
 	Files       map[string]*FileRecord `json:"files"`
 	Harness     string                 `json:"harness"`
 	Env         string                 `json:"env"`
 	Auth        string                 `json:"auth"`
-	Scope       string                 `json:"scope,omitempty"`
-	HepVersion  string                 `json:"hep_version"`
+	// Product is the hepos product ID (ProductGateway for hepos Gateway).
+	Product    string `json:"product"`
+	Scope      string `json:"scope,omitempty"`
+	HepVersion string `json:"hep_version"`
 	// HarnessVersion is the harness version detected at install.
 	HarnessVersion string `json:"harness_version,omitempty"`
 	// SignIn is who signs the harness in to hepos in login mode (SignInHep
@@ -155,7 +169,8 @@ type ValueRecord struct {
 // key names a value within its file.
 func (v ValueRecord) key() string { return string(v.Kind) + ":" + fmt.Sprintf("%q", v.Path) }
 
-func installKey(env, harness string) string { return env + "/" + harness }
+// installKey is "<product>/<env>/<harness>".
+func installKey(product, env, harness string) string { return product + "/" + env + "/" + harness }
 
 // manifestDir is ~/.config/hep/gateway.
 func manifestDir(dir string) string { return filepath.Join(dir, "gateway") }
@@ -291,8 +306,12 @@ func ownedByMe(info fs.FileInfo) bool {
 	return ok && int(stat.Uid) == os.Getuid()
 }
 
-// loadManifest reads the manifest under hep's config dir (a missing one is
-// empty) and settles the writes it records as pending.
+// loadManifest reads the manifest under hep's config dir and settles the
+// writes it records as pending. A missing manifest is empty, and so is one
+// of an earlier version (discarded is set when it held installs): hep does
+// not read it, and the next save replaces it. One of a later version, or of
+// this version with an install not keyed "<product>/<env>/<harness>", is an
+// error.
 func loadManifest(dir string) (*Manifest, error) {
 	path := manifestPath(dir)
 
@@ -301,22 +320,45 @@ func loadManifest(dir string) (*Manifest, error) {
 		return nil, err
 	}
 
-	manifest := &Manifest{Version: manifestVersion, Installs: map[string]*Install{}, disk: body}
+	empty := &Manifest{Version: manifestVersion, Installs: map[string]*Install{}, disk: body}
 	if !exists {
-		return manifest, nil
+		return empty, nil
 	}
 
+	var header struct {
+		Installs json.RawMessage `json:"installs"`
+		Version  int             `json:"version"`
+	}
+
+	if err = sonic.Unmarshal(body, &header); err != nil {
+		return nil, fmt.Errorf("%s is not a valid install manifest: %w", path, err)
+	}
+
+	if header.Version > manifestVersion {
+		return nil, exit.New(exit.Blocked, path+" was written by a newer hep; upgrade hep")
+	}
+
+	if header.Version != manifestVersion {
+		empty.discarded = heldInstalls(header.Installs)
+
+		return empty, nil
+	}
+
+	manifest := &Manifest{disk: body}
 	if err = sonic.Unmarshal(body, manifest); err != nil {
 		return nil, fmt.Errorf("%s is not a valid install manifest: %w", path, err)
 	}
 
-	if manifest.Version != manifestVersion {
-		return nil, fmt.Errorf("%s has manifest version %d; this hep reads version %d",
-			path, manifest.Version, manifestVersion)
-	}
-
 	if manifest.Installs == nil {
 		manifest.Installs = map[string]*Install{}
+	}
+
+	for key, install := range manifest.Installs {
+		if install == nil || install.Product == "" || install.Env == "" || install.Harness == "" ||
+			key != installKey(install.Product, install.Env, install.Harness) {
+			return nil, fmt.Errorf("%s is not a valid install manifest: the install %q is not keyed "+
+				"<product>/<env>/<harness>", path, key)
+		}
 	}
 
 	if err = manifest.settle(); err != nil {
@@ -324,6 +366,34 @@ func loadManifest(dir string) (*Manifest, error) {
 	}
 
 	return manifest, nil
+}
+
+// heldInstalls reports whether the installs of a manifest of another
+// version held any (when they cannot be read, assume they did).
+func heldInstalls(raw json.RawMessage) bool {
+	var installs map[string]json.RawMessage
+	if len(raw) == 0 || sonic.Unmarshal(raw, &installs) != nil {
+		return len(raw) > 0 && string(raw) != "null"
+	}
+
+	return len(installs) > 0
+}
+
+// discardedWarning is said once per command when hep set aside the manifest
+// at path, of an earlier version, that held installs.
+func discardedWarning(path string) string {
+	return path + " is from an earlier hep and is set aside: earlier installs are no longer " +
+		"managed by hep (uninstall will not restore their files)"
+}
+
+// releaseErr reports the harness locks hep could not remove after its
+// writes landed.
+func (m *Manifest) releaseErr() error {
+	if len(m.unreleased) == 0 {
+		return nil
+	}
+
+	return exit.With(exit.Failure, errors.Join(m.unreleased...))
 }
 
 // settle resolves pending writes from the files' content: a file with the
@@ -528,7 +598,7 @@ func (m *Manifest) write(dir string) error {
 		return err
 	}
 
-	if err = writeFile(path, body, 0o600); err != nil {
+	if err = writeFile(path, body, 0o600, nil); err != nil {
 		return err
 	}
 

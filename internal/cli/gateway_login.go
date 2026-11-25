@@ -39,7 +39,8 @@ func (r *gatewayRun) installLogin(ctx context.Context, selected []gateway.Detect
 	}
 
 	request := gateway.InstallRequest{
-		Profile: r.profile, Auth: gateway.AuthLogin, Scope: flags.scope, Harnesses: selected,
+		Product: gateway.ProductGateway, Profile: r.profile, Auth: gateway.AuthLogin, Scope: flags.scope,
+		Harnesses:   selected,
 		MakeDefault: flags.makeDefault, Force: flags.force, CodexFileStore: noKeyring && flags.allowFile,
 	}
 
@@ -348,7 +349,7 @@ func gatewayLogoutCommand(env *Env) *cobra.Command {
 // hepSessionUsers names the installs of the environment, outside the
 // harness IDs in leaving, that run on hep's session.
 func (r *gatewayRun) hepSessionUsers(leaving []string) ([]string, error) {
-	installs, err := r.service.Installed(r.profile)
+	installs, err := r.service.Installed(gateway.ProductGateway, r.profile)
 	if err != nil {
 		return nil, err
 	}
@@ -565,7 +566,7 @@ func (r *gatewayRun) signOutPi(
 
 // retryPi is the way out when Pi's sign-out failed: hep keeps Pi installed.
 func (r *gatewayRun) retryPi() string {
-	return "Pi stays installed with its sign-in; retry with `hep gateway uninstall --logout --harness pi --env " +
+	return "Pi stays installed with its sign-in; retry with `hep uninstall gateway --logout --harness pi --env " +
 		r.profile.Name + "`, or end the sign-in in the account console"
 }
 
