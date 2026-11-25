@@ -8,6 +8,8 @@ import (
 	"io/fs"
 	"os"
 	"path/filepath"
+	"slices"
+	"strings"
 	"syscall"
 
 	"github.com/bytedance/sonic"
@@ -62,22 +64,73 @@ func (s *Service) RevokeFor(ctx context.Context, profile Profile, client, refres
 	return s.revoke(ctx, profile, client, refreshToken)
 }
 
-// openCodeEnv is the environment that picks OpenCode's credential database
-// (OPENCODE_DB, else XDG_DATA_HOME), resolved to absolute paths.
+// OpenCode's credential database (OpenCode 2.1.3 packages/cli/src/
+// database-path.ts): OPENCODE_DB, resolved under $XDG_DATA_HOME/opencode
+// when relative, else opencode.db there. An install records both, an
+// unset OPENCODE_DB as "", so signing out later reaches the same database.
+const (
+	envDataHome = "XDG_DATA_HOME"
+	envOpenCode = "OPENCODE_DB"
+	// openCodeMemory is OpenCode's in-memory database.
+	openCodeMemory = ":memory:"
+)
+
+// openCodeEnv is the environment that picks OpenCode's credential database,
+// resolved as OpenCode does.
 func (s *Service) openCodeEnv() map[string]string {
-	env := map[string]string{}
-
-	if data, err := s.Source.DataHome(); err == nil {
-		env["XDG_DATA_HOME"] = data
+	data, err := s.Source.DataHome()
+	if err != nil {
+		return nil
 	}
 
-	if db := s.Source.Get("OPENCODE_DB"); db != "" {
-		if !filepath.IsAbs(db) {
-			db = filepath.Join(s.Cwd, db)
+	db := s.Source.Get(envOpenCode)
+	if db != "" && db != openCodeMemory && !filepath.IsAbs(db) {
+		db = filepath.Join(data, "opencode", db)
+	}
+
+	if filepath.IsAbs(db) {
+		db = filepath.Clean(db)
+	}
+
+	return map[string]string{envDataHome: data, envOpenCode: db}
+}
+
+// OpenCodeEnvArgs are the `env` arguments (options first, then the
+// assignments extra and the recorded ones) that give an OpenCode child the
+// database install recorded: only XDG_DATA_HOME and OPENCODE_DB, only
+// absolute clean paths (or OpenCode's in-memory database), an empty
+// OPENCODE_DB unset; anything else in the record is dropped.
+func OpenCodeEnvArgs(install *Install, extra ...string) []string {
+	var unset, set []string
+
+	if data := install.StoreEnv[envDataHome]; filepath.IsAbs(data) && filepath.Clean(data) == data {
+		set = append(set, envDataHome+"="+data)
+	}
+
+	if db, recorded := install.StoreEnv[envOpenCode]; recorded {
+		switch {
+		case db == "":
+			unset = append(unset, "-u", envOpenCode)
+		case db == openCodeMemory || filepath.IsAbs(db) && filepath.Clean(db) == db:
+			set = append(set, envOpenCode+"="+db)
 		}
-
-		env["OPENCODE_DB"] = filepath.Clean(db)
 	}
 
-	return env
+	return slices.Concat(unset, extra, set)
+}
+
+// openCodeTargetChange names what differs between the database install
+// recorded and the one OpenCode would use now ("" when nothing does).
+func (s *Service) openCodeTargetChange(install *Install) string {
+	current := s.openCodeEnv()
+
+	var changed []string
+
+	for _, name := range []string{envDataHome, envOpenCode} {
+		if recorded, ok := install.StoreEnv[name]; ok && recorded != current[name] {
+			changed = append(changed, fmt.Sprintf("%s (installed with %q, now %q)", name, recorded, current[name]))
+		}
+	}
+
+	return strings.Join(changed, ", ")
 }

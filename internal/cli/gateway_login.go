@@ -4,7 +4,6 @@ import (
 	"context"
 	"errors"
 	"fmt"
-	"maps"
 	"path/filepath"
 	"slices"
 	"strings"
@@ -604,10 +603,7 @@ func (r *gatewayRun) signOutOpenCode(ctx context.Context, install *gateway.Insta
 
 	// The configuration and credential database the install used, whatever
 	// the environment says now.
-	pinned := []string{"OPENCODE_CONFIG_DIR=" + filepath.Dir(filepath.Dir(dir))}
-	for _, name := range slices.Sorted(maps.Keys(install.StoreEnv)) {
-		pinned = append(pinned, name+"="+install.StoreEnv[name])
-	}
+	pinned := gateway.OpenCodeEnvArgs(install, "OPENCODE_CONFIG_DIR="+filepath.Dir(filepath.Dir(dir)))
 
 	opencode := func(args ...string) ([]byte, error) {
 		return r.service.Run(ctx, "/usr/bin/env", slices.Concat(pinned, []string{path}, args)...)

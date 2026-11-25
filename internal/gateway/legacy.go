@@ -13,11 +13,11 @@ import (
 const legacyHeader = "# Written by `hep gateway install`"
 
 // legacyWholeFile reports a TOML file hep once owned whole (a stale file
-// value of a file hep created), now managed key by key (items), that
-// changed since hep wrote it: Codex writes its own settings into the
-// profile it runs, and a person may add theirs.
+// value of a file hep created), now managed key by key (items): changed
+// since (Codex writes its own settings into the profile it runs, and a
+// person may add theirs) or not, it migrates key by key, so `model` stays.
 func legacyWholeFile(stale ValueRecord, items []Item, content []byte) bool {
-	if stale.Kind != KindFile || stale.Previous != nil || content == nil || digest(content) == stale.Hash {
+	if stale.Kind != KindFile || stale.Previous != nil || content == nil {
 		return false
 	}
 

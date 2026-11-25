@@ -273,6 +273,12 @@ func (s *Service) PlanInstall(ctx context.Context, request InstallRequest) (*Ins
 			}
 		}
 
+		if detected.ID == "opencode" && request.Auth == AuthLogin && !request.Force {
+			if err = s.keepOpenCodeTarget(manifest.Installs[key], request.Profile, items); err != nil {
+				return nil, err
+			}
+		}
+
 		files := make([]string, 0, len(out.records))
 		for _, value := range items {
 			if !contains(files, value.File) {
@@ -527,3 +533,26 @@ func (s *Service) Detect(ctx context.Context) []Detected {
 
 // Getwd is the working directory for --scope project.
 func Getwd() (string, error) { return os.Getwd() }
+
+// keepOpenCodeTarget refuses re-installing OpenCode into the same plugin
+// directory while it would now use another credential database than the
+// recorded one (where its sign-ins are): signing out later must reach them.
+func (s *Service) keepOpenCodeTarget(previous *Install, profile Profile, items []Item) error {
+	if previous == nil || previous.Auth != AuthLogin || previous.StoreEnv == nil {
+		return nil
+	}
+
+	dir := InstalledExtensionDir(previous, profile)
+
+	if !slices.ContainsFunc(items, func(it Item) bool { return filepath.Dir(it.File) == dir }) {
+		return nil
+	}
+
+	if changed := s.openCodeTargetChange(previous); changed != "" {
+		return exit.New(exit.Blocked, "OpenCode would now use another credential database than its sign-ins are "+
+			"in: "+changed+"; run with the environment it was installed with, sign it out first "+
+			"(hep gateway uninstall --logout --harness opencode), or pass --force")
+	}
+
+	return nil
+}
