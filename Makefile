@@ -3,7 +3,14 @@ SHELL := /bin/sh
 
 GOLANGCI_VERSION := 2.15.0
 GOLANGCI_LINT ?= $(CURDIR)/.local/tools/golangci-lint
-GO_PACKAGES := ./cmd/... ./internal/...
+GO_PACKAGES := ./cmd/... ./harness/... ./internal/...
+# The harness extensions (harness/*.ts) run their tests on Node's built-in
+# type stripping and type-check against the pinned harness packages in
+# harness/package-lock.json (development only; the extensions have no runtime
+# dependencies).
+NODE ?= node
+NPM ?= npm
+HARNESS_DEPS := harness/node_modules/.package-lock.json
 # Release builds: built without cgo, path-free and build-ID-free, on the
 # go.mod toolchain with pinned target levels, no inherited GOFLAGS, no Go
 # workspace and the public module proxy and checksum database, so two builds
@@ -21,7 +28,7 @@ RELEASE_FLAGS = -trimpath -buildvcs=false -ldflags "-s -w -buildid= \
   -X github.com/hepdevorg/hep-cli/internal/version.Commit=$(COMMIT)"
 DIST ?= $(CURDIR)/.local/dist
 
-.PHONY: help tools need-golangci-lint need-version need-clean fmt fmt-check lint test race build build-release release reproducible gate-fast gate-release
+.PHONY: help tools need-golangci-lint need-node need-version need-clean fmt fmt-check lint test ts-check ts-test race build build-release release reproducible gate-fast gate-release
 help:
 	@printf '%s\n' \
 	  'make tools         Install the pinned native golangci-lint v2 tool' \
@@ -29,11 +36,13 @@ help:
 	  'make fmt-check     Check formatting without rewriting' \
 	  'make lint          Strict lint, tests included' \
 	  'make test          Run behavior checks' \
+	  'make ts-check      Type-check the harness extensions against the pinned harness packages' \
+	  'make ts-test       Run the harness extension tests (Node 23.6 or later)' \
 	  'make race          Run behavior checks under the race detector' \
 	  'make build         Build the hep command into .local/hep' \
 	  'make release VERSION=v0.1.0-qa.1       From a clean checkout of a commit on origin/main: Linux and macOS binaries, SHA256SUMS and GOVERSION in .local/dist/VERSION' \
 	  'make reproducible VERSION=v0.1.0-qa.1  Build the release twice (the second fully rebuilt) and require identical checksums' \
-	  'make gate-fast     fmt-check, lint, test' \
+	  'make gate-fast     fmt-check, lint, test, ts-check, ts-test' \
 	  'make gate-release  gate-fast, race, reproducible'
 tools:
 	@mkdir -p .local/tools
@@ -56,6 +65,14 @@ lint: need-golangci-lint
 	"$(GOLANGCI_LINT)" run --allow-parallel-runners $(GO_PACKAGES)
 test:
 	go test -count=1 $(GO_PACKAGES)
+need-node:
+	@$(NODE) -e 'process.exit(process.features.typescript ? 0 : 1)' 2>/dev/null || { printf '%s\n' 'Node 23.6 or later (built-in TypeScript type stripping) is required; set NODE.' >&2; exit 1; }
+$(HARNESS_DEPS): harness/package.json harness/package-lock.json
+	$(NPM) ci --prefix harness --ignore-scripts --no-audit --no-fund
+ts-check: need-node $(HARNESS_DEPS)
+	harness/node_modules/.bin/tsc -p harness
+ts-test: need-node
+	$(NODE) --test harness/*.test.ts
 race:
 	go test -race -count=1 $(GO_PACKAGES)
 build:
@@ -83,6 +100,6 @@ reproducible: need-version
 	  cmp "$$repro/a/$(VERSION)/SHA256SUMS" "$$repro/b/$(VERSION)/SHA256SUMS"; \
 	  cat "$$repro/a/$(VERSION)/SHA256SUMS" "$$repro/a/$(VERSION)/GOVERSION"; \
 	  printf '%s\n' 'Reproducible: two builds have identical checksums.'
-gate-fast: fmt-check lint test
+gate-fast: fmt-check lint test ts-check ts-test
 gate-release: gate-fast race
 	@$(MAKE) --no-print-directory reproducible VERSION=$${VERSION:-v0.0.0-gate}
