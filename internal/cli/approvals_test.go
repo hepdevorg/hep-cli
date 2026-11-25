@@ -67,6 +67,8 @@ type approvalsFixture struct {
 	clock atomic.Int64
 	// hang holds every long poll until the client gives up.
 	hang atomic.Bool
+	// hangRevision holds every revision read until the client gives up.
+	hangRevision atomic.Bool
 }
 
 // artifacts of the fixture bundle: one capture, one mockup file, the diff.
@@ -248,6 +250,13 @@ func (f *approvalsFixture) serve(w http.ResponseWriter, r *http.Request) {
 
 	if r.Header.Get("Authorization") != "Bearer "+approvalsKey {
 		f.problem(w, http.StatusUnauthorized, "unauthenticated", "")
+
+		return
+	}
+
+	if f.hangRevision.Load() && r.Method == http.MethodGet && strings.Contains(r.URL.Path, "/revisions/") &&
+		!strings.HasSuffix(r.URL.Path, "/wait") {
+		<-r.Context().Done()
 
 		return
 	}
@@ -1101,5 +1110,59 @@ func TestApprovalsCheckPullRequestFromAFork(t *testing.T) {
 	if _, stderr, code := f.run("approvals", "check", "--pr", "12", "--repository",
 		"github.com/acme/site"); code != int(exit.Blocked) {
 		t.Errorf("a linked capture of another repository: exit %d, %s", code, stderr)
+	}
+}
+
+// A terminal poll answered at once, then a revision read that stalls: the
+// read is bounded by the same --timeout and the outcome is still waiting.
+func TestApprovalsWaitTimeoutBoundsTheDecisiveReads(t *testing.T) {
+	t.Parallel()
+
+	f := newApprovalsFixture(t)
+	f.waits = []string{`{"verdict":"approved"}`}
+	f.hangRevision.Store(true)
+
+	type result struct {
+		stdout, stderr string
+		code           int
+	}
+
+	done := make(chan result, 1)
+
+	go func() {
+		stdout, stderr, code := f.run("approvals", "wait", proposalID, "--revision", f.revision(),
+			"--timeout", "200ms", "--json")
+		done <- result{stdout, stderr, code}
+	}()
+
+	select {
+	case got := <-done:
+		if got.code != int(exit.Waiting) {
+			t.Errorf("a stalled decisive read: exit %d, %s; want %d", got.code, got.stderr, exit.Waiting)
+		}
+
+		if report := decodeJSON(t, got.stdout); report["verdict"] != "pending" || report["timed_out"] != true {
+			t.Errorf("report = %v; want pending and timed out", report)
+		}
+	case <-time.After(5 * time.Second):
+		t.Fatal("a stalled revision read outlived a 200ms --timeout")
+	}
+}
+
+// A revision view that is no longer current (a revision submitted between
+// status's two reads) is never presented as the current one.
+func TestApprovalsStatusRefusesARevisionNoLongerCurrent(t *testing.T) {
+	t.Parallel()
+
+	f := newApprovalsFixture(t)
+	f.answers["GET /v1/proposals/"+proposalID] = `{"id":"` + proposalID + `","title":"Checkout redesign",` +
+		`"state":"open","current_revision":"` + f.revision() + `","verdict":"pending",` +
+		`"tally":{"verdict":"pending","approvals":1,"decisions":[]},"revisions":[],"blocks":[],"version":3}`
+	f.answers["GET /v1/proposals/"+proposalID+"/revisions/"+f.revision()] = strings.Replace(
+		f.revisionView("approved", ""), `"current":true`, `"current":false`, 1)
+
+	stdout, stderr, code := f.run("approvals", "status", proposalID, "--json")
+	if code == 0 || strings.Contains(stdout, `"approved"`) || !strings.Contains(stderr, "changed") {
+		t.Errorf("status over a superseded revision: exit %d\n%s\n%s", code, stdout, stderr)
 	}
 }
