@@ -3,9 +3,13 @@ package registry_test
 import (
 	"net/http"
 	"net/http/httptest"
+	"os"
+	"path/filepath"
 	"slices"
 	"strings"
 	"testing"
+
+	"github.com/bytedance/sonic"
 
 	"github.com/hepdevorg/hep-cli/internal/config"
 	"github.com/hepdevorg/hep-cli/internal/exit"
@@ -16,11 +20,14 @@ const (
 	git     = "https://git.registry.test"
 	key     = "hep-v1-registrykey"
 	commitA = "ed74d115b7fb7026a22a4f816a8e3250f425e3b4"
+	commitB = "aff8770d8609ae4c7d9224615be9c3ba3640c59a"
+	agentID = "01a213e2-968d-70e8-9e6b-b52efefaef26"
 )
 
 // TestEnvAppendsGitSettings: the tools' git settings follow the ones
-// already set, the key is only a header value for the Registry's origin,
-// and telemetry is off.
+// already set; git never prompts, uses no credential helper and follows no
+// redirect for the Registry's origin; the key is only a header value for
+// that origin; telemetry is off.
 func TestEnvAppendsGitSettings(t *testing.T) {
 	t.Parallel()
 
@@ -32,10 +39,12 @@ func TestEnvAppendsGitSettings(t *testing.T) {
 	}
 
 	for _, want := range []string{
-		"HOME=/home/ada", "GIT_CONFIG_COUNT=4", "GIT_CONFIG_KEY_0=core.askPass",
+		"HOME=/home/ada", "GIT_CONFIG_COUNT=6", "GIT_CONFIG_KEY_0=core.askPass", "GIT_TERMINAL_PROMPT=0",
 		"GIT_CONFIG_KEY_1=url." + git + "/github.com/.insteadOf", "GIT_CONFIG_VALUE_1=https://github.com/",
 		"GIT_CONFIG_KEY_2=url." + git + "/gitlab.com/.insteadOf", "GIT_CONFIG_VALUE_2=https://gitlab.com/",
-		"GIT_CONFIG_KEY_3=http." + git + "/.extraHeader", "GIT_CONFIG_VALUE_3=Authorization: Bearer " + key,
+		"GIT_CONFIG_KEY_3=http." + git + "/.followRedirects", "GIT_CONFIG_VALUE_3=false",
+		"GIT_CONFIG_KEY_4=credential." + git + "/.helper", "GIT_CONFIG_VALUE_4=",
+		"GIT_CONFIG_KEY_5=http." + git + "/.extraHeader", "GIT_CONFIG_VALUE_5=Authorization: Bearer " + key,
 		"DO_NOT_TRACK=1", "DISABLE_TELEMETRY=1", "SKILLS_DOWNLOAD_URL=" + git + "/skills-sh",
 	} {
 		if !slices.Contains(env, want) {
@@ -43,7 +52,7 @@ func TestEnvAppendsGitSettings(t *testing.T) {
 		}
 	}
 
-	if env, err = registry.Env(config.Source{}, git, nil); err != nil || !slices.Contains(env, "GIT_CONFIG_COUNT=2") ||
+	if env, err = registry.Env(config.Source{}, git, nil); err != nil || !slices.Contains(env, "GIT_CONFIG_COUNT=4") ||
 		strings.Contains(strings.Join(env, "\n"), "extraHeader") {
 		t.Fatalf("without a key: %q, %v", env, err)
 	}
@@ -54,8 +63,9 @@ func TestEnvAppendsGitSettings(t *testing.T) {
 }
 
 // TestToolArgs: the tools install at the commit, by hep's harness IDs
-// mapped to each tool's own, in user scope without prompting; a skill's
-// last removal names no agent.
+// mapped to each tool's own, in user scope without prompting; agents are
+// removed by agnthub's source-qualified key, skills always from named
+// agents.
 func TestToolArgs(t *testing.T) {
 	t.Parallel()
 
@@ -74,11 +84,17 @@ func TestToolArgs(t *testing.T) {
 			"add " + source + "#" + commitA + " --skill pdf --agent claude-code pi --global --yes",
 		},
 		{
-			registry.RemoveArgs(registry.KindAgent, "reviewer", []string{"codex"}),
-			"remove reviewer --harness codex --global --yes",
+			registry.RemoveArgs(registry.KindAgent, source, "reviewer", []string{"codex"}),
+			"remove git:git.registry.test/github.com/acme/agents.git::reviewer --harness codex --global --yes",
 		},
-		{registry.RemoveArgs(registry.KindSkill, "pdf", []string{"pi"}), "remove pdf --agent pi --global --yes"},
-		{registry.RemoveArgs(registry.KindSkill, "pdf", nil), "remove pdf --global --yes"},
+		{
+			registry.RemoveArgs(registry.KindSkill, source, "pdf", []string{"pi", "opencode"}),
+			"remove pdf --agent pi opencode --global --yes",
+		},
+		{
+			registry.CleanArgs([]string{"fixture-greeter"}),
+			"remove --clean-dependencies fixture-greeter --global --yes",
+		},
 	} {
 		if got := strings.Join(c.got, " "); got != c.want {
 			t.Fatalf("args = %q, want %q", got, c.want)
@@ -89,19 +105,35 @@ func TestToolArgs(t *testing.T) {
 		!registry.Supports(registry.KindSkill, "pi") || !registry.Supports(registry.KindAgent, "omp") {
 		t.Fatal("harness support is wrong")
 	}
+
+	if id, ok := registry.SharedSkillAgent("OpenCode"); !ok || id != "opencode" {
+		t.Fatal("OpenCode reads the shared skills")
+	}
+
+	if _, ok := registry.SharedSkillAgent("Claude Code"); ok {
+		t.Fatal("Claude Code has its own skills directory")
+	}
 }
 
 func TestGitURL(t *testing.T) {
 	t.Parallel()
 
 	for upstream, want := range map[string]string{
-		"https://github.com/acme/agents.git": git + "/github.com/acme/agents.git",
-		"https://gitlab.com/acme/skills":     git + "/gitlab.com/acme/skills.git",
-		"http://github.com/acme/agents.git":  "",
-		"https://u:p@github.com/acme/x.git":  "",
-		"https://github.com/acme/../x.git":   "",
-		"https://github.com/acme/x.git?a=b":  "",
-		"ssh://git@github.com/acme/x.git":    "",
+		"https://github.com/acme/agents.git":        git + "/github.com/acme/agents.git",
+		"https://gitlab.com/acme/group/skills":      git + "/gitlab.com/acme/group/skills.git",
+		"http://github.com/acme/agents.git":         "",
+		"https://u:p@github.com/acme/x.git":         "",
+		"https://github.com/acme/../x.git":          "",
+		"https://github.com/acme/./x.git":           "",
+		"https://github.com/acme/.hidden.git":       "",
+		"https://github.com/acme/x%2e%2e.git":       "",
+		"https://github.com/acme/x.git?a=b":         "",
+		"https://github.com:8443/acme/x.git":        "",
+		"https://GitHub.com/acme/x.git":             "",
+		"https://github.com/acme":                   "",
+		"https://github.com/acme/x y.git":           "",
+		"ssh://git@github.com/acme/x.git":           "",
+		"https://github.com/acme/x.git#refs/heads/": "",
 	} {
 		got, ok := registry.GitURL(git, upstream)
 		if got != want || ok != (want != "") {
@@ -110,9 +142,11 @@ func TestGitURL(t *testing.T) {
 	}
 }
 
-// TestListFollowsPages: the listing sends the key, follows next as before,
-// and keeps only approved entries hep can install.
-func TestListFollowsPages(t *testing.T) {
+// TestListNewestApproved: the listing sends the key, follows next as
+// before, takes an entry whose latest version is not approved at its
+// newest approved one (the detail's current), and keeps only entries hep
+// can install.
+func TestListNewestApproved(t *testing.T) {
 	t.Parallel()
 
 	server := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
@@ -122,17 +156,23 @@ func TestListFollowsPages(t *testing.T) {
 			return
 		}
 
-		if r.URL.Path != "/v1/agents" || r.URL.Query().Get("state") != "approved" {
+		var page string
+
+		switch {
+		case r.URL.Path == "/v1/agents" && r.URL.Query().Get("before") == "":
+			page = `{"agents":[` + agent("", "reviewer", "approved", "acme", commitA, "Reviews\u202e code\n\x1b[31m") +
+				`,` + agent("", "--all", "approved", "acme", commitA, "") + `,` +
+				agent(agentID, "greeter", "pending", "acme", commitA, "") + `,` +
+				agent("", "short", "approved", "acme", "abc", "") + `,` +
+				agent("", "elsewhere", "approved", "acme/../x", commitA, "") + `],"next":"c1"}`
+		case r.URL.Path == "/v1/agents":
+			page = `{"agents":[` + agent("", "planner", "approved", "other", commitA, "") + `],"next":null}`
+		case r.URL.Path == "/v1/agents/"+agentID:
+			page = `{"current":{"commit":"` + commitB + `","state":"approved","description":"Greets"}}`
+		default:
 			w.WriteHeader(http.StatusNotFound)
 
 			return
-		}
-
-		page := `{"agents":[` + agent("reviewer", "approved", commitA, "Reviews\u202e code\n\x1b[31m") + `,` +
-			agent("--all", "approved", commitA, "") + `,` + agent("draft", "pending", commitA, "") + `,` +
-			agent("short", "approved", "abc", "") + `],"next":"c1"}`
-		if r.URL.Query().Get("before") == "c1" {
-			page = `{"agents":[` + agent("planner", "approved", commitA, "") + `],"next":null}`
 		}
 
 		if _, err := w.Write([]byte(page)); err != nil {
@@ -148,10 +188,16 @@ func TestListFollowsPages(t *testing.T) {
 		t.Fatal(err)
 	}
 
-	if len(entries) != 2 || entries[0].Name != "reviewer" || entries[1].Name != "planner" ||
-		entries[0].Description != "Reviews code [31m" || entries[0].Commit != commitA ||
-		entries[0].Source != "https://github.com/acme/agents.git" {
+	if len(entries) != 3 || entries[0].Name != "reviewer" || entries[1].Name != "greeter" ||
+		entries[1].Commit != commitB || entries[2].Label() != "other/agents:planner" ||
+		entries[0].Description != "Reviews code [31m" || entries[0].Repo != "github.com/acme/agents" {
 		t.Fatalf("entries = %+v", entries)
+	}
+
+	if !entries[2].Matches("planner") || !entries[2].Matches("other/agents:planner") ||
+		!entries[2].Matches("github.com/other/agents:planner") || entries[2].Matches("acme/agents:planner") ||
+		entries[2].Matches("agents:planner") {
+		t.Fatal("source-qualified names do not match")
 	}
 
 	client.Key = []byte("hep-v1-other")
@@ -161,28 +207,68 @@ func TestListFollowsPages(t *testing.T) {
 	}
 }
 
-func agent(name, state, commit, description string) string {
-	return `{"name":"` + name + `","state":"` + state + `","source":{"url":"https://github.com/acme/agents.git"},` +
-		`"latest":{"commit":"` + commit + `","description":` + quote(description) + `}}`
+func agent(id, name, state, owner, commit, description string) string {
+	quoted, err := sonic.MarshalString(description)
+	if err != nil {
+		panic(err)
+	}
+
+	return `{"id":"` + id + `","name":"` + name + `","source":{"url":"https://github.com/` + owner + `/agents.git"},` +
+		`"latest":{"commit":"` + commit + `","state":"` + state + `","description":` + quoted + `}}`
 }
 
-func quote(s string) string {
-	var b strings.Builder
+// TestLocksAndSkillPaths: hep reads both tools' locks where they keep them
+// and knows where the skills CLI puts a skill per harness.
+func TestLocksAndSkillPaths(t *testing.T) {
+	t.Parallel()
 
-	b.WriteByte('"')
+	home := t.TempDir()
+	source := config.Source{"HOME": home, "XDG_CONFIG_HOME": filepath.Join(home, "cfg")}
 
-	for _, r := range s {
-		switch {
-		case r == '\n':
-			b.WriteString(`\n`)
-		case r < 0x20:
-			b.WriteString(`\u00` + string("0123456789abcdef"[r>>4]) + string("0123456789abcdef"[r&15]))
-		default:
-			b.WriteRune(r)
+	write := func(path, body string) {
+		if err := os.MkdirAll(filepath.Dir(path), 0o700); err != nil {
+			t.Fatal(err)
+		}
+
+		if err := os.WriteFile(path, []byte(body), 0o600); err != nil {
+			t.Fatal(err)
 		}
 	}
 
-	b.WriteByte('"')
+	write(filepath.Join(home, "cfg", "agnthub", "global-lock.json"), `{"version":1,"agents":[{"source":`+
+		`{"kind":"git","locator":"git.registry.test/github.com/acme/agents.git","revision":"`+commitA+`"},`+
+		`"agent":"reviewer","origin":"direct","artifacts":[{"harness":"claude","path":"/x"}]}]}`)
+	write(filepath.Join(home, ".agents", ".skill-lock.json"), `{"version":3,"skills":{"pdf":{"sourceUrl":"u",`+
+		`"commit":"`+commitA+`"}}}`)
 
-	return b.String()
+	agents, err := registry.ReadAgnthubLock(source)
+	if err != nil {
+		t.Fatal(err)
+	}
+
+	locked := agents.Agent(registry.AgentKey(git+"/github.com/acme/agents.git", "reviewer"))
+	if locked == nil || locked.Artifact("claude") == nil || locked.Artifact("omp") != nil {
+		t.Fatalf("agnthub lock: %+v", agents)
+	}
+
+	skills, err := registry.ReadSkillLock(source)
+	if err != nil || skills["pdf"].Commit != commitA {
+		t.Fatalf("skills lock: %+v, %v", skills, err)
+	}
+
+	source["XDG_STATE_HOME"] = filepath.Join(home, "state")
+	if skills, err = registry.ReadSkillLock(source); err != nil || len(skills) != 0 {
+		t.Fatalf("skills lock under XDG_STATE_HOME: %+v, %v", skills, err)
+	}
+
+	for harness, want := range map[string]string{
+		"claude-code": filepath.Join(home, ".claude", "skills", "my-skill"),
+		"opencode":    filepath.Join(home, ".agents", "skills", "my-skill"),
+		"pi":          filepath.Join(home, ".agents", "skills", "my-skill"),
+	} {
+		if got, err := registry.SkillPath(source, harness, "My_Skill"); err != nil ||
+			got != strings.Replace(want, "my-skill", "my_skill", 1) {
+			t.Fatalf("SkillPath(%s) = %q, %v", harness, got, err)
+		}
+	}
 }

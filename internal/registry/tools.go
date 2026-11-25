@@ -33,28 +33,61 @@ import (
 )
 
 // Pin is a pinned agnthub release: hep downloads the archive for its
-// platform from BaseURL and installs it only when the archive's SHA-256 is
-// the one compiled in.
+// platform from BaseURL, installs it only when the archive's SHA-256 is the
+// one compiled in and the binary in it is the one compiled in, and reuses an
+// installed binary only while it still is.
 type Pin struct {
-	// SHA256 is each archive's SHA-256 (hex) by file name.
-	SHA256  map[string]string
+	// Assets are the release's files by platform (<goos>_<goarch>).
+	Assets  map[string]Asset
 	Version string
 	// BaseURL is the release's download directory.
 	BaseURL string
 }
 
-// Agnthub is agnthub 0.11.0; the hashes are agnthub-cli@0.11.0's
-// checksums.json.
+// Asset is one platform's release archive and the binary in it.
+type Asset struct {
+	Archive string
+	// ArchiveSHA256 and BinarySHA256 are hex SHA-256 digests.
+	ArchiveSHA256, BinarySHA256 string
+}
+
+// Agnthub is agnthub 0.11.0: the archive hashes are agnthub-cli@0.11.0's
+// checksums.json, the binary hashes those of the binaries in the verified
+// archives.
 var Agnthub = Pin{
 	Version: "0.11.0",
 	BaseURL: "https://github.com/agnthub-sh/agnthub/releases/download/v0.11.0",
-	SHA256: map[string]string{
-		"agnthub_0.11.0_linux_amd64.tar.gz":  "dc1ba98629955223285b8cbf4010b9f813ceba552840af5c4f1643e546d3c65c",
-		"agnthub_0.11.0_linux_arm64.tar.gz":  "67bf209413a8fcaa9ace8cde57abaa06dddaf743fe786997db9a106a2d1db74f",
-		"agnthub_0.11.0_darwin_amd64.tar.gz": "4c9f37fc79d91ee2c408789c1bb478131823eee9f65ad1530acc00dbd3aae539",
-		"agnthub_0.11.0_darwin_arm64.tar.gz": "57fb1608c0d5732293efd1a6d05ee4bedf25c22b43d58cf37fe99f622f83adf3",
-		"agnthub_0.11.0_windows_amd64.zip":   "65542becfee54c89bb4e902415fe3916aaa0c7f44fcbbf97c992a396ab221ef8",
-		"agnthub_0.11.0_windows_arm64.zip":   "88e0122c298f3fc34c261518b55697622ef21835cca7e694516e700578241eba",
+	Assets: map[string]Asset{
+		"linux_amd64": {
+			"agnthub_0.11.0_linux_amd64.tar.gz",
+			"dc1ba98629955223285b8cbf4010b9f813ceba552840af5c4f1643e546d3c65c",
+			"0ae15ac0c83af33573a0c4efe06636e7446d62fd4597242c3132d1aaaeee6ea0",
+		},
+		"linux_arm64": {
+			"agnthub_0.11.0_linux_arm64.tar.gz",
+			"67bf209413a8fcaa9ace8cde57abaa06dddaf743fe786997db9a106a2d1db74f",
+			"f625510824727285065a89e4b445685eff7143c470015c50836b9ac2af95afe6",
+		},
+		"darwin_amd64": {
+			"agnthub_0.11.0_darwin_amd64.tar.gz",
+			"4c9f37fc79d91ee2c408789c1bb478131823eee9f65ad1530acc00dbd3aae539",
+			"c34af38fd011194c11320e6f089a16fa069f8169b06a29b6f95a39ec699f7dff",
+		},
+		"darwin_arm64": {
+			"agnthub_0.11.0_darwin_arm64.tar.gz",
+			"57fb1608c0d5732293efd1a6d05ee4bedf25c22b43d58cf37fe99f622f83adf3",
+			"0e5603ec666589effaccce5ced5e07fc98ec45b9a21a20e60ebfa3776d1bbbd8",
+		},
+		"windows_amd64": {
+			"agnthub_0.11.0_windows_amd64.zip",
+			"65542becfee54c89bb4e902415fe3916aaa0c7f44fcbbf97c992a396ab221ef8",
+			"24cd01a36f821bacbfac39cd781cc1cbf078e142ae1e81ae4c0a7a939adab654",
+		},
+		"windows_arm64": {
+			"agnthub_0.11.0_windows_arm64.zip",
+			"88e0122c298f3fc34c261518b55697622ef21835cca7e694516e700578241eba",
+			"0ef61f4e61a23f05abf842fe96f82034a1b5b53b34066046c5351312e090d5c9",
+		},
 	},
 }
 
@@ -129,20 +162,53 @@ func (t *Toolbox) Paths() Tools {
 	}
 }
 
-// Ensure installs the skills CLI, and agnthub when asked, unless they are
-// already installed intact, and returns their paths.
-func (t *Toolbox) Ensure(ctx context.Context, agnthub bool) (Tools, error) {
+// Ensure installs agnthub and the skills CLI, as asked, unless they are
+// already installed intact, and returns their paths. The tools directory
+// and every directory above it must be yours (or root's) and not writable
+// by others; group-writable ones are reported to Output.
+func (t *Toolbox) Ensure(ctx context.Context, agnthub, skills bool) (Tools, error) {
+	if err := os.MkdirAll(t.Dir, 0o755); err != nil { //nolint:gosec // G301: public programs.
+		return Tools{}, err
+	}
+
+	if err := t.checkDir(t.Dir); err != nil {
+		return Tools{}, err
+	}
+
 	if agnthub {
 		if err := t.ensureAgnthub(ctx); err != nil {
 			return Tools{}, err
 		}
 	}
 
-	if err := t.ensureSkills(ctx); err != nil {
-		return Tools{}, err
+	if skills {
+		if err := t.ensureSkills(ctx); err != nil {
+			return Tools{}, err
+		}
 	}
 
 	return t.Paths(), nil
+}
+
+// checkDir refuses a tools directory another user could change, as hep
+// refuses to run from one.
+func (t *Toolbox) checkDir(dir string) error {
+	resolved, err := filepath.EvalSymlinks(dir)
+	if err != nil {
+		return err
+	}
+
+	groupWritable, reason := gateway.CheckChain(resolved)
+	if reason != "" {
+		return exit.New(exit.Blocked, "hep will not run tools from "+dir+": "+reason+
+			"; set XDG_DATA_HOME to a directory only you can write")
+	}
+
+	for _, writable := range groupWritable {
+		fmt.Fprintln(t.Output, "hep: warning: "+writable+", whose members can replace the tools hep runs")
+	}
+
+	return nil
 }
 
 func (t *Toolbox) agnthubDir() string { return filepath.Join(t.Dir, "agnthub", t.Pin.Version) }
@@ -157,29 +223,16 @@ func (t *Toolbox) agnthubBinary() string {
 	return "agnthub"
 }
 
-func (t *Toolbox) agnthubAsset() string {
-	format := "tar.gz"
-	if t.GOOS == "windows" {
-		format = "zip"
-	}
-
-	return fmt.Sprintf("agnthub_%s_%s_%s.%s", t.Pin.Version, t.GOOS, t.GOARCH, format)
-}
-
-// recordName is the file next to the binary holding the SHA-256 hep
-// computed of it once the archive was verified.
-const recordName = "binary.sha256"
-
-// agnthubIntact reports whether dir holds the binary hep recorded.
+// agnthubIntact reports whether dir holds the pinned binary.
 func (t *Toolbox) agnthubIntact(dir string) bool {
-	recorded, err := os.ReadFile(filepath.Join(dir, recordName)) //nolint:gosec // G304: hep's own tools directory.
-	if err != nil {
+	asset, ok := t.Pin.Assets[t.GOOS+"_"+t.GOARCH]
+	if !ok {
 		return false
 	}
 
 	actual, err := fileHash(filepath.Join(dir, t.agnthubBinary()))
 
-	return err == nil && actual == strings.TrimSpace(string(recorded))
+	return err == nil && actual == asset.BinarySHA256
 }
 
 func (t *Toolbox) ensureAgnthub(ctx context.Context) error {
@@ -188,24 +241,22 @@ func (t *Toolbox) ensureAgnthub(ctx context.Context) error {
 		return nil
 	}
 
-	asset := t.agnthubAsset()
-
-	want, ok := t.Pin.SHA256[asset]
+	asset, ok := t.Pin.Assets[t.GOOS+"_"+t.GOARCH]
 	if !ok {
 		return exit.New(exit.Blocked, "agnthub "+t.Pin.Version+" has no release for "+t.GOOS+"/"+t.GOARCH)
 	}
 
 	return install(final, func(dir string) error {
-		archive := filepath.Join(dir, asset)
+		archive := filepath.Join(dir, asset.Archive)
 
-		got, err := t.download(ctx, t.Pin.BaseURL+"/"+asset, archive)
+		got, err := t.download(ctx, t.Pin.BaseURL+"/"+asset.Archive, archive)
 		if err != nil {
 			return err
 		}
 
-		if got != want {
+		if got != asset.ArchiveSHA256 {
 			return exit.New(exit.Blocked, fmt.Sprintf("refusing agnthub %s: the download's SHA-256 is %s, "+
-				"but hep pins %s", asset, got, want))
+				"but hep pins %s", asset.Archive, got, asset.ArchiveSHA256))
 		}
 
 		binary := filepath.Join(dir, t.agnthubBinary())
@@ -216,19 +267,19 @@ func (t *Toolbox) ensureAgnthub(ctx context.Context) error {
 		}
 
 		if err != nil {
-			return fmt.Errorf("agnthub %s: %w", asset, err)
+			return fmt.Errorf("agnthub %s: %w", asset.Archive, err)
 		}
 
 		if err = os.Remove(archive); err != nil {
 			return err
 		}
 
-		hash, err := fileHash(binary)
-		if err != nil {
-			return err
+		if !t.agnthubIntact(dir) {
+			return exit.New(exit.Blocked, "refusing agnthub "+asset.Archive+": the binary in it is not the one "+
+				"hep pins")
 		}
 
-		return os.WriteFile(filepath.Join(dir, recordName), []byte(hash+"\n"), 0o644) //nolint:gosec // G306: public.
+		return nil
 	}, t.agnthubIntact)
 }
 
@@ -400,13 +451,90 @@ func skillsIntact(dir string) bool {
 	return err == nil && info.Mode().IsRegular()
 }
 
-func (t *Toolbox) ensureSkills(ctx context.Context) error {
-	// The skills CLI runs on node; npm installs it.
-	_, hasNode := gateway.LookPath(t.Source, "node")
-	npm, hasNPM := gateway.LookPath(t.Source, "npm")
+// nodeFloor reads the pinned skills CLI's engines.node from the embedded
+// lockfile: a ">=x.y.z" floor.
+func nodeFloor() (gateway.Version, string, error) {
+	body, err := skillsFiles.ReadFile("skills/package-lock.json")
+	if err != nil {
+		return gateway.Version{}, "", err
+	}
 
-	if !hasNode || !hasNPM {
-		return exit.New(exit.Blocked, "the skills CLI needs Node.js 18 or later: put node and npm on PATH and re-run")
+	var lock struct {
+		Packages map[string]struct {
+			Engines struct {
+				Node string `json:"node"`
+			} `json:"engines"`
+		} `json:"packages"`
+	}
+
+	if err = sonic.Unmarshal(body, &lock); err != nil {
+		return gateway.Version{}, "", err
+	}
+
+	requirement := strings.TrimSpace(lock.Packages["node_modules/skills"].Engines.Node)
+
+	floor, ok := gateway.ParseVersion(strings.TrimPrefix(requirement, ">="))
+	if !ok || !strings.HasPrefix(requirement, ">=") || strings.ContainsAny(requirement, " |<") {
+		return gateway.Version{}, "", errors.New("the skills CLI's lockfile has an engines.node hep cannot read: " +
+			requirement)
+	}
+
+	return floor, requirement, nil
+}
+
+// Preflight refuses, before anything changes, a machine that cannot run the
+// pinned skills CLI: node and npm on PATH, node at the CLI's engines.node.
+func (t *Toolbox) Preflight(ctx context.Context) error {
+	floor, requirement, err := nodeFloor()
+	if err != nil {
+		return err
+	}
+
+	need := "the skills CLI " + SkillsVersion + " needs Node.js " + requirement
+
+	node, hasNode := gateway.LookPath(t.Source, "node")
+	if _, hasNPM := gateway.LookPath(t.Source, "npm"); !hasNode || !hasNPM {
+		return exit.New(exit.Blocked, need+" and npm: put node and npm on PATH and re-run")
+	}
+
+	ctx, cancel := context.WithTimeout(ctx, 15*time.Second)
+	defer cancel()
+
+	command := exec.CommandContext(ctx, node, "--version") //nolint:gosec // G204: node found on PATH.
+	command.Env = Environ(t.Source, nil)
+
+	output, err := command.Output()
+	if err != nil {
+		return exit.With(exit.Blocked, fmt.Errorf("%s; `node --version` failed: %w", need, err))
+	}
+
+	version, ok := gateway.ParseVersion(string(output))
+	if !ok {
+		return exit.New(exit.Blocked, need+"; hep could not read `node --version`")
+	}
+
+	if version.Less(floor) {
+		return exit.New(exit.Blocked, need+"; the node on PATH is "+version.String())
+	}
+
+	return nil
+}
+
+// SkillInstaller is agnthub's skill installer for the pinned skills CLI,
+// as agnthub's default (skills.sh) runs it.
+func SkillInstaller(tools Tools) gateway.SkillInstaller {
+	return gateway.SkillInstaller{
+		Executable:  tools.Skills,
+		Args:        []string{"add", "{source}", "--skill", "{skill}", "--agent", "{target}", "--yes"},
+		ProjectArgs: []string{},
+		GlobalArgs:  []string{"--global"},
+	}
+}
+
+func (t *Toolbox) ensureSkills(ctx context.Context) error {
+	npm, hasNPM := gateway.LookPath(t.Source, "npm")
+	if !hasNPM {
+		return exit.New(exit.Blocked, "npm is not on PATH; it installs the skills CLI "+SkillsVersion)
 	}
 
 	final := t.skillsDir()

@@ -21,8 +21,14 @@ import (
 
 const fakeAgnthub = "#!/bin/sh\necho agnthub\n"
 
-// release is a tar.gz holding a LICENSE and binary, and its SHA-256.
-func release(t *testing.T, binary string) ([]byte, string) {
+func sum(body []byte) string {
+	digest := sha256.Sum256(body)
+
+	return hex.EncodeToString(digest[:])
+}
+
+// release is a tar.gz holding a LICENSE and binary.
+func release(t *testing.T, binary string) []byte {
 	t.Helper()
 
 	var buf bytes.Buffer
@@ -50,9 +56,7 @@ func release(t *testing.T, binary string) ([]byte, string) {
 		t.Fatal(err)
 	}
 
-	sum := sha256.Sum256(buf.Bytes())
-
-	return buf.Bytes(), hex.EncodeToString(sum[:])
+	return buf.Bytes()
 }
 
 // releaseServer serves body as the linux/amd64 asset and counts downloads.
@@ -79,28 +83,29 @@ func releaseServer(t *testing.T, body []byte) (*httptest.Server, *atomic.Int64) 
 	return server, &downloads
 }
 
-func testToolbox(t *testing.T, server *httptest.Server, hash string) *Toolbox {
+func testToolbox(t *testing.T, server *httptest.Server, asset Asset) *Toolbox {
 	t.Helper()
 
 	return &Toolbox{
 		HTTP: server.Client(), Source: config.Source{"HOME": t.TempDir()}, Output: &bytes.Buffer{},
 		Pin: Pin{
-			Version: "9.9.9", BaseURL: server.URL + "/v9.9.9",
-			SHA256: map[string]string{"agnthub_9.9.9_linux_amd64.tar.gz": hash},
+			Version: "9.9.9", BaseURL: server.URL + "/v9.9.9", Assets: map[string]Asset{"linux_amd64": asset},
 		},
 		Dir: filepath.Join(t.TempDir(), "tools"), GOOS: "linux", GOARCH: "amd64", UserAgent: "hep/test",
 	}
 }
 
 // TestAgnthubVerifiedThenReused: the archive is installed only with the
-// pinned hash, reused while the binary is what hep recorded, and replaced
+// pinned hashes, reused while the binary is the pinned one, and replaced
 // once it is not.
 func TestAgnthubVerifiedThenReused(t *testing.T) {
 	t.Parallel()
 
-	body, hash := release(t, fakeAgnthub)
+	body := release(t, fakeAgnthub)
 	server, downloads := releaseServer(t, body)
-	box := testToolbox(t, server, hash)
+	box := testToolbox(t, server, Asset{
+		Archive: "agnthub_9.9.9_linux_amd64.tar.gz", ArchiveSHA256: sum(body), BinarySHA256: sum([]byte(fakeAgnthub)),
+	})
 
 	for range 2 {
 		if err := box.ensureAgnthub(t.Context()); err != nil {
@@ -115,8 +120,8 @@ func TestAgnthubVerifiedThenReused(t *testing.T) {
 		t.Fatalf("installed %q, %v after %d downloads", got, err, downloads.Load())
 	}
 
-	if info, err := os.Stat(binary); err != nil || info.Mode().Perm()&0o111 == 0 {
-		t.Fatalf("binary mode: %v, %v", info, err)
+	if entries, err := os.ReadDir(filepath.Dir(binary)); err != nil || len(entries) != 1 {
+		t.Fatalf("the install holds more than the binary: %v, %v", entries, err)
 	}
 
 	//nolint:gosec // G306: a fake program.
@@ -134,28 +139,54 @@ func TestAgnthubVerifiedThenReused(t *testing.T) {
 	}
 }
 
-// TestAgnthubRefusesAnotherArchive: a download without the pinned hash is
-// refused and leaves nothing installed.
-func TestAgnthubRefusesAnotherArchive(t *testing.T) {
+// TestAgnthubRefusesAnotherRelease: an archive without the pinned hash, or
+// holding another binary than the pinned one, is refused and leaves nothing
+// installed.
+func TestAgnthubRefusesAnotherRelease(t *testing.T) {
 	t.Parallel()
 
-	body, _ := release(t, fakeAgnthub)
+	body := release(t, fakeAgnthub)
 	server, _ := releaseServer(t, body)
-	box := testToolbox(t, server, strings.Repeat("0", 64))
 
-	err := box.ensureAgnthub(t.Context())
-	if exit.CodeOf(err) != exit.Blocked || !strings.Contains(err.Error(), "SHA-256") {
-		t.Fatalf("a mismatching archive = %v", err)
+	for _, asset := range []Asset{
+		{Archive: "agnthub_9.9.9_linux_amd64.tar.gz", ArchiveSHA256: strings.Repeat("0", 64)},
+		{
+			Archive: "agnthub_9.9.9_linux_amd64.tar.gz", ArchiveSHA256: sum(body),
+			BinarySHA256: strings.Repeat("0", 64),
+		},
+	} {
+		box := testToolbox(t, server, asset)
+
+		err := box.ensureAgnthub(t.Context())
+		if exit.CodeOf(err) != exit.Blocked || !strings.Contains(err.Error(), "refusing") {
+			t.Fatalf("%+v = %v", asset, err)
+		}
+
+		entries, err := os.ReadDir(filepath.Join(box.Dir, "agnthub"))
+		if err != nil || len(entries) != 0 {
+			t.Fatalf("left behind: %v, %v", entries, err)
+		}
+
+		box.GOARCH = "mips"
+		if err = box.ensureAgnthub(t.Context()); exit.CodeOf(err) != exit.Blocked {
+			t.Fatalf("an unpinned platform = %v", err)
+		}
+	}
+}
+
+// TestToolsDirectoryMustBePrivate: hep runs no tool from a directory
+// another user could change (here below the shared /tmp).
+func TestToolsDirectoryMustBePrivate(t *testing.T) {
+	t.Parallel()
+
+	box := &Toolbox{Output: &bytes.Buffer{}, Dir: filepath.Join(t.TempDir(), "tools")}
+	if !strings.HasPrefix(box.Dir, os.TempDir()) {
+		t.Skip("the test directory is not below the shared temporary directory")
 	}
 
-	entries, err := os.ReadDir(filepath.Join(box.Dir, "agnthub"))
-	if err != nil || len(entries) != 0 {
-		t.Fatalf("left behind: %v, %v", entries, err)
-	}
-
-	box.GOARCH = "mips"
-	if err = box.ensureAgnthub(t.Context()); exit.CodeOf(err) != exit.Blocked {
-		t.Fatalf("an unpinned platform = %v", err)
+	if _, err := box.Ensure(t.Context(), true, true); exit.CodeOf(err) != exit.Blocked ||
+		!strings.Contains(err.Error(), "writable by others") {
+		t.Fatalf("a tools directory below /tmp = %v", err)
 	}
 }
 
@@ -168,6 +199,19 @@ printf '{"version":"1.9.0"}' > node_modules/skills/package.json
 printf '#!/bin/sh\n' > node_modules/.bin/skills
 /bin/chmod 755 node_modules/.bin/skills
 `
+
+func writeProgram(t *testing.T, path, body string) {
+	t.Helper()
+
+	if err := os.MkdirAll(filepath.Dir(path), 0o700); err != nil {
+		t.Fatal(err)
+	}
+
+	//nolint:gosec // G306: a fake program.
+	if err := os.WriteFile(path, []byte(body), 0o700); err != nil {
+		t.Fatal(err)
+	}
+}
 
 // TestSkillsFromTheLockfile: npm ci installs the embedded lockfile once;
 // without npm on PATH hep says what it needs.
@@ -182,21 +226,11 @@ func TestSkillsFromTheLockfile(t *testing.T) {
 		Dir: filepath.Join(home, "tools"),
 	}
 
-	err := box.ensureSkills(t.Context())
-	if exit.CodeOf(err) != exit.Blocked || !strings.Contains(err.Error(), "Node.js") {
+	if err := box.ensureSkills(t.Context()); exit.CodeOf(err) != exit.Blocked || !strings.Contains(err.Error(), "npm") {
 		t.Fatalf("without npm = %v", err)
 	}
 
-	for name, body := range map[string]string{"npm": fakeNPM, "node": "#!/bin/sh\n"} {
-		if err := os.MkdirAll(bin, 0o700); err != nil {
-			t.Fatal(err)
-		}
-
-		//nolint:gosec // G306: a fake program.
-		if err := os.WriteFile(filepath.Join(bin, name), []byte(body), 0o700); err != nil {
-			t.Fatal(err)
-		}
-	}
+	writeProgram(t, filepath.Join(bin, "npm"), fakeNPM)
 
 	for range 2 {
 		if err := box.ensureSkills(context.Background()); err != nil {
@@ -216,5 +250,30 @@ func TestSkillsFromTheLockfile(t *testing.T) {
 
 	if _, err = os.Stat(box.Paths().Skills); err != nil {
 		t.Fatal(err)
+	}
+}
+
+// TestPreflightChecksNode: node must be on PATH at the skills CLI's
+// engines.node (>=22.20.0, from the embedded lockfile), with npm.
+func TestPreflightChecksNode(t *testing.T) {
+	t.Parallel()
+
+	box := &Toolbox{Source: config.Source{"HOME": t.TempDir(), "PATH": t.TempDir()}}
+
+	if err := box.Preflight(t.Context()); exit.CodeOf(err) != exit.Blocked || !strings.Contains(err.Error(), "PATH") {
+		t.Fatalf("without node = %v", err)
+	}
+
+	for version, ok := range map[string]bool{"v22.19.9": false, "v22.20.0": true, "v24.1.0": true, "v18.20.4": false} {
+		bin := t.TempDir()
+		writeProgram(t, filepath.Join(bin, "npm"), "#!/bin/sh\n")
+		writeProgram(t, filepath.Join(bin, "node"), "#!/bin/sh\necho "+version+"\n")
+		box.Source["PATH"] = bin
+
+		err := box.Preflight(t.Context())
+		if (err == nil) != ok || err != nil && (exit.CodeOf(err) != exit.Blocked || !strings.Contains(err.Error(),
+			">=22.20.0")) {
+			t.Fatalf("node %s = %v", version, err)
+		}
 	}
 }

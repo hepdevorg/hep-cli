@@ -189,18 +189,25 @@ func checkSelf(source config.Source, self string) ([]string, error) {
 		return nil, refuse(self + " is not a regular file")
 	}
 
-	warnings, reason := checkChain(self)
+	groupWritable, reason := CheckChain(self)
 	if reason != "" {
 		return nil, refuse(reason)
+	}
+
+	var warnings []string
+	for _, writable := range groupWritable {
+		warnings = append(warnings, writable+", whose members can replace the hep your harness settings run; "+
+			"install hep in a directory only you can write (for example ~/.local/bin) to avoid that")
 	}
 
 	return warnings, nil
 }
 
-// checkChain checks path and every directory above it up to / (no symlinks:
+// CheckChain checks path and every directory above it up to / (no symlinks:
 // path is resolved): another owner than you or root, or writable by others,
-// is the reason another user could replace it; group-writable is a warning.
-func checkChain(path string) (warnings []string, reason string) {
+// is the reason another user could replace it; groupWritable names the ones
+// a group can write ("<path> is writable by group <name>").
+func CheckChain(path string) (groupWritable []string, reason string) {
 	for ; ; path = filepath.Dir(path) {
 		info, err := os.Lstat(path)
 		if err != nil {
@@ -217,13 +224,11 @@ func checkChain(path string) (warnings []string, reason string) {
 		}
 
 		if info.Mode().Perm()&0o020 != 0 {
-			warnings = append(warnings, path+" is writable by group "+groupName(stat.Gid)+
-				", whose members can replace the hep your harness settings run; install hep in a "+
-				"directory only you can write (for example ~/.local/bin) to avoid that")
+			groupWritable = append(groupWritable, path+" is writable by group "+groupName(stat.Gid))
 		}
 
 		if path == filepath.Dir(path) {
-			return warnings, ""
+			return groupWritable, ""
 		}
 	}
 }

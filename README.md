@@ -81,37 +81,52 @@ hep uninstall registry --env qa [--harness pi]
 
 The Registry (`https://api.registry.qa.hep.dev` on QA) lists the agents and skills your
 workspace approved; its git origin (`https://git.registry.qa.hep.dev`) serves their sources at
-the approved commits. `hep install registry` lists the approved ones (`GET /v1/agents` and
-`/v1/skills`, every page) and installs the ones you pick, or name with `--agent` and `--skill`;
-with `--yes` or without a terminal you must name them (hep never installs the whole catalogue,
-and `hep install --yes` skips the Registry). Each goes into the picked harnesses its tool
-supports, in user scope, pinned to the approved commit and fetched from the Registry:
+the approved commits. `hep install registry` lists them (`GET /v1/agents` and `/v1/skills`, every
+page, each at its newest approved version: the latest, else the detail's `current`) and installs
+the ones you pick (the picker shows each one's source), or name with `--agent` and `--skill`; a
+name several sources have must be qualified, `owner/repo:name`. With `--yes` or without a
+terminal you must name them (hep never installs the whole catalogue, and `hep install --yes`
+skips the Registry). Each goes into the picked harnesses its tool supports, in user scope,
+pinned to the approved commit and fetched from the Registry:
 
 | Kind | Tool | Harnesses | Runs |
 |---|---|---|---|
 | Agent | agnthub 0.11.0 | omp, Claude Code, Codex, OpenCode | `agnthub add <git origin>/github.com/<owner>/<repo>.git#<commit> --agent <name> --harness <h>… --global --yes` |
 | Skill | skills 1.9.0 | Claude Code, Codex, OpenCode, Pi | `skills add <git origin>/github.com/<owner>/<repo>.git#<commit> --skill <name> --agent <h>… --global --yes` |
 
-hep installs both tools under `$XDG_DATA_HOME/hep/tools` (default `~/.local/share/hep/tools`):
+hep installs both tools under `$XDG_DATA_HOME/hep/tools` (default `~/.local/share/hep/tools`),
+which, like every directory above it, must be yours (or root's) and not writable by others.
 agnthub's release archive for your platform is downloaded from GitHub and installed only when
-its SHA-256 is the one compiled into hep, and reused while the binary is the one hep recorded;
-the skills CLI is installed with `npm ci --ignore-scripts` from the lockfile embedded in hep
-(its integrity hashes are the check), so it needs Node.js and npm on `PATH`. hep points
-agnthub's skill installer (`skillInstaller.executable` in `$XDG_CONFIG_HOME/agnthub/config.yaml`)
-at the pinned skills CLI, backed up and restored like every file hep edits.
+its SHA-256 and the SHA-256 of the binary in it are the ones compiled into hep, and reused only
+while the binary still has that hash. The skills CLI is installed with `npm ci --ignore-scripts`
+from the lockfile embedded in hep (its integrity hashes are the check); it needs npm and Node.js
+at its `engines.node` (>=22.20.0, read from that lockfile), which hep checks before it changes
+anything. hep sets every field of agnthub's skill installer (`skillInstaller` in
+`$XDG_CONFIG_HOME/agnthub/config.yaml`: the pinned skills CLI, `args`, `projectArgs` and
+`globalArgs`, as agnthub's default runs skills.sh), so the skills an agent requires install
+through the pinned CLI from the Registry's git origin; the file is backed up and restored like
+every file hep edits.
 
 The Registry has its own key, stored as `registry-<env>` (make one at
 https://app.registry.qa.hep.dev on QA). The tools get it only in their environment, as git's
-`http.<git origin>/.extraHeader` (appended after any `GIT_CONFIG_COUNT` settings you have, with
-`url.<git origin>/github.com/.insteadOf` and the same for gitlab.com), with
-`SKILLS_DOWNLOAD_URL=<git origin>/skills-sh`, `DO_NOT_TRACK=1` and `DISABLE_TELEMETRY=1`; it is
-never an argument or in a file. Their lockfiles (`~/.config/agnthub/global-lock.json`, the
-skills CLI's `.skill-lock.json`) name the Registry's git source and the commit. hep records
-what it installed, per harness, in its manifest: `hep status` lists it and
-`hep uninstall registry` removes it with the same tools (`agnthub remove`, which keeps agent
-files you changed, and `skills remove`), then restores agnthub's configuration. Pi and Codex read skills
-from the shared `~/.agents/skills`; the skills CLI keeps that copy while another harness uses
-it, so a skill leaves Pi only once hep removes it everywhere, and then from every agent.
+`http.<git origin>/.extraHeader`, appended after any `GIT_CONFIG_COUNT` settings you have with
+`url.<git origin>/github.com/.insteadOf` (and gitlab.com), no credential helper and no redirects
+for that origin, `GIT_TERMINAL_PROMPT=0`, `SKILLS_DOWNLOAD_URL=<git origin>/skills-sh`,
+`DO_NOT_TRACK=1` and `DISABLE_TELEMETRY=1`; it is never an argument or in a file. Before it adds
+anything, hep refuses a name the tools' locks (`~/.config/agnthub/global-lock.json`, the skills
+CLI's `.skill-lock.json`) already have from another source. It records each package as pending
+before its tool runs and as installed only once the tool's lock names the Registry's source and
+commit and the file is in place, plus the agents and skills agnthub newly installed for an
+agent (its dependencies); `hep status` lists them.
+
+`hep uninstall registry` removes an agent by agnthub's key (its source and name) and a skill from
+the agents it was installed for, each only while the tool's lock still records it from the
+Registry at the commit hep installed; then the dependencies, with `agnthub remove
+--clean-dependencies` limited to the recorded ones (agnthub keeps the ones it reused, another
+agent requires or you changed). Codex, OpenCode and Pi read skills from the shared
+`~/.agents/skills`; hep removes that copy once hep's last install of the skill goes and only
+agents that read the shared directory are left. Whatever the tools did not remove stays recorded
+and is reported (exit 6); once nothing is left, hep restores agnthub's configuration.
 
 ### Exit codes
 

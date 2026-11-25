@@ -15,17 +15,40 @@ const ProductRegistry = "registry"
 // One record keeps the shared configuration with a single owner.
 var RegistryTools = Detected{Harness: Harness{ID: "agnthub", Name: "agnthub"}, Found: true, Known: true}
 
-// Package is an agent or a skill a product installed into one harness
-// through its tool.
+// Package kinds besides the Registry's agents and skills.
+const (
+	// PackageDependency is an agent or skill agnthub installed for an agent
+	// hep installed; Name is what `agnthub remove --clean-dependencies`
+	// takes.
+	PackageDependency = "dependency"
+)
+
+// Package is what a product installed through its tool: an agent or a
+// skill in one harness, or an agent's dependency.
 type Package struct {
-	// Kind is "agent" (agnthub) or "skill" (the skills CLI).
+	// Kind is "agent" (agnthub), "skill" (the skills CLI) or
+	// PackageDependency.
 	Kind string `json:"kind"`
 	Name string `json:"name"`
-	// Harness is hep's harness ID.
-	Harness string `json:"harness"`
+	// Harness is hep's harness ID; empty for a dependency.
+	Harness string `json:"harness,omitempty"`
 	// Source is the git URL the tool installed from, and Commit the commit.
 	Source string `json:"source"`
 	Commit string `json:"commit"`
+	// Path is where the tool placed it, once verified.
+	Path string `json:"path,omitempty"`
+	// Pending is recorded before the tool runs and cleared once hep
+	// verified the result, so an interrupted install is still removed.
+	Pending bool `json:"pending,omitempty"`
+}
+
+// SkillInstaller is agnthub's skillInstaller: the executable and argument
+// templates agnthub runs to install an agent's skills.
+type SkillInstaller struct {
+	Executable  string
+	Args        []string
+	ProjectArgs []string
+	GlobalArgs  []string
 }
 
 // AgnthubConfig is agnthub's user configuration file:
@@ -39,18 +62,35 @@ func AgnthubConfig(in PlanInput) (string, error) {
 	return filepath.Join(dir, "agnthub", "config.yaml"), nil
 }
 
-// PlanAgnthubSkillInstaller points agnthub's skill installer
-// (skillInstaller.executable) at skills, the pinned skills CLI, so the
-// skills an agent requires install through the same pinned tool.
-func PlanAgnthubSkillInstaller(in PlanInput, skills string) ([]Item, error) {
+// PlanAgnthubSkillInstaller sets every field of agnthub's skill installer,
+// so the skills an agent requires install through the pinned skills CLI and
+// no field of another installer is left to mix in.
+func PlanAgnthubSkillInstaller(in PlanInput, installer SkillInstaller) ([]Item, error) {
 	file, err := AgnthubConfig(in)
 	if err != nil {
 		return nil, err
 	}
 
-	value, err := item(file, KindYAML, skills, "skillInstaller", "executable")
+	items := make([]Item, 0, 4)
 
-	return []Item{value}, err
+	for _, field := range []struct {
+		value any
+		key   string
+	}{
+		{installer.Executable, "executable"},
+		{installer.Args, "args"},
+		{installer.ProjectArgs, "projectArgs"},
+		{installer.GlobalArgs, "globalArgs"},
+	} {
+		value, err := item(file, KindYAML, field.value, "skillInstaller", field.key)
+		if err != nil {
+			return nil, err
+		}
+
+		items = append(items, value)
+	}
+
+	return items, nil
 }
 
 // SetPackages records the packages of product's install for harness. The
