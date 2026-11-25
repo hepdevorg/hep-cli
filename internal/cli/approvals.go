@@ -496,9 +496,18 @@ func (r *approvalsRun) status(ctx context.Context, id string) error {
 			return errors.New("the proposal changed while hep read it; run status again")
 		}
 
-		// The proposal's verdict and tally come from the revision read, so a
-		// decision between the two reads cannot show two verdicts.
+		// The proposal's verdict, tally and the current revision's history
+		// entry come from the revision read, so a decision between the two
+		// reads cannot show two verdicts.
 		status.Verdict, status.Tally = view.Verdict, view.Tally
+
+		for i := range status.Revisions {
+			if status.Revisions[i].Revision == view.Revision {
+				status.Revisions[i].Verdict = view.Verdict
+				status.Revisions[i].EvidenceState = view.EvidenceState
+			}
+		}
+
 		status.Revision = &view
 	}
 
@@ -729,7 +738,22 @@ func (r *approvalsRun) decided(ctx context.Context, report *waitReport) error {
 		entry = gate[0]
 	}
 
-	if !classify(report, entry.Revision != report.Revision, entry.Verdict, entry.EvidenceState) {
+	// Another revision's verdict never answers for the watched one.
+	if entry.Revision != report.Revision {
+		report.Superseded, report.Outcome = true, outcomeRejected
+
+		return nil
+	}
+
+	if !classify(report, false, entry.Verdict, entry.EvidenceState) {
+		// Decided otherwise since the first read: its comments are the
+		// watched revision's current ones.
+		if view, err = r.client.Revision(ctx, report.ProposalID, report.Revision); err != nil {
+			return apiError(err)
+		}
+
+		report.Decisions = view.Decisions
+
 		return nil
 	}
 

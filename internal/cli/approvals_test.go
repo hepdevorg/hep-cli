@@ -69,6 +69,9 @@ type approvalsFixture struct {
 	hang atomic.Bool
 	// hangRevision holds every revision read until the client gives up.
 	hangRevision atomic.Bool
+	// laterView, when set, answers every revision read after the first.
+	laterView string
+	viewCall  atomic.Int64
 }
 
 // artifacts of the fixture bundle: one capture, one mockup file, the diff.
@@ -257,6 +260,13 @@ func (f *approvalsFixture) serve(w http.ResponseWriter, r *http.Request) {
 	if f.hangRevision.Load() && r.Method == http.MethodGet && strings.Contains(r.URL.Path, "/revisions/") &&
 		!strings.HasSuffix(r.URL.Path, "/wait") {
 		<-r.Context().Done()
+
+		return
+	}
+
+	if f.laterView != "" && r.Method == http.MethodGet && strings.Contains(r.URL.Path, "/revisions/") &&
+		!strings.HasSuffix(r.URL.Path, "/wait") && f.viewCall.Add(1) > 1 {
+		f.reply(w, http.StatusOK, "application/json", f.laterView)
 
 		return
 	}
@@ -685,7 +695,11 @@ func TestApprovalsWaitExitCodes(t *testing.T) {
 		// gate replaces the gate's verdict and evidence ("" keeps approved,
 		// intact): a change between the revision read and the gate read.
 		gate, gateEvidence string
-		want               string
+		// gateOther: the gate answers another, current revision; later is
+		// the watched revision's view on reads after the first.
+		gateOther bool
+		later     string
+		want      string
 	}{
 		{
 			name: "approved", waits: []string{`{"verdict":"approved"}`}, verdict: "approved", code: exit.OK,
@@ -737,6 +751,16 @@ func TestApprovalsWaitExitCodes(t *testing.T) {
 			name: "approved view, pending again by the gate read", waits: []string{`{"verdict":"approved"}`},
 			verdict: "approved", gate: "pending", gateEvidence: "intact", code: exit.Waiting, want: "pending",
 		},
+		{
+			name: "approved view, gate on another revision", waits: []string{`{"verdict":"approved"}`},
+			verdict: "approved", gate: "changes_requested", gateEvidence: "intact", gateOther: true,
+			code: exit.Rejected, want: "superseded",
+		},
+		{
+			name: "approved view, changes requested by the gate read", waits: []string{`{"verdict":"approved"}`},
+			verdict: "approved", gate: "changes_requested", gateEvidence: "intact", later: "changes_requested",
+			code: exit.Rejected, want: "Make the button larger",
+		},
 	} {
 		t.Run(tc.name, func(t *testing.T) {
 			t.Parallel()
@@ -761,9 +785,17 @@ func TestApprovalsWaitExitCodes(t *testing.T) {
 
 			f.answers["GET /v1/proposals/"+proposalID+"/revisions/"+revision] = view
 
+			if tc.later != "" {
+				f.laterView = f.revisionView(tc.later, "Make the button larger")
+			}
+
 			if tc.gate != "" {
-				f.answers["GET /v1/proposals/"+proposalID+"/gate"] = `{"proposals":[` +
-					f.gateEntry(proposalID, tc.gate, tc.gateEvidence) + `]}`
+				entry := f.gateEntry(proposalID, tc.gate, tc.gateEvidence)
+				if tc.gateOther {
+					entry = strings.Replace(entry, revision, strings.Repeat("b", 64), 1)
+				}
+
+				f.answers["GET /v1/proposals/"+proposalID+"/gate"] = `{"proposals":[` + entry + `]}`
 			}
 
 			if tc.stale {
@@ -773,6 +805,13 @@ func TestApprovalsWaitExitCodes(t *testing.T) {
 			stdout, stderr, code := f.run("approvals", "wait", proposalID, "--revision", revision, "--timeout", "2m")
 			if code != int(tc.code) || !strings.Contains(stdout+stderr, tc.want) {
 				t.Errorf("exit %d; want %d naming %q\n%s\n%s", code, tc.code, tc.want, stdout, stderr)
+			}
+
+			if tc.gateOther {
+				stdout, _, _ = f.run("approvals", "wait", proposalID, "--revision", revision, "--json")
+				if got := decodeJSON(t, stdout); got["verdict"] == tc.gate {
+					t.Errorf("report %v carries the other revision's verdict", got)
+				}
 			}
 
 			for _, call := range f.received() {
@@ -1180,7 +1219,8 @@ func TestApprovalsStatusRefusesARevisionNoLongerCurrent(t *testing.T) {
 	f := newApprovalsFixture(t)
 	f.answers["GET /v1/proposals/"+proposalID] = `{"id":"` + proposalID + `","title":"Checkout redesign",` +
 		`"state":"open","current_revision":"` + f.revision() + `","verdict":"pending",` +
-		`"tally":{"verdict":"pending","approvals":1,"decisions":[]},"revisions":[],"blocks":[],"version":3}`
+		`"tally":{"verdict":"pending","approvals":1,"decisions":[]},"revisions":[{"revision":"` + f.revision() +
+		`","verdict":"pending","evidence_state":"intact"}],"blocks":[],"version":3}`
 	f.answers["GET /v1/proposals/"+proposalID+"/revisions/"+f.revision()] = strings.Replace(
 		f.revisionView("approved", ""), `"current":true`, `"current":false`, 1)
 
@@ -1199,11 +1239,15 @@ func TestApprovalsStatusRefusesARevisionNoLongerCurrent(t *testing.T) {
 		Tally   struct {
 			Verdict string `json:"verdict"`
 		} `json:"tally"`
+		Revisions []struct {
+			Verdict string `json:"verdict"`
+		} `json:"revisions"`
 	}
 
 	decodeInto(t, stdout, &status)
 
-	if code != 0 || status.Verdict != "approved" || status.Tally.Verdict != "approved" {
+	if code != 0 || status.Verdict != "approved" || status.Tally.Verdict != "approved" ||
+		len(status.Revisions) != 1 || status.Revisions[0].Verdict != "approved" {
 		t.Errorf("status decided between its reads: exit %d, %+v, %s; want approved throughout", code, status, stderr)
 	}
 }
