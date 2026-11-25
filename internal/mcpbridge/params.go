@@ -4,12 +4,14 @@ import (
 	"bytes"
 	"encoding/base64"
 	"encoding/json"
+	"errors"
 	"math"
 	"slices"
 	"strconv"
 	"strings"
 
 	"github.com/bytedance/sonic"
+	"github.com/puzpuzpuz/xsync/v4"
 )
 
 // From protocol 2026-07-28 a tool's inputSchema may mark arguments with x-mcp-header; a
@@ -189,15 +191,46 @@ func encodeHeaderValue(value string) string {
 	return base64Prefix + base64.StdEncoding.EncodeToString([]byte(value)) + base64Suffix
 }
 
-// Bounds on what an argument may put in a header: a larger value gets none.
+// Bounds on what an argument may put in a header: the encoded header value, and the digits
+// of an integer. A larger one fails the call rather than going without its header.
 const (
 	maxParamBytes  = 8 << 10
 	maxParamDigits = 20
 )
 
+var (
+	// errParamTooLarge is an annotated argument too large for its header.
+	errParamTooLarge = errors.New("an Mcp-Param value over the size limit")
+	// errToolsStale is a tools/call whose tool hep learnt with another credential.
+	errToolsStale = errors.New("the tool's annotations were learnt with another credential")
+)
+
 // argumentValue is the header form of the argument at path, or false when there is none
-// (absent, null, not a primitive, or over maxParamBytes).
-func argumentValue(arguments json.RawMessage, path []string) (string, bool) {
+// (absent, null, or not a primitive).
+func argumentValue(arguments json.RawMessage, path []string) (string, bool, error) {
+	raw, found := argumentRaw(arguments, path)
+	if !found {
+		return "", false, nil
+	}
+
+	switch raw[0] {
+	case '"':
+		var s string
+
+		decoded := sonic.UnmarshalString(raw, &s) == nil
+
+		return s, decoded, nil
+	case 't', 'f':
+		return raw, raw == "true" || raw == "false", nil
+	case 'n', '{', '[':
+		return "", false, nil
+	}
+
+	return integerText(raw)
+}
+
+// argumentRaw is the raw JSON of the argument at path, if there is one.
+func argumentRaw(arguments json.RawMessage, path []string) (string, bool) {
 	if len(arguments) == 0 {
 		return "", false
 	}
@@ -213,49 +246,38 @@ func argumentValue(arguments json.RawMessage, path []string) (string, bool) {
 	}
 
 	raw, err := node.Raw()
-	if err != nil || raw == "" || len(raw) > maxParamBytes {
-		return "", false
-	}
 
-	switch raw[0] {
-	case '"':
-		var s string
-		if sonic.UnmarshalString(raw, &s) != nil {
-			return "", false
-		}
-
-		return s, true
-	case 't', 'f':
-		return raw, raw == "true" || raw == "false"
-	case 'n', '{', '[':
-		return "", false
-	}
-
-	return integerText(raw)
+	return raw, err == nil && raw != ""
 }
 
 // integerText writes a JSON number as a decimal integer when it is one (42.0 is 42). An
 // integer literal is already in that form (JSON has no leading zeros); one over
-// maxParamDigits digits gets no header.
-func integerText(raw string) (string, bool) {
+// maxParamDigits digits is too large.
+func integerText(raw string) (string, bool, error) {
 	if !strings.ContainsAny(raw, ".eE") {
 		if len(strings.TrimPrefix(raw, "-")) > maxParamDigits {
-			return "", false
+			return "", false, errParamTooLarge
 		}
 
 		if raw == "-0" {
-			return "0", true
+			return "0", true, nil
 		}
 
-		return raw, true
+		return raw, true, nil
 	}
 
+	f, parsed := parseNumber(raw)
+	if !parsed || f != math.Trunc(f) || math.Abs(f) >= 1<<53 {
+		return raw, parsed, nil
+	}
+
+	return strconv.FormatInt(int64(f), 10), true, nil
+}
+
+func parseNumber(raw string) (float64, bool) {
 	f, err := strconv.ParseFloat(raw, 64)
-	if err != nil || f != math.Trunc(f) || math.Abs(f) >= 1<<53 {
-		return raw, err == nil
-	}
 
-	return strconv.FormatInt(int64(f), 10), true
+	return f, err == nil
 }
 
 // learnedTool is a tool's x-mcp-header arguments, learnt under credential generation gen.
@@ -265,26 +287,44 @@ type learnedTool struct {
 }
 
 // paramHeaders are the Mcp-Param headers of a tools/call sent with credential generation
-// gen: name and encoded value. Annotations learnt with another credential do not count.
-func (b *bridge) paramHeaders(msg *message, gen uint64) [][2]string {
+// gen: name and encoded value. A tool with annotations learnt with another credential, or
+// an argument whose header would be over maxParamBytes, is an error: sent without its
+// headers the call would only be refused.
+func (b *bridge) paramHeaders(msg *message, gen uint64) ([][2]string, error) {
 	if msg.method != "tools/call" || msg.name == "" {
-		return nil
+		return nil, nil
 	}
 
 	tool, ok := b.tools.Load(msg.name)
-	if !ok || tool.gen != gen {
-		return nil
+	if !ok || len(tool.params) == 0 {
+		return nil, nil
+	}
+
+	if tool.gen != gen {
+		return nil, errToolsStale
 	}
 
 	var headers [][2]string
 
 	for _, p := range tool.params {
-		if value, ok := argumentValue(msg.arguments, p.path); ok {
-			headers = append(headers, [2]string{headerParamPrefix + p.name, encodeHeaderValue(value)})
+		value, present, err := argumentValue(msg.arguments, p.path)
+		if err != nil {
+			return nil, err
 		}
+
+		if !present {
+			continue
+		}
+
+		encoded := encodeHeaderValue(value)
+		if len(encoded) > maxParamBytes {
+			return nil, errParamTooLarge
+		}
+
+		headers = append(headers, [2]string{headerParamPrefix + p.name, encoded})
 	}
 
-	return headers
+	return headers, nil
 }
 
 // listView reads a tools/list answer.
@@ -301,12 +341,16 @@ type toolView struct {
 
 // learnTools records the x-mcp-header annotations of a tools/list answer, received with
 // credential generation gen, and returns the answer without the tools whose annotations are
-// invalid (data itself when there are none).
+// invalid (data itself when there are none). Only an answer under the current credential
+// changes what the bridge knows, and never over what a later credential taught it.
 func (b *bridge) learnTools(data []byte, gen uint64) []byte {
 	var list listView
 	if sonic.Unmarshal(data, &list) != nil || list.Result == nil {
 		return data
 	}
+
+	current := b.credential.Load()
+	learning := current != nil && current.gen == gen
 
 	var rejected []int
 
@@ -323,15 +367,22 @@ func (b *bridge) learnTools(data []byte, gen uint64) []byte {
 			b.logf("hep mcp: tools/list: left out the tool %s: %s", logName(name), invalid)
 
 			rejected = append(rejected, i)
+		}
 
-			b.tools.Delete(name)
-
+		if !learning || name == "" {
 			continue
 		}
 
-		if name != "" {
-			b.tools.Store(name, learnedTool{params: params, gen: gen})
-		}
+		b.tools.Compute(name, func(old learnedTool, loaded bool) (learnedTool, xsync.ComputeOp) {
+			switch {
+			case loaded && old.gen > gen:
+				return old, xsync.CancelOp
+			case invalid != "":
+				return old, xsync.DeleteOp
+			}
+
+			return learnedTool{params: params, gen: gen}, xsync.UpdateOp
+		})
 	}
 
 	if len(rejected) == 0 {

@@ -433,7 +433,7 @@ func TestClaudeLockFailedRefreshIsLatched(t *testing.T) { //nolint:paralleltest 
 		t.Fatal(err)
 	}
 
-	if !lock.owned() {
+	if lock.status() != lockHeld {
 		t.Fatal("the restored lock does not look like hep's")
 	}
 
@@ -443,6 +443,47 @@ func TestClaudeLockFailedRefreshIsLatched(t *testing.T) { //nolint:paralleltest 
 
 	if err = lock.release(); err != nil {
 		t.Fatal(err)
+	}
+}
+
+// TestClaudeLockExpiredLeaseIsNeverRenewed: a refresher that finds the lease
+// already lapsed latches that and stops without touching the lock, so a
+// check keeps refusing it.
+func TestClaudeLockExpiredLeaseIsNeverRenewed(t *testing.T) { //nolint:paralleltest // Replaces the lock timing.
+	harnessLockRefresh, harnessLockStale = 30*time.Millisecond, 10*time.Millisecond
+
+	t.Cleanup(func() { harnessLockRefresh, harnessLockStale = 5*time.Second, 10*time.Second })
+
+	lock, err := takeHarnessLock(filepath.Join(t.TempDir(), ".claude.json"))
+	if err != nil || lock == nil {
+		t.Fatalf("take = %v", err)
+	}
+
+	taken := lock.mtime.Load()
+
+	select {
+	case <-lock.done:
+	case <-time.After(5 * time.Second):
+		t.Fatal("the refresher kept going on a lapsed lease")
+	}
+
+	if lock.mtime.Load() != taken || lockStatus(lock.latched.Load()) != lockExpired {
+		t.Fatalf("the lapsed lease was renewed, or not latched (%d)", lock.latched.Load())
+	}
+
+	// Even with the stale time back, the latched expiry stands.
+	harnessLockStale = 10 * time.Second
+
+	if err = lock.check(); !errors.Is(err, errHarnessLockExpired) {
+		t.Fatalf("check after a lapsed lease = %v", err)
+	}
+
+	if err = lock.release(); err != nil {
+		t.Fatal(err)
+	}
+
+	if _, err = os.Stat(lock.path); !errors.Is(err, os.ErrNotExist) {
+		t.Fatalf("release left hep's expired lock: %v", err)
 	}
 }
 

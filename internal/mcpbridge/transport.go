@@ -111,15 +111,21 @@ func (b *bridge) forward(ctx context.Context, msg *message) bool {
 		setSessionHeaders(req.Header, session, version)
 
 		// The request metadata headers: requests and notifications only. The tool's
-		// Mcp-Param headers are the ones learnt with this attempt's credential.
+		// Mcp-Param headers are the ones learnt with this attempt's credential; a tool
+		// learnt with another one is not sent blind (its schema may differ).
 		if modern && msg.method != "" {
+			params, err := b.paramHeaders(msg, gen)
+			if err != nil {
+				return nil, err
+			}
+
 			req.Header.Set(headerMethod, msg.method)
 
 			if msg.name != "" {
 				req.Header.Set(headerName, encodeHeaderValue(msg.name))
 			}
 
-			for _, param := range b.paramHeaders(msg, gen) {
+			for _, param := range params {
 				req.Header.Set(param[0], param[1])
 			}
 		}
@@ -137,6 +143,12 @@ func (b *bridge) forward(ctx context.Context, msg *message) bool {
 		case errors.Is(err, errNoCredential):
 			b.logf("hep mcp: %s: no usable hepos credential", name)
 			b.fail(ctx, msg, codeCredential, msgSignedOut)
+		case errors.Is(err, errToolsStale):
+			b.logf("hep mcp: %s: the tool was listed with another hepos credential", name)
+			b.fail(ctx, msg, codeUpstream, msgToolsStale)
+		case errors.Is(err, errParamTooLarge):
+			b.logf("hep mcp: %s: refused an argument too large for its Mcp-Param header", name)
+			b.fail(ctx, msg, codeInvalidRequest, msgParamTooLarge)
 		default:
 			b.logf("hep mcp: %s: hepos is unreachable", name)
 			b.fail(ctx, msg, codeUpstream, msgUnreachable)
@@ -460,10 +472,11 @@ func (b *bridge) listen(ctx context.Context) {
 			b.relayEvents(ctx, nil, resp.Body, &state)
 			drain(resp)
 
+			// Without a usable cursor the stream starts over, from what the server
+			// sends next.
 			if state.lost {
-				b.logf("hep mcp: standalone stream: hepos closed it, and it cannot be resumed")
-
-				return
+				b.logf("hep mcp: standalone stream: reconnecting without its last event id")
+				state.release()
 			}
 
 			backoff = firstRetry

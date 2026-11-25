@@ -118,10 +118,11 @@ func (s *streamState) setID(id []byte) bool {
 	return true
 }
 
-// release returns the last event id's bytes to the budget.
+// release returns the last event id's bytes to the budget and forgets it: the stream has
+// no cursor after it.
 func (s *streamState) release() {
 	s.mem.give(len(s.lastEventID))
-	s.lastEventID = ""
+	s.lastEventID, s.lost = "", false
 }
 
 // sseReader parses a text/event-stream body. Only the fields the MCP transport uses matter:

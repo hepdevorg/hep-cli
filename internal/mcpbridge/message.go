@@ -25,6 +25,8 @@ const (
 	msgSessionExpired = "the hepos MCP session expired; restart the MCP server"
 	msgStreamClosed   = "hepos closed the stream before it answered"
 	msgUnresumable    = "hepos closed the stream before it answered, and it cannot be resumed"
+	msgToolsStale     = "the hepos credential changed since this tool was listed; list the tools again, then retry"
+	msgParamTooLarge  = "an argument hepos wants as an Mcp-Param header is over 8 KiB, or an integer of over 20 digits"
 	msgUnexpectedType = "hepos answered with an unexpected content type"
 	msgTooLarge       = "message refused: over 4 MiB"
 	msgAnswerTooLarge = "hepos's answer is over 16 MiB, or hep holds too many large answers at once"

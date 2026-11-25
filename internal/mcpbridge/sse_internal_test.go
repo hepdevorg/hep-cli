@@ -236,24 +236,29 @@ func TestToolHeaders(t *testing.T) {
 	}
 }
 
-// TestArgumentValueBounds: a value over 8 KiB, or an integer of more than 20 digits, gets
-// no header; others are written as the header carries them.
+// TestArgumentValueBounds: an integer of more than 20 digits is too large; others are
+// written as the header carries them, and null, objects and absent values have none.
 func TestArgumentValueBounds(t *testing.T) {
 	t.Parallel()
 
 	big := strings.Repeat("9", 21)
+	if _, _, err := argumentValue([]byte(`{"v":`+big+`}`), []string{"v"}); !errors.Is(err, errParamTooLarge) {
+		t.Fatalf("21 digits = %v", err)
+	}
+
 	for args, want := range map[string]string{
-		`{"v":"` + strings.Repeat("a", 8<<10) + `"}`: "",
-		`{"v":` + big + `}`:                          "",
-		`{"v":` + big[:20] + `}`:                     big[:20],
-		`{"v":-0}`:                                   "0",
-		`{"v":42.0}`:                                 "42",
-		`{"v":""}`:                                   "",
-		`{"v":false}`:                                "false",
+		`{"v":` + big[:20] + `}`: big[:20],
+		`{"v":-0}`:               "0",
+		`{"v":42.0}`:             "42",
+		`{"v":""}`:               "",
+		`{"v":false}`:            "false",
+		`{"v":null}`:             "",
+		`{"v":{"a":1}}`:          "",
+		`{}`:                     "",
 	} {
-		got, ok := argumentValue([]byte(args), []string{"v"})
-		if got != want || ok != (want != "" || args == `{"v":""}`) {
-			t.Errorf("%.40s = %q, %v; want %q", args, got, ok, want)
+		got, present, err := argumentValue([]byte(args), []string{"v"})
+		if err != nil || got != want || present != (want != "" || args == `{"v":""}`) {
+			t.Errorf("%s = %q, %v, %v; want %q", args, got, present, err, want)
 		}
 	}
 }

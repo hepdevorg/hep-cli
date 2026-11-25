@@ -50,9 +50,9 @@ var errHarnessLockExpired = exit.New(exit.Conflict,
 
 // harnessLock is a held lock directory: the one hep created, known by its
 // identity and the mtime hep last gave it. The refresher renews the mtime
-// until release; seq is odd while it does, so a check never compares a
-// half-done refresh. A refresh that fails is latched in failed, and renewed
-// is when the lease last started, so a check refuses a lease that lapsed.
+// until release; seq is odd while it does, so a check never reads a
+// half-done refresh. renewed is when the lease last started, so a check
+// refuses a lease that lapsed; the refresher latches what ended it.
 type harnessLock struct {
 	created fs.FileInfo
 	stop    chan struct{}
@@ -61,7 +61,7 @@ type harnessLock struct {
 	path    string
 	mtime   atomic.Int64 // UnixNano of the mtime hep last set
 	seq     atomic.Uint64
-	failed  atomic.Bool
+	latched atomic.Int32 // the lockStatus that ended the refresher; lockHeld until then
 }
 
 // takeHarnessLock takes the lock a harness writes path under, if it has
@@ -117,8 +117,31 @@ func holdHarnessLock(lock string) (*harnessLock, error) {
 	return held, nil
 }
 
+// lockStatus is what a check finds: the lock still hep's with a fresh lease,
+// someone else's (or gone), or hep's with a lease that lapsed.
+type lockStatus int32
+
+const (
+	lockHeld lockStatus = iota
+	lockLost
+	lockExpired
+)
+
+func (s lockStatus) err() error {
+	switch s {
+	case lockLost:
+		return errHarnessLockLost
+	case lockExpired:
+		return errHarnessLockExpired
+	}
+
+	return nil
+}
+
 // refresh renews the lock's mtime every harnessLockRefresh, so the harness
-// never takes it for abandoned, while hep still owns it.
+// never takes it for abandoned, while hep still owns it with a fresh lease.
+// The first round that finds it otherwise, or fails, is latched and ends the
+// refreshes: a lapsed lease is never renewed.
 func (l *harnessLock) refresh() {
 	defer close(l.done)
 
@@ -130,8 +153,13 @@ func (l *harnessLock) refresh() {
 		case <-l.stop:
 			return
 		case <-ticker.C:
-			if !l.owned() || !l.touch() {
-				l.failed.Store(true)
+			status := l.status()
+			if status == lockHeld && !l.touch() {
+				status = lockLost
+			}
+
+			if status != lockHeld {
+				l.latched.Store(int32(status))
 
 				return
 			}
@@ -160,10 +188,11 @@ func (l *harnessLock) touch() bool {
 	return true
 }
 
-// owned reports whether the lock directory is still the one hep created,
-// with the mtime hep last gave it. A check that overlaps a refresh is
-// repeated; one that never settles counts as lost.
-func (l *harnessLock) owned() bool {
+// status reads, in one view no refresh is half-way through, whether the lock
+// directory is still the one hep created with the mtime hep last gave it, and
+// whether hep renewed it within the stale time. A read that never settles
+// counts as lost.
+func (l *harnessLock) status() lockStatus {
 	for range 1000 {
 		before := l.seq.Load()
 		if before%2 == 1 {
@@ -173,31 +202,38 @@ func (l *harnessLock) owned() bool {
 		}
 
 		info, err := os.Stat(l.path)
-		ok := err == nil && os.SameFile(info, l.created) && info.ModTime().UnixNano() == l.mtime.Load()
+		mine := err == nil && os.SameFile(info, l.created) && info.ModTime().UnixNano() == l.mtime.Load()
+		fresh := time.Since(*l.renewed.Load()) <= harnessLockStale
 
-		if l.seq.Load() == before {
-			return ok
+		if l.seq.Load() != before {
+			continue
 		}
+
+		switch {
+		case !mine:
+			return lockLost
+		case !fresh:
+			return lockExpired
+		}
+
+		return lockHeld
 	}
 
-	return false
+	return lockLost
 }
 
-// check confirms that hep still holds the lock, renewed within the stale
-// time and with no failed refresh; the caller writes right after it.
+// check confirms that hep still holds the lock with a fresh lease and no
+// latched failure; the caller writes right after it.
 func (l *harnessLock) check() error {
-	switch {
-	case l == nil:
+	if l == nil {
 		return nil
-	case l.failed.Load():
-		return errHarnessLockLost
-	case time.Since(*l.renewed.Load()) > harnessLockStale:
-		return errHarnessLockExpired
-	case !l.owned():
-		return errHarnessLockLost
 	}
 
-	return nil
+	if latched := lockStatus(l.latched.Load()); latched != lockHeld {
+		return latched.err()
+	}
+
+	return l.status().err()
 }
 
 // release ends the refresher and removes the lock if it is still hep's; one
@@ -210,7 +246,8 @@ func (l *harnessLock) release() error {
 	close(l.stop)
 	<-l.done
 
-	if !l.owned() {
+	// An expired lease is still hep's directory to remove; a lost one is not.
+	if l.status() == lockLost {
 		return nil
 	}
 

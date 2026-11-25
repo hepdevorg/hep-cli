@@ -1273,9 +1273,26 @@ func lookupArgument(args map[string]json.RawMessage, path []string) (json.RawMes
 	return current, ok
 }
 
+// rotatingToken is a token source that hands out "old" until it is asked to renew, then
+// "new".
+func rotatingToken() func(context.Context, bool) (string, error) {
+	var current atomic.Pointer[string]
+
+	old, renewed := "old", "new"
+	current.Store(&old)
+
+	return func(_ context.Context, renew bool) (string, error) {
+		if renew {
+			current.Store(&renewed)
+		}
+
+		return *current.Load(), nil
+	}
+}
+
 // TestParamHeadersFollowTheCredential: annotations learnt with one credential are not used
-// once the token source renews to another; the retry after the 401 carries none until a
-// tools/list with the new credential teaches them again.
+// once the token source renews to another: the call that hit the 401 is not retried blind
+// but answered with an error asking for a new tools/list, which teaches them again.
 func TestParamHeadersFollowTheCredential(t *testing.T) {
 	t.Parallel()
 
@@ -1299,19 +1316,7 @@ func TestParamHeadersFollowTheCredential(t *testing.T) {
 
 		respond(t, w, c.ID, `{}`)
 	})
-
-	var current atomic.Pointer[string]
-
-	old, renewed := "old", "new"
-	current.Store(&old)
-
-	r := start(t, f, func(_ context.Context, renew bool) (string, error) {
-		if renew {
-			current.Store(&renewed)
-		}
-
-		return *current.Load(), nil
-	})
+	r := start(t, f, rotatingToken())
 
 	const qCall = `,"method":"tools/call","params":{"name":"q","arguments":{"region":"eu"},` + modernMeta + `}}`
 
@@ -1323,11 +1328,19 @@ func TestParamHeadersFollowTheCredential(t *testing.T) {
 	rotated.Store(true)
 
 	r.send(`{"jsonrpc":"2.0","id":3` + qCall)
-	r.recv()
+
+	resp := decodeError(t, r.recv())
+	if string(resp.ID) != "3" || !strings.Contains(resp.Error.Message, "list the tools") {
+		t.Fatalf("error = %+v", resp)
+	}
+
 	r.send(`{"jsonrpc":"2.0","id":4,"method":"tools/list","params":{` + modernMeta + `}}`)
 	r.recv()
 	r.send(`{"jsonrpc":"2.0","id":5` + qCall)
-	r.recv()
+
+	if line := r.recv(); line != `{"jsonrpc":"2.0","id":5,"result":{}}` {
+		t.Fatalf("answer after listing again = %q", line)
+	}
 
 	if err := r.finish(); err != nil {
 		t.Fatalf("Serve = %v", err)
@@ -1341,9 +1354,173 @@ func TestParamHeadersFollowTheCredential(t *testing.T) {
 		}
 	}
 
-	want := []string{"Bearer old eu", "Bearer old eu", "Bearer new ", "Bearer new eu"}
+	want := []string{"Bearer old eu", "Bearer old eu", "Bearer new eu"}
 	if strings.Join(regions, "|") != strings.Join(want, "|") {
 		t.Fatalf("tools/call headers = %q, want %q", regions, want)
+	}
+}
+
+// TestOldToolsListIsIgnored: a tools/list answered with the old credential that arrives
+// after the new credential's list changes nothing: the calls use the new annotations.
+func TestOldToolsListIsIgnored(t *testing.T) {
+	t.Parallel()
+
+	tools := func(header string) string {
+		return `{"tools":[{"name":"q","inputSchema":{"type":"object","properties":{` +
+			`"region":{"type":"string","x-mcp-header":"` + header + `"}}}}]}`
+	}
+
+	listing, release := make(chan struct{}), make(chan struct{})
+	f := newFake(t, func(w http.ResponseWriter, r *http.Request, c call) {
+		old := r.Header.Get("Authorization") == "Bearer old"
+
+		switch {
+		case c.Method == "tools/list" && old:
+			close(listing)
+			<-release
+			respond(t, w, c.ID, tools("Old"))
+		case c.Method == "tools/list":
+			respond(t, w, c.ID, tools("New"))
+		case old:
+			w.WriteHeader(http.StatusUnauthorized)
+		default:
+			respond(t, w, c.ID, `{}`)
+		}
+	})
+	r := start(t, f, rotatingToken())
+
+	const qCall = `,"method":"tools/call","params":{"name":"q","arguments":{"region":"eu"},` + modernMeta + `}}`
+
+	r.send(`{"jsonrpc":"2.0","id":1,"method":"tools/list","params":{` + modernMeta + `}}`)
+	<-listing
+
+	// Renews the credential: the old key gets a 401.
+	r.send(`{"jsonrpc":"2.0","id":2` + qCall)
+	r.recv()
+	r.send(`{"jsonrpc":"2.0","id":3,"method":"tools/list","params":{` + modernMeta + `}}`)
+	r.recv()
+
+	close(release)
+
+	if line := r.recv(); !strings.Contains(line, `"Old"`) {
+		t.Fatalf("the old list = %q", line)
+	}
+
+	r.send(`{"jsonrpc":"2.0","id":4` + qCall)
+	r.recv()
+
+	if err := r.finish(); err != nil {
+		t.Fatalf("Serve = %v", err)
+	}
+
+	var last recorded
+
+	for _, req := range f.recorded() {
+		if req.rpc == "tools/call" {
+			last = req
+		}
+	}
+
+	header(t, last, "Mcp-Param-New", "eu")
+	header(t, last, "Mcp-Param-Old", "")
+}
+
+// TestParamTooLargeFails: an argument whose encoded header would be over 8 KiB fails its
+// call with an error instead of going without the header; nothing is sent.
+func TestParamTooLargeFails(t *testing.T) {
+	t.Parallel()
+
+	const tools = `{"tools":[{"name":"q","inputSchema":{"type":"object","properties":{` +
+		`"region":{"type":"string","x-mcp-header":"Region"}}}}]}`
+
+	f := newFake(t, func(w http.ResponseWriter, _ *http.Request, c call) {
+		if c.Method == "tools/list" {
+			respond(t, w, c.ID, tools)
+
+			return
+		}
+
+		respond(t, w, c.ID, `{}`)
+	})
+	r := start(t, f, staticToken("tok"))
+
+	r.send(`{"jsonrpc":"2.0","id":1,"method":"tools/list","params":{` + modernMeta + `}}`)
+	r.recv()
+
+	// 7000 bytes as text, over 8 KiB once Base64-encoded.
+	r.send(`{"jsonrpc":"2.0","id":2,"method":"tools/call","params":{"name":"q","arguments":{"region":"` +
+		strings.Repeat("é", 3500) + `"},` + modernMeta + `}}`)
+
+	if resp := decodeError(t, r.recv()); string(resp.ID) != "2" || resp.Error.Code != -32600 ||
+		!strings.Contains(resp.Error.Message, "8 KiB") {
+		t.Fatalf("error = %+v", resp)
+	}
+
+	if err := r.finish(); err != nil {
+		t.Fatalf("Serve = %v", err)
+	}
+
+	for _, req := range f.recorded() {
+		if req.rpc == "tools/call" {
+			t.Fatal("the call was sent without its header")
+		}
+	}
+}
+
+// TestStandaloneStreamWithoutCursorReconnects: when the standalone stream's last event had
+// an id too long to keep, the stream reconnects without Last-Event-ID instead of stopping.
+func TestStandaloneStreamWithoutCursorReconnects(t *testing.T) {
+	t.Parallel()
+
+	const (
+		first  = `{"jsonrpc":"2.0","method":"notifications/tools/list_changed"}`
+		second = `{"jsonrpc":"2.0","method":"notifications/resources/list_changed"}`
+	)
+
+	var gets atomic.Int64
+
+	f := newFake(t, func(w http.ResponseWriter, r *http.Request, c call) {
+		if r.Method != http.MethodGet {
+			standard(t, w, r, c, "2025-11-25")
+
+			return
+		}
+
+		if gets.Add(1) == 1 {
+			stream(t, w, "id: "+strings.Repeat("g", 2<<10)+"\ndata: "+first+"\n\n")
+
+			return
+		}
+
+		stream(t, w, "id: g-2\ndata: "+second+"\n\n")
+		<-r.Context().Done()
+	})
+	r := start(t, f, staticToken("tok"))
+
+	r.send(`{"jsonrpc":"2.0","id":1,"method":"initialize","params":{}}`)
+	r.recv()
+	r.send(initialized)
+
+	for _, want := range []string{first, second} {
+		if line := r.recv(); line != want {
+			t.Fatalf("standalone stream line = %q, want %q", line, want)
+		}
+	}
+
+	if err := r.finish(); err != nil {
+		t.Fatalf("Serve = %v", err)
+	}
+
+	var resumed []string
+
+	for _, req := range f.recorded() {
+		if req.method == http.MethodGet {
+			resumed = append(resumed, req.header.Get("Last-Event-ID"))
+		}
+	}
+
+	if len(resumed) < 2 || resumed[1] != "" {
+		t.Fatalf("the reconnect sent Last-Event-ID %q", resumed)
 	}
 }
 
