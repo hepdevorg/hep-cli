@@ -927,6 +927,47 @@ func TestGatewayClaudeProjectBackupOutsideProject(t *testing.T) {
 	}
 }
 
+// TestGatewayProjectRefusesConfigInProject: --scope project refuses while
+// hep's configuration directory (XDG_CONFIG_HOME/hep, which holds the
+// manifest and backups) resolves inside the project, directly or through a
+// symlinked ancestor, before writing anything.
+func TestGatewayProjectRefusesConfigInProject(t *testing.T) {
+	t.Parallel()
+
+	for _, via := range []string{"symlink", "direct"} {
+		f := newFixture(t)
+		f.write("project/.claude/settings.local.json", "{}\n")
+
+		configHome := f.path("project/.config")
+
+		if via == "symlink" {
+			// Outside home, which the fixture snapshots file by file.
+			alias := filepath.Join(t.TempDir(), "alias")
+			if err := os.Symlink(f.path("project"), alias); err != nil {
+				t.Fatal(err)
+			}
+
+			configHome = filepath.Join(alias, "state", "config")
+		}
+
+		f.env = config.Source{"XDG_CONFIG_HOME": configHome}
+		before := f.snapshot()
+
+		_, stderr, code := f.run(testKey, "gateway", "install", "--yes", "--key-stdin", "--harness", "claude-code",
+			"--scope", "project")
+		if code != int(exit.Blocked) || !strings.Contains(stderr, filepath.Join(configHome, "hep")) || f.keyStored() {
+			t.Fatalf("%s: project install with its config inside the project = %d, %q", via, code, stderr)
+		}
+
+		assertSame(t, before, f.snapshot(), via+": refused project install")
+
+		entries, err := os.ReadDir(f.path("project"))
+		if err != nil || len(entries) != 1 {
+			t.Fatalf("%s: refused project install left %v in the project (%v)", via, entries, err)
+		}
+	}
+}
+
 // TestGatewayBackupsDirIsPrivate: hep repairs a loose backups directory and
 // refuses one that is a symlink before changing any harness file.
 func TestGatewayBackupsDirIsPrivate(t *testing.T) {

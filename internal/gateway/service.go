@@ -79,6 +79,30 @@ func NewService(source config.Source, ring credentials.Keyring, self, cwd string
 	}, nil
 }
 
+// CheckProjectScope refuses a --scope project install while hep's
+// configuration directory resolves inside the project: the manifest and
+// backups hep writes there would land in the worktree, where they could be
+// committed.
+func (s *Service) CheckProjectScope() error {
+	dir, err := resolve(s.Dir)
+	if err != nil {
+		return err
+	}
+
+	project, err := resolve(s.Cwd)
+	if err != nil {
+		return err
+	}
+
+	if rel, err := filepath.Rel(project, dir); err == nil && rel != ".." &&
+		!strings.HasPrefix(rel, ".."+string(filepath.Separator)) {
+		return exit.New(exit.Blocked, "hep's configuration directory "+s.Dir+" is inside the project "+s.Cwd+
+			", so its manifest and backups would land there; set XDG_CONFIG_HOME outside the project and re-run")
+	}
+
+	return nil
+}
+
 // InstallRequest is one `hep gateway install`.
 type InstallRequest struct {
 	Profile     Profile
