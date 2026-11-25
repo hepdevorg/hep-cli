@@ -577,11 +577,19 @@ test("Messages variants follow OpenCode 2.1.3's own per-model thinking rule", as
       id,
     );
   }
-  // Opus 5.5 and other current models: adaptive thinking with the effort; none disables it.
-  assert.deepEqual(variants("claude-opus-5.5", ["none", "high"]), [
+  // Sonnet 4.6: adaptive thinking with the effort; none disables it.
+  assert.deepEqual(variants("claude-sonnet-4.6", ["none", "high"]), [
     { id: "none", settings: { thinking: { type: "disabled" } } },
     { id: "high", settings: { thinking: { type: "adaptive", display: "summarized" }, effort: "high" } },
   ]);
+  // Opus and Sonnet 5.5 refuse disabled thinking: no "none".
+  for (const id of ["claude-opus-5.5", "claude-sonnet-5-5"]) {
+    assert.deepEqual(
+      variants(id, ["none", "high"]),
+      [{ id: "high", settings: { thinking: { type: "adaptive", display: "summarized" }, effort: "high" } }],
+      id,
+    );
+  }
   // Models that always think have no "none".
   assert.deepEqual(variants("claude-mythos-1", ["none", "high"]), [
     { id: "high", settings: { thinking: { type: "adaptive", display: "summarized" }, effort: "high" } },

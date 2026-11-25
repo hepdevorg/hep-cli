@@ -339,7 +339,13 @@ function claudeInfo(id: string) {
   return {
     opus45: family === "opus" && major === 4 && minor === 5,
     manual: (major === 3 && minor === 7) || (major === 4 && minor < 6),
-    always: family === "fable" || family === "mythos" || id.toLowerCase().includes("mythos-preview"),
+    // Fable, Mythos and Opus/Sonnet 5.5 and later refuse disabled thinking
+    // (HTTP 400), so they get no `none` variant.
+    always:
+      family === "fable" ||
+      family === "mythos" ||
+      id.toLowerCase().includes("mythos-preview") ||
+      ((family === "opus" || family === "sonnet") && (major > 5 || (major === 5 && minor >= 5))),
   };
 }
 
