@@ -506,6 +506,40 @@ func TestGatewayLoginDeviceGrant(t *testing.T) {
 	}
 }
 
+// TestGatewayLoginNeedsStorageFirst: without an OS keyring, login refuses
+// before the person approves a sign-in hep could not keep; with
+// --allow-file-storage it keeps it in a private file.
+func TestGatewayLoginNeedsStorageFirst(t *testing.T) {
+	t.Parallel()
+
+	f := newFixture(t)
+	f.keyringDown = true
+
+	_, stderr, code := f.run("", "gateway", "login")
+	if code != int(exit.Blocked) || !strings.Contains(stderr, "--allow-file-storage") ||
+		f.issuer.deviceForm.Load() != nil {
+		t.Fatalf("login without storage = %d, %q", code, stderr)
+	}
+
+	f.login("--allow-file-storage")
+
+	stored := ".config/hep/credentials/gateway-qa-session.secret"
+
+	info, err := os.Stat(f.path(stored))
+	if err != nil || info.Mode().Perm() != 0o600 || !strings.Contains(f.read(stored), f.issuer.refreshToken()) {
+		t.Fatalf("the sign-in is not in a private file: %v", err)
+	}
+
+	// The helper refreshes it in the file.
+	f.mustRun("", "gateway", "install", "--yes", "--harness", "claude-code")
+	f.now = func() time.Time { return time.Now().Add(14 * time.Minute) }
+
+	if token, _, code := f.run("", "gateway", "token", "--harness", "claude-code"); code != 0 || token == "" ||
+		!strings.Contains(f.read(stored), f.issuer.refreshToken()) {
+		t.Fatalf("token from the file = %d", code)
+	}
+}
+
 // TestGatewayLoginRefused: a refused or expired sign-in stores nothing.
 func TestGatewayLoginRefused(t *testing.T) {
 	t.Parallel()

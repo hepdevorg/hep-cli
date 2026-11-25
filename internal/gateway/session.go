@@ -140,6 +140,11 @@ func (s *Service) SignIn(
 	allowFile bool,
 	show func(DeviceCode),
 ) (*SignedIn, error) {
+	// Refuse before the person approves anything that could not be stored.
+	if !allowFile && !s.Store.KeyringAvailable() {
+		return nil, credentials.ErrNoSecureStorage
+	}
+
 	// No lock while the person approves: only storing the result needs it.
 	tokens, err := s.deviceSignIn(ctx, profile, HepClient, show)
 	if err != nil {
@@ -168,7 +173,8 @@ func (s *Service) SignIn(
 	unlock()
 
 	if err != nil {
-		return nil, err
+		// A sign-in hep could not keep must not linger at the issuer.
+		return nil, errors.Join(err, s.revoke(ctx, profile, HepClient, session.RefreshToken))
 	}
 
 	return &SignedIn{Session: session, Replaced: previous, Location: location}, nil

@@ -957,13 +957,22 @@ func gatewayUninstallCommand(env *Env) *cobra.Command {
 			var logout *logoutReport
 
 			if forgetKey {
-				_, _, keyErr := run.service.Store.Load(run.profile.CredentialName())
-				if err = run.logout(); err != nil {
+				// Signing out comes first: it needs no OS credential store
+				// when the sign-in is in hep's private file.
+				if logout, err = run.signOutHarnesses(cmd.Context(), removed); err != nil {
 					return err
 				}
 
-				if logout, err = run.signOutHarnesses(cmd.Context(), removed); err != nil {
-					return err
+				_, _, keyErr := run.service.Store.Load(run.profile.CredentialName())
+				keyInstall := slices.ContainsFunc(
+					removed,
+					func(i *gateway.Install) bool { return i.Auth == gateway.AuthKey },
+				)
+
+				if keyErr == nil || keyInstall {
+					if err = run.logout(); err != nil {
+						return err
+					}
 				}
 
 				logout.KeyDeleted = keyErr == nil
@@ -1219,13 +1228,18 @@ func (r *gatewayRun) status(ctx context.Context) error {
 	}
 
 	w := r.out()
-	fmt.Fprintf(w, "%s (%s), key: %s", r.profile.Display, r.profile.Provider, report.Key)
+	fmt.Fprintf(w, "%s (%s)", r.profile.Display, r.profile.Provider)
+
+	// The key matters once stored or while key-mode installs need it.
+	keyMode := slices.ContainsFunc(report.Installs, func(e statusEntry) bool { return e.Auth == gateway.AuthKey })
 
 	switch {
 	case report.ModelsError != "":
-		fmt.Fprintf(w, ", /v1/models: %s\n", report.ModelsError)
+		fmt.Fprintf(w, ", key: %s, /v1/models: %s\n", report.Key, report.ModelsError)
 	case report.Key == "keyring" || report.Key == "file":
-		fmt.Fprintf(w, ", /v1/models: %d models\n", report.Models)
+		fmt.Fprintf(w, ", key: %s, /v1/models: %d models\n", report.Key, report.Models)
+	case keyMode || len(report.Installs) == 0:
+		fmt.Fprintf(w, ", key: %s\n", report.Key)
 	default:
 		fmt.Fprintln(w)
 	}
