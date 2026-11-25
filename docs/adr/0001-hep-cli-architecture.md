@@ -1,6 +1,7 @@
 # ADR 0001: the hep command
 
-Status: accepted (2026-11-24).
+Status: accepted (2026-11-24); amended 2026-11-25 (exit codes 8 and 9 for `hep approvals`,
+[hep-cli#6](https://github.com/hepdevorg/hep-cli/issues/6)).
 Sources: [hep-cli#2](https://github.com/hepdevorg/hep-cli/issues/2) (the shared binary),
 [hep-cli#3](https://github.com/hepdevorg/hep-cli/issues/3) (delivery checklist), the
 [connect-and-use spec](https://github.com/hepdevorg/planning/blob/main/products/hepg/connect-and-use/spec.md)
@@ -39,6 +40,8 @@ it serves nothing and holds no shared state.
    | 5 | `auth` | Missing, expired or refused credentials |
    | 6 | `blocked` | An unmet precondition outside hep's control (unsupported version, no secure storage, no terminal for a required prompt) |
    | 7 | `waiting` | A person must decide; no hep command can make the decision |
+   | 8 | `rejected` | A decision, or what replaced it, refuses the thing waited on (hepos Approvals: changes requested, superseded, withdrawn, evidence invalidated); change it and ask again |
+   | 9 | `stale_capture` | An approval covers content the local repository no longer has (a covered path changed since capture); capture and propose again |
    | 130 | `interrupted` | Cancelled by SIGINT or SIGTERM |
 
 4. **Credentials.** Secrets (product keys, refresh tokens) live in the OS credential store

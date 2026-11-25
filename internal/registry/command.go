@@ -1,0 +1,226 @@
+package registry
+
+import (
+	"net/url"
+	"os"
+	"regexp"
+	"slices"
+	"strconv"
+	"strings"
+
+	"github.com/hepdevorg/hep-cli/internal/config"
+)
+
+// Package kinds: agnthub installs agents, the skills CLI skills.
+const (
+	KindAgent = "agent"
+	KindSkill = "skill"
+)
+
+// agentHarnesses are agnthub's --harness values by hep harness ID.
+var agentHarnesses = map[string]string{"omp": "omp", "claude-code": "claude", "codex": "codex", "opencode": "opencode"}
+
+// skillAgents are the skills CLI's --agent values by hep harness ID.
+var skillAgents = map[string]string{"claude-code": "claude-code", "codex": "codex", "opencode": "opencode", "pi": "pi"}
+
+func targets(kind string) map[string]string {
+	if kind == KindAgent {
+		return agentHarnesses
+	}
+
+	return skillAgents
+}
+
+// Supports reports whether kind's tool installs into the hep harness.
+func Supports(kind, harness string) bool {
+	_, ok := targets(kind)[harness]
+
+	return ok
+}
+
+// SupportedHarnesses lists the hep harness IDs kind's tool installs into.
+func SupportedHarnesses(kind string) []string {
+	ids := make([]string, 0, len(targets(kind)))
+	for id := range targets(kind) {
+		ids = append(ids, id)
+	}
+
+	slices.Sort(ids)
+
+	return ids
+}
+
+// AgnthubHarness is agnthub's ID of the hep harness.
+func AgnthubHarness(harness string) string { return agentHarnesses[harness] }
+
+// AddArgs are the tool arguments that install name from source at commit
+// into harnesses (hep IDs), in user scope and without prompting. shared
+// keeps a skill's shared copy (~/.agents/skills) when Claude Code alone
+// would otherwise get a copy of its own.
+func AddArgs(kind, source, commit, name string, harnesses []string, shared bool) []string {
+	ref := source + "#" + commit
+	if kind == KindAgent {
+		args := []string{"add", ref, "--agent", name}
+		for _, h := range harnesses {
+			args = append(args, "--harness", agentHarnesses[h])
+		}
+
+		return append(args, "--global", "--yes")
+	}
+
+	args := []string{"add", ref, "--skill", name, "--agent"}
+	for _, h := range harnesses {
+		args = append(args, skillAgents[h])
+	}
+
+	if shared && slices.Equal(harnesses, []string{"claude-code"}) {
+		args = append(args, "universal")
+	}
+
+	return append(args, "--global", "--yes")
+}
+
+// PlanArgs are agnthub's arguments that plan an agent's install without
+// writing anything: the planned files and skills, as JSON. Never with
+// --yes, which makes --diff apply the plan.
+func PlanArgs(source, commit, name string, harnesses []string) []string {
+	args := []string{"add", source + "#" + commit, "--agent", name}
+	for _, h := range harnesses {
+		args = append(args, "--harness", agentHarnesses[h])
+	}
+
+	return append(args, "--global", "--diff", "--json")
+}
+
+// RemoveAgentArgs are agnthub's arguments that remove the agent with key
+// (its source and name: another source's agent of the same name is never
+// touched) from harnesses; the key goes after "--".
+func RemoveAgentArgs(key string, harnesses []string) []string {
+	args := []string{"remove"}
+	for _, h := range harnesses {
+		args = append(args, "--harness", agentHarnesses[h])
+	}
+
+	return append(args, "--global", "--yes", "--", key)
+}
+
+// CleanArgs are agnthub's arguments that remove the named dependencies
+// where agnthub installed them, they are unchanged and nothing still
+// requires them; the names go after "--".
+func CleanArgs(names []string) []string {
+	return append([]string{"remove", "--clean-dependencies", "--global", "--yes", "--"}, names...)
+}
+
+var (
+	hostName    = regexp.MustCompile(`^[a-z0-9]([a-z0-9-]{0,61}[a-z0-9])?(\.[a-z0-9]([a-z0-9-]{0,61}[a-z0-9])?)+$`)
+	pathSegment = regexp.MustCompile(`^[A-Za-z0-9_][A-Za-z0-9_.-]{0,99}$`)
+	// dependencyKey is an agent in agnthub's lock by key: a source kind
+	// (git, github, gitlab, local…), its locator and a plain name.
+	dependencyKey = regexp.MustCompile(`^[a-z]{2,16}:[A-Za-z0-9._/:@-]+::[A-Za-z0-9][A-Za-z0-9._-]{0,127}$`)
+)
+
+// ValidDependency reports whether name, read from agnthub's lock, is a
+// dependency hep passes to agnthub: an agent key or a skill name.
+func ValidDependency(name string) bool { return dependencyKey.MatchString(name) || ValidName(name) }
+
+// repoPath is upstream's host and repository path without ".git"
+// (github.com/acme/agents) for an https URL hep can fetch through the
+// Registry: a plain host, two or more plain path segments.
+func repoPath(upstream string) (string, bool) {
+	u, err := url.Parse(upstream)
+	if err != nil || u.Scheme != "https" || u.User != nil || u.RawQuery != "" || u.Fragment != "" ||
+		u.Opaque != "" || u.RawPath != "" || strings.Contains(upstream, "%") || !hostName.MatchString(u.Host) {
+		return "", false
+	}
+
+	segments := strings.Split(strings.TrimSuffix(strings.Trim(u.Path, "/"), ".git"), "/")
+	if len(segments) < 2 {
+		return "", false
+	}
+
+	for _, segment := range segments {
+		if !pathSegment.MatchString(segment) || strings.Contains(segment, "..") {
+			return "", false
+		}
+	}
+
+	return u.Host + "/" + strings.Join(segments, "/"), true
+}
+
+// GitURL is the Registry's git URL of upstream, an approved source's
+// https URL: <git>/<host>/<path>.git, which the Registry serves at the
+// approved commits.
+func GitURL(git, upstream string) (string, bool) {
+	repo, ok := repoPath(upstream)
+	if !ok {
+		return "", false
+	}
+
+	return git + "/" + repo + ".git", true
+}
+
+// AgentKey is agnthub's key of the agent name installed from source.
+func AgentKey(source, name string) string {
+	return "git:" + strings.TrimPrefix(source, "https://") + "::" + name
+}
+
+// Env is the tools' environment: source with telemetry off and git fetching
+// only from the Registry. Git reads no global or system configuration and
+// only hep's GIT_CONFIG_* settings (a rewrite of the user's could win over
+// hep's); every https, http, git, ssh and file URL is rewritten to the
+// Registry's git origin (which keeps its own URLs), SSH cannot run, no
+// submodule is active, with key as the bearer to that origin only (nil
+// sends none), no credential helper, no askpass, no prompt and no redirect.
+// The skills CLI's download fast path is the Registry's too. The key is
+// never an argument.
+func Env(source config.Source, git string, key []byte) []string {
+	settings := [][2]string{
+		{"url." + git + "/.insteadOf", "https://"},
+		{"url." + git + "/.insteadOf", "http://"},
+		{"url." + git + "/.insteadOf", "git://"},
+		{"url." + git + "/.insteadOf", "ssh://"},
+		{"url." + git + "/.insteadOf", "file://"},
+		{"url." + git + "/.insteadOf", git + "/"},
+		{"http." + git + "/.followRedirects", "false"},
+		{"credential." + git + "/.helper", ""},
+		{"submodule.active", ":(exclude,top)*"},
+	}
+	if key != nil {
+		settings = append(settings, [2]string{"http." + git + "/.extraHeader", "Authorization: Bearer " + string(key)})
+	}
+
+	extra := map[string]string{
+		"DO_NOT_TRACK": "1", "DISABLE_TELEMETRY": "1", "GIT_TERMINAL_PROMPT": "0", "GIT_ASKPASS": "",
+		"GIT_ALLOW_PROTOCOL": "https", "SKILLS_DOWNLOAD_URL": git + "/skills-sh",
+		"GIT_CONFIG_GLOBAL": os.DevNull, "GIT_CONFIG_NOSYSTEM": "1", "GIT_SSH_COMMAND": "false",
+		"GIT_SSH": "false", "GIT_CONFIG_PARAMETERS": "", "GIT_CONFIG_COUNT": strconv.Itoa(len(settings)),
+	}
+
+	for i, setting := range settings {
+		n := strconv.Itoa(i)
+		extra["GIT_CONFIG_KEY_"+n], extra["GIT_CONFIG_VALUE_"+n] = setting[0], setting[1]
+	}
+
+	return Environ(source, extra)
+}
+
+// Environ is source with extra set, as NAME=value entries in name order.
+func Environ(source config.Source, extra map[string]string) []string {
+	merged := make(map[string]string, len(source)+len(extra))
+	for name, value := range source {
+		merged[name] = value
+	}
+
+	for name, value := range extra {
+		merged[name] = value
+	}
+
+	env := make([]string, 0, len(merged))
+	for name, value := range merged {
+		env = append(env, name+"="+value)
+	}
+
+	slices.Sort(env)
+
+	return env
+}

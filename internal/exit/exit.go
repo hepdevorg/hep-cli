@@ -32,6 +32,15 @@ const (
 	// Waiting: the command needs a person's decision, which no hep command can
 	// make; it names where the decision is made.
 	Waiting Code = 7
+	// Rejected: a person's decision, or what replaced it, refuses the thing
+	// waited on (hepos Approvals: changes requested, superseded by a newer
+	// revision, withdrawn, or its evidence invalidated); change it and ask
+	// again.
+	Rejected Code = 8
+	// StaleCapture: an approval was given for content the local repository
+	// no longer has (a covered path changed since capture); capture and
+	// propose again.
+	StaleCapture Code = 9
 	// Interrupted: the command was cancelled (SIGINT or SIGTERM).
 	Interrupted Code = 130
 )
@@ -53,6 +62,10 @@ func (c Code) Name() string {
 		return "blocked"
 	case Waiting:
 		return "waiting"
+	case Rejected:
+		return "rejected"
+	case StaleCapture:
+		return "stale_capture"
 	case Interrupted:
 		return "interrupted"
 	default:

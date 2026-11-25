@@ -238,7 +238,18 @@ func (s *Service) PlanInstall(ctx context.Context, request InstallRequest) (*Ins
 
 	gatewayProduct := request.Product == ProductGateway
 
-	runsHep := func(d Detected) bool { return !gatewayProduct || d.RunsHep(request.Auth) }
+	runsHep := func(d Detected) bool {
+		switch request.Product {
+		case ProductGateway:
+			return d.RunsHep(request.Auth)
+		case ProductRegistry:
+			// The Registry's configuration names its tools, never hep.
+			return false
+		default:
+			return true
+		}
+	}
+
 	if slices.ContainsFunc(request.Harnesses, runsHep) {
 		if shell, path, warnings, err = HepCommand(s.Source, s.Self); err != nil {
 			return nil, err
@@ -463,7 +474,11 @@ func (s *Service) PlanUninstall(
 			continue
 		}
 
-		harness, _ := LookupHarness(install.Harness)
+		harness, ok := LookupHarness(install.Harness)
+		if !ok {
+			// The Registry's install is of its tools (RegistryTools).
+			harness = Harness{ID: install.Harness, Name: install.Harness}
+		}
 
 		out, err := planUninstall(install, force)
 		if err != nil {

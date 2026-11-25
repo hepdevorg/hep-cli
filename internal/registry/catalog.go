@@ -1,0 +1,240 @@
+package registry
+
+import (
+	"context"
+	"errors"
+	"fmt"
+	"io"
+	"net/http"
+	"net/url"
+	"regexp"
+	"strings"
+	"unicode"
+
+	"github.com/bytedance/sonic"
+
+	"github.com/hepdevorg/hep-cli/internal/exit"
+)
+
+// Entry is one agent or skill at its newest approved commit.
+type Entry struct {
+	Kind string
+	Name string
+	// Source is the upstream repository's https URL, and Repo its host and
+	// path (github.com/acme/agents), which tells entries of the same name
+	// apart.
+	Source      string
+	Repo        string
+	Commit      string
+	Description string
+}
+
+// Label is the entry's source-qualified name, host/owner/repo:name.
+func (e Entry) Label() string { return e.Repo + ":" + e.Name }
+
+// Matches reports whether want names the entry: its name, or its name
+// qualified by its repository's exact path, host/owner/repo:name (or
+// owner/repo:name, without the host).
+func (e Entry) Matches(want string) bool {
+	repo, name, qualified := strings.Cut(want, ":")
+	if !qualified {
+		return want == e.Name
+	}
+
+	_, path, _ := strings.Cut(e.Repo, "/")
+
+	return name == e.Name && (repo == e.Repo || repo == path)
+}
+
+// maxPage bounds one listing page, and maxPages the pages of one listing.
+const (
+	maxPage  = 8 << 20
+	maxPages = 200
+)
+
+var (
+	// safeName is a name hep passes to a tool: never an option.
+	safeName = regexp.MustCompile(`^[A-Za-z0-9][A-Za-z0-9._-]{0,127}$`)
+	// qualifiedName is a name qualified by its repository path.
+	qualifiedName = regexp.MustCompile(`^([A-Za-z0-9_][A-Za-z0-9_.-]{0,99}/){1,8}[A-Za-z0-9_][A-Za-z0-9_.-]{0,99}:` +
+		`[A-Za-z0-9][A-Za-z0-9._-]{0,127}$`)
+	commitID = regexp.MustCompile(`^([0-9a-f]{40}|[0-9a-f]{64})$`)
+	entryID  = regexp.MustCompile(`^[0-9a-fA-F]{8}-[0-9a-fA-F]{4}-[0-9a-fA-F]{4}-[0-9a-fA-F]{4}-[0-9a-fA-F]{12}$`)
+)
+
+// ValidName reports whether name is an agent or skill name hep installs.
+func ValidName(name string) bool { return safeName.MatchString(name) }
+
+// ValidSelector reports whether want is a name or a repository-qualified
+// name (owner/repo:name).
+func ValidSelector(want string) bool {
+	return safeName.MatchString(want) || qualifiedName.MatchString(want) && !strings.Contains(want, "..")
+}
+
+type versionJSON struct {
+	Commit      string `json:"commit"`
+	Description string `json:"description"`
+	State       string `json:"state"`
+}
+
+type entryJSON struct {
+	ID     string `json:"id"`
+	Name   string `json:"name"`
+	Source struct {
+		URL string `json:"url"`
+	} `json:"source"`
+	Latest versionJSON `json:"latest"`
+}
+
+type pageJSON struct {
+	Next   *string     `json:"next"`
+	Agents []entryJSON `json:"agents"`
+	Skills []entryJSON `json:"skills"`
+}
+
+// Client lists the Registry's catalog.
+type Client struct {
+	HTTP *http.Client
+	// API is the Registry's API origin; Console names where keys are made.
+	API, Console string
+	UserAgent    string
+	Key          []byte
+}
+
+// List is every entry of kind (KindAgent or KindSkill) with an approved
+// version, following the listing's pages, at its newest approved version:
+// the latest, or else the detail's current one. Entries hep cannot install
+// safely (a name that is not a plain name, a commit that is not a full commit
+// ID, a source hep cannot fetch through the Registry) are left out.
+func (c *Client) List(ctx context.Context, kind string) ([]Entry, error) {
+	var (
+		entries []Entry
+		before  string
+	)
+
+	for range maxPages {
+		var page pageJSON
+
+		query := url.Values{}
+		if before != "" {
+			query.Set("before", before)
+		}
+
+		if err := c.get(ctx, kind, "/v1/"+kind+"s?"+query.Encode(), &page); err != nil {
+			return nil, err
+		}
+
+		list := page.Agents
+		if kind == KindSkill {
+			list = page.Skills
+		}
+
+		for _, e := range list {
+			entry, ok, err := c.entry(ctx, kind, e)
+			if err != nil {
+				return nil, err
+			}
+
+			if ok {
+				entries = append(entries, entry)
+			}
+		}
+
+		if page.Next == nil || *page.Next == "" || *page.Next == before {
+			return entries, nil
+		}
+
+		before = *page.Next
+	}
+
+	return nil, errors.New("the hepos Registry's " + kind + " listing has too many pages")
+}
+
+// entry is e at its newest approved version, and whether it has one hep
+// can install.
+func (c *Client) entry(ctx context.Context, kind string, e entryJSON) (Entry, bool, error) {
+	repo, ok := repoPath(e.Source.URL)
+	if !ok || !ValidName(e.Name) {
+		return Entry{}, false, nil
+	}
+
+	version := e.Latest
+	if version.State != "approved" {
+		if !entryID.MatchString(e.ID) {
+			return Entry{}, false, nil
+		}
+
+		var detail struct {
+			Current *versionJSON `json:"current"`
+		}
+
+		if err := c.get(ctx, kind, "/v1/"+kind+"s/"+e.ID, &detail); err != nil {
+			return Entry{}, false, err
+		}
+
+		if detail.Current == nil || detail.Current.State != "approved" {
+			return Entry{}, false, nil
+		}
+
+		version = *detail.Current
+	}
+
+	if !commitID.MatchString(version.Commit) {
+		return Entry{}, false, nil
+	}
+
+	return Entry{
+		Kind: kind, Name: e.Name, Source: e.Source.URL, Repo: repo, Commit: version.Commit,
+		Description: Printable(version.Description),
+	}, true, nil
+}
+
+func (c *Client) get(ctx context.Context, kind, path string, into any) error {
+	req, err := http.NewRequestWithContext(ctx, http.MethodGet, c.API+path, http.NoBody)
+	if err != nil {
+		return err
+	}
+
+	req.Header.Set("Authorization", "Bearer "+string(c.Key))
+	req.Header.Set("Accept", "application/json")
+	req.Header.Set("User-Agent", c.UserAgent)
+
+	resp, err := c.HTTP.Do(req)
+	if err != nil {
+		return fmt.Errorf("list the hepos Registry's %ss: %w", kind, err)
+	}
+
+	defer resp.Body.Close() //nolint:errcheck // a read-only body.
+
+	switch {
+	case resp.StatusCode == http.StatusUnauthorized || resp.StatusCode == http.StatusForbidden:
+		return exit.New(exit.Auth, fmt.Sprintf("the hepos Registry refused the key (HTTP %d); create one in %s "+
+			"and re-run with --key-stdin", resp.StatusCode, c.Console))
+	case resp.StatusCode != http.StatusOK:
+		return fmt.Errorf("list the hepos Registry's %ss: HTTP %d", kind, resp.StatusCode)
+	}
+
+	body, err := io.ReadAll(io.LimitReader(resp.Body, maxPage+1))
+	if err != nil {
+		return fmt.Errorf("list the hepos Registry's %ss: %w", kind, err)
+	}
+
+	if len(body) > maxPage {
+		return fmt.Errorf("list the hepos Registry's %ss: the answer is too large", kind)
+	}
+
+	if err = sonic.Unmarshal(body, into); err != nil {
+		return fmt.Errorf("list the hepos Registry's %ss: %w", kind, err)
+	}
+
+	return nil
+}
+
+// Printable is text from a source repository or a tool's lock, safe to
+// show in a terminal: one line without control or format characters
+// (bidirectional overrides).
+func Printable(text string) string {
+	return strings.Join(strings.FieldsFunc(text, func(r rune) bool {
+		return unicode.IsSpace(r) || unicode.IsControl(r) || unicode.Is(unicode.Cf, r) || r == unicode.ReplacementChar
+	}), " ")
+}
