@@ -861,6 +861,8 @@ func TestGatewayInstallClaudeUsesMessages(t *testing.T) {
 		testKey,
 		"gateway",
 		"install",
+		"--auth",
+		"key",
 		"--yes",
 		"--key-stdin",
 		"--harness",
@@ -937,7 +939,17 @@ func TestGatewayReinstallDropsStaleMessagesOverride(t *testing.T) {
 	t.Parallel()
 
 	f := newFixture(t)
-	if _, stderr, code := f.run(testKey, "gateway", "install", "--yes", "--key-stdin", "--harness", "omp"); code != 0 {
+	if _, stderr, code := f.run(
+		testKey,
+		"gateway",
+		"install",
+		"--auth",
+		"key",
+		"--yes",
+		"--key-stdin",
+		"--harness",
+		"omp",
+	); code != 0 {
 		t.Fatalf("install: exit %d: %s", code, stderr)
 	}
 
@@ -950,7 +962,17 @@ func TestGatewayReinstallDropsStaleMessagesOverride(t *testing.T) {
  {"id":"openrouter/claude-opus-5.5","model_slug":"claude-opus-5.5","supported_endpoint_types":["openai"]}
 ]}`
 
-	if _, stderr, code := f.run(testKey, "gateway", "install", "--yes", "--key-stdin", "--harness", "omp"); code != 0 {
+	if _, stderr, code := f.run(
+		testKey,
+		"gateway",
+		"install",
+		"--auth",
+		"key",
+		"--yes",
+		"--key-stdin",
+		"--harness",
+		"omp",
+	); code != 0 {
 		t.Fatalf("reinstall: exit %d: %s", code, stderr)
 	}
 
