@@ -17,6 +17,7 @@ import (
 
 	"github.com/hepdevorg/hepos-approvals/client/manifest"
 	"github.com/spf13/cobra"
+	"golang.org/x/text/unicode/norm"
 
 	"github.com/hepdevorg/hep-cli/internal/approvals"
 	"github.com/hepdevorg/hep-cli/internal/exit"
@@ -234,12 +235,40 @@ func clean(text string) string {
 // maxProject is the api's longest project label, in characters.
 const maxProject = 64
 
-// validProject is the api's rule for a project label, which it trims of
-// surrounding space: at most maxProject characters, no control character.
-func validProject(project string) bool {
-	project = strings.TrimSpace(project)
+// parseProject is the api's normalization of a project label (hepos
+// Approvals' ParseProject): valid UTF-8, NFC, trimmed, each run of white
+// space one space, no control or format character (bidi overrides,
+// zero-width marks), at most maxProject characters; "" clears the label.
+func parseProject(in string) (string, bool) {
+	if !utf8.ValidString(in) {
+		return "", false
+	}
 
-	return utf8.RuneCountInString(project) <= maxProject && !strings.ContainsFunc(project, unicode.IsControl)
+	var (
+		b     strings.Builder
+		space bool
+	)
+
+	b.Grow(len(in))
+
+	for _, r := range norm.NFC.String(in) {
+		switch {
+		case unicode.IsSpace(r):
+			space = b.Len() > 0
+		case unicode.IsControl(r) || unicode.Is(unicode.Cf, r):
+			return "", false
+		default:
+			if space {
+				b.WriteByte(' ')
+
+				space = false
+			}
+
+			b.WriteRune(r)
+		}
+	}
+
+	return b.String(), utf8.RuneCountInString(b.String()) <= maxProject
 }
 
 type proposeFlags struct {
@@ -307,9 +336,12 @@ func propose(env *Env, cmd *cobra.Command, envName string, args []string, flags 
 		return exit.New(exit.Usage, "--policy is a policy id: a lowercase UUID")
 	}
 
-	if flags.labelled && !validProject(flags.project) {
-		return exit.New(exit.Usage, fmt.Sprintf("--project is a label of at most %d characters without control "+
-			"characters", maxProject))
+	if flags.labelled {
+		var ok bool
+		if flags.project, ok = parseProject(flags.project); !ok {
+			return exit.New(exit.Usage, fmt.Sprintf("--project is a label of at most %d characters without control "+
+				"or format characters", maxProject))
+		}
 	}
 
 	cwd := ""

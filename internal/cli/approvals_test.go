@@ -1292,6 +1292,10 @@ func TestApprovalsProposeLabelsTheProject(t *testing.T) {
 		"cleared":  {args: []string{"--project", ""}, want: "", sent: true},
 		"absent":   {},
 		"64 runes": {args: []string{"--project", strings.Repeat("é", 64)}, want: strings.Repeat("é", 64), sent: true},
+		"64 decomposed": {
+			args: []string{"--project", strings.Repeat("e\u0301", 64)}, want: strings.Repeat("é", 64), sent: true,
+		},
+		"white space": {args: []string{"--project", " \tCheck \n\t out  "}, want: "Check out", sent: true},
 	} {
 		f := newApprovalsFixture(t)
 		f.answers["GET /v1/gate"] = `{"proposals":[` + f.gateEntry(proposalID, "pending", "intact") + `]}`
@@ -1315,13 +1319,27 @@ func TestApprovalsProposeLabelsTheProject(t *testing.T) {
 		}
 	}
 
-	for name, project := range map[string]string{"65 characters": strings.Repeat("a", 65), "a control": "a\tb"} {
+	for name, project := range map[string]string{
+		"65 characters": strings.Repeat("a", 65), "a control": "a\x07b", "a zero-width space": "a\u200bb",
+		"a bidi override": "a\u202eb", "invalid UTF-8": "a\xffb",
+	} {
 		f := newApprovalsFixture(t)
 
-		if _, stderr, code := f.run("approvals", "propose", f.bundle, "--project", project); code != int(exit.Usage) ||
-			len(f.received()) != 0 {
+		before, err := os.ReadFile(filepath.Join(f.bundle, "manifest.json"))
+		if err != nil {
+			t.Fatal(err)
+		}
+
+		_, stderr, code := f.run("approvals", "propose", f.bundle, "--project", project, "--policy",
+			"6f0e8d2c-1b3a-4c7d-9e6f-a1b2c3d4e5f6")
+		if code != int(exit.Usage) || len(f.received()) != 0 {
 			t.Errorf("%s: exit %d, %s, %d requests; want a usage error before any request", name, code, stderr,
 				len(f.received()))
+		}
+
+		after, err := os.ReadFile(filepath.Join(f.bundle, "manifest.json"))
+		if err != nil || !bytes.Equal(after, before) {
+			t.Errorf("%s: the refused propose changed manifest.json (%v)", name, err)
 		}
 	}
 }

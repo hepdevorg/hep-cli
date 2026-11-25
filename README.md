@@ -338,8 +338,9 @@ hep approvals check --pr 12      # in the pull request's clone, at its head
 `propose` reads a capture bundle (`manifest.json` and `artifacts/sha256/<hex>`), checks every
 artifact against its address, uploads the ones the api lacks and submits the revision.
 `--policy` binds the manifest to a policy, which rewrites `manifest.json` (a new revision).
-`--project` labels the proposal with a project (at most 64 characters once trimmed, no control
-characters) reviewers can filter by; without it the label is kept, and `--project ''` clears it.
+`--project` labels the proposal with a project reviewers can filter by, normalized as the api
+does (NFC, trimmed, each run of white space one space; at most 64 characters, no control or
+format character); without it the label is kept, and `--project ''` clears it.
 
 `check` and `wait` exit 0 only for an approved current revision with intact evidence whose
 covered paths are unchanged at the local `HEAD`: each path's tree entry (mode and object) at
