@@ -25,7 +25,10 @@ type product struct {
 	// `hep uninstall <id>`.
 	installCommand   func(env *Env) *cobra.Command
 	uninstallCommand func(env *Env) *cobra.Command
-	id, name, about  string
+	// cannotPick, when set, reports that the product would skip this run
+	// for want of picks, so --key-stdin reads no key line for it.
+	cannotPick      func(env *Env, flags installFlags) bool
+	id, name, about string
 }
 
 // products lists what `hep install` offers, in picker order.
@@ -102,6 +105,10 @@ func runInstallProducts(ctx context.Context, env *Env, cmd *cobra.Command, flags
 		return err
 	}
 
+	if err := flags.checkKeyStdin(env); err != nil {
+		return err
+	}
+
 	if _, err := lookupProfile(env, flags.envName); err != nil {
 		return err
 	}
@@ -125,17 +132,41 @@ func runInstallProducts(ctx context.Context, env *Env, cmd *cobra.Command, flags
 			"), use --yes for every product, or run in a terminal to pick them")
 	}
 
+	// With --key-stdin every product's key line is read and checked before
+	// any product runs, so a product that fails early can never leave its
+	// line for the next one to store. A product that will skip for want of
+	// picks has no line.
+	keys := make([][]byte, len(chosen))
+
+	if flags.keyStdin {
+		for i, p := range chosen {
+			if p.cannotPick != nil && p.cannotPick(env, flags) {
+				continue
+			}
+
+			key, err := readKeyLine(env, p.name)
+			if err != nil {
+				return err
+			}
+
+			keys[i] = key
+		}
+	}
+
 	var (
 		errs      []error
 		installed []product
 	)
 
-	for _, p := range chosen {
+	for i, p := range chosen {
 		if len(chosen) > 1 {
 			fmt.Fprintf(cmd.ErrOrStderr(), "\n== %s\n", p.name)
 		}
 
-		err := p.install(ctx, env, cmd, flags)
+		own := flags
+		own.key = keys[i]
+
+		err := p.install(ctx, env, cmd, own)
 
 		switch {
 		case err == nil:

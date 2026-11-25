@@ -155,6 +155,8 @@ func newGatewayRun(env *Env, cmd *cobra.Command, envName string) (*gatewayRun, e
 		}
 	}
 
+	service.Warn = env.warnOnce(cmd.ErrOrStderr())
+
 	return &gatewayRun{env: env, cmd: cmd, service: service, profile: profile, key: gatewayKeyFor(profile)}, nil
 }
 
@@ -190,6 +192,9 @@ type installFlags struct {
 	allowFile                bool
 	// openCodeKeyFile accepts OpenCode's plaintext key file.
 	openCodeKeyFile bool
+	// key is the product's key `hep install` read with --key-stdin before
+	// any product ran.
+	key []byte
 }
 
 func gatewayInstallCommand(env *Env) *cobra.Command {
@@ -266,8 +271,23 @@ func (flags installFlags) check() error {
 	return nil
 }
 
+// checkKeyStdin refuses --key-stdin when stdin is a terminal: a key typed
+// there echoes, and prompt answers would share its lines.
+func (flags installFlags) checkKeyStdin(env *Env) error {
+	if flags.keyStdin && env.Terminal != nil && env.Terminal(env.Stdin) {
+		return exit.New(exit.Usage, "--key-stdin reads a piped key (hep install ... --key-stdin < key.txt); "+
+			"in a terminal leave it out and paste the key at the no-echo prompt")
+	}
+
+	return nil
+}
+
 func runInstall(ctx context.Context, env *Env, cmd *cobra.Command, flags installFlags) error {
 	if err := flags.check(); err != nil {
+		return err
+	}
+
+	if err := flags.checkKeyStdin(env); err != nil {
 		return err
 	}
 
@@ -292,7 +312,7 @@ func runInstall(ctx context.Context, env *Env, cmd *cobra.Command, flags install
 	}
 
 	// A pasted key is read before the lock: a prompt must not hold it.
-	key, stored, err := run.gatewayKey(flags.keyStdin)
+	key, stored, err := run.gatewayKey(flags)
 	if err != nil {
 		return err
 	}
@@ -674,28 +694,16 @@ func (r *gatewayRun) confirm(question string) (bool, error) {
 }
 
 // gatewayKey returns the key to install with and whether it is already
-// stored: from stdin with --key-stdin, else the stored one, else a no-echo
-// prompt. It never echoes the key.
-func (r *gatewayRun) gatewayKey(fromStdin bool) ([]byte, bool, error) {
-	if fromStdin {
-		// One line per product, through the prompts' buffer (which may
-		// already hold it): `hep install` reads each product's key in
-		// picker order, as keys are per product.
-		line, err := r.env.input().ReadSlice('\n')
-		if err != nil && !errors.Is(err, io.EOF) {
-			if errors.Is(err, bufio.ErrBufferFull) {
-				return nil, false, exit.New(exit.Usage, "the key is too long")
-			}
+// stored: the one `hep install` read for this product, else one line of
+// stdin with --key-stdin, else the stored one, else a no-echo prompt. It
+// never echoes the key.
+func (r *gatewayRun) gatewayKey(flags installFlags) ([]byte, bool, error) {
+	if flags.key != nil {
+		return flags.key, false, nil
+	}
 
-			return nil, false, err
-		}
-
-		if len(bytes.TrimSpace(line)) == 0 {
-			return nil, false, exit.New(exit.Usage, "--key-stdin read no "+r.key.label+" key; pipe one hep-v1- key "+
-				"per line, one for each product in picker order")
-		}
-
-		key, err := validKey(bytes.Clone(line))
+	if flags.keyStdin {
+		key, err := readKeyLine(r.env, r.key.label)
 
 		return key, false, err
 	}
@@ -718,6 +726,26 @@ func (r *gatewayRun) gatewayKey(fromStdin bool) ([]byte, bool, error) {
 	key, err = validKey(body)
 
 	return key, false, err
+}
+
+// readKeyLine reads and validates one hep-v1- key line of stdin, through the
+// prompts' buffer (which may already hold it).
+func readKeyLine(env *Env, label string) ([]byte, error) {
+	line, err := env.input().ReadSlice('\n')
+	if err != nil && !errors.Is(err, io.EOF) {
+		if errors.Is(err, bufio.ErrBufferFull) {
+			return nil, exit.New(exit.Usage, "the "+label+" key is too long")
+		}
+
+		return nil, err
+	}
+
+	if len(bytes.TrimSpace(line)) == 0 {
+		return nil, exit.New(exit.Usage, "--key-stdin read no "+label+" key; pipe one hep-v1- key per line, "+
+			"one for each product in picker order")
+	}
+
+	return validKey(bytes.Clone(line))
 }
 
 // storedKey loads the environment's stored key; found is false when none is
@@ -988,7 +1016,7 @@ func gatewayUninstallCommand(env *Env) *cobra.Command {
 			}
 
 			if forgetKey && len(names) > 0 {
-				if err = run.refuseLogoutWhileInstalled(names); err != nil {
+				if err = run.refuseLogoutWhileInstalled(gateway.ProductGateway, names); err != nil {
 					return err
 				}
 			}
@@ -1087,10 +1115,10 @@ func gatewayUninstallCommand(env *Env) *cobra.Command {
 	return command
 }
 
-// refuseLogoutWhileInstalled refuses --logout while key-mode installs
-// outside names still use the key.
-func (r *gatewayRun) refuseLogoutWhileInstalled(names []string) error {
-	installs, err := r.service.Installed(gateway.ProductGateway, r.profile)
+// refuseLogoutWhileInstalled refuses --logout while key-mode installs of
+// product outside names still use the key.
+func (r *gatewayRun) refuseLogoutWhileInstalled(product string, names []string) error {
+	installs, err := r.service.Installed(product, r.profile)
 	if err != nil {
 		return err
 	}

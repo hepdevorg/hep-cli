@@ -99,8 +99,49 @@ func TestHepmInstallPerHarness(t *testing.T) {
 		delete(after, rel)
 	}
 
-	// The key stays: it is the person's, and other products use it.
+	// Without --logout the key stays.
 	assertSame(t, before, without(after, ".config/hep/credentials"), "uninstall hepm")
+}
+
+// TestHepmUninstallLogout: --logout deletes hepm's own key (never the
+// Gateway's), and is refused while other hepm installs for the environment
+// still use it.
+func TestHepmUninstallLogout(t *testing.T) {
+	t.Parallel()
+
+	f := newFixture(t)
+	f.ring.secrets[credentials.Service+"/gateway-qa"] = testKey2
+
+	if _, stderr, code := f.run(testKey, "install", "hepm", "--key-stdin", "--yes",
+		"--harness", "omp,codex"); code != 0 {
+		t.Fatalf("install hepm = %d, %q", code, stderr)
+	}
+
+	before := f.snapshot()
+
+	_, stderr, code := f.run("", "uninstall", "hepm", "--yes", "--harness", "omp", "--logout")
+	if code != int(exit.Usage) || !strings.Contains(stderr, "codex") {
+		t.Fatalf("uninstall --logout while codex uses the key = %d, %q", code, stderr)
+	}
+
+	assertSame(t, before, f.snapshot(), "refused --logout")
+
+	if f.ring.secrets[credentials.Service+"/hepm-qa"] != testKey {
+		t.Fatal("the refused --logout deleted the key")
+	}
+
+	stdout, stderr, code := f.run("", "uninstall", "hepm", "--yes", "--harness", "omp,codex", "--logout")
+	if code != 0 || !strings.Contains(stdout, "Deleted the stored hepos MCP Gateway key") {
+		t.Fatalf("uninstall --logout = %d, %q, %q", code, stdout, stderr)
+	}
+
+	if _, ok := f.ring.secrets[credentials.Service+"/hepm-qa"]; ok {
+		t.Fatal("--logout left hepm's key")
+	}
+
+	if f.ring.secrets[credentials.Service+"/gateway-qa"] != testKey2 {
+		t.Fatal("hepm's --logout deleted the Gateway's key")
+	}
 }
 
 func without(files map[string]string, prefix string) map[string]string {

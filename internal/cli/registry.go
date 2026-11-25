@@ -30,6 +30,7 @@ func registryProduct() product {
 			return registryInstall(ctx, env, cmd, flags, false)
 		},
 		status:           registryStatus,
+		cannotPick:       registryCannotPick,
 		installCommand:   registryInstallCommand,
 		uninstallCommand: registryUninstallCommand,
 	}
@@ -109,6 +110,13 @@ func registryInstallCommand(env *Env) *cobra.Command {
 const errNothingPicked = "name the agents and skills with --agent and --skill, or run in a terminal to pick " +
 	"them; hep never installs the whole catalogue"
 
+// registryCannotPick: without named entries the Registry picks them in a
+// terminal, and never with --yes.
+func registryCannotPick(env *Env, flags installFlags) bool {
+	return len(flags.agents)+len(flags.skills) == 0 &&
+		(flags.yes || env.Terminal == nil || !env.Terminal(env.Stdin))
+}
+
 // registryInstall installs the picked entries. named is `hep install
 // registry`; from `hep install` a run that cannot pick skips the Registry.
 func registryInstall(ctx context.Context, env *Env, cmd *cobra.Command, flags installFlags, named bool) error {
@@ -121,8 +129,7 @@ func registryInstall(ctx context.Context, env *Env, cmd *cobra.Command, flags in
 		return err
 	}
 
-	picking := len(flags.agents)+len(flags.skills) == 0
-	if picking && (flags.yes || !run.interactive()) {
+	if registryCannotPick(env, flags) {
 		if !named {
 			return exit.New(exit.OK, "skipped: "+errNothingPicked+" (hep install registry)")
 		}
@@ -141,7 +148,7 @@ func registryInstall(ctx context.Context, env *Env, cmd *cobra.Command, flags in
 	}
 
 	// The key lists the catalogue, so it is read first.
-	key, stored, err := run.gatewayKey(flags.keyStdin)
+	key, stored, err := run.gatewayKey(flags)
 	if err != nil {
 		return err
 	}

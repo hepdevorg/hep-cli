@@ -16,7 +16,7 @@ This is not the CLI of the archived `hepdevorg/hep` proof of concept.
 | `hep version [--json]`, `hep --version` | The version, commit and platform of this build |
 | `hep install [product]` | Set up hepos products in your harnesses: without a product, pick them (in a terminal; `--yes` takes every one but the Registry, which needs picks), then show what is installed. Products: `gateway` (omp, Claude Code, Codex, OpenCode and Pi; `--auth login\|key`, login by default), `hepm`, `registry` |
 | `hep status [--env]` | What hep installed, per product and harness: each harness's version, its sign-in or key, the Gateway's `/v1/models` check, and drift (`--json`: one document keyed by product) |
-| `hep uninstall <product>` | Remove a product and restore what was there before (`hep uninstall gateway --logout` also signs out where possible) |
+| `hep uninstall <product>` | Remove a product and restore what was there before (`hep uninstall gateway --logout` also signs out where possible; `hep uninstall hepm --logout` also deletes hepm's key) |
 | `hep gateway login`, `hep gateway logout` | Sign hep in to hepos (device code) for Claude Code and Codex before 0.166; sign it out |
 | `hep gateway token --harness <id> --auth login\|key` | Print an access token (login) or the key (key) for a harness's helper; the configuration names which (refuses a terminal) |
 | `hep mcp serve --server hepm` | The stdio MCP server harnesses start for hepos MCP Gateway; adds the stored key to each request |
@@ -36,14 +36,17 @@ hep status --env qa
 `--force`, `--allow-file-storage`, `--key-stdin`, and the Gateway's `--auth`, `--scope`,
 `--make-default`, `--opencode-key-file`) and runs each picked product's installer in turn; a
 product whose changes you decline is skipped and the others go on. With `--json`, name one
-product. Each product has its own key; `--key-stdin` reads one key per line, one for each
-picked product in picker order.
+product. Each product has its own key; `--key-stdin` reads one key per line from a pipe (never a
+terminal: there, leave it out and paste each key at the no-echo prompt), one for each picked
+product in picker order except the Registry (without a terminal `hep install` skips it; use
+`hep install registry --agent ... --key-stdin`), all read and checked before any product runs.
 
 ### hepos MCP Gateway (hepm)
 
 ```sh
 hep install hepm --env qa --harness omp,claude-code,codex,opencode --yes --key-stdin < key.txt
-hep uninstall hepm --env qa
+hep uninstall hepm --env qa            # keeps hepm's key
+hep uninstall hepm --env qa --logout   # also deletes it (refused while another harness still has hepm)
 ```
 
 hepm serves your workspace's third-party MCP servers as one MCP server
@@ -67,8 +70,11 @@ key stays in that process's memory and is never in a configuration file, an argu
 log, which names only methods and HTTP statuses. Files are backed up and restored as for the
 Gateway; the Gateway's and hepm's values share Codex's `config.toml` and each uninstall removes
 only its own. hep writes Claude Code's `.claude.json` only while holding Claude Code's own lock
-(`.claude.json.lock`, as Claude Code does), so neither overwrites the other's change; when
-Claude Code keeps that lock for 10 s, hep gives up without writing it.
+(`.claude.json.lock`, as Claude Code does, refreshed while hep holds it and checked again right
+before the file is replaced), so neither overwrites the other's change; when Claude Code keeps
+that lock for 10 s, or the lock changes under hep, hep gives up without writing. A lock nobody
+has refreshed for 10 s is never broken: hep stops and asks you to quit Claude Code and remove the
+empty `.claude.json.lock` directory.
 
 ### hepos Registry (registry)
 

@@ -16,12 +16,21 @@ import (
 	"net/url"
 	"sync"
 	"sync/atomic"
+	"time"
+
+	"github.com/puzpuzpuz/xsync/v4"
 )
 
 const (
-	maxLineBytes  = 4 << 20  // largest harness line the bridge forwards
-	maxEventBytes = 64 << 20 // largest server message (JSON body or SSE event)
-	maxInFlight   = 32       // requests forwarded at once
+	maxLineBytes     = 4 << 20  // largest harness line the bridge forwards
+	maxEventBytes    = 16 << 20 // largest server message (JSON body or SSE event)
+	maxBufferedBytes = 64 << 20 // server message bytes held across every stream at once
+	maxInFlight      = 32       // requests forwarded at once; more are answered busy
+	notifyTimeout    = 30 * time.Second
+	shutdownGrace    = 30 * time.Second // default Config.ShutdownGrace
+
+	// listenMethod opens the long-lived stream of change notifications (2026-07-28).
+	listenMethod = "subscriptions/listen"
 )
 
 // ErrSessionExpired ends Serve when the server no longer knows the session; the harness
@@ -30,11 +39,21 @@ var ErrSessionExpired = errors.New("the hepos MCP session expired")
 
 var errOutput = errors.New("writing to the harness failed")
 
+// Credential is a bearer credential (without "Bearer ") and its generation. The token source
+// gives a new, higher generation whenever it publishes a different token, and only then:
+// what the bridge learns from the server holds for one generation.
+type Credential struct {
+	Token      string
+	Generation uint64
+}
+
+// TokenSource returns the credential to send. After a 401 it is called with renew set and
+// must return a fresh one or an error. The bridge keeps no copy of the token.
+type TokenSource func(ctx context.Context, renew bool) (Credential, error)
+
 // Config is how Serve reaches the remote MCP endpoint.
 type Config struct {
-	// Token returns the bearer credential (without "Bearer "). After a 401 it is called with
-	// renew set and must return a fresh one or an error. The bridge keeps no copy.
-	Token func(ctx context.Context, renew bool) (string, error)
+	Token TokenSource
 	// HTTP sends the requests. It must not follow redirects; the bridge adds no timeout to
 	// streams.
 	HTTP *http.Client
@@ -44,6 +63,9 @@ type Config struct {
 	Endpoint string
 	// UserAgent is sent on every request when set.
 	UserAgent string
+	// ShutdownGrace is how long requests still in flight when the harness's input ends may
+	// take before they are cancelled (0: 30 s). Long-lived streams end at once.
+	ShutdownGrace time.Duration
 }
 
 func (c *Config) validate() error {
@@ -81,16 +103,38 @@ func loopback(host string) bool {
 // bridge is one Serve call. Every write to the harness or the log goes through out and the
 // single writer goroutine, so lines never interleave.
 type bridge struct {
-	cfg       Config
-	out       chan output
-	stop      chan struct{} // closed when the writer stops
-	sem       chan struct{} // one slot per request in flight
-	session   atomic.Pointer[string]
-	version   atomic.Pointer[string] // negotiated by initialize
-	cancel    context.CancelCauseFunc
-	wg        sync.WaitGroup // every goroutine but the reader and writer
-	calls     sync.WaitGroup // the requests in flight
-	listening atomic.Bool
+	cfg Config
+	// inputEnded is closed when the harness's input ends: the long-lived streams
+	// (subscriptions/listen and the standalone GET) end with it.
+	inputEnded chan struct{}
+	out        chan output
+	stop       chan struct{} // closed when the writer stops
+	sem        chan struct{} // one slot per request in flight
+	inflight   *xsync.Map[string, *call]
+	tools      *xsync.Map[string, learnedTool] // x-mcp-header annotations by tool name
+	published  atomic.Uint64                   // the highest credential generation sent
+	session    atomic.Pointer[string]
+	version    atomic.Pointer[string] // negotiated by initialize
+	cancel     context.CancelCauseFunc
+	mem        *budget
+	wg         sync.WaitGroup // every goroutine but the reader and writer
+	calls      sync.WaitGroup // the requests in flight
+	listening  atomic.Bool
+}
+
+// call is one cancellable request in flight; its entry in inflight is compared by pointer.
+type call struct {
+	cancel context.CancelFunc
+}
+
+// sent records that a request carries credential generation gen.
+func (b *bridge) sent(gen uint64) {
+	for {
+		current := b.published.Load()
+		if gen <= current || b.published.CompareAndSwap(current, gen) {
+			return
+		}
+	}
 }
 
 // output is one line for the harness, or one diagnostic for the log when log is set.
@@ -120,12 +164,19 @@ func Serve(ctx context.Context, cfg Config, in io.Reader, out io.Writer) error {
 	ctx, cancel := context.WithCancelCause(ctx)
 	defer cancel(nil)
 
+	callCtx, stopCalls := context.WithCancel(ctx)
+	defer stopCalls()
+
 	b := &bridge{
-		cfg:    cfg,
-		out:    make(chan output),
-		stop:   make(chan struct{}),
-		sem:    make(chan struct{}, maxInFlight),
-		cancel: cancel,
+		cfg:        cfg,
+		inputEnded: make(chan struct{}),
+		out:        make(chan output),
+		stop:       make(chan struct{}),
+		sem:        make(chan struct{}, maxInFlight),
+		inflight:   xsync.NewMap[string, *call](),
+		tools:      xsync.NewMap[string, learnedTool](),
+		cancel:     cancel,
+		mem:        &budget{limit: maxBufferedBytes},
 	}
 
 	writerDone := make(chan struct{})
@@ -136,11 +187,12 @@ func Serve(ctx context.Context, cfg Config, in io.Reader, out io.Writer) error {
 	lines := make(chan inbound)
 	go b.readLoop(ctx, in, lines)
 
-	b.dispatchLoop(ctx, lines)
+	b.dispatchLoop(ctx, callCtx, lines)
 
-	// At the end of stdin the requests already sent still answer (a harness
-	// that wants them gone stops the process); ctx done cancels them.
-	b.calls.Wait()
+	// At the end of stdin long-lived streams end at once; the requests already sent get the
+	// grace to answer, then are cancelled. ctx done cancels everything.
+	close(b.inputEnded)
+	b.awaitCalls(stopCalls)
 
 	cause := context.Cause(ctx)
 
@@ -161,7 +213,34 @@ func Serve(ctx context.Context, cfg Config, in io.Reader, out io.Writer) error {
 	return nil
 }
 
-func (b *bridge) dispatchLoop(ctx context.Context, lines <-chan inbound) {
+// awaitCalls waits for the requests in flight, cancelling them once the grace is over.
+func (b *bridge) awaitCalls(stopCalls context.CancelFunc) {
+	done := make(chan struct{})
+
+	go func() {
+		b.calls.Wait()
+		close(done)
+	}()
+
+	grace := b.cfg.ShutdownGrace
+	if grace <= 0 {
+		grace = shutdownGrace
+	}
+
+	timer := time.NewTimer(grace)
+	defer timer.Stop()
+
+	select {
+	case <-done:
+	case <-timer.C:
+		stopCalls()
+		<-done
+	}
+}
+
+// dispatchLoop dispatches the harness's lines until they end or ctx is done; the requests
+// run under callCtx.
+func (b *bridge) dispatchLoop(ctx, callCtx context.Context, lines <-chan inbound) {
 	for {
 		select {
 		case <-ctx.Done():
@@ -171,13 +250,30 @@ func (b *bridge) dispatchLoop(ctx context.Context, lines <-chan inbound) {
 				return
 			}
 
-			b.dispatch(ctx, in)
+			b.dispatch(callCtx, in)
 		}
 	}
 }
 
+// untilInputEnds is ctx, also cancelled once the harness's input ends.
+func (b *bridge) untilInputEnds(ctx context.Context) (context.Context, context.CancelFunc) {
+	ctx, cancel := context.WithCancel(ctx)
+
+	go func() {
+		select {
+		case <-b.inputEnded:
+			cancel()
+		case <-ctx.Done():
+		}
+	}()
+
+	return ctx, cancel
+}
+
 // dispatch forwards one harness line. Requests run concurrently so a long tool call blocks
-// nothing else; notifications and responses go out in order, before the next line is read.
+// nothing else, up to maxInFlight; one more is answered busy at once, so reading never
+// stalls on the server. Notifications and responses go out in order, before the next line
+// is read, each within notifyTimeout.
 func (b *bridge) dispatch(ctx context.Context, in inbound) {
 	if in.tooLong {
 		b.refuseOversized(ctx, in.line)
@@ -187,22 +283,109 @@ func (b *bridge) dispatch(ctx context.Context, in inbound) {
 
 	msg := parseMessage(in.line)
 	if !msg.request() {
-		b.forward(ctx, &msg)
+		b.notify(ctx, &msg)
 
 		return
 	}
 
 	select {
 	case b.sem <- struct{}{}:
-	case <-ctx.Done():
+	default:
+		b.logf("hep mcp: %s: refused: %d requests already in flight", msg.logName(), maxInFlight)
+		b.emit(ctx, errorLines(&msg, codeUpstream, msgBusy))
+
 		return
+	}
+
+	callCtx, endCall := ctx, context.CancelFunc(func() {})
+	if msg.method == listenMethod {
+		callCtx, endCall = b.untilInputEnds(ctx)
+	}
+
+	var own *call
+
+	// A request of protocol 2026-07-28 or later is cancelled by closing its stream, which
+	// ending its HTTP request does.
+	if key, ok := canonicalID(msg.id); ok && !msg.batch && b.versionOf(&msg) >= standardHeadersVersion {
+		own = &call{}
+
+		var reqCtx context.Context
+
+		reqCtx, own.cancel = context.WithCancel(callCtx)
+		if _, loaded := b.inflight.LoadOrStore(key, own); loaded {
+			// The id is in flight already: the harness's cancellation names the first.
+			own.cancel()
+
+			own = nil
+		} else {
+			callCtx, msg.call, msg.key = reqCtx, own, key
+		}
 	}
 
 	b.calls.Go(func() {
 		defer func() { <-b.sem }()
+		defer endCall()
 
-		b.forward(ctx, &msg)
+		if own != nil {
+			defer own.cancel()
+			defer b.retire(&msg)
+		}
+
+		b.forward(callCtx, &msg)
 	})
+}
+
+// retire removes msg's entry from inflight if it is still msg's, before its final answer is
+// written: a cancellation after it has nothing left to cancel.
+func (b *bridge) retire(msg *message) {
+	if msg.call == nil {
+		return
+	}
+
+	b.inflight.Compute(msg.key, func(old *call, loaded bool) (*call, xsync.ComputeOp) {
+		if loaded && old == msg.call {
+			return nil, xsync.DeleteOp
+		}
+
+		return old, xsync.CancelOp
+	})
+}
+
+// notify forwards a notification or response. A cancellation of a request of protocol
+// 2026-07-28 or later is not sent: it ends that request's HTTP request, which is how the
+// protocol cancels over Streamable HTTP.
+func (b *bridge) notify(ctx context.Context, msg *message) {
+	if msg.method == cancelledMethod {
+		if key, ok := canonicalID(msg.cancels); ok {
+			if running, found := b.inflight.LoadAndDelete(key); found {
+				running.cancel()
+
+				return
+			}
+		}
+
+		if b.versionOf(msg) >= standardHeadersVersion {
+			return
+		}
+	}
+
+	sendCtx, cancel := context.WithTimeout(ctx, notifyTimeout)
+	ok := b.forward(sendCtx, msg)
+
+	cancel()
+
+	if ok && msg.method == "notifications/initialized" {
+		b.maybeListen(ctx)
+	}
+}
+
+// versionOf is the protocol version msg is sent under: its own, else the negotiated one.
+func (b *bridge) versionOf(msg *message) string {
+	if msg.version != "" {
+		return msg.version
+	}
+
+	return b.negotiated()
 }
 
 func (b *bridge) refuseOversized(ctx context.Context, prefix []byte) {

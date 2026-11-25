@@ -148,21 +148,70 @@ func TestEnvReuseReadsTheNewStdin(t *testing.T) {
 	}
 }
 
-// TestInstallKeyStdinAfterPicker: the key on stdin is read through the
-// picker's buffer, which already holds it when both arrive together.
-func TestInstallKeyStdinAfterPicker(t *testing.T) {
+// TestKeyStdinRefusesATerminal: --key-stdin with a terminal on stdin is
+// refused before anything is asked or read: a typed key would echo, and
+// prompt answers would share its lines.
+func TestKeyStdinRefusesATerminal(t *testing.T) {
+	t.Parallel()
+
+	for _, args := range [][]string{
+		{"install", "--auth", "key", "--key-stdin", "--harness", "omp"},
+		{"install", "gateway", "--auth", "key", "--key-stdin", "--yes", "--harness", "omp"},
+		{"install", "hepm", "--key-stdin", "--yes", "--harness", "omp"},
+	} {
+		f := newFixture(t)
+		f.terminal = true
+		before := f.snapshot()
+
+		_, stderr, code := f.run(testKey+"\n", args...)
+		if code != int(exit.Usage) || !strings.Contains(stderr, "no-echo prompt") ||
+			strings.Contains(stderr, "Set up these") || f.keyStored() {
+			t.Fatalf("%v = %d, %q", args, code, stderr)
+		}
+
+		assertSame(t, before, f.snapshot(), "--key-stdin from a terminal")
+	}
+}
+
+// TestInstallKeyStdinBindsEachProduct: every product's key line is read
+// before any product runs, so the Gateway failing before it needs its key
+// (OpenCode without --opencode-key-file) leaves hepm its own line, never the
+// Gateway's.
+func TestInstallKeyStdinBindsEachProduct(t *testing.T) {
 	t.Parallel()
 
 	f := newFixture(t)
-	f.terminal = true
 
-	// The picker takes the first lines (the Registry unticked); each
-	// product's key follows, the Gateway's confirmation is declined, and
-	// hepm's finds no answer.
-	_, stderr, code := f.run("3\n\n"+testKey+"\nn\n"+testKey2+"\n", "install", "--auth", "key", "--key-stdin",
-		"--harness", "omp")
-	if code != 0 || !strings.Contains(stderr, "Write these changes?") || !strings.Contains(stderr, "cancelled") {
+	_, stderr, code := f.run(testKey+"\n"+testKey2+"\n", "install", "--yes", "--auth", "key", "--key-stdin",
+		"--harness", "opencode")
+	if code == 0 || !strings.Contains(stderr, "--opencode-key-file") {
 		t.Fatalf("install = %d, %q", code, stderr)
+	}
+
+	if got := f.ring.secrets[credentials.Service+"/hepm-qa"]; got != testKey2 {
+		t.Fatalf("hepm stored %q, want its own key", got)
+	}
+
+	if _, ok := f.ring.secrets[credentials.Service+"/gateway-qa"]; ok {
+		t.Fatal("the Gateway stored a key although it failed")
+	}
+}
+
+// TestInstallKeyStdinChecksEveryLineFirst: a missing or invalid key line is
+// refused before any product changes anything.
+func TestInstallKeyStdinChecksEveryLineFirst(t *testing.T) {
+	t.Parallel()
+
+	for _, stdin := range []string{testKey + "\n", testKey + "\nnot-a-key\n"} {
+		f := newFixture(t)
+		before := f.snapshot()
+
+		_, stderr, code := f.run(stdin, "install", "--yes", "--auth", "key", "--key-stdin", "--harness", "omp")
+		if code != int(exit.Usage) || f.keyStored() {
+			t.Fatalf("install with %d key lines = %d, %q", strings.Count(stdin, "\n"), code, stderr)
+		}
+
+		assertSame(t, before, f.snapshot(), "install with a bad key line")
 	}
 }
 
@@ -258,6 +307,29 @@ func TestGatewayHasNoInstallCommands(t *testing.T) {
 	}
 
 	assertSame(t, before, f.snapshot(), "removed gateway subcommands")
+}
+
+// TestOldManifestWarnsOnce: a manifest of an earlier version that held
+// installs is set aside with one warning per command, however many times
+// the command reads it.
+func TestOldManifestWarnsOnce(t *testing.T) {
+	t.Parallel()
+
+	f := newFixture(t)
+	f.write(".config/hep/gateway/install.json", `{"version":2,"installs":{"gateway/qa/omp":{"product":"gateway",`+
+		`"harness":"omp","env":"qa","files":{}}}}`)
+
+	_, stderr, code := f.run("", "status")
+	if code != 0 || strings.Count(stderr, "hep: warning:") != 1 ||
+		!strings.Contains(stderr, "earlier installs are no longer managed by hep") {
+		t.Fatalf("status = %d, %q", code, stderr)
+	}
+
+	f.write(".config/hep/gateway/install.json", `{"version":2,"installs":{}}`)
+
+	if _, stderr, code = f.run("", "status"); code != 0 || strings.Contains(stderr, "warning") {
+		t.Fatalf("status over an empty old manifest = %d, %q", code, stderr)
+	}
 }
 
 // TestStatusJSONIsOneDocument: hep status --json is one document keyed by

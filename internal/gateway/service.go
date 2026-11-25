@@ -35,8 +35,21 @@ type Service struct {
 	Self string
 	// Cwd is the working directory (--scope project).
 	Cwd string
+	// Warn receives warnings about hep's own state (nil: none are shown).
+	Warn func(text string)
 	// locked is whether this process holds the gateway lock (Lock).
 	locked atomic.Bool
+}
+
+// loadManifest loads the manifest, warning when it set aside one of an
+// earlier version that held installs.
+func (s *Service) loadManifest() (*Manifest, error) {
+	manifest, err := loadManifest(s.Dir)
+	if err == nil && manifest.discarded && s.Warn != nil {
+		s.Warn(discardedWarning(manifestPath(s.Dir)))
+	}
+
+	return manifest, err
 }
 
 // errUnlocked is a write without the gateway lock.
@@ -195,7 +208,7 @@ func (s *Service) PlanInstall(ctx context.Context, request InstallRequest) (*Ins
 		return nil, errors.New("install request names no product")
 	}
 
-	manifest, err := loadManifest(s.Dir)
+	manifest, err := s.loadManifest()
 	if err != nil {
 		return nil, err
 	}
@@ -338,14 +351,17 @@ func contains(values []string, value string) bool {
 }
 
 // Apply writes the plan and records it in the manifest. The caller holds
-// Lock from PlanInstall on.
-func (s *Service) Apply(plan *InstallPlan) error {
+// Lock from PlanInstall on. A harness lock hep could not release after its
+// write landed is reported once everything else is done.
+func (s *Service) Apply(plan *InstallPlan) (err error) {
 	if !s.locked.Load() {
 		return errUnlocked
 	}
 
 	now := s.Now()
 	manifest := plan.manifest
+
+	defer func() { err = errors.Join(err, manifest.releaseErr()) }()
 
 	for i := range plan.Plans {
 		harness := &plan.Plans[i]
@@ -424,7 +440,7 @@ func (s *Service) PlanUninstall(
 	names []string,
 	force bool,
 ) (*UninstallPlan, error) {
-	manifest, err := loadManifest(s.Dir)
+	manifest, err := s.loadManifest()
 	if err != nil {
 		return nil, err
 	}
@@ -485,14 +501,17 @@ func (s *Service) PlanUninstall(
 
 // ApplyUninstall writes the removal and forgets the installs. A backup goes
 // only once its file is restored from it byte for byte; the plan's Kept
-// lists the others. The caller holds Lock from PlanUninstall on.
-func (s *Service) ApplyUninstall(plan *UninstallPlan) error {
+// lists the others. The caller holds Lock from PlanUninstall on. A harness
+// lock hep could not release is reported as by Apply.
+func (s *Service) ApplyUninstall(plan *UninstallPlan) (err error) {
 	if !s.locked.Load() {
 		return errUnlocked
 	}
 
 	now := s.Now()
 	manifest := plan.manifest
+
+	defer func() { err = errors.Join(err, manifest.releaseErr()) }()
 
 	for i := range plan.Plans {
 		harness := &plan.Plans[i]
@@ -522,7 +541,7 @@ func (s *Service) ApplyUninstall(plan *UninstallPlan) error {
 
 // Installed lists the installs of product for profile.
 func (s *Service) Installed(product string, profile Profile) ([]*Install, error) {
-	manifest, err := loadManifest(s.Dir)
+	manifest, err := s.loadManifest()
 	if err != nil {
 		return nil, err
 	}
