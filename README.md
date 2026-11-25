@@ -54,7 +54,8 @@ that one sign-in: `hep gateway token` for Claude Code and Codex before 0.166, an
   sign-in first. `hep login` refuses while the OS credential store cannot read the sign-in it
   would replace, or that list; with `--allow-file-storage` it goes on only when hep never kept
   them there (the non-secret markers `~/.config/hep/credentials/session-<env>.keyring` and
-  `session-<env>-revoke.keyring` are absent).
+  `session-<env>-revoke.keyring`, written before each keychain write and removed only once the
+  keychain answers that the secret is gone, are absent).
 - hep keeps the sign-in in the credential store as `session-<env>` (refresh token, who, which
   workspace, which products it grants) and each product's last access token as
   `session-<env>-<product>`. Without an OS credential store pass `--allow-file-storage`.
@@ -105,7 +106,9 @@ endpoint and adds the credential its configuration names. In login mode (the def
 without one signs in), renewed before it expires and after hepm refuses one (concurrent
 refusals renew once). hepm binds an MCP session to the token that opened it, so under a renewed
 token of the same sign-in the server first reopens the session with the harness's own
-`initialize` and resource subscriptions; a stream of the old session is not resumed. After a
+`initialize`; a stream of the old session is not resumed, and a session holding resource
+subscriptions is not reopened: the server stops, and the harness starts it again and
+subscribes anew. After a
 new `hep login` (perhaps to another workspace) the server answers the next request with an
 error and stops, and the harness starts it again under the new sign-in. A product the
 sign-in does not grant is answered with that message and `hep login`. In key mode it is

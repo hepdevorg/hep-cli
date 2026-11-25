@@ -120,6 +120,14 @@ func (s Store) KeyringAvailable() bool {
 	return err == nil || errors.Is(err, ErrNotFound)
 }
 
+// AbsentFromKeyring reports whether the OS credential store answered that it
+// holds no secret name; false when it holds one or did not answer.
+func (s Store) AbsentFromKeyring(name string) bool {
+	_, err := s.ring.Get(Service, name)
+
+	return errors.Is(err, ErrNotFound)
+}
+
 // tombstone marks a secret deleted while the keyring was unreachable, so an
 // older keyring copy never comes back; a later save clears it.
 func (s Store) tombstone(name string) string { return filepath.Join(s.dir, name+".deleted") }

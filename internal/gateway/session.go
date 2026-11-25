@@ -156,21 +156,15 @@ func (s *Service) LoadSession(profile Profile) (*Session, credentials.Location, 
 	return &session, location, nil
 }
 
-// saveSession stores session. Stored in the OS credential store, it leaves a
-// marker (markKeyring) saying a sign-in may be there when that store does
-// not answer.
+// saveSession stores session, with its keychain marker (saveMarked) saying a
+// sign-in may be in the OS credential store when that store does not answer.
 func (s *Service) saveSession(profile Profile, session *Session, allowFile bool) (credentials.Location, error) {
 	body, err := sonic.ConfigStd.Marshal(session)
 	if err != nil {
 		return "", err
 	}
 
-	location, err := s.Store.Save(profile.SessionName(), body, allowFile)
-	if name := profile.SessionName(); err == nil && location == credentials.InKeyring && !s.keyringMarked(name) {
-		err = s.markKeyring(name)
-	}
-
-	return location, err
+	return s.saveMarked(profile.SessionName(), body, allowFile)
 }
 
 // cachedToken is session's cached access token for audience when it stays
@@ -594,12 +588,8 @@ func (s *Service) refreshOnce(
 // sign-ins still to revoke stay. Once the OS credential store confirmed it
 // holds no sign-in, its marker goes.
 func (s *Service) deleteSignIn(profile Profile) error {
-	err := s.Store.Delete(profile.SessionName())
+	err := s.deleteMarked(profile.SessionName())
 	s.forgetTokens(profile, "")
-
-	if err == nil && s.Store.KeyringAvailable() {
-		err = s.unmarkKeyring(profile.SessionName())
-	}
 
 	return err
 }

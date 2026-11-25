@@ -49,8 +49,9 @@ rotating refresh token, and one access token per audience, minted with RFC 8707 
    active sign-in); only to its own issuer, and never while it is still the active sign-in (its
    replacement was not stored). A credential store that does not answer may be locked: login
    then refuses, unless file storage is opted in and hep never kept the sign-in or the list
-   there (no `session-<env>.keyring` or `session-<env>-revoke.keyring` marker, each written on
-   every keychain save of its secret and removed once the keychain confirmed it gone).
+   there (no `session-<env>.keyring` or `session-<env>-revoke.keyring` marker, each made durable
+   before every keychain write of its secret and removed only once the keychain answers that it
+   holds no such secret).
 
 7. **Products choose the credential with `--auth`.** `hep gateway token --auth login` serves the
    Gateway's `hepg-data` tokens; `hep install hepm` defaults to `--auth login`, and its harness
@@ -60,10 +61,13 @@ rotating refresh token, and one access token per audience, minted with RFC 8707 
 
 8. **One MCP server, one sign-in.** hepm binds an MCP session to the bearer that opened it. Under
    a token rotated within the same sign-in the bridge reopens the session first (initialize,
-   initialized, the harness's resource subscriptions) and never resumes the old session's
-   streams. A token of another sign-in (a new `hep login`, perhaps to another workspace, or
-   another key) is never sent: the request is answered with an error and the server stops, so
-   the harness starts it again.
+   initialized) and never resumes the old session's streams. A session holding resource
+   subscriptions (accepted with a result) is not reopened, nor kept once the old session
+   accepts one after the reopen: replaying them could wedge on a resource the new session
+   refuses, so the request is answered and the server stops, and the harness starts it again
+   and subscribes anew. A token of another sign-in (a new `hep login`, perhaps to another
+   workspace, or another key) is never sent: the request is answered with an error and the
+   server stops, so the harness starts it again.
 
 ## Consequences
 

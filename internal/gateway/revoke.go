@@ -84,22 +84,11 @@ func decodeRevokes(body []byte) []pendingRevoke {
 	return list.Entries
 }
 
-// saveRevokes stores entries (none: deletes the list), marking (or, once the OS credential
-// store confirmed it holds none, unmarking) the list's place in that store.
+// saveRevokes stores entries (none: deletes the list), with the list's keychain marker
+// (saveMarked, deleteMarked).
 func (s *Service) saveRevokes(profile Profile, entries []pendingRevoke, allowFile bool) error {
-	name := profile.RevokeName()
-
 	if len(entries) == 0 {
-		err := s.Store.Delete(name)
-		if errors.Is(err, credentials.ErrNotFound) {
-			err = nil
-		}
-
-		if err == nil && s.Store.KeyringAvailable() {
-			err = s.unmarkKeyring(name)
-		}
-
-		return err
+		return s.deleteMarked(profile.RevokeName())
 	}
 
 	body, err := sonic.ConfigStd.Marshal(revokeList{Version: revokeVersion, Entries: entries})
@@ -107,9 +96,34 @@ func (s *Service) saveRevokes(profile Profile, entries []pendingRevoke, allowFil
 		return err
 	}
 
-	location, err := s.Store.Save(name, body, allowFile)
-	if err == nil && location == credentials.InKeyring && !s.keyringMarked(name) {
-		err = s.markKeyring(name)
+	_, err = s.saveMarked(profile.RevokeName(), body, allowFile)
+
+	return err
+}
+
+// saveMarked stores the secret name. When the OS credential store answers,
+// the marker that it may hold the secret is made durable first, so no
+// keychain copy ever exists unmarked.
+func (s *Service) saveMarked(name string, secret []byte, allowFile bool) (credentials.Location, error) {
+	if !s.keyringMarked(name) && s.Store.KeyringAvailable() {
+		if err := s.markKeyring(name); err != nil {
+			return "", err
+		}
+	}
+
+	return s.Store.Save(name, secret, allowFile)
+}
+
+// deleteMarked deletes the secret name, and its marker once the OS credential
+// store answered that it holds no such secret.
+func (s *Service) deleteMarked(name string) error {
+	err := s.Store.Delete(name)
+	if errors.Is(err, credentials.ErrNotFound) {
+		err = nil
+	}
+
+	if err == nil && s.Store.AbsentFromKeyring(name) {
+		err = s.unmarkKeyring(name)
 	}
 
 	return err

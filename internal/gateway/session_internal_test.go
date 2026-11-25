@@ -2,8 +2,10 @@ package gateway
 
 import (
 	"context"
+	"errors"
 	"net/http"
 	"net/http/httptest"
+	"os"
 	"sync/atomic"
 	"testing"
 	"time"
@@ -135,5 +137,106 @@ func TestPendingRevokeSkipsTheActiveSignIn(t *testing.T) {
 	left, _, err := service.loadRevokes(profile)
 	if err != nil || len(left) != 2 || left[0].Token != "rt-active" || left[1].Token != "rt-elsewhere" {
 		t.Fatalf("kept %+v (%v), want rt-active and rt-elsewhere", left, err)
+	}
+}
+
+// watchRing is a mapRing that records, at each write, whether the secret's keychain marker
+// already exists; sticky makes deletions report success without deleting.
+type watchRing struct {
+	mapRing
+	marked func(user string) bool
+	seen   map[string]bool
+	sticky bool
+}
+
+func (w *watchRing) Set(service, user, secret string) error {
+	w.seen[user] = w.marked(user)
+
+	return w.mapRing.Set(service, user, secret)
+}
+
+func (w *watchRing) Delete(service, user string) error {
+	if w.sticky {
+		return nil
+	}
+
+	return w.mapRing.Delete(service, user)
+}
+
+func markedService(t *testing.T) (*Service, *watchRing, Profile) {
+	t.Helper()
+
+	dir := t.TempDir()
+	service := &Service{Now: time.Now, Dir: dir}
+	ring := &watchRing{mapRing: mapRing{}, seen: map[string]bool{}}
+	ring.marked = service.keyringMarked
+	service.Store = credentials.New(ring, dir+"/credentials")
+
+	return service, ring, Profile{Name: "qa", Issuer: "https://issuer.example"}
+}
+
+// TestKeychainMarkerBeforeTheWrite: the marker that a secret may be in the keychain exists
+// before the keychain holds it, for the sign-in and for the list of sign-ins to revoke.
+func TestKeychainMarkerBeforeTheWrite(t *testing.T) {
+	t.Parallel()
+
+	service, ring, profile := markedService(t)
+
+	if _, err := service.saveSession(profile, &Session{Version: sessionVersion, ID: "a", RefreshToken: "rt"},
+		false); err != nil {
+		t.Fatal(err)
+	}
+
+	if err := service.keepForRevoke(profile, &Session{ID: "old", RefreshToken: "rt-old"}, false); err != nil {
+		t.Fatal(err)
+	}
+
+	for _, name := range []string{profile.SessionName(), profile.RevokeName()} {
+		if marked, written := ring.seen[name]; !written || !marked {
+			t.Fatalf("%s reached the keychain before its marker (written %v)", name, written)
+		}
+	}
+}
+
+// TestKeychainMarkerStaysUntilAbsent: a deletion the keychain reports but does not carry
+// out leaves the marker: only a keychain that answers that it holds no such secret clears
+// it.
+func TestKeychainMarkerStaysUntilAbsent(t *testing.T) {
+	t.Parallel()
+
+	service, ring, profile := markedService(t)
+
+	if _, err := service.saveSession(profile, &Session{Version: sessionVersion, ID: "a", RefreshToken: "rt"},
+		false); err != nil {
+		t.Fatal(err)
+	}
+
+	if err := service.keepForRevoke(profile, &Session{ID: "old", RefreshToken: "rt-old"}, false); err != nil {
+		t.Fatal(err)
+	}
+
+	ring.sticky = true
+
+	if err := errors.Join(service.deleteSignIn(profile), service.saveRevokes(profile, nil, false)); err != nil {
+		t.Fatal(err)
+	}
+
+	for _, name := range []string{profile.SessionName(), profile.RevokeName()} {
+		if !service.keyringMarked(name) {
+			t.Fatalf("the marker of %s, still in the keychain, went", name)
+		}
+	}
+
+	// Once the keychain no longer holds them, the markers go.
+	ring.sticky = false
+
+	if err := errors.Join(service.deleteSignIn(profile), service.saveRevokes(profile, nil, false)); err != nil {
+		t.Fatal(err)
+	}
+
+	for _, name := range []string{profile.SessionName(), profile.RevokeName()} {
+		if _, err := os.Lstat(service.keyringMarker(name)); err == nil {
+			t.Fatalf("the marker of %s stayed after the keychain confirmed it gone", name)
+		}
 	}
 }

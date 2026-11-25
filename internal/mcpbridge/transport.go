@@ -204,6 +204,12 @@ func (b *bridge) forward(ctx context.Context, msg *message) bool {
 			b.logf("hep mcp: %s: hep's hepos sign-in changed; the MCP server must restart", name)
 			b.fail(context.WithoutCancel(ctx), msg, codeCredential, msgPrincipalChanged)
 			b.cancel(ErrCredentialChanged)
+		case errors.Is(err, errSubscribed):
+			// Answered before Serve ends, which would drop the answer.
+			b.logf("hep mcp: %s: the hepos credential was renewed under resource subscriptions; the MCP "+
+				"server must restart", name)
+			b.fail(context.WithoutCancel(ctx), msg, codeUpstream, msgResubscribe)
+			b.cancel(ErrSessionExpired)
 		case errors.Is(ctx.Err(), context.DeadlineExceeded):
 			b.logf("hep mcp: %s: hepos did not answer in time", name)
 		case ctx.Err() != nil:
@@ -353,7 +359,7 @@ func (b *bridge) observe(ctx context.Context, msg *message, data []byte) (bool, 
 
 	if ok && msg.uri != "" {
 		if _, accepted := result(data, msg.id); accepted {
-			b.track(ctx, msg)
+			b.track(msg)
 		}
 	}
 
@@ -578,6 +584,14 @@ func (b *bridge) listen(ctx context.Context) {
 			if errors.Is(err, errPrincipalChanged) {
 				b.logf("hep mcp: standalone stream: hep's hepos sign-in changed; the MCP server must restart")
 				b.cancel(ErrCredentialChanged)
+
+				return
+			}
+
+			if errors.Is(err, errSubscribed) {
+				b.logf("hep mcp: standalone stream: the hepos credential was renewed under resource " +
+					"subscriptions; the MCP server must restart")
+				b.cancel(ErrSessionExpired)
 
 				return
 			}
