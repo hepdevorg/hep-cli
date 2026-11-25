@@ -1,6 +1,8 @@
 package approvals
 
 import (
+	"bytes"
+	"crypto/rand"
 	"crypto/sha256"
 	"encoding/hex"
 	"errors"
@@ -126,22 +128,32 @@ func (b *Bundle) SetPolicy(policy string) error {
 
 	raw = append(raw, '\n')
 
+	previous := b.Raw
+
 	if err = b.set(raw); err != nil {
 		return err
 	}
 
-	return b.replaceManifest(raw)
+	return b.replaceManifest(previous, raw)
 }
 
-func (b *Bundle) replaceManifest(raw []byte) error {
+// replaceManifest swaps manifest.json for raw through a temporary file only
+// this writer created (O_EXCL), and only while manifest.json still holds
+// previous: a bundle another hep rebound meanwhile is left alone.
+func (b *Bundle) replaceManifest(previous, raw []byte) error {
 	info, err := b.root.Stat(manifest.BundleManifest)
 	if err != nil {
 		return err
 	}
 
-	temp := "." + manifest.BundleManifest + ".hep-tmp"
+	var nonce [8]byte
+	if _, err = rand.Read(nonce[:]); err != nil {
+		return err
+	}
 
-	file, err := b.root.OpenFile(temp, os.O_WRONLY|os.O_CREATE|os.O_TRUNC, info.Mode().Perm())
+	temp := "." + manifest.BundleManifest + "." + hex.EncodeToString(nonce[:]) + ".hep-tmp"
+
+	file, err := b.root.OpenFile(temp, os.O_WRONLY|os.O_CREATE|os.O_EXCL, info.Mode().Perm())
 	if err != nil {
 		return fmt.Errorf("rewrite %s: %w", manifest.BundleManifest, err)
 	}
@@ -149,12 +161,28 @@ func (b *Bundle) replaceManifest(raw []byte) error {
 	_, err = file.Write(raw)
 	if err = errors.Join(err, file.Sync(), file.Close()); err == nil {
 		if err = b.root.Chmod(temp, info.Mode().Perm()); err == nil {
-			err = b.root.Rename(temp, manifest.BundleManifest)
+			if err = b.unchanged(previous); err == nil {
+				err = b.root.Rename(temp, manifest.BundleManifest)
+			}
 		}
 	}
 
 	if err != nil {
 		return fmt.Errorf("rewrite %s: %w", manifest.BundleManifest, errors.Join(err, b.root.Remove(temp)))
+	}
+
+	return nil
+}
+
+// unchanged refuses a manifest.json that no longer holds previous.
+func (b *Bundle) unchanged(previous []byte) error {
+	current, err := b.root.ReadFile(manifest.BundleManifest)
+	if err != nil {
+		return err
+	}
+
+	if !bytes.Equal(current, previous) {
+		return bundleError("%s changed while hep rebound it; run propose again", manifest.BundleManifest)
 	}
 
 	return nil

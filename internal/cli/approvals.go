@@ -357,6 +357,12 @@ func (r *approvalsRun) propose(ctx context.Context, bundle *approvals.Bundle, fl
 		return apiError(err)
 	}
 
+	if submission.PR != nil {
+		if err = r.linked(ctx, *submission.PR, id); err != nil {
+			return err
+		}
+	}
+
 	report := proposeReport{
 		ProposalID: id, Revision: bundle.Revision, Verdict: result.Verdict,
 		ConsoleURL: r.consoleURL(id, bundle.Revision), Uploaded: uploaded,
@@ -398,6 +404,25 @@ func (r *approvalsRun) upload(
 	}
 
 	return len(missing), nil
+}
+
+// linked confirms the api linked the proposal to the pull request: a
+// repeated submission of a stored revision answers without linking.
+func (r *approvalsRun) linked(ctx context.Context, pr approvals.PullRequest, id string) error {
+	entries, err := r.client.PullRequestGate(ctx, pr)
+	if err != nil {
+		return apiError(err)
+	}
+
+	for _, entry := range entries {
+		if entry.ProposalID == id {
+			return nil
+		}
+	}
+
+	return exit.New(exit.Conflict, "the revision was stored before, and hepos Approvals did not link it to "+
+		gateway.Clean(pr.Repository, maxText)+" pull request "+strconv.Itoa(pr.Number)+
+		"; submit a new revision to link it")
 }
 
 // bundleError makes a bundle hep cannot submit a usage error.
@@ -443,14 +468,33 @@ func approvalsStatusCommand(env *Env, envName *string) *cobra.Command {
 	return command
 }
 
+// proposalStatus is a proposal with its current revision, as Approvals'
+// MCP status answers it.
+type proposalStatus struct {
+	approvals.Proposal
+
+	Revision *approvals.Revision `json:"revision,omitempty"`
+}
+
 func (r *approvalsRun) status(ctx context.Context, id string) error {
 	proposal, err := r.client.Proposal(ctx, id)
 	if err != nil {
 		return apiError(err)
 	}
 
+	status := proposalStatus{Proposal: proposal}
+
+	if manifest.IsSHA256(proposal.CurrentRevision) {
+		view, err := r.client.Revision(ctx, id, proposal.CurrentRevision)
+		if err != nil {
+			return apiError(err)
+		}
+
+		status.Revision = &view
+	}
+
 	if jsonOutput(r.cmd) {
-		return printJSON(r.cmd, proposal)
+		return printJSON(r.cmd, status)
 	}
 
 	var text strings.Builder
@@ -458,17 +502,16 @@ func (r *approvalsRun) status(ctx context.Context, id string) error {
 	fmt.Fprintf(&text, "%s: %s\nState: %s\n", id, gateway.Clean(proposal.Title, maxText),
 		gateway.Clean(proposal.State, 64))
 
-	if manifest.IsSHA256(proposal.CurrentRevision) {
-		fmt.Fprintf(&text, "Current revision: %s (%s, %d approvals)\nReview: %s\n", proposal.CurrentRevision,
-			gateway.Clean(proposal.Verdict, 64), proposal.Tally.Approvals, r.consoleURL(id, proposal.CurrentRevision))
-	}
-
 	for _, pr := range proposal.PullRequests {
 		fmt.Fprintf(&text, "Pull request: %s#%d\n", gateway.Clean(pr.Repository, maxText), pr.Number)
 	}
 
 	if len(proposal.Blocks) > 0 {
 		fmt.Fprintf(&text, "Blocks: %s\n", gateway.Clean(strings.Join(proposal.Blocks, ", "), maxText))
+	}
+
+	if status.Revision != nil {
+		r.writeRevision(&text, id, status.Revision)
 	}
 
 	_, err = io.WriteString(r.out(), text.String())
@@ -488,21 +531,27 @@ func (r *approvalsRun) revisionStatus(ctx context.Context, id, revision string) 
 
 	var text strings.Builder
 
-	fmt.Fprintf(&text, "%s revision %s: %s (evidence %s, %d of %d approvals, current: %t)\n", id, revision,
-		gateway.Clean(view.Verdict, 64), gateway.Clean(view.EvidenceState, 64), view.Tally.Approvals,
-		view.Policy.Required, view.Current)
-	fmt.Fprintf(&text, "Commit: %s %s\n", gateway.Clean(view.Repository, maxText), gateway.Clean(view.Commit, 64))
-
-	for _, c := range view.Covered {
-		fmt.Fprintf(&text, "Covered: %s (tree %s)\n", gateway.Clean(c.Path, maxText), gateway.Clean(c.Tree, 64))
-	}
-
-	writeDecisions(&text, view.Decisions)
-	fmt.Fprintf(&text, "Review: %s\n", r.consoleURL(id, revision))
+	r.writeRevision(&text, id, &view)
 
 	_, err = io.WriteString(r.out(), text.String())
 
 	return err
+}
+
+func (r *approvalsRun) writeRevision(text *strings.Builder, id string, view *approvals.Revision) {
+	revision := gateway.Clean(view.Revision, 64)
+
+	fmt.Fprintf(text, "%s revision %s: %s (evidence %s, %d of %d approvals, current: %t)\n", id, revision,
+		gateway.Clean(view.Verdict, 64), gateway.Clean(view.EvidenceState, 64), view.Tally.Approvals,
+		view.Policy.Required, view.Current)
+	fmt.Fprintf(text, "Commit: %s %s\n", gateway.Clean(view.Repository, maxText), gateway.Clean(view.Commit, 64))
+
+	for _, c := range view.Covered {
+		fmt.Fprintf(text, "Covered: %s (tree %s)\n", gateway.Clean(c.Path, maxText), gateway.Clean(c.Tree, 64))
+	}
+
+	writeDecisions(text, view.Decisions)
+	fmt.Fprintf(text, "Review: %s\n", r.consoleURL(id, revision))
 }
 
 func writeDecisions(text *strings.Builder, decisions []approvals.Decision) {
@@ -587,7 +636,20 @@ func (r *approvalsRun) wait(ctx context.Context, id, revision string, timeout ti
 
 		seconds := min(int(math.Ceil(remaining.Seconds())), approvals.MaxWait)
 
-		answer, err := r.client.Wait(ctx, id, revision, seconds)
+		// The outstanding call is bounded by what is left of --timeout: a
+		// decision after the cutoff is not waited for.
+		poll, cancel := context.WithTimeout(ctx, remaining)
+		answer, err := r.client.Wait(poll, id, revision, seconds)
+		expired := errors.Is(poll.Err(), context.DeadlineExceeded) && ctx.Err() == nil
+
+		cancel()
+
+		if err != nil && expired {
+			report.Verdict, report.TimedOut = approvals.Pending, true
+
+			break
+		}
+
 		if err != nil {
 			return apiError(err)
 		}
@@ -617,17 +679,29 @@ func (r *approvalsRun) wait(ctx context.Context, id, revision string, timeout ti
 	return outcomeError(report.Outcome, waitMessage(report))
 }
 
-// decided completes the report of a revision whose verdict left pending:
-// its decisions, and for an approval the comparison with the local HEAD.
+// decided completes the report of a revision whose verdict left pending
+// from one revision view, the effective state at the time it is read: the
+// poll's verdict may have changed since (superseded, a decider no longer
+// counting, evidence lost). For an approval it then compares the local HEAD.
 func (r *approvalsRun) decided(ctx context.Context, report *waitReport) error {
 	view, err := r.client.Revision(ctx, report.ProposalID, report.Revision)
 	if err != nil {
 		return apiError(err)
 	}
 
+	report.Verdict, report.Superseded = view.Verdict, !view.Current
 	report.Decisions, report.EvidenceState = view.Decisions, view.EvidenceState
 
-	if report.Verdict != approvals.Approved || view.EvidenceState != approvals.Intact {
+	switch {
+	case report.Superseded:
+		report.Outcome = outcomeRejected
+
+		return nil
+	case view.Verdict == approvals.Pending:
+		report.Outcome = outcomeWaiting
+
+		return nil
+	case view.Verdict != approvals.Approved || view.EvidenceState != approvals.Intact:
 		report.Outcome = outcomeRejected
 
 		return nil
@@ -638,7 +712,7 @@ func (r *approvalsRun) decided(ctx context.Context, report *waitReport) error {
 		return err
 	}
 
-	if err = sameRepository(ctx, git, view.Repository); err != nil {
+	if err = sameRepository(ctx, git, "", view.Repository); err != nil {
 		return err
 	}
 
@@ -707,16 +781,21 @@ func outcomeError(outcome, message string) error {
 }
 
 // sameRepository refuses to compare a revision with a clone of another
-// repository: the local HEAD says nothing about its content.
-func sameRepository(ctx context.Context, git approvals.Git, repository string) error {
-	origin, err := approvals.Repository(ctx, git)
-	if err != nil {
-		return exit.With(exit.Blocked, err)
+// repository than want ("" is the clone's origin): the local HEAD says
+// nothing about its content.
+func sameRepository(ctx context.Context, git approvals.Git, want, repository string) error {
+	if want == "" {
+		origin, err := approvals.Repository(ctx, git)
+		if err != nil {
+			return exit.With(exit.Blocked, err)
+		}
+
+		want = origin
 	}
 
-	if !strings.EqualFold(origin, repository) {
+	if !strings.EqualFold(want, repository) {
 		return exit.New(exit.Blocked, "the revision is of "+gateway.Clean(repository, maxText)+
-			" but this clone's origin is "+origin+"; run hep in a clone of that repository")
+			", not "+want+"; run hep in a clone of that repository")
 	}
 
 	return nil
@@ -833,7 +912,12 @@ func (r *approvalsRun) check(ctx context.Context, id string, flags checkFlags) e
 		return err
 	}
 
-	var entries []approvals.GateEntry
+	var (
+		entries []approvals.GateEntry
+		// want is the repository every revision must be of: the pull
+		// request's (--repository, for a fork's checkout) or origin's.
+		want string
+	)
 
 	if id != "" {
 		entries, err = r.client.Gate(ctx, id)
@@ -849,6 +933,8 @@ func (r *approvalsRun) check(ctx context.Context, id string, flags checkFlags) e
 			return exit.New(exit.Usage, "--repository is github.com/<owner>/<repo>")
 		}
 
+		want = pr.Repository
+
 		entries, err = r.client.PullRequestGate(ctx, pr)
 		if err == nil && len(entries) == 0 {
 			return exit.New(exit.NotFound, "no proposal is linked to "+pr.Repository+" pull request "+
@@ -861,7 +947,7 @@ func (r *approvalsRun) check(ctx context.Context, id string, flags checkFlags) e
 	}
 
 	for _, gate := range entries {
-		if err = sameRepository(ctx, git, gate.Repository); err != nil {
+		if err = sameRepository(ctx, git, want, gate.Repository); err != nil {
 			return err
 		}
 	}

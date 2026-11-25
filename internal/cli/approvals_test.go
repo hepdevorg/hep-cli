@@ -65,6 +65,8 @@ type approvalsFixture struct {
 	cwd string
 	// clock is the fake clock, advanced by each long poll's timeout.
 	clock atomic.Int64
+	// hang holds every long poll until the client gives up.
+	hang atomic.Bool
 }
 
 // artifacts of the fixture bundle: one capture, one mockup file, the diff.
@@ -289,6 +291,12 @@ func (f *approvalsFixture) serve(w http.ResponseWriter, r *http.Request) {
 		f.reply(w, http.StatusCreated, "application/json",
 			`{"proposal_id":"`+proposalID+`","revision":"`+revision+`","verdict":"pending","version":1}`)
 	case strings.HasSuffix(r.URL.Path, "/wait"):
+		if f.hang.Load() {
+			<-r.Context().Done()
+
+			return
+		}
+
 		n := int(f.waitCall.Add(1)) - 1
 		answer := f.waits[min(n, len(f.waits)-1)]
 
@@ -392,6 +400,7 @@ func TestApprovalsProposeUploadsMissingArtifactsAndSubmits(t *testing.T) {
 
 	f := newApprovalsFixture(t)
 	revision := f.revision()
+	f.answers["GET /v1/gate"] = `{"proposals":[` + f.gateEntry(proposalID, "pending", "intact") + `]}`
 
 	stdout, stderr, code := f.run("approvals", "propose", f.bundle, "--pr", "12", "--blocks", "HEP-482, HEP-7",
 		"--json")
@@ -425,6 +434,7 @@ func TestApprovalsProposeUploadsMissingArtifactsAndSubmits(t *testing.T) {
 			media[strings.TrimPrefix(call.path, "/v1/blobs/")] = call.media
 		case call.path == "/v1/proposals/"+proposalID+"/revisions/"+revision && call.method == http.MethodPut:
 			submissions = append(submissions, call)
+		case call.path == "/v1/gate" && call.query == "pr=12&repository=github.com%2Facme%2Fsite":
 		default:
 			t.Errorf("unexpected call %s %s", call.method, call.path)
 		}
@@ -469,6 +479,22 @@ func TestApprovalsProposeUploadsMissingArtifactsAndSubmits(t *testing.T) {
 
 	if body.Manifest.ProposalID != proposalID {
 		t.Errorf("manifest proposal_id = %q", body.Manifest.ProposalID)
+	}
+}
+
+// A stored revision submitted again with --pr is answered without a link;
+// propose says so instead of reporting a link the pull request lacks.
+func TestApprovalsProposeConfirmsThePullRequestLink(t *testing.T) {
+	t.Parallel()
+
+	f := newApprovalsFixture(t)
+	f.answers["PUT /v1/proposals/"+proposalID+"/revisions/"+f.revision()] = `{"proposal_id":"` + proposalID +
+		`","revision":"` + f.revision() + `","verdict":"pending","version":1}`
+	f.answers["GET /v1/gate"] = `{"proposals":[]}`
+
+	_, stderr, code := f.run("approvals", "propose", f.bundle, "--pr", "12")
+	if code != int(exit.Conflict) || !strings.Contains(stderr, "did not link") {
+		t.Errorf("unlinked repeat: exit %d, %s; want %d", code, stderr, exit.Conflict)
 	}
 }
 
@@ -567,18 +593,33 @@ func TestApprovalsStatus(t *testing.T) {
 	f.answers["GET /v1/proposals/"+proposalID] = `{"id":"` + proposalID + `","title":"Checkout redesign",` +
 		`"state":"open","current_revision":"` + f.revision() + `","verdict":"pending",` +
 		`"tally":{"verdict":"pending","approvals":1,"decisions":[]},"revisions":[],"blocks":["HEP-482"],"version":3}`
+	f.answers["GET /v1/proposals/"+proposalID+"/revisions/"+f.revision()] = f.revisionView("pending",
+		"Looks close")
 
 	stdout, stderr, code := f.run("approvals", "status", proposalID, "--json")
 	if code != 0 {
 		t.Fatalf("status exit %d: %s", code, stderr)
 	}
 
-	if got := decodeJSON(t, stdout); got["verdict"] != "pending" || got["current_revision"] != f.revision() {
-		t.Errorf("status = %v", got)
+	var status struct {
+		Verdict         string `json:"verdict"`
+		CurrentRevision string `json:"current_revision"`
+		Revision        struct {
+			Commit    string               `json:"commit"`
+			Decisions []approvals.Decision `json:"decisions"`
+		} `json:"revision"`
+	}
+
+	decodeInto(t, stdout, &status)
+
+	if status.Verdict != "pending" || status.CurrentRevision != f.revision() || status.Revision.Commit != f.commit ||
+		len(status.Revision.Decisions) != 1 {
+		t.Errorf("status = %+v; want the proposal with its current revision", status)
 	}
 
 	stdout, _, code = f.run("approvals", "status", proposalID)
-	if code != 0 || !strings.Contains(stdout, "pending") || !strings.Contains(stdout, "Checkout redesign") {
+	if code != 0 || !strings.Contains(stdout, "Checkout redesign") || !strings.Contains(stdout, f.commit) ||
+		!strings.Contains(stdout, "Looks close") {
 		t.Errorf("text status: exit %d\n%s", code, stdout)
 	}
 
@@ -626,8 +667,10 @@ func TestApprovalsWaitExitCodes(t *testing.T) {
 		comment string
 		stale   bool
 		lost    bool
-		code    exit.Code
-		want    string
+		// gone: the revision view says it is no longer current.
+		gone bool
+		code exit.Code
+		want string
 	}{
 		{
 			name: "approved", waits: []string{`{"verdict":"approved"}`}, verdict: "approved", code: exit.OK,
@@ -644,6 +687,14 @@ func TestApprovalsWaitExitCodes(t *testing.T) {
 		{
 			name: "approved but evidence lost", waits: []string{`{"verdict":"approved"}`}, verdict: "approved",
 			lost: true, code: exit.Rejected, want: "evidence is deleted",
+		},
+		{
+			name: "approved poll, superseded by the time it is read", waits: []string{`{"verdict":"approved"}`},
+			verdict: "approved", gone: true, code: exit.Rejected, want: "superseded",
+		},
+		{
+			name: "approved poll, pending again by the time it is read", waits: []string{`{"verdict":"approved"}`},
+			verdict: "pending", code: exit.Waiting, want: "pending",
 		},
 		{
 			name: "changes requested", waits: []string{`{"verdict":"changes_requested"}`},
@@ -674,6 +725,10 @@ func TestApprovalsWaitExitCodes(t *testing.T) {
 			view := f.revisionView(tc.verdict, tc.comment)
 			if tc.lost {
 				view = strings.Replace(view, `"evidence_state":"intact"`, `"evidence_state":"deleted"`, 1)
+			}
+
+			if tc.gone {
+				view = strings.Replace(view, `"current":true`, `"current":false`, 1)
 			}
 
 			f.answers["GET /v1/proposals/"+proposalID+"/revisions/"+revision] = view
@@ -963,5 +1018,44 @@ func TestApprovalsNeverApproveUnboundContent(t *testing.T) {
 
 	if _, stderr, code := f.run("approvals", "wait", proposalID, "--revision", revision); code != int(exit.Blocked) {
 		t.Errorf("wait in another repository: exit %d, %s", code, stderr)
+	}
+}
+
+func TestApprovalsWaitTimeoutBoundsTheOutstandingPoll(t *testing.T) {
+	t.Parallel()
+
+	f := newApprovalsFixture(t)
+	f.hang.Store(true)
+
+	start := time.Now()
+
+	_, stderr, code := f.run("approvals", "wait", proposalID, "--revision", f.revision(), "--timeout", "200ms")
+	if code != int(exit.Waiting) {
+		t.Errorf("a poll past --timeout: exit %d, %s; want %d", code, stderr, exit.Waiting)
+	}
+
+	if elapsed := time.Since(start); elapsed > 5*time.Second {
+		t.Errorf("waited %v past a 200ms --timeout", elapsed)
+	}
+}
+
+func TestApprovalsCheckPullRequestFromAFork(t *testing.T) {
+	t.Parallel()
+
+	f := newApprovalsFixture(t)
+	f.git("remote", "set-url", "origin", "https://github.com/someone/site.git")
+	f.answers["GET /v1/gate"] = `{"proposals":[` + f.gateEntry(proposalID, "approved", "intact") + `]}`
+
+	if _, stderr, code := f.run("approvals", "check", "--pr", "12", "--repository",
+		"github.com/acme/site"); code != 0 {
+		t.Errorf("fork checkout of the upstream pull request: exit %d, %s", code, stderr)
+	}
+
+	f.answers["GET /v1/gate"] = `{"proposals":[` + strings.Replace(f.gateEntry(proposalID, "approved", "intact"),
+		"github.com/acme/site", "github.com/acme/other", 1) + `]}`
+
+	if _, stderr, code := f.run("approvals", "check", "--pr", "12", "--repository",
+		"github.com/acme/site"); code != int(exit.Blocked) {
+		t.Errorf("a linked capture of another repository: exit %d, %s", code, stderr)
 	}
 }
