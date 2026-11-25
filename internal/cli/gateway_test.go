@@ -851,6 +851,36 @@ func TestGatewayInstallClaudeUsesMessages(t *testing.T) {
 	}
 }
 
+// TestGatewayReinstallDropsStaleMessagesOverride: the wire hep writes for omp
+// follows the listing of the latest install; a model that no longer lists an
+// Anthropic endpoint loses its override, and the last one removes the key.
+func TestGatewayReinstallDropsStaleMessagesOverride(t *testing.T) {
+	t.Parallel()
+
+	f := newFixture(t)
+	if _, stderr, code := f.run(testKey, "gateway", "install", "--yes", "--key-stdin", "--harness", "omp"); code != 0 {
+		t.Fatalf("install: exit %d: %s", code, stderr)
+	}
+
+	if !strings.Contains(f.read(".omp/agent/models.yml"), "modelOverrides") {
+		t.Fatal("the first install wrote no Messages override for claude-opus-5.5")
+	}
+
+	f.models = `{"data":[
+ {"id":"claude-opus-5.5","display_name":"Claude Opus 5.5","members":["openrouter/claude-opus-5.5"]},
+ {"id":"openrouter/claude-opus-5.5","model_slug":"claude-opus-5.5","supported_endpoint_types":["openai"]}
+]}`
+
+	if _, stderr, code := f.run(testKey, "gateway", "install", "--yes", "--key-stdin", "--harness", "omp"); code != 0 {
+		t.Fatalf("reinstall: exit %d: %s", code, stderr)
+	}
+
+	if body := f.read(".omp/agent/models.yml"); strings.Contains(body, "modelOverrides") ||
+		strings.Contains(body, "anthropic-messages") {
+		t.Errorf("the reinstall kept a stale Messages override:\n%s", body)
+	}
+}
+
 // TestGatewayInstallOMPLegacyModels stops when omp has not migrated its
 // models.json yet: a new models.yml would hide the user's providers.
 func TestGatewayInstallOMPLegacyModels(t *testing.T) {

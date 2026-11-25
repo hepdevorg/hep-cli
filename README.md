@@ -75,8 +75,10 @@ ID in Claude Code (`claude --model claude-opus-5.5`), and `codex --profile hep-q
 unless installed with `--make-default`. omp and Pi talk to Claude models over Anthropic
 Messages (`/v1/messages`: a model the gateway lists with an Anthropic endpoint, or, listed
 without endpoint types, one by Anthropic or named `claude-*`) and to every other model over
-Chat Completions. Minimum versions: omp 19, Claude Code 2.1.257, Codex 0.164, OpenCode 2.1,
-Pi 1.5.2.
+Chat Completions. hep fixes each model's wire from the listing at install time (for omp,
+`modelOverrides`, needed until the gateway lists endpoint types for slugs, hepg#333); re-run
+`hep gateway install` after the workspace's models change. Minimum versions: omp 19,
+Claude Code 2.1.257, Codex 0.164, OpenCode 2.1, Pi 1.5.2.
 
 ## Development
 
