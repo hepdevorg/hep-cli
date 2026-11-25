@@ -496,6 +496,9 @@ func (r *approvalsRun) status(ctx context.Context, id string) error {
 			return errors.New("the proposal changed while hep read it; run status again")
 		}
 
+		// The proposal's verdict and tally come from the revision read, so a
+		// decision between the two reads cannot show two verdicts.
+		status.Verdict, status.Tally = view.Verdict, view.Tally
 		status.Revision = &view
 	}
 
@@ -700,31 +703,33 @@ func (r *approvalsRun) wait(ctx context.Context, id, revision string, timeout ti
 	return outcomeError(report.Outcome, waitMessage(report))
 }
 
-// decided completes the report of a revision whose verdict left pending
-// from one revision view, the effective state at the time it is read: the
-// poll's verdict may have changed since (superseded, a decider no longer
-// counting, evidence lost). For an approval it then compares the local HEAD.
+// decided completes the report of a revision whose verdict left pending.
+// The revision view settles superseded, pending and rejected revisions and
+// carries the comments; an approval is then decided by one gate snapshot
+// (verdict, evidence, content and the rule's coverage together), since the
+// verdict may change between the two reads.
 func (r *approvalsRun) decided(ctx context.Context, report *waitReport) error {
 	view, err := r.client.Revision(ctx, report.ProposalID, report.Revision)
 	if err != nil {
 		return apiError(err)
 	}
 
-	report.Verdict, report.Superseded = view.Verdict, !view.Current
-	report.Decisions, report.EvidenceState = view.Decisions, view.EvidenceState
-
-	switch {
-	case report.Superseded:
-		report.Outcome = outcomeRejected
-
+	report.Decisions = view.Decisions
+	if !classify(report, !view.Current, view.Verdict, view.EvidenceState) {
 		return nil
-	case view.Verdict == approvals.Pending:
-		report.Outcome = outcomeWaiting
+	}
 
-		return nil
-	case view.Verdict != approvals.Approved || view.EvidenceState != approvals.Intact:
-		report.Outcome = outcomeRejected
+	gate, err := r.client.Gate(ctx, report.ProposalID)
+	if err != nil {
+		return apiError(err)
+	}
 
+	var entry approvals.GateEntry
+	if len(gate) == 1 {
+		entry = gate[0]
+	}
+
+	if !classify(report, entry.Revision != report.Revision, entry.Verdict, entry.EvidenceState) {
 		return nil
 	}
 
@@ -733,29 +738,17 @@ func (r *approvalsRun) decided(ctx context.Context, report *waitReport) error {
 		return err
 	}
 
-	if err = sameRepository(ctx, git, "", view.Repository); err != nil {
+	if err = sameRepository(ctx, git, "", entry.Repository); err != nil {
 		return err
 	}
 
 	report.Head = head
 
-	if report.Stale, err = approvals.StaleCovered(ctx, git, head, view.Commit, view.Covered); err != nil {
+	if report.Stale, err = approvals.StaleCovered(ctx, git, head, entry.Commit, entry.Covered); err != nil {
 		return err
 	}
 
-	// The revision view does not carry the rule's coverage: the gate does.
-	gate, err := r.client.Gate(ctx, report.ProposalID)
-	if err != nil {
-		return apiError(err)
-	}
-
-	if len(gate) != 1 || gate[0].Revision != report.Revision {
-		report.Superseded, report.Outcome = true, outcomeRejected
-
-		return nil
-	}
-
-	report.Stale = append(report.Stale, approvals.Uncaptured(gate[0])...)
+	report.Stale = append(report.Stale, approvals.Uncaptured(entry)...)
 
 	report.Outcome = outcomeApproved
 	if len(report.Stale) > 0 {
@@ -763,6 +756,25 @@ func (r *approvalsRun) decided(ctx context.Context, report *waitReport) error {
 	}
 
 	return nil
+}
+
+// classify records one read's verdict on report and reports whether it is
+// an approval with intact evidence; any other read settles the outcome.
+func classify(report *waitReport, superseded bool, verdict, evidence string) bool {
+	report.Verdict, report.Superseded, report.EvidenceState = verdict, superseded, evidence
+
+	switch {
+	case superseded:
+		report.Outcome = outcomeRejected
+	case verdict == approvals.Pending:
+		report.Outcome = outcomeWaiting
+	case verdict != approvals.Approved || evidence != approvals.Intact:
+		report.Outcome = outcomeRejected
+	default:
+		return true
+	}
+
+	return false
 }
 
 func (r *approvalsRun) printWait(report waitReport) error {

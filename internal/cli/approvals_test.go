@@ -682,7 +682,10 @@ func TestApprovalsWaitExitCodes(t *testing.T) {
 		// gone: the revision view says it is no longer current.
 		gone bool
 		code exit.Code
-		want string
+		// gate replaces the gate's verdict and evidence ("" keeps approved,
+		// intact): a change between the revision read and the gate read.
+		gate, gateEvidence string
+		want               string
 	}{
 		{
 			name: "approved", waits: []string{`{"verdict":"approved"}`}, verdict: "approved", code: exit.OK,
@@ -721,6 +724,19 @@ func TestApprovalsWaitExitCodes(t *testing.T) {
 			name: "timeout", waits: []string{`{"verdict":"pending","timed_out":true}`}, verdict: "pending",
 			code: exit.Waiting, want: consoleURL,
 		},
+		{
+			name: "approved view, withdrawn by the gate read", waits: []string{`{"verdict":"approved"}`},
+			verdict: "approved", gate: "withdrawn", gateEvidence: "intact", code: exit.Rejected, want: "withdrawn",
+		},
+		{
+			name: "approved view, evidence lost by the gate read", waits: []string{`{"verdict":"approved"}`},
+			verdict: "approved", gate: "approved", gateEvidence: "deleted", code: exit.Rejected,
+			want: "evidence is deleted",
+		},
+		{
+			name: "approved view, pending again by the gate read", waits: []string{`{"verdict":"approved"}`},
+			verdict: "approved", gate: "pending", gateEvidence: "intact", code: exit.Waiting, want: "pending",
+		},
 	} {
 		t.Run(tc.name, func(t *testing.T) {
 			t.Parallel()
@@ -744,6 +760,11 @@ func TestApprovalsWaitExitCodes(t *testing.T) {
 			}
 
 			f.answers["GET /v1/proposals/"+proposalID+"/revisions/"+revision] = view
+
+			if tc.gate != "" {
+				f.answers["GET /v1/proposals/"+proposalID+"/gate"] = `{"proposals":[` +
+					f.gateEntry(proposalID, tc.gate, tc.gateEvidence) + `]}`
+			}
 
 			if tc.stale {
 				f.change()
@@ -1066,8 +1087,10 @@ func TestApprovalsNeverApproveUnboundContent(t *testing.T) {
 	f := newApprovalsFixture(t)
 	revision := f.revision()
 	f.waits = []string{`{"revision":"` + revision + `","verdict":"approved"}`}
-	f.answers["GET /v1/proposals/"+proposalID+"/revisions/"+revision] = strings.Replace(
-		f.revisionView("approved", ""), "github.com/acme/site", "github.com/acme/other", 1)
+	f.answers["GET /v1/proposals/"+proposalID+"/revisions/"+revision] = f.revisionView("approved", "")
+	// The gate snapshot that decides the approval names another repository.
+	f.answers["GET /v1/proposals/"+proposalID+"/gate"] = `{"proposals":[` + strings.Replace(
+		f.gateEntry(proposalID, "approved", "intact"), "github.com/acme/site", "github.com/acme/other", 1) + `]}`
 
 	if _, stderr, code := f.run("approvals", "wait", proposalID, "--revision", revision); code != int(exit.Blocked) {
 		t.Errorf("wait in another repository: exit %d, %s", code, stderr)
@@ -1164,5 +1187,23 @@ func TestApprovalsStatusRefusesARevisionNoLongerCurrent(t *testing.T) {
 	stdout, stderr, code := f.run("approvals", "status", proposalID, "--json")
 	if code == 0 || strings.Contains(stdout, `"approved"`) || !strings.Contains(stderr, "changed") {
 		t.Errorf("status over a superseded revision: exit %d\n%s\n%s", code, stdout, stderr)
+	}
+
+	// The same revision decided between the two reads: one verdict shows.
+	f.answers["GET /v1/proposals/"+proposalID+"/revisions/"+f.revision()] = f.revisionView("approved", "")
+
+	stdout, stderr, code = f.run("approvals", "status", proposalID, "--json")
+
+	var status struct {
+		Verdict string `json:"verdict"`
+		Tally   struct {
+			Verdict string `json:"verdict"`
+		} `json:"tally"`
+	}
+
+	decodeInto(t, stdout, &status)
+
+	if code != 0 || status.Verdict != "approved" || status.Tally.Verdict != "approved" {
+		t.Errorf("status decided between its reads: exit %d, %+v, %s; want approved throughout", code, status, stderr)
 	}
 }
