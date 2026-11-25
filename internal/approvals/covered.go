@@ -62,6 +62,12 @@ const (
 	// ReasonNothingCovered: the revision covers no path, so an approval is
 	// bound to no content at all.
 	ReasonNothingCovered = "nothing_covered"
+	// ReasonNotCaptured: the repository's rule covers the path, and the
+	// capture does not name it (the GitHub check's Missing).
+	ReasonNotCaptured = "not_captured"
+	// ReasonCoverageUnknown: the api did not say which paths the rule
+	// requires, so the capture's completeness is not established.
+	ReasonCoverageUnknown = "rule_coverage_unknown"
 )
 
 // StalePath is a covered path whose content at HEAD is not the content the
@@ -121,6 +127,23 @@ func StaleCovered(ctx context.Context, git Git, head, commit string, covered []m
 	}
 
 	return stale, nil
+}
+
+// Uncaptured are the stale paths of a gate entry's rule coverage: each path
+// the rule requires that the capture does not name, and the whole
+// repository when the api did not say (an older api): the GitHub check
+// refuses either, so no local check may pass them.
+func Uncaptured(entry GateEntry) []StalePath {
+	if entry.Missing == nil {
+		return []StalePath{{Path: ".", Reason: ReasonCoverageUnknown}}
+	}
+
+	stale := make([]StalePath, 0, len(entry.Missing))
+	for _, path := range entry.Missing {
+		stale = append(stale, StalePath{Path: path, Reason: ReasonNotCaptured})
+	}
+
+	return stale
 }
 
 func compare(ctx context.Context, git Git, held bool, head, commit string, c manifest.Covered) (string, error) {

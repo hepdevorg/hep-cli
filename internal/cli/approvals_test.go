@@ -306,6 +306,9 @@ func (f *approvalsFixture) serve(w http.ResponseWriter, r *http.Request) {
 		}
 
 		f.reply(w, http.StatusOK, "application/json", answer)
+	case r.Method == http.MethodGet && r.URL.Path == "/v1/proposals/"+proposalID+"/gate":
+		f.reply(w, http.StatusOK, "application/json",
+			`{"proposals":[`+f.gateEntry(proposalID, "approved", "intact")+`]}`)
 	default:
 		f.problem(w, http.StatusNotFound, "not_found", "no such proposal")
 	}
@@ -765,13 +768,54 @@ func TestApprovalsWaitNeedsARevision(t *testing.T) {
 	}
 }
 
-// gateEntry is one entry of a gate answer for the fixture's revision.
+// gateEntry is one entry of a gate answer for the fixture's revision, under
+// a rule that requires the captured path "web".
 func (f *approvalsFixture) gateEntry(id, verdict, evidence string) string {
 	return `{"proposal_id":"` + id + `","state":"open","revision":"` + f.revision() + `","verdict":"` + verdict +
 		`","evidence_digest":"x","evidence_state":"` + evidence + `","repository":"github.com/acme/site",` +
 		`"commit":"` + f.commit + `","covered":[{"path":"web","tree":"` + f.tree + `"}],` +
 		`"tally":{"verdict":"` + verdict + `","approvals":1,"decisions":[]},` +
-		`"policy":{"id":"` + policyID + `","kind":"any","version":1,"required":1},"attestations":[]}`
+		`"policy":{"id":"` + policyID + `","kind":"any","version":1,"required":1},"attestations":[],` +
+		`"required":["web"],"missing":[]}`
+}
+
+func TestApprovalsRequireTheRulesCoverage(t *testing.T) {
+	t.Parallel()
+
+	for _, tc := range []struct {
+		name, from, to, want string
+	}{
+		{
+			name: "a rule path the capture misses", from: `"required":["web"],"missing":[]`,
+			to: `"required":["web","styles"],"missing":["styles"]`, want: approvals.ReasonNotCaptured,
+		},
+		{
+			name: "an api that does not say", from: `,"required":["web"],"missing":[]`, to: ``,
+			want: approvals.ReasonCoverageUnknown,
+		},
+	} {
+		t.Run(tc.name, func(t *testing.T) {
+			t.Parallel()
+
+			f := newApprovalsFixture(t)
+			entry := strings.Replace(f.gateEntry(proposalID, "approved", "intact"), tc.from, tc.to, 1)
+			f.answers["GET /v1/proposals/"+proposalID+"/gate"] = `{"proposals":[` + entry + `]}`
+
+			stdout, stderr, code := f.run("approvals", "check", proposalID)
+			if code != int(exit.StaleCapture) || !strings.Contains(stdout, tc.want) {
+				t.Errorf("check: exit %d; want %d naming %q\n%s\n%s", code, exit.StaleCapture, tc.want, stdout, stderr)
+			}
+
+			revision := f.revision()
+			f.waits = []string{`{"revision":"` + revision + `","verdict":"approved"}`}
+			f.answers["GET /v1/proposals/"+proposalID+"/revisions/"+revision] = f.revisionView("approved", "")
+
+			stdout, stderr, code = f.run("approvals", "wait", proposalID, "--revision", revision)
+			if code != int(exit.StaleCapture) || !strings.Contains(stdout, tc.want) {
+				t.Errorf("wait: exit %d; want %d naming %q\n%s\n%s", code, exit.StaleCapture, tc.want, stdout, stderr)
+			}
+		})
+	}
 }
 
 func TestApprovalsCheckExitCodes(t *testing.T) {

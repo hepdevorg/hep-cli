@@ -182,10 +182,13 @@ artifact against its address, uploads the ones the api lacks and submits the rev
 `check` and `wait` exit 0 only for an approved current revision with intact evidence whose
 covered paths are unchanged at the local `HEAD`: each path's tree entry (mode and object) at
 `HEAD` must be the one at the capture commit, and that one the tree the manifest recorded, as
-Approvals' GitHub check binds an approval to content. A changed or deleted covered path, or a
-capture commit the clone does not hold (fetch it), exits 9 (`stale_capture`) and names the
-paths. Exit 7 is still pending, 8 changes requested, superseded, withdrawn or evidence lost;
-`check` and `wait` need a git work tree (exit 6 outside one). These codes follow ADR 0001,
+Approvals' GitHub check binds an approval to content, and the capture must name every path the
+repository's rule covers (the gate's `missing`). A changed or deleted covered path, a rule path
+the capture misses, a revision that covers nothing, or a capture commit the clone does not hold
+(fetch it) exits 9 (`stale_capture`) and names the paths. Exit 7 is still pending, 8 changes
+requested, superseded, withdrawn or evidence lost. `check` and `wait` need a git work tree of
+the revision's repository: its `origin`, or for `check --pr` the `--repository` given (a
+fork's checkout); otherwise exit 6. These codes follow ADR 0001,
 not the spec's 1/2/3 ([planning#138](https://github.com/hepdevorg/planning/issues/138)).
 
 ## Development

@@ -152,6 +152,11 @@ type (
 		Covered        []manifest.Covered `json:"covered"`
 		Tally          Tally              `json:"tally"`
 		Policy         PolicyRef          `json:"policy"`
+		// Required are the paths the repository's rule covers and Missing
+		// those of them the capture does not name; nil Missing: the api did
+		// not say.
+		Required []string `json:"required"`
+		Missing  []string `json:"missing"`
 	}
 
 	// Result is a stored, repeated or withdrawn revision.

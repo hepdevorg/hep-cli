@@ -722,6 +722,20 @@ func (r *approvalsRun) decided(ctx context.Context, report *waitReport) error {
 		return err
 	}
 
+	// The revision view does not carry the rule's coverage: the gate does.
+	gate, err := r.client.Gate(ctx, report.ProposalID)
+	if err != nil {
+		return apiError(err)
+	}
+
+	if len(gate) != 1 || gate[0].Revision != report.Revision {
+		report.Superseded, report.Outcome = true, outcomeRejected
+
+		return nil
+	}
+
+	report.Stale = append(report.Stale, approvals.Uncaptured(gate[0])...)
+
 	report.Outcome = outcomeApproved
 	if len(report.Stale) > 0 {
 		report.Outcome = outcomeStale
@@ -999,6 +1013,8 @@ func (r *approvalsRun) checkEntry(
 		if err != nil {
 			return entry, err
 		}
+
+		stale = append(stale, approvals.Uncaptured(gate)...)
 
 		entry.Outcome, entry.Reason = outcomeApproved, "approved"
 		if len(stale) > 0 {
