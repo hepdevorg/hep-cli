@@ -348,6 +348,10 @@ func fakeAgnthubAdd(
 	ref, commit, _ := strings.Cut(args[1], "#")
 	name := flagValues(args, "--agent")[0]
 
+	if err := fakeReceipts(); err != nil {
+		return err
+	}
+
 	if fakeEnv("FAKE_AGNTHUB_PLACES_NOTHING") == "1" {
 		return nil
 	}
@@ -454,27 +458,34 @@ type fakeSkillLock struct {
 	Version int                          `json:"version"`
 }
 
+// fakeReceipts copies hep's receipts (install.json) to the file
+// FAKE_RECEIPTS names, if any: what they are as a tool runs.
+func fakeReceipts() error {
+	path := fakeEnv("FAKE_RECEIPTS")
+	if path == "" {
+		return nil
+	}
+
+	body, err := os.ReadFile(filepath.Join(fakeEnv("XDG_CONFIG_HOME"), "hep", "gateway", "install.json"))
+	if err != nil {
+		return err
+	}
+
+	return os.WriteFile(path, body, 0o600) //nolint:gosec // G703: a file the test names in its own home.
+}
+
 // fakeSkills adds a skill as the skills CLI does: one copy in
 // ~/.agents/skills, linked into Claude Code's skills (an existing entry
-// there stays), and its lock entry. FAKE_SKILLS_RECEIPTS names a file it
-// copies hep's receipts (install.json) to as it starts, FAKE_SKILLS_FAILS
-// makes it fail before anything else, FAKE_SKILLS_INTERRUPTED stop before
-// the lock entry.
+// there stays), and its lock entry. It starts with fakeReceipts;
+// FAKE_SKILLS_FAILS makes it fail before anything else,
+// FAKE_SKILLS_INTERRUPTED stop before the lock entry.
 func fakeSkills(home string, args []string) error {
 	if args[0] != "add" {
 		return fmt.Errorf("hep ran skills %s", args[0])
 	}
 
-	if path := fakeEnv("FAKE_SKILLS_RECEIPTS"); path != "" {
-		body, err := os.ReadFile(filepath.Join(fakeEnv("XDG_CONFIG_HOME"), "hep", "gateway", "install.json"))
-		if err != nil {
-			return err
-		}
-
-		//nolint:gosec // G703: a file the test names in its own home.
-		if err = os.WriteFile(path, body, 0o600); err != nil {
-			return err
-		}
+	if err := fakeReceipts(); err != nil {
+		return err
 	}
 
 	if fakeEnv("FAKE_SKILLS_FAILS") == "1" {

@@ -156,7 +156,12 @@ records the tree hep had verified for the skill at that commit when the run bega
 records the agents and skills
 agnthub newly installed for an agent as dependencies, also after a failed run. Anything new in
 the tools' locks that did not come from the Registry fails the install and is removed.
-`hep status` lists the receipts.
+`hep status` lists the receipts. Running the install again takes up a run hep stopped: what a
+pending receipt's run shows it placed (the tool's lock records the entry at that commit with
+what is there) is hep's, and so is what an earlier verified receipt records while the tool's lock
+still has its commit. What the skills CLI left before its lock named it hep cannot tell from
+yours: install and uninstall report the path, which you remove (if you did not put it there)
+before running the install again.
 
 `hep uninstall registry` removes an agent with `agnthub remove … -- <key>` (its source and name),
 while agnthub's lock still has it at the commit hep installed and each file has the digest hep

@@ -72,14 +72,15 @@ func (a registryAction) placements() []string {
 	return a.Harnesses
 }
 
-// registryPackages are the receipts of the run's environment.
+// registryPackages are the receipts of the run's environment, a stopped
+// run's settled (stoppedRuns).
 func (r *gatewayRun) registryPackages() ([]gateway.Package, error) {
 	install, err := r.registryInstall()
 	if err != nil || install == nil {
 		return nil, err
 	}
 
-	return install.Packages, nil
+	return r.stoppedRuns(install.Packages)
 }
 
 // registryActions pairs each picked entry with the selected harnesses its
@@ -233,11 +234,8 @@ func (r *gatewayRun) skillConflicts(
 		})
 	}
 
-	if registry.Exists(copyPath) {
-		hash, err := registry.TreeHash(copyPath)
-		if receipt == nil || err != nil || hash != receipt.Hash {
-			conflicts = append(conflicts, copyPath+" exists and is not what hep installed")
-		}
+	if registry.Exists(copyPath) && (receipt == nil || !r.ownsPlacement(*receipt, copyPath, copyPath, skills)) {
+		conflicts = append(conflicts, notOurs(copyPath, receipt))
 	}
 
 	if !slices.Contains(a.Harnesses, "claude-code") {
@@ -251,12 +249,41 @@ func (r *gatewayRun) skillConflicts(
 
 	if registry.Exists(link) {
 		claude := findPackage(recorded, func(p gateway.Package) bool { return a.is(p, "claude-code") })
-		if claude == nil || !r.ownsSkillPlacement(link, copyPath, claude.Hash) {
-			conflicts = append(conflicts, link+" exists and is not what hep installed")
+		if claude == nil || !r.ownsPlacement(*claude, link, copyPath, skills) {
+			conflicts = append(conflicts, notOurs(link, claude))
 		}
 	}
 
 	return conflicts
+}
+
+// ownsPlacement reports whether path is still what receipt p placed: for a
+// verified one, ownsSkillPlacement; for a pending one, a link to the copy
+// or what its run shows it placed (pendingSkillPlaced).
+func (r *gatewayRun) ownsPlacement(
+	p gateway.Package,
+	path, copyPath string,
+	skills map[string]registry.SkillLockEntry,
+) bool {
+	if p.Pending {
+		p.Path = path
+
+		return registry.LinksTo(path, copyPath) || pendingSkillPlaced(p, copyPath, skills)
+	}
+
+	return r.ownsSkillPlacement(path, copyPath, p.Hash)
+}
+
+// notOurs is why hep will not install over path: a run of hep's that did
+// not finish there (receipt pending) left what hep cannot tell is its own,
+// such as a copy the skills CLI stopped writing before its lock named it.
+func notOurs(path string, receipt *gateway.Package) string {
+	if receipt != nil && receipt.Pending {
+		return path + " is left from hep's install that did not finish, and nothing shows it is what that " +
+			"install placed; remove it if you did not put it there, and re-run"
+	}
+
+	return path + " exists and is not what hep installed"
 }
 
 // ownsSkillPlacement reports whether path is still what hep placed for a
@@ -328,6 +355,11 @@ func (r *gatewayRun) planAgents(
 		return err
 	}
 
+	lock, err := registry.ReadAgnthubLock(r.env.Source)
+	if err != nil {
+		return err
+	}
+
 	var conflicts []string
 
 	for _, a := range actions {
@@ -351,12 +383,7 @@ func (r *gatewayRun) planAgents(
 				conflicts = append(conflicts, path+": "+registry.Printable(item.Reason))
 			case item.Action == "create":
 			default:
-				receipt := findPackage(recorded, func(p gateway.Package) bool {
-					return a.item(p) && p.Path == item.Path
-				})
-
-				digest, err := registry.FileDigest(item.Path)
-				if receipt == nil || err != nil || digest != receipt.Hash {
+				if !ownsAgentFile(a, item.Path, recorded, lock) {
 					conflicts = append(conflicts, path+" exists and is not what hep installed")
 				}
 			}
@@ -394,6 +421,38 @@ func (r *gatewayRun) planAgents(
 	}
 
 	return nil
+}
+
+// ownsAgentFile reports whether the agent file at path is what a receipt of
+// a's agent placed: a verified one's file with its digest, a pending one's
+// earlier verified receipt's, or the file agnthub's lock records for the
+// agent at the pending commit, with that digest (its run stopped after
+// agnthub installed it).
+func ownsAgentFile(a registryAction, path string, recorded []gateway.Package, lock *registry.AgnthubLock) bool {
+	digest, err := registry.FileDigest(path)
+	if err != nil {
+		return false
+	}
+
+	return slices.ContainsFunc(recorded, func(p gateway.Package) bool {
+		switch {
+		case !a.item(p):
+			return false
+		case !p.Pending:
+			return p.Path == path && p.Hash == digest
+		case p.Previous != nil && p.Previous.Path == path && p.Previous.Hash == digest:
+			return true
+		}
+
+		locked := lock.Agent(registry.AgentKey(p.Source, p.Name))
+		if locked == nil || locked.Source.Revision != p.Commit {
+			return false
+		}
+
+		artifact := locked.Artifact(registry.AgnthubHarness(p.Harness))
+
+		return artifact != nil && artifact.Path == path && artifact.Digest == digest
+	})
 }
 
 // installSnapshot is the tools' locks before a run, to tell what it added.

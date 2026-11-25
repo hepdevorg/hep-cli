@@ -749,19 +749,8 @@ func TestRegistryKeepsAPendingPathItCannotProve(t *testing.T) {
 		t.Fatalf("install = %d, %q", code, stderr)
 	}
 
-	f.env["FAKE_SKILLS_RECEIPTS"], f.env["FAKE_SKILLS_FAILS"] = f.path("receipts.json"), "1"
-
-	if _, stderr, code := f.run("", "install", "registry", "--yes", "--skill", "pdf", "--harness",
-		"claude-code"); code == 0 {
-		t.Fatalf("install = %d, %q", code, stderr)
-	}
-
-	delete(f.env, "FAKE_SKILLS_RECEIPTS")
-	delete(f.env, "FAKE_SKILLS_FAILS")
-
 	// hep stops as the tool runs: its receipts are what the tool saw.
-	running := f.read("receipts.json")
-	f.write(".config/hep/gateway/install.json", running)
+	stopAsToolRuns(t, f, true, "--skill", "pdf", "--harness", "claude-code")
 
 	for _, p := range f.registryPackages() {
 		if p.Pending != (p.Harness == "claude-code") {
@@ -855,18 +844,22 @@ func TestRegistryKeepsACopyReceiptUntilItsLockEntryGoes(t *testing.T) {
 	}
 }
 
-// stopWhileToolRuns installs with args while the skills CLI fails at once,
-// then leaves hep's receipts as the tool saw them, as when hep stops there.
-func stopWhileToolRuns(t *testing.T, f *fixture, args ...string) {
+// stopAsToolRuns installs with args (the skills CLI failing at once with
+// fail), then leaves hep's receipts as each tool saw them as it started, as
+// when hep stops there.
+func stopAsToolRuns(t *testing.T, f *fixture, fail bool, args ...string) {
 	t.Helper()
 
-	f.env["FAKE_SKILLS_RECEIPTS"], f.env["FAKE_SKILLS_FAILS"] = f.path("receipts.json"), "1"
+	f.env["FAKE_RECEIPTS"] = f.path("receipts.json")
+	if fail {
+		f.env["FAKE_SKILLS_FAILS"] = "1"
+	}
 
-	if _, stderr, code := f.run("", append([]string{"install", "registry", "--yes"}, args...)...); code == 0 {
+	if _, stderr, code := f.run("", append([]string{"install", "registry", "--yes"}, args...)...); (code == 0) == fail {
 		t.Fatalf("install = %d, %q", code, stderr)
 	}
 
-	delete(f.env, "FAKE_SKILLS_RECEIPTS")
+	delete(f.env, "FAKE_RECEIPTS")
 	delete(f.env, "FAKE_SKILLS_FAILS")
 	f.write(".config/hep/gateway/install.json", f.read("receipts.json"))
 }
@@ -886,7 +879,7 @@ func TestRegistryPendingCopyNeedsItsOwnEvidence(t *testing.T) {
 		t.Fatalf("install = %d, %q", code, stderr)
 	}
 
-	stopWhileToolRuns(t, f, "--skill", "pdf", "--harness", "codex")
+	stopAsToolRuns(t, f, true, "--skill", "pdf", "--harness", "codex")
 	f.write(".agents/skills/pdf/SKILL.md", "mine\n")
 
 	for range 2 {
@@ -916,12 +909,85 @@ func TestRegistryUninstallsAnUpgradeStoppedBeforeItsTool(t *testing.T) {
 
 	newer := strings.Repeat("4", 40)
 	fake.skill.Store(&newer)
-	stopWhileToolRuns(t, f, "--skill", "pdf", "--harness", "pi")
+	stopAsToolRuns(t, f, true, "--skill", "pdf", "--harness", "pi")
 
 	if _, stderr, code := f.run("", "uninstall", "registry", "--yes"); code != 0 || f.exists(".agents/skills/pdf") ||
 		len(f.registryPackages()) != 0 || strings.Contains(f.read(".agents/.skill-lock.json"), `"pdf"`) {
 		t.Fatalf("uninstall = %d, %q, %+v", code, stderr, f.registryPackages())
 	}
+}
+
+// TestRegistryRetriesAStoppedRun: install takes up again where hep stopped:
+// after agnthub or the skills CLI placed an entry (what the tool's lock
+// records at the pending commit is hep's), and before the tool of an
+// upgrade ran (the earlier verified receipts stand). What the skills CLI
+// left before its lock named it, hep cannot tell is its own: you remove it.
+func TestRegistryRetriesAStoppedRun(t *testing.T) {
+	t.Parallel()
+
+	retry := func(f *fixture, args ...string) {
+		t.Helper()
+
+		args = append([]string{"install", "registry", "--yes"}, args...)
+		if _, stderr, code := f.run("", args...); code != 0 {
+			t.Fatalf("retry %v = %d, %q", args, code, stderr)
+		}
+
+		for _, p := range f.registryPackages() {
+			if p.Pending {
+				t.Fatalf("after the retry: %+v", f.registryPackages())
+			}
+		}
+	}
+
+	for _, c := range []struct {
+		first, stopped []string
+	}{
+		{[]string{"--agent", "reviewer", "--harness", "omp"}, []string{"--skill", "pdf", "--harness", "pi"}},
+		{[]string{"--skill", "pdf", "--harness", "pi"}, []string{"--agent", "reviewer", "--harness", "omp"}},
+	} {
+		f, _ := newRegistryFixture(t)
+
+		if _, stderr, code := f.run(testKey, append([]string{"install", "registry", "--key-stdin", "--yes"},
+			c.first...)...); code != 0 {
+			t.Fatalf("install = %d, %q", code, stderr)
+		}
+
+		stopAsToolRuns(t, f, false, c.stopped...)
+		retry(f, c.stopped...)
+	}
+
+	f, fake := newRegistryFixture(t)
+	if _, stderr, code := f.run(testKey, "install", "registry", "--key-stdin", "--yes", "--skill", "pdf",
+		"--harness", "pi"); code != 0 {
+		t.Fatalf("install = %d, %q", code, stderr)
+	}
+
+	newer := strings.Repeat("4", 40)
+	fake.skill.Store(&newer)
+	stopAsToolRuns(t, f, true, "--skill", "pdf", "--harness", "pi")
+	retry(f, "--skill", "pdf", "--harness", "pi")
+
+	f, _ = newRegistryFixture(t)
+	f.env["FAKE_SKILLS_INTERRUPTED"] = "1"
+
+	if _, stderr, code := f.run(testKey, "install", "registry", "--key-stdin", "--yes", "--skill", "pdf",
+		"--harness", "pi"); code == 0 {
+		t.Fatalf("install = %d, %q", code, stderr)
+	}
+
+	delete(f.env, "FAKE_SKILLS_INTERRUPTED")
+
+	_, stderr, code := f.run("", "install", "registry", "--yes", "--skill", "pdf", "--harness", "pi")
+	if code != int(exit.Conflict) || !strings.Contains(stderr, "remove it if you did not put it there") {
+		t.Fatalf("retry over a copy the skills CLI left = %d, %q", code, stderr)
+	}
+
+	if err := os.RemoveAll(f.path(".agents/skills/pdf")); err != nil {
+		t.Fatal(err)
+	}
+
+	retry(f, "--skill", "pdf", "--harness", "pi")
 }
 
 // TestRegistryUninstallKeepsAnInterruptedSkill: a skill whose install
