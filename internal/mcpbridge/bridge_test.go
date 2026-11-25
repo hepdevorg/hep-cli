@@ -1,0 +1,839 @@
+package mcpbridge_test
+
+import (
+	"bufio"
+	"bytes"
+	"context"
+	"encoding/json"
+	"errors"
+	"io"
+	"net/http"
+	"net/http/httptest"
+	"strconv"
+	"strings"
+	"sync/atomic"
+	"testing"
+	"time"
+
+	"github.com/bytedance/sonic"
+
+	"github.com/hepdevorg/hep-cli/internal/mcpbridge"
+)
+
+const (
+	initialized = `{"jsonrpc":"2.0","method":"notifications/initialized"}`
+	waitLimit   = 10 * time.Second
+)
+
+// recorded is one request the fake MCP server received.
+type recorded struct {
+	header http.Header
+	method string
+	rpc    string // the JSON-RPC method of a POST
+	body   []byte
+}
+
+// call is what the fake reads from a POSTed message.
+type call struct {
+	ID     json.RawMessage `json:"id"`
+	Method string          `json:"method"`
+	Params struct {
+		Name string `json:"name"`
+	} `json:"params"`
+}
+
+// fake is a Streamable HTTP MCP server; handle answers every request it records.
+type fake struct {
+	srv      *httptest.Server
+	requests chan recorded
+}
+
+func newFake(t *testing.T, handle func(w http.ResponseWriter, r *http.Request, c call)) *fake {
+	t.Helper()
+
+	f := &fake{requests: make(chan recorded, 256)}
+	f.srv = httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
+		body, err := io.ReadAll(r.Body)
+		if err != nil {
+			t.Errorf("reading the request body: %v", err)
+
+			return
+		}
+
+		var c call
+		if r.Method == http.MethodPost {
+			if err := sonic.Unmarshal(body, &c); err != nil && body[0] != '[' {
+				t.Errorf("the bridge POSTed invalid JSON: %v", err)
+			}
+		}
+
+		f.requests <- recorded{method: r.Method, header: r.Header.Clone(), body: body, rpc: c.Method}
+
+		handle(w, r, c)
+	}))
+	t.Cleanup(f.srv.Close)
+
+	return f
+}
+
+// recorded returns the requests received so far.
+func (f *fake) recorded() []recorded {
+	var all []recorded
+
+	for {
+		select {
+		case req := <-f.requests:
+			all = append(all, req)
+		default:
+			return all
+		}
+	}
+}
+
+func find(t *testing.T, all []recorded, method, rpc string) recorded {
+	t.Helper()
+
+	for _, req := range all {
+		if req.method == method && req.rpc == rpc {
+			return req
+		}
+	}
+
+	t.Fatalf("no %s %s request among %d", method, rpc, len(all))
+
+	return recorded{}
+}
+
+func respond(t *testing.T, w http.ResponseWriter, id json.RawMessage, result string) {
+	t.Helper()
+
+	w.Header().Set("Content-Type", "application/json")
+
+	if _, err := io.WriteString(w, `{"jsonrpc":"2.0","id":`+string(id)+`,"result":`+result+`}`); err != nil {
+		t.Errorf("writing the answer: %v", err)
+	}
+}
+
+func stream(t *testing.T, w http.ResponseWriter, events ...string) {
+	t.Helper()
+
+	w.Header().Set("Content-Type", "text/event-stream")
+	w.WriteHeader(http.StatusOK)
+
+	for _, event := range events {
+		if _, err := io.WriteString(w, event); err != nil {
+			t.Errorf("writing an event: %v", err)
+
+			return
+		}
+
+		if err := http.NewResponseController(w).Flush(); err != nil {
+			t.Errorf("flushing an event: %v", err)
+		}
+	}
+}
+
+// standard answers the lifecycle: initialize with a session, the initialized notification,
+// no standalone stream, and DELETE.
+func standard(t *testing.T, w http.ResponseWriter, r *http.Request, c call, version string) bool {
+	t.Helper()
+
+	switch {
+	case r.Method == http.MethodGet:
+		w.WriteHeader(http.StatusMethodNotAllowed)
+	case r.Method == http.MethodDelete:
+		w.WriteHeader(http.StatusOK)
+	case c.Method == "initialize":
+		w.Header().Set("Mcp-Session-Id", "sess-1")
+		respond(t, w, c.ID, `{"protocolVersion":"`+version+`","capabilities":{}}`)
+	case strings.HasPrefix(c.Method, "notifications/"):
+		w.WriteHeader(http.StatusAccepted)
+	default:
+		return false
+	}
+
+	return true
+}
+
+// run is one Serve call with the harness's end of its pipes.
+type run struct {
+	t      *testing.T
+	stdin  *io.PipeWriter
+	lines  chan string
+	done   chan error
+	log    *bytes.Buffer // read only after done
+	result *error
+}
+
+func staticToken(token string) func(context.Context, bool) (string, error) {
+	return func(context.Context, bool) (string, error) { return token, nil }
+}
+
+func start(t *testing.T, f *fake, token func(context.Context, bool) (string, error)) *run {
+	t.Helper()
+
+	inR, inW := io.Pipe()
+	outR, outW := io.Pipe()
+	r := &run{t: t, stdin: inW, lines: make(chan string, 64), done: make(chan error, 1), log: &bytes.Buffer{}}
+
+	go func() {
+		defer close(r.lines)
+
+		scanner := bufio.NewScanner(outR)
+		scanner.Buffer(make([]byte, 64<<10), 16<<20)
+
+		for scanner.Scan() {
+			r.lines <- scanner.Text()
+		}
+	}()
+
+	cfg := mcpbridge.Config{
+		Endpoint: f.srv.URL + "/mcp", HTTP: f.srv.Client(), Token: token, UserAgent: "hep-test/1", Log: r.log,
+	}
+
+	go func() {
+		err := mcpbridge.Serve(t.Context(), cfg, inR, outW)
+		outW.CloseWithError(io.EOF)
+
+		r.done <- err
+	}()
+
+	t.Cleanup(func() {
+		if err := r.finish(); err != nil && !errors.Is(err, mcpbridge.ErrSessionExpired) {
+			t.Errorf("Serve = %v", err)
+		}
+	})
+
+	return r
+}
+
+func (r *run) send(line string) {
+	r.t.Helper()
+
+	if _, err := io.WriteString(r.stdin, line+"\n"); err != nil {
+		r.t.Fatalf("writing to the bridge: %v", err)
+	}
+}
+
+func (r *run) recv() string {
+	r.t.Helper()
+
+	select {
+	case line, ok := <-r.lines:
+		if !ok {
+			r.t.Fatal("the bridge closed its output")
+		}
+
+		return line
+	case <-time.After(waitLimit):
+		r.t.Fatal("no line from the bridge")
+	}
+
+	return ""
+}
+
+// finish closes the bridge's stdin and returns Serve's result.
+func (r *run) finish() error {
+	r.t.Helper()
+
+	if err := r.stdin.Close(); err != nil {
+		r.t.Errorf("closing stdin: %v", err)
+	}
+
+	return r.wait()
+}
+
+func (r *run) wait() error {
+	r.t.Helper()
+
+	if r.result != nil {
+		return *r.result
+	}
+
+	select {
+	case err := <-r.done:
+		r.result = &err
+
+		return err
+	case <-time.After(waitLimit):
+		r.t.Fatal("Serve did not return")
+	}
+
+	return nil
+}
+
+type rpcError struct {
+	ID    json.RawMessage `json:"id"`
+	Error *struct {
+		Message string `json:"message"`
+		Code    int    `json:"code"`
+	} `json:"error"`
+}
+
+func decodeError(t *testing.T, line string) rpcError {
+	t.Helper()
+
+	var resp rpcError
+	if err := sonic.UnmarshalString(line, &resp); err != nil || resp.Error == nil {
+		t.Fatalf("not a JSON-RPC error: %q (%v)", line, err)
+	}
+
+	return resp
+}
+
+func header(t *testing.T, req recorded, name, want string) {
+	t.Helper()
+
+	if got := req.header.Get(name); got != want {
+		t.Errorf("%s %s: %s = %q, want %q", req.method, req.rpc, name, got, want)
+	}
+}
+
+// TestSessionAndVersionHeaders: after initialize, later requests carry the session the
+// server assigned and the version it negotiated; every request carries the credential and
+// the transport headers; closing stdin ends the session with DELETE.
+func TestSessionAndVersionHeaders(t *testing.T) {
+	t.Parallel()
+
+	f := newFake(t, func(w http.ResponseWriter, r *http.Request, c call) {
+		if !standard(t, w, r, c, "2025-06-18") {
+			respond(t, w, c.ID, `{"tools":[]}`)
+		}
+	})
+	r := start(t, f, staticToken("tok-1"))
+
+	r.send(`{"jsonrpc":"2.0","id":1,"method":"initialize","params":{"protocolVersion":"2025-06-18"}}`)
+
+	if line := r.recv(); !strings.Contains(line, `"protocolVersion":"2025-06-18"`) {
+		t.Fatalf("initialize answer = %q", line)
+	}
+
+	r.send(initialized)
+	r.send(`{"jsonrpc":"2.0","id":2,"method":"tools/list"}`)
+
+	if line := r.recv(); line != `{"jsonrpc":"2.0","id":2,"result":{"tools":[]}}` {
+		t.Fatalf("tools/list answer = %q", line)
+	}
+
+	if err := r.finish(); err != nil {
+		t.Fatalf("Serve = %v", err)
+	}
+
+	all := f.recorded()
+
+	initialize := find(t, all, http.MethodPost, "initialize")
+	header(t, initialize, "Mcp-Session-Id", "")
+	header(t, initialize, "Mcp-Protocol-Version", "")
+	header(t, initialize, "Authorization", "Bearer tok-1")
+	header(t, initialize, "Content-Type", "application/json")
+	header(t, initialize, "Accept", "application/json, text/event-stream")
+	header(t, initialize, "User-Agent", "hep-test/1")
+
+	for _, rpc := range []string{"notifications/initialized", "tools/list"} {
+		req := find(t, all, http.MethodPost, rpc)
+		header(t, req, "Mcp-Session-Id", "sess-1")
+		header(t, req, "Mcp-Protocol-Version", "2025-06-18")
+		header(t, req, "Authorization", "Bearer tok-1")
+		header(t, req, "Mcp-Method", "")
+	}
+
+	closing := find(t, all, http.MethodDelete, "")
+	header(t, closing, "Mcp-Session-Id", "sess-1")
+	header(t, closing, "Authorization", "Bearer tok-1")
+}
+
+// TestStandardHeaders: from protocol 2026-07-28 on (taken from the message's
+// _meta.protocolVersion) requests carry Mcp-Method and Mcp-Name, as the go-sdk sets them;
+// before it they do not.
+func TestStandardHeaders(t *testing.T) {
+	t.Parallel()
+
+	f := newFake(t, func(w http.ResponseWriter, _ *http.Request, c call) {
+		if len(c.ID) == 0 {
+			w.WriteHeader(http.StatusAccepted)
+
+			return
+		}
+
+		respond(t, w, c.ID, `{}`)
+	})
+	r := start(t, f, staticToken("tok"))
+
+	const meta = `"_meta":{"protocolVersion":"2026-07-28"}`
+
+	r.send(`{"jsonrpc":"2.0","id":1,"method":"tools/call","params":{"name":"search","arguments":{},` + meta + `}}`)
+	r.send(`{"jsonrpc":"2.0","id":2,"method":"resources/read","params":{"uri":"hep://doc/1",` + meta + `}}`)
+	r.send(`{"jsonrpc":"2.0","id":3,"method":"prompts/get","params":{"name":"brief",` + meta + `}}`)
+	r.send(`{"jsonrpc":"2.0","id":4,"method":"tools/list","params":{` + meta + `}}`)
+	r.send(`{"jsonrpc":"2.0","method":"notifications/cancelled","params":{"requestId":1,` + meta + `}}`)
+	r.send(`{"jsonrpc":"2.0","id":5,"method":"ping","params":{"_meta":{"protocolVersion":"2025-11-25"}}}`)
+
+	for range 5 {
+		r.recv()
+	}
+
+	if err := r.finish(); err != nil {
+		t.Fatalf("Serve = %v", err)
+	}
+
+	all := f.recorded()
+	want := map[string]string{
+		"tools/call": "search", "resources/read": "hep://doc/1", "prompts/get": "brief", "tools/list": "",
+		"notifications/cancelled": "",
+	}
+
+	for rpc, name := range want {
+		req := find(t, all, http.MethodPost, rpc)
+		header(t, req, "Mcp-Protocol-Version", "2026-07-28")
+		header(t, req, "Mcp-Method", rpc)
+		header(t, req, "Mcp-Name", name)
+	}
+
+	ping := find(t, all, http.MethodPost, "ping")
+	header(t, ping, "Mcp-Protocol-Version", "2025-11-25")
+	header(t, ping, "Mcp-Method", "")
+
+	for _, req := range all {
+		if req.method == http.MethodDelete {
+			t.Error("DELETE sent without a session")
+		}
+	}
+}
+
+// TestEventStreamAnswer: an SSE answer becomes one line per message event; comments, the
+// empty priming event and other event types are not forwarded, and a message split over
+// several data lines is still one line.
+func TestEventStreamAnswer(t *testing.T) {
+	t.Parallel()
+
+	f := newFake(t, func(w http.ResponseWriter, _ *http.Request, c call) {
+		stream(t, w,
+			": keep-alive\n\n",
+			"id: ev-0\ndata:\n\n",
+			"event: message\nid: ev-1\ndata: {\"jsonrpc\":\"2.0\",\"method\":\"notifications/progress\",\n"+
+				"data: \"params\":{\"progress\":1}}\n\n",
+			"event: other\ndata: {\"ignored\":true}\n\n",
+			"id: ev-2\r\ndata: {\"jsonrpc\":\"2.0\",\"id\":"+string(c.ID)+",\"result\":{\"content\":[]}}\r\n\r\n",
+		)
+	})
+	r := start(t, f, staticToken("tok"))
+
+	r.send(`{"jsonrpc":"2.0","id":7,"method":"tools/call","params":{"name":"slowish"}}`)
+
+	if line := r.recv(); line != `{"jsonrpc":"2.0","method":"notifications/progress", "params":{"progress":1}}` {
+		t.Fatalf("progress line = %q", line)
+	}
+
+	if line := r.recv(); line != `{"jsonrpc":"2.0","id":7,"result":{"content":[]}}` {
+		t.Fatalf("answer line = %q", line)
+	}
+
+	if err := r.finish(); err != nil {
+		t.Fatalf("Serve = %v", err)
+	}
+}
+
+// TestEventStreamResumed: a POST stream that ends before the answer is resumed with GET
+// and Last-Event-ID, after the retry delay the server set.
+func TestEventStreamResumed(t *testing.T) {
+	t.Parallel()
+
+	const (
+		progress = `{"jsonrpc":"2.0","method":"notifications/progress","params":{"progress":1}}`
+		answer   = `{"jsonrpc":"2.0","id":8,"result":{}}`
+	)
+
+	f := newFake(t, func(w http.ResponseWriter, r *http.Request, _ call) {
+		if r.Method == http.MethodPost {
+			stream(t, w, "retry: 10\nid: r-1\ndata: "+progress+"\n\n")
+
+			return
+		}
+
+		stream(t, w, "id: r-2\ndata: "+answer+"\n\n")
+	})
+	r := start(t, f, staticToken("tok"))
+
+	r.send(`{"jsonrpc":"2.0","id":8,"method":"tools/call","params":{"name":"long"}}`)
+
+	if line := r.recv(); line != progress {
+		t.Fatalf("first line = %q", line)
+	}
+
+	if line := r.recv(); line != answer {
+		t.Fatalf("resumed line = %q", line)
+	}
+
+	if err := r.finish(); err != nil {
+		t.Fatalf("Serve = %v", err)
+	}
+
+	resumed := find(t, f.recorded(), http.MethodGet, "")
+	header(t, resumed, "Last-Event-ID", "r-1")
+	header(t, resumed, "Accept", "text/event-stream")
+	header(t, resumed, "Authorization", "Bearer tok")
+}
+
+// TestSlowCallDoesNotBlockFastCall: requests run concurrently, so a fast call sent after a
+// slow one is answered first.
+func TestSlowCallDoesNotBlockFastCall(t *testing.T) {
+	t.Parallel()
+
+	release := make(chan struct{})
+	f := newFake(t, func(w http.ResponseWriter, r *http.Request, c call) {
+		if c.Params.Name == "slow" {
+			select {
+			case <-release:
+			case <-r.Context().Done():
+				return
+			}
+		}
+
+		respond(t, w, c.ID, `{"tool":"`+c.Params.Name+`"}`)
+	})
+	r := start(t, f, staticToken("tok"))
+
+	r.send(`{"jsonrpc":"2.0","id":1,"method":"tools/call","params":{"name":"slow"}}`)
+	r.send(`{"jsonrpc":"2.0","id":2,"method":"tools/call","params":{"name":"fast"}}`)
+
+	if line := r.recv(); line != `{"jsonrpc":"2.0","id":2,"result":{"tool":"fast"}}` {
+		t.Fatalf("first answer = %q, want the fast call's", line)
+	}
+
+	close(release)
+
+	if line := r.recv(); line != `{"jsonrpc":"2.0","id":1,"result":{"tool":"slow"}}` {
+		t.Fatalf("second answer = %q, want the slow call's", line)
+	}
+}
+
+// TestUnauthorizedRenewsOnce: a 401 asks the token source for a fresh credential once and
+// retries the message with it.
+func TestUnauthorizedRenewsOnce(t *testing.T) {
+	t.Parallel()
+
+	f := newFake(t, func(w http.ResponseWriter, r *http.Request, c call) {
+		if r.Header.Get("Authorization") != "Bearer fresh" {
+			w.WriteHeader(http.StatusUnauthorized)
+
+			return
+		}
+
+		respond(t, w, c.ID, `{"tools":[]}`)
+	})
+
+	var renewals atomic.Int64
+
+	r := start(t, f, func(_ context.Context, renew bool) (string, error) {
+		if renew {
+			renewals.Add(1)
+
+			return "fresh", nil
+		}
+
+		return "stale", nil
+	})
+
+	r.send(`{"jsonrpc":"2.0","id":1,"method":"tools/list"}`)
+
+	if line := r.recv(); line != `{"jsonrpc":"2.0","id":1,"result":{"tools":[]}}` {
+		t.Fatalf("answer = %q", line)
+	}
+
+	if err := r.finish(); err != nil {
+		t.Fatalf("Serve = %v", err)
+	}
+
+	if got := renewals.Load(); got != 1 {
+		t.Fatalf("renewals = %d, want 1", got)
+	}
+
+	if posts := len(f.recorded()); posts != 2 {
+		t.Fatalf("POSTs = %d, want 2", posts)
+	}
+}
+
+// TestPersistentUnauthorizedAnswersFixedError: when the renewed credential is refused too,
+// the request gets the fixed JSON-RPC error, never the server's body, and nothing more is
+// retried.
+func TestPersistentUnauthorizedAnswersFixedError(t *testing.T) {
+	t.Parallel()
+
+	f := newFake(t, func(w http.ResponseWriter, _ *http.Request, _ call) {
+		w.Header().Set("Content-Type", "application/json")
+		w.WriteHeader(http.StatusUnauthorized)
+
+		if _, err := io.WriteString(w, `{"error":"server-body-detail"}`); err != nil {
+			t.Errorf("writing the body: %v", err)
+		}
+	})
+
+	var renewals atomic.Int64
+
+	r := start(t, f, func(_ context.Context, renew bool) (string, error) {
+		if renew {
+			renewals.Add(1)
+		}
+
+		return "tok", nil
+	})
+
+	r.send(`{"jsonrpc":"2.0","id":"a-3","method":"tools/call","params":{"name":"x"}}`)
+
+	line := r.recv()
+	resp := decodeError(t, line)
+
+	const want = "hepos refused the credential; run `hep install` again or check `hep status`"
+	if string(resp.ID) != `"a-3"` || resp.Error.Code != -32001 || resp.Error.Message != want {
+		t.Fatalf("error = %q", line)
+	}
+
+	if strings.Contains(line, "server-body") {
+		t.Fatalf("the server's body reached the harness: %q", line)
+	}
+
+	if err := r.finish(); err != nil {
+		t.Fatalf("Serve = %v", err)
+	}
+
+	if renewals.Load() != 1 || len(f.recorded()) != 2 {
+		t.Fatalf("renewals = %d, requests = %d; want 1 and 2", renewals.Load(), len(f.recorded()))
+	}
+}
+
+// TestSessionExpiry: a 404 for a message carrying the session answers the request with an
+// error and ends Serve with ErrSessionExpired, without a DELETE.
+func TestSessionExpiry(t *testing.T) {
+	t.Parallel()
+
+	f := newFake(t, func(w http.ResponseWriter, r *http.Request, c call) {
+		if !standard(t, w, r, c, "2025-06-18") {
+			w.WriteHeader(http.StatusNotFound)
+		}
+	})
+	r := start(t, f, staticToken("tok"))
+
+	r.send(`{"jsonrpc":"2.0","id":1,"method":"initialize","params":{}}`)
+	r.recv()
+	r.send(`{"jsonrpc":"2.0","id":2,"method":"tools/call","params":{"name":"x"}}`)
+
+	if resp := decodeError(t, r.recv()); string(resp.ID) != "2" || resp.Error.Code != -32000 {
+		t.Fatalf("error = %+v", resp)
+	}
+
+	if err := r.wait(); !errors.Is(err, mcpbridge.ErrSessionExpired) {
+		t.Fatalf("Serve = %v, want ErrSessionExpired", err)
+	}
+
+	for _, req := range f.recorded() {
+		if req.method == http.MethodDelete {
+			t.Fatal("DELETE sent for an expired session")
+		}
+	}
+}
+
+// TestPayloadsForwardedByteForByte: integers beyond float64 precision, number spellings,
+// escapes and unknown fields survive both directions, as JSON and as SSE.
+func TestPayloadsForwardedByteForByte(t *testing.T) {
+	t.Parallel()
+
+	const (
+		request = `{"jsonrpc":"2.0", "id":5,"method":"tools/call","x-top":{"a":[1,2.50]},` +
+			`"params":{"name":"big","arguments":{"n":9007199254740993,"e":1E+2,"s":"\u00e9\n"}}}`
+		answer = `{"jsonrpc":"2.0","id":5,"result":{"n":9007199254740993,"weird":1.50,"u":"\u00e9"},"x-extra":null}`
+		viaSSE = `{"jsonrpc":"2.0","id":6,"result":{"n":-9007199254740993,"f":0.10000000000000000001}}`
+	)
+
+	f := newFake(t, func(w http.ResponseWriter, _ *http.Request, c call) {
+		if string(c.ID) == "5" {
+			w.Header().Set("Content-Type", "application/json; charset=utf-8")
+
+			if _, err := io.WriteString(w, answer); err != nil {
+				t.Errorf("writing the answer: %v", err)
+			}
+
+			return
+		}
+
+		stream(t, w, "data: "+viaSSE+"\n\n")
+	})
+	r := start(t, f, staticToken("tok"))
+
+	r.send(request)
+
+	if line := r.recv(); line != answer {
+		t.Fatalf("JSON answer = %q, want %q", line, answer)
+	}
+
+	r.send(`{"jsonrpc":"2.0","id":6,"method":"tools/call","params":{"name":"big"}}`)
+
+	if line := r.recv(); line != viaSSE {
+		t.Fatalf("SSE answer = %q, want %q", line, viaSSE)
+	}
+
+	if err := r.finish(); err != nil {
+		t.Fatalf("Serve = %v", err)
+	}
+
+	forwarded := false
+
+	for _, req := range f.recorded() {
+		if strings.Contains(string(req.body), `"id":5`) {
+			forwarded = true
+
+			if string(req.body) != request {
+				t.Fatalf("POSTed body = %q, want %q", req.body, request)
+			}
+		}
+	}
+
+	if !forwarded {
+		t.Fatal("the request was not POSTed")
+	}
+}
+
+// TestStandaloneStreamForwarded: once a session of a protocol with a standalone stream is
+// initialized, the bridge opens it with GET and forwards its messages.
+func TestStandaloneStreamForwarded(t *testing.T) {
+	t.Parallel()
+
+	const listChanged = `{"jsonrpc":"2.0","method":"notifications/tools/list_changed"}`
+
+	f := newFake(t, func(w http.ResponseWriter, r *http.Request, c call) {
+		if r.Method != http.MethodGet {
+			standard(t, w, r, c, "2025-11-25")
+
+			return
+		}
+
+		stream(t, w, "id: g-1\ndata: "+listChanged+"\n\n")
+		<-r.Context().Done()
+	})
+	r := start(t, f, staticToken("tok"))
+
+	r.send(`{"jsonrpc":"2.0","id":1,"method":"initialize","params":{}}`)
+	r.recv()
+	r.send(initialized)
+
+	if line := r.recv(); line != listChanged {
+		t.Fatalf("standalone stream line = %q", line)
+	}
+
+	if err := r.finish(); err != nil {
+		t.Fatalf("Serve = %v", err)
+	}
+
+	all := f.recorded()
+	listen := find(t, all, http.MethodGet, "")
+	header(t, listen, "Accept", "text/event-stream")
+	header(t, listen, "Mcp-Session-Id", "sess-1")
+	header(t, listen, "Mcp-Protocol-Version", "2025-11-25")
+	header(t, listen, "Authorization", "Bearer tok")
+	header(t, find(t, all, http.MethodDelete, ""), "Mcp-Session-Id", "sess-1")
+}
+
+// TestOversizedLineRefused: a line over 4 MiB is answered with an error, not forwarded, and
+// the bridge keeps serving.
+func TestOversizedLineRefused(t *testing.T) {
+	t.Parallel()
+
+	f := newFake(t, func(w http.ResponseWriter, _ *http.Request, c call) {
+		respond(t, w, c.ID, `{}`)
+	})
+	r := start(t, f, staticToken("tok"))
+
+	r.send(`{"jsonrpc":"2.0","id":9,"method":"tools/call","params":{"name":"x","arguments":{"blob":"` +
+		strings.Repeat("a", 4<<20) + `"}}}`)
+
+	if resp := decodeError(t, r.recv()); string(resp.ID) != "9" || resp.Error.Code != -32600 {
+		t.Fatalf("error = %+v", resp)
+	}
+
+	r.send(`{"jsonrpc":"2.0","id":10,"method":"ping"}`)
+
+	if line := r.recv(); line != `{"jsonrpc":"2.0","id":10,"result":{}}` {
+		t.Fatalf("answer after the refusal = %q", line)
+	}
+
+	if err := r.finish(); err != nil {
+		t.Fatalf("Serve = %v", err)
+	}
+
+	if all := f.recorded(); len(all) != 1 {
+		t.Fatalf("requests = %d, want only the ping", len(all))
+	}
+}
+
+// TestLogNeverShowsSecrets: across answers, HTTP failures, credential refusals and streams
+// cut short, the log names methods and status codes but never the credential, tool
+// arguments, results or server bodies.
+func TestLogNeverShowsSecrets(t *testing.T) {
+	t.Parallel()
+
+	const (
+		token  = "tok-SECRET-0d1e"
+		arg    = "ARG-SECRET-77"
+		result = "RESULT-SECRET-42"
+		body   = "BODY-SECRET-13"
+	)
+
+	f := newFake(t, func(w http.ResponseWriter, r *http.Request, c call) {
+		switch c.Params.Name {
+		case "ok":
+			respond(t, w, c.ID, `{"content":[{"type":"text","text":"`+result+`"}]}`)
+		case "broken":
+			w.WriteHeader(http.StatusInternalServerError)
+
+			if _, err := io.WriteString(w, body); err != nil {
+				t.Errorf("writing the body: %v", err)
+			}
+		case "locked":
+			w.WriteHeader(http.StatusForbidden)
+
+			if _, err := io.WriteString(w, body); err != nil {
+				t.Errorf("writing the body: %v", err)
+			}
+		case "cut":
+			stream(
+				t,
+				w,
+				`data: {"jsonrpc":"2.0","method":"notifications/message","params":{"data":"`+result+`"}}`+"\n\n",
+			)
+		default:
+			standard(t, w, r, c, "2025-06-18")
+		}
+	})
+	r := start(t, f, staticToken(token))
+
+	for i, name := range []string{"ok", "broken", "locked", "cut"} {
+		r.send(`{"jsonrpc":"2.0","id":` + strconv.Itoa(i+1) + `,"method":"tools/call","params":{"name":"` + name +
+			`","arguments":{"q":"` + arg + `"}}}`)
+	}
+
+	var lines []string
+	for range 5 {
+		lines = append(lines, r.recv())
+	}
+
+	if err := r.finish(); err != nil {
+		t.Fatalf("Serve = %v", err)
+	}
+
+	output := strings.Join(lines, "\n")
+	if !strings.Contains(output, "hepos answered HTTP 500") || strings.Contains(output, body) {
+		t.Fatalf("harness output = %q", output)
+	}
+
+	log := r.log.String()
+	for _, want := range []string{"tools/call", "HTTP 500", "HTTP 403", "closed the stream"} {
+		if !strings.Contains(log, want) {
+			t.Errorf("log lacks %q:\n%s", want, log)
+		}
+	}
+
+	for _, secret := range []string{token, arg, result, body} {
+		if strings.Contains(log, secret) {
+			t.Errorf("log shows %q:\n%s", secret, log)
+		}
+	}
+}

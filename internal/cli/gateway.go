@@ -651,13 +651,18 @@ func (r *gatewayRun) confirm(question string) (bool, error) {
 // prompt. It never echoes the key.
 func (r *gatewayRun) gatewayKey(fromStdin bool) ([]byte, bool, error) {
 	if fromStdin {
-		// Through the prompts' buffer, which may already hold the key.
-		body, err := io.ReadAll(io.LimitReader(r.env.input(), maxKey+1))
-		if err != nil {
-			return nil, false, err
+		// Read once per run, through the prompts' buffer (which may already
+		// hold it); every product of `hep install` takes the same key.
+		if r.env.piped == nil {
+			body, err := io.ReadAll(io.LimitReader(r.env.input(), maxKey+1))
+			if err != nil {
+				return nil, false, err
+			}
+
+			r.env.piped = body
 		}
 
-		key, err := validKey(body)
+		key, err := validKey(r.env.piped)
 
 		return key, false, err
 	}
@@ -668,11 +673,11 @@ func (r *gatewayRun) gatewayKey(fromStdin bool) ([]byte, bool, error) {
 	}
 
 	if !r.interactive() || r.env.ReadSecret == nil {
-		return nil, false, exit.New(exit.Auth, "no hepos Gateway key stored for --env "+r.profile.Name+
-			"; create a hep-v1- key in "+r.profile.Console+" and pipe it with --key-stdin")
+		return nil, false, exit.New(exit.Auth, "no hep-v1- key stored for --env "+r.profile.Name+
+			"; create one in "+r.profile.Console+" and pipe it with --key-stdin")
 	}
 
-	body, err := r.env.ReadSecret("Paste a hepos Gateway key (hep-v1-…) from " + r.profile.Console + ": ")
+	body, err := r.env.ReadSecret("Paste your hep-v1- key from " + r.profile.Console + ": ")
 	if err != nil {
 		return nil, false, err
 	}

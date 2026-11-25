@@ -265,6 +265,7 @@ func (f *fixture) run(stdin string, args ...string) (stdout, stderr string, code
 			Profile: func(name string) (gateway.Profile, error) {
 				profile, err := gateway.LookupProfile(name)
 				profile.Gateway, profile.Issuer = f.gateway.URL, f.gateway.URL
+
 				if f.hepm != "" {
 					profile.Hepm = f.hepm
 				}

@@ -793,8 +793,16 @@ func claimed(manifest *Manifest, key string, items []Item) ([]string, error) {
 					if value.key() == want {
 						found = append(
 							found,
-							fmt.Sprintf("%s (installed by `hep %s --env %s --harness %s`)",
-								describe(it.File, value), installCommand(install.Product), install.Env, install.Harness),
+							fmt.Sprintf(
+								"%s (installed by `hep %s --env %s --harness %s`)",
+								describe(
+									it.File,
+									value,
+								),
+								installCommand(install.Product),
+								install.Env,
+								install.Harness,
+							),
 						)
 					}
 				}

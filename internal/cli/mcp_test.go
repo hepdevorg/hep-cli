@@ -26,6 +26,7 @@ var hepmFiles = map[string][]string{
 	".config/opencode/opencode.json": {
 		`"mcp"`, `"hepm-qa"`, `"type": "local"`, `"enabled": true`, `"theme": "tokyonight"`,
 	},
+	".pi/agent/mcp.json": {`"hepm-qa"`, `"command": "{hep}"`, `"--server"`, `"cwd": "{home}"`},
 }
 
 // hepmExisting is what the person already has in those files.
@@ -50,7 +51,7 @@ func TestHepmInstallPerHarness(t *testing.T) {
 	before := f.snapshot()
 
 	stdout, stderr, code := f.run(testKey, "install", "hepm", "--key-stdin", "--yes",
-		"--harness", "omp,claude-code,codex,opencode")
+		"--harness", "omp,claude-code,codex,opencode,pi")
 	if code != 0 {
 		t.Fatalf("install hepm = %d, %q, %q", code, stdout, stderr)
 	}
@@ -73,8 +74,8 @@ func TestHepmInstallPerHarness(t *testing.T) {
 
 	snapshot := f.snapshot()
 
-	stdout, _, code = f.run("", "install", "hepm", "--yes", "--harness", "omp,claude-code,codex,opencode")
-	if code != 0 || strings.Count(stdout, "up to date") != 4 {
+	stdout, _, code = f.run("", "install", "hepm", "--yes", "--harness", "omp,claude-code,codex,opencode,pi")
+	if code != 0 || strings.Count(stdout, "up to date") != 5 {
 		t.Fatalf("re-install = %d, %q", code, stdout)
 	}
 
@@ -105,18 +106,6 @@ func without(files map[string]string, prefix string) map[string]string {
 	}
 
 	return out
-}
-
-// TestHepmRefusesPi: Pi has no MCP client.
-func TestHepmRefusesPi(t *testing.T) {
-	t.Parallel()
-
-	f := newFixture(t)
-
-	_, stderr, code := f.run(testKey, "install", "hepm", "--key-stdin", "--yes", "--harness", "pi")
-	if code != int(exit.Blocked) || !strings.Contains(stderr, "no MCP client") {
-		t.Fatalf("install hepm into Pi = %d, %q", code, stderr)
-	}
 }
 
 // TestHepmAndGatewayShareCodexConfig: the Gateway and hepm manage their own

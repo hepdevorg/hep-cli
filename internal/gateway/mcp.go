@@ -1,8 +1,9 @@
 package gateway
 
 import (
-	"errors"
 	"path/filepath"
+
+	"github.com/hepdevorg/hep-cli/internal/exit"
 )
 
 // MCPServer is a remote hepos MCP server that harnesses reach through
@@ -24,20 +25,6 @@ func ServerFor(profile Profile, id string) MCPServer {
 	}
 
 	return MCPServer{ID: id, Name: name}
-}
-
-// ErrNoMCPClient refuses a harness without an MCP client hep can configure.
-var ErrNoMCPClient = errors.New("has no MCP client hep can configure")
-
-// SupportsMCP reports whether hep can add an MCP server to harness id. Pi
-// has no MCP client.
-func SupportsMCP(id string) bool {
-	switch id {
-	case "omp", "claude-code", "codex", "opencode":
-		return true
-	default:
-		return false
-	}
 }
 
 // mcpArgs are the arguments of the stdio server the harness starts.
@@ -97,8 +84,20 @@ func PlanMCPServer(in PlanInput, id string, server MCPServer) ([]Item, error) {
 		}, "mcp", server.Name)
 
 		return []Item{value}, err
+	case "pi":
+		dir, err := piAgentDir(in)
+		if err != nil {
+			return nil, err
+		}
+
+		// Pi 1.5.2's own `pi mcp add … --cwd … -- <command>` writes this entry.
+		value, err := item(filepath.Join(dir, "mcp.json"), KindJSON, map[string]any{
+			"command": in.HepPath, "args": args, "cwd": in.Home,
+		}, "mcpServers", server.Name)
+
+		return []Item{value}, err
 	default:
-		return nil, ErrNoMCPClient
+		return nil, exit.New(exit.Usage, "unknown harness "+id)
 	}
 }
 

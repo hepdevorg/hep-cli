@@ -44,6 +44,11 @@ func TestInstallYesSetsUpEveryProduct(t *testing.T) {
 		t.Fatal("hepos Gateway was not installed into omp")
 	}
 
+	// The piped key was read once and served both products.
+	if !strings.Contains(f.read(".omp/agent/mcp.json"), `"hepm-qa"`) {
+		t.Fatal("hepos MCP Gateway was not installed into omp")
+	}
+
 	_, summary, found := strings.Cut(stdout, "\nInstalled:\n")
 	if !found || !strings.Contains(summary, "omp") || !strings.Contains(summary, "19.1.1") {
 		t.Fatalf("install printed no status rows:\n%s", stdout)
@@ -153,15 +158,20 @@ func TestInstallPicksProductsInATerminal(t *testing.T) {
 	f := newFixture(t)
 	f.terminal = true
 
-	// Untick and re-tick Gateway, accept, then confirm the Gateway changes.
-	stdout, stderr, code := f.run("1\n1\n\ny\n", "install", "--harness", "omp")
+	// Untick and re-tick Gateway, untick hepm, accept, then confirm the
+	// Gateway changes.
+	stdout, stderr, code := f.run("1\n1\n2\n\ny\n", "install", "--harness", "omp")
 	if code != 0 {
 		t.Fatalf("install = %d, %q, %q", code, stdout, stderr)
 	}
 
 	if !strings.Contains(stderr, "1. [ ] hepos Gateway") || !strings.Contains(stderr, "1. [x] hepos Gateway") ||
-		!strings.Contains(stderr, "Write these changes?") {
+		!strings.Contains(stderr, "2. [ ] hepos MCP Gateway") || !strings.Contains(stderr, "Write these changes?") {
 		t.Fatalf("prompts:\n%s", stderr)
+	}
+
+	if f.exists(".omp/agent/mcp.json") {
+		t.Fatal("the unticked hepm was installed")
 	}
 
 	if !f.exists(".omp/agent/extensions/hepos-gateway-hep-qa/index.ts") {

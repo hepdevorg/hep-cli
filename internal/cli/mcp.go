@@ -49,12 +49,10 @@ func lookupMCP(id string) (mcpProduct, error) {
 
 func (p mcpProduct) product() product {
 	return product{
-		id:    p.id,
-		name:  p.name,
-		about: "your workspace's third-party MCP servers, as one MCP server in every harness",
-		install: func(ctx context.Context, env *Env, cmd *cobra.Command, flags installFlags) error {
-			return p.install(ctx, env, cmd, flags)
-		},
+		id:               p.id,
+		name:             p.name,
+		about:            "your workspace's third-party MCP servers, as one MCP server in every harness",
+		install:          p.install,
 		status:           p.status,
 		installCommand:   p.installCommand,
 		uninstallCommand: p.uninstallCommand,
@@ -161,8 +159,8 @@ func (p mcpProduct) installCommand(env *Env) *cobra.Command {
 	command := &cobra.Command{
 		Use:   p.id,
 		Short: "Add " + p.name + " to the harnesses you pick",
-		Long: "Adds " + p.name + " as one MCP server to each picked harness (omp, Claude Code, Codex, OpenCode; Pi " +
-			"has no MCP client). The harness starts `hep mcp serve`, which adds your hep-v1- key from the OS " +
+		Long: "Adds " + p.name + " as one MCP server to each picked harness (omp, Claude Code, Codex, OpenCode, " +
+			"Pi). The harness starts `hep mcp serve`, which adds your hep-v1- key from the OS " +
 			"credential store, so no configuration file holds it. Existing files are backed up before the first " +
 			"change; re-running changes only what differs.",
 		RunE: func(cmd *cobra.Command, _ []string) error { return p.install(cmd.Context(), env, cmd, flags) },
@@ -171,7 +169,7 @@ func (p mcpProduct) installCommand(env *Env) *cobra.Command {
 	f := command.Flags()
 	f.StringVar(&flags.envName, "env", gateway.DefaultEnv, "hepos environment: qa or prod")
 	f.StringSliceVar(&flags.harnesses, "harness", nil,
-		"Harnesses to install (omp, claude-code, codex, opencode); default: pick interactively")
+		"Harnesses to install (omp, claude-code, codex, opencode, pi); default: pick interactively")
 	f.BoolVar(&flags.dryRun, "dry-run", false, "Print the changes as a diff and write nothing")
 	f.BoolVar(&flags.yes, "yes", false,
 		"Do not ask for confirmation; without --harness, install every supported harness")
@@ -284,7 +282,7 @@ func (p mcpProduct) selectHarnesses(
 		for _, name := range flags.harnesses {
 			harness, ok := gateway.LookupHarness(strings.TrimSpace(name))
 			if !ok {
-				return nil, exit.New(exit.Usage, "unknown harness; choose from omp, claude-code, codex, opencode")
+				return nil, exit.New(exit.Usage, "unknown harness; choose from omp, claude-code, codex, opencode, pi")
 			}
 
 			for _, d := range detected {
@@ -322,22 +320,15 @@ func (p mcpProduct) selectHarnesses(
 	}
 
 	if len(selected) == 0 {
-		return nil, exit.New(exit.NotFound, "no harness with an MCP client found on PATH")
+		return nil, exit.New(exit.NotFound, "no supported harness found on PATH")
 	}
 
 	return selected, nil
 }
 
-func mcpSupported(d gateway.Detected) error {
-	switch {
-	case !gateway.SupportsMCP(d.ID):
-		return exit.With(exit.Blocked, fmt.Errorf("%s %w", d.Name, gateway.ErrNoMCPClient))
-	case !d.Found:
-		return exit.New(exit.NotFound, d.Name+" ("+d.Binary+") is not on PATH")
-	}
-
-	return nil
-}
+// mcpSupported: every harness hep supports has an MCP client at the
+// versions hep supports (Pi from 1.5.2).
+func mcpSupported(d gateway.Detected) error { return supported(d, gateway.AuthKey) }
 
 // pickHarnesses is the interactive multi-select of harnesses supported
 // reports usable; they start ticked.

@@ -61,9 +61,9 @@ type Install struct {
 	Env         string                 `json:"env"`
 	Auth        string                 `json:"auth"`
 	// Product is the hepos product; empty is hepos Gateway.
-	Product string `json:"product,omitempty"`
-	Scope       string                 `json:"scope,omitempty"`
-	HepVersion  string                 `json:"hep_version"`
+	Product    string `json:"product,omitempty"`
+	Scope      string `json:"scope,omitempty"`
+	HepVersion string `json:"hep_version"`
 	// HarnessVersion is the harness version detected at install.
 	HarnessVersion string `json:"harness_version,omitempty"`
 	// SignIn is who signs the harness in to hepos in login mode (SignInHep

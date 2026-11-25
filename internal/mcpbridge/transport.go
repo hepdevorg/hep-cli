@@ -1,0 +1,452 @@
+package mcpbridge
+
+import (
+	"bytes"
+	"context"
+	"errors"
+	"fmt"
+	"io"
+	"mime"
+	"net/http"
+	"time"
+)
+
+const (
+	headerSession     = "Mcp-Session-Id"
+	headerVersion     = "Mcp-Protocol-Version"
+	headerMethod      = "Mcp-Method"
+	headerName        = "Mcp-Name"
+	headerLastEventID = "Last-Event-ID"
+
+	// standardHeadersVersion is the first protocol version whose requests carry Mcp-Method
+	// and Mcp-Name, and which has no sessions or standalone stream.
+	standardHeadersVersion = "2026-07-28"
+
+	mediaJSON = "application/json"
+	mediaSSE  = "text/event-stream"
+
+	closeTimeout   = 5 * time.Second
+	resumeAttempts = 5
+	firstRetry     = time.Second
+	maxRetry       = 30 * time.Second
+	drainLimit     = 64 << 10
+)
+
+// errNoCredential: the token source had no credential to give. Its own error is not kept; it
+// could name more than the log may show.
+var errNoCredential = errors.New("no usable credential")
+
+type requestBuilder func(ctx context.Context) (*http.Request, error)
+
+// send performs one authenticated request, renewing the credential once after a 401.
+func (b *bridge) send(ctx context.Context, build requestBuilder) (*http.Response, error) {
+	resp, err := b.attempt(ctx, build, false)
+	if err != nil || resp.StatusCode != http.StatusUnauthorized {
+		return resp, err
+	}
+
+	drain(resp)
+
+	return b.attempt(ctx, build, true)
+}
+
+func (b *bridge) attempt(ctx context.Context, build requestBuilder, renew bool) (*http.Response, error) {
+	token, err := b.cfg.Token(ctx, renew)
+	if err != nil || token == "" {
+		return nil, errNoCredential
+	}
+
+	req, err := build(ctx)
+	if err != nil {
+		return nil, err
+	}
+
+	req.Header.Set("Authorization", "Bearer "+token)
+
+	if b.cfg.UserAgent != "" {
+		req.Header.Set("User-Agent", b.cfg.UserAgent)
+	}
+
+	resp, err := b.cfg.HTTP.Do(req)
+	if err != nil {
+		return nil, err
+	}
+
+	if session := resp.Header.Get(headerSession); session != "" {
+		b.session.Store(&session)
+	}
+
+	return resp, nil
+}
+
+func setSessionHeaders(header http.Header, session, version string) {
+	if session != "" {
+		header.Set(headerSession, session)
+	}
+
+	if version != "" {
+		header.Set(headerVersion, version)
+	}
+}
+
+// forward POSTs one harness message and relays the answer.
+func (b *bridge) forward(ctx context.Context, msg *message) {
+	version := msg.version
+	if version == "" {
+		version = b.negotiated()
+	}
+
+	session := b.currentSession()
+
+	resp, err := b.send(ctx, func(ctx context.Context) (*http.Request, error) {
+		req, err := http.NewRequestWithContext(ctx, http.MethodPost, b.cfg.Endpoint, bytes.NewReader(msg.raw))
+		if err != nil {
+			return nil, err
+		}
+
+		req.Header.Set("Content-Type", mediaJSON)
+		req.Header.Set("Accept", mediaJSON+", "+mediaSSE)
+		setSessionHeaders(req.Header, session, version)
+
+		// As the MCP go-sdk's setStandardHeaders: requests and notifications only.
+		if version >= standardHeadersVersion && msg.method != "" {
+			req.Header.Set(headerMethod, msg.method)
+
+			if msg.name != "" {
+				req.Header.Set(headerName, msg.name)
+			}
+		}
+
+		return req, nil
+	})
+
+	name := msg.logName()
+
+	if err != nil {
+		switch {
+		case ctx.Err() != nil:
+		case errors.Is(err, errNoCredential):
+			b.logf("hep mcp: %s: no usable hepos credential", name)
+			b.fail(ctx, msg, codeCredential, msgSignedOut)
+		default:
+			b.logf("hep mcp: %s: hepos is unreachable", name)
+			b.fail(ctx, msg, codeUpstream, msgUnreachable)
+		}
+
+		return
+	}
+
+	defer drain(resp)
+
+	switch status := resp.StatusCode; {
+	case status == http.StatusUnauthorized || status == http.StatusForbidden:
+		b.logf("hep mcp: %s: hepos refused the credential (HTTP %d)", name, status)
+		b.fail(ctx, msg, codeCredential, msgRefused)
+	case status == http.StatusNotFound && session != "":
+		b.logf("hep mcp: %s: the hepos session expired (HTTP %d)", name, status)
+		b.fail(ctx, msg, codeUpstream, msgSessionExpired)
+		b.cancel(ErrSessionExpired)
+	case status < 200 || status > 299:
+		b.logf("hep mcp: %s: hepos answered HTTP %d", name, status)
+		b.fail(ctx, msg, codeUpstream, fmt.Sprintf("hepos answered HTTP %d", status))
+	default:
+		b.relayAnswer(ctx, msg, resp)
+
+		if msg.method == "notifications/initialized" {
+			b.maybeListen(ctx)
+		}
+	}
+}
+
+func (m *message) logName() string {
+	if m.batch {
+		return "batch"
+	}
+
+	return logName(m.method)
+}
+
+// fail answers every request in msg with a JSON-RPC error; other messages get nothing.
+func (b *bridge) fail(ctx context.Context, msg *message, code int, text string) {
+	if msg.request() {
+		b.emit(ctx, errorLines(msg, code, text))
+	}
+}
+
+// relayAnswer relays a 2xx answer to msg: nothing, one JSON body or an event stream.
+func (b *bridge) relayAnswer(ctx context.Context, msg *message, resp *http.Response) {
+	if resp.StatusCode == http.StatusAccepted || resp.StatusCode == http.StatusNoContent {
+		return
+	}
+
+	switch mediaType(resp) {
+	case mediaSSE:
+		b.relayStream(ctx, msg, resp.Body)
+	case mediaJSON:
+		body, err := io.ReadAll(io.LimitReader(resp.Body, maxEventBytes+1))
+
+		switch {
+		case ctx.Err() != nil:
+		case err != nil:
+			b.logf("hep mcp: %s: reading the hepos answer failed", msg.logName())
+			b.fail(ctx, msg, codeUpstream, msgUnreachable)
+		case len(body) > maxEventBytes:
+			b.logf("hep mcp: %s: dropped a hepos answer over the size limit", msg.logName())
+			b.fail(ctx, msg, codeUpstream, msgTooLarge)
+		case len(bytes.TrimSpace(body)) > 0:
+			b.observe(msg, body)
+			b.emit(ctx, outputLine(body))
+		}
+	default:
+		// An empty answer of any type is an acceptance.
+		if _, err := io.ReadFull(resp.Body, make([]byte, 1)); errors.Is(err, io.EOF) {
+			return
+		}
+
+		b.logf("hep mcp: %s: hepos answered with an unexpected content type", msg.logName())
+		b.fail(ctx, msg, codeUpstream, msgUnexpectedType)
+	}
+}
+
+// observe reports whether data answers msg, and records the protocol version an initialize
+// answer negotiated before the harness can send its next message.
+func (b *bridge) observe(msg *message, data []byte) bool {
+	ok, version := answers(msg, data)
+	if version != "" {
+		b.version.Store(&version)
+	}
+
+	return ok
+}
+
+// relayStream relays the events answering msg. A stream that ends before the answer resumes
+// from its last event id when the server gave one; otherwise the request gets an error.
+func (b *bridge) relayStream(ctx context.Context, msg *message, body io.Reader) {
+	var state streamState
+
+	answered := b.relayEvents(ctx, msg, body, &state)
+	if answered || len(msg.id) == 0 {
+		return
+	}
+
+	for attempt := 0; !answered && state.lastEventID != "" && attempt < resumeAttempts; attempt++ {
+		if !wait(ctx, retryDelay(&state, firstRetry)) {
+			return
+		}
+
+		var again bool
+
+		answered, again = b.resume(ctx, msg, &state)
+		if !again {
+			break
+		}
+	}
+
+	if !answered && ctx.Err() == nil {
+		b.logf("hep mcp: %s: hepos closed the stream before it answered", msg.logName())
+		b.fail(ctx, msg, codeUpstream, msgStreamClosed)
+	}
+}
+
+// resume reopens msg's stream with GET and Last-Event-ID. again reports whether another try
+// could help.
+func (b *bridge) resume(ctx context.Context, msg *message, state *streamState) (answered, again bool) {
+	version := msg.version
+	if version == "" {
+		version = b.negotiated()
+	}
+
+	resp, err := b.send(ctx, b.getRequest(state.lastEventID, version))
+	if err != nil {
+		return false, ctx.Err() == nil && !errors.Is(err, errNoCredential)
+	}
+
+	defer drain(resp)
+
+	if resp.StatusCode != http.StatusOK || mediaType(resp) != mediaSSE {
+		return false, resp.StatusCode >= http.StatusInternalServerError
+	}
+
+	return b.relayEvents(ctx, msg, resp.Body, state), true
+}
+
+// relayEvents writes each message event of body as a line until the stream ends, and
+// reports whether one of them answered msg (nil for the standalone stream).
+func (b *bridge) relayEvents(ctx context.Context, msg *message, body io.Reader, state *streamState) bool {
+	events := newSSEReader(body, state)
+	answered := false
+
+	for {
+		data, err := events.next()
+		if err != nil {
+			if errors.Is(err, errEventTooLarge) {
+				name := "standalone stream"
+				if msg != nil {
+					name = msg.logName()
+				}
+
+				b.logf("hep mcp: %s: dropped a hepos stream with an event over the size limit", name)
+			}
+
+			return answered
+		}
+
+		if b.observe(msg, data) {
+			answered = true
+		}
+
+		b.emit(ctx, outputLine(data))
+	}
+}
+
+func (b *bridge) getRequest(lastEventID, version string) requestBuilder {
+	session := b.currentSession()
+
+	return func(ctx context.Context) (*http.Request, error) {
+		req, err := http.NewRequestWithContext(ctx, http.MethodGet, b.cfg.Endpoint, http.NoBody)
+		if err != nil {
+			return nil, err
+		}
+
+		req.Header.Set("Accept", mediaSSE)
+		setSessionHeaders(req.Header, session, version)
+
+		if lastEventID != "" {
+			req.Header.Set(headerLastEventID, lastEventID)
+		}
+
+		return req, nil
+	}
+}
+
+// maybeListen opens the standalone GET stream once a session of a protocol before
+// standardHeadersVersion is initialized.
+func (b *bridge) maybeListen(ctx context.Context) {
+	version := b.negotiated()
+	if version == "" || version >= standardHeadersVersion || b.currentSession() == "" ||
+		!b.listening.CompareAndSwap(false, true) {
+		return
+	}
+
+	b.wg.Go(func() { b.listen(ctx) })
+}
+
+// listen relays the standalone stream's server messages, reconnecting with backoff when it
+// drops, until ctx is done. A server without the stream (405, or any 4xx) is left alone.
+func (b *bridge) listen(ctx context.Context) {
+	var state streamState
+
+	backoff := firstRetry
+
+	for {
+		resp, err := b.send(ctx, b.getRequest(state.lastEventID, b.negotiated()))
+
+		switch {
+		case err != nil:
+			if ctx.Err() != nil {
+				return
+			}
+
+			if errors.Is(err, errNoCredential) {
+				b.logf("hep mcp: standalone stream: no usable hepos credential")
+
+				return
+			}
+
+			b.logf("hep mcp: standalone stream: hepos is unreachable")
+		case resp.StatusCode >= http.StatusBadRequest && resp.StatusCode < http.StatusInternalServerError:
+			drain(resp)
+
+			return
+		case resp.StatusCode != http.StatusOK || mediaType(resp) != mediaSSE:
+			b.logf("hep mcp: standalone stream: hepos answered HTTP %d", resp.StatusCode)
+			drain(resp)
+		default:
+			b.relayEvents(ctx, nil, resp.Body, &state)
+			drain(resp)
+
+			backoff = firstRetry
+		}
+
+		if !wait(ctx, retryDelay(&state, backoff)) {
+			return
+		}
+
+		backoff = min(backoff*2, maxRetry)
+	}
+}
+
+// closeSession ends the session with DELETE, best effort, even after ctx is done.
+func (b *bridge) closeSession(ctx context.Context) {
+	session := b.currentSession()
+	if session == "" {
+		return
+	}
+
+	ctx, cancel := context.WithTimeout(context.WithoutCancel(ctx), closeTimeout)
+	defer cancel()
+
+	version := b.negotiated()
+
+	resp, err := b.send(ctx, func(ctx context.Context) (*http.Request, error) {
+		req, err := http.NewRequestWithContext(ctx, http.MethodDelete, b.cfg.Endpoint, http.NoBody)
+		if err != nil {
+			return nil, err
+		}
+
+		setSessionHeaders(req.Header, session, version)
+
+		return req, nil
+	})
+	if err != nil {
+		b.logf("hep mcp: closing the hepos session failed")
+
+		return
+	}
+
+	drain(resp)
+
+	if resp.StatusCode > 299 && resp.StatusCode != http.StatusMethodNotAllowed &&
+		resp.StatusCode != http.StatusNotFound {
+		b.logf("hep mcp: closing the hepos session: hepos answered HTTP %d", resp.StatusCode)
+	}
+}
+
+func mediaType(resp *http.Response) string {
+	media, _, err := mime.ParseMediaType(resp.Header.Get("Content-Type"))
+	if err != nil {
+		return ""
+	}
+
+	return media
+}
+
+func retryDelay(state *streamState, fallback time.Duration) time.Duration {
+	if state.retry > 0 {
+		return state.retry
+	}
+
+	return fallback
+}
+
+// wait pauses for d, or reports false when ctx ends first.
+func wait(ctx context.Context, d time.Duration) bool {
+	timer := time.NewTimer(d)
+	defer timer.Stop()
+
+	select {
+	case <-timer.C:
+		return true
+	case <-ctx.Done():
+		return false
+	}
+}
+
+// drain reads a little of a body the bridge is done with, so its connection can be reused,
+// and closes it. A failure only costs that reuse.
+func drain(resp *http.Response) {
+	_, copyErr := io.Copy(io.Discard, io.LimitReader(resp.Body, drainLimit))
+	if closeErr := resp.Body.Close(); closeErr != nil || copyErr != nil {
+		return
+	}
+}

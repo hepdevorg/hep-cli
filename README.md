@@ -14,7 +14,7 @@ This is not the CLI of the archived `hepdevorg/hep` proof of concept.
 | Command | What it does |
 |---|---|
 | `hep version [--json]`, `hep --version` | The version, commit and platform of this build |
-| `hep install [product]` | Set up hepos products in your harnesses: without a product, pick them (in a terminal; `--yes` takes every one), then show what is installed. Products: `gateway` |
+| `hep install [product]` | Set up hepos products in your harnesses: without a product, pick them (in a terminal; `--yes` takes every one), then show what is installed. Products: `gateway`, `hepm` |
 | `hep status [--env]` | What hep installed, per product and harness (`--json`: one document keyed by product) |
 | `hep uninstall <product>` | Remove a product and restore what was there before |
 | `hep gateway install [--auth login\|key]` | Configure omp, Claude Code, Codex, OpenCode and Pi to use hepos Gateway (login mode by default) |
@@ -22,6 +22,7 @@ This is not the CLI of the archived `hepdevorg/hep` proof of concept.
 | `hep gateway status` | Each installed harness, its version, its sign-in or key, a `/v1/models` check, and drift |
 | `hep gateway uninstall [--logout]` | Remove hepos Gateway, restore what was there before, and sign out where possible |
 | `hep gateway token --harness <id> --auth login\|key` | Print an access token (login) or the key (key) for a harness's helper; the configuration names which (refuses a terminal) |
+| `hep mcp serve --server hepm` | The stdio MCP server harnesses start for hepos MCP Gateway; adds the stored key to each request |
 
 Every command accepts `--json` for one machine-readable JSON document on stdout; help stays
 text.
@@ -39,7 +40,35 @@ hep status --env qa
 `--make-default`, `--opencode-key-file`) and runs each picked product's installer in turn; a
 product whose changes you decline is skipped and the others go on. `hep install gateway` is
 `hep gateway install`, and `hep uninstall gateway` is `hep gateway uninstall`, flags included.
-With `--json`, name one product.
+With `--json`, name one product. `--key-stdin` is read once and used by every product.
+
+### hepos MCP Gateway (hepm)
+
+```sh
+hep install hepm --env qa --harness omp,claude-code,codex,opencode --yes --key-stdin < key.txt
+hep uninstall hepm --env qa
+```
+
+hepm serves your workspace's third-party MCP servers as one MCP server
+(`https://gw.mcp.qa.hep.dev/` on QA). `hep install hepm` adds it to each harness with an MCP client
+as a stdio server named `hepm-qa` (`hepm` on prod) that runs `hep mcp serve --env qa --server
+hepm` by hep's absolute path:
+
+| Harness | Where |
+|---|---|
+| omp | `<agent dir>/mcp.json` `mcpServers.hepm-qa` (with `cwd` your home, so one process serves every project) |
+| Claude Code | `~/.claude.json` (or `$CLAUDE_CONFIG_DIR/.claude.json`) `mcpServers.hepm-qa`, the user scope |
+| Codex | `$CODEX_HOME/config.toml` `[mcp_servers.hepm-qa]` |
+| OpenCode | `opencode.json` `mcp.hepm-qa` (`"type": "local"`) |
+| Pi (1.5.2 and later) | `<agent dir>/mcp.json` (`~/.pi/agent`, or `$PI_CODING_AGENT_DIR`) `mcpServers.hepm-qa`, as `pi mcp add` writes it |
+
+`hep mcp serve` bridges the harness's MCP messages (stdin and stdout) to
+hepm's Streamable HTTP endpoint and adds your `hep-v1-` key from the credential store (the same
+key as the Gateway's key mode); the key stays in that process's memory and is never in a
+configuration file, an argument or its log, which names only methods and HTTP statuses. The key
+must be one hepm accepts (hepm's console configures each key). Files are backed up and restored
+as for the Gateway; the Gateway's and hepm's values share Codex's `config.toml` and each
+uninstall removes only its own.
 
 ### Exit codes
 
