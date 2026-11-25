@@ -78,8 +78,8 @@ func TestUnsyncedWriteStaysPending(t *testing.T) { //nolint:paralleltest // Repl
 		{File: file, Kind: KindJSON, Path: []string{"apiKeyHelper"}, Value: []byte(`"helper"`), Mode: 0o600},
 	}
 
-	// The backup's sync is the first of the directory; the write's, second.
-	dir := applyFailingSync(t, file, items, 2)
+	// The backup syncs hep's backups directory; the write, the file's.
+	dir := applyFailingSync(t, file, items, 1)
 
 	manifest, err := loadManifest(dir)
 	if err != nil {
@@ -133,7 +133,7 @@ func TestSettleWaitsForSync(t *testing.T) { //nolint:paralleltest // Replaces sy
 	items := []Item{
 		{File: file, Kind: KindJSON, Path: []string{"apiKeyHelper"}, Value: []byte(`"helper"`), Mode: 0o600},
 	}
-	dir := applyFailingSync(t, file, items, 2)
+	dir := applyFailingSync(t, file, items, 1)
 
 	failSync(t, home, 1)
 
@@ -302,8 +302,8 @@ func TestRetryWhileUnsyncedIsRefused(t *testing.T) { //nolint:paralleltest // Re
 	original := "{\n  \"theme\": \"dark\"\n}\n"
 	service, request, settings := claudeService(t, original)
 
-	// The backup's sync is the first of the directory; the write's, second.
-	failSync(t, filepath.Dir(settings), 2)
+	// The backup syncs hep's backups directory; the write, the file's.
+	failSync(t, filepath.Dir(settings), 1)
 
 	if err := locked(t, service, func() error { return service.install(request) }); !errors.Is(err, errNotDurable) {
 		t.Fatalf("install with a failing sync = %v", err)
@@ -357,7 +357,7 @@ func TestSettleChecksTarget(t *testing.T) { //nolint:paralleltest // Replaces sy
 	items := []Item{
 		{File: file, Kind: KindJSON, Path: []string{"apiKeyHelper"}, Value: []byte(`"helper"`), Mode: 0o600},
 	}
-	dir := applyFailingSync(t, file, items, 2)
+	dir := applyFailingSync(t, file, items, 1)
 
 	written, err := os.ReadFile(first) //nolint:gosec // G304: the test's own fixture file.
 	if err != nil {
@@ -398,8 +398,13 @@ func TestBackupCreatedElsewhereIsKept(t *testing.T) { //nolint:paralleltest // R
 	}
 
 	now := time.Now()
-	backup := file + ".hep-backup-" + now.UTC().Format("20060102T150405Z")
 	dir := filepath.Join(t.TempDir(), "hep")
+
+	backup, err := backupName(dir, file, now)
+	if err != nil {
+		t.Fatal(err)
+	}
+
 	other := []byte("someone else's\n")
 
 	// The pending record's save syncs the manifest directory between hep
@@ -437,5 +442,50 @@ func TestBackupCreatedElsewhereIsKept(t *testing.T) { //nolint:paralleltest // R
 	//nolint:gosec // G304: the test's own fixture file.
 	if body, err := os.ReadFile(backup); err != nil || string(body) != string(other) {
 		t.Fatalf("hep deleted or changed a file it did not create: %v", err)
+	}
+}
+
+// TestBackupNameEncodesPath: backups of files with one base name in
+// different directories get distinct names in hep's backups directory, named
+// after the file's base name with any byte that could mislead a terminal
+// replaced.
+func TestBackupNameEncodesPath(t *testing.T) {
+	t.Parallel()
+
+	home, dir := t.TempDir(), filepath.Join(t.TempDir(), "hep")
+	now := time.Now()
+
+	user, err := backupName(dir, filepath.Join(home, ".claude", "settings.json"), now)
+	if err != nil {
+		t.Fatal(err)
+	}
+
+	project, err := backupName(dir, filepath.Join(home, "project", ".claude", "settings.json"), now)
+	if err != nil {
+		t.Fatal(err)
+	}
+
+	odd, err := backupName(dir, filepath.Join(home, "set\x1b[2Jtings\n.json"), now)
+	if err != nil {
+		t.Fatal(err)
+	}
+
+	for _, name := range []string{user, project, odd} {
+		if filepath.Dir(name) != backupDir(dir) {
+			t.Fatalf("%q is not in %s", name, backupDir(dir))
+		}
+	}
+
+	if user == project || !strings.Contains(user, "-settings.json-") {
+		t.Fatalf("backup names %q and %q", user, project)
+	}
+
+	if !strings.Contains(odd, "-set__2Jtings_.json-") {
+		t.Fatalf("backup name %q", odd)
+	}
+
+	info, err := os.Lstat(backupDir(dir))
+	if err != nil || info.Mode().Perm() != 0o700 {
+		t.Fatalf("%s is not mode 0700", backupDir(dir))
 	}
 }

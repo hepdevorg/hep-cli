@@ -280,9 +280,19 @@ func makeDirs(dir string) ([]string, error) {
 	return missing, nil
 }
 
-// backupName is a free name for a backup of path taken at now.
-func backupName(path string, now time.Time) (string, error) {
-	base := path + ".hep-backup-" + now.UTC().Format("20060102T150405Z")
+// backupName is a free name in hep's backups directory (under dir) for a
+// backup of path taken at now: the hash of path, so backups of files with one
+// name in different directories never collide, then path's base name for
+// people, then the time.
+func backupName(dir, path string, now time.Time) (string, error) {
+	backups := backupDir(dir)
+	if err := privateDir(backups); err != nil {
+		return "", err
+	}
+
+	sum := sha256.Sum256([]byte(path))
+	base := filepath.Join(backups,
+		hex.EncodeToString(sum[:8])+"-"+safeName(filepath.Base(path))+"-"+now.UTC().Format("20060102T150405Z"))
 	name := base
 
 	for n := 2; ; n++ {
@@ -294,6 +304,25 @@ func backupName(path string, now time.Time) (string, error) {
 
 		name = base + "-" + strconv.Itoa(n)
 	}
+}
+
+// maxNameBytes bounds the base name a backup's name keeps.
+const maxNameBytes = 64
+
+// safeName is name cut to maxNameBytes with every byte but letters, digits,
+// '.', '_' and '-' replaced by '_', so a backup's name prints as is.
+func safeName(name string) string {
+	safe := []byte(name[:min(len(name), maxNameBytes)])
+
+	for i, c := range safe {
+		switch {
+		case 'a' <= c && c <= 'z', 'A' <= c && c <= 'Z', '0' <= c && c <= '9', c == '.', c == '_', c == '-':
+		default:
+			safe[i] = '_'
+		}
+	}
+
+	return string(safe)
 }
 
 // errBackupChanged is a backup that is no longer what hep backed up.
@@ -339,11 +368,11 @@ func readBackup(path, hash string) (content []byte, info fs.FileInfo, resultErr 
 	return content, info, nil
 }
 
-// writeBackup durably creates the new file path (never replacing one) with
-// content.
-func writeBackup(path string, content []byte, mode fs.FileMode) (resultErr error) {
-	//nolint:gosec // G304: a new file next to the harness file it backs up.
-	file, err := os.OpenFile(path, os.O_WRONLY|os.O_CREATE|os.O_EXCL, mode)
+// writeBackup durably creates the new mode-0600 file path (never replacing
+// one, nor following a symlink) with content.
+func writeBackup(path string, content []byte) (resultErr error) {
+	//nolint:gosec // G304: a new file in hep's private backups directory.
+	file, err := os.OpenFile(path, os.O_WRONLY|os.O_CREATE|os.O_EXCL|syscall.O_NOFOLLOW|syscall.O_CLOEXEC, 0o600)
 	if err != nil {
 		return err
 	}

@@ -10,6 +10,7 @@ import (
 	"net/http/httptest"
 	"os"
 	"path/filepath"
+	"slices"
 	"strings"
 	"sync/atomic"
 	"syscall"
@@ -77,6 +78,9 @@ type fixture struct {
 	onRingGet func()
 	// readSecret is the terminal's no-echo prompt; nil has none.
 	readSecret func(prompt string) ([]byte, error)
+	// cwd replaces the working directory (relative to home) when set; it
+	// defaults to "project".
+	cwd string
 }
 
 const modelList = `{"data":[
@@ -167,7 +171,13 @@ func (f *fixture) run(stdin string, args ...string) (stdout, stderr string, code
 		Terminal:   func(any) bool { return f.terminal },
 		Executable: func() (string, error) { return "/opt/hep/bin/hep", nil },
 		ReadSecret: f.readSecret,
-		Getwd:      func() (string, error) { return filepath.Join(f.home, "project"), nil },
+		Getwd: func() (string, error) {
+			if f.cwd != "" {
+				return f.path(f.cwd), nil
+			}
+
+			return f.path("project"), nil
+		},
 		Gateway: &cli.GatewayHooks{
 			Profile: func(name string) (gateway.Profile, error) {
 				profile, err := gateway.LookupProfile(name)
@@ -482,7 +492,7 @@ func (f *fixture) conflictAndForce(hc harnessCase) {
 
 // uninstallRestores requires every file as it was before the install. Only
 // after a person edited a file between hep's writes (edited) is the restore
-// not byte for byte, so its backup stays next to it.
+// not byte for byte, so its backup stays in hep's backups directory.
 func (f *fixture) uninstallRestores(hc harnessCase, before map[string]string, edited bool) {
 	t := f.t
 	t.Helper()
@@ -495,9 +505,11 @@ func (f *fixture) uninstallRestores(hc harnessCase, before map[string]string, ed
 	after := f.snapshot()
 	// hep's manifest stays under ~/.config/hep; everything else must be
 	// exactly as before.
+	backups := f.backups(hc.edited)
+
 	for rel := range after {
 		manifest := rel == ".config/hep/gateway/install.json"
-		backup := edited && strings.HasPrefix(rel, hc.edited+".hep-backup-")
+		backup := edited && slices.Contains(backups, rel)
 
 		if manifest || backup {
 			delete(after, rel)
@@ -822,26 +834,230 @@ func TestGatewayConfirmReadError(t *testing.T) {
 	}
 }
 
-// TestGatewayClaudeProjectSymlink refuses a project settings file that
-// resolves outside the project (a cloned repository's symlink).
+// TestGatewayClaudeProjectSymlink refuses a project settings file, or its
+// .claude directory, that is a symlink at all: one to the tracked
+// .claude/settings.json stays inside the project but would publish hep's
+// settings, and one outside it would edit the person's own.
 func TestGatewayClaudeProjectSymlink(t *testing.T) {
 	t.Parallel()
 
+	const tracked = "{\n  \"theme\": \"dark\"\n}\n"
+
+	for _, link := range []string{"outside", "tracked", "directory"} {
+		f := newFixture(t)
+		f.write(".claude/settings.json", tracked)
+
+		var target, linkPath, watched string
+
+		switch link {
+		case "outside":
+			target, linkPath, watched = f.path(".claude/settings.json"), "project/.claude/settings.local.json",
+				".claude/settings.json"
+		case "tracked":
+			f.write("project/.claude/settings.json", tracked)
+
+			target, linkPath, watched = "settings.json", "project/.claude/settings.local.json",
+				"project/.claude/settings.json"
+		case "directory":
+			f.write("project/shared/settings.local.json", tracked)
+
+			target, linkPath, watched = "shared", "project/.claude", "project/shared/settings.local.json"
+		}
+
+		if err := os.MkdirAll(filepath.Dir(f.path(linkPath)), 0o700); err != nil {
+			t.Fatal(err)
+		}
+
+		if err := os.Symlink(target, f.path(linkPath)); err != nil {
+			t.Fatal(err)
+		}
+
+		_, stderr, code := f.run(testKey, "gateway", "install", "--yes", "--key-stdin", "--harness", "claude-code",
+			"--scope", "project")
+
+		backups, err := os.ReadDir(f.path(backupsDir))
+		if err != nil && !errors.Is(err, fs.ErrNotExist) {
+			t.Fatal(err)
+		}
+
+		if code != int(exit.Blocked) || !strings.Contains(stderr, "symlink") || f.read(watched) != tracked ||
+			len(backups) != 0 || f.keyStored() {
+			t.Fatalf("%s: project install through a symlink = %d, %q", link, code, stderr)
+		}
+	}
+}
+
+// TestGatewayClaudeProjectBackupOutsideProject: --scope project leaves
+// nothing in the project but settings.local.json (Claude Code's gitignore
+// rule covers no backup next to it): the backup goes to hep's private
+// backups directory, and uninstall restores the file byte for byte.
+func TestGatewayClaudeProjectBackupOutsideProject(t *testing.T) {
+	t.Parallel()
+
+	const local = "project/.claude/settings.local.json"
+
 	f := newFixture(t)
-	f.write(".claude/settings.json", "{}\n")
+	original := "{\n  // mine\n  \"theme\": \"dark\"\n}\n"
+	f.write(local, original)
+	f.chmod(f.path(local), 0o644)
 
-	if err := os.MkdirAll(f.path("project/.claude"), 0o700); err != nil {
-		t.Fatal(err)
+	before := f.snapshot()
+
+	f.mustRun(testKey, "gateway", "install", "--yes", "--key-stdin", "--harness", "claude-code", "--scope", "project")
+
+	if entries, err := os.ReadDir(f.path("project/.claude")); err != nil || len(entries) != 1 {
+		t.Fatalf("project install left %v in .claude (%v)", entries, err)
 	}
 
-	if err := os.Symlink(f.path(".claude/settings.json"), f.path("project/.claude/settings.local.json")); err != nil {
-		t.Fatal(err)
+	for rel := range f.snapshot() {
+		if strings.HasPrefix(rel, "project/") && rel != local {
+			t.Fatalf("project install left %s in the project", rel)
+		}
 	}
 
-	_, stderr, code := f.run(testKey, "gateway", "install", "--yes", "--key-stdin", "--harness", "claude-code",
-		"--scope", "project")
-	if code != int(exit.Blocked) || f.read(".claude/settings.json") != "{}\n" {
-		t.Fatalf("project install through a symlink = %d, %q", code, stderr)
+	backups := f.backups(local)
+	if len(backups) != 1 || f.read(backups[0]) != original {
+		t.Fatalf("project install backed up %q", backups)
+	}
+
+	for path, want := range map[string]os.FileMode{f.path(backupsDir): 0o700, f.path(backups[0]): 0o600} {
+		info, err := os.Lstat(path)
+		if err != nil || info.Mode().Perm() != want {
+			t.Fatalf("%s is not mode %o", path, want)
+		}
+	}
+
+	f.mustRun("", "gateway", "uninstall", "--yes")
+
+	assertSame(t, before, withoutManifest(f.snapshot()), "project uninstall")
+
+	if info, err := os.Stat(f.path(local)); err != nil || info.Mode().Perm() != 0o644 {
+		t.Fatal("project uninstall did not restore the file's mode")
+	}
+}
+
+// TestGatewayProjectRefusesConfigInProject: --scope project refuses while
+// hep's configuration directory (XDG_CONFIG_HOME/hep, which holds the
+// manifest and backups) resolves inside the project, directly or through a
+// symlinked ancestor, before writing anything.
+func TestGatewayProjectRefusesConfigInProject(t *testing.T) {
+	t.Parallel()
+
+	for _, via := range []string{"symlink", "direct"} {
+		f := newFixture(t)
+		f.write("project/.claude/settings.local.json", "{}\n")
+
+		configHome := f.path("project/.config")
+
+		if via == "symlink" {
+			// Outside home, which the fixture snapshots file by file.
+			alias := filepath.Join(t.TempDir(), "alias")
+			if err := os.Symlink(f.path("project"), alias); err != nil {
+				t.Fatal(err)
+			}
+
+			configHome = filepath.Join(alias, "state", "config")
+		}
+
+		f.env = config.Source{"XDG_CONFIG_HOME": configHome}
+		before := f.snapshot()
+
+		_, stderr, code := f.run(testKey, "gateway", "install", "--yes", "--key-stdin", "--harness", "claude-code",
+			"--scope", "project")
+		if code != int(exit.Blocked) || !strings.Contains(stderr, filepath.Join(configHome, "hep")) || f.keyStored() {
+			t.Fatalf("%s: project install with its config inside the project = %d, %q", via, code, stderr)
+		}
+
+		assertSame(t, before, f.snapshot(), via+": refused project install")
+
+		entries, err := os.ReadDir(f.path("project"))
+		if err != nil || len(entries) != 1 {
+			t.Fatalf("%s: refused project install left %v in the project (%v)", via, entries, err)
+		}
+	}
+}
+
+// TestGatewayProjectRefusesConfigInWorktree: from a subdirectory of a Git
+// worktree (a .git directory, or a linked worktree's .git file), --scope
+// project refuses a configuration directory anywhere in that worktree.
+func TestGatewayProjectRefusesConfigInWorktree(t *testing.T) {
+	t.Parallel()
+
+	for _, git := range []string{"directory", "file"} {
+		f := newFixture(t)
+		f.write("repo/sub/.claude/settings.local.json", "{}\n")
+
+		if git == "directory" {
+			f.write("repo/.git/HEAD", "ref: refs/heads/main\n")
+		} else {
+			f.write("repo/.git", "gitdir: /elsewhere/.git/worktrees/repo\n")
+		}
+
+		f.cwd = "repo/sub"
+		f.env = config.Source{"XDG_CONFIG_HOME": f.path("repo/.config")}
+		before := f.snapshot()
+
+		_, stderr, code := f.run(testKey, "gateway", "install", "--yes", "--key-stdin", "--harness", "claude-code",
+			"--scope", "project")
+		if code != int(exit.Blocked) || !strings.Contains(stderr, f.path("repo/.config/hep")) || f.keyStored() {
+			t.Fatalf("%s: project install with its config in the worktree = %d, %q", git, code, stderr)
+		}
+
+		assertSame(t, before, f.snapshot(), git+": refused project install")
+
+		if f.exists("repo/.config") {
+			t.Fatalf("%s: refused project install created repo/.config", git)
+		}
+	}
+}
+
+// TestGatewayBackupsDirIsPrivate: hep repairs a loose backups directory and
+// refuses one that is a symlink before changing any harness file.
+func TestGatewayBackupsDirIsPrivate(t *testing.T) {
+	t.Parallel()
+
+	for _, unsafe := range []string{"mode", "symlink"} {
+		f := newFixture(t)
+		f.write(claudeSettings, "{\n  \"theme\": \"dark\"\n}\n")
+
+		switch unsafe {
+		case "mode":
+			if err := os.MkdirAll(f.path(backupsDir), 0o700); err != nil {
+				t.Fatal(err)
+			}
+
+			f.chmod(f.path(backupsDir), 0o755)
+		case "symlink":
+			if err := os.MkdirAll(f.path("project"), 0o700); err != nil {
+				t.Fatal(err)
+			}
+
+			if err := os.MkdirAll(f.path(".config/hep/gateway"), 0o700); err != nil {
+				t.Fatal(err)
+			}
+
+			if err := os.Symlink(f.path("project"), f.path(backupsDir)); err != nil {
+				t.Fatal(err)
+			}
+		}
+
+		before := f.read(claudeSettings)
+
+		_, stderr, code := f.run(testKey, "gateway", "install", "--yes", "--key-stdin", "--harness", "claude-code")
+
+		switch unsafe {
+		case "mode":
+			info, err := os.Stat(f.path(backupsDir))
+			if code != 0 || err != nil || info.Mode().Perm() != 0o700 || len(f.backups(claudeSettings)) != 1 {
+				t.Fatalf("install over a loose backups directory = %d, %q", code, stderr)
+			}
+		case "symlink":
+			entries, err := os.ReadDir(f.path("project"))
+			if code != int(exit.Blocked) || !strings.Contains(stderr, "backups") || err != nil || len(entries) != 0 ||
+				f.read(claudeSettings) != before {
+				t.Fatalf("install through a symlinked backups directory = %d, %q", code, stderr)
+			}
+		}
 	}
 }
 

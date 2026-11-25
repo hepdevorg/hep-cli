@@ -396,9 +396,10 @@ func reasons(model Model) bool {
 
 func claudeSettings(in PlanInput) (string, error) {
 	if in.Scope == ScopeProject {
-		file := filepath.Join(in.Cwd, ".claude", "settings.local.json")
+		dir := filepath.Join(in.Cwd, ".claude")
+		file := filepath.Join(dir, "settings.local.json")
 
-		return file, insideDir(in.Cwd, file)
+		return file, noSymlinks(dir, file)
 	}
 
 	dir, err := dirVar(in, "CLAUDE_CONFIG_DIR")
@@ -409,54 +410,26 @@ func claudeSettings(in PlanInput) (string, error) {
 	return filepath.Join(in.Home, ".claude", "settings.json"), nil
 }
 
-// insideDir refuses a file that resolves, through symlinks, outside root: a
-// cloned repository could point its project settings at the user's own.
-func insideDir(root, file string) error {
-	realRoot, err := resolveExisting(root)
-	if err != nil {
-		return err
-	}
+// noSymlinks refuses paths that are symlinks (missing ones are fine): a
+// cloned repository could point its project's local settings at the user's
+// own, or at its tracked .claude/settings.json, which would publish them.
+func noSymlinks(paths ...string) error {
+	for _, path := range paths {
+		info, err := os.Lstat(path)
+		if errors.Is(err, fs.ErrNotExist) {
+			continue
+		}
 
-	realFile, err := resolveExisting(file)
-	if err != nil {
-		return err
-	}
+		if err != nil {
+			return err
+		}
 
-	if rel, err := filepath.Rel(realRoot, realFile); err != nil || rel == ".." ||
-		strings.HasPrefix(rel, ".."+string(filepath.Separator)) {
-		return exit.New(exit.Blocked, file+" resolves outside "+root+" (a symlink); hep will not edit it")
+		if info.Mode()&fs.ModeSymlink != 0 {
+			return exit.New(exit.Blocked, path+" is a symlink; hep will not edit project settings through one")
+		}
 	}
 
 	return nil
-}
-
-// resolveExisting follows the symlinks of path's existing part; the missing
-// rest is appended as is.
-func resolveExisting(path string) (string, error) {
-	resolved, err := filepath.EvalSymlinks(path)
-	if err == nil {
-		return resolved, nil
-	}
-
-	if !errors.Is(err, fs.ErrNotExist) {
-		return "", err
-	}
-
-	if _, lerr := os.Lstat(path); lerr == nil {
-		return "", exit.New(exit.Blocked, path+" is a dangling symlink")
-	}
-
-	parent := filepath.Dir(path)
-	if parent == path {
-		return path, nil
-	}
-
-	dir, err := resolveExisting(parent)
-	if err != nil {
-		return "", err
-	}
-
-	return filepath.Join(dir, filepath.Base(path)), nil
 }
 
 func planClaude(in PlanInput) ([]Item, error) {

@@ -195,6 +195,12 @@ func runInstall(ctx context.Context, env *Env, cmd *cobra.Command, flags install
 		return err
 	}
 
+	if flags.scope == gateway.ScopeProject {
+		if err = run.service.CheckProjectScope(); err != nil {
+			return err
+		}
+	}
+
 	selected, detected, err := run.selectHarnesses(ctx, flags)
 	if err != nil {
 		return err
