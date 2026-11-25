@@ -585,7 +585,7 @@ func TestApprovalsCaptureReportsTheBundleItWrote(t *testing.T) {
 	t.Parallel()
 
 	f := newApprovalsFixture(t)
-	written, elsewhere, alias := filepath.Join(f.home, "written"), filepath.Join(f.home, "elsewhere"),
+	written, elsewhere, alias := filepath.Join(f.home, "written dir"), filepath.Join(f.home, "elsewhere"),
 		filepath.Join(f.home, "alias")
 
 	for _, dir := range []string{written, elsewhere} {
@@ -610,7 +610,14 @@ func TestApprovalsCaptureReportsTheBundleItWrote(t *testing.T) {
 		t.Fatalf("capture: exit %d, %s", code, stderr)
 	}
 
-	if want := "Bundle: " + filepath.Join(written, "bundle") + "\n"; !strings.Contains(stdout, want) {
+	resolved, err := filepath.EvalSymlinks(written)
+	if err != nil {
+		t.Fatal(err)
+	}
+
+	bundle := filepath.Join(resolved, "bundle")
+	if want := "Bundle: " + bundle + "\nNext: hep approvals propose '" + bundle + "'\n"; !strings.Contains(stdout,
+		want) {
 		t.Errorf("stdout %q; want %q", stdout, want)
 	}
 

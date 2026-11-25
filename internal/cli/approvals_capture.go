@@ -19,6 +19,7 @@ import (
 	"github.com/hepdevorg/hep-cli/internal/approvals"
 	"github.com/hepdevorg/hep-cli/internal/capture"
 	"github.com/hepdevorg/hep-cli/internal/exit"
+	"github.com/hepdevorg/hep-cli/internal/gateway"
 	"github.com/hepdevorg/hep-cli/internal/version"
 )
 
@@ -446,7 +447,7 @@ func (r *approvalsRun) printCapture(report captureReport) error {
 
 	_, err := fmt.Fprintf(r.out(), "Captured %s at %s: %d captures, %d mockups\nRevision: %s\nBundle: %s\n"+
 		"Next: hep approvals propose %s\n", report.ProposalID, report.Commit, report.Captures, report.Mockups,
-		report.Revision, report.Bundle, report.Bundle)
+		report.Revision, report.Bundle, gateway.ShellQuote(report.Bundle))
 
 	return err
 }

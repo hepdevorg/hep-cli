@@ -146,7 +146,7 @@ func HepCommand(source config.Source, self string) (shell, path string, warnings
 		return "", "", nil, err
 	}
 
-	return shellQuote(self), self, warnings, nil
+	return ShellQuote(self), self, warnings, nil
 }
 
 // checkSelf refuses a hep executable (symlinks resolved) that another local
@@ -268,7 +268,8 @@ func within(path, dir string) bool {
 
 var shellSafe = regexp.MustCompile(`^[A-Za-z0-9_./+-]+$`)
 
-func shellQuote(value string) string {
+// ShellQuote is value as one POSIX shell word.
+func ShellQuote(value string) string {
 	if shellSafe.MatchString(value) {
 		return value
 	}
