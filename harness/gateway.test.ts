@@ -353,6 +353,15 @@ test("hostTokens makes every harness refresh refreshLeadMs before the access tok
   assert.ok(Number.isSafeInteger(hostTokens({ ...tokens, expires: now + 60_001 }, 300_000, now, true).expires));
 });
 
+test("a sign-in cancelled before it starts never starts issuer discovery", async () => {
+  const { fake, client } = setup();
+  const aborted = new AbortController();
+
+  aborted.abort();
+  await rejects(client.startDeviceLogin(aborted.signal), "cancelled");
+  assert.equal(fake.calls.length, 0);
+});
+
 test("a cancelled sign-in does not cancel another one sharing issuer discovery", async () => {
   const { fake, client } = setup();
   const release = Promise.withResolvers<void>();

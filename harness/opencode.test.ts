@@ -7,16 +7,18 @@ import { pathToFileURL } from "node:url";
 
 import type { Credential, Model, Plugin } from "@opencode/plugin";
 
-import { createGateway, type Gateway, refreshLeadMs } from "./gateway.ts";
+import { createGateway, type Gateway, type GatewayModel, refreshLeadMs } from "./gateway.ts";
 import type { SetupOptions } from "./opencode.ts";
 import { FakeService, fakeClock, gateway, install, issuer, jwt, testProfile } from "./testkit.ts";
 
 // The plugin reads profile.json beside itself when it loads (its ID names the
 // provider), so the tests drive an installed copy, as OpenCode does.
 const installed = await install("opencode.ts", testProfile({ harness: "opencode", client_id: "hepg-opencode" }));
-const { setup } = (await import(pathToFileURL(join(installed, "index.ts")).href)) as {
+const { setup, openCodeModel } = (await import(pathToFileURL(join(installed, "index.ts")).href)) as {
   setup: (ctx: Plugin.Context, gateway: Gateway, options?: SetupOptions) => Promise<() => void>;
+  openCodeModel: (gateway: Gateway, model: GatewayModel) => Model.Info;
 };
+const testGateway = createGateway(testProfile({ harness: "opencode", client_id: "hepg-opencode" }));
 
 type IntegrationEditor = Parameters<Parameters<Plugin.Context["integration"]["transform"]>[0]>[0];
 type ProviderEditor = Parameters<Parameters<Plugin.Context["provider"]["transform"]>[0]>[0];
@@ -533,6 +535,7 @@ test("reasoning levels other than none become variants on each wire", async () =
 
   assert.deepEqual(variants, {
     claude: [
+      { id: "none", settings: { thinking: { type: "disabled" } } },
       { id: "low", settings: { thinking: { type: "adaptive", display: "summarized" }, effort: "low" } },
       { id: "high", settings: { thinking: { type: "adaptive", display: "summarized" }, effort: "high" } },
     ],
@@ -543,4 +546,44 @@ test("reasoning levels other than none become variants on each wire", async () =
     plain: [],
   });
   stop();
+});
+
+test("Messages variants follow OpenCode 2.1.3's own per-model thinking rule", async () => {
+  const variants = (id: string, levels: string[]) =>
+    openCodeModel(testGateway, {
+      id,
+      name: id,
+      contextLength: 200_000,
+      endpointTypes: ["anthropic"],
+      reasoningLevels: levels,
+      wire: "anthropic-messages",
+      reasoning: true,
+    }).variants;
+  const effort = ["low", "high"];
+
+  // Opus 4.5: manual thinking with a budget, plus the effort.
+  assert.deepEqual(variants("claude-opus-4.5", effort), [
+    { id: "low", settings: { thinking: { type: "enabled", budgetTokens: 16_000 }, effort: "low" } },
+    { id: "high", settings: { thinking: { type: "enabled", budgetTokens: 16_000 }, effort: "high" } },
+  ]);
+  // Other manual-thinking models (3.7, 4.x before 4.6): budget variants only.
+  for (const id of ["anthropic/claude-sonnet-4.5", "claude-3-7-sonnet", "claude-haiku-4-5"]) {
+    assert.deepEqual(
+      variants(id, effort),
+      [
+        { id: "high", settings: { thinking: { type: "enabled", budgetTokens: 8192 } } },
+        { id: "max", settings: { thinking: { type: "enabled", budgetTokens: 16_383 } } },
+      ],
+      id,
+    );
+  }
+  // Opus 5.5 and other current models: adaptive thinking with the effort; none disables it.
+  assert.deepEqual(variants("claude-opus-5.5", ["none", "high"]), [
+    { id: "none", settings: { thinking: { type: "disabled" } } },
+    { id: "high", settings: { thinking: { type: "adaptive", display: "summarized" }, effort: "high" } },
+  ]);
+  // Models that always think have no "none".
+  assert.deepEqual(variants("claude-mythos-1", ["none", "high"]), [
+    { id: "high", settings: { thinking: { type: "adaptive", display: "summarized" }, effort: "high" } },
+  ]);
 });

@@ -478,6 +478,9 @@ export function createGateway(profile: Profile, options: GatewayOptions = {}): G
   // so cancelling one sign-in never fails another, and only a completed
   // discovery stays cached.
   function discover(signal?: AbortSignal): Promise<Discovery> {
+    // A caller already cancelled never starts (or joins) discovery.
+    if (signal?.aborted) return Promise.reject(cancelled());
+
     discovered ??= (async () => {
       const url = new URL("/.well-known/openid-configuration", profile.issuer);
       const reply = await call(url, { headers: { Accept: "application/json" } }, tokenBodyLimit);
@@ -522,7 +525,6 @@ export function createGateway(profile: Profile, options: GatewayOptions = {}): G
     });
 
     if (signal === undefined) return discovered;
-    if (signal.aborted) return Promise.reject(cancelled());
 
     const { promise, reject } = Promise.withResolvers<never>();
     const abort = () => reject(cancelled());

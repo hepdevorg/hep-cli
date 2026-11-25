@@ -20,6 +20,8 @@ import {
 
 // The harness view lists no output limit; this is hep's OpenCode limit.
 const outputLimit = 16_384;
+// OpenCode's ANTHROPIC_OUTPUT_TOKEN_MAX (packages/core/src/variant.ts).
+const anthropicOutputTokenMax = 32_000;
 const defaultContext = 128_000;
 const methodID = "device";
 // OpenCode refreshes a credential once `expires` is less than 5 minutes away
@@ -288,12 +290,14 @@ export function openCodeProvider(gateway: Gateway): Provider.Info {
 /**
  * One OpenCode model. Messages-only models use OpenCode's Anthropic-compatible
  * package, which appends /messages to the same `<gateway>/v1` base and sends
- * the access token as a bearer token. Each reasoning level other than `none`
- * is a variant: Chat Completions' reasoningEffort, Messages' effort.
+ * the access token as a bearer token. Reasoning levels become variants:
+ * Chat Completions' reasoningEffort (levels other than `none`), Messages' per
+ * messagesVariants.
  */
 export function openCodeModel(gateway: Gateway, model: GatewayModel): Model.Info {
   const id = model.id as Model.ID;
   const context = model.contextLength ?? defaultContext;
+  const output = Math.min(outputLimit, context);
   const messages = model.wire === "anthropic-messages";
 
   return {
@@ -303,21 +307,77 @@ export function openCodeModel(gateway: Gateway, model: GatewayModel): Model.Info
     name: model.name,
     ...(messages ? { package: "@opencode/ai/providers/anthropic-compatible" } : {}),
     capabilities: { tools: true, input: ["text"], output: ["text"] },
-    variants: model.reasoningLevels
-      .filter((level) => level !== "none")
-      .map((level) => ({
-        id: level as Model.Info["variants"][number]["id"],
-        // As OpenCode 2.1.3's own variants (packages/core/src/variant.ts
-        // anthropicMessages, openaiChat): Messages takes adaptive thinking
-        // plus effort, Chat Completions reasoningEffort.
-        settings: messages
-          ? { thinking: { type: "adaptive", display: "summarized" }, effort: level }
-          : { reasoningEffort: level },
-      })),
+    variants: messages
+      ? messagesVariants(model, output)
+      : model.reasoningLevels
+          .filter((level) => level !== "none")
+          .map((level) => variant(level, { reasoningEffort: level })),
     time: { released: 0 },
     cost: [],
     status: "active",
     enabled: true,
-    limit: { context, output: Math.min(outputLimit, context) },
+    limit: { context, output },
   };
+}
+
+type Variant = Model.Info["variants"][number];
+
+function variant(id: string, settings: Record<string, unknown>): Variant {
+  return { id: id as Variant["id"], settings };
+}
+
+// claudeInfo is OpenCode 2.1.3's (packages/core/src/variant.ts), on the
+// gateway's model ID: the family and version, whether the model needs manual
+// thinking (budget_tokens: 3.7 and 4.x before 4.6) and whether it always thinks.
+function claudeInfo(id: string) {
+  const familyFirst = /(?:claude-)?(opus|sonnet|haiku|fable|mythos)-(\d+)(?:[.-](\d+))?/i.exec(id);
+  const versionFirst = /claude-(\d+)(?:[.-](\d+))?-(opus|sonnet|haiku|fable|mythos)/i.exec(id);
+  const family = (familyFirst?.[1] ?? versionFirst?.[3])?.toLowerCase();
+  const major = Number(familyFirst?.[2] ?? versionFirst?.[1]);
+  const minor = Number(familyFirst?.[3] ?? versionFirst?.[2] ?? 0);
+
+  return {
+    opus45: family === "opus" && major === 4 && minor === 5,
+    manual: (major === 3 && minor === 7) || (major === 4 && minor < 6),
+    always: family === "fable" || family === "mythos" || id.toLowerCase().includes("mythos-preview"),
+  };
+}
+
+/**
+ * Messages variants exactly as OpenCode 2.1.3's anthropicMessages builds them
+ * for effort support (packages/core/src/variant.ts), with the gateway's
+ * reasoning levels as the efforts: manual-thinking models other than Opus 4.5
+ * get budget_tokens variants (high, max; Anthropic refuses adaptive thinking
+ * there); Opus 4.5 a 16k thinking budget plus the effort; the rest adaptive
+ * thinking plus the effort. `none` disables thinking, except on models that
+ * always think.
+ */
+function messagesVariants(model: GatewayModel, output: number): Variant[] {
+  if (model.reasoningLevels.length === 0) return [];
+
+  const info = claudeInfo(model.id);
+
+  if (info.manual && !info.opus45) {
+    const maximum = Math.min(anthropicOutputTokenMax - 1, output - 1);
+    if (maximum <= 0) return [];
+
+    const high = Math.min(Math.max(1024, Math.floor((maximum + 1) / 2)), maximum);
+
+    return [
+      variant("high", { thinking: { type: "enabled", budgetTokens: high } }),
+      variant("max", { thinking: { type: "enabled", budgetTokens: maximum } }),
+    ];
+  }
+
+  const budget = Math.min(16_000, output - 1);
+
+  if (info.opus45 && budget < 1024) return [];
+
+  const thinking = info.opus45 ? { type: "enabled", budgetTokens: budget } : { type: "adaptive", display: "summarized" };
+
+  return model.reasoningLevels
+    .filter((level) => !info.always || level !== "none")
+    .map((level) =>
+      level === "none" ? variant(level, { thinking: { type: "disabled" } }) : variant(level, { thinking, effort: level }),
+    );
 }
