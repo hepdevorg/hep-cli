@@ -9,8 +9,10 @@ import (
 	"net/http"
 	"net/http/httptest"
 	"os"
+	"os/user"
 	"path/filepath"
 	"slices"
+	"strconv"
 	"strings"
 	"sync/atomic"
 	"syscall"
@@ -81,6 +83,8 @@ type fixture struct {
 	// cwd replaces the working directory (relative to home) when set; it
 	// defaults to "project".
 	cwd string
+	// self is the hep executable the commands run as.
+	self string
 }
 
 const modelList = `{"data":[
@@ -122,23 +126,64 @@ func newFixture(t *testing.T) *fixture {
 	}))
 	t.Cleanup(f.gateway.Close)
 
-	bin := filepath.Join(f.home, "bin")
-	if err := os.MkdirAll(bin, 0o700); err != nil {
+	for _, name := range []string{"omp", "claude", "codex", "opencode", "pi"} {
+		writeExecutable(t, filepath.Join(f.home, "bin", name))
+	}
+
+	// hep itself: in directories only the test user can write (t.TempDir is
+	// below the shared system temp directory), and as "hep" on PATH, which
+	// harness settings still name by its absolute path.
+	f.self = filepath.Join(privateDir(t), "opt", "hep", "bin", "hep")
+	writeExecutable(t, f.self)
+
+	if err := os.Symlink(f.self, filepath.Join(f.home, "bin", "hep")); err != nil {
 		t.Fatal(err)
 	}
 
-	for _, name := range []string{"omp", "claude", "codex", "opencode", "pi"} {
-		//nolint:gosec // G306: a fake harness executable.
-		if err := os.WriteFile(
-			filepath.Join(bin, name),
-			[]byte("#!/bin/sh\n"),
-			0o700,
-		); err != nil {
-			t.Fatal(err)
-		}
+	return f
+}
+
+// privateDir is a new mode-0700 directory below the user cache directory,
+// removed when the test ends.
+func privateDir(t *testing.T) string {
+	t.Helper()
+
+	base, err := os.UserCacheDir() //nolint:forbidigo // a real directory no other user can write.
+	if err != nil {
+		t.Fatal(err)
 	}
 
-	return f
+	if err = os.MkdirAll(base, 0o700); err != nil {
+		t.Fatal(err)
+	}
+
+	dir, err := os.MkdirTemp(base, "hep-cli-test-")
+	if err != nil {
+		t.Fatal(err)
+	}
+
+	t.Cleanup(func() {
+		if err := os.RemoveAll(dir); err != nil {
+			t.Error(err)
+		}
+	})
+
+	return dir
+}
+
+// writeExecutable writes a fake program at path, creating its directories
+// mode 0700.
+func writeExecutable(t *testing.T, path string) {
+	t.Helper()
+
+	if err := os.MkdirAll(filepath.Dir(path), 0o700); err != nil {
+		t.Fatal(err)
+	}
+
+	//nolint:gosec // G306: a fake executable.
+	if err := os.WriteFile(path, []byte("#!/bin/sh\n"), 0o700); err != nil {
+		t.Fatal(err)
+	}
 }
 
 // codexBundled is `codex debug models --bundled`, after a stderr line.
@@ -169,7 +214,7 @@ func (f *fixture) run(stdin string, args ...string) (stdout, stderr string, code
 		Source:     f.source(),
 		Keyring:    f.ring,
 		Terminal:   func(any) bool { return f.terminal },
-		Executable: func() (string, error) { return "/opt/hep/bin/hep", nil },
+		Executable: func() (string, error) { return f.self, nil },
 		ReadSecret: f.readSecret,
 		Getwd: func() (string, error) {
 			if f.cwd != "" {
@@ -204,6 +249,7 @@ func (f *fixture) run(stdin string, args ...string) (stdout, stderr string, code
 func (f *fixture) source() config.Source {
 	source := config.Source{
 		"HOME": f.home, "PATH": filepath.Join(f.home, "bin"), "XDG_CONFIG_HOME": filepath.Join(f.home, ".config"),
+		"TMPDIR": f.path("tmp"),
 	}
 	for name, value := range f.env {
 		source[name] = value
@@ -270,7 +316,7 @@ func (f *fixture) snapshot() map[string]string {
 
 // harnessCase is one harness: its user's existing configuration, the files
 // hep writes, one managed value a user can edit, and what the install must
-// contain.
+// contain ({hep} standing for the fixture's hep executable).
 type harnessCase struct {
 	edit func(body string) string
 	// flags are what every install of the harness needs.
@@ -289,7 +335,7 @@ var harnessCases = []harnessCase{
 			".omp/agent/models.yml": "# my providers\nproviders:\n  local:\n    baseUrl: http://localhost:1234/v1 # lm studio\n",
 		},
 		want: map[string][]string{".omp/agent/models.yml": {
-			"# my providers", "# lm studio", "hep-qa:", "!/opt/hep/bin/hep gateway token --harness omp --env qa",
+			"# my providers", "# lm studio", "hep-qa:", "!{hep} gateway token --harness omp --env qa",
 			"X-Harness-ID: omp", "type: proxy",
 		}},
 		edited: ".omp/agent/models.yml",
@@ -303,7 +349,7 @@ var harnessCases = []harnessCase{
 		want: map[string][]string{".claude/settings.json": {
 			`"theme": "dark"`,
 			`"FOO": "bar"`,
-			`"apiKeyHelper": "/opt/hep/bin/hep gateway token --harness claude-code --env qa"`,
+			`"apiKeyHelper": "{hep} gateway token --harness claude-code --env qa"`,
 			`"ANTHROPIC_CUSTOM_HEADERS": "X-Harness-ID: claude-code"`,
 		}},
 		edited: ".claude/settings.json",
@@ -322,7 +368,7 @@ var harnessCases = []harnessCase{
 				"[mcp_servers.docs]",
 				"[model_providers.hep-qa]",
 				`wire_api = "responses"`,
-				`command = "/opt/hep/bin/hep"`,
+				`command = "{hep}"`,
 				`args = ["gateway", "token", "--harness", "codex", "--env", "qa"]`,
 			},
 			".codex/hep-qa.config.toml": {
@@ -360,7 +406,7 @@ var harnessCases = []harnessCase{
 			".pi/agent/models.json": "{\n  \"providers\": {\n    \"ollama\": {\"baseUrl\": \"http://localhost:11434/v1\", \"api\": \"openai-completions\"}\n  }\n}\n",
 		},
 		want: map[string][]string{".pi/agent/models.json": {
-			`"ollama"`, `"hep-qa"`, `"apiKey": "!/opt/hep/bin/hep gateway token --harness pi --env qa"`,
+			`"ollama"`, `"hep-qa"`, `"apiKey": "!{hep} gateway token --harness pi --env qa"`,
 			`"api": "anthropic-messages"`, `"id": "gpt-5.5"`,
 		}},
 		edited: ".pi/agent/models.json",
@@ -413,6 +459,7 @@ func (f *fixture) installAndCheck(hc harnessCase, fresh bool) {
 	for rel, fragments := range hc.want {
 		body := f.read(rel)
 		for _, fragment := range fragments {
+			fragment = strings.ReplaceAll(fragment, "{hep}", f.self)
 			if fresh && strings.Contains(hc.existing[rel], fragment) {
 				continue
 			}
@@ -1453,5 +1500,107 @@ func TestGatewayTokenRefusesTerminal(t *testing.T) {
 	}, []string{"gateway", "token", "--harness", "omp"})
 	if code != int(exit.Blocked) || strings.Contains(out.String(), testKey) {
 		t.Fatalf("token to a terminal = %d", code)
+	}
+}
+
+// TestGatewayInstallRefusesReplaceableHep: install will not write a helper
+// path another local user could later plant a program at (a shared temp
+// directory, an other-writable directory, TMPDIR); it names the path and the
+// fix, and changes nothing.
+func TestGatewayInstallRefusesReplaceableHep(t *testing.T) {
+	t.Parallel()
+
+	cases := map[string]func(f *fixture) string{
+		"shared temp directory": func(f *fixture) string {
+			if err := os.Chmod(filepath.Dir(f.self), 0o777|os.ModeSticky); err != nil {
+				f.t.Fatal(err)
+			}
+
+			return f.self
+		},
+		"other-writable directory": func(f *fixture) string {
+			if err := os.Chmod(filepath.Dir(f.self), 0o707); err != nil { //nolint:gosec // G302: the unsafe case.
+				f.t.Fatal(err)
+			}
+
+			return f.self
+		},
+		"TMPDIR": func(f *fixture) string {
+			path := f.path("tmp/hep")
+			writeExecutable(f.t, path)
+
+			return path
+		},
+	}
+
+	for name, place := range cases {
+		t.Run(name, func(t *testing.T) {
+			t.Parallel()
+
+			f := newFixture(t)
+			f.write(".claude/settings.json", "{}\n")
+			f.self = place(f)
+			before := f.snapshot()
+
+			_, stderr, code := f.run(testKey, "gateway", "install", "--yes", "--key-stdin", "--harness", "claude-code")
+			if code != int(exit.Blocked) || !strings.Contains(stderr, f.self) ||
+				!strings.Contains(stderr, "~/.local/bin") {
+				t.Fatalf("install from %s = %d, %q; want blocked naming the path and the fix", f.self, code, stderr)
+			}
+
+			assertSame(t, before, f.snapshot(), "a refused install")
+
+			if len(f.ring.secrets) != 0 {
+				t.Fatal("a refused install stored the key")
+			}
+		})
+	}
+}
+
+// TestGatewayInstallOpenCodeRunsNoHelper: OpenCode reads a key file and
+// never runs hep, so installing only it does not check (or warn about)
+// where hep is.
+func TestGatewayInstallOpenCodeRunsNoHelper(t *testing.T) {
+	t.Parallel()
+
+	f := newFixture(t)
+	if err := os.Chmod(filepath.Dir(f.self), 0o777); err != nil { //nolint:gosec // G302: a directory anyone can write.
+		t.Fatal(err)
+	}
+
+	_, stderr, code := f.run(testKey, "gateway", "install", "--yes", "--key-stdin", "--opencode-key-file",
+		"--harness", "opencode")
+	if code != 0 || strings.Contains(stderr, f.self) {
+		t.Fatalf("OpenCode-only install with hep in a shared directory = %d, %q; want it unchecked", code, stderr)
+	}
+}
+
+// TestGatewayInstallWarnsGroupWritableHep: hep in a group-writable directory
+// (a Homebrew /usr/local/bin is admin-writable) installs, with a warning on
+// stderr naming the directory and the group.
+func TestGatewayInstallWarnsGroupWritableHep(t *testing.T) {
+	t.Parallel()
+
+	f := newFixture(t)
+	f.write(".claude/settings.json", "{}\n")
+
+	dir := filepath.Dir(f.self)
+	if err := os.Chmod(dir, 0o770); err != nil { //nolint:gosec // G302: the warned case.
+		t.Fatal(err)
+	}
+
+	group := strconv.Itoa(os.Getgid())
+	if found, err := user.LookupGroupId(group); err == nil {
+		group = found.Name
+	}
+
+	_, stderr, code := f.run(testKey, "gateway", "install", "--yes", "--key-stdin", "--harness", "claude-code")
+	if code != 0 || !strings.Contains(stderr, "hep: warning: "+dir+" is writable by group "+group+",") ||
+		!strings.Contains(stderr, "~/.local/bin") {
+		t.Fatalf("install from a group-writable directory = %d, %q; want it with a warning", code, stderr)
+	}
+
+	if body := f.read(".claude/settings.json"); !strings.Contains(body, `"apiKeyHelper": "`+f.self+" gateway token") {
+		t.Fatalf("settings lack the helper:\n%s", body)
 	}
 }

@@ -159,6 +159,8 @@ type InstallPlan struct {
 	Profile  Profile
 	Request  InstallRequest
 	Plans    []HarnessPlan
+	// Warnings are about the hep executable the harnesses will run.
+	Warnings []string
 }
 
 // Changed reports whether applying the plan writes anything.
@@ -192,14 +194,25 @@ func (s *Service) PlanInstall(ctx context.Context, request InstallRequest) (*Ins
 		return nil, err
 	}
 
-	shell, path := HepCommand(s.Source, s.Self)
+	// Only harnesses that run hep get its path, so only they need it safe.
+	var (
+		shell, path string
+		warnings    []string
+	)
+
+	if slices.ContainsFunc(request.Harnesses, func(d Detected) bool { return d.RunsHep() }) {
+		if shell, path, warnings, err = HepCommand(s.Source, s.Self); err != nil {
+			return nil, err
+		}
+	}
+
 	input := PlanInput{
 		Source: s.Source, HepCommand: shell, HepPath: path, Home: home, Cwd: s.Cwd,
 		CredentialsDir: filepath.Join(s.Dir, "credentials"), Profile: request.Profile, Auth: request.Auth,
 		Scope: request.Scope, Models: request.Models, Key: request.Key, MakeDefault: request.MakeDefault,
 	}
 
-	plan := &InstallPlan{manifest: manifest, Profile: request.Profile, Request: request}
+	plan := &InstallPlan{manifest: manifest, Profile: request.Profile, Request: request, Warnings: warnings}
 
 	var conflictErrs []error
 

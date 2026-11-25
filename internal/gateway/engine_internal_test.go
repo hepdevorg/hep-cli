@@ -253,7 +253,13 @@ func claudeService(t *testing.T, original string) (*Service, InstallRequest, str
 
 	service := &Service{
 		Source: config.Source{"HOME": home, "XDG_CONFIG_HOME": filepath.Join(home, ".config")},
-		Dir:    filepath.Join(home, ".config", "hep"), Now: time.Now, Self: "/opt/hep/bin/hep",
+		Dir: filepath.Join(
+			home,
+			".config",
+			"hep",
+		),
+		Now:  time.Now,
+		Self: placeHep(t, privateTestDir(t), "opt/hep/bin/hep"),
 	}
 	request := InstallRequest{
 		Profile: profile, Auth: AuthKey, Scope: ScopeUser,
