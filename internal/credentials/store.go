@@ -175,6 +175,25 @@ func (s Store) Save(name string, secret []byte, allowFile bool) (Location, error
 		return "", errors.Join(ErrNoSecureStorage, err)
 	}
 
+	return s.saveFile(name, secret)
+}
+
+// SaveFile stores secret under name in the private file only, never the OS
+// credential store: for a caller that must not write there now (it could not
+// first record that it would). Without allowFile it is ErrNoSecureStorage.
+func (s Store) SaveFile(name string, secret []byte, allowFile bool) (Location, error) {
+	if err := checkName(name); err != nil {
+		return "", err
+	}
+
+	if !allowFile {
+		return "", ErrNoSecureStorage
+	}
+
+	return s.saveFile(name, secret)
+}
+
+func (s Store) saveFile(name string, secret []byte) (Location, error) {
 	if len(secret) > maxSecret {
 		return "", exit.New(exit.Blocked, "the secret is larger than a private credential file can hold")
 	}
@@ -182,7 +201,7 @@ func (s Store) Save(name string, secret []byte, allowFile bool) (Location, error
 	// No keyring purge here: the file already takes precedence, and a purge
 	// could remove a newer secret a concurrent save just put in the keyring.
 	// An existing tombstone stays until a keyring save or a Delete.
-	if err = s.writeFile(name, secret); err != nil {
+	if err := s.writeFile(name, secret); err != nil {
 		return "", err
 	}
 
@@ -421,8 +440,13 @@ func WritePrivateFile(target string, secret []byte) (resultErr error) {
 		return err
 	}
 
-	// Rename replaces a symlink planted at target rather than following it.
-	return os.Rename(temp, target)
+	// Rename replaces a symlink planted at target rather than following it;
+	// syncing the directory makes the new entry durable.
+	if err = os.Rename(temp, target); err != nil {
+		return err
+	}
+
+	return syncDir(dir)
 }
 
 func (s Store) readFile(name string) ([]byte, error) { return ReadPrivateFile(s.path(name)) }

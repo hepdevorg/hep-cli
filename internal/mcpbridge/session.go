@@ -35,10 +35,13 @@ var (
 	errPrincipalChanged = errors.New("the credential acts for another principal")
 )
 
-// boundSession is the session id and the generation of the credential that opened it.
+// boundSession is the session id and the generation of the credential that opened it. A
+// provisional one is a reopened session published before the bridge decided it may use it
+// (no resource subscription came in meanwhile): no request carries it.
 type boundSession struct {
-	id  string
-	gen uint64
+	id          string
+	gen         uint64
+	provisional bool
 }
 
 // rebind is the reopening of the session under the credential of generation gen; done is
@@ -63,18 +66,18 @@ const (
 )
 
 // bind records session id as opened under generation gen, unless a newer credential's
-// session is already recorded.
-func (b *bridge) bind(id string, gen uint64) {
-	next := &boundSession{id: id, gen: gen}
+// session is already recorded, and returns what it recorded (nil when it did not).
+func (b *bridge) bind(id string, gen uint64, provisional bool) *boundSession {
+	next := &boundSession{id: id, gen: gen, provisional: provisional}
 
 	for {
 		current := b.session.Load()
 		if current != nil && current.gen > gen {
-			return
+			return nil
 		}
 
 		if b.session.CompareAndSwap(current, next) {
-			return
+			return next
 		}
 	}
 }
@@ -89,7 +92,7 @@ func (b *bridge) sessionFor(ctx context.Context, cred Credential, mode sessionMo
 	switch {
 	case current == nil:
 		return "", nil
-	case cred.Generation == current.gen:
+	case cred.Generation == current.gen && !current.provisional:
 		return current.id, nil
 	case mode == sessionAsIs:
 		return "", nil
@@ -97,7 +100,7 @@ func (b *bridge) sessionFor(ctx context.Context, cred Credential, mode sessionMo
 		return "", errStale
 	case mode == sessionBound:
 		return "", errRebound
-	case b.subscriptions.Size() > 0:
+	case cred.Generation > current.gen && b.subscriptions.Size() > 0:
 		return "", errSubscribed
 	}
 
@@ -113,6 +116,9 @@ func (b *bridge) sessionFor(ctx context.Context, cred Credential, mode sessionMo
 		}
 
 		switch current = b.session.Load(); {
+		case current.gen == cred.Generation && current.provisional:
+			// A reopened session the bridge decided not to use.
+			return "", errSubscribed
 		case current.gen == cred.Generation:
 			return current.id, nil
 		case current.gen > cred.Generation:
@@ -126,13 +132,7 @@ func (b *bridge) sessionFor(ctx context.Context, cred Credential, mode sessionMo
 
 		next.session, next.err = b.reopen(ctx, cred)
 		if next.err == nil {
-			b.bind(next.session, cred.Generation)
-
-			// A subscription the old session accepted while this one opened (before the
-			// bind; track sees any later one) is not in it.
-			if b.subscriptions.Size() > 0 {
-				next.err = errSubscribed
-			}
+			next.err = b.publish(next.session, cred.Generation)
 		}
 
 		close(next.done)
@@ -144,6 +144,28 @@ func (b *bridge) sessionFor(ctx context.Context, cred Credential, mode sessionMo
 
 		return next.session, next.err
 	}
+}
+
+// publish makes the reopened session id of generation gen the one requests carry, unless
+// a resource subscription came in meanwhile, which it lacks (errSubscribed). The session is
+// published provisionally first, so a subscription the old session accepts later sees it
+// replaced (track); only then are subscriptions looked at, and only without one does the
+// session become usable.
+func (b *bridge) publish(id string, gen uint64) error {
+	provisional := b.bind(id, gen, true)
+	if provisional == nil {
+		return errStale
+	}
+
+	if b.subscriptions.Size() > 0 {
+		return errSubscribed
+	}
+
+	if !b.session.CompareAndSwap(provisional, &boundSession{id: id, gen: gen}) {
+		return errStale
+	}
+
+	return nil
 }
 
 // reopen opens a new session under cred with the harness's initialize request and the
@@ -188,26 +210,34 @@ func (b *bridge) reopen(ctx context.Context, cred Credential) (string, error) {
 // initializedNotification ends a reopened session's initialization.
 const initializedNotification = `{"jsonrpc":"2.0","method":"notifications/initialized"}`
 
-// track records a resource subscription change the server accepted. A subscription a
-// session accepted after it was replaced is not in its replacement: Serve ends
-// (ErrSessionExpired), and the harness starts the server again and subscribes anew.
-func (b *bridge) track(msg *message) {
+// track records a resource subscription change the server accepted. It reports whether a
+// subscription was accepted by a session already replaced: the replacement lacks it, so the
+// caller answers the request with the restart error and ends Serve (ErrSessionExpired);
+// the harness then starts the server again and subscribes anew.
+func (b *bridge) track(msg *message) (replaced bool) {
 	switch msg.method {
 	case "resources/subscribe":
 		b.subscriptions.Store(msg.uri, struct{}{})
 	case "resources/unsubscribe":
 		b.subscriptions.Delete(msg.uri)
 
-		return
+		return false
 	default:
-		return
+		return false
 	}
 
-	if current := b.session.Load(); current != nil && current.id != msg.session {
-		b.logf("hep mcp: %s: accepted by a hepos session already replaced; the MCP server must restart",
-			msg.logName())
-		b.cancel(ErrSessionExpired)
-	}
+	current := b.session.Load()
+
+	return current != nil && current.id != msg.session
+}
+
+// answerReplaced answers a subscription a replaced session accepted with the restart
+// error, then ends Serve.
+func (b *bridge) answerReplaced(ctx context.Context, msg *message) {
+	b.logf("hep mcp: %s: accepted by a hepos session already replaced; the MCP server must restart",
+		msg.logName())
+	b.answer(ctx, msg, errorLines(msg, codeUpstream, msgResubscribe))
+	b.cancel(ErrSessionExpired)
 }
 
 // post sends body under cred within session (none: "").

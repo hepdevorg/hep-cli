@@ -141,12 +141,24 @@ func TestPendingRevokeSkipsTheActiveSignIn(t *testing.T) {
 }
 
 // watchRing is a mapRing that records, at each write, whether the secret's keychain marker
-// already exists; sticky makes deletions report success without deleting.
+// already exists; sticky makes deletions report success without deleting, and probeDown is
+// how many probes of the keychain fail before it answers again.
 type watchRing struct {
 	mapRing
-	marked func(user string) bool
-	seen   map[string]bool
-	sticky bool
+	marked    func(user string) bool
+	seen      map[string]bool
+	sticky    bool
+	probeDown int
+}
+
+func (w *watchRing) Get(service, user string) (string, error) {
+	if user == "keyring-probe" && w.probeDown > 0 {
+		w.probeDown--
+
+		return "", errors.New("the keychain is locked")
+	}
+
+	return w.mapRing.Get(service, user)
 }
 
 func (w *watchRing) Set(service, user, secret string) error {
@@ -161,6 +173,29 @@ func (w *watchRing) Delete(service, user string) error {
 	}
 
 	return w.mapRing.Delete(service, user)
+}
+
+// TestNoUnmarkedKeychainWrite: a keychain that did not answer the probe, then answers the
+// write, never gets the secret without its marker: the secret goes to the private file.
+func TestNoUnmarkedKeychainWrite(t *testing.T) {
+	t.Parallel()
+
+	service, ring, profile := markedService(t)
+	ring.probeDown = 1
+
+	location, err := service.saveSession(profile, &Session{Version: sessionVersion, ID: "a", RefreshToken: "rt"},
+		true)
+	if err != nil {
+		t.Fatal(err)
+	}
+
+	if marked, written := ring.seen[profile.SessionName()]; written && !marked {
+		t.Fatal("the sign-in reached the keychain without its marker")
+	}
+
+	if location != credentials.InFile {
+		t.Fatalf("stored in %s, want the private file", location)
+	}
 }
 
 func markedService(t *testing.T) (*Service, *watchRing, Profile) {

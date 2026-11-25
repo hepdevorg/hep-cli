@@ -4,6 +4,7 @@ import (
 	"errors"
 	"io"
 	"net/http"
+	"strings"
 	"testing"
 	"time"
 
@@ -54,8 +55,9 @@ func TestRefusedSubscriptionDoesNotCount(t *testing.T) {
 }
 
 // TestSubscriptionAcceptedAfterReopenEndsServe: a subscription the old session accepts after
-// the session was reopened under a renewed credential is not in the new session: Serve ends
-// with ErrSessionExpired, so the harness starts the server again and subscribes anew.
+// the session was reopened under a renewed credential is not in the new session: the
+// subscribe request is answered with the restart error (never a false success), then Serve
+// ends with ErrSessionExpired, so the harness starts the server again and subscribes anew.
 func TestSubscriptionAcceptedAfterReopenEndsServe(t *testing.T) {
 	t.Parallel()
 
@@ -102,6 +104,11 @@ func TestSubscriptionAcceptedAfterReopenEndsServe(t *testing.T) {
 	}
 
 	close(release)
+
+	resp := decodeError(t, r.recv())
+	if string(resp.ID) != "2" || !strings.Contains(resp.Error.Message, "subscribe again") {
+		t.Fatalf("the subscription the replaced session accepted = %+v", resp)
+	}
 
 	if err := r.wait(); !errors.Is(err, mcpbridge.ErrSessionExpired) {
 		t.Fatalf("Serve = %v, want ErrSessionExpired", err)

@@ -101,14 +101,22 @@ func (s *Service) saveRevokes(profile Profile, entries []pendingRevoke, allowFil
 	return err
 }
 
-// saveMarked stores the secret name. When the OS credential store answers,
-// the marker that it may hold the secret is made durable first, so no
-// keychain copy ever exists unmarked.
+// saveMarked stores the secret name. No keychain write happens without the
+// marker that the keychain may hold the secret already being durable: when
+// the marker is missing, hep writes it first if the keychain answers, and
+// otherwise stores the secret in the private file only (so a keychain that
+// recovers in between never gets it unmarked).
 func (s *Service) saveMarked(name string, secret []byte, allowFile bool) (credentials.Location, error) {
-	if !s.keyringMarked(name) && s.Store.KeyringAvailable() {
-		if err := s.markKeyring(name); err != nil {
-			return "", err
-		}
+	if s.keyringMarked(name) {
+		return s.Store.Save(name, secret, allowFile)
+	}
+
+	if !s.Store.KeyringAvailable() {
+		return s.Store.SaveFile(name, secret, allowFile)
+	}
+
+	if err := s.markKeyring(name); err != nil {
+		return "", err
 	}
 
 	return s.Store.Save(name, secret, allowFile)

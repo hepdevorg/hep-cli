@@ -91,7 +91,7 @@ func (b *bridge) attempt(
 	}
 
 	if opened := resp.Header.Get(headerSession); opened != "" {
-		b.bind(opened, cred.Generation)
+		b.bind(opened, cred.Generation, false)
 	}
 
 	return resp, session, cred.Generation, nil
@@ -324,10 +324,14 @@ func (b *bridge) relayAnswer(ctx context.Context, msg *message, resp *http.Respo
 			b.logf("hep mcp: %s: reading the hepos answer failed", msg.logName())
 			b.fail(ctx, msg, codeUpstream, msgUnreachable)
 		case len(bytes.TrimSpace(body)) > 0:
-			answered, data := b.observe(ctx, msg, body)
-			if answered {
+			answered, data, replaced := b.observe(msg, body)
+
+			switch {
+			case replaced:
+				b.answerReplaced(ctx, msg)
+			case answered:
 				b.answer(ctx, msg, outputLine(data))
-			} else {
+			default:
 				b.emit(ctx, outputLine(data))
 			}
 		}
@@ -346,8 +350,10 @@ func (b *bridge) relayAnswer(ctx context.Context, msg *message, resp *http.Respo
 // tools/list answer of protocol 2026-07-28 or later teaches the bridge the tools'
 // x-mcp-header arguments and loses the tools whose annotations are invalid. It records the
 // protocol version an initialize answer negotiated before the harness can send its next
-// message, and a resource subscription the server accepted (a result, not an error).
-func (b *bridge) observe(ctx context.Context, msg *message, data []byte) (bool, []byte) {
+// message, and a resource subscription the server accepted (a result, not an error);
+// replaced reports one a replaced session accepted (track), which the caller answers with
+// answerReplaced instead.
+func (b *bridge) observe(msg *message, data []byte) (answered bool, _ []byte, replaced bool) {
 	ok, version := answers(msg, data)
 	if version != "" {
 		b.version.Store(&version)
@@ -359,11 +365,11 @@ func (b *bridge) observe(ctx context.Context, msg *message, data []byte) (bool, 
 
 	if ok && msg.uri != "" {
 		if _, accepted := result(data, msg.id); accepted {
-			b.track(msg)
+			replaced = b.track(msg)
 		}
 	}
 
-	return ok, data
+	return ok, data, replaced
 }
 
 // relayStream relays the events answering msg. A stream that ends before the answer resumes
@@ -481,8 +487,16 @@ func (b *bridge) relayEvents(
 			return answered, false
 		}
 
-		ok, line := b.observe(ctx, msg, data)
-		if ok {
+		ok, line, replaced := b.observe(msg, data)
+
+		switch {
+		case replaced:
+			answered = true
+
+			b.answerReplaced(ctx, msg)
+
+			continue
+		case ok:
 			answered = true
 
 			b.answer(ctx, msg, outputLine(line))

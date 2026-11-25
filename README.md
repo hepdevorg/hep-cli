@@ -54,7 +54,8 @@ that one sign-in: `hep gateway token` for Claude Code and Codex before 0.166, an
   sign-in first. `hep login` refuses while the OS credential store cannot read the sign-in it
   would replace, or that list; with `--allow-file-storage` it goes on only when hep never kept
   them there (the non-secret markers `~/.config/hep/credentials/session-<env>.keyring` and
-  `session-<env>-revoke.keyring`, written before each keychain write and removed only once the
+  `session-<env>-revoke.keyring`, made durable before any keychain write, which goes to the
+  private file instead when the keychain did not answer first, and removed only once the
   keychain answers that the secret is gone, are absent).
 - hep keeps the sign-in in the credential store as `session-<env>` (refresh token, who, which
   workspace, which products it grants) and each product's last access token as

@@ -50,8 +50,9 @@ rotating refresh token, and one access token per audience, minted with RFC 8707 
    replacement was not stored). A credential store that does not answer may be locked: login
    then refuses, unless file storage is opted in and hep never kept the sign-in or the list
    there (no `session-<env>.keyring` or `session-<env>-revoke.keyring` marker, each made durable
-   before every keychain write of its secret and removed only once the keychain answers that it
-   holds no such secret).
+   (and its directory synced) before any keychain write of its secret, which goes to the private
+   file instead when the keychain did not answer first, and removed only once the keychain
+   answers that it holds no such secret).
 
 7. **Products choose the credential with `--auth`.** `hep gateway token --auth login` serves the
    Gateway's `hepg-data` tokens; `hep install hepm` defaults to `--auth login`, and its harness
