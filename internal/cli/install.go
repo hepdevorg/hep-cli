@@ -50,7 +50,7 @@ func products() []product {
 		},
 		installCommand:   gatewayInstallCommand,
 		uninstallCommand: gatewayUninstallCommand,
-	}}
+	}, hepm.product()}
 }
 
 func productIDs() string {

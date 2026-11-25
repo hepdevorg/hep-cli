@@ -793,8 +793,8 @@ func claimed(manifest *Manifest, key string, items []Item) ([]string, error) {
 					if value.key() == want {
 						found = append(
 							found,
-							fmt.Sprintf("%s (installed by `hep gateway install --env %s --harness %s`)",
-								describe(it.File, value), install.Env, install.Harness),
+							fmt.Sprintf("%s (installed by `hep %s --env %s --harness %s`)",
+								describe(it.File, value), installCommand(install.Product), install.Env, install.Harness),
 						)
 					}
 				}
@@ -803,4 +803,13 @@ func claimed(manifest *Manifest, key string, items []Item) ([]string, error) {
 	}
 
 	return found, nil
+}
+
+// installCommand is the command that installs product.
+func installCommand(product string) string {
+	if product == "" {
+		return "gateway install"
+	}
+
+	return "install " + product
 }

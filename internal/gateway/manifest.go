@@ -53,13 +53,15 @@ type orphan struct {
 	hash string
 }
 
-// Install is one harness installed for one environment.
+// Install is one product installed into one harness for one environment.
 type Install struct {
 	InstalledAt time.Time              `json:"installed_at"`
 	Files       map[string]*FileRecord `json:"files"`
 	Harness     string                 `json:"harness"`
 	Env         string                 `json:"env"`
 	Auth        string                 `json:"auth"`
+	// Product is the hepos product; empty is hepos Gateway.
+	Product string `json:"product,omitempty"`
 	Scope       string                 `json:"scope,omitempty"`
 	HepVersion  string                 `json:"hep_version"`
 	// HarnessVersion is the harness version detected at install.
@@ -155,7 +157,15 @@ type ValueRecord struct {
 // key names a value within its file.
 func (v ValueRecord) key() string { return string(v.Kind) + ":" + fmt.Sprintf("%q", v.Path) }
 
-func installKey(env, harness string) string { return env + "/" + harness }
+// installKey is "<env>/<harness>" for hepos Gateway (as recorded since the
+// first release) and "<product>/<env>/<harness>" for every other product.
+func installKey(product, env, harness string) string {
+	if product == "" {
+		return env + "/" + harness
+	}
+
+	return product + "/" + env + "/" + harness
+}
 
 // manifestDir is ~/.config/hep/gateway.
 func manifestDir(dir string) string { return filepath.Join(dir, "gateway") }

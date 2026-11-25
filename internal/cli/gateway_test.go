@@ -104,6 +104,8 @@ type fixture struct {
 	openCodeAuth string
 	// deleteFails makes the OS credential store refuse deletions.
 	deleteFails bool
+	// hepm replaces hepos MCP Gateway's origin when set.
+	hepm string
 }
 
 const modelList = `{"data":[
@@ -263,6 +265,9 @@ func (f *fixture) run(stdin string, args ...string) (stdout, stderr string, code
 			Profile: func(name string) (gateway.Profile, error) {
 				profile, err := gateway.LookupProfile(name)
 				profile.Gateway, profile.Issuer = f.gateway.URL, f.gateway.URL
+				if f.hepm != "" {
+					profile.Hepm = f.hepm
+				}
 
 				return profile, err
 			},

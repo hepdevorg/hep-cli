@@ -138,6 +138,11 @@ type InstallRequest struct {
 	// CodexFileStore lets Codex's native sign-in keep its tokens in a
 	// mode-0600 file (no OS keyring, file storage opted in).
 	CodexFileStore bool
+	// Product is the hepos product installed; empty is hepos Gateway. A
+	// product's values are planned by Items instead of each harness's Plan,
+	// and it is recorded and listed apart from the Gateway's installs.
+	Product string
+	Items   func(in PlanInput, d Detected) ([]Item, error)
 }
 
 // HarnessPlan is the changes for one harness.
@@ -209,7 +214,8 @@ func (s *Service) PlanInstall(ctx context.Context, request InstallRequest) (*Ins
 		warnings    []string
 	)
 
-	if slices.ContainsFunc(request.Harnesses, func(d Detected) bool { return d.RunsHep(request.Auth) }) {
+	runsHep := func(d Detected) bool { return request.Product != "" || d.RunsHep(request.Auth) }
+	if slices.ContainsFunc(request.Harnesses, runsHep) {
 		if shell, path, warnings, err = HepCommand(s.Source, s.Self); err != nil {
 			return nil, err
 		}
@@ -227,7 +233,7 @@ func (s *Service) PlanInstall(ctx context.Context, request InstallRequest) (*Ins
 	var conflictErrs []error
 
 	for _, detected := range request.Harnesses {
-		if detected.ID == "codex" && request.Auth == AuthKey {
+		if request.Product == "" && detected.ID == "codex" && request.Auth == AuthKey {
 			if input.CodexInstructions, err = CodexInstructions(ctx, s.Run, detected.Path); err != nil {
 				return nil, err
 			}
@@ -235,12 +241,17 @@ func (s *Service) PlanInstall(ctx context.Context, request InstallRequest) (*Ins
 
 		input.Version = detected.Version
 
-		items, err := detected.Plan(input)
+		planItems := detected.Plan
+		if request.Items != nil {
+			planItems = func(in PlanInput) ([]Item, error) { return request.Items(in, detected) }
+		}
+
+		items, err := planItems(input)
 		if err != nil {
 			return nil, err
 		}
 
-		key := installKey(request.Profile.Name, detected.ID)
+		key := installKey(request.Product, request.Profile.Name, detected.ID)
 
 		taken, err := claimed(manifest, key, items)
 		if err != nil {
@@ -267,13 +278,13 @@ func (s *Service) PlanInstall(ctx context.Context, request InstallRequest) (*Ins
 			return nil, err
 		}
 
-		if detected.ID == "codex" && request.Auth == AuthLogin {
+		if request.Product == "" && detected.ID == "codex" && request.Auth == AuthLogin {
 			if err = codexEffectiveCatalog(out.changes, items); err != nil {
 				return nil, err
 			}
 		}
 
-		if detected.ID == "opencode" && request.Auth == AuthLogin && !request.Force {
+		if request.Product == "" && detected.ID == "opencode" && request.Auth == AuthLogin && !request.Force {
 			if err = s.keepOpenCodeTarget(manifest.Installs[key], request.Profile, items); err != nil {
 				return nil, err
 			}
@@ -320,7 +331,7 @@ func (s *Service) Apply(plan *InstallPlan) error {
 
 	for i := range plan.Plans {
 		harness := &plan.Plans[i]
-		key := installKey(plan.Profile.Name, harness.ID)
+		key := installKey(plan.Request.Product, plan.Profile.Name, harness.ID)
 		install := manifest.Installs[key]
 
 		if install == nil {
@@ -331,17 +342,18 @@ func (s *Service) Apply(plan *InstallPlan) error {
 			install.Files = map[string]*FileRecord{}
 		}
 
+		install.Product = plan.Request.Product
 		install.Harness, install.Env, install.Auth = harness.ID, plan.Profile.Name, plan.Request.Auth
 		install.Scope, install.HepVersion = plan.Request.Scope, version.Current().Version
 		install.HarnessVersion = harness.Version.String()
 
 		install.SignIn = ""
-		if plan.Request.Auth == AuthLogin {
+		if plan.Request.Product == "" && plan.Request.Auth == AuthLogin {
 			install.SignIn = LoginSignIn(harness.ID, harness.Version)
 		}
 
 		install.StoreEnv = nil
-		if plan.Request.Auth == AuthLogin && harness.ID == "opencode" {
+		if plan.Request.Product == "" && plan.Request.Auth == AuthLogin && harness.ID == "opencode" {
 			install.StoreEnv = s.openCodeEnv()
 		}
 
@@ -368,7 +380,9 @@ func (s *Service) Apply(plan *InstallPlan) error {
 type UninstallPlan struct {
 	manifest *Manifest
 	Profile  Profile
-	Plans    []HarnessPlan
+	// Product is the product removed; empty is hepos Gateway.
+	Product string
+	Plans   []HarnessPlan
 }
 
 // Changed reports whether applying the plan writes anything.
@@ -382,9 +396,19 @@ func (p *UninstallPlan) Changed() bool {
 	return false
 }
 
-// PlanUninstall computes the removal of the named harnesses (all installed
-// ones when names is empty) for one environment.
+// PlanUninstall computes the removal of hepos Gateway from the named
+// harnesses (all installed ones when names is empty) for one environment.
 func (s *Service) PlanUninstall(profile Profile, names []string, force bool) (*UninstallPlan, error) {
+	return s.PlanProductUninstall("", profile, names, force)
+}
+
+// PlanProductUninstall is PlanUninstall for product (empty: the Gateway).
+func (s *Service) PlanProductUninstall(
+	product string,
+	profile Profile,
+	names []string,
+	force bool,
+) (*UninstallPlan, error) {
 	manifest, err := loadManifest(s.Dir)
 	if err != nil {
 		return nil, err
@@ -398,13 +422,14 @@ func (s *Service) PlanUninstall(profile Profile, names []string, force bool) (*U
 		}
 	}
 
-	plan := &UninstallPlan{manifest: manifest, Profile: profile}
+	plan := &UninstallPlan{manifest: manifest, Profile: profile, Product: product}
 
 	var conflictErrs []error
 
 	for _, key := range manifest.sortedKeys() {
 		install := manifest.Installs[key]
-		if install.Env != profile.Name || (len(names) > 0 && !contains(names, install.Harness)) {
+		if install.Product != product || install.Env != profile.Name ||
+			(len(names) > 0 && !contains(names, install.Harness)) {
 			continue
 		}
 
@@ -427,7 +452,7 @@ func (s *Service) PlanUninstall(profile Profile, names []string, force bool) (*U
 	}
 
 	for _, name := range names {
-		if _, ok := manifest.Installs[installKey(profile.Name, name)]; !ok {
+		if _, ok := manifest.Installs[installKey(product, profile.Name, name)]; !ok {
 			return nil, exit.New(exit.NotFound, name+" is not installed for --env "+profile.Name)
 		}
 	}
@@ -452,7 +477,7 @@ func (s *Service) ApplyUninstall(plan *UninstallPlan) error {
 
 	for i := range plan.Plans {
 		harness := &plan.Plans[i]
-		key := installKey(plan.Profile.Name, harness.ID)
+		key := installKey(plan.Product, plan.Profile.Name, harness.ID)
 
 		install := manifest.Installs[key]
 		if install == nil {
@@ -476,8 +501,14 @@ func (s *Service) ApplyUninstall(plan *UninstallPlan) error {
 	return nil
 }
 
-// Installed lists the installs of profile.
+// Installed lists the hepos Gateway installs of profile.
 func (s *Service) Installed(profile Profile) ([]*Install, error) {
+	return s.InstalledProduct("", profile)
+}
+
+// InstalledProduct lists the installs of product (empty: the Gateway) for
+// profile.
+func (s *Service) InstalledProduct(product string, profile Profile) ([]*Install, error) {
 	manifest, err := loadManifest(s.Dir)
 	if err != nil {
 		return nil, err
@@ -486,7 +517,7 @@ func (s *Service) Installed(profile Profile) ([]*Install, error) {
 	var installs []*Install
 
 	for _, key := range manifest.sortedKeys() {
-		if install := manifest.Installs[key]; install.Env == profile.Name {
+		if install := manifest.Installs[key]; install.Product == product && install.Env == profile.Name {
 			installs = append(installs, install)
 		}
 	}

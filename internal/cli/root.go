@@ -90,7 +90,7 @@ func New(env *Env) *cobra.Command {
 	root.SetHelpCommand(helpCommand())
 
 	root.AddCommand(versionCommand(), installCommand(env), uninstallCommand(env), statusCommand(env),
-		gatewayCommand(env))
+		gatewayCommand(env), mcpCommand(env))
 	requireArgs(root)
 
 	return root
