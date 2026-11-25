@@ -17,6 +17,7 @@ import (
 	"github.com/spf13/cobra"
 
 	"github.com/hepdevorg/hep-cli/internal/approvals"
+	"github.com/hepdevorg/hep-cli/internal/capture"
 	"github.com/hepdevorg/hep-cli/internal/exit"
 	"github.com/hepdevorg/hep-cli/internal/gateway"
 )
@@ -29,6 +30,10 @@ type ApprovalsHooks struct {
 	HTTP *http.Client
 	// Now replaces the clock that bounds `hep approvals wait`.
 	Now func() time.Time
+	// Browser replaces the Chrome `hep approvals capture` renders with.
+	Browser func(ctx context.Context) (capture.Browser, error)
+	// Preview replaces the HTTP client that reads a preview's build proof.
+	Preview *http.Client
 }
 
 const (
@@ -66,15 +71,16 @@ func approvalsCommand(env *Env) *cobra.Command {
 	command := &cobra.Command{
 		Use:   "approvals",
 		Short: "Propose visual changes to hepos Approvals and check their approval",
-		Long: "Submit a capture bundle as a revision of a proposal, follow its review, and check that an " +
-			"approval still covers the local HEAD. hep authenticates with the " + approvalsKeyVariable +
-			" environment variable (a hep-v1- key of hepos Approvals). Capture, attestations and offline " +
-			"verification are not in this build.",
+		Long: "Capture a visual change into a local bundle, submit it as a revision of a proposal, follow its " +
+			"review, and check that an approval still covers the local HEAD. hep authenticates with the " +
+			approvalsKeyVariable + " environment variable (a hep-v1- key of hepos Approvals). Attestations and " +
+			"offline verification are not in this build.",
 		RunE: func(cmd *cobra.Command, _ []string) error { return cmd.Help() },
 	}
 
 	command.PersistentFlags().StringVar(&envName, "env", approvals.DefaultEnv, "hepos environment: qa or prod")
 	command.AddCommand(
+		approvalsCaptureCommand(env, &envName),
 		approvalsProposeCommand(env, &envName),
 		approvalsStatusCommand(env, &envName),
 		approvalsWaitCommand(env, &envName),
