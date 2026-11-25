@@ -41,8 +41,63 @@ func TestInstallYesSetsUpEveryProduct(t *testing.T) {
 		t.Fatal("hepos Gateway was not installed into omp")
 	}
 
-	if !strings.Contains(stdout, "Installed:") || !strings.Contains(stdout, "omp") {
-		t.Fatalf("install printed no status:\n%s", stdout)
+	_, summary, found := strings.Cut(stdout, "\nInstalled:\n")
+	if !found || !strings.Contains(summary, "omp") || !strings.Contains(summary, "19.1.1") {
+		t.Fatalf("install printed no status rows:\n%s", stdout)
+	}
+}
+
+// TestInstallRefusesBeforeAsking: --json on the bare command and bad flags
+// are refused before the picker asks anything.
+func TestInstallRefusesBeforeAsking(t *testing.T) {
+	t.Parallel()
+
+	for _, args := range [][]string{
+		{"install", "--json"},
+		{"install", "--env", "nope"},
+		{"install", "--auth", "other"},
+		{"install", "--key-stdin"},
+	} {
+		f := newFixture(t)
+		f.terminal = true
+
+		_, stderr, code := f.run("\n", args...)
+		if code != int(exit.Usage) || strings.Contains(stderr, "Set up these") {
+			t.Fatalf("%v = %d, %q", args, code, stderr)
+		}
+	}
+}
+
+// TestInstallDeclinedProductIsNotSummarized: a declined product is reported,
+// nothing is written, and no status of it is shown (or checked online).
+func TestInstallDeclinedProductIsNotSummarized(t *testing.T) {
+	t.Parallel()
+
+	f := newFixture(t)
+	f.terminal = true
+	before := f.snapshot()
+
+	stdout, stderr, code := f.run("\nn\n", "install", "--harness", "omp")
+	if code != 0 || !strings.Contains(stderr, "cancelled") || strings.Contains(stdout, "Installed:") {
+		t.Fatalf("declined install = %d, %q, %q", code, stdout, stderr)
+	}
+
+	assertSame(t, before, f.snapshot(), "declined install")
+}
+
+// TestInstallKeyStdinAfterPicker: the key on stdin is read through the
+// picker's buffer, which already holds it when both arrive together.
+func TestInstallKeyStdinAfterPicker(t *testing.T) {
+	t.Parallel()
+
+	f := newFixture(t)
+	f.terminal = true
+
+	// The picker takes the first line; the key follows; the confirmation then
+	// finds no answer and declines.
+	_, stderr, code := f.run("\n"+testKey+"\n", "install", "--auth", "key", "--key-stdin", "--harness", "omp")
+	if code != 0 || !strings.Contains(stderr, "Write these changes?") || !strings.Contains(stderr, "cancelled") {
+		t.Fatalf("install = %d, %q", code, stderr)
 	}
 }
 

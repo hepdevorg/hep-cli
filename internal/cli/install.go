@@ -89,6 +89,23 @@ func installCommand(env *Env) *cobra.Command {
 }
 
 func runInstallProducts(ctx context.Context, env *Env, cmd *cobra.Command, flags installFlags) error {
+	// One document per run: a picked or declined product could print none.
+	if jsonOutput(cmd) {
+		return exit.New(
+			exit.Usage,
+			"--json prints one product's result; name the product (hep install <product> --json)",
+		)
+	}
+
+	// Refuse bad flags before asking anything.
+	if err := flags.check(); err != nil {
+		return err
+	}
+
+	if _, err := lookupProfile(env, flags.envName); err != nil {
+		return err
+	}
+
 	all := products()
 
 	var chosen []product
@@ -108,45 +125,47 @@ func runInstallProducts(ctx context.Context, env *Env, cmd *cobra.Command, flags
 			"), use --yes for every product, or run in a terminal to pick them")
 	}
 
-	if jsonOutput(cmd) && len(chosen) > 1 {
-		return exit.New(
-			exit.Usage,
-			"--json prints one product's result; name the product (hep install <product> --json)",
-		)
-	}
-
-	var errs []error
+	var (
+		errs      []error
+		installed []product
+	)
 
 	for _, p := range chosen {
-		if len(chosen) > 1 && !jsonOutput(cmd) {
+		if len(chosen) > 1 {
 			fmt.Fprintf(cmd.ErrOrStderr(), "\n== %s\n", p.name)
 		}
 
-		if err := p.install(ctx, env, cmd, flags); err != nil {
+		err := p.install(ctx, env, cmd, flags)
+
+		switch {
+		case err == nil:
+			installed = append(installed, p)
+		case exit.CodeOf(err) == exit.OK:
 			// A declined product leaves the others to go on.
-			if exit.CodeOf(err) == exit.OK {
-				fmt.Fprintln(cmd.ErrOrStderr(), "hep: "+err.Error())
-
-				continue
-			}
-
+			fmt.Fprintln(cmd.ErrOrStderr(), "hep: "+p.name+": "+err.Error())
+		default:
 			errs = append(errs, fmt.Errorf("%s: %w", p.name, err))
 		}
 	}
 
 	if err := errors.Join(errs...); err != nil {
+		// Usage promises nothing changed, which is untrue once another
+		// product was installed.
+		if len(installed) > 0 && exit.CodeOf(err) == exit.Usage {
+			return exit.With(exit.Failure, err)
+		}
+
 		return err
 	}
 
-	// The summary is text; --json and --dry-run print only what each product
-	// printed.
-	if flags.dryRun || jsonOutput(cmd) {
+	// Only what was installed, and nothing for a dry run.
+	if flags.dryRun || len(installed) == 0 {
 		return nil
 	}
 
 	fmt.Fprintln(cmd.OutOrStdout(), "\nInstalled:")
 
-	return showStatus(ctx, env, cmd, flags.envName, chosen)
+	return showStatus(ctx, env, cmd, flags.envName, installed)
 }
 
 // showStatus prints the status of list: text, or with --json one document

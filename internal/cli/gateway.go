@@ -69,7 +69,8 @@ type gatewayRun struct {
 	profile gateway.Profile
 }
 
-func newGatewayRun(env *Env, cmd *cobra.Command, envName string) (*gatewayRun, error) {
+// lookupProfile is the compiled-in environment envName (a test's in tests).
+func lookupProfile(env *Env, envName string) (gateway.Profile, error) {
 	lookup := gateway.LookupProfile
 	if env.Gateway != nil && env.Gateway.Profile != nil {
 		lookup = env.Gateway.Profile
@@ -77,7 +78,16 @@ func newGatewayRun(env *Env, cmd *cobra.Command, envName string) (*gatewayRun, e
 
 	profile, err := lookup(envName)
 	if err != nil {
-		return nil, exit.With(exit.Usage, err)
+		return gateway.Profile{}, exit.With(exit.Usage, err)
+	}
+
+	return profile, nil
+}
+
+func newGatewayRun(env *Env, cmd *cobra.Command, envName string) (*gatewayRun, error) {
+	profile, err := lookupProfile(env, envName)
+	if err != nil {
+		return nil, err
 	}
 
 	self, cwd := "hep", ""
@@ -206,7 +216,8 @@ func addInstallFlags(command *cobra.Command, flags *installFlags) {
 			"(required whenever hep writes that file)")
 }
 
-func runInstall(ctx context.Context, env *Env, cmd *cobra.Command, flags installFlags) error {
+// check refuses invalid flag combinations before anything is asked.
+func (flags installFlags) check() error {
 	if flags.auth != gateway.AuthKey && flags.auth != gateway.AuthLogin {
 		return exit.New(exit.Usage, "--auth must be key or login")
 	}
@@ -217,6 +228,14 @@ func runInstall(ctx context.Context, env *Env, cmd *cobra.Command, flags install
 
 	if flags.auth != gateway.AuthKey && (flags.keyStdin || flags.openCodeKeyFile) {
 		return exit.New(exit.Usage, "--key-stdin and --opencode-key-file need --auth key")
+	}
+
+	return nil
+}
+
+func runInstall(ctx context.Context, env *Env, cmd *cobra.Command, flags installFlags) error {
+	if err := flags.check(); err != nil {
+		return err
 	}
 
 	run, err := newGatewayRun(env, cmd, flags.envName)
@@ -626,7 +645,8 @@ func (r *gatewayRun) confirm(question string) (bool, error) {
 // prompt. It never echoes the key.
 func (r *gatewayRun) gatewayKey(fromStdin bool) ([]byte, bool, error) {
 	if fromStdin {
-		body, err := io.ReadAll(io.LimitReader(r.env.Stdin, maxKey+1))
+		// Through the prompts' buffer, which may already hold the key.
+		body, err := io.ReadAll(io.LimitReader(r.env.input(), maxKey+1))
 		if err != nil {
 			return nil, false, err
 		}

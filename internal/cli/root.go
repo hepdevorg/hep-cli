@@ -44,13 +44,19 @@ type Env struct {
 	lines *bufio.Reader
 }
 
-// readLine reads one answer from Stdin.
-func (env *Env) readLine() (string, error) {
+// input is Stdin as the prompts read it: every read of one run goes through
+// it, so a prompt's buffer cannot swallow what the next read wants.
+func (env *Env) input() *bufio.Reader {
 	if env.lines == nil {
 		env.lines = bufio.NewReader(env.Stdin)
 	}
 
-	return env.lines.ReadString('\n')
+	return env.lines
+}
+
+// readLine reads one answer from Stdin.
+func (env *Env) readLine() (string, error) {
+	return env.input().ReadString('\n')
 }
 
 // New builds the hep command tree for env.
