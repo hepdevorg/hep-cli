@@ -4,6 +4,7 @@
 package cli
 
 import (
+	"bufio"
 	"context"
 	"errors"
 	"fmt"
@@ -38,6 +39,18 @@ type Env struct {
 	Getwd      func() (string, error)
 	// Gateway overrides hepos Gateway dependencies in tests; nil in hep.
 	Gateway *GatewayHooks
+	// lines reads Stdin by line for every prompt of one run, so no prompt's
+	// buffer swallows the answers to the next.
+	lines *bufio.Reader
+}
+
+// readLine reads one answer from Stdin.
+func (env *Env) readLine() (string, error) {
+	if env.lines == nil {
+		env.lines = bufio.NewReader(env.Stdin)
+	}
+
+	return env.lines.ReadString('\n')
 }
 
 // New builds the hep command tree for env.
@@ -65,7 +78,8 @@ func New(env *Env) *cobra.Command {
 	root.CompletionOptions.DisableDefaultCmd = true
 	root.SetHelpCommand(helpCommand())
 
-	root.AddCommand(versionCommand(), gatewayCommand(env))
+	root.AddCommand(versionCommand(), installCommand(env), uninstallCommand(env), statusCommand(env),
+		gatewayCommand(env))
 	requireArgs(root)
 
 	return root

@@ -1,7 +1,6 @@
 package cli
 
 import (
-	"bufio"
 	"bytes"
 	"context"
 	"errors"
@@ -173,6 +172,13 @@ func gatewayInstallCommand(env *Env) *cobra.Command {
 		RunE: func(cmd *cobra.Command, _ []string) error { return runInstall(cmd.Context(), env, cmd, flags) },
 	}
 
+	addInstallFlags(command, &flags)
+
+	return command
+}
+
+// addInstallFlags adds the gateway install flags, which `hep install` shares.
+func addInstallFlags(command *cobra.Command, flags *installFlags) {
 	f := command.Flags()
 	f.StringVar(&flags.envName, "env", gateway.DefaultEnv, "hepos environment: qa or prod")
 	f.StringSliceVar(&flags.harnesses, "harness", nil,
@@ -198,8 +204,6 @@ func gatewayInstallCommand(env *Env) *cobra.Command {
 	f.BoolVar(&flags.openCodeKeyFile, "opencode-key-file", false,
 		"Let OpenCode, which cannot run a key helper, read the key from a plaintext mode-0600 file "+
 			"(required whenever hep writes that file)")
-
-	return command
 }
 
 func runInstall(ctx context.Context, env *Env, cmd *cobra.Command, flags installFlags) error {
@@ -500,7 +504,6 @@ func (r *gatewayRun) pick(
 		state[install.Harness] = label
 	}
 
-	reader := bufio.NewReader(r.env.Stdin)
 	w := r.errOut()
 
 	for {
@@ -512,7 +515,7 @@ func (r *gatewayRun) pick(
 
 		fmt.Fprint(w, "Type numbers to toggle (e.g. \"2 4\"), Enter to continue, q to cancel: ")
 
-		line, err := reader.ReadString('\n')
+		line, err := r.env.readLine()
 		if err != nil && !errors.Is(err, io.EOF) {
 			return nil, err
 		}
@@ -608,7 +611,7 @@ func (r *gatewayRun) pickLine(d gateway.Detected, ticked bool, state, auth strin
 func (r *gatewayRun) confirm(question string) (bool, error) {
 	fmt.Fprint(r.errOut(), question+" [y/N] ")
 
-	line, err := bufio.NewReader(r.env.Stdin).ReadString('\n')
+	line, err := r.env.readLine()
 	if err != nil && !errors.Is(err, io.EOF) {
 		return false, err
 	}
@@ -1186,12 +1189,28 @@ func gatewayStatusCommand(env *Env) *cobra.Command {
 }
 
 func (r *gatewayRun) status(ctx context.Context) error {
-	installs, err := r.service.Installed(r.profile)
+	report, err := r.collectStatus(ctx)
 	if err != nil {
 		return err
 	}
 
-	report := statusReport{Env: r.profile.Name, Provider: r.profile.Provider, Installs: []statusEntry{}}
+	if jsonOutput(r.cmd) {
+		return printJSON(r.cmd, report)
+	}
+
+	r.printStatus(report)
+
+	return nil
+}
+
+// collectStatus is what `hep gateway status` reports.
+func (r *gatewayRun) collectStatus(ctx context.Context) (*statusReport, error) {
+	installs, err := r.service.Installed(r.profile)
+	if err != nil {
+		return nil, err
+	}
+
+	report := &statusReport{Env: r.profile.Name, Provider: r.profile.Provider, Installs: []statusEntry{}}
 	report.Session = r.sessionStatus(ctx, slices.ContainsFunc(installs, func(install *gateway.Install) bool {
 		return install.SignIn == gateway.SignInHep
 	}))
@@ -1248,10 +1267,11 @@ func (r *gatewayRun) status(ctx context.Context) error {
 		report.Key = "unavailable"
 	}
 
-	if jsonOutput(r.cmd) {
-		return printJSON(r.cmd, report)
-	}
+	return report, nil
+}
 
+// printStatus prints report as text.
+func (r *gatewayRun) printStatus(report *statusReport) {
 	w := r.out()
 	fmt.Fprintf(w, "%s (%s)", r.profile.Display, r.profile.Provider)
 
@@ -1285,7 +1305,7 @@ func (r *gatewayRun) status(ctx context.Context) error {
 	if len(report.Installs) == 0 {
 		fmt.Fprintln(w, "Nothing installed. Run `hep gateway install`.")
 
-		return nil
+		return
 	}
 
 	for _, entry := range report.Installs {
@@ -1314,8 +1334,6 @@ func (r *gatewayRun) status(ctx context.Context) error {
 			fmt.Fprintf(w, "  %-12s %-8s sign-in: %s\n", "", "", describeSignIn(entry.SignIn))
 		}
 	}
-
-	return nil
 }
 
 // ---------------------------------------------------------------- token
