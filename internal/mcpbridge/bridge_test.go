@@ -343,8 +343,9 @@ func TestSessionAndVersionHeaders(t *testing.T) {
 }
 
 // TestStandardHeaders: from protocol 2026-07-28 on (taken from the message's
-// _meta.protocolVersion) requests carry Mcp-Method and Mcp-Name, as the go-sdk sets them;
-// before it they do not.
+// _meta["io.modelcontextprotocol/protocolVersion"], the request metadata of that revision)
+// requests carry Mcp-Method and Mcp-Name, as the go-sdk sets them; before it they do not,
+// and a version under any other _meta key is not read.
 func TestStandardHeaders(t *testing.T) {
 	t.Parallel()
 
@@ -359,16 +360,20 @@ func TestStandardHeaders(t *testing.T) {
 	})
 	r := start(t, f, staticToken("tok"))
 
-	const meta = `"_meta":{"protocolVersion":"2026-07-28"}`
+	const meta = `"_meta":{"io.modelcontextprotocol/protocolVersion":"2026-07-28",` +
+		`"io.modelcontextprotocol/clientInfo":{"name":"test","version":"1"}}`
 
 	r.send(`{"jsonrpc":"2.0","id":1,"method":"tools/call","params":{"name":"search","arguments":{},` + meta + `}}`)
 	r.send(`{"jsonrpc":"2.0","id":2,"method":"resources/read","params":{"uri":"hep://doc/1",` + meta + `}}`)
 	r.send(`{"jsonrpc":"2.0","id":3,"method":"prompts/get","params":{"name":"brief",` + meta + `}}`)
 	r.send(`{"jsonrpc":"2.0","id":4,"method":"tools/list","params":{` + meta + `}}`)
-	r.send(`{"jsonrpc":"2.0","method":"notifications/cancelled","params":{"requestId":1,` + meta + `}}`)
-	r.send(`{"jsonrpc":"2.0","id":5,"method":"ping","params":{"_meta":{"protocolVersion":"2025-11-25"}}}`)
+	r.send(`{"jsonrpc":"2.0","method":"notifications/progress","params":{"progressToken":1,` + meta + `}}`)
+	r.send(`{"jsonrpc":"2.0","id":5,"method":"ping","params":{"_meta":{` +
+		`"io.modelcontextprotocol/protocolVersion":"2025-11-25"}}}`)
+	r.send(`{"jsonrpc":"2.0","id":6,"method":"completion/complete","params":{"_meta":{` +
+		`"protocolVersion":"2026-07-28"}}}`)
 
-	for range 5 {
+	for range 6 {
 		r.recv()
 	}
 
@@ -379,7 +384,7 @@ func TestStandardHeaders(t *testing.T) {
 	all := f.recorded()
 	want := map[string]string{
 		"tools/call": "search", "resources/read": "hep://doc/1", "prompts/get": "brief", "tools/list": "",
-		"notifications/cancelled": "",
+		"notifications/progress": "",
 	}
 
 	for rpc, name := range want {
@@ -393,11 +398,157 @@ func TestStandardHeaders(t *testing.T) {
 	header(t, ping, "Mcp-Protocol-Version", "2025-11-25")
 	header(t, ping, "Mcp-Method", "")
 
+	other := find(t, all, http.MethodPost, "completion/complete")
+	header(t, other, "Mcp-Protocol-Version", "")
+	header(t, other, "Mcp-Method", "")
+
 	for _, req := range all {
 		if req.method == http.MethodDelete {
 			t.Error("DELETE sent without a session")
 		}
 	}
+}
+
+// TestBusyAnswersAtOnce: at the in-flight limit a further request is answered busy at
+// once, without waiting for a slot, and notifications still go out.
+func TestBusyAnswersAtOnce(t *testing.T) {
+	t.Parallel()
+
+	const limit = 32
+
+	release := make(chan struct{})
+
+	var started atomic.Int64
+
+	f := newFake(t, func(w http.ResponseWriter, r *http.Request, c call) {
+		if len(c.ID) == 0 {
+			w.WriteHeader(http.StatusAccepted)
+
+			return
+		}
+
+		started.Add(1)
+
+		select {
+		case <-release:
+		case <-r.Context().Done():
+			return
+		}
+
+		respond(t, w, c.ID, `{}`)
+	})
+	r := start(t, f, staticToken("tok"))
+
+	for i := range limit {
+		r.send(`{"jsonrpc":"2.0","id":` + strconv.Itoa(i+1) + `,"method":"tools/call","params":{"name":"slow"}}`)
+	}
+
+	r.send(`{"jsonrpc":"2.0","id":"extra","method":"tools/call","params":{"name":"slow"}}`)
+
+	resp := decodeError(t, r.recv())
+	if string(resp.ID) != `"extra"` || resp.Error.Code != -32000 ||
+		!strings.Contains(resp.Error.Message, "32 requests") {
+		t.Fatalf("busy answer = %+v", resp)
+	}
+
+	r.send(`{"jsonrpc":"2.0","method":"notifications/roots/list_changed"}`)
+
+	deadline := time.After(waitLimit)
+
+	for notified := false; !notified; {
+		select {
+		case req := <-f.requests:
+			notified = req.rpc == "notifications/roots/list_changed"
+		case <-deadline:
+			t.Fatal("the notification was not forwarded while every slot was taken")
+		}
+	}
+
+	close(release)
+
+	for range limit {
+		if line := r.recv(); strings.Contains(line, `"error"`) {
+			t.Fatalf("answer = %q", line)
+		}
+	}
+
+	if got := started.Load(); got != limit {
+		t.Fatalf("POSTed %d requests, want %d", got, limit)
+	}
+}
+
+// TestModernCancelEndsTheRequest: notifications/cancelled for an in-flight request of
+// protocol 2026-07-28 closes that request's HTTP request (its stream) instead of being
+// POSTed, and the harness gets no answer for it.
+func TestModernCancelEndsTheRequest(t *testing.T) {
+	t.Parallel()
+
+	cancelled := make(chan struct{})
+	f := newFake(t, func(w http.ResponseWriter, r *http.Request, c call) {
+		if c.Params.Name != "slow" {
+			respond(t, w, c.ID, `{}`)
+
+			return
+		}
+
+		stream(t, w, "id: s-1\ndata: {\"jsonrpc\":\"2.0\",\"method\":\"notifications/progress\"}\n\n")
+		<-r.Context().Done()
+		close(cancelled)
+	})
+	r := start(t, f, staticToken("tok"))
+
+	const meta = `"_meta":{"io.modelcontextprotocol/protocolVersion":"2026-07-28"}`
+
+	r.send(`{"jsonrpc":"2.0","id":"c-1","method":"tools/call","params":{"name":"slow",` + meta + `}}`)
+
+	if line := r.recv(); !strings.Contains(line, "notifications/progress") {
+		t.Fatalf("first line = %q", line)
+	}
+
+	r.send(`{"jsonrpc":"2.0","method":"notifications/cancelled","params":{"requestId":"c-1",` + meta + `}}`)
+
+	select {
+	case <-cancelled:
+	case <-time.After(waitLimit):
+		t.Fatal("the cancelled request's stream stayed open")
+	}
+
+	r.send(`{"jsonrpc":"2.0","id":"c-2","method":"tools/call","params":{"name":"fast",` + meta + `}}`)
+
+	if line := r.recv(); line != `{"jsonrpc":"2.0","id":"c-2","result":{}}` {
+		t.Fatalf("line after the cancellation = %q, want the next answer only", line)
+	}
+
+	if err := r.finish(); err != nil {
+		t.Fatalf("Serve = %v", err)
+	}
+
+	for _, req := range f.recorded() {
+		if req.rpc == "notifications/cancelled" {
+			t.Fatal("the cancellation was POSTed")
+		}
+	}
+}
+
+// TestLegacyCancelIsForwarded: before protocol 2026-07-28 notifications/cancelled is a
+// message the server reads, so it is POSTed with the session.
+func TestLegacyCancelIsForwarded(t *testing.T) {
+	t.Parallel()
+
+	f := newFake(t, func(w http.ResponseWriter, r *http.Request, c call) {
+		standard(t, w, r, c, "2025-06-18")
+	})
+	r := start(t, f, staticToken("tok"))
+
+	r.send(`{"jsonrpc":"2.0","id":1,"method":"initialize","params":{}}`)
+	r.recv()
+	r.send(`{"jsonrpc":"2.0","method":"notifications/cancelled","params":{"requestId":9}}`)
+
+	if err := r.finish(); err != nil {
+		t.Fatalf("Serve = %v", err)
+	}
+
+	header(t, find(t, f.recorded(), http.MethodPost, "notifications/cancelled"), "Mcp-Session-Id", "sess-1")
 }
 
 // TestEventStreamAnswer: an SSE answer becomes one line per message event; comments, the
@@ -629,6 +780,78 @@ func TestSessionExpiry(t *testing.T) {
 		if req.method == http.MethodDelete {
 			t.Fatal("DELETE sent for an expired session")
 		}
+	}
+}
+
+// TestSessionExpiryOnResume: a 404 to the GET that resumes a request's stream within the
+// session expires it as a POST's does: the request gets the error and Serve ends with
+// ErrSessionExpired, without a DELETE.
+func TestSessionExpiryOnResume(t *testing.T) {
+	t.Parallel()
+
+	const progress = `{"jsonrpc":"2.0","method":"notifications/progress","params":{"progress":1}}`
+
+	f := newFake(t, func(w http.ResponseWriter, r *http.Request, c call) {
+		switch {
+		case r.Method == http.MethodGet:
+			w.WriteHeader(http.StatusNotFound)
+		case c.Method == "tools/call":
+			stream(t, w, "id: e-1\ndata: "+progress+"\n\n")
+		default:
+			standard(t, w, r, c, "2025-06-18")
+		}
+	})
+	r := start(t, f, staticToken("tok"))
+
+	r.send(`{"jsonrpc":"2.0","id":1,"method":"initialize","params":{}}`)
+	r.recv()
+	r.send(`{"jsonrpc":"2.0","id":2,"method":"tools/call","params":{"name":"x"}}`)
+
+	if line := r.recv(); line != progress {
+		t.Fatalf("first line = %q", line)
+	}
+
+	resp := decodeError(t, r.recv())
+	if string(resp.ID) != "2" || !strings.Contains(resp.Error.Message, "session expired") {
+		t.Fatalf("error = %+v", resp)
+	}
+
+	if err := r.wait(); !errors.Is(err, mcpbridge.ErrSessionExpired) {
+		t.Fatalf("Serve = %v, want ErrSessionExpired", err)
+	}
+
+	all := f.recorded()
+	header(t, find(t, all, http.MethodGet, ""), "Mcp-Session-Id", "sess-1")
+
+	for _, req := range all {
+		if req.method == http.MethodDelete {
+			t.Fatal("DELETE sent for an expired session")
+		}
+	}
+}
+
+// TestSessionExpiryOnStandaloneStream: a 404 to the standalone stream's GET within the
+// session ends Serve with ErrSessionExpired.
+func TestSessionExpiryOnStandaloneStream(t *testing.T) {
+	t.Parallel()
+
+	f := newFake(t, func(w http.ResponseWriter, r *http.Request, c call) {
+		if r.Method == http.MethodGet {
+			w.WriteHeader(http.StatusNotFound)
+
+			return
+		}
+
+		standard(t, w, r, c, "2025-11-25")
+	})
+	r := start(t, f, staticToken("tok"))
+
+	r.send(`{"jsonrpc":"2.0","id":1,"method":"initialize","params":{}}`)
+	r.recv()
+	r.send(initialized)
+
+	if err := r.wait(); !errors.Is(err, mcpbridge.ErrSessionExpired) {
+		t.Fatalf("Serve = %v, want ErrSessionExpired", err)
 	}
 }
 

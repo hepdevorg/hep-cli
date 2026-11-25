@@ -641,14 +641,19 @@ func (m *Manifest) applyChange(dir string, install *Install, change *Change, now
 	}
 
 	created, err := applyOne(change, pending.Creates)
-	if err != nil {
-		// A write that landed but may not be durable stays pending: the next
-		// load settles it from the file. Anything else failed before the file
-		// changed.
-		if errors.Is(err, errNotDurable) {
-			return err
-		}
 
+	switch {
+	case err == nil:
+	case errors.Is(err, errNotDurable):
+		// A write that landed but may not be durable stays pending: the next
+		// load settles it from the file.
+		return err
+	case errors.Is(err, errLockRelease):
+		// The write landed; only the harness's lock is left behind. It
+		// counts as written, and the command reports the lock at the end.
+		m.unreleased = append(m.unreleased, fmt.Errorf("%s: %w", change.Path, err))
+	default:
+		// Anything else failed before the file changed.
 		m.abandon(install, key, created)
 
 		return errors.Join(err, m.save(dir))
@@ -682,7 +687,8 @@ func createdFor(install *Install, dir string) []string {
 
 // applyOne writes one file once it is still exactly as planned (the same
 // target, file, mode and bytes), after taking backup (when not empty), and
-// reports whether it created the backup.
+// reports whether it created the backup. An error wrapping errLockRelease
+// is a write that landed.
 func applyOne(change *Change, backup string) (created bool, err error) {
 	id, err := identify(change.Path)
 	if err != nil {
@@ -693,19 +699,56 @@ func applyOne(change *Change, backup string) (created bool, err error) {
 		return false, errStale
 	}
 
-	// The re-read below and the write happen under the harness's own lock,
-	// so a harness that writes the file concurrently cannot be overwritten.
-	unlock, err := harnessLock(change.Path)
+	// A harness's lock sits next to its file, so a new file's directories
+	// come first (recorded in the plan as created); a write that does not
+	// land prunes them once the lock is gone.
+	var made []string
+
+	if !change.Existed {
+		if made, err = makeDirs(filepath.Dir(change.Path)); err != nil {
+			removeEmptyDirs(made)
+
+			return false, err
+		}
+	}
+
+	// The re-read and the write happen under the harness's own lock, so a
+	// harness that writes the file concurrently cannot be overwritten.
+	lock, err := lockHarness(change.Path)
 	if err != nil {
+		removeEmptyDirs(made)
+
 		return false, err
 	}
 
-	defer func() {
-		if unlockErr := unlock(); unlockErr != nil && err == nil {
-			err = fmt.Errorf("release Claude Code's lock: %w", unlockErr)
-		}
-	}()
+	created, err = writeChange(change, backup, lock)
+	releaseErr := lock.release()
 
+	switch {
+	case errors.Is(err, errNotDurable):
+		return created, errors.Join(err, releaseErr)
+	case err != nil:
+		removeEmptyDirs(made)
+
+		if releaseErr != nil {
+			// Nothing landed, so the release failure must not read as a
+			// landed write.
+			err = errors.Join(err, errors.New(releaseErr.Error()))
+		}
+
+		return created, err
+	}
+
+	if change.Delete {
+		removeEmptyDirs(change.record.CreatedDirs)
+	}
+
+	return created, releaseErr
+}
+
+// writeChange is applyOne's write, under the harness's lock (nil when the
+// file has none).
+func writeChange(change *Change, backup string, lock *harnessLock) (created bool, err error) {
 	current, exists, _, err := readFile(change.Path)
 	if err != nil {
 		return false, err
@@ -716,13 +759,11 @@ func applyOne(change *Change, backup string) (created bool, err error) {
 	}
 
 	if change.Delete {
-		if err = removeFile(change.Path); err != nil {
+		if err = lock.check(); err != nil {
 			return false, err
 		}
 
-		removeEmptyDirs(change.record.CreatedDirs)
-
-		return false, nil
+		return false, removeFile(change.Path)
 	}
 
 	// A failed backup leaves no file of hep's: writeBackup creates its file
@@ -735,10 +776,8 @@ func applyOne(change *Change, backup string) (created bool, err error) {
 		created = true
 	}
 
-	if !change.Existed {
-		if _, err = makeDirs(filepath.Dir(change.Path)); err != nil {
-			return created, err
-		}
+	if err = lock.check(); err != nil {
+		return created, err
 	}
 
 	if change.Secret {

@@ -212,7 +212,7 @@ func (p mcpProduct) install(ctx context.Context, env *Env, cmd *cobra.Command, f
 	}
 
 	// A pasted key is read before the lock, as for the Gateway.
-	key, stored, err := run.gatewayKey(flags.keyStdin)
+	key, stored, err := run.gatewayKey(flags)
 	if err != nil {
 		return err
 	}
@@ -441,11 +441,14 @@ func pickHarnesses(
 }
 
 type mcpInstallReport struct {
-	Env       string          `json:"env"`
-	Product   string          `json:"product"`
-	Server    string          `json:"server"`
-	Harnesses []harnessReport `json:"harnesses"`
-	DryRun    bool            `json:"dry_run"`
+	// KeyDeleted is set by uninstall --logout: whether a stored key was
+	// deleted.
+	KeyDeleted *bool           `json:"key_deleted,omitempty"`
+	Env        string          `json:"env"`
+	Product    string          `json:"product"`
+	Server     string          `json:"server"`
+	Harnesses  []harnessReport `json:"harnesses"`
+	DryRun     bool            `json:"dry_run"`
 }
 
 func (p mcpProduct) printPlan(run *gatewayRun, plan *gateway.InstallPlan, server gateway.MCPServer, dryRun bool) error {
@@ -506,9 +509,9 @@ func (p mcpProduct) printPlan(run *gatewayRun, plan *gateway.InstallPlan, server
 
 func (p mcpProduct) uninstallCommand(env *Env) *cobra.Command {
 	var (
-		envName            string
-		harnesses          []string
-		dryRun, yes, force bool
+		envName                    string
+		harnesses                  []string
+		dryRun, yes, force, logout bool
 	)
 
 	command := &cobra.Command{
@@ -545,8 +548,15 @@ func (p mcpProduct) uninstallCommand(env *Env) *cobra.Command {
 				return err
 			}
 
+			// The key is the product's, shared by every harness it is in.
+			if logout && len(names) > 0 {
+				if err = run.refuseLogoutWhileInstalled(p.id, names); err != nil {
+					return err
+				}
+			}
+
 			if dryRun {
-				return p.printUninstall(run, plan, true)
+				return p.printUninstall(run, plan, true, nil)
 			}
 
 			if plan.Changed() && run.interactive() && !yes {
@@ -568,7 +578,19 @@ func (p mcpProduct) uninstallCommand(env *Env) *cobra.Command {
 
 			run.printKept(plan.Plans)
 
-			return p.printUninstall(run, plan, false)
+			var keyDeleted *bool
+
+			if logout {
+				_, _, loadErr := run.service.Store.Load(run.key.credential)
+				if err = run.service.Store.Delete(run.key.credential); err != nil {
+					return err
+				}
+
+				deleted := loadErr == nil
+				keyDeleted = &deleted
+			}
+
+			return p.printUninstall(run, plan, false, keyDeleted)
 		},
 	}
 
@@ -578,14 +600,23 @@ func (p mcpProduct) uninstallCommand(env *Env) *cobra.Command {
 	f.BoolVar(&dryRun, "dry-run", false, "Print the changes as a diff and write nothing")
 	f.BoolVar(&yes, "yes", false, "Do not ask for confirmation")
 	f.BoolVar(&force, "force", false, "Restore managed values even if you changed them since hep wrote them")
+	f.BoolVar(&logout, "logout", false, "Also delete the stored "+p.name+" key (refused while other harnesses "+
+		"still use it)")
 
 	return command
 }
 
-func (p mcpProduct) printUninstall(run *gatewayRun, plan *gateway.UninstallPlan, dryRun bool) error {
+// printUninstall reports what uninstall removed; keyDeleted is set by
+// --logout.
+func (p mcpProduct) printUninstall(
+	run *gatewayRun,
+	plan *gateway.UninstallPlan,
+	dryRun bool,
+	keyDeleted *bool,
+) error {
 	report := mcpInstallReport{
 		Env: run.profile.Name, Product: p.id, Server: gateway.ServerFor(run.profile, p.id).Name, DryRun: dryRun,
-		Harnesses: []harnessReport{},
+		Harnesses: []harnessReport{}, KeyDeleted: keyDeleted,
 	}
 
 	for _, harness := range plan.Plans {
@@ -611,14 +642,20 @@ func (p mcpProduct) printUninstall(run *gatewayRun, plan *gateway.UninstallPlan,
 
 	if len(plan.Plans) == 0 {
 		fmt.Fprintln(w, p.name+" is not installed for --env "+run.profile.Name+".")
-
-		return nil
 	}
 
 	if !dryRun {
 		for _, harness := range plan.Plans {
 			fmt.Fprintf(w, "  %-12s removed\n", harness.Name)
 		}
+	}
+
+	switch {
+	case keyDeleted == nil:
+	case *keyDeleted:
+		fmt.Fprintln(w, "Deleted the stored "+p.name+" key for --env "+run.profile.Name+".")
+	default:
+		fmt.Fprintln(w, "No "+p.name+" key was stored for --env "+run.profile.Name+".")
 	}
 
 	return nil

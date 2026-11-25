@@ -89,13 +89,10 @@ func setSessionHeaders(header http.Header, session, version string) {
 	}
 }
 
-// forward POSTs one harness message and relays the answer.
-func (b *bridge) forward(ctx context.Context, msg *message) {
-	version := msg.version
-	if version == "" {
-		version = b.negotiated()
-	}
-
+// forward POSTs one harness message and relays the answer. It reports whether the server
+// accepted the message (a 2xx answer).
+func (b *bridge) forward(ctx context.Context, msg *message) bool {
+	version := b.versionOf(msg)
 	session := b.currentSession()
 
 	resp, err := b.send(ctx, func(ctx context.Context) (*http.Request, error) {
@@ -124,6 +121,8 @@ func (b *bridge) forward(ctx context.Context, msg *message) {
 
 	if err != nil {
 		switch {
+		case errors.Is(ctx.Err(), context.DeadlineExceeded):
+			b.logf("hep mcp: %s: hepos did not answer in time", name)
 		case ctx.Err() != nil:
 		case errors.Is(err, errNoCredential):
 			b.logf("hep mcp: %s: no usable hepos credential", name)
@@ -133,7 +132,7 @@ func (b *bridge) forward(ctx context.Context, msg *message) {
 			b.fail(ctx, msg, codeUpstream, msgUnreachable)
 		}
 
-		return
+		return false
 	}
 
 	defer drain(resp)
@@ -142,20 +141,37 @@ func (b *bridge) forward(ctx context.Context, msg *message) {
 	case status == http.StatusUnauthorized || status == http.StatusForbidden:
 		b.logf("hep mcp: %s: hepos refused the credential (HTTP %d)", name, status)
 		b.fail(ctx, msg, codeCredential, msgRefused)
-	case status == http.StatusNotFound && session != "":
-		b.logf("hep mcp: %s: the hepos session expired (HTTP %d)", name, status)
-		b.fail(ctx, msg, codeUpstream, msgSessionExpired)
-		b.cancel(ErrSessionExpired)
+	case b.expired(ctx, msg, status, session):
 	case status < 200 || status > 299:
 		b.logf("hep mcp: %s: hepos answered HTTP %d", name, status)
 		b.fail(ctx, msg, codeUpstream, fmt.Sprintf("hepos answered HTTP %d", status))
 	default:
 		b.relayAnswer(ctx, msg, resp)
 
-		if msg.method == "notifications/initialized" {
-			b.maybeListen(ctx)
-		}
+		return true
 	}
+
+	return false
+}
+
+// expired reports whether status, the answer to a request that carried session, says the
+// server no longer knows the session (404): it answers msg (nil for the standalone stream)
+// and ends Serve with ErrSessionExpired.
+func (b *bridge) expired(ctx context.Context, msg *message, status int, session string) bool {
+	if status != http.StatusNotFound || session == "" {
+		return false
+	}
+
+	name := "standalone stream"
+	if msg != nil {
+		name = msg.logName()
+		b.fail(ctx, msg, codeUpstream, msgSessionExpired)
+	}
+
+	b.logf("hep mcp: %s: the hepos session expired (HTTP %d)", name, status)
+	b.cancel(ErrSessionExpired)
+
+	return true
 }
 
 func (m *message) logName() string {
@@ -183,16 +199,17 @@ func (b *bridge) relayAnswer(ctx context.Context, msg *message, resp *http.Respo
 	case mediaSSE:
 		b.relayStream(ctx, msg, resp.Body)
 	case mediaJSON:
-		body, err := io.ReadAll(io.LimitReader(resp.Body, maxEventBytes+1))
+		body, release, err := readBody(resp.Body, b.mem)
+		defer release()
 
 		switch {
 		case ctx.Err() != nil:
+		case errors.Is(err, errEventTooLarge):
+			b.logf("hep mcp: %s: dropped a hepos answer over the size limit", msg.logName())
+			b.fail(ctx, msg, codeUpstream, msgAnswerTooLarge)
 		case err != nil:
 			b.logf("hep mcp: %s: reading the hepos answer failed", msg.logName())
 			b.fail(ctx, msg, codeUpstream, msgUnreachable)
-		case len(body) > maxEventBytes:
-			b.logf("hep mcp: %s: dropped a hepos answer over the size limit", msg.logName())
-			b.fail(ctx, msg, codeUpstream, msgTooLarge)
 		case len(bytes.TrimSpace(body)) > 0:
 			b.observe(msg, body)
 			b.emit(ctx, outputLine(body))
@@ -251,17 +268,19 @@ func (b *bridge) relayStream(ctx context.Context, msg *message, body io.Reader) 
 // resume reopens msg's stream with GET and Last-Event-ID. again reports whether another try
 // could help.
 func (b *bridge) resume(ctx context.Context, msg *message, state *streamState) (answered, again bool) {
-	version := msg.version
-	if version == "" {
-		version = b.negotiated()
-	}
+	session := b.currentSession()
 
-	resp, err := b.send(ctx, b.getRequest(state.lastEventID, version))
+	resp, err := b.send(ctx, b.getRequest(session, state.lastEventID, b.versionOf(msg)))
 	if err != nil {
 		return false, ctx.Err() == nil && !errors.Is(err, errNoCredential)
 	}
 
 	defer drain(resp)
+
+	if b.expired(ctx, msg, resp.StatusCode, session) {
+		// Answered: the request has its error.
+		return true, false
+	}
 
 	if resp.StatusCode != http.StatusOK || mediaType(resp) != mediaSSE {
 		return false, resp.StatusCode >= http.StatusInternalServerError
@@ -273,7 +292,9 @@ func (b *bridge) resume(ctx context.Context, msg *message, state *streamState) (
 // relayEvents writes each message event of body as a line until the stream ends, and
 // reports whether one of them answered msg (nil for the standalone stream).
 func (b *bridge) relayEvents(ctx context.Context, msg *message, body io.Reader, state *streamState) bool {
-	events := newSSEReader(body, state)
+	events := newSSEReader(body, state, b.mem)
+	defer events.close()
+
 	answered := false
 
 	for {
@@ -299,9 +320,9 @@ func (b *bridge) relayEvents(ctx context.Context, msg *message, body io.Reader, 
 	}
 }
 
-func (b *bridge) getRequest(lastEventID, version string) requestBuilder {
-	session := b.currentSession()
-
+// getRequest builds a GET for the stream of session (the standalone one when lastEventID is
+// empty).
+func (b *bridge) getRequest(session, lastEventID, version string) requestBuilder {
 	return func(ctx context.Context) (*http.Request, error) {
 		req, err := http.NewRequestWithContext(ctx, http.MethodGet, b.cfg.Endpoint, http.NoBody)
 		if err != nil {
@@ -339,7 +360,8 @@ func (b *bridge) listen(ctx context.Context) {
 	backoff := firstRetry
 
 	for {
-		resp, err := b.send(ctx, b.getRequest(state.lastEventID, b.negotiated()))
+		session := b.currentSession()
+		resp, err := b.send(ctx, b.getRequest(session, state.lastEventID, b.negotiated()))
 
 		switch {
 		case err != nil:
@@ -354,6 +376,10 @@ func (b *bridge) listen(ctx context.Context) {
 			}
 
 			b.logf("hep mcp: standalone stream: hepos is unreachable")
+		case b.expired(ctx, nil, resp.StatusCode, session):
+			drain(resp)
+
+			return
 		case resp.StatusCode >= http.StatusBadRequest && resp.StatusCode < http.StatusInternalServerError:
 			drain(resp)
 

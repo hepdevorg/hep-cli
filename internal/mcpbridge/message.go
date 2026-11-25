@@ -25,16 +25,22 @@ const (
 	msgStreamClosed   = "hepos closed the stream before it answered"
 	msgUnexpectedType = "hepos answered with an unexpected content type"
 	msgTooLarge       = "message refused: over 4 MiB"
+	msgAnswerTooLarge = "hepos's answer is over 16 MiB, or hep holds too many large answers at once"
+	msgBusy           = "hep is already forwarding 32 requests; retry once one of them finishes"
 )
+
+// cancelledMethod is the notification that cancels a request.
+const cancelledMethod = "notifications/cancelled"
 
 // message is one line from the harness. raw is forwarded byte for byte; the other fields are
 // the few values the bridge reads to set headers and answer failures.
 type message struct {
 	method  string            // empty for responses, batches and unparseable lines
 	name    string            // Mcp-Name: params.name or params.uri
-	version string            // params._meta.protocolVersion
+	version string            // params._meta["io.modelcontextprotocol/protocolVersion"]
 	raw     []byte            // the line, without its terminator
 	id      json.RawMessage   // set for a request (a message with both id and method)
+	cancels json.RawMessage   // params.requestId of notifications/cancelled
 	batchID []json.RawMessage // ids of the requests inside a batch
 	batch   bool
 }
@@ -54,13 +60,16 @@ type envelope struct {
 }
 
 type paramsView struct {
-	Name json.RawMessage `json:"name"`
-	URI  json.RawMessage `json:"uri"`
-	Meta json.RawMessage `json:"_meta"`
+	Name      json.RawMessage `json:"name"`
+	URI       json.RawMessage `json:"uri"`
+	RequestID json.RawMessage `json:"requestId"`
+	Meta      json.RawMessage `json:"_meta"`
 }
 
+// metaView reads the request metadata of protocol 2026-07-28 and later, which carries the
+// version in params._meta under its reserved key.
 type metaView struct {
-	ProtocolVersion json.RawMessage `json:"protocolVersion"`
+	ProtocolVersion json.RawMessage `json:"io.modelcontextprotocol/protocolVersion"`
 }
 
 type resultView struct {
@@ -113,6 +122,8 @@ func parseMessage(raw []byte) message {
 		msg.name = str(params.Name)
 	case "resources/read":
 		msg.name = str(params.URI)
+	case cancelledMethod:
+		msg.cancels = params.RequestID
 	}
 
 	var meta metaView

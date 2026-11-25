@@ -16,12 +16,17 @@ import (
 	"net/url"
 	"sync"
 	"sync/atomic"
+	"time"
+
+	"github.com/puzpuzpuz/xsync/v4"
 )
 
 const (
-	maxLineBytes  = 4 << 20  // largest harness line the bridge forwards
-	maxEventBytes = 64 << 20 // largest server message (JSON body or SSE event)
-	maxInFlight   = 32       // requests forwarded at once
+	maxLineBytes     = 4 << 20  // largest harness line the bridge forwards
+	maxEventBytes    = 16 << 20 // largest server message (JSON body or SSE event)
+	maxBufferedBytes = 64 << 20 // server message bytes held across every stream at once
+	maxInFlight      = 32       // requests forwarded at once; more are answered busy
+	notifyTimeout    = 30 * time.Second
 )
 
 // ErrSessionExpired ends Serve when the server no longer knows the session; the harness
@@ -85,9 +90,11 @@ type bridge struct {
 	out       chan output
 	stop      chan struct{} // closed when the writer stops
 	sem       chan struct{} // one slot per request in flight
+	inflight  *xsync.Map[string, context.CancelFunc]
 	session   atomic.Pointer[string]
 	version   atomic.Pointer[string] // negotiated by initialize
 	cancel    context.CancelCauseFunc
+	mem       *budget
 	wg        sync.WaitGroup // every goroutine but the reader and writer
 	calls     sync.WaitGroup // the requests in flight
 	listening atomic.Bool
@@ -121,11 +128,13 @@ func Serve(ctx context.Context, cfg Config, in io.Reader, out io.Writer) error {
 	defer cancel(nil)
 
 	b := &bridge{
-		cfg:    cfg,
-		out:    make(chan output),
-		stop:   make(chan struct{}),
-		sem:    make(chan struct{}, maxInFlight),
-		cancel: cancel,
+		cfg:      cfg,
+		out:      make(chan output),
+		stop:     make(chan struct{}),
+		sem:      make(chan struct{}, maxInFlight),
+		inflight: xsync.NewMap[string, context.CancelFunc](),
+		cancel:   cancel,
+		mem:      &budget{limit: maxBufferedBytes},
 	}
 
 	writerDone := make(chan struct{})
@@ -177,7 +186,9 @@ func (b *bridge) dispatchLoop(ctx context.Context, lines <-chan inbound) {
 }
 
 // dispatch forwards one harness line. Requests run concurrently so a long tool call blocks
-// nothing else; notifications and responses go out in order, before the next line is read.
+// nothing else, up to maxInFlight; one more is answered busy at once, so reading never
+// stalls on the server. Notifications and responses go out in order, before the next line
+// is read, each within notifyTimeout.
 func (b *bridge) dispatch(ctx context.Context, in inbound) {
 	if in.tooLong {
 		b.refuseOversized(ctx, in.line)
@@ -187,22 +198,91 @@ func (b *bridge) dispatch(ctx context.Context, in inbound) {
 
 	msg := parseMessage(in.line)
 	if !msg.request() {
-		b.forward(ctx, &msg)
+		b.notify(ctx, &msg)
 
 		return
 	}
 
 	select {
 	case b.sem <- struct{}{}:
-	case <-ctx.Done():
+	default:
+		b.logf("hep mcp: %s: refused: %d requests already in flight", msg.logName(), maxInFlight)
+		b.emit(ctx, errorLines(&msg, codeUpstream, msgBusy))
+
 		return
+	}
+
+	callCtx, key := ctx, ""
+
+	// A request of protocol 2026-07-28 or later is cancelled by closing its stream, which
+	// ending its HTTP request does.
+	if !msg.batch && b.versionOf(&msg) >= standardHeadersVersion {
+		var cancel context.CancelFunc
+
+		callCtx, cancel = context.WithCancel(ctx)
+		if _, loaded := b.inflight.LoadOrStore(idKey(msg.id), cancel); loaded {
+			// The id is in flight already: the harness's cancellation names the first.
+			cancel()
+
+			callCtx = ctx
+		} else {
+			key = idKey(msg.id)
+		}
 	}
 
 	b.calls.Go(func() {
 		defer func() { <-b.sem }()
 
-		b.forward(ctx, &msg)
+		if key != "" {
+			defer func() {
+				if cancel, ok := b.inflight.LoadAndDelete(key); ok {
+					cancel()
+				}
+			}()
+		}
+
+		b.forward(callCtx, &msg)
 	})
+}
+
+// notify forwards a notification or response. A cancellation of a request of protocol
+// 2026-07-28 or later is not sent: it ends that request's HTTP request, which is how the
+// protocol cancels over Streamable HTTP.
+func (b *bridge) notify(ctx context.Context, msg *message) {
+	if msg.method == cancelledMethod {
+		if cancel, ok := b.inflight.LoadAndDelete(idKey(msg.cancels)); ok {
+			cancel()
+
+			return
+		}
+
+		if b.versionOf(msg) >= standardHeadersVersion {
+			return
+		}
+	}
+
+	sendCtx, cancel := context.WithTimeout(ctx, notifyTimeout)
+	ok := b.forward(sendCtx, msg)
+
+	cancel()
+
+	if ok && msg.method == "notifications/initialized" {
+		b.maybeListen(ctx)
+	}
+}
+
+// idKey is the map key of a JSON-RPC id.
+func idKey(id []byte) string {
+	return string(bytes.TrimSpace(id))
+}
+
+// versionOf is the protocol version msg is sent under: its own, else the negotiated one.
+func (b *bridge) versionOf(msg *message) string {
+	if msg.version != "" {
+		return msg.version
+	}
+
+	return b.negotiated()
 }
 
 func (b *bridge) refuseOversized(ctx context.Context, prefix []byte) {

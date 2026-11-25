@@ -2,6 +2,7 @@ package gateway
 
 import (
 	"bytes"
+	"encoding/json"
 	"errors"
 	"fmt"
 	"io/fs"
@@ -19,8 +20,9 @@ import (
 )
 
 // manifestVersion is the manifest's schema version. A manifest of any other
-// version is not read: hep starts from an empty one.
-const manifestVersion = 2
+// version is not read: hep starts from an empty one, and says so when it
+// held installs.
+const manifestVersion = 3
 
 // ProductGateway is hepos Gateway's product ID.
 const ProductGateway = "gateway"
@@ -44,8 +46,14 @@ type Manifest struct {
 	spared []KeptBackup
 	// stuck are pending writes the last load could not settle; commands that
 	// change files refuse until they settle.
-	stuck   []string
-	Version int `json:"version"`
+	stuck []string
+	// unreleased are harness locks hep could not remove after its write
+	// landed.
+	unreleased []error
+	// discarded is set when the manifest on disk was of another version and
+	// held installs, which hep no longer manages.
+	discarded bool
+	Version   int `json:"version"`
 }
 
 // orphan is a backup of file to remove: path still holding the bytes with
@@ -300,8 +308,9 @@ func ownedByMe(info fs.FileInfo) bool {
 
 // loadManifest reads the manifest under hep's config dir and settles the
 // writes it records as pending. A missing manifest is empty, and so is one
-// of another version or with an install not keyed "<product>/<env>/<harness>":
-// hep does not read it, and the next save replaces it.
+// of another version (discarded is set when it held installs): hep does not
+// read it, and the next save replaces it. A manifest of this version with an
+// install not keyed "<product>/<env>/<harness>" is an error.
 func loadManifest(dir string) (*Manifest, error) {
 	path := manifestPath(dir)
 
@@ -316,7 +325,8 @@ func loadManifest(dir string) (*Manifest, error) {
 	}
 
 	var header struct {
-		Version int `json:"version"`
+		Installs json.RawMessage `json:"installs"`
+		Version  int             `json:"version"`
 	}
 
 	if err = sonic.Unmarshal(body, &header); err != nil {
@@ -324,6 +334,8 @@ func loadManifest(dir string) (*Manifest, error) {
 	}
 
 	if header.Version != manifestVersion {
+		empty.discarded = heldInstalls(header.Installs)
+
 		return empty, nil
 	}
 
@@ -339,7 +351,8 @@ func loadManifest(dir string) (*Manifest, error) {
 	for key, install := range manifest.Installs {
 		if install == nil || install.Product == "" || install.Env == "" || install.Harness == "" ||
 			key != installKey(install.Product, install.Env, install.Harness) {
-			return empty, nil
+			return nil, fmt.Errorf("%s is not a valid install manifest: the install %q is not keyed "+
+				"<product>/<env>/<harness>", path, key)
 		}
 	}
 
@@ -348,6 +361,34 @@ func loadManifest(dir string) (*Manifest, error) {
 	}
 
 	return manifest, nil
+}
+
+// heldInstalls reports whether the installs of a manifest of another
+// version held any (when they cannot be read, assume they did).
+func heldInstalls(raw json.RawMessage) bool {
+	var installs map[string]json.RawMessage
+	if len(raw) == 0 || sonic.Unmarshal(raw, &installs) != nil {
+		return len(raw) > 0 && string(raw) != "null"
+	}
+
+	return len(installs) > 0
+}
+
+// discardedWarning is said once per command when hep set aside the manifest
+// at path, of another version, that held installs.
+func discardedWarning(path string) string {
+	return path + " is from another version of hep and is set aside: earlier installs are no longer " +
+		"managed by hep (uninstall will not restore their files)"
+}
+
+// releaseErr reports the harness locks hep could not remove after its
+// writes landed.
+func (m *Manifest) releaseErr() error {
+	if len(m.unreleased) == 0 {
+		return nil
+	}
+
+	return exit.With(exit.Failure, errors.Join(m.unreleased...))
 }
 
 // settle resolves pending writes from the files' content: a file with the

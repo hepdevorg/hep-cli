@@ -6,6 +6,7 @@ import (
 	"io/fs"
 	"os"
 	"path/filepath"
+	"strconv"
 	"strings"
 	"testing"
 	"time"
@@ -496,47 +497,33 @@ func TestBackupNameEncodesPath(t *testing.T) {
 	}
 }
 
-// TestOldManifestIsReset: a manifest of another version, or with an install
-// not keyed "<product>/<env>/<harness>", is not read: hep starts from an
-// empty one, and a save replaces it.
+// TestOldManifestIsReset: a manifest of another version is not read: hep
+// starts from an empty one, flags it as discarded when it held installs, and
+// a save replaces it.
 func TestOldManifestIsReset(t *testing.T) {
 	t.Parallel()
 
-	const record = `{"files":{"/x/settings.json":{"written":"h","values":[],"mode":384,` +
-		`"existed":false,"pristine":true}},"harness":"omp","env":"qa","auth":"key",` +
-		`"installed_at":"2026-01-01T00:00:00Z","hep_version":"v0"`
-
 	for _, tc := range []struct {
 		name, body string
-		installs   int
+		discarded  bool
 	}{
-		{"version 1", `{"version":1,"installs":{"qa/omp":` + record + `}}}`, 0},
-		{"no version", `{"installs":{"gateway/qa/omp":` + record + `,"product":"gateway"}}}`, 0},
-		{"newer version", `{"version":3,"installs":{"gateway/qa/omp":` + record + `,"product":"gateway"}}}`, 0},
-		{"key without product", `{"version":2,"installs":{"qa/omp":` + record + `}}}`, 0},
-		{"key of another install", `{"version":2,"installs":{"hepm/qa/omp":` + record + `,"product":"gateway"}}}`, 0},
-		{"current", `{"version":2,"installs":{"gateway/qa/omp":` + record + `,"product":"gateway"}}}`, 1},
+		{"version 1", `{"version":1,"installs":{"qa/omp":` + manifestRecord + `}}}`, true},
+		{"no version", `{"installs":{"gateway/qa/omp":` + manifestRecord + `,"product":"gateway"}}}`, true},
+		{"version 2", `{"version":2,"installs":{"gateway/qa/omp":` + manifestRecord + `,"product":"gateway"}}}`, true},
+		{"newer version", `{"version":4,"installs":{"x":1}}`, true},
+		{"version 2 without installs", `{"version":2,"installs":{}}`, false},
+		{"unreadable installs", `{"version":2,"installs":[1]}`, true},
 	} {
-		dir := filepath.Join(t.TempDir(), "hep")
-		if err := privateManifestDir(dir); err != nil {
-			t.Fatal(err)
-		}
-
-		if err := os.WriteFile(manifestPath(dir), []byte(tc.body), 0o600); err != nil {
-			t.Fatal(err)
-		}
+		dir := writeManifest(t, tc.body)
 
 		manifest, err := loadManifest(dir)
 		if err != nil {
 			t.Fatalf("%s: %v", tc.name, err)
 		}
 
-		if len(manifest.Installs) != tc.installs || manifest.Version != manifestVersion {
-			t.Fatalf("%s: loaded %d installs, version %d", tc.name, len(manifest.Installs), manifest.Version)
-		}
-
-		if tc.installs > 0 {
-			continue
+		if len(manifest.Installs) != 0 || manifest.Version != manifestVersion || manifest.discarded != tc.discarded {
+			t.Fatalf("%s: loaded %d installs, version %d, discarded %v", tc.name, len(manifest.Installs),
+				manifest.Version, manifest.discarded)
 		}
 
 		if err = manifest.save(dir); err != nil {
@@ -547,4 +534,58 @@ func TestOldManifestIsReset(t *testing.T) {
 			t.Fatalf("%s: saving the reset manifest left the old one (%v)", tc.name, err)
 		}
 	}
+}
+
+// TestMalformedManifestKeyIsAnError: a manifest of this version with an
+// install not keyed "<product>/<env>/<harness>" is refused, never emptied.
+func TestMalformedManifestKeyIsAnError(t *testing.T) {
+	t.Parallel()
+
+	version := strconv.Itoa(manifestVersion)
+
+	for name, body := range map[string]string{
+		"key without product": `{"version":` + version + `,"installs":{"qa/omp":` + manifestRecord + `}}}`,
+		"key of another install": `{"version":` + version + `,"installs":{"hepm/qa/omp":` + manifestRecord +
+			`,"product":"gateway"}}}`,
+		"null install": `{"version":` + version + `,"installs":{"gateway/qa/omp":null}}`,
+	} {
+		dir := writeManifest(t, body)
+
+		if _, err := loadManifest(dir); err == nil || !strings.Contains(err.Error(), "not a valid install manifest") {
+			t.Fatalf("%s: load = %v", name, err)
+		}
+
+		if got, err := os.ReadFile(manifestPath(dir)); err != nil || string(got) != body {
+			t.Fatalf("%s: the manifest changed: %v", name, err)
+		}
+	}
+
+	dir := writeManifest(t, `{"version":`+version+`,"installs":{"gateway/qa/omp":`+manifestRecord+
+		`,"product":"gateway"}}}`)
+
+	manifest, err := loadManifest(dir)
+	if err != nil || len(manifest.Installs) != 1 || manifest.discarded {
+		t.Fatalf("current manifest: %v", err)
+	}
+}
+
+// manifestRecord is one install's record, without its closing brace and product.
+const manifestRecord = `{"files":{"/x/settings.json":{"written":"h","values":[],"mode":384,` +
+	`"existed":false,"pristine":true}},"harness":"omp","env":"qa","auth":"key",` +
+	`"installed_at":"2026-01-01T00:00:00Z","hep_version":"v0"`
+
+// writeManifest writes body as the manifest of a new hep directory.
+func writeManifest(t *testing.T, body string) string {
+	t.Helper()
+
+	dir := filepath.Join(t.TempDir(), "hep")
+	if err := privateManifestDir(dir); err != nil {
+		t.Fatal(err)
+	}
+
+	if err := os.WriteFile(manifestPath(dir), []byte(body), 0o600); err != nil {
+		t.Fatal(err)
+	}
+
+	return dir
 }
