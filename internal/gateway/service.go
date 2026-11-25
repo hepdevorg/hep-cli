@@ -542,9 +542,10 @@ func (s *Service) keepOpenCodeTarget(previous *Install, profile Profile, items [
 		return nil
 	}
 
-	dir := InstalledExtensionDir(previous, profile)
+	// The same plugin directory, also when reached through another symlink.
+	dir := resolvedOrClean(InstalledExtensionDir(previous, profile))
 
-	if !slices.ContainsFunc(items, func(it Item) bool { return filepath.Dir(it.File) == dir }) {
+	if !slices.ContainsFunc(items, func(it Item) bool { return resolvedOrClean(filepath.Dir(it.File)) == dir }) {
 		return nil
 	}
 
@@ -555,4 +556,14 @@ func (s *Service) keepOpenCodeTarget(previous *Install, profile Profile, items [
 	}
 
 	return nil
+}
+
+// resolvedOrClean is path with its symlinks resolved, or cleaned when it
+// cannot be resolved.
+func resolvedOrClean(path string) string {
+	if resolved, err := resolve(path); err == nil {
+		return resolved
+	}
+
+	return filepath.Clean(path)
 }

@@ -1,6 +1,7 @@
 package cli_test
 
 import (
+	"os"
 	"strings"
 	"testing"
 
@@ -129,4 +130,39 @@ func TestGatewayUntouchedLegacyProfileKeepsModel(t *testing.T) {
 		strings.Contains(got, "# Written") {
 		t.Fatalf("the untouched legacy profile migrated as:\n%s", got)
 	}
+}
+
+// Review round 5 of PR #29.
+
+// TestGatewayOpenCodeTargetThroughSymlink: the database check knows the
+// plugin directory through a symlinked configuration directory too.
+func TestGatewayOpenCodeTargetThroughSymlink(t *testing.T) {
+	t.Parallel()
+
+	f := newFixture(t)
+	f.env = config.Source{"OPENCODE_CONFIG_DIR": f.path("oc"), "XDG_DATA_HOME": f.path("data-a")}
+	f.mustRun("", "gateway", "install", "--yes", "--harness", "opencode")
+
+	if err := os.Symlink(f.path("oc"), f.path("oc-link")); err != nil {
+		t.Fatal(err)
+	}
+
+	f.env = config.Source{"OPENCODE_CONFIG_DIR": f.path("oc-link"), "XDG_DATA_HOME": f.path("data-b")}
+
+	if _, stderr, code := f.run("", "gateway", "install", "--yes", "--harness", "opencode"); code != int(exit.Blocked) {
+		t.Fatalf("re-install through a symlink with another database = %d, %q", code, stderr)
+	}
+}
+
+// TestGatewayOpenCodeSameDatabaseOtherDataHome: with the same absolute
+// OPENCODE_DB, another XDG_DATA_HOME is the same database: no refusal.
+func TestGatewayOpenCodeSameDatabaseOtherDataHome(t *testing.T) {
+	t.Parallel()
+
+	f := newFixture(t)
+	f.env = config.Source{"OPENCODE_DB": f.path("oc.db"), "XDG_DATA_HOME": f.path("data-a")}
+	f.mustRun("", "gateway", "install", "--yes", "--harness", "opencode")
+
+	f.env = config.Source{"OPENCODE_DB": f.path("oc.db"), "XDG_DATA_HOME": f.path("data-b")}
+	f.mustRun("", "gateway", "install", "--yes", "--harness", "opencode")
 }

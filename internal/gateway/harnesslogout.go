@@ -9,7 +9,6 @@ import (
 	"os"
 	"path/filepath"
 	"slices"
-	"strings"
 	"syscall"
 
 	"github.com/bytedance/sonic"
@@ -119,18 +118,28 @@ func OpenCodeEnvArgs(install *Install, extra ...string) []string {
 	return slices.Concat(unset, extra, set)
 }
 
-// openCodeTargetChange names what differs between the database install
-// recorded and the one OpenCode would use now ("" when nothing does).
-func (s *Service) openCodeTargetChange(install *Install) string {
-	current := s.openCodeEnv()
-
-	var changed []string
-
-	for _, name := range []string{envDataHome, envOpenCode} {
-		if recorded, ok := install.StoreEnv[name]; ok && recorded != current[name] {
-			changed = append(changed, fmt.Sprintf("%s (installed with %q, now %q)", name, recorded, current[name]))
-		}
+// openCodeDatabase is the database env selects: OPENCODE_DB when set,
+// else the default under XDG_DATA_HOME ("" when env names neither).
+func openCodeDatabase(env map[string]string) string {
+	if db := env[envOpenCode]; db != "" {
+		return db
 	}
 
-	return strings.Join(changed, ", ")
+	if data := env[envDataHome]; data != "" {
+		return filepath.Join(data, "opencode", "opencode.db")
+	}
+
+	return ""
+}
+
+// openCodeTargetChange says how the database install recorded differs from
+// the one OpenCode would use now ("" when it is the same database).
+func (s *Service) openCodeTargetChange(install *Install) string {
+	recorded, current := openCodeDatabase(install.StoreEnv), openCodeDatabase(s.openCodeEnv())
+	if recorded == "" || recorded == current {
+		return ""
+	}
+
+	return fmt.Sprintf("its database (set by %s and %s) was %q at install and is now %q", envOpenCode, envDataHome,
+		recorded, current)
 }
