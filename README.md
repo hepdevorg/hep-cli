@@ -19,6 +19,11 @@ This is not the CLI of the archived `hepdevorg/hep` proof of concept.
 | `hep uninstall <product>` | Remove a product and restore what was there before (`hep uninstall gateway --logout` also signs out where possible; `hep uninstall hepm --logout` also deletes hepm's key) |
 | `hep gateway login`, `hep gateway logout` | Sign hep in to hepos (device code) for Claude Code and Codex before 0.166; sign it out |
 | `hep gateway token --harness <id> --auth login\|key` | Print an access token (login) or the key (key) for a harness's helper; the configuration names which (refuses a terminal) |
+| `hep approvals propose [DIR] [--policy ID] [--blocks HEP-1,…] [--pr N]` | Upload a capture bundle's missing artifacts and submit it as a revision; prints `{proposal_id, revision, verdict, console_url}` |
+| `hep approvals status ID [--revision R]` | A proposal, or one revision with its decisions, commit and covered paths |
+| `hep approvals wait ID --revision R [--timeout 10m]` | Wait for a decision on one revision (exit 0, 7, 8 or 9) |
+| `hep approvals check ID [--revision R]`, `hep approvals check --pr N [--repository …]` | Whether the current revision is approved for the local `HEAD` (exit 0, 7, 8, 9, or 3 with no linked proposal) |
+| `hep approvals withdraw ID` | Withdraw a proposal |
 | `hep mcp serve --server hepm` | The stdio MCP server harnesses start for hepos MCP Gateway; adds the stored key to each request |
 
 Every command accepts `--json` for one machine-readable JSON document on stdout; help stays
@@ -87,6 +92,8 @@ empty `.claude.json.lock` directory.
 | 5 | `auth` | Missing, expired or refused credentials |
 | 6 | `blocked` | An unmet precondition outside hep's control |
 | 7 | `waiting` | A person must decide; no hep command can |
+| 8 | `rejected` | Changes requested, superseded, withdrawn or evidence invalidated; change and ask again |
+| 9 | `stale_capture` | An approval covers content your `HEAD` no longer has; capture and propose again |
 | 130 | `interrupted` | Cancelled |
 
 With `--json`, errors are printed to stderr as `{"error":{"code":"<name>","message":"…"}}`.
@@ -202,6 +209,39 @@ the stored tokens without revoking them. The OpenCode plugin revokes a sign-in o
 credential gone (two reads a second apart, its token stored nowhere else), so only while
 OpenCode with the plugin is running. Any sign-in left over ends after 7 days idle, or now from
 the account console, where each harness sign-in can be signed out.
+
+### hepos Approvals
+
+`hep approvals` submits visual changes to hepos Approvals and tells an agent whether the
+approval still covers its code. It authenticates with `HEP_APPROVALS_API_KEY`, a `hep-v1-` key
+of hepos Approvals (sent only as the `Authorization` header to the `--env` api, never printed;
+redirects are refused). `hep login` follows in a later release; `hep approvals capture`
+([#6](https://github.com/hepdevorg/hep-cli/issues/6)), attestations and offline
+`hep approvals verify` ([#7](https://github.com/hepdevorg/hep-cli/issues/7)) are not in this
+build.
+
+```sh
+export HEP_APPROVALS_API_KEY=…   # from the Approvals console
+hep approvals propose ./bundle --pr 12 --blocks HEP-482
+hep approvals wait checkout-redesign --revision <revision> --timeout 30m
+hep approvals check --pr 12      # in the pull request's clone, at its head
+```
+
+`propose` reads a capture bundle (`manifest.json` and `artifacts/sha256/<hex>`), checks every
+artifact against its address, uploads the ones the api lacks and submits the revision.
+`--policy` binds the manifest to a policy, which rewrites `manifest.json` (a new revision).
+
+`check` and `wait` exit 0 only for an approved current revision with intact evidence whose
+covered paths are unchanged at the local `HEAD`: each path's tree entry (mode and object) at
+`HEAD` must be the one at the capture commit, and that one the tree the manifest recorded, as
+Approvals' GitHub check binds an approval to content, and the capture must name every path the
+repository's rule covers (the gate's `missing`). A changed or deleted covered path, a rule path
+the capture misses, a revision that covers nothing, or a capture commit the clone does not hold
+(fetch it) exits 9 (`stale_capture`) and names the paths. Exit 7 is still pending, 8 changes
+requested, superseded, withdrawn or evidence lost. `check` and `wait` need a git work tree of
+the revision's repository: its `origin`, or for `check --pr` the `--repository` given (a
+fork's checkout); otherwise exit 6. These codes follow ADR 0001,
+not the spec's 1/2/3 ([planning#138](https://github.com/hepdevorg/planning/issues/138)).
 
 ## Development
 
