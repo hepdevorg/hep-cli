@@ -246,7 +246,7 @@ func runCapture(env *Env, cmd *cobra.Command, envName string, flags captureFlags
 	}
 
 	return run.printCapture(captureReport{
-		ProposalID: flags.id, Revision: bundle.Revision, Bundle: out, Commit: head, Captures: len(m.Captures),
+		ProposalID: flags.id, Revision: bundle.Revision, Bundle: writer.Dir(), Commit: head, Captures: len(m.Captures),
 		Mockups: len(m.Mockups),
 	})
 }

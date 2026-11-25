@@ -411,6 +411,7 @@ const readyScript = `(async () => {
 // animations jump to their end, infinite ones are cancelled; transitions
 // and the caret are off.
 const freezeScript = `(() => {
+  if (!(document.documentElement instanceof HTMLHtmlElement)) throw new TypeError("not an HTML document");
   const style = document.createElement("style");
   style.textContent = "*, *::before, *::after { transition: none !important; caret-color: transparent !important; }";
   document.documentElement.appendChild(style);

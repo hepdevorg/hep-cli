@@ -579,6 +579,44 @@ func TestApprovalsCaptureIntoTheRepositoryThroughALink(t *testing.T) {
 	openCaptured(t, filepath.Join(f.repo, "bundle"))
 }
 
+// TestApprovalsCaptureReportsTheBundleItWrote: an --out alias retargeted
+// during the capture does not move the bundle hep reports.
+func TestApprovalsCaptureReportsTheBundleItWrote(t *testing.T) {
+	t.Parallel()
+
+	f := newApprovalsFixture(t)
+	written, elsewhere, alias := filepath.Join(f.home, "written"), filepath.Join(f.home, "elsewhere"),
+		filepath.Join(f.home, "alias")
+
+	for _, dir := range []string{written, elsewhere} {
+		if err := os.Mkdir(dir, 0o700); err != nil {
+			t.Fatal(err)
+		}
+	}
+
+	if err := os.Symlink(written, alias); err != nil {
+		t.Fatal(err)
+	}
+
+	f.browser = &fakeBrowser{during: func() {
+		if err := errors.Join(os.Remove(alias), os.Symlink(elsewhere, alias)); err != nil {
+			t.Error(err)
+		}
+	}}
+	args, _ := f.captureArgs("--out", filepath.Join(alias, "bundle"))
+
+	stdout, stderr, code := f.run(args...)
+	if code != 0 {
+		t.Fatalf("capture: exit %d, %s", code, stderr)
+	}
+
+	if want := "Bundle: " + filepath.Join(written, "bundle") + "\n"; !strings.Contains(stdout, want) {
+		t.Errorf("stdout %q; want %q", stdout, want)
+	}
+
+	openCaptured(t, filepath.Join(written, "bundle"))
+}
+
 // TestApprovalsCaptureLeavesNothingWhenRefused: a refused capture removes
 // its bundle directory, so the same --out works next time.
 func TestApprovalsCaptureLeavesNothingWhenRefused(t *testing.T) {
