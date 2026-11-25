@@ -104,6 +104,11 @@ type fixture struct {
 	openCodeAuth string
 	// deleteFails makes the OS credential store refuse deletions.
 	deleteFails bool
+	// unreadable is a secret the OS credential store cannot read now, while
+	// it answers for every other.
+	unreadable string
+	// ctx replaces the command's context when set.
+	ctx context.Context
 	// hepm replaces hepos MCP Gateway's origin when set.
 	hepm string
 }
@@ -245,6 +250,10 @@ func (f *fixture) run(stdin string, args ...string) (stdout, stderr string, code
 		ring = failDeleteRing{f.ring}
 	}
 
+	if f.unreadable != "" {
+		ring = flakyRing{memRing: f.ring, unreadable: f.unreadable}
+	}
+
 	env := &cli.Env{
 		Stdin:      in,
 		Stdout:     &out,
@@ -279,7 +288,13 @@ func (f *fixture) run(stdin string, args ...string) (stdout, stderr string, code
 			Hostname: func() (string, error) { return "devbox", nil },
 		},
 	}
-	code = cli.Execute(context.Background(), env, args)
+
+	ctx := context.Background()
+	if f.ctx != nil {
+		ctx = f.ctx
+	}
+
+	code = cli.Execute(ctx, env, args)
 
 	return out.String(), errs.String(), code
 }
@@ -323,6 +338,21 @@ func (downRing) Delete(string, string) error        { return errNoSecretService 
 type failDeleteRing struct{ memRing }
 
 func (failDeleteRing) Delete(string, string) error { return errNoSecretService }
+
+// flakyRing cannot read the secret unreadable, as a keyring locked again or
+// timing out would answer.
+type flakyRing struct {
+	memRing
+	unreadable string
+}
+
+func (r flakyRing) Get(service, user string) (string, error) {
+	if user == r.unreadable {
+		return "", errNoSecretService
+	}
+
+	return r.memRing.Get(service, user)
+}
 
 // source is the fixture environment plus f.env.
 func (f *fixture) source() config.Source {

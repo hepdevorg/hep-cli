@@ -47,9 +47,20 @@ type Credential struct {
 	Generation uint64
 }
 
-// TokenSource returns the credential to send. After a 401 it is called with renew set and
-// must return a fresh one or an error. The bridge keeps no copy of the token.
-type TokenSource func(ctx context.Context, renew bool) (Credential, error)
+// TokenSource returns the credential to send. rejected is 0, or the generation of a
+// credential the server just refused (a 401): the source then returns a newer credential,
+// one it already published since that generation if there is one (so concurrent refusals of
+// one credential renew it once), or an error. The bridge keeps no copy of the token.
+type TokenSource func(ctx context.Context, rejected uint64) (Credential, error)
+
+// Refusal is a token source error whose message is safe to show the harness and its log: it
+// names no secret and says what to do, such as a product the sign-in does not grant. Any
+// other token source error is reported as a fixed message.
+type Refusal struct{ Err error }
+
+func (r *Refusal) Error() string { return r.Err.Error() }
+
+func (r *Refusal) Unwrap() error { return r.Err }
 
 // Config is how Serve reaches the remote MCP endpoint.
 type Config struct {
@@ -113,7 +124,9 @@ type bridge struct {
 	inflight   *xsync.Map[string, *call]
 	tools      *xsync.Map[string, learnedTool] // x-mcp-header annotations by tool name
 	published  atomic.Uint64                   // the highest credential generation sent
-	session    atomic.Pointer[string]
+	session    atomic.Pointer[boundSession]
+	initialize atomic.Pointer[[]byte] // the harness's initialize request, to reopen a session
+	rebinding  atomic.Pointer[rebind] // the reopening of the session in progress, if any
 	version    atomic.Pointer[string] // negotiated by initialize
 	cancel     context.CancelCauseFunc
 	mem        *budget
@@ -472,7 +485,7 @@ func (b *bridge) logf(format string, args ...any) {
 
 func (b *bridge) currentSession() string {
 	if s := b.session.Load(); s != nil {
-		return *s
+		return s.id
 	}
 
 	return ""

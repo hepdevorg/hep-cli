@@ -31,6 +31,7 @@ const (
 	msgTooLarge       = "message refused: over 4 MiB"
 	msgAnswerTooLarge = "hepos's answer is over 16 MiB, or hep holds too many large answers at once"
 	msgBusy           = "hep is already forwarding 32 requests; retry once one of them finishes"
+	msgReopen         = "hep could not reopen the hepos MCP session under its renewed credential; retry, or restart the MCP server"
 )
 
 // cancelledMethod is the notification that cancels a request.

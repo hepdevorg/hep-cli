@@ -5,7 +5,9 @@ import (
 	"crypto/rand"
 	"encoding/hex"
 	"errors"
+	"fmt"
 	"maps"
+	"slices"
 	"time"
 
 	"github.com/bytedance/sonic"
@@ -42,6 +44,10 @@ type Session struct {
 	// audience (true) or answered invalid_target (false); an audience hep
 	// has not asked for yet is absent.
 	Granted map[string]bool `json:"granted,omitempty"`
+	// PendingRevoke are refresh tokens of sign-ins this one replaced that the
+	// issuer has not confirmed revoking yet; hep tries again under the
+	// session lock (minting, a new sign-in, logout) until it does.
+	PendingRevoke []string `json:"pending_revoke,omitempty"`
 	// ID names this sign-in: only tokens cached under it are handed out.
 	ID           string `json:"id"`
 	Issuer       string `json:"issuer"`
@@ -236,9 +242,14 @@ func (s *Service) SignIn(
 	allowFile bool,
 	show func(DeviceCode),
 ) (*SignedIn, error) {
-	// Refuse before the person approves anything that could not be stored.
+	// Refuse before the person approves anything that could not be stored,
+	// or that would replace a sign-in hep cannot read to sign it out.
 	if !allowFile && !s.Store.KeyringAvailable() {
 		return nil, credentials.ErrNoSecureStorage
+	}
+
+	if _, err := s.previousSignIn(profile, allowFile); err != nil {
+		return nil, err
 	}
 
 	id, err := newSignInID()
@@ -276,11 +287,32 @@ func (s *Service) SignIn(
 	return signedIn, nil
 }
 
+// previousSignIn is the stored sign-in a new one replaces. An unreadable one
+// is simply replaced, and so is none in a keyring that is not there at all
+// (file storage opted in); one in a keyring that cannot be reached now would
+// be orphaned, so hep refuses until it can read it.
+func (s *Service) previousSignIn(profile Profile, allowFile bool) (*Session, error) {
+	previous, _, err := s.LoadSession(profile)
+
+	switch {
+	case err == nil:
+		return previous, nil
+	case exit.CodeOf(err) == exit.Auth:
+		return nil, nil
+	case allowFile && errors.Is(err, credentials.ErrUnavailable) && !s.Store.KeyringAvailable():
+		return nil, nil
+	}
+
+	return nil, exit.With(exit.Blocked, fmt.Errorf("hep cannot read its stored hepos sign-in, which a new one "+
+		"would replace without signing it out; unlock the OS credential store first: %w", err))
+}
+
 // keep stores a new sign-in under the session lock, signs the one it
 // replaces out at the issuer while still holding it (so no refresh in
 // flight writes the old one back, and no re-sign-in leaves an orphaned
 // session), then asks for the audiences the redemption did not reach, so the
-// sign-in knows which products it grants.
+// sign-in knows which products it grants. A replaced sign-in the issuer did
+// not confirm signing out stays recorded (PendingRevoke) and is tried again.
 func (s *Service) keep(
 	ctx context.Context,
 	profile Profile,
@@ -295,10 +327,16 @@ func (s *Service) keep(
 	}
 	defer unlock()
 
-	// An unreadable earlier sign-in is simply replaced.
-	previous, _, loadErr := s.LoadSession(profile)
-	if loadErr != nil {
-		previous = nil
+	previous, err := s.previousSignIn(profile, allowFile)
+	if err != nil {
+		return nil, err
+	}
+
+	// A sign-in of another issuer is only replaced: its refresh tokens go to
+	// no issuer but their own.
+	replaced := previous != nil && previous.RefreshToken != session.RefreshToken
+	if replaced && previous.Issuer == profile.Issuer {
+		session.PendingRevoke = append(slices.Clone(previous.PendingRevoke), previous.RefreshToken)
 	}
 
 	location, err := s.saveSession(profile, session, allowFile)
@@ -311,37 +349,77 @@ func (s *Service) keep(
 	s.forgetTokens(profile, redeemed.ID)
 	s.cacheToken(profile, redeemed, access, inFile)
 
-	signedIn := &SignedIn{Session: session, Location: location}
-
-	if previous != nil && previous.RefreshToken != session.RefreshToken {
-		signedIn.Replaced = true
-
-		// A sign-in of another issuer is only replaced: its refresh token
-		// goes to no issuer but its own.
-		if previous.Issuer == profile.Issuer {
-			revokeCtx, cancel := context.WithTimeout(context.WithoutCancel(ctx), tokenTimeout)
-			signedIn.RevokeErr = s.revoke(revokeCtx, profile, previous.ClientID, previous.RefreshToken)
-
-			cancel()
-		}
-	}
-
-	release := exit.Hold()
-	defer release()
+	signedIn := &SignedIn{Session: session, Location: location, Replaced: replaced}
+	signedIn.RevokeErr = s.revokePending(ctx, profile, session, inFile)
 
 	for _, audience := range profile.Audiences() {
 		if _, asked := session.Granted[audience.ID]; asked {
 			continue
 		}
 
-		// The answer is recorded either way; anything but a grant or a
-		// refusal leaves the rest unasked, to be learnt when minted.
-		if _, err = s.refreshAndKeep(ctx, profile, session, audience, inFile); err != nil && !IsNotGranted(err) {
+		// An interrupt stops before the next exchange, never inside one.
+		if ctx.Err() != nil {
 			break
 		}
+
+		release := exit.Hold()
+		_, err = s.refreshAndKeep(ctx, profile, session, audience, inFile)
+
+		release()
+
+		// The answer is recorded either way; anything but a grant or a
+		// refusal leaves the rest unasked, to be learnt when minted.
+		switch {
+		case err == nil, IsNotGranted(err):
+			continue
+		case errors.Is(err, errSignedOutMarker):
+			// The issuer ended the new sign-in: it is of no use.
+			return nil, errors.Join(err, s.deleteSignIn(profile))
+		}
+
+		break
 	}
 
 	return signedIn, nil
+}
+
+// revokePending signs out the replaced sign-ins session still records, and
+// stores what the issuer did not confirm; nothing else changes.
+func (s *Service) revokePending(ctx context.Context, profile Profile, session *Session, allowFile bool) error {
+	if len(session.PendingRevoke) == 0 {
+		return nil
+	}
+
+	var (
+		left []string
+		errs []error
+	)
+
+	for _, token := range session.PendingRevoke {
+		revokeCtx, cancel := context.WithTimeout(context.WithoutCancel(ctx), tokenTimeout)
+		err := s.revoke(revokeCtx, profile, HepClient, token)
+
+		cancel()
+
+		if err != nil {
+			left, errs = append(left, token), append(errs, err)
+		}
+	}
+
+	if len(left) == len(session.PendingRevoke) {
+		return errors.Join(errs...)
+	}
+
+	next := *session
+	next.PendingRevoke = left
+
+	if _, err := s.saveSession(profile, &next, allowFile); err != nil {
+		return errors.Join(append(errs, err)...)
+	}
+
+	*session = next
+
+	return errors.Join(errs...)
 }
 
 // tokenTimeout bounds one exchange with the issuer on the token path (a
@@ -387,6 +465,11 @@ func (s *Service) Mint(ctx context.Context, profile Profile, id, rejected string
 	if err != nil {
 		return nil, err
 	}
+
+	// Sign-ins this one replaced that the issuer has not confirmed signing
+	// out are tried again; a failure only leaves them for next time.
+	//nolint:errcheck,gosec // Recorded in the sign-in; retried under the next lock.
+	s.revokePending(ctx, profile, session, location == credentials.InFile)
 
 	if access := s.cachedToken(profile, session, audience, rejected); access != nil {
 		return &Minted{Session: session, Audience: audience, Access: *access}, nil
@@ -547,14 +630,19 @@ func (s *Service) SignOut(ctx context.Context, profile Profile) (signedIn bool, 
 	}
 	defer unlock()
 
-	session, _, err := s.LoadSession(profile)
+	session, location, err := s.LoadSession(profile)
 	if err != nil && exit.CodeOf(err) != exit.Auth {
 		return false, err
 	}
 
-	// A sign-in of another issuer is only deleted: its refresh token goes
-	// to no issuer but its own.
+	// A sign-in of another issuer is only deleted: its refresh tokens go to
+	// no issuer but their own. The sign-ins it replaced and could not sign
+	// out go first; whatever the issuer does not confirm keeps the sign-in.
 	if session != nil && session.Issuer == profile.Issuer {
+		if err = s.revokePending(ctx, profile, session, location == credentials.InFile); err != nil {
+			return true, errors.Join(ErrRevokeFailed, err)
+		}
+
 		revokeCtx, cancel := context.WithTimeout(context.WithoutCancel(ctx), tokenTimeout)
 		defer cancel()
 

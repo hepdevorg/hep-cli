@@ -177,21 +177,31 @@ func (p mcpProduct) serve(ctx context.Context, run *gatewayRun, auth string) err
 		}
 	}
 
-	token := func(ctx context.Context, renew bool) (mcpbridge.Credential, error) {
+	token := func(ctx context.Context, rejected uint64) (mcpbridge.Credential, error) {
 		current := cached.Load()
-		if current != nil && !renew && (current.expires.IsZero() ||
-			current.expires.Sub(run.service.Now()) > tokenReuse) {
+
+		switch {
+		case current == nil:
+		case rejected != 0 && current.Generation > rejected:
+			// Another request already replaced the refused credential.
+			return current.Credential, nil
+		case rejected == 0 && (current.expires.IsZero() || current.expires.Sub(run.service.Now()) > tokenReuse):
 			return current.Credential, nil
 		}
 
 		if auth == gateway.AuthLogin {
 			// A token the server refused is never handed out again.
-			rejected := ""
-			if renew && current != nil {
-				rejected = current.Token
+			refused := ""
+			if rejected != 0 && current != nil {
+				refused = current.Token
 			}
 
-			minted, err := run.service.Mint(ctx, run.profile, p.audience, rejected)
+			minted, err := run.service.Mint(ctx, run.profile, p.audience, refused)
+			if gateway.IsNotGranted(err) {
+				// Its message names the product and the way back, nothing secret.
+				return mcpbridge.Credential{}, &mcpbridge.Refusal{Err: err}
+			}
+
 			if err != nil {
 				return mcpbridge.Credential{}, err
 			}
@@ -213,7 +223,7 @@ func (p mcpProduct) serve(ctx context.Context, run *gatewayRun, auth string) err
 	}
 
 	// Fail before the harness's first message when there is no credential.
-	if _, err := token(ctx, false); err != nil {
+	if _, err := token(ctx, 0); err != nil {
 		return err
 	}
 
@@ -728,19 +738,29 @@ func (p mcpProduct) uninstallCommand(env *Env) *cobra.Command {
 				return p.printUninstall(run, plan, false, nil, nil)
 			}
 
+			// The key is deleted when there is one, or when a key-mode install
+			// went (its key may sit in an unreachable keyring). Its failure
+			// does not keep hep's sign-in, which goes once no remaining install
+			// of any product uses it.
 			_, _, loadErr := run.service.Store.Load(run.key.credential)
-			if err = run.service.Store.Delete(run.key.credential); err != nil {
-				return err
+			keyInstall := slices.ContainsFunc(
+				removed,
+				func(i *gateway.Install) bool { return i.Auth == gateway.AuthKey },
+			)
+
+			var keyErr error
+
+			deleted := false
+
+			if loadErr == nil || keyInstall {
+				keyErr = run.service.Store.Delete(run.key.credential)
+				deleted = loadErr == nil && keyErr == nil
 			}
 
-			deleted := loadErr == nil
-
-			// hep's sign-in goes once no remaining install of any product
-			// uses it.
 			report := &logoutReport{Session: "none"}
 			signOutErr := run.signOutHep(cmd.Context(), removed, report)
 
-			return errors.Join(signOutErr, p.printUninstall(run, plan, false, &deleted, report))
+			return errors.Join(keyErr, signOutErr, p.printUninstall(run, plan, false, &deleted, report))
 		},
 	}
 

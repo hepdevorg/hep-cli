@@ -168,7 +168,7 @@ type run struct {
 }
 
 func staticToken(token string) mcpbridge.TokenSource {
-	return func(context.Context, bool) (mcpbridge.Credential, error) {
+	return func(context.Context, uint64) (mcpbridge.Credential, error) {
 		return mcpbridge.Credential{Token: token, Generation: 1}, nil
 	}
 }
@@ -692,8 +692,8 @@ func TestUnauthorizedRenewsOnce(t *testing.T) {
 
 	var renewals atomic.Int64
 
-	r := start(t, f, func(_ context.Context, renew bool) (mcpbridge.Credential, error) {
-		if renew {
+	r := start(t, f, func(_ context.Context, rejected uint64) (mcpbridge.Credential, error) {
+		if rejected != 0 {
 			renewals.Add(1)
 
 			return mcpbridge.Credential{Token: "fresh", Generation: 2}, nil
@@ -738,8 +738,8 @@ func TestPersistentUnauthorizedAnswersFixedError(t *testing.T) {
 
 	var renewals atomic.Int64
 
-	r := start(t, f, func(_ context.Context, renew bool) (mcpbridge.Credential, error) {
-		if renew {
+	r := start(t, f, func(_ context.Context, rejected uint64) (mcpbridge.Credential, error) {
+		if rejected != 0 {
 			renewals.Add(1)
 		}
 
@@ -1280,8 +1280,8 @@ func lookupArgument(args map[string]json.RawMessage, path []string) (json.RawMes
 func rotatingToken() mcpbridge.TokenSource {
 	var renewed atomic.Bool
 
-	return func(_ context.Context, renew bool) (mcpbridge.Credential, error) {
-		if renew {
+	return func(_ context.Context, rejected uint64) (mcpbridge.Credential, error) {
+		if rejected != 0 {
 			renewed.Store(true)
 		}
 
@@ -1417,7 +1417,7 @@ func TestGenerationComesFromTheTokenSource(t *testing.T) {
 
 	var next atomic.Int64
 
-	r := start(t, f, func(context.Context, bool) (mcpbridge.Credential, error) {
+	r := start(t, f, func(context.Context, uint64) (mcpbridge.Credential, error) {
 		return queue[min(int(next.Add(1))-1, len(queue)-1)], nil
 	})
 

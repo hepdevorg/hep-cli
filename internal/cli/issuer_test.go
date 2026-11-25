@@ -72,6 +72,9 @@ type fakeIssuer struct {
 	resources, revoked             atomic.Pointer[[]string]
 	refreshes, revokes, reused     atomic.Int64
 	redemptions, refusedRedemption atomic.Int64
+	// onRefresh, when set, runs as each refresh arrives, before it is
+	// answered.
+	onRefresh atomic.Pointer[func()]
 }
 
 const (
@@ -209,6 +212,10 @@ func (i *fakeIssuer) token(w http.ResponseWriter, form url.Values) {
 	case "refresh_token":
 		i.refreshForm.Store(&form)
 		i.refreshes.Add(1)
+
+		if hook := i.onRefresh.Load(); hook != nil {
+			(*hook)()
+		}
 
 		presented := form.Get("refresh_token")
 		if _, seen := i.presented.LoadOrStore(presented, struct{}{}); seen {
