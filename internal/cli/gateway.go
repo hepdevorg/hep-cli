@@ -1,6 +1,7 @@
 package cli
 
 import (
+	"bufio"
 	"bytes"
 	"context"
 	"errors"
@@ -43,16 +44,14 @@ const maxKey = 4 << 10
 func gatewayCommand(env *Env) *cobra.Command {
 	command := &cobra.Command{
 		Use:   "gateway",
-		Short: "Connect coding harnesses to hepos Gateway",
-		Long: "Install hepos Gateway as a model provider in coding harnesses (omp, Claude Code, Codex, OpenCode, " +
-			"Pi), show what is installed, and remove it again.",
+		Short: "Sign in to hepos Gateway and hand harnesses its tokens",
+		Long: "Sign hep in to hepos Gateway (login, logout) and print the credential harnesses read (token). " +
+			"`hep install gateway` installs hepos Gateway as a model provider in coding harnesses, " +
+			"`hep uninstall gateway` removes it, and `hep status` shows it.",
 		RunE: func(cmd *cobra.Command, _ []string) error { return cmd.Help() },
 	}
 
 	command.AddCommand(
-		gatewayInstallCommand(env),
-		gatewayUninstallCommand(env),
-		gatewayStatusCommand(env),
 		gatewayTokenCommand(env),
 		gatewayLoginCommand(env),
 		gatewayLogoutCommand(env),
@@ -67,6 +66,26 @@ type gatewayRun struct {
 	cmd     *cobra.Command
 	service *gateway.Service
 	profile gateway.Profile
+	// key is the product's own key: keys are per product.
+	key productKey
+}
+
+// productKey names one product's hep-v1- key: where it is stored, what the
+// prompts call it, and the command that stores it.
+type productKey struct {
+	credential string
+	label      string
+	// where tells the person where to create the key.
+	where   string
+	install string
+}
+
+// gatewayKeyFor is the hepos Gateway's key for profile.
+func gatewayKeyFor(profile gateway.Profile) productKey {
+	return productKey{
+		credential: profile.CredentialName(), label: "hepos Gateway", where: profile.Console,
+		install: "hep install gateway",
+	}
 }
 
 // lookupProfile is the compiled-in environment envName (a test's in tests).
@@ -130,7 +149,9 @@ func newGatewayRun(env *Env, cmd *cobra.Command, envName string) (*gatewayRun, e
 		}
 	}
 
-	return &gatewayRun{env: env, cmd: cmd, service: service, profile: profile}, nil
+	service.Warn = env.warnOnce(cmd.ErrOrStderr())
+
+	return &gatewayRun{env: env, cmd: cmd, service: service, profile: profile, key: gatewayKeyFor(profile)}, nil
 }
 
 func (r *gatewayRun) interactive() bool {
@@ -163,6 +184,9 @@ type installFlags struct {
 	allowFile                bool
 	// openCodeKeyFile accepts OpenCode's plaintext key file.
 	openCodeKeyFile bool
+	// key is the product's key `hep install` read with --key-stdin before
+	// any product ran.
+	key []byte
 }
 
 func gatewayInstallCommand(env *Env) *cobra.Command {
@@ -187,7 +211,7 @@ func gatewayInstallCommand(env *Env) *cobra.Command {
 	return command
 }
 
-// addInstallFlags adds the gateway install flags, which `hep install` shares.
+// addInstallFlags adds the `hep install gateway` flags, which `hep install` shares.
 func addInstallFlags(command *cobra.Command, flags *installFlags) {
 	f := command.Flags()
 	f.StringVar(&flags.envName, "env", gateway.DefaultEnv, "hepos environment: qa or prod")
@@ -239,8 +263,23 @@ func (flags installFlags) check() error {
 	return nil
 }
 
+// checkKeyStdin refuses --key-stdin when stdin is a terminal: a key typed
+// there echoes, and prompt answers would share its lines.
+func (flags installFlags) checkKeyStdin(env *Env) error {
+	if flags.keyStdin && env.Terminal != nil && env.Terminal(env.Stdin) {
+		return exit.New(exit.Usage, "--key-stdin reads a piped key (hep install ... --key-stdin < key.txt); "+
+			"in a terminal leave it out and paste the key at the no-echo prompt")
+	}
+
+	return nil
+}
+
 func runInstall(ctx context.Context, env *Env, cmd *cobra.Command, flags installFlags) error {
 	if err := flags.check(); err != nil {
+		return err
+	}
+
+	if err := flags.checkKeyStdin(env); err != nil {
 		return err
 	}
 
@@ -265,7 +304,7 @@ func runInstall(ctx context.Context, env *Env, cmd *cobra.Command, flags install
 	}
 
 	// A pasted key is read before the lock: a prompt must not hold it.
-	key, stored, err := run.gatewayKey(flags.keyStdin)
+	key, stored, err := run.gatewayKey(flags)
 	if err != nil {
 		return err
 	}
@@ -295,7 +334,7 @@ func runInstall(ctx context.Context, env *Env, cmd *cobra.Command, flags install
 
 	if refreshed && !flags.openCodeKeyFile {
 		return exit.New(exit.Usage, "OpenCode's key file needs the new key; re-run with --opencode-key-file "+
-			"or uninstall OpenCode (hep gateway uninstall --harness opencode --env "+run.profile.Name+")")
+			"or uninstall OpenCode (hep uninstall gateway --harness opencode --env "+run.profile.Name+")")
 	}
 
 	if err = requireKeyFileOptIn(selected, flags); err != nil {
@@ -312,8 +351,8 @@ func runInstall(ctx context.Context, env *Env, cmd *cobra.Command, flags install
 	}
 
 	plan, err := run.service.PlanInstall(ctx, gateway.InstallRequest{
-		Profile: run.profile, Auth: flags.auth, Scope: flags.scope, Harnesses: selected, Models: models,
-		Key: key, MakeDefault: flags.makeDefault, Force: flags.force,
+		Product: gateway.ProductGateway, Profile: run.profile, Auth: flags.auth, Scope: flags.scope,
+		Harnesses: selected, Models: models, Key: key, MakeDefault: flags.makeDefault, Force: flags.force,
 	})
 	if err != nil {
 		return err
@@ -393,7 +432,7 @@ func (r *gatewayRun) selectHarnesses(
 			}
 		}
 	case r.interactive() && !flags.yes:
-		installed, err := r.service.Installed(r.profile)
+		installed, err := r.service.Installed(gateway.ProductGateway, r.profile)
 		if err != nil {
 			return nil, nil, err
 		}
@@ -447,7 +486,7 @@ func (r *gatewayRun) refreshOpenCode(
 		return selected, false, nil
 	}
 
-	installs, err := r.service.Installed(r.profile)
+	installs, err := r.service.Installed(gateway.ProductGateway, r.profile)
 	if err != nil {
 		return nil, false, err
 	}
@@ -647,17 +686,16 @@ func (r *gatewayRun) confirm(question string) (bool, error) {
 }
 
 // gatewayKey returns the key to install with and whether it is already
-// stored: from stdin with --key-stdin, else the stored one, else a no-echo
-// prompt. It never echoes the key.
-func (r *gatewayRun) gatewayKey(fromStdin bool) ([]byte, bool, error) {
-	if fromStdin {
-		// Through the prompts' buffer, which may already hold the key.
-		body, err := io.ReadAll(io.LimitReader(r.env.input(), maxKey+1))
-		if err != nil {
-			return nil, false, err
-		}
+// stored: the one `hep install` read for this product, else one line of
+// stdin with --key-stdin, else the stored one, else a no-echo prompt. It
+// never echoes the key.
+func (r *gatewayRun) gatewayKey(flags installFlags) ([]byte, bool, error) {
+	if flags.key != nil {
+		return flags.key, false, nil
+	}
 
-		key, err := validKey(body)
+	if flags.keyStdin {
+		key, err := readKeyLine(r.env, r.key.label)
 
 		return key, false, err
 	}
@@ -668,11 +706,11 @@ func (r *gatewayRun) gatewayKey(fromStdin bool) ([]byte, bool, error) {
 	}
 
 	if !r.interactive() || r.env.ReadSecret == nil {
-		return nil, false, exit.New(exit.Auth, "no hepos Gateway key stored for --env "+r.profile.Name+
-			"; create a hep-v1- key in "+r.profile.Console+" and pipe it with --key-stdin")
+		return nil, false, exit.New(exit.Auth, "no "+r.key.label+" hep-v1- key stored for --env "+r.profile.Name+
+			"; create one in "+r.key.where+" and pipe it with --key-stdin")
 	}
 
-	body, err := r.env.ReadSecret("Paste a hepos Gateway key (hep-v1-…) from " + r.profile.Console + ": ")
+	body, err := r.env.ReadSecret("Paste your " + r.key.label + " hep-v1- key from " + r.key.where + ": ")
 	if err != nil {
 		return nil, false, err
 	}
@@ -682,10 +720,30 @@ func (r *gatewayRun) gatewayKey(fromStdin bool) ([]byte, bool, error) {
 	return key, false, err
 }
 
+// readKeyLine reads and validates one hep-v1- key line of stdin, through the
+// prompts' buffer (which may already hold it).
+func readKeyLine(env *Env, label string) ([]byte, error) {
+	line, err := env.input().ReadSlice('\n')
+	if err != nil && !errors.Is(err, io.EOF) {
+		if errors.Is(err, bufio.ErrBufferFull) {
+			return nil, exit.New(exit.Usage, "the "+label+" key is too long")
+		}
+
+		return nil, err
+	}
+
+	if len(bytes.TrimSpace(line)) == 0 {
+		return nil, exit.New(exit.Usage, "--key-stdin read no "+label+" key; pipe one hep-v1- key per line, "+
+			"one for each product in picker order")
+	}
+
+	return validKey(bytes.Clone(line))
+}
+
 // storedKey loads the environment's stored key; found is false when none is
 // stored or the OS credential store is unreachable.
 func (r *gatewayRun) storedKey() (key []byte, found bool, err error) {
-	key, _, err = r.service.Store.Load(r.profile.CredentialName())
+	key, _, err = r.service.Store.Load(r.key.credential)
 	switch {
 	case err == nil:
 		return key, true, nil
@@ -706,8 +764,8 @@ func (r *gatewayRun) keyUnchanged(key []byte, stored bool) error {
 	}
 
 	if found != stored || (found && !bytes.Equal(current, key)) {
-		return exit.New(exit.Conflict, "another hep gateway command changed the stored key for --env "+
-			r.profile.Name+" meanwhile; re-run hep gateway install")
+		return exit.New(exit.Conflict, "another hep command changed the stored "+r.key.label+" key for --env "+
+			r.profile.Name+" meanwhile; re-run "+r.key.install)
 	}
 
 	return nil
@@ -944,13 +1002,13 @@ func gatewayUninstallCommand(env *Env) *cobra.Command {
 				defer unlock()
 			}
 
-			plan, err := run.service.PlanUninstall(run.profile, names, force)
+			plan, err := run.service.PlanUninstall(gateway.ProductGateway, run.profile, names, force)
 			if err != nil {
 				return err
 			}
 
 			if forgetKey && len(names) > 0 {
-				if err = run.refuseLogoutWhileInstalled(names); err != nil {
+				if err = run.refuseLogoutWhileInstalled(gateway.ProductGateway, names); err != nil {
 					return err
 				}
 			}
@@ -1049,10 +1107,10 @@ func gatewayUninstallCommand(env *Env) *cobra.Command {
 	return command
 }
 
-// refuseLogoutWhileInstalled refuses --logout while key-mode installs
-// outside names still use the key.
-func (r *gatewayRun) refuseLogoutWhileInstalled(names []string) error {
-	installs, err := r.service.Installed(r.profile)
+// refuseLogoutWhileInstalled refuses --logout while key-mode installs of
+// product outside names still use the key.
+func (r *gatewayRun) refuseLogoutWhileInstalled(product string, names []string) error {
+	installs, err := r.service.Installed(product, r.profile)
 	if err != nil {
 		return err
 	}
@@ -1086,7 +1144,7 @@ func (r *gatewayRun) logout() error {
 
 // removedInstalls are the install records plan removes.
 func (r *gatewayRun) removedInstalls(plan *gateway.UninstallPlan) ([]*gateway.Install, error) {
-	installs, err := r.service.Installed(r.profile)
+	installs, err := r.service.Installed(gateway.ProductGateway, r.profile)
 	if err != nil {
 		return nil, err
 	}
@@ -1193,45 +1251,9 @@ type statusReport struct {
 	OpenCodeKeyStale bool `json:"opencode_key_stale"`
 }
 
-func gatewayStatusCommand(env *Env) *cobra.Command {
-	var envName string
-
-	command := &cobra.Command{
-		Use:   "status",
-		Short: "Show what hep installed, its drift, each harness's sign-in, and whether the gateway answers",
-		RunE: func(cmd *cobra.Command, _ []string) error {
-			run, err := newGatewayRun(env, cmd, envName)
-			if err != nil {
-				return err
-			}
-
-			return run.status(cmd.Context())
-		},
-	}
-
-	command.Flags().StringVar(&envName, "env", gateway.DefaultEnv, "hepos environment: qa or prod")
-
-	return command
-}
-
-func (r *gatewayRun) status(ctx context.Context) error {
-	report, err := r.collectStatus(ctx)
-	if err != nil {
-		return err
-	}
-
-	if jsonOutput(r.cmd) {
-		return printJSON(r.cmd, report)
-	}
-
-	r.printStatus(report)
-
-	return nil
-}
-
-// collectStatus is what `hep gateway status` reports.
+// collectStatus is the hepos Gateway's part of `hep status`.
 func (r *gatewayRun) collectStatus(ctx context.Context) (*statusReport, error) {
-	installs, err := r.service.Installed(r.profile)
+	installs, err := r.service.Installed(gateway.ProductGateway, r.profile)
 	if err != nil {
 		return nil, err
 	}
@@ -1325,11 +1347,11 @@ func (r *gatewayRun) printStatus(report *statusReport) {
 
 	if report.OpenCodeKeyStale {
 		fmt.Fprintf(w, "OpenCode's key file is missing or holds another key than the stored one; run "+
-			"`hep gateway install --harness opencode --opencode-key-file --force --env %s`.\n", r.profile.Name)
+			"`hep install gateway --harness opencode --opencode-key-file --force --env %s`.\n", r.profile.Name)
 	}
 
 	if len(report.Installs) == 0 {
-		fmt.Fprintln(w, "Nothing installed. Run `hep gateway install`.")
+		fmt.Fprintln(w, "Nothing installed. Run `hep install gateway`.")
 
 		return
 	}
@@ -1340,13 +1362,13 @@ func (r *gatewayRun) printStatus(report *statusReport) {
 		switch {
 		case len(entry.RecoveryPending) > 0:
 			state = "recovery pending: " + strings.Join(entry.RecoveryPending, "; ") +
-				"; fix that and re-run `hep gateway install`"
+				"; fix that and re-run `hep install gateway`"
 		case !entry.Found:
 			state = "harness not found on PATH"
 		case len(entry.Drift) > 0:
 			state = "modified: " + strings.Join(entry.Drift, "; ")
 		case entry.Outdated:
-			state = "installed by hep " + entry.HepVersion + "; re-run `hep gateway install`"
+			state = "installed by hep " + entry.HepVersion + "; re-run `hep install gateway`"
 		}
 
 		name := entry.Name
@@ -1413,7 +1435,7 @@ func gatewayTokenCommand(env *Env) *cobra.Command {
 			if err != nil {
 				if errors.Is(err, credentials.ErrNotFound) {
 					return exit.New(exit.Auth, "no hepos Gateway key stored for --env "+run.profile.Name+
-						"; run `hep gateway install`")
+						"; run `hep install gateway`")
 				}
 
 				return err

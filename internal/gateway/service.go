@@ -35,8 +35,21 @@ type Service struct {
 	Self string
 	// Cwd is the working directory (--scope project).
 	Cwd string
+	// Warn receives warnings about hep's own state (nil: none are shown).
+	Warn func(text string)
 	// locked is whether this process holds the gateway lock (Lock).
 	locked atomic.Bool
+}
+
+// loadManifest loads the manifest, warning when it set aside one of an
+// earlier version that held installs.
+func (s *Service) loadManifest() (*Manifest, error) {
+	manifest, err := loadManifest(s.Dir)
+	if err == nil && manifest.discarded && s.Warn != nil {
+		s.Warn(discardedWarning(manifestPath(s.Dir)))
+	}
+
+	return manifest, err
 }
 
 // errUnlocked is a write without the gateway lock.
@@ -125,7 +138,7 @@ func worktreeRoot(dir string) string {
 	}
 }
 
-// InstallRequest is one `hep gateway install`.
+// InstallRequest is one product's `hep install`.
 type InstallRequest struct {
 	Profile     Profile
 	Auth        string
@@ -138,6 +151,12 @@ type InstallRequest struct {
 	// CodexFileStore lets Codex's native sign-in keep its tokens in a
 	// mode-0600 file (no OS keyring, file storage opted in).
 	CodexFileStore bool
+	// Product is the hepos product installed (ProductGateway for hepos
+	// Gateway). Another product's values are planned by Items instead of
+	// each harness's Plan; each product's installs are recorded and listed
+	// apart.
+	Product string
+	Items   func(in PlanInput, d Detected) ([]Item, error)
 }
 
 // HarnessPlan is the changes for one harness.
@@ -185,7 +204,11 @@ func (p *InstallPlan) Changed() bool {
 
 // PlanInstall computes an install without writing anything.
 func (s *Service) PlanInstall(ctx context.Context, request InstallRequest) (*InstallPlan, error) {
-	manifest, err := loadManifest(s.Dir)
+	if request.Product == "" {
+		return nil, errors.New("install request names no product")
+	}
+
+	manifest, err := s.loadManifest()
 	if err != nil {
 		return nil, err
 	}
@@ -209,7 +232,10 @@ func (s *Service) PlanInstall(ctx context.Context, request InstallRequest) (*Ins
 		warnings    []string
 	)
 
-	if slices.ContainsFunc(request.Harnesses, func(d Detected) bool { return d.RunsHep(request.Auth) }) {
+	gatewayProduct := request.Product == ProductGateway
+
+	runsHep := func(d Detected) bool { return !gatewayProduct || d.RunsHep(request.Auth) }
+	if slices.ContainsFunc(request.Harnesses, runsHep) {
 		if shell, path, warnings, err = HepCommand(s.Source, s.Self); err != nil {
 			return nil, err
 		}
@@ -227,7 +253,7 @@ func (s *Service) PlanInstall(ctx context.Context, request InstallRequest) (*Ins
 	var conflictErrs []error
 
 	for _, detected := range request.Harnesses {
-		if detected.ID == "codex" && request.Auth == AuthKey {
+		if gatewayProduct && detected.ID == "codex" && request.Auth == AuthKey {
 			if input.CodexInstructions, err = CodexInstructions(ctx, s.Run, detected.Path); err != nil {
 				return nil, err
 			}
@@ -235,12 +261,17 @@ func (s *Service) PlanInstall(ctx context.Context, request InstallRequest) (*Ins
 
 		input.Version = detected.Version
 
-		items, err := detected.Plan(input)
+		planItems := detected.Plan
+		if request.Items != nil {
+			planItems = func(in PlanInput) ([]Item, error) { return request.Items(in, detected) }
+		}
+
+		items, err := planItems(input)
 		if err != nil {
 			return nil, err
 		}
 
-		key := installKey(request.Profile.Name, detected.ID)
+		key := installKey(request.Product, request.Profile.Name, detected.ID)
 
 		taken, err := claimed(manifest, key, items)
 		if err != nil {
@@ -267,13 +298,13 @@ func (s *Service) PlanInstall(ctx context.Context, request InstallRequest) (*Ins
 			return nil, err
 		}
 
-		if detected.ID == "codex" && request.Auth == AuthLogin {
+		if gatewayProduct && detected.ID == "codex" && request.Auth == AuthLogin {
 			if err = codexEffectiveCatalog(out.changes, items); err != nil {
 				return nil, err
 			}
 		}
 
-		if detected.ID == "opencode" && request.Auth == AuthLogin && !request.Force {
+		if gatewayProduct && detected.ID == "opencode" && request.Auth == AuthLogin && !request.Force {
 			if err = s.keepOpenCodeTarget(manifest.Installs[key], request.Profile, items); err != nil {
 				return nil, err
 			}
@@ -309,8 +340,9 @@ func contains(values []string, value string) bool {
 }
 
 // Apply writes the plan and records it in the manifest. The caller holds
-// Lock from PlanInstall on.
-func (s *Service) Apply(plan *InstallPlan) error {
+// Lock from PlanInstall on. A harness lock hep could not release after its
+// write landed is reported once everything else is done.
+func (s *Service) Apply(plan *InstallPlan) (err error) {
 	if !s.locked.Load() {
 		return errUnlocked
 	}
@@ -318,9 +350,11 @@ func (s *Service) Apply(plan *InstallPlan) error {
 	now := s.Now()
 	manifest := plan.manifest
 
+	defer func() { err = errors.Join(err, manifest.releaseErr()) }()
+
 	for i := range plan.Plans {
 		harness := &plan.Plans[i]
-		key := installKey(plan.Profile.Name, harness.ID)
+		key := installKey(plan.Request.Product, plan.Profile.Name, harness.ID)
 		install := manifest.Installs[key]
 
 		if install == nil {
@@ -331,17 +365,20 @@ func (s *Service) Apply(plan *InstallPlan) error {
 			install.Files = map[string]*FileRecord{}
 		}
 
+		install.Product = plan.Request.Product
 		install.Harness, install.Env, install.Auth = harness.ID, plan.Profile.Name, plan.Request.Auth
 		install.Scope, install.HepVersion = plan.Request.Scope, version.Current().Version
 		install.HarnessVersion = harness.Version.String()
 
+		gatewayLogin := plan.Request.Product == ProductGateway && plan.Request.Auth == AuthLogin
+
 		install.SignIn = ""
-		if plan.Request.Auth == AuthLogin {
+		if gatewayLogin {
 			install.SignIn = LoginSignIn(harness.ID, harness.Version)
 		}
 
 		install.StoreEnv = nil
-		if plan.Request.Auth == AuthLogin && harness.ID == "opencode" {
+		if gatewayLogin && harness.ID == "opencode" {
 			install.StoreEnv = s.openCodeEnv()
 		}
 
@@ -368,7 +405,9 @@ func (s *Service) Apply(plan *InstallPlan) error {
 type UninstallPlan struct {
 	manifest *Manifest
 	Profile  Profile
-	Plans    []HarnessPlan
+	// Product is the product removed.
+	Product string
+	Plans   []HarnessPlan
 }
 
 // Changed reports whether applying the plan writes anything.
@@ -382,10 +421,15 @@ func (p *UninstallPlan) Changed() bool {
 	return false
 }
 
-// PlanUninstall computes the removal of the named harnesses (all installed
-// ones when names is empty) for one environment.
-func (s *Service) PlanUninstall(profile Profile, names []string, force bool) (*UninstallPlan, error) {
-	manifest, err := loadManifest(s.Dir)
+// PlanUninstall computes the removal of product from the named harnesses
+// (all installed ones when names is empty) for one environment.
+func (s *Service) PlanUninstall(
+	product string,
+	profile Profile,
+	names []string,
+	force bool,
+) (*UninstallPlan, error) {
+	manifest, err := s.loadManifest()
 	if err != nil {
 		return nil, err
 	}
@@ -398,13 +442,14 @@ func (s *Service) PlanUninstall(profile Profile, names []string, force bool) (*U
 		}
 	}
 
-	plan := &UninstallPlan{manifest: manifest, Profile: profile}
+	plan := &UninstallPlan{manifest: manifest, Profile: profile, Product: product}
 
 	var conflictErrs []error
 
 	for _, key := range manifest.sortedKeys() {
 		install := manifest.Installs[key]
-		if install.Env != profile.Name || (len(names) > 0 && !contains(names, install.Harness)) {
+		if install.Product != product || install.Env != profile.Name ||
+			(len(names) > 0 && !contains(names, install.Harness)) {
 			continue
 		}
 
@@ -427,7 +472,7 @@ func (s *Service) PlanUninstall(profile Profile, names []string, force bool) (*U
 	}
 
 	for _, name := range names {
-		if _, ok := manifest.Installs[installKey(profile.Name, name)]; !ok {
+		if _, ok := manifest.Installs[installKey(product, profile.Name, name)]; !ok {
 			return nil, exit.New(exit.NotFound, name+" is not installed for --env "+profile.Name)
 		}
 	}
@@ -441,8 +486,9 @@ func (s *Service) PlanUninstall(profile Profile, names []string, force bool) (*U
 
 // ApplyUninstall writes the removal and forgets the installs. A backup goes
 // only once its file is restored from it byte for byte; the plan's Kept
-// lists the others. The caller holds Lock from PlanUninstall on.
-func (s *Service) ApplyUninstall(plan *UninstallPlan) error {
+// lists the others. The caller holds Lock from PlanUninstall on. A harness
+// lock hep could not release is reported as by Apply.
+func (s *Service) ApplyUninstall(plan *UninstallPlan) (err error) {
 	if !s.locked.Load() {
 		return errUnlocked
 	}
@@ -450,9 +496,11 @@ func (s *Service) ApplyUninstall(plan *UninstallPlan) error {
 	now := s.Now()
 	manifest := plan.manifest
 
+	defer func() { err = errors.Join(err, manifest.releaseErr()) }()
+
 	for i := range plan.Plans {
 		harness := &plan.Plans[i]
-		key := installKey(plan.Profile.Name, harness.ID)
+		key := installKey(plan.Product, plan.Profile.Name, harness.ID)
 
 		install := manifest.Installs[key]
 		if install == nil {
@@ -476,9 +524,9 @@ func (s *Service) ApplyUninstall(plan *UninstallPlan) error {
 	return nil
 }
 
-// Installed lists the installs of profile.
-func (s *Service) Installed(profile Profile) ([]*Install, error) {
-	manifest, err := loadManifest(s.Dir)
+// Installed lists the installs of product for profile.
+func (s *Service) Installed(product string, profile Profile) ([]*Install, error) {
+	manifest, err := s.loadManifest()
 	if err != nil {
 		return nil, err
 	}
@@ -486,7 +534,7 @@ func (s *Service) Installed(profile Profile) ([]*Install, error) {
 	var installs []*Install
 
 	for _, key := range manifest.sortedKeys() {
-		if install := manifest.Installs[key]; install.Env == profile.Name {
+		if install := manifest.Installs[key]; install.Product == product && install.Env == profile.Name {
 			installs = append(installs, install)
 		}
 	}
@@ -552,7 +600,7 @@ func (s *Service) keepOpenCodeTarget(previous *Install, profile Profile, items [
 	if changed := s.openCodeTargetChange(previous); changed != "" {
 		return exit.New(exit.Blocked, "OpenCode would now use another credential database than its sign-ins are "+
 			"in: "+changed+"; run with the environment it was installed with, sign it out first "+
-			"(hep gateway uninstall --logout --harness opencode), or pass --force")
+			"(hep uninstall gateway --logout --harness opencode), or pass --force")
 	}
 
 	return nil

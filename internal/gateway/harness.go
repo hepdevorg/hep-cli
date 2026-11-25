@@ -318,7 +318,7 @@ func ompModelsFile(dir string) (string, error) {
 		}
 
 		return "", exit.New(exit.Blocked, filepath.Join(dir, "models.json")+
-			" has not been migrated to models.yml yet; run omp once so it migrates, then run hep gateway install again")
+			" has not been migrated to models.yml yet; run omp once so it migrates, then run hep install gateway again")
 	}
 
 	return yml, nil
@@ -985,7 +985,7 @@ func errNoModels(profile Profile) error {
 func ExtensionDir(profile Profile) string { return "hepos-gateway-" + profile.Provider }
 
 // StatusFile is where the hepos extension for harness installed in dir
-// reports its sign-in for profile (no tokens; `hep gateway status` reads
+// reports its sign-in for profile (no tokens; `hep status` reads
 // it). The name carries a hash of dir, so a report from an extension in
 // another directory (another omp profile) is never taken for this one's.
 func StatusFile(configDir string, profile Profile, harness, dir string) string {

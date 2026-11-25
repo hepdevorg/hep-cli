@@ -195,8 +195,9 @@ func privateFileError(path string) error {
 
 // writeFile atomically replaces path (through a symlink: its target) with
 // content: a temporary file in the same directory, fsync, then rename. The
-// file keeps mode.
-func writeFile(path string, content []byte, mode fs.FileMode) (resultErr error) {
+// file keeps mode. beforeRename, when set, runs right before the rename and
+// can refuse it.
+func writeFile(path string, content []byte, mode fs.FileMode, beforeRename func() error) (resultErr error) {
 	target, err := resolve(path)
 	if err != nil {
 		return err
@@ -225,6 +226,12 @@ func writeFile(path string, content []byte, mode fs.FileMode) (resultErr error) 
 
 	if err = errors.Join(err, file.Close()); err != nil {
 		return err
+	}
+
+	if beforeRename != nil {
+		if err = beforeRename(); err != nil {
+			return err
+		}
 	}
 
 	if err = os.Rename(temp, target); err != nil {

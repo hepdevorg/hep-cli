@@ -104,6 +104,8 @@ type fixture struct {
 	openCodeAuth string
 	// deleteFails makes the OS credential store refuse deletions.
 	deleteFails bool
+	// hepm replaces hepos MCP Gateway's origin when set.
+	hepm string
 }
 
 const modelList = `{"data":[
@@ -263,6 +265,10 @@ func (f *fixture) run(stdin string, args ...string) (stdout, stderr string, code
 			Profile: func(name string) (gateway.Profile, error) {
 				profile, err := gateway.LookupProfile(name)
 				profile.Gateway, profile.Issuer = f.gateway.URL, f.gateway.URL
+
+				if f.hepm != "" {
+					profile.Hepm = f.hepm
+				}
 
 				return profile, err
 			},
@@ -570,9 +576,9 @@ func (f *fixture) installAndCheck(hc harnessCase, fresh bool) {
 	}
 }
 
-// install is `gateway install --harness <id>` with the harness's flags.
+// install is `install gateway --harness <id>` with the harness's flags.
 func (hc harnessCase) install(args ...string) []string {
-	return append(append([]string{"gateway", "install", "--auth", "key", "--harness", hc.id}, hc.flags...), args...)
+	return append(append([]string{"install", "gateway", "--auth", "key", "--harness", hc.id}, hc.flags...), args...)
 }
 
 func (f *fixture) keyStored() bool {
@@ -599,7 +605,7 @@ func (f *fixture) conflictAndForce(hc harnessCase) {
 		t.Fatal("a refused install wrote anyway")
 	}
 
-	_, stderr, code = f.run("", "gateway", "uninstall", "--harness", hc.id, "--yes")
+	_, stderr, code = f.run("", "uninstall", "gateway", "--harness", hc.id, "--yes")
 	if code != int(exit.Conflict) {
 		t.Fatalf("uninstall over an edit = %d, %q", code, stderr)
 	}
@@ -617,7 +623,7 @@ func (f *fixture) uninstallRestores(hc harnessCase, before map[string]string, ed
 	t := f.t
 	t.Helper()
 
-	stdout, stderr, code := f.run("", "gateway", "uninstall", "--harness", hc.id, "--yes", "--logout")
+	stdout, stderr, code := f.run("", "uninstall", "gateway", "--harness", hc.id, "--yes", "--logout")
 	if code != 0 {
 		t.Fatalf("uninstall = %d, %q, %q", code, stdout, stderr)
 	}
@@ -682,7 +688,7 @@ func TestGatewayConfigsHoldNoKey(t *testing.T) {
 	stdout, stderr, code := f.run(
 		testKey,
 		append(
-			[]string{"gateway", "install", "--auth", "key", "--yes", "--key-stdin", "--dry-run"},
+			[]string{"install", "gateway", "--auth", "key", "--yes", "--key-stdin", "--dry-run"},
 			allHarnesses...)...)
 	if code != 0 || !strings.Contains(stdout, "+++ ") || strings.Contains(stdout+stderr, testKey) {
 		t.Fatalf("dry run = %d, %q, %q", code, stdout, stderr)
@@ -696,16 +702,16 @@ func TestGatewayConfigsHoldNoKey(t *testing.T) {
 
 	stdout, stderr, code = f.run(
 		testKey,
-		append([]string{"gateway", "install", "--auth", "key", "--yes", "--key-stdin"},
+		append([]string{"install", "gateway", "--auth", "key", "--yes", "--key-stdin"},
 			allHarnesses...)...)
 	if code != 0 || strings.Contains(stdout+stderr, testKey) {
 		t.Fatalf("install = %d, %q, %q", code, stdout, stderr)
 	}
 
 	for _, args := range [][]string{
-		{"gateway", "status"},
-		{"gateway", "status", "--json"},
-		append([]string{"gateway", "install", "--auth", "key", "--yes", "--dry-run"}, allHarnesses...),
+		{"status"},
+		{"status", "--json"},
+		append([]string{"install", "gateway", "--auth", "key", "--yes", "--dry-run"}, allHarnesses...),
 	} {
 		stdout, stderr, _ = f.run("", args...)
 		if strings.Contains(stdout+stderr, testKey) {
@@ -761,7 +767,7 @@ func TestGatewayInstallOMPProfile(t *testing.T) {
 		f := newFixture(t)
 		f.env = f.expand(tc.env)
 
-		if _, stderr, code := f.run(testKey, "gateway", "install", "--auth", "key", "--yes",
+		if _, stderr, code := f.run(testKey, "install", "gateway", "--auth", "key", "--yes",
 			"--key-stdin",
 			"--harness",
 			"omp"); code != 0 {
@@ -813,18 +819,13 @@ func TestGatewayInstallRefusesUnsafeDirs(t *testing.T) {
 		f := newFixture(t)
 		f.env = tc.env
 
-		_, stderr, code := f.run(
-			testKey,
-			"gateway",
-			"install",
-			"--auth",
+		_, stderr, code := f.run(testKey, "install", "gateway", "--auth",
 			"key",
 			"--yes",
 			"--key-stdin",
 			"--opencode-key-file",
 			"--harness",
-			tc.harness,
-		)
+			tc.harness)
 		if code != int(exit.Usage) || !strings.Contains(stderr, tc.want) {
 			t.Fatalf("%v: install = %d, %q", tc.env, code, stderr)
 		}
@@ -857,17 +858,12 @@ func TestGatewayInstallClaudeUsesMessages(t *testing.T) {
  {"id":"openai/gpt-5.5","model_slug":"gpt-5.5","owned_by":"openai","supported_endpoint_types":["openai"]}
 ]}`
 
-	if _, stderr, code := f.run(
-		testKey,
-		"gateway",
-		"install",
-		"--auth",
+	if _, stderr, code := f.run(testKey, "install", "gateway", "--auth",
 		"key",
 		"--yes",
 		"--key-stdin",
 		"--harness",
-		"omp,pi",
-	); code != 0 {
+		"omp,pi"); code != 0 {
 		t.Fatalf("install: exit %d: %s", code, stderr)
 	}
 
@@ -939,17 +935,12 @@ func TestGatewayReinstallDropsStaleMessagesOverride(t *testing.T) {
 	t.Parallel()
 
 	f := newFixture(t)
-	if _, stderr, code := f.run(
-		testKey,
-		"gateway",
-		"install",
-		"--auth",
+	if _, stderr, code := f.run(testKey, "install", "gateway", "--auth",
 		"key",
 		"--yes",
 		"--key-stdin",
 		"--harness",
-		"omp",
-	); code != 0 {
+		"omp"); code != 0 {
 		t.Fatalf("install: exit %d: %s", code, stderr)
 	}
 
@@ -962,17 +953,12 @@ func TestGatewayReinstallDropsStaleMessagesOverride(t *testing.T) {
  {"id":"openrouter/claude-opus-5.5","model_slug":"claude-opus-5.5","supported_endpoint_types":["openai"]}
 ]}`
 
-	if _, stderr, code := f.run(
-		testKey,
-		"gateway",
-		"install",
-		"--auth",
+	if _, stderr, code := f.run(testKey, "install", "gateway", "--auth",
 		"key",
 		"--yes",
 		"--key-stdin",
 		"--harness",
-		"omp",
-	); code != 0 {
+		"omp"); code != 0 {
 		t.Fatalf("reinstall: exit %d: %s", code, stderr)
 	}
 
@@ -991,7 +977,7 @@ func TestGatewayInstallOMPLegacyModels(t *testing.T) {
 	f.write(".omp/agent/models.json", `{"providers":{"local":{"baseUrl":"http://localhost:1234/v1"}}}`)
 	before := f.snapshot()
 
-	_, stderr, code := f.run(testKey, "gateway", "install", "--auth", "key", "--yes", "--key-stdin", "--harness", "omp")
+	_, stderr, code := f.run(testKey, "install", "gateway", "--auth", "key", "--yes", "--key-stdin", "--harness", "omp")
 	if code != int(exit.Blocked) || !strings.Contains(stderr, "run omp once") {
 		t.Fatalf("install over a legacy models.json = %d, %q", code, stderr)
 	}
@@ -1012,18 +998,13 @@ func TestGatewayModelListIsChecked(t *testing.T) {
  {"id":"bad id\u007f","model_slug":null,"name":"Evil"}
 ]}`
 
-	_, stderr, code := f.run(
-		testKey,
-		"gateway",
-		"install",
-		"--auth",
+	_, stderr, code := f.run(testKey, "install", "gateway", "--auth",
 		"key",
 		"--yes",
 		"--key-stdin",
 		"--opencode-key-file",
 		"--harness",
-		"opencode,codex,pi",
-	)
+		"opencode,codex,pi")
 	if code != 0 || strings.Count(stderr, "skipped a model") != 2 {
 		t.Fatalf("install = %d, %q", code, stderr)
 	}
@@ -1053,17 +1034,12 @@ func TestGatewayPlainListingKeepsChatModels(t *testing.T) {
   "supported_endpoint_types":["openai"],"context_length":1048576}
 ]}`
 
-	stdout, stderr, code := f.run(
-		testKey,
-		"gateway",
-		"install",
-		"--auth",
+	stdout, stderr, code := f.run(testKey, "install", "gateway", "--auth",
 		"key",
 		"--yes",
 		"--key-stdin",
 		"--harness",
-		"pi,claude-code",
-	)
+		"pi,claude-code")
 	if code != 0 {
 		t.Fatalf("install = %d, %q", code, stderr)
 	}
@@ -1088,8 +1064,8 @@ func TestGatewayInvalidEnvIsNotEchoed(t *testing.T) {
 	f := newFixture(t)
 
 	for _, args := range [][]string{
-		{"gateway", "status", "--env", testKey},
-		{"gateway", "status", "--json", "--env", testKey},
+		{"status", "--env", testKey},
+		{"status", "--json", "--env", testKey},
 	} {
 		stdout, stderr, code := f.run("", args...)
 		if code != int(exit.Usage) || strings.Contains(stdout+stderr, testKey) ||
@@ -1111,17 +1087,12 @@ func TestGatewayConfirmReadError(t *testing.T) {
 
 	f := newFixture(t)
 
-	if _, stderr, code := f.run(
-		testKey,
-		"gateway",
-		"install",
-		"--auth",
+	if _, stderr, code := f.run(testKey, "install", "gateway", "--auth",
 		"key",
 		"--yes",
 		"--key-stdin",
 		"--harness",
-		"omp",
-	); code != 0 {
+		"omp"); code != 0 {
 		t.Fatalf("install = %d, %q", code, stderr)
 	}
 
@@ -1129,15 +1100,15 @@ func TestGatewayConfirmReadError(t *testing.T) {
 	f.stdin, f.terminal = errReader{}, true
 
 	for _, args := range [][]string{
-		{"gateway", "install", "--auth", "key", "--harness", "pi"},
-		{"gateway", "uninstall", "--harness", "omp"},
+		{"install", "gateway", "--auth", "key", "--harness", "pi"},
+		{"uninstall", "gateway", "--harness", "omp"},
 	} {
 		_, stderr, code := f.run("", args...)
 		if code == 0 {
 			t.Fatalf("%q with an unreadable confirmation = %d, %q", args, code, stderr)
 		}
 
-		assertSame(t, before, f.snapshot(), args[1])
+		assertSame(t, before, f.snapshot(), args[0])
 	}
 }
 
@@ -1179,19 +1150,14 @@ func TestGatewayClaudeProjectSymlink(t *testing.T) {
 			t.Fatal(err)
 		}
 
-		_, stderr, code := f.run(
-			testKey,
-			"gateway",
-			"install",
-			"--auth",
+		_, stderr, code := f.run(testKey, "install", "gateway", "--auth",
 			"key",
 			"--yes",
 			"--key-stdin",
 			"--harness",
 			"claude-code",
 			"--scope",
-			"project",
-		)
+			"project")
 
 		backups, err := os.ReadDir(f.path(backupsDir))
 		if err != nil && !errors.Is(err, fs.ErrNotExist) {
@@ -1221,19 +1187,14 @@ func TestGatewayClaudeProjectBackupOutsideProject(t *testing.T) {
 
 	before := f.snapshot()
 
-	f.mustRun(
-		testKey,
-		"gateway",
-		"install",
-		"--auth",
+	f.mustRun(testKey, "install", "gateway", "--auth",
 		"key",
 		"--yes",
 		"--key-stdin",
 		"--harness",
 		"claude-code",
 		"--scope",
-		"project",
-	)
+		"project")
 
 	if entries, err := os.ReadDir(f.path("project/.claude")); err != nil || len(entries) != 1 {
 		t.Fatalf("project install left %v in .claude (%v)", entries, err)
@@ -1257,7 +1218,7 @@ func TestGatewayClaudeProjectBackupOutsideProject(t *testing.T) {
 		}
 	}
 
-	f.mustRun("", "gateway", "uninstall", "--yes")
+	f.mustRun("", "uninstall", "gateway", "--yes")
 
 	assertSame(t, before, withoutManifest(f.snapshot()), "project uninstall")
 
@@ -1292,19 +1253,14 @@ func TestGatewayProjectRefusesConfigInProject(t *testing.T) {
 		f.env = config.Source{"XDG_CONFIG_HOME": configHome}
 		before := f.snapshot()
 
-		_, stderr, code := f.run(
-			testKey,
-			"gateway",
-			"install",
-			"--auth",
+		_, stderr, code := f.run(testKey, "install", "gateway", "--auth",
 			"key",
 			"--yes",
 			"--key-stdin",
 			"--harness",
 			"claude-code",
 			"--scope",
-			"project",
-		)
+			"project")
 		if code != int(exit.Blocked) || !strings.Contains(stderr, filepath.Join(configHome, "hep")) || f.keyStored() {
 			t.Fatalf("%s: project install with its config inside the project = %d, %q", via, code, stderr)
 		}
@@ -1338,19 +1294,14 @@ func TestGatewayProjectRefusesConfigInWorktree(t *testing.T) {
 		f.env = config.Source{"XDG_CONFIG_HOME": f.path("repo/.config")}
 		before := f.snapshot()
 
-		_, stderr, code := f.run(
-			testKey,
-			"gateway",
-			"install",
-			"--auth",
+		_, stderr, code := f.run(testKey, "install", "gateway", "--auth",
 			"key",
 			"--yes",
 			"--key-stdin",
 			"--harness",
 			"claude-code",
 			"--scope",
-			"project",
-		)
+			"project")
 		if code != int(exit.Blocked) || !strings.Contains(stderr, f.path("repo/.config/hep")) || f.keyStored() {
 			t.Fatalf("%s: project install with its config in the worktree = %d, %q", git, code, stderr)
 		}
@@ -1395,17 +1346,12 @@ func TestGatewayBackupsDirIsPrivate(t *testing.T) {
 
 		before := f.read(claudeSettings)
 
-		_, stderr, code := f.run(
-			testKey,
-			"gateway",
-			"install",
-			"--auth",
+		_, stderr, code := f.run(testKey, "install", "gateway", "--auth",
 			"key",
 			"--yes",
 			"--key-stdin",
 			"--harness",
-			"claude-code",
-		)
+			"claude-code")
 
 		switch unsafe {
 		case "mode":
@@ -1430,17 +1376,12 @@ func TestGatewayOpenCodeNeedsFileOptIn(t *testing.T) {
 
 	f := newFixture(t)
 
-	_, stderr, code := f.run(
-		testKey,
-		"gateway",
-		"install",
-		"--auth",
+	_, stderr, code := f.run(testKey, "install", "gateway", "--auth",
 		"key",
 		"--yes",
 		"--key-stdin",
 		"--harness",
-		"opencode",
-	)
+		"opencode")
 	if code != int(exit.Usage) || !strings.Contains(stderr, "--opencode-key-file") {
 		t.Fatalf("install = %d, %q", code, stderr)
 	}
@@ -1450,7 +1391,7 @@ func TestGatewayOpenCodeNeedsFileOptIn(t *testing.T) {
 	}
 
 	// --yes without --harness leaves OpenCode out instead of failing.
-	stdout, stderr, code := f.run(testKey, "gateway", "install", "--auth", "key", "--yes", "--key-stdin")
+	stdout, stderr, code := f.run(testKey, "install", "gateway", "--auth", "key", "--yes", "--key-stdin")
 	if code != 0 || f.exists(".config/opencode/opencode.json") {
 		t.Fatalf("install --yes = %d, %q, %q", code, stdout, stderr)
 	}
@@ -1473,19 +1414,14 @@ func TestGatewayOpenCodeKeyFileIsPrivate(t *testing.T) {
 		t.Fatal(err)
 	}
 
-	_, stderr, code := f.run(
-		testKey,
-		"gateway",
-		"install",
-		"--auth",
+	_, stderr, code := f.run(testKey, "install", "gateway", "--auth",
 		"key",
 		"--yes",
 		"--key-stdin",
 		"--opencode-key-file",
 		"--harness",
 		"opencode",
-		"--force",
-	)
+		"--force")
 	if code == 0 || f.read("elsewhere") != "theirs\n" {
 		t.Fatalf("install through a symlinked key file = %d, %q", code, stderr)
 	}
@@ -1499,34 +1435,24 @@ func TestGatewayOpenCodeKeyFollowsKey(t *testing.T) {
 	f := newFixture(t)
 	keyFile := ".config/hep/credentials/opencode-hep-qa.key"
 
-	if _, stderr, code := f.run(
-		testKey,
-		"gateway",
-		"install",
-		"--auth",
+	if _, stderr, code := f.run(testKey, "install", "gateway", "--auth",
 		"key",
 		"--yes",
 		"--key-stdin",
 		"--opencode-key-file",
 		"--harness",
-		"omp,opencode",
-	); code != 0 {
+		"omp,opencode"); code != 0 {
 		t.Fatalf("install = %d, %q", code, stderr)
 	}
 
 	// A new key for omp alone also reaches OpenCode's file.
-	if _, stderr, code := f.run(
-		testKey2,
-		"gateway",
-		"install",
-		"--auth",
+	if _, stderr, code := f.run(testKey2, "install", "gateway", "--auth",
 		"key",
 		"--yes",
 		"--key-stdin",
 		"--opencode-key-file",
 		"--harness",
-		"omp",
-	); code != 0 {
+		"omp"); code != 0 {
 		t.Fatalf("install with a new key = %d, %q", code, stderr)
 	}
 
@@ -1534,13 +1460,13 @@ func TestGatewayOpenCodeKeyFollowsKey(t *testing.T) {
 		t.Fatal("OpenCode's key file kept the old key")
 	}
 
-	_, stderr, code := f.run("", "gateway", "uninstall", "--yes", "--logout", "--harness", "omp")
+	_, stderr, code := f.run("", "uninstall", "gateway", "--yes", "--logout", "--harness", "omp")
 	if code != int(exit.Usage) || !strings.Contains(stderr, "opencode") || !f.keyStored() ||
 		!f.exists(".omp/agent/models.yml") {
 		t.Fatalf("uninstall --logout of a subset = %d, %q", code, stderr)
 	}
 
-	if _, stderr, code = f.run("", "gateway", "uninstall", "--yes", "--logout"); code != 0 {
+	if _, stderr, code = f.run("", "uninstall", "gateway", "--yes", "--logout"); code != 0 {
 		t.Fatalf("uninstall --logout = %d, %q", code, stderr)
 	}
 
@@ -1564,36 +1490,26 @@ func TestGatewayOpenCodeRotationNeedsOptIn(t *testing.T) {
 	f := newFixture(t)
 	keyFile := ".config/hep/credentials/opencode-hep-qa.key"
 
-	if _, stderr, code := f.run(
-		testKey,
-		"gateway",
-		"install",
-		"--auth",
+	if _, stderr, code := f.run(testKey, "install", "gateway", "--auth",
 		"key",
 		"--yes",
 		"--key-stdin",
 		"--opencode-key-file",
 		"--harness",
-		"omp,opencode",
-	); code != 0 {
+		"omp,opencode"); code != 0 {
 		t.Fatalf("install = %d, %q", code, stderr)
 	}
 
 	before := f.snapshot()
 
-	_, stderr, code := f.run(
-		testKey2,
-		"gateway",
-		"install",
-		"--auth",
+	_, stderr, code := f.run(testKey2, "install", "gateway", "--auth",
 		"key",
 		"--yes",
 		"--key-stdin",
 		"--harness",
-		"omp",
-	)
+		"omp")
 	if code != int(exit.Usage) || !strings.Contains(stderr, "OpenCode's key file needs the new key; re-run with "+
-		"--opencode-key-file or uninstall OpenCode (hep gateway uninstall --harness opencode --env qa)") {
+		"--opencode-key-file or uninstall OpenCode (hep uninstall gateway --harness opencode --env qa)") {
 		t.Fatalf("a new key without the opt-in = %d, %q", code, stderr)
 	}
 
@@ -1615,17 +1531,12 @@ func TestGatewayInstallRechecksKeyUnderLock(t *testing.T) {
 
 	f := newFixture(t)
 
-	if _, stderr, code := f.run(
-		testKey,
-		"gateway",
-		"install",
-		"--auth",
+	if _, stderr, code := f.run(testKey, "install", "gateway", "--auth",
 		"key",
 		"--yes",
 		"--key-stdin",
 		"--harness",
-		"omp",
-	); code != 0 {
+		"omp"); code != 0 {
 		t.Fatalf("install = %d, %q", code, stderr)
 	}
 
@@ -1639,7 +1550,7 @@ func TestGatewayInstallRechecksKeyUnderLock(t *testing.T) {
 		}
 	}
 
-	_, stderr, code := f.run("", "gateway", "install", "--auth", "key", "--yes", "--harness", "omp,pi")
+	_, stderr, code := f.run("", "install", "gateway", "--auth", "key", "--yes", "--harness", "omp,pi")
 	if !changed || code != int(exit.Conflict) || !strings.Contains(stderr, "re-run") {
 		t.Fatalf("install with a key changed meanwhile = %d (rechecked %v), %q", code, changed, stderr)
 	}
@@ -1665,7 +1576,7 @@ func TestGatewayPastedKeyBeforeLock(t *testing.T) {
 		return []byte(testKey + "\n"), nil
 	}
 
-	_, stderr, code := f.run("", "gateway", "install", "--auth", "key", "--yes", "--harness", "omp")
+	_, stderr, code := f.run("", "install", "gateway", "--auth", "key", "--yes", "--harness", "omp")
 	if code != 0 || !prompted || locked || f.storedKey() != testKey {
 		t.Fatalf("install with a pasted key = %d (prompted %v, locked %v), %q", code, prompted, locked, stderr)
 	}
@@ -1674,21 +1585,16 @@ func TestGatewayPastedKeyBeforeLock(t *testing.T) {
 func (f *fixture) mustInstallThenLogout() {
 	f.t.Helper()
 
-	if _, stderr, code := f.run(
-		testKey,
-		"gateway",
-		"install",
-		"--auth",
+	if _, stderr, code := f.run(testKey, "install", "gateway", "--auth",
 		"key",
 		"--yes",
 		"--key-stdin",
 		"--harness",
-		"omp",
-	); code != 0 {
+		"omp"); code != 0 {
 		f.t.Fatalf("install = %d, %q", code, stderr)
 	}
 
-	if _, stderr, code := f.run("", "gateway", "uninstall", "--yes", "--logout"); code != 0 || f.keyStored() {
+	if _, stderr, code := f.run("", "uninstall", "gateway", "--yes", "--logout"); code != 0 || f.keyStored() {
 		f.t.Fatalf("uninstall --logout = %d, %q", code, stderr)
 	}
 }
@@ -1703,18 +1609,13 @@ func TestGatewayOpenCodeKeyFileIsCompared(t *testing.T) {
 		f := newFixture(t)
 		keyFile := ".config/hep/credentials/opencode-hep-qa.key"
 
-		if _, stderr, code := f.run(
-			testKey,
-			"gateway",
-			"install",
-			"--auth",
+		if _, stderr, code := f.run(testKey, "install", "gateway", "--auth",
 			"key",
 			"--yes",
 			"--key-stdin",
 			"--opencode-key-file",
 			"--harness",
-			"omp,opencode",
-		); code != 0 {
+			"omp,opencode"); code != 0 {
 			t.Fatalf("install = %d, %q", code, stderr)
 		}
 
@@ -1726,39 +1627,30 @@ func TestGatewayOpenCodeKeyFileIsCompared(t *testing.T) {
 			f.write(keyFile, testKey2)
 		}
 
-		if stdout, _, _ := f.run(
-			"",
-			"gateway",
-			"status",
-		); !strings.Contains(
+		if stdout, _, _ := f.run("", "status"); !strings.Contains(
 			stdout,
 			"OpenCode's key file is missing or holds",
 		) {
 			t.Fatalf("%s: status misses the stale key file:\n%s", damage, stdout)
 		}
 
-		_, stderr, code := f.run("", "gateway", "install", "--auth", "key", "--yes", "--harness", "omp")
+		_, stderr, code := f.run("", "install", "gateway", "--auth", "key", "--yes", "--harness", "omp")
 		if code != int(exit.Usage) || !strings.Contains(stderr, "OpenCode's key file needs the new key") {
 			t.Fatalf("%s: install without the opt-in = %d, %q", damage, code, stderr)
 		}
 
-		_, stderr, code = f.run(
-			"",
-			"gateway",
-			"install",
-			"--auth",
+		_, stderr, code = f.run("", "install", "gateway", "--auth",
 			"key",
 			"--yes",
 			"--force",
 			"--opencode-key-file",
 			"--harness",
-			"omp",
-		)
+			"omp")
 		if code != 0 || f.read(keyFile) != testKey {
 			t.Fatalf("%s: repair = %d, %q", damage, code, stderr)
 		}
 
-		if stdout, _, _ := f.run("", "gateway", "status"); strings.Contains(stdout, "OpenCode's key file") {
+		if stdout, _, _ := f.run("", "status"); strings.Contains(stdout, "OpenCode's key file") {
 			t.Fatalf("%s: status still reports a stale key file:\n%s", damage, stdout)
 		}
 	}
@@ -1801,18 +1693,13 @@ func TestGatewayOpenCodeKeySelfHeals(t *testing.T) {
 	keyFile := ".config/hep/credentials/opencode-hep-qa.key"
 	credentialsDir := f.path(".config/hep/credentials")
 
-	if _, stderr, code := f.run(
-		testKey,
-		"gateway",
-		"install",
-		"--auth",
+	if _, stderr, code := f.run(testKey, "install", "gateway", "--auth",
 		"key",
 		"--yes",
 		"--key-stdin",
 		"--opencode-key-file",
 		"--harness",
-		"omp,opencode",
-	); code != 0 {
+		"omp,opencode"); code != 0 {
 		t.Fatalf("install = %d, %q", code, stderr)
 	}
 
@@ -1823,18 +1710,13 @@ func TestGatewayOpenCodeKeySelfHeals(t *testing.T) {
 		t.Fatal(err)
 	}
 
-	_, stderr, code := f.run(
-		testKey2,
-		"gateway",
-		"install",
-		"--auth",
+	_, stderr, code := f.run(testKey2, "install", "gateway", "--auth",
 		"key",
 		"--yes",
 		"--key-stdin",
 		"--opencode-key-file",
 		"--harness",
-		"omp",
-	)
+		"omp")
 
 	//nolint:gosec // G302: the private directory hep keeps, restored.
 	if err := os.Chmod(credentialsDir, 0o700); err != nil {
@@ -1845,19 +1727,19 @@ func TestGatewayOpenCodeKeySelfHeals(t *testing.T) {
 		t.Fatalf("install with an unwritable key file = %d, %q", code, stderr)
 	}
 
-	stdout, _, _ := f.run("", "gateway", "status")
+	stdout, _, _ := f.run("", "status")
 	if !strings.Contains(stdout, "OpenCode's key file is missing or holds another key") ||
 		!strings.Contains(stdout, "--opencode-key-file --force --env qa`") {
 		t.Fatalf("status misses the stale key file:\n%s", stdout)
 	}
 
-	stdout, _, _ = f.run("", "gateway", "status", "--json")
+	stdout, _, _ = f.run("", "status", "--json")
 	if !strings.Contains(stdout, `"opencode_key_stale": true`) &&
 		!strings.Contains(stdout, `"opencode_key_stale":true`) {
 		t.Fatalf("status --json misses the stale key file:\n%s", stdout)
 	}
 
-	if _, stderr, code = f.run("", "gateway", "install", "--auth", "key", "--yes",
+	if _, stderr, code = f.run("", "install", "gateway", "--auth", "key", "--yes",
 		"--opencode-key-file",
 		"--harness",
 		"omp"); code != 0 {
@@ -1868,7 +1750,7 @@ func TestGatewayOpenCodeKeySelfHeals(t *testing.T) {
 		t.Fatal("the rerun left OpenCode's key file stale")
 	}
 
-	if stdout, _, _ = f.run("", "gateway", "status"); strings.Contains(stdout, "OpenCode's key file") {
+	if stdout, _, _ = f.run("", "status"); strings.Contains(stdout, "OpenCode's key file") {
 		t.Fatalf("status still reports a stale key file:\n%s", stdout)
 	}
 }
@@ -1880,24 +1762,19 @@ func TestGatewayPickerOpenCodeNeedsOptIn(t *testing.T) {
 
 	f := newFixture(t)
 
-	if _, stderr, code := f.run(
-		testKey,
-		"gateway",
-		"install",
-		"--auth",
+	if _, stderr, code := f.run(testKey, "install", "gateway", "--auth",
 		"key",
 		"--yes",
 		"--key-stdin",
 		"--harness",
-		"omp",
-	); code != 0 {
+		"omp"); code != 0 {
 		t.Fatalf("install = %d, %q", code, stderr)
 	}
 
 	f.terminal = true
 
 	// OpenCode is the fourth harness; ticking it is refused, then q cancels.
-	_, stderr, _ := f.run("4\nq\n", "gateway", "install", "--auth", "key")
+	_, stderr, _ := f.run("4\nq\n", "install", "gateway", "--auth", "key")
 	if !strings.Contains(stderr, "4.  [ ] OpenCode") && !strings.Contains(stderr, "4. [ ] OpenCode") {
 		t.Fatalf("the picker ticks OpenCode without the opt-in:\n%s", stderr)
 	}
@@ -1906,7 +1783,7 @@ func TestGatewayPickerOpenCodeNeedsOptIn(t *testing.T) {
 		t.Fatalf("the picker lets OpenCode be ticked without the opt-in:\n%s", stderr)
 	}
 
-	_, stderr, _ = f.run("q\n", "gateway", "install", "--auth", "key", "--opencode-key-file")
+	_, stderr, _ = f.run("q\n", "install", "gateway", "--auth", "key", "--opencode-key-file")
 	if !strings.Contains(stderr, "[x] OpenCode") {
 		t.Fatalf("the picker leaves OpenCode out with the opt-in:\n%s", stderr)
 	}
@@ -1917,22 +1794,17 @@ func TestGatewayInstallRefusesBadKey(t *testing.T) {
 
 	f := newFixture(t)
 
-	_, _, code := f.run(
-		"hep-v1-wrong",
-		"gateway",
-		"install",
-		"--auth",
+	_, _, code := f.run("hep-v1-wrong", "install", "gateway", "--auth",
 		"key",
 		"--yes",
 		"--key-stdin",
 		"--harness",
-		"omp",
-	)
+		"omp")
 	if code != int(exit.Auth) || f.exists(".omp/agent/models.yml") || f.keyStored() {
 		t.Fatalf("install with a refused key = %d", code)
 	}
 
-	_, _, code = f.run("sk-other", "gateway", "install", "--auth", "key", "--yes", "--key-stdin", "--harness", "omp")
+	_, _, code = f.run("sk-other", "install", "gateway", "--auth", "key", "--yes", "--key-stdin", "--harness", "omp")
 	if code != int(exit.Usage) {
 		t.Fatalf("install with a non-hep key = %d", code)
 	}
@@ -1994,17 +1866,12 @@ func TestGatewayInstallRefusesReplaceableHep(t *testing.T) {
 			f.self = place(f)
 			before := f.snapshot()
 
-			_, stderr, code := f.run(
-				testKey,
-				"gateway",
-				"install",
-				"--auth",
+			_, stderr, code := f.run(testKey, "install", "gateway", "--auth",
 				"key",
 				"--yes",
 				"--key-stdin",
 				"--harness",
-				"claude-code",
-			)
+				"claude-code")
 			if code != int(exit.Blocked) || !strings.Contains(stderr, f.self) ||
 				!strings.Contains(stderr, "~/.local/bin") {
 				t.Fatalf("install from %s = %d, %q; want blocked naming the path and the fix", f.self, code, stderr)
@@ -2030,18 +1897,13 @@ func TestGatewayInstallOpenCodeRunsNoHelper(t *testing.T) {
 		t.Fatal(err)
 	}
 
-	_, stderr, code := f.run(
-		testKey,
-		"gateway",
-		"install",
-		"--auth",
+	_, stderr, code := f.run(testKey, "install", "gateway", "--auth",
 		"key",
 		"--yes",
 		"--key-stdin",
 		"--opencode-key-file",
 		"--harness",
-		"opencode",
-	)
+		"opencode")
 	if code != 0 || strings.Contains(stderr, f.self) {
 		t.Fatalf("OpenCode-only install with hep in a shared directory = %d, %q; want it unchecked", code, stderr)
 	}
@@ -2066,17 +1928,12 @@ func TestGatewayInstallWarnsGroupWritableHep(t *testing.T) {
 		group = found.Name
 	}
 
-	_, stderr, code := f.run(
-		testKey,
-		"gateway",
-		"install",
-		"--auth",
+	_, stderr, code := f.run(testKey, "install", "gateway", "--auth",
 		"key",
 		"--yes",
 		"--key-stdin",
 		"--harness",
-		"claude-code",
-	)
+		"claude-code")
 	if code != 0 || !strings.Contains(stderr, "hep: warning: "+dir+" is writable by group "+group+",") ||
 		!strings.Contains(stderr, "~/.local/bin") {
 		t.Fatalf("install from a group-writable directory = %d, %q; want it with a warning", code, stderr)

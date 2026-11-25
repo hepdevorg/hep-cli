@@ -1,6 +1,6 @@
 // Test support for the harness extension tests (not installed): a fake
 // hepaccount issuer and hepos Gateway behind a stub fetch, a fake clock, and
-// an installer that lays the modules out the way hep gateway install does.
+// an installer that lays the modules out the way hep install gateway does.
 
 import { copyFile, mkdir, mkdtemp, writeFile } from "node:fs/promises";
 import { tmpdir } from "node:os";
@@ -226,7 +226,7 @@ export function fakeClock(start = 1_700_000_000_000): Required<Pick<GatewayOptio
   };
 }
 
-/** Lays out <dir>/index.ts, gateway.ts and profile.json like hep gateway install. */
+/** Lays out <dir>/index.ts, gateway.ts and profile.json like hep install gateway. */
 export async function install(entry: string, profile: Profile): Promise<string> {
   const dir = await mkdtemp(join(tmpdir(), "hepos-gateway-"));
   const here = new URL(".", import.meta.url);

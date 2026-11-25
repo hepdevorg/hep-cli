@@ -9,6 +9,7 @@ import (
 	"github.com/bytedance/sonic"
 
 	"github.com/hepdevorg/hep-cli/internal/cli"
+	"github.com/hepdevorg/hep-cli/internal/credentials"
 	"github.com/hepdevorg/hep-cli/internal/exit"
 )
 
@@ -35,13 +36,22 @@ func TestInstallYesSetsUpEveryProduct(t *testing.T) {
 
 	f := newFixture(t)
 
-	stdout, stderr, code := f.run(testKey, "install", "--yes", "--auth", "key", "--key-stdin", "--harness", "omp")
+	// One key per line, one per product in picker order.
+	stdout, stderr, code := f.run(testKey+"\n"+testKey2+"\n", "install", "--yes", "--auth", "key", "--key-stdin",
+		"--harness", "omp")
 	if code != 0 {
 		t.Fatalf("install = %d, %q, %q", code, stdout, stderr)
 	}
 
 	if !strings.Contains(f.read(".omp/agent/models.yml"), "hep-qa") || !f.keyStored() {
 		t.Fatal("hepos Gateway was not installed into omp")
+	}
+
+	// Each product stored the key of its own line.
+	if !strings.Contains(f.read(".omp/agent/mcp.json"), `"hepm-qa"`) ||
+		f.ring.secrets[credentials.Service+"/gateway-qa"] != testKey ||
+		f.ring.secrets[credentials.Service+"/hepm-qa"] != testKey2 {
+		t.Fatal("hepos MCP Gateway was not installed into omp with its own key")
 	}
 
 	_, summary, found := strings.Cut(stdout, "\nInstalled:\n")
@@ -79,7 +89,10 @@ func TestInstallDeclinedProductIsNotSummarized(t *testing.T) {
 
 	f := newFixture(t)
 
-	// A stored key: a status would list the gateway's models with it.
+	// Stored keys: a status would list the gateway's models with its key;
+	// hepm has its own.
+	f.ring.secrets[credentials.Service+"/hepm-qa"] = testKey2
+
 	if _, stderr, code := f.run(testKey, "install", "gateway", "--auth", "key", "--key-stdin", "--yes",
 		"--harness", "pi"); code != 0 {
 		t.Fatalf("install = %d, %q", code, stderr)
@@ -129,19 +142,70 @@ func TestEnvReuseReadsTheNewStdin(t *testing.T) {
 	}
 }
 
-// TestInstallKeyStdinAfterPicker: the key on stdin is read through the
-// picker's buffer, which already holds it when both arrive together.
-func TestInstallKeyStdinAfterPicker(t *testing.T) {
+// TestKeyStdinRefusesATerminal: --key-stdin with a terminal on stdin is
+// refused before anything is asked or read: a typed key would echo, and
+// prompt answers would share its lines.
+func TestKeyStdinRefusesATerminal(t *testing.T) {
+	t.Parallel()
+
+	for _, args := range [][]string{
+		{"install", "--auth", "key", "--key-stdin", "--harness", "omp"},
+		{"install", "gateway", "--auth", "key", "--key-stdin", "--yes", "--harness", "omp"},
+		{"install", "hepm", "--key-stdin", "--yes", "--harness", "omp"},
+	} {
+		f := newFixture(t)
+		f.terminal = true
+		before := f.snapshot()
+
+		_, stderr, code := f.run(testKey+"\n", args...)
+		if code != int(exit.Usage) || !strings.Contains(stderr, "no-echo prompt") ||
+			strings.Contains(stderr, "Set up these") || f.keyStored() {
+			t.Fatalf("%v = %d, %q", args, code, stderr)
+		}
+
+		assertSame(t, before, f.snapshot(), "--key-stdin from a terminal")
+	}
+}
+
+// TestInstallKeyStdinBindsEachProduct: every product's key line is read
+// before any product runs, so the Gateway failing before it needs its key
+// (OpenCode without --opencode-key-file) leaves hepm its own line, never the
+// Gateway's.
+func TestInstallKeyStdinBindsEachProduct(t *testing.T) {
 	t.Parallel()
 
 	f := newFixture(t)
-	f.terminal = true
 
-	// The picker takes the first line; the key follows; the confirmation then
-	// finds no answer and declines.
-	_, stderr, code := f.run("\n"+testKey+"\n", "install", "--auth", "key", "--key-stdin", "--harness", "omp")
-	if code != 0 || !strings.Contains(stderr, "Write these changes?") || !strings.Contains(stderr, "cancelled") {
+	_, stderr, code := f.run(testKey+"\n"+testKey2+"\n", "install", "--yes", "--auth", "key", "--key-stdin",
+		"--harness", "opencode")
+	if code == 0 || !strings.Contains(stderr, "--opencode-key-file") {
 		t.Fatalf("install = %d, %q", code, stderr)
+	}
+
+	if got := f.ring.secrets[credentials.Service+"/hepm-qa"]; got != testKey2 {
+		t.Fatalf("hepm stored %q, want its own key", got)
+	}
+
+	if _, ok := f.ring.secrets[credentials.Service+"/gateway-qa"]; ok {
+		t.Fatal("the Gateway stored a key although it failed")
+	}
+}
+
+// TestInstallKeyStdinChecksEveryLineFirst: a missing or invalid key line is
+// refused before any product changes anything.
+func TestInstallKeyStdinChecksEveryLineFirst(t *testing.T) {
+	t.Parallel()
+
+	for _, stdin := range []string{testKey + "\n", testKey + "\nnot-a-key\n"} {
+		f := newFixture(t)
+		before := f.snapshot()
+
+		_, stderr, code := f.run(stdin, "install", "--yes", "--auth", "key", "--key-stdin", "--harness", "omp")
+		if code != int(exit.Usage) || f.keyStored() {
+			t.Fatalf("install with %d key lines = %d, %q", strings.Count(stdin, "\n"), code, stderr)
+		}
+
+		assertSame(t, before, f.snapshot(), "install with a bad key line")
 	}
 }
 
@@ -153,15 +217,20 @@ func TestInstallPicksProductsInATerminal(t *testing.T) {
 	f := newFixture(t)
 	f.terminal = true
 
-	// Untick and re-tick Gateway, accept, then confirm the Gateway changes.
-	stdout, stderr, code := f.run("1\n1\n\ny\n", "install", "--harness", "omp")
+	// Untick and re-tick Gateway, untick hepm, accept, then confirm the
+	// Gateway changes.
+	stdout, stderr, code := f.run("1\n1\n2\n\ny\n", "install", "--harness", "omp")
 	if code != 0 {
 		t.Fatalf("install = %d, %q, %q", code, stdout, stderr)
 	}
 
 	if !strings.Contains(stderr, "1. [ ] hepos Gateway") || !strings.Contains(stderr, "1. [x] hepos Gateway") ||
-		!strings.Contains(stderr, "Write these changes?") {
+		!strings.Contains(stderr, "2. [ ] hepos MCP Gateway") || !strings.Contains(stderr, "Write these changes?") {
 		t.Fatalf("prompts:\n%s", stderr)
+	}
+
+	if f.exists(".omp/agent/mcp.json") {
+		t.Fatal("the unticked hepm was installed")
 	}
 
 	if !f.exists(".omp/agent/extensions/hepos-gateway-hep-qa/index.ts") {
@@ -187,9 +256,9 @@ func TestInstallPickerCancels(t *testing.T) {
 	}
 }
 
-// TestInstallGatewayIsGatewayInstall: hep install gateway and hep uninstall
-// gateway are hep gateway install and uninstall, flags included.
-func TestInstallGatewayIsGatewayInstall(t *testing.T) {
+// TestInstallGatewayRoundTrip: hep install gateway re-runs as up to date and
+// hep uninstall gateway restores every file.
+func TestInstallGatewayRoundTrip(t *testing.T) {
 	t.Parallel()
 
 	f := newFixture(t)
@@ -200,9 +269,9 @@ func TestInstallGatewayIsGatewayInstall(t *testing.T) {
 		t.Fatalf("install gateway = %d, %q", code, stderr)
 	}
 
-	stdout, _, code := f.run("", "gateway", "install", "--auth", "key", "--yes", "--harness", "pi")
+	stdout, _, code := f.run("", "install", "gateway", "--auth", "key", "--yes", "--harness", "pi")
 	if code != 0 || !strings.Contains(stdout, "up to date") {
-		t.Fatalf("gateway install after install gateway = %d, %q", code, stdout)
+		t.Fatalf("install gateway again = %d, %q", code, stdout)
 	}
 
 	if _, stderr, code = f.run("", "uninstall", "gateway", "--yes"); code != 0 {
@@ -214,6 +283,47 @@ func TestInstallGatewayIsGatewayInstall(t *testing.T) {
 	delete(before, ".config/hep/gateway/manifest.json")
 	delete(after, ".config/hep/gateway/manifest.json")
 	assertSame(t, before, after, "uninstall gateway")
+}
+
+// TestGatewayHasNoInstallCommands: hep install, uninstall and status are the
+// only way to install, remove and show hepos Gateway.
+func TestGatewayHasNoInstallCommands(t *testing.T) {
+	t.Parallel()
+
+	f := newFixture(t)
+	before := f.snapshot()
+
+	for _, sub := range []string{"install", "uninstall", "status"} {
+		_, stderr, code := f.run(testKey, "gateway", sub, "--yes", "--harness", "pi")
+		if code != int(exit.Usage) {
+			t.Fatalf("hep gateway %s = %d, %q", sub, code, stderr)
+		}
+	}
+
+	assertSame(t, before, f.snapshot(), "removed gateway subcommands")
+}
+
+// TestOldManifestWarnsOnce: a manifest of an earlier version that held
+// installs is set aside with one warning per command, however many times
+// the command reads it.
+func TestOldManifestWarnsOnce(t *testing.T) {
+	t.Parallel()
+
+	f := newFixture(t)
+	f.write(".config/hep/gateway/install.json", `{"version":2,"installs":{"gateway/qa/omp":{"product":"gateway",`+
+		`"harness":"omp","env":"qa","files":{}}}}`)
+
+	_, stderr, code := f.run("", "status")
+	if code != 0 || strings.Count(stderr, "hep: warning:") != 1 ||
+		!strings.Contains(stderr, "earlier installs are no longer managed by hep") {
+		t.Fatalf("status = %d, %q", code, stderr)
+	}
+
+	f.write(".config/hep/gateway/install.json", `{"version":2,"installs":{}}`)
+
+	if _, stderr, code = f.run("", "status"); code != 0 || strings.Contains(stderr, "warning") {
+		t.Fatalf("status over an empty old manifest = %d, %q", code, stderr)
+	}
 }
 
 // TestStatusJSONIsOneDocument: hep status --json is one document keyed by

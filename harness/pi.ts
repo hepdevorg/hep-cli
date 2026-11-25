@@ -63,7 +63,7 @@ export function register(pi: Pick<ExtensionAPI, "registerProvider">, gateway: Ga
 
 // refreshModels fetches the signed-in person's models and keeps them for
 // offline starts; offline, it serves the kept list. Signed out (Pi's /logout
-// leaves no credential) it lists nothing and tells hep gateway status.
+// leaves no credential) it lists nothing and tells hep status.
 async function refreshModels(gateway: Gateway, provider: string, context: RefreshContext): Promise<ProviderModelConfig[]> {
   const credential = context.credential;
 
