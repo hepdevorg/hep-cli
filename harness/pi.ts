@@ -17,9 +17,11 @@ import {
 // The harness view lists no output limit; this is hep's OpenCode limit.
 const maxTokens = 16_384;
 const defaultContextWindow = 128_000;
-// Pi refreshes once `expires` is less than 5 minutes away
-// (DEFAULT_OAUTH_MINIMUM_VALIDITY_MS).
-const piRefreshSkewMs = 300_000;
+// Pi refreshes before inference once `expires` is less than 5 minutes away
+// (DEFAULT_OAUTH_MINIMUM_VALIDITY_MS), but before its model catalog only once
+// `expires` has passed. So `expires` stays refreshLeadMs before the token's
+// own expiry, and inference refreshes 5 minutes earlier still.
+const piRefreshSkewMs = 0;
 
 type RefreshContext = Parameters<NonNullable<ProviderConfig["refreshModels"]>>[0];
 

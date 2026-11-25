@@ -533,8 +533,8 @@ test("reasoning levels other than none become variants on each wire", async () =
 
   assert.deepEqual(variants, {
     claude: [
-      { id: "low", settings: { effort: "low" } },
-      { id: "high", settings: { effort: "high" } },
+      { id: "low", settings: { thinking: { type: "adaptive", display: "summarized" }, effort: "low" } },
+      { id: "high", settings: { thinking: { type: "adaptive", display: "summarized" }, effort: "high" } },
     ],
     gpt: [
       { id: "low", settings: { reasoningEffort: "low" } },

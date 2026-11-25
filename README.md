@@ -97,8 +97,11 @@ They have no runtime dependencies and contact only the issuer and the gateway na
 `profile.json` (https, or http on a loopback host): the issuer's endpoints must be on its
 origin, redirects are refused, every request is bounded, and no token reaches an error, a log
 or the status file (`profile.json`'s `status_file`, mode 0600, read by `hep gateway status`).
-A harness's own logout deletes its stored tokens but cannot revoke them: none of the three
-gives an extension a logout hook.
+None of the three harnesses gives an extension a logout hook. In omp and Pi, logging out deletes
+the stored tokens without revoking them. The OpenCode plugin revokes a sign-in once it sees the
+credential gone (two reads a second apart, its token stored nowhere else), so only while
+OpenCode with the plugin is running. Any sign-in left over ends after 7 days idle, or now from
+the account console, where each harness sign-in can be signed out.
 
 ## Development
 

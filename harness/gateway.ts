@@ -121,7 +121,7 @@ export interface Gateway {
   /** Resolves once every status_file write started so far has finished. */
   statusWritten(): Promise<void>;
   /** hostTokens on this gateway's clock. */
-  hostTokens(tokens: Tokens, hostSkewMs: number): Tokens;
+  hostTokens(tokens: Tokens, hostSkewMs: number, pastExpiry?: boolean): Tokens;
 }
 
 const deviceGrant = "urn:ietf:params:oauth:grant-type:device_code";
@@ -473,10 +473,14 @@ export function createGateway(profile: Profile, options: GatewayOptions = {}): G
     );
   }
 
+  // discover shares one issuer discovery among callers. The request runs
+  // under its own timeout only; each caller stops waiting on its own signal,
+  // so cancelling one sign-in never fails another, and only a completed
+  // discovery stays cached.
   function discover(signal?: AbortSignal): Promise<Discovery> {
     discovered ??= (async () => {
       const url = new URL("/.well-known/openid-configuration", profile.issuer);
-      const reply = await call(url, { headers: { Accept: "application/json" } }, tokenBodyLimit, signal);
+      const reply = await call(url, { headers: { Accept: "application/json" } }, tokenBodyLimit);
       const body = reply.body;
 
       if (reply.status !== 200 || !isRecord(body)) {
@@ -517,7 +521,15 @@ export function createGateway(profile: Profile, options: GatewayOptions = {}): G
       discovered = undefined;
     });
 
-    return discovered;
+    if (signal === undefined) return discovered;
+    if (signal.aborted) return Promise.reject(cancelled());
+
+    const { promise, reject } = Promise.withResolvers<never>();
+    const abort = () => reject(cancelled());
+
+    signal.addEventListener("abort", abort, { once: true });
+
+    return Promise.race([discovered, promise]).finally(() => signal.removeEventListener("abort", abort));
   }
 
   async function issue(reply: Reply, previousRefresh?: string): Promise<Tokens> {
@@ -710,7 +722,7 @@ export function createGateway(profile: Profile, options: GatewayOptions = {}): G
 
     statusWritten: () => status.written(),
 
-    hostTokens: (tokens, hostSkewMs) => hostTokens(tokens, hostSkewMs, now()),
+    hostTokens: (tokens, hostSkewMs, pastExpiry) => hostTokens(tokens, hostSkewMs, now(), pastExpiry),
 
     async models(accessToken, signal) {
       const url = new URL("/v1/models?view=harness", profile.gateway);
@@ -784,16 +796,20 @@ export function displayText(text: string): string {
 }
 
 /**
- * Credentials for a harness that refreshes `hostSkewMs` before `expires`
- * (omp 60 s, Pi and OpenCode 5 minutes), shifted so it refreshes
- * refreshLeadMs (at most half the remaining lifetime) before the access
- * token really expires.
+ * Credentials for a harness that refreshes `hostSkewMs` before `expires`,
+ * shifted so it refreshes refreshLeadMs (at most half the remaining
+ * lifetime) before the access token really expires. `expires` never passes
+ * the token's own expiry unless `pastExpiry`: only for a host whose every use
+ * of the token applies the skew (OpenCode: Integration.connection.resolve).
+ * Pi uses a token up to `expires` before its model catalog, so it passes a
+ * skew of 0.
  */
-export function hostTokens(tokens: Tokens, hostSkewMs: number, now = Date.now()): Tokens {
+export function hostTokens(tokens: Tokens, hostSkewMs: number, now = Date.now(), pastExpiry = false): Tokens {
   // Whole milliseconds: OpenCode stores `expires` as an integer.
   const lead = Math.floor(Math.min(refreshLeadMs, Math.max(tokens.expires - now, 0) / 2));
+  const shifted = tokens.expires - lead + hostSkewMs;
 
-  return { ...tokens, expires: tokens.expires - lead + hostSkewMs };
+  return { ...tokens, expires: pastExpiry ? shifted : Math.min(shifted, tokens.expires) };
 }
 
 function cancelled(): GatewayError {

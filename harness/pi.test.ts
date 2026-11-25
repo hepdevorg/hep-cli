@@ -7,7 +7,7 @@ import { pathToFileURL } from "node:url";
 
 import type { ExtensionAPI, ProviderConfig } from "@earendil-works/pi-coding-agent";
 
-import { createGateway, refreshLeadMs } from "./gateway.ts";
+import { createGateway, decodeClaims, refreshLeadMs } from "./gateway.ts";
 import { register } from "./pi.ts";
 import { FakeService, fakeClock, gateway, install, issuer, testProfile } from "./testkit.ts";
 
@@ -141,9 +141,11 @@ test("login shows the device code through onDeviceCode and refreshes with rotati
   const refreshed = await oauth.refreshToken(credentials, new AbortController().signal);
 
   assert.equal(refreshed.refresh, "rt-secret-2");
-  // Pi refreshes 5 minutes before `expires`: that must be refreshLeadMs
-  // before the access token (the fake's exp claim) expires.
-  assert.equal(credentials.expires - 300_000, 1_700_000_900_000 - refreshLeadMs);
+  // Pi's model catalog refreshes the token only once `expires` has passed
+  // (inference 5 minutes before): `expires` must never pass the access
+  // token's own expiry (the fake's exp claim), so it is refreshLeadMs before it.
+  assert.equal(credentials.expires, 1_700_000_900_000 - refreshLeadMs);
+  assert.ok(refreshed.expires <= decodeClaims(refreshed.access).exp! * 1000);
 });
 
 test("refreshModels lists the signed-in person's models and keeps them for offline starts", async () => {

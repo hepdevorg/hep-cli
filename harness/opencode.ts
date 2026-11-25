@@ -55,7 +55,9 @@ export async function setup(ctx: Plugin.Context, gateway: Gateway, options: Setu
   const controller = new AbortController();
   const wait = options.wait ?? ((ms: number) => new Promise<void>((resolve) => setTimeout(resolve, ms)));
   const credential = (tokens: Tokens) => {
-    const shifted = gateway.hostTokens(tokens, openCodeRefreshSkewMs);
+    // Every OpenCode use of the token goes through connection.resolve, which
+    // refreshes 5 minutes before `expires`, so `expires` may pass the token's.
+    const shifted = gateway.hostTokens(tokens, openCodeRefreshSkewMs, true);
 
     return { type: "oauth", methodID, access: shifted.access, refresh: shifted.refresh, expires: shifted.expires } as Credential.OAuth;
   };
@@ -305,7 +307,12 @@ export function openCodeModel(gateway: Gateway, model: GatewayModel): Model.Info
       .filter((level) => level !== "none")
       .map((level) => ({
         id: level as Model.Info["variants"][number]["id"],
-        settings: messages ? { effort: level } : { reasoningEffort: level },
+        // As OpenCode 2.1.3's own variants (packages/core/src/variant.ts
+        // anthropicMessages, openaiChat): Messages takes adaptive thinking
+        // plus effort, Chat Completions reasoningEffort.
+        settings: messages
+          ? { thinking: { type: "adaptive", display: "summarized" }, effort: level }
+          : { reasoningEffort: level },
       })),
     time: { released: 0 },
     cost: [],

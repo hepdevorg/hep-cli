@@ -96,6 +96,8 @@ export class FakeService {
   revocations = 0;
   issued = 0;
   private readonly live = new Set<string>();
+  /** While set, discovery answers only once it resolves (or the request is aborted). */
+  holdDiscovery: Promise<void> | undefined;
   private poll = 0;
 
   /** Tokens the fake has issued, to assert they never leak. */
@@ -142,6 +144,13 @@ export class FakeService {
       form,
       redirect: init?.redirect,
     });
+
+    if (this.holdDiscovery !== undefined && url.pathname === "/.well-known/openid-configuration") {
+      const { promise, reject } = Promise.withResolvers<never>();
+
+      init?.signal?.addEventListener("abort", () => reject(init.signal?.reason), { once: true });
+      await Promise.race([this.holdDiscovery, promise]);
+    }
 
     const answer = this.route(url, form);
 

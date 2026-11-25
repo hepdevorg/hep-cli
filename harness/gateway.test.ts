@@ -334,15 +334,39 @@ test("hostTokens makes every harness refresh refreshLeadMs before the access tok
   const now = 1_700_000_000_000;
   const tokens = { access: "a", refresh: "r", expires: now + 900_000 };
 
-  for (const skew of [60_000, 300_000]) {
+  for (const [skew, pastExpiry] of [
+    [0, false],
+    [60_000, false],
+    [300_000, true],
+  ] as const) {
     // The host refreshes `skew` before the expires it stores.
-    assert.equal(hostTokens(tokens, skew, now).expires - skew, tokens.expires - refreshLeadMs);
+    assert.equal(hostTokens(tokens, skew, now, pastExpiry).expires - skew, tokens.expires - refreshLeadMs);
   }
 
+  // Unless the host applies its skew on every use, expires never passes the token's.
+  assert.equal(hostTokens(tokens, 300_000, now).expires, tokens.expires);
+  assert.equal(hostTokens({ ...tokens, expires: now + 100_000 }, 60_000, now).expires, now + 100_000);
+
   // A token with less than twice the lead left refreshes half way.
-  assert.equal(hostTokens({ ...tokens, expires: now + 60_000 }, 60_000, now).expires - 60_000, now + 30_000);
+  assert.equal(hostTokens({ ...tokens, expires: now + 60_000 }, 0, now).expires, now + 30_000);
   // Always whole milliseconds (OpenCode's expires is an integer).
-  assert.ok(Number.isSafeInteger(hostTokens({ ...tokens, expires: now + 60_001 }, 300_000, now).expires));
+  assert.ok(Number.isSafeInteger(hostTokens({ ...tokens, expires: now + 60_001 }, 300_000, now, true).expires));
+});
+
+test("a cancelled sign-in does not cancel another one sharing issuer discovery", async () => {
+  const { fake, client } = setup();
+  const release = Promise.withResolvers<void>();
+
+  fake.holdDiscovery = release.promise;
+
+  const first = new AbortController();
+  const cancelledAttempt = client.startDeviceLogin(first.signal);
+  const second = client.startDeviceLogin();
+
+  first.abort();
+  await rejects(cancelledAttempt, "cancelled");
+  release.resolve();
+  assert.equal((await second).userCode, "ABCD-EFGH");
 });
 
 describe("refresh and revoke", () => {
