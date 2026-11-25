@@ -27,9 +27,11 @@ func ServerFor(profile Profile, id string) MCPServer {
 	return MCPServer{ID: id, Name: name}
 }
 
-// mcpArgs are the arguments of the stdio server the harness starts.
+// mcpArgs are the arguments of the stdio server the harness starts. They
+// name the credential (--auth): the server never infers it from the
+// manifest.
 func mcpArgs(in PlanInput, server MCPServer) []string {
-	return []string{"mcp", "serve", "--env", in.Profile.Name, "--server", server.ID}
+	return []string{"mcp", "serve", "--env", in.Profile.Name, "--server", server.ID, "--auth", in.Auth}
 }
 
 // PlanMCPServer is the configuration that adds server to harness id: one

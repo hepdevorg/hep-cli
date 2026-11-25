@@ -120,6 +120,14 @@ func (s Store) KeyringAvailable() bool {
 	return err == nil || errors.Is(err, ErrNotFound)
 }
 
+// AbsentFromKeyring reports whether the OS credential store answered that it
+// holds no secret name; false when it holds one or did not answer.
+func (s Store) AbsentFromKeyring(name string) bool {
+	_, err := s.ring.Get(Service, name)
+
+	return errors.Is(err, ErrNotFound)
+}
+
 // tombstone marks a secret deleted while the keyring was unreachable, so an
 // older keyring copy never comes back; a later save clears it.
 func (s Store) tombstone(name string) string { return filepath.Join(s.dir, name+".deleted") }
@@ -167,14 +175,34 @@ func (s Store) Save(name string, secret []byte, allowFile bool) (Location, error
 		return "", errors.Join(ErrNoSecureStorage, err)
 	}
 
+	return s.saveFile(name, secret)
+}
+
+// SaveFile stores secret under name in the private file only, never the OS
+// credential store: for a caller that must not write there now (it could not
+// first record that it would). Without allowFile it is ErrNoSecureStorage.
+func (s Store) SaveFile(name string, secret []byte, allowFile bool) (Location, error) {
+	if err := checkName(name); err != nil {
+		return "", err
+	}
+
+	if !allowFile {
+		return "", ErrNoSecureStorage
+	}
+
+	return s.saveFile(name, secret)
+}
+
+func (s Store) saveFile(name string, secret []byte) (Location, error) {
 	if len(secret) > maxSecret {
 		return "", exit.New(exit.Blocked, "the secret is larger than a private credential file can hold")
 	}
 
 	// No keyring purge here: the file already takes precedence, and a purge
 	// could remove a newer secret a concurrent save just put in the keyring.
-	// An existing tombstone stays until a keyring save or a Delete.
-	if err = s.writeFile(name, secret); err != nil {
+	// An existing tombstone stays until a keyring save or a Delete. A file in
+	// place whose directory did not sync is saved: it is the one Load reads.
+	if err := s.writeFile(name, secret); err != nil && !errors.Is(err, ErrNotDurable) {
 		return "", err
 	}
 
@@ -413,9 +441,26 @@ func WritePrivateFile(target string, secret []byte) (resultErr error) {
 		return err
 	}
 
-	// Rename replaces a symlink planted at target rather than following it.
-	return os.Rename(temp, target)
+	// Rename replaces a symlink planted at target rather than following it;
+	// syncing the directory makes the new entry durable. Once renamed the file
+	// is in place: a failed sync is ErrNotDurable, not a failed write.
+	if err = os.Rename(temp, target); err != nil {
+		return err
+	}
+
+	if err = syncDir(dir); err != nil {
+		return errors.Join(ErrNotDurable, err)
+	}
+
+	return nil
 }
+
+// ErrNotDurable is a private file written and in place whose directory could
+// not be synced, so the new entry may not survive a crash.
+var ErrNotDurable = errors.New("written, but syncing its directory failed")
+
+// SyncDir makes the entries of the private directory dir durable.
+func SyncDir(dir string) error { return syncDir(dir) }
 
 func (s Store) readFile(name string) ([]byte, error) { return ReadPrivateFile(s.path(name)) }
 

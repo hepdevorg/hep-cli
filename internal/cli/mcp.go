@@ -2,6 +2,8 @@ package cli
 
 import (
 	"context"
+	"crypto/sha256"
+	"encoding/hex"
 	"errors"
 	"fmt"
 	"io"
@@ -10,6 +12,7 @@ import (
 	"strconv"
 	"strings"
 	"sync/atomic"
+	"time"
 
 	"github.com/spf13/cobra"
 
@@ -26,13 +29,14 @@ type mcpProduct struct {
 	endpoint func(profile gateway.Profile) string
 	// console is where the product's keys are made.
 	console func(profile gateway.Profile) string
-	// id is the product and `hep mcp serve --server` value.
-	id, name string
+	// id is the product and `hep mcp serve --server` value; audience is the
+	// audience of hep's sign-in its tokens are minted for in login mode.
+	id, name, audience string
 }
 
 // hepm is hepos MCP Gateway: the workspace's third-party MCP servers.
 var hepm = mcpProduct{
-	id: "hepm", name: "hepos MCP Gateway",
+	id: "hepm", name: "hepos MCP Gateway", audience: gateway.AudienceHepm,
 	endpoint: func(profile gateway.Profile) string { return profile.Hepm + "/" },
 	console:  func(profile gateway.Profile) string { return profile.HepmConsole },
 }
@@ -119,18 +123,23 @@ func mcpCommand(env *Env) *cobra.Command {
 }
 
 func mcpServeCommand(env *Env) *cobra.Command {
-	var envName, server string
+	var envName, server, auth string
 
 	command := &cobra.Command{
 		Use:   "serve",
 		Short: "Serve a hepos MCP server on stdin and stdout (harnesses start this)",
 		Long: "Bridges the MCP messages a harness writes on stdin to the hepos server over HTTPS, adding the " +
-			"credential from hep's credential store, and writes the answers to stdout. The credential stays in " +
-			"this process's memory: no configuration file, argument or log holds it.",
+			"credential the configuration names (--auth): an access token minted from hep's sign-in " +
+			"(`hep login`), or the stored key. It writes the answers to stdout. The credential stays in this " +
+			"process's memory: no configuration file, argument or log holds it.",
 		RunE: func(cmd *cobra.Command, _ []string) error {
 			p, err := lookupMCP(server)
 			if err != nil {
 				return err
+			}
+
+			if auth != gateway.AuthKey && auth != gateway.AuthLogin {
+				return exit.New(exit.Usage, "--auth must be key or login")
 			}
 
 			run, err := p.newRun(env, cmd, envName)
@@ -138,18 +147,31 @@ func mcpServeCommand(env *Env) *cobra.Command {
 				return err
 			}
 
-			return p.serve(cmd.Context(), run)
+			return p.serve(cmd.Context(), run, auth)
 		},
 	}
 
 	f := command.Flags()
 	f.StringVar(&envName, "env", gateway.DefaultEnv, "hepos environment: qa or prod")
 	f.StringVar(&server, "server", "", "The server: hepm")
+	f.StringVar(&auth, "auth", gateway.AuthKey,
+		"The credential the harness's configuration names: login (hep's sign-in) or key")
 
 	return command
 }
 
-func (p mcpProduct) serve(ctx context.Context, run *gatewayRun) error {
+// heldCredential is the credential the bridge sends and when it stops being
+// usable (zero: a key, until the server refuses it).
+type heldCredential struct {
+	expires time.Time
+	mcpbridge.Credential
+}
+
+// tokenReuse is how long a minted access token must still be valid for the
+// bridge to send it again rather than ask hep's sign-in for a new one.
+const tokenReuse = time.Minute
+
+func (p mcpProduct) serve(ctx context.Context, run *gatewayRun, auth string) error {
 	// Streams stay open as long as the harness runs: no overall timeout,
 	// and no redirect (it would carry the credential elsewhere).
 	client := &http.Client{
@@ -159,56 +181,99 @@ func (p mcpProduct) serve(ctx context.Context, run *gatewayRun) error {
 		client = hooks.HTTP
 	}
 
-	// The key hep hands the bridge, with its generation: a new one each time the
-	// stored key turns out to have changed, so what the bridge learnt with the old
-	// key is not used with the new one.
-	var cached atomic.Pointer[mcpbridge.Credential]
+	// The credential hep hands the bridge, with its generation: a new one each
+	// time the credential turns out to have changed, so what the bridge learnt
+	// with the old one is not used with the new one. Its principal is the
+	// sign-in that minted it (or a digest of the key): the bridge never takes
+	// another sign-in's token (perhaps of another workspace) into its session.
+	var cached atomic.Pointer[heldCredential]
 
-	token := func(_ context.Context, renew bool) (mcpbridge.Credential, error) {
-		if current := cached.Load(); current != nil && !renew {
-			return *current, nil
-		}
-
-		key, _, err := run.service.Store.Load(run.key.credential)
-		if err != nil {
-			if errors.Is(err, credentials.ErrNotFound) {
-				return mcpbridge.Credential{}, exit.New(exit.Auth, "no hep-v1- key stored for --env "+
-					run.profile.Name+"; run `hep install "+p.id+" --env "+run.profile.Name+"`")
-			}
-
-			return mcpbridge.Credential{}, err
-		}
-
+	publish := func(token, principal string, expires time.Time) mcpbridge.Credential {
 		for {
 			current := cached.Load()
-			next := &mcpbridge.Credential{Token: string(key), Generation: 1}
+			next := &heldCredential{expires: expires, Credential: mcpbridge.Credential{
+				Token: token, Principal: principal, Generation: 1,
+			}}
 
 			if current != nil {
-				if current.Token == next.Token {
-					return *current, nil
+				if current.Token == token {
+					return current.Credential
 				}
 
 				next.Generation = current.Generation + 1
 			}
 
 			if cached.CompareAndSwap(current, next) {
-				return *next, nil
+				return next.Credential
 			}
 		}
 	}
 
-	// Fail before the harness's first message when there is no key.
-	if _, err := token(ctx, false); err != nil {
+	token := func(ctx context.Context, rejected uint64) (mcpbridge.Credential, error) {
+		current := cached.Load()
+
+		switch {
+		case current == nil:
+		case rejected != 0 && current.Generation > rejected:
+			// Another request already replaced the refused credential.
+			return current.Credential, nil
+		case rejected == 0 && (current.expires.IsZero() || current.expires.Sub(run.service.Now()) > tokenReuse):
+			return current.Credential, nil
+		}
+
+		if auth == gateway.AuthLogin {
+			// A token the server refused is never handed out again.
+			refused := ""
+			if rejected != 0 && current != nil {
+				refused = current.Token
+			}
+
+			minted, err := run.service.Mint(ctx, run.profile, p.audience, "", refused)
+			if gateway.IsNotGranted(err) {
+				// Its message names the product and the way back, nothing secret.
+				return mcpbridge.Credential{}, &mcpbridge.Refusal{Err: err}
+			}
+
+			if err != nil {
+				return mcpbridge.Credential{}, err
+			}
+
+			return publish(minted.Access.Token, minted.Session.ID, minted.Access.ExpiresAt), nil
+		}
+
+		key, _, err := run.service.Store.Load(run.key.credential)
+		if err != nil {
+			if errors.Is(err, credentials.ErrNotFound) {
+				return mcpbridge.Credential{}, exit.New(exit.Auth, "no hep-v1- key stored for --env "+
+					run.profile.Name+"; run `hep install "+p.id+" --auth key --env "+run.profile.Name+"`")
+			}
+
+			return mcpbridge.Credential{}, err
+		}
+
+		digest := sha256.Sum256(key)
+
+		return publish(string(key), "key:"+hex.EncodeToString(digest[:]), time.Time{}), nil
+	}
+
+	// Fail before the harness's first message when there is no credential.
+	if _, err := token(ctx, 0); err != nil {
 		return err
 	}
 
-	return mcpbridge.Serve(ctx, mcpbridge.Config{
+	err := mcpbridge.Serve(ctx, mcpbridge.Config{
 		Endpoint:  p.endpoint(run.profile),
 		HTTP:      client,
 		Token:     token,
 		UserAgent: "hep/" + version.Current().Version,
 		Log:       run.errOut(),
 	}, run.env.input(), run.out())
+	if errors.Is(err, mcpbridge.ErrCredentialChanged) {
+		return exit.With(exit.Auth, errors.New("hep's hepos sign-in changed while the MCP server ran; the "+
+			"harness starts it again with the new one"))
+	}
+
+	return err
 }
 
 // ---------------------------------------------------------------- install
@@ -220,9 +285,10 @@ func (p mcpProduct) installCommand(env *Env) *cobra.Command {
 		Use:   p.id,
 		Short: "Add " + p.name + " to the harnesses you pick",
 		Long: "Adds " + p.name + " as one MCP server to each picked harness (omp, Claude Code, Codex, OpenCode, " +
-			"Pi). The harness starts `hep mcp serve`, which adds your hep-v1- key from the OS " +
-			"credential store, so no configuration file holds it. Existing files are backed up before the first " +
-			"change; re-running changes only what differs.",
+			"Pi). The harness starts `hep mcp serve`, which adds an access token from hep's sign-in (`hep login`; " +
+			"--auth login, the default) or your hep-v1- key from the OS credential store (--auth key), so no " +
+			"configuration file holds either. Existing files are backed up before the first change; re-running " +
+			"changes only what differs.",
 		RunE: func(cmd *cobra.Command, _ []string) error { return p.install(cmd.Context(), env, cmd, flags) },
 	}
 
@@ -230,18 +296,24 @@ func (p mcpProduct) installCommand(env *Env) *cobra.Command {
 	f.StringVar(&flags.envName, "env", gateway.DefaultEnv, "hepos environment: qa or prod")
 	f.StringSliceVar(&flags.harnesses, "harness", nil,
 		"Harnesses to install (omp, claude-code, codex, opencode, pi); default: pick interactively")
+	f.StringVar(&flags.auth, "auth", gateway.AuthLogin,
+		"How the server authenticates: login (hep's sign-in) or key (a hep-v1- key)")
 	f.BoolVar(&flags.dryRun, "dry-run", false, "Print the changes as a diff and write nothing")
 	f.BoolVar(&flags.yes, "yes", false,
 		"Do not ask for confirmation; without --harness, install every supported harness")
 	f.BoolVar(&flags.force, "force", false, "Overwrite managed values you changed since hep wrote them")
 	f.BoolVar(&flags.keyStdin, "key-stdin", false, "Read the hep-v1- key from stdin")
 	f.BoolVar(&flags.allowFile, "allow-file-storage", false,
-		"Without an OS credential store, keep the key in a private mode-0600 file")
+		"Without an OS credential store, keep the key or hep's sign-in in a private mode-0600 file")
 
 	return command
 }
 
 func (p mcpProduct) install(ctx context.Context, env *Env, cmd *cobra.Command, flags installFlags) error {
+	if err := flags.checkAuth(); err != nil {
+		return err
+	}
+
 	if err := flags.checkKeyStdin(env); err != nil {
 		return err
 	}
@@ -254,6 +326,18 @@ func (p mcpProduct) install(ctx context.Context, env *Env, cmd *cobra.Command, f
 	selected, err := p.selectHarnesses(ctx, run, flags)
 	if err != nil {
 		return err
+	}
+
+	server := gateway.ServerFor(run.profile, p.id)
+	request := gateway.InstallRequest{
+		Profile: run.profile, Auth: flags.auth, Harnesses: selected, Force: flags.force, Product: p.id,
+		Items: func(in gateway.PlanInput, d gateway.Detected) ([]gateway.Item, error) {
+			return gateway.PlanMCPServer(in, d.ID, server)
+		},
+	}
+
+	if flags.auth == gateway.AuthLogin {
+		return p.installLogin(ctx, run, request, server, flags)
 	}
 
 	// A pasted key is read before the lock, as for the Gateway.
@@ -277,37 +361,9 @@ func (p mcpProduct) install(ctx context.Context, env *Env, cmd *cobra.Command, f
 		}
 	}
 
-	server := gateway.ServerFor(run.profile, p.id)
-
-	plan, err := run.service.PlanInstall(ctx, gateway.InstallRequest{
-		Profile: run.profile, Auth: gateway.AuthKey, Harnesses: selected, Force: flags.force, Product: p.id,
-		Items: func(in gateway.PlanInput, d gateway.Detected) ([]gateway.Item, error) {
-			return gateway.PlanMCPServer(in, d.ID, server)
-		},
-	})
-	if err != nil {
+	plan, err := p.planAndConfirm(ctx, run, request, server, flags)
+	if err != nil || plan == nil {
 		return err
-	}
-
-	for _, warning := range plan.Warnings {
-		fmt.Fprintln(run.errOut(), "hep: warning: "+warning)
-	}
-
-	if flags.dryRun {
-		return p.printPlan(run, plan, server, true)
-	}
-
-	if plan.Changed() && run.interactive() && !flags.yes {
-		run.printSummary(plan.Plans)
-
-		ok, err := run.confirm("Write these changes?")
-		if err != nil {
-			return err
-		}
-
-		if !ok {
-			return exit.New(exit.OK, "cancelled; nothing was changed")
-		}
 	}
 
 	if !stored {
@@ -328,6 +384,94 @@ func (p mcpProduct) install(ctx context.Context, env *Env, cmd *cobra.Command, f
 	run.printKept(plan.Plans)
 
 	return p.printPlan(run, plan, server, false)
+}
+
+// installLogin installs request in login mode: the harnesses' servers run
+// on hep's sign-in, signed in (in a terminal) after the person confirms the
+// plan and outside the lock, as for the Gateway.
+func (p mcpProduct) installLogin(
+	ctx context.Context,
+	run *gatewayRun,
+	request gateway.InstallRequest,
+	server gateway.MCPServer,
+	flags installFlags,
+) error {
+	plan, err := p.planAndConfirm(ctx, run, request, server, flags)
+	if err != nil || plan == nil || flags.dryRun {
+		return err
+	}
+
+	signedIn, err := run.ensureSignedIn(ctx, flags.allowFile, p.audience)
+	if err != nil {
+		return err
+	}
+
+	unlock, err := run.service.Lock()
+	if err != nil {
+		return err
+	}
+	defer unlock()
+
+	// Plan again under the lock: the files may have changed meanwhile.
+	if plan, err = run.service.PlanInstall(ctx, request); err != nil {
+		return err
+	}
+
+	if err = run.service.Apply(plan); err != nil {
+		return err
+	}
+
+	run.printKept(plan.Plans)
+
+	if err = p.printPlan(run, plan, server, false); err != nil {
+		return err
+	}
+
+	if !signedIn {
+		fmt.Fprintln(run.errOut(), "hep: "+p.name+" runs on hep's sign-in; run `hep login --env "+
+			run.profile.Name+"`")
+	}
+
+	return nil
+}
+
+// planAndConfirm plans request, prints its warnings, and asks the person to
+// confirm the changes in a terminal. A dry run prints the plan instead; it
+// and a declined plan return none.
+func (p mcpProduct) planAndConfirm(
+	ctx context.Context,
+	run *gatewayRun,
+	request gateway.InstallRequest,
+	server gateway.MCPServer,
+	flags installFlags,
+) (*gateway.InstallPlan, error) {
+	plan, err := run.service.PlanInstall(ctx, request)
+	if err != nil {
+		return nil, err
+	}
+
+	for _, warning := range plan.Warnings {
+		fmt.Fprintln(run.errOut(), "hep: warning: "+warning)
+	}
+
+	if flags.dryRun {
+		return nil, p.printPlan(run, plan, server, true)
+	}
+
+	if plan.Changed() && run.interactive() && !flags.yes {
+		run.printSummary(plan.Plans)
+
+		ok, err := run.confirm("Write these changes?")
+		if err != nil {
+			return nil, err
+		}
+
+		if !ok {
+			return nil, exit.New(exit.OK, "cancelled; nothing was changed")
+		}
+	}
+
+	return plan, nil
 }
 
 // selectHarnesses resolves --harness, or asks, or (with --yes) takes every
@@ -488,12 +632,14 @@ func pickHarnesses(
 type mcpInstallReport struct {
 	// KeyDeleted is set by uninstall --logout: whether a stored key was
 	// deleted.
-	KeyDeleted *bool           `json:"key_deleted,omitempty"`
-	Env        string          `json:"env"`
-	Product    string          `json:"product"`
-	Server     string          `json:"server"`
-	Harnesses  []harnessReport `json:"harnesses"`
-	DryRun     bool            `json:"dry_run"`
+	KeyDeleted *bool `json:"key_deleted,omitempty"`
+	// Logout is what uninstall --logout did to hep's sign-in.
+	Logout    *logoutReport   `json:"logout,omitempty"`
+	Env       string          `json:"env"`
+	Product   string          `json:"product"`
+	Server    string          `json:"server"`
+	Harnesses []harnessReport `json:"harnesses"`
+	DryRun    bool            `json:"dry_run"`
 }
 
 func (p mcpProduct) printPlan(run *gatewayRun, plan *gateway.InstallPlan, server gateway.MCPServer, dryRun bool) error {
@@ -601,7 +747,7 @@ func (p mcpProduct) uninstallCommand(env *Env) *cobra.Command {
 			}
 
 			if dryRun {
-				return p.printUninstall(run, plan, true, nil)
+				return p.printUninstall(run, plan, true, nil, nil)
 			}
 
 			if plan.Changed() && run.interactive() && !yes {
@@ -617,25 +763,24 @@ func (p mcpProduct) uninstallCommand(env *Env) *cobra.Command {
 				}
 			}
 
+			removed, err := run.removedInstalls(p.id, plan)
+			if err != nil {
+				return err
+			}
+
 			if err = run.service.ApplyUninstall(plan); err != nil {
 				return err
 			}
 
 			run.printKept(plan.Plans)
 
-			var keyDeleted *bool
-
-			if logout {
-				_, _, loadErr := run.service.Store.Load(run.key.credential)
-				if err = run.service.Store.Delete(run.key.credential); err != nil {
-					return err
-				}
-
-				deleted := loadErr == nil
-				keyDeleted = &deleted
+			if !logout {
+				return p.printUninstall(run, plan, false, nil, nil)
 			}
 
-			return p.printUninstall(run, plan, false, keyDeleted)
+			deleted, report, err := run.logoutProduct(cmd.Context(), removed, false)
+
+			return errors.Join(err, p.printUninstall(run, plan, false, &deleted, report))
 		},
 	}
 
@@ -646,22 +791,23 @@ func (p mcpProduct) uninstallCommand(env *Env) *cobra.Command {
 	f.BoolVar(&yes, "yes", false, "Do not ask for confirmation")
 	f.BoolVar(&force, "force", false, "Restore managed values even if you changed them since hep wrote them")
 	f.BoolVar(&logout, "logout", false, "Also delete the stored "+p.name+" key (refused while other harnesses "+
-		"still use it)")
+		"still use it) and sign hep out once no remaining install uses its sign-in")
 
 	return command
 }
 
-// printUninstall reports what uninstall removed; keyDeleted is set by
-// --logout.
+// printUninstall reports what uninstall removed; keyDeleted and logout are
+// set by --logout.
 func (p mcpProduct) printUninstall(
 	run *gatewayRun,
 	plan *gateway.UninstallPlan,
 	dryRun bool,
 	keyDeleted *bool,
+	logout *logoutReport,
 ) error {
 	report := mcpInstallReport{
 		Env: run.profile.Name, Product: p.id, Server: gateway.ServerFor(run.profile, p.id).Name, DryRun: dryRun,
-		Harnesses: []harnessReport{}, KeyDeleted: keyDeleted,
+		Harnesses: []harnessReport{}, KeyDeleted: keyDeleted, Logout: logout,
 	}
 
 	for _, harness := range plan.Plans {
@@ -703,6 +849,10 @@ func (p mcpProduct) printUninstall(
 		fmt.Fprintln(w, "No "+p.name+" key was stored for --env "+run.profile.Name+".")
 	}
 
+	if logout != nil {
+		run.printLogout(logout)
+	}
+
 	return nil
 }
 
@@ -711,6 +861,7 @@ func (p mcpProduct) printUninstall(
 type mcpStatusEntry struct {
 	Harness     string   `json:"harness"`
 	Name        string   `json:"name"`
+	Auth        string   `json:"auth"`
 	HepVersion  string   `json:"hep_version"`
 	InstalledAt string   `json:"installed_at"`
 	Files       []string `json:"files"`
@@ -719,7 +870,23 @@ type mcpStatusEntry struct {
 	Outdated    bool     `json:"outdated"`
 }
 
+// productSignIn is hep's sign-in as a product's login-mode installs (hepm,
+// the Registry) use it: who is signed in, and whether the sign-in grants
+// the product (null: not learnt yet).
+type productSignIn struct {
+	Granted   *bool  `json:"granted"`
+	Subject   string `json:"subject,omitempty"`
+	Email     string `json:"email,omitempty"`
+	Workspace string `json:"workspace,omitempty"`
+	// How is what to do, when the product cannot use the sign-in.
+	How      string `json:"how,omitempty"`
+	Error    string `json:"error,omitempty"`
+	SignedIn bool   `json:"signed_in"`
+}
+
 type mcpStatusReport struct {
+	// SignIn is hep's sign-in, when a login-mode install uses it.
+	SignIn   *productSignIn   `json:"sign_in,omitempty"`
 	Env      string           `json:"env"`
 	Server   string           `json:"server"`
 	Endpoint string           `json:"endpoint"`
@@ -751,8 +918,9 @@ func (p mcpProduct) status(ctx context.Context, env *Env, cmd *cobra.Command, en
 	for _, install := range installs {
 		d := found[install.Harness]
 		entry := mcpStatusEntry{
-			Harness: install.Harness, Name: d.Name, HepVersion: install.HepVersion, Files: []string{},
-			Drift: gateway.Drift(install), Found: d.Found, Outdated: install.HepVersion != versionString(),
+			Harness: install.Harness, Name: d.Name, Auth: install.Auth, HepVersion: install.HepVersion,
+			Files: []string{}, Drift: gateway.Drift(install), Found: d.Found,
+			Outdated:    install.HepVersion != versionString(),
 			InstalledAt: install.InstalledAt.UTC().Format("2006-01-02T15:04:05Z"),
 		}
 
@@ -762,14 +930,73 @@ func (p mcpProduct) status(ctx context.Context, env *Env, cmd *cobra.Command, en
 
 		slices.Sort(entry.Files)
 		report.Installs = append(report.Installs, entry)
+
+		if install.SignIn == gateway.SignInHep && report.SignIn == nil {
+			report.SignIn = run.productSignIn(p.audience, p.name)
+		}
 	}
 
 	return report, func() { p.printStatus(run, report) }, nil
 }
 
+// productSignIn reads hep's sign-in for the login-mode installs of the
+// product name, whose audience is audience, from what the sign-in recorded
+// (no request to the issuer).
+func (r *gatewayRun) productSignIn(audience, name string) *productSignIn {
+	status := &productSignIn{}
+
+	session, _, err := r.service.LoadSession(r.profile)
+
+	switch {
+	case err != nil:
+		status.Error = err.Error()
+	case session == nil:
+		status.How = "hep login --env " + r.profile.Name
+	default:
+		status.SignedIn = true
+		status.Subject, status.Email, status.Workspace = session.Subject, session.Email, session.Workspace
+
+		if granted, asked := session.Granted[audience]; asked {
+			status.Granted = &granted
+
+			if !granted {
+				status.How = "turn " + name + " on in the workspace, then run `hep login --env " +
+					r.profile.Name + "`"
+			}
+		}
+	}
+
+	return status
+}
+
+// printProductSignIn prints signIn, the sign-in of the product name's
+// login-mode installs.
+func (r *gatewayRun) printProductSignIn(signIn *productSignIn, name string) {
+	line := "hep's sign-in: "
+
+	switch {
+	case signIn.Error != "":
+		line += signIn.Error
+	case !signIn.SignedIn:
+		line += "not signed in; run `" + signIn.How + "`"
+	default:
+		line += first(signIn.Email, signIn.Subject) + workspaceSuffix(signIn.Workspace)
+
+		if signIn.Granted != nil && !*signIn.Granted {
+			line += "; it does not grant " + name + ": " + signIn.How
+		}
+	}
+
+	fmt.Fprintln(r.out(), line)
+}
+
 func (p mcpProduct) printStatus(run *gatewayRun, report *mcpStatusReport) {
 	w := run.out()
 	fmt.Fprintf(w, "%s (MCP server %s, %s), key: %s\n", p.name, report.Server, report.Endpoint, report.Key)
+
+	if report.SignIn != nil {
+		run.printProductSignIn(report.SignIn, p.name)
+	}
 
 	if len(report.Installs) == 0 {
 		fmt.Fprintf(w, "Nothing installed. Run `hep install %s`.\n", p.id)
@@ -794,6 +1021,6 @@ func (p mcpProduct) printStatus(run *gatewayRun, report *mcpStatusReport) {
 			name = entry.Harness
 		}
 
-		fmt.Fprintf(w, "  %-12s %s\n", name, state)
+		fmt.Fprintf(w, "  %-12s %-5s %s\n", name, entry.Auth, state)
 	}
 }

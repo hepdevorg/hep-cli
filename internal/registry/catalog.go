@@ -1,6 +1,7 @@
 package registry
 
 import (
+	"bytes"
 	"context"
 	"errors"
 	"fmt"
@@ -92,13 +93,20 @@ type pageJSON struct {
 	Skills []entryJSON `json:"skills"`
 }
 
+// Credential is the bearer the Registry's requests carry: hep's key, or an
+// access token minted from hep's sign-in. rejected is one the Registry just
+// refused (nil: none), which a token source never hands out again; a key
+// comes back the same.
+type Credential func(ctx context.Context, rejected []byte) ([]byte, error)
+
 // Client lists the Registry's catalog.
 type Client struct {
-	HTTP *http.Client
-	// API is the Registry's API origin; Console names where keys are made.
-	API, Console string
-	UserAgent    string
-	Key          []byte
+	HTTP       *http.Client
+	Credential Credential
+	// API is the Registry's API origin. Holder names the credential and
+	// Remedy what to do when the Registry refuses it.
+	API, Holder, Remedy string
+	UserAgent           string
 }
 
 // List is every entry of kind (KindAgent or KindSkill) with an approved
@@ -189,45 +197,75 @@ func (c *Client) entry(ctx context.Context, kind string, e entryJSON) (Entry, bo
 	}, true, nil
 }
 
+// get reads path into into. A credential the Registry refuses (401) is
+// replaced once by one it has not been sent: a token that expired early or
+// was revoked; a key is not sent again.
 func (c *Client) get(ctx context.Context, kind, path string, into any) error {
-	req, err := http.NewRequestWithContext(ctx, http.MethodGet, c.API+path, http.NoBody)
+	credential, err := c.Credential(ctx, nil)
 	if err != nil {
 		return err
 	}
 
-	req.Header.Set("Authorization", "Bearer "+string(c.Key))
+	status, err := c.request(ctx, kind, path, credential, into)
+	if status == http.StatusUnauthorized {
+		next, nextErr := c.Credential(ctx, credential)
+		if nextErr != nil {
+			return nextErr
+		}
+
+		if !bytes.Equal(next, credential) {
+			status, err = c.request(ctx, kind, path, next, into)
+		}
+	}
+
+	if status == http.StatusUnauthorized || status == http.StatusForbidden {
+		return exit.New(exit.Auth, fmt.Sprintf("the hepos Registry refused %s (HTTP %d); %s", c.Holder, status,
+			c.Remedy))
+	}
+
+	return err
+}
+
+// request is one GET of path with credential as the bearer, and its HTTP
+// status; a refusal (401, 403) is the caller's to report.
+func (c *Client) request(ctx context.Context, kind, path string, credential []byte, into any) (int, error) {
+	req, err := http.NewRequestWithContext(ctx, http.MethodGet, c.API+path, http.NoBody)
+	if err != nil {
+		return 0, err
+	}
+
+	req.Header.Set("Authorization", "Bearer "+string(credential))
 	req.Header.Set("Accept", "application/json")
 	req.Header.Set("User-Agent", c.UserAgent)
 
 	resp, err := c.HTTP.Do(req)
 	if err != nil {
-		return fmt.Errorf("list the hepos Registry's %ss: %w", kind, err)
+		return 0, fmt.Errorf("list the hepos Registry's %ss: %w", kind, err)
 	}
 
 	defer resp.Body.Close() //nolint:errcheck // a read-only body.
 
 	switch {
 	case resp.StatusCode == http.StatusUnauthorized || resp.StatusCode == http.StatusForbidden:
-		return exit.New(exit.Auth, fmt.Sprintf("the hepos Registry refused the key (HTTP %d); create one in %s "+
-			"and re-run with --key-stdin", resp.StatusCode, c.Console))
+		return resp.StatusCode, nil
 	case resp.StatusCode != http.StatusOK:
-		return fmt.Errorf("list the hepos Registry's %ss: HTTP %d", kind, resp.StatusCode)
+		return resp.StatusCode, fmt.Errorf("list the hepos Registry's %ss: HTTP %d", kind, resp.StatusCode)
 	}
 
 	body, err := io.ReadAll(io.LimitReader(resp.Body, maxPage+1))
 	if err != nil {
-		return fmt.Errorf("list the hepos Registry's %ss: %w", kind, err)
+		return resp.StatusCode, fmt.Errorf("list the hepos Registry's %ss: %w", kind, err)
 	}
 
 	if len(body) > maxPage {
-		return fmt.Errorf("list the hepos Registry's %ss: the answer is too large", kind)
+		return resp.StatusCode, fmt.Errorf("list the hepos Registry's %ss: the answer is too large", kind)
 	}
 
 	if err = sonic.Unmarshal(body, into); err != nil {
-		return fmt.Errorf("list the hepos Registry's %ss: %w", kind, err)
+		return resp.StatusCode, fmt.Errorf("list the hepos Registry's %ss: %w", kind, err)
 	}
 
-	return nil
+	return resp.StatusCode, nil
 }
 
 // Printable is text from a source repository or a tool's lock, safe to

@@ -37,8 +37,8 @@ const (
 
 // Sign-in of a login-mode install: who holds the harness's hepos session.
 const (
-	// SignInHep: hep's session (`hep gateway login`), handed out by
-	// `hep gateway token` (Claude Code, Codex before 0.166).
+	// SignInHep: hep's sign-in (`hep login`), handed out by `hep gateway
+	// token` (Claude Code, Codex before 0.166) or `hep mcp serve`.
 	SignInHep = "hep"
 	// SignInHarness: the harness signs in and stores its tokens itself (the
 	// omp/Pi extension, the OpenCode plugin, Codex gateway_oauth).
@@ -688,7 +688,7 @@ func codexSignIn(in PlanInput, provider map[string]any) error {
 		"client_id":         CodexClient,
 		"authorization_url": in.Profile.Issuer + "/oauth/authorize",
 		"token_url":         in.Profile.Issuer + "/oauth/token",
-		"resource":          Resource,
+		"resource":          GatewayResource,
 		// The issuer requires openid and refuses offline_access (accounts#93).
 		"scopes":        signInScopes,
 		"redirect_port": codexRedirectPort,

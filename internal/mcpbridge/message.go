@@ -31,6 +31,12 @@ const (
 	msgTooLarge       = "message refused: over 4 MiB"
 	msgAnswerTooLarge = "hepos's answer is over 16 MiB, or hep holds too many large answers at once"
 	msgBusy           = "hep is already forwarding 32 requests; retry once one of them finishes"
+	msgReopen         = "hep could not reopen the hepos MCP session under its renewed credential; retry, or restart the MCP server"
+	msgResubscribe    = "hep's hepos credential was renewed while this MCP session holds resource " +
+		"subscriptions, which a new session would lack; the MCP server stops: restart it and subscribe again"
+	msgStale            = "hep's hepos credential changed while this request was sent; retry"
+	msgPrincipalChanged = "hep's hepos sign-in changed (a new `hep login`, or another key); the MCP server stops: " +
+		"restart it to use the new one"
 )
 
 // cancelledMethod is the notification that cancels a request.
@@ -44,6 +50,7 @@ type message struct {
 	name      string            // Mcp-Name: params.name or params.uri
 	version   string            // params._meta["io.modelcontextprotocol/protocolVersion"]
 	key       string            // canonicalID(id), the request's inflight key
+	session   string            // the session of the attempt that got the answer
 	raw       []byte            // the line, without its terminator
 	id        json.RawMessage   // set for a request (a message with both id and method)
 	cancels   json.RawMessage   // params.requestId of notifications/cancelled
@@ -51,6 +58,8 @@ type message struct {
 	batchID   []json.RawMessage // ids of the requests inside a batch
 	gen       uint64            // credential generation of the attempt that got the answer
 	batch     bool
+	// accepted: the server answered this resources/subscribe with a result.
+	accepted bool
 }
 
 // request reports whether the message expects a response the harness waits for.
@@ -177,6 +186,17 @@ func str(raw json.RawMessage) string {
 	}
 
 	return s
+}
+
+// result reports whether data is the response to id, and whether that response is a
+// result rather than an error.
+func result(data []byte, id json.RawMessage) (answered, ok bool) {
+	var env envelope
+	if sonic.Unmarshal(data, &env) != nil || len(env.Method) > 0 || !sameID(env.ID, id) {
+		return false, false
+	}
+
+	return true, len(env.Result) > 0
 }
 
 // sameID reports whether two JSON-RPC ids are the same id, however each is spelled.

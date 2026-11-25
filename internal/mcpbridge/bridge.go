@@ -37,19 +37,38 @@ const (
 // restarts the MCP server to open a new one.
 var ErrSessionExpired = errors.New("the hepos MCP session expired")
 
+// ErrCredentialChanged ends Serve when the token source gives a credential of another
+// principal (a new sign-in, another workspace or key): what the bridge holds belongs to the
+// first one, so the harness restarts the MCP server rather than continue under the other.
+var ErrCredentialChanged = errors.New("hep's hepos credential changed to another sign-in")
+
 var errOutput = errors.New("writing to the harness failed")
 
 // Credential is a bearer credential (without "Bearer ") and its generation. The token source
 // gives a new, higher generation whenever it publishes a different token, and only then:
-// what the bridge learns from the server holds for one generation.
+// what the bridge learns from the server holds for one generation. Principal names whom the
+// credential acts for (one sign-in, one key): a token rotated within it keeps it, and the
+// bridge serves one principal only.
 type Credential struct {
 	Token      string
+	Principal  string
 	Generation uint64
 }
 
-// TokenSource returns the credential to send. After a 401 it is called with renew set and
-// must return a fresh one or an error. The bridge keeps no copy of the token.
-type TokenSource func(ctx context.Context, renew bool) (Credential, error)
+// TokenSource returns the credential to send. rejected is 0, or the generation of a
+// credential the server just refused (a 401): the source then returns a newer credential,
+// one it already published since that generation if there is one (so concurrent refusals of
+// one credential renew it once), or an error. The bridge keeps no copy of the token.
+type TokenSource func(ctx context.Context, rejected uint64) (Credential, error)
+
+// Refusal is a token source error whose message is safe to show the harness and its log: it
+// names no secret and says what to do, such as a product the sign-in does not grant. Any
+// other token source error is reported as a fixed message.
+type Refusal struct{ Err error }
+
+func (r *Refusal) Error() string { return r.Err.Error() }
+
+func (r *Refusal) Unwrap() error { return r.Err }
 
 // Config is how Serve reaches the remote MCP endpoint.
 type Config struct {
@@ -113,13 +132,18 @@ type bridge struct {
 	inflight   *xsync.Map[string, *call]
 	tools      *xsync.Map[string, learnedTool] // x-mcp-header annotations by tool name
 	published  atomic.Uint64                   // the highest credential generation sent
-	session    atomic.Pointer[string]
-	version    atomic.Pointer[string] // negotiated by initialize
-	cancel     context.CancelCauseFunc
-	mem        *budget
-	wg         sync.WaitGroup // every goroutine but the reader and writer
-	calls      sync.WaitGroup // the requests in flight
-	listening  atomic.Bool
+	session    atomic.Pointer[boundSession]
+	initialize atomic.Pointer[[]byte] // the harness's initialize request, to reopen a session
+	rebinding  atomic.Pointer[rebind] // the reopening of the session in progress, if any
+	principal  atomic.Pointer[string] // the principal of the first credential, which Serve keeps
+	// state fences resource subscriptions against reopening the session (session.go).
+	state     atomic.Uint64
+	version   atomic.Pointer[string] // negotiated by initialize
+	cancel    context.CancelCauseFunc
+	mem       *budget
+	wg        sync.WaitGroup // every goroutine but the reader and writer
+	calls     sync.WaitGroup // the requests in flight
+	listening atomic.Bool
 }
 
 // call is one cancellable request in flight; its entry in inflight is compared by pointer.
@@ -199,14 +223,16 @@ func Serve(ctx context.Context, cfg Config, in io.Reader, out io.Writer) error {
 	cancel(nil)
 	b.wg.Wait()
 
-	if !errors.Is(cause, ErrSessionExpired) {
+	// A session the server dropped, or one of another principal, is not closed.
+	ended := errors.Is(cause, ErrSessionExpired) || errors.Is(cause, ErrCredentialChanged)
+	if !ended {
 		b.closeSession(ctx)
 	}
 
 	close(b.stop)
 	<-writerDone
 
-	if errors.Is(cause, ErrSessionExpired) || errors.Is(cause, errOutput) {
+	if ended || errors.Is(cause, errOutput) {
 		return cause
 	}
 
@@ -472,7 +498,7 @@ func (b *bridge) logf(format string, args ...any) {
 
 func (b *bridge) currentSession() string {
 	if s := b.session.Load(); s != nil {
-		return *s
+		return s.id
 	}
 
 	return ""

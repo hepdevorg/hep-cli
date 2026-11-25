@@ -2,8 +2,10 @@ package gateway
 
 import (
 	"context"
+	"errors"
 	"net/http"
 	"net/http/httptest"
+	"os"
 	"sync/atomic"
 	"testing"
 	"time"
@@ -34,10 +36,10 @@ func (m mapRing) Delete(service, user string) error {
 	return nil
 }
 
-// TestAccessTokenCancelledRefreshesNothing: AccessToken called with a
-// context already cancelled returns before talking to the issuer, so no
-// refresh token is rotated (hep-cli#33).
-func TestAccessTokenCancelledRefreshesNothing(t *testing.T) {
+// TestMintCancelledRefreshesNothing: Mint called with a context already
+// cancelled returns before talking to the issuer, so no refresh token is
+// rotated (hep-cli#33).
+func TestMintCancelledRefreshesNothing(t *testing.T) {
 	t.Parallel()
 
 	var requests atomic.Int64
@@ -54,10 +56,9 @@ func TestAccessTokenCancelledRefreshesNothing(t *testing.T) {
 	}
 	profile := Profile{Name: "qa", Issuer: issuer.URL}
 
-	// A stored session whose access token needs a refresh.
+	// A stored sign-in with no cached access token: it needs a refresh.
 	stale := &Session{
-		Version: sessionVersion, Issuer: issuer.URL, ClientID: HepClient, RefreshToken: "rt-1",
-		AccessToken: "at", AccessExpiresAt: time.Now().Add(time.Minute),
+		Version: sessionVersion, ID: "s1", Issuer: issuer.URL, ClientID: HepClient, RefreshToken: "rt-1",
 	}
 	if _, err := service.saveSession(profile, stale, false); err != nil {
 		t.Fatal(err)
@@ -66,7 +67,358 @@ func TestAccessTokenCancelledRefreshesNothing(t *testing.T) {
 	ctx, cancel := context.WithCancel(context.Background())
 	cancel()
 
-	if _, err := service.AccessToken(ctx, profile); err == nil || requests.Load() != 0 {
-		t.Fatalf("AccessToken after cancellation = %v with %d issuer requests", err, requests.Load())
+	if _, err := service.Mint(ctx, profile, AudienceGateway, "", ""); err == nil || requests.Load() != 0 {
+		t.Fatalf("Mint after cancellation = %v with %d issuer requests", err, requests.Load())
+	}
+}
+
+// TestMintBoundToItsSignIn: Mint bound to one sign-in refuses another
+// stored one (ErrSignInChanged) before refreshing it or handing out its
+// cached token; Cached does too.
+func TestMintBoundToItsSignIn(t *testing.T) {
+	t.Parallel()
+
+	var requests atomic.Int64
+
+	issuer := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, _ *http.Request) {
+		requests.Add(1)
+		w.WriteHeader(http.StatusServiceUnavailable)
+	}))
+	t.Cleanup(issuer.Close)
+
+	dir := t.TempDir()
+	service := &Service{
+		HTTP: issuer.Client(), Now: time.Now, Store: credentials.New(mapRing{}, dir+"/credentials"), Dir: dir,
+	}
+	profile := Profile{Name: "qa", Issuer: issuer.URL}
+
+	// Another hep's sign-in, s2, replaced s1; s2 needs a refresh.
+	other := &Session{
+		Version: sessionVersion, ID: "s2", Issuer: issuer.URL, ClientID: HepClient, RefreshToken: "rt-2",
+	}
+	if _, err := service.saveSession(profile, other, false); err != nil {
+		t.Fatal(err)
+	}
+
+	if _, err := service.Mint(t.Context(), profile, AudienceRegistry, "s1", ""); !errors.Is(err, ErrSignInChanged) ||
+		requests.Load() != 0 {
+		t.Fatalf("Mint bound to s1 with s2 stored = %v with %d issuer requests", err, requests.Load())
+	}
+
+	// s2's cached token is not handed out either.
+	audience, _ := profile.Audience(AudienceRegistry)
+	service.cacheToken(profile, audience, &AccessToken{
+		Version: sessionVersion, SignIn: "s2", Token: "at-2", ExpiresAt: time.Now().Add(time.Hour),
+	}, false)
+
+	if _, err := service.Mint(t.Context(), profile, AudienceRegistry, "s1", ""); !errors.Is(err, ErrSignInChanged) {
+		t.Fatalf("Mint bound to s1 with s2's token cached = %v", err)
+	}
+
+	if _, err := service.Cached(profile, AudienceRegistry, "s1"); !errors.Is(err, ErrSignInChanged) {
+		t.Fatalf("Cached bound to s1 with s2's token cached = %v", err)
+	}
+}
+
+// TestPendingRevokeSkipsTheActiveSignIn: a replaced sign-in recorded to revoke is never
+// revoked while it is still the active one (its replacement was never stored), and one of
+// another issuer is never sent to this one; both stay recorded.
+func TestPendingRevokeSkipsTheActiveSignIn(t *testing.T) {
+	t.Parallel()
+
+	var revoked atomic.Pointer[[]string]
+
+	var issuer *httptest.Server
+
+	issuer = httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
+		switch r.URL.Path {
+		case "/.well-known/openid-configuration":
+			w.Header().Set("Content-Type", "application/json")
+
+			_, err := w.Write([]byte(`{"issuer":"` + issuer.URL + `","token_endpoint":"` + issuer.URL +
+				`/oauth/token","device_authorization_endpoint":"` + issuer.URL +
+				`/oauth/device","revocation_endpoint":"` + issuer.URL + `/oauth/revoke"}`))
+			if err != nil {
+				t.Error(err)
+			}
+		case "/oauth/revoke":
+			if err := r.ParseForm(); err != nil {
+				t.Error(err)
+			}
+
+			list := []string{r.PostForm.Get("token")}
+			if current := revoked.Load(); current != nil {
+				list = append(*current, list...)
+			}
+
+			revoked.Store(&list)
+		default:
+			w.WriteHeader(http.StatusNotFound)
+		}
+	}))
+	t.Cleanup(issuer.Close)
+
+	dir := t.TempDir()
+	service := &Service{
+		HTTP: issuer.Client(), Now: time.Now, Store: credentials.New(mapRing{}, dir+"/credentials"), Dir: dir,
+	}
+	profile := Profile{Name: "qa", Issuer: issuer.URL}
+
+	for _, replaced := range []*Session{
+		{ID: "active", RefreshToken: "rt-active", Issuer: issuer.URL},
+		{ID: "old", RefreshToken: "rt-old", Issuer: issuer.URL},
+		{ID: "elsewhere", RefreshToken: "rt-elsewhere", Issuer: "https://other.example"},
+	} {
+		if err := service.keepForRevoke(profile, replaced, false); err != nil {
+			t.Fatal(err)
+		}
+	}
+
+	if err := service.revokePending(context.Background(), profile, "active", time.Second, false); err != nil {
+		t.Fatal(err)
+	}
+
+	if got := revoked.Load(); got == nil || len(*got) != 1 || (*got)[0] != "rt-old" {
+		t.Fatalf("revoked %v, want only rt-old", got)
+	}
+
+	left, _, err := service.loadRevokes(profile)
+	if err != nil || len(left) != 2 || left[0].Token != "rt-active" || left[1].Token != "rt-elsewhere" {
+		t.Fatalf("kept %+v (%v), want rt-active and rt-elsewhere", left, err)
+	}
+}
+
+// watchRing is a mapRing that records, at each write, whether the secret's keychain marker
+// already exists; sticky makes deletions report success without deleting, and probeDown is
+// how many probes of the keychain fail before it answers again.
+type watchRing struct {
+	mapRing
+	marked    func(user string) bool
+	seen      map[string]bool
+	sticky    bool
+	probeDown int
+}
+
+func (w *watchRing) Get(service, user string) (string, error) {
+	if user == "keyring-probe" && w.probeDown > 0 {
+		w.probeDown--
+
+		return "", errors.New("the keychain is locked")
+	}
+
+	return w.mapRing.Get(service, user)
+}
+
+func (w *watchRing) Set(service, user, secret string) error {
+	w.seen[user] = w.marked(user)
+
+	return w.mapRing.Set(service, user, secret)
+}
+
+func (w *watchRing) Delete(service, user string) error {
+	if w.sticky {
+		return nil
+	}
+
+	return w.mapRing.Delete(service, user)
+}
+
+// TestNoUnmarkedKeychainWrite: a keychain that did not answer the probe, then answers the
+// write, never gets the secret without its marker: the secret goes to the private file.
+func TestNoUnmarkedKeychainWrite(t *testing.T) {
+	t.Parallel()
+
+	service, ring, profile := markedService(t)
+	ring.probeDown = 1
+
+	location, err := service.saveSession(profile, &Session{Version: sessionVersion, ID: "a", RefreshToken: "rt"},
+		true)
+	if err != nil {
+		t.Fatal(err)
+	}
+
+	if marked, written := ring.seen[profile.SessionName()]; written && !marked {
+		t.Fatal("the sign-in reached the keychain without its marker")
+	}
+
+	if location != credentials.InFile {
+		t.Fatalf("stored in %s, want the private file", location)
+	}
+}
+
+func markedService(t *testing.T) (*Service, *watchRing, Profile) {
+	t.Helper()
+
+	dir := t.TempDir()
+	service := &Service{Now: time.Now, Dir: dir}
+	ring := &watchRing{mapRing: mapRing{}, seen: map[string]bool{}}
+	ring.marked = service.keyringMarked
+	service.Store = credentials.New(ring, dir+"/credentials")
+
+	return service, ring, Profile{Name: "qa", Issuer: "https://issuer.example"}
+}
+
+// TestUnsyncedMarkerIsNotTrusted: a marker whose directory did not sync does not count:
+// no keychain write follows it, in this process or in a later one that finds it in place,
+// until the directory syncs.
+func TestUnsyncedMarkerIsNotTrusted(t *testing.T) {
+	t.Parallel()
+
+	service, ring, profile := markedService(t)
+	credentialsDir := service.Dir + "/credentials"
+
+	if err := os.Mkdir(credentialsDir, 0o700); err != nil {
+		t.Fatal(err)
+	}
+
+	// Without read permission the directory cannot be opened to sync.
+	if err := os.Chmod(credentialsDir, 0o300); err != nil { //nolint:gosec // G302: a directory that cannot sync.
+		t.Fatal(err)
+	}
+
+	t.Cleanup(func() {
+		if err := os.Chmod(credentialsDir, 0o700); err != nil { //nolint:gosec // G302: a private directory again.
+			t.Error(err)
+		}
+	})
+
+	session := &Session{Version: sessionVersion, ID: "a", RefreshToken: "rt"}
+
+	if _, err := service.saveSession(profile, session, false); err == nil {
+		t.Fatal("a sign-in was saved after its marker failed to sync")
+	}
+
+	// A later process finds the marker in place, still unsynced.
+	later := &Service{Now: time.Now, Dir: service.Dir, Store: service.Store}
+	if _, err := later.saveSession(profile, session, false); err == nil {
+		t.Fatal("a later process trusted the unsynced marker")
+	}
+
+	if _, written := ring.seen[profile.SessionName()]; written {
+		t.Fatal("the sign-in reached the keychain behind a marker that may not survive a crash")
+	}
+
+	if err := os.Chmod(credentialsDir, 0o700); err != nil { //nolint:gosec // G302: a private directory again.
+		t.Fatal(err)
+	}
+
+	if location, err := later.saveSession(profile, session, false); err != nil || location != credentials.InKeyring {
+		t.Fatalf("save once the marker syncs = %q, %v", location, err)
+	}
+}
+
+// TestUnsyncedMarkerFallsBackToTheFile: a rotated sign-in whose marker cannot be made
+// durable is kept in the private file when file storage is allowed (as for a file-backed
+// sign-in), never written to the keychain behind that marker, and never lost.
+func TestUnsyncedMarkerFallsBackToTheFile(t *testing.T) {
+	t.Parallel()
+
+	service, ring, profile := markedService(t)
+	credentialsDir := service.Dir + "/credentials"
+	first := &Session{Version: sessionVersion, ID: "a", RefreshToken: "rt-1"}
+
+	if location, err := service.saveSession(profile, first, false); err != nil || location != credentials.InKeyring {
+		t.Fatalf("first save = %q, %v", location, err)
+	}
+
+	delete(ring.seen, profile.SessionName())
+
+	// Without read permission the directory cannot be opened to sync.
+	if err := os.Chmod(credentialsDir, 0o300); err != nil { //nolint:gosec // G302: a directory that cannot sync.
+		t.Fatal(err)
+	}
+
+	t.Cleanup(func() {
+		if err := os.Chmod(credentialsDir, 0o700); err != nil { //nolint:gosec // G302: a private directory again.
+			t.Error(err)
+		}
+	})
+
+	// A later process rotates the refresh token while the marker it finds cannot sync.
+	later := &Service{Now: time.Now, Dir: service.Dir, Store: service.Store}
+	rotated := &Session{Version: sessionVersion, ID: "a", RefreshToken: "rt-2"}
+
+	location, err := later.saveSession(profile, rotated, true)
+	if err != nil || location != credentials.InFile {
+		t.Fatalf("save with file storage allowed = %q, %v; want the file", location, err)
+	}
+
+	if _, written := ring.seen[profile.SessionName()]; written {
+		t.Fatal("the sign-in reached the keychain behind a marker that may not survive a crash")
+	}
+
+	if err = os.Chmod(credentialsDir, 0o700); err != nil { //nolint:gosec // G302: a private directory again.
+		t.Fatal(err)
+	}
+
+	loaded, _, err := later.LoadSession(profile)
+	if err != nil || loaded == nil || loaded.RefreshToken != "rt-2" {
+		t.Fatalf("the rotated refresh token was lost: %+v, %v", loaded, err)
+	}
+}
+
+// TestKeychainMarkerBeforeTheWrite: the marker that a secret may be in the keychain exists
+// before the keychain holds it, for the sign-in and for the list of sign-ins to revoke.
+func TestKeychainMarkerBeforeTheWrite(t *testing.T) {
+	t.Parallel()
+
+	service, ring, profile := markedService(t)
+
+	if _, err := service.saveSession(profile, &Session{Version: sessionVersion, ID: "a", RefreshToken: "rt"},
+		false); err != nil {
+		t.Fatal(err)
+	}
+
+	if err := service.keepForRevoke(profile, &Session{ID: "old", RefreshToken: "rt-old"}, false); err != nil {
+		t.Fatal(err)
+	}
+
+	for _, name := range []string{profile.SessionName(), profile.RevokeName()} {
+		if marked, written := ring.seen[name]; !written || !marked {
+			t.Fatalf("%s reached the keychain before its marker (written %v)", name, written)
+		}
+	}
+}
+
+// TestKeychainMarkerStaysUntilAbsent: a deletion the keychain reports but does not carry
+// out leaves the marker: only a keychain that answers that it holds no such secret clears
+// it.
+func TestKeychainMarkerStaysUntilAbsent(t *testing.T) {
+	t.Parallel()
+
+	service, ring, profile := markedService(t)
+
+	if _, err := service.saveSession(profile, &Session{Version: sessionVersion, ID: "a", RefreshToken: "rt"},
+		false); err != nil {
+		t.Fatal(err)
+	}
+
+	if err := service.keepForRevoke(profile, &Session{ID: "old", RefreshToken: "rt-old"}, false); err != nil {
+		t.Fatal(err)
+	}
+
+	ring.sticky = true
+
+	if err := errors.Join(service.deleteSignIn(profile), service.saveRevokes(profile, nil, false)); err != nil {
+		t.Fatal(err)
+	}
+
+	for _, name := range []string{profile.SessionName(), profile.RevokeName()} {
+		if !service.keyringMarked(name) {
+			t.Fatalf("the marker of %s, still in the keychain, went", name)
+		}
+	}
+
+	// Once the keychain no longer holds them, the markers go.
+	ring.sticky = false
+
+	if err := errors.Join(service.deleteSignIn(profile), service.saveRevokes(profile, nil, false)); err != nil {
+		t.Fatal(err)
+	}
+
+	for _, name := range []string{profile.SessionName(), profile.RevokeName()} {
+		if _, err := os.Lstat(service.keyringMarker(name)); err == nil {
+			t.Fatalf("the marker of %s stayed after the keychain confirmed it gone", name)
+		}
 	}
 }

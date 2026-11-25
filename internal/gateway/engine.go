@@ -783,7 +783,10 @@ func writeChange(change *Change, backup string, lock *harnessLock) (created bool
 			return created, err
 		}
 
-		if err = credentials.WritePrivateFile(change.Path, change.After); err != nil {
+		// A file in place whose directory did not sync is written; it counts
+		// once hep's own sync of the directory succeeds.
+		err = credentials.WritePrivateFile(change.Path, change.After)
+		if err != nil && !errors.Is(err, credentials.ErrNotDurable) {
 			return created, err
 		}
 

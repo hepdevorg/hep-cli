@@ -1,6 +1,7 @@
 # ADR 0002: login mode for hepos Gateway harnesses
 
-Status: accepted (2026-11-25).
+Status: accepted (2026-11-25); decisions 2 and 4 amended by
+[ADR 0003](0003-one-sign-in-for-every-product.md) (one sign-in, client `hep`, for every product).
 Sources: [hep-cli#11](https://github.com/hepdevorg/hep-cli/issues/11) (login mode),
 [hep-cli#10](https://github.com/hepdevorg/hep-cli/issues/10) (the extensions), the
 [connect-and-use spec](https://github.com/hepdevorg/planning/blob/main/products/hepg/connect-and-use/spec.md)

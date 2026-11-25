@@ -38,15 +38,15 @@ const (
 )
 
 // memRing is an in-memory OS credential store; each test owns its own, used
-// from one goroutine. get, when set, runs on every read.
+// from one goroutine. get, when set, runs on every read, with its name.
 type memRing struct {
 	secrets map[string]string
-	get     func()
+	get     func(user string)
 }
 
 func (m memRing) Get(service, user string) (string, error) {
 	if m.get != nil {
-		m.get()
+		m.get(user)
 	}
 
 	if secret, ok := m.secrets[service+"/"+user]; ok {
@@ -82,8 +82,8 @@ type fixture struct {
 	// stdin replaces run's stdin, and terminal makes it interactive.
 	stdin    io.Reader
 	terminal bool
-	// onRingGet runs on every keyring read.
-	onRingGet func()
+	// onRingGet runs on every keyring read, with the secret's name.
+	onRingGet func(user string)
 	// readSecret is the terminal's no-echo prompt; nil has none.
 	readSecret func(prompt string) ([]byte, error)
 	// cwd replaces the working directory (relative to home) when set; it
@@ -105,6 +105,13 @@ type fixture struct {
 	openCodeAuth string
 	// deleteFails makes the OS credential store refuse deletions.
 	deleteFails bool
+	// unreadable is a secret the OS credential store cannot read now, while
+	// it answers for every other.
+	unreadable string
+	// unwritable is a secret the OS credential store refuses to store now.
+	unwritable string
+	// ctx replaces the command's context when set.
+	ctx context.Context
 	// hepm replaces hepos MCP Gateway's origin when set.
 	hepm string
 	// registryURL replaces hepos Registry's API and git origins when set,
@@ -129,12 +136,12 @@ func newFixture(t *testing.T) *fixture {
 	t.Helper()
 
 	f := &fixture{t: t, home: t.TempDir()}
-	f.ring = memRing{secrets: map[string]string{}, get: func() {
+	f.ring = memRing{secrets: map[string]string{}, get: func(user string) {
 		if f.onRingGet != nil {
-			f.onRingGet()
+			f.onRingGet(user)
 		}
 	}}
-	f.issuer = &fakeIssuer{t: t}
+	f.issuer = newFakeIssuer(t)
 	f.ran = &[]string{}
 	f.gateway = httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
 		if f.issuer.serve(w, r) {
@@ -144,7 +151,7 @@ func newFixture(t *testing.T) *fixture {
 		f.requests.Add(1)
 
 		auth := r.Header.Get("Authorization")
-		if auth != "Bearer "+testKey && auth != "Bearer "+testKey2 && !f.issuer.validAccess(auth) {
+		if auth != "Bearer "+testKey && auth != "Bearer "+testKey2 && !f.issuer.validAccess(auth, gatewayAudience) {
 			w.WriteHeader(http.StatusUnauthorized)
 
 			return
@@ -252,6 +259,10 @@ func (f *fixture) run(stdin string, args ...string) (stdout, stderr string, code
 		ring = failDeleteRing{f.ring}
 	}
 
+	if f.unreadable != "" || f.unwritable != "" {
+		ring = flakyRing{memRing: f.ring, unreadable: f.unreadable, unwritable: f.unwritable}
+	}
+
 	env := &cli.Env{
 		Stdin:      in,
 		Stdout:     &out,
@@ -292,7 +303,13 @@ func (f *fixture) run(stdin string, args ...string) (stdout, stderr string, code
 			Hostname:   func() (string, error) { return "devbox", nil },
 		},
 	}
-	code = cli.Execute(context.Background(), env, args)
+
+	ctx := context.Background()
+	if f.ctx != nil {
+		ctx = f.ctx
+	}
+
+	code = cli.Execute(ctx, env, args)
 
 	return out.String(), errs.String(), code
 }
@@ -336,6 +353,29 @@ func (downRing) Delete(string, string) error        { return errNoSecretService 
 type failDeleteRing struct{ memRing }
 
 func (failDeleteRing) Delete(string, string) error { return errNoSecretService }
+
+// flakyRing cannot read the secret unreadable, or store the secret unwritable,
+// as a keyring locked again or timing out would answer.
+type flakyRing struct {
+	memRing
+	unreadable, unwritable string
+}
+
+func (r flakyRing) Get(service, user string) (string, error) {
+	if user == r.unreadable {
+		return "", errNoSecretService
+	}
+
+	return r.memRing.Get(service, user)
+}
+
+func (r flakyRing) Set(service, user, secret string) error {
+	if user == r.unwritable {
+		return errNoSecretService
+	}
+
+	return r.memRing.Set(service, user, secret)
+}
 
 // source is the fixture environment plus f.env.
 func (f *fixture) source() config.Source {
@@ -1556,7 +1596,7 @@ func TestGatewayInstallRechecksKeyUnderLock(t *testing.T) {
 	before := f.snapshot()
 	changed := false
 	// Another hep's key lands while this one waits for the lock.
-	f.onRingGet = func() {
+	f.onRingGet = func(string) {
 		if !changed && f.lockHeld() {
 			changed = true
 			f.ring.secrets[credentials.Service+"/gateway-qa"] = testKey2

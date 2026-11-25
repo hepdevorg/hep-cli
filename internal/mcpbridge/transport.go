@@ -37,32 +37,46 @@ const (
 var errNoCredential = errors.New("no usable credential")
 
 // requestBuilder builds one attempt's request; gen is the generation of the credential the
-// attempt sends.
-type requestBuilder func(ctx context.Context, gen uint64) (*http.Request, error)
+// attempt sends, and session the session it carries ("" for none).
+type requestBuilder func(ctx context.Context, gen uint64, session string) (*http.Request, error)
 
-// send performs one authenticated request, renewing the credential once after a 401.
-func (b *bridge) send(ctx context.Context, build requestBuilder) (*http.Response, error) {
-	resp, err := b.attempt(ctx, build, false)
+// send performs one authenticated request, renewing the credential once after a 401. It
+// returns the session the answered attempt carried.
+func (b *bridge) send(ctx context.Context, mode sessionMode, build requestBuilder) (*http.Response, string, error) {
+	resp, session, gen, err := b.attempt(ctx, mode, build, 0)
 	if err != nil || resp.StatusCode != http.StatusUnauthorized {
-		return resp, err
+		return resp, session, err
 	}
 
 	drain(resp)
 
-	return b.attempt(ctx, build, true)
+	resp, session, _, err = b.attempt(ctx, mode, build, gen)
+
+	return resp, session, err
 }
 
-func (b *bridge) attempt(ctx context.Context, build requestBuilder, renew bool) (*http.Response, error) {
-	cred, err := b.cfg.Token(ctx, renew)
-	if err != nil || cred.Token == "" {
-		return nil, errNoCredential
+// attempt sends one request under the credential the token source gives; rejected is the
+// generation of the credential the server just refused, or 0.
+func (b *bridge) attempt(
+	ctx context.Context,
+	mode sessionMode,
+	build requestBuilder,
+	rejected uint64,
+) (_ *http.Response, session string, gen uint64, _ error) {
+	cred, err := b.credential(ctx, rejected)
+	if err != nil {
+		return nil, "", 0, err
 	}
 
 	b.sent(cred.Generation)
 
-	req, err := build(ctx, cred.Generation)
+	if session, err = b.sessionFor(ctx, cred, mode); err != nil {
+		return nil, "", cred.Generation, err
+	}
+
+	req, err := build(ctx, cred.Generation, session)
 	if err != nil {
-		return nil, err
+		return nil, "", cred.Generation, err
 	}
 
 	req.Header.Set("Authorization", "Bearer "+cred.Token)
@@ -73,14 +87,44 @@ func (b *bridge) attempt(ctx context.Context, build requestBuilder, renew bool) 
 
 	resp, err := b.cfg.HTTP.Do(req)
 	if err != nil {
-		return nil, err
+		return nil, "", cred.Generation, err
 	}
 
-	if session := resp.Header.Get(headerSession); session != "" {
-		b.session.Store(&session)
+	if opened := resp.Header.Get(headerSession); opened != "" {
+		b.bind(opened, cred.Generation)
 	}
 
-	return resp, nil
+	return resp, session, cred.Generation, nil
+}
+
+// credential asks the token source for the credential to send. One older than the
+// credential the session was opened under (read before it was published) is asked for
+// again. A Refusal is kept for the harness; any other error is errNoCredential, whose
+// message names nothing of the source's own.
+func (b *bridge) credential(ctx context.Context, rejected uint64) (Credential, error) {
+	cred, err := b.cfg.Token(ctx, rejected)
+	if current := b.session.Load(); err == nil && current != nil && cred.Generation < current.gen {
+		cred, err = b.cfg.Token(ctx, 0)
+	}
+
+	var refusal *Refusal
+
+	switch {
+	case errors.As(err, &refusal):
+		return Credential{}, refusal
+	case err != nil || cred.Token == "":
+		return Credential{}, errNoCredential
+	}
+
+	// Serve keeps the principal of its first credential: one of another (a new sign-in,
+	// perhaps of another workspace) never gets this session's requests, and the caller ends
+	// Serve (ErrCredentialChanged).
+	principal := cred.Principal
+	if !b.principal.CompareAndSwap(nil, &principal) && *b.principal.Load() != principal {
+		return Credential{}, errPrincipalChanged
+	}
+
+	return cred, nil
 }
 
 func setSessionHeaders(header http.Header, session, version string) {
@@ -97,54 +141,98 @@ func setSessionHeaders(header http.Header, session, version string) {
 // accepted the message (a 2xx answer).
 func (b *bridge) forward(ctx context.Context, msg *message) bool {
 	version := b.versionOf(msg)
-	session := b.currentSession()
 	modern := version >= standardHeadersVersion
 
-	resp, err := b.send(ctx, func(ctx context.Context, gen uint64) (*http.Request, error) {
-		req, err := http.NewRequestWithContext(ctx, http.MethodPost, b.cfg.Endpoint, bytes.NewReader(msg.raw))
-		if err != nil {
-			return nil, err
+	// A subscription is not sent while the session is being reopened (the new one would
+	// lack it), and holds off a reopen while it is in flight.
+	if msg.method == "resources/subscribe" {
+		if !b.beginSubscribe() {
+			b.restart(ctx, msg)
+
+			return false
 		}
 
-		msg.gen = gen
+		defer func() { b.endSubscribe(msg.accepted) }()
+	}
 
-		req.Header.Set("Content-Type", mediaJSON)
-		req.Header.Set("Accept", mediaJSON+", "+mediaSSE)
-		setSessionHeaders(req.Header, session, version)
+	// The harness's initialize opens the session; the bridge keeps it to open another one
+	// under a renewed credential.
+	mode := sessionReopen
 
-		// The request metadata headers: requests and notifications only. The tool's
-		// Mcp-Param headers are the ones learnt with this attempt's credential; a tool
-		// learnt with another one is not sent blind (its schema may differ).
-		if modern && msg.method != "" {
-			params, err := b.paramHeaders(msg, gen)
+	if msg.method == "initialize" {
+		raw := bytes.Clone(msg.raw)
+		b.initialize.Store(&raw)
+
+		mode = sessionAsIs
+	}
+
+	resp, session, err := b.send(
+		ctx,
+		mode,
+		func(ctx context.Context, gen uint64, session string) (*http.Request, error) {
+			req, err := http.NewRequestWithContext(ctx, http.MethodPost, b.cfg.Endpoint, bytes.NewReader(msg.raw))
 			if err != nil {
 				return nil, err
 			}
 
-			req.Header.Set(headerMethod, msg.method)
+			msg.gen, msg.session = gen, session
 
-			if msg.name != "" {
-				req.Header.Set(headerName, encodeHeaderValue(msg.name))
+			req.Header.Set("Content-Type", mediaJSON)
+			req.Header.Set("Accept", mediaJSON+", "+mediaSSE)
+			setSessionHeaders(req.Header, session, version)
+
+			// The request metadata headers: requests and notifications only. The tool's
+			// Mcp-Param headers are the ones learnt with this attempt's credential; a tool
+			// learnt with another one is not sent blind (its schema may differ).
+			if modern && msg.method != "" {
+				params, err := b.paramHeaders(msg, gen)
+				if err != nil {
+					return nil, err
+				}
+
+				req.Header.Set(headerMethod, msg.method)
+
+				if msg.name != "" {
+					req.Header.Set(headerName, encodeHeaderValue(msg.name))
+				}
+
+				for _, param := range params {
+					req.Header.Set(param[0], param[1])
+				}
 			}
 
-			for _, param := range params {
-				req.Header.Set(param[0], param[1])
-			}
-		}
-
-		return req, nil
-	})
+			return req, nil
+		},
+	)
 
 	name := msg.logName()
 
 	if err != nil {
+		var refusal *Refusal
+
 		switch {
+		case errors.Is(err, errPrincipalChanged):
+			// Answered before Serve ends, which would drop the answer.
+			b.logf("hep mcp: %s: hep's hepos sign-in changed; the MCP server must restart", name)
+			b.fail(context.WithoutCancel(ctx), msg, codeCredential, msgPrincipalChanged)
+			b.cancel(ErrCredentialChanged)
+		case errors.Is(err, errSubscribed):
+			b.restart(ctx, msg)
 		case errors.Is(ctx.Err(), context.DeadlineExceeded):
 			b.logf("hep mcp: %s: hepos did not answer in time", name)
 		case ctx.Err() != nil:
+		case errors.As(err, &refusal):
+			b.logf("hep mcp: %s: %s", name, refusal.Error())
+			b.fail(ctx, msg, codeCredential, refusal.Error())
 		case errors.Is(err, errNoCredential):
 			b.logf("hep mcp: %s: no usable hepos credential", name)
 			b.fail(ctx, msg, codeCredential, msgSignedOut)
+		case errors.Is(err, errStale):
+			b.logf("hep mcp: %s: the hepos credential changed while sending", name)
+			b.fail(ctx, msg, codeUpstream, msgStale)
+		case errors.Is(err, errReopen):
+			b.logf("hep mcp: %s: could not reopen the hepos session under the renewed credential", name)
+			b.fail(ctx, msg, codeUpstream, msgReopen)
 		case errors.Is(err, errToolsStale):
 			b.logf("hep mcp: %s: the tool was listed with another hepos credential", name)
 			b.fail(ctx, msg, codeUpstream, msgToolsStale)
@@ -266,7 +354,8 @@ func (b *bridge) relayAnswer(ctx context.Context, msg *message, resp *http.Respo
 // tools/list answer of protocol 2026-07-28 or later teaches the bridge the tools'
 // x-mcp-header arguments and loses the tools whose annotations are invalid. It records the
 // protocol version an initialize answer negotiated before the harness can send its next
-// message.
+// message, and whether the server accepted a resource subscription (a result, not an
+// error).
 func (b *bridge) observe(msg *message, data []byte) (bool, []byte) {
 	ok, version := answers(msg, data)
 	if version != "" {
@@ -275,6 +364,10 @@ func (b *bridge) observe(msg *message, data []byte) (bool, []byte) {
 
 	if ok && msg.method == "tools/list" && b.versionOf(msg) >= standardHeadersVersion {
 		data = b.learnTools(data, msg.gen)
+	}
+
+	if ok && msg.method == "resources/subscribe" {
+		_, msg.accepted = result(data, msg.id)
 	}
 
 	return ok, data
@@ -320,20 +413,32 @@ func (b *bridge) relayStream(ctx context.Context, msg *message, body io.ReadClos
 	}
 }
 
-// resume reopens msg's stream with GET and Last-Event-ID. again reports whether another try
-// could help.
+// resume reopens msg's stream with GET and Last-Event-ID, within the session and under the
+// credential generation of the attempt that opened it: a stream (and its event ids) belongs
+// to that session, so once either changed it is not resumed. again reports whether another
+// try could help.
 func (b *bridge) resume(ctx context.Context, msg *message, state *streamState) (answered, again, refused bool) {
-	session := b.currentSession()
+	get := b.getRequest(state.lastEventID, b.versionOf(msg))
+	gen, opened := msg.gen, msg.session
 
-	get := b.getRequest(session, state.lastEventID, b.versionOf(msg))
+	resp, session, err := b.send(ctx, sessionBound, func(ctx context.Context, attempt uint64, session string) (
+		*http.Request, error,
+	) {
+		if attempt != gen || session != opened {
+			return nil, errRebound
+		}
 
-	resp, err := b.send(ctx, func(ctx context.Context, gen uint64) (*http.Request, error) {
-		msg.gen = gen
-
-		return get(ctx, gen)
+		return get(ctx, attempt, session)
 	})
 	if err != nil {
-		return false, ctx.Err() == nil && !errors.Is(err, errNoCredential), false
+		if errors.Is(err, errPrincipalChanged) {
+			b.cancel(ErrCredentialChanged)
+		}
+
+		var refusal *Refusal
+
+		return false, ctx.Err() == nil && !errors.Is(err, errNoCredential) && !errors.Is(err, errRebound) &&
+			!errors.Is(err, errPrincipalChanged) && !errors.As(err, &refusal), false
 	}
 
 	defer drain(resp)
@@ -396,10 +501,10 @@ func (b *bridge) relayEvents(
 	}
 }
 
-// getRequest builds a GET for the stream of session (the standalone one when lastEventID is
-// empty).
-func (b *bridge) getRequest(session, lastEventID, version string) requestBuilder {
-	return func(ctx context.Context, _ uint64) (*http.Request, error) {
+// getRequest builds a GET for the stream of the attempt's session (the standalone one when
+// lastEventID is empty).
+func (b *bridge) getRequest(lastEventID, version string) requestBuilder {
+	return func(ctx context.Context, _ uint64, session string) (*http.Request, error) {
 		req, err := http.NewRequestWithContext(ctx, http.MethodGet, b.cfg.Endpoint, http.NoBody)
 		if err != nil {
 			return nil, err
@@ -442,9 +547,28 @@ func (b *bridge) listen(ctx context.Context) {
 
 	backoff := firstRetry
 
+	// The session the stream's cursor belongs to: a session reopened under a renewed
+	// credential starts its stream over.
+	var streamSession string
+
 	for {
-		session := b.currentSession()
-		resp, err := b.send(ctx, b.getRequest(session, state.lastEventID, b.negotiated()))
+		resp, session, err := b.send(ctx, sessionReopen, func(ctx context.Context, gen uint64, session string) (
+			*http.Request, error,
+		) {
+			cursor := state.lastEventID
+			if session != streamSession {
+				cursor = ""
+			}
+
+			return b.getRequest(cursor, b.negotiated())(ctx, gen, session)
+		})
+		if err == nil && session != streamSession {
+			state.release()
+
+			streamSession = session
+		}
+
+		var refusal *Refusal
 
 		switch {
 		case err != nil:
@@ -452,8 +576,29 @@ func (b *bridge) listen(ctx context.Context) {
 				return
 			}
 
+			if errors.As(err, &refusal) {
+				b.logf("hep mcp: standalone stream: %s", refusal.Error())
+
+				return
+			}
+
 			if errors.Is(err, errNoCredential) {
 				b.logf("hep mcp: standalone stream: no usable hepos credential")
+
+				return
+			}
+
+			if errors.Is(err, errPrincipalChanged) {
+				b.logf("hep mcp: standalone stream: hep's hepos sign-in changed; the MCP server must restart")
+				b.cancel(ErrCredentialChanged)
+
+				return
+			}
+
+			if errors.Is(err, errSubscribed) {
+				b.logf("hep mcp: standalone stream: the hepos credential was renewed under resource " +
+					"subscriptions; the MCP server must restart")
+				b.cancel(ErrSessionExpired)
 
 				return
 			}
@@ -492,10 +637,10 @@ func (b *bridge) listen(ctx context.Context) {
 	}
 }
 
-// closeSession ends the session with DELETE, best effort, even after ctx is done.
+// closeSession ends the session with DELETE, best effort, even after ctx is done. A session
+// the credential the bridge would send did not open is left to expire.
 func (b *bridge) closeSession(ctx context.Context) {
-	session := b.currentSession()
-	if session == "" {
+	if b.currentSession() == "" {
 		return
 	}
 
@@ -504,16 +649,24 @@ func (b *bridge) closeSession(ctx context.Context) {
 
 	version := b.negotiated()
 
-	resp, err := b.send(ctx, func(ctx context.Context, _ uint64) (*http.Request, error) {
-		req, err := http.NewRequestWithContext(ctx, http.MethodDelete, b.cfg.Endpoint, http.NoBody)
-		if err != nil {
-			return nil, err
-		}
+	resp, _, err := b.send(
+		ctx,
+		sessionBound,
+		func(ctx context.Context, _ uint64, session string) (*http.Request, error) {
+			req, err := http.NewRequestWithContext(ctx, http.MethodDelete, b.cfg.Endpoint, http.NoBody)
+			if err != nil {
+				return nil, err
+			}
 
-		setSessionHeaders(req.Header, session, version)
+			setSessionHeaders(req.Header, session, version)
 
-		return req, nil
-	})
+			return req, nil
+		},
+	)
+	if errors.Is(err, errRebound) {
+		return
+	}
+
 	if err != nil {
 		b.logf("hep mcp: closing the hepos session failed")
 

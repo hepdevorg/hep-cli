@@ -546,6 +546,46 @@ func TestRejectsPathNames(t *testing.T) {
 	}
 }
 
+// TestUnsyncedFileIsSaved: a private file renamed into place whose directory then fails to
+// sync is saved (it is the copy Load reads), and WritePrivateFile says it is not yet
+// durable.
+func TestUnsyncedFileIsSaved(t *testing.T) {
+	t.Parallel()
+
+	dir := filepath.Join(t.TempDir(), "credentials")
+	if err := os.Mkdir(dir, 0o700); err != nil {
+		t.Fatal(err)
+	}
+
+	// Without read permission the directory cannot be opened to sync, while files are
+	// still written and renamed in it.
+	if err := os.Chmod(dir, 0o300); err != nil { //nolint:gosec // G302: a directory that cannot sync.
+		t.Fatal(err)
+	}
+
+	t.Cleanup(func() {
+		if err := os.Chmod(dir, 0o700); err != nil { //nolint:gosec // G302: a private directory again.
+			t.Error(err)
+		}
+	})
+
+	store := credentials.New(&fakeKeyring{broken: true}, dir)
+
+	location, err := store.Save("gateway-qa", []byte("hep-v1-secret"), true)
+	if err != nil || location != credentials.InFile {
+		t.Fatalf("Save with a directory that does not sync = %q, %v; want the file, no error", location, err)
+	}
+
+	if _, err = os.Lstat(filepath.Join(dir, "gateway-qa.secret")); err != nil {
+		t.Fatalf("the saved file is not in place: %v", err)
+	}
+
+	if err = credentials.WritePrivateFile(filepath.Join(dir, "x.secret"), []byte("s")); !errors.Is(err,
+		credentials.ErrNotDurable) {
+		t.Fatalf("WritePrivateFile with a directory that does not sync = %v, want ErrNotDurable", err)
+	}
+}
+
 func assertMode(t *testing.T, path string, want os.FileMode) {
 	t.Helper()
 

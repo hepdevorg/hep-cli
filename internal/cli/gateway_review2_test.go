@@ -53,7 +53,7 @@ func TestGatewayFreshTokenOtherIssuer(t *testing.T) {
 	f.login()
 	f.mustRun("", "install", "gateway", "--yes", "--harness", "claude-code")
 
-	name := credentials.Service + "/gateway-qa-session"
+	name := credentials.Service + "/session-qa"
 	f.ring.secrets[name] = strings.Replace(f.ring.secrets[name], `"issuer":"`+f.gateway.URL,
 		`"issuer":"https://other.example`, 1)
 

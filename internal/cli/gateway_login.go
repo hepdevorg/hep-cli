@@ -10,7 +10,6 @@ import (
 	"time"
 
 	"github.com/bytedance/sonic"
-	"github.com/spf13/cobra"
 
 	"github.com/hepdevorg/hep-cli/internal/credentials"
 	"github.com/hepdevorg/hep-cli/internal/exit"
@@ -82,7 +81,7 @@ func (r *gatewayRun) installLogin(ctx context.Context, selected []gateway.Detect
 	if usesHep {
 		// Sign in outside the lock, like a pasted key: a person approving
 		// the device code must not hold up other hep commands.
-		if signedIn, err = r.ensureSignedIn(ctx, flags.allowFile); err != nil {
+		if signedIn, err = r.ensureSignedIn(ctx, flags.allowFile, gateway.AudienceGateway); err != nil {
 			return err
 		}
 	}
@@ -110,38 +109,10 @@ func (r *gatewayRun) installLogin(ctx context.Context, selected []gateway.Detect
 
 	if usesHep && !signedIn {
 		fmt.Fprintln(r.errOut(), "hep: "+strings.Join(r.hepSigned(selected), " and ")+
-			" sign in to hepos through hep; run `hep gateway login --env "+r.profile.Name+"`")
+			" sign in to hepos through hep; run `hep login --env "+r.profile.Name+"`")
 	}
 
 	return nil
-}
-
-// ensureSignedIn makes sure hep holds a working sign-in: a stored one the
-// issuer still accepts (one it ended is deleted), else a new one in a
-// terminal. signedIn is false without a terminal to sign in from.
-func (r *gatewayRun) ensureSignedIn(ctx context.Context, allowFile bool) (signedIn bool, err error) {
-	session, err := r.currentSession()
-	if err != nil {
-		return false, err
-	}
-
-	if session != nil {
-		_, err = r.service.AccessToken(ctx, r.profile)
-		if exit.CodeOf(err) != exit.Auth {
-			// Any other failure is transient: keep the sign-in.
-			return true, nil
-		}
-	}
-
-	if !r.interactive() {
-		return false, nil
-	}
-
-	if _, err = r.signIn(ctx, allowFile); err != nil {
-		return false, err
-	}
-
-	return true, nil
 }
 
 // hepSigned names the harnesses of selected that hep's session signs in.
@@ -169,115 +140,15 @@ func (r *gatewayRun) signInHow(d gateway.Detected) string {
 	case openCode:
 		return "sign in inside OpenCode: /connect, then " + r.profile.Display
 	case "claude-code":
-		return "signs in through hep: hep gateway login --env " + r.profile.Name
+		return "signs in through hep: hep login --env " + r.profile.Name
 	}
 
 	if gateway.LoginSignIn(d.ID, d.Version) == gateway.SignInHep {
 		return fmt.Sprintf("Codex %s signs in through hep (hep gateway token; Codex 0.166 and later sign in "+
-			"themselves): hep gateway login --env %s", d.Version, r.profile.Name)
+			"themselves): hep login --env %s", d.Version, r.profile.Name)
 	}
 
 	return fmt.Sprintf("Codex %s signs in itself in the browser when it starts", d.Version)
-}
-
-// currentSession is hep's stored session, nil when there is none or the
-// credential store cannot be read.
-func (r *gatewayRun) currentSession() (*gateway.Session, error) {
-	session, _, err := r.service.LoadSession(r.profile)
-
-	switch {
-	case err == nil:
-		return session, nil
-	case errors.Is(err, credentials.ErrUnavailable), exit.CodeOf(err) == exit.Auth:
-		return nil, nil
-	default:
-		return nil, err
-	}
-}
-
-// signIn runs hep's device sign-in, showing the code on stderr.
-func (r *gatewayRun) signIn(ctx context.Context, allowFile bool) (*gateway.SignedIn, error) {
-	signedIn, err := r.service.SignIn(ctx, r.profile, allowFile, func(code gateway.DeviceCode) {
-		fmt.Fprintf(r.errOut(), "To sign hep in to %s, open\n  %s\nand confirm the code %s. Waiting…\n",
-			r.profile.Display, code.URL, code.UserCode)
-	})
-	if err != nil {
-		return nil, err
-	}
-
-	if signedIn.Location == credentials.InFile {
-		fmt.Fprintln(r.errOut(), "hep: the sign-in is in a private mode-0600 file (no OS credential store).")
-	}
-
-	// The replaced sign-in would linger in the account's list of signed-in
-	// devices until it expires.
-	if signedIn.Replaced != nil {
-		if err = r.service.SignOutSession(ctx, r.profile, signedIn.Replaced); err != nil {
-			fmt.Fprintln(r.errOut(), "hep: warning: could not sign out the earlier sign-in, which ends after 7 days "+
-				"unused: "+err.Error())
-		}
-	}
-
-	return signedIn, nil
-}
-
-// ---------------------------------------------------------------- login
-
-type loginReport struct {
-	Env             string `json:"env"`
-	Subject         string `json:"subject"`
-	Email           string `json:"email,omitempty"`
-	Workspace       string `json:"workspace,omitempty"`
-	AccessExpiresAt string `json:"access_expires_at"`
-	Storage         string `json:"storage"`
-}
-
-func gatewayLoginCommand(env *Env) *cobra.Command {
-	var (
-		envName   string
-		allowFile bool
-	)
-
-	command := &cobra.Command{
-		Use:   "login",
-		Short: "Sign hep in to hepos Gateway for Claude Code (and Codex before 0.166)",
-		Long: "Runs the device sign-in: open the address shown, confirm the code and pick the workspace. hep keeps " +
-			"the sign-in in the OS credential store and hands short-lived access tokens to the harnesses that " +
-			"run `hep gateway token`. omp, Pi, OpenCode and Codex 0.166 and later sign in themselves.",
-		RunE: func(cmd *cobra.Command, _ []string) error {
-			run, err := newGatewayRun(env, cmd, envName)
-			if err != nil {
-				return err
-			}
-
-			signedIn, err := run.signIn(cmd.Context(), allowFile)
-			if err != nil {
-				return err
-			}
-
-			session, location := signedIn.Session, signedIn.Location
-
-			report := loginReport{
-				Env: run.profile.Name, Subject: session.Subject, Email: session.Email, Workspace: session.Workspace,
-				AccessExpiresAt: timestamp(session.AccessExpiresAt), Storage: string(location),
-			}
-
-			if jsonOutput(cmd) {
-				return printJSON(cmd, report)
-			}
-
-			fmt.Fprintf(run.out(), "Signed in to %s as %s%s.\n", run.profile.Display, session.Who(),
-				workspaceSuffix(session.Workspace))
-
-			return nil
-		},
-	}
-
-	command.Flags().StringVar(&envName, "env", gateway.DefaultEnv, "hepos environment: qa or prod")
-	command.Flags().BoolVar(&allowFile, "allow-file-storage", false,
-		"Without an OS credential store, keep the sign-in in a private mode-0600 file")
-
-	return command
 }
 
 func workspaceSuffix(workspace string) string {
@@ -294,75 +165,6 @@ func timestamp(t time.Time) string {
 	}
 
 	return t.UTC().Format(time.RFC3339)
-}
-
-// ---------------------------------------------------------------- logout
-
-func gatewayLogoutCommand(env *Env) *cobra.Command {
-	var envName string
-
-	command := &cobra.Command{
-		Use:   "logout",
-		Short: "Sign hep out of hepos Gateway and delete its stored sign-in",
-		RunE: func(cmd *cobra.Command, _ []string) error {
-			run, err := newGatewayRun(env, cmd, envName)
-			if err != nil {
-				return err
-			}
-
-			signedIn, err := run.service.SignOut(cmd.Context(), run.profile)
-			if err != nil {
-				return err
-			}
-
-			users, err := run.hepSessionUsers(nil)
-			if err != nil {
-				return err
-			}
-
-			if jsonOutput(cmd) {
-				return printJSON(cmd, map[string]any{"env": run.profile.Name, "signed_out": signedIn, "used_by": users})
-			}
-
-			if !signedIn {
-				fmt.Fprintf(run.out(), "Not signed in to %s.\n", run.profile.Display)
-
-				return nil
-			}
-
-			fmt.Fprintf(run.out(), "Signed out of %s.\n", run.profile.Display)
-
-			if len(users) > 0 {
-				fmt.Fprintf(run.out(), "%s will ask for a sign-in until you run `hep gateway login --env %s`.\n",
-					strings.Join(users, " and "), run.profile.Name)
-			}
-
-			return nil
-		},
-	}
-
-	command.Flags().StringVar(&envName, "env", gateway.DefaultEnv, "hepos environment: qa or prod")
-
-	return command
-}
-
-// hepSessionUsers names the installs of the environment, outside the
-// harness IDs in leaving, that run on hep's session.
-func (r *gatewayRun) hepSessionUsers(leaving []string) ([]string, error) {
-	installs, err := r.service.Installed(gateway.ProductGateway, r.profile)
-	if err != nil {
-		return nil, err
-	}
-
-	var users []string
-
-	for _, install := range installs {
-		if install.SignIn == gateway.SignInHep && !slices.Contains(leaving, install.Harness) {
-			users = append(users, harnessName(install.Harness))
-		}
-	}
-
-	return users, nil
 }
 
 func harnessName(id string) string {
@@ -385,6 +187,9 @@ type logoutReport struct {
 	Harnesses []harnessLogout `json:"harnesses,omitempty"`
 	// KeyDeleted is whether the key-mode key was deleted.
 	KeyDeleted bool `json:"key_deleted"`
+	// PendingRevoke: earlier, replaced sign-ins the issuer did not confirm
+	// revoking; hep keeps them and tries again.
+	PendingRevoke bool `json:"pending_revoke,omitempty"`
 }
 
 // harnessLogout is one harness's own stored sign-in: signed out by hep, or
@@ -439,16 +244,16 @@ func (r *gatewayRun) signOutHarnesses(
 	return keep, errors.Join(errs...)
 }
 
-// signOutHep signs hep's own sign-in out once no install outside removed
-// uses it. When the issuer does not confirm, the sign-in stays for
-// `hep gateway logout`.
+// signOutHep signs hep's own sign-in out once no install of any product
+// outside removed uses it. When the issuer does not confirm, the sign-in
+// stays for `hep logout`.
 func (r *gatewayRun) signOutHep(ctx context.Context, removed []*gateway.Install, report *logoutReport) error {
-	leaving := make([]string, 0, len(removed))
+	leaving := make(map[string][]string, 1)
 	for _, install := range removed {
-		leaving = append(leaving, install.Harness)
+		leaving[install.Product] = append(leaving[install.Product], install.Harness)
 	}
 
-	users, err := r.hepSessionUsers(leaving)
+	users, err := r.signInUsers(leaving)
 	if err != nil {
 		return err
 	}
@@ -462,6 +267,13 @@ func (r *gatewayRun) signOutHep(ctx context.Context, removed []*gateway.Install,
 	signedIn, err := r.service.SignOut(ctx, r.profile)
 
 	switch {
+	case errors.Is(err, gateway.ErrPendingRevoke):
+		// The sign-in is revoked and deleted; only earlier ones are left.
+		report.PendingRevoke = true
+
+		if signedIn {
+			report.Session = "signed_out"
+		}
 	case errors.Is(err, credentials.ErrUnavailable):
 		// No sign-in in hep's file; one in the keyring cannot be reached.
 		report.Session = "unreachable"
@@ -469,7 +281,7 @@ func (r *gatewayRun) signOutHep(ctx context.Context, removed []*gateway.Install,
 		report.Session = "revoke_failed"
 
 		return exit.New(exit.Failure, "the issuer did not confirm hep's sign-out; hep kept its sign-in: run "+
-			"`hep gateway logout --env "+r.profile.Name+"` later")
+			"`hep logout --env "+r.profile.Name+"` later")
 	case err != nil:
 		return err
 	case signedIn:
@@ -477,6 +289,34 @@ func (r *gatewayRun) signOutHep(ctx context.Context, removed []*gateway.Install,
 	}
 
 	return nil
+}
+
+// logoutProduct is uninstall --logout of a product hep reaches with its own
+// key or hep's sign-in (hepm, the Registry), once removed went: the key is
+// deleted when there is one, or when a key-mode install went (its key may
+// sit in an unreachable keyring), unless keepKey (a key-mode install of the
+// product is still recorded), and whether it was is returned. Its failure
+// does not keep hep's sign-in, which goes once no remaining install of any
+// product uses it.
+func (r *gatewayRun) logoutProduct(ctx context.Context, removed []*gateway.Install, keepKey bool) (
+	bool, *logoutReport, error,
+) {
+	_, _, loadErr := r.service.Store.Load(r.key.credential)
+	keyInstall := slices.ContainsFunc(removed, func(i *gateway.Install) bool { return i.Auth == gateway.AuthKey })
+
+	var keyErr error
+
+	deleted := false
+
+	if !keepKey && (loadErr == nil || keyInstall) {
+		keyErr = r.service.Store.Delete(r.key.credential)
+		deleted = loadErr == nil && keyErr == nil
+	}
+
+	report := &logoutReport{Session: "none"}
+	signOutErr := r.signOutHep(ctx, removed, report)
+
+	return deleted, report, errors.Join(keyErr, signOutErr)
 }
 
 // signOutHarness signs install's harness out of its own store, or says how.
@@ -656,15 +496,20 @@ func (r *gatewayRun) printLogout(report *logoutReport) {
 
 	switch report.Session {
 	case "signed_out":
-		fmt.Fprintf(w, "Signed hep out of %s.\n", r.profile.Display)
+		fmt.Fprintf(w, "Signed hep out of %s.\n", heposName(r.profile))
 	case "kept":
 		fmt.Fprintf(w, "Kept hep's sign-in: %s still use it.\n", strings.Join(report.KeptFor, " and "))
 	case "revoke_failed":
-		fmt.Fprintf(w, "The issuer did not confirm hep's sign-out; hep kept its sign-in. Run `hep gateway logout "+
+		fmt.Fprintf(w, "The issuer did not confirm hep's sign-out; hep kept its sign-in. Run `hep logout "+
 			"--env %s` later.\n", r.profile.Name)
 	case "unreachable":
-		fmt.Fprintf(w, "Could not reach the OS credential store to sign hep out; run `hep gateway logout --env %s` "+
+		fmt.Fprintf(w, "Could not reach the OS credential store to sign hep out; run `hep logout --env %s` "+
 			"once it is available.\n", r.profile.Name)
+	}
+
+	if report.PendingRevoke {
+		fmt.Fprintf(w, "The issuer did not confirm signing out earlier hep sign-ins; hep keeps them and tries "+
+			"again at the next `hep login` or `hep logout --env %s`.\n", r.profile.Name)
 	}
 
 	if report.KeyDeleted {
@@ -740,8 +585,8 @@ type sessionStatus struct {
 	SignedIn        bool          `json:"signed_in"`
 }
 
-// sessionStatus reads hep's session and, when installs use it (check),
-// lists the models with it.
+// sessionStatus reads hep's sign-in and, when installs use it (check),
+// lists the models with a hepos Gateway token from it.
 func (r *gatewayRun) sessionStatus(ctx context.Context, check bool) *sessionStatus {
 	status := &sessionStatus{}
 
@@ -765,20 +610,22 @@ func (r *gatewayRun) sessionStatus(ctx context.Context, check bool) *sessionStat
 	if check {
 		status.Models = &modelsStatus{Live: true, CheckedAt: timestamp(r.service.Now())}
 
-		fresh, err := r.service.AccessToken(ctx, r.profile)
+		minted, err := r.service.Mint(ctx, r.profile, gateway.AudienceGateway, "", "")
 		if exit.CodeOf(err) == exit.Auth {
-			// Ended, from another issuer, or about to end: not signed in.
+			// Ended, from another issuer, not granting the Gateway, or about
+			// to end: not signed in for the Gateway.
 			return &sessionStatus{Error: err.Error()}
 		}
 
 		if err == nil {
-			session = fresh
+			session = minted.Session
+			status.AccessExpiresAt = timestamp(minted.Access.ExpiresAt)
 
 			var models []gateway.Model
 
-			models, _, err = gateway.FetchModels(ctx, r.service.HTTP, r.profile, []byte(session.AccessToken), "hep-cli")
+			models, _, err = gateway.FetchModels(ctx, r.service.HTTP, r.profile, []byte(minted.Access.Token), "hep-cli")
 			if exit.CodeOf(err) == exit.Auth {
-				err = errors.New(r.profile.Gateway + " refused hep's sign-in; run `hep gateway login --env " +
+				err = errors.New(r.profile.Gateway + " refused hep's sign-in; run `hep login --env " +
 					r.profile.Name + "`")
 			}
 
@@ -792,7 +639,7 @@ func (r *gatewayRun) sessionStatus(ctx context.Context, check bool) *sessionStat
 
 	status.SignedIn, status.Storage = true, string(location)
 	status.Subject, status.Email, status.Workspace = session.Subject, session.Email, session.Workspace
-	status.AccessExpiresAt, status.SignedInAt = timestamp(session.AccessExpiresAt), timestamp(session.SignedInAt)
+	status.SignedInAt = timestamp(session.SignedInAt)
 
 	return status
 }
@@ -810,7 +657,7 @@ func (r *gatewayRun) signInOf(install *gateway.Install, session *sessionStatus) 
 			Error: session.Error,
 		}
 		if !session.SignedIn {
-			status.How = "hep gateway login --env " + r.profile.Name
+			status.How = "hep login --env " + r.profile.Name
 		}
 
 		return status
@@ -931,14 +778,14 @@ func first(values ...string) string {
 
 // ---------------------------------------------------------------- token
 
-// loginToken writes a fresh access token from hep's session.
+// loginToken writes a fresh hepos Gateway access token from hep's sign-in.
 func (r *gatewayRun) loginToken(ctx context.Context) error {
-	session, err := r.service.AccessToken(ctx, r.profile)
+	minted, err := r.service.Mint(ctx, r.profile, gateway.AudienceGateway, "", "")
 	if err != nil {
 		return err
 	}
 
-	_, err = r.out().Write([]byte(session.AccessToken))
+	_, err = r.out().Write([]byte(minted.Access.Token))
 
 	return err
 }

@@ -30,9 +30,11 @@ func TestGatewayRefreshSurvivesLostAnswer(t *testing.T) {
 	f.issuer.dropRefresh.Store(1)
 	f.shift(14 * time.Minute)
 
+	refreshes := f.issuer.refreshes.Load()
+
 	token, stderr, code := f.run("", "gateway", "token", "--harness", "claude-code", "--auth", "login")
-	if code != 0 || !f.issuer.validAccess("Bearer "+token) || f.issuer.refreshes.Load() != 2 ||
-		!strings.Contains(f.session(), f.issuer.refreshToken()) {
+	if code != 0 || !f.issuer.validAccess("Bearer "+token, gatewayAudience) ||
+		f.issuer.refreshes.Load() != refreshes+2 || !strings.Contains(f.session(), f.issuer.refreshToken()) {
 		t.Fatalf("token after a lost answer = %d, %q (refreshes %d)", code, stderr, f.issuer.refreshes.Load())
 	}
 
@@ -57,7 +59,7 @@ func TestGatewayUninstallLogoutIssuerDown(t *testing.T) {
 	f.issuer.revokeStatus.Store(503)
 
 	stdout, stderr, code := f.run("", "uninstall", "gateway", "--yes", "--logout")
-	if code != int(exit.Failure) || !strings.Contains(stdout+stderr, "hep gateway logout --env qa") {
+	if code != int(exit.Failure) || !strings.Contains(stdout+stderr, "hep logout --env qa") {
 		t.Fatalf("uninstall --logout with the issuer down = %d, %q, %q", code, stdout, stderr)
 	}
 
@@ -69,7 +71,7 @@ func TestGatewayUninstallLogoutIssuerDown(t *testing.T) {
 
 	f.issuer.revokeStatus.Store(0)
 
-	if stdout = f.mustRun("", "gateway", "logout"); !strings.Contains(stdout, "Signed out") || f.session() != "" {
+	if stdout = f.mustRun("", "logout"); !strings.Contains(stdout, "Signed hep out") || f.session() != "" {
 		t.Fatalf("logout afterwards = %q", stdout)
 	}
 }
@@ -101,7 +103,7 @@ func TestGatewaySanitizesIssuerText(t *testing.T) {
 	code := "AB\x1b[2J"
 	g.issuer.userCode.Store(&code)
 
-	_, stderr, exitCode := g.run("", "gateway", "login")
+	_, stderr, exitCode := g.run("", "login")
 	if exitCode == 0 || strings.Contains(stderr, "\x1b") || g.issuer.polls.Load() != 0 {
 		t.Fatalf("login with a bad user code = %d, %q", exitCode, stderr)
 	}
@@ -116,7 +118,7 @@ func TestGatewayLoginRefusesForeignVerificationPage(t *testing.T) {
 	evil := "https://evil.example"
 	f.issuer.verifyBase.Store(&evil)
 
-	_, stderr, code := f.run("", "gateway", "login")
+	_, stderr, code := f.run("", "login")
 	if code == 0 || strings.Contains(stderr, "evil.example") || f.issuer.polls.Load() != 0 {
 		t.Fatalf("login with a foreign approval page = %d, %q", code, stderr)
 	}
@@ -131,13 +133,16 @@ func TestGatewayTokenRefusesOtherIssuer(t *testing.T) {
 	f.login()
 	f.mustRun("", "install", "gateway", "--yes", "--harness", "claude-code")
 
-	name := credentials.Service + "/gateway-qa-session"
+	name := credentials.Service + "/session-qa"
 	f.ring.secrets[name] = strings.Replace(f.ring.secrets[name], `"issuer":"`+f.gateway.URL,
 		`"issuer":"https://other.example`, 1)
 	f.shift(14 * time.Minute)
 
+	refreshes := f.issuer.refreshes.Load()
+
 	_, stderr, code := f.run("", "gateway", "token", "--harness", "claude-code", "--auth", "login")
-	if code != int(exit.Auth) || !strings.Contains(stderr, "sign in again") || f.issuer.refreshes.Load() != 0 {
+	if code != int(exit.Auth) || !strings.Contains(stderr, "sign in again") ||
+		f.issuer.refreshes.Load() != refreshes {
 		t.Fatalf("token from another issuer's sign-in = %d, %q", code, stderr)
 	}
 }
@@ -340,7 +345,7 @@ func TestGatewaySignInRevokedOnLockError(t *testing.T) {
 		t.Fatal(err)
 	}
 
-	if _, _, code := f.run("", "gateway", "login"); code == 0 || f.issuer.revokes.Load() != 1 ||
+	if _, _, code := f.run("", "login"); code == 0 || f.issuer.revokes.Load() != 1 ||
 		f.issuer.revokeForm.Load().Get("token") != f.issuer.refreshToken() {
 		t.Fatalf("login with a broken lock = %d, revokes %d", code, f.issuer.revokes.Load())
 	}

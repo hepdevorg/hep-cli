@@ -1,15 +1,9 @@
 package cli_test
 
 import (
-	"encoding/base64"
-	"net/http"
-	"net/url"
 	"os"
 	"path/filepath"
-	"slices"
-	"strconv"
 	"strings"
-	"sync/atomic"
 	"testing"
 	"time"
 
@@ -18,290 +12,7 @@ import (
 	"github.com/hepdevorg/hep-cli/harness"
 	"github.com/hepdevorg/hep-cli/internal/credentials"
 	"github.com/hepdevorg/hep-cli/internal/exit"
-	"github.com/hepdevorg/hep-cli/internal/gateway"
 )
-
-// fakeIssuer is the hepaccount customer issuer on the fixture gateway's
-// origin: discovery, the device grant, rotating refresh tokens and
-// revocation. Access tokens are unsigned JWTs carrying the display claims.
-type fakeIssuer struct {
-	t    *testing.T
-	base string
-	// pending is how many device polls answer authorization_pending first.
-	pending atomic.Int64
-	polls   atomic.Int64
-	// deny answers the device grant with access_denied.
-	deny atomic.Bool
-	// ttl is the access token lifetime in seconds (900 when zero).
-	ttl atomic.Int64
-	// offset moves the issuer's clock (nanoseconds), with the fixture's.
-	offset atomic.Int64
-	// issued numbers the tokens; current is the refresh token still valid,
-	// previous the one it replaced and answer what that refresh returned
-	// (the 30-second reuse grace returns it again).
-	issued, current, previous atomic.Int64
-	answer                    atomic.Pointer[map[string]any]
-	ended                     atomic.Bool
-	// dropRefresh is how many refresh answers to lose after rotating.
-	dropRefresh atomic.Int64
-	// revokeStatus, when set, is the revocation endpoint's answer.
-	revokeStatus atomic.Int64
-	// verifyBase, userCode and subject replace what the issuer hands out.
-	verifyBase, userCode, subject atomic.Pointer[string]
-	// The last form posted to each endpoint.
-	deviceForm, refreshForm, revokeForm atomic.Pointer[url.Values]
-	refreshes, revokes                  atomic.Int64
-}
-
-const (
-	issuerSubject   = "user_01"
-	issuerEmail     = "dev@example.test"
-	issuerWorkspace = "ws_01"
-	userCode        = "ABCD-EFGH"
-)
-
-func (i *fakeIssuer) clock() time.Time { return time.Now().Add(time.Duration(i.offset.Load())) }
-
-func or(value *string, fallback string) string {
-	if value != nil {
-		return *value
-	}
-
-	return fallback
-}
-
-// serve answers the issuer's routes; false for any other path.
-func (i *fakeIssuer) serve(w http.ResponseWriter, r *http.Request) bool {
-	switch r.URL.Path {
-	case "/.well-known/openid-configuration":
-		i.json(w, http.StatusOK, map[string]any{
-			"issuer":                        i.base,
-			"authorization_endpoint":        i.base + "/oauth/authorize",
-			"token_endpoint":                i.base + "/oauth/token",
-			"device_authorization_endpoint": i.base + "/oauth/device_authorization",
-			"revocation_endpoint":           i.base + "/oauth/revoke",
-		})
-	case "/oauth/device_authorization":
-		form := i.form(r)
-		i.deviceForm.Store(&form)
-
-		code, verify := or(i.userCode.Load(), userCode), or(i.verifyBase.Load(), i.base)
-		i.json(w, http.StatusOK, map[string]any{
-			"device_code": "dc-1", "user_code": code, "verification_uri": verify + "/device",
-			"verification_uri_complete": verify + "/device?user_code=" + code, "expires_in": 600, "interval": 1,
-		})
-	case "/oauth/token":
-		i.token(w, i.form(r))
-	case "/oauth/revoke":
-		form := i.form(r)
-		i.revokeForm.Store(&form)
-		i.revokes.Add(1)
-
-		if status := i.revokeStatus.Load(); status != 0 {
-			w.WriteHeader(int(status))
-
-			return true
-		}
-
-		if form.Get("token") == "rt-"+strconv.FormatInt(i.current.Load(), 10) {
-			i.ended.Store(true)
-		}
-
-		i.json(w, http.StatusOK, map[string]any{})
-	default:
-		return false
-	}
-
-	return true
-}
-
-func (i *fakeIssuer) token(w http.ResponseWriter, form url.Values) {
-	switch form.Get("grant_type") {
-	case "urn:ietf:params:oauth:grant-type:device_code":
-		switch {
-		case i.deny.Load():
-			i.json(w, http.StatusBadRequest, map[string]any{"error": "access_denied"})
-		case i.polls.Add(1) <= i.pending.Load():
-			i.json(w, http.StatusBadRequest, map[string]any{"error": "authorization_pending"})
-		default:
-			i.ended.Store(false)
-			i.json(w, http.StatusOK, i.mint(form.Get("client_id")))
-		}
-	case "refresh_token":
-		i.refreshForm.Store(&form)
-		i.refreshes.Add(1)
-
-		presented := form.Get("refresh_token")
-		answer := i.answer.Load()
-
-		switch {
-		case i.ended.Load():
-			i.json(w, http.StatusBadRequest, map[string]any{"error": "invalid_grant"})
-		case presented == "rt-"+strconv.FormatInt(i.current.Load(), 10):
-			i.previous.Store(i.current.Load())
-			fresh := i.mint(form.Get("client_id"))
-			i.answer.Store(&fresh)
-			i.send(w, fresh)
-		case answer != nil && presented == "rt-"+strconv.FormatInt(i.previous.Load(), 10):
-			// The reuse grace: the successor again.
-			i.send(w, *answer)
-		default:
-			// Replaying a rotated token ends the sign-in.
-			i.ended.Store(true)
-			i.json(w, http.StatusBadRequest, map[string]any{"error": "invalid_grant"})
-		}
-	default:
-		i.json(w, http.StatusBadRequest, map[string]any{"error": "unsupported_grant_type"})
-	}
-}
-
-// send answers a refresh, or loses the answer (dropRefresh).
-func (i *fakeIssuer) send(w http.ResponseWriter, answer map[string]any) {
-	if i.dropRefresh.Add(-1) >= 0 {
-		hijacker, ok := w.(http.Hijacker)
-		if !ok {
-			i.t.Error("the test server cannot drop an answer")
-
-			return
-		}
-
-		conn, _, err := hijacker.Hijack()
-		if err != nil {
-			i.t.Error(err)
-
-			return
-		}
-
-		if err = conn.Close(); err != nil {
-			i.t.Error(err)
-		}
-
-		return
-	}
-
-	i.json(w, http.StatusOK, answer)
-}
-
-// mint issues the next access and refresh tokens.
-func (i *fakeIssuer) mint(client string) map[string]any {
-	n := i.issued.Add(1)
-	i.current.Store(n)
-
-	ttl := i.ttl.Load()
-	if ttl == 0 {
-		ttl = 900
-	}
-
-	return map[string]any{
-		"access_token": accessToken(client, or(i.subject.Load(), issuerSubject),
-			i.clock().Add(time.Duration(ttl)*time.Second), n),
-		"token_type": "Bearer", "expires_in": ttl, "refresh_token": "rt-" + strconv.FormatInt(n, 10),
-	}
-}
-
-func accessToken(client, subject string, exp time.Time, n int64) string {
-	payload, err := sonic.Marshal(map[string]any{
-		"sub": subject, "email": issuerEmail, "wid": issuerWorkspace, "sid": "hs_01", "client_id": client,
-		"aud": "hepg-data", "exp": exp.Unix(),
-	})
-	if err != nil {
-		panic(err)
-	}
-
-	encode := base64.RawURLEncoding.EncodeToString
-
-	return encode([]byte(`{"alg":"none","typ":"at+jwt"}`)) + "." + encode(payload) + ".sig" + strconv.FormatInt(n, 10)
-}
-
-// validAccess reports whether auth is a Bearer access token this issuer
-// issued that has not expired and whose session was not revoked.
-func (i *fakeIssuer) validAccess(auth string) bool {
-	token, ok := strings.CutPrefix(auth, "Bearer ")
-	if !ok || i.ended.Load() {
-		return false
-	}
-
-	parts := strings.Split(token, ".")
-	if len(parts) != 3 {
-		return false
-	}
-
-	body, err := base64.RawURLEncoding.DecodeString(parts[1])
-
-	var claims struct {
-		Exp int64 `json:"exp"`
-	}
-
-	return err == nil && sonic.Unmarshal(body, &claims) == nil && claims.Exp > i.clock().Unix()
-}
-
-// refreshToken is the refresh token the issuer accepts now.
-func (i *fakeIssuer) refreshToken() string { return "rt-" + strconv.FormatInt(i.current.Load(), 10) }
-
-func (i *fakeIssuer) form(r *http.Request) url.Values {
-	if err := r.ParseForm(); err != nil {
-		i.t.Error(err)
-	}
-
-	return r.PostForm
-}
-
-func (i *fakeIssuer) json(w http.ResponseWriter, status int, value any) {
-	body, err := sonic.Marshal(value)
-	if err != nil {
-		i.t.Error(err)
-	}
-
-	w.Header().Set("Content-Type", "application/json")
-	w.WriteHeader(status)
-
-	if _, err = w.Write(body); err != nil {
-		i.t.Error(err)
-	}
-}
-
-// session is hep's stored session for qa, "" when none.
-func (f *fixture) session() string { return f.ring.secrets[credentials.Service+"/gateway-qa-session"] }
-
-// shift moves the clock of hep and of the issuer by d from now.
-func (f *fixture) shift(d time.Duration) {
-	f.now = func() time.Time { return time.Now().Add(d) }
-	f.issuer.offset.Store(int64(d))
-}
-
-// statusFile is the status file (relative to home) of harness's extension
-// installed in dir (relative to home).
-func (f *fixture) statusFile(harness, dir string) string {
-	path := gateway.StatusFile(f.path(".config/hep"), gateway.Profile{Name: "qa"}, harness, f.path(dir))
-
-	return strings.TrimPrefix(path, f.home+"/")
-}
-
-// ranMatching reports whether one harness command hep ran contains every
-// fragment.
-func (f *fixture) ranMatching(fragments ...string) bool {
-	return slices.ContainsFunc(*f.ran, func(command string) bool {
-		for _, fragment := range fragments {
-			if !strings.Contains(command, fragment) {
-				return false
-			}
-		}
-
-		return true
-	})
-}
-
-// login runs `hep gateway login` and requires it to succeed.
-func (f *fixture) login(args ...string) (stdout, stderr string) {
-	f.t.Helper()
-
-	stdout, stderr, code := f.run("", append([]string{"gateway", "login"}, args...)...)
-	if code != 0 {
-		f.t.Fatalf("login = %d, %q, %q", code, stdout, stderr)
-	}
-
-	return stdout, stderr
-}
 
 // TestGatewayLoginIsTheDefault installs every harness without --auth: each
 // gets its login-mode configuration and nothing of key mode, and no key is
@@ -374,6 +85,9 @@ func TestGatewayLoginIsTheDefault(t *testing.T) {
 
 		after := f.snapshot()
 		delete(after, ".config/hep/gateway/install.json")
+		// hep's sign-in stays (no --logout), and with it the non-secret marker that it is
+		// in the OS credential store.
+		delete(after, ".config/hep/credentials/session-qa.keyring")
 		assertSame(t, before, after, "uninstall")
 
 		for _, rel := range []string{
@@ -544,134 +258,6 @@ func TestGatewayCodexFileStore(t *testing.T) {
 	}
 }
 
-// TestGatewayLoginDeviceGrant: `hep gateway login` runs the device grant
-// as hep-gateway, shows the code on stderr, and stores the session.
-func TestGatewayLoginDeviceGrant(t *testing.T) {
-	t.Parallel()
-
-	f := newFixture(t)
-	f.issuer.pending.Store(2)
-
-	stdout, stderr := f.login()
-
-	if !strings.Contains(stderr, userCode) || !strings.Contains(stderr, f.gateway.URL+"/device?user_code="+userCode) {
-		t.Fatalf("login did not show the code: %q", stderr)
-	}
-
-	if !strings.Contains(stdout, issuerEmail) || !strings.Contains(stdout, issuerWorkspace) {
-		t.Fatalf("login did not say who signed in: %q", stdout)
-	}
-
-	form := *f.issuer.deviceForm.Load()
-	for name, want := range map[string]string{
-		"client_id": "hep-gateway", "scope": "openid profile email", "resource": "hepg-data",
-		"hep_device_name": "devbox",
-	} {
-		if form.Get(name) != want {
-			t.Fatalf("device authorization %s = %q, want %q", name, form.Get(name), want)
-		}
-	}
-
-	if f.issuer.polls.Load() != 3 {
-		t.Fatalf("polled %d times", f.issuer.polls.Load())
-	}
-
-	session := f.session()
-	if !strings.Contains(session, f.issuer.refreshToken()) || strings.Contains(stdout+stderr, "rt-") {
-		t.Fatal("the session was not stored, or its token was printed")
-	}
-
-	// --json says the same, without tokens.
-	stdout, _, code := f.run("", "gateway", "login", "--json")
-
-	var report struct {
-		Subject   string `json:"subject"`
-		Email     string `json:"email"`
-		Workspace string `json:"workspace"`
-		Storage   string `json:"storage"`
-	}
-
-	if code != 0 || sonic.Unmarshal([]byte(stdout), &report) != nil || report.Subject != issuerSubject ||
-		report.Workspace != issuerWorkspace || report.Storage != "keyring" || strings.Contains(stdout, "rt-") {
-		t.Fatalf("login --json = %d, %q", code, stdout)
-	}
-
-	// The replaced sign-in is signed out.
-	if f.issuer.revokes.Load() != 1 {
-		t.Fatalf("the earlier sign-in was not revoked (%d)", f.issuer.revokes.Load())
-	}
-}
-
-// TestGatewayLoginNeedsStorageFirst: without an OS keyring, login refuses
-// before the person approves a sign-in hep could not keep; with
-// --allow-file-storage it keeps it in a private file.
-func TestGatewayLoginNeedsStorageFirst(t *testing.T) {
-	t.Parallel()
-
-	f := newFixture(t)
-	f.keyringDown = true
-
-	_, stderr, code := f.run("", "gateway", "login")
-	if code != int(exit.Blocked) || !strings.Contains(stderr, "--allow-file-storage") ||
-		f.issuer.deviceForm.Load() != nil {
-		t.Fatalf("login without storage = %d, %q", code, stderr)
-	}
-
-	f.login("--allow-file-storage")
-
-	stored := ".config/hep/credentials/gateway-qa-session.secret"
-
-	info, err := os.Stat(f.path(stored))
-	if err != nil || info.Mode().Perm() != 0o600 || !strings.Contains(f.read(stored), f.issuer.refreshToken()) {
-		t.Fatalf("the sign-in is not in a private file: %v", err)
-	}
-
-	// The helper refreshes it in the file.
-	f.mustRun("", "install", "gateway", "--yes", "--harness", "claude-code")
-	f.shift(14 * time.Minute)
-
-	if token, _, code := f.run(
-		"",
-		"gateway",
-		"token",
-		"--harness",
-		"claude-code",
-		"--auth",
-		"login",
-	); code != 0 ||
-		token == "" ||
-		!strings.Contains(f.read(stored), f.issuer.refreshToken()) {
-		t.Fatalf("token from the file = %d", code)
-	}
-}
-
-// TestGatewayLoginRefused: a refused or expired sign-in stores nothing.
-func TestGatewayLoginRefused(t *testing.T) {
-	t.Parallel()
-
-	f := newFixture(t)
-	f.issuer.deny.Store(true)
-
-	_, stderr, code := f.run("", "gateway", "login")
-	if code != int(exit.Auth) || !strings.Contains(stderr, "refused") || f.session() != "" {
-		t.Fatalf("refused login = %d, %q", code, stderr)
-	}
-}
-
-// TestGatewayLoginRefusesForeignEndpoints: discovery naming an endpoint on
-// another origin is refused before anything is posted.
-func TestGatewayLoginRefusesForeignEndpoints(t *testing.T) {
-	t.Parallel()
-
-	f := newFixture(t)
-	f.issuer.base = "https://evil.example"
-
-	_, stderr, code := f.run("", "gateway", "login")
-	if code == 0 || !strings.Contains(stderr, "another origin") || f.issuer.deviceForm.Load() != nil {
-		t.Fatalf("login = %d, %q", code, stderr)
-	}
-}
-
 // TestGatewayTokenInLoginMode: the helper of a login-mode install prints an
 // access token, reusing it while more than 11 minutes remain and
 // refreshing it (rotating the stored refresh token first) otherwise.
@@ -683,15 +269,17 @@ func TestGatewayTokenInLoginMode(t *testing.T) {
 	f.mustRun("", "install", "gateway", "--yes", "--harness", "claude-code")
 
 	first, _, code := f.run("", "gateway", "token", "--harness", "claude-code", "--auth", "login")
-	if code != 0 || !f.issuer.validAccess("Bearer "+first) || strings.Contains(first, "\n") {
+	if code != 0 || !f.issuer.validAccess("Bearer "+first, gatewayAudience) || strings.Contains(first, "\n") {
 		t.Fatalf("token = %d, %q", code, first)
 	}
 
 	// Three minutes later 12 remain, more than a helper caches it for: reuse.
 	f.shift(3 * time.Minute)
 
+	refreshes := f.issuer.refreshes.Load()
+
 	again, _, _ := f.run("", "gateway", "token", "--harness", "claude-code", "--auth", "login")
-	if again != first || f.issuer.refreshes.Load() != 0 {
+	if again != first || f.issuer.refreshes.Load() != refreshes {
 		t.Fatal("a fresh access token was not reused")
 	}
 
@@ -711,7 +299,7 @@ func TestGatewayTokenInLoginMode(t *testing.T) {
 		"login",
 	); code != 0 ||
 		token == first ||
-		f.issuer.refreshes.Load() != 1 {
+		f.issuer.refreshes.Load() != refreshes+1 {
 		t.Fatalf("a token expiring within the helpers' cache time was handed out again (%d)", code)
 	}
 
@@ -725,12 +313,12 @@ func TestGatewayTokenInLoginMode(t *testing.T) {
 	old = f.issuer.refreshToken()
 
 	refreshed, _, code := f.run("", "gateway", "token", "--harness", "claude-code", "--auth", "login")
-	if code != 0 || refreshed == first || !f.issuer.validAccess("Bearer "+refreshed) {
+	if code != 0 || refreshed == first || !f.issuer.validAccess("Bearer "+refreshed, gatewayAudience) {
 		t.Fatalf("refresh = %d", code)
 	}
 
 	form := *f.issuer.refreshForm.Load()
-	if form.Get("client_id") != "hep-gateway" || form.Get("resource") != "hepg-data" ||
+	if form.Get("client_id") != "hep" || form.Get("resource") != "hepg-data" ||
 		form.Get("refresh_token") != old {
 		t.Fatalf("refresh form = %v", form)
 	}
@@ -751,7 +339,7 @@ func TestGatewayTokenInLoginMode(t *testing.T) {
 	f.shift(time.Hour)
 
 	_, stderr, code := f.run("", "gateway", "token", "--harness", "claude-code", "--auth", "login")
-	if code != int(exit.Auth) || !strings.Contains(stderr, "hep gateway login --env qa") {
+	if code != int(exit.Auth) || !strings.Contains(stderr, "hep login --env qa") || f.session() != "" {
 		t.Fatalf("token after the sign-in ended = %d, %q", code, stderr)
 	}
 }
@@ -781,7 +369,7 @@ func TestGatewayInstallLoginWithoutSession(t *testing.T) {
 	f := newFixture(t)
 
 	_, stderr, code := f.run("", "install", "gateway", "--yes", "--harness", "claude-code")
-	if code != 0 || !strings.Contains(stderr, "hep gateway login --env qa") || f.session() != "" {
+	if code != 0 || !strings.Contains(stderr, "hep login --env qa") || f.session() != "" {
 		t.Fatalf("install without a terminal = %d, %q", code, stderr)
 	}
 
@@ -804,32 +392,6 @@ func TestGatewayInstallLoginWithoutSession(t *testing.T) {
 
 	if !strings.Contains(stderr+h.mustRun("", "status"), "/login hep-qa") {
 		t.Fatal("nothing says how to sign in in omp and Pi")
-	}
-}
-
-// TestGatewayLogoutRevokes: logout revokes the refresh token at the issuer
-// and deletes the session.
-func TestGatewayLogoutRevokes(t *testing.T) {
-	t.Parallel()
-
-	f := newFixture(t)
-	f.login()
-
-	token := f.issuer.refreshToken()
-
-	stdout := f.mustRun("", "gateway", "logout")
-	if f.session() != "" || !strings.Contains(stdout, "Signed out") {
-		t.Fatalf("logout = %q", stdout)
-	}
-
-	form := *f.issuer.revokeForm.Load()
-	if form.Get("token") != token || form.Get("client_id") != "hep-gateway" ||
-		form.Get("token_type_hint") != "refresh_token" {
-		t.Fatalf("revoke form = %v", form)
-	}
-
-	if stdout = f.mustRun("", "gateway", "logout"); !strings.Contains(stdout, "Not signed in") {
-		t.Fatalf("second logout = %q", stdout)
 	}
 }
 
@@ -1112,7 +674,9 @@ func TestGatewayLoginConfigsHoldNoToken(t *testing.T) {
 		}
 	}
 
-	if entries, err := os.ReadDir(f.path(".config/hep/credentials")); err == nil && len(entries) > 0 {
+	// Only the non-secret marker that the sign-in is in the OS credential store.
+	if entries, err := os.ReadDir(f.path(".config/hep/credentials")); err != nil || len(entries) != 1 ||
+		entries[0].Name() != "session-qa.keyring" || f.read(".config/hep/credentials/session-qa.keyring") != "" {
 		t.Fatalf("hep wrote credential files with an OS keyring: %v", entries)
 	}
 

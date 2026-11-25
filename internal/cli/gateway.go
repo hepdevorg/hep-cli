@@ -50,18 +50,14 @@ const maxKey = 4 << 10
 func gatewayCommand(env *Env) *cobra.Command {
 	command := &cobra.Command{
 		Use:   "gateway",
-		Short: "Sign in to hepos Gateway and hand harnesses its tokens",
-		Long: "Sign hep in to hepos Gateway (login, logout) and print the credential harnesses read (token). " +
-			"`hep install gateway` installs hepos Gateway as a model provider in coding harnesses, " +
-			"`hep uninstall gateway` removes it, and `hep status` shows it.",
+		Short: "Hand hepos Gateway credentials to harnesses",
+		Long: "Print the credential harnesses read (token): an access token from hep's sign-in (`hep login`) or " +
+			"the stored key. `hep install gateway` installs hepos Gateway as a model provider in coding " +
+			"harnesses, `hep uninstall gateway` removes it, and `hep status` shows it.",
 		RunE: func(cmd *cobra.Command, _ []string) error { return cmd.Help() },
 	}
 
-	command.AddCommand(
-		gatewayTokenCommand(env),
-		gatewayLoginCommand(env),
-		gatewayLogoutCommand(env),
-	)
+	command.AddCommand(gatewayTokenCommand(env))
 
 	return command
 }
@@ -206,7 +202,7 @@ func gatewayInstallCommand(env *Env) *cobra.Command {
 		Long: "Writes each picked harness's provider configuration for hepos Gateway. Login mode (the " +
 			"default) installs the hepos extension into omp and Pi and the plugin into OpenCode, which sign in " +
 			"with /login or /connect; Codex 0.166 and later sign in natively; Claude Code (and older Codex) use " +
-			"`hep gateway token` with hep's own sign-in (`hep gateway login`). Key mode stores your hep-v1- key " +
+			"`hep gateway token` with hep's own sign-in (`hep login`). Key mode stores your hep-v1- key " +
 			"in the OS credential store; harnesses read it through `hep gateway token`, so no configuration file " +
 			"holds it (OpenCode, which cannot run a helper, reads a private mode-0600 file and needs " +
 			"--opencode-key-file). " +
@@ -248,18 +244,27 @@ func addInstallFlags(command *cobra.Command, flags *installFlags) {
 			"(required whenever hep writes that file)")
 }
 
-// check refuses invalid flag combinations before anything is asked.
-func (flags installFlags) check() error {
+// checkAuth refuses an unknown --auth, and a key flag outside key mode.
+func (flags installFlags) checkAuth() error {
 	if flags.auth != gateway.AuthKey && flags.auth != gateway.AuthLogin {
 		return exit.New(exit.Usage, "--auth must be key or login")
 	}
 
-	if flags.scope != gateway.ScopeUser && flags.scope != gateway.ScopeProject {
-		return exit.New(exit.Usage, "--scope must be user or project")
-	}
-
 	if flags.auth != gateway.AuthKey && (flags.keyStdin || flags.openCodeKeyFile) {
 		return exit.New(exit.Usage, "--key-stdin and --opencode-key-file need --auth key")
+	}
+
+	return nil
+}
+
+// check refuses invalid flag combinations before anything is asked.
+func (flags installFlags) check() error {
+	if err := flags.checkAuth(); err != nil {
+		return err
+	}
+
+	if flags.scope != gateway.ScopeUser && flags.scope != gateway.ScopeProject {
+		return exit.New(exit.Usage, "--scope must be user or project")
 	}
 
 	for _, name := range flags.harnesses {
@@ -1038,7 +1043,7 @@ func gatewayUninstallCommand(env *Env) *cobra.Command {
 				}
 			}
 
-			removed, err := run.removedInstalls(plan)
+			removed, err := run.removedInstalls(gateway.ProductGateway, plan)
 			if err != nil {
 				return err
 			}
@@ -1150,9 +1155,9 @@ func (r *gatewayRun) logout() error {
 	return r.service.Store.Delete(r.profile.CredentialName())
 }
 
-// removedInstalls are the install records plan removes.
-func (r *gatewayRun) removedInstalls(plan *gateway.UninstallPlan) ([]*gateway.Install, error) {
-	installs, err := r.service.Installed(gateway.ProductGateway, r.profile)
+// removedInstalls are the install records of product plan removes.
+func (r *gatewayRun) removedInstalls(product string, plan *gateway.UninstallPlan) ([]*gateway.Install, error) {
+	installs, err := r.service.Installed(product, r.profile)
 	if err != nil {
 		return nil, err
 	}
@@ -1402,7 +1407,7 @@ func gatewayTokenCommand(env *Env) *cobra.Command {
 		Short: "Print the gateway credential for a harness's key helper (never to a terminal)",
 		Long: "Harnesses run this as their credential helper; the configuration hep writes names the " +
 			"credential. With --auth login (Claude Code, Codex before 0.166) it prints a hepos access token from " +
-			"hep's sign-in (`hep gateway login`), refreshing it when 11 minutes or less remain; with --auth key " +
+			"hep's sign-in (`hep login`), refreshing it when 11 minutes or less remain; with --auth key " +
 			"(the default, as configurations before login mode were written) the stored key. It writes to " +
 			"stdout only when stdout is a pipe, never to a terminal.",
 		RunE: func(cmd *cobra.Command, _ []string) error {

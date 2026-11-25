@@ -12,6 +12,8 @@ import (
 	"sync/atomic"
 	"time"
 
+	"github.com/puzpuzpuz/xsync/v4"
+
 	"github.com/hepdevorg/hep-cli/internal/config"
 	"github.com/hepdevorg/hep-cli/internal/credentials"
 	"github.com/hepdevorg/hep-cli/internal/exit"
@@ -39,6 +41,8 @@ type Service struct {
 	Warn func(text string)
 	// locked is whether this process holds the gateway lock (Lock).
 	locked atomic.Bool
+	// markers are the OS credential store markers this process made durable.
+	markers atomic.Pointer[xsync.Map[string, struct{}]]
 }
 
 // loadManifest loads the manifest, warning when it set aside one of an
@@ -383,9 +387,15 @@ func (s *Service) Apply(plan *InstallPlan) (err error) {
 
 		gatewayLogin := plan.Request.Product == ProductGateway && plan.Request.Auth == AuthLogin
 
+		// Another product in login mode runs on hep's sign-in (`hep mcp
+		// serve`); the Gateway's harnesses may sign in themselves.
 		install.SignIn = ""
-		if gatewayLogin {
+
+		switch {
+		case gatewayLogin:
 			install.SignIn = LoginSignIn(harness.ID, harness.Version)
+		case plan.Request.Auth == AuthLogin:
+			install.SignIn = SignInHep
 		}
 
 		install.StoreEnv = nil
