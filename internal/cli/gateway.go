@@ -1,6 +1,7 @@
 package cli
 
 import (
+	"bufio"
 	"bytes"
 	"context"
 	"errors"
@@ -67,6 +68,26 @@ type gatewayRun struct {
 	cmd     *cobra.Command
 	service *gateway.Service
 	profile gateway.Profile
+	// key is the product's own key: keys are per product.
+	key productKey
+}
+
+// productKey names one product's hep-v1- key: where it is stored, what the
+// prompts call it, and the command that stores it.
+type productKey struct {
+	credential string
+	label      string
+	// where tells the person where to create the key.
+	where   string
+	install string
+}
+
+// gatewayKeyFor is the hepos Gateway's key for profile.
+func gatewayKeyFor(profile gateway.Profile) productKey {
+	return productKey{
+		credential: profile.CredentialName(), label: "hepos Gateway", where: profile.Console,
+		install: "hep gateway install",
+	}
 }
 
 // lookupProfile is the compiled-in environment envName (a test's in tests).
@@ -130,7 +151,7 @@ func newGatewayRun(env *Env, cmd *cobra.Command, envName string) (*gatewayRun, e
 		}
 	}
 
-	return &gatewayRun{env: env, cmd: cmd, service: service, profile: profile}, nil
+	return &gatewayRun{env: env, cmd: cmd, service: service, profile: profile, key: gatewayKeyFor(profile)}, nil
 }
 
 func (r *gatewayRun) interactive() bool {
@@ -651,18 +672,24 @@ func (r *gatewayRun) confirm(question string) (bool, error) {
 // prompt. It never echoes the key.
 func (r *gatewayRun) gatewayKey(fromStdin bool) ([]byte, bool, error) {
 	if fromStdin {
-		// Read once per run, through the prompts' buffer (which may already
-		// hold it); every product of `hep install` takes the same key.
-		if r.env.piped == nil {
-			body, err := io.ReadAll(io.LimitReader(r.env.input(), maxKey+1))
-			if err != nil {
-				return nil, false, err
+		// One line per product, through the prompts' buffer (which may
+		// already hold it): `hep install` reads each product's key in
+		// picker order, as keys are per product.
+		line, err := r.env.input().ReadSlice('\n')
+		if err != nil && !errors.Is(err, io.EOF) {
+			if errors.Is(err, bufio.ErrBufferFull) {
+				return nil, false, exit.New(exit.Usage, "the key is too long")
 			}
 
-			r.env.piped = body
+			return nil, false, err
 		}
 
-		key, err := validKey(r.env.piped)
+		if len(bytes.TrimSpace(line)) == 0 {
+			return nil, false, exit.New(exit.Usage, "--key-stdin read no "+r.key.label+" key; pipe one hep-v1- key "+
+				"per line, one for each product in picker order")
+		}
+
+		key, err := validKey(bytes.Clone(line))
 
 		return key, false, err
 	}
@@ -673,11 +700,11 @@ func (r *gatewayRun) gatewayKey(fromStdin bool) ([]byte, bool, error) {
 	}
 
 	if !r.interactive() || r.env.ReadSecret == nil {
-		return nil, false, exit.New(exit.Auth, "no hep-v1- key stored for --env "+r.profile.Name+
-			"; create one in "+r.profile.Console+" and pipe it with --key-stdin")
+		return nil, false, exit.New(exit.Auth, "no "+r.key.label+" hep-v1- key stored for --env "+r.profile.Name+
+			"; create one in "+r.key.where+" and pipe it with --key-stdin")
 	}
 
-	body, err := r.env.ReadSecret("Paste your hep-v1- key from " + r.profile.Console + ": ")
+	body, err := r.env.ReadSecret("Paste your " + r.key.label + " hep-v1- key from " + r.key.where + ": ")
 	if err != nil {
 		return nil, false, err
 	}
@@ -690,7 +717,7 @@ func (r *gatewayRun) gatewayKey(fromStdin bool) ([]byte, bool, error) {
 // storedKey loads the environment's stored key; found is false when none is
 // stored or the OS credential store is unreachable.
 func (r *gatewayRun) storedKey() (key []byte, found bool, err error) {
-	key, _, err = r.service.Store.Load(r.profile.CredentialName())
+	key, _, err = r.service.Store.Load(r.key.credential)
 	switch {
 	case err == nil:
 		return key, true, nil
@@ -711,8 +738,8 @@ func (r *gatewayRun) keyUnchanged(key []byte, stored bool) error {
 	}
 
 	if found != stored || (found && !bytes.Equal(current, key)) {
-		return exit.New(exit.Conflict, "another hep gateway command changed the stored key for --env "+
-			r.profile.Name+" meanwhile; re-run hep gateway install")
+		return exit.New(exit.Conflict, "another hep command changed the stored "+r.key.label+" key for --env "+
+			r.profile.Name+" meanwhile; re-run "+r.key.install)
 	}
 
 	return nil

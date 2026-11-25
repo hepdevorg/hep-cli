@@ -9,6 +9,7 @@ import (
 	"github.com/bytedance/sonic"
 
 	"github.com/hepdevorg/hep-cli/internal/cli"
+	"github.com/hepdevorg/hep-cli/internal/credentials"
 	"github.com/hepdevorg/hep-cli/internal/exit"
 )
 
@@ -35,7 +36,9 @@ func TestInstallYesSetsUpEveryProduct(t *testing.T) {
 
 	f := newFixture(t)
 
-	stdout, stderr, code := f.run(testKey, "install", "--yes", "--auth", "key", "--key-stdin", "--harness", "omp")
+	// One key per line, one per product in picker order.
+	stdout, stderr, code := f.run(testKey+"\n"+testKey2+"\n", "install", "--yes", "--auth", "key", "--key-stdin",
+		"--harness", "omp")
 	if code != 0 {
 		t.Fatalf("install = %d, %q, %q", code, stdout, stderr)
 	}
@@ -44,9 +47,11 @@ func TestInstallYesSetsUpEveryProduct(t *testing.T) {
 		t.Fatal("hepos Gateway was not installed into omp")
 	}
 
-	// The piped key was read once and served both products.
-	if !strings.Contains(f.read(".omp/agent/mcp.json"), `"hepm-qa"`) {
-		t.Fatal("hepos MCP Gateway was not installed into omp")
+	// Each product stored the key of its own line.
+	if !strings.Contains(f.read(".omp/agent/mcp.json"), `"hepm-qa"`) ||
+		f.ring.secrets[credentials.Service+"/gateway-qa"] != testKey ||
+		f.ring.secrets[credentials.Service+"/hepm-qa"] != testKey2 {
+		t.Fatal("hepos MCP Gateway was not installed into omp with its own key")
 	}
 
 	_, summary, found := strings.Cut(stdout, "\nInstalled:\n")
@@ -84,7 +89,10 @@ func TestInstallDeclinedProductIsNotSummarized(t *testing.T) {
 
 	f := newFixture(t)
 
-	// A stored key: a status would list the gateway's models with it.
+	// Stored keys: a status would list the gateway's models with its key;
+	// hepm has its own.
+	f.ring.secrets[credentials.Service+"/hepm-qa"] = testKey2
+
 	if _, stderr, code := f.run(testKey, "install", "gateway", "--auth", "key", "--key-stdin", "--yes",
 		"--harness", "pi"); code != 0 {
 		t.Fatalf("install = %d, %q", code, stderr)
@@ -142,9 +150,10 @@ func TestInstallKeyStdinAfterPicker(t *testing.T) {
 	f := newFixture(t)
 	f.terminal = true
 
-	// The picker takes the first line; the key follows; the confirmation then
-	// finds no answer and declines.
-	_, stderr, code := f.run("\n"+testKey+"\n", "install", "--auth", "key", "--key-stdin", "--harness", "omp")
+	// The picker takes the first line; each product's key follows, the
+	// Gateway's confirmation is declined, and hepm's finds no answer.
+	_, stderr, code := f.run("\n"+testKey+"\nn\n"+testKey2+"\n", "install", "--auth", "key", "--key-stdin",
+		"--harness", "omp")
 	if code != 0 || !strings.Contains(stderr, "Write these changes?") || !strings.Contains(stderr, "cancelled") {
 		t.Fatalf("install = %d, %q", code, stderr)
 	}

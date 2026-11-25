@@ -42,8 +42,6 @@ type Env struct {
 	// lines reads Stdin by line for every prompt of one run, so no prompt's
 	// buffer swallows the answers to the next.
 	lines *bufio.Reader
-	// piped is the key --key-stdin read, kept for every product of one run.
-	piped []byte
 }
 
 // input is Stdin as the prompts read it: every read of one run goes through
@@ -65,7 +63,7 @@ func (env *Env) readLine() (string, error) {
 // of env, so its stdin buffer never outlives one execution.
 func New(env *Env) *cobra.Command {
 	own := *env
-	own.lines, own.piped = nil, nil
+	own.lines = nil
 	env = &own
 
 	root := &cobra.Command{

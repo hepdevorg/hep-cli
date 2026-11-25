@@ -700,6 +700,19 @@ func applyOne(change *Change, backup string) (created bool, err error) {
 		return false, errStale
 	}
 
+	// The re-read below and the write happen under the harness's own lock,
+	// so a harness that writes the file concurrently cannot be overwritten.
+	unlock, err := harnessLock(change.Path)
+	if err != nil {
+		return false, err
+	}
+
+	defer func() {
+		if unlockErr := unlock(); unlockErr != nil && err == nil {
+			err = fmt.Errorf("release Claude Code's lock: %w", unlockErr)
+		}
+	}()
+
 	current, exists, _, err := readFile(change.Path)
 	if err != nil {
 		return false, err

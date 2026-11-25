@@ -8,6 +8,7 @@ import (
 	"sync/atomic"
 	"testing"
 
+	"github.com/hepdevorg/hep-cli/internal/credentials"
 	"github.com/hepdevorg/hep-cli/internal/exit"
 )
 
@@ -54,6 +55,12 @@ func TestHepmInstallPerHarness(t *testing.T) {
 		"--harness", "omp,claude-code,codex,opencode,pi")
 	if code != 0 {
 		t.Fatalf("install hepm = %d, %q, %q", code, stdout, stderr)
+	}
+
+	// hepm keeps its own key, never the Gateway's credential.
+	if f.ring.secrets[credentials.Service+"/hepm-qa"] != testKey ||
+		f.ring.secrets[credentials.Service+"/gateway-qa"] != "" {
+		t.Fatalf("hepm's key is not stored as hepm-qa: %v", len(f.ring.secrets))
 	}
 
 	for rel, fragments := range hepmFiles {
@@ -119,11 +126,11 @@ func TestHepmAndGatewayShareCodexConfig(t *testing.T) {
 
 	for _, args := range [][]string{
 		{"install", "gateway", "--auth", "key", "--key-stdin", "--yes", "--harness", "codex"},
-		{"install", "hepm", "--yes", "--harness", "codex"},
+		{"install", "hepm", "--key-stdin", "--yes", "--harness", "codex"},
 		{"uninstall", "gateway", "--yes"},
 	} {
 		stdin := ""
-		if args[1] == "gateway" && args[0] == "install" {
+		if args[0] == "install" {
 			stdin = testKey
 		}
 

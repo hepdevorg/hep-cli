@@ -24,6 +24,8 @@ import (
 type mcpProduct struct {
 	// endpoint is the server's MCP endpoint for a profile.
 	endpoint func(profile gateway.Profile) string
+	// console is where the product's keys are made.
+	console func(profile gateway.Profile) string
 	// id is the product and `hep mcp serve --server` value.
 	id, name string
 }
@@ -32,6 +34,23 @@ type mcpProduct struct {
 var hepm = mcpProduct{
 	id: "hepm", name: "hepos MCP Gateway",
 	endpoint: func(profile gateway.Profile) string { return profile.Hepm + "/" },
+	console:  func(profile gateway.Profile) string { return profile.HepmConsole },
+}
+
+// newRun is a run that stores and reads this product's own key
+// (`<id>-<env>`): hepos keys are per product.
+func (p mcpProduct) newRun(env *Env, cmd *cobra.Command, envName string) (*gatewayRun, error) {
+	run, err := newGatewayRun(env, cmd, envName)
+	if err != nil {
+		return nil, err
+	}
+
+	run.key = productKey{
+		credential: p.id + "-" + run.profile.Name, label: p.name, where: p.console(run.profile),
+		install: "hep install " + p.id,
+	}
+
+	return run, nil
 }
 
 // mcpProducts are the --server values.
@@ -88,7 +107,7 @@ func mcpServeCommand(env *Env) *cobra.Command {
 				return err
 			}
 
-			run, err := newGatewayRun(env, cmd, envName)
+			run, err := p.newRun(env, cmd, envName)
 			if err != nil {
 				return err
 			}
@@ -121,7 +140,7 @@ func (p mcpProduct) serve(ctx context.Context, run *gatewayRun) error {
 			return *key, nil
 		}
 
-		key, _, err := run.service.Store.Load(run.profile.CredentialName())
+		key, _, err := run.service.Store.Load(run.key.credential)
 		if err != nil {
 			if errors.Is(err, credentials.ErrNotFound) {
 				return "", exit.New(exit.Auth, "no hep-v1- key stored for --env "+run.profile.Name+
@@ -182,7 +201,7 @@ func (p mcpProduct) installCommand(env *Env) *cobra.Command {
 }
 
 func (p mcpProduct) install(ctx context.Context, env *Env, cmd *cobra.Command, flags installFlags) error {
-	run, err := newGatewayRun(env, cmd, flags.envName)
+	run, err := p.newRun(env, cmd, flags.envName)
 	if err != nil {
 		return err
 	}
@@ -247,7 +266,7 @@ func (p mcpProduct) install(ctx context.Context, env *Env, cmd *cobra.Command, f
 	}
 
 	if !stored {
-		location, err := run.service.Store.Save(run.profile.CredentialName(), key, flags.allowFile)
+		location, err := run.service.Store.Save(run.key.credential, key, flags.allowFile)
 		if err != nil {
 			return err
 		}
@@ -496,7 +515,7 @@ func (p mcpProduct) uninstallCommand(env *Env) *cobra.Command {
 		Use:   p.id,
 		Short: "Remove " + p.name + " from harnesses and restore what was there before",
 		RunE: func(cmd *cobra.Command, _ []string) error {
-			run, err := newGatewayRun(env, cmd, envName)
+			run, err := p.newRun(env, cmd, envName)
 			if err != nil {
 				return err
 			}
@@ -627,7 +646,7 @@ type mcpStatusReport struct {
 }
 
 func (p mcpProduct) status(ctx context.Context, env *Env, cmd *cobra.Command, envName string) (any, func(), error) {
-	run, err := newGatewayRun(env, cmd, envName)
+	run, err := p.newRun(env, cmd, envName)
 	if err != nil {
 		return nil, nil, err
 	}
@@ -642,7 +661,7 @@ func (p mcpProduct) status(ctx context.Context, env *Env, cmd *cobra.Command, en
 		Installs: []mcpStatusEntry{},
 	}
 
-	_, location, err := run.service.Store.Load(run.profile.CredentialName())
+	_, location, err := run.service.Store.Load(run.key.credential)
 
 	switch {
 	case err == nil:
