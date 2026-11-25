@@ -376,6 +376,76 @@ func TestClaudeLockCheckDuringRefreshes(t *testing.T) { //nolint:paralleltest //
 	}
 }
 
+// TestClaudeLockLapsedLeaseRefuses: a lock hep has not renewed within the
+// stale time (the refresher stalled) is no longer trusted for a write.
+func TestClaudeLockLapsedLeaseRefuses(t *testing.T) { //nolint:paralleltest // Replaces the lock timing.
+	harnessLockRefresh, harnessLockStale = time.Hour, 50*time.Millisecond
+
+	t.Cleanup(func() { harnessLockRefresh, harnessLockStale = 5*time.Second, 10*time.Second })
+
+	lock, err := takeHarnessLock(filepath.Join(t.TempDir(), ".claude.json"))
+	if err != nil || lock == nil {
+		t.Fatalf("take = %v", err)
+	}
+
+	if err = lock.check(); err != nil {
+		t.Fatalf("check of a fresh lease = %v", err)
+	}
+
+	<-time.After(100 * time.Millisecond)
+
+	if err = lock.check(); !errors.Is(err, errHarnessLockExpired) || exit.CodeOf(err) != exit.Conflict {
+		t.Fatalf("check of a lapsed lease = %v", err)
+	}
+
+	if err = lock.release(); err != nil {
+		t.Fatal(err)
+	}
+}
+
+// TestClaudeLockFailedRefreshIsLatched: once a refresh finds the lock not
+// hep's, later checks fail even if the lock looks like hep's again.
+func TestClaudeLockFailedRefreshIsLatched(t *testing.T) { //nolint:paralleltest // Replaces the lock timing.
+	harnessLockRefresh = 5 * time.Millisecond
+
+	t.Cleanup(func() { harnessLockRefresh = 5 * time.Second })
+
+	lock, err := takeHarnessLock(filepath.Join(t.TempDir(), ".claude.json"))
+	if err != nil || lock == nil {
+		t.Fatalf("take = %v", err)
+	}
+
+	// A foreign mtime: the refresher's next round finds the lock not hep's,
+	// latches the failure and stops.
+	foreign := time.Now().Add(time.Hour)
+	if err = os.Chtimes(lock.path, foreign, foreign); err != nil {
+		t.Fatal(err)
+	}
+
+	select {
+	case <-lock.done:
+	case <-time.After(5 * time.Second):
+		t.Fatal("the refresher kept going on a foreign lock")
+	}
+
+	mine := time.Unix(0, lock.mtime.Load())
+	if err = os.Chtimes(lock.path, mine, mine); err != nil {
+		t.Fatal(err)
+	}
+
+	if !lock.owned() {
+		t.Fatal("the restored lock does not look like hep's")
+	}
+
+	if err = lock.check(); !errors.Is(err, errHarnessLockLost) {
+		t.Fatalf("check after a failed refresh = %v", err)
+	}
+
+	if err = lock.release(); err != nil {
+		t.Fatal(err)
+	}
+}
+
 // TestClaudeLockReleaseFailureCountsAsWritten: when hep cannot remove its
 // lock after the write landed, the manifest records the write (not
 // pending, not abandoned) and the command reports the lock.

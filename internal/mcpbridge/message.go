@@ -4,7 +4,6 @@ import (
 	"bytes"
 	"encoding/json"
 	"math"
-	"math/big"
 	"strconv"
 
 	"github.com/bytedance/sonic"
@@ -25,6 +24,7 @@ const (
 	msgUnreachable    = "hep could not reach hepos"
 	msgSessionExpired = "the hepos MCP session expired; restart the MCP server"
 	msgStreamClosed   = "hepos closed the stream before it answered"
+	msgUnresumable    = "hepos closed the stream before it answered, and it cannot be resumed"
 	msgUnexpectedType = "hepos answered with an unexpected content type"
 	msgTooLarge       = "message refused: over 4 MiB"
 	msgAnswerTooLarge = "hepos's answer is over 16 MiB, or hep holds too many large answers at once"
@@ -47,6 +47,7 @@ type message struct {
 	cancels   json.RawMessage   // params.requestId of notifications/cancelled
 	arguments json.RawMessage   // params.arguments of tools/call
 	batchID   []json.RawMessage // ids of the requests inside a batch
+	gen       uint64            // credential generation of the attempt that got the answer
 	batch     bool
 }
 
@@ -209,15 +210,15 @@ func canonicalID(raw json.RawMessage) (string, bool) {
 		return "", false
 	}
 
-	// An integer keeps every digit; a fraction or exponent goes through float64, never
-	// through an exact type an exponent could make huge.
+	// An integer literal is its own canonical form (JSON has no leading zeros, and the
+	// message is valid JSON); a fraction or exponent goes through float64, never through an
+	// exact type an exponent could make huge.
 	if !bytes.ContainsAny(raw, ".eE") {
-		n, ok := new(big.Int).SetString(string(raw), 10)
-		if !ok {
-			return "", false
+		if string(raw) == "-0" {
+			return "n0", true
 		}
 
-		return "n" + n.String(), true
+		return "n" + string(raw), true
 	}
 
 	f, err := strconv.ParseFloat(string(raw), 64)

@@ -43,17 +43,25 @@ var errHarnessLockLost = exit.New(exit.Conflict,
 // not remove: the write counts, and the error says what is left behind.
 var errLockRelease = errors.New("the change was written, but releasing Claude Code's lock failed")
 
+// errHarnessLockExpired is hep's own lock gone stale: hep did not renew it
+// within the stale time, so Claude Code may already count it as abandoned.
+var errHarnessLockExpired = exit.New(exit.Conflict,
+	"hep could not keep Claude Code's configuration lock fresh; nothing was written to it. Re-run the command")
+
 // harnessLock is a held lock directory: the one hep created, known by its
 // identity and the mtime hep last gave it. The refresher renews the mtime
 // until release; seq is odd while it does, so a check never compares a
-// half-done refresh.
+// half-done refresh. A refresh that fails is latched in failed, and renewed
+// is when the lease last started, so a check refuses a lease that lapsed.
 type harnessLock struct {
 	created fs.FileInfo
 	stop    chan struct{}
 	done    chan struct{}
+	renewed atomic.Pointer[time.Time]
 	path    string
 	mtime   atomic.Int64 // UnixNano of the mtime hep last set
 	seq     atomic.Uint64
+	failed  atomic.Bool
 }
 
 // takeHarnessLock takes the lock a harness writes path under, if it has
@@ -97,10 +105,12 @@ func holdHarnessLock(lock string) (*harnessLock, error) {
 		return nil, errors.Join(err, os.Remove(lock))
 	}
 
+	now := time.Now()
 	held := &harnessLock{
 		created: info, path: lock, stop: make(chan struct{}), done: make(chan struct{}),
 	}
 	held.mtime.Store(info.ModTime().UnixNano())
+	held.renewed.Store(&now)
 
 	go held.refresh()
 
@@ -121,6 +131,8 @@ func (l *harnessLock) refresh() {
 			return
 		case <-ticker.C:
 			if !l.owned() || !l.touch() {
+				l.failed.Store(true)
+
 				return
 			}
 		}
@@ -143,6 +155,7 @@ func (l *harnessLock) touch() bool {
 	}
 
 	l.mtime.Store(info.ModTime().UnixNano())
+	l.renewed.Store(&now)
 
 	return true
 }
@@ -170,14 +183,21 @@ func (l *harnessLock) owned() bool {
 	return false
 }
 
-// check confirms that hep still holds the lock; the caller writes right
-// after it.
+// check confirms that hep still holds the lock, renewed within the stale
+// time and with no failed refresh; the caller writes right after it.
 func (l *harnessLock) check() error {
-	if l == nil || l.owned() {
+	switch {
+	case l == nil:
 		return nil
+	case l.failed.Load():
+		return errHarnessLockLost
+	case time.Since(*l.renewed.Load()) > harnessLockStale:
+		return errHarnessLockExpired
+	case !l.owned():
+		return errHarnessLockLost
 	}
 
-	return errHarnessLockLost
+	return nil
 }
 
 // release ends the refresher and removes the lock if it is still hep's; one

@@ -36,7 +36,9 @@ const (
 // could name more than the log may show.
 var errNoCredential = errors.New("no usable credential")
 
-type requestBuilder func(ctx context.Context) (*http.Request, error)
+// requestBuilder builds one attempt's request; gen is the generation of the credential the
+// attempt sends.
+type requestBuilder func(ctx context.Context, gen uint64) (*http.Request, error)
 
 // send performs one authenticated request, renewing the credential once after a 401.
 func (b *bridge) send(ctx context.Context, build requestBuilder) (*http.Response, error) {
@@ -56,7 +58,7 @@ func (b *bridge) attempt(ctx context.Context, build requestBuilder, renew bool) 
 		return nil, errNoCredential
 	}
 
-	req, err := build(ctx)
+	req, err := build(ctx, b.generation(token))
 	if err != nil {
 		return nil, err
 	}
@@ -96,22 +98,20 @@ func (b *bridge) forward(ctx context.Context, msg *message) bool {
 	session := b.currentSession()
 	modern := version >= standardHeadersVersion
 
-	var params [][2]string
-	if modern {
-		params = b.paramHeaders(msg)
-	}
-
-	resp, err := b.send(ctx, func(ctx context.Context) (*http.Request, error) {
+	resp, err := b.send(ctx, func(ctx context.Context, gen uint64) (*http.Request, error) {
 		req, err := http.NewRequestWithContext(ctx, http.MethodPost, b.cfg.Endpoint, bytes.NewReader(msg.raw))
 		if err != nil {
 			return nil, err
 		}
 
+		msg.gen = gen
+
 		req.Header.Set("Content-Type", mediaJSON)
 		req.Header.Set("Accept", mediaJSON+", "+mediaSSE)
 		setSessionHeaders(req.Header, session, version)
 
-		// The request metadata headers: requests and notifications only.
+		// The request metadata headers: requests and notifications only. The tool's
+		// Mcp-Param headers are the ones learnt with this attempt's credential.
 		if modern && msg.method != "" {
 			req.Header.Set(headerMethod, msg.method)
 
@@ -119,7 +119,7 @@ func (b *bridge) forward(ctx context.Context, msg *message) bool {
 				req.Header.Set(headerName, encodeHeaderValue(msg.name))
 			}
 
-			for _, param := range params {
+			for _, param := range b.paramHeaders(msg, gen) {
 				req.Header.Set(param[0], param[1])
 			}
 		}
@@ -260,7 +260,7 @@ func (b *bridge) observe(msg *message, data []byte) (bool, []byte) {
 	}
 
 	if ok && msg.method == "tools/list" && b.versionOf(msg) >= standardHeadersVersion {
-		data = b.learnTools(data)
+		data = b.learnTools(data, msg.gen)
 	}
 
 	return ok, data
@@ -268,7 +268,8 @@ func (b *bridge) observe(msg *message, data []byte) (bool, []byte) {
 
 // relayStream relays the events answering msg. A stream that ends before the answer resumes
 // from its last event id when the server gave one; otherwise the request gets an error. A
-// stream refused for its size is closed at once and not resumed.
+// stream refused for its size is closed at once and not resumed, and neither is one whose
+// last delivered event's id could not be kept (resuming would repeat that event).
 func (b *bridge) relayStream(ctx context.Context, msg *message, body io.ReadCloser) {
 	state := streamState{mem: b.mem}
 	defer state.release()
@@ -278,7 +279,8 @@ func (b *bridge) relayStream(ctx context.Context, msg *message, body io.ReadClos
 		return
 	}
 
-	for attempt := 0; !answered && !refused && state.lastEventID != "" && attempt < resumeAttempts; attempt++ {
+	for attempt := 0; !answered && !refused && !state.lost && state.lastEventID != "" &&
+		attempt < resumeAttempts; attempt++ {
 		if !wait(ctx, retryDelay(&state, firstRetry)) {
 			return
 		}
@@ -295,6 +297,9 @@ func (b *bridge) relayStream(ctx context.Context, msg *message, body io.ReadClos
 	case answered || ctx.Err() != nil:
 	case refused:
 		b.fail(ctx, msg, codeUpstream, msgAnswerTooLarge)
+	case state.lost:
+		b.logf("hep mcp: %s: hepos closed the stream, which cannot be resumed", msg.logName())
+		b.fail(ctx, msg, codeUpstream, msgUnresumable)
 	default:
 		b.logf("hep mcp: %s: hepos closed the stream before it answered", msg.logName())
 		b.fail(ctx, msg, codeUpstream, msgStreamClosed)
@@ -306,7 +311,13 @@ func (b *bridge) relayStream(ctx context.Context, msg *message, body io.ReadClos
 func (b *bridge) resume(ctx context.Context, msg *message, state *streamState) (answered, again, refused bool) {
 	session := b.currentSession()
 
-	resp, err := b.send(ctx, b.getRequest(session, state.lastEventID, b.versionOf(msg)))
+	get := b.getRequest(session, state.lastEventID, b.versionOf(msg))
+
+	resp, err := b.send(ctx, func(ctx context.Context, gen uint64) (*http.Request, error) {
+		msg.gen = gen
+
+		return get(ctx, gen)
+	})
 	if err != nil {
 		return false, ctx.Err() == nil && !errors.Is(err, errNoCredential), false
 	}
@@ -374,7 +385,7 @@ func (b *bridge) relayEvents(
 // getRequest builds a GET for the stream of session (the standalone one when lastEventID is
 // empty).
 func (b *bridge) getRequest(session, lastEventID, version string) requestBuilder {
-	return func(ctx context.Context) (*http.Request, error) {
+	return func(ctx context.Context, _ uint64) (*http.Request, error) {
 		req, err := http.NewRequestWithContext(ctx, http.MethodGet, b.cfg.Endpoint, http.NoBody)
 		if err != nil {
 			return nil, err
@@ -449,6 +460,12 @@ func (b *bridge) listen(ctx context.Context) {
 			b.relayEvents(ctx, nil, resp.Body, &state)
 			drain(resp)
 
+			if state.lost {
+				b.logf("hep mcp: standalone stream: hepos closed it, and it cannot be resumed")
+
+				return
+			}
+
 			backoff = firstRetry
 		}
 
@@ -472,7 +489,7 @@ func (b *bridge) closeSession(ctx context.Context) {
 
 	version := b.negotiated()
 
-	resp, err := b.send(ctx, func(ctx context.Context) (*http.Request, error) {
+	resp, err := b.send(ctx, func(ctx context.Context, _ uint64) (*http.Request, error) {
 		req, err := http.NewRequestWithContext(ctx, http.MethodDelete, b.cfg.Endpoint, http.NoBody)
 		if err != nil {
 			return nil, err

@@ -8,6 +8,7 @@ import (
 	"bufio"
 	"bytes"
 	"context"
+	"crypto/sha256"
 	"errors"
 	"fmt"
 	"io"
@@ -101,7 +102,8 @@ type bridge struct {
 	stop       chan struct{} // closed when the writer stops
 	sem        chan struct{} // one slot per request in flight
 	inflight   *xsync.Map[string, *call]
-	tools      *xsync.Map[string, []headerParam] // x-mcp-header annotations by tool name
+	tools      *xsync.Map[string, learnedTool] // x-mcp-header annotations by tool name
+	credential atomic.Pointer[credential]      // the credential last sent, as a digest
 	session    atomic.Pointer[string]
 	version    atomic.Pointer[string] // negotiated by initialize
 	cancel     context.CancelCauseFunc
@@ -114,6 +116,35 @@ type bridge struct {
 // call is one cancellable request in flight; its entry in inflight is compared by pointer.
 type call struct {
 	cancel context.CancelFunc
+}
+
+// credential identifies a credential without keeping it: its digest, and a generation
+// that grows each time the token source hands out a different one.
+type credential struct {
+	digest [sha256.Size]byte
+	gen    uint64
+}
+
+// generation is the generation of token: the current one when it is the credential last
+// sent, else a new one, under which nothing learnt with the old credential counts.
+func (b *bridge) generation(token string) uint64 {
+	digest := sha256.Sum256([]byte(token))
+
+	for {
+		current := b.credential.Load()
+		if current != nil && current.digest == digest {
+			return current.gen
+		}
+
+		next := &credential{digest: digest, gen: 1}
+		if current != nil {
+			next.gen = current.gen + 1
+		}
+
+		if b.credential.CompareAndSwap(current, next) {
+			return next.gen
+		}
+	}
 }
 
 // output is one line for the harness, or one diagnostic for the log when log is set.
@@ -153,7 +184,7 @@ func Serve(ctx context.Context, cfg Config, in io.Reader, out io.Writer) error {
 		stop:       make(chan struct{}),
 		sem:        make(chan struct{}, maxInFlight),
 		inflight:   xsync.NewMap[string, *call](),
-		tools:      xsync.NewMap[string, []headerParam](),
+		tools:      xsync.NewMap[string, learnedTool](),
 		cancel:     cancel,
 		mem:        &budget{limit: maxBufferedBytes},
 	}

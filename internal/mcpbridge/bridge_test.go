@@ -4,9 +4,11 @@ import (
 	"bufio"
 	"bytes"
 	"context"
+	"encoding/base64"
 	"encoding/json"
 	"errors"
 	"io"
+	"math"
 	"net/http"
 	"net/http/httptest"
 	"strconv"
@@ -1130,32 +1132,31 @@ func TestParamHeaders(t *testing.T) {
 	r.recv()
 	r.send(`{"jsonrpc":"2.0","id":4,"method":"tools/call","params":{"name":"wörld",` + modernMeta + `}}`)
 	r.recv()
+	r.send(`{"jsonrpc":"2.0","id":5,"method":"tools/call","params":{"name":"execute_sql","arguments":{` +
+		`"region":"","opts":{"dry":false,"limit":-7}},` + modernMeta + `}}`)
+	r.recv()
 
 	if err := r.finish(); err != nil {
 		t.Fatalf("Serve = %v", err)
 	}
 
-	var calls []recorded
-
-	for _, req := range f.recorded() {
-		if req.rpc == "tools/call" {
-			calls = append(calls, req)
-		}
-	}
-
-	if len(calls) != 3 {
-		t.Fatalf("tools/call requests = %d", len(calls))
-	}
-
 	byID := map[string]recorded{}
 
-	for _, req := range calls {
+	for _, req := range f.recorded() {
+		if req.rpc != "tools/call" {
+			continue
+		}
+
 		var c call
 		if err := sonic.Unmarshal(req.body, &c); err != nil {
 			t.Fatal(err)
 		}
 
 		byID[string(c.ID)] = req
+	}
+
+	if len(byID) != 4 {
+		t.Fatalf("tools/call requests = %d", len(byID))
 	}
 
 	full := byID["2"]
@@ -1167,13 +1168,218 @@ func TestParamHeaders(t *testing.T) {
 
 	partial := byID["3"]
 	header(t, partial, "Mcp-Param-Region", "=?base64?PT9iYXNlNjQ/bGl0ZXJhbD89?=")
-	header(t, partial, "Mcp-Param-Greeting", "")
 
 	if _, ok := partial.header["Mcp-Param-Greeting"]; ok {
 		t.Error("a null argument was sent as a header")
 	}
 
 	header(t, byID["4"], "Mcp-Name", "=?base64?d8O2cmxk?=")
+
+	// An empty string is present, so its header is too, encoded: an empty header reads as
+	// a missing one.
+	header(t, byID["5"], "Mcp-Param-Region", "=?base64??=")
+
+	bindings := map[string][]string{
+		"Region": {"region"}, "Greeting": {"opts", "greeting"}, "Limit": {"opts", "limit"}, "Dry": {"opts", "dry"},
+	}
+
+	for _, id := range []string{"2", "3", "5"} {
+		if err := sdkValidate(byID[id], bindings); err != nil {
+			t.Errorf("request %s: hepm would refuse it: %v", id, err)
+		}
+	}
+}
+
+// sdkValidate mirrors the MCP Go SDK's validateParamHeaders, which hepm runs: an argument
+// present and not null needs a non-empty header whose (decoded) value equals it; an absent
+// or null one must have none.
+func sdkValidate(req recorded, bindings map[string][]string) error {
+	var body struct {
+		Params struct {
+			Arguments map[string]json.RawMessage `json:"arguments"`
+		} `json:"params"`
+	}
+
+	if err := sonic.Unmarshal(req.body, &body); err != nil {
+		return err
+	}
+
+	for name, path := range bindings {
+		value := req.header.Get("Mcp-Param-" + name)
+
+		raw, found := lookupArgument(body.Params.Arguments, path)
+		if !found || string(raw) == "null" {
+			if value != "" {
+				return errors.New("a header for an absent argument: " + name)
+			}
+
+			continue
+		}
+
+		if value == "" {
+			return errors.New("missing header " + name)
+		}
+
+		if encoded, ok := strings.CutPrefix(value, "=?base64?"); ok {
+			if encoded, ok = strings.CutSuffix(encoded, "?="); ok {
+				decoded, err := base64.StdEncoding.DecodeString(encoded)
+				if err != nil {
+					return err
+				}
+
+				value = string(decoded)
+			}
+		}
+
+		var arg any
+		if err := sonic.Unmarshal(raw, &arg); err != nil {
+			return err
+		}
+
+		switch v := arg.(type) {
+		case string:
+			if value != v {
+				return errors.New("header " + name + " does not match")
+			}
+		case bool:
+			if value != strconv.FormatBool(v) {
+				return errors.New("header " + name + " does not match")
+			}
+		case float64:
+			n, err := strconv.ParseFloat(value, 64)
+			if err != nil || v != math.Trunc(v) || math.Abs(v) > 1<<53-1 || n != v {
+				return errors.New("header " + name + " does not match")
+			}
+		default:
+			return errors.New("argument " + name + " is not a primitive")
+		}
+	}
+
+	return nil
+}
+
+func lookupArgument(args map[string]json.RawMessage, path []string) (json.RawMessage, bool) {
+	current, ok := args[path[0]]
+
+	for _, part := range path[1:] {
+		var object map[string]json.RawMessage
+		if !ok || sonic.Unmarshal(current, &object) != nil {
+			return nil, false
+		}
+
+		current, ok = object[part]
+	}
+
+	return current, ok
+}
+
+// TestParamHeadersFollowTheCredential: annotations learnt with one credential are not used
+// once the token source renews to another; the retry after the 401 carries none until a
+// tools/list with the new credential teaches them again.
+func TestParamHeadersFollowTheCredential(t *testing.T) {
+	t.Parallel()
+
+	const tools = `{"tools":[{"name":"q","inputSchema":{"type":"object","properties":{` +
+		`"region":{"type":"string","x-mcp-header":"Region"}}}}]}`
+
+	var rotated atomic.Bool
+
+	f := newFake(t, func(w http.ResponseWriter, r *http.Request, c call) {
+		if rotated.Load() && r.Header.Get("Authorization") == "Bearer old" {
+			w.WriteHeader(http.StatusUnauthorized)
+
+			return
+		}
+
+		if c.Method == "tools/list" {
+			respond(t, w, c.ID, tools)
+
+			return
+		}
+
+		respond(t, w, c.ID, `{}`)
+	})
+
+	var current atomic.Pointer[string]
+
+	old, renewed := "old", "new"
+	current.Store(&old)
+
+	r := start(t, f, func(_ context.Context, renew bool) (string, error) {
+		if renew {
+			current.Store(&renewed)
+		}
+
+		return *current.Load(), nil
+	})
+
+	const qCall = `,"method":"tools/call","params":{"name":"q","arguments":{"region":"eu"},` + modernMeta + `}}`
+
+	r.send(`{"jsonrpc":"2.0","id":1,"method":"tools/list","params":{` + modernMeta + `}}`)
+	r.recv()
+	r.send(`{"jsonrpc":"2.0","id":2` + qCall)
+	r.recv()
+
+	rotated.Store(true)
+
+	r.send(`{"jsonrpc":"2.0","id":3` + qCall)
+	r.recv()
+	r.send(`{"jsonrpc":"2.0","id":4,"method":"tools/list","params":{` + modernMeta + `}}`)
+	r.recv()
+	r.send(`{"jsonrpc":"2.0","id":5` + qCall)
+	r.recv()
+
+	if err := r.finish(); err != nil {
+		t.Fatalf("Serve = %v", err)
+	}
+
+	var regions []string
+
+	for _, req := range f.recorded() {
+		if req.rpc == "tools/call" {
+			regions = append(regions, req.header.Get("Authorization")+" "+req.header.Get("Mcp-Param-Region"))
+		}
+	}
+
+	want := []string{"Bearer old eu", "Bearer old eu", "Bearer new ", "Bearer new eu"}
+	if strings.Join(regions, "|") != strings.Join(want, "|") {
+		t.Fatalf("tools/call headers = %q, want %q", regions, want)
+	}
+}
+
+// TestUnresumableStream: a stream whose last delivered event had an id too long to keep is
+// not resumed from the id before it (that would repeat the event); the request gets an
+// error instead.
+func TestUnresumableStream(t *testing.T) {
+	t.Parallel()
+
+	f := newFake(t, func(w http.ResponseWriter, r *http.Request, _ call) {
+		if r.Method != http.MethodPost {
+			t.Error("the stream was resumed")
+			w.WriteHeader(http.StatusInternalServerError)
+
+			return
+		}
+
+		stream(t, w,
+			"id: u-1\ndata: {\"jsonrpc\":\"2.0\",\"method\":\"notifications/progress\",\"params\":{\"n\":1}}\n\n",
+			"id: "+strings.Repeat("u", 2<<10)+
+				"\ndata: {\"jsonrpc\":\"2.0\",\"method\":\"notifications/progress\",\"params\":{\"n\":2}}\n\n")
+	})
+	r := start(t, f, staticToken("tok"))
+
+	r.send(`{"jsonrpc":"2.0","id":9,"method":"tools/call","params":{"name":"x"}}`)
+
+	for _, n := range []string{`"n":1`, `"n":2`} {
+		if line := r.recv(); !strings.Contains(line, n) {
+			t.Fatalf("progress line = %q, want %s", line, n)
+		}
+	}
+
+	resp := decodeError(t, r.recv())
+	if string(resp.ID) != "9" || !strings.Contains(resp.Error.Message, "cannot be resumed") {
+		t.Fatalf("error = %+v", resp)
+	}
 }
 
 // TestCancelMatchesTheIDsValue: a cancellation names a request by its id's value, not its
@@ -1182,8 +1388,7 @@ func TestParamHeaders(t *testing.T) {
 func TestCancelMatchesTheIDsValue(t *testing.T) {
 	t.Parallel()
 
-	var cancelled atomic.Int64
-
+	arrived, cancelled := make(chan string, 4), make(chan string, 4)
 	f := newFake(t, func(w http.ResponseWriter, r *http.Request, c call) {
 		if c.Params.Name != "slow" {
 			respond(t, w, c.ID, `{}`)
@@ -1192,10 +1397,27 @@ func TestCancelMatchesTheIDsValue(t *testing.T) {
 		}
 
 		stream(t, w, ": open\n\n")
+
+		arrived <- string(c.ID)
+
 		<-r.Context().Done()
-		cancelled.Add(1)
+
+		cancelled <- string(c.ID)
 	})
 	r := start(t, f, staticToken("tok"))
+
+	next := func(ch <-chan string, what string) string {
+		t.Helper()
+
+		select {
+		case id := <-ch:
+			return id
+		case <-time.After(waitLimit):
+			t.Fatalf("no %s", what)
+		}
+
+		return ""
+	}
 
 	r.send(`{"jsonrpc":"2.0","id":7,"method":"tools/call","params":{"name":"fast",` + modernMeta + `}}`)
 
@@ -1208,29 +1430,26 @@ func TestCancelMatchesTheIDsValue(t *testing.T) {
 
 	r.send(`{"jsonrpc":"2.0","id":7,"method":"tools/call","params":{"name":"slow",` + modernMeta + `}}`)
 	r.send(`{"jsonrpc":"2.0","id":"7","method":"tools/call","params":{"name":"slow",` + modernMeta + `}}`)
-	r.send(`{"jsonrpc":"2.0","method":"notifications/cancelled","params":{"requestId":7.0,` + modernMeta + `}}`)
 
-	deadline := time.Now().Add(waitLimit)
-	for cancelled.Load() < 1 && time.Now().Before(deadline) {
-		<-time.After(5 * time.Millisecond)
+	both := map[string]bool{next(arrived, "arrival"): true, next(arrived, "arrival"): true}
+	if !both["7"] || !both[`"7"`] {
+		t.Fatalf("arrived = %v", both)
 	}
 
-	if got := cancelled.Load(); got != 1 {
-		t.Fatalf("cancelled %d requests, want only the one with the number id", got)
+	r.send(`{"jsonrpc":"2.0","method":"notifications/cancelled","params":{"requestId":7.0,` + modernMeta + `}}`)
+
+	if id := next(cancelled, "cancellation"); id != "7" {
+		t.Fatalf("cancelled the request %s, want the one with the number id", id)
 	}
 
 	r.send(`{"jsonrpc":"2.0","method":"notifications/cancelled","params":{"requestId":"7",` + modernMeta + `}}`)
 
-	for cancelled.Load() < 2 && time.Now().Before(deadline) {
-		<-time.After(5 * time.Millisecond)
+	if id := next(cancelled, "cancellation"); id != `"7"` {
+		t.Fatalf("cancelled the request %s, want the one with the string id", id)
 	}
 
 	if err := r.finish(); err != nil {
 		t.Fatalf("Serve = %v", err)
-	}
-
-	if got := cancelled.Load(); got != 2 {
-		t.Fatalf("cancelled %d requests, want 2", got)
 	}
 
 	for _, req := range f.recorded() {

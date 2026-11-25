@@ -5,7 +5,7 @@ import (
 	"encoding/base64"
 	"encoding/json"
 	"math"
-	"math/big"
+	"slices"
 	"strconv"
 	"strings"
 
@@ -29,8 +29,20 @@ type headerParam struct {
 	path []string
 }
 
-// dataKeys hold values, not schemas: an x-mcp-header inside them is data.
-var dataKeys = map[string]bool{"const": true, "enum": true, "default": true, "examples": true, "example": true}
+// The JSON Schema keywords whose values are schemas, by shape; every other keyword holds
+// data or names (required, enum, dependentRequired, ...), never an annotation.
+var (
+	schemaKeywords = map[string]bool{
+		"items": true, "additionalItems": true, "additionalProperties": true, "unevaluatedProperties": true,
+		"unevaluatedItems": true, "contains": true, "propertyNames": true, "not": true, "if": true,
+		"then": true, "else": true, "contentSchema": true,
+	}
+	schemaListKeywords = map[string]bool{"allOf": true, "anyOf": true, "oneOf": true, "prefixItems": true}
+	schemaMapKeywords  = map[string]bool{
+		"patternProperties": true, "$defs": true, "definitions": true, "dependentSchemas": true,
+		"dependencies": true,
+	}
+)
 
 // toolHeaders returns the arguments schema marks for headers, or why the tool definition
 // is invalid.
@@ -56,41 +68,55 @@ type schemaWalk struct {
 	found   []headerParam
 }
 
-// walk visits node; reachable is whether it is reached from the root through properties
-// keys only, path the property names along the way.
+// walk visits the schema node; reachable is whether it is reached from the root through
+// properties keys only, path the property names along the way. Only schema-valued keywords
+// are followed; the keys of a name map (properties, $defs, ...) are names, not keywords.
 func (w *schemaWalk) walk(node any, reachable bool, path []string) {
-	if w.invalid != "" {
+	schema, ok := node.(map[string]any)
+	if !ok || w.invalid != "" {
 		return
 	}
 
-	switch v := node.(type) {
-	case []any:
-		for _, item := range v {
-			w.walk(item, false, path)
-		}
-	case map[string]any:
-		if raw, ok := v[annotation]; ok {
-			w.mark(v, raw, reachable && len(path) > 0, path)
-		}
+	if raw, ok := schema[annotation]; ok {
+		w.mark(schema, raw, reachable && len(path) > 0, path)
+	}
 
-		for key, child := range v {
-			switch {
-			case key == annotation || dataKeys[key]:
-			case key == "properties":
-				props, ok := child.(map[string]any)
-				if !ok {
-					w.walk(child, false, path)
-
-					continue
+	for key, child := range schema {
+		switch {
+		case key == "properties":
+			w.walkMap(child, reachable, path)
+		case schemaMapKeywords[key]:
+			w.walkMap(child, false, path)
+		case schemaKeywords[key] || schemaListKeywords[key]:
+			// items is a list of schemas in older drafts.
+			if list, ok := child.([]any); ok {
+				for _, item := range list {
+					w.walk(item, false, path)
 				}
 
-				for name, sub := range props {
-					w.walk(sub, reachable, append(path[:len(path):len(path)], name))
-				}
-			default:
-				w.walk(child, false, path)
+				continue
 			}
+
+			w.walk(child, false, path)
 		}
+	}
+}
+
+// walkMap visits the schemas of a map from names to schemas; under properties, reachable
+// carries on and each name extends the path.
+func (w *schemaWalk) walkMap(node any, reachable bool, path []string) {
+	named, ok := node.(map[string]any)
+	if !ok {
+		return
+	}
+
+	for name, sub := range named {
+		next := path
+		if reachable {
+			next = slices.Concat(path, []string{name})
+		}
+
+		w.walk(sub, reachable, next)
 	}
 }
 
@@ -141,12 +167,12 @@ func token(s string) bool {
 }
 
 // encodeHeaderValue is value as a header carries it: as is when it is plain ASCII without
-// leading or trailing whitespace, else (and for a value that looks encoded) the Base64
-// sentinel form.
+// leading or trailing whitespace, else (and for a value that looks encoded, or is empty, as
+// an empty header reads as a missing one) the Base64 sentinel form.
 func encodeHeaderValue(value string) string {
-	plain := !strings.HasPrefix(value, base64Prefix) || !strings.HasSuffix(value, base64Suffix)
+	plain := value != "" && (!strings.HasPrefix(value, base64Prefix) || !strings.HasSuffix(value, base64Suffix))
 
-	if plain && value != "" {
+	if plain {
 		first, last := value[0], value[len(value)-1]
 		plain = first != ' ' && first != '\t' && last != ' ' && last != '\t'
 	}
@@ -163,8 +189,14 @@ func encodeHeaderValue(value string) string {
 	return base64Prefix + base64.StdEncoding.EncodeToString([]byte(value)) + base64Suffix
 }
 
+// Bounds on what an argument may put in a header: a larger value gets none.
+const (
+	maxParamBytes  = 8 << 10
+	maxParamDigits = 20
+)
+
 // argumentValue is the header form of the argument at path, or false when there is none
-// (absent, null, or not a primitive).
+// (absent, null, not a primitive, or over maxParamBytes).
 func argumentValue(arguments json.RawMessage, path []string) (string, bool) {
 	if len(arguments) == 0 {
 		return "", false
@@ -181,7 +213,7 @@ func argumentValue(arguments json.RawMessage, path []string) (string, bool) {
 	}
 
 	raw, err := node.Raw()
-	if err != nil || raw == "" {
+	if err != nil || raw == "" || len(raw) > maxParamBytes {
 		return "", false
 	}
 
@@ -202,15 +234,20 @@ func argumentValue(arguments json.RawMessage, path []string) (string, bool) {
 	return integerText(raw)
 }
 
-// integerText writes a JSON number as a decimal integer when it is one (42.0 is 42).
+// integerText writes a JSON number as a decimal integer when it is one (42.0 is 42). An
+// integer literal is already in that form (JSON has no leading zeros); one over
+// maxParamDigits digits gets no header.
 func integerText(raw string) (string, bool) {
 	if !strings.ContainsAny(raw, ".eE") {
-		n, ok := new(big.Int).SetString(raw, 10)
-		if !ok {
+		if len(strings.TrimPrefix(raw, "-")) > maxParamDigits {
 			return "", false
 		}
 
-		return n.String(), true
+		if raw == "-0" {
+			return "0", true
+		}
+
+		return raw, true
 	}
 
 	f, err := strconv.ParseFloat(raw, 64)
@@ -221,20 +258,27 @@ func integerText(raw string) (string, bool) {
 	return strconv.FormatInt(int64(f), 10), true
 }
 
-// paramHeaders are the Mcp-Param headers of a tools/call: name and encoded value.
-func (b *bridge) paramHeaders(msg *message) [][2]string {
+// learnedTool is a tool's x-mcp-header arguments, learnt under credential generation gen.
+type learnedTool struct {
+	params []headerParam
+	gen    uint64
+}
+
+// paramHeaders are the Mcp-Param headers of a tools/call sent with credential generation
+// gen: name and encoded value. Annotations learnt with another credential do not count.
+func (b *bridge) paramHeaders(msg *message, gen uint64) [][2]string {
 	if msg.method != "tools/call" || msg.name == "" {
 		return nil
 	}
 
-	params, ok := b.tools.Load(msg.name)
-	if !ok {
+	tool, ok := b.tools.Load(msg.name)
+	if !ok || tool.gen != gen {
 		return nil
 	}
 
 	var headers [][2]string
 
-	for _, p := range params {
+	for _, p := range tool.params {
 		if value, ok := argumentValue(msg.arguments, p.path); ok {
 			headers = append(headers, [2]string{headerParamPrefix + p.name, encodeHeaderValue(value)})
 		}
@@ -255,9 +299,10 @@ type toolView struct {
 	InputSchema json.RawMessage `json:"inputSchema"`
 }
 
-// learnTools records the x-mcp-header annotations of a tools/list answer and returns the
-// answer without the tools whose annotations are invalid (data itself when there are none).
-func (b *bridge) learnTools(data []byte) []byte {
+// learnTools records the x-mcp-header annotations of a tools/list answer, received with
+// credential generation gen, and returns the answer without the tools whose annotations are
+// invalid (data itself when there are none).
+func (b *bridge) learnTools(data []byte, gen uint64) []byte {
 	var list listView
 	if sonic.Unmarshal(data, &list) != nil || list.Result == nil {
 		return data
@@ -279,11 +324,13 @@ func (b *bridge) learnTools(data []byte) []byte {
 
 			rejected = append(rejected, i)
 
+			b.tools.Delete(name)
+
 			continue
 		}
 
 		if name != "" {
-			b.tools.Store(name, params)
+			b.tools.Store(name, learnedTool{params: params, gen: gen})
 		}
 	}
 

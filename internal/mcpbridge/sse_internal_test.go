@@ -117,7 +117,8 @@ func TestEventSizeIsBounded(t *testing.T) {
 	}
 }
 
-// TestEventIDIsBoundedAndCharged: an id over 1 KiB is ignored; the id kept for resumption
+// TestEventIDIsBoundedAndCharged: an id over 1 KiB is not kept, and leaves the stream
+// without a usable cursor until an event's id is kept again; the id kept for resumption
 // stays charged to the budget until it is replaced or released.
 func TestEventIDIsBoundedAndCharged(t *testing.T) {
 	t.Parallel()
@@ -125,8 +126,9 @@ func TestEventIDIsBoundedAndCharged(t *testing.T) {
 	long := strings.Repeat("i", maxEventIDBytes+1)
 	events, state, mem := reader("id: abc\n\n"+"id: "+long+"\ndata: {}\n\n"+"id: abcdef\n\n", 1<<20)
 
-	if data, err := events.next(); err != nil || string(data) != "{}" || state.lastEventID != "abc" {
-		t.Fatalf("next = %q, %v; last id %q", data, err, state.lastEventID)
+	if data, err := events.next(); err != nil || string(data) != "{}" || state.lastEventID != "abc" ||
+		!state.lost {
+		t.Fatalf("next = %q, %v; last id %q, lost %v", data, err, state.lastEventID, state.lost)
 	}
 
 	events.close()
@@ -135,14 +137,21 @@ func TestEventIDIsBoundedAndCharged(t *testing.T) {
 		t.Fatalf("the budget holds %d bytes for the id abc", used)
 	}
 
-	if _, err := events.next(); !errors.Is(err, io.EOF) || state.lastEventID != "abcdef" {
-		t.Fatalf("next = %v; last id %q", err, state.lastEventID)
+	if _, err := events.next(); !errors.Is(err, io.EOF) || state.lastEventID != "abcdef" || state.lost {
+		t.Fatalf("next = %v; last id %q, lost %v", err, state.lastEventID, state.lost)
 	}
 
 	events.close()
 
 	if used := mem.used.Load(); used != 6 {
 		t.Fatalf("the budget holds %d bytes for the id abcdef", used)
+	}
+
+	// An id the budget cannot keep (once the event that staged it still holds it) leaves
+	// no usable cursor either.
+	tight, tightState, _ := reader("id: 12345\n\n", 6)
+	if _, err := tight.next(); !errors.Is(err, io.EOF) || !tightState.lost || tightState.lastEventID != "" {
+		t.Fatalf("an id over the budget: %v, lost %v, id %q", err, tightState.lost, tightState.lastEventID)
 	}
 
 	state.release()
@@ -164,7 +173,7 @@ func TestHeaderValueEncoding(t *testing.T) {
 		"=?base64?literal?=":  "=?base64?PT9iYXNlNjQ/bGl0ZXJhbD89?=",
 		"a\tb":                "a\tb",
 		"\ttab":               "=?base64?CXRhYg==?=",
-		"":                    "",
+		"":                    "=?base64??=",
 		"=?base64?not closed": "=?base64?not closed",
 	} {
 		if got := encodeHeaderValue(value); got != want {
@@ -195,11 +204,26 @@ func TestToolHeaders(t *testing.T) {
 		}
 	}
 
+	// Names are not keywords: a property, a $defs entry or a dependentRequired key may be
+	// called x-mcp-header.
+	names := `{"type":"object","properties":{"x-mcp-header":{"type":"string"},` +
+		`"p":{"type":"object","properties":{"x-mcp-header":{"type":"integer","x-mcp-header":"Deep"}}}},` +
+		`"dependentRequired":{"x-mcp-header":["p"]},"required":["x-mcp-header"],` +
+		`"$defs":{"x-mcp-header":{"type":"string"}}}`
+
+	found, invalid = toolHeaders([]byte(names))
+	if invalid != "" || len(found) != 1 || found[0].name != "Deep" ||
+		strings.Join(found[0].path, ".") != "p.x-mcp-header" {
+		t.Fatalf("schema with names called x-mcp-header: %v, %q", found, invalid)
+	}
+
 	for name, schema := range map[string]string{
 		"root":      `{"type":"string","x-mcp-header":"Root"}`,
 		"items":     `{"properties":{"l":{"type":"array","items":{"type":"string","x-mcp-header":"I"}}}}`,
 		"oneOf":     `{"oneOf":[{"properties":{"s":{"type":"string","x-mcp-header":"S"}}}]}`,
 		"ref":       `{"properties":{"r":{"$ref":"#/$defs/x"}},"$defs":{"x":{"type":"string","x-mcp-header":"X"}}}`,
+		"pattern":   `{"patternProperties":{"^a":{"type":"string","x-mcp-header":"P"}}}`,
+		"not":       `{"properties":{"s":{"type":"string","not":{"type":"string","x-mcp-header":"S"}}}}`,
 		"number":    `{"properties":{"n":{"type":"number","x-mcp-header":"N"}}}`,
 		"object":    `{"properties":{"o":{"type":"object","x-mcp-header":"O"}}}`,
 		"empty":     `{"properties":{"s":{"type":"string","x-mcp-header":""}}}`,
@@ -208,6 +232,28 @@ func TestToolHeaders(t *testing.T) {
 	} {
 		if _, invalid := toolHeaders([]byte(schema)); invalid == "" {
 			t.Errorf("%s: accepted %s", name, schema)
+		}
+	}
+}
+
+// TestArgumentValueBounds: a value over 8 KiB, or an integer of more than 20 digits, gets
+// no header; others are written as the header carries them.
+func TestArgumentValueBounds(t *testing.T) {
+	t.Parallel()
+
+	big := strings.Repeat("9", 21)
+	for args, want := range map[string]string{
+		`{"v":"` + strings.Repeat("a", 8<<10) + `"}`: "",
+		`{"v":` + big + `}`:                          "",
+		`{"v":` + big[:20] + `}`:                     big[:20],
+		`{"v":-0}`:                                   "0",
+		`{"v":42.0}`:                                 "42",
+		`{"v":""}`:                                   "",
+		`{"v":false}`:                                "false",
+	} {
+		got, ok := argumentValue([]byte(args), []string{"v"})
+		if got != want || ok != (want != "" || args == `{"v":""}`) {
+			t.Errorf("%.40s = %q, %v; want %q", args, got, ok, want)
 		}
 	}
 }

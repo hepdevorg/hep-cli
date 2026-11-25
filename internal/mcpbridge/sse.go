@@ -96,21 +96,26 @@ func readBody(r io.Reader, mem *budget) (body []byte, release func(), err error)
 const maxEventIDBytes = 1 << 10
 
 // streamState is what a Server-Sent Events stream leaves for its resumption. Its last event
-// id is charged to mem until it is replaced or released.
+// id is charged to mem until it is replaced or released. lost is set while the last event
+// that carried an id had one the bridge could not keep: resuming from the id before it would
+// repeat events the harness already has.
 type streamState struct {
 	mem         *budget
 	lastEventID string
 	retry       time.Duration
+	lost        bool
 }
 
-// setID makes id the last event id, unless the budget cannot hold it (the old one stays).
-func (s *streamState) setID(id []byte) {
+// setID makes id the last event id, unless the budget cannot hold it.
+func (s *streamState) setID(id []byte) bool {
 	if !s.mem.take(len(id)) {
-		return
+		return false
 	}
 
 	s.mem.give(len(s.lastEventID))
 	s.lastEventID = string(id)
+
+	return true
 }
 
 // release returns the last event id's bytes to the budget.
@@ -195,6 +200,7 @@ func (s *sseReader) next() ([]byte, error) {
 		kind    string
 		id      []byte
 		hasID   bool
+		idLost  bool
 	)
 
 	for {
@@ -208,8 +214,11 @@ func (s *sseReader) next() ([]byte, error) {
 		if len(line) == 0 {
 			// The event is complete: its id counts now, even when it has no data (an
 			// empty priming event).
-			if hasID {
-				s.state.setID(id)
+			switch {
+			case hasID:
+				s.state.lost = !s.state.setID(id)
+			case idLost:
+				s.state.lost = true
 			}
 
 			if hasData && (kind == "" || kind == "message") && len(bytes.TrimSpace(data)) > 0 {
@@ -218,7 +227,7 @@ func (s *sseReader) next() ([]byte, error) {
 
 			s.close()
 
-			data, hasData, kind, id, hasID = nil, false, "", nil, false
+			data, hasData, kind, id, hasID, idLost = nil, false, "", nil, false, false
 
 			continue
 		}
@@ -253,8 +262,15 @@ func (s *sseReader) next() ([]byte, error) {
 				kind = string(value)
 			}
 		case "id":
-			// An id with NUL is ignored, as SSE says; so is one too long to keep.
-			if bytes.IndexByte(value, 0) >= 0 || len(value) > maxEventIDBytes {
+			// An id with NUL is ignored, as SSE says.
+			if bytes.IndexByte(value, 0) >= 0 {
+				continue
+			}
+
+			// One too long to keep leaves the stream without a usable cursor.
+			if len(value) > maxEventIDBytes {
+				id, hasID, idLost = id[:0], false, true
+
 				continue
 			}
 
@@ -262,7 +278,7 @@ func (s *sseReader) next() ([]byte, error) {
 				return nil, err
 			}
 
-			id, hasID = append(id[:0], value...), true
+			id, hasID, idLost = append(id[:0], value...), true, false
 		case "retry":
 			if ms, err := strconv.Atoi(string(value)); err == nil && ms >= 0 {
 				s.state.retry = min(max(time.Duration(ms)*time.Millisecond, firstRetry), maxRetry)
