@@ -1445,16 +1445,26 @@ func skillReceipt(p gateway.Package, name, source string) bool {
 
 // pendingSkillPlaced reports whether what is at a pending skill receipt's
 // path is what its run placed: the skills CLI's lock names its source and
-// commit, and it links to the copy, or has the tree hep had verified for
-// the skill at that commit when the run began (its Hash), or the run began
-// with no such tree (the lock entry is the run's own).
+// commit, and it links to the copy (the only symlink the skills CLI
+// places), or it is a directory with the tree hep had verified for the
+// skill at that commit when the run began (its Hash), or the run began with
+// no such tree (the lock entry is the run's own).
 func pendingSkillPlaced(p gateway.Package, copyPath string, skills map[string]registry.SkillLockEntry) bool {
 	entry, locked := skills[p.Name]
 	if !locked || entry.SourceURL != p.Source || entry.Commit != p.Commit {
 		return false
 	}
 
-	if p.Hash == "" || registry.LinksTo(p.Path, copyPath) {
+	info, err := os.Lstat(p.Path)
+
+	switch {
+	case err != nil:
+		return false
+	case info.Mode()&os.ModeSymlink != 0:
+		return registry.LinksTo(p.Path, copyPath)
+	case !info.IsDir():
+		return false
+	case p.Hash == "":
 		return true
 	}
 

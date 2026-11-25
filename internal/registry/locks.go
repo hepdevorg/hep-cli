@@ -489,10 +489,11 @@ func Aliases(path, other string) bool {
 	return err == nil && os.SameFile(info, target)
 }
 
-// LinksTo reports whether path is a symlink that resolves to target.
+// LinksTo reports whether path is a symlink that resolves to target; a
+// path is never a link to itself (a symlink at target resolves elsewhere).
 func LinksTo(path, target string) bool {
 	info, err := os.Lstat(path)
-	if err != nil || info.Mode()&fs.ModeSymlink == 0 {
+	if err != nil || info.Mode()&fs.ModeSymlink == 0 || filepath.Clean(path) == filepath.Clean(target) {
 		return false
 	}
 

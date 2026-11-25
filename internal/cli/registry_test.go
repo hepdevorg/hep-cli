@@ -990,6 +990,67 @@ func TestRegistryRetriesAStoppedRun(t *testing.T) {
 	retry(f, "--skill", "pdf", "--harness", "pi")
 }
 
+// TestRegistryNeverTakesALinkAtTheCopy: a symlink you put at the skill's
+// copy path is never hep's copy, whose receipt is verified or pending:
+// install refuses to replace it and uninstall keeps it, and what it links
+// to stays as it is.
+func TestRegistryNeverTakesALinkAtTheCopy(t *testing.T) {
+	t.Parallel()
+
+	mine := func(f *fixture) {
+		t.Helper()
+
+		f.write("work/pdf/SKILL.md", "mine\n")
+
+		if err := os.RemoveAll(f.path(".agents/skills/pdf")); err != nil {
+			t.Fatal(err)
+		}
+
+		if err := os.Symlink(f.path("work/pdf"), f.path(".agents/skills/pdf")); err != nil {
+			t.Fatal(err)
+		}
+	}
+
+	refused := func(f *fixture) {
+		t.Helper()
+
+		_, stderr, code := f.run("", "install", "registry", "--yes", "--skill", "pdf", "--harness", "pi")
+		if code != int(exit.Conflict) || f.read("work/pdf/SKILL.md") != "mine\n" {
+			t.Fatalf("install over your link = %d, %q", code, stderr)
+		}
+
+		_, stderr, code = f.run("", "uninstall", "registry", "--yes")
+		if code != int(exit.Blocked) || !registry.LinksTo(f.path(".agents/skills/pdf"), f.path("work/pdf")) ||
+			f.read("work/pdf/SKILL.md") != "mine\n" {
+			t.Fatalf("uninstall with your link = %d, %q", code, stderr)
+		}
+	}
+
+	// Verified, then a newer commit to upgrade to.
+	f, fake := newRegistryFixture(t)
+	if _, stderr, code := f.run(testKey, "install", "registry", "--key-stdin", "--yes", "--skill", "pdf",
+		"--harness", "pi"); code != 0 {
+		t.Fatalf("install = %d, %q", code, stderr)
+	}
+
+	mine(f)
+
+	newer := strings.Repeat("4", 40)
+	fake.skill.Store(&newer)
+	refused(f)
+
+	// Pending: hep stopped after the skills CLI placed it.
+	f, _ = newRegistryFixture(t)
+	if _, stderr, code := f.run(testKey, "install", "registry", "--key-stdin", "--yes", "--agent", "reviewer",
+		"--harness", "omp"); code != 0 {
+		t.Fatalf("install = %d, %q", code, stderr)
+	}
+
+	stopAsToolRuns(t, f, false, "--skill", "pdf", "--harness", "pi")
+	mine(f)
+	refused(f)
+}
+
 // TestRegistryUninstallKeepsAnInterruptedSkill: a skill whose install
 // stopped before hep verified it is removed only once the skills CLI's lock
 // names it from the Registry at hep's commit; until then what is there
