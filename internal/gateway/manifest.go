@@ -77,6 +77,10 @@ type Install struct {
 	// install (OpenCode's credential database), so signing out later
 	// reaches the same ones.
 	StoreEnv map[string]string `json:"store_env,omitempty"`
+	// Packages are what the product installed through its own tools (the
+	// Registry's agents and skills); uninstall removes them with the same
+	// tools before it restores the files.
+	Packages []Package `json:"packages,omitempty"`
 	// stuck are this install's pending writes the last load could not
 	// settle.
 	stuck []string

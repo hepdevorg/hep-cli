@@ -21,6 +21,7 @@ import (
 	"github.com/hepdevorg/hep-cli/internal/credentials"
 	"github.com/hepdevorg/hep-cli/internal/exit"
 	"github.com/hepdevorg/hep-cli/internal/gateway"
+	"github.com/hepdevorg/hep-cli/internal/registry"
 )
 
 // GatewayHooks replaces hepos Gateway dependencies in tests.
@@ -29,8 +30,11 @@ type GatewayHooks struct {
 	// and issuer).
 	Profile func(name string) (gateway.Profile, error)
 	// Run replaces running harness binaries.
-	Run  gateway.Runner
+	Run gateway.Runner
+	// HTTP replaces the HTTP client (the agnthub download too).
 	HTTP *http.Client
+	// Agnthub replaces the pinned agnthub release (a local test release).
+	Agnthub *registry.Pin
 	// Now, Sleep and Hostname replace the clock, the wait between device
 	// sign-in polls, and the device name.
 	Now      func() time.Time
@@ -175,8 +179,10 @@ func (r *gatewayRun) home(path string) string {
 // ---------------------------------------------------------------- install
 
 type installFlags struct {
-	envName, auth, scope     string
-	harnesses                []string
+	envName, auth, scope string
+	harnesses            []string
+	// agents and skills are the Registry's --agent and --skill.
+	agents, skills           []string
 	makeDefault, dryRun, yes bool
 	force, keyStdin          bool
 	allowFile                bool

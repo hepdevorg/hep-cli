@@ -58,6 +58,11 @@ func TestInstallYesSetsUpEveryProduct(t *testing.T) {
 	if !found || !strings.Contains(summary, "omp") || !strings.Contains(summary, "19.1.1") {
 		t.Fatalf("install printed no status rows:\n%s", stdout)
 	}
+
+	// The Registry never installs the whole catalogue: --yes skips it.
+	if !strings.Contains(stderr, "hep: hepos Registry: skipped") || f.exists(".config/agnthub/config.yaml") {
+		t.Fatalf("the Registry was not skipped:\n%s", stderr)
+	}
 }
 
 // TestInstallRefusesBeforeAsking: --json on the bare command and bad flags
@@ -101,7 +106,8 @@ func TestInstallDeclinedProductIsNotSummarized(t *testing.T) {
 	f.terminal = true
 	before, requests := f.snapshot(), f.requests.Load()
 
-	stdout, stderr, code := f.run("\nn\n", "install", "--auth", "key", "--harness", "omp")
+	// The Registry (3) is unticked; the Gateway's changes are declined.
+	stdout, stderr, code := f.run("3\n\nn\n", "install", "--auth", "key", "--harness", "omp")
 	if code != 0 || !strings.Contains(stderr, "cancelled") || strings.Contains(stdout, "Installed:") {
 		t.Fatalf("declined install = %d, %q, %q", code, stdout, stderr)
 	}
@@ -150,9 +156,10 @@ func TestInstallKeyStdinAfterPicker(t *testing.T) {
 	f := newFixture(t)
 	f.terminal = true
 
-	// The picker takes the first line; each product's key follows, the
-	// Gateway's confirmation is declined, and hepm's finds no answer.
-	_, stderr, code := f.run("\n"+testKey+"\nn\n"+testKey2+"\n", "install", "--auth", "key", "--key-stdin",
+	// The picker takes the first lines (the Registry unticked); each
+	// product's key follows, the Gateway's confirmation is declined, and
+	// hepm's finds no answer.
+	_, stderr, code := f.run("3\n\n"+testKey+"\nn\n"+testKey2+"\n", "install", "--auth", "key", "--key-stdin",
 		"--harness", "omp")
 	if code != 0 || !strings.Contains(stderr, "Write these changes?") || !strings.Contains(stderr, "cancelled") {
 		t.Fatalf("install = %d, %q", code, stderr)
@@ -167,9 +174,9 @@ func TestInstallPicksProductsInATerminal(t *testing.T) {
 	f := newFixture(t)
 	f.terminal = true
 
-	// Untick and re-tick Gateway, untick hepm, accept, then confirm the
-	// Gateway changes.
-	stdout, stderr, code := f.run("1\n1\n2\n\ny\n", "install", "--harness", "omp")
+	// Untick and re-tick Gateway, untick hepm and the Registry, accept, then
+	// confirm the Gateway changes.
+	stdout, stderr, code := f.run("1\n1\n2 3\n\ny\n", "install", "--harness", "omp")
 	if code != 0 {
 		t.Fatalf("install = %d, %q, %q", code, stdout, stderr)
 	}
