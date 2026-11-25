@@ -14,15 +14,45 @@ This is not the CLI of the archived `hepdevorg/hep` proof of concept.
 | Command | What it does |
 |---|---|
 | `hep version [--json]`, `hep --version` | The version, commit and platform of this build |
-| `hep install [product]` | Set up hepos products in your harnesses: without a product, pick them (in a terminal; `--yes` takes every one), then show what is installed. Products: `gateway` (omp, Claude Code, Codex, OpenCode and Pi; `--auth login\|key`, login by default), `hepm` |
+| `hep install [product]` | Set up hepos products in your harnesses: without a product, pick them (in a terminal; `--yes` takes every one), then show what is installed. Products: `gateway` (omp, Claude Code, Codex, OpenCode and Pi) and `hepm`; `--auth login\|key`, login by default |
 | `hep status [--env]` | What hep installed, per product and harness: each harness's version, its sign-in or key, the Gateway's `/v1/models` check, and drift (`--json`: one document keyed by product) |
-| `hep uninstall <product>` | Remove a product and restore what was there before (`hep uninstall gateway --logout` also signs out where possible; `hep uninstall hepm --logout` also deletes hepm's key) |
-| `hep gateway login`, `hep gateway logout` | Sign hep in to hepos (device code) for Claude Code and Codex before 0.166; sign it out |
-| `hep gateway token --harness <id> --auth login\|key` | Print an access token (login) or the key (key) for a harness's helper; the configuration names which (refuses a terminal) |
-| `hep mcp serve --server hepm` | The stdio MCP server harnesses start for hepos MCP Gateway; adds the stored key to each request |
+| `hep uninstall <product>` | Remove a product and restore what was there before (`--logout` also deletes the product's key, signs hep out once no remaining install uses its sign-in, and for the Gateway signs the harnesses out where possible) |
+| `hep login`, `hep logout` | Sign hep in to hepos once for every product (device code); sign it out |
+| `hep gateway token --harness <id> --auth login\|key` | Print a hepos Gateway access token from hep's sign-in (login) or the key (key) for a harness's helper; the configuration names which (refuses a terminal) |
+| `hep mcp serve --server hepm --auth login\|key` | The stdio MCP server harnesses start for hepos MCP Gateway; adds an access token from hep's sign-in (login) or the stored key (key) to each request |
 
 Every command accepts `--json` for one machine-readable JSON document on stdout; help stays
 text.
+
+### hep login
+
+```sh
+hep login --env qa      # one device sign-in for every product that runs on it
+hep logout --env qa     # revoke it at the issuer and delete it
+```
+
+`hep login` signs hep in once as the hepos device client `hep` (accounts ADR 0014): open the
+address it shows, confirm the code and pick the workspace. The approval page lists the products
+the sign-in grants, those the workspace has turned on: hepos Gateway (`hepg-data`), the hepos
+Suite MCP (`https://mcp.os.qa.hep.dev` on QA), hepos MCP Gateway (`hepm-data`) and hepos
+Registry (`heps-api`). hep then mints a short-lived access token for one product at a time from
+that one sign-in: `hep gateway token` for Claude Code and Codex before 0.166, and
+`hep mcp serve --auth login` for hepm. `hep login` lists which products the sign-in grants.
+
+- A product the workspace did not grant (or turned off later) is answered `invalid_target` by
+  the issuer; hep says it is not part of the sign-in and, once the product is turned on, to run
+  `hep login` again. The other products keep working.
+- Every mint rotates the sign-in's one refresh token. hep takes `session-<env>.lock` (an OS
+  exclusive lock in `~/.config/hep/gateway`) around reading the stored sign-in, refreshing and
+  storing the successor, and reads the sign-in again after taking it, so two harnesses never
+  present the same refresh token; `hep login`'s swap and `hep logout` hold the same lock.
+- Signing in again replaces the earlier sign-in and revokes it at the issuer, so a re-sign-in
+  leaves no session behind.
+- hep keeps the sign-in in the credential store as `session-<env>` (refresh token, who, which
+  workspace, which products it grants) and each product's last access token as
+  `session-<env>-<product>`. Without an OS credential store pass `--allow-file-storage`.
+- The hepos account API refuses these tokens: key mode (`--auth key`) still needs a key made in
+  the product's console.
 
 ### hep install
 
@@ -32,8 +62,8 @@ hep install gateway --env qa --harness omp,claude-code --yes   # one product, it
 hep status --env qa
 ```
 
-`hep install` takes the products' shared flags (`--env`, `--harness`, `--yes`, `--dry-run`,
-`--force`, `--allow-file-storage`, `--key-stdin`, and the Gateway's `--auth`, `--scope`,
+`hep install` takes the products' shared flags (`--env`, `--harness`, `--auth`, `--yes`,
+`--dry-run`, `--force`, `--allow-file-storage`, `--key-stdin`, and the Gateway's `--scope`,
 `--make-default`, `--opencode-key-file`) and runs each picked product's installer in turn; a
 product whose changes you decline is skipped and the others go on. With `--json`, name one
 product. Each product has its own key; `--key-stdin` reads one key per line from a pipe (never a
@@ -43,15 +73,16 @@ product in picker order, all read and checked before any product runs.
 ### hepos MCP Gateway (hepm)
 
 ```sh
-hep install hepm --env qa --harness omp,claude-code,codex,opencode --yes --key-stdin < key.txt
-hep uninstall hepm --env qa            # keeps hepm's key
-hep uninstall hepm --env qa --logout   # also deletes it (refused while another harness still has hepm)
+hep install hepm --env qa --harness omp,claude-code,codex,opencode --yes      # on hep's sign-in
+hep install hepm --env qa --auth key --harness omp --yes --key-stdin < key.txt  # with a key
+hep uninstall hepm --env qa            # keeps hepm's key and hep's sign-in
+hep uninstall hepm --env qa --logout   # also deletes the key (refused while another harness still has hepm) and signs hep out once nothing uses its sign-in
 ```
 
 hepm serves your workspace's third-party MCP servers as one MCP server
 (`https://gw.mcp.qa.hep.dev/` on QA). `hep install hepm` adds it to each harness with an MCP client
 as a stdio server named `hepm-qa` (`hepm` on prod) that runs `hep mcp serve --env qa --server
-hepm` by hep's absolute path:
+hepm --auth login` (or `--auth key`) by hep's absolute path:
 
 | Harness | Where |
 |---|---|
@@ -61,12 +92,15 @@ hepm` by hep's absolute path:
 | OpenCode | `opencode.json` `mcp.hepm-qa` (`"type": "local"`) |
 | Pi (1.5.2 and later) | `<agent dir>/mcp.json` (`~/.pi/agent`, or `$PI_CODING_AGENT_DIR`) `mcpServers.hepm-qa`, as `pi mcp add` writes it |
 
-`hep mcp serve` bridges the harness's MCP messages (stdin and stdout) to
-hepm's Streamable HTTP endpoint and adds hepm's `hep-v1-` key from the credential store. hepm
-has its own key, stored as `hepm-<env>` (the Gateway's is `gateway-<env>`): `hep install hepm`
-asks for it (make one at https://app.mcp.qa.hep.dev on QA) or reads it with `--key-stdin`. The
-key stays in that process's memory and is never in a configuration file, an argument or its
-log, which names only methods and HTTP statuses. Files are backed up and restored as for the
+`hep mcp serve` bridges the harness's MCP messages (stdin and stdout) to hepm's Streamable HTTP
+endpoint and adds the credential its configuration names. In login mode (the default) that is a
+`hepm-data` access token minted from hep's sign-in (`hep login`; installing in a terminal
+without one signs in), renewed before it expires and after hepm refuses one. In key mode it is
+hepm's own `hep-v1-` key, stored as `hepm-<env>` (the Gateway's is `gateway-<env>`):
+`hep install hepm --auth key` asks for it (make one at https://app.mcp.qa.hep.dev on QA) or
+reads it with `--key-stdin`. The credential stays in that process's memory and is never in a
+configuration file, an argument or its log, which names only methods and HTTP statuses. Files
+are backed up and restored as for the
 Gateway; the Gateway's and hepm's values share Codex's `config.toml` and each uninstall removes
 only its own. hep writes Claude Code's `.claude.json` only while holding Claude Code's own lock
 (`.claude.json.lock`, as Claude Code does, refreshed while hep holds it and checked again right
@@ -104,7 +138,7 @@ terminal.
 ```sh
 hep install gateway --env qa                       # pick harnesses
 hep install gateway --env qa --harness omp,pi,opencode,codex,claude-code --yes
-hep gateway login --env qa                         # hep's own sign-in (Claude Code, Codex < 0.166)
+hep login --env qa                                 # hep's own sign-in (Claude Code, Codex < 0.166)
 ```
 
 Each harness signs in to hepos itself; no key and no token is written to any configuration
@@ -129,11 +163,10 @@ file:
   short-lived access token from hep's sign-in, refreshed when 11 minutes or less remain (the
   10 minutes Claude Code and Codex keep it, plus one).
 
-Installing Claude Code (or Codex before 0.166) without hep's sign-in runs `hep gateway login` in
-a terminal, and otherwise installs and says to run it. hep keeps its sign-in in the credential
-store as `gateway-<env>-session` (refresh token, cached access token, who and which workspace).
-`hep gateway logout` revokes it at the issuer and deletes it. `hep uninstall gateway --logout`
-also signs hep out once no remaining install uses its sign-in; revokes Pi's hepos sign-in at the
+Installing Claude Code (or Codex before 0.166) without hep's sign-in runs `hep login` in a
+terminal, and otherwise installs and says to run it (see [hep login](#hep-login)).
+`hep uninstall gateway --logout` also signs hep out once no remaining install of any product
+uses its sign-in; revokes Pi's hepos sign-in at the
 issuer and removes it with `pi auth logout <provider>` (a revoke the issuer does not confirm
 keeps Pi installed, to retry); removes every stored OpenCode account of the integration with
 `opencode auth logout` while the plugin is still installed (those tokens stay valid at

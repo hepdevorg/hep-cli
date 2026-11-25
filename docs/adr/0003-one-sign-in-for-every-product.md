@@ -1,0 +1,58 @@
+# ADR 0003: one sign-in for every product
+
+Status: proposed (2026-11-25). Amends [ADR 0002](0002-gateway-login-mode.md) decisions 2 and 4.
+Sources: accounts ADR 0014 (one device sign-in for several products) and its "The `hep` CLI's
+obligations", accounts ADR 0013 (harness sign-in sessions).
+
+## Context
+
+ADR 0002 gave hep a sign-in of its own as the harness client `hep-gateway`, for one product
+(hepos Gateway, audience `hepg-data`). hep now also runs hepos MCP Gateway's stdio server, and
+will serve hepos Registry and the Suite MCP router. A harness client is for one product, so each
+would need its own approval, refresh-token family and console row. hepaccount's device client
+`hep` (accounts ADR 0014) grants several products from one approval: one device session, one
+rotating refresh token, and one access token per audience, minted with RFC 8707 `resource`.
+
+## Decisions
+
+1. **`hep login` and `hep logout` replace `hep gateway login|logout`.** There is one sign-in per
+   environment, as the device client `hep`. Its device authorization asks for
+   `openid profile email` and names no resource: the approval decides the products.
+
+2. **Every redemption and refresh names one audience.** hep's audiences, in the issuer's registry
+   order, are `hepg-data`, the Suite MCP origin (`https://mcp.os.qa.hep.dev` on QA), `hepm-data`
+   and `heps-api`. The device code's redemption tries them in that order: `invalid_target` leaves
+   the code unredeemed, so hep moves to the next, and fails only when none is granted. After
+   redemption `hep login` mints once for each audience it has not asked for yet and records which
+   the sign-in grants; it lists them.
+
+3. **One stored sign-in, one cached token per audience.** The sign-in (refresh token, who, which
+   workspace, which audiences are granted, an ID) is the secret `session-<env>`; each audience's
+   last access token is `session-<env>-<product>`, bound to the sign-in's ID, so no secret
+   outgrows the macOS keychain and no token of an earlier sign-in is handed out.
+
+4. **One lock around every read-modify-write.** Minting, `hep login`'s swap and `hep logout`
+   hold `session-<env>.lock` (an exclusive OS file lock, ADR 0002 decision 4). Minting reads the
+   stored sign-in and its cached token again after taking the lock, so concurrent helpers present
+   each refresh token once. The rotated refresh token is stored before the access token is handed
+   out.
+
+5. **`invalid_target` is a product outside the sign-in.** hep rotates nothing, records the
+   audience as not granted (later requests are answered without asking), keeps serving the other
+   audiences, and tells the person to run `hep login` once the product is turned on.
+   `invalid_grant` ends the sign-in: hep deletes it.
+
+6. **A new sign-in revokes the one it replaces** (`/oauth/revoke`), while holding the lock.
+
+7. **Products choose the credential with `--auth`.** `hep gateway token --auth login` serves the
+   Gateway's `hepg-data` tokens; `hep install hepm` defaults to `--auth login`, and its harness
+   configurations run `hep mcp serve --auth login`, which mints `hepm-data` tokens (with `mcp`)
+   and mints a token it has not sent after a 401. Key mode keeps each product's own console key:
+   the account API refuses `hep` tokens.
+
+## Consequences
+
+- The issuer must register `hep` (accounts ADR 0014 Rollout) and hepos Gateway must accept it
+  (`AUTH_HARNESS_CLIENTS`) before `hep login` works on QA.
+- The earlier `gateway-<env>-session` secret is no longer read; no migration (planning#140).
+- Registry and the Suite MCP mint from the same sign-in once their hep consumers land.
