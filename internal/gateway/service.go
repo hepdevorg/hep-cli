@@ -125,7 +125,7 @@ func worktreeRoot(dir string) string {
 	}
 }
 
-// InstallRequest is one `hep gateway install`.
+// InstallRequest is one product's `hep install`.
 type InstallRequest struct {
 	Profile     Profile
 	Auth        string
@@ -138,9 +138,10 @@ type InstallRequest struct {
 	// CodexFileStore lets Codex's native sign-in keep its tokens in a
 	// mode-0600 file (no OS keyring, file storage opted in).
 	CodexFileStore bool
-	// Product is the hepos product installed; empty is hepos Gateway. A
-	// product's values are planned by Items instead of each harness's Plan,
-	// and it is recorded and listed apart from the Gateway's installs.
+	// Product is the hepos product installed (ProductGateway for hepos
+	// Gateway). Another product's values are planned by Items instead of
+	// each harness's Plan; each product's installs are recorded and listed
+	// apart.
 	Product string
 	Items   func(in PlanInput, d Detected) ([]Item, error)
 }
@@ -190,6 +191,10 @@ func (p *InstallPlan) Changed() bool {
 
 // PlanInstall computes an install without writing anything.
 func (s *Service) PlanInstall(ctx context.Context, request InstallRequest) (*InstallPlan, error) {
+	if request.Product == "" {
+		return nil, errors.New("install request names no product")
+	}
+
 	manifest, err := loadManifest(s.Dir)
 	if err != nil {
 		return nil, err
@@ -214,7 +219,9 @@ func (s *Service) PlanInstall(ctx context.Context, request InstallRequest) (*Ins
 		warnings    []string
 	)
 
-	runsHep := func(d Detected) bool { return request.Product != "" || d.RunsHep(request.Auth) }
+	gatewayProduct := request.Product == ProductGateway
+
+	runsHep := func(d Detected) bool { return !gatewayProduct || d.RunsHep(request.Auth) }
 	if slices.ContainsFunc(request.Harnesses, runsHep) {
 		if shell, path, warnings, err = HepCommand(s.Source, s.Self); err != nil {
 			return nil, err
@@ -233,7 +240,7 @@ func (s *Service) PlanInstall(ctx context.Context, request InstallRequest) (*Ins
 	var conflictErrs []error
 
 	for _, detected := range request.Harnesses {
-		if request.Product == "" && detected.ID == "codex" && request.Auth == AuthKey {
+		if gatewayProduct && detected.ID == "codex" && request.Auth == AuthKey {
 			if input.CodexInstructions, err = CodexInstructions(ctx, s.Run, detected.Path); err != nil {
 				return nil, err
 			}
@@ -278,13 +285,13 @@ func (s *Service) PlanInstall(ctx context.Context, request InstallRequest) (*Ins
 			return nil, err
 		}
 
-		if request.Product == "" && detected.ID == "codex" && request.Auth == AuthLogin {
+		if gatewayProduct && detected.ID == "codex" && request.Auth == AuthLogin {
 			if err = codexEffectiveCatalog(out.changes, items); err != nil {
 				return nil, err
 			}
 		}
 
-		if request.Product == "" && detected.ID == "opencode" && request.Auth == AuthLogin && !request.Force {
+		if gatewayProduct && detected.ID == "opencode" && request.Auth == AuthLogin && !request.Force {
 			if err = s.keepOpenCodeTarget(manifest.Installs[key], request.Profile, items); err != nil {
 				return nil, err
 			}
@@ -347,13 +354,15 @@ func (s *Service) Apply(plan *InstallPlan) error {
 		install.Scope, install.HepVersion = plan.Request.Scope, version.Current().Version
 		install.HarnessVersion = harness.Version.String()
 
+		gatewayLogin := plan.Request.Product == ProductGateway && plan.Request.Auth == AuthLogin
+
 		install.SignIn = ""
-		if plan.Request.Product == "" && plan.Request.Auth == AuthLogin {
+		if gatewayLogin {
 			install.SignIn = LoginSignIn(harness.ID, harness.Version)
 		}
 
 		install.StoreEnv = nil
-		if plan.Request.Product == "" && plan.Request.Auth == AuthLogin && harness.ID == "opencode" {
+		if gatewayLogin && harness.ID == "opencode" {
 			install.StoreEnv = s.openCodeEnv()
 		}
 
@@ -380,7 +389,7 @@ func (s *Service) Apply(plan *InstallPlan) error {
 type UninstallPlan struct {
 	manifest *Manifest
 	Profile  Profile
-	// Product is the product removed; empty is hepos Gateway.
+	// Product is the product removed.
 	Product string
 	Plans   []HarnessPlan
 }
@@ -396,14 +405,9 @@ func (p *UninstallPlan) Changed() bool {
 	return false
 }
 
-// PlanUninstall computes the removal of hepos Gateway from the named
-// harnesses (all installed ones when names is empty) for one environment.
-func (s *Service) PlanUninstall(profile Profile, names []string, force bool) (*UninstallPlan, error) {
-	return s.PlanProductUninstall("", profile, names, force)
-}
-
-// PlanProductUninstall is PlanUninstall for product (empty: the Gateway).
-func (s *Service) PlanProductUninstall(
+// PlanUninstall computes the removal of product from the named harnesses
+// (all installed ones when names is empty) for one environment.
+func (s *Service) PlanUninstall(
 	product string,
 	profile Profile,
 	names []string,
@@ -501,14 +505,8 @@ func (s *Service) ApplyUninstall(plan *UninstallPlan) error {
 	return nil
 }
 
-// Installed lists the hepos Gateway installs of profile.
-func (s *Service) Installed(profile Profile) ([]*Install, error) {
-	return s.InstalledProduct("", profile)
-}
-
-// InstalledProduct lists the installs of product (empty: the Gateway) for
-// profile.
-func (s *Service) InstalledProduct(product string, profile Profile) ([]*Install, error) {
+// Installed lists the installs of product for profile.
+func (s *Service) Installed(product string, profile Profile) ([]*Install, error) {
 	manifest, err := loadManifest(s.Dir)
 	if err != nil {
 		return nil, err
@@ -583,7 +581,7 @@ func (s *Service) keepOpenCodeTarget(previous *Install, profile Profile, items [
 	if changed := s.openCodeTargetChange(previous); changed != "" {
 		return exit.New(exit.Blocked, "OpenCode would now use another credential database than its sign-ins are "+
 			"in: "+changed+"; run with the environment it was installed with, sign it out first "+
-			"(hep gateway uninstall --logout --harness opencode), or pass --force")
+			"(hep uninstall gateway --logout --harness opencode), or pass --force")
 	}
 
 	return nil

@@ -319,7 +319,7 @@ func (p mcpProduct) selectHarnesses(
 
 		return selected, nil
 	case run.interactive() && !flags.yes:
-		installed, err := run.service.InstalledProduct(p.id, run.profile)
+		installed, err := run.service.Installed(p.id, run.profile)
 		if err != nil {
 			return nil, err
 		}
@@ -540,7 +540,7 @@ func (p mcpProduct) uninstallCommand(env *Env) *cobra.Command {
 				defer unlock()
 			}
 
-			plan, err := run.service.PlanProductUninstall(p.id, run.profile, names, force)
+			plan, err := run.service.PlanUninstall(p.id, run.profile, names, force)
 			if err != nil {
 				return err
 			}
@@ -651,7 +651,7 @@ func (p mcpProduct) status(ctx context.Context, env *Env, cmd *cobra.Command, en
 		return nil, nil, err
 	}
 
-	installs, err := run.service.InstalledProduct(p.id, run.profile)
+	installs, err := run.service.Installed(p.id, run.profile)
 	if err != nil {
 		return nil, nil, err
 	}

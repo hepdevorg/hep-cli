@@ -263,14 +263,7 @@ func planFile(path string, old *FileRecord, items []Item, force bool, found *con
 			continue
 		}
 
-		if legacyWholeFile(previous[key], items, after) {
-			// hep's old whole-file Codex profile that Codex or the person
-			// added settings to: only hep's old keys go (the new values
-			// replace them); the rest stays. No conflict.
-			if after, err = stripLegacyKeys(path, after); err != nil {
-				return nil, nil, layoutError(path, err)
-			}
-		} else if after, err = restoreValue(path, previous[key], after, force, found); err != nil {
+		if after, err = restoreValue(path, previous[key], after, force, found); err != nil {
 			return nil, nil, err
 		}
 
@@ -827,10 +820,4 @@ func claimed(manifest *Manifest, key string, items []Item) ([]string, error) {
 }
 
 // installCommand is the command that installs product.
-func installCommand(product string) string {
-	if product == "" {
-		return "gateway install"
-	}
-
-	return "install " + product
-}
+func installCommand(product string) string { return "install " + product }

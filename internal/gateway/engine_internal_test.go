@@ -47,8 +47,8 @@ func applyFailingSync(t *testing.T, file string, items []Item, nth int) string {
 		t.Fatal(err)
 	}
 
-	install := &Install{Harness: "test", Env: "qa", Files: map[string]*FileRecord{}}
-	manifest := &Manifest{Version: manifestVersion, Installs: map[string]*Install{"qa/test": install}}
+	install := &Install{Product: ProductGateway, Harness: "test", Env: "qa", Files: map[string]*FileRecord{}}
+	manifest := &Manifest{Version: manifestVersion, Installs: map[string]*Install{"gateway/qa/test": install}}
 
 	failSync(t, filepath.Dir(file), nth)
 
@@ -86,7 +86,7 @@ func TestUnsyncedWriteStaysPending(t *testing.T) { //nolint:paralleltest // Repl
 		t.Fatal(err)
 	}
 
-	record := manifest.Installs["qa/test"].Files[file]
+	record := manifest.Installs["gateway/qa/test"].Files[file]
 	if record == nil || record.Pending != nil || len(record.Values) != 1 || record.Backup == "" {
 		t.Fatalf("the landed write was not recorded: %+v", record)
 	}
@@ -142,7 +142,7 @@ func TestSettleWaitsForSync(t *testing.T) { //nolint:paralleltest // Replaces sy
 		t.Fatal(err)
 	}
 
-	record := manifest.Installs["qa/test"].Files[file]
+	record := manifest.Installs["gateway/qa/test"].Files[file]
 	if record == nil || record.Pending == nil || record.Pending.Next == nil {
 		t.Fatalf("an unsynced write settled: %+v", record)
 	}
@@ -157,7 +157,7 @@ func TestSettleWaitsForSync(t *testing.T) { //nolint:paralleltest // Replaces sy
 		t.Fatal(err)
 	}
 
-	if record = manifest.Installs["qa/test"].Files[file]; record == nil || record.Pending != nil {
+	if record = manifest.Installs["gateway/qa/test"].Files[file]; record == nil || record.Pending != nil {
 		t.Fatalf("a synced write did not settle: %+v", record)
 	}
 }
@@ -183,8 +183,8 @@ func TestAliasReinstallKeepsOneRecord(t *testing.T) { //nolint:paralleltest // R
 	}
 
 	dir := filepath.Join(t.TempDir(), "hep")
-	install := &Install{Harness: "test", Env: "qa", Files: map[string]*FileRecord{}}
-	manifest := &Manifest{Version: manifestVersion, Installs: map[string]*Install{"qa/test": install}}
+	install := &Install{Product: ProductGateway, Harness: "test", Env: "qa", Files: map[string]*FileRecord{}}
+	manifest := &Manifest{Version: manifestVersion, Installs: map[string]*Install{"gateway/qa/test": install}}
 
 	item := func(path, value string) []Item {
 		return []Item{{File: path, Kind: KindJSON, Path: []string{"apiKeyHelper"}, Value: []byte(value), Mode: 0o600}}
@@ -222,7 +222,7 @@ func TestAliasReinstallKeepsOneRecord(t *testing.T) { //nolint:paralleltest // R
 		t.Fatal(err)
 	}
 
-	files := loaded.Installs["qa/test"].Files
+	files := loaded.Installs["gateway/qa/test"].Files
 	if len(files) != 1 || files[alias] == nil || files[alias].Backup == "" {
 		t.Fatalf("records after an alias re-run: %+v", files)
 	}
@@ -262,7 +262,7 @@ func claudeService(t *testing.T, original string) (*Service, InstallRequest, str
 		Self: placeHep(t, privateTestDir(t), "opt/hep/bin/hep"),
 	}
 	request := InstallRequest{
-		Profile: profile, Auth: AuthKey, Scope: ScopeUser,
+		Product: ProductGateway, Profile: profile, Auth: AuthKey, Scope: ScopeUser,
 		Harnesses: []Detected{{Harness: harness, Found: true, Known: true}},
 	}
 
@@ -293,7 +293,7 @@ func (s *Service) install(request InstallRequest) error {
 }
 
 func (s *Service) uninstall(profile Profile) error {
-	plan, err := s.PlanUninstall(profile, nil, false)
+	plan, err := s.PlanUninstall(ProductGateway, profile, nil, false)
 	if err != nil {
 		return err
 	}
@@ -387,7 +387,7 @@ func TestSettleChecksTarget(t *testing.T) { //nolint:paralleltest // Replaces sy
 		t.Fatal(err)
 	}
 
-	record := manifest.Installs["qa/test"].Files[file]
+	record := manifest.Installs["gateway/qa/test"].Files[file]
 	if record == nil || record.Pending == nil || len(manifest.stuck) == 0 {
 		t.Fatalf("a pending write settled against another file: %+v", record)
 	}
@@ -438,8 +438,8 @@ func TestBackupCreatedElsewhereIsKept(t *testing.T) { //nolint:paralleltest // R
 		t.Fatal(err)
 	}
 
-	install := &Install{Harness: "test", Env: "qa", Files: map[string]*FileRecord{}}
-	manifest := &Manifest{Version: manifestVersion, Installs: map[string]*Install{"qa/test": install}}
+	install := &Install{Product: ProductGateway, Harness: "test", Env: "qa", Files: map[string]*FileRecord{}}
+	manifest := &Manifest{Version: manifestVersion, Installs: map[string]*Install{"gateway/qa/test": install}}
 
 	if err = manifest.applyChanges(dir, install, out.changes, now); !errors.Is(err, fs.ErrExist) {
 		t.Fatalf("apply over a backup name taken meanwhile = %v", err)
@@ -493,5 +493,58 @@ func TestBackupNameEncodesPath(t *testing.T) {
 	info, err := os.Lstat(backupDir(dir))
 	if err != nil || info.Mode().Perm() != 0o700 {
 		t.Fatalf("%s is not mode 0700", backupDir(dir))
+	}
+}
+
+// TestOldManifestIsReset: a manifest of another version, or with an install
+// not keyed "<product>/<env>/<harness>", is not read: hep starts from an
+// empty one, and a save replaces it.
+func TestOldManifestIsReset(t *testing.T) {
+	t.Parallel()
+
+	const record = `{"files":{"/x/settings.json":{"written":"h","values":[],"mode":384,` +
+		`"existed":false,"pristine":true}},"harness":"omp","env":"qa","auth":"key",` +
+		`"installed_at":"2026-01-01T00:00:00Z","hep_version":"v0"`
+
+	for _, tc := range []struct {
+		name, body string
+		installs   int
+	}{
+		{"version 1", `{"version":1,"installs":{"qa/omp":` + record + `}}}`, 0},
+		{"no version", `{"installs":{"gateway/qa/omp":` + record + `,"product":"gateway"}}}`, 0},
+		{"newer version", `{"version":3,"installs":{"gateway/qa/omp":` + record + `,"product":"gateway"}}}`, 0},
+		{"key without product", `{"version":2,"installs":{"qa/omp":` + record + `}}}`, 0},
+		{"key of another install", `{"version":2,"installs":{"hepm/qa/omp":` + record + `,"product":"gateway"}}}`, 0},
+		{"current", `{"version":2,"installs":{"gateway/qa/omp":` + record + `,"product":"gateway"}}}`, 1},
+	} {
+		dir := filepath.Join(t.TempDir(), "hep")
+		if err := privateManifestDir(dir); err != nil {
+			t.Fatal(err)
+		}
+
+		if err := os.WriteFile(manifestPath(dir), []byte(tc.body), 0o600); err != nil {
+			t.Fatal(err)
+		}
+
+		manifest, err := loadManifest(dir)
+		if err != nil {
+			t.Fatalf("%s: %v", tc.name, err)
+		}
+
+		if len(manifest.Installs) != tc.installs || manifest.Version != manifestVersion {
+			t.Fatalf("%s: loaded %d installs, version %d", tc.name, len(manifest.Installs), manifest.Version)
+		}
+
+		if tc.installs > 0 {
+			continue
+		}
+
+		if err = manifest.save(dir); err != nil {
+			t.Fatal(err)
+		}
+
+		if _, err = os.Stat(manifestPath(dir)); !errors.Is(err, fs.ErrNotExist) {
+			t.Fatalf("%s: saving the reset manifest left the old one (%v)", tc.name, err)
+		}
 	}
 }

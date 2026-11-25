@@ -184,7 +184,7 @@ export async function setup(ctx: Plugin.Context, gateway: Gateway, options: Setu
 
     if (controller.signal.aborted) return;
 
-    // Signed out: tell hep gateway status.
+    // Signed out: tell hep status.
     if (next === undefined) await gateway.signedOut();
 
     inventory = next;

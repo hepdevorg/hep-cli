@@ -44,16 +44,14 @@ const maxKey = 4 << 10
 func gatewayCommand(env *Env) *cobra.Command {
 	command := &cobra.Command{
 		Use:   "gateway",
-		Short: "Connect coding harnesses to hepos Gateway",
-		Long: "Install hepos Gateway as a model provider in coding harnesses (omp, Claude Code, Codex, OpenCode, " +
-			"Pi), show what is installed, and remove it again.",
+		Short: "Sign in to hepos Gateway and hand harnesses its tokens",
+		Long: "Sign hep in to hepos Gateway (login, logout) and print the credential harnesses read (token). " +
+			"`hep install gateway` installs hepos Gateway as a model provider in coding harnesses, " +
+			"`hep uninstall gateway` removes it, and `hep status` shows it.",
 		RunE: func(cmd *cobra.Command, _ []string) error { return cmd.Help() },
 	}
 
 	command.AddCommand(
-		gatewayInstallCommand(env),
-		gatewayUninstallCommand(env),
-		gatewayStatusCommand(env),
 		gatewayTokenCommand(env),
 		gatewayLoginCommand(env),
 		gatewayLogoutCommand(env),
@@ -86,7 +84,7 @@ type productKey struct {
 func gatewayKeyFor(profile gateway.Profile) productKey {
 	return productKey{
 		credential: profile.CredentialName(), label: "hepos Gateway", where: profile.Console,
-		install: "hep gateway install",
+		install: "hep install gateway",
 	}
 }
 
@@ -208,7 +206,7 @@ func gatewayInstallCommand(env *Env) *cobra.Command {
 	return command
 }
 
-// addInstallFlags adds the gateway install flags, which `hep install` shares.
+// addInstallFlags adds the `hep install gateway` flags, which `hep install` shares.
 func addInstallFlags(command *cobra.Command, flags *installFlags) {
 	f := command.Flags()
 	f.StringVar(&flags.envName, "env", gateway.DefaultEnv, "hepos environment: qa or prod")
@@ -316,7 +314,7 @@ func runInstall(ctx context.Context, env *Env, cmd *cobra.Command, flags install
 
 	if refreshed && !flags.openCodeKeyFile {
 		return exit.New(exit.Usage, "OpenCode's key file needs the new key; re-run with --opencode-key-file "+
-			"or uninstall OpenCode (hep gateway uninstall --harness opencode --env "+run.profile.Name+")")
+			"or uninstall OpenCode (hep uninstall gateway --harness opencode --env "+run.profile.Name+")")
 	}
 
 	if err = requireKeyFileOptIn(selected, flags); err != nil {
@@ -333,8 +331,8 @@ func runInstall(ctx context.Context, env *Env, cmd *cobra.Command, flags install
 	}
 
 	plan, err := run.service.PlanInstall(ctx, gateway.InstallRequest{
-		Profile: run.profile, Auth: flags.auth, Scope: flags.scope, Harnesses: selected, Models: models,
-		Key: key, MakeDefault: flags.makeDefault, Force: flags.force,
+		Product: gateway.ProductGateway, Profile: run.profile, Auth: flags.auth, Scope: flags.scope,
+		Harnesses: selected, Models: models, Key: key, MakeDefault: flags.makeDefault, Force: flags.force,
 	})
 	if err != nil {
 		return err
@@ -414,7 +412,7 @@ func (r *gatewayRun) selectHarnesses(
 			}
 		}
 	case r.interactive() && !flags.yes:
-		installed, err := r.service.Installed(r.profile)
+		installed, err := r.service.Installed(gateway.ProductGateway, r.profile)
 		if err != nil {
 			return nil, nil, err
 		}
@@ -468,7 +466,7 @@ func (r *gatewayRun) refreshOpenCode(
 		return selected, false, nil
 	}
 
-	installs, err := r.service.Installed(r.profile)
+	installs, err := r.service.Installed(gateway.ProductGateway, r.profile)
 	if err != nil {
 		return nil, false, err
 	}
@@ -976,7 +974,7 @@ func gatewayUninstallCommand(env *Env) *cobra.Command {
 				defer unlock()
 			}
 
-			plan, err := run.service.PlanUninstall(run.profile, names, force)
+			plan, err := run.service.PlanUninstall(gateway.ProductGateway, run.profile, names, force)
 			if err != nil {
 				return err
 			}
@@ -1084,7 +1082,7 @@ func gatewayUninstallCommand(env *Env) *cobra.Command {
 // refuseLogoutWhileInstalled refuses --logout while key-mode installs
 // outside names still use the key.
 func (r *gatewayRun) refuseLogoutWhileInstalled(names []string) error {
-	installs, err := r.service.Installed(r.profile)
+	installs, err := r.service.Installed(gateway.ProductGateway, r.profile)
 	if err != nil {
 		return err
 	}
@@ -1118,7 +1116,7 @@ func (r *gatewayRun) logout() error {
 
 // removedInstalls are the install records plan removes.
 func (r *gatewayRun) removedInstalls(plan *gateway.UninstallPlan) ([]*gateway.Install, error) {
-	installs, err := r.service.Installed(r.profile)
+	installs, err := r.service.Installed(gateway.ProductGateway, r.profile)
 	if err != nil {
 		return nil, err
 	}
@@ -1225,45 +1223,9 @@ type statusReport struct {
 	OpenCodeKeyStale bool `json:"opencode_key_stale"`
 }
 
-func gatewayStatusCommand(env *Env) *cobra.Command {
-	var envName string
-
-	command := &cobra.Command{
-		Use:   "status",
-		Short: "Show what hep installed, its drift, each harness's sign-in, and whether the gateway answers",
-		RunE: func(cmd *cobra.Command, _ []string) error {
-			run, err := newGatewayRun(env, cmd, envName)
-			if err != nil {
-				return err
-			}
-
-			return run.status(cmd.Context())
-		},
-	}
-
-	command.Flags().StringVar(&envName, "env", gateway.DefaultEnv, "hepos environment: qa or prod")
-
-	return command
-}
-
-func (r *gatewayRun) status(ctx context.Context) error {
-	report, err := r.collectStatus(ctx)
-	if err != nil {
-		return err
-	}
-
-	if jsonOutput(r.cmd) {
-		return printJSON(r.cmd, report)
-	}
-
-	r.printStatus(report)
-
-	return nil
-}
-
-// collectStatus is what `hep gateway status` reports.
+// collectStatus is the hepos Gateway's part of `hep status`.
 func (r *gatewayRun) collectStatus(ctx context.Context) (*statusReport, error) {
-	installs, err := r.service.Installed(r.profile)
+	installs, err := r.service.Installed(gateway.ProductGateway, r.profile)
 	if err != nil {
 		return nil, err
 	}
@@ -1357,11 +1319,11 @@ func (r *gatewayRun) printStatus(report *statusReport) {
 
 	if report.OpenCodeKeyStale {
 		fmt.Fprintf(w, "OpenCode's key file is missing or holds another key than the stored one; run "+
-			"`hep gateway install --harness opencode --opencode-key-file --force --env %s`.\n", r.profile.Name)
+			"`hep install gateway --harness opencode --opencode-key-file --force --env %s`.\n", r.profile.Name)
 	}
 
 	if len(report.Installs) == 0 {
-		fmt.Fprintln(w, "Nothing installed. Run `hep gateway install`.")
+		fmt.Fprintln(w, "Nothing installed. Run `hep install gateway`.")
 
 		return
 	}
@@ -1372,13 +1334,13 @@ func (r *gatewayRun) printStatus(report *statusReport) {
 		switch {
 		case len(entry.RecoveryPending) > 0:
 			state = "recovery pending: " + strings.Join(entry.RecoveryPending, "; ") +
-				"; fix that and re-run `hep gateway install`"
+				"; fix that and re-run `hep install gateway`"
 		case !entry.Found:
 			state = "harness not found on PATH"
 		case len(entry.Drift) > 0:
 			state = "modified: " + strings.Join(entry.Drift, "; ")
 		case entry.Outdated:
-			state = "installed by hep " + entry.HepVersion + "; re-run `hep gateway install`"
+			state = "installed by hep " + entry.HepVersion + "; re-run `hep install gateway`"
 		}
 
 		name := entry.Name
@@ -1445,7 +1407,7 @@ func gatewayTokenCommand(env *Env) *cobra.Command {
 			if err != nil {
 				if errors.Is(err, credentials.ErrNotFound) {
 					return exit.New(exit.Auth, "no hepos Gateway key stored for --env "+run.profile.Name+
-						"; run `hep gateway install`")
+						"; run `hep install gateway`")
 				}
 
 				return err

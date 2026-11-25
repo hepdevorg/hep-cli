@@ -206,9 +206,9 @@ func TestInstallPickerCancels(t *testing.T) {
 	}
 }
 
-// TestInstallGatewayIsGatewayInstall: hep install gateway and hep uninstall
-// gateway are hep gateway install and uninstall, flags included.
-func TestInstallGatewayIsGatewayInstall(t *testing.T) {
+// TestInstallGatewayRoundTrip: hep install gateway re-runs as up to date and
+// hep uninstall gateway restores every file.
+func TestInstallGatewayRoundTrip(t *testing.T) {
 	t.Parallel()
 
 	f := newFixture(t)
@@ -219,9 +219,9 @@ func TestInstallGatewayIsGatewayInstall(t *testing.T) {
 		t.Fatalf("install gateway = %d, %q", code, stderr)
 	}
 
-	stdout, _, code := f.run("", "gateway", "install", "--auth", "key", "--yes", "--harness", "pi")
+	stdout, _, code := f.run("", "install", "gateway", "--auth", "key", "--yes", "--harness", "pi")
 	if code != 0 || !strings.Contains(stdout, "up to date") {
-		t.Fatalf("gateway install after install gateway = %d, %q", code, stdout)
+		t.Fatalf("install gateway again = %d, %q", code, stdout)
 	}
 
 	if _, stderr, code = f.run("", "uninstall", "gateway", "--yes"); code != 0 {
@@ -233,6 +233,24 @@ func TestInstallGatewayIsGatewayInstall(t *testing.T) {
 	delete(before, ".config/hep/gateway/manifest.json")
 	delete(after, ".config/hep/gateway/manifest.json")
 	assertSame(t, before, after, "uninstall gateway")
+}
+
+// TestGatewayHasNoInstallCommands: hep install, uninstall and status are the
+// only way to install, remove and show hepos Gateway.
+func TestGatewayHasNoInstallCommands(t *testing.T) {
+	t.Parallel()
+
+	f := newFixture(t)
+	before := f.snapshot()
+
+	for _, sub := range []string{"install", "uninstall", "status"} {
+		_, stderr, code := f.run(testKey, "gateway", sub, "--yes", "--harness", "pi")
+		if code != int(exit.Usage) {
+			t.Fatalf("hep gateway %s = %d, %q", sub, code, stderr)
+		}
+	}
+
+	assertSame(t, before, f.snapshot(), "removed gateway subcommands")
 }
 
 // TestStatusJSONIsOneDocument: hep status --json is one document keyed by
