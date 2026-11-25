@@ -14,7 +14,7 @@ This is not the CLI of the archived `hepdevorg/hep` proof of concept.
 | Command | What it does |
 |---|---|
 | `hep version [--json]`, `hep --version` | The version, commit and platform of this build |
-| `hep install [product]` | Set up hepos products in your harnesses: without a product, pick them (in a terminal; `--yes` takes every one but the Registry, which needs picks), then show what is installed. Products: `gateway` (omp, Claude Code, Codex, OpenCode and Pi), `hepm` and `registry`; `--auth login\|key` for `gateway` and `hepm`, login by default |
+| `hep install [product]` | Set up hepos products in your harnesses: without a product, pick them (in a terminal; `--yes` takes every one but the Registry, which needs picks), then show what is installed. Products: `gateway` (omp, Claude Code, Codex, OpenCode and Pi), `hepm` and `registry`; `--auth login\|key`, login by default |
 | `hep status [--env]` | What hep installed, per product and harness: each harness's version, its sign-in or key, the Gateway's `/v1/models` check, and drift (`--json`: one document keyed by product) |
 | `hep uninstall <product>` | Remove a product and restore what was there before (`--logout` also deletes the product's key, signs hep out once no remaining install uses its sign-in, and for the Gateway signs the harnesses out where possible) |
 | `hep login`, `hep logout` | Sign hep in to hepos once for every product (device code); sign it out |
@@ -41,8 +41,9 @@ address it shows, confirm the code and pick the workspace. The approval page lis
 the sign-in grants, those the workspace has turned on: hepos Gateway (`hepg-data`), the hepos
 Suite MCP (`https://mcp.os.qa.hep.dev` on QA), hepos MCP Gateway (`hepm-data`) and hepos
 Registry (`heps-api`). hep then mints a short-lived access token for one product at a time from
-that one sign-in: `hep gateway token` for Claude Code and Codex before 0.166, and
-`hep mcp serve --auth login` for hepm. `hep login` lists which products the sign-in grants.
+that one sign-in: `hep gateway token` for Claude Code and Codex before 0.166,
+`hep mcp serve --auth login` for hepm, and `hep install registry` for the Registry's catalogue
+and its tools' git. `hep login` lists which products the sign-in grants.
 
 - A product the workspace did not grant (or turned off later) is answered `invalid_target` by
   the issuer; hep says it is not part of the sign-in and, once the product is turned on, to run
@@ -80,10 +81,11 @@ hep status --env qa
 `--dry-run`, `--force`, `--allow-file-storage`, `--key-stdin`, and the Gateway's `--scope`,
 `--make-default`, `--opencode-key-file`) and runs each picked product's installer in turn; a
 product whose changes you decline is skipped and the others go on. With `--json`, name one
-product. Each product has its own key; `--key-stdin` reads one key per line from a pipe (never a
-terminal: there, leave it out and paste each key at the no-echo prompt), one for each picked
-product in picker order except the Registry (without a terminal `hep install` skips it; use
-`hep install registry --agent ... --key-stdin`), all read and checked before any product runs.
+product. In key mode (`--auth key`) each product has its own key; `--key-stdin` reads one key per
+line from a pipe (never a terminal: there, leave it out and paste each key at the no-echo
+prompt), one for each picked product in picker order except the Registry (without a terminal
+`hep install` skips it; use `hep install registry --agent ...`), all read and checked before any
+product runs.
 
 ### hepos MCP Gateway (hepm)
 
@@ -136,10 +138,11 @@ empty `.claude.json.lock` directory.
 ### hepos Registry (registry)
 
 ```sh
-hep install registry --env qa --agent trend-analyst --harness claude-code,omp --yes --key-stdin < key.txt
-hep install registry --env qa --skill xlsx --harness claude-code,pi --yes
+hep install registry --env qa --agent trend-analyst --harness claude-code,omp --yes   # on hep's sign-in
+hep install registry --env qa --auth key --skill xlsx --harness claude-code,pi --yes --key-stdin < key.txt
 hep install registry --env qa             # in a terminal: pick agents, skills and harnesses
 hep uninstall registry --env qa [--harness pi]
+hep uninstall registry --env qa --logout  # also deletes the key and signs hep out once nothing uses its sign-in
 ```
 
 The Registry (`https://api.registry.qa.hep.dev` on QA) lists the agents and skills your
@@ -175,15 +178,27 @@ could read a placeholder in) only for a source at the Registry's git origin, che
 installs each skill an agent requires, whatever agnthub resolved since it planned; the file is
 backed up and restored like every file hep edits.
 
-The Registry has its own key, stored as `registry-<env>` (make one at
-https://app.registry.qa.hep.dev on QA). The tools get it only in their environment, as git's
-`http.<git origin>/.extraHeader`. Their git reads only hep's settings (`GIT_CONFIG_GLOBAL=/dev/null`,
+In login mode (`--auth login`, the default) hep reaches the Registry on its sign-in (`hep
+login`; installing in a terminal without one signs in): the catalogue requests carry a
+`heps-api` access token minted from it, and a request the Registry refuses (401) is sent once
+more with a token it was not sent; each tool run gets a token minted just before it (valid for
+at least 11 minutes) as git's `http.<git origin>/.extraHeader`. A sign-in that does not grant
+the Registry stops the install before any request (exit 5) with that message and `hep login`.
+The Registry writes nothing that reaches it after the install (agents and skills are files), so
+no token outlives the run and no path needs a key; hep never takes the key from the Registry's
+`GET /v1/client-env`, which answers a token with a placeholder. In key mode (`--auth key`) it is
+the Registry's own key, stored as `registry-<env>` (make one at https://app.registry.qa.hep.dev
+on QA), in the same places. Either credential reaches the tools only in their environment.
+Their git reads only hep's settings (`GIT_CONFIG_GLOBAL=/dev/null`,
 `GIT_CONFIG_NOSYSTEM=1`, your `GIT_CONFIG_*` and `GIT_CONFIG_PARAMETERS` replaced), fetches only
 over https (`GIT_ALLOW_PROTOCOL=https`), and every https, http, git, ssh and file URL from the
 Registry (`url.<git origin>/.insteadOf`, with the Registry's own URLs kept), with no SSH
 (`GIT_SSH_COMMAND=false`), no active submodule, credential helper, askpass, prompt or redirect;
-`SKILLS_DOWNLOAD_URL=<git origin>/skills-sh`, `DO_NOT_TRACK=1` and `DISABLE_TELEMETRY=1`. The key
-is never an argument or in a file.
+`SKILLS_DOWNLOAD_URL=<git origin>/skills-sh`, `DO_NOT_TRACK=1` and `DISABLE_TELEMETRY=1`. The
+credential is never an argument or in a file. `hep status` shows the install's auth mode and,
+in login mode, hep's sign-in. `hep uninstall registry --logout` deletes the Registry's key
+(refused while a harness left keeps a key-mode install) and signs hep out once no install of any
+product uses its sign-in; removing reads nothing from the Registry.
 
 hep installs only where it can prove it owns what is there. Before anything changes it refuses a
 name the tools' locks (`~/.config/agnthub/global-lock.json`, the skills CLI's

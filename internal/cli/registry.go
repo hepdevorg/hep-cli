@@ -79,10 +79,11 @@ func registryInstallCommand(env *Env) *cobra.Command {
 			"install through agnthub " + registry.Agnthub.Version + " (omp, Claude Code, Codex, OpenCode) and " +
 			"skills through the skills CLI " + registry.SkillsVersion + " (Claude Code, Codex, OpenCode, Pi): hep " +
 			"downloads both pinned and integrity-checked into its data directory (the skills CLI needs Node.js). " +
-			"Your hep-v1- key reaches the tools only through their environment, never an argument or a file. hep " +
-			"points agnthub's skill installer at its own, which runs the pinned skills CLI only for a source at " +
-			"the Registry (backed up first, restored by `hep uninstall registry`), and records only what it " +
-			"verified the tools placed.",
+			"The Registry's requests and the tools' git carry an access token minted from hep's sign-in (`hep " +
+			"login`; --auth login, the default) or your hep-v1- key (--auth key), only through the tools' " +
+			"environment, never an argument or a file. hep points agnthub's skill installer at its own, which " +
+			"runs the pinned skills CLI only for a source at the Registry (backed up first, restored by `hep " +
+			"uninstall registry`), and records only what it verified the tools placed.",
 		RunE: func(cmd *cobra.Command, _ []string) error {
 			return registryInstall(cmd.Context(), env, cmd, flags, true)
 		},
@@ -96,13 +97,15 @@ func registryInstallCommand(env *Env) *cobra.Command {
 		"Approved agents to install, by name or owner/repo:name; default: pick interactively")
 	f.StringSliceVar(&flags.skills, "skill", nil,
 		"Approved skills to install, by name or owner/repo:name; default: pick interactively")
+	f.StringVar(&flags.auth, "auth", gateway.AuthLogin,
+		"How the Registry is reached: login (hep's sign-in) or key (a hep-v1- key)")
 	f.BoolVar(&flags.dryRun, "dry-run", false, "Print the changes and the tool commands, and change nothing")
 	f.BoolVar(&flags.yes, "yes", false,
 		"Do not ask for confirmation; without --harness, install into every supported harness on PATH")
 	f.BoolVar(&flags.force, "force", false, "Overwrite managed values you changed since hep wrote them")
 	f.BoolVar(&flags.keyStdin, "key-stdin", false, "Read the hep-v1- key from stdin")
 	f.BoolVar(&flags.allowFile, "allow-file-storage", false,
-		"Without an OS credential store, keep the key in a private mode-0600 file")
+		"Without an OS credential store, keep the key or hep's sign-in in a private mode-0600 file")
 
 	return command
 }
@@ -121,6 +124,10 @@ func registryCannotPick(env *Env, flags installFlags) bool {
 // registryInstall installs the picked entries. named is `hep install
 // registry`; from `hep install` a run that cannot pick skips the Registry.
 func registryInstall(ctx context.Context, env *Env, cmd *cobra.Command, flags installFlags, named bool) error {
+	if err := flags.checkAuth(); err != nil {
+		return err
+	}
+
 	if err := flags.checkKeyStdin(env); err != nil {
 		return err
 	}
@@ -152,15 +159,32 @@ func registryInstall(ctx context.Context, env *Env, cmd *cobra.Command, flags in
 		return err
 	}
 
-	// The key lists the catalogue, so it is read first.
-	key, stored, err := run.gatewayKey(flags)
-	if err != nil {
-		return err
+	// The credential lists the catalogue, so it is read first.
+	client := &registry.Client{
+		HTTP: run.service.HTTP, API: run.profile.Registry, UserAgent: "hep/" + versionString(),
+		Holder: "hep's sign-in's access token",
+		Remedy: "run `hep login --env " + run.profile.Name + "`, or install with --auth key",
 	}
 
-	client := &registry.Client{
-		HTTP: run.service.HTTP, API: run.profile.Registry, Console: run.profile.RegistryConsole,
-		UserAgent: "hep/" + versionString(), Key: key,
+	var (
+		key    []byte
+		stored bool
+	)
+
+	if flags.auth == gateway.AuthLogin {
+		if err = run.registrySignIn(ctx, flags); err != nil {
+			return err
+		}
+
+		client.Credential = run.registryToken
+	} else {
+		if key, stored, err = run.gatewayKey(flags); err != nil {
+			return err
+		}
+
+		client.Credential = func(context.Context, []byte) ([]byte, error) { return key, nil }
+		client.Holder = "the key"
+		client.Remedy = "create one in " + run.profile.RegistryConsole + " and re-run with --auth key --key-stdin"
 	}
 
 	picked, err := pickEntries(ctx, run, client, flags)
@@ -181,14 +205,14 @@ func registryInstall(ctx context.Context, env *Env, cmd *cobra.Command, flags in
 
 		defer unlock()
 
-		if !flags.keyStdin {
+		if key != nil && !flags.keyStdin {
 			if err = run.keyUnchanged(key, stored); err != nil {
 				return err
 			}
 		}
 	}
 
-	plan, err := run.planRegistryTools(ctx, box, flags.force)
+	plan, err := run.planRegistryTools(ctx, box, flags)
 	if err != nil {
 		return err
 	}
@@ -223,7 +247,7 @@ func registryInstall(ctx context.Context, env *Env, cmd *cobra.Command, flags in
 		}
 	}
 
-	if !stored {
+	if key != nil && !stored {
 		location, err := run.service.Store.Save(run.key.credential, key, flags.allowFile)
 		if err != nil {
 			return err
@@ -243,7 +267,7 @@ func registryInstall(ctx context.Context, env *Env, cmd *cobra.Command, flags in
 
 	// agnthub's own plan, before anything is written: refuse what would
 	// change files hep did not place.
-	if err = run.planAgents(ctx, tools, key, actions); err != nil {
+	if err = run.planAgents(ctx, tools, client.Credential, actions); err != nil {
 		return err
 	}
 
@@ -253,11 +277,43 @@ func registryInstall(ctx context.Context, env *Env, cmd *cobra.Command, flags in
 
 	run.printKept(plan.Plans)
 
-	if err = run.runInstallActions(ctx, tools, key, actions); err != nil {
+	if err = run.runInstallActions(ctx, tools, client.Credential, actions); err != nil {
 		return err
 	}
 
 	return run.printRegistryInstall(plan, actions, tools, false)
+}
+
+// registrySignIn makes sure, outside a dry run, that hep holds a sign-in
+// that can mint the Registry's tokens: one that cannot (none, ended, of
+// another issuer) is replaced in a terminal. One that does not grant the
+// Registry stops the install with the way back, before any request.
+func (r *gatewayRun) registrySignIn(ctx context.Context, flags installFlags) error {
+	_, err := r.service.Mint(ctx, r.profile, gateway.AudienceRegistry, "")
+	if err == nil || flags.dryRun || gateway.IsNotGranted(err) || exit.CodeOf(err) != exit.Auth ||
+		!r.interactive() {
+		return err
+	}
+
+	if _, err = r.signIn(ctx, flags.allowFile); err != nil {
+		return err
+	}
+
+	_, err = r.service.Mint(ctx, r.profile, gateway.AudienceRegistry, "")
+
+	return err
+}
+
+// registryToken is an access token for the Registry (heps-api) from hep's
+// sign-in, valid for at least 11 minutes, never rejected (the one the
+// Registry just refused).
+func (r *gatewayRun) registryToken(ctx context.Context, rejected []byte) ([]byte, error) {
+	minted, err := r.service.Mint(ctx, r.profile, gateway.AudienceRegistry, string(rejected))
+	if err != nil {
+		return nil, err
+	}
+
+	return []byte(minted.Access.Token), nil
 }
 
 func checkRegistryFlags(flags installFlags) error {
@@ -514,15 +570,16 @@ func registrySelectHarnesses(
 }
 
 // planRegistryTools plans agnthub's configuration: its skill installer is
-// hep's (registry.SkillInstaller), every field of it.
-func (r *gatewayRun) planRegistryTools(ctx context.Context, box *registry.Toolbox, force bool) (
+// hep's (registry.SkillInstaller), every field of it. The record keeps the
+// install's auth mode: in login mode it runs on hep's sign-in.
+func (r *gatewayRun) planRegistryTools(ctx context.Context, box *registry.Toolbox, flags installFlags) (
 	*gateway.InstallPlan, error,
 ) {
 	installer := registry.SkillInstaller(box.Paths(), r.profile.RegistryGit)
 
 	return r.service.PlanInstall(ctx, gateway.InstallRequest{
-		Profile: r.profile, Auth: gateway.AuthKey, Harnesses: []gateway.Detected{gateway.RegistryTools},
-		Force: force, Product: gateway.ProductRegistry,
+		Profile: r.profile, Auth: flags.auth, Harnesses: []gateway.Detected{gateway.RegistryTools},
+		Force: flags.force, Product: gateway.ProductRegistry,
 		Items: func(in gateway.PlanInput, _ gateway.Detected) ([]gateway.Item, error) {
 			return gateway.PlanAgnthubSkillInstaller(in, installer)
 		},
@@ -544,9 +601,9 @@ func (r *gatewayRun) registryInstall() (*gateway.Install, error) {
 
 func registryUninstallCommand(env *Env) *cobra.Command {
 	var (
-		envName            string
-		harnesses          []string
-		dryRun, yes, force bool
+		envName                    string
+		harnesses                  []string
+		dryRun, yes, force, logout bool
 	)
 
 	command := &cobra.Command{
@@ -555,7 +612,9 @@ func registryUninstallCommand(env *Env) *cobra.Command {
 		Long: "Removes each agent and skill `hep install registry` installed, with agnthub and the skills CLI, " +
 			"while their locks still record it from the Registry at the commit hep installed, and the " +
 			"dependencies agnthub installed for those agents that nothing else needs; it keeps the record of " +
-			"anything the tools did not remove. Once nothing is left, it restores agnthub's configuration.",
+			"anything the tools did not remove. Once nothing is left, it restores agnthub's configuration. " +
+			"--logout also deletes the Registry's key and signs hep out once no remaining install of any " +
+			"product uses its sign-in.",
 		RunE: func(cmd *cobra.Command, _ []string) error {
 			run, err := newRegistryRun(env, cmd, envName)
 			if err != nil {
@@ -582,7 +641,7 @@ func registryUninstallCommand(env *Env) *cobra.Command {
 				defer unlock()
 			}
 
-			return run.uninstallRegistry(cmd.Context(), names, dryRun, yes, force)
+			return run.uninstallRegistry(cmd.Context(), names, dryRun, yes, force, logout)
 		},
 	}
 
@@ -592,6 +651,8 @@ func registryUninstallCommand(env *Env) *cobra.Command {
 	f.BoolVar(&dryRun, "dry-run", false, "Print the changes and the tool commands, and change nothing")
 	f.BoolVar(&yes, "yes", false, "Do not ask for confirmation")
 	f.BoolVar(&force, "force", false, "Restore managed values even if you changed them since hep wrote them")
+	f.BoolVar(&logout, "logout", false, "Also delete the stored "+registryName+" key (refused while other "+
+		"harnesses still use it) and sign hep out once no remaining install uses its sign-in")
 
 	return command
 }
@@ -599,8 +660,13 @@ func registryUninstallCommand(env *Env) *cobra.Command {
 // ---------------------------------------------------------------- status
 
 type registryStatusReport struct {
-	Env      string            `json:"env"`
-	API      string            `json:"api"`
+	// SignIn is hep's sign-in, when a login-mode install uses it.
+	SignIn *productSignIn `json:"sign_in,omitempty"`
+	Env    string         `json:"env"`
+	API    string         `json:"api"`
+	// Auth is the install's: login (hep's sign-in) or key; empty when
+	// nothing is installed.
+	Auth     string            `json:"auth,omitempty"`
 	Key      string            `json:"key"`
 	Packages []gateway.Package `json:"packages"`
 	// Config is agnthub's configuration file hep manages, and its drift.
@@ -625,6 +691,7 @@ func registryStatus(_ context.Context, env *Env, cmd *cobra.Command, envName str
 	}
 
 	if install != nil {
+		report.Auth = install.Auth
 		report.Packages = append(report.Packages, install.Packages...)
 		report.Drift = append(report.Drift, gateway.Drift(install)...)
 
@@ -633,6 +700,10 @@ func registryStatus(_ context.Context, env *Env, cmd *cobra.Command, envName str
 		}
 
 		slices.Sort(report.Config)
+
+		if install.SignIn == gateway.SignInHep {
+			report.SignIn = run.productSignIn(gateway.AudienceRegistry, registryName)
+		}
 	}
 
 	return report, func() { run.printRegistryStatus(report) }, nil
@@ -640,7 +711,17 @@ func registryStatus(_ context.Context, env *Env, cmd *cobra.Command, envName str
 
 func (r *gatewayRun) printRegistryStatus(report *registryStatusReport) {
 	w := r.out()
-	fmt.Fprintf(w, "%s (%s), key: %s\n", registryName, report.API, report.Key)
+	auth := ""
+
+	if report.Auth != "" {
+		auth = ", auth: " + report.Auth
+	}
+
+	fmt.Fprintf(w, "%s (%s)%s, key: %s\n", registryName, report.API, auth, report.Key)
+
+	if report.SignIn != nil {
+		r.printProductSignIn(report.SignIn, registryName)
+	}
 
 	if len(report.Packages) == 0 && len(report.Config) == 0 {
 		fmt.Fprintf(w, "Nothing installed. Run `hep install %s`.\n", gateway.ProductRegistry)

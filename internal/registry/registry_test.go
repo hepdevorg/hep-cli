@@ -1,12 +1,14 @@
 package registry_test
 
 import (
+	"context"
 	"net/http"
 	"net/http/httptest"
 	"os"
 	"path/filepath"
 	"slices"
 	"strings"
+	"sync/atomic"
 	"testing"
 
 	"github.com/bytedance/sonic"
@@ -152,14 +154,19 @@ func TestGitURL(t *testing.T) {
 	}
 }
 
-// TestListNewestApproved: the listing sends the key, follows next as
-// before, takes an entry whose latest version is not approved at its
+// TestListNewestApproved: the listing sends the credential, follows next
+// as before, takes an entry whose latest version is not approved at its
 // newest approved one (the detail's current), and keeps only entries hep
-// can install.
+// can install. A refused token is replaced once by one not sent before; a
+// refused key is not sent again.
 func TestListNewestApproved(t *testing.T) {
 	t.Parallel()
 
+	var requests atomic.Int64
+
 	server := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
+		requests.Add(1)
+
 		if r.Header.Get("Authorization") != "Bearer "+key {
 			w.WriteHeader(http.StatusUnauthorized)
 
@@ -194,7 +201,11 @@ func TestListNewestApproved(t *testing.T) {
 	}))
 	t.Cleanup(server.Close)
 
-	client := &registry.Client{HTTP: server.Client(), API: server.URL, Console: "https://app", Key: []byte(key)}
+	credential := []byte(key)
+	client := &registry.Client{
+		HTTP: server.Client(), API: server.URL, Holder: "the key", Remedy: "make one",
+		Credential: func(context.Context, []byte) ([]byte, error) { return credential, nil },
+	}
 
 	entries, err := client.List(t.Context(), registry.KindAgent)
 	if err != nil {
@@ -213,10 +224,31 @@ func TestListNewestApproved(t *testing.T) {
 		t.Fatal("source-qualified names do not match exactly")
 	}
 
-	client.Key = []byte("hep-v1-other")
+	credential = []byte("hep-v1-other")
+	before := requests.Load()
+
 	if _, err = client.List(t.Context(), registry.KindAgent); exit.CodeOf(err) != exit.Auth ||
-		strings.Contains(err.Error(), "hep-v1-") {
-		t.Fatalf("a refused key = %v", err)
+		strings.Contains(err.Error(), "hep-v1-") || requests.Load() != before+1 ||
+		!strings.Contains(err.Error(), "refused the key (HTTP 401); make one") {
+		t.Fatalf("a refused key = %v, sent %d times", err, requests.Load()-before)
+	}
+
+	var rejected []string
+
+	client.Holder = "the token"
+	client.Credential = func(_ context.Context, refused []byte) ([]byte, error) {
+		if refused == nil {
+			return []byte("expired-token"), nil
+		}
+
+		rejected = append(rejected, string(refused))
+
+		return []byte(key), nil
+	}
+
+	if entries, err = client.List(t.Context(), registry.KindAgent); err != nil || len(entries) != 3 ||
+		len(rejected) == 0 || slices.ContainsFunc(rejected, func(r string) bool { return r != "expired-token" }) {
+		t.Fatalf("a refused token = %v, %d entries, rejected %q", err, len(entries), rejected)
 	}
 }
 

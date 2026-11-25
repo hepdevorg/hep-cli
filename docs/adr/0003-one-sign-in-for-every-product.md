@@ -7,11 +7,12 @@ obligations", accounts ADR 0013 (harness sign-in sessions).
 ## Context
 
 ADR 0002 gave hep a sign-in of its own as the harness client `hep-gateway`, for one product
-(hepos Gateway, audience `hepg-data`). hep now also runs hepos MCP Gateway's stdio server, and
-will serve hepos Registry and the Suite MCP router. A harness client is for one product, so each
-would need its own approval, refresh-token family and console row. hepaccount's device client
-`hep` (accounts ADR 0014) grants several products from one approval: one device session, one
-rotating refresh token, and one access token per audience, minted with RFC 8707 `resource`.
+(hepos Gateway, audience `hepg-data`). hep now also runs hepos MCP Gateway's stdio server and
+installs from hepos Registry, and will serve the Suite MCP router. A harness client is for one
+product, so each would need its own approval, refresh-token family and console row. hepaccount's
+device client `hep` (accounts ADR 0014) grants several products from one approval: one device
+session, one rotating refresh token, and one access token per audience, minted with RFC 8707
+`resource`.
 
 ## Decisions
 
@@ -61,8 +62,15 @@ rotating refresh token, and one access token per audience, minted with RFC 8707 
 7. **Products choose the credential with `--auth`.** `hep gateway token --auth login` serves the
    Gateway's `hepg-data` tokens; `hep install hepm` defaults to `--auth login`, and its harness
    configurations run `hep mcp serve --auth login`, which mints `hepm-data` tokens (with `mcp`)
-   and mints a token it has not sent after a 401. Key mode keeps each product's own console key:
-   the account API refuses `hep` tokens.
+   and mints a token it has not sent after a 401. `hep install registry` defaults to
+   `--auth login` too: its catalogue requests (`GET /v1/agents`, `/v1/skills`) and the pinned
+   tools' git (`http.<git origin>/.extraHeader`, only in their environment) carry `heps-api`
+   tokens, one minted before each tool runs, and a catalogue request the Registry refuses (401)
+   is sent once more with a token not sent before. The Registry writes no harness configuration
+   that reaches it later (agents and skills are files), so nothing outlives the install with a
+   token in it, and no path needs a key; hep never reads the key from heps' `GET
+   /v1/client-env`, which answers a token-authenticated request with a placeholder. Key mode
+   keeps each product's own console key: the account API refuses `hep` tokens.
 
 8. **One MCP server, one sign-in.** hepm binds an MCP session to the bearer that opened it. Under
    a token rotated within the same sign-in the bridge reopens the session first (initialize,
@@ -82,4 +90,7 @@ rotating refresh token, and one access token per audience, minted with RFC 8707 
 - The issuer must register `hep` (accounts ADR 0014 Rollout) and hepos Gateway must accept it
   (`AUTH_HARNESS_CLIENTS`) before `hep login` works on QA.
 - The earlier `gateway-<env>-session` secret is no longer read; no migration (planning#140).
-- Registry and the Suite MCP mint from the same sign-in once their hep consumers land.
+- The Suite MCP mints from the same sign-in once its hep consumer lands.
+- `hep status` shows each install's auth mode, and the sign-in its login-mode installs use;
+  `uninstall hepm|registry --logout` deletes the product's key and signs hep out once no install
+  of any product still uses its sign-in.

@@ -778,29 +778,9 @@ func (p mcpProduct) uninstallCommand(env *Env) *cobra.Command {
 				return p.printUninstall(run, plan, false, nil, nil)
 			}
 
-			// The key is deleted when there is one, or when a key-mode install
-			// went (its key may sit in an unreachable keyring). Its failure
-			// does not keep hep's sign-in, which goes once no remaining install
-			// of any product uses it.
-			_, _, loadErr := run.service.Store.Load(run.key.credential)
-			keyInstall := slices.ContainsFunc(
-				removed,
-				func(i *gateway.Install) bool { return i.Auth == gateway.AuthKey },
-			)
+			deleted, report, err := run.logoutProduct(cmd.Context(), removed)
 
-			var keyErr error
-
-			deleted := false
-
-			if loadErr == nil || keyInstall {
-				keyErr = run.service.Store.Delete(run.key.credential)
-				deleted = loadErr == nil && keyErr == nil
-			}
-
-			report := &logoutReport{Session: "none"}
-			signOutErr := run.signOutHep(cmd.Context(), removed, report)
-
-			return errors.Join(keyErr, signOutErr, p.printUninstall(run, plan, false, &deleted, report))
+			return errors.Join(err, p.printUninstall(run, plan, false, &deleted, report))
 		},
 	}
 
@@ -890,10 +870,10 @@ type mcpStatusEntry struct {
 	Outdated    bool     `json:"outdated"`
 }
 
-// mcpSignIn is hep's sign-in as login-mode installs of an MCP product use
-// it: who is signed in, and whether the sign-in grants the product (null:
-// not learnt yet).
-type mcpSignIn struct {
+// productSignIn is hep's sign-in as a product's login-mode installs (hepm,
+// the Registry) use it: who is signed in, and whether the sign-in grants
+// the product (null: not learnt yet).
+type productSignIn struct {
 	Granted   *bool  `json:"granted"`
 	Subject   string `json:"subject,omitempty"`
 	Email     string `json:"email,omitempty"`
@@ -906,7 +886,7 @@ type mcpSignIn struct {
 
 type mcpStatusReport struct {
 	// SignIn is hep's sign-in, when a login-mode install uses it.
-	SignIn   *mcpSignIn       `json:"sign_in,omitempty"`
+	SignIn   *productSignIn   `json:"sign_in,omitempty"`
 	Env      string           `json:"env"`
 	Server   string           `json:"server"`
 	Endpoint string           `json:"endpoint"`
@@ -952,35 +932,36 @@ func (p mcpProduct) status(ctx context.Context, env *Env, cmd *cobra.Command, en
 		report.Installs = append(report.Installs, entry)
 
 		if install.SignIn == gateway.SignInHep && report.SignIn == nil {
-			report.SignIn = p.signIn(run)
+			report.SignIn = run.productSignIn(p.audience, p.name)
 		}
 	}
 
 	return report, func() { p.printStatus(run, report) }, nil
 }
 
-// signIn reads hep's sign-in for the product's login-mode installs, from
-// what the sign-in recorded (no request to the issuer).
-func (p mcpProduct) signIn(run *gatewayRun) *mcpSignIn {
-	status := &mcpSignIn{}
+// productSignIn reads hep's sign-in for the login-mode installs of the
+// product name, whose audience is audience, from what the sign-in recorded
+// (no request to the issuer).
+func (r *gatewayRun) productSignIn(audience, name string) *productSignIn {
+	status := &productSignIn{}
 
-	session, _, err := run.service.LoadSession(run.profile)
+	session, _, err := r.service.LoadSession(r.profile)
 
 	switch {
 	case err != nil:
 		status.Error = err.Error()
 	case session == nil:
-		status.How = "hep login --env " + run.profile.Name
+		status.How = "hep login --env " + r.profile.Name
 	default:
 		status.SignedIn = true
 		status.Subject, status.Email, status.Workspace = session.Subject, session.Email, session.Workspace
 
-		if granted, asked := session.Granted[p.audience]; asked {
+		if granted, asked := session.Granted[audience]; asked {
 			status.Granted = &granted
 
 			if !granted {
-				status.How = "turn " + p.name + " on in the workspace, then run `hep login --env " +
-					run.profile.Name + "`"
+				status.How = "turn " + name + " on in the workspace, then run `hep login --env " +
+					r.profile.Name + "`"
 			}
 		}
 	}
@@ -988,27 +969,33 @@ func (p mcpProduct) signIn(run *gatewayRun) *mcpSignIn {
 	return status
 }
 
+// printProductSignIn prints signIn, the sign-in of the product name's
+// login-mode installs.
+func (r *gatewayRun) printProductSignIn(signIn *productSignIn, name string) {
+	line := "hep's sign-in: "
+
+	switch {
+	case signIn.Error != "":
+		line += signIn.Error
+	case !signIn.SignedIn:
+		line += "not signed in; run `" + signIn.How + "`"
+	default:
+		line += first(signIn.Email, signIn.Subject) + workspaceSuffix(signIn.Workspace)
+
+		if signIn.Granted != nil && !*signIn.Granted {
+			line += "; it does not grant " + name + ": " + signIn.How
+		}
+	}
+
+	fmt.Fprintln(r.out(), line)
+}
+
 func (p mcpProduct) printStatus(run *gatewayRun, report *mcpStatusReport) {
 	w := run.out()
 	fmt.Fprintf(w, "%s (MCP server %s, %s), key: %s\n", p.name, report.Server, report.Endpoint, report.Key)
 
-	if signIn := report.SignIn; signIn != nil {
-		line := "hep's sign-in: "
-
-		switch {
-		case signIn.Error != "":
-			line += signIn.Error
-		case !signIn.SignedIn:
-			line += "not signed in; run `" + signIn.How + "`"
-		default:
-			line += first(signIn.Email, signIn.Subject) + workspaceSuffix(signIn.Workspace)
-
-			if signIn.Granted != nil && !*signIn.Granted {
-				line += "; it does not grant " + p.name + ": " + signIn.How
-			}
-		}
-
-		fmt.Fprintln(w, line)
+	if report.SignIn != nil {
+		run.printProductSignIn(report.SignIn, p.name)
 	}
 
 	if len(report.Installs) == 0 {

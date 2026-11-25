@@ -339,11 +339,9 @@ type agnthubPlan struct {
 func (r *gatewayRun) planAgents(
 	ctx context.Context,
 	tools registry.Tools,
-	key []byte,
+	credential registry.Credential,
 	actions []registryAction,
 ) error {
-	env := registry.Env(r.env.Source, r.profile.RegistryGit, key)
-
 	recorded, err := r.registryPackages()
 	if err != nil {
 		return err
@@ -365,6 +363,11 @@ func (r *gatewayRun) planAgents(
 	for _, a := range actions {
 		if a.Current || a.Kind != registry.KindAgent {
 			continue
+		}
+
+		env, err := r.registryEnv(ctx, credential)
+		if err != nil {
+			return err
 		}
 
 		output, runErr := r.toolCommand(ctx, tools.Agnthub,
@@ -472,6 +475,18 @@ func (r *gatewayRun) snapshot() (installSnapshot, error) {
 	return installSnapshot{agents: agents, skills: skills}, err
 }
 
+// registryEnv is the tools' environment for one run, with the credential
+// as git's bearer to the Registry: a token is minted per run, so each run
+// starts with one valid for at least 11 minutes.
+func (r *gatewayRun) registryEnv(ctx context.Context, credential registry.Credential) ([]string, error) {
+	bearer, err := credential(ctx, nil)
+	if err != nil {
+		return nil, err
+	}
+
+	return registry.Env(r.env.Source, r.profile.RegistryGit, bearer), nil
+}
+
 // runInstallActions runs the pinned tools for each pending action. Each
 // receipt is recorded as pending before its tool runs, then as installed
 // only once hep verified what the tool placed; the agents and skills
@@ -481,11 +496,9 @@ func (r *gatewayRun) snapshot() (installSnapshot, error) {
 func (r *gatewayRun) runInstallActions(
 	ctx context.Context,
 	tools registry.Tools,
-	key []byte,
+	credential registry.Credential,
 	actions []registryAction,
 ) error {
-	env := registry.Env(r.env.Source, r.profile.RegistryGit, key)
-
 	packages, err := r.registryPackages()
 	if err != nil {
 		return err
@@ -499,6 +512,11 @@ func (r *gatewayRun) runInstallActions(
 	for _, action := range actions {
 		if action.Current {
 			continue
+		}
+
+		env, err := r.registryEnv(ctx, credential)
+		if err != nil {
+			return err
 		}
 
 		before, err := r.snapshot()
@@ -1082,7 +1100,10 @@ func dependencyNames(packages []gateway.Package) []string {
 
 // registryUninstall is what one uninstall did.
 type registryUninstall struct {
-	removed []registryEntryReport
+	// keyDeleted and logout are what --logout did.
+	keyDeleted *bool
+	logout     *logoutReport
+	removed    []registryEntryReport
 	// kept are what stays installed and recorded, and why.
 	kept []string
 	// leftDependencies are dependencies agnthub kept (reused, still
@@ -1091,7 +1112,7 @@ type registryUninstall struct {
 	restored         bool
 }
 
-func (r *gatewayRun) uninstallRegistry(ctx context.Context, names []string, dryRun, yes, force bool) error {
+func (r *gatewayRun) uninstallRegistry(ctx context.Context, names []string, dryRun, yes, force, logout bool) error {
 	install, err := r.registryInstall()
 	if err != nil {
 		return err
@@ -1102,7 +1123,12 @@ func (r *gatewayRun) uninstallRegistry(ctx context.Context, names []string, dryR
 			return exit.New(exit.NotFound, registryName+" is not installed for --env "+r.profile.Name)
 		}
 
-		return r.printRegistryUninstall(&registryUninstall{}, true, dryRun)
+		result := &registryUninstall{}
+		if logout && !dryRun {
+			err = r.registryLogout(ctx, result, nil)
+		}
+
+		return errors.Join(err, r.printRegistryUninstall(result, true, dryRun))
 	}
 
 	if install.Packages, err = r.stoppedRuns(install.Packages); err != nil {
@@ -1113,6 +1139,22 @@ func (r *gatewayRun) uninstallRegistry(ctx context.Context, names []string, dryR
 		if !slices.ContainsFunc(install.Packages, func(p gateway.Package) bool { return p.Harness == name }) {
 			return exit.New(exit.NotFound, harnessName(name)+" has nothing from "+registryName+" for --env "+
 				r.profile.Name)
+		}
+	}
+
+	// The key is the Registry's, shared by every harness it installed into.
+	if logout && len(names) > 0 && install.Auth == gateway.AuthKey {
+		var remaining []string
+
+		for _, p := range install.Packages {
+			if p.Harness != "" && !slices.Contains(names, p.Harness) && !slices.Contains(remaining, p.Harness) {
+				remaining = append(remaining, p.Harness)
+			}
+		}
+
+		if len(remaining) > 0 {
+			return exit.New(exit.Usage, "--logout deletes the key "+strings.Join(harnessNames(remaining), ", ")+
+				" still use; uninstall them too, or leave out --logout")
 		}
 	}
 
@@ -1223,16 +1265,36 @@ func (r *gatewayRun) uninstallRegistry(ctx context.Context, names []string, dryR
 		result.restored = true
 	}
 
+	var logoutErr error
+
+	if logout {
+		var removed []*gateway.Install
+		if result.restored {
+			removed = append(removed, install)
+		}
+
+		logoutErr = r.registryLogout(ctx, result, removed)
+	}
+
 	if err = r.printRegistryUninstall(result, false, false); err != nil {
-		return err
+		return errors.Join(logoutErr, err)
 	}
 
 	if len(result.kept) > 0 {
-		return exit.New(exit.Blocked, "hep left these installed and still records them:\n  "+
-			strings.Join(result.kept, "\n  "))
+		return errors.Join(logoutErr, exit.New(exit.Blocked, "hep left these installed and still records them:\n  "+
+			strings.Join(result.kept, "\n  ")))
 	}
 
-	return nil
+	return logoutErr
+}
+
+// registryLogout is uninstall --logout of the Registry once removed went
+// (its record, when nothing is left), recorded in result.
+func (r *gatewayRun) registryLogout(ctx context.Context, result *registryUninstall, removed []*gateway.Install) error {
+	deleted, report, err := r.logoutProduct(ctx, removed)
+	result.keyDeleted, result.logout = &deleted, report
+
+	return err
 }
 
 // stoppedRuns has each pending receipt over one hep verified at an earlier
@@ -1613,9 +1675,13 @@ func dependencyLocked(lock *registry.AgnthubLock, name string) bool {
 }
 
 type registryUninstallReport struct {
-	Env     string                `json:"env"`
-	Product string                `json:"product"`
-	Removed []registryEntryReport `json:"removed"`
+	// KeyDeleted and Logout are set by --logout: whether a stored key was
+	// deleted, and what it did to hep's sign-in.
+	KeyDeleted *bool                 `json:"key_deleted,omitempty"`
+	Logout     *logoutReport         `json:"logout,omitempty"`
+	Env        string                `json:"env"`
+	Product    string                `json:"product"`
+	Removed    []registryEntryReport `json:"removed"`
 	// Kept stays installed and recorded; Dependencies are what agnthub
 	// kept of the dependencies (reused, still required or changed).
 	Kept         []string `json:"kept"`
@@ -1628,6 +1694,7 @@ func (r *gatewayRun) printRegistryUninstall(result *registryUninstall, notInstal
 	report := registryUninstallReport{
 		Env: r.profile.Name, Product: gateway.ProductRegistry, Removed: result.removed, Kept: result.kept,
 		Dependencies: result.leftDependencies, Restored: result.restored, DryRun: dryRun,
+		KeyDeleted: result.keyDeleted, Logout: result.logout,
 	}
 
 	if report.Removed == nil {
@@ -1642,8 +1709,6 @@ func (r *gatewayRun) printRegistryUninstall(result *registryUninstall, notInstal
 
 	if notInstalled {
 		fmt.Fprintln(w, registryName+" is not installed for --env "+r.profile.Name+".")
-
-		return nil
 	}
 
 	for _, entry := range result.removed {
@@ -1664,6 +1729,18 @@ func (r *gatewayRun) printRegistryUninstall(result *registryUninstall, notInstal
 
 	if result.restored {
 		fmt.Fprintln(w, "  agnthub's configuration restored")
+	}
+
+	switch {
+	case result.keyDeleted == nil:
+	case *result.keyDeleted:
+		fmt.Fprintln(w, "Deleted the stored "+registryName+" key for --env "+r.profile.Name+".")
+	default:
+		fmt.Fprintln(w, "No "+registryName+" key was stored for --env "+r.profile.Name+".")
+	}
+
+	if result.logout != nil {
+		r.printLogout(result.logout)
 	}
 
 	return nil

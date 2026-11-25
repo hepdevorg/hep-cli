@@ -291,6 +291,31 @@ func (r *gatewayRun) signOutHep(ctx context.Context, removed []*gateway.Install,
 	return nil
 }
 
+// logoutProduct is uninstall --logout of a product hep reaches with its own
+// key or hep's sign-in (hepm, the Registry), once removed went: the key is
+// deleted when there is one, or when a key-mode install went (its key may
+// sit in an unreachable keyring), and whether it was is returned. Its
+// failure does not keep hep's sign-in, which goes once no remaining install
+// of any product uses it.
+func (r *gatewayRun) logoutProduct(ctx context.Context, removed []*gateway.Install) (bool, *logoutReport, error) {
+	_, _, loadErr := r.service.Store.Load(r.key.credential)
+	keyInstall := slices.ContainsFunc(removed, func(i *gateway.Install) bool { return i.Auth == gateway.AuthKey })
+
+	var keyErr error
+
+	deleted := false
+
+	if loadErr == nil || keyInstall {
+		keyErr = r.service.Store.Delete(r.key.credential)
+		deleted = loadErr == nil && keyErr == nil
+	}
+
+	report := &logoutReport{Session: "none"}
+	signOutErr := r.signOutHep(ctx, removed, report)
+
+	return deleted, report, errors.Join(keyErr, signOutErr)
+}
+
 // signOutHarness signs install's harness out of its own store, or says how.
 func (r *gatewayRun) signOutHarness(ctx context.Context, install *gateway.Install) (harnessLogout, error) {
 	provider := r.profile.Provider
