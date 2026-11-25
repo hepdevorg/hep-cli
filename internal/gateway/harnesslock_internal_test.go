@@ -32,7 +32,7 @@ func claudeChange(t *testing.T, original string) (string, *Change) {
 func readText(t *testing.T, file string) string {
 	t.Helper()
 
-	body, err := os.ReadFile(file)
+	body, err := os.ReadFile(file) //nolint:gosec // A test's temporary file.
 	if err != nil {
 		t.Fatal(err)
 	}
