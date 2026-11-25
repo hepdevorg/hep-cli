@@ -39,7 +39,7 @@ func runFakeTool(tool string, args []string) int {
 
 	var gitConfig []string
 
-	for i := range 8 {
+	for i := range 16 {
 		if key := fakeEnv(fmt.Sprintf("GIT_CONFIG_KEY_%d", i)); key != "" {
 			gitConfig = append(gitConfig, key+"="+fakeEnv(fmt.Sprintf("GIT_CONFIG_VALUE_%d", i)))
 		}
@@ -245,9 +245,14 @@ func fakeAgnthubPlan(home string, args []string, lock fakeAgnthubLock, artifact 
 	plan["items"] = items
 
 	if name == "greeter" {
-		plan["skills"] = []map[string]string{{
+		// agnthub shows a source without its scheme; the skill installer's
+		// command carries the URL the skills CLI gets.
+		dep := fakeSkillDep(ref)
+		display := strings.TrimPrefix(strings.TrimPrefix(dep, "https://"), "http://")
+		plan["skills"] = []map[string]any{{
 			"skill": "fixture-greeter", "path": filepath.Join(home, ".agents", "skills", "fixture-greeter"),
-			"decision": "install", "source": fakeSkillDep(ref) + "#v1",
+			"decision": "install", "source": display + "#v1",
+			"command": []string{"skills", "add", dep + "#" + skillCommit, "--skill", "fixture-greeter"},
 		}}
 	}
 

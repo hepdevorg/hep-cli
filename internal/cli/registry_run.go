@@ -28,6 +28,12 @@ type registryAction struct {
 	// Current is whether every harness already has it, verified, at this
 	// commit.
 	Current bool
+	// Shared is whether a skill has the shared copy (~/.agents/skills) its
+	// harnesses read and Claude Code links to. For Claude Code alone the
+	// skills CLI copies it into Claude Code's directory instead, unless hep
+	// already placed a shared copy, which stays (the tool gets "universal")
+	// until the skill is uninstalled.
+	Shared bool
 }
 
 // tool is the action's pinned tool.
@@ -57,9 +63,9 @@ func (a registryAction) is(p gateway.Package, harness string) bool {
 }
 
 // placements are the receipts the action leaves: one per harness, and a
-// skill's copy.
+// skill's shared copy.
 func (a registryAction) placements() []string {
-	if a.Kind == registry.KindSkill {
+	if a.Shared {
 		return append([]string{""}, a.Harnesses...)
 	}
 
@@ -114,6 +120,8 @@ func (r *gatewayRun) registryActions(picked []registry.Entry, selected []gateway
 			continue
 		}
 
+		action.Shared = e.Kind == registry.KindSkill && (!slices.Equal(action.Harnesses, []string{"claude-code"}) ||
+			slices.ContainsFunc(recorded, func(p gateway.Package) bool { return action.is(p, "") }))
 		action.Current = true
 
 		for _, harness := range action.placements() {
@@ -278,10 +286,11 @@ type agnthubPlan struct {
 		Source  registry.LockedSource `json:"source"`
 	} `json:"items"`
 	Skills []struct {
-		Skill    string `json:"skill"`
-		Source   string `json:"source"`
-		Path     string `json:"path"`
-		Decision string `json:"decision"`
+		Skill    string   `json:"skill"`
+		Source   string   `json:"source"`
+		Command  []string `json:"command"`
+		Path     string   `json:"path"`
+		Decision string   `json:"decision"`
 	} `json:"skills"`
 }
 
@@ -295,10 +304,7 @@ func (r *gatewayRun) planAgents(
 	key []byte,
 	actions []registryAction,
 ) error {
-	env, err := registry.Env(r.env.Source, r.profile.RegistryGit, key)
-	if err != nil {
-		return err
-	}
+	env := registry.Env(r.env.Source, r.profile.RegistryGit, key)
 
 	recorded, err := r.registryPackages()
 	if err != nil {
@@ -347,7 +353,7 @@ func (r *gatewayRun) planAgents(
 		}
 
 		for _, skill := range plan.Skills {
-			if !registry.RegistrySpec(skill.Source, r.profile.RegistryGit) {
+			if !registry.RegistrySkillDependency(skill.Command, skill.Source, r.profile.RegistryGit) {
 				conflicts = append(conflicts, "agent "+a.Name+" requires skill "+registry.Printable(skill.Skill)+
 					" from "+registry.Printable(skill.Source)+", not a Registry URL")
 			}
@@ -402,10 +408,7 @@ func (r *gatewayRun) runInstallActions(
 	key []byte,
 	actions []registryAction,
 ) error {
-	env, err := registry.Env(r.env.Source, r.profile.RegistryGit, key)
-	if err != nil {
-		return err
-	}
+	env := registry.Env(r.env.Source, r.profile.RegistryGit, key)
 
 	packages, err := r.registryPackages()
 	if err != nil {
@@ -427,7 +430,17 @@ func (r *gatewayRun) runInstallActions(
 			return err
 		}
 
+		// The verified receipts of an earlier commit come back for any
+		// placement this run does not verify, so a failed upgrade stays
+		// removable.
+		var previous []gateway.Package
+
 		for _, harness := range action.placements() {
+			old := findPackage(packages, func(p gateway.Package) bool { return action.is(p, harness) })
+			if old != nil && !old.Pending {
+				previous = append(previous, *old)
+			}
+
 			packages = slices.DeleteFunc(packages, func(p gateway.Package) bool { return action.is(p, harness) })
 			packages = append(packages, gateway.Package{
 				Kind: action.Kind, Name: action.Name, Harness: harness, Source: action.Source, Commit: action.Commit,
@@ -443,12 +456,24 @@ func (r *gatewayRun) runInstallActions(
 			return err
 		}
 
-		args := registry.AddArgs(action.Kind, action.Source, action.Commit, action.Name, action.Harnesses)
+		args := registry.AddArgs(action.Kind, action.Source, action.Commit, action.Name, action.Harnesses,
+			action.Shared)
 		toolErr := r.runTool(ctx, action.tool(tools), args, env)
 
 		var missing []string
 		if packages, missing, err = r.verifyInstall(action, packages); err != nil {
 			return err
+		}
+
+		for _, old := range previous {
+			i := slices.IndexFunc(packages, func(p gateway.Package) bool { return action.is(p, old.Harness) })
+
+			switch {
+			case i < 0:
+				packages = append(packages, old)
+			case packages[i].Pending:
+				packages[i] = old
+			}
 		}
 
 		after, err := r.snapshot()
@@ -589,9 +614,9 @@ func (r *gatewayRun) verifySkill(action registryAction) (
 	}
 
 	// For Claude Code alone the skills CLI copies straight into Claude Code's
-	// directory and makes no shared copy.
-	if !traces[""] {
-		if info, err := os.Lstat(link); err == nil && info.IsDir() && slices.Contains(action.Harnesses, "claude-code") {
+	// directory; a shared copy there (another install's) is not this one's.
+	if !action.Shared {
+		if info, err := os.Lstat(link); err == nil && info.IsDir() {
 			if tree, err := registry.TreeHash(link); err == nil {
 				placed["claude-code"] = gateway.Package{Path: link, Hash: tree}
 			}
@@ -841,7 +866,7 @@ func (r *gatewayRun) printRegistryInstall(
 		report.Entries = append(report.Entries, registryEntryReport{
 			Kind: a.Kind, Name: a.Name, Source: a.Source, Commit: a.Commit, Harnesses: a.Harnesses, Changed: !a.Current,
 			Command: append([]string{a.tool(tools)}, registry.AddArgs(a.Kind, a.Source, a.Commit, a.Name,
-				a.Harnesses)...),
+				a.Harnesses, a.Shared)...),
 		})
 	}
 
@@ -1017,9 +1042,7 @@ func (r *gatewayRun) uninstallRegistry(ctx context.Context, names []string, dryR
 		}
 
 		// No key: removing reads nothing from the Registry.
-		if env, err = registry.Env(r.env.Source, r.profile.RegistryGit, nil); err != nil {
-			return err
-		}
+		env = registry.Env(r.env.Source, r.profile.RegistryGit, nil)
 	}
 
 	result := &registryUninstall{}
@@ -1223,12 +1246,15 @@ func (r *gatewayRun) removeSkill(removal registryRemoval, left []gateway.Package
 	}
 
 	// A skill for Claude Code alone has no shared copy whose settling removes
-	// its lock entry: remove it with Claude Code's copy.
+	// its lock entry: it goes with Claude Code's copy, whose receipt stays
+	// until it has, so a later uninstall retries it.
 	_, locked := skills[removal.Name]
 	if locked && slices.Contains(gone, "claude-code") && !slices.ContainsFunc(left, func(p gateway.Package) bool {
 		return p.Kind == gateway.PackageSkillCopy && p.Name == removal.Name && p.Source == removal.Source
 	}) {
 		if err = registry.RemoveSkillLockEntry(r.env.Source, removal.Name, removal.Source, removal.Commit); err != nil {
+			gone = slices.DeleteFunc(gone, func(h string) bool { return h == "claude-code" })
+
 			kept = append(kept, label+"Claude Code: removed, but not from the skills CLI's lock: "+err.Error())
 		}
 	}

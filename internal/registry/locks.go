@@ -9,6 +9,7 @@ import (
 	"os"
 	"path/filepath"
 	"regexp"
+	"slices"
 	"strings"
 
 	"github.com/bytedance/sonic"
@@ -41,6 +42,18 @@ func (s LockedSource) FromRegistry(git string) bool {
 // git origin git, which the skills CLI only clones with git.
 func RegistrySpec(spec, git string) bool {
 	return strings.HasPrefix(spec, git+"/")
+}
+
+// RegistrySkillDependency reports whether a skill dependency in agnthub's
+// plan comes from the Registry's git origin git: the source its skill
+// installer command passes to the skills CLI (after "add") when it runs
+// one, else the plan's display form of the source, which has no scheme.
+func RegistrySkillDependency(command []string, display, git string) bool {
+	if i := slices.Index(command, "add"); i >= 0 && i+1 < len(command) {
+		return RegistrySpec(command[i+1], git)
+	}
+
+	return len(command) == 0 && strings.HasPrefix(display, strings.TrimPrefix(git, "https://")+"/")
 }
 
 // LockedArtifact is one harness's file of an agent agnthub installed.
@@ -182,12 +195,21 @@ func RemoveSkillLockEntry(source config.Source, name, sourceURL, commit string) 
 		return errors.New("the skills CLI's lock has " + name + " from another source or commit")
 	}
 
-	info, err := os.Lstat(path)
+	// A linked lock is rewritten where it lives; the link stays.
+	if path, err = filepath.EvalSymlinks(path); err != nil {
+		return err
+	}
+
+	info, err := os.Stat(path)
 	if err != nil {
 		return err
 	}
 
-	body, err := os.ReadFile(path) //nolint:gosec // G304: the skills CLI's lock in the user's home.
+	if !info.Mode().IsRegular() {
+		return errors.New("the skills CLI's lock " + path + " is not a regular file")
+	}
+
+	body, err := os.ReadFile(path)
 	if err != nil {
 		return err
 	}
@@ -196,7 +218,7 @@ func RemoveSkillLockEntry(source config.Source, name, sourceURL, commit string) 
 		return err
 	}
 
-	return writeAtomic(path, body, info.Mode().Perm())
+	return writeAtomic(path, body, info.Mode().Perm()&^0o022)
 }
 
 // writeAtomic replaces path with body through a temporary file beside it.

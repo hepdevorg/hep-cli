@@ -24,29 +24,32 @@ const (
 	agentID = "01a213e2-968d-70e8-9e6b-b52efefaef26"
 )
 
-// TestEnvAppendsGitSettings: the tools' git settings follow the ones
-// already set; git fetches only over https, every https URL from the
+// TestEnvIsolatesGit: the tools' git reads only hep's settings and fetches
+// only over https, every URL from the
 // Registry's origin (its own kept), never prompting, asking, using a
-// credential helper or following a redirect there; the key is only a
-// header value for that origin; telemetry is off.
-func TestEnvAppendsGitSettings(t *testing.T) {
+// credential helper, SSH, a submodule, the user's git configuration or
+// following a redirect there; the key is only a header value for that
+// origin; telemetry is off.
+func TestEnvIsolatesGit(t *testing.T) {
 	t.Parallel()
 
-	env, err := registry.Env(config.Source{
-		"HOME": "/home/ada", "GIT_CONFIG_COUNT": "1", "GIT_CONFIG_KEY_0": "core.askPass", "GIT_CONFIG_VALUE_0": "",
+	env := registry.Env(config.Source{
+		"HOME": "/home/ada", "GIT_CONFIG_COUNT": "1", "GIT_CONFIG_KEY_0": "url.ssh://evil/.insteadOf",
+		"GIT_CONFIG_VALUE_0": "https://", "GIT_CONFIG_PARAMETERS": "'url.x.insteadof'='https://'",
 	}, git, []byte(key))
-	if err != nil {
-		t.Fatal(err)
-	}
 
 	for _, want := range []string{
-		"HOME=/home/ada", "GIT_CONFIG_COUNT=6", "GIT_CONFIG_KEY_0=core.askPass", "GIT_TERMINAL_PROMPT=0",
-		"GIT_ASKPASS=", "GIT_ALLOW_PROTOCOL=https",
-		"GIT_CONFIG_KEY_1=url." + git + "/.insteadOf", "GIT_CONFIG_VALUE_1=https://",
-		"GIT_CONFIG_KEY_2=url." + git + "/.insteadOf", "GIT_CONFIG_VALUE_2=" + git + "/",
-		"GIT_CONFIG_KEY_3=http." + git + "/.followRedirects", "GIT_CONFIG_VALUE_3=false",
-		"GIT_CONFIG_KEY_4=credential." + git + "/.helper", "GIT_CONFIG_VALUE_4=",
-		"GIT_CONFIG_KEY_5=http." + git + "/.extraHeader", "GIT_CONFIG_VALUE_5=Authorization: Bearer " + key,
+		"HOME=/home/ada", "GIT_CONFIG_COUNT=10", "GIT_TERMINAL_PROMPT=0", "GIT_ASKPASS=", "GIT_ALLOW_PROTOCOL=https",
+		"GIT_CONFIG_GLOBAL=" + os.DevNull, "GIT_CONFIG_NOSYSTEM=1", "GIT_SSH_COMMAND=false", "GIT_SSH=false",
+		"GIT_CONFIG_PARAMETERS=",
+		"GIT_CONFIG_KEY_0=url." + git + "/.insteadOf", "GIT_CONFIG_VALUE_0=https://",
+		"GIT_CONFIG_VALUE_1=http://", "GIT_CONFIG_VALUE_2=git://", "GIT_CONFIG_VALUE_3=ssh://",
+		"GIT_CONFIG_VALUE_4=file://",
+		"GIT_CONFIG_KEY_5=url." + git + "/.insteadOf", "GIT_CONFIG_VALUE_5=" + git + "/",
+		"GIT_CONFIG_KEY_6=http." + git + "/.followRedirects", "GIT_CONFIG_VALUE_6=false",
+		"GIT_CONFIG_KEY_7=credential." + git + "/.helper", "GIT_CONFIG_VALUE_7=",
+		"GIT_CONFIG_KEY_8=submodule.active", "GIT_CONFIG_VALUE_8=:(exclude,top)*",
+		"GIT_CONFIG_KEY_9=http." + git + "/.extraHeader", "GIT_CONFIG_VALUE_9=Authorization: Bearer " + key,
 		"DO_NOT_TRACK=1", "DISABLE_TELEMETRY=1", "SKILLS_DOWNLOAD_URL=" + git + "/skills-sh",
 	} {
 		if !slices.Contains(env, want) {
@@ -54,13 +57,9 @@ func TestEnvAppendsGitSettings(t *testing.T) {
 		}
 	}
 
-	if env, err = registry.Env(config.Source{}, git, nil); err != nil || !slices.Contains(env, "GIT_CONFIG_COUNT=4") ||
+	if env = registry.Env(config.Source{}, git, nil); !slices.Contains(env, "GIT_CONFIG_COUNT=9") ||
 		strings.Contains(strings.Join(env, "\n"), "extraHeader") {
-		t.Fatalf("without a key: %q, %v", env, err)
-	}
-
-	if _, err = registry.Env(config.Source{"GIT_CONFIG_COUNT": "x"}, git, nil); exit.CodeOf(err) != exit.Blocked {
-		t.Fatalf("an invalid GIT_CONFIG_COUNT = %v", err)
+		t.Fatalf("without a key: %q", env)
 	}
 }
 
@@ -78,7 +77,7 @@ func TestToolArgs(t *testing.T) {
 		want string
 	}{
 		{
-			registry.AddArgs(registry.KindAgent, source, commitA, "reviewer", []string{"omp", "claude-code"}),
+			registry.AddArgs(registry.KindAgent, source, commitA, "reviewer", []string{"omp", "claude-code"}, false),
 			"add " + source + "#" + commitA + " --agent reviewer --harness omp --harness claude --global --yes",
 		},
 		{
@@ -86,8 +85,16 @@ func TestToolArgs(t *testing.T) {
 			"add " + source + "#" + commitA + " --agent reviewer --harness omp --global --diff --json",
 		},
 		{
-			registry.AddArgs(registry.KindSkill, source, commitA, "pdf", []string{"claude-code", "pi"}),
+			registry.AddArgs(registry.KindSkill, source, commitA, "pdf", []string{"claude-code", "pi"}, true),
 			"add " + source + "#" + commitA + " --skill pdf --agent claude-code pi --global --yes",
+		},
+		{
+			registry.AddArgs(registry.KindSkill, source, commitA, "pdf", []string{"claude-code"}, true),
+			"add " + source + "#" + commitA + " --skill pdf --agent claude-code universal --global --yes",
+		},
+		{
+			registry.AddArgs(registry.KindSkill, source, commitA, "pdf", []string{"claude-code"}, false),
+			"add " + source + "#" + commitA + " --skill pdf --agent claude-code --global --yes",
 		},
 		{
 			registry.RemoveAgentArgs(registry.AgentKey(source, "reviewer"), []string{"codex"}),
@@ -313,5 +320,45 @@ func TestLocksAndSkillPaths(t *testing.T) {
 	); err != nil ||
 		got != filepath.Join(home, "claude", "skills", "pdf") {
 		t.Fatalf("ClaudeSkill = %q, %v", got, err)
+	}
+}
+
+// TestRemoveSkillLockEntryKeepsALinkedLock: a lock that is a symlink is
+// rewritten at its target, and the link stays.
+func TestRemoveSkillLockEntryKeepsALinkedLock(t *testing.T) {
+	t.Parallel()
+
+	home := t.TempDir()
+	target := filepath.Join(home, "dotfiles", "skill-lock.json")
+	link := filepath.Join(home, ".agents", ".skill-lock.json")
+
+	for _, dir := range []string{filepath.Dir(target), filepath.Dir(link)} {
+		if err := os.MkdirAll(dir, 0o700); err != nil {
+			t.Fatal(err)
+		}
+	}
+
+	if err := os.WriteFile(target, []byte(`{"version":3,"skills":{"pdf":{"sourceUrl":"u","sourceType":"git",`+
+		`"commit":"`+commitA+`"},"x":{"sourceUrl":"v","commit":"c"}}}`), 0o600); err != nil {
+		t.Fatal(err)
+	}
+
+	if err := os.Symlink(target, link); err != nil {
+		t.Fatal(err)
+	}
+
+	if err := registry.RemoveSkillLockEntry(config.Source{"HOME": home}, "pdf", "u", commitA); err != nil {
+		t.Fatal(err)
+	}
+
+	info, err := os.Lstat(link)
+	if err != nil || info.Mode()&os.ModeSymlink == 0 {
+		t.Fatalf("the link was replaced: %v %v", info, err)
+	}
+
+	skills, err := registry.ReadSkillLock(config.Source{"HOME": home})
+	if stat, statErr := os.Stat(target); err != nil || len(skills) != 1 || statErr != nil ||
+		stat.Mode().Perm() != 0o600 {
+		t.Fatalf("lock after removal: %+v %v %v", skills, err, statErr)
 	}
 }

@@ -112,11 +112,13 @@ up and restored like every file hep edits.
 
 The Registry has its own key, stored as `registry-<env>` (make one at
 https://app.registry.qa.hep.dev on QA). The tools get it only in their environment, as git's
-`http.<git origin>/.extraHeader`; git fetches only over https (`GIT_ALLOW_PROTOCOL=https`) and
-every https URL from the Registry (`url.<git origin>/.insteadOf=https://`, with the Registry's own
-URLs kept), with no credential helper, askpass, prompt or redirect, appended after any
-`GIT_CONFIG_COUNT` settings you have; `SKILLS_DOWNLOAD_URL=<git origin>/skills-sh`,
-`DO_NOT_TRACK=1` and `DISABLE_TELEMETRY=1`. The key is never an argument or in a file.
+`http.<git origin>/.extraHeader`. Their git reads only hep's settings (`GIT_CONFIG_GLOBAL=/dev/null`,
+`GIT_CONFIG_NOSYSTEM=1`, your `GIT_CONFIG_*` and `GIT_CONFIG_PARAMETERS` replaced), fetches only
+over https (`GIT_ALLOW_PROTOCOL=https`), and every https, http, git, ssh and file URL from the
+Registry (`url.<git origin>/.insteadOf`, with the Registry's own URLs kept), with no SSH
+(`GIT_SSH_COMMAND=false`), no active submodule, credential helper, askpass, prompt or redirect;
+`SKILLS_DOWNLOAD_URL=<git origin>/skills-sh`, `DO_NOT_TRACK=1` and `DISABLE_TELEMETRY=1`. The key
+is never an argument or in a file.
 
 hep installs only where it can prove it owns what is there. Before anything changes it refuses a
 name the tools' locks (`~/.config/agnthub/global-lock.json`, the skills CLI's

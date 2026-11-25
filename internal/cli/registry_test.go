@@ -286,14 +286,17 @@ func TestRegistryInstallAndUninstall(t *testing.T) {
 		t.Fatalf("agnthub did not plan first:\n%s", f.read("tools.log"))
 	}
 
-	// Git fetches only over https, only from the Registry (every https URL
-	// rewritten there, its own kept), never prompting, asking or following
-	// a redirect, with the key only as the header for that origin, after the
-	// git settings already set. The key is never an argument or output.
-	env := "count=6|prompt=0|protocol=https|askpass=|skills=" + git + "/skills-sh|track=1|core.askPass=|url." +
-		git + "/.insteadOf=https://|url." + git + "/.insteadOf=" + git + "/|http." + git +
-		"/.followRedirects=false|credential." + git + "/.helper=|http." + git +
+	// Git reads only hep's settings (the user's GIT_CONFIG_* are dropped) and
+	// fetches only from the Registry (every URL scheme rewritten there, its
+	// own kept), never prompting, asking, following a redirect or updating a
+	// submodule, with the key only as the header for that origin. The key is
+	// never an argument or output.
+	url := "|url." + git + "/.insteadOf="
+	env := "count=10|prompt=0|protocol=https|askpass=|skills=" + git + "/skills-sh|track=1" + url + "https://" +
+		url + "http://" + url + "git://" + url + "ssh://" + url + "file://" + url + git + "/|http." + git +
+		"/.followRedirects=false|credential." + git + "/.helper=|submodule.active=:(exclude,top)*|http." + git +
 		"/.extraHeader=Authorization: Bearer " + testKey
+
 	if got := f.read("tools.env"); got != strings.Repeat(env+"\n", 5) {
 		t.Fatalf("tool environment:\n%s\nwant:\n%s", got, env)
 	}
@@ -482,6 +485,13 @@ func TestRegistryRefusesWhatItDoesNotOwn(t *testing.T) {
 		t.Fatalf("install = %d, %q", code, stderr)
 	}
 
+	// Unchanged, it is current: running again runs no tool.
+	runs := len(f.toolRuns())
+	if _, stderr, code := f.run(testKey, "install", "registry", "--key-stdin", "--yes", "--skill", "pdf",
+		"--harness", "claude-code"); code != 0 || len(f.toolRuns()) != runs {
+		t.Fatalf("rerun = %d, %q, %v", code, stderr, f.toolRuns())
+	}
+
 	// For Claude Code alone the skills CLI makes no shared copy. The skill was
 	// updated outside hep: uninstall keeps it and its receipt.
 	original := f.read(".agents/.skill-lock.json")
@@ -495,15 +505,23 @@ func TestRegistryRefusesWhatItDoesNotOwn(t *testing.T) {
 
 	f.write(".agents/.skill-lock.json", original)
 
-	if _, stderr, code = f.run("", "uninstall", "registry", "--yes"); code != 0 || f.exists(".claude/skills/pdf") ||
-		len(f.registryPackages()) != 0 {
-		t.Fatalf("uninstall = %d, %q", code, stderr)
+	// A lock hep cannot rewrite keeps the receipt, so uninstall retries.
+	if err := os.Chmod(f.path(".agents"), 0o500); err != nil { //nolint:gosec // G302: a directory hep may not write.
+		t.Fatal(err)
 	}
 
-	// The skills CLI's lock keeps the entry; installing again still works.
-	if _, stderr, code = f.run(testKey, "install", "registry", "--key-stdin", "--yes", "--skill", "pdf",
-		"--harness", "claude-code"); code != 0 || !f.exists(".claude/skills/pdf") {
-		t.Fatalf("reinstall = %d, %q", code, stderr)
+	if _, stderr, code = f.run("", "uninstall", "registry", "--yes"); code != int(exit.Blocked) ||
+		f.exists(".claude/skills/pdf") || len(f.registryPackages()) != 1 {
+		t.Fatalf("uninstall with a read-only lock = %d, %q", code, stderr)
+	}
+
+	if err := os.Chmod(f.path(".agents"), 0o700); err != nil { //nolint:gosec // G302: a directory, as it was.
+		t.Fatal(err)
+	}
+
+	if _, stderr, code = f.run("", "uninstall", "registry", "--yes"); code != 0 || len(f.registryPackages()) != 0 ||
+		strings.Contains(f.read(".agents/.skill-lock.json"), `"pdf"`) {
+		t.Fatalf("uninstall = %d, %q", code, stderr)
 	}
 }
 

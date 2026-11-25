@@ -2,13 +2,13 @@ package registry
 
 import (
 	"net/url"
+	"os"
 	"regexp"
 	"slices"
 	"strconv"
 	"strings"
 
 	"github.com/hepdevorg/hep-cli/internal/config"
-	"github.com/hepdevorg/hep-cli/internal/exit"
 )
 
 // Package kinds: agnthub installs agents, the skills CLI skills.
@@ -54,8 +54,10 @@ func SupportedHarnesses(kind string) []string {
 func AgnthubHarness(harness string) string { return agentHarnesses[harness] }
 
 // AddArgs are the tool arguments that install name from source at commit
-// into harnesses (hep IDs), in user scope and without prompting.
-func AddArgs(kind, source, commit, name string, harnesses []string) []string {
+// into harnesses (hep IDs), in user scope and without prompting. shared
+// keeps a skill's shared copy (~/.agents/skills) when Claude Code alone
+// would otherwise get a copy of its own.
+func AddArgs(kind, source, commit, name string, harnesses []string, shared bool) []string {
 	ref := source + "#" + commit
 	if kind == KindAgent {
 		args := []string{"add", ref, "--agent", name}
@@ -69,6 +71,10 @@ func AddArgs(kind, source, commit, name string, harnesses []string) []string {
 	args := []string{"add", ref, "--skill", name, "--agent"}
 	for _, h := range harnesses {
 		args = append(args, skillAgents[h])
+	}
+
+	if shared && slices.Equal(harnesses, []string{"claude-code"}) {
+		args = append(args, "universal")
 	}
 
 	return append(args, "--global", "--yes")
@@ -159,29 +165,25 @@ func AgentKey(source, name string) string {
 }
 
 // Env is the tools' environment: source with telemetry off and git fetching
-// only over https, only from the Registry: every https URL is rewritten to
-// the Registry's git origin (which keeps its own URLs), with key as the
-// bearer to that origin only (nil sends none), no credential helper, no
-// askpass, no prompt and no redirect. The skills CLI's download fast path is
-// the Registry's too. Git's settings are appended after any
-// GIT_CONFIG_COUNT entries already set; the key is never an argument.
-func Env(source config.Source, git string, key []byte) ([]string, error) {
-	base := 0
-
-	if raw, ok := source["GIT_CONFIG_COUNT"]; ok {
-		n, err := strconv.Atoi(strings.TrimSpace(raw))
-		if err != nil || n < 0 {
-			return nil, exit.New(exit.Blocked, "GIT_CONFIG_COUNT must be a number; fix it or unset it")
-		}
-
-		base = n
-	}
-
+// only from the Registry. Git reads no global or system configuration and
+// only hep's GIT_CONFIG_* settings (a rewrite of the user's could win over
+// hep's); every https, http, git, ssh and file URL is rewritten to the
+// Registry's git origin (which keeps its own URLs), SSH cannot run, no
+// submodule is active, with key as the bearer to that origin only (nil
+// sends none), no credential helper, no askpass, no prompt and no redirect.
+// The skills CLI's download fast path is the Registry's too. The key is
+// never an argument.
+func Env(source config.Source, git string, key []byte) []string {
 	settings := [][2]string{
 		{"url." + git + "/.insteadOf", "https://"},
+		{"url." + git + "/.insteadOf", "http://"},
+		{"url." + git + "/.insteadOf", "git://"},
+		{"url." + git + "/.insteadOf", "ssh://"},
+		{"url." + git + "/.insteadOf", "file://"},
 		{"url." + git + "/.insteadOf", git + "/"},
 		{"http." + git + "/.followRedirects", "false"},
 		{"credential." + git + "/.helper", ""},
+		{"submodule.active", ":(exclude,top)*"},
 	}
 	if key != nil {
 		settings = append(settings, [2]string{"http." + git + "/.extraHeader", "Authorization: Bearer " + string(key)})
@@ -190,15 +192,16 @@ func Env(source config.Source, git string, key []byte) ([]string, error) {
 	extra := map[string]string{
 		"DO_NOT_TRACK": "1", "DISABLE_TELEMETRY": "1", "GIT_TERMINAL_PROMPT": "0", "GIT_ASKPASS": "",
 		"GIT_ALLOW_PROTOCOL": "https", "SKILLS_DOWNLOAD_URL": git + "/skills-sh",
-		"GIT_CONFIG_COUNT": strconv.Itoa(base + len(settings)),
+		"GIT_CONFIG_GLOBAL": os.DevNull, "GIT_CONFIG_NOSYSTEM": "1", "GIT_SSH_COMMAND": "false",
+		"GIT_SSH": "false", "GIT_CONFIG_PARAMETERS": "", "GIT_CONFIG_COUNT": strconv.Itoa(len(settings)),
 	}
 
 	for i, setting := range settings {
-		n := strconv.Itoa(base + i)
+		n := strconv.Itoa(i)
 		extra["GIT_CONFIG_KEY_"+n], extra["GIT_CONFIG_VALUE_"+n] = setting[0], setting[1]
 	}
 
-	return Environ(source, extra), nil
+	return Environ(source, extra)
 }
 
 // Environ is source with extra set, as NAME=value entries in name order.
