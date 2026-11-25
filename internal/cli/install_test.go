@@ -151,7 +151,7 @@ func TestKeyStdinRefusesATerminal(t *testing.T) {
 	for _, args := range [][]string{
 		{"install", "--auth", "key", "--key-stdin", "--harness", "omp"},
 		{"install", "gateway", "--auth", "key", "--key-stdin", "--yes", "--harness", "omp"},
-		{"install", "hepm", "--key-stdin", "--yes", "--harness", "omp"},
+		{"install", "hepm", "--auth", "key", "--key-stdin", "--yes", "--harness", "omp"},
 	} {
 		f := newFixture(t)
 		f.terminal = true

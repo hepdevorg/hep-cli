@@ -2,7 +2,10 @@ package gateway
 
 import (
 	"context"
+	"crypto/rand"
+	"encoding/hex"
 	"errors"
+	"maps"
 	"time"
 
 	"github.com/bytedance/sonic"
@@ -11,7 +14,8 @@ import (
 	"github.com/hepdevorg/hep-cli/internal/exit"
 )
 
-// sessionVersion is the stored session's schema version.
+// sessionVersion is the stored sign-in's schema version, and that of each
+// cached access token.
 const sessionVersion = 1
 
 // helperCache is how long Claude Code (CLAUDE_CODE_API_KEY_HELPER_TTL_MS)
@@ -20,28 +24,49 @@ const sessionVersion = 1
 const helperCache = 10 * time.Minute
 
 // refreshMargin is how long an access token must still be valid for hep to
-// hand it out again rather than refresh it first: the helpers' cache time
-// plus a minute, so a cached token never expires while a harness holds it.
+// hand it out again rather than mint a new one first: the helpers' cache
+// time plus a minute, so a cached token never expires while a harness holds
+// it.
 const refreshMargin = helperCache + time.Minute
 
-// Session is hep's own hepos sign-in (client hep-gateway) for one
-// environment: what `hep gateway token` hands Claude Code and Codex's
-// auth.command in login mode. It is a secret and lives in the credential
-// store only.
+// Session is hep's sign-in (client hep, `hep login`; accounts ADR 0014) for
+// one environment: one device session whose rotating refresh token mints an
+// access token for each product the approval granted, one audience at a
+// time. It is a secret and lives in the credential store only
+// (SessionName). Each audience's last access token is cached as a secret of
+// its own (TokenName), so no one secret outgrows the OS credential store.
 type Session struct {
-	AccessExpiresAt time.Time `json:"access_expires_at"`
-	SignedInAt      time.Time `json:"signed_in_at"`
-	RefreshedAt     time.Time `json:"refreshed_at"`
-	Issuer          string    `json:"issuer"`
-	ClientID        string    `json:"client_id"`
-	RefreshToken    string    `json:"refresh_token"`
-	AccessToken     string    `json:"access_token"`
+	SignedInAt  time.Time `json:"signed_in_at"`
+	RefreshedAt time.Time `json:"refreshed_at"`
+	// Granted records, by audience ID, whether the issuer minted for the
+	// audience (true) or answered invalid_target (false); an audience hep
+	// has not asked for yet is absent.
+	Granted map[string]bool `json:"granted,omitempty"`
+	// ID names this sign-in: only tokens cached under it are handed out.
+	ID           string `json:"id"`
+	Issuer       string `json:"issuer"`
+	ClientID     string `json:"client_id"`
+	RefreshToken string `json:"refresh_token"`
 	// Subject, Email, Workspace and SessionID are display claims.
 	Subject   string `json:"subject"`
 	Email     string `json:"email,omitempty"`
 	Workspace string `json:"workspace,omitempty"`
 	SessionID string `json:"session_id,omitempty"`
 	Version   int    `json:"version"`
+}
+
+// AccessToken is an access token of hep's sign-in for one audience.
+type AccessToken struct {
+	ExpiresAt time.Time `json:"expires_at"`
+	// SignIn is the Session.ID of the sign-in that minted it.
+	SignIn  string `json:"sign_in"`
+	Token   string `json:"token"`
+	Version int    `json:"version"`
+}
+
+// fresh reports whether the token stays valid for refreshMargin.
+func (t *AccessToken) fresh(now time.Time) bool {
+	return t.Token != "" && t.ExpiresAt.Sub(now) > refreshMargin
 }
 
 // Who names the signed-in person: the email, else the subject.
@@ -53,25 +78,38 @@ func (s *Session) Who() string {
 	return s.Subject
 }
 
-// SessionName is the credential store name of hep's session for the
+// SessionName is the credential store name of hep's sign-in for the
 // environment.
-func (p Profile) SessionName() string { return "gateway-" + p.Name + "-session" }
+func (p Profile) SessionName() string { return "session-" + p.Name }
 
-// setTokens records tokens the issuer just issued at now; a refresh answer
-// without a new refresh token keeps the current one.
-func (s *Session) setTokens(tokens tokenResponse, now time.Time) {
-	s.AccessToken = tokens.AccessToken
-	s.AccessExpiresAt = now.Add(time.Duration(tokens.ExpiresIn) * time.Second).UTC()
+// TokenName is the credential store name of the sign-in's cached access
+// token for audience.
+func (p Profile) TokenName(audience Audience) string { return p.SessionName() + "-" + audience.ID }
+
+// setTokens records tokens the issuer just minted at now for audience and
+// returns the access token; an answer without a new refresh token keeps the
+// current one.
+func (s *Session) setTokens(tokens tokenResponse, audience Audience, now time.Time) AccessToken {
+	access := AccessToken{
+		Version: sessionVersion, SignIn: s.ID, Token: tokens.AccessToken,
+		ExpiresAt: now.Add(time.Duration(tokens.ExpiresIn) * time.Second).UTC(),
+	}
 	s.RefreshedAt = now.UTC()
 
 	if tokens.RefreshToken != "" {
 		s.RefreshToken = tokens.RefreshToken
 	}
 
+	if s.Granted == nil {
+		s.Granted = map[string]bool{}
+	}
+
+	s.Granted[audience.ID] = true
+
 	claims := decodeClaims(tokens.AccessToken)
 	if claims.Expires > 0 {
-		if exp := time.Unix(claims.Expires, 0).UTC(); exp.Before(s.AccessExpiresAt) {
-			s.AccessExpiresAt = exp
+		if exp := time.Unix(claims.Expires, 0).UTC(); exp.Before(access.ExpiresAt) {
+			access.ExpiresAt = exp
 		}
 	}
 
@@ -82,6 +120,8 @@ func (s *Session) setTokens(tokens tokenResponse, now time.Time) {
 		s.Workspace = first(c.Workspace, s.Workspace)
 		s.SessionID = first(c.SessionID, s.SessionID)
 	}
+
+	return access
 }
 
 func first(values ...string) string {
@@ -94,12 +134,7 @@ func first(values ...string) string {
 	return ""
 }
 
-// fresh reports whether the access token stays valid for refreshMargin.
-func (s *Session) fresh(now time.Time) bool {
-	return s.AccessToken != "" && s.AccessExpiresAt.Sub(now) > refreshMargin
-}
-
-// LoadSession reads hep's session for profile; nil when there is none.
+// LoadSession reads hep's sign-in for profile; nil when there is none.
 func (s *Service) LoadSession(profile Profile) (*Session, credentials.Location, error) {
 	body, location, err := s.Store.Load(profile.SessionName())
 	if errors.Is(err, credentials.ErrNotFound) {
@@ -111,10 +146,10 @@ func (s *Service) LoadSession(profile Profile) (*Session, credentials.Location, 
 	}
 
 	var session Session
-	if err = sonic.Unmarshal(body, &session); err != nil || session.RefreshToken == "" ||
+	if err = sonic.Unmarshal(body, &session); err != nil || session.RefreshToken == "" || session.ID == "" ||
 		session.Version != sessionVersion {
-		return nil, "", exit.New(exit.Auth, "the stored hepos Gateway sign-in for --env "+profile.Name+
-			" is unreadable; run `hep gateway login --env "+profile.Name+"`")
+		return nil, "", exit.New(exit.Auth, "hep's stored hepos sign-in for --env "+profile.Name+
+			" is unreadable; run `hep login --env "+profile.Name+"`")
 	}
 
 	return &session, location, nil
@@ -129,17 +164,72 @@ func (s *Service) saveSession(profile Profile, session *Session, allowFile bool)
 	return s.Store.Save(profile.SessionName(), body, allowFile)
 }
 
-// SignedIn is a finished sign-in: the stored session, where it is stored,
-// and the earlier session it replaced (nil when none), which the caller
-// signs out with SignOutSession.
-type SignedIn struct {
-	Session  *Session
-	Replaced *Session
-	Location credentials.Location
+// cachedToken is session's cached access token for audience when it stays
+// valid for refreshMargin and is not rejected (one a product just refused);
+// nil otherwise, or when it cannot be read.
+func (s *Service) cachedToken(profile Profile, session *Session, audience Audience, rejected string) *AccessToken {
+	body, _, err := s.Store.Load(profile.TokenName(audience))
+	if err != nil {
+		return nil
+	}
+
+	var token AccessToken
+	if sonic.Unmarshal(body, &token) != nil || token.Version != sessionVersion || token.SignIn != session.ID ||
+		token.Token == rejected || !token.fresh(s.Now()) {
+		return nil
+	}
+
+	return &token
 }
 
-// SignIn runs the device grant as hep-gateway and stores the new session.
-// show tells the person the code.
+// cacheToken keeps token for audience. A token hep could not cache is only
+// minted again next time, so a failure is a warning.
+func (s *Service) cacheToken(profile Profile, audience Audience, token *AccessToken, allowFile bool) {
+	body, err := sonic.ConfigStd.Marshal(token)
+	if err == nil {
+		_, err = s.Store.Save(profile.TokenName(audience), body, allowFile)
+	}
+
+	if err != nil && s.Warn != nil {
+		s.Warn("could not cache the " + audience.Name + " access token: " + err.Error())
+	}
+}
+
+// forgetTokens deletes the cached access tokens of every audience but keep
+// (empty: all). They are bound to their sign-in's ID, which no later
+// sign-in shares, so one left behind (in an unreachable keyring) is never
+// handed out: deleting them is tidying, and its errors are ignored.
+func (s *Service) forgetTokens(profile Profile, keep string) {
+	for _, audience := range profile.Audiences() {
+		if audience.ID != keep {
+			//nolint:errcheck,gosec // Best effort: a leftover token is bound to an ended sign-in.
+			s.Store.Delete(profile.TokenName(audience))
+		}
+	}
+}
+
+// newSignInID names a new sign-in.
+func newSignInID() (string, error) {
+	var id [16]byte
+	if _, err := rand.Read(id[:]); err != nil {
+		return "", err
+	}
+
+	return hex.EncodeToString(id[:]), nil
+}
+
+// SignedIn is a finished `hep login`: the stored sign-in and where it is
+// stored. Replaced is whether it replaced an earlier sign-in, and
+// RevokeErr why that one could not be signed out at the issuer.
+type SignedIn struct {
+	Session   *Session
+	RevokeErr error
+	Location  credentials.Location
+	Replaced  bool
+}
+
+// SignIn runs the device grant as hep and stores the new sign-in, which
+// replaces (and signs out) any earlier one. show tells the person the code.
 func (s *Service) SignIn(
 	ctx context.Context,
 	profile Profile,
@@ -151,19 +241,30 @@ func (s *Service) SignIn(
 		return nil, credentials.ErrNoSecureStorage
 	}
 
+	id, err := newSignInID()
+	if err != nil {
+		return nil, err
+	}
+
 	// No lock while the person approves: only storing the result needs it.
-	tokens, err := s.deviceSignIn(ctx, profile, HepClient, show)
+	redeemed, err := s.deviceSignIn(ctx, profile, show)
 	if err != nil {
 		return nil, err
 	}
 
 	now := s.Now()
 	session := &Session{
-		Version: sessionVersion, Issuer: profile.Issuer, ClientID: HepClient, SignedInAt: now.UTC(),
+		Version: sessionVersion, ID: id, Issuer: profile.Issuer, ClientID: HepClient, SignedInAt: now.UTC(),
+		Granted: make(map[string]bool, audienceCount),
 	}
-	session.setTokens(tokens, now)
 
-	signedIn, err := s.keep(profile, session, allowFile)
+	for _, refused := range redeemed.refused {
+		session.Granted[refused] = false
+	}
+
+	access := session.setTokens(redeemed.tokens, redeemed.audience, now)
+
+	signedIn, err := s.keep(ctx, profile, session, redeemed.audience, &access, allowFile)
 	if err != nil {
 		// A sign-in hep could not keep must not linger at the issuer.
 		ctx, cancel := context.WithTimeout(context.WithoutCancel(ctx), tokenTimeout)
@@ -175,17 +276,28 @@ func (s *Service) SignIn(
 	return signedIn, nil
 }
 
-// keep stores a new session under the session lock.
-func (s *Service) keep(profile Profile, session *Session, allowFile bool) (*SignedIn, error) {
+// keep stores a new sign-in under the session lock, signs the one it
+// replaces out at the issuer while still holding it (so no refresh in
+// flight writes the old one back, and no re-sign-in leaves an orphaned
+// session), then asks for the audiences the redemption did not reach, so the
+// sign-in knows which products it grants.
+func (s *Service) keep(
+	ctx context.Context,
+	profile Profile,
+	session *Session,
+	redeemed Audience,
+	access *AccessToken,
+	allowFile bool,
+) (*SignedIn, error) {
 	unlock, err := s.lockSession(profile)
 	if err != nil {
 		return nil, err
 	}
 	defer unlock()
 
-	// An unreadable earlier session is simply replaced.
+	// An unreadable earlier sign-in is simply replaced.
 	previous, _, loadErr := s.LoadSession(profile)
-	if loadErr != nil || (previous != nil && previous.RefreshToken == session.RefreshToken) {
+	if loadErr != nil {
 		previous = nil
 	}
 
@@ -194,7 +306,42 @@ func (s *Service) keep(profile Profile, session *Session, allowFile bool) (*Sign
 		return nil, err
 	}
 
-	return &SignedIn{Session: session, Replaced: previous, Location: location}, nil
+	inFile := location == credentials.InFile
+
+	s.forgetTokens(profile, redeemed.ID)
+	s.cacheToken(profile, redeemed, access, inFile)
+
+	signedIn := &SignedIn{Session: session, Location: location}
+
+	if previous != nil && previous.RefreshToken != session.RefreshToken {
+		signedIn.Replaced = true
+
+		// A sign-in of another issuer is only replaced: its refresh token
+		// goes to no issuer but its own.
+		if previous.Issuer == profile.Issuer {
+			revokeCtx, cancel := context.WithTimeout(context.WithoutCancel(ctx), tokenTimeout)
+			signedIn.RevokeErr = s.revoke(revokeCtx, profile, previous.ClientID, previous.RefreshToken)
+
+			cancel()
+		}
+	}
+
+	release := exit.Hold()
+	defer release()
+
+	for _, audience := range profile.Audiences() {
+		if _, asked := session.Granted[audience.ID]; asked {
+			continue
+		}
+
+		// The answer is recorded either way; anything but a grant or a
+		// refusal leaves the rest unasked, to be learnt when minted.
+		if _, err = s.refreshAndKeep(ctx, profile, session, audience, inFile); err != nil && !IsNotGranted(err) {
+			break
+		}
+	}
+
+	return signedIn, nil
 }
 
 // tokenTimeout bounds one exchange with the issuer on the token path (a
@@ -202,36 +349,32 @@ func (s *Service) keep(profile Profile, session *Session, allowFile bool) (*Sign
 // harness waits for its helper (Codex auth.timeout_ms, helperTimeout).
 const tokenTimeout = 10 * time.Second
 
-// SignOutSession revokes session at the issuer (RFC 7009).
-func (s *Service) SignOutSession(ctx context.Context, profile Profile, session *Session) error {
-	if session.Issuer != profile.Issuer {
-		return errOtherIssuer(profile)
-	}
-
-	return s.revoke(ctx, profile, session.ClientID, session.RefreshToken)
+// Minted is an access token of hep's sign-in for one audience.
+type Minted struct {
+	Session  *Session
+	Audience Audience
+	Access   AccessToken
 }
 
-// AccessToken returns a hepg-data access token from hep's session that stays
-// valid for at least refreshMargin, refreshing it under the session lock
-// and storing the rotated refresh token before returning it.
-func (s *Service) AccessToken(ctx context.Context, profile Profile) (*Session, error) {
-	session, _, err := s.LoadSession(profile)
+// Mint returns an access token for the audience id from hep's sign-in that
+// stays valid for at least refreshMargin. rejected is a token the product
+// just refused (empty: none), which is never handed out again. A token is
+// minted under the session lock, after reading the stored sign-in again
+// (another hep may have minted or signed in meanwhile), and the rotated
+// refresh token is stored before the access token is returned.
+func (s *Service) Mint(ctx context.Context, profile Profile, id, rejected string) (*Minted, error) {
+	audience, ok := profile.Audience(id)
+	if !ok {
+		return nil, errors.New("hep's sign-in serves no product " + id)
+	}
+
+	session, _, err := s.usableSession(profile, audience)
 	if err != nil {
 		return nil, err
 	}
 
-	if session == nil {
-		return nil, errNotSignedIn(profile)
-	}
-
-	// A sign-in of another issuer is of no use here, fresh or not, and its
-	// refresh token goes to no issuer but its own.
-	if session.Issuer != profile.Issuer {
-		return nil, errOtherIssuer(profile)
-	}
-
-	if session.fresh(s.Now()) {
-		return session, nil
+	if access := s.cachedToken(profile, session, audience, rejected); access != nil {
+		return &Minted{Session: session, Audience: audience, Access: *access}, nil
 	}
 
 	unlock, err := s.lockSession(profile)
@@ -240,22 +383,13 @@ func (s *Service) AccessToken(ctx context.Context, profile Profile) (*Session, e
 	}
 	defer unlock()
 
-	// Another hep may have refreshed while this one waited for the lock.
-	session, location, err := s.LoadSession(profile)
+	session, location, err := s.usableSession(profile, audience)
 	if err != nil {
 		return nil, err
 	}
 
-	if session == nil {
-		return nil, errNotSignedIn(profile)
-	}
-
-	if session.Issuer != profile.Issuer {
-		return nil, errOtherIssuer(profile)
-	}
-
-	if session.fresh(s.Now()) {
-		return session, nil
+	if access := s.cachedToken(profile, session, audience, rejected); access != nil {
+		return &Minted{Session: session, Audience: audience, Access: *access}, nil
 	}
 
 	// Nothing is rotated yet: an interrupted command stops here.
@@ -268,79 +402,144 @@ func (s *Service) AccessToken(ctx context.Context, profile Profile) (*Session, e
 	release := exit.Hold()
 	defer release()
 
-	err = s.refreshAndKeep(ctx, profile, session, location == credentials.InFile)
+	access, err := s.refreshAndKeep(ctx, profile, session, audience, location == credentials.InFile)
 	if errors.Is(err, errSignedOutMarker) {
 		// The issuer ended the sign-in: it is of no use any more.
-		return nil, errors.Join(err, s.Store.Delete(profile.SessionName()))
+		return nil, errors.Join(err, s.deleteSignIn(profile))
 	}
 
 	if err != nil {
 		return nil, err
 	}
 
-	// Near the session's absolute end the issuer issues shorter tokens; one
+	// Near the session's absolute end the issuer mints shorter tokens; one
 	// a helper would keep past its expiry is of no use.
-	if !session.fresh(s.Now()) {
-		return nil, exit.New(exit.Auth, "the hepos Gateway sign-in for --env "+profile.Name+" ends at "+
-			session.AccessExpiresAt.Format(time.RFC3339)+"; run `hep gateway login --env "+profile.Name+"`")
+	if !access.fresh(s.Now()) {
+		return nil, exit.New(exit.Auth, "hep's hepos sign-in for --env "+profile.Name+" ends at "+
+			access.ExpiresAt.Format(time.RFC3339)+"; run `hep login --env "+profile.Name+"`")
 	}
 
-	return session, nil
+	return &Minted{Session: session, Audience: audience, Access: *access}, nil
 }
 
-// refreshAndKeep refreshes session and stores the rotated refresh token,
+// usableSession is hep's stored sign-in when it can mint for audience.
+func (s *Service) usableSession(profile Profile, audience Audience) (*Session, credentials.Location, error) {
+	session, location, err := s.LoadSession(profile)
+
+	switch {
+	case err != nil:
+		return nil, "", err
+	case session == nil:
+		return nil, "", errNotSignedIn(profile)
+	case session.Issuer != profile.Issuer:
+		// A sign-in of another issuer is of no use here, and its refresh
+		// token goes to no issuer but its own.
+		return nil, "", errOtherIssuer(profile)
+	}
+
+	if granted, asked := session.Granted[audience.ID]; asked && !granted {
+		return nil, "", errNotGranted(profile, audience)
+	}
+
+	return session, location, nil
+}
+
+// refreshAndKeep mints for audience and stores the rotated refresh token,
 // neither of which the caller's cancellation may cut in half: once the
 // issuer rotated the token, only the stored successor keeps the sign-in.
 // When the answer may have been lost, or storing it failed, it tries once
 // more at once with the same token; within the issuer's 30-second reuse
 // grace that returns the same successor.
-func (s *Service) refreshAndKeep(ctx context.Context, profile Profile, session *Session, allowFile bool) error {
+func (s *Service) refreshAndKeep(
+	ctx context.Context,
+	profile Profile,
+	session *Session,
+	audience Audience,
+	allowFile bool,
+) (*AccessToken, error) {
 	ctx = context.WithoutCancel(ctx)
 
-	var err error
+	var (
+		access *AccessToken
+		err    error
+	)
 
 	for attempt := range 2 {
 		var retry bool
 
-		if retry, err = s.refreshOnce(ctx, profile, session, allowFile); err == nil || !retry || attempt == 1 {
-			return err
+		if access, retry, err = s.refreshOnce(ctx, profile, session, audience, allowFile); err == nil || !retry ||
+			attempt == 1 {
+			return access, err
 		}
 	}
 
-	return err
+	return access, err
 }
 
 // refreshOnce is one refresh and save; retry reports whether the issuer
-// may have rotated the token without hep storing the successor.
+// may have rotated the token without hep storing the successor. An audience
+// the issuer does not grant (it rotated nothing) is recorded, so later
+// requests are answered without asking.
 func (s *Service) refreshOnce(
 	ctx context.Context,
 	profile Profile,
 	session *Session,
+	audience Audience,
 	allowFile bool,
-) (retry bool, _ error) {
+) (_ *AccessToken, retry bool, _ error) {
 	ctx, cancel := context.WithTimeout(ctx, tokenTimeout)
 	defer cancel()
 
-	tokens, err := s.refresh(ctx, profile, session.ClientID, session.RefreshToken)
+	tokens, err := s.refresh(ctx, profile, session.ClientID, session.RefreshToken, audience)
+	if IsNotGranted(err) {
+		next := *session
+		next.Granted = maps.Clone(session.Granted)
+
+		if next.Granted == nil {
+			next.Granted = map[string]bool{}
+		}
+
+		next.Granted[audience.ID] = false
+
+		// Unrecorded, it is only asked again.
+		if _, saveErr := s.saveSession(profile, &next, allowFile); saveErr == nil {
+			*session = next
+		}
+
+		return nil, false, err
+	}
+
 	if err != nil {
-		return errors.Is(err, errNoAnswer), err
+		return nil, errors.Is(err, errNoAnswer), err
 	}
 
 	next := *session
-	next.setTokens(tokens, s.Now())
+	next.Granted = maps.Clone(session.Granted)
+	access := next.setTokens(tokens, audience, s.Now())
 
 	if _, err = s.saveSession(profile, &next, allowFile); err != nil {
-		return true, err
+		return nil, true, err
 	}
 
 	*session = next
 
-	return false, nil
+	s.cacheToken(profile, audience, &access, allowFile)
+
+	return &access, false, nil
 }
 
-// SignOut revokes hep's session at the issuer and deletes it; signedIn is
-// false when there was none. When the issuer cannot be reached the session
-// stays, so a later logout can still revoke it.
+// deleteSignIn deletes the stored sign-in and its cached tokens.
+func (s *Service) deleteSignIn(profile Profile) error {
+	err := s.Store.Delete(profile.SessionName())
+	s.forgetTokens(profile, "")
+
+	return err
+}
+
+// SignOut revokes hep's sign-in at the issuer and deletes it, under the
+// session lock so no refresh in flight writes it back; signedIn is false
+// when there was none. When the issuer cannot be reached the sign-in stays,
+// so a later logout can still revoke it.
 func (s *Service) SignOut(ctx context.Context, profile Profile) (signedIn bool, err error) {
 	unlock, err := s.lockSession(profile)
 	if err != nil {
@@ -353,7 +552,7 @@ func (s *Service) SignOut(ctx context.Context, profile Profile) (signedIn bool, 
 		return false, err
 	}
 
-	// A session of another issuer is only deleted: its refresh token goes
+	// A sign-in of another issuer is only deleted: its refresh token goes
 	// to no issuer but its own.
 	if session != nil && session.Issuer == profile.Issuer {
 		revokeCtx, cancel := context.WithTimeout(context.WithoutCancel(ctx), tokenTimeout)
@@ -364,7 +563,7 @@ func (s *Service) SignOut(ctx context.Context, profile Profile) (signedIn bool, 
 		}
 	}
 
-	if err = s.Store.Delete(profile.SessionName()); err != nil {
+	if err = s.deleteSignIn(profile); err != nil {
 		return session != nil, err
 	}
 
@@ -376,18 +575,19 @@ func (s *Service) SignOut(ctx context.Context, profile Profile) (signedIn bool, 
 var ErrRevokeFailed = errors.New("the issuer did not confirm the sign-out")
 
 func errOtherIssuer(profile Profile) error {
-	return exit.New(exit.Auth, "the stored hepos Gateway sign-in for --env "+profile.Name+
-		" is from another issuer; sign in again: `hep gateway login --env "+profile.Name+"`")
+	return exit.New(exit.Auth, "hep's stored hepos sign-in for --env "+profile.Name+
+		" is from another issuer; sign in again: `hep login --env "+profile.Name+"`")
 }
 
 func errNotSignedIn(profile Profile) error {
-	return exit.New(exit.Auth, "not signed in to hepos Gateway for --env "+profile.Name+
-		"; run `hep gateway login --env "+profile.Name+"`")
+	return exit.New(exit.Auth, "hep is not signed in to hepos for --env "+profile.Name+
+		"; run `hep login --env "+profile.Name+"`")
 }
 
-// lockSession serializes the commands that change the environment's stored
-// session (login, token refreshes, logout), apart from the install lock, so
-// a harness's key helper never waits for an install's confirmation prompt.
+// lockSession serializes every read-modify-write of the environment's
+// stored sign-in (login, minting, logout) with an exclusive OS file lock,
+// apart from the install lock, so a harness's key helper never waits for an
+// install's confirmation prompt.
 func (s *Service) lockSession(profile Profile) (func(), error) {
 	file, err := lockNamed(s.Dir, "session-"+profile.Name+".lock")
 	if err != nil {

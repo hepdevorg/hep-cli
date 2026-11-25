@@ -127,7 +127,7 @@ func newFixture(t *testing.T) *fixture {
 			f.onRingGet()
 		}
 	}}
-	f.issuer = &fakeIssuer{t: t}
+	f.issuer = newFakeIssuer(t)
 	f.ran = &[]string{}
 	f.gateway = httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
 		if f.issuer.serve(w, r) {
@@ -137,7 +137,7 @@ func newFixture(t *testing.T) *fixture {
 		f.requests.Add(1)
 
 		auth := r.Header.Get("Authorization")
-		if auth != "Bearer "+testKey && auth != "Bearer "+testKey2 && !f.issuer.validAccess(auth) {
+		if auth != "Bearer "+testKey && auth != "Bearer "+testKey2 && !f.issuer.validAccess(auth, gatewayAudience) {
 			w.WriteHeader(http.StatusUnauthorized)
 
 			return

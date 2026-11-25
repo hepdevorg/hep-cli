@@ -22,7 +22,7 @@ var hepmFiles = map[string][]string{
 	".claude.json": {`"mcpServers"`, `"hepm-qa"`, `"command": "{hep}"`, `"numStartups": 7`},
 	".codex/config.toml": {
 		"[mcp_servers.hepm-qa]", `command = "{hep}"`,
-		`args = ["mcp", "serve", "--env", "qa", "--server", "hepm"]`, `model = "gpt-5"`,
+		`args = ["mcp", "serve", "--env", "qa", "--server", "hepm", "--auth", "key"]`, `model = "gpt-5"`,
 	},
 	".config/opencode/opencode.json": {
 		`"mcp"`, `"hepm-qa"`, `"type": "local"`, `"enabled": true`, `"theme": "tokyonight"`,
@@ -51,7 +51,7 @@ func TestHepmInstallPerHarness(t *testing.T) {
 
 	before := f.snapshot()
 
-	stdout, stderr, code := f.run(testKey, "install", "hepm", "--key-stdin", "--yes",
+	stdout, stderr, code := f.run(testKey, "install", "hepm", "--auth", "key", "--key-stdin", "--yes",
 		"--harness", "omp,claude-code,codex,opencode,pi")
 	if code != 0 {
 		t.Fatalf("install hepm = %d, %q, %q", code, stdout, stderr)
@@ -81,7 +81,8 @@ func TestHepmInstallPerHarness(t *testing.T) {
 
 	snapshot := f.snapshot()
 
-	stdout, _, code = f.run("", "install", "hepm", "--yes", "--harness", "omp,claude-code,codex,opencode,pi")
+	stdout, _, code = f.run("", "install", "hepm", "--auth", "key", "--yes", "--harness",
+		"omp,claude-code,codex,opencode,pi")
 	if code != 0 || strings.Count(stdout, "up to date") != 5 {
 		t.Fatalf("re-install = %d, %q", code, stdout)
 	}
@@ -112,7 +113,7 @@ func TestHepmUninstallLogout(t *testing.T) {
 	f := newFixture(t)
 	f.ring.secrets[credentials.Service+"/gateway-qa"] = testKey2
 
-	if _, stderr, code := f.run(testKey, "install", "hepm", "--key-stdin", "--yes",
+	if _, stderr, code := f.run(testKey, "install", "hepm", "--auth", "key", "--key-stdin", "--yes",
 		"--harness", "omp,codex"); code != 0 {
 		t.Fatalf("install hepm = %d, %q", code, stderr)
 	}
@@ -167,7 +168,7 @@ func TestHepmAndGatewayShareCodexConfig(t *testing.T) {
 
 	for _, args := range [][]string{
 		{"install", "gateway", "--auth", "key", "--key-stdin", "--yes", "--harness", "codex"},
-		{"install", "hepm", "--key-stdin", "--yes", "--harness", "codex"},
+		{"install", "hepm", "--auth", "key", "--key-stdin", "--yes", "--harness", "codex"},
 		{"uninstall", "gateway", "--yes"},
 	} {
 		stdin := ""
@@ -241,12 +242,13 @@ func TestMCPServeBridgesWithTheStoredKey(t *testing.T) {
 	f := newFixture(t)
 	f.hepm = server.URL
 
-	if _, stderr, code := f.run(testKey, "install", "hepm", "--key-stdin", "--yes", "--harness", "omp"); code != 0 {
+	if _, stderr, code := f.run(testKey, "install", "hepm", "--auth", "key", "--key-stdin", "--yes", "--harness",
+		"omp"); code != 0 {
 		t.Fatalf("install = %d, %q", code, stderr)
 	}
 
 	stdout, stderr, code := f.run(`{"jsonrpc":"2.0","id":1,"method":"initialize","params":{}}`+"\n",
-		"mcp", "serve", "--server", "hepm")
+		"mcp", "serve", "--server", "hepm", "--auth", "key")
 	if code != 0 || !strings.Contains(stdout, `"serverInfo":{"name":"hepm"`) || authorized.Load() != 1 {
 		t.Fatalf("serve = %d, %q, %q (authorized %d)", code, stdout, stderr, authorized.Load())
 	}

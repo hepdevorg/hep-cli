@@ -19,19 +19,20 @@ import (
 	"github.com/hepdevorg/hep-cli/internal/exit"
 )
 
-// hepg's harness sign-in at the hepaccount customer issuer (hep-cli#11,
-// accounts ADR 0013): the device authorization grant (RFC 8628) for public
-// clients, rotating refresh tokens, and revocation (RFC 7009). The client is
-// small and written here rather than taken from golang.org/x/oauth2: that
-// package's refresh cannot send the `resource` the issuer expects (RFC 8707),
-// it has no revocation, and its errors carry the issuer's response body.
+// hep's sign-in at the hepaccount customer issuer (accounts ADR 0013, 0014):
+// the device authorization grant (RFC 8628) for public clients, rotating
+// refresh tokens, and revocation (RFC 7009). The client is small and written
+// here rather than taken from golang.org/x/oauth2: that package's refresh
+// cannot send the `resource` the issuer requires (RFC 8707), it has no
+// revocation, and its errors carry the issuer's response body.
 const (
-	// HepClient is the issuer client of `hep gateway login` and `token`.
-	HepClient = "hep-gateway"
+	// HepClient is the issuer client of `hep login`: a device client whose
+	// one sign-in mints tokens for several products, one audience at a time.
+	HepClient = "hep"
 	// CodexClient is Codex's own code + PKCE client (gateway_oauth).
 	CodexClient = "hepg-codex"
-	// Resource is the audience of every harness access token.
-	Resource = "hepg-data"
+	// GatewayResource is the audience of every hepos Gateway access token.
+	GatewayResource = "hepg-data"
 	// signInScope is what every harness client asks for (never
 	// offline_access, which the issuer refuses from first-party clients).
 	signInScope = "openid profile email"
@@ -76,8 +77,8 @@ type DeviceCode struct {
 
 // errSignedOut is a refresh token the issuer no longer accepts.
 func errSignedOut(profile Profile) error {
-	return exit.With(exit.Auth, signedOut{"the hepos Gateway sign-in for --env " + profile.Name +
-		" ended or was revoked; run `hep gateway login --env " + profile.Name + "`"})
+	return exit.With(exit.Auth, signedOut{"hep's hepos sign-in for --env " + profile.Name +
+		" ended or was revoked; run `hep login --env " + profile.Name + "`"})
 }
 
 // errSignedOutMarker matches errSignedOut: the issuer refused the refresh
@@ -90,8 +91,27 @@ func (e signedOut) Error() string { return e.message }
 
 func (signedOut) Is(target error) bool { return target == errSignedOutMarker }
 
-// IsSignedOut reports whether err is the issuer ending the sign-in.
-func IsSignedOut(err error) bool { return errors.Is(err, errSignedOutMarker) }
+// errNotGranted is an audience hep's sign-in does not grant: the issuer
+// answered invalid_target for it. Direct products are fixed when the person
+// approves the sign-in, so only a new sign-in can add one.
+func errNotGranted(profile Profile, audience Audience) error {
+	return exit.With(exit.Auth, notGranted{audience.Name + " is not part of hep's hepos sign-in for --env " +
+		profile.Name + " (it was not turned on in the workspace you approved, or was turned off since); once " +
+		"it is turned on, run `hep login --env " + profile.Name + "`"})
+}
+
+// errNotGrantedMarker matches errNotGranted.
+var errNotGrantedMarker = errors.New("the sign-in does not grant the audience")
+
+type notGranted struct{ message string }
+
+func (e notGranted) Error() string { return e.message }
+
+func (notGranted) Is(target error) bool { return target == errNotGrantedMarker }
+
+// IsNotGranted reports whether err is an audience hep's sign-in does not
+// grant.
+func IsNotGranted(err error) bool { return errors.Is(err, errNotGrantedMarker) }
 
 // oauthError is the OAuth error code of an issuer answer, "" when it has
 // none.
@@ -241,43 +261,47 @@ type deviceStart struct {
 	Interval                int64  `json:"interval"`
 }
 
-// deviceSignIn runs the device grant as client: show tells the person the
-// code, then it polls until they approve, refuse, or the code expires.
-func (s *Service) deviceSignIn(
-	ctx context.Context,
-	profile Profile,
-	client string,
-	show func(DeviceCode),
-) (tokenResponse, error) {
-	var tokens tokenResponse
+// redemption is a finished device sign-in: the tokens, the audience they are
+// for, and the audiences the issuer answered invalid_target for before it,
+// which the approval did not grant.
+type redemption struct {
+	refused  []string
+	audience Audience
+	tokens   tokenResponse
+}
 
+// deviceSignIn runs the device grant as hep: show tells the person the code,
+// then it polls until they approve, refuse, or the code expires. The device
+// authorization names no resource (the approval decides the products); its
+// redemption tries hep's audiences in registry order (pollDevice).
+func (s *Service) deviceSignIn(ctx context.Context, profile Profile, show func(DeviceCode)) (redemption, error) {
 	found, err := s.discover(ctx, profile)
 	if err != nil {
-		return tokens, err
+		return redemption{}, err
 	}
 
-	form := url.Values{"client_id": {client}, "scope": {signInScope}, "resource": {Resource}}
+	form := url.Values{"client_id": {HepClient}, "scope": {signInScope}}
 	if name := s.deviceName(); name != "" {
 		form.Set("hep_device_name", name)
 	}
 
 	body, status, err := s.postForm(ctx, found.DeviceAuthorization, form)
 	if err != nil {
-		return tokens, fmt.Errorf("start the sign-in: %w", err)
+		return redemption{}, fmt.Errorf("start the sign-in: %w", err)
 	}
 
 	if status != http.StatusOK {
-		return tokens, issuerError("start the sign-in", status, oauthError(body))
+		return redemption{}, issuerError("start the sign-in", status, oauthError(body))
 	}
 
 	var start deviceStart
 
 	if sonic.Unmarshal(body, &start) != nil || start.DeviceCode == "" || start.UserCode == "" || start.ExpiresIn <= 0 {
-		return tokens, errors.New("start the sign-in: the issuer's answer is incomplete")
+		return redemption{}, errors.New("start the sign-in: the issuer's answer is incomplete")
 	}
 
 	if !userCodePattern.MatchString(start.UserCode) {
-		return tokens, errors.New("start the sign-in: the issuer's user code is not one hep shows")
+		return redemption{}, errors.New("start the sign-in: the issuer's user code is not one hep shows")
 	}
 
 	// The approval page must be the issuer's own: hep shows its address.
@@ -290,22 +314,26 @@ func (s *Service) deviceSignIn(
 
 	page, ok := secureURL(verification)
 	if !ok || !sameOrigin(issuer, verification) {
-		return tokens, errors.New("start the sign-in: the issuer named no approval page on its own origin")
+		return redemption{}, errors.New("start the sign-in: the issuer named no approval page on its own origin")
 	}
 
 	show(DeviceCode{URL: page.String(), UserCode: start.UserCode})
 
-	return s.pollDevice(ctx, found, client, start)
+	return s.pollDevice(ctx, profile, found, start)
 }
 
 // pollDevice polls the token endpoint at the issuer's interval (5 s by
-// default, 5 s more after each slow_down) until the code is approved.
+// default, 5 s more after each slow_down) until the code is approved, naming
+// the first of hep's audiences as the resource. An approved code the issuer
+// answers invalid_target for stays unredeemed (the approval did not grant
+// that audience), so it tries the next audience at once; the first success
+// redeems it. When no audience is granted the sign-in fails.
 func (s *Service) pollDevice(
 	ctx context.Context,
+	profile Profile,
 	found endpoints,
-	client string,
 	start deviceStart,
-) (tokenResponse, error) {
+) (redemption, error) {
 	ctx, cancel := context.WithTimeout(ctx, time.Duration(start.ExpiresIn)*time.Second)
 	defer cancel()
 
@@ -314,52 +342,79 @@ func (s *Service) pollDevice(
 		interval = 5 * time.Second
 	}
 
-	for {
-		if err := s.Sleep(ctx, interval); err != nil {
-			if errors.Is(err, context.DeadlineExceeded) {
-				return tokenResponse{}, exit.New(exit.Auth, "the sign-in code expired before it was approved; "+
-					"run the command again")
-			}
+	audiences := profile.Audiences()
+	next := 0
 
-			return tokenResponse{}, err
+	var refused []string
+
+	for wait := true; ; {
+		if wait {
+			if err := s.Sleep(ctx, interval); err != nil {
+				if errors.Is(err, context.DeadlineExceeded) {
+					return redemption{}, exit.New(exit.Auth, "the sign-in code expired before it was approved; "+
+						"run the command again")
+				}
+
+				return redemption{}, err
+			}
 		}
 
+		wait = true
+		audience := audiences[next]
+
 		body, status, err := s.postForm(ctx, found.Token, url.Values{
-			"grant_type": {deviceGrant}, "device_code": {start.DeviceCode}, "client_id": {client},
+			"grant_type": {deviceGrant}, "device_code": {start.DeviceCode}, "client_id": {HepClient},
+			"resource": {audience.Resource},
 		})
 		if err != nil {
-			return tokenResponse{}, fmt.Errorf("finish the sign-in: %w", err)
+			return redemption{}, fmt.Errorf("finish the sign-in: %w", err)
 		}
 
 		var tokens tokenResponse
 		if sonic.Unmarshal(body, &tokens) != nil {
-			return tokenResponse{}, issuerError("finish the sign-in", status, "")
+			return redemption{}, issuerError("finish the sign-in", status, "")
 		}
 
 		switch {
 		case status == http.StatusOK:
 			if !tokens.valid() {
-				return tokenResponse{}, errors.New("finish the sign-in: the issuer's tokens are incomplete")
+				return redemption{}, errors.New("finish the sign-in: the issuer's tokens are incomplete")
 			}
 
-			return tokens, nil
+			return redemption{tokens: tokens, audience: audience, refused: refused}, nil
+		case tokens.Error == "invalid_target":
+			refused = append(refused, audience.ID)
+
+			if next++; next == len(audiences) {
+				return redemption{}, exit.New(exit.Auth, "the workspace you approved grants hep none of its "+
+					"products; turn one on in the workspace and run `hep login --env "+profile.Name+"` again")
+			}
+
+			wait = false
 		case tokens.Error == "authorization_pending":
 		case tokens.Error == "slow_down":
 			interval += 5 * time.Second
 		case tokens.Error == "access_denied":
-			return tokenResponse{}, exit.New(exit.Auth, "the sign-in was refused at the approval page")
+			return redemption{}, exit.New(exit.Auth, "the sign-in was refused at the approval page")
 		case tokens.Error == "expired_token":
-			return tokenResponse{}, exit.New(exit.Auth, "the sign-in code expired before it was approved; "+
+			return redemption{}, exit.New(exit.Auth, "the sign-in code expired before it was approved; "+
 				"run the command again")
 		default:
-			return tokenResponse{}, issuerError("finish the sign-in", status, tokens.Error)
+			return redemption{}, issuerError("finish the sign-in", status, tokens.Error)
 		}
 	}
 }
 
-// refresh trades refreshToken for new tokens. invalid_grant means the
-// sign-in is over (errSignedOut).
-func (s *Service) refresh(ctx context.Context, profile Profile, client, refreshToken string) (tokenResponse, error) {
+// refresh trades refreshToken for an access token for audience and the
+// refresh token's successor. invalid_grant means the sign-in is over
+// (errSignedOut); invalid_target that it does not grant audience
+// (errNotGranted), and the issuer rotated nothing.
+func (s *Service) refresh(
+	ctx context.Context,
+	profile Profile,
+	client, refreshToken string,
+	audience Audience,
+) (tokenResponse, error) {
 	found, err := s.discover(ctx, profile)
 	if err != nil {
 		return tokenResponse{}, err
@@ -367,7 +422,7 @@ func (s *Service) refresh(ctx context.Context, profile Profile, client, refreshT
 
 	body, status, err := s.postForm(ctx, found.Token, url.Values{
 		"grant_type": {"refresh_token"}, "refresh_token": {refreshToken}, "client_id": {client},
-		"resource": {Resource},
+		"resource": {audience.Resource},
 	})
 	if err != nil {
 		return tokenResponse{}, fmt.Errorf("refresh the sign-in: %w", err)
@@ -382,6 +437,8 @@ func (s *Service) refresh(ctx context.Context, profile Profile, client, refreshT
 		return tokens, nil
 	case tokens.Error == "invalid_grant":
 		return tokenResponse{}, errSignedOut(profile)
+	case tokens.Error == "invalid_target":
+		return tokenResponse{}, errNotGranted(profile, audience)
 	case status == http.StatusOK:
 		return tokenResponse{}, errors.New("refresh the sign-in: the issuer's tokens are incomplete")
 	default:

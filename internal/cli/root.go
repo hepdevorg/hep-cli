@@ -103,8 +103,8 @@ func New(env *Env) *cobra.Command {
 	root.CompletionOptions.DisableDefaultCmd = true
 	root.SetHelpCommand(helpCommand())
 
-	root.AddCommand(versionCommand(), installCommand(env), uninstallCommand(env), statusCommand(env),
-		gatewayCommand(env), mcpCommand(env))
+	root.AddCommand(versionCommand(), loginCommand(env), logoutCommand(env), installCommand(env),
+		uninstallCommand(env), statusCommand(env), gatewayCommand(env), mcpCommand(env))
 	requireArgs(root)
 
 	return root

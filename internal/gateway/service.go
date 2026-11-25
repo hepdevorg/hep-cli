@@ -372,9 +372,15 @@ func (s *Service) Apply(plan *InstallPlan) (err error) {
 
 		gatewayLogin := plan.Request.Product == ProductGateway && plan.Request.Auth == AuthLogin
 
+		// Another product in login mode runs on hep's sign-in (`hep mcp
+		// serve`); the Gateway's harnesses may sign in themselves.
 		install.SignIn = ""
-		if gatewayLogin {
+
+		switch {
+		case gatewayLogin:
 			install.SignIn = LoginSignIn(harness.ID, harness.Version)
+		case plan.Request.Auth == AuthLogin:
+			install.SignIn = SignInHep
 		}
 
 		install.StoreEnv = nil

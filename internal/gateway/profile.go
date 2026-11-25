@@ -28,6 +28,10 @@ type Profile struct {
 	Hepm string
 	// HepmConsole is hepm's console origin, where its keys are made.
 	HepmConsole string
+	// Suite is the Suite MCP router's origin, which is also its audience,
+	// the suite resource (accounts ADR 0011): https and the host, no
+	// trailing slash.
+	Suite string
 }
 
 var profiles = map[string]Profile{
@@ -40,6 +44,7 @@ var profiles = map[string]Profile{
 		Console:     "https://app.llm.qa.hep.dev",
 		Hepm:        "https://gw.mcp.qa.hep.dev",
 		HepmConsole: "https://app.mcp.qa.hep.dev",
+		Suite:       "https://mcp.os.qa.hep.dev",
 	},
 	"prod": {
 		Name:        "prod",
@@ -50,6 +55,7 @@ var profiles = map[string]Profile{
 		Console:     "https://app.llm.hep.dev",
 		Hepm:        "https://gw.mcp.hep.dev",
 		HepmConsole: "https://app.mcp.hep.dev",
+		Suite:       "https://mcp.os.hep.dev",
 	},
 }
 
@@ -84,3 +90,48 @@ func (p Profile) API() string { return p.Gateway + "/v1" }
 
 // CredentialName is the credential store name of this environment's key.
 func (p Profile) CredentialName() string { return "gateway-" + p.Name }
+
+// Audience is a product hep's sign-in mints access tokens for (accounts ADR
+// 0014): one token per audience, never one for several.
+type Audience struct {
+	// ID is the product ID, which also names the audience's cached token.
+	ID string
+	// Name is the product as people read it.
+	Name string
+	// Resource is the audience as the issuer registers it, the RFC 8707
+	// resource every redemption and refresh names.
+	Resource string
+}
+
+// The products hep's sign-in serves, by audience ID.
+const (
+	AudienceGateway  = ProductGateway
+	AudienceSuite    = "suite"
+	AudienceHepm     = "hepm"
+	AudienceRegistry = "registry"
+)
+
+// audienceCount is how many audiences hep's sign-in has.
+const audienceCount = 4
+
+// Audiences are the audiences of hep's sign-in in the issuer's registry
+// order, the order a new sign-in tries them in.
+func (p Profile) Audiences() [audienceCount]Audience {
+	return [audienceCount]Audience{
+		{ID: AudienceGateway, Name: "hepos Gateway", Resource: GatewayResource},
+		{ID: AudienceSuite, Name: "hepos Suite MCP", Resource: p.Suite},
+		{ID: AudienceHepm, Name: "hepos MCP Gateway", Resource: "hepm-data"},
+		{ID: AudienceRegistry, Name: "hepos Registry", Resource: "heps-api"},
+	}
+}
+
+// Audience is the audience id of hep's sign-in.
+func (p Profile) Audience(id string) (Audience, bool) {
+	for _, audience := range p.Audiences() {
+		if audience.ID == id {
+			return audience, true
+		}
+	}
+
+	return Audience{}, false
+}
