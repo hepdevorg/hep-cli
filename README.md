@@ -14,6 +14,9 @@ This is not the CLI of the archived `hepdevorg/hep` proof of concept.
 | Command | What it does |
 |---|---|
 | `hep version [--json]`, `hep --version` | The version, commit and platform of this build |
+| `hep install [product]` | Set up hepos products in your harnesses: without a product, pick them (in a terminal; `--yes` takes every one), then show what is installed. Products: `gateway` |
+| `hep status [--env]` | What hep installed, per product and harness (`--json`: one document keyed by product) |
+| `hep uninstall <product>` | Remove a product and restore what was there before |
 | `hep gateway install [--auth login\|key]` | Configure omp, Claude Code, Codex, OpenCode and Pi to use hepos Gateway (login mode by default) |
 | `hep gateway login`, `hep gateway logout` | Sign hep in to hepos (device code) for Claude Code and Codex before 0.166; sign it out |
 | `hep gateway status` | Each installed harness, its version, its sign-in or key, a `/v1/models` check, and drift |
@@ -27,6 +30,21 @@ This is not the CLI of the archived `hepdevorg/hep` proof of concept.
 
 Every command accepts `--json` for one machine-readable JSON document on stdout; help stays
 text.
+
+### hep install
+
+```sh
+hep install --env qa                      # pick the products, then each product's harnesses
+hep install gateway --env qa --harness omp,claude-code --yes   # one product, its own flags
+hep status --env qa
+```
+
+`hep install` takes the products' shared flags (`--env`, `--harness`, `--yes`, `--dry-run`,
+`--force`, `--allow-file-storage`, and the Gateway's `--auth`, `--scope`, `--key-stdin`,
+`--make-default`, `--opencode-key-file`) and runs each picked product's installer in turn; a
+product whose changes you decline is skipped and the others go on. `hep install gateway` is
+`hep gateway install`, and `hep uninstall gateway` is `hep gateway uninstall`, flags included.
+With `--json`, name one product.
 
 ### Exit codes
 
