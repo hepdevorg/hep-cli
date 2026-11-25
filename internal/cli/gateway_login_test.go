@@ -813,6 +813,7 @@ func TestGatewayStatusLogin(t *testing.T) {
 				Subject   string `json:"subject"`
 				Workspace string `json:"workspace"`
 				Expires   string `json:"access_expires_at"`
+				Reported  string `json:"last_reported_at"`
 				Models    *struct {
 					Error string `json:"error"`
 					Count int    `json:"count"`
@@ -851,7 +852,8 @@ func TestGatewayStatusLogin(t *testing.T) {
 
 	omp := report.Installs[byID["omp"]].SignIn
 	if omp.By != "extension" || !omp.SignedIn || omp.Subject != "user_02" || omp.Workspace != "ws_02" ||
-		omp.Expires != "2026-11-25T10:15:00Z" || omp.Models == nil || omp.Models.Live || omp.Models.Count != 2 {
+		omp.Expires != "2026-11-25T10:15:00Z" || omp.Models == nil || omp.Models.Live || omp.Models.Count != 2 ||
+		omp.Reported != "2026-11-25T10:00:00Z" {
 		t.Fatalf("omp sign-in = %+v", omp)
 	}
 
@@ -865,7 +867,9 @@ func TestGatewayStatusLogin(t *testing.T) {
 
 	text := f.mustRun("", "gateway", "status")
 	for _, fragment := range []string{
-		issuerEmail, "workspace " + issuerWorkspace, "3 models", "user_02", "managed by Codex", "/login hep-qa",
+		issuerEmail, "workspace " + issuerWorkspace, "3 models", "managed by Codex", "/login hep-qa",
+		// The extension's report may predate a sign-out inside the harness.
+		"last reported by the extension at 2026-11-25T10:00:00Z: user_02",
 	} {
 		if !strings.Contains(text, fragment) {
 			t.Fatalf("status lacks %q:\n%s", fragment, text)

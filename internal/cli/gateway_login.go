@@ -496,7 +496,10 @@ type signInStatus struct {
 	Workspace          string `json:"workspace,omitempty"`
 	AccessExpiresAt    string `json:"access_expires_at,omitempty"`
 	SessionExpiresHint string `json:"session_expires_hint,omitempty"`
-	UpdatedAt          string `json:"updated_at,omitempty"`
+	// LastReportedAt is when the extension last wrote its status file: its
+	// report, not current truth (omp and Pi have no logout hook, so a
+	// sign-out inside the harness does not reach it).
+	LastReportedAt string `json:"last_reported_at,omitempty"`
 	// How is what to do to sign in, when not signed in.
 	How      string `json:"how,omitempty"`
 	Error    string `json:"error,omitempty"`
@@ -609,7 +612,7 @@ func (r *gatewayRun) signInOf(install *gateway.Install, session *sessionStatus) 
 		status.Error = err.Error()
 	case report != nil:
 		status.SignedIn, status.Subject, status.Workspace = report.SignedIn, report.Subject, report.Workspace
-		status.AccessExpiresAt, status.UpdatedAt = report.AccessExpiresAt, report.UpdatedAt
+		status.AccessExpiresAt, status.LastReportedAt = report.AccessExpiresAt, report.UpdatedAt
 
 		if report.SessionExpiresHint != nil {
 			status.SessionExpiresHint = *report.SessionExpiresHint
@@ -658,6 +661,10 @@ func describeSignIn(status *signInStatus) string {
 		who := first(status.Email, status.Subject)
 		if status.By == gateway.SignInHep {
 			who = "hep's, " + who
+		}
+
+		if status.LastReportedAt != "" {
+			who = "last reported by the extension at " + status.LastReportedAt + ": " + who
 		}
 
 		parts = append(parts, who+workspaceSuffix(status.Workspace))
