@@ -610,7 +610,7 @@ func (r *gatewayRun) sessionStatus(ctx context.Context, check bool) *sessionStat
 	if check {
 		status.Models = &modelsStatus{Live: true, CheckedAt: timestamp(r.service.Now())}
 
-		minted, err := r.service.Mint(ctx, r.profile, gateway.AudienceGateway, "")
+		minted, err := r.service.Mint(ctx, r.profile, gateway.AudienceGateway, "", "")
 		if exit.CodeOf(err) == exit.Auth {
 			// Ended, from another issuer, not granting the Gateway, or about
 			// to end: not signed in for the Gateway.
@@ -780,7 +780,7 @@ func first(values ...string) string {
 
 // loginToken writes a fresh hepos Gateway access token from hep's sign-in.
 func (r *gatewayRun) loginToken(ctx context.Context) error {
-	minted, err := r.service.Mint(ctx, r.profile, gateway.AudienceGateway, "")
+	minted, err := r.service.Mint(ctx, r.profile, gateway.AudienceGateway, "", "")
 	if err != nil {
 		return err
 	}

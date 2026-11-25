@@ -299,7 +299,7 @@ func registryInstall(ctx context.Context, env *Env, cmd *cobra.Command, flags in
 // replaced in a terminal. One that does not grant the Registry stops the
 // install with the way back, before any request.
 func (r *gatewayRun) registrySignIn(ctx context.Context, allowFile bool) (string, error) {
-	minted, err := r.service.Mint(ctx, r.profile, gateway.AudienceRegistry, "")
+	minted, err := r.service.Mint(ctx, r.profile, gateway.AudienceRegistry, "", "")
 
 	switch {
 	case err == nil:
@@ -311,24 +311,38 @@ func (r *gatewayRun) registrySignIn(ctx context.Context, allowFile bool) (string
 		return "", err
 	}
 
-	if _, err = r.signIn(ctx, allowFile); err != nil {
+	signedIn, err := r.signIn(ctx, allowFile)
+	if err != nil {
 		return "", err
 	}
 
-	if minted, err = r.service.Mint(ctx, r.profile, gateway.AudienceRegistry, ""); err != nil {
-		return "", err
+	// Only the sign-in this install just made: another `hep login` may have
+	// replaced it already.
+	if _, err = r.service.Mint(ctx, r.profile, gateway.AudienceRegistry, signedIn.Session.ID, ""); err != nil {
+		return "", registrySignInChanged(err)
 	}
 
-	return minted.Session.ID, nil
+	return signedIn.Session.ID, nil
+}
+
+// registrySignInChanged is err, said for an install when it is
+// gateway.ErrSignInChanged.
+func registrySignInChanged(err error) error {
+	if !errors.Is(err, gateway.ErrSignInChanged) {
+		return err
+	}
+
+	return exit.New(exit.Auth, "hep's hepos sign-in changed during the install (another `hep login`, perhaps "+
+		"to another workspace); nothing more was sent to "+registryName+": run the install again")
 }
 
 // registryTokens hands out the Registry's (heps-api) access tokens of one
 // install, every one from the sign-in signIn (empty: the one the first
 // came from). The Registry picks the workspace from the bearer, so once
 // hep's stored sign-in changes (another `hep login`, perhaps to another
-// workspace) nothing more is sent: the install stops. A token is valid for
-// at least 11 minutes and never rejected (the one the Registry just
-// refused); a dry run hands out only a token hep cached, and neither
+// workspace) nothing more is minted or sent: the install stops. A token is
+// valid for at least 11 minutes and never rejected (the one the Registry
+// just refused); a dry run hands out only a token hep cached, and neither
 // refreshes nor stores anything.
 func (r *gatewayRun) registryTokens(signIn string, dryRun bool) registry.Credential {
 	return func(ctx context.Context, rejected []byte) ([]byte, error) {
@@ -338,28 +352,21 @@ func (r *gatewayRun) registryTokens(signIn string, dryRun bool) registry.Credent
 		)
 
 		if dryRun {
-			minted, err = r.service.Cached(r.profile, gateway.AudienceRegistry)
+			minted, err = r.service.Cached(r.profile, gateway.AudienceRegistry, signIn)
 			if err == nil && minted == nil {
 				err = exit.New(exit.Auth, "a dry run changes nothing, so it sends only hep's cached "+
 					registryName+" access token, and none is usable; run `hep login --env "+r.profile.Name+
 					"`, then the dry run again")
 			}
 		} else {
-			minted, err = r.service.Mint(ctx, r.profile, gateway.AudienceRegistry, string(rejected))
+			minted, err = r.service.Mint(ctx, r.profile, gateway.AudienceRegistry, signIn, string(rejected))
 		}
 
 		if err != nil {
-			return nil, err
+			return nil, registrySignInChanged(err)
 		}
 
-		switch {
-		case signIn == "":
-			signIn = minted.Session.ID
-		case minted.Session.ID != signIn:
-			return nil, exit.New(exit.Auth, "hep's hepos sign-in changed during the install (another `hep "+
-				"login`, perhaps to another workspace); nothing more was sent to "+registryName+": run the "+
-				"install again")
-		}
+		signIn = minted.Session.ID
 
 		return []byte(minted.Access.Token), nil
 	}

@@ -228,7 +228,7 @@ func (p mcpProduct) serve(ctx context.Context, run *gatewayRun, auth string) err
 				refused = current.Token
 			}
 
-			minted, err := run.service.Mint(ctx, run.profile, p.audience, refused)
+			minted, err := run.service.Mint(ctx, run.profile, p.audience, "", refused)
 			if gateway.IsNotGranted(err) {
 				// Its message names the product and the way back, nothing secret.
 				return mcpbridge.Credential{}, &mcpbridge.Refusal{Err: err}

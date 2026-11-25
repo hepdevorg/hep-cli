@@ -163,7 +163,7 @@ func (r *gatewayRun) ensureSignedIn(ctx context.Context, allowFile bool, id stri
 	}
 
 	if session != nil {
-		_, err = r.service.Mint(ctx, r.profile, id, "")
+		_, err = r.service.Mint(ctx, r.profile, id, "", "")
 
 		switch {
 		case gateway.IsNotGranted(err):
@@ -184,7 +184,7 @@ func (r *gatewayRun) ensureSignedIn(ctx context.Context, allowFile bool, id stri
 		return false, err
 	}
 
-	if _, err = r.service.Mint(ctx, r.profile, id, ""); gateway.IsNotGranted(err) {
+	if _, err = r.service.Mint(ctx, r.profile, id, "", ""); gateway.IsNotGranted(err) {
 		fmt.Fprintln(r.errOut(), "hep: warning: "+err.Error())
 	}
 

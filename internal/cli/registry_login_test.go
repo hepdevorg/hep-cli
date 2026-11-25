@@ -1,6 +1,7 @@
 package cli_test
 
 import (
+	"slices"
 	"strconv"
 	"strings"
 	"sync/atomic"
@@ -209,6 +210,43 @@ func TestRegistryInstallStaysOnItsSignIn(t *testing.T) {
 		if tokenNumber(auth) > before.Load() {
 			t.Fatal("a Registry request carried the new sign-in's token")
 		}
+	}
+}
+
+// TestRegistryInstallKeepsItsOwnSignIn: an install that signs in binds to
+// that sign-in. When another `hep login` replaces it right after (before
+// the install's first token), the install neither adopts nor refreshes the
+// new one, and sends the Registry nothing.
+func TestRegistryInstallKeepsItsOwnSignIn(t *testing.T) {
+	t.Parallel()
+
+	f, fake := newRegistryFixture(t)
+	f.terminal = true
+
+	var (
+		phase     atomic.Int32
+		refreshes atomic.Int64
+	)
+
+	// The install's own sign-in asked for the Registry's audience; the next
+	// read of the stored sign-in, outside its lock, is the install's first
+	// mint: another hep signs in just before it.
+	f.onRingGet = func(user string) {
+		if user != "session-qa" || !slices.Contains(listOf(&f.issuer.resources), registryAudience) ||
+			!phase.CompareAndSwap(0, 1) {
+			return
+		}
+
+		f.login()
+		refreshes.Store(f.issuer.refreshes.Load())
+	}
+
+	_, stderr, code := f.run("", "install", "registry", "--yes", "--agent", "reviewer", "--harness", "omp")
+	if code != int(exit.Auth) || !strings.Contains(stderr, "sign-in changed during the install") ||
+		phase.Load() != 1 || fake.requests.Load() != 0 || f.exists("tools.log") ||
+		f.issuer.refreshes.Load() != refreshes.Load() {
+		t.Fatalf("install whose sign-in was replaced = %d, %q (Registry requests %d)", code, stderr,
+			fake.requests.Load())
 	}
 }
 

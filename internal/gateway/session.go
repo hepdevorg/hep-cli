@@ -203,14 +203,15 @@ const cachedUse = time.Minute
 // sign-in when it stays valid for a read-only command's requests, read
 // only: no lock, no refresh, nothing stored or deleted. It is nil when
 // there is none; a sign-in hep does not hold, or that does not grant the
-// audience, is an error, as for Mint.
-func (s *Service) Cached(profile Profile, id string) (*Minted, error) {
+// audience, is an error, and so is one other than signIn when that is set
+// (ErrSignInChanged), as for Mint.
+func (s *Service) Cached(profile Profile, id, signIn string) (*Minted, error) {
 	audience, ok := profile.Audience(id)
 	if !ok {
 		return nil, errors.New("hep's sign-in serves no product " + id)
 	}
 
-	session, _, err := s.usableSession(profile, audience)
+	session, _, err := s.usableSession(profile, audience, signIn)
 	if err != nil {
 		return nil, err
 	}
@@ -444,19 +445,26 @@ type Minted struct {
 	Access   AccessToken
 }
 
+// ErrSignInChanged: the stored sign-in is not the one the caller is bound
+// to (another `hep login` replaced it, perhaps with another workspace's).
+var ErrSignInChanged = exit.New(exit.Auth, "hep's hepos sign-in changed (another `hep login`, perhaps to "+
+	"another workspace)")
+
 // Mint returns an access token for the audience id from hep's sign-in that
-// stays valid for at least refreshMargin. rejected is a token the product
-// just refused (empty: none), which is never handed out again. A token is
-// minted under the session lock, after reading the stored sign-in again
-// (another hep may have minted or signed in meanwhile), and the rotated
-// refresh token is stored before the access token is returned.
-func (s *Service) Mint(ctx context.Context, profile Profile, id, rejected string) (*Minted, error) {
+// stays valid for at least refreshMargin. signIn, when set, is the ID of the
+// only sign-in to mint from: any other stored one is ErrSignInChanged,
+// before anything is refreshed or handed out. rejected is a token the
+// product just refused (empty: none), which is never handed out again. A
+// token is minted under the session lock, after reading the stored sign-in
+// again (another hep may have minted or signed in meanwhile), and the
+// rotated refresh token is stored before the access token is returned.
+func (s *Service) Mint(ctx context.Context, profile Profile, id, signIn, rejected string) (*Minted, error) {
 	audience, ok := profile.Audience(id)
 	if !ok {
 		return nil, errors.New("hep's sign-in serves no product " + id)
 	}
 
-	session, _, err := s.usableSession(profile, audience)
+	session, _, err := s.usableSession(profile, audience, signIn)
 	if err != nil {
 		return nil, err
 	}
@@ -471,7 +479,7 @@ func (s *Service) Mint(ctx context.Context, profile Profile, id, rejected string
 	}
 	defer unlock()
 
-	session, location, err := s.usableSession(profile, audience)
+	session, location, err := s.usableSession(profile, audience, signIn)
 	if err != nil {
 		return nil, err
 	}
@@ -517,12 +525,18 @@ func (s *Service) Mint(ctx context.Context, profile Profile, id, rejected string
 }
 
 // usableSession is hep's stored sign-in when it can mint for audience.
-func (s *Service) usableSession(profile Profile, audience Audience) (*Session, credentials.Location, error) {
+// signIn, when set, is the only sign-in that will do: any other stored one
+// (or none) is ErrSignInChanged.
+func (s *Service) usableSession(profile Profile, audience Audience, signIn string) (
+	*Session, credentials.Location, error,
+) {
 	session, location, err := s.LoadSession(profile)
 
 	switch {
 	case err != nil:
 		return nil, "", err
+	case signIn != "" && (session == nil || session.ID != signIn):
+		return nil, "", ErrSignInChanged
 	case session == nil:
 		return nil, "", errNotSignedIn(profile)
 	case session.Issuer != profile.Issuer:

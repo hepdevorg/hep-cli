@@ -38,15 +38,15 @@ const (
 )
 
 // memRing is an in-memory OS credential store; each test owns its own, used
-// from one goroutine. get, when set, runs on every read.
+// from one goroutine. get, when set, runs on every read, with its name.
 type memRing struct {
 	secrets map[string]string
-	get     func()
+	get     func(user string)
 }
 
 func (m memRing) Get(service, user string) (string, error) {
 	if m.get != nil {
-		m.get()
+		m.get(user)
 	}
 
 	if secret, ok := m.secrets[service+"/"+user]; ok {
@@ -82,8 +82,8 @@ type fixture struct {
 	// stdin replaces run's stdin, and terminal makes it interactive.
 	stdin    io.Reader
 	terminal bool
-	// onRingGet runs on every keyring read.
-	onRingGet func()
+	// onRingGet runs on every keyring read, with the secret's name.
+	onRingGet func(user string)
 	// readSecret is the terminal's no-echo prompt; nil has none.
 	readSecret func(prompt string) ([]byte, error)
 	// cwd replaces the working directory (relative to home) when set; it
@@ -136,9 +136,9 @@ func newFixture(t *testing.T) *fixture {
 	t.Helper()
 
 	f := &fixture{t: t, home: t.TempDir()}
-	f.ring = memRing{secrets: map[string]string{}, get: func() {
+	f.ring = memRing{secrets: map[string]string{}, get: func(user string) {
 		if f.onRingGet != nil {
-			f.onRingGet()
+			f.onRingGet(user)
 		}
 	}}
 	f.issuer = newFakeIssuer(t)
@@ -1596,7 +1596,7 @@ func TestGatewayInstallRechecksKeyUnderLock(t *testing.T) {
 	before := f.snapshot()
 	changed := false
 	// Another hep's key lands while this one waits for the lock.
-	f.onRingGet = func() {
+	f.onRingGet = func(string) {
 		if !changed && f.lockHeld() {
 			changed = true
 			f.ring.secrets[credentials.Service+"/gateway-qa"] = testKey2

@@ -67,8 +67,56 @@ func TestMintCancelledRefreshesNothing(t *testing.T) {
 	ctx, cancel := context.WithCancel(context.Background())
 	cancel()
 
-	if _, err := service.Mint(ctx, profile, AudienceGateway, ""); err == nil || requests.Load() != 0 {
+	if _, err := service.Mint(ctx, profile, AudienceGateway, "", ""); err == nil || requests.Load() != 0 {
 		t.Fatalf("Mint after cancellation = %v with %d issuer requests", err, requests.Load())
+	}
+}
+
+// TestMintBoundToItsSignIn: Mint bound to one sign-in refuses another
+// stored one (ErrSignInChanged) before refreshing it or handing out its
+// cached token; Cached does too.
+func TestMintBoundToItsSignIn(t *testing.T) {
+	t.Parallel()
+
+	var requests atomic.Int64
+
+	issuer := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, _ *http.Request) {
+		requests.Add(1)
+		w.WriteHeader(http.StatusServiceUnavailable)
+	}))
+	t.Cleanup(issuer.Close)
+
+	dir := t.TempDir()
+	service := &Service{
+		HTTP: issuer.Client(), Now: time.Now, Store: credentials.New(mapRing{}, dir+"/credentials"), Dir: dir,
+	}
+	profile := Profile{Name: "qa", Issuer: issuer.URL}
+
+	// Another hep's sign-in, s2, replaced s1; s2 needs a refresh.
+	other := &Session{
+		Version: sessionVersion, ID: "s2", Issuer: issuer.URL, ClientID: HepClient, RefreshToken: "rt-2",
+	}
+	if _, err := service.saveSession(profile, other, false); err != nil {
+		t.Fatal(err)
+	}
+
+	if _, err := service.Mint(t.Context(), profile, AudienceRegistry, "s1", ""); !errors.Is(err, ErrSignInChanged) ||
+		requests.Load() != 0 {
+		t.Fatalf("Mint bound to s1 with s2 stored = %v with %d issuer requests", err, requests.Load())
+	}
+
+	// s2's cached token is not handed out either.
+	audience, _ := profile.Audience(AudienceRegistry)
+	service.cacheToken(profile, audience, &AccessToken{
+		Version: sessionVersion, SignIn: "s2", Token: "at-2", ExpiresAt: time.Now().Add(time.Hour),
+	}, false)
+
+	if _, err := service.Mint(t.Context(), profile, AudienceRegistry, "s1", ""); !errors.Is(err, ErrSignInChanged) {
+		t.Fatalf("Mint bound to s1 with s2's token cached = %v", err)
+	}
+
+	if _, err := service.Cached(profile, AudienceRegistry, "s1"); !errors.Is(err, ErrSignInChanged) {
+		t.Fatalf("Cached bound to s1 with s2's token cached = %v", err)
 	}
 }
 
