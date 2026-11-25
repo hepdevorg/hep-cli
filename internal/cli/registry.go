@@ -120,6 +120,10 @@ func registryCannotPick(env *Env, flags installFlags) bool {
 // registryInstall installs the picked entries. named is `hep install
 // registry`; from `hep install` a run that cannot pick skips the Registry.
 func registryInstall(ctx context.Context, env *Env, cmd *cobra.Command, flags installFlags, named bool) error {
+	if err := flags.checkKeyStdin(env); err != nil {
+		return err
+	}
+
 	run, err := newRegistryRun(env, cmd, flags.envName)
 	if err != nil {
 		return err

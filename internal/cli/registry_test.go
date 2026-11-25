@@ -66,10 +66,11 @@ func toolScript(t *testing.T, tool string) string {
 }
 
 // fakeRegistry is the fixture's hepos Registry: requests counts its API
-// requests, reviewer is reviewer's approved commit.
+// requests, reviewer is reviewer's approved commit and skill pdf's.
 type fakeRegistry struct {
 	requests atomic.Int64
 	reviewer atomic.Pointer[string]
+	skill    atomic.Pointer[string]
 }
 
 // newRegistryFixture is a fixture with a fake hepos Registry, a fake
@@ -106,8 +107,9 @@ func newRegistryFixture(t *testing.T) (*fixture, *fakeRegistry) {
 	asset := "agnthub_9.9.9_" + runtime.GOOS + "_" + runtime.GOARCH + ".tar.gz"
 
 	fake := &fakeRegistry{}
-	reviewer := agentCommit
+	reviewer, skill := agentCommit, skillCommit
 	fake.reviewer.Store(&reviewer)
+	fake.skill.Store(&skill)
 
 	server := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
 		if r.URL.Path == "/releases/"+asset {
@@ -126,7 +128,7 @@ func newRegistryFixture(t *testing.T) (*fixture, *fakeRegistry) {
 			return
 		}
 
-		body, ok := registryCatalog(r, *fake.reviewer.Load())
+		body, ok := registryCatalog(r, *fake.reviewer.Load(), *fake.skill.Load())
 		if !ok {
 			w.WriteHeader(http.StatusNotFound)
 
@@ -154,7 +156,7 @@ func newRegistryFixture(t *testing.T) (*fixture, *fakeRegistry) {
 // registryCatalog answers the fake Registry: two pages of agents (planner
 // in two sources; greeter's latest pending, its newest approved version in
 // its detail; draft's current not approved) and one skill.
-func registryCatalog(r *http.Request, reviewer string) (string, bool) {
+func registryCatalog(r *http.Request, reviewer, skill string) (string, bool) {
 	switch {
 	case r.URL.Path == "/v1/agents" && r.URL.Query().Get("before") == "":
 		return `{"agents":[` + catalogEntry("", "reviewer", "approved", "acme/agents", reviewer) + `,` +
@@ -169,7 +171,7 @@ func registryCatalog(r *http.Request, reviewer string) (string, bool) {
 	case r.URL.Path == "/v1/agents/01a213e2-968d-70e8-9e6b-000000000000":
 		return `{"current":{"commit":"` + agentCommit + `","state":"pending"}}`, true
 	case r.URL.Path == "/v1/skills":
-		return `{"skills":[` + catalogEntry("", "pdf", "approved", "acme/skills", skillCommit) + `],"next":null}`, true
+		return `{"skills":[` + catalogEntry("", "pdf", "approved", "acme/skills", skill) + `],"next":null}`, true
 	default:
 		return "", false
 	}
@@ -593,6 +595,141 @@ func TestRegistryRefusesShorthandDependency(t *testing.T) {
 
 	if f.exists(".omp/agent/agents/greeter.md") || len(f.registryPackages()) != 0 {
 		t.Fatal("refused install changed something")
+	}
+}
+
+// TestRegistryChecksTheSourceTheInstallerGets: a dependency's source is the
+// one agnthub hands the skill installer, not an argument of the installer's
+// own: a custom installer naming a Registry URL after "add" does not pass a
+// shorthand source, which the pinned installer would get after hep
+// configures it.
+func TestRegistryChecksTheSourceTheInstallerGets(t *testing.T) {
+	t.Parallel()
+
+	f, _ := newRegistryFixture(t)
+	f.env["FAKE_AGNTHUB_SHORTHAND_DEP"] = "1"
+	f.write(".config/agnthub/config.yaml", "skillInstaller:\n  executable: skills\n  args: [add, \""+
+		f.registryURL+"/git/github.com/acme/skills.git\", --from, \"{source}\", --skill, \"{skill}\"]\n"+
+		"  projectArgs: []\n  globalArgs: [--global]\n")
+
+	_, stderr, code := f.run(testKey, "install", "registry", "--key-stdin", "--yes", "--agent", "greeter",
+		"--harness", "omp")
+	if code != int(exit.Conflict) ||
+		!strings.Contains(stderr, "skill fixture-greeter from acme/skills#v1, not a Registry URL") {
+		t.Fatalf("install = %d, %q", code, stderr)
+	}
+
+	if f.exists(".omp/agent/agents/greeter.md") || len(f.registryPackages()) != 0 {
+		t.Fatal("refused install changed something")
+	}
+}
+
+// TestRegistryUninstallsAPartialUpgrade: an upgrade that adds Codex at a
+// newer commit but leaves Claude Code's own copy at the older one keeps
+// Claude Code's receipt there; uninstalling Claude Code still removes it,
+// and the rest after.
+func TestRegistryUninstallsAPartialUpgrade(t *testing.T) {
+	t.Parallel()
+
+	f, fake := newRegistryFixture(t)
+
+	if _, stderr, code := f.run(testKey, "install", "registry", "--key-stdin", "--yes", "--skill", "pdf",
+		"--harness", "claude-code"); code != 0 {
+		t.Fatalf("install = %d, %q", code, stderr)
+	}
+
+	newer := strings.Repeat("4", 40)
+	fake.skill.Store(&newer)
+
+	_, stderr, code := f.run("", "install", "registry", "--yes", "--skill", "pdf", "--harness", "codex")
+	if code != int(exit.Failure) || !strings.Contains(stderr, "did not place it for Claude Code") {
+		t.Fatalf("upgrade = %d, %q", code, stderr)
+	}
+
+	if _, stderr, code = f.run("", "uninstall", "registry", "--yes", "--harness", "claude-code"); code != 0 ||
+		f.exists(".claude/skills/pdf") || !f.exists(".agents/skills/pdf") {
+		t.Fatalf("uninstall --harness claude-code = %d, %q", code, stderr)
+	}
+
+	if _, stderr, code = f.run("", "uninstall", "registry", "--yes"); code != 0 || f.exists(".agents/skills/pdf") ||
+		len(f.registryPackages()) != 0 || strings.Contains(f.read(".agents/.skill-lock.json"), `"pdf"`) {
+		t.Fatalf("uninstall = %d, %q", code, stderr)
+	}
+}
+
+// TestRegistryOwnsASkillThroughLinkedClaudeSkills: with ~/.claude/skills
+// linked to ~/.agents/skills, Claude Code's own copy is the shared one: a
+// harness added later takes it over, and uninstalling Claude Code alone
+// leaves it to the other harness.
+func TestRegistryOwnsASkillThroughLinkedClaudeSkills(t *testing.T) {
+	t.Parallel()
+
+	f, _ := newRegistryFixture(t)
+
+	if err := os.MkdirAll(f.path(".agents/skills"), 0o700); err != nil {
+		t.Fatal(err)
+	}
+
+	if err := os.MkdirAll(f.path(".claude"), 0o700); err != nil {
+		t.Fatal(err)
+	}
+
+	if err := os.Symlink(f.path(".agents/skills"), f.path(".claude/skills")); err != nil {
+		t.Fatal(err)
+	}
+
+	if _, stderr, code := f.run(testKey, "install", "registry", "--key-stdin", "--yes", "--skill", "pdf",
+		"--harness", "claude-code"); code != 0 {
+		t.Fatalf("install = %d, %q", code, stderr)
+	}
+
+	if _, stderr, code := f.run("", "install", "registry", "--yes", "--skill", "pdf", "--harness",
+		"codex"); code != 0 {
+		t.Fatalf("adding Codex = %d, %q", code, stderr)
+	}
+
+	if _, stderr, code := f.run("", "uninstall", "registry", "--yes", "--harness", "claude-code"); code != 0 ||
+		!f.exists(".agents/skills/pdf/SKILL.md") {
+		t.Fatalf("uninstall --harness claude-code = %d, %q", code, stderr)
+	}
+
+	if _, stderr, code := f.run("", "uninstall", "registry", "--yes"); code != 0 || f.exists(".agents/skills/pdf") ||
+		len(f.registryPackages()) != 0 || strings.Contains(f.read(".agents/.skill-lock.json"), `"pdf"`) {
+		t.Fatalf("uninstall = %d, %q", code, stderr)
+	}
+}
+
+// TestRegistryUninstallKeepsAnInterruptedSkill: a skill whose install
+// stopped before hep verified it is removed only once the skills CLI's lock
+// names it from the Registry at hep's commit; until then what is there
+// stays, and so do its receipts.
+func TestRegistryUninstallKeepsAnInterruptedSkill(t *testing.T) {
+	t.Parallel()
+
+	f, _ := newRegistryFixture(t)
+	f.env["FAKE_SKILLS_INTERRUPTED"] = "1"
+
+	if _, stderr, code := f.run(testKey, "install", "registry", "--key-stdin", "--yes", "--skill", "pdf",
+		"--harness", "claude-code,pi"); code == 0 {
+		t.Fatalf("install = %d, %q", code, stderr)
+	}
+
+	delete(f.env, "FAKE_SKILLS_INTERRUPTED")
+
+	_, stderr, code := f.run("", "uninstall", "registry", "--yes")
+	if code != int(exit.Blocked) || strings.Contains(stderr, "removed") || !f.exists(".agents/skills/pdf") ||
+		!f.exists(".claude/skills/pdf") || len(f.registryPackages()) != 2 {
+		t.Fatalf("uninstall without the lock entry = %d, %q, %+v", code, stderr, f.registryPackages())
+	}
+
+	git := f.registryURL + "/git/github.com/acme/skills.git"
+	f.write(".agents/.skill-lock.json", `{"version":3,"skills":{"pdf":{"source":"`+git+`","sourceUrl":"`+git+
+		`","sourceType":"git","commit":"`+skillCommit+`"}}}`)
+
+	if _, stderr, code = f.run("", "uninstall", "registry", "--yes"); code != 0 || f.exists(".agents/skills/pdf") ||
+		registry.Exists(f.path(".claude/skills/pdf")) || len(f.registryPackages()) != 0 ||
+		strings.Contains(f.read(".agents/.skill-lock.json"), `"pdf"`) {
+		t.Fatalf("uninstall = %d, %q", code, stderr)
 	}
 }
 

@@ -243,8 +243,11 @@ func lockNamed(dir, name string) (*os.File, error) {
 	}
 }
 
-// unlock releases the lock by closing its file.
+// unlock releases the lock, then closes its file: closing alone leaves it
+// held while a child another goroutine is forking still shares the file.
 func unlock(file *os.File) {
+	//nolint:errcheck,gosec // Closing releases the lock even when unlocking reports an error; nothing is left to undo.
+	unix.Flock(int(file.Fd()), unix.LOCK_UN)
 	//nolint:errcheck,gosec // Closing releases the lock even when it reports an error; nothing is left to undo.
 	file.Close()
 }

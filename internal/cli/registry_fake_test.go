@@ -10,7 +10,9 @@ import (
 	"testing"
 
 	"github.com/bytedance/sonic"
+	"gopkg.in/yaml.v3"
 
+	"github.com/hepdevorg/hep-cli/internal/gateway"
 	"github.com/hepdevorg/hep-cli/internal/registry"
 )
 
@@ -178,7 +180,7 @@ func fakeAgnthub(home string, args []string) error {
 
 	switch {
 	case args[0] == "add" && slices.Contains(args, "--diff"):
-		return fakeAgnthubPlan(home, args, lock, artifact)
+		return fakeAgnthubPlan(home, config, args, lock, artifact)
 	case args[0] == "add":
 		if err := fakeAgnthubAdd(home, config, args, &lock, artifact); err != nil {
 			return err
@@ -214,7 +216,12 @@ func fakeAgnthub(home string, args []string) error {
 	return writeFakeJSON(lockPath, lock)
 }
 
-func fakeAgnthubPlan(home string, args []string, lock fakeAgnthubLock, artifact func(string, string) string) error {
+func fakeAgnthubPlan(
+	home, config string,
+	args []string,
+	lock fakeAgnthubLock,
+	artifact func(string, string) string,
+) error {
 	name := flagValues(args, "--agent")[0]
 	ref, commit, _ := strings.Cut(args[1], "#")
 	plan := map[string]any{"status": "planned"}
@@ -245,14 +252,19 @@ func fakeAgnthubPlan(home string, args []string, lock fakeAgnthubLock, artifact 
 	plan["items"] = items
 
 	if name == "greeter" {
-		// agnthub shows a source without its scheme; the skill installer's
-		// command carries the URL the skills CLI gets.
+		// agnthub shows a source without its scheme; the configured skill
+		// installer's command carries the source the installer gets.
 		dep := fakeSkillDep(ref)
 		display := strings.TrimPrefix(strings.TrimPrefix(dep, "https://"), "http://")
+
+		command, err := fakeInstallerCommand(config, dep+"#"+skillCommit, "fixture-greeter", "universal")
+		if err != nil {
+			return err
+		}
+
 		plan["skills"] = []map[string]any{{
 			"skill": "fixture-greeter", "path": filepath.Join(home, ".agents", "skills", "fixture-greeter"),
-			"decision": "install", "source": display + "#v1",
-			"command": []string{"skills", "add", dep + "#" + skillCommit, "--skill", "fixture-greeter"},
+			"decision": "install", "source": display + "#v1", "target": "universal", "command": command,
 		}}
 	}
 
@@ -264,6 +276,53 @@ func fakeAgnthubPlan(home string, args []string, lock fakeAgnthubLock, artifact 
 	_, err = os.Stdout.Write(body) //nolint:forbidigo // the fake tool's own stdout.
 
 	return err
+}
+
+// fakeInstallerCommand is the command agnthub's configured skill installer
+// (else its default) makes for a skill in user scope: every template with
+// the values substituted literally.
+func fakeInstallerCommand(config, source, skill, target string) ([]string, error) {
+	installer := gateway.SkillInstaller{
+		Executable: "npx",
+		Args: []string{
+			"--yes",
+			"skills",
+			"add",
+			"{source}",
+			"--skill",
+			"{skill}",
+			"--agent",
+			"{target}",
+			"--yes",
+		},
+		GlobalArgs: []string{"--global"},
+	}
+
+	body, err := os.ReadFile(filepath.Join(config, "config.yaml")) //nolint:gosec // G304: test home.
+	if err != nil && !os.IsNotExist(err) {
+		return nil, err
+	}
+
+	var file struct {
+		SkillInstaller *gateway.SkillInstaller `yaml:"skillInstaller"`
+	}
+
+	if err = yaml.Unmarshal(body, &file); err != nil {
+		return nil, err
+	}
+
+	if file.SkillInstaller != nil {
+		installer = *file.SkillInstaller
+	}
+
+	values := strings.NewReplacer("{source}", source, "{skill}", skill, "{target}", target)
+	command := []string{installer.Executable}
+
+	for _, template := range slices.Concat(installer.Args, installer.GlobalArgs) {
+		command = append(command, values.Replace(template))
+	}
+
+	return command, nil
 }
 
 func fakeAgnthubAdd(
@@ -364,7 +423,9 @@ type fakeSkillLock struct {
 }
 
 // fakeSkills adds a skill as the skills CLI does: one copy in
-// ~/.agents/skills, linked into Claude Code's skills, and its lock entry.
+// ~/.agents/skills, linked into Claude Code's skills (an existing entry
+// there stays), and its lock entry. FAKE_SKILLS_INTERRUPTED makes it stop
+// before the lock entry.
 func fakeSkills(home string, args []string) error {
 	if args[0] != "add" {
 		return fmt.Errorf("hep ran skills %s", args[0])
@@ -400,6 +461,10 @@ func fakeSkills(home string, args []string) error {
 		if err := os.Symlink(canonical, link); err != nil && !os.IsExist(err) {
 			return err
 		}
+	}
+
+	if fakeEnv("FAKE_SKILLS_INTERRUPTED") == "1" {
+		return errors.New("interrupted")
 	}
 
 	lock.Skills[name] = map[string]string{"source": ref, "sourceUrl": ref, "sourceType": "git", "commit": commit}

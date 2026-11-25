@@ -53,10 +53,10 @@ type Package struct {
 // SkillInstaller is agnthub's skillInstaller: the executable and argument
 // templates agnthub runs to install an agent's skills.
 type SkillInstaller struct {
-	Executable  string
-	Args        []string
-	ProjectArgs []string
-	GlobalArgs  []string
+	Executable  string   `yaml:"executable"`
+	Args        []string `yaml:"args"`
+	ProjectArgs []string `yaml:"projectArgs"`
+	GlobalArgs  []string `yaml:"globalArgs"`
 }
 
 // AgnthubConfig is agnthub's user configuration file:

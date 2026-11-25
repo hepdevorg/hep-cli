@@ -1,6 +1,7 @@
 package registry
 
 import (
+	"bytes"
 	"crypto/sha256"
 	"encoding/hex"
 	"errors"
@@ -13,9 +14,11 @@ import (
 	"strings"
 
 	"github.com/bytedance/sonic"
+	"gopkg.in/yaml.v3"
 
 	"github.com/hepdevorg/hep-cli/internal/config"
 	"github.com/hepdevorg/hep-cli/internal/edit"
+	"github.com/hepdevorg/hep-cli/internal/gateway"
 )
 
 // LockedSource is a source as agnthub's lock records it.
@@ -44,16 +47,129 @@ func RegistrySpec(spec, git string) bool {
 	return strings.HasPrefix(spec, git+"/")
 }
 
-// RegistrySkillDependency reports whether a skill dependency in agnthub's
-// plan comes from the Registry's git origin git: the source its skill
-// installer command passes to the skills CLI (after "add") when it runs
-// one, else the plan's display form of the source, which has no scheme.
-func RegistrySkillDependency(command []string, display, git string) bool {
-	if i := slices.Index(command, "add"); i >= 0 && i+1 < len(command) {
-		return RegistrySpec(command[i+1], git)
+// SkillDependency is a skill agnthub's plan (`agnthub add --diff --json`)
+// installs or reuses for an agent.
+type SkillDependency struct {
+	Skill string `json:"skill"`
+	// Source is the plan's display form of the source, which has no scheme.
+	Source   string `json:"source"`
+	Target   string `json:"target"`
+	Path     string `json:"path"`
+	Decision string `json:"decision"`
+	// Command is the skill installer's command line agnthub would run: the
+	// installer's templates with the dependency's values substituted.
+	Command []string `json:"command"`
+}
+
+// FromRegistry reports whether the dependency comes from the Registry's git
+// origin git. With a command, that is the {source} value agnthub put into
+// installer's templates to make it: what any installer receives, the pinned
+// skills CLI too, never an argument the templates themselves carry. Without
+// one (nothing to install), it is the plan's display form of the source.
+func (d SkillDependency) FromRegistry(installer gateway.SkillInstaller, git string) bool {
+	if len(d.Command) == 0 {
+		return strings.HasPrefix(d.Source, strings.TrimPrefix(git, "https://")+"/")
 	}
 
-	return len(command) == 0 && strings.HasPrefix(display, strings.TrimPrefix(git, "https://")+"/")
+	source, ok := d.installedSource(installer)
+
+	return ok && RegistrySpec(source, git)
+}
+
+// installerPlaceholder is agnthub's "{name}" token in installer templates.
+var installerPlaceholder = regexp.MustCompile(`\{[A-Za-z_][A-Za-z0-9_.-]*\}`)
+
+// installedSource recovers the {source} value from the command installer's
+// global-scope templates made: agnthub substitutes each value literally,
+// and the skill and target are known. It is false unless the command is
+// installer's and every {source} in it has one value.
+func (d SkillDependency) installedSource(installer gateway.SkillInstaller) (string, bool) {
+	templates := slices.Concat(installer.Args, installer.GlobalArgs)
+	if len(d.Command) != len(templates)+1 || d.Command[0] != installer.Executable {
+		return "", false
+	}
+
+	source, found := "", false
+
+	for i, template := range templates {
+		var pattern strings.Builder
+
+		pattern.WriteString("(?s)^")
+
+		last := 0
+
+		for _, at := range installerPlaceholder.FindAllStringIndex(template, -1) {
+			pattern.WriteString(regexp.QuoteMeta(template[last:at[0]]))
+
+			switch template[at[0]:at[1]] {
+			case "{source}":
+				pattern.WriteString("(.*)")
+			case "{skill}":
+				pattern.WriteString(regexp.QuoteMeta(d.Skill))
+			case "{target}":
+				pattern.WriteString(regexp.QuoteMeta(d.Target))
+			default:
+				return "", false
+			}
+
+			last = at[1]
+		}
+
+		pattern.WriteString(regexp.QuoteMeta(template[last:]) + "$")
+
+		match := regexp.MustCompile(pattern.String()).FindStringSubmatch(d.Command[i+1])
+		if match == nil {
+			return "", false
+		}
+
+		for _, value := range match[1:] {
+			if found && value != source {
+				return "", false
+			}
+
+			source, found = value, true
+		}
+	}
+
+	return source, found
+}
+
+// ReadSkillInstaller is the skill installer agnthub's user configuration
+// (<config home>/agnthub/config.yaml) sets, else agnthub's default: the
+// skills CLI through npx.
+func ReadSkillInstaller(source config.Source) (gateway.SkillInstaller, error) {
+	dir, err := source.ConfigHome()
+	if err != nil {
+		return gateway.SkillInstaller{}, err
+	}
+
+	path := filepath.Join(dir, "agnthub", "config.yaml")
+
+	body, err := os.ReadFile(path) //nolint:gosec // G304: agnthub's configuration in the user's.
+	if err != nil && !errors.Is(err, fs.ErrNotExist) {
+		return gateway.SkillInstaller{}, err
+	}
+
+	var file struct {
+		SkillInstaller *gateway.SkillInstaller `yaml:"skillInstaller"`
+	}
+
+	if err = yaml.Unmarshal(body, &file); err != nil {
+		return gateway.SkillInstaller{}, fmt.Errorf("%s: %w", path, err)
+	}
+
+	if file.SkillInstaller == nil {
+		return gateway.SkillInstaller{
+			Executable: "npx",
+			Args: []string{
+				"--yes", "skills", "add", "{source}", "--skill", "{skill}", "--agent", "{target}", "--yes",
+			},
+			ProjectArgs: []string{},
+			GlobalArgs:  []string{"--global"},
+		}, nil
+	}
+
+	return *file.SkillInstaller, nil
 }
 
 // LockedArtifact is one harness's file of an agent agnthub installed.
@@ -176,17 +292,37 @@ func ReadSkillLock(source config.Source) (map[string]SkillLockEntry, error) {
 // as `skills remove` would, while it is still from sourceURL at commit; the
 // rest of the file stays, and it is rewritten atomically with its mode.
 func RemoveSkillLockEntry(source config.Source, name, sourceURL, commit string) error {
+	return removeSkillLockEntry(source, name, sourceURL, commit, func() {})
+}
+
+// removeSkillLockEntry is RemoveSkillLockEntry; between runs after the
+// entry is checked and removed, before the lock is rewritten.
+func removeSkillLockEntry(source config.Source, name, sourceURL, commit string, between func()) error {
 	path, err := skillLockPath(source)
 	if err != nil {
 		return err
 	}
 
-	locked, err := ReadSkillLock(source)
+	// A linked lock is rewritten where it lives; the link stays. The entry
+	// is checked and removed in one snapshot of that file.
+	target, body, mode, err := readSkillLockFile(path)
+	if errors.Is(err, fs.ErrNotExist) {
+		return nil
+	}
+
 	if err != nil {
 		return err
 	}
 
-	entry, ok := locked[name]
+	var lock struct {
+		Skills map[string]SkillLockEntry `json:"skills"`
+	}
+
+	if err = sonic.Unmarshal(body, &lock); err != nil {
+		return fmt.Errorf("%s: %w", target, err)
+	}
+
+	entry, ok := lock.Skills[name]
 	if !ok {
 		return nil
 	}
@@ -195,30 +331,42 @@ func RemoveSkillLockEntry(source config.Source, name, sourceURL, commit string) 
 		return errors.New("the skills CLI's lock has " + name + " from another source or commit")
 	}
 
-	// A linked lock is rewritten where it lives; the link stays.
-	if path, err = filepath.EvalSymlinks(path); err != nil {
+	edited, err := edit.JSONDelete(body, "skills", name)
+	if err != nil {
 		return err
 	}
 
-	info, err := os.Stat(path)
+	between()
+
+	// Nothing is written over a lock that changed or moved since.
+	again, current, _, err := readSkillLockFile(path)
+	if err != nil || again != target || !bytes.Equal(current, body) {
+		return errors.Join(errors.New("the skills CLI's lock changed while hep edited it; hep left it as it is"),
+			err)
+	}
+
+	return writeAtomic(target, edited, mode)
+}
+
+// readSkillLockFile resolves the lock at path to the regular file it is or
+// links to, and reads it.
+func readSkillLockFile(path string) (target string, body []byte, mode fs.FileMode, err error) {
+	if target, err = filepath.EvalSymlinks(path); err != nil {
+		return "", nil, 0, err
+	}
+
+	info, err := os.Stat(target)
 	if err != nil {
-		return err
+		return "", nil, 0, err
 	}
 
 	if !info.Mode().IsRegular() {
-		return errors.New("the skills CLI's lock " + path + " is not a regular file")
+		return "", nil, 0, errors.New("the skills CLI's lock " + target + " is not a regular file")
 	}
 
-	body, err := os.ReadFile(path)
-	if err != nil {
-		return err
-	}
+	body, err = os.ReadFile(target)
 
-	if body, err = edit.JSONDelete(body, "skills", name); err != nil {
-		return err
-	}
-
-	return writeAtomic(path, body, info.Mode().Perm()&^0o022)
+	return target, body, info.Mode().Perm() &^ 0o022, err
 }
 
 // writeAtomic replaces path with body through a temporary file beside it.
@@ -325,6 +473,20 @@ func FileDigest(path string) (string, error) {
 	hash, err := fileHash(path)
 
 	return "sha256:" + hash, err
+}
+
+// Aliases reports whether path, not a symlink itself, is the same file as
+// other: reached through a linked parent directory, as a skill in
+// ~/.claude/skills when that links to ~/.agents/skills.
+func Aliases(path, other string) bool {
+	info, err := os.Lstat(path)
+	if err != nil || info.Mode()&fs.ModeSymlink != 0 {
+		return false
+	}
+
+	target, err := os.Stat(other)
+
+	return err == nil && os.SameFile(info, target)
 }
 
 // LinksTo reports whether path is a symlink that resolves to target.
