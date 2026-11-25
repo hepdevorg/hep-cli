@@ -175,18 +175,26 @@ func TestAgnthubRefusesAnotherRelease(t *testing.T) {
 }
 
 // TestToolsDirectoryMustBePrivate: hep runs no tool from a directory
-// another user could change (here below the shared /tmp).
+// another user could change (here below a world-writable directory, like
+// the shared /tmp).
 func TestToolsDirectoryMustBePrivate(t *testing.T) {
 	t.Parallel()
 
-	box := &Toolbox{Output: &bytes.Buffer{}, Dir: filepath.Join(t.TempDir(), "tools")}
-	if !strings.HasPrefix(box.Dir, os.TempDir()) {
-		t.Skip("the test directory is not below the shared temporary directory")
+	shared := filepath.Join(t.TempDir(), "shared")
+	if err := os.Mkdir(shared, 0o700); err != nil {
+		t.Fatal(err)
 	}
 
+	// Chmod: the umask would drop the other-writable bits from Mkdir. The
+	// test needs a directory others can write, as /tmp is.
+	if err := os.Chmod(shared, 0o1777); err != nil { //nolint:gosec // deliberately shared
+		t.Fatal(err)
+	}
+
+	box := &Toolbox{Output: &bytes.Buffer{}, Dir: filepath.Join(shared, "tools")}
 	if _, err := box.Ensure(t.Context(), true, true); exit.CodeOf(err) != exit.Blocked ||
 		!strings.Contains(err.Error(), "writable by others") {
-		t.Fatalf("a tools directory below /tmp = %v", err)
+		t.Fatalf("a tools directory below a world-writable directory = %v", err)
 	}
 }
 
