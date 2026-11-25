@@ -3,6 +3,8 @@ package mcpbridge
 import (
 	"bytes"
 	"encoding/json"
+	"math"
+	"math/big"
 	"strconv"
 
 	"github.com/bytedance/sonic"
@@ -35,14 +37,17 @@ const cancelledMethod = "notifications/cancelled"
 // message is one line from the harness. raw is forwarded byte for byte; the other fields are
 // the few values the bridge reads to set headers and answer failures.
 type message struct {
-	method  string            // empty for responses, batches and unparseable lines
-	name    string            // Mcp-Name: params.name or params.uri
-	version string            // params._meta["io.modelcontextprotocol/protocolVersion"]
-	raw     []byte            // the line, without its terminator
-	id      json.RawMessage   // set for a request (a message with both id and method)
-	cancels json.RawMessage   // params.requestId of notifications/cancelled
-	batchID []json.RawMessage // ids of the requests inside a batch
-	batch   bool
+	call      *call             // set while a cancellable request is in flight
+	method    string            // empty for responses, batches and unparseable lines
+	name      string            // Mcp-Name: params.name or params.uri
+	version   string            // params._meta["io.modelcontextprotocol/protocolVersion"]
+	key       string            // canonicalID(id), the request's inflight key
+	raw       []byte            // the line, without its terminator
+	id        json.RawMessage   // set for a request (a message with both id and method)
+	cancels   json.RawMessage   // params.requestId of notifications/cancelled
+	arguments json.RawMessage   // params.arguments of tools/call
+	batchID   []json.RawMessage // ids of the requests inside a batch
+	batch     bool
 }
 
 // request reports whether the message expects a response the harness waits for.
@@ -63,6 +68,7 @@ type paramsView struct {
 	Name      json.RawMessage `json:"name"`
 	URI       json.RawMessage `json:"uri"`
 	RequestID json.RawMessage `json:"requestId"`
+	Arguments json.RawMessage `json:"arguments"`
 	Meta      json.RawMessage `json:"_meta"`
 }
 
@@ -118,7 +124,9 @@ func parseMessage(raw []byte) message {
 	}
 
 	switch msg.method {
-	case "tools/call", "prompts/get":
+	case "tools/call":
+		msg.name, msg.arguments = str(params.Name), params.Arguments
+	case "prompts/get":
 		msg.name = str(params.Name)
 	case "resources/read":
 		msg.name = str(params.URI)
@@ -168,8 +176,60 @@ func str(raw json.RawMessage) string {
 	return s
 }
 
+// sameID reports whether two JSON-RPC ids are the same id, however each is spelled.
 func sameID(a, b json.RawMessage) bool {
-	return len(a) > 0 && bytes.Equal(bytes.TrimSpace(a), bytes.TrimSpace(b))
+	ka, ok := canonicalID(a)
+	if !ok {
+		return false
+	}
+
+	kb, ok := canonicalID(b)
+
+	return ok && ka == kb
+}
+
+// canonicalID is one key per JSON-RPC id: a string by its decoded value, a number by its
+// value (so "1" and 1 differ, 1 and 1.0 do not). Other values are not ids.
+func canonicalID(raw json.RawMessage) (string, bool) {
+	raw = bytes.TrimSpace(raw)
+	if len(raw) == 0 {
+		return "", false
+	}
+
+	if raw[0] == '"' {
+		var s string
+		if sonic.Unmarshal(raw, &s) != nil {
+			return "", false
+		}
+
+		return "s" + s, true
+	}
+
+	if raw[0] != '-' && (raw[0] < '0' || raw[0] > '9') {
+		return "", false
+	}
+
+	// An integer keeps every digit; a fraction or exponent goes through float64, never
+	// through an exact type an exponent could make huge.
+	if !bytes.ContainsAny(raw, ".eE") {
+		n, ok := new(big.Int).SetString(string(raw), 10)
+		if !ok {
+			return "", false
+		}
+
+		return "n" + n.String(), true
+	}
+
+	f, err := strconv.ParseFloat(string(raw), 64)
+	if err != nil {
+		return "", false
+	}
+
+	if f == math.Trunc(f) && math.Abs(f) < 1<<53 {
+		return "n" + strconv.FormatInt(int64(f), 10), true
+	}
+
+	return "n" + strconv.FormatFloat(f, 'g', -1, 64), true
 }
 
 // oversizedID returns the id of a request whose line was cut at the size limit, when the

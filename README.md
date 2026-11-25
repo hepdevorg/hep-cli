@@ -36,8 +36,9 @@ hep status --env qa
 `--force`, `--allow-file-storage`, `--key-stdin`, and the Gateway's `--auth`, `--scope`,
 `--make-default`, `--opencode-key-file`) and runs each picked product's installer in turn; a
 product whose changes you decline is skipped and the others go on. With `--json`, name one
-product. Each product has its own key; `--key-stdin` reads one key per line, one for each
-picked product in picker order, all read and checked before any product runs.
+product. Each product has its own key; `--key-stdin` reads one key per line from a pipe (never a
+terminal: there, leave it out and paste each key at the no-echo prompt), one for each picked
+product in picker order, all read and checked before any product runs.
 
 ### hepos MCP Gateway (hepm)
 
@@ -68,9 +69,11 @@ key stays in that process's memory and is never in a configuration file, an argu
 log, which names only methods and HTTP statuses. Files are backed up and restored as for the
 Gateway; the Gateway's and hepm's values share Codex's `config.toml` and each uninstall removes
 only its own. hep writes Claude Code's `.claude.json` only while holding Claude Code's own lock
-(`.claude.json.lock`, as Claude Code does, refreshed while hep holds it), so neither overwrites
-the other's change; when Claude Code keeps that lock for 10 s, or takes it over before hep
-writes, hep gives up without writing it.
+(`.claude.json.lock`, as Claude Code does, refreshed while hep holds it and checked again right
+before the file is replaced), so neither overwrites the other's change; when Claude Code keeps
+that lock for 10 s, or the lock changes under hep, hep gives up without writing. A lock nobody
+has refreshed for 10 s is never broken: hep stops and asks you to quit Claude Code and remove the
+empty `.claude.json.lock` directory.
 
 ### Exit codes
 

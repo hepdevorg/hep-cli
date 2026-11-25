@@ -19,9 +19,9 @@ import (
 	"github.com/hepdevorg/hep-cli/internal/exit"
 )
 
-// manifestVersion is the manifest's schema version. A manifest of any other
+// manifestVersion is the manifest's schema version. A manifest of an earlier
 // version is not read: hep starts from an empty one, and says so when it
-// held installs.
+// held installs. A later version is refused: a newer hep wrote it.
 const manifestVersion = 3
 
 // ProductGateway is hepos Gateway's product ID.
@@ -50,8 +50,8 @@ type Manifest struct {
 	// unreleased are harness locks hep could not remove after its write
 	// landed.
 	unreleased []error
-	// discarded is set when the manifest on disk was of another version and
-	// held installs, which hep no longer manages.
+	// discarded is set when the manifest on disk was of an earlier version
+	// and held installs, which hep no longer manages.
 	discarded bool
 	Version   int `json:"version"`
 }
@@ -308,9 +308,10 @@ func ownedByMe(info fs.FileInfo) bool {
 
 // loadManifest reads the manifest under hep's config dir and settles the
 // writes it records as pending. A missing manifest is empty, and so is one
-// of another version (discarded is set when it held installs): hep does not
-// read it, and the next save replaces it. A manifest of this version with an
-// install not keyed "<product>/<env>/<harness>" is an error.
+// of an earlier version (discarded is set when it held installs): hep does
+// not read it, and the next save replaces it. One of a later version, or of
+// this version with an install not keyed "<product>/<env>/<harness>", is an
+// error.
 func loadManifest(dir string) (*Manifest, error) {
 	path := manifestPath(dir)
 
@@ -331,6 +332,10 @@ func loadManifest(dir string) (*Manifest, error) {
 
 	if err = sonic.Unmarshal(body, &header); err != nil {
 		return nil, fmt.Errorf("%s is not a valid install manifest: %w", path, err)
+	}
+
+	if header.Version > manifestVersion {
+		return nil, exit.New(exit.Blocked, path+" was written by a newer hep; upgrade hep")
 	}
 
 	if header.Version != manifestVersion {
@@ -375,9 +380,9 @@ func heldInstalls(raw json.RawMessage) bool {
 }
 
 // discardedWarning is said once per command when hep set aside the manifest
-// at path, of another version, that held installs.
+// at path, of an earlier version, that held installs.
 func discardedWarning(path string) string {
-	return path + " is from another version of hep and is set aside: earlier installs are no longer " +
+	return path + " is from an earlier hep and is set aside: earlier installs are no longer " +
 		"managed by hep (uninstall will not restore their files)"
 }
 
@@ -593,7 +598,7 @@ func (m *Manifest) write(dir string) error {
 		return err
 	}
 
-	if err = writeFile(path, body, 0o600); err != nil {
+	if err = writeFile(path, body, 0o600, nil); err != nil {
 		return err
 	}
 

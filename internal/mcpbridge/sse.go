@@ -92,10 +92,31 @@ func readBody(r io.Reader, mem *budget) (body []byte, release func(), err error)
 	}
 }
 
-// streamState is what a Server-Sent Events stream leaves for its resumption.
+// maxEventIDBytes is the longest event id the bridge keeps; a longer one is ignored.
+const maxEventIDBytes = 1 << 10
+
+// streamState is what a Server-Sent Events stream leaves for its resumption. Its last event
+// id is charged to mem until it is replaced or released.
 type streamState struct {
+	mem         *budget
 	lastEventID string
 	retry       time.Duration
+}
+
+// setID makes id the last event id, unless the budget cannot hold it (the old one stays).
+func (s *streamState) setID(id []byte) {
+	if !s.mem.take(len(id)) {
+		return
+	}
+
+	s.mem.give(len(s.lastEventID))
+	s.lastEventID = string(id)
+}
+
+// release returns the last event id's bytes to the budget.
+func (s *streamState) release() {
+	s.mem.give(len(s.lastEventID))
+	s.lastEventID = ""
 }
 
 // sseReader parses a text/event-stream body. Only the fields the MCP transport uses matter:
@@ -107,11 +128,11 @@ type sseReader struct {
 	held  int // bytes of the current event charged to mem
 }
 
-func newSSEReader(body io.Reader, state *streamState, mem *budget) *sseReader {
-	return &sseReader{r: bufio.NewReaderSize(body, 64<<10), state: state, mem: mem}
+func newSSEReader(body io.Reader, state *streamState) *sseReader {
+	return &sseReader{r: bufio.NewReaderSize(body, 64<<10), state: state, mem: state.mem}
 }
 
-// close returns what the reader still holds to the budget.
+// close returns what the reader still holds for the current event to the budget.
 func (s *sseReader) close() {
 	s.mem.give(s.held)
 	s.held = 0
@@ -188,7 +209,7 @@ func (s *sseReader) next() ([]byte, error) {
 			// The event is complete: its id counts now, even when it has no data (an
 			// empty priming event).
 			if hasID {
-				s.state.lastEventID = string(id)
+				s.state.setID(id)
 			}
 
 			if hasData && (kind == "" || kind == "message") && len(bytes.TrimSpace(data)) > 0 {
@@ -227,11 +248,21 @@ func (s *sseReader) next() ([]byte, error) {
 			data = append(data, value...)
 			hasData = true
 		case "event":
-			kind = string(value)
-		case "id":
-			if bytes.IndexByte(value, 0) < 0 {
-				id, hasID = append(id[:0], value...), true
+			kind = "other"
+			if len(value) <= len("message") {
+				kind = string(value)
 			}
+		case "id":
+			// An id with NUL is ignored, as SSE says; so is one too long to keep.
+			if bytes.IndexByte(value, 0) >= 0 || len(value) > maxEventIDBytes {
+				continue
+			}
+
+			if err := s.charge(len(value)); err != nil {
+				return nil, err
+			}
+
+			id, hasID = append(id[:0], value...), true
 		case "retry":
 			if ms, err := strconv.Atoi(string(value)); err == nil && ms >= 0 {
 				s.state.retry = min(max(time.Duration(ms)*time.Millisecond, firstRetry), maxRetry)

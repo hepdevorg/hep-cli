@@ -690,15 +690,6 @@ func createdFor(install *Install, dir string) []string {
 // reports whether it created the backup. An error wrapping errLockRelease
 // is a write that landed.
 func applyOne(change *Change, backup string) (created bool, err error) {
-	id, err := identify(change.Path)
-	if err != nil {
-		return false, err
-	}
-
-	if !id.same(change.id) {
-		return false, errStale
-	}
-
 	// A harness's lock sits next to its file, so a new file's directories
 	// come first (recorded in the plan as created); a write that does not
 	// land prunes them once the lock is gone.
@@ -749,6 +740,17 @@ func applyOne(change *Change, backup string) (created bool, err error) {
 // writeChange is applyOne's write, under the harness's lock (nil when the
 // file has none).
 func writeChange(change *Change, backup string, lock *harnessLock) (created bool, err error) {
+	// Everything the plan relied on is checked under the lock: the target,
+	// the file's identity and mode, and its bytes.
+	id, err := identify(change.Path)
+	if err != nil {
+		return false, err
+	}
+
+	if !id.same(change.id) {
+		return false, errStale
+	}
+
 	current, exists, _, err := readFile(change.Path)
 	if err != nil {
 		return false, err
@@ -776,11 +778,11 @@ func writeChange(change *Change, backup string, lock *harnessLock) (created bool
 		created = true
 	}
 
-	if err = lock.check(); err != nil {
-		return created, err
-	}
-
 	if change.Secret {
+		if err = lock.check(); err != nil {
+			return created, err
+		}
+
 		if err = credentials.WritePrivateFile(change.Path, change.After); err != nil {
 			return created, err
 		}
@@ -788,7 +790,9 @@ func writeChange(change *Change, backup string, lock *harnessLock) (created bool
 		return created, notDurable(syncDir(filepath.Dir(change.Path)))
 	}
 
-	return created, writeFile(change.Path, change.After, change.Mode)
+	// The lock stays fresh through the temporary file's write and sync, and
+	// is checked once more right before the rename makes the write visible.
+	return created, writeFile(change.Path, change.After, change.Mode, lock.check)
 }
 
 // claimed lists the values of items another install (another environment's)

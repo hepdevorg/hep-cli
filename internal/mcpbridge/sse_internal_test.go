@@ -9,10 +9,10 @@ import (
 )
 
 func reader(body string, limit int64) (*sseReader, *streamState, *budget) {
-	state := &streamState{}
 	mem := &budget{limit: limit}
+	state := &streamState{mem: mem}
 
-	return newSSEReader(strings.NewReader(body), state, mem), state, mem
+	return newSSEReader(strings.NewReader(body), state), state, mem
 }
 
 // TestEventIDCountsAtTheBlankLine: an id is the stream's last event id only once its event
@@ -114,5 +114,122 @@ func TestEventSizeIsBounded(t *testing.T) {
 
 	if used := mem.used.Load(); used != 0 {
 		t.Fatalf("the budget still holds %d bytes after close", used)
+	}
+}
+
+// TestEventIDIsBoundedAndCharged: an id over 1 KiB is ignored; the id kept for resumption
+// stays charged to the budget until it is replaced or released.
+func TestEventIDIsBoundedAndCharged(t *testing.T) {
+	t.Parallel()
+
+	long := strings.Repeat("i", maxEventIDBytes+1)
+	events, state, mem := reader("id: abc\n\n"+"id: "+long+"\ndata: {}\n\n"+"id: abcdef\n\n", 1<<20)
+
+	if data, err := events.next(); err != nil || string(data) != "{}" || state.lastEventID != "abc" {
+		t.Fatalf("next = %q, %v; last id %q", data, err, state.lastEventID)
+	}
+
+	events.close()
+
+	if used := mem.used.Load(); used != 3 {
+		t.Fatalf("the budget holds %d bytes for the id abc", used)
+	}
+
+	if _, err := events.next(); !errors.Is(err, io.EOF) || state.lastEventID != "abcdef" {
+		t.Fatalf("next = %v; last id %q", err, state.lastEventID)
+	}
+
+	events.close()
+
+	if used := mem.used.Load(); used != 6 {
+		t.Fatalf("the budget holds %d bytes for the id abcdef", used)
+	}
+
+	state.release()
+
+	if used := mem.used.Load(); used != 0 {
+		t.Fatalf("the budget holds %d bytes after release", used)
+	}
+}
+
+// TestHeaderValueEncoding: the spec's examples of Mcp-Param values.
+func TestHeaderValueEncoding(t *testing.T) {
+	t.Parallel()
+
+	for value, want := range map[string]string{
+		"us-west1":            "us-west1",
+		"Hello, 世界":           "=?base64?SGVsbG8sIOS4lueVjA==?=",
+		" padded ":            "=?base64?IHBhZGRlZCA=?=",
+		"line1\nline2":        "=?base64?bGluZTEKbGluZTI=?=",
+		"=?base64?literal?=":  "=?base64?PT9iYXNlNjQ/bGl0ZXJhbD89?=",
+		"a\tb":                "a\tb",
+		"\ttab":               "=?base64?CXRhYg==?=",
+		"":                    "",
+		"=?base64?not closed": "=?base64?not closed",
+	} {
+		if got := encodeHeaderValue(value); got != want {
+			t.Errorf("%q = %q, want %q", value, got, want)
+		}
+	}
+}
+
+// TestToolHeaders: x-mcp-header annotations count only on string, integer or boolean
+// properties reached through properties keys alone, with token names unique regardless of
+// case; anything else makes the tool invalid.
+func TestToolHeaders(t *testing.T) {
+	t.Parallel()
+
+	valid := `{"type":"object","properties":{"a":{"type":"string","x-mcp-header":"A"},` +
+		`"o":{"type":"object","properties":{"n":{"type":"integer","x-mcp-header":"N"}}},` +
+		`"d":{"type":"string","default":{"x-mcp-header":"data"}}}}`
+
+	found, invalid := toolHeaders([]byte(valid))
+	if invalid != "" || len(found) != 2 {
+		t.Fatalf("valid schema: %v, %q", found, invalid)
+	}
+
+	want := map[string]string{"A": "a", "N": "o.n"}
+	for _, p := range found {
+		if want[p.name] != strings.Join(p.path, ".") {
+			t.Fatalf("header %s at %v", p.name, p.path)
+		}
+	}
+
+	for name, schema := range map[string]string{
+		"root":      `{"type":"string","x-mcp-header":"Root"}`,
+		"items":     `{"properties":{"l":{"type":"array","items":{"type":"string","x-mcp-header":"I"}}}}`,
+		"oneOf":     `{"oneOf":[{"properties":{"s":{"type":"string","x-mcp-header":"S"}}}]}`,
+		"ref":       `{"properties":{"r":{"$ref":"#/$defs/x"}},"$defs":{"x":{"type":"string","x-mcp-header":"X"}}}`,
+		"number":    `{"properties":{"n":{"type":"number","x-mcp-header":"N"}}}`,
+		"object":    `{"properties":{"o":{"type":"object","x-mcp-header":"O"}}}`,
+		"empty":     `{"properties":{"s":{"type":"string","x-mcp-header":""}}}`,
+		"not token": `{"properties":{"s":{"type":"string","x-mcp-header":"A B"}}}`,
+		"twice":     `{"properties":{"a":{"type":"string","x-mcp-header":"Dup"},"b":{"type":"string","x-mcp-header":"dup"}}}`,
+	} {
+		if _, invalid := toolHeaders([]byte(schema)); invalid == "" {
+			t.Errorf("%s: accepted %s", name, schema)
+		}
+	}
+}
+
+// TestCanonicalID: ids match by value: a string by its text, a number by its value.
+func TestCanonicalID(t *testing.T) {
+	t.Parallel()
+
+	same := [][2]string{{`7`, `7.0`}, {`7`, `7e0`}, {`"a"`, `"\u0061"`}, {`9007199254740993`, ` 9007199254740993 `}}
+	for _, pair := range same {
+		if !sameID([]byte(pair[0]), []byte(pair[1])) {
+			t.Errorf("%s and %s differ", pair[0], pair[1])
+		}
+	}
+
+	different := [][2]string{
+		{`7`, `"7"`}, {`9007199254740993`, `9007199254740992`}, {`null`, `null`}, {`1e999`, `1e999`},
+	}
+
+	for _, pair := range different {
+		if sameID([]byte(pair[0]), []byte(pair[1])) {
+			t.Errorf("%s and %s match", pair[0], pair[1])
+		}
 	}
 }

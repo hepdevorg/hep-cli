@@ -27,6 +27,10 @@ const (
 	maxBufferedBytes = 64 << 20 // server message bytes held across every stream at once
 	maxInFlight      = 32       // requests forwarded at once; more are answered busy
 	notifyTimeout    = 30 * time.Second
+	shutdownGrace    = 30 * time.Second // default Config.ShutdownGrace
+
+	// listenMethod opens the long-lived stream of change notifications (2026-07-28).
+	listenMethod = "subscriptions/listen"
 )
 
 // ErrSessionExpired ends Serve when the server no longer knows the session; the harness
@@ -49,6 +53,9 @@ type Config struct {
 	Endpoint string
 	// UserAgent is sent on every request when set.
 	UserAgent string
+	// ShutdownGrace is how long requests still in flight when the harness's input ends may
+	// take before they are cancelled (0: 30 s). Long-lived streams end at once.
+	ShutdownGrace time.Duration
 }
 
 func (c *Config) validate() error {
@@ -86,18 +93,27 @@ func loopback(host string) bool {
 // bridge is one Serve call. Every write to the harness or the log goes through out and the
 // single writer goroutine, so lines never interleave.
 type bridge struct {
-	cfg       Config
-	out       chan output
-	stop      chan struct{} // closed when the writer stops
-	sem       chan struct{} // one slot per request in flight
-	inflight  *xsync.Map[string, context.CancelFunc]
-	session   atomic.Pointer[string]
-	version   atomic.Pointer[string] // negotiated by initialize
-	cancel    context.CancelCauseFunc
-	mem       *budget
-	wg        sync.WaitGroup // every goroutine but the reader and writer
-	calls     sync.WaitGroup // the requests in flight
-	listening atomic.Bool
+	cfg Config
+	// inputEnded is closed when the harness's input ends: the long-lived streams
+	// (subscriptions/listen and the standalone GET) end with it.
+	inputEnded chan struct{}
+	out        chan output
+	stop       chan struct{} // closed when the writer stops
+	sem        chan struct{} // one slot per request in flight
+	inflight   *xsync.Map[string, *call]
+	tools      *xsync.Map[string, []headerParam] // x-mcp-header annotations by tool name
+	session    atomic.Pointer[string]
+	version    atomic.Pointer[string] // negotiated by initialize
+	cancel     context.CancelCauseFunc
+	mem        *budget
+	wg         sync.WaitGroup // every goroutine but the reader and writer
+	calls      sync.WaitGroup // the requests in flight
+	listening  atomic.Bool
+}
+
+// call is one cancellable request in flight; its entry in inflight is compared by pointer.
+type call struct {
+	cancel context.CancelFunc
 }
 
 // output is one line for the harness, or one diagnostic for the log when log is set.
@@ -127,14 +143,19 @@ func Serve(ctx context.Context, cfg Config, in io.Reader, out io.Writer) error {
 	ctx, cancel := context.WithCancelCause(ctx)
 	defer cancel(nil)
 
+	callCtx, stopCalls := context.WithCancel(ctx)
+	defer stopCalls()
+
 	b := &bridge{
-		cfg:      cfg,
-		out:      make(chan output),
-		stop:     make(chan struct{}),
-		sem:      make(chan struct{}, maxInFlight),
-		inflight: xsync.NewMap[string, context.CancelFunc](),
-		cancel:   cancel,
-		mem:      &budget{limit: maxBufferedBytes},
+		cfg:        cfg,
+		inputEnded: make(chan struct{}),
+		out:        make(chan output),
+		stop:       make(chan struct{}),
+		sem:        make(chan struct{}, maxInFlight),
+		inflight:   xsync.NewMap[string, *call](),
+		tools:      xsync.NewMap[string, []headerParam](),
+		cancel:     cancel,
+		mem:        &budget{limit: maxBufferedBytes},
 	}
 
 	writerDone := make(chan struct{})
@@ -145,11 +166,12 @@ func Serve(ctx context.Context, cfg Config, in io.Reader, out io.Writer) error {
 	lines := make(chan inbound)
 	go b.readLoop(ctx, in, lines)
 
-	b.dispatchLoop(ctx, lines)
+	b.dispatchLoop(ctx, callCtx, lines)
 
-	// At the end of stdin the requests already sent still answer (a harness
-	// that wants them gone stops the process); ctx done cancels them.
-	b.calls.Wait()
+	// At the end of stdin long-lived streams end at once; the requests already sent get the
+	// grace to answer, then are cancelled. ctx done cancels everything.
+	close(b.inputEnded)
+	b.awaitCalls(stopCalls)
 
 	cause := context.Cause(ctx)
 
@@ -170,7 +192,34 @@ func Serve(ctx context.Context, cfg Config, in io.Reader, out io.Writer) error {
 	return nil
 }
 
-func (b *bridge) dispatchLoop(ctx context.Context, lines <-chan inbound) {
+// awaitCalls waits for the requests in flight, cancelling them once the grace is over.
+func (b *bridge) awaitCalls(stopCalls context.CancelFunc) {
+	done := make(chan struct{})
+
+	go func() {
+		b.calls.Wait()
+		close(done)
+	}()
+
+	grace := b.cfg.ShutdownGrace
+	if grace <= 0 {
+		grace = shutdownGrace
+	}
+
+	timer := time.NewTimer(grace)
+	defer timer.Stop()
+
+	select {
+	case <-done:
+	case <-timer.C:
+		stopCalls()
+		<-done
+	}
+}
+
+// dispatchLoop dispatches the harness's lines until they end or ctx is done; the requests
+// run under callCtx.
+func (b *bridge) dispatchLoop(ctx, callCtx context.Context, lines <-chan inbound) {
 	for {
 		select {
 		case <-ctx.Done():
@@ -180,9 +229,24 @@ func (b *bridge) dispatchLoop(ctx context.Context, lines <-chan inbound) {
 				return
 			}
 
-			b.dispatch(ctx, in)
+			b.dispatch(callCtx, in)
 		}
 	}
+}
+
+// untilInputEnds is ctx, also cancelled once the harness's input ends.
+func (b *bridge) untilInputEnds(ctx context.Context) (context.Context, context.CancelFunc) {
+	ctx, cancel := context.WithCancel(ctx)
+
+	go func() {
+		select {
+		case <-b.inputEnded:
+			cancel()
+		case <-ctx.Done():
+		}
+	}()
+
+	return ctx, cancel
 }
 
 // dispatch forwards one harness line. Requests run concurrently so a long tool call blocks
@@ -212,36 +276,57 @@ func (b *bridge) dispatch(ctx context.Context, in inbound) {
 		return
 	}
 
-	callCtx, key := ctx, ""
+	callCtx, endCall := ctx, context.CancelFunc(func() {})
+	if msg.method == listenMethod {
+		callCtx, endCall = b.untilInputEnds(ctx)
+	}
+
+	var own *call
 
 	// A request of protocol 2026-07-28 or later is cancelled by closing its stream, which
 	// ending its HTTP request does.
-	if !msg.batch && b.versionOf(&msg) >= standardHeadersVersion {
-		var cancel context.CancelFunc
+	if key, ok := canonicalID(msg.id); ok && !msg.batch && b.versionOf(&msg) >= standardHeadersVersion {
+		own = &call{}
 
-		callCtx, cancel = context.WithCancel(ctx)
-		if _, loaded := b.inflight.LoadOrStore(idKey(msg.id), cancel); loaded {
+		var reqCtx context.Context
+
+		reqCtx, own.cancel = context.WithCancel(callCtx)
+		if _, loaded := b.inflight.LoadOrStore(key, own); loaded {
 			// The id is in flight already: the harness's cancellation names the first.
-			cancel()
+			own.cancel()
 
-			callCtx = ctx
+			own = nil
 		} else {
-			key = idKey(msg.id)
+			callCtx, msg.call, msg.key = reqCtx, own, key
 		}
 	}
 
 	b.calls.Go(func() {
 		defer func() { <-b.sem }()
+		defer endCall()
 
-		if key != "" {
-			defer func() {
-				if cancel, ok := b.inflight.LoadAndDelete(key); ok {
-					cancel()
-				}
-			}()
+		if own != nil {
+			defer own.cancel()
+			defer b.retire(&msg)
 		}
 
 		b.forward(callCtx, &msg)
+	})
+}
+
+// retire removes msg's entry from inflight if it is still msg's, before its final answer is
+// written: a cancellation after it has nothing left to cancel.
+func (b *bridge) retire(msg *message) {
+	if msg.call == nil {
+		return
+	}
+
+	b.inflight.Compute(msg.key, func(old *call, loaded bool) (*call, xsync.ComputeOp) {
+		if loaded && old == msg.call {
+			return nil, xsync.DeleteOp
+		}
+
+		return old, xsync.CancelOp
 	})
 }
 
@@ -250,10 +335,12 @@ func (b *bridge) dispatch(ctx context.Context, in inbound) {
 // protocol cancels over Streamable HTTP.
 func (b *bridge) notify(ctx context.Context, msg *message) {
 	if msg.method == cancelledMethod {
-		if cancel, ok := b.inflight.LoadAndDelete(idKey(msg.cancels)); ok {
-			cancel()
+		if key, ok := canonicalID(msg.cancels); ok {
+			if running, found := b.inflight.LoadAndDelete(key); found {
+				running.cancel()
 
-			return
+				return
+			}
 		}
 
 		if b.versionOf(msg) >= standardHeadersVersion {
@@ -269,11 +356,6 @@ func (b *bridge) notify(ctx context.Context, msg *message) {
 	if ok && msg.method == "notifications/initialized" {
 		b.maybeListen(ctx)
 	}
-}
-
-// idKey is the map key of a JSON-RPC id.
-func idKey(id []byte) string {
-	return string(bytes.TrimSpace(id))
 }
 
 // versionOf is the protocol version msg is sent under: its own, else the negotiated one.

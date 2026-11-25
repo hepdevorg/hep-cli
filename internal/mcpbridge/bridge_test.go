@@ -172,6 +172,18 @@ func staticToken(token string) func(context.Context, bool) (string, error) {
 func start(t *testing.T, f *fake, token func(context.Context, bool) (string, error)) *run {
 	t.Helper()
 
+	return startWith(t, f, token, func(*mcpbridge.Config) {})
+}
+
+// startWith is start with the configuration edited by configure.
+func startWith(
+	t *testing.T,
+	f *fake,
+	token func(context.Context, bool) (string, error),
+	configure func(*mcpbridge.Config),
+) *run {
+	t.Helper()
+
 	inR, inW := io.Pipe()
 	outR, outW := io.Pipe()
 	r := &run{t: t, stdin: inW, lines: make(chan string, 64), done: make(chan error, 1), log: &bytes.Buffer{}}
@@ -190,6 +202,7 @@ func start(t *testing.T, f *fake, token func(context.Context, bool) (string, err
 	cfg := mcpbridge.Config{
 		Endpoint: f.srv.URL + "/mcp", HTTP: f.srv.Client(), Token: token, UserAgent: "hep-test/1", Log: r.log,
 	}
+	configure(&cfg)
 
 	go func() {
 		err := mcpbridge.Serve(t.Context(), cfg, inR, outW)
@@ -1058,5 +1071,279 @@ func TestLogNeverShowsSecrets(t *testing.T) {
 		if strings.Contains(log, secret) {
 			t.Errorf("log shows %q:\n%s", secret, log)
 		}
+	}
+}
+
+// modernMeta is the request metadata of protocol 2026-07-28.
+const modernMeta = `"_meta":{"io.modelcontextprotocol/protocolVersion":"2026-07-28"}`
+
+// TestParamHeaders: a tools/list answer teaches the bridge which tool arguments are mirrored
+// into Mcp-Param headers (encoded as the spec says) and loses the tools whose x-mcp-header
+// annotations are invalid; Mcp-Name is encoded the same way.
+func TestParamHeaders(t *testing.T) {
+	t.Parallel()
+
+	const tools = `{"tools":[` +
+		`{"name":"execute_sql","inputSchema":{"type":"object","properties":{` +
+		`"region":{"type":"string","x-mcp-header":"Region"},` +
+		`"opts":{"type":"object","properties":{"greeting":{"type":"string","x-mcp-header":"Greeting"},` +
+		`"limit":{"type":"integer","x-mcp-header":"Limit"},"dry":{"type":"boolean","x-mcp-header":"Dry"}}},` +
+		`"query":{"type":"string"}}}},` +
+		`{"name":"bad_items","inputSchema":{"type":"object","properties":{"list":{"type":"array",` +
+		`"items":{"type":"string","x-mcp-header":"Item"}}}}},` +
+		`{"name":"bad_twice","inputSchema":{"type":"object","properties":{` +
+		`"a":{"type":"string","x-mcp-header":"Same"},"b":{"type":"string","x-mcp-header":"same"}}}},` +
+		`{"name":"bad_number","inputSchema":{"type":"object","properties":{` +
+		`"n":{"type":"number","x-mcp-header":"N"}}}},` +
+		`{"name":"wörld","inputSchema":{"type":"object"}}]}`
+
+	f := newFake(t, func(w http.ResponseWriter, _ *http.Request, c call) {
+		if c.Method == "tools/list" {
+			respond(t, w, c.ID, tools)
+
+			return
+		}
+
+		respond(t, w, c.ID, `{}`)
+	})
+	r := start(t, f, staticToken("tok"))
+
+	r.send(`{"jsonrpc":"2.0","id":1,"method":"tools/list","params":{` + modernMeta + `}}`)
+
+	listed := r.recv()
+	for _, name := range []string{"bad_items", "bad_twice", "bad_number"} {
+		if strings.Contains(listed, name) {
+			t.Fatalf("tools/list kept the invalid tool %s: %s", name, listed)
+		}
+	}
+
+	if !strings.Contains(listed, `"execute_sql"`) || !strings.Contains(listed, `"id":1`) {
+		t.Fatalf("tools/list answer = %s", listed)
+	}
+
+	r.send(`{"jsonrpc":"2.0","id":2,"method":"tools/call","params":{"name":"execute_sql","arguments":{` +
+		`"region":"us-west1","query":"SELECT 1","opts":{"greeting":"Hello, 世界","limit":42.0,"dry":true}},` +
+		modernMeta + `}}`)
+	r.recv()
+	r.send(`{"jsonrpc":"2.0","id":3,"method":"tools/call","params":{"name":"execute_sql","arguments":{` +
+		`"region":"=?base64?literal?=","opts":{"greeting":null}},` + modernMeta + `}}`)
+	r.recv()
+	r.send(`{"jsonrpc":"2.0","id":4,"method":"tools/call","params":{"name":"wörld",` + modernMeta + `}}`)
+	r.recv()
+
+	if err := r.finish(); err != nil {
+		t.Fatalf("Serve = %v", err)
+	}
+
+	var calls []recorded
+
+	for _, req := range f.recorded() {
+		if req.rpc == "tools/call" {
+			calls = append(calls, req)
+		}
+	}
+
+	if len(calls) != 3 {
+		t.Fatalf("tools/call requests = %d", len(calls))
+	}
+
+	byID := map[string]recorded{}
+
+	for _, req := range calls {
+		var c call
+		if err := sonic.Unmarshal(req.body, &c); err != nil {
+			t.Fatal(err)
+		}
+
+		byID[string(c.ID)] = req
+	}
+
+	full := byID["2"]
+	header(t, full, "Mcp-Param-Region", "us-west1")
+	header(t, full, "Mcp-Param-Greeting", "=?base64?SGVsbG8sIOS4lueVjA==?=")
+	header(t, full, "Mcp-Param-Limit", "42")
+	header(t, full, "Mcp-Param-Dry", "true")
+	header(t, full, "Mcp-Name", "execute_sql")
+
+	partial := byID["3"]
+	header(t, partial, "Mcp-Param-Region", "=?base64?PT9iYXNlNjQ/bGl0ZXJhbD89?=")
+	header(t, partial, "Mcp-Param-Greeting", "")
+
+	if _, ok := partial.header["Mcp-Param-Greeting"]; ok {
+		t.Error("a null argument was sent as a header")
+	}
+
+	header(t, byID["4"], "Mcp-Name", "=?base64?d8O2cmxk?=")
+}
+
+// TestCancelMatchesTheIDsValue: a cancellation names a request by its id's value, not its
+// spelling (7.0 is 7), and only once the request is answered is the id free again: a
+// cancellation after the answer is dropped, and a new request with the id can be cancelled.
+func TestCancelMatchesTheIDsValue(t *testing.T) {
+	t.Parallel()
+
+	var cancelled atomic.Int64
+
+	f := newFake(t, func(w http.ResponseWriter, r *http.Request, c call) {
+		if c.Params.Name != "slow" {
+			respond(t, w, c.ID, `{}`)
+
+			return
+		}
+
+		stream(t, w, ": open\n\n")
+		<-r.Context().Done()
+		cancelled.Add(1)
+	})
+	r := start(t, f, staticToken("tok"))
+
+	r.send(`{"jsonrpc":"2.0","id":7,"method":"tools/call","params":{"name":"fast",` + modernMeta + `}}`)
+
+	if line := r.recv(); line != `{"jsonrpc":"2.0","id":7,"result":{}}` {
+		t.Fatalf("answer = %q", line)
+	}
+
+	// Answered: this cancellation has nothing to cancel and is not sent.
+	r.send(`{"jsonrpc":"2.0","method":"notifications/cancelled","params":{"requestId":7,` + modernMeta + `}}`)
+
+	r.send(`{"jsonrpc":"2.0","id":7,"method":"tools/call","params":{"name":"slow",` + modernMeta + `}}`)
+	r.send(`{"jsonrpc":"2.0","id":"7","method":"tools/call","params":{"name":"slow",` + modernMeta + `}}`)
+	r.send(`{"jsonrpc":"2.0","method":"notifications/cancelled","params":{"requestId":7.0,` + modernMeta + `}}`)
+
+	deadline := time.Now().Add(waitLimit)
+	for cancelled.Load() < 1 && time.Now().Before(deadline) {
+		<-time.After(5 * time.Millisecond)
+	}
+
+	if got := cancelled.Load(); got != 1 {
+		t.Fatalf("cancelled %d requests, want only the one with the number id", got)
+	}
+
+	r.send(`{"jsonrpc":"2.0","method":"notifications/cancelled","params":{"requestId":"7",` + modernMeta + `}}`)
+
+	for cancelled.Load() < 2 && time.Now().Before(deadline) {
+		<-time.After(5 * time.Millisecond)
+	}
+
+	if err := r.finish(); err != nil {
+		t.Fatalf("Serve = %v", err)
+	}
+
+	if got := cancelled.Load(); got != 2 {
+		t.Fatalf("cancelled %d requests, want 2", got)
+	}
+
+	for _, req := range f.recorded() {
+		if req.rpc == "notifications/cancelled" {
+			t.Fatal("a cancellation was POSTed")
+		}
+	}
+}
+
+// TestOversizedEventIsNotResumed: a stream with an event over 16 MiB is closed at once,
+// the request gets the size error, and the stream is not resumed.
+func TestOversizedEventIsNotResumed(t *testing.T) {
+	t.Parallel()
+
+	f := newFake(t, func(w http.ResponseWriter, r *http.Request, _ call) {
+		if r.Method != http.MethodPost {
+			w.WriteHeader(http.StatusInternalServerError)
+
+			return
+		}
+
+		stream(t, w, "id: o-1\ndata: {\"jsonrpc\":\"2.0\",\"method\":\"notifications/progress\"}\n\n",
+			"data: \""+strings.Repeat("x", 17<<20)+"\"\n\n")
+	})
+	r := start(t, f, staticToken("tok"))
+
+	r.send(`{"jsonrpc":"2.0","id":5,"method":"tools/call","params":{"name":"big"}}`)
+	r.recv()
+
+	resp := decodeError(t, r.recv())
+	if string(resp.ID) != "5" || !strings.Contains(resp.Error.Message, "16 MiB") {
+		t.Fatalf("error = %+v", resp)
+	}
+
+	if err := r.finish(); err != nil {
+		t.Fatalf("Serve = %v", err)
+	}
+
+	for _, req := range f.recorded() {
+		if req.method == http.MethodGet {
+			t.Fatal("the refused stream was resumed")
+		}
+	}
+}
+
+// TestInputEndEndsStreams: when the harness's input ends, a subscriptions/listen stream
+// ends at once, while a finite call still answers within the grace.
+func TestInputEndEndsStreams(t *testing.T) {
+	t.Parallel()
+
+	listening, release := make(chan struct{}), make(chan struct{})
+	f := newFake(t, func(w http.ResponseWriter, r *http.Request, c call) {
+		if c.Method == "subscriptions/listen" {
+			stream(t, w, ": open\n\n")
+			close(listening)
+			<-r.Context().Done()
+
+			return
+		}
+
+		<-release
+		respond(t, w, c.ID, `{}`)
+	})
+	r := startWith(t, f, staticToken("tok"), func(cfg *mcpbridge.Config) { cfg.ShutdownGrace = time.Minute })
+
+	r.send(`{"jsonrpc":"2.0","id":1,"method":"subscriptions/listen","params":{` + modernMeta + `}}`)
+	<-listening
+	r.send(`{"jsonrpc":"2.0","id":2,"method":"tools/call","params":{"name":"x",` + modernMeta + `}}`)
+
+	if err := r.stdin.Close(); err != nil {
+		t.Fatal(err)
+	}
+
+	close(release)
+
+	if line := r.recv(); line != `{"jsonrpc":"2.0","id":2,"result":{}}` {
+		t.Fatalf("answer after the input ended = %q", line)
+	}
+
+	if err := r.wait(); err != nil {
+		t.Fatalf("Serve = %v", err)
+	}
+}
+
+// TestInputEndGraceCancelsCalls: a call still running when the grace after the input's end
+// is over is cancelled, and Serve returns.
+func TestInputEndGraceCancelsCalls(t *testing.T) {
+	t.Parallel()
+
+	cancelled := make(chan struct{})
+	f := newFake(t, func(_ http.ResponseWriter, r *http.Request, _ call) {
+		<-r.Context().Done()
+		close(cancelled)
+	})
+	r := startWith(t, f, staticToken("tok"), func(cfg *mcpbridge.Config) {
+		cfg.ShutdownGrace = 50 * time.Millisecond
+	})
+
+	r.send(`{"jsonrpc":"2.0","id":1,"method":"tools/call","params":{"name":"stuck"}}`)
+
+	select {
+	case <-f.requests:
+	case <-time.After(waitLimit):
+		t.Fatal("the call did not reach hepos")
+	}
+
+	if err := r.finish(); err != nil {
+		t.Fatalf("Serve = %v", err)
+	}
+
+	select {
+	case <-cancelled:
+	case <-time.After(waitLimit):
+		t.Fatal("the call was not cancelled")
 	}
 }

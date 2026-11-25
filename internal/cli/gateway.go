@@ -263,8 +263,23 @@ func (flags installFlags) check() error {
 	return nil
 }
 
+// checkKeyStdin refuses --key-stdin when stdin is a terminal: a key typed
+// there echoes, and prompt answers would share its lines.
+func (flags installFlags) checkKeyStdin(env *Env) error {
+	if flags.keyStdin && env.Terminal != nil && env.Terminal(env.Stdin) {
+		return exit.New(exit.Usage, "--key-stdin reads a piped key (hep install ... --key-stdin < key.txt); "+
+			"in a terminal leave it out and paste the key at the no-echo prompt")
+	}
+
+	return nil
+}
+
 func runInstall(ctx context.Context, env *Env, cmd *cobra.Command, flags installFlags) error {
 	if err := flags.check(); err != nil {
+		return err
+	}
+
+	if err := flags.checkKeyStdin(env); err != nil {
 		return err
 	}
 

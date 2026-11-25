@@ -94,6 +94,12 @@ func setSessionHeaders(header http.Header, session, version string) {
 func (b *bridge) forward(ctx context.Context, msg *message) bool {
 	version := b.versionOf(msg)
 	session := b.currentSession()
+	modern := version >= standardHeadersVersion
+
+	var params [][2]string
+	if modern {
+		params = b.paramHeaders(msg)
+	}
 
 	resp, err := b.send(ctx, func(ctx context.Context) (*http.Request, error) {
 		req, err := http.NewRequestWithContext(ctx, http.MethodPost, b.cfg.Endpoint, bytes.NewReader(msg.raw))
@@ -105,12 +111,16 @@ func (b *bridge) forward(ctx context.Context, msg *message) bool {
 		req.Header.Set("Accept", mediaJSON+", "+mediaSSE)
 		setSessionHeaders(req.Header, session, version)
 
-		// As the MCP go-sdk's setStandardHeaders: requests and notifications only.
-		if version >= standardHeadersVersion && msg.method != "" {
+		// The request metadata headers: requests and notifications only.
+		if modern && msg.method != "" {
 			req.Header.Set(headerMethod, msg.method)
 
 			if msg.name != "" {
-				req.Header.Set(headerName, msg.name)
+				req.Header.Set(headerName, encodeHeaderValue(msg.name))
+			}
+
+			for _, param := range params {
+				req.Header.Set(param[0], param[1])
 			}
 		}
 
@@ -185,8 +195,15 @@ func (m *message) logName() string {
 // fail answers every request in msg with a JSON-RPC error; other messages get nothing.
 func (b *bridge) fail(ctx context.Context, msg *message, code int, text string) {
 	if msg.request() {
-		b.emit(ctx, errorLines(msg, code, text))
+		b.answer(ctx, msg, errorLines(msg, code, text))
 	}
+}
+
+// answer writes the final line for msg, retiring its request first so a cancellation that
+// arrives after it cancels nothing.
+func (b *bridge) answer(ctx context.Context, msg *message, line []byte) {
+	b.retire(msg)
+	b.emit(ctx, line)
 }
 
 // relayAnswer relays a 2xx answer to msg: nothing, one JSON body or an event stream.
@@ -205,14 +222,20 @@ func (b *bridge) relayAnswer(ctx context.Context, msg *message, resp *http.Respo
 		switch {
 		case ctx.Err() != nil:
 		case errors.Is(err, errEventTooLarge):
+			// Not read further: what is left of it is dropped with the connection.
+			closeBody(resp.Body)
 			b.logf("hep mcp: %s: dropped a hepos answer over the size limit", msg.logName())
 			b.fail(ctx, msg, codeUpstream, msgAnswerTooLarge)
 		case err != nil:
 			b.logf("hep mcp: %s: reading the hepos answer failed", msg.logName())
 			b.fail(ctx, msg, codeUpstream, msgUnreachable)
 		case len(bytes.TrimSpace(body)) > 0:
-			b.observe(msg, body)
-			b.emit(ctx, outputLine(body))
+			answered, data := b.observe(msg, body)
+			if answered {
+				b.answer(ctx, msg, outputLine(data))
+			} else {
+				b.emit(ctx, outputLine(data))
+			}
 		}
 	default:
 		// An empty answer of any type is an acceptance.
@@ -225,41 +248,54 @@ func (b *bridge) relayAnswer(ctx context.Context, msg *message, resp *http.Respo
 	}
 }
 
-// observe reports whether data answers msg, and records the protocol version an initialize
-// answer negotiated before the harness can send its next message.
-func (b *bridge) observe(msg *message, data []byte) bool {
+// observe reports whether data answers msg, and returns it as the harness gets it: a
+// tools/list answer of protocol 2026-07-28 or later teaches the bridge the tools'
+// x-mcp-header arguments and loses the tools whose annotations are invalid. It records the
+// protocol version an initialize answer negotiated before the harness can send its next
+// message.
+func (b *bridge) observe(msg *message, data []byte) (bool, []byte) {
 	ok, version := answers(msg, data)
 	if version != "" {
 		b.version.Store(&version)
 	}
 
-	return ok
+	if ok && msg.method == "tools/list" && b.versionOf(msg) >= standardHeadersVersion {
+		data = b.learnTools(data)
+	}
+
+	return ok, data
 }
 
 // relayStream relays the events answering msg. A stream that ends before the answer resumes
-// from its last event id when the server gave one; otherwise the request gets an error.
-func (b *bridge) relayStream(ctx context.Context, msg *message, body io.Reader) {
-	var state streamState
+// from its last event id when the server gave one; otherwise the request gets an error. A
+// stream refused for its size is closed at once and not resumed.
+func (b *bridge) relayStream(ctx context.Context, msg *message, body io.ReadCloser) {
+	state := streamState{mem: b.mem}
+	defer state.release()
 
-	answered := b.relayEvents(ctx, msg, body, &state)
+	answered, refused := b.relayEvents(ctx, msg, body, &state)
 	if answered || len(msg.id) == 0 {
 		return
 	}
 
-	for attempt := 0; !answered && state.lastEventID != "" && attempt < resumeAttempts; attempt++ {
+	for attempt := 0; !answered && !refused && state.lastEventID != "" && attempt < resumeAttempts; attempt++ {
 		if !wait(ctx, retryDelay(&state, firstRetry)) {
 			return
 		}
 
 		var again bool
 
-		answered, again = b.resume(ctx, msg, &state)
+		answered, again, refused = b.resume(ctx, msg, &state)
 		if !again {
 			break
 		}
 	}
 
-	if !answered && ctx.Err() == nil {
+	switch {
+	case answered || ctx.Err() != nil:
+	case refused:
+		b.fail(ctx, msg, codeUpstream, msgAnswerTooLarge)
+	default:
 		b.logf("hep mcp: %s: hepos closed the stream before it answered", msg.logName())
 		b.fail(ctx, msg, codeUpstream, msgStreamClosed)
 	}
@@ -267,56 +303,71 @@ func (b *bridge) relayStream(ctx context.Context, msg *message, body io.Reader) 
 
 // resume reopens msg's stream with GET and Last-Event-ID. again reports whether another try
 // could help.
-func (b *bridge) resume(ctx context.Context, msg *message, state *streamState) (answered, again bool) {
+func (b *bridge) resume(ctx context.Context, msg *message, state *streamState) (answered, again, refused bool) {
 	session := b.currentSession()
 
 	resp, err := b.send(ctx, b.getRequest(session, state.lastEventID, b.versionOf(msg)))
 	if err != nil {
-		return false, ctx.Err() == nil && !errors.Is(err, errNoCredential)
+		return false, ctx.Err() == nil && !errors.Is(err, errNoCredential), false
 	}
 
 	defer drain(resp)
 
 	if b.expired(ctx, msg, resp.StatusCode, session) {
 		// Answered: the request has its error.
-		return true, false
+		return true, false, false
 	}
 
 	if resp.StatusCode != http.StatusOK || mediaType(resp) != mediaSSE {
-		return false, resp.StatusCode >= http.StatusInternalServerError
+		return false, resp.StatusCode >= http.StatusInternalServerError, false
 	}
 
-	return b.relayEvents(ctx, msg, resp.Body, state), true
+	answered, refused = b.relayEvents(ctx, msg, resp.Body, state)
+
+	return answered, !refused, refused
 }
 
 // relayEvents writes each message event of body as a line until the stream ends, and
-// reports whether one of them answered msg (nil for the standalone stream).
-func (b *bridge) relayEvents(ctx context.Context, msg *message, body io.Reader, state *streamState) bool {
-	events := newSSEReader(body, state, b.mem)
+// reports whether one of them answered msg (nil for the standalone stream), and whether the
+// stream was refused for an event over the size limit: its body is closed then, unread.
+func (b *bridge) relayEvents(
+	ctx context.Context,
+	msg *message,
+	body io.ReadCloser,
+	state *streamState,
+) (answered, refused bool) {
+	events := newSSEReader(body, state)
 	defer events.close()
-
-	answered := false
 
 	for {
 		data, err := events.next()
 		if err != nil {
 			if errors.Is(err, errEventTooLarge) {
+				closeBody(body)
+
 				name := "standalone stream"
 				if msg != nil {
 					name = msg.logName()
 				}
 
 				b.logf("hep mcp: %s: dropped a hepos stream with an event over the size limit", name)
+
+				return answered, true
 			}
 
-			return answered
+			return answered, false
 		}
 
-		if b.observe(msg, data) {
+		ok, line := b.observe(msg, data)
+		if ok {
 			answered = true
+
+			b.answer(ctx, msg, outputLine(line))
+
+			continue
 		}
 
-		b.emit(ctx, outputLine(data))
+		b.emit(ctx, outputLine(line))
 	}
 }
 
@@ -341,7 +392,7 @@ func (b *bridge) getRequest(session, lastEventID, version string) requestBuilder
 }
 
 // maybeListen opens the standalone GET stream once a session of a protocol before
-// standardHeadersVersion is initialized.
+// standardHeadersVersion is initialized. It lasts until the harness's input ends.
 func (b *bridge) maybeListen(ctx context.Context) {
 	version := b.negotiated()
 	if version == "" || version >= standardHeadersVersion || b.currentSession() == "" ||
@@ -349,13 +400,20 @@ func (b *bridge) maybeListen(ctx context.Context) {
 		return
 	}
 
-	b.wg.Go(func() { b.listen(ctx) })
+	ctx, stop := b.untilInputEnds(ctx)
+
+	b.wg.Go(func() {
+		defer stop()
+
+		b.listen(ctx)
+	})
 }
 
 // listen relays the standalone stream's server messages, reconnecting with backoff when it
 // drops, until ctx is done. A server without the stream (405, or any 4xx) is left alone.
 func (b *bridge) listen(ctx context.Context) {
-	var state streamState
+	state := streamState{mem: b.mem}
+	defer state.release()
 
 	backoff := firstRetry
 
@@ -465,6 +523,15 @@ func wait(ctx context.Context, d time.Duration) bool {
 		return true
 	case <-ctx.Done():
 		return false
+	}
+}
+
+// closeBody closes a body the bridge refused without reading the rest: the connection goes
+// with it, which is cheaper than draining what the bridge would not hold. A drain after it
+// reads nothing.
+func closeBody(body io.Closer) {
+	if err := body.Close(); err != nil {
+		return
 	}
 }
 

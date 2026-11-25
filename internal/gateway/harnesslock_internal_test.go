@@ -5,8 +5,6 @@ import (
 	"os"
 	"path/filepath"
 	"strings"
-	"sync"
-	"sync/atomic"
 	"testing"
 	"time"
 
@@ -122,13 +120,14 @@ func TestClaudeLockHeldRefuses(t *testing.T) { //nolint:paralleltest // Replaces
 	}
 }
 
-// TestClaudeLockStaleIsTaken: an abandoned lock (not refreshed for longer
-// than proper-lockfile's stale time) is removed, as Claude Code does, and
-// hep writes and releases its own.
-func TestClaudeLockStaleIsTaken(t *testing.T) { //nolint:paralleltest // Replaces the lock timing.
+// TestClaudeLockStaleRefuses: a lock nobody refreshes is never broken (hep
+// cannot tell a crashed Claude Code from a stalled one): hep writes nothing
+// and says how to clear it.
+func TestClaudeLockStaleRefuses(t *testing.T) { //nolint:paralleltest // Replaces the lock timing.
 	shortLockWait(t, 100*time.Millisecond)
 
-	file, change := claudeChange(t, `{"numStartups": 1}`)
+	original := `{"numStartups": 1}`
+	file, change := claudeChange(t, original)
 
 	if err := os.Mkdir(file+".lock", 0o700); err != nil {
 		t.Fatal(err)
@@ -139,16 +138,19 @@ func TestClaudeLockStaleIsTaken(t *testing.T) { //nolint:paralleltest // Replace
 		t.Fatal(err)
 	}
 
-	if _, err := applyOne(change, ""); err != nil {
+	_, err := applyOne(change, "")
+	if !errors.Is(err, errHarnessLockStale) || exit.CodeOf(err) != exit.Conflict ||
+		!strings.Contains(err.Error(), file+".lock") || !strings.Contains(err.Error(), "Quit Claude Code") {
 		t.Fatalf("apply over a stale lock = %v", err)
 	}
 
-	if got := readText(t, file); got == `{"numStartups": 1}` {
-		t.Fatal("hep did not write")
+	if got := readText(t, file); got != original {
+		t.Fatalf("hep wrote over a stale lock: %s", got)
 	}
 
-	if _, err := os.Stat(file + ".lock"); !errors.Is(err, os.ErrNotExist) {
-		t.Fatalf("hep left its lock behind: %v", err)
+	info, err := os.Stat(file + ".lock")
+	if err != nil || !info.ModTime().Equal(old) {
+		t.Fatalf("hep touched the stale lock: %v", err)
 	}
 }
 
@@ -230,8 +232,9 @@ func TestClaudeLockFailurePrunesNewDirectories(t *testing.T) { //nolint:parallel
 	}
 }
 
-// TestClaudeLockLostRefuses: a lock taken over before hep writes (its mtime
-// is no longer the one hep set) refuses the write and is not removed.
+// TestClaudeLockLostRefuses: a lock that is no longer the one hep made (its
+// mtime moved) refuses the write right before the rename, leaves no
+// temporary file, and is not removed.
 func TestClaudeLockLostRefuses(t *testing.T) { //nolint:paralleltest // Replaces lockHarness.
 	original := `{"numStartups": 1}`
 	file, change := claudeChange(t, original)
@@ -253,6 +256,33 @@ func TestClaudeLockLostRefuses(t *testing.T) { //nolint:paralleltest // Replaces
 
 	if _, err := os.Stat(file + ".lock"); err != nil {
 		t.Fatalf("hep removed a lock that is no longer its own: %v", err)
+	}
+
+	entries, err := os.ReadDir(filepath.Dir(file))
+	if err != nil || len(entries) != 2 {
+		t.Fatalf("left %d entries beside the file and its lock: %v", len(entries), err)
+	}
+}
+
+// TestWriteFileChecksBeforeRename: a refusal right before the rename leaves
+// the file as it was and no temporary file.
+func TestWriteFileChecksBeforeRename(t *testing.T) {
+	t.Parallel()
+
+	file := filepath.Join(t.TempDir(), "settings.json")
+	if err := os.WriteFile(file, []byte("{}"), 0o600); err != nil {
+		t.Fatal(err)
+	}
+
+	refused := errors.New("refused")
+
+	if err := writeFile(file, []byte(`{"a":1}`), 0o600, func() error { return refused }); !errors.Is(err, refused) {
+		t.Fatalf("write = %v", err)
+	}
+
+	entries, err := os.ReadDir(filepath.Dir(file))
+	if err != nil || len(entries) != 1 || readText(t, file) != "{}" {
+		t.Fatalf("the refused write changed the directory: %d entries, %v", len(entries), err)
 	}
 }
 
@@ -290,8 +320,24 @@ func TestClaudeLockRefreshed(t *testing.T) { //nolint:paralleltest // Replaces t
 		<-time.After(5 * time.Millisecond)
 	}
 
+	// A check does not stop the refresher: the lock stays fresh through
+	// the write that follows it.
 	if err = lock.check(); err != nil {
 		t.Fatalf("check after refreshes = %v", err)
+	}
+
+	checked := lock.mtime.Load()
+
+	for lock.mtime.Load() == checked && time.Now().Before(deadline) {
+		<-time.After(5 * time.Millisecond)
+	}
+
+	if lock.mtime.Load() == checked {
+		t.Fatal("the refresher stopped at the check")
+	}
+
+	if err = lock.check(); err != nil {
+		t.Fatalf("check while refreshing = %v", err)
 	}
 
 	if info, err = os.Stat(lock.path); err != nil || time.Since(info.ModTime()) > time.Minute {
@@ -307,105 +353,26 @@ func TestClaudeLockRefreshed(t *testing.T) { //nolint:paralleltest // Replaces t
 	}
 }
 
-// TestClaudeStaleLockHasOneBreaker: of several processes breaking one stale
-// lock at once, exactly one moves it; nothing is left aside.
-func TestClaudeStaleLockHasOneBreaker(t *testing.T) {
-	t.Parallel()
+// TestClaudeLockCheckDuringRefreshes: checks racing the refresher never
+// report a lock hep still holds as lost.
+func TestClaudeLockCheckDuringRefreshes(t *testing.T) { //nolint:paralleltest // Replaces the lock timing.
+	harnessLockRefresh = time.Millisecond
 
-	dir := t.TempDir()
-	lock := filepath.Join(dir, ".claude.json.lock")
+	t.Cleanup(func() { harnessLockRefresh = 5 * time.Second })
 
-	if err := os.Mkdir(lock, 0o700); err != nil {
+	lock, err := takeHarnessLock(filepath.Join(t.TempDir(), ".claude.json"))
+	if err != nil || lock == nil {
+		t.Fatalf("take = %v", err)
+	}
+
+	for range 500 {
+		if err = lock.check(); err != nil {
+			t.Fatalf("check while refreshing = %v", err)
+		}
+	}
+
+	if err = lock.release(); err != nil {
 		t.Fatal(err)
-	}
-
-	old := time.Now().Add(-time.Minute)
-	if err := os.Chtimes(lock, old, old); err != nil {
-		t.Fatal(err)
-	}
-
-	stale, err := os.Stat(lock)
-	if err != nil {
-		t.Fatal(err)
-	}
-
-	var (
-		moved atomic.Int64
-		wg    sync.WaitGroup
-	)
-
-	start := make(chan struct{})
-
-	for range 8 {
-		wg.Go(func() {
-			<-start
-
-			ok, err := breakStaleLock(lock, stale)
-			if err != nil {
-				t.Error(err)
-			}
-
-			if ok {
-				moved.Add(1)
-			}
-		})
-	}
-
-	close(start)
-	wg.Wait()
-
-	entries, err := os.ReadDir(dir)
-	if err != nil {
-		t.Fatal(err)
-	}
-
-	if moved.Load() != 1 || len(entries) != 0 {
-		t.Fatalf("moved by %d; left %d entries", moved.Load(), len(entries))
-	}
-}
-
-// TestClaudeStaleBreakRestoresAFreshLock: a breaker whose rename caught a
-// lock taken since its stat puts that lock back, untouched.
-func TestClaudeStaleBreakRestoresAFreshLock(t *testing.T) {
-	t.Parallel()
-
-	lock := filepath.Join(t.TempDir(), ".claude.json.lock")
-
-	if err := os.Mkdir(lock, 0o700); err != nil {
-		t.Fatal(err)
-	}
-
-	stale, err := os.Stat(lock)
-	if err != nil {
-		t.Fatal(err)
-	}
-
-	// The stale lock went and a fresh one took its place.
-	if err = os.Remove(lock); err != nil {
-		t.Fatal(err)
-	}
-
-	if err = os.Mkdir(lock, 0o700); err != nil {
-		t.Fatal(err)
-	}
-
-	fresh := time.Now().Add(time.Second)
-	if err = os.Chtimes(lock, fresh, fresh); err != nil {
-		t.Fatal(err)
-	}
-
-	before, err := os.Stat(lock)
-	if err != nil {
-		t.Fatal(err)
-	}
-
-	if moved, err := breakStaleLock(lock, stale); moved || err != nil {
-		t.Fatalf("break = %v, %v", moved, err)
-	}
-
-	after, err := os.Stat(lock)
-	if err != nil || !os.SameFile(before, after) || !after.ModTime().Equal(before.ModTime()) {
-		t.Fatalf("the fresh lock was not put back as it was: %v", err)
 	}
 }
 

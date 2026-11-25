@@ -142,21 +142,28 @@ func TestEnvReuseReadsTheNewStdin(t *testing.T) {
 	}
 }
 
-// TestInstallKeyStdinAfterPicker: the keys on stdin are read through the
-// picker's buffer, which already holds them when everything arrives
-// together, before any product asks its own questions.
-func TestInstallKeyStdinAfterPicker(t *testing.T) {
+// TestKeyStdinRefusesATerminal: --key-stdin with a terminal on stdin is
+// refused before anything is asked or read: a typed key would echo, and
+// prompt answers would share its lines.
+func TestKeyStdinRefusesATerminal(t *testing.T) {
 	t.Parallel()
 
-	f := newFixture(t)
-	f.terminal = true
+	for _, args := range [][]string{
+		{"install", "--auth", "key", "--key-stdin", "--harness", "omp"},
+		{"install", "gateway", "--auth", "key", "--key-stdin", "--yes", "--harness", "omp"},
+		{"install", "hepm", "--key-stdin", "--yes", "--harness", "omp"},
+	} {
+		f := newFixture(t)
+		f.terminal = true
+		before := f.snapshot()
 
-	// The picker takes the first line, each product's key follows, then the
-	// Gateway's confirmation is declined and hepm's finds no answer.
-	_, stderr, code := f.run("\n"+testKey+"\n"+testKey2+"\nn\n", "install", "--auth", "key", "--key-stdin",
-		"--harness", "omp")
-	if code != 0 || !strings.Contains(stderr, "Write these changes?") || !strings.Contains(stderr, "cancelled") {
-		t.Fatalf("install = %d, %q", code, stderr)
+		_, stderr, code := f.run(testKey+"\n", args...)
+		if code != int(exit.Usage) || !strings.Contains(stderr, "no-echo prompt") ||
+			strings.Contains(stderr, "Set up these") || f.keyStored() {
+			t.Fatalf("%v = %d, %q", args, code, stderr)
+		}
+
+		assertSame(t, before, f.snapshot(), "--key-stdin from a terminal")
 	}
 }
 

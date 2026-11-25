@@ -1,7 +1,6 @@
 package gateway
 
 import (
-	"crypto/rand"
 	"errors"
 	"fmt"
 	"io/fs"
@@ -30,28 +29,36 @@ var (
 var errHarnessLocked = exit.New(exit.Conflict,
 	"Claude Code kept its configuration locked; nothing was written to it. Re-run the command")
 
-// errHarnessLockLost is hep's lock taken over (as stale) before hep wrote.
+// errHarnessLockStale is a lock nobody refreshes: hep never breaks it, as
+// it cannot tell a crashed holder from a stalled one.
+var errHarnessLockStale = exit.New(exit.Conflict,
+	"Claude Code's configuration lock has not been refreshed for 10 s; nothing was written. Quit Claude Code, "+
+		"remove that empty .lock directory, and re-run the command")
+
+// errHarnessLockLost is hep's lock changed by someone else before hep wrote.
 var errHarnessLockLost = exit.New(exit.Conflict,
-	"Claude Code took over its configuration lock from hep; nothing was written to it. Re-run the command")
+	"Claude Code's configuration lock was taken from hep; nothing was written to it. Re-run the command")
 
 // errLockRelease is a change that landed, but whose harness lock hep could
 // not remove: the write counts, and the error says what is left behind.
 var errLockRelease = errors.New("the change was written, but releasing Claude Code's lock failed")
 
 // harnessLock is a held lock directory: the one hep created, known by its
-// identity and the mtime hep last gave it.
+// identity and the mtime hep last gave it. The refresher renews the mtime
+// until release; seq is odd while it does, so a check never compares a
+// half-done refresh.
 type harnessLock struct {
 	created fs.FileInfo
 	stop    chan struct{}
 	done    chan struct{}
 	path    string
 	mtime   atomic.Int64 // UnixNano of the mtime hep last set
-	stopped atomic.Bool
+	seq     atomic.Uint64
 }
 
 // takeHarnessLock takes the lock a harness writes path under, if it has
-// one (nil otherwise); path's directory must exist. A lock not refreshed
-// for harnessLockStale is taken over, as proper-lockfile does.
+// one (nil otherwise); path's directory must exist. A held lock is waited
+// for; a stale one is refused, never broken.
 func takeHarnessLock(path string) (*harnessLock, error) {
 	if filepath.Base(path) != ".claude.json" {
 		return nil, nil
@@ -71,11 +78,7 @@ func takeHarnessLock(path string) (*harnessLock, error) {
 		}
 
 		if info, statErr := os.Stat(lock); statErr == nil && time.Since(info.ModTime()) > harnessLockStale {
-			if _, err = breakStaleLock(lock, info); err != nil {
-				return nil, err
-			}
-
-			continue
+			return nil, fmt.Errorf("%s: %w", lock, errHarnessLockStale)
 		}
 
 		if time.Now().After(deadline) {
@@ -86,34 +89,8 @@ func takeHarnessLock(path string) (*harnessLock, error) {
 	}
 }
 
-// breakStaleLock moves the stale lock (as stat found it) aside under a name
-// only this process knows, then removes it; moved reports that this call did.
-// Of several processes breaking it at once only one rename succeeds; the
-// others find it gone and race for a new lock. One whose rename caught a
-// fresh lock instead (taken between its stat and its rename) puts it back.
-func breakStaleLock(lock string, stale fs.FileInfo) (moved bool, err error) {
-	aside := lock + ".stale-" + rand.Text()
-
-	if err = os.Rename(lock, aside); err != nil {
-		if errors.Is(err, fs.ErrNotExist) {
-			return false, nil
-		}
-
-		return false, err
-	}
-
-	if info, statErr := os.Stat(aside); statErr == nil &&
-		(!os.SameFile(info, stale) || !info.ModTime().Equal(stale.ModTime())) {
-		if _, statErr = os.Lstat(lock); errors.Is(statErr, fs.ErrNotExist) && os.Rename(aside, lock) == nil {
-			return false, nil
-		}
-	}
-
-	return true, os.RemoveAll(aside)
-}
-
 // holdHarnessLock records the lock directory hep just created and keeps it
-// fresh until it is checked or released.
+// fresh until it is released.
 func holdHarnessLock(lock string) (*harnessLock, error) {
 	info, err := os.Stat(lock)
 	if err != nil {
@@ -143,68 +120,75 @@ func (l *harnessLock) refresh() {
 		case <-l.stop:
 			return
 		case <-ticker.C:
-			if !l.owned() {
+			if !l.owned() || !l.touch() {
 				return
 			}
-
-			now := time.Now()
-			if os.Chtimes(l.path, now, now) != nil {
-				return
-			}
-
-			info, err := os.Stat(l.path)
-			if err != nil {
-				return
-			}
-
-			l.mtime.Store(info.ModTime().UnixNano())
 		}
 	}
 }
 
-// owned reports whether the lock directory is still the one hep created,
-// with the mtime hep last gave it.
-func (l *harnessLock) owned() bool {
-	info, err := os.Stat(l.path)
+// touch sets the lock's mtime to now and records it, inside an odd seq.
+func (l *harnessLock) touch() bool {
+	l.seq.Add(1)
+	defer l.seq.Add(1)
 
-	return err == nil && os.SameFile(info, l.created) && info.ModTime().UnixNano() == l.mtime.Load()
-}
-
-// stopRefresh ends the refresher and waits for it, so the mtime no longer
-// changes under a check.
-func (l *harnessLock) stopRefresh() {
-	if l.stopped.CompareAndSwap(false, true) {
-		close(l.stop)
+	now := time.Now()
+	if os.Chtimes(l.path, now, now) != nil {
+		return false
 	}
 
-	<-l.done
+	info, err := os.Stat(l.path)
+	if err != nil {
+		return false
+	}
+
+	l.mtime.Store(info.ModTime().UnixNano())
+
+	return true
 }
 
-// check confirms, right before the write, that hep still holds the lock.
-// The refresher stops first: what follows is one quick write and the
-// release.
+// owned reports whether the lock directory is still the one hep created,
+// with the mtime hep last gave it. A check that overlaps a refresh is
+// repeated; one that never settles counts as lost.
+func (l *harnessLock) owned() bool {
+	for range 1000 {
+		before := l.seq.Load()
+		if before%2 == 1 {
+			<-time.After(time.Millisecond)
+
+			continue
+		}
+
+		info, err := os.Stat(l.path)
+		ok := err == nil && os.SameFile(info, l.created) && info.ModTime().UnixNano() == l.mtime.Load()
+
+		if l.seq.Load() == before {
+			return ok
+		}
+	}
+
+	return false
+}
+
+// check confirms that hep still holds the lock; the caller writes right
+// after it.
 func (l *harnessLock) check() error {
-	if l == nil {
+	if l == nil || l.owned() {
 		return nil
 	}
 
-	l.stopRefresh()
-
-	if !l.owned() {
-		return errHarnessLockLost
-	}
-
-	return nil
+	return errHarnessLockLost
 }
 
-// release removes the lock if it is still hep's; one taken over is
-// someone else's now and stays.
+// release ends the refresher and removes the lock if it is still hep's; one
+// taken by someone else is theirs and stays.
 func (l *harnessLock) release() error {
 	if l == nil {
 		return nil
 	}
 
-	l.stopRefresh()
+	close(l.stop)
+	<-l.done
 
 	if !l.owned() {
 		return nil

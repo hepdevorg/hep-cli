@@ -201,6 +201,10 @@ func (p mcpProduct) installCommand(env *Env) *cobra.Command {
 }
 
 func (p mcpProduct) install(ctx context.Context, env *Env, cmd *cobra.Command, flags installFlags) error {
+	if err := flags.checkKeyStdin(env); err != nil {
+		return err
+	}
+
 	run, err := p.newRun(env, cmd, flags.envName)
 	if err != nil {
 		return err

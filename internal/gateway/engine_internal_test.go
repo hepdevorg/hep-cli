@@ -497,7 +497,7 @@ func TestBackupNameEncodesPath(t *testing.T) {
 	}
 }
 
-// TestOldManifestIsReset: a manifest of another version is not read: hep
+// TestOldManifestIsReset: a manifest of an earlier version is not read: hep
 // starts from an empty one, flags it as discarded when it held installs, and
 // a save replaces it.
 func TestOldManifestIsReset(t *testing.T) {
@@ -510,7 +510,6 @@ func TestOldManifestIsReset(t *testing.T) {
 		{"version 1", `{"version":1,"installs":{"qa/omp":` + manifestRecord + `}}}`, true},
 		{"no version", `{"installs":{"gateway/qa/omp":` + manifestRecord + `,"product":"gateway"}}}`, true},
 		{"version 2", `{"version":2,"installs":{"gateway/qa/omp":` + manifestRecord + `,"product":"gateway"}}}`, true},
-		{"newer version", `{"version":4,"installs":{"x":1}}`, true},
 		{"version 2 without installs", `{"version":2,"installs":{}}`, false},
 		{"unreadable installs", `{"version":2,"installs":[1]}`, true},
 	} {
@@ -533,6 +532,23 @@ func TestOldManifestIsReset(t *testing.T) {
 		if _, err = os.Stat(manifestPath(dir)); !errors.Is(err, fs.ErrNotExist) {
 			t.Fatalf("%s: saving the reset manifest left the old one (%v)", tc.name, err)
 		}
+	}
+}
+
+// TestNewerManifestIsRefused: a manifest a newer hep wrote is never set
+// aside or replaced; the command stops and asks for an upgrade.
+func TestNewerManifestIsRefused(t *testing.T) {
+	t.Parallel()
+
+	body := `{"version":` + strconv.Itoa(manifestVersion+1) + `,"installs":{"x":1}}`
+	dir := writeManifest(t, body)
+
+	if _, err := loadManifest(dir); err == nil || !strings.Contains(err.Error(), "upgrade hep") {
+		t.Fatalf("load = %v", err)
+	}
+
+	if got, err := os.ReadFile(manifestPath(dir)); err != nil || string(got) != body {
+		t.Fatalf("the newer manifest changed: %v", err)
 	}
 }
 
