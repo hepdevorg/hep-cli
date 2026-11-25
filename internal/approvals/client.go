@@ -241,6 +241,23 @@ func (c *Client) PutBlob(ctx context.Context, sha256Hex, media string, size int6
 		nil)
 }
 
+// Workspace is GET /v1/workspace: the workspace the key belongs to.
+func (c *Client) Workspace(ctx context.Context) (string, error) {
+	var w struct {
+		ID string `json:"workspace_id"`
+	}
+
+	if err := c.call(ctx, requestTimeout, http.MethodGet, "/workspace", nil, nil, 0, "", &w); err != nil {
+		return "", err
+	}
+
+	if !manifest.IsUUID(w.ID) {
+		return "", errors.New("hepos Approvals named no workspace for this key")
+	}
+
+	return w.ID, nil
+}
+
 // Proposal is GET /v1/proposals/{id}.
 func (c *Client) Proposal(ctx context.Context, id string) (Proposal, error) {
 	var p Proposal
