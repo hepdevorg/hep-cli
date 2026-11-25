@@ -714,6 +714,10 @@ func codexSignIn(in PlanInput, provider map[string]any) error {
 // codexFileStore is the first Codex with gateway_oauth.credentials_store.
 var codexFileStore = Version{0, 167, 0}
 
+// CodexCanStoreInFile reports whether Codex at version can keep its
+// gateway sign-in in a file (gateway_oauth.credentials_store).
+func CodexCanStoreInFile(version Version) bool { return !version.Less(codexFileStore) }
+
 // codexEffectiveCatalog refuses a login-mode Codex plan whose files would
 // still set model_catalog_json once applied (a person's own, one restoring
 // would bring back, or one in the profile file): Codex reads that static

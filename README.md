@@ -71,8 +71,8 @@ file:
   `<gateway>/v1/codex/models` (`model_catalog_url`) and start on its first model; a
   `model_catalog_json` in `config.toml` or the profile would hide that catalog, so login mode
   refuses it. Without an OS credential store, `--allow-file-storage` also lets Codex 0.167 and
-  later keep its sign-in in `$CODEX_HOME/secrets/gateway_oauth.json` (mode 0600); Codex 0.166
-  cannot, and hep refuses it there.
+  later keep its sign-in in `$CODEX_HOME/secrets/gateway_oauth.json` (mode 0600); hep refuses
+  Codex 0.166 there (upgrade it, or use `--auth key`). An old hep's Codex profile keeps its `model`.
 - Claude Code gets the same settings as in key mode; its helper `hep gateway token` prints a
   short-lived access token from hep's sign-in, refreshed when 11 minutes or less remain (the
   10 minutes Claude Code and Codex keep it, plus one).

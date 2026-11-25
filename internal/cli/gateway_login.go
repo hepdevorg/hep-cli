@@ -4,6 +4,7 @@ import (
 	"context"
 	"errors"
 	"fmt"
+	"maps"
 	"path/filepath"
 	"slices"
 	"strings"
@@ -28,6 +29,16 @@ func (r *gatewayRun) installLogin(ctx context.Context, selected []gateway.Detect
 		return d.ID == "codex" && gateway.LoginSignIn(d.ID, d.Version) == gateway.SignInHarness
 	})
 	noKeyring := codexNative && !r.service.Store.KeyringAvailable()
+
+	// Codex keeps its own sign-in in the OS keyring, or (0.167 and later)
+	// a file: refuse an older one without a keyring before anything else.
+	for _, d := range selected {
+		if noKeyring && d.ID == "codex" && !gateway.CodexCanStoreInFile(d.Version) {
+			return exit.New(exit.Blocked, "Codex "+d.Version.String()+" keeps its hepos sign-in only in the OS "+
+				"credential store, which is unavailable; upgrade Codex to 0.167 or later, or install it with --auth key")
+		}
+	}
+
 	request := gateway.InstallRequest{
 		Profile: r.profile, Auth: gateway.AuthLogin, Scope: flags.scope, Harnesses: selected,
 		MakeDefault: flags.makeDefault, Force: flags.force, CodexFileStore: noKeyring && flags.allowFile,
@@ -591,10 +602,18 @@ func (r *gatewayRun) signOutOpenCode(ctx context.Context, install *gateway.Insta
 		return entry
 	}
 
-	// The configuration the install used, whatever the environment says now.
-	root := "OPENCODE_CONFIG_DIR=" + filepath.Dir(filepath.Dir(dir))
+	// The configuration and credential database the install used, whatever
+	// the environment says now.
+	pinned := []string{"OPENCODE_CONFIG_DIR=" + filepath.Dir(filepath.Dir(dir))}
+	for _, name := range slices.Sorted(maps.Keys(install.StoreEnv)) {
+		pinned = append(pinned, name+"="+install.StoreEnv[name])
+	}
 
-	output, err := r.service.Run(ctx, "/usr/bin/env", root, path, "auth", "list", "--standalone", "--format", "json")
+	opencode := func(args ...string) ([]byte, error) {
+		return r.service.Run(ctx, "/usr/bin/env", slices.Concat(pinned, []string{path}, args)...)
+	}
+
+	output, err := opencode("auth", "list", "--standalone", "--format", "json")
 
 	var accounts []openCodeAccount
 	if err != nil || sonic.Unmarshal(output, &accounts) != nil {
@@ -611,8 +630,7 @@ func (r *gatewayRun) signOutOpenCode(ctx context.Context, install *gateway.Insta
 		}
 
 		for _, connection := range account.Connections {
-			if _, err = r.service.Run(ctx, "/usr/bin/env", root, path, "auth", "logout", "--standalone", provider,
-				connection.ID); err != nil {
+			if _, err = opencode("auth", "logout", "--standalone", provider, connection.ID); err != nil {
 				left++
 
 				continue

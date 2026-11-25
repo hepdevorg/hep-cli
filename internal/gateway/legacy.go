@@ -32,15 +32,15 @@ func legacyWholeFile(stale ValueRecord, items []Item, content []byte) bool {
 
 // stripLegacyKeys removes from the old whole-file profile at path the
 // header and the keys hep's old installer wrote, each only while it still
-// holds hep's value (any `model`: hep chose one of the gateway's models);
-// everything else in the file stays.
+// holds hep's value; everything else in the file stays. `model` always
+// stays: Codex's /model writes it too, so it may be the person's choice,
+// and hep stops managing it.
 func stripLegacyKeys(path string, content []byte) ([]byte, error) {
 	provider := strings.TrimSuffix(filepath.Base(path), ".config.toml")
 	ours := map[string]string{
 		"model_provider":     provider,
 		"model_catalog_json": filepath.Join(filepath.Dir(path), provider+".models.json"),
 		"web_search":         "disabled",
-		"model":              "",
 	}
 
 	after := content
@@ -55,7 +55,7 @@ func stripLegacyKeys(path string, content []byte) ([]byte, error) {
 		}
 
 		var got string
-		if !present || sonic.Unmarshal(value, &got) != nil || (want != "" && got != want) {
+		if !present || sonic.Unmarshal(value, &got) != nil || got != want {
 			continue
 		}
 

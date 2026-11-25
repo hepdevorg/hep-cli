@@ -61,3 +61,23 @@ func (s *Service) RevokeFor(ctx context.Context, profile Profile, client, refres
 
 	return s.revoke(ctx, profile, client, refreshToken)
 }
+
+// openCodeEnv is the environment that picks OpenCode's credential database
+// (OPENCODE_DB, else XDG_DATA_HOME), resolved to absolute paths.
+func (s *Service) openCodeEnv() map[string]string {
+	env := map[string]string{}
+
+	if data, err := s.Source.DataHome(); err == nil {
+		env["XDG_DATA_HOME"] = data
+	}
+
+	if db := s.Source.Get("OPENCODE_DB"); db != "" {
+		if !filepath.IsAbs(db) {
+			db = filepath.Join(s.Cwd, db)
+		}
+
+		env["OPENCODE_DB"] = filepath.Clean(db)
+	}
+
+	return env
+}

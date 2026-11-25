@@ -67,6 +67,10 @@ type Install struct {
 	// SignIn is who signs the harness in to hepos in login mode (SignInHep
 	// or SignInHarness); empty in key mode.
 	SignIn string `json:"sign_in,omitempty"`
+	// StoreEnv is the environment that located the harness's own stores at
+	// install (OpenCode's credential database), so signing out later
+	// reaches the same ones.
+	StoreEnv map[string]string `json:"store_env,omitempty"`
 	// stuck are this install's pending writes the last load could not
 	// settle.
 	stuck []string

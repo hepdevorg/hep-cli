@@ -1,7 +1,6 @@
 package cli_test
 
 import (
-	"os"
 	"strings"
 	"testing"
 
@@ -184,18 +183,14 @@ func TestGatewayOpenCodeLogoutInstalledRoot(t *testing.T) {
 }
 
 // TestGatewayKeyDeletedOnlyWhenDeleted: --json says key_deleted only when
-// the key is gone.
+// the key is gone (here the OS credential store refuses the deletion; no
+// file permissions involved, so it holds for root too).
 func TestGatewayKeyDeletedOnlyWhenDeleted(t *testing.T) {
 	t.Parallel()
 
 	f := newFixture(t)
-	f.keyringDown = true
-	f.mustRun(testKey, "gateway", "install", "--auth", "key", "--yes", "--key-stdin", "--allow-file-storage",
-		"--harness", "omp")
-
-	credentialsDir := f.path(".config/hep/credentials")
-	f.chmod(credentialsDir, 0o500)
-	t.Cleanup(func() { f.chmod(credentialsDir, 0o700) })
+	f.mustRun(testKey, "gateway", "install", "--auth", "key", "--yes", "--key-stdin", "--harness", "omp")
+	f.deleteFails = true
 
 	stdout, _, code := f.run("", "gateway", "uninstall", "--yes", "--logout", "--json")
 
@@ -205,11 +200,76 @@ func TestGatewayKeyDeletedOnlyWhenDeleted(t *testing.T) {
 		} `json:"logout"`
 	}
 
-	if code == 0 || sonic.Unmarshal([]byte(stdout), &report) != nil || report.Logout.KeyDeleted {
+	if code == 0 || sonic.Unmarshal([]byte(stdout), &report) != nil || report.Logout.KeyDeleted ||
+		f.storedKey() != testKey {
 		t.Fatalf("a failed key deletion = %d, %q", code, stdout)
 	}
+}
 
-	if _, err := os.Stat(f.path(".config/hep/credentials/gateway-qa.secret")); err != nil {
-		t.Fatalf("the key file went: %v", err)
+// Review round 3 of PR #29, and hep-cli#33.
+
+// TestGatewayLegacyProfileKeepsModel: the migration never removes `model`,
+// whether the person changed it (Codex /model) or it is still hep's.
+func TestGatewayLegacyProfileKeepsModel(t *testing.T) {
+	t.Parallel()
+
+	for _, model := range []string{"claude-opus-5.5", "gpt-from-slash-model"} {
+		f := newFixture(t)
+		f.mustRun(testKey, "gateway", "install", "--auth", "key", "--yes", "--key-stdin", "--harness", "codex")
+
+		profile := ".codex/hep-qa.config.toml"
+		legacy := "# Written by `hep gateway install`; `codex --profile hep-qa` selects hepos Gateway (QA).\n" +
+			"model_provider = \"hep-qa\"\nmodel = \"claude-opus-5.5\"\nweb_search = \"disabled\"\n"
+		f.write(profile, strings.Replace(legacy, "claude-opus-5.5", model, 1)+"\n[tui]\nx = true\n")
+
+		f.editManifest(func(manifest *gateway.Manifest) {
+			record := manifest.Installs["qa/codex"].Files[f.path(profile)]
+			record.Values = []gateway.ValueRecord{{Kind: gateway.KindFile, Hash: sha(legacy)}}
+			record.Written = sha(legacy)
+		})
+
+		f.mustRun("", "gateway", "install", "--yes", "--harness", "codex")
+
+		if got := f.read(profile); !strings.Contains(got, `model = "`+model+`"`) {
+			t.Fatalf("the migration removed model %q:\n%s", model, got)
+		}
+	}
+}
+
+// TestGatewayOpenCodeLogoutInstalledDatabase: OpenCode's sign-out uses the
+// credential database the install saw (OPENCODE_DB, XDG_DATA_HOME), not
+// the environment's at uninstall.
+func TestGatewayOpenCodeLogoutInstalledDatabase(t *testing.T) {
+	t.Parallel()
+
+	f := newFixture(t)
+	f.env = config.Source{"XDG_DATA_HOME": f.path("data-a"), "OPENCODE_DB": f.path("data-a/oc.db")}
+	f.mustRun("", "gateway", "install", "--yes", "--harness", "opencode")
+
+	f.openCodeAuth = `[{"id":"hep-qa","connections":[{"type":"credential","id":"cred_1"}]}]`
+	f.env = config.Source{"XDG_DATA_HOME": f.path("data-b"), "OPENCODE_DB": f.path("data-b/oc.db")}
+	f.mustRun("", "gateway", "uninstall", "--yes", "--logout")
+
+	for _, command := range []string{"auth list", "auth logout --standalone hep-qa cred_1"} {
+		if !f.ranMatching("XDG_DATA_HOME="+f.path("data-a")+" ", "OPENCODE_DB="+f.path("data-a/oc.db")+" ",
+			command) {
+			t.Fatalf("OpenCode's %s ran against another database: %q", command, *f.ran)
+		}
+	}
+}
+
+// TestGatewayCodex166WithoutKeyring: Codex 0.166 without an OS keyring is
+// refused up front, with or without --allow-file-storage.
+func TestGatewayCodex166WithoutKeyring(t *testing.T) {
+	t.Parallel()
+
+	f := newFixture(t)
+	f.codexVersion = "codex-cli 0.166.0"
+	f.keyringDown = true
+
+	_, stderr, code := f.run("", "gateway", "install", "--yes", "--harness", "codex")
+	if code != int(exit.Blocked) || !strings.Contains(stderr, "0.167") || !strings.Contains(stderr, "--auth key") ||
+		f.exists(".codex/config.toml") {
+		t.Fatalf("Codex 0.166 without a keyring = %d, %q", code, stderr)
 	}
 }

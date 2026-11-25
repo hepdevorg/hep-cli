@@ -258,6 +258,11 @@ func (s *Service) AccessToken(ctx context.Context, profile Profile) (*Session, e
 		return session, nil
 	}
 
+	// Nothing is rotated yet: an interrupted command stops here.
+	if err = ctx.Err(); err != nil {
+		return nil, err
+	}
+
 	// The issuer may rotate the token: an interrupt waits for it to be
 	// stored (bounded by the signal handling's own limit).
 	release := exit.Hold()

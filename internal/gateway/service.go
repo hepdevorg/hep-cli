@@ -334,6 +334,11 @@ func (s *Service) Apply(plan *InstallPlan) error {
 			install.SignIn = LoginSignIn(harness.ID, harness.Version)
 		}
 
+		install.StoreEnv = nil
+		if plan.Request.Auth == AuthLogin && harness.ID == "opencode" {
+			install.StoreEnv = s.openCodeEnv()
+		}
+
 		manifest.Installs[key] = install
 
 		if err := manifest.applyChanges(s.Dir, install, harness.Changes, now); err != nil {

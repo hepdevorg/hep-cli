@@ -102,6 +102,8 @@ type fixture struct {
 	keyringDown bool
 	// openCodeAuth is what `opencode auth list --format json` prints.
 	openCodeAuth string
+	// deleteFails makes the OS credential store refuse deletions.
+	deleteFails bool
 }
 
 const modelList = `{"data":[
@@ -237,6 +239,10 @@ func (f *fixture) run(stdin string, args ...string) (stdout, stderr string, code
 		ring = downRing{}
 	}
 
+	if f.deleteFails {
+		ring = failDeleteRing{f.ring}
+	}
+
 	env := &cli.Env{
 		Stdin:      in,
 		Stdout:     &out,
@@ -306,6 +312,11 @@ var errNoSecretService = errors.New("no secret service")
 func (downRing) Get(string, string) (string, error) { return "", errNoSecretService }
 func (downRing) Set(string, string, string) error   { return errNoSecretService }
 func (downRing) Delete(string, string) error        { return errNoSecretService }
+
+// failDeleteRing reads and writes, but cannot delete.
+type failDeleteRing struct{ memRing }
+
+func (failDeleteRing) Delete(string, string) error { return errNoSecretService }
 
 // source is the fixture environment plus f.env.
 func (f *fixture) source() config.Source {
