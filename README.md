@@ -239,9 +239,12 @@ with its sandbox (hep refuses to capture as root), a fresh profile and only the 
 needs to start (no `HEP_*` variable). As the review studio:
 
 - pages load only `http`/`https` URLs of `127.0.0.1`, `localhost` or `[::1]`: every other
-  request goes to an unreachable proxy in every frame and popup, and in the captured tab any
-  other request or any redirect fails the capture; WebSockets, workers, service workers,
-  WebRTC and `window.open` are off; `localhost` is captured as `127.0.0.1`;
+  request, in every frame, worker and popup, goes to hep's own proxy, which refuses it, and
+  any such request during a page's load fails the capture; in the captured tab any other
+  request or any redirect fails the capture; WebSockets, workers, service workers, WebRTC and
+  `window.open` are off; `localhost` keeps its host for HTTP and TLS and is reached at
+  `127.0.0.1`, for Chrome and for the build proof;
+- a frame without an HTML document fails the capture;
 - it emulates reduced motion, waits for no request for 500 ms, fonts, images and two animation
   frames, finishes finite animations and cancels infinite ones, hides the caret, settles
   200 ms, and refuses a page that navigated away from its URL before the screenshot.

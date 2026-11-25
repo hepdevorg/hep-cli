@@ -42,7 +42,11 @@ func BuildProof(ctx context.Context, client *http.Client, target *url.URL) (stri
 
 	pinned := *client
 	pinned.CheckRedirect = func(*http.Request, []*http.Request) error { return http.ErrUseLastResponse }
-	pinned.Transport = pinLocalhost(client.Transport)
+
+	transport := pinLocalhost(client.Transport)
+	defer transport.CloseIdleConnections()
+
+	pinned.Transport = transport
 
 	response, err := pinned.Do(request)
 	if err != nil {
@@ -74,7 +78,7 @@ func BuildProof(ctx context.Context, client *http.Client, target *url.URL) (stri
 // pinLocalhost is base (or the default transport) dialing localhost at
 // 127.0.0.1, as Chrome resolves it during a capture, keeping the host for
 // HTTP and TLS.
-func pinLocalhost(base http.RoundTripper) http.RoundTripper {
+func pinLocalhost(base http.RoundTripper) *http.Transport {
 	transport, ok := base.(*http.Transport)
 	if !ok || transport == nil {
 		transport, _ = http.DefaultTransport.(*http.Transport) //nolint:errcheck // the standard library's.

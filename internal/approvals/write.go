@@ -57,7 +57,16 @@ func NewBundleWriter(dir string) (*BundleWriter, error) {
 		return nil, ioError("cannot create the bundle directory's parent", err)
 	}
 
-	stage, err := os.MkdirTemp(filepath.Dir(dir), ".hep-capture-")
+	// The parent is resolved once: the stage and the bundle live at this
+	// real path, which is what git reports (and hep excludes) for them.
+	parent, err := filepath.EvalSymlinks(filepath.Dir(dir))
+	if err != nil {
+		return nil, ioError("cannot resolve the bundle directory's parent", err)
+	}
+
+	dir = filepath.Join(parent, filepath.Base(dir))
+
+	stage, err := os.MkdirTemp(parent, ".hep-capture-")
 	if err != nil {
 		return nil, ioError("cannot create the bundle directory", err)
 	}
@@ -87,6 +96,9 @@ func ioError(what string, err error) error {
 
 // Stage is the private directory the bundle is written in until published.
 func (w *BundleWriter) Stage() string { return w.stage }
+
+// Dir is the bundle's destination, under its parent's real path.
+func (w *BundleWriter) Dir() string { return w.dir }
 
 // Close releases the directory.
 func (w *BundleWriter) Close() error { return w.root.Close() }
@@ -285,6 +297,11 @@ func (w *BundleWriter) Finish(m *manifest.Manifest) (*Bundle, error) {
 
 	b := &Bundle{root: w.root}
 	if err = b.set(raw); err != nil {
+		return nil, err
+	}
+
+	// propose refuses a bundle whose artifacts need two media types.
+	if _, err = b.Media(); err != nil {
 		return nil, err
 	}
 

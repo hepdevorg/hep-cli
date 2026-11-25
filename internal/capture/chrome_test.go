@@ -410,3 +410,19 @@ func TestChromeFinishesAnimationsInFrames(t *testing.T) {
 		t.Errorf("frame pixel r=%#x b=%#x; want the animation's end (blue)", r, b)
 	}
 }
+
+// TestChromeRefusesAFrameItCannotFreeze: a document without a root element
+// cannot have its animations finished, so it is refused, not captured as is.
+func TestChromeRefusesAFrameItCannotFreeze(t *testing.T) {
+	t.Parallel()
+
+	chrome := launch(t)
+	target := serve(t, func(w http.ResponseWriter, _ *http.Request) {
+		html(t, w, `document.documentElement.remove();`)
+	})
+
+	_, err := chrome.Shoot(t.Context(), target, capture.Viewports[0], "light")
+	if !errors.Is(err, capture.ErrRefused) || !strings.Contains(err.Error(), "no HTML document") {
+		t.Fatalf("a page without a root element: %v; want a refusal", err)
+	}
+}

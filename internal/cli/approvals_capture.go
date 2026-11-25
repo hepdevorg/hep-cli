@@ -235,7 +235,8 @@ func runCapture(env *Env, cmd *cobra.Command, envName string, flags captureFlags
 
 	// What was rendered must still be what HEAD holds, served by its build,
 	// up to the moment the bundle is published.
-	err = run.unchanged(ctx, git, head, flags.covered, urls, []string{inside(top, writer.Stage()), inside(top, out)})
+	err = run.unchanged(ctx, git, head, flags.covered, urls,
+		[]string{inside(top, writer.Stage()), inside(top, writer.Dir())})
 	if err != nil {
 		return err
 	}

@@ -2,10 +2,14 @@ package capture
 
 import (
 	"context"
+	"errors"
+	"io"
 	"net"
 	"net/http"
 	"net/http/httptest"
+	"net/url"
 	"os/exec"
+	"strings"
 	"sync/atomic"
 	"testing"
 	"time"
@@ -63,5 +67,60 @@ func TestChromeSendsEveryRemoteRequestToHepsSink(t *testing.T) {
 
 	if chrome.sink.connections.Load() == 0 {
 		t.Error("the request did not reach hep's refusing proxy")
+	}
+}
+
+// TestChromeRefusesACaptureTheSinkSawTrafficDuring: a request that reaches
+// hep's refusing proxy while a page loads (one the tab does not see) refuses
+// the capture rather than taking it without that request.
+func TestChromeRefusesACaptureTheSinkSawTrafficDuring(t *testing.T) {
+	t.Parallel()
+
+	path, err := FindChrome("", exec.LookPath)
+	if err != nil {
+		t.Skip("no Chrome on this machine:", err)
+	}
+
+	chrome, err := Launch(context.Background(), path, ChromeEnv(config.FromEnviron().Get))
+	if err != nil {
+		t.Fatal(err)
+	}
+
+	t.Cleanup(func() {
+		if err := chrome.Close(); err != nil {
+			t.Error(err)
+		}
+	})
+
+	var leak atomic.Bool
+
+	target := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
+		if leak.Load() {
+			conn, err := (&net.Dialer{}).DialContext(r.Context(), "tcp", chrome.sink.listener.Addr().String())
+			if err == nil {
+				_, _ = io.ReadAll(conn) //nolint:errcheck // the sink closes it unanswered.
+				_ = conn.Close()        //nolint:errcheck // closed by the sink.
+			}
+		}
+
+		w.Header().Set("Content-Type", "text/html; charset=utf-8")
+		_, _ = io.WriteString(w, "<!doctype html><p>ok</p>") //nolint:errcheck // the test reads the outcome.
+	}))
+	t.Cleanup(target.Close)
+
+	u, err := url.Parse(target.URL)
+	if err != nil {
+		t.Fatal(err)
+	}
+
+	if _, err = chrome.Shoot(t.Context(), u, Viewports[0], "light"); err != nil {
+		t.Fatalf("a page with no traffic off loopback: %v", err)
+	}
+
+	leak.Store(true)
+
+	if _, err = chrome.Shoot(t.Context(), u, Viewports[0], "light"); !errors.Is(err, ErrRefused) ||
+		!strings.Contains(err.Error(), "off loopback") {
+		t.Fatalf("a capture the sink saw traffic during: %v; want a refusal", err)
 	}
 }

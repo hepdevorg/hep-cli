@@ -451,6 +451,10 @@ func TestApprovalsCaptureMockups(t *testing.T) {
 		"a path with a space":     func(dir string) { f.write(filepath.Join(dir, "my file.css"), "p{}") },
 		"an HTML file over 2 MiB": func(dir string) { f.write(filepath.Join(dir, "index.html"), strings.Repeat("x", 3<<20)) },
 		"a PNG that is not one":   func(dir string) { f.write(filepath.Join(dir, "logo.png"), "not a png") },
+		"the same bytes as two media types": func(dir string) {
+			f.write(filepath.Join(dir, "a.css"), "")
+			f.write(filepath.Join(dir, "a.js"), "")
+		},
 	} {
 		dir := filepath.Join(f.home, "bad", strings.ReplaceAll(name, " ", "-"))
 		if name != "no index.html" {
@@ -548,6 +552,28 @@ func TestApprovalsCaptureIntoTheRepository(t *testing.T) {
 
 	if _, stderr, code := f.run(args...); code != 0 {
 		t.Fatalf("capture into the repository: exit %d, %s", code, stderr)
+	}
+
+	openCaptured(t, filepath.Join(f.repo, "bundle"))
+}
+
+// TestApprovalsCaptureIntoTheRepositoryThroughALink: a bundle written
+// through a symlinked alias of a covered directory is not a change to the
+// code it captures either.
+func TestApprovalsCaptureIntoTheRepositoryThroughALink(t *testing.T) {
+	t.Parallel()
+
+	f := newApprovalsFixture(t)
+	alias := filepath.Join(f.home, "alias")
+
+	if err := os.Symlink(f.repo, alias); err != nil {
+		t.Fatal(err)
+	}
+
+	args, _ := f.captureArgs("--out", filepath.Join(alias, "bundle"))
+
+	if _, stderr, code := f.run(args...); code != 0 {
+		t.Fatalf("capture through a link into the repository: exit %d, %s", code, stderr)
 	}
 
 	openCaptured(t, filepath.Join(f.repo, "bundle"))

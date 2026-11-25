@@ -232,7 +232,20 @@ func (c *Chrome) Shoot(ctx context.Context, target *url.URL, viewport Viewport, 
 		return nil, err
 	}
 
-	return s.load(tab, WithTheme(target, theme))
+	sunk := c.sink.connections.Load()
+
+	shot, err := s.load(tab, WithTheme(target, theme))
+	if err != nil {
+		return nil, err
+	}
+
+	// Chrome itself sends nothing off loopback (browserFlags): whatever
+	// reached the sink came from the page, outside what the tab sees.
+	if c.sink.connections.Load() != sunk {
+		return nil, fmt.Errorf("%w: the page made a request off loopback during the capture", ErrRefused)
+	}
+
+	return shot, nil
 }
 
 // shot follows one page.
@@ -428,10 +441,16 @@ func freezeFrames() chromedp.Action[chromedp.Void] {
 				return err
 			}
 
-			if _, err = cdp.Call(ctx, t, cdpruntime.Evaluate, cdpruntime.EvaluateParams{
+			reply, err := cdp.Call(ctx, t, cdpruntime.Evaluate, cdpruntime.EvaluateParams{
 				Expression: freezeScript, ContextID: world.ExecutionContextID,
-			}); err != nil {
+			})
+			if err != nil {
 				return err
+			}
+
+			if reply.ExceptionDetails != nil {
+				return fmt.Errorf("%w: a frame of the page has no HTML document whose animations a capture can finish",
+					ErrRefused)
 			}
 		}
 
