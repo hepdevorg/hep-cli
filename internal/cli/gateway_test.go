@@ -1669,7 +1669,11 @@ func TestGatewayOpenCodeKeyFileIsCompared(t *testing.T) {
 	}
 }
 
-// lockHeld reports whether a hep command holds the gateway lock.
+// lockHeld reports whether a hep command holds the gateway lock: whether
+// the lock stays taken for lockProbe. A child process another parallel test
+// forks shares this process's open files until it execs, so it can keep a
+// lock hep already released taken for a moment; hep itself holds the lock
+// for as long as the caller is inside it.
 func (f *fixture) lockHeld() bool {
 	f.t.Helper()
 
@@ -1684,17 +1688,27 @@ func (f *fixture) lockHeld() bool {
 		}
 	}()
 
-	err = syscall.Flock(int(file.Fd()), syscall.LOCK_EX|syscall.LOCK_NB)
-	if err == nil {
-		return false
-	}
+	tick := time.NewTicker(5 * time.Millisecond)
+	defer tick.Stop()
 
-	if !errors.Is(err, syscall.EWOULDBLOCK) {
-		f.t.Fatal(err)
-	}
+	for deadline := time.Now().Add(lockProbe); ; <-tick.C {
+		err = syscall.Flock(int(file.Fd()), syscall.LOCK_EX|syscall.LOCK_NB)
+		if err == nil {
+			return false
+		}
 
-	return true
+		if !errors.Is(err, syscall.EWOULDBLOCK) {
+			f.t.Fatal(err)
+		}
+
+		if time.Now().After(deadline) {
+			return true
+		}
+	}
 }
+
+// lockProbe is how long lockHeld waits for the lock before calling it held.
+const lockProbe = 500 * time.Millisecond
 
 // TestGatewayOpenCodeKeySelfHeals: a key change stored in the keyring but
 // not written to OpenCode's key file (the write failed) shows in status and
