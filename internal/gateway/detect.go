@@ -5,12 +5,16 @@ import (
 	"fmt"
 	"os"
 	"os/exec"
+	"os/user"
 	"path/filepath"
 	"regexp"
 	"strconv"
+	"strings"
+	"syscall"
 	"time"
 
 	"github.com/hepdevorg/hep-cli/internal/config"
+	"github.com/hepdevorg/hep-cli/internal/exit"
 )
 
 // Version is a harness's major.minor.patch.
@@ -128,21 +132,138 @@ func LookPath(source config.Source, name string) (string, bool) {
 	return "", false
 }
 
-// HepCommand is how a harness should run this hep: "hep" when that name on
-// PATH is this program, else its absolute path (shell-quoted for helpers
-// that run through a shell).
-func HepCommand(source config.Source, self string) (shell, path string) {
+// HepCommand is how a harness should run this hep: its absolute path, with
+// symlinks resolved (shell-quoted for helpers that run through a shell). It
+// is never the bare name "hep", whose PATH lookup hep cannot vouch for. It
+// refuses (exit Blocked) a program another local user could replace before a
+// harness next runs it, and warns about one a group could (see checkSelf).
+func HepCommand(source config.Source, self string) (shell, path string, warnings []string, err error) {
 	if resolved, err := filepath.EvalSymlinks(self); err == nil {
 		self = resolved
 	}
 
-	if found, ok := LookPath(source, "hep"); ok {
-		if resolved, err := filepath.EvalSymlinks(found); err == nil && resolved == self {
-			return "hep", "hep"
+	if warnings, err = checkSelf(source, self); err != nil {
+		return "", "", nil, err
+	}
+
+	return shellQuote(self), self, warnings, nil
+}
+
+// checkSelf refuses a hep executable (symlinks resolved) that another local
+// user could replace, since every harness keeps running it: a go run build,
+// one under TMPDIR (default /tmp), which is cleaned up; one writable by
+// others or below a directory that is (a shared temporary directory: once a
+// cleaner removes yours, anyone can recreate it); or one where the file or a
+// directory up to / is owned by another user than you or root. Where those
+// are group-writable instead it returns warnings naming the path and group
+// (a Homebrew /usr/local/bin is admin-writable, and admins can sudo anyway).
+func checkSelf(source config.Source, self string) ([]string, error) {
+	refuse := func(reason string) error {
+		return exit.New(exit.Blocked, "hep will not write its path "+self+" into harness settings: "+reason+
+			"; install hep in a directory only you can write (for example ~/.local/bin) and run it from there")
+	}
+
+	if !filepath.IsAbs(self) {
+		return nil, refuse("it is not an absolute path")
+	}
+
+	if inGoBuild(source, self) {
+		return nil, refuse("it is a go run build in the Go build cache")
+	}
+
+	tmp := source.Get("TMPDIR")
+	if tmp == "" {
+		tmp = "/tmp"
+	}
+
+	if within(self, tmp) {
+		return nil, refuse("it is under the temporary directory " + tmp)
+	}
+
+	info, err := os.Lstat(self)
+	if err != nil {
+		return nil, refuse(err.Error())
+	}
+
+	if !info.Mode().IsRegular() {
+		return nil, refuse(self + " is not a regular file")
+	}
+
+	warnings, reason := checkChain(self)
+	if reason != "" {
+		return nil, refuse(reason)
+	}
+
+	return warnings, nil
+}
+
+// checkChain checks path and every directory above it up to / (no symlinks:
+// path is resolved): another owner than you or root, or writable by others,
+// is the reason another user could replace it; group-writable is a warning.
+func checkChain(path string) (warnings []string, reason string) {
+	for ; ; path = filepath.Dir(path) {
+		info, err := os.Lstat(path)
+		if err != nil {
+			return nil, err.Error()
+		}
+
+		stat, ok := info.Sys().(*syscall.Stat_t)
+		if !ok || (int(stat.Uid) != os.Getuid() && stat.Uid != 0) {
+			return nil, path + " is owned by another user"
+		}
+
+		if info.Mode().Perm()&0o002 != 0 {
+			return nil, path + " is writable by others"
+		}
+
+		if info.Mode().Perm()&0o020 != 0 {
+			warnings = append(warnings, path+" is writable by group "+groupName(stat.Gid)+
+				", whose members can replace the hep your harness settings run; install hep in a "+
+				"directory only you can write (for example ~/.local/bin) to avoid that")
+		}
+
+		if path == filepath.Dir(path) {
+			return warnings, ""
+		}
+	}
+}
+
+// groupName is gid's group name, or the number when it has none.
+func groupName(gid uint32) string {
+	id := strconv.FormatUint(uint64(gid), 10)
+	if group, err := user.LookupGroupId(id); err == nil {
+		return group.Name
+	}
+
+	return id
+}
+
+// inGoBuild reports whether path is a go run build: in GOCACHE, or below a
+// directory named like the default cache or a build's work directory
+// (go-build, go-build123…).
+func inGoBuild(source config.Source, path string) bool {
+	if cache := source.Get("GOCACHE"); filepath.IsAbs(cache) && within(path, cache) {
+		return true
+	}
+
+	for _, part := range strings.Split(filepath.Dir(path), string(filepath.Separator)) {
+		if strings.HasPrefix(part, "go-build") {
+			return true
 		}
 	}
 
-	return shellQuote(self), self
+	return false
+}
+
+// within reports whether path is below dir (symlinks in dir resolved).
+func within(path, dir string) bool {
+	if resolved, err := filepath.EvalSymlinks(dir); err == nil {
+		dir = resolved
+	}
+
+	rel, err := filepath.Rel(dir, path)
+
+	return err == nil && rel != ".." && !strings.HasPrefix(rel, ".."+string(filepath.Separator))
 }
 
 var shellSafe = regexp.MustCompile(`^[A-Za-z0-9_./+-]+$`)

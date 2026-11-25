@@ -261,6 +261,10 @@ func runInstall(ctx context.Context, env *Env, cmd *cobra.Command, flags install
 		return err
 	}
 
+	for _, warning := range plan.Warnings {
+		fmt.Fprintln(run.errOut(), "hep: warning: "+warning)
+	}
+
 	if flags.dryRun {
 		return run.printInstallPlan(plan, true)
 	}

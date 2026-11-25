@@ -54,18 +54,26 @@ hep gateway install --env qa --harness omp,claude-code,codex,pi --yes --key-stdi
 ```
 
 The key (`hep-v1-…`, from the console) goes into the credential store; each harness config
-calls `hep gateway token`, so no harness file holds it. OpenCode cannot run a helper, so
-installing it, or changing the key while it is installed, needs `--opencode-key-file` (a
-mode-0600 key file; `hep gateway status` reports when it is out of date). Existing files are
-backed up before the first change into `~/.config/hep/gateway/backups` (mode 0700, never next
-to the file), `--dry-run` prints a redacted diff, and `hep gateway uninstall` restores them
-byte for byte (a backup it could not restore exactly is kept and named). `--scope project`
-(Claude Code) writes only `.claude/settings.local.json` in the project and refuses when it or
-`.claude` is a symlink, or when hep's configuration directory (`XDG_CONFIG_HOME/hep`) resolves
-inside the project's Git worktree. Then pick a gateway model: `hep-qa/<model>` in omp, OpenCode and Pi,
-the plain model ID in Claude Code (`claude --model claude-opus-5.5`), and
-`codex --profile hep-qa` in Codex unless installed with `--make-default`. Minimum versions:
-omp 19, Claude Code 2.1.257, Codex 0.164, OpenCode 2.1, Pi 1.5.2.
+calls `hep gateway token` by hep's absolute path (symlinks resolved), so no harness file holds
+it. That hep must be one no other user can replace: `hep gateway install` refuses (exit 6) a
+`go run` build, one under `TMPDIR` (default `/tmp`), or one where the file or any directory
+above it is writable by others or owned by someone other than you or root. Where one is
+group-writable instead (Homebrew's `/usr/local/bin` on Intel macOS), it installs and warns,
+naming the path and the group. Install hep in a directory only you can write, such as
+`~/.local/bin`. After moving or upgrading hep (a Homebrew upgrade moves its Cellar path),
+re-run `hep gateway install` so the configs name the new path.
+OpenCode cannot run a helper, so installing it, or changing the key while it is installed,
+needs `--opencode-key-file` (a mode-0600 key file; `hep gateway status` reports when it is out
+of date). Existing files are backed up before the first change into
+`~/.config/hep/gateway/backups` (mode 0700, never next to the file), `--dry-run` prints a
+redacted diff, and `hep gateway uninstall` restores them byte for byte (a backup it could not
+restore exactly is kept and named). `--scope project` (Claude Code) writes only
+`.claude/settings.local.json` in the project and refuses when it or `.claude` is a symlink, or
+when hep's configuration directory (`XDG_CONFIG_HOME/hep`) resolves inside the project's Git
+worktree. Then pick a gateway model: `hep-qa/<model>` in omp, OpenCode and Pi, the plain model
+ID in Claude Code (`claude --model claude-opus-5.5`), and `codex --profile hep-qa` in Codex
+unless installed with `--make-default`. Minimum versions: omp 19, Claude Code 2.1.257,
+Codex 0.164, OpenCode 2.1, Pi 1.5.2.
 
 ## Development
 

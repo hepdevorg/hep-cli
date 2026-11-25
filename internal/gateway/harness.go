@@ -133,6 +133,10 @@ func (h Harness) Min(auth string) Version {
 	return h.MinKey
 }
 
+// RunsHep reports whether the harness's configuration runs hep (its key
+// helper); OpenCode reads a key file instead.
+func (h Harness) RunsHep() bool { return h.ID != "opencode" }
+
 // tokenCommand is the shell command a harness runs for its key.
 func tokenCommand(in PlanInput, harness string) string {
 	return in.HepCommand + " gateway token --harness " + harness + " --env " + in.Profile.Name
