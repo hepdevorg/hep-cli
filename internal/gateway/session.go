@@ -224,6 +224,12 @@ func (s *Service) AccessToken(ctx context.Context, profile Profile) (*Session, e
 		return nil, errNotSignedIn(profile)
 	}
 
+	// A sign-in of another issuer is of no use here, fresh or not, and its
+	// refresh token goes to no issuer but its own.
+	if session.Issuer != profile.Issuer {
+		return nil, errOtherIssuer(profile)
+	}
+
 	if session.fresh(s.Now()) {
 		return session, nil
 	}
@@ -244,14 +250,18 @@ func (s *Service) AccessToken(ctx context.Context, profile Profile) (*Session, e
 		return nil, errNotSignedIn(profile)
 	}
 
+	if session.Issuer != profile.Issuer {
+		return nil, errOtherIssuer(profile)
+	}
+
 	if session.fresh(s.Now()) {
 		return session, nil
 	}
 
-	// The refresh token goes only to the issuer that issued it.
-	if session.Issuer != profile.Issuer {
-		return nil, errOtherIssuer(profile)
-	}
+	// The issuer may rotate the token: an interrupt waits for it to be
+	// stored (bounded by the signal handling's own limit).
+	release := exit.Hold()
+	defer release()
 
 	err = s.refreshAndKeep(ctx, profile, session, location == credentials.InFile)
 	if errors.Is(err, errSignedOutMarker) {

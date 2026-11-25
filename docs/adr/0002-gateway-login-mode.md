@@ -46,15 +46,21 @@ tokens, revocation (RFC 7009). People should sign in, not copy keys.
    while more than the helpers' cache time (10 minutes) plus one minute remains.
 
 5. **Logout per harness.** `hep gateway logout` revokes hep's sign-in and deletes it.
-   `uninstall --logout` does that once no remaining install uses hep's sign-in, runs
-   `pi auth logout <provider>` (Pi 1.5.2 removes an extension provider's credentials without
-   loading extensions), and lists the rest with the harness's own way out: `/logout <provider>`
-   inside omp (no command-line logout), `opencode auth logout <provider>` (interactive picker),
-   and Codex's store, which Codex has no command to clear.
+   `uninstall --logout` does that once no remaining install uses hep's sign-in. For Pi it revokes
+   Pi's refresh token at the issuer (as `hepg-pi`, from the recorded agent directory's
+   `auth.json`) and then runs `pi auth logout <provider>` (Pi 1.5.2 removes an extension
+   provider's credentials without loading extensions); when the issuer does not confirm, Pi stays
+   installed so the same command can retry. For OpenCode it removes every stored account of the
+   integration (`opencode auth list --format json`, then `opencode auth logout --standalone`
+   by ID, with the recorded configuration directory) while the plugin is still installed; those
+   tokens stay valid at hepaccount until they expire, or the person ends them in the account
+   console. omp (`/logout <provider>` inside omp, no command-line logout) and Codex (no command
+   to clear its store) are listed with that way out.
 
 ## Consequences
 
 - No configuration file holds a key or a token in login mode; tests grep for both.
 - Codex in login mode lists no models until the gateway serves `/v1/codex/models`.
-- Codex 0.166+ keeps its sign-in in the OS keyring; without one it needs
-  `--allow-file-storage`, which hep then passes on as `credentials_store = "file"`.
+- Codex 0.167+ keeps its sign-in in the OS keyring; without one it needs
+  `--allow-file-storage`, which hep then passes on as `credentials_store = "file"`. Codex 0.166
+  has no `credentials_store`, so hep refuses it without a keyring.

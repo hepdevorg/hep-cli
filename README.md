@@ -68,9 +68,11 @@ file:
 - Codex 0.166 and later sign in natively (`gateway_oauth`, client `hepg-codex`, browser sign-in
   on loopback port 43127). Codex 0.164–0.165 run `hep gateway token` (`auth.command`) on hep's
   sign-in. The install output names the variant. Both read the model list from
-  `<gateway>/v1/codex/models` (`model_catalog_url`) and start on its first model. Without an OS
-  credential store, `--allow-file-storage` also lets Codex keep its sign-in in
-  `$CODEX_HOME/secrets/gateway_oauth.json` (mode 0600).
+  `<gateway>/v1/codex/models` (`model_catalog_url`) and start on its first model; a
+  `model_catalog_json` in `config.toml` or the profile would hide that catalog, so login mode
+  refuses it. Without an OS credential store, `--allow-file-storage` also lets Codex 0.167 and
+  later keep its sign-in in `$CODEX_HOME/secrets/gateway_oauth.json` (mode 0600); Codex 0.166
+  cannot, and hep refuses it there.
 - Claude Code gets the same settings as in key mode; its helper `hep gateway token` prints a
   short-lived access token from hep's sign-in, refreshed when 11 minutes or less remain (the
   10 minutes Claude Code and Codex keep it, plus one).
@@ -79,10 +81,13 @@ Installing Claude Code (or Codex before 0.166) without hep's sign-in runs `hep g
 a terminal, and otherwise installs and says to run it. hep keeps its sign-in in the credential
 store as `gateway-<env>-session` (refresh token, cached access token, who and which workspace).
 `hep gateway logout` revokes it at the issuer and deletes it. `hep gateway uninstall --logout`
-also signs hep out once no remaining install uses its sign-in, runs `pi auth logout <provider>`
-for Pi, and names what is left: `/logout hep-qa` inside omp, `opencode auth logout hep-qa`, and
-Codex's own store, which Codex has no command to clear. Re-installing in the other `--auth` mode
-removes the first mode's values.
+also signs hep out once no remaining install uses its sign-in; revokes Pi's hepos sign-in at the
+issuer and removes it with `pi auth logout <provider>` (a revoke the issuer does not confirm
+keeps Pi installed, to retry); removes every stored OpenCode account of the integration with
+`opencode auth logout` while the plugin is still installed (those tokens stay valid at
+hepaccount until they expire, or end them in the account console); and names what is left:
+`/logout hep-qa` inside omp, and Codex's own store, which Codex has no command to clear.
+Re-installing in the other `--auth` mode removes the first mode's values.
 
 ### hepos Gateway (key mode)
 

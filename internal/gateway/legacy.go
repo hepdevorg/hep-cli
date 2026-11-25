@@ -1,9 +1,10 @@
 package gateway
 
 import (
+	"path/filepath"
 	"strings"
 
-	toml "github.com/pelletier/go-toml/v2"
+	"github.com/bytedance/sonic"
 
 	"github.com/hepdevorg/hep-cli/internal/edit"
 )
@@ -14,7 +15,7 @@ const legacyHeader = "# Written by `hep gateway install`"
 // legacyWholeFile reports a TOML file hep once owned whole (a stale file
 // value of a file hep created), now managed key by key (items), that
 // changed since hep wrote it: Codex writes its own settings into the
-// profile it runs.
+// profile it runs, and a person may add theirs.
 func legacyWholeFile(stale ValueRecord, items []Item, content []byte) bool {
 	if stale.Kind != KindFile || stale.Previous != nil || content == nil || digest(content) == stale.Hash {
 		return false
@@ -29,22 +30,35 @@ func legacyWholeFile(stale ValueRecord, items []Item, content []byte) bool {
 	return strings.HasPrefix(string(content), legacyHeader)
 }
 
-// stripTopLevelKeys removes the header comment and every top-level key
-// (hep's, in its old whole-file profile) and keeps the tables.
-func stripTopLevelKeys(content []byte) ([]byte, error) {
-	var document map[string]any
-	if err := toml.Unmarshal(content, &document); err != nil {
-		return nil, err
+// stripLegacyKeys removes from the old whole-file profile at path the
+// header and the keys hep's old installer wrote, each only while it still
+// holds hep's value (any `model`: hep chose one of the gateway's models);
+// everything else in the file stays.
+func stripLegacyKeys(path string, content []byte) ([]byte, error) {
+	provider := strings.TrimSuffix(filepath.Base(path), ".config.toml")
+	ours := map[string]string{
+		"model_provider":     provider,
+		"model_catalog_json": filepath.Join(filepath.Dir(path), provider+".models.json"),
+		"web_search":         "disabled",
+		"model":              "",
 	}
 
-	after := []byte(strings.Join(strings.SplitAfter(string(content), "\n")[1:], ""))
+	after := content
+	if first, rest, found := strings.Cut(string(content), "\n"); found && strings.HasPrefix(first, legacyHeader) {
+		after = []byte(rest)
+	}
 
-	for key, value := range document {
-		if _, table := value.(map[string]any); table {
+	for key, want := range ours {
+		value, present, err := edit.TOMLGetKey(after, key)
+		if err != nil {
+			return nil, err
+		}
+
+		var got string
+		if !present || sonic.Unmarshal(value, &got) != nil || (want != "" && got != want) {
 			continue
 		}
 
-		var err error
 		if after, err = edit.TOMLDeleteKey(after, key); err != nil {
 			return nil, err
 		}

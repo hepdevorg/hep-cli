@@ -958,7 +958,18 @@ func gatewayUninstallCommand(env *Env) *cobra.Command {
 			// nothing else: what could not be signed out is reported.
 			if forgetKey {
 				logout = &logoutReport{Session: "none"}
-				logoutErrs = append(logoutErrs, run.signOutHarnesses(cmd.Context(), removed, logout))
+
+				keep, err := run.signOutHarnesses(cmd.Context(), removed, logout)
+				logoutErrs = append(logoutErrs, err)
+
+				// A harness whose sign-out failed stays installed and
+				// recorded, so the same command can retry it.
+				plan.Plans = slices.DeleteFunc(plan.Plans, func(p gateway.HarnessPlan) bool {
+					return slices.Contains(keep, p.ID)
+				})
+				removed = slices.DeleteFunc(removed, func(i *gateway.Install) bool {
+					return slices.Contains(keep, i.Harness)
+				})
 			}
 
 			if err = run.service.ApplyUninstall(plan); err != nil {
@@ -979,11 +990,15 @@ func gatewayUninstallCommand(env *Env) *cobra.Command {
 					func(i *gateway.Install) bool { return i.Auth == gateway.AuthKey },
 				)
 
+				deleted := false
+
 				if keyErr == nil || keyInstall {
-					logoutErrs = append(logoutErrs, run.logout())
+					deleteErr := run.logout()
+					deleted = keyErr == nil && deleteErr == nil
+					logoutErrs = append(logoutErrs, deleteErr)
 				}
 
-				logout.KeyDeleted = keyErr == nil
+				logout.KeyDeleted = deleted
 				logoutErrs = append(logoutErrs, run.signOutHep(cmd.Context(), removed, logout))
 			}
 

@@ -100,6 +100,8 @@ type fixture struct {
 	ran *[]string
 	// keyringDown makes the OS credential store unreachable.
 	keyringDown bool
+	// openCodeAuth is what `opencode auth list --format json` prints.
+	openCodeAuth string
 }
 
 const modelList = `{"data":[
@@ -285,7 +287,12 @@ func (f *fixture) runHarness(_ context.Context, path string, args ...string) ([]
 
 		return []byte(versions[name]), nil
 	default:
-		*f.ran = append(*f.ran, strings.Join(append([]string{name}, args...), " "))
+		command := strings.Join(append([]string{name}, args...), " ")
+		*f.ran = append(*f.ran, command)
+
+		if strings.Contains(command, "opencode auth list") {
+			return []byte(f.openCodeAuth), nil
+		}
 
 		return nil, nil
 	}

@@ -608,10 +608,6 @@ func planCodex(in PlanInput) ([]Item, error) {
 	var items []Item
 
 	if in.Auth == AuthLogin {
-		if err := codexLoginCatalog(config, home, in.Profile); err != nil {
-			return nil, err
-		}
-
 		if err := codexSignIn(in, provider); err != nil {
 			return nil, err
 		}
@@ -718,28 +714,52 @@ func codexSignIn(in PlanInput, provider map[string]any) error {
 // codexFileStore is the first Codex with gateway_oauth.credentials_store.
 var codexFileStore = Version{0, 167, 0}
 
-// codexLoginCatalog refuses a top-level model_catalog_json in config.toml
-// that hep did not write: Codex reads it before the provider's
-// model_catalog_url, in every profile, and TOML cannot unset it there.
-func codexLoginCatalog(config, home string, profile Profile) error {
-	content, _, _, err := readFile(config)
-	if err != nil {
-		return err
+// codexEffectiveCatalog refuses a login-mode Codex plan whose files would
+// still set model_catalog_json once applied (a person's own, one restoring
+// would bring back, or one in the profile file): Codex reads that static
+// catalog instead of the provider's model_catalog_url, and TOML cannot
+// unset it in a profile.
+func codexEffectiveCatalog(changes []*Change, items []Item) error {
+	planned := map[string]*Change{}
+	for _, change := range changes {
+		planned[change.Path] = change
 	}
 
-	value, found, err := edit.TOMLGetKey(content, "model_catalog_json")
-	if err != nil {
-		return layoutError(config, err)
+	seen := map[string]bool{}
+
+	for _, item := range items {
+		if item.Kind != KindTOMLKey && item.Kind != KindTOMLTable || seen[item.File] {
+			continue
+		}
+
+		seen[item.File] = true
+
+		var content []byte
+
+		if change, ok := planned[item.File]; ok {
+			if change.Delete {
+				continue
+			}
+
+			content = change.After
+		} else {
+			current, _, _, err := readFile(item.File)
+			if err != nil {
+				return err
+			}
+
+			content = current
+		}
+
+		if _, found, err := edit.TOMLGetKey(content, "model_catalog_json"); err != nil {
+			return layoutError(item.File, err)
+		} else if found {
+			return exit.New(exit.Blocked, item.File+" would set model_catalog_json, which Codex uses instead of "+
+				"the hepos Gateway catalog; remove it (or install Codex with --auth key) and re-run")
+		}
 	}
 
-	var path string
-	if !found || sonic.Unmarshal(value, &path) == nil &&
-		path == filepath.Join(home, profile.Provider+".models.json") {
-		return nil
-	}
-
-	return exit.New(exit.Blocked, config+" sets model_catalog_json, which Codex uses instead of the hepos "+
-		"Gateway catalog in every profile; remove it (or install Codex with --auth key) and re-run")
+	return nil
 }
 
 type codexReasoning struct {

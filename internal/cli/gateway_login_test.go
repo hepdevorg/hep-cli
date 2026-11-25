@@ -1028,6 +1028,7 @@ func TestGatewayUninstallLogoutLogin(t *testing.T) {
 	}
 
 	token := f.issuer.refreshToken()
+	f.openCodeAuth = `[{"id":"hep-qa","connections":[{"type":"credential","id":"cred_1","label":"hepos Gateway (QA)"}]}]`
 	stdout = f.mustRun("", "gateway", "uninstall", "--yes", "--logout")
 
 	if f.session() != "" || f.issuer.revokes.Load() != 2 || f.issuer.revokeForm.Load().Get("token") != token {
@@ -1035,7 +1036,7 @@ func TestGatewayUninstallLogoutLogin(t *testing.T) {
 	}
 
 	// OpenCode signed out through its plugin before it went.
-	if !f.ranMatching("opencode auth logout --standalone hep-qa hepos Gateway (QA)") {
+	if !f.ranMatching("opencode auth logout --standalone hep-qa cred_1") {
 		t.Fatalf("OpenCode was not signed out: %q", *f.ran)
 	}
 

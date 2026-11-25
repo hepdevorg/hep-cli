@@ -267,6 +267,12 @@ func (s *Service) PlanInstall(ctx context.Context, request InstallRequest) (*Ins
 			return nil, err
 		}
 
+		if detected.ID == "codex" && request.Auth == AuthLogin {
+			if err = codexEffectiveCatalog(out.changes, items); err != nil {
+				return nil, err
+			}
+		}
+
 		files := make([]string, 0, len(out.records))
 		for _, value := range items {
 			if !contains(files, value.File) {

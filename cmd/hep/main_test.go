@@ -17,8 +17,11 @@ import (
 const helperEnv = "HEP_TEST_STUCK_PROCESS"
 
 func TestMain(m *testing.M) {
-	if os.Getenv(helperEnv) == "1" { //nolint:forbidigo // the test binary's own re-exec switch.
+	switch os.Getenv(helperEnv) { //nolint:forbidigo // the test binary's own re-exec switch.
+	case "1":
 		stuckProcess()
+	case "held":
+		heldProcess()
 	}
 
 	os.Exit(m.Run())
@@ -33,6 +36,111 @@ func stuckProcess() {
 	}
 
 	select {}
+}
+
+// heldProcess is stuckProcess inside a Hold that never ends (a refresh
+// whose store hangs), with a 1.5 s bound on waiting for it.
+func heldProcess() {
+	holdLimit = 1500 * time.Millisecond
+
+	exit.Hold()
+	stuckProcess()
+}
+
+// startHelper starts the test binary as a helper of kind and waits until it
+// is ready; done closes when it exits, with its exit error in *result.
+func startHelper(t *testing.T, kind string) (command *exec.Cmd, done chan struct{}, result *error) {
+	t.Helper()
+
+	ctx, cancel := context.WithTimeout(context.Background(), 20*time.Second)
+	t.Cleanup(cancel)
+
+	self, err := os.Executable()
+	if err != nil {
+		t.Fatal(err)
+	}
+
+	command = exec.CommandContext(ctx, self, "-test.run=^$") //nolint:gosec // G204: the test binary itself.
+
+	//nolint:forbidigo // the child inherits the test environment.
+	command.Env = append(os.Environ(), helperEnv+"="+kind)
+
+	stdout, err := command.StdoutPipe()
+	if err != nil {
+		t.Fatal(err)
+	}
+
+	if err = command.Start(); err != nil {
+		t.Fatal(err)
+	}
+
+	ready := make([]byte, len("ready\n"))
+	if _, err = stdout.Read(ready); err != nil {
+		t.Fatal(err)
+	}
+
+	done, result = make(chan struct{}), new(error)
+
+	go func() {
+		*result = command.Wait()
+
+		close(done)
+	}()
+
+	return command, done, result
+}
+
+func interrupted(err error) bool {
+	exitErr, ok := errors.AsType[*exec.ExitError](err)
+
+	return ok && exitErr.ExitCode() == int(exit.Interrupted)
+}
+
+// An interrupt waits for a Hold (storing a rotated refresh token) past the
+// usual grace, up to its bound, then exits 130.
+func TestInterruptWaitsForHold(t *testing.T) {
+	t.Parallel()
+
+	command, done, result := startHelper(t, "held")
+	if err := command.Process.Signal(syscall.SIGINT); err != nil {
+		t.Fatal(err)
+	}
+
+	select {
+	case <-done:
+		t.Fatalf("exited inside the hold: %v", *result)
+	case <-time.After(800 * time.Millisecond):
+	}
+
+	<-done
+
+	if !interrupted(*result) {
+		t.Fatalf("held process after SIGINT: %v; want exit %d", *result, exit.Interrupted)
+	}
+}
+
+// A second interrupt exits at once, hold or not.
+func TestSecondInterruptSkipsHold(t *testing.T) {
+	t.Parallel()
+
+	command, done, result := startHelper(t, "held")
+	for range 2 {
+		if err := command.Process.Signal(syscall.SIGINT); err != nil {
+			t.Fatal(err)
+		}
+
+		<-time.After(50 * time.Millisecond)
+	}
+
+	select {
+	case <-done:
+	case <-time.After(time.Second):
+		t.Fatal("a second interrupt did not exit at once")
+	}
+
+	if !interrupted(*result) {
+		t.Fatalf("after two SIGINTs: %v", *result)
+	}
 }
 
 // A command that never returns still exits 130 shortly after SIGINT.

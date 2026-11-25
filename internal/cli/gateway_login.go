@@ -9,6 +9,7 @@ import (
 	"strings"
 	"time"
 
+	"github.com/bytedance/sonic"
 	"github.com/spf13/cobra"
 
 	"github.com/hepdevorg/hep-cli/internal/credentials"
@@ -401,8 +402,13 @@ const stillValid = "it stays valid at hepaccount until it expires or you sign it
 // signOutHarnesses ends the harnesses' own sign-ins of removed (installs
 // about to be uninstalled) where hep can, while their extensions are still
 // installed (OpenCode signs out only through its loaded plugin), and lists
-// the rest with the way out.
-func (r *gatewayRun) signOutHarnesses(ctx context.Context, removed []*gateway.Install, report *logoutReport) error {
+// the rest with the way out. keep names the harnesses to leave installed so
+// the same command can retry their sign-out.
+func (r *gatewayRun) signOutHarnesses(
+	ctx context.Context,
+	removed []*gateway.Install,
+	report *logoutReport,
+) (keep []string, _ error) {
 	var errs []error
 
 	for _, install := range removed {
@@ -412,10 +418,14 @@ func (r *gatewayRun) signOutHarnesses(ctx context.Context, removed []*gateway.In
 
 		entry, err := r.signOutHarness(ctx, install)
 		report.Harnesses = append(report.Harnesses, entry)
-		errs = append(errs, err)
+
+		if err != nil {
+			keep = append(keep, install.Harness)
+			errs = append(errs, err)
+		}
 	}
 
-	return errors.Join(errs...)
+	return keep, errors.Join(errs...)
 }
 
 // signOutHep signs hep's own sign-in out once no install outside removed
@@ -467,25 +477,7 @@ func (r *gatewayRun) signOutHarness(ctx context.Context, install *gateway.Instal
 	case "pi":
 		return r.signOutPi(ctx, install, entry)
 	case openCode:
-		// OpenCode removes a stored account without a prompt when named,
-		// and only while the plugin that registers the integration loads.
-		entry.Command = "opencode auth logout --standalone " + provider + " \"" + r.profile.Display + "\""
-
-		path, ok := gateway.LookPath(r.service.Source, "opencode")
-		if !ok {
-			entry.Note = "OpenCode is not on PATH; " + stillValid
-
-			return entry, nil
-		}
-
-		// A failure (no stored account, or OpenCode refused) is reported, not
-		// an error: the uninstall goes on.
-		if _, runErr := r.service.Run(ctx, path, "auth", "logout", "--standalone", provider,
-			r.profile.Display); runErr == nil {
-			entry.Result, entry.Note = logoutLocal, stillValid
-		} else {
-			entry.Note = "it did not succeed (no stored account, or OpenCode refused); " + stillValid
-		}
+		return r.signOutOpenCode(ctx, install, entry), nil
 	case "omp":
 		entry.Command = "/logout " + provider
 		entry.Note = "inside omp, which has no command line sign-out; that removes the local sign-in, and " + stillValid
@@ -510,18 +502,27 @@ func (r *gatewayRun) signOutPi(
 	provider := r.profile.Provider
 	entry.Command = "pi auth logout " + provider
 
-	agentDir := filepath.Dir(filepath.Dir(gateway.InstalledExtensionDir(install, r.profile)))
+	dir := gateway.InstalledExtensionDir(install, r.profile)
+	if dir == "" {
+		// A damaged record: never guess Pi's directory.
+		entry.Note = "hep's record no longer names Pi's agent directory; run the command with " +
+			"PI_CODING_AGENT_DIR set to it, and " + stillValid
+
+		return entry, nil
+	}
+
+	agentDir := filepath.Dir(filepath.Dir(dir))
 
 	refresh, err := gateway.PiRefreshToken(agentDir, provider)
 	if err != nil {
-		entry.Note = err.Error()
+		entry.Note = err.Error() + "; " + r.retryPi()
 
 		return entry, err
 	}
 
 	if refresh != "" {
 		if err = r.service.RevokeFor(ctx, r.profile, gateway.ExtensionClient("pi"), refresh); err != nil {
-			entry.Note = "the issuer did not confirm the sign-out; Pi keeps its sign-in, retry the uninstall later"
+			entry.Note = "the issuer did not confirm the sign-out; " + r.retryPi()
 
 			return entry, exit.New(exit.Failure, "Pi's hepos sign-in: "+err.Error())
 		}
@@ -550,6 +551,88 @@ func (r *gatewayRun) signOutPi(
 	}
 
 	return entry, nil
+}
+
+// retryPi is the way out when Pi's sign-out failed: hep keeps Pi installed.
+func (r *gatewayRun) retryPi() string {
+	return "Pi stays installed with its sign-in; retry with `hep gateway uninstall --logout --harness pi --env " +
+		r.profile.Name + "`, or end the sign-in in the account console"
+}
+
+// openCodeAccount is one stored account of `opencode auth list --format json`.
+type openCodeAccount struct {
+	ID          string `json:"id"`
+	Connections []struct {
+		ID    string `json:"id"`
+		Label string `json:"label"`
+	} `json:"connections"`
+}
+
+// signOutOpenCode removes every stored account of the integration from
+// the OpenCode configuration the install used (its plugin must still be
+// installed: OpenCode resolves the integration through it). OpenCode
+// 2.1.3 labels repeat sign-ins "<name> 2", ..., so they go by ID. The
+// tokens stay valid at hepaccount until they expire.
+func (r *gatewayRun) signOutOpenCode(ctx context.Context, install *gateway.Install, entry harnessLogout) harnessLogout {
+	provider := r.profile.Provider
+	entry.Command = "opencode auth logout --standalone " + provider
+
+	dir := gateway.InstalledExtensionDir(install, r.profile)
+	path, found := gateway.LookPath(r.service.Source, "opencode")
+
+	switch {
+	case dir == "":
+		entry.Note = "hep's record no longer names OpenCode's configuration directory; " + stillValid
+
+		return entry
+	case !found:
+		entry.Note = "OpenCode is not on PATH; " + stillValid
+
+		return entry
+	}
+
+	// The configuration the install used, whatever the environment says now.
+	root := "OPENCODE_CONFIG_DIR=" + filepath.Dir(filepath.Dir(dir))
+
+	output, err := r.service.Run(ctx, "/usr/bin/env", root, path, "auth", "list", "--standalone", "--format", "json")
+
+	var accounts []openCodeAccount
+	if err != nil || sonic.Unmarshal(output, &accounts) != nil {
+		entry.Note = "could not list OpenCode's accounts; " + stillValid
+
+		return entry
+	}
+
+	var removed, left int
+
+	for _, account := range accounts {
+		if account.ID != provider {
+			continue
+		}
+
+		for _, connection := range account.Connections {
+			if _, err = r.service.Run(ctx, "/usr/bin/env", root, path, "auth", "logout", "--standalone", provider,
+				connection.ID); err != nil {
+				left++
+
+				continue
+			}
+
+			removed++
+		}
+	}
+
+	switch {
+	case left > 0:
+		entry.Note = fmt.Sprintf("%d of OpenCode's %d accounts could not be removed; %s", left, left+removed,
+			stillValid)
+	case removed == 0:
+		entry.Result = logoutNothing
+	default:
+		entry.Result, entry.Note = logoutLocal, stillValid
+	}
+
+	return entry
 }
 
 // printLogout prints what uninstall --logout signed out and what it left.
