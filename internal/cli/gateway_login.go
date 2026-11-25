@@ -338,8 +338,8 @@ func harnessName(id string) string {
 
 // logoutReport is what uninstall --logout signed out and what it left.
 type logoutReport struct {
-	// Session is hep's sign-in: "signed_out", "kept" (KeptFor still use it)
-	// or "none".
+	// Session is hep's sign-in: "signed_out", "kept" (KeptFor still use it),
+	// "unreachable" (the OS credential store is) or "none".
 	Session   string          `json:"session"`
 	KeptFor   []string        `json:"kept_for,omitempty"`
 	Harnesses []harnessLogout `json:"harnesses,omitempty"`
@@ -385,11 +385,14 @@ func (r *gatewayRun) signOutHarnesses(ctx context.Context, removed []*gateway.In
 		report.Session, report.KeptFor = "kept", users
 	} else {
 		signedIn, err := r.service.SignOut(ctx, r.profile)
-		if err != nil {
-			return nil, err
-		}
 
-		if signedIn {
+		switch {
+		case errors.Is(err, credentials.ErrUnavailable):
+			// No sign-in in hep's file; one in the keyring cannot be reached.
+			report.Session = "unreachable"
+		case err != nil:
+			return nil, err
+		case signedIn:
 			report.Session = "signed_out"
 		}
 	}
@@ -457,6 +460,9 @@ func (r *gatewayRun) printLogout(report *logoutReport) {
 		fmt.Fprintf(w, "Signed hep out of %s.\n", r.profile.Display)
 	case "kept":
 		fmt.Fprintf(w, "Kept hep's sign-in: %s still use it.\n", strings.Join(report.KeptFor, " and "))
+	case "unreachable":
+		fmt.Fprintf(w, "Could not reach the OS credential store to sign hep out; run `hep gateway logout --env %s` "+
+			"once it is available.\n", r.profile.Name)
 	}
 
 	if report.KeyDeleted {
@@ -535,9 +541,15 @@ func (r *gatewayRun) sessionStatus(ctx context.Context, check bool) *sessionStat
 	status := &sessionStatus{}
 
 	session, location, err := r.service.LoadSession(r.profile)
-	if err != nil {
+	// An unreachable keyring matters only when an install uses hep's
+	// sign-in; a sign-in in hep's private file is read without it.
+	if err != nil && (check || !errors.Is(err, credentials.ErrUnavailable)) {
 		status.Error = err.Error()
 
+		return status
+	}
+
+	if err != nil {
 		return status
 	}
 

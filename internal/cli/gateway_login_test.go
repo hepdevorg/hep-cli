@@ -923,6 +923,26 @@ func TestGatewayUninstallLogoutLogin(t *testing.T) {
 	}
 }
 
+// TestGatewayExtensionsWithoutKeyring: on a machine without an OS keyring,
+// installs that need no hep sign-in show no keyring error in status, and
+// uninstall --logout still removes them and signs Pi out.
+func TestGatewayExtensionsWithoutKeyring(t *testing.T) {
+	t.Parallel()
+
+	f := newFixture(t)
+	f.keyringDown = true
+	f.mustRun("", "gateway", "install", "--yes", "--harness", "omp,pi")
+
+	if text := f.mustRun("", "gateway", "status"); strings.Contains(text, "credential store") {
+		t.Fatalf("status reports a keyring no install needs:\n%s", text)
+	}
+
+	stdout, stderr, code := f.run("", "gateway", "uninstall", "--yes", "--logout")
+	if code != 0 || !slices.Contains(*f.ran, "pi auth logout hep-qa") || f.exists(".pi/agent/extensions") {
+		t.Fatalf("uninstall --logout = %d, %q, %q, ran %q", code, stdout, stderr, *f.ran)
+	}
+}
+
 // TestGatewayLoginConfigsHoldNoToken signs in, installs every harness in
 // login mode, uses the helper, and greps every file outside the credential
 // store for the tokens.
