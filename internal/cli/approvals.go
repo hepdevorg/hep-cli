@@ -12,9 +12,12 @@ import (
 	"strconv"
 	"strings"
 	"time"
+	"unicode"
+	"unicode/utf8"
 
 	"github.com/hepdevorg/hepos-approvals/client/manifest"
 	"github.com/spf13/cobra"
+	"golang.org/x/text/unicode/norm"
 
 	"github.com/hepdevorg/hep-cli/internal/approvals"
 	"github.com/hepdevorg/hep-cli/internal/capture"
@@ -235,10 +238,53 @@ func clean(text string) string {
 
 // ---------------------------------------------------------------- propose
 
+// maxProject is the api's longest project label, in characters.
+const maxProject = 64
+
+// parseProject is the api's normalization of a project label (hepos
+// Approvals' ParseProject): valid UTF-8, NFC, trimmed, each run of white
+// space one space, no control or format character (bidi overrides,
+// zero-width marks), at most maxProject characters; "" clears the label.
+func parseProject(in string) (string, bool) {
+	if !utf8.ValidString(in) {
+		return "", false
+	}
+
+	var (
+		b     strings.Builder
+		space bool
+	)
+
+	b.Grow(len(in))
+
+	for _, r := range norm.NFC.String(in) {
+		switch {
+		case unicode.IsSpace(r):
+			space = b.Len() > 0
+		case unicode.IsControl(r) || unicode.Is(unicode.Cf, r):
+			return "", false
+		default:
+			if space {
+				b.WriteByte(' ')
+
+				space = false
+			}
+
+			b.WriteRune(r)
+		}
+	}
+
+	return b.String(), utf8.RuneCountInString(b.String()) <= maxProject
+}
+
 type proposeFlags struct {
-	policy string
-	blocks []string
-	pr     int
+	policy  string
+	blocks  []string
+	pr      int
+	project string
+	// labelled is whether --project was given: without it the proposal keeps
+	// its label; an empty --project clears it.
+	labelled bool
 }
 
 // proposeReport is what propose prints.
@@ -269,6 +315,8 @@ func approvalsProposeCommand(env *Env, envName *string) *cobra.Command {
 			return nil
 		},
 		RunE: func(cmd *cobra.Command, args []string) error {
+			flags.labelled = cmd.Flags().Changed("project")
+
 			return propose(env, cmd, *envName, args, flags)
 		},
 	}
@@ -277,6 +325,8 @@ func approvalsProposeCommand(env *Env, envName *string) *cobra.Command {
 	command.Flags().StringSliceVar(&flags.blocks, "blocks", nil,
 		"hepos Todo items that wait for the approval (HEP-482,HEP-7)")
 	command.Flags().IntVar(&flags.pr, "pr", 0, "Link the pull request with this number in the manifest's repository")
+	command.Flags().StringVar(&flags.project, "project", "",
+		fmt.Sprintf("Label the proposal with this project (at most %d characters; empty clears it)", maxProject))
 
 	return command
 }
@@ -290,6 +340,14 @@ func propose(env *Env, cmd *cobra.Command, envName string, args []string, flags 
 
 	if flags.policy != "" && !manifest.IsUUID(flags.policy) {
 		return exit.New(exit.Usage, "--policy is a policy id: a lowercase UUID")
+	}
+
+	if flags.labelled {
+		var ok bool
+		if flags.project, ok = parseProject(flags.project); !ok {
+			return exit.New(exit.Usage, fmt.Sprintf("--project is a label of at most %d characters without control "+
+				"or format characters", maxProject))
+		}
 	}
 
 	cwd := ""
@@ -337,6 +395,10 @@ func (r *approvalsRun) propose(ctx context.Context, bundle *approvals.Bundle, fl
 	submission := approvals.Submission{Manifest: bundle.Raw}
 	if flags.pr > 0 {
 		submission.PR = &approvals.PullRequest{Repository: bundle.Manifest.Source.Repository, Number: flags.pr}
+	}
+
+	if flags.labelled {
+		submission.Project = &flags.project
 	}
 
 	for _, block := range flags.blocks {
