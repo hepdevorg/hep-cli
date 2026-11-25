@@ -638,6 +638,10 @@ func (r *approvalsRun) decided(ctx context.Context, report *waitReport) error {
 		return err
 	}
 
+	if err = sameRepository(ctx, git, view.Repository); err != nil {
+		return err
+	}
+
 	report.Head = head
 
 	if report.Stale, err = approvals.StaleCovered(ctx, git, head, view.Commit, view.Covered); err != nil {
@@ -700,6 +704,22 @@ func outcomeError(outcome, message string) error {
 	}
 
 	return exit.New(code, message)
+}
+
+// sameRepository refuses to compare a revision with a clone of another
+// repository: the local HEAD says nothing about its content.
+func sameRepository(ctx context.Context, git approvals.Git, repository string) error {
+	origin, err := approvals.Repository(ctx, git)
+	if err != nil {
+		return exit.With(exit.Blocked, err)
+	}
+
+	if !strings.EqualFold(origin, repository) {
+		return exit.New(exit.Blocked, "the revision is of "+gateway.Clean(repository, maxText)+
+			" but this clone's origin is "+origin+"; run hep in a clone of that repository")
+	}
+
+	return nil
 }
 
 // head resolves the local HEAD; outside a repository the comparison is
@@ -838,6 +858,12 @@ func (r *approvalsRun) check(ctx context.Context, id string, flags checkFlags) e
 
 	if err != nil {
 		return apiError(err)
+	}
+
+	for _, gate := range entries {
+		if err = sameRepository(ctx, git, gate.Repository); err != nil {
+			return err
+		}
 	}
 
 	report := checkReport{Head: head, Proposals: make([]checkEntry, 0, len(entries))}

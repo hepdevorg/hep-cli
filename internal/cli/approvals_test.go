@@ -915,3 +915,53 @@ func TestApprovalsCheckStaleReasons(t *testing.T) {
 		})
 	}
 }
+
+func TestApprovalsNeverApproveUnboundContent(t *testing.T) {
+	t.Parallel()
+
+	for _, tc := range []struct {
+		name  string
+		entry func(f *approvalsFixture) string
+		code  exit.Code
+		want  string
+	}{
+		{
+			name: "nothing covered",
+			entry: func(f *approvalsFixture) string {
+				return strings.Replace(f.gateEntry(proposalID, "approved", "intact"),
+					`[{"path":"web","tree":"`+f.tree+`"}]`, `[]`, 1)
+			},
+			code: exit.StaleCapture, want: approvals.ReasonNothingCovered,
+		},
+		{
+			name: "another repository",
+			entry: func(f *approvalsFixture) string {
+				return strings.Replace(f.gateEntry(proposalID, "approved", "intact"), "github.com/acme/site",
+					"github.com/acme/other", 1)
+			},
+			code: exit.Blocked, want: "github.com/acme/other",
+		},
+	} {
+		t.Run(tc.name, func(t *testing.T) {
+			t.Parallel()
+
+			f := newApprovalsFixture(t)
+			f.answers["GET /v1/proposals/"+proposalID+"/gate"] = `{"proposals":[` + tc.entry(f) + `]}`
+
+			stdout, stderr, code := f.run("approvals", "check", proposalID)
+			if code != int(tc.code) || !strings.Contains(stdout+stderr, tc.want) {
+				t.Errorf("check: exit %d; want %d naming %q\n%s\n%s", code, tc.code, tc.want, stdout, stderr)
+			}
+		})
+	}
+
+	f := newApprovalsFixture(t)
+	revision := f.revision()
+	f.waits = []string{`{"revision":"` + revision + `","verdict":"approved"}`}
+	f.answers["GET /v1/proposals/"+proposalID+"/revisions/"+revision] = strings.Replace(
+		f.revisionView("approved", ""), "github.com/acme/site", "github.com/acme/other", 1)
+
+	if _, stderr, code := f.run("approvals", "wait", proposalID, "--revision", revision); code != int(exit.Blocked) {
+		t.Errorf("wait in another repository: exit %d, %s", code, stderr)
+	}
+}

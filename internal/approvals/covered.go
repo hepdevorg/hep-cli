@@ -20,11 +20,14 @@ type Git func(ctx context.Context, args ...string) ([]byte, error)
 // gitTimeout bounds one git command.
 const gitTimeout = 30 * time.Second
 
-// ExecGit runs git in dir with the environment of source.
+// ExecGit runs git in dir with the environment of source, less hep's own
+// HEP_* variables: they hold keys git and its hooks have no use for.
 func ExecGit(source config.Source, dir string) Git {
 	env := make([]string, 0, len(source))
 	for key, value := range source {
-		env = append(env, key+"="+value)
+		if !strings.HasPrefix(key, "HEP_") {
+			env = append(env, key+"="+value)
+		}
 	}
 
 	return func(ctx context.Context, args ...string) ([]byte, error) {
@@ -56,6 +59,9 @@ const (
 	// ReasonRecorded: at the capture commit the path is not the tree the
 	// manifest recorded.
 	ReasonRecorded = "recorded_tree_mismatch"
+	// ReasonNothingCovered: the revision covers no path, so an approval is
+	// bound to no content at all.
+	ReasonNothingCovered = "nothing_covered"
 )
 
 // StalePath is a covered path whose content at HEAD is not the content the
@@ -89,13 +95,13 @@ func Head(ctx context.Context, git Git) (string, error) {
 // entry (mode and object) at head must be the one at the capture commit,
 // whose object must be the tree the manifest recorded. A capture commit the
 // local repository does not hold establishes nothing: every path is stale
-// until it is fetched. The answer is in covered's order; empty when all
-// match.
+// until it is fetched. A revision that covers nothing binds nothing, so it
+// is stale too. The answer is in covered's order; empty when all match.
 func StaleCovered(ctx context.Context, git Git, head, commit string, covered []manifest.Covered) ([]StalePath, error) {
 	var stale []StalePath
 
 	if len(covered) == 0 {
-		return nil, nil
+		return []StalePath{{Path: ".", Reason: ReasonNothingCovered}}, nil
 	}
 
 	held, err := hasCommit(ctx, git, commit)
