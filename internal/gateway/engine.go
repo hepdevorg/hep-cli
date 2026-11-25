@@ -263,7 +263,14 @@ func planFile(path string, old *FileRecord, items []Item, force bool, found *con
 			continue
 		}
 
-		if after, err = restoreValue(path, previous[key], after, force, found); err != nil {
+		if legacyWholeFile(previous[key], items, after) {
+			// hep's old whole-file Codex profile that Codex has added its
+			// own settings to: hep's top-level keys go (the new values
+			// replace them), Codex's tables stay. No conflict.
+			if after, err = stripTopLevelKeys(after); err != nil {
+				return nil, nil, layoutError(path, err)
+			}
+		} else if after, err = restoreValue(path, previous[key], after, force, found); err != nil {
 			return nil, nil, err
 		}
 

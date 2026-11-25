@@ -6,9 +6,12 @@ import (
 	"io"
 	"io/fs"
 	"os"
+	"path/filepath"
 	"syscall"
 
 	"github.com/bytedance/sonic"
+
+	extension "github.com/hepdevorg/hep-cli/harness"
 )
 
 // maxStatusFile bounds the extension status file hep reads.
@@ -37,10 +40,28 @@ type ExtensionModels struct {
 	OK        bool   `json:"ok"`
 }
 
-// ReadExtensionStatus reads harness's status file for profile; nil when the
-// extension has not written one (never signed in).
-func ReadExtensionStatus(configDir string, profile Profile, harness string) (*ExtensionStatus, error) {
-	path := StatusFile(configDir, profile, harness)
+// InstalledExtensionDir is the extension directory install recorded (the
+// directory of its entry module), "" when it has none.
+func InstalledExtensionDir(install *Install, profile Profile) string {
+	for path := range install.Files {
+		dir := filepath.Dir(path)
+		if filepath.Base(path) == extension.Entry && filepath.Base(dir) == ExtensionDir(profile) {
+			return dir
+		}
+	}
+
+	return ""
+}
+
+// ReadExtensionStatus reads the status file of install's extension; nil
+// when the extension has not written one (never signed in).
+func ReadExtensionStatus(configDir string, profile Profile, install *Install) (*ExtensionStatus, error) {
+	dir := InstalledExtensionDir(install, profile)
+	if dir == "" {
+		return nil, nil
+	}
+
+	path := StatusFile(configDir, profile, install.Harness, dir)
 
 	//nolint:gosec // G304: the status file in hep's own configuration directory, not followed through a symlink.
 	file, err := os.OpenFile(path, os.O_RDONLY|syscall.O_NOFOLLOW|syscall.O_NONBLOCK, 0)
@@ -62,13 +83,38 @@ func ReadExtensionStatus(configDir string, profile Profile, harness string) (*Ex
 		return nil, fmt.Errorf("%s is not a hepos extension status file", path)
 	}
 
+	// Another program wrote it: keep only what is safe to print.
+	for _, field := range []*string{
+		&status.Subject, &status.Workspace, &status.ClientID, &status.AccessExpiresAt, &status.UpdatedAt,
+	} {
+		*field = Clean(*field, maxClaim)
+	}
+
+	if status.SessionExpiresHint != nil {
+		hint := Clean(*status.SessionExpiresHint, maxClaim)
+		status.SessionExpiresHint = &hint
+	}
+
+	if status.Models != nil {
+		status.Models.CheckedAt, status.Models.Error = Clean(status.Models.CheckedAt, maxClaim),
+			Clean(status.Models.Error, maxStatusError)
+	}
+
 	return &status, nil
 }
 
-// RemoveExtensionStatus removes harness's status file for profile, which
-// describes a sign-in through an extension hep no longer installs.
-func RemoveExtensionStatus(configDir string, profile Profile, harness string) error {
-	err := os.Remove(StatusFile(configDir, profile, harness))
+// maxStatusError bounds an extension's error text hep prints.
+const maxStatusError = 200
+
+// RemoveExtensionStatus removes the status file of install's extension,
+// which describes a sign-in through an extension hep no longer installs.
+func RemoveExtensionStatus(configDir string, profile Profile, install *Install) error {
+	dir := InstalledExtensionDir(install, profile)
+	if dir == "" {
+		return nil
+	}
+
+	err := os.Remove(StatusFile(configDir, profile, install.Harness, dir))
 	if errors.Is(err, fs.ErrNotExist) {
 		return nil
 	}

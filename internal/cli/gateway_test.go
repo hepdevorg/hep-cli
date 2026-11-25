@@ -390,7 +390,7 @@ var harnessCases = []harnessCase{
 			".omp/agent/models.yml": "# my providers\nproviders:\n  local:\n    baseUrl: http://localhost:1234/v1 # lm studio\n",
 		},
 		want: map[string][]string{".omp/agent/models.yml": {
-			"# my providers", "# lm studio", "hep-qa:", "!{hep} gateway token --harness omp --env qa",
+			"# my providers", "# lm studio", "hep-qa:", "!{hep} gateway token --harness omp --env qa --auth key",
 			"X-Harness-ID: omp", "type: proxy",
 		}},
 		edited: ".omp/agent/models.yml",
@@ -404,7 +404,7 @@ var harnessCases = []harnessCase{
 		want: map[string][]string{".claude/settings.json": {
 			`"theme": "dark"`,
 			`"FOO": "bar"`,
-			`"apiKeyHelper": "{hep} gateway token --harness claude-code --env qa"`,
+			`"apiKeyHelper": "{hep} gateway token --harness claude-code --env qa --auth key"`,
 			`"ANTHROPIC_CUSTOM_HEADERS": "X-Harness-ID: claude-code"`,
 		}},
 		edited: ".claude/settings.json",
@@ -424,7 +424,7 @@ var harnessCases = []harnessCase{
 				"[model_providers.hep-qa]",
 				`wire_api = "responses"`,
 				`command = "{hep}"`,
-				`args = ["gateway", "token", "--harness", "codex", "--env", "qa"]`,
+				`args = ["gateway", "token", "--harness", "codex", "--env", "qa", "--auth", "key"]`,
 			},
 			".codex/hep-qa.config.toml": {
 				`model_provider = "hep-qa"`,
@@ -461,7 +461,7 @@ var harnessCases = []harnessCase{
 			".pi/agent/models.json": "{\n  \"providers\": {\n    \"ollama\": {\"baseUrl\": \"http://localhost:11434/v1\", \"api\": \"openai-completions\"}\n  }\n}\n",
 		},
 		want: map[string][]string{".pi/agent/models.json": {
-			`"ollama"`, `"hep-qa"`, `"apiKey": "!{hep} gateway token --harness pi --env qa"`,
+			`"ollama"`, `"hep-qa"`, `"apiKey": "!{hep} gateway token --harness pi --env qa --auth key"`,
 			`"api": "anthropic-messages"`, `"id": "gpt-5.5"`,
 		}},
 		edited: ".pi/agent/models.json",

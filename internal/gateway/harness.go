@@ -3,6 +3,8 @@ package gateway
 import (
 	"bytes"
 	"context"
+	"crypto/sha256"
+	"encoding/hex"
 	"errors"
 	"fmt"
 	"io/fs"
@@ -12,12 +14,14 @@ import (
 	"slices"
 	"strconv"
 	"strings"
+	"time"
 
 	"github.com/bytedance/sonic"
 
 	extension "github.com/hepdevorg/hep-cli/harness"
 	"github.com/hepdevorg/hep-cli/internal/config"
 	"github.com/hepdevorg/hep-cli/internal/credentials"
+	"github.com/hepdevorg/hep-cli/internal/edit"
 	"github.com/hepdevorg/hep-cli/internal/exit"
 )
 
@@ -187,13 +191,15 @@ func (d Detected) RunsHep(auth string) bool {
 	return d.ID != "opencode"
 }
 
-// tokenCommand is the shell command a harness runs for its key.
+// tokenCommand is the shell command a harness runs for its credential. It
+// names the credential (--auth): the helper never infers it from what the
+// manifest says, which a half-applied mode switch could leave behind.
 func tokenCommand(in PlanInput, harness string) string {
-	return in.HepCommand + " gateway token --harness " + harness + " --env " + in.Profile.Name
+	return in.HepCommand + " " + strings.Join(tokenArgs(in, harness), " ")
 }
 
 func tokenArgs(in PlanInput, harness string) []string {
-	return []string{"gateway", "token", "--harness", harness, "--env", in.Profile.Name}
+	return []string{"gateway", "token", "--harness", harness, "--env", in.Profile.Name, "--auth", in.Auth}
 }
 
 func harnessHeaders(harness string) map[string]string {
@@ -602,7 +608,13 @@ func planCodex(in PlanInput) ([]Item, error) {
 	var items []Item
 
 	if in.Auth == AuthLogin {
-		codexSignIn(in, provider)
+		if err := codexLoginCatalog(config, home, in.Profile); err != nil {
+			return nil, err
+		}
+
+		if err := codexSignIn(in, provider); err != nil {
+			return nil, err
+		}
 	} else {
 		provider["auth"] = codexCommandAuth(in)
 		catalog := filepath.Join(home, in.Profile.Provider+".models.json")
@@ -652,8 +664,14 @@ func codexCommandAuth(in PlanInput) map[string]any {
 		"command":             in.HepPath,
 		"args":                tokenArgs(in, "codex"),
 		"refresh_interval_ms": helperCache.Milliseconds(),
+		// Above hep's own bound on the token path (tokenTimeout, twice), so
+		// Codex never kills hep between a refresh and storing its result.
+		"timeout_ms": helperTimeout.Milliseconds(),
 	}
 }
+
+// helperTimeout is how long Codex waits for `hep gateway token`.
+const helperTimeout = 60 * time.Second
 
 // codexSignIn configures login mode: Codex 0.166 and later sign in natively
 // (gateway_oauth, client hepg-codex, browser PKCE through the fixed loopback
@@ -661,13 +679,13 @@ func codexCommandAuth(in PlanInput) map[string]any {
 // reads the live model catalog from the gateway with that credential
 // (model_catalog_url, same origin as base_url) and, without a `model`,
 // starts on the catalog's first model.
-func codexSignIn(in PlanInput, provider map[string]any) {
+func codexSignIn(in PlanInput, provider map[string]any) error {
 	provider["model_catalog_url"] = in.Profile.API() + "/codex/models"
 
 	if LoginSignIn("codex", in.Version) == SignInHep {
 		provider["auth"] = codexCommandAuth(in)
 
-		return
+		return nil
 	}
 
 	oauth := map[string]any{
@@ -679,11 +697,49 @@ func codexSignIn(in PlanInput, provider map[string]any) {
 		"scopes":        signInScopes,
 		"redirect_port": codexRedirectPort,
 	}
+
 	if in.CodexFileStore {
+		// gateway_oauth.credentials_store arrived in Codex 0.167; 0.166
+		// refuses the whole configuration with it.
+		if in.Version.Less(codexFileStore) {
+			return exit.New(exit.Blocked, "Codex "+in.Version.String()+" can keep its hepos sign-in only in the "+
+				"OS credential store, which is unavailable; upgrade Codex to "+codexFileStore.String()+
+				" or later, or install Codex with --auth key")
+		}
+
 		oauth["credentials_store"] = "file"
 	}
 
 	provider["gateway_oauth"] = oauth
+
+	return nil
+}
+
+// codexFileStore is the first Codex with gateway_oauth.credentials_store.
+var codexFileStore = Version{0, 167, 0}
+
+// codexLoginCatalog refuses a top-level model_catalog_json in config.toml
+// that hep did not write: Codex reads it before the provider's
+// model_catalog_url, in every profile, and TOML cannot unset it there.
+func codexLoginCatalog(config, home string, profile Profile) error {
+	content, _, _, err := readFile(config)
+	if err != nil {
+		return err
+	}
+
+	value, found, err := edit.TOMLGetKey(content, "model_catalog_json")
+	if err != nil {
+		return layoutError(config, err)
+	}
+
+	var path string
+	if !found || sonic.Unmarshal(value, &path) == nil &&
+		path == filepath.Join(home, profile.Provider+".models.json") {
+		return nil
+	}
+
+	return exit.New(exit.Blocked, config+" sets model_catalog_json, which Codex uses instead of the hepos "+
+		"Gateway catalog in every profile; remove it (or install Codex with --auth key) and re-run")
 }
 
 type codexReasoning struct {
@@ -904,10 +960,15 @@ func errNoModels(profile Profile) error {
 // ExtensionDir is the directory name of the hepos extension or plugin.
 func ExtensionDir(profile Profile) string { return "hepos-gateway-" + profile.Provider }
 
-// StatusFile is where harness's hepos extension reports its sign-in for
-// profile (no tokens; `hep gateway status` reads it).
-func StatusFile(configDir string, profile Profile, harness string) string {
-	return filepath.Join(manifestDir(configDir), "sessions", harness+"-"+profile.Name+".json")
+// StatusFile is where the hepos extension for harness installed in dir
+// reports its sign-in for profile (no tokens; `hep gateway status` reads
+// it). The name carries a hash of dir, so a report from an extension in
+// another directory (another omp profile) is never taken for this one's.
+func StatusFile(configDir string, profile Profile, harness, dir string) string {
+	sum := sha256.Sum256([]byte(dir))
+
+	return filepath.Join(manifestDir(configDir), "sessions",
+		harness+"-"+profile.Name+"-"+hex.EncodeToString(sum[:4])+".json")
 }
 
 // extensionProfile is the profile.json hep writes next to an extension's
@@ -931,16 +992,16 @@ func planExtension(in PlanInput, harness, parent string) ([]Item, error) {
 		return nil, err
 	}
 
+	dir := filepath.Join(parent, ExtensionDir(in.Profile))
+
 	profile, err := sonic.ConfigStd.MarshalIndent(extensionProfile{
 		Harness: harness, Provider: in.Profile.Provider, Name: in.Profile.Display, Gateway: in.Profile.Gateway,
 		Issuer: in.Profile.Issuer, ClientID: ExtensionClient(harness),
-		StatusFile: StatusFile(in.ConfigDir, in.Profile, harness),
+		StatusFile: StatusFile(in.ConfigDir, in.Profile, harness, dir),
 	}, "", "  ")
 	if err != nil {
 		return nil, err
 	}
-
-	dir := filepath.Join(parent, ExtensionDir(in.Profile))
 
 	return []Item{
 		{File: filepath.Join(dir, extension.Entry), Kind: KindFile, Value: modules[extension.Entry], Mode: 0o644},

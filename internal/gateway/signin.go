@@ -8,8 +8,10 @@ import (
 	"io"
 	"net/http"
 	"net/url"
+	"regexp"
 	"strings"
 	"time"
+	"unicode"
 	"unicode/utf8"
 
 	"github.com/bytedance/sonic"
@@ -74,9 +76,22 @@ type DeviceCode struct {
 
 // errSignedOut is a refresh token the issuer no longer accepts.
 func errSignedOut(profile Profile) error {
-	return exit.New(exit.Auth, "the hepos Gateway sign-in for --env "+profile.Name+
-		" ended or was revoked; run `hep gateway login --env "+profile.Name+"`")
+	return exit.With(exit.Auth, signedOut{"the hepos Gateway sign-in for --env " + profile.Name +
+		" ended or was revoked; run `hep gateway login --env " + profile.Name + "`"})
 }
+
+// errSignedOutMarker matches errSignedOut: the issuer refused the refresh
+// token for good (invalid_grant).
+var errSignedOutMarker = errors.New("the issuer ended the sign-in")
+
+type signedOut struct{ message string }
+
+func (e signedOut) Error() string { return e.message }
+
+func (signedOut) Is(target error) bool { return target == errSignedOutMarker }
+
+// IsSignedOut reports whether err is the issuer ending the sign-in.
+func IsSignedOut(err error) bool { return errors.Is(err, errSignedOutMarker) }
 
 // oauthError is the OAuth error code of an issuer answer, "" when it has
 // none.
@@ -185,13 +200,20 @@ func (s *Service) discover(ctx context.Context, profile Profile) (endpoints, err
 func (s *Service) issuerDo(request *http.Request) ([]byte, int, error) {
 	response, err := s.HTTP.Do(request)
 	if err != nil {
-		return nil, 0, err
+		return nil, 0, errors.Join(errNoAnswer, err)
 	}
 
 	body, readErr := io.ReadAll(io.LimitReader(response.Body, maxIssuerBody))
+	if err = errors.Join(readErr, response.Body.Close()); err != nil {
+		return nil, 0, errors.Join(errNoAnswer, err)
+	}
 
-	return body, response.StatusCode, errors.Join(readErr, response.Body.Close())
+	return body, response.StatusCode, nil
 }
+
+// errNoAnswer marks a request whose answer hep did not read: the issuer may
+// have acted on it (rotated a refresh token) all the same.
+var errNoAnswer = errors.New("no answer from the issuer")
 
 // postForm posts an OAuth form to endpoint.
 func (s *Service) postForm(ctx context.Context, endpoint string, form url.Values) ([]byte, int, error) {
@@ -205,6 +227,9 @@ func (s *Service) postForm(ctx context.Context, endpoint string, form url.Values
 
 	return s.issuerDo(request)
 }
+
+// userCodePattern is what hep shows as a device user code.
+var userCodePattern = regexp.MustCompile(`^[A-Z0-9-]{1,32}$`)
 
 // deviceStart is a device authorization answer.
 type deviceStart struct {
@@ -251,16 +276,24 @@ func (s *Service) deviceSignIn(
 		return tokens, errors.New("start the sign-in: the issuer's answer is incomplete")
 	}
 
+	if !userCodePattern.MatchString(start.UserCode) {
+		return tokens, errors.New("start the sign-in: the issuer's user code is not one hep shows")
+	}
+
+	// The approval page must be the issuer's own: hep shows its address.
+	issuer, _ := secureURL(profile.Issuer)
+
 	verification := start.VerificationURIComplete
-	if _, ok := secureURL(verification); !ok {
+	if !sameOrigin(issuer, verification) {
 		verification = start.VerificationURI
 	}
 
-	if _, ok := secureURL(verification); !ok {
-		return tokens, errors.New("start the sign-in: the issuer named no https approval page")
+	page, ok := secureURL(verification)
+	if !ok || !sameOrigin(issuer, verification) {
+		return tokens, errors.New("start the sign-in: the issuer named no approval page on its own origin")
 	}
 
-	show(DeviceCode{URL: verification, UserCode: start.UserCode})
+	show(DeviceCode{URL: page.String(), UserCode: start.UserCode})
 
 	return s.pollDevice(ctx, found, client, start)
 }
@@ -430,5 +463,33 @@ func decodeClaims(token string) Claims {
 		return Claims{}
 	}
 
+	claims.Subject, claims.Email = Clean(claims.Subject, maxClaim), Clean(claims.Email, maxClaim)
+	claims.Workspace, claims.SessionID = Clean(claims.Workspace, maxClaim), Clean(claims.SessionID, maxClaim)
+	claims.ClientID = Clean(claims.ClientID, maxClaim)
+
 	return claims
+}
+
+// maxClaim bounds a display claim hep keeps and prints.
+const maxClaim = 128
+
+// Clean makes text from the issuer, a token or another program safe to
+// print: no control, format or bidirectional characters (they could rewrite
+// the terminal or disguise what is shown), at most limit bytes.
+func Clean(text string, limit int) string {
+	var b strings.Builder
+
+	for _, r := range text {
+		if r == utf8.RuneError || unicode.IsControl(r) || unicode.Is(unicode.Cf, r) {
+			continue
+		}
+
+		if b.Len()+utf8.RuneLen(r) > limit {
+			break
+		}
+
+		b.WriteRune(r)
+	}
+
+	return b.String()
 }

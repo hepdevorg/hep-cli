@@ -211,6 +211,10 @@ func runInstall(ctx context.Context, env *Env, cmd *cobra.Command, flags install
 		return exit.New(exit.Usage, "--scope must be user or project")
 	}
 
+	if flags.auth != gateway.AuthKey && (flags.keyStdin || flags.openCodeKeyFile) {
+		return exit.New(exit.Usage, "--key-stdin and --opencode-key-file need --auth key")
+	}
+
 	run, err := newGatewayRun(env, cmd, flags.envName)
 	if err != nil {
 		return err
@@ -420,7 +424,8 @@ func (r *gatewayRun) refreshOpenCode(
 	}
 
 	for _, install := range installs {
-		if install.Harness != openCode || !gateway.OpenCodeKeyStale(install, r.credentialsDir(), r.profile, key) {
+		if install.Harness != openCode || install.Auth != gateway.AuthKey ||
+			!gateway.OpenCodeKeyStale(install, r.credentialsDir(), r.profile, key) {
 			continue
 		}
 
@@ -943,26 +948,31 @@ func gatewayUninstallCommand(env *Env) *cobra.Command {
 				return err
 			}
 
+			var (
+				logout     *logoutReport
+				logoutErrs []error
+			)
+
+			// The harnesses sign out while their extensions are still
+			// there (OpenCode's goes through its plugin). A failure stops
+			// nothing else: what could not be signed out is reported.
+			if forgetKey {
+				logout = &logoutReport{Session: "none"}
+				logoutErrs = append(logoutErrs, run.signOutHarnesses(cmd.Context(), removed, logout))
+			}
+
 			if err = run.service.ApplyUninstall(plan); err != nil {
-				return err
+				return errors.Join(append(logoutErrs, err)...)
 			}
 
 			// The extensions are gone; so is what they reported.
 			for _, install := range removed {
-				if err = gateway.RemoveExtensionStatus(run.service.Dir, run.profile, install.Harness); err != nil {
-					return err
+				if err = gateway.RemoveExtensionStatus(run.service.Dir, run.profile, install); err != nil {
+					logoutErrs = append(logoutErrs, err)
 				}
 			}
 
-			var logout *logoutReport
-
 			if forgetKey {
-				// Signing out comes first: it needs no OS credential store
-				// when the sign-in is in hep's private file.
-				if logout, err = run.signOutHarnesses(cmd.Context(), removed); err != nil {
-					return err
-				}
-
 				_, _, keyErr := run.service.Store.Load(run.profile.CredentialName())
 				keyInstall := slices.ContainsFunc(
 					removed,
@@ -970,17 +980,16 @@ func gatewayUninstallCommand(env *Env) *cobra.Command {
 				)
 
 				if keyErr == nil || keyInstall {
-					if err = run.logout(); err != nil {
-						return err
-					}
+					logoutErrs = append(logoutErrs, run.logout())
 				}
 
 				logout.KeyDeleted = keyErr == nil
+				logoutErrs = append(logoutErrs, run.signOutHep(cmd.Context(), removed, logout))
 			}
 
 			run.printKept(plan.Plans)
 
-			return run.printUninstall(plan, false, logout)
+			return errors.Join(append(logoutErrs, run.printUninstall(plan, false, logout))...)
 		},
 	}
 
@@ -1206,7 +1215,8 @@ func (r *gatewayRun) status(ctx context.Context) error {
 		report.Key = string(location)
 
 		for _, install := range installs {
-			if install.Harness == openCode && gateway.OpenCodeKeyStale(install, r.credentialsDir(), r.profile, key) {
+			if install.Harness == openCode && install.Auth == gateway.AuthKey &&
+				gateway.OpenCodeKeyStale(install, r.credentialsDir(), r.profile, key) {
 				report.OpenCodeKeyStale = true
 			}
 		}
@@ -1296,15 +1306,16 @@ func (r *gatewayRun) status(ctx context.Context) error {
 // ---------------------------------------------------------------- token
 
 func gatewayTokenCommand(env *Env) *cobra.Command {
-	var envName, harness string
+	var envName, harness, auth string
 
 	command := &cobra.Command{
 		Use:   "token",
 		Short: "Print the gateway credential for a harness's key helper (never to a terminal)",
-		Long: "Harnesses run this as their key helper. For a login-mode install it prints a hepos access token " +
-			"from hep's sign-in (`hep gateway login`), refreshing it when 11 minutes or less remain; for a " +
-			"key-mode install the stored key. It writes to stdout only when stdout is a pipe, never to a " +
-			"terminal.",
+		Long: "Harnesses run this as their credential helper; the configuration hep writes names the " +
+			"credential. With --auth login (Claude Code, Codex before 0.166) it prints a hepos access token from " +
+			"hep's sign-in (`hep gateway login`), refreshing it when 11 minutes or less remain; with --auth key " +
+			"(the default, as configurations before login mode were written) the stored key. It writes to " +
+			"stdout only when stdout is a pipe, never to a terminal.",
 		RunE: func(cmd *cobra.Command, _ []string) error {
 			id, ok := gateway.LookupHarness(harness)
 			if !ok {
@@ -1324,15 +1335,19 @@ func gatewayTokenCommand(env *Env) *cobra.Command {
 				return err
 			}
 
-			installs, err := run.service.Installed(run.profile)
-			if err != nil {
-				return err
+			if auth == gateway.AuthLogin {
+				// Only harnesses that cannot sign in themselves get hep's
+				// sign-in; the others hold their own.
+				if id.ID != "claude-code" && id.ID != "codex" {
+					return exit.New(exit.Usage, id.Name+" signs in to hepos itself in login mode; "+
+						"hep gateway token --auth login serves only Claude Code and Codex before 0.166")
+				}
+
+				return run.loginToken(cmd.Context())
 			}
 
-			for _, install := range installs {
-				if install.Harness == id.ID && install.Auth == gateway.AuthLogin {
-					return run.loginToken(cmd.Context())
-				}
+			if auth != gateway.AuthKey {
+				return exit.New(exit.Usage, "--auth must be key or login")
 			}
 
 			key, _, err := run.service.Store.Load(run.profile.CredentialName())
@@ -1353,6 +1368,8 @@ func gatewayTokenCommand(env *Env) *cobra.Command {
 
 	command.Flags().StringVar(&envName, "env", gateway.DefaultEnv, "hepos environment: qa or prod")
 	command.Flags().StringVar(&harness, "harness", "", "The harness asking (omp, claude-code, codex, opencode, pi)")
+	command.Flags().StringVar(&auth, "auth", gateway.AuthKey,
+		"The credential the harness's configuration asks for: key or login")
 
 	return command
 }

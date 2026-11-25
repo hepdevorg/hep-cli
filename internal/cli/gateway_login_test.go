@@ -34,10 +34,20 @@ type fakeIssuer struct {
 	deny atomic.Bool
 	// ttl is the access token lifetime in seconds (900 when zero).
 	ttl atomic.Int64
-	// issued numbers the tokens; current is the refresh token still valid.
-	issued  atomic.Int64
-	current atomic.Int64
-	ended   atomic.Bool
+	// offset moves the issuer's clock (nanoseconds), with the fixture's.
+	offset atomic.Int64
+	// issued numbers the tokens; current is the refresh token still valid,
+	// previous the one it replaced and answer what that refresh returned
+	// (the 30-second reuse grace returns it again).
+	issued, current, previous atomic.Int64
+	answer                    atomic.Pointer[map[string]any]
+	ended                     atomic.Bool
+	// dropRefresh is how many refresh answers to lose after rotating.
+	dropRefresh atomic.Int64
+	// revokeStatus, when set, is the revocation endpoint's answer.
+	revokeStatus atomic.Int64
+	// verifyBase, userCode and subject replace what the issuer hands out.
+	verifyBase, userCode, subject atomic.Pointer[string]
 	// The last form posted to each endpoint.
 	deviceForm, refreshForm, revokeForm atomic.Pointer[url.Values]
 	refreshes, revokes                  atomic.Int64
@@ -49,6 +59,16 @@ const (
 	issuerWorkspace = "ws_01"
 	userCode        = "ABCD-EFGH"
 )
+
+func (i *fakeIssuer) clock() time.Time { return time.Now().Add(time.Duration(i.offset.Load())) }
+
+func or(value *string, fallback string) string {
+	if value != nil {
+		return *value
+	}
+
+	return fallback
+}
 
 // serve answers the issuer's routes; false for any other path.
 func (i *fakeIssuer) serve(w http.ResponseWriter, r *http.Request) bool {
@@ -64,9 +84,11 @@ func (i *fakeIssuer) serve(w http.ResponseWriter, r *http.Request) bool {
 	case "/oauth/device_authorization":
 		form := i.form(r)
 		i.deviceForm.Store(&form)
+
+		code, verify := or(i.userCode.Load(), userCode), or(i.verifyBase.Load(), i.base)
 		i.json(w, http.StatusOK, map[string]any{
-			"device_code": "dc-1", "user_code": userCode, "verification_uri": i.base + "/device",
-			"verification_uri_complete": i.base + "/device?user_code=" + userCode, "expires_in": 600, "interval": 1,
+			"device_code": "dc-1", "user_code": code, "verification_uri": verify + "/device",
+			"verification_uri_complete": verify + "/device?user_code=" + code, "expires_in": 600, "interval": 1,
 		})
 	case "/oauth/token":
 		i.token(w, i.form(r))
@@ -74,6 +96,12 @@ func (i *fakeIssuer) serve(w http.ResponseWriter, r *http.Request) bool {
 		form := i.form(r)
 		i.revokeForm.Store(&form)
 		i.revokes.Add(1)
+
+		if status := i.revokeStatus.Load(); status != 0 {
+			w.WriteHeader(int(status))
+
+			return true
+		}
 
 		if form.Get("token") == "rt-"+strconv.FormatInt(i.current.Load(), 10) {
 			i.ended.Store(true)
@@ -103,16 +131,55 @@ func (i *fakeIssuer) token(w http.ResponseWriter, form url.Values) {
 		i.refreshForm.Store(&form)
 		i.refreshes.Add(1)
 
-		if i.ended.Load() || form.Get("refresh_token") != "rt-"+strconv.FormatInt(i.current.Load(), 10) {
+		presented := form.Get("refresh_token")
+		answer := i.answer.Load()
+
+		switch {
+		case i.ended.Load():
 			i.json(w, http.StatusBadRequest, map[string]any{"error": "invalid_grant"})
+		case presented == "rt-"+strconv.FormatInt(i.current.Load(), 10):
+			i.previous.Store(i.current.Load())
+			fresh := i.mint(form.Get("client_id"))
+			i.answer.Store(&fresh)
+			i.send(w, fresh)
+		case answer != nil && presented == "rt-"+strconv.FormatInt(i.previous.Load(), 10):
+			// The reuse grace: the successor again.
+			i.send(w, *answer)
+		default:
+			// Replaying a rotated token ends the sign-in.
+			i.ended.Store(true)
+			i.json(w, http.StatusBadRequest, map[string]any{"error": "invalid_grant"})
+		}
+	default:
+		i.json(w, http.StatusBadRequest, map[string]any{"error": "unsupported_grant_type"})
+	}
+}
+
+// send answers a refresh, or loses the answer (dropRefresh).
+func (i *fakeIssuer) send(w http.ResponseWriter, answer map[string]any) {
+	if i.dropRefresh.Add(-1) >= 0 {
+		hijacker, ok := w.(http.Hijacker)
+		if !ok {
+			i.t.Error("the test server cannot drop an answer")
 
 			return
 		}
 
-		i.json(w, http.StatusOK, i.mint(form.Get("client_id")))
-	default:
-		i.json(w, http.StatusBadRequest, map[string]any{"error": "unsupported_grant_type"})
+		conn, _, err := hijacker.Hijack()
+		if err != nil {
+			i.t.Error(err)
+
+			return
+		}
+
+		if err = conn.Close(); err != nil {
+			i.t.Error(err)
+		}
+
+		return
 	}
+
+	i.json(w, http.StatusOK, answer)
 }
 
 // mint issues the next access and refresh tokens.
@@ -126,14 +193,15 @@ func (i *fakeIssuer) mint(client string) map[string]any {
 	}
 
 	return map[string]any{
-		"access_token": accessToken(client, time.Now().Add(time.Duration(ttl)*time.Second), n),
-		"token_type":   "Bearer", "expires_in": ttl, "refresh_token": "rt-" + strconv.FormatInt(n, 10),
+		"access_token": accessToken(client, or(i.subject.Load(), issuerSubject),
+			i.clock().Add(time.Duration(ttl)*time.Second), n),
+		"token_type": "Bearer", "expires_in": ttl, "refresh_token": "rt-" + strconv.FormatInt(n, 10),
 	}
 }
 
-func accessToken(client string, exp time.Time, n int64) string {
+func accessToken(client, subject string, exp time.Time, n int64) string {
 	payload, err := sonic.Marshal(map[string]any{
-		"sub": issuerSubject, "email": issuerEmail, "wid": issuerWorkspace, "sid": "hs_01", "client_id": client,
+		"sub": subject, "email": issuerEmail, "wid": issuerWorkspace, "sid": "hs_01", "client_id": client,
 		"aud": "hepg-data", "exp": exp.Unix(),
 	})
 	if err != nil {
@@ -164,7 +232,7 @@ func (i *fakeIssuer) validAccess(auth string) bool {
 		Exp int64 `json:"exp"`
 	}
 
-	return err == nil && sonic.Unmarshal(body, &claims) == nil && claims.Exp > time.Now().Unix()
+	return err == nil && sonic.Unmarshal(body, &claims) == nil && claims.Exp > i.clock().Unix()
 }
 
 // refreshToken is the refresh token the issuer accepts now.
@@ -194,6 +262,34 @@ func (i *fakeIssuer) json(w http.ResponseWriter, status int, value any) {
 
 // session is hep's stored session for qa, "" when none.
 func (f *fixture) session() string { return f.ring.secrets[credentials.Service+"/gateway-qa-session"] }
+
+// shift moves the clock of hep and of the issuer by d from now.
+func (f *fixture) shift(d time.Duration) {
+	f.now = func() time.Time { return time.Now().Add(d) }
+	f.issuer.offset.Store(int64(d))
+}
+
+// statusFile is the status file (relative to home) of harness's extension
+// installed in dir (relative to home).
+func (f *fixture) statusFile(harness, dir string) string {
+	path := gateway.StatusFile(f.path(".config/hep"), gateway.Profile{Name: "qa"}, harness, f.path(dir))
+
+	return strings.TrimPrefix(path, f.home+"/")
+}
+
+// ranMatching reports whether one harness command hep ran contains every
+// fragment.
+func (f *fixture) ranMatching(fragments ...string) bool {
+	return slices.ContainsFunc(*f.ran, func(command string) bool {
+		for _, fragment := range fragments {
+			if !strings.Contains(command, fragment) {
+				return false
+			}
+		}
+
+		return true
+	})
+}
 
 // login runs `hep gateway login` and requires it to succeed.
 func (f *fixture) login(args ...string) (stdout, stderr string) {
@@ -321,7 +417,7 @@ func (f *fixture) checkExtensions() {
 			`  "gateway": "` + f.gateway.URL + "\",\n" +
 			`  "issuer": "` + f.gateway.URL + "\",\n" +
 			`  "client_id": "hepg-` + id + "\",\n" +
-			`  "status_file": "` + f.path(".config/hep/gateway/sessions/"+id+"-qa.json") + "\"\n" +
+			`  "status_file": "` + f.path(f.statusFile(id, dir)) + "\"\n" +
 			"}\n"
 		if got := f.read(dir + "/profile.json"); got != want {
 			t.Fatalf("%s/profile.json:\n%s\nwant\n%s", dir, got, want)
@@ -334,7 +430,7 @@ func (f *fixture) checkClaudeLogin() {
 
 	body := f.read(".claude/settings.json")
 	for _, fragment := range []string{
-		`"apiKeyHelper": "` + f.self + ` gateway token --harness claude-code --env qa"`,
+		`"apiKeyHelper": "` + f.self + ` gateway token --harness claude-code --env qa --auth login"`,
 		`"ANTHROPIC_BASE_URL": "` + f.gateway.URL + `"`,
 		`"CLAUDE_CODE_ENABLE_GATEWAY_MODEL_DISCOVERY": "1"`,
 		`"CLAUDE_CODE_API_KEY_HELPER_TTL_MS": "600000"`,
@@ -373,7 +469,7 @@ func (f *fixture) checkCodexLogin(native bool, stdout string) {
 		}
 	} else {
 		want = append(want, "[model_providers.hep-qa.auth]", `command = "`+f.self+`"`,
-			`args = ["gateway", "token", "--harness", "codex", "--env", "qa"]`)
+			`args = ["gateway", "token", "--harness", "codex", "--env", "qa", "--auth", "login"]`, "timeout_ms = 60000")
 		unwanted = append(unwanted, "gateway_oauth")
 
 		if !strings.Contains(stdout, "Codex 0.164.0 signs in through hep") {
@@ -532,9 +628,18 @@ func TestGatewayLoginNeedsStorageFirst(t *testing.T) {
 
 	// The helper refreshes it in the file.
 	f.mustRun("", "gateway", "install", "--yes", "--harness", "claude-code")
-	f.now = func() time.Time { return time.Now().Add(14 * time.Minute) }
+	f.shift(14 * time.Minute)
 
-	if token, _, code := f.run("", "gateway", "token", "--harness", "claude-code"); code != 0 || token == "" ||
+	if token, _, code := f.run(
+		"",
+		"gateway",
+		"token",
+		"--harness",
+		"claude-code",
+		"--auth",
+		"login",
+	); code != 0 ||
+		token == "" ||
 		!strings.Contains(f.read(stored), f.issuer.refreshToken()) {
 		t.Fatalf("token from the file = %d", code)
 	}
@@ -577,26 +682,35 @@ func TestGatewayTokenInLoginMode(t *testing.T) {
 	f.login()
 	f.mustRun("", "gateway", "install", "--yes", "--harness", "claude-code")
 
-	first, _, code := f.run("", "gateway", "token", "--harness", "claude-code")
+	first, _, code := f.run("", "gateway", "token", "--harness", "claude-code", "--auth", "login")
 	if code != 0 || !f.issuer.validAccess("Bearer "+first) || strings.Contains(first, "\n") {
 		t.Fatalf("token = %d, %q", code, first)
 	}
 
 	// Three minutes later 12 remain, more than a helper caches it for: reuse.
-	f.now = func() time.Time { return time.Now().Add(3 * time.Minute) }
+	f.shift(3 * time.Minute)
 
-	again, _, _ := f.run("", "gateway", "token", "--harness", "claude-code")
+	again, _, _ := f.run("", "gateway", "token", "--harness", "claude-code", "--auth", "login")
 	if again != first || f.issuer.refreshes.Load() != 0 {
 		t.Fatal("a fresh access token was not reused")
 	}
 
 	// Five minutes later 10 remain: Claude Code and Codex would keep it for
 	// 10 minutes more, past its expiry, so hep refreshes.
-	f.now = func() time.Time { return time.Now().Add(5 * time.Minute) }
+	f.shift(5 * time.Minute)
 
 	old := f.issuer.refreshToken()
 
-	if token, _, code := f.run("", "gateway", "token", "--harness", "claude-code"); code != 0 || token == first ||
+	if token, _, code := f.run(
+		"",
+		"gateway",
+		"token",
+		"--harness",
+		"claude-code",
+		"--auth",
+		"login",
+	); code != 0 ||
+		token == first ||
 		f.issuer.refreshes.Load() != 1 {
 		t.Fatalf("a token expiring within the helpers' cache time was handed out again (%d)", code)
 	}
@@ -606,11 +720,11 @@ func TestGatewayTokenInLoginMode(t *testing.T) {
 	}
 
 	// 13 minutes later the refreshed token is short too: refresh.
-	f.now = func() time.Time { return time.Now().Add(13*time.Minute + 30*time.Second) }
+	f.shift(13*time.Minute + 30*time.Second)
 
 	old = f.issuer.refreshToken()
 
-	refreshed, _, code := f.run("", "gateway", "token", "--harness", "claude-code")
+	refreshed, _, code := f.run("", "gateway", "token", "--harness", "claude-code", "--auth", "login")
 	if code != 0 || refreshed == first || !f.issuer.validAccess("Bearer "+refreshed) {
 		t.Fatalf("refresh = %d", code)
 	}
@@ -634,9 +748,9 @@ func TestGatewayTokenInLoginMode(t *testing.T) {
 
 	// A revoked sign-in is exit 5 with the way back.
 	f.issuer.ended.Store(true)
-	f.now = func() time.Time { return time.Now().Add(time.Hour) }
+	f.shift(time.Hour)
 
-	_, stderr, code := f.run("", "gateway", "token", "--harness", "claude-code")
+	_, stderr, code := f.run("", "gateway", "token", "--harness", "claude-code", "--auth", "login")
 	if code != int(exit.Auth) || !strings.Contains(stderr, "hep gateway login --env qa") {
 		t.Fatalf("token after the sign-in ended = %d, %q", code, stderr)
 	}
@@ -652,7 +766,7 @@ func TestGatewayTokenLoginNeverToTerminal(t *testing.T) {
 	f.mustRun("", "gateway", "install", "--yes", "--harness", "claude-code")
 	f.terminal = true
 
-	stdout, _, code := f.run("", "gateway", "token", "--harness", "claude-code")
+	stdout, _, code := f.run("", "gateway", "token", "--harness", "claude-code", "--auth", "login")
 	if code != int(exit.Blocked) || stdout != "" {
 		t.Fatalf("token to a terminal = %d, %q", code, stdout)
 	}
@@ -787,7 +901,8 @@ func TestGatewayStatusLogin(t *testing.T) {
 	f.login()
 	f.mustRun("", "gateway", "install", "--yes", "--harness", "omp,claude-code,codex,pi")
 
-	f.write(".config/hep/gateway/sessions/omp-qa.json", `{"version":1,"signed_in":true,"subject":"user_02",`+
+	f.write(f.statusFile("omp", ".omp/agent/extensions/hepos-gateway-hep-qa"), `{"version":1,"signed_in":true,`+
+		`"subject":"user_02",`+
 		`"workspace":"ws_02","client_id":"hepg-omp","session_expires_hint":null,`+
 		`"access_expires_at":"2026-11-25T10:15:00Z","updated_at":"2026-11-25T10:00:00Z",`+
 		`"models":{"ok":true,"count":2,"checked_at":"2026-11-25T10:00:00Z"}}`)
@@ -891,26 +1006,40 @@ func TestGatewayUninstallLogoutLogin(t *testing.T) {
 	f.codexVersion = "codex-cli 0.172.0"
 	f.login()
 	f.mustRun("", "gateway", "install", "--yes", "--harness", "omp,claude-code,codex,opencode,pi")
-	f.write(".config/hep/gateway/sessions/pi-qa.json", `{"version":1,"signed_in":true}`)
+	piStatus := f.statusFile("pi", ".pi/agent/extensions/hepos-gateway-hep-qa")
+	f.write(piStatus, `{"version":1,"signed_in":true}`)
+	f.write(".pi/agent/auth.json", `{"hep-qa":{"type":"oauth","access":"a","refresh":"rt-pi","expires":1},`+
+		`"other":{"type":"api_key","key":"k"}}`)
 
-	// Claude Code still needs hep's sign-in: it stays.
+	// Claude Code still needs hep's sign-in: it stays. Pi's own refresh
+	// token is revoked as hepg-pi, then Pi removes it.
 	stdout := f.mustRun("", "gateway", "uninstall", "--yes", "--logout", "--harness", "pi")
-	if f.session() == "" || f.issuer.revokes.Load() != 0 || !strings.Contains(stdout, "Claude Code") {
+	if f.session() == "" || f.issuer.revokes.Load() != 1 || !strings.Contains(stdout, "Claude Code") ||
+		strings.Contains(stdout, "rt-pi") {
 		t.Fatalf("partial uninstall --logout = %q", stdout)
 	}
 
-	if !slices.Contains(*f.ran, "pi auth logout hep-qa") || f.exists(".config/hep/gateway/sessions/pi-qa.json") {
+	if form := f.issuer.revokeForm.Load(); form.Get("client_id") != "hepg-pi" || form.Get("token") != "rt-pi" {
+		t.Fatalf("Pi's sign-in was revoked as %v", form)
+	}
+
+	if !f.ranMatching("PI_CODING_AGENT_DIR="+f.path(".pi/agent")+" ", "auth logout hep-qa") || f.exists(piStatus) {
 		t.Fatalf("Pi was not signed out: %q", *f.ran)
 	}
 
 	token := f.issuer.refreshToken()
 	stdout = f.mustRun("", "gateway", "uninstall", "--yes", "--logout")
 
-	if f.session() != "" || f.issuer.revokes.Load() != 1 || f.issuer.revokeForm.Load().Get("token") != token {
+	if f.session() != "" || f.issuer.revokes.Load() != 2 || f.issuer.revokeForm.Load().Get("token") != token {
 		t.Fatal("hep's sign-in was not revoked and deleted")
 	}
 
-	for _, fragment := range []string{"/logout hep-qa", "opencode auth logout hep-qa", "Codex"} {
+	// OpenCode signed out through its plugin before it went.
+	if !f.ranMatching("opencode auth logout --standalone hep-qa hepos Gateway (QA)") {
+		t.Fatalf("OpenCode was not signed out: %q", *f.ran)
+	}
+
+	for _, fragment := range []string{"/logout hep-qa", "OpenCode     local sign-in removed", "Codex", "stays valid"} {
 		if !strings.Contains(stdout, fragment) {
 			t.Fatalf("uninstall --logout does not name %q:\n%s", fragment, stdout)
 		}
@@ -938,7 +1067,7 @@ func TestGatewayExtensionsWithoutKeyring(t *testing.T) {
 	}
 
 	stdout, stderr, code := f.run("", "gateway", "uninstall", "--yes", "--logout")
-	if code != 0 || !slices.Contains(*f.ran, "pi auth logout hep-qa") || f.exists(".pi/agent/extensions") {
+	if code != 0 || !f.ranMatching("auth logout hep-qa") || f.exists(".pi/agent/extensions") {
 		t.Fatalf("uninstall --logout = %d, %q, %q, ran %q", code, stdout, stderr, *f.ran)
 	}
 }
@@ -963,7 +1092,7 @@ func TestGatewayLoginConfigsHoldNoToken(t *testing.T) {
 		}
 	}
 
-	access, _, _ := f.run("", "gateway", "token", "--harness", "claude-code")
+	access, _, _ := f.run("", "gateway", "token", "--harness", "claude-code", "--auth", "login")
 	refresh := f.issuer.refreshToken()
 
 	if access == "" {

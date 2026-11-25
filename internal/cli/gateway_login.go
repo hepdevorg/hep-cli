@@ -4,6 +4,7 @@ import (
 	"context"
 	"errors"
 	"fmt"
+	"path/filepath"
 	"slices"
 	"strings"
 	"time"
@@ -22,40 +23,18 @@ import (
 func (r *gatewayRun) installLogin(ctx context.Context, selected []gateway.Detected, flags installFlags) error {
 	usesHep := slices.ContainsFunc(selected, func(d gateway.Detected) bool { return d.RunsHep(gateway.AuthLogin) })
 
-	session, err := r.currentSession()
-	if err != nil {
-		return err
-	}
-
-	// Sign in before the lock, like a pasted key: a person approving the
-	// device code must not hold up other hep commands.
-	if usesHep && session == nil && !flags.dryRun && r.interactive() {
-		signedIn, err := r.signIn(ctx, flags.allowFile)
-		if err != nil {
-			return err
-		}
-
-		session = signedIn.Session
-	}
-
 	codexNative := slices.ContainsFunc(selected, func(d gateway.Detected) bool {
 		return d.ID == "codex" && gateway.LoginSignIn(d.ID, d.Version) == gateway.SignInHarness
 	})
 	noKeyring := codexNative && !r.service.Store.KeyringAvailable()
-
-	if !flags.dryRun {
-		unlock, err := r.service.Lock()
-		if err != nil {
-			return err
-		}
-
-		defer unlock()
-	}
-
-	plan, err := r.service.PlanInstall(ctx, gateway.InstallRequest{
+	request := gateway.InstallRequest{
 		Profile: r.profile, Auth: gateway.AuthLogin, Scope: flags.scope, Harnesses: selected,
 		MakeDefault: flags.makeDefault, Force: flags.force, CodexFileStore: noKeyring && flags.allowFile,
-	})
+	}
+
+	// Validate and confirm first, without the lock: nothing is signed in
+	// for a plan that fails or that the person declines.
+	plan, err := r.service.PlanInstall(ctx, request)
 	if err != nil {
 		return err
 	}
@@ -87,6 +66,26 @@ func (r *gatewayRun) installLogin(ctx context.Context, selected []gateway.Detect
 		}
 	}
 
+	signedIn := false
+	if usesHep {
+		// Sign in outside the lock, like a pasted key: a person approving
+		// the device code must not hold up other hep commands.
+		if signedIn, err = r.ensureSignedIn(ctx, flags.allowFile); err != nil {
+			return err
+		}
+	}
+
+	unlock, err := r.service.Lock()
+	if err != nil {
+		return err
+	}
+	defer unlock()
+
+	// Plan again under the lock: the files may have changed meanwhile.
+	if plan, err = r.service.PlanInstall(ctx, request); err != nil {
+		return err
+	}
+
 	if err = r.service.Apply(plan); err != nil {
 		return err
 	}
@@ -97,12 +96,40 @@ func (r *gatewayRun) installLogin(ctx context.Context, selected []gateway.Detect
 		return err
 	}
 
-	if usesHep && session == nil {
+	if usesHep && !signedIn {
 		fmt.Fprintln(r.errOut(), "hep: "+strings.Join(r.hepSigned(selected), " and ")+
 			" sign in to hepos through hep; run `hep gateway login --env "+r.profile.Name+"`")
 	}
 
 	return nil
+}
+
+// ensureSignedIn makes sure hep holds a working sign-in: a stored one the
+// issuer still accepts (one it ended is deleted), else a new one in a
+// terminal. signedIn is false without a terminal to sign in from.
+func (r *gatewayRun) ensureSignedIn(ctx context.Context, allowFile bool) (signedIn bool, err error) {
+	session, err := r.currentSession()
+	if err != nil {
+		return false, err
+	}
+
+	if session != nil {
+		_, err = r.service.AccessToken(ctx, r.profile)
+		if exit.CodeOf(err) != exit.Auth {
+			// Any other failure is transient: keep the sign-in.
+			return true, nil
+		}
+	}
+
+	if !r.interactive() {
+		return false, nil
+	}
+
+	if _, err = r.signIn(ctx, allowFile); err != nil {
+		return false, err
+	}
+
+	return true, nil
 }
 
 // hepSigned names the harnesses of selected that hep's session signs in.
@@ -339,7 +366,8 @@ func harnessName(id string) string {
 // logoutReport is what uninstall --logout signed out and what it left.
 type logoutReport struct {
 	// Session is hep's sign-in: "signed_out", "kept" (KeptFor still use it),
-	// "unreachable" (the OS credential store is) or "none".
+	// "revoke_failed" (kept, to sign out later), "unreachable" (the OS
+	// credential store is) or "none".
 	Session   string          `json:"session"`
 	KeptFor   []string        `json:"kept_for,omitempty"`
 	Harnesses []harnessLogout `json:"harnesses,omitempty"`
@@ -359,18 +387,41 @@ type harnessLogout struct {
 
 // Results of a harness logout.
 const (
-	logoutDone    = "signed_out"
+	// logoutDone: revoked at hepaccount and removed from the harness.
+	logoutDone = "signed_out"
+	// logoutLocal: removed from the harness only.
+	logoutLocal   = "removed_locally"
 	logoutNothing = "not_signed_in"
 	logoutLeft    = "left"
 )
 
-// signOutHarnesses ends what removed (login-mode installs just uninstalled)
-// left signed in: hep's session once no remaining install uses it, and each
-// harness's own sign-in where its command works for the extension's
-// provider; the rest is listed with the command to run.
-func (r *gatewayRun) signOutHarnesses(ctx context.Context, removed []*gateway.Install) (*logoutReport, error) {
-	report := &logoutReport{Session: "none"}
+// stillValid is what a sign-in removed only inside a harness still is.
+const stillValid = "it stays valid at hepaccount until it expires or you sign it out in the account console"
 
+// signOutHarnesses ends the harnesses' own sign-ins of removed (installs
+// about to be uninstalled) where hep can, while their extensions are still
+// installed (OpenCode signs out only through its loaded plugin), and lists
+// the rest with the way out.
+func (r *gatewayRun) signOutHarnesses(ctx context.Context, removed []*gateway.Install, report *logoutReport) error {
+	var errs []error
+
+	for _, install := range removed {
+		if install.Auth != gateway.AuthLogin || install.SignIn != gateway.SignInHarness {
+			continue
+		}
+
+		entry, err := r.signOutHarness(ctx, install)
+		report.Harnesses = append(report.Harnesses, entry)
+		errs = append(errs, err)
+	}
+
+	return errors.Join(errs...)
+}
+
+// signOutHep signs hep's own sign-in out once no install outside removed
+// uses it. When the issuer does not confirm, the sign-in stays for
+// `hep gateway logout`.
+func (r *gatewayRun) signOutHep(ctx context.Context, removed []*gateway.Install, report *logoutReport) error {
 	leaving := make([]string, 0, len(removed))
 	for _, install := range removed {
 		leaving = append(leaving, install.Harness)
@@ -378,77 +429,127 @@ func (r *gatewayRun) signOutHarnesses(ctx context.Context, removed []*gateway.In
 
 	users, err := r.hepSessionUsers(leaving)
 	if err != nil {
-		return nil, err
+		return err
 	}
 
 	if len(users) > 0 {
 		report.Session, report.KeptFor = "kept", users
-	} else {
-		signedIn, err := r.service.SignOut(ctx, r.profile)
 
-		switch {
-		case errors.Is(err, credentials.ErrUnavailable):
-			// No sign-in in hep's file; one in the keyring cannot be reached.
-			report.Session = "unreachable"
-		case err != nil:
-			return nil, err
-		case signedIn:
-			report.Session = "signed_out"
-		}
+		return nil
 	}
 
-	for _, install := range removed {
-		if install.Auth != gateway.AuthLogin || install.SignIn != gateway.SignInHarness {
-			continue
-		}
+	signedIn, err := r.service.SignOut(ctx, r.profile)
 
-		report.Harnesses = append(report.Harnesses, r.signOutHarness(ctx, install.Harness))
+	switch {
+	case errors.Is(err, credentials.ErrUnavailable):
+		// No sign-in in hep's file; one in the keyring cannot be reached.
+		report.Session = "unreachable"
+	case errors.Is(err, gateway.ErrRevokeFailed):
+		report.Session = "revoke_failed"
+
+		return exit.New(exit.Failure, "the issuer did not confirm hep's sign-out; hep kept its sign-in: run "+
+			"`hep gateway logout --env "+r.profile.Name+"` later")
+	case err != nil:
+		return err
+	case signedIn:
+		report.Session = "signed_out"
 	}
 
-	return report, nil
+	return nil
 }
 
-// signOutHarness signs harness out of its own store, or says how.
-func (r *gatewayRun) signOutHarness(ctx context.Context, harness string) harnessLogout {
+// signOutHarness signs install's harness out of its own store, or says how.
+func (r *gatewayRun) signOutHarness(ctx context.Context, install *gateway.Install) (harnessLogout, error) {
 	provider := r.profile.Provider
-	entry := harnessLogout{ID: harness, Name: harnessName(harness), Result: logoutLeft}
+	entry := harnessLogout{ID: install.Harness, Name: harnessName(install.Harness), Result: logoutLeft}
 
-	switch harness {
+	switch install.Harness {
 	case "pi":
-		// Pi 1.5.2's `pi auth logout <provider>` removes a provider's stored
-		// credentials without loading extensions (checked with the real
-		// binary); it fails for a provider with none stored.
-		entry.Command = "pi auth logout " + provider
+		return r.signOutPi(ctx, install, entry)
+	case openCode:
+		// OpenCode removes a stored account without a prompt when named,
+		// and only while the plugin that registers the integration loads.
+		entry.Command = "opencode auth logout --standalone " + provider + " \"" + r.profile.Display + "\""
 
-		path, ok := gateway.LookPath(r.service.Source, "pi")
+		path, ok := gateway.LookPath(r.service.Source, "opencode")
 		if !ok {
-			entry.Note = "Pi is not on PATH"
+			entry.Note = "OpenCode is not on PATH; " + stillValid
 
-			return entry
+			return entry, nil
 		}
 
-		output, err := r.service.Run(ctx, path, "auth", "logout", provider)
-
-		switch {
-		case err == nil:
-			entry.Result = logoutDone
-		case strings.Contains(string(output), "Unknown provider"):
-			entry.Result = logoutNothing
-		default:
-			entry.Note = "`pi auth logout` failed"
+		// A failure (no stored account, or OpenCode refused) is reported, not
+		// an error: the uninstall goes on.
+		if _, runErr := r.service.Run(ctx, path, "auth", "logout", "--standalone", provider,
+			r.profile.Display); runErr == nil {
+			entry.Result, entry.Note = logoutLocal, stillValid
+		} else {
+			entry.Note = "it did not succeed (no stored account, or OpenCode refused); " + stillValid
 		}
 	case "omp":
 		entry.Command = "/logout " + provider
-		entry.Note = "inside omp; omp has no command line sign-out"
-	case openCode:
-		entry.Command = "opencode auth logout " + provider
+		entry.Note = "inside omp, which has no command line sign-out; that removes the local sign-in, and " + stillValid
 	case "codex":
 		entry.Note = "Codex keeps its hepos sign-in in its own store (encrypted with a key in the OS credential " +
-			"store, or $CODEX_HOME/secrets/gateway_oauth.json) and has no command that removes it; the sign-in " +
-			"ends after 7 days unused, or end it in your hepos account's list of signed-in devices"
+			"store, or $CODEX_HOME/secrets/gateway_oauth.json) and has no command that removes it; " + stillValid
 	}
 
-	return entry
+	return entry, nil
+}
+
+// signOutPi revokes Pi's hepos refresh token at the issuer (as hepg-pi,
+// read from the auth.json of the agent directory the install used), then
+// removes it with `pi auth logout <provider>`, which Pi 1.5.2 runs for an
+// extension provider without loading extensions (checked with the real
+// binary). A token the issuer did not confirm revoking stays in Pi.
+func (r *gatewayRun) signOutPi(
+	ctx context.Context,
+	install *gateway.Install,
+	entry harnessLogout,
+) (harnessLogout, error) {
+	provider := r.profile.Provider
+	entry.Command = "pi auth logout " + provider
+
+	agentDir := filepath.Dir(filepath.Dir(gateway.InstalledExtensionDir(install, r.profile)))
+
+	refresh, err := gateway.PiRefreshToken(agentDir, provider)
+	if err != nil {
+		entry.Note = err.Error()
+
+		return entry, err
+	}
+
+	if refresh != "" {
+		if err = r.service.RevokeFor(ctx, r.profile, gateway.ExtensionClient("pi"), refresh); err != nil {
+			entry.Note = "the issuer did not confirm the sign-out; Pi keeps its sign-in, retry the uninstall later"
+
+			return entry, exit.New(exit.Failure, "Pi's hepos sign-in: "+err.Error())
+		}
+	}
+
+	path, ok := gateway.LookPath(r.service.Source, "pi")
+	if !ok {
+		entry.Note = "Pi is not on PATH; run the command with PI_CODING_AGENT_DIR=" + agentDir
+
+		return entry, nil
+	}
+
+	// The agent directory the install used, whatever the environment says now.
+	output, err := r.service.Run(ctx, "/usr/bin/env", "PI_CODING_AGENT_DIR="+agentDir, path, "auth", "logout",
+		provider)
+
+	switch {
+	case err == nil && refresh != "":
+		entry.Result = logoutDone
+	case err == nil:
+		entry.Result, entry.Note = logoutLocal, stillValid
+	case strings.Contains(string(output), "Unknown provider"):
+		entry.Result = logoutNothing
+	default:
+		entry.Note = "`pi auth logout` failed"
+	}
+
+	return entry, nil
 }
 
 // printLogout prints what uninstall --logout signed out and what it left.
@@ -460,6 +561,9 @@ func (r *gatewayRun) printLogout(report *logoutReport) {
 		fmt.Fprintf(w, "Signed hep out of %s.\n", r.profile.Display)
 	case "kept":
 		fmt.Fprintf(w, "Kept hep's sign-in: %s still use it.\n", strings.Join(report.KeptFor, " and "))
+	case "revoke_failed":
+		fmt.Fprintf(w, "The issuer did not confirm hep's sign-out; hep kept its sign-in. Run `hep gateway logout "+
+			"--env %s` later.\n", r.profile.Name)
 	case "unreachable":
 		fmt.Fprintf(w, "Could not reach the OS credential store to sign hep out; run `hep gateway logout --env %s` "+
 			"once it is available.\n", r.profile.Name)
@@ -472,7 +576,10 @@ func (r *gatewayRun) printLogout(report *logoutReport) {
 	for _, entry := range report.Harnesses {
 		switch entry.Result {
 		case logoutDone:
-			fmt.Fprintf(w, "  %-12s signed out (%s)\n", entry.Name, entry.Command)
+			fmt.Fprintf(w, "  %-12s signed out at hepaccount and in the harness (%s)\n", entry.Name, entry.Command)
+		case logoutLocal:
+			fmt.Fprintf(w, "  %-12s local sign-in removed in the harness (%s); %s\n", entry.Name, entry.Command,
+				entry.Note)
 		case logoutNothing:
 			fmt.Fprintf(w, "  %-12s was not signed in\n", entry.Name)
 		default:
@@ -561,6 +668,11 @@ func (r *gatewayRun) sessionStatus(ctx context.Context, check bool) *sessionStat
 		status.Models = &modelsStatus{Live: true, CheckedAt: timestamp(r.service.Now())}
 
 		fresh, err := r.service.AccessToken(ctx, r.profile)
+		if exit.CodeOf(err) == exit.Auth {
+			// Ended, from another issuer, or about to end: not signed in.
+			return &sessionStatus{Error: err.Error()}
+		}
+
 		if err == nil {
 			session = fresh
 
@@ -617,7 +729,7 @@ func (r *gatewayRun) signInOf(install *gateway.Install, session *sessionStatus) 
 		how = "/connect inside OpenCode, then " + r.profile.Display
 	}
 
-	report, err := gateway.ReadExtensionStatus(r.service.Dir, r.profile, install.Harness)
+	report, err := gateway.ReadExtensionStatus(r.service.Dir, r.profile, install)
 
 	switch {
 	case err != nil:

@@ -163,10 +163,25 @@ func (s *Service) SignIn(
 	}
 	session.setTokens(tokens, now)
 
+	signedIn, err := s.keep(profile, session, allowFile)
+	if err != nil {
+		// A sign-in hep could not keep must not linger at the issuer.
+		ctx, cancel := context.WithTimeout(context.WithoutCancel(ctx), tokenTimeout)
+		defer cancel()
+
+		return nil, errors.Join(err, s.revoke(ctx, profile, HepClient, session.RefreshToken))
+	}
+
+	return signedIn, nil
+}
+
+// keep stores a new session under the session lock.
+func (s *Service) keep(profile Profile, session *Session, allowFile bool) (*SignedIn, error) {
 	unlock, err := s.lockSession(profile)
 	if err != nil {
 		return nil, err
 	}
+	defer unlock()
 
 	// An unreadable earlier session is simply replaced.
 	previous, _, loadErr := s.LoadSession(profile)
@@ -175,19 +190,24 @@ func (s *Service) SignIn(
 	}
 
 	location, err := s.saveSession(profile, session, allowFile)
-
-	unlock()
-
 	if err != nil {
-		// A sign-in hep could not keep must not linger at the issuer.
-		return nil, errors.Join(err, s.revoke(ctx, profile, HepClient, session.RefreshToken))
+		return nil, err
 	}
 
 	return &SignedIn{Session: session, Replaced: previous, Location: location}, nil
 }
 
+// tokenTimeout bounds one exchange with the issuer on the token path (a
+// refresh and storing its result, or a revocation), well inside what a
+// harness waits for its helper (Codex auth.timeout_ms, helperTimeout).
+const tokenTimeout = 10 * time.Second
+
 // SignOutSession revokes session at the issuer (RFC 7009).
 func (s *Service) SignOutSession(ctx context.Context, profile Profile, session *Session) error {
+	if session.Issuer != profile.Issuer {
+		return errOtherIssuer(profile)
+	}
+
 	return s.revoke(ctx, profile, session.ClientID, session.RefreshToken)
 }
 
@@ -228,24 +248,84 @@ func (s *Service) AccessToken(ctx context.Context, profile Profile) (*Session, e
 		return session, nil
 	}
 
-	tokens, err := s.refresh(ctx, profile, session.ClientID, session.RefreshToken)
+	// The refresh token goes only to the issuer that issued it.
+	if session.Issuer != profile.Issuer {
+		return nil, errOtherIssuer(profile)
+	}
+
+	err = s.refreshAndKeep(ctx, profile, session, location == credentials.InFile)
+	if errors.Is(err, errSignedOutMarker) {
+		// The issuer ended the sign-in: it is of no use any more.
+		return nil, errors.Join(err, s.Store.Delete(profile.SessionName()))
+	}
+
 	if err != nil {
 		return nil, err
 	}
 
-	session.setTokens(tokens, s.Now())
-
-	// The issuer already rotated the refresh token: the new one must be
-	// stored before any token is used, or the sign-in is lost.
-	if _, err = s.saveSession(profile, session, location == credentials.InFile); err != nil {
-		return nil, err
+	// Near the session's absolute end the issuer issues shorter tokens; one
+	// a helper would keep past its expiry is of no use.
+	if !session.fresh(s.Now()) {
+		return nil, exit.New(exit.Auth, "the hepos Gateway sign-in for --env "+profile.Name+" ends at "+
+			session.AccessExpiresAt.Format(time.RFC3339)+"; run `hep gateway login --env "+profile.Name+"`")
 	}
 
 	return session, nil
 }
 
+// refreshAndKeep refreshes session and stores the rotated refresh token,
+// neither of which the caller's cancellation may cut in half: once the
+// issuer rotated the token, only the stored successor keeps the sign-in.
+// When the answer may have been lost, or storing it failed, it tries once
+// more at once with the same token; within the issuer's 30-second reuse
+// grace that returns the same successor.
+func (s *Service) refreshAndKeep(ctx context.Context, profile Profile, session *Session, allowFile bool) error {
+	ctx = context.WithoutCancel(ctx)
+
+	var err error
+
+	for attempt := range 2 {
+		var retry bool
+
+		if retry, err = s.refreshOnce(ctx, profile, session, allowFile); err == nil || !retry || attempt == 1 {
+			return err
+		}
+	}
+
+	return err
+}
+
+// refreshOnce is one refresh and save; retry reports whether the issuer
+// may have rotated the token without hep storing the successor.
+func (s *Service) refreshOnce(
+	ctx context.Context,
+	profile Profile,
+	session *Session,
+	allowFile bool,
+) (retry bool, _ error) {
+	ctx, cancel := context.WithTimeout(ctx, tokenTimeout)
+	defer cancel()
+
+	tokens, err := s.refresh(ctx, profile, session.ClientID, session.RefreshToken)
+	if err != nil {
+		return errors.Is(err, errNoAnswer), err
+	}
+
+	next := *session
+	next.setTokens(tokens, s.Now())
+
+	if _, err = s.saveSession(profile, &next, allowFile); err != nil {
+		return true, err
+	}
+
+	*session = next
+
+	return false, nil
+}
+
 // SignOut revokes hep's session at the issuer and deletes it; signedIn is
-// false when there was none.
+// false when there was none. When the issuer cannot be reached the session
+// stays, so a later logout can still revoke it.
 func (s *Service) SignOut(ctx context.Context, profile Profile) (signedIn bool, err error) {
 	unlock, err := s.lockSession(profile)
 	if err != nil {
@@ -258,9 +338,14 @@ func (s *Service) SignOut(ctx context.Context, profile Profile) (signedIn bool, 
 		return false, err
 	}
 
-	if session != nil {
-		if err = s.revoke(ctx, profile, session.ClientID, session.RefreshToken); err != nil {
-			return true, err
+	// A session of another issuer is only deleted: its refresh token goes
+	// to no issuer but its own.
+	if session != nil && session.Issuer == profile.Issuer {
+		revokeCtx, cancel := context.WithTimeout(context.WithoutCancel(ctx), tokenTimeout)
+		defer cancel()
+
+		if err = s.revoke(revokeCtx, profile, session.ClientID, session.RefreshToken); err != nil {
+			return true, errors.Join(ErrRevokeFailed, err)
 		}
 	}
 
@@ -269,6 +354,15 @@ func (s *Service) SignOut(ctx context.Context, profile Profile) (signedIn bool, 
 	}
 
 	return session != nil, nil
+}
+
+// ErrRevokeFailed is a sign-out the issuer did not confirm; the sign-in is
+// kept so it can be revoked later.
+var ErrRevokeFailed = errors.New("the issuer did not confirm the sign-out")
+
+func errOtherIssuer(profile Profile) error {
+	return exit.New(exit.Auth, "the stored hepos Gateway sign-in for --env "+profile.Name+
+		" is from another issuer; sign in again: `hep gateway login --env "+profile.Name+"`")
 }
 
 func errNotSignedIn(profile Profile) error {

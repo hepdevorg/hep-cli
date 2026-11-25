@@ -18,7 +18,7 @@ This is not the CLI of the archived `hepdevorg/hep` proof of concept.
 | `hep gateway login`, `hep gateway logout` | Sign hep in to hepos (device code) for Claude Code and Codex before 0.166; sign it out |
 | `hep gateway status` | Each installed harness, its version, its sign-in or key, a `/v1/models` check, and drift |
 | `hep gateway uninstall [--logout]` | Remove hepos Gateway, restore what was there before, and sign out where possible |
-| `hep gateway token --harness <id>` | Print an access token (login mode) or the key (key mode) for a harness's helper (refuses a terminal) |
+| `hep gateway token --harness <id> --auth login\|key` | Print an access token (login) or the key (key) for a harness's helper; the configuration names which (refuses a terminal) |
 
 Every command accepts `--json` for one machine-readable JSON document on stdout; help stays
 text.
@@ -63,7 +63,8 @@ file:
   `/login hep-qa`. OpenCode gets the plugin in
   `${OPENCODE_CONFIG_DIR:-~/.config/opencode}/plugins/hepos-gateway-<provider>/`; sign in with
   `/connect`. The extensions report their sign-in (no tokens) to
-  `~/.config/hep/gateway/sessions/<harness>-<env>.json`, which `hep gateway status` shows.
+  `~/.config/hep/gateway/sessions/<harness>-<env>-<hash of the extension dir>.json`, which `hep gateway status`
+  shows as "last reported by the extension".
 - Codex 0.166 and later sign in natively (`gateway_oauth`, client `hepg-codex`, browser sign-in
   on loopback port 43127). Codex 0.164–0.165 run `hep gateway token` (`auth.command`) on hep's
   sign-in. The install output names the variant. Both read the model list from
@@ -86,8 +87,8 @@ removes the first mode's values.
 ### hepos Gateway (key mode)
 
 ```sh
-hep gateway install --env qa        # pick harnesses; prompts for the key without echo
-hep gateway install --env qa --harness omp,claude-code,codex,pi --yes --key-stdin < key.txt
+hep gateway install --env qa --auth key        # pick harnesses; prompts for the key without echo
+hep gateway install --env qa --auth key --harness omp,claude-code,codex,pi --yes --key-stdin < key.txt
 ```
 
 The key (`hep-v1-…`, from the console) goes into the credential store; each harness config
