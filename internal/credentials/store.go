@@ -111,6 +111,15 @@ func New(ring Keyring, dir string) Store {
 
 func (s Store) path(name string) string { return filepath.Join(s.dir, name+".secret") }
 
+// KeyringAvailable reports whether the OS credential store answers, so a
+// caller can tell another program that keeps its own secrets there (Codex)
+// to use a file instead, once the person opted in to file storage.
+func (s Store) KeyringAvailable() bool {
+	_, err := s.ring.Get(Service, "keyring-probe")
+
+	return err == nil || errors.Is(err, ErrNotFound)
+}
+
 // tombstone marks a secret deleted while the keyring was unreachable, so an
 // older keyring copy never comes back; a later save clears it.
 func (s Store) tombstone(name string) string { return filepath.Join(s.dir, name+".deleted") }

@@ -64,6 +64,9 @@ type Install struct {
 	HepVersion  string                 `json:"hep_version"`
 	// HarnessVersion is the harness version detected at install.
 	HarnessVersion string `json:"harness_version,omitempty"`
+	// SignIn is who signs the harness in to hepos in login mode (SignInHep
+	// or SignInHarness); empty in key mode.
+	SignIn string `json:"sign_in,omitempty"`
 	// stuck are this install's pending writes the last load could not
 	// settle.
 	stuck []string
@@ -161,20 +164,24 @@ func manifestPath(dir string) string { return filepath.Join(manifestDir(dir), "i
 // next to its settings could be committed.
 func backupDir(dir string) string { return filepath.Join(manifestDir(dir), "backups") }
 
-// lockPath is the lock every command that changes harness files holds.
-func lockPath(dir string) string { return filepath.Join(manifestDir(dir), "install.lock") }
+// installLock is the lock every command that changes harness files holds.
+const installLock = "install.lock"
 
 // lockWait bounds how long a command waits for another one to finish.
 const lockWait = 30 * time.Second
 
-// lock takes the exclusive lock on hep's gateway directory, waiting up to
-// lockWait for another hep process to release it.
-func lock(dir string) (*os.File, error) {
+// lock takes the exclusive install lock on hep's gateway directory, waiting
+// up to lockWait for another hep process to release it.
+func lock(dir string) (*os.File, error) { return lockNamed(dir, installLock) }
+
+// lockNamed takes the exclusive lock name in hep's gateway directory,
+// waiting up to lockWait for another hep process to release it.
+func lockNamed(dir, name string) (*os.File, error) {
 	if err := privateManifestDir(dir); err != nil {
 		return nil, err
 	}
 
-	path := lockPath(dir)
+	path := filepath.Join(manifestDir(dir), name)
 
 	//nolint:gosec // G304: hep's own lock file under its private configuration directory.
 	file, err := os.OpenFile(path, os.O_RDWR|os.O_CREATE|unix.O_NOFOLLOW|unix.O_CLOEXEC, 0o600)
@@ -201,8 +208,13 @@ func lock(dir string) (*os.File, error) {
 		select {
 		case <-retry.C:
 		case <-timeout.C:
+			what := "changing harness configuration"
+			if name != installLock {
+				what = "using the hepos Gateway sign-in"
+			}
+
 			return nil, errors.Join(exit.New(exit.Blocked,
-				"another hep gateway command is changing harness configuration ("+path+"); re-run once it finishes"),
+				"another hep gateway command is "+what+" ("+path+"); re-run once it finishes"),
 				file.Close())
 		}
 	}

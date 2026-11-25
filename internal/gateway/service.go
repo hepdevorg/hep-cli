@@ -23,8 +23,12 @@ type Service struct {
 	Source config.Source
 	HTTP   *http.Client
 	Now    func() time.Time
-	Run    Runner
-	Store  credentials.Store
+	// Sleep waits between device sign-in polls; Hostname names this device
+	// to the issuer.
+	Sleep    func(ctx context.Context, d time.Duration) error
+	Hostname func() (string, error)
+	Run      Runner
+	Store    credentials.Store
 	// Dir is hep's configuration directory (~/.config/hep).
 	Dir string
 	// Self is this hep executable.
@@ -70,12 +74,14 @@ func NewService(source config.Source, ring credentials.Keyring, self, cwd string
 			Timeout:       30 * time.Second,
 			CheckRedirect: func(*http.Request, []*http.Request) error { return http.ErrUseLastResponse },
 		},
-		Now:   time.Now,
-		Run:   ExecRunner(source),
-		Store: credentials.New(ring, filepath.Join(dir, "credentials")),
-		Dir:   dir,
-		Self:  self,
-		Cwd:   cwd,
+		Now:      time.Now,
+		Sleep:    sleep,
+		Hostname: os.Hostname,
+		Run:      ExecRunner(source),
+		Store:    credentials.New(ring, filepath.Join(dir, "credentials")),
+		Dir:      dir,
+		Self:     self,
+		Cwd:      cwd,
 	}, nil
 }
 
@@ -129,6 +135,9 @@ type InstallRequest struct {
 	Key         []byte
 	MakeDefault bool
 	Force       bool
+	// CodexFileStore lets Codex's native sign-in keep its tokens in a
+	// mode-0600 file (no OS keyring, file storage opted in).
+	CodexFileStore bool
 }
 
 // HarnessPlan is the changes for one harness.
@@ -200,16 +209,17 @@ func (s *Service) PlanInstall(ctx context.Context, request InstallRequest) (*Ins
 		warnings    []string
 	)
 
-	if slices.ContainsFunc(request.Harnesses, func(d Detected) bool { return d.RunsHep() }) {
+	if slices.ContainsFunc(request.Harnesses, func(d Detected) bool { return d.RunsHep(request.Auth) }) {
 		if shell, path, warnings, err = HepCommand(s.Source, s.Self); err != nil {
 			return nil, err
 		}
 	}
 
 	input := PlanInput{
-		Source: s.Source, HepCommand: shell, HepPath: path, Home: home, Cwd: s.Cwd,
+		Source: s.Source, HepCommand: shell, HepPath: path, Home: home, Cwd: s.Cwd, ConfigDir: s.Dir,
 		CredentialsDir: filepath.Join(s.Dir, "credentials"), Profile: request.Profile, Auth: request.Auth,
 		Scope: request.Scope, Models: request.Models, Key: request.Key, MakeDefault: request.MakeDefault,
+		CodexFileStore: request.CodexFileStore,
 	}
 
 	plan := &InstallPlan{manifest: manifest, Profile: request.Profile, Request: request, Warnings: warnings}
@@ -222,6 +232,8 @@ func (s *Service) PlanInstall(ctx context.Context, request InstallRequest) (*Ins
 				return nil, err
 			}
 		}
+
+		input.Version = detected.Version
 
 		items, err := detected.Plan(input)
 		if err != nil {
@@ -310,6 +322,12 @@ func (s *Service) Apply(plan *InstallPlan) error {
 		install.Harness, install.Env, install.Auth = harness.ID, plan.Profile.Name, plan.Request.Auth
 		install.Scope, install.HepVersion = plan.Request.Scope, version.Current().Version
 		install.HarnessVersion = harness.Version.String()
+
+		install.SignIn = ""
+		if plan.Request.Auth == AuthLogin {
+			install.SignIn = LoginSignIn(harness.ID, harness.Version)
+		}
+
 		manifest.Installs[key] = install
 
 		if err := manifest.applyChanges(s.Dir, install, harness.Changes, now); err != nil {

@@ -14,6 +14,7 @@ import (
 
 	"github.com/bytedance/sonic"
 
+	extension "github.com/hepdevorg/hep-cli/harness"
 	"github.com/hepdevorg/hep-cli/internal/config"
 	"github.com/hepdevorg/hep-cli/internal/credentials"
 	"github.com/hepdevorg/hep-cli/internal/exit"
@@ -24,9 +25,38 @@ const (
 	// AuthKey: the harness gets a hep-v1- key through `hep gateway token`
 	// (milestone M0).
 	AuthKey = "key"
-	// AuthLogin: the harness signs in itself (milestone M1).
+	// AuthLogin: the harness signs in to hepos itself, or through hep's own
+	// sign-in (milestone M1).
 	AuthLogin = "login"
 )
+
+// Sign-in of a login-mode install: who holds the harness's hepos session.
+const (
+	// SignInHep: hep's session (`hep gateway login`), handed out by
+	// `hep gateway token` (Claude Code, Codex before 0.166).
+	SignInHep = "hep"
+	// SignInHarness: the harness signs in and stores its tokens itself (the
+	// omp/Pi extension, the OpenCode plugin, Codex gateway_oauth).
+	SignInHarness = "harness"
+)
+
+// codexNativeSignIn is the first Codex whose gateway_oauth sends the token as
+// a standard Bearer Authorization header (spec "Corrections").
+var codexNativeSignIn = Version{0, 166, 0}
+
+// codexRedirectPort is hepg-codex's registered loopback port
+// (http://127.0.0.1:43127/callback).
+const codexRedirectPort = 43127
+
+// LoginSignIn is who signs harness id at version in to hepos in login mode.
+func LoginSignIn(id string, version Version) string {
+	switch {
+	case id == "claude-code", id == "codex" && version.Less(codexNativeSignIn):
+		return SignInHep
+	default:
+		return SignInHarness
+	}
+}
 
 // Scopes of a Claude Code install.
 const (
@@ -44,6 +74,9 @@ type PlanInput struct {
 	Home       string
 	// Cwd is the project root for --scope project.
 	Cwd string
+	// ConfigDir is hep's configuration directory (~/.config/hep), where the
+	// extensions report their sign-in (StatusFile).
+	ConfigDir string
 	// CredentialsDir is hep's private credential directory (OpenCode's key
 	// file lives there).
 	CredentialsDir string
@@ -58,6 +91,11 @@ type PlanInput struct {
 	// CodexInstructions are the base instructions of the installed Codex's
 	// own bundled model catalog, which every gateway model row reuses.
 	CodexInstructions string
+	// Version is the detected version of the harness being planned.
+	Version Version
+	// CodexFileStore lets Codex keep its gateway sign-in in a mode-0600 file
+	// (the person opted in to file storage and there is no OS keyring).
+	CodexFileStore bool
 }
 
 // Harness is one coding harness hep can install into.
@@ -68,8 +106,10 @@ type Harness struct {
 	Name    string
 	Binary  string
 	Aliases []string
-	// Note is shown next to the harness in the multi-select.
-	Note string
+	// Note is shown next to the harness in the multi-select; KeyNote only
+	// in key mode.
+	Note    string
+	KeyNote string
 	// MinKey and MinLogin are the lowest versions that support each mode.
 	MinKey   Version
 	MinLogin Version
@@ -91,13 +131,14 @@ func Harnesses() []Harness {
 		},
 		{
 			ID: "codex", Name: "Codex", Binary: "codex",
-			MinKey: Version{0, 164, 0}, MinLogin: Version{0, 166, 0},
+			// Before 0.166 login mode signs Codex in through hep (auth.command).
+			MinKey: Version{0, 164, 0}, MinLogin: Version{0, 164, 0},
 			Plan: planCodex,
 		},
 		{
 			ID: "opencode", Name: "OpenCode", Binary: "opencode",
-			Note:   "keeps the key in a plaintext mode-0600 file; needs --opencode-key-file",
-			MinKey: Version{2, 1, 0}, MinLogin: Version{2, 1, 0},
+			KeyNote: "keeps the key in a plaintext mode-0600 file; needs --opencode-key-file",
+			MinKey:  Version{2, 1, 0}, MinLogin: Version{2, 1, 0},
 			Plan: planOpenCode,
 		},
 		{
@@ -134,9 +175,16 @@ func (h Harness) Min(auth string) Version {
 	return h.MinKey
 }
 
-// RunsHep reports whether the harness's configuration runs hep (its key
-// helper); OpenCode reads a key file instead.
-func (h Harness) RunsHep() bool { return h.ID != "opencode" }
+// RunsHep reports whether the harness's configuration runs hep for auth:
+// its key helper in key mode (OpenCode reads a key file instead), or
+// `hep gateway token` where hep's session signs it in.
+func (d Detected) RunsHep(auth string) bool {
+	if auth == AuthLogin {
+		return LoginSignIn(d.ID, d.Version) == SignInHep
+	}
+
+	return d.ID != "opencode"
+}
 
 // tokenCommand is the shell command a harness runs for its key.
 func tokenCommand(in PlanInput, harness string) string {
@@ -271,7 +319,12 @@ func ompModelsFile(dir string) (string, error) {
 
 func planOMP(in PlanInput) ([]Item, error) {
 	if in.Auth == AuthLogin {
-		return nil, errLoginPending
+		dir, err := ompAgentDir(in)
+		if err != nil {
+			return nil, err
+		}
+
+		return planExtension(in, "omp", filepath.Join(dir, "extensions"))
 	}
 
 	provider := map[string]any{
@@ -338,7 +391,12 @@ type piModel struct {
 
 func planPi(in PlanInput) ([]Item, error) {
 	if in.Auth == AuthLogin {
-		return nil, errLoginPending
+		dir, err := piAgentDir(in)
+		if err != nil {
+			return nil, err
+		}
+
+		return planExtension(in, "pi", filepath.Join(dir, "extensions"))
 	}
 
 	if len(in.Models) == 0 {
@@ -513,11 +571,7 @@ func defaultModel(models []Model) string {
 }
 
 func planCodex(in PlanInput) ([]Item, error) {
-	if in.Auth == AuthLogin {
-		return nil, errLoginPending
-	}
-
-	if len(in.Models) == 0 {
+	if in.Auth != AuthLogin && len(in.Models) == 0 {
 		return nil, errNoModels(in.Profile)
 	}
 
@@ -527,8 +581,6 @@ func planCodex(in PlanInput) ([]Item, error) {
 	}
 
 	config := filepath.Join(home, "config.toml")
-	catalog := filepath.Join(home, in.Profile.Provider+".models.json")
-
 	provider := map[string]any{
 		"name":                in.Profile.Display,
 		"base_url":            in.Profile.API(),
@@ -536,11 +588,34 @@ func planCodex(in PlanInput) ([]Item, error) {
 		"request_max_retries": 0,
 		"stream_max_retries":  0,
 		"http_headers":        harnessHeaders("codex"),
-		"auth": map[string]any{
-			"command":             in.HepPath,
-			"args":                tokenArgs(in, "codex"),
-			"refresh_interval_ms": 600000,
-		},
+	}
+
+	// Translated models reject Codex's hosted web search tool.
+	selection := []struct {
+		key, value string
+	}{
+		{"model_provider", in.Profile.Provider},
+		{"web_search", "disabled"},
+	}
+
+	var items []Item
+
+	if in.Auth == AuthLogin {
+		codexSignIn(in, provider)
+	} else {
+		provider["auth"] = codexCommandAuth(in)
+		catalog := filepath.Join(home, in.Profile.Provider+".models.json")
+
+		catalogBody, err := codexCatalog(in.Models, in.CodexInstructions)
+		if err != nil {
+			return nil, err
+		}
+
+		items = append(items, Item{File: catalog, Kind: KindFile, Value: catalogBody, Mode: 0o644})
+		selection = append(selection, []struct{ key, value string }{
+			{"model", defaultModel(in.Models)},
+			{"model_catalog_json", catalog},
+		}...)
 	}
 
 	providerItem, err := item(config, KindTOMLTable, provider, "model_providers", in.Profile.Provider)
@@ -548,78 +623,66 @@ func planCodex(in PlanInput) ([]Item, error) {
 		return nil, err
 	}
 
-	catalogBody, err := codexCatalog(in.Models, in.CodexInstructions)
-	if err != nil {
-		return nil, err
-	}
+	items = append([]Item{providerItem}, items...)
 
-	items := []Item{
-		providerItem,
-		{File: catalog, Kind: KindFile, Value: catalogBody, Mode: 0o644},
-	}
-
-	model := defaultModel(in.Models)
-	// Translated models reject Codex's hosted web search tool.
-	selection := []struct {
-		key, value string
-	}{
-		{"model_provider", in.Profile.Provider},
-		{"model", model},
-		{"model_catalog_json", catalog},
-		{"web_search", "disabled"},
-	}
-
+	// The selection goes into config.toml (--make-default) or into a profile
+	// file that `codex --profile <provider>` selects. Codex itself writes
+	// settings into the profile it runs (its TUI state, /model), so hep
+	// manages only its own keys there, not the whole file.
+	file := filepath.Join(home, in.Profile.Provider+".config.toml")
 	if in.MakeDefault {
-		for _, s := range selection {
-			value, err := item(config, KindTOMLKey, s.value, s.key)
-			if err != nil {
-				return nil, err
-			}
-
-			items = append(items, value)
-		}
-
-		return items, nil
+		file = config
 	}
-
-	// A profile file, selected with `codex --profile <provider>`.
-	var profile strings.Builder
-
-	profile.WriteString("# Written by `hep gateway install`; `codex --profile " + in.Profile.Provider +
-		"` selects " + in.Profile.Display + ".\n")
 
 	for _, s := range selection {
-		profile.WriteString(s.key + " = " + tomlString(s.value) + "\n")
+		value, err := item(file, KindTOMLKey, s.value, s.key)
+		if err != nil {
+			return nil, err
+		}
+
+		items = append(items, value)
 	}
 
-	return append(items, Item{
-		File: filepath.Join(home, in.Profile.Provider+".config.toml"), Kind: KindFile,
-		Value: []byte(profile.String()), Mode: 0o644,
-	}), nil
+	return items, nil
 }
 
-// tomlString is value as a TOML basic string: only the escapes TOML defines.
-func tomlString(value string) string {
-	var b strings.Builder
+func codexCommandAuth(in PlanInput) map[string]any {
+	return map[string]any{
+		"command":             in.HepPath,
+		"args":                tokenArgs(in, "codex"),
+		"refresh_interval_ms": 600000,
+	}
+}
 
-	b.Grow(len(value) + 2)
-	b.WriteByte('"')
+// codexSignIn configures login mode: Codex 0.166 and later sign in natively
+// (gateway_oauth, client hepg-codex, browser PKCE through the fixed loopback
+// port), older ones through hep's session (auth.command). Either way Codex
+// reads the live model catalog from the gateway with that credential
+// (model_catalog_url, same origin as base_url) and, without a `model`,
+// starts on the catalog's first model.
+func codexSignIn(in PlanInput, provider map[string]any) {
+	provider["model_catalog_url"] = in.Profile.API() + "/codex/models"
 
-	for _, r := range value {
-		switch {
-		case r == '"' || r == '\\':
-			b.WriteByte('\\')
-			b.WriteRune(r)
-		case r < 0x20 || r == 0x7f:
-			fmt.Fprintf(&b, `\u%04X`, r)
-		default:
-			b.WriteRune(r)
-		}
+	if LoginSignIn("codex", in.Version) == SignInHep {
+		provider["auth"] = codexCommandAuth(in)
+
+		return
 	}
 
-	b.WriteByte('"')
+	oauth := map[string]any{
+		"client_id":         CodexClient,
+		"authorization_url": in.Profile.Issuer + "/oauth/authorize",
+		"token_url":         in.Profile.Issuer + "/oauth/token",
+		"resource":          Resource,
+		// The issuer requires openid and refuses offline_access (accounts#93).
+		"scopes":        signInScopes,
+		"redirect_port": codexRedirectPort,
+	}
+	if in.CodexFileStore {
+		oauth["credentials_store"] = "file"
+	}
 
-	return b.String()
+	provider["gateway_oauth"] = oauth
 }
 
 type codexReasoning struct {
@@ -695,19 +758,25 @@ func codexCatalog(models []Model, instructions string) ([]byte, error) {
 
 // ---------------------------------------------------------------- OpenCode
 
-func openCodeConfig(in PlanInput) (string, error) {
+// openCodeConfigDir is OpenCode's global configuration directory.
+func openCodeConfigDir(in PlanInput) (string, error) {
 	dir, err := dirVar(in, "OPENCODE_CONFIG_DIR")
-	if err != nil {
-		return "", err
+	if err != nil || dir != "" {
+		return dir, err
 	}
 
-	if dir == "" {
-		base := in.Source.Get("XDG_CONFIG_HOME")
-		if !filepath.IsAbs(base) {
-			base = filepath.Join(in.Home, ".config")
-		}
+	base := in.Source.Get("XDG_CONFIG_HOME")
+	if !filepath.IsAbs(base) {
+		base = filepath.Join(in.Home, ".config")
+	}
 
-		dir = filepath.Join(base, "opencode")
+	return filepath.Join(base, "opencode"), nil
+}
+
+func openCodeConfig(in PlanInput) (string, error) {
+	dir, err := openCodeConfigDir(in)
+	if err != nil {
+		return "", err
 	}
 
 	jsonc := filepath.Join(dir, "opencode.jsonc")
@@ -770,7 +839,13 @@ func OpenCodeKeyStale(install *Install, credentialsDir string, profile Profile, 
 
 func planOpenCode(in PlanInput) ([]Item, error) {
 	if in.Auth == AuthLogin {
-		return nil, errLoginPending
+		dir, err := openCodeConfigDir(in)
+		if err != nil {
+			return nil, err
+		}
+
+		// OpenCode discovers plugin directories in plugins/ by themselves.
+		return planExtension(in, "opencode", filepath.Join(dir, "plugins"))
 	}
 
 	if len(in.Models) == 0 {
@@ -820,13 +895,57 @@ func planOpenCode(in PlanInput) ([]Item, error) {
 
 // ---------------------------------------------------------------- shared
 
-var errLoginPending = errors.New(
-	"login mode needs harness sign-in on hepos Gateway (hepg#331, accounts#87), not available yet; " +
-		"use --auth key")
-
 func errNoModels(profile Profile) error {
 	return fmt.Errorf("%s lists no models for this key; check the workspace's provider connections in %s",
 		profile.Gateway, profile.Console)
+}
+
+// ExtensionDir is the directory name of the hepos extension or plugin.
+func ExtensionDir(profile Profile) string { return "hepos-gateway-" + profile.Provider }
+
+// StatusFile is where harness's hepos extension reports its sign-in for
+// profile (no tokens; `hep gateway status` reads it).
+func StatusFile(configDir string, profile Profile, harness string) string {
+	return filepath.Join(manifestDir(configDir), "sessions", harness+"-"+profile.Name+".json")
+}
+
+// extensionProfile is the profile.json hep writes next to an extension's
+// entry: everything the extension needs to know, from the compiled-in
+// profile.
+type extensionProfile struct {
+	Harness    string `json:"harness"`
+	Provider   string `json:"provider"`
+	Name       string `json:"name"`
+	Gateway    string `json:"gateway"`
+	Issuer     string `json:"issuer"`
+	ClientID   string `json:"client_id"`
+	StatusFile string `json:"status_file,omitempty"`
+}
+
+// planExtension installs the hepos extension for harness into
+// parent/hepos-gateway-<provider>/: its two modules and its profile.json.
+func planExtension(in PlanInput, harness, parent string) ([]Item, error) {
+	modules, err := extension.Extension(harness)
+	if err != nil {
+		return nil, err
+	}
+
+	profile, err := sonic.ConfigStd.MarshalIndent(extensionProfile{
+		Harness: harness, Provider: in.Profile.Provider, Name: in.Profile.Display, Gateway: in.Profile.Gateway,
+		Issuer: in.Profile.Issuer, ClientID: ExtensionClient(harness),
+		StatusFile: StatusFile(in.ConfigDir, in.Profile, harness),
+	}, "", "  ")
+	if err != nil {
+		return nil, err
+	}
+
+	dir := filepath.Join(parent, ExtensionDir(in.Profile))
+
+	return []Item{
+		{File: filepath.Join(dir, extension.Entry), Kind: KindFile, Value: modules[extension.Entry], Mode: 0o644},
+		{File: filepath.Join(dir, extension.Shared), Kind: KindFile, Value: modules[extension.Shared], Mode: 0o644},
+		{File: filepath.Join(dir, "profile.json"), Kind: KindFile, Value: append(profile, '\n'), Mode: 0o644},
+	}, nil
 }
 
 // codexTemplate is the bundled model whose instructions gateway rows reuse;
