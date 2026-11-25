@@ -78,6 +78,9 @@ type fixture struct {
 	onRingGet func()
 	// readSecret is the terminal's no-echo prompt; nil has none.
 	readSecret func(prompt string) ([]byte, error)
+	// cwd replaces the working directory (relative to home) when set; it
+	// defaults to "project".
+	cwd string
 }
 
 const modelList = `{"data":[
@@ -168,7 +171,13 @@ func (f *fixture) run(stdin string, args ...string) (stdout, stderr string, code
 		Terminal:   func(any) bool { return f.terminal },
 		Executable: func() (string, error) { return "/opt/hep/bin/hep", nil },
 		ReadSecret: f.readSecret,
-		Getwd:      func() (string, error) { return filepath.Join(f.home, "project"), nil },
+		Getwd: func() (string, error) {
+			if f.cwd != "" {
+				return f.path(f.cwd), nil
+			}
+
+			return f.path("project"), nil
+		},
 		Gateway: &cli.GatewayHooks{
 			Profile: func(name string) (gateway.Profile, error) {
 				profile, err := gateway.LookupProfile(name)
@@ -964,6 +973,40 @@ func TestGatewayProjectRefusesConfigInProject(t *testing.T) {
 		entries, err := os.ReadDir(f.path("project"))
 		if err != nil || len(entries) != 1 {
 			t.Fatalf("%s: refused project install left %v in the project (%v)", via, entries, err)
+		}
+	}
+}
+
+// TestGatewayProjectRefusesConfigInWorktree: from a subdirectory of a Git
+// worktree (a .git directory, or a linked worktree's .git file), --scope
+// project refuses a configuration directory anywhere in that worktree.
+func TestGatewayProjectRefusesConfigInWorktree(t *testing.T) {
+	t.Parallel()
+
+	for _, git := range []string{"directory", "file"} {
+		f := newFixture(t)
+		f.write("repo/sub/.claude/settings.local.json", "{}\n")
+
+		if git == "directory" {
+			f.write("repo/.git/HEAD", "ref: refs/heads/main\n")
+		} else {
+			f.write("repo/.git", "gitdir: /elsewhere/.git/worktrees/repo\n")
+		}
+
+		f.cwd = "repo/sub"
+		f.env = config.Source{"XDG_CONFIG_HOME": f.path("repo/.config")}
+		before := f.snapshot()
+
+		_, stderr, code := f.run(testKey, "gateway", "install", "--yes", "--key-stdin", "--harness", "claude-code",
+			"--scope", "project")
+		if code != int(exit.Blocked) || !strings.Contains(stderr, f.path("repo/.config/hep")) || f.keyStored() {
+			t.Fatalf("%s: project install with its config in the worktree = %d, %q", git, code, stderr)
+		}
+
+		assertSame(t, before, f.snapshot(), git+": refused project install")
+
+		if f.exists("repo/.config") {
+			t.Fatalf("%s: refused project install created repo/.config", git)
 		}
 	}
 }

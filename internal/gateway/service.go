@@ -80,27 +80,43 @@ func NewService(source config.Source, ring credentials.Keyring, self, cwd string
 }
 
 // CheckProjectScope refuses a --scope project install while hep's
-// configuration directory resolves inside the project: the manifest and
-// backups hep writes there would land in the worktree, where they could be
-// committed.
+// configuration directory resolves inside the project (the enclosing Git
+// worktree, else the working directory): the manifest and backups hep writes
+// there would land in the worktree, where they could be committed.
 func (s *Service) CheckProjectScope() error {
 	dir, err := resolve(s.Dir)
 	if err != nil {
 		return err
 	}
 
-	project, err := resolve(s.Cwd)
+	cwd, err := resolve(s.Cwd)
 	if err != nil {
 		return err
 	}
 
+	project := worktreeRoot(cwd)
+
 	if rel, err := filepath.Rel(project, dir); err == nil && rel != ".." &&
 		!strings.HasPrefix(rel, ".."+string(filepath.Separator)) {
-		return exit.New(exit.Blocked, "hep's configuration directory "+s.Dir+" is inside the project "+s.Cwd+
+		return exit.New(exit.Blocked, "hep's configuration directory "+s.Dir+" is inside the project "+project+
 			", so its manifest and backups would land there; set XDG_CONFIG_HOME outside the project and re-run")
 	}
 
 	return nil
+}
+
+// worktreeRoot is the nearest directory from dir up holding a .git directory
+// or file (a linked worktree's), or dir when none does.
+func worktreeRoot(dir string) string {
+	for current := dir; ; current = filepath.Dir(current) {
+		if _, err := os.Lstat(filepath.Join(current, ".git")); err == nil {
+			return current
+		}
+
+		if filepath.Dir(current) == current {
+			return dir
+		}
+	}
 }
 
 // InstallRequest is one `hep gateway install`.

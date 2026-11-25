@@ -62,7 +62,7 @@ to the file), `--dry-run` prints a redacted diff, and `hep gateway uninstall` re
 byte for byte (a backup it could not restore exactly is kept and named). `--scope project`
 (Claude Code) writes only `.claude/settings.local.json` in the project and refuses when it or
 `.claude` is a symlink, or when hep's configuration directory (`XDG_CONFIG_HOME/hep`) resolves
-inside the project. Then pick a gateway model: `hep-qa/<model>` in omp, OpenCode and Pi,
+inside the project's Git worktree. Then pick a gateway model: `hep-qa/<model>` in omp, OpenCode and Pi,
 the plain model ID in Claude Code (`claude --model claude-opus-5.5`), and
 `codex --profile hep-qa` in Codex unless installed with `--make-default`. Minimum versions:
 omp 19, Claude Code 2.1.257, Codex 0.164, OpenCode 2.1, Pi 1.5.2.
