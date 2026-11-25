@@ -490,6 +490,12 @@ func (r *approvalsRun) status(ctx context.Context, id string) error {
 			return apiError(err)
 		}
 
+		// A revision submitted between the two reads makes the first one's
+		// current revision an old one: never present it as current.
+		if !view.Current {
+			return errors.New("the proposal changed while hep read it; run status again")
+		}
+
 		status.Revision = &view
 	}
 
@@ -623,7 +629,9 @@ func approvalsWaitCommand(env *Env, envName *string) *cobra.Command {
 }
 
 func (r *approvalsRun) wait(ctx context.Context, id, revision string, timeout time.Duration) error {
-	report := waitReport{ProposalID: id, Revision: revision, ConsoleURL: r.consoleURL(id, revision)}
+	report := waitReport{
+		ProposalID: id, Revision: revision, Verdict: approvals.Pending, ConsoleURL: r.consoleURL(id, revision),
+	}
 	deadline := r.now().Add(timeout)
 
 	for {
@@ -667,7 +675,20 @@ func (r *approvalsRun) wait(ctx context.Context, id, revision string, timeout ti
 	case report.Verdict == approvals.Pending:
 		report.Outcome = outcomeWaiting
 	default:
-		if err := r.decided(ctx, &report); err != nil {
+		// The reads that establish the decision are bounded by the same
+		// --timeout: a decision not established by then is still waiting.
+		final, cancel := context.WithTimeout(ctx, max(deadline.Sub(r.now()), 0))
+		err := r.decided(final, &report)
+		expired := errors.Is(final.Err(), context.DeadlineExceeded) && ctx.Err() == nil
+
+		cancel()
+
+		if err != nil && expired {
+			report = waitReport{
+				ProposalID: id, Revision: revision, Verdict: approvals.Pending, ConsoleURL: report.ConsoleURL,
+				Outcome: outcomeWaiting, TimedOut: true,
+			}
+		} else if err != nil {
 			return err
 		}
 	}

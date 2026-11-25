@@ -137,9 +137,14 @@ func (b *Bundle) SetPolicy(policy string) error {
 	return b.replaceManifest(previous, raw)
 }
 
+// rebindLock is held (created O_EXCL) while one hep compares and publishes
+// a rewritten manifest.json, so two binds of one bundle cannot both pass.
+const rebindLock = "." + manifest.BundleManifest + ".hep-lock"
+
 // replaceManifest swaps manifest.json for raw through a temporary file only
 // this writer created (O_EXCL), and only while manifest.json still holds
-// previous: a bundle another hep rebound meanwhile is left alone.
+// previous, under rebindLock: a bundle another hep rebinds or rebound
+// meanwhile is left alone.
 func (b *Bundle) replaceManifest(previous, raw []byte) error {
 	info, err := b.root.Stat(manifest.BundleManifest)
 	if err != nil {
@@ -161,9 +166,7 @@ func (b *Bundle) replaceManifest(previous, raw []byte) error {
 	_, err = file.Write(raw)
 	if err = errors.Join(err, file.Sync(), file.Close()); err == nil {
 		if err = b.root.Chmod(temp, info.Mode().Perm()); err == nil {
-			if err = b.unchanged(previous); err == nil {
-				err = b.root.Rename(temp, manifest.BundleManifest)
-			}
+			err = b.publish(previous, temp)
 		}
 	}
 
@@ -172,6 +175,24 @@ func (b *Bundle) replaceManifest(previous, raw []byte) error {
 	}
 
 	return nil
+}
+
+// publish compares and renames under rebindLock.
+func (b *Bundle) publish(previous []byte, temp string) error {
+	lock, err := b.root.OpenFile(rebindLock, os.O_WRONLY|os.O_CREATE|os.O_EXCL, 0o600)
+	if errors.Is(err, fs.ErrExist) {
+		return bundleError("another hep is rebinding this bundle (or one stopped midway: remove %s)", rebindLock)
+	}
+
+	if err != nil {
+		return err
+	}
+
+	if err = errors.Join(lock.Close(), b.unchanged(previous)); err == nil {
+		err = b.root.Rename(temp, manifest.BundleManifest)
+	}
+
+	return errors.Join(err, b.root.Remove(rebindLock))
 }
 
 // unchanged refuses a manifest.json that no longer holds previous.
