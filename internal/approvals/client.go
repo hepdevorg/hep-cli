@@ -324,8 +324,9 @@ func (c *Client) call(
 	if body != nil {
 		request.ContentLength = size
 		request.Header.Set("Content-Type", contentType)
-		// The body is read once; a request is never replayed.
-		request.GetBody = nil
+		// The body is read once (a request is never replayed) and stays the
+		// caller's to close.
+		request.Body, request.GetBody = io.NopCloser(body), nil
 	}
 
 	request.Header.Set("Authorization", "Bearer "+c.Key)

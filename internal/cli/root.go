@@ -38,6 +38,8 @@ type Env struct {
 	Getwd      func() (string, error)
 	// Gateway overrides hepos Gateway dependencies in tests; nil in hep.
 	Gateway *GatewayHooks
+	// Approvals overrides hepos Approvals dependencies in tests; nil in hep.
+	Approvals *ApprovalsHooks
 }
 
 // New builds the hep command tree for env.
@@ -65,7 +67,7 @@ func New(env *Env) *cobra.Command {
 	root.CompletionOptions.DisableDefaultCmd = true
 	root.SetHelpCommand(helpCommand())
 
-	root.AddCommand(versionCommand(), gatewayCommand(env))
+	root.AddCommand(versionCommand(), gatewayCommand(env), approvalsCommand(env))
 	requireArgs(root)
 
 	return root

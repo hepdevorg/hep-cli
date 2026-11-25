@@ -52,7 +52,8 @@ type Bundle struct {
 func OpenBundle(dir string) (*Bundle, error) {
 	root, err := os.OpenRoot(dir)
 	if err != nil {
-		return nil, bundleError("cannot open the bundle directory %s", dir)
+		// The path is not repeated: errors never echo an argument.
+		return nil, bundleError("cannot open the bundle directory")
 	}
 
 	b := &Bundle{root: root}

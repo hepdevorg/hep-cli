@@ -31,6 +31,7 @@ func ExecGit(source config.Source, dir string) Git {
 		ctx, cancel := context.WithTimeout(ctx, gitTimeout)
 		defer cancel()
 
+		//nolint:gosec // G204: git with hep's own arguments; paths are literal pathspecs after "--".
 		command := exec.CommandContext(ctx, "git", append([]string{"--literal-pathspecs"}, args...)...)
 		command.Dir, command.Env = dir, env
 
