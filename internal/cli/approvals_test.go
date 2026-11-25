@@ -1275,7 +1275,9 @@ func TestApprovalsWaitKeepsARejectionWhoseCommentsStall(t *testing.T) {
 		f.gateEntry(proposalID, "changes_requested", "intact") + `]}`
 	f.laterView, f.hangLater = f.revisionView("changes_requested", "Larger"), true
 
-	_, stderr, code := f.run("approvals", "wait", proposalID, "--revision", f.revision(), "--timeout", "300ms")
+	// The budget covers the poll and the gate read under -race; the comments
+	// read stalls through all that is left of it.
+	_, stderr, code := f.run("approvals", "wait", proposalID, "--revision", f.revision(), "--timeout", "3s")
 	if code != int(exit.Rejected) {
 		t.Errorf("a change request whose comments stall: exit %d, %s; want %d", code, stderr, exit.Rejected)
 	}

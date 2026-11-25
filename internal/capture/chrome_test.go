@@ -6,6 +6,7 @@ import (
 	"errors"
 	"image/png"
 	"io"
+	"net"
 	"net/http"
 	"net/http/httptest"
 	"net/url"
@@ -16,6 +17,7 @@ import (
 	"time"
 
 	"github.com/hepdevorg/hep-cli/internal/capture"
+	"github.com/hepdevorg/hep-cli/internal/config"
 )
 
 // page answers a page whose background follows the theme query parameter
@@ -33,7 +35,7 @@ func launch(t *testing.T) *capture.Chrome {
 		t.Skip("no Chrome on this machine:", err)
 	}
 
-	chrome, err := capture.Launch(context.Background(), path)
+	chrome, err := capture.Launch(context.Background(), path, capture.ChromeEnv(config.FromEnviron().Get))
 	if err != nil {
 		t.Fatal(err)
 	}
@@ -179,6 +181,152 @@ func TestChromeRefusesWhatTheRulesRefuse(t *testing.T) {
 
 	if _, err = chrome.Shoot(t.Context(), remote, capture.Viewports[0], "light"); !errors.Is(err, capture.ErrRefused) {
 		t.Errorf("a remote page: %v; want a refusal", err)
+	}
+}
+
+// remoteHost is a server on 127.0.0.2: reachable on this machine, but not a
+// loopback host a capture may load, so it stands for any remote server.
+func remoteHost(t *testing.T, hits *atomic.Int64) string {
+	t.Helper()
+
+	listener, err := (&net.ListenConfig{}).Listen(t.Context(), "tcp", "127.0.0.2:0")
+	if err != nil {
+		t.Skip("no 127.0.0.2 on this machine:", err)
+	}
+
+	server := httptest.NewUnstartedServer(http.HandlerFunc(func(http.ResponseWriter, *http.Request) { hits.Add(1) }))
+	server.Listener = listener
+	server.Start()
+	t.Cleanup(server.Close)
+
+	return server.URL
+}
+
+// TestChromeConfinesEveryTarget: frames of another loopback origin, workers,
+// popups and WebRTC reach nothing remote, and a redirect inside a frame of
+// another origin still fails the capture.
+func TestChromeConfinesEveryTarget(t *testing.T) {
+	t.Parallel()
+
+	chrome := launch(t)
+
+	var remoteHits, workerHits atomic.Int64
+
+	remote := remoteHost(t, &remoteHits)
+
+	var other *url.URL
+
+	target := serve(t, func(w http.ResponseWriter, r *http.Request) {
+		switch r.URL.Path {
+		case "/frame-redirect":
+			html(t, w, `const f = document.createElement("iframe"); f.src = "`+other.String()+`frame"; `+
+				`document.body.appendChild(f);`)
+		case "/escape":
+			html(t, w, `const f = document.createElement("iframe"); f.src = "`+other.String()+`remote"; `+
+				`document.body.appendChild(f); try { new Worker("/worker.js"); } catch (e) {} `+
+				`window.open("`+remote+`/popup"); `+
+				`try { new RTCPeerConnection({iceServers: [{urls: "stun:127.0.0.2:3478"}]}); } catch (e) {}`)
+		case "/worker.js":
+			workerHits.Add(1)
+		default:
+			html(t, w, "")
+		}
+	})
+
+	other = serve(t, func(w http.ResponseWriter, r *http.Request) {
+		switch r.URL.Path {
+		case "/frame":
+			html(t, w, `fetch("/redirect");`)
+		case "/redirect":
+			http.Redirect(w, r, "/", http.StatusFound)
+		case "/remote":
+			html(t, w, `fetch("`+remote+`/frame").catch(() => {});`)
+		default:
+			html(t, w, "")
+		}
+	})
+	// The frame is another site: localhost, where the page is 127.0.0.1.
+	other.Host = "localhost:" + other.Port()
+	other.Path = "/"
+
+	u := *target
+	u.Path = "/frame-redirect"
+
+	if _, err := chrome.Shoot(t.Context(), &u, capture.Viewports[0], "light"); !errors.Is(err, capture.ErrRefused) ||
+		!strings.Contains(err.Error(), "redirect") {
+		t.Errorf("a redirect in a frame of another origin: %v; want a refusal", err)
+	}
+
+	u.Path = "/escape"
+	if _, err := chrome.Shoot(t.Context(), &u, capture.Viewports[0], "light"); err != nil {
+		t.Log("the escaping page:", err)
+	}
+
+	if remoteHits.Load() != 0 || workerHits.Load() != 0 {
+		t.Errorf("the remote server had %d requests and the worker script %d; want none", remoteHits.Load(),
+			workerHits.Load())
+	}
+}
+
+// TestChromeRefusesANavigationAway: a page that replaces itself during the
+// wait is not captured as the target.
+func TestChromeRefusesANavigationAway(t *testing.T) {
+	t.Parallel()
+
+	chrome := launch(t)
+	target := serve(t, func(w http.ResponseWriter, r *http.Request) {
+		if r.URL.Path == "/" {
+			html(t, w, `setTimeout(() => { location.href = "/elsewhere"; }, 50);`)
+
+			return
+		}
+
+		html(t, w, "")
+	})
+
+	if _, err := chrome.Shoot(
+		t.Context(),
+		target,
+		capture.Viewports[0],
+		"light",
+	); !errors.Is(
+		err,
+		capture.ErrRefused,
+	) ||
+		!strings.Contains(err.Error(), "navigated away") {
+		t.Errorf("a page that navigates away: %v; want a refusal", err)
+	}
+}
+
+// TestChromeFinishesAnimations: a finite animation is captured at its end,
+// whatever the time it started.
+func TestChromeFinishesAnimations(t *testing.T) {
+	t.Parallel()
+
+	chrome := launch(t)
+	target := serve(t, func(w http.ResponseWriter, _ *http.Request) {
+		w.Header().Set("Content-Type", "text/html; charset=utf-8")
+
+		_, err := io.WriteString(w, `<!doctype html><style>@keyframes go { from { background: rgb(255, 0, 0); } `+
+			`to { background: rgb(0, 0, 255); } } body { margin: 0; animation: go 60s forwards; }`+
+			`@media (prefers-reduced-motion: reduce) { body { animation-duration: 60s; } }</style><body></body>`)
+		if err != nil {
+			t.Error(err)
+		}
+	})
+
+	shot, err := chrome.Shoot(t.Context(), target, capture.Viewports[1], "light")
+	if err != nil {
+		t.Fatal(err)
+	}
+
+	img, err := png.Decode(bytes.NewReader(shot))
+	if err != nil {
+		t.Fatal(err)
+	}
+
+	if r, _, b, _ := img.At(10, 10).RGBA(); r != 0 || b != 0xffff {
+		t.Errorf("pixel r=%#x b=%#x; want the animation's end (blue)", r, b)
 	}
 }
 

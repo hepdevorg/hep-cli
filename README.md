@@ -234,25 +234,34 @@ hep approvals check --pr 12      # in the pull request's clone, at its head
 `capture` renders before and after at desktop 1440×1000 and mobile 390×844, light and dark (the
 page loads with `?theme=light|dark` and `prefers-color-scheme` set), in your installed Chrome or
 Chromium: hep looks for `google-chrome`, `chromium` and the platform's usual paths, or runs
-`HEP_CHROME`. Chrome 120 or later is supported (tested with Chrome 153). It runs
-headless with a fresh profile and, as the review studio:
+`HEP_CHROME`. It needs Chrome 132 or later and is tested with Chrome 153. Chrome runs headless
+with its sandbox (hep refuses to capture as root), a fresh profile and only the environment it
+needs to start (no `HEP_*` variable). As the review studio:
 
-- loads only `http`/`https` URLs of `127.0.0.1`, `localhost` or `[::1]`; any other request, any
-  redirect, WebSockets and service workers are refused, and a refused request fails the capture;
-- emulates reduced motion, waits for no request for 500 ms, fonts, images and two animation
-  frames, pauses animations and the caret, and settles 200 ms before each screenshot.
+- pages load only `http`/`https` URLs of `127.0.0.1`, `localhost` or `[::1]`: every other
+  request goes to an unreachable proxy in every frame and popup, and in the captured tab any
+  other request or any redirect fails the capture; WebSockets, workers, service workers,
+  WebRTC and `window.open` are off; `localhost` is captured as `127.0.0.1`;
+- it emulates reduced motion, waits for no request for 500 ms, fonts, images and two animation
+  frames, finishes finite animations and cancels infinite ones, hides the caret, settles
+  200 ms, and refuses a page that navigated away from its URL before the screenshot.
 
-Before rendering, each preview's server must answer `GET /api/build-proof` with
-`{"commit": "<40 hex>"}` naming the repository's `HEAD` (hep's build-proof contract: the preview
-was built from this commit); otherwise exit 6. The covered paths (`--covered`, directories
-relative to the repository root; default `.`, the whole repository) must have no modified,
-staged or untracked files (exit 6), and the manifest records `HEAD` and each path's tree.
-Repository rules are not readable with a key yet
-([hepos-approvals#90](https://github.com/hepdevorg/hepos-approvals/issues/90)), so the default
-covers everything; a narrower `--covered` that misses a rule path makes `check` and `wait` exit
-9. A commit, an edit under a covered path or a rebuilt preview during the capture refuses it
-(exit 4 or 6). The workspace comes from the key (`GET /v1/workspace`); nothing is uploaded. The
-bundle goes to `--out` (new or empty) or `~/.cache/hep/approvals/<id>-<time>`.
+Before and after rendering, each preview's server must answer `GET /api/build-proof` with
+`{"commit": "<40 hex>"}` naming the repository's `HEAD` (hep's build-proof contract: the server
+says it was built from this commit; hep cannot verify the claim); otherwise exit 6. The covered
+paths (`--covered`: directories or files relative to the repository root; default `.`) must
+have no modified, staged or untracked files, submodules included (exit 6), and the manifest
+records `HEAD` and each path's git object. The gate compares covered paths by name, so name
+each path of the repository's rule with `--covered` (the console shows the rule; the gate's
+`required`): `.` does not stand for them, and a capture that misses one makes `check` and
+`wait` exit 9. Reading the rule with a key would let hep default to it
+([hepos-approvals#90](https://github.com/hepdevorg/hepos-approvals/issues/90)). A commit, an
+edit under a covered path or a rebuilt preview during the capture refuses it (exit 4 or 6). The
+workspace comes from the key (`GET /v1/workspace`); nothing is uploaded. The bundle goes to
+`--out`, which must not exist, or `~/.cache/hep/approvals/<id>-<time>`; a refused capture
+removes it. Mockups (`--mockup-before`, `--mockup-after`) are static directories with
+`index.html` as their only HTML file, lowercase `html js mjs css woff2 png webp jpg svg json`
+files at paths of letters, digits, `.`, `_` and `-`, within the api's size caps.
 
 `propose` reads a capture bundle (`manifest.json` and `artifacts/sha256/<hex>`), checks every
 artifact against its address, uploads the ones the api lacks and submits the revision.

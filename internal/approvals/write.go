@@ -13,55 +13,99 @@ import (
 	"os"
 	"os/exec"
 	"path"
+	"path/filepath"
 	"strings"
 
 	"github.com/bytedance/sonic"
 	"github.com/hepdevorg/hepos-approvals/client/manifest"
 )
 
-// Mockup limits: a mockup is a small static bundle, not a site.
+// Mockup limits: a mockup is a small static bundle, not a site; its files'
+// paths are served under "mockups/<side>/<name>/", as the api requires.
 const (
 	maxMockupFiles = 2000
 	maxMockupBytes = 64 << 20
+	maxServedPath  = 1024
 )
+
+// mockupCap is the api's size cap for each mockup media type.
+var mockupCap = map[string]int64{
+	"text/html": 2 << 20, "image/svg+xml": 2 << 20, "text/javascript": 8 << 20, "text/css": 4 << 20,
+	"font/woff2": 4 << 20, "application/json": 8 << 20, "image/png": 20 << 20, "image/webp": 20 << 20,
+	"image/jpeg": 20 << 20,
+}
 
 // BundleWriter writes a new capture bundle: artifacts under
 // artifacts/sha256/<hex>, then manifest.json, through an os.Root of a
-// directory that was empty.
+// directory this writer created.
 type BundleWriter struct {
 	root *os.Root
+	dir  string
 }
 
-// NewBundleWriter creates dir (and its parents), which must not exist or be
-// empty.
+// NewBundleWriter creates dir, which must not exist (its parents may): only
+// one capture ever writes into a bundle directory.
 func NewBundleWriter(dir string) (*BundleWriter, error) {
-	if err := os.MkdirAll(dir, 0o700); err != nil {
-		return nil, bundleError("cannot create the bundle directory: %v", errors.Unwrap(err))
+	if err := os.MkdirAll(filepath.Dir(dir), 0o700); err != nil {
+		return nil, err
 	}
 
-	entries, err := os.ReadDir(dir)
-	if err != nil {
-		return nil, bundleError("cannot read the bundle directory")
+	if err := os.Mkdir(dir, 0o700); err != nil {
+		if errors.Is(err, fs.ErrExist) {
+			return nil, bundleError("the bundle directory already exists; pass a new --out")
+		}
+
+		return nil, err
 	}
 
-	if len(entries) > 0 {
-		return nil, bundleError("the bundle directory is not empty; pass another --out")
-	}
+	w := &BundleWriter{dir: dir}
 
 	root, err := os.OpenRoot(dir)
 	if err != nil {
-		return nil, bundleError("cannot open the bundle directory")
+		return nil, errors.Join(err, os.Remove(dir))
 	}
+
+	w.root = root
 
 	if err = root.MkdirAll(path.Dir(manifest.BundleArtifactPath(strings.Repeat("0", 64))), 0o700); err != nil {
-		return nil, errors.Join(bundleError("cannot create artifacts/sha256"), root.Close())
+		return nil, errors.Join(err, w.Discard())
 	}
 
-	return &BundleWriter{root: root}, nil
+	return w, nil
 }
 
 // Close releases the directory.
 func (w *BundleWriter) Close() error { return w.root.Close() }
+
+// Discard removes the bundle directory and everything written to it.
+func (w *BundleWriter) Discard() error {
+	return errors.Join(w.root.Close(), os.RemoveAll(w.dir))
+}
+
+// servable reports whether the viewer serves p (the api's rule): at most
+// maxServedPath bytes of segments of letters, digits, '.', '_' and '-',
+// none empty or starting with '.'.
+func servable(p string) bool {
+	if p == "" || len(p) > maxServedPath {
+		return false
+	}
+
+	for segment := range strings.SplitSeq(p, "/") {
+		if segment == "" || segment[0] == '.' {
+			return false
+		}
+
+		for i := range len(segment) {
+			c := segment[i]
+			if (c < 'a' || c > 'z') && (c < 'A' || c > 'Z') && (c < '0' || c > '9') && c != '.' && c != '_' &&
+				c != '-' {
+				return false
+			}
+		}
+	}
+
+	return true
+}
 
 // Put stores body as an artifact and returns its reference.
 func (w *BundleWriter) Put(body []byte) (string, error) {
@@ -98,9 +142,10 @@ func (w *BundleWriter) put(r io.Reader) (string, error) {
 	return manifest.ArtifactPrefix + sum, nil
 }
 
-// PutMockup stores the static mockup in dir as one mockup of side: every
-// regular file (no links, only the media types the api accepts), with
-// index.html as its entry.
+// PutMockup stores the static mockup in dir as one mockup of side under the
+// api's rules: regular files only (no links), each of a lowercase allowlisted
+// extension within its media type's size cap, at a path the viewer can serve,
+// and index.html as the entry and only HTML file.
 func (w *BundleWriter) PutMockup(dir, side string) (mockup manifest.Mockup, err error) {
 	mockup = manifest.Mockup{Side: side, Name: side, Entry: "index.html"}
 
@@ -114,17 +159,43 @@ func (w *BundleWriter) PutMockup(dir, side string) (mockup manifest.Mockup, err 
 	var total int64
 
 	err = fs.WalkDir(src.FS(), ".", func(name string, entry fs.DirEntry, err error) error {
-		switch {
-		case err != nil:
+		if err != nil {
 			return err
-		case entry.IsDir():
+		}
+
+		if entry.IsDir() {
 			return nil
+		}
+
+		media := mockupMedia[path.Ext(name)]
+
+		switch {
 		case !entry.Type().IsRegular():
 			return bundleError("--mockup-%s holds %s, which is not a regular file", side, name)
-		case mockupMedia[strings.ToLower(path.Ext(name))] == "":
-			return bundleError("--mockup-%s holds %s, whose type a mockup cannot hold", side, name)
+		case media == "":
+			return bundleError("--mockup-%s holds %s, whose extension a mockup cannot hold (lowercase %s)", side,
+				name, "html, js, mjs, css, woff2, png, webp, jpg, svg or json")
+		case media == "text/html" && name != mockup.Entry:
+			return bundleError("--mockup-%s holds %s: a mockup's only HTML file is index.html", side, name)
+		case !servable("mockups/" + side + "/" + side + "/" + name):
+			return bundleError("--mockup-%s holds %s, a path the viewer cannot serve: use letters, digits, '.', '_' "+
+				"and '-', no segment starting with '.'", side, name)
 		case len(mockup.Files) == maxMockupFiles:
 			return bundleError("--mockup-%s holds more than %d files", side, maxMockupFiles)
+		}
+
+		info, err := entry.Info()
+		if err != nil {
+			return err
+		}
+
+		total += info.Size()
+
+		switch {
+		case info.Size() > mockupCap[media]:
+			return bundleError("--mockup-%s holds %s, larger than %d MiB", side, name, mockupCap[media]>>20)
+		case total > maxMockupBytes:
+			return bundleError("--mockup-%s is larger than %d MiB", side, maxMockupBytes>>20)
 		}
 
 		file, err := src.Open(name)
@@ -132,20 +203,7 @@ func (w *BundleWriter) PutMockup(dir, side string) (mockup manifest.Mockup, err 
 			return err
 		}
 
-		info, err := file.Stat()
-		if err == nil {
-			total += info.Size()
-		}
-
-		if err == nil && total > maxMockupBytes {
-			err = bundleError("--mockup-%s is larger than %d MiB", side, maxMockupBytes>>20)
-		}
-
-		var ref string
-		if err == nil {
-			ref, err = w.put(io.LimitReader(file, maxMockupBytes))
-		}
-
+		ref, err := w.put(io.LimitReader(file, mockupCap[media]))
 		if err = errors.Join(err, file.Close()); err != nil {
 			return err
 		}
@@ -193,8 +251,9 @@ func (w *BundleWriter) Finish(m *manifest.Manifest) (*Bundle, error) {
 	return b, nil
 }
 
-// CoveredTrees is each covered path's tree at commit; a path that is not a
-// directory there is refused.
+// CoveredTrees is each covered path's git object at commit: a directory's
+// tree or a regular file's blob, as the gate compares them; anything else
+// is refused.
 func CoveredTrees(ctx context.Context, git Git, commit string, paths []string) ([]manifest.Covered, error) {
 	covered := make([]manifest.Covered, 0, len(paths))
 
@@ -205,8 +264,8 @@ func CoveredTrees(ctx context.Context, git Git, commit string, paths []string) (
 		}
 
 		mode, tree, _ := strings.Cut(entry, " ")
-		if mode != "040000" || !manifest.IsGitObject(tree) {
-			return nil, fmt.Errorf("%w: --covered %s is not a directory at HEAD", ErrCapture, p)
+		if (mode != "040000" && mode != "100644" && mode != "100755") || !manifest.IsGitObject(tree) {
+			return nil, fmt.Errorf("%w: --covered %s is not a directory or a regular file at HEAD", ErrCapture, p)
 		}
 
 		covered = append(covered, manifest.Covered{Path: p, Tree: tree})
@@ -224,7 +283,9 @@ const maxDirty = 20
 // Dirty names the changed, staged and untracked (not ignored) files under
 // paths, so a capture renders only committed content.
 func Dirty(ctx context.Context, git Git, paths []string) ([]string, error) {
-	args := append([]string{"status", "--porcelain=v1", "-z", "--untracked-files=all", "--"}, paths...)
+	args := append([]string{
+		"status", "--porcelain=v1", "-z", "--untracked-files=all", "--ignore-submodules=none", "--",
+	}, paths...)
 
 	out, err := git(ctx, args...)
 	if err != nil {

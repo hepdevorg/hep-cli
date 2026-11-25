@@ -5,6 +5,7 @@ import (
 	"errors"
 	"fmt"
 	"net/url"
+	"os"
 	"runtime"
 	"strconv"
 	"strings"
@@ -20,9 +21,9 @@ import (
 	"github.com/chromedp/chromedp"
 )
 
-// Supported Chrome: MinChromeMajor and later (headless mode "new", the
-// Fetch response stage and PerformanceNavigationTiming.responseStatus).
-const MinChromeMajor = 120
+// MinChromeMajor is the oldest Chrome hep starts: the first whose plain
+// --headless is the unified headless mode. hep is tested with Chrome 153.
+const MinChromeMajor = 132
 
 const (
 	// loadTimeout bounds one page load, as the studio's goto.
@@ -36,8 +37,8 @@ const (
 	poll = 25 * time.Millisecond
 )
 
-// ErrNoChrome is a machine without a Chrome or Chromium hep can find.
-var ErrNoChrome = errors.New("no Chrome or Chromium found")
+// ErrNoChrome is a machine without a Chrome hep can run.
+var ErrNoChrome = errors.New("no usable Chrome or Chromium")
 
 // chromeNames are the executables hep looks for on the PATH, then the
 // platform's usual install paths.
@@ -89,15 +90,45 @@ type Chrome struct {
 	product string
 }
 
-// Launch starts the Chrome at path headless, with a temporary profile, and
-// refuses a version older than MinChromeMajor.
-func Launch(ctx context.Context, path string) (*Chrome, error) {
-	options := append(chromedp.DefaultExecAllocatorOptions[:],
-		chromedp.ExecPath(path),
+// unreachableProxy is where Chrome sends every request that is not to a
+// loopback host: nothing listens on port 1, so it fails in every target of
+// the browser (pages, frames, workers, popups), not only where hep watches.
+const unreachableProxy = "http://127.0.0.1:1"
+
+// browserFlags confine the whole browser, beyond the tab hep intercepts.
+func browserFlags() []chromedp.ExecAllocatorOption {
+	return []chromedp.ExecAllocatorOption{
+		chromedp.Flag("headless", true),
 		chromedp.Flag("hide-scrollbars", true),
 		chromedp.Flag("mute-audio", true),
 		chromedp.Flag("force-device-scale-factor", "1"),
-	)
+		// Only exactly these loopback hosts bypass the unreachable proxy.
+		chromedp.Flag("proxy-server", unreachableProxy),
+		chromedp.Flag("proxy-bypass-list", "<-loopback>;localhost;127.0.0.1;[::1]"),
+		chromedp.Flag("host-resolver-rules", "MAP * ~NOTFOUND, EXCLUDE localhost, EXCLUDE 127.0.0.1, EXCLUDE [::1]"),
+		chromedp.Flag("force-webrtc-ip-handling-policy", "disable_non_proxied_udp"),
+		chromedp.Flag("webrtc-ip-handling-policy", "disable_non_proxied_udp"),
+		// Frames of another loopback origin stay in the tab's process, where
+		// the interception and the blocking script apply.
+		chromedp.Flag("disable-site-isolation-trials", true),
+		chromedp.Flag("disable-features", "Translate,BlinkGenPropertyTrees,IsolateOrigins,site-per-process"),
+		chromedp.Flag("disable-popup-blocking", false),
+		// The sandbox stays on, also as root.
+		chromedp.Flag("no-sandbox", false),
+	}
+}
+
+// Launch starts the Chrome at path headless with a temporary profile and
+// only the environment env, and refuses a version older than MinChromeMajor.
+func Launch(ctx context.Context, path string, env []string) (*Chrome, error) {
+	if os.Geteuid() == 0 {
+		return nil, fmt.Errorf("%w: hep does not run Chrome as root, where its sandbox cannot start; capture "+
+			"as another user", ErrNoChrome)
+	}
+
+	options := append(chromedp.DefaultExecAllocatorOptions[:], chromedp.ExecPath(path), chromedp.NoInheritEnv,
+		chromedp.Env(env...))
+	options = append(options, browserFlags()...)
 
 	allocator, cancelAllocator := chromedp.NewExecAllocator(ctx, options...)
 	browserCtx, cancelBrowser := chromedp.NewContext(allocator)
@@ -151,7 +182,7 @@ func (c *Chrome) Shoot(ctx context.Context, target *url.URL, viewport Viewport, 
 	defer stop()
 
 	s := &shot{}
-	if err := chromedp.Listen(tab, s.count); err != nil {
+	if err := chromedp.Listen(tab, s.follow); err != nil {
 		return nil, err
 	}
 
@@ -164,29 +195,40 @@ func (c *Chrome) Shoot(ctx context.Context, target *url.URL, viewport Viewport, 
 	return s.load(tab, WithTheme(target, theme))
 }
 
-// shot follows the requests of one page.
+// shot follows one page.
 type shot struct {
 	// inflight is the number of requests sent and not yet finished; quiet
 	// is when it last changed (UnixNano).
 	inflight atomic.Int64
 	quiet    atomic.Int64
+	// documents counts the main frame's document loads.
+	documents atomic.Int64
 	// refused is the first request the rules refused.
 	refused atomic.Pointer[string]
 }
 
-// count follows the network events; it runs in the tab's reader loop.
-func (s *shot) count(ev any) {
-	switch ev.(type) {
+// follow follows the network and navigation events; it runs in the tab's
+// reader loop.
+func (s *shot) follow(ev any) {
+	switch e := ev.(type) {
 	case *network.EventRequestWillBeSent:
 		s.inflight.Add(1)
 	case *network.EventLoadingFinished, *network.EventLoadingFailed:
 		s.inflight.Add(-1)
+	case *page.EventFrameNavigated:
+		if e.Frame != nil && e.Frame.ParentID == "" {
+			s.documents.Add(1)
+		}
+
+		return
 	default:
 		return
 	}
 
 	s.quiet.Store(time.Now().UnixNano())
 }
+
+func (s *shot) refuse(reason string) { s.refused.CompareAndSwap(nil, &reason) }
 
 // intercept lets loopback requests through, and refuses every other request
 // and every redirect.
@@ -196,46 +238,51 @@ func (s *shot) intercept(tab context.Context) {
 			return
 		}
 
-		refuse := !LoopbackString(ev.Request.URL)
-
-		var err2 error
+		var callErr error
 
 		switch {
-		case refuse || (ev.ResponseStatusCode >= 300 && ev.ResponseStatusCode < 400):
-			reason := "redirect"
-			if refuse {
-				reason = "remote request"
-			}
+		case !LoopbackString(ev.Request.URL):
+			s.refuse("remote request")
 
-			s.refused.CompareAndSwap(nil, &reason)
+			_, callErr = chromedp.Call(tab, fetch.FailRequest, fetch.FailRequestParams{
+				RequestID: ev.RequestID, ErrorReason: network.ErrorReasonBlockedByClient,
+			})
+		case ev.ResponseStatusCode >= 300 && ev.ResponseStatusCode < 400:
+			s.refuse("redirect")
 
-			_, err2 = chromedp.Call(tab, fetch.FailRequest, fetch.FailRequestParams{
+			_, callErr = chromedp.Call(tab, fetch.FailRequest, fetch.FailRequestParams{
 				RequestID: ev.RequestID, ErrorReason: network.ErrorReasonBlockedByClient,
 			})
 		case ev.ResponseStatusCode != 0 || ev.ResponseErrorReason != "":
-			_, err2 = chromedp.Call(tab, fetch.ContinueResponse, fetch.ContinueResponseParams{RequestID: ev.RequestID})
+			_, callErr = chromedp.Call(tab, fetch.ContinueResponse,
+				fetch.ContinueResponseParams{RequestID: ev.RequestID})
 		default:
-			_, err2 = chromedp.Call(tab, fetch.ContinueRequest, fetch.ContinueRequestParams{RequestID: ev.RequestID})
+			_, callErr = chromedp.Call(tab, fetch.ContinueRequest, fetch.ContinueRequestParams{RequestID: ev.RequestID})
 		}
 
-		if err2 != nil && tab.Err() != nil {
+		if callErr != nil && tab.Err() != nil {
 			return
 		}
 	}
 }
 
-// blockScript runs before every document: no WebSocket and no service
-// worker, as the studio's capture context.
+// blockScript runs before every document of the tab's frames: no
+// WebSocket, worker, service worker, WebRTC or popup, as the studio's
+// capture context.
 const blockScript = `(() => {
-  const refuse = function () { throw new DOMException("hep capture blocks WebSockets", "SecurityError"); };
-  Object.defineProperty(window, "WebSocket", { value: refuse, configurable: false, writable: false });
+  const refuse = function () { throw new DOMException("a hep capture blocks this", "SecurityError"); };
+  for (const name of ["WebSocket", "Worker", "SharedWorker", "RTCPeerConnection", "webkitRTCPeerConnection",
+    "WebTransport"]) {
+    Object.defineProperty(window, name, { value: refuse, configurable: false, writable: false });
+  }
+  Object.defineProperty(window, "open", { value: () => null, configurable: false, writable: false });
   if ("serviceWorker" in navigator) {
     Object.defineProperty(Navigator.prototype, "serviceWorker", { get: () => undefined, configurable: false });
   }
 })();`
 
 // prepare sets up the tab: viewport, theme, reduced motion, no cache, no
-// service worker, no WebSocket, and the request rules.
+// service worker, the blocking script and the request rules.
 func prepare(viewport Viewport, theme string) chromedp.Action[chromedp.Void] {
 	return chromedp.Func(func(ctx context.Context, t *chromedp.Target) error {
 		steps := []func() error{
@@ -261,27 +308,14 @@ func prepare(viewport Viewport, theme string) chromedp.Action[chromedp.Void] {
 				return err
 			},
 			func() error {
-				_, err := cdp.Call(
-					ctx,
-					t,
-					network.SetCacheDisabled,
-					network.SetCacheDisabledParams{CacheDisabled: true},
-				)
+				_, err := cdp.Call(ctx, t, network.SetCacheDisabled,
+					network.SetCacheDisabledParams{CacheDisabled: true})
 
 				return err
 			},
 			func() error {
 				_, err := cdp.Call(ctx, t, network.SetBypassServiceWorker,
 					network.SetBypassServiceWorkerParams{Bypass: true})
-
-				return err
-			},
-			func() error {
-				_, err := cdp.Call(ctx, t, network.SetBlockedURLs, network.SetBlockedURLsParams{
-					URLPatterns: []*network.BlockPattern{
-						{URLPattern: "ws://*:*/*", Block: true}, {URLPattern: "wss://*:*/*", Block: true},
-					},
-				})
 
 				return err
 			},
@@ -320,17 +354,21 @@ const readyScript = `(async () => {
   return true;
 })()`
 
-// freezeScript stops animations and hides the caret for the screenshot.
+// freezeScript does what Playwright's animations: "disabled" does: finite
+// animations jump to their end, infinite ones are cancelled; transitions
+// and the caret are off.
 const freezeScript = `(() => {
   const style = document.createElement("style");
-  style.textContent = "*, *::before, *::after { animation-play-state: paused !important; " +
-    "transition: none !important; caret-color: transparent !important; }";
+  style.textContent = "*, *::before, *::after { transition: none !important; caret-color: transparent !important; }";
   document.documentElement.appendChild(style);
+  for (const animation of document.getAnimations()) {
+    try { animation.finish(); } catch { animation.cancel(); }
+  }
   return true;
 })()`
 
 // load navigates, checks the document, waits for the page to settle and
-// takes the screenshot.
+// takes the screenshot of that same document.
 func (s *shot) load(tab context.Context, target *url.URL) ([]byte, error) {
 	loadCtx, cancel := context.WithTimeout(tab, loadTimeout)
 	defer cancel()
@@ -349,22 +387,15 @@ func (s *shot) load(tab context.Context, target *url.URL) ([]byte, error) {
 		return nil, fmt.Errorf("%w: unable to load the page: %s", ErrRefused, status)
 	}
 
+	documents := s.documents.Load()
+
 	err = s.idle(loadCtx)
-	if reason := s.refused.Load(); reason != nil {
-		return nil, fmt.Errorf("%w: the page made a %s, which a capture refuses", ErrRefused, *reason)
+	if refused := s.refusal(); refused != nil {
+		return nil, refused
 	}
 
 	if err != nil {
 		return nil, err
-	}
-
-	location, err := chromedp.Run(loadCtx, chromedp.Location())
-	if err != nil {
-		return nil, err
-	}
-
-	if !LoopbackString(location) {
-		return nil, fmt.Errorf("%w: the page left the loopback origin", ErrRefused)
 	}
 
 	if _, err = chromedp.Run(loadCtx, chromedp.Evaluate[bool](readyScript, chromedp.EvalAwaitPromise)); err != nil {
@@ -379,25 +410,71 @@ func (s *shot) load(tab context.Context, target *url.URL) ([]byte, error) {
 		return nil, err
 	}
 
-	if reason := s.refused.Load(); reason != nil {
-		return nil, fmt.Errorf("%w: the page made a %s, which a capture refuses", ErrRefused, *reason)
-	}
-
-	return chromedp.Run(loadCtx, func(ctx context.Context, t *chromedp.Target) ([]byte, error) {
+	shot, err := chromedp.Run(loadCtx, func(ctx context.Context, t *chromedp.Target) ([]byte, error) {
 		shot, err := cdp.Call(ctx, t, page.CaptureScreenshot, page.CaptureScreenshotParams{
 			Format: page.CaptureScreenshotFormatPng, FromSurface: new(true),
 		})
 
 		return shot.Data, err
 	})
+	if err != nil {
+		return nil, err
+	}
+
+	// The screenshot shows the document loaded from target, nothing that
+	// replaced it, and no request was refused meanwhile.
+	location, err := chromedp.Run(loadCtx, chromedp.Location())
+	if err != nil {
+		return nil, err
+	}
+
+	if refused := s.refusal(); refused != nil {
+		return nil, refused
+	}
+
+	if s.documents.Load() != documents || !sameOrigin(location, target) {
+		return nil, fmt.Errorf("%w: the page navigated away from %s during the capture", ErrRefused, target.Host)
+	}
+
+	return shot, nil
 }
 
-func (s *shot) loadError(err error) error {
+func (s *shot) refusal() error {
 	if reason := s.refused.Load(); reason != nil {
 		return fmt.Errorf("%w: the page made a %s, which a capture refuses", ErrRefused, *reason)
 	}
 
+	return nil
+}
+
+func (s *shot) loadError(err error) error {
+	if refused := s.refusal(); refused != nil {
+		return refused
+	}
+
 	return fmt.Errorf("%w: unable to load the page: %w", ErrRefused, err)
+}
+
+// sameOrigin reports whether raw has target's scheme, host and port.
+func sameOrigin(raw string, target *url.URL) bool {
+	u, err := url.Parse(raw)
+	if err != nil || !strings.EqualFold(u.Scheme, target.Scheme) {
+		return false
+	}
+
+	return strings.EqualFold(u.Hostname(), target.Hostname()) && port(u) == port(target)
+}
+
+func port(u *url.URL) string {
+	if p := u.Port(); p != "" {
+		return p
+	}
+
+	if u.Scheme == "https" {
+		return "443"
+	}
+
+	return "80"
 }
 
 // idle waits until no request has been in flight for idleFor.

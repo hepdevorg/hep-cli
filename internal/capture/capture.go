@@ -75,3 +75,24 @@ func WithTheme(target *url.URL, theme string) *url.URL {
 
 	return &themed
 }
+
+// chromeVariables are the environment variables Chrome gets: what it needs
+// to start and render, never hep's own HEP_* (keys) or anything else.
+var chromeVariables = []string{
+	"PATH", "HOME", "TMPDIR", "LANG", "LC_ALL", "LC_CTYPE", "TZ", "DISPLAY", "WAYLAND_DISPLAY",
+	"XDG_RUNTIME_DIR", "XDG_CONFIG_HOME", "XDG_CACHE_HOME", "FONTCONFIG_FILE", "FONTCONFIG_PATH",
+	"LD_LIBRARY_PATH", "SYSTEMROOT", "TEMP", "TMP", "LOCALAPPDATA", "APPDATA", "USERPROFILE", "PROGRAMFILES",
+}
+
+// ChromeEnv is the environment Chrome starts with, read through get.
+func ChromeEnv(get func(string) string) []string {
+	env := make([]string, 0, len(chromeVariables))
+
+	for _, name := range chromeVariables {
+		if value := get(name); value != "" {
+			env = append(env, name+"="+value)
+		}
+	}
+
+	return env
+}

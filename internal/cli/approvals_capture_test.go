@@ -9,6 +9,7 @@ import (
 	"net/http/httptest"
 	"net/url"
 	"os"
+	"os/exec"
 	"path/filepath"
 	"strings"
 	"sync/atomic"
@@ -18,6 +19,7 @@ import (
 
 	"github.com/hepdevorg/hep-cli/internal/approvals"
 	"github.com/hepdevorg/hep-cli/internal/capture"
+	"github.com/hepdevorg/hep-cli/internal/config"
 	"github.com/hepdevorg/hep-cli/internal/exit"
 )
 
@@ -28,13 +30,24 @@ type fakeBrowser struct {
 	fail error
 	// during runs before the first shot (a change made during a capture).
 	during func()
+	// first and second are the hosts of the first two shots (before, after).
+	first, second atomic.Pointer[string]
 }
 
 func (b *fakeBrowser) Product() string { return "chrome/131.0.6778.85" }
 
 func (b *fakeBrowser) Shoot(_ context.Context, target *url.URL, v capture.Viewport, theme string) ([]byte, error) {
-	if b.shots.Add(1) == 1 && b.during != nil {
-		b.during()
+	host := target.Host
+
+	switch b.shots.Add(1) {
+	case 1:
+		b.first.Store(&host)
+
+		if b.during != nil {
+			b.during()
+		}
+	case 2:
+		b.second.Store(&host)
 	}
 
 	if b.fail != nil {
@@ -42,6 +55,18 @@ func (b *fakeBrowser) Shoot(_ context.Context, target *url.URL, v capture.Viewpo
 	}
 
 	return fmt.Appendf(nil, "\x89PNG %s %s %s %d", target.Host, v.Name, theme, v.Width), nil
+}
+
+func (b *fakeBrowser) hosts() []string {
+	var hosts []string
+
+	for _, h := range []*string{b.first.Load(), b.second.Load()} {
+		if h != nil {
+			hosts = append(hosts, *h)
+		}
+	}
+
+	return hosts
 }
 
 func (b *fakeBrowser) Close() error { return nil }
@@ -254,12 +279,30 @@ func TestApprovalsCaptureRefuses(t *testing.T) {
 			},
 		},
 		{
-			name: "a covered path that is a file", code: exit.Blocked, want: "not a directory",
-			setup: func(*approvalsFixture, *atomic.Pointer[string]) []string { return []string{"--covered", "README"} },
+			name: "a covered link", code: exit.Blocked, want: "not a directory or a regular file",
+			setup: func(f *approvalsFixture, _ *atomic.Pointer[string]) []string {
+				if err := os.Symlink("README", filepath.Join(f.repo, "readme-link")); err != nil {
+					f.t.Fatal(err)
+				}
+
+				f.git("add", "readme-link")
+				f.git("commit", "-q", "-m", "link")
+				f.commit = f.git("rev-parse", "HEAD")
+
+				return []string{"--covered", "readme-link"}
+			},
 		},
 		{
-			name: "a covered path HEAD lacks", code: exit.Blocked, want: "not a directory",
+			name: "a covered path HEAD lacks", code: exit.Blocked, want: "not a directory or a regular file",
 			setup: func(*approvalsFixture, *atomic.Pointer[string]) []string { return []string{"--covered", "api"} },
+		},
+		{
+			name: "a covered submodule changed under ignore=all", code: exit.Blocked, want: "sub",
+			setup: func(f *approvalsFixture, _ *atomic.Pointer[string]) []string {
+				f.submodule()
+
+				return nil
+			},
 		},
 		{
 			name: "a covered path outside the repository", code: exit.Usage, want: "--covered",
@@ -309,11 +352,19 @@ func TestApprovalsCaptureRefuses(t *testing.T) {
 			},
 		},
 		{
-			name: "a bundle directory that is not empty", code: exit.Usage, want: "not empty", shoots: true,
+			name: "a bundle directory that exists", code: exit.Usage, want: "already exists", shoots: true,
 			setup: func(f *approvalsFixture, _ *atomic.Pointer[string]) []string {
 				f.write(filepath.Join(f.home, "capture", "old"), "x")
 
 				return nil
+			},
+		},
+		{
+			name: "a bundle directory hep cannot create", code: exit.Failure, want: "not a directory", shoots: true,
+			setup: func(f *approvalsFixture, _ *atomic.Pointer[string]) []string {
+				f.write(filepath.Join(f.home, "file"), "x")
+
+				return []string{"--out", filepath.Join(f.home, "file", "capture")}
 			},
 		},
 	} {
@@ -378,8 +429,13 @@ func TestApprovalsCaptureMockups(t *testing.T) {
 				t.Fatal(err)
 			}
 		},
-		"an executable type": func(dir string) { f.write(filepath.Join(dir, "run.sh"), "#!/bin/sh\n") },
-		"no index.html":      func(dir string) { f.write(filepath.Join(dir, "other.html"), "<p>") },
+		"an executable type":      func(dir string) { f.write(filepath.Join(dir, "run.sh"), "#!/bin/sh\n") },
+		"no index.html":           func(dir string) { f.write(filepath.Join(dir, "other.html"), "<p>") },
+		"an uppercase extension":  func(dir string) { f.write(filepath.Join(dir, "logo.PNG"), "png") },
+		"a second HTML file":      func(dir string) { f.write(filepath.Join(dir, "about.html"), "<p>") },
+		"a hidden path":           func(dir string) { f.write(filepath.Join(dir, ".well-known", "a.json"), "{}") },
+		"a path with a space":     func(dir string) { f.write(filepath.Join(dir, "my file.css"), "p{}") },
+		"an HTML file over 2 MiB": func(dir string) { f.write(filepath.Join(dir, "index.html"), strings.Repeat("x", 3<<20)) },
 	} {
 		dir := filepath.Join(f.home, "bad", strings.ReplaceAll(name, " ", "-"))
 		if name != "no index.html" {
@@ -392,5 +448,140 @@ func TestApprovalsCaptureMockups(t *testing.T) {
 		if _, stderr, code := f.run(args...); code != int(exit.Usage) {
 			t.Errorf("a mockup with %s: exit %d, %s", name, code, stderr)
 		}
+	}
+}
+
+// submodule adds the submodule sub (ignore = all in .gitmodules), commits
+// it, then commits inside it: the gitlink at the working tree differs from
+// HEAD's, which a plain git status hides.
+func (f *approvalsFixture) submodule() {
+	f.t.Helper()
+
+	inner := filepath.Join(f.home, "inner")
+	f.write(filepath.Join(inner, "a.txt"), "a\n")
+	f.gitIn(inner, "init", "-q", "-b", "main")
+	f.gitIn(inner, "add", ".")
+	f.gitIn(inner, "commit", "-q", "-m", "a")
+
+	// git submodule is a shell script: it needs the system's tools.
+	f.gitIn(f.repo, "-c", "protocol.file.allow=always", "submodule", "add", "-q", inner, "sub")
+	f.git("config", "-f", ".gitmodules", "submodule.sub.ignore", "all")
+	f.git("add", ".gitmodules")
+	f.git("commit", "-q", "-m", "sub")
+	f.commit = f.git("rev-parse", "HEAD")
+
+	f.write(filepath.Join(f.repo, "sub", "a.txt"), "b\n")
+	f.gitIn(filepath.Join(f.repo, "sub"), "commit", "-q", "-am", "b")
+}
+
+func (f *approvalsFixture) gitIn(dir string, args ...string) {
+	f.t.Helper()
+
+	env := append(f.gitEnv(), "PATH="+config.FromEnviron().Get("PATH"))
+	command := exec.CommandContext(context.Background(), "git", args...) //nolint:gosec // G204: the fixture's git.
+	command.Dir, command.Env = dir, env
+
+	if out, err := command.CombinedOutput(); err != nil {
+		f.t.Fatalf("git %v: %v\n%s", args, err, out)
+	}
+}
+
+// openCaptured opens the bundle a capture wrote to dir.
+func openCaptured(t *testing.T, dir string) *approvals.Bundle {
+	t.Helper()
+
+	bundle, err := approvals.OpenBundle(dir)
+	if err != nil {
+		t.Fatal(err)
+	}
+
+	t.Cleanup(func() {
+		if err := bundle.Close(); err != nil {
+			t.Error(err)
+		}
+	})
+
+	return bundle
+}
+
+// TestApprovalsCaptureCoversAFile: a rule can name one file; the capture
+// records its blob, as the gate compares it.
+func TestApprovalsCaptureCoversAFile(t *testing.T) {
+	t.Parallel()
+
+	f := newApprovalsFixture(t)
+	args, _ := f.captureArgs("--covered", "README")
+
+	if _, stderr, code := f.run(args...); code != 0 {
+		t.Fatalf("capture: exit %d, %s", code, stderr)
+	}
+
+	blob := f.git("rev-parse", "HEAD:README")
+	if covered := openCaptured(t, filepath.Join(f.home, "capture")).Manifest.Source.Covered; len(covered) != 1 ||
+		covered[0] != (manifest.Covered{Path: "README", Tree: blob}) {
+		t.Errorf("covered %+v; want README's blob %s", covered, blob)
+	}
+}
+
+// TestApprovalsCaptureIntoTheRepository: a bundle written under a covered
+// path is not a change to the code it captures.
+func TestApprovalsCaptureIntoTheRepository(t *testing.T) {
+	t.Parallel()
+
+	f := newApprovalsFixture(t)
+	args, _ := f.captureArgs("--out", filepath.Join(f.repo, "bundle"))
+
+	if _, stderr, code := f.run(args...); code != 0 {
+		t.Fatalf("capture into the repository: exit %d, %s", code, stderr)
+	}
+
+	openCaptured(t, filepath.Join(f.repo, "bundle"))
+}
+
+// TestApprovalsCaptureLeavesNothingWhenRefused: a refused capture removes
+// its bundle directory, so the same --out works next time.
+func TestApprovalsCaptureLeavesNothingWhenRefused(t *testing.T) {
+	t.Parallel()
+
+	f := newApprovalsFixture(t)
+	f.browser = &fakeBrowser{fail: fmt.Errorf("%w: the page made a redirect", capture.ErrRefused)}
+	args, _ := f.captureArgs()
+
+	if _, _, code := f.run(args...); code != int(exit.Blocked) {
+		t.Fatalf("refused capture: exit %d", code)
+	}
+
+	if _, err := os.Stat(filepath.Join(f.home, "capture")); !errors.Is(err, os.ErrNotExist) {
+		t.Fatalf("a refused capture left its bundle directory: %v", err)
+	}
+
+	f.browser = &fakeBrowser{}
+
+	if _, stderr, code := f.run(args...); code != 0 {
+		t.Errorf("capture again into the same --out: exit %d, %s", code, stderr)
+	}
+}
+
+// TestApprovalsCaptureNamesOneLoopbackAddress: localhost becomes 127.0.0.1,
+// so the build proof and the pages come from one server.
+func TestApprovalsCaptureNamesOneLoopbackAddress(t *testing.T) {
+	t.Parallel()
+
+	f := newApprovalsFixture(t)
+	f.browser = &fakeBrowser{}
+	args, _ := f.captureArgs()
+
+	for i, arg := range args {
+		if strings.HasPrefix(arg, "http://127.0.0.1:") && args[i-1] == "--after" {
+			args[i] = strings.Replace(arg, "127.0.0.1", "localhost", 1)
+		}
+	}
+
+	if _, stderr, code := f.run(args...); code != 0 {
+		t.Fatalf("capture: exit %d, %s", code, stderr)
+	}
+
+	if hosts := f.browser.hosts(); len(hosts) != 2 || !strings.HasPrefix(hosts[1], "127.0.0.1:") {
+		t.Errorf("pages loaded from %v; want 127.0.0.1 for both", hosts)
 	}
 }

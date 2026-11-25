@@ -4,6 +4,7 @@ import (
 	"context"
 	"errors"
 	"fmt"
+	"net"
 	"net/http"
 	"net/url"
 	"os/exec"
@@ -58,7 +59,8 @@ func approvalsCaptureCommand(env *Env, envName *string) *cobra.Command {
 			strconv.Itoa(capture.MinChromeMajor) + " or later) and write a bundle that `hep approvals propose` " +
 			"submits. Both previews must be loopback URLs whose server answers GET " + capture.BuildProofPath +
 			` with {"commit": "<HEAD>"}; pages may load nothing but loopback URLs, without redirects. The covered ` +
-			"paths (--covered, repository-relative directories; default the whole repository) must have no " +
+			"paths (--covered, repository-relative directories or files; name each path of the repository's rule; " +
+			"default the whole repository) must have no " +
 			"uncommitted changes; the manifest records HEAD and each one's tree. Nothing is uploaded; the key " +
 			"only names the workspace.",
 		Args: func(cmd *cobra.Command, args []string) error {
@@ -94,8 +96,8 @@ func approvalsCaptureCommand(env *Env, envName *string) *cobra.Command {
 		"A static mockup of the after side (a directory with index.html)",
 	)
 	f.StringSliceVar(&flags.covered, "covered", nil,
-		"Repository directories the approval is bound to (default: the whole repository)")
-	f.StringVar(&flags.out, "out", "", "The bundle directory, new or empty (default: under ~/.cache/hep/approvals)")
+		"Repository paths the approval is bound to: each path of the repository's rule (default: the whole repository)")
+	f.StringVar(&flags.out, "out", "", "A new bundle directory (default: under ~/.cache/hep/approvals)")
 
 	return command
 }
@@ -124,6 +126,15 @@ func (flags *captureFlags) validate() ([2]*url.URL, error) {
 				"(127.0.0.1, localhost or [::1])")
 		}
 
+		// localhost can resolve to either loopback address: hep names one,
+		// so the build proof and the pages come from the same server.
+		if strings.EqualFold(u.Hostname(), "localhost") {
+			u.Host = net.JoinHostPort("127.0.0.1", u.Port())
+			if u.Port() == "" {
+				u.Host = "127.0.0.1"
+			}
+		}
+
 		urls[i] = u
 	}
 
@@ -134,7 +145,7 @@ func (flags *captureFlags) validate() ([2]*url.URL, error) {
 	for _, p := range flags.covered {
 		if p != "." && (p != path.Clean(p) || path.IsAbs(p) || p == ".." || strings.HasPrefix(p, "../") ||
 			strings.Contains(p, `\`)) {
-			return urls, exit.New(exit.Usage, "--covered is a clean repository-relative directory (\".\" is the root)")
+			return urls, exit.New(exit.Usage, "--covered is a clean repository-relative path (\".\" is the root)")
 		}
 	}
 
@@ -157,7 +168,7 @@ func runCapture(env *Env, cmd *cobra.Command, envName string, flags captureFlags
 
 	ctx := cmd.Context()
 
-	head, git, err := run.captureRepository(ctx, flags.covered)
+	head, top, git, err := run.captureRepository(ctx, flags.covered)
 	if err != nil {
 		return err
 	}
@@ -191,7 +202,14 @@ func runCapture(env *Env, cmd *cobra.Command, envName string, flags captureFlags
 		return bundleError(err)
 	}
 
-	defer func() { err = errors.Join(err, writer.Close()) }()
+	// A refused capture leaves no bundle behind, so --out can be used again.
+	defer func() {
+		if err != nil {
+			err = errors.Join(err, writer.Discard())
+		} else {
+			err = writer.Close()
+		}
+	}()
 
 	m := &manifest.Manifest{
 		Schema: manifest.Schema, WorkspaceID: workspace, ProposalID: flags.id, Type: manifest.TypeVisual,
@@ -221,7 +239,7 @@ func runCapture(env *Env, cmd *cobra.Command, envName string, flags captureFlags
 	slices.SortFunc(m.Mockups, func(a, b manifest.Mockup) int { return strings.Compare(b.Side, a.Side) })
 
 	// What was rendered must still be what HEAD holds, served by its build.
-	if err = run.unchanged(ctx, git, head, flags.covered, urls); err != nil {
+	if err = run.unchanged(ctx, git, head, flags.covered, urls, inside(top, out)); err != nil {
 		return err
 	}
 
@@ -236,31 +254,45 @@ func runCapture(env *Env, cmd *cobra.Command, envName string, flags captureFlags
 	})
 }
 
-// captureRepository is HEAD and git at the repository's top level, with no
-// uncommitted change under the covered paths.
-func (r *approvalsRun) captureRepository(ctx context.Context, covered []string) (string, approvals.Git, error) {
-	head, git, err := r.head(ctx)
+// captureRepository is HEAD, the repository's top level and git there, with
+// no uncommitted change under the covered paths.
+func (r *approvalsRun) captureRepository(
+	ctx context.Context, covered []string,
+) (head, top string, git approvals.Git, err error) {
+	head, git, err = r.head(ctx)
 	if err != nil {
-		return "", nil, err
+		return "", "", nil, err
 	}
 
-	top, err := git(ctx, "rev-parse", "--show-toplevel")
+	out, err := git(ctx, "rev-parse", "--show-toplevel")
 	if err != nil {
-		return "", nil, exit.With(exit.Blocked, errors.New("hep cannot find the top of this repository"))
+		return "", "", nil, exit.With(exit.Blocked, errors.New("hep cannot find the top of this repository"))
 	}
 
-	git = approvals.ExecGit(r.env.Source, strings.TrimSpace(string(top)))
+	top = strings.TrimSpace(string(out))
+	git = approvals.ExecGit(r.env.Source, top)
 
 	dirty, err := approvals.Dirty(ctx, git, covered)
 	if err != nil {
-		return "", nil, err
+		return "", "", nil, err
 	}
 
 	if len(dirty) > 0 {
-		return "", nil, captureError(approvals.DirtyError(dirty))
+		return "", "", nil, captureError(approvals.DirtyError(dirty))
 	}
 
-	return head, git, nil
+	return head, top, git, nil
+}
+
+// inside is dir relative to top with a trailing slash when dir is inside
+// the repository at top, else "".
+func inside(top, dir string) string {
+	rel, err := filepath.Rel(top, dir)
+	if err != nil || rel == "." || rel == ".." || strings.HasPrefix(rel, ".."+string(filepath.Separator)) {
+		return ""
+	}
+
+	return filepath.ToSlash(rel) + "/"
 }
 
 // checkProofs refuses previews that do not serve HEAD's build.
@@ -333,7 +365,7 @@ func (r *approvalsRun) browser(ctx context.Context) (capture.Browser, error) {
 		return nil, exit.With(exit.Blocked, err)
 	}
 
-	chrome, err := capture.Launch(ctx, path)
+	chrome, err := capture.Launch(ctx, path, capture.ChromeEnv(r.env.Source.Get))
 	if err != nil {
 		return nil, exit.With(exit.Blocked, err)
 	}
@@ -344,7 +376,7 @@ func (r *approvalsRun) browser(ctx context.Context) (capture.Browser, error) {
 // unchanged refuses a capture during which HEAD, the covered paths or a
 // preview's build changed.
 func (r *approvalsRun) unchanged(
-	ctx context.Context, git approvals.Git, head string, covered []string, urls [2]*url.URL,
+	ctx context.Context, git approvals.Git, head string, covered []string, urls [2]*url.URL, bundle string,
 ) error {
 	now, err := approvals.Head(ctx, git)
 	if err != nil {
@@ -358,6 +390,11 @@ func (r *approvalsRun) unchanged(
 	dirty, err := approvals.Dirty(ctx, git, covered)
 	if err != nil {
 		return err
+	}
+
+	// The bundle this capture writes is not a change to the covered code.
+	if bundle != "" {
+		dirty = slices.DeleteFunc(dirty, func(p string) bool { return strings.HasPrefix(p, bundle) })
 	}
 
 	if len(dirty) > 0 {
