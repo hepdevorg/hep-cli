@@ -9,6 +9,7 @@ import (
 	"os"
 	"path/filepath"
 	"regexp"
+	"slices"
 	"strings"
 
 	"github.com/bytedance/sonic"
@@ -282,6 +283,21 @@ func planOMP(in PlanInput) ([]Item, error) {
 		"discovery": map[string]any{"type": "proxy"},
 	}
 
+	// Proxy discovery picks a model's wire from its listed endpoint types,
+	// which a slug of the plain listing lacks; Claude models get Messages
+	// explicitly, the rest the provider's Chat Completions.
+	overrides := map[string]any{}
+
+	for _, model := range in.Models {
+		if messagesWire(model) {
+			overrides[model.ID] = map[string]any{"api": "anthropic-messages"}
+		}
+	}
+
+	if len(overrides) > 0 {
+		provider["modelOverrides"] = overrides
+	}
+
 	dir, err := ompAgentDir(in)
 	if err != nil {
 		return nil, err
@@ -335,9 +351,9 @@ func planPi(in PlanInput) ([]Item, error) {
 			ID: model.ID, Name: model.Name, ContextWindow: model.ContextLength,
 			Reasoning: reasons(model),
 		}
-		// Messages-only models keep their native wire; the Anthropic SDK
+		// Claude models use their native Messages wire; the Anthropic SDK
 		// appends /v1/messages itself.
-		if messagesOnly(model) {
+		if messagesWire(model) {
 			entry.API, entry.BaseURL = "anthropic-messages", in.Profile.Gateway
 		}
 
@@ -371,19 +387,18 @@ func planPi(in PlanInput) ([]Item, error) {
 	return []Item{value}, nil
 }
 
-func messagesOnly(model Model) bool {
-	anthropic, openai := false, false
-
-	for _, kind := range model.EndpointTypes {
-		switch kind {
-		case "anthropic":
-			anthropic = true
-		case "openai":
-			openai = true
-		}
+// messagesWire reports whether a harness talks to model over Anthropic
+// Messages rather than Chat Completions: when the gateway lists an Anthropic
+// endpoint for it, or, listing no endpoint types, when it is a Claude model
+// by maker or ID. A model served only over an OpenAI wire stays on Chat, its
+// native protocol.
+func messagesWire(model Model) bool {
+	if len(model.EndpointTypes) > 0 {
+		return slices.Contains(model.EndpointTypes, "anthropic")
 	}
 
-	return anthropic && !openai
+	return model.OwnedBy == "anthropic" || strings.HasPrefix(model.ID, "claude-") ||
+		strings.HasPrefix(model.ID, "anthropic/")
 }
 
 func reasons(model Model) bool {

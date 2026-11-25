@@ -11,12 +11,16 @@ import (
 	"os"
 	"os/user"
 	"path/filepath"
+	"reflect"
 	"slices"
 	"strconv"
 	"strings"
 	"sync/atomic"
 	"syscall"
 	"testing"
+
+	"github.com/bytedance/sonic"
+	"gopkg.in/yaml.v3"
 
 	"github.com/hepdevorg/hep-cli/internal/cli"
 	"github.com/hepdevorg/hep-cli/internal/config"
@@ -749,6 +753,101 @@ func TestGatewayInstallRefusesUnsafeDirs(t *testing.T) {
 		if files := f.snapshot(); len(files) != 0 || f.keyStored() {
 			t.Fatalf("%v: a refused install wrote %v", tc.env, files)
 		}
+	}
+}
+
+// TestGatewayInstallClaudeUsesMessages: Claude models use the Anthropic
+// Messages wire in omp and Pi, everything else Chat Completions. A model the
+// gateway lists with an Anthropic endpoint uses it even when it also serves
+// Chat; a model listed without endpoint types is Claude by its maker or ID; a
+// Claude model served only over an OpenAI wire stays on Chat.
+func TestGatewayInstallClaudeUsesMessages(t *testing.T) {
+	t.Parallel()
+
+	f := newFixture(t)
+	f.models = `{"data":[
+ {"id":"claude-opus-5.5","display_name":"Claude Opus 5.5","members":["anthropic/claude-opus-5.5"]},
+ {"id":"anthropic/claude-opus-5.5","model_slug":"claude-opus-5.5","owned_by":"anthropic",
+  "supported_endpoint_types":["anthropic","openai"]},
+ {"id":"claude-haiku-5","display_name":"Claude Haiku 5","members":["vendor/haiku"]},
+ {"id":"vendor/haiku","model_slug":"claude-haiku-5","owned_by":"vendor"},
+ {"id":"sonnet-x","model_slug":null,"owned_by":"anthropic"},
+ {"id":"openrouter/anthropic/claude-sonnet-5","model_slug":null,"owned_by":"openrouter",
+  "supported_endpoint_types":["openai"]},
+ {"id":"gpt-5.5","display_name":"GPT-5.5","members":["openai/gpt-5.5"]},
+ {"id":"openai/gpt-5.5","model_slug":"gpt-5.5","owned_by":"openai","supported_endpoint_types":["openai"]}
+]}`
+
+	if _, stderr, code := f.run(
+		testKey,
+		"gateway",
+		"install",
+		"--yes",
+		"--key-stdin",
+		"--harness",
+		"omp,pi",
+	); code != 0 {
+		t.Fatalf("install: exit %d: %s", code, stderr)
+	}
+
+	var omp struct {
+		Providers map[string]struct {
+			API            string                       `yaml:"api"`
+			ModelOverrides map[string]map[string]string `yaml:"modelOverrides"`
+		} `yaml:"providers"`
+	}
+	if err := yaml.Unmarshal([]byte(f.read(".omp/agent/models.yml")), &omp); err != nil {
+		t.Fatal(err)
+	}
+
+	provider := omp.Providers["hep-qa"]
+	if provider.API != "openai-completions" {
+		t.Errorf("omp provider api = %q, want openai-completions", provider.API)
+	}
+
+	messages := map[string]map[string]string{
+		"claude-haiku-5":  {"api": "anthropic-messages"},
+		"claude-opus-5.5": {"api": "anthropic-messages"},
+		"sonnet-x":        {"api": "anthropic-messages"},
+	}
+	if !reflect.DeepEqual(provider.ModelOverrides, messages) {
+		t.Errorf("omp modelOverrides = %v, want %v", provider.ModelOverrides, messages)
+	}
+
+	var pi struct {
+		Providers map[string]struct {
+			API    string `json:"api"`
+			Models []struct {
+				ID      string `json:"id"`
+				API     string `json:"api"`
+				BaseURL string `json:"baseUrl"`
+			} `json:"models"`
+		} `json:"providers"`
+	}
+	if err := sonic.ConfigStd.Unmarshal([]byte(f.read(".pi/agent/models.json")), &pi); err != nil {
+		t.Fatal(err)
+	}
+
+	got := map[string]string{}
+
+	for _, model := range pi.Providers["hep-qa"].Models {
+		api := model.API
+		if api == "" {
+			api = pi.Providers["hep-qa"].API
+		} else if model.BaseURL != f.gateway.URL {
+			t.Errorf("pi %s baseUrl = %q, want the gateway origin %q", model.ID, model.BaseURL, f.gateway.URL)
+		}
+
+		got[model.ID] = api
+	}
+
+	want := map[string]string{
+		"claude-haiku-5": "anthropic-messages", "claude-opus-5.5": "anthropic-messages",
+		"sonnet-x": "anthropic-messages", "openrouter/anthropic/claude-sonnet-5": "openai-completions",
+		"gpt-5.5": "openai-completions",
+	}
+	if !reflect.DeepEqual(got, want) {
+		t.Errorf("pi wires = %v, want %v", got, want)
 	}
 }
 
