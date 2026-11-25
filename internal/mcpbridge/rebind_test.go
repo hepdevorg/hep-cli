@@ -199,38 +199,6 @@ func TestRenewalUnderSubscriptionsEndsServe(t *testing.T) {
 	}
 }
 
-// TestRenewalAfterUnsubscribeReopens: with every subscription withdrawn, a renewed
-// credential reopens the session as usual.
-func TestRenewalAfterUnsubscribeReopens(t *testing.T) {
-	t.Parallel()
-
-	f := bindingFake(t, func(http.ResponseWriter, *http.Request, call) bool { return false })
-
-	var tokens switchable
-
-	tokens.set("tok-1", "p", 1)
-
-	r := start(t, f, tokens.source)
-	r.send(legacyInit)
-	r.recv()
-	r.send(initialized)
-	r.send(`{"jsonrpc":"2.0","id":2,"method":"resources/subscribe","params":{"uri":"file:///a"}}`)
-	r.recv()
-	r.send(`{"jsonrpc":"2.0","id":3,"method":"resources/unsubscribe","params":{"uri":"file:///a"}}`)
-	r.recv()
-
-	tokens.set("tok-2", "p", 2)
-	r.send(`{"jsonrpc":"2.0","id":4,"method":"ping"}`)
-
-	if line := r.recv(); line != `{"jsonrpc":"2.0","id":4,"result":{}}` {
-		t.Fatalf("ping = %q", line)
-	}
-
-	if err := r.finish(); err != nil {
-		t.Fatalf("Serve = %v", err)
-	}
-}
-
 // TestAnotherPrincipalEndsServe: a credential of another principal (a new sign-in, perhaps
 // of another workspace) is never sent; the request is answered and Serve ends with
 // ErrCredentialChanged, so the harness starts the server again.

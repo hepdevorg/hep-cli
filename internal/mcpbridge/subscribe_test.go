@@ -5,8 +5,8 @@ import (
 	"io"
 	"net/http"
 	"strings"
+	"sync"
 	"testing"
-	"time"
 
 	"github.com/hepdevorg/hep-cli/internal/mcpbridge"
 )
@@ -54,26 +54,21 @@ func TestRefusedSubscriptionDoesNotCount(t *testing.T) {
 	}
 }
 
-// TestSubscriptionAcceptedAfterReopenEndsServe: a subscription the old session accepts after
-// the session was reopened under a renewed credential is not in the new session: the
-// subscribe request is answered with the restart error (never a false success), then Serve
-// ends with ErrSessionExpired, so the harness starts the server again and subscribes anew.
-func TestSubscriptionAcceptedAfterReopenEndsServe(t *testing.T) {
+// TestRenewalWithASubscriptionInFlightEndsServe: a subscription in flight holds off a
+// reopen: the request under the renewed credential is answered with the restart error and
+// Serve ends with ErrSessionExpired, so a late subscription never races a new session.
+// Nothing is sent under the renewed credential.
+func TestRenewalWithASubscriptionInFlightEndsServe(t *testing.T) {
 	t.Parallel()
 
 	release := make(chan struct{})
 
-	f := bindingFake(t, func(w http.ResponseWriter, r *http.Request, c call) bool {
-		if c.Method != "resources/subscribe" || r.Header.Get("Authorization") != "Bearer tok-1" {
+	f := bindingFake(t, func(w http.ResponseWriter, _ *http.Request, c call) bool {
+		if c.Method != "resources/subscribe" {
 			return false
 		}
 
-		select {
-		case <-release:
-		case <-time.After(waitLimit):
-			t.Error("the subscription was never released")
-		}
-
+		<-release
 		respond(t, w, c.ID, `{}`)
 
 		return true
@@ -84,12 +79,14 @@ func TestSubscriptionAcceptedAfterReopenEndsServe(t *testing.T) {
 	tokens.set("tok-1", "p", 1)
 
 	r := start(t, f, tokens.source)
+	t.Cleanup(func() { close(release) })
+
 	r.send(legacyInit)
 	r.recv()
 	r.send(initialized)
 	r.send(`{"jsonrpc":"2.0","id":2,"method":"resources/subscribe","params":{"uri":"file:///a"}}`)
 
-	// The subscription is held on the old session while the session is reopened.
+	// The subscription is held on the old session.
 	for req := range f.requests {
 		if req.rpc == "resources/subscribe" {
 			break
@@ -99,18 +96,87 @@ func TestSubscriptionAcceptedAfterReopenEndsServe(t *testing.T) {
 	tokens.set("tok-2", "p", 2)
 	r.send(`{"jsonrpc":"2.0","id":3,"method":"ping"}`)
 
-	if line := r.recv(); line != `{"jsonrpc":"2.0","id":3,"result":{}}` {
-		t.Fatalf("ping = %q", line)
-	}
-
-	close(release)
-
 	resp := decodeError(t, r.recv())
-	if string(resp.ID) != "2" || !strings.Contains(resp.Error.Message, "subscribe again") {
-		t.Fatalf("the subscription the replaced session accepted = %+v", resp)
+	if string(resp.ID) != "3" || !strings.Contains(resp.Error.Message, "subscribe again") {
+		t.Fatalf("ping with a subscription in flight = %+v", resp)
 	}
 
 	if err := r.wait(); !errors.Is(err, mcpbridge.ErrSessionExpired) {
 		t.Fatalf("Serve = %v, want ErrSessionExpired", err)
+	}
+
+	for _, req := range f.recorded() {
+		if req.header.Get("Authorization") == "Bearer tok-2" {
+			t.Fatalf("%s %s was sent under the renewed credential", req.method, req.rpc)
+		}
+	}
+}
+
+// TestSubscribeDuringReopenGetsTheRestartError: a subscription the harness sends while the
+// session is being reopened is not sent (the new session would lack it): it is answered
+// with the restart error at once, and Serve ends with ErrSessionExpired.
+func TestSubscribeDuringReopenGetsTheRestartError(t *testing.T) {
+	t.Parallel()
+
+	release := make(chan struct{})
+
+	f := bindingFake(t, func(_ http.ResponseWriter, r *http.Request, c call) bool {
+		if c.Method == "initialize" && r.Header.Get("Authorization") == "Bearer tok-2" {
+			<-release
+		}
+
+		return false
+	})
+
+	var tokens switchable
+
+	tokens.set("tok-1", "p", 1)
+
+	r := start(t, f, tokens.source)
+
+	var once sync.Once
+
+	unblock := func() { once.Do(func() { close(release) }) }
+	t.Cleanup(unblock)
+
+	r.send(legacyInit)
+	r.recv()
+	r.send(initialized)
+
+	// The session is initialized under the first credential before it is renewed.
+	for req := range f.requests {
+		if req.rpc == "notifications/initialized" {
+			break
+		}
+	}
+
+	tokens.set("tok-2", "p", 2)
+	r.send(`{"jsonrpc":"2.0","id":2,"method":"ping"}`)
+
+	// The reopen is under way.
+	for req := range f.requests {
+		if req.rpc == "initialize" && req.header.Get("Authorization") == "Bearer tok-2" {
+			break
+		}
+	}
+
+	r.send(`{"jsonrpc":"2.0","id":3,"method":"resources/subscribe","params":{"uri":"file:///a"}}`)
+
+	resp := decodeError(t, r.recv())
+	if string(resp.ID) != "3" || !strings.Contains(resp.Error.Message, "subscribe again") {
+		t.Fatalf("subscription during the reopen = %+v", resp)
+	}
+
+	// The reopen (bounded on its own) finishes; Serve returns once it did.
+	unblock()
+
+	if err := r.wait(); !errors.Is(err, mcpbridge.ErrSessionExpired) {
+		t.Fatalf("Serve = %v, want ErrSessionExpired", err)
+	}
+
+	for _, req := range f.recorded() {
+		if req.rpc == "resources/subscribe" {
+			t.Fatal("the subscription was sent during the reopen")
+		}
 	}
 }

@@ -12,6 +12,8 @@ import (
 	"sync/atomic"
 	"time"
 
+	"github.com/puzpuzpuz/xsync/v4"
+
 	"github.com/hepdevorg/hep-cli/internal/config"
 	"github.com/hepdevorg/hep-cli/internal/credentials"
 	"github.com/hepdevorg/hep-cli/internal/exit"
@@ -39,6 +41,8 @@ type Service struct {
 	Warn func(text string)
 	// locked is whether this process holds the gateway lock (Lock).
 	locked atomic.Bool
+	// markers are the OS credential store markers this process made durable.
+	markers atomic.Pointer[xsync.Map[string, struct{}]]
 }
 
 // loadManifest loads the manifest, warning when it set aside one of an

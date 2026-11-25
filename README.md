@@ -107,8 +107,9 @@ endpoint and adds the credential its configuration names. In login mode (the def
 without one signs in), renewed before it expires and after hepm refuses one (concurrent
 refusals renew once). hepm binds an MCP session to the token that opened it, so under a renewed
 token of the same sign-in the server first reopens the session with the harness's own
-`initialize`; a stream of the old session is not resumed, and a session holding resource
-subscriptions is not reopened: the server stops, and the harness starts it again and
+`initialize`; a stream of the old session is not resumed, and once the session holds a
+resource subscription (or one is in flight, or one comes in while it reopens) it is not
+reopened: the request gets an error, the server stops, and the harness starts it again and
 subscribes anew. After a
 new `hep login` (perhaps to another workspace) the server answers the next request with an
 error and stops, and the harness starts it again under the new sign-in. A product the

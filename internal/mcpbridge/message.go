@@ -51,7 +51,6 @@ type message struct {
 	version   string            // params._meta["io.modelcontextprotocol/protocolVersion"]
 	key       string            // canonicalID(id), the request's inflight key
 	session   string            // the session of the attempt that got the answer
-	uri       string            // params.uri of resources/subscribe and unsubscribe
 	raw       []byte            // the line, without its terminator
 	id        json.RawMessage   // set for a request (a message with both id and method)
 	cancels   json.RawMessage   // params.requestId of notifications/cancelled
@@ -59,6 +58,8 @@ type message struct {
 	batchID   []json.RawMessage // ids of the requests inside a batch
 	gen       uint64            // credential generation of the attempt that got the answer
 	batch     bool
+	// accepted: the server answered this resources/subscribe with a result.
+	accepted bool
 }
 
 // request reports whether the message expects a response the harness waits for.
@@ -141,8 +142,6 @@ func parseMessage(raw []byte) message {
 		msg.name = str(params.Name)
 	case "resources/read":
 		msg.name = str(params.URI)
-	case "resources/subscribe", "resources/unsubscribe":
-		msg.uri = str(params.URI)
 	case cancelledMethod:
 		msg.cancels = params.RequestID
 	}

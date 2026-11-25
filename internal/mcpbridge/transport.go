@@ -91,7 +91,7 @@ func (b *bridge) attempt(
 	}
 
 	if opened := resp.Header.Get(headerSession); opened != "" {
-		b.bind(opened, cred.Generation, false)
+		b.bind(opened, cred.Generation)
 	}
 
 	return resp, session, cred.Generation, nil
@@ -142,6 +142,18 @@ func setSessionHeaders(header http.Header, session, version string) {
 func (b *bridge) forward(ctx context.Context, msg *message) bool {
 	version := b.versionOf(msg)
 	modern := version >= standardHeadersVersion
+
+	// A subscription is not sent while the session is being reopened (the new one would
+	// lack it), and holds off a reopen while it is in flight.
+	if msg.method == "resources/subscribe" {
+		if !b.beginSubscribe() {
+			b.restart(ctx, msg)
+
+			return false
+		}
+
+		defer func() { b.endSubscribe(msg.accepted) }()
+	}
 
 	// The harness's initialize opens the session; the bridge keeps it to open another one
 	// under a renewed credential.
@@ -205,11 +217,7 @@ func (b *bridge) forward(ctx context.Context, msg *message) bool {
 			b.fail(context.WithoutCancel(ctx), msg, codeCredential, msgPrincipalChanged)
 			b.cancel(ErrCredentialChanged)
 		case errors.Is(err, errSubscribed):
-			// Answered before Serve ends, which would drop the answer.
-			b.logf("hep mcp: %s: the hepos credential was renewed under resource subscriptions; the MCP "+
-				"server must restart", name)
-			b.fail(context.WithoutCancel(ctx), msg, codeUpstream, msgResubscribe)
-			b.cancel(ErrSessionExpired)
+			b.restart(ctx, msg)
 		case errors.Is(ctx.Err(), context.DeadlineExceeded):
 			b.logf("hep mcp: %s: hepos did not answer in time", name)
 		case ctx.Err() != nil:
@@ -324,14 +332,10 @@ func (b *bridge) relayAnswer(ctx context.Context, msg *message, resp *http.Respo
 			b.logf("hep mcp: %s: reading the hepos answer failed", msg.logName())
 			b.fail(ctx, msg, codeUpstream, msgUnreachable)
 		case len(bytes.TrimSpace(body)) > 0:
-			answered, data, replaced := b.observe(msg, body)
-
-			switch {
-			case replaced:
-				b.answerReplaced(ctx, msg)
-			case answered:
+			answered, data := b.observe(msg, body)
+			if answered {
 				b.answer(ctx, msg, outputLine(data))
-			default:
+			} else {
 				b.emit(ctx, outputLine(data))
 			}
 		}
@@ -350,10 +354,9 @@ func (b *bridge) relayAnswer(ctx context.Context, msg *message, resp *http.Respo
 // tools/list answer of protocol 2026-07-28 or later teaches the bridge the tools'
 // x-mcp-header arguments and loses the tools whose annotations are invalid. It records the
 // protocol version an initialize answer negotiated before the harness can send its next
-// message, and a resource subscription the server accepted (a result, not an error);
-// replaced reports one a replaced session accepted (track), which the caller answers with
-// answerReplaced instead.
-func (b *bridge) observe(msg *message, data []byte) (answered bool, _ []byte, replaced bool) {
+// message, and whether the server accepted a resource subscription (a result, not an
+// error).
+func (b *bridge) observe(msg *message, data []byte) (bool, []byte) {
 	ok, version := answers(msg, data)
 	if version != "" {
 		b.version.Store(&version)
@@ -363,13 +366,11 @@ func (b *bridge) observe(msg *message, data []byte) (answered bool, _ []byte, re
 		data = b.learnTools(data, msg.gen)
 	}
 
-	if ok && msg.uri != "" {
-		if _, accepted := result(data, msg.id); accepted {
-			replaced = b.track(msg)
-		}
+	if ok && msg.method == "resources/subscribe" {
+		_, msg.accepted = result(data, msg.id)
 	}
 
-	return ok, data, replaced
+	return ok, data
 }
 
 // relayStream relays the events answering msg. A stream that ends before the answer resumes
@@ -487,16 +488,8 @@ func (b *bridge) relayEvents(
 			return answered, false
 		}
 
-		ok, line, replaced := b.observe(msg, data)
-
-		switch {
-		case replaced:
-			answered = true
-
-			b.answerReplaced(ctx, msg)
-
-			continue
-		case ok:
+		ok, line := b.observe(msg, data)
+		if ok {
 			answered = true
 
 			b.answer(ctx, msg, outputLine(line))

@@ -210,6 +210,55 @@ func markedService(t *testing.T) (*Service, *watchRing, Profile) {
 	return service, ring, Profile{Name: "qa", Issuer: "https://issuer.example"}
 }
 
+// TestUnsyncedMarkerIsNotTrusted: a marker whose directory did not sync does not count:
+// no keychain write follows it, in this process or in a later one that finds it in place,
+// until the directory syncs.
+func TestUnsyncedMarkerIsNotTrusted(t *testing.T) {
+	t.Parallel()
+
+	service, ring, profile := markedService(t)
+	credentialsDir := service.Dir + "/credentials"
+
+	if err := os.Mkdir(credentialsDir, 0o700); err != nil {
+		t.Fatal(err)
+	}
+
+	// Without read permission the directory cannot be opened to sync.
+	if err := os.Chmod(credentialsDir, 0o300); err != nil { //nolint:gosec // G302: a directory that cannot sync.
+		t.Fatal(err)
+	}
+
+	t.Cleanup(func() {
+		if err := os.Chmod(credentialsDir, 0o700); err != nil { //nolint:gosec // G302: a private directory again.
+			t.Error(err)
+		}
+	})
+
+	session := &Session{Version: sessionVersion, ID: "a", RefreshToken: "rt"}
+
+	if _, err := service.saveSession(profile, session, false); err == nil {
+		t.Fatal("a sign-in was saved after its marker failed to sync")
+	}
+
+	// A later process finds the marker in place, still unsynced.
+	later := &Service{Now: time.Now, Dir: service.Dir, Store: service.Store}
+	if _, err := later.saveSession(profile, session, false); err == nil {
+		t.Fatal("a later process trusted the unsynced marker")
+	}
+
+	if _, written := ring.seen[profile.SessionName()]; written {
+		t.Fatal("the sign-in reached the keychain behind a marker that may not survive a crash")
+	}
+
+	if err := os.Chmod(credentialsDir, 0o700); err != nil { //nolint:gosec // G302: a private directory again.
+		t.Fatal(err)
+	}
+
+	if location, err := later.saveSession(profile, session, false); err != nil || location != credentials.InKeyring {
+		t.Fatalf("save once the marker syncs = %q, %v", location, err)
+	}
+}
+
 // TestKeychainMarkerBeforeTheWrite: the marker that a secret may be in the keychain exists
 // before the keychain holds it, for the sign-in and for the list of sign-ins to revoke.
 func TestKeychainMarkerBeforeTheWrite(t *testing.T) {

@@ -10,6 +10,7 @@ import (
 	"time"
 
 	"github.com/bytedance/sonic"
+	"github.com/puzpuzpuz/xsync/v4"
 
 	"github.com/hepdevorg/hep-cli/internal/credentials"
 	"github.com/hepdevorg/hep-cli/internal/exit"
@@ -103,11 +104,17 @@ func (s *Service) saveRevokes(profile Profile, entries []pendingRevoke, allowFil
 
 // saveMarked stores the secret name. No keychain write happens without the
 // marker that the keychain may hold the secret already being durable: when
-// the marker is missing, hep writes it first if the keychain answers, and
-// otherwise stores the secret in the private file only (so a keychain that
-// recovers in between never gets it unmarked).
+// the marker is missing, hep writes and syncs it first if the keychain
+// answers, and otherwise stores the secret in the private file only (so a
+// keychain that recovers in between never gets it unmarked); a marker found
+// in place is synced once per process before the first keychain write, since
+// an earlier sync of it may have failed.
 func (s *Service) saveMarked(name string, secret []byte, allowFile bool) (credentials.Location, error) {
 	if s.keyringMarked(name) {
+		if err := s.syncMarker(name); err != nil {
+			return "", err
+		}
+
 		return s.Store.Save(name, secret, allowFile)
 	}
 
@@ -206,14 +213,55 @@ func (s *Service) keyringMarker(name string) string {
 	return filepath.Join(s.Dir, "credentials", name+".keyring")
 }
 
-// markKeyring records that the secret name is in the OS credential store.
+// markKeyring records, durably, that the secret name may be in the OS
+// credential store.
 func (s *Service) markKeyring(name string) error {
-	return credentials.WritePrivateFile(s.keyringMarker(name), nil)
+	err := credentials.WritePrivateFile(s.keyringMarker(name), nil)
+	if errors.Is(err, credentials.ErrNotDurable) {
+		// In place, but not yet durable: it does not count until synced.
+		return s.syncMarker(name)
+	}
+
+	if err == nil {
+		s.syncedMarkers().Store(name, struct{}{})
+	}
+
+	return err
+}
+
+// syncMarker makes the marker of name durable, once per process: a marker in
+// place is not trusted until its directory synced.
+func (s *Service) syncMarker(name string) error {
+	synced := s.syncedMarkers()
+	if _, ok := synced.Load(name); ok {
+		return nil
+	}
+
+	if err := credentials.SyncDir(filepath.Dir(s.keyringMarker(name))); err != nil {
+		return fmt.Errorf("make the OS credential store marker durable: %w", err)
+	}
+
+	synced.Store(name, struct{}{})
+
+	return nil
+}
+
+// syncedMarkers are the markers this process made durable.
+func (s *Service) syncedMarkers() *xsync.Map[string, struct{}] {
+	if synced := s.markers.Load(); synced != nil {
+		return synced
+	}
+
+	s.markers.CompareAndSwap(nil, xsync.NewMap[string, struct{}]())
+
+	return s.markers.Load()
 }
 
 // unmarkKeyring forgets the marker once the OS credential store answered that it holds no
 // secret name.
 func (s *Service) unmarkKeyring(name string) error {
+	s.syncedMarkers().Delete(name)
+
 	if err := os.Remove(s.keyringMarker(name)); err != nil && !errors.Is(err, os.ErrNotExist) {
 		return err
 	}

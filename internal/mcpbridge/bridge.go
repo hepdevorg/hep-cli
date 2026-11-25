@@ -136,15 +136,14 @@ type bridge struct {
 	initialize atomic.Pointer[[]byte] // the harness's initialize request, to reopen a session
 	rebinding  atomic.Pointer[rebind] // the reopening of the session in progress, if any
 	principal  atomic.Pointer[string] // the principal of the first credential, which Serve keeps
-	// subscriptions are the URIs of the harness's accepted resource subscriptions: a
-	// session holding any is not reopened under a renewed credential.
-	subscriptions *xsync.Map[string, struct{}]
-	version       atomic.Pointer[string] // negotiated by initialize
-	cancel        context.CancelCauseFunc
-	mem           *budget
-	wg            sync.WaitGroup // every goroutine but the reader and writer
-	calls         sync.WaitGroup // the requests in flight
-	listening     atomic.Bool
+	// state fences resource subscriptions against reopening the session (session.go).
+	state     atomic.Uint64
+	version   atomic.Pointer[string] // negotiated by initialize
+	cancel    context.CancelCauseFunc
+	mem       *budget
+	wg        sync.WaitGroup // every goroutine but the reader and writer
+	calls     sync.WaitGroup // the requests in flight
+	listening atomic.Bool
 }
 
 // call is one cancellable request in flight; its entry in inflight is compared by pointer.
@@ -193,16 +192,15 @@ func Serve(ctx context.Context, cfg Config, in io.Reader, out io.Writer) error {
 	defer stopCalls()
 
 	b := &bridge{
-		cfg:           cfg,
-		inputEnded:    make(chan struct{}),
-		out:           make(chan output),
-		stop:          make(chan struct{}),
-		sem:           make(chan struct{}, maxInFlight),
-		inflight:      xsync.NewMap[string, *call](),
-		tools:         xsync.NewMap[string, learnedTool](),
-		subscriptions: xsync.NewMap[string, struct{}](),
-		cancel:        cancel,
-		mem:           &budget{limit: maxBufferedBytes},
+		cfg:        cfg,
+		inputEnded: make(chan struct{}),
+		out:        make(chan output),
+		stop:       make(chan struct{}),
+		sem:        make(chan struct{}, maxInFlight),
+		inflight:   xsync.NewMap[string, *call](),
+		tools:      xsync.NewMap[string, learnedTool](),
+		cancel:     cancel,
+		mem:        &budget{limit: maxBufferedBytes},
 	}
 
 	writerDone := make(chan struct{})

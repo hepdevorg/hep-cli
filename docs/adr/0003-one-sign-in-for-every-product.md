@@ -52,7 +52,9 @@ rotating refresh token, and one access token per audience, minted with RFC 8707 
    there (no `session-<env>.keyring` or `session-<env>-revoke.keyring` marker, each made durable
    (and its directory synced) before any keychain write of its secret, which goes to the private
    file instead when the keychain did not answer first, and removed only once the keychain
-   answers that it holds no such secret).
+   answers that it holds no such secret; a marker found in place is synced again, once per
+   process, before the first keychain write behind it). A private file renamed into place whose
+   directory then fails to sync is saved (it is the copy hep reads), not a failed write.
 
 7. **Products choose the credential with `--auth`.** `hep gateway token --auth login` serves the
    Gateway's `hepg-data` tokens; `hep install hepm` defaults to `--auth login`, and its harness
@@ -62,11 +64,14 @@ rotating refresh token, and one access token per audience, minted with RFC 8707 
 
 8. **One MCP server, one sign-in.** hepm binds an MCP session to the bearer that opened it. Under
    a token rotated within the same sign-in the bridge reopens the session first (initialize,
-   initialized) and never resumes the old session's streams. A session holding resource
-   subscriptions (accepted with a result) is not reopened, nor kept once the old session
-   accepts one after the reopen: replaying them could wedge on a resource the new session
-   refuses, so the request is answered and the server stops, and the harness starts it again
-   and subscribes anew. A token of another sign-in (a new `hep login`, perhaps to another
+   initialized) and never resumes the old session's streams. Once the server accepted a
+   resource subscription (with a result), or while one is in flight, the session is never
+   reopened; a subscription sent while a reopen runs is not sent. One atomic state word fences
+   the two (a subscription starts only with no reopen running, a reopen only with no
+   subscription held or in flight). Replaying subscriptions could wedge on a resource the new
+   session refuses, so instead the request gets the restart error (on a context of its own)
+   and the server stops, and the harness starts it again and subscribes anew. A token of
+   another sign-in (a new `hep login`, perhaps to another
    workspace, or another key) is never sent: the request is answered with an error and the
    server stops, so the harness starts it again.
 
