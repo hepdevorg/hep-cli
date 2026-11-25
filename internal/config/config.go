@@ -69,6 +69,20 @@ func (s Source) DataHome() (string, error) {
 	return filepath.Join(home, ".local", "share"), nil
 }
 
+// CacheHome is $XDG_CACHE_HOME when absolute, else ~/.cache.
+func (s Source) CacheHome() (string, error) {
+	if dir := s.Get("XDG_CACHE_HOME"); filepath.IsAbs(dir) {
+		return filepath.Clean(dir), nil
+	}
+
+	home, err := s.Home()
+	if err != nil {
+		return "", err
+	}
+
+	return filepath.Join(home, ".cache"), nil
+}
+
 // Dir is hep's own configuration directory, <ConfigHome>/hep.
 func (s Source) Dir() (string, error) {
 	base, err := s.ConfigHome()

@@ -67,6 +67,8 @@ type approvalsFixture struct {
 	clock atomic.Int64
 	// hang holds every long poll until the client gives up.
 	hang atomic.Bool
+	// browser renders `hep approvals capture`'s captures.
+	browser *fakeBrowser
 	// hangRevision holds every revision read until the client gives up.
 	hangRevision atomic.Bool
 	// laterView, when set, answers every revision read after the first;
@@ -400,8 +402,9 @@ func (f *approvalsFixture) run(args ...string) (stdout, stderr string, code int)
 
 				return profile, err
 			},
-			HTTP: f.api.Client(),
-			Now:  func() time.Time { return time.Unix(0, f.clock.Load()) },
+			HTTP:    f.api.Client(),
+			Now:     func() time.Time { return time.Unix(0, f.clock.Load()) },
+			Browser: f.launchBrowser,
 		},
 	}
 

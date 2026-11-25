@@ -19,6 +19,7 @@ This is not the CLI of the archived `hepdevorg/hep` proof of concept.
 | `hep uninstall <product>` | Remove a product and restore what was there before (`hep uninstall gateway --logout` also signs out where possible; `hep uninstall hepm --logout` also deletes hepm's key) |
 | `hep gateway login`, `hep gateway logout` | Sign hep in to hepos (device code) for Claude Code and Codex before 0.166; sign it out |
 | `hep gateway token --harness <id> --auth login\|key` | Print an access token (login) or the key (key) for a harness's helper; the configuration names which (refuses a terminal) |
+| `hep approvals capture --id ID --title … --summary … --rationale … --before URL --after URL [--covered DIR…] [--mockup-before DIR] [--mockup-after DIR] [--out DIR]` | Render the eight captures in your Chrome and write a local bundle for `propose`; prints the revision. Nothing is uploaded |
 | `hep approvals propose [DIR] [--policy ID] [--blocks HEP-1,…] [--pr N]` | Upload a capture bundle's missing artifacts and submit it as a revision; prints `{proposal_id, revision, verdict, console_url}` |
 | `hep approvals status ID [--revision R]` | A proposal, or one revision with its decisions, commit and covered paths |
 | `hep approvals wait ID --revision R [--timeout 10m]` | Wait for a decision on one revision (exit 0, 7, 8 or 9) |
@@ -215,17 +216,43 @@ the account console, where each harness sign-in can be signed out.
 `hep approvals` submits visual changes to hepos Approvals and tells an agent whether the
 approval still covers its code. It authenticates with `HEP_APPROVALS_API_KEY`, a `hep-v1-` key
 of hepos Approvals (sent only as the `Authorization` header to the `--env` api, never printed;
-redirects are refused). `hep login` follows in a later release; `hep approvals capture`
-([#6](https://github.com/hepdevorg/hep-cli/issues/6)), attestations and offline
+redirects are refused). `hep login` follows in a later release; attestations and offline
 `hep approvals verify` ([#7](https://github.com/hepdevorg/hep-cli/issues/7)) are not in this
 build.
 
 ```sh
 export HEP_APPROVALS_API_KEY=…   # from the Approvals console
+hep approvals capture --id checkout-redesign --title "Checkout redesign" \
+  --summary "Larger pay button" --rationale "People missed it" \
+  --before http://127.0.0.1:4317/?story=checkout --after http://127.0.0.1:4318/?story=checkout \
+  --covered web --out ./bundle
 hep approvals propose ./bundle --pr 12 --blocks HEP-482
 hep approvals wait checkout-redesign --revision <revision> --timeout 30m
 hep approvals check --pr 12      # in the pull request's clone, at its head
 ```
+
+`capture` renders before and after at desktop 1440×1000 and mobile 390×844, light and dark (the
+page loads with `?theme=light|dark` and `prefers-color-scheme` set), in your installed Chrome or
+Chromium: hep looks for `google-chrome`, `chromium` and the platform's usual paths, or runs
+`HEP_CHROME`. Chrome 120 or later is supported (tested with Chrome 153). It runs
+headless with a fresh profile and, as the review studio:
+
+- loads only `http`/`https` URLs of `127.0.0.1`, `localhost` or `[::1]`; any other request, any
+  redirect, WebSockets and service workers are refused, and a refused request fails the capture;
+- emulates reduced motion, waits for no request for 500 ms, fonts, images and two animation
+  frames, pauses animations and the caret, and settles 200 ms before each screenshot.
+
+Before rendering, each preview's server must answer `GET /api/build-proof` with
+`{"commit": "<40 hex>"}` naming the repository's `HEAD` (hep's build-proof contract: the preview
+was built from this commit); otherwise exit 6. The covered paths (`--covered`, directories
+relative to the repository root; default `.`, the whole repository) must have no modified,
+staged or untracked files (exit 6), and the manifest records `HEAD` and each path's tree.
+Repository rules are not readable with a key yet
+([hepos-approvals#90](https://github.com/hepdevorg/hepos-approvals/issues/90)), so the default
+covers everything; a narrower `--covered` that misses a rule path makes `check` and `wait` exit
+9. A commit, an edit under a covered path or a rebuilt preview during the capture refuses it
+(exit 4 or 6). The workspace comes from the key (`GET /v1/workspace`); nothing is uploaded. The
+bundle goes to `--out` (new or empty) or `~/.cache/hep/approvals/<id>-<time>`.
 
 `propose` reads a capture bundle (`manifest.json` and `artifacts/sha256/<hex>`), checks every
 artifact against its address, uploads the ones the api lacks and submits the revision.
