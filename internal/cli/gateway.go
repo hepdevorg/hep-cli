@@ -33,8 +33,10 @@ type GatewayHooks struct {
 	Run gateway.Runner
 	// HTTP replaces the HTTP client (the agnthub download too).
 	HTTP *http.Client
-	// Agnthub replaces the pinned agnthub release (a local test release).
-	Agnthub *registry.Pin
+	// Agnthub replaces the pinned agnthub release (a local test release),
+	// and SkillsTree the pinned skills CLI's tree hash.
+	Agnthub    *registry.Pin
+	SkillsTree string
 	// Now, Sleep and Hostname replace the clock, the wait between device
 	// sign-in polls, and the device name.
 	Now      func() time.Time

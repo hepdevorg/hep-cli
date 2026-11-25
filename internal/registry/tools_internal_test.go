@@ -213,27 +213,39 @@ func writeProgram(t *testing.T, path, body string) {
 	}
 }
 
-// TestSkillsFromTheLockfile: npm ci installs the embedded lockfile once;
-// without npm on PATH hep says what it needs.
+// TestSkillsFromTheLockfile: npm ci installs the embedded lockfile; the
+// install is used only while its files are the pinned tree, else npm runs
+// again, and an install of other files is refused; without npm on PATH hep
+// says what it needs.
 func TestSkillsFromTheLockfile(t *testing.T) {
 	t.Parallel()
 
 	home := t.TempDir()
 	bin := filepath.Join(home, "bin")
 
-	box := &Toolbox{
-		Source: config.Source{"HOME": home, "PATH": bin}, Output: &bytes.Buffer{},
-		Dir: filepath.Join(home, "tools"),
+	// The tree fakeNPM installs.
+	tree := filepath.Join(t.TempDir(), "node_modules")
+	writeProgram(t, filepath.Join(tree, ".bin", "skills"), "#!/bin/sh\n")
+	writeProgram(t, filepath.Join(tree, "skills", "package.json"), `{"version":"1.9.0"}`)
+
+	pinned, err := TreeHash(tree)
+	if err != nil {
+		t.Fatal(err)
 	}
 
-	if err := box.ensureSkills(t.Context()); exit.CodeOf(err) != exit.Blocked || !strings.Contains(err.Error(), "npm") {
+	box := &Toolbox{
+		Source: config.Source{"HOME": home, "PATH": bin}, Output: &bytes.Buffer{},
+		Dir: filepath.Join(home, "tools"), SkillsTree: pinned,
+	}
+
+	if err = box.ensureSkills(t.Context()); exit.CodeOf(err) != exit.Blocked || !strings.Contains(err.Error(), "npm") {
 		t.Fatalf("without npm = %v", err)
 	}
 
 	writeProgram(t, filepath.Join(bin, "npm"), fakeNPM)
 
 	for range 2 {
-		if err := box.ensureSkills(context.Background()); err != nil {
+		if err = box.ensureSkills(context.Background()); err != nil {
 			t.Fatal(err)
 		}
 	}
@@ -248,8 +260,25 @@ func TestSkillsFromTheLockfile(t *testing.T) {
 		t.Fatalf("lockfile: %v", err)
 	}
 
-	if _, err = os.Stat(box.Paths().Skills); err != nil {
+	// A changed file is not run: npm installs the pinned files again.
+	cli := filepath.Join(box.skillsDir(), "node_modules", "skills", "package.json")
+	if err = os.WriteFile(cli, []byte(`{"version":"1.9.0","x":1}`), 0o600); err != nil {
 		t.Fatal(err)
+	}
+
+	if err = box.ensureSkills(t.Context()); err != nil {
+		t.Fatal(err)
+	}
+
+	log, err = os.ReadFile(filepath.Join(home, "npm.log")) //nolint:gosec // G304: the test's home.
+	if err != nil || strings.Count(string(log), "ci") != 2 {
+		t.Fatalf("npm ran %q after a change, %v", log, err)
+	}
+
+	box.SkillsTree = strings.Repeat("0", 64)
+	if err = box.ensureSkills(t.Context()); exit.CodeOf(err) != exit.Blocked ||
+		!strings.Contains(err.Error(), "exactly the files hep pins") {
+		t.Fatalf("an install of other files = %v", err)
 	}
 }
 

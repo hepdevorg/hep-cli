@@ -1,6 +1,8 @@
 package registry
 
 import (
+	"crypto/sha256"
+	"encoding/hex"
 	"errors"
 	"fmt"
 	"io/fs"
@@ -12,6 +14,7 @@ import (
 	"github.com/bytedance/sonic"
 
 	"github.com/hepdevorg/hep-cli/internal/config"
+	"github.com/hepdevorg/hep-cli/internal/edit"
 )
 
 // LockedSource is a source as agnthub's lock records it.
@@ -19,12 +22,34 @@ type LockedSource struct {
 	Kind     string `json:"kind"`
 	Locator  string `json:"locator"`
 	Revision string `json:"revision"`
+	// Transport is "ssh" for a source fetched over SSH.
+	Transport string `json:"transport,omitempty"`
+}
+
+// FromRegistry reports whether agnthub fetched the source from the
+// Registry's git origin git: a git source there, or a GitHub or GitLab
+// shorthand (owner/repo), which git fetches as an https URL the tools'
+// environment rewrites to the Registry (Env); never SSH, a local directory
+// or another kind.
+func (s LockedSource) FromRegistry(git string) bool {
+	switch {
+	case s.Transport != "" && s.Transport != "https":
+		return false
+	case s.Kind == "git":
+		return strings.HasPrefix(s.Locator, strings.TrimPrefix(git, "https://")+"/")
+	case s.Kind == "github" || s.Kind == "gitlab":
+		return !strings.Contains(s.Locator, ":")
+	default:
+		return false
+	}
 }
 
 // LockedArtifact is one harness's file of an agent agnthub installed.
 type LockedArtifact struct {
 	Harness string `json:"harness"`
 	Path    string `json:"path"`
+	// Digest is "sha256:<hex>" of the file agnthub wrote.
+	Digest string `json:"digest"`
 }
 
 // LockedAgent is an agent agnthub installed.
@@ -75,6 +100,17 @@ func (l *AgnthubLock) Agent(key string) *LockedAgent {
 	return nil
 }
 
+// HasSkill reports whether the lock records skill name at path.
+func (l *AgnthubLock) HasSkill(name, path string) bool {
+	for _, skill := range l.Skills {
+		if skill.Skill == name && (path == "" || skill.Path == path) {
+			return true
+		}
+	}
+
+	return false
+}
+
 // ReadAgnthubLock reads agnthub's user-scope lock,
 // <config home>/agnthub/global-lock.json; an absent lock is empty.
 func ReadAgnthubLock(source config.Source) (*AgnthubLock, error) {
@@ -90,12 +126,25 @@ func ReadAgnthubLock(source config.Source) (*AgnthubLock, error) {
 
 // SkillLockEntry is the skills CLI's lock entry of a skill.
 type SkillLockEntry struct {
-	SourceURL string `json:"sourceUrl"`
-	Commit    string `json:"commit"`
+	SourceURL  string `json:"sourceUrl"`
+	SourceType string `json:"sourceType"`
+	Commit     string `json:"commit"`
 }
 
-// ReadSkillLock reads the skills CLI's global lock by skill name:
-// $XDG_STATE_HOME/skills/.skill-lock.json, else ~/.agents/.skill-lock.json.
+// FromRegistry reports whether the skills CLI cloned the skill from the
+// Registry's git origin git: from a URL there, or over https, which the
+// tools' environment rewrites to it (Env); a git, GitHub or GitLab source,
+// never a download, a well-known index or a local directory.
+func (e SkillLockEntry) FromRegistry(git string) bool {
+	switch e.SourceType {
+	case "git", "github", "gitlab":
+		return strings.HasPrefix(e.SourceURL, git+"/") || strings.HasPrefix(e.SourceURL, "https://")
+	default:
+		return false
+	}
+}
+
+// ReadSkillLock reads the skills CLI's global lock by skill name.
 func ReadSkillLock(source config.Source) (map[string]SkillLockEntry, error) {
 	path, err := skillLockPath(source)
 	if err != nil {
@@ -115,6 +164,71 @@ func ReadSkillLock(source config.Source) (map[string]SkillLockEntry, error) {
 	}
 
 	return lock.Skills, nil
+}
+
+// RemoveSkillLockEntry removes skill name from the skills CLI's global lock,
+// as `skills remove` would, while it is still from sourceURL at commit; the
+// rest of the file stays, and it is rewritten atomically with its mode.
+func RemoveSkillLockEntry(source config.Source, name, sourceURL, commit string) error {
+	path, err := skillLockPath(source)
+	if err != nil {
+		return err
+	}
+
+	locked, err := ReadSkillLock(source)
+	if err != nil {
+		return err
+	}
+
+	entry, ok := locked[name]
+	if !ok {
+		return nil
+	}
+
+	if entry.SourceURL != sourceURL || entry.Commit != commit {
+		return errors.New("the skills CLI's lock has " + name + " from another source or commit")
+	}
+
+	info, err := os.Lstat(path)
+	if err != nil {
+		return err
+	}
+
+	body, err := os.ReadFile(path) //nolint:gosec // G304: the skills CLI's lock in the user's home.
+	if err != nil {
+		return err
+	}
+
+	if body, err = edit.JSONDelete(body, "skills", name); err != nil {
+		return err
+	}
+
+	return writeAtomic(path, body, info.Mode().Perm())
+}
+
+// writeAtomic replaces path with body through a temporary file beside it.
+func writeAtomic(path string, body []byte, mode fs.FileMode) error {
+	file, err := os.CreateTemp(filepath.Dir(path), "."+filepath.Base(path)+"-")
+	if err != nil {
+		return err
+	}
+
+	name := file.Name()
+
+	_, err = file.Write(body)
+	if err == nil {
+		err = file.Chmod(mode)
+	}
+
+	if err = errors.Join(err, file.Sync(), file.Close()); err == nil {
+		err = os.Rename(name, path)
+	}
+
+	if err != nil {
+		return errors.Join(err, os.Remove(name))
+	}
+
+	return nil
 }
 
 func skillLockPath(source config.Source) (string, error) {
@@ -146,27 +260,32 @@ func readJSON(path string, into any) error {
 
 var unsafeSkillChars = regexp.MustCompile(`[^a-z0-9._]+`)
 
-// SkillPath is where the skills CLI 1.9.0 puts skill name for a hep
-// harness in user scope: Claude Code's skills directory, or the shared
-// ~/.agents/skills Codex, OpenCode and Pi read.
-func SkillPath(source config.Source, harness, name string) (string, error) {
+func skillDir(name string) string {
+	return strings.Trim(unsafeSkillChars.ReplaceAllString(strings.ToLower(name), "-"), ".-")
+}
+
+// SkillCopy is the skills CLI 1.9.0's one copy of skill name in user scope,
+// ~/.agents/skills/<name>, which Codex, OpenCode and Pi read directly.
+func SkillCopy(source config.Source, name string) (string, error) {
+	home, err := source.Home()
+
+	return filepath.Join(home, ".agents", "skills", skillDir(name)), err
+}
+
+// ClaudeSkill is where the skills CLI links skill name into Claude Code's
+// user skills: $CLAUDE_CONFIG_DIR/skills, else ~/.claude/skills.
+func ClaudeSkill(source config.Source, name string) (string, error) {
 	home, err := source.Home()
 	if err != nil {
 		return "", err
 	}
 
-	dir := filepath.Join(home, ".agents", "skills")
-
-	if harness == "claude-code" {
-		dir = filepath.Join(home, ".claude", "skills")
-		if claude := source.Get("CLAUDE_CONFIG_DIR"); claude != "" {
-			dir = filepath.Join(claude, "skills")
-		}
+	dir := filepath.Join(home, ".claude", "skills")
+	if claude := source.Get("CLAUDE_CONFIG_DIR"); claude != "" {
+		dir = filepath.Join(claude, "skills")
 	}
 
-	sanitized := strings.Trim(unsafeSkillChars.ReplaceAllString(strings.ToLower(name), "-"), ".-")
-
-	return filepath.Join(dir, sanitized), nil
+	return filepath.Join(dir, skillDir(name)), nil
 }
 
 // Exists reports whether path exists (a symlink counts, even dangling).
@@ -174,4 +293,91 @@ func Exists(path string) bool {
 	_, err := os.Lstat(path)
 
 	return err == nil
+}
+
+// FileDigest is "sha256:<hex>" of the regular file at path (agnthub's
+// digest form).
+func FileDigest(path string) (string, error) {
+	info, err := os.Lstat(path)
+	if err != nil {
+		return "", err
+	}
+
+	if !info.Mode().IsRegular() {
+		return "", errors.New(path + " is not a regular file")
+	}
+
+	hash, err := fileHash(path)
+
+	return "sha256:" + hash, err
+}
+
+// LinksTo reports whether path is a symlink that resolves to target.
+func LinksTo(path, target string) bool {
+	info, err := os.Lstat(path)
+	if err != nil || info.Mode()&fs.ModeSymlink == 0 {
+		return false
+	}
+
+	resolved, err := filepath.EvalSymlinks(path)
+	if err != nil {
+		return false
+	}
+
+	want, err := filepath.EvalSymlinks(target)
+
+	return err == nil && resolved == want
+}
+
+// TreeHash is the SHA-256 of the tree at dir: each entry's path relative to
+// dir, its kind, and a file's content or a symlink's target, in lexical
+// order. skip names relative paths left out.
+func TreeHash(dir string, skip ...string) (string, error) {
+	hash := sha256.New()
+
+	err := filepath.WalkDir(dir, func(path string, entry fs.DirEntry, err error) error {
+		if err != nil {
+			return err
+		}
+
+		rel, err := filepath.Rel(dir, path)
+		if err != nil {
+			return err
+		}
+
+		rel = filepath.ToSlash(rel)
+		for _, s := range skip {
+			if rel == s {
+				return nil
+			}
+		}
+
+		switch {
+		case entry.Type()&fs.ModeSymlink != 0:
+			target, err := os.Readlink(path)
+			if err != nil {
+				return err
+			}
+
+			fmt.Fprintf(hash, "l %q %q\n", rel, filepath.ToSlash(target))
+		case entry.IsDir():
+			fmt.Fprintf(hash, "d %q\n", rel)
+		case entry.Type().IsRegular():
+			sum, err := fileHash(path)
+			if err != nil {
+				return err
+			}
+
+			fmt.Fprintf(hash, "f %q %s\n", rel, sum)
+		default:
+			return errors.New(path + " is neither a file, a directory nor a symlink")
+		}
+
+		return nil
+	})
+	if err != nil {
+		return "", err
+	}
+
+	return hex.EncodeToString(hash.Sum(nil)), nil
 }

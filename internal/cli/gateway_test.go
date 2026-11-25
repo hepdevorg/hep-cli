@@ -108,9 +108,11 @@ type fixture struct {
 	// hepm replaces hepos MCP Gateway's origin when set.
 	hepm string
 	// registryURL replaces hepos Registry's API and git origins when set,
-	// and agnthub the pinned agnthub release.
+	// agnthub the pinned agnthub release, and skillsTree the pinned skills
+	// CLI's tree hash.
 	registryURL string
 	agnthub     *registry.Pin
+	skillsTree  string
 }
 
 const modelList = `{"data":[
@@ -281,12 +283,13 @@ func (f *fixture) run(stdin string, args ...string) (stdout, stderr string, code
 
 				return profile, err
 			},
-			Run:      f.runHarness,
-			Agnthub:  f.agnthub,
-			HTTP:     f.gateway.Client(),
-			Now:      f.now,
-			Sleep:    func(ctx context.Context, _ time.Duration) error { return ctx.Err() },
-			Hostname: func() (string, error) { return "devbox", nil },
+			Run:        f.runHarness,
+			Agnthub:    f.agnthub,
+			SkillsTree: f.skillsTree,
+			HTTP:       f.gateway.Client(),
+			Now:        f.now,
+			Sleep:      func(ctx context.Context, _ time.Duration) error { return ctx.Err() },
+			Hostname:   func() (string, error) { return "devbox", nil },
 		},
 	}
 	code = cli.Execute(context.Background(), env, args)

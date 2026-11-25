@@ -21,22 +21,30 @@ const (
 	// hep installed; Name is what `agnthub remove --clean-dependencies`
 	// takes.
 	PackageDependency = "dependency"
+	// PackageSkillCopy is the one copy of a skill the skills CLI keeps in
+	// ~/.agents/skills, which hep tracks apart from the harnesses using it.
+	PackageSkillCopy = "skill-copy"
 )
 
-// Package is what a product installed through its tool: an agent or a
-// skill in one harness, or an agent's dependency.
+// Package is a receipt of what a product installed through its tool: an
+// agent or a skill in one harness, a skill's copy, or an agent's
+// dependency.
 type Package struct {
-	// Kind is "agent" (agnthub), "skill" (the skills CLI) or
-	// PackageDependency.
+	// Kind is "agent" (agnthub), "skill" (the skills CLI),
+	// PackageSkillCopy or PackageDependency.
 	Kind string `json:"kind"`
 	Name string `json:"name"`
-	// Harness is hep's harness ID; empty for a dependency.
+	// Harness is hep's harness ID; empty for a skill's copy or a
+	// dependency.
 	Harness string `json:"harness,omitempty"`
 	// Source is the git URL the tool installed from, and Commit the commit.
 	Source string `json:"source"`
 	Commit string `json:"commit"`
 	// Path is where the tool placed it, once verified.
 	Path string `json:"path,omitempty"`
+	// Hash is what hep verified there: an agent file's digest, a skill
+	// copy's tree hash; empty for a link to the copy.
+	Hash string `json:"hash,omitempty"`
 	// Pending is recorded before the tool runs and cleared once hep
 	// verified the result, so an interrupted install is still removed.
 	Pending bool `json:"pending,omitempty"`

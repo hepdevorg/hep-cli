@@ -16,7 +16,7 @@ import (
 
 // fakeToolEnv makes the test binary act as the fake agnthub or skills CLI
 // the fixture's pinned tools run: they keep the tools' locks and place
-// files as the real ones do, so hep's verification has something to check.
+// files as the real ones do, so hep's checks have something to check.
 const fakeToolEnv = "HEP_FAKE_TOOL"
 
 func TestMain(m *testing.M) {
@@ -47,6 +47,7 @@ func runFakeTool(tool string, args []string) int {
 
 	logLine(filepath.Join(home, "tools.env"), strings.Join(append([]string{
 		"count=" + fakeEnv("GIT_CONFIG_COUNT"), "prompt=" + fakeEnv("GIT_TERMINAL_PROMPT"),
+		"protocol=" + fakeEnv("GIT_ALLOW_PROTOCOL"), "askpass=" + fakeEnv("GIT_ASKPASS"),
 		"skills=" + fakeEnv("SKILLS_DOWNLOAD_URL"), "track=" + fakeEnv("DO_NOT_TRACK"),
 	}, gitConfig...), "|"))
 
@@ -102,6 +103,15 @@ func flagValues(args []string, flag string) []string {
 	return values
 }
 
+// positional are the arguments after "--".
+func positional(args []string) []string {
+	if i := slices.Index(args, "--"); i >= 0 {
+		return args[i+1:]
+	}
+
+	return nil
+}
+
 type fakeAgnthubLock struct {
 	Agents  []registry.LockedAgent `json:"agents"`
 	Skills  []registry.LockedSkill `json:"skills"`
@@ -142,10 +152,14 @@ func writeFakeFile(path, body string) error {
 	return os.WriteFile(path, []byte(body), 0o600)
 }
 
-// fakeAgnthub installs an agent's file per harness and, for greeter, its
-// skill fixture-greeter (as agnthub does through the skill installer, which
-// needs a complete skillInstaller); it removes agents by key and cleans up
-// dependencies nothing requires.
+// fakeAgnthub plans (--diff --json, refusing files it did not write) and
+// installs an agent's file per harness and, for greeter, its skill
+// fixture-greeter (as agnthub does through the skill installer, which needs
+// a complete skillInstaller); it removes agents by key and cleans up
+// dependencies nothing requires. FAKE_AGNTHUB_PLACES_NOTHING makes add a
+// no-op, FAKE_AGNTHUB_FAILS makes it fail after writing, and
+// FAKE_AGNTHUB_FOREIGN makes it also install a dependency from a local
+// directory.
 func fakeAgnthub(home string, args []string) error {
 	config := filepath.Join(fakeEnv("XDG_CONFIG_HOME"), "agnthub")
 	lockPath := filepath.Join(config, "global-lock.json")
@@ -159,83 +173,37 @@ func fakeAgnthub(home string, args []string) error {
 		return map[string]string{
 			"claude": filepath.Join(home, ".claude", "agents", name+".md"),
 			"omp":    filepath.Join(home, ".omp", "agent", "agents", name+".md"),
-			"codex":  filepath.Join(home, ".codex", "agents", name+".toml"),
 		}[harness]
 	}
 
 	switch {
+	case args[0] == "add" && slices.Contains(args, "--diff"):
+		return fakeAgnthubPlan(home, args, lock, artifact)
 	case args[0] == "add":
-		ref, commit, _ := strings.Cut(args[1], "#")
-		name := flagValues(args, "--agent")[0]
-
-		if fakeEnv("FAKE_AGNTHUB_PLACES_NOTHING") == "1" {
-			return nil
+		if err := fakeAgnthubAdd(home, config, args, &lock, artifact); err != nil {
+			return err
 		}
-
-		agent := registry.LockedAgent{
-			Source: registry.LockedSource{Kind: "git", Locator: strings.TrimPrefix(ref, "https://"), Revision: commit},
-			Agent:  name, Origin: "direct",
-		}
-
-		lock.Agents = slices.DeleteFunc(
-			lock.Agents,
-			func(a registry.LockedAgent) bool { return a.Key() == agent.Key() },
-		)
-
-		for _, harness := range flagValues(args, "--harness") {
-			path := artifact(harness, name)
-			if err := writeFakeFile(path, "agent "+name+"\n"); err != nil {
-				return err
-			}
-
-			agent.Artifacts = append(agent.Artifacts, registry.LockedArtifact{Harness: harness, Path: path})
-
-			if name != "greeter" {
-				continue
-			}
-
-			installer, err := os.ReadFile(filepath.Join(config, "config.yaml")) //nolint:gosec // G304: test home.
-			if err != nil || !strings.Contains(string(installer), "args:") ||
-				!strings.Contains(string(installer), "globalArgs:") {
-				return errors.New("invalid agnthub configuration: skillInstaller.args is required")
-			}
-
-			skill := filepath.Join(home, ".agents", "skills", "fixture-greeter")
-			if harness == "claude" {
-				skill = filepath.Join(home, ".claude", "skills", "fixture-greeter")
-			}
-
-			if err = writeFakeFile(filepath.Join(skill, "SKILL.md"), "fixture-greeter\n"); err != nil {
-				return err
-			}
-
-			lock.Skills = append(lock.Skills, registry.LockedSkill{
-				Source: registry.LockedSource{Kind: "github", Locator: "acme/skills", Revision: skillCommit},
-				Skill:  "fixture-greeter", Path: skill, Mode: "installed",
-			})
-		}
-
-		lock.Agents = append(lock.Agents, agent)
 	case args[1] == "--clean-dependencies":
-		names := flagValues(args, "--clean-dependencies")
+		names := positional(args)
 		required := slices.ContainsFunc(lock.Agents, func(a registry.LockedAgent) bool { return a.Agent == "greeter" })
 
 		lock.Skills = slices.DeleteFunc(lock.Skills, func(s registry.LockedSkill) bool {
-			if !slices.Contains(names, s.Skill) || required {
-				return false
-			}
-
-			return os.RemoveAll(s.Path) == nil
+			return slices.Contains(names, s.Skill) && !required && os.RemoveAll(s.Path) == nil
+		})
+		lock.Agents = slices.DeleteFunc(lock.Agents, func(a registry.LockedAgent) bool {
+			return slices.Contains(names, a.Key())
 		})
 	default:
-		i := slices.IndexFunc(lock.Agents, func(a registry.LockedAgent) bool { return a.Key() == args[1] })
+		key := positional(args)[0]
+
+		i := slices.IndexFunc(lock.Agents, func(a registry.LockedAgent) bool { return a.Key() == key })
 		if i < 0 {
-			return fmt.Errorf("agent %q is not installed", args[1])
+			return fmt.Errorf("agent %q is not installed", key)
 		}
 
 		harnesses := flagValues(args, "--harness")
 		lock.Agents[i].Artifacts = slices.DeleteFunc(lock.Agents[i].Artifacts, func(a registry.LockedArtifact) bool {
-			return slices.Contains(harnesses, a.Harness) && os.Remove(a.Path) == nil
+			return (len(harnesses) == 0 || slices.Contains(harnesses, a.Harness)) && os.Remove(a.Path) == nil
 		})
 
 		if len(lock.Agents[i].Artifacts) == 0 {
@@ -246,16 +214,139 @@ func fakeAgnthub(home string, args []string) error {
 	return writeFakeJSON(lockPath, lock)
 }
 
+func fakeAgnthubPlan(home string, args []string, lock fakeAgnthubLock, artifact func(string, string) string) error {
+	name := flagValues(args, "--agent")[0]
+	plan := map[string]any{"status": "planned"}
+
+	var items []map[string]string
+
+	for _, harness := range flagValues(args, "--harness") {
+		path := artifact(harness, name)
+		item := map[string]string{"harness": harness, "path": path, "action": "create"}
+
+		if registry.Exists(path) {
+			item["action"] = "update"
+			if !slices.ContainsFunc(
+				lock.Agents,
+				func(a registry.LockedAgent) bool { return a.Artifact(harness) != nil },
+			) {
+				item["action"], item["reason"] = "conflict", "existing file is not managed by agnthub"
+				plan["status"] = "refused"
+			}
+		}
+
+		items = append(items, item)
+	}
+
+	plan["items"] = items
+
+	if name == "greeter" {
+		plan["skills"] = []map[string]string{{
+			"skill": "fixture-greeter", "path": filepath.Join(home, ".agents", "skills", "fixture-greeter"),
+			"decision": "install",
+		}}
+	}
+
+	body, err := sonic.Marshal(plan)
+	if err != nil {
+		return err
+	}
+
+	_, err = os.Stdout.Write(body) //nolint:forbidigo // the fake tool's own stdout.
+
+	return err
+}
+
+func fakeAgnthubAdd(
+	home, config string,
+	args []string,
+	lock *fakeAgnthubLock,
+	artifact func(string, string) string,
+) error {
+	ref, commit, _ := strings.Cut(args[1], "#")
+	name := flagValues(args, "--agent")[0]
+
+	if fakeEnv("FAKE_AGNTHUB_PLACES_NOTHING") == "1" {
+		return nil
+	}
+
+	agent := registry.LockedAgent{
+		Source: registry.LockedSource{Kind: "git", Locator: strings.TrimPrefix(ref, "https://"), Revision: commit},
+		Agent:  name, Origin: "direct",
+	}
+
+	lock.Agents = slices.DeleteFunc(lock.Agents, func(a registry.LockedAgent) bool { return a.Key() == agent.Key() })
+
+	for _, harness := range flagValues(args, "--harness") {
+		path := artifact(harness, name)
+		if err := writeFakeFile(path, "agent "+name+" at "+commit+"\n"); err != nil {
+			return err
+		}
+
+		digest, err := registry.FileDigest(path)
+		if err != nil {
+			return err
+		}
+
+		agent.Artifacts = append(agent.Artifacts, registry.LockedArtifact{Harness: harness, Path: path, Digest: digest})
+
+		if name != "greeter" {
+			continue
+		}
+
+		installer, err := os.ReadFile(filepath.Join(config, "config.yaml")) //nolint:gosec // G304: test home.
+		if err != nil || !strings.Contains(string(installer), "args:") ||
+			!strings.Contains(string(installer), "globalArgs:") {
+			return errors.New("invalid agnthub configuration: skillInstaller.args is required")
+		}
+
+		skill := filepath.Join(home, ".agents", "skills", "fixture-greeter")
+		if harness == "claude" {
+			skill = filepath.Join(home, ".claude", "skills", "fixture-greeter")
+		}
+
+		if err = writeFakeFile(filepath.Join(skill, "SKILL.md"), "fixture-greeter\n"); err != nil {
+			return err
+		}
+
+		lock.Skills = append(lock.Skills, registry.LockedSkill{
+			Source: registry.LockedSource{Kind: "github", Locator: "acme/skills", Revision: skillCommit},
+			Skill:  "fixture-greeter", Path: skill, Mode: "installed",
+		})
+	}
+
+	lock.Agents = append(lock.Agents, agent)
+
+	if fakeEnv("FAKE_AGNTHUB_FOREIGN") == "1" {
+		lock.Agents = append(lock.Agents, registry.LockedAgent{
+			Source: registry.LockedSource{Kind: "local", Locator: "/tmp/agents"}, Agent: "helper",
+			Origin: "dependency",
+		})
+	}
+
+	if fakeEnv("FAKE_AGNTHUB_FAILS") == "1" {
+		if err := writeFakeJSON(filepath.Join(config, "global-lock.json"), lock); err != nil {
+			return err
+		}
+
+		return errors.New("failed after writing")
+	}
+
+	return nil
+}
+
 type fakeSkillLock struct {
 	Skills  map[string]map[string]string `json:"skills"`
 	Version int                          `json:"version"`
 }
 
-// fakeSkills keeps one copy of each skill in ~/.agents/skills, linked into
-// Claude Code's skills; it removes that copy only once no agent it detects
-// outside the removal could read it (~/.codex, ~/.pi/agent,
-// ~/.config/opencode), as skills 1.9.0 does.
+// fakeSkills adds a skill as the skills CLI does: one copy in
+// ~/.agents/skills, linked into Claude Code's skills, and its lock entry.
 func fakeSkills(home string, args []string) error {
+	if args[0] != "add" {
+		return fmt.Errorf("hep ran skills %s", args[0])
+	}
+
 	lockPath := filepath.Join(home, ".agents", ".skill-lock.json")
 
 	lock := fakeSkillLock{Version: 3, Skills: map[string]map[string]string{}}
@@ -263,85 +354,26 @@ func fakeSkills(home string, args []string) error {
 		return err
 	}
 
-	canonical := func(name string) string { return filepath.Join(home, ".agents", "skills", name) }
-	link := func(name string) string { return filepath.Join(home, ".claude", "skills", name) }
-	detected := map[string]string{
-		"codex": filepath.Join(home, ".codex"), "pi": filepath.Join(home, ".pi", "agent"),
-		"opencode": filepath.Join(home, ".config", "opencode"),
-	}
-	displays := map[string]string{"codex": "Codex", "pi": "Pi", "opencode": "OpenCode"}
+	ref, commit, _ := strings.Cut(args[1], "#")
+	name := flagValues(args, "--skill")[0]
+	canonical := filepath.Join(home, ".agents", "skills", name)
 
-	switch args[0] {
-	case "add":
-		ref, commit, _ := strings.Cut(args[1], "#")
-		name := flagValues(args, "--skill")[0]
-
-		if err := writeFakeFile(filepath.Join(canonical(name), "SKILL.md"), name+"\n"); err != nil {
-			return err
-		}
-
-		if slices.Contains(flagValues(args, "--agent"), "claude-code") {
-			if err := os.MkdirAll(filepath.Dir(link(name)), 0o700); err != nil {
-				return err
-			}
-
-			if err := os.Symlink(canonical(name), link(name)); err != nil && !os.IsExist(err) {
-				return err
-			}
-		}
-
-		lock.Skills[name] = map[string]string{"source": ref, "sourceUrl": ref, "commit": commit}
-	case "remove":
-		name, targets := args[1], flagValues(args, "--agent")
-		if slices.Contains(targets, "claude-code") {
-			if err := os.Remove(link(name)); err != nil && !os.IsNotExist(err) {
-				return err
-			}
-		}
-
-		used := registry.Exists(link(name))
-		for agent, dir := range detected {
-			used = used || registry.Exists(dir) && !slices.Contains(targets, agent)
-		}
-
-		if !used {
-			if err := os.RemoveAll(canonical(name)); err != nil {
-				return err
-			}
-
-			delete(lock.Skills, name)
-		}
-	case "list":
-		var listed []map[string]any
-
-		for name := range lock.Skills {
-			if !registry.Exists(canonical(name)) {
-				continue
-			}
-
-			agents := []string{}
-			if registry.Exists(link(name)) {
-				agents = append(agents, "Claude Code")
-			}
-
-			for agent, dir := range detected {
-				if registry.Exists(dir) {
-					agents = append(agents, displays[agent])
-				}
-			}
-
-			listed = append(listed, map[string]any{"name": name, "agents": agents})
-		}
-
-		body, err := sonic.Marshal(listed)
-		if err != nil {
-			return err
-		}
-
-		_, err = os.Stdout.Write(body) //nolint:forbidigo // the fake tool's own stdout.
-
+	if err := writeFakeFile(filepath.Join(canonical, "SKILL.md"), name+" at "+commit+"\n"); err != nil {
 		return err
 	}
+
+	if slices.Contains(flagValues(args, "--agent"), "claude-code") {
+		link := filepath.Join(home, ".claude", "skills", name)
+		if err := os.MkdirAll(filepath.Dir(link), 0o700); err != nil {
+			return err
+		}
+
+		if err := os.Symlink(canonical, link); err != nil && !os.IsExist(err) {
+			return err
+		}
+	}
+
+	lock.Skills[name] = map[string]string{"source": ref, "sourceUrl": ref, "sourceType": "git", "commit": commit}
 
 	return writeFakeJSON(lockPath, lock)
 }

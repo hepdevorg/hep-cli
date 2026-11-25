@@ -29,22 +29,21 @@ type Entry struct {
 	Description string
 }
 
-// Label is the entry's source-qualified name, owner/repo:name.
-func (e Entry) Label() string {
-	_, path, _ := strings.Cut(e.Repo, "/")
-
-	return path + ":" + e.Name
-}
+// Label is the entry's source-qualified name, host/owner/repo:name.
+func (e Entry) Label() string { return e.Repo + ":" + e.Name }
 
 // Matches reports whether want names the entry: its name, or its name
-// qualified by its repository (owner/repo:name or host/owner/repo:name).
+// qualified by its repository's exact path, host/owner/repo:name (or
+// owner/repo:name, without the host).
 func (e Entry) Matches(want string) bool {
 	repo, name, qualified := strings.Cut(want, ":")
 	if !qualified {
 		return want == e.Name
 	}
 
-	return name == e.Name && (repo == e.Repo || strings.HasSuffix(e.Repo, "/"+repo) && strings.Count(repo, "/") >= 1)
+	_, path, _ := strings.Cut(e.Repo, "/")
+
+	return name == e.Name && (repo == e.Repo || repo == path)
 }
 
 // maxPage bounds one listing page, and maxPages the pages of one listing.
@@ -173,7 +172,7 @@ func (c *Client) entry(ctx context.Context, kind string, e entryJSON) (Entry, bo
 			return Entry{}, false, err
 		}
 
-		if detail.Current == nil {
+		if detail.Current == nil || detail.Current.State != "approved" {
 			return Entry{}, false, nil
 		}
 
@@ -186,7 +185,7 @@ func (c *Client) entry(ctx context.Context, kind string, e entryJSON) (Entry, bo
 
 	return Entry{
 		Kind: kind, Name: e.Name, Source: e.Source.URL, Repo: repo, Commit: version.Commit,
-		Description: printable(version.Description),
+		Description: Printable(version.Description),
 	}, true, nil
 }
 
@@ -231,9 +230,10 @@ func (c *Client) get(ctx context.Context, kind, path string, into any) error {
 	return nil
 }
 
-// printable is text from a source repository, safe to show in a terminal:
-// one line without control or format characters (bidirectional overrides).
-func printable(text string) string {
+// Printable is text from a source repository or a tool's lock, safe to
+// show in a terminal: one line without control or format characters
+// (bidirectional overrides).
+func Printable(text string) string {
 	return strings.Join(strings.FieldsFunc(text, func(r rune) bool {
 		return unicode.IsSpace(r) || unicode.IsControl(r) || unicode.Is(unicode.Cf, r) || r == unicode.ReplacementChar
 	}), " ")

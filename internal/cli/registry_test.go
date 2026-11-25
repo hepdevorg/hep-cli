@@ -65,15 +65,23 @@ func toolScript(t *testing.T, tool string) string {
 	return "#!/bin/sh\n" + fakeToolEnv + "=" + tool + " exec '" + self + "' \"$@\"\n"
 }
 
+// fakeRegistry is the fixture's hepos Registry: requests counts its API
+// requests, reviewer is reviewer's approved commit.
+type fakeRegistry struct {
+	requests atomic.Int64
+	reviewer atomic.Pointer[string]
+}
+
 // newRegistryFixture is a fixture with a fake hepos Registry, a fake
-// agnthub release pinned by its hashes, npm and node 22.21.1 on PATH, and
-// the tools directory where only the test user can write. requests counts
-// the Registry's API requests.
-func newRegistryFixture(t *testing.T) (*fixture, *atomic.Int64) {
+// agnthub release pinned by its hashes, npm (installing a fake skills CLI
+// pinned by its tree hash) and node 22.21.1 on PATH, and the tools
+// directory where only the test user can write.
+func newRegistryFixture(t *testing.T) (*fixture, *fakeRegistry) {
 	t.Helper()
 
 	f := newFixture(t)
-	writeScript(t, f.path("bin/fake-skills"), toolScript(t, "skills"))
+	skills := toolScript(t, "skills")
+	writeScript(t, f.path("bin/fake-skills"), skills)
 	writeScript(t, f.path("bin/npm"), fakeNPM)
 	writeScript(t, f.path("bin/node"), "#!/bin/sh\necho v22.21.1\n")
 
@@ -82,12 +90,24 @@ func newRegistryFixture(t *testing.T) (*fixture, *atomic.Int64) {
 		"GIT_CONFIG_COUNT": "1", "GIT_CONFIG_KEY_0": "core.askPass", "GIT_CONFIG_VALUE_0": "",
 	}
 
+	// The tree the fake npm installs, pinned like the real one.
+	tree := filepath.Join(t.TempDir(), "node_modules")
+	writeScript(t, filepath.Join(tree, ".bin", "skills"), skills)
+	writeScript(t, filepath.Join(tree, "skills", "package.json"), `{"version":"1.9.0"}`)
+
+	var err error
+	if f.skillsTree, err = registry.TreeHash(tree, ".package-lock.json"); err != nil {
+		t.Fatal(err)
+	}
+
 	binary := toolScript(t, "agnthub")
 	archive := tarGz(t, "agnthub", binary)
 	archiveSum, binarySum := sha256.Sum256(archive), sha256.Sum256([]byte(binary))
 	asset := "agnthub_9.9.9_" + runtime.GOOS + "_" + runtime.GOARCH + ".tar.gz"
 
-	var requests atomic.Int64
+	fake := &fakeRegistry{}
+	reviewer := agentCommit
+	fake.reviewer.Store(&reviewer)
 
 	server := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
 		if r.URL.Path == "/releases/"+asset {
@@ -98,7 +118,7 @@ func newRegistryFixture(t *testing.T) (*fixture, *atomic.Int64) {
 			return
 		}
 
-		requests.Add(1)
+		fake.requests.Add(1)
 
 		if r.Header.Get("Authorization") != "Bearer "+testKey {
 			w.WriteHeader(http.StatusUnauthorized)
@@ -106,7 +126,7 @@ func newRegistryFixture(t *testing.T) (*fixture, *atomic.Int64) {
 			return
 		}
 
-		body, ok := registryCatalog(r)
+		body, ok := registryCatalog(r, *fake.reviewer.Load())
 		if !ok {
 			w.WriteHeader(http.StatusNotFound)
 
@@ -128,16 +148,16 @@ func newRegistryFixture(t *testing.T) (*fixture, *atomic.Int64) {
 		}},
 	}
 
-	return f, &requests
+	return f, fake
 }
 
 // registryCatalog answers the fake Registry: two pages of agents (planner
 // in two sources; greeter's latest pending, its newest approved version in
-// its detail; draft never approved) and one skill.
-func registryCatalog(r *http.Request) (string, bool) {
+// its detail; draft's current not approved) and one skill.
+func registryCatalog(r *http.Request, reviewer string) (string, bool) {
 	switch {
 	case r.URL.Path == "/v1/agents" && r.URL.Query().Get("before") == "":
-		return `{"agents":[` + catalogEntry("", "reviewer", "approved", "acme/agents", agentCommit) + `,` +
+		return `{"agents":[` + catalogEntry("", "reviewer", "approved", "acme/agents", reviewer) + `,` +
 			catalogEntry(greeterID, "greeter", "pending", "acme/agents", strings.Repeat("1", 40)) + `,` +
 			catalogEntry("01a213e2-968d-70e8-9e6b-000000000000", "draft", "pending", "acme/agents", agentCommit) +
 			`],"next":"c1"}`, true
@@ -147,7 +167,7 @@ func registryCatalog(r *http.Request) (string, bool) {
 	case r.URL.Path == "/v1/agents/"+greeterID:
 		return `{"current":{"commit":"` + greeterCommit + `","state":"approved","description":"Greets"}}`, true
 	case r.URL.Path == "/v1/agents/01a213e2-968d-70e8-9e6b-000000000000":
-		return `{"current":null}`, true
+		return `{"current":{"commit":"` + agentCommit + `","state":"pending"}}`, true
 	case r.URL.Path == "/v1/skills":
 		return `{"skills":[` + catalogEntry("", "pdf", "approved", "acme/skills", skillCommit) + `],"next":null}`, true
 	default:
@@ -189,16 +209,25 @@ func tarGz(t *testing.T, name, body string) []byte {
 	return buf.Bytes()
 }
 
-// toolRuns is what the fake tools ran, one command per line.
+// toolRuns is what the fake tools ran, one command per line, without
+// agnthub's plans.
 func (f *fixture) toolRuns() []string {
 	if !f.exists("tools.log") {
 		return nil
 	}
 
-	return strings.Split(strings.TrimSpace(f.read("tools.log")), "\n")
+	var runs []string
+
+	for _, line := range strings.Split(strings.TrimSpace(f.read("tools.log")), "\n") {
+		if !strings.HasSuffix(line, " --diff --json") {
+			runs = append(runs, line)
+		}
+	}
+
+	return runs
 }
 
-// registryPackages are the packages hep records.
+// registryPackages are the receipts hep records.
 func (f *fixture) registryPackages() []gateway.Package {
 	f.t.Helper()
 
@@ -219,15 +248,16 @@ func (f *fixture) registryPackages() []gateway.Package {
 
 // TestRegistryInstallAndUninstall: hep points agnthub's skill installer at
 // the pinned skills CLI (every field, which an agent's skill dependency
-// needs), runs each tool at the newest approved commit from the Registry's
-// git origin with the key only in git's environment, records what it
-// verified and the dependencies agnthub added, and removes all of it again:
-// agents by their source-qualified key, the skill from the agents it was
-// installed for and its shared copy once only shared readers are left.
+// needs), has agnthub plan each agent, runs each tool at the newest
+// approved commit with git fetching only from the Registry and the key only
+// in git's environment, records receipts of what it verified (the skill's
+// copy apart) and the dependencies agnthub added, and removes all of it:
+// agents by agnthub's key, the skill's link and copy by hep itself, never
+// through `skills remove`.
 func TestRegistryInstallAndUninstall(t *testing.T) {
 	t.Parallel()
 
-	f, requests := newRegistryFixture(t)
+	f, fake := newRegistryFixture(t)
 	f.write(".config/agnthub/config.yaml", "apiKey: mine\n")
 	before := f.snapshot()
 
@@ -251,21 +281,27 @@ func TestRegistryInstallAndUninstall(t *testing.T) {
 		t.Fatalf("tools ran %q, want %q", got, want)
 	}
 
-	// The key is git's header for the Registry's origin only, after the git
-	// settings already set; git never prompts, uses no credential helper and
-	// follows no redirect there. The key is never an argument or output.
-	env := "count=6|prompt=0|skills=" + git + "/skills-sh|track=1|core.askPass=|url." + git +
-		"/github.com/.insteadOf=https://github.com/|url." + git + "/gitlab.com/.insteadOf=https://gitlab.com/|http." +
-		git + "/.followRedirects=false|credential." + git + "/.helper=|http." + git +
+	if !strings.Contains(f.read("tools.log"), "agnthub add "+git+"/github.com/acme/agents.git#"+agentCommit+
+		" --agent reviewer --harness omp --harness claude --global --diff --json") {
+		t.Fatalf("agnthub did not plan first:\n%s", f.read("tools.log"))
+	}
+
+	// Git fetches only over https, only from the Registry (every https URL
+	// rewritten there, its own kept), never prompting, asking or following
+	// a redirect, with the key only as the header for that origin, after the
+	// git settings already set. The key is never an argument or output.
+	env := "count=6|prompt=0|protocol=https|askpass=|skills=" + git + "/skills-sh|track=1|core.askPass=|url." +
+		git + "/.insteadOf=https://|url." + git + "/.insteadOf=" + git + "/|http." + git +
+		"/.followRedirects=false|credential." + git + "/.helper=|http." + git +
 		"/.extraHeader=Authorization: Bearer " + testKey
-	if got := f.read("tools.env"); got != strings.Repeat(env+"\n", 3) {
+	if got := f.read("tools.env"); got != strings.Repeat(env+"\n", 5) {
 		t.Fatalf("tool environment:\n%s\nwant:\n%s", got, env)
 	}
 
 	// Two pages of agents, two details (greeter's latest is pending, draft
 	// was never approved), one page of skills.
-	if strings.Contains(f.read("tools.log")+stdout+stderr, testKey) || requests.Load() != 5 {
-		t.Fatalf("key on an argument or output, or %d Registry requests", requests.Load())
+	if strings.Contains(f.read("tools.log")+stdout+stderr, testKey) || fake.requests.Load() != 5 {
+		t.Fatalf("key on an argument or output, or %d Registry requests", fake.requests.Load())
 	}
 
 	if f.ring.secrets[credentials.Service+"/registry-qa"] != testKey {
@@ -280,40 +316,31 @@ func TestRegistryInstallAndUninstall(t *testing.T) {
 		t.Fatalf("agnthub config:\n%s\nwant:\n%s", got, wantConfig)
 	}
 
+	// Agents in two harnesses, two dependency placements, the skill's
+	// copy and its two harnesses.
 	packages := f.registryPackages()
-	if len(packages) != 8 {
+	if len(packages) != 9 {
 		t.Fatalf("recorded %+v", packages)
 	}
 
 	for _, p := range packages {
-		if p.Pending || p.Path == "" && p.Kind != gateway.PackageDependency {
+		if p.Pending || p.Kind == registry.KindAgent && !strings.HasPrefix(p.Hash, "sha256:") ||
+			p.Kind == gateway.PackageSkillCopy && p.Hash == "" {
 			t.Fatalf("not verified: %+v", p)
 		}
 	}
 
 	// A re-run finds everything installed at the approved commits.
-	stdout, stderr, code = f.run("", "install", "registry", "--yes", "--agent", "acme/agents:reviewer",
+	stdout, stderr, code = f.run("", "install", "registry", "--yes", "--agent", "github.com/acme/agents:reviewer",
 		"--agent", "greeter", "--skill", "pdf", "--harness", "omp,claude-code,pi")
 	if code != 0 || strings.Count(stdout, "up to date") != 3 || len(f.toolRuns()) != 3 {
 		t.Fatalf("re-install = %d, %q, %q", code, stdout, stderr)
 	}
 
-	// Pi alone: Claude Code's link to the shared copy keeps it, so hep
-	// keeps Pi's record and says so.
-	_, stderr, code = f.run("", "uninstall", "registry", "--yes", "--harness", "pi")
-	if code != int(exit.Blocked) || !strings.Contains(stderr, "stays") {
+	// Pi reads the copy, which stays for Claude Code.
+	if _, stderr, code = f.run("", "uninstall", "registry", "--yes", "--harness", "pi"); code != 0 ||
+		!f.exists(".agents/skills/pdf") || len(f.registryPackages()) != 8 {
 		t.Fatalf("uninstall --harness pi = %d, %q", code, stderr)
-	}
-
-	if runs := f.toolRuns(); runs[len(runs)-1] != "skills remove pdf --agent pi --global --yes" ||
-		len(f.registryPackages()) != 8 {
-		t.Fatalf("after removing from Pi: %q", runs)
-	}
-
-	// Codex now reads the shared copy too: the skills CLI keeps it until
-	// hep names every agent that only reads it.
-	if err := os.MkdirAll(f.path(".codex"), 0o700); err != nil {
-		t.Fatal(err)
 	}
 
 	if _, stderr, code = f.run("", "uninstall", "registry", "--yes"); code != 0 {
@@ -321,19 +348,16 @@ func TestRegistryInstallAndUninstall(t *testing.T) {
 	}
 
 	runs := f.toolRuns()
-	// Agents go by agnthub's key, source and name (an https origin loses
-	// its scheme there; the test origin is http).
 	wantRemoval := []string{
-		"agnthub remove git:" + git + "/github.com/acme/agents.git::reviewer --harness omp --harness claude " +
-			"--global --yes",
-		"agnthub remove git:" + git + "/github.com/acme/agents.git::greeter --harness omp --harness claude " +
-			"--global --yes",
-		"skills remove pdf --agent claude-code pi --global --yes",
-		"skills list --global --json",
-		"skills remove pdf --agent claude-code pi codex --global --yes",
-		"agnthub remove --clean-dependencies fixture-greeter --global --yes",
+		"agnthub remove --harness omp --harness claude --global --yes -- git:" + git +
+			"/github.com/acme/agents.git::reviewer",
+		"agnthub remove --harness omp --harness claude --global --yes -- git:" + git +
+			"/github.com/acme/agents.git::greeter",
+		"agnthub remove --clean-dependencies --global --yes -- fixture-greeter",
 	}
-	if got := runs[len(runs)-len(wantRemoval):]; strings.Join(got, "\n") != strings.Join(wantRemoval, "\n") {
+	// After the install's three runs, `--harness pi` settled the outstanding
+	// dependency (agnthub kept it: greeter requires it).
+	if got := runs[4:]; runs[3] != wantRemoval[2] || strings.Join(got, "\n") != strings.Join(wantRemoval, "\n") {
 		t.Fatalf("uninstall ran %q, want %q", got, wantRemoval)
 	}
 
@@ -341,20 +365,136 @@ func TestRegistryInstallAndUninstall(t *testing.T) {
 
 	for rel := range after {
 		if strings.HasPrefix(rel, "tools.") || rel == ".config/hep/gateway/install.json" ||
-			strings.HasSuffix(rel, "-lock.json") || strings.HasSuffix(rel, ".skill-lock.json") {
+			strings.HasSuffix(rel, "-lock.json") {
 			delete(after, rel)
 		}
 	}
 
 	assertSame(t, before, after, "uninstall registry")
 
+	if lock := f.read(".agents/.skill-lock.json"); strings.Contains(lock, "pdf") {
+		t.Fatalf("the skills CLI's lock keeps pdf:\n%s", lock)
+	}
+
 	if stdout, _, _ = f.run("", "status"); !strings.Contains(stdout, "Run `hep install registry`") {
 		t.Fatalf("status after uninstall:\n%s", stdout)
 	}
 }
 
+// TestRegistryUpgradesEveryPlacement: a newer approved commit goes to every
+// harness hep installed the agent into, also those not picked now.
+func TestRegistryUpgradesEveryPlacement(t *testing.T) {
+	t.Parallel()
+
+	f, fake := newRegistryFixture(t)
+
+	if _, stderr, code := f.run(testKey, "install", "registry", "--key-stdin", "--yes", "--agent", "reviewer",
+		"--harness", "omp"); code != 0 {
+		t.Fatalf("install = %d, %q", code, stderr)
+	}
+
+	newer := strings.Repeat("3", 40)
+	fake.reviewer.Store(&newer)
+
+	if _, stderr, code := f.run("", "install", "registry", "--yes", "--agent", "reviewer", "--harness",
+		"claude-code"); code != 0 {
+		t.Fatalf("upgrade = %d, %q", code, stderr)
+	}
+
+	runs := f.toolRuns()
+	if runs[len(runs)-1] != "agnthub add "+f.registryURL+"/git/github.com/acme/agents.git#"+newer+
+		" --agent reviewer --harness claude --harness omp --global --yes" {
+		t.Fatalf("upgrade ran %q", runs)
+	}
+
+	for _, p := range f.registryPackages() {
+		if p.Commit != newer {
+			t.Fatalf("not upgraded: %+v", p)
+		}
+	}
+}
+
+// TestRegistryRefusesWhatItDoesNotOwn: nothing is installed over a skill
+// copy, a Claude Code skill or an agent file hep did not place, a name the
+// tools' locks have from another source, or two picks with one destination;
+// and an install changed outside hep is never removed.
+func TestRegistryRefusesWhatItDoesNotOwn(t *testing.T) {
+	t.Parallel()
+
+	for _, c := range []struct {
+		setup func(f *fixture)
+		args  []string
+		code  exit.Code
+		want  string
+	}{
+		{
+			func(f *fixture) { f.write(".agents/skills/pdf/SKILL.md", "mine\n") },
+			[]string{"--skill", "pdf"},
+			exit.Conflict, ".agents/skills/pdf exists and is not what hep installed",
+		},
+		{
+			func(f *fixture) { f.write(".claude/skills/pdf/SKILL.md", "mine\n") },
+			[]string{"--skill", "pdf"},
+			exit.Conflict, ".claude/skills/pdf exists and is not what hep installed",
+		},
+		{
+			func(f *fixture) { f.write(".claude/agents/reviewer.md", "mine\n") },
+			[]string{"--agent", "reviewer"},
+			exit.Conflict, "existing file is not managed by agnthub",
+		},
+		{
+			func(f *fixture) {
+				f.write(".agents/.skill-lock.json", `{"version":3,"skills":{"pdf":{"sourceUrl":"https://x/y.git",`+
+					`"sourceType":"git","commit":"`+skillCommit+`"}}}`)
+			},
+			[]string{"--skill", "pdf"},
+			exit.Conflict, "is installed from https://x/y.git",
+		},
+		{
+			func(f *fixture) {
+				f.write(".config/agnthub/global-lock.json", `{"version":1,"agents":[{"source":{"kind":"github",`+
+					`"locator":"x/agents","revision":"`+agentCommit+`"},"agent":"reviewer","origin":"direct"}]}`)
+			},
+			[]string{"--agent", "reviewer"},
+			exit.Conflict, "installed from x/agents",
+		},
+		{
+			func(*fixture) {},
+			[]string{"--agent", "acme/agents:planner", "--agent", "other/agents:planner"},
+			exit.Usage, "would install to the same place",
+		},
+	} {
+		f, _ := newRegistryFixture(t)
+		c.setup(f)
+
+		args := append([]string{"install", "registry", "--key-stdin", "--yes", "--harness", "claude-code"}, c.args...)
+
+		_, stderr, code := f.run(testKey, args...)
+		if code != int(c.code) || !strings.Contains(stderr, c.want) || f.toolRuns() != nil ||
+			f.exists(".config/agnthub/config.yaml") {
+			t.Fatalf("%v = %d, %q", c.args, code, stderr)
+		}
+	}
+
+	f, _ := newRegistryFixture(t)
+	if _, stderr, code := f.run(testKey, "install", "registry", "--key-stdin", "--yes", "--skill", "pdf",
+		"--harness", "claude-code"); code != 0 {
+		t.Fatalf("install = %d, %q", code, stderr)
+	}
+
+	// The skill was updated outside hep: uninstall keeps it and its receipts.
+	lock := strings.Replace(f.read(".agents/.skill-lock.json"), skillCommit, strings.Repeat("2", 40), 1)
+	f.write(".agents/.skill-lock.json", lock)
+
+	_, stderr, code := f.run("", "uninstall", "registry", "--yes")
+	if code != int(exit.Blocked) || !strings.Contains(stderr, "not what hep installed") ||
+		len(f.registryPackages()) != 2 || !f.exists(".claude/skills/pdf") || !f.exists(".agents/skills/pdf") {
+		t.Fatalf("uninstall of a changed skill = %d, %q", code, stderr)
+	}
+}
+
 // TestRegistryRecordsOnlyWhatToolsPlaced: a tool that reports success but
-// places nothing leaves no record.
+// places nothing leaves no receipt.
 func TestRegistryRecordsOnlyWhatToolsPlaced(t *testing.T) {
 	t.Parallel()
 
@@ -377,77 +517,85 @@ func TestRegistryRecordsOnlyWhatToolsPlaced(t *testing.T) {
 	}
 }
 
-// TestRegistryRefusesOtherSources: a name the tools' locks have from
-// another source is never installed over, and an install changed outside
-// hep is never removed.
-func TestRegistryRefusesOtherSources(t *testing.T) {
+// TestRegistryCleansUpAfterAFailedRun: what agnthub installed before it
+// failed is recorded, the dependency too, and uninstall removes it.
+func TestRegistryCleansUpAfterAFailedRun(t *testing.T) {
 	t.Parallel()
 
 	f, _ := newRegistryFixture(t)
-	f.write(".agents/.skill-lock.json", `{"version":3,"skills":{"pdf":{"sourceUrl":"https://github.com/x/y.git",`+
-		`"commit":"`+skillCommit+`"}}}`)
-	f.write(".config/agnthub/global-lock.json", `{"version":1,"agents":[{"source":{"kind":"github",`+
-		`"locator":"x/agents","revision":"`+agentCommit+`"},"agent":"reviewer","origin":"direct","artifacts":[]}]}`)
+	f.env["FAKE_AGNTHUB_FAILS"] = "1"
 
-	_, stderr, code := f.run(testKey, "install", "registry", "--key-stdin", "--yes", "--agent", "reviewer",
-		"--skill", "pdf", "--harness", "claude-code")
-	if code != int(exit.Conflict) || !strings.Contains(stderr, "x/agents") ||
-		!strings.Contains(stderr, "https://github.com/x/y.git") || f.toolRuns() != nil {
-		t.Fatalf("install over other sources = %d, %q", code, stderr)
-	}
-
-	f.write(".agents/.skill-lock.json", `{"version":3,"skills":{}}`)
-
-	if _, stderr, code = f.run(testKey, "install", "registry", "--key-stdin", "--yes", "--skill", "pdf", "--harness",
-		"claude-code"); code != 0 {
+	if _, stderr, code := f.run(testKey, "install", "registry", "--key-stdin", "--yes", "--agent", "greeter",
+		"--harness", "omp"); code != int(exit.Failure) {
 		t.Fatalf("install = %d, %q", code, stderr)
 	}
 
-	// The skill was updated outside hep: uninstall keeps it and its record.
-	lock := strings.Replace(f.read(".agents/.skill-lock.json"), skillCommit, strings.Repeat("2", 40), 1)
-	f.write(".agents/.skill-lock.json", lock)
+	packages := f.registryPackages()
+	if len(packages) != 2 || packages[1].Kind != gateway.PackageDependency {
+		t.Fatalf("recorded %+v", packages)
+	}
 
-	_, stderr, code = f.run("", "uninstall", "registry", "--yes")
-	if code != int(exit.Blocked) || !strings.Contains(stderr, "not what hep installed") ||
-		len(f.registryPackages()) != 1 || !f.exists(".claude/skills/pdf") {
-		t.Fatalf("uninstall of a changed skill = %d, %q", code, stderr)
+	delete(f.env, "FAKE_AGNTHUB_FAILS")
+
+	if _, stderr, code := f.run("", "uninstall", "registry", "--yes"); code != 0 ||
+		f.exists(".agents/skills/fixture-greeter") || f.exists(".omp/agent/agents/greeter.md") {
+		t.Fatalf("uninstall = %d, %q", code, stderr)
+	}
+}
+
+// TestRegistryRemovesWhatCameFromElsewhere: an entry the tools added from
+// outside the Registry fails the install and is removed.
+func TestRegistryRemovesWhatCameFromElsewhere(t *testing.T) {
+	t.Parallel()
+
+	f, _ := newRegistryFixture(t)
+	f.env["FAKE_AGNTHUB_FOREIGN"] = "1"
+
+	_, stderr, code := f.run(testKey, "install", "registry", "--key-stdin", "--yes", "--agent", "reviewer",
+		"--harness", "omp")
+	if code != int(exit.Blocked) || !strings.Contains(stderr, "local:/tmp/agents::helper") {
+		t.Fatalf("install = %d, %q", code, stderr)
+	}
+
+	runs := f.toolRuns()
+	if runs[len(runs)-1] != "agnthub remove --global --yes -- local:/tmp/agents::helper" ||
+		strings.Contains(f.read(".config/agnthub/global-lock.json"), "helper") {
+		t.Fatalf("the foreign agent stays: %q", runs)
 	}
 }
 
 // TestRegistryNames: a name several sources have is refused bare and
-// accepted qualified by its repository; a version whose latest is pending
-// installs at its newest approved commit; an unknown name is not echoed.
+// accepted qualified by its repository's exact path; a version whose latest
+// is pending installs at its newest approved commit; a current version
+// that is not approved is never installed; an unknown name is not echoed.
 func TestRegistryNames(t *testing.T) {
 	t.Parallel()
 
-	f, requests := newRegistryFixture(t)
+	f, fake := newRegistryFixture(t)
 
 	_, stderr, code := f.run(testKey, "install", "registry", "--key-stdin", "--dry-run", "--agent", "planner",
 		"--harness", "omp")
-	if code != int(exit.Usage) || !strings.Contains(stderr, "acme/agents:planner") ||
-		!strings.Contains(stderr, "other/agents:planner") {
+	if code != int(exit.Usage) || !strings.Contains(stderr, "github.com/acme/agents:planner") ||
+		!strings.Contains(stderr, "github.com/other/agents:planner") {
 		t.Fatalf("an ambiguous name = %d, %q", code, stderr)
 	}
 
 	stdout, stderr, code := f.run(testKey, "install", "registry", "--key-stdin", "--dry-run", "--agent",
-		"other/agents:planner", "--agent", "greeter", "--harness", "omp")
+		"github.com/other/agents:planner", "--agent", "greeter", "--harness", "omp")
 	if code != 0 || !strings.Contains(stdout, "/github.com/other/agents.git#"+agentCommit+" --agent planner") ||
 		!strings.Contains(stdout, "agents.git#"+greeterCommit+" --agent greeter") {
 		t.Fatalf("qualified = %d, %q, %q", code, stdout, stderr)
 	}
 
-	_, stderr, code = f.run(testKey, "install", "registry", "--key-stdin", "--yes", "--harness", "omp",
-		"--agent", "hep-v1-pastedbymistake")
-	if code != int(exit.NotFound) || strings.Contains(stderr, "pastedbymistake") || f.toolRuns() != nil {
-		t.Fatalf("an unknown agent = %d, %q", code, stderr)
+	for _, selector := range []string{"x/other/agents:planner", "hep-v1-pastedbymistake", "draft"} {
+		_, stderr, code = f.run(testKey, "install", "registry", "--key-stdin", "--yes", "--harness", "omp",
+			"--agent", selector)
+		if code != int(exit.NotFound) || strings.Contains(stderr, "pastedbymistake") || f.toolRuns() != nil {
+			t.Fatalf("%s = %d, %q", selector, code, stderr)
+		}
 	}
 
-	if _, stderr, code = f.run(testKey, "install", "registry", "--key-stdin", "--yes", "--harness", "omp",
-		"--agent", "draft"); code != int(exit.NotFound) {
-		t.Fatalf("an agent never approved = %d, %q", code, stderr)
-	}
-
-	if requests.Load() == 0 {
+	if fake.requests.Load() == 0 {
 		t.Fatal("no Registry request")
 	}
 }
@@ -457,11 +605,11 @@ func TestRegistryNames(t *testing.T) {
 func TestRegistryNeedsPicks(t *testing.T) {
 	t.Parallel()
 
-	f, requests := newRegistryFixture(t)
+	f, fake := newRegistryFixture(t)
 
 	_, stderr, code := f.run(testKey, "install", "registry", "--key-stdin", "--yes", "--harness", "omp")
-	if code != int(exit.Usage) || !strings.Contains(stderr, "--agent") || requests.Load() != 0 {
-		t.Fatalf("--yes without picks = %d, %q (%d requests)", code, stderr, requests.Load())
+	if code != int(exit.Usage) || !strings.Contains(stderr, "--agent") || fake.requests.Load() != 0 {
+		t.Fatalf("--yes without picks = %d, %q (%d requests)", code, stderr, fake.requests.Load())
 	}
 
 	_, stderr, code = f.run(testKey, "install", "registry", "--key-stdin", "--yes", "--harness", "omp",
@@ -476,23 +624,24 @@ func TestRegistryNeedsPicks(t *testing.T) {
 func TestRegistryNeedsNode(t *testing.T) {
 	t.Parallel()
 
-	f, requests := newRegistryFixture(t)
+	f, fake := newRegistryFixture(t)
 	writeScript(t, f.path("bin/node"), "#!/bin/sh\necho v22.19.9\n")
 	before := f.snapshot()
 
 	_, stderr, code := f.run(testKey, "install", "registry", "--key-stdin", "--yes", "--agent", "reviewer",
 		"--harness", "omp")
 	if code != int(exit.Blocked) || !strings.Contains(stderr, ">=22.20.0") || !strings.Contains(stderr, "22.19.9") ||
-		requests.Load() != 0 || len(f.ring.secrets) != 0 {
+		fake.requests.Load() != 0 || len(f.ring.secrets) != 0 {
 		t.Fatalf("an old node = %d, %q", code, stderr)
 	}
 
 	assertSame(t, before, f.snapshot(), "an old node")
 }
 
-// TestRegistryRefusesAnotherAgnthub: an agnthub archive without the pinned
-// SHA-256 is never installed or run, and nothing is configured.
-func TestRegistryRefusesAnotherAgnthub(t *testing.T) {
+// TestRegistryRefusesAnotherTool: an agnthub archive without the pinned
+// SHA-256, or a skills CLI whose files are not the pinned ones, is never
+// run, and nothing is configured.
+func TestRegistryRefusesAnotherTool(t *testing.T) {
 	t.Parallel()
 
 	f, _ := newRegistryFixture(t)
@@ -506,6 +655,15 @@ func TestRegistryRefusesAnotherAgnthub(t *testing.T) {
 	if code != int(exit.Blocked) || !strings.Contains(stderr, "SHA-256") || f.toolRuns() != nil ||
 		f.exists(".config/agnthub/config.yaml") {
 		t.Fatalf("a tampered agnthub = %d, %q", code, stderr)
+	}
+
+	f, _ = newRegistryFixture(t)
+	f.skillsTree = strings.Repeat("0", 64)
+
+	_, stderr, code = f.run(testKey, "install", "registry", "--key-stdin", "--yes", "--skill", "pdf",
+		"--harness", "claude-code")
+	if code != int(exit.Blocked) || !strings.Contains(stderr, "exactly the files hep pins") || f.toolRuns() != nil {
+		t.Fatalf("another skills CLI = %d, %q", code, stderr)
 	}
 }
 
@@ -525,7 +683,7 @@ func TestRegistryPicker(t *testing.T) {
 
 	stdout, stderr, code := f.run("", "install", "registry")
 	if code != 0 || !strings.Contains(stderr, "Tick at least one") ||
-		!strings.Contains(stderr, "4. [ ] agent other/agents:planner") {
+		!strings.Contains(stderr, "4. [ ] agent github.com/other/agents:planner") {
 		t.Fatalf("install = %d, %q, %q", code, stdout, stderr)
 	}
 

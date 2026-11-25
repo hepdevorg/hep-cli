@@ -82,51 +82,65 @@ hep uninstall registry --env qa [--harness pi]
 The Registry (`https://api.registry.qa.hep.dev` on QA) lists the agents and skills your
 workspace approved; its git origin (`https://git.registry.qa.hep.dev`) serves their sources at
 the approved commits. `hep install registry` lists them (`GET /v1/agents` and `/v1/skills`, every
-page, each at its newest approved version: the latest, else the detail's `current`) and installs
-the ones you pick (the picker shows each one's source), or name with `--agent` and `--skill`; a
-name several sources have must be qualified, `owner/repo:name`. With `--yes` or without a
-terminal you must name them (hep never installs the whole catalogue, and `hep install --yes`
-skips the Registry). Each goes into the picked harnesses its tool supports, in user scope,
-pinned to the approved commit and fetched from the Registry:
+page, each at its newest approved version: the latest, else the detail's `current` when that is
+approved) and installs the ones you pick (the picker shows each as `host/owner/repo:name`), or
+name with `--agent` and `--skill`; a name several sources have must be qualified by its
+repository's exact path, `github.com/owner/repo:name` (or `owner/repo:name`). With `--yes` or
+without a terminal you must name them (hep never installs the whole catalogue, and `hep install
+--yes` skips the Registry). Each goes into the picked harnesses its tool supports, and every
+harness hep already installed it into (an upgrade moves them together), in user scope, pinned to
+the approved commit and fetched from the Registry:
 
 | Kind | Tool | Harnesses | Runs |
 |---|---|---|---|
 | Agent | agnthub 0.11.0 | omp, Claude Code, Codex, OpenCode | `agnthub add <git origin>/github.com/<owner>/<repo>.git#<commit> --agent <name> --harness <h>… --global --yes` |
 | Skill | skills 1.9.0 | Claude Code, Codex, OpenCode, Pi | `skills add <git origin>/github.com/<owner>/<repo>.git#<commit> --skill <name> --agent <h>… --global --yes` |
 
-hep installs both tools under `$XDG_DATA_HOME/hep/tools` (default `~/.local/share/hep/tools`),
-which, like every directory above it, must be yours (or root's) and not writable by others.
-agnthub's release archive for your platform is downloaded from GitHub and installed only when
-its SHA-256 and the SHA-256 of the binary in it are the ones compiled into hep, and reused only
-while the binary still has that hash. The skills CLI is installed with `npm ci --ignore-scripts`
-from the lockfile embedded in hep (its integrity hashes are the check); it needs npm and Node.js
-at its `engines.node` (>=22.20.0, read from that lockfile), which hep checks before it changes
-anything. hep sets every field of agnthub's skill installer (`skillInstaller` in
-`$XDG_CONFIG_HOME/agnthub/config.yaml`: the pinned skills CLI, `args`, `projectArgs` and
-`globalArgs`, as agnthub's default runs skills.sh), so the skills an agent requires install
-through the pinned CLI from the Registry's git origin; the file is backed up and restored like
-every file hep edits.
+hep installs both tools under `$XDG_DATA_HOME/hep/tools` (default `~/.local/share/hep/tools`);
+every directory from a tool up to `/`, and every file of the skills CLI, must be yours (or
+root's) and not writable by others. agnthub's release archive for your platform is downloaded
+from GitHub and installed only when its SHA-256 and the SHA-256 of the binary in it are the ones
+compiled into hep, and run only while the binary still has that hash. The skills CLI is
+installed with `npm ci --ignore-scripts` from the lockfile embedded in hep and run only while its
+`node_modules` (symlinks resolved inside it) has the tree hash compiled into hep; otherwise npm
+installs it again. It needs npm and Node.js at its `engines.node` (>=22.20.0, read from that
+lockfile), which hep checks before it changes anything. hep sets every field of agnthub's skill
+installer (`skillInstaller` in `$XDG_CONFIG_HOME/agnthub/config.yaml`: the pinned skills CLI,
+`args`, `projectArgs` and `globalArgs`, as agnthub's default runs skills.sh), so the skills an
+agent requires install through the pinned CLI from the Registry's git origin; the file is backed
+up and restored like every file hep edits.
 
 The Registry has its own key, stored as `registry-<env>` (make one at
 https://app.registry.qa.hep.dev on QA). The tools get it only in their environment, as git's
-`http.<git origin>/.extraHeader`, appended after any `GIT_CONFIG_COUNT` settings you have with
-`url.<git origin>/github.com/.insteadOf` (and gitlab.com), no credential helper and no redirects
-for that origin, `GIT_TERMINAL_PROMPT=0`, `SKILLS_DOWNLOAD_URL=<git origin>/skills-sh`,
-`DO_NOT_TRACK=1` and `DISABLE_TELEMETRY=1`; it is never an argument or in a file. Before it adds
-anything, hep refuses a name the tools' locks (`~/.config/agnthub/global-lock.json`, the skills
-CLI's `.skill-lock.json`) already have from another source. It records each package as pending
-before its tool runs and as installed only once the tool's lock names the Registry's source and
-commit and the file is in place, plus the agents and skills agnthub newly installed for an
-agent (its dependencies); `hep status` lists them.
+`http.<git origin>/.extraHeader`; git fetches only over https (`GIT_ALLOW_PROTOCOL=https`) and
+every https URL from the Registry (`url.<git origin>/.insteadOf=https://`, with the Registry's own
+URLs kept), with no credential helper, askpass, prompt or redirect, appended after any
+`GIT_CONFIG_COUNT` settings you have; `SKILLS_DOWNLOAD_URL=<git origin>/skills-sh`,
+`DO_NOT_TRACK=1` and `DISABLE_TELEMETRY=1`. The key is never an argument or in a file.
 
-`hep uninstall registry` removes an agent by agnthub's key (its source and name) and a skill from
-the agents it was installed for, each only while the tool's lock still records it from the
-Registry at the commit hep installed; then the dependencies, with `agnthub remove
---clean-dependencies` limited to the recorded ones (agnthub keeps the ones it reused, another
-agent requires or you changed). Codex, OpenCode and Pi read skills from the shared
-`~/.agents/skills`; hep removes that copy once hep's last install of the skill goes and only
-agents that read the shared directory are left. Whatever the tools did not remove stays recorded
-and is reported (exit 6); once nothing is left, hep restores agnthub's configuration.
+hep installs only where it can prove it owns what is there. Before anything changes it refuses a
+name the tools' locks (`~/.config/agnthub/global-lock.json`, the skills CLI's
+`.skill-lock.json`) have from another source or from an install outside hep, an existing skill
+copy (`~/.agents/skills/<name>`) or Claude Code skill hep did not place (or that changed since),
+two picks with one destination, and whatever agnthub's own plan (`agnthub add --diff --json`)
+refuses or would change without hep's receipt. It records a receipt of each placement as pending
+before its tool runs, and as installed only once the tool's lock names the Registry source and
+commit and the file is there with the digest agnthub recorded (an agent) or is the skill's copy,
+whose tree hash hep records, or Claude Code's link to it; the skill's copy has its own receipt.
+It records the agents and skills agnthub newly installed for an agent as dependencies, also
+after a failed run. Anything new in the tools' locks that did not come from the Registry fails
+the install and is removed. `hep status` lists the receipts.
+
+`hep uninstall registry` removes an agent with `agnthub remove … -- <key>` (its source and name),
+while agnthub's lock still has it at the commit hep installed and each file has the digest hep
+recorded. It removes a skill itself, never through `skills remove`: Claude Code's link to the
+copy (or a copy with the tree hash hep recorded); Codex, OpenCode and Pi read the copy, which goes,
+with its lock entry, once none of hep's harnesses uses it, while it has the tree hash hep recorded,
+the skills CLI's lock has it from the Registry at that commit, and Claude Code does not link to
+it. It then runs `agnthub remove --clean-dependencies -- <names>` for the outstanding dependency
+receipts (agnthub keeps the ones it reused, another agent requires or you changed). Whatever was
+not removed keeps its receipt and is reported (exit 6); once nothing is left, hep restores
+agnthub's configuration.
 
 ### Exit codes
 

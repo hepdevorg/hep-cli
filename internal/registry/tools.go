@@ -23,6 +23,7 @@ import (
 	"path/filepath"
 	"runtime"
 	"strings"
+	"syscall"
 	"time"
 
 	"github.com/bytedance/sonic"
@@ -95,6 +96,12 @@ var Agnthub = Pin{
 // embedded lockfile, whose integrity hashes are the check.
 const SkillsVersion = "1.9.0"
 
+// SkillsTreeSHA256 is the TreeHash of the node_modules `npm ci` installs
+// from the embedded lockfile (npm's own .package-lock.json left out),
+// computed from two separate installs: hep runs the skills CLI only while
+// its installed files are exactly those.
+const SkillsTreeSHA256 = "46f1614b713daecf67c14b37b7835e8b06385004754d3a82d17efcd18bd26314"
+
 //go:embed skills/package.json skills/package-lock.json
 var skillsFiles embed.FS
 
@@ -122,7 +129,9 @@ type Toolbox struct {
 	Output io.Writer
 	Pin    Pin
 	// Dir is hep's tools directory, $XDG_DATA_HOME/hep/tools.
-	Dir          string
+	Dir string
+	// SkillsTree is the pinned skills CLI's node_modules TreeHash.
+	SkillsTree   string
 	GOOS, GOARCH string
 	UserAgent    string
 }
@@ -150,7 +159,8 @@ func NewToolbox(source config.Source, output io.Writer, userAgent string) (*Tool
 			},
 		},
 		Source: source, Output: output, Pin: Agnthub, Dir: filepath.Join(data, "hep", "tools"),
-		GOOS: runtime.GOOS, GOARCH: runtime.GOARCH, UserAgent: userAgent,
+		SkillsTree: SkillsTreeSHA256,
+		GOOS:       runtime.GOOS, GOARCH: runtime.GOARCH, UserAgent: userAgent,
 	}, nil
 }
 
@@ -163,20 +173,25 @@ func (t *Toolbox) Paths() Tools {
 }
 
 // Ensure installs agnthub and the skills CLI, as asked, unless they are
-// already installed intact, and returns their paths. The tools directory
-// and every directory above it must be yours (or root's) and not writable
-// by others; group-writable ones are reported to Output.
+// already installed intact, and returns their paths. Every directory from
+// the tools up to / must be yours (or root's) and not writable by others,
+// and so must every file of the tools; group-writable directories are
+// reported to Output.
 func (t *Toolbox) Ensure(ctx context.Context, agnthub, skills bool) (Tools, error) {
 	if err := os.MkdirAll(t.Dir, 0o755); err != nil { //nolint:gosec // G301: public programs.
 		return Tools{}, err
 	}
 
-	if err := t.checkDir(t.Dir); err != nil {
+	if err := t.checkChain(t.Dir); err != nil {
 		return Tools{}, err
 	}
 
 	if agnthub {
 		if err := t.ensureAgnthub(ctx); err != nil {
+			return Tools{}, err
+		}
+
+		if err := t.checkChain(t.Paths().Agnthub); err != nil {
 			return Tools{}, err
 		}
 	}
@@ -190,17 +205,17 @@ func (t *Toolbox) Ensure(ctx context.Context, agnthub, skills bool) (Tools, erro
 	return t.Paths(), nil
 }
 
-// checkDir refuses a tools directory another user could change, as hep
-// refuses to run from one.
-func (t *Toolbox) checkDir(dir string) error {
-	resolved, err := filepath.EvalSymlinks(dir)
+// checkChain refuses a tool path another user could change, as hep refuses
+// to run from one.
+func (t *Toolbox) checkChain(path string) error {
+	resolved, err := filepath.EvalSymlinks(path)
 	if err != nil {
 		return err
 	}
 
 	groupWritable, reason := gateway.CheckChain(resolved)
 	if reason != "" {
-		return exit.New(exit.Blocked, "hep will not run tools from "+dir+": "+reason+
+		return exit.New(exit.Blocked, "hep will not run tools from "+path+": "+reason+
 			"; set XDG_DATA_HOME to a directory only you can write")
 	}
 
@@ -223,16 +238,17 @@ func (t *Toolbox) agnthubBinary() string {
 	return "agnthub"
 }
 
-// agnthubIntact reports whether dir holds the pinned binary.
+// agnthubIntact reports whether dir holds the pinned binary, a regular
+// file.
 func (t *Toolbox) agnthubIntact(dir string) bool {
 	asset, ok := t.Pin.Assets[t.GOOS+"_"+t.GOARCH]
 	if !ok {
 		return false
 	}
 
-	actual, err := fileHash(filepath.Join(dir, t.agnthubBinary()))
+	digest, err := FileDigest(filepath.Join(dir, t.agnthubBinary()))
 
-	return err == nil && actual == asset.BinarySHA256
+	return err == nil && digest == "sha256:"+asset.BinarySHA256
 }
 
 func (t *Toolbox) ensureAgnthub(ctx context.Context) error {
@@ -417,8 +433,10 @@ func fileHash(file string) (string, error) {
 }
 
 // skillsIntact reports whether dir holds the pinned skills CLI: the
-// embedded package files and the installed skills package at its version.
-func skillsIntact(dir string) bool {
+// embedded package files, a node_modules whose TreeHash is the pinned one,
+// every file and directory of it yours and not writable by others, and the
+// skills executable resolving to a file inside it.
+func (t *Toolbox) skillsIntact(dir string) bool {
 	for _, name := range []string{"package.json", "package-lock.json"} {
 		want, err := skillsFiles.ReadFile("skills/" + name)
 		if err != nil {
@@ -431,24 +449,64 @@ func skillsIntact(dir string) bool {
 		}
 	}
 
-	installed := filepath.Join(dir, "node_modules", "skills", "package.json")
+	modules := filepath.Join(dir, "node_modules")
+	if ownedTree(modules) != nil {
+		return false
+	}
 
-	body, err := os.ReadFile(installed) //nolint:gosec // G304: hep's own tools directory.
+	tree, err := TreeHash(modules, ".package-lock.json")
+	if err != nil || tree != t.SkillsTree {
+		return false
+	}
+
+	resolved, err := filepath.EvalSymlinks(filepath.Join(modules, ".bin", "skills"))
 	if err != nil {
 		return false
 	}
 
-	var manifest struct {
-		Version string `json:"version"`
-	}
-
-	if sonic.Unmarshal(body, &manifest) != nil || manifest.Version != SkillsVersion {
+	root, err := filepath.EvalSymlinks(modules)
+	if err != nil {
 		return false
 	}
 
-	info, err := os.Stat(filepath.Join(dir, "node_modules", ".bin", "skills"))
+	info, err := os.Lstat(resolved)
 
-	return err == nil && info.Mode().IsRegular()
+	return err == nil && info.Mode().IsRegular() && strings.HasPrefix(resolved, root+string(filepath.Separator))
+}
+
+// ownedTree refuses a tree with an entry another user owns or can write,
+// or a symlink that leaves it.
+func ownedTree(dir string) error {
+	return filepath.WalkDir(dir, func(path string, entry fs.DirEntry, err error) error {
+		if err != nil {
+			return err
+		}
+
+		info, err := entry.Info()
+		if err != nil {
+			return err
+		}
+
+		stat, ok := info.Sys().(*syscall.Stat_t)
+		if !ok || int(stat.Uid) != os.Getuid() || info.Mode().Perm()&0o002 != 0 && entry.Type()&fs.ModeSymlink == 0 {
+			return errors.New(path + " is another user's or writable by others")
+		}
+
+		if entry.Type()&fs.ModeSymlink != 0 {
+			target, err := os.Readlink(path)
+			if err != nil {
+				return err
+			}
+
+			rel, err := filepath.Rel(dir, filepath.Join(filepath.Dir(path), target))
+			if err != nil || filepath.IsAbs(target) || rel == ".." ||
+				strings.HasPrefix(rel, ".."+string(filepath.Separator)) {
+				return errors.New(path + " links outside the skills CLI")
+			}
+		}
+
+		return nil
+	})
 }
 
 // nodeFloor reads the pinned skills CLI's engines.node from the embedded
@@ -538,7 +596,7 @@ func (t *Toolbox) ensureSkills(ctx context.Context) error {
 	}
 
 	final := t.skillsDir()
-	if skillsIntact(final) {
+	if t.skillsIntact(final) {
 		return nil
 	}
 
@@ -563,12 +621,13 @@ func (t *Toolbox) ensureSkills(ctx context.Context) error {
 			return fmt.Errorf("install the skills CLI %s (npm ci): %w", SkillsVersion, err)
 		}
 
-		if !skillsIntact(dir) {
-			return errors.New("npm ci did not install the skills CLI " + SkillsVersion)
+		if !t.skillsIntact(dir) {
+			return exit.New(exit.Blocked, "refusing the skills CLI "+SkillsVersion+": npm ci did not install "+
+				"exactly the files hep pins")
 		}
 
 		return nil
-	}, skillsIntact)
+	}, t.skillsIntact)
 }
 
 // install fills a new directory next to final with fill and renames it to

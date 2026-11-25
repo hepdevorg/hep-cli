@@ -52,6 +52,10 @@ func (r *gatewayRun) toolbox() (*registry.Toolbox, error) {
 			box.Pin = *hooks.Agnthub
 		}
 
+		if hooks.SkillsTree != "" {
+			box.SkillsTree = hooks.SkillsTree
+		}
+
 		if hooks.HTTP != nil {
 			box.HTTP = hooks.HTTP
 		}
@@ -222,6 +226,12 @@ func registryInstall(ctx context.Context, env *Env, cmd *cobra.Command, flags in
 		return !a.Current && a.Kind == registry.KindAgent
 	}), true)
 	if err != nil {
+		return err
+	}
+
+	// agnthub's own plan, before anything is written: refuse what would
+	// change files hep did not place.
+	if err = run.planAgents(ctx, tools, key, actions); err != nil {
 		return err
 	}
 
