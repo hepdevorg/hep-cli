@@ -12,6 +12,8 @@ import (
 	"strconv"
 	"strings"
 	"time"
+	"unicode"
+	"unicode/utf8"
 
 	"github.com/hepdevorg/hepos-approvals/client/manifest"
 	"github.com/spf13/cobra"
@@ -229,10 +231,25 @@ func clean(text string) string {
 
 // ---------------------------------------------------------------- propose
 
+// maxProject is the api's longest project label, in characters.
+const maxProject = 64
+
+// validProject is the api's rule for a project label, which it trims of
+// surrounding space: at most maxProject characters, no control character.
+func validProject(project string) bool {
+	project = strings.TrimSpace(project)
+
+	return utf8.RuneCountInString(project) <= maxProject && !strings.ContainsFunc(project, unicode.IsControl)
+}
+
 type proposeFlags struct {
-	policy string
-	blocks []string
-	pr     int
+	policy  string
+	blocks  []string
+	pr      int
+	project string
+	// labelled is whether --project was given: without it the proposal keeps
+	// its label; an empty --project clears it.
+	labelled bool
 }
 
 // proposeReport is what propose prints.
@@ -263,6 +280,8 @@ func approvalsProposeCommand(env *Env, envName *string) *cobra.Command {
 			return nil
 		},
 		RunE: func(cmd *cobra.Command, args []string) error {
+			flags.labelled = cmd.Flags().Changed("project")
+
 			return propose(env, cmd, *envName, args, flags)
 		},
 	}
@@ -271,6 +290,8 @@ func approvalsProposeCommand(env *Env, envName *string) *cobra.Command {
 	command.Flags().StringSliceVar(&flags.blocks, "blocks", nil,
 		"hepos Todo items that wait for the approval (HEP-482,HEP-7)")
 	command.Flags().IntVar(&flags.pr, "pr", 0, "Link the pull request with this number in the manifest's repository")
+	command.Flags().StringVar(&flags.project, "project", "",
+		fmt.Sprintf("Label the proposal with this project (at most %d characters; empty clears it)", maxProject))
 
 	return command
 }
@@ -284,6 +305,11 @@ func propose(env *Env, cmd *cobra.Command, envName string, args []string, flags 
 
 	if flags.policy != "" && !manifest.IsUUID(flags.policy) {
 		return exit.New(exit.Usage, "--policy is a policy id: a lowercase UUID")
+	}
+
+	if flags.labelled && !validProject(flags.project) {
+		return exit.New(exit.Usage, fmt.Sprintf("--project is a label of at most %d characters without control "+
+			"characters", maxProject))
 	}
 
 	cwd := ""
@@ -331,6 +357,10 @@ func (r *approvalsRun) propose(ctx context.Context, bundle *approvals.Bundle, fl
 	submission := approvals.Submission{Manifest: bundle.Raw}
 	if flags.pr > 0 {
 		submission.PR = &approvals.PullRequest{Repository: bundle.Manifest.Source.Repository, Number: flags.pr}
+	}
+
+	if flags.labelled {
+		submission.Project = &flags.project
 	}
 
 	for _, block := range flags.blocks {

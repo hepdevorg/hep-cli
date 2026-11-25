@@ -19,7 +19,7 @@ This is not the CLI of the archived `hepdevorg/hep` proof of concept.
 | `hep uninstall <product>` | Remove a product and restore what was there before (`hep uninstall gateway --logout` also signs out where possible; `hep uninstall hepm --logout` also deletes hepm's key) |
 | `hep gateway login`, `hep gateway logout` | Sign hep in to hepos (device code) for Claude Code and Codex before 0.166; sign it out |
 | `hep gateway token --harness <id> --auth login\|key` | Print an access token (login) or the key (key) for a harness's helper; the configuration names which (refuses a terminal) |
-| `hep approvals propose [DIR] [--policy ID] [--blocks HEP-1,…] [--pr N]` | Upload a capture bundle's missing artifacts and submit it as a revision; prints `{proposal_id, revision, verdict, console_url}` |
+| `hep approvals propose [DIR] [--policy ID] [--blocks HEP-1,…] [--pr N] [--project NAME]` | Upload a capture bundle's missing artifacts and submit it as a revision; prints `{proposal_id, revision, verdict, console_url}` |
 | `hep approvals status ID [--revision R]` | A proposal, or one revision with its decisions, commit and covered paths |
 | `hep approvals wait ID --revision R [--timeout 10m]` | Wait for a decision on one revision (exit 0, 7, 8 or 9) |
 | `hep approvals check ID [--revision R]`, `hep approvals check --pr N [--repository …]` | Whether the current revision is approved for the local `HEAD` (exit 0, 7, 8, 9, or 3 with no linked proposal) |
@@ -338,6 +338,8 @@ hep approvals check --pr 12      # in the pull request's clone, at its head
 `propose` reads a capture bundle (`manifest.json` and `artifacts/sha256/<hex>`), checks every
 artifact against its address, uploads the ones the api lacks and submits the revision.
 `--policy` binds the manifest to a policy, which rewrites `manifest.json` (a new revision).
+`--project` labels the proposal with a project (at most 64 characters once trimmed, no control
+characters) reviewers can filter by; without it the label is kept, and `--project ''` clears it.
 
 `check` and `wait` exit 0 only for an approved current revision with intact evidence whose
 covered paths are unchanged at the local `HEAD`: each path's tree entry (mode and object) at

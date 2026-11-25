@@ -180,6 +180,8 @@ type (
 		Manifest json.RawMessage `json:"manifest"`
 		PR       *PullRequest    `json:"pr,omitempty"`
 		Blocks   []string        `json:"blocks,omitempty"`
+		// Project labels the proposal: nil keeps its label, "" clears it.
+		Project *string `json:"project,omitempty"`
 	}
 )
 

@@ -1277,3 +1277,51 @@ func TestApprovalsWaitKeepsARejectionWhoseCommentsStall(t *testing.T) {
 		t.Errorf("a change request whose comments stall: exit %d, %s; want %d", code, stderr, exit.Rejected)
 	}
 }
+
+// --project labels the proposal: absent keeps the label, empty clears it,
+// and a label the api refuses is a usage error before any request.
+func TestApprovalsProposeLabelsTheProject(t *testing.T) {
+	t.Parallel()
+
+	for name, test := range map[string]struct {
+		args []string
+		want string
+		sent bool
+	}{
+		"a label":  {args: []string{"--project", "Checkout"}, want: "Checkout", sent: true},
+		"cleared":  {args: []string{"--project", ""}, want: "", sent: true},
+		"absent":   {},
+		"64 runes": {args: []string{"--project", strings.Repeat("é", 64)}, want: strings.Repeat("é", 64), sent: true},
+	} {
+		f := newApprovalsFixture(t)
+		f.answers["GET /v1/gate"] = `{"proposals":[` + f.gateEntry(proposalID, "pending", "intact") + `]}`
+
+		if _, stderr, code := f.run(append([]string{"approvals", "propose", f.bundle}, test.args...)...); code != 0 {
+			t.Fatalf("%s: propose exit %d: %s", name, code, stderr)
+		}
+
+		for _, call := range f.received() {
+			if call.method != http.MethodPut || !strings.Contains(call.path, "/revisions/") {
+				continue
+			}
+
+			var body map[string]any
+
+			decodeInto(t, string(call.body), &body)
+
+			if project, sent := body["project"]; sent != test.sent || (sent && project != test.want) {
+				t.Errorf("%s: project %v (sent %v); want %q (sent %v)", name, project, sent, test.want, test.sent)
+			}
+		}
+	}
+
+	for name, project := range map[string]string{"65 characters": strings.Repeat("a", 65), "a control": "a\tb"} {
+		f := newApprovalsFixture(t)
+
+		if _, stderr, code := f.run("approvals", "propose", f.bundle, "--project", project); code != int(exit.Usage) ||
+			len(f.received()) != 0 {
+			t.Errorf("%s: exit %d, %s, %d requests; want a usage error before any request", name, code, stderr,
+				len(f.received()))
+		}
+	}
+}
