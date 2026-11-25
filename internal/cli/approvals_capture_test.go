@@ -54,7 +54,7 @@ func (b *fakeBrowser) Shoot(_ context.Context, target *url.URL, v capture.Viewpo
 		return nil, b.fail
 	}
 
-	return fmt.Appendf(nil, "\x89PNG %s %s %s %d", target.Host, v.Name, theme, v.Width), nil
+	return pngBytes(v.Width, v.Height, target.Host+" "+v.Name+" "+theme), nil
 }
 
 func (b *fakeBrowser) hosts() []string {
@@ -88,6 +88,10 @@ func (f *approvalsFixture) preview(commit *atomic.Pointer[string]) string {
 			http.NotFound(w, r)
 
 			return
+		}
+
+		if n := f.proofs.Add(1); f.onProof != nil {
+			f.onProof(n)
 		}
 
 		value := commit.Load()
@@ -189,8 +193,6 @@ func TestApprovalsCaptureWritesABundleProposeSubmits(t *testing.T) {
 	if len(seen) != 8 {
 		t.Errorf("captures %v; want before/after × desktop/mobile × light/dark", seen)
 	}
-
-	f.blobs.Store(int64(len(fixtureArtifacts)))
 
 	if _, stderr, code = f.run("approvals", "propose", filepath.Join(f.home, "capture")); code != 0 {
 		t.Errorf("propose the captured bundle: exit %d, %s", code, stderr)
@@ -341,6 +343,18 @@ func TestApprovalsCaptureRefuses(t *testing.T) {
 			},
 		},
 		{
+			name: "an edit while the last build proof is read", code: exit.Conflict, want: "web/page.txt", shoots: true,
+			setup: func(f *approvalsFixture, _ *atomic.Pointer[string]) []string {
+				f.onProof = func(n int64) {
+					if n == 4 {
+						f.write(filepath.Join(f.repo, "web", "page.txt"), "edited\n")
+					}
+				}
+
+				return nil
+			},
+		},
+		{
 			name: "a rebuilt preview during the capture", code: exit.Blocked, want: "not HEAD", shoots: true,
 			setup: func(f *approvalsFixture, commit *atomic.Pointer[string]) []string {
 				f.browser = &fakeBrowser{during: func() {
@@ -436,6 +450,7 @@ func TestApprovalsCaptureMockups(t *testing.T) {
 		"a hidden path":           func(dir string) { f.write(filepath.Join(dir, ".well-known", "a.json"), "{}") },
 		"a path with a space":     func(dir string) { f.write(filepath.Join(dir, "my file.css"), "p{}") },
 		"an HTML file over 2 MiB": func(dir string) { f.write(filepath.Join(dir, "index.html"), strings.Repeat("x", 3<<20)) },
+		"a PNG that is not one":   func(dir string) { f.write(filepath.Join(dir, "logo.png"), "not a png") },
 	} {
 		dir := filepath.Join(f.home, "bad", strings.ReplaceAll(name, " ", "-"))
 		if name != "no index.html" {
@@ -555,6 +570,17 @@ func TestApprovalsCaptureLeavesNothingWhenRefused(t *testing.T) {
 		t.Fatalf("a refused capture left its bundle directory: %v", err)
 	}
 
+	entries, err := os.ReadDir(f.home)
+	if err != nil {
+		t.Fatal(err)
+	}
+
+	for _, entry := range entries {
+		if strings.HasPrefix(entry.Name(), ".hep-capture-") {
+			t.Errorf("a refused capture left its staging directory %s", entry.Name())
+		}
+	}
+
 	f.browser = &fakeBrowser{}
 
 	if _, stderr, code := f.run(args...); code != 0 {
@@ -562,9 +588,10 @@ func TestApprovalsCaptureLeavesNothingWhenRefused(t *testing.T) {
 	}
 }
 
-// TestApprovalsCaptureNamesOneLoopbackAddress: localhost becomes 127.0.0.1,
-// so the build proof and the pages come from one server.
-func TestApprovalsCaptureNamesOneLoopbackAddress(t *testing.T) {
+// TestApprovalsCaptureKeepsLocalhost: a localhost preview keeps its host
+// (for HTTP and TLS); hep reads its build proof at 127.0.0.1, where Chrome
+// reaches it too.
+func TestApprovalsCaptureKeepsLocalhost(t *testing.T) {
 	t.Parallel()
 
 	f := newApprovalsFixture(t)
@@ -581,7 +608,7 @@ func TestApprovalsCaptureNamesOneLoopbackAddress(t *testing.T) {
 		t.Fatalf("capture: exit %d, %s", code, stderr)
 	}
 
-	if hosts := f.browser.hosts(); len(hosts) != 2 || !strings.HasPrefix(hosts[1], "127.0.0.1:") {
-		t.Errorf("pages loaded from %v; want 127.0.0.1 for both", hosts)
+	if hosts := f.browser.hosts(); len(hosts) != 2 || !strings.HasPrefix(hosts[1], "localhost:") {
+		t.Errorf("pages loaded from %v; want the after page at localhost", hosts)
 	}
 }

@@ -4,7 +4,6 @@ import (
 	"context"
 	"errors"
 	"fmt"
-	"net"
 	"net/http"
 	"net/url"
 	"os/exec"
@@ -126,15 +125,6 @@ func (flags *captureFlags) validate() ([2]*url.URL, error) {
 				"(127.0.0.1, localhost or [::1])")
 		}
 
-		// localhost can resolve to either loopback address: hep names one,
-		// so the build proof and the pages come from the same server.
-		if strings.EqualFold(u.Hostname(), "localhost") {
-			u.Host = net.JoinHostPort("127.0.0.1", u.Port())
-			if u.Port() == "" {
-				u.Host = "127.0.0.1"
-			}
-		}
-
 		urls[i] = u
 	}
 
@@ -238,13 +228,19 @@ func runCapture(env *Env, cmd *cobra.Command, envName string, flags captureFlags
 
 	slices.SortFunc(m.Mockups, func(a, b manifest.Mockup) int { return strings.Compare(b.Side, a.Side) })
 
-	// What was rendered must still be what HEAD holds, served by its build.
-	if err = run.unchanged(ctx, git, head, flags.covered, urls, inside(top, out)); err != nil {
+	bundle, err := writer.Finish(m)
+	if err != nil {
+		return bundleError(err)
+	}
+
+	// What was rendered must still be what HEAD holds, served by its build,
+	// up to the moment the bundle is published.
+	err = run.unchanged(ctx, git, head, flags.covered, urls, []string{inside(top, writer.Stage()), inside(top, out)})
+	if err != nil {
 		return err
 	}
 
-	bundle, err := writer.Finish(m)
-	if err != nil {
+	if err = writer.Publish(); err != nil {
 		return bundleError(err)
 	}
 
@@ -338,6 +334,12 @@ func (r *approvalsRun) render(
 					return "", nil, captureError(fmt.Errorf("%s %s %s: %w", side, viewport.Name, theme, err))
 				}
 
+				// The api stores a capture only as a PNG of its viewport's size.
+				if w, h, ok := approvals.PNGSize(shot); !ok || w != viewport.Width || h != viewport.Height {
+					return "", nil, exit.New(exit.Failure, fmt.Sprintf("the %s %s %s screenshot is not a %dx%d PNG",
+						side, viewport.Name, theme, viewport.Width, viewport.Height))
+				}
+
 				ref, err := writer.Put(shot)
 				if err != nil {
 					return "", nil, bundleError(err)
@@ -376,8 +378,14 @@ func (r *approvalsRun) browser(ctx context.Context) (capture.Browser, error) {
 // unchanged refuses a capture during which HEAD, the covered paths or a
 // preview's build changed.
 func (r *approvalsRun) unchanged(
-	ctx context.Context, git approvals.Git, head string, covered []string, urls [2]*url.URL, bundle string,
+	ctx context.Context, git approvals.Git, head string, covered []string, urls [2]*url.URL, owned []string,
 ) error {
+	// The proofs first: the repository checks are the last thing before the
+	// bundle is published, so nothing that changes meanwhile goes unseen.
+	if err := r.checkProofs(ctx, urls, head); err != nil {
+		return err
+	}
+
 	now, err := approvals.Head(ctx, git)
 	if err != nil {
 		return err
@@ -393,16 +401,19 @@ func (r *approvalsRun) unchanged(
 	}
 
 	// The bundle this capture writes is not a change to the covered code.
-	if bundle != "" {
-		dirty = slices.DeleteFunc(dirty, func(p string) bool { return strings.HasPrefix(p, bundle) })
-	}
+	dirty = slices.DeleteFunc(dirty, func(p string) bool {
+		return slices.ContainsFunc(
+			owned,
+			func(prefix string) bool { return prefix != "" && strings.HasPrefix(p, prefix) },
+		)
+	})
 
 	if len(dirty) > 0 {
 		return exit.With(exit.Conflict, fmt.Errorf("the covered paths changed during the capture: %w",
 			approvals.DirtyError(dirty)))
 	}
 
-	return r.checkProofs(ctx, urls, head)
+	return nil
 }
 
 // bundleDir is --out, or a new directory under hep's cache.

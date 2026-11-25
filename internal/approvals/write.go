@@ -5,6 +5,7 @@ import (
 	"context"
 	"crypto/rand"
 	"crypto/sha256"
+	"encoding/binary"
 	"encoding/hex"
 	"errors"
 	"fmt"
@@ -35,51 +36,79 @@ var mockupCap = map[string]int64{
 	"image/jpeg": 20 << 20,
 }
 
-// BundleWriter writes a new capture bundle: artifacts under
-// artifacts/sha256/<hex>, then manifest.json, through an os.Root of a
-// directory this writer created.
+// BundleWriter writes a new capture bundle in a private staging directory
+// next to its destination (artifacts under artifacts/sha256/<hex>, then
+// manifest.json, through an os.Root), and publishes it whole under the
+// destination name, which must not exist.
 type BundleWriter struct {
-	root *os.Root
-	dir  string
+	root  *os.Root
+	dir   string
+	stage string
 }
 
-// NewBundleWriter creates dir, which must not exist (its parents may): only
-// one capture ever writes into a bundle directory.
+// NewBundleWriter stages a bundle for dir, which must not exist (its
+// parents may).
 func NewBundleWriter(dir string) (*BundleWriter, error) {
+	if _, err := os.Lstat(dir); err == nil {
+		return nil, bundleError("the bundle directory already exists; pass a new --out")
+	}
+
 	if err := os.MkdirAll(filepath.Dir(dir), 0o700); err != nil {
-		return nil, err
+		return nil, ioError("cannot create the bundle directory's parent", err)
 	}
 
-	if err := os.Mkdir(dir, 0o700); err != nil {
-		if errors.Is(err, fs.ErrExist) {
-			return nil, bundleError("the bundle directory already exists; pass a new --out")
-		}
-
-		return nil, err
-	}
-
-	w := &BundleWriter{dir: dir}
-
-	root, err := os.OpenRoot(dir)
+	stage, err := os.MkdirTemp(filepath.Dir(dir), ".hep-capture-")
 	if err != nil {
-		return nil, errors.Join(err, os.Remove(dir))
+		return nil, ioError("cannot create the bundle directory", err)
 	}
 
-	w.root = root
+	w := &BundleWriter{dir: dir, stage: stage}
 
-	if err = root.MkdirAll(path.Dir(manifest.BundleArtifactPath(strings.Repeat("0", 64))), 0o700); err != nil {
-		return nil, errors.Join(err, w.Discard())
+	if w.root, err = os.OpenRoot(stage); err != nil {
+		return nil, errors.Join(ioError("cannot open the bundle directory", err), os.Remove(stage))
+	}
+
+	if err = w.root.MkdirAll(path.Dir(manifest.BundleArtifactPath(strings.Repeat("0", 64))), 0o700); err != nil {
+		return nil, errors.Join(ioError("cannot create artifacts/sha256", err), w.Discard())
 	}
 
 	return w, nil
 }
 
+// ioError is an I/O failure without the path it names: errors never echo an
+// argument (ADR 0001).
+func ioError(what string, err error) error {
+	if pathError, ok := errors.AsType[*fs.PathError](err); ok {
+		err = pathError.Err
+	}
+
+	return fmt.Errorf("%s: %w", what, err)
+}
+
+// Stage is the private directory the bundle is written in until published.
+func (w *BundleWriter) Stage() string { return w.stage }
+
 // Close releases the directory.
 func (w *BundleWriter) Close() error { return w.root.Close() }
 
-// Discard removes the bundle directory and everything written to it.
+// Discard removes the staged bundle: only what this writer wrote.
 func (w *BundleWriter) Discard() error {
-	return errors.Join(w.root.Close(), os.RemoveAll(w.dir))
+	return errors.Join(w.root.Close(), os.RemoveAll(w.stage))
+}
+
+// Publish gives the staged bundle its destination name, refusing to
+// replace anything another writer put there meanwhile.
+func (w *BundleWriter) Publish() error {
+	err := renameNoReplace(w.stage, w.dir)
+	if errors.Is(err, fs.ErrExist) {
+		return bundleError("the bundle directory appeared during the capture; pass a new --out")
+	}
+
+	if err != nil {
+		return ioError("cannot publish the bundle", err)
+	}
+
+	return nil
 }
 
 // servable reports whether the viewer serves p (the api's rule): at most
@@ -203,7 +232,22 @@ func (w *BundleWriter) PutMockup(dir, side string) (mockup manifest.Mockup, err 
 			return err
 		}
 
-		ref, err := w.put(io.LimitReader(file, mockupCap[media]))
+		body := io.MultiReader(io.LimitReader(file, mockupCap[media]))
+
+		// The api accepts a PNG only with a valid signature and dimensions.
+		if media == captureMedia {
+			prelude := make([]byte, pngPrelude)
+			n, _ := io.ReadFull(body, prelude) //nolint:errcheck // a short file fails PNGSize.
+
+			if _, _, ok := PNGSize(prelude[:n]); !ok {
+				return errors.Join(bundleError("--mockup-%s holds %s, which is not a PNG of valid dimensions", side,
+					name), file.Close())
+			}
+
+			body = io.MultiReader(bytes.NewReader(prelude[:n]), body)
+		}
+
+		ref, err := w.put(body)
 		if err = errors.Join(err, file.Close()); err != nil {
 			return err
 		}
@@ -327,4 +371,27 @@ func DirtyError(dirty []string) error {
 
 	return fmt.Errorf("%w: commit or stash the changes under the covered paths first (%s%s)", ErrCapture,
 		strings.Join(named, ", "), more)
+}
+
+// pngPrelude is a PNG's signature and IHDR chunk up to its dimensions;
+// maxDimension is the api's bound on each.
+const (
+	pngPrelude   = 24
+	maxDimension = 16384
+)
+
+// PNGSize reads a PNG's width and height from its first bytes, as the api
+// does before it stores one.
+func PNGSize(b []byte) (width, height int, ok bool) {
+	if len(b) < pngPrelude || string(b[:8]) != "\x89PNG\r\n\x1a\n" || binary.BigEndian.Uint32(b[8:12]) != 13 ||
+		string(b[12:16]) != "IHDR" {
+		return 0, 0, false
+	}
+
+	w, h := binary.BigEndian.Uint32(b[16:20]), binary.BigEndian.Uint32(b[20:24])
+	if w == 0 || h == 0 || w > maxDimension || h > maxDimension {
+		return 0, 0, false
+	}
+
+	return int(w), int(h), true
 }

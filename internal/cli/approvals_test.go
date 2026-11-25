@@ -4,6 +4,7 @@ import (
 	"bytes"
 	"context"
 	"crypto/sha256"
+	"encoding/binary"
 	"encoding/hex"
 	"io"
 	"net/http"
@@ -18,6 +19,7 @@ import (
 	"time"
 
 	"github.com/bytedance/sonic"
+	"github.com/hepdevorg/hepos-approvals/client/manifest"
 
 	"github.com/hepdevorg/hep-cli/internal/approvals"
 	"github.com/hepdevorg/hep-cli/internal/cli"
@@ -69,6 +71,9 @@ type approvalsFixture struct {
 	hang atomic.Bool
 	// browser renders `hep approvals capture`'s captures.
 	browser *fakeBrowser
+	// onProof runs on each build proof request, with its number (from 1).
+	onProof func(n int64)
+	proofs  atomic.Int64
 	// hangRevision holds every revision read until the client gives up.
 	hangRevision atomic.Bool
 	// laterView, when set, answers every revision read after the first;
@@ -80,9 +85,19 @@ type approvalsFixture struct {
 
 // artifacts of the fixture bundle: one capture, one mockup file, the diff.
 var fixtureArtifacts = map[string][]byte{
-	"capture": []byte("\x89PNG fixture capture"),
+	"capture": pngBytes(1280, 800, "fixture capture"),
 	"mockup":  []byte("<!doctype html><p>mockup</p>"),
 	"diff":    []byte("diff --git a/web/page.txt b/web/page.txt\n"),
+}
+
+// pngBytes is a PNG prelude (signature and IHDR dimensions) of width and
+// height followed by tag: what the api reads of a PNG.
+func pngBytes(width, height int, tag string) []byte {
+	b := []byte("\x89PNG\r\n\x1a\n\x00\x00\x00\x0dIHDR")
+	b = binary.BigEndian.AppendUint32(b, uint32(width))  //nolint:gosec // G115: test sizes.
+	b = binary.BigEndian.AppendUint32(b, uint32(height)) //nolint:gosec // G115: test sizes.
+
+	return append(b, tag...)
 }
 
 func sum(body []byte) string {
@@ -301,13 +316,37 @@ func (f *approvalsFixture) serve(w http.ResponseWriter, r *http.Request) {
 			return
 		}
 
+		// The api refuses an image/png that is not a PNG of valid dimensions.
+		if _, _, ok := approvals.PNGSize(body); r.Header.Get("Content-Type") == "image/png" && !ok {
+			f.problem(w, http.StatusUnprocessableEntity, "invalid_png", "")
+
+			return
+		}
+
 		f.blobs.Add(1)
 		w.WriteHeader(http.StatusCreated)
 	case r.Method == http.MethodPut && strings.Contains(r.URL.Path, "/revisions/"):
-		if f.blobs.Load() < int64(len(fixtureArtifacts)) {
-			missing := make([]string, 0, len(fixtureArtifacts))
-			for _, body := range fixtureArtifacts {
-				missing = append(missing, `"`+sum(body)+`"`)
+		var submission approvals.Submission
+
+		err := sonic.Unmarshal(body, &submission)
+
+		var m *manifest.Manifest
+		if err == nil {
+			m, err = manifest.Parse(submission.Manifest)
+		}
+
+		if err != nil {
+			f.problem(w, http.StatusUnprocessableEntity, "invalid_manifest", err.Error())
+
+			return
+		}
+
+		// Every artifact is missing until as many uploads as there are
+		// artifacts have arrived.
+		if artifacts := m.Artifacts(); f.blobs.Load() < int64(len(artifacts)) {
+			missing := make([]string, 0, len(artifacts))
+			for _, artifact := range artifacts {
+				missing = append(missing, `"`+strings.TrimPrefix(artifact, manifest.ArtifactPrefix)+`"`)
 			}
 
 			f.reply(w, http.StatusUnprocessableEntity, "application/problem+json",

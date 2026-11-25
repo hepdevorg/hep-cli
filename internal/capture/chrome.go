@@ -4,6 +4,7 @@ import (
 	"context"
 	"errors"
 	"fmt"
+	"net"
 	"net/url"
 	"os"
 	"runtime"
@@ -18,6 +19,7 @@ import (
 	"github.com/chromedp/cdproto/fetch"
 	"github.com/chromedp/cdproto/network"
 	"github.com/chromedp/cdproto/page"
+	cdpruntime "github.com/chromedp/cdproto/runtime"
 	"github.com/chromedp/chromedp"
 )
 
@@ -87,25 +89,58 @@ func FindChrome(explicit string, lookPath func(string) (string, error)) (string,
 type Chrome struct {
 	ctx     context.Context
 	cancel  []context.CancelFunc
+	sink    *sink
 	product string
 }
 
-// unreachableProxy is where Chrome sends every request that is not to a
-// loopback host: nothing listens on port 1, so it fails in every target of
-// the browser (pages, frames, workers, popups), not only where hep watches.
-const unreachableProxy = "http://127.0.0.1:1"
+// sink is the proxy Chrome sends every request that is not to a loopback
+// host: hep's own listener, which closes each connection unanswered, so such
+// a request fails in every target of the browser (pages, frames, workers,
+// popups), not only where hep intercepts.
+type sink struct {
+	listener net.Listener
+	// connections counts the requests it refused.
+	connections atomic.Int64
+}
+
+func newSink(ctx context.Context) (*sink, error) {
+	listener, err := (&net.ListenConfig{}).Listen(ctx, "tcp", "127.0.0.1:0")
+	if err != nil {
+		return nil, err
+	}
+
+	s := &sink{listener: listener}
+
+	go func() {
+		for {
+			conn, err := listener.Accept()
+			if err != nil {
+				return
+			}
+
+			s.connections.Add(1)
+
+			_ = conn.Close() //nolint:errcheck // refusing: nothing to report.
+		}
+	}()
+
+	return s, nil
+}
 
 // browserFlags confine the whole browser, beyond the tab hep intercepts.
-func browserFlags() []chromedp.ExecAllocatorOption {
+func browserFlags(proxy string) []chromedp.ExecAllocatorOption {
 	return []chromedp.ExecAllocatorOption{
 		chromedp.Flag("headless", true),
 		chromedp.Flag("hide-scrollbars", true),
 		chromedp.Flag("mute-audio", true),
 		chromedp.Flag("force-device-scale-factor", "1"),
-		// Only exactly these loopback hosts bypass the unreachable proxy.
-		chromedp.Flag("proxy-server", unreachableProxy),
+		// Only exactly these loopback hosts bypass the refusing proxy.
+		chromedp.Flag("proxy-server", "http://"+proxy),
 		chromedp.Flag("proxy-bypass-list", "<-loopback>;localhost;127.0.0.1;[::1]"),
-		chromedp.Flag("host-resolver-rules", "MAP * ~NOTFOUND, EXCLUDE localhost, EXCLUDE 127.0.0.1, EXCLUDE [::1]"),
+		// localhost is 127.0.0.1 for Chrome, as for the build proof hep reads,
+		// keeping the URL's host for HTTP and TLS; nothing else resolves.
+		chromedp.Flag("host-resolver-rules", "MAP localhost 127.0.0.1, MAP * ~NOTFOUND, EXCLUDE 127.0.0.1, "+
+			"EXCLUDE [::1]"),
 		chromedp.Flag("force-webrtc-ip-handling-policy", "disable_non_proxied_udp"),
 		chromedp.Flag("webrtc-ip-handling-policy", "disable_non_proxied_udp"),
 		// Frames of another loopback origin stay in the tab's process, where
@@ -126,13 +161,18 @@ func Launch(ctx context.Context, path string, env []string) (*Chrome, error) {
 			"as another user", ErrNoChrome)
 	}
 
+	sink, err := newSink(ctx)
+	if err != nil {
+		return nil, err
+	}
+
 	options := append(chromedp.DefaultExecAllocatorOptions[:], chromedp.ExecPath(path), chromedp.NoInheritEnv,
 		chromedp.Env(env...))
-	options = append(options, browserFlags()...)
+	options = append(options, browserFlags(sink.listener.Addr().String())...)
 
 	allocator, cancelAllocator := chromedp.NewExecAllocator(ctx, options...)
 	browserCtx, cancelBrowser := chromedp.NewContext(allocator)
-	c := &Chrome{ctx: browserCtx, cancel: []context.CancelFunc{cancelBrowser, cancelAllocator}}
+	c := &Chrome{ctx: browserCtx, cancel: []context.CancelFunc{cancelBrowser, cancelAllocator}, sink: sink}
 
 	version, err := chromedp.CallBrowser(browserCtx, browser.GetVersion, cdp.Empty{})
 	if err != nil {
@@ -155,13 +195,13 @@ func Launch(ctx context.Context, path string, env []string) (*Chrome, error) {
 // Product names the browser and its version.
 func (c *Chrome) Product() string { return c.product }
 
-// Close stops the browser.
+// Close stops the browser and its refusing proxy.
 func (c *Chrome) Close() error {
 	for _, cancel := range c.cancel {
 		cancel()
 	}
 
-	return nil
+	return c.sink.listener.Close()
 }
 
 // Shoot loads target at viewport in theme in a fresh browser context (no
@@ -367,11 +407,46 @@ const freezeScript = `(() => {
   return true;
 })()`
 
+// freezeFrames runs freezeScript in every frame of the tab (each in an
+// isolated world, which shares the frame's document), as Playwright does.
+func freezeFrames() chromedp.Action[chromedp.Void] {
+	return chromedp.Func(func(ctx context.Context, t *chromedp.Target) error {
+		tree, err := cdp.Call(ctx, t, page.GetFrameTree, cdp.Empty{})
+		if err != nil {
+			return err
+		}
+
+		frames := []*page.FrameTree{tree.FrameTree}
+		for len(frames) > 0 {
+			frame := frames[0]
+			frames = append(frames[1:], frame.ChildFrames...)
+
+			world, err := cdp.Call(ctx, t, page.CreateIsolatedWorld, page.CreateIsolatedWorldParams{
+				FrameID: frame.Frame.ID, WorldName: "hep-capture",
+			})
+			if err != nil {
+				return err
+			}
+
+			if _, err = cdp.Call(ctx, t, cdpruntime.Evaluate, cdpruntime.EvaluateParams{
+				Expression: freezeScript, ContextID: world.ExecutionContextID,
+			}); err != nil {
+				return err
+			}
+		}
+
+		return nil
+	})
+}
+
 // load navigates, checks the document, waits for the page to settle and
 // takes the screenshot of that same document.
 func (s *shot) load(tab context.Context, target *url.URL) ([]byte, error) {
 	loadCtx, cancel := context.WithTimeout(tab, loadTimeout)
 	defer cancel()
+
+	// Exactly one main document commits from here on: target's.
+	documents := s.documents.Load() + 1
 
 	response, err := chromedp.Run(loadCtx, chromedp.NavigateResponse(target.String()))
 	if err != nil {
@@ -387,7 +462,9 @@ func (s *shot) load(tab context.Context, target *url.URL) ([]byte, error) {
 		return nil, fmt.Errorf("%w: unable to load the page: %s", ErrRefused, status)
 	}
 
-	documents := s.documents.Load()
+	if s.documents.Load() != documents {
+		return nil, fmt.Errorf("%w: the page navigated away from %s during the capture", ErrRefused, target.Host)
+	}
 
 	err = s.idle(loadCtx)
 	if refused := s.refusal(); refused != nil {
@@ -402,7 +479,7 @@ func (s *shot) load(tab context.Context, target *url.URL) ([]byte, error) {
 		return nil, fmt.Errorf("%w: the page's fonts or images did not load: %w", ErrRefused, err)
 	}
 
-	if _, err = chromedp.Run(loadCtx, chromedp.Evaluate[bool](freezeScript)); err != nil {
+	if err = chromedp.Do(loadCtx, freezeFrames()); err != nil {
 		return nil, err
 	}
 

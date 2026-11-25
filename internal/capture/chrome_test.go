@@ -344,3 +344,69 @@ func TestLoopback(t *testing.T) {
 		}
 	}
 }
+
+// TestChromeRefusesANavigationAtLoad: a page that replaces itself as soon as
+// it loads is not captured as the target.
+func TestChromeRefusesANavigationAtLoad(t *testing.T) {
+	t.Parallel()
+
+	chrome := launch(t)
+	target := serve(t, func(w http.ResponseWriter, r *http.Request) {
+		if r.URL.Path == "/" {
+			html(t, w, `addEventListener("load", () => location.replace("/elsewhere"));`)
+
+			return
+		}
+
+		html(t, w, "")
+	})
+
+	for range 5 {
+		_, err := chrome.Shoot(t.Context(), target, capture.Viewports[0], "light")
+		if !errors.Is(err, capture.ErrRefused) || !strings.Contains(err.Error(), "navigated away") {
+			t.Fatalf("a page that navigates at load: %v; want a refusal", err)
+		}
+	}
+}
+
+// TestChromeFinishesAnimationsInFrames: a frame's finite animation, of
+// another loopback origin, is captured at its end too.
+func TestChromeFinishesAnimationsInFrames(t *testing.T) {
+	t.Parallel()
+
+	chrome := launch(t)
+	frame := serve(t, func(w http.ResponseWriter, _ *http.Request) {
+		w.Header().Set("Content-Type", "text/html; charset=utf-8")
+
+		_, err := io.WriteString(w, `<!doctype html><style>@keyframes go { from { background: rgb(255, 0, 0); } `+
+			`to { background: rgb(0, 0, 255); } } body { margin: 0; animation: go 60s forwards; }</style><body>`)
+		if err != nil {
+			t.Error(err)
+		}
+	})
+	frame.Host = "localhost:" + frame.Port()
+
+	target := serve(t, func(w http.ResponseWriter, _ *http.Request) {
+		w.Header().Set("Content-Type", "text/html; charset=utf-8")
+
+		_, err := io.WriteString(w, `<!doctype html><style>body { margin: 0; } iframe { border: 0; width: 390px; `+
+			`height: 844px; }</style><iframe src="`+frame.String()+`/"></iframe>`)
+		if err != nil {
+			t.Error(err)
+		}
+	})
+
+	shot, err := chrome.Shoot(t.Context(), target, capture.Viewports[1], "light")
+	if err != nil {
+		t.Fatal(err)
+	}
+
+	img, err := png.Decode(bytes.NewReader(shot))
+	if err != nil {
+		t.Fatal(err)
+	}
+
+	if r, _, b, _ := img.At(100, 100).RGBA(); r != 0 || b != 0xffff {
+		t.Errorf("frame pixel r=%#x b=%#x; want the animation's end (blue)", r, b)
+	}
+}
