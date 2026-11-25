@@ -521,16 +521,18 @@ func writeDecisions(text *strings.Builder, decisions []approvals.Decision) {
 
 // waitReport is what wait prints.
 type waitReport struct {
-	ProposalID string                `json:"proposal_id"`
-	Revision   string                `json:"revision"`
-	Verdict    string                `json:"verdict"`
-	Outcome    string                `json:"outcome"`
-	ConsoleURL string                `json:"console_url"`
-	Decisions  []approvals.Decision  `json:"decisions"`
-	Stale      []approvals.StalePath `json:"stale"`
-	Head       string                `json:"head,omitempty"`
-	Superseded bool                  `json:"superseded"`
-	TimedOut   bool                  `json:"timed_out"`
+	ProposalID string `json:"proposal_id"`
+	Revision   string `json:"revision"`
+	Verdict    string `json:"verdict"`
+	Outcome    string `json:"outcome"`
+	// EvidenceState is the revision's evidence once decided ("intact").
+	EvidenceState string                `json:"evidence_state,omitempty"`
+	ConsoleURL    string                `json:"console_url"`
+	Decisions     []approvals.Decision  `json:"decisions"`
+	Stale         []approvals.StalePath `json:"stale"`
+	Head          string                `json:"head,omitempty"`
+	Superseded    bool                  `json:"superseded"`
+	TimedOut      bool                  `json:"timed_out"`
 }
 
 func approvalsWaitCommand(env *Env, envName *string) *cobra.Command {
@@ -623,9 +625,9 @@ func (r *approvalsRun) decided(ctx context.Context, report *waitReport) error {
 		return apiError(err)
 	}
 
-	report.Decisions = view.Decisions
+	report.Decisions, report.EvidenceState = view.Decisions, view.EvidenceState
 
-	if report.Verdict != approvals.Approved {
+	if report.Verdict != approvals.Approved || view.EvidenceState != approvals.Intact {
 		report.Outcome = outcomeRejected
 
 		return nil
@@ -677,6 +679,8 @@ func waitMessage(report waitReport) string {
 		return "approved, but the capture is stale: covered paths changed since; capture and propose again"
 	case report.Outcome == outcomeApproved:
 		return "approved"
+	case report.Verdict == approvals.Approved:
+		return "approved, but its evidence is " + gateway.Clean(report.EvidenceState, 64)
 	default:
 		return gateway.Clean(strings.ReplaceAll(report.Verdict, "_", " "), 64)
 	}

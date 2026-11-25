@@ -625,6 +625,7 @@ func TestApprovalsWaitExitCodes(t *testing.T) {
 		verdict string
 		comment string
 		stale   bool
+		lost    bool
 		code    exit.Code
 		want    string
 	}{
@@ -639,6 +640,10 @@ func TestApprovalsWaitExitCodes(t *testing.T) {
 		{
 			name: "approved but stale", waits: []string{`{"verdict":"approved"}`}, verdict: "approved", stale: true,
 			code: exit.StaleCapture, want: "web",
+		},
+		{
+			name: "approved but evidence lost", waits: []string{`{"verdict":"approved"}`}, verdict: "approved",
+			lost: true, code: exit.Rejected, want: "evidence is deleted",
 		},
 		{
 			name: "changes requested", waits: []string{`{"verdict":"changes_requested"}`},
@@ -665,7 +670,13 @@ func TestApprovalsWaitExitCodes(t *testing.T) {
 			}
 
 			f.waits = tc.waits
-			f.answers["GET /v1/proposals/"+proposalID+"/revisions/"+revision] = f.revisionView(tc.verdict, tc.comment)
+
+			view := f.revisionView(tc.verdict, tc.comment)
+			if tc.lost {
+				view = strings.Replace(view, `"evidence_state":"intact"`, `"evidence_state":"deleted"`, 1)
+			}
+
+			f.answers["GET /v1/proposals/"+proposalID+"/revisions/"+revision] = view
 
 			if tc.stale {
 				f.change()
