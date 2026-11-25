@@ -37,20 +37,46 @@ var hepm = mcpProduct{
 	console:  func(profile gateway.Profile) string { return profile.HepmConsole },
 }
 
-// newRun is a run that stores and reads this product's own key
-// (`<id>-<env>`): hepos keys are per product.
+// newRun is a run that stores and reads this product's own key.
 func (p mcpProduct) newRun(env *Env, cmd *cobra.Command, envName string) (*gatewayRun, error) {
+	return newProductRun(env, cmd, envName, p.id, p.name, p.console)
+}
+
+// newProductRun is a run that stores and reads product id's own key
+// (`<id>-<env>`): hepos keys are per product. console is where its keys are
+// made.
+func newProductRun(
+	env *Env,
+	cmd *cobra.Command,
+	envName, id, name string,
+	console func(gateway.Profile) string,
+) (*gatewayRun, error) {
 	run, err := newGatewayRun(env, cmd, envName)
 	if err != nil {
 		return nil, err
 	}
 
 	run.key = productKey{
-		credential: p.id + "-" + run.profile.Name, label: p.name, where: p.console(run.profile),
-		install: "hep install " + p.id,
+		credential: id + "-" + run.profile.Name, label: name, where: console(run.profile),
+		install: "hep install " + id,
 	}
 
 	return run, nil
+}
+
+// keyStatus is where the run's key is stored: keyring, file, missing or
+// unavailable.
+func (r *gatewayRun) keyStatus() string {
+	_, location, err := r.service.Store.Load(r.key.credential)
+
+	switch {
+	case err == nil:
+		return string(location)
+	case errors.Is(err, credentials.ErrNotFound):
+		return "missing"
+	default:
+		return "unavailable"
+	}
 }
 
 // mcpProducts are the --server values.
@@ -714,18 +740,7 @@ func (p mcpProduct) status(ctx context.Context, env *Env, cmd *cobra.Command, en
 
 	report := &mcpStatusReport{
 		Env: run.profile.Name, Server: gateway.ServerFor(run.profile, p.id).Name, Endpoint: p.endpoint(run.profile),
-		Installs: []mcpStatusEntry{},
-	}
-
-	_, location, err := run.service.Store.Load(run.key.credential)
-
-	switch {
-	case err == nil:
-		report.Key = string(location)
-	case errors.Is(err, credentials.ErrNotFound):
-		report.Key = "missing"
-	default:
-		report.Key = "unavailable"
+		Installs: []mcpStatusEntry{}, Key: run.keyStatus(),
 	}
 
 	found := map[string]gateway.Detected{}

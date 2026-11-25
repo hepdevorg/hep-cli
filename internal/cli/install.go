@@ -25,7 +25,10 @@ type product struct {
 	// `hep uninstall <id>`.
 	installCommand   func(env *Env) *cobra.Command
 	uninstallCommand func(env *Env) *cobra.Command
-	id, name, about  string
+	// cannotPick, when set, reports that the product would skip this run
+	// for want of picks, so --key-stdin reads no key line for it.
+	cannotPick      func(env *Env, flags installFlags) bool
+	id, name, about string
 }
 
 // products lists what `hep install` offers, in picker order.
@@ -50,7 +53,7 @@ func products() []product {
 		},
 		installCommand:   gatewayInstallCommand,
 		uninstallCommand: gatewayUninstallCommand,
-	}, hepm.product()}
+	}, hepm.product(), registryProduct()}
 }
 
 func productIDs() string {
@@ -131,11 +134,16 @@ func runInstallProducts(ctx context.Context, env *Env, cmd *cobra.Command, flags
 
 	// With --key-stdin every product's key line is read and checked before
 	// any product runs, so a product that fails early can never leave its
-	// line for the next one to store.
+	// line for the next one to store. A product that will skip for want of
+	// picks has no line.
 	keys := make([][]byte, len(chosen))
 
 	if flags.keyStdin {
 		for i, p := range chosen {
+			if p.cannotPick != nil && p.cannotPick(env, flags) {
+				continue
+			}
+
 			key, err := readKeyLine(env, p.name)
 			if err != nil {
 				return err

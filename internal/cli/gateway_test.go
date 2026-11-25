@@ -28,6 +28,7 @@ import (
 	"github.com/hepdevorg/hep-cli/internal/credentials"
 	"github.com/hepdevorg/hep-cli/internal/exit"
 	"github.com/hepdevorg/hep-cli/internal/gateway"
+	"github.com/hepdevorg/hep-cli/internal/registry"
 )
 
 const (
@@ -106,6 +107,12 @@ type fixture struct {
 	deleteFails bool
 	// hepm replaces hepos MCP Gateway's origin when set.
 	hepm string
+	// registryURL replaces hepos Registry's API and git origins when set,
+	// agnthub the pinned agnthub release, and skillsTree the pinned skills
+	// CLI's tree hash.
+	registryURL string
+	agnthub     *registry.Pin
+	skillsTree  string
 }
 
 const modelList = `{"data":[
@@ -270,13 +277,19 @@ func (f *fixture) run(stdin string, args ...string) (stdout, stderr string, code
 					profile.Hepm = f.hepm
 				}
 
+				if f.registryURL != "" {
+					profile.Registry, profile.RegistryGit = f.registryURL, f.registryURL+"/git"
+				}
+
 				return profile, err
 			},
-			Run:      f.runHarness,
-			HTTP:     f.gateway.Client(),
-			Now:      f.now,
-			Sleep:    func(ctx context.Context, _ time.Duration) error { return ctx.Err() },
-			Hostname: func() (string, error) { return "devbox", nil },
+			Run:        f.runHarness,
+			Agnthub:    f.agnthub,
+			SkillsTree: f.skillsTree,
+			HTTP:       f.gateway.Client(),
+			Now:        f.now,
+			Sleep:      func(ctx context.Context, _ time.Duration) error { return ctx.Err() },
+			Hostname:   func() (string, error) { return "devbox", nil },
 		},
 	}
 	code = cli.Execute(context.Background(), env, args)

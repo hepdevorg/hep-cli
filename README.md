@@ -14,7 +14,7 @@ This is not the CLI of the archived `hepdevorg/hep` proof of concept.
 | Command | What it does |
 |---|---|
 | `hep version [--json]`, `hep --version` | The version, commit and platform of this build |
-| `hep install [product]` | Set up hepos products in your harnesses: without a product, pick them (in a terminal; `--yes` takes every one), then show what is installed. Products: `gateway` (omp, Claude Code, Codex, OpenCode and Pi; `--auth login\|key`, login by default), `hepm` |
+| `hep install [product]` | Set up hepos products in your harnesses: without a product, pick them (in a terminal; `--yes` takes every one but the Registry, which needs picks), then show what is installed. Products: `gateway` (omp, Claude Code, Codex, OpenCode and Pi; `--auth login\|key`, login by default), `hepm`, `registry` |
 | `hep status [--env]` | What hep installed, per product and harness: each harness's version, its sign-in or key, the Gateway's `/v1/models` check, and drift (`--json`: one document keyed by product) |
 | `hep uninstall <product>` | Remove a product and restore what was there before (`hep uninstall gateway --logout` also signs out where possible; `hep uninstall hepm --logout` also deletes hepm's key) |
 | `hep gateway login`, `hep gateway logout` | Sign hep in to hepos (device code) for Claude Code and Codex before 0.166; sign it out |
@@ -43,7 +43,8 @@ hep status --env qa
 product whose changes you decline is skipped and the others go on. With `--json`, name one
 product. Each product has its own key; `--key-stdin` reads one key per line from a pipe (never a
 terminal: there, leave it out and paste each key at the no-echo prompt), one for each picked
-product in picker order, all read and checked before any product runs.
+product in picker order except the Registry (without a terminal `hep install` skips it; use
+`hep install registry --agent ... --key-stdin`), all read and checked before any product runs.
 
 ### hepos MCP Gateway (hepm)
 
@@ -79,6 +80,113 @@ before the file is replaced), so neither overwrites the other's change; when Cla
 that lock for 10 s, or the lock changes under hep, hep gives up without writing. A lock nobody
 has refreshed for 10 s is never broken: hep stops and asks you to quit Claude Code and remove the
 empty `.claude.json.lock` directory.
+
+### hepos Registry (registry)
+
+```sh
+hep install registry --env qa --agent trend-analyst --harness claude-code,omp --yes --key-stdin < key.txt
+hep install registry --env qa --skill xlsx --harness claude-code,pi --yes
+hep install registry --env qa             # in a terminal: pick agents, skills and harnesses
+hep uninstall registry --env qa [--harness pi]
+```
+
+The Registry (`https://api.registry.qa.hep.dev` on QA) lists the agents and skills your
+workspace approved; its git origin (`https://git.registry.qa.hep.dev`) serves their sources at
+the approved commits. `hep install registry` lists them (`GET /v1/agents` and `/v1/skills`, every
+page, each at its newest approved version: the latest, else the detail's `current` when that is
+approved) and installs the ones you pick (the picker shows each as `host/owner/repo:name`), or
+name with `--agent` and `--skill`; a name several sources have must be qualified by its
+repository's exact path, `github.com/owner/repo:name` (or `owner/repo:name`). With `--yes` or
+without a terminal you must name them (hep never installs the whole catalogue, and `hep install
+--yes` skips the Registry). Each goes into the picked harnesses its tool supports, and every
+harness hep already installed it into (an upgrade moves them together), in user scope, pinned to
+the approved commit and fetched from the Registry:
+
+| Kind | Tool | Harnesses | Runs |
+|---|---|---|---|
+| Agent | agnthub 0.11.0 | omp, Claude Code, Codex, OpenCode | `agnthub add <git origin>/github.com/<owner>/<repo>.git#<commit> --agent <name> --harness <h>… --global --yes` |
+| Skill | skills 1.9.0 | Claude Code, Codex, OpenCode, Pi | `skills add <git origin>/github.com/<owner>/<repo>.git#<commit> --skill <name> --agent <h>… --global --yes` |
+
+hep installs both tools under `$XDG_DATA_HOME/hep/tools` (default `~/.local/share/hep/tools`);
+every directory from a tool up to `/`, and every file of the skills CLI, must be yours (or
+root's) and not writable by others. agnthub's release archive for your platform is downloaded
+from GitHub and installed only when its SHA-256 and the SHA-256 of the binary in it are the ones
+compiled into hep, and run only while the binary still has that hash. The skills CLI is
+installed with `npm ci --ignore-scripts` from the lockfile embedded in hep and run only while its
+`node_modules` (symlinks resolved inside it) has the tree hash compiled into hep; otherwise npm
+installs it again. It needs npm and Node.js at its `engines.node` (>=22.20.0, read from that
+lockfile), which hep checks before it changes anything. hep sets every field of agnthub's skill
+installer (`skillInstaller` in `$XDG_CONFIG_HOME/agnthub/config.yaml`) to its own
+`$XDG_DATA_HOME/hep/tools/skill-installer`, a script that runs the pinned skills CLI beside it
+(`args`, `projectArgs` and `globalArgs` as agnthub's default runs skills.sh, with no path agnthub
+could read a placeholder in) only for a source at the Registry's git origin, checked as agnthub
+installs each skill an agent requires, whatever agnthub resolved since it planned; the file is
+backed up and restored like every file hep edits.
+
+The Registry has its own key, stored as `registry-<env>` (make one at
+https://app.registry.qa.hep.dev on QA). The tools get it only in their environment, as git's
+`http.<git origin>/.extraHeader`. Their git reads only hep's settings (`GIT_CONFIG_GLOBAL=/dev/null`,
+`GIT_CONFIG_NOSYSTEM=1`, your `GIT_CONFIG_*` and `GIT_CONFIG_PARAMETERS` replaced), fetches only
+over https (`GIT_ALLOW_PROTOCOL=https`), and every https, http, git, ssh and file URL from the
+Registry (`url.<git origin>/.insteadOf`, with the Registry's own URLs kept), with no SSH
+(`GIT_SSH_COMMAND=false`), no active submodule, credential helper, askpass, prompt or redirect;
+`SKILLS_DOWNLOAD_URL=<git origin>/skills-sh`, `DO_NOT_TRACK=1` and `DISABLE_TELEMETRY=1`. The key
+is never an argument or in a file.
+
+hep installs only where it can prove it owns what is there. Before anything changes it refuses a
+name the tools' locks (`~/.config/agnthub/global-lock.json`, the skills CLI's
+`.skill-lock.json`) have from another source or from an install outside hep, an existing skill
+copy (`~/.agents/skills/<name>`) or Claude Code skill hep did not place (or that changed since),
+two picks with one destination, whatever agnthub's own plan (`agnthub add --diff --json`)
+refuses or would change without hep's receipt, and an agent whose plan requires an agent or skill
+from anywhere but a URL at the Registry's git origin. For a skill that is the source agnthub
+hands its skill installer (the `{source}` in your installer's arguments, which the pinned skills
+CLI gets too), never an argument of the installer's own; an installer whose command does not show
+it is refused. A dependency named as a GitHub or GitLab
+shorthand (`owner/repo`) is refused: the skills CLI resolves those through GitHub's API,
+`raw.githubusercontent.com` and skills.sh as well as git, past the Registry, so the agent's
+publisher must name its dependencies by their Registry URL. It records a receipt of each
+placement, with where the tool places it, as pending before its tool runs, and as installed only
+once the tool's lock names the
+Registry source and commit and the file is there with the digest agnthub recorded (an agent) or
+is the skill's copy, whose tree hash hep records, or Claude Code's link to it (for Claude Code
+alone the skills CLI copies the skill straight into `~/.claude/skills/<name>`, whose tree hash
+hep records instead; with `~/.claude/skills` linked to `~/.agents/skills` that is the shared copy,
+which a harness added later takes over once hep verified the shared copy); the skill's copy has its
+own receipt. A placement already verified at the commit a run installs keeps its receipt while
+the run's tool runs; a pending receipt keeps the one verified at an earlier commit, which stands
+again while the tool's lock still has that commit (the run stopped before its tool changed it),
+and one an upgrade did not verify keeps its receipt at the earlier commit. A pending skill
+records the tree hep had verified for the skill at that commit when the run began, if any. It
+records the agents and skills
+agnthub newly installed for an agent as dependencies, also after a failed run. Anything new in
+the tools' locks that did not come from the Registry fails the install and is removed.
+`hep status` lists the receipts. Running the install again takes up a run hep stopped: what a
+pending receipt's run shows it placed (the tool's lock records the entry at that commit with
+what is there) is hep's, and so is what an earlier verified receipt records while the tool's lock
+still has its commit. What the skills CLI left before its lock named it hep cannot tell from
+yours: install and uninstall report the path, which you remove (if you did not put it there)
+before running the install again.
+
+`hep uninstall registry` removes an agent with `agnthub remove … -- <key>` (its source and name),
+while agnthub's lock still has it at the commit hep installed and each file has the digest hep
+recorded. It removes a skill itself, never through `skills remove`, while the skills CLI's lock
+has it at a commit hep recorded for it: Claude Code's link to the
+copy (or a copy with the tree hash hep recorded, or, from a run that stopped before hep verified
+it, what the run shows it placed: the lock names it at that run's commit and it links to the copy,
+has the tree its receipt records, or, when the run began with none, the lock entry is the run's
+own); Codex, OpenCode and Pi read the copy, which goes, with its lock entry, once
+none of hep's harnesses uses it, while it has the tree hash hep recorded (from a stopped run, what
+the run shows it placed), the skills CLI's lock has it from the Registry at that commit, and
+Claude Code does not link to it; its receipt stays until its lock entry is gone. It then runs
+`agnthub remove --clean-dependencies -- <names>` for the outstanding dependency
+receipts (agnthub keeps the ones it reused, another agent requires or you changed). Whatever was
+not removed keeps its receipt and is reported (exit 6); once nothing is left, hep restores
+agnthub's configuration. A skill hep installed for Claude Code alone has no shared copy; hep
+removes its lock entry with Claude Code's copy. A skill agnthub installed as a dependency keeps
+its entry in the skills CLI's `.skill-lock.json` after `agnthub remove --clean-dependencies`
+removes its files: that file is the skills CLI's and hep leaves it, and a later install of the
+skill replaces the entry.
 
 ### Exit codes
 

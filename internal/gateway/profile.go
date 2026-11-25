@@ -28,28 +28,42 @@ type Profile struct {
 	Hepm string
 	// HepmConsole is hepm's console origin, where its keys are made.
 	HepmConsole string
+	// Registry is hepos Registry's API origin (approved agents and skills).
+	Registry string
+	// RegistryGit is the Registry's git origin, which serves approved
+	// sources: <RegistryGit>/<host>/<owner>/<repo>.git.
+	RegistryGit string
+	// RegistryConsole is the Registry's console origin, where its keys are
+	// made.
+	RegistryConsole string
 }
 
 var profiles = map[string]Profile{
 	"qa": {
-		Name:        "qa",
-		Provider:    "hep-qa",
-		Display:     "hepos Gateway (QA)",
-		Gateway:     "https://gw.llm.qa.hep.dev",
-		Issuer:      "https://id.qa.hep.dev",
-		Console:     "https://app.llm.qa.hep.dev",
-		Hepm:        "https://gw.mcp.qa.hep.dev",
-		HepmConsole: "https://app.mcp.qa.hep.dev",
+		Name:            "qa",
+		Provider:        "hep-qa",
+		Display:         "hepos Gateway (QA)",
+		Gateway:         "https://gw.llm.qa.hep.dev",
+		Issuer:          "https://id.qa.hep.dev",
+		Console:         "https://app.llm.qa.hep.dev",
+		Hepm:            "https://gw.mcp.qa.hep.dev",
+		HepmConsole:     "https://app.mcp.qa.hep.dev",
+		Registry:        "https://api.registry.qa.hep.dev",
+		RegistryGit:     "https://git.registry.qa.hep.dev",
+		RegistryConsole: "https://app.registry.qa.hep.dev",
 	},
 	"prod": {
-		Name:        "prod",
-		Provider:    "hep",
-		Display:     "hepos Gateway",
-		Gateway:     "https://gw.llm.hep.dev",
-		Issuer:      "https://id.hep.dev",
-		Console:     "https://app.llm.hep.dev",
-		Hepm:        "https://gw.mcp.hep.dev",
-		HepmConsole: "https://app.mcp.hep.dev",
+		Name:            "prod",
+		Provider:        "hep",
+		Display:         "hepos Gateway",
+		Gateway:         "https://gw.llm.hep.dev",
+		Issuer:          "https://id.hep.dev",
+		Console:         "https://app.llm.hep.dev",
+		Hepm:            "https://gw.mcp.hep.dev",
+		HepmConsole:     "https://app.mcp.hep.dev",
+		Registry:        "https://api.registry.hep.dev",
+		RegistryGit:     "https://git.registry.hep.dev",
+		RegistryConsole: "https://app.registry.hep.dev",
 	},
 }
 
