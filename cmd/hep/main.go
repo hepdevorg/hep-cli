@@ -22,6 +22,11 @@ import (
 // pipe, where it never sees the cancellation).
 const interruptGrace = 2 * time.Second
 
+// holdLimit bounds how long an interrupted hep waits for a Hold (storing a
+// refresh token the issuer already rotated: twice the gateway's 10-second
+// token-path bound) before it exits anyway.
+var holdLimit = 20 * time.Second
+
 func main() {
 	ctx, stop := withSignals(context.Background(), os.Exit, interruptGrace)
 	env := &cli.Env{
@@ -56,7 +61,10 @@ func readSecret(prompt string) ([]byte, error) {
 
 // withSignals returns a context cancelled by the first SIGINT or SIGTERM.
 // If the command has not returned grace later, or on a second signal, it
-// calls exitProcess with the interrupted exit code.
+// calls exitProcess with the interrupted exit code. While a section holds
+// off the exit (exit.Hold: storing a refresh token the issuer already
+// rotated), it waits past grace for it, up to holdLimit after the signal;
+// a second signal still exits at once.
 func withSignals(
 	parent context.Context,
 	exitProcess func(int),
@@ -77,12 +85,18 @@ func withSignals(
 
 		cancel()
 
+		limit := time.NewTimer(holdLimit)
+		defer limit.Stop()
+
 		timer := time.NewTimer(grace)
 		defer timer.Stop()
 
 		select {
 		case <-signals:
 		case <-timer.C:
+			if finished := waitForHold(signals, done, limit.C); finished {
+				return
+			}
 		case <-done:
 			return
 		}
@@ -103,6 +117,27 @@ func withSignals(
 		close(done)
 		cancel()
 	}
+}
+
+// waitForHold returns once no exit.Hold is in progress, on a second signal,
+// or when limit fires; finished is whether the command ended meanwhile.
+func waitForHold(signals <-chan os.Signal, done <-chan struct{}, limit <-chan time.Time) (finished bool) {
+	poll := time.NewTicker(20 * time.Millisecond)
+	defer poll.Stop()
+
+	for exit.Held() {
+		select {
+		case <-signals:
+			return false
+		case <-limit:
+			return false
+		case <-done:
+			return true
+		case <-poll.C:
+		}
+	}
+
+	return false
 }
 
 // isTerminal reports whether stream is an open file attached to a terminal.

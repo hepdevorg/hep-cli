@@ -14,10 +14,11 @@ This is not the CLI of the archived `hepdevorg/hep` proof of concept.
 | Command | What it does |
 |---|---|
 | `hep version [--json]`, `hep --version` | The version, commit and platform of this build |
-| `hep gateway install` | Configure omp, Claude Code, Codex, OpenCode and Pi to use hepos Gateway |
-| `hep gateway status` | Each installed harness, its version, and whether the key works |
-| `hep gateway uninstall [--logout]` | Remove hepos Gateway and restore what was there before |
-| `hep gateway token --harness <id>` | Print the key for a harness's helper (refuses a terminal) |
+| `hep gateway install [--auth login\|key]` | Configure omp, Claude Code, Codex, OpenCode and Pi to use hepos Gateway (login mode by default) |
+| `hep gateway login`, `hep gateway logout` | Sign hep in to hepos (device code) for Claude Code and Codex before 0.166; sign it out |
+| `hep gateway status` | Each installed harness, its version, its sign-in or key, a `/v1/models` check, and drift |
+| `hep gateway uninstall [--logout]` | Remove hepos Gateway, restore what was there before, and sign out where possible |
+| `hep gateway token --harness <id> --auth login\|key` | Print an access token (login) or the key (key) for a harness's helper; the configuration names which (refuses a terminal) |
 
 Every command accepts `--json` for one machine-readable JSON document on stdout; help stays
 text.
@@ -46,11 +47,53 @@ the service `hep`. Without one (for example WSL or a headless server), pass
 `~/.config/hep/credentials` (mode 0700). Secrets are never read from arguments or printed to a
 terminal.
 
+### hepos Gateway (login mode, the default)
+
+```sh
+hep gateway install --env qa                       # pick harnesses
+hep gateway install --env qa --harness omp,pi,opencode,codex,claude-code --yes
+hep gateway login --env qa                         # hep's own sign-in (Claude Code, Codex < 0.166)
+```
+
+Each harness signs in to hepos itself; no key and no token is written to any configuration
+file:
+
+- omp and Pi get the hepos extension in `<agent dir>/extensions/hepos-gateway-<provider>/`
+  (`index.ts`, `gateway.ts`, `profile.json`); sign in inside the harness with
+  `/login hep-qa`. OpenCode gets the plugin in
+  `${OPENCODE_CONFIG_DIR:-~/.config/opencode}/plugins/hepos-gateway-<provider>/`; sign in with
+  `/connect`. The extensions report their sign-in (no tokens) to
+  `~/.config/hep/gateway/sessions/<harness>-<env>-<hash of the extension dir>.json`, which `hep gateway status`
+  shows as "last reported by the extension".
+- Codex 0.166 and later sign in natively (`gateway_oauth`, client `hepg-codex`, browser sign-in
+  on loopback port 43127). Codex 0.164–0.165 run `hep gateway token` (`auth.command`) on hep's
+  sign-in. The install output names the variant. Both read the model list from
+  `<gateway>/v1/codex/models` (`model_catalog_url`) and start on its first model; a
+  `model_catalog_json` in `config.toml` or the profile would hide that catalog, so login mode
+  refuses it. Without an OS credential store, `--allow-file-storage` also lets Codex 0.167 and
+  later keep its sign-in in `$CODEX_HOME/secrets/gateway_oauth.json` (mode 0600); hep refuses
+  Codex 0.166 there (upgrade it, or use `--auth key`). An old hep's Codex profile keeps its `model`.
+- Claude Code gets the same settings as in key mode; its helper `hep gateway token` prints a
+  short-lived access token from hep's sign-in, refreshed when 11 minutes or less remain (the
+  10 minutes Claude Code and Codex keep it, plus one).
+
+Installing Claude Code (or Codex before 0.166) without hep's sign-in runs `hep gateway login` in
+a terminal, and otherwise installs and says to run it. hep keeps its sign-in in the credential
+store as `gateway-<env>-session` (refresh token, cached access token, who and which workspace).
+`hep gateway logout` revokes it at the issuer and deletes it. `hep gateway uninstall --logout`
+also signs hep out once no remaining install uses its sign-in; revokes Pi's hepos sign-in at the
+issuer and removes it with `pi auth logout <provider>` (a revoke the issuer does not confirm
+keeps Pi installed, to retry); removes every stored OpenCode account of the integration with
+`opencode auth logout` while the plugin is still installed (those tokens stay valid at
+hepaccount until they expire, or end them in the account console); and names what is left:
+`/logout hep-qa` inside omp, and Codex's own store, which Codex has no command to clear.
+Re-installing in the other `--auth` mode removes the first mode's values.
+
 ### hepos Gateway (key mode)
 
 ```sh
-hep gateway install --env qa        # pick harnesses; prompts for the key without echo
-hep gateway install --env qa --harness omp,claude-code,codex,pi --yes --key-stdin < key.txt
+hep gateway install --env qa --auth key        # pick harnesses; prompts for the key without echo
+hep gateway install --env qa --auth key --harness omp,claude-code,codex,pi --yes --key-stdin < key.txt
 ```
 
 The key (`hep-v1-…`, from the console) goes into the credential store; each harness config

@@ -14,6 +14,7 @@ import (
 	"slices"
 	"strconv"
 	"strings"
+	"time"
 
 	"github.com/spf13/cobra"
 
@@ -24,11 +25,17 @@ import (
 
 // GatewayHooks replaces hepos Gateway dependencies in tests.
 type GatewayHooks struct {
-	// Profile replaces the compiled-in environments (a local test gateway).
+	// Profile replaces the compiled-in environments (a local test gateway
+	// and issuer).
 	Profile func(name string) (gateway.Profile, error)
-	// Run replaces running harness binaries for version detection.
+	// Run replaces running harness binaries.
 	Run  gateway.Runner
 	HTTP *http.Client
+	// Now, Sleep and Hostname replace the clock, the wait between device
+	// sign-in polls, and the device name.
+	Now      func() time.Time
+	Sleep    func(ctx context.Context, d time.Duration) error
+	Hostname func() (string, error)
 }
 
 // maxKey bounds a key read from stdin or the prompt.
@@ -48,6 +55,8 @@ func gatewayCommand(env *Env) *cobra.Command {
 		gatewayUninstallCommand(env),
 		gatewayStatusCommand(env),
 		gatewayTokenCommand(env),
+		gatewayLoginCommand(env),
+		gatewayLogoutCommand(env),
 	)
 
 	return command
@@ -90,13 +99,25 @@ func newGatewayRun(env *Env, cmd *cobra.Command, envName string) (*gatewayRun, e
 		return nil, err
 	}
 
-	if env.Gateway != nil {
-		if env.Gateway.Run != nil {
-			service.Run = env.Gateway.Run
+	if hooks := env.Gateway; hooks != nil {
+		if hooks.Run != nil {
+			service.Run = hooks.Run
 		}
 
-		if env.Gateway.HTTP != nil {
-			service.HTTP = env.Gateway.HTTP
+		if hooks.HTTP != nil {
+			service.HTTP = hooks.HTTP
+		}
+
+		if hooks.Now != nil {
+			service.Now = hooks.Now
+		}
+
+		if hooks.Sleep != nil {
+			service.Sleep = hooks.Sleep
+		}
+
+		if hooks.Hostname != nil {
+			service.Hostname = hooks.Hostname
 		}
 	}
 
@@ -141,10 +162,13 @@ func gatewayInstallCommand(env *Env) *cobra.Command {
 	command := &cobra.Command{
 		Use:   "install",
 		Short: "Install hepos Gateway as a provider in the harnesses you pick",
-		Long: "Writes each picked harness's provider configuration for hepos Gateway. Key mode stores your " +
-			"hep-v1- key in the OS credential store; harnesses read it through `hep gateway token`, so no " +
-			"configuration file holds it (OpenCode, which cannot run a helper, reads a private mode-0600 file " +
-			"and needs --opencode-key-file). " +
+		Long: "Writes each picked harness's provider configuration for hepos Gateway. Login mode (the " +
+			"default) installs the hepos extension into omp and Pi and the plugin into OpenCode, which sign in " +
+			"with /login or /connect; Codex 0.166 and later sign in natively; Claude Code (and older Codex) use " +
+			"`hep gateway token` with hep's own sign-in (`hep gateway login`). Key mode stores your hep-v1- key " +
+			"in the OS credential store; harnesses read it through `hep gateway token`, so no configuration file " +
+			"holds it (OpenCode, which cannot run a helper, reads a private mode-0600 file and needs " +
+			"--opencode-key-file). " +
 			"Existing files are backed up before the first change; re-running changes only what differs.",
 		RunE: func(cmd *cobra.Command, _ []string) error { return runInstall(cmd.Context(), env, cmd, flags) },
 	}
@@ -153,7 +177,8 @@ func gatewayInstallCommand(env *Env) *cobra.Command {
 	f.StringVar(&flags.envName, "env", gateway.DefaultEnv, "hepos environment: qa or prod")
 	f.StringSliceVar(&flags.harnesses, "harness", nil,
 		"Harnesses to install (omp, claude-code, codex, opencode, pi); default: pick interactively")
-	f.StringVar(&flags.auth, "auth", gateway.AuthKey, "How harnesses authenticate: key (login arrives with hepg#331)")
+	f.StringVar(&flags.auth, "auth", gateway.AuthLogin,
+		"How harnesses authenticate: login (each signs in to hepos) or key (a hep-v1- key)")
 	f.StringVar(&flags.scope, "scope", gateway.ScopeUser,
 		"Claude Code settings scope: user (~/.claude) or project (.claude/settings.local.json here)")
 	f.BoolVar(&flags.makeDefault, "make-default", false,
@@ -168,7 +193,8 @@ func gatewayInstallCommand(env *Env) *cobra.Command {
 	f.BoolVar(&flags.force, "force", false, "Overwrite managed values you changed since hep wrote them")
 	f.BoolVar(&flags.keyStdin, "key-stdin", false, "Read the hep-v1- key from stdin")
 	f.BoolVar(&flags.allowFile, "allow-file-storage", false,
-		"Without an OS credential store, keep the key in a private mode-0600 file")
+		"Without an OS credential store, keep the key or hep's sign-in (and Codex's own) in a private "+
+			"mode-0600 file")
 	f.BoolVar(&flags.openCodeKeyFile, "opencode-key-file", false,
 		"Let OpenCode, which cannot run a key helper, read the key from a plaintext mode-0600 file "+
 			"(required whenever hep writes that file)")
@@ -185,9 +211,8 @@ func runInstall(ctx context.Context, env *Env, cmd *cobra.Command, flags install
 		return exit.New(exit.Usage, "--scope must be user or project")
 	}
 
-	if flags.auth == gateway.AuthLogin {
-		return exit.New(exit.Blocked, "login mode needs harness sign-in on hepos Gateway (hepg#331, accounts#87), "+
-			"which is not available yet; use --auth key")
+	if flags.auth != gateway.AuthKey && (flags.keyStdin || flags.openCodeKeyFile) {
+		return exit.New(exit.Usage, "--key-stdin and --opencode-key-file need --auth key")
 	}
 
 	run, err := newGatewayRun(env, cmd, flags.envName)
@@ -204,6 +229,10 @@ func runInstall(ctx context.Context, env *Env, cmd *cobra.Command, flags install
 	selected, detected, err := run.selectHarnesses(ctx, flags)
 	if err != nil {
 		return err
+	}
+
+	if flags.auth == gateway.AuthLogin {
+		return run.installLogin(ctx, selected, flags)
 	}
 
 	// A pasted key is read before the lock: a prompt must not hold it.
@@ -303,8 +332,8 @@ func runInstall(ctx context.Context, env *Env, cmd *cobra.Command, flags install
 }
 
 // selectHarnesses resolves --harness, or asks, or (with --yes) takes every
-// supported harness on PATH (OpenCode only with --opencode-key-file). It
-// also returns every detected harness.
+// supported harness on PATH (OpenCode in key mode only with
+// --opencode-key-file). It also returns every detected harness.
 func (r *gatewayRun) selectHarnesses(
 	ctx context.Context,
 	flags installFlags,
@@ -348,7 +377,7 @@ func (r *gatewayRun) selectHarnesses(
 			"or run in a terminal to pick them")
 	default:
 		for _, d := range detected {
-			if d.Supports(flags.auth) && (d.ID != openCode || flags.openCodeKeyFile) {
+			if d.Supports(flags.auth) && (d.ID != openCode || flags.openCodeAllowed()) {
 				selected = append(selected, d)
 			}
 		}
@@ -395,7 +424,8 @@ func (r *gatewayRun) refreshOpenCode(
 	}
 
 	for _, install := range installs {
-		if install.Harness != openCode || !gateway.OpenCodeKeyStale(install, r.credentialsDir(), r.profile, key) {
+		if install.Harness != openCode || install.Auth != gateway.AuthKey ||
+			!gateway.OpenCodeKeyStale(install, r.credentialsDir(), r.profile, key) {
 			continue
 		}
 
@@ -415,13 +445,20 @@ func (r *gatewayRun) credentialsDir() string { return filepath.Join(r.service.Di
 var errOpenCodeOptIn = exit.New(exit.Usage, "OpenCode cannot run a key helper, so hep keeps its key in a "+
 	"plaintext mode-0600 file; pass --opencode-key-file to accept that, or leave OpenCode out")
 
-// requireKeyFileOptIn refuses a selection with OpenCode without the opt-in.
+// requireKeyFileOptIn refuses a key-mode selection with OpenCode without
+// the opt-in.
 func requireKeyFileOptIn(selected []gateway.Detected, flags installFlags) error {
-	if !flags.openCodeKeyFile && containsDetected(selected, openCode) {
+	if !flags.openCodeAllowed() && containsDetected(selected, openCode) {
 		return errOpenCodeOptIn
 	}
 
 	return nil
+}
+
+// openCodeAllowed: OpenCode needs no key file in login mode, and in key mode
+// only with --opencode-key-file.
+func (flags installFlags) openCodeAllowed() bool {
+	return flags.auth == gateway.AuthLogin || flags.openCodeKeyFile
 }
 
 func supported(d gateway.Detected, auth string) error {
@@ -438,8 +475,8 @@ func supported(d gateway.Detected, auth string) error {
 	return nil
 }
 
-// pick is the interactive multi-select. OpenCode starts unticked, and cannot
-// be ticked, without --opencode-key-file.
+// pick is the interactive multi-select. In key mode OpenCode starts
+// unticked, and cannot be ticked, without --opencode-key-file.
 func (r *gatewayRun) pick(
 	detected []gateway.Detected,
 	installed []*gateway.Install,
@@ -447,7 +484,7 @@ func (r *gatewayRun) pick(
 ) ([]gateway.Detected, error) {
 	ticked := make([]bool, len(detected))
 	for i, d := range detected {
-		ticked[i] = d.Supports(flags.auth) && (d.ID != openCode || flags.openCodeKeyFile)
+		ticked[i] = d.Supports(flags.auth) && (d.ID != openCode || flags.openCodeAllowed())
 	}
 
 	state := map[string]string{}
@@ -470,7 +507,7 @@ func (r *gatewayRun) pick(
 		fmt.Fprintf(w, "Connect these harnesses to %s (%s):\n", r.profile.Display, r.profile.Provider)
 
 		for i, d := range detected {
-			fmt.Fprintf(w, "  %d. %s\n", i+1, pickLine(d, ticked[i], state[d.ID], flags.auth))
+			fmt.Fprintf(w, "  %d. %s\n", i+1, r.pickLine(d, ticked[i], state[d.ID], flags.auth))
 		}
 
 		fmt.Fprint(w, "Type numbers to toggle (e.g. \"2 4\"), Enter to continue, q to cancel: ")
@@ -517,7 +554,7 @@ func (r *gatewayRun) pick(
 				continue
 			}
 
-			if !ticked[n-1] && detected[n-1].ID == openCode && !flags.openCodeKeyFile {
+			if !ticked[n-1] && detected[n-1].ID == openCode && !flags.openCodeAllowed() {
 				fmt.Fprintln(w, errOpenCodeOptIn)
 
 				continue
@@ -528,7 +565,7 @@ func (r *gatewayRun) pick(
 	}
 }
 
-func pickLine(d gateway.Detected, ticked bool, state, auth string) string {
+func (r *gatewayRun) pickLine(d gateway.Detected, ticked bool, state, auth string) string {
 	box := "[ ]"
 	if ticked {
 		box = "[x]"
@@ -548,8 +585,21 @@ func pickLine(d gateway.Detected, ticked bool, state, auth string) string {
 		line += " (" + state + ")"
 	}
 
+	notes := []string{}
 	if d.Note != "" {
-		line += ": " + d.Note
+		notes = append(notes, d.Note)
+	}
+
+	if auth == gateway.AuthKey && d.KeyNote != "" {
+		notes = append(notes, d.KeyNote)
+	}
+
+	if auth == gateway.AuthLogin {
+		notes = append(notes, r.signInHow(d))
+	}
+
+	if len(notes) > 0 {
+		line += ": " + strings.Join(notes, "; ")
 	}
 
 	return line
@@ -681,6 +731,10 @@ type harnessReport struct {
 	Changed bool     `json:"changed"`
 	// Kept are backups hep leaves for the person to compare and remove.
 	Kept []gateway.KeptBackup `json:"kept,omitempty"`
+	// SignIn (login mode) is who signs the harness in to hepos (hep or the
+	// harness itself), and SignInHow how.
+	SignIn    string `json:"sign_in,omitempty"`
+	SignInHow string `json:"sign_in_how,omitempty"`
 }
 
 // printKept names the backups an applied plan left in place.
@@ -703,18 +757,26 @@ func (r *gatewayRun) printKept(plans []gateway.HarnessPlan) {
 type installReport struct {
 	Env       string          `json:"env"`
 	Provider  string          `json:"provider"`
+	Auth      string          `json:"auth,omitempty"`
 	Harnesses []harnessReport `json:"harnesses"`
 	DryRun    bool            `json:"dry_run"`
 }
 
 func (r *gatewayRun) printInstallPlan(plan *gateway.InstallPlan, dryRun bool) error {
-	report := installReport{Env: r.profile.Name, Provider: r.profile.Provider, DryRun: dryRun}
+	login := plan.Request.Auth == gateway.AuthLogin
+	report := installReport{Env: r.profile.Name, Provider: r.profile.Provider, Auth: plan.Request.Auth, DryRun: dryRun}
 
 	for _, harness := range plan.Plans {
-		report.Harnesses = append(report.Harnesses, harnessReport{
+		entry := harnessReport{
 			ID: harness.ID, Name: harness.Name, Files: harness.Files, Changed: len(harness.Changes) > 0,
 			Kept: harness.Kept,
-		})
+		}
+		if login {
+			entry.SignIn = gateway.LoginSignIn(harness.ID, harness.Version)
+			entry.SignInHow = r.signInHow(harness.Detected)
+		}
+
+		report.Harnesses = append(report.Harnesses, entry)
 	}
 
 	if jsonOutput(r.cmd) {
@@ -751,6 +813,22 @@ func (r *gatewayRun) printInstallPlan(plan *gateway.InstallPlan, dryRun bool) er
 		}
 
 		fmt.Fprintf(w, "  %-12s %s: %s\n", harness.Name, status, strings.Join(files, ", "))
+
+		if login {
+			fmt.Fprintf(w, "  %-12s %s\n", "", r.signInHow(harness.Detected))
+		}
+	}
+
+	if login {
+		fmt.Fprintf(w, "Each harness lists the %s models of your workspace once it is signed in", r.profile.Provider)
+
+		if containsHarness(plan.Plans, "codex") && !plan.Request.MakeDefault {
+			fmt.Fprintf(w, " (Codex: codex --profile %s)", r.profile.Provider)
+		}
+
+		fmt.Fprintln(w, ".")
+
+		return nil
 	}
 
 	models := plan.Request.Models
@@ -849,7 +927,7 @@ func gatewayUninstallCommand(env *Env) *cobra.Command {
 			}
 
 			if dryRun {
-				return run.printUninstall(plan, true)
+				return run.printUninstall(plan, true, nil)
 			}
 
 			if plan.Changed() && run.interactive() && !yes {
@@ -865,19 +943,68 @@ func gatewayUninstallCommand(env *Env) *cobra.Command {
 				}
 			}
 
-			if err = run.service.ApplyUninstall(plan); err != nil {
+			removed, err := run.removedInstalls(plan)
+			if err != nil {
 				return err
 			}
 
+			var (
+				logout     *logoutReport
+				logoutErrs []error
+			)
+
+			// The harnesses sign out while their extensions are still
+			// there (OpenCode's goes through its plugin). A failure stops
+			// nothing else: what could not be signed out is reported.
 			if forgetKey {
-				if err = run.logout(); err != nil {
-					return err
+				logout = &logoutReport{Session: "none"}
+
+				keep, err := run.signOutHarnesses(cmd.Context(), removed, logout)
+				logoutErrs = append(logoutErrs, err)
+
+				// A harness whose sign-out failed stays installed and
+				// recorded, so the same command can retry it.
+				plan.Plans = slices.DeleteFunc(plan.Plans, func(p gateway.HarnessPlan) bool {
+					return slices.Contains(keep, p.ID)
+				})
+				removed = slices.DeleteFunc(removed, func(i *gateway.Install) bool {
+					return slices.Contains(keep, i.Harness)
+				})
+			}
+
+			if err = run.service.ApplyUninstall(plan); err != nil {
+				return errors.Join(append(logoutErrs, err)...)
+			}
+
+			// The extensions are gone; so is what they reported.
+			for _, install := range removed {
+				if err = gateway.RemoveExtensionStatus(run.service.Dir, run.profile, install); err != nil {
+					logoutErrs = append(logoutErrs, err)
 				}
+			}
+
+			if forgetKey {
+				_, _, keyErr := run.service.Store.Load(run.profile.CredentialName())
+				keyInstall := slices.ContainsFunc(
+					removed,
+					func(i *gateway.Install) bool { return i.Auth == gateway.AuthKey },
+				)
+
+				deleted := false
+
+				if keyErr == nil || keyInstall {
+					deleteErr := run.logout()
+					deleted = keyErr == nil && deleteErr == nil
+					logoutErrs = append(logoutErrs, deleteErr)
+				}
+
+				logout.KeyDeleted = deleted
+				logoutErrs = append(logoutErrs, run.signOutHep(cmd.Context(), removed, logout))
 			}
 
 			run.printKept(plan.Plans)
 
-			return run.printUninstall(plan, false)
+			return errors.Join(append(logoutErrs, run.printUninstall(plan, false, logout))...)
 		},
 	}
 
@@ -887,13 +1014,14 @@ func gatewayUninstallCommand(env *Env) *cobra.Command {
 	f.BoolVar(&dryRun, "dry-run", false, "Print the changes as a diff and write nothing")
 	f.BoolVar(&yes, "yes", false, "Do not ask for confirmation")
 	f.BoolVar(&force, "force", false, "Restore managed values even if you changed them since hep wrote them")
-	f.BoolVar(&forgetKey, "logout", false, "Also delete the stored key for this environment")
+	f.BoolVar(&forgetKey, "logout", false, "Also sign out: delete the stored key, sign hep out once no remaining "+
+		"install uses its sign-in, and sign the removed harnesses out where they have a command for it")
 
 	return command
 }
 
-// refuseLogoutWhileInstalled refuses --logout while installs outside names
-// still use the key.
+// refuseLogoutWhileInstalled refuses --logout while key-mode installs
+// outside names still use the key.
 func (r *gatewayRun) refuseLogoutWhileInstalled(names []string) error {
 	installs, err := r.service.Installed(r.profile)
 	if err != nil {
@@ -903,7 +1031,7 @@ func (r *gatewayRun) refuseLogoutWhileInstalled(names []string) error {
 	var remaining []string
 
 	for _, install := range installs {
-		if !slices.Contains(names, install.Harness) {
+		if install.Auth == gateway.AuthKey && !slices.Contains(names, install.Harness) {
 			remaining = append(remaining, install.Harness)
 		}
 	}
@@ -927,8 +1055,34 @@ func (r *gatewayRun) logout() error {
 	return r.service.Store.Delete(r.profile.CredentialName())
 }
 
-func (r *gatewayRun) printUninstall(plan *gateway.UninstallPlan, dryRun bool) error {
-	report := installReport{Env: r.profile.Name, Provider: r.profile.Provider, DryRun: dryRun}
+// removedInstalls are the install records plan removes.
+func (r *gatewayRun) removedInstalls(plan *gateway.UninstallPlan) ([]*gateway.Install, error) {
+	installs, err := r.service.Installed(r.profile)
+	if err != nil {
+		return nil, err
+	}
+
+	var removed []*gateway.Install
+
+	for _, install := range installs {
+		if containsHarness(plan.Plans, install.Harness) {
+			removed = append(removed, install)
+		}
+	}
+
+	return removed, nil
+}
+
+type uninstallReport struct {
+	installReport
+	Logout *logoutReport `json:"logout,omitempty"`
+}
+
+func (r *gatewayRun) printUninstall(plan *gateway.UninstallPlan, dryRun bool, logout *logoutReport) error {
+	report := uninstallReport{
+		installReport: installReport{Env: r.profile.Name, Provider: r.profile.Provider, DryRun: dryRun},
+		Logout:        logout,
+	}
 
 	for _, harness := range plan.Plans {
 		report.Harnesses = append(report.Harnesses, harnessReport{
@@ -967,6 +1121,10 @@ func (r *gatewayRun) printUninstall(plan *gateway.UninstallPlan, dryRun bool) er
 		fmt.Fprintf(w, "  %-12s removed\n", harness.Name)
 	}
 
+	if logout != nil {
+		r.printLogout(logout)
+	}
+
 	return nil
 }
 
@@ -987,15 +1145,20 @@ type statusEntry struct {
 	Supported       bool     `json:"supported"`
 	Outdated        bool     `json:"outdated"`
 	InstalledAt     string   `json:"installed_at"`
+	// SignIn is a login-mode install's hepos sign-in.
+	SignIn *signInStatus `json:"sign_in,omitempty"`
 }
 
 type statusReport struct {
-	Env         string        `json:"env"`
-	Provider    string        `json:"provider"`
-	Key         string        `json:"key"`
-	ModelsError string        `json:"models_error,omitempty"`
-	Installs    []statusEntry `json:"installs"`
-	Models      int           `json:"models"`
+	// Session is hep's own sign-in (login mode's Claude Code and older
+	// Codex), checked against /v1/models when an install uses it.
+	Session     *sessionStatus `json:"session"`
+	Env         string         `json:"env"`
+	Provider    string         `json:"provider"`
+	Key         string         `json:"key"`
+	ModelsError string         `json:"models_error,omitempty"`
+	Installs    []statusEntry  `json:"installs"`
+	Models      int            `json:"models"`
 	// OpenCodeKeyStale: OpenCode's key file, by the manifest, holds another
 	// key than the stored one (a key change that did not reach it).
 	OpenCodeKeyStale bool `json:"opencode_key_stale"`
@@ -1006,7 +1169,7 @@ func gatewayStatusCommand(env *Env) *cobra.Command {
 
 	command := &cobra.Command{
 		Use:   "status",
-		Short: "Show what hep installed, its drift, and whether the gateway accepts the key",
+		Short: "Show what hep installed, its drift, each harness's sign-in, and whether the gateway answers",
 		RunE: func(cmd *cobra.Command, _ []string) error {
 			run, err := newGatewayRun(env, cmd, envName)
 			if err != nil {
@@ -1029,6 +1192,9 @@ func (r *gatewayRun) status(ctx context.Context) error {
 	}
 
 	report := statusReport{Env: r.profile.Name, Provider: r.profile.Provider, Installs: []statusEntry{}}
+	report.Session = r.sessionStatus(ctx, slices.ContainsFunc(installs, func(install *gateway.Install) bool {
+		return install.SignIn == gateway.SignInHep
+	}))
 	detected := map[string]gateway.Detected{}
 
 	for _, d := range r.service.Detect(ctx) {
@@ -1043,6 +1209,7 @@ func (r *gatewayRun) status(ctx context.Context) error {
 			RecoveryPending: install.RecoveryPending(),
 			Outdated:        install.HepVersion != versionString(),
 			InstalledAt:     install.InstalledAt.UTC().Format("2006-01-02T15:04:05Z"),
+			SignIn:          r.signInOf(install, report.Session),
 		}
 
 		if d.Known {
@@ -1063,7 +1230,8 @@ func (r *gatewayRun) status(ctx context.Context) error {
 		report.Key = string(location)
 
 		for _, install := range installs {
-			if install.Harness == openCode && gateway.OpenCodeKeyStale(install, r.credentialsDir(), r.profile, key) {
+			if install.Harness == openCode && install.Auth == gateway.AuthKey &&
+				gateway.OpenCodeKeyStale(install, r.credentialsDir(), r.profile, key) {
 				report.OpenCodeKeyStale = true
 			}
 		}
@@ -1085,15 +1253,28 @@ func (r *gatewayRun) status(ctx context.Context) error {
 	}
 
 	w := r.out()
-	fmt.Fprintf(w, "%s (%s), key: %s", r.profile.Display, r.profile.Provider, report.Key)
+	fmt.Fprintf(w, "%s (%s)", r.profile.Display, r.profile.Provider)
+
+	// The key matters once stored or while key-mode installs need it.
+	keyMode := slices.ContainsFunc(report.Installs, func(e statusEntry) bool { return e.Auth == gateway.AuthKey })
 
 	switch {
 	case report.ModelsError != "":
-		fmt.Fprintf(w, ", /v1/models: %s\n", report.ModelsError)
+		fmt.Fprintf(w, ", key: %s, /v1/models: %s\n", report.Key, report.ModelsError)
 	case report.Key == "keyring" || report.Key == "file":
-		fmt.Fprintf(w, ", /v1/models: %d models\n", report.Models)
+		fmt.Fprintf(w, ", key: %s, /v1/models: %d models\n", report.Key, report.Models)
+	case keyMode || len(report.Installs) == 0:
+		fmt.Fprintf(w, ", key: %s\n", report.Key)
 	default:
 		fmt.Fprintln(w)
+	}
+
+	if report.Session.SignedIn || report.Session.Error != "" {
+		fmt.Fprintf(w, "hep's sign-in: %s\n", describeSignIn(&signInStatus{
+			By: "session", SignedIn: report.Session.SignedIn, Subject: report.Session.Subject,
+			Email: report.Session.Email, Workspace: report.Session.Workspace, Error: report.Session.Error,
+			AccessExpiresAt: report.Session.AccessExpiresAt, Models: report.Session.Models,
+		}))
 	}
 
 	if report.OpenCodeKeyStale {
@@ -1128,6 +1309,10 @@ func (r *gatewayRun) status(ctx context.Context) error {
 		}
 
 		fmt.Fprintf(w, "  %-12s %-8s %s %s\n", name, entry.Version, entry.Auth, state)
+
+		if entry.SignIn != nil {
+			fmt.Fprintf(w, "  %-12s %-8s sign-in: %s\n", "", "", describeSignIn(entry.SignIn))
+		}
 	}
 
 	return nil
@@ -1136,15 +1321,19 @@ func (r *gatewayRun) status(ctx context.Context) error {
 // ---------------------------------------------------------------- token
 
 func gatewayTokenCommand(env *Env) *cobra.Command {
-	var envName, harness string
+	var envName, harness, auth string
 
 	command := &cobra.Command{
 		Use:   "token",
 		Short: "Print the gateway credential for a harness's key helper (never to a terminal)",
-		Long: "Harnesses run this as their key helper. It writes the stored credential to stdout only when " +
-			"stdout is a pipe, never to a terminal.",
+		Long: "Harnesses run this as their credential helper; the configuration hep writes names the " +
+			"credential. With --auth login (Claude Code, Codex before 0.166) it prints a hepos access token from " +
+			"hep's sign-in (`hep gateway login`), refreshing it when 11 minutes or less remain; with --auth key " +
+			"(the default, as configurations before login mode were written) the stored key. It writes to " +
+			"stdout only when stdout is a pipe, never to a terminal.",
 		RunE: func(cmd *cobra.Command, _ []string) error {
-			if _, ok := gateway.LookupHarness(harness); !ok {
+			id, ok := gateway.LookupHarness(harness)
+			if !ok {
 				return exit.New(
 					exit.Usage,
 					"--harness must name the harness asking (omp, claude-code, codex, opencode, pi)",
@@ -1159,6 +1348,21 @@ func gatewayTokenCommand(env *Env) *cobra.Command {
 			run, err := newGatewayRun(env, cmd, envName)
 			if err != nil {
 				return err
+			}
+
+			if auth == gateway.AuthLogin {
+				// Only harnesses that cannot sign in themselves get hep's
+				// sign-in; the others hold their own.
+				if id.ID != "claude-code" && id.ID != "codex" {
+					return exit.New(exit.Usage, id.Name+" signs in to hepos itself in login mode; "+
+						"hep gateway token --auth login serves only Claude Code and Codex before 0.166")
+				}
+
+				return run.loginToken(cmd.Context())
+			}
+
+			if auth != gateway.AuthKey {
+				return exit.New(exit.Usage, "--auth must be key or login")
 			}
 
 			key, _, err := run.service.Store.Load(run.profile.CredentialName())
@@ -1179,6 +1383,8 @@ func gatewayTokenCommand(env *Env) *cobra.Command {
 
 	command.Flags().StringVar(&envName, "env", gateway.DefaultEnv, "hepos environment: qa or prod")
 	command.Flags().StringVar(&harness, "harness", "", "The harness asking (omp, claude-code, codex, opencode, pi)")
+	command.Flags().StringVar(&auth, "auth", gateway.AuthKey,
+		"The credential the harness's configuration asks for: key or login")
 
 	return command
 }

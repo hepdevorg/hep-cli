@@ -244,7 +244,40 @@ func planFile(path string, old *FileRecord, items []Item, force bool, found *con
 		}
 	}
 
+	// Values hep managed before but no longer writes go back to what they
+	// were first, so the new values apply to (and remember) what is there
+	// without them: a whole file hep wrote becomes the keys it now manages
+	// in that file, or the other way round, without taking hep's old values
+	// for a person's.
+	wanted := make(map[string]bool, len(items))
+	for _, item := range items {
+		wanted[item.record().key()] = true
+	}
+
 	after := content
+
+	var stale []ValueRecord
+
+	for _, key := range slices.Sorted(maps.Keys(previous)) {
+		if wanted[key] {
+			continue
+		}
+
+		if legacyWholeFile(previous[key], items, after) {
+			// hep's old whole-file Codex profile that Codex or the person
+			// added settings to: only hep's old keys go (the new values
+			// replace them); the rest stays. No conflict.
+			if after, err = stripLegacyKeys(path, after); err != nil {
+				return nil, nil, layoutError(path, err)
+			}
+		} else if after, err = restoreValue(path, previous[key], after, force, found); err != nil {
+			return nil, nil, err
+		}
+
+		stale = append(stale, previous[key])
+	}
+
+	base := after
 	secret := false
 
 	for _, item := range items {
@@ -261,8 +294,6 @@ func planFile(path string, old *FileRecord, items []Item, force bool, found *con
 			if (!present || digest(current) != prior.Hash) && !force {
 				*found = append(*found, describe(path, value)+" (edited)")
 			}
-
-			delete(previous, value.key())
 		} else {
 			if present && item.Secret && !force {
 				if desired, err := canonical(value, item.Value); err != nil || !bytes.Equal(desired, current) {
@@ -275,7 +306,7 @@ func planFile(path string, old *FileRecord, items []Item, force bool, found *con
 				value.Previous = &text
 			}
 
-			if value.Prune, err = parentMissing(value, content); err != nil {
+			if value.Prune, err = parentMissing(value, base); err != nil {
 				return nil, nil, layoutError(path, err)
 			}
 		}
@@ -293,17 +324,7 @@ func planFile(path string, old *FileRecord, items []Item, force bool, found *con
 		record.Values = append(record.Values, value)
 	}
 
-	// Values hep managed before but no longer writes go back to what they were.
-	values := record.Values
-
-	for _, key := range slices.Sorted(maps.Keys(previous)) {
-		stale := previous[key]
-		if after, err = restoreValue(path, stale, after, force, found); err != nil {
-			return nil, nil, err
-		}
-
-		values = append(values[:len(values):len(values)], stale)
-	}
+	values := slices.Concat(record.Values, stale)
 
 	if exists && bytes.Equal(after, content) {
 		return nil, record, nil
@@ -593,6 +614,10 @@ func (m *Manifest) applyChange(dir string, install *Install, change *Change, now
 				return err
 			}
 
+			if len(missing) == 0 {
+				missing = createdFor(install, filepath.Dir(change.Path))
+			}
+
 			record.CreatedDirs = missing
 		}
 
@@ -642,6 +667,21 @@ func (m *Manifest) applyChange(dir string, install *Install, change *Change, now
 		m.orphans = append(m.orphans, orphan{
 			file: change.Path, path: pending.Removes, hash: record.BackupHash, info: change.backupInfo,
 		})
+	}
+
+	return nil
+}
+
+// createdFor is the directories hep created for another file of install
+// down to dir, outermost first, when dir is one of them: each file hep
+// creates there then removes them once the directory is empty, whichever of
+// them goes last.
+func createdFor(install *Install, dir string) []string {
+	for _, path := range sortedFiles(install) {
+		dirs := install.Files[path].CreatedDirs
+		if i := slices.Index(dirs, dir); i >= 0 {
+			return slices.Clone(dirs[:i+1])
+		}
 	}
 
 	return nil
