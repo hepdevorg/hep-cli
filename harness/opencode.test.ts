@@ -7,27 +7,41 @@ import { pathToFileURL } from "node:url";
 
 import type { Credential, Model, Plugin } from "@opencode/plugin";
 
-import { createGateway } from "./gateway.ts";
-import { setup } from "./opencode.ts";
-import { FakeService, fakeClock, gateway, install, issuer, testProfile } from "./testkit.ts";
+import { createGateway, type Gateway, refreshLeadMs } from "./gateway.ts";
+import type { SetupOptions } from "./opencode.ts";
+import { FakeService, fakeClock, gateway, install, issuer, jwt, testProfile } from "./testkit.ts";
+
+// The plugin reads profile.json beside itself when it loads (its ID names the
+// provider), so the tests drive an installed copy, as OpenCode does.
+const installed = await install("opencode.ts", testProfile({ harness: "opencode", client_id: "hepg-opencode" }));
+const { setup } = (await import(pathToFileURL(join(installed, "index.ts")).href)) as {
+  setup: (ctx: Plugin.Context, gateway: Gateway, options?: SetupOptions) => Promise<() => void>;
+};
 
 type IntegrationEditor = Parameters<Parameters<Plugin.Context["integration"]["transform"]>[0]>[0];
 type ProviderEditor = Parameters<Parameters<Plugin.Context["provider"]["transform"]>[0]>[0];
 type Registration = Parameters<IntegrationEditor["method"]["update"]>[0];
 type Added = Parameters<ProviderEditor["add"]>[0];
-type Connection = Added["sourceConnection"];
+type Connection = NonNullable<Added["sourceConnection"]>;
 
-/** A fake OpenCode host: one integration store, one provider store, an event stream. */
+/**
+ * A fake OpenCode host: stored credentials (one active), an integration and
+ * a provider store, and an event stream.
+ */
 class Host {
   readonly integrations = new Map<string, string>();
   readonly methods: Registration[] = [];
+  readonly credentials = new Map<string, Credential.Value>();
   inventories: Added[] = [];
   reloads = 0;
   actives = 0;
-  connection: Connection = undefined;
-  credential: Credential.Value | undefined;
+  active: string | undefined;
+  /** Runs at every provider reload, after the inventory is replayed. */
+  onReload: (() => void) | undefined;
   private providerTransform: ((editor: ProviderEditor) => void) | undefined;
   private readonly reloadWaiters: { count: number; resolve: () => void }[] = [];
+  private readonly events: { type: string }[] = [];
+  private wake: (() => void) | undefined;
 
   /** Resolves once the plugin has reloaded providers `count` times in all. */
   reloaded(count: number): Promise<void> {
@@ -39,18 +53,13 @@ class Host {
     return promise;
   }
 
-  private settleWaiters(): void {
-    for (const waiter of this.reloadWaiters.filter((candidate) => candidate.count <= this.reloads)) {
-      this.reloadWaiters.splice(this.reloadWaiters.indexOf(waiter), 1);
-      waiter.resolve();
-    }
-  }
-  private readonly events: { type: string }[] = [];
-  private wake: (() => void) | undefined;
-
   emit(type: string): void {
     this.events.push({ type });
     this.wake?.();
+  }
+
+  connection(id: string): Connection {
+    return { type: "credential", id, label: "hepos Gateway (QA)", method: "oauth" } as Connection;
   }
 
   readonly ctx = {
@@ -72,13 +81,15 @@ class Host {
 
         return { dispose: async () => undefined };
       },
+      get: async () => ({ data: { connections: [...this.credentials.keys()].map((id) => this.connection(id)) } }),
       connection: {
         active: async () => {
           this.actives += 1;
 
-          return this.connection;
+          return this.active === undefined ? undefined : this.connection(this.active);
         },
-        resolve: async () => this.credential,
+        resolve: async (connection: Connection) =>
+          connection.type === "credential" ? this.credentials.get(connection.id) : undefined,
       },
     },
     provider: {
@@ -91,6 +102,7 @@ class Host {
       reload: async () => {
         this.reloads += 1;
         this.replay();
+        this.onReload?.();
         this.settleWaiters();
       },
     },
@@ -104,6 +116,13 @@ class Host {
 
     this.providerTransform?.({ add: (input: Added) => added.push(input) } as unknown as ProviderEditor);
     this.inventories = added;
+  }
+
+  private settleWaiters(): void {
+    for (const waiter of this.reloadWaiters.filter((candidate) => candidate.count <= this.reloads)) {
+      this.reloadWaiters.splice(this.reloadWaiters.indexOf(waiter), 1);
+      waiter.resolve();
+    }
   }
 
   private async *stream(signal?: AbortSignal): AsyncGenerator<{ type: string }> {
@@ -124,9 +143,14 @@ class Host {
   }
 }
 
-const connection = { type: "credential", id: "cred_1", label: "hepos Gateway (QA)", method: "oauth" } as Connection;
-const oauth = (access: string) =>
-  ({ type: "oauth", methodID: "device", access, refresh: "r", expires: 0 }) as Credential.Value;
+const oauth = (access: string, refresh = "r") =>
+  ({ type: "oauth", methodID: "device", access, refresh, expires: 0 }) as Credential.Value;
+
+/** Signs host in as `sub` with credential `id` (active). */
+function signIn(host: Host, id: string, sub: string, refresh = `rt-${id}`) {
+  host.credentials.set(id, oauth(jwt({ sub, wid: `ws_${sub}`, exp: 2_000_000_000 }), refresh));
+  host.active = id;
+}
 
 // until runs event-loop turns (no wall-clock wait) until condition holds, or
 // `turns` have passed when it never does.
@@ -136,7 +160,7 @@ async function until(condition: () => boolean, turns = 1000) {
   if (turns === 1000) assert.ok(condition(), "condition never held");
 }
 
-function start(host: Host, statusFile?: string) {
+async function start(host: Host, statusFile?: string) {
   const fake = new FakeService();
   const clock = fakeClock();
   const profile = testProfile({ harness: "opencode", client_id: "hepg-opencode", status_file: statusFile });
@@ -146,23 +170,33 @@ function start(host: Host, statusFile?: string) {
     sleep: clock.sleep,
     hostname: () => "box",
   });
+  const stop = await setup(host.ctx as unknown as Plugin.Context, client, { wait: async () => undefined });
 
-  return { fake, cleanup: setup(host.ctx as unknown as Plugin.Context, client) };
+  return { fake, client, stop };
 }
 
-test("the installed plugin is the object Plugin.define returns", async () => {
-  const dir = await install("opencode.ts", testProfile({ harness: "opencode", client_id: "hepg-opencode" }));
-  // Loads the installed copy, as OpenCode does, so profile.json is read beside it.
-  const { default: plugin } = (await import(pathToFileURL(join(dir, "index.ts")).href)) as { default: Plugin.Plugin };
+async function statusOf(file: string) {
+  return JSON.parse(await readFile(file, "utf8"));
+}
 
-  assert.equal(plugin.id, "hepos.gateway");
-  assert.equal(typeof plugin.setup, "function");
+test("each installed provider gets its own plugin ID", async () => {
+  const ids: string[] = [];
+
+  for (const provider of ["hep-qa", "hep"]) {
+    const dir = await install("opencode.ts", testProfile({ provider, harness: "opencode", client_id: "hepg-opencode" }));
+    // Loads the installed copy, as OpenCode does, so profile.json is read beside it.
+    const { default: plugin } = (await import(pathToFileURL(join(dir, "index.ts")).href)) as { default: Plugin.Plugin };
+
+    assert.equal(typeof plugin.setup, "function");
+    ids.push(plugin.id);
+  }
+
+  assert.deepEqual(ids, ["hepos.gateway.hep-qa", "hepos.gateway.hep"]);
 });
 
 test("the device method signs in and refreshes with rotation", async () => {
   const host = new Host();
-  const { fake, cleanup } = start(host);
-  const stop = await cleanup;
+  const { fake, stop } = await start(host);
 
   assert.equal(host.integrations.get("hep-qa"), "hepos Gateway (QA)");
   assert.equal(host.methods.length, 1);
@@ -182,12 +216,20 @@ test("the device method signs in and refreshes with rotation", async () => {
   assert.equal(authorization.instructions, `Enter code ABCD-EFGH at ${issuer}/device`);
   assert.ok(authorization.mode === "auto");
 
+  const before = Date.now();
   const credential = await authorization.callback;
 
   assert.equal(credential.type, "oauth");
   assert.equal(credential.methodID, "device");
   assert.equal(credential.refresh, "rt-secret-1");
   assert.equal(fake.calls.find((call) => call.url.pathname.endsWith("/device_authorization"))?.form.get("client_id"), "hepg-opencode");
+
+  // OpenCode refreshes 5 minutes before `expires`: that must be refreshLeadMs
+  // before the access token (the fake's exp claim) expires.
+  const accessExpires = 1_700_000_900_000;
+
+  assert.equal(credential.expires - 300_000, accessExpires - refreshLeadMs);
+  assert.ok(Date.now() >= before);
 
   const refreshed = await method.refresh(credential);
 
@@ -196,21 +238,83 @@ test("the device method signs in and refreshes with rotation", async () => {
   stop();
 });
 
+test("a sign-in approved after its /connect attempt was cancelled is revoked", async () => {
+  const host = new Host();
+  const { fake, stop } = await start(host);
+  const [method] = host.methods;
+
+  assert.ok("authorize" in method);
+  fake.approveAfter(1);
+
+  const authorization = await method.authorize({});
+
+  assert.ok(authorization.mode === "auto");
+
+  // OpenCode cancelled the attempt: it discards the credential and never
+  // stores it, so the plugin revokes the refresh token it redeemed.
+  const credential = await authorization.callback;
+
+  await until(() => fake.revocations === 1);
+
+  const revoke = fake.calls.find((call) => call.url.pathname === "/oauth/revoke");
+
+  assert.equal(revoke?.form.get("token"), credential.refresh);
+  stop();
+});
+
+test("a stored sign-in is not revoked", async () => {
+  const host = new Host();
+  const { fake, stop } = await start(host);
+  const [method] = host.methods;
+
+  assert.ok("authorize" in method);
+  fake.approveAfter(0);
+
+  const authorization = await method.authorize({});
+
+  assert.ok(authorization.mode === "auto");
+
+  const credential = await authorization.callback;
+
+  host.credentials.set("cred_1", credential);
+  host.active = "cred_1";
+  host.emit("credential.updated");
+  await host.reloaded(2);
+  await until(() => false, 50);
+  assert.equal(fake.revocations, 0);
+  stop();
+});
+
+test("a new /connect attempt ends the previous attempt's polling", async () => {
+  const host = new Host();
+  const { fake, stop } = await start(host);
+  const [method] = host.methods;
+
+  assert.ok("authorize" in method);
+
+  const first = await method.authorize({});
+  const second = await method.authorize({});
+
+  assert.ok(first.mode === "auto" && second.mode === "auto");
+  await assert.rejects(first.callback, /cancelled/);
+  fake.approveAfter(0);
+  stop();
+  await assert.rejects(second.callback, /cancelled/);
+});
+
 test("the provider lists the active connection's models and follows credential changes", async () => {
   const host = new Host();
-
-  host.connection = connection;
-  host.credential = oauth("access-1");
-
   const statusFile = join(await mkdtemp(join(tmpdir(), "hepos-status-")), "opencode-qa.json");
-  const { fake, cleanup } = start(host, statusFile);
-  const stop = await cleanup;
+
+  signIn(host, "cred_1", "user_a");
+
+  const { fake, client, stop } = await start(host, statusFile);
 
   assert.equal(host.inventories.length, 1);
 
   const [inventory] = host.inventories;
 
-  assert.equal(inventory.sourceConnection, connection);
+  assert.deepEqual(inventory.sourceConnection, host.connection("cred_1"));
   assert.deepEqual(inventory.info, {
     id: "hep-qa",
     integrationID: "hep-qa",
@@ -227,49 +331,117 @@ test("the provider lists the active connection's models and follows credential c
       ["gpt-5.5", "hep-qa", "GPT-5.5", undefined, { context: 400000, output: 16384 }],
     ],
   );
-  assert.equal(fake.calls.at(-1)?.headers.get("authorization"), "Bearer access-1");
   assert.equal(fake.calls.at(-1)?.headers.get("x-harness-id"), "opencode");
+  await client.statusWritten();
+  assert.equal((await statusOf(statusFile)).subject, "user_a");
 
-  // Signing out (or switching away) drops the inventory.
+  // Switching to another stored account updates the status's identity.
   const reloads = host.reloads;
 
-  host.connection = undefined;
-  host.credential = undefined;
+  signIn(host, "cred_2", "user_b");
   host.emit("credential.switched");
   await host.reloaded(reloads + 1);
-  assert.equal(host.inventories.length, 0);
-  assert.equal(JSON.parse(await readFile(statusFile, "utf8")).signed_in, false);
+  await client.statusWritten();
+  assert.deepEqual(host.inventories[0]?.sourceConnection, host.connection("cred_2"));
+  assert.equal((await statusOf(statusFile)).subject, "user_b");
+  assert.equal((await statusOf(statusFile)).workspace, "ws_user_b");
 
   // Other events are ignored: only the credential event after it syncs.
   const actives = host.actives;
 
   host.emit("session.updated");
-  host.connection = connection;
-  host.credential = oauth("access-1");
   host.emit("credential.updated");
   await host.reloaded(reloads + 2);
   assert.equal(host.actives, actives + 1);
 
-  // Signing in again lists the new connection's models with its token.
-  const second = { ...connection, id: "cred_2" } as Connection;
-
-  host.connection = second;
-  host.credential = oauth("access-2");
+  // Switching away (both accounts still stored) revokes nothing; no active
+  // account drops the inventory and records the sign-out.
+  host.active = undefined;
   host.emit("credential.switched");
   await host.reloaded(reloads + 3);
-  assert.equal(host.inventories[0]?.sourceConnection, second);
-  assert.equal(fake.calls.at(-1)?.headers.get("authorization"), "Bearer access-2");
+  await client.statusWritten();
+  assert.equal(host.inventories.length, 0);
+  assert.equal(fake.revocations, 0);
+  assert.equal((await statusOf(statusFile)).signed_in, false);
   stop();
+});
+
+test("logging out revokes the removed account's newest refresh token", async () => {
+  const host = new Host();
+  const fake = new FakeService();
+  const first = String(fake.issue().refresh_token);
+
+  signIn(host, "cred_1", "user_a", first);
+
+  const clock = fakeClock();
+  const client = createGateway(testProfile({ harness: "opencode", client_id: "hepg-opencode" }), {
+    fetch: fake.fetch,
+    now: clock.now,
+    sleep: clock.sleep,
+  });
+  const stop = await setup(host.ctx as unknown as Plugin.Context, client, { wait: async () => undefined });
+  const [method] = host.methods;
+
+  assert.ok("authorize" in method && method.refresh);
+
+  // OpenCode refreshes the stored credential through the plugin: it rotates.
+  const rotated = await method.refresh(oauth("a", first) as Credential.OAuth);
+
+  host.credentials.set("cred_1", rotated);
+
+  // Switching away keeps the account stored: nothing is revoked.
+  host.active = undefined;
+  host.emit("credential.switched");
+  await host.reloaded(2);
+  assert.equal(fake.revocations, 0);
+
+  // Logout: OpenCode deletes the credential.
+  host.credentials.delete("cred_1");
+  host.emit("credential.updated");
+  await host.reloaded(3);
+
+  const revoked = fake.calls.filter((call) => call.url.pathname === "/oauth/revoke").map((call) => call.form.get("token"));
+
+  assert.deepEqual(revoked, [rotated.refresh]);
+  stop();
+});
+
+test("a credential event during the end of a sync is never lost", async () => {
+  // Deliver the event k microtask turns after the sync's reload, for every k
+  // up to past the end of the drain: the plugin must always resync.
+  for (let turns = 0; turns < 40; turns += 1) {
+    const host = new Host();
+
+    signIn(host, "cred_1", "user_a");
+
+    const { stop } = await start(host);
+    let armed = true;
+
+    host.onReload = () => {
+      if (!armed) return;
+
+      armed = false;
+      host.active = undefined;
+
+      let k = turns;
+      const later = () => (k-- > 0 ? queueMicrotask(later) : host.emit("credential.switched"));
+
+      later();
+    };
+    signIn(host, "cred_2", "user_b");
+    host.emit("credential.updated");
+    await host.reloaded(3);
+    assert.equal(host.inventories.length, 0, `event ${turns} turns after the reload was lost`);
+    stop();
+  }
 });
 
 test("a failed listing keeps the previous inventory", async () => {
   const host = new Host();
 
-  host.connection = connection;
-  host.credential = oauth("access-1");
+  signIn(host, "cred_1", "user_a");
 
-  const { fake, cleanup } = start(host);
-  const stop = await cleanup;
+  const { fake, stop } = await start(host);
 
   fake.models = { status: 500, body: {} };
   host.emit("credential.updated");
@@ -280,5 +452,41 @@ test("a failed listing keeps the previous inventory", async () => {
   assert.equal(host.inventories.length, 1);
   assert.equal(host.inventories[0].models.length, 2);
   assert.equal(host.reloads, 1);
+  stop();
+});
+
+test("reasoning levels other than none become variants on each wire", async () => {
+  const host = new Host();
+
+  signIn(host, "cred_1", "user_a");
+
+  const { fake, stop } = await start(host);
+
+  fake.models = {
+    status: 200,
+    body: {
+      data: [
+        { id: "claude", supported_endpoint_types: ["anthropic"], supported_reasoning_levels: ["none", "low", "high"] },
+        { id: "gpt", supported_endpoint_types: ["openai"], supported_reasoning_levels: ["low", "medium"] },
+        { id: "plain", supported_endpoint_types: ["openai"], supported_reasoning_levels: ["none"] },
+      ],
+    },
+  };
+  host.emit("credential.updated");
+  await host.reloaded(2);
+
+  const variants = Object.fromEntries(host.inventories[0].models.map((model: Model.Info) => [model.id, model.variants]));
+
+  assert.deepEqual(variants, {
+    claude: [
+      { id: "low", settings: { effort: "low" } },
+      { id: "high", settings: { effort: "high" } },
+    ],
+    gpt: [
+      { id: "low", settings: { reasoningEffort: "low" } },
+      { id: "medium", settings: { reasoningEffort: "medium" } },
+    ],
+    plain: [],
+  });
   stop();
 });

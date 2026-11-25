@@ -10,7 +10,7 @@ GO_PACKAGES := ./cmd/... ./harness/... ./internal/...
 # dependencies).
 NODE ?= node
 NPM ?= npm
-HARNESS_DEPS := harness/node_modules/.package-lock.json
+HARNESS_TSC := harness/node_modules/.bin/tsc
 # Release builds: built without cgo, path-free and build-ID-free, on the
 # go.mod toolchain with pinned target levels, no inherited GOFLAGS, no Go
 # workspace and the public module proxy and checksum database, so two builds
@@ -67,10 +67,14 @@ test:
 	go test -count=1 $(GO_PACKAGES)
 need-node:
 	@$(NODE) -e 'process.exit(process.features.typescript ? 0 : 1)' 2>/dev/null || { printf '%s\n' 'Node 23.6 or later (built-in TypeScript type stripping) is required; set NODE.' >&2; exit 1; }
-$(HARNESS_DEPS): harness/package.json harness/package-lock.json
-	$(NPM) ci --prefix harness --ignore-scripts --no-audit --no-fund
-ts-check: need-node $(HARNESS_DEPS)
-	harness/node_modules/.bin/tsc -p harness
+# npm ci always installs devDependencies here (--include=dev overrides an
+# inherited NODE_ENV=production or omit=dev), and the target is the tsc it
+# provides, so a partial or production-only install is redone.
+$(HARNESS_TSC): harness/package.json harness/package-lock.json
+	$(NPM) ci --prefix harness --include=dev --ignore-scripts --no-audit --no-fund
+	@test -x "$@" && touch "$@"
+ts-check: need-node $(HARNESS_TSC)
+	$(HARNESS_TSC) -p harness
 ts-test: need-node
 	$(NODE) --test harness/*.test.ts
 race:

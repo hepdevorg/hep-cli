@@ -5,7 +5,7 @@ import { pathToFileURL } from "node:url";
 
 import type { ExtensionAPI, ProviderConfig } from "@oh-my-pi/pi-coding-agent";
 
-import { createGateway } from "./gateway.ts";
+import { createGateway, refreshLeadMs } from "./gateway.ts";
 import { register } from "./omp.ts";
 import { FakeService, fakeClock, gateway, install, issuer, testProfile } from "./testkit.ts";
 
@@ -83,6 +83,16 @@ test("login shows the device code through onAuth and returns rotating credential
   const refreshed = await oauth.refreshToken?.(credentials);
 
   assert.equal(refreshed?.refresh, "rt-secret-2");
+  // omp refreshes 60 s before `expires`: that must be refreshLeadMs before
+  // the access token (the fake's exp claim) expires.
+  assert.equal(credentials.expires - 60_000, 1_700_000_900_000 - refreshLeadMs);
+
+  // omp passes its refresh signal (the declared type omits it); it reaches the request.
+  const aborted = new AbortController();
+  const refreshToken = oauth.refreshToken as (current: typeof credentials, signal?: AbortSignal) => Promise<unknown>;
+
+  aborted.abort();
+  await assert.rejects(refreshToken(refreshed ?? credentials, aborted.signal), /cancelled/);
   assert.notEqual(refreshed?.access, credentials.access);
 });
 

@@ -1,5 +1,6 @@
 import assert from "node:assert/strict";
-import { mkdtemp, readFile, readdir, stat, writeFile } from "node:fs/promises";
+import { execFileSync } from "node:child_process";
+import { mkdir, mkdtemp, readFile, readdir, stat, writeFile } from "node:fs/promises";
 import { tmpdir } from "node:os";
 import { join } from "node:path";
 import { describe, test } from "node:test";
@@ -11,7 +12,9 @@ import {
   deviceName,
   GatewayError,
   harnessView,
+  hostTokens,
   loadProfile,
+  refreshLeadMs,
 } from "./gateway.ts";
 import { FakeService, fakeClock, gateway, issuer, jwt, testProfile } from "./testkit.ts";
 
@@ -73,8 +76,9 @@ describe("device grant", () => {
     assert.equal(tokens.refresh, "rt-secret-1");
     assert.equal(decodeClaims(tokens.access).sub, "user_01");
     assert.deepEqual(clock.waits, [5000, 5000]);
-    // Refreshed 90 s before the 15-minute access token runs out.
-    assert.equal(tokens.expires, start + 10_000 + 900_000 - 90_000);
+    // Tokens carry the access token's real expiry (the fake's exp claim, the
+    // shorter of it and expires_in); adapters shift it per host.
+    assert.equal(tokens.expires, 1_700_000_900_000);
 
     const authorization = fake.calls.find((call) => call.url.pathname === "/oauth/device_authorization");
 
@@ -95,6 +99,8 @@ describe("device grant", () => {
       assert.equal(poll.form.get("client_id"), "hepg-omp");
     }
 
+    await client.statusWritten();
+
     const text = await readFile(statusFile, "utf8");
     const status = JSON.parse(text);
 
@@ -106,7 +112,7 @@ describe("device grant", () => {
       workspace: "ws_01",
       client_id: "hepg-omp",
       session_expires_hint: null,
-      access_expires_at: new Date(start + 10_000 + 900_000).toISOString(),
+      access_expires_at: new Date(1_700_000_900_000).toISOString(),
       updated_at: new Date(start + 10_000).toISOString(),
       models: null,
     });
@@ -197,6 +203,144 @@ describe("device grant", () => {
 
     await rejects(client.startDeviceLogin(), "protocol");
   });
+
+  test("neither the wait nor the poll outlives the code", async () => {
+    const { fake, clock, client } = setup();
+
+    fake.device = { status: 200, body: { ...(fake.device.body as object), expires_in: 12 } };
+    fake.polls = [
+      { status: 400, body: { error: "slow_down" } },
+      { status: 400, body: { error: "authorization_pending" } },
+    ];
+
+    const device = await client.startDeviceLogin();
+    const start = clock.now();
+
+    await rejects(device.complete(), "expired");
+    assert.deepEqual(clock.waits, [5000, 7000]);
+    assert.equal(clock.now() - start, 12_000);
+    assert.equal(fake.calls.filter((call) => call.url.pathname === "/oauth/token").length, 1);
+  });
+
+  test("the polling interval is held to 1-60 s", async () => {
+    for (const [interval, wait] of [
+      [0.01, 1000],
+      [600, 60_000],
+    ]) {
+      const { fake, clock, client } = setup();
+
+      fake.device = { status: 200, body: { ...(fake.device.body as object), interval } };
+      fake.approveAfter(0);
+      await (await client.startDeviceLogin()).complete();
+      assert.deepEqual(clock.waits, [wait], `interval ${interval}`);
+    }
+  });
+
+  test("verification URIs off the issuer and malformed user codes are refused", async () => {
+    const body = (fake: FakeService) => fake.device.body as object;
+
+    for (const change of [
+      { verification_uri: "https://evil.example/device" },
+      { verification_uri_complete: "https://evil.example/device?user_code=ABCD-EFGH" },
+      { user_code: "ABCD\u202eEFGH" },
+      { user_code: "abcd-efgh\u001b[2J" },
+      { user_code: "A".repeat(33) },
+    ]) {
+      const { fake, client } = setup();
+
+      fake.device = { status: 200, body: { ...body(fake), ...change } };
+      await rejects(client.startDeviceLogin(), "protocol");
+    }
+  });
+
+  test("the token lifetime is the shorter of expires_in and exp, at most an hour", async () => {
+    const cases: [Record<string, unknown>, number][] = [
+      [{ expires_in: 7200 }, 3_600_000],
+      [{ expires_in: 900, exp: 1_700_000_000 + 10 + 300 }, 300_000],
+      [{ expires_in: 300, exp: 1_700_000_000 + 10 + 900 }, 300_000],
+      // An exp already past (clock skew) is ignored.
+      [{ expires_in: 900, exp: 1_600_000_000 }, 900_000],
+    ];
+
+    for (const [answer, lifetime] of cases) {
+      const { fake, clock, client } = setup();
+      const access = jwt({ sub: "u", exp: answer.exp });
+
+      fake.device = { status: 200, body: { ...(fake.device.body as object), interval: 10 } };
+      fake.polls = [
+        { status: 200, body: { access_token: access, token_type: "Bearer", refresh_token: "rt", expires_in: answer.expires_in } },
+      ];
+
+      const tokens = await (await client.startDeviceLogin()).complete();
+
+      assert.equal(tokens.expires - clock.now(), lifetime, JSON.stringify(answer));
+    }
+  });
+
+  test("a FIFO at the status path does not stall sign-in", { timeout: 10_000 }, async () => {
+    const dir = await statusDir();
+    const statusFile = join(dir, "omp-qa.json");
+
+    execFileSync("mkfifo", [statusFile]);
+
+    const { fake, client } = setup({ status_file: statusFile });
+
+    fake.approveAfter(0);
+
+    const tokens = await (await client.startDeviceLogin()).complete();
+
+    assert.equal(tokens.refresh, "rt-secret-1");
+    await client.statusWritten();
+    assert.equal(JSON.parse(await readFile(statusFile, "utf8")).signed_in, true);
+  });
+
+  test("a status file that cannot be replaced leaves no temporary file", async () => {
+    const dir = await statusDir();
+    const statusFile = join(dir, "omp-qa.json");
+
+    await mkdir(statusFile);
+
+    const { fake, client } = setup({ status_file: statusFile });
+
+    fake.approveAfter(0);
+    await (await client.startDeviceLogin()).complete();
+    await client.statusWritten();
+    assert.deepEqual(await readdir(dir), ["omp-qa.json"]);
+  });
+
+  test("names and claims reach terminals and the status file without control characters", async () => {
+    const dir = await statusDir();
+    const statusFile = join(dir, "omp-qa.json");
+    const { fake, client } = setup({ status_file: statusFile });
+    const access = jwt({ sub: "user\u001b[31m\u202e01", wid: "w".repeat(300), exp: 1_700_001_000 });
+
+    fake.approveAfter(0);
+    fake.polls = [{ status: 200, body: { access_token: access, token_type: "Bearer", refresh_token: "rt", expires_in: 900 } }];
+    await (await client.startDeviceLogin()).complete();
+    await client.statusWritten();
+
+    const status = JSON.parse(await readFile(statusFile, "utf8"));
+
+    assert.equal(status.subject, "user[31m01");
+    assert.equal(status.workspace, "w".repeat(128));
+    assert.deepEqual(
+      harnessView([{ id: "m", model_slug: null, name: "Evil\u0007\u2066Name\u200f" }]).models.map((model) => model.name),
+      ["EvilName"],
+    );
+  });
+});
+
+test("hostTokens makes every harness refresh refreshLeadMs before the access token expires", () => {
+  const now = 1_700_000_000_000;
+  const tokens = { access: "a", refresh: "r", expires: now + 900_000 };
+
+  for (const skew of [60_000, 300_000]) {
+    // The host refreshes `skew` before the expires it stores.
+    assert.equal(hostTokens(tokens, skew, now).expires - skew, tokens.expires - refreshLeadMs);
+  }
+
+  // A token with less than twice the lead left refreshes half way.
+  assert.equal(hostTokens({ ...tokens, expires: now + 60_000 }, 60_000, now).expires - 60_000, now + 30_000);
 });
 
 describe("refresh and revoke", () => {

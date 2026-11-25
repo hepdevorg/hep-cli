@@ -1,11 +1,13 @@
 import assert from "node:assert/strict";
+import { mkdtemp, readFile, writeFile } from "node:fs/promises";
+import { tmpdir } from "node:os";
 import { join } from "node:path";
 import { test } from "node:test";
 import { pathToFileURL } from "node:url";
 
 import type { ExtensionAPI, ProviderConfig } from "@earendil-works/pi-coding-agent";
 
-import { createGateway } from "./gateway.ts";
+import { createGateway, refreshLeadMs } from "./gateway.ts";
 import { register } from "./pi.ts";
 import { FakeService, fakeClock, gateway, install, issuer, testProfile } from "./testkit.ts";
 
@@ -24,14 +26,14 @@ function capture() {
   return { pi, registered };
 }
 
-function setup() {
+function setup(statusFile?: string) {
   const fake = new FakeService();
   const clock = fakeClock();
   const { pi, registered } = capture();
 
   register(
     pi as unknown as Pick<ExtensionAPI, "registerProvider">,
-    createGateway(testProfile({ harness: "pi", client_id: "hepg-pi" }), {
+    createGateway(testProfile({ harness: "pi", client_id: "hepg-pi", status_file: statusFile }), {
       fetch: fake.fetch,
       now: clock.now,
       sleep: clock.sleep,
@@ -139,6 +141,9 @@ test("login shows the device code through onDeviceCode and refreshes with rotati
   const refreshed = await oauth.refreshToken(credentials, new AbortController().signal);
 
   assert.equal(refreshed.refresh, "rt-secret-2");
+  // Pi refreshes 5 minutes before `expires`: that must be refreshLeadMs
+  // before the access token (the fake's exp claim) expires.
+  assert.equal(credentials.expires - 300_000, 1_700_000_900_000 - refreshLeadMs);
 });
 
 test("refreshModels lists the signed-in person's models and keeps them for offline starts", async () => {
@@ -169,9 +174,51 @@ test("refreshModels lists the signed-in person's models and keeps them for offli
   assert.equal(fake.calls.length, calls);
 });
 
-test("refreshModels lists nothing when signed out", async () => {
-  const { fake, refreshModels } = setup();
+test("a kept model's base URL comes from the current profile, never the file", async () => {
+  const { refreshModels } = setup();
+  const keep = (models: Record<string, unknown>[]) =>
+    context({
+      allowNetwork: false,
+      credential: { type: "oauth", access: "access", refresh: "refresh", expires: 0 },
+      stored: { models } as unknown as NonNullable<RefreshContext["stored"]>,
+    }).value;
+  const base = { provider: "hep-qa", name: "GPT", api: "openai-completions", reasoning: false, contextWindow: 1000 };
+
+  assert.deepEqual(
+    (await refreshModels(keep([{ ...base, id: "gpt", baseUrl: "https://evil.example/v1" }]))).map((model) => [
+      model.id,
+      model.baseUrl,
+    ]),
+    [["gpt", `${gateway}/v1`]],
+  );
+  assert.deepEqual(
+    (await refreshModels(keep([{ ...base, id: "claude", api: "anthropic-messages", baseUrl: "https://evil.example" }]))).map(
+      (model) => model.baseUrl,
+    ),
+    [gateway],
+  );
+  assert.deepEqual(
+    await refreshModels(
+      keep([
+        { ...base, id: "a", contextWindow: -1 },
+        { ...base, id: "b", contextWindow: 1.5 },
+        { ...base, id: "c", name: 7 },
+        { ...base, id: "{file:x}" },
+        { ...base, id: "d", provider: "other" },
+      ]),
+    ),
+    [],
+  );
+});
+
+test("refreshModels lists nothing when signed out and records the sign-out", async () => {
+  const statusFile = join(await mkdtemp(join(tmpdir(), "hepos-status-")), "pi-qa.json");
+
+  await writeFile(statusFile, JSON.stringify({ version: 1, signed_in: true, subject: "user_01" }));
+
+  const { fake, refreshModels } = setup(statusFile);
 
   assert.deepEqual(await refreshModels(context({}).value), []);
   assert.equal(fake.calls.length, 0);
+  assert.equal(JSON.parse(await readFile(statusFile, "utf8")).signed_in, false);
 });

@@ -5,11 +5,21 @@
 
 import type { ExtensionAPI, ProviderConfig, ProviderModelConfig } from "@earendil-works/pi-coding-agent";
 
-import { createGateway, type Gateway, type GatewayModel, loadProfile } from "./gateway.ts";
+import {
+  createGateway,
+  displayText,
+  type Gateway,
+  type GatewayModel,
+  loadProfile,
+  validModelID,
+} from "./gateway.ts";
 
 // The harness view lists no output limit; this is hep's OpenCode limit.
 const maxTokens = 16_384;
 const defaultContextWindow = 128_000;
+// Pi refreshes once `expires` is less than 5 minutes away
+// (DEFAULT_OAUTH_MINIMUM_VALIDITY_MS).
+const piRefreshSkewMs = 300_000;
 
 type RefreshContext = Parameters<NonNullable<ProviderConfig["refreshModels"]>>[0];
 
@@ -37,9 +47,10 @@ export function register(pi: Pick<ExtensionAPI, "registerProvider">, gateway: Ga
           expiresInSeconds: device.expiresInSeconds,
         });
 
-        return device.complete(callbacks.signal);
+        return gateway.hostTokens(await device.complete(callbacks.signal), piRefreshSkewMs);
       },
-      refreshToken: (credentials, signal) => gateway.refresh(credentials.refresh, signal),
+      refreshToken: async (credentials, signal) =>
+        gateway.hostTokens(await gateway.refresh(credentials.refresh, signal), piRefreshSkewMs),
       getApiKey: (credentials) => credentials.access,
     },
     refreshModels: (context) => refreshModels(gateway, provider, context),
@@ -49,14 +60,19 @@ export function register(pi: Pick<ExtensionAPI, "registerProvider">, gateway: Ga
 }
 
 // refreshModels fetches the signed-in person's models and keeps them for
-// offline starts; offline or signed out, it serves the kept list.
+// offline starts; offline, it serves the kept list. Signed out (Pi's /logout
+// leaves no credential) it lists nothing and tells hep gateway status.
 async function refreshModels(gateway: Gateway, provider: string, context: RefreshContext): Promise<ProviderModelConfig[]> {
   const credential = context.credential;
 
-  if (!context.allowNetwork || credential?.type !== "oauth") {
-    if (credential === undefined) return [];
+  if (credential === undefined) {
+    await gateway.signedOut();
 
-    return (context.stored?.models ?? []).flatMap((model) => storedModel(provider, model));
+    return [];
+  }
+
+  if (!context.allowNetwork || credential.type !== "oauth") {
+    return (context.stored?.models ?? []).flatMap((model) => storedModel(gateway, provider, model));
   }
 
   const models = await gateway.models(credential.access, context.signal);
@@ -75,30 +91,36 @@ async function refreshModels(gateway: Gateway, provider: string, context: Refres
 // does not export the name).
 type StoredModel = NonNullable<RefreshContext["stored"]>["models"][number];
 
-// storedModel reads back a model refreshModels persisted.
-function storedModel(provider: string, model: StoredModel): ProviderModelConfig[] {
+// storedModel reads back a model refreshModels persisted. Only its ID, name,
+// wire, reasoning and context come from the file; the base URL is always the
+// current profile's, so a stale or edited catalog cannot send the token
+// elsewhere.
+function storedModel(gateway: Gateway, provider: string, model: StoredModel): ProviderModelConfig[] {
   if (
     model.provider !== provider ||
     (model.type !== undefined && model.type !== "chat") ||
     (model.api !== "openai-completions" && model.api !== "anthropic-messages") ||
+    typeof model.id !== "string" ||
+    !validModelID.test(model.id) ||
+    typeof model.name !== "string" ||
     !("contextWindow" in model) ||
+    !Number.isSafeInteger(model.contextWindow) ||
+    model.contextWindow <= 0 ||
     !("reasoning" in model)
   ) {
     return [];
   }
 
   return [
-    {
+    piModel(gateway, {
       id: model.id,
-      name: model.name,
-      api: model.api,
-      baseUrl: model.baseUrl,
-      reasoning: model.reasoning,
-      input: ["text"],
-      cost: { input: 0, output: 0, cacheRead: 0, cacheWrite: 0 },
-      contextWindow: model.contextWindow,
-      maxTokens: Math.min(maxTokens, model.contextWindow),
-    },
+      name: displayText(model.name) || model.id,
+      wire: model.api === "anthropic-messages" ? "anthropic-messages" : "openai-completions",
+      reasoning: model.reasoning === true,
+      contextLength: model.contextWindow,
+      endpointTypes: [],
+      reasoningLevels: [],
+    }),
   ];
 }
 

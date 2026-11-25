@@ -82,8 +82,10 @@ binary so each hep installs exactly the version released with it): an omp extens
 extension and an OpenCode plugin. Each signs in to the hepos account issuer with the device
 grant (the person approves a code in the browser), lets the harness store and refresh the
 rotating tokens, and lists the person's gateway models from `/v1/models?view=harness`
-(reducing a plain listing the way hep does). They are installed as a directory holding
-`index.ts` (the harness entry), `gateway.ts` (shared) and the `profile.json` hep writes:
+(reducing a plain listing the way hep does). `hep gateway install --auth login` will install them
+once [#11](https://github.com/hepdevorg/hep-cli/issues/11) (PR #29) lands; until then this is
+the layout it follows: a directory holding `index.ts` (the harness entry), `gateway.ts` (shared)
+and the `profile.json` hep writes:
 
 | Harness | Directory | Sign in |
 |---|---|---|

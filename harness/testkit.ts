@@ -130,6 +130,8 @@ export class FakeService {
   }
 
   readonly fetch: typeof fetch = async (input, init) => {
+    if (init?.signal?.aborted) throw init.signal.reason;
+
     const url = new URL(input instanceof Request ? input.url : String(input));
     const form = new URLSearchParams(typeof init?.body === "string" ? init.body : "");
 

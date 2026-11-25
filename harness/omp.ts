@@ -10,6 +10,8 @@ import { createGateway, type Gateway, type GatewayModel, loadProfile } from "./g
 // The harness view lists no output limit; this is hep's OpenCode limit.
 const maxTokens = 16_384;
 const defaultContextWindow = 128_000;
+// omp refreshes once `expires` is less than 60 s away (OAUTH_REFRESH_SKEW_MS).
+const ompRefreshSkewMs = 60_000;
 
 export default function heposGateway(pi: ExtensionAPI): void {
   register(pi, createGateway(loadProfile(new URL("./profile.json", import.meta.url))));
@@ -32,9 +34,10 @@ export function register(pi: Pick<ExtensionAPI, "registerProvider">, gateway: Ga
           instructions: `Enter code ${device.userCode} at ${device.verificationUri} to sign in to ${gateway.profile.name}`,
         });
 
-        return device.complete(callbacks.signal);
+        return gateway.hostTokens(await device.complete(callbacks.signal), ompRefreshSkewMs);
       },
-      refreshToken: (credentials) => gateway.refresh(credentials.refresh),
+      refreshToken: async (credentials, signal?: AbortSignal) =>
+        gateway.hostTokens(await gateway.refresh(credentials.refresh, signal), ompRefreshSkewMs),
       getApiKey: (credentials) => credentials.access,
     },
     async fetchDynamicModels(apiKey) {

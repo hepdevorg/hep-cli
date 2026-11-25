@@ -7,7 +7,7 @@
 
 import { randomBytes } from "node:crypto";
 import { readFileSync } from "node:fs";
-import { mkdir, open, readFile, rename, rm } from "node:fs/promises";
+import { lstat, mkdir, open, readFile, rename, rm } from "node:fs/promises";
 import { hostname } from "node:os";
 import { dirname, isAbsolute, join } from "node:path";
 import { setTimeout as delay } from "node:timers/promises";
@@ -27,7 +27,8 @@ export interface Profile {
 }
 
 /**
- * Stored harness credentials: `expires` is epoch milliseconds. A type alias,
+ * Harness credentials: `expires` is when the access token expires, in epoch
+ * milliseconds (adapters shift it with hostTokens). A type alias,
  * not an interface, so it satisfies Pi's index-signatured OAuthCredentials.
  */
 export type Tokens = {
@@ -111,8 +112,14 @@ export interface Gateway {
   refresh(refreshToken: string, signal?: AbortSignal): Promise<Tokens>;
   revoke(refreshToken: string, signal?: AbortSignal): Promise<void>;
   models(accessToken: string, signal?: AbortSignal): Promise<GatewayModel[]>;
+  /** Records in status_file who the access token signs in (a harness switched accounts). */
+  signedIn(accessToken: string): Promise<void>;
   /** Records in status_file that the harness holds no sign-in; nothing is revoked. */
   signedOut(): Promise<void>;
+  /** Resolves once every status_file write started so far has finished. */
+  statusWritten(): Promise<void>;
+  /** hostTokens on this gateway's clock. */
+  hostTokens(tokens: Tokens, hostSkewMs: number): Tokens;
 }
 
 const deviceGrant = "urn:ietf:params:oauth:grant-type:device_code";
@@ -121,13 +128,20 @@ const resource = "hepg-data";
 const requestTimeoutMs = 15_000;
 const tokenBodyLimit = 64 << 10;
 const modelBodyLimit = 8 << 20;
+// The issuer's polling interval is held to [1 s, 60 s] and an access token's
+// lifetime to at most an hour.
+const minIntervalSeconds = 1;
+const maxIntervalSeconds = 60;
 const defaultIntervalSeconds = 5;
 const slowDownMs = 5_000;
-// Harnesses refresh once `expires` has passed (OpenCode five minutes before),
-// so credentials expire up to 90 s before the access token does.
-const refreshMarginMs = 90_000;
+const defaultLifetimeMs = 900_000;
+const maxLifetimeMs = 3_600_000;
+/** Every harness refreshes this long before the access token expires (see hostTokens). */
+export const refreshLeadMs = 90_000;
+const userCodePattern = /^[A-Z0-9-]{1,32}$/;
 const harnesses: readonly Harness[] = ["omp", "pi", "opencode"];
-const validModelID = /^[A-Za-z0-9._:/@+-]{1,128}$/;
+/** The model IDs a harness configuration can hold (hep's Go validModelID). */
+export const validModelID = /^[A-Za-z0-9._:/@+-]{1,128}$/;
 const oauthErrorCode = /^[a-z_]{1,64}$/;
 
 /** Reads and checks profile.json; `url` is normally `new URL("./profile.json", import.meta.url)`. */
@@ -357,7 +371,7 @@ export function harnessView(data: readonly unknown[]): { models: GatewayModel[];
 
     models.push({
       ...model,
-      name: model.name || model.id,
+      name: displayText(model.name) || model.id,
       wire: messagesOnly(model.endpointTypes) ? "anthropic-messages" : "openai-completions",
       reasoning: model.reasoningLevels.some((level) => level !== "none"),
     });
@@ -501,15 +515,19 @@ export function createGateway(profile: Profile, options: GatewayOptions = {}): G
 
     const issuedAt = now();
     const claims = decodeClaims(access);
-    let lifetimeMs = typeof body.expires_in === "number" && body.expires_in > 0 ? body.expires_in * 1000 : 0;
+    // The lifetime is the shorter of expires_in and the token's own exp, at
+    // most an hour; an exp already past (clock skew) is ignored.
+    const shortest = Math.min(
+      typeof body.expires_in === "number" && body.expires_in > 0 ? body.expires_in * 1000 : Infinity,
+      claims.exp !== undefined && claims.exp * 1000 > issuedAt ? claims.exp * 1000 - issuedAt : Infinity,
+    );
+    const lifetimeMs = Math.min(shortest === Infinity ? defaultLifetimeMs : shortest, maxLifetimeMs);
+    const expires = issuedAt + lifetimeMs;
 
-    if (lifetimeMs === 0) lifetimeMs = claims.exp !== undefined ? Math.max(claims.exp * 1000 - issuedAt, 0) : 900_000;
+    // Not awaited: a hung status path must never stall sign-in.
+    void status.signedIn(claims, expires);
 
-    const accessExpiresAt = issuedAt + lifetimeMs;
-
-    await status.signedIn(claims, accessExpiresAt);
-
-    return { access, refresh, expires: accessExpiresAt - Math.min(refreshMarginMs, lifetimeMs / 2) };
+    return { access, refresh, expires };
   }
 
   function oauthFailure(reply: Reply, action: string): GatewayError {
@@ -538,16 +556,20 @@ export function createGateway(profile: Profile, options: GatewayOptions = {}): G
 
       const deviceCode = body.device_code;
       const userCode = body.user_code;
-      const verificationUri = verificationURL(body.verification_uri);
-      const complete = body.verification_uri_complete === undefined ? undefined : verificationURL(body.verification_uri_complete);
+      const verificationUri = verificationURL(body.verification_uri, profile.issuer);
+      const complete =
+        body.verification_uri_complete === undefined
+          ? undefined
+          : verificationURL(body.verification_uri_complete, profile.issuer);
       const expiresIn = body.expires_in;
 
       if (
         typeof deviceCode !== "string" ||
         deviceCode === "" ||
         typeof userCode !== "string" ||
-        userCode === "" ||
+        !userCodePattern.test(userCode) ||
         verificationUri === undefined ||
+        (body.verification_uri_complete !== undefined && complete === undefined) ||
         typeof expiresIn !== "number" ||
         !(expiresIn > 0)
       ) {
@@ -555,8 +577,8 @@ export function createGateway(profile: Profile, options: GatewayOptions = {}): G
       }
 
       const interval =
-        typeof body.interval === "number" && Number.isFinite(body.interval) && body.interval > 0
-          ? body.interval
+        typeof body.interval === "number" && Number.isFinite(body.interval)
+          ? Math.min(Math.max(body.interval, minIntervalSeconds), maxIntervalSeconds)
           : defaultIntervalSeconds;
       const deadline = now() + expiresIn * 1000;
 
@@ -571,8 +593,9 @@ export function createGateway(profile: Profile, options: GatewayOptions = {}): G
           let wait = interval * 1000;
 
           for (;;) {
+            // Neither the wait nor the poll outlives the code.
             try {
-              await sleep(wait, pollSignal);
+              await sleep(Math.min(wait, Math.max(deadline - now(), 0)), pollSignal);
             } catch {
               throw cancelled();
             }
@@ -580,7 +603,20 @@ export function createGateway(profile: Profile, options: GatewayOptions = {}): G
             if (pollSignal?.aborted) throw cancelled();
             if (now() >= deadline) throw expired();
 
-            const poll = await post(endpoints.token, { grant_type: deviceGrant, device_code: deviceCode }, pollSignal);
+            const lifetime = AbortSignal.timeout(deadline - now());
+            let poll: Reply;
+
+            try {
+              poll = await post(
+                endpoints.token,
+                { grant_type: deviceGrant, device_code: deviceCode },
+                pollSignal ? AbortSignal.any([pollSignal, lifetime]) : lifetime,
+              );
+            } catch (error) {
+              if (lifetime.aborted && !pollSignal?.aborted) throw expired();
+
+              throw error;
+            }
 
             if (poll.status === 200) return issue(poll);
 
@@ -643,6 +679,16 @@ export function createGateway(profile: Profile, options: GatewayOptions = {}): G
 
     signedOut: () => status.signedOut(),
 
+    signedIn: (accessToken) => {
+      const claims = decodeClaims(accessToken);
+
+      return status.signedIn(claims, claims.exp === undefined ? undefined : claims.exp * 1000);
+    },
+
+    statusWritten: () => status.written(),
+
+    hostTokens: (tokens, hostSkewMs) => hostTokens(tokens, hostSkewMs, now()),
+
     async models(accessToken, signal) {
       const url = new URL("/v1/models?view=harness", profile.gateway);
       let reply: Reply;
@@ -691,16 +737,39 @@ export function createGateway(profile: Profile, options: GatewayOptions = {}): G
   };
 }
 
-function verificationURL(value: unknown): string | undefined {
+// verificationURL accepts a verification URI on the issuer's origin only.
+function verificationURL(value: unknown, issuer: string): string | undefined {
   if (typeof value !== "string") return undefined;
 
   try {
     const url = new URL(value);
 
-    return allowedScheme(url) ? url.href : undefined;
+    return url.origin === issuer && allowedScheme(url) ? url.href : undefined;
   } catch {
     return undefined;
   }
+}
+
+/**
+ * Text from the issuer or gateway made safe for a terminal or the status
+ * file: no control, format or bidi characters, at most 128 code points.
+ */
+export function displayText(text: string): string {
+  return Array.from(text.replace(/[\p{Cc}\p{Cf}]/gu, ""))
+    .slice(0, 128)
+    .join("");
+}
+
+/**
+ * Credentials for a harness that refreshes `hostSkewMs` before `expires`
+ * (omp 60 s, Pi and OpenCode 5 minutes), shifted so it refreshes
+ * refreshLeadMs (at most half the remaining lifetime) before the access
+ * token really expires.
+ */
+export function hostTokens(tokens: Tokens, hostSkewMs: number, now = Date.now()): Tokens {
+  const lead = Math.min(refreshLeadMs, Math.max(tokens.expires - now, 0) / 2);
+
+  return { ...tokens, expires: tokens.expires - lead + hostSkewMs };
 }
 
 function cancelled(): GatewayError {
@@ -761,13 +830,17 @@ class StatusFile {
     this.now = now;
   }
 
-  signedIn(claims: Claims, accessExpiresAt: number): Promise<void> {
+  written(): Promise<void> {
+    return this.chain;
+  }
+
+  signedIn(claims: Claims, accessExpiresAt: number | undefined): Promise<void> {
     return this.update((current) => ({
       ...current,
       signed_in: true,
-      subject: claims.sub ?? null,
-      workspace: claims.wid ?? null,
-      access_expires_at: new Date(accessExpiresAt).toISOString(),
+      subject: claims.sub === undefined ? null : displayText(claims.sub),
+      workspace: claims.wid === undefined ? null : displayText(claims.wid),
+      access_expires_at: accessExpiresAt === undefined ? null : new Date(accessExpiresAt).toISOString(),
     }));
   }
 
@@ -831,6 +904,9 @@ class StatusFile {
     };
 
     try {
+      // A FIFO or device at the status path is never read (it could block).
+      if (!(await lstat(file)).isFile()) return empty;
+
       const parsed: unknown = JSON.parse(await readFile(file, "utf8"));
       if (!isRecord(parsed) || parsed.version !== 1) return empty;
 
@@ -869,16 +945,17 @@ async function writeAtomic(file: string, content: string): Promise<void> {
   await mkdir(dir, { recursive: true, mode: 0o700 });
 
   const temp = join(dir, `.${randomBytes(6).toString("hex")}.tmp`);
-  const handle = await open(temp, "wx", 0o600);
 
   try {
-    await handle.writeFile(content, "utf8");
-    await handle.sync();
-  } finally {
-    await handle.close();
-  }
+    const handle = await open(temp, "wx", 0o600);
 
-  try {
+    try {
+      await handle.writeFile(content, "utf8");
+      await handle.sync();
+    } finally {
+      await handle.close();
+    }
+
     await rename(temp, file);
   } catch (error) {
     await rm(temp, { force: true });

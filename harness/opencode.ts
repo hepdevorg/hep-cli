@@ -10,31 +10,88 @@
 
 import type { Credential, Model, Plugin, Provider } from "@opencode/plugin";
 
-import { createGateway, type Gateway, type GatewayModel, loadProfile } from "./gateway.ts";
+import {
+  createGateway,
+  type Gateway,
+  type GatewayModel,
+  loadProfile,
+  type Tokens,
+} from "./gateway.ts";
 
 // The harness view lists no output limit; this is hep's OpenCode limit.
 const outputLimit = 16_384;
 const defaultContext = 128_000;
 const methodID = "device";
+// OpenCode refreshes a credential once `expires` is less than 5 minutes away
+// (Integration.connection.resolve).
+const openCodeRefreshSkewMs = 300_000;
 
 // The connection a provider inventory is bound to (@opencode/plugin does not
 // export the client's ConnectionInfo name).
 type Connection = NonNullable<Awaited<ReturnType<Plugin.Context["integration"]["connection"]["active"]>>>;
 type Inventory = { info: Provider.Info; models: Model.Info[]; sourceConnection: Connection };
 
+export interface SetupOptions {
+  /** Waits between checks that OpenCode stored a sign-in (default 500 ms). */
+  readonly wait?: (ms: number) => Promise<void>;
+}
+
+/** The plugin ID: one per installed provider, so hep-qa and hep installs load side by side. */
+export function pluginID(provider: string): string {
+  return `hepos.gateway.${provider}`;
+}
+
+const profile = loadProfile(new URL("./profile.json", import.meta.url));
 const plugin: Plugin.Plugin = {
-  id: "hepos.gateway",
-  setup: (ctx) => setup(ctx, createGateway(loadProfile(new URL("./profile.json", import.meta.url)))),
+  id: pluginID(profile.provider),
+  setup: (ctx) => setup(ctx, createGateway(profile)),
 };
 
 export default plugin;
 
 /** Registers the integration and the provider; the default export passes the installed profile. */
-export async function setup(ctx: Plugin.Context, gateway: Gateway): Promise<() => void> {
+export async function setup(ctx: Plugin.Context, gateway: Gateway, options: SetupOptions = {}): Promise<() => void> {
   const id = gateway.profile.provider;
   const controller = new AbortController();
-  const credential = (tokens: { access: string; refresh: string; expires: number }) =>
-    ({ type: "oauth", methodID, access: tokens.access, refresh: tokens.refresh, expires: tokens.expires }) as Credential.OAuth;
+  const wait = options.wait ?? ((ms: number) => new Promise<void>((resolve) => setTimeout(resolve, ms)));
+  const credential = (tokens: Tokens) => {
+    const shifted = gateway.hostTokens(tokens, openCodeRefreshSkewMs);
+
+    return { type: "oauth", methodID, access: shifted.access, refresh: shifted.refresh, expires: shifted.expires } as Credential.OAuth;
+  };
+  // The newest refresh token seen for each stored credential, to revoke it
+  // once OpenCode removes that credential (OpenCode has no logout hook).
+  const known = new Map<string, string>();
+  let attempt: AbortController | undefined;
+
+  // stored reports whether OpenCode keeps a credential holding refresh.
+  const stored = async (refresh: string) => {
+    const { data } = await ctx.integration.get({ integrationID: id });
+
+    for (const connection of data.connections) {
+      if (connection.type !== "credential") continue;
+
+      const value = await ctx.integration.connection.resolve(connection);
+
+      if (value?.type === "oauth" && value.refresh === refresh) return true;
+    }
+
+    return false;
+  };
+
+  // confirm revokes a sign-in OpenCode did not store: its /connect attempt
+  // was cancelled or superseded before the person approved the code.
+  const confirm = async (refresh: string) => {
+    for (let check = 0; check < 20; check += 1) {
+      if (controller.signal.aborted) return;
+      if (await stored(refresh)) return;
+
+      await wait(500);
+    }
+
+    await gateway.revoke(refresh, controller.signal).catch(() => undefined);
+    void sync();
+  };
 
   await ctx.integration.transform((editor) => {
     editor.update(id, (integration) => {
@@ -44,8 +101,20 @@ export async function setup(ctx: Plugin.Context, gateway: Gateway): Promise<() =
       integrationID: id,
       method: { id: methodID, type: "oauth", label: `Sign in to ${gateway.profile.name}` },
       async authorize() {
-        const device = await gateway.startDeviceLogin(controller.signal);
-        const callback = device.complete(controller.signal).then(credential);
+        // One attempt at a time: a new /connect ends the previous one's polling.
+        attempt?.abort();
+
+        const current = new AbortController();
+        const signal = AbortSignal.any([controller.signal, current.signal]);
+
+        attempt = current;
+
+        const device = await gateway.startDeviceLogin(signal);
+        const callback = device.complete(signal).then((tokens) => {
+          void confirm(tokens.refresh).catch(() => undefined);
+
+          return credential(tokens);
+        });
 
         // OpenCode awaits callback itself; this only keeps an unobserved
         // rejection from being reported twice.
@@ -59,7 +128,15 @@ export async function setup(ctx: Plugin.Context, gateway: Gateway): Promise<() =
           callback,
         };
       },
-      refresh: async (current) => credential(await gateway.refresh(current.refresh, controller.signal)),
+      refresh: async (current) => {
+        const next = credential(await gateway.refresh(current.refresh, controller.signal));
+
+        for (const [connection, refresh] of known) {
+          if (refresh === current.refresh) known.set(connection, next.refresh);
+        }
+
+        return next;
+      },
     });
   });
 
@@ -69,12 +146,11 @@ export async function setup(ctx: Plugin.Context, gateway: Gateway): Promise<() =
     if (inventory !== undefined) editor.add(inventory);
   });
 
-  // sync lists the active connection's models; runs never overlap, and a
-  // change during a run schedules one more.
-  let running: Promise<void> | undefined;
-  let again = false;
-
   const load = async () => {
+    // First, so a revocation's signed-out status never overwrites the
+    // account that is active now.
+    await revokeRemoved();
+
     const connection = await ctx.integration.connection.active(id);
     let next: Inventory | undefined;
 
@@ -82,6 +158,10 @@ export async function setup(ctx: Plugin.Context, gateway: Gateway): Promise<() =
       const value = await ctx.integration.connection.resolve(connection);
 
       if (value?.type === "oauth") {
+        if (connection.type === "credential") known.set(connection.id, value.refresh);
+
+        await gateway.signedIn(value.access);
+
         const models = await gateway.models(value.access, controller.signal);
 
         next = {
@@ -94,21 +174,36 @@ export async function setup(ctx: Plugin.Context, gateway: Gateway): Promise<() =
 
     if (controller.signal.aborted) return;
 
-    // Signed out (OpenCode has no logout hook): tell hep gateway status.
+    // Signed out: tell hep gateway status.
     if (next === undefined) await gateway.signedOut();
 
     inventory = next;
     await ctx.provider.reload();
   };
 
-  const sync = (): Promise<void> => {
-    if (running !== undefined) {
-      again = true;
+  // revokeRemoved revokes the sign-ins of credentials OpenCode no longer
+  // keeps (logged out), not of accounts merely switched away from.
+  const revokeRemoved = async () => {
+    if (known.size === 0) return;
 
-      return running;
+    const { data } = await ctx.integration.get({ integrationID: id });
+    const present = new Set(data.connections.flatMap((connection) => (connection.type === "credential" ? [connection.id] : [])));
+
+    for (const [connection, refresh] of known) {
+      if (present.has(connection)) continue;
+
+      known.delete(connection);
+      await gateway.revoke(refresh, controller.signal).catch(() => undefined);
     }
+  };
 
-    running = (async () => {
+  // sync lists the active connection's models; runs never overlap, and a
+  // change during a run schedules one more.
+  let running: Promise<void> | undefined;
+  let again = false;
+
+  const drain = async () => {
+    try {
       do {
         again = false;
 
@@ -118,9 +213,21 @@ export async function setup(ctx: Plugin.Context, gateway: Gateway): Promise<() =
           // The previous inventory stays; status_file records the failure.
         }
       } while (again && !controller.signal.aborted);
-    })().finally(() => {
+    } finally {
+      // Cleared in the same turn as the last check of `again`, so a change
+      // arriving now starts a new drain instead of being lost.
       running = undefined;
-    });
+    }
+  };
+
+  const sync = (): Promise<void> => {
+    if (running !== undefined) {
+      again = true;
+
+      return running;
+    }
+
+    running = drain();
 
     return running;
   };
@@ -158,20 +265,27 @@ export function openCodeProvider(gateway: Gateway): Provider.Info {
 /**
  * One OpenCode model. Messages-only models use OpenCode's Anthropic-compatible
  * package, which appends /messages to the same `<gateway>/v1` base and sends
- * the access token as a bearer token.
+ * the access token as a bearer token. Each reasoning level other than `none`
+ * is a variant: Chat Completions' reasoningEffort, Messages' effort.
  */
 export function openCodeModel(gateway: Gateway, model: GatewayModel): Model.Info {
   const id = model.id as Model.ID;
   const context = model.contextLength ?? defaultContext;
+  const messages = model.wire === "anthropic-messages";
 
   return {
     id,
     modelID: id,
     providerID: gateway.profile.provider as Provider.ID,
     name: model.name,
-    ...(model.wire === "anthropic-messages" ? { package: "@opencode/ai/providers/anthropic-compatible" } : {}),
+    ...(messages ? { package: "@opencode/ai/providers/anthropic-compatible" } : {}),
     capabilities: { tools: true, input: ["text"], output: ["text"] },
-    variants: [],
+    variants: model.reasoningLevels
+      .filter((level) => level !== "none")
+      .map((level) => ({
+        id: level as Model.Info["variants"][number]["id"],
+        settings: messages ? { effort: level } : { reasoningEffort: level },
+      })),
     time: { released: 0 },
     cost: [],
     status: "active",
