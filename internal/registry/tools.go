@@ -118,7 +118,29 @@ type Tools struct {
 	Agnthub string
 	// Skills is the skills CLI (a Node.js script).
 	Skills string
+	// Installer is hep's skill installer for agnthub (skillInstallerScript),
+	// which runs Skills.
+	Installer string
 }
+
+// skillInstallerScript is the skill installer hep configures for agnthub:
+// it runs the pinned skills CLI ($1) to add a skill only from a URL at the
+// Registry's git origin ($2), checked as the skill is installed, whatever
+// agnthub resolved since it planned.
+const skillInstallerScript = `#!/bin/sh
+# hep's skill installer for agnthub: the pinned skills CLI ($1) adds a
+# skill only from a URL at the Registry's git origin ($2).
+skills=$1
+git=$2
+shift 2
+if [ "$1" = add ]; then
+	case $2 in
+	"$git"/*) exec "$skills" "$@" ;;
+	esac
+fi
+printf 'hep: refusing to install a skill from %s: not a URL at the Registry (%s)\n' "$2" "$git" >&2
+exit 1
+`
 
 // Toolbox installs the pinned tools under Dir and finds them there.
 type Toolbox struct {
@@ -167,8 +189,9 @@ func NewToolbox(source config.Source, output io.Writer, userAgent string) (*Tool
 // Paths are where the tools are once installed.
 func (t *Toolbox) Paths() Tools {
 	return Tools{
-		Agnthub: filepath.Join(t.agnthubDir(), t.agnthubBinary()),
-		Skills:  filepath.Join(t.skillsDir(), "node_modules", ".bin", "skills"),
+		Agnthub:   filepath.Join(t.agnthubDir(), t.agnthubBinary()),
+		Skills:    filepath.Join(t.skillsDir(), "node_modules", ".bin", "skills"),
+		Installer: filepath.Join(t.Dir, "skill-installer"),
 	}
 }
 
@@ -198,6 +221,14 @@ func (t *Toolbox) Ensure(ctx context.Context, agnthub, skills bool) (Tools, erro
 
 	if skills {
 		if err := t.ensureSkills(ctx); err != nil {
+			return Tools{}, err
+		}
+
+		if err := t.ensureInstaller(); err != nil {
+			return Tools{}, err
+		}
+
+		if err := t.checkChain(t.Paths().Installer); err != nil {
 			return Tools{}, err
 		}
 	}
@@ -578,15 +609,34 @@ func (t *Toolbox) Preflight(ctx context.Context) error {
 	return nil
 }
 
-// SkillInstaller is agnthub's skill installer for the pinned skills CLI,
-// as agnthub's default (skills.sh) runs it.
-func SkillInstaller(tools Tools) gateway.SkillInstaller {
+// SkillInstaller is agnthub's skill installer: hep's (tools.Installer),
+// which runs the pinned skills CLI as agnthub's default (skills.sh) runs it,
+// for a source at the Registry's git origin git only.
+func SkillInstaller(tools Tools, git string) gateway.SkillInstaller {
 	return gateway.SkillInstaller{
-		Executable:  tools.Skills,
-		Args:        []string{"add", "{source}", "--skill", "{skill}", "--agent", "{target}", "--yes"},
+		Executable: tools.Installer,
+		Args: []string{
+			tools.Skills, git, "add", "{source}", "--skill", "{skill}", "--agent", "{target}", "--yes",
+		},
 		ProjectArgs: []string{},
 		GlobalArgs:  []string{"--global"},
 	}
+}
+
+// ensureInstaller writes hep's skill installer unless it already is
+// skillInstallerScript, through a file renamed over it.
+func (t *Toolbox) ensureInstaller() error {
+	path := t.Paths().Installer
+
+	info, err := os.Lstat(path)
+	if err == nil && info.Mode().IsRegular() && info.Mode().Perm() == 0o755 {
+		//nolint:gosec // G304: hep's own tool under its tools directory.
+		if body, err := os.ReadFile(path); err == nil && string(body) == skillInstallerScript {
+			return nil
+		}
+	}
+
+	return writeAtomic(path, []byte(skillInstallerScript), 0o755)
 }
 
 func (t *Toolbox) ensureSkills(ctx context.Context) error {

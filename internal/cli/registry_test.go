@@ -314,8 +314,9 @@ func TestRegistryInstallAndUninstall(t *testing.T) {
 	}
 
 	wantConfig := "apiKey: mine\nskillInstaller:\n  executable: " +
-		filepath.Join(f.env["XDG_DATA_HOME"], "hep/tools/skills/1.9.0/node_modules/.bin/skills") +
-		"\n  args:\n    - add\n    - \"{source}\"\n    - \"--skill\"\n    - \"{skill}\"\n    - \"--agent\"\n" +
+		filepath.Join(f.env["XDG_DATA_HOME"], "hep/tools/skill-installer") + "\n  args:\n    - " +
+		filepath.Join(f.env["XDG_DATA_HOME"], "hep/tools/skills/1.9.0/node_modules/.bin/skills") + "\n    - " + git +
+		"\n    - add\n    - \"{source}\"\n    - \"--skill\"\n    - \"{skill}\"\n    - \"--agent\"\n" +
 		"    - \"{target}\"\n    - \"--yes\"\n  projectArgs: []\n  globalArgs:\n    - \"--global\"\n"
 	if got := f.read(".config/agnthub/config.yaml"); got != wantConfig {
 		t.Fatalf("agnthub config:\n%s\nwant:\n%s", got, wantConfig)
@@ -624,6 +625,23 @@ func TestRegistryChecksTheSourceTheInstallerGets(t *testing.T) {
 	}
 }
 
+// TestRegistryChecksSkillSourcesAsTheyInstall: a dependency agnthub
+// resolves to a shorthand only as it installs (its plan named the
+// Registry) never reaches the skills CLI: hep's skill installer refuses it.
+func TestRegistryChecksSkillSourcesAsTheyInstall(t *testing.T) {
+	t.Parallel()
+
+	f, _ := newRegistryFixture(t)
+	f.env["FAKE_AGNTHUB_RESOLVES_SHORTHAND"] = "1"
+
+	_, stderr, code := f.run(testKey, "install", "registry", "--key-stdin", "--yes", "--agent", "greeter",
+		"--harness", "omp")
+	if code == 0 || strings.Contains(f.read("tools.log"), "skills add acme/skills") ||
+		!strings.Contains(stderr, "not a URL at the Registry") {
+		t.Fatalf("install = %d, %q\n%s", code, stderr, f.read("tools.log"))
+	}
+}
+
 // TestRegistryUninstallsAPartialUpgrade: an upgrade that adds Codex at a
 // newer commit but leaves Claude Code's own copy at the older one keeps
 // Claude Code's receipt there; uninstalling Claude Code still removes it,
@@ -695,6 +713,126 @@ func TestRegistryOwnsASkillThroughLinkedClaudeSkills(t *testing.T) {
 
 	if _, stderr, code := f.run("", "uninstall", "registry", "--yes"); code != 0 || f.exists(".agents/skills/pdf") ||
 		len(f.registryPackages()) != 0 || strings.Contains(f.read(".agents/.skill-lock.json"), `"pdf"`) {
+		t.Fatalf("uninstall = %d, %q", code, stderr)
+	}
+}
+
+// TestRegistryKeepsAPendingPathItCannotProve: a run adding Claude Code to a
+// skill Codex has at the same commit keeps the verified receipts as they
+// are while its tool runs; stopped there, what you put at Claude Code's
+// path later stays, as the lock entry is Codex's install's, not the run's.
+func TestRegistryKeepsAPendingPathItCannotProve(t *testing.T) {
+	t.Parallel()
+
+	f, _ := newRegistryFixture(t)
+
+	if _, stderr, code := f.run(testKey, "install", "registry", "--key-stdin", "--yes", "--skill", "pdf",
+		"--harness", "codex"); code != 0 {
+		t.Fatalf("install = %d, %q", code, stderr)
+	}
+
+	f.env["FAKE_SKILLS_RECEIPTS"], f.env["FAKE_SKILLS_FAILS"] = f.path("receipts.json"), "1"
+
+	if _, stderr, code := f.run("", "install", "registry", "--yes", "--skill", "pdf", "--harness",
+		"claude-code"); code == 0 {
+		t.Fatalf("install = %d, %q", code, stderr)
+	}
+
+	delete(f.env, "FAKE_SKILLS_RECEIPTS")
+	delete(f.env, "FAKE_SKILLS_FAILS")
+
+	// hep stops as the tool runs: its receipts are what the tool saw.
+	running := f.read("receipts.json")
+	f.write(".config/hep/gateway/install.json", running)
+
+	for _, p := range f.registryPackages() {
+		if p.Pending != (p.Harness == "claude-code") {
+			t.Fatalf("while the tool runs: %+v", f.registryPackages())
+		}
+	}
+
+	f.write(".claude/skills/pdf/SKILL.md", "mine\n")
+
+	_, stderr, code := f.run("", "uninstall", "registry", "--yes")
+	if code != int(exit.Blocked) || !f.exists(".claude/skills/pdf/SKILL.md") ||
+		f.read(".claude/skills/pdf/SKILL.md") != "mine\n" {
+		t.Fatalf("uninstall = %d, %q", code, stderr)
+	}
+}
+
+// TestRegistryUninstallsAFailedUpgradeThroughLinkedClaudeSkills: with
+// ~/.claude/skills linked to ~/.agents/skills, an upgrade adding Codex that
+// fails before placing anything leaves Claude Code's verified copy owning
+// the shared path; uninstall removes it and its lock entry.
+func TestRegistryUninstallsAFailedUpgradeThroughLinkedClaudeSkills(t *testing.T) {
+	t.Parallel()
+
+	f, fake := newRegistryFixture(t)
+
+	if err := os.MkdirAll(f.path(".agents/skills"), 0o700); err != nil {
+		t.Fatal(err)
+	}
+
+	if err := os.MkdirAll(f.path(".claude"), 0o700); err != nil {
+		t.Fatal(err)
+	}
+
+	if err := os.Symlink(f.path(".agents/skills"), f.path(".claude/skills")); err != nil {
+		t.Fatal(err)
+	}
+
+	if _, stderr, code := f.run(testKey, "install", "registry", "--key-stdin", "--yes", "--skill", "pdf",
+		"--harness", "claude-code"); code != 0 {
+		t.Fatalf("install = %d, %q", code, stderr)
+	}
+
+	newer := strings.Repeat("4", 40)
+	fake.skill.Store(&newer)
+
+	f.env["FAKE_SKILLS_FAILS"] = "1"
+
+	if _, stderr, code := f.run("", "install", "registry", "--yes", "--skill", "pdf", "--harness",
+		"codex"); code == 0 {
+		t.Fatalf("upgrade = %d, %q", code, stderr)
+	}
+
+	delete(f.env, "FAKE_SKILLS_FAILS")
+
+	if _, stderr, code := f.run("", "uninstall", "registry", "--yes"); code != 0 || f.exists(".agents/skills/pdf") ||
+		len(f.registryPackages()) != 0 || strings.Contains(f.read(".agents/.skill-lock.json"), `"pdf"`) {
+		t.Fatalf("uninstall = %d, %q, %+v", code, stderr, f.registryPackages())
+	}
+}
+
+// TestRegistryKeepsACopyReceiptUntilItsLockEntryGoes: a shared copy removed
+// while its lock entry could not be keeps its receipt, so a later uninstall
+// removes the entry.
+func TestRegistryKeepsACopyReceiptUntilItsLockEntryGoes(t *testing.T) {
+	t.Parallel()
+
+	f, _ := newRegistryFixture(t)
+
+	if _, stderr, code := f.run(testKey, "install", "registry", "--key-stdin", "--yes", "--skill", "pdf",
+		"--harness", "pi"); code != 0 {
+		t.Fatalf("install = %d, %q", code, stderr)
+	}
+
+	// The lock's directory hep cannot write; the copy's it can.
+	if err := os.Chmod(f.path(".agents"), 0o500); err != nil { //nolint:gosec // G302: a directory hep may not write.
+		t.Fatal(err)
+	}
+
+	_, stderr, code := f.run("", "uninstall", "registry", "--yes")
+	if code != int(exit.Blocked) || f.exists(".agents/skills/pdf") || len(f.registryPackages()) != 1 {
+		t.Fatalf("uninstall with a read-only lock = %d, %q, %+v", code, stderr, f.registryPackages())
+	}
+
+	if err := os.Chmod(f.path(".agents"), 0o700); err != nil { //nolint:gosec // G302: a directory, as it was.
+		t.Fatal(err)
+	}
+
+	if _, stderr, code = f.run("", "uninstall", "registry", "--yes"); code != 0 || len(f.registryPackages()) != 0 ||
+		strings.Contains(f.read(".agents/.skill-lock.json"), `"pdf"`) {
 		t.Fatalf("uninstall = %d, %q", code, stderr)
 	}
 }

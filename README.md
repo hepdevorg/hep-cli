@@ -111,10 +111,11 @@ installed with `npm ci --ignore-scripts` from the lockfile embedded in hep and r
 `node_modules` (symlinks resolved inside it) has the tree hash compiled into hep; otherwise npm
 installs it again. It needs npm and Node.js at its `engines.node` (>=22.20.0, read from that
 lockfile), which hep checks before it changes anything. hep sets every field of agnthub's skill
-installer (`skillInstaller` in `$XDG_CONFIG_HOME/agnthub/config.yaml`: the pinned skills CLI,
-`args`, `projectArgs` and `globalArgs`, as agnthub's default runs skills.sh), so the skills an
-agent requires install through the pinned CLI from the Registry's git origin; the file is backed
-up and restored like every file hep edits.
+installer (`skillInstaller` in `$XDG_CONFIG_HOME/agnthub/config.yaml`) to its own
+`$XDG_DATA_HOME/hep/tools/skill-installer`, a script that runs the pinned skills CLI (`args`,
+`projectArgs` and `globalArgs` as agnthub's default runs skills.sh) only for a source at the
+Registry's git origin, checked as agnthub installs each skill an agent requires, whatever agnthub
+resolved since it planned; the file is backed up and restored like every file hep edits.
 
 The Registry has its own key, stored as `registry-<env>` (make one at
 https://app.registry.qa.hep.dev on QA). The tools get it only in their environment, as git's
@@ -145,8 +146,10 @@ Registry source and commit and the file is there with the digest agnthub recorde
 is the skill's copy, whose tree hash hep records, or Claude Code's link to it (for Claude Code
 alone the skills CLI copies the skill straight into `~/.claude/skills/<name>`, whose tree hash
 hep records instead; with `~/.claude/skills` linked to `~/.agents/skills` that is the shared copy,
-which a harness added later takes over); the skill's copy has its own receipt. A placement an
-upgrade did not verify keeps its receipt at the earlier commit. It records the agents and skills
+which a harness added later takes over once hep verified the shared copy); the skill's copy has its
+own receipt. A placement already verified at the commit a run installs keeps its receipt while
+the run's tool runs, and one an upgrade did not verify keeps its receipt at the earlier commit. It
+records the agents and skills
 agnthub newly installed for an agent as dependencies, also after a failed run. Anything new in
 the tools' locks that did not come from the Registry fails the install and is removed.
 `hep status` lists the receipts.
@@ -156,11 +159,13 @@ while agnthub's lock still has it at the commit hep installed and each file has 
 recorded. It removes a skill itself, never through `skills remove`, while the skills CLI's lock
 has it at a commit hep recorded for it: Claude Code's link to the
 copy (or a copy with the tree hash hep recorded, or, from a run that stopped before hep verified
-it, whatever is there while the lock names it at that run's commit); Codex, OpenCode and Pi read
-the copy, which goes, with its lock entry, once none of hep's harnesses uses it, while it has the
-tree hash hep recorded (from a stopped run, any), the skills CLI's lock has it from the Registry
-at that commit, and Claude Code does not link to
-it. It then runs `agnthub remove --clean-dependencies -- <names>` for the outstanding dependency
+it, what the run shows it placed: the lock names it at that run's commit and it links to the copy,
+has the tree hash hep verified for the skill at that commit, or no receipt hep verified has the
+skill at that commit); Codex, OpenCode and Pi read the copy, which goes, with its lock entry, once
+none of hep's harnesses uses it, while it has the tree hash hep recorded (from a stopped run, what
+the run shows it placed), the skills CLI's lock has it from the Registry at that commit, and
+Claude Code does not link to it; its receipt stays until its lock entry is gone. It then runs
+`agnthub remove --clean-dependencies -- <names>` for the outstanding dependency
 receipts (agnthub keeps the ones it reused, another agent requires or you changed). Whatever was
 not removed keeps its receipt and is reported (exit 6); once nothing is left, hep restores
 agnthub's configuration. A skill hep installed for Claude Code alone has no shared copy; hep

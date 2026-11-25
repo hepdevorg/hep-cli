@@ -80,8 +80,9 @@ func registryInstallCommand(env *Env) *cobra.Command {
 			"skills through the skills CLI " + registry.SkillsVersion + " (Claude Code, Codex, OpenCode, Pi): hep " +
 			"downloads both pinned and integrity-checked into its data directory (the skills CLI needs Node.js). " +
 			"Your hep-v1- key reaches the tools only through their environment, never an argument or a file. hep " +
-			"points agnthub's skill installer at the pinned skills CLI (backed up first, restored by `hep " +
-			"uninstall registry`) and records only what it verified the tools placed.",
+			"points agnthub's skill installer at its own, which runs the pinned skills CLI only for a source at " +
+			"the Registry (backed up first, restored by `hep uninstall registry`), and records only what it " +
+			"verified the tools placed.",
 		RunE: func(cmd *cobra.Command, _ []string) error {
 			return registryInstall(cmd.Context(), env, cmd, flags, true)
 		},
@@ -513,11 +514,11 @@ func registrySelectHarnesses(
 }
 
 // planRegistryTools plans agnthub's configuration: its skill installer is
-// the pinned skills CLI, every field of it.
+// hep's (registry.SkillInstaller), every field of it.
 func (r *gatewayRun) planRegistryTools(ctx context.Context, box *registry.Toolbox, force bool) (
 	*gateway.InstallPlan, error,
 ) {
-	installer := registry.SkillInstaller(box.Paths())
+	installer := registry.SkillInstaller(box.Paths(), r.profile.RegistryGit)
 
 	return r.service.PlanInstall(ctx, gateway.InstallRequest{
 		Profile: r.profile, Auth: gateway.AuthKey, Harnesses: []gateway.Detected{gateway.RegistryTools},

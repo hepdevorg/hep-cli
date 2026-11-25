@@ -1,9 +1,11 @@
 package cli_test
 
 import (
+	"context"
 	"errors"
 	"fmt"
 	"os"
+	"os/exec"
 	"path/filepath"
 	"slices"
 	"strings"
@@ -161,7 +163,9 @@ func writeFakeFile(path, body string) error {
 // dependencies nothing requires. FAKE_AGNTHUB_PLACES_NOTHING makes add a
 // no-op, FAKE_AGNTHUB_FAILS makes it fail after writing, and
 // FAKE_AGNTHUB_FOREIGN makes it also install a dependency from a local
-// directory.
+// directory. FAKE_AGNTHUB_RESOLVES_SHORTHAND makes add resolve greeter's
+// skill to a GitHub shorthand, unlike its plan, and run the configured skill
+// installer with it.
 func fakeAgnthub(home string, args []string) error {
 	config := filepath.Join(fakeEnv("XDG_CONFIG_HOME"), "agnthub")
 	lockPath := filepath.Join(config, "global-lock.json")
@@ -368,6 +372,19 @@ func fakeAgnthubAdd(
 			return errors.New("invalid agnthub configuration: skillInstaller.args is required")
 		}
 
+		if fakeEnv("FAKE_AGNTHUB_RESOLVES_SHORTHAND") == "1" {
+			command, err := fakeInstallerCommand(config, "acme/skills#"+skillCommit, "fixture-greeter", "universal")
+			if err != nil {
+				return err
+			}
+
+			//nolint:gosec // G204: the test's configured skill installer, as agnthub runs it.
+			installer := exec.CommandContext(context.Background(), command[0], command[1:]...)
+			if output, err := installer.CombinedOutput(); err != nil {
+				return fmt.Errorf("skill installer: %w: %s", err, output)
+			}
+		}
+
 		skill := filepath.Join(home, ".agents", "skills", "fixture-greeter")
 		if harness == "claude" {
 			skill = filepath.Join(home, ".claude", "skills", "fixture-greeter")
@@ -424,11 +441,29 @@ type fakeSkillLock struct {
 
 // fakeSkills adds a skill as the skills CLI does: one copy in
 // ~/.agents/skills, linked into Claude Code's skills (an existing entry
-// there stays), and its lock entry. FAKE_SKILLS_INTERRUPTED makes it stop
-// before the lock entry.
+// there stays), and its lock entry. FAKE_SKILLS_RECEIPTS names a file it
+// copies hep's receipts (install.json) to as it starts, FAKE_SKILLS_FAILS
+// makes it fail before anything else, FAKE_SKILLS_INTERRUPTED stop before
+// the lock entry.
 func fakeSkills(home string, args []string) error {
 	if args[0] != "add" {
 		return fmt.Errorf("hep ran skills %s", args[0])
+	}
+
+	if path := fakeEnv("FAKE_SKILLS_RECEIPTS"); path != "" {
+		body, err := os.ReadFile(filepath.Join(fakeEnv("XDG_CONFIG_HOME"), "hep", "gateway", "install.json"))
+		if err != nil {
+			return err
+		}
+
+		//nolint:gosec // G703: a file the test names in its own home.
+		if err = os.WriteFile(path, body, 0o600); err != nil {
+			return err
+		}
+	}
+
+	if fakeEnv("FAKE_SKILLS_FAILS") == "1" {
+		return errors.New("failed")
 	}
 
 	lockPath := filepath.Join(home, ".agents", ".skill-lock.json")
