@@ -1,0 +1,70 @@
+// hepos Gateway extension for omp (hep-cli#10). hep installs it as
+// <agentDir>/extensions/hepos-gateway-<provider>/index.ts next to gateway.ts
+// and profile.json. `/login <provider>` signs in with the device grant; omp
+// stores the rotating tokens and refreshes them through refreshToken.
+
+import type { ExtensionAPI, ProviderConfig, ProviderModelConfig } from "@oh-my-pi/pi-coding-agent";
+
+import { createGateway, type Gateway, type GatewayModel, loadProfile } from "./gateway.ts";
+
+// The harness view lists no output limit; this is hep's OpenCode limit.
+const maxTokens = 16_384;
+const defaultContextWindow = 128_000;
+// omp refreshes once `expires` is less than 60 s away (OAUTH_REFRESH_SKEW_MS).
+const ompRefreshSkewMs = 60_000;
+
+export default function heposGateway(pi: ExtensionAPI): void {
+  register(pi, createGateway(loadProfile(new URL("./profile.json", import.meta.url))));
+}
+
+/** Registers the profile's provider; the default export passes the installed profile. */
+export function register(pi: Pick<ExtensionAPI, "registerProvider">, gateway: Gateway): void {
+  const config: ProviderConfig = {
+    baseUrl: gateway.openaiBaseUrl,
+    api: "openai-completions",
+    headers: { ...gateway.headers },
+    oauth: {
+      name: gateway.profile.name,
+      async login(callbacks) {
+        const device = await gateway.startDeviceLogin(callbacks.signal);
+
+        // omp has no device-code callback: its own device flows use onAuth.
+        callbacks.onAuth({
+          url: device.verificationUriComplete ?? device.verificationUri,
+          instructions: `Enter code ${device.userCode} at ${device.verificationUri} to sign in to ${gateway.profile.name}`,
+        });
+
+        return gateway.hostTokens(await device.complete(callbacks.signal), ompRefreshSkewMs);
+      },
+      refreshToken: async (credentials, signal?: AbortSignal) =>
+        gateway.hostTokens(await gateway.refresh(credentials.refresh, signal), ompRefreshSkewMs),
+      getApiKey: (credentials) => credentials.access,
+    },
+    async fetchDynamicModels(apiKey) {
+      if (apiKey === undefined || apiKey === "") return [];
+
+      return (await gateway.models(apiKey)).map(ompModel);
+    },
+  };
+
+  pi.registerProvider(gateway.profile.provider, config);
+}
+
+/**
+ * One omp model. Both wires use the provider's `<gateway>/v1` base: omp's
+ * Anthropic Messages adapter drops a trailing /v1 itself.
+ */
+export function ompModel(model: GatewayModel): ProviderModelConfig {
+  const contextWindow = model.contextLength ?? defaultContextWindow;
+
+  return {
+    id: model.id,
+    name: model.name,
+    api: model.wire,
+    reasoning: model.reasoning,
+    input: ["text"],
+    cost: { input: 0, output: 0, cacheRead: 0, cacheWrite: 0 },
+    contextWindow,
+    maxTokens: Math.min(maxTokens, contextWindow),
+  };
+}

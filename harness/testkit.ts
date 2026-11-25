@@ -1,0 +1,240 @@
+// Test support for the harness extension tests (not installed): a fake
+// hepaccount issuer and hepos Gateway behind a stub fetch, a fake clock, and
+// an installer that lays the modules out the way hep gateway install does.
+
+import { copyFile, mkdir, mkdtemp, writeFile } from "node:fs/promises";
+import { tmpdir } from "node:os";
+import { join } from "node:path";
+
+import type { GatewayOptions, Profile } from "./gateway.ts";
+
+export const issuer = "https://id.test.hep.dev";
+export const gateway = "https://gw.test.hep.dev";
+
+export function testProfile(overrides: Partial<Profile> = {}): Profile {
+  return {
+    harness: "omp",
+    provider: "hep-qa",
+    name: "hepos Gateway (QA)",
+    gateway,
+    issuer,
+    client_id: "hepg-omp",
+    ...overrides,
+  };
+}
+
+/** An unsigned RFC 9068-shaped access token carrying claims. */
+export function jwt(claims: Record<string, unknown>): string {
+  const part = (value: unknown) => Buffer.from(JSON.stringify(value)).toString("base64url");
+
+  return `${part({ alg: "RS256", typ: "at+jwt" })}.${part(claims)}.c2lnbmF0dXJl`;
+}
+
+export interface Call {
+  readonly url: URL;
+  readonly method: string;
+  readonly headers: Headers;
+  readonly form: URLSearchParams;
+  readonly redirect: RequestInit["redirect"];
+}
+
+type Answer = { status: number; body: unknown };
+
+/** HARNESS rows as hepg#374 serves them (also fake.py's). */
+export const harnessRows = [
+  {
+    id: "claude-opus-5.5",
+    object: "model",
+    type: "model",
+    owned_by: "anthropic",
+    display_name: "Claude Opus 5.5",
+    description: "hepos credits",
+    context_length: 200000,
+    supported_endpoint_types: ["anthropic"],
+    supported_reasoning_levels: ["low", "medium", "high"],
+    default_reasoning_level: "high",
+  },
+  {
+    id: "gpt-5.5",
+    object: "model",
+    type: "model",
+    owned_by: "openai",
+    display_name: "GPT-5.5",
+    description: "hepos credits",
+    context_length: 400000,
+    supported_endpoint_types: ["openai"],
+    supported_reasoning_levels: ["none"],
+  },
+];
+
+/**
+ * A fake issuer and gateway. Refresh tokens rotate: each refresh answers a new
+ * one and the presented one stops working (invalid_grant).
+ */
+export class FakeService {
+  readonly calls: Call[] = [];
+  discovery: Record<string, unknown> = {
+    issuer,
+    device_authorization_endpoint: `${issuer}/oauth/device_authorization`,
+    token_endpoint: `${issuer}/oauth/token`,
+    revocation_endpoint: `${issuer}/oauth/revoke`,
+  };
+  device: Answer = {
+    status: 200,
+    body: {
+      device_code: "device-code-secret",
+      user_code: "ABCD-EFGH",
+      verification_uri: `${issuer}/device`,
+      verification_uri_complete: `${issuer}/device?user_code=ABCD-EFGH`,
+      expires_in: 600,
+      interval: 5,
+    },
+  };
+  /** Device poll answers in order; the last one repeats. */
+  polls: Answer[] = [{ status: 400, body: { error: "authorization_pending" } }];
+  models: Answer = { status: 200, body: { object: "list", data: harnessRows } };
+  revocations = 0;
+  issued = 0;
+  private readonly live = new Set<string>();
+  /** While set, discovery answers only once it resolves (or the request is aborted). */
+  holdDiscovery: Promise<void> | undefined;
+  private poll = 0;
+
+  /** Tokens the fake has issued, to assert they never leak. */
+  readonly secrets: string[] = ["device-code-secret"];
+
+  /** Answers a successful device poll with freshly issued tokens. */
+  approveAfter(pending: number): void {
+    this.polls = [
+      ...Array.from({ length: pending }, () => ({ status: 400, body: { error: "authorization_pending" } })),
+      { status: 200, body: "issue" },
+    ];
+  }
+
+  issue(lifetime = 900): Record<string, unknown> {
+    this.issued += 1;
+
+    const access = jwt({
+      sub: "user_01",
+      wid: "ws_01",
+      client_id: "hepg-omp",
+      sid: "hs_01",
+      aud: "hepg-data",
+      jti: `at-${this.issued}`,
+      exp: 1_700_000_000 + lifetime,
+    });
+    const refresh = `rt-secret-${this.issued}`;
+
+    this.live.add(refresh);
+    this.secrets.push(access, refresh);
+
+    return { access_token: access, token_type: "Bearer", expires_in: lifetime, refresh_token: refresh };
+  }
+
+  readonly fetch: typeof fetch = async (input, init) => {
+    if (init?.signal?.aborted) throw init.signal.reason;
+
+    const url = new URL(input instanceof Request ? input.url : String(input));
+    const form = new URLSearchParams(typeof init?.body === "string" ? init.body : "");
+
+    this.calls.push({
+      url,
+      method: init?.method ?? "GET",
+      headers: new Headers(init?.headers),
+      form,
+      redirect: init?.redirect,
+    });
+
+    if (this.holdDiscovery !== undefined && url.pathname === "/.well-known/openid-configuration") {
+      const { promise, reject } = Promise.withResolvers<never>();
+
+      init?.signal?.addEventListener("abort", () => reject(init.signal?.reason), { once: true });
+      await Promise.race([this.holdDiscovery, promise]);
+    }
+
+    const answer = this.route(url, form);
+
+    return new Response(answer.body === undefined ? null : JSON.stringify(answer.body), {
+      status: answer.status,
+      headers: { "Content-Type": "application/json" },
+    });
+  };
+
+  private route(url: URL, form: URLSearchParams): Answer {
+    switch (`${url.origin}${url.pathname}`) {
+      case `${issuer}/.well-known/openid-configuration`:
+        return { status: 200, body: this.discovery };
+      case `${issuer}/oauth/device_authorization`:
+        return this.device;
+      case `${issuer}/oauth/token`:
+        return this.token(form);
+      case `${issuer}/oauth/revoke`:
+        this.revocations += 1;
+        this.live.delete(form.get("token") ?? "");
+
+        return { status: 200, body: {} };
+      case `${gateway}/v1/models`:
+        return this.models;
+      default:
+        return { status: 404, body: { error: "not_found" } };
+    }
+  }
+
+  private token(form: URLSearchParams): Answer {
+    if (form.get("grant_type") === "refresh_token") {
+      const presented = form.get("refresh_token") ?? "";
+
+      if (!this.live.delete(presented)) {
+        // A careless issuer echoing the token must still not leak it.
+        return { status: 400, body: { error: "invalid_grant", error_description: `unknown token ${presented}` } };
+      }
+
+      return { status: 200, body: this.issue() };
+    }
+
+    const answer = this.polls[Math.min(this.poll, this.polls.length - 1)];
+
+    this.poll += 1;
+
+    return answer.body === "issue" ? { status: 200, body: this.issue() } : answer;
+  }
+}
+
+/** A fake clock whose sleep advances time and records each wait. */
+export function fakeClock(start = 1_700_000_000_000): Required<Pick<GatewayOptions, "now" | "sleep">> & {
+  readonly waits: number[];
+  advance(ms: number): void;
+} {
+  let time = start;
+  const waits: number[] = [];
+
+  return {
+    waits,
+    now: () => time,
+    advance: (ms) => {
+      time += ms;
+    },
+    sleep: async (ms, signal) => {
+      if (signal?.aborted) throw signal.reason;
+
+      waits.push(ms);
+      time += ms;
+      await Promise.resolve();
+
+      if (signal?.aborted) throw signal.reason;
+    },
+  };
+}
+
+/** Lays out <dir>/index.ts, gateway.ts and profile.json like hep gateway install. */
+export async function install(entry: string, profile: Profile): Promise<string> {
+  const dir = await mkdtemp(join(tmpdir(), "hepos-gateway-"));
+  const here = new URL(".", import.meta.url);
+
+  await mkdir(dir, { recursive: true });
+  await copyFile(new URL(entry, here), join(dir, "index.ts"));
+  await copyFile(new URL("gateway.ts", here), join(dir, "gateway.ts"));
+  await writeFile(join(dir, "profile.json"), JSON.stringify(profile));
+
+  return dir;
+}

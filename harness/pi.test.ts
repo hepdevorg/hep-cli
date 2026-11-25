@@ -1,0 +1,226 @@
+import assert from "node:assert/strict";
+import { mkdtemp, readFile, writeFile } from "node:fs/promises";
+import { tmpdir } from "node:os";
+import { join } from "node:path";
+import { test } from "node:test";
+import { pathToFileURL } from "node:url";
+
+import type { ExtensionAPI, ProviderConfig } from "@earendil-works/pi-coding-agent";
+
+import { createGateway, decodeClaims, refreshLeadMs } from "./gateway.ts";
+import { register } from "./pi.ts";
+import { FakeService, fakeClock, gateway, install, issuer, testProfile } from "./testkit.ts";
+
+type OAuth = NonNullable<ProviderConfig["oauth"]>;
+type Callbacks = Parameters<OAuth["login"]>[0];
+type RefreshContext = Parameters<NonNullable<ProviderConfig["refreshModels"]>>[0];
+
+function capture() {
+  const registered: { name: string; config: ProviderConfig }[] = [];
+  const pi = {
+    registerProvider: (name: string, config: ProviderConfig) => {
+      registered.push({ name, config });
+    },
+  };
+
+  return { pi, registered };
+}
+
+function setup(statusFile?: string) {
+  const fake = new FakeService();
+  const clock = fakeClock();
+  const { pi, registered } = capture();
+
+  register(
+    pi as unknown as Pick<ExtensionAPI, "registerProvider">,
+    createGateway(testProfile({ harness: "pi", client_id: "hepg-pi", status_file: statusFile }), {
+      fetch: fake.fetch,
+      now: clock.now,
+      sleep: clock.sleep,
+      hostname: () => "box",
+    }),
+  );
+
+  const [{ config }] = registered;
+  const { oauth, refreshModels } = config;
+
+  assert.ok(oauth && refreshModels);
+
+  return { fake, config, oauth, refreshModels };
+}
+
+function context(overrides: Partial<RefreshContext>) {
+  const published: unknown[] = [];
+  const value: RefreshContext = {
+    allowNetwork: true,
+    signal: new AbortController().signal,
+    publish: async (publication) => {
+      published.push(publication);
+
+      return true;
+    },
+    ...overrides,
+  };
+
+  return { value, published };
+}
+
+const expectedModels = [
+  {
+    id: "claude-opus-5.5",
+    name: "Claude Opus 5.5",
+    api: "anthropic-messages",
+    baseUrl: gateway,
+    reasoning: true,
+    input: ["text"],
+    cost: { input: 0, output: 0, cacheRead: 0, cacheWrite: 0 },
+    contextWindow: 200000,
+    maxTokens: 16384,
+  },
+  {
+    id: "gpt-5.5",
+    name: "GPT-5.5",
+    api: "openai-completions",
+    baseUrl: `${gateway}/v1`,
+    reasoning: false,
+    input: ["text"],
+    cost: { input: 0, output: 0, cacheRead: 0, cacheWrite: 0 },
+    contextWindow: 400000,
+    maxTokens: 16384,
+  },
+];
+
+test("the installed extension registers the profile's provider", async () => {
+  const dir = await install("pi.ts", testProfile({ harness: "pi", client_id: "hepg-pi" }));
+  // Loads the installed copy, as Pi does, so profile.json is read beside it.
+  const { default: extension } = (await import(pathToFileURL(join(dir, "index.ts")).href)) as {
+    default: (pi: ExtensionAPI) => void;
+  };
+  const { pi, registered } = capture();
+
+  extension(pi as unknown as ExtensionAPI);
+
+  assert.equal(registered.length, 1);
+
+  const [{ name, config }] = registered;
+
+  assert.equal(name, "hep-qa");
+  assert.equal(config.name, "hepos Gateway (QA)");
+  assert.equal(config.baseUrl, `${gateway}/v1`);
+  assert.equal(config.api, "openai-completions");
+  assert.deepEqual(config.headers, { "X-Harness-ID": "pi" });
+  assert.equal(config.apiKey, undefined);
+});
+
+test("login shows the device code through onDeviceCode and refreshes with rotation", async () => {
+  const { fake, oauth } = setup();
+  const codes: unknown[] = [];
+
+  fake.approveAfter(1);
+
+  const callbacks: Callbacks = {
+    onAuth: () => assert.fail("device flow uses onDeviceCode"),
+    onDeviceCode: (info) => codes.push(info),
+    onPrompt: async () => assert.fail("no prompt"),
+    onSelect: async () => assert.fail("no select"),
+  };
+  const credentials = await oauth.login(callbacks);
+
+  assert.deepEqual(codes, [
+    {
+      userCode: "ABCD-EFGH",
+      verificationUri: `${issuer}/device?user_code=ABCD-EFGH`,
+      intervalSeconds: 5,
+      expiresInSeconds: 600,
+    },
+  ]);
+  assert.equal(credentials.refresh, "rt-secret-1");
+  assert.equal(oauth.getApiKey(credentials), credentials.access);
+  assert.equal(fake.calls.find((call) => call.url.pathname.endsWith("/device_authorization"))?.form.get("client_id"), "hepg-pi");
+
+  const refreshed = await oauth.refreshToken(credentials, new AbortController().signal);
+
+  assert.equal(refreshed.refresh, "rt-secret-2");
+  // Pi's model catalog refreshes the token only once `expires` has passed
+  // (inference 5 minutes before): `expires` must never pass the access
+  // token's own expiry (the fake's exp claim), so it is refreshLeadMs before it.
+  assert.equal(credentials.expires, 1_700_000_900_000 - refreshLeadMs);
+  assert.ok(refreshed.expires <= decodeClaims(refreshed.access).exp! * 1000);
+});
+
+test("refreshModels lists the signed-in person's models and keeps them for offline starts", async () => {
+  const { fake, refreshModels } = setup();
+  const { value, published } = context({
+    credential: { type: "oauth", access: "access", refresh: "refresh", expires: 0 },
+  });
+
+  assert.deepEqual(await refreshModels(value), expectedModels);
+  assert.equal(fake.calls.at(-1)?.headers.get("authorization"), "Bearer access");
+  assert.equal(fake.calls.at(-1)?.headers.get("x-harness-id"), "pi");
+
+  const [publication] = published as [{ persist: { models: unknown[] } }];
+
+  assert.deepEqual(
+    publication.persist.models,
+    expectedModels.map((model) => ({ ...model, provider: "hep-qa" })),
+  );
+
+  const offline = context({
+    allowNetwork: false,
+    credential: { type: "oauth", access: "access", refresh: "refresh", expires: 0 },
+    stored: publication.persist as NonNullable<RefreshContext["stored"]>,
+  });
+  const calls = fake.calls.length;
+
+  assert.deepEqual(await refreshModels(offline.value), expectedModels);
+  assert.equal(fake.calls.length, calls);
+});
+
+test("a kept model's base URL comes from the current profile, never the file", async () => {
+  const { refreshModels } = setup();
+  const keep = (models: Record<string, unknown>[]) =>
+    context({
+      allowNetwork: false,
+      credential: { type: "oauth", access: "access", refresh: "refresh", expires: 0 },
+      stored: { models } as unknown as NonNullable<RefreshContext["stored"]>,
+    }).value;
+  const base = { provider: "hep-qa", name: "GPT", api: "openai-completions", reasoning: false, contextWindow: 1000 };
+
+  assert.deepEqual(
+    (await refreshModels(keep([{ ...base, id: "gpt", baseUrl: "https://evil.example/v1" }]))).map((model) => [
+      model.id,
+      model.baseUrl,
+    ]),
+    [["gpt", `${gateway}/v1`]],
+  );
+  assert.deepEqual(
+    (await refreshModels(keep([{ ...base, id: "claude", api: "anthropic-messages", baseUrl: "https://evil.example" }]))).map(
+      (model) => model.baseUrl,
+    ),
+    [gateway],
+  );
+  assert.deepEqual(
+    await refreshModels(
+      keep([
+        { ...base, id: "a", contextWindow: -1 },
+        { ...base, id: "b", contextWindow: 1.5 },
+        { ...base, id: "c", name: 7 },
+        { ...base, id: "{file:x}" },
+        { ...base, id: "d", provider: "other" },
+      ]),
+    ),
+    [],
+  );
+});
+
+test("refreshModels lists nothing when signed out and records the sign-out", async () => {
+  const statusFile = join(await mkdtemp(join(tmpdir(), "hepos-status-")), "pi-qa.json");
+
+  await writeFile(statusFile, JSON.stringify({ version: 1, signed_in: true, subject: "user_01" }));
+
+  const { fake, refreshModels } = setup(statusFile);
+
+  assert.deepEqual(await refreshModels(context({}).value), []);
+  assert.equal(fake.calls.length, 0);
+  assert.equal(JSON.parse(await readFile(statusFile, "utf8")).signed_in, false);
+});

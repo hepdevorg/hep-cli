@@ -1,0 +1,1006 @@
+// hepos Gateway sign-in shared by the omp and Pi extensions and the OpenCode
+// plugin (hep-cli#10). hep installs it as gateway.ts next to the harness entry
+// (index.ts) and the profile.json it writes. It has no runtime dependencies:
+// Node or Bun built-ins and fetch only. It contacts only the issuer and the
+// gateway origins named in profile.json, never follows redirects, and never
+// puts a token in an error, a log or the status file.
+
+import { randomBytes } from "node:crypto";
+import { readFileSync } from "node:fs";
+import { lstat, mkdir, open, readFile, rename, rm } from "node:fs/promises";
+import { hostname } from "node:os";
+import { dirname, isAbsolute, join } from "node:path";
+import { setTimeout as delay } from "node:timers/promises";
+import { fileURLToPath } from "node:url";
+
+export type Harness = "omp" | "pi" | "opencode";
+
+/** profile.json, written by `hep gateway install` next to the entry. */
+export interface Profile {
+  readonly harness: Harness;
+  readonly provider: string;
+  readonly name: string;
+  readonly gateway: string;
+  readonly issuer: string;
+  readonly client_id: string;
+  readonly status_file?: string;
+}
+
+/**
+ * Harness credentials: `expires` is when the access token expires, in epoch
+ * milliseconds (adapters shift it with hostTokens). A type alias,
+ * not an interface, so it satisfies Pi's index-signatured OAuthCredentials.
+ */
+export type Tokens = {
+  readonly access: string;
+  readonly refresh: string;
+  readonly expires: number;
+};
+
+/** A started device authorization, shown to the person while it polls. */
+export interface DeviceLogin {
+  readonly userCode: string;
+  readonly verificationUri: string;
+  readonly verificationUriComplete?: string;
+  readonly expiresInSeconds: number;
+  readonly intervalSeconds: number;
+  /** Polls the token endpoint until the person approves, denies or the code expires. */
+  complete(signal?: AbortSignal): Promise<Tokens>;
+}
+
+/** One harness model: a slug or a row in no slug (owner decision D6). */
+export interface GatewayModel {
+  readonly id: string;
+  readonly name: string;
+  readonly contextLength?: number;
+  readonly endpointTypes: readonly string[];
+  /** The maker (owned_by, else maker), when the listing names one. */
+  readonly ownedBy?: string;
+  readonly reasoningLevels: readonly string[];
+  readonly defaultReasoningLevel?: string;
+  /** The model's wire (see modelWire). */
+  readonly wire: "anthropic-messages" | "openai-completions";
+  /** Whether the model offers a reasoning level other than `none`. */
+  readonly reasoning: boolean;
+}
+
+/** Claims read from the access token for display only (never verified here). */
+export interface Claims {
+  readonly sub?: string;
+  readonly wid?: string;
+  readonly client_id?: string;
+  readonly sid?: string;
+  readonly exp?: number;
+}
+
+export type GatewayErrorCode =
+  | "config"
+  | "network"
+  | "http"
+  | "protocol"
+  | "denied"
+  | "expired"
+  | "cancelled"
+  | "signed_out"
+  | "unauthorized";
+
+/** Every failure of this module. Messages hold no token or response body. */
+export class GatewayError extends Error {
+  readonly code: GatewayErrorCode;
+
+  constructor(code: GatewayErrorCode, message: string) {
+    super(message);
+    this.name = "GatewayError";
+    this.code = code;
+  }
+}
+
+export interface GatewayOptions {
+  readonly fetch?: typeof fetch;
+  readonly now?: () => number;
+  readonly sleep?: (ms: number, signal?: AbortSignal) => Promise<void>;
+  readonly hostname?: () => string;
+}
+
+export interface Gateway {
+  readonly profile: Profile;
+  /** OpenAI base URL, `<gateway>/v1`. */
+  readonly openaiBaseUrl: string;
+  /** Anthropic SDK base URL, the gateway origin (the SDK appends /v1/messages). */
+  readonly anthropicBaseUrl: string;
+  /** Headers every gateway request carries. */
+  readonly headers: Readonly<Record<string, string>>;
+  startDeviceLogin(signal?: AbortSignal): Promise<DeviceLogin>;
+  refresh(refreshToken: string, signal?: AbortSignal): Promise<Tokens>;
+  revoke(refreshToken: string, signal?: AbortSignal): Promise<void>;
+  models(accessToken: string, signal?: AbortSignal): Promise<GatewayModel[]>;
+  /** Records in status_file who the access token signs in (a harness switched accounts). */
+  signedIn(accessToken: string): Promise<void>;
+  /** Records in status_file that the harness holds no sign-in; nothing is revoked. */
+  signedOut(): Promise<void>;
+  /** Resolves once every status_file write started so far has finished. */
+  statusWritten(): Promise<void>;
+  /** hostTokens on this gateway's clock. */
+  hostTokens(tokens: Tokens, hostSkewMs: number, pastExpiry?: boolean): Tokens;
+}
+
+const deviceGrant = "urn:ietf:params:oauth:grant-type:device_code";
+const scope = "openid profile email";
+const resource = "hepg-data";
+const requestTimeoutMs = 15_000;
+const tokenBodyLimit = 64 << 10;
+const modelBodyLimit = 8 << 20;
+// The issuer's polling interval is held to [1 s, 60 s] and an access token's
+// lifetime to at most an hour.
+const minIntervalSeconds = 1;
+const maxIntervalSeconds = 60;
+const defaultIntervalSeconds = 5;
+const slowDownMs = 5_000;
+const defaultLifetimeMs = 900_000;
+const maxLifetimeMs = 3_600_000;
+/** Every harness refreshes this long before the access token expires (see hostTokens). */
+export const refreshLeadMs = 90_000;
+const userCodePattern = /^[A-Z0-9-]{1,32}$/;
+const harnesses: readonly Harness[] = ["omp", "pi", "opencode"];
+/** The model IDs a harness configuration can hold (hep's Go validModelID). */
+export const validModelID = /^[A-Za-z0-9._:/@+-]{1,128}$/;
+const oauthErrorCode = /^[a-z_]{1,64}$/;
+
+/** Reads and checks profile.json; `url` is normally `new URL("./profile.json", import.meta.url)`. */
+export function loadProfile(url: URL): Profile {
+  let raw: unknown;
+
+  try {
+    raw = JSON.parse(readFileSync(fileURLToPath(url), "utf8"));
+  } catch {
+    throw new GatewayError("config", "hepos Gateway: profile.json is missing or invalid; run hep gateway install again");
+  }
+
+  return checkProfile(raw);
+}
+
+/** Checks a parsed profile.json. */
+export function checkProfile(raw: unknown): Profile {
+  const invalid = (field: string) =>
+    new GatewayError("config", `hepos Gateway: profile.json has an invalid ${field}; run hep gateway install again`);
+
+  if (!isRecord(raw)) throw invalid("document");
+
+  const text = (field: string) => {
+    const value = raw[field];
+    if (typeof value !== "string" || value === "" || value.length > 256) throw invalid(field);
+
+    return value;
+  };
+
+  const name = text("harness");
+  const harness = harnesses.find((candidate) => candidate === name);
+  if (harness === undefined) throw invalid("harness");
+
+  const provider = text("provider");
+  if (!/^[a-z0-9][a-z0-9._-]{0,63}$/.test(provider)) throw invalid("provider");
+
+  const clientID = text("client_id");
+  if (!/^[A-Za-z0-9._-]{1,64}$/.test(clientID)) throw invalid("client_id");
+
+  const profile: Profile = {
+    harness,
+    provider,
+    name: text("name"),
+    gateway: serviceOrigin(text("gateway"), "gateway", invalid),
+    issuer: serviceOrigin(text("issuer"), "issuer", invalid),
+    client_id: clientID,
+  };
+
+  if (raw.status_file === undefined || raw.status_file === null) return profile;
+
+  const statusFile = raw.status_file;
+  if (typeof statusFile !== "string" || !isAbsolute(statusFile)) throw invalid("status_file");
+
+  return { ...profile, status_file: statusFile };
+}
+
+// serviceOrigin accepts an https origin, or http on a loopback host (tests and
+// local fixtures), and returns it without a trailing slash.
+function serviceOrigin(value: string, field: string, invalid: (field: string) => Error): string {
+  let url: URL;
+
+  try {
+    url = new URL(value);
+  } catch {
+    throw invalid(field);
+  }
+
+  if (!allowedScheme(url) || url.username !== "" || url.password !== "" || url.search !== "" || url.hash !== "") {
+    throw invalid(field);
+  }
+
+  if (url.pathname !== "/" && url.pathname !== "") throw invalid(field);
+
+  return url.origin;
+}
+
+function allowedScheme(url: URL): boolean {
+  if (url.protocol === "https:") return true;
+
+  return url.protocol === "http:" && ["127.0.0.1", "localhost", "[::1]"].includes(url.hostname);
+}
+
+/** The one object guard of these modules: an object that is neither null nor an array. */
+export function isRecord(value: unknown): value is Record<string, unknown> {
+  return typeof value === "object" && value !== null && !Array.isArray(value);
+}
+
+/** Decodes the access token's payload for display. Nothing here is verified. */
+export function decodeClaims(token: string): Claims {
+  const parts = token.split(".");
+  if (parts.length !== 3) return {};
+
+  try {
+    const payload: unknown = JSON.parse(Buffer.from(parts[1], "base64url").toString("utf8"));
+    if (!isRecord(payload)) return {};
+
+    const text = (key: string) => {
+      const value = payload[key];
+
+      return typeof value === "string" ? value : undefined;
+    };
+
+    return {
+      sub: text("sub"),
+      wid: text("wid"),
+      client_id: text("client_id"),
+      sid: text("sid"),
+      exp: typeof payload.exp === "number" && Number.isFinite(payload.exp) ? payload.exp : undefined,
+    };
+  } catch {
+    return {};
+  }
+}
+
+/** The device name the issuer shows in the account console: the hostname, at most 64 characters. */
+export function deviceName(name: string): string {
+  return Array.from(name.trim()).slice(0, 64).join("");
+}
+
+/**
+ * The wire a harness uses for a model, native protocol first: Anthropic
+ * Messages when its endpoint types include anthropic; with no endpoint types,
+ * Messages for Anthropic's models (owned_by anthropic, or an ID starting
+ * claude- or anthropic/); otherwise OpenAI Chat Completions. A Claude model
+ * served only through an OpenAI wire (OpenRouter's ["openai"]) stays on Chat.
+ */
+export function modelWire(
+  id: string,
+  endpointTypes: readonly string[],
+  ownedBy: string | undefined,
+): GatewayModel["wire"] {
+  if (endpointTypes.includes("anthropic")) return "anthropic-messages";
+
+  if (endpointTypes.length === 0 && (ownedBy === "anthropic" || id.startsWith("claude-") || id.startsWith("anthropic/"))) {
+    return "anthropic-messages";
+  }
+
+  return "openai-completions";
+}
+
+interface ListedModel {
+  readonly id: string;
+  readonly modelSlug: string | null;
+  readonly name: string;
+  readonly displayName: string;
+  readonly members?: readonly string[];
+  readonly protocols: readonly string[];
+  readonly endpointTypes: readonly string[];
+  readonly reasoningLevels: readonly string[];
+  readonly defaultLevel: string;
+  readonly ownedBy: string;
+  readonly contextLength: number;
+}
+
+function strings(value: unknown): string[] {
+  return Array.isArray(value) ? value.filter((item): item is string => typeof item === "string") : [];
+}
+
+function listed(entry: Record<string, unknown>): ListedModel {
+  const text = (key: string) => {
+    const value = entry[key];
+
+    return typeof value === "string" ? value : "";
+  };
+  const contextLength = entry.context_length;
+
+  return {
+    id: text("id"),
+    modelSlug: typeof entry.model_slug === "string" ? entry.model_slug : null,
+    name: text("name"),
+    displayName: text("display_name"),
+    // Go's harnessView tells slugs from rows by a non-null members array.
+    members: Array.isArray(entry.members) ? strings(entry.members) : undefined,
+    protocols: strings(entry.protocols),
+    endpointTypes: strings(entry.supported_endpoint_types),
+    reasoningLevels: strings(entry.supported_reasoning_levels),
+    defaultLevel: text("default_reasoning_level"),
+    ownedBy: text("owned_by") || text("maker"),
+    contextLength:
+      typeof contextLength === "number" && Number.isSafeInteger(contextLength) && contextLength > 0 ? contextLength : 0,
+  };
+}
+
+// chats reports whether a row serves a protocol a harness chats through. A
+// row without protocols (a gateway before they were listed) does.
+function chats(row: ListedModel): boolean {
+  return row.protocols.length === 0 || row.protocols.some((p) => p === "chat" || p === "responses" || p === "messages");
+}
+
+/**
+ * The harness model list from a /v1/models `data` array, exactly like hep's Go
+ * harnessView (internal/gateway/models.go): slugs (facts from their first
+ * member row, left out when that row serves no chat protocol) and rows in no
+ * slug that chat, sorted by ID, without IDs a harness configuration cannot
+ * hold. The `?view=harness` rows pass through unchanged: they are rows in no
+ * slug without protocols.
+ */
+export function harnessView(data: readonly unknown[]): { models: GatewayModel[]; skipped: string[] } {
+  const entries = data.filter(isRecord).map(listed);
+  const rows = new Map<string, ListedModel>();
+
+  for (const entry of entries) {
+    if (entry.members === undefined) rows.set(entry.id, entry);
+  }
+
+  const kept: Omit<GatewayModel, "wire" | "reasoning">[] = [];
+
+  for (const entry of entries) {
+    if (entry.id === "") continue;
+
+    if (entry.members !== undefined) {
+      const row = entry.members.length > 0 ? rows.get(entry.members[0]) : undefined;
+      if (row !== undefined && !chats(row)) continue;
+
+      kept.push({
+        id: entry.id,
+        name: entry.displayName,
+        contextLength: row?.contextLength || undefined,
+        endpointTypes: row?.endpointTypes ?? [],
+        reasoningLevels: row?.reasoningLevels ?? [],
+        defaultReasoningLevel: row?.defaultLevel || undefined,
+        // The maker is the member row's, else the slug's.
+        ownedBy: row?.ownedBy || entry.ownedBy || undefined,
+      });
+    } else if (entry.modelSlug === null && chats(entry)) {
+      kept.push({
+        id: entry.id,
+        name: entry.displayName || entry.name,
+        contextLength: entry.contextLength || undefined,
+        endpointTypes: entry.endpointTypes,
+        reasoningLevels: entry.reasoningLevels,
+        defaultReasoningLevel: entry.defaultLevel || undefined,
+        ownedBy: entry.ownedBy || undefined,
+      });
+    }
+  }
+
+  kept.sort((a, b) => (a.id < b.id ? -1 : a.id > b.id ? 1 : 0));
+
+  const models: GatewayModel[] = [];
+  const skipped: string[] = [];
+
+  for (const model of kept) {
+    if (!validModelID.test(model.id)) {
+      skipped.push(model.id);
+      continue;
+    }
+
+    models.push({
+      ...model,
+      name: displayText(model.name) || model.id,
+      wire: modelWire(model.id, model.endpointTypes, model.ownedBy),
+      reasoning: model.reasoningLevels.some((level) => level !== "none"),
+    });
+  }
+
+  return { models, skipped };
+}
+
+interface Discovery {
+  readonly device: URL;
+  readonly token: URL;
+  readonly revocation?: URL;
+}
+
+interface Reply {
+  readonly status: number;
+  readonly body: unknown;
+}
+
+/** The hepos Gateway client for one installed profile. */
+export function createGateway(profile: Profile, options: GatewayOptions = {}): Gateway {
+  const fetchImpl = options.fetch ?? globalThis.fetch;
+  const now = options.now ?? Date.now;
+  const sleep = options.sleep ?? ((ms: number, signal?: AbortSignal) => delay(ms, undefined, { signal }));
+  const host = options.hostname ?? hostname;
+  const status = new StatusFile(profile, now);
+  let discovered: Promise<Discovery> | undefined;
+
+  // call fetches only URLs on the issuer (discovery checks its endpoints) or
+  // the gateway, never following a redirect elsewhere.
+  async function call(url: URL, init: RequestInit, limit: number, signal?: AbortSignal): Promise<Reply> {
+    const timeout = AbortSignal.timeout(requestTimeoutMs);
+    const bounded = signal ? AbortSignal.any([signal, timeout]) : timeout;
+    let response: Response;
+
+    try {
+      response = await fetchImpl(url, { ...init, redirect: "error", signal: bounded });
+    } catch {
+      if (signal?.aborted) throw cancelled();
+
+      throw new GatewayError("network", `hepos Gateway: could not reach ${url.origin}`);
+    }
+
+    let text: string;
+
+    try {
+      text = await readLimited(response, limit);
+    } catch (error) {
+      if (signal?.aborted) throw cancelled();
+      if (error instanceof GatewayError) throw error;
+
+      throw new GatewayError("network", `hepos Gateway: could not read the answer from ${url.origin}`);
+    }
+
+    let body: unknown;
+
+    try {
+      body = text === "" ? undefined : JSON.parse(text);
+    } catch {
+      body = undefined;
+    }
+
+    return { status: response.status, body };
+  }
+
+  function post(url: URL, form: Record<string, string>, signal?: AbortSignal): Promise<Reply> {
+    return call(
+      url,
+      {
+        method: "POST",
+        headers: { Accept: "application/json", "Content-Type": "application/x-www-form-urlencoded" },
+        body: new URLSearchParams({ client_id: profile.client_id, ...form }).toString(),
+      },
+      tokenBodyLimit,
+      signal,
+    );
+  }
+
+  // discover shares one issuer discovery among callers. The request runs
+  // under its own timeout only; each caller stops waiting on its own signal,
+  // so cancelling one sign-in never fails another, and only a completed
+  // discovery stays cached.
+  function discover(signal?: AbortSignal): Promise<Discovery> {
+    // A caller already cancelled never starts (or joins) discovery.
+    if (signal?.aborted) return Promise.reject(cancelled());
+
+    discovered ??= (async () => {
+      const url = new URL("/.well-known/openid-configuration", profile.issuer);
+      const reply = await call(url, { headers: { Accept: "application/json" } }, tokenBodyLimit);
+      const body = reply.body;
+
+      if (reply.status !== 200 || !isRecord(body)) {
+        throw new GatewayError("http", `hepos Gateway: issuer discovery at ${profile.issuer} failed (HTTP ${reply.status})`);
+      }
+
+      const endpoint = (key: string) => {
+        const value = body[key];
+        if (value === undefined) return undefined;
+
+        let url: URL;
+
+        try {
+          url = new URL(String(value));
+        } catch {
+          throw new GatewayError("protocol", `hepos Gateway: the issuer's ${key} is invalid`);
+        }
+
+        // Endpoints must stay on the issuer's origin.
+        if (url.origin !== profile.issuer || !allowedScheme(url)) {
+          throw new GatewayError("protocol", `hepos Gateway: the issuer's ${key} is not on ${profile.issuer}; refusing it`);
+        }
+
+        return url;
+      };
+      const device = endpoint("device_authorization_endpoint");
+      const token = endpoint("token_endpoint");
+
+      if (device === undefined || token === undefined) {
+        throw new GatewayError("protocol", `hepos Gateway: the issuer at ${profile.issuer} advertises no device sign-in`);
+      }
+
+      return { device, token, revocation: endpoint("revocation_endpoint") };
+    })();
+
+    // A failed discovery is retried on the next call.
+    discovered.catch(() => {
+      discovered = undefined;
+    });
+
+    if (signal === undefined) return discovered;
+
+    const { promise, reject } = Promise.withResolvers<never>();
+    const abort = () => reject(cancelled());
+
+    signal.addEventListener("abort", abort, { once: true });
+
+    return Promise.race([discovered, promise]).finally(() => signal.removeEventListener("abort", abort));
+  }
+
+  async function issue(reply: Reply, previousRefresh?: string): Promise<Tokens> {
+    const body = isRecord(reply.body) ? reply.body : {};
+    const access = body.access_token;
+    const refresh = body.refresh_token ?? previousRefresh;
+    const tokenType = body.token_type;
+
+    if (
+      typeof access !== "string" ||
+      access === "" ||
+      typeof refresh !== "string" ||
+      refresh === "" ||
+      (tokenType !== undefined && String(tokenType).toLowerCase() !== "bearer")
+    ) {
+      throw new GatewayError("protocol", "hepos Gateway: the issuer's token answer is invalid");
+    }
+
+    const issuedAt = now();
+    const claims = decodeClaims(access);
+    // The lifetime is the shorter of expires_in and the token's own exp, at
+    // most an hour; an exp already past (clock skew) is ignored.
+    const shortest = Math.min(
+      typeof body.expires_in === "number" && body.expires_in > 0 ? body.expires_in * 1000 : Infinity,
+      claims.exp !== undefined && claims.exp * 1000 > issuedAt ? claims.exp * 1000 - issuedAt : Infinity,
+    );
+    const lifetimeMs = Math.min(shortest === Infinity ? defaultLifetimeMs : shortest, maxLifetimeMs);
+    const expires = issuedAt + lifetimeMs;
+
+    // Not awaited: a hung status path must never stall sign-in.
+    void status.signedIn(claims, expires);
+
+    return { access, refresh, expires };
+  }
+
+  function oauthFailure(reply: Reply, action: string): GatewayError {
+    const code = isRecord(reply.body) ? reply.body.error : undefined;
+    const named = typeof code === "string" && oauthErrorCode.test(code) ? `: ${code}` : "";
+
+    return new GatewayError("http", `hepos Gateway: ${action} failed (HTTP ${reply.status}${named})`);
+  }
+
+  return {
+    profile,
+    openaiBaseUrl: `${profile.gateway}/v1`,
+    anthropicBaseUrl: profile.gateway,
+    headers: { "X-Harness-ID": profile.harness },
+
+    async startDeviceLogin(signal) {
+      const endpoints = await discover(signal);
+      const reply = await post(
+        endpoints.device,
+        { scope, resource, hep_device_name: deviceName(host()) },
+        signal,
+      );
+      const body = isRecord(reply.body) ? reply.body : {};
+
+      if (reply.status !== 200) throw oauthFailure(reply, "device sign-in");
+
+      const deviceCode = body.device_code;
+      const userCode = body.user_code;
+      const verificationUri = verificationURL(body.verification_uri, profile.issuer);
+      const complete =
+        body.verification_uri_complete === undefined
+          ? undefined
+          : verificationURL(body.verification_uri_complete, profile.issuer);
+      const expiresIn = body.expires_in;
+
+      if (
+        typeof deviceCode !== "string" ||
+        deviceCode === "" ||
+        typeof userCode !== "string" ||
+        !userCodePattern.test(userCode) ||
+        verificationUri === undefined ||
+        (body.verification_uri_complete !== undefined && complete === undefined) ||
+        typeof expiresIn !== "number" ||
+        !(expiresIn > 0)
+      ) {
+        throw new GatewayError("protocol", "hepos Gateway: the issuer's device answer is invalid");
+      }
+
+      const interval =
+        typeof body.interval === "number" && Number.isFinite(body.interval)
+          ? Math.min(Math.max(body.interval, minIntervalSeconds), maxIntervalSeconds)
+          : defaultIntervalSeconds;
+      const deadline = now() + expiresIn * 1000;
+
+      return {
+        userCode,
+        verificationUri,
+        verificationUriComplete: complete,
+        expiresInSeconds: expiresIn,
+        intervalSeconds: interval,
+
+        async complete(pollSignal) {
+          let wait = interval * 1000;
+
+          for (;;) {
+            // Neither the wait nor the poll outlives the code.
+            try {
+              await sleep(Math.min(wait, Math.max(deadline - now(), 0)), pollSignal);
+            } catch {
+              throw cancelled();
+            }
+
+            if (pollSignal?.aborted) throw cancelled();
+            if (now() >= deadline) throw expired();
+
+            const lifetime = AbortSignal.timeout(deadline - now());
+            let poll: Reply;
+
+            try {
+              poll = await post(
+                endpoints.token,
+                { grant_type: deviceGrant, device_code: deviceCode },
+                pollSignal ? AbortSignal.any([pollSignal, lifetime]) : lifetime,
+              );
+            } catch (error) {
+              if (lifetime.aborted && !pollSignal?.aborted) throw expired();
+
+              throw error;
+            }
+
+            if (poll.status === 200) return issue(poll);
+
+            const error = isRecord(poll.body) ? poll.body.error : undefined;
+
+            switch (error) {
+              case "authorization_pending":
+                continue;
+              case "slow_down":
+                wait += slowDownMs;
+                continue;
+              case "access_denied":
+                throw new GatewayError("denied", "hepos Gateway: sign-in was denied");
+              case "expired_token":
+                throw expired();
+              default:
+                throw oauthFailure(poll, "device sign-in");
+            }
+          }
+        },
+      };
+    },
+
+    async refresh(refreshToken, signal) {
+      const endpoints = await discover(signal);
+      const reply = await post(
+        endpoints.token,
+        { grant_type: "refresh_token", refresh_token: refreshToken, resource },
+        signal,
+      );
+
+      if (reply.status === 200) return issue(reply, refreshToken);
+
+      if (isRecord(reply.body) && reply.body.error === "invalid_grant") {
+        await status.signedOut();
+
+        throw new GatewayError("signed_out", "hepos Gateway: the sign-in has ended; sign in again");
+      }
+
+      throw oauthFailure(reply, "token refresh");
+    },
+
+    async revoke(refreshToken, signal) {
+      const endpoints = await discover(signal);
+
+      if (endpoints.revocation === undefined) {
+        throw new GatewayError("protocol", "hepos Gateway: the issuer advertises no revocation endpoint");
+      }
+
+      const reply = await post(
+        endpoints.revocation,
+        { token: refreshToken, token_type_hint: "refresh_token" },
+        signal,
+      );
+
+      if (reply.status !== 200) throw oauthFailure(reply, "sign-out");
+
+      await status.signedOut();
+    },
+
+    signedOut: () => status.signedOut(),
+
+    signedIn: (accessToken) => {
+      const claims = decodeClaims(accessToken);
+
+      return status.signedIn(claims, claims.exp === undefined ? undefined : claims.exp * 1000);
+    },
+
+    statusWritten: () => status.written(),
+
+    hostTokens: (tokens, hostSkewMs, pastExpiry) => hostTokens(tokens, hostSkewMs, now(), pastExpiry),
+
+    async models(accessToken, signal) {
+      const url = new URL("/v1/models?view=harness", profile.gateway);
+      let reply: Reply;
+
+      try {
+        reply = await call(
+          url,
+          {
+            headers: {
+              Accept: "application/json",
+              Authorization: `Bearer ${accessToken}`,
+              "X-Harness-ID": profile.harness,
+            },
+          },
+          modelBodyLimit,
+          signal,
+        );
+      } catch (error) {
+        await status.models(undefined, error instanceof GatewayError ? error.message : "model list failed");
+        throw error;
+      }
+
+      const data = reply.status === 200 && isRecord(reply.body) ? reply.body.data : undefined;
+
+      if (!Array.isArray(data)) {
+        let failure: GatewayError;
+
+        if (reply.status === 401 || reply.status === 403) {
+          failure = new GatewayError("unauthorized", `hepos Gateway: ${profile.gateway} refused the sign-in (HTTP ${reply.status})`);
+        } else if (reply.status !== 200) {
+          failure = new GatewayError("http", `hepos Gateway: listing models at ${profile.gateway} failed (HTTP ${reply.status})`);
+        } else {
+          failure = new GatewayError("protocol", `hepos Gateway: ${profile.gateway} answered an invalid model list`);
+        }
+
+        await status.models(undefined, failure.message);
+        throw failure;
+      }
+
+      const { models } = harnessView(data);
+
+      await status.models(models.length);
+
+      return models;
+    },
+  };
+}
+
+// verificationURL accepts a verification URI on the issuer's origin only.
+function verificationURL(value: unknown, issuer: string): string | undefined {
+  if (typeof value !== "string") return undefined;
+
+  try {
+    const url = new URL(value);
+
+    return url.origin === issuer && allowedScheme(url) ? url.href : undefined;
+  } catch {
+    return undefined;
+  }
+}
+
+/**
+ * Text from the issuer or gateway made safe for a terminal or the status
+ * file: no control, format or bidi characters, at most 128 code points.
+ */
+export function displayText(text: string): string {
+  return Array.from(text.replace(/[\p{Cc}\p{Cf}]/gu, ""))
+    .slice(0, 128)
+    .join("");
+}
+
+/**
+ * Credentials for a harness that refreshes `hostSkewMs` before `expires`,
+ * shifted so it refreshes refreshLeadMs (at most half the remaining
+ * lifetime) before the access token really expires. `expires` never passes
+ * the token's own expiry unless `pastExpiry`: only for a host whose every use
+ * of the token applies the skew (OpenCode: Integration.connection.resolve).
+ * Pi uses a token up to `expires` before its model catalog, so it passes a
+ * skew of 0.
+ */
+export function hostTokens(tokens: Tokens, hostSkewMs: number, now = Date.now(), pastExpiry = false): Tokens {
+  // Whole milliseconds: OpenCode stores `expires` as an integer.
+  const lead = Math.floor(Math.min(refreshLeadMs, Math.max(tokens.expires - now, 0) / 2));
+  const shifted = tokens.expires - lead + hostSkewMs;
+
+  return { ...tokens, expires: pastExpiry ? shifted : Math.min(shifted, tokens.expires) };
+}
+
+function cancelled(): GatewayError {
+  return new GatewayError("cancelled", "hepos Gateway: sign-in was cancelled");
+}
+
+function expired(): GatewayError {
+  return new GatewayError("expired", "hepos Gateway: the sign-in code expired; sign in again");
+}
+
+async function readLimited(response: Response, limit: number): Promise<string> {
+  if (response.body === null) return "";
+
+  const reader = response.body.getReader();
+  const chunks: Uint8Array[] = [];
+  let size = 0;
+
+  for (;;) {
+    const { done, value } = await reader.read();
+    if (done) break;
+
+    size += value.byteLength;
+
+    if (size > limit) {
+      await reader.cancel();
+      throw new GatewayError("protocol", "hepos Gateway: the answer is too large");
+    }
+
+    chunks.push(value);
+  }
+
+  return Buffer.concat(chunks).toString("utf8");
+}
+
+/** status_file content: never a token (hep gateway status reads it). */
+export interface Status {
+  readonly version: 1;
+  readonly signed_in: boolean;
+  readonly subject: string | null;
+  readonly workspace: string | null;
+  readonly client_id: string;
+  readonly session_expires_hint: null;
+  readonly access_expires_at: string | null;
+  readonly updated_at: string;
+  readonly models: { readonly ok: boolean; readonly count: number; readonly checked_at: string; readonly error?: string } | null;
+}
+
+// StatusFile writes profile.status_file (when set): directory mode 0700, file
+// mode 0600, replaced atomically. Writes are chained so each one merges the
+// previous; a failed write never fails sign-in, it only leaves status stale.
+class StatusFile {
+  private readonly profile: Profile;
+  private readonly now: () => number;
+  private chain: Promise<void> = Promise.resolve();
+
+  constructor(profile: Profile, now: () => number) {
+    this.profile = profile;
+    this.now = now;
+  }
+
+  written(): Promise<void> {
+    return this.chain;
+  }
+
+  signedIn(claims: Claims, accessExpiresAt: number | undefined): Promise<void> {
+    return this.update((current) => ({
+      ...current,
+      signed_in: true,
+      subject: claims.sub === undefined ? null : displayText(claims.sub),
+      workspace: claims.wid === undefined ? null : displayText(claims.wid),
+      access_expires_at: accessExpiresAt === undefined ? null : new Date(accessExpiresAt).toISOString(),
+    }));
+  }
+
+  signedOut(): Promise<void> {
+    return this.update((current) => ({
+      ...current,
+      signed_in: false,
+      subject: null,
+      workspace: null,
+      access_expires_at: null,
+      models: null,
+    }));
+  }
+
+  models(count: number | undefined, error?: string): Promise<void> {
+    const checkedAt = new Date(this.now()).toISOString();
+
+    return this.update((current) => ({
+      ...current,
+      models:
+        count === undefined
+          ? { ok: false, count: current.models?.count ?? 0, checked_at: checkedAt, error: (error ?? "failed").slice(0, 200) }
+          : { ok: true, count, checked_at: checkedAt },
+    }));
+  }
+
+  private update(change: (current: Status) => Omit<Status, "updated_at" | "version" | "client_id" | "session_expires_hint">): Promise<void> {
+    const file = this.profile.status_file;
+    if (file === undefined) return Promise.resolve();
+
+    this.chain = this.chain.then(async () => {
+      try {
+        const next: Status = {
+          ...change(await this.read(file)),
+          version: 1,
+          client_id: this.profile.client_id,
+          session_expires_hint: null,
+          updated_at: new Date(this.now()).toISOString(),
+        };
+
+        await writeAtomic(file, `${JSON.stringify(next, null, 2)}\n`);
+      } catch {
+        // Status is advisory; hep gateway status reports it as stale.
+      }
+    });
+
+    return this.chain;
+  }
+
+  private async read(file: string): Promise<Status> {
+    const empty: Status = {
+      version: 1,
+      signed_in: false,
+      subject: null,
+      workspace: null,
+      client_id: this.profile.client_id,
+      session_expires_hint: null,
+      access_expires_at: null,
+      updated_at: new Date(this.now()).toISOString(),
+      models: null,
+    };
+
+    try {
+      // A FIFO or device at the status path is never read (it could block).
+      if (!(await lstat(file)).isFile()) return empty;
+
+      const parsed: unknown = JSON.parse(await readFile(file, "utf8"));
+      if (!isRecord(parsed) || parsed.version !== 1) return empty;
+
+      const text = (key: string) => {
+        const value = parsed[key];
+
+        return typeof value === "string" ? value : null;
+      };
+      const models = isRecord(parsed.models) ? parsed.models : undefined;
+
+      return {
+        ...empty,
+        signed_in: parsed.signed_in === true,
+        subject: text("subject"),
+        workspace: text("workspace"),
+        access_expires_at: text("access_expires_at"),
+        models:
+          models === undefined
+            ? null
+            : {
+                ok: models.ok === true,
+                count: typeof models.count === "number" ? models.count : 0,
+                checked_at: typeof models.checked_at === "string" ? models.checked_at : empty.updated_at,
+                ...(typeof models.error === "string" ? { error: models.error } : {}),
+              },
+      };
+    } catch {
+      return empty;
+    }
+  }
+}
+
+async function writeAtomic(file: string, content: string): Promise<void> {
+  const dir = dirname(file);
+
+  await mkdir(dir, { recursive: true, mode: 0o700 });
+
+  const temp = join(dir, `.${randomBytes(6).toString("hex")}.tmp`);
+
+  try {
+    const handle = await open(temp, "wx", 0o600);
+
+    try {
+      await handle.writeFile(content, "utf8");
+      await handle.sync();
+    } finally {
+      await handle.close();
+    }
+
+    await rename(temp, file);
+  } catch (error) {
+    await rm(temp, { force: true });
+    throw error;
+  }
+}

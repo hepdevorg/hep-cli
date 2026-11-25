@@ -80,15 +80,45 @@ Chat Completions. hep fixes each model's wire from the listing at install time (
 `hep gateway install` after the workspace's models change. Minimum versions: omp 19,
 Claude Code 2.1.257, Codex 0.164, OpenCode 2.1, Pi 1.5.2.
 
+### Harness extensions
+
+For omp, Pi and OpenCode, hep also ships its own sign-in modules (`harness/`, compiled into the
+binary so each hep installs exactly the version released with it): an omp extension, a Pi
+extension and an OpenCode plugin. Each signs in to the hepos account issuer with the device
+grant (the person approves a code in the browser), lets the harness store and refresh the
+rotating tokens, and lists the person's gateway models from `/v1/models?view=harness`
+(reducing a plain listing the way hep does). `hep gateway install --auth login` will install them
+once [#11](https://github.com/hepdevorg/hep-cli/issues/11) (PR #29) lands; until then this is
+the layout it follows: a directory holding `index.ts` (the harness entry), `gateway.ts` (shared)
+and the `profile.json` hep writes:
+
+| Harness | Directory | Sign in |
+|---|---|---|
+| omp | `<agent dir>/extensions/hepos-gateway-<provider>/` (`~/.omp/agent` by default) | `/login <provider>` or `omp login <provider>` |
+| Pi | `<agent dir>/extensions/hepos-gateway-<provider>/` (`~/.pi/agent` by default) | `/login <provider>` (Pi 1.5.2's `pi auth login` does not load extensions) |
+| OpenCode | `${OPENCODE_CONFIG_DIR:-${XDG_CONFIG_HOME:-~/.config}/opencode}/plugins/hepos-gateway-<provider>/` | `opencode auth login <provider>` or `/connect` |
+
+They have no runtime dependencies and contact only the issuer and the gateway named in
+`profile.json` (https, or http on a loopback host): the issuer's endpoints must be on its
+origin, redirects are refused, every request is bounded, and no token reaches an error, a log
+or the status file (`profile.json`'s `status_file`, mode 0600, read by `hep gateway status`).
+None of the three harnesses gives an extension a logout hook. In omp and Pi, logging out deletes
+the stored tokens without revoking them. The OpenCode plugin revokes a sign-in once it sees the
+credential gone (two reads a second apart, its token stored nowhere else), so only while
+OpenCode with the plugin is running. Any sign-in left over ends after 7 days idle, or now from
+the account console, where each harness sign-in can be signed out.
+
 ## Development
 
-Requirements: Go (see `go.mod`).
+Requirements: Go (see `go.mod`), Node 23.6 or later and npm (the harness extension checks).
 
 ```sh
 make tools          # pinned golangci-lint v2.15.0 into .local/tools
-make gate-fast      # fmt-check, lint, unit tests
+make gate-fast      # fmt-check, lint, unit tests, ts-check, ts-test
 make gate-release   # gate-fast, race, reproducible release check (the merge gate; RULES.md)
 make build          # .local/hep
+make ts-test        # harness extension tests on Node's built-in type stripping, against a fake issuer and gateway
+make ts-check       # npm ci of the pinned harness packages into harness/node_modules, then tsc
 ```
 
 There is no CI; the local gate is the merge authority (RULES.md).

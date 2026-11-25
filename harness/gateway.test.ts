@@ -1,0 +1,766 @@
+import assert from "node:assert/strict";
+import { execFileSync } from "node:child_process";
+import { mkdir, mkdtemp, readFile, readdir, stat, writeFile } from "node:fs/promises";
+import { tmpdir } from "node:os";
+import { join } from "node:path";
+import { describe, test } from "node:test";
+
+import {
+  checkProfile,
+  createGateway,
+  decodeClaims,
+  deviceName,
+  GatewayError,
+  harnessView,
+  hostTokens,
+  loadProfile,
+  refreshLeadMs,
+} from "./gateway.ts";
+import { FakeService, fakeClock, gateway, issuer, jwt, testProfile } from "./testkit.ts";
+
+const longHost = `  ${"h".repeat(70)}  `;
+
+function setup(overrides: Parameters<typeof testProfile>[0] = {}) {
+  const fake = new FakeService();
+  const clock = fakeClock();
+  const client = createGateway(testProfile(overrides), {
+    fetch: fake.fetch,
+    now: clock.now,
+    sleep: clock.sleep,
+    hostname: () => longHost,
+  });
+
+  return { fake, clock, client };
+}
+
+async function statusDir() {
+  return mkdtemp(join(tmpdir(), "hepos-status-"));
+}
+
+async function rejects(promise: Promise<unknown>, code: string): Promise<GatewayError> {
+  try {
+    await promise;
+  } catch (error) {
+    assert.ok(error instanceof GatewayError, `expected a GatewayError, got ${String(error)}`);
+    assert.equal(error.code, code, error.message);
+
+    return error;
+  }
+
+  assert.fail(`expected a ${code} failure`);
+}
+
+function assertNoSecret(fake: FakeService, text: string) {
+  for (const secret of fake.secrets) assert.ok(!text.includes(secret), `leaked a token: ${text}`);
+}
+
+describe("device grant", () => {
+  test("signs in after authorization_pending and stores no token in the status file", async () => {
+    const dir = await statusDir();
+    const statusFile = join(dir, "sessions", "omp-qa.json");
+    const { fake, clock, client } = setup({ status_file: statusFile });
+
+    fake.approveAfter(1);
+
+    const device = await client.startDeviceLogin();
+
+    assert.equal(device.userCode, "ABCD-EFGH");
+    assert.equal(device.verificationUri, `${issuer}/device`);
+    assert.equal(device.verificationUriComplete, `${issuer}/device?user_code=ABCD-EFGH`);
+    assert.equal(device.intervalSeconds, 5);
+    assert.equal(device.expiresInSeconds, 600);
+
+    const start = clock.now();
+    const tokens = await device.complete();
+
+    assert.equal(tokens.refresh, "rt-secret-1");
+    assert.equal(decodeClaims(tokens.access).sub, "user_01");
+    assert.deepEqual(clock.waits, [5000, 5000]);
+    // Tokens carry the access token's real expiry (the fake's exp claim, the
+    // shorter of it and expires_in); adapters shift it per host.
+    assert.equal(tokens.expires, 1_700_000_900_000);
+
+    const authorization = fake.calls.find((call) => call.url.pathname === "/oauth/device_authorization");
+
+    assert.ok(authorization);
+    assert.equal(authorization.method, "POST");
+    assert.equal(authorization.form.get("client_id"), "hepg-omp");
+    assert.equal(authorization.form.get("scope"), "openid profile email");
+    assert.equal(authorization.form.get("resource"), "hepg-data");
+    assert.equal(authorization.form.get("hep_device_name"), "h".repeat(64));
+
+    const polls = fake.calls.filter((call) => call.url.pathname === "/oauth/token");
+
+    assert.equal(polls.length, 2);
+
+    for (const poll of polls) {
+      assert.equal(poll.form.get("grant_type"), "urn:ietf:params:oauth:grant-type:device_code");
+      assert.equal(poll.form.get("device_code"), "device-code-secret");
+      assert.equal(poll.form.get("client_id"), "hepg-omp");
+    }
+
+    await client.statusWritten();
+
+    const text = await readFile(statusFile, "utf8");
+    const status = JSON.parse(text);
+
+    assertNoSecret(fake, text);
+    assert.deepEqual(status, {
+      version: 1,
+      signed_in: true,
+      subject: "user_01",
+      workspace: "ws_01",
+      client_id: "hepg-omp",
+      session_expires_hint: null,
+      access_expires_at: new Date(1_700_000_900_000).toISOString(),
+      updated_at: new Date(start + 10_000).toISOString(),
+      models: null,
+    });
+    assert.equal((await stat(statusFile)).mode & 0o777, 0o600);
+    assert.equal((await stat(join(dir, "sessions"))).mode & 0o777, 0o700);
+    assert.deepEqual(await readdir(join(dir, "sessions")), ["omp-qa.json"]);
+  });
+
+  test("slow_down adds five seconds to every later poll", async () => {
+    const { fake, clock, client } = setup();
+
+    fake.polls = [
+      { status: 400, body: { error: "slow_down" } },
+      { status: 400, body: { error: "authorization_pending" } },
+      { status: 200, body: "issue" },
+    ];
+
+    await (await client.startDeviceLogin()).complete();
+
+    assert.deepEqual(clock.waits, [5000, 10000, 10000]);
+  });
+
+  test("polls every five seconds when the issuer names no interval", async () => {
+    const { fake, clock, client } = setup();
+
+    fake.device = { status: 200, body: { ...(fake.device.body as object), interval: undefined } };
+    fake.approveAfter(0);
+
+    await (await client.startDeviceLogin()).complete();
+
+    assert.deepEqual(clock.waits, [5000]);
+  });
+
+  test("access_denied fails the sign-in", async () => {
+    const { fake, client } = setup();
+
+    fake.polls = [{ status: 400, body: { error: "access_denied" } }];
+
+    await rejects((await client.startDeviceLogin()).complete(), "denied");
+  });
+
+  test("expired_token fails the sign-in", async () => {
+    const { fake, client } = setup();
+
+    fake.polls = [{ status: 400, body: { error: "expired_token" } }];
+
+    await rejects((await client.startDeviceLogin()).complete(), "expired");
+  });
+
+  test("stops polling once the code has expired", async () => {
+    const { fake, clock, client } = setup();
+    const device = await client.startDeviceLogin();
+
+    clock.advance(600_000);
+    await rejects(device.complete(), "expired");
+    assert.equal(fake.calls.filter((call) => call.url.pathname === "/oauth/token").length, 0);
+  });
+
+  test("an aborted sign-in stops polling", async () => {
+    const { fake, client } = setup();
+    const device = await client.startDeviceLogin();
+    const controller = new AbortController();
+    const pending = device.complete(controller.signal);
+
+    controller.abort();
+    await rejects(pending, "cancelled");
+
+    const polls = fake.calls.filter((call) => call.url.pathname === "/oauth/token").length;
+
+    assert.ok(polls <= 1, `polled ${polls} times after abort`);
+  });
+
+  test("an unknown error fails without echoing the answer", async () => {
+    const { fake, client } = setup();
+
+    fake.polls = [{ status: 400, body: { error: "invalid_client", error_description: "device-code-secret" } }];
+
+    const error = await rejects((await client.startDeviceLogin()).complete(), "http");
+
+    assert.match(error.message, /invalid_client/);
+    assertNoSecret(fake, error.message);
+  });
+
+  test("a device answer without a code is refused", async () => {
+    const { fake, client } = setup();
+
+    fake.device = { status: 200, body: { verification_uri: `${issuer}/device`, expires_in: 600 } };
+
+    await rejects(client.startDeviceLogin(), "protocol");
+  });
+
+  test("neither the wait nor the poll outlives the code", async () => {
+    const { fake, clock, client } = setup();
+
+    fake.device = { status: 200, body: { ...(fake.device.body as object), expires_in: 12 } };
+    fake.polls = [
+      { status: 400, body: { error: "slow_down" } },
+      { status: 400, body: { error: "authorization_pending" } },
+    ];
+
+    const device = await client.startDeviceLogin();
+    const start = clock.now();
+
+    await rejects(device.complete(), "expired");
+    assert.deepEqual(clock.waits, [5000, 7000]);
+    assert.equal(clock.now() - start, 12_000);
+    assert.equal(fake.calls.filter((call) => call.url.pathname === "/oauth/token").length, 1);
+  });
+
+  test("the polling interval is held to 1-60 s", async () => {
+    for (const [interval, wait] of [
+      [0.01, 1000],
+      [600, 60_000],
+    ]) {
+      const { fake, clock, client } = setup();
+
+      fake.device = { status: 200, body: { ...(fake.device.body as object), interval } };
+      fake.approveAfter(0);
+      await (await client.startDeviceLogin()).complete();
+      assert.deepEqual(clock.waits, [wait], `interval ${interval}`);
+    }
+  });
+
+  test("verification URIs off the issuer and malformed user codes are refused", async () => {
+    const body = (fake: FakeService) => fake.device.body as object;
+
+    for (const change of [
+      { verification_uri: "https://evil.example/device" },
+      { verification_uri_complete: "https://evil.example/device?user_code=ABCD-EFGH" },
+      { user_code: "ABCD\u202eEFGH" },
+      { user_code: "abcd-efgh\u001b[2J" },
+      { user_code: "A".repeat(33) },
+    ]) {
+      const { fake, client } = setup();
+
+      fake.device = { status: 200, body: { ...body(fake), ...change } };
+      await rejects(client.startDeviceLogin(), "protocol");
+    }
+  });
+
+  test("the token lifetime is the shorter of expires_in and exp, at most an hour", async () => {
+    const cases: [Record<string, unknown>, number][] = [
+      [{ expires_in: 7200 }, 3_600_000],
+      [{ expires_in: 900, exp: 1_700_000_000 + 10 + 300 }, 300_000],
+      [{ expires_in: 300, exp: 1_700_000_000 + 10 + 900 }, 300_000],
+      // An exp already past (clock skew) is ignored.
+      [{ expires_in: 900, exp: 1_600_000_000 }, 900_000],
+    ];
+
+    for (const [answer, lifetime] of cases) {
+      const { fake, clock, client } = setup();
+      const access = jwt({ sub: "u", exp: answer.exp });
+
+      fake.device = { status: 200, body: { ...(fake.device.body as object), interval: 10 } };
+      fake.polls = [
+        { status: 200, body: { access_token: access, token_type: "Bearer", refresh_token: "rt", expires_in: answer.expires_in } },
+      ];
+
+      const tokens = await (await client.startDeviceLogin()).complete();
+
+      assert.equal(tokens.expires - clock.now(), lifetime, JSON.stringify(answer));
+    }
+  });
+
+  test("a FIFO at the status path does not stall sign-in", { timeout: 10_000 }, async () => {
+    const dir = await statusDir();
+    const statusFile = join(dir, "omp-qa.json");
+
+    execFileSync("mkfifo", [statusFile]);
+
+    const { fake, client } = setup({ status_file: statusFile });
+
+    fake.approveAfter(0);
+
+    const tokens = await (await client.startDeviceLogin()).complete();
+
+    assert.equal(tokens.refresh, "rt-secret-1");
+    await client.statusWritten();
+    assert.equal(JSON.parse(await readFile(statusFile, "utf8")).signed_in, true);
+  });
+
+  test("a status file that cannot be replaced leaves no temporary file", async () => {
+    const dir = await statusDir();
+    const statusFile = join(dir, "omp-qa.json");
+
+    await mkdir(statusFile);
+
+    const { fake, client } = setup({ status_file: statusFile });
+
+    fake.approveAfter(0);
+    await (await client.startDeviceLogin()).complete();
+    await client.statusWritten();
+    assert.deepEqual(await readdir(dir), ["omp-qa.json"]);
+  });
+
+  test("names and claims reach terminals and the status file without control characters", async () => {
+    const dir = await statusDir();
+    const statusFile = join(dir, "omp-qa.json");
+    const { fake, client } = setup({ status_file: statusFile });
+    const access = jwt({ sub: "user\u001b[31m\u202e01", wid: "w".repeat(300), exp: 1_700_001_000 });
+
+    fake.approveAfter(0);
+    fake.polls = [{ status: 200, body: { access_token: access, token_type: "Bearer", refresh_token: "rt", expires_in: 900 } }];
+    await (await client.startDeviceLogin()).complete();
+    await client.statusWritten();
+
+    const status = JSON.parse(await readFile(statusFile, "utf8"));
+
+    assert.equal(status.subject, "user[31m01");
+    assert.equal(status.workspace, "w".repeat(128));
+    assert.deepEqual(
+      harnessView([{ id: "m", model_slug: null, name: "Evil\u0007\u2066Name\u200f" }]).models.map((model) => model.name),
+      ["EvilName"],
+    );
+  });
+});
+
+test("hostTokens makes every harness refresh refreshLeadMs before the access token expires", () => {
+  const now = 1_700_000_000_000;
+  const tokens = { access: "a", refresh: "r", expires: now + 900_000 };
+
+  for (const [skew, pastExpiry] of [
+    [0, false],
+    [60_000, false],
+    [300_000, true],
+  ] as const) {
+    // The host refreshes `skew` before the expires it stores.
+    assert.equal(hostTokens(tokens, skew, now, pastExpiry).expires - skew, tokens.expires - refreshLeadMs);
+  }
+
+  // Unless the host applies its skew on every use, expires never passes the token's.
+  assert.equal(hostTokens(tokens, 300_000, now).expires, tokens.expires);
+  assert.equal(hostTokens({ ...tokens, expires: now + 100_000 }, 60_000, now).expires, now + 100_000);
+
+  // A token with less than twice the lead left refreshes half way.
+  assert.equal(hostTokens({ ...tokens, expires: now + 60_000 }, 0, now).expires, now + 30_000);
+  // Always whole milliseconds (OpenCode's expires is an integer).
+  assert.ok(Number.isSafeInteger(hostTokens({ ...tokens, expires: now + 60_001 }, 300_000, now, true).expires));
+});
+
+test("a sign-in cancelled before it starts never starts issuer discovery", async () => {
+  const { fake, client } = setup();
+  const aborted = new AbortController();
+
+  aborted.abort();
+  await rejects(client.startDeviceLogin(aborted.signal), "cancelled");
+  assert.equal(fake.calls.length, 0);
+});
+
+test("a cancelled sign-in does not cancel another one sharing issuer discovery", async () => {
+  const { fake, client } = setup();
+  const release = Promise.withResolvers<void>();
+
+  fake.holdDiscovery = release.promise;
+
+  const first = new AbortController();
+  const cancelledAttempt = client.startDeviceLogin(first.signal);
+  const second = client.startDeviceLogin();
+
+  first.abort();
+  await rejects(cancelledAttempt, "cancelled");
+  release.resolve();
+  assert.equal((await second).userCode, "ABCD-EFGH");
+});
+
+describe("refresh and revoke", () => {
+  test("refresh stores the rotated refresh token; the old one is refused", async () => {
+    const dir = await statusDir();
+    const statusFile = join(dir, "omp-qa.json");
+    const { fake, client } = setup({ status_file: statusFile });
+
+    fake.approveAfter(0);
+
+    const first = await (await client.startDeviceLogin()).complete();
+    const second = await client.refresh(first.refresh);
+
+    assert.equal(second.refresh, "rt-secret-2");
+    assert.notEqual(second.access, first.access);
+
+    const call = fake.calls.at(-1);
+
+    assert.ok(call);
+    assert.equal(call.url.href, `${issuer}/oauth/token`);
+    assert.equal(call.form.get("grant_type"), "refresh_token");
+    assert.equal(call.form.get("refresh_token"), first.refresh);
+    assert.equal(call.form.get("client_id"), "hepg-omp");
+    assert.equal(call.form.get("resource"), "hepg-data");
+
+    const error = await rejects(client.refresh(first.refresh), "signed_out");
+
+    assertNoSecret(fake, error.message);
+
+    const text = await readFile(statusFile, "utf8");
+
+    assertNoSecret(fake, text);
+    assert.equal(JSON.parse(text).signed_in, false);
+  });
+
+  test("an issuer that does not rotate keeps the presented refresh token", async () => {
+    const { fake, client } = setup();
+    const access = jwt({ sub: "user_01", exp: 1_700_000_900 });
+
+    fake.polls = [{ status: 200, body: { access_token: access, token_type: "Bearer", expires_in: 900, refresh_token: "rt-0" } }];
+
+    const tokens = await (await client.startDeviceLogin()).complete();
+
+    assert.equal(tokens.refresh, "rt-0");
+
+    const fetchImpl = fake.fetch;
+    const reuse = createGateway(testProfile(), {
+      fetch: async (input, init) =>
+        String(input).endsWith("/oauth/token")
+          ? new Response(JSON.stringify({ access_token: access, token_type: "Bearer", expires_in: 900 }), { status: 200 })
+          : fetchImpl(input, init),
+    });
+
+    assert.equal((await reuse.refresh("rt-0")).refresh, "rt-0");
+  });
+
+  test("revoke posts the refresh token and records the sign-out", async () => {
+    const dir = await statusDir();
+    const statusFile = join(dir, "omp-qa.json");
+    const { fake, client } = setup({ status_file: statusFile });
+
+    fake.approveAfter(0);
+
+    const tokens = await (await client.startDeviceLogin()).complete();
+
+    await client.revoke(tokens.refresh);
+
+    const call = fake.calls.at(-1);
+
+    assert.ok(call);
+    assert.equal(call.url.href, `${issuer}/oauth/revoke`);
+    assert.equal(call.form.get("client_id"), "hepg-omp");
+    assert.equal(call.form.get("token"), tokens.refresh);
+    assert.equal(call.form.get("token_type_hint"), "refresh_token");
+    assert.equal(fake.revocations, 1);
+    assert.equal(JSON.parse(await readFile(statusFile, "utf8")).signed_in, false);
+    await rejects(client.refresh(tokens.refresh), "signed_out");
+  });
+});
+
+describe("network policy", () => {
+  test("discovery endpoints on another origin are refused and never contacted", async () => {
+    for (const key of ["device_authorization_endpoint", "token_endpoint", "revocation_endpoint"]) {
+      const { fake, client } = setup();
+
+      fake.discovery = { ...fake.discovery, [key]: `https://evil.example/oauth/${key}` };
+
+      const attempt = key === "revocation_endpoint" ? client.revoke("rt") : client.startDeviceLogin();
+
+      await rejects(attempt, "protocol");
+      assert.ok(fake.calls.every((call) => call.url.origin === issuer), key);
+    }
+  });
+
+  test("http endpoints on a non-loopback issuer are refused", async () => {
+    const { fake, client } = setup();
+
+    fake.discovery = { ...fake.discovery, token_endpoint: `${issuer.replace("https", "http")}/oauth/token` };
+
+    await rejects(client.startDeviceLogin(), "protocol");
+  });
+
+  test("every request goes to the issuer or the gateway and refuses redirects", async () => {
+    const { fake, client } = setup();
+
+    fake.approveAfter(1);
+
+    const tokens = await (await client.startDeviceLogin()).complete();
+
+    await client.refresh(tokens.refresh);
+    await client.models(tokens.access);
+    await client.revoke("rt-secret-2");
+
+    assert.ok(fake.calls.length >= 6);
+
+    for (const call of fake.calls) {
+      assert.ok([issuer, gateway].includes(call.url.origin), call.url.href);
+      assert.equal(call.redirect, "error", call.url.href);
+    }
+  });
+
+  test("a failed request names the origin, not the token", async () => {
+    const client = createGateway(testProfile(), {
+      fetch: async () => {
+        throw new TypeError("fetch failed rt-secret-1");
+      },
+    });
+    const error = await rejects(client.refresh("rt-secret-1"), "network");
+
+    assert.ok(!error.message.includes("rt-secret-1"));
+    assert.match(error.message, /id\.test\.hep\.dev/);
+  });
+});
+
+describe("models", () => {
+  test("asks for the harness view with the access token and the harness ID", async () => {
+    const dir = await statusDir();
+    const statusFile = join(dir, "omp-qa.json");
+    const { fake, clock, client } = setup({ status_file: statusFile, harness: "pi" });
+    const models = await client.models("access-secret");
+    const call = fake.calls.at(-1);
+
+    assert.ok(call);
+    assert.equal(call.url.href, `${gateway}/v1/models?view=harness`);
+    assert.equal(call.headers.get("authorization"), "Bearer access-secret");
+    assert.equal(call.headers.get("x-harness-id"), "pi");
+    assert.deepEqual(
+      models.map((model) => [model.id, model.name, model.wire, model.reasoning, model.contextLength]),
+      [
+        ["claude-opus-5.5", "Claude Opus 5.5", "anthropic-messages", true, 200000],
+        ["gpt-5.5", "GPT-5.5", "openai-completions", false, 400000],
+      ],
+    );
+
+    const status = JSON.parse(await readFile(statusFile, "utf8"));
+
+    assert.deepEqual(status.models, { ok: true, count: 2, checked_at: new Date(clock.now()).toISOString() });
+  });
+
+  test("a refused listing is recorded without the token", async () => {
+    const dir = await statusDir();
+    const statusFile = join(dir, "omp-qa.json");
+    const { fake, client } = setup({ status_file: statusFile });
+
+    fake.models = { status: 401, body: { error: "unauthorized access-secret" } };
+
+    const error = await rejects(client.models("access-secret"), "unauthorized");
+    const text = await readFile(statusFile, "utf8");
+
+    assert.ok(!error.message.includes("access-secret"));
+    assert.ok(!text.includes("access-secret"));
+    assert.equal(JSON.parse(text).models.ok, false);
+    assert.match(JSON.parse(text).models.error, /HTTP 401/);
+  });
+});
+
+// The plain-list cases mirror internal/cli/gateway_test.go (modelList,
+// TestGatewayModelListIsChecked, TestGatewayPlainListingKeepsChatModels).
+describe("harnessView parity with Go", () => {
+  const view = (data: unknown[]) => {
+    const { models, skipped } = harnessView(data);
+
+    return {
+      models: models.map((model) => ({
+        id: model.id,
+        name: model.name,
+        context: model.contextLength,
+        wire: model.wire,
+        reasoning: model.reasoning,
+      })),
+      skipped,
+    };
+  };
+
+  test("modelList: slugs take their first member's facts, rows in no slug stay", () => {
+    assert.deepEqual(
+      view([
+        { id: "claude-opus-5.5", display_name: "Claude Opus 5.5", members: ["anthropic/claude-opus-5.5"] },
+        {
+          id: "anthropic/claude-opus-5.5",
+          model_slug: "claude-opus-5.5",
+          context_length: 200000,
+          supported_endpoint_types: ["anthropic"],
+          supported_reasoning_levels: ["none", "low", "high"],
+        },
+        { id: "gpt-5.5", display_name: "GPT-5.5", members: ["openai/gpt-5.5"] },
+        {
+          id: "openai/gpt-5.5",
+          model_slug: "gpt-5.5",
+          context_length: 400000,
+          supported_endpoint_types: ["openai"],
+          supported_reasoning_levels: ["low", "medium", "high"],
+        },
+        { id: "local/qwen", model_slug: null, name: "Qwen", context_length: 32000, supported_endpoint_types: ["openai"] },
+      ]),
+      {
+        models: [
+          { id: "claude-opus-5.5", name: "Claude Opus 5.5", context: 200000, wire: "anthropic-messages", reasoning: true },
+          { id: "gpt-5.5", name: "GPT-5.5", context: 400000, wire: "openai-completions", reasoning: true },
+          { id: "local/qwen", name: "Qwen", context: 32000, wire: "openai-completions", reasoning: false },
+        ],
+        skipped: [],
+      },
+    );
+  });
+
+  test("TestGatewayModelListIsChecked: IDs a configuration cannot hold are skipped", () => {
+    assert.deepEqual(
+      view([
+        { id: "gpt-5.5", display_name: "GPT {env:GITHUB_TOKEN}", members: ["openai/gpt-5.5"] },
+        { id: "openai/gpt-5.5", model_slug: "gpt-5.5", supported_endpoint_types: ["openai"] },
+        { id: "{file:~/.aws/credentials}", model_slug: null, name: "Evil" },
+        { id: "bad id\u007f", model_slug: null, name: "Evil" },
+      ]),
+      {
+        models: [{ id: "gpt-5.5", name: "GPT {env:GITHUB_TOKEN}", context: undefined, wire: "openai-completions", reasoning: false }],
+        skipped: ["bad id\u007f", "{file:~/.aws/credentials}"],
+      },
+    );
+  });
+
+  test("TestGatewayPlainListingKeepsChatModels: rerank and embedding rows are left out", () => {
+    assert.deepEqual(
+      view([
+        { id: "openrouter/cohere/rerank-v3.5", model_slug: null, name: "Rerank", protocols: ["rerank"] },
+        { id: "openrouter/openai/text-embedding-3-small", model_slug: null, name: "Embed", protocols: ["embeddings"] },
+        {
+          id: "openrouter/z-ai/glm-5.3-flash",
+          model_slug: null,
+          name: "GLM",
+          protocols: ["chat", "responses", "messages"],
+          supported_endpoint_types: ["openai"],
+          context_length: 1048576,
+        },
+      ]).models.map((model) => model.id),
+      ["openrouter/z-ai/glm-5.3-flash"],
+    );
+  });
+
+  test("a slug whose first member serves no chat is left out; one without a known member is kept", () => {
+    assert.deepEqual(
+      view([
+        { id: "embed", display_name: "Embed", members: ["openai/embed"] },
+        { id: "openai/embed", model_slug: "embed", protocols: ["embeddings"] },
+        { id: "orphan", members: ["missing/row"] },
+        { id: "empty", display_name: "Empty", members: [] },
+        { id: "", model_slug: null, name: "No ID" },
+        { id: "named", model_slug: null, display_name: "", name: "" },
+      ]),
+      {
+        models: [
+          { id: "empty", name: "Empty", context: undefined, wire: "openai-completions", reasoning: false },
+          { id: "named", name: "named", context: undefined, wire: "openai-completions", reasoning: false },
+          { id: "orphan", name: "orphan", context: undefined, wire: "openai-completions", reasoning: false },
+        ],
+        skipped: [],
+      },
+    );
+  });
+
+  test("the wire: native Anthropic first, then Anthropic's type-less models, else Chat Completions", () => {
+    const wires = view([
+      { id: "both", model_slug: null, supported_endpoint_types: ["anthropic", "openai"] },
+      { id: "native", model_slug: null, supported_endpoint_types: ["anthropic"] },
+      { id: "claude-typeless", model_slug: null },
+      { id: "anthropic/typeless", model_slug: null },
+      { id: "owned-typeless", model_slug: null, owned_by: "anthropic" },
+      { id: "maker-typeless", model_slug: null, maker: "anthropic" },
+      // A Claude row served only through an OpenAI wire stays on Chat.
+      { id: "claude-via-openrouter", model_slug: null, owned_by: "anthropic", supported_endpoint_types: ["openai"] },
+      { id: "gpt-5.5", model_slug: null, owned_by: "openai" },
+      { id: "gpt-typed", model_slug: null, supported_endpoint_types: ["openai"] },
+      // A slug takes its maker from its first member row.
+      { id: "opus", members: ["vendor/opus"], owned_by: "hepg" },
+      { id: "vendor/opus", model_slug: "opus", owned_by: "anthropic" },
+    ]).models.map((model) => [model.id, model.wire]);
+
+    assert.deepEqual(Object.fromEntries(wires), {
+      "anthropic/typeless": "anthropic-messages",
+      both: "anthropic-messages",
+      "claude-typeless": "anthropic-messages",
+      "claude-via-openrouter": "openai-completions",
+      "gpt-5.5": "openai-completions",
+      "gpt-typed": "openai-completions",
+      "maker-typeless": "anthropic-messages",
+      native: "anthropic-messages",
+      opus: "anthropic-messages",
+      "owned-typeless": "anthropic-messages",
+    });
+  });
+
+  test("the plain list from a gateway that ignores view=harness is reduced", async () => {
+    const { fake, client } = setup();
+
+    fake.models = {
+      status: 200,
+      body: {
+        data: [
+          { id: "anthropic/claude-opus-5.5", model_slug: "claude-opus-5.5", protocols: ["messages", "chat"], supported_endpoint_types: ["anthropic"] },
+          { id: "cohere/rerank-4", model_slug: null, protocols: ["rerank"] },
+          { id: "claude-opus-5.5", members: ["anthropic/claude-opus-5.5"] },
+        ],
+      },
+    };
+
+    assert.deepEqual(
+      (await client.models("access")).map((model) => [model.id, model.wire]),
+      [["claude-opus-5.5", "anthropic-messages"]],
+    );
+  });
+});
+
+describe("profile", () => {
+  const valid = { ...testProfile(), status_file: "/home/u/.config/hep/gateway/sessions/omp-qa.json" };
+
+  test("loads profile.json beside the module", async () => {
+    const dir = await statusDir();
+    const file = join(dir, "profile.json");
+
+    await writeFile(file, JSON.stringify({ ...valid, gateway: `${gateway}/` }));
+
+    assert.deepEqual(loadProfile(new URL(`file://${file}`)), valid);
+  });
+
+  test("a missing profile.json is a configuration error", async () => {
+    const dir = await statusDir();
+
+    assert.throws(() => loadProfile(new URL(`file://${join(dir, "profile.json")}`)), (error: unknown) => {
+      return error instanceof GatewayError && error.code === "config";
+    });
+  });
+
+  test("refuses origins that are not https or loopback http, and other bad fields", () => {
+    const bad: Record<string, unknown>[] = [
+      { gateway: "http://gw.test.hep.dev" },
+      { issuer: "https://id.test.hep.dev/tenant" },
+      { issuer: "https://user:pass@id.test.hep.dev" },
+      { gateway: "ftp://gw.test.hep.dev" },
+      { harness: "claude-code" },
+      { provider: "Hep QA" },
+      { client_id: "" },
+      { status_file: "relative/omp.json" },
+    ];
+
+    for (const change of bad) {
+      assert.throws(() => checkProfile({ ...valid, ...change }), GatewayError, JSON.stringify(change));
+    }
+
+    assert.equal(checkProfile({ ...valid, gateway: "http://127.0.0.1:18931" }).gateway, "http://127.0.0.1:18931");
+  });
+});
+
+test("decodeClaims reads the payload for display and tolerates garbage", () => {
+  assert.deepEqual(decodeClaims(jwt({ sub: "u", wid: "w", client_id: "c", sid: "s", exp: 5, extra: 1 })), {
+    sub: "u",
+    wid: "w",
+    client_id: "c",
+    sid: "s",
+    exp: 5,
+  });
+  assert.deepEqual(decodeClaims("not-a-jwt"), {});
+  assert.deepEqual(decodeClaims("a.!!!.c"), {});
+});
+
+test("deviceName trims the hostname to 64 characters", () => {
+  assert.equal(deviceName("  box  "), "box");
+  assert.equal(deviceName("é".repeat(70)), "é".repeat(64));
+});
