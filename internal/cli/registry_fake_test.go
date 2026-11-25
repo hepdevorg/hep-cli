@@ -7,6 +7,7 @@ import (
 	"os"
 	"os/exec"
 	"path/filepath"
+	"regexp"
 	"slices"
 	"strings"
 	"testing"
@@ -163,9 +164,9 @@ func writeFakeFile(path, body string) error {
 // dependencies nothing requires. FAKE_AGNTHUB_PLACES_NOTHING makes add a
 // no-op, FAKE_AGNTHUB_FAILS makes it fail after writing, and
 // FAKE_AGNTHUB_FOREIGN makes it also install a dependency from a local
-// directory. FAKE_AGNTHUB_RESOLVES_SHORTHAND makes add resolve greeter's
-// skill to a GitHub shorthand, unlike its plan, and run the configured skill
-// installer with it.
+// directory. FAKE_AGNTHUB_RUNS_INSTALLER makes add also run the configured
+// skill installer for greeter's skill, with the source its plan named, or,
+// with FAKE_AGNTHUB_RESOLVES_SHORTHAND, a GitHub shorthand it resolved since.
 func fakeAgnthub(home string, args []string) error {
 	config := filepath.Join(fakeEnv("XDG_CONFIG_HOME"), "agnthub")
 	lockPath := filepath.Join(config, "global-lock.json")
@@ -284,7 +285,8 @@ func fakeAgnthubPlan(
 
 // fakeInstallerCommand is the command agnthub's configured skill installer
 // (else its default) makes for a skill in user scope: every template with
-// the values substituted literally.
+// the values substituted literally. As agnthub, it refuses an installer
+// argument with another placeholder than {source}, {skill} and {target}.
 func fakeInstallerCommand(config, source, skill, target string) ([]string, error) {
 	installer := gateway.SkillInstaller{
 		Executable: "npx",
@@ -317,6 +319,14 @@ func fakeInstallerCommand(config, source, skill, target string) ([]string, error
 
 	if file.SkillInstaller != nil {
 		installer = *file.SkillInstaller
+	}
+
+	for _, arg := range slices.Concat(installer.Args, installer.ProjectArgs, installer.GlobalArgs) {
+		for _, token := range regexp.MustCompile(`\{[A-Za-z_][A-Za-z0-9_.-]*\}`).FindAllString(arg, -1) {
+			if token != "{source}" && token != "{skill}" && token != "{target}" {
+				return nil, errors.New("invalid agnthub configuration: unknown placeholder " + token)
+			}
+		}
 	}
 
 	values := strings.NewReplacer("{source}", source, "{skill}", skill, "{target}", target)
@@ -372,8 +382,13 @@ func fakeAgnthubAdd(
 			return errors.New("invalid agnthub configuration: skillInstaller.args is required")
 		}
 
-		if fakeEnv("FAKE_AGNTHUB_RESOLVES_SHORTHAND") == "1" {
-			command, err := fakeInstallerCommand(config, "acme/skills#"+skillCommit, "fixture-greeter", "universal")
+		if fakeEnv("FAKE_AGNTHUB_RUNS_INSTALLER") == "1" {
+			source := fakeSkillDep(ref) + "#" + skillCommit
+			if fakeEnv("FAKE_AGNTHUB_RESOLVES_SHORTHAND") == "1" {
+				source = "acme/skills#" + skillCommit
+			}
+
+			command, err := fakeInstallerCommand(config, source, "fixture-greeter", "universal")
 			if err != nil {
 				return err
 			}

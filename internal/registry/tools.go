@@ -124,15 +124,16 @@ type Tools struct {
 }
 
 // skillInstallerScript is the skill installer hep configures for agnthub:
-// it runs the pinned skills CLI ($1) to add a skill only from a URL at the
-// Registry's git origin ($2), checked as the skill is installed, whatever
-// agnthub resolved since it planned.
+// it runs the pinned skills CLI, found beside it in hep's tools directory
+// (never a template argument, which agnthub would scan for placeholders), to
+// add a skill only from a URL at the Registry's git origin ($1), checked as
+// the skill is installed, whatever agnthub resolved since it planned.
 const skillInstallerScript = `#!/bin/sh
-# hep's skill installer for agnthub: the pinned skills CLI ($1) adds a
-# skill only from a URL at the Registry's git origin ($2).
-skills=$1
-git=$2
-shift 2
+# hep's skill installer for agnthub: the pinned skills CLI beside it adds
+# a skill only from a URL at the Registry's git origin ($1).
+skills="${0%/*}/skills/` + SkillsVersion + `/node_modules/.bin/skills"
+git=$1
+shift
 if [ "$1" = add ]; then
 	case $2 in
 	"$git"/*) exec "$skills" "$@" ;;
@@ -610,13 +611,15 @@ func (t *Toolbox) Preflight(ctx context.Context) error {
 }
 
 // SkillInstaller is agnthub's skill installer: hep's (tools.Installer),
-// which runs the pinned skills CLI as agnthub's default (skills.sh) runs it,
-// for a source at the Registry's git origin git only.
+// which runs the pinned skills CLI beside it as agnthub's default
+// (skills.sh) runs it, for a source at the Registry's git origin git only.
+// No argument but {source}, {skill} and {target} is a path agnthub could
+// read a placeholder in.
 func SkillInstaller(tools Tools, git string) gateway.SkillInstaller {
 	return gateway.SkillInstaller{
 		Executable: tools.Installer,
 		Args: []string{
-			tools.Skills, git, "add", "{source}", "--skill", "{skill}", "--agent", "{target}", "--yes",
+			git, "add", "{source}", "--skill", "{skill}", "--agent", "{target}", "--yes",
 		},
 		ProjectArgs: []string{},
 		GlobalArgs:  []string{"--global"},

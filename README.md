@@ -112,10 +112,11 @@ installed with `npm ci --ignore-scripts` from the lockfile embedded in hep and r
 installs it again. It needs npm and Node.js at its `engines.node` (>=22.20.0, read from that
 lockfile), which hep checks before it changes anything. hep sets every field of agnthub's skill
 installer (`skillInstaller` in `$XDG_CONFIG_HOME/agnthub/config.yaml`) to its own
-`$XDG_DATA_HOME/hep/tools/skill-installer`, a script that runs the pinned skills CLI (`args`,
-`projectArgs` and `globalArgs` as agnthub's default runs skills.sh) only for a source at the
-Registry's git origin, checked as agnthub installs each skill an agent requires, whatever agnthub
-resolved since it planned; the file is backed up and restored like every file hep edits.
+`$XDG_DATA_HOME/hep/tools/skill-installer`, a script that runs the pinned skills CLI beside it
+(`args`, `projectArgs` and `globalArgs` as agnthub's default runs skills.sh, with no path agnthub
+could read a placeholder in) only for a source at the Registry's git origin, checked as agnthub
+installs each skill an agent requires, whatever agnthub resolved since it planned; the file is
+backed up and restored like every file hep edits.
 
 The Registry has its own key, stored as `registry-<env>` (make one at
 https://app.registry.qa.hep.dev on QA). The tools get it only in their environment, as git's
@@ -148,7 +149,10 @@ alone the skills CLI copies the skill straight into `~/.claude/skills/<name>`, w
 hep records instead; with `~/.claude/skills` linked to `~/.agents/skills` that is the shared copy,
 which a harness added later takes over once hep verified the shared copy); the skill's copy has its
 own receipt. A placement already verified at the commit a run installs keeps its receipt while
-the run's tool runs, and one an upgrade did not verify keeps its receipt at the earlier commit. It
+the run's tool runs; a pending receipt keeps the one verified at an earlier commit, which stands
+again while the tool's lock still has that commit (the run stopped before its tool changed it),
+and one an upgrade did not verify keeps its receipt at the earlier commit. A pending skill
+records the tree hep had verified for the skill at that commit when the run began, if any. It
 records the agents and skills
 agnthub newly installed for an agent as dependencies, also after a failed run. Anything new in
 the tools' locks that did not come from the Registry fails the install and is removed.
@@ -160,8 +164,8 @@ recorded. It removes a skill itself, never through `skills remove`, while the sk
 has it at a commit hep recorded for it: Claude Code's link to the
 copy (or a copy with the tree hash hep recorded, or, from a run that stopped before hep verified
 it, what the run shows it placed: the lock names it at that run's commit and it links to the copy,
-has the tree hash hep verified for the skill at that commit, or no receipt hep verified has the
-skill at that commit); Codex, OpenCode and Pi read the copy, which goes, with its lock entry, once
+has the tree its receipt records, or, when the run began with none, the lock entry is the run's
+own); Codex, OpenCode and Pi read the copy, which goes, with its lock entry, once
 none of hep's harnesses uses it, while it has the tree hash hep recorded (from a stopped run, what
 the run shows it placed), the skills CLI's lock has it from the Registry at that commit, and
 Claude Code does not link to it; its receipt stays until its lock entry is gone. It then runs

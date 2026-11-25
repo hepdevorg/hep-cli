@@ -40,14 +40,21 @@ type Package struct {
 	// Source is the git URL the tool installed from, and Commit the commit.
 	Source string `json:"source"`
 	Commit string `json:"commit"`
-	// Path is where the tool placed it, once verified.
+	// Path is where the tool placed it, once verified; for a pending skill,
+	// where the skills CLI places it.
 	Path string `json:"path,omitempty"`
 	// Hash is what hep verified there: an agent file's digest, a skill
-	// copy's tree hash; empty for a link to the copy.
+	// copy's tree hash; empty for a link to the copy. A pending skill's is
+	// the tree hep had verified for the skill at its commit when the run
+	// began, if any: what the run places.
 	Hash string `json:"hash,omitempty"`
 	// Pending is recorded before the tool runs and cleared once hep
 	// verified the result, so an interrupted install is still removed.
 	Pending bool `json:"pending,omitempty"`
+	// Previous is, while Pending, the receipt hep verified there at an
+	// earlier commit: it stands while the tool's lock still has that commit
+	// (the run stopped before its tool changed it).
+	Previous *Package `json:"previous,omitempty"`
 }
 
 // SkillInstaller is agnthub's skillInstaller: the executable and argument

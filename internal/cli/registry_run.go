@@ -449,25 +449,43 @@ func (r *gatewayRun) runInstallActions(
 
 		// The verified receipts of an earlier commit come back for any
 		// placement this run does not verify, so a failed upgrade stays
-		// removable; one at this commit stays as it is meanwhile, so a run
-		// that stops leaves its evidence.
+		// removable, and each stays in its pending receipt meanwhile, so one
+		// that stops before its tool changed anything does too; one at this
+		// commit stays as it is meanwhile, so a run that stops leaves its
+		// evidence.
 		var previous []gateway.Package
 
-		for _, harness := range action.placements() {
-			old := findPackage(packages, func(p gateway.Package) bool { return action.is(p, harness) })
-			if old != nil && !old.Pending {
-				if old.Commit == action.Commit {
-					continue
-				}
+		// The tree hep verified for the skill at this commit, if any: the
+		// evidence a pending placement's tree is the run's.
+		var tree string
 
-				previous = append(previous, *old)
+		if verified := findPackage(packages, func(p gateway.Package) bool {
+			return action.Kind == registry.KindSkill && action.item(p) && !p.Pending && p.Commit == action.Commit &&
+				p.Hash != ""
+		}); verified != nil {
+			tree = verified.Hash
+		}
+
+		for _, harness := range action.placements() {
+			pending := gateway.Package{
+				Kind: action.Kind, Name: action.Name, Harness: harness, Source: action.Source, Commit: action.Commit,
+				Hash: tree, Pending: true,
+			}
+
+			if old := findPackage(packages, func(p gateway.Package) bool { return action.is(p, harness) }); old != nil {
+				switch {
+				case !old.Pending && old.Commit == action.Commit:
+					continue
+				case !old.Pending:
+					verified := *old
+					previous = append(previous, verified)
+					pending.Previous = &verified
+				default:
+					pending.Previous = old.Previous
+				}
 			}
 
 			packages = slices.DeleteFunc(packages, func(p gateway.Package) bool { return action.is(p, harness) })
-			pending := gateway.Package{
-				Kind: action.Kind, Name: action.Name, Harness: harness, Source: action.Source, Commit: action.Commit,
-				Pending: true,
-			}
 
 			if harness == "" {
 				pending.Kind = gateway.PackageSkillCopy
@@ -564,6 +582,7 @@ func (r *gatewayRun) verifyInstall(action registryAction, packages []gateway.Pac
 
 		if found, ok := placed[harness]; ok {
 			packages[i].Pending, packages[i].Path, packages[i].Hash = false, found.Path, found.Hash
+			packages[i].Previous = nil
 
 			continue
 		}
@@ -1027,6 +1046,10 @@ func (r *gatewayRun) uninstallRegistry(ctx context.Context, names []string, dryR
 		return r.printRegistryUninstall(&registryUninstall{}, true, dryRun)
 	}
 
+	if install.Packages, err = r.stoppedRuns(install.Packages); err != nil {
+		return err
+	}
+
 	for _, name := range names {
 		if !slices.ContainsFunc(install.Packages, func(p gateway.Package) bool { return p.Harness == name }) {
 			return exit.New(exit.NotFound, harnessName(name)+" has nothing from "+registryName+" for --env "+
@@ -1089,7 +1112,7 @@ func (r *gatewayRun) uninstallRegistry(ctx context.Context, names []string, dryR
 		if removal.Kind == registry.KindAgent {
 			gone, kept, err = r.removeAgent(ctx, tools, env, removal, left)
 		} else {
-			gone, kept = r.removeSkill(removal, left, install.Packages)
+			gone, kept = r.removeSkill(removal, left)
 		}
 
 		if err != nil {
@@ -1114,7 +1137,7 @@ func (r *gatewayRun) uninstallRegistry(ctx context.Context, names []string, dryR
 		}
 	}
 
-	left = r.settleSkillCopies(left, install.Packages, result)
+	left = r.settleSkillCopies(left, result)
 
 	if len(dependencyNames(left)) > 0 {
 		if left, err = r.cleanDependencies(ctx, tools, env, left, result); err != nil {
@@ -1151,6 +1174,49 @@ func (r *gatewayRun) uninstallRegistry(ctx context.Context, names []string, dryR
 	}
 
 	return nil
+}
+
+// stoppedRuns has each pending receipt over one hep verified at an earlier
+// commit stand for that one while the tool's lock still has its commit: the
+// run stopped before its tool changed anything.
+func (r *gatewayRun) stoppedRuns(packages []gateway.Package) ([]gateway.Package, error) {
+	if !slices.ContainsFunc(packages, func(p gateway.Package) bool { return p.Previous != nil }) {
+		return packages, nil
+	}
+
+	agents, err := registry.ReadAgnthubLock(r.env.Source)
+	if err != nil {
+		return nil, err
+	}
+
+	skills, err := registry.ReadSkillLock(r.env.Source)
+	if err != nil {
+		return nil, err
+	}
+
+	packages = slices.Clone(packages)
+
+	for i, p := range packages {
+		if p.Previous == nil {
+			continue
+		}
+
+		var commit string
+
+		if p.Kind == registry.KindAgent {
+			if locked := agents.Agent(registry.AgentKey(p.Source, p.Name)); locked != nil {
+				commit = locked.Source.Revision
+			}
+		} else if entry, ok := skills[p.Name]; ok && entry.SourceURL == p.Source {
+			commit = entry.Commit
+		}
+
+		if commit == p.Previous.Commit {
+			packages[i] = *p.Previous
+		}
+	}
+
+	return packages, nil
 }
 
 // removeAgent removes an agent from its harnesses by agnthub's key while
@@ -1244,9 +1310,8 @@ func (r *gatewayRun) removeAgent(
 // a run that stopped before hep verified it shows it placed:
 // pendingSkillPlaced); the other harnesses read the copy, which
 // settleSkillCopies removes once no harness of hep's uses it. Nothing hep
-// cannot prove it placed is removed. recorded are the receipts before the
-// uninstall.
-func (r *gatewayRun) removeSkill(removal registryRemoval, left, recorded []gateway.Package) (gone, kept []string) {
+// cannot prove it placed is removed.
+func (r *gatewayRun) removeSkill(removal registryRemoval, left []gateway.Package) (gone, kept []string) {
 	label := "skill " + removal.Name + " in "
 
 	copyPath, err := registry.SkillCopy(r.env.Source, removal.Name)
@@ -1285,7 +1350,7 @@ func (r *gatewayRun) removeSkill(removal registryRemoval, left, recorded []gatew
 			// Claude Code reads the shared copy hep verified through its
 			// linked skills directory; the copy settles with the others'.
 			gone = append(gone, harness)
-		case receipt.Pending && !pendingSkillPlaced(*receipt, copyPath, skills, recorded):
+		case receipt.Pending && !pendingSkillPlaced(*receipt, copyPath, skills):
 			kept = append(kept, label+harnessName(harness)+": hep's install did not finish, and nothing shows "+
 				receipt.Path+" is what it placed")
 		case !receipt.Pending && !r.ownsSkillPlacement(receipt.Path, copyPath, receipt.Hash):
@@ -1321,39 +1386,22 @@ func skillReceipt(p gateway.Package, name, source string) bool {
 
 // pendingSkillPlaced reports whether what is at a pending skill receipt's
 // path is what its run placed: the skills CLI's lock names its source and
-// commit, and it links to the copy, or no receipt hep verified (recorded)
-// has the skill at that commit (the lock entry is the run's own), or it has
-// the tree hash hep verified for the skill at that commit.
-func pendingSkillPlaced(
-	p gateway.Package,
-	copyPath string,
-	skills map[string]registry.SkillLockEntry,
-	recorded []gateway.Package,
-) bool {
+// commit, and it links to the copy, or has the tree hep had verified for
+// the skill at that commit when the run began (its Hash), or the run began
+// with no such tree (the lock entry is the run's own).
+func pendingSkillPlaced(p gateway.Package, copyPath string, skills map[string]registry.SkillLockEntry) bool {
 	entry, locked := skills[p.Name]
 	if !locked || entry.SourceURL != p.Source || entry.Commit != p.Commit {
 		return false
 	}
 
-	if registry.LinksTo(p.Path, copyPath) {
-		return true
-	}
-
-	var hashes []string
-
-	for _, v := range recorded {
-		if skillReceipt(v, p.Name, p.Source) && !v.Pending && v.Commit == p.Commit {
-			hashes = append(hashes, v.Hash)
-		}
-	}
-
-	if len(hashes) == 0 {
+	if p.Hash == "" || registry.LinksTo(p.Path, copyPath) {
 		return true
 	}
 
 	hash, err := registry.TreeHash(p.Path)
 
-	return err == nil && slices.Contains(hashes, hash)
+	return err == nil && hash == p.Hash
 }
 
 // settleSkillCopies removes each skill copy hep placed that no harness of
@@ -1361,12 +1409,8 @@ func pendingSkillPlaced(
 // run that stopped before hep verified it shows it placed:
 // pendingSkillPlaced), the skills CLI's lock still has it from the Registry
 // at that commit, and Claude Code does not link to it; then its lock entry.
-// A copy already gone is settled once its lock entry is. recorded are the
-// receipts before the uninstall.
-func (r *gatewayRun) settleSkillCopies(
-	left, recorded []gateway.Package,
-	result *registryUninstall,
-) []gateway.Package {
+// A copy already gone is settled once its lock entry is.
+func (r *gatewayRun) settleSkillCopies(left []gateway.Package, result *registryUninstall) []gateway.Package {
 	skills, err := registry.ReadSkillLock(r.env.Source)
 	if err != nil {
 		result.kept = append(result.kept, "skill copies: "+err.Error())
@@ -1406,7 +1450,7 @@ func (r *gatewayRun) settleSkillCopies(
 				registry.Printable(entry.SourceURL)+", not what hep installed")
 		case err != nil || registry.LinksTo(link, p.Path):
 			result.kept = append(result.kept, label+"Claude Code links to it")
-		case p.Pending && !pendingSkillPlaced(p, "", skills, recorded):
+		case p.Pending && !pendingSkillPlaced(p, "", skills):
 			result.kept = append(result.kept, label+"hep's install did not finish, and nothing shows it is what it "+
 				"placed")
 		case !p.Pending && (hashErr != nil || hash != p.Hash):

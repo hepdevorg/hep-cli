@@ -314,8 +314,7 @@ func TestRegistryInstallAndUninstall(t *testing.T) {
 	}
 
 	wantConfig := "apiKey: mine\nskillInstaller:\n  executable: " +
-		filepath.Join(f.env["XDG_DATA_HOME"], "hep/tools/skill-installer") + "\n  args:\n    - " +
-		filepath.Join(f.env["XDG_DATA_HOME"], "hep/tools/skills/1.9.0/node_modules/.bin/skills") + "\n    - " + git +
+		filepath.Join(f.env["XDG_DATA_HOME"], "hep/tools/skill-installer") + "\n  args:\n    - " + git +
 		"\n    - add\n    - \"{source}\"\n    - \"--skill\"\n    - \"{skill}\"\n    - \"--agent\"\n" +
 		"    - \"{target}\"\n    - \"--yes\"\n  projectArgs: []\n  globalArgs:\n    - \"--global\"\n"
 	if got := f.read(".config/agnthub/config.yaml"); got != wantConfig {
@@ -632,12 +631,31 @@ func TestRegistryChecksSkillSourcesAsTheyInstall(t *testing.T) {
 	t.Parallel()
 
 	f, _ := newRegistryFixture(t)
-	f.env["FAKE_AGNTHUB_RESOLVES_SHORTHAND"] = "1"
+	f.env["FAKE_AGNTHUB_RUNS_INSTALLER"], f.env["FAKE_AGNTHUB_RESOLVES_SHORTHAND"] = "1", "1"
 
 	_, stderr, code := f.run(testKey, "install", "registry", "--key-stdin", "--yes", "--agent", "greeter",
 		"--harness", "omp")
 	if code == 0 || strings.Contains(f.read("tools.log"), "skills add acme/skills") ||
 		!strings.Contains(stderr, "not a URL at the Registry") {
+		t.Fatalf("install = %d, %q\n%s", code, stderr, f.read("tools.log"))
+	}
+}
+
+// TestRegistryInstallsWithBracesInItsDataHome: hep's skill installer finds
+// the pinned skills CLI beside it, so a data directory whose path has
+// braces is no placeholder in agnthub's installer arguments, and the
+// installer runs the skills CLI for a Registry source.
+func TestRegistryInstallsWithBracesInItsDataHome(t *testing.T) {
+	t.Parallel()
+
+	f, _ := newRegistryFixture(t)
+	f.env["XDG_DATA_HOME"] = filepath.Join(f.env["XDG_DATA_HOME"], "data{work}")
+	f.env["FAKE_AGNTHUB_RUNS_INSTALLER"] = "1"
+
+	_, stderr, code := f.run(testKey, "install", "registry", "--key-stdin", "--yes", "--agent", "greeter",
+		"--harness", "omp")
+	if code != 0 || !strings.Contains(f.read("tools.log"), "skills add "+f.registryURL+
+		"/git/github.com/acme/skills.git#"+skillCommit+" --skill fixture-greeter --agent universal --yes --global") {
 		t.Fatalf("install = %d, %q\n%s", code, stderr, f.read("tools.log"))
 	}
 }
@@ -834,6 +852,75 @@ func TestRegistryKeepsACopyReceiptUntilItsLockEntryGoes(t *testing.T) {
 	if _, stderr, code = f.run("", "uninstall", "registry", "--yes"); code != 0 || len(f.registryPackages()) != 0 ||
 		strings.Contains(f.read(".agents/.skill-lock.json"), `"pdf"`) {
 		t.Fatalf("uninstall = %d, %q", code, stderr)
+	}
+}
+
+// stopWhileToolRuns installs with args while the skills CLI fails at once,
+// then leaves hep's receipts as the tool saw them, as when hep stops there.
+func stopWhileToolRuns(t *testing.T, f *fixture, args ...string) {
+	t.Helper()
+
+	f.env["FAKE_SKILLS_RECEIPTS"], f.env["FAKE_SKILLS_FAILS"] = f.path("receipts.json"), "1"
+
+	if _, stderr, code := f.run("", append([]string{"install", "registry", "--yes"}, args...)...); code == 0 {
+		t.Fatalf("install = %d, %q", code, stderr)
+	}
+
+	delete(f.env, "FAKE_SKILLS_RECEIPTS")
+	delete(f.env, "FAKE_SKILLS_FAILS")
+	f.write(".config/hep/gateway/install.json", f.read("receipts.json"))
+}
+
+// TestRegistryPendingCopyNeedsItsOwnEvidence: a run adding Codex at the
+// commit Claude Code alone has stops before the shared copy exists; a
+// different skill you put there later stays through every uninstall, as
+// the pending copy carries the tree hep verified, not just the lock entry
+// Claude Code's install left.
+func TestRegistryPendingCopyNeedsItsOwnEvidence(t *testing.T) {
+	t.Parallel()
+
+	f, _ := newRegistryFixture(t)
+
+	if _, stderr, code := f.run(testKey, "install", "registry", "--key-stdin", "--yes", "--skill", "pdf",
+		"--harness", "claude-code"); code != 0 {
+		t.Fatalf("install = %d, %q", code, stderr)
+	}
+
+	stopWhileToolRuns(t, f, "--skill", "pdf", "--harness", "codex")
+	f.write(".agents/skills/pdf/SKILL.md", "mine\n")
+
+	for range 2 {
+		_, stderr, code := f.run("", "uninstall", "registry", "--yes")
+		if code != int(exit.Blocked) || f.read(".agents/skills/pdf/SKILL.md") != "mine\n" {
+			t.Fatalf("uninstall = %d, %q", code, stderr)
+		}
+	}
+
+	if f.exists(".claude/skills/pdf") {
+		t.Fatal("Claude Code's verified copy stays")
+	}
+}
+
+// TestRegistryUninstallsAnUpgradeStoppedBeforeItsTool: an upgrade that
+// stops before its tool changed anything leaves the earlier verified
+// receipts standing, so uninstall removes them.
+func TestRegistryUninstallsAnUpgradeStoppedBeforeItsTool(t *testing.T) {
+	t.Parallel()
+
+	f, fake := newRegistryFixture(t)
+
+	if _, stderr, code := f.run(testKey, "install", "registry", "--key-stdin", "--yes", "--skill", "pdf",
+		"--harness", "pi"); code != 0 {
+		t.Fatalf("install = %d, %q", code, stderr)
+	}
+
+	newer := strings.Repeat("4", 40)
+	fake.skill.Store(&newer)
+	stopWhileToolRuns(t, f, "--skill", "pdf", "--harness", "pi")
+
+	if _, stderr, code := f.run("", "uninstall", "registry", "--yes"); code != 0 || f.exists(".agents/skills/pdf") ||
+		len(f.registryPackages()) != 0 || strings.Contains(f.read(".agents/.skill-lock.json"), `"pdf"`) {
+		t.Fatalf("uninstall = %d, %q, %+v", code, stderr, f.registryPackages())
 	}
 }
 
