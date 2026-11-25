@@ -740,6 +740,37 @@ func TestGatewayModelListIsChecked(t *testing.T) {
 	}
 }
 
+// TestGatewayPlainListingKeepsChatModels: a gateway without view=harness
+// (QA today) lists rows only, including rerank and embedding models no
+// harness can chat with; install keeps the chat rows and names one of them.
+func TestGatewayPlainListingKeepsChatModels(t *testing.T) {
+	t.Parallel()
+
+	f := newFixture(t)
+	f.models = `{"data":[
+ {"id":"openrouter/cohere/rerank-v3.5","model_slug":null,"name":"Rerank","protocols":["rerank"]},
+ {"id":"openrouter/openai/text-embedding-3-small","model_slug":null,"name":"Embed","protocols":["embeddings"]},
+ {"id":"openrouter/z-ai/glm-5.3-flash","model_slug":null,"name":"GLM","protocols":["chat","responses","messages"],
+  "supported_endpoint_types":["openai"],"context_length":1048576}
+]}`
+
+	stdout, stderr, code := f.run(testKey, "gateway", "install", "--yes", "--key-stdin", "--harness", "pi,claude-code")
+	if code != 0 {
+		t.Fatalf("install = %d, %q", code, stderr)
+	}
+
+	body := f.read(".pi/agent/models.json")
+	if !strings.Contains(body, "openrouter/z-ai/glm-5.3-flash") || strings.Contains(body, "rerank") ||
+		strings.Contains(body, "embedding") {
+		t.Fatalf("Pi models are not the chat rows:\n%s", body)
+	}
+
+	if !strings.Contains(stdout, "for example hep-qa/openrouter/z-ai/glm-5.3-flash") ||
+		strings.Contains(stdout, "claude-opus-5.5") {
+		t.Fatalf("the hint names a model the gateway does not list:\n%s", stdout)
+	}
+}
+
 // TestGatewayInvalidEnvIsNotEchoed: a key pasted into --env never reaches
 // the output.
 func TestGatewayInvalidEnvIsNotEchoed(t *testing.T) {
