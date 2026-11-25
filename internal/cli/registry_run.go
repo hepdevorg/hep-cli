@@ -269,13 +269,17 @@ func findPackage(packages []gateway.Package, match func(gateway.Package) bool) *
 type agnthubPlan struct {
 	Status string `json:"status"`
 	Items  []struct {
-		Harness string `json:"harness"`
-		Path    string `json:"path"`
-		Action  string `json:"action"`
-		Reason  string `json:"reason"`
+		Agent   string                `json:"agent"`
+		Harness string                `json:"harness"`
+		Path    string                `json:"path"`
+		Action  string                `json:"action"`
+		Reason  string                `json:"reason"`
+		Origin  string                `json:"origin"`
+		Source  registry.LockedSource `json:"source"`
 	} `json:"items"`
 	Skills []struct {
 		Skill    string `json:"skill"`
+		Source   string `json:"source"`
 		Path     string `json:"path"`
 		Decision string `json:"decision"`
 	} `json:"skills"`
@@ -335,7 +339,19 @@ func (r *gatewayRun) planAgents(
 			}
 		}
 
+		for _, item := range plan.Items {
+			if item.Origin != "direct" && !item.Source.FromRegistry(r.profile.RegistryGit) {
+				conflicts = append(conflicts, "agent "+a.Name+" requires agent "+registry.Printable(item.Agent)+
+					" from "+registry.Printable(item.Source.Locator)+", not a Registry URL")
+			}
+		}
+
 		for _, skill := range plan.Skills {
+			if !registry.RegistrySpec(skill.Source, r.profile.RegistryGit) {
+				conflicts = append(conflicts, "agent "+a.Name+" requires skill "+registry.Printable(skill.Skill)+
+					" from "+registry.Printable(skill.Source)+", not a Registry URL")
+			}
+
 			if skill.Decision == "install" && registry.Exists(skill.Path) {
 				conflicts = append(conflicts, registry.Printable(skill.Path)+" exists and is not agnthub's")
 			}
@@ -345,6 +361,9 @@ func (r *gatewayRun) planAgents(
 			conflicts = append(conflicts, "agnthub refuses to install agent "+a.Name)
 		}
 	}
+
+	// Each harness's plan row repeats a dependency.
+	conflicts = slices.Compact(conflicts)
 
 	if len(conflicts) > 0 {
 		return exit.New(exit.Conflict, "hep installs only where it owns what is there; nothing was changed:\n  "+
@@ -565,7 +584,19 @@ func (r *gatewayRun) verifySkill(action registryAction) (
 	traces["claude-code"] = registry.Exists(link)
 
 	entry, locked := skills[action.Name]
-	if !locked || entry.SourceURL != action.Source || entry.Commit != action.Commit || !traces[""] {
+	if !locked || entry.SourceURL != action.Source || entry.Commit != action.Commit {
+		return placed, traces, nil
+	}
+
+	// For Claude Code alone the skills CLI copies straight into Claude Code's
+	// directory and makes no shared copy.
+	if !traces[""] {
+		if info, err := os.Lstat(link); err == nil && info.IsDir() && slices.Contains(action.Harnesses, "claude-code") {
+			if tree, err := registry.TreeHash(link); err == nil {
+				placed["claude-code"] = gateway.Package{Path: link, Hash: tree}
+			}
+		}
+
 		return placed, traces, nil
 	}
 
@@ -1188,6 +1219,17 @@ func (r *gatewayRun) removeSkill(removal registryRemoval, left []gateway.Package
 			kept = append(kept, label+harnessName(harness)+": hep could not remove "+receipt.Path)
 		default:
 			gone = append(gone, harness)
+		}
+	}
+
+	// A skill for Claude Code alone has no shared copy whose settling removes
+	// its lock entry: remove it with Claude Code's copy.
+	_, locked := skills[removal.Name]
+	if locked && slices.Contains(gone, "claude-code") && !slices.ContainsFunc(left, func(p gateway.Package) bool {
+		return p.Kind == gateway.PackageSkillCopy && p.Name == removal.Name && p.Source == removal.Source
+	}) {
+		if err = registry.RemoveSkillLockEntry(r.env.Source, removal.Name, removal.Source, removal.Commit); err != nil {
+			kept = append(kept, label+"Claude Code: removed, but not from the skills CLI's lock: "+err.Error())
 		}
 	}
 

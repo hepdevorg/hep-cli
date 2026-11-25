@@ -482,14 +482,28 @@ func TestRegistryRefusesWhatItDoesNotOwn(t *testing.T) {
 		t.Fatalf("install = %d, %q", code, stderr)
 	}
 
-	// The skill was updated outside hep: uninstall keeps it and its receipts.
-	lock := strings.Replace(f.read(".agents/.skill-lock.json"), skillCommit, strings.Repeat("2", 40), 1)
-	f.write(".agents/.skill-lock.json", lock)
+	// For Claude Code alone the skills CLI makes no shared copy. The skill was
+	// updated outside hep: uninstall keeps it and its receipt.
+	original := f.read(".agents/.skill-lock.json")
+	f.write(".agents/.skill-lock.json", strings.Replace(original, skillCommit, strings.Repeat("2", 40), 1))
 
 	_, stderr, code := f.run("", "uninstall", "registry", "--yes")
 	if code != int(exit.Blocked) || !strings.Contains(stderr, "not what hep installed") ||
-		len(f.registryPackages()) != 2 || !f.exists(".claude/skills/pdf") || !f.exists(".agents/skills/pdf") {
+		len(f.registryPackages()) != 1 || !f.exists(".claude/skills/pdf") || f.exists(".agents/skills/pdf") {
 		t.Fatalf("uninstall of a changed skill = %d, %q", code, stderr)
+	}
+
+	f.write(".agents/.skill-lock.json", original)
+
+	if _, stderr, code = f.run("", "uninstall", "registry", "--yes"); code != 0 || f.exists(".claude/skills/pdf") ||
+		len(f.registryPackages()) != 0 {
+		t.Fatalf("uninstall = %d, %q", code, stderr)
+	}
+
+	// The skills CLI's lock keeps the entry; installing again still works.
+	if _, stderr, code = f.run(testKey, "install", "registry", "--key-stdin", "--yes", "--skill", "pdf",
+		"--harness", "claude-code"); code != 0 || !f.exists(".claude/skills/pdf") {
+		t.Fatalf("reinstall = %d, %q", code, stderr)
 	}
 }
 
@@ -540,6 +554,27 @@ func TestRegistryCleansUpAfterAFailedRun(t *testing.T) {
 	if _, stderr, code := f.run("", "uninstall", "registry", "--yes"); code != 0 ||
 		f.exists(".agents/skills/fixture-greeter") || f.exists(".omp/agent/agents/greeter.md") {
 		t.Fatalf("uninstall = %d, %q", code, stderr)
+	}
+}
+
+// TestRegistryRefusesShorthandDependency: a dependency agnthub would hand
+// to the skills CLI as a GitHub shorthand, which it resolves through
+// GitHub's API past the Registry, refuses the install before any tool runs.
+func TestRegistryRefusesShorthandDependency(t *testing.T) {
+	t.Parallel()
+
+	f, _ := newRegistryFixture(t)
+	f.env["FAKE_AGNTHUB_SHORTHAND_DEP"] = "1"
+
+	_, stderr, code := f.run(testKey, "install", "registry", "--key-stdin", "--yes", "--agent", "greeter",
+		"--harness", "omp")
+	if code != int(exit.Conflict) ||
+		!strings.Contains(stderr, "skill fixture-greeter from acme/skills#v1, not a Registry URL") {
+		t.Fatalf("install = %d, %q", code, stderr)
+	}
+
+	if f.exists(".omp/agent/agents/greeter.md") || len(f.registryPackages()) != 0 {
+		t.Fatal("refused install changed something")
 	}
 }
 

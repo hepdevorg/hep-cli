@@ -265,10 +265,17 @@ func TestLocksAndSkillPaths(t *testing.T) {
 		{Kind: "git", Locator: "evil.test/x.git"},
 		{Kind: "local", Locator: "/tmp/x"},
 		{Kind: "github", Locator: "acme/x", Transport: "ssh"},
+		{Kind: "github", Locator: "acme/x"},
+		{Kind: "gitlab", Locator: "acme/x"},
 	} {
 		if s.FromRegistry(git) {
 			t.Fatalf("%+v is not from the Registry", s)
 		}
+	}
+
+	if !registry.RegistrySpec(git+"/github.com/a/s.git#v1", git) || registry.RegistrySpec("a/s#v1", git) ||
+		registry.RegistrySpec(git+".evil.test/a/s.git", git) {
+		t.Fatal("RegistrySpec")
 	}
 
 	skills, err := registry.ReadSkillLock(source)

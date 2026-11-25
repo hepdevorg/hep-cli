@@ -27,21 +27,20 @@ type LockedSource struct {
 }
 
 // FromRegistry reports whether agnthub fetched the source from the
-// Registry's git origin git: a git source there, or a GitHub or GitLab
-// shorthand (owner/repo), which git fetches as an https URL the tools'
-// environment rewrites to the Registry (Env); never SSH, a local directory
-// or another kind.
+// Registry's git origin git: a git source there over https; never a GitHub
+// or GitLab shorthand (owner/repo), which the skills CLI resolves through
+// GitHub's API, raw.githubusercontent.com or skills.sh as well as git,
+// past the Registry; never SSH, a local directory or another kind.
 func (s LockedSource) FromRegistry(git string) bool {
-	switch {
-	case s.Transport != "" && s.Transport != "https":
-		return false
-	case s.Kind == "git":
-		return strings.HasPrefix(s.Locator, strings.TrimPrefix(git, "https://")+"/")
-	case s.Kind == "github" || s.Kind == "gitlab":
-		return !strings.Contains(s.Locator, ":")
-	default:
-		return false
-	}
+	return s.Kind == "git" && (s.Transport == "" || s.Transport == "https") &&
+		strings.HasPrefix(s.Locator, strings.TrimPrefix(git, "https://")+"/")
+}
+
+// RegistrySpec reports whether spec, a source as agnthub hands it to the
+// skills CLI (a URL with an optional "#ref"), is a URL at the Registry's
+// git origin git, which the skills CLI only clones with git.
+func RegistrySpec(spec, git string) bool {
+	return strings.HasPrefix(spec, git+"/")
 }
 
 // LockedArtifact is one harness's file of an agent agnthub installed.
@@ -131,17 +130,11 @@ type SkillLockEntry struct {
 	Commit     string `json:"commit"`
 }
 
-// FromRegistry reports whether the skills CLI cloned the skill from the
-// Registry's git origin git: from a URL there, or over https, which the
-// tools' environment rewrites to it (Env); a git, GitHub or GitLab source,
-// never a download, a well-known index or a local directory.
+// FromRegistry reports whether the skills CLI cloned the skill from a URL
+// at the Registry's git origin git; never a GitHub or GitLab shorthand, a
+// download, a well-known index or a local directory.
 func (e SkillLockEntry) FromRegistry(git string) bool {
-	switch e.SourceType {
-	case "git", "github", "gitlab":
-		return strings.HasPrefix(e.SourceURL, git+"/") || strings.HasPrefix(e.SourceURL, "https://")
-	default:
-		return false
-	}
+	return e.SourceType == "git" && strings.HasPrefix(e.SourceURL, git+"/")
 }
 
 // ReadSkillLock reads the skills CLI's global lock by skill name.

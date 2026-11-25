@@ -122,14 +122,20 @@ hep installs only where it can prove it owns what is there. Before anything chan
 name the tools' locks (`~/.config/agnthub/global-lock.json`, the skills CLI's
 `.skill-lock.json`) have from another source or from an install outside hep, an existing skill
 copy (`~/.agents/skills/<name>`) or Claude Code skill hep did not place (or that changed since),
-two picks with one destination, and whatever agnthub's own plan (`agnthub add --diff --json`)
-refuses or would change without hep's receipt. It records a receipt of each placement as pending
-before its tool runs, and as installed only once the tool's lock names the Registry source and
-commit and the file is there with the digest agnthub recorded (an agent) or is the skill's copy,
-whose tree hash hep records, or Claude Code's link to it; the skill's copy has its own receipt.
-It records the agents and skills agnthub newly installed for an agent as dependencies, also
-after a failed run. Anything new in the tools' locks that did not come from the Registry fails
-the install and is removed. `hep status` lists the receipts.
+two picks with one destination, whatever agnthub's own plan (`agnthub add --diff --json`)
+refuses or would change without hep's receipt, and an agent whose plan requires an agent or skill
+from anywhere but a URL at the Registry's git origin. A dependency named as a GitHub or GitLab
+shorthand (`owner/repo`) is refused: the skills CLI resolves those through GitHub's API,
+`raw.githubusercontent.com` and skills.sh as well as git, past the Registry, so the agent's
+publisher must name its dependencies by their Registry URL. It records a receipt of each
+placement as pending before its tool runs, and as installed only once the tool's lock names the
+Registry source and commit and the file is there with the digest agnthub recorded (an agent) or
+is the skill's copy, whose tree hash hep records, or Claude Code's link to it (for Claude Code
+alone the skills CLI copies the skill straight into `~/.claude/skills/<name>`, whose tree hash
+hep records instead); the skill's copy has its own receipt. It records the agents and skills
+agnthub newly installed for an agent as dependencies, also after a failed run. Anything new in
+the tools' locks that did not come from the Registry fails the install and is removed.
+`hep status` lists the receipts.
 
 `hep uninstall registry` removes an agent with `agnthub remove … -- <key>` (its source and name),
 while agnthub's lock still has it at the commit hep installed and each file has the digest hep
@@ -140,7 +146,11 @@ the skills CLI's lock has it from the Registry at that commit, and Claude Code d
 it. It then runs `agnthub remove --clean-dependencies -- <names>` for the outstanding dependency
 receipts (agnthub keeps the ones it reused, another agent requires or you changed). Whatever was
 not removed keeps its receipt and is reported (exit 6); once nothing is left, hep restores
-agnthub's configuration.
+agnthub's configuration. A skill hep installed for Claude Code alone has no shared copy; hep
+removes its lock entry with Claude Code's copy. A skill agnthub installed as a dependency keeps
+its entry in the skills CLI's `.skill-lock.json` after `agnthub remove --clean-dependencies`
+removes its files: that file is the skills CLI's and hep leaves it, and a later install of the
+skill replaces the entry.
 
 ### Exit codes
 

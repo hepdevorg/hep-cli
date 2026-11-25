@@ -216,13 +216,17 @@ func fakeAgnthub(home string, args []string) error {
 
 func fakeAgnthubPlan(home string, args []string, lock fakeAgnthubLock, artifact func(string, string) string) error {
 	name := flagValues(args, "--agent")[0]
+	ref, commit, _ := strings.Cut(args[1], "#")
 	plan := map[string]any{"status": "planned"}
+	source := registry.LockedSource{Kind: "git", Locator: strings.TrimPrefix(ref, "https://"), Revision: commit}
 
-	var items []map[string]string
+	var items []map[string]any
 
 	for _, harness := range flagValues(args, "--harness") {
 		path := artifact(harness, name)
-		item := map[string]string{"harness": harness, "path": path, "action": "create"}
+		item := map[string]any{
+			"harness": harness, "path": path, "action": "create", "origin": "direct", "agent": name, "source": source,
+		}
 
 		if registry.Exists(path) {
 			item["action"] = "update"
@@ -243,7 +247,7 @@ func fakeAgnthubPlan(home string, args []string, lock fakeAgnthubLock, artifact 
 	if name == "greeter" {
 		plan["skills"] = []map[string]string{{
 			"skill": "fixture-greeter", "path": filepath.Join(home, ".agents", "skills", "fixture-greeter"),
-			"decision": "install",
+			"decision": "install", "source": fakeSkillDep(ref) + "#v1",
 		}}
 	}
 
@@ -310,8 +314,10 @@ func fakeAgnthubAdd(
 		}
 
 		lock.Skills = append(lock.Skills, registry.LockedSkill{
-			Source: registry.LockedSource{Kind: "github", Locator: "acme/skills", Revision: skillCommit},
-			Skill:  "fixture-greeter", Path: skill, Mode: "installed",
+			Source: registry.LockedSource{
+				Kind: "git", Locator: strings.TrimPrefix(fakeSkillDep(ref), "https://"), Revision: skillCommit,
+			},
+			Skill: "fixture-greeter", Path: skill, Mode: "installed",
 		})
 	}
 
@@ -333,6 +339,18 @@ func fakeAgnthubAdd(
 	}
 
 	return nil
+}
+
+// fakeSkillDep is greeter's skill dependency: at the Registry's git origin
+// of ref, or as a GitHub shorthand with FAKE_AGNTHUB_SHORTHAND_DEP.
+func fakeSkillDep(ref string) string {
+	if fakeEnv("FAKE_AGNTHUB_SHORTHAND_DEP") == "1" {
+		return "acme/skills"
+	}
+
+	origin, _, _ := strings.Cut(ref, "/github.com/")
+
+	return origin + "/github.com/acme/skills.git"
 }
 
 type fakeSkillLock struct {
@@ -357,13 +375,19 @@ func fakeSkills(home string, args []string) error {
 	ref, commit, _ := strings.Cut(args[1], "#")
 	name := flagValues(args, "--skill")[0]
 	canonical := filepath.Join(home, ".agents", "skills", name)
+	link := filepath.Join(home, ".claude", "skills", name)
+	agents := flagValues(args, "--agent")
+
+	// For Claude Code alone skills 1.9 copies straight into its directory.
+	if slices.Equal(agents, []string{"claude-code"}) {
+		canonical = link
+	}
 
 	if err := writeFakeFile(filepath.Join(canonical, "SKILL.md"), name+" at "+commit+"\n"); err != nil {
 		return err
 	}
 
-	if slices.Contains(flagValues(args, "--agent"), "claude-code") {
-		link := filepath.Join(home, ".claude", "skills", name)
+	if canonical != link && slices.Contains(agents, "claude-code") {
 		if err := os.MkdirAll(filepath.Dir(link), 0o700); err != nil {
 			return err
 		}
