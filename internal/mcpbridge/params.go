@@ -287,19 +287,21 @@ type learnedTool struct {
 }
 
 // paramHeaders are the Mcp-Param headers of a tools/call sent with credential generation
-// gen: name and encoded value. A tool with annotations learnt with another credential, or
-// an argument whose header would be over maxParamBytes, is an error: sent without its
-// headers the call would only be refused.
+// gen: name and encoded value. A tool listed with another credential, or an argument whose
+// header would be over maxParamBytes, is an error: sent without its headers the call would
+// only be refused.
 func (b *bridge) paramHeaders(msg *message, gen uint64) ([][2]string, error) {
 	if msg.method != "tools/call" || msg.name == "" {
 		return nil, nil
 	}
 
 	tool, ok := b.tools.Load(msg.name)
-	if !ok || len(tool.params) == 0 {
+	if !ok {
 		return nil, nil
 	}
 
+	// A tool listed with another credential may have other annotations now, even if it had
+	// none then.
 	if tool.gen != gen {
 		return nil, errToolsStale
 	}
@@ -349,8 +351,7 @@ func (b *bridge) learnTools(data []byte, gen uint64) []byte {
 		return data
 	}
 
-	current := b.credential.Load()
-	learning := current != nil && current.gen == gen
+	learning := gen == b.published.Load()
 
 	var rejected []int
 

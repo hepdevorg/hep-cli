@@ -133,27 +133,42 @@ func (p mcpProduct) serve(ctx context.Context, run *gatewayRun) error {
 		client = hooks.HTTP
 	}
 
-	var cached atomic.Pointer[string]
+	// The key hep hands the bridge, with its generation: a new one each time the
+	// stored key turns out to have changed, so what the bridge learnt with the old
+	// key is not used with the new one.
+	var cached atomic.Pointer[mcpbridge.Credential]
 
-	token := func(_ context.Context, renew bool) (string, error) {
-		if key := cached.Load(); key != nil && !renew {
-			return *key, nil
+	token := func(_ context.Context, renew bool) (mcpbridge.Credential, error) {
+		if current := cached.Load(); current != nil && !renew {
+			return *current, nil
 		}
 
 		key, _, err := run.service.Store.Load(run.key.credential)
 		if err != nil {
 			if errors.Is(err, credentials.ErrNotFound) {
-				return "", exit.New(exit.Auth, "no hep-v1- key stored for --env "+run.profile.Name+
-					"; run `hep install "+p.id+" --env "+run.profile.Name+"`")
+				return mcpbridge.Credential{}, exit.New(exit.Auth, "no hep-v1- key stored for --env "+
+					run.profile.Name+"; run `hep install "+p.id+" --env "+run.profile.Name+"`")
 			}
 
-			return "", err
+			return mcpbridge.Credential{}, err
 		}
 
-		value := string(key)
-		cached.Store(&value)
+		for {
+			current := cached.Load()
+			next := &mcpbridge.Credential{Token: string(key), Generation: 1}
 
-		return value, nil
+			if current != nil {
+				if current.Token == next.Token {
+					return *current, nil
+				}
+
+				next.Generation = current.Generation + 1
+			}
+
+			if cached.CompareAndSwap(current, next) {
+				return *next, nil
+			}
+		}
 	}
 
 	// Fail before the harness's first message when there is no key.

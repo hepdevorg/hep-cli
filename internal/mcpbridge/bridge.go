@@ -8,7 +8,6 @@ import (
 	"bufio"
 	"bytes"
 	"context"
-	"crypto/sha256"
 	"errors"
 	"fmt"
 	"io"
@@ -40,11 +39,21 @@ var ErrSessionExpired = errors.New("the hepos MCP session expired")
 
 var errOutput = errors.New("writing to the harness failed")
 
+// Credential is a bearer credential (without "Bearer ") and its generation. The token source
+// gives a new, higher generation whenever it publishes a different token, and only then:
+// what the bridge learns from the server holds for one generation.
+type Credential struct {
+	Token      string
+	Generation uint64
+}
+
+// TokenSource returns the credential to send. After a 401 it is called with renew set and
+// must return a fresh one or an error. The bridge keeps no copy of the token.
+type TokenSource func(ctx context.Context, renew bool) (Credential, error)
+
 // Config is how Serve reaches the remote MCP endpoint.
 type Config struct {
-	// Token returns the bearer credential (without "Bearer "). After a 401 it is called with
-	// renew set and must return a fresh one or an error. The bridge keeps no copy.
-	Token func(ctx context.Context, renew bool) (string, error)
+	Token TokenSource
 	// HTTP sends the requests. It must not follow redirects; the bridge adds no timeout to
 	// streams.
 	HTTP *http.Client
@@ -103,7 +112,7 @@ type bridge struct {
 	sem        chan struct{} // one slot per request in flight
 	inflight   *xsync.Map[string, *call]
 	tools      *xsync.Map[string, learnedTool] // x-mcp-header annotations by tool name
-	credential atomic.Pointer[credential]      // the credential last sent, as a digest
+	published  atomic.Uint64                   // the highest credential generation sent
 	session    atomic.Pointer[string]
 	version    atomic.Pointer[string] // negotiated by initialize
 	cancel     context.CancelCauseFunc
@@ -118,31 +127,12 @@ type call struct {
 	cancel context.CancelFunc
 }
 
-// credential identifies a credential without keeping it: its digest, and a generation
-// that grows each time the token source hands out a different one.
-type credential struct {
-	digest [sha256.Size]byte
-	gen    uint64
-}
-
-// generation is the generation of token: the current one when it is the credential last
-// sent, else a new one, under which nothing learnt with the old credential counts.
-func (b *bridge) generation(token string) uint64 {
-	digest := sha256.Sum256([]byte(token))
-
+// sent records that a request carries credential generation gen.
+func (b *bridge) sent(gen uint64) {
 	for {
-		current := b.credential.Load()
-		if current != nil && current.digest == digest {
-			return current.gen
-		}
-
-		next := &credential{digest: digest, gen: 1}
-		if current != nil {
-			next.gen = current.gen + 1
-		}
-
-		if b.credential.CompareAndSwap(current, next) {
-			return next.gen
+		current := b.published.Load()
+		if gen <= current || b.published.CompareAndSwap(current, gen) {
+			return
 		}
 	}
 }

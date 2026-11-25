@@ -190,8 +190,9 @@ func (l *harnessLock) touch() bool {
 
 // status reads, in one view no refresh is half-way through, whether the lock
 // directory is still the one hep created with the mtime hep last gave it, and
-// whether hep renewed it within the stale time. A read that never settles
-// counts as lost.
+// whether its lease is fresh: renewed within the stale time, and with an
+// on-disk mtime within it by the wall clock, which is how proper-lockfile
+// judges it. A read that never settles counts as lost.
 func (l *harnessLock) status() lockStatus {
 	for range 1000 {
 		before := l.seq.Load()
@@ -203,7 +204,8 @@ func (l *harnessLock) status() lockStatus {
 
 		info, err := os.Stat(l.path)
 		mine := err == nil && os.SameFile(info, l.created) && info.ModTime().UnixNano() == l.mtime.Load()
-		fresh := time.Since(*l.renewed.Load()) <= harnessLockStale
+		fresh := mine && time.Since(*l.renewed.Load()) <= harnessLockStale &&
+			time.Since(info.ModTime()) < harnessLockStale
 
 		if l.seq.Load() != before {
 			continue

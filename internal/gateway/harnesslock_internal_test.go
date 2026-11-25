@@ -301,9 +301,10 @@ func TestClaudeLockRefreshed(t *testing.T) { //nolint:paralleltest // Replaces t
 	}
 
 	first := lock.mtime.Load()
-	old := time.Unix(0, first).Add(-time.Hour)
+	old := time.Unix(0, first).Add(-2 * time.Second)
 
-	// Back-date it as hep's own last refresh: a refresh must move it on.
+	// Back-date it (within the stale time) as hep's own last refresh: a
+	// refresh must move it on.
 	if err = os.Chtimes(lock.path, old, old); err != nil {
 		t.Fatal(err)
 	}
@@ -350,6 +351,41 @@ func TestClaudeLockRefreshed(t *testing.T) { //nolint:paralleltest // Replaces t
 
 	if _, err = os.Stat(lock.path); !errors.Is(err, os.ErrNotExist) {
 		t.Fatalf("release left the lock: %v", err)
+	}
+}
+
+// TestClaudeLockMtimeJudgedByWallClock: a lock whose mtime is older than the
+// stale time by the wall clock is no longer trusted, even if hep's own lease
+// clock says it renewed recently: Claude Code judges it by that mtime.
+func TestClaudeLockMtimeJudgedByWallClock(t *testing.T) { //nolint:paralleltest // Replaces the lock timing.
+	harnessLockRefresh = time.Hour
+
+	t.Cleanup(func() { harnessLockRefresh = 5 * time.Second })
+
+	lock, err := takeHarnessLock(filepath.Join(t.TempDir(), ".claude.json"))
+	if err != nil || lock == nil {
+		t.Fatalf("take = %v", err)
+	}
+
+	// As if the wall clock jumped: the mtime hep set reads a minute old.
+	old := time.Now().Add(-time.Minute)
+	if err = os.Chtimes(lock.path, old, old); err != nil {
+		t.Fatal(err)
+	}
+
+	info, err := os.Stat(lock.path)
+	if err != nil {
+		t.Fatal(err)
+	}
+
+	lock.mtime.Store(info.ModTime().UnixNano())
+
+	if err = lock.check(); !errors.Is(err, errHarnessLockExpired) {
+		t.Fatalf("check of a lock stale by its mtime = %v", err)
+	}
+
+	if err = lock.release(); err != nil {
+		t.Fatal(err)
 	}
 }
 

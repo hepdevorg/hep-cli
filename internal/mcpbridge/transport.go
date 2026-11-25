@@ -53,17 +53,19 @@ func (b *bridge) send(ctx context.Context, build requestBuilder) (*http.Response
 }
 
 func (b *bridge) attempt(ctx context.Context, build requestBuilder, renew bool) (*http.Response, error) {
-	token, err := b.cfg.Token(ctx, renew)
-	if err != nil || token == "" {
+	cred, err := b.cfg.Token(ctx, renew)
+	if err != nil || cred.Token == "" {
 		return nil, errNoCredential
 	}
 
-	req, err := build(ctx, b.generation(token))
+	b.sent(cred.Generation)
+
+	req, err := build(ctx, cred.Generation)
 	if err != nil {
 		return nil, err
 	}
 
-	req.Header.Set("Authorization", "Bearer "+token)
+	req.Header.Set("Authorization", "Bearer "+cred.Token)
 
 	if b.cfg.UserAgent != "" {
 		req.Header.Set("User-Agent", b.cfg.UserAgent)

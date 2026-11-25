@@ -167,11 +167,13 @@ type run struct {
 	result *error
 }
 
-func staticToken(token string) func(context.Context, bool) (string, error) {
-	return func(context.Context, bool) (string, error) { return token, nil }
+func staticToken(token string) mcpbridge.TokenSource {
+	return func(context.Context, bool) (mcpbridge.Credential, error) {
+		return mcpbridge.Credential{Token: token, Generation: 1}, nil
+	}
 }
 
-func start(t *testing.T, f *fake, token func(context.Context, bool) (string, error)) *run {
+func start(t *testing.T, f *fake, token mcpbridge.TokenSource) *run {
 	t.Helper()
 
 	return startWith(t, f, token, func(*mcpbridge.Config) {})
@@ -181,7 +183,7 @@ func start(t *testing.T, f *fake, token func(context.Context, bool) (string, err
 func startWith(
 	t *testing.T,
 	f *fake,
-	token func(context.Context, bool) (string, error),
+	token mcpbridge.TokenSource,
 	configure func(*mcpbridge.Config),
 ) *run {
 	t.Helper()
@@ -690,14 +692,14 @@ func TestUnauthorizedRenewsOnce(t *testing.T) {
 
 	var renewals atomic.Int64
 
-	r := start(t, f, func(_ context.Context, renew bool) (string, error) {
+	r := start(t, f, func(_ context.Context, renew bool) (mcpbridge.Credential, error) {
 		if renew {
 			renewals.Add(1)
 
-			return "fresh", nil
+			return mcpbridge.Credential{Token: "fresh", Generation: 2}, nil
 		}
 
-		return "stale", nil
+		return mcpbridge.Credential{Token: "stale", Generation: 1}, nil
 	})
 
 	r.send(`{"jsonrpc":"2.0","id":1,"method":"tools/list"}`)
@@ -736,12 +738,12 @@ func TestPersistentUnauthorizedAnswersFixedError(t *testing.T) {
 
 	var renewals atomic.Int64
 
-	r := start(t, f, func(_ context.Context, renew bool) (string, error) {
+	r := start(t, f, func(_ context.Context, renew bool) (mcpbridge.Credential, error) {
 		if renew {
 			renewals.Add(1)
 		}
 
-		return "tok", nil
+		return mcpbridge.Credential{Token: "tok", Generation: 1}, nil
 	})
 
 	r.send(`{"jsonrpc":"2.0","id":"a-3","method":"tools/call","params":{"name":"x"}}`)
@@ -1273,20 +1275,21 @@ func lookupArgument(args map[string]json.RawMessage, path []string) (json.RawMes
 	return current, ok
 }
 
-// rotatingToken is a token source that hands out "old" until it is asked to renew, then
-// "new".
-func rotatingToken() func(context.Context, bool) (string, error) {
-	var current atomic.Pointer[string]
+// rotatingToken is a token source that hands out "old" (generation 1) until it is asked
+// to renew, then "new" (generation 2).
+func rotatingToken() mcpbridge.TokenSource {
+	var renewed atomic.Bool
 
-	old, renewed := "old", "new"
-	current.Store(&old)
-
-	return func(_ context.Context, renew bool) (string, error) {
+	return func(_ context.Context, renew bool) (mcpbridge.Credential, error) {
 		if renew {
-			current.Store(&renewed)
+			renewed.Store(true)
 		}
 
-		return *current.Load(), nil
+		if renewed.Load() {
+			return mcpbridge.Credential{Token: "new", Generation: 2}, nil
+		}
+
+		return mcpbridge.Credential{Token: "old", Generation: 1}, nil
 	}
 }
 
@@ -1358,6 +1361,82 @@ func TestParamHeadersFollowTheCredential(t *testing.T) {
 	if strings.Join(regions, "|") != strings.Join(want, "|") {
 		t.Fatalf("tools/call headers = %q, want %q", regions, want)
 	}
+}
+
+// TestUnannotatedToolFollowsTheCredential: a tool listed without annotations under the
+// old credential is not called blind under the new one either: its schema may have them now.
+func TestUnannotatedToolFollowsTheCredential(t *testing.T) {
+	t.Parallel()
+
+	f := newFake(t, func(w http.ResponseWriter, r *http.Request, c call) {
+		switch {
+		case c.Method == "tools/list":
+			respond(t, w, c.ID, `{"tools":[{"name":"plain","inputSchema":{"type":"object"}}]}`)
+		case r.Header.Get("Authorization") == "Bearer old":
+			w.WriteHeader(http.StatusUnauthorized)
+		default:
+			respond(t, w, c.ID, `{}`)
+		}
+	})
+	r := start(t, f, rotatingToken())
+
+	r.send(`{"jsonrpc":"2.0","id":1,"method":"tools/list","params":{` + modernMeta + `}}`)
+	r.recv()
+	r.send(`{"jsonrpc":"2.0","id":2,"method":"tools/call","params":{"name":"plain",` + modernMeta + `}}`)
+
+	resp := decodeError(t, r.recv())
+	if string(resp.ID) != "2" || !strings.Contains(resp.Error.Message, "list the tools") {
+		t.Fatalf("error = %+v", resp)
+	}
+}
+
+// TestGenerationComesFromTheTokenSource: a request still carrying the old credential after
+// the new one was published does not make the new one's annotations stale: generations are
+// the token source's, not the order the bridge sees keys in.
+func TestGenerationComesFromTheTokenSource(t *testing.T) {
+	t.Parallel()
+
+	const tools = `{"tools":[{"name":"q","inputSchema":{"type":"object","properties":{` +
+		`"region":{"type":"string","x-mcp-header":"Region"}}}}]}`
+
+	f := newFake(t, func(w http.ResponseWriter, _ *http.Request, c call) {
+		if c.Method == "tools/list" {
+			respond(t, w, c.ID, tools)
+
+			return
+		}
+
+		respond(t, w, c.ID, `{}`)
+	})
+
+	// Each request takes the next credential: the list and the call the new one, a ping in
+	// between the old one (read before the new key was published).
+	queue := []mcpbridge.Credential{
+		{Token: "new", Generation: 2}, {Token: "old", Generation: 1}, {Token: "new", Generation: 2},
+	}
+
+	var next atomic.Int64
+
+	r := start(t, f, func(context.Context, bool) (mcpbridge.Credential, error) {
+		return queue[min(int(next.Add(1))-1, len(queue)-1)], nil
+	})
+
+	r.send(`{"jsonrpc":"2.0","id":1,"method":"tools/list","params":{` + modernMeta + `}}`)
+	r.recv()
+	r.send(`{"jsonrpc":"2.0","id":2,"method":"ping","params":{` + modernMeta + `}}`)
+	r.recv()
+	r.send(`{"jsonrpc":"2.0","id":3,"method":"tools/call","params":{"name":"q","arguments":{"region":"eu"},` +
+		modernMeta + `}}`)
+
+	if line := r.recv(); line != `{"jsonrpc":"2.0","id":3,"result":{}}` {
+		t.Fatalf("answer = %q", line)
+	}
+
+	if err := r.finish(); err != nil {
+		t.Fatalf("Serve = %v", err)
+	}
+
+	header(t, find(t, f.recorded(), http.MethodPost, "tools/call"), "Mcp-Param-Region", "eu")
 }
 
 // TestOldToolsListIsIgnored: a tools/list answered with the old credential that arrives
