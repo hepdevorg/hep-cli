@@ -54,9 +54,11 @@ export interface GatewayModel {
   readonly name: string;
   readonly contextLength?: number;
   readonly endpointTypes: readonly string[];
+  /** The maker (owned_by, else maker), when the listing names one. */
+  readonly ownedBy?: string;
   readonly reasoningLevels: readonly string[];
   readonly defaultReasoningLevel?: string;
-  /** Anthropic Messages for messages-only models, else OpenAI Chat Completions. */
+  /** The model's wire (see modelWire). */
   readonly wire: "anthropic-messages" | "openai-completions";
   /** Whether the model offers a reasoning level other than `none`. */
   readonly reasoning: boolean;
@@ -261,9 +263,25 @@ export function deviceName(name: string): string {
   return Array.from(name.trim()).slice(0, 64).join("");
 }
 
-/** Messages-only models (anthropic without openai) keep their native wire. */
-export function messagesOnly(endpointTypes: readonly string[]): boolean {
-  return endpointTypes.includes("anthropic") && !endpointTypes.includes("openai");
+/**
+ * The wire a harness uses for a model, native protocol first: Anthropic
+ * Messages when its endpoint types include anthropic; with no endpoint types,
+ * Messages for Anthropic's models (owned_by anthropic, or an ID starting
+ * claude- or anthropic/); otherwise OpenAI Chat Completions. A Claude model
+ * served only through an OpenAI wire (OpenRouter's ["openai"]) stays on Chat.
+ */
+export function modelWire(
+  id: string,
+  endpointTypes: readonly string[],
+  ownedBy: string | undefined,
+): GatewayModel["wire"] {
+  if (endpointTypes.includes("anthropic")) return "anthropic-messages";
+
+  if (endpointTypes.length === 0 && (ownedBy === "anthropic" || id.startsWith("claude-") || id.startsWith("anthropic/"))) {
+    return "anthropic-messages";
+  }
+
+  return "openai-completions";
 }
 
 interface ListedModel {
@@ -276,6 +294,7 @@ interface ListedModel {
   readonly endpointTypes: readonly string[];
   readonly reasoningLevels: readonly string[];
   readonly defaultLevel: string;
+  readonly ownedBy: string;
   readonly contextLength: number;
 }
 
@@ -302,6 +321,7 @@ function listed(entry: Record<string, unknown>): ListedModel {
     endpointTypes: strings(entry.supported_endpoint_types),
     reasoningLevels: strings(entry.supported_reasoning_levels),
     defaultLevel: text("default_reasoning_level"),
+    ownedBy: text("owned_by") || text("maker"),
     contextLength:
       typeof contextLength === "number" && Number.isSafeInteger(contextLength) && contextLength > 0 ? contextLength : 0,
   };
@@ -345,6 +365,8 @@ export function harnessView(data: readonly unknown[]): { models: GatewayModel[];
         endpointTypes: row?.endpointTypes ?? [],
         reasoningLevels: row?.reasoningLevels ?? [],
         defaultReasoningLevel: row?.defaultLevel || undefined,
+        // The maker is the member row's, else the slug's.
+        ownedBy: row?.ownedBy || entry.ownedBy || undefined,
       });
     } else if (entry.modelSlug === null && chats(entry)) {
       kept.push({
@@ -354,6 +376,7 @@ export function harnessView(data: readonly unknown[]): { models: GatewayModel[];
         endpointTypes: entry.endpointTypes,
         reasoningLevels: entry.reasoningLevels,
         defaultReasoningLevel: entry.defaultLevel || undefined,
+        ownedBy: entry.ownedBy || undefined,
       });
     }
   }
@@ -372,7 +395,7 @@ export function harnessView(data: readonly unknown[]): { models: GatewayModel[];
     models.push({
       ...model,
       name: displayText(model.name) || model.id,
-      wire: messagesOnly(model.endpointTypes) ? "anthropic-messages" : "openai-completions",
+      wire: modelWire(model.id, model.endpointTypes, model.ownedBy),
       reasoning: model.reasoningLevels.some((level) => level !== "none"),
     });
   }
@@ -767,7 +790,8 @@ export function displayText(text: string): string {
  * token really expires.
  */
 export function hostTokens(tokens: Tokens, hostSkewMs: number, now = Date.now()): Tokens {
-  const lead = Math.min(refreshLeadMs, Math.max(tokens.expires - now, 0) / 2);
+  // Whole milliseconds: OpenCode stores `expires` as an integer.
+  const lead = Math.floor(Math.min(refreshLeadMs, Math.max(tokens.expires - now, 0) / 2));
 
   return { ...tokens, expires: tokens.expires - lead + hostSkewMs };
 }

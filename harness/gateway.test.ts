@@ -341,6 +341,8 @@ test("hostTokens makes every harness refresh refreshLeadMs before the access tok
 
   // A token with less than twice the lead left refreshes half way.
   assert.equal(hostTokens({ ...tokens, expires: now + 60_000 }, 60_000, now).expires - 60_000, now + 30_000);
+  // Always whole milliseconds (OpenCode's expires is an integer).
+  assert.ok(Number.isSafeInteger(hostTokens({ ...tokens, expires: now + 60_001 }, 300_000, now).expires));
 });
 
 describe("refresh and revoke", () => {
@@ -621,11 +623,35 @@ describe("harnessView parity with Go", () => {
     );
   });
 
-  test("models carrying both wires use OpenAI Chat Completions", () => {
-    assert.equal(
-      view([{ id: "both", supported_endpoint_types: ["anthropic", "openai"] }]).models[0].wire,
-      "openai-completions",
-    );
+  test("the wire: native Anthropic first, then Anthropic's type-less models, else Chat Completions", () => {
+    const wires = view([
+      { id: "both", model_slug: null, supported_endpoint_types: ["anthropic", "openai"] },
+      { id: "native", model_slug: null, supported_endpoint_types: ["anthropic"] },
+      { id: "claude-typeless", model_slug: null },
+      { id: "anthropic/typeless", model_slug: null },
+      { id: "owned-typeless", model_slug: null, owned_by: "anthropic" },
+      { id: "maker-typeless", model_slug: null, maker: "anthropic" },
+      // A Claude row served only through an OpenAI wire stays on Chat.
+      { id: "claude-via-openrouter", model_slug: null, owned_by: "anthropic", supported_endpoint_types: ["openai"] },
+      { id: "gpt-5.5", model_slug: null, owned_by: "openai" },
+      { id: "gpt-typed", model_slug: null, supported_endpoint_types: ["openai"] },
+      // A slug takes its maker from its first member row.
+      { id: "opus", members: ["vendor/opus"], owned_by: "hepg" },
+      { id: "vendor/opus", model_slug: "opus", owned_by: "anthropic" },
+    ]).models.map((model) => [model.id, model.wire]);
+
+    assert.deepEqual(Object.fromEntries(wires), {
+      "anthropic/typeless": "anthropic-messages",
+      both: "anthropic-messages",
+      "claude-typeless": "anthropic-messages",
+      "claude-via-openrouter": "openai-completions",
+      "gpt-5.5": "openai-completions",
+      "gpt-typed": "openai-completions",
+      "maker-typeless": "anthropic-messages",
+      native: "anthropic-messages",
+      opus: "anthropic-messages",
+      "owned-typeless": "anthropic-messages",
+    });
   });
 
   test("the plain list from a gateway that ignores view=harness is reduced", async () => {
