@@ -14,9 +14,9 @@ This is not the CLI of the archived `hepdevorg/hep` proof of concept.
 | Command | What it does |
 |---|---|
 | `hep version [--json]`, `hep --version` | The version, commit and platform of this build |
-| `hep install [product]` | Set up hepos products in your harnesses: without a product, pick them (in a terminal; `--yes` takes every one but the Registry, which needs picks), then show what is installed. Products: `gateway` (omp, Claude Code, Codex, OpenCode and Pi), `hepm`, `registry` and `suite`; `--auth login\|key`, login by default (`suite` is login only) |
-| `hep status [--env]` | What hep installed, per product and harness: each harness's version, its sign-in or key, the Gateway's `/v1/models` check, and drift (`--json`: one document keyed by product) |
-| `hep uninstall <product>` | Remove a product and restore what was there before (`--logout` also deletes the product's key, signs hep out once no remaining install uses its sign-in, and for the Gateway signs the harnesses out where possible) |
+| `hep install [product]` | Set up hepos products in your harnesses: without a product, pick them (in a terminal; `--yes` takes every one but the Registry, which needs picks), then show what is installed. Products: `gateway` (omp, Claude Code, Codex, OpenCode and Pi), `hepm`, `registry` and `suite`; `--auth login\|key`, login by default (`suite` is login only); `--omp-profile <name>\|all` (repeatable) picks [omp profiles](#omp-profiles) |
+| `hep status [--env]` | What hep installed, per product and harness (each omp profile apart): each harness's version, its sign-in or key, the Gateway's `/v1/models` check, and drift (`--json`: one document keyed by product) |
+| `hep uninstall <product>` | Remove a product and restore what was there before, from every omp profile unless `--omp-profile` names some (`--logout` also deletes the product's key, signs hep out once no remaining install uses its sign-in, and for the Gateway signs the harnesses out where possible) |
 | `hep login`, `hep logout` | Sign hep in to hepos once for every product (device code); sign it out |
 | `hep gateway token --harness <id> --auth login\|key` | Print a hepos Gateway access token from hep's sign-in (login) or the key (key) for a harness's helper; the configuration names which (refuses a terminal) |
 | `hep approvals capture --id ID --title … --summary … --rationale … --before URL --after URL [--covered DIR…] [--mockup-before DIR] [--mockup-after DIR] [--out DIR]` | Render the eight captures in your Chrome and write a local bundle for `propose`; prints the revision. Nothing is uploaded |
@@ -78,15 +78,46 @@ hep install gateway --env qa --harness omp,claude-code --yes   # one product, it
 hep status --env qa
 ```
 
-`hep install` takes the products' shared flags (`--env`, `--harness`, `--auth`, `--yes`,
-`--dry-run`, `--force`, `--allow-file-storage`, `--key-stdin`, and the Gateway's `--scope`,
-`--make-default`, `--opencode-key-file`) and runs each picked product's installer in turn; a
-product whose changes you decline is skipped and the others go on. With `--json`, name one
+`hep install` takes the products' shared flags (`--env`, `--harness`, `--omp-profile`, `--auth`,
+`--yes`, `--dry-run`, `--force`, `--allow-file-storage`, `--key-stdin`, and the Gateway's
+`--scope`, `--make-default`, `--opencode-key-file`) and runs each picked product's installer in
+turn; a product whose changes you decline is skipped and the others go on. With `--json`, name one
 product. In key mode (`--auth key`) each product has its own key; `--key-stdin` reads one key per
 line from a pipe (never a terminal: there, leave it out and paste each key at the no-echo
 prompt), one for each picked product in picker order except the Registry (without a terminal
 `hep install` skips it; use `hep install registry --agent ...`) and the Suite MCP (login only:
 `hep install --auth key` skips it), all read and checked before any product runs.
+
+### omp profiles
+
+```sh
+hep install gateway --env qa --harness omp --omp-profile default --omp-profile work --yes
+hep install hepm --env qa --harness omp --omp-profile all --yes
+hep uninstall gateway --env qa --omp-profile work      # that profile alone; without it, every one
+```
+
+omp keeps each profile's configuration apart: the default profile in `~/.omp/agent` (or
+`$PI_CODING_AGENT_DIR`), each named one in `~/.omp/profiles/<name>/agent` (`.omp` is
+`$PI_CONFIG_DIR` when set), and `omp --profile <name>` (or `OMP_PROFILE`) runs one. hep installs
+each product into each omp profile apart and records one install per profile
+(`<product>/<env>/omp:<profile>` in its manifest; a manifest from an earlier hep, keyed without
+the profile, is set aside), so `hep status` lists each profile and `hep uninstall` removes from
+every profile unless `--omp-profile` names some. hep sees the default profile and every
+`~/.omp/profiles/<name>/agent` whose name omp accepts; a profile `--omp-profile` names must be one
+of them (run `omp --profile <name>` once to create it).
+
+Which profiles an install goes into: `--omp-profile <name>` (repeatable; `default` is the default
+profile) or `--omp-profile all`; else, with `--yes` or without a terminal, the profile omp runs
+with (`OMP_PROFILE`, else `PI_PROFILE`, else the default); else, in a terminal, every profile
+that already has the product (kept up to date) and those you tick in a list of the ones that do
+not. A `PI_CODING_AGENT_DIR` that omp passed down from a named profile (with `PI_PROFILE`) is
+that profile's, not the default one's. The Registry installs agents into each omp profile with one
+`agnthub add … --harness omp --extra omp.profile=<name>` run per profile (agnthub binds one per
+run) and removes them the same way. Profiles whose agent directories are one (a
+`PI_CODING_AGENT_DIR` pointing into a named profile) are refused before anything is written. Pi has
+no profiles (its configuration is one agent directory, `$PI_CODING_AGENT_DIR` or `~/.pi/agent`),
+so it keeps one install; a `PI_CODING_AGENT_DIR` that an omp running a named profile passed down
+is omp's, so Pi's files go to `~/.pi/agent`.
 
 ### hepos MCP Gateway (hepm)
 
@@ -183,7 +214,7 @@ the approved commit and fetched from the Registry:
 
 | Kind | Tool | Harnesses | Runs |
 |---|---|---|---|
-| Agent | agnthub 0.11.0 | omp, Claude Code, Codex, OpenCode | `agnthub add <git origin>/github.com/<owner>/<repo>.git#<commit> --agent <name> --harness <h>… --global --yes` |
+| Agent | agnthub 0.11.0 | omp, Claude Code, Codex, OpenCode | `agnthub add <git origin>/github.com/<owner>/<repo>.git#<commit> --agent <name> --harness <h>… [--extra omp.profile=<profile>] --global --yes`, one run per [omp profile](#omp-profiles) |
 | Skill | skills 1.9.0 | Claude Code, Codex, OpenCode, Pi | `skills add <git origin>/github.com/<owner>/<repo>.git#<commit> --skill <name> --agent <h>… --global --yes` |
 
 hep installs both tools under `$XDG_DATA_HOME/hep/tools` (default `~/.local/share/hep/tools`);
@@ -269,8 +300,11 @@ before running the install again.
 
 `hep uninstall registry` removes an agent with `agnthub remove … -- <key>` (its source and name),
 while agnthub's lock still has it at the commit hep installed and each file has the digest hep
-recorded. It removes a skill itself, never through `skills remove`, while the skills CLI's lock
-has it at a commit hep recorded for it: Claude Code's link to the
+recorded. agnthub removes every file of the agent its run selects: for an omp profile, each one
+its ownership records (`$XDG_STATE_HOME/agnthub/installations.json`) bind to that profile, under
+any omp root; hep refuses while that is more than the file it recorded. It removes a skill
+itself, never through `skills remove`, while the skills CLI's lock has it at a commit hep
+recorded for it: Claude Code's link to the
 copy (or a copy with the tree hash hep recorded, or, from a run that stopped before hep verified
 it, what the run shows it placed: the lock names it at that run's commit and it links to the copy,
 has the tree its receipt records, or, when the run began with none, the lock entry is the run's
@@ -279,7 +313,9 @@ none of hep's harnesses uses it, while it has the tree hash hep recorded (from a
 the run shows it placed), the skills CLI's lock has it from the Registry at that commit, and
 Claude Code does not link to it; its receipt stays until its lock entry is gone. It then runs
 `agnthub remove --clean-dependencies -- <names>` for the outstanding dependency
-receipts (agnthub keeps the ones it reused, another agent requires or you changed). Whatever was
+receipts, once per omp profile binding when there are several, each run naming only the ones
+agnthub has in its harnesses and binding (agnthub keeps the ones it reused, another agent requires
+or you changed). Whatever was
 not removed keeps its receipt and is reported (exit 6); once nothing is left, hep restores
 agnthub's configuration. A skill hep installed for Claude Code alone has no shared copy; hep
 removes its lock entry with Claude Code's copy. A skill agnthub installed as a dependency keeps
@@ -351,7 +387,8 @@ issuer and removes it with `pi auth logout <provider>` (a revoke the issuer does
 keeps Pi installed, to retry); removes every stored OpenCode account of the integration with
 `opencode auth logout` while the plugin is still installed (those tokens stay valid at
 hepaccount until they expire, or end them in the account console); and names what is left:
-`/logout hep-qa` inside omp, and Codex's own store, which Codex has no command to clear.
+`/logout hep-qa` inside omp (`omp --profile <name>` for a named profile), and Codex's own store,
+which Codex has no command to clear.
 Re-installing in the other `--auth` mode removes the first mode's values.
 
 ### hepos Gateway (key mode)

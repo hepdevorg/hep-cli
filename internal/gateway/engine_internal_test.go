@@ -510,6 +510,9 @@ func TestOldManifestIsReset(t *testing.T) {
 		{"version 1", `{"version":1,"installs":{"qa/omp":` + manifestRecord + `}}}`, true},
 		{"no version", `{"installs":{"gateway/qa/omp":` + manifestRecord + `,"product":"gateway"}}}`, true},
 		{"version 2", `{"version":2,"installs":{"gateway/qa/omp":` + manifestRecord + `,"product":"gateway"}}}`, true},
+		// Version 3 keyed omp installs without their profile.
+		{"version 3", `{"version":3,"installs":{"gateway/qa/omp":` +
+			strings.Replace(manifestRecord, `,"harness_profile":"default"`, "", 1) + `,"product":"gateway"}}}`, true},
 		{"version 2 without installs", `{"version":2,"installs":{}}`, false},
 		{"unreadable installs", `{"version":2,"installs":[1]}`, true},
 	} {
@@ -553,17 +556,26 @@ func TestNewerManifestIsRefused(t *testing.T) {
 }
 
 // TestMalformedManifestKeyIsAnError: a manifest of this version with an
-// install not keyed "<product>/<env>/<harness>" is refused, never emptied.
+// install not keyed "<product>/<env>/<target>" (omp's naming its profile,
+// no other harness naming one) is refused, never emptied.
 func TestMalformedManifestKeyIsAnError(t *testing.T) {
 	t.Parallel()
 
 	version := strconv.Itoa(manifestVersion)
 
 	for name, body := range map[string]string{
-		"key without product": `{"version":` + version + `,"installs":{"qa/omp":` + manifestRecord + `}}}`,
-		"key of another install": `{"version":` + version + `,"installs":{"hepm/qa/omp":` + manifestRecord +
+		"key without product": `{"version":` + version + `,"installs":{"qa/omp:default":` + manifestRecord + `}}}`,
+		"key of another install": `{"version":` + version + `,"installs":{"hepm/qa/omp:default":` + manifestRecord +
 			`,"product":"gateway"}}}`,
-		"null install": `{"version":` + version + `,"installs":{"gateway/qa/omp":null}}`,
+		"null install": `{"version":` + version + `,"installs":{"gateway/qa/omp:default":null}}`,
+		"omp without a profile": `{"version":` + version + `,"installs":{"gateway/qa/omp":` +
+			strings.Replace(manifestRecord, `,"harness_profile":"default"`, "", 1) + `,"product":"gateway"}}}`,
+		"key of another profile": `{"version":` + version + `,"installs":{"gateway/qa/omp:work":` + manifestRecord +
+			`,"product":"gateway"}}}`,
+		"invalid profile": `{"version":` + version + `,"installs":{"gateway/qa/omp:Work":` +
+			strings.Replace(manifestRecord, `"default"`, `"Work"`, 1) + `,"product":"gateway"}}}`,
+		"profile of another harness": `{"version":` + version + `,"installs":{"gateway/qa/pi:default":` +
+			strings.Replace(manifestRecord, `"harness":"omp"`, `"harness":"pi"`, 1) + `,"product":"gateway"}}}`,
 	} {
 		dir := writeManifest(t, body)
 
@@ -576,7 +588,7 @@ func TestMalformedManifestKeyIsAnError(t *testing.T) {
 		}
 	}
 
-	dir := writeManifest(t, `{"version":`+version+`,"installs":{"gateway/qa/omp":`+manifestRecord+
+	dir := writeManifest(t, `{"version":`+version+`,"installs":{"gateway/qa/omp:default":`+manifestRecord+
 		`,"product":"gateway"}}}`)
 
 	manifest, err := loadManifest(dir)
@@ -587,7 +599,7 @@ func TestMalformedManifestKeyIsAnError(t *testing.T) {
 
 // manifestRecord is one install's record, without its closing brace and product.
 const manifestRecord = `{"files":{"/x/settings.json":{"written":"h","values":[],"mode":384,` +
-	`"existed":false,"pristine":true}},"harness":"omp","env":"qa","auth":"key",` +
+	`"existed":false,"pristine":true}},"harness":"omp","harness_profile":"default","env":"qa","auth":"key",` +
 	`"installed_at":"2026-01-01T00:00:00Z","hep_version":"v0"`
 
 // writeManifest writes body as the manifest of a new hep directory.

@@ -21,8 +21,9 @@ import (
 
 // manifestVersion is the manifest's schema version. A manifest of an earlier
 // version is not read: hep starts from an empty one, and says so when it
-// held installs. A later version is refused: a newer hep wrote it.
-const manifestVersion = 3
+// held installs. A later version is refused: a newer hep wrote it. Version 4
+// keys omp installs per profile ("<product>/<env>/omp:<profile>").
+const manifestVersion = 4
 
 // ProductGateway is hepos Gateway's product ID.
 const ProductGateway = "gateway"
@@ -33,7 +34,7 @@ const ProductGateway = "gateway"
 // by its hash; a Previous value can still hold a person's own credential, so
 // the manifest is mode 0600 in a private 0700 directory.
 type Manifest struct {
-	// Installs is keyed by "<product>/<env>/<harness>".
+	// Installs is keyed by "<product>/<env>/<target>" (Install.Target).
 	Installs map[string]*Install `json:"installs"`
 	// disk is the manifest as last read or written; an unchanged manifest is
 	// not rewritten.
@@ -70,8 +71,11 @@ type Install struct {
 	InstalledAt time.Time              `json:"installed_at"`
 	Files       map[string]*FileRecord `json:"files"`
 	Harness     string                 `json:"harness"`
-	Env         string                 `json:"env"`
-	Auth        string                 `json:"auth"`
+	// HarnessProfile is the omp profile of an omp install
+	// (DefaultOMPProfile or a name); empty for every other harness.
+	HarnessProfile string `json:"harness_profile,omitempty"`
+	Env            string `json:"env"`
+	Auth           string `json:"auth"`
 	// Product is the hepos product ID (ProductGateway for hepos Gateway).
 	Product    string `json:"product"`
 	Scope      string `json:"scope,omitempty"`
@@ -97,6 +101,12 @@ type Install struct {
 // RecoveryPending lists the earlier changes of the install hep could not
 // finish; commands that change files refuse until they are.
 func (i *Install) RecoveryPending() []string { return i.stuck }
+
+// Target is the install's harness and, for omp, its profile ("omp:work").
+func (i *Install) Target() string { return Target(i.Harness, i.HarnessProfile) }
+
+// Matches reports whether name, a harness ID or a Target, selects the install.
+func (i *Install) Matches(name string) bool { return MatchesTarget(name, i.Target()) }
 
 // stick records a pending write of install the load could not settle.
 func (m *Manifest) stick(install *Install, reason string) {
@@ -173,8 +183,8 @@ type ValueRecord struct {
 // key names a value within its file.
 func (v ValueRecord) key() string { return string(v.Kind) + ":" + fmt.Sprintf("%q", v.Path) }
 
-// installKey is "<product>/<env>/<harness>".
-func installKey(product, env, harness string) string { return product + "/" + env + "/" + harness }
+// installKey is "<product>/<env>/<target>".
+func installKey(product, env, target string) string { return product + "/" + env + "/" + target }
 
 // manifestDir is ~/.config/hep/gateway.
 func manifestDir(dir string) string { return filepath.Join(dir, "gateway") }
@@ -317,8 +327,8 @@ func ownedByMe(info fs.FileInfo) bool {
 // writes it records as pending. A missing manifest is empty, and so is one
 // of an earlier version (discarded is set when it held installs): hep does
 // not read it, and the next save replaces it. One of a later version, or of
-// this version with an install not keyed "<product>/<env>/<harness>", is an
-// error.
+// this version with an install not keyed "<product>/<env>/<target>" (an omp
+// install names a valid profile, no other one names any), is an error.
 func loadManifest(dir string) (*Manifest, error) {
 	path := manifestPath(dir)
 
@@ -362,9 +372,11 @@ func loadManifest(dir string) (*Manifest, error) {
 
 	for key, install := range manifest.Installs {
 		if install == nil || install.Product == "" || install.Env == "" || install.Harness == "" ||
-			key != installKey(install.Product, install.Env, install.Harness) {
+			key != installKey(install.Product, install.Env, install.Target()) ||
+			(install.HarnessProfile == "") == ompProfiled(install.Harness) ||
+			(install.HarnessProfile != "" && CheckOMPProfile(install.HarnessProfile) != nil) {
 			return nil, fmt.Errorf("%s is not a valid install manifest: the install %q is not keyed "+
-				"<product>/<env>/<harness>", path, key)
+				"<product>/<env>/<target>", path, key)
 		}
 	}
 

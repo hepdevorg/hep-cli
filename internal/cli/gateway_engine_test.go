@@ -106,7 +106,7 @@ func TestGatewayLockSerializesInstalls(t *testing.T) {
 	}
 
 	manifest := f.read(".config/hep/gateway/install.json")
-	for _, key := range []string{`"gateway/qa/omp"`, `"gateway/qa/claude-code"`, `"gateway/qa/pi"`} {
+	for _, key := range []string{`"gateway/qa/omp:default"`, `"gateway/qa/claude-code"`, `"gateway/qa/pi"`} {
 		if !strings.Contains(manifest, key) {
 			t.Fatalf("the manifest lost %s", key)
 		}

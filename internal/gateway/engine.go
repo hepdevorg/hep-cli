@@ -843,19 +843,9 @@ func claimed(manifest *Manifest, key string, items []Item) ([]string, error) {
 
 				for _, value := range record.Values {
 					if value.key() == want {
-						found = append(
-							found,
-							fmt.Sprintf(
-								"%s (installed by `hep %s --env %s --harness %s`)",
-								describe(
-									it.File,
-									value,
-								),
-								installCommand(install.Product),
-								install.Env,
-								install.Harness,
-							),
-						)
+						found = append(found, fmt.Sprintf("%s (installed by `hep %s --env %s %s`)",
+							describe(it.File, value), installCommand(install.Product), install.Env,
+							TargetArgs(install.Harness, install.HarnessProfile)))
 					}
 				}
 			}
@@ -867,3 +857,12 @@ func claimed(manifest *Manifest, key string, items []Item) ([]string, error) {
 
 // installCommand is the command that installs product.
 func installCommand(product string) string { return "install " + product }
+
+// TargetArgs are the flags that name harness id in profile (empty: none).
+func TargetArgs(id, profile string) string {
+	if profile == "" {
+		return "--harness " + id
+	}
+
+	return "--harness " + id + " --omp-profile " + profile
+}

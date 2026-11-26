@@ -8,6 +8,7 @@ import (
 	"os"
 	"os/exec"
 	"slices"
+	"strconv"
 	"strings"
 
 	"github.com/bytedance/sonic"
@@ -72,6 +73,16 @@ func (a registryAction) placements() []string {
 	return a.Harnesses
 }
 
+// runs are the action's tool runs: agnthub's, one per omp profile
+// (registry.AgentRuns); the skills CLI's, one.
+func (a registryAction) runs() [][]string {
+	if a.Kind == registry.KindAgent {
+		return registry.AgentRuns(a.Harnesses)
+	}
+
+	return [][]string{a.Harnesses}
+}
+
 // registryPackages are the receipts of the run's environment, a stopped
 // run's settled (stoppedRuns).
 func (r *gatewayRun) registryPackages() ([]gateway.Package, error) {
@@ -107,7 +118,7 @@ func (r *gatewayRun) registryActions(picked []registry.Entry, selected []gateway
 
 		for _, d := range selected {
 			if registry.Supports(e.Kind, d.ID) {
-				action.Harnesses = append(action.Harnesses, d.ID)
+				action.Harnesses = append(action.Harnesses, d.Target())
 			}
 		}
 
@@ -365,53 +376,13 @@ func (r *gatewayRun) planAgents(
 			continue
 		}
 
-		env, err := r.registryEnv(ctx, credential)
-		if err != nil {
-			return err
-		}
-
-		output, runErr := r.toolCommand(ctx, tools.Agnthub,
-			registry.PlanArgs(a.Source, a.Commit, a.Name, a.Harnesses), env, true)
-
-		var plan agnthubPlan
-		if err = sonic.Unmarshal(output, &plan); err != nil {
-			return fmt.Errorf("agnthub could not plan agent %s: %w", a.Name, errors.Join(runErr, err))
-		}
-
-		for _, item := range plan.Items {
-			path := registry.Printable(item.Path)
-
-			switch {
-			case item.Reason != "":
-				conflicts = append(conflicts, path+": "+registry.Printable(item.Reason))
-			case item.Action == "create":
-			default:
-				if !ownsAgentFile(a, item.Path, recorded, lock) {
-					conflicts = append(conflicts, path+" exists and is not what hep installed")
-				}
-			}
-		}
-
-		for _, item := range plan.Items {
-			if item.Origin != "direct" && !item.Source.FromRegistry(r.profile.RegistryGit) {
-				conflicts = append(conflicts, "agent "+a.Name+" requires agent "+registry.Printable(item.Agent)+
-					" from "+registry.Printable(item.Source.Locator)+", not a Registry URL")
-			}
-		}
-
-		for _, skill := range plan.Skills {
-			if !skill.FromRegistry(installer, r.profile.RegistryGit) {
-				conflicts = append(conflicts, "agent "+a.Name+" requires skill "+registry.Printable(skill.Skill)+
-					" from "+registry.Printable(skill.Source)+", not a Registry URL")
+		for _, run := range registry.AgentRuns(a.Harnesses) {
+			found, err := r.planAgentRun(ctx, tools, credential, a, run, recorded, installer, lock)
+			if err != nil {
+				return err
 			}
 
-			if skill.Decision == "install" && registry.Exists(skill.Path) {
-				conflicts = append(conflicts, registry.Printable(skill.Path)+" exists and is not agnthub's")
-			}
-		}
-
-		if plan.Status == "refused" && len(conflicts) == 0 {
-			conflicts = append(conflicts, "agnthub refuses to install agent "+a.Name)
+			conflicts = append(conflicts, found...)
 		}
 	}
 
@@ -426,12 +397,82 @@ func (r *gatewayRun) planAgents(
 	return nil
 }
 
+// planAgentRun is planAgents's check of one agnthub run of a (harnesses).
+func (r *gatewayRun) planAgentRun(
+	ctx context.Context,
+	tools registry.Tools,
+	credential registry.Credential,
+	a registryAction,
+	harnesses []string,
+	recorded []gateway.Package,
+	installer gateway.SkillInstaller,
+	lock *registry.AgnthubLock,
+) ([]string, error) {
+	env, err := r.registryEnv(ctx, credential)
+	if err != nil {
+		return nil, err
+	}
+
+	output, runErr := r.toolCommand(ctx, tools.Agnthub, registry.PlanArgs(a.Source, a.Commit, a.Name, harnesses),
+		env, true)
+
+	var plan agnthubPlan
+	if err = sonic.Unmarshal(output, &plan); err != nil {
+		return nil, fmt.Errorf("agnthub could not plan agent %s: %w", a.Name, errors.Join(runErr, err))
+	}
+
+	var conflicts []string
+
+	for _, item := range plan.Items {
+		path := registry.Printable(item.Path)
+
+		switch {
+		case item.Reason != "":
+			conflicts = append(conflicts, path+": "+registry.Printable(item.Reason))
+		case item.Action == "create":
+		default:
+			if !r.ownsAgentFile(a, item.Path, recorded, lock) {
+				conflicts = append(conflicts, path+" exists and is not what hep installed")
+			}
+		}
+	}
+
+	for _, item := range plan.Items {
+		if item.Origin != "direct" && !item.Source.FromRegistry(r.profile.RegistryGit) {
+			conflicts = append(conflicts, "agent "+a.Name+" requires agent "+registry.Printable(item.Agent)+
+				" from "+registry.Printable(item.Source.Locator)+", not a Registry URL")
+		}
+	}
+
+	for _, skill := range plan.Skills {
+		if !skill.FromRegistry(installer, r.profile.RegistryGit) {
+			conflicts = append(conflicts, "agent "+a.Name+" requires skill "+registry.Printable(skill.Skill)+
+				" from "+registry.Printable(skill.Source)+", not a Registry URL")
+		}
+
+		if skill.Decision == "install" && registry.Exists(skill.Path) {
+			conflicts = append(conflicts, registry.Printable(skill.Path)+" exists and is not agnthub's")
+		}
+	}
+
+	if plan.Status == "refused" && len(conflicts) == 0 {
+		conflicts = append(conflicts, "agnthub refuses to install agent "+a.Name)
+	}
+
+	return conflicts, nil
+}
+
 // ownsAgentFile reports whether the agent file at path is what a receipt of
 // a's agent placed: a verified one's file with its digest, a pending one's
 // earlier verified receipt's, or the file agnthub's lock records for the
 // agent at the pending commit, with that digest (its run stopped after
 // agnthub installed it).
-func ownsAgentFile(a registryAction, path string, recorded []gateway.Package, lock *registry.AgnthubLock) bool {
+func (r *gatewayRun) ownsAgentFile(
+	a registryAction,
+	path string,
+	recorded []gateway.Package,
+	lock *registry.AgnthubLock,
+) bool {
 	digest, err := registry.FileDigest(path)
 	if err != nil {
 		return false
@@ -452,9 +493,9 @@ func ownsAgentFile(a registryAction, path string, recorded []gateway.Package, lo
 			return false
 		}
 
-		artifact := locked.Artifact(registry.AgnthubHarness(p.Harness))
+		artifact, err := locked.Artifact(r.env.Source, p.Harness)
 
-		return artifact != nil && artifact.Path == path && artifact.Digest == digest
+		return err == nil && artifact != nil && artifact.Path == path && artifact.Digest == digest
 	})
 }
 
@@ -583,12 +624,38 @@ func (r *gatewayRun) runInstallActions(
 			return err
 		}
 
-		args := registry.AddArgs(action.Kind, action.Source, action.Commit, action.Name, action.Harnesses,
-			action.Shared)
-		toolErr := r.runTool(ctx, action.tool(tools), args, env)
+		var (
+			toolErr, credentialErr error
+			failed                 []string
+		)
+
+		runs := action.runs()
+		for i, run := range runs {
+			// Each further run (another omp profile) gets a credential checked
+			// anew: hep's sign-in can change between runs. When it fails, the
+			// runs that already wrote are still verified and recorded, and
+			// what runs after (removing what did not come from the Registry)
+			// keeps hep's git settings, with no bearer.
+			if i > 0 {
+				if env, credentialErr = r.registryEnv(ctx, credential); credentialErr != nil {
+					env = registry.Env(r.env.Source, r.profile.RegistryGit, nil)
+
+					for _, rest := range runs[i:] {
+						failed = append(failed, rest...)
+					}
+
+					break
+				}
+			}
+
+			args := registry.AddArgs(action.Kind, action.Source, action.Commit, action.Name, run, action.Shared)
+			if runErr := r.runTool(ctx, action.tool(tools), args, env); runErr != nil {
+				toolErr, failed = errors.Join(toolErr, runErr), append(failed, run...)
+			}
+		}
 
 		var missing []string
-		if packages, missing, err = r.verifyInstall(action, packages); err != nil {
+		if packages, missing, err = r.verifyInstall(action, packages, before.agents, failed); err != nil {
 			return err
 		}
 
@@ -624,6 +691,8 @@ func (r *gatewayRun) runInstallActions(
 			return exit.New(exit.Blocked, fmt.Sprintf("%s %s: the tools installed what did not come from the "+
 				"Registry; hep removed it where it could:\n  %s", action.Kind, action.Name,
 				strings.Join(foreign.describe(), "\n  ")))
+		case credentialErr != nil:
+			return errors.Join(credentialErr, toolErr)
 		case toolErr != nil:
 			return fmt.Errorf("install %s %s: %w", action.Kind, action.Name, toolErr)
 		case len(missing) > 0:
@@ -638,13 +707,20 @@ func (r *gatewayRun) runInstallActions(
 // verifyInstall checks each receipt of the action against what the tool
 // placed: verified ones lose Pending and gain their path and hash; one with
 // no trace is dropped, one with a trace stays pending so uninstall settles
-// it. It returns the receipts and the harnesses not verified.
-func (r *gatewayRun) verifyInstall(action registryAction, packages []gateway.Package) (
-	[]gateway.Package, []string, error,
-) {
+// it. It returns the receipts and the harnesses not verified. An agent's
+// target whose run failed counts only when its file changed from before (the
+// lock's shared revision moves with another profile's run).
+func (r *gatewayRun) verifyInstall(
+	action registryAction,
+	packages []gateway.Package,
+	before *registry.AgnthubLock,
+	failed []string,
+) ([]gateway.Package, []string, error) {
 	var missing, untraced []string
 
-	verify := r.verifyAgent
+	verify := func(a registryAction) (map[string]gateway.Package, map[string]bool, error) {
+		return r.verifyAgent(a, before, failed)
+	}
 	if action.Kind == registry.KindSkill {
 		verify = r.verifySkill
 	}
@@ -679,8 +755,9 @@ func (r *gatewayRun) verifyInstall(action registryAction, packages []gateway.Pac
 }
 
 // verifyAgent finds, per harness, the file agnthub's lock records for the
-// agent's key at the commit with the digest of the file there.
-func (r *gatewayRun) verifyAgent(action registryAction) (
+// agent's key at the commit with the digest of the file there; for a target
+// whose run failed (failed), only a file that is not the one before had.
+func (r *gatewayRun) verifyAgent(action registryAction, before *registry.AgnthubLock, failed []string) (
 	placed map[string]gateway.Package, traces map[string]bool, err error,
 ) {
 	lock, err := registry.ReadAgnthubLock(r.env.Source)
@@ -689,19 +766,35 @@ func (r *gatewayRun) verifyAgent(action registryAction) (
 	}
 
 	placed, traces = map[string]gateway.Package{}, map[string]bool{}
-	locked := lock.Agent(registry.AgentKey(action.Source, action.Name))
+	key := registry.AgentKey(action.Source, action.Name)
+	locked, previous := lock.Agent(key), before.Agent(key)
 
 	for _, harness := range action.Harnesses {
 		if locked == nil {
 			continue
 		}
 
-		artifact := locked.Artifact(registry.AgnthubHarness(harness))
+		artifact, err := locked.Artifact(r.env.Source, harness)
+		if err != nil {
+			return nil, nil, err
+		}
+
 		if artifact == nil {
 			continue
 		}
 
 		traces[harness] = true
+
+		if slices.Contains(failed, harness) && previous != nil {
+			old, err := previous.Artifact(r.env.Source, harness)
+			if err != nil {
+				return nil, nil, err
+			}
+
+			if old != nil && old.Path == artifact.Path && old.Digest == artifact.Digest {
+				continue
+			}
+		}
 
 		digest, err := registry.FileDigest(artifact.Path)
 		if locked.Source.Revision == action.Commit && err == nil && digest == artifact.Digest {
@@ -877,7 +970,7 @@ func (r *gatewayRun) removeForeign(
 	}
 
 	if len(names) > 0 {
-		_ = toolFailure(r.runTool(ctx, tools.Agnthub, registry.CleanArgs(names), env))
+		_ = toolFailure(r.runTool(ctx, tools.Agnthub, registry.CleanArgs(names, nil), env))
 	}
 
 	lock, err := registry.ReadAgnthubLock(r.env.Source)
@@ -944,25 +1037,35 @@ func (r *gatewayRun) printActions(actions []registryAction) {
 	}
 }
 
-func harnessNames(ids []string) []string {
-	names := make([]string, 0, len(ids))
-	for _, id := range ids {
-		names = append(names, harnessName(id))
+// harnessNames are the labels of install targets.
+func harnessNames(targets []string) []string {
+	names := make([]string, 0, len(targets))
+	for _, target := range targets {
+		names = append(names, targetLabel(target))
 	}
 
 	return names
 }
 
+// targetLabel is an install target's label ("omp (profile work)").
+func targetLabel(target string) string {
+	id, profile := gateway.ParseTarget(target)
+
+	return gateway.Label(harnessName(id), profile)
+}
+
 func shortCommit(commit string) string { return commit[:min(len(commit), 7)] }
 
 type registryEntryReport struct {
-	Kind      string   `json:"kind"`
-	Name      string   `json:"name"`
-	Source    string   `json:"source"`
-	Commit    string   `json:"commit"`
-	Command   []string `json:"command,omitempty"`
-	Harnesses []string `json:"harnesses"`
-	Changed   bool     `json:"changed"`
+	Kind   string `json:"kind"`
+	Name   string `json:"name"`
+	Source string `json:"source"`
+	Commit string `json:"commit"`
+	// Commands are the tool runs that install it: agnthub's, one per omp
+	// profile.
+	Commands  [][]string `json:"commands,omitempty"`
+	Harnesses []string   `json:"harnesses"`
+	Changed   bool       `json:"changed"`
 }
 
 type registryInstallReport struct {
@@ -991,11 +1094,16 @@ func (r *gatewayRun) printRegistryInstall(
 	}
 
 	for _, a := range actions {
-		report.Entries = append(report.Entries, registryEntryReport{
+		entry := registryEntryReport{
 			Kind: a.Kind, Name: a.Name, Source: a.Source, Commit: a.Commit, Harnesses: a.Harnesses, Changed: !a.Current,
-			Command: append([]string{a.tool(tools)}, registry.AddArgs(a.Kind, a.Source, a.Commit, a.Name,
-				a.Harnesses, a.Shared)...),
-		})
+		}
+
+		for _, run := range a.runs() {
+			entry.Commands = append(entry.Commands, append([]string{a.tool(tools)},
+				registry.AddArgs(a.Kind, a.Source, a.Commit, a.Name, run, a.Shared)...))
+		}
+
+		report.Entries = append(report.Entries, entry)
 	}
 
 	if jsonOutput(r.cmd) {
@@ -1012,8 +1120,10 @@ func (r *gatewayRun) printRegistryInstall(
 		}
 
 		for _, entry := range report.Entries {
-			if entry.Changed {
-				fmt.Fprintln(w, "would run: "+strings.Join(entry.Command, " "))
+			for _, command := range entry.Commands {
+				if entry.Changed {
+					fmt.Fprintln(w, "would run: "+strings.Join(command, " "))
+				}
 			}
 		}
 
@@ -1068,7 +1178,9 @@ func registryRemovals(packages []gateway.Package, names []string) []registryRemo
 
 	for _, p := range packages {
 		if p.Kind != registry.KindAgent && p.Kind != registry.KindSkill ||
-			len(names) > 0 && !slices.Contains(names, p.Harness) {
+			len(names) > 0 && !slices.ContainsFunc(names, func(name string) bool {
+				return p.Harness != "" && gateway.MatchesTarget(name, p.Harness)
+			}) {
 			continue
 		}
 
@@ -1139,8 +1251,10 @@ func (r *gatewayRun) uninstallRegistry(ctx context.Context, names []string, dryR
 	}
 
 	for _, name := range names {
-		if !slices.ContainsFunc(install.Packages, func(p gateway.Package) bool { return p.Harness == name }) {
-			return exit.New(exit.NotFound, harnessName(name)+" has nothing from "+registryName+" for --env "+
+		if !slices.ContainsFunc(install.Packages, func(p gateway.Package) bool {
+			return p.Harness != "" && gateway.MatchesTarget(name, p.Harness)
+		}) {
+			return exit.New(exit.NotFound, targetLabel(name)+" has nothing from "+registryName+" for --env "+
 				r.profile.Name)
 		}
 	}
@@ -1150,7 +1264,9 @@ func (r *gatewayRun) uninstallRegistry(ctx context.Context, names []string, dryR
 		var remaining []string
 
 		for _, p := range install.Packages {
-			if p.Harness != "" && !slices.Contains(names, p.Harness) && !slices.Contains(remaining, p.Harness) {
+			if p.Harness != "" && !slices.ContainsFunc(names, func(name string) bool {
+				return gateway.MatchesTarget(name, p.Harness)
+			}) && !slices.Contains(remaining, p.Harness) {
 				remaining = append(remaining, p.Harness)
 			}
 		}
@@ -1244,7 +1360,14 @@ func (r *gatewayRun) uninstallRegistry(ctx context.Context, names []string, dryR
 	left = r.settleSkillCopies(left, result)
 
 	if len(dependencyNames(left)) > 0 {
-		if left, err = r.cleanDependencies(ctx, tools, env, left, result); err != nil {
+		if left, err = r.cleanDependencies(
+			ctx,
+			tools,
+			env,
+			left,
+			dependencyRuns(install.Packages),
+			result,
+		); err != nil {
 			return err
 		}
 	}
@@ -1363,15 +1486,18 @@ func (r *gatewayRun) removeAgent(
 		return nil, nil, err
 	}
 
+	records, err := registry.ReadAgnthubRecords(r.env.Source)
+	if err != nil {
+		return nil, nil, err
+	}
+
 	key := registry.AgentKey(removal.Source, removal.Name)
 	locked := lock.Agent(key)
 	label := "agent " + removal.Name + " in "
 
-	if locked != nil && locked.Source.Revision != removal.Commit {
-		return nil, []string{label + strings.Join(harnessNames(removal.Harnesses), ", ") + ": agnthub's lock has " +
-			"it at another commit than hep installed (" + registry.Printable(shortCommit(locked.Source.Revision)) +
-			")"}, nil
-	}
+	// A receipt hep verified is checked by its file (path and digest): the
+	// lock's revision is shared by every profile, and a failed upgrade of one
+	// leaves another's receipt at the earlier commit.
 
 	paths := map[string]string{}
 
@@ -1383,20 +1509,35 @@ func (r *gatewayRun) removeAgent(
 
 		var artifact *registry.LockedArtifact
 		if locked != nil {
-			artifact = locked.Artifact(registry.AgnthubHarness(harness))
+			if artifact, err = r.receiptArtifact(locked, harness, receipt.Path); err != nil {
+				return nil, nil, err
+			}
 		}
 
 		switch {
 		case artifact == nil && (receipt.Path == "" || !registry.Exists(receipt.Path)):
 			gone = append(gone, harness)
 		case artifact == nil:
-			kept = append(kept, label+harnessName(harness)+": agnthub no longer records "+receipt.Path)
+			kept = append(kept, label+targetLabel(harness)+": agnthub no longer records "+receipt.Path)
+		case receipt.Hash == "" && locked.Source.Revision != removal.Commit:
+			kept = append(kept, label+targetLabel(harness)+": agnthub's lock has it at another commit than hep "+
+				"installed ("+registry.Printable(shortCommit(locked.Source.Revision))+")")
 		default:
 			paths[harness] = artifact.Path
 
 			if digest, err := registry.FileDigest(artifact.Path); receipt.Hash != "" && (err != nil ||
 				digest != receipt.Hash) {
-				kept = append(kept, label+harnessName(harness)+": "+artifact.Path+" changed since hep installed it")
+				kept = append(kept, label+targetLabel(harness)+": "+artifact.Path+" changed since hep installed it")
+
+				continue
+			}
+
+			// agnthub removes every file of the agent its binding selects;
+			// hep removes only what it recorded, so that must be the one.
+			if selected := bindingArtifacts(locked, records, harness); len(selected) != 1 ||
+				selected[0] != artifact.Path {
+				kept = append(kept, label+targetLabel(harness)+": agnthub's binding there selects "+
+					strconv.Itoa(len(selected))+" files of the agent, not "+artifact.Path+" alone")
 
 				continue
 			}
@@ -1409,10 +1550,14 @@ func (r *gatewayRun) removeAgent(
 		return gone, kept, nil
 	}
 
-	args := registry.RemoveAgentArgs(key, present)
-	if failure := toolFailure(r.runTool(ctx, tools.Agnthub, args, env)); failure != "" {
-		return gone, append(kept, label+strings.Join(harnessNames(present), ", ")+": agnthub remove failed: "+
-			failure), nil
+	var failed []string
+
+	for _, run := range registry.AgentRuns(present) {
+		args := registry.RemoveAgentArgs(key, run)
+		if failure := toolFailure(r.runTool(ctx, tools.Agnthub, args, env)); failure != "" {
+			failed = append(failed, run...)
+			kept = append(kept, label+strings.Join(harnessNames(run), ", ")+": agnthub remove failed: "+failure)
+		}
 	}
 
 	if lock, err = registry.ReadAgnthubLock(r.env.Source); err != nil {
@@ -1422,15 +1567,46 @@ func (r *gatewayRun) removeAgent(
 	locked = lock.Agent(key)
 
 	for _, harness := range present {
-		recorded := locked != nil && locked.Artifact(registry.AgnthubHarness(harness)) != nil
-		if !recorded && !registry.Exists(paths[harness]) {
+		if slices.Contains(failed, harness) {
+			continue
+		}
+
+		var artifact *registry.LockedArtifact
+		if locked != nil {
+			if artifact, err = r.receiptArtifact(locked, harness, paths[harness]); err != nil {
+				return nil, nil, err
+			}
+		}
+
+		if artifact == nil && !registry.Exists(paths[harness]) {
 			gone = append(gone, harness)
 		} else {
-			kept = append(kept, label+harnessName(harness)+": agnthub kept "+paths[harness])
+			kept = append(kept, label+targetLabel(harness)+": agnthub kept "+paths[harness])
 		}
 	}
 
 	return gone, kept, nil
+}
+
+// receiptArtifact is locked's file for target at path, where hep recorded
+// it (whatever the environment's omp root is now); for a receipt without a
+// path, the one in the target's directory.
+func (r *gatewayRun) receiptArtifact(locked *registry.LockedAgent, target, path string) (
+	*registry.LockedArtifact, error,
+) {
+	if path == "" {
+		return locked.Artifact(r.env.Source, target)
+	}
+
+	harness := registry.AgnthubHarness(target)
+
+	for i := range locked.Artifacts {
+		if locked.Artifacts[i].Harness == harness && locked.Artifacts[i].Path == path {
+			return &locked.Artifacts[i], nil
+		}
+	}
+
+	return nil, nil
 }
 
 // removeSkill removes what hep placed for a skill in the harnesses: Claude
@@ -1620,7 +1796,8 @@ func (r *gatewayRun) settleSkillCopies(left []gateway.Package, result *registryU
 
 // cleanDependencies asks agnthub to remove the outstanding dependencies
 // hep's installs brought in, which it does only where it installed them,
-// they are unchanged and no remaining agent requires them; the ones gone
+// they are unchanged and no remaining agent requires them, once per run
+// (dependencyRuns: agnthub needs each omp profile's binding); the ones gone
 // are no longer recorded, nor (once no agent of hep's is left) the ones
 // agnthub kept.
 func (r *gatewayRun) cleanDependencies(
@@ -1628,32 +1805,44 @@ func (r *gatewayRun) cleanDependencies(
 	tools registry.Tools,
 	env []string,
 	left []gateway.Package,
+	runs [][]string,
 	result *registryUninstall,
 ) ([]gateway.Package, error) {
-	lock, err := registry.ReadAgnthubLock(r.env.Source)
-	if err != nil {
-		return nil, err
-	}
+	var (
+		lock    *registry.AgnthubLock
+		records registry.AgnthubRecords
+		err     error
+	)
 
-	var present []string
-
-	for _, name := range dependencyNames(left) {
-		if dependencyLocked(lock, name) {
-			present = append(present, name)
+	for _, run := range runs {
+		if lock, err = registry.ReadAgnthubLock(r.env.Source); err != nil {
+			return nil, err
 		}
-	}
 
-	if len(present) > 0 {
-		if failure := toolFailure(r.runTool(ctx, tools.Agnthub, registry.CleanArgs(present), env)); failure != "" {
+		if records, err = registry.ReadAgnthubRecords(r.env.Source); err != nil {
+			return nil, err
+		}
+
+		// Each binding's run names only what agnthub selects there: it
+		// refuses a name it has outside the run's harnesses.
+		present := bindingDependencies(lock, records, dependencyNames(left), run)
+
+		if len(present) == 0 {
+			continue
+		}
+
+		if failure := toolFailure(
+			r.runTool(ctx, tools.Agnthub, registry.CleanArgs(present, run), env),
+		); failure != "" {
 			result.kept = append(result.kept, "dependencies "+registry.Printable(strings.Join(present, ", "))+
 				": agnthub remove --clean-dependencies failed: "+failure)
 
 			return left, nil
 		}
+	}
 
-		if lock, err = registry.ReadAgnthubLock(r.env.Source); err != nil {
-			return nil, err
-		}
+	if lock, err = registry.ReadAgnthubLock(r.env.Source); err != nil {
+		return nil, err
 	}
 
 	agentsLeft := slices.ContainsFunc(left, func(p gateway.Package) bool { return p.Kind == registry.KindAgent })
@@ -1679,6 +1868,50 @@ func (r *gatewayRun) cleanDependencies(
 // name (an agent's key or a skill's name).
 func dependencyLocked(lock *registry.AgnthubLock, name string) bool {
 	return lock.Agent(name) != nil || lock.HasSkill(name, "")
+}
+
+// bindingDependencies are the names agnthub's lock still has that the
+// run's `agnthub remove` selects (registry.AgnthubRecords.Selects): an
+// agent's file or a skill's directory in one of its harness bindings.
+func bindingDependencies(lock *registry.AgnthubLock, records registry.AgnthubRecords, names, run []string) []string {
+	var present []string
+
+	for _, name := range names {
+		selected := false
+
+		if agent := lock.Agent(name); agent != nil {
+			selected = slices.ContainsFunc(agent.Artifacts, func(a registry.LockedArtifact) bool {
+				return records.Selects(run, a.Harness, a.Path, "")
+			})
+		}
+
+		for _, skill := range lock.Skills {
+			selected = selected || skill.Skill == name && slices.ContainsFunc(skill.Harnesses, func(h string) bool {
+				return records.Selects(run, h, skill.Path, skill.Skill)
+			})
+		}
+
+		if selected {
+			present = append(present, name)
+		}
+	}
+
+	return present
+}
+
+// bindingArtifacts are the paths of locked's files that `agnthub remove`
+// for target selects: every one of its harness binding, in any directory
+// (another PI_CONFIG_DIR root's profile of the same name too).
+func bindingArtifacts(locked *registry.LockedAgent, records registry.AgnthubRecords, target string) []string {
+	var paths []string
+
+	for _, artifact := range locked.Artifacts {
+		if records.Selects([]string{target}, artifact.Harness, artifact.Path, "") {
+			paths = append(paths, artifact.Path)
+		}
+	}
+
+	return paths
 }
 
 type registryUninstallReport struct {
@@ -1771,8 +2004,10 @@ func (r *gatewayRun) printRegistryDryUninstall(
 
 	for _, removal := range removals {
 		if removal.Kind == registry.KindAgent {
-			lines = append(lines, "would run: "+strings.Join(append([]string{tools.Agnthub},
-				registry.RemoveAgentArgs(registry.AgentKey(removal.Source, removal.Name), removal.Harnesses)...), " "))
+			for _, run := range registry.AgentRuns(removal.Harnesses) {
+				lines = append(lines, "would run: "+strings.Join(append([]string{tools.Agnthub},
+					registry.RemoveAgentArgs(registry.AgentKey(removal.Source, removal.Name), run)...), " "))
+			}
 
 			continue
 		}
@@ -1792,8 +2027,10 @@ func (r *gatewayRun) printRegistryDryUninstall(
 	}
 
 	if names := dependencyNames(install.Packages); len(names) > 0 {
-		lines = append(lines, "would run: "+strings.Join(append([]string{tools.Agnthub},
-			registry.CleanArgs(names)...), " "))
+		for _, run := range dependencyRuns(install.Packages) {
+			lines = append(lines, "would run: "+strings.Join(append([]string{tools.Agnthub},
+				registry.CleanArgs(names, run)...), " "))
+		}
 	}
 
 	var plan *gateway.UninstallPlan
@@ -1827,4 +2064,31 @@ func (r *gatewayRun) printRegistryDryUninstall(
 	}
 
 	return nil
+}
+
+// dependencyRuns are the agnthub runs that clean up the dependencies of the
+// agents in packages: one unbound run, or, with agents in several omp
+// profiles (which agnthub would find ambiguous), one per profile
+// (registry.AgentRuns), as agnthub binds one per run.
+func dependencyRuns(packages []gateway.Package) [][]string {
+	var (
+		targets  []string
+		profiles int
+	)
+
+	for _, p := range packages {
+		if p.Kind == registry.KindAgent && p.Harness != "" && !slices.Contains(targets, p.Harness) {
+			targets = append(targets, p.Harness)
+
+			if _, profile := gateway.ParseTarget(p.Harness); profile != "" {
+				profiles++
+			}
+		}
+	}
+
+	if profiles < 2 {
+		return [][]string{nil}
+	}
+
+	return registry.AgentRuns(targets)
 }

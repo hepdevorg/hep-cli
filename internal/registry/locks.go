@@ -191,24 +191,60 @@ type LockedAgent struct {
 // Key is agnthub's key of the agent (AgentKey for the Registry's).
 func (a LockedAgent) Key() string { return a.Source.Kind + ":" + a.Source.Locator + "::" + a.Agent }
 
-// Artifact is the agent's file for agnthub's harness, or nil.
-func (a LockedAgent) Artifact(harness string) *LockedArtifact {
+// Artifact is the agent's file for hep's install target, or nil: agnthub's
+// harness's, and for an omp profile the one in that profile's agents
+// directory (OMPAgentsDir).
+func (a LockedAgent) Artifact(source config.Source, target string) (*LockedArtifact, error) {
+	harness, dir := AgnthubHarness(target), ""
+
+	if _, profile := gateway.ParseTarget(target); profile != "" {
+		agents, err := OMPAgentsDir(source, profile)
+		if err != nil {
+			return nil, err
+		}
+
+		dir = agents + string(filepath.Separator)
+	}
+
 	for i := range a.Artifacts {
-		if a.Artifacts[i].Harness == harness {
-			return &a.Artifacts[i]
+		if a.Artifacts[i].Harness == harness && strings.HasPrefix(a.Artifacts[i].Path, dir) {
+			return &a.Artifacts[i], nil
 		}
 	}
 
-	return nil
+	return nil, nil
+}
+
+// OMPAgentsDir is where agnthub installs user agents for the omp profile it
+// is given (--extra omp.profile): <home>/<PI_CONFIG_DIR, else .omp>/agent/
+// agents, or .../profiles/<name>/agent/agents for a named profile.
+func OMPAgentsDir(source config.Source, profile string) (string, error) {
+	home, err := source.Home()
+	if err != nil {
+		return "", err
+	}
+
+	configDir := source.Get("PI_CONFIG_DIR")
+	if configDir == "" {
+		configDir = ".omp"
+	}
+
+	root := filepath.Join(home, configDir)
+	if profile != gateway.DefaultOMPProfile {
+		root = filepath.Join(root, "profiles", profile)
+	}
+
+	return filepath.Join(root, "agent", "agents"), nil
 }
 
 // LockedSkill is a skill agnthub installed (Mode "installed") or reused
-// for an agent.
+// for an agent, in agnthub's harnesses.
 type LockedSkill struct {
-	Source LockedSource `json:"source"`
-	Skill  string       `json:"skill"`
-	Path   string       `json:"path"`
-	Mode   string       `json:"mode"`
+	Source    LockedSource `json:"source"`
+	Skill     string       `json:"skill"`
+	Path      string       `json:"path"`
+	Mode      string       `json:"mode"`
+	Harnesses []string     `json:"harnesses"`
 }
 
 // AgnthubLock is agnthub's user-scope lock.
@@ -250,6 +286,64 @@ func ReadAgnthubLock(source config.Source) (*AgnthubLock, error) {
 	lock := &AgnthubLock{}
 
 	return lock, readJSON(filepath.Join(dir, "agnthub", "global-lock.json"), lock)
+}
+
+// AgnthubRecord is agnthub's proof it installed the file (a skill's
+// directory: Skill names it) at Path for one harness binding: its harness
+// and settings (omp's profile). A user-scope one has no project root.
+type AgnthubRecord struct {
+	Settings    map[string]string `json:"settings,omitempty"`
+	Path        string            `json:"path"`
+	Harness     string            `json:"harness"`
+	Skill       string            `json:"skill,omitempty"`
+	ProjectRoot string            `json:"projectRoot,omitempty"`
+}
+
+// AgnthubRecords are agnthub's ownership records on this machine.
+type AgnthubRecords []AgnthubRecord
+
+// ReadAgnthubRecords reads agnthub's ownership records,
+// <state home>/agnthub/installations.json; none when absent.
+func ReadAgnthubRecords(source config.Source) (AgnthubRecords, error) {
+	dir, err := source.StateHome()
+	if err != nil {
+		return nil, err
+	}
+
+	var file struct {
+		Records AgnthubRecords `json:"records"`
+	}
+
+	return file.Records, readJSON(filepath.Join(dir, "agnthub", "installations.json"), &file)
+}
+
+// Selects reports whether `agnthub remove` with hep's install targets run
+// (none: unbound) selects the user-scope file at path agnthub's lock has
+// for harness (a skill's directory: skill names it): one of the run's
+// harnesses, and for an omp target a record with its profile, wherever the
+// file is (agnthub matches the binding, not the directory).
+func (records AgnthubRecords) Selects(run []string, harness, path, skill string) bool {
+	if len(run) == 0 {
+		return true
+	}
+
+	for _, target := range run {
+		if AgnthubHarness(target) != harness {
+			continue
+		}
+
+		_, profile := gateway.ParseTarget(target)
+		if profile == "" {
+			return true
+		}
+
+		return slices.ContainsFunc(records, func(r AgnthubRecord) bool {
+			return r.Path == path && r.Harness == harness && r.Skill == skill && r.ProjectRoot == "" &&
+				r.Settings["profile"] == profile
+		})
+	}
+
+	return false
 }
 
 // SkillLockEntry is the skills CLI's lock entry of a skill.

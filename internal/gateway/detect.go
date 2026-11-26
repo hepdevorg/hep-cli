@@ -80,6 +80,9 @@ func ExecRunner(source config.Source) Runner {
 // Detected is a harness found (or not) on PATH.
 type Detected struct {
 	Path string
+	// Profile is the omp profile an install targets (DefaultOMPProfile or a
+	// name); empty for other harnesses and before a profile is chosen.
+	Profile string
 	Harness
 	Version Version
 	Found   bool
@@ -90,6 +93,53 @@ type Detected struct {
 // Supports reports whether the detected version supports auth.
 func (d Detected) Supports(auth string) bool {
 	return d.Found && d.Known && !d.Version.Less(d.Min(auth))
+}
+
+// Target is the harness and, for omp, its profile: the last part of an
+// install's key ("omp:work").
+func (d Detected) Target() string { return Target(d.ID, d.Profile) }
+
+// Label names the target for people ("omp (profile work)").
+func (d Detected) Label() string { return Label(d.Name, d.Profile) }
+
+// Target is harness id's install target in profile (empty: none).
+func Target(id, profile string) string {
+	if profile == "" {
+		return id
+	}
+
+	return id + ":" + profile
+}
+
+// ParseTarget splits a Target into its harness ID and profile (empty: none).
+func ParseTarget(target string) (id, profile string) {
+	id, profile, _ = strings.Cut(target, ":")
+
+	return id, profile
+}
+
+// MatchesTarget reports whether name, a harness ID or a Target, selects target.
+func MatchesTarget(name, target string) bool {
+	id, _ := ParseTarget(target)
+
+	return name == target || name == id
+}
+
+// Label is harness name's label in profile: the name alone for no profile
+// or omp's default one.
+func Label(name, profile string) string {
+	if profile == "" || profile == DefaultOMPProfile {
+		return name
+	}
+
+	return name + " (profile " + profile + ")"
+}
+
+// WithProfile is d targeting the omp profile.
+func (d Detected) WithProfile(profile string) Detected {
+	d.Profile = profile
+
+	return d
 }
 
 // Detect looks for every harness on source's PATH and reads its version.
