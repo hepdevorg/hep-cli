@@ -82,6 +82,35 @@ type productKey struct {
 	install string
 }
 
+// errNoKey: the run's product has no key (a login-only product's run).
+var errNoKey = errors.New("this hepos product has no key: it runs only on hep's sign-in")
+
+// loadKey, saveKey and deleteKey read, store and delete the run's product
+// key; a run without one (a login-only product) never touches the store.
+func (r *gatewayRun) loadKey() ([]byte, credentials.Location, error) {
+	if r.key.credential == "" {
+		return nil, "", errNoKey
+	}
+
+	return r.service.Store.Load(r.key.credential)
+}
+
+func (r *gatewayRun) saveKey(key []byte, allowFile bool) (credentials.Location, error) {
+	if r.key.credential == "" {
+		return "", errNoKey
+	}
+
+	return r.service.Store.Save(r.key.credential, key, allowFile)
+}
+
+func (r *gatewayRun) deleteKey() error {
+	if r.key.credential == "" {
+		return errNoKey
+	}
+
+	return r.service.Store.Delete(r.key.credential)
+}
+
 // gatewayKeyFor is the hepos Gateway's key for profile.
 func gatewayKeyFor(profile gateway.Profile) productKey {
 	return productKey{
@@ -764,7 +793,7 @@ func readKeyLine(env *Env, label string) ([]byte, error) {
 // storedKey loads the environment's stored key; found is false when none is
 // stored or the OS credential store is unreachable.
 func (r *gatewayRun) storedKey() (key []byte, found bool, err error) {
-	key, _, err = r.service.Store.Load(r.key.credential)
+	key, _, err = r.loadKey()
 	switch {
 	case err == nil:
 		return key, true, nil
@@ -1102,7 +1131,7 @@ func gatewayUninstallCommand(env *Env) *cobra.Command {
 					logoutErrs = append(logoutErrs, deleteErr)
 				}
 
-				logout.KeyDeleted = deleted
+				logout.KeyDeleted = &deleted
 				logoutErrs = append(logoutErrs, run.signOutHep(cmd.Context(), removed, logout))
 			}
 
