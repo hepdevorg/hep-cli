@@ -1,6 +1,7 @@
 import assert from "node:assert/strict";
 import { execFileSync } from "node:child_process";
 import { request as httpRequest } from "node:http";
+import { connect } from "node:net";
 import { mkdir, mkdtemp, readFile, readdir, stat, writeFile } from "node:fs/promises";
 import { tmpdir } from "node:os";
 import { join } from "node:path";
@@ -519,6 +520,66 @@ describe("browser grant", () => {
     await login.complete();
   });
 
+  test("a malformed request target is answered 400, never thrown", async () => {
+    const { fake, client } = browser();
+    const login = await client.startBrowserLogin();
+    const { port } = new URL(login.redirectUri);
+    const answer = await new Promise<string>((resolve, reject) => {
+      const socket = connect(Number(port), "127.0.0.1", () => {
+        socket.write(`GET //[ HTTP/1.1\r\nHost: 127.0.0.1:${port}\r\nConnection: close\r\n\r\n`);
+      });
+      let text = "";
+
+      socket.setEncoding("utf8");
+      socket.on("data", (chunk: string) => {
+        text += chunk;
+      });
+      socket.on("end", () => resolve(text));
+      socket.on("error", reject);
+    });
+
+    assert.match(answer, /^HTTP\/1\.1 400 /);
+    assert.equal((await visit(fake.approve(login.url))).status, 200);
+    await login.complete();
+  });
+
+  for (const how of ["the sign-in's signal", "complete's signal", "its time limit"] as const) {
+    test(`stopped by ${how} while the code is redeemed: the tokens are revoked, the browser told`, async () => {
+      const { fake, client } = browser(how === "its time limit" ? 300 : undefined);
+      const release = Promise.withResolvers<void>();
+      const started = new AbortController();
+      const waiting = new AbortController();
+
+      fake.holdCodes = release.promise;
+
+      const login = await client.startBrowserLogin(started.signal);
+      const done = login.complete(waiting.signal);
+
+      done.catch(() => undefined);
+
+      const landed = visit(fake.approve(login.url));
+
+      while (!fake.calls.some((call) => call.form.get("grant_type") === "authorization_code")) {
+        await new Promise((resolve) => setImmediate(resolve));
+      }
+
+      if (how === "the sign-in's signal") started.abort();
+      if (how === "complete's signal") waiting.abort();
+
+      await rejects(done, how === "its time limit" ? "expired" : "cancelled");
+      release.resolve();
+
+      const page = await landed;
+
+      assert.equal(page.status, 400);
+      assert.match(page.text, /stopped waiting/);
+      assert.doesNotMatch(page.text, /You are signed in/);
+      assert.equal(fake.revocations, 1);
+      assert.equal(fake.calls.at(-1)?.form.get("token"), "rt-secret-1");
+      assert.ok(await closed(login));
+    });
+  }
+
   test("a denied approval fails the sign-in and tells the browser", async () => {
     const { fake, client } = browser();
     const login = await client.startBrowserLogin();
@@ -638,11 +699,32 @@ describe("browser grant", () => {
     assert.equal((await login.complete()).refresh, "rt-secret-1");
   });
 
-  test("an authorization endpoint off the issuer is refused", async () => {
+  test("an authorization endpoint off the issuer is refused, and breaks no other flow", async () => {
     const { fake, client } = browser();
 
     fake.discovery.authorization_endpoint = "https://evil.example/oauth/authorize";
     await rejects(client.startBrowserLogin(), "protocol");
+
+    fake.approveAfter(0);
+
+    const device = await client.startDeviceLogin();
+    const tokens = await device.complete();
+
+    assert.equal((await client.refresh(tokens.refresh)).refresh, "rt-secret-2");
+    await client.revoke("rt-secret-2");
+    assert.equal(fake.revocations, 1);
+  });
+
+  test("a device endpoint off the issuer breaks only the device grant", async () => {
+    const { fake, client } = browser();
+
+    fake.discovery.device_authorization_endpoint = "not a url";
+    await rejects(client.startDeviceLogin(), "protocol");
+
+    const login = await client.startBrowserLogin();
+
+    await visit(fake.approve(login.url));
+    assert.equal((await client.refresh((await login.complete()).refresh)).refresh, "rt-secret-2");
   });
 });
 

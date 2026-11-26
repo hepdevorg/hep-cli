@@ -109,6 +109,8 @@ export class FakeService {
   private readonly codes = new Map<string, { challenge: string; redirectUri: string; resource: string | null }>();
   /** When set, the token endpoint refuses every code with this error. */
   refuseCodes: string | undefined;
+  /** While set, a code redemption is answered only once it resolves, whatever the client does meanwhile. */
+  holdCodes: Promise<void> | undefined;
 
   /**
    * Plays the person's browser at the authorization URL: checks the request
@@ -196,6 +198,8 @@ export class FakeService {
       form,
       redirect: init?.redirect,
     });
+
+    if (this.holdCodes !== undefined && form.get("grant_type") === "authorization_code") await this.holdCodes;
 
     if (this.holdDiscovery !== undefined && url.pathname === "/.well-known/openid-configuration") {
       const { promise, reject } = Promise.withResolvers<never>();
