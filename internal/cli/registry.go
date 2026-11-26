@@ -256,7 +256,7 @@ func registryInstall(ctx context.Context, env *Env, cmd *cobra.Command, flags in
 	}
 
 	if key != nil && !stored {
-		location, err := run.service.Store.Save(run.key.credential, key, flags.allowFile)
+		location, err := run.saveKey(key, flags.allowFile)
 		if err != nil {
 			return err
 		}

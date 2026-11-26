@@ -9,6 +9,8 @@ import (
 	"mime"
 	"net/http"
 	"time"
+
+	"github.com/bytedance/sonic"
 )
 
 const (
@@ -40,15 +42,23 @@ var errNoCredential = errors.New("no usable credential")
 // attempt sends, and session the session it carries ("" for none).
 type requestBuilder func(ctx context.Context, gen uint64, session string) (*http.Request, error)
 
-// send performs one authenticated request, renewing the credential once after a 401. It
-// returns the session the answered attempt carried.
+// send performs one authenticated request, renewing the credential once after a 401, or a
+// 403 access_denied: the server knows the token but refuses what it grants (the Suite MCP
+// router, when the workspace turned a product off), which a fresh token tells apart; so is a
+// session reopen refused that way. A renewal the token source refuses (the sign-in no longer
+// grants the product) ends Serve.
+// It returns the session the answered attempt carried.
 func (b *bridge) send(ctx context.Context, mode sessionMode, build requestBuilder) (*http.Response, string, error) {
 	resp, session, gen, err := b.attempt(ctx, mode, build, 0)
-	if err != nil || resp.StatusCode != http.StatusUnauthorized {
-		return resp, session, err
-	}
 
-	drain(resp)
+	switch {
+	case errors.Is(err, errReopenRefused):
+		// The session's reopen under this credential was refused the same way.
+	case err != nil || !renewable(resp):
+		return resp, session, err
+	default:
+		drain(resp)
+	}
 
 	resp, session, _, err = b.attempt(ctx, mode, build, gen)
 
@@ -222,8 +232,11 @@ func (b *bridge) forward(ctx context.Context, msg *message) bool {
 			b.logf("hep mcp: %s: hepos did not answer in time", name)
 		case ctx.Err() != nil:
 		case errors.As(err, &refusal):
+			// Only a new sign-in can lift it: answered before Serve ends, which
+			// it ends, so the harness learns why and starts the server again.
 			b.logf("hep mcp: %s: %s", name, refusal.Error())
-			b.fail(ctx, msg, codeCredential, refusal.Error())
+			b.fail(context.WithoutCancel(ctx), msg, codeCredential, refusal.Error())
+			b.cancel(refusal)
 		case errors.Is(err, errNoCredential):
 			b.logf("hep mcp: %s: no usable hepos credential", name)
 			b.fail(ctx, msg, codeCredential, msgSignedOut)
@@ -436,9 +449,16 @@ func (b *bridge) resume(ctx context.Context, msg *message, state *streamState) (
 		}
 
 		var refusal *Refusal
+		if errors.As(err, &refusal) {
+			b.logf("hep mcp: %s: %s", msg.logName(), refusal.Error())
+			b.fail(context.WithoutCancel(ctx), msg, codeCredential, refusal.Error())
+			b.cancel(refusal)
+
+			return true, false, false
+		}
 
 		return false, ctx.Err() == nil && !errors.Is(err, errNoCredential) && !errors.Is(err, errRebound) &&
-			!errors.Is(err, errPrincipalChanged) && !errors.As(err, &refusal), false
+			!errors.Is(err, errPrincipalChanged), false
 	}
 
 	defer drain(resp)
@@ -578,6 +598,7 @@ func (b *bridge) listen(ctx context.Context) {
 
 			if errors.As(err, &refusal) {
 				b.logf("hep mcp: standalone stream: %s", refusal.Error())
+				b.cancel(refusal)
 
 				return
 			}
@@ -722,6 +743,38 @@ func closeBody(body io.Closer) {
 
 // drain reads a little of a body the bridge is done with, so its connection can be reused,
 // and closes it. A failure only costs that reuse.
+// deniedLimit bounds how much of a 403 is read to find its problem code.
+const deniedLimit = 4 << 10
+
+// renewable reports whether resp refuses the credential in a way a fresh one may not be
+// refused: a 401, or a 403 whose problem (RFC 9457) code is access_denied. A 403's body is
+// peeked and kept for whoever reads it next.
+func renewable(resp *http.Response) bool {
+	switch resp.StatusCode {
+	case http.StatusUnauthorized:
+		return true
+	case http.StatusForbidden:
+	default:
+		return false
+	}
+
+	peeked, err := io.ReadAll(io.LimitReader(resp.Body, deniedLimit))
+	resp.Body = struct {
+		io.Reader
+		io.Closer
+	}{io.MultiReader(bytes.NewReader(peeked), resp.Body), resp.Body}
+
+	if err != nil {
+		return false
+	}
+
+	var problem struct {
+		Code string `json:"code"`
+	}
+
+	return sonic.Unmarshal(peeked, &problem) == nil && problem.Code == "access_denied"
+}
+
 func drain(resp *http.Response) {
 	_, copyErr := io.Copy(io.Discard, io.LimitReader(resp.Body, drainLimit))
 	if closeErr := resp.Body.Close(); closeErr != nil || copyErr != nil {

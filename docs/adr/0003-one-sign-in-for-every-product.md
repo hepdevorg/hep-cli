@@ -7,8 +7,8 @@ obligations", accounts ADR 0013 (harness sign-in sessions).
 ## Context
 
 ADR 0002 gave hep a sign-in of its own as the harness client `hep-gateway`, for one product
-(hepos Gateway, audience `hepg-data`). hep now also runs hepos MCP Gateway's stdio server and
-installs from hepos Registry, and will serve the Suite MCP router. A harness client is for one
+(hepos Gateway, audience `hepg-data`). hep now also runs the stdio servers of hepos MCP Gateway
+and the Suite MCP router, and installs from hepos Registry. A harness client is for one
 product, so each would need its own approval, refresh-token family and console row. hepaccount's
 device client `hep` (accounts ADR 0014) grants several products from one approval: one device
 session, one rotating refresh token, and one access token per audience, minted with RFC 8707
@@ -94,7 +94,10 @@ session, one rotating refresh token, and one access token per audience, minted w
 - The issuer must register `hep` (accounts ADR 0014 Rollout) and hepos Gateway must accept it
   (`AUTH_HARNESS_CLIENTS`) before `hep login` works on QA.
 - The earlier `gateway-<env>-session` secret is no longer read; no migration (planning#140).
-- The Suite MCP mints from the same sign-in once its hep consumer lands.
+- `hep install suite` runs the Suite MCP router's stdio server (`hep mcp serve --server suite
+  --auth login`) on the same sign-in, minting for the Suite's origin as its audience. The Suite
+  takes only a person's token, so it has no key mode; `uninstall suite --logout` has no key to
+  delete and signs hep out by the same rule.
 - `hep status` shows each install's auth mode, and the sign-in its login-mode installs use;
   `uninstall hepm|registry --logout` deletes the product's key and signs hep out once no install
   of any product still uses its sign-in.
