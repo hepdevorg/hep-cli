@@ -48,7 +48,10 @@ export function register(pi: Pick<ExtensionAPI, "registerProvider">, gateway: Ga
     // list; the next request refreshes the token.
     async fetchDynamicModels(apiKey) {
       if (apiKey === undefined || apiKey === "") {
-        throw new Error(`${gateway.profile.name}: no current access token; sign in with /login ${gateway.profile.provider}`);
+        throw new Error(
+          `${gateway.profile.name}: no current access token, so the model list was not refreshed; ` +
+            `the next request renews an expired sign-in (signed out: /login ${gateway.profile.provider})`,
+        );
       }
 
       return (await gateway.models(apiKey)).map(ompModel);
