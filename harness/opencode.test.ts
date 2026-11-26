@@ -266,7 +266,7 @@ test("the method signs in through the browser: OpenCode opens url, the loopback 
   assert.ok(authorization.mode === "auto");
   assert.ok(authorization.url.startsWith(`${issuer}/oauth/authorize?`));
   assert.equal(new URL(authorization.url).searchParams.get("client_id"), "hepg-opencode");
-  assert.equal(authorization.instructions, "Sign in to hepos Gateway (QA) in the browser window that opens");
+  assert.equal(authorization.instructions, "Open the link to sign in to hepos Gateway (QA); OpenCode connects when you finish");
 
   const landed = await fetch(fake.approve(authorization.url));
   const credential = await authorization.callback;
