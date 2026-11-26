@@ -9,7 +9,7 @@ import type { ExtensionAPI, ProviderConfig } from "@earendil-works/pi-coding-age
 
 import { createGateway, decodeClaims, refreshLeadMs } from "./gateway.ts";
 import { register } from "./pi.ts";
-import { FakeService, fakeClock, gateway, install, issuer, testProfile } from "./testkit.ts";
+import { desktop, FakeService, fakeClock, gateway, headless, install, issuer, testProfile } from "./testkit.ts";
 
 type OAuth = NonNullable<ProviderConfig["oauth"]>;
 type Callbacks = Parameters<OAuth["login"]>[0];
@@ -26,7 +26,7 @@ function capture() {
   return { pi, registered };
 }
 
-function setup(statusFile?: string) {
+function setup(statusFile?: string, environment: typeof headless | typeof desktop = headless) {
   const fake = new FakeService();
   const clock = fakeClock();
   const { pi, registered } = capture();
@@ -34,6 +34,7 @@ function setup(statusFile?: string) {
   register(
     pi as unknown as Pick<ExtensionAPI, "registerProvider">,
     createGateway(testProfile({ harness: "pi", client_id: "hepg-pi", status_file: statusFile }), {
+      ...environment,
       fetch: fake.fetch,
       now: clock.now,
       sleep: clock.sleep,
@@ -110,6 +111,36 @@ test("the installed extension registers the profile's provider", async () => {
   assert.equal(config.api, "openai-completions");
   assert.deepEqual(config.headers, { "X-Harness-ID": "pi" });
   assert.equal(config.apiKey, undefined);
+});
+
+test("login signs in through the browser: onAuth names the issuer, a pasted address also finishes it", async () => {
+  const { fake, oauth } = setup(undefined, desktop);
+  const shown: { url: string; instructions?: string }[] = [];
+  let approved: string | undefined;
+
+  // The browser cannot reach the callback (another machine's): the person
+  // pastes the address it landed on.
+  const callbacks: Callbacks = {
+    onAuth: (info) => {
+      shown.push(info);
+      approved = fake.approve(info.url);
+    },
+    onDeviceCode: () => assert.fail("the browser sign-in shows no device code"),
+    onManualCodeInput: async () => {
+      await Promise.resolve();
+
+      return approved ?? assert.fail("no address yet");
+    },
+    onPrompt: async () => assert.fail("no prompt"),
+    onSelect: async () => assert.fail("no select"),
+  };
+  const credentials = await oauth.login(callbacks);
+
+  assert.equal(shown.length, 1);
+  assert.equal(new URL(shown[0].url).searchParams.get("client_id"), "hepg-pi");
+  assert.equal(credentials.refresh, "rt-secret-1");
+  assert.equal(credentials.expires, 1_700_000_900_000 - refreshLeadMs);
+  assert.equal(fake.calls.filter((call) => call.url.pathname === "/oauth/device_authorization").length, 0);
 });
 
 test("login shows the device code through onDeviceCode and refreshes with rotation", async () => {

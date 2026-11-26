@@ -1,22 +1,27 @@
 import assert from "node:assert/strict";
 import { execFileSync } from "node:child_process";
+import { request as httpRequest, Server } from "node:http";
+import { connect } from "node:net";
 import { mkdir, mkdtemp, readFile, readdir, stat, writeFile } from "node:fs/promises";
 import { tmpdir } from "node:os";
 import { join } from "node:path";
 import { describe, test } from "node:test";
 
 import {
+  type BrowserLogin,
+  browserSignIn,
   checkProfile,
   createGateway,
   decodeClaims,
   deviceName,
+  finishBrowserLogin,
   GatewayError,
   harnessView,
   hostTokens,
   loadProfile,
   refreshLeadMs,
 } from "./gateway.ts";
-import { FakeService, fakeClock, gateway, issuer, jwt, testProfile } from "./testkit.ts";
+import { desktop, FakeService, fakeClock, gateway, issuer, jwt, testProfile } from "./testkit.ts";
 
 const longHost = `  ${"h".repeat(70)}  `;
 
@@ -376,6 +381,452 @@ test("a cancelled sign-in does not cancel another one sharing issuer discovery",
   await rejects(cancelledAttempt, "cancelled");
   release.resolve();
   assert.equal((await second).userCode, "ABCD-EFGH");
+});
+
+describe("browser grant", () => {
+  function browser(browserTimeoutMs?: number) {
+    const fake = new FakeService();
+    const clock = fakeClock();
+    const client = createGateway(testProfile(), {
+      ...desktop,
+      fetch: fake.fetch,
+      now: clock.now,
+      sleep: clock.sleep,
+      hostname: () => longHost,
+      browserTimeoutMs,
+    });
+
+    return { fake, client };
+  }
+
+  // visit plays the browser landing on address: the page's status and text.
+  async function visit(address: string): Promise<{ status: number; text: string; headers: Headers }> {
+    const response = await fetch(address, { redirect: "manual" });
+
+    return { status: response.status, text: await response.text(), headers: response.headers };
+  }
+
+  // closed reports whether nothing listens on login's callback any more.
+  async function closed(login: BrowserLogin): Promise<boolean> {
+    try {
+      await fetch(login.redirectUri);
+
+      return false;
+    } catch {
+      return true;
+    }
+  }
+
+  test("browserSignIn: a desktop browser, never over SSH, without a display or when the device grant is asked for", () => {
+    assert.equal(browserSignIn({}, "darwin"), true);
+    assert.equal(browserSignIn({}, "win32"), true);
+    assert.equal(browserSignIn({ DISPLAY: ":0" }, "linux"), true);
+    assert.equal(browserSignIn({ WAYLAND_DISPLAY: "wayland-0" }, "linux"), true);
+    assert.equal(browserSignIn({ WSL_DISTRO_NAME: "Ubuntu" }, "linux"), true);
+    assert.equal(browserSignIn({}, "linux"), false);
+    assert.equal(browserSignIn({ DISPLAY: "" }, "freebsd"), false);
+    assert.equal(browserSignIn({ SSH_CONNECTION: "10.0.0.2 50000 10.0.0.1 22" }, "darwin"), false);
+    assert.equal(browserSignIn({ DISPLAY: ":0", SSH_TTY: "/dev/pts/1" }, "linux"), false);
+    assert.equal(browserSignIn({ SSH_CLIENT: "10.0.0.2 50000 22" }, "win32"), false);
+    assert.equal(browserSignIn({ HEPOS_GATEWAY_DEVICE_LOGIN: "1" }, "darwin"), false);
+    assert.equal(browserSignIn({ HEPOS_GATEWAY_DEVICE_LOGIN: "0" }, "darwin"), true);
+  });
+
+  test("signs in with PKCE S256 through a loopback callback on an ephemeral port, once", async () => {
+    const { fake, client } = browser();
+    const login = await client.startBrowserLogin();
+    const url = new URL(login.url);
+    const query = url.searchParams;
+    const redirect = new URL(login.redirectUri);
+
+    assert.equal(`${url.origin}${url.pathname}`, `${issuer}/oauth/authorize`);
+    assert.equal(query.get("response_type"), "code");
+    assert.equal(query.get("client_id"), "hepg-omp");
+    assert.equal(query.get("redirect_uri"), login.redirectUri);
+    assert.equal(query.get("scope"), "openid profile email");
+    assert.equal(query.get("resource"), "hepg-data");
+    assert.equal(query.get("code_challenge_method"), "S256");
+    assert.match(query.get("code_challenge") ?? "", /^[A-Za-z0-9_-]{43}$/);
+    assert.match(query.get("state") ?? "", /^[A-Za-z0-9_-]{43}$/);
+    assert.equal(query.get("hep_device_name"), "h".repeat(64));
+    assert.equal(redirect.hostname, "127.0.0.1");
+    assert.equal(redirect.pathname, "/callback");
+    assert.ok(Number(redirect.port) > 0);
+
+    const landed = await visit(fake.approve(login.url));
+
+    assert.equal(landed.status, 200);
+    assert.match(landed.text, /You are signed in to hepos Gateway \(QA\)/);
+    assert.equal(landed.headers.get("cache-control"), "no-store");
+    assert.equal(landed.headers.get("referrer-policy"), "no-referrer");
+    assert.match(landed.headers.get("content-security-policy") ?? "", /default-src 'none'/);
+    assertNoSecret(fake, landed.text);
+
+    const tokens = await login.complete();
+    const redeemed = fake.calls.find((call) => call.form.get("grant_type") === "authorization_code");
+
+    assert.ok(tokens.access.length > 0 && tokens.refresh === "rt-secret-1");
+    assert.equal(redeemed?.form.get("redirect_uri"), login.redirectUri);
+    assert.equal(redeemed?.form.get("client_id"), "hepg-omp");
+    assert.equal(redeemed?.form.get("resource"), "hepg-data");
+    assert.equal(redeemed?.redirect, "error");
+    assert.ok(await closed(login), "the callback still listens after the sign-in");
+
+    // The verifier went only to the token endpoint.
+    const verifier = redeemed?.form.get("code_verifier") ?? "";
+
+    assert.match(verifier, /^[A-Za-z0-9_-]{43}$/);
+    assert.ok(!login.url.includes(verifier));
+  });
+
+  test("a callback with another state is refused and the sign-in waits on", async () => {
+    const { fake, client } = browser();
+    const login = await client.startBrowserLogin();
+    const approved = new URL(fake.approve(login.url));
+    const forged = new URL(approved);
+
+    forged.searchParams.set("state", "attacker");
+
+    const refused = await visit(forged.href);
+
+    assert.equal(refused.status, 400);
+    assert.match(refused.text, /not the one your terminal started/);
+    assert.equal((await visit(`${login.redirectUri.replace("/callback", "/other")}`)).status, 404);
+    assert.equal(fake.calls.filter((call) => call.form.get("grant_type") === "authorization_code").length, 0);
+
+    assert.equal((await visit(approved.href)).status, 200);
+    assert.equal((await login.complete()).refresh, "rt-secret-1");
+  });
+
+  test("a callback for another Host is refused (no DNS rebinding)", async () => {
+    const { fake, client } = browser();
+    const login = await client.startBrowserLogin();
+    const approved = new URL(fake.approve(login.url));
+    const status = await new Promise<number>((resolve, reject) => {
+      const outgoing = httpRequest(
+        { host: "127.0.0.1", port: approved.port, path: `${approved.pathname}${approved.search}`, headers: { Host: "evil.example" } },
+        (response) => {
+          response.resume();
+          resolve(response.statusCode ?? 0);
+        },
+      );
+
+      outgoing.on("error", reject);
+      outgoing.end();
+    });
+
+    assert.equal(status, 400);
+    assert.equal((await visit(approved.href)).status, 200);
+    await login.complete();
+  });
+
+  test("a sign-in stopped while its callback binds is refused and leaves nothing listening", async () => {
+    const { client } = browser();
+    const started = new AbortController();
+    const listen = Server.prototype.listen;
+    let bound: Server | undefined;
+
+    // The abort lands after listen() and before the bind is reported.
+    Server.prototype.listen = function (this: Server, ...args: Parameters<Server["listen"]>) {
+      bound = this;
+
+      const result = listen.apply(this, args);
+
+      started.abort();
+
+      return result;
+    } as Server["listen"];
+
+    try {
+      await rejects(client.startBrowserLogin(started.signal), "cancelled");
+    } finally {
+      Server.prototype.listen = listen;
+    }
+
+    assert.ok(bound !== undefined);
+    await new Promise((resolve) => setImmediate(resolve));
+    assert.equal(bound.listening, false);
+  });
+
+  test("a malformed request target is answered 400, never thrown", async () => {
+    const { fake, client } = browser();
+    const login = await client.startBrowserLogin();
+    const { port } = new URL(login.redirectUri);
+    const answer = await new Promise<string>((resolve, reject) => {
+      const socket = connect(Number(port), "127.0.0.1", () => {
+        socket.write(`GET //[ HTTP/1.1\r\nHost: 127.0.0.1:${port}\r\nConnection: close\r\n\r\n`);
+      });
+      let text = "";
+
+      socket.setEncoding("utf8");
+      socket.on("data", (chunk: string) => {
+        text += chunk;
+      });
+      socket.on("end", () => resolve(text));
+      socket.on("error", reject);
+    });
+
+    assert.match(answer, /^HTTP\/1\.1 400 /);
+    assert.equal((await visit(fake.approve(login.url))).status, 200);
+    await login.complete();
+  });
+
+  for (const how of ["the sign-in's signal", "complete's signal", "its time limit"] as const) {
+    test(`stopped by ${how} while the code is redeemed: the tokens are revoked, the browser told`, async () => {
+      const { fake, client } = browser(how === "its time limit" ? 300 : undefined);
+      const release = Promise.withResolvers<void>();
+      const started = new AbortController();
+      const waiting = new AbortController();
+
+      fake.holdCodes = release.promise;
+
+      const login = await client.startBrowserLogin(started.signal);
+      const done = login.complete(waiting.signal);
+
+      done.catch(() => undefined);
+
+      const landed = visit(fake.approve(login.url));
+
+      while (!fake.calls.some((call) => call.form.get("grant_type") === "authorization_code")) {
+        await new Promise((resolve) => setImmediate(resolve));
+      }
+
+      if (how === "the sign-in's signal") started.abort();
+      if (how === "complete's signal") waiting.abort();
+
+      await rejects(done, how === "its time limit" ? "expired" : "cancelled");
+      release.resolve();
+
+      const page = await landed;
+
+      assert.equal(page.status, 400);
+      assert.match(page.text, /stopped waiting/);
+      assert.doesNotMatch(page.text, /You are signed in/);
+      assert.equal(fake.revocations, 1);
+      assert.equal(fake.calls.at(-1)?.form.get("token"), "rt-secret-1");
+      assert.ok(await closed(login));
+    });
+  }
+
+  test("a dropped browser sign-in tells hep status nothing: an earlier sign-in stays signed in", async () => {
+    const statusFile = join(await statusDir(), "omp.json");
+    const fake = new FakeService();
+    const clock = fakeClock();
+    const client = createGateway(testProfile({ status_file: statusFile }), {
+      ...desktop,
+      fetch: fake.fetch,
+      now: clock.now,
+      sleep: clock.sleep,
+      hostname: () => longHost,
+    });
+
+    // The harness's current sign-in.
+    const first = await client.startBrowserLogin();
+
+    await visit(fake.approve(first.url));
+    await first.complete();
+    await client.statusWritten();
+
+    const signedIn = JSON.parse(await readFile(statusFile, "utf8"));
+
+    assert.equal(signedIn.signed_in, true);
+
+    // A second /login, cancelled while its code is redeemed.
+    const release = Promise.withResolvers<void>();
+    const waiting = new AbortController();
+
+    fake.holdCodes = release.promise;
+
+    const second = await client.startBrowserLogin();
+    const done = second.complete(waiting.signal);
+
+    done.catch(() => undefined);
+
+    const landed = visit(fake.approve(second.url));
+
+    while (fake.calls.filter((call) => call.form.get("grant_type") === "authorization_code").length < 2) {
+      await new Promise((resolve) => setImmediate(resolve));
+    }
+
+    waiting.abort();
+    await rejects(done, "cancelled");
+    release.resolve();
+    assert.equal((await landed).status, 400);
+
+    while (fake.revocations === 0) await new Promise((resolve) => setImmediate(resolve));
+
+    await client.statusWritten();
+    assert.deepEqual(JSON.parse(await readFile(statusFile, "utf8")), signedIn);
+  });
+
+  test("a refused endpoint evicts the cached discovery: the next attempt asks the issuer again", async () => {
+    const { fake, client } = browser();
+    const discoveries = () => fake.calls.filter((call) => call.url.pathname === "/.well-known/openid-configuration").length;
+
+    fake.discovery.authorization_endpoint = "https://evil.example/oauth/authorize";
+    await rejects(client.startBrowserLogin(), "protocol");
+    assert.equal(discoveries(), 1);
+
+    // The issuer fixed its document.
+    fake.discovery.authorization_endpoint = `${issuer}/oauth/authorize`;
+
+    const login = await client.startBrowserLogin();
+
+    assert.equal(discoveries(), 2);
+    await visit(fake.approve(login.url));
+    assert.equal((await login.complete()).refresh, "rt-secret-1");
+
+    // A good document stays cached.
+    await client.refresh("rt-secret-1");
+    assert.equal(discoveries(), 2);
+  });
+
+  test("a denied approval fails the sign-in and tells the browser", async () => {
+    const { fake, client } = browser();
+    const login = await client.startBrowserLogin();
+    const done = login.complete();
+
+    done.catch(() => undefined);
+
+    const landed = await visit(fake.approve(login.url, "access_denied"));
+
+    assert.equal(landed.status, 400);
+    assert.match(landed.text, /denied/);
+    await rejects(done, "denied");
+    assert.ok(await closed(login));
+  });
+
+  test("a code the issuer refuses fails the sign-in without echoing the answer", async () => {
+    const { fake, client } = browser();
+    const login = await client.startBrowserLogin();
+    const done = login.complete();
+
+    done.catch(() => undefined);
+    fake.refuseCodes = "invalid_grant";
+
+    const landed = await visit(fake.approve(login.url));
+    const error = await rejects(done, "http");
+
+    assert.equal(landed.status, 400);
+    assert.match(error.message, /browser sign-in failed \(HTTP 400: invalid_grant\)/);
+    assertNoSecret(fake, `${error.message} ${landed.text}`);
+  });
+
+  test("a sign-in not finished in time expires and stops listening", async () => {
+    const { client } = browser(50);
+    const login = await client.startBrowserLogin();
+
+    await rejects(login.complete(), "expired");
+    assert.ok(await closed(login));
+  });
+
+  test("cancelling stops the sign-in and its callback", async () => {
+    const { fake, client } = browser();
+    const started = new AbortController();
+    const login = await client.startBrowserLogin(started.signal);
+    const done = login.complete();
+
+    done.catch(() => undefined);
+    started.abort();
+    await rejects(done, "cancelled");
+    assert.ok(await closed(login));
+
+    const other = await client.startBrowserLogin();
+    const waiting = new AbortController();
+    const otherDone = other.complete(waiting.signal);
+
+    otherDone.catch(() => undefined);
+    waiting.abort();
+    await rejects(otherDone, "cancelled");
+    assert.ok(await closed(other));
+    assert.equal(fake.calls.filter((call) => call.form.get("grant_type") === "authorization_code").length, 0);
+  });
+
+  test("a pasted redirect address finishes the sign-in when the browser cannot reach the callback", async () => {
+    const { fake, client } = browser();
+    const login = await client.startBrowserLogin();
+    const approved = fake.approve(login.url);
+    const forged = new URL(approved);
+
+    forged.searchParams.set("state", "attacker");
+    assert.throws(() => login.submit("not a url"), GatewayError);
+    assert.throws(() => login.submit(forged.href), /not from the sign-in your terminal started/);
+    assert.throws(() => login.submit(approved.replace("/callback", "/elsewhere")), /not this sign-in's callback/);
+
+    const reports: string[] = [];
+    const pastes = ["garbage", ` ${approved} `];
+    const tokens = await finishBrowserLogin(login, {
+      manual: async () => pastes.shift() ?? new Promise<string>(() => undefined),
+      report: (message) => reports.push(message),
+    });
+
+    assert.equal(tokens.refresh, "rt-secret-1");
+    assert.equal(reports.length, 1);
+    assert.ok(await closed(login));
+    assert.throws(() => login.submit(approved), /already finished/);
+  });
+
+  test("the manual prompt is stopped once the callback finishes the sign-in", async () => {
+    const { fake, client } = browser();
+    const login = await client.startBrowserLogin();
+    let stopped: AbortSignal | undefined;
+    const finished = finishBrowserLogin(login, {
+      manual: (signal) => {
+        stopped = signal;
+
+        return new Promise<string>((_, reject) => signal.addEventListener("abort", () => reject(signal.reason)));
+      },
+    });
+
+    await visit(fake.approve(login.url));
+    await finished;
+    assert.equal(stopped?.aborted, true);
+  });
+
+  test("an issuer without a browser sign-in is refused; one without device sign-in still signs in through the browser", async () => {
+    const { fake, client } = browser();
+
+    delete fake.discovery.authorization_endpoint;
+    await rejects(client.startBrowserLogin(), "protocol");
+
+    const other = browser();
+
+    delete other.fake.discovery.device_authorization_endpoint;
+    await rejects(other.client.startDeviceLogin(), "protocol");
+
+    const login = await other.client.startBrowserLogin();
+
+    await visit(other.fake.approve(login.url));
+    assert.equal((await login.complete()).refresh, "rt-secret-1");
+  });
+
+  test("an authorization endpoint off the issuer is refused, and breaks no other flow", async () => {
+    const { fake, client } = browser();
+
+    fake.discovery.authorization_endpoint = "https://evil.example/oauth/authorize";
+    await rejects(client.startBrowserLogin(), "protocol");
+
+    fake.approveAfter(0);
+
+    const device = await client.startDeviceLogin();
+    const tokens = await device.complete();
+
+    assert.equal((await client.refresh(tokens.refresh)).refresh, "rt-secret-2");
+    await client.revoke("rt-secret-2");
+    assert.equal(fake.revocations, 1);
+  });
+
+  test("a device endpoint off the issuer breaks only the device grant", async () => {
+    const { fake, client } = browser();
+
+    fake.discovery.device_authorization_endpoint = "not a url";
+    await rejects(client.startDeviceLogin(), "protocol");
+
+    const login = await client.startBrowserLogin();
+
+    await visit(fake.approve(login.url));
+    assert.equal((await client.refresh((await login.complete()).refresh)).refresh, "rt-secret-2");
+  });
 });
 
 describe("refresh and revoke", () => {

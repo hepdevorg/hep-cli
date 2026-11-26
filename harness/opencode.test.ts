@@ -9,7 +9,7 @@ import type { Credential, Model, Plugin } from "@opencode/plugin";
 
 import { createGateway, type Gateway, type GatewayModel, refreshLeadMs } from "./gateway.ts";
 import type { SetupOptions } from "./opencode.ts";
-import { FakeService, fakeClock, gateway, install, issuer, jwt, testProfile } from "./testkit.ts";
+import { desktop, FakeService, fakeClock, gateway, headless, install, issuer, jwt, testProfile } from "./testkit.ts";
 
 // The plugin reads profile.json beside itself when it loads (its ID names the
 // provider), so the tests drive an installed copy, as OpenCode does.
@@ -170,11 +170,17 @@ async function until(condition: () => boolean, turns = 1000) {
   if (turns === 1000) assert.ok(condition(), "condition never held");
 }
 
-async function start(host: Host, statusFile?: string, wait: (ms: number) => Promise<void> = async () => undefined) {
+async function start(
+  host: Host,
+  statusFile?: string,
+  wait: (ms: number) => Promise<void> = async () => undefined,
+  environment: typeof headless | typeof desktop = headless,
+) {
   const fake = new FakeService();
   const clock = fakeClock();
   const profile = testProfile({ harness: "opencode", client_id: "hepg-opencode", status_file: statusFile });
   const client = createGateway(profile, {
+    ...environment,
     fetch: fake.fetch,
     now: clock.now,
     sleep: clock.sleep,
@@ -245,6 +251,40 @@ test("the device method signs in and refreshes with rotation", async () => {
 
   assert.equal(refreshed.refresh, "rt-secret-2");
   assert.equal(refreshed.methodID, "device");
+  stop();
+});
+
+test("the method signs in through the browser: OpenCode opens url, the loopback callback finishes it", async () => {
+  const host = new Host();
+  const { fake, stop } = await start(host, undefined, undefined, desktop);
+  const [method] = host.methods;
+
+  assert.ok("authorize" in method);
+
+  const authorization = await method.authorize({});
+
+  assert.ok(authorization.mode === "auto");
+  assert.ok(authorization.url.startsWith(`${issuer}/oauth/authorize?`));
+  assert.equal(new URL(authorization.url).searchParams.get("client_id"), "hepg-opencode");
+  assert.equal(authorization.instructions, "Sign in to hepos Gateway (QA) in the browser window that opens");
+
+  const landed = await fetch(fake.approve(authorization.url));
+  const credential = await authorization.callback;
+
+  assert.equal(landed.status, 200);
+  assert.equal(credential.methodID, "device");
+  assert.equal(credential.refresh, "rt-secret-1");
+  assert.equal(fake.calls.filter((call) => call.url.pathname === "/oauth/device_authorization").length, 0);
+
+  // A new /connect ends the previous attempt's callback.
+  const first = await method.authorize({});
+  const second = await method.authorize({});
+
+  assert.ok(first.mode === "auto" && second.mode === "auto");
+  await assert.rejects(first.callback, /cancelled/);
+  await assert.rejects(fetch(new URL(first.url).searchParams.get("redirect_uri") ?? ""));
+  await fetch(fake.approve(second.url));
+  assert.equal((await second.callback).refresh, "rt-secret-2");
   stop();
 });
 
@@ -431,6 +471,7 @@ test("logging out revokes the removed account's newest refresh token", async () 
 
   const clock = fakeClock();
   const client = createGateway(testProfile({ harness: "opencode", client_id: "hepg-opencode" }), {
+    ...headless,
     fetch: fake.fetch,
     now: clock.now,
     sleep: clock.sleep,

@@ -4,10 +4,16 @@
 // Node or Bun built-ins and fetch only. It contacts only the issuer and the
 // gateway origins named in profile.json, never follows redirects, and never
 // puts a token in an error, a log or the status file.
+//
+// Sign-in is a browser sign-in (authorization code with PKCE S256, RFC 7636,
+// redirected to a loopback callback on an ephemeral port, RFC 8252) wherever
+// a browser can reach that callback, and the device grant (RFC 8628)
+// elsewhere: over SSH, without a display, or with HEPOS_GATEWAY_DEVICE_LOGIN=1.
 
-import { randomBytes } from "node:crypto";
+import { createHash, randomBytes } from "node:crypto";
 import { readFileSync } from "node:fs";
 import { lstat, mkdir, open, readFile, rename, rm } from "node:fs/promises";
+import { createServer, type IncomingMessage, type Server, type ServerResponse } from "node:http";
 import { hostname } from "node:os";
 import { dirname, isAbsolute, join } from "node:path";
 import { setTimeout as delay } from "node:timers/promises";
@@ -46,6 +52,28 @@ export interface DeviceLogin {
   readonly intervalSeconds: number;
   /** Polls the token endpoint until the person approves, denies or the code expires. */
   complete(signal?: AbortSignal): Promise<Tokens>;
+}
+
+/**
+ * A started browser sign-in: the person opens `url`, signs in and approves,
+ * and the issuer redirects the browser to `redirectUri`, a callback this
+ * module serves on 127.0.0.1 until the sign-in ends.
+ */
+export interface BrowserLogin {
+  /** The authorization URL to open in the browser. */
+  readonly url: string;
+  /** The loopback callback, `http://127.0.0.1:<port>/callback`. */
+  readonly redirectUri: string;
+  /**
+   * Waits for the callback (or a pasted redirect URL, see submit), redeems
+   * the code and closes the callback. Cancelling stops the whole sign-in.
+   */
+  complete(signal?: AbortSignal): Promise<Tokens>;
+  /**
+   * Takes the redirect URL the browser landed on, pasted by the person when
+   * the browser cannot reach the callback; it must carry this sign-in's state.
+   */
+  submit(redirectUrl: string): void;
 }
 
 /** One harness model: a slug or a row in no slug (owner decision D6). */
@@ -100,6 +128,11 @@ export interface GatewayOptions {
   readonly now?: () => number;
   readonly sleep?: (ms: number, signal?: AbortSignal) => Promise<void>;
   readonly hostname?: () => string;
+  /** The environment and platform browserSignIn reads (default: this process's). */
+  readonly env?: Readonly<Record<string, string | undefined>>;
+  readonly platform?: string;
+  /** How long a browser sign-in waits for its callback (default five minutes). */
+  readonly browserTimeoutMs?: number;
 }
 
 export interface Gateway {
@@ -110,6 +143,9 @@ export interface Gateway {
   readonly anthropicBaseUrl: string;
   /** Headers every gateway request carries. */
   readonly headers: Readonly<Record<string, string>>;
+  /** Whether to sign in through the browser rather than the device grant (see browserSignIn). */
+  browserSignIn(): boolean;
+  startBrowserLogin(signal?: AbortSignal): Promise<BrowserLogin>;
   startDeviceLogin(signal?: AbortSignal): Promise<DeviceLogin>;
   refresh(refreshToken: string, signal?: AbortSignal): Promise<Tokens>;
   revoke(refreshToken: string, signal?: AbortSignal): Promise<void>;
@@ -125,6 +161,8 @@ export interface Gateway {
 }
 
 const deviceGrant = "urn:ietf:params:oauth:grant-type:device_code";
+const callbackPath = "/callback";
+const browserTimeoutMs = 300_000;
 const scope = "openid profile email";
 const resource = "hepg-data";
 const requestTimeoutMs = 15_000;
@@ -403,11 +441,8 @@ export function harnessView(data: readonly unknown[]): { models: GatewayModel[];
   return { models, skipped };
 }
 
-interface Discovery {
-  readonly device: URL;
-  readonly token: URL;
-  readonly revocation?: URL;
-}
+/** The issuer's discovery document; each flow checks only the endpoints it uses. */
+type Discovery = Readonly<Record<string, unknown>>;
 
 interface Reply {
   readonly status: number;
@@ -490,33 +525,7 @@ export function createGateway(profile: Profile, options: GatewayOptions = {}): G
         throw new GatewayError("http", `hepos Gateway: issuer discovery at ${profile.issuer} failed (HTTP ${reply.status})`);
       }
 
-      const endpoint = (key: string) => {
-        const value = body[key];
-        if (value === undefined) return undefined;
-
-        let url: URL;
-
-        try {
-          url = new URL(String(value));
-        } catch {
-          throw new GatewayError("protocol", `hepos Gateway: the issuer's ${key} is invalid`);
-        }
-
-        // Endpoints must stay on the issuer's origin.
-        if (url.origin !== profile.issuer || !allowedScheme(url)) {
-          throw new GatewayError("protocol", `hepos Gateway: the issuer's ${key} is not on ${profile.issuer}; refusing it`);
-        }
-
-        return url;
-      };
-      const device = endpoint("device_authorization_endpoint");
-      const token = endpoint("token_endpoint");
-
-      if (device === undefined || token === undefined) {
-        throw new GatewayError("protocol", `hepos Gateway: the issuer at ${profile.issuer} advertises no device sign-in`);
-      }
-
-      return { device, token, revocation: endpoint("revocation_endpoint") };
+      return body;
     })();
 
     // A failed discovery is retried on the next call.
@@ -534,7 +543,54 @@ export function createGateway(profile: Profile, options: GatewayOptions = {}): G
     return Promise.race([discovered, promise]).finally(() => signal.removeEventListener("abort", abort));
   }
 
-  async function issue(reply: Reply, previousRefresh?: string): Promise<Tokens> {
+  // endpoint is the discovered endpoint key, checked only by the flow that
+  // uses it (a bad one breaks only that flow): on the issuer's origin, https
+  // or loopback http. missing names what an issuer without it lacks.
+  // A required endpoint that is missing or refused evicts the cached
+  // discovery document, so the next attempt asks the issuer again.
+  async function endpoint(key: string, missing: string, signal?: AbortSignal): Promise<URL> {
+    const document = discover(signal);
+    const value = (await document)[key];
+    const refuse = (message: string) => {
+      discovered = undefined;
+
+      return new GatewayError("protocol", `hepos Gateway: ${message}`);
+    };
+
+    if (value === undefined) throw refuse(missing);
+
+    let url: URL;
+
+    try {
+      url = new URL(String(value));
+    } catch {
+      throw refuse(`the issuer's ${key} is invalid`);
+    }
+
+    if (url.origin !== profile.issuer || !allowedScheme(url)) {
+      throw refuse(`the issuer's ${key} is not on ${profile.issuer}; refusing it`);
+    }
+
+    return url;
+  }
+
+  // revokeRefresh signs refreshToken out at the issuer (RFC 7009); record
+  // tells hep status, unless the sign-in was never the harness's.
+  async function revokeRefresh(refreshToken: string, signal?: AbortSignal, record = true): Promise<void> {
+    const revocation = await endpoint("revocation_endpoint", "the issuer advertises no revocation endpoint", signal);
+    const reply = await post(revocation, { token: refreshToken, token_type_hint: "refresh_token" }, signal);
+
+    if (reply.status !== 200) throw oauthFailure(reply, "sign-out");
+
+    if (record) await status.signedOut();
+  }
+
+  const tokenEndpoint = (signal?: AbortSignal) =>
+    endpoint("token_endpoint", `the issuer at ${profile.issuer} advertises no token endpoint`, signal);
+
+  // issue reads a token answer; record tells hep status who signed in,
+  // except for a browser sign-in until the caller takes it (published).
+  async function issue(reply: Reply, previousRefresh?: string, record = true): Promise<Tokens> {
     const body = isRecord(reply.body) ? reply.body : {};
     const access = body.access_token;
     const refresh = body.refresh_token ?? previousRefresh;
@@ -562,10 +618,15 @@ export function createGateway(profile: Profile, options: GatewayOptions = {}): G
     const expires = issuedAt + lifetimeMs;
 
     // Not awaited: a hung status path must never stall sign-in.
-    void status.signedIn(claims, expires);
+    if (record) void status.signedIn(claims, expires);
 
     return { access, refresh, expires };
   }
+
+  // published tells hep status about tokens a browser sign-in delivers.
+  const published = (tokens: Tokens) => {
+    void status.signedIn(decodeClaims(tokens.access), tokens.expires);
+  };
 
   function oauthFailure(reply: Reply, action: string): GatewayError {
     const code = isRecord(reply.body) ? reply.body.error : undefined;
@@ -580,10 +641,112 @@ export function createGateway(profile: Profile, options: GatewayOptions = {}): G
     anthropicBaseUrl: profile.gateway,
     headers: { "X-Harness-ID": profile.harness },
 
+    browserSignIn: () => browserSignIn(options.env ?? process.env, options.platform ?? process.platform),
+
+    async startBrowserLogin(signal) {
+      const authorization = await endpoint(
+        "authorization_endpoint",
+        `the issuer at ${profile.issuer} advertises no browser sign-in`,
+        signal,
+      );
+      const token = await tokenEndpoint(signal);
+      const verifier = randomBytes(32).toString("base64url");
+      const state = randomBytes(32).toString("base64url");
+      const lifetime = AbortSignal.timeout(options.browserTimeoutMs ?? browserTimeoutMs);
+      const stopped = signal ? AbortSignal.any([signal, lifetime]) : lifetime;
+      const callback = await listenLoopback(profile.name, stopped);
+      const redirectUri = `http://127.0.0.1:${callback.port}${callbackPath}`;
+      const url = new URL(authorization);
+
+      for (const [name, value] of Object.entries({
+        response_type: "code",
+        client_id: profile.client_id,
+        redirect_uri: redirectUri,
+        scope,
+        state,
+        code_challenge: createHash("sha256").update(verifier).digest("base64url"),
+        code_challenge_method: "S256",
+        resource,
+        hep_device_name: deviceName(host()),
+      })) {
+        url.searchParams.set(name, value);
+      }
+
+      // redeem exchanges the one callback that carried this sign-in's state.
+      const redeem = async (query: URLSearchParams): Promise<Tokens> => {
+        const error = query.get("error");
+
+        if (error !== null) {
+          if (error === "access_denied") throw new GatewayError("denied", "hepos Gateway: sign-in was denied");
+
+          const named = oauthErrorCode.test(error) ? `: ${error}` : "";
+
+          throw new GatewayError("http", `hepos Gateway: browser sign-in failed${named}`);
+        }
+
+        const code = query.get("code");
+        if (code === null || code === "") {
+          throw new GatewayError("protocol", "hepos Gateway: the browser sign-in returned no code");
+        }
+
+        // Once started, the exchange runs to its own timeout: cut short, the
+        // issuer could still mint a sign-in nobody holds. One the caller no
+        // longer waits for is revoked (discard).
+        const reply = await post(
+          token,
+          { grant_type: "authorization_code", code, redirect_uri: redirectUri, code_verifier: verifier, resource },
+        );
+
+        if (reply.status !== 200) throw oauthFailure(reply, "browser sign-in");
+
+        // Unrecorded until delivered: one nobody takes never was the harness's.
+        return issue(reply, undefined, false);
+      };
+
+      // discard revokes tokens the caller stopped waiting for, telling hep
+      // status nothing (the harness may hold an earlier, valid sign-in); at
+      // worst the sign-in ends on its own after its idle limit.
+      const discard = async (tokens: Tokens) => {
+        await revokeRefresh(tokens.refresh, undefined, false).catch(() => undefined);
+      };
+
+      const result = callback.wait(state, redeem, discard);
+
+      // Only tokens delivered to the caller reach hep status; complete
+      // observes failures, this only keeps an unawaited one quiet.
+      result.then(published, () => undefined);
+
+      return {
+        url: url.href,
+        redirectUri,
+        submit: (redirectUrl) => callback.submit(redirectUrl, redirectUri),
+        async complete(completeSignal) {
+          if (completeSignal === undefined) return result;
+
+          const { promise, reject } = Promise.withResolvers<never>();
+          const abort = () => {
+            callback.cancel();
+            reject(cancelled());
+          };
+
+          if (completeSignal.aborted) abort();
+
+          completeSignal.addEventListener("abort", abort, { once: true });
+
+          return Promise.race([result, promise]).finally(() => completeSignal.removeEventListener("abort", abort));
+        },
+      };
+    },
+
     async startDeviceLogin(signal) {
-      const endpoints = await discover(signal);
+      const device = await endpoint(
+        "device_authorization_endpoint",
+        `the issuer at ${profile.issuer} advertises no device sign-in`,
+        signal,
+      );
+      const token = await tokenEndpoint(signal);
       const reply = await post(
-        endpoints.device,
+        device,
         { scope, resource, hep_device_name: deviceName(host()) },
         signal,
       );
@@ -645,7 +808,7 @@ export function createGateway(profile: Profile, options: GatewayOptions = {}): G
 
             try {
               poll = await post(
-                endpoints.token,
+                token,
                 { grant_type: deviceGrant, device_code: deviceCode },
                 pollSignal ? AbortSignal.any([pollSignal, lifetime]) : lifetime,
               );
@@ -678,9 +841,8 @@ export function createGateway(profile: Profile, options: GatewayOptions = {}): G
     },
 
     async refresh(refreshToken, signal) {
-      const endpoints = await discover(signal);
       const reply = await post(
-        endpoints.token,
+        await tokenEndpoint(signal),
         { grant_type: "refresh_token", refresh_token: refreshToken, resource },
         signal,
       );
@@ -696,23 +858,7 @@ export function createGateway(profile: Profile, options: GatewayOptions = {}): G
       throw oauthFailure(reply, "token refresh");
     },
 
-    async revoke(refreshToken, signal) {
-      const endpoints = await discover(signal);
-
-      if (endpoints.revocation === undefined) {
-        throw new GatewayError("protocol", "hepos Gateway: the issuer advertises no revocation endpoint");
-      }
-
-      const reply = await post(
-        endpoints.revocation,
-        { token: refreshToken, token_type_hint: "refresh_token" },
-        signal,
-      );
-
-      if (reply.status !== 200) throw oauthFailure(reply, "sign-out");
-
-      await status.signedOut();
-    },
+    revoke: revokeRefresh,
 
     signedOut: () => status.signedOut(),
 
@@ -774,6 +920,275 @@ export function createGateway(profile: Profile, options: GatewayOptions = {}): G
   };
 }
 
+/** How a harness lets the person finish a browser sign-in by hand. */
+export interface BrowserFinish {
+  readonly signal?: AbortSignal;
+  /**
+   * Asks for the address the browser landed on, for a browser that cannot
+   * reach the callback (another machine's); stops asking when its signal fires.
+   */
+  readonly manual?: (signal: AbortSignal) => Promise<string>;
+  /** Tells the person why a pasted address was not taken. */
+  readonly report?: (message: string) => void;
+}
+
+/**
+ * Runs a started browser sign-in to its end: the callback, or an address
+ * the person pastes (asked for again when it is not this sign-in's).
+ */
+export async function finishBrowserLogin(login: BrowserLogin, finish: BrowserFinish = {}): Promise<Tokens> {
+  const done = new AbortController();
+  const ask = finish.manual;
+
+  if (ask !== undefined) {
+    const stop = finish.signal ? AbortSignal.any([done.signal, finish.signal]) : done.signal;
+
+    void (async () => {
+      while (!stop.aborted) {
+        let pasted: string;
+
+        try {
+          pasted = await ask(stop);
+        } catch {
+          return;
+        }
+
+        if (stop.aborted) return;
+
+        try {
+          login.submit(pasted);
+
+          return;
+        } catch (error) {
+          finish.report?.(error instanceof GatewayError ? error.message : "hepos Gateway: that address was not taken");
+        }
+      }
+    })();
+  }
+
+  try {
+    return await login.complete(finish.signal);
+  } finally {
+    done.abort();
+  }
+}
+
+/**
+ * Whether a browser on this machine can reach a loopback callback: not over
+ * SSH (the browser would be another machine's), not on Linux or BSD without
+ * a display (WSL opens the Windows browser, which reaches WSL's loopback),
+ * and not when HEPOS_GATEWAY_DEVICE_LOGIN=1 asks for the device grant.
+ */
+export function browserSignIn(env: Readonly<Record<string, string | undefined>>, platform: string): boolean {
+  const set = (name: string) => (env[name] ?? "") !== "";
+
+  if (env.HEPOS_GATEWAY_DEVICE_LOGIN === "1") return false;
+  if (set("SSH_CONNECTION") || set("SSH_CLIENT") || set("SSH_TTY")) return false;
+  if (platform === "darwin" || platform === "win32") return true;
+
+  return set("DISPLAY") || set("WAYLAND_DISPLAY") || set("WSL_DISTRO_NAME");
+}
+
+/** The loopback callback of one browser sign-in. */
+interface LoopbackCallback {
+  readonly port: number;
+  /**
+   * Resolves with redeem's result for the first callback (or pasted URL)
+   * carrying state, then closes; rejects when the sign-in is stopped. Tokens
+   * redeemed after the caller stopped waiting go to discard instead.
+   */
+  wait(
+    state: string,
+    redeem: (query: URLSearchParams) => Promise<Tokens>,
+    discard: (tokens: Tokens) => Promise<void>,
+  ): Promise<Tokens>;
+  submit(redirectUrl: string, redirectUri: string): void;
+  cancel(): void;
+}
+
+// listenLoopback serves GET /callback on 127.0.0.1 at a port the system
+// picks. It answers only requests whose Host is that address and port (no DNS
+// rebinding), takes exactly one callback with the sign-in's state, answers
+// the browser once the code is redeemed (or refused), and closes when the
+// sign-in ends or stopped fires (cancellation or the five-minute limit). A
+// redemption already running when the caller stops is let finish, its
+// tokens discarded and the browser told the sign-in did not complete.
+async function listenLoopback(name: string, stopped: AbortSignal): Promise<LoopbackCallback> {
+  if (stopped.aborted) throw cancelled();
+
+  const server: Server = createServer();
+  const { promise: listening, resolve: ready, reject: failed } = Promise.withResolvers<void>();
+
+  server.once("error", failed);
+  server.listen({ host: "127.0.0.1", port: 0, exclusive: true }, () => ready());
+
+  try {
+    await listening;
+  } catch {
+    throw new GatewayError("network", "hepos Gateway: could not listen on 127.0.0.1 for the browser sign-in");
+  }
+
+  // Stopped while binding: the abort listener below would never hear it.
+  if (stopped.aborted) {
+    server.close();
+    throw stoppedError(stopped);
+  }
+
+  const address = server.address();
+  const port = typeof address === "object" && address !== null ? address.port : 0;
+  const { promise: result, resolve, reject } = Promise.withResolvers<Tokens>();
+  let expected: string | undefined;
+  let redeem: ((query: URLSearchParams) => Promise<Tokens>) | undefined;
+  let discard: ((tokens: Tokens) => Promise<void>) | undefined;
+  let taken = false;
+  let closed = false;
+  // abandoned: the caller stopped waiting (cancelled, timed out).
+  let abandoned = false;
+
+  // close stops listening. The connection answering the callback ends once
+  // its page is sent (Connection: close); force also drops connections still
+  // open, when the sign-in is stopped before a callback was taken.
+  const close = (force = false) => {
+    if (!closed) {
+      closed = true;
+      server.close();
+    }
+
+    if (force) server.closeAllConnections();
+    else server.closeIdleConnections();
+  };
+
+  // abandon ends the caller's wait with error. A callback already taken
+  // keeps its connection: its redemption finishes and answers it.
+  const abandon = (error: GatewayError) => {
+    abandoned = true;
+    stopped.removeEventListener("abort", stop);
+    close(!taken);
+    reject(error);
+  };
+
+  const stop = () => abandon(stoppedError(stopped));
+
+  stopped.addEventListener("abort", stop, { once: true });
+
+  // take redeems the one accepted callback; answer, when set, tells the browser.
+  const take = (query: URLSearchParams, answer?: (ok: boolean, message: string) => void) => {
+    taken = true;
+
+    const run = redeem;
+    if (run === undefined) return;
+
+    void run(query)
+      .then(
+        async (tokens) => {
+          if (abandoned) {
+            // Nobody stores them: signed out at once, never shown as a success.
+            await discard?.(tokens);
+            answer?.(false, "Your terminal stopped waiting for this sign-in. Return to it and sign in again.");
+
+            return;
+          }
+
+          answer?.(true, `You are signed in to ${name}. You can close this window and return to your terminal.`);
+          resolve(tokens);
+        },
+        (error: unknown) => {
+          const failure =
+            error instanceof GatewayError ? error : new GatewayError("protocol", "hepos Gateway: browser sign-in failed");
+
+          answer?.(false, `${failure.message}. Return to your terminal and sign in again.`);
+          reject(failure);
+        },
+      )
+      .finally(() => {
+        stopped.removeEventListener("abort", stop);
+        close();
+      });
+  };
+
+  server.on("request", (request: IncomingMessage, response: ServerResponse) => {
+    const reply = (status: number, ok: boolean, message: string) => page(response, status, ok, name, message);
+
+    if (request.headers.host !== `127.0.0.1:${port}`) return reply(400, false, "This address does not serve the sign-in.");
+
+    let target: URL;
+
+    try {
+      target = new URL(request.url ?? "/", `http://127.0.0.1:${port}`);
+    } catch {
+      return reply(400, false, "This address does not serve the sign-in.");
+    }
+
+    if (request.method !== "GET" || target.pathname !== callbackPath) return reply(404, false, "Not found.");
+    if (taken || closed) return reply(410, false, "This sign-in has already finished.");
+
+    // Another state is not this sign-in's: refused, and the sign-in waits on.
+    if (expected === undefined || target.searchParams.get("state") !== expected) {
+      return reply(400, false, "This sign-in link is not the one your terminal started.");
+    }
+
+    take(target.searchParams, (ok, message) => reply(ok ? 200 : 400, ok, message));
+  });
+
+  return {
+    port,
+    wait(state, run, drop) {
+      expected = state;
+      redeem = run;
+      discard = drop;
+
+      return result;
+    },
+    submit(redirectUrl, redirectUri) {
+      let target: URL;
+
+      try {
+        target = new URL(redirectUrl.trim());
+      } catch {
+        throw new GatewayError("protocol", "hepos Gateway: paste the whole address the browser landed on");
+      }
+
+      if (`${target.origin}${target.pathname}` !== redirectUri) {
+        throw new GatewayError("protocol", "hepos Gateway: that address is not this sign-in's callback");
+      }
+
+      if (taken || closed) throw new GatewayError("protocol", "hepos Gateway: this sign-in has already finished");
+      if (target.searchParams.get("state") !== expected) {
+        throw new GatewayError("protocol", "hepos Gateway: that address is not from the sign-in your terminal started");
+      }
+
+      take(target.searchParams);
+    },
+    cancel: () => abandon(cancelled()),
+  };
+}
+
+// page answers the browser with a small self-contained page: no script, no
+// external resource, nothing cached, nothing sent onward.
+function page(response: ServerResponse, status: number, ok: boolean, name: string, message: string): void {
+  const escape = (text: string) =>
+    displayText(text).replace(/[&<>"']/g, (c) => `&#${c.charCodeAt(0)};`);
+  const title = ok ? `Signed in to ${name}` : `${name}: sign-in not completed`;
+  const body =
+    `<!doctype html><html lang="en"><head><meta charset="utf-8"><title>${escape(title)}</title>` +
+    `<meta name="viewport" content="width=device-width,initial-scale=1"><style>` +
+    `body{font-family:system-ui,sans-serif;margin:0;min-height:100vh;display:grid;place-items:center;` +
+    `background:#0b0d10;color:#e8eaed}main{max-width:32rem;padding:2rem;text-align:center}` +
+    `h1{font-size:1.4rem;margin:0 0 .75rem}p{color:#b6bcc6;line-height:1.5;margin:0}</style></head>` +
+    `<body><main><h1>${escape(title)}</h1><p>${escape(message)}</p></main></body></html>`;
+
+  response.writeHead(status, {
+    "Content-Type": "text/html; charset=utf-8",
+    "Cache-Control": "no-store",
+    "Content-Security-Policy": "default-src 'none'; style-src 'unsafe-inline'; base-uri 'none'; form-action 'none'",
+    "Referrer-Policy": "no-referrer",
+    "X-Content-Type-Options": "nosniff",
+    "X-Frame-Options": "DENY",
+    Connection: "close",
+  });
+  response.end(body);
+}
+
 // verificationURL accepts a verification URI on the issuer's origin only.
 function verificationURL(value: unknown, issuer: string): string | undefined {
   if (typeof value !== "string") return undefined;
@@ -820,6 +1235,15 @@ function cancelled(): GatewayError {
 
 function expired(): GatewayError {
   return new GatewayError("expired", "hepos Gateway: the sign-in code expired; sign in again");
+}
+
+// stoppedError is why a browser sign-in's signal stopped it: its time limit or a cancellation.
+function stoppedError(stopped: AbortSignal): GatewayError {
+  return stopped.reason instanceof DOMException && stopped.reason.name === "TimeoutError" ? timedOut() : cancelled();
+}
+
+function timedOut(): GatewayError {
+  return new GatewayError("expired", "hepos Gateway: the browser sign-in was not finished in time; sign in again");
 }
 
 async function readLimited(response: Response, limit: number): Promise<string> {
