@@ -414,11 +414,20 @@ func TestRegistryUpgradeFailedProfileKeepsOld(t *testing.T) {
 	if commits["omp:default"] != newer || commits["omp:work"] != agentCommit {
 		t.Fatalf("receipts after a failed upgrade of work: %v", commits)
 	}
+
+	// The receipt kept at the earlier commit stays removable: its file is
+	// what hep recorded, whatever the lock's shared revision says.
+	delete(f.env, "FAKE_AGNTHUB_FAILS_PROFILE")
+
+	if _, stderr, code := f.run("", "uninstall", "registry", "--yes", "--omp-profile", "work"); code != 0 ||
+		f.exists(".omp/profiles/work/agent/agents/reviewer.md") || !f.exists(".omp/agent/agents/reviewer.md") {
+		t.Fatalf("uninstall of the kept receipt = %d, %q", code, stderr)
+	}
 }
 
 // TestRegistryCleanupBindsEachProfile: dependencies of agents in several omp
-// profiles are cleaned up once per profile binding (agnthub refuses an
-// ambiguous one).
+// profiles are cleaned up per profile binding, each run naming only what
+// agnthub's lock still has there (agnthub refuses a name it no longer has).
 func TestRegistryCleanupBindsEachProfile(t *testing.T) {
 	t.Parallel()
 
@@ -429,12 +438,42 @@ func TestRegistryCleanupBindsEachProfile(t *testing.T) {
 		"--harness", "omp", "--omp-profile", "default", "--omp-profile", "work")
 	f.mustRun("", "uninstall", "registry", "--yes")
 
-	runs := strings.Join(f.toolRuns(), "\n")
-	for _, profile := range []string{"default", "work"} {
-		if !strings.Contains(runs, "agnthub remove --clean-dependencies --harness omp --extra omp.profile="+profile+
-			" --global --yes -- fixture-greeter") {
-			t.Fatalf("no cleanup bound to %s:\n%s", profile, runs)
+	var cleanups []string
+
+	for _, run := range f.toolRuns() {
+		if strings.Contains(run, "--clean-dependencies") {
+			cleanups = append(cleanups, run)
 		}
+	}
+
+	if len(cleanups) != 1 || cleanups[0] != "agnthub remove --clean-dependencies --harness omp "+
+		"--extra omp.profile=default --global --yes -- fixture-greeter" {
+		t.Fatalf("cleanups %q", cleanups)
+	}
+}
+
+// TestRegistryRemovesOnlyTheRecordedFile: agnthub removes every file of an
+// agent in a binding, so hep refuses when the binding holds another one than
+// the file it recorded, and leaves both.
+func TestRegistryRemovesOnlyTheRecordedFile(t *testing.T) {
+	t.Parallel()
+
+	f, _ := newRegistryFixture(t)
+	f.withOMPProfiles()
+
+	f.mustRun(testKey, "install", "registry", "--auth", "key", "--key-stdin", "--yes", "--agent", "reviewer",
+		"--harness", "omp", "--omp-profile", "work")
+
+	other := ".omp/profiles/work/agent/agents/reviewer-copy.md"
+	f.write(other, "someone else's\n")
+
+	lockFile := ".config/agnthub/global-lock.json"
+	f.write(lockFile, strings.Replace(f.read(lockFile), `"artifacts":[`,
+		`"artifacts":[{"harness":"omp","path":"`+f.path(other)+`","digest":"sha256:x"},`, 1))
+
+	if _, stderr, code := f.run("", "uninstall", "registry", "--yes"); code != int(exit.Blocked) ||
+		!f.exists(other) || !f.exists(".omp/profiles/work/agent/agents/reviewer.md") {
+		t.Fatalf("uninstall with another file in the binding = %d, %q", code, stderr)
 	}
 }
 

@@ -202,6 +202,25 @@ func fakeAgnthub(home string, args []string) error {
 		}
 	case args[1] == "--clean-dependencies":
 		names := positional(args)
+		harnesses := flagValues(args, "--harness")
+		// As agnthub 0.11.0, a name it no longer has, or has outside the run's
+		// harness filter (and binding), is an error.
+		inBinding := func(a registry.LockedAgent) bool {
+			return slices.ContainsFunc(a.Artifacts, func(f registry.LockedArtifact) bool {
+				return len(harnesses) == 0 || slices.Contains(harnesses, f.Harness) &&
+					filepath.Dir(f.Path) == filepath.Dir(artifact(f.Harness, a.Agent))
+			})
+		}
+
+		for _, name := range names {
+			agent := slices.IndexFunc(lock.Agents, func(a registry.LockedAgent) bool { return a.Key() == name })
+			skill := slices.ContainsFunc(lock.Skills, func(s registry.LockedSkill) bool { return s.Skill == name })
+
+			if agent >= 0 && !inBinding(lock.Agents[agent]) || agent < 0 && !skill {
+				return fmt.Errorf("dependency %q is not installed in the selected bindings", name)
+			}
+		}
+
 		required := slices.ContainsFunc(lock.Agents, func(a registry.LockedAgent) bool { return a.Agent == "greeter" })
 
 		lock.Skills = slices.DeleteFunc(lock.Skills, func(s registry.LockedSkill) bool {
@@ -218,10 +237,13 @@ func fakeAgnthub(home string, args []string) error {
 			return fmt.Errorf("agent %q is not installed", key)
 		}
 
+		// As agnthub, every file of the agent in the binding goes: the
+		// harness's directory (an omp profile's agents directory).
 		harnesses := flagValues(args, "--harness")
 		lock.Agents[i].Artifacts = slices.DeleteFunc(lock.Agents[i].Artifacts, func(a registry.LockedArtifact) bool {
 			return (len(harnesses) == 0 || slices.Contains(harnesses, a.Harness) &&
-				a.Path == artifact(a.Harness, lock.Agents[i].Agent)) && os.Remove(a.Path) == nil
+				filepath.Dir(a.Path) == filepath.Dir(artifact(a.Harness, lock.Agents[i].Agent))) &&
+				os.Remove(a.Path) == nil
 		})
 
 		if len(lock.Agents[i].Artifacts) == 0 {
