@@ -7,6 +7,7 @@ import (
 	"strings"
 	"sync"
 	"testing"
+	"time"
 
 	"github.com/hepdevorg/hep-cli/internal/mcpbridge"
 )
@@ -86,10 +87,20 @@ func TestRenewalWithASubscriptionInFlightEndsServe(t *testing.T) {
 	r.send(initialized)
 	r.send(`{"jsonrpc":"2.0","id":2,"method":"resources/subscribe","params":{"uri":"file:///a"}}`)
 
-	// The subscription is held on the old session.
-	for req := range f.requests {
-		if req.rpc == "resources/subscribe" {
-			break
+	// The subscription is held on the old session, and the standalone stream (which the
+	// fake refuses, so it is not tried again) asked for its credential before the
+	// renewal: one asking after it would end Serve itself, before the ping is read.
+	timeout := time.NewTimer(waitLimit)
+	defer timeout.Stop()
+
+	for subscribed, listened := false, false; !subscribed || !listened; {
+		select {
+		case req := <-f.requests:
+			subscribed = subscribed || req.rpc == "resources/subscribe"
+			listened = listened || req.method == http.MethodGet
+		case <-timeout.C:
+			t.Fatalf("no request from the bridge within %s: resources/subscribe seen %v, standalone GET seen %v",
+				waitLimit, subscribed, listened)
 		}
 	}
 
