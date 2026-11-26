@@ -300,8 +300,11 @@ before running the install again.
 
 `hep uninstall registry` removes an agent with `agnthub remove … -- <key>` (its source and name),
 while agnthub's lock still has it at the commit hep installed and each file has the digest hep
-recorded. It removes a skill itself, never through `skills remove`, while the skills CLI's lock
-has it at a commit hep recorded for it: Claude Code's link to the
+recorded. agnthub removes every file of the agent its run selects: for an omp profile, each one
+its ownership records (`$XDG_STATE_HOME/agnthub/installations.json`) bind to that profile, under
+any omp root; hep refuses while that is more than the file it recorded. It removes a skill
+itself, never through `skills remove`, while the skills CLI's lock has it at a commit hep
+recorded for it: Claude Code's link to the
 copy (or a copy with the tree hash hep recorded, or, from a run that stopped before hep verified
 it, what the run shows it placed: the lock names it at that run's commit and it links to the copy,
 has the tree its receipt records, or, when the run began with none, the lock entry is the run's
@@ -310,7 +313,9 @@ none of hep's harnesses uses it, while it has the tree hash hep recorded (from a
 the run shows it placed), the skills CLI's lock has it from the Registry at that commit, and
 Claude Code does not link to it; its receipt stays until its lock entry is gone. It then runs
 `agnthub remove --clean-dependencies -- <names>` for the outstanding dependency
-receipts (agnthub keeps the ones it reused, another agent requires or you changed). Whatever was
+receipts, once per omp profile binding when there are several, each run naming only the ones
+agnthub has in its harnesses and binding (agnthub keeps the ones it reused, another agent requires
+or you changed). Whatever was
 not removed keeps its receipt and is reported (exit 6); once nothing is left, hep restores
 agnthub's configuration. A skill hep installed for Claude Code alone has no shared copy; hep
 removes its lock entry with Claude Code's copy. A skill agnthub installed as a dependency keeps

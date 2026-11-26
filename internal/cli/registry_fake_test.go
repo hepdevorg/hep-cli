@@ -123,6 +123,80 @@ type fakeAgnthubLock struct {
 	Version int                    `json:"version"`
 }
 
+// fakeOwnership is agnthub's ownership records,
+// <state home>/agnthub/installations.json.
+type fakeOwnership struct {
+	Records []registry.AgnthubRecord `json:"records"`
+	Version int                      `json:"version"`
+}
+
+func fakeOwnershipPath(home string) string {
+	state := fakeEnv("XDG_STATE_HOME")
+	if !filepath.IsAbs(state) {
+		state = filepath.Join(home, ".local", "state")
+	}
+
+	return filepath.Join(state, "agnthub", "installations.json")
+}
+
+// fakeBinding is one agnthub run's harness filter (--harness; none: every
+// harness) and the omp profile --extra binds.
+type fakeBinding struct {
+	profile   string
+	harnesses []string
+}
+
+// settings are what agnthub records of the binding for harness.
+func (b fakeBinding) settings(harness string) map[string]string {
+	if harness == "omp" && b.profile != "" {
+		return map[string]string{"profile": b.profile}
+	}
+
+	return nil
+}
+
+func (b fakeBinding) filters(harness string) bool {
+	return len(b.harnesses) == 0 || slices.Contains(b.harnesses, harness)
+}
+
+// record matches the binding's records of the file at path for harness
+// (skill: a skill's directory): with explicit settings only theirs.
+func (b fakeBinding) record(harness, path, skill string) func(registry.AgnthubRecord) bool {
+	settings := b.settings(harness)
+
+	return func(r registry.AgnthubRecord) bool {
+		return r.Path == path && r.Harness == harness && r.Skill == skill &&
+			(settings == nil || r.Settings["profile"] == settings["profile"])
+	}
+}
+
+// selects is agnthub 0.11.0's selection of a locked file: in the harness
+// filter and, with explicit settings, recorded with them, wherever it is.
+func (b fakeBinding) selects(owned *fakeOwnership, harness, path, skill string) bool {
+	return b.filters(harness) && (b.settings(harness) == nil ||
+		slices.ContainsFunc(owned.Records, b.record(harness, path, skill)))
+}
+
+// unbind drops the binding's records of the file and reports whether it
+// has no other binding left, so agnthub deletes it.
+func (b fakeBinding) unbind(owned *fakeOwnership, harness, path, skill string) bool {
+	owned.Records = slices.DeleteFunc(owned.Records, b.record(harness, path, skill))
+
+	return !slices.ContainsFunc(owned.Records, fakeBinding{}.record(harness, path, skill))
+}
+
+// own records the binding's file, replacing its earlier record.
+func (b fakeBinding) own(owned *fakeOwnership, harness, path, skill string) {
+	settings := b.settings(harness)
+	owned.Records = slices.DeleteFunc(owned.Records, func(r registry.AgnthubRecord) bool {
+		return r.Path == path && r.Harness == harness && r.Skill == skill &&
+			r.Settings["profile"] == settings["profile"]
+	})
+	owned.Records = append(owned.Records, registry.AgnthubRecord{
+		Path: path, Harness: harness, Skill: skill, Settings: settings,
+	})
+}
+
 func readFakeJSON(path string, into any) error {
 	body, err := os.ReadFile(path) //nolint:gosec // G304: the test home.
 	if os.IsNotExist(err) {
@@ -160,9 +234,10 @@ func writeFakeFile(path, body string) error {
 // fakeAgnthub plans (--diff --json, refusing files it did not write) and
 // installs an agent's file per harness and, for greeter, its skill
 // fixture-greeter (as agnthub does through the skill installer, which needs
-// a complete skillInstaller); it removes agents by key and cleans up
-// dependencies nothing requires. FAKE_AGNTHUB_PLACES_NOTHING makes add a
-// no-op, FAKE_AGNTHUB_FAILS makes it fail after writing, and
+// a complete skillInstaller), recording each binding as agnthub's ownership
+// records do; it removes agents by key and cleans up dependencies nothing
+// requires, in what its binding selects. FAKE_AGNTHUB_PLACES_NOTHING makes
+// add a no-op, FAKE_AGNTHUB_FAILS makes it fail after writing, and
 // FAKE_AGNTHUB_FOREIGN makes it also install a dependency from a local
 // directory. FAKE_AGNTHUB_RUNS_INSTALLER makes add also run the configured
 // skill installer for greeter's skill, with the source its plan named, or,
@@ -176,13 +251,24 @@ func fakeAgnthub(home string, args []string) error {
 		return err
 	}
 
+	owned := fakeOwnership{Version: 1}
+	if err := readFakeJSON(fakeOwnershipPath(home), &owned); err != nil {
+		return err
+	}
+
+	binding := fakeBinding{harnesses: flagValues(args, "--harness")}
+
 	// omp's file is in the profile --extra omp.profile binds (agnthub's
 	// default profile without one).
 	ompAgent := filepath.Join(home, ".omp", "agent")
 
 	for _, extra := range flagValues(args, "--extra") {
-		if profile, ok := strings.CutPrefix(extra, "omp.profile="); ok && profile != "default" {
-			ompAgent = filepath.Join(home, ".omp", "profiles", profile, "agent")
+		if profile, ok := strings.CutPrefix(extra, "omp.profile="); ok {
+			binding.profile = profile
+
+			if profile != "default" {
+				ompAgent = filepath.Join(home, ".omp", "profiles", profile, "agent")
+			}
 		}
 	}
 
@@ -193,65 +279,119 @@ func fakeAgnthub(home string, args []string) error {
 		}[harness]
 	}
 
+	var err error
+
 	switch {
 	case args[0] == "add" && slices.Contains(args, "--diff"):
 		return fakeAgnthubPlan(home, config, args, lock, artifact)
 	case args[0] == "add":
-		if err := fakeAgnthubAdd(home, config, args, &lock, artifact); err != nil {
-			return err
-		}
+		err = fakeAgnthubAdd(home, config, args, &lock, &owned, binding, artifact)
 	case args[1] == "--clean-dependencies":
-		names := positional(args)
-		harnesses := flagValues(args, "--harness")
-		// As agnthub 0.11.0, a name it no longer has, or has outside the run's
-		// harness filter (and binding), is an error.
-		inBinding := func(a registry.LockedAgent) bool {
-			return slices.ContainsFunc(a.Artifacts, func(f registry.LockedArtifact) bool {
-				return len(harnesses) == 0 || slices.Contains(harnesses, f.Harness) &&
-					filepath.Dir(f.Path) == filepath.Dir(artifact(f.Harness, a.Agent))
-			})
-		}
-
-		for _, name := range names {
-			agent := slices.IndexFunc(lock.Agents, func(a registry.LockedAgent) bool { return a.Key() == name })
-			skill := slices.ContainsFunc(lock.Skills, func(s registry.LockedSkill) bool { return s.Skill == name })
-
-			if agent >= 0 && !inBinding(lock.Agents[agent]) || agent < 0 && !skill {
-				return fmt.Errorf("dependency %q is not installed in the selected bindings", name)
-			}
-		}
-
-		required := slices.ContainsFunc(lock.Agents, func(a registry.LockedAgent) bool { return a.Agent == "greeter" })
-
-		lock.Skills = slices.DeleteFunc(lock.Skills, func(s registry.LockedSkill) bool {
-			return slices.Contains(names, s.Skill) && !required && os.RemoveAll(s.Path) == nil
-		})
-		lock.Agents = slices.DeleteFunc(lock.Agents, func(a registry.LockedAgent) bool {
-			return slices.Contains(names, a.Key())
-		})
+		err = fakeAgnthubClean(&lock, &owned, binding, positional(args))
 	default:
-		key := positional(args)[0]
+		err = fakeAgnthubRemove(&lock, &owned, binding, positional(args)[0])
+	}
 
-		i := slices.IndexFunc(lock.Agents, func(a registry.LockedAgent) bool { return a.Key() == key })
-		if i < 0 {
-			return fmt.Errorf("agent %q is not installed", key)
-		}
+	if err != nil {
+		return err
+	}
 
-		// As agnthub, every file of the agent in the binding goes: the
-		// harness's directory (an omp profile's agents directory).
-		harnesses := flagValues(args, "--harness")
-		lock.Agents[i].Artifacts = slices.DeleteFunc(lock.Agents[i].Artifacts, func(a registry.LockedArtifact) bool {
-			return (len(harnesses) == 0 || slices.Contains(harnesses, a.Harness) &&
-				filepath.Dir(a.Path) == filepath.Dir(artifact(a.Harness, lock.Agents[i].Agent))) &&
-				os.Remove(a.Path) == nil
-		})
-
-		if len(lock.Agents[i].Artifacts) == 0 {
-			lock.Agents = slices.Delete(lock.Agents, i, i+1)
-		}
+	if err = writeFakeJSON(fakeOwnershipPath(home), owned); err != nil {
+		return err
 	}
 
 	return writeFakeJSON(lockPath, lock)
+}
+
+// fakeAgnthubRemove removes, as agnthub, every file of the agent with key
+// its binding selects (every one of the binding's records, wherever it
+// is): a key it does not have, or has outside the harness filter or the
+// explicit binding, is an error.
+func fakeAgnthubRemove(lock *fakeAgnthubLock, owned *fakeOwnership, binding fakeBinding, key string) error {
+	i := slices.IndexFunc(lock.Agents, func(a registry.LockedAgent) bool { return a.Key() == key })
+	if i < 0 {
+		return fmt.Errorf("agent %q is not installed", key)
+	}
+
+	agent := &lock.Agents[i]
+	if len(agent.Artifacts) > 0 && !slices.ContainsFunc(agent.Artifacts, func(a registry.LockedArtifact) bool {
+		return binding.selects(owned, a.Harness, a.Path, "")
+	}) {
+		return fmt.Errorf("agent %q has no recorded binding selected", key)
+	}
+
+	agent.Artifacts = slices.DeleteFunc(agent.Artifacts, func(a registry.LockedArtifact) bool {
+		return binding.selects(owned, a.Harness, a.Path, "") && binding.unbind(owned, a.Harness, a.Path, "") &&
+			os.Remove(a.Path) == nil
+	})
+
+	if len(agent.Artifacts) == 0 {
+		lock.Agents = slices.Delete(lock.Agents, i, i+1)
+	}
+
+	return nil
+}
+
+// fakeAgnthubClean removes, as agnthub 0.11.0's --clean-dependencies, the
+// named dependencies its binding selects: a name it does not have, or has
+// only outside the run's harness filter, is an error (one outside the
+// explicit binding is left); fixture-greeter stays while greeter does.
+func fakeAgnthubClean(lock *fakeAgnthubLock, owned *fakeOwnership, binding fakeBinding, names []string) error {
+	for _, name := range names {
+		agent := slices.IndexFunc(lock.Agents, func(a registry.LockedAgent) bool { return a.Key() == name })
+
+		var harnesses []string
+
+		if agent >= 0 {
+			for _, a := range lock.Agents[agent].Artifacts {
+				harnesses = append(harnesses, a.Harness)
+			}
+		}
+
+		for _, s := range lock.Skills {
+			if s.Skill == name {
+				harnesses = append(harnesses, s.Harnesses...)
+			}
+		}
+
+		if len(harnesses) == 0 {
+			return fmt.Errorf("%q is not an installed dependency", name)
+		}
+
+		if !slices.ContainsFunc(harnesses, binding.filters) {
+			return fmt.Errorf("%q is not installed for %s", name, strings.Join(binding.harnesses, ", "))
+		}
+	}
+
+	required := slices.ContainsFunc(lock.Agents, func(a registry.LockedAgent) bool { return a.Agent == "greeter" })
+
+	for i := range lock.Skills {
+		s := &lock.Skills[i]
+		if !slices.Contains(names, s.Skill) || required {
+			continue
+		}
+
+		s.Harnesses = slices.DeleteFunc(s.Harnesses, func(h string) bool {
+			return binding.selects(owned, h, s.Path, s.Skill) && binding.unbind(owned, h, s.Path, s.Skill)
+		})
+	}
+
+	lock.Skills = slices.DeleteFunc(lock.Skills, func(s registry.LockedSkill) bool {
+		return slices.Contains(names, s.Skill) && !required && len(s.Harnesses) == 0 && os.RemoveAll(s.Path) == nil
+	})
+
+	for _, name := range names {
+		if i := slices.IndexFunc(lock.Agents, func(a registry.LockedAgent) bool { return a.Key() == name }); i >= 0 &&
+			slices.ContainsFunc(lock.Agents[i].Artifacts, func(a registry.LockedArtifact) bool {
+				return binding.selects(owned, a.Harness, a.Path, "")
+			}) {
+			if err := fakeAgnthubRemove(lock, owned, binding, name); err != nil {
+				return err
+			}
+		}
+	}
+
+	return nil
 }
 
 func fakeAgnthubPlan(
@@ -375,6 +515,8 @@ func fakeAgnthubAdd(
 	home, config string,
 	args []string,
 	lock *fakeAgnthubLock,
+	owned *fakeOwnership,
+	binding fakeBinding,
 	artifact func(string, string) string,
 ) error {
 	ref, commit, _ := strings.Cut(args[1], "#")
@@ -423,6 +565,7 @@ func fakeAgnthubAdd(
 		}
 
 		agent.Artifacts = append(agent.Artifacts, registry.LockedArtifact{Harness: harness, Path: path, Digest: digest})
+		binding.own(owned, harness, path, "")
 
 		if name != "greeter" {
 			continue
@@ -461,12 +604,29 @@ func fakeAgnthubAdd(
 			return err
 		}
 
-		lock.Skills = append(lock.Skills, registry.LockedSkill{
+		// As agnthub, one entry per skill directory, with the harnesses
+		// that use it, and a record of each binding it installed it for.
+		locked := registry.LockedSkill{
 			Source: registry.LockedSource{
 				Kind: "git", Locator: strings.TrimPrefix(fakeSkillDep(ref), "https://"), Revision: skillCommit,
 			},
-			Skill: "fixture-greeter", Path: skill, Mode: "installed",
-		})
+			Skill: "fixture-greeter", Path: skill, Mode: "installed", Harnesses: []string{harness},
+		}
+
+		if i := slices.IndexFunc(lock.Skills, func(s registry.LockedSkill) bool {
+			return s.Skill == locked.Skill && s.Path == skill
+		}); i >= 0 {
+			locked.Harnesses = lock.Skills[i].Harnesses
+			if !slices.Contains(locked.Harnesses, harness) {
+				locked.Harnesses = append(locked.Harnesses, harness)
+			}
+
+			lock.Skills[i] = locked
+		} else {
+			lock.Skills = append(lock.Skills, locked)
+		}
+
+		binding.own(owned, harness, skill, locked.Skill)
 	}
 
 	lock.Agents = append(lock.Agents, agent)
@@ -480,6 +640,10 @@ func fakeAgnthubAdd(
 
 	if fakeEnv("FAKE_AGNTHUB_FAILS") == "1" {
 		if err := writeFakeJSON(filepath.Join(config, "global-lock.json"), lock); err != nil {
+			return err
+		}
+
+		if err := writeFakeJSON(fakeOwnershipPath(home), owned); err != nil {
 			return err
 		}
 

@@ -387,9 +387,10 @@ func TestRegistryInstallAndUninstall(t *testing.T) {
 
 	after := f.snapshot()
 
+	// agnthub's lock and ownership records stay, empty.
 	for rel := range after {
 		if strings.HasPrefix(rel, "tools.") || rel == ".config/hep/gateway/install.json" ||
-			strings.HasSuffix(rel, "-lock.json") {
+			strings.HasSuffix(rel, "-lock.json") || rel == ".local/state/agnthub/installations.json" {
 			delete(after, rel)
 		}
 	}

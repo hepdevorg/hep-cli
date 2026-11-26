@@ -4,6 +4,7 @@ import (
 	"os"
 	"slices"
 	"strings"
+	"sync/atomic"
 	"testing"
 
 	"github.com/hepdevorg/hep-cli/internal/config"
@@ -425,9 +426,23 @@ func TestRegistryUpgradeFailedProfileKeepsOld(t *testing.T) {
 	}
 }
 
+// cleanups are the agnthub --clean-dependencies runs the tools log has.
+func (f *fixture) cleanups() []string {
+	var cleanups []string
+
+	for _, run := range f.toolRuns() {
+		if strings.Contains(run, "--clean-dependencies") {
+			cleanups = append(cleanups, run)
+		}
+	}
+
+	return cleanups
+}
+
 // TestRegistryCleanupBindsEachProfile: dependencies of agents in several omp
-// profiles are cleaned up per profile binding, each run naming only what
-// agnthub's lock still has there (agnthub refuses a name it no longer has).
+// profiles are cleaned up per profile binding, each run naming what
+// agnthub's lock has in its binding (agnthub refuses a name it no longer
+// has); the skill's directory goes with its last binding.
 func TestRegistryCleanupBindsEachProfile(t *testing.T) {
 	t.Parallel()
 
@@ -438,18 +453,29 @@ func TestRegistryCleanupBindsEachProfile(t *testing.T) {
 		"--harness", "omp", "--omp-profile", "default", "--omp-profile", "work")
 	f.mustRun("", "uninstall", "registry", "--yes")
 
-	var cleanups []string
-
-	for _, run := range f.toolRuns() {
-		if strings.Contains(run, "--clean-dependencies") {
-			cleanups = append(cleanups, run)
-		}
-	}
-
-	if len(cleanups) != 1 || cleanups[0] != "agnthub remove --clean-dependencies --harness omp "+
-		"--extra omp.profile=default --global --yes -- fixture-greeter" {
+	if cleanups := f.cleanups(); len(cleanups) != 2 || cleanups[0] != "agnthub remove --clean-dependencies "+
+		"--harness omp --extra omp.profile=default --global --yes -- fixture-greeter" ||
+		cleanups[1] != "agnthub remove --clean-dependencies --harness omp --extra omp.profile=work --global --yes "+
+			"-- fixture-greeter" || f.exists(".agents/skills/fixture-greeter") {
 		t.Fatalf("cleanups %q", cleanups)
 	}
+}
+
+// plantAgnthubCopy gives agnthub's lock and ownership records another
+// file of the one agent installed, file, for omp profile, as an earlier
+// agnthub run there would have.
+func (f *fixture) plantAgnthubCopy(file, profile string) {
+	f.t.Helper()
+
+	f.write(file, "someone else's\n")
+
+	lockFile := ".config/agnthub/global-lock.json"
+	f.write(lockFile, strings.Replace(f.read(lockFile), `"artifacts":[`,
+		`"artifacts":[{"harness":"omp","path":"`+f.path(file)+`","digest":"sha256:x"},`, 1))
+
+	records := ".local/state/agnthub/installations.json"
+	f.write(records, strings.Replace(f.read(records), `"records":[`,
+		`"records":[{"path":"`+f.path(file)+`","harness":"omp","settings":{"profile":"`+profile+`"}},`, 1))
 }
 
 // TestRegistryRemovesOnlyTheRecordedFile: agnthub removes every file of an
@@ -465,15 +491,132 @@ func TestRegistryRemovesOnlyTheRecordedFile(t *testing.T) {
 		"--harness", "omp", "--omp-profile", "work")
 
 	other := ".omp/profiles/work/agent/agents/reviewer-copy.md"
-	f.write(other, "someone else's\n")
-
-	lockFile := ".config/agnthub/global-lock.json"
-	f.write(lockFile, strings.Replace(f.read(lockFile), `"artifacts":[`,
-		`"artifacts":[{"harness":"omp","path":"`+f.path(other)+`","digest":"sha256:x"},`, 1))
+	f.plantAgnthubCopy(other, "work")
 
 	if _, stderr, code := f.run("", "uninstall", "registry", "--yes"); code != int(exit.Blocked) ||
 		!f.exists(other) || !f.exists(".omp/profiles/work/agent/agents/reviewer.md") {
 		t.Fatalf("uninstall with another file in the binding = %d, %q", code, stderr)
+	}
+}
+
+// TestRegistryRemovalCountsTheBindingEverywhere: agnthub selects an
+// agent's files by its recorded binding, not by directory, so a copy of
+// the same profile under another PI_CONFIG_DIR root would go too: hep
+// refuses and leaves both.
+func TestRegistryRemovalCountsTheBindingEverywhere(t *testing.T) {
+	t.Parallel()
+
+	f, _ := newRegistryFixture(t)
+	f.withOMPProfiles()
+
+	f.mustRun(testKey, "install", "registry", "--auth", "key", "--key-stdin", "--yes", "--agent", "reviewer",
+		"--harness", "omp", "--omp-profile", "work")
+
+	other := ".omp-alt/profiles/work/agent/agents/reviewer.md"
+	f.plantAgnthubCopy(other, "work")
+
+	if _, stderr, code := f.run("", "uninstall", "registry", "--yes"); code != int(exit.Blocked) ||
+		!f.exists(other) || !f.exists(".omp/profiles/work/agent/agents/reviewer.md") {
+		t.Fatalf("uninstall with the binding's file under another root = %d, %q", code, stderr)
+	}
+}
+
+// TestRegistryCleanupNamesOnlyTheRunsHarnesses: a skill dependency is
+// named only in a cleanup run with one of its harnesses (agnthub refuses
+// a name it has outside the run's harness filter), also while an agent
+// left still requires it.
+func TestRegistryCleanupNamesOnlyTheRunsHarnesses(t *testing.T) {
+	t.Parallel()
+
+	f, _ := newRegistryFixture(t)
+	f.withOMPProfiles()
+
+	f.mustRun(testKey, "install", "registry", "--auth", "key", "--key-stdin", "--yes", "--agent", "greeter",
+		"--harness", "claude-code")
+	f.mustRun("", "install", "registry", "--auth", "key", "--yes", "--agent", "reviewer", "--harness", "omp",
+		"--omp-profile", "default", "--omp-profile", "work")
+
+	if _, stderr, code := f.run("", "uninstall", "registry", "--yes", "--harness", "omp"); code != 0 ||
+		strings.Contains(stderr, "failed") || !f.exists(".claude/skills/fixture-greeter") {
+		t.Fatalf("uninstall --harness omp = %d, %q", code, stderr)
+	}
+
+	if cleanups := f.cleanups(); len(cleanups) != 1 || cleanups[0] != "agnthub remove --clean-dependencies "+
+		"--harness claude --harness omp --extra omp.profile=default --global --yes -- fixture-greeter" {
+		t.Fatalf("cleanups %q", cleanups)
+	}
+}
+
+// TestRegistryCleanupNamesOnlyTheRunsBinding: a skill dependency agnthub
+// installed for one omp profile is named only in that profile's cleanup
+// run (agnthub leaves it alone in another's).
+func TestRegistryCleanupNamesOnlyTheRunsBinding(t *testing.T) {
+	t.Parallel()
+
+	f, _ := newRegistryFixture(t)
+	f.withOMPProfiles()
+
+	f.mustRun(testKey, "install", "registry", "--auth", "key", "--key-stdin", "--yes", "--agent", "reviewer",
+		"--harness", "omp", "--omp-profile", "default")
+	f.mustRun("", "install", "registry", "--auth", "key", "--yes", "--agent", "greeter", "--harness", "omp",
+		"--omp-profile", "work")
+
+	if _, stderr, code := f.run("", "uninstall", "registry", "--yes"); code != 0 ||
+		f.exists(".agents/skills/fixture-greeter") {
+		t.Fatalf("uninstall = %d, %q", code, stderr)
+	}
+
+	if cleanups := f.cleanups(); len(cleanups) != 1 || cleanups[0] != "agnthub remove --clean-dependencies "+
+		"--harness omp --extra omp.profile=work --global --yes -- fixture-greeter" {
+		t.Fatalf("cleanups %q", cleanups)
+	}
+}
+
+// TestRegistryCredentialFailureKeepsHepsGit: when a further omp profile's
+// run gets no credential (hep's sign-in changed), the removal of what did
+// not come from the Registry still runs with hep's git settings, and no
+// bearer, never the process environment.
+func TestRegistryCredentialFailureKeepsHepsGit(t *testing.T) {
+	t.Parallel()
+
+	f, _ := newRegistryFixture(t)
+	f.withOMPProfiles()
+	f.login()
+	f.env["FAKE_AGNTHUB_FOREIGN"] = "1"
+
+	var replaced atomic.Bool
+
+	// The next mint after the default profile's run: another hep signs in.
+	f.onRingGet = func(user string) {
+		if user != "session-qa" || !f.exists("tools.log") ||
+			!strings.Contains(f.read("tools.log"), "omp.profile=default --global --yes") ||
+			!replaced.CompareAndSwap(false, true) {
+			return
+		}
+
+		f.login()
+	}
+
+	_, stderr, code := f.run("", "install", "registry", "--yes", "--agent", "reviewer", "--harness", "omp",
+		"--omp-profile", "default", "--omp-profile", "work")
+	if code != int(exit.Blocked) || !replaced.Load() {
+		t.Fatalf("install across a new sign-in = %d, %q", code, stderr)
+	}
+
+	runs := f.toolRuns()
+	if runs[len(runs)-1] != "agnthub remove --global --yes -- local:/tmp/agents::helper" {
+		t.Fatalf("tools ran %q", runs)
+	}
+
+	git := f.registryURL + "/git"
+	url := "|url." + git + "/.insteadOf="
+	want := "count=9|prompt=0|protocol=https|askpass=|skills=" + git + "/skills-sh|track=1" + url + "https://" +
+		url + "http://" + url + "git://" + url + "ssh://" + url + "file://" + url + git + "/|http." + git +
+		"/.followRedirects=false|credential." + git + "/.helper=|submodule.active=:(exclude,top)*"
+
+	envs := strings.Split(strings.TrimSpace(f.read("tools.env")), "\n")
+	if envs[len(envs)-1] != want {
+		t.Fatalf("the removal's environment:\n%s\nwant:\n%s", envs[len(envs)-1], want)
 	}
 }
 

@@ -7,7 +7,6 @@ import (
 	"fmt"
 	"os"
 	"os/exec"
-	"path/filepath"
 	"slices"
 	"strconv"
 	"strings"
@@ -634,9 +633,13 @@ func (r *gatewayRun) runInstallActions(
 		for i, run := range runs {
 			// Each further run (another omp profile) gets a credential checked
 			// anew: hep's sign-in can change between runs. When it fails, the
-			// runs that already wrote are still verified and recorded.
+			// runs that already wrote are still verified and recorded, and
+			// what runs after (removing what did not come from the Registry)
+			// keeps hep's git settings, with no bearer.
 			if i > 0 {
 				if env, credentialErr = r.registryEnv(ctx, credential); credentialErr != nil {
+					env = registry.Env(r.env.Source, r.profile.RegistryGit, nil)
+
 					for _, rest := range runs[i:] {
 						failed = append(failed, rest...)
 					}
@@ -1483,6 +1486,11 @@ func (r *gatewayRun) removeAgent(
 		return nil, nil, err
 	}
 
+	records, err := registry.ReadAgnthubRecords(r.env.Source)
+	if err != nil {
+		return nil, nil, err
+	}
+
 	key := registry.AgentKey(removal.Source, removal.Name)
 	locked := lock.Agent(key)
 	label := "agent " + removal.Name + " in "
@@ -1524,9 +1532,9 @@ func (r *gatewayRun) removeAgent(
 				continue
 			}
 
-			// agnthub removes every file of the agent in the binding; hep
-			// removes only what it recorded.
-			if n := bindingArtifacts(locked, artifact); n > 1 {
+			// agnthub removes every file of the agent its binding selects;
+			// hep removes only what it recorded.
+			if n := bindingArtifacts(locked, records, harness); n > 1 {
 				kept = append(kept, label+targetLabel(harness)+": agnthub would remove "+strconv.Itoa(n)+
 					" files of the agent there, not only "+artifact.Path)
 
@@ -1800,8 +1808,9 @@ func (r *gatewayRun) cleanDependencies(
 	result *registryUninstall,
 ) ([]gateway.Package, error) {
 	var (
-		lock *registry.AgnthubLock
-		err  error
+		lock    *registry.AgnthubLock
+		records registry.AgnthubRecords
+		err     error
 	)
 
 	for _, run := range runs {
@@ -1809,11 +1818,13 @@ func (r *gatewayRun) cleanDependencies(
 			return nil, err
 		}
 
-		// Each binding's run names only what the lock still has there.
-		present, err := r.bindingDependencies(lock, dependencyNames(left), run)
-		if err != nil {
+		if records, err = registry.ReadAgnthubRecords(r.env.Source); err != nil {
 			return nil, err
 		}
+
+		// Each binding's run names only what agnthub selects there: it
+		// refuses a name it has outside the run's harnesses.
+		present := bindingDependencies(lock, records, dependencyNames(left), run)
 
 		if len(present) == 0 {
 			continue
@@ -1858,49 +1869,43 @@ func dependencyLocked(lock *registry.AgnthubLock, name string) bool {
 	return lock.Agent(name) != nil || lock.HasSkill(name, "")
 }
 
-// bindingDependencies are the names agnthub's lock still has in the run's
-// binding (an unbound run: anywhere): agents with a file for one of its
-// targets, and skills, which no binding holds.
-func (r *gatewayRun) bindingDependencies(lock *registry.AgnthubLock, names, run []string) ([]string, error) {
+// bindingDependencies are the names agnthub's lock still has that the
+// run's `agnthub remove` selects (registry.AgnthubRecords.Selects): an
+// agent's file or a skill's directory in one of its harness bindings.
+func bindingDependencies(lock *registry.AgnthubLock, records registry.AgnthubRecords, names, run []string) []string {
 	var present []string
 
 	for _, name := range names {
-		agent := lock.Agent(name)
+		selected := false
 
-		switch {
-		case agent == nil:
-			if lock.HasSkill(name, "") {
-				present = append(present, name)
-			}
-		case len(run) == 0:
+		if agent := lock.Agent(name); agent != nil {
+			selected = slices.ContainsFunc(agent.Artifacts, func(a registry.LockedArtifact) bool {
+				return records.Selects(run, a.Harness, a.Path, "")
+			})
+		}
+
+		for _, skill := range lock.Skills {
+			selected = selected || skill.Skill == name && slices.ContainsFunc(skill.Harnesses, func(h string) bool {
+				return records.Selects(run, h, skill.Path, skill.Skill)
+			})
+		}
+
+		if selected {
 			present = append(present, name)
-		default:
-			for _, target := range run {
-				artifact, err := agent.Artifact(r.env.Source, target)
-				if err != nil {
-					return nil, err
-				}
-
-				if artifact != nil {
-					present = append(present, name)
-
-					break
-				}
-			}
 		}
 	}
 
-	return present, nil
+	return present
 }
 
-// bindingArtifacts counts locked's files in artifact's binding: agnthub's
-// harness and directory (an omp profile's agents directory), all of which
-// `agnthub remove` with that binding removes.
-func bindingArtifacts(locked *registry.LockedAgent, artifact *registry.LockedArtifact) int {
+// bindingArtifacts counts locked's files that `agnthub remove` for target
+// selects: every one of its harness binding, in any directory (another
+// PI_CONFIG_DIR root's profile of the same name too).
+func bindingArtifacts(locked *registry.LockedAgent, records registry.AgnthubRecords, target string) int {
 	n := 0
 
-	for _, other := range locked.Artifacts {
-		if other.Harness == artifact.Harness && filepath.Dir(other.Path) == filepath.Dir(artifact.Path) {
+	for _, artifact := range locked.Artifacts {
+		if records.Selects([]string{target}, artifact.Harness, artifact.Path, "") {
 			n++
 		}
 	}
