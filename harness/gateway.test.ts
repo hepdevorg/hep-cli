@@ -580,6 +580,79 @@ describe("browser grant", () => {
     });
   }
 
+  test("a dropped browser sign-in tells hep status nothing: an earlier sign-in stays signed in", async () => {
+    const statusFile = join(await statusDir(), "omp.json");
+    const fake = new FakeService();
+    const clock = fakeClock();
+    const client = createGateway(testProfile({ status_file: statusFile }), {
+      ...desktop,
+      fetch: fake.fetch,
+      now: clock.now,
+      sleep: clock.sleep,
+      hostname: () => longHost,
+    });
+
+    // The harness's current sign-in.
+    const first = await client.startBrowserLogin();
+
+    await visit(fake.approve(first.url));
+    await first.complete();
+    await client.statusWritten();
+
+    const signedIn = JSON.parse(await readFile(statusFile, "utf8"));
+
+    assert.equal(signedIn.signed_in, true);
+
+    // A second /login, cancelled while its code is redeemed.
+    const release = Promise.withResolvers<void>();
+    const waiting = new AbortController();
+
+    fake.holdCodes = release.promise;
+
+    const second = await client.startBrowserLogin();
+    const done = second.complete(waiting.signal);
+
+    done.catch(() => undefined);
+
+    const landed = visit(fake.approve(second.url));
+
+    while (fake.calls.filter((call) => call.form.get("grant_type") === "authorization_code").length < 2) {
+      await new Promise((resolve) => setImmediate(resolve));
+    }
+
+    waiting.abort();
+    await rejects(done, "cancelled");
+    release.resolve();
+    assert.equal((await landed).status, 400);
+
+    while (fake.revocations === 0) await new Promise((resolve) => setImmediate(resolve));
+
+    await client.statusWritten();
+    assert.deepEqual(JSON.parse(await readFile(statusFile, "utf8")), signedIn);
+  });
+
+  test("a refused endpoint evicts the cached discovery: the next attempt asks the issuer again", async () => {
+    const { fake, client } = browser();
+    const discoveries = () => fake.calls.filter((call) => call.url.pathname === "/.well-known/openid-configuration").length;
+
+    fake.discovery.authorization_endpoint = "https://evil.example/oauth/authorize";
+    await rejects(client.startBrowserLogin(), "protocol");
+    assert.equal(discoveries(), 1);
+
+    // The issuer fixed its document.
+    fake.discovery.authorization_endpoint = `${issuer}/oauth/authorize`;
+
+    const login = await client.startBrowserLogin();
+
+    assert.equal(discoveries(), 2);
+    await visit(fake.approve(login.url));
+    assert.equal((await login.complete()).refresh, "rt-secret-1");
+
+    // A good document stays cached.
+    await client.refresh("rt-secret-1");
+    assert.equal(discoveries(), 2);
+  });
+
   test("a denied approval fails the sign-in and tells the browser", async () => {
     const { fake, client } = browser();
     const login = await client.startBrowserLogin();

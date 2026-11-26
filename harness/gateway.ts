@@ -546,40 +546,51 @@ export function createGateway(profile: Profile, options: GatewayOptions = {}): G
   // endpoint is the discovered endpoint key, checked only by the flow that
   // uses it (a bad one breaks only that flow): on the issuer's origin, https
   // or loopback http. missing names what an issuer without it lacks.
+  // A required endpoint that is missing or refused evicts the cached
+  // discovery document, so the next attempt asks the issuer again.
   async function endpoint(key: string, missing: string, signal?: AbortSignal): Promise<URL> {
-    const value = (await discover(signal))[key];
+    const document = discover(signal);
+    const value = (await document)[key];
+    const refuse = (message: string) => {
+      discovered = undefined;
 
-    if (value === undefined) throw new GatewayError("protocol", `hepos Gateway: ${missing}`);
+      return new GatewayError("protocol", `hepos Gateway: ${message}`);
+    };
+
+    if (value === undefined) throw refuse(missing);
 
     let url: URL;
 
     try {
       url = new URL(String(value));
     } catch {
-      throw new GatewayError("protocol", `hepos Gateway: the issuer's ${key} is invalid`);
+      throw refuse(`the issuer's ${key} is invalid`);
     }
 
     if (url.origin !== profile.issuer || !allowedScheme(url)) {
-      throw new GatewayError("protocol", `hepos Gateway: the issuer's ${key} is not on ${profile.issuer}; refusing it`);
+      throw refuse(`the issuer's ${key} is not on ${profile.issuer}; refusing it`);
     }
 
     return url;
   }
 
-  // revokeRefresh signs refreshToken out at the issuer (RFC 7009).
-  async function revokeRefresh(refreshToken: string, signal?: AbortSignal): Promise<void> {
+  // revokeRefresh signs refreshToken out at the issuer (RFC 7009); record
+  // tells hep status, unless the sign-in was never the harness's.
+  async function revokeRefresh(refreshToken: string, signal?: AbortSignal, record = true): Promise<void> {
     const revocation = await endpoint("revocation_endpoint", "the issuer advertises no revocation endpoint", signal);
     const reply = await post(revocation, { token: refreshToken, token_type_hint: "refresh_token" }, signal);
 
     if (reply.status !== 200) throw oauthFailure(reply, "sign-out");
 
-    await status.signedOut();
+    if (record) await status.signedOut();
   }
 
   const tokenEndpoint = (signal?: AbortSignal) =>
     endpoint("token_endpoint", `the issuer at ${profile.issuer} advertises no token endpoint`, signal);
 
-  async function issue(reply: Reply, previousRefresh?: string): Promise<Tokens> {
+  // issue reads a token answer; record tells hep status who signed in,
+  // except for a browser sign-in until the caller takes it (published).
+  async function issue(reply: Reply, previousRefresh?: string, record = true): Promise<Tokens> {
     const body = isRecord(reply.body) ? reply.body : {};
     const access = body.access_token;
     const refresh = body.refresh_token ?? previousRefresh;
@@ -607,10 +618,15 @@ export function createGateway(profile: Profile, options: GatewayOptions = {}): G
     const expires = issuedAt + lifetimeMs;
 
     // Not awaited: a hung status path must never stall sign-in.
-    void status.signedIn(claims, expires);
+    if (record) void status.signedIn(claims, expires);
 
     return { access, refresh, expires };
   }
+
+  // published tells hep status about tokens a browser sign-in delivers.
+  const published = (tokens: Tokens) => {
+    void status.signedIn(decodeClaims(tokens.access), tokens.expires);
+  };
 
   function oauthFailure(reply: Reply, action: string): GatewayError {
     const code = isRecord(reply.body) ? reply.body.error : undefined;
@@ -683,19 +699,22 @@ export function createGateway(profile: Profile, options: GatewayOptions = {}): G
 
         if (reply.status !== 200) throw oauthFailure(reply, "browser sign-in");
 
-        return issue(reply);
+        // Unrecorded until delivered: one nobody takes never was the harness's.
+        return issue(reply, undefined, false);
       };
 
-      // discard revokes tokens the caller stopped waiting for; at worst the
-      // sign-in ends on its own after its idle limit.
+      // discard revokes tokens the caller stopped waiting for, telling hep
+      // status nothing (the harness may hold an earlier, valid sign-in); at
+      // worst the sign-in ends on its own after its idle limit.
       const discard = async (tokens: Tokens) => {
-        await revokeRefresh(tokens.refresh).catch(() => undefined);
+        await revokeRefresh(tokens.refresh, undefined, false).catch(() => undefined);
       };
 
       const result = callback.wait(state, redeem, discard);
 
-      // Observed by complete; this only keeps an unawaited failure quiet.
-      result.catch(() => undefined);
+      // Only tokens delivered to the caller reach hep status; complete
+      // observes failures, this only keeps an unawaited one quiet.
+      result.then(published, () => undefined);
 
       return {
         url: url.href,
