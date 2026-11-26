@@ -224,9 +224,9 @@ func TestInstallPicksProductsInATerminal(t *testing.T) {
 	f := newFixture(t)
 	f.terminal = true
 
-	// Untick and re-tick Gateway, untick hepm and the Registry, accept, then
-	// confirm the Gateway changes.
-	stdout, stderr, code := f.run("1\n1\n2 3\n\ny\n", "install", "--harness", "omp")
+	// Untick and re-tick Gateway, untick hepm, the Registry and the Suite MCP,
+	// accept, then confirm the Gateway changes.
+	stdout, stderr, code := f.run("1\n1\n2 3 4\n\ny\n", "install", "--harness", "omp")
 	if code != 0 {
 		t.Fatalf("install = %d, %q, %q", code, stdout, stderr)
 	}

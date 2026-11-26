@@ -292,25 +292,28 @@ func (r *gatewayRun) signOutHep(ctx context.Context, removed []*gateway.Install,
 }
 
 // logoutProduct is uninstall --logout of a product hep reaches with its own
-// key or hep's sign-in (hepm, the Registry), once removed went: the key is
-// deleted when there is one, or when a key-mode install went (its key may
-// sit in an unreachable keyring), unless keepKey (a key-mode install of the
-// product is still recorded), and whether it was is returned. Its failure
-// does not keep hep's sign-in, which goes once no remaining install of any
-// product uses it.
+// key or hep's sign-in (hepm, the Suite MCP, the Registry), once removed
+// went: the key is deleted when there is one, or when a key-mode install
+// went (its key may sit in an unreachable keyring), unless keepKey (a
+// key-mode install of the product is still recorded, or the product has no
+// key: then the store is not touched), and whether it was is returned. Its
+// failure does not keep hep's sign-in, which goes once no remaining install
+// of any product uses it.
 func (r *gatewayRun) logoutProduct(ctx context.Context, removed []*gateway.Install, keepKey bool) (
 	bool, *logoutReport, error,
 ) {
-	_, _, loadErr := r.service.Store.Load(r.key.credential)
-	keyInstall := slices.ContainsFunc(removed, func(i *gateway.Install) bool { return i.Auth == gateway.AuthKey })
-
 	var keyErr error
 
 	deleted := false
 
-	if !keepKey && (loadErr == nil || keyInstall) {
-		keyErr = r.service.Store.Delete(r.key.credential)
-		deleted = loadErr == nil && keyErr == nil
+	if !keepKey {
+		_, _, loadErr := r.service.Store.Load(r.key.credential)
+		keyInstall := slices.ContainsFunc(removed, func(i *gateway.Install) bool { return i.Auth == gateway.AuthKey })
+
+		if loadErr == nil || keyInstall {
+			keyErr = r.service.Store.Delete(r.key.credential)
+			deleted = loadErr == nil && keyErr == nil
+		}
 	}
 
 	report := &logoutReport{Session: "none"}

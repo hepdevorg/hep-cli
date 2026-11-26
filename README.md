@@ -14,7 +14,7 @@ This is not the CLI of the archived `hepdevorg/hep` proof of concept.
 | Command | What it does |
 |---|---|
 | `hep version [--json]`, `hep --version` | The version, commit and platform of this build |
-| `hep install [product]` | Set up hepos products in your harnesses: without a product, pick them (in a terminal; `--yes` takes every one but the Registry, which needs picks), then show what is installed. Products: `gateway` (omp, Claude Code, Codex, OpenCode and Pi), `hepm` and `registry`; `--auth login\|key`, login by default |
+| `hep install [product]` | Set up hepos products in your harnesses: without a product, pick them (in a terminal; `--yes` takes every one but the Registry, which needs picks), then show what is installed. Products: `gateway` (omp, Claude Code, Codex, OpenCode and Pi), `hepm`, `registry` and `suite`; `--auth login\|key`, login by default (`suite` is login only) |
 | `hep status [--env]` | What hep installed, per product and harness: each harness's version, its sign-in or key, the Gateway's `/v1/models` check, and drift (`--json`: one document keyed by product) |
 | `hep uninstall <product>` | Remove a product and restore what was there before (`--logout` also deletes the product's key, signs hep out once no remaining install uses its sign-in, and for the Gateway signs the harnesses out where possible) |
 | `hep login`, `hep logout` | Sign hep in to hepos once for every product (device code); sign it out |
@@ -25,7 +25,7 @@ This is not the CLI of the archived `hepdevorg/hep` proof of concept.
 | `hep approvals wait ID --revision R [--timeout 10m]` | Wait for a decision on one revision (exit 0, 7, 8 or 9) |
 | `hep approvals check ID [--revision R]`, `hep approvals check --pr N [--repository …]` | Whether the current revision is approved for the local `HEAD` (exit 0, 7, 8, 9, or 3 with no linked proposal) |
 | `hep approvals withdraw ID` | Withdraw a proposal |
-| `hep mcp serve --server hepm --auth login\|key` | The stdio MCP server harnesses start for hepos MCP Gateway; adds an access token from hep's sign-in (login) or the stored key (key) to each request |
+| `hep mcp serve --server hepm\|suite --auth login\|key` | The stdio MCP server harnesses start for hepos MCP Gateway or the hepos Suite MCP; adds an access token from hep's sign-in (login) or, for hepm, the stored key (key) to each request |
 
 Every command accepts `--json` for one machine-readable JSON document on stdout; help stays
 text.
@@ -43,8 +43,8 @@ the sign-in grants, those the workspace has turned on: hepos Gateway (`hepg-data
 Suite MCP (`https://mcp.os.qa.hep.dev` on QA), hepos MCP Gateway (`hepm-data`) and hepos
 Registry (`heps-api`). hep then mints a short-lived access token for one product at a time from
 that one sign-in: `hep gateway token` for Claude Code and Codex before 0.166,
-`hep mcp serve --auth login` for hepm, and `hep install registry` for the Registry's catalogue
-and its tools' git. `hep login` lists which products the sign-in grants.
+`hep mcp serve --auth login` for hepm and the Suite MCP, and `hep install registry` for the
+Registry's catalogue and its tools' git. `hep login` lists which products the sign-in grants.
 
 - A product the workspace did not grant (or turned off later) is answered `invalid_target` by
   the issuer; hep says it is not part of the sign-in and, once the product is turned on, to run
@@ -85,8 +85,8 @@ product whose changes you decline is skipped and the others go on. With `--json`
 product. In key mode (`--auth key`) each product has its own key; `--key-stdin` reads one key per
 line from a pipe (never a terminal: there, leave it out and paste each key at the no-echo
 prompt), one for each picked product in picker order except the Registry (without a terminal
-`hep install` skips it; use `hep install registry --agent ...`), all read and checked before any
-product runs.
+`hep install` skips it; use `hep install registry --agent ...`) and the Suite MCP (login only:
+`hep install --auth key` skips it), all read and checked before any product runs.
 
 ### hepos MCP Gateway (hepm)
 
@@ -135,6 +135,27 @@ before the file is replaced), so neither overwrites the other's change; when Cla
 that lock for 10 s, or the lock changes under hep, hep gives up without writing. A lock nobody
 has refreshed for 10 s is never broken: hep stops and asks you to quit Claude Code and remove the
 empty `.claude.json.lock` directory.
+
+### hepos Suite MCP (suite)
+
+```sh
+hep install suite --env qa --harness omp,claude-code,codex,opencode,pi --yes
+hep uninstall suite --env qa            # keeps hep's sign-in
+hep uninstall suite --env qa --logout   # also signs hep out once no install of any product uses its sign-in
+```
+
+The Suite MCP router (`https://mcp.os.qa.hep.dev/` on QA, `https://mcp.os.hep.dev/` on prod)
+serves the tools of the hepos products your workspace turned on as one MCP server. `hep install
+suite` adds it to each harness exactly as for hepm (same files, same backups, the same Claude Code
+lock), as a stdio server named `suite-qa` (`suite` on prod) that runs `hep mcp serve --env qa
+--server suite --auth login` by hep's absolute path. The Suite takes only a person's access
+token, so it runs on hep's sign-in alone: there is no key mode, no `--auth` and no `--key-stdin`
+(`hep install --auth key` skips it, and its server refuses `--auth key`). The server mints
+tokens for the Suite's audience, its origin (with `mcp`), renews them as for hepm, and after a
+refusal sends one it has not sent before; a sign-in that does not grant the Suite stops it with
+that message and `hep login`. Installing in a terminal without a sign-in signs in. `hep status`
+shows each install and hep's sign-in (no key). `hep uninstall suite --logout` has no key to
+delete: it signs hep out once no install of any product uses its sign-in.
 
 ### hepos Registry (registry)
 

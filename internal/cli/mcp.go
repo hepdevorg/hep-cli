@@ -30,19 +30,45 @@ type mcpProduct struct {
 	// console is where the product's keys are made.
 	console func(profile gateway.Profile) string
 	// id is the product and `hep mcp serve --server` value; audience is the
-	// audience of hep's sign-in its tokens are minted for in login mode.
-	id, name, audience string
+	// audience of hep's sign-in its tokens are minted for in login mode;
+	// about is the picker's line.
+	id, name, audience, about string
+	// loginOnly: the product takes only a person's access token, so it runs
+	// on hep's sign-in alone: no key mode, no key (console is nil).
+	loginOnly bool
 }
 
 // hepm is hepos MCP Gateway: the workspace's third-party MCP servers.
 var hepm = mcpProduct{
 	id: "hepm", name: "hepos MCP Gateway", audience: gateway.AudienceHepm,
+	about:    "your workspace's third-party MCP servers, as one MCP server in every harness",
 	endpoint: func(profile gateway.Profile) string { return profile.Hepm + "/" },
 	console:  func(profile gateway.Profile) string { return profile.HepmConsole },
 }
 
-// newRun is a run that stores and reads this product's own key.
+// suite is the hepos Suite MCP router: the workspace's hepos products'
+// tools. Its origin is also its audience (accounts ADR 0011), and it takes
+// only a person's access token.
+var suite = mcpProduct{
+	id: "suite", name: "hepos Suite MCP", audience: gateway.AudienceSuite, loginOnly: true,
+	about:    "your workspace's hepos products' tools, as one MCP server in every harness (on hep's sign-in)",
+	endpoint: func(profile gateway.Profile) string { return profile.Suite + "/" },
+}
+
+// newRun is a run that stores and reads this product's own key; a
+// login-only product's run has none.
 func (p mcpProduct) newRun(env *Env, cmd *cobra.Command, envName string) (*gatewayRun, error) {
+	if p.loginOnly {
+		run, err := newGatewayRun(env, cmd, envName)
+		if err != nil {
+			return nil, err
+		}
+
+		run.key = productKey{label: p.name, install: "hep install " + p.id}
+
+		return run, nil
+	}
+
 	return newProductRun(env, cmd, envName, p.id, p.name, p.console)
 }
 
@@ -84,7 +110,7 @@ func (r *gatewayRun) keyStatus() string {
 }
 
 // mcpProducts are the --server values.
-var mcpProducts = []mcpProduct{hepm}
+var mcpProducts = []mcpProduct{hepm, suite}
 
 func lookupMCP(id string) (mcpProduct, error) {
 	for _, p := range mcpProducts {
@@ -93,19 +119,26 @@ func lookupMCP(id string) (mcpProduct, error) {
 		}
 	}
 
-	return mcpProduct{}, exit.New(exit.Usage, "unknown --server; choose hepm")
+	return mcpProduct{}, exit.New(exit.Usage, "unknown --server; choose hepm or suite")
 }
 
 func (p mcpProduct) product() product {
-	return product{
+	pr := product{
 		id:               p.id,
 		name:             p.name,
-		about:            "your workspace's third-party MCP servers, as one MCP server in every harness",
+		about:            p.about,
 		install:          p.install,
 		status:           p.status,
 		installCommand:   p.installCommand,
 		uninstallCommand: p.uninstallCommand,
 	}
+
+	// In key mode a login-only product is skipped, and reads no key line.
+	if p.loginOnly {
+		pr.cannotPick = func(_ *Env, flags installFlags) bool { return flags.auth != gateway.AuthLogin }
+	}
+
+	return pr
 }
 
 // ---------------------------------------------------------------- serve
@@ -142,6 +175,10 @@ func mcpServeCommand(env *Env) *cobra.Command {
 				return exit.New(exit.Usage, "--auth must be key or login")
 			}
 
+			if p.loginOnly && auth != gateway.AuthLogin {
+				return exit.New(exit.Usage, p.name+" runs only on hep's sign-in: --auth login")
+			}
+
 			run, err := p.newRun(env, cmd, envName)
 			if err != nil {
 				return err
@@ -153,7 +190,7 @@ func mcpServeCommand(env *Env) *cobra.Command {
 
 	f := command.Flags()
 	f.StringVar(&envName, "env", gateway.DefaultEnv, "hepos environment: qa or prod")
-	f.StringVar(&server, "server", "", "The server: hepm")
+	f.StringVar(&server, "server", "", "The server: hepm or suite")
 	f.StringVar(&auth, "auth", gateway.AuthKey,
 		"The credential the harness's configuration names: login (hep's sign-in) or key")
 
@@ -279,6 +316,10 @@ func (p mcpProduct) serve(ctx context.Context, run *gatewayRun, auth string) err
 // ---------------------------------------------------------------- install
 
 func (p mcpProduct) installCommand(env *Env) *cobra.Command {
+	if p.loginOnly {
+		return p.loginInstallCommand(env)
+	}
+
 	var flags installFlags
 
 	command := &cobra.Command{
@@ -309,9 +350,44 @@ func (p mcpProduct) installCommand(env *Env) *cobra.Command {
 	return command
 }
 
+// loginInstallCommand is `hep install <id>` of a login-only product: no
+// --auth, no key.
+func (p mcpProduct) loginInstallCommand(env *Env) *cobra.Command {
+	flags := installFlags{auth: gateway.AuthLogin}
+
+	command := &cobra.Command{
+		Use:   p.id,
+		Short: "Add " + p.name + " to the harnesses you pick",
+		Long: "Adds " + p.name + " as one MCP server to each picked harness (omp, Claude Code, Codex, OpenCode, " +
+			"Pi). The harness starts `hep mcp serve`, which adds an access token minted from hep's sign-in " +
+			"(`hep login`), so no configuration file holds one. " + p.name + " takes only a person's sign-in: " +
+			"it has no key mode. Existing files are backed up before the first change; re-running changes only " +
+			"what differs.",
+		RunE: func(cmd *cobra.Command, _ []string) error { return p.install(cmd.Context(), env, cmd, flags) },
+	}
+
+	f := command.Flags()
+	f.StringVar(&flags.envName, "env", gateway.DefaultEnv, "hepos environment: qa or prod")
+	f.StringSliceVar(&flags.harnesses, "harness", nil,
+		"Harnesses to install (omp, claude-code, codex, opencode, pi); default: pick interactively")
+	f.BoolVar(&flags.dryRun, "dry-run", false, "Print the changes as a diff and write nothing")
+	f.BoolVar(&flags.yes, "yes", false,
+		"Do not ask for confirmation; without --harness, install every supported harness")
+	f.BoolVar(&flags.force, "force", false, "Overwrite managed values you changed since hep wrote them")
+	f.BoolVar(&flags.allowFile, "allow-file-storage", false,
+		"Without an OS credential store, keep hep's sign-in in a private mode-0600 file")
+
+	return command
+}
+
 func (p mcpProduct) install(ctx context.Context, env *Env, cmd *cobra.Command, flags installFlags) error {
 	if err := flags.checkAuth(); err != nil {
 		return err
+	}
+
+	// From `hep install --auth key`: the product has no key mode.
+	if p.loginOnly && flags.auth != gateway.AuthLogin {
+		return exit.New(exit.OK, "skipped: "+p.name+" runs only on hep's sign-in (hep install "+p.id+")")
 	}
 
 	if err := flags.checkKeyStdin(env); err != nil {
@@ -740,7 +816,7 @@ func (p mcpProduct) uninstallCommand(env *Env) *cobra.Command {
 			}
 
 			// The key is the product's, shared by every harness it is in.
-			if logout && len(names) > 0 {
+			if logout && len(names) > 0 && !p.loginOnly {
 				if err = run.refuseLogoutWhileInstalled(p.id, names); err != nil {
 					return err
 				}
@@ -778,9 +854,14 @@ func (p mcpProduct) uninstallCommand(env *Env) *cobra.Command {
 				return p.printUninstall(run, plan, false, nil, nil)
 			}
 
-			deleted, report, err := run.logoutProduct(cmd.Context(), removed, false)
+			deleted, report, err := run.logoutProduct(cmd.Context(), removed, p.loginOnly)
 
-			return errors.Join(err, p.printUninstall(run, plan, false, &deleted, report))
+			keyDeleted := &deleted
+			if p.loginOnly {
+				keyDeleted = nil
+			}
+
+			return errors.Join(err, p.printUninstall(run, plan, false, keyDeleted, report))
 		},
 	}
 
@@ -790,8 +871,14 @@ func (p mcpProduct) uninstallCommand(env *Env) *cobra.Command {
 	f.BoolVar(&dryRun, "dry-run", false, "Print the changes as a diff and write nothing")
 	f.BoolVar(&yes, "yes", false, "Do not ask for confirmation")
 	f.BoolVar(&force, "force", false, "Restore managed values even if you changed them since hep wrote them")
-	f.BoolVar(&logout, "logout", false, "Also delete the stored "+p.name+" key (refused while other harnesses "+
-		"still use it) and sign hep out once no remaining install uses its sign-in")
+
+	logoutHelp := "Also delete the stored " + p.name + " key (refused while other harnesses still use it) and " +
+		"sign hep out once no remaining install uses its sign-in"
+	if p.loginOnly {
+		logoutHelp = "Also sign hep out once no remaining install of any product uses its sign-in"
+	}
+
+	f.BoolVar(&logout, "logout", false, logoutHelp)
 
 	return command
 }
@@ -871,7 +958,7 @@ type mcpStatusEntry struct {
 }
 
 // productSignIn is hep's sign-in as a product's login-mode installs (hepm,
-// the Registry) use it: who is signed in, and whether the sign-in grants
+// the Suite MCP, the Registry) use it: who is signed in, and whether the sign-in grants
 // the product (null: not learnt yet).
 type productSignIn struct {
 	Granted   *bool  `json:"granted"`
@@ -886,11 +973,13 @@ type productSignIn struct {
 
 type mcpStatusReport struct {
 	// SignIn is hep's sign-in, when a login-mode install uses it.
-	SignIn   *productSignIn   `json:"sign_in,omitempty"`
-	Env      string           `json:"env"`
-	Server   string           `json:"server"`
-	Endpoint string           `json:"endpoint"`
-	Key      string           `json:"key"`
+	SignIn   *productSignIn `json:"sign_in,omitempty"`
+	Env      string         `json:"env"`
+	Server   string         `json:"server"`
+	Endpoint string         `json:"endpoint"`
+	// Key is where the product's key is stored; a login-only product has
+	// none.
+	Key      string           `json:"key,omitempty"`
 	Installs []mcpStatusEntry `json:"installs"`
 }
 
@@ -907,7 +996,11 @@ func (p mcpProduct) status(ctx context.Context, env *Env, cmd *cobra.Command, en
 
 	report := &mcpStatusReport{
 		Env: run.profile.Name, Server: gateway.ServerFor(run.profile, p.id).Name, Endpoint: p.endpoint(run.profile),
-		Installs: []mcpStatusEntry{}, Key: run.keyStatus(),
+		Installs: []mcpStatusEntry{},
+	}
+
+	if !p.loginOnly {
+		report.Key = run.keyStatus()
 	}
 
 	found := map[string]gateway.Detected{}
@@ -992,7 +1085,13 @@ func (r *gatewayRun) printProductSignIn(signIn *productSignIn, name string) {
 
 func (p mcpProduct) printStatus(run *gatewayRun, report *mcpStatusReport) {
 	w := run.out()
-	fmt.Fprintf(w, "%s (MCP server %s, %s), key: %s\n", p.name, report.Server, report.Endpoint, report.Key)
+
+	key := ""
+	if !p.loginOnly {
+		key = ", key: " + report.Key
+	}
+
+	fmt.Fprintf(w, "%s (MCP server %s, %s)%s\n", p.name, report.Server, report.Endpoint, key)
 
 	if report.SignIn != nil {
 		run.printProductSignIn(report.SignIn, p.name)
