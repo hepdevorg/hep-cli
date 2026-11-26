@@ -1,11 +1,13 @@
 // hepos Gateway extension for omp (hep-cli#10). hep installs it as
 // <agentDir>/extensions/hepos-gateway-<provider>/index.ts next to gateway.ts
-// and profile.json. `/login <provider>` signs in with the device grant; omp
-// stores the rotating tokens and refreshes them through refreshToken.
+// and profile.json. `/login <provider>` signs in through the browser (omp
+// opens the issuer; the issuer redirects to a loopback callback), or with the
+// device grant over SSH or without a display; omp stores the rotating tokens
+// and refreshes them through refreshToken.
 
 import type { ExtensionAPI, ProviderConfig, ProviderModelConfig } from "@oh-my-pi/pi-coding-agent";
 
-import { createGateway, type Gateway, type GatewayModel, loadProfile } from "./gateway.ts";
+import { createGateway, finishBrowserLogin, type Gateway, type GatewayModel, loadProfile } from "./gateway.ts";
 
 // The harness view lists no output limit; this is hep's OpenCode limit.
 const maxTokens = 16_384;
@@ -26,6 +28,26 @@ export function register(pi: Pick<ExtensionAPI, "registerProvider">, gateway: Ga
     oauth: {
       name: gateway.profile.name,
       async login(callbacks) {
+        if (gateway.browserSignIn()) {
+          const login = await gateway.startBrowserLogin(callbacks.signal);
+          const manual = callbacks.onManualCodeInput;
+
+          // omp's login dialog opens the browser at url itself.
+          callbacks.onAuth({
+            url: login.url,
+            instructions: `Sign in to ${gateway.profile.name} in the browser window that opens`,
+          });
+          callbacks.onProgress?.("Waiting for the browser sign-in...");
+
+          const tokens = await finishBrowserLogin(login, {
+            signal: callbacks.signal,
+            manual: manual === undefined ? undefined : (signal) => manual.call(callbacks, signal),
+            report: (message) => callbacks.onProgress?.(message),
+          });
+
+          return gateway.hostTokens(tokens, ompRefreshSkewMs);
+        }
+
         const device = await gateway.startDeviceLogin(callbacks.signal);
 
         // omp has no device-code callback: its own device flows use onAuth.

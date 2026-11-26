@@ -2,6 +2,7 @@
 // hepaccount issuer and hepos Gateway behind a stub fetch, a fake clock, and
 // an installer that lays the modules out the way hep install gateway does.
 
+import { createHash } from "node:crypto";
 import { copyFile, mkdir, mkdtemp, writeFile } from "node:fs/promises";
 import { tmpdir } from "node:os";
 import { join } from "node:path";
@@ -75,6 +76,7 @@ export class FakeService {
   readonly calls: Call[] = [];
   discovery: Record<string, unknown> = {
     issuer,
+    authorization_endpoint: `${issuer}/oauth/authorize`,
     device_authorization_endpoint: `${issuer}/oauth/device_authorization`,
     token_endpoint: `${issuer}/oauth/token`,
     revocation_endpoint: `${issuer}/oauth/revoke`,
@@ -102,6 +104,56 @@ export class FakeService {
 
   /** Tokens the fake has issued, to assert they never leak. */
   readonly secrets: string[] = ["device-code-secret"];
+
+  /** Codes the fake browser approval issued, with their request; a redeemed code is gone. */
+  private readonly codes = new Map<string, { challenge: string; redirectUri: string; resource: string | null }>();
+  /** When set, the token endpoint refuses every code with this error. */
+  refuseCodes: string | undefined;
+
+  /**
+   * Plays the person's browser at the authorization URL: checks the request
+   * as the issuer does and answers the address it redirects to, with a code
+   * (or error) and the request's state.
+   */
+  approve(authorizationUrl: string, error?: string): string {
+    const url = new URL(authorizationUrl);
+    const query = url.searchParams;
+    const redirectUri = query.get("redirect_uri") ?? "";
+    const redirect = new URL(redirectUri);
+
+    if (
+      `${url.origin}${url.pathname}` !== `${issuer}/oauth/authorize` ||
+      query.get("response_type") !== "code" ||
+      query.get("code_challenge_method") !== "S256" ||
+      !/^[A-Za-z0-9_-]{43}$/.test(query.get("code_challenge") ?? "") ||
+      redirect.protocol !== "http:" ||
+      redirect.hostname !== "127.0.0.1" ||
+      redirect.pathname !== "/callback" ||
+      redirect.search !== ""
+    ) {
+      throw new Error(`the fake issuer refuses ${authorizationUrl}`);
+    }
+
+    redirect.searchParams.set("state", query.get("state") ?? "");
+
+    if (error !== undefined) {
+      redirect.searchParams.set("error", error);
+
+      return redirect.href;
+    }
+
+    const code = `code-secret-${this.codes.size + 1}`;
+
+    this.codes.set(code, {
+      challenge: query.get("code_challenge") ?? "",
+      redirectUri,
+      resource: query.get("resource"),
+    });
+    this.secrets.push(code);
+    redirect.searchParams.set("code", code);
+
+    return redirect.href;
+  }
 
   /** Answers a successful device poll with freshly issued tokens. */
   approveAfter(pending: number): void {
@@ -181,6 +233,26 @@ export class FakeService {
   }
 
   private token(form: URLSearchParams): Answer {
+    if (form.get("grant_type") === "authorization_code") {
+      const code = form.get("code") ?? "";
+      const request = this.codes.get(code);
+      const verifier = form.get("code_verifier") ?? "";
+
+      this.codes.delete(code);
+
+      if (
+        this.refuseCodes !== undefined ||
+        request === undefined ||
+        request.redirectUri !== form.get("redirect_uri") ||
+        request.resource !== form.get("resource") ||
+        createHash("sha256").update(verifier).digest("base64url") !== request.challenge
+      ) {
+        return { status: 400, body: { error: this.refuseCodes ?? "invalid_grant", error_description: `bad code ${code}` } };
+      }
+
+      return { status: 200, body: this.issue() };
+    }
+
     if (form.get("grant_type") === "refresh_token") {
       const presented = form.get("refresh_token") ?? "";
 
@@ -199,6 +271,12 @@ export class FakeService {
     return answer.body === "issue" ? { status: 200, body: this.issue() } : answer;
   }
 }
+
+/** Options that make a gateway sign in with the device grant (no display), whatever the test's environment. */
+export const headless = { env: {}, platform: "linux" } as const;
+
+/** Options that make a gateway sign in through the browser, whatever the test's environment. */
+export const desktop = { env: {}, platform: "darwin" } as const;
 
 /** A fake clock whose sleep advances time and records each wait. */
 export function fakeClock(start = 1_700_000_000_000): Required<Pick<GatewayOptions, "now" | "sleep">> & {

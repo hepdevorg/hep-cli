@@ -7,7 +7,7 @@ import type { ExtensionAPI, ProviderConfig } from "@oh-my-pi/pi-coding-agent";
 
 import { createGateway, refreshLeadMs } from "./gateway.ts";
 import { register } from "./omp.ts";
-import { FakeService, fakeClock, gateway, install, issuer, testProfile } from "./testkit.ts";
+import { desktop, FakeService, fakeClock, gateway, headless, install, issuer, testProfile } from "./testkit.ts";
 
 type OAuth = NonNullable<ProviderConfig["oauth"]>;
 type Callbacks = Parameters<OAuth["login"]>[0];
@@ -23,12 +23,15 @@ function capture() {
   return { pi, registered };
 }
 
-function setup() {
+function setup(environment: typeof headless | typeof desktop = headless) {
   const fake = new FakeService();
   const clock = fakeClock();
   const { pi, registered } = capture();
 
-  register(pi, createGateway(testProfile(), { fetch: fake.fetch, now: clock.now, sleep: clock.sleep, hostname: () => "box" }));
+  register(
+    pi,
+    createGateway(testProfile(), { ...environment, fetch: fake.fetch, now: clock.now, sleep: clock.sleep, hostname: () => "box" }),
+  );
 
   const [{ name, config }] = registered;
 
@@ -57,6 +60,34 @@ test("the installed extension registers the profile's provider", async () => {
   assert.deepEqual(config.headers, { "X-Harness-ID": "omp" });
   assert.equal(config.oauth?.name, "hepos Gateway (dev)");
   assert.equal(config.apiKey, undefined);
+});
+
+test("login signs in through the browser: onAuth names the issuer, the loopback callback finishes it", async () => {
+  const { fake, oauth } = setup(desktop);
+  const shown: { url: string; instructions?: string }[] = [];
+  const progress: string[] = [];
+  let landed: Promise<Response> | undefined;
+
+  const credentials = await oauth.login({
+    // omp's dialog opens the browser at url; the test plays it.
+    onAuth: (info) => {
+      shown.push(info);
+      landed = fetch(fake.approve(info.url));
+    },
+    onProgress: (message) => progress.push(message),
+    onPrompt: async () => assert.fail("no prompt"),
+  } satisfies Callbacks);
+
+  assert.ok(typeof credentials === "object");
+  assert.equal(shown.length, 1);
+  assert.ok(shown[0].url.startsWith(`${issuer}/oauth/authorize?`));
+  assert.equal(new URL(shown[0].url).searchParams.get("client_id"), "hepg-omp");
+  assert.equal(shown[0].instructions, "Sign in to hepos Gateway (QA) in the browser window that opens");
+  assert.equal((await landed)?.status, 200);
+  assert.deepEqual(progress, ["Waiting for the browser sign-in..."]);
+  assert.equal(credentials.refresh, "rt-secret-1");
+  assert.equal(credentials.expires - 60_000, 1_700_000_900_000 - refreshLeadMs);
+  assert.equal(fake.calls.filter((call) => call.url.pathname === "/oauth/device_authorization").length, 0);
 });
 
 test("login shows the device code through onAuth and returns rotating credentials", async () => {

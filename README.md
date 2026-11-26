@@ -369,9 +369,19 @@ Claude Code 2.1.257, Codex 0.164, OpenCode 2.1, Pi 1.5.2.
 
 For omp, Pi and OpenCode, hep also ships its own sign-in modules (`harness/`, compiled into the
 binary so each hep installs exactly the version released with it): an omp extension, a Pi
-extension and an OpenCode plugin. Each signs in to the hepos account issuer with the device
-grant (the person approves a code in the browser), lets the harness store and refresh the
-rotating tokens, and lists the person's gateway models from `/v1/models?view=harness`
+extension and an OpenCode plugin. Each signs in to the hepos account issuer the way the
+harness signs in to other providers: the harness opens the browser at the issuer, the person
+signs in and approves, and the issuer redirects to a callback the extension serves on
+`http://127.0.0.1:<port>/callback` (a port the system picks; authorization code with PKCE S256,
+RFC 7636 and 8252), which shows a "signed in" page. The callback listens on 127.0.0.1 only,
+answers only its own `Host`, takes exactly one callback carrying the sign-in's random `state`
+and closes, and gives up after five minutes. Where no browser can reach that callback (over SSH:
+`SSH_CONNECTION`, `SSH_CLIENT` or `SSH_TTY` set; on Linux without `DISPLAY`,
+`WAYLAND_DISPLAY` or WSL; or with `HEPOS_GATEWAY_DEVICE_LOGIN=1`) it signs in with the device
+grant instead (the person approves a code in any browser). Where omp or Pi offer a paste field, the
+extension also takes the address the browser landed on, pasted, when the callback cannot be
+reached. Each lets the harness store
+and refresh the rotating tokens, and lists the person's gateway models from `/v1/models?view=harness`
 (reducing a plain listing the way hep does). `hep install gateway --auth login` will install them
 once [#11](https://github.com/hepdevorg/hep-cli/issues/11) (PR #29) lands; until then this is
 the layout it follows: a directory holding `index.ts` (the harness entry), `gateway.ts` (shared)
