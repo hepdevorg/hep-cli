@@ -586,11 +586,21 @@ func supported(d gateway.Detected, auth string) error {
 	case !d.Known:
 		return exit.New(exit.Blocked, "could not read "+d.Name+"'s version (`"+d.Binary+" --version`)")
 	case !d.Supports(auth):
-		return exit.New(exit.Blocked, fmt.Sprintf("%s %s is too old; hep needs %s or later",
-			d.Name, d.Version, d.Min(auth)))
+		return exit.New(exit.Blocked, fmt.Sprintf("%s %s is too old; hep needs %s or later%s",
+			d.Name, d.Version, d.Min(auth), packageNote(d)))
 	}
 
 	return nil
+}
+
+// packageNote names the distribution hep supports, for a harness whose older
+// distribution installs the same binary.
+func packageNote(d gateway.Detected) string {
+	if d.Package == "" {
+		return ""
+	}
+
+	return " (" + d.Package + ")"
 }
 
 // pick is the interactive multi-select. In key mode OpenCode starts
@@ -694,7 +704,7 @@ func (r *gatewayRun) pickLine(d gateway.Detected, ticked bool, state, auth strin
 	case !d.Known:
 		return " -  " + d.Name + ": version unknown"
 	case !d.Supports(auth):
-		return fmt.Sprintf(" -  %s %s: needs %s or later", d.Name, d.Version, d.Min(auth))
+		return fmt.Sprintf(" -  %s %s: needs %s or later%s", d.Name, d.Version, d.Min(auth), packageNote(d))
 	}
 
 	line := box + " " + d.Name + " " + d.Version.String()

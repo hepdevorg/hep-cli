@@ -2,10 +2,13 @@ package cli_test
 
 import (
 	"reflect"
+	"strings"
 	"testing"
 
 	"github.com/bytedance/sonic"
 	"gopkg.in/yaml.v3"
+
+	"github.com/hepdevorg/hep-cli/internal/exit"
 )
 
 // wireModels is a harness view with per-model wires and metadata: a Claude
@@ -205,5 +208,20 @@ func TestGatewayInstallClaudeOverrides(t *testing.T) {
 
 	if got = read(g); got.ModelOverrides != nil || got.Env["ENABLE_PROMPT_CACHING_1H"] != "" {
 		t.Errorf("settings without native IDs or a subscription = %+v", got)
+	}
+}
+
+// TestGatewayOldPiNamesPackage: the previous Pi distribution installs the
+// same `pi` binary, so the version error names the package hep supports.
+func TestGatewayOldPiNamesPackage(t *testing.T) {
+	t.Parallel()
+
+	f := newFixture(t)
+	f.piVersion = "0.73.1"
+
+	_, stderr, code := f.run(testKey, "install", "gateway", "--auth", "key", "--yes", "--key-stdin", "--harness", "pi")
+	if code != int(exit.Blocked) ||
+		!strings.Contains(stderr, "Pi 0.73.1 is too old; hep needs 1.5.2 or later (@earendil-works/pi-coding-agent)") {
+		t.Fatalf("install with an old Pi = %d, %q", code, stderr)
 	}
 }

@@ -117,6 +117,9 @@ type Harness struct {
 	// MinKey and MinLogin are the lowest versions that support each mode.
 	MinKey   Version
 	MinLogin Version
+	// Package names the distribution hep supports when an older one shares
+	// the binary's name (Pi's previous npm package), for the version error.
+	Package string
 }
 
 // Harnesses lists every harness hep supports, in picker order.
@@ -148,7 +151,9 @@ func Harnesses() []Harness {
 		{
 			ID: "pi", Name: "Pi", Binary: "pi",
 			MinKey: Version{1, 5, 2}, MinLogin: Version{1, 5, 2},
-			Plan: planPi,
+			// The earlier @mariozechner/pi-coding-agent (0.x) also installs `pi`.
+			Package: "@earendil-works/pi-coding-agent",
+			Plan:    planPi,
 		},
 	}
 }

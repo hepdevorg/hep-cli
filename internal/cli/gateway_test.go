@@ -95,8 +95,9 @@ type fixture struct {
 	issuer *fakeIssuer
 	// now replaces the clock when set.
 	now func() time.Time
-	// codexVersion replaces Codex's version when set.
+	// codexVersion and piVersion replace Codex's and Pi's versions when set.
 	codexVersion string
+	piVersion    string
 	// ran records the harness commands hep ran (beyond version checks).
 	ran *[]string
 	// keyringDown makes the OS credential store unreachable.
@@ -322,6 +323,10 @@ func (f *fixture) runHarness(_ context.Context, path string, args ...string) ([]
 	case len(args) == 1 && args[0] == "--version":
 		if name == "codex" && f.codexVersion != "" {
 			return []byte(f.codexVersion), nil
+		}
+
+		if name == "pi" && f.piVersion != "" {
+			return []byte(f.piVersion), nil
 		}
 
 		return []byte(versions[name]), nil
