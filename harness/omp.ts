@@ -40,8 +40,16 @@ export function register(pi: Pick<ExtensionAPI, "registerProvider">, gateway: Ga
         gateway.hostTokens(await gateway.refresh(credentials.refresh, signal), ompRefreshSkewMs),
       getApiKey: (credentials) => credentials.access,
     },
+    // omp passes no key both when signed out and when the access token
+    // expired: its discovery of extension providers reads the key without
+    // refreshing it. An empty list would replace the cached catalog, and with
+    // no hep model left to pick nothing refreshes the token again, so the
+    // person would have to sign in anew. A failed discovery keeps the cached
+    // list; the next request refreshes the token.
     async fetchDynamicModels(apiKey) {
-      if (apiKey === undefined || apiKey === "") return [];
+      if (apiKey === undefined || apiKey === "") {
+        throw new Error(`${gateway.profile.name}: no current access token; sign in with /login ${gateway.profile.provider}`);
+      }
 
       return (await gateway.models(apiKey)).map(ompModel);
     },
