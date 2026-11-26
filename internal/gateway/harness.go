@@ -98,6 +98,9 @@ type PlanInput struct {
 	CodexInstructions string
 	// Version is the detected version of the harness being planned.
 	Version Version
+	// HarnessProfile is the omp profile being planned (DefaultOMPProfile or
+	// a name); empty for other harnesses.
+	HarnessProfile string
 	// CodexFileStore lets Codex keep its gateway sign-in in a mode-0600 file
 	// (the person opted in to file storage and there is no OS keyring).
 	CodexFileStore bool
@@ -223,8 +226,8 @@ func item(file string, kind Kind, value any, path ...string) (Item, error) {
 // dirVar is the directory environment variable name, which must be absolute:
 // a harness resolves a relative one against its own working directory, which
 // hep cannot know. Unset is "".
-func dirVar(in PlanInput, name string) (string, error) {
-	dir := in.Source.Get(name)
+func dirVar(source config.Source, name string) (string, error) {
+	dir := source.Get(name)
 	if dir == "" {
 		return "", nil
 	}
@@ -238,57 +241,133 @@ func dirVar(in PlanInput, name string) (string, error) {
 
 // ---------------------------------------------------------------- omp
 
-// ompAgentDir follows omp v19.1.1's directory rules (packages/utils/src/
-// dirs.ts): OMP_PROFILE, or PI_PROFILE when OMP_PROFILE is unset, selects
-// ~/.omp/profiles/<name>/agent (trimmed; empty or "default" is the default
-// profile); PI_CONFIG_DIR replaces `.omp` and is always joined to the home
-// directory; PI_CODING_AGENT_DIR replaces the default profile's agent
-// directory.
-func ompAgentDir(in PlanInput) (string, error) {
-	variable := "OMP_PROFILE"
+// DefaultOMPProfile names omp's default profile in hep's install records and
+// its --omp-profile flag.
+const DefaultOMPProfile = "default"
 
-	profile, ok := in.Source["OMP_PROFILE"]
-	if !ok {
-		variable, profile = "PI_PROFILE", in.Source.Get("PI_PROFILE")
-	}
+// ompProfiled reports whether harness id installs per omp profile.
+func ompProfiled(id string) bool { return id == "omp" }
 
-	profile = strings.TrimSpace(profile)
-	if profile == "default" {
-		profile = ""
-	}
-
-	if profile != "" && (!ompProfileName.MatchString(profile) || strings.HasSuffix(profile, ".") ||
-		windowsReserved.MatchString(profile)) {
-		return "", exit.New(exit.Usage, variable+" is not a valid omp profile name (omp refuses it too): "+
+// CheckOMPProfile refuses a name omp refuses as a profile (omp v19.2.1,
+// packages/utils/src/dirs.ts normalizeProfileName); DefaultOMPProfile is the
+// default profile.
+func CheckOMPProfile(name string) error {
+	if name != DefaultOMPProfile && !validOMPProfile(name) {
+		return exit.New(exit.Usage, "not a valid omp profile name (omp refuses it too): "+
 			"lowercase letters, digits, '.', '_' and '-', not ending in '.'")
 	}
 
-	// PI_CODING_AGENT_DIR replaces only the default profile's directory; a
-	// named profile ignores it.
-	if profile == "" {
-		agentDir, err := dirVar(in, "PI_CODING_AGENT_DIR")
-		if err != nil {
-			return "", err
-		}
+	return nil
+}
 
-		if agentDir != "" {
-			return agentDir, nil
-		}
+// validOMPProfile reports whether omp accepts name as a profile's.
+func validOMPProfile(name string) bool {
+	return ompProfileName.MatchString(name) && !strings.HasSuffix(name, ".") && !windowsReserved.MatchString(name)
+}
+
+// ActiveOMPProfile is the profile omp runs with under source: OMP_PROFILE,
+// or PI_PROFILE when OMP_PROFILE is unset (trimmed; empty or "default" is
+// DefaultOMPProfile).
+func ActiveOMPProfile(source config.Source) (string, error) {
+	variable := "OMP_PROFILE"
+
+	profile, ok := source["OMP_PROFILE"]
+	if !ok {
+		variable, profile = "PI_PROFILE", source.Get("PI_PROFILE")
 	}
 
-	// omp joins PI_CONFIG_DIR to the home directory even when it is absolute.
-	configDir := in.Source.Get("PI_CONFIG_DIR")
+	profile = strings.TrimSpace(profile)
+	if profile == "" {
+		return DefaultOMPProfile, nil
+	}
+
+	if err := CheckOMPProfile(profile); err != nil {
+		return "", exit.New(exit.Usage, variable+" is "+err.Error())
+	}
+
+	return profile, nil
+}
+
+// ompRoot is omp's configuration root: PI_CONFIG_DIR (default ".omp"), which
+// omp joins to the home directory even when it is absolute.
+func ompRoot(source config.Source, home string) string {
+	configDir := source.Get("PI_CONFIG_DIR")
 	if configDir == "" {
 		configDir = ".omp"
 	}
 
-	root := filepath.Join(in.Home, configDir)
+	return filepath.Join(home, configDir)
+}
 
-	if profile != "" {
+// OMPProfiles lists omp's profiles: DefaultOMPProfile, then by name every
+// <root>/profiles/<name> with an agent directory whose name omp accepts.
+func OMPProfiles(source config.Source, home string) ([]string, error) {
+	profiles := []string{DefaultOMPProfile}
+
+	dir := filepath.Join(ompRoot(source, home), "profiles")
+
+	entries, err := os.ReadDir(dir)
+	if errors.Is(err, fs.ErrNotExist) {
+		return profiles, nil
+	}
+
+	if err != nil {
+		return nil, err
+	}
+
+	for _, entry := range entries {
+		name := entry.Name()
+		if name == DefaultOMPProfile || CheckOMPProfile(name) != nil {
+			continue
+		}
+
+		if info, err := os.Stat(filepath.Join(dir, name, "agent")); err == nil && info.IsDir() {
+			profiles = append(profiles, name)
+		}
+	}
+
+	return profiles, nil
+}
+
+// OMPAgentDir is the agent directory of omp's profile, following omp
+// v19.2.1's directory rules (packages/utils/src/dirs.ts): a named profile is
+// <root>/profiles/<name>/agent; the default profile is PI_CODING_AGENT_DIR,
+// unless that is the agent directory of the profile PI_PROFILE names (omp
+// passes both to its children when it runs a profile), else <root>/agent.
+func OMPAgentDir(source config.Source, home, profile string) (string, error) {
+	if profile == "" {
+		return "", errors.New("gateway: no omp profile named")
+	}
+
+	if err := CheckOMPProfile(profile); err != nil {
+		return "", err
+	}
+
+	root := ompRoot(source, home)
+
+	if profile != DefaultOMPProfile {
 		return filepath.Join(root, "profiles", profile, "agent"), nil
 	}
 
+	agentDir, err := dirVar(source, "PI_CODING_AGENT_DIR")
+	if err != nil {
+		return "", err
+	}
+
+	// A profile's directory omp passed down along with PI_PROFILE is not the
+	// default profile's.
+	inherited := strings.TrimSpace(source.Get("PI_PROFILE"))
+	if agentDir != "" && (inherited == "" || inherited == DefaultOMPProfile || !validOMPProfile(inherited) ||
+		agentDir != filepath.Join(root, "profiles", inherited, "agent")) {
+		return agentDir, nil
+	}
+
 	return filepath.Join(root, "agent"), nil
+}
+
+// ompAgentDir is the agent directory of the omp profile in plans.
+func ompAgentDir(in PlanInput) (string, error) {
+	return OMPAgentDir(in.Source, in.Home, in.HarnessProfile)
 }
 
 // ompProfileName and windowsReserved are omp's profile name rules.
@@ -379,7 +458,7 @@ func planOMP(in PlanInput) ([]Item, error) {
 // ---------------------------------------------------------------- Pi
 
 func piAgentDir(in PlanInput) (string, error) {
-	dir, err := dirVar(in, "PI_CODING_AGENT_DIR")
+	dir, err := dirVar(in.Source, "PI_CODING_AGENT_DIR")
 	if dir == "" && err == nil {
 		dir = filepath.Join(in.Home, ".pi", "agent")
 	}
@@ -486,7 +565,7 @@ func claudeSettings(in PlanInput) (string, error) {
 		return file, noSymlinks(dir, file)
 	}
 
-	dir, err := dirVar(in, "CLAUDE_CONFIG_DIR")
+	dir, err := dirVar(in.Source, "CLAUDE_CONFIG_DIR")
 	if err != nil || dir != "" {
 		return filepath.Join(dir, "settings.json"), err
 	}
@@ -553,7 +632,7 @@ func planClaude(in PlanInput) ([]Item, error) {
 // ---------------------------------------------------------------- Codex
 
 func codexHome(in PlanInput) (string, error) {
-	dir, err := dirVar(in, "CODEX_HOME")
+	dir, err := dirVar(in.Source, "CODEX_HOME")
 	if dir == "" && err == nil {
 		dir = filepath.Join(in.Home, ".codex")
 	}
@@ -841,7 +920,7 @@ func codexCatalog(models []Model, instructions string) ([]byte, error) {
 
 // openCodeConfigDir is OpenCode's global configuration directory.
 func openCodeConfigDir(in PlanInput) (string, error) {
-	dir, err := dirVar(in, "OPENCODE_CONFIG_DIR")
+	dir, err := dirVar(in.Source, "OPENCODE_CONFIG_DIR")
 	if err != nil || dir != "" {
 		return dir, err
 	}

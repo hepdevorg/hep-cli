@@ -292,9 +292,9 @@ func TestRegistryInstallAndUninstall(t *testing.T) {
 
 	want := []string{
 		"agnthub add " + git + "/github.com/acme/agents.git#" + agentCommit +
-			" --agent reviewer --harness omp --harness claude --global --yes",
+			" --agent reviewer --harness omp --harness claude --extra omp.profile=default --global --yes",
 		"agnthub add " + git + "/github.com/acme/agents.git#" + greeterCommit +
-			" --agent greeter --harness omp --harness claude --global --yes",
+			" --agent greeter --harness omp --harness claude --extra omp.profile=default --global --yes",
 		"skills add " + git + "/github.com/acme/skills.git#" + skillCommit +
 			" --skill pdf --agent claude-code pi --global --yes",
 	}
@@ -303,7 +303,7 @@ func TestRegistryInstallAndUninstall(t *testing.T) {
 	}
 
 	if !strings.Contains(f.read("tools.log"), "agnthub add "+git+"/github.com/acme/agents.git#"+agentCommit+
-		" --agent reviewer --harness omp --harness claude --global --diff --json") {
+		" --agent reviewer --harness omp --harness claude --extra omp.profile=default --global --diff --json") {
 		t.Fatalf("agnthub did not plan first:\n%s", f.read("tools.log"))
 	}
 
@@ -373,9 +373,9 @@ func TestRegistryInstallAndUninstall(t *testing.T) {
 
 	runs := f.toolRuns()
 	wantRemoval := []string{
-		"agnthub remove --harness omp --harness claude --global --yes -- git:" + git +
+		"agnthub remove --harness omp --harness claude --extra omp.profile=default --global --yes -- git:" + git +
 			"/github.com/acme/agents.git::reviewer",
-		"agnthub remove --harness omp --harness claude --global --yes -- git:" + git +
+		"agnthub remove --harness omp --harness claude --extra omp.profile=default --global --yes -- git:" + git +
 			"/github.com/acme/agents.git::greeter",
 		"agnthub remove --clean-dependencies --global --yes -- fixture-greeter",
 	}
@@ -427,7 +427,7 @@ func TestRegistryUpgradesEveryPlacement(t *testing.T) {
 
 	runs := f.toolRuns()
 	if runs[len(runs)-1] != "agnthub add "+f.registryURL+"/git/github.com/acme/agents.git#"+newer+
-		" --agent reviewer --harness claude --harness omp --global --yes" {
+		" --agent reviewer --harness claude --harness omp --extra omp.profile=default --global --yes" {
 		t.Fatalf("upgrade ran %q", runs)
 	}
 

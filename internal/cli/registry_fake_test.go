@@ -176,10 +176,20 @@ func fakeAgnthub(home string, args []string) error {
 		return err
 	}
 
+	// omp's file is in the profile --extra omp.profile binds (agnthub's
+	// default profile without one).
+	ompAgent := filepath.Join(home, ".omp", "agent")
+
+	for _, extra := range flagValues(args, "--extra") {
+		if profile, ok := strings.CutPrefix(extra, "omp.profile="); ok && profile != "default" {
+			ompAgent = filepath.Join(home, ".omp", "profiles", profile, "agent")
+		}
+	}
+
 	artifact := func(harness, name string) string {
 		return map[string]string{
 			"claude": filepath.Join(home, ".claude", "agents", name+".md"),
-			"omp":    filepath.Join(home, ".omp", "agent", "agents", name+".md"),
+			"omp":    filepath.Join(ompAgent, "agents", name+".md"),
 		}[harness]
 	}
 
@@ -210,7 +220,8 @@ func fakeAgnthub(home string, args []string) error {
 
 		harnesses := flagValues(args, "--harness")
 		lock.Agents[i].Artifacts = slices.DeleteFunc(lock.Agents[i].Artifacts, func(a registry.LockedArtifact) bool {
-			return (len(harnesses) == 0 || slices.Contains(harnesses, a.Harness)) && os.Remove(a.Path) == nil
+			return (len(harnesses) == 0 || slices.Contains(harnesses, a.Harness) &&
+				a.Path == artifact(a.Harness, lock.Agents[i].Agent)) && os.Remove(a.Path) == nil
 		})
 
 		if len(lock.Agents[i].Artifacts) == 0 {
@@ -242,10 +253,9 @@ func fakeAgnthubPlan(
 
 		if registry.Exists(path) {
 			item["action"] = "update"
-			if !slices.ContainsFunc(
-				lock.Agents,
-				func(a registry.LockedAgent) bool { return a.Artifact(harness) != nil },
-			) {
+			if !slices.ContainsFunc(lock.Agents, func(a registry.LockedAgent) bool {
+				return slices.ContainsFunc(a.Artifacts, func(f registry.LockedArtifact) bool { return f.Path == path })
+			}) {
 				item["action"], item["reason"] = "conflict", "existing file is not managed by agnthub"
 				plan["status"] = "refused"
 			}
@@ -359,6 +369,16 @@ func fakeAgnthubAdd(
 	agent := registry.LockedAgent{
 		Source: registry.LockedSource{Kind: "git", Locator: strings.TrimPrefix(ref, "https://"), Revision: commit},
 		Agent:  name, Origin: "direct",
+	}
+
+	// agnthub replaces the artifacts at the paths it writes and keeps the
+	// agent's others (another omp profile's).
+	if i := slices.IndexFunc(lock.Agents, func(a registry.LockedAgent) bool { return a.Key() == agent.Key() }); i >= 0 {
+		agent.Artifacts = slices.DeleteFunc(lock.Agents[i].Artifacts, func(a registry.LockedArtifact) bool {
+			return slices.ContainsFunc(flagValues(args, "--harness"), func(h string) bool {
+				return a.Path == artifact(h, name)
+			})
+		})
 	}
 
 	lock.Agents = slices.DeleteFunc(lock.Agents, func(a registry.LockedAgent) bool { return a.Key() == agent.Key() })

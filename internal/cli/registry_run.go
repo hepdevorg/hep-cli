@@ -72,6 +72,16 @@ func (a registryAction) placements() []string {
 	return a.Harnesses
 }
 
+// runs are the action's tool runs: agnthub's, one per omp profile
+// (registry.AgentRuns); the skills CLI's, one.
+func (a registryAction) runs() [][]string {
+	if a.Kind == registry.KindAgent {
+		return registry.AgentRuns(a.Harnesses)
+	}
+
+	return [][]string{a.Harnesses}
+}
+
 // registryPackages are the receipts of the run's environment, a stopped
 // run's settled (stoppedRuns).
 func (r *gatewayRun) registryPackages() ([]gateway.Package, error) {
@@ -107,7 +117,7 @@ func (r *gatewayRun) registryActions(picked []registry.Entry, selected []gateway
 
 		for _, d := range selected {
 			if registry.Supports(e.Kind, d.ID) {
-				action.Harnesses = append(action.Harnesses, d.ID)
+				action.Harnesses = append(action.Harnesses, d.Target())
 			}
 		}
 
@@ -365,53 +375,13 @@ func (r *gatewayRun) planAgents(
 			continue
 		}
 
-		env, err := r.registryEnv(ctx, credential)
-		if err != nil {
-			return err
-		}
-
-		output, runErr := r.toolCommand(ctx, tools.Agnthub,
-			registry.PlanArgs(a.Source, a.Commit, a.Name, a.Harnesses), env, true)
-
-		var plan agnthubPlan
-		if err = sonic.Unmarshal(output, &plan); err != nil {
-			return fmt.Errorf("agnthub could not plan agent %s: %w", a.Name, errors.Join(runErr, err))
-		}
-
-		for _, item := range plan.Items {
-			path := registry.Printable(item.Path)
-
-			switch {
-			case item.Reason != "":
-				conflicts = append(conflicts, path+": "+registry.Printable(item.Reason))
-			case item.Action == "create":
-			default:
-				if !ownsAgentFile(a, item.Path, recorded, lock) {
-					conflicts = append(conflicts, path+" exists and is not what hep installed")
-				}
-			}
-		}
-
-		for _, item := range plan.Items {
-			if item.Origin != "direct" && !item.Source.FromRegistry(r.profile.RegistryGit) {
-				conflicts = append(conflicts, "agent "+a.Name+" requires agent "+registry.Printable(item.Agent)+
-					" from "+registry.Printable(item.Source.Locator)+", not a Registry URL")
-			}
-		}
-
-		for _, skill := range plan.Skills {
-			if !skill.FromRegistry(installer, r.profile.RegistryGit) {
-				conflicts = append(conflicts, "agent "+a.Name+" requires skill "+registry.Printable(skill.Skill)+
-					" from "+registry.Printable(skill.Source)+", not a Registry URL")
+		for _, run := range registry.AgentRuns(a.Harnesses) {
+			found, err := r.planAgentRun(ctx, tools, credential, a, run, recorded, installer, lock)
+			if err != nil {
+				return err
 			}
 
-			if skill.Decision == "install" && registry.Exists(skill.Path) {
-				conflicts = append(conflicts, registry.Printable(skill.Path)+" exists and is not agnthub's")
-			}
-		}
-
-		if plan.Status == "refused" && len(conflicts) == 0 {
-			conflicts = append(conflicts, "agnthub refuses to install agent "+a.Name)
+			conflicts = append(conflicts, found...)
 		}
 	}
 
@@ -426,12 +396,82 @@ func (r *gatewayRun) planAgents(
 	return nil
 }
 
+// planAgentRun is planAgents's check of one agnthub run of a (harnesses).
+func (r *gatewayRun) planAgentRun(
+	ctx context.Context,
+	tools registry.Tools,
+	credential registry.Credential,
+	a registryAction,
+	harnesses []string,
+	recorded []gateway.Package,
+	installer gateway.SkillInstaller,
+	lock *registry.AgnthubLock,
+) ([]string, error) {
+	env, err := r.registryEnv(ctx, credential)
+	if err != nil {
+		return nil, err
+	}
+
+	output, runErr := r.toolCommand(ctx, tools.Agnthub, registry.PlanArgs(a.Source, a.Commit, a.Name, harnesses),
+		env, true)
+
+	var plan agnthubPlan
+	if err = sonic.Unmarshal(output, &plan); err != nil {
+		return nil, fmt.Errorf("agnthub could not plan agent %s: %w", a.Name, errors.Join(runErr, err))
+	}
+
+	var conflicts []string
+
+	for _, item := range plan.Items {
+		path := registry.Printable(item.Path)
+
+		switch {
+		case item.Reason != "":
+			conflicts = append(conflicts, path+": "+registry.Printable(item.Reason))
+		case item.Action == "create":
+		default:
+			if !r.ownsAgentFile(a, item.Path, recorded, lock) {
+				conflicts = append(conflicts, path+" exists and is not what hep installed")
+			}
+		}
+	}
+
+	for _, item := range plan.Items {
+		if item.Origin != "direct" && !item.Source.FromRegistry(r.profile.RegistryGit) {
+			conflicts = append(conflicts, "agent "+a.Name+" requires agent "+registry.Printable(item.Agent)+
+				" from "+registry.Printable(item.Source.Locator)+", not a Registry URL")
+		}
+	}
+
+	for _, skill := range plan.Skills {
+		if !skill.FromRegistry(installer, r.profile.RegistryGit) {
+			conflicts = append(conflicts, "agent "+a.Name+" requires skill "+registry.Printable(skill.Skill)+
+				" from "+registry.Printable(skill.Source)+", not a Registry URL")
+		}
+
+		if skill.Decision == "install" && registry.Exists(skill.Path) {
+			conflicts = append(conflicts, registry.Printable(skill.Path)+" exists and is not agnthub's")
+		}
+	}
+
+	if plan.Status == "refused" && len(conflicts) == 0 {
+		conflicts = append(conflicts, "agnthub refuses to install agent "+a.Name)
+	}
+
+	return conflicts, nil
+}
+
 // ownsAgentFile reports whether the agent file at path is what a receipt of
 // a's agent placed: a verified one's file with its digest, a pending one's
 // earlier verified receipt's, or the file agnthub's lock records for the
 // agent at the pending commit, with that digest (its run stopped after
 // agnthub installed it).
-func ownsAgentFile(a registryAction, path string, recorded []gateway.Package, lock *registry.AgnthubLock) bool {
+func (r *gatewayRun) ownsAgentFile(
+	a registryAction,
+	path string,
+	recorded []gateway.Package,
+	lock *registry.AgnthubLock,
+) bool {
 	digest, err := registry.FileDigest(path)
 	if err != nil {
 		return false
@@ -452,9 +492,9 @@ func ownsAgentFile(a registryAction, path string, recorded []gateway.Package, lo
 			return false
 		}
 
-		artifact := locked.Artifact(registry.AgnthubHarness(p.Harness))
+		artifact, err := locked.Artifact(r.env.Source, p.Harness)
 
-		return artifact != nil && artifact.Path == path && artifact.Digest == digest
+		return err == nil && artifact != nil && artifact.Path == path && artifact.Digest == digest
 	})
 }
 
@@ -583,9 +623,12 @@ func (r *gatewayRun) runInstallActions(
 			return err
 		}
 
-		args := registry.AddArgs(action.Kind, action.Source, action.Commit, action.Name, action.Harnesses,
-			action.Shared)
-		toolErr := r.runTool(ctx, action.tool(tools), args, env)
+		var toolErr error
+
+		for _, run := range action.runs() {
+			args := registry.AddArgs(action.Kind, action.Source, action.Commit, action.Name, run, action.Shared)
+			toolErr = errors.Join(toolErr, r.runTool(ctx, action.tool(tools), args, env))
+		}
 
 		var missing []string
 		if packages, missing, err = r.verifyInstall(action, packages); err != nil {
@@ -696,7 +739,11 @@ func (r *gatewayRun) verifyAgent(action registryAction) (
 			continue
 		}
 
-		artifact := locked.Artifact(registry.AgnthubHarness(harness))
+		artifact, err := locked.Artifact(r.env.Source, harness)
+		if err != nil {
+			return nil, nil, err
+		}
+
 		if artifact == nil {
 			continue
 		}
@@ -944,25 +991,35 @@ func (r *gatewayRun) printActions(actions []registryAction) {
 	}
 }
 
-func harnessNames(ids []string) []string {
-	names := make([]string, 0, len(ids))
-	for _, id := range ids {
-		names = append(names, harnessName(id))
+// harnessNames are the labels of install targets.
+func harnessNames(targets []string) []string {
+	names := make([]string, 0, len(targets))
+	for _, target := range targets {
+		names = append(names, targetLabel(target))
 	}
 
 	return names
 }
 
+// targetLabel is an install target's label ("omp (profile work)").
+func targetLabel(target string) string {
+	id, profile := gateway.ParseTarget(target)
+
+	return gateway.Label(harnessName(id), profile)
+}
+
 func shortCommit(commit string) string { return commit[:min(len(commit), 7)] }
 
 type registryEntryReport struct {
-	Kind      string   `json:"kind"`
-	Name      string   `json:"name"`
-	Source    string   `json:"source"`
-	Commit    string   `json:"commit"`
-	Command   []string `json:"command,omitempty"`
-	Harnesses []string `json:"harnesses"`
-	Changed   bool     `json:"changed"`
+	Kind   string `json:"kind"`
+	Name   string `json:"name"`
+	Source string `json:"source"`
+	Commit string `json:"commit"`
+	// Commands are the tool runs that install it: agnthub's, one per omp
+	// profile.
+	Commands  [][]string `json:"commands,omitempty"`
+	Harnesses []string   `json:"harnesses"`
+	Changed   bool       `json:"changed"`
 }
 
 type registryInstallReport struct {
@@ -991,11 +1048,16 @@ func (r *gatewayRun) printRegistryInstall(
 	}
 
 	for _, a := range actions {
-		report.Entries = append(report.Entries, registryEntryReport{
+		entry := registryEntryReport{
 			Kind: a.Kind, Name: a.Name, Source: a.Source, Commit: a.Commit, Harnesses: a.Harnesses, Changed: !a.Current,
-			Command: append([]string{a.tool(tools)}, registry.AddArgs(a.Kind, a.Source, a.Commit, a.Name,
-				a.Harnesses, a.Shared)...),
-		})
+		}
+
+		for _, run := range a.runs() {
+			entry.Commands = append(entry.Commands, append([]string{a.tool(tools)},
+				registry.AddArgs(a.Kind, a.Source, a.Commit, a.Name, run, a.Shared)...))
+		}
+
+		report.Entries = append(report.Entries, entry)
 	}
 
 	if jsonOutput(r.cmd) {
@@ -1012,8 +1074,10 @@ func (r *gatewayRun) printRegistryInstall(
 		}
 
 		for _, entry := range report.Entries {
-			if entry.Changed {
-				fmt.Fprintln(w, "would run: "+strings.Join(entry.Command, " "))
+			for _, command := range entry.Commands {
+				if entry.Changed {
+					fmt.Fprintln(w, "would run: "+strings.Join(command, " "))
+				}
 			}
 		}
 
@@ -1068,7 +1132,9 @@ func registryRemovals(packages []gateway.Package, names []string) []registryRemo
 
 	for _, p := range packages {
 		if p.Kind != registry.KindAgent && p.Kind != registry.KindSkill ||
-			len(names) > 0 && !slices.Contains(names, p.Harness) {
+			len(names) > 0 && !slices.ContainsFunc(names, func(name string) bool {
+				return p.Harness != "" && gateway.MatchesTarget(name, p.Harness)
+			}) {
 			continue
 		}
 
@@ -1139,8 +1205,10 @@ func (r *gatewayRun) uninstallRegistry(ctx context.Context, names []string, dryR
 	}
 
 	for _, name := range names {
-		if !slices.ContainsFunc(install.Packages, func(p gateway.Package) bool { return p.Harness == name }) {
-			return exit.New(exit.NotFound, harnessName(name)+" has nothing from "+registryName+" for --env "+
+		if !slices.ContainsFunc(install.Packages, func(p gateway.Package) bool {
+			return p.Harness != "" && gateway.MatchesTarget(name, p.Harness)
+		}) {
+			return exit.New(exit.NotFound, targetLabel(name)+" has nothing from "+registryName+" for --env "+
 				r.profile.Name)
 		}
 	}
@@ -1150,7 +1218,9 @@ func (r *gatewayRun) uninstallRegistry(ctx context.Context, names []string, dryR
 		var remaining []string
 
 		for _, p := range install.Packages {
-			if p.Harness != "" && !slices.Contains(names, p.Harness) && !slices.Contains(remaining, p.Harness) {
+			if p.Harness != "" && !slices.ContainsFunc(names, func(name string) bool {
+				return gateway.MatchesTarget(name, p.Harness)
+			}) && !slices.Contains(remaining, p.Harness) {
 				remaining = append(remaining, p.Harness)
 			}
 		}
@@ -1383,20 +1453,22 @@ func (r *gatewayRun) removeAgent(
 
 		var artifact *registry.LockedArtifact
 		if locked != nil {
-			artifact = locked.Artifact(registry.AgnthubHarness(harness))
+			if artifact, err = locked.Artifact(r.env.Source, harness); err != nil {
+				return nil, nil, err
+			}
 		}
 
 		switch {
 		case artifact == nil && (receipt.Path == "" || !registry.Exists(receipt.Path)):
 			gone = append(gone, harness)
 		case artifact == nil:
-			kept = append(kept, label+harnessName(harness)+": agnthub no longer records "+receipt.Path)
+			kept = append(kept, label+targetLabel(harness)+": agnthub no longer records "+receipt.Path)
 		default:
 			paths[harness] = artifact.Path
 
 			if digest, err := registry.FileDigest(artifact.Path); receipt.Hash != "" && (err != nil ||
 				digest != receipt.Hash) {
-				kept = append(kept, label+harnessName(harness)+": "+artifact.Path+" changed since hep installed it")
+				kept = append(kept, label+targetLabel(harness)+": "+artifact.Path+" changed since hep installed it")
 
 				continue
 			}
@@ -1409,10 +1481,14 @@ func (r *gatewayRun) removeAgent(
 		return gone, kept, nil
 	}
 
-	args := registry.RemoveAgentArgs(key, present)
-	if failure := toolFailure(r.runTool(ctx, tools.Agnthub, args, env)); failure != "" {
-		return gone, append(kept, label+strings.Join(harnessNames(present), ", ")+": agnthub remove failed: "+
-			failure), nil
+	var failed []string
+
+	for _, run := range registry.AgentRuns(present) {
+		args := registry.RemoveAgentArgs(key, run)
+		if failure := toolFailure(r.runTool(ctx, tools.Agnthub, args, env)); failure != "" {
+			failed = append(failed, run...)
+			kept = append(kept, label+strings.Join(harnessNames(run), ", ")+": agnthub remove failed: "+failure)
+		}
 	}
 
 	if lock, err = registry.ReadAgnthubLock(r.env.Source); err != nil {
@@ -1422,11 +1498,21 @@ func (r *gatewayRun) removeAgent(
 	locked = lock.Agent(key)
 
 	for _, harness := range present {
-		recorded := locked != nil && locked.Artifact(registry.AgnthubHarness(harness)) != nil
-		if !recorded && !registry.Exists(paths[harness]) {
+		if slices.Contains(failed, harness) {
+			continue
+		}
+
+		var artifact *registry.LockedArtifact
+		if locked != nil {
+			if artifact, err = locked.Artifact(r.env.Source, harness); err != nil {
+				return nil, nil, err
+			}
+		}
+
+		if artifact == nil && !registry.Exists(paths[harness]) {
 			gone = append(gone, harness)
 		} else {
-			kept = append(kept, label+harnessName(harness)+": agnthub kept "+paths[harness])
+			kept = append(kept, label+targetLabel(harness)+": agnthub kept "+paths[harness])
 		}
 	}
 
@@ -1771,8 +1857,10 @@ func (r *gatewayRun) printRegistryDryUninstall(
 
 	for _, removal := range removals {
 		if removal.Kind == registry.KindAgent {
-			lines = append(lines, "would run: "+strings.Join(append([]string{tools.Agnthub},
-				registry.RemoveAgentArgs(registry.AgentKey(removal.Source, removal.Name), removal.Harnesses)...), " "))
+			for _, run := range registry.AgentRuns(removal.Harnesses) {
+				lines = append(lines, "would run: "+strings.Join(append([]string{tools.Agnthub},
+					registry.RemoveAgentArgs(registry.AgentKey(removal.Source, removal.Name), run)...), " "))
+			}
 
 			continue
 		}

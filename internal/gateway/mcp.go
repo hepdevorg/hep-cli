@@ -106,7 +106,7 @@ func PlanMCPServer(in PlanInput, id string, server MCPServer) ([]Item, error) {
 // claudeState is Claude Code's user state file, which holds its user-scope
 // MCP servers: $CLAUDE_CONFIG_DIR/.claude.json, else ~/.claude.json.
 func claudeState(in PlanInput) (string, error) {
-	dir, err := dirVar(in, "CLAUDE_CONFIG_DIR")
+	dir, err := dirVar(in.Source, "CLAUDE_CONFIG_DIR")
 	if err != nil || dir != "" {
 		return filepath.Join(dir, ".claude.json"), err
 	}

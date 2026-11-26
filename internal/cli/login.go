@@ -207,7 +207,7 @@ func (r *gatewayRun) currentSession() (*gateway.Session, error) {
 }
 
 // signInUsers names the installs of the environment that run on hep's
-// sign-in, outside leaving (the harness IDs about to go, by product).
+// sign-in, outside leaving (the install targets about to go, by product).
 func (r *gatewayRun) signInUsers(leaving map[string][]string) ([]string, error) {
 	var users []string
 
@@ -218,8 +218,9 @@ func (r *gatewayRun) signInUsers(leaving map[string][]string) ([]string, error) 
 		}
 
 		for _, install := range installs {
-			if install.SignIn == gateway.SignInHep && !slices.Contains(leaving[p.id], install.Harness) {
-				users = append(users, harnessName(install.Harness)+" ("+p.name+")")
+			if install.SignIn == gateway.SignInHep && !slices.Contains(leaving[p.id], install.Target()) {
+				users = append(users, gateway.Label(harnessName(install.Harness), install.HarnessProfile)+
+					" ("+p.name+")")
 			}
 		}
 	}

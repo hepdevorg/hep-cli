@@ -816,6 +816,12 @@ func TestGatewayInstallOMPProfile(t *testing.T) {
 		// omp joins PI_CONFIG_DIR to the home directory.
 		{config.Source{"PI_CONFIG_DIR": ".omp-alt"}, ".omp-alt/agent/models.yml"},
 		{config.Source{"PI_CONFIG_DIR": ".omp-alt", "PI_PROFILE": "work"}, ".omp-alt/profiles/work/agent/models.yml"},
+		// An omp running profile work passes its agent directory and PI_PROFILE
+		// to its children; the default profile it selects ignores them.
+		{
+			config.Source{"OMP_PROFILE": "", "PI_PROFILE": "work", "PI_CODING_AGENT_DIR": "~/.omp/profiles/work/agent"},
+			".omp/agent/models.yml",
+		},
 	} {
 		f := newFixture(t)
 		f.env = f.expand(tc.env)

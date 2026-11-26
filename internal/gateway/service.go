@@ -4,6 +4,7 @@ import (
 	"context"
 	"errors"
 	"fmt"
+	"maps"
 	"net/http"
 	"os"
 	"path/filepath"
@@ -274,7 +275,11 @@ func (s *Service) PlanInstall(ctx context.Context, request InstallRequest) (*Ins
 			}
 		}
 
-		input.Version = detected.Version
+		if (detected.Profile == "") == ompProfiled(detected.ID) {
+			return nil, errors.New("install request: " + detected.Name + " names no profile, or one it has none of")
+		}
+
+		input.Version, input.HarnessProfile = detected.Version, detected.Profile
 
 		planItems := detected.Plan
 		if request.Items != nil {
@@ -286,7 +291,7 @@ func (s *Service) PlanInstall(ctx context.Context, request InstallRequest) (*Ins
 			return nil, err
 		}
 
-		key := installKey(request.Product, request.Profile.Name, detected.ID)
+		key := installKey(request.Product, request.Profile.Name, detected.Target())
 
 		taken, err := claimed(manifest, key, items)
 		if err != nil {
@@ -295,9 +300,9 @@ func (s *Service) PlanInstall(ctx context.Context, request InstallRequest) (*Ins
 
 		if len(taken) > 0 {
 			conflictErrs = append(conflictErrs, exit.New(exit.Conflict, fmt.Sprintf(
-				"%s would take over settings another environment's install manages:\n  %s\n"+
+				"%s would take over settings another install manages:\n  %s\n"+
 					"uninstall that one first (--force does not override this)",
-				detected.Name, strings.Join(taken, "\n  "))))
+				detected.Label(), strings.Join(taken, "\n  "))))
 
 			continue
 		}
@@ -369,7 +374,7 @@ func (s *Service) Apply(plan *InstallPlan) (err error) {
 
 	for i := range plan.Plans {
 		harness := &plan.Plans[i]
-		key := installKey(plan.Request.Product, plan.Profile.Name, harness.ID)
+		key := installKey(plan.Request.Product, plan.Profile.Name, harness.Target())
 		install := manifest.Installs[key]
 
 		if install == nil {
@@ -382,6 +387,7 @@ func (s *Service) Apply(plan *InstallPlan) (err error) {
 
 		install.Product = plan.Request.Product
 		install.Harness, install.Env, install.Auth = harness.ID, plan.Profile.Name, plan.Request.Auth
+		install.HarnessProfile = harness.Profile
 		install.Scope, install.HepVersion = plan.Request.Scope, version.Current().Version
 		install.HarnessVersion = harness.Version.String()
 
@@ -442,8 +448,9 @@ func (p *UninstallPlan) Changed() bool {
 	return false
 }
 
-// PlanUninstall computes the removal of product from the named harnesses
-// (all installed ones when names is empty) for one environment.
+// PlanUninstall computes the removal of product from the named targets
+// (harness IDs, or Targets such as "omp:work"; all installed ones when names
+// is empty) for one environment.
 func (s *Service) PlanUninstall(
 	product string,
 	profile Profile,
@@ -470,7 +477,7 @@ func (s *Service) PlanUninstall(
 	for _, key := range manifest.sortedKeys() {
 		install := manifest.Installs[key]
 		if install.Product != product || install.Env != profile.Name ||
-			(len(names) > 0 && !contains(names, install.Harness)) {
+			(len(names) > 0 && !slices.ContainsFunc(names, install.Matches)) {
 			continue
 		}
 
@@ -492,12 +499,15 @@ func (s *Service) PlanUninstall(
 		}
 
 		plan.Plans = append(plan.Plans, HarnessPlan{
-			Detected: Detected{Harness: harness}, Changes: out.changes, Files: sortedFiles(install), Kept: out.kept,
+			Detected: Detected{Harness: harness, Profile: install.HarnessProfile}, Changes: out.changes,
+			Files: sortedFiles(install), Kept: out.kept,
 		})
 	}
 
 	for _, name := range names {
-		if _, ok := manifest.Installs[installKey(product, profile.Name, name)]; !ok {
+		if !slices.ContainsFunc(slices.Collect(maps.Values(manifest.Installs)), func(install *Install) bool {
+			return install.Product == product && install.Env == profile.Name && install.Matches(name)
+		}) {
 			return nil, exit.New(exit.NotFound, name+" is not installed for --env "+profile.Name)
 		}
 	}
@@ -525,7 +535,7 @@ func (s *Service) ApplyUninstall(plan *UninstallPlan) (err error) {
 
 	for i := range plan.Plans {
 		harness := &plan.Plans[i]
-		key := installKey(plan.Product, plan.Profile.Name, harness.ID)
+		key := installKey(plan.Product, plan.Profile.Name, harness.Target())
 
 		install := manifest.Installs[key]
 		if install == nil {

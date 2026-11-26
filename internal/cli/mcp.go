@@ -296,6 +296,8 @@ func (p mcpProduct) installCommand(env *Env) *cobra.Command {
 	f.StringVar(&flags.envName, "env", gateway.DefaultEnv, "hepos environment: qa or prod")
 	f.StringSliceVar(&flags.harnesses, "harness", nil,
 		"Harnesses to install (omp, claude-code, codex, opencode, pi); default: pick interactively")
+	addOMPProfileFlag(f, &flags.ompProfiles, "omp profile to install into (repeatable; \"default\" is the "+
+		"default profile, \"all\" every profile); default: pick in a terminal, else the active one (OMP_PROFILE)")
 	f.StringVar(&flags.auth, "auth", gateway.AuthLogin,
 		"How the server authenticates: login (hep's sign-in) or key (a hep-v1- key)")
 	f.BoolVar(&flags.dryRun, "dry-run", false, "Print the changes as a diff and write nothing")
@@ -311,6 +313,10 @@ func (p mcpProduct) installCommand(env *Env) *cobra.Command {
 
 func (p mcpProduct) install(ctx context.Context, env *Env, cmd *cobra.Command, flags installFlags) error {
 	if err := flags.checkAuth(); err != nil {
+		return err
+	}
+
+	if err := checkOMPProfiles(flags.ompProfiles); err != nil {
 		return err
 	}
 
@@ -481,6 +487,20 @@ func (p mcpProduct) selectHarnesses(
 	run *gatewayRun,
 	flags installFlags,
 ) ([]gateway.Detected, error) {
+	selected, err := p.selectDetected(ctx, run, flags)
+	if err != nil {
+		return nil, err
+	}
+
+	return run.expandProductOMP(p.id, selected, flags)
+}
+
+// selectDetected is selectHarnesses before omp's profiles are chosen.
+func (p mcpProduct) selectDetected(
+	ctx context.Context,
+	run *gatewayRun,
+	flags installFlags,
+) ([]gateway.Detected, error) {
 	detected := run.service.Detect(ctx)
 
 	switch {
@@ -554,9 +574,9 @@ func pickHarnesses(
 
 	state := map[string]string{}
 	for _, install := range installed {
-		state[install.Harness] = "installed"
+		state[install.Target()] = "installed"
 		if len(gateway.Drift(install)) > 0 {
-			state[install.Harness] = "installed, modified by you"
+			state[install.Target()] = "installed, modified by you"
 		}
 	}
 
@@ -573,8 +593,8 @@ func pickHarnesses(
 
 			if err := supported(d); err != nil {
 				line = " -  " + err.Error()
-			} else if state[d.ID] != "" {
-				line += " (" + state[d.ID] + ")"
+			} else if pickState(state, d.ID) != "" {
+				line += " (" + pickState(state, d.ID) + ")"
 			}
 
 			fmt.Fprintf(w, "  %d. %s\n", i+1, line)
@@ -650,8 +670,9 @@ func (p mcpProduct) printPlan(run *gatewayRun, plan *gateway.InstallPlan, server
 
 	for _, harness := range plan.Plans {
 		report.Harnesses = append(report.Harnesses, harnessReport{
-			ID: harness.ID, Name: harness.Name, Files: harness.Files, Changed: len(harness.Changes) > 0,
-			Kept: harness.Kept,
+			ID: harness.ID, Name: harness.Name, Profile: harness.Profile, Files: harness.Files,
+			Changed: len(harness.Changes) > 0,
+			Kept:    harness.Kept,
 		})
 	}
 
@@ -688,7 +709,7 @@ func (p mcpProduct) printPlan(run *gatewayRun, plan *gateway.InstallPlan, server
 			files = append(files, run.home(file))
 		}
 
-		fmt.Fprintf(w, "  %-12s %s: %s\n", harness.Name, status, strings.Join(files, ", "))
+		fmt.Fprintf(w, "  %-12s %s: %s\n", harness.Label(), status, strings.Join(files, ", "))
 	}
 
 	fmt.Fprintf(w, "Start a new session in each harness; its tools are listed under the server %s.\n", server.Name)
@@ -701,7 +722,7 @@ func (p mcpProduct) printPlan(run *gatewayRun, plan *gateway.InstallPlan, server
 func (p mcpProduct) uninstallCommand(env *Env) *cobra.Command {
 	var (
 		envName                    string
-		harnesses                  []string
+		harnesses, ompProfiles     []string
 		dryRun, yes, force, logout bool
 	)
 
@@ -714,15 +735,9 @@ func (p mcpProduct) uninstallCommand(env *Env) *cobra.Command {
 				return err
 			}
 
-			names := make([]string, 0, len(harnesses))
-
-			for _, name := range harnesses {
-				harness, ok := gateway.LookupHarness(strings.TrimSpace(name))
-				if !ok {
-					return exit.New(exit.Usage, "unknown harness; choose from omp, claude-code, codex, opencode")
-				}
-
-				names = append(names, harness.ID)
+			names, err := uninstallTargets(harnesses, ompProfiles)
+			if err != nil {
+				return err
 			}
 
 			if !dryRun {
@@ -787,6 +802,8 @@ func (p mcpProduct) uninstallCommand(env *Env) *cobra.Command {
 	f := command.Flags()
 	f.StringVar(&envName, "env", gateway.DefaultEnv, "hepos environment: qa or prod")
 	f.StringSliceVar(&harnesses, "harness", nil, "Harnesses to remove it from (default: every installed one)")
+	addOMPProfileFlag(f, &ompProfiles, "omp profile to remove it from (repeatable; \"default\" is the default "+
+		"profile); default: every profile")
 	f.BoolVar(&dryRun, "dry-run", false, "Print the changes as a diff and write nothing")
 	f.BoolVar(&yes, "yes", false, "Do not ask for confirmation")
 	f.BoolVar(&force, "force", false, "Restore managed values even if you changed them since hep wrote them")
@@ -812,8 +829,9 @@ func (p mcpProduct) printUninstall(
 
 	for _, harness := range plan.Plans {
 		report.Harnesses = append(report.Harnesses, harnessReport{
-			ID: harness.ID, Name: harness.Name, Files: harness.Files, Changed: len(harness.Changes) > 0,
-			Kept: harness.Kept,
+			ID: harness.ID, Name: harness.Name, Profile: harness.Profile, Files: harness.Files,
+			Changed: len(harness.Changes) > 0,
+			Kept:    harness.Kept,
 		})
 	}
 
@@ -837,7 +855,7 @@ func (p mcpProduct) printUninstall(
 
 	if !dryRun {
 		for _, harness := range plan.Plans {
-			fmt.Fprintf(w, "  %-12s removed\n", harness.Name)
+			fmt.Fprintf(w, "  %-12s removed\n", harness.Label())
 		}
 	}
 
@@ -859,8 +877,10 @@ func (p mcpProduct) printUninstall(
 // ---------------------------------------------------------------- status
 
 type mcpStatusEntry struct {
-	Harness     string   `json:"harness"`
-	Name        string   `json:"name"`
+	Harness string `json:"harness"`
+	Name    string `json:"name"`
+	// Profile is an omp install's profile.
+	Profile     string   `json:"profile,omitempty"`
 	Auth        string   `json:"auth"`
 	HepVersion  string   `json:"hep_version"`
 	InstalledAt string   `json:"installed_at"`
@@ -918,8 +938,9 @@ func (p mcpProduct) status(ctx context.Context, env *Env, cmd *cobra.Command, en
 	for _, install := range installs {
 		d := found[install.Harness]
 		entry := mcpStatusEntry{
-			Harness: install.Harness, Name: d.Name, Auth: install.Auth, HepVersion: install.HepVersion,
-			Files: []string{}, Drift: gateway.Drift(install), Found: d.Found,
+			Harness: install.Harness, Name: d.Name, Profile: install.HarnessProfile, Auth: install.Auth,
+			HepVersion: install.HepVersion,
+			Files:      []string{}, Drift: gateway.Drift(install), Found: d.Found,
 			Outdated:    install.HepVersion != versionString(),
 			InstalledAt: install.InstalledAt.UTC().Format("2006-01-02T15:04:05Z"),
 		}
@@ -1021,6 +1042,6 @@ func (p mcpProduct) printStatus(run *gatewayRun, report *mcpStatusReport) {
 			name = entry.Harness
 		}
 
-		fmt.Fprintf(w, "  %-12s %-5s %s\n", name, entry.Auth, state)
+		fmt.Fprintf(w, "  %-12s %-5s %s\n", gateway.Label(name, entry.Profile), entry.Auth, state)
 	}
 }

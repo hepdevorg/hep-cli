@@ -191,15 +191,50 @@ type LockedAgent struct {
 // Key is agnthub's key of the agent (AgentKey for the Registry's).
 func (a LockedAgent) Key() string { return a.Source.Kind + ":" + a.Source.Locator + "::" + a.Agent }
 
-// Artifact is the agent's file for agnthub's harness, or nil.
-func (a LockedAgent) Artifact(harness string) *LockedArtifact {
+// Artifact is the agent's file for hep's install target, or nil: agnthub's
+// harness's, and for an omp profile the one in that profile's agents
+// directory (OMPAgentsDir).
+func (a LockedAgent) Artifact(source config.Source, target string) (*LockedArtifact, error) {
+	harness, dir := AgnthubHarness(target), ""
+
+	if _, profile := gateway.ParseTarget(target); profile != "" {
+		agents, err := OMPAgentsDir(source, profile)
+		if err != nil {
+			return nil, err
+		}
+
+		dir = agents + string(filepath.Separator)
+	}
+
 	for i := range a.Artifacts {
-		if a.Artifacts[i].Harness == harness {
-			return &a.Artifacts[i]
+		if a.Artifacts[i].Harness == harness && strings.HasPrefix(a.Artifacts[i].Path, dir) {
+			return &a.Artifacts[i], nil
 		}
 	}
 
-	return nil
+	return nil, nil
+}
+
+// OMPAgentsDir is where agnthub installs user agents for the omp profile it
+// is given (--extra omp.profile): <home>/<PI_CONFIG_DIR, else .omp>/agent/
+// agents, or .../profiles/<name>/agent/agents for a named profile.
+func OMPAgentsDir(source config.Source, profile string) (string, error) {
+	home, err := source.Home()
+	if err != nil {
+		return "", err
+	}
+
+	configDir := source.Get("PI_CONFIG_DIR")
+	if configDir == "" {
+		configDir = ".omp"
+	}
+
+	root := filepath.Join(home, configDir)
+	if profile != gateway.DefaultOMPProfile {
+		root = filepath.Join(root, "profiles", profile)
+	}
+
+	return filepath.Join(root, "agent", "agents"), nil
 }
 
 // LockedSkill is a skill agnthub installed (Mode "installed") or reused

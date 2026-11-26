@@ -93,6 +93,8 @@ func registryInstallCommand(env *Env) *cobra.Command {
 	f.StringVar(&flags.envName, "env", gateway.DefaultEnv, "hepos environment: qa or prod")
 	f.StringSliceVar(&flags.harnesses, "harness", nil,
 		"Harnesses to install into (omp, claude-code, codex, opencode, pi); default: pick interactively")
+	addOMPProfileFlag(f, &flags.ompProfiles, "omp profile to install agents into (repeatable; \"default\" is "+
+		"the default profile, \"all\" every profile); default: pick in a terminal, else the active one (OMP_PROFILE)")
 	f.StringSliceVar(&flags.agents, "agent", nil,
 		"Approved agents to install, by name or owner/repo:name; default: pick interactively")
 	f.StringSliceVar(&flags.skills, "skill", nil,
@@ -125,6 +127,10 @@ func registryCannotPick(env *Env, flags installFlags) bool {
 // registry`; from `hep install` a run that cannot pick skips the Registry.
 func registryInstall(ctx context.Context, env *Env, cmd *cobra.Command, flags installFlags, named bool) error {
 	if err := flags.checkAuth(); err != nil {
+		return err
+	}
+
+	if err := checkOMPProfiles(flags.ompProfiles); err != nil {
 		return err
 	}
 
@@ -622,7 +628,21 @@ func registrySelectHarnesses(
 		}
 	}
 
-	return selected, nil
+	// The omp profiles that already have the Registry's agents.
+	packages, err := run.registryPackages()
+	if err != nil {
+		return nil, err
+	}
+
+	var installed []string
+
+	for _, p := range packages {
+		if p.Harness != "" && !slices.Contains(installed, p.Harness) {
+			installed = append(installed, p.Harness)
+		}
+	}
+
+	return run.expandOMP(selected, installed, flags)
 }
 
 // planRegistryTools plans agnthub's configuration: its skill installer is
@@ -658,7 +678,7 @@ func (r *gatewayRun) registryInstall() (*gateway.Install, error) {
 func registryUninstallCommand(env *Env) *cobra.Command {
 	var (
 		envName                    string
-		harnesses                  []string
+		harnesses, ompProfiles     []string
 		dryRun, yes, force, logout bool
 	)
 
@@ -677,15 +697,9 @@ func registryUninstallCommand(env *Env) *cobra.Command {
 				return err
 			}
 
-			names := make([]string, 0, len(harnesses))
-
-			for _, name := range harnesses {
-				harness, ok := gateway.LookupHarness(strings.TrimSpace(name))
-				if !ok {
-					return exit.New(exit.Usage, "unknown harness; choose from omp, claude-code, codex, opencode, pi")
-				}
-
-				names = append(names, harness.ID)
+			names, err := uninstallTargets(harnesses, ompProfiles)
+			if err != nil {
+				return err
 			}
 
 			if !dryRun {
@@ -704,6 +718,8 @@ func registryUninstallCommand(env *Env) *cobra.Command {
 	f := command.Flags()
 	f.StringVar(&envName, "env", gateway.DefaultEnv, "hepos environment: qa or prod")
 	f.StringSliceVar(&harnesses, "harness", nil, "Harnesses to remove them from (default: every one)")
+	addOMPProfileFlag(f, &ompProfiles, "omp profile to remove them from (repeatable; \"default\" is the default "+
+		"profile); default: every profile")
 	f.BoolVar(&dryRun, "dry-run", false, "Print the changes and the tool commands, and change nothing")
 	f.BoolVar(&yes, "yes", false, "Do not ask for confirmation")
 	f.BoolVar(&force, "force", false, "Restore managed values even if you changed them since hep wrote them")
@@ -794,18 +810,26 @@ func (r *gatewayRun) printRegistryStatus(report *registryStatusReport) {
 		return text
 	}
 
+	var targets []string
+
 	for _, harness := range gateway.Harnesses() {
+		for _, p := range report.Packages {
+			if p.Harness != "" && gateway.MatchesTarget(harness.ID, p.Harness) && !slices.Contains(targets, p.Harness) {
+				targets = append(targets, p.Harness)
+			}
+		}
+	}
+
+	for _, target := range targets {
 		var installed []string
 
 		for _, p := range report.Packages {
-			if p.Harness == harness.ID {
+			if p.Harness == target {
 				installed = append(installed, describe(p))
 			}
 		}
 
-		if len(installed) > 0 {
-			fmt.Fprintf(w, "  %-12s %s\n", harness.Name, strings.Join(installed, ", "))
-		}
+		fmt.Fprintf(w, "  %-12s %s\n", targetLabel(target), strings.Join(installed, ", "))
 	}
 
 	var dependencies []string
