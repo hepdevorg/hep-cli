@@ -153,7 +153,7 @@ lock), as a stdio server named `suite-qa` (`suite` on prod) that runs `hep mcp s
 token, so it runs on hep's sign-in alone: there is no key mode, no `--auth` and no `--key-stdin`
 (`hep install --auth key` skips it, and its server refuses `--auth key`). The server mints
 tokens for the Suite's audience, its origin (with `mcp`), renews them as for hepm, and after a
-refusal sends one it has not sent before; a sign-in that does not grant the Suite (also once the
+refusal (401, or the router's 403 `access_denied`) sends once more with a token it has not sent; a sign-in that does not grant the Suite (also once the
 workspace turns it off while the server runs) answers the request with that message and `hep
 login`, and the server stops (exit 5). Installing in a terminal without a sign-in signs in. `hep status`
 shows each install and hep's sign-in (no key). `hep uninstall suite --logout` has no key to

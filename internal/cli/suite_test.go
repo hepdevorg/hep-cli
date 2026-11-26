@@ -54,15 +54,34 @@ func (s suiteRoute) RoundTrip(req *http.Request) (*http.Response, error) {
 
 // suiteServer is a fake Suite MCP router at the root of its origin: it
 // accepts hep's tokens for the Suite audience (with the mcp scope) and
-// answers initialize; refuse makes it answer 401 to the next request, and
-// turnOff makes the workspace turn the Suite off at tools/list: it is
-// refused, and so is every later refresh for the Suite.
+// answers initialize. refuse makes it answer 401 to the next request, and
+// denyOnce 403 access_denied (as the router answers a product the
+// workspace's projection does not grant). turnOff makes the workspace turn
+// the Suite off at tools/list: tools/list is answered 403 access_denied,
+// and every later refresh for the Suite is refused.
 type suiteServer struct {
 	*httptest.Server
 	authorized atomic.Int64
 	refuse     atomic.Bool
+	denyOnce   atomic.Bool
 	turnOff    atomic.Bool
 	seen       atomic.Pointer[[]string]
+}
+
+// denyAccess answers as the Suite router's deny does for a token it knows
+// but whose workspace does not grant the request (platform.Fail, 403
+// access_denied, an RFC 9457 problem, no challenge).
+func denyAccess(t *testing.T, w http.ResponseWriter) {
+	t.Helper()
+
+	w.Header().Set("Content-Type", "application/problem+json")
+	w.Header().Set("Cache-Control", "no-store")
+	w.WriteHeader(http.StatusForbidden)
+
+	if _, err := w.Write([]byte(`{"type":"about:blank","title":"Forbidden","status":403,` +
+		`"code":"access_denied","detail":"access_denied"}`)); err != nil {
+		t.Error(err)
+	}
 }
 
 func newSuiteServer(t *testing.T, issuer *fakeIssuer) *suiteServer {
@@ -86,7 +105,13 @@ func newSuiteServer(t *testing.T, issuer *fakeIssuer) *suiteServer {
 
 		if strings.Contains(string(body), `"method":"tools/list"`) && s.turnOff.Load() {
 			issuer.refuse(suiteAudience)
-			w.WriteHeader(http.StatusUnauthorized)
+			denyAccess(t, w)
+
+			return
+		}
+
+		if s.denyOnce.CompareAndSwap(true, false) {
+			denyAccess(t, w)
 
 			return
 		}
@@ -251,10 +276,10 @@ func TestSuiteNotGranted(t *testing.T) {
 }
 
 // TestSuiteNotGrantedWhileServing: once the workspace turns the Suite off,
-// a running server's refused token cannot be replaced (the issuer answers
-// invalid_target); it answers the request with the way back and stops with
-// exit 5, so the harness starts it again rather than talk to a server that
-// cannot work.
+// the router answers 403 access_denied, and the token cannot be renewed
+// (the issuer answers invalid_target): the server answers the request with
+// the way back and stops with exit 5, so the harness starts it again rather
+// than talk to a server that cannot work.
 func TestSuiteNotGrantedWhileServing(t *testing.T) {
 	t.Parallel()
 
@@ -305,5 +330,30 @@ func TestSuiteUninstallLogout(t *testing.T) {
 	if f.session() != "" || f.issuer.revokes.Load() != 1 || !strings.Contains(stdout, `"session":"signed_out"`) ||
 		strings.Contains(stdout, "key") {
 		t.Fatalf("the last --logout = %q", stdout)
+	}
+}
+
+// TestSuiteAccessDeniedRenews: a 403 access_denied the issuer still grants
+// a fresh token for (the router's projection lagged) is retried once with
+// a token the router was not sent, and the server goes on.
+func TestSuiteAccessDeniedRenews(t *testing.T) {
+	t.Parallel()
+
+	f := newFixture(t)
+	suite := newSuiteServer(t, f.issuer)
+	f.suite = suite.URL
+	f.login()
+	suite.denyOnce.Store(true)
+
+	refreshes := f.issuer.refreshes.Load()
+
+	stdout, stderr, code := f.run(initialize, "mcp", "serve", "--server", "suite", "--auth", "login")
+	if code != 0 || !strings.Contains(stdout, `"serverInfo":{"name":"suite"`) || suite.authorized.Load() != 1 ||
+		f.issuer.refreshes.Load() != refreshes+1 {
+		t.Fatalf("serve after a 403 access_denied = %d, %q, %q", code, stdout, stderr)
+	}
+
+	if seen := listOf(&suite.seen); len(seen) != 2 || seen[0] == seen[1] {
+		t.Fatalf("the denied token was sent again: %d requests", len(seen))
 	}
 }
