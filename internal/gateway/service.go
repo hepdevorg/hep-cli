@@ -273,12 +273,6 @@ func (s *Service) PlanInstall(ctx context.Context, request InstallRequest) (*Ins
 	var conflictErrs []error
 
 	for _, detected := range request.Harnesses {
-		if gatewayProduct && detected.ID == "codex" && request.Auth == AuthKey {
-			if input.CodexInstructions, err = CodexInstructions(ctx, s.Run, detected.Path); err != nil {
-				return nil, err
-			}
-		}
-
 		if (detected.Profile == "") == ompProfiled(detected.ID) {
 			return nil, errors.New("install request: " + detected.Name + " names no profile, or one it has none of")
 		}
@@ -322,7 +316,7 @@ func (s *Service) PlanInstall(ctx context.Context, request InstallRequest) (*Ins
 			return nil, err
 		}
 
-		if gatewayProduct && detected.ID == "codex" && request.Auth == AuthLogin {
+		if gatewayProduct && detected.ID == "codex" {
 			if err = codexEffectiveCatalog(out.changes, items); err != nil {
 				return nil, err
 			}

@@ -442,8 +442,8 @@ func TestGatewaySwitchAuthModes(t *testing.T) {
 	}
 
 	if config := f.read(".codex/config.toml"); strings.Contains(config, "gateway_oauth") ||
-		strings.Contains(config, "model_catalog_url") {
-		t.Fatalf("key mode kept login mode's Codex values:\n%s", config)
+		!strings.Contains(config, `model_catalog_url = "`+f.gateway.URL+`/v1/codex/models"`) {
+		t.Fatalf("key mode kept login mode's Codex values or lost the catalog URL:\n%s", config)
 	}
 
 	f.mustRun("", "uninstall", "gateway", "--yes", "--logout")

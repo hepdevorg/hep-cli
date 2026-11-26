@@ -15,32 +15,35 @@ import (
 // Review round 2 of PR #29, and hep-cli#32.
 
 // TestGatewayCodexEffectiveCatalog: the catalog check sees the planned
-// result: a custom model_catalog_json that switching from key mode would
-// restore, or one in the profile file, is refused before anything is
-// written.
+// result in both modes: a custom model_catalog_json in config.toml or in
+// the profile file is refused before anything is written.
 func TestGatewayCodexEffectiveCatalog(t *testing.T) {
 	t.Parallel()
 
 	f := newFixture(t)
 	f.write(".codex/config.toml", "model_catalog_json = \"/opt/custom.json\"\n")
-	f.mustRun(testKey, "install", "gateway", "--auth", "key", "--yes", "--key-stdin", "--make-default",
-		"--harness", "codex")
 
-	keyed := f.read(".codex/config.toml")
-
-	_, stderr, code := f.run("", "install", "gateway", "--yes", "--make-default", "--harness", "codex")
+	_, stderr, code := f.run(testKey, "install", "gateway", "--auth", "key", "--yes", "--key-stdin",
+		"--make-default", "--harness", "codex")
 	if code != int(exit.Blocked) || !strings.Contains(stderr, "model_catalog_json") ||
-		f.read(".codex/config.toml") != keyed {
-		t.Fatalf("login mode that would restore a custom catalog = %d, %q", code, stderr)
+		f.read(".codex/config.toml") != "model_catalog_json = \"/opt/custom.json\"\n" {
+		t.Fatalf("key mode over a custom catalog = %d, %q", code, stderr)
 	}
 
-	g := newFixture(t)
-	g.mustRun("", "install", "gateway", "--yes", "--harness", "codex")
-	g.write(".codex/hep-qa.config.toml", g.read(".codex/hep-qa.config.toml")+"model_catalog_json = \"/opt/x.json\"\n")
+	for _, args := range [][]string{{"--auth", "login"}, {"--auth", "key", "--key-stdin"}} {
+		install := append([]string{"install", "gateway", "--yes", "--harness", "codex"}, args...)
 
-	if _, stderr, code = g.run("", "install", "gateway", "--yes", "--harness", "codex"); code != int(exit.Blocked) ||
-		!strings.Contains(stderr, "model_catalog_json") {
-		t.Fatalf("login mode with a catalog in the profile = %d, %q", code, stderr)
+		g := newFixture(t)
+		g.mustRun(testKey, install...)
+		g.write(
+			".codex/hep-qa.config.toml",
+			g.read(".codex/hep-qa.config.toml")+"model_catalog_json = \"/opt/x.json\"\n",
+		)
+
+		if _, stderr, code = g.run(testKey, install...); code != int(exit.Blocked) ||
+			!strings.Contains(stderr, "model_catalog_json") {
+			t.Fatalf("%v with a catalog in the profile = %d, %q", args, code, stderr)
+		}
 	}
 }
 

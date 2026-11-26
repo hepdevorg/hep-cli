@@ -21,28 +21,66 @@ type Model struct {
 	ID   string
 	Name string
 	// OwnedBy is the maker the gateway names ("anthropic"), when it does.
-	OwnedBy         string
+	OwnedBy string
+	// NativeModelID is the model's ID at its maker's own API
+	// ("claude-opus-5-5"), when a maker's own route serves it.
+	NativeModelID string
+	// Billing is who pays for the model's requests (hep_credential.billing:
+	// provider_subscription, provider_account or hepos_credits).
+	Billing         string
+	DefaultLevel    string
 	ContextLength   int64
+	MaxOutputTokens int64
+	// EndpointTypes are the wires the gateway serves the model on natively,
+	// preferred first: anthropic, openai-responses, openai (Chat).
 	EndpointTypes   []string
 	ReasoningLevels []string
-	DefaultLevel    string
+	// InputModalities are text, image and file (documents), when known.
+	InputModalities []string
+	// ThinkingTypes are Anthropic's thinking types (adaptive, enabled,
+	// disabled), when known.
+	ThinkingTypes []string
+}
+
+// listedCredential is the part of an entry's hep_credential hep reads.
+type listedCredential struct {
+	Billing string `json:"billing"`
 }
 
 // listedModel is the subset of a /v1/models entry hep reads. Slug entries
 // carry members; row entries carry model_slug (null when the row belongs to
 // no slug) and the row facts.
 type listedModel struct {
-	ModelSlug       *string  `json:"model_slug"`
-	ID              string   `json:"id"`
-	Name            string   `json:"name"`
-	OwnedBy         string   `json:"owned_by"`
-	DisplayName     string   `json:"display_name"`
-	DefaultLevel    string   `json:"default_reasoning_level"`
-	Members         []string `json:"members"`
-	Protocols       []string `json:"protocols"`
-	EndpointTypes   []string `json:"supported_endpoint_types"`
-	ReasoningLevels []string `json:"supported_reasoning_levels"`
-	ContextLength   int64    `json:"context_length"`
+	ModelSlug       *string           `json:"model_slug"`
+	Credential      *listedCredential `json:"hep_credential"`
+	ID              string            `json:"id"`
+	Name            string            `json:"name"`
+	OwnedBy         string            `json:"owned_by"`
+	DisplayName     string            `json:"display_name"`
+	DefaultLevel    string            `json:"default_reasoning_level"`
+	NativeModelID   string            `json:"native_model_id"`
+	Members         []string          `json:"members"`
+	Protocols       []string          `json:"protocols"`
+	EndpointTypes   []string          `json:"supported_endpoint_types"`
+	ReasoningLevels []string          `json:"supported_reasoning_levels"`
+	InputModalities []string          `json:"input_modalities"`
+	ThinkingTypes   []string          `json:"thinking_types"`
+	ContextLength   int64             `json:"context_length"`
+	MaxOutputTokens int64             `json:"max_output_tokens"`
+}
+
+// model is the harness model of a listed row, named name.
+func (m *listedModel) model(id, name string) Model {
+	model := Model{
+		ID: id, Name: name, OwnedBy: m.OwnedBy, NativeModelID: m.NativeModelID, DefaultLevel: m.DefaultLevel,
+		ContextLength: m.ContextLength, MaxOutputTokens: m.MaxOutputTokens, EndpointTypes: m.EndpointTypes,
+		ReasoningLevels: m.ReasoningLevels, InputModalities: m.InputModalities, ThinkingTypes: m.ThinkingTypes,
+	}
+	if m.Credential != nil {
+		model.Billing = m.Credential.Billing
+	}
+
+	return model
 }
 
 const maxModelList = 8 << 20
@@ -145,11 +183,7 @@ func harnessView(entries []listedModel) ([]Model, []string) {
 						continue
 					}
 
-					model.OwnedBy = row.OwnedBy
-					model.ContextLength = row.ContextLength
-					model.EndpointTypes = row.EndpointTypes
-					model.ReasoningLevels = row.ReasoningLevels
-					model.DefaultLevel = row.DefaultLevel
+					model = row.model(entry.ID, entry.DisplayName)
 				}
 			}
 
@@ -160,11 +194,7 @@ func harnessView(entries []listedModel) ([]Model, []string) {
 				name = entry.Name
 			}
 
-			models = append(models, Model{
-				ID: entry.ID, Name: name, OwnedBy: entry.OwnedBy, ContextLength: entry.ContextLength,
-				EndpointTypes:   entry.EndpointTypes,
-				ReasoningLevels: entry.ReasoningLevels, DefaultLevel: entry.DefaultLevel,
-			})
+			models = append(models, entry.model(entry.ID, name))
 		}
 	}
 

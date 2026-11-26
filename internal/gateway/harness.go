@@ -2,7 +2,6 @@ package gateway
 
 import (
 	"bytes"
-	"context"
 	"crypto/sha256"
 	"encoding/hex"
 	"errors"
@@ -93,9 +92,6 @@ type PlanInput struct {
 	// writes it (into a private file, never into its configuration).
 	Key         []byte
 	MakeDefault bool
-	// CodexInstructions are the base instructions of the installed Codex's
-	// own bundled model catalog, which every gateway model row reuses.
-	CodexInstructions string
 	// Version is the detected version of the harness being planned.
 	Version Version
 	// HarnessProfile is the omp profile being planned (DefaultOMPProfile or
@@ -422,14 +418,14 @@ func planOMP(in PlanInput) ([]Item, error) {
 		"discovery": map[string]any{"type": "proxy"},
 	}
 
-	// Proxy discovery picks a model's wire from its listed endpoint types,
-	// which a slug of the plain listing lacks; Claude models get Messages
-	// explicitly, the rest the provider's Chat Completions.
+	// Proxy discovery maps only the anthropic and openai (Chat) endpoint
+	// types to a wire; a model the gateway serves natively on Messages or
+	// Responses gets that wire here, so it never goes through a translation.
 	overrides := map[string]any{}
 
 	for _, model := range in.Models {
-		if messagesWire(model) {
-			overrides[model.ID] = map[string]any{"api": "anthropic-messages"}
+		if wire := modelWire(model); wire != wireChat {
+			overrides[model.ID] = map[string]any{"api": wire}
 		}
 	}
 
@@ -476,12 +472,15 @@ func piAgentDir(in PlanInput) (string, error) {
 }
 
 type piModel struct {
-	API           string `json:"api,omitempty"`
-	BaseURL       string `json:"baseUrl,omitempty"`
-	ID            string `json:"id"`
-	Name          string `json:"name"`
-	ContextWindow int64  `json:"contextWindow,omitempty"`
-	Reasoning     bool   `json:"reasoning,omitempty"`
+	ThinkingLevelMap map[string]*string `json:"thinkingLevelMap,omitempty"`
+	API              string             `json:"api,omitempty"`
+	BaseURL          string             `json:"baseUrl,omitempty"`
+	ID               string             `json:"id"`
+	Name             string             `json:"name"`
+	Input            []string           `json:"input,omitempty"`
+	ContextWindow    int64              `json:"contextWindow,omitempty"`
+	MaxTokens        int64              `json:"maxTokens,omitempty"`
+	Reasoning        bool               `json:"reasoning,omitempty"`
 }
 
 func planPi(in PlanInput) ([]Item, error) {
@@ -501,13 +500,16 @@ func planPi(in PlanInput) ([]Item, error) {
 	models := make([]piModel, 0, len(in.Models))
 	for _, model := range in.Models {
 		entry := piModel{
-			ID: model.ID, Name: model.Name, ContextWindow: model.ContextLength,
-			Reasoning: reasons(model),
+			ID: model.ID, Name: model.Name, ContextWindow: model.ContextLength, MaxTokens: model.MaxOutputTokens,
+			Reasoning: reasons(model), Input: imageInput(model), ThinkingLevelMap: piThinking(model),
 		}
-		// Claude models use their native Messages wire; the Anthropic SDK
-		// appends /v1/messages itself.
-		if messagesWire(model) {
-			entry.API, entry.BaseURL = "anthropic-messages", in.Profile.Gateway
+		// Each model uses the wire the gateway serves it on natively; the
+		// Anthropic SDK appends /v1/messages to the gateway origin itself.
+		switch modelWire(model) {
+		case wireMessages:
+			entry.API, entry.BaseURL = wireMessages, in.Profile.Gateway
+		case wireResponses:
+			entry.API = wireResponses
 		}
 
 		models = append(models, entry)
@@ -540,18 +542,81 @@ func planPi(in PlanInput) ([]Item, error) {
 	return []Item{value}, nil
 }
 
-// messagesWire reports whether a harness talks to model over Anthropic
-// Messages rather than Chat Completions: when the gateway lists an Anthropic
-// endpoint for it, or, listing no endpoint types, when it is a Claude model
-// by maker or ID. A model served only over an OpenAI wire stays on Chat, its
-// native protocol.
-func messagesWire(model Model) bool {
-	if len(model.EndpointTypes) > 0 {
-		return slices.Contains(model.EndpointTypes, "anthropic")
+// The wires a harness can talk to a gateway model over, by their omp/Pi names.
+const (
+	wireMessages  = "anthropic-messages"
+	wireResponses = "openai-responses"
+	wireChat      = "openai-completions"
+)
+
+// modelWire is the wire a harness uses for model: the first endpoint type
+// the gateway lists (it lists the wires it serves the model on natively,
+// preferred first), or, listing none, Messages for Claude models by maker or
+// ID and Chat Completions for the rest.
+func modelWire(model Model) string {
+	for _, endpoint := range model.EndpointTypes {
+		switch endpoint {
+		case "anthropic":
+			return wireMessages
+		case "openai-responses":
+			return wireResponses
+		case "openai":
+			return wireChat
+		}
 	}
 
-	return model.OwnedBy == "anthropic" || strings.HasPrefix(model.ID, "claude-") ||
-		strings.HasPrefix(model.ID, "anthropic/")
+	if len(model.EndpointTypes) == 0 && (model.OwnedBy == "anthropic" || strings.HasPrefix(model.ID, "claude-") ||
+		strings.HasPrefix(model.ID, "anthropic/")) {
+		return wireMessages
+	}
+
+	return wireChat
+}
+
+// imageInput is the input of a model as omp and Pi name it: text, plus image
+// when the gateway lists image input; nil (text only, the harness default)
+// when the gateway lists no modalities.
+func imageInput(model Model) []string {
+	if slices.Contains(model.InputModalities, "image") {
+		return []string{"text", "image"}
+	}
+
+	return nil
+}
+
+// piLevels are Pi's thinking levels other than off, lowest first.
+var piLevels = []string{"minimal", "low", "medium", "high", "xhigh", "max"}
+
+// piThinking maps Pi's thinking levels onto the efforts the gateway lists
+// for model: each listed level as itself, the rest unsupported (null), and
+// off unsupported when the model cannot turn thinking off. Nil when the
+// model does not reason (Pi's provider defaults).
+func piThinking(model Model) map[string]*string {
+	if !reasons(model) {
+		return nil
+	}
+
+	levels := make(map[string]*string, len(piLevels)+1)
+
+	for _, level := range piLevels {
+		levels[level] = nil
+
+		if slices.Contains(model.ReasoningLevels, level) {
+			levels[level] = &level
+		}
+	}
+
+	if !thinkingToggles(model) {
+		levels["off"] = nil
+	}
+
+	return levels
+}
+
+// thinkingToggles reports whether model's thinking can be turned off: the
+// gateway lists the none effort or Anthropic's disabled thinking type.
+func thinkingToggles(model Model) bool {
+	return slices.Contains(model.ReasoningLevels, "none") || slices.Contains(model.ThinkingTypes, "disabled")
 }
 
 func reasons(model Model) bool {
@@ -612,16 +677,39 @@ func planClaude(in PlanInput) ([]Item, error) {
 
 	// Claude Code has no native sign-in for a public gateway; login mode uses
 	// the same helper, which then prints an access token (spec Step 3).
-	values := []struct {
+	type value struct {
 		value any
 		path  []string
-	}{
+	}
+
+	values := []value{
 		{tokenCommand(in, "claude-code"), []string{"apiKeyHelper"}},
 		{in.Profile.Gateway, []string{"env", "ANTHROPIC_BASE_URL"}},
 		{"X-Harness-ID: claude-code", []string{"env", "ANTHROPIC_CUSTOM_HEADERS"}},
 		{"1", []string{"env", "CLAUDE_CODE_ENABLE_GATEWAY_MODEL_DISCOVERY"}},
 		// Under the 15-minute access token of login mode (helperCache).
 		{strconv.FormatInt(helperCache.Milliseconds(), 10), []string{"env", "CLAUDE_CODE_API_KEY_HELPER_TTL_MS"}},
+	}
+
+	subscription := false
+
+	for _, model := range in.Models {
+		// Claude Code sizes a model (output limit, effort, thinking, betas)
+		// and resolves its opus/sonnet/haiku aliases by Anthropic's model
+		// IDs; modelOverrides makes it treat the gateway's ID as that model.
+		if strings.HasPrefix(model.NativeModelID, "claude-") && model.NativeModelID != model.ID {
+			values = append(values, value{model.ID, []string{"modelOverrides", model.NativeModelID}})
+		}
+
+		subscription = subscription || modelWire(model) == wireMessages && model.Billing == "provider_subscription"
+	}
+
+	// Signed in with its own subscription, Claude Code caches its prompt for
+	// an hour; with any other credential, five minutes. Through the gateway
+	// it holds a gateway key, so a person whose Claude models bill to their
+	// own subscription gets the hour back.
+	if subscription {
+		values = append(values, value{"1", []string{"env", "ENABLE_PROMPT_CACHING_1H"}})
 	}
 
 	items := make([]Item, 0, len(values))
@@ -693,7 +781,11 @@ func planCodex(in PlanInput) ([]Item, error) {
 		{"web_search", "disabled"},
 	}
 
-	var items []Item
+	// Both modes read the live catalog from the gateway (model_catalog_url,
+	// same origin as base_url): each model's own facts (context, efforts,
+	// modalities, verbosity, a ChatGPT plan's own model metadata), never a
+	// static template.
+	provider["model_catalog_url"] = in.Profile.API() + "/codex/models"
 
 	if in.Auth == AuthLogin {
 		if err := codexSignIn(in, provider); err != nil {
@@ -701,18 +793,7 @@ func planCodex(in PlanInput) ([]Item, error) {
 		}
 	} else {
 		provider["auth"] = codexCommandAuth(in)
-		catalog := filepath.Join(home, in.Profile.Provider+".models.json")
-
-		catalogBody, err := codexCatalog(in.Models, in.CodexInstructions)
-		if err != nil {
-			return nil, err
-		}
-
-		items = append(items, Item{File: catalog, Kind: KindFile, Value: catalogBody, Mode: 0o644})
-		selection = append(selection, []struct{ key, value string }{
-			{"model", defaultModel(in.Models)},
-			{"model_catalog_json", catalog},
-		}...)
+		selection = append(selection, struct{ key, value string }{"model", defaultModel(in.Models)})
 	}
 
 	providerItem, err := item(config, KindTOMLTable, provider, "model_providers", in.Profile.Provider)
@@ -720,7 +801,7 @@ func planCodex(in PlanInput) ([]Item, error) {
 		return nil, err
 	}
 
-	items = append([]Item{providerItem}, items...)
+	items := []Item{providerItem}
 
 	// The selection goes into config.toml (--make-default) or into a profile
 	// file that `codex --profile <provider>` selects. Codex itself writes
@@ -759,13 +840,9 @@ const helperTimeout = 60 * time.Second
 
 // codexSignIn configures login mode: Codex 0.166 and later sign in natively
 // (gateway_oauth, client hepg-codex, browser PKCE through the fixed loopback
-// port), older ones through hep's session (auth.command). Either way Codex
-// reads the live model catalog from the gateway with that credential
-// (model_catalog_url, same origin as base_url) and, without a `model`,
-// starts on the catalog's first model.
+// port), older ones through hep's session (auth.command). Without a `model`,
+// Codex starts on the catalog's first model.
 func codexSignIn(in PlanInput, provider map[string]any) error {
-	provider["model_catalog_url"] = in.Profile.API() + "/codex/models"
-
 	if LoginSignIn("codex", in.Version) == SignInHep {
 		provider["auth"] = codexCommandAuth(in)
 
@@ -806,11 +883,10 @@ var codexFileStore = Version{0, 167, 0}
 // gateway sign-in in a file (gateway_oauth.credentials_store).
 func CodexCanStoreInFile(version Version) bool { return !version.Less(codexFileStore) }
 
-// codexEffectiveCatalog refuses a login-mode Codex plan whose files would
-// still set model_catalog_json once applied (a person's own, one restoring
-// would bring back, or one in the profile file): Codex reads that static
-// catalog instead of the provider's model_catalog_url, and TOML cannot
-// unset it in a profile.
+// codexEffectiveCatalog refuses a Codex plan whose files would still set
+// model_catalog_json once applied (a person's own, one restoring would bring
+// back, or one in the profile file): Codex reads that static catalog instead
+// of the provider's model_catalog_url, and TOML cannot unset it in a profile.
 func codexEffectiveCatalog(changes []*Change, items []Item) error {
 	planned := map[string]*Change{}
 	for _, change := range changes {
@@ -847,82 +923,11 @@ func codexEffectiveCatalog(changes []*Change, items []Item) error {
 			return layoutError(item.File, err)
 		} else if found {
 			return exit.New(exit.Blocked, item.File+" would set model_catalog_json, which Codex uses instead of "+
-				"the hepos Gateway catalog; remove it (or install Codex with --auth key) and re-run")
+				"the hepos Gateway catalog; remove it and re-run")
 		}
 	}
 
 	return nil
-}
-
-type codexReasoning struct {
-	Effort      string `json:"effort"`
-	Description string `json:"description"`
-}
-
-type codexTruncation struct {
-	Mode  string `json:"mode"`
-	Limit int64  `json:"limit"`
-}
-
-// codexModel is one ModelsResponse row (codex-rs ModelInfo): the required
-// fields, with a generic template for every maker until hepg serves
-// /v1/codex/models (hepg#333). Codex refuses a row without instructions, so
-// each row carries the installed Codex's own (codexInstructions).
-type codexModel struct {
-	TruncationPolicy           codexTruncation  `json:"truncation_policy"`
-	Slug                       string           `json:"slug"`
-	DisplayName                string           `json:"display_name"`
-	BaseInstructions           string           `json:"base_instructions"`
-	DefaultReasoningLevel      string           `json:"default_reasoning_level,omitempty"`
-	ShellType                  string           `json:"shell_type"`
-	Visibility                 string           `json:"visibility"`
-	SupportedReasoningLevels   []codexReasoning `json:"supported_reasoning_levels"`
-	ExperimentalSupportedTools []string         `json:"experimental_supported_tools"`
-	InputModalities            []string         `json:"input_modalities"`
-	ContextWindow              int64            `json:"context_window,omitempty"`
-	Priority                   int              `json:"priority"`
-	SupportedInAPI             bool             `json:"supported_in_api"`
-	SupportVerbosity           bool             `json:"support_verbosity"`
-}
-
-func codexCatalog(models []Model, instructions string) ([]byte, error) {
-	if instructions == "" {
-		return nil, errors.New("codex debug models --bundled listed no base instructions to reuse")
-	}
-
-	rows := make([]codexModel, 0, len(models))
-
-	for i, model := range models {
-		levels := make([]codexReasoning, 0, len(model.ReasoningLevels))
-		for _, level := range model.ReasoningLevels {
-			if level != "none" {
-				levels = append(levels, codexReasoning{Effort: level, Description: level})
-			}
-		}
-
-		row := codexModel{
-			Slug: model.ID, DisplayName: model.Name, ShellType: "shell_command", Visibility: "list",
-			SupportedInAPI: true, Priority: i + 1, SupportedReasoningLevels: levels,
-			TruncationPolicy:           codexTruncation{Mode: "tokens", Limit: 10000},
-			ExperimentalSupportedTools: []string{}, InputModalities: []string{"text"},
-			ContextWindow: model.ContextLength, BaseInstructions: instructions,
-		}
-		if len(levels) > 0 {
-			row.DefaultReasoningLevel = levels[0].Effort
-			if model.DefaultLevel != "" {
-				row.DefaultReasoningLevel = model.DefaultLevel
-			}
-		}
-
-		rows = append(rows, row)
-	}
-
-	body, err := sonic.ConfigStd.MarshalIndent(map[string]any{"models": rows}, "", "  ")
-	if err != nil {
-		return nil, err
-	}
-
-	return append(body, '\n'), nil
 }
 
 // ---------------------------------------------------------------- OpenCode
@@ -961,14 +966,87 @@ type openCodeLimit struct {
 	Output  int64 `json:"output"`
 }
 
-type openCodeModel struct {
-	Name  string        `json:"name"`
-	Limit openCodeLimit `json:"limit"`
+// openCodeReasoning is models.dev's capabilities.reasoning, from which
+// OpenCode builds a model's thinking variants itself.
+type openCodeReasoning struct {
+	Effort    []string `json:"effort,omitempty"`
+	Supported bool     `json:"supported"`
+	Toggle    bool     `json:"toggle,omitempty"`
 }
 
-// openCodeOutput is the output limit OpenCode sends; hepg's Standard plan
-// refuses requests without one.
+type openCodeCapabilities struct {
+	Reasoning *openCodeReasoning `json:"reasoning,omitempty"`
+	Input     []string           `json:"input,omitempty"`
+	Output    []string           `json:"output"`
+	Tools     bool               `json:"tools"`
+}
+
+type openCodeModel struct {
+	Capabilities *openCodeCapabilities `json:"capabilities,omitempty"`
+	Name         string                `json:"name"`
+	Package      string                `json:"package,omitempty"`
+	Limit        openCodeLimit         `json:"limit"`
+}
+
+// openCodeOutput is the output limit OpenCode sends for a model the gateway
+// lists no output limit for; hepg's Standard plan refuses requests without
+// one.
 const openCodeOutput = 16384
+
+// openCodePackage is the OpenCode package that speaks a model's wire:
+// OpenAI's own for OpenAI's models on Responses (its native request shape),
+// the compatible ones otherwise; empty for the provider's Chat Completions.
+func openCodePackage(model Model) string {
+	switch modelWire(model) {
+	case wireMessages:
+		return "@opencode/ai/providers/anthropic-compatible"
+	case wireResponses:
+		if model.OwnedBy == "openai" {
+			return "@opencode/ai/providers/openai"
+		}
+
+		return "@opencode/ai/providers/openai-compatible-responses"
+	default:
+		return ""
+	}
+}
+
+// openCodeCapabilitiesOf is what OpenCode needs to know of model, when the
+// gateway lists it: input (models.dev names documents pdf) and the efforts
+// it builds variants from, with a toggle when thinking can be turned off.
+func openCodeCapabilitiesOf(model Model) *openCodeCapabilities {
+	var input []string
+
+	for _, modality := range model.InputModalities {
+		switch modality {
+		case "text", "image":
+			input = append(input, modality)
+		case "file":
+			input = append(input, "pdf")
+		}
+	}
+
+	var reasoning *openCodeReasoning
+
+	if len(model.ReasoningLevels) > 0 {
+		reasoning = &openCodeReasoning{}
+
+		if reasons(model) {
+			reasoning.Supported, reasoning.Toggle = true, thinkingToggles(model)
+			for _, level := range model.ReasoningLevels {
+				if level != "none" {
+					reasoning.Effort = append(reasoning.Effort, level)
+				}
+			}
+		}
+	}
+
+	if input == nil && reasoning == nil {
+		return nil
+	}
+
+	return &openCodeCapabilities{Tools: true, Input: input, Output: []string{"text"}, Reasoning: reasoning}
+}
 
 var openCodeBraces = strings.NewReplacer("{", "(", "}", ")")
 
@@ -1023,11 +1101,17 @@ func planOpenCode(in PlanInput) ([]Item, error) {
 
 	models := make(map[string]openCodeModel, len(in.Models))
 	for _, model := range in.Models {
+		output := model.MaxOutputTokens
+		if output <= 0 {
+			output = openCodeOutput
+		}
+
 		// OpenCode substitutes {env:…} and {file:…} in its raw configuration
 		// text, so a name from the gateway never carries a brace.
 		models[model.ID] = openCodeModel{
-			Name:  openCodeBraces.Replace(model.Name),
-			Limit: openCodeLimit{Context: model.ContextLength, Output: openCodeOutput},
+			Name: openCodeBraces.Replace(model.Name), Package: openCodePackage(model),
+			Capabilities: openCodeCapabilitiesOf(model),
+			Limit:        openCodeLimit{Context: model.ContextLength, Output: output},
 		}
 	}
 
@@ -1120,51 +1204,4 @@ func planExtension(in PlanInput, harness, parent string) ([]Item, error) {
 		{File: filepath.Join(dir, extension.Shared), Kind: KindFile, Value: modules[extension.Shared], Mode: 0o644},
 		{File: filepath.Join(dir, "profile.json"), Kind: KindFile, Value: append(profile, '\n'), Mode: 0o644},
 	}, nil
-}
-
-// codexTemplate is the bundled model whose instructions gateway rows reuse;
-// any bundled row with instructions serves when it is missing.
-const codexTemplate = "gpt-5.5"
-
-// CodexInstructions reads the base instructions of the Codex at path from its
-// bundled catalog (`codex debug models --bundled`, no network).
-func CodexInstructions(ctx context.Context, run Runner, path string) (string, error) {
-	output, err := run(ctx, path, "debug", "models", "--bundled")
-	if err != nil {
-		return "", fmt.Errorf("read Codex's bundled models (`codex debug models --bundled`): %w", err)
-	}
-
-	// The runner merges stderr; the catalog is the JSON object in it.
-	if start := bytes.IndexByte(output, '{'); start > 0 {
-		output = output[start:]
-	}
-
-	var catalog struct {
-		Models []struct {
-			Slug             string `json:"slug"`
-			BaseInstructions string `json:"base_instructions"`
-		} `json:"models"`
-	}
-
-	if err = sonic.ConfigStd.NewDecoder(bytes.NewReader(output)).Decode(&catalog); err != nil {
-		return "", errors.New("read Codex's bundled models (`codex debug models --bundled`): not a model catalog")
-	}
-
-	instructions := ""
-
-	for _, model := range catalog.Models {
-		if model.Slug == codexTemplate && model.BaseInstructions != "" {
-			return model.BaseInstructions, nil
-		}
-
-		if instructions == "" {
-			instructions = model.BaseInstructions
-		}
-	}
-
-	if instructions == "" {
-		return "", errors.New("codex debug models --bundled listed no base instructions to reuse")
-	}
-
-	return instructions, nil
 }
