@@ -352,7 +352,8 @@ func TestGatewaySignInRevokedOnLockError(t *testing.T) {
 }
 
 // TestGatewayStatusFileBoundToDir: a status file from the extension in
-// another directory (omp's other profile) is not this install's.
+// another directory (omp's other profile) is not this install's: each
+// profile's install reports its own.
 func TestGatewayStatusFileBoundToDir(t *testing.T) {
 	t.Parallel()
 
@@ -364,8 +365,11 @@ func TestGatewayStatusFileBoundToDir(t *testing.T) {
 	f.env = config.Source{"OMP_PROFILE": "work"}
 	f.mustRun("", "install", "gateway", "--yes", "--harness", "omp")
 
-	if text := f.mustRun("", "status"); strings.Contains(text, "old-profile") ||
-		!strings.Contains(text, "not signed in") {
-		t.Fatalf("status of the moved omp:\n%s", text)
+	text := f.mustRun("", "status")
+
+	_, work, ok := strings.Cut(text, "omp (profile work)")
+	if !ok || strings.Contains(work, "old-profile") || !strings.Contains(work, "not signed in") ||
+		!strings.Contains(text, "old-profile") {
+		t.Fatalf("status of omp's two profiles:\n%s", text)
 	}
 }

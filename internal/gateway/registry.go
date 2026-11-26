@@ -34,8 +34,8 @@ type Package struct {
 	// PackageSkillCopy or PackageDependency.
 	Kind string `json:"kind"`
 	Name string `json:"name"`
-	// Harness is hep's harness ID; empty for a skill's copy or a
-	// dependency.
+	// Harness is hep's install target (a harness ID, "omp:<profile>" for an
+	// omp profile); empty for a skill's copy or a dependency.
 	Harness string `json:"harness,omitempty"`
 	// Source is the git URL the tool installed from, and Commit the commit.
 	Source string `json:"source"`

@@ -9,6 +9,7 @@ import (
 	"strings"
 
 	"github.com/hepdevorg/hep-cli/internal/config"
+	"github.com/hepdevorg/hep-cli/internal/gateway"
 )
 
 // Package kinds: agnthub installs agents, the skills CLI skills.
@@ -31,9 +32,11 @@ func targets(kind string) map[string]string {
 	return skillAgents
 }
 
-// Supports reports whether kind's tool installs into the hep harness.
+// Supports reports whether kind's tool installs into the hep harness (an ID
+// or an install target such as "omp:work").
 func Supports(kind, harness string) bool {
-	_, ok := targets(kind)[harness]
+	id, _ := gateway.ParseTarget(harness)
+	_, ok := targets(kind)[id]
 
 	return ok
 }
@@ -50,20 +53,71 @@ func SupportedHarnesses(kind string) []string {
 	return ids
 }
 
-// AgnthubHarness is agnthub's ID of the hep harness.
-func AgnthubHarness(harness string) string { return agentHarnesses[harness] }
+// AgnthubHarness is agnthub's ID of the hep harness (an ID or a target).
+func AgnthubHarness(harness string) string {
+	id, _ := gateway.ParseTarget(harness)
+
+	return agentHarnesses[id]
+}
+
+// agentHarnessArgs are agnthub's --harness flags for hep's install targets,
+// and the --extra that binds an omp target's profile (agnthub binds one per
+// run: AgentRuns).
+func agentHarnessArgs(harnesses []string) []string {
+	args := make([]string, 0, 2*len(harnesses)+2)
+
+	var extras []string
+
+	for _, target := range harnesses {
+		args = append(args, "--harness", AgnthubHarness(target))
+
+		if _, profile := gateway.ParseTarget(target); profile != "" {
+			extras = append(extras, "--extra", "omp.profile="+profile)
+		}
+	}
+
+	return append(args, extras...)
+}
+
+// AgentRuns splits hep's install targets into agnthub runs: agnthub binds
+// one omp profile per run, so each omp profile after the first runs alone;
+// the other harnesses go with the first run.
+func AgentRuns(harnesses []string) [][]string {
+	var (
+		runs  [][]string
+		first []string
+		omp   bool
+	)
+
+	for _, target := range harnesses {
+		_, profile := gateway.ParseTarget(target)
+
+		switch {
+		case profile == "":
+			first = append(first, target)
+		case !omp:
+			first, omp = append(first, target), true
+		default:
+			runs = append(runs, []string{target})
+		}
+	}
+
+	if len(first) == 0 {
+		return runs
+	}
+
+	return append([][]string{first}, runs...)
+}
 
 // AddArgs are the tool arguments that install name from source at commit
-// into harnesses (hep IDs), in user scope and without prompting. shared
-// keeps a skill's shared copy (~/.agents/skills) when Claude Code alone
-// would otherwise get a copy of its own.
+// into harnesses (hep's install targets; for an agent at most one omp
+// profile: AgentRuns), in user scope and without prompting. shared keeps a
+// skill's shared copy (~/.agents/skills) when Claude Code alone would
+// otherwise get a copy of its own.
 func AddArgs(kind, source, commit, name string, harnesses []string, shared bool) []string {
 	ref := source + "#" + commit
 	if kind == KindAgent {
-		args := []string{"add", ref, "--agent", name}
-		for _, h := range harnesses {
-			args = append(args, "--harness", agentHarnesses[h])
-		}
+		args := append([]string{"add", ref, "--agent", name}, agentHarnessArgs(harnesses)...)
 
 		return append(args, "--global", "--yes")
 	}
@@ -84,31 +138,29 @@ func AddArgs(kind, source, commit, name string, harnesses []string, shared bool)
 // writing anything: the planned files and skills, as JSON. Never with
 // --yes, which makes --diff apply the plan.
 func PlanArgs(source, commit, name string, harnesses []string) []string {
-	args := []string{"add", source + "#" + commit, "--agent", name}
-	for _, h := range harnesses {
-		args = append(args, "--harness", agentHarnesses[h])
-	}
+	args := append([]string{"add", source + "#" + commit, "--agent", name}, agentHarnessArgs(harnesses)...)
 
 	return append(args, "--global", "--diff", "--json")
 }
 
 // RemoveAgentArgs are agnthub's arguments that remove the agent with key
 // (its source and name: another source's agent of the same name is never
-// touched) from harnesses; the key goes after "--".
+// touched) from harnesses (at most one omp profile: AgentRuns); the key goes
+// after "--".
 func RemoveAgentArgs(key string, harnesses []string) []string {
-	args := []string{"remove"}
-	for _, h := range harnesses {
-		args = append(args, "--harness", agentHarnesses[h])
-	}
+	args := append([]string{"remove"}, agentHarnessArgs(harnesses)...)
 
 	return append(args, "--global", "--yes", "--", key)
 }
 
 // CleanArgs are agnthub's arguments that remove the named dependencies
 // where agnthub installed them, they are unchanged and nothing still
-// requires them; the names go after "--".
-func CleanArgs(names []string) []string {
-	return append([]string{"remove", "--clean-dependencies", "--global", "--yes", "--"}, names...)
+// requires them, in harnesses (none: every one; at most one omp profile, which
+// binds the cleanup: AgentRuns); the names go after "--".
+func CleanArgs(names, harnesses []string) []string {
+	args := append([]string{"remove", "--clean-dependencies"}, agentHarnessArgs(harnesses)...)
+
+	return append(append(args, "--global", "--yes", "--"), names...)
 }
 
 var (

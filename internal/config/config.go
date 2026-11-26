@@ -69,6 +69,20 @@ func (s Source) DataHome() (string, error) {
 	return filepath.Join(home, ".local", "share"), nil
 }
 
+// StateHome is $XDG_STATE_HOME when absolute, else ~/.local/state.
+func (s Source) StateHome() (string, error) {
+	if dir := s.Get("XDG_STATE_HOME"); filepath.IsAbs(dir) {
+		return filepath.Clean(dir), nil
+	}
+
+	home, err := s.Home()
+	if err != nil {
+		return "", err
+	}
+
+	return filepath.Join(home, ".local", "state"), nil
+}
+
 // CacheHome is $XDG_CACHE_HOME when absolute, else ~/.cache.
 func (s Source) CacheHome() (string, error) {
 	if dir := s.Get("XDG_CACHE_HOME"); filepath.IsAbs(dir) {

@@ -134,7 +134,7 @@ func (r *gatewayRun) signInHow(d gateway.Detected) string {
 
 	switch d.ID {
 	case "omp":
-		return "sign in inside omp: /login " + provider
+		return "sign in inside " + ompCommand(d.Profile) + ": /login " + provider
 	case "pi":
 		return "sign in inside Pi: /login " + provider
 	case openCode:
@@ -175,6 +175,15 @@ func harnessName(id string) string {
 	return id
 }
 
+// ompCommand runs omp in profile: `omp`, or `omp --profile <name>`.
+func ompCommand(profile string) string {
+	if profile == "" || profile == gateway.DefaultOMPProfile {
+		return "omp"
+	}
+
+	return "omp --profile " + profile
+}
+
 // ---------------------------------------------------------------- uninstall --logout
 
 // logoutReport is what uninstall --logout signed out and what it left.
@@ -196,8 +205,10 @@ type logoutReport struct {
 // harnessLogout is one harness's own stored sign-in: signed out by hep, or
 // left with the command that removes it.
 type harnessLogout struct {
-	ID      string `json:"id"`
-	Name    string `json:"name"`
+	ID   string `json:"id"`
+	Name string `json:"name"`
+	// Profile is an omp install's profile.
+	Profile string `json:"profile,omitempty"`
 	Result  string `json:"result"`
 	Command string `json:"command,omitempty"`
 	Note    string `json:"note,omitempty"`
@@ -237,7 +248,7 @@ func (r *gatewayRun) signOutHarnesses(
 		report.Harnesses = append(report.Harnesses, entry)
 
 		if err != nil {
-			keep = append(keep, install.Harness)
+			keep = append(keep, install.Target())
 			errs = append(errs, err)
 		}
 	}
@@ -251,7 +262,7 @@ func (r *gatewayRun) signOutHarnesses(
 func (r *gatewayRun) signOutHep(ctx context.Context, removed []*gateway.Install, report *logoutReport) error {
 	leaving := make(map[string][]string, 1)
 	for _, install := range removed {
-		leaving[install.Product] = append(leaving[install.Product], install.Harness)
+		leaving[install.Product] = append(leaving[install.Product], install.Target())
 	}
 
 	users, err := r.signInUsers(leaving)
@@ -326,7 +337,10 @@ func (r *gatewayRun) logoutProduct(ctx context.Context, removed []*gateway.Insta
 // signOutHarness signs install's harness out of its own store, or says how.
 func (r *gatewayRun) signOutHarness(ctx context.Context, install *gateway.Install) (harnessLogout, error) {
 	provider := r.profile.Provider
-	entry := harnessLogout{ID: install.Harness, Name: harnessName(install.Harness), Result: logoutLeft}
+	entry := harnessLogout{
+		ID: install.Harness, Name: gateway.Label(harnessName(install.Harness), install.HarnessProfile),
+		Profile: install.HarnessProfile, Result: logoutLeft,
+	}
 
 	switch install.Harness {
 	case "pi":
@@ -335,7 +349,8 @@ func (r *gatewayRun) signOutHarness(ctx context.Context, install *gateway.Instal
 		return r.signOutOpenCode(ctx, install, entry), nil
 	case "omp":
 		entry.Command = "/logout " + provider
-		entry.Note = "inside omp, which has no command line sign-out; that removes the local sign-in, and " + stillValid
+		entry.Note = "inside " + ompCommand(install.HarnessProfile) + ", which has no command line sign-out; " +
+			"that removes the local sign-in, and " + stillValid
 	case "codex":
 		entry.Note = "Codex keeps its hepos sign-in in its own store (encrypted with a key in the OS credential " +
 			"store, or $CODEX_HOME/secrets/gateway_oauth.json) and has no command that removes it; " + stillValid
@@ -674,6 +689,10 @@ func (r *gatewayRun) signInOf(install *gateway.Install, session *sessionStatus) 
 	status := &signInStatus{By: "extension"}
 
 	how := "/login " + r.profile.Provider + " inside " + harnessName(install.Harness)
+	if install.Harness == ompHarness {
+		how = "/login " + r.profile.Provider + " inside " + ompCommand(install.HarnessProfile)
+	}
+
 	if install.Harness == openCode {
 		how = "/connect inside OpenCode, then " + r.profile.Display
 	}

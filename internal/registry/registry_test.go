@@ -2,6 +2,7 @@ package registry_test
 
 import (
 	"context"
+	"fmt"
 	"net/http"
 	"net/http/httptest"
 	"os"
@@ -79,12 +80,15 @@ func TestToolArgs(t *testing.T) {
 		want string
 	}{
 		{
-			registry.AddArgs(registry.KindAgent, source, commitA, "reviewer", []string{"omp", "claude-code"}, false),
-			"add " + source + "#" + commitA + " --agent reviewer --harness omp --harness claude --global --yes",
+			registry.AddArgs(registry.KindAgent, source, commitA, "reviewer", []string{"omp:default", "claude-code"},
+				false),
+			"add " + source + "#" + commitA + " --agent reviewer --harness omp --harness claude " +
+				"--extra omp.profile=default --global --yes",
 		},
 		{
-			registry.PlanArgs(source, commitA, "reviewer", []string{"omp"}),
-			"add " + source + "#" + commitA + " --agent reviewer --harness omp --global --diff --json",
+			registry.PlanArgs(source, commitA, "reviewer", []string{"omp:work"}),
+			"add " + source + "#" + commitA + " --agent reviewer --harness omp --extra omp.profile=work " +
+				"--global --diff --json",
 		},
 		{
 			registry.AddArgs(registry.KindSkill, source, commitA, "pdf", []string{"claude-code", "pi"}, true),
@@ -103,8 +107,17 @@ func TestToolArgs(t *testing.T) {
 			"remove --harness codex --global --yes -- git:git.registry.test/github.com/acme/agents.git::reviewer",
 		},
 		{
-			registry.CleanArgs([]string{"fixture-greeter"}),
+			registry.RemoveAgentArgs(registry.AgentKey(source, "reviewer"), []string{"omp:work"}),
+			"remove --harness omp --extra omp.profile=work --global --yes -- " +
+				"git:git.registry.test/github.com/acme/agents.git::reviewer",
+		},
+		{
+			registry.CleanArgs([]string{"fixture-greeter"}, nil),
 			"remove --clean-dependencies --global --yes -- fixture-greeter",
+		},
+		{
+			registry.CleanArgs([]string{"fixture-greeter"}, []string{"omp:work"}),
+			"remove --clean-dependencies --harness omp --extra omp.profile=work --global --yes -- fixture-greeter",
 		},
 	} {
 		if got := strings.Join(c.got, " "); got != c.want {
@@ -113,8 +126,16 @@ func TestToolArgs(t *testing.T) {
 	}
 
 	if registry.Supports(registry.KindAgent, "pi") || registry.Supports(registry.KindSkill, "omp") ||
-		!registry.Supports(registry.KindSkill, "pi") || !registry.Supports(registry.KindAgent, "omp") {
+		!registry.Supports(registry.KindSkill, "pi") || !registry.Supports(registry.KindAgent, "omp") ||
+		!registry.Supports(registry.KindAgent, "omp:work") || registry.Supports(registry.KindSkill, "omp:work") {
 		t.Fatal("harness support is wrong")
+	}
+
+	// agnthub binds one omp profile per run.
+	runs := registry.AgentRuns([]string{"omp:default", "claude-code", "omp:work", "codex", "omp:home"})
+	if fmt.Sprint(runs) != "[[omp:default claude-code codex] [omp:work] [omp:home]]" ||
+		fmt.Sprint(registry.AgentRuns([]string{"codex"})) != "[[codex]]" {
+		t.Fatalf("agent runs = %v", runs)
 	}
 
 	for name, ok := range map[string]bool{
@@ -281,9 +302,11 @@ func TestLocksAndSkillPaths(t *testing.T) {
 		}
 	}
 
+	workAgent := filepath.Join(home, ".omp", "profiles", "work", "agent", "agents", "reviewer.md")
 	write(filepath.Join(home, "cfg", "agnthub", "global-lock.json"), `{"version":1,"agents":[{"source":`+
 		`{"kind":"git","locator":"git.registry.test/github.com/acme/agents.git","revision":"`+commitA+`"},`+
-		`"agent":"reviewer","origin":"direct","artifacts":[{"harness":"claude","path":"/x"}]}]}`)
+		`"agent":"reviewer","origin":"direct","artifacts":[{"harness":"claude","path":"/x"},`+
+		`{"harness":"omp","path":"`+workAgent+`"}]}]}`)
 
 	skillLock := filepath.Join(home, ".agents", ".skill-lock.json")
 	write(skillLock, `{"version":3,"skills":{"pdf":{"sourceUrl":"`+git+`/github.com/a/s.git","sourceType":"git",`+
@@ -295,9 +318,18 @@ func TestLocksAndSkillPaths(t *testing.T) {
 	}
 
 	locked := agents.Agent(registry.AgentKey(git+"/github.com/acme/agents.git", "reviewer"))
-	if locked == nil || locked.Artifact("claude") == nil || locked.Artifact("omp") != nil ||
-		!locked.Source.FromRegistry(git) {
+	if locked == nil || !locked.Source.FromRegistry(git) {
 		t.Fatalf("agnthub lock: %+v", agents)
+	}
+
+	// An omp profile's file is the one in its agents directory.
+	for target, want := range map[string]string{
+		"claude-code": "/x", "codex": "", "omp:work": workAgent, "omp:default": "", "omp:home": "",
+	} {
+		artifact, err := locked.Artifact(source, target)
+		if err != nil || (artifact == nil) != (want == "") || artifact != nil && artifact.Path != want {
+			t.Fatalf("artifact for %s = %+v, %v; want %q", target, artifact, err, want)
+		}
 	}
 
 	for _, s := range []registry.LockedSource{

@@ -210,6 +210,8 @@ func (r *gatewayRun) home(path string) string {
 type installFlags struct {
 	envName, auth, scope string
 	harnesses            []string
+	// ompProfiles are the --omp-profile names, or "all".
+	ompProfiles []string
 	// agents and skills are the Registry's --agent and --skill.
 	agents, skills           []string
 	makeDefault, dryRun, yes bool
@@ -250,6 +252,8 @@ func addInstallFlags(command *cobra.Command, flags *installFlags) {
 	f.StringVar(&flags.envName, "env", gateway.DefaultEnv, "hepos environment: qa or prod")
 	f.StringSliceVar(&flags.harnesses, "harness", nil,
 		"Harnesses to install (omp, claude-code, codex, opencode, pi); default: pick interactively")
+	addOMPProfileFlag(f, &flags.ompProfiles, "omp profile to install into (repeatable; \"default\" is the "+
+		"default profile, \"all\" every profile); default: pick in a terminal, else the active one (OMP_PROFILE)")
 	f.StringVar(&flags.auth, "auth", gateway.AuthLogin,
 		"How harnesses authenticate: login (each signs in to hepos) or key (a hep-v1- key)")
 	f.StringVar(&flags.scope, "scope", gateway.ScopeUser,
@@ -302,7 +306,7 @@ func (flags installFlags) check() error {
 		}
 	}
 
-	return nil
+	return checkOMPProfiles(flags.ompProfiles)
 }
 
 // checkKeyStdin refuses --key-stdin when stdin is a terminal: a key typed
@@ -497,6 +501,10 @@ func (r *gatewayRun) selectHarnesses(
 		}
 	}
 
+	if selected, err = r.expandProductOMP(gateway.ProductGateway, selected, flags); err != nil {
+		return nil, nil, err
+	}
+
 	if err := requireKeyFileOptIn(selected, flags); err != nil {
 		return nil, nil, err
 	}
@@ -607,7 +615,7 @@ func (r *gatewayRun) pick(
 			label = "installed by hep " + install.HepVersion + ", outdated"
 		}
 
-		state[install.Harness] = label
+		state[install.Target()] = label
 	}
 
 	w := r.errOut()
@@ -616,7 +624,7 @@ func (r *gatewayRun) pick(
 		fmt.Fprintf(w, "Connect these harnesses to %s (%s):\n", r.profile.Display, r.profile.Provider)
 
 		for i, d := range detected {
-			fmt.Fprintf(w, "  %d. %s\n", i+1, r.pickLine(d, ticked[i], state[d.ID], flags.auth))
+			fmt.Fprintf(w, "  %d. %s\n", i+1, r.pickLine(d, ticked[i], pickState(state, d.ID), flags.auth))
 		}
 
 		fmt.Fprint(w, "Type numbers to toggle (e.g. \"2 4\"), Enter to continue, q to cancel: ")
@@ -848,14 +856,16 @@ func (r *gatewayRun) printSummary(plans []gateway.HarnessPlan) {
 				action = "create"
 			}
 
-			fmt.Fprintf(w, "  %-12s %-7s %s\n", plan.Name, action, r.home(change.Path))
+			fmt.Fprintf(w, "  %-12s %-7s %s\n", plan.Label(), action, r.home(change.Path))
 		}
 	}
 }
 
 type harnessReport struct {
-	ID      string   `json:"id"`
-	Name    string   `json:"name"`
+	ID   string `json:"id"`
+	Name string `json:"name"`
+	// Profile is an omp install's profile.
+	Profile string   `json:"profile,omitempty"`
 	Files   []string `json:"files"`
 	Changed bool     `json:"changed"`
 	// Kept are backups hep leaves for the person to compare and remove.
@@ -897,8 +907,9 @@ func (r *gatewayRun) printInstallPlan(plan *gateway.InstallPlan, dryRun bool) er
 
 	for _, harness := range plan.Plans {
 		entry := harnessReport{
-			ID: harness.ID, Name: harness.Name, Files: harness.Files, Changed: len(harness.Changes) > 0,
-			Kept: harness.Kept,
+			ID: harness.ID, Name: harness.Name, Profile: harness.Profile, Files: harness.Files,
+			Changed: len(harness.Changes) > 0,
+			Kept:    harness.Kept,
 		}
 		if login {
 			entry.SignIn = gateway.LoginSignIn(harness.ID, harness.Version)
@@ -941,7 +952,7 @@ func (r *gatewayRun) printInstallPlan(plan *gateway.InstallPlan, dryRun bool) er
 			files = append(files, r.home(file))
 		}
 
-		fmt.Fprintf(w, "  %-12s %s: %s\n", harness.Name, status, strings.Join(files, ", "))
+		fmt.Fprintf(w, "  %-12s %s: %s\n", harness.Label(), status, strings.Join(files, ", "))
 
 		if login {
 			fmt.Fprintf(w, "  %-12s %s\n", "", r.signInHow(harness.Detected))
@@ -996,14 +1007,13 @@ func (r *gatewayRun) printInstallPlan(plan *gateway.InstallPlan, dryRun bool) er
 	return nil
 }
 
-func containsHarness(plans []gateway.HarnessPlan, id string) bool {
-	for _, plan := range plans {
-		if plan.ID == id {
-			return true
-		}
-	}
+// containsTarget reports whether plans hold target.
+func containsTarget(plans []gateway.HarnessPlan, target string) bool {
+	return slices.ContainsFunc(plans, func(plan gateway.HarnessPlan) bool { return plan.Target() == target })
+}
 
-	return false
+func containsHarness(plans []gateway.HarnessPlan, id string) bool {
+	return slices.ContainsFunc(plans, func(plan gateway.HarnessPlan) bool { return plan.ID == id })
 }
 
 // ---------------------------------------------------------------- uninstall
@@ -1011,7 +1021,7 @@ func containsHarness(plans []gateway.HarnessPlan, id string) bool {
 func gatewayUninstallCommand(env *Env) *cobra.Command {
 	var (
 		envName                       string
-		harnesses                     []string
+		harnesses, ompProfiles        []string
 		dryRun, yes, force, forgetKey bool
 	)
 
@@ -1024,15 +1034,9 @@ func gatewayUninstallCommand(env *Env) *cobra.Command {
 				return err
 			}
 
-			names := make([]string, 0, len(harnesses))
-
-			for _, name := range harnesses {
-				harness, ok := gateway.LookupHarness(strings.TrimSpace(name))
-				if !ok {
-					return exit.New(exit.Usage, "unknown harness; choose from omp, claude-code, codex, opencode, pi")
-				}
-
-				names = append(names, harness.ID)
+			names, err := uninstallTargets(harnesses, ompProfiles)
+			if err != nil {
+				return err
 			}
 
 			if !dryRun {
@@ -1094,10 +1098,10 @@ func gatewayUninstallCommand(env *Env) *cobra.Command {
 				// A harness whose sign-out failed stays installed and
 				// recorded, so the same command can retry it.
 				plan.Plans = slices.DeleteFunc(plan.Plans, func(p gateway.HarnessPlan) bool {
-					return slices.Contains(keep, p.ID)
+					return slices.Contains(keep, p.Target())
 				})
 				removed = slices.DeleteFunc(removed, func(i *gateway.Install) bool {
-					return slices.Contains(keep, i.Harness)
+					return slices.Contains(keep, i.Target())
 				})
 			}
 
@@ -1140,6 +1144,8 @@ func gatewayUninstallCommand(env *Env) *cobra.Command {
 	f := command.Flags()
 	f.StringVar(&envName, "env", gateway.DefaultEnv, "hepos environment: qa or prod")
 	f.StringSliceVar(&harnesses, "harness", nil, "Harnesses to remove (default: every installed one)")
+	addOMPProfileFlag(f, &ompProfiles, "omp profile to remove from (repeatable; \"default\" is the default "+
+		"profile); default: every profile")
 	f.BoolVar(&dryRun, "dry-run", false, "Print the changes as a diff and write nothing")
 	f.BoolVar(&yes, "yes", false, "Do not ask for confirmation")
 	f.BoolVar(&force, "force", false, "Restore managed values even if you changed them since hep wrote them")
@@ -1160,8 +1166,8 @@ func (r *gatewayRun) refuseLogoutWhileInstalled(product string, names []string) 
 	var remaining []string
 
 	for _, install := range installs {
-		if install.Auth == gateway.AuthKey && !slices.Contains(names, install.Harness) {
-			remaining = append(remaining, install.Harness)
+		if install.Auth == gateway.AuthKey && !slices.ContainsFunc(names, install.Matches) {
+			remaining = append(remaining, install.Target())
 		}
 	}
 
@@ -1194,7 +1200,7 @@ func (r *gatewayRun) removedInstalls(product string, plan *gateway.UninstallPlan
 	var removed []*gateway.Install
 
 	for _, install := range installs {
-		if containsHarness(plan.Plans, install.Harness) {
+		if containsTarget(plan.Plans, install.Target()) {
 			removed = append(removed, install)
 		}
 	}
@@ -1215,8 +1221,9 @@ func (r *gatewayRun) printUninstall(plan *gateway.UninstallPlan, dryRun bool, lo
 
 	for _, harness := range plan.Plans {
 		report.Harnesses = append(report.Harnesses, harnessReport{
-			ID: harness.ID, Name: harness.Name, Files: harness.Files, Changed: len(harness.Changes) > 0,
-			Kept: harness.Kept,
+			ID: harness.ID, Name: harness.Name, Profile: harness.Profile, Files: harness.Files,
+			Changed: len(harness.Changes) > 0,
+			Kept:    harness.Kept,
 		})
 	}
 
@@ -1247,7 +1254,7 @@ func (r *gatewayRun) printUninstall(plan *gateway.UninstallPlan, dryRun bool, lo
 	}
 
 	for _, harness := range plan.Plans {
-		fmt.Fprintf(w, "  %-12s removed\n", harness.Name)
+		fmt.Fprintf(w, "  %-12s removed\n", harness.Label())
 	}
 
 	if logout != nil {
@@ -1260,8 +1267,10 @@ func (r *gatewayRun) printUninstall(plan *gateway.UninstallPlan, dryRun bool, lo
 // ---------------------------------------------------------------- status
 
 type statusEntry struct {
-	Harness    string   `json:"harness"`
-	Name       string   `json:"name"`
+	Harness string `json:"harness"`
+	Name    string `json:"name"`
+	// Profile is an omp install's profile.
+	Profile    string   `json:"profile,omitempty"`
 	Auth       string   `json:"auth"`
 	HepVersion string   `json:"hep_version"`
 	Version    string   `json:"harness_version,omitempty"`
@@ -1313,8 +1322,9 @@ func (r *gatewayRun) collectStatus(ctx context.Context) (*statusReport, error) {
 	for _, install := range installs {
 		d := detected[install.Harness]
 		entry := statusEntry{
-			Harness: install.Harness, Name: d.Name, Auth: install.Auth, HepVersion: install.HepVersion,
-			Files: []string{}, Drift: gateway.Drift(install), Found: d.Found, Supported: d.Supports(install.Auth),
+			Harness: install.Harness, Name: d.Name, Profile: install.HarnessProfile, Auth: install.Auth,
+			HepVersion: install.HepVersion,
+			Files:      []string{}, Drift: gateway.Drift(install), Found: d.Found, Supported: d.Supports(install.Auth),
 			RecoveryPending: install.RecoveryPending(),
 			Outdated:        install.HepVersion != versionString(),
 			InstalledAt:     install.InstalledAt.UTC().Format("2006-01-02T15:04:05Z"),
@@ -1418,7 +1428,7 @@ func (r *gatewayRun) printStatus(report *statusReport) {
 			name = entry.Harness
 		}
 
-		fmt.Fprintf(w, "  %-12s %-8s %s %s\n", name, entry.Version, entry.Auth, state)
+		fmt.Fprintf(w, "  %-12s %-8s %s %s\n", gateway.Label(name, entry.Profile), entry.Version, entry.Auth, state)
 
 		if entry.SignIn != nil {
 			fmt.Fprintf(w, "  %-12s %-8s sign-in: %s\n", "", "", describeSignIn(entry.SignIn))
