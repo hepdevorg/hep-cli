@@ -134,11 +134,12 @@ export async function setup(ctx: Plugin.Context, gateway: Gateway, options: Setu
 
           callback.catch(() => undefined);
 
-          // OpenCode opens url in the browser and awaits callback.
+          // OpenCode 2.1.3 shows url with an "open" key rather than opening
+          // the browser itself, and awaits callback.
           return {
             mode: "auto",
             url: login.url,
-            instructions: `Sign in to ${gateway.profile.name} in the browser window that opens`,
+            instructions: `Open the link to sign in to ${gateway.profile.name}; OpenCode connects when you finish`,
             callback,
           };
         }
