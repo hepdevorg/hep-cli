@@ -4,6 +4,7 @@ import (
 	"bytes"
 	"context"
 	"errors"
+	"fmt"
 	"net/http"
 	"time"
 )
@@ -239,10 +240,15 @@ func (b *bridge) reopen(ctx context.Context, cred Credential) (string, error) {
 	}
 
 	session := resp.Header.Get(headerSession)
+	refused := renewable(resp)
 
 	drain(resp)
 
-	if resp.StatusCode < 200 || resp.StatusCode > 299 || session == "" {
+	if err = reopenAnswer(resp.StatusCode, refused); err != nil {
+		return "", err
+	}
+
+	if session == "" {
 		return "", errReopen
 	}
 
@@ -250,15 +256,34 @@ func (b *bridge) reopen(ctx context.Context, cred Credential) (string, error) {
 		return "", errReopen
 	}
 
+	refused = renewable(resp)
+
 	drain(resp)
 
-	if resp.StatusCode < 200 || resp.StatusCode > 299 {
-		return "", errReopen
+	if err = reopenAnswer(resp.StatusCode, refused); err != nil {
+		return "", err
 	}
 
 	b.logf("hep mcp: reopened the hepos session under the renewed credential")
 
 	return session, nil
+}
+
+// errReopenRefused: the server refused the credential a session was reopened under in a way
+// a fresh one may not be (renewable), so the request renews it once, as for any request.
+var errReopenRefused = fmt.Errorf("%w: the credential was refused", errReopen)
+
+// reopenAnswer is one answer of a reopen, of status (refused: renewable): nil for a success,
+// errReopenRefused for a refusal a fresh credential may lift, errReopen otherwise.
+func reopenAnswer(status int, refused bool) error {
+	switch {
+	case status >= 200 && status <= 299:
+		return nil
+	case refused:
+		return errReopenRefused
+	default:
+		return errReopen
+	}
 }
 
 // initializedNotification ends a reopened session's initialization.

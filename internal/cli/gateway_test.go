@@ -114,6 +114,9 @@ type fixture struct {
 	ctx context.Context
 	// hepm replaces hepos MCP Gateway's origin when set.
 	hepm string
+	// suite, when set, is where requests to the Suite MCP's QA origin go:
+	// that origin is also the Suite's audience, so the profile keeps it.
+	suite string
 	// registryURL replaces hepos Registry's API and git origins when set,
 	// agnthub the pinned agnthub release, and skillsTree the pinned skills
 	// CLI's tree hash.
@@ -297,7 +300,7 @@ func (f *fixture) run(stdin string, args ...string) (stdout, stderr string, code
 			Run:        f.runHarness,
 			Agnthub:    f.agnthub,
 			SkillsTree: f.skillsTree,
-			HTTP:       f.gateway.Client(),
+			HTTP:       f.httpClient(),
 			Now:        f.now,
 			Sleep:      func(ctx context.Context, _ time.Duration) error { return ctx.Err() },
 			Hostname:   func() (string, error) { return "devbox", nil },

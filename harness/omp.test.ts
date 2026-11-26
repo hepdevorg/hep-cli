@@ -130,7 +130,7 @@ test("login shows the device code through onAuth and returns rotating credential
 test("fetchDynamicModels maps each model to its wire", async () => {
   const { fake, config } = setup();
 
-  assert.deepEqual(await config.fetchDynamicModels?.(undefined), []);
+  await assert.rejects(config.fetchDynamicModels?.(undefined) ?? Promise.resolve(), /no current access token/);
   assert.equal(fake.calls.length, 0);
 
   const models = await config.fetchDynamicModels?.("access");
