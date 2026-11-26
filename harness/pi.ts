@@ -1,13 +1,16 @@
 // hepos Gateway extension for Pi 1.5.2 (hep-cli#10). hep installs it as
 // <agentDir>/extensions/hepos-gateway-<provider>/index.ts next to gateway.ts
-// and profile.json. Interactive `/login <provider>` signs in with the device
-// grant (the standalone `pi auth login` does not load extensions in 1.5.2).
+// and profile.json. Interactive `/login <provider>` signs in through the
+// browser (Pi opens the issuer; the issuer redirects to a loopback callback),
+// or with the device grant over SSH or without a display (the standalone
+// `pi auth login` does not load extensions in 1.5.2).
 
 import type { ExtensionAPI, ProviderConfig, ProviderModelConfig } from "@earendil-works/pi-coding-agent";
 
 import {
   createGateway,
   displayText,
+  finishBrowserLogin,
   type Gateway,
   type GatewayModel,
   loadProfile,
@@ -40,6 +43,26 @@ export function register(pi: Pick<ExtensionAPI, "registerProvider">, gateway: Ga
     oauth: {
       name: gateway.profile.name,
       async login(callbacks) {
+        if (gateway.browserSignIn()) {
+          const login = await gateway.startBrowserLogin(callbacks.signal);
+          const manual = callbacks.onManualCodeInput;
+
+          // Pi's login dialog opens the browser at url itself.
+          callbacks.onAuth({
+            url: login.url,
+            instructions: `Sign in to ${gateway.profile.name} in the browser window that opens`,
+          });
+          callbacks.onProgress?.("Waiting for the browser sign-in...");
+
+          const tokens = await finishBrowserLogin(login, {
+            signal: callbacks.signal,
+            manual: manual === undefined ? undefined : () => manual.call(callbacks),
+            report: (message) => callbacks.onProgress?.(message),
+          });
+
+          return gateway.hostTokens(tokens, piRefreshSkewMs);
+        }
+
         const device = await gateway.startDeviceLogin(callbacks.signal);
 
         callbacks.onDeviceCode({

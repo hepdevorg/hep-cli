@@ -1,9 +1,11 @@
 // hepos Gateway plugin for OpenCode 2.1.3 (hep-cli#10). hep installs it as
 // <config dir>/plugins/hepos-gateway-<provider>/index.ts next to gateway.ts
 // and profile.json; OpenCode discovers the directory itself. `opencode auth
-// login` (or /connect) signs in with the device grant; OpenCode stores the
-// rotating tokens and refreshes them through `refresh`. The provider's models
-// are the signed-in person's, bound to the connection that listed them.
+// login` (or /connect) signs in through the browser (OpenCode opens the
+// issuer; the issuer redirects to a loopback callback), or with the device
+// grant over SSH or without a display; OpenCode stores the rotating tokens and
+// refreshes them through `refresh`. The provider's models are the signed-in
+// person's, bound to the connection that listed them.
 //
 // The default export is the plain object `Plugin.define` returns, so the
 // plugin imports nothing from @opencode/plugin at runtime.
@@ -23,6 +25,8 @@ const outputLimit = 16_384;
 // OpenCode's ANTHROPIC_OUTPUT_TOKEN_MAX (packages/core/src/variant.ts).
 const anthropicOutputTokenMax = 32_000;
 const defaultContext = 128_000;
+// The method's ID, which stored credentials name; it predates browser
+// sign-in, and changing it would orphan them.
 const methodID = "device";
 // OpenCode refreshes a credential once `expires` is less than 5 minutes away
 // (Integration.connection.resolve).
@@ -111,13 +115,33 @@ export async function setup(ctx: Plugin.Context, gateway: Gateway, options: Setu
       integrationID: id,
       method: { id: methodID, type: "oauth", label: `Sign in to ${gateway.profile.name}` },
       async authorize() {
-        // One attempt at a time: a new /connect ends the previous one's polling.
+        // One attempt at a time: a new /connect ends the previous one's
+        // callback or polling.
         attempt?.abort();
 
         const current = new AbortController();
         const signal = AbortSignal.any([controller.signal, current.signal]);
 
         attempt = current;
+
+        if (gateway.browserSignIn()) {
+          const login = await gateway.startBrowserLogin(signal);
+          const callback = login.complete(signal).then((tokens) => {
+            void confirm(tokens.refresh).catch(() => undefined);
+
+            return credential(tokens);
+          });
+
+          callback.catch(() => undefined);
+
+          // OpenCode opens url in the browser and awaits callback.
+          return {
+            mode: "auto",
+            url: login.url,
+            instructions: `Sign in to ${gateway.profile.name} in the browser window that opens`,
+            callback,
+          };
+        }
 
         const device = await gateway.startDeviceLogin(signal);
         const callback = device.complete(signal).then((tokens) => {
