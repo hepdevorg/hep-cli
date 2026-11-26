@@ -974,10 +974,19 @@ describe("models", () => {
     assert.equal(call.headers.get("authorization"), "Bearer access-secret");
     assert.equal(call.headers.get("x-harness-id"), "pi");
     assert.deepEqual(
-      models.map((model) => [model.id, model.name, model.wire, model.reasoning, model.contextLength]),
+      models.map((model) => [
+        model.id,
+        model.name,
+        model.wire,
+        model.reasoning,
+        model.contextLength,
+        model.maxOutputTokens,
+        model.inputModalities,
+        model.thinkingTypes,
+      ]),
       [
-        ["claude-opus-5.5", "Claude Opus 5.5", "anthropic-messages", true, 200000],
-        ["gpt-5.5", "GPT-5.5", "openai-completions", false, 400000],
+        ["claude-opus-5.5", "Claude Opus 5.5", "anthropic-messages", true, 200000, 128000, ["text", "image", "file"], ["adaptive"]],
+        ["gpt-5.5", "GPT-5.5", "openai-responses", false, 400000, undefined, ["text"], []],
       ],
     );
 
@@ -1107,9 +1116,12 @@ describe("harnessView parity with Go", () => {
     );
   });
 
-  test("the wire: native Anthropic first, then Anthropic's type-less models, else Chat Completions", () => {
+  test("the wire: the first listed endpoint type, then Anthropic's type-less models, else Chat Completions", () => {
     const wires = view([
       { id: "both", model_slug: null, supported_endpoint_types: ["anthropic", "openai"] },
+      { id: "responses-first", model_slug: null, supported_endpoint_types: ["openai-responses", "anthropic", "openai"] },
+      { id: "chat-first", model_slug: null, supported_endpoint_types: ["openai", "openai-responses"] },
+      { id: "unknown-first", model_slug: null, supported_endpoint_types: ["gemini", "openai-responses"] },
       { id: "native", model_slug: null, supported_endpoint_types: ["anthropic"] },
       { id: "claude-typeless", model_slug: null },
       { id: "anthropic/typeless", model_slug: null },
@@ -1127,6 +1139,9 @@ describe("harnessView parity with Go", () => {
     assert.deepEqual(Object.fromEntries(wires), {
       "anthropic/typeless": "anthropic-messages",
       both: "anthropic-messages",
+      "chat-first": "openai-completions",
+      "responses-first": "openai-responses",
+      "unknown-first": "openai-responses",
       "claude-typeless": "anthropic-messages",
       "claude-via-openrouter": "openai-completions",
       "gpt-5.5": "openai-completions",

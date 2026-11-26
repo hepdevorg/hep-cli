@@ -7,11 +7,24 @@
 
 import type { ExtensionAPI, ProviderConfig, ProviderModelConfig } from "@oh-my-pi/pi-coding-agent";
 
-import { createGateway, finishBrowserLogin, type Gateway, type GatewayModel, loadProfile } from "./gateway.ts";
+import {
+  createGateway,
+  finishBrowserLogin,
+  type Gateway,
+  type GatewayModel,
+  imageInput,
+  loadProfile,
+} from "./gateway.ts";
 
-// The harness view lists no output limit; this is hep's OpenCode limit.
+// The output limit for a model the gateway lists none for; hep's OpenCode limit.
 const maxTokens = 16_384;
 const defaultContextWindow = 128_000;
+// omp's Effort values (a const enum the extension cannot import at runtime).
+const efforts = ["minimal", "low", "medium", "high", "xhigh", "max"] as const;
+
+type Thinking = NonNullable<ProviderModelConfig["thinking"]>;
+type Effort = Thinking["efforts"][number];
+
 // omp refreshes once `expires` is less than 60 s away (OAUTH_REFRESH_SKEW_MS).
 const ompRefreshSkewMs = 60_000;
 
@@ -84,20 +97,39 @@ export function register(pi: Pick<ExtensionAPI, "registerProvider">, gateway: Ga
 }
 
 /**
- * One omp model. Both wires use the provider's `<gateway>/v1` base: omp's
- * Anthropic Messages adapter drops a trailing /v1 itself.
+ * One omp model, on the wire the gateway serves it on natively. Every wire
+ * uses the provider's `<gateway>/v1` base: omp's Anthropic Messages adapter
+ * drops a trailing /v1 itself.
  */
 export function ompModel(model: GatewayModel): ProviderModelConfig {
   const contextWindow = model.contextLength ?? defaultContextWindow;
+  const thinking = ompThinking(model);
 
   return {
     id: model.id,
     name: model.name,
     api: model.wire,
     reasoning: model.reasoning,
-    input: ["text"],
+    ...(thinking === undefined ? {} : { thinking }),
+    input: imageInput(model),
     cost: { input: 0, output: 0, cacheRead: 0, cacheWrite: 0 },
     contextWindow,
-    maxTokens: Math.min(maxTokens, contextWindow),
+    maxTokens: model.maxOutputTokens ?? Math.min(maxTokens, contextWindow),
   };
+}
+
+/**
+ * The model's thinking surface: the efforts the gateway lists, sent as
+ * Anthropic adaptive thinking, a thinking budget (models with only manual
+ * thinking) or a reasoning effort. Undefined when the model lists no effort
+ * omp knows (omp then discovers it at request time).
+ */
+function ompThinking(model: GatewayModel): Thinking | undefined {
+  const listed = efforts.filter((effort) => model.reasoningLevels.includes(effort));
+  if (listed.length === 0) return undefined;
+
+  const types = model.thinkingTypes ?? [];
+  const mode = types.includes("adaptive") ? "anthropic-adaptive" : types.includes("enabled") ? "budget" : "effort";
+
+  return { mode, efforts: listed as readonly string[] as readonly Effort[] };
 }

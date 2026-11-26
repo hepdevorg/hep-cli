@@ -81,13 +81,20 @@ export interface GatewayModel {
   readonly id: string;
   readonly name: string;
   readonly contextLength?: number;
+  /** The output limit the gateway lists (max_output_tokens), when it does. */
+  readonly maxOutputTokens?: number;
+  /** The wires the gateway serves the model on natively, preferred first: anthropic, openai-responses, openai (Chat). */
   readonly endpointTypes: readonly string[];
   /** The maker (owned_by, else maker), when the listing names one. */
   readonly ownedBy?: string;
   readonly reasoningLevels: readonly string[];
   readonly defaultReasoningLevel?: string;
+  /** Input modalities (text, image, file), when the gateway lists them. */
+  readonly inputModalities?: readonly string[];
+  /** Anthropic's thinking types (adaptive, enabled, disabled), when the gateway lists them. */
+  readonly thinkingTypes?: readonly string[];
   /** The model's wire (see modelWire). */
-  readonly wire: "anthropic-messages" | "openai-completions";
+  readonly wire: "anthropic-messages" | "openai-responses" | "openai-completions";
   /** Whether the model offers a reasoning level other than `none`. */
   readonly reasoning: boolean;
 }
@@ -302,24 +309,38 @@ export function deviceName(name: string): string {
 }
 
 /**
- * The wire a harness uses for a model, native protocol first: Anthropic
- * Messages when its endpoint types include anthropic; with no endpoint types,
- * Messages for Anthropic's models (owned_by anthropic, or an ID starting
- * claude- or anthropic/); otherwise OpenAI Chat Completions. A Claude model
- * served only through an OpenAI wire (OpenRouter's ["openai"]) stays on Chat.
+ * The wire a harness uses for a model, exactly like hep's Go modelWire: the
+ * first endpoint type the gateway lists (it lists the wires it serves the
+ * model on natively, preferred first); with no endpoint types, Messages for
+ * Anthropic's models (owned_by anthropic, or an ID starting claude- or
+ * anthropic/), otherwise OpenAI Chat Completions.
  */
 export function modelWire(
   id: string,
   endpointTypes: readonly string[],
   ownedBy: string | undefined,
 ): GatewayModel["wire"] {
-  if (endpointTypes.includes("anthropic")) return "anthropic-messages";
+  for (const endpoint of endpointTypes) {
+    if (endpoint === "anthropic") return "anthropic-messages";
+    if (endpoint === "openai-responses") return "openai-responses";
+    if (endpoint === "openai") return "openai-completions";
+  }
 
   if (endpointTypes.length === 0 && (ownedBy === "anthropic" || id.startsWith("claude-") || id.startsWith("anthropic/"))) {
     return "anthropic-messages";
   }
 
   return "openai-completions";
+}
+
+/** Whether a model's thinking can be turned off: the gateway lists the none effort or the disabled thinking type. */
+export function thinkingToggles(model: Pick<GatewayModel, "reasoningLevels" | "thinkingTypes">): boolean {
+  return model.reasoningLevels.includes("none") || (model.thinkingTypes ?? []).includes("disabled");
+}
+
+/** A model's input as omp and Pi name it: text, plus image when the gateway lists image input. */
+export function imageInput(model: Pick<GatewayModel, "inputModalities">): ("text" | "image")[] {
+  return (model.inputModalities ?? []).includes("image") ? ["text", "image"] : ["text"];
 }
 
 interface ListedModel {
@@ -334,6 +355,9 @@ interface ListedModel {
   readonly defaultLevel: string;
   readonly ownedBy: string;
   readonly contextLength: number;
+  readonly maxOutputTokens: number;
+  readonly inputModalities: readonly string[];
+  readonly thinkingTypes: readonly string[];
 }
 
 function strings(value: unknown): string[] {
@@ -346,7 +370,11 @@ function listed(entry: Record<string, unknown>): ListedModel {
 
     return typeof value === "string" ? value : "";
   };
-  const contextLength = entry.context_length;
+  const count = (key: string) => {
+    const value = entry[key];
+
+    return typeof value === "number" && Number.isSafeInteger(value) && value > 0 ? value : 0;
+  };
 
   return {
     id: text("id"),
@@ -360,8 +388,10 @@ function listed(entry: Record<string, unknown>): ListedModel {
     reasoningLevels: strings(entry.supported_reasoning_levels),
     defaultLevel: text("default_reasoning_level"),
     ownedBy: text("owned_by") || text("maker"),
-    contextLength:
-      typeof contextLength === "number" && Number.isSafeInteger(contextLength) && contextLength > 0 ? contextLength : 0,
+    contextLength: count("context_length"),
+    maxOutputTokens: count("max_output_tokens"),
+    inputModalities: strings(entry.input_modalities),
+    thinkingTypes: strings(entry.thinking_types),
   };
 }
 
@@ -380,6 +410,18 @@ function chats(row: ListedModel): boolean {
  * slug without protocols.
  */
 export function harnessView(data: readonly unknown[]): { models: GatewayModel[]; skipped: string[] } {
+  const facts = (id: string, name: string, row: ListedModel | undefined, ownedBy: string) => ({
+    id,
+    name,
+    contextLength: row?.contextLength || undefined,
+    maxOutputTokens: row?.maxOutputTokens || undefined,
+    endpointTypes: row?.endpointTypes ?? [],
+    reasoningLevels: row?.reasoningLevels ?? [],
+    defaultReasoningLevel: row?.defaultLevel || undefined,
+    inputModalities: row?.inputModalities ?? [],
+    thinkingTypes: row?.thinkingTypes ?? [],
+    ownedBy: ownedBy || undefined,
+  });
   const entries = data.filter(isRecord).map(listed);
   const rows = new Map<string, ListedModel>();
 
@@ -396,26 +438,10 @@ export function harnessView(data: readonly unknown[]): { models: GatewayModel[];
       const row = entry.members.length > 0 ? rows.get(entry.members[0]) : undefined;
       if (row !== undefined && !chats(row)) continue;
 
-      kept.push({
-        id: entry.id,
-        name: entry.displayName,
-        contextLength: row?.contextLength || undefined,
-        endpointTypes: row?.endpointTypes ?? [],
-        reasoningLevels: row?.reasoningLevels ?? [],
-        defaultReasoningLevel: row?.defaultLevel || undefined,
-        // The maker is the member row's, else the slug's.
-        ownedBy: row?.ownedBy || entry.ownedBy || undefined,
-      });
+      // The facts are the member row's; the maker is the row's, else the slug's.
+      kept.push(facts(entry.id, entry.displayName, row, row?.ownedBy || entry.ownedBy));
     } else if (entry.modelSlug === null && chats(entry)) {
-      kept.push({
-        id: entry.id,
-        name: entry.displayName || entry.name,
-        contextLength: entry.contextLength || undefined,
-        endpointTypes: entry.endpointTypes,
-        reasoningLevels: entry.reasoningLevels,
-        defaultReasoningLevel: entry.defaultLevel || undefined,
-        ownedBy: entry.ownedBy || undefined,
-      });
+      kept.push(facts(entry.id, entry.displayName || entry.name, entry, entry.ownedBy));
     }
   }
 
