@@ -320,3 +320,139 @@ func TestSuiteInstallPerOMPProfile(t *testing.T) {
 		t.Fatal("uninstall --omp-profile default did not remove that profile's alone")
 	}
 }
+
+// TestGatewayRefusesAliasedOMPProfiles: omp profiles whose agent directories
+// are one (PI_CODING_AGENT_DIR pointing into a named profile) are refused
+// while planning, before anything is written.
+func TestGatewayRefusesAliasedOMPProfiles(t *testing.T) {
+	t.Parallel()
+
+	f := newFixture(t)
+	f.withOMPProfiles()
+	f.env = config.Source{"PI_CODING_AGENT_DIR": f.path(".omp/profiles/work/agent")}
+	before := f.snapshot()
+
+	_, stderr, code := f.run("", "install", "gateway", "--yes", "--harness", "omp", "--omp-profile", "default",
+		"--omp-profile", "work")
+	if code != int(exit.Conflict) || !strings.Contains(stderr, "use one agent directory") {
+		t.Fatalf("install into aliased profiles = %d, %q", code, stderr)
+	}
+
+	assertSame(t, before, f.snapshot(), "refused aliased profiles")
+}
+
+// TestOMPProfileErrorsDoNotEcho: a rejected --omp-profile value is not
+// repeated; the error keeps the valid choices.
+func TestOMPProfileErrorsDoNotEcho(t *testing.T) {
+	t.Parallel()
+
+	f := newFixture(t)
+	f.withOMPProfiles()
+
+	for _, value := range []string{"nope-xyz", "Bad\x1b]0;x"} {
+		_, stderr, code := f.run("", "install", "gateway", "--yes", "--harness", "omp", "--omp-profile", value)
+		if code == 0 || strings.Contains(stderr, value) {
+			t.Fatalf("--omp-profile %q = %d, %q", value, code, stderr)
+		}
+	}
+
+	if _, stderr, _ := f.run("", "install", "gateway", "--yes", "--harness", "omp", "--omp-profile",
+		"nope-xyz"); !strings.Contains(stderr, "default, home, work") {
+		t.Fatalf("the choices are missing: %q", stderr)
+	}
+}
+
+// TestPiIgnoresOMPProfileDir: a PI_CODING_AGENT_DIR an omp running profile
+// work passed down (with PI_PROFILE) is omp's, so Pi's files go to ~/.pi.
+func TestPiIgnoresOMPProfileDir(t *testing.T) {
+	t.Parallel()
+
+	f := newFixture(t)
+	f.withOMPProfiles()
+	f.env = config.Source{
+		"OMP_PROFILE": "work", "PI_PROFILE": "work", "PI_CODING_AGENT_DIR": f.path(".omp/profiles/work/agent"),
+	}
+
+	f.mustRun("", "install", "gateway", "--yes", "--harness", "pi")
+
+	if !f.exists(".pi/agent/extensions/hepos-gateway-hep-qa/index.ts") ||
+		f.exists(".omp/profiles/work/agent/extensions/hepos-gateway-hep-qa/index.ts") {
+		t.Fatal("Pi was installed into omp's profile directory")
+	}
+}
+
+// TestRegistryUpgradeFailedProfileKeepsOld: when one omp profile's agnthub
+// run fails before writing, its old file is not taken for the upgrade (the
+// lock's revision moved with the other profile's run).
+func TestRegistryUpgradeFailedProfileKeepsOld(t *testing.T) {
+	t.Parallel()
+
+	f, fake := newRegistryFixture(t)
+	f.withOMPProfiles()
+
+	f.mustRun(testKey, "install", "registry", "--auth", "key", "--key-stdin", "--yes", "--agent", "reviewer",
+		"--harness", "omp", "--omp-profile", "default", "--omp-profile", "work")
+
+	newer := strings.Repeat("3", 40)
+	fake.reviewer.Store(&newer)
+
+	f.env["FAKE_AGNTHUB_FAILS_PROFILE"] = "work"
+
+	if _, _, code := f.installRegistryKey("", "--yes", "--agent", "reviewer", "--harness", "omp",
+		"--omp-profile", "default"); code == 0 {
+		t.Fatal("the failed upgrade succeeded")
+	}
+
+	commits := map[string]string{}
+
+	for _, p := range f.registryPackages() {
+		if p.Kind == "agent" {
+			commits[p.Harness] = p.Commit
+		}
+	}
+
+	if commits["omp:default"] != newer || commits["omp:work"] != agentCommit {
+		t.Fatalf("receipts after a failed upgrade of work: %v", commits)
+	}
+}
+
+// TestRegistryCleanupBindsEachProfile: dependencies of agents in several omp
+// profiles are cleaned up once per profile binding (agnthub refuses an
+// ambiguous one).
+func TestRegistryCleanupBindsEachProfile(t *testing.T) {
+	t.Parallel()
+
+	f, _ := newRegistryFixture(t)
+	f.withOMPProfiles()
+
+	f.mustRun(testKey, "install", "registry", "--auth", "key", "--key-stdin", "--yes", "--agent", "greeter",
+		"--harness", "omp", "--omp-profile", "default", "--omp-profile", "work")
+	f.mustRun("", "uninstall", "registry", "--yes")
+
+	runs := strings.Join(f.toolRuns(), "\n")
+	for _, profile := range []string{"default", "work"} {
+		if !strings.Contains(runs, "agnthub remove --clean-dependencies --harness omp --extra omp.profile="+profile+
+			" --global --yes -- fixture-greeter") {
+			t.Fatalf("no cleanup bound to %s:\n%s", profile, runs)
+		}
+	}
+}
+
+// TestRegistryUninstallUsesRecordedPath: uninstall finds an agent's file
+// where hep recorded it, also when the environment's omp root changed since.
+func TestRegistryUninstallUsesRecordedPath(t *testing.T) {
+	t.Parallel()
+
+	f, _ := newRegistryFixture(t)
+	f.withOMPProfiles()
+
+	f.mustRun(testKey, "install", "registry", "--auth", "key", "--key-stdin", "--yes", "--agent", "reviewer",
+		"--harness", "omp", "--omp-profile", "work")
+
+	f.env["PI_CONFIG_DIR"] = ".omp-alt"
+
+	if _, stderr, code := f.run("", "uninstall", "registry", "--yes"); code != 0 ||
+		f.exists(".omp/profiles/work/agent/agents/reviewer.md") {
+		t.Fatalf("uninstall after PI_CONFIG_DIR changed = %d, %q", code, stderr)
+	}
+}

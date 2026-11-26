@@ -366,6 +366,12 @@ func fakeAgnthubAdd(
 		return nil
 	}
 
+	// FAKE_AGNTHUB_FAILS_PROFILE fails that omp profile's run before it writes.
+	if profile := fakeEnv("FAKE_AGNTHUB_FAILS_PROFILE"); profile != "" &&
+		slices.Contains(flagValues(args, "--extra"), "omp.profile="+profile) {
+		return errors.New("failed before writing")
+	}
+
 	agent := registry.LockedAgent{
 		Source: registry.LockedSource{Kind: "git", Locator: strings.TrimPrefix(ref, "https://"), Revision: commit},
 		Agent:  name, Origin: "direct",

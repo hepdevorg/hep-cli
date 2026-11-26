@@ -155,9 +155,12 @@ func RemoveAgentArgs(key string, harnesses []string) []string {
 
 // CleanArgs are agnthub's arguments that remove the named dependencies
 // where agnthub installed them, they are unchanged and nothing still
-// requires them; the names go after "--".
-func CleanArgs(names []string) []string {
-	return append([]string{"remove", "--clean-dependencies", "--global", "--yes", "--"}, names...)
+// requires them, in harnesses (none: every one; at most one omp profile, which
+// binds the cleanup: AgentRuns); the names go after "--".
+func CleanArgs(names, harnesses []string) []string {
+	args := append([]string{"remove", "--clean-dependencies"}, agentHarnessArgs(harnesses)...)
+
+	return append(append(args, "--global", "--yes", "--"), names...)
 }
 
 var (

@@ -457,13 +457,22 @@ func planOMP(in PlanInput) ([]Item, error) {
 
 // ---------------------------------------------------------------- Pi
 
+// piAgentDir is PI_CODING_AGENT_DIR, else ~/.pi/agent. A PI_CODING_AGENT_DIR
+// that is the agent directory of the omp profile PI_PROFILE names is omp's,
+// passed down by an omp running that profile, never Pi's.
 func piAgentDir(in PlanInput) (string, error) {
 	dir, err := dirVar(in.Source, "PI_CODING_AGENT_DIR")
-	if dir == "" && err == nil {
+	if err != nil {
+		return "", err
+	}
+
+	profile := strings.TrimSpace(in.Source.Get("PI_PROFILE"))
+	if dir == "" || validOMPProfile(profile) &&
+		dir == filepath.Join(ompRoot(in.Source, in.Home), "profiles", profile, "agent") {
 		dir = filepath.Join(in.Home, ".pi", "agent")
 	}
 
-	return dir, err
+	return dir, nil
 }
 
 type piModel struct {

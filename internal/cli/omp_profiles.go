@@ -39,7 +39,7 @@ func checkOMPProfiles(names []string) error {
 		}
 
 		if err := gateway.CheckOMPProfile(name); err != nil {
-			return exit.New(exit.Usage, "--omp-profile "+strconv.Quote(name)+": "+err.Error())
+			return exit.New(exit.Usage, "--omp-profile: "+err.Error())
 		}
 	}
 
@@ -180,8 +180,8 @@ func (r *gatewayRun) ompProfiles(installed []string, flags installFlags) ([]stri
 
 		for _, name := range flags.ompProfiles {
 			if !slices.Contains(all, name) {
-				return nil, exit.New(exit.NotFound, "omp has no profile "+strconv.Quote(name)+"; run `omp --profile "+
-					name+"` once to create it, or pick from: "+strings.Join(all, ", "))
+				return nil, exit.New(exit.NotFound, "--omp-profile names a profile omp does not have; run `omp "+
+					"--profile <name>` once to create it, or pick from: "+strings.Join(all, ", "))
 			}
 
 			if !slices.Contains(chosen, name) {

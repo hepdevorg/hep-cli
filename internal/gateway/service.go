@@ -231,6 +231,10 @@ func (s *Service) PlanInstall(ctx context.Context, request InstallRequest) (*Ins
 		return nil, err
 	}
 
+	if err = sharedOMPDir(s.Source, home, request.Harnesses); err != nil {
+		return nil, err
+	}
+
 	// Only harnesses that run hep get its path, so only they need it safe.
 	var (
 		shell, path string
@@ -347,6 +351,34 @@ func (s *Service) PlanInstall(ctx context.Context, request InstallRequest) (*Ins
 	}
 
 	return plan, nil
+}
+
+// sharedOMPDir refuses omp profiles whose agent directories are one (a
+// PI_CODING_AGENT_DIR pointing into a named profile): their installs would
+// write the same files, and the second would fail after the first landed.
+func sharedOMPDir(source config.Source, home string, harnesses []Detected) error {
+	seen := map[string]string{}
+
+	for _, d := range harnesses {
+		if !ompProfiled(d.ID) || d.Profile == "" {
+			continue
+		}
+
+		dir, err := OMPAgentDir(source, home, d.Profile)
+		if err != nil {
+			return err
+		}
+
+		dir = resolvedOrClean(dir)
+		if other, ok := seen[dir]; ok {
+			return exit.New(exit.Conflict, "omp profiles "+other+" and "+d.Profile+" use one agent directory ("+
+				dir+"); pick one of them with --omp-profile")
+		}
+
+		seen[dir] = d.Profile
+	}
+
+	return nil
 }
 
 func contains(values []string, value string) bool {

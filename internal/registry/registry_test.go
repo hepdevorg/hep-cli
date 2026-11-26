@@ -112,8 +112,12 @@ func TestToolArgs(t *testing.T) {
 				"git:git.registry.test/github.com/acme/agents.git::reviewer",
 		},
 		{
-			registry.CleanArgs([]string{"fixture-greeter"}),
+			registry.CleanArgs([]string{"fixture-greeter"}, nil),
 			"remove --clean-dependencies --global --yes -- fixture-greeter",
+		},
+		{
+			registry.CleanArgs([]string{"fixture-greeter"}, []string{"omp:work"}),
+			"remove --clean-dependencies --harness omp --extra omp.profile=work --global --yes -- fixture-greeter",
 		},
 	} {
 		if got := strings.Join(c.got, " "); got != c.want {

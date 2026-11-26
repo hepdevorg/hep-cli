@@ -48,13 +48,17 @@ legacy name for `OMP_PROFILE`, and Pi reads one agent directory.
    environment's `OMP_PROFILE`. Receipts name the target (`omp:<profile>`), and hep finds each
    profile's file in agnthub's lock by its directory (`<root>[/profiles/<name>]/agent/agents`).
 
-6. **Pi keeps one install.** It has no profiles to choose from.
+6. **Pi keeps one install.** It has no profiles to choose from. A `PI_CODING_AGENT_DIR` that is
+   the agent directory of the omp profile `PI_PROFILE` names (an omp running that profile passed
+   both down) is omp's, so Pi's files go to `~/.pi/agent` instead.
 
 ## Consequences
 
 - Installs made before this change are no longer managed by hep (their manifest is set aside);
   `hep uninstall` cannot restore their files, and installing again starts fresh records.
-- An omp profile whose configuration resolves to the same file as another's (a
-  `PI_CODING_AGENT_DIR` pointing into a named profile) is refused as another install's settings,
-  as two environments are.
+- omp profiles whose agent directories are one (a `PI_CODING_AGENT_DIR` pointing into a named
+  profile) are refused while planning, before anything is written. The Registry verifies each
+  profile's agent file on its own (a profile whose agnthub run failed keeps its earlier receipt),
+  cleans up dependencies once per profile binding when agents are in several, and removes each
+  file from the path it recorded.
 - `hep install` asks for omp profiles once per product that installs into omp.

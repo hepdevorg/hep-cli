@@ -113,8 +113,11 @@ that already has the product (kept up to date) and those you tick in a list of t
 not. A `PI_CODING_AGENT_DIR` that omp passed down from a named profile (with `PI_PROFILE`) is
 that profile's, not the default one's. The Registry installs agents into each omp profile with one
 `agnthub add … --harness omp --extra omp.profile=<name>` run per profile (agnthub binds one per
-run) and removes them the same way. Pi has no profiles (its configuration is one agent
-directory, `$PI_CODING_AGENT_DIR` or `~/.pi/agent`), so it keeps one install.
+run) and removes them the same way. Profiles whose agent directories are one (a
+`PI_CODING_AGENT_DIR` pointing into a named profile) are refused before anything is written. Pi has
+no profiles (its configuration is one agent directory, `$PI_CODING_AGENT_DIR` or `~/.pi/agent`),
+so it keeps one install; a `PI_CODING_AGENT_DIR` that an omp running a named profile passed down
+is omp's, so Pi's files go to `~/.pi/agent`.
 
 ### hepos MCP Gateway (hepm)
 
