@@ -1533,10 +1533,11 @@ func (r *gatewayRun) removeAgent(
 			}
 
 			// agnthub removes every file of the agent its binding selects;
-			// hep removes only what it recorded.
-			if n := bindingArtifacts(locked, records, harness); n > 1 {
-				kept = append(kept, label+targetLabel(harness)+": agnthub would remove "+strconv.Itoa(n)+
-					" files of the agent there, not only "+artifact.Path)
+			// hep removes only what it recorded, so that must be the one.
+			if selected := bindingArtifacts(locked, records, harness); len(selected) != 1 ||
+				selected[0] != artifact.Path {
+				kept = append(kept, label+targetLabel(harness)+": agnthub's binding there selects "+
+					strconv.Itoa(len(selected))+" files of the agent, not "+artifact.Path+" alone")
 
 				continue
 			}
@@ -1898,19 +1899,19 @@ func bindingDependencies(lock *registry.AgnthubLock, records registry.AgnthubRec
 	return present
 }
 
-// bindingArtifacts counts locked's files that `agnthub remove` for target
-// selects: every one of its harness binding, in any directory (another
-// PI_CONFIG_DIR root's profile of the same name too).
-func bindingArtifacts(locked *registry.LockedAgent, records registry.AgnthubRecords, target string) int {
-	n := 0
+// bindingArtifacts are the paths of locked's files that `agnthub remove`
+// for target selects: every one of its harness binding, in any directory
+// (another PI_CONFIG_DIR root's profile of the same name too).
+func bindingArtifacts(locked *registry.LockedAgent, records registry.AgnthubRecords, target string) []string {
+	var paths []string
 
 	for _, artifact := range locked.Artifacts {
 		if records.Selects([]string{target}, artifact.Harness, artifact.Path, "") {
-			n++
+			paths = append(paths, artifact.Path)
 		}
 	}
 
-	return n
+	return paths
 }
 
 type registryUninstallReport struct {

@@ -521,6 +521,39 @@ func TestRegistryRemovalCountsTheBindingEverywhere(t *testing.T) {
 	}
 }
 
+// TestRegistryRemovalNeedsTheRecordedFileSelected: when agnthub's record
+// of the file hep installed no longer binds it to the profile and another
+// copy's does, agnthub's run would remove only that copy: hep refuses and
+// leaves both.
+func TestRegistryRemovalNeedsTheRecordedFileSelected(t *testing.T) {
+	t.Parallel()
+
+	f, _ := newRegistryFixture(t)
+	f.withOMPProfiles()
+
+	f.mustRun(testKey, "install", "registry", "--auth", "key", "--key-stdin", "--yes", "--agent", "reviewer",
+		"--harness", "omp", "--omp-profile", "work")
+
+	other := ".omp-alt/profiles/work/agent/agents/reviewer.md"
+	f.plantAgnthubCopy(other, "work")
+
+	mine := ".omp/profiles/work/agent/agents/reviewer.md"
+	records := ".local/state/agnthub/installations.json"
+	record := `"settings":{"profile":"work"},"path":"` + f.path(mine) + `"`
+
+	if !strings.Contains(f.read(records), record) {
+		t.Fatalf("no record of %s:\n%s", mine, f.read(records))
+	}
+
+	f.write(records, strings.Replace(f.read(records), record,
+		`"settings":{"profile":"home"},"path":"`+f.path(mine)+`"`, 1))
+
+	if _, stderr, code := f.run("", "uninstall", "registry", "--yes"); code != int(exit.Blocked) ||
+		!f.exists(other) || !f.exists(mine) {
+		t.Fatalf("uninstall with only another copy in the binding = %d, %q", code, stderr)
+	}
+}
+
 // TestRegistryCleanupNamesOnlyTheRunsHarnesses: a skill dependency is
 // named only in a cleanup run with one of its harnesses (agnthub refuses
 // a name it has outside the run's harness filter), also while an agent
