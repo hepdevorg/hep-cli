@@ -1,6 +1,6 @@
 import assert from "node:assert/strict";
 import { execFileSync } from "node:child_process";
-import { request as httpRequest } from "node:http";
+import { request as httpRequest, Server } from "node:http";
 import { connect } from "node:net";
 import { mkdir, mkdtemp, readFile, readdir, stat, writeFile } from "node:fs/promises";
 import { tmpdir } from "node:os";
@@ -518,6 +518,34 @@ describe("browser grant", () => {
     assert.equal(status, 400);
     assert.equal((await visit(approved.href)).status, 200);
     await login.complete();
+  });
+
+  test("a sign-in stopped while its callback binds is refused and leaves nothing listening", async () => {
+    const { client } = browser();
+    const started = new AbortController();
+    const listen = Server.prototype.listen;
+    let bound: Server | undefined;
+
+    // The abort lands after listen() and before the bind is reported.
+    Server.prototype.listen = function (this: Server, ...args: Parameters<Server["listen"]>) {
+      bound = this;
+
+      const result = listen.apply(this, args);
+
+      started.abort();
+
+      return result;
+    } as Server["listen"];
+
+    try {
+      await rejects(client.startBrowserLogin(started.signal), "cancelled");
+    } finally {
+      Server.prototype.listen = listen;
+    }
+
+    assert.ok(bound !== undefined);
+    await new Promise((resolve) => setImmediate(resolve));
+    assert.equal(bound.listening, false);
   });
 
   test("a malformed request target is answered 400, never thrown", async () => {

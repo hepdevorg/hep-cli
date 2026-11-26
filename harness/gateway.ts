@@ -1028,6 +1028,12 @@ async function listenLoopback(name: string, stopped: AbortSignal): Promise<Loopb
     throw new GatewayError("network", "hepos Gateway: could not listen on 127.0.0.1 for the browser sign-in");
   }
 
+  // Stopped while binding: the abort listener below would never hear it.
+  if (stopped.aborted) {
+    server.close();
+    throw stoppedError(stopped);
+  }
+
   const address = server.address();
   const port = typeof address === "object" && address !== null ? address.port : 0;
   const { promise: result, resolve, reject } = Promise.withResolvers<Tokens>();
@@ -1061,8 +1067,7 @@ async function listenLoopback(name: string, stopped: AbortSignal): Promise<Loopb
     reject(error);
   };
 
-  const stop = () =>
-    abandon(stopped.reason instanceof DOMException && stopped.reason.name === "TimeoutError" ? timedOut() : cancelled());
+  const stop = () => abandon(stoppedError(stopped));
 
   stopped.addEventListener("abort", stop, { once: true });
 
@@ -1230,6 +1235,11 @@ function cancelled(): GatewayError {
 
 function expired(): GatewayError {
   return new GatewayError("expired", "hepos Gateway: the sign-in code expired; sign in again");
+}
+
+// stoppedError is why a browser sign-in's signal stopped it: its time limit or a cancellation.
+function stoppedError(stopped: AbortSignal): GatewayError {
+  return stopped.reason instanceof DOMException && stopped.reason.name === "TimeoutError" ? timedOut() : cancelled();
 }
 
 function timedOut(): GatewayError {
