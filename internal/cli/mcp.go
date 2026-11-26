@@ -56,7 +56,8 @@ var suite = mcpProduct{
 }
 
 // newRun is a run that stores and reads this product's own key; a
-// login-only product's run has none.
+// login-only product's run has none, and its key helpers (loadKey, saveKey,
+// deleteKey) refuse rather than touch the store.
 func (p mcpProduct) newRun(env *Env, cmd *cobra.Command, envName string) (*gatewayRun, error) {
 	if p.loginOnly {
 		run, err := newGatewayRun(env, cmd, envName)
@@ -97,7 +98,7 @@ func newProductRun(
 // keyStatus is where the run's key is stored: keyring, file, missing or
 // unavailable.
 func (r *gatewayRun) keyStatus() string {
-	_, location, err := r.service.Store.Load(r.key.credential)
+	_, location, err := r.loadKey()
 
 	switch {
 	case err == nil:
@@ -278,7 +279,7 @@ func (p mcpProduct) serve(ctx context.Context, run *gatewayRun, auth string) err
 			return publish(minted.Access.Token, minted.Session.ID, minted.Access.ExpiresAt), nil
 		}
 
-		key, _, err := run.service.Store.Load(run.key.credential)
+		key, _, err := run.loadKey()
 		if err != nil {
 			if errors.Is(err, credentials.ErrNotFound) {
 				return mcpbridge.Credential{}, exit.New(exit.Auth, "no hep-v1- key stored for --env "+
@@ -443,7 +444,7 @@ func (p mcpProduct) install(ctx context.Context, env *Env, cmd *cobra.Command, f
 	}
 
 	if !stored {
-		location, err := run.service.Store.Save(run.key.credential, key, flags.allowFile)
+		location, err := run.saveKey(key, flags.allowFile)
 		if err != nil {
 			return err
 		}

@@ -185,8 +185,9 @@ type logoutReport struct {
 	Session   string          `json:"session"`
 	KeptFor   []string        `json:"kept_for,omitempty"`
 	Harnesses []harnessLogout `json:"harnesses,omitempty"`
-	// KeyDeleted is whether the key-mode key was deleted.
-	KeyDeleted bool `json:"key_deleted"`
+	// KeyDeleted is whether the Gateway's key was deleted; the other
+	// products report their key beside this report, or have none.
+	KeyDeleted *bool `json:"key_deleted,omitempty"`
 	// PendingRevoke: earlier, replaced sign-ins the issuer did not confirm
 	// revoking; hep keeps them and tries again.
 	PendingRevoke bool `json:"pending_revoke,omitempty"`
@@ -307,11 +308,11 @@ func (r *gatewayRun) logoutProduct(ctx context.Context, removed []*gateway.Insta
 	deleted := false
 
 	if !keepKey {
-		_, _, loadErr := r.service.Store.Load(r.key.credential)
+		_, _, loadErr := r.loadKey()
 		keyInstall := slices.ContainsFunc(removed, func(i *gateway.Install) bool { return i.Auth == gateway.AuthKey })
 
 		if loadErr == nil || keyInstall {
-			keyErr = r.service.Store.Delete(r.key.credential)
+			keyErr = r.deleteKey()
 			deleted = loadErr == nil && keyErr == nil
 		}
 	}
@@ -515,7 +516,7 @@ func (r *gatewayRun) printLogout(report *logoutReport) {
 			"again at the next `hep login` or `hep logout --env %s`.\n", r.profile.Name)
 	}
 
-	if report.KeyDeleted {
+	if report.KeyDeleted != nil && *report.KeyDeleted {
 		fmt.Fprintln(w, "Deleted the stored key.")
 	}
 

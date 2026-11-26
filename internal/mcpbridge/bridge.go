@@ -62,8 +62,10 @@ type Credential struct {
 type TokenSource func(ctx context.Context, rejected uint64) (Credential, error)
 
 // Refusal is a token source error whose message is safe to show the harness and its log: it
-// names no secret and says what to do, such as a product the sign-in does not grant. Any
-// other token source error is reported as a fixed message.
+// names no secret and says what to do, such as a product the sign-in does not grant. Only a
+// new sign-in lifts it, so the request gets it as its error and Serve ends, returning it: the
+// harness starts the server again. Any other token source error is reported as a fixed
+// message.
 type Refusal struct{ Err error }
 
 func (r *Refusal) Error() string { return r.Err.Error() }
@@ -175,7 +177,9 @@ type inbound struct {
 
 // Serve relays the harness's messages on in to cfg.Endpoint and the server's messages to
 // out, one JSON-RPC message per line, until in ends or ctx is done; then it closes the
-// session and returns nil. It returns ErrSessionExpired when the server dropped the session.
+// session and returns nil. It returns ErrSessionExpired when the server dropped the session,
+// ErrCredentialChanged for a credential of another principal, and the token source's
+// Refusal.
 func Serve(ctx context.Context, cfg Config, in io.Reader, out io.Writer) error {
 	if err := cfg.validate(); err != nil {
 		return err
@@ -223,8 +227,12 @@ func Serve(ctx context.Context, cfg Config, in io.Reader, out io.Writer) error {
 	cancel(nil)
 	b.wg.Wait()
 
-	// A session the server dropped, or one of another principal, is not closed.
-	ended := errors.Is(cause, ErrSessionExpired) || errors.Is(cause, ErrCredentialChanged)
+	// A session the server dropped, one of another principal, or one no credential can
+	// reach any more (a Refusal) is not closed.
+	var refusal *Refusal
+
+	ended := errors.Is(cause, ErrSessionExpired) || errors.Is(cause, ErrCredentialChanged) ||
+		errors.As(cause, &refusal)
 	if !ended {
 		b.closeSession(ctx)
 	}

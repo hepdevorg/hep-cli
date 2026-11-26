@@ -122,7 +122,8 @@ reopened: the request gets an error, the server stops, and the harness starts it
 subscribes anew. After a
 new `hep login` (perhaps to another workspace) the server answers the next request with an
 error and stops, and the harness starts it again under the new sign-in. A product the
-sign-in does not grant is answered with that message and `hep login`. In key mode it is
+sign-in does not grant (also one turned off while it runs) is answered with that message and
+`hep login`, and the server stops (exit 5). In key mode it is
 hepm's own `hep-v1-` key, stored as `hepm-<env>` (the Gateway's is `gateway-<env>`):
 `hep install hepm --auth key` asks for it (make one at https://app.mcp.qa.hep.dev on QA) or
 reads it with `--key-stdin`. The credential stays in that process's memory and is never in a
@@ -152,8 +153,9 @@ lock), as a stdio server named `suite-qa` (`suite` on prod) that runs `hep mcp s
 token, so it runs on hep's sign-in alone: there is no key mode, no `--auth` and no `--key-stdin`
 (`hep install --auth key` skips it, and its server refuses `--auth key`). The server mints
 tokens for the Suite's audience, its origin (with `mcp`), renews them as for hepm, and after a
-refusal sends one it has not sent before; a sign-in that does not grant the Suite stops it with
-that message and `hep login`. Installing in a terminal without a sign-in signs in. `hep status`
+refusal sends one it has not sent before; a sign-in that does not grant the Suite (also once the
+workspace turns it off while the server runs) answers the request with that message and `hep
+login`, and the server stops (exit 5). Installing in a terminal without a sign-in signs in. `hep status`
 shows each install and hep's sign-in (no key). `hep uninstall suite --logout` has no key to
 delete: it signs hep out once no install of any product uses its sign-in.
 

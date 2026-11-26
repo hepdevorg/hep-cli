@@ -222,8 +222,11 @@ func (b *bridge) forward(ctx context.Context, msg *message) bool {
 			b.logf("hep mcp: %s: hepos did not answer in time", name)
 		case ctx.Err() != nil:
 		case errors.As(err, &refusal):
+			// Only a new sign-in can lift it: answered before Serve ends, which
+			// it ends, so the harness learns why and starts the server again.
 			b.logf("hep mcp: %s: %s", name, refusal.Error())
-			b.fail(ctx, msg, codeCredential, refusal.Error())
+			b.fail(context.WithoutCancel(ctx), msg, codeCredential, refusal.Error())
+			b.cancel(refusal)
 		case errors.Is(err, errNoCredential):
 			b.logf("hep mcp: %s: no usable hepos credential", name)
 			b.fail(ctx, msg, codeCredential, msgSignedOut)
@@ -436,9 +439,16 @@ func (b *bridge) resume(ctx context.Context, msg *message, state *streamState) (
 		}
 
 		var refusal *Refusal
+		if errors.As(err, &refusal) {
+			b.logf("hep mcp: %s: %s", msg.logName(), refusal.Error())
+			b.fail(context.WithoutCancel(ctx), msg, codeCredential, refusal.Error())
+			b.cancel(refusal)
+
+			return true, false, false
+		}
 
 		return false, ctx.Err() == nil && !errors.Is(err, errNoCredential) && !errors.Is(err, errRebound) &&
-			!errors.Is(err, errPrincipalChanged) && !errors.As(err, &refusal), false
+			!errors.Is(err, errPrincipalChanged), false
 	}
 
 	defer drain(resp)
@@ -578,6 +588,7 @@ func (b *bridge) listen(ctx context.Context) {
 
 			if errors.As(err, &refusal) {
 				b.logf("hep mcp: standalone stream: %s", refusal.Error())
+				b.cancel(refusal)
 
 				return
 			}

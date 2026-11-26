@@ -115,7 +115,8 @@ func TestHepmConcurrentRefusalsRenewOnce(t *testing.T) {
 }
 
 // TestHepmNotGrantedWhileServing: a product turned off while its server runs answers the
-// request with the not-granted message and the way back, not a generic failure.
+// request with the not-granted message and the way back, not a generic failure, and the
+// server stops (exit 5): only a new sign-in lifts it.
 func TestHepmNotGrantedWhileServing(t *testing.T) {
 	t.Parallel()
 
@@ -140,7 +141,7 @@ func TestHepmNotGrantedWhileServing(t *testing.T) {
 		} `json:"error"`
 	}
 
-	if code != 0 || sonic.UnmarshalString(strings.TrimSpace(stdout), &answer) != nil ||
+	if code != int(exit.Auth) || sonic.UnmarshalString(strings.TrimSpace(stdout), &answer) != nil ||
 		!strings.Contains(answer.Error.Message, "hepos MCP Gateway is not part of hep's hepos sign-in") ||
 		!strings.Contains(answer.Error.Message, "hep login --env qa") ||
 		!strings.Contains(stderr, "not part of hep's hepos sign-in") {

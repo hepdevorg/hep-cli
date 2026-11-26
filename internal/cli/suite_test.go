@@ -1,6 +1,7 @@
 package cli_test
 
 import (
+	"io"
 	"net/http"
 	"net/http/httptest"
 	"net/url"
@@ -53,11 +54,14 @@ func (s suiteRoute) RoundTrip(req *http.Request) (*http.Response, error) {
 
 // suiteServer is a fake Suite MCP router at the root of its origin: it
 // accepts hep's tokens for the Suite audience (with the mcp scope) and
-// answers initialize; refuse makes it answer 401 to the next request.
+// answers initialize; refuse makes it answer 401 to the next request, and
+// turnOff makes the workspace turn the Suite off at tools/list: it is
+// refused, and so is every later refresh for the Suite.
 type suiteServer struct {
 	*httptest.Server
 	authorized atomic.Int64
 	refuse     atomic.Bool
+	turnOff    atomic.Bool
 	seen       atomic.Pointer[[]string]
 }
 
@@ -74,6 +78,18 @@ func newSuiteServer(t *testing.T, issuer *fakeIssuer) *suiteServer {
 
 		auth := r.Header.Get("Authorization")
 		appendTo(&s.seen, auth)
+
+		body, err := io.ReadAll(r.Body)
+		if err != nil {
+			t.Error(err)
+		}
+
+		if strings.Contains(string(body), `"method":"tools/list"`) && s.turnOff.Load() {
+			issuer.refuse(suiteAudience)
+			w.WriteHeader(http.StatusUnauthorized)
+
+			return
+		}
 
 		claims, _ := claimsOf(strings.TrimPrefix(auth, "Bearer "))
 		if s.refuse.CompareAndSwap(true, false) || !issuer.validAccess(auth, suiteAudience) ||
@@ -234,6 +250,33 @@ func TestSuiteNotGranted(t *testing.T) {
 	}
 }
 
+// TestSuiteNotGrantedWhileServing: once the workspace turns the Suite off,
+// a running server's refused token cannot be replaced (the issuer answers
+// invalid_target); it answers the request with the way back and stops with
+// exit 5, so the harness starts it again rather than talk to a server that
+// cannot work.
+func TestSuiteNotGrantedWhileServing(t *testing.T) {
+	t.Parallel()
+
+	f := newFixture(t)
+	suite := newSuiteServer(t, f.issuer)
+	f.suite = suite.URL
+	f.login()
+	suite.turnOff.Store(true)
+
+	stdout, stderr, code := f.run(initialize+`{"jsonrpc":"2.0","id":2,"method":"tools/list"}`+"\n",
+		"mcp", "serve", "--server", "suite", "--auth", "login")
+	if code != int(exit.Auth) || !strings.Contains(stdout, `"id":2,"error"`) ||
+		!strings.Contains(stdout, "hepos Suite MCP is not part of hep's hepos sign-in") ||
+		!strings.Contains(stderr, "run `hep login --env qa`") {
+		t.Fatalf("serve after the Suite was turned off = %d, %q, %q", code, stdout, stderr)
+	}
+
+	if strings.Contains(stdout+stderr, "rt-") || strings.Contains(stdout+stderr, ".sig") {
+		t.Fatal("serve printed a token")
+	}
+}
+
 // TestSuiteUninstallLogout: uninstall suite --logout signs hep out once no
 // install of any product uses its sign-in, keeps it while another does, and
 // has no key to delete.
@@ -258,8 +301,8 @@ func TestSuiteUninstallLogout(t *testing.T) {
 		t.Fatalf("hepm's --logout with the Suite on hep's sign-in = %q", stdout)
 	}
 
-	stdout = f.mustRun("", "uninstall", "suite", "--yes", "--logout")
-	if f.session() != "" || f.issuer.revokes.Load() != 1 || !strings.Contains(stdout, "Signed hep out") ||
+	stdout = f.mustRun("", "uninstall", "suite", "--yes", "--logout", "--json")
+	if f.session() != "" || f.issuer.revokes.Load() != 1 || !strings.Contains(stdout, `"session":"signed_out"`) ||
 		strings.Contains(stdout, "key") {
 		t.Fatalf("the last --logout = %q", stdout)
 	}
