@@ -44,16 +44,21 @@ type requestBuilder func(ctx context.Context, gen uint64, session string) (*http
 
 // send performs one authenticated request, renewing the credential once after a 401, or a
 // 403 access_denied: the server knows the token but refuses what it grants (the Suite MCP
-// router, when the workspace turned a product off), which a fresh token tells apart. A
-// renewal the token source refuses (the sign-in no longer grants the product) ends Serve.
+// router, when the workspace turned a product off), which a fresh token tells apart; so is a
+// session reopen refused that way. A renewal the token source refuses (the sign-in no longer
+// grants the product) ends Serve.
 // It returns the session the answered attempt carried.
 func (b *bridge) send(ctx context.Context, mode sessionMode, build requestBuilder) (*http.Response, string, error) {
 	resp, session, gen, err := b.attempt(ctx, mode, build, 0)
-	if err != nil || !renewable(resp) {
-		return resp, session, err
-	}
 
-	drain(resp)
+	switch {
+	case errors.Is(err, errReopenRefused):
+		// The session's reopen under this credential was refused the same way.
+	case err != nil || !renewable(resp):
+		return resp, session, err
+	default:
+		drain(resp)
+	}
 
 	resp, session, _, err = b.attempt(ctx, mode, build, gen)
 

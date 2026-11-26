@@ -6,9 +6,11 @@ import (
 	"net/http/httptest"
 	"net/url"
 	"slices"
+	"strconv"
 	"strings"
 	"sync/atomic"
 	"testing"
+	"time"
 
 	"github.com/bytedance/sonic"
 
@@ -64,8 +66,17 @@ type suiteServer struct {
 	authorized atomic.Int64
 	refuse     atomic.Bool
 	denyOnce   atomic.Bool
-	turnOff    atomic.Bool
-	seen       atomic.Pointer[[]string]
+	// sessions makes initialize open a session (Mcp-Session-Id), and
+	// denyReopen turns the Suite off at the second initialize, a session
+	// reopened under a renewed token: it is answered 403 access_denied, and
+	// every later refresh for the Suite is refused.
+	sessions, denyReopen atomic.Bool
+	initializes          atomic.Int64
+	// answered is closed once the first request is answered.
+	answered     chan struct{}
+	answeredOnce atomic.Bool
+	turnOff      atomic.Bool
+	seen         atomic.Pointer[[]string]
 }
 
 // denyAccess answers as the Suite router's deny does for a token it knows
@@ -87,7 +98,7 @@ func denyAccess(t *testing.T, w http.ResponseWriter) {
 func newSuiteServer(t *testing.T, issuer *fakeIssuer) *suiteServer {
 	t.Helper()
 
-	s := &suiteServer{}
+	s := &suiteServer{answered: make(chan struct{})}
 	s.Server = httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
 		if r.Method != http.MethodPost || r.URL.Path != "/" {
 			w.WriteHeader(http.StatusNotFound)
@@ -104,6 +115,14 @@ func newSuiteServer(t *testing.T, issuer *fakeIssuer) *suiteServer {
 		}
 
 		if strings.Contains(string(body), `"method":"tools/list"`) && s.turnOff.Load() {
+			issuer.refuse(suiteAudience)
+			denyAccess(t, w)
+
+			return
+		}
+
+		initialize := strings.Contains(string(body), `"method":"initialize"`)
+		if initialize && s.initializes.Add(1) > 1 && s.denyReopen.Load() {
 			issuer.refuse(suiteAudience)
 			denyAccess(t, w)
 
@@ -127,9 +146,22 @@ func newSuiteServer(t *testing.T, issuer *fakeIssuer) *suiteServer {
 		s.authorized.Add(1)
 		w.Header().Set("Content-Type", "application/json")
 
+		if initialize && s.sessions.Load() {
+			w.Header().Set("Mcp-Session-Id", "s-"+strconv.FormatInt(s.initializes.Load(), 10))
+		}
+
 		if _, err := w.Write([]byte(`{"jsonrpc":"2.0","id":1,"result":{"protocolVersion":"2025-11-25",` +
 			`"capabilities":{},"serverInfo":{"name":"suite","version":"1"}}}`)); err != nil {
 			t.Error(err)
+		}
+
+		if s.answeredOnce.CompareAndSwap(false, true) {
+			// On the wire before the test goes on.
+			if flusher, ok := w.(http.Flusher); ok {
+				flusher.Flush()
+			}
+
+			close(s.answered)
 		}
 	}))
 	t.Cleanup(s.Close)
@@ -355,5 +387,78 @@ func TestSuiteAccessDeniedRenews(t *testing.T) {
 
 	if seen := listOf(&suite.seen); len(seen) != 2 || seen[0] == seen[1] {
 		t.Fatalf("the denied token was sent again: %d requests", len(seen))
+	}
+}
+
+// TestSuiteReopenDenied: under a session, a renewed token needs the session
+// reopened first; when the router denies that reopen (403 access_denied,
+// the Suite turned off) the token is renewed once more, and the issuer's
+// refusal ends the server with exit 5, as for any request.
+func TestSuiteReopenDenied(t *testing.T) {
+	t.Parallel()
+
+	f := newFixture(t)
+	suite := newSuiteServer(t, f.issuer)
+	f.suite = suite.URL
+	f.login()
+	suite.sessions.Store(true)
+	suite.denyReopen.Store(true)
+
+	// The clock the running server reads, moved with the issuer's.
+	var offset atomic.Int64
+
+	f.now = func() time.Time { return time.Now().Add(time.Duration(offset.Load())) }
+
+	stdin, input := io.Pipe()
+	f.stdin = stdin
+
+	type result struct {
+		stdout, stderr string
+		code           int
+	}
+
+	done := make(chan result, 1)
+
+	go func() {
+		stdout, stderr, code := f.run("", "mcp", "serve", "--server", "suite", "--auth", "login")
+		done <- result{stdout, stderr, code}
+	}()
+
+	if _, err := io.WriteString(input, initialize); err != nil {
+		t.Fatal(err)
+	}
+
+	select {
+	case <-suite.answered:
+	case <-time.After(10 * time.Second):
+		t.Fatal("initialize was not answered")
+	}
+
+	// The token held nears its end: the next request goes under a renewed
+	// one, which needs the session reopened.
+	shift := int64(14*time.Minute + 30*time.Second)
+	offset.Store(shift)
+	f.issuer.offset.Store(shift)
+
+	if _, err := io.WriteString(input, `{"jsonrpc":"2.0","id":2,"method":"tools/list"}`+"\n"); err != nil {
+		t.Fatal(err)
+	}
+
+	var served result
+
+	select {
+	case served = <-done:
+	case <-time.After(10 * time.Second):
+		t.Fatal("the server did not stop")
+	}
+
+	if err := input.Close(); err != nil {
+		t.Fatal(err)
+	}
+
+	if served.code != int(exit.Auth) || suite.initializes.Load() != 2 ||
+		!strings.Contains(served.stdout, `"id":2,"error"`) ||
+		!strings.Contains(served.stdout, "hepos Suite MCP is not part of hep's hepos sign-in") {
+		t.Fatalf("serve with its reopen denied = %d, %q, %q", served.code, served.stdout, served.stderr)
 	}
 }
