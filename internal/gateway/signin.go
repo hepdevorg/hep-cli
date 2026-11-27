@@ -77,6 +77,13 @@ type DeviceCode struct {
 
 // errSignedOut is a refresh token the issuer no longer accepts.
 func errSignedOut(profile Profile) error {
+	if profile.todoSession {
+		return exit.With(
+			exit.Auth,
+			signedOut{"the Todo sign-in ended or was revoked; run `" + profile.loginCommand() + "`"},
+		)
+	}
+
 	return exit.With(exit.Auth, signedOut{"hep's hepos sign-in for --env " + profile.Name +
 		" ended or was revoked; run `hep login --env " + profile.Name + "`"})
 }
@@ -95,6 +102,11 @@ func (signedOut) Is(target error) bool { return target == errSignedOutMarker }
 // answered invalid_target for it. Direct products are fixed when the person
 // approves the sign-in, so only a new sign-in can add one.
 func errNotGranted(profile Profile, audience Audience) error {
+	if profile.todoSession {
+		return exit.With(exit.Auth, notGranted{"the approved workspace does not grant Todo; " +
+			"turn on Todo in the workspace and run `" + profile.loginCommand() + "`"})
+	}
+
 	return exit.With(exit.Auth, notGranted{audience.Name + " is not part of hep's hepos sign-in for --env " +
 		profile.Name + " (it was not turned on in the workspace you approved, or was turned off since); once " +
 		"it is turned on, run `hep login --env " + profile.Name + "`"})
@@ -206,6 +218,10 @@ func (s *Service) discover(ctx context.Context, profile Profile) (endpoints, err
 		return found, fmt.Errorf("read the issuer's configuration at %s: HTTP %d", profile.Issuer, status)
 	}
 
+	if profile.todoSession && found.Issuer != profile.Issuer {
+		return found, errors.New("the issuer's discovery document does not match the configured Todo issuer")
+	}
+
 	for _, endpoint := range []string{found.Token, found.DeviceAuthorization, found.Revocation} {
 		if !sameOrigin(issuer, endpoint) {
 			return found, errors.New("the issuer " + profile.Issuer +
@@ -270,17 +286,21 @@ type redemption struct {
 	tokens   tokenResponse
 }
 
-// deviceSignIn runs the device grant as hep: show tells the person the code,
-// then it polls until they approve, refuse, or the code expires. The device
-// authorization names no resource (the approval decides the products); its
-// redemption tries hep's audiences in registry order (pollDevice).
+// deviceSignIn runs the selected device grant. The aggregate client starts
+// without a resource (approval decides the products); Todo names its sole
+// resource when starting and redeeming the grant.
 func (s *Service) deviceSignIn(ctx context.Context, profile Profile, show func(DeviceCode)) (redemption, error) {
 	found, err := s.discover(ctx, profile)
 	if err != nil {
 		return redemption{}, err
 	}
 
-	form := url.Values{"client_id": {HepClient}, "scope": {signInScope}}
+	form := url.Values{"client_id": {profile.deviceClient()}, "scope": {signInScope}}
+	if profile.todoSession {
+		audience, _ := profile.Audience(AudienceTodo)
+		form.Set("resource", audience.Resource)
+	}
+
 	if name := s.deviceName(); name != "" {
 		form.Set("hep_device_name", name)
 	}
@@ -291,7 +311,7 @@ func (s *Service) deviceSignIn(ctx context.Context, profile Profile, show func(D
 	}
 
 	if status != http.StatusOK {
-		return redemption{}, issuerError("start the sign-in", status, oauthError(body))
+		return redemption{}, profile.issuerError("start the sign-in", status, oauthError(body))
 	}
 
 	var start deviceStart
@@ -308,7 +328,7 @@ func (s *Service) deviceSignIn(ctx context.Context, profile Profile, show func(D
 	issuer, _ := secureURL(profile.Issuer)
 
 	verification := start.VerificationURIComplete
-	if !sameOrigin(issuer, verification) {
+	if profile.todoSession || !sameOrigin(issuer, verification) {
 		verification = start.VerificationURI
 	}
 
@@ -342,7 +362,7 @@ func (s *Service) pollDevice(
 		interval = 5 * time.Second
 	}
 
-	audiences := profile.Audiences()
+	audiences := profile.sessionAudiences()
 	next := 0
 
 	var refused []string
@@ -363,7 +383,7 @@ func (s *Service) pollDevice(
 		audience := audiences[next]
 
 		body, status, err := s.postForm(ctx, found.Token, url.Values{
-			"grant_type": {deviceGrant}, "device_code": {start.DeviceCode}, "client_id": {HepClient},
+			"grant_type": {deviceGrant}, "device_code": {start.DeviceCode}, "client_id": {profile.deviceClient()},
 			"resource": {audience.Resource},
 		})
 		if err != nil {
@@ -372,7 +392,7 @@ func (s *Service) pollDevice(
 
 		var tokens tokenResponse
 		if sonic.Unmarshal(body, &tokens) != nil {
-			return redemption{}, issuerError("finish the sign-in", status, "")
+			return redemption{}, profile.issuerError("finish the sign-in", status, "")
 		}
 
 		switch {
@@ -383,6 +403,10 @@ func (s *Service) pollDevice(
 
 			return redemption{tokens: tokens, audience: audience, refused: refused}, nil
 		case tokens.Error == "invalid_target":
+			if profile.todoSession {
+				return redemption{}, errNotGranted(profile, audience)
+			}
+
 			refused = append(refused, audience.ID)
 
 			if next++; next == len(audiences) {
@@ -400,7 +424,7 @@ func (s *Service) pollDevice(
 			return redemption{}, exit.New(exit.Auth, "the sign-in code expired before it was approved; "+
 				"run the command again")
 		default:
-			return redemption{}, issuerError("finish the sign-in", status, tokens.Error)
+			return redemption{}, profile.issuerError("finish the sign-in", status, tokens.Error)
 		}
 	}
 }
@@ -442,7 +466,7 @@ func (s *Service) refresh(
 	case status == http.StatusOK:
 		return tokenResponse{}, errors.New("refresh the sign-in: the issuer's tokens are incomplete")
 	default:
-		return tokenResponse{}, issuerError("refresh the sign-in", status, tokens.Error)
+		return tokenResponse{}, profile.issuerError("refresh the sign-in", status, tokens.Error)
 	}
 }
 
@@ -462,10 +486,30 @@ func (s *Service) revoke(ctx context.Context, profile Profile, client, refreshTo
 	}
 
 	if status != http.StatusOK {
-		return issuerError("sign out at the issuer", status, oauthError(body))
+		return profile.issuerError("sign out at the issuer", status, oauthError(body))
 	}
 
 	return nil
+}
+
+func (p Profile) issuerError(action string, status int, code string) error {
+	if !p.todoSession {
+		return issuerError(action, status, code)
+	}
+
+	// An unexpected response may echo a credential even in its OAuth error code.
+	err := issuerError(action, status, "")
+
+	switch code {
+	case "invalid_client", "unauthorized_client", "access_denied", "invalid_target":
+		return exit.With(exit.Auth, err)
+	default:
+		if status == http.StatusUnauthorized || status == http.StatusForbidden {
+			return exit.With(exit.Auth, err)
+		}
+
+		return err
+	}
 }
 
 func (t *tokenResponse) valid() bool {

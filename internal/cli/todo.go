@@ -1,0 +1,287 @@
+package cli
+
+import (
+	"context"
+	"errors"
+	"fmt"
+	"net/http"
+	"time"
+
+	"github.com/spf13/cobra"
+	"github.com/spf13/pflag"
+
+	"github.com/hepdevorg/hept/client"
+
+	"github.com/hepdevorg/hep-cli/internal/exit"
+)
+
+func todoCommand(env *Env) *cobra.Command {
+	var envName string
+
+	group := &cobra.Command{
+		Use:   "todo",
+		Short: "Work the hepos Todo queue",
+		Args: func(_ *cobra.Command, args []string) error {
+			if len(args) != 0 {
+				return exit.New(exit.Usage, "unknown Todo command; run `hep todo --help`")
+			}
+
+			return nil
+		},
+		RunE: func(cmd *cobra.Command, _ []string) error { return cmd.Help() },
+	}
+	group.PersistentFlags().StringVar(&envName, "env", "prod", "hepos environment (prod or qa)")
+
+	commands := todoCommands{env: env, envName: &envName}
+	group.AddCommand(
+		commands.ready(), commands.claim(), commands.heartbeat(), commands.done(), commands.release(),
+		commands.show(), commands.create(), commands.update(), commands.link(), commands.comment(),
+		commands.ask(), commands.wait(), commands.search(),
+	)
+
+	return group
+}
+
+type todoCommands struct {
+	env     *Env
+	envName *string
+}
+
+// operation keeps argument validation, authentication, error mapping and output in one place.
+func (t todoCommands) operation(
+	use, short string, minArgs, maxArgs int,
+	call func(context.Context, *client.Client, []string) (any, error),
+) *cobra.Command {
+	return &cobra.Command{
+		Use:   use,
+		Short: short,
+		Args: func(_ *cobra.Command, args []string) error {
+			if len(args) < minArgs || len(args) > maxArgs {
+				return exit.New(exit.Usage, "usage: hep todo "+use)
+			}
+
+			return nil
+		},
+		RunE: func(cmd *cobra.Command, args []string) error {
+			c, err := todoClient(t.env, cmd, *t.envName)
+			if err != nil {
+				return err
+			}
+
+			out, err := call(cmd.Context(), c, args)
+			if err != nil {
+				return todoError(err)
+			}
+
+			return printTodo(cmd, out)
+		},
+	}
+}
+
+func todoFilterFlags(flags *pflag.FlagSet, filter *client.Filter) {
+	flags.StringVar(&filter.Project, "project", "", "Limit work to this project's subtree")
+	flags.StringSliceVar(&filter.Labels, "labels", nil, "Required labels (comma-separated or repeated)")
+	flags.StringSliceVar(&filter.Skills, "skills", nil, "Your available skills (comma-separated or repeated)")
+	flags.StringVar(&filter.Assignee, "assignee", "", "Assignee (any, user:ID or key:ID)")
+}
+
+func (t todoCommands) ready() *cobra.Command {
+	var (
+		filter       client.Filter
+		after, limit int
+	)
+
+	cmd := t.operation("ready", "List ready work", 0, 0,
+		func(ctx context.Context, c *client.Client, _ []string) (any, error) {
+			return c.Ready(ctx, filter, after, limit)
+		})
+	todoFilterFlags(cmd.Flags(), &filter)
+	cmd.Flags().IntVar(&after, "after", 0, "Offset for the next page")
+	cmd.Flags().IntVar(&limit, "limit", 0, "Page size (server default when omitted, at most 50)")
+	cmd.PreRunE = func(_ *cobra.Command, _ []string) error {
+		if after < 0 || limit < 0 || limit > 50 {
+			return exit.New(exit.Usage, "--after must be nonnegative and --limit must be between 0 and 50")
+		}
+
+		return nil
+	}
+
+	return cmd
+}
+
+func (t todoCommands) claim() *cobra.Command {
+	var (
+		filter  client.Filter
+		options client.ClaimOptions
+		next    bool
+	)
+
+	cmd := t.operation("claim [ID | --next]", "Claim a ready task by ID or take the next one", 0, 1,
+		func(ctx context.Context, c *client.Client, args []string) (any, error) {
+			if len(args) == 0 {
+				return c.ClaimNext(ctx, filter, options)
+			}
+
+			return c.Claim(ctx, args[0], options)
+		})
+	todoFilterFlags(cmd.Flags(), &filter)
+	cmd.Flags().BoolVar(&next, "next", false, "Claim the next matching task (default without ID)")
+	cmd.Flags().BoolVar(&options.Full, "full", false, "Return the full item with the lease")
+	cmd.Flags().
+		IntVar(&options.LeaseSeconds, "lease-seconds", 0, "Lease length in seconds (server default when omitted)")
+	cmd.PreRunE = func(cmd *cobra.Command, args []string) error {
+		if len(args) != 0 && (next || todoHasFilter(cmd.Flags())) {
+			return exit.New(exit.Usage, "claim by ID cannot be combined with --next or queue filters")
+		}
+
+		return todoLeaseValid(0, options.LeaseSeconds, false)
+	}
+
+	return cmd
+}
+
+func todoHasFilter(flags *pflag.FlagSet) bool {
+	return flags.Changed("project") || flags.Changed("labels") || flags.Changed("skills") || flags.Changed("assignee")
+}
+
+func todoLeaseValid(lease int64, seconds int, required bool) error {
+	if required && lease < 1 {
+		return exit.New(exit.Usage, "--lease must be the positive fencing token from claim")
+	}
+
+	if seconds < 0 {
+		return exit.New(exit.Usage, "--lease-seconds must be nonnegative")
+	}
+
+	return nil
+}
+
+func (t todoCommands) heartbeat() *cobra.Command {
+	var (
+		lease   int64
+		seconds int
+	)
+
+	cmd := t.operation("heartbeat ID", "Extend a claim's lease", 1, 1,
+		func(ctx context.Context, c *client.Client, args []string) (any, error) {
+			expires, err := c.Heartbeat(ctx, args[0], lease, seconds)
+
+			return todoHeartbeat{ExpiresAt: expires}, err
+		})
+	cmd.Flags().Int64Var(&lease, "lease", 0, "Fencing token from claim (required)")
+	cmd.Flags().IntVar(&seconds, "lease-seconds", 0, "Lease length in seconds (server default when omitted)")
+	cmd.PreRunE = func(_ *cobra.Command, _ []string) error {
+		return todoLeaseValid(lease, seconds, true)
+	}
+
+	return cmd
+}
+
+func (t todoCommands) done() *cobra.Command {
+	var (
+		complete client.Complete
+		filter   client.Filter
+		next     bool
+		file     string
+	)
+
+	cmd := t.operation("done ID", "Complete a claim and optionally file discovered work and claim again", 1, 1,
+		func(ctx context.Context, c *client.Client, args []string) (any, error) {
+			return c.Complete(ctx, args[0], complete)
+		})
+	flags := cmd.Flags()
+	flags.Int64Var(&complete.Lease, "lease", 0, "Fencing token from claim (required)")
+	flags.StringVar(&complete.Outcome, "outcome", "", "Completion outcome (done or canceled; default done)")
+	flags.StringVar(&complete.Note, "note", "", "Completion note")
+	flags.StringVar(&file, "discovered", "", "JSON array of new items (file or - for stdin)")
+	flags.BoolVar(&next, "next", false, "Claim the next matching task in the same operation")
+	todoFilterFlags(flags, &filter)
+
+	cmd.PreRunE = func(cmd *cobra.Command, _ []string) error {
+		if err := todoLeaseValid(complete.Lease, 0, true); err != nil {
+			return err
+		}
+
+		if !next && todoHasFilter(cmd.Flags()) {
+			return exit.New(exit.Usage, "queue filters on done require --next")
+		}
+
+		if next {
+			complete.ClaimNext = &filter
+		}
+
+		if cmd.Flags().Changed("discovered") {
+			return readTodoJSON(cmd, file, &complete.Discovered)
+		}
+
+		return nil
+	}
+
+	return cmd
+}
+
+func (t todoCommands) release() *cobra.Command {
+	var (
+		lease  int64
+		reason string
+	)
+
+	cmd := t.operation("release ID", "Give a claimed task back to the queue", 1, 1,
+		func(ctx context.Context, c *client.Client, args []string) (any, error) {
+			return todoReleased{ID: args[0]}, c.Release(ctx, args[0], lease, reason)
+		})
+	cmd.Flags().Int64Var(&lease, "lease", 0, "Fencing token from claim (required)")
+	cmd.Flags().StringVar(&reason, "reason", "", "Reason for giving back the claim")
+	cmd.PreRunE = func(_ *cobra.Command, _ []string) error {
+		return todoLeaseValid(lease, 0, true)
+	}
+
+	return cmd
+}
+
+func todoError(err error) error {
+	var problem *client.Error
+
+	if !errors.As(err, &problem) {
+		if errors.Is(err, context.Canceled) {
+			return context.Canceled
+		}
+
+		return exit.New(exit.Failure, "Todo request failed")
+	}
+
+	// Never echo server detail or an unknown code: either could contain a credential or item text.
+	var code exit.Code
+
+	switch problem.Status {
+	case http.StatusBadRequest, http.StatusRequestEntityTooLarge, http.StatusUnprocessableEntity:
+		code = exit.Usage
+	case http.StatusUnauthorized, http.StatusForbidden:
+		code = exit.Auth
+	case http.StatusNotFound:
+		code = exit.NotFound
+	case http.StatusConflict, http.StatusPreconditionFailed:
+		code = exit.Conflict
+	default:
+		code = exit.Failure
+	}
+
+	switch problem.Code {
+	case "product_inactive", "projection_pending":
+		return exit.New(exit.Blocked, "Todo: "+problem.Code)
+	case "authentication_required", "access_denied", "read_only", "not_found", "invalid", "cycle",
+		"graph_too_large", "lease_lost", "not_ready", "revision_conflict", "stale_decision", "stale_answer",
+		"product_not_allowed", "suite_token_refused", "foreign_product", "rate_limited", "too_large":
+		return exit.New(code, "Todo: "+problem.Code)
+	default:
+		return exit.New(code, fmt.Sprintf("Todo request failed (HTTP %d)", problem.Status))
+	}
+}
+
+type todoHeartbeat struct {
+	ExpiresAt time.Time `json:"expires_at"`
+}
+
+type todoReleased struct {
+	ID string `json:"id"`
+}

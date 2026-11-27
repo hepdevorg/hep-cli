@@ -52,6 +52,7 @@ type loginReport struct {
 func loginCommand(env *Env) *cobra.Command {
 	var (
 		envName   string
+		product   string
 		allowFile bool
 	)
 
@@ -64,6 +65,14 @@ func loginCommand(env *Env) *cobra.Command {
 			"for Claude Code and Codex before 0.166 (`hep gateway token`) and hepos MCP Gateway installed with " +
 			"--auth login (`hep mcp serve`). Signing in again replaces the earlier sign-in and signs it out.",
 		RunE: func(cmd *cobra.Command, _ []string) error {
+			if cmd.Flags().Changed("product") {
+				if product != gateway.AudienceTodo {
+					return exit.New(exit.Usage, "unknown --product; choose todo")
+				}
+
+				return todoLogin(env, cmd, envName, allowFile)
+			}
+
 			run, err := newGatewayRun(env, cmd, envName)
 			if err != nil {
 				return err
@@ -79,6 +88,7 @@ func loginCommand(env *Env) *cobra.Command {
 	}
 
 	command.Flags().StringVar(&envName, "env", gateway.DefaultEnv, "hepos environment: qa or prod")
+	command.Flags().StringVar(&product, "product", "", "Sign in to a single product: todo")
 	command.Flags().BoolVar(&allowFile, "allow-file-storage", false,
 		"Without an OS credential store, keep the sign-in in a private mode-0600 file")
 
@@ -237,7 +247,7 @@ type logoutCommandReport struct {
 }
 
 func logoutCommand(env *Env) *cobra.Command {
-	var envName string
+	var envName, product string
 
 	command := &cobra.Command{
 		Use:   "logout",
@@ -246,6 +256,14 @@ func logoutCommand(env *Env) *cobra.Command {
 			"that run on it ask for a sign-in until you run `hep login` again. When the issuer does not confirm, " +
 			"hep keeps the sign-in so a later logout can revoke it.",
 		RunE: func(cmd *cobra.Command, _ []string) error {
+			if cmd.Flags().Changed("product") {
+				if product != gateway.AudienceTodo {
+					return exit.New(exit.Usage, "unknown --product; choose todo")
+				}
+
+				return todoLogout(env, cmd, envName)
+			}
+
 			run, err := newGatewayRun(env, cmd, envName)
 			if err != nil {
 				return err
@@ -285,6 +303,7 @@ func logoutCommand(env *Env) *cobra.Command {
 	}
 
 	command.Flags().StringVar(&envName, "env", gateway.DefaultEnv, "hepos environment: qa or prod")
+	command.Flags().StringVar(&product, "product", "", "Sign out of a single product: todo")
 
 	return command
 }

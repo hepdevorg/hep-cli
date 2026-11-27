@@ -40,6 +40,10 @@ type Profile struct {
 	// RegistryConsole is the Registry's console origin, where its keys are
 	// made.
 	RegistryConsole string
+	// TodoAPI is the Todo API origin.
+	TodoAPI string
+	// todoSession selects Todo's separate, single-audience device grant.
+	todoSession bool
 }
 
 var profiles = map[string]Profile{
@@ -49,6 +53,7 @@ var profiles = map[string]Profile{
 		Display:         "hepos Gateway (QA)",
 		Gateway:         "https://gw.llm.qa.hep.dev",
 		Issuer:          "https://id.qa.hep.dev",
+		TodoAPI:         "https://api.todo.qa.hep.dev",
 		Console:         "https://app.llm.qa.hep.dev",
 		Hepm:            "https://gw.mcp.qa.hep.dev",
 		HepmConsole:     "https://app.mcp.qa.hep.dev",
@@ -63,6 +68,7 @@ var profiles = map[string]Profile{
 		Display:         "hepos Gateway",
 		Gateway:         "https://gw.llm.hep.dev",
 		Issuer:          "https://id.hep.dev",
+		TodoAPI:         "https://api.todo.hep.dev",
 		Console:         "https://app.llm.hep.dev",
 		Hepm:            "https://gw.mcp.hep.dev",
 		HepmConsole:     "https://app.mcp.hep.dev",
@@ -139,9 +145,49 @@ func (p Profile) Audiences() [audienceCount]Audience {
 	}
 }
 
+const (
+	todoClientID = "hept-cli"
+	// AudienceTodo identifies Todo's dedicated device sign-in audience.
+	AudienceTodo = "todo"
+)
+
+// ForTodo selects Todo's own device sign-in instead of hep's aggregate one.
+func (p Profile) ForTodo() Profile {
+	p.todoSession = true
+
+	return p
+}
+
+func (p Profile) deviceClient() string {
+	if p.todoSession {
+		return todoClientID
+	}
+
+	return HepClient
+}
+
+func (p Profile) sessionAudiences() []Audience {
+	if p.todoSession {
+		return []Audience{{ID: AudienceTodo, Name: "hepos Todo", Resource: "hept-api"}}
+	}
+
+	audiences := p.Audiences()
+
+	return audiences[:]
+}
+
+func (p Profile) loginCommand() string {
+	command := "hep login"
+	if p.todoSession {
+		command += " --product todo"
+	}
+
+	return command + " --env " + p.Name
+}
+
 // Audience is the audience id of hep's sign-in.
 func (p Profile) Audience(id string) (Audience, bool) {
-	for _, audience := range p.Audiences() {
+	for _, audience := range p.sessionAudiences() {
 		if audience.ID == id {
 			return audience, true
 		}
