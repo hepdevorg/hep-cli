@@ -585,11 +585,13 @@ needs to start (no `HEP_*` variable). As the review studio:
   200 ms, and refuses a page that navigated away from its URL before the screenshot.
 
 Before and after rendering, each preview's server must answer `GET /api/build-proof` with
-`{"commit": "<40 hex>"}` naming the repository's `HEAD` (hep's build-proof contract: the server
-says it was built from this commit; hep cannot verify the claim); otherwise exit 6. The covered
-paths (`--covered`: directories or files relative to the repository root; default `.`) must
-have no modified, staged or untracked files, submodules included (exit 6), and the manifest
-records `HEAD` and each path's git object. The gate compares covered paths by name, so name
+`{"commit": "<40 hex>"}`. The before preview names a commit available in the local repository;
+the after preview must name `HEAD`. The server asserts which commit it built; hep cannot
+independently verify that claim. Both proofs must stay unchanged during capture (exit 6).
+The covered paths (`--covered`: directories or files relative to the repository root; default `.`) must
+have no modified, staged or untracked files, submodules included (exit 6). The manifest records
+the before commit as `source.base`, the after commit as `source.commit`, and each covered path's
+git object at `HEAD`. The gate compares covered paths by name, so name
 each path of the repository's rule with `--covered` (the console shows the rule; the gate's
 `required`): `.` does not stand for them, and a capture that misses one makes `check` and
 `wait` exit 9. Reading the rule with a key would let hep default to it

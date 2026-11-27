@@ -17,7 +17,7 @@ The terms of the hep command. Code, flags and documents use these names.
 | **Install target** | Where one install goes: a harness, or for omp one profile (`omp:<profile>`); the manifest keeps one install per product, environment and target (`<product>/<env>/<target>`). |
 | **Status file** | `~/.config/hep/gateway/sessions/<harness>-<env>-<hash of the extension dir>.json`: what a harness extension last reported about its sign-in and `/v1/models` check, without tokens; `hep status` shows it as such. |
 | **Capture bundle** | A directory with `manifest.json` (a `hepa.manifest/v1` document) and its artifacts under `artifacts/sha256/<hex>`; `hep approvals capture` writes it and `hep approvals propose` submits it. |
-| **Build proof** | A preview server's answer to `GET /api/build-proof`, `{"commit": "<40 hex>"}`: the commit it was built from. `hep approvals capture` renders only previews whose build proof names `HEAD`. |
+| **Build proof** | A preview server's claim about which repository commit its build represents. |
 | **Revision** | The SHA-256 of a manifest's canonical form (RFC 8785); one submission of a proposal. Binding a policy (`--policy`) changes the manifest, so it makes a new revision. |
 | **Covered paths** | The repository paths a revision's approval is bound to, each with its git tree at the capture commit. |
 | **Stale capture** | An approved revision whose covered paths' tree entries at the local `HEAD` differ from those at the capture commit, or cannot be compared (capture commit not fetched); `hep approvals check` and `wait` exit 9 (`stale_capture`), as Approvals' GitHub check refuses the pull request. |
