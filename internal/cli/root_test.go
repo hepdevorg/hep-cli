@@ -145,13 +145,27 @@ func TestNoCommandEchoesArguments(t *testing.T) {
 	paths = append(paths, []string{"__complete"}, []string{"__completeNoDesc"}, []string{"--json", "__complete"})
 
 	for _, path := range paths {
-		stdout, stderr, code := run(t, append(append([]string{}, path...), sentinel)...)
+		args := append([]string{}, path...)
+		want := exit.Usage
+
+		if len(path) == 2 && path[0] == "todo" {
+			switch path[1] {
+			case "ask", "claim", "create", "search", "show", "update":
+				// Fill the allowed slot before adding the stray argument.
+				args = append(args, "TODO-1")
+			case "wait":
+				// Wait accepts more item IDs; missing credentials must fail closed.
+				want = exit.Blocked
+			}
+		}
+
+		stdout, stderr, code := run(t, append(args, sentinel)...)
 		if strings.Contains(stdout, "SENTINEL") || strings.Contains(stderr, "SENTINEL") {
 			t.Fatalf("%q echoed the argument: %q %q", path, stdout, stderr)
 		}
 
-		if len(path) > 0 && path[len(path)-1] != "help" && code != int(exit.Usage) {
-			t.Fatalf("%q with a stray argument = %d; want exit %d", path, code, exit.Usage)
+		if len(path) > 0 && path[len(path)-1] != "help" && code != int(want) {
+			t.Fatalf("%q with an extra argument = %d; want exit %d", path, code, want)
 		}
 	}
 }

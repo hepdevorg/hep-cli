@@ -42,6 +42,8 @@ type Env struct {
 	Gateway *GatewayHooks
 	// Approvals overrides hepos Approvals dependencies in tests; nil in hep.
 	Approvals *ApprovalsHooks
+	// Todo overrides hepos Todo dependencies in tests; nil in hep.
+	Todo *TodoHooks
 	// lines reads Stdin by line for every prompt of one run, so no prompt's
 	// buffer swallows the answers to the next.
 	lines *bufio.Reader
@@ -106,7 +108,8 @@ func New(env *Env) *cobra.Command {
 	root.SetHelpCommand(helpCommand())
 
 	root.AddCommand(versionCommand(), loginCommand(env), logoutCommand(env), installCommand(env),
-		uninstallCommand(env), statusCommand(env), gatewayCommand(env), mcpCommand(env), approvalsCommand(env))
+		uninstallCommand(env), statusCommand(env), gatewayCommand(env), mcpCommand(env), approvalsCommand(env),
+		todoCommand(env))
 	requireArgs(root)
 
 	return root
