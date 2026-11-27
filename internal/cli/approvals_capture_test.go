@@ -199,6 +199,64 @@ func TestApprovalsCaptureWritesABundleProposeSubmits(t *testing.T) {
 	}
 }
 
+func TestApprovalsCaptureBindsDistinctBeforeBuild(t *testing.T) {
+	t.Parallel()
+
+	f := newApprovalsFixture(t)
+	base := f.commit
+	f.change()
+	f.commit = f.git("rev-parse", "HEAD")
+	args, _ := f.captureArgs("--covered", "web")
+	before := &atomic.Pointer[string]{}
+	before.Store(&base)
+
+	for i, arg := range args {
+		if arg == "--before" {
+			args[i+1] = f.preview(before)
+
+			break
+		}
+	}
+
+	t.Run("records both commits", func(t *testing.T) {
+		out := filepath.Join(f.home, "two-commits")
+		if _, stderr, code := f.run(append(append([]string(nil), args...), "--out", out)...); code != 0 {
+			t.Fatalf("capture: exit %d, %s", code, stderr)
+		}
+
+		source := openCaptured(t, out).Manifest.Source
+		if source.Base != base || source.Commit != f.commit {
+			t.Errorf("source %+v; want before %s and after %s", source, base, f.commit)
+		}
+	})
+
+	t.Run("rejects a before build that changes during capture", func(t *testing.T) {
+		f.browser = &fakeBrowser{during: func() { before.Store(&f.commit) }}
+		out := filepath.Join(f.home, "changed-before")
+		_, stderr, code := f.run(append(append([]string(nil), args...), "--out", out)...)
+
+		if code != int(exit.Blocked) || !strings.Contains(stderr, "--before") {
+			t.Fatalf("capture: exit %d, %s; want refusal naming the before preview", code, stderr)
+		}
+
+		if _, err := os.Stat(out); !errors.Is(err, os.ErrNotExist) {
+			t.Errorf("a refused capture left a bundle: %v", err)
+		}
+	})
+
+	t.Run("rejects a before build absent from the source repository", func(t *testing.T) {
+		f.browser = &fakeBrowser{}
+		unknown := strings.Repeat("a", 40)
+		before.Store(&unknown)
+
+		_, stderr, code := f.run(args...)
+		if code != int(exit.Blocked) || !strings.Contains(stderr, "--before") ||
+			!strings.Contains(stderr, "not in this repository") || f.browser.shots.Load() != 0 {
+			t.Fatalf("capture: exit %d, %s; want an unknown before commit refused before rendering", code, stderr)
+		}
+	})
+}
+
 func TestApprovalsCaptureCoversTheRepositoryByDefault(t *testing.T) {
 	t.Parallel()
 
@@ -355,7 +413,8 @@ func TestApprovalsCaptureRefuses(t *testing.T) {
 			},
 		},
 		{
-			name: "a rebuilt preview during the capture", code: exit.Blocked, want: "not HEAD", shoots: true,
+			name: "a rebuilt preview during the capture", code: exit.Blocked, want: "not the recorded before commit",
+			shoots: true,
 			setup: func(f *approvalsFixture, commit *atomic.Pointer[string]) []string {
 				f.browser = &fakeBrowser{during: func() {
 					other := strings.Repeat("b", 40)

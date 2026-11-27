@@ -58,10 +58,11 @@ func approvalsCaptureCommand(env *Env, envName *string) *cobra.Command {
 			"your installed Chrome or Chromium (" + chromeVariable + " names another; Chrome " +
 			strconv.Itoa(capture.MinChromeMajor) + " or later) and write a bundle that `hep approvals propose` " +
 			"submits. Both previews must be loopback URLs whose server answers GET " + capture.BuildProofPath +
-			` with {"commit": "<HEAD>"}; pages may load nothing but loopback URLs, without redirects. The covered ` +
+			` with {"commit": "<40 hex>"}. The before preview names a commit in the local repository; ` +
+			"the after preview must name HEAD. Pages may load nothing but loopback URLs, without redirects. The covered " +
 			"paths (--covered, repository-relative directories or files; name each path of the repository's rule; " +
 			"default the whole repository) must have no " +
-			"uncommitted changes; the manifest records HEAD and each one's tree. Nothing is uploaded; the key " +
+			"uncommitted changes; the manifest records both commits and the covered trees at HEAD. Nothing is uploaded; the key " +
 			"only names the workspace.",
 		Args: func(cmd *cobra.Command, args []string) error {
 			if len(args) > 0 {
@@ -179,8 +180,17 @@ func runCapture(env *Env, cmd *cobra.Command, envName string, flags captureFlags
 		return apiError(err)
 	}
 
-	if err = run.checkProofs(ctx, urls, head); err != nil {
+	base, err := run.checkProofs(ctx, urls, "", head)
+	if err != nil {
 		return err
+	}
+
+	proof, err := git(ctx, "rev-parse", "--verify", "--quiet", base+"^{commit}")
+	if err != nil || strings.TrimSpace(string(proof)) != base {
+		return exit.New(
+			exit.Blocked,
+			"the --before preview's commit "+base+" is not in this repository; fetch it first",
+		)
 	}
 
 	out, err := run.bundleDir(flags)
@@ -205,7 +215,7 @@ func runCapture(env *Env, cmd *cobra.Command, envName string, flags captureFlags
 	m := &manifest.Manifest{
 		Schema: manifest.Schema, WorkspaceID: workspace, ProposalID: flags.id, Type: manifest.TypeVisual,
 		Title: flags.title, Summary: flags.summary, Rationale: flags.rationale,
-		Source: manifest.Source{Repository: repository, Commit: head, Covered: covered},
+		Source: manifest.Source{Repository: repository, Base: base, Commit: head, Covered: covered},
 	}
 
 	if m.CaptureEnv.Browser, m.Captures, err = run.render(ctx, writer, urls); err != nil {
@@ -234,9 +244,9 @@ func runCapture(env *Env, cmd *cobra.Command, envName string, flags captureFlags
 		return bundleError(err)
 	}
 
-	// What was rendered must still be what HEAD holds, served by its build,
-	// up to the moment the bundle is published.
-	err = run.unchanged(ctx, git, head, flags.covered, urls,
+	// Both builds must still serve their recorded commits, and the candidate
+	// must still match HEAD, up to the moment the bundle is published.
+	err = run.unchanged(ctx, git, base, head, flags.covered, urls,
 		[]string{inside(top, writer.Stage()), inside(top, writer.Dir())})
 	if err != nil {
 		return err
@@ -293,8 +303,9 @@ func inside(top, dir string) string {
 	return filepath.ToSlash(rel) + "/"
 }
 
-// checkProofs refuses previews that do not serve HEAD's build.
-func (r *approvalsRun) checkProofs(ctx context.Context, urls [2]*url.URL, head string) error {
+// checkProofs pins the before preview on the first read and checks both
+// previews against their respective commits on the final read.
+func (r *approvalsRun) checkProofs(ctx context.Context, urls [2]*url.URL, base, head string) (string, error) {
 	client := http.DefaultClient
 	if r.env.Approvals != nil && r.env.Approvals.Preview != nil {
 		client = r.env.Approvals.Preview
@@ -303,16 +314,23 @@ func (r *approvalsRun) checkProofs(ctx context.Context, urls [2]*url.URL, head s
 	for i, u := range urls {
 		commit, err := capture.BuildProof(ctx, client, u)
 		if err != nil {
-			return captureError(err)
+			return "", captureError(err)
 		}
 
-		if commit != head {
-			return exit.New(exit.Blocked, fmt.Sprintf("the %s preview serves commit %s, not HEAD %s: rebuild and "+
-				"restart it from HEAD", [2]string{"--before", "--after"}[i], commit, head))
+		if i == 0 {
+			if base != "" && commit != base {
+				return "", exit.New(exit.Blocked, fmt.Sprintf(
+					"the --before preview now serves commit %s, not the recorded before commit %s", commit, base))
+			}
+
+			base = commit
+		} else if commit != head {
+			return "", exit.New(exit.Blocked, fmt.Sprintf(
+				"the --after preview serves commit %s, not HEAD %s: rebuild and restart it from HEAD", commit, head))
 		}
 	}
 
-	return nil
+	return base, nil
 }
 
 // render takes the eight captures and stores them in the bundle.
@@ -380,11 +398,11 @@ func (r *approvalsRun) browser(ctx context.Context) (capture.Browser, error) {
 // unchanged refuses a capture during which HEAD, the covered paths or a
 // preview's build changed.
 func (r *approvalsRun) unchanged(
-	ctx context.Context, git approvals.Git, head string, covered []string, urls [2]*url.URL, owned []string,
+	ctx context.Context, git approvals.Git, base, head string, covered []string, urls [2]*url.URL, owned []string,
 ) error {
 	// The proofs first: the repository checks are the last thing before the
 	// bundle is published, so nothing that changes meanwhile goes unseen.
-	if err := r.checkProofs(ctx, urls, head); err != nil {
+	if _, err := r.checkProofs(ctx, urls, base, head); err != nil {
 		return err
 	}
 
