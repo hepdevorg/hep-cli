@@ -171,7 +171,7 @@ func TestTodoProductAuthLifecycle(t *testing.T) {
 		return ctx.Err()
 	}
 
-	code, output := runTodoAuthCLI(env, "login", "--product", "todo", "--env", "qa", "--json")
+	code, output := runTodoAuthCLI(env, "login", "--product", "todo", "--json")
 	if code != int(exit.OK) || !strings.Contains(output, `"signed_in":true`) ||
 		!strings.Contains(output, "TODO-4321") {
 		t.Fatalf("Todo login failed (exit %d)", code)
@@ -192,7 +192,7 @@ func TestTodoProductAuthLifecycle(t *testing.T) {
 		t.Fatalf("QA sign-in was not isolated from production (exit %d, calls %d)", code, calls)
 	}
 
-	if code, _ = runTodoAuthCLI(env, "todo", "ready", "--env", "qa"); code != int(exit.OK) || refreshes != 0 {
+	if code, _ = runTodoAuthCLI(env, "todo", "ready"); code != int(exit.OK) || refreshes != 0 {
 		t.Fatalf("Todo did not use its cached token (exit %d, refreshes %d)", code, refreshes)
 	}
 
@@ -202,7 +202,7 @@ func TestTodoProductAuthLifecycle(t *testing.T) {
 		t.Fatalf("Todo did not refresh its expired token (exit %d, refreshes %d)", code, refreshes)
 	}
 
-	code, output = runTodoAuthCLI(env, "logout", "--product", "todo", "--env", "qa")
+	code, output = runTodoAuthCLI(env, "logout", "--product", "todo")
 	if code == int(exit.OK) || strings.Contains(output, todoRotated) {
 		t.Fatal("unconfirmed logout succeeded or disclosed a credential")
 	}

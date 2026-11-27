@@ -13,6 +13,7 @@ import (
 	"github.com/hepdevorg/hept/client"
 
 	"github.com/hepdevorg/hep-cli/internal/exit"
+	"github.com/hepdevorg/hep-cli/internal/gateway"
 )
 
 func todoCommand(env *Env) *cobra.Command {
@@ -30,7 +31,7 @@ func todoCommand(env *Env) *cobra.Command {
 		},
 		RunE: func(cmd *cobra.Command, _ []string) error { return cmd.Help() },
 	}
-	group.PersistentFlags().StringVar(&envName, "env", "prod", "hepos environment (prod or qa)")
+	group.PersistentFlags().StringVar(&envName, "env", gateway.DefaultEnv, "hepos environment (prod or qa)")
 
 	commands := todoCommands{env: env, envName: &envName}
 	group.AddCommand(
@@ -187,7 +188,9 @@ func (t todoCommands) done() *cobra.Command {
 
 	cmd := t.operation("done ID", "Complete a claim and optionally file discovered work and claim again", 1, 1,
 		func(ctx context.Context, c *client.Client, args []string) (any, error) {
-			return c.Complete(ctx, args[0], complete)
+			result, err := c.Complete(ctx, args[0], complete)
+
+			return todoCompletion{Completion: result, canceled: complete.Outcome == "canceled"}, err
 		})
 	flags := cmd.Flags()
 	flags.Int64Var(&complete.Lease, "lease", 0, "Fencing token from claim (required)")

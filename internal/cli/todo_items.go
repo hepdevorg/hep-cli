@@ -107,7 +107,11 @@ func (t todoCommands) update() *cobra.Command {
 		patch.Labels = todoFlagValue(flags, "labels", &labels)
 		patch.Skills = todoFlagValue(flags, "skills", &skills)
 		patch.Assignee = todoFlagValue(flags, "assignee", &assignee)
+
 		patch.Parent = todoFlagValue(flags, "parent", &parent)
+		if patch.Parent != nil && *patch.Parent == "" {
+			parent = "-"
+		}
 
 		if flags.Changed("defer-until") {
 			until, err := time.Parse(time.RFC3339, deferUntil)

@@ -77,8 +77,8 @@ Sign in with `hep login --product todo --env qa` (use `prod` for production), or
 provide the Todo API key in `HEP_TODO_API_KEY`. An explicitly supplied key takes
 precedence; don't put it on the command line. The Todo sign-in is separate from
 the default `hep login` sign-in. `hep logout --product todo --env qa` signs out
-of Todo in QA only. Use the same `--env` on every command in a workflow
-(`prod` is the default).
+of Todo in QA only. Use the same `--env` on every command in a workflow; this
+QA build defaults to `qa` for sign-in, Todo commands, and sign-out.
 
 ```sh
 hep todo ready --env qa --project TODO-10 --labels backend --json

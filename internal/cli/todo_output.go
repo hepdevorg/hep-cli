@@ -17,6 +17,11 @@ type todoNoClaim struct {
 	Decisions []client.Blocking `json:"decisions"`
 }
 
+type todoCompletion struct {
+	client.Completion
+	canceled bool
+}
+
 func printTodo(cmd *cobra.Command, result any) error {
 	// The SDK's Claimed is a discriminated Go result, not the CLI's wire shape.
 	if claim, ok := result.(client.Claimed); ok {
@@ -67,8 +72,12 @@ func printTodo(cmd *cobra.Command, result any) error {
 		fmt.Fprintf(&text, "Lease expires: %s\n", value.ExpiresAt.Format(time.RFC3339))
 	case todoReleased:
 		fmt.Fprintf(&text, "Released %s\n", todoText(value.ID))
-	case client.Completion:
-		text.WriteString("Completed.\n")
+	case todoCompletion:
+		if value.canceled {
+			text.WriteString("Canceled.\n")
+		} else {
+			text.WriteString("Completed.\n")
+		}
 
 		writeTodoIDs(&text, "Discovered", value.Discovered)
 

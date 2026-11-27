@@ -113,6 +113,10 @@ func TestTodoCommands(t *testing.T) {
 			response: `{"rev":8}`,
 		},
 		{
+			name: "detach parent", method: http.MethodPatch, target: "/v1/items/TODO-1",
+			args: []string{"update", "TODO-1", "--parent="}, body: `{"parent":"-"}`, response: `{"rev":9}`,
+		},
+		{
 			name: "unlink", method: http.MethodDelete, target: "/v1/links?from=TODO-1&to=TODO-2&type=blocks",
 			args: []string{"link", "TODO-1", "blocks", "TODO-2", "--remove"}, want: `"removed":true`,
 		},
@@ -182,6 +186,17 @@ func TestTodoCommands(t *testing.T) {
 				t.Fatalf("stdout = %q, want %q", stdout, test.response)
 			}
 		})
+	}
+}
+
+func TestTodoCanceledCompletionText(t *testing.T) {
+	t.Parallel()
+
+	stdout, stderr, code := runTodo(t, "", func(_ *http.Request) (*http.Response, error) {
+		return todoTestResponse(http.StatusOK, `{"discovered":["TODO-7"]}`), nil
+	}, "todo", "done", "TODO-1", "--lease", "12", "--outcome", "canceled")
+	if code != 0 || stderr != "" || stdout != "Canceled.\nDiscovered: TODO-7\n" {
+		t.Fatalf("exit=%d, stdout=%q, stderr=%q", code, stdout, stderr)
 	}
 }
 
