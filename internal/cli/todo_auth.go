@@ -60,6 +60,10 @@ func todoHTTP(env *Env, timeout time.Duration) *http.Client {
 }
 
 func todoSessionService(env *Env, cmd *cobra.Command) (*gateway.Service, error) {
+	if env.Keyring == nil {
+		return nil, credentials.ErrUnavailable
+	}
+
 	service, err := gateway.NewService(env.Source, env.Keyring, "", "")
 	if err != nil {
 		return nil, err
