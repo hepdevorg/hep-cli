@@ -10,6 +10,7 @@ import (
 	"net/http"
 	"net/url"
 	"strconv"
+	"strings"
 	"time"
 
 	"github.com/bytedance/sonic"
@@ -210,14 +211,14 @@ func (p *Problem) Error() string {
 // uploaded yet.
 const MissingArtifacts = "missing_artifacts"
 
-// Client calls one environment's api with a hep-v1- key of product hepa.
+// Client calls one environment's API with a key or a person's access token.
 type Client struct {
-	// HTTP must not follow redirects: the key goes to the api only.
+	// HTTP must not follow redirects: the credential goes to the API only.
 	HTTP *http.Client
 	// API is the api plane's origin.
 	API string
-	// Key is the bearer credential. It is a secret: never printed.
-	Key string
+	// Bearer returns the credential for the next request, without retrying any request.
+	Bearer func(context.Context) (string, error)
 }
 
 // Submit is PUT /v1/proposals/{id}/revisions/{revision}.
@@ -241,7 +242,7 @@ func (c *Client) PutBlob(ctx context.Context, sha256Hex, media string, size int6
 		nil)
 }
 
-// Workspace is GET /v1/workspace: the workspace the key belongs to.
+// Workspace is GET /v1/workspace: the workspace the credential belongs to.
 func (c *Client) Workspace(ctx context.Context) (string, error) {
 	var w struct {
 		ID string `json:"workspace_id"`
@@ -252,7 +253,7 @@ func (c *Client) Workspace(ctx context.Context) (string, error) {
 	}
 
 	if !manifest.IsUUID(w.ID) {
-		return "", errors.New("hepos Approvals named no workspace for this key")
+		return "", errors.New("hepos Approvals named no workspace for this credential")
 	}
 
 	return w.ID, nil
@@ -353,17 +354,22 @@ func (c *Client) call(
 		request.Body, request.GetBody = io.NopCloser(body), nil
 	}
 
-	request.Header.Set("Authorization", "Bearer "+c.Key)
+	bearer, err := c.Bearer(ctx)
+	if err != nil {
+		return err
+	}
+
+	request.Header.Set("Authorization", "Bearer "+bearer)
 	request.Header.Set("Accept", "application/json")
 
 	response, err := c.HTTP.Do(request)
 	if err != nil {
-		return fmt.Errorf("reach hepos Approvals at %s: %w", c.API, unwrapURL(err))
+		return fmt.Errorf("reach hepos Approvals at %s: %w", c.API, redactError(unwrapURL(err), bearer))
 	}
 
 	answer, readErr := io.ReadAll(io.LimitReader(response.Body, maxAnswer))
 	if err = errors.Join(readErr, response.Body.Close()); err != nil {
-		return fmt.Errorf("read hepos Approvals' answer: %w", err)
+		return fmt.Errorf("read hepos Approvals' answer: %w", redactError(err, bearer))
 	}
 
 	if response.StatusCode < 200 || response.StatusCode > 299 {
@@ -373,12 +379,19 @@ func (c *Client) call(
 		}
 
 		problem.Status = response.StatusCode
+		problem.Code = strings.ReplaceAll(problem.Code, bearer, "[redacted]")
+		problem.Detail = strings.ReplaceAll(problem.Detail, bearer, "[redacted]")
 
 		return problem
 	}
 
 	if out == nil {
 		return nil
+	}
+
+	// A reflected credential is not proposal data and must not reach output.
+	if bytes.Contains(answer, []byte(bearer)) {
+		return errors.New("hepos Approvals returned the request credential in its answer")
 	}
 
 	if err = sonic.Unmarshal(answer, out); err != nil {
@@ -393,6 +406,15 @@ func (c *Client) call(
 func unwrapURL(err error) error {
 	if u, ok := errors.AsType[*url.Error](err); ok {
 		return u.Err
+	}
+
+	return err
+}
+
+// redactError preserves the cause unless its text contains the credential.
+func redactError(err error, bearer string) error {
+	if text := err.Error(); strings.Contains(text, bearer) {
+		return errors.New(strings.ReplaceAll(text, bearer, "[redacted]"))
 	}
 
 	return err

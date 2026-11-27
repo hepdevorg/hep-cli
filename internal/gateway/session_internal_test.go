@@ -6,11 +6,13 @@ import (
 	"net/http"
 	"net/http/httptest"
 	"os"
+	"strings"
 	"sync/atomic"
 	"testing"
 	"time"
 
 	"github.com/hepdevorg/hep-cli/internal/credentials"
+	"github.com/hepdevorg/hep-cli/internal/exit"
 )
 
 // mapRing is an in-memory OS credential store for one test goroutine.
@@ -34,6 +36,95 @@ func (m mapRing) Delete(service, user string) error {
 	delete(m, service+"/"+user)
 
 	return nil
+}
+
+func TestApprovalsSessionIsolation(t *testing.T) {
+	t.Parallel()
+
+	service, _, aggregate := markedService(t)
+	approvals := aggregate.ForApprovals()
+	todo := aggregate.ForTodo()
+	audience, ok := approvals.Audience(AudienceApprovals)
+
+	if !ok || audience.Resource != "hepa-api" || approvals.deviceClient() != "hepa-cli" ||
+		len(approvals.sessionAudiences()) != 1 {
+		t.Fatal("the Approvals profile must request only hepa-api as hepa-cli")
+	}
+
+	for _, other := range []Profile{aggregate, todo} {
+		if _, ok = other.Audience(AudienceApprovals); ok {
+			t.Fatal("a non-Approvals sign-in serves Approvals")
+		}
+	}
+
+	if approvals.SessionName() != "session-approvals-qa" ||
+		approvals.TokenName(audience) != "session-approvals-qa-approvals" ||
+		approvals.RevokeName() != "session-approvals-qa-revoke" ||
+		todo.SessionName() != "session-todo-qa" || aggregate.SessionName() != "session-qa" ||
+		(Profile{Name: "prod"}).ForApprovals().SessionName() != "session-approvals-prod" {
+		t.Fatal("device credentials must stay isolated by product and environment")
+	}
+
+	session := &Session{
+		Version: sessionVersion, ID: "session-1", Issuer: approvals.Issuer,
+		ClientID: todo.deviceClient(), RefreshToken: "fixture-refresh-token",
+	}
+	if _, err := service.saveSession(approvals, session, false); err != nil {
+		t.Fatal(err)
+	}
+
+	if _, _, err := service.LoadSession(approvals); exit.CodeOf(err) != exit.Auth ||
+		!strings.Contains(err.Error(), "hep login --product approvals --env qa") {
+		t.Fatalf("wrong-client sign-in did not give Approvals login advice: %v", err)
+	}
+
+	session.ClientID = approvals.deviceClient()
+	if _, err := service.saveSession(approvals, session, false); err != nil {
+		t.Fatal(err)
+	}
+
+	token := AccessToken{
+		Version: sessionVersion, SignIn: session.ID, Token: "fixture-access-token",
+		ExpiresAt: service.Now().Add(2 * time.Minute),
+	}
+	if aggregate.tokenFresh(&token, service.Now()) {
+		t.Fatal("a short-lived token must not be fresh enough for the aggregate harness profile")
+	}
+
+	service.cacheToken(approvals, audience, &token, false)
+
+	minted, err := service.Mint(t.Context(), approvals, AudienceApprovals, "", "")
+	if err != nil || minted == nil || minted.Access.Token != token.Token {
+		t.Fatalf("did not reuse a short-lived Approvals token: %v", err)
+	}
+}
+
+func TestApprovalsStrictIssuer(t *testing.T) {
+	t.Parallel()
+
+	const echoed = "fixture_secret_that_looks_like_an_oauth_error"
+
+	issuer := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, _ *http.Request) {
+		_, err := w.Write([]byte(`{"issuer":"` + echoed + `"}`))
+		if err != nil {
+			t.Error(err)
+		}
+	}))
+	t.Cleanup(issuer.Close)
+
+	profile := (Profile{Name: "qa", Issuer: issuer.URL}).ForApprovals()
+	service := &Service{HTTP: issuer.Client()}
+
+	_, err := service.discover(t.Context(), profile)
+	if err == nil || !strings.Contains(err.Error(), "does not match the configured Approvals issuer") ||
+		strings.Contains(err.Error(), echoed) {
+		t.Fatal("discovery did not reject the wrong issuer without echoing the response")
+	}
+
+	err = profile.issuerError("refresh the sign-in", http.StatusForbidden, echoed)
+	if exit.CodeOf(err) != exit.Auth || strings.Contains(err.Error(), echoed) {
+		t.Fatal("the issuer error did not keep auth classification and redact the response")
+	}
 }
 
 // TestMintCancelledRefreshesNothing: Mint called with a context already

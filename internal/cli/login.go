@@ -4,8 +4,10 @@ import (
 	"context"
 	"errors"
 	"fmt"
+	"net/http"
 	"slices"
 	"strings"
+	"time"
 
 	"github.com/spf13/cobra"
 
@@ -58,19 +60,21 @@ func loginCommand(env *Env) *cobra.Command {
 
 	command := &cobra.Command{
 		Use:   "login",
-		Short: "Sign hep in to hepos once for every product (device code)",
+		Short: "Sign hep in to hepos or one product (device code)",
 		Long: "Runs the device sign-in: open the address shown, confirm the code and pick the workspace; the " +
 			"approval page lists the products the sign-in grants. hep keeps one sign-in in the OS credential " +
 			"store and mints short-lived access tokens from it for each product that runs on it: hepos Gateway " +
 			"for Claude Code and Codex before 0.166 (`hep gateway token`) and hepos MCP Gateway installed with " +
-			"--auth login (`hep mcp serve`). Signing in again replaces the earlier sign-in and signs it out.",
+			"--auth login (`hep mcp serve`). Use --product for a separate Todo or Approvals sign-in. Signing in " +
+			"again replaces the earlier sign-in and signs it out.",
 		RunE: func(cmd *cobra.Command, _ []string) error {
 			if cmd.Flags().Changed("product") {
-				if product != gateway.AudienceTodo {
-					return exit.New(exit.Usage, "unknown --product; choose todo")
+				auth, err := newProductAuth(env, cmd, envName, product)
+				if err != nil {
+					return err
 				}
 
-				return todoLogin(env, cmd, envName, allowFile)
+				return auth.login(cmd, allowFile)
 			}
 
 			run, err := newGatewayRun(env, cmd, envName)
@@ -88,7 +92,7 @@ func loginCommand(env *Env) *cobra.Command {
 	}
 
 	command.Flags().StringVar(&envName, "env", gateway.DefaultEnv, "hepos environment: qa or prod")
-	command.Flags().StringVar(&product, "product", "", "Sign in to a single product: todo")
+	command.Flags().StringVar(&product, "product", "", "Sign in to a single product: todo or approvals")
 	command.Flags().BoolVar(&allowFile, "allow-file-storage", false,
 		"Without an OS credential store, keep the sign-in in a private mode-0600 file")
 
@@ -251,17 +255,18 @@ func logoutCommand(env *Env) *cobra.Command {
 
 	command := &cobra.Command{
 		Use:   "logout",
-		Short: "Sign hep out of hepos and delete its stored sign-in",
+		Short: "Sign hep out of hepos or one product and delete its stored sign-in",
 		Long: "Revokes hep's sign-in at the issuer and deletes it with its cached access tokens. The products " +
 			"that run on it ask for a sign-in until you run `hep login` again. When the issuer does not confirm, " +
-			"hep keeps the sign-in so a later logout can revoke it.",
+			"hep keeps the sign-in so a later logout can revoke it. Use --product to sign out of Todo or Approvals only.",
 		RunE: func(cmd *cobra.Command, _ []string) error {
 			if cmd.Flags().Changed("product") {
-				if product != gateway.AudienceTodo {
-					return exit.New(exit.Usage, "unknown --product; choose todo")
+				auth, err := newProductAuth(env, cmd, envName, product)
+				if err != nil {
+					return err
 				}
 
-				return todoLogout(env, cmd, envName)
+				return auth.logout(cmd)
 			}
 
 			run, err := newGatewayRun(env, cmd, envName)
@@ -303,7 +308,134 @@ func logoutCommand(env *Env) *cobra.Command {
 	}
 
 	command.Flags().StringVar(&envName, "env", gateway.DefaultEnv, "hepos environment: qa or prod")
-	command.Flags().StringVar(&product, "product", "", "Sign out of a single product: todo")
+	command.Flags().StringVar(&product, "product", "", "Sign out of a single product: todo or approvals")
 
 	return command
+}
+
+// productAuth is one environment's separate Todo or Approvals sign-in.
+type productAuth struct {
+	profile gateway.Profile
+	service *gateway.Service
+	id      string
+	name    string
+}
+
+func newProductAuth(env *Env, cmd *cobra.Command, envName, product string) (productAuth, error) {
+	var (
+		lookup     func(*Env, string) (gateway.Profile, error)
+		newService func(*Env, *cobra.Command) (*gateway.Service, error)
+		name       string
+	)
+
+	switch product {
+	case gateway.AudienceTodo:
+		lookup, newService, name = todoProfile, todoSessionService, "Todo"
+	case gateway.AudienceApprovals:
+		lookup, newService, name = approvalsProfile, approvalsSessionService, "Approvals"
+	default:
+		return productAuth{}, exit.New(exit.Usage, "unknown --product; choose todo or approvals")
+	}
+
+	profile, err := lookup(env, envName)
+	if err != nil {
+		return productAuth{}, err
+	}
+
+	service, err := newService(env, cmd)
+	if err != nil {
+		return productAuth{}, err
+	}
+
+	return productAuth{profile: profile, service: service, id: product, name: name}, nil
+}
+
+func productSessionService(
+	env *Env, cmd *cobra.Command, httpClient *http.Client, now func() time.Time,
+	sleep func(context.Context, time.Duration) error,
+) (*gateway.Service, error) {
+	if env.Keyring == nil {
+		return nil, credentials.ErrUnavailable
+	}
+
+	service, err := gateway.NewService(env.Source, env.Keyring, "", "")
+	if err != nil {
+		return nil, err
+	}
+
+	if httpClient != nil {
+		client := *httpClient
+		// Match the default issuer client's redirect behavior without
+		// exposing an untrusted Location in a transport error.
+		client.CheckRedirect = service.HTTP.CheckRedirect
+		service.HTTP = &client
+	}
+
+	service.Warn = env.warnOnce(cmd.ErrOrStderr())
+
+	if now != nil {
+		service.Now = now
+	}
+
+	if sleep != nil {
+		service.Sleep = sleep
+	}
+
+	return service, nil
+}
+
+func (a productAuth) login(cmd *cobra.Command, allowFile bool) error {
+	signedIn, err := a.service.SignIn(cmd.Context(), a.profile, allowFile, func(code gateway.DeviceCode) {
+		fmt.Fprintf(cmd.ErrOrStderr(), "To sign hep in to %s (%s), open\n  %s\nand confirm the code %s. Waiting…\n",
+			a.name, a.profile.Name, code.URL, code.UserCode)
+	})
+	if err != nil {
+		return err
+	}
+
+	if signedIn.Location == credentials.InFile {
+		fmt.Fprintf(cmd.ErrOrStderr(), "hep: the %s sign-in is in a private mode-0600 file (no OS credential store).\n",
+			a.name)
+	}
+
+	if signedIn.RevokeErr != nil {
+		fmt.Fprintf(cmd.ErrOrStderr(), "hep: the issuer did not confirm signing out the earlier %s sign-in; "+
+			"hep keeps it and tries again at the next %s login or logout.\n", a.name, a.name)
+	}
+
+	if jsonOutput(cmd) {
+		return printJSON(cmd, struct {
+			Env      string               `json:"env"`
+			Product  string               `json:"product"`
+			Storage  credentials.Location `json:"storage"`
+			SignedIn bool                 `json:"signed_in"`
+		}{Env: a.profile.Name, Product: a.id, Storage: signedIn.Location, SignedIn: true})
+	}
+
+	fmt.Fprintf(cmd.OutOrStdout(), "Signed hep in to %s (%s).\n", a.name, a.profile.Name)
+
+	return nil
+}
+
+func (a productAuth) logout(cmd *cobra.Command) error {
+	signedOut, err := a.service.SignOut(cmd.Context(), a.profile)
+	if err != nil {
+		return err
+	}
+
+	if jsonOutput(cmd) {
+		return printJSON(cmd, struct {
+			Env       string `json:"env"`
+			Product   string `json:"product"`
+			SignedOut bool   `json:"signed_out"`
+		}{Env: a.profile.Name, Product: a.id, SignedOut: signedOut})
+	}
+
+	if signedOut {
+		fmt.Fprintf(cmd.OutOrStdout(), "Signed hep out of %s (%s).\n", a.name, a.profile.Name)
+	} else {
+		fmt.Fprintf(cmd.OutOrStdout(), "hep was not signed in to %s (%s).\n", a.name, a.profile.Name)
+	}
+
+	return nil
 }

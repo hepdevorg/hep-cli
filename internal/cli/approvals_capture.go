@@ -62,8 +62,8 @@ func approvalsCaptureCommand(env *Env, envName *string) *cobra.Command {
 			"the after preview must name HEAD. Pages may load nothing but loopback URLs, without redirects. The covered " +
 			"paths (--covered, repository-relative directories or files; name each path of the repository's rule; " +
 			"default the whole repository) must have no " +
-			"uncommitted changes; the manifest records both commits and the covered trees at HEAD. Nothing is uploaded; the key " +
-			"only names the workspace.",
+			"uncommitted changes; the manifest records both commits and the covered trees at HEAD. Nothing is uploaded; " +
+			"hep reads the workspace of your Approvals credential.",
 		Args: func(cmd *cobra.Command, args []string) error {
 			if len(args) > 0 {
 				return exit.New(exit.Usage, fmt.Sprintf("%s takes no arguments (got %d)", cmd.CommandPath(), len(args)))

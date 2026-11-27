@@ -42,8 +42,8 @@ type Profile struct {
 	RegistryConsole string
 	// TodoAPI is the Todo API origin.
 	TodoAPI string
-	// todoSession selects Todo's separate, single-audience device grant.
-	todoSession bool
+	// product selects a separate, single-audience device grant when set.
+	product *deviceProduct
 }
 
 var profiles = map[string]Profile{
@@ -146,29 +146,60 @@ func (p Profile) Audiences() [audienceCount]Audience {
 }
 
 const (
-	todoClientID = "hept-cli"
+	// AudienceApprovals identifies Approvals' dedicated device sign-in audience.
+	AudienceApprovals = "approvals"
 	// AudienceTodo identifies Todo's dedicated device sign-in audience.
 	AudienceTodo = "todo"
 )
 
+type deviceProduct struct {
+	audiences [1]Audience
+	clientID  string
+	name      string
+}
+
+var (
+	todoDevice = deviceProduct{
+		audiences: [1]Audience{{ID: AudienceTodo, Name: "hepos Todo", Resource: "hept-api"}},
+		clientID:  "hept-cli",
+		name:      "Todo",
+	}
+	approvalsDevice = deviceProduct{
+		audiences: [1]Audience{{ID: AudienceApprovals, Name: "hepos Approvals", Resource: "hepa-api"}},
+		clientID:  "hepa-cli",
+		name:      "Approvals",
+	}
+)
+
+func (p Profile) keyEnvironment() string {
+	return "HEP_" + strings.ToUpper(p.product.audiences[0].ID) + "_API_KEY"
+}
+
+// ForApprovals selects Approvals' own device sign-in instead of hep's aggregate one.
+func (p Profile) ForApprovals() Profile {
+	p.product = &approvalsDevice
+
+	return p
+}
+
 // ForTodo selects Todo's own device sign-in instead of hep's aggregate one.
 func (p Profile) ForTodo() Profile {
-	p.todoSession = true
+	p.product = &todoDevice
 
 	return p
 }
 
 func (p Profile) deviceClient() string {
-	if p.todoSession {
-		return todoClientID
+	if p.product != nil {
+		return p.product.clientID
 	}
 
 	return HepClient
 }
 
 func (p Profile) sessionAudiences() []Audience {
-	if p.todoSession {
-		return []Audience{{ID: AudienceTodo, Name: "hepos Todo", Resource: "hept-api"}}
+	if p.product != nil {
+		return p.product.audiences[:]
 	}
 
 	audiences := p.Audiences()
@@ -178,8 +209,8 @@ func (p Profile) sessionAudiences() []Audience {
 
 func (p Profile) loginCommand() string {
 	command := "hep login"
-	if p.todoSession {
-		command += " --product todo"
+	if p.product != nil {
+		command += " --product " + p.product.audiences[0].ID
 	}
 
 	return command + " --env " + p.Name
