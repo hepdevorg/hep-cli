@@ -390,7 +390,7 @@ func (c *Client) call(
 	}
 
 	// A reflected credential is not proposal data and must not reach output.
-	if bytes.Contains(answer, []byte(bearer)) {
+	if containsCredential(answer, bearer) {
 		return errors.New("hepos Approvals returned the request credential in its answer")
 	}
 
@@ -399,6 +399,47 @@ func (c *Client) call(
 	}
 
 	return nil
+}
+
+// containsCredential checks the raw bytes first, then decoded JSON strings
+// when escapes could have hidden part of the credential.
+func containsCredential(answer []byte, bearer string) bool {
+	if bytes.Contains(answer, []byte(bearer)) {
+		return true
+	}
+
+	if bytes.IndexByte(answer, '\\') < 0 {
+		return false
+	}
+
+	start, escaped := -1, false
+
+	for i := 0; i < len(answer); i++ {
+		switch answer[i] {
+		case '"':
+			if start < 0 {
+				start = i
+
+				continue
+			}
+
+			if escaped {
+				var text string
+				if sonic.Unmarshal(answer[start:i+1], &text) != nil || strings.Contains(text, bearer) {
+					return true
+				}
+			}
+
+			start, escaped = -1, false
+		case '\\':
+			if start >= 0 {
+				escaped = true
+				i++ // An escaped quote does not end the string.
+			}
+		}
+	}
+
+	return false
 }
 
 // unwrapURL drops a *url.Error's method and URL: the URL is the api's, which

@@ -383,7 +383,7 @@ func TestApprovalsExplicitKeyDoesNotFallBack(t *testing.T) {
 		}
 	}
 
-	f.env.Source[variable] = approvalsKey
+	f.env.Source[variable] = " \t" + approvalsKey + "\r\n"
 	f.api = func(r *http.Request) *http.Response {
 		expectApprovalsCredential(t, r, http.MethodGet, "/v1/proposals/"+proposalID, approvalsKey)
 
@@ -416,12 +416,14 @@ func TestApprovalsAuthDoesNotPrintReflectedCredential(t *testing.T) {
 	f := newApprovalsAuthFixture(t, memRing{secrets: map[string]string{}})
 	f.run(exit.OK, "login", "--product", "approvals")
 
-	f.api = func(r *http.Request) *http.Response {
-		expectApprovalsCredential(t, r, http.MethodGet, "/v1/proposals/"+proposalID, approvalsAccess)
+	for _, reflection := range []string{approvalsAccess, `\u0066` + approvalsAccess[1:]} {
+		f.api = func(r *http.Request) *http.Response {
+			expectApprovalsCredential(t, r, http.MethodGet, "/v1/proposals/"+proposalID, approvalsAccess)
 
-		return approvalsAuthReply(http.StatusOK, `{"title":"`+approvalsAccess+`"}`)
+			return approvalsAuthReply(http.StatusOK, `{"title":"`+reflection+`"}`)
+		}
+		f.run(exit.Failure, "approvals", "status", proposalID, "--json")
 	}
-	f.run(exit.Failure, "approvals", "status", proposalID, "--json")
 }
 
 func TestApprovalsAuthRefusesRedirectsAndForeignEndpoints(t *testing.T) {

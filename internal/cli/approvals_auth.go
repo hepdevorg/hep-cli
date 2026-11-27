@@ -31,6 +31,7 @@ func approvalsSessionService(env *Env, cmd *cobra.Command) (*gateway.Service, er
 
 func approvalsBearer(env *Env, cmd *cobra.Command, envName string) (func(context.Context) (string, error), error) {
 	if key, set := env.Source[approvalsKeyVariable]; set {
+		key = strings.TrimSpace(key)
 		if !validAPIKey(key) {
 			return nil, exit.New(exit.Auth, approvalsKeyVariable+" is not a hep-v1- key")
 		}
