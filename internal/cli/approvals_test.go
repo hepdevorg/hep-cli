@@ -681,6 +681,36 @@ func TestApprovalsProposeRefusesIncompleteOlderBundles(t *testing.T) {
 	}
 }
 
+func TestApprovalsProposeRetriesStoredHistoricalBundle(t *testing.T) {
+	t.Parallel()
+
+	f := newApprovalsFixture(t)
+	m := f.manifest("")
+	delete(m, "harness")
+
+	raw, err := sonic.ConfigStd.Marshal(m)
+	if err != nil {
+		t.Fatal(err)
+	}
+
+	_, revision, err := manifest.Canonical(raw)
+	if err != nil {
+		t.Fatal(err)
+	}
+
+	f.write(filepath.Join(f.bundle, manifest.BundleManifest), string(raw))
+
+	const route = "/v1/proposals/" + proposalID + "/revisions/"
+
+	f.answers[http.MethodPut+" "+route+revision] = `{"proposal_id":"` + proposalID +
+		`","revision":"` + revision + `","verdict":"approved","version":1}`
+
+	out, stderr, code := f.run("approvals", "propose", f.bundle)
+	if code != 0 || !strings.Contains(out, revision) || !strings.Contains(out, "0 artifacts uploaded") {
+		t.Fatalf("stored revision: exit %d, %s %s", code, out, stderr)
+	}
+}
+
 func TestApprovalsKey(t *testing.T) {
 	t.Parallel()
 
