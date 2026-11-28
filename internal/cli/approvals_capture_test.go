@@ -123,9 +123,24 @@ func (f *approvalsFixture) captureArgs(extra ...string) ([]string, *atomic.Point
 	before, after := f.preview(commit), f.preview(commit)
 
 	return append([]string{
-		"approvals", "capture", "--id", proposalID, "--title", "Checkout redesign", "--summary", "Larger button",
-		"--rationale", "People missed it", "--before", before + "/?story=checkout", "--after", after,
-		"--out", filepath.Join(f.home, "capture"),
+		"approvals",
+		"capture",
+		"--id",
+		proposalID,
+		"--title",
+		"Checkout redesign",
+		"--summary",
+		"Larger button",
+		"--harness",
+		"omp",
+		"--rationale",
+		"People missed it",
+		"--before",
+		before + "/?story=checkout",
+		"--after",
+		after,
+		"--out",
+		filepath.Join(f.home, "capture"),
 	}, extra...), commit
 }
 
@@ -168,7 +183,7 @@ func TestApprovalsCaptureWritesABundleProposeSubmits(t *testing.T) {
 
 	if m.WorkspaceID != workspaceID || m.Source.Repository != "github.com/acme/site" || m.Source.Commit != f.commit ||
 		len(m.Source.Covered) != 1 || m.Source.Covered[0] != (manifest.Covered{Path: "web", Tree: f.tree}) ||
-		m.Summary != "Larger button" || m.Rationale != "People missed it" || m.PolicyID != "" {
+		m.Summary != "Larger button" || m.Harness != "omp" || m.Rationale != "People missed it" || m.PolicyID != "" {
 		t.Errorf("manifest %+v; want the workspace, HEAD and web's tree", m)
 	}
 
@@ -367,6 +382,24 @@ func TestApprovalsCaptureRefuses(t *testing.T) {
 		{
 			name: "a covered path outside the repository", code: exit.Usage, want: "--covered",
 			setup: func(*approvalsFixture, *atomic.Pointer[string]) []string { return []string{"--covered", "../x"} },
+		},
+		{
+			name: "a blank change note", code: exit.Usage, want: "summary",
+			setup: func(*approvalsFixture, *atomic.Pointer[string]) []string { return []string{"--summary", " \t"} },
+		},
+		{
+			name: "a change note over 8000 UTF-8 bytes", code: exit.Usage, want: "summary",
+			setup: func(*approvalsFixture, *atomic.Pointer[string]) []string {
+				return []string{"--summary", strings.Repeat("é", 4001)}
+			},
+		},
+		{
+			name: "an empty harness", code: exit.Usage, want: "harness",
+			setup: func(*approvalsFixture, *atomic.Pointer[string]) []string { return []string{"--harness", ""} },
+		},
+		{
+			name: "a noncanonical harness", code: exit.Usage, want: "harness",
+			setup: func(*approvalsFixture, *atomic.Pointer[string]) []string { return []string{"--harness", "OMP"} },
 		},
 		{
 			name: "a remote preview", code: exit.Usage, want: "loopback",

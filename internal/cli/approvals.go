@@ -349,6 +349,11 @@ func propose(env *Env, cmd *cobra.Command, envName string, args []string, flags 
 
 	defer func() { err = errors.Join(err, bundle.Close()) }()
 
+	if err := bundle.Manifest.ValidateSubmission(); err != nil {
+		return bundleError(fmt.Errorf("%w: %s: %w; regenerate the bundle with `hep approvals capture`",
+			approvals.ErrBundle, manifest.BundleManifest, err))
+	}
+
 	run, err := newApprovalsRun(env, cmd, envName)
 	if err != nil {
 		return err

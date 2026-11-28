@@ -196,6 +196,7 @@ func (f *approvalsFixture) manifest(policy string) map[string]any {
 	m := map[string]any{
 		"schema": "hepa.manifest/v1", "workspace_id": workspaceID, "proposal_id": proposalID,
 		"type": "visual", "title": "Checkout redesign",
+		"summary": "Larger pay button", "harness": "omp",
 		"source": map[string]any{
 			"repository": "github.com/acme/site", "commit": f.commit,
 			"covered": []any{map[string]any{"path": "web", "tree": f.tree}},
@@ -333,6 +334,10 @@ func (f *approvalsFixture) serve(w http.ResponseWriter, r *http.Request) {
 		var m *manifest.Manifest
 		if err == nil {
 			m, err = manifest.Parse(submission.Manifest)
+		}
+
+		if err == nil {
+			err = m.ValidateSubmission()
 		}
 
 		if err != nil {
@@ -627,6 +632,52 @@ func TestApprovalsProposeRefusesABadBundle(t *testing.T) {
 	_, stderr, code := f.run("approvals", "propose", f.bundle)
 	if code != int(exit.Usage) || !strings.Contains(stderr, "does not hash to its address") {
 		t.Errorf("tampered artifact: exit %d, %s", code, stderr)
+	}
+}
+
+func TestApprovalsProposeRefusesIncompleteOlderBundles(t *testing.T) {
+	t.Parallel()
+
+	for _, field := range []string{"summary", "harness"} {
+		t.Run(field, func(t *testing.T) {
+			t.Parallel()
+
+			f := newApprovalsFixture(t)
+			m := f.manifest("")
+			delete(m, field)
+
+			raw, err := sonic.ConfigStd.Marshal(m)
+			if err != nil {
+				t.Fatal(err)
+			}
+
+			path := filepath.Join(f.bundle, manifest.BundleManifest)
+			f.write(path, string(raw))
+
+			_, stderr, code := f.run("approvals", "propose", f.bundle, "--policy", workspaceID)
+			if code != int(exit.Usage) || !strings.Contains(stderr, field) {
+				t.Errorf("missing %s: exit %d, %s", field, code, stderr)
+			}
+
+			if calls := f.received(); len(calls) != 0 {
+				t.Errorf("propose contacted the API: %v", calls)
+			}
+
+			root, err := os.OpenRoot(f.bundle)
+			if err != nil {
+				t.Fatal(err)
+			}
+
+			t.Cleanup(func() {
+				if err := root.Close(); err != nil {
+					t.Error(err)
+				}
+			})
+
+			if got, err := root.ReadFile(manifest.BundleManifest); err != nil || string(got) != string(raw) {
+				t.Errorf("propose rewrote the bundle: %s, %v", got, err)
+			}
+		})
 	}
 }
 
