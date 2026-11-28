@@ -20,7 +20,7 @@ This is not the CLI of the archived `hepdevorg/hep` proof of concept.
 | `hep login [--product todo\|approvals]`, `hep logout [--product todo\|approvals]` | Start or revoke the shared hepos device sign-in, or a separate sign-in to one product |
 | `hep gateway token --harness <id> --auth login\|key` | Print a hepos Gateway access token from hep's sign-in (login) or the key (key) for a harness's helper; the configuration names which (refuses a terminal) |
 | `hep todo <command> [--env qa\|prod]` | Work the hepos Todo queue; see [Todo commands](#hep-todo) |
-| `hep approvals capture --id ID --title … --summary … --rationale … --before URL --after URL [--covered DIR…] [--mockup-before DIR] [--mockup-after DIR] [--out DIR]` | Render the eight captures in your Chrome and write a local bundle for `propose`; prints the revision. Nothing is uploaded |
+| `hep approvals capture --id ID --title … --summary … --harness ID --rationale … --before URL --after URL [--covered DIR…] [--mockup-before DIR] [--mockup-after DIR] [--out DIR]` | Render the eight captures in your Chrome and write a local bundle for `propose`; prints the revision. Nothing is uploaded |
 | `hep approvals propose [DIR] [--policy ID] [--blocks HEP-1,…] [--pr N] [--project NAME]` | Upload a capture bundle's missing artifacts and submit it as a revision; prints `{proposal_id, revision, verdict, console_url}` |
 | `hep approvals status ID [--revision R]` | A proposal, or one revision with its decisions, commit and covered paths |
 | `hep approvals wait ID --revision R [--timeout 10m]` | Wait for a decision on one revision (exit 0, 7, 8 or 9) |
@@ -565,13 +565,18 @@ are not in this build.
 ```sh
 hep login --product approvals --env qa
 hep approvals capture --id checkout-redesign --title "Checkout redesign" \
-  --summary "Larger pay button" --rationale "People missed it" \
+  --summary "Larger pay button" --harness omp --rationale "People missed it" \
   --before http://127.0.0.1:4317/?story=checkout --after http://127.0.0.1:4318/?story=checkout \
   --covered web --out ./bundle
 hep approvals propose ./bundle --pr 12 --blocks HEP-482
 hep approvals wait checkout-redesign --revision <revision> --timeout 30m
 hep approvals check --pr 12      # in the pull request's clone, at its head
 ```
+
+`--summary` is the required note about what changed in this revision (at most 8000 UTF-8 bytes).
+`--harness` identifies the submitting harness, such as `omp`: 2–40 lowercase ASCII letters,
+digits or dashes, starting and ending with a letter or digit. Approvals shows both in Activity.
+`propose` refuses older bundles missing either value; regenerate them with `capture` before submitting.
 
 `capture` renders before and after at desktop 1440×1000 and mobile 390×844, light and dark (the
 page loads with `?theme=light|dark` and `prefers-color-scheme` set), in your installed Chrome or

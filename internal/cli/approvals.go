@@ -349,6 +349,15 @@ func propose(env *Env, cmd *cobra.Command, envName string, args []string, flags 
 
 	defer func() { err = errors.Join(err, bundle.Close()) }()
 
+	// Only the server knows whether an unchanged historical revision already
+	// exists. A policy edit changes its digest and must meet the new rules.
+	if flags.policy != "" && flags.policy != bundle.Manifest.PolicyID {
+		if err := bundle.Manifest.ValidateSubmission(); err != nil {
+			return bundleError(fmt.Errorf("%w: %s: %w; regenerate the bundle with `hep approvals capture`",
+				approvals.ErrBundle, manifest.BundleManifest, err))
+		}
+	}
+
 	run, err := newApprovalsRun(env, cmd, envName)
 	if err != nil {
 		return err

@@ -33,9 +33,9 @@ const (
 )
 
 type captureFlags struct {
-	id, title, kind, before, after, summary, rationale string
-	mockupBefore, mockupAfter, out                     string
-	covered                                            []string
+	id, title, kind, before, after, summary, rationale, harness string
+	mockupBefore, mockupAfter, out                              string
+	covered                                                     []string
 }
 
 // captureReport is what capture prints.
@@ -82,8 +82,9 @@ func approvalsCaptureCommand(env *Env, envName *string) *cobra.Command {
 	f.StringVar(&flags.kind, "type", manifest.TypeVisual, "The proposal type: visual")
 	f.StringVar(&flags.before, "before", "", "The loopback URL of the preview before the change")
 	f.StringVar(&flags.after, "after", "", "The loopback URL of the preview after the change")
-	f.StringVar(&flags.summary, "summary", "", "What changes, for the reviewers")
+	f.StringVar(&flags.summary, "summary", "", "Required change note for reviewers (at most 8000 UTF-8 bytes)")
 	f.StringVar(&flags.rationale, "rationale", "", "Why it changes, for the reviewers")
+	f.StringVar(&flags.harness, "harness", "", "Required submitting harness ID (e.g. omp)")
 	f.StringVar(
 		&flags.mockupBefore,
 		"mockup-before",
@@ -114,10 +115,13 @@ func (flags *captureFlags) validate() ([2]*url.URL, error) {
 		return urls, exit.New(exit.Usage, "--type must be visual")
 	case strings.TrimSpace(flags.title) == "" || len(flags.title) > maxTitle:
 		return urls, exit.New(exit.Usage, fmt.Sprintf("--title is required (at most %d bytes)", maxTitle))
-	case strings.TrimSpace(flags.summary) == "" || len(flags.summary) > maxProse:
-		return urls, exit.New(exit.Usage, fmt.Sprintf("--summary is required (at most %d bytes)", maxProse))
 	case strings.TrimSpace(flags.rationale) == "" || len(flags.rationale) > maxProse:
 		return urls, exit.New(exit.Usage, fmt.Sprintf("--rationale is required (at most %d bytes)", maxProse))
+	}
+
+	submission := manifest.Manifest{Summary: flags.summary, Harness: flags.harness}
+	if err := submission.ValidateSubmission(); err != nil {
+		return urls, exit.With(exit.Usage, err)
 	}
 
 	for i, raw := range []string{flags.before, flags.after} {
@@ -214,7 +218,7 @@ func runCapture(env *Env, cmd *cobra.Command, envName string, flags captureFlags
 
 	m := &manifest.Manifest{
 		Schema: manifest.Schema, WorkspaceID: workspace, ProposalID: flags.id, Type: manifest.TypeVisual,
-		Title: flags.title, Summary: flags.summary, Rationale: flags.rationale,
+		Title: flags.title, Summary: flags.summary, Rationale: flags.rationale, Harness: flags.harness,
 		Source: manifest.Source{Repository: repository, Base: base, Commit: head, Covered: covered},
 	}
 
