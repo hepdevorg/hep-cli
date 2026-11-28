@@ -19,6 +19,7 @@ import (
 	"time"
 
 	"github.com/bytedance/sonic"
+	hepa "github.com/hepdevorg/hepos-approvals/client"
 	"github.com/hepdevorg/hepos-approvals/client/manifest"
 
 	"github.com/hepdevorg/hep-cli/internal/approvals"
@@ -327,7 +328,7 @@ func (f *approvalsFixture) serve(w http.ResponseWriter, r *http.Request) {
 		f.blobs.Add(1)
 		w.WriteHeader(http.StatusCreated)
 	case r.Method == http.MethodPut && strings.Contains(r.URL.Path, "/revisions/"):
-		var submission approvals.Submission
+		var submission hepa.Submission
 
 		err := sonic.Unmarshal(body, &submission)
 
@@ -537,8 +538,8 @@ func TestApprovalsProposeUploadsMissingArtifactsAndSubmits(t *testing.T) {
 	}
 
 	var body struct {
-		PR       *approvals.PullRequest `json:"pr"`
-		Blocks   []string               `json:"blocks"`
+		PR       *hepa.PullRequest `json:"pr"`
+		Blocks   []string          `json:"blocks"`
 		Manifest struct {
 			ProposalID string `json:"proposal_id"`
 		} `json:"manifest"`
@@ -546,7 +547,7 @@ func TestApprovalsProposeUploadsMissingArtifactsAndSubmits(t *testing.T) {
 
 	decodeInto(t, string(submissions[1].body), &body)
 
-	if body.PR == nil || *body.PR != (approvals.PullRequest{Repository: "github.com/acme/site", Number: 12}) {
+	if body.PR == nil || *body.PR != (hepa.PullRequest{Repository: "github.com/acme/site", Number: 12}) {
 		t.Errorf("pr = %+v", body.PR)
 	}
 
@@ -758,8 +759,8 @@ func TestApprovalsStatus(t *testing.T) {
 		Verdict         string `json:"verdict"`
 		CurrentRevision string `json:"current_revision"`
 		Revision        struct {
-			Commit    string               `json:"commit"`
-			Decisions []approvals.Decision `json:"decisions"`
+			Commit    string          `json:"commit"`
+			Decisions []hepa.Decision `json:"decisions"`
 		} `json:"revision"`
 	}
 

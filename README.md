@@ -555,6 +555,14 @@ Todo. It uses the OS credential store unless you pass `--allow-file-storage` to 
 private file when the store is unavailable. Use the same `--env` throughout a workflow.
 `hep logout --product approvals --env qa` revokes only the Approvals sign-in for QA.
 
+The sign-in uses the `hepa-cli` device client for the `hepa-api` audience;
+Todo instead uses `hept-cli` for `hept-api`. The CLI consumes the [Approvals
+Go client](https://github.com/hepdevorg/hepos-approvals/tree/main/client)
+and [Todo's Go client](https://github.com/hepdevorg/hept/tree/main/client).
+[Planning #91](https://github.com/hepdevorg/planning/issues/91) owns Approvals
+CLI/MCP qualification; [Planning #100](https://github.com/hepdevorg/planning/issues/100)
+owns the Todo API/MCP/CLI contract and hosted qualification.
+
 An explicitly set `HEP_APPROVALS_API_KEY` takes precedence over sign-in. Use an Approvals
 `hep-v1-` key from the console; hep does not fall back to sign-in if the key is invalid or
 refused. The API receives the key or access token only in the `Authorization` header, and hep

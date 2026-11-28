@@ -1,8 +1,6 @@
-// Package approvals is hep's client of hepos Approvals (`hep approvals`): the
-// hosts of each environment, the /v1 REST calls, the local capture bundle,
-// and the client-side guard that compares a revision's covered paths with
-// the local HEAD. The manifest and its hashes come from Approvals' own
-// client package (github.com/hepdevorg/hepos-approvals/client/manifest).
+// Package approvals supplies the CLI's compiled Approvals origins, local
+// capture bundles, and checks of covered paths against the local Git tree.
+// The wire client and manifest rules come from the Approvals module.
 package approvals
 
 import (

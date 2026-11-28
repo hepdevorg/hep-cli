@@ -29,13 +29,6 @@ const (
 	maxServedPath  = 1024
 )
 
-// mockupCap is the api's size cap for each mockup media type.
-var mockupCap = map[string]int64{
-	"text/html": 2 << 20, "image/svg+xml": 2 << 20, "text/javascript": 8 << 20, "text/css": 4 << 20,
-	"font/woff2": 4 << 20, "application/json": 8 << 20, "image/png": 20 << 20, "image/webp": 20 << 20,
-	"image/jpeg": 20 << 20,
-}
-
 // BundleWriter writes a new capture bundle in a private staging directory
 // next to its destination (artifacts under artifacts/sha256/<hex>, then
 // manifest.json, through an os.Root), and publishes it whole under the
@@ -208,12 +201,12 @@ func (w *BundleWriter) PutMockup(dir, side string) (mockup manifest.Mockup, err 
 			return nil
 		}
 
-		media := mockupMedia[path.Ext(name)]
+		media, allowed := manifest.MockupMediaType(path.Ext(name))
 
 		switch {
 		case !entry.Type().IsRegular():
 			return bundleError("--mockup-%s holds %s, which is not a regular file", side, name)
-		case media == "":
+		case !allowed:
 			return bundleError("--mockup-%s holds %s, whose extension a mockup cannot hold (lowercase %s)", side,
 				name, "html, js, mjs, css, woff2, png, webp, jpg, svg or json")
 		case media == "text/html" && name != mockup.Entry:
@@ -231,10 +224,11 @@ func (w *BundleWriter) PutMockup(dir, side string) (mockup manifest.Mockup, err 
 		}
 
 		total += info.Size()
+		limit := manifest.MockupMediaMaxBytes(media)
 
 		switch {
-		case info.Size() > mockupCap[media]:
-			return bundleError("--mockup-%s holds %s, larger than %d MiB", side, name, mockupCap[media]>>20)
+		case info.Size() > limit:
+			return bundleError("--mockup-%s holds %s, larger than %d MiB", side, name, limit>>20)
 		case total > maxMockupBytes:
 			return bundleError("--mockup-%s is larger than %d MiB", side, maxMockupBytes>>20)
 		}
@@ -244,7 +238,7 @@ func (w *BundleWriter) PutMockup(dir, side string) (mockup manifest.Mockup, err 
 			return err
 		}
 
-		body := io.MultiReader(io.LimitReader(file, mockupCap[media]))
+		body := io.MultiReader(io.LimitReader(file, limit))
 
 		// The api accepts a PNG only with a valid signature and dimensions.
 		if media == captureMedia {

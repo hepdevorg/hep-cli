@@ -15,6 +15,7 @@ import (
 	"unicode"
 	"unicode/utf8"
 
+	hepa "github.com/hepdevorg/hepos-approvals/client"
 	"github.com/hepdevorg/hepos-approvals/client/manifest"
 	"github.com/spf13/cobra"
 	"golang.org/x/text/unicode/norm"
@@ -98,7 +99,7 @@ func approvalsCommand(env *Env) *cobra.Command {
 type approvalsRun struct {
 	env     *Env
 	cmd     *cobra.Command
-	client  *approvals.Client
+	client  *hepa.Client
 	profile approvals.Profile
 	now     func() time.Time
 	cwd     string
@@ -120,18 +121,20 @@ func newApprovalsRun(env *Env, cmd *cobra.Command, envName string) (*approvalsRu
 		return nil, err
 	}
 
-	httpClient := &http.Client{}
+	var httpClient *http.Client
 
-	if env.Approvals != nil && env.Approvals.HTTP != nil {
-		*httpClient = *env.Approvals.HTTP
+	if env.Approvals != nil {
+		httpClient = env.Approvals.HTTP
 	}
 
-	// Credentials go to the API only: a redirect is answered, never followed.
-	httpClient.CheckRedirect = func(*http.Request, []*http.Request) error { return http.ErrUseLastResponse }
+	client, err := hepa.New(profile.API, httpClient, bearer)
+	if err != nil {
+		return nil, err
+	}
 
 	run := &approvalsRun{
 		env: env, cmd: cmd, profile: profile, now: time.Now,
-		client: &approvals.Client{HTTP: httpClient, API: profile.API, Bearer: bearer},
+		client: client,
 	}
 
 	if env.Approvals != nil && env.Approvals.Now != nil {
@@ -156,7 +159,7 @@ func (r *approvalsRun) consoleURL(id, revision string) string {
 
 // apiError gives an api failure its exit code.
 func apiError(err error) error {
-	problem, ok := errors.AsType[*approvals.Problem](err)
+	problem, ok := errors.AsType[*hepa.Problem](err)
 	if !ok {
 		return err
 	}
@@ -378,9 +381,9 @@ func (r *approvalsRun) propose(ctx context.Context, bundle *approvals.Bundle, fl
 		return bundleError(err)
 	}
 
-	submission := approvals.Submission{Manifest: bundle.Raw}
+	submission := hepa.Submission{Manifest: bundle.Raw}
 	if flags.pr > 0 {
-		submission.PR = &approvals.PullRequest{Repository: bundle.Manifest.Source.Repository, Number: flags.pr}
+		submission.PR = &hepa.PullRequest{Repository: bundle.Manifest.Source.Repository, Number: flags.pr}
 	}
 
 	if flags.labelled {
@@ -399,7 +402,7 @@ func (r *approvalsRun) propose(ctx context.Context, bundle *approvals.Bundle, fl
 
 	uploaded := 0
 
-	if problem, ok := errors.AsType[*approvals.Problem](err); ok && problem.Code == approvals.MissingArtifacts {
+	if problem, ok := errors.AsType[*hepa.Problem](err); ok && problem.Code == hepa.MissingArtifacts {
 		if uploaded, err = r.upload(ctx, bundle, media, problem.Missing); err != nil {
 			return err
 		}
@@ -462,7 +465,7 @@ func (r *approvalsRun) upload(
 
 // linked confirms the api linked the proposal to the pull request: a
 // repeated submission of a stored revision answers without linking.
-func (r *approvalsRun) linked(ctx context.Context, pr approvals.PullRequest, id string) error {
+func (r *approvalsRun) linked(ctx context.Context, pr hepa.PullRequest, id string) error {
 	entries, err := r.client.PullRequestGate(ctx, pr)
 	if err != nil {
 		return apiError(err)
@@ -525,9 +528,9 @@ func approvalsStatusCommand(env *Env, envName *string) *cobra.Command {
 // proposalStatus is a proposal with its current revision, as Approvals'
 // MCP status answers it.
 type proposalStatus struct {
-	approvals.Proposal
+	hepa.Proposal
 
-	Revision *approvals.Revision `json:"revision,omitempty"`
+	Revision *hepa.Revision `json:"revision,omitempty"`
 }
 
 func (r *approvalsRun) status(ctx context.Context, id string) error {
@@ -610,7 +613,7 @@ func (r *approvalsRun) revisionStatus(ctx context.Context, id, revision string) 
 	return err
 }
 
-func (r *approvalsRun) writeRevision(text *strings.Builder, id string, view *approvals.Revision) {
+func (r *approvalsRun) writeRevision(text *strings.Builder, id string, view *hepa.Revision) {
 	revision := gateway.Clean(view.Revision, 64)
 
 	fmt.Fprintf(text, "%s revision %s: %s (evidence %s, %d of %d approvals, current: %t)\n", id, revision,
@@ -626,7 +629,7 @@ func (r *approvalsRun) writeRevision(text *strings.Builder, id string, view *app
 	fmt.Fprintf(text, "Review: %s\n", r.consoleURL(id, revision))
 }
 
-func writeDecisions(text *strings.Builder, decisions []approvals.Decision) {
+func writeDecisions(text *strings.Builder, decisions []hepa.Decision) {
 	for _, d := range decisions {
 		fmt.Fprintf(text, "%s by %s", gateway.Clean(d.Decision, 64), gateway.Clean(d.DeciderName, maxText))
 
@@ -649,7 +652,7 @@ type waitReport struct {
 	// EvidenceState is the revision's evidence once decided ("intact").
 	EvidenceState string                `json:"evidence_state,omitempty"`
 	ConsoleURL    string                `json:"console_url"`
-	Decisions     []approvals.Decision  `json:"decisions"`
+	Decisions     []hepa.Decision       `json:"decisions"`
 	Stale         []approvals.StalePath `json:"stale"`
 	Head          string                `json:"head,omitempty"`
 	Superseded    bool                  `json:"superseded"`
@@ -696,7 +699,7 @@ func approvalsWaitCommand(env *Env, envName *string) *cobra.Command {
 
 func (r *approvalsRun) wait(ctx context.Context, id, revision string, timeout time.Duration) error {
 	report := waitReport{
-		ProposalID: id, Revision: revision, Verdict: approvals.Pending, ConsoleURL: r.consoleURL(id, revision),
+		ProposalID: id, Revision: revision, Verdict: hepa.Pending, ConsoleURL: r.consoleURL(id, revision),
 	}
 	deadline := r.now().Add(timeout)
 
@@ -708,7 +711,7 @@ func (r *approvalsRun) wait(ctx context.Context, id, revision string, timeout ti
 			break
 		}
 
-		seconds := min(int(math.Ceil(remaining.Seconds())), approvals.MaxWait)
+		seconds := min(int(math.Ceil(remaining.Seconds())), hepa.MaxWait)
 
 		// The outstanding call is bounded by what is left of --timeout: a
 		// decision after the cutoff is not waited for.
@@ -719,7 +722,7 @@ func (r *approvalsRun) wait(ctx context.Context, id, revision string, timeout ti
 		cancel()
 
 		if err != nil && expired {
-			report.Verdict, report.TimedOut = approvals.Pending, true
+			report.Verdict, report.TimedOut = hepa.Pending, true
 
 			break
 		}
@@ -730,7 +733,7 @@ func (r *approvalsRun) wait(ctx context.Context, id, revision string, timeout ti
 
 		report.Verdict, report.Superseded, report.TimedOut = answer.Verdict, answer.Superseded, answer.TimedOut
 
-		if answer.Superseded || answer.Verdict != approvals.Pending {
+		if answer.Superseded || answer.Verdict != hepa.Pending {
 			break
 		}
 	}
@@ -738,7 +741,7 @@ func (r *approvalsRun) wait(ctx context.Context, id, revision string, timeout ti
 	switch {
 	case report.Superseded:
 		report.Outcome = outcomeRejected
-	case report.Verdict == approvals.Pending:
+	case report.Verdict == hepa.Pending:
 		report.Outcome = outcomeWaiting
 	default:
 		// The reads that establish the decision are bounded by the same
@@ -751,7 +754,7 @@ func (r *approvalsRun) wait(ctx context.Context, id, revision string, timeout ti
 
 		if err != nil && expired {
 			report = waitReport{
-				ProposalID: id, Revision: revision, Verdict: approvals.Pending, ConsoleURL: report.ConsoleURL,
+				ProposalID: id, Revision: revision, Verdict: hepa.Pending, ConsoleURL: report.ConsoleURL,
 				Outcome: outcomeWaiting, TimedOut: true,
 			}
 		} else if err != nil {
@@ -787,7 +790,7 @@ func (r *approvalsRun) decided(ctx context.Context, report *waitReport) error {
 		return apiError(err)
 	}
 
-	var entry approvals.GateEntry
+	var entry hepa.GateEntry
 	if len(gate) == 1 {
 		entry = gate[0]
 	}
@@ -803,7 +806,7 @@ func (r *approvalsRun) decided(ctx context.Context, report *waitReport) error {
 		// Changes requested since the first read: the comments asking for
 		// them are the watched revision's current ones. The rejection is
 		// already established, so a failed or late read keeps it.
-		if entry.Verdict == approvals.ChangesRequested {
+		if entry.Verdict == hepa.ChangesRequested {
 			if view, err = r.client.Revision(ctx, report.ProposalID, report.Revision); err == nil {
 				report.Decisions = view.Decisions
 			}
@@ -845,9 +848,9 @@ func classify(report *waitReport, superseded bool, verdict, evidence string) boo
 	switch {
 	case superseded:
 		report.Outcome = outcomeRejected
-	case verdict == approvals.Pending:
+	case verdict == hepa.Pending:
 		report.Outcome = outcomeWaiting
-	case verdict != approvals.Approved || evidence != approvals.Intact:
+	case verdict != hepa.Approved || evidence != hepa.Intact:
 		report.Outcome = outcomeRejected
 	default:
 		return true
@@ -883,7 +886,7 @@ func waitMessage(report waitReport) string {
 		return "approved, but the capture is stale: covered paths changed since; capture and propose again"
 	case report.Outcome == outcomeApproved:
 		return "approved"
-	case report.Verdict == approvals.Approved:
+	case report.Verdict == hepa.Approved:
 		return "approved, but its evidence is " + gateway.Clean(report.EvidenceState, 64)
 	default:
 		return gateway.Clean(strings.ReplaceAll(report.Verdict, "_", " "), 64)
@@ -1039,7 +1042,7 @@ func (r *approvalsRun) check(ctx context.Context, id string, flags checkFlags) e
 	}
 
 	var (
-		entries []approvals.GateEntry
+		entries []hepa.GateEntry
 		// want is the repository every revision must be of: the pull
 		// request's (--repository, for a fork's checkout) or origin's.
 		want string
@@ -1048,7 +1051,7 @@ func (r *approvalsRun) check(ctx context.Context, id string, flags checkFlags) e
 	if id != "" {
 		entries, err = r.client.Gate(ctx, id)
 	} else {
-		pr := approvals.PullRequest{Repository: flags.repository, Number: flags.pr}
+		pr := hepa.PullRequest{Repository: flags.repository, Number: flags.pr}
 		if pr.Repository == "" {
 			if pr.Repository, err = approvals.Repository(ctx, git); err != nil {
 				return exit.With(exit.Usage, err)
@@ -1102,7 +1105,7 @@ func (r *approvalsRun) checkEntry(
 	ctx context.Context,
 	git approvals.Git,
 	head string,
-	gate approvals.GateEntry,
+	gate hepa.GateEntry,
 	revision string,
 ) (checkEntry, error) {
 	entry := checkEntry{
@@ -1114,11 +1117,11 @@ func (r *approvalsRun) checkEntry(
 	switch {
 	case revision != "" && gate.Revision != revision:
 		entry.Outcome, entry.Reason = outcomeRejected, "superseded: the current revision is "+gate.Revision
-	case gate.Verdict == approvals.Pending:
+	case gate.Verdict == hepa.Pending:
 		entry.Outcome, entry.Reason = outcomeWaiting, "pending: a reviewer decides in the console"
-	case gate.Verdict != approvals.Approved:
+	case gate.Verdict != hepa.Approved:
 		entry.Outcome, entry.Reason = outcomeRejected, strings.ReplaceAll(gate.Verdict, "_", " ")
-	case gate.EvidenceState != approvals.Intact:
+	case gate.EvidenceState != hepa.Intact:
 		entry.Outcome, entry.Reason = outcomeRejected, "approved, but its evidence is "+gate.EvidenceState
 	default:
 		stale, err := approvals.StaleCovered(ctx, git, head, gate.Commit, gate.Covered)
