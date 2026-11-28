@@ -26,8 +26,8 @@ github.com/hepdevorg/accounts v0.0.0-20261127205136-be7869e56bae h1:rc2lZcMKQJfg
 github.com/hepdevorg/accounts v0.0.0-20261127205136-be7869e56bae/go.mod h1:o846nJKBBrqkNEepNGfbBpd/JxAvovGp3UBRnEKixBs=
 github.com/hepdevorg/hepos-approvals v0.0.0-20261128214356-5d9289ccb785 h1:t3ScGvtPPRFN6k9+eiCtF61GU657PsM8PCUpW2WSRAI=
 github.com/hepdevorg/hepos-approvals v0.0.0-20261128214356-5d9289ccb785/go.mod h1:ZT/gDwV7bPVbMJ/n90rBOBIl7E3fY1qwTGQ4gB510NM=
-github.com/hepdevorg/hept v0.0.0-20261125192442-51d22336d56c h1:iu2J7uRbxPMQebAiQVqocFrhHSiesJ4dUZy1dQ4Pcls=
-github.com/hepdevorg/hept v0.0.0-20261125192442-51d22336d56c/go.mod h1:KjQmBQXSc0duTPGyUlWE4a/AnwGn7sHW5Vc6eLbSd3M=
+github.com/hepdevorg/hept v0.0.0-20261128215418-ac03c03d615c h1:IRfDFbl0MHxeauqZtA7hgZS3WCoaG2cb7xJT4prmXVY=
+github.com/hepdevorg/hept v0.0.0-20261128215418-ac03c03d615c/go.mod h1:lFGIqJyDFh8gRr4BMgtplhlMhkbqbvseaNY+Z2tAGpQ=
 github.com/inconshreveable/mousetrap v1.1.0 h1:wN+x4NVGpMsO7ErUn/mUI3vEoE6Jt13X2s0bqwp9tc8=
 github.com/inconshreveable/mousetrap v1.1.0/go.mod h1:vpF70FUmC8bwa3OWnCshd2FqLfsEA9PFc4w1p2J65bw=
 github.com/klauspost/cpuid/v2 v2.2.9 h1:66ze0taIn2H33fBvCkXuv9BmCwDfafmiIVpKV9kKGuY=

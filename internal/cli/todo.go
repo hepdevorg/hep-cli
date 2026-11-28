@@ -38,6 +38,7 @@ func todoCommand(env *Env) *cobra.Command {
 		commands.ready(), commands.claim(), commands.heartbeat(), commands.done(), commands.release(),
 		commands.show(), commands.create(), commands.update(), commands.link(), commands.comment(),
 		commands.ask(), commands.wait(), commands.search(),
+		commands.notifications(),
 	)
 
 	return group
