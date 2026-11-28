@@ -109,7 +109,7 @@ func New(env *Env) *cobra.Command {
 
 	root.AddCommand(versionCommand(), loginCommand(env), logoutCommand(env), installCommand(env),
 		uninstallCommand(env), statusCommand(env), gatewayCommand(env), mcpCommand(env), approvalsCommand(env),
-		todoCommand(env))
+		registryCommand(env), todoCommand(env))
 	requireArgs(root)
 
 	return root
