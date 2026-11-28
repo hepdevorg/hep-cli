@@ -29,10 +29,12 @@ import (
 type ApprovalsHooks struct {
 	// Profile replaces the compiled-in environments (a local test api).
 	Profile func(name string) (approvals.Profile, error)
-	// HTTP replaces the HTTP client; hep still refuses redirects with it.
+	// HTTP replaces the API and issuer HTTP clients; hep still refuses redirects.
 	HTTP *http.Client
-	// Now replaces the clock that bounds `hep approvals wait`.
+	// Now replaces the clock for `hep approvals wait` and the issuer session.
 	Now func() time.Time
+	// Sleep replaces the device authorization polling delay.
+	Sleep func(context.Context, time.Duration) error
 	// Browser replaces the Chrome `hep approvals capture` renders with.
 	Browser func(ctx context.Context) (capture.Browser, error)
 	// Preview replaces the HTTP client that reads a preview's build proof.
@@ -40,10 +42,8 @@ type ApprovalsHooks struct {
 }
 
 const (
-	// approvalsKeyVariable holds the hep-v1- key hep authenticates with.
+	// approvalsKeyVariable is the explicit API key override.
 	approvalsKeyVariable = "HEP_APPROVALS_API_KEY"
-	// keyPrefix starts every hepos product key.
-	keyPrefix = "hep-v1-"
 	// defaultWait is how long `hep approvals wait` waits by default.
 	defaultWait = 10 * time.Minute
 	// maxText bounds one line of server text hep prints.
@@ -75,9 +75,9 @@ func approvalsCommand(env *Env) *cobra.Command {
 		Use:   "approvals",
 		Short: "Propose visual changes to hepos Approvals and check their approval",
 		Long: "Capture a visual change into a local bundle, submit it as a revision of a proposal, follow its " +
-			"review, and check that an approval still covers the local HEAD. hep authenticates with the " +
-			approvalsKeyVariable + " environment variable (a hep-v1- key of hepos Approvals). Attestations and " +
-			"offline verification are not in this build.",
+			"review, and check that an approval still covers the local HEAD. Run `hep login --product approvals` " +
+			"or set " + approvalsKeyVariable + " to an Approvals API key. Attestations and offline verification " +
+			"are not in this build.",
 		RunE: func(cmd *cobra.Command, _ []string) error { return cmd.Help() },
 	}
 
@@ -115,29 +115,23 @@ func newApprovalsRun(env *Env, cmd *cobra.Command, envName string) (*approvalsRu
 		return nil, exit.With(exit.Usage, err)
 	}
 
-	key := env.Source.Get(approvalsKeyVariable)
-	if key == "" {
-		return nil, exit.New(exit.Auth, "set "+approvalsKeyVariable+" to a hepos Approvals key (hep-v1-…)")
-	}
-
-	if !validAPIKey(key) {
-		// The value is not repeated: it is a secret, or a pasted one.
-		return nil, exit.New(exit.Auth, approvalsKeyVariable+" is not a hep-v1- key")
+	bearer, err := approvalsBearer(env, cmd, envName)
+	if err != nil {
+		return nil, err
 	}
 
 	httpClient := &http.Client{}
 
 	if env.Approvals != nil && env.Approvals.HTTP != nil {
-		copied := *env.Approvals.HTTP
-		httpClient = &copied
+		*httpClient = *env.Approvals.HTTP
 	}
 
-	// The key goes to the api only: a redirect is answered, never followed.
+	// Credentials go to the API only: a redirect is answered, never followed.
 	httpClient.CheckRedirect = func(*http.Request, []*http.Request) error { return http.ErrUseLastResponse }
 
 	run := &approvalsRun{
 		env: env, cmd: cmd, profile: profile, now: time.Now,
-		client: &approvals.Client{HTTP: httpClient, API: profile.API, Key: key},
+		client: &approvals.Client{HTTP: httpClient, API: profile.API, Bearer: bearer},
 	}
 
 	if env.Approvals != nil && env.Approvals.Now != nil {
@@ -151,23 +145,6 @@ func newApprovalsRun(env *Env, cmd *cobra.Command, envName string) (*approvalsRu
 	}
 
 	return run, nil
-}
-
-// validAPIKey accepts hep-v1- followed by printable ASCII without spaces,
-// so the key fits one Authorization header.
-func validAPIKey(key string) bool {
-	rest, ok := strings.CutPrefix(key, keyPrefix)
-	if !ok || rest == "" || len(key) > maxKey {
-		return false
-	}
-
-	for i := range len(rest) {
-		if rest[i] <= ' ' || rest[i] > '~' {
-			return false
-		}
-	}
-
-	return true
 }
 
 func (r *approvalsRun) out() io.Writer { return r.cmd.OutOrStdout() }
@@ -331,8 +308,8 @@ func approvalsProposeCommand(env *Env, envName *string) *cobra.Command {
 	return command
 }
 
-// propose checks the flags and opens the bundle before it needs the key, so
-// a stray argument is a usage error that names nothing.
+// propose checks the flags and opens the bundle before setting up authentication,
+// so a stray argument is a usage error that names nothing.
 func propose(env *Env, cmd *cobra.Command, envName string, args []string, flags proposeFlags) (err error) {
 	if flags.pr < 0 {
 		return exit.New(exit.Usage, "--pr is a pull request number")

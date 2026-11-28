@@ -17,7 +17,7 @@ This is not the CLI of the archived `hepdevorg/hep` proof of concept.
 | `hep install [product]` | Set up hepos products in your harnesses: without a product, pick them (in a terminal; `--yes` takes every one but the Registry, which needs picks), then show what is installed. Products: `gateway` (omp, Claude Code, Codex, OpenCode and Pi), `hepm`, `registry` and `suite`; `--auth login\|key`, login by default (`suite` is login only); `--omp-profile <name>\|all` (repeatable) picks [omp profiles](#omp-profiles) |
 | `hep status [--env]` | What hep installed, per product and harness (each omp profile apart): each harness's version, its sign-in or key, the Gateway's `/v1/models` check, and drift (`--json`: one document keyed by product) |
 | `hep uninstall <product>` | Remove a product and restore what was there before, from every omp profile unless `--omp-profile` names some (`--logout` also deletes the product's key, signs hep out once no remaining install uses its sign-in, and for the Gateway signs the harnesses out where possible) |
-| `hep login`, `hep logout` | Sign hep in to hepos once for every product (device code); sign it out |
+| `hep login [--product todo\|approvals]`, `hep logout [--product todo\|approvals]` | Start or revoke the shared hepos device sign-in, or a separate sign-in to one product |
 | `hep gateway token --harness <id> --auth login\|key` | Print a hepos Gateway access token from hep's sign-in (login) or the key (key) for a harness's helper; the configuration names which (refuses a terminal) |
 | `hep todo <command> [--env qa\|prod]` | Work the hepos Todo queue; see [Todo commands](#hep-todo) |
 | `hep approvals capture --id ID --title … --summary … --rationale … --before URL --after URL [--covered DIR…] [--mockup-before DIR] [--mockup-after DIR] [--out DIR]` | Render the eight captures in your Chrome and write a local bundle for `propose`; prints the revision. Nothing is uploaded |
@@ -549,14 +549,21 @@ the account console, where each harness sign-in can be signed out.
 ### hepos Approvals
 
 `hep approvals` submits visual changes to hepos Approvals and tells an agent whether the
-approval still covers its code. It authenticates with `HEP_APPROVALS_API_KEY`, a `hep-v1-` key
-of hepos Approvals (sent only as the `Authorization` header to the `--env` api, never printed;
-redirects are refused). `hep login` follows in a later release; attestations and offline
-`hep approvals verify` ([#7](https://github.com/hepdevorg/hep-cli/issues/7)) are not in this
-build.
+approval still covers its code. Sign in with `hep login --product approvals --env qa`
+(use `prod` for production). This sign-in is separate from the default `hep login` and from
+Todo. It uses the OS credential store unless you pass `--allow-file-storage` to opt into a
+private file when the store is unavailable. Use the same `--env` throughout a workflow.
+`hep logout --product approvals --env qa` revokes only the Approvals sign-in for QA.
+
+An explicitly set `HEP_APPROVALS_API_KEY` takes precedence over sign-in. Use an Approvals
+`hep-v1-` key from the console; hep does not fall back to sign-in if the key is invalid or
+refused. The API receives the key or access token only in the `Authorization` header, and hep
+does not follow redirects. Reviewers make decisions in the console, not through this CLI.
+Attestations and offline `hep approvals verify` ([#7](https://github.com/hepdevorg/hep-cli/issues/7))
+are not in this build.
 
 ```sh
-export HEP_APPROVALS_API_KEY=…   # from the Approvals console
+hep login --product approvals --env qa
 hep approvals capture --id checkout-redesign --title "Checkout redesign" \
   --summary "Larger pay button" --rationale "People missed it" \
   --before http://127.0.0.1:4317/?story=checkout --after http://127.0.0.1:4318/?story=checkout \
@@ -594,11 +601,11 @@ the before commit as `source.base`, the after commit as `source.commit`, and eac
 git object at `HEAD`. The gate compares covered paths by name, so name
 each path of the repository's rule with `--covered` (the console shows the rule; the gate's
 `required`): `.` does not stand for them, and a capture that misses one makes `check` and
-`wait` exit 9. Reading the rule with a key would let hep default to it
+`wait` exit 9. Reading the rule from the API would let hep default to it
 ([hepos-approvals#90](https://github.com/hepdevorg/hepos-approvals/issues/90)). A commit, an
 edit under a covered path or a rebuilt preview during the capture refuses it (exit 4 or 6). The
-workspace comes from the key (`GET /v1/workspace`); nothing is uploaded. The bundle goes to
-`--out`, which must not exist, or `~/.cache/hep/approvals/<id>-<time>`; a refused capture
+workspace comes from `GET /v1/workspace` using your Approvals credential; nothing is uploaded.
+The bundle goes to `--out`, which must not exist, or `~/.cache/hep/approvals/<id>-<time>`; a refused capture
 removes it. Mockups (`--mockup-before`, `--mockup-after`) are static directories with
 `index.html` as their only HTML file, lowercase `html js mjs css woff2 png webp jpg svg json`
 files at paths of letters, digits, `.`, `_` and `-`, within the api's size caps.

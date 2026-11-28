@@ -77,10 +77,11 @@ type DeviceCode struct {
 
 // errSignedOut is a refresh token the issuer no longer accepts.
 func errSignedOut(profile Profile) error {
-	if profile.todoSession {
+	if profile.product != nil {
 		return exit.With(
 			exit.Auth,
-			signedOut{"the Todo sign-in ended or was revoked; run `" + profile.loginCommand() + "`"},
+			signedOut{"the " + profile.product.name + " sign-in ended or was revoked; run `" +
+				profile.loginCommand() + "`"},
 		)
 	}
 
@@ -102,9 +103,9 @@ func (signedOut) Is(target error) bool { return target == errSignedOutMarker }
 // answered invalid_target for it. Direct products are fixed when the person
 // approves the sign-in, so only a new sign-in can add one.
 func errNotGranted(profile Profile, audience Audience) error {
-	if profile.todoSession {
-		return exit.With(exit.Auth, notGranted{"the approved workspace does not grant Todo; " +
-			"turn on Todo in the workspace and run `" + profile.loginCommand() + "`"})
+	if profile.product != nil {
+		return exit.With(exit.Auth, notGranted{"the approved workspace does not grant " + profile.product.name +
+			"; turn on " + profile.product.name + " in the workspace and run `" + profile.loginCommand() + "`"})
 	}
 
 	return exit.With(exit.Auth, notGranted{audience.Name + " is not part of hep's hepos sign-in for --env " +
@@ -218,8 +219,9 @@ func (s *Service) discover(ctx context.Context, profile Profile) (endpoints, err
 		return found, fmt.Errorf("read the issuer's configuration at %s: HTTP %d", profile.Issuer, status)
 	}
 
-	if profile.todoSession && found.Issuer != profile.Issuer {
-		return found, errors.New("the issuer's discovery document does not match the configured Todo issuer")
+	if profile.product != nil && found.Issuer != profile.Issuer {
+		return found, errors.New("the issuer's discovery document does not match the configured " +
+			profile.product.name + " issuer")
 	}
 
 	for _, endpoint := range []string{found.Token, found.DeviceAuthorization, found.Revocation} {
@@ -287,8 +289,8 @@ type redemption struct {
 }
 
 // deviceSignIn runs the selected device grant. The aggregate client starts
-// without a resource (approval decides the products); Todo names its sole
-// resource when starting and redeeming the grant.
+// without a resource (approval decides the products); a dedicated client
+// names its sole resource when starting and redeeming the grant.
 func (s *Service) deviceSignIn(ctx context.Context, profile Profile, show func(DeviceCode)) (redemption, error) {
 	found, err := s.discover(ctx, profile)
 	if err != nil {
@@ -296,9 +298,8 @@ func (s *Service) deviceSignIn(ctx context.Context, profile Profile, show func(D
 	}
 
 	form := url.Values{"client_id": {profile.deviceClient()}, "scope": {signInScope}}
-	if profile.todoSession {
-		audience, _ := profile.Audience(AudienceTodo)
-		form.Set("resource", audience.Resource)
+	if profile.product != nil {
+		form.Set("resource", profile.product.audiences[0].Resource)
 	}
 
 	if name := s.deviceName(); name != "" {
@@ -328,7 +329,7 @@ func (s *Service) deviceSignIn(ctx context.Context, profile Profile, show func(D
 	issuer, _ := secureURL(profile.Issuer)
 
 	verification := start.VerificationURIComplete
-	if profile.todoSession || !sameOrigin(issuer, verification) {
+	if profile.product != nil || !sameOrigin(issuer, verification) {
 		verification = start.VerificationURI
 	}
 
@@ -403,7 +404,7 @@ func (s *Service) pollDevice(
 
 			return redemption{tokens: tokens, audience: audience, refused: refused}, nil
 		case tokens.Error == "invalid_target":
-			if profile.todoSession {
+			if profile.product != nil {
 				return redemption{}, errNotGranted(profile, audience)
 			}
 
@@ -493,7 +494,7 @@ func (s *Service) revoke(ctx context.Context, profile Profile, client, refreshTo
 }
 
 func (p Profile) issuerError(action string, status int, code string) error {
-	if !p.todoSession {
+	if p.product == nil {
 		return issuerError(action, status, code)
 	}
 

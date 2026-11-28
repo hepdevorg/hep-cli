@@ -79,11 +79,11 @@ func (s *Session) Who() string {
 	return s.Subject
 }
 
-// SessionName is the credential store name of hep's sign-in for the
-// environment.
+// SessionName is the credential store name of hep's sign-in for this
+// environment and, for a dedicated sign-in, its product.
 func (p Profile) SessionName() string {
-	if p.todoSession {
-		return "session-todo-" + p.Name
+	if p.product != nil {
+		return "session-" + p.product.audiences[0].ID + "-" + p.Name
 	}
 
 	return "session-" + p.Name
@@ -155,10 +155,10 @@ func (s *Service) LoadSession(profile Profile) (*Session, credentials.Location, 
 	var session Session
 	if err = sonic.Unmarshal(body, &session); err != nil || session.RefreshToken == "" || session.ID == "" ||
 		session.Version != sessionVersion {
-		if profile.todoSession {
+		if profile.product != nil {
 			return nil, "", exit.New(
 				exit.Auth,
-				"the stored Todo sign-in is unreadable; run `"+profile.loginCommand()+"`",
+				"the stored "+profile.product.name+" sign-in is unreadable; run `"+profile.loginCommand()+"`",
 			)
 		}
 
@@ -166,9 +166,9 @@ func (s *Service) LoadSession(profile Profile) (*Session, credentials.Location, 
 			" is unreadable; run `hep login --env "+profile.Name+"`")
 	}
 
-	if profile.todoSession && session.ClientID != profile.deviceClient() {
+	if profile.product != nil && session.ClientID != profile.deviceClient() {
 		return nil, "", exit.New(exit.Auth,
-			"the stored Todo sign-in has the wrong client; run `"+profile.loginCommand()+"`")
+			"the stored "+profile.product.name+" sign-in has the wrong client; run `"+profile.loginCommand()+"`")
 	}
 
 	return &session, location, nil
@@ -186,7 +186,7 @@ func (s *Service) saveSession(profile Profile, session *Session, allowFile bool)
 }
 
 // cachedToken is session's cached access token for audience when it stays
-// valid for refreshMargin and is not rejected (one a product just refused);
+// valid for the caller's use and is not rejected (one a product just refused);
 // nil otherwise, or when it cannot be read.
 func (s *Service) cachedToken(profile Profile, session *Session, audience Audience, rejected string) *AccessToken {
 	token := s.storedToken(profile, session, audience)
@@ -198,7 +198,7 @@ func (s *Service) cachedToken(profile Profile, session *Session, audience Audien
 }
 
 func (p Profile) tokenFresh(token *AccessToken, now time.Time) bool {
-	if p.todoSession {
+	if p.product != nil {
 		// The CLI uses the token immediately rather than handing it to a caching harness.
 		return token.Token != "" && token.ExpiresAt.Sub(now) > cachedUse
 	}
@@ -381,9 +381,9 @@ func (s *Service) previousSignIn(profile Profile, allowFile bool) (*Session, err
 		return nil, nil
 	}
 
-	if profile.todoSession {
-		return nil, exit.With(exit.Blocked, fmt.Errorf("hep cannot read its stored Todo sign-in; "+
-			"unlock the OS credential store before replacing it: %w", err))
+	if profile.product != nil {
+		return nil, exit.With(exit.Blocked, fmt.Errorf("hep cannot read its stored %s sign-in; "+
+			"unlock the OS credential store before replacing it: %w", profile.product.name, err))
 	}
 
 	return nil, exit.With(exit.Blocked, fmt.Errorf("hep cannot read its stored hepos sign-in, which a new one "+
@@ -487,9 +487,9 @@ var ErrSignInChanged = exit.New(exit.Auth, "hep's hepos sign-in changed (another
 	"another workspace)")
 
 // Mint returns an access token for the audience id from hep's sign-in that
-// stays valid for at least refreshMargin. signIn, when set, is the ID of the
-// only sign-in to mint from: any other stored one is ErrSignInChanged,
-// before anything is refreshed or handed out. rejected is a token the
+// stays valid for a harness's cache or a dedicated product command. signIn,
+// when set, is the ID of the only sign-in to mint from: any other stored
+// one is ErrSignInChanged before anything is refreshed or handed out. rejected is a token the
 // product just refused (empty: none), which is never handed out again. A
 // token is minted under the session lock, after reading the stored sign-in
 // again (another hep may have minted or signed in meanwhile), and the
@@ -550,11 +550,12 @@ func (s *Service) Mint(ctx context.Context, profile Profile, id, signIn, rejecte
 		return nil, err
 	}
 
-	// Near the session's absolute end the issuer mints shorter tokens; one
-	// a helper would keep past its expiry is of no use.
+	// Near the session's absolute end the issuer mints shorter tokens; refuse
+	// one that would expire while a harness or command is still using it.
 	if !profile.tokenFresh(access, s.Now()) {
-		if profile.todoSession {
-			return nil, exit.New(exit.Auth, "the Todo sign-in is expiring; run `"+profile.loginCommand()+"`")
+		if profile.product != nil {
+			return nil, exit.New(exit.Auth, "the "+profile.product.name+" sign-in is expiring; run `"+
+				profile.loginCommand()+"`")
 		}
 
 		return nil, exit.New(exit.Auth, "hep's hepos sign-in for --env "+profile.Name+" ends at "+
@@ -573,7 +574,7 @@ func (s *Service) usableSession(profile Profile, audience Audience, signIn strin
 	session, location, err := s.LoadSession(profile)
 
 	switch {
-	case profile.todoSession && errors.Is(err, credentials.ErrUnavailable) && !s.keyringMarked(profile.SessionName()):
+	case profile.product != nil && errors.Is(err, credentials.ErrUnavailable) && !s.keyringMarked(profile.SessionName()):
 		return nil, "", errNotSignedIn(profile)
 	case err != nil:
 		return nil, "", err
@@ -702,7 +703,7 @@ func (s *Service) SignOut(ctx context.Context, profile Profile) (signedIn bool, 
 	defer unlock()
 
 	session, location, err := s.LoadSession(profile)
-	if profile.todoSession && errors.Is(err, credentials.ErrUnavailable) && !s.keyringMarked(profile.SessionName()) {
+	if profile.product != nil && errors.Is(err, credentials.ErrUnavailable) && !s.keyringMarked(profile.SessionName()) {
 		// No file and no record of storing a keyring sign-in.
 		if err = s.revokePending(ctx, profile, "", tokenTimeout, false); err != nil {
 			return false, errors.Join(ErrPendingRevoke, err)
@@ -747,8 +748,9 @@ var ErrPendingRevoke = exit.New(exit.Failure, "the issuer did not confirm signin
 var ErrRevokeFailed = errors.New("the issuer did not confirm the sign-out")
 
 func errOtherIssuer(profile Profile) error {
-	if profile.todoSession {
-		return exit.New(exit.Auth, "the stored Todo sign-in is from another issuer; run `"+profile.loginCommand()+"`")
+	if profile.product != nil {
+		return exit.New(exit.Auth, "the stored "+profile.product.name+" sign-in is from another issuer; run `"+
+			profile.loginCommand()+"`")
 	}
 
 	return exit.New(exit.Auth, "hep's stored hepos sign-in for --env "+profile.Name+
@@ -756,9 +758,9 @@ func errOtherIssuer(profile Profile) error {
 }
 
 func errNotSignedIn(profile Profile) error {
-	if profile.todoSession {
-		return exit.New(exit.Auth, "hep is not signed in to Todo; run `"+profile.loginCommand()+
-			"` or set HEP_TODO_API_KEY")
+	if profile.product != nil {
+		return exit.New(exit.Auth, "hep is not signed in to "+profile.product.name+"; run `"+profile.loginCommand()+
+			"` or set "+profile.keyEnvironment())
 	}
 
 	return exit.New(exit.Auth, "hep is not signed in to hepos for --env "+profile.Name+

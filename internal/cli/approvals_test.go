@@ -636,7 +636,7 @@ func TestApprovalsKey(t *testing.T) {
 	for _, tc := range []struct {
 		name, key, want string
 	}{
-		{"unset", "", "HEP_APPROVALS_API_KEY"},
+		{"unset", "", "hep login --product approvals --env qa"},
 		{"not a hep key", "sk-something", "hep-v1-"},
 		{"refused", "hep-v1-revokedkey0123456789", "401"},
 	} {
