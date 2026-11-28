@@ -11,11 +11,22 @@ import (
 )
 
 func (t todoCommands) notifications() *cobra.Command {
-	group := &cobra.Command{Use: "notifications", Short: "Read or change your Todo email preferences"}
+	group := &cobra.Command{
+		Use:   "notifications",
+		Short: "Read or change your Todo email preferences",
+		Args: func(_ *cobra.Command, args []string) error {
+			if len(args) != 0 {
+				return exit.New(exit.Usage, "unknown notification command; run `hep todo notifications --help`")
+			}
+
+			return nil
+		},
+		RunE: func(cmd *cobra.Command, _ []string) error { return cmd.Help() },
+	}
 	group.AddCommand(&cobra.Command{
 		Use:   "get",
 		Short: "Show your stored and effective email preferences in this workspace",
-		Args:  cobra.NoArgs,
+		Args:  noArgs,
 		RunE: func(cmd *cobra.Command, _ []string) error {
 			return t.notificationRequest(cmd, (*client.Client).NotificationPreferences)
 		},
@@ -30,7 +41,7 @@ func (t todoCommands) setNotifications() *cobra.Command {
 	cmd := &cobra.Command{
 		Use:   "set --digest VALUE --urgent VALUE --timezone AREA/CITY",
 		Short: "Replace all your Todo email preferences in this workspace",
-		Args:  cobra.NoArgs,
+		Args:  noArgs,
 		RunE: func(cmd *cobra.Command, _ []string) error {
 			in, err := notificationInput(digest, urgent, zone)
 			if err != nil {
