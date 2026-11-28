@@ -8,6 +8,7 @@ import (
 	"strings"
 	"time"
 
+	hepa "github.com/hepdevorg/hepos-approvals/client"
 	"github.com/hepdevorg/hepos-approvals/client/manifest"
 
 	"github.com/hepdevorg/hep-cli/internal/config"
@@ -133,7 +134,7 @@ func StaleCovered(ctx context.Context, git Git, head, commit string, covered []m
 // the rule requires that the capture does not name, and the whole
 // repository when the api did not say (an older api): the GitHub check
 // refuses either, so no local check may pass them.
-func Uncaptured(entry GateEntry) []StalePath {
+func Uncaptured(entry hepa.GateEntry) []StalePath {
 	if entry.Missing == nil {
 		return []StalePath{{Path: ".", Reason: ReasonCoverageUnknown}}
 	}

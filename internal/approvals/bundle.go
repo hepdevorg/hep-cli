@@ -16,14 +16,6 @@ import (
 	"github.com/hepdevorg/hepos-approvals/client/manifest"
 )
 
-// mockupMedia is the media type each mockup file extension of the allowlist
-// is uploaded as (the api refuses a mockup file stored as anything else).
-var mockupMedia = map[string]string{
-	".html": "text/html", ".js": "text/javascript", ".mjs": "text/javascript", ".css": "text/css",
-	".woff2": "font/woff2", ".png": "image/png", ".webp": "image/webp", ".jpg": "image/jpeg",
-	".svg": "image/svg+xml", ".json": "application/json",
-}
-
 const (
 	// captureMedia is every capture's media type.
 	captureMedia = "image/png"
@@ -235,7 +227,7 @@ func (b *Bundle) Media() (map[string]string, error) {
 
 	for _, mockup := range b.Manifest.Mockups {
 		for _, f := range mockup.Files {
-			kind, ok := mockupMedia[path.Ext(f.Path)]
+			kind, ok := manifest.MockupMediaType(path.Ext(f.Path))
 			if !ok {
 				return nil, bundleError("mockup file %s/%s has an extension outside the allowlist", mockup.Name, f.Path)
 			}
