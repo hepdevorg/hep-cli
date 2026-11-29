@@ -20,7 +20,7 @@ const (
 	publishGitURL  = "https://git.registry.qa.hep.dev/registry.local/acme/team-skills.git"
 	publishReceipt = `{"source":{"id":"source-1"},"commit":{"state":"pending","reasons":[]},` +
 		`"publisher_id":"user-1","version":"v1.0.0","git_url":"` + publishGitURL + `"}`
-	publishKey = "hep-v1-legacy-must-not-be-read"
+	publishKey = "hep_registry-key-must-not-be-read"
 )
 
 func publishEndpoint(t *testing.T, f *fixture, check func(http.ResponseWriter, *http.Request)) *atomic.Int64 {

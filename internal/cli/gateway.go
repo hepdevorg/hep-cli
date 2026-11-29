@@ -72,8 +72,10 @@ type gatewayRun struct {
 	key productKey
 }
 
-// productKey names one product's hep-v1- key: where it is stored, what the
-// prompts call it, and the command that stores it.
+// productKey names one product's scoped workspace key (hep_, accounts ADR
+// 0015): where it is stored, what the prompts call it, and the command that
+// stores it. Every product takes the same kind of key; hep stores it once per
+// product.
 type productKey struct {
 	credential string
 	label      string
@@ -114,7 +116,7 @@ func (r *gatewayRun) deleteKey() error {
 // gatewayKeyFor is the hepos Gateway's key for profile.
 func gatewayKeyFor(profile gateway.Profile) productKey {
 	return productKey{
-		credential: profile.CredentialName(), label: "hepos Gateway", where: profile.Console,
+		credential: profile.CredentialName(), label: "hepos Gateway", where: profile.KeysPage(),
 		install: "hep install gateway",
 	}
 }
@@ -233,7 +235,8 @@ func gatewayInstallCommand(env *Env) *cobra.Command {
 		Long: "Writes each picked harness's provider configuration for hepos Gateway. Login mode (the " +
 			"default) installs the hepos extension into omp and Pi and the plugin into OpenCode, which sign in " +
 			"with /login or /connect; Codex 0.166 and later sign in natively; Claude Code (and older Codex) use " +
-			"`hep gateway token` with hep's own sign-in (`hep login`). Key mode stores your hep-v1- key " +
+			"`hep gateway token` with hep's own sign-in (`hep login`). Key mode stores your scoped workspace key " +
+			"(hep_, from Accounts → API keys) " +
 			"in the OS credential store; harnesses read it through `hep gateway token`, so no configuration file " +
 			"holds it (OpenCode, which cannot run a helper, reads a private mode-0600 file and needs " +
 			"--opencode-key-file). " +
@@ -255,7 +258,7 @@ func addInstallFlags(command *cobra.Command, flags *installFlags) {
 	addOMPProfileFlag(f, &flags.ompProfiles, "omp profile to install into (repeatable; \"default\" is the "+
 		"default profile, \"all\" every profile); default: pick in a terminal, else the active one (OMP_PROFILE)")
 	f.StringVar(&flags.auth, "auth", gateway.AuthLogin,
-		"How harnesses authenticate: login (each signs in to hepos) or key (a hep-v1- key)")
+		"How harnesses authenticate: login (each signs in to hepos) or key (a hep_ key)")
 	f.StringVar(&flags.scope, "scope", gateway.ScopeUser,
 		"Claude Code settings scope: user (~/.claude) or project (.claude/settings.local.json here)")
 	f.BoolVar(&flags.makeDefault, "make-default", false,
@@ -268,7 +271,7 @@ func addInstallFlags(command *cobra.Command, flags *installFlags) {
 		"Do not ask for confirmation; without --harness, install every supported harness",
 	)
 	f.BoolVar(&flags.force, "force", false, "Overwrite managed values you changed since hep wrote them")
-	f.BoolVar(&flags.keyStdin, "key-stdin", false, "Read the hep-v1- key from stdin")
+	f.BoolVar(&flags.keyStdin, "key-stdin", false, "Read the hep_ key from stdin")
 	f.BoolVar(&flags.allowFile, "allow-file-storage", false,
 		"Without an OS credential store, keep the key or hep's sign-in (and Codex's own) in a private "+
 			"mode-0600 file")
@@ -751,26 +754,34 @@ func (r *gatewayRun) gatewayKey(flags installFlags) ([]byte, bool, error) {
 	}
 
 	key, found, err := r.storedKey()
-	if err != nil || found {
-		return key, found, err
-	}
-
-	if !r.interactive() || r.env.ReadSecret == nil {
-		return nil, false, exit.New(exit.Auth, "no "+r.key.label+" hep-v1- key stored for --env "+r.profile.Name+
-			"; create one in "+r.key.where+" and pipe it with --key-stdin")
-	}
-
-	body, err := r.env.ReadSecret("Paste your " + r.key.label + " hep-v1- key from " + r.key.where + ": ")
 	if err != nil {
 		return nil, false, err
 	}
 
-	key, err = validKey(body)
+	if found {
+		if _, err = validKey(key, r.key.label); err != nil {
+			return nil, false, r.retiredKey()
+		}
+
+		return key, true, nil
+	}
+
+	if !r.interactive() || r.env.ReadSecret == nil {
+		return nil, false, exit.New(exit.Auth, "no "+r.key.label+" hep_ key stored for --env "+r.profile.Name+
+			"; create one in "+r.key.where+" and pipe it with --key-stdin")
+	}
+
+	body, err := r.env.ReadSecret("Paste your " + r.key.label + " hep_ key from " + r.key.where + ": ")
+	if err != nil {
+		return nil, false, err
+	}
+
+	key, err = validKey(body, r.key.label)
 
 	return key, false, err
 }
 
-// readKeyLine reads and validates one hep-v1- key line of stdin, through the
+// readKeyLine reads and validates one hep_ key line of stdin, through the
 // prompts' buffer (which may already hold it).
 func readKeyLine(env *Env, label string) ([]byte, error) {
 	line, err := env.input().ReadSlice('\n')
@@ -783,11 +794,19 @@ func readKeyLine(env *Env, label string) ([]byte, error) {
 	}
 
 	if len(bytes.TrimSpace(line)) == 0 {
-		return nil, exit.New(exit.Usage, "--key-stdin read no "+label+" key; pipe one hep-v1- key per line, "+
-			"one for each product in picker order")
+		return nil, exit.New(exit.Usage, "--key-stdin read no "+label+" key; pipe one hep_ key per line ("+
+			"`hep install`: one for each product in picker order)")
 	}
 
-	return validKey(bytes.Clone(line))
+	return validKey(bytes.Clone(line), label)
+}
+
+// retiredKey refuses a stored key without a scoped workspace key's shape: a
+// hep-v1- key from before scoped keys, which no product takes any more.
+func (r *gatewayRun) retiredKey() error {
+	return exit.New(exit.Auth, "the stored "+r.key.label+" key for --env "+r.profile.Name+" is not a hep_ key "+
+		"(hep-v1- keys are retired); create a hep_ key in "+r.key.where+" and store it with `"+r.key.install+
+		" --auth key --key-stdin --env "+r.profile.Name+" < key.txt`")
 }
 
 // storedKey loads the environment's stored key; found is false when none is
@@ -821,20 +840,19 @@ func (r *gatewayRun) keyUnchanged(key []byte, stored bool) error {
 	return nil
 }
 
-func validKey(body []byte) ([]byte, error) {
+// validKey trims body and checks it has a scoped workspace key's shape
+// (gateway.ScopedKeyShape). The product decides whether the key is valid;
+// the key is never repeated.
+func validKey(body []byte, label string) ([]byte, error) {
 	key := bytes.TrimSpace(body)
 
 	switch {
 	case len(key) > maxKey:
 		return nil, exit.New(exit.Usage, "the key is too long")
-	case !bytes.HasPrefix(key, []byte("hep-v1-")):
-		return nil, exit.New(exit.Usage, "a hepos Gateway key starts with hep-v1-")
-	}
-
-	for _, c := range key {
-		if c <= ' ' || c == 0x7f {
-			return nil, exit.New(exit.Usage, "the key must be one line without spaces")
-		}
+	case !gateway.ScopedKeyShape(key):
+		return nil, exit.New(exit.Usage, fmt.Sprintf("a %s key is a scoped workspace key: %s and %d more letters, "+
+			"digits, - or _ (create one in Accounts → API keys)", label, gateway.ScopedKeyPrefix,
+			gateway.ScopedKeyLength-len(gateway.ScopedKeyPrefix)))
 	}
 
 	return key, nil
@@ -1491,6 +1509,11 @@ func gatewayTokenCommand(env *Env) *cobra.Command {
 				}
 
 				return err
+			}
+
+			// A retired hep-v1- key would only be refused by the Gateway.
+			if !gateway.ScopedKeyShape(key) {
+				return run.retiredKey()
 			}
 
 			_, err = cmd.OutOrStdout().Write(key)

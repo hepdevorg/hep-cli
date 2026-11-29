@@ -103,7 +103,7 @@ func TestHelp(t *testing.T) {
 func TestErrorsNeverEchoArguments(t *testing.T) {
 	t.Parallel()
 
-	const sentinel = "hep-v1-SENTINELsecret"
+	const sentinel = "hep_SENTINELsecret"
 
 	for _, args := range [][]string{
 		{sentinel},
@@ -127,7 +127,7 @@ func TestErrorsNeverEchoArguments(t *testing.T) {
 func TestNoCommandEchoesArguments(t *testing.T) {
 	t.Parallel()
 
-	const sentinel = "hep-v1-SENTINELsecret"
+	const sentinel = "hep_SENTINELsecret"
 
 	var paths [][]string
 

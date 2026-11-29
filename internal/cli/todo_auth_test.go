@@ -79,7 +79,11 @@ func TestTodoProductAuthLifecycle(t *testing.T) {
 
 	var polls, refreshes, revokes, calls int
 
-	ring := memRing{secrets: map[string]string{credentials.Service + "/session-qa": "aggregate-not-todo"}}
+	// A key stored earlier gives way to the newer device sign-in.
+	ring := memRing{secrets: map[string]string{
+		credentials.Service + "/session-qa": "aggregate-not-todo",
+		credentials.Service + "/todo-qa":    "hep_" + strings.Repeat("k", 88),
+	}}
 	now := time.Now()
 	env := todoAuthEnv(t, ring, func(r *http.Request) (*http.Response, error) {
 		if r.URL.Host == "api.todo.test" {
@@ -186,6 +190,11 @@ func TestTodoProductAuthLifecycle(t *testing.T) {
 		if strings.Contains(output, secret) {
 			t.Fatal("login disclosed a device credential")
 		}
+	}
+
+	if _, stored := ring.secrets[credentials.Service+"/todo-qa"]; stored ||
+		!strings.Contains(output, "deleted the stored Todo key") {
+		t.Fatal("the device sign-in left the stored Todo key in charge")
 	}
 
 	if code, _ = runTodoAuthCLI(env, "todo", "ready", "--env", "prod"); code != int(exit.Auth) || calls != 0 {
@@ -296,7 +305,7 @@ func TestTodoAuthRefusesInvalidKeyAndRedirect(t *testing.T) {
 
 	var calls int
 
-	validSecret := "hep-v1-" + strings.Repeat("a", 43)
+	validSecret := "hep_" + strings.Repeat("a", 88)
 	env := todoAuthEnv(t, downRing{}, func(r *http.Request) (*http.Response, error) {
 		calls++
 

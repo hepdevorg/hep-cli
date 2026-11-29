@@ -29,7 +29,7 @@ import (
 )
 
 const (
-	approvalsKey = "hep-v1-approvalsfixturekey0123456789"
+	approvalsKey = "hep_approvalsfixturekey0123456789approvalsfixturekey0123456789approvalsfixturekey0123456789a"
 	proposalID   = "checkout-redesign"
 	workspaceID  = "0b7c3f2e-9d41-4c55-8a1e-2f6d7c8e9a10"
 	policyID     = "5f0e8d2c-1b3a-4c7d-9e6f-a1b2c3d4e5f6"
@@ -719,8 +719,9 @@ func TestApprovalsKey(t *testing.T) {
 		name, key, want string
 	}{
 		{"unset", "", "hep login --product approvals --env qa"},
-		{"not a hep key", "sk-something", "hep-v1-"},
-		{"refused", "hep-v1-revokedkey0123456789", "401"},
+		{"not a hep key", "sk-something", "hep_"},
+		{"retired", "hep-v1-revokedkey0123456789", "hep_"},
+		{"refused", "hep_" + strings.Repeat("r", 88), "401"},
 	} {
 		t.Run(tc.name, func(t *testing.T) {
 			t.Parallel()

@@ -105,14 +105,14 @@ func (t todoCommands) notificationRequest(
 	cmd *cobra.Command,
 	call func(*client.Client, context.Context) (client.NotificationPreferences, error),
 ) error {
-	c, err := todoPersonClient(t.env, cmd, *t.envName)
+	c, auth, err := todoPersonClient(t.env, cmd, *t.envName)
 	if err != nil {
 		return err
 	}
 
 	out, err := call(c, cmd.Context())
 	if err != nil {
-		return todoError(err)
+		return todoError(err, auth)
 	}
 
 	return printTodo(cmd, out)

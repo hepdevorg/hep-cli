@@ -37,8 +37,7 @@ func registryProduct() product {
 }
 
 func newRegistryRun(env *Env, cmd *cobra.Command, envName string) (*gatewayRun, error) {
-	return newProductRun(env, cmd, envName, gateway.ProductRegistry, registryName,
-		func(profile gateway.Profile) string { return profile.RegistryConsole })
+	return newProductRun(env, cmd, envName, gateway.ProductRegistry, registryName)
 }
 
 // toolbox is where hep installs and finds the pinned tools.
@@ -80,7 +79,7 @@ func registryInstallCommand(env *Env) *cobra.Command {
 			"skills through the skills CLI " + registry.SkillsVersion + " (Claude Code, Codex, OpenCode, Pi): hep " +
 			"downloads both pinned and integrity-checked into its data directory (the skills CLI needs Node.js). " +
 			"The Registry's requests and the tools' git carry an access token minted from hep's sign-in (`hep " +
-			"login`; --auth login, the default) or your hep-v1- key (--auth key), only through the tools' " +
+			"login`; --auth login, the default) or your hep_ key (--auth key), only through the tools' " +
 			"environment, never an argument or a file. hep points agnthub's skill installer at its own, which " +
 			"runs the pinned skills CLI only for a source at the Registry (backed up first, restored by `hep " +
 			"uninstall registry`), and records only what it verified the tools placed.",
@@ -100,12 +99,12 @@ func registryInstallCommand(env *Env) *cobra.Command {
 	f.StringSliceVar(&flags.skills, "skill", nil,
 		"Approved skills to install, by name or owner/repo:name; default: pick interactively")
 	f.StringVar(&flags.auth, "auth", gateway.AuthLogin,
-		"How the Registry is reached: login (hep's sign-in) or key (a hep-v1- key)")
+		"How the Registry is reached: login (hep's sign-in) or key (a hep_ key)")
 	f.BoolVar(&flags.dryRun, "dry-run", false, "Print the changes and the tool commands, and change nothing")
 	f.BoolVar(&flags.yes, "yes", false,
 		"Do not ask for confirmation; without --harness, install into every supported harness on PATH")
 	f.BoolVar(&flags.force, "force", false, "Overwrite managed values you changed since hep wrote them")
-	f.BoolVar(&flags.keyStdin, "key-stdin", false, "Read the hep-v1- key from stdin")
+	f.BoolVar(&flags.keyStdin, "key-stdin", false, "Read the hep_ key from stdin")
 	f.BoolVar(&flags.allowFile, "allow-file-storage", false,
 		"Without an OS credential store, keep the key or hep's sign-in in a private mode-0600 file")
 
@@ -198,7 +197,7 @@ func registryInstall(ctx context.Context, env *Env, cmd *cobra.Command, flags in
 
 		client.Credential = func(context.Context, []byte) ([]byte, error) { return key, nil }
 		client.Holder = "the key"
-		client.Remedy = "create one in " + run.profile.RegistryConsole + " and re-run with --auth key --key-stdin"
+		client.Remedy = "create one in " + run.profile.KeysPage() + " and re-run with --auth key --key-stdin"
 	}
 
 	picked, err := pickEntries(ctx, run, client, flags)

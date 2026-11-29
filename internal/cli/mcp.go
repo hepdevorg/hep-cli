@@ -27,14 +27,12 @@ import (
 type mcpProduct struct {
 	// endpoint is the server's MCP endpoint for a profile.
 	endpoint func(profile gateway.Profile) string
-	// console is where the product's keys are made.
-	console func(profile gateway.Profile) string
 	// id is the product and `hep mcp serve --server` value; audience is the
 	// audience of hep's sign-in its tokens are minted for in login mode;
 	// about is the picker's line.
 	id, name, audience, about string
 	// loginOnly: the product takes only a person's access token, so it runs
-	// on hep's sign-in alone: no key mode, no key (console is nil).
+	// on hep's sign-in alone: no key mode, no key.
 	loginOnly bool
 }
 
@@ -43,7 +41,6 @@ var hepm = mcpProduct{
 	id: "hepm", name: "hepos MCP Gateway", audience: gateway.AudienceHepm,
 	about:    "your workspace's third-party MCP servers, as one MCP server in every harness",
 	endpoint: func(profile gateway.Profile) string { return profile.Hepm + "/" },
-	console:  func(profile gateway.Profile) string { return profile.HepmConsole },
 }
 
 // suite is the hepos Suite MCP router: the workspace's hepos products'
@@ -70,25 +67,19 @@ func (p mcpProduct) newRun(env *Env, cmd *cobra.Command, envName string) (*gatew
 		return run, nil
 	}
 
-	return newProductRun(env, cmd, envName, p.id, p.name, p.console)
+	return newProductRun(env, cmd, envName, p.id, p.name)
 }
 
-// newProductRun is a run that stores and reads product id's own key
-// (`<id>-<env>`): hepos keys are per product. console is where its keys are
-// made.
-func newProductRun(
-	env *Env,
-	cmd *cobra.Command,
-	envName, id, name string,
-	console func(gateway.Profile) string,
-) (*gatewayRun, error) {
+// newProductRun is a run that stores and reads product id's own copy of a
+// scoped workspace key (`<id>-<env>`), made in Accounts.
+func newProductRun(env *Env, cmd *cobra.Command, envName, id, name string) (*gatewayRun, error) {
 	run, err := newGatewayRun(env, cmd, envName)
 	if err != nil {
 		return nil, err
 	}
 
 	run.key = productKey{
-		credential: id + "-" + run.profile.Name, label: name, where: console(run.profile),
+		credential: id + "-" + run.profile.Name, label: name, where: run.profile.KeysPage(),
 		install: "hep install " + id,
 	}
 
@@ -282,11 +273,16 @@ func (p mcpProduct) serve(ctx context.Context, run *gatewayRun, auth string) err
 		key, _, err := run.loadKey()
 		if err != nil {
 			if errors.Is(err, credentials.ErrNotFound) {
-				return mcpbridge.Credential{}, exit.New(exit.Auth, "no hep-v1- key stored for --env "+
+				return mcpbridge.Credential{}, exit.New(exit.Auth, "no hep_ key stored for --env "+
 					run.profile.Name+"; run `hep install "+p.id+" --auth key --env "+run.profile.Name+"`")
 			}
 
 			return mcpbridge.Credential{}, err
+		}
+
+		// A retired hep-v1- key would only be refused by the server.
+		if !gateway.ScopedKeyShape(key) {
+			return mcpbridge.Credential{}, run.retiredKey()
 		}
 
 		digest := sha256.Sum256(key)
@@ -328,7 +324,7 @@ func (p mcpProduct) installCommand(env *Env) *cobra.Command {
 		Short: "Add " + p.name + " to the harnesses you pick",
 		Long: "Adds " + p.name + " as one MCP server to each picked harness (omp, Claude Code, Codex, OpenCode, " +
 			"Pi). The harness starts `hep mcp serve`, which adds an access token from hep's sign-in (`hep login`; " +
-			"--auth login, the default) or your hep-v1- key from the OS credential store (--auth key), so no " +
+			"--auth login, the default) or your hep_ key from the OS credential store (--auth key), so no " +
 			"configuration file holds either. Existing files are backed up before the first change; re-running " +
 			"changes only what differs.",
 		RunE: func(cmd *cobra.Command, _ []string) error { return p.install(cmd.Context(), env, cmd, flags) },
@@ -341,12 +337,12 @@ func (p mcpProduct) installCommand(env *Env) *cobra.Command {
 	addOMPProfileFlag(f, &flags.ompProfiles, "omp profile to install into (repeatable; \"default\" is the "+
 		"default profile, \"all\" every profile); default: pick in a terminal, else the active one (OMP_PROFILE)")
 	f.StringVar(&flags.auth, "auth", gateway.AuthLogin,
-		"How the server authenticates: login (hep's sign-in) or key (a hep-v1- key)")
+		"How the server authenticates: login (hep's sign-in) or key (a hep_ key)")
 	f.BoolVar(&flags.dryRun, "dry-run", false, "Print the changes as a diff and write nothing")
 	f.BoolVar(&flags.yes, "yes", false,
 		"Do not ask for confirmation; without --harness, install every supported harness")
 	f.BoolVar(&flags.force, "force", false, "Overwrite managed values you changed since hep wrote them")
-	f.BoolVar(&flags.keyStdin, "key-stdin", false, "Read the hep-v1- key from stdin")
+	f.BoolVar(&flags.keyStdin, "key-stdin", false, "Read the hep_ key from stdin")
 	f.BoolVar(&flags.allowFile, "allow-file-storage", false,
 		"Without an OS credential store, keep the key or hep's sign-in in a private mode-0600 file")
 

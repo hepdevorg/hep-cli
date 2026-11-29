@@ -64,7 +64,7 @@ var (
 	// literalSecret is a credential written out: a bearer token or a key with
 	// a well-known prefix.
 	literalSecret = regexp.MustCompile(`(?i)\bbearer\s+[A-Za-z0-9._~+/=-]{8,}|` +
-		`\b(?:hep-v1-|sk-|sk_|ghp_|gho_|ghs_|ghu_|github_pat_|glpat-|xox[abposr]-|AKIA|AIza)[A-Za-z0-9_\-]{8,}`)
+		`\b(?:hep_|hep-v1-|sk-|sk_|ghp_|gho_|ghs_|ghu_|github_pat_|glpat-|xox[abposr]-|AKIA|AIza)[A-Za-z0-9_\-]{8,}`)
 	// urlUserinfo is the credentials part of a URL.
 	urlUserinfo = regexp.MustCompile(`(?i)\b([a-z][a-z0-9+.-]*://)[^/\s@]+@`)
 	// urlQuery is a URL's query and fragment, which can carry an API key or

@@ -77,8 +77,9 @@ func approvalsCommand(env *Env) *cobra.Command {
 		Short: "Propose visual changes to hepos Approvals and check their approval",
 		Long: "Capture a visual change into a local bundle, submit it as a revision of a proposal, follow its " +
 			"review, and check that an approval still covers the local HEAD. Run `hep login --product approvals` " +
-			"or set " + approvalsKeyVariable + " to an Approvals API key. Attestations and offline verification " +
-			"are not in this build.",
+			"(device sign-in), store a scoped workspace key (hep_, from Accounts → Workspace → API keys) with " +
+			"`hep login --product approvals --auth key`, or set " + approvalsKeyVariable + " to one. " +
+			"Attestations and offline verification are not in this build.",
 		RunE: func(cmd *cobra.Command, _ []string) error { return cmd.Help() },
 	}
 

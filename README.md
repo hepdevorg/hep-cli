@@ -69,17 +69,30 @@ Registry's catalogue and its tools' git. `hep login` lists which products the si
 - hep keeps the sign-in in the credential store as `session-<env>` (refresh token, who, which
   workspace, which products it grants) and each product's last access token as
   `session-<env>-<product>`. Without an OS credential store pass `--allow-file-storage`.
-- The hepos account API refuses these tokens: key mode (`--auth key`) still needs a key made in
-  the product's console.
+- The hepos account API refuses these tokens: key mode (`--auth key`) still needs a scoped
+  workspace key (`hep_…`, [accounts ADR 0015](https://github.com/hepdevorg/accounts/blob/main/docs/adr/0015-scoped-workspace-api-keys.md))
+  made in Accounts → Workspace → API keys (https://app.accounts.qa.hep.dev on QA). One key
+  carries grants for several products; hep stores a copy per product. `hep-v1-` keys are
+  retired: no product takes them, and hep refuses one before sending it.
 
 ### hep todo
 
-Sign in with `hep login --product todo --env qa` (use `prod` for production), or
-provide the Todo API key in `HEP_TODO_API_KEY`. An explicitly supplied key takes
-precedence; don't put it on the command line. The Todo sign-in is separate from
-the default `hep login` sign-in. `hep logout --product todo --env qa` signs out
-of Todo in QA only. Use the same `--env` on every command in a workflow; this
-QA build defaults to `qa` for sign-in, Todo commands, and sign-out.
+Sign in with `hep login --product todo --env qa` (use `prod` for production), store a
+scoped workspace key with `hep login --product todo --env qa --auth key` (a no-echo prompt in
+a terminal; `--key-stdin < key.txt` from a pipe), or provide the key in `HEP_TODO_API_KEY`.
+The variable takes precedence over a stored key, which takes precedence over the sign-in; a
+device sign-in deletes the stored key so the newest choice wins. Never put a key on the
+command line: hep reads it only from the prompt, stdin or that variable, checks only its shape
+(`hep_` and 88 more characters) and sends it only as `Authorization: Bearer`. The Todo sign-in
+is separate from the default `hep login` sign-in. `hep logout --product todo --env qa` deletes
+the stored key (revoke it in Accounts) and signs out of Todo in QA only. Use the same `--env` on
+every command in a workflow; this QA build defaults to `qa` for sign-in, Todo commands, and
+sign-out.
+
+With a key, Todo's refusals say what to do: 401 means the key is unknown, expired or revoked
+(create one in Accounts → Workspace → API keys); 403 `grant_required` names the missing grant
+(such as `todo.write_tasks`) when the catalog knows it; a 503 with `Retry-After` of at most 5
+seconds is retried twice (the request is resent unchanged), then reported (exit 1).
 
 ```sh
 hep todo ready --env qa --project TODO-10 --labels backend --json
@@ -152,7 +165,7 @@ hep todo notifications get --env qa
 hep todo notifications set --env qa --digest daily --urgent inherit --timezone America/Sao_Paulo
 ```
 
-These commands require person OAuth; they never use `HEP_TODO_API_KEY`.
+These commands require person OAuth; they never use `HEP_TODO_API_KEY` or a stored key.
 `set` replaces all preferences, so supply all three flags. `inherit` uses the
 workspace cadence or urgent setting; `--digest off` stops all personal email
 in this workspace. The response is JSON with both stored and effective values.
@@ -179,7 +192,8 @@ hep status --env qa
 `--yes`, `--dry-run`, `--force`, `--allow-file-storage`, `--key-stdin`, and the Gateway's
 `--scope`, `--make-default`, `--opencode-key-file`) and runs each picked product's installer in
 turn; a product whose changes you decline is skipped and the others go on. With `--json`, name one
-product. In key mode (`--auth key`) each product has its own key; `--key-stdin` reads one key per
+product. In key mode (`--auth key`) each product keeps its own copy of a scoped workspace key
+(`hep_…`; one key with each product's grants can serve them all); `--key-stdin` reads one key per
 line from a pipe (never a terminal: there, leave it out and paste each key at the no-echo
 prompt), one for each picked product in picker order except the Registry (without a terminal
 `hep install` skips it; use `hep install registry --agent ...`) and the Suite MCP (login only:
@@ -252,9 +266,10 @@ new `hep login` (perhaps to another workspace) the server answers the next reque
 error and stops, and the harness starts it again under the new sign-in. A product the
 sign-in does not grant (also one turned off while it runs) is answered with that message and
 `hep login`, and the server stops (exit 5). In key mode it is
-hepm's own `hep-v1-` key, stored as `hepm-<env>` (the Gateway's is `gateway-<env>`):
-`hep install hepm --auth key` asks for it (make one at https://app.mcp.qa.hep.dev on QA) or
-reads it with `--key-stdin`. The credential stays in that process's memory and is never in a
+a scoped workspace key (`hep_…`), stored as `hepm-<env>` (the Gateway's is `gateway-<env>`):
+`hep install hepm --auth key` asks for it (make one in Accounts → Workspace → API keys) or
+reads it with `--key-stdin`. A stored `hep-v1-` key is refused, not sent. The credential stays
+in that process's memory and is never in a
 configuration file, an argument or its log, which names only methods and HTTP statuses. Files
 are backed up and restored as for the
 Gateway; the Gateway's and hepm's values share Codex's `config.toml` and each uninstall removes
@@ -379,8 +394,8 @@ says to run `hep login`, then the dry run again.
 The Registry writes nothing that reaches it after the install (agents and skills are files), so
 no token outlives the run and no path needs a key; hep never takes the key from the Registry's
 `GET /v1/client-env`, which answers a token with a placeholder. In key mode (`--auth key`) it is
-the Registry's own key, stored as `registry-<env>` (make one at https://app.registry.qa.hep.dev
-on QA), in the same places. Either credential reaches the tools only in their environment.
+a scoped workspace key (`hep_…`), stored as `registry-<env>` (make one in Accounts → Workspace →
+API keys), in the same places. Either credential reaches the tools only in their environment.
 Their git reads only hep's settings (`GIT_CONFIG_GLOBAL=/dev/null`,
 `GIT_CONFIG_NOSYSTEM=1`, your `GIT_CONFIG_*` and `GIT_CONFIG_PARAMETERS` replaced), fetches only
 over https (`GIT_ALLOW_PROTOCOL=https`), and every https, http, git, ssh and file URL from the
@@ -528,7 +543,10 @@ hep install gateway --env qa --auth key        # pick harnesses; prompts for the
 hep install gateway --env qa --auth key --harness omp,claude-code,codex,pi --yes --key-stdin < key.txt
 ```
 
-The key (`hep-v1-…`, from the console) goes into the credential store; each harness config
+The key (`hep_…`, a scoped workspace key from Accounts → Workspace → API keys with the
+`gateway.read` grant, for the model listing, and `gateway.execute`, for inference) goes into the
+credential store (a stored `hep-v1-` key is refused, never handed out: store a `hep_` key with
+`--key-stdin`; a 403 `grant_required` names the grant the key lacks); each harness config
 calls `hep gateway token` by hep's absolute path (symlinks resolved), so no harness file holds
 it. That hep must be one no other user can replace: `hep install gateway` refuses (exit 6) a
 `go run` build, one under `TMPDIR` (default `/tmp`), or one where the file or any directory
@@ -610,10 +628,12 @@ and [Todo's Go client](https://github.com/hepdevorg/hept/tree/main/client).
 CLI/MCP qualification; [Planning #100](https://github.com/hepdevorg/planning/issues/100)
 owns the Todo API/MCP/CLI contract and hosted qualification.
 
-An explicitly set `HEP_APPROVALS_API_KEY` takes precedence over sign-in. Use an Approvals
-`hep-v1-` key from the console; hep does not fall back to sign-in if the key is invalid or
-refused. The API receives the key or access token only in the `Authorization` header, and hep
-does not follow redirects. Reviewers make decisions in the console, not through this CLI.
+An explicitly set `HEP_APPROVALS_API_KEY` takes precedence over a key stored with
+`hep login --product approvals --env qa --auth key [--key-stdin]`, which takes precedence over
+sign-in. Use a scoped workspace key (`hep_…`) from Accounts → Workspace → API keys; hep does not
+fall back to sign-in if the key is invalid or refused. The API receives the key or access token
+only in the `Authorization` header, and hep does not follow redirects. Reviewers make decisions
+in the console, not through this CLI.
 Attestations and offline `hep approvals verify` ([#7](https://github.com/hepdevorg/hep-cli/issues/7))
 are not in this build.
 

@@ -27,7 +27,7 @@ import (
 
 // Auth modes of an install.
 const (
-	// AuthKey: the harness gets a hep-v1- key through `hep gateway token`
+	// AuthKey: the harness gets a hep_ key through `hep gateway token`
 	// (milestone M0).
 	AuthKey = "key"
 	// AuthLogin: the harness signs in to hepos itself, or through hep's own

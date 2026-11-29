@@ -67,7 +67,7 @@ func TestTodoNotificationsUseOnlyPersonOAuth(t *testing.T) {
 
 		return todoAuthFixtureReply(r), nil
 	})
-	raw := "hep-v1-" + strings.Repeat("a", 43)
+	raw := "hep_" + strings.Repeat("a", 88)
 	env.Source["HEP_TODO_API_KEY"] = raw
 
 	code, output := runTodoAuthCLI(env, "todo", "notifications", "get")
