@@ -20,7 +20,10 @@ func TestTodoNotificationsUseOnlyPersonOAuth(t *testing.T) {
 			`"effective":{"digest_cadence":"daily","urgent_ping":false,"timezone":"UTC"}}`
 	)
 
-	var reads, writes int
+	var (
+		reads, writes int
+		refuse        bool
+	)
 
 	env := todoAuthEnv(t, memRing{secrets: map[string]string{}}, func(r *http.Request) (*http.Response, error) {
 		if r.URL.Host == "api.todo.test" {
@@ -31,6 +34,10 @@ func TestTodoNotificationsUseOnlyPersonOAuth(t *testing.T) {
 			switch r.Method {
 			case http.MethodGet:
 				reads++
+
+				if refuse {
+					return todoAuthReply(http.StatusForbidden, `{"code":"grant_required","grant":"todo.read"}`), nil
+				}
 			case http.MethodPut:
 				writes++
 
@@ -97,5 +104,14 @@ func TestTodoNotificationsUseOnlyPersonOAuth(t *testing.T) {
 	code, output = runTodoAuthCLI(env, args...)
 	if code == int(exit.OK) || writes != 2 || strings.Contains(output, raw) || strings.Contains(output, todoAccess) {
 		t.Fatalf("refused replacement was replayed, treated as saved, or disclosed credentials (exit %d)", code)
+	}
+
+	// A sign-in's refusal names the grant but no key.
+	refuse = true
+
+	code, output = runTodoAuthCLI(env, "todo", "notifications", "get")
+	if code != int(exit.Auth) || !strings.Contains(output, "grant_required (todo.read)") ||
+		strings.Contains(output, "key") {
+		t.Fatalf("sign-in grant refusal: exit %d, %s", code, output)
 	}
 }

@@ -2,11 +2,14 @@ package gateway
 
 import (
 	"bytes"
+	"errors"
 	"io"
 	"net/http"
 
 	"github.com/bytedance/sonic"
 	"github.com/hepdevorg/accounts/client/scopedkey"
+
+	"github.com/hepdevorg/hep-cli/internal/credentials"
 )
 
 // ScopedKeyPrefix starts every scoped workspace key (accounts ADR 0015), and
@@ -88,4 +91,39 @@ func PeekRequiredGrant(response *http.Response) string {
 	}
 
 	return RequiredGrant(head)
+}
+
+// SaveKey stores a product's scoped key under name. Like the sign-in, it is
+// marked first when it goes to the OS credential store, so an unreachable
+// store later is told apart from no key.
+func (s *Service) SaveKey(name string, key []byte, allowFile bool) (credentials.Location, error) {
+	return s.saveMarked(name, key, allowFile)
+}
+
+// LoadKey reads the product key stored under name. found is false only when
+// there is provably none: the store holds none, or it does not answer and hep
+// never put the key there. A key that may sit in an unreachable store is an
+// error, never a reason to use another credential.
+func (s *Service) LoadKey(name string) (key []byte, found bool, err error) {
+	key, _, err = s.Store.Load(name)
+
+	switch {
+	case err == nil:
+		return key, true, nil
+	case errors.Is(err, credentials.ErrNotFound),
+		errors.Is(err, credentials.ErrUnavailable) && !s.keyringMarked(name):
+		return nil, false, nil
+	default:
+		return nil, false, err
+	}
+}
+
+// DeleteKey deletes the product key stored under name; deleted is whether
+// there may have been one. A key in an unreachable store is an error.
+func (s *Service) DeleteKey(name string) (deleted bool, err error) {
+	if _, deleted, err = s.LoadKey(name); err != nil || !deleted {
+		return false, err
+	}
+
+	return true, s.deleteMarked(name)
 }

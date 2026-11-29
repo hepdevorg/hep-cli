@@ -67,9 +67,9 @@ func loginCommand(env *Env) *cobra.Command {
 			"--auth login (`hep mcp serve`). Use --product for a separate Todo or Approvals sign-in. Signing in " +
 			"again replaces the earlier sign-in and signs it out. With --product and --auth key, hep instead " +
 			"stores a scoped workspace key (hep_, from Accounts → Workspace → API keys) for that product, pasted " +
-			"at a no-echo " +
-			"prompt or piped with --key-stdin; the product's commands send it instead of the product's sign-in, " +
-			"until a device sign-in or `hep logout --product` deletes it.",
+			"at a no-echo prompt or piped with --key-stdin; the product's commands that take a key (not Todo " +
+			"notifications, which need a person) send it instead of the product's sign-in, until a device " +
+			"sign-in or `hep logout --product` deletes it.",
 		RunE: func(cmd *cobra.Command, _ []string) error {
 			if err := checkLoginAuth(cmd, auth, keyStdin); err != nil {
 				return err
@@ -404,15 +404,14 @@ func envAPIKey(env *Env, variable string, profile gateway.Profile) (key []byte, 
 }
 
 // storedAPIKey is the key `hep login --product <product> --auth key` stored
-// for the environment; found is false when none is stored or the OS
-// credential store is unreachable (the product's sign-in then reports it).
+// for the environment; found is false only when there is provably none (the
+// product's sign-in is used then). A key that may sit in an unreachable OS
+// credential store is an error, never a fallback to the sign-in.
 func storedAPIKey(service *gateway.Service, profile gateway.Profile, product string) ([]byte, bool, error) {
-	key, _, err := service.Store.Load(product + "-" + profile.Name)
+	key, found, err := service.LoadKey(product + "-" + profile.Name)
 
 	switch {
-	case errors.Is(err, credentials.ErrNotFound) || errors.Is(err, credentials.ErrUnavailable):
-		return nil, false, nil
-	case err != nil:
+	case err != nil || !found:
 		return nil, false, err
 	case !gateway.ScopedKeyShape(key):
 		return nil, false, exit.New(exit.Auth, "the stored "+product+" key for --env "+profile.Name+" is not a "+
@@ -455,7 +454,7 @@ func (a productAuth) storeKey(env *Env, cmd *cobra.Command, keyStdin, allowFile 
 		return err
 	}
 
-	location, err := a.service.Store.Save(a.keyName(), key, allowFile)
+	location, err := a.service.SaveKey(a.keyName(), key, allowFile)
 	if err != nil {
 		return err
 	}
@@ -474,26 +473,16 @@ func (a productAuth) storeKey(env *Env, cmd *cobra.Command, keyStdin, allowFile 
 		}{Env: a.profile.Name, Product: a.id, Auth: gateway.AuthKey, Storage: location})
 	}
 
-	fmt.Fprintf(cmd.OutOrStdout(), "Stored the %s key (%s); `hep %s` commands send it instead of the %s sign-in.\n",
-		a.name, a.profile.Name, a.id, a.name)
+	fmt.Fprintf(cmd.OutOrStdout(), "Stored the %s key (%s); `hep %s` commands that take a key send it instead of "+
+		"the %s sign-in.\n", a.name, a.profile.Name, a.id, a.name)
 
 	return nil
 }
 
-// deleteKey deletes the product's stored key; deleted is whether there was
-// one. A key in an unreachable OS credential store is not used either, so it
-// is left alone.
+// deleteKey deletes the product's stored key; deleted is whether there may
+// have been one.
 func (a productAuth) deleteKey() (deleted bool, err error) {
-	_, _, err = a.service.Store.Load(a.keyName())
-	if errors.Is(err, credentials.ErrNotFound) || errors.Is(err, credentials.ErrUnavailable) {
-		return false, nil
-	}
-
-	if err = a.service.Store.Delete(a.keyName()); err != nil {
-		return false, err
-	}
-
-	return true, nil
+	return a.service.DeleteKey(a.keyName())
 }
 
 func productSessionService(

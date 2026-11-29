@@ -42,6 +42,8 @@ type todoServer struct {
 	answer   atomic.Pointer[func(w http.ResponseWriter, r *http.Request, n int64)]
 	waits    []time.Duration
 	terminal bool
+	// ringDown makes the OS credential store unreachable.
+	ringDown bool
 	secret   func(prompt string) ([]byte, error)
 }
 
@@ -80,9 +82,14 @@ func (s *todoServer) answerWith(answer func(w http.ResponseWriter, r *http.Reque
 }
 
 func (s *todoServer) env(stdin string, out, errs *bytes.Buffer) *cli.Env {
+	var ring credentials.Keyring = s.ring
+	if s.ringDown {
+		ring = downRing{}
+	}
+
 	return &cli.Env{
 		Stdin: strings.NewReader(stdin), Stdout: out, Stderr: errs,
-		Source: config.Source{"HOME": s.home}, Keyring: s.ring,
+		Source: config.Source{"HOME": s.home}, Keyring: ring,
 		Terminal:   func(any) bool { return s.terminal },
 		ReadSecret: s.secret,
 		Todo: &cli.TodoHooks{
@@ -174,6 +181,21 @@ func TestTodoScopedKeyFromStdin(t *testing.T) {
 		len(seen[0].authorization) != 1 || seen[0].authorization[0] != "Bearer "+key || strings.Contains(output, key) {
 		t.Fatalf("read with the stored key: exit %d, %s, %+v", code, output, seen)
 	}
+
+	// The store holding the key does not answer: the key may be there, so
+	// nothing falls back to the sign-in and nothing is sent.
+	s.ringDown = true
+
+	if output, code = s.run("", "todo", "ready"); code == int(exit.OK) || len(s.requests()) != 0 {
+		t.Fatalf("unreachable store: exit %d, %s", code, output)
+	}
+
+	if output, code = s.run("", "logout", "--product", "todo"); code == int(exit.OK) ||
+		s.ring.secrets[credentials.Service+"/todo-qa"] != key {
+		t.Fatalf("logout with an unreachable store: exit %d, %s", code, output)
+	}
+
+	s.ringDown = false
 
 	// The key lacks the grant a task write needs: the answer names it.
 	s.answerWith(func(w http.ResponseWriter, _ *http.Request, _ int64) {

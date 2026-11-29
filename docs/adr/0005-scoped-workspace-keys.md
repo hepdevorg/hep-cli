@@ -33,12 +33,21 @@ verifiers: after the cutover no product takes a `hep-v1-` key.
 4. **Todo and Approvals store keys too.** `hep login --product todo|approvals --auth key` stores
    one (`todo-<env>`, `approvals-<env>`); their commands send `HEP_*_API_KEY`, else the stored
    key, else the product's device sign-in. A device sign-in deletes the stored key, and
-   `hep logout --product` deletes it, so the newest choice wins.
+   `hep logout --product` deletes it, so the newest choice wins. The key is marked when it goes
+   to the OS credential store, as the sign-in is: when the store does not answer and may hold
+   the key, the command fails rather than falling back to the sign-in.
 
 5. **Refusals say what to do.** 401: the key is unknown, expired or revoked; make a new one in
    Accounts. 403 `grant_required`: the answer's `grant` is named only when the catalog knows it
    (`scopedkey.Lookup`), so server text is never echoed. Todo retries a 503 whose `Retry-After`
    is at most 5 seconds twice, resending the same request, then reports it.
+
+6. **The CLI reads the refusal itself.** The `grant_required` problem and the 503 rule are the
+   accounts ADR 0015 contract every product answers with, not a Todo protocol: one reader
+   (`internal/gateway/scopedkey.go`) serves the Gateway and Todo. Todo's client keeps only status
+   and code, so the Todo transport hep already owns (it refuses redirects) peeks at a 403 for
+   its `grant` and retries the short 503. If `hept/client` later exposes both, hep uses them
+   instead.
 
 ## Consequences
 

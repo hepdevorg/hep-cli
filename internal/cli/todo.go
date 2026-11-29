@@ -265,12 +265,18 @@ func todoError(err error, auth todoAuth) error {
 	case problem.Status == http.StatusUnauthorized && auth.key:
 		return exit.New(exit.Auth, "Todo refused the key: it is unknown, expired or revoked; create one in "+
 			auth.keys)
-	case problem.Status == http.StatusForbidden && problem.Code == "grant_required":
+	case problem.Status == http.StatusForbidden && problem.Code == "grant_required" && auth.key:
 		if grant := auth.transport.requiredGrant(); grant != "" {
 			return exit.New(exit.Auth, "Todo: the key lacks the "+grant+" grant; create a key with it in "+auth.keys)
 		}
 
 		return exit.New(exit.Auth, "Todo: the key lacks a grant this command needs; check its grants in "+auth.keys)
+	case problem.Status == http.StatusForbidden && problem.Code == "grant_required":
+		if grant := auth.transport.requiredGrant(); grant != "" {
+			return exit.New(exit.Auth, "Todo: grant_required ("+grant+")")
+		}
+
+		return exit.New(exit.Auth, "Todo: grant_required")
 	}
 
 	var code exit.Code
