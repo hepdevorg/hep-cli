@@ -28,7 +28,8 @@ verifiers: after the cutover no product takes a `hep-v1-` key.
 
 3. **hep keeps a copy per product.** Keys stay stored under `<product>-<env>`, so one product's
    key change or uninstall never touches another's. Each copy should carry only its product's
-   grants; the Registry's reaches the pinned tools' environment, so it must be Registry-only.
+   grants; the Registry's reaches the pinned tools' environment, so it carries only
+   `registry.read` and `registry.install`.
 
 4. **Todo and Approvals store keys too.** `hep login --product todo|approvals --auth key` stores
    one (`todo-<env>`, `approvals-<env>`); their commands send `HEP_*_API_KEY`, else the stored

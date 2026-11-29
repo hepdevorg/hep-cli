@@ -149,7 +149,7 @@ func (s *Service) DeleteKey(name string) (deleted bool, err error) {
 // name with its keyring marker, so a delete never unmarks a key a concurrent
 // save just stored.
 func (s *Service) lockKey(name string) (func(), error) {
-	file, err := lockNamed(s.Dir, name+".lock")
+	file, err := lockNamed(s.Dir, name+".lock", "storing or deleting the stored "+name+" key")
 	if err != nil {
 		return nil, err
 	}

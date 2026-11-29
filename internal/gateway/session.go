@@ -773,7 +773,7 @@ func errNotSignedIn(profile Profile) error {
 // apart from the install lock, so a harness's key helper never waits for an
 // install's confirmation prompt.
 func (s *Service) lockSession(profile Profile) (func(), error) {
-	file, err := lockNamed(s.Dir, profile.SessionName()+".lock")
+	file, err := lockNamed(s.Dir, profile.SessionName()+".lock", "using the hepos sign-in")
 	if err != nil {
 		return nil, err
 	}

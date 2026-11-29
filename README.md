@@ -394,8 +394,9 @@ says to run `hep login`, then the dry run again.
 The Registry writes nothing that reaches it after the install (agents and skills are files), so
 no token outlives the run and no path needs a key; hep never takes the key from the Registry's
 `GET /v1/client-env`, which answers a token with a placeholder. In key mode (`--auth key`) it is
-a Registry-only scoped workspace key (`hep_…`, only `registry.*` grants: the pinned tools get it in
-their environment; login mode gives them only a short-lived token), stored as `registry-<env>` (make one in Accounts → Workspace →
+a Registry-only scoped workspace key (`hep_…` with only `registry.read` and `registry.install`: the
+pinned tools get it in their environment; login mode gives them only a short-lived token), stored
+as `registry-<env>` (make one in Accounts → Workspace →
 API keys), in the same places. Either credential reaches the tools only in their environment.
 Their git reads only hep's settings (`GIT_CONFIG_GLOBAL=/dev/null`,
 `GIT_CONFIG_NOSYSTEM=1`, your `GIT_CONFIG_*` and `GIT_CONFIG_PARAMETERS` replaced), fetches only
