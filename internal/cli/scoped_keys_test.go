@@ -24,6 +24,9 @@ func scopedKey(fill string) string {
 	return "hep_" + strings.Repeat(fill, 88/len(fill)+1)[:88]
 }
 
+// todoNow is the Todo tests' clock.
+var todoNow = time.Date(2026, 11, 29, 12, 0, 0, 0, time.UTC)
+
 // todoRequest is one request the Todo test server saw.
 type todoRequest struct {
 	method, path, body string
@@ -93,7 +96,10 @@ func (s *todoServer) env(stdin string, out, errs *bytes.Buffer) *cli.Env {
 		Terminal:   func(any) bool { return s.terminal },
 		ReadSecret: s.secret,
 		Todo: &cli.TodoHooks{
-			APIURL: s.server.URL, Issuer: s.server.URL, HTTP: s.server.Client(),
+			APIURL: s.server.URL,
+			Issuer: s.server.URL,
+			HTTP:   s.server.Client(),
+			Now:    func() time.Time { return todoNow },
 			Sleep: func(ctx context.Context, d time.Duration) error {
 				s.waits = append(s.waits, d)
 
@@ -288,6 +294,8 @@ func TestTodoScopedKeyRetriesUnavailable(t *testing.T) {
 			s.waits)
 	}
 
+	date := func(d time.Duration) string { return todoNow.Add(d).UTC().Format(http.TimeFormat) }
+
 	for _, tc := range []struct {
 		name, retryAfter string
 		requests         int
@@ -295,7 +303,10 @@ func TestTodoScopedKeyRetriesUnavailable(t *testing.T) {
 		{"short, until the retries run out", "1", 3},
 		{"too long to wait", "120", 1},
 		{"without Retry-After", "", 1},
-		{"not seconds", "Wed, 21 Oct 2026 07:28:00 GMT", 1},
+		{"not a delay", "soon", 1},
+		{"a near date", date(3 * time.Second), 3},
+		{"a past date", date(-time.Minute), 3},
+		{"a far date", date(time.Minute), 1},
 	} {
 		s.answerWith(func(w http.ResponseWriter, _ *http.Request, _ int64) { unavailable(w, tc.retryAfter) })
 
@@ -470,5 +481,32 @@ func TestApprovalsStoredScopedKey(t *testing.T) {
 	if output := f.run(exit.Auth, "approvals", "status", proposalID); f.apiCalls != 1 ||
 		strings.Contains(output, "retiredapprovalskey") {
 		t.Fatalf("a retired stored key was sent or printed: %s", output)
+	}
+}
+
+// TestRetiredKeysAreNeverSent: hepos MCP Gateway and Registry key modes refuse
+// a stored hep-v1- key before any request or tool run, without printing it.
+func TestRetiredKeysAreNeverSent(t *testing.T) {
+	t.Parallel()
+
+	const retired = "hep-v1-fixtureretiredkey0123456789"
+
+	f := newFixture(t)
+	f.ring.secrets[credentials.Service+"/hepm-qa"] = retired
+
+	stdout, stderr, code := f.run("", "mcp", "serve", "--server", "hepm", "--auth", "key")
+	if code != int(exit.Auth) || strings.Contains(stdout+stderr, retired) || f.requests.Load() != 0 ||
+		!strings.Contains(stderr, "hep install hepm --auth key --key-stdin") {
+		t.Errorf("hepm serve with a retired key = %d, %s", code, stderr)
+	}
+
+	r, fake := newRegistryFixture(t)
+	r.ring.secrets[credentials.Service+"/registry-qa"] = retired
+
+	stdout, stderr, code = r.run("", "install", "registry", "--auth", "key", "--yes", "--agent", "reviewer",
+		"--harness", "omp")
+	if code != int(exit.Auth) || strings.Contains(stdout+stderr, retired) || r.toolRuns() != nil ||
+		fake.requests.Load() != 0 || !strings.Contains(stderr, "hep install registry --auth key --key-stdin") {
+		t.Errorf("registry install with a retired key = %d, %s", code, stderr)
 	}
 }

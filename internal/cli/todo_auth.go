@@ -78,13 +78,17 @@ func todoHTTP(env *Env, timeout time.Duration) (*http.Client, *todoTransport) {
 		*client = *env.Todo.HTTP
 	}
 
-	transport := &todoTransport{base: client.Transport, sleep: gateway.Sleep}
+	transport := &todoTransport{base: client.Transport, sleep: gateway.Sleep, now: time.Now}
 	if transport.base == nil {
 		transport.base = http.DefaultTransport
 	}
 
 	if env.Todo != nil && env.Todo.Sleep != nil {
 		transport.sleep = env.Todo.Sleep
+	}
+
+	if env.Todo != nil && env.Todo.Now != nil {
+		transport.now = env.Todo.Now
 	}
 
 	client.Transport = transport
@@ -100,6 +104,7 @@ func todoHTTP(env *Env, timeout time.Duration) (*http.Client, *todoTransport) {
 type todoTransport struct {
 	base  http.RoundTripper
 	sleep func(context.Context, time.Duration) error
+	now   func() time.Time
 	grant atomic.Pointer[string]
 }
 
@@ -110,7 +115,7 @@ func (t *todoTransport) RoundTrip(request *http.Request) (*http.Response, error)
 			return nil, err
 		}
 
-		wait, retry := todoRetryAfter(response, attempt)
+		wait, retry := t.retryAfter(response, attempt)
 		if retry && request.Body != nil && request.Body != http.NoBody && request.GetBody == nil {
 			retry = false
 		}
@@ -152,19 +157,31 @@ func (t *todoTransport) requiredGrant() string {
 	return ""
 }
 
-// todoRetryAfter is how long to wait before retrying response, when it is a
-// 503 with a short Retry-After in seconds and attempts remain.
-func todoRetryAfter(response *http.Response, attempt int) (time.Duration, bool) {
+// retryAfter is how long to wait before retrying response, when it is a 503
+// whose Retry-After (seconds or an HTTP date) is at most todoMaxRetryAfter
+// away and attempts remain.
+func (t *todoTransport) retryAfter(response *http.Response, attempt int) (time.Duration, bool) {
 	if response.StatusCode != http.StatusServiceUnavailable || attempt >= todoRetries {
 		return 0, false
 	}
 
-	seconds, err := strconv.Atoi(response.Header.Get("Retry-After"))
-	if err != nil || seconds < 0 || seconds > int(todoMaxRetryAfter/time.Second) {
+	value := response.Header.Get("Retry-After")
+
+	var wait time.Duration
+
+	if seconds, err := strconv.Atoi(value); err == nil {
+		if seconds < 0 || seconds > int(todoMaxRetryAfter/time.Second) {
+			return 0, false
+		}
+
+		wait = time.Duration(seconds) * time.Second
+	} else if at, err := http.ParseTime(value); err == nil {
+		wait = max(at.Sub(t.now()), 0)
+	} else {
 		return 0, false
 	}
 
-	return time.Duration(seconds) * time.Second, true
+	return wait, wait <= todoMaxRetryAfter
 }
 
 func todoSessionService(env *Env, cmd *cobra.Command) (*gateway.Service, error) {
