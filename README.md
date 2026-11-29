@@ -20,6 +20,7 @@ This is not the CLI of the archived `hepdevorg/hep` proof of concept.
 | `hep login [--product todo\|approvals]`, `hep logout [--product todo\|approvals]` | Start or revoke the shared hepos device sign-in, or a separate sign-in to one product |
 | `hep gateway token --harness <id> --auth login\|key` | Print a hepos Gateway access token from hep's sign-in (login) or the key (key) for a harness's helper; the configuration names which (refuses a terminal) |
 | `hep todo <command> [--env qa\|prod]` | Work the hepos Todo queue; see [Todo commands](#hep-todo) |
+| `hep flows <command> [--env qa\|prod]` | Build, test, promote and run hepos Flows workflows; see [Flows commands](#hep-flows) |
 | `hep registry publish --file PATH [--env qa\|prod] [--json]` | Record an immutable workspace Registry version from one explicit JSON snapshot |
 | `hep approvals capture --id ID --title … --summary … --harness ID --rationale … --before URL --after URL [--covered DIR…] [--mockup-before DIR] [--mockup-after DIR] [--out DIR]` | Render the eight captures in your Chrome and write a local bundle for `propose`; prints the revision. Nothing is uploaded |
 | `hep approvals propose [DIR] [--policy ID] [--blocks HEP-1,…] [--pr N] [--project NAME]` | Upload a capture bundle's missing artifacts and submit it as a revision; prints `{proposal_id, revision, verdict, console_url}` |
@@ -166,6 +167,47 @@ people and agents, not as instructions.
 Run the Cobra command and SDK transport fixtures with
 `go test ./internal/cli -run '^TestTodo'`. These use a fixture home and injected
 transport, not Todo credentials or a live environment.
+
+### hep flows
+
+`hep flows` uses hep's shared sign-in (`hep login --env qa`; the `hep` device client mints
+hepw-api tokens for it) or a hep-v1- key in `HEP_FLOWS_API_KEY`, never on the command line.
+Workflows are named by slug or ID.
+
+```sh
+hep flows ls                                       # state, active version, last and next run
+hep flows get triage-inbox
+hep flows pull triage-inbox                        # writes triage-inbox.flow.yaml (and .triage-inbox.flow.yaml.hep)
+hep flows validate triage-inbox.flow.yaml          # exit 2 with the validator's problems
+hep flows push triage-inbox.flow.yaml              # exit 4 if the draft changed since the pull
+hep flows pull triage-inbox --merge                # three-way merge of the draft into your edits
+hep flows push triage-inbox.flow.yaml --force      # replace the draft regardless
+hep flows version triage-inbox -m "Page on-call for sev1 issues"
+hep flows test triage-inbox v6 --input @sample.json   # streams steps; exit 1 if it fails
+hep flows promote triage-inbox v6                  # exit 6 without a passing test
+hep flows promote triage-inbox v6 --override-reason "Hotfix verified by hand"   # owners and admins
+hep flows rollback triage-inbox
+hep flows run triage-inbox --input @input.json --wait
+hep flows runs triage-inbox --status failed --limit 3
+hep flows logs run_8x2mqa
+hep flows cancel run_8x2mqa
+hep flows triggers triage-inbox
+hep flows triggers add triage-inbox --cron "0 14 * * 1-5" --tz America/New_York
+hep flows triggers add triage-inbox --webhook --json > webhook.json   # its secret is shown once, never to a terminal
+hep flows triggers pause triage-inbox sch_q3k8w1   # also: resume, rm
+hep flows secrets                                  # names only; set NAME reads the value from a prompt or stdin; rm NAME
+hep flows usage --from 2026-11-01 --workflow triage-inbox
+```
+
+`pull` keeps the pulled revision and source in `.<file>.hep` beside the file: `push` sends
+that revision as `if_revision`, and `pull --merge` merges from it; a pull over unpushed edits
+without `--merge` or `--force` exits 4 and changes nothing. Exit codes: `2` invalid input or
+a draft with errors, `3` not found, `4` a stale draft or overlapping merge, `5` sign-in or
+role refused, `6` a precondition (no passing test, no previous version, credential or budget),
+`1` a failed run. With `--json`, a refusal on stderr also names the API's `problem` code and
+the `next` command.
+
+Run the fixtures with `go test ./internal/cli -run '^TestFlows'`.
 
 ### hep install
 

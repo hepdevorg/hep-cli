@@ -109,7 +109,7 @@ func New(env *Env) *cobra.Command {
 
 	root.AddCommand(versionCommand(), loginCommand(env), logoutCommand(env), installCommand(env),
 		uninstallCommand(env), statusCommand(env), gatewayCommand(env), mcpCommand(env), approvalsCommand(env),
-		registryCommand(env), todoCommand(env))
+		registryCommand(env), todoCommand(env), flowsCommand(env))
 	requireArgs(root)
 
 	return root
@@ -196,9 +196,13 @@ func Execute(ctx context.Context, env *Env, args []string) int {
 	code := exit.CodeOf(err)
 
 	if jsonRequested(args) {
-		body, marshalErr := sonic.Marshal(map[string]any{
-			"error": map[string]string{"code": code.Name(), "message": err.Error()},
-		})
+		fields := map[string]string{"code": code.Name(), "message": err.Error()}
+		// A Flows refusal also names the API's problem and the next command.
+		for key, value := range flowsFields(err) {
+			fields[key] = value
+		}
+
+		body, marshalErr := sonic.Marshal(map[string]any{"error": fields})
 		if marshalErr == nil {
 			fmt.Fprintln(env.Stderr, string(body))
 

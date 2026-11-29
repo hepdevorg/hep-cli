@@ -1,0 +1,469 @@
+package cli_test
+
+import (
+	"io"
+	"net/http"
+	"net/http/httptest"
+	"os"
+	"strings"
+	"sync/atomic"
+	"testing"
+
+	"github.com/bytedance/sonic"
+	"github.com/puzpuzpuz/xsync/v4"
+
+	"github.com/hepdevorg/hep-cli/internal/credentials"
+	"github.com/hepdevorg/hep-cli/internal/exit"
+)
+
+const (
+	flowsWorkflowID = "0b7c6d0e-1f2a-4b3c-8d4e-5f6a7b8c9d0e"
+	flowsKey        = "hep-v1-flowskey"
+	flowsDraft      = "document:\n  name: triage-inbox\ndo:\n  - fetch:\n      call: mcp\n"
+)
+
+// fakeFlows is a Flows API serving one Workflow, triage-inbox: its draft
+// (revision and source), validation that refuses the secret ONCALL_TKN,
+// promotion that needs a passing test of the version, and a test run that
+// finishes on its second read.
+type fakeFlows struct {
+	*httptest.Server
+	revision atomic.Int64
+	source   atomic.Pointer[string]
+	// tested is the version whose test passed (0: none).
+	tested atomic.Int64
+	reads  atomic.Int64
+	// fail makes test runs fail.
+	fail atomic.Bool
+	// auths are the Authorization headers seen; secrets the values set.
+	auths   *xsync.Map[string, struct{}]
+	secrets *xsync.Map[string, string]
+}
+
+func newFlowsFixture(t *testing.T) (*fixture, *fakeFlows) {
+	t.Helper()
+
+	f := newFixture(t)
+	fake := &fakeFlows{auths: xsync.NewMap[string, struct{}](), secrets: xsync.NewMap[string, string]()}
+	fake.revision.Store(23)
+
+	source := flowsDraft
+	fake.source.Store(&source)
+	fake.Server = httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
+		auth := r.Header.Get("Authorization")
+		fake.auths.Store(auth, struct{}{})
+
+		if auth != "Bearer "+flowsKey && !f.issuer.validAccess(auth, flowsAudience) {
+			flowsProblem(t, w, http.StatusUnauthorized, "unauthenticated", "")
+
+			return
+		}
+
+		fake.serve(t, w, r)
+	}))
+	t.Cleanup(fake.Close)
+	f.flowsURL = fake.URL
+
+	if err := os.MkdirAll(f.path("project"), 0o700); err != nil {
+		t.Fatal(err)
+	}
+
+	return f, fake
+}
+
+func flowsProblem(t *testing.T, w http.ResponseWriter, status int, code, extra string) {
+	t.Helper()
+
+	w.Header().Set("Content-Type", "application/problem+json")
+	w.WriteHeader(status)
+
+	if _, err := io.WriteString(w, `{"status":`+itoa(status)+`,"code":"`+code+`","title":"x","detail":"server detail"`+
+		extra+`}`); err != nil {
+		t.Error(err)
+	}
+}
+
+func itoa(n int) string {
+	body, _ := sonic.Marshal(n) //nolint:errcheck // an int always marshals.
+
+	return string(body)
+}
+
+func flowsJSON(t *testing.T, w http.ResponseWriter, value any) {
+	t.Helper()
+
+	body, err := sonic.Marshal(value)
+	if err != nil {
+		t.Fatal(err)
+	}
+
+	w.Header().Set("Content-Type", "application/json")
+
+	if _, err = w.Write(body); err != nil {
+		t.Error(err)
+	}
+}
+
+const flowsBase = "/v1/workflows/" + flowsWorkflowID
+
+func (fake *fakeFlows) workflow() map[string]any {
+	return map[string]any{
+		"id": flowsWorkflowID, "name": "Triage inbox", "slug": "triage-inbox", "owner_user_id": issuerSubject,
+		"state": "active", "active_version_number": 4, "auto_rollback": map[string]any{"enabled": true, "after": 3},
+		"created_at": "2026-11-01T00:00:00Z", "updated_at": "2026-11-01T00:00:00Z",
+	}
+}
+
+func (fake *fakeFlows) draft() map[string]any {
+	return map[string]any{
+		"workflow_id": flowsWorkflowID, "source": *fake.source.Load(), "revision": fake.revision.Load(),
+		"valid": true, "problems": []any{}, "updated_at": "2026-11-29T00:00:00Z",
+	}
+}
+
+func (fake *fakeFlows) problems(source string) []map[string]any {
+	if !strings.Contains(source, "ONCALL_TKN") {
+		return nil
+	}
+
+	return []map[string]any{
+		{
+			"path":     "/do/4/pageOnCall/with/headers/authorization",
+			"line":     83,
+			"column":   24,
+			"severity": "error",
+			"code":     "secret_unknown",
+			"message":  `Unknown secret "ONCALL_TKN". Add it in Settings → Secrets, or fix the name.`,
+		},
+	}
+}
+
+func (fake *fakeFlows) run(status string, steps int) map[string]any {
+	run := map[string]any{
+		"id": "run_t7k2p9", "workflow_id": flowsWorkflowID, "kind": "test", "status": status, "version_number": 6,
+		"trigger": "test", "active_ms": 7104, "step_count": steps, "created_at": "2026-11-29T09:00:00Z",
+	}
+	journal := []map[string]any{}
+
+	for i := range steps {
+		journal = append(journal, map[string]any{
+			"seq": i + 1, "path": "/do/" + itoa(i), "attempt": 1, "task": []string{"fetchIssues", "classify"}[i],
+			"kind": []string{"mcp", "llm"}[i], "status": "succeeded", "duration_ms": 800,
+			"started_at": "2026-11-29T09:00:00Z", "finished_at": "2026-11-29T09:00:01Z",
+		})
+	}
+
+	if status == "failed" {
+		run["error"] = map[string]any{"code": "step_failed", "title": "A step failed"}
+	}
+
+	run["steps"] = journal
+
+	return run
+}
+
+func (fake *fakeFlows) serve(t *testing.T, w http.ResponseWriter, r *http.Request) {
+	t.Helper()
+
+	var body struct {
+		Source         string  `json:"source"`
+		Value          string  `json:"value"`
+		OverrideReason *string `json:"override_reason"`
+		IfRevision     int64   `json:"if_revision"`
+		Version        int64   `json:"version"`
+	}
+
+	if raw, err := io.ReadAll(r.Body); err != nil || (len(raw) != 0 && sonic.Unmarshal(raw, &body) != nil) {
+		t.Error("an unreadable request body")
+	}
+
+	switch r.Method + " " + r.URL.Path {
+	case "GET /v1/workflows":
+		if r.URL.Query().Get("state") == "archived" {
+			archived := fake.workflow()
+			archived["slug"], archived["state"] = "old-triage", "archived"
+			flowsJSON(t, w, map[string]any{"items": []any{archived}})
+
+			return
+		}
+
+		flowsJSON(t, w, map[string]any{"items": []any{fake.workflow()}})
+	case "GET " + flowsBase:
+		flowsJSON(t, w, fake.workflow())
+	case "GET /v1/runs":
+		flowsJSON(t, w, map[string]any{"items": []any{}})
+	case "GET " + flowsBase + "/triggers":
+		flowsJSON(t, w, map[string]any{"items": []any{map[string]any{
+			"id": "sch_triage_weekdays", "kind": "schedule", "enabled": true,
+			"schedule": map[string]any{
+				"cron": "0 9 * * 1-5", "timezone": "UTC", "next_fire_at": "2026-11-30T09:00:00Z",
+			},
+		}}})
+	case "GET " + flowsBase + "/draft":
+		flowsJSON(t, w, fake.draft())
+	case "PUT " + flowsBase + "/draft":
+		if body.IfRevision != fake.revision.Load() {
+			flowsProblem(t, w, http.StatusConflict, "revision_conflict",
+				`,"current_revision":`+itoa(int(fake.revision.Load())))
+
+			return
+		}
+
+		source := body.Source
+		fake.source.Store(&source)
+		fake.revision.Add(1)
+		flowsJSON(t, w, fake.draft())
+	case "POST " + flowsBase + "/draft/validate":
+		if problems := fake.problems(body.Source); problems != nil {
+			raw, _ := sonic.Marshal(problems) //nolint:errcheck // plain maps.
+			flowsProblem(t, w, http.StatusUnprocessableEntity, "validation_failed", `,"problems":`+string(raw))
+
+			return
+		}
+
+		flowsJSON(t, w, map[string]any{"valid": true, "problems": []any{}})
+	case "POST " + flowsBase + "/promote":
+		if body.Version != fake.tested.Load() && body.OverrideReason == nil {
+			flowsProblem(t, w, http.StatusConflict, "test_required", "")
+
+			return
+		}
+
+		flowsJSON(t, w, map[string]any{
+			"kind": "promote", "from_version": 4, "to_version": 6, "auto_rollback": map[string]any{"after": 3},
+		})
+	case "POST " + flowsBase + "/test-runs":
+		fake.reads.Store(0)
+		flowsJSON(t, w, fake.run("queued", 0))
+	case "GET /v1/runs/run_t7k2p9":
+		if fake.reads.Add(1) == 1 {
+			flowsJSON(t, w, fake.run("running", 1))
+
+			return
+		}
+
+		status := "succeeded"
+		if fake.fail.Load() {
+			status = "failed"
+		} else {
+			fake.tested.Store(6)
+		}
+
+		flowsJSON(t, w, fake.run(status, 2))
+	case "PUT /v1/secrets/ONCALL_TOKEN":
+		fake.secrets.Store("ONCALL_TOKEN", body.Value)
+		flowsJSON(t, w, map[string]any{"name": "ONCALL_TOKEN"})
+	default:
+		flowsProblem(t, w, http.StatusNotFound, "not_found", "")
+	}
+}
+
+// TestFlowsEditTestPromote walks the mockup's first session on hep's
+// sign-in: ls, pull, validate, a stale push, pull --merge, push, promote
+// refused without a test, test, promote.
+func TestFlowsEditTestPromote(t *testing.T) {
+	t.Parallel()
+
+	f, fake := newFlowsFixture(t)
+	f.login()
+	f.cwd = "project"
+
+	stdout := f.mustRun("", "flows", "ls")
+	if !strings.Contains(stdout, "WORKFLOW") || !strings.Contains(stdout, "triage-inbox") ||
+		!strings.Contains(stdout, "v4") || !strings.Contains(stdout, "Mon 30 Nov 09:00 UTC") {
+		t.Fatalf("ls:\n%s", stdout)
+	}
+
+	fake.auths.Range(func(auth string, _ struct{}) bool {
+		if !f.issuer.validAccess(auth, flowsAudience) {
+			t.Error("a Flows request without a hepw-api token")
+		}
+
+		return true
+	})
+
+	if stdout = f.mustRun(
+		"",
+		"flows",
+		"pull",
+		"triage-inbox",
+	); stdout != "Wrote triage-inbox.flow.yaml (draft revision 23)\n" {
+		t.Fatalf("pull = %q", stdout)
+	}
+
+	if f.read("project/triage-inbox.flow.yaml") != flowsDraft {
+		t.Fatal("pull did not write the draft")
+	}
+
+	// A broken secret: the validator's own words, exit usage.
+	f.write("project/triage-inbox.flow.yaml", flowsDraft+"  - page:\n      token: ONCALL_TKN\n")
+
+	stdout, stderr, code := f.run("", "flows", "validate", "triage-inbox.flow.yaml")
+	if code != int(exit.Usage) || !strings.Contains(stdout,
+		"triage-inbox.flow.yaml:83:24  error  secret_unknown  /do/4/pageOnCall/with/headers/authorization\n"+
+			`  Unknown secret "ONCALL_TKN". Add it in Settings → Secrets, or fix the name.`) ||
+		!strings.Contains(stderr, "1 error. A draft with errors can be pushed but not turned into a version.") {
+		t.Fatalf("validate = %d, %q, %q", code, stdout, stderr)
+	}
+
+	edited := flowsDraft + "  - page:\n      token: ONCALL_TOKEN\n"
+	f.write("project/triage-inbox.flow.yaml", edited)
+
+	if stdout = f.mustRun("", "flows", "validate", "triage-inbox.flow.yaml"); stdout != "Valid.\n" {
+		t.Fatalf("validate = %q", stdout)
+	}
+
+	// Someone else saves revision 24 meanwhile, renaming the workflow.
+	theirs := strings.Replace(flowsDraft, "name: triage-inbox", "name: triage-inbox-v2", 1)
+	fake.source.Store(&theirs)
+	fake.revision.Store(24)
+
+	stdout, stderr, code = f.run("", "flows", "push", "triage-inbox.flow.yaml")
+	if code != int(exit.Conflict) || !strings.Contains(stderr,
+		"The draft changed since you pulled it: revision 24 (you have 23).") ||
+		!strings.Contains(stderr, "hep flows push triage-inbox.flow.yaml --force") || stdout != "" {
+		t.Fatalf("stale push = %d, %q, %q", code, stdout, stderr)
+	}
+
+	stdout = f.mustRun("", "flows", "pull", "triage-inbox", "--merge")
+	if stdout != "Merged revision 24 into triage-inbox.flow.yaml: no overlapping changes.\n" ||
+		f.read("project/triage-inbox.flow.yaml") != strings.Replace(edited, "name: triage-inbox",
+			"name: triage-inbox-v2", 1) {
+		t.Fatalf("pull --merge = %q:\n%s", stdout, f.read("project/triage-inbox.flow.yaml"))
+	}
+
+	if stdout = f.mustRun("", "flows", "push", "triage-inbox.flow.yaml"); stdout != "Draft saved: revision 25.\n" {
+		t.Fatalf("push = %q", stdout)
+	}
+
+	_, stderr, code = f.run("", "flows", "promote", "triage-inbox", "v6", "--json")
+
+	var refusal struct {
+		Error map[string]string `json:"error"`
+	}
+
+	if code != int(exit.Blocked) || sonic.Unmarshal([]byte(stderr), &refusal) != nil ||
+		refusal.Error["code"] != "blocked" || refusal.Error["problem"] != "test_required" ||
+		refusal.Error["next"] != "hep flows test triage-inbox v6" {
+		t.Fatalf("promote untested = %d, %q", code, stderr)
+	}
+
+	stdout = f.mustRun("", "flows", "test", "triage-inbox", "v6")
+	if !strings.HasPrefix(stdout, "Test run run_t7k2p9 of v6\n  ✓ fetchIssues") ||
+		!strings.Contains(stdout, "✓ classify") || strings.Count(stdout, "fetchIssues") != 1 ||
+		!strings.Contains(stdout, "Passed in 7.1 s\nhttps://app.flows.qa.hep.dev/runs/run_t7k2p9\n") {
+		t.Fatalf("test:\n%s", stdout)
+	}
+
+	stdout = f.mustRun("", "flows", "promote", "triage-inbox", "v6")
+	if stdout != "Promoted v6 (was v4). You're recorded as accountable.\n"+
+		"Automatic rollback to v4 after 3 failed runs.\n" {
+		t.Fatalf("promote = %q", stdout)
+	}
+}
+
+// TestFlowsMergeConflict: overlapping edits leave the file as it was, with
+// the conflict code.
+func TestFlowsMergeConflict(t *testing.T) {
+	t.Parallel()
+
+	f, fake := newFlowsFixture(t)
+	f.env = map[string]string{"HEP_FLOWS_API_KEY": flowsKey}
+	f.cwd = "project"
+	f.mustRun("", "flows", "pull", "triage-inbox")
+
+	ours := strings.Replace(flowsDraft, "call: mcp", "call: http", 1)
+	f.write("project/triage-inbox.flow.yaml", ours)
+
+	theirs := strings.Replace(flowsDraft, "call: mcp", "call: llm", 1)
+	fake.source.Store(&theirs)
+	fake.revision.Store(24)
+
+	_, stderr, code := f.run("", "flows", "pull", "triage-inbox")
+	if code != int(exit.Conflict) || !strings.Contains(stderr, "--merge") {
+		t.Fatalf("pull over edits = %d, %q", code, stderr)
+	}
+
+	_, stderr, code = f.run("", "flows", "pull", "triage-inbox", "--merge")
+	if code != int(exit.Conflict) || !strings.Contains(stderr, "overlap at line 5") ||
+		f.read("project/triage-inbox.flow.yaml") != ours {
+		t.Fatalf("conflicting merge = %d, %q", code, stderr)
+	}
+}
+
+// TestFlowsKeyAndFailedTest: HEP_FLOWS_API_KEY replaces the sign-in, and a
+// failed test run exits 1.
+func TestFlowsKeyAndFailedTest(t *testing.T) {
+	t.Parallel()
+
+	f, fake := newFlowsFixture(t)
+	f.env = map[string]string{"HEP_FLOWS_API_KEY": flowsKey}
+
+	fake.fail.Store(true)
+
+	stdout, _, code := f.run("", "flows", "test", "triage-inbox", "v6", "--json")
+
+	var result struct {
+		Status     string `json:"status"`
+		Promotable bool   `json:"promotable"`
+	}
+
+	if code != int(exit.Failure) || sonic.Unmarshal([]byte(stdout), &result) != nil || result.Status != "failed" ||
+		result.Promotable {
+		t.Fatalf("failed test = %d, %q", code, stdout)
+	}
+
+	if _, ok := fake.auths.Load("Bearer " + flowsKey); !ok || fake.auths.Size() != 1 {
+		t.Fatal("the key was not the only credential sent")
+	}
+}
+
+// TestFlowsSecretFromStdin: a secret's value comes from stdin, never argv,
+// and never reaches the output.
+func TestFlowsSecretFromStdin(t *testing.T) {
+	t.Parallel()
+
+	f, fake := newFlowsFixture(t)
+	f.env = map[string]string{"HEP_FLOWS_API_KEY": flowsKey}
+
+	stdout, stderr, code := f.run("s3cr3t-value\n", "flows", "secrets", "set", "ONCALL_TOKEN")
+	if value, _ := fake.secrets.Load("ONCALL_TOKEN"); code != 0 || value != "s3cr3t-value" ||
+		strings.Contains(stdout+stderr, "s3cr3t") {
+		t.Fatalf("secrets set = %d, %q, %q", code, stdout, stderr)
+	}
+}
+
+// TestFlowsWithoutSignIn: no sign-in and no key is the auth code, before
+// any request.
+func TestFlowsWithoutSignIn(t *testing.T) {
+	t.Parallel()
+
+	f, fake := newFlowsFixture(t)
+
+	_, stderr, code := f.run("", "flows", "ls")
+	if code != int(exit.Auth) || fake.auths.Size() != 0 {
+		t.Fatalf("ls without sign-in = %d, %q", code, stderr)
+	}
+
+	if f.ring.secrets[credentials.Service+"/session-qa"] != "" {
+		t.Fatal("a sign-in appeared")
+	}
+}
+
+// TestFlowsArchivedSlug: an archived workflow resolves by its slug too; an
+// unknown slug is not found and not echoed.
+func TestFlowsArchivedSlug(t *testing.T) {
+	t.Parallel()
+
+	f, _ := newFlowsFixture(t)
+	f.env = map[string]string{"HEP_FLOWS_API_KEY": flowsKey}
+
+	if stdout := f.mustRun("", "flows", "get", "old-triage"); !strings.Contains(stdout, "State: archived") {
+		t.Fatalf("get archived:\n%s", stdout)
+	}
+
+	_, stderr, code := f.run("", "flows", "get", "no-such-flow")
+	if code != int(exit.NotFound) || strings.Contains(stderr, "no-such-flow") {
+		t.Fatalf("get unknown = %d, %q", code, stderr)
+	}
+}

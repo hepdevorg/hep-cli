@@ -121,8 +121,10 @@ type fixture struct {
 	// agnthub the pinned agnthub release, and skillsTree the pinned skills
 	// CLI's tree hash.
 	registryURL string
-	agnthub     *registry.Pin
-	skillsTree  string
+	// flowsURL replaces hepos Flows' API origin when set.
+	flowsURL   string
+	agnthub    *registry.Pin
+	skillsTree string
 }
 
 const modelList = `{"data":[
@@ -293,6 +295,10 @@ func (f *fixture) run(stdin string, args ...string) (stdout, stderr string, code
 
 				if f.registryURL != "" {
 					profile.Registry, profile.RegistryGit = f.registryURL, f.registryURL+"/git"
+				}
+
+				if f.flowsURL != "" {
+					profile.FlowsAPI = f.flowsURL
 				}
 
 				return profile, err

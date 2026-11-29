@@ -55,7 +55,9 @@ func TestLoginDeviceGrant(t *testing.T) {
 
 	// Every poll names the first audience; then each other audience is
 	// minted once, in registry order, to learn what the sign-in grants.
-	want := []string{gatewayAudience, gatewayAudience, gatewayAudience, suiteAudience, hepmAudience, registryAudience}
+	want := []string{
+		gatewayAudience, gatewayAudience, gatewayAudience, suiteAudience, hepmAudience, registryAudience, flowsAudience,
+	}
 	if got := listOf(&f.issuer.resources); !slices.Equal(got, want) {
 		t.Fatalf("resources = %q, want %q", got, want)
 	}
@@ -105,8 +107,8 @@ func TestLoginDeviceGrant(t *testing.T) {
 
 	if code != 0 || sonic.Unmarshal([]byte(stdout), &report) != nil || report.Subject != issuerSubject ||
 		report.Workspace != issuerWorkspace || report.Storage != "keyring" || !report.Replaced ||
-		len(report.Products) != 4 || report.Products[3].ID != "registry" || report.Products[3].Granted == nil ||
-		!*report.Products[3].Granted || strings.Contains(stdout, "rt-") {
+		len(report.Products) != 5 || report.Products[4].ID != "flows" || report.Products[4].Granted == nil ||
+		!*report.Products[4].Granted || strings.Contains(stdout, "rt-") {
 		t.Fatalf("login --json = %d, %q", code, stdout)
 	}
 }
@@ -167,7 +169,7 @@ func TestLoginPartialApproval(t *testing.T) {
 			f.issuer.refusedRedemption.Load())
 	}
 
-	want := []string{gatewayAudience, suiteAudience, hepmAudience, registryAudience}
+	want := hepAudiences
 	if got := listOf(&f.issuer.resources); !slices.Equal(got, want) {
 		t.Fatalf("resources = %q, want %q", got, want)
 	}
@@ -201,7 +203,7 @@ func TestLoginGrantsNothing(t *testing.T) {
 
 	_, stderr, code := f.run("", "login")
 	if code != int(exit.Auth) || !strings.Contains(stderr, "grants hep none of its products") || f.session() != "" ||
-		f.issuer.refusedRedemption.Load() != 4 {
+		f.issuer.refusedRedemption.Load() != int64(len(hepAudiences)) {
 		t.Fatalf("login granting nothing = %d, %q", code, stderr)
 	}
 }
