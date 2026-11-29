@@ -22,6 +22,10 @@ func todoCommand(env *Env) *cobra.Command {
 	group := &cobra.Command{
 		Use:   "todo",
 		Short: "Work the hepos Todo queue",
+		Long: "Work the hepos Todo queue. Run `hep login --product todo` (device sign-in), store a scoped " +
+			"workspace key (hep_, from Accounts → Workspace → API keys) with `hep login --product todo --auth " +
+			"key`, or set " + todoKeyVariable + " to one; the variable wins over a stored key, which wins over " +
+			"the sign-in.",
 		Args: func(_ *cobra.Command, args []string) error {
 			if len(args) != 0 {
 				return exit.New(exit.Usage, "unknown Todo command; run `hep todo --help`")
@@ -65,14 +69,14 @@ func (t todoCommands) operation(
 			return nil
 		},
 		RunE: func(cmd *cobra.Command, args []string) error {
-			c, err := todoClient(t.env, cmd, *t.envName)
+			c, auth, err := todoClient(t.env, cmd, *t.envName)
 			if err != nil {
 				return err
 			}
 
 			out, err := call(cmd.Context(), c, args)
 			if err != nil {
-				return todoError(err)
+				return todoError(err, auth)
 			}
 
 			return printTodo(cmd, out)
@@ -243,7 +247,10 @@ func (t todoCommands) release() *cobra.Command {
 	return cmd
 }
 
-func todoError(err error) error {
+// todoError maps a Todo answer to an exit code and a message. It never echoes
+// server detail or an unknown code: either could contain a credential or item
+// text. A key's refusals name what to do in Accounts (accounts ADR 0015).
+func todoError(err error, auth todoAuth) error {
 	var problem *client.Error
 
 	if !errors.As(err, &problem) {
@@ -254,7 +261,24 @@ func todoError(err error) error {
 		return exit.New(exit.Failure, "Todo request failed")
 	}
 
-	// Never echo server detail or an unknown code: either could contain a credential or item text.
+	switch {
+	case problem.Status == http.StatusUnauthorized && auth.key:
+		return exit.New(exit.Auth, "Todo refused the key: it is unknown, expired or revoked; create one in "+
+			auth.keys)
+	case problem.Status == http.StatusForbidden && problem.Code == "grant_required" && auth.key:
+		if grant := auth.transport.requiredGrant(); grant != "" {
+			return exit.New(exit.Auth, "Todo: the key lacks the "+grant+" grant; create a key with it in "+auth.keys)
+		}
+
+		return exit.New(exit.Auth, "Todo: the key lacks a grant this command needs; check its grants in "+auth.keys)
+	case problem.Status == http.StatusForbidden && problem.Code == "grant_required":
+		if grant := auth.transport.requiredGrant(); grant != "" {
+			return exit.New(exit.Auth, "Todo: grant_required ("+grant+")")
+		}
+
+		return exit.New(exit.Auth, "Todo: grant_required")
+	}
+
 	var code exit.Code
 
 	switch problem.Status {
@@ -277,9 +301,13 @@ func todoError(err error) error {
 		"graph_too_large", "lease_lost", "not_ready", "revision_conflict", "stale_decision", "stale_answer",
 		"product_not_allowed", "suite_token_refused", "foreign_product", "rate_limited", "too_large":
 		return exit.New(code, "Todo: "+problem.Code)
-	default:
-		return exit.New(code, fmt.Sprintf("Todo request failed (HTTP %d)", problem.Status))
 	}
+
+	if problem.Status == http.StatusServiceUnavailable {
+		return exit.New(exit.Failure, "Todo is unavailable right now (HTTP 503); try again shortly")
+	}
+
+	return exit.New(code, fmt.Sprintf("Todo request failed (HTTP %d)", problem.Status))
 }
 
 type todoHeartbeat struct {

@@ -4,7 +4,6 @@ import (
 	"context"
 	"errors"
 	"fmt"
-	"strings"
 
 	"github.com/spf13/cobra"
 
@@ -29,24 +28,35 @@ func approvalsSessionService(env *Env, cmd *cobra.Command) (*gateway.Service, er
 	return productSessionService(env, cmd, nil, nil, nil)
 }
 
+// approvalsBearer authenticates with HEP_APPROVALS_API_KEY, else the key
+// `hep login --product approvals --auth key` stored, else Approvals' own
+// sign-in.
 func approvalsBearer(env *Env, cmd *cobra.Command, envName string) (func(context.Context) (string, error), error) {
-	if key, set := env.Source[approvalsKeyVariable]; set {
-		key = strings.TrimSpace(key)
-		if !validAPIKey(key) {
-			return nil, exit.New(exit.Auth, approvalsKeyVariable+" is not a hep-v1- key")
-		}
-
-		return func(context.Context) (string, error) { return key, nil }, nil
-	}
-
 	profile, err := approvalsProfile(env, envName)
 	if err != nil {
 		return nil, err
 	}
 
+	key, found, err := envAPIKey(env, approvalsKeyVariable, profile)
+	if err != nil {
+		return nil, err
+	}
+
+	if found {
+		return func(context.Context) (string, error) { return string(key), nil }, nil
+	}
+
 	service, err := approvalsSessionService(env, cmd)
 	if err != nil {
 		return nil, err
+	}
+
+	if key, found, err = storedAPIKey(service, profile, gateway.AudienceApprovals); err != nil {
+		return nil, err
+	}
+
+	if found {
+		return func(context.Context) (string, error) { return string(key), nil }, nil
 	}
 
 	// Each command sends its requests sequentially. Bind to the first
@@ -68,21 +78,4 @@ func approvalsBearer(env *Env, cmd *cobra.Command, envName string) (func(context
 
 		return minted.Access.Token, nil
 	}, nil
-}
-
-// validAPIKey accepts hep-v1- followed by printable ASCII without spaces,
-// so the key fits one Authorization header.
-func validAPIKey(key string) bool {
-	rest, ok := strings.CutPrefix(key, "hep-v1-")
-	if !ok || rest == "" || len(key) > maxKey {
-		return false
-	}
-
-	for i := range len(rest) {
-		if rest[i] <= ' ' || rest[i] > '~' {
-			return false
-		}
-	}
-
-	return true
 }

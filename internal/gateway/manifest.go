@@ -205,11 +205,14 @@ const lockWait = 30 * time.Second
 
 // lock takes the exclusive install lock on hep's gateway directory, waiting
 // up to lockWait for another hep process to release it.
-func lock(dir string) (*os.File, error) { return lockNamed(dir, installLock) }
+func lock(dir string) (*os.File, error) {
+	return lockNamed(dir, installLock, "changing harness configuration")
+}
 
 // lockNamed takes the exclusive lock name in hep's gateway directory,
-// waiting up to lockWait for another hep process to release it.
-func lockNamed(dir, name string) (*os.File, error) {
+// waiting up to lockWait for another hep process to release it; what names
+// the work the lock guards when the wait runs out.
+func lockNamed(dir, name, what string) (*os.File, error) {
 	if err := privateManifestDir(dir); err != nil {
 		return nil, err
 	}
@@ -241,13 +244,8 @@ func lockNamed(dir, name string) (*os.File, error) {
 		select {
 		case <-retry.C:
 		case <-timeout.C:
-			what := "changing harness configuration"
-			if name != installLock {
-				what = "using the hepos Gateway sign-in"
-			}
-
 			return nil, errors.Join(exit.New(exit.Blocked,
-				"another hep gateway command is "+what+" ("+path+"); re-run once it finishes"),
+				"another hep command is "+what+" ("+path+"); re-run once it finishes"),
 				file.Close())
 		}
 	}

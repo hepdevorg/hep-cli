@@ -53,28 +53,39 @@ type loginReport struct {
 
 func loginCommand(env *Env) *cobra.Command {
 	var (
-		envName   string
-		product   string
-		allowFile bool
+		envName, product, auth string
+		allowFile, keyStdin    bool
 	)
 
 	command := &cobra.Command{
 		Use:   "login",
-		Short: "Sign hep in to hepos or one product (device code)",
+		Short: "Sign hep in to hepos or one product (device code), or store a product's hep_ key",
 		Long: "Runs the device sign-in: open the address shown, confirm the code and pick the workspace; the " +
 			"approval page lists the products the sign-in grants. hep keeps one sign-in in the OS credential " +
 			"store and mints short-lived access tokens from it for each product that runs on it: hepos Gateway " +
 			"for Claude Code and Codex before 0.166 (`hep gateway token`) and hepos MCP Gateway installed with " +
 			"--auth login (`hep mcp serve`). Use --product for a separate Todo or Approvals sign-in. Signing in " +
-			"again replaces the earlier sign-in and signs it out.",
+			"again replaces the earlier sign-in and signs it out. With --product and --auth key, hep instead " +
+			"stores a scoped workspace key (hep_, from Accounts → Workspace → API keys) for that product, pasted " +
+			"at a no-echo prompt or piped with --key-stdin; the product's commands that take a key (not Todo " +
+			"notifications, which need a person) send it instead of the product's sign-in, until a device " +
+			"sign-in or `hep logout --product` deletes it.",
 		RunE: func(cmd *cobra.Command, _ []string) error {
+			if err := checkLoginAuth(cmd, auth, keyStdin); err != nil {
+				return err
+			}
+
 			if cmd.Flags().Changed("product") {
-				auth, err := newProductAuth(env, cmd, envName, product)
+				single, err := newProductAuth(env, cmd, envName, product)
 				if err != nil {
 					return err
 				}
 
-				return auth.login(cmd, allowFile)
+				if auth == gateway.AuthKey {
+					return single.storeKey(env, cmd, keyStdin, allowFile)
+				}
+
+				return single.login(cmd, allowFile)
 			}
 
 			run, err := newGatewayRun(env, cmd, envName)
@@ -93,10 +104,29 @@ func loginCommand(env *Env) *cobra.Command {
 
 	command.Flags().StringVar(&envName, "env", gateway.DefaultEnv, "hepos environment: qa or prod")
 	command.Flags().StringVar(&product, "product", "", "Sign in to a single product: todo or approvals")
+	command.Flags().StringVar(&auth, "auth", gateway.AuthLogin,
+		"With --product: login (device sign-in) or key (store a hep_ key)")
+	command.Flags().BoolVar(&keyStdin, "key-stdin", false, "With --auth key: read the hep_ key from stdin")
 	command.Flags().BoolVar(&allowFile, "allow-file-storage", false,
-		"Without an OS credential store, keep the sign-in in a private mode-0600 file")
+		"Without an OS credential store, keep the sign-in or key in a private mode-0600 file")
 
 	return command
+}
+
+// checkLoginAuth refuses an unknown --auth, a key outside a product's
+// login, and --key-stdin outside key mode.
+func checkLoginAuth(cmd *cobra.Command, auth string, keyStdin bool) error {
+	switch {
+	case auth != gateway.AuthKey && auth != gateway.AuthLogin:
+		return exit.New(exit.Usage, "--auth must be login or key")
+	case auth == gateway.AuthKey && !cmd.Flags().Changed("product"):
+		return exit.New(exit.Usage, "--auth key needs --product todo or approvals; store a key for hepos "+
+			"Gateway, MCP Gateway or Registry with `hep install <product> --auth key`")
+	case keyStdin && auth != gateway.AuthKey:
+		return exit.New(exit.Usage, "--key-stdin needs --auth key")
+	}
+
+	return nil
 }
 
 // signIn runs hep's device sign-in, showing the code on stderr.
@@ -308,7 +338,8 @@ func logoutCommand(env *Env) *cobra.Command {
 	}
 
 	command.Flags().StringVar(&envName, "env", gateway.DefaultEnv, "hepos environment: qa or prod")
-	command.Flags().StringVar(&product, "product", "", "Sign out of a single product: todo or approvals")
+	command.Flags().StringVar(&product, "product", "",
+		"Sign out of a single product and delete its stored key: todo or approvals")
 
 	return command
 }
@@ -348,6 +379,110 @@ func newProductAuth(env *Env, cmd *cobra.Command, envName, product string) (prod
 	}
 
 	return productAuth{profile: profile, service: service, id: product, name: name}, nil
+}
+
+// keyName is the credential store name of the product's stored key.
+func (a productAuth) keyName() string { return a.id + "-" + a.profile.Name }
+
+// envAPIKey is the scoped workspace key in variable; found is false when it
+// is unset. A set variable is explicit: anything but a hep_ key, blank
+// included, is refused unsent and never falls back to another credential.
+func envAPIKey(env *Env, variable string, profile gateway.Profile) (key []byte, found bool, err error) {
+	value, set := env.Source[variable]
+	if !set {
+		return nil, false, nil
+	}
+
+	value = strings.TrimSpace(value)
+
+	if !gateway.ScopedKeyShape([]byte(value)) {
+		return nil, false, exit.New(exit.Auth, variable+" is not a hep_ key (hep-v1- keys are retired); create "+
+			"one in "+profile.KeysPage())
+	}
+
+	return []byte(value), true, nil
+}
+
+// storedAPIKey is the key `hep login --product <product> --auth key` stored
+// for the environment; found is false only when there is provably none (the
+// product's sign-in is used then). A key that may sit in an unreachable OS
+// credential store is an error, never a fallback to the sign-in.
+func storedAPIKey(service *gateway.Service, profile gateway.Profile, product string) ([]byte, bool, error) {
+	key, found, err := service.LoadKey(product + "-" + profile.Name)
+
+	switch {
+	case err != nil || !found:
+		return nil, false, err
+	case !gateway.ScopedKeyShape(key):
+		return nil, false, exit.New(exit.Auth, "the stored "+product+" key for --env "+profile.Name+" is not a "+
+			"hep_ key; store a new one with `hep login --product "+product+" --auth key --env "+profile.Name+"`")
+	}
+
+	return key, true, nil
+}
+
+// storeKey stores a scoped workspace key for the product: one line of piped
+// stdin with keyStdin, else what is pasted at a no-echo prompt. The key is
+// checked by shape only and never echoed.
+func (a productAuth) storeKey(env *Env, cmd *cobra.Command, keyStdin, allowFile bool) error {
+	terminal := env.Terminal != nil && env.Terminal(env.Stdin)
+	label := "hepos " + a.name
+
+	var (
+		key []byte
+		err error
+	)
+
+	switch {
+	case keyStdin && terminal:
+		return exit.New(exit.Usage, "--key-stdin reads a piped key (hep login --product "+a.id+" --auth key "+
+			"--key-stdin < key.txt); in a terminal leave it out and paste the key at the no-echo prompt")
+	case keyStdin:
+		key, err = readKeyLine(env, label)
+	case terminal && env.ReadSecret != nil:
+		var body []byte
+		if body, err = env.ReadSecret("Paste your " + label + " hep_ key from " + a.profile.KeysPage() +
+			": "); err == nil {
+			key, err = validKey(body, label)
+		}
+	default:
+		return exit.New(exit.Blocked, "no terminal for the key prompt; pipe the key: hep login --product "+a.id+
+			" --auth key --key-stdin < key.txt")
+	}
+
+	if err != nil {
+		return err
+	}
+
+	location, err := a.service.SaveKey(a.keyName(), key, allowFile)
+	if err != nil {
+		return err
+	}
+
+	if location == credentials.InFile {
+		fmt.Fprintf(cmd.ErrOrStderr(), "hep: the %s key is in a private mode-0600 file (no OS credential store).\n",
+			a.name)
+	}
+
+	if jsonOutput(cmd) {
+		return printJSON(cmd, struct {
+			Env     string               `json:"env"`
+			Product string               `json:"product"`
+			Auth    string               `json:"auth"`
+			Storage credentials.Location `json:"storage"`
+		}{Env: a.profile.Name, Product: a.id, Auth: gateway.AuthKey, Storage: location})
+	}
+
+	fmt.Fprintf(cmd.OutOrStdout(), "Stored the %s key (%s); `hep %s` commands that take a key send it instead of "+
+		"the %s sign-in.\n", a.name, a.profile.Name, a.id, a.name)
+
+	return nil
+}
+
+// deleteKey deletes the product's stored key; deleted is whether there may
+// have been one.
+func (a productAuth) deleteKey() (deleted bool, err error) {
+	return a.service.DeleteKey(a.keyName())
 }
 
 func productSessionService(
@@ -403,6 +538,18 @@ func (a productAuth) login(cmd *cobra.Command, allowFile bool) error {
 			"hep keeps it and tries again at the next %s login or logout.\n", a.name, a.name)
 	}
 
+	// The newest choice wins: a stored key would take precedence over this
+	// sign-in.
+	keyDeleted, err := a.deleteKey()
+	if err != nil {
+		return err
+	}
+
+	if keyDeleted {
+		fmt.Fprintf(cmd.ErrOrStderr(), "hep: deleted the stored %s key; %s commands use this sign-in.\n",
+			a.name, a.name)
+	}
+
 	if jsonOutput(cmd) {
 		return printJSON(cmd, struct {
 			Env      string               `json:"env"`
@@ -418,6 +565,11 @@ func (a productAuth) login(cmd *cobra.Command, allowFile bool) error {
 }
 
 func (a productAuth) logout(cmd *cobra.Command) error {
+	keyDeleted, err := a.deleteKey()
+	if err != nil {
+		return err
+	}
+
 	signedOut, err := a.service.SignOut(cmd.Context(), a.profile)
 	if err != nil {
 		return err
@@ -425,15 +577,21 @@ func (a productAuth) logout(cmd *cobra.Command) error {
 
 	if jsonOutput(cmd) {
 		return printJSON(cmd, struct {
-			Env       string `json:"env"`
-			Product   string `json:"product"`
-			SignedOut bool   `json:"signed_out"`
-		}{Env: a.profile.Name, Product: a.id, SignedOut: signedOut})
+			Env        string `json:"env"`
+			Product    string `json:"product"`
+			SignedOut  bool   `json:"signed_out"`
+			KeyDeleted bool   `json:"key_deleted"`
+		}{Env: a.profile.Name, Product: a.id, SignedOut: signedOut, KeyDeleted: keyDeleted})
+	}
+
+	if keyDeleted {
+		fmt.Fprintf(cmd.OutOrStdout(), "Deleted the stored %s key (%s); it stays valid until you revoke it in %s.\n",
+			a.name, a.profile.Name, a.profile.KeysPage())
 	}
 
 	if signedOut {
 		fmt.Fprintf(cmd.OutOrStdout(), "Signed hep out of %s (%s).\n", a.name, a.profile.Name)
-	} else {
+	} else if !keyDeleted {
 		fmt.Fprintf(cmd.OutOrStdout(), "hep was not signed in to %s (%s).\n", a.name, a.profile.Name)
 	}
 

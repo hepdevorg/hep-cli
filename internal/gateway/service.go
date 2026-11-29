@@ -93,7 +93,7 @@ func NewService(source config.Source, ring credentials.Keyring, self, cwd string
 			CheckRedirect: func(*http.Request, []*http.Request) error { return http.ErrUseLastResponse },
 		},
 		Now:      time.Now,
-		Sleep:    sleep,
+		Sleep:    Sleep,
 		Hostname: os.Hostname,
 		Run:      ExecRunner(source),
 		Store:    credentials.New(ring, filepath.Join(dir, "credentials")),

@@ -760,7 +760,8 @@ func errOtherIssuer(profile Profile) error {
 func errNotSignedIn(profile Profile) error {
 	if profile.product != nil {
 		return exit.New(exit.Auth, "hep is not signed in to "+profile.product.name+"; run `"+profile.loginCommand()+
-			"` or set "+profile.keyEnvironment())
+			"` (device sign-in), store a hep_ key with `"+profile.loginCommand()+" --auth key`, or set "+
+			profile.keyEnvironment())
 	}
 
 	return exit.New(exit.Auth, "hep is not signed in to hepos for --env "+profile.Name+
@@ -772,7 +773,7 @@ func errNotSignedIn(profile Profile) error {
 // apart from the install lock, so a harness's key helper never waits for an
 // install's confirmation prompt.
 func (s *Service) lockSession(profile Profile) (func(), error) {
-	file, err := lockNamed(s.Dir, profile.SessionName()+".lock")
+	file, err := lockNamed(s.Dir, profile.SessionName()+".lock", "using the hepos sign-in")
 	if err != nil {
 		return nil, err
 	}
@@ -780,8 +781,8 @@ func (s *Service) lockSession(profile Profile) (func(), error) {
 	return func() { unlock(file) }, nil
 }
 
-// sleep waits d or until ctx ends.
-func sleep(ctx context.Context, d time.Duration) error {
+// Sleep waits d or until ctx ends.
+func Sleep(ctx context.Context, d time.Duration) error {
 	timer := time.NewTimer(d)
 	defer timer.Stop()
 

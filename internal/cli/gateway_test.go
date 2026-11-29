@@ -32,9 +32,11 @@ import (
 )
 
 const (
-	testKey = "hep-v1-fixturesecretkey0123456789"
+	testKey = "hep_fixturesecretkey0123456789fixturesecretkey0123456789fixturesecretkey0123456789fixturesec"
 	// testKey2 is a second key the fixture gateway accepts (a key change).
-	testKey2 = "hep-v1-fixturesecondkey9876543210"
+	testKey2 = "hep_fixturesecondkey9876543210fixturesecondkey9876543210fixturesecondkey9876543210fixturesec"
+	// unknownKey has a scoped key's shape, but the fixture gateway refuses it.
+	unknownKey = "hep_unknownkey0123456789unknownkey0123456789unknownkey0123456789unknownkey0123456789unknownk"
 )
 
 // memRing is an in-memory OS credential store; each test owns its own, used
@@ -79,6 +81,9 @@ type fixture struct {
 	env      config.Source
 	// models replaces the fixture's model listing when set.
 	models string
+	// refusal, when set, is the problem body of a 403 to every admitted
+	// model listing request.
+	refusal string
 	// stdin replaces run's stdin, and terminal makes it interactive.
 	stdin    io.Reader
 	terminal bool
@@ -158,6 +163,17 @@ func newFixture(t *testing.T) *fixture {
 		auth := r.Header.Get("Authorization")
 		if auth != "Bearer "+testKey && auth != "Bearer "+testKey2 && !f.issuer.validAccess(auth, gatewayAudience) {
 			w.WriteHeader(http.StatusUnauthorized)
+
+			return
+		}
+
+		if f.refusal != "" {
+			w.Header().Set("Content-Type", "application/problem+json")
+			w.WriteHeader(http.StatusForbidden)
+
+			if _, err := w.Write([]byte(f.refusal)); err != nil {
+				t.Error(err)
+			}
 
 			return
 		}
@@ -1876,19 +1892,20 @@ func TestGatewayInstallRefusesBadKey(t *testing.T) {
 
 	f := newFixture(t)
 
-	_, _, code := f.run("hep-v1-wrong", "install", "gateway", "--auth",
-		"key",
-		"--yes",
-		"--key-stdin",
-		"--harness",
-		"omp")
-	if code != int(exit.Auth) || f.exists(".omp/agent/models.yml") || f.keyStored() {
-		t.Fatalf("install with a refused key = %d", code)
+	stdout, stderr, code := f.run(unknownKey, "install", "gateway", "--auth", "key", "--yes", "--key-stdin",
+		"--harness", "omp")
+	if code != int(exit.Auth) || f.exists(".omp/agent/models.yml") || f.keyStored() ||
+		strings.Contains(stdout+stderr, unknownKey) || !strings.Contains(stderr, "app.accounts.qa.hep.dev") {
+		t.Fatalf("install with a refused key = %d: %s", code, stderr)
 	}
 
-	_, _, code = f.run("sk-other", "install", "gateway", "--auth", "key", "--yes", "--key-stdin", "--harness", "omp")
-	if code != int(exit.Usage) {
-		t.Fatalf("install with a non-hep key = %d", code)
+	// A retired hep-v1- key and a foreign one are refused before any request.
+	for _, key := range []string{"hep-v1-fixtureretiredkey0123456789", "sk-other", testKey + "x", testKey[:91] + "="} {
+		stdout, stderr, code = f.run(key, "install", "gateway", "--auth", "key", "--yes", "--key-stdin",
+			"--harness", "omp")
+		if code != int(exit.Usage) || f.keyStored() || strings.Contains(stdout+stderr, key) {
+			t.Fatalf("install with a malformed key = %d: %s", code, stderr)
+		}
 	}
 }
 

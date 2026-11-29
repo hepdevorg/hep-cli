@@ -134,7 +134,7 @@ func newFlowsRun(env *Env, cmd *cobra.Command, envName string) (*flowsRun, error
 func flowsCredential(env *Env, cmd *cobra.Command, envName string, profile gateway.Profile) (client.Option, error) {
 	if key, set := env.Source[flowsKeyVariable]; set {
 		key = strings.TrimSpace(key)
-		if !validAPIKey(key) {
+		if !validFlowsKey(key) {
 			return nil, exit.New(exit.Auth, flowsKeyVariable+" is not a hep-v1- key")
 		}
 
@@ -162,6 +162,24 @@ func flowsCredential(env *Env, cmd *cobra.Command, envName string, profile gatew
 
 		return minted.Access.Token, nil
 	}), nil
+}
+
+// validFlowsKey accepts hep-v1- followed by printable ASCII without spaces,
+// so the key fits one Authorization header. Only HEP_FLOWS_API_KEY uses it:
+// hepflows still verifies only hep-v1- keys (hep-cli#65 moves flows to hep_).
+func validFlowsKey(key string) bool {
+	rest, ok := strings.CutPrefix(key, "hep-v1-")
+	if !ok || rest == "" || len(key) > maxKey {
+		return false
+	}
+
+	for i := range len(rest) {
+		if rest[i] <= ' ' || rest[i] > '~' {
+			return false
+		}
+	}
+
+	return true
 }
 
 func sleepContext(ctx context.Context, d time.Duration) error {

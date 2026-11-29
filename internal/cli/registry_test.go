@@ -1148,7 +1148,7 @@ func TestRegistryNames(t *testing.T) {
 		t.Fatalf("qualified = %d, %q, %q", code, stdout, stderr)
 	}
 
-	for _, selector := range []string{"x/other/agents:planner", "hep-v1-pastedbymistake", "draft"} {
+	for _, selector := range []string{"x/other/agents:planner", "hep_pastedbymistake", "draft"} {
 		_, stderr, code = f.installRegistryKey(testKey, "--key-stdin", "--yes", "--harness", "omp",
 			"--agent", selector)
 		if code != int(exit.NotFound) || strings.Contains(stderr, "pastedbymistake") || f.toolRuns() != nil {

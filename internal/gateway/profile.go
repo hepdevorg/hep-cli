@@ -26,8 +26,6 @@ type Profile struct {
 	// Hepm is hepos MCP Gateway's data origin (third-party MCP servers),
 	// whose MCP endpoint is its root.
 	Hepm string
-	// HepmConsole is hepm's console origin, where its keys are made.
-	HepmConsole string
 	// Suite is the Suite MCP router's origin, which is also its audience,
 	// the suite resource (accounts ADR 0011): https and the host, no
 	// trailing slash.
@@ -37,11 +35,14 @@ type Profile struct {
 	// RegistryGit is the Registry's git origin, which serves approved
 	// sources: <RegistryGit>/<host>/<owner>/<repo>.git.
 	RegistryGit string
-	// RegistryConsole is the Registry's console origin, where its keys are
-	// made.
+	// RegistryConsole is the Registry's console origin, where agents and
+	// skills are approved.
 	RegistryConsole string
 	// TodoAPI is the Todo API origin.
 	TodoAPI string
+	// AccountsConsole is the Accounts console origin, where scoped workspace
+	// keys (hep_) are made.
+	AccountsConsole string
 	// FlowsAPI is the Flows API origin, FlowsConsole its console origin.
 	FlowsAPI, FlowsConsole string
 	// product selects a separate, single-audience device grant when set.
@@ -60,10 +61,10 @@ var profiles = map[string]Profile{
 		FlowsConsole:    "https://app.flows.qa.hep.dev",
 		Console:         "https://app.llm.qa.hep.dev",
 		Hepm:            "https://gw.mcp.qa.hep.dev",
-		HepmConsole:     "https://app.mcp.qa.hep.dev",
 		Registry:        "https://api.registry.qa.hep.dev",
 		RegistryGit:     "https://git.registry.qa.hep.dev",
 		RegistryConsole: "https://app.registry.qa.hep.dev",
+		AccountsConsole: "https://app.accounts.qa.hep.dev",
 		Suite:           "https://mcp.os.qa.hep.dev",
 	},
 	"prod": {
@@ -77,10 +78,10 @@ var profiles = map[string]Profile{
 		FlowsConsole:    "https://app.flows.hep.dev",
 		Console:         "https://app.llm.hep.dev",
 		Hepm:            "https://gw.mcp.hep.dev",
-		HepmConsole:     "https://app.mcp.hep.dev",
 		Registry:        "https://api.registry.hep.dev",
 		RegistryGit:     "https://git.registry.hep.dev",
 		RegistryConsole: "https://app.registry.hep.dev",
+		AccountsConsole: "https://app.accounts.hep.dev",
 		Suite:           "https://mcp.os.hep.dev",
 	},
 }

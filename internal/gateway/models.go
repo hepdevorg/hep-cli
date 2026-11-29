@@ -83,10 +83,20 @@ func FetchModels(
 	}
 
 	switch {
-	case response.StatusCode == http.StatusUnauthorized || response.StatusCode == http.StatusForbidden:
+	case response.StatusCode == http.StatusUnauthorized:
 		return nil, nil, exit.New(exit.Auth, fmt.Sprintf(
-			"%s refused the gateway key (HTTP %d); issue a new hep-v1- key in %s",
-			profile.Gateway, response.StatusCode, profile.Console))
+			"%s refused the gateway key (HTTP 401): it is unknown, expired or revoked; create a %s key in %s",
+			profile.Gateway, ScopedKeyPrefix, profile.KeysPage()))
+	case response.StatusCode == http.StatusForbidden:
+		if grant := RequiredGrant(body); grant != "" {
+			return nil, nil, exit.New(exit.Auth, fmt.Sprintf(
+				"%s refused the gateway key (HTTP 403): it lacks the %s grant; create a key with it in %s",
+				profile.Gateway, grant, profile.KeysPage()))
+		}
+
+		return nil, nil, exit.New(exit.Auth, fmt.Sprintf(
+			"%s refused the gateway key (HTTP 403): it lacks a grant or workspace access; check it in %s",
+			profile.Gateway, profile.KeysPage()))
 	case response.StatusCode != http.StatusOK:
 		return nil, nil, fmt.Errorf("list models at %s: HTTP %d", profile.Gateway, response.StatusCode)
 	}
