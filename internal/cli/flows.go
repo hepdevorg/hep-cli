@@ -257,19 +257,13 @@ func (f *flowsFailure) Error() string { return f.message }
 
 func (f *flowsFailure) Unwrap() error { return &exit.Error{Code: f.code, Err: errors.New(f.message)} }
 
-// flowsFields are a refusal's extra --json error members.
-func flowsFields(err error) map[string]string {
-	failure, ok := errors.AsType[*flowsFailure](err)
-	if !ok {
-		return nil
-	}
-
-	fields := map[string]string{"problem": failure.problem}
-	if failure.next != "" {
-		fields["next"] = failure.next
-	}
-
-	return fields
+// jsonError is a --json error document's error object, its members always
+// in this order; problem and next only for a Flows refusal.
+type jsonError struct {
+	Code    string `json:"code"`
+	Message string `json:"message"`
+	Problem string `json:"problem,omitempty"`
+	Next    string `json:"next,omitempty"`
 }
 
 // flowsMessages are what hep says for each problem code of the Flows API.

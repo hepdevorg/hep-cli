@@ -235,6 +235,24 @@ func (fake *fakeFlows) serve(t *testing.T, w http.ResponseWriter, r *http.Reques
 	case "POST " + flowsBase + "/test-runs":
 		fake.reads.Store(0)
 		flowsJSON(t, w, fake.run("queued", 0))
+	case "GET /v1/runs/run_8x2mqa":
+		run := fake.run("failed", 1)
+		run["id"] = "run_8x2mqa"
+		run["steps"] = []map[string]any{{
+			"seq": 1, "path": "/do/4", "attempt": 1, "task": "pageOnCall", "kind": "http", "status": "failed",
+			"duration_ms": 400, "started_at": "2026-11-29T09:00:06.854Z", "finished_at": "2026-11-29T09:00:07.254Z",
+			"error": map[string]any{
+				"type":   "http",
+				"status": 401,
+				"title":  "HTTP POST https://oncall.example.test/v2/pages → 401 Unauthorized.",
+				"detail": `{"error":"token_scope_insufficient"}`,
+			},
+		}, {
+			"seq": 2, "path": "/do/5", "attempt": 1, "task": "notify", "kind": "mcp", "status": "failed",
+			"duration_ms": 100, "started_at": "2026-11-29T09:00:07.300Z", "finished_at": "2026-11-29T09:00:07.400Z",
+			"error": map[string]any{"type": "mcp", "title": "Tool call failed", "detail": "rate limited"},
+		}}
+		flowsJSON(t, w, run)
 	case "GET /v1/runs/run_t7k2p9":
 		if fake.reads.Add(1) == 1 {
 			flowsJSON(t, w, fake.run("running", 1))
@@ -465,5 +483,49 @@ func TestFlowsArchivedSlug(t *testing.T) {
 	_, stderr, code := f.run("", "flows", "get", "no-such-flow")
 	if code != int(exit.NotFound) || strings.Contains(stderr, "no-such-flow") {
 		t.Fatalf("get unknown = %d, %q", code, stderr)
+	}
+}
+
+// TestFlowsLogsStepErrors: a step error's title and detail join with one
+// period: none is added after a title that already ends its sentence.
+func TestFlowsLogsStepErrors(t *testing.T) {
+	t.Parallel()
+
+	f, _ := newFlowsFixture(t)
+	f.env = map[string]string{"HEP_FLOWS_API_KEY": flowsKey}
+
+	stdout := f.mustRun("", "flows", "logs", "run_8x2mqa")
+	if !strings.Contains(stdout, "\n              HTTP POST https://oncall.example.test/v2/pages → 401 Unauthorized. "+
+		`{"error":"token_scope_insufficient"}`+"\n") ||
+		!strings.Contains(
+			stdout,
+			"\n              Tool call failed. rate limited\n",
+		) || strings.Contains(stdout, "..") {
+		t.Fatalf("logs:\n%s", stdout)
+	}
+}
+
+// TestFlowsJSONErrorOrder: a --json refusal's error members always come in
+// the order code, message, problem, next.
+func TestFlowsJSONErrorOrder(t *testing.T) {
+	t.Parallel()
+
+	f, _ := newFlowsFixture(t)
+	f.env = map[string]string{"HEP_FLOWS_API_KEY": flowsKey}
+
+	const want = `{"error":{"code":"blocked","message":"v6 has no passing test run. Test it first: ` +
+		`hep flows test triage-inbox v6\n(Owners and admins can promote without one: --override-reason \"…\")",` +
+		`"problem":"test_required","next":"hep flows test triage-inbox v6"}}` + "\n"
+
+	for range 20 {
+		_, stderr, code := f.run("", "flows", "promote", "triage-inbox", "v6", "--json")
+		if code != int(exit.Blocked) || stderr != want {
+			t.Fatalf("promote --json = %d, %q", code, stderr)
+		}
+	}
+
+	_, stderr, _ := f.run("", "flows", "--json", "bogus")
+	if !strings.HasPrefix(stderr, `{"error":{"code":"usage","message":`) || strings.Contains(stderr, "problem") {
+		t.Fatalf("usage --json = %q", stderr)
 	}
 }
