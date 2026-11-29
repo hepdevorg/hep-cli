@@ -26,9 +26,10 @@ const (
 	suiteAudience    = "https://mcp.os.qa.hep.dev"
 	hepmAudience     = "hepm-data"
 	registryAudience = "heps-api"
+	flowsAudience    = "hepw-api"
 )
 
-var hepAudiences = []string{gatewayAudience, suiteAudience, hepmAudience, registryAudience}
+var hepAudiences = []string{gatewayAudience, suiteAudience, hepmAudience, registryAudience, flowsAudience}
 
 // fakeIssuer is the hepaccount customer issuer on the fixture gateway's
 // origin, as it serves the device client hep: discovery, the device grant

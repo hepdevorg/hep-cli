@@ -8,7 +8,7 @@ require (
 	github.com/bytedance/sonic v1.15.4
 	github.com/chromedp/cdproto v0.160.1
 	github.com/chromedp/chromedp v0.24.0
-	github.com/hepdevorg/accounts v0.0.0-20261127205136-be7869e56bae
+	github.com/hepdevorg/accounts v0.0.0-20261129005956-77c6ebe76687
 	github.com/hepdevorg/hepos-approvals v0.0.0-20261128214356-5d9289ccb785
 	github.com/hepdevorg/hept v0.0.0-20261128215418-ac03c03d615c
 	github.com/pelletier/go-toml/v2 v2.4.3
@@ -24,12 +24,14 @@ require (
 )
 
 require (
+	github.com/aymanbagabas/go-udiff v0.4.2 // indirect
 	github.com/bytedance/gopkg v0.1.3 // indirect
 	github.com/bytedance/sonic/loader v0.5.2 // indirect
 	github.com/cloudwego/base64x v0.1.6 // indirect
 	github.com/danieljoos/wincred v1.2.3 // indirect
 	github.com/go-json-experiment/json v0.0.0-20260213210345-44df1a37e875 // indirect
 	github.com/godbus/dbus/v5 v5.2.2 // indirect
+	github.com/hepdevorg/hepflows v0.0.0-20261129084602-4bd37d9a75f0 // indirect
 	github.com/inconshreveable/mousetrap v1.1.0 // indirect
 	github.com/klauspost/cpuid/v2 v2.2.9 // indirect
 	github.com/twitchyliquid64/golang-asm v0.15.1 // indirect

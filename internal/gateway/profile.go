@@ -42,6 +42,8 @@ type Profile struct {
 	RegistryConsole string
 	// TodoAPI is the Todo API origin.
 	TodoAPI string
+	// FlowsAPI is the Flows API origin, FlowsConsole its console origin.
+	FlowsAPI, FlowsConsole string
 	// product selects a separate, single-audience device grant when set.
 	product *deviceProduct
 }
@@ -54,6 +56,8 @@ var profiles = map[string]Profile{
 		Gateway:         "https://gw.llm.qa.hep.dev",
 		Issuer:          "https://id.qa.hep.dev",
 		TodoAPI:         "https://api.todo.qa.hep.dev",
+		FlowsAPI:        "https://api.flows.qa.hep.dev",
+		FlowsConsole:    "https://app.flows.qa.hep.dev",
 		Console:         "https://app.llm.qa.hep.dev",
 		Hepm:            "https://gw.mcp.qa.hep.dev",
 		HepmConsole:     "https://app.mcp.qa.hep.dev",
@@ -69,6 +73,8 @@ var profiles = map[string]Profile{
 		Gateway:         "https://gw.llm.hep.dev",
 		Issuer:          "https://id.hep.dev",
 		TodoAPI:         "https://api.todo.hep.dev",
+		FlowsAPI:        "https://api.flows.hep.dev",
+		FlowsConsole:    "https://app.flows.hep.dev",
 		Console:         "https://app.llm.hep.dev",
 		Hepm:            "https://gw.mcp.hep.dev",
 		HepmConsole:     "https://app.mcp.hep.dev",
@@ -129,10 +135,11 @@ const (
 	AudienceSuite    = "suite"
 	AudienceHepm     = "hepm"
 	AudienceRegistry = "registry"
+	AudienceFlows    = "flows"
 )
 
 // audienceCount is how many audiences hep's sign-in has.
-const audienceCount = 4
+const audienceCount = 5
 
 // Audiences are the audiences of hep's sign-in in the issuer's registry
 // order, the order a new sign-in tries them in.
@@ -142,6 +149,7 @@ func (p Profile) Audiences() [audienceCount]Audience {
 		{ID: AudienceSuite, Name: "hepos Suite MCP", Resource: p.Suite},
 		{ID: AudienceHepm, Name: "hepos MCP Gateway", Resource: "hepm-data"},
 		{ID: AudienceRegistry, Name: "hepos Registry", Resource: "heps-api"},
+		{ID: AudienceFlows, Name: "hepos Flows", Resource: "hepw-api"},
 	}
 }
 
