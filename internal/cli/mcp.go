@@ -86,12 +86,18 @@ func newProductRun(env *Env, cmd *cobra.Command, envName, id, name string) (*gat
 	return run, nil
 }
 
-// keyStatus is where the run's key is stored: keyring, file, missing or
-// unavailable.
+// keyRetired is the status of a stored key without a scoped workspace key's
+// shape (a hep-v1- key), which hep never sends.
+const keyRetired = "retired"
+
+// keyStatus is where the run's key is stored: keyring, file, missing,
+// retired or unavailable.
 func (r *gatewayRun) keyStatus() string {
-	_, location, err := r.loadKey()
+	key, location, err := r.loadKey()
 
 	switch {
+	case err == nil && !gateway.ScopedKeyShape(key):
+		return keyRetired
 	case err == nil:
 		return string(location)
 	case errors.Is(err, credentials.ErrNotFound):

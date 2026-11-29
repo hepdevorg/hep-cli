@@ -270,15 +270,8 @@ func TestTodoScopedKeyRetriesUnavailable(t *testing.T) {
 		reply(t, w, http.StatusServiceUnavailable, `{"status":503,"code":"Service Unavailable"}`)
 	}
 
-	s.answerWith(func(w http.ResponseWriter, _ *http.Request, n int64) {
-		if n < 3 {
-			unavailable(w, "1")
-
-			return
-		}
-
-		reply(t, w, http.StatusOK, `{"ids":["task-1"]}`)
-	})
+	// A write is never resent: its handler may have run.
+	s.answerWith(func(w http.ResponseWriter, _ *http.Request, _ int64) { unavailable(w, "1") })
 
 	var out, errs bytes.Buffer
 
@@ -286,12 +279,26 @@ func TestTodoScopedKeyRetriesUnavailable(t *testing.T) {
 	env.Source["HEP_TODO_API_KEY"] = source["HEP_TODO_API_KEY"]
 
 	code := cli.Execute(context.Background(), env, []string{"todo", "create", "-"})
-	seen := s.requests()
+	if seen := s.requests(); code != int(exit.Failure) || len(seen) != 1 || len(s.waits) != 0 {
+		t.Fatalf("503 write: exit %d, %d requests, waits %v", code, len(seen), s.waits)
+	}
 
-	if code != int(exit.OK) || len(seen) != 3 || len(s.waits) != 2 || s.waits[0] != time.Second ||
-		seen[0].body == "" || seen[1].body != seen[0].body || seen[2].body != seen[0].body {
-		t.Fatalf("retried write: exit %d, %s%s, %d requests, waits %v", code, out.String(), errs.String(), len(seen),
-			s.waits)
+	// A read is resent after the wait, then succeeds.
+	s.count.Store(0)
+	s.answerWith(func(w http.ResponseWriter, _ *http.Request, n int64) {
+		if n < 3 {
+			unavailable(w, "1")
+
+			return
+		}
+
+		reply(t, w, http.StatusOK, `{}`)
+	})
+
+	output, code := s.runWith(source, "todo", "ready")
+	if seen := s.requests(); code != int(exit.OK) || len(seen) != 3 || len(s.waits) != 2 ||
+		s.waits[0] != time.Second {
+		t.Fatalf("retried read: exit %d, %s, %d requests, waits %v", code, output, len(seen), s.waits)
 	}
 
 	date := func(d time.Duration) string { return todoNow.Add(d).UTC().Format(http.TimeFormat) }
@@ -311,7 +318,7 @@ func TestTodoScopedKeyRetriesUnavailable(t *testing.T) {
 		s.answerWith(func(w http.ResponseWriter, _ *http.Request, _ int64) { unavailable(w, tc.retryAfter) })
 
 		output, code := s.runWith(source, "todo", "ready")
-		if seen = s.requests(); code != int(exit.Failure) || len(seen) != tc.requests ||
+		if seen := s.requests(); code != int(exit.Failure) || len(seen) != tc.requests ||
 			!strings.Contains(output, "try again shortly") {
 			t.Errorf("%s: exit %d, %d requests, %s", tc.name, code, len(seen), output)
 		}
@@ -437,6 +444,15 @@ func TestGatewayScopedKey(t *testing.T) {
 	stdout, stderr, code = f.run("", "install", "gateway", "--auth", "key", "--yes", "--harness", "omp")
 	if code != int(exit.Auth) || strings.Contains(stdout+stderr, retired) {
 		t.Fatalf("install over a retired key: exit %d, %s", code, stderr)
+	}
+
+	// Status reports the retired key and never sends it to list models.
+	before := f.requests.Load()
+
+	stdout, stderr, code = f.run("", "status", "--json")
+	if code != 0 || !strings.Contains(stdout, `"retired"`) || strings.Contains(stdout+stderr, retired) ||
+		f.requests.Load() != before {
+		t.Fatalf("status with a retired key: exit %d, %s %s", code, stdout, stderr)
 	}
 }
 

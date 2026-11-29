@@ -236,7 +236,7 @@ func gatewayInstallCommand(env *Env) *cobra.Command {
 			"default) installs the hepos extension into omp and Pi and the plugin into OpenCode, which sign in " +
 			"with /login or /connect; Codex 0.166 and later sign in natively; Claude Code (and older Codex) use " +
 			"`hep gateway token` with hep's own sign-in (`hep login`). Key mode stores your scoped workspace key " +
-			"(hep_, from Accounts → API keys) " +
+			"(hep_, from Accounts → Workspace → API keys, with the gateway.read and gateway.execute grants) " +
 			"in the OS credential store; harnesses read it through `hep gateway token`, so no configuration file " +
 			"holds it (OpenCode, which cannot run a helper, reads a private mode-0600 file and needs " +
 			"--opencode-key-file). " +
@@ -851,7 +851,7 @@ func validKey(body []byte, label string) ([]byte, error) {
 		return nil, exit.New(exit.Usage, "the key is too long")
 	case !gateway.ScopedKeyShape(key):
 		return nil, exit.New(exit.Usage, fmt.Sprintf("a %s key is a scoped workspace key: %s and %d more letters, "+
-			"digits, - or _ (create one in Accounts → API keys)", label, gateway.ScopedKeyPrefix,
+			"digits, - or _ (create one in Accounts → Workspace → API keys)", label, gateway.ScopedKeyPrefix,
 			gateway.ScopedKeyLength-len(gateway.ScopedKeyPrefix)))
 	}
 
@@ -1363,6 +1363,10 @@ func (r *gatewayRun) collectStatus(ctx context.Context) (*statusReport, error) {
 	key, location, err := r.service.Store.Load(r.profile.CredentialName())
 
 	switch {
+	case err == nil && !gateway.ScopedKeyShape(key):
+		// A retired hep-v1- key is never sent, not even to list models.
+		report.Key = keyRetired
+		report.ModelsError = r.retiredKey().Error()
 	case err == nil:
 		report.Key = string(location)
 

@@ -71,8 +71,8 @@ Registry's catalogue and its tools' git. `hep login` lists which products the si
   `session-<env>-<product>`. Without an OS credential store pass `--allow-file-storage`.
 - The hepos account API refuses these tokens: key mode (`--auth key`) still needs a scoped
   workspace key (`hep_…`, [accounts ADR 0015](https://github.com/hepdevorg/accounts/blob/main/docs/adr/0015-scoped-workspace-api-keys.md))
-  made in Accounts → Workspace → API keys (https://app.accounts.qa.hep.dev on QA). One key
-  carries grants for several products; hep stores a copy per product. `hep-v1-` keys are
+  made in Accounts → Workspace → API keys (https://app.accounts.qa.hep.dev on QA). Give each
+  key only the grants its product needs; hep stores a copy per product. `hep-v1-` keys are
   retired: no product takes them, and hep refuses one before sending it.
 
 ### hep todo
@@ -91,8 +91,8 @@ sign-out.
 
 With a key, Todo's refusals say what to do: 401 means the key is unknown, expired or revoked
 (create one in Accounts → Workspace → API keys); 403 `grant_required` names the missing grant
-(such as `todo.write_tasks`) when the catalog knows it; a 503 with `Retry-After` of at most 5
-seconds is retried twice (the request is resent unchanged), then reported (exit 1).
+(such as `todo.write_tasks`) when the catalog knows it; a read (GET) answered 503 with
+`Retry-After` of at most 5 seconds is retried twice, then reported (exit 1). Writes are not resent.
 
 ```sh
 hep todo ready --env qa --project TODO-10 --labels backend --json
@@ -193,7 +193,7 @@ hep status --env qa
 `--scope`, `--make-default`, `--opencode-key-file`) and runs each picked product's installer in
 turn; a product whose changes you decline is skipped and the others go on. With `--json`, name one
 product. In key mode (`--auth key`) each product keeps its own copy of a scoped workspace key
-(`hep_…`; one key with each product's grants can serve them all); `--key-stdin` reads one key per
+(`hep_…`, each with only that product's grants); `--key-stdin` reads one key per
 line from a pipe (never a terminal: there, leave it out and paste each key at the no-echo
 prompt), one for each picked product in picker order except the Registry (without a terminal
 `hep install` skips it; use `hep install registry --agent ...`) and the Suite MCP (login only:
@@ -394,7 +394,8 @@ says to run `hep login`, then the dry run again.
 The Registry writes nothing that reaches it after the install (agents and skills are files), so
 no token outlives the run and no path needs a key; hep never takes the key from the Registry's
 `GET /v1/client-env`, which answers a token with a placeholder. In key mode (`--auth key`) it is
-a scoped workspace key (`hep_…`), stored as `registry-<env>` (make one in Accounts → Workspace →
+a Registry-only scoped workspace key (`hep_…`, only `registry.*` grants: the pinned tools get it in
+their environment; login mode gives them only a short-lived token), stored as `registry-<env>` (make one in Accounts → Workspace →
 API keys), in the same places. Either credential reaches the tools only in their environment.
 Their git reads only hep's settings (`GIT_CONFIG_GLOBAL=/dev/null`,
 `GIT_CONFIG_NOSYSTEM=1`, your `GIT_CONFIG_*` and `GIT_CONFIG_PARAMETERS` replaced), fetches only

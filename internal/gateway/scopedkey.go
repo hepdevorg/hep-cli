@@ -97,6 +97,12 @@ func PeekRequiredGrant(response *http.Response) string {
 // marked first when it goes to the OS credential store, so an unreachable
 // store later is told apart from no key.
 func (s *Service) SaveKey(name string, key []byte, allowFile bool) (credentials.Location, error) {
+	unlock, err := s.lockKey(name)
+	if err != nil {
+		return "", err
+	}
+	defer unlock()
+
 	return s.saveMarked(name, key, allowFile)
 }
 
@@ -118,12 +124,35 @@ func (s *Service) LoadKey(name string) (key []byte, found bool, err error) {
 	}
 }
 
-// DeleteKey deletes the product key stored under name; deleted is whether
-// there may have been one. A key in an unreachable store is an error.
+// DeleteKey deletes the product key stored under name, and a marker left
+// without one; deleted is whether there may have been a key. A key in an
+// unreachable store is an error.
 func (s *Service) DeleteKey(name string) (deleted bool, err error) {
-	if _, deleted, err = s.LoadKey(name); err != nil || !deleted {
+	unlock, err := s.lockKey(name)
+	if err != nil {
+		return false, err
+	}
+	defer unlock()
+
+	if _, deleted, err = s.LoadKey(name); err != nil {
 		return false, err
 	}
 
-	return true, s.deleteMarked(name)
+	if !deleted && !s.keyringMarked(name) {
+		return false, nil
+	}
+
+	return deleted, s.deleteMarked(name)
+}
+
+// lockKey serializes, across hep processes, the saves and deletes of the key
+// name with its keyring marker, so a delete never unmarks a key a concurrent
+// save just stored.
+func (s *Service) lockKey(name string) (func(), error) {
+	file, err := lockNamed(s.Dir, name+".lock")
+	if err != nil {
+		return nil, err
+	}
+
+	return func() { unlock(file) }, nil
 }

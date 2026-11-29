@@ -27,8 +27,8 @@ verifiers: after the cutover no product takes a `hep-v1-` key.
    prefixes, so an old key pasted into a configuration stays hidden.
 
 3. **hep keeps a copy per product.** Keys stay stored under `<product>-<env>`, so one product's
-   key change or uninstall never touches another's. One key with several products' grants can be
-   stored for each of them.
+   key change or uninstall never touches another's. Each copy should carry only its product's
+   grants; the Registry's reaches the pinned tools' environment, so it must be Registry-only.
 
 4. **Todo and Approvals store keys too.** `hep login --product todo|approvals --auth key` stores
    one (`todo-<env>`, `approvals-<env>`); their commands send `HEP_*_API_KEY`, else the stored
@@ -39,8 +39,8 @@ verifiers: after the cutover no product takes a `hep-v1-` key.
 
 5. **Refusals say what to do.** 401: the key is unknown, expired or revoked; make a new one in
    Accounts. 403 `grant_required`: the answer's `grant` is named only when the catalog knows it
-   (`scopedkey.Lookup`), so server text is never echoed. Todo retries a 503 whose `Retry-After`
-   is at most 5 seconds twice, resending the same request, then reports it.
+   (`scopedkey.Lookup`), so server text is never echoed. Todo retries a read (GET) answered 503
+   with a `Retry-After` of at most 5 seconds twice, then reports it; writes are never resent.
 
 6. **The CLI reads the refusal itself.** The `grant_required` problem and the 503 rule are the
    accounts ADR 0015 contract every product answers with, not a Todo protocol: one reader

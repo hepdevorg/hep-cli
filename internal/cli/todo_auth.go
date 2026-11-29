@@ -115,13 +115,16 @@ func (t *todoTransport) RoundTrip(request *http.Request) (*http.Response, error)
 			return nil, err
 		}
 
+		// Only reads are resent: a 503 after a write's handler ran must not
+		// replay it.
 		wait, retry := t.retryAfter(response, attempt)
-		if retry && request.Body != nil && request.Body != http.NoBody && request.GetBody == nil {
+		if request.Method != http.MethodGet && request.Method != http.MethodHead {
 			retry = false
 		}
 
 		if !retry {
-			if grant := gateway.PeekRequiredGrant(response); grant != "" {
+			if response.StatusCode == http.StatusForbidden {
+				grant := gateway.PeekRequiredGrant(response)
 				t.grant.Store(&grant)
 			}
 
@@ -137,14 +140,7 @@ func (t *todoTransport) RoundTrip(request *http.Request) (*http.Response, error)
 			return nil, err
 		}
 
-		next := request.Clone(request.Context())
-		if request.GetBody != nil {
-			if next.Body, err = request.GetBody(); err != nil {
-				return nil, err
-			}
-		}
-
-		request = next
+		request = request.Clone(request.Context())
 	}
 }
 
