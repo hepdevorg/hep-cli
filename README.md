@@ -144,6 +144,19 @@ or pass the returned `cursor` to keep watching without missing events.
 `ready` and `search` use `--after` with the returned `next` for the next page.
 Queue filters are `--project`, `--labels`, `--skills` and `--assignee`.
 
+Read or replace your own Todo email preferences in the signed-in workspace:
+
+```sh
+hep login --product todo --env qa
+hep todo notifications get --env qa
+hep todo notifications set --env qa --digest daily --urgent inherit --timezone America/Sao_Paulo
+```
+
+These commands require person OAuth; they never use `HEP_TODO_API_KEY`.
+`set` replaces all preferences, so supply all three flags. `inherit` uses the
+workspace cadence or urgent setting; `--digest off` stops all personal email
+in this workspace. The response is JSON with both stored and effective values.
+
 Exit `2` means invalid input, `3` means not found, `4` means a conflict
 (such as `lease_lost` or `revision_conflict`), and `5` means a credential was
 missing or refused (including `read_only` on writes). Errors go to stderr.

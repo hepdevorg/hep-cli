@@ -73,20 +73,37 @@ func todoClient(env *Env, cmd *cobra.Command, envName string) (*heptclient.Clien
 
 	credential := env.Source[todoKeyVariable]
 	if credential == "" {
-		service, serviceErr := todoSessionService(env, cmd)
-		if serviceErr != nil {
-			return nil, serviceErr
-		}
-
-		minted, mintErr := service.Mint(cmd.Context(), profile, gateway.AudienceTodo, "", "")
-		if mintErr != nil {
-			return nil, mintErr
-		}
-
-		credential = minted.Access.Token
+		return todoClientWithPerson(env, cmd, profile)
 	} else if !apikey.Valid(credential) {
 		return nil, exit.New(exit.Auth, todoKeyVariable+" is not a hep-v1- key")
 	}
 
-	return heptclient.New(profile.TodoAPI, credential, heptclient.WithHTTPClient(todoHTTP(env, 90*time.Second))), nil
+	return todoClientWithCredential(env, profile, credential), nil
+}
+
+func todoPersonClient(env *Env, cmd *cobra.Command, envName string) (*heptclient.Client, error) {
+	profile, err := todoProfile(env, envName)
+	if err != nil {
+		return nil, err
+	}
+
+	return todoClientWithPerson(env, cmd, profile)
+}
+
+func todoClientWithPerson(env *Env, cmd *cobra.Command, profile gateway.Profile) (*heptclient.Client, error) {
+	service, err := todoSessionService(env, cmd)
+	if err != nil {
+		return nil, err
+	}
+
+	minted, err := service.Mint(cmd.Context(), profile, gateway.AudienceTodo, "", "")
+	if err != nil {
+		return nil, err
+	}
+
+	return todoClientWithCredential(env, profile, minted.Access.Token), nil
+}
+
+func todoClientWithCredential(env *Env, profile gateway.Profile, credential string) *heptclient.Client {
+	return heptclient.New(profile.TodoAPI, credential, heptclient.WithHTTPClient(todoHTTP(env, 90*time.Second)))
 }
