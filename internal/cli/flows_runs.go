@@ -421,13 +421,7 @@ func (f flowsCommands) logs() *cobra.Command {
 			r.print("%s  %s\n", s.StartedAt.UTC().Format("15:04:05.000"), stepLine(s))
 
 			if s.Error != nil {
-				r.print("              %s", flowsText(s.Error.Title))
-
-				if s.Error.Detail != "" {
-					r.print(". %s", flowsText(s.Error.Detail))
-				}
-
-				r.print("\n")
+				r.print("              %s\n", stepError(s.Error))
 			}
 		}
 
@@ -461,4 +455,19 @@ func (f flowsCommands) cancel() *cobra.Command {
 
 			return nil
 		})
+}
+
+// stepError is a step error's title and detail as one line: the title ends
+// its sentence with a period only when it has no closing punctuation yet.
+func stepError(e *client.StepError) string {
+	title := flowsText(e.Title)
+	if e.Detail == "" {
+		return title
+	}
+
+	if title != "" && !strings.ContainsAny(title[len(title)-1:], ".!?:;") {
+		title += "."
+	}
+
+	return title + " " + flowsText(e.Detail)
 }

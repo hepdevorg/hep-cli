@@ -196,13 +196,15 @@ func Execute(ctx context.Context, env *Env, args []string) int {
 	code := exit.CodeOf(err)
 
 	if jsonRequested(args) {
-		fields := map[string]string{"code": code.Name(), "message": err.Error()}
+		fields := jsonError{Code: code.Name(), Message: err.Error()}
 		// A Flows refusal also names the API's problem and the next command.
-		for key, value := range flowsFields(err) {
-			fields[key] = value
+		if failure, ok := errors.AsType[*flowsFailure](err); ok {
+			fields.Problem, fields.Next = failure.problem, failure.next
 		}
 
-		body, marshalErr := sonic.Marshal(map[string]any{"error": fields})
+		body, marshalErr := sonic.Marshal(struct {
+			Error jsonError `json:"error"`
+		}{fields})
 		if marshalErr == nil {
 			fmt.Fprintln(env.Stderr, string(body))
 
