@@ -179,6 +179,14 @@ func (fake *fakeFlows) serve(t *testing.T, w http.ResponseWriter, r *http.Reques
 
 	switch r.Method + " " + r.URL.Path {
 	case "GET /v1/workflows":
+		if r.URL.Query().Get("state") == "archived" {
+			archived := fake.workflow()
+			archived["slug"], archived["state"] = "old-triage", "archived"
+			flowsJSON(t, w, map[string]any{"items": []any{archived}})
+
+			return
+		}
+
 		flowsJSON(t, w, map[string]any{"items": []any{fake.workflow()}})
 	case "GET " + flowsBase:
 		flowsJSON(t, w, fake.workflow())
@@ -439,5 +447,23 @@ func TestFlowsWithoutSignIn(t *testing.T) {
 
 	if f.ring.secrets[credentials.Service+"/session-qa"] != "" {
 		t.Fatal("a sign-in appeared")
+	}
+}
+
+// TestFlowsArchivedSlug: an archived workflow resolves by its slug too; an
+// unknown slug is not found and not echoed.
+func TestFlowsArchivedSlug(t *testing.T) {
+	t.Parallel()
+
+	f, _ := newFlowsFixture(t)
+	f.env = map[string]string{"HEP_FLOWS_API_KEY": flowsKey}
+
+	if stdout := f.mustRun("", "flows", "get", "old-triage"); !strings.Contains(stdout, "State: archived") {
+		t.Fatalf("get archived:\n%s", stdout)
+	}
+
+	_, stderr, code := f.run("", "flows", "get", "no-such-flow")
+	if code != int(exit.NotFound) || strings.Contains(stderr, "no-such-flow") {
+		t.Fatalf("get unknown = %d, %q", code, stderr)
 	}
 }

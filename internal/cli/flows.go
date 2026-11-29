@@ -185,20 +185,23 @@ func (r *flowsRun) print(format string, args ...any) {
 // runURL is a Run's page in the Flows console.
 func (r *flowsRun) runURL(id string) string { return r.profile.FlowsConsole + "/runs/" + id }
 
-// workflow resolves a Workflow by ID or slug.
+// workflow resolves a Workflow by ID or slug, archived ones included.
 func (r *flowsRun) workflow(ctx context.Context, ref string) (client.Workflow, error) {
 	if looksLikeID(ref) {
 		return r.api.GetWorkflow(ctx, ref)
 	}
 
-	workflows, err := r.api.ListWorkflows(ctx, "")
-	if err != nil {
-		return client.Workflow{}, err
-	}
+	// The default listing leaves out archived Workflows; look there last.
+	for _, state := range []string{"", "archived"} {
+		workflows, err := r.api.ListWorkflows(ctx, state)
+		if err != nil {
+			return client.Workflow{}, err
+		}
 
-	for _, w := range workflows {
-		if w.Slug == ref {
-			return w, nil
+		for _, w := range workflows {
+			if w.Slug == ref {
+				return w, nil
+			}
 		}
 	}
 
