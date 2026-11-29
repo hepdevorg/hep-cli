@@ -5,10 +5,12 @@ go 1.27.1
 toolchain go1.27.3
 
 require (
+	github.com/aymanbagabas/go-udiff v0.4.2
 	github.com/bytedance/sonic v1.15.4
 	github.com/chromedp/cdproto v0.160.1
 	github.com/chromedp/chromedp v0.24.0
 	github.com/hepdevorg/accounts v0.0.0-20261129154546-c5237987f6ee
+	github.com/hepdevorg/hepflows v0.0.0-20261129084602-4bd37d9a75f0
 	github.com/hepdevorg/hepos-approvals v0.0.0-20261128214356-5d9289ccb785
 	github.com/hepdevorg/hept v0.0.0-20261128215418-ac03c03d615c
 	github.com/pelletier/go-toml/v2 v2.4.3

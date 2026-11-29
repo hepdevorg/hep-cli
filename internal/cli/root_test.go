@@ -159,6 +159,22 @@ func TestNoCommandEchoesArguments(t *testing.T) {
 			}
 		}
 
+		if len(path) > 1 && path[0] == "flows" {
+			// Fill every argument slot, so the sentinel is the stray one.
+			slots := map[string]int{
+				"get": 1, "pull": 1, "push": 1, "validate": 1, "version": 1, "test": 2, "promote": 2, "rollback": 1,
+				"run": 1, "runs": 1, "logs": 1, "cancel": 1, "triggers": 1, "add": 1, "rm": 2, "pause": 2,
+				"resume": 2, "set": 1,
+			}[path[len(path)-1]]
+			if path[len(path)-1] == "rm" && path[1] == "secrets" {
+				slots = 1
+			}
+
+			for range slots {
+				args = append(args, "x")
+			}
+		}
+
 		stdout, stderr, code := run(t, append(args, sentinel)...)
 		if strings.Contains(stdout, "SENTINEL") || strings.Contains(stderr, "SENTINEL") {
 			t.Fatalf("%q echoed the argument: %q %q", path, stdout, stderr)
