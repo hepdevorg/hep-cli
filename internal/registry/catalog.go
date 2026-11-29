@@ -99,7 +99,7 @@ type pageJSON struct {
 // comes back the same.
 type Credential func(ctx context.Context, rejected []byte) ([]byte, error)
 
-// Client lists the Registry's catalog.
+// Client reads the Registry's catalogue and submits publication snapshots.
 type Client struct {
 	HTTP       *http.Client
 	Credential Credential

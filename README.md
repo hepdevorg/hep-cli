@@ -20,6 +20,7 @@ This is not the CLI of the archived `hepdevorg/hep` proof of concept.
 | `hep login [--product todo\|approvals]`, `hep logout [--product todo\|approvals]` | Start or revoke the shared hepos device sign-in, or a separate sign-in to one product |
 | `hep gateway token --harness <id> --auth login\|key` | Print a hepos Gateway access token from hep's sign-in (login) or the key (key) for a harness's helper; the configuration names which (refuses a terminal) |
 | `hep todo <command> [--env qa\|prod]` | Work the hepos Todo queue; see [Todo commands](#hep-todo) |
+| `hep registry publish --file PATH [--env qa\|prod] [--json]` | Record an immutable workspace Registry version from one explicit JSON snapshot |
 | `hep approvals capture --id ID --title … --summary … --harness ID --rationale … --before URL --after URL [--covered DIR…] [--mockup-before DIR] [--mockup-after DIR] [--out DIR]` | Render the eight captures in your Chrome and write a local bundle for `propose`; prints the revision. Nothing is uploaded |
 | `hep approvals propose [DIR] [--policy ID] [--blocks HEP-1,…] [--pr N] [--project NAME]` | Upload a capture bundle's missing artifacts and submit it as a revision; prints `{proposal_id, revision, verdict, console_url}` |
 | `hep approvals status ID [--revision R]` | A proposal, or one revision with its decisions, commit and covered paths |
@@ -274,6 +275,39 @@ shows each install and hep's sign-in (no key). `hep uninstall suite --logout` ha
 delete: it signs hep out once no install of any product uses its sign-in.
 
 ### hepos Registry (registry)
+
+#### Publish a workspace version
+
+```sh
+hep login --env qa
+hep registry publish --env qa --file snapshot.json
+hep registry publish --env qa --file - --json < snapshot.json
+```
+
+Sign in as a workspace owner or admin using `hep login` for the same environment. Publication
+uses the sign-in's Registry access token only; stored Registry keys cannot substitute for it.
+The workspace and publisher come from the sign-in, not the snapshot.
+
+Supply the complete snapshot as JSON, for example:
+
+```json
+{"repository":"team-skills","version":"v1.0.0","files":[{"path":"SKILL.md","content":"IyBUZWFtIHNraWxscwo="}]}
+```
+
+Use padded standard base64 for each file's bytes and `"executable": true` when needed. The
+Registry allows at most 250 files, and the 1 MiB limit includes JSON and base64. `--file -`
+reads piped or redirected stdin, never a terminal. The CLI sends only the bytes you supply;
+it does not walk your working tree, read referenced paths, or generate a snapshot. The Registry
+validates the snapshot.
+
+The receipt names the recorded version, commit state and Git URL. `--json` includes `source`,
+`commit`, `publisher_id`, `version` and `git_url`. A recorded version has not necessarily been
+approved for installation. Versions cannot be replaced (exit 4); invalid snapshots exit 2,
+and a missing or refused sign-in or publishing role exits 5. The CLI does not retry a publish,
+even after a server or connection failure; check the Registry for the version before trying
+again if the outcome was not confirmed.
+
+#### Install approved agents and skills
 
 ```sh
 hep install registry --env qa --agent trend-analyst --harness claude-code,omp --yes   # on hep's sign-in
