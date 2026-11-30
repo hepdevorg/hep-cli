@@ -7,6 +7,7 @@ import (
 	"net/http"
 	"strconv"
 	"strings"
+	"sync/atomic"
 	"time"
 	"unicode"
 
@@ -18,8 +19,9 @@ import (
 	"github.com/hepdevorg/hep-cli/internal/gateway"
 )
 
-// flowsKeyVariable holds a hep-v1- key that replaces hep's sign-in for
-// `hep flows`, for scripts and agents without a person's sign-in.
+// flowsKeyVariable holds a scoped workspace key (hep_, accounts ADR 0015)
+// with Flows grants that replaces hep's sign-in for `hep flows`, for scripts
+// and agents without a person's sign-in.
 const flowsKeyVariable = "HEP_FLOWS_API_KEY"
 
 func flowsCommand(env *Env) *cobra.Command {
@@ -29,8 +31,9 @@ func flowsCommand(env *Env) *cobra.Command {
 		Use:   "flows",
 		Short: "Build, test, promote and run hepos Flows workflows",
 		Long: "Work with hepos Flows from the terminal: the console, the CLI and MCP edit the same draft. " +
-			"Commands use hep's sign-in (`hep login`, audience hepw-api) or a hep-v1- key in " + flowsKeyVariable +
-			". Every command takes --json.",
+			"Commands use hep's sign-in (`hep login`, audience hepw-api) or a scoped workspace key (hep_, " +
+			"from Accounts → Workspace → API keys, with the Flows grants the command needs) in " +
+			flowsKeyVariable + ". Every command takes --json.",
 		Args: func(_ *cobra.Command, args []string) error {
 			if len(args) != 0 {
 				return exit.New(exit.Usage, "unknown Flows command; run `hep flows --help`")
@@ -62,8 +65,13 @@ type flowsRun struct {
 	cmd     *cobra.Command
 	api     *client.Client
 	profile gateway.Profile
-	now     func() time.Time
-	sleep   func(context.Context, time.Duration) error
+	// keys is where a person makes a new key when the command sends
+	// HEP_FLOWS_API_KEY; empty for hep's sign-in.
+	keys string
+	// transport keeps the grant the last 403 answer named.
+	transport *flowsTransport
+	now       func() time.Time
+	sleep     func(context.Context, time.Duration) error
 }
 
 // command builds a Flows subcommand: argument count checks, the client and
@@ -87,7 +95,7 @@ func (f flowsCommands) command(
 				return err
 			}
 
-			return flowsError(run(r, args))
+			return flowsError(run(r, args), r.keys, r.transport.requiredGrant())
 		},
 	}
 }
@@ -119,9 +127,20 @@ func newFlowsRun(env *Env, cmd *cobra.Command, envName string) (*flowsRun, error
 		return errors.New("redirects are not allowed for Flows requests")
 	}
 
-	credential, err := flowsCredential(env, cmd, envName, profile)
+	r.transport = &flowsTransport{base: httpClient.Transport}
+	if r.transport.base == nil {
+		r.transport.base = http.DefaultTransport
+	}
+
+	httpClient.Transport = r.transport
+
+	credential, key, err := flowsCredential(env, cmd, envName, profile)
 	if err != nil {
 		return nil, err
+	}
+
+	if key {
+		r.keys = profile.KeysPage()
 	}
 
 	r.api = client.New(profile.FlowsAPI, credential, client.WithHTTPClient(httpClient))
@@ -129,25 +148,55 @@ func newFlowsRun(env *Env, cmd *cobra.Command, envName string) (*flowsRun, error
 	return r, nil
 }
 
-// flowsCredential is the key in HEP_FLOWS_API_KEY, or hepw-api access
-// tokens of hep's sign-in, every one from the sign-in the first came from.
-func flowsCredential(env *Env, cmd *cobra.Command, envName string, profile gateway.Profile) (client.Option, error) {
-	if key, set := env.Source[flowsKeyVariable]; set {
-		key = strings.TrimSpace(key)
-		if !validFlowsKey(key) {
-			return nil, exit.New(exit.Auth, flowsKeyVariable+" is not a hep-v1- key")
-		}
+// flowsTransport records the grant a 403 grant_required answer names, which
+// the hepflows client drops (ADR 0005): a catalog ID or "".
+type flowsTransport struct {
+	base  http.RoundTripper
+	grant atomic.Pointer[string]
+}
 
-		return client.WithAPIKey(key), nil
+func (t *flowsTransport) RoundTrip(request *http.Request) (*http.Response, error) {
+	response, err := t.base.RoundTrip(request)
+	if err == nil && response.StatusCode == http.StatusForbidden {
+		grant := gateway.PeekRequiredGrant(response)
+		t.grant.Store(&grant)
+	}
+
+	return response, err
+}
+
+// requiredGrant is the catalog grant the last 403 answer named, or "".
+func (t *flowsTransport) requiredGrant() string {
+	if grant := t.grant.Load(); grant != nil {
+		return *grant
+	}
+
+	return ""
+}
+
+// flowsCredential is the scoped workspace key in HEP_FLOWS_API_KEY (key is
+// true), or hepw-api access tokens of hep's sign-in, every one from the
+// sign-in the first came from. A set variable that is not a hep_ key is
+// refused unsent, never a fallback to the sign-in.
+func flowsCredential(env *Env, cmd *cobra.Command, envName string, profile gateway.Profile) (
+	option client.Option, key bool, err error,
+) {
+	apiKey, found, err := envAPIKey(env, flowsKeyVariable, profile)
+	if err != nil {
+		return nil, false, err
+	}
+
+	if found {
+		return client.WithAPIKey(string(apiKey)), true, nil
 	}
 
 	if env.Keyring == nil {
-		return nil, credentials.ErrUnavailable
+		return nil, false, credentials.ErrUnavailable
 	}
 
 	run, err := newGatewayRun(env, cmd, envName)
 	if err != nil {
-		return nil, err
+		return nil, false, err
 	}
 
 	var signIn string
@@ -161,25 +210,7 @@ func flowsCredential(env *Env, cmd *cobra.Command, envName string, profile gatew
 		signIn = minted.Session.ID
 
 		return minted.Access.Token, nil
-	}), nil
-}
-
-// validFlowsKey accepts hep-v1- followed by printable ASCII without spaces,
-// so the key fits one Authorization header. Only HEP_FLOWS_API_KEY uses it:
-// hepflows still verifies only hep-v1- keys (hep-cli#65 moves flows to hep_).
-func validFlowsKey(key string) bool {
-	rest, ok := strings.CutPrefix(key, "hep-v1-")
-	if !ok || rest == "" || len(key) > maxKey {
-		return false
-	}
-
-	for i := range len(rest) {
-		if rest[i] <= ' ' || rest[i] > '~' {
-			return false
-		}
-	}
-
-	return true
+	}), false, nil
 }
 
 func sleepContext(ctx context.Context, d time.Duration) error {
@@ -292,10 +323,9 @@ var flowsMessages = map[string]struct {
 	"unauthenticated":          {exit.Auth, "Flows did not accept the credential; run `hep login` again"},
 	"invalid_signature":        {exit.Auth, "Flows did not accept the credential; run `hep login` again"},
 	"owner_required":           {exit.Auth, "Only the workflow's owner or a workspace admin can do that."},
-	"member_required":          {exit.Auth, "Only a workspace member can do that; a service key cannot."},
+	"member_required":          {exit.Auth, "Only a workspace member can do that; an automation key cannot."},
 	"role_required":            {exit.Auth, "Your workspace role does not allow that."},
 	"forbidden":                {exit.Auth, "Flows refused the request."},
-	"scope_insufficient":       {exit.Auth, "The key's scope does not allow that."},
 	"product_inactive":         {exit.Blocked, "Flows is not turned on in this workspace."},
 	"projection_pending":       {exit.Blocked, "Flows is still setting up this workspace; try again shortly."},
 	"not_found":                {exit.NotFound, "Not found."},
@@ -325,8 +355,11 @@ var flowsMessages = map[string]struct {
 }
 
 // flowsError maps an API refusal to its exit code and message. Server
-// detail is not echoed: messages are hep's own.
-func flowsError(err error) error {
+// detail is not echoed: messages are hep's own. keys is where a person makes
+// a new key when the command sent HEP_FLOWS_API_KEY ("" for the sign-in): a
+// key's refusals say what to do there (accounts ADR 0015). grant is the
+// catalog grant a 403 grant_required answer named, or "".
+func flowsError(err error, keys, grant string) error {
 	if err == nil {
 		return nil
 	}
@@ -342,6 +375,16 @@ func flowsError(err error) error {
 		}
 
 		return exit.With(exit.Failure, err)
+	}
+
+	switch {
+	case keys != "" && problem.Status == http.StatusUnauthorized:
+		return &flowsFailure{
+			code: exit.Auth, problem: problem.Code,
+			message: "Flows refused the key: it is unknown, expired or revoked; create one in " + keys,
+		}
+	case problem.Status == http.StatusForbidden && problem.Code == "grant_required":
+		return grantFailure(grant, keys)
 	}
 
 	if known, ok := flowsMessages[problem.Code]; ok {
@@ -364,6 +407,23 @@ func flowsError(err error) error {
 	return &flowsFailure{
 		code: code, problem: "http_" + strconv.Itoa(problem.Status),
 		message: fmt.Sprintf("Flows request failed (HTTP %d)", problem.Status),
+	}
+}
+
+// grantFailure is a 403 grant_required: the key lacks grant, a catalog ID
+// or "" when the answer named none the catalog knows.
+func grantFailure(grant, keys string) error {
+	message := "The key lacks a Flows grant this command needs"
+	if grant != "" {
+		message = "The key lacks the " + grant + " grant"
+	}
+
+	if keys == "" {
+		keys = "Accounts → Workspace → API keys"
+	}
+
+	return &flowsFailure{
+		code: exit.Auth, problem: "grant_required", message: message + "; create a key with it in " + keys + ".",
 	}
 }
 
