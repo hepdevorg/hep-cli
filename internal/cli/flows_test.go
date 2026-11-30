@@ -18,8 +18,14 @@ import (
 
 const (
 	flowsWorkflowID = "0b7c6d0e-1f2a-4b3c-8d4e-5f6a7b8c9d0e"
-	flowsKey        = "hep-v1-flowskey"
 	flowsDraft      = "document:\n  name: triage-inbox\ndo:\n  - fetch:\n      call: mcp\n"
+)
+
+// flowsKey holds every Flows grant; flowsReadKey only flows.read, so the
+// fake refuses its writes with grant_required.
+var (
+	flowsKey     = "hep_" + strings.Repeat("f", 88)
+	flowsReadKey = "hep_" + strings.Repeat("r", 88)
 )
 
 // fakeFlows is a Flows API serving one Workflow, triage-inbox: its draft
@@ -53,8 +59,20 @@ func newFlowsFixture(t *testing.T) (*fixture, *fakeFlows) {
 		auth := r.Header.Get("Authorization")
 		fake.auths.Store(auth, struct{}{})
 
-		if auth != "Bearer "+flowsKey && !f.issuer.validAccess(auth, flowsAudience) {
+		if auth != "Bearer "+flowsKey && auth != "Bearer "+flowsReadKey && !f.issuer.validAccess(auth, flowsAudience) {
 			flowsProblem(t, w, http.StatusUnauthorized, "unauthenticated", "")
+
+			return
+		}
+
+		if auth == "Bearer "+flowsReadKey && r.Method != http.MethodGet {
+			// A grant outside the catalog is never repeated.
+			grant := "flows.made_up"
+			if strings.HasPrefix(r.URL.Path, "/v1/secrets/") {
+				grant = "flows.write_secrets"
+			}
+
+			flowsProblem(t, w, http.StatusForbidden, "grant_required", `,"grant":"`+grant+`"`)
 
 			return
 		}
@@ -433,6 +451,45 @@ func TestFlowsKeyAndFailedTest(t *testing.T) {
 
 	if _, ok := fake.auths.Load("Bearer " + flowsKey); !ok || fake.auths.Size() != 1 {
 		t.Fatal("the key was not the only credential sent")
+	}
+}
+
+// TestFlowsKeyRefusals: HEP_FLOWS_API_KEY takes only a hep_ key, refusing a
+// retired hep-v1- key unsent; a refused key says to make one in Accounts; a
+// missing grant is named only when the catalog knows it.
+func TestFlowsKeyRefusals(t *testing.T) {
+	t.Parallel()
+
+	f, fake := newFlowsFixture(t)
+
+	f.env = map[string]string{"HEP_FLOWS_API_KEY": "hep-v1-retiredkey0123456789"}
+
+	_, stderr, code := f.run("", "flows", "ls")
+	if code != int(exit.Auth) || !strings.Contains(stderr, "not a hep_ key") || fake.auths.Size() != 0 {
+		t.Fatalf("hep-v1- key = %d, %q", code, stderr)
+	}
+
+	f.env = map[string]string{"HEP_FLOWS_API_KEY": "hep_" + strings.Repeat("x", 88)}
+
+	_, stderr, code = f.run("", "flows", "ls")
+	if code != int(exit.Auth) || !strings.Contains(stderr, "unknown, expired or revoked") ||
+		!strings.Contains(stderr, "API keys") || strings.Contains(stderr, "hep login") {
+		t.Fatalf("unknown key = %d, %q", code, stderr)
+	}
+
+	f.env = map[string]string{"HEP_FLOWS_API_KEY": flowsReadKey}
+	f.mustRun("", "flows", "ls")
+
+	_, stderr, code = f.run("s3cr3t-value\n", "flows", "secrets", "set", "ONCALL_TOKEN")
+	if code != int(exit.Auth) || !strings.Contains(stderr, "lacks the flows.write_secrets grant") ||
+		!strings.Contains(stderr, "API keys") || strings.Contains(stderr, "server detail") {
+		t.Fatalf("secrets set without the grant = %d, %q", code, stderr)
+	}
+
+	_, stderr, code = f.run("", "flows", "promote", "triage-inbox", "v6", "--json")
+	if code != int(exit.Auth) || !strings.Contains(stderr, `"problem":"grant_required"`) ||
+		strings.Contains(stderr, "made_up") {
+		t.Fatalf("promote without the grant = %d, %q", code, stderr)
 	}
 }
 

@@ -184,8 +184,12 @@ transport, not Todo credentials or a live environment.
 ### hep flows
 
 `hep flows` uses hep's shared sign-in (`hep login --env qa`; the `hep` device client mints
-hepw-api tokens for it) or a hep-v1- key in `HEP_FLOWS_API_KEY`, never on the command line.
-Workflows are named by slug or ID.
+hepw-api tokens for it) or a scoped workspace key (`hep_`, from Accounts → Workspace → API keys)
+in `HEP_FLOWS_API_KEY`, never on the command line. The key needs the Flows grant of each command
+(`flows.read`, `flows.write`, `flows.run`, `flows.promote`, `flows.write_triggers`,
+`flows.write_secrets`, `flows.write_credentials`); a 403 `grant_required` names the one it lacks,
+and an automation key cannot do what only a workspace member can (edit, version, promote).
+A `hep-v1-` key is refused unsent. Workflows are named by slug or ID.
 
 ```sh
 hep flows ls                                       # state, active version, last and next run
