@@ -7,13 +7,14 @@ import (
 	"io"
 	"iter"
 	"net/http"
+	"net/mail"
 	"os"
 	"path/filepath"
 	"strconv"
 	"strings"
 	"time"
 
-	"github.com/hepdevorg/hepf/client"
+	"github.com/hepdevorg/hepf/pkg/client"
 	"github.com/spf13/cobra"
 
 	"github.com/hepdevorg/hep-cli/internal/exit"
@@ -69,10 +70,15 @@ func publishCommand(env *Env) *cobra.Command {
 		Use:   "publish",
 		Short: "Publish pages and documents with hepos Publish",
 		Long: "Publish a folder, or one .html or .md file, as a Document at its own address ({base}/{slug}/, " +
-			"qa.hepvw.com on QA), and list, read, restore and unpublish the workspace's Documents. Run `hep login " +
+			"qa.hepvw.com on QA), and list, read, restore and unpublish the workspace's Documents. A new Document " +
+			"needs --access: public (anyone with the address), workspace (every Member) or restricted (the Members " +
+			"named with --viewer EMAIL, the Creator and the workspace's owners and admins). An agent asks its " +
+			"person which Access to use before the first push. Later the Creator, a workspace owner or admin, or " +
+			"an automation key with publish.write changes it with `hep publish access SLUG`. Run `hep login " +
 			"--product publish` (device sign-in), store a scoped workspace key (hep_, from Accounts → Workspace → " +
 			"API keys) with `hep login --product publish --auth key`, or set " + publishKeyVariable + " to one; the " +
-			"variable wins over a stored key, which wins over the sign-in. Every command but get takes --json.",
+			"variable wins over a stored key, which wins over the sign-in. Every command but get takes --json.\n\n" +
+			"First push:  hep publish push q3-report ./site --access workspace\n\n" + publishExitCodes,
 		Args: func(_ *cobra.Command, args []string) error {
 			if len(args) != 0 {
 				return exit.New(exit.Usage, "unknown Publish command; run `hep publish --help`")
@@ -86,7 +92,8 @@ func publishCommand(env *Env) *cobra.Command {
 
 	p := publishCommands{env: env, envName: &envName}
 	group.AddCommand(
-		p.push(), p.ls(), p.history(), p.get(), p.fetch(), p.restore(), p.unpublish(), p.search(), p.open(),
+		p.push(), p.access(), p.ls(), p.history(), p.get(), p.fetch(), p.restore(), p.unpublish(), p.search(),
+		p.open(),
 	)
 
 	return group
@@ -107,6 +114,8 @@ type publishRun struct {
 	keys string
 	// login is the command that signs Publish in again.
 	login string
+	// envName is the hepos environment, which suggested commands keep.
+	envName string
 }
 
 // command builds a Publish subcommand: argument count checks, the client and
@@ -159,7 +168,7 @@ func newPublishRun(env *Env, cmd *cobra.Command, envName string) (*publishRun, e
 	}
 
 	r := &publishRun{
-		env: env, cmd: cmd, login: "hep login --product publish --env " + profile.Name,
+		env: env, cmd: cmd, login: "hep login --product publish --env " + profile.Name, envName: profile.Name,
 		api: client.New(profile.PublishAPI, credential, client.WithHTTPClient(httpClient)),
 	}
 	if key {
@@ -339,16 +348,147 @@ func (p publishCommands) push() *cobra.Command {
 		"Tag, repeated or comma-separated (default: the current revision's tags)")
 	flags.IntVar(&expected, "expected-revision", 0,
 		"Publish only if the current revision is N; 0 only creates a new Document")
+	flags.StringVar(&meta.Access, "access", "", "Who may read a new Document, required for one and refused for "+
+		"an existing one: public, workspace or restricted; ask your person which. Later the Creator, a workspace "+
+		"owner or admin, or an automation key with publish.write changes it with `hep publish access`")
+	flags.StringSliceVar(&meta.Viewers, "viewer", nil,
+		"Viewer email for --access restricted, a Member of the workspace; repeated or comma-separated")
 
-	cmd.PreRunE = func(_ *cobra.Command, _ []string) error {
+	cmd.Long = "Publish a folder, or one .html or .md file, as the next revision of SLUG. A new Document needs " +
+		"--access (public, workspace, or restricted with --viewer EMAIL); an agent asks its person which before " +
+		"the first push. An existing Document takes no --access; change it with `hep publish access`.\n\n" +
+		"First push:  hep publish push q3-report ./site --access workspace\n" +
+		"Restricted:  hep publish push notes ./notes.md --access restricted --viewer ann@example.com\n" +
+		"Next push:   hep publish push q3-report ./site\n\n" + publishExitCodes
+
+	cmd.PreRunE = func(cmd *cobra.Command, _ []string) error {
 		if expected < 0 {
 			return exit.New(exit.Usage, "--expected-revision must be 0 or more")
 		}
 
-		return nil
+		return checkAccessFlags(cmd, meta.Access, meta.Viewers)
 	}
 
 	return cmd
+}
+
+// publishExitCodes is the exit code list of the commands that set Access.
+const publishExitCodes = "Exit codes: 2 invalid input, a new Document without --access (access_required), " +
+	"--access on an existing one (access_on_existing_document), an invalid Access (access_invalid) or a Viewer " +
+	"who is not a Member (viewer_not_member); 3 not found; 4 a revision conflict or a slug another workspace " +
+	"owns; 5 sign-in or key refused, or an Access change by someone who is not the Creator, a workspace owner " +
+	"or admin, or an automation key with publish.write (access_change_forbidden); 6 Publish off, being set " +
+	"up, or the Document taken down."
+
+// checkAccessFlags refuses, before any request, an --access that is not
+// public, workspace or restricted, --viewer without --access restricted,
+// restricted without a Viewer and a Viewer that is not a plain email. The
+// values are never echoed.
+func checkAccessFlags(cmd *cobra.Command, access string, viewers []string) error {
+	flags := cmd.Flags()
+	viewerGiven := flags.Changed("viewer")
+
+	switch {
+	case !flags.Changed("access") && !viewerGiven:
+		return nil
+	case access != client.AccessPublic && access != client.AccessWorkspace && access != client.AccessRestricted:
+		if !flags.Changed("access") {
+			return exit.New(exit.Usage, "--viewer names the Viewers of --access restricted only")
+		}
+
+		return exit.New(exit.Usage, "--access must be public, workspace or restricted")
+	case access != client.AccessRestricted && viewerGiven:
+		return exit.New(exit.Usage, "--viewer names the Viewers of --access restricted only")
+	case access == client.AccessRestricted && len(viewers) == 0:
+		return exit.New(exit.Usage, "--access restricted needs at least one --viewer EMAIL")
+	}
+
+	for _, viewer := range viewers {
+		if address, err := mail.ParseAddress(viewer); err != nil || address.Name != "" || address.Address != viewer {
+			return exit.New(exit.Usage, "each --viewer must be a plain email address, such as ann@example.com")
+		}
+	}
+
+	return nil
+}
+
+func (p publishCommands) access() *cobra.Command {
+	var set client.SetAccess
+
+	cmd := p.command("access SLUG", "Show who may read a Document, or replace it with --access and --viewer", 1, 1,
+		func(ctx context.Context, r *publishRun, args []string) error {
+			var (
+				view client.DocumentAccess
+				err  error
+			)
+
+			if r.cmd.Flags().Changed("access") {
+				view, err = r.api.SetDocumentAccess(ctx, args[0], set)
+			} else {
+				view, err = r.api.DocumentAccess(ctx, args[0])
+			}
+
+			if err != nil {
+				return err
+			}
+
+			return r.print(view, func(w io.Writer) {
+				viewers := make([]string, 0, len(view.Viewers))
+				for _, viewer := range view.Viewers {
+					viewers = append(viewers, personText(viewer))
+				}
+
+				if len(viewers) == 0 {
+					viewers = append(viewers, "none")
+				}
+
+				creator := "none"
+				if view.Creator != nil {
+					creator = personText(*view.Creator)
+				}
+
+				by := view.ChangedBy
+
+				actor := personText(client.Person{UserID: by.UserID, Email: by.Email, Name: by.Name})
+				if by.Kind == "key" {
+					actor = "key " + terminalText(by.KeyID) + " (" + terminalText(by.KeyKind) + ")"
+				}
+
+				fmt.Fprintf(w, "Access: %s\nViewers: %s\nCreator: %s\nChanged: %s by %s\n", terminalText(view.Access),
+					strings.Join(viewers, ", "), creator, view.ChangedAt.UTC().Format("2006-01-02 15:04 UTC"), actor)
+			})
+		})
+	cmd.Flags().StringVar(&set.Access, "access", "", "Replace the Access: public, workspace or restricted; the "+
+		"Creator, a workspace owner or admin, or an automation key with publish.write may")
+	cmd.Flags().StringSliceVar(&set.Viewers, "viewer", nil,
+		"Viewer email for --access restricted, replacing the whole list; repeated or comma-separated")
+	cmd.Long = "Without flags, print the Document's Access, its Viewers, its Creator and the last change. With " +
+		"--access, replace the Access and, for restricted, the whole Viewer list with the --viewer emails, each a " +
+		"Member of the workspace. A public Document is read by anyone with its address, a workspace one by every " +
+		"Member, and a restricted one by its Viewers, its Creator and the workspace's owners and admins. The " +
+		"Creator, a workspace owner or admin, or an automation key with publish.write may change it.\n\n" +
+		"Show:        hep publish access q3-report\n" +
+		"Workspace:   hep publish access q3-report --access workspace\n" +
+		"Restricted:  hep publish access q3-report --access restricted --viewer ann@example.com\n\n" +
+		publishExitCodes
+	cmd.PreRunE = func(cmd *cobra.Command, _ []string) error { return checkAccessFlags(cmd, set.Access, set.Viewers) }
+
+	return cmd
+}
+
+// personText is "Name <email>", the email or the name alone when the other
+// is missing, or the user ID when the person's profile is gone.
+func personText(person client.Person) string {
+	switch {
+	case person.Name != "" && person.Email != "":
+		return terminalText(person.Name) + " <" + terminalText(person.Email) + ">"
+	case person.Email != "":
+		return terminalText(person.Email)
+	case person.Name != "":
+		return terminalText(person.Name)
+	default:
+		return terminalText(person.UserID)
+	}
 }
 
 func (p publishCommands) ls() *cobra.Command {
@@ -367,8 +507,8 @@ func (p publishCommands) ls() *cobra.Command {
 				}
 
 				for _, e := range entries {
-					fmt.Fprintf(w, "%s  r%d  %s  %s\n", terminalText(e.Document.Slug), e.Document.CurrentRevision,
-						terminalText(e.Document.State), terminalText(e.Document.URL))
+					fmt.Fprintf(w, "%s  r%d  %s  %s  %s\n", terminalText(e.Document.Slug), e.Document.CurrentRevision,
+						terminalText(e.Document.State), terminalText(e.Document.Access), terminalText(e.Document.URL))
 				}
 			})
 		})
@@ -644,6 +784,22 @@ var publishMessages = map[string]struct {
 	"invalid_tag":     {exit.Usage, "Publish refused a tag."},
 	"invalid_state":   {exit.Usage, "--state must be published, unpublished, taken_down or all."},
 	"invalid_request": {exit.Usage, "Publish refused the request as invalid."},
+	client.CodeAccessRequired: {
+		exit.Usage,
+		"A new Document needs an Access; ask your person which one (public: anyone with the address; workspace: " +
+			"every Member; restricted: the Viewers given with --viewer), then rerun push with --access.",
+	},
+	client.CodeAccessInvalid: {
+		exit.Usage,
+		"Publish refused the Access or its Viewers: --access is public, workspace or restricted, and restricted " +
+			"takes 1 to 100 --viewer emails, the others none.",
+	},
+	client.CodeViewerNotMember: {exit.Usage, "Every Viewer must be a current Member of the workspace; these are not:"},
+	client.CodeAccessChangeForbidden: {
+		exit.Auth,
+		"Only the Document's Creator, a workspace owner or admin, or an automation key with publish.write can " +
+			"change its Access.",
+	},
 }
 
 // publishError maps a Publish refusal to its exit code and message. Server
@@ -685,10 +841,24 @@ func publishError(err error, r *publishRun) error {
 		}
 
 		return &apiFailure{code: exit.Conflict, problem: problem.Code, message: message}
+	case problem.Code == client.CodeAccessOnExistingDocument:
+		// The slug operand is never echoed (ADR 0001 §2).
+		next := "hep publish access <slug> --env " + r.envName
+
+		return &apiFailure{
+			code: exit.Usage, problem: problem.Code, next: next,
+			message: "That slug already exists, so push takes no --access or --viewer; change its Access with `" +
+				next + "`.",
+		}
 	}
 
 	if known, ok := publishMessages[problem.Code]; ok {
-		return &apiFailure{code: known.code, problem: problem.Code, message: known.message}
+		failure := &apiFailure{code: known.code, problem: problem.Code, message: known.message}
+		if problem.Code == client.CodeViewerNotMember {
+			failure.message += " " + terminalText(strings.Join(problem.Emails, ", "))
+		}
+
+		return failure
 	}
 
 	return &apiFailure{

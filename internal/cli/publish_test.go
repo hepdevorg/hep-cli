@@ -8,10 +8,13 @@ import (
 	"net/http"
 	"os"
 	"path/filepath"
+	"reflect"
 	"slices"
 	"strings"
 	"testing"
 	"time"
+
+	"github.com/bytedance/sonic"
 
 	"github.com/hepdevorg/hep-cli/internal/cli"
 	"github.com/hepdevorg/hep-cli/internal/config"
@@ -25,8 +28,13 @@ const (
 	publishRevision  = `{"number":2,"title":"Demo","description":"","tags":[],"source_kind":"html",` +
 		`"created_at":"2026-11-30T14:00:00Z","published_by_user_id":"u1","published_by_agent_id":null,` +
 		`"restored_from":null,"url":"https://qa.hepvw.com/demo/r/2/"}`
-	publishDocument = `{"slug":"demo","current_revision":2,"state":"published","unpublished_at":null,` +
-		`"created_at":"2026-11-30T13:00:00Z","taken_down":null,"url":"https://qa.hepvw.com/demo/"}`
+	publishDocument = `{"slug":"demo","current_revision":2,"state":"published","access":"public",` +
+		`"unpublished_at":null,"created_at":"2026-11-30T13:00:00Z","taken_down":null,` +
+		`"url":"https://qa.hepvw.com/demo/"}`
+	publishAccessView = `{"access":"restricted","viewers":[{"user_id":"u2","email":"a@x","name":"Ann"},` +
+		`{"user_id":"u3","email":"b@y","name":""}],"creator":{"user_id":"u1","email":"c@x","name":"Cy"},` +
+		`"changed_at":"2026-11-30T15:00:00Z","changed_by":{"kind":"key","user_id":"","email":"","name":"",` +
+		`"key_id":"k1","key_kind":"automation"}}`
 	publishEntry = `{"document":` + publishDocument + `,"revision":` + publishRevision + `}`
 )
 
@@ -126,7 +134,38 @@ func TestPublishCommands(t *testing.T) {
 		{
 			name: "ls", args: []string{"ls", "--state", "all", "--tag", "a"}, response: page(publishEntry),
 			targets: []string{"GET /v1/documents?state=all&tag=a"},
-			want:    "demo  r2  published  https://qa.hepvw.com/demo/\n",
+			want:    "demo  r2  published  public  https://qa.hepvw.com/demo/\n",
+		},
+		{
+			name: "access", args: []string{"access", "demo"}, response: publishAccessView,
+			targets: []string{"GET /v1/documents/demo/access"},
+			want: "Access: restricted\nViewers: Ann <a@x>, b@y\nCreator: Cy <c@x>\n" +
+				"Changed: 2026-11-30 15:00 UTC by key k1 (automation)\n",
+		},
+		{
+			name: "access restricted", args: []string{
+				"access", "demo", "--access", "restricted", "--viewer", "a@x",
+				"--viewer", "b@y",
+			},
+			response: publishAccessView, targets: []string{"PUT /v1/documents/demo/access"},
+			body: `{"access":"restricted","viewers":["a@x","b@y"]}`,
+			want: "Access: restricted\nViewers: Ann <a@x>, b@y\nCreator: Cy <c@x>\n" +
+				"Changed: 2026-11-30 15:00 UTC by key k1 (automation)\n",
+		},
+		{
+			name: "access change", args: []string{"access", "demo", "--access", "workspace"},
+			response: `{"access":"workspace","viewers":[],"creator":null,"changed_at":"2026-11-30T15:00:00Z",` +
+				`"changed_by":{"kind":"person","user_id":"u1","email":"c@x","name":"Cy"}}`,
+			targets: []string{"PUT /v1/documents/demo/access"}, body: `{"access":"workspace"}`,
+			want: "Access: workspace\nViewers: none\nCreator: none\nChanged: 2026-11-30 15:00 UTC by Cy <c@x>\n",
+		},
+		{
+			// A person whose profile is gone is still named, by user ID.
+			name: "access without profiles", args: []string{"access", "demo"},
+			response: `{"access":"public","viewers":[],"creator":{"user_id":"u1","email":"","name":""},` +
+				`"changed_at":"2026-11-30T15:00:00Z","changed_by":{"kind":"person","user_id":"u9"}}`,
+			targets: []string{"GET /v1/documents/demo/access"},
+			want:    "Access: public\nViewers: none\nCreator: u1\nChanged: 2026-11-30 15:00 UTC by u9\n",
 		},
 		{
 			name: "history", args: []string{"history", "demo"},
@@ -289,6 +328,164 @@ func TestPublishPushKeepsTheCurrentMetadata(t *testing.T) {
 	}
 }
 
+// TestPublishPushAccess covers --access and --viewer: a new Document needs
+// them, an existing one refuses them.
+func TestPublishPushAccess(t *testing.T) {
+	t.Parallel()
+
+	page := filepath.Join(t.TempDir(), "page.md")
+	if err := os.WriteFile(page, []byte("# Hi"), 0o600); err != nil {
+		t.Fatal(err)
+	}
+
+	newDocument := func(status int, post string) *publishFixture {
+		return newPublishFixture(t, func(call publishCall) *http.Response {
+			if call.method == http.MethodGet {
+				return todoAuthReply(http.StatusNotFound, `{"status":404,"code":"not_found"}`)
+			}
+
+			return todoAuthReply(status, post)
+		})
+	}
+
+	f := newDocument(http.StatusCreated, publishEntry)
+	if _, stderr, code := f.run("push", "demo", page, "--access", "restricted", "--viewer", "a@x",
+		"--viewer", "b@y"); code != int(exit.OK) {
+		t.Fatalf("exit %d, stderr %q", code, stderr)
+	}
+
+	var meta struct {
+		Access  string   `json:"access"`
+		Viewers []string `json:"viewers"`
+	}
+	if err := sonic.UnmarshalString(pushForm(t, f.calls[1]).FormValue("metadata"), &meta); err != nil ||
+		meta.Access != "restricted" || !slices.Equal(meta.Viewers, []string{"a@x", "b@y"}) {
+		t.Fatalf("metadata %+v (%v)", meta, err)
+	}
+
+	// Without --access the API refuses a new Document; hep says what to do, never the API's text.
+	f = newDocument(http.StatusBadRequest, `{"status":400,"code":"access_required","detail":"server text"}`)
+
+	_, stderr, code := f.run("push", "demo", page, "--json")
+	if code != int(exit.Usage) || stderr != `{"error":{"code":"usage","message":"A new Document needs an Access; `+
+		`ask your person which one (public: anyone with the address; workspace: every Member; restricted: `+
+		`the Viewers given with --viewer), then rerun push with --access.","problem":"access_required"}}`+"\n" {
+		t.Fatalf("exit %d, stderr %q", code, stderr)
+	}
+
+	if strings.Contains(string(f.calls[1].body), `"access"`) {
+		t.Fatal("push sent an Access nobody chose")
+	}
+
+	// An existing Document changes Access with `hep publish access`, never with push. The
+	// message never repeats the slug operand and keeps the environment.
+	for _, env := range []string{"qa", "prod"} {
+		f = newPublishFixture(t, func(call publishCall) *http.Response {
+			if call.method == http.MethodGet {
+				return todoAuthReply(http.StatusOK, publishEntry)
+			}
+
+			return todoAuthReply(http.StatusBadRequest, `{"status":400,"code":"access_on_existing_document"}`)
+		})
+
+		_, stderr, code = f.run("push", "sentinel-slug", page, "--access", "public", "--env", env, "--json")
+		if code != int(exit.Usage) || stderr != `{"error":{"code":"usage","message":"That slug already exists, so `+
+			`push takes no --access or --viewer; change its Access with `+"`hep publish access <slug> --env "+env+
+			"`"+`.","problem":"access_on_existing_document","next":"hep publish access <slug> --env `+env+`"}}`+"\n" {
+			t.Fatalf("%s: exit %d, stderr %q", env, code, stderr)
+		}
+	}
+}
+
+func TestPublishJSONCarriesAccess(t *testing.T) {
+	t.Parallel()
+
+	t.Run("ls", func(t *testing.T) {
+		t.Parallel()
+
+		f := newPublishFixture(t, func(publishCall) *http.Response {
+			return todoAuthReply(http.StatusOK, `{"items":[`+publishEntry+`],"next_cursor":""}`)
+		})
+
+		stdout, stderr, code := f.run("ls", "--json")
+
+		var entries []struct {
+			Document struct {
+				Access string `json:"access"`
+			} `json:"document"`
+		}
+		if err := sonic.UnmarshalString(stdout, &entries); code != int(exit.OK) || err != nil ||
+			len(entries) != 1 || entries[0].Document.Access != "public" {
+			t.Fatalf("exit %d, stdout %q, stderr %q", code, stdout, stderr)
+		}
+	})
+
+	t.Run("access", func(t *testing.T) {
+		t.Parallel()
+
+		f := newPublishFixture(t, func(publishCall) *http.Response {
+			return todoAuthReply(http.StatusOK, publishAccessView)
+		})
+
+		stdout, stderr, code := f.run("access", "demo", "--json")
+
+		var got, want any
+		if code != int(exit.OK) || sonic.UnmarshalString(stdout, &got) != nil ||
+			sonic.UnmarshalString(publishAccessView, &want) != nil || !reflect.DeepEqual(got, want) {
+			t.Fatalf("exit %d, stdout %q, stderr %q", code, stdout, stderr)
+		}
+	})
+}
+
+func TestPublishAccessRefusals(t *testing.T) {
+	t.Parallel()
+
+	for _, test := range []struct {
+		name, response string
+		status         int
+		args           []string
+		code           exit.Code
+		want           string
+	}{
+		{
+			name: "not the Creator or an admin", status: http.StatusForbidden,
+			response: `{"status":403,"code":"access_change_forbidden","detail":"server text"}`,
+			args:     []string{"--access", "workspace"}, code: exit.Auth,
+			want: `{"error":{"code":"auth","message":"Only the Document's Creator, a workspace owner or admin, or ` +
+				`an automation key with publish.write can change its Access.","problem":"access_change_forbidden"}}`,
+		},
+		{
+			name: "viewers who are not Members", status: http.StatusBadRequest,
+			response: `{"status":400,"code":"viewer_not_member","detail":"server text",` +
+				`"emails":["a@x","b\u001b[31m@y"]}`,
+			args: []string{"--access", "restricted", "--viewer", "a@x,b@y"}, code: exit.Usage,
+			want: `{"error":{"code":"usage","message":"Every Viewer must be a current Member of the workspace; ` +
+				`these are not: a@x, b\\x1b[31m@y","problem":"viewer_not_member"}}`,
+		},
+		{
+			name: "invalid Access", status: http.StatusBadRequest,
+			response: `{"status":400,"code":"access_invalid","detail":"server text"}`,
+			args:     []string{"--access", "workspace"}, code: exit.Usage,
+			want: `{"error":{"code":"usage","message":"Publish refused the Access or its Viewers: --access is ` +
+				`public, workspace or restricted, and restricted takes 1 to 100 --viewer emails, the others none.",` +
+				`"problem":"access_invalid"}}`,
+		},
+	} {
+		t.Run(test.name, func(t *testing.T) {
+			t.Parallel()
+
+			f := newPublishFixture(t, func(publishCall) *http.Response {
+				return todoAuthReply(test.status, test.response)
+			})
+
+			stdout, stderr, code := f.run(append([]string{"access", "demo", "--json"}, test.args...)...)
+			if code != int(test.code) || stdout != "" || stderr != test.want+"\n" {
+				t.Fatalf("exit %d, stdout %q, stderr %q", code, stdout, stderr)
+			}
+		})
+	}
+}
+
 // pushForm parses a push request's multipart body.
 func pushForm(t *testing.T, call publishCall) *http.Request {
 	t.Helper()
@@ -310,27 +507,66 @@ func pushForm(t *testing.T, call publishCall) *http.Request {
 func TestPublishRefusalsBeforeAnyRequest(t *testing.T) {
 	t.Parallel()
 
-	text := filepath.Join(t.TempDir(), "notes.txt")
-	if err := os.WriteFile(text, []byte("hi"), 0o600); err != nil {
-		t.Fatal(err)
+	dir := t.TempDir()
+	text, page := filepath.Join(dir, "notes.txt"), filepath.Join(dir, "page.md")
+
+	for _, path := range []string{text, page} {
+		if err := os.WriteFile(path, []byte("hi"), 0o600); err != nil {
+			t.Fatal(err)
+		}
 	}
 
-	for _, args := range [][]string{
-		{"push", "demo", text},
-		{"push", "demo", filepath.Join(t.TempDir(), "missing")},
-		{"push", "demo"},
-		{"restore", "demo"},
-		{"get", "demo"},
-		{"get", "demo@0/index.html"},
-		{"fetch", "demo", "--revision", "0"},
+	for _, test := range []struct {
+		name string
+		args []string
+	}{
+		{"push a file that is not html or md", []string{"push", "demo", text}},
+		{"push a missing path", []string{"push", "demo", filepath.Join(t.TempDir(), "missing")}},
+		{"push without a path", []string{"push", "demo"}},
+		{"restore without a revision", []string{"restore", "demo"}},
+		{"get without a path", []string{"get", "demo"}},
+		{"get revision 0", []string{"get", "demo@0/index.html"}},
+		{"fetch revision 0", []string{"fetch", "demo", "--revision", "0"}},
+		{"access without a slug", []string{"access"}},
+		// --viewer names the Viewers of restricted Access only, each a plain email.
+		{"push viewer without access", []string{"push", "demo", page, "--viewer", "a@x"}},
+		{"push empty viewer without access", []string{"push", "demo", page, "--viewer="}},
+		{"push viewer with workspace", []string{"push", "demo", page, "--access", "workspace", "--viewer", "a@x"}},
+		{"push empty access", []string{"push", "demo", page, "--access="}},
+		{"push unknown access", []string{"push", "demo", page, "--access", "SENTINEL"}},
+		{"push restricted without viewers", []string{"push", "demo", page, "--access", "restricted"}},
+		{"push restricted with an empty viewer", []string{"push", "demo", page, "--access", "restricted", "--viewer="}},
+		{"push viewer that is not an email", []string{
+			"push", "demo", page, "--access", "restricted", "--viewer",
+			"a@x", "--viewer", "SENTINEL",
+		}},
+		{"push viewer with a display name", []string{
+			"push", "demo", page, "--access", "restricted", "--viewer",
+			"SENTINEL <a@x>",
+		}},
+		{"access viewer without access", []string{"access", "demo", "--viewer", "a@x"}},
+		{"access empty viewer without access", []string{"access", "demo", "--viewer="}},
+		{"access viewer with public", []string{"access", "demo", "--access", "public", "--viewer", "a@x"}},
+		{"access empty access", []string{"access", "demo", "--access="}},
+		{"access unknown access", []string{"access", "demo", "--access", "SENTINEL"}},
+		{"access restricted without viewers", []string{"access", "demo", "--access", "restricted"}},
+		{"access viewer that is not an email", []string{
+			"access", "demo", "--access", "restricted", "--viewer",
+			"SENTINEL@",
+		}},
 	} {
-		f := newPublishFixture(t, func(publishCall) *http.Response {
-			return todoAuthReply(http.StatusOK, publishEntry)
-		})
+		t.Run(test.name, func(t *testing.T) {
+			t.Parallel()
 
-		if _, _, code := f.run(args...); code != int(exit.Usage) || len(f.calls) != 0 {
-			t.Fatalf("%v: exit %d after %d requests", args, code, len(f.calls))
-		}
+			f := newPublishFixture(t, func(publishCall) *http.Response {
+				return todoAuthReply(http.StatusOK, publishEntry)
+			})
+
+			_, stderr, code := f.run(test.args...)
+			if code != int(exit.Usage) || len(f.calls) != 0 || strings.Contains(stderr, "SENTINEL") {
+				t.Fatalf("exit %d after %d requests, stderr %q", code, len(f.calls), stderr)
+			}
+		})
 	}
 }
 
