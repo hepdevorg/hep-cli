@@ -82,9 +82,12 @@ func (f flowsCommands) command(
 	return &cobra.Command{
 		Use:   use,
 		Short: short,
-		Args: func(_ *cobra.Command, args []string) error {
+		Args: func(cmd *cobra.Command, args []string) error {
 			if len(args) < minArgs || len(args) > maxArgs {
-				return exit.New(exit.Usage, "usage: hep flows "+use)
+				// The full path: "hep flows triggers rotate ID NAME".
+				_, operands, _ := strings.Cut(use, " ")
+
+				return exit.New(exit.Usage, strings.TrimSpace("usage: "+cmd.CommandPath()+" "+operands))
 			}
 
 			return nil
@@ -249,7 +252,7 @@ func (r *flowsRun) workflow(ctx context.Context, ref string) (client.Workflow, e
 
 		for _, w := range workflows {
 			if w.Slug == ref {
-				return w, nil
+				return w.Workflow, nil
 			}
 		}
 	}
@@ -320,21 +323,25 @@ var flowsMessages = map[string]struct {
 	code    exit.Code
 	message string
 }{
-	"unauthenticated":          {exit.Auth, "Flows did not accept the credential; run `hep login` again"},
-	"invalid_signature":        {exit.Auth, "Flows did not accept the credential; run `hep login` again"},
-	"owner_required":           {exit.Auth, "Only the workflow's owner or a workspace admin can do that."},
-	"member_required":          {exit.Auth, "Only a workspace member can do that; an automation key cannot."},
-	"role_required":            {exit.Auth, "Your workspace role does not allow that."},
-	"forbidden":                {exit.Auth, "Flows refused the request."},
-	"product_inactive":         {exit.Blocked, "Flows is not turned on in this workspace."},
-	"projection_pending":       {exit.Blocked, "Flows is still setting up this workspace; try again shortly."},
-	"not_found":                {exit.NotFound, "Not found."},
-	"revision_conflict":        {exit.Conflict, "The draft changed since you pulled it."},
-	"slug_taken":               {exit.Conflict, "That slug is taken in this workspace."},
-	"test_required":            {exit.Blocked, "The version has no passing test run."},
-	"already_active":           {exit.Blocked, "That version is already active."},
-	"no_previous_version":      {exit.Blocked, "There is no previous active version to roll back to."},
-	"no_active_version":        {exit.Blocked, "The workflow has no active version; promote one first."},
+	"unauthenticated":     {exit.Auth, "Flows did not accept the credential; run `hep login` again"},
+	"invalid_signature":   {exit.Auth, "Flows did not accept the credential; run `hep login` again"},
+	"owner_required":      {exit.Auth, "Only the workflow's owner or a workspace admin can do that."},
+	"member_required":     {exit.Auth, "Only a workspace member can do that; an automation key cannot."},
+	"role_required":       {exit.Auth, "Your workspace role does not allow that."},
+	"forbidden":           {exit.Auth, "Flows refused the request."},
+	"product_inactive":    {exit.Blocked, "Flows is not turned on in this workspace."},
+	"projection_pending":  {exit.Blocked, "Flows is still setting up this workspace; try again shortly."},
+	"not_found":           {exit.NotFound, "Not found."},
+	"revision_conflict":   {exit.Conflict, "The draft changed since you pulled it."},
+	"slug_taken":          {exit.Conflict, "That slug is taken in this workspace."},
+	"test_required":       {exit.Blocked, "The version has no passing test run."},
+	"already_active":      {exit.Blocked, "That version is already active."},
+	"no_previous_version": {exit.Blocked, "There is no previous active version to roll back to."},
+	"no_active_version":   {exit.Blocked, "The workflow has no active version; promote one first."},
+	"trigger_inactive": {
+		exit.Blocked,
+		"The active version has no trigger by that name; list them: hep flows triggers ID",
+	},
 	"workflow_archived":        {exit.Blocked, "The workflow is archived."},
 	"workflow_paused":          {exit.Blocked, "The workflow is paused."},
 	"run_finished":             {exit.Blocked, "The run has already finished."},
@@ -344,9 +351,6 @@ var flowsMessages = map[string]struct {
 	"budget_exceeded":          {exit.Blocked, "The workspace's token budget is spent."},
 	"draft_invalid":            {exit.Usage, "The draft has errors."},
 	"validation_failed":        {exit.Usage, "The draft has errors."},
-	"invalid_cron":             {exit.Usage, "That is not a valid cron expression."},
-	"invalid_timezone":         {exit.Usage, "That is not an IANA time zone."},
-	"schedule_too_frequent":    {exit.Usage, "The schedule fires too often."},
 	"unknown_member":           {exit.Usage, "No workspace member has that ID."},
 	"invalid_input":            {exit.Usage, "The input is not valid JSON for this workflow."},
 	"invalid_request":          {exit.Usage, "Flows refused the request as invalid."},

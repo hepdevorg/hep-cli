@@ -212,13 +212,18 @@ hep flows run triage-inbox --input @input.json --wait
 hep flows runs triage-inbox --status failed --limit 3
 hep flows logs run_8x2mqa
 hep flows cancel run_8x2mqa
-hep flows triggers triage-inbox
-hep flows triggers add triage-inbox --cron "0 14 * * 1-5" --tz America/New_York
-hep flows triggers add triage-inbox --webhook --json > webhook.json   # its secret is shown once, never to a terminal
-hep flows triggers pause triage-inbox sch_q3k8w1   # also: resume, rm
+hep flows triggers triage-inbox                    # the active version's triggers: state, verify, next fire
+hep flows triggers pause triage-inbox weekdayMorning   # stays paused across promotions; also: resume
+hep flows triggers rotate triage-inbox issueOpened --json > issue-opened-secret.json   # webhook secret, shown once, never to a terminal
+hep flows triggers deliveries triage-inbox issueOpened   # a webhook's last deliveries; fires NAME: a schedule's last fires
 hep flows secrets                                  # names only; set NAME reads the value from a prompt or stdin; rm NAME
 hep flows usage --from 2026-11-01 --workflow triage-inbox
 ```
+
+Triggers are start nodes of the workflow definition: add, change or remove one under `triggers`
+in the YAML, then version, test and promote it (`triggers add` and `triggers rm` exit 2 and say
+so). The `triggers` commands operate the active version's triggers by name; `promote` and
+`rollback` print which triggers are on and how to generate a missing webhook secret.
 
 `pull` keeps the pulled revision and source in `.<file>.hep` beside the file: `push` sends
 that revision as `if_revision`, and `pull --merge` merges from it; a pull over unpushed edits

@@ -38,7 +38,7 @@ func (f flowsCommands) list() *cobra.Command {
 			rows := make([]flowsListed, 0, len(workflows))
 
 			for _, w := range workflows {
-				row := flowsListed{Workflow: w}
+				row := flowsListed{Workflow: w.Workflow}
 
 				page, err := r.api.ListRuns(ctx, client.RunFilter{WorkflowID: w.ID, Kind: "production", Limit: 1})
 				if err != nil {
@@ -176,7 +176,7 @@ func (f flowsCommands) version() *cobra.Command {
 				return err
 			}
 
-			v, err := r.api.CreateVersion(ctx, w.ID, message)
+			v, err := r.api.CreateVersion(ctx, w.ID, message, nil)
 			if client.IsCode(err, "draft_invalid") {
 				return r.reportProblems(w.Slug, client.DetailsOf(err).Problems, true)
 			}
@@ -265,6 +265,8 @@ func (f flowsCommands) promote() *cobra.Command {
 
 			r.print(" You're recorded as accountable.\n")
 
+			r.triggersOn(ctx, w)
+
 			if p.AutoRollback != nil && p.FromVersion != nil {
 				r.print("Automatic rollback to v%d after %d failed runs.\n", *p.FromVersion, p.AutoRollback.After)
 			}
@@ -314,6 +316,8 @@ func (f flowsCommands) rollback() *cobra.Command {
 
 			r.print("Rolled back to v%d%s. No test needed: v%d ran in production before.\n", p.ToVersion,
 				was(p.FromVersion), p.ToVersion)
+
+			r.triggersOn(ctx, w)
 
 			if p.FromVersion != nil {
 				r.print("Runs in progress finish on v%d.\n", *p.FromVersion)
