@@ -43,6 +43,8 @@ type fakeFlows struct {
 	fail atomic.Bool
 	// paused is whether the schedule weekdayMorning is paused.
 	paused atomic.Bool
+	// listFails makes listing triggers fail.
+	listFails atomic.Bool
 	// auths are the Authorization headers seen; secrets the values set.
 	auths   *xsync.Map[string, struct{}]
 	secrets *xsync.Map[string, string]
@@ -225,7 +227,25 @@ func (fake *fakeFlows) serve(t *testing.T, w http.ResponseWriter, r *http.Reques
 		flowsJSON(t, w, fake.workflow())
 	case "GET /v1/runs":
 		flowsJSON(t, w, map[string]any{"items": []any{}})
+	case "POST " + flowsBase + "/rollback":
+		flowsJSON(t, w, map[string]any{"kind": "rollback", "from_version": 6, "to_version": 4})
+	case "POST " + flowsBase + "/triggers/issueOpened/pause":
+		flowsJSON(
+			t,
+			w,
+			map[string]any{"name": "issueOpened", "kind": "webhook", "state": "paused", "webhook": map[string]any{
+				"path": "/v1/hooks/northstar/019ad3e1", "verify": "github", "secret_status": "set",
+			}},
+		)
+	case "POST " + flowsBase + "/triggers/gone/pause":
+		flowsProblem(t, w, http.StatusConflict, "trigger_inactive", "")
 	case "GET " + flowsBase + "/triggers":
+		if fake.listFails.Load() {
+			flowsProblem(t, w, http.StatusInternalServerError, "internal", "")
+
+			return
+		}
+
 		flowsJSON(t, w, map[string]any{"items": []any{
 			fake.schedule(),
 			map[string]any{
@@ -725,10 +745,54 @@ func TestFlowsTriggers(t *testing.T) {
 		"triage-inbox",
 		"issueOpened",
 		"--json",
-	); !strings.Contains(
-		stdout,
-		`"secret":"whsec_once"`,
-	) {
+	); !strings.Contains(stdout, `"secret":"whsec_once"`) ||
+		!strings.Contains(stdout, `"url":"https://gw.flows.qa.hep.dev/v1/hooks/northstar/019ad3e1"`) {
 		t.Fatalf("rotate --json = %q", stdout)
+	}
+
+	if stdout = f.mustRun("", "flows", "triggers", "pause", "triage-inbox", "issueOpened"); stdout !=
+		"Paused issueOpened. Its deliveries start no run until you resume it.\n" {
+		t.Fatalf("pause webhook = %q", stdout)
+	}
+
+	_, stderr, code = f.run("", "flows", "triggers", "pause", "triage-inbox", "gone")
+	if code != int(exit.Blocked) || !strings.Contains(stderr,
+		"The active version has no trigger by that name; list them: hep flows triggers ID") {
+		t.Fatalf("pause inactive = %d, %q", code, stderr)
+	}
+
+	_, stderr, code = f.run("", "flows", "triggers", "rotate", "triage-inbox")
+	if code != int(exit.Usage) || !strings.Contains(stderr, "usage: hep flows triggers rotate ID NAME") {
+		t.Fatalf("rotate usage = %d, %q", code, stderr)
+	}
+}
+
+// TestFlowsRollbackTriggers: rollback prints the triggers it turns on and
+// the paused ones; when listing them fails after the API accepted the
+// rollback, a note goes to stderr and it still succeeds.
+func TestFlowsRollbackTriggers(t *testing.T) {
+	t.Parallel()
+
+	f, fake := newFlowsFixture(t)
+	f.env = map[string]string{"HEP_FLOWS_API_KEY": flowsKey}
+
+	fake.paused.Store(true)
+
+	if stdout := f.mustRun("", "flows", "rollback", "triage-inbox"); stdout !=
+		"Rolled back to v4 (was v6). No test needed: v4 ran in production before.\n"+
+			"Triggers on: issueOpened (GitHub webhook).\n"+
+			"Still paused: weekdayMorning.\n"+
+			"webhook issueOpened: no secret yet, generate one: "+
+			"hep flows triggers rotate triage-inbox issueOpened --json > issue-opened-secret.json\n"+
+			"Runs in progress finish on v6.\n" {
+		t.Fatalf("rollback = %q", stdout)
+	}
+
+	fake.listFails.Store(true)
+
+	stdout, stderr, code := f.run("", "flows", "rollback", "triage-inbox")
+	if code != 0 || !strings.Contains(stdout, "Runs in progress finish on v6.") || !strings.Contains(stderr,
+		"hep: could not list its triggers now; see them with hep flows triggers triage-inbox") {
+		t.Fatalf("rollback, listing failed = %d, %q, %q", code, stdout, stderr)
 	}
 }

@@ -43,8 +43,10 @@ type Profile struct {
 	// AccountsConsole is the Accounts console origin, where scoped workspace
 	// keys (hep_) are made.
 	AccountsConsole string
-	// FlowsAPI is the Flows API origin, FlowsConsole its console origin.
-	FlowsAPI, FlowsConsole string
+	// FlowsAPI is the Flows API origin, FlowsConsole its console origin and
+	// FlowsHooks the origin of its webhook gateway, where a webhook
+	// trigger's path is delivered.
+	FlowsAPI, FlowsConsole, FlowsHooks string
 	// product selects a separate, single-audience device grant when set.
 	product *deviceProduct
 }
@@ -59,6 +61,7 @@ var profiles = map[string]Profile{
 		TodoAPI:         "https://api.todo.qa.hep.dev",
 		FlowsAPI:        "https://api.flows.qa.hep.dev",
 		FlowsConsole:    "https://app.flows.qa.hep.dev",
+		FlowsHooks:      "https://gw.flows.qa.hep.dev",
 		Console:         "https://app.llm.qa.hep.dev",
 		Hepm:            "https://gw.mcp.qa.hep.dev",
 		Registry:        "https://api.registry.qa.hep.dev",
@@ -76,6 +79,7 @@ var profiles = map[string]Profile{
 		TodoAPI:         "https://api.todo.hep.dev",
 		FlowsAPI:        "https://api.flows.hep.dev",
 		FlowsConsole:    "https://app.flows.hep.dev",
+		FlowsHooks:      "https://gw.flows.hep.dev",
 		Console:         "https://app.llm.hep.dev",
 		Hepm:            "https://gw.mcp.hep.dev",
 		Registry:        "https://api.registry.hep.dev",

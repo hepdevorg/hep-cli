@@ -178,7 +178,17 @@ func (f flowsCommands) triggerRotate() *cobra.Command {
 				return err
 			}
 
-			return printJSON(r.cmd, t)
+			// The full delivery URL beside the secret: GitHub's Payload URL.
+			out := struct {
+				client.Trigger
+
+				URL string `json:"url,omitempty"`
+			}{Trigger: t}
+			if t.Webhook != nil {
+				out.URL = r.profile.FlowsHooks + t.Webhook.Path
+			}
+
+			return printJSON(r.cmd, out)
 		})
 }
 
@@ -276,11 +286,16 @@ func runOrDash(id *string) string {
 
 // triggersOn prints, after a promotion or rollback, what the Active
 // version's triggers do now: "Triggers on: weekdayMorning (schedule), …",
-// the paused ones and how to generate a missing webhook secret.
-func (r *flowsRun) triggersOn(ctx context.Context, w client.Workflow) error {
+// the paused ones and how to generate a missing webhook secret. It is
+// best-effort: the API already accepted the change, so a failed listing
+// is only a note on stderr.
+func (r *flowsRun) triggersOn(ctx context.Context, w client.Workflow) {
 	triggers, err := r.api.ListTriggers(ctx, w.ID)
 	if err != nil {
-		return err
+		fmt.Fprintf(r.cmd.ErrOrStderr(), "hep: could not list its triggers now; see them with hep flows triggers %s\n",
+			flowsText(w.Slug))
+
+		return
 	}
 
 	on, paused := make([]string, 0, len(triggers)), make([]string, 0, len(triggers))
@@ -319,8 +334,6 @@ func (r *flowsRun) triggersOn(ctx context.Context, w client.Workflow) error {
 			)
 		}
 	}
-
-	return nil
 }
 
 // kebab is "issueOpened" as "issue-opened".
