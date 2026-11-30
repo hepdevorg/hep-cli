@@ -17,10 +17,11 @@ This is not the CLI of the archived `hepdevorg/hep` proof of concept.
 | `hep install [product]` | Set up hepos products in your harnesses: without a product, pick them (in a terminal; `--yes` takes every one but the Registry, which needs picks), then show what is installed. Products: `gateway` (omp, Claude Code, Codex, OpenCode and Pi), `hepm`, `registry` and `suite`; `--auth login\|key`, login by default (`suite` is login only); `--omp-profile <name>\|all` (repeatable) picks [omp profiles](#omp-profiles) |
 | `hep status [--env]` | What hep installed, per product and harness (each omp profile apart): each harness's version, its sign-in or key, the Gateway's `/v1/models` check, and drift (`--json`: one document keyed by product) |
 | `hep uninstall <product>` | Remove a product and restore what was there before, from every omp profile unless `--omp-profile` names some (`--logout` also deletes the product's key, signs hep out once no remaining install uses its sign-in, and for the Gateway signs the harnesses out where possible) |
-| `hep login [--product todo\|approvals]`, `hep logout [--product todo\|approvals]` | Start or revoke the shared hepos device sign-in, or a separate sign-in to one product |
+| `hep login [--product todo\|approvals\|publish]`, `hep logout [--product todo\|approvals\|publish]` | Start or revoke the shared hepos device sign-in, or a separate sign-in to one product |
 | `hep gateway token --harness <id> --auth login\|key` | Print a hepos Gateway access token from hep's sign-in (login) or the key (key) for a harness's helper; the configuration names which (refuses a terminal) |
 | `hep todo <command> [--env qa\|prod]` | Work the hepos Todo queue; see [Todo commands](#hep-todo) |
 | `hep flows <command> [--env qa\|prod]` | Build, test, promote and run hepos Flows workflows; see [Flows commands](#hep-flows) |
+| `hep publish <command> [--env qa\|prod]` | Publish folders and `.html`/`.md` files as Documents at `{base}/{slug}/` with hepos Publish; see [Publish commands](#hep-publish) |
 | `hep registry publish --file PATH [--env qa\|prod] [--json]` | Record an immutable workspace Registry version from one explicit JSON snapshot |
 | `hep approvals capture --id ID --title … --summary … --harness ID --rationale … --before URL --after URL [--covered DIR…] [--mockup-before DIR] [--mockup-after DIR] [--out DIR]` | Render the eight captures in your Chrome and write a local bundle for `propose`; prints the revision. Nothing is uploaded |
 | `hep approvals propose [DIR] [--policy ID] [--blocks HEP-1,…] [--pr N] [--project NAME]` | Upload a capture bundle's missing artifacts and submit it as a revision; prints `{proposal_id, revision, verdict, console_url}` |
@@ -234,6 +235,41 @@ role refused, `6` a precondition (no passing test, no previous version, credenti
 the `next` command.
 
 Run the fixtures with `go test ./internal/cli -run '^TestFlows'`.
+
+### hep publish
+
+`hep publish` works with hepos Publish (hepf). Sign in with `hep login --product publish --env qa`
+(its own device sign-in, client `hepf-cli`, audience `hepf-api`), store a scoped workspace key
+with `hep login --product publish --env qa --auth key [--key-stdin]`, or provide the key in
+`HEP_PUBLISH_API_KEY`, never on the command line. The variable wins over a stored key, which wins
+over the sign-in; a new device sign-in or `hep logout --product publish` deletes the stored key.
+Publish takes a personal key; a service key is refused (`agent_required`). A `hep-v1-` key is
+refused unsent.
+
+```sh
+hep publish push q3-report ./site --title "Q3 report" --tag finance   # folder with index.html or index.md
+hep publish push notes ./notes.md                  # one .html or .md file; a new Document's title is its slug
+hep publish push q3-report ./site --expected-revision 3   # exit 4 naming the current revision if it moved
+hep publish ls --state all --tag finance           # slug, current revision, state, address
+hep publish history q3-report                      # every revision, newest first
+hep publish get q3-report@2/css/site.css > site.css   # one file of a revision (current without @N)
+hep publish fetch q3-report --revision 2           # q3-report-r2.zip; --output PATH, never overwritten
+hep publish restore q3-report --revision 2         # republish revision 2 as the next revision
+hep publish unpublish q3-report                    # its addresses answer 404 until published or restored
+hep publish search "revenue" --tag finance
+hep publish open q3-report                         # the Document's https address in the browser
+```
+
+Each revision carries its own title, description and tags: `push` keeps the current
+revision's for any of `--title`, `--description` and `--tag` left out.
+
+Exit codes: `2` invalid input (a missing path, a file that is not `.html` or `.md`, an invalid
+slug, bundle or metadata), `3` not found, `4` a revision conflict or a slug another workspace
+owns (`slug_taken`), `5` sign-in or key refused, `6` Publish off in the workspace, the workspace
+still being set up, or a Document taken down. With `--json`, a refusal on stderr also names the
+API's `problem` code.
+
+Run the fixtures with `go test ./internal/cli -run '^TestPublish'`.
 
 ### hep install
 

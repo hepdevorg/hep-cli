@@ -84,8 +84,12 @@ func TestChromeShootsAViewportInATheme(t *testing.T) {
 	var theme atomic.Pointer[string]
 
 	target := serve(t, func(w http.ResponseWriter, r *http.Request) {
-		got := r.URL.Query().Get("theme")
-		theme.Store(&got)
+		// Chrome 158 also asks for /favicon.ico, without the theme.
+		if r.URL.Path == "/" {
+			got := r.URL.Query().Get("theme")
+			theme.Store(&got)
+		}
+
 		html(t, w, "")
 	})
 

@@ -36,7 +36,7 @@ func (f flowsCommands) secrets() *cobra.Command {
 			fmt.Fprint(table, "NAME\tUPDATED\n")
 
 			for _, s := range secrets {
-				fmt.Fprintf(table, "%s\t%s\n", flowsText(s.Name), ago(r.now(), s.UpdatedAt))
+				fmt.Fprintf(table, "%s\t%s\n", terminalText(s.Name), ago(r.now(), s.UpdatedAt))
 			}
 
 			return table.Flush()
@@ -63,7 +63,7 @@ func (f flowsCommands) secretSet() *cobra.Command {
 				return printJSON(r.cmd, s)
 			}
 
-			r.print("Saved secret %s.\n", flowsText(s.Name))
+			r.print("Saved secret %s.\n", terminalText(s.Name))
 
 			return nil
 		})
@@ -82,7 +82,7 @@ func (r *flowsRun) readSecretValue(name string) (string, error) {
 			return "", exit.New(exit.Blocked, "no terminal prompt is available; pipe the value on stdin")
 		}
 
-		raw, err = r.env.ReadSecret("Value of " + flowsText(name) + ": ")
+		raw, err = r.env.ReadSecret("Value of " + terminalText(name) + ": ")
 	} else {
 		line, readErr := bufio.NewReader(io.LimitReader(r.cmd.InOrStdin(), 64<<10)).ReadString('\n')
 		if readErr != nil && readErr != io.EOF {
@@ -113,7 +113,7 @@ func (f flowsCommands) secretRemove() *cobra.Command {
 			return printJSON(r.cmd, map[string]any{"deleted": args[0]})
 		}
 
-		r.print("Deleted secret %s.\n", flowsText(args[0]))
+		r.print("Deleted secret %s.\n", terminalText(args[0]))
 
 		return nil
 	})
@@ -170,7 +170,7 @@ func (f flowsCommands) usage() *cobra.Command {
 				name = d.WorkflowID
 			}
 
-			fmt.Fprintf(table, "%s\t%s\t%s\n", d.Day, flowsText(name), usageCells(d.UsageTotals))
+			fmt.Fprintf(table, "%s\t%s\t%s\n", d.Day, terminalText(name), usageCells(d.UsageTotals))
 		}
 
 		fmt.Fprintf(table, "Total\t\t%s\n", usageCells(u.Totals))

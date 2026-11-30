@@ -47,6 +47,8 @@ type Profile struct {
 	// FlowsHooks the origin of its webhook gateway, where a webhook
 	// trigger's path is delivered.
 	FlowsAPI, FlowsConsole, FlowsHooks string
+	// PublishAPI is the hepos Publish (hepf) API origin.
+	PublishAPI string
 	// product selects a separate, single-audience device grant when set.
 	product *deviceProduct
 }
@@ -59,6 +61,7 @@ var profiles = map[string]Profile{
 		Gateway:         "https://gw.llm.qa.hep.dev",
 		Issuer:          "https://id.qa.hep.dev",
 		TodoAPI:         "https://api.todo.qa.hep.dev",
+		PublishAPI:      "https://api.hepf.qa.hep.dev",
 		FlowsAPI:        "https://api.flows.qa.hep.dev",
 		FlowsConsole:    "https://app.flows.qa.hep.dev",
 		FlowsHooks:      "https://gw.flows.qa.hep.dev",
@@ -77,6 +80,7 @@ var profiles = map[string]Profile{
 		Gateway:         "https://gw.llm.hep.dev",
 		Issuer:          "https://id.hep.dev",
 		TodoAPI:         "https://api.todo.hep.dev",
+		PublishAPI:      "https://api.hepf.hep.dev",
 		FlowsAPI:        "https://api.flows.hep.dev",
 		FlowsConsole:    "https://app.flows.hep.dev",
 		FlowsHooks:      "https://gw.flows.hep.dev",
@@ -161,6 +165,8 @@ func (p Profile) Audiences() [audienceCount]Audience {
 const (
 	// AudienceApprovals identifies Approvals' dedicated device sign-in audience.
 	AudienceApprovals = "approvals"
+	// AudiencePublish identifies Publish's dedicated device sign-in audience.
+	AudiencePublish = "publish"
 	// AudienceTodo identifies Todo's dedicated device sign-in audience.
 	AudienceTodo = "todo"
 )
@@ -182,6 +188,11 @@ var (
 		clientID:  "hepa-cli",
 		name:      "Approvals",
 	}
+	publishDevice = deviceProduct{
+		audiences: [1]Audience{{ID: AudiencePublish, Name: "hepos Publish", Resource: "hepf-api"}},
+		clientID:  "hepf-cli",
+		name:      "Publish",
+	}
 )
 
 func (p Profile) keyEnvironment() string {
@@ -191,6 +202,13 @@ func (p Profile) keyEnvironment() string {
 // ForApprovals selects Approvals' own device sign-in instead of hep's aggregate one.
 func (p Profile) ForApprovals() Profile {
 	p.product = &approvalsDevice
+
+	return p
+}
+
+// ForPublish selects Publish's own device sign-in instead of hep's aggregate one.
+func (p Profile) ForPublish() Profile {
+	p.product = &publishDevice
 
 	return p
 }

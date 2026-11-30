@@ -5,7 +5,9 @@ import (
 	"context"
 	"fmt"
 	"os"
+	"os/exec"
 	"os/signal"
+	"runtime"
 	"syscall"
 	"time"
 
@@ -39,6 +41,7 @@ func main() {
 		ReadSecret: readSecret,
 		Executable: os.Executable,
 		Getwd:      os.Getwd,
+		OpenURL:    openURL,
 	}
 
 	code := cli.Execute(ctx, env, os.Args[1:])
@@ -145,4 +148,15 @@ func isTerminal(stream any) bool {
 	file, ok := stream.(*os.File)
 
 	return ok && term.IsTerminal(int(file.Fd()))
+}
+
+// openURL opens url in the default browser: open on macOS, xdg-open on
+// Linux (the platforms hep is released for).
+func openURL(ctx context.Context, url string) error {
+	opener := "xdg-open"
+	if runtime.GOOS == "darwin" {
+		opener = "open"
+	}
+
+	return exec.CommandContext(ctx, opener, url).Run() //nolint:gosec // url is an https URL the Publish API returned.
 }

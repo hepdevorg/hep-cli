@@ -9,7 +9,6 @@ import (
 	"strings"
 	"sync/atomic"
 	"time"
-	"unicode"
 
 	"github.com/hepdevorg/hepflows/client"
 	"github.com/spf13/cobra"
@@ -258,7 +257,7 @@ func (r *flowsRun) workflow(ctx context.Context, ref string) (client.Workflow, e
 	}
 
 	// The reference is not echoed: it may be a pasted secret.
-	return client.Workflow{}, &flowsFailure{
+	return client.Workflow{}, &apiFailure{
 		code: exit.NotFound, problem: "not_found",
 		message: "No workflow has that ID or slug.", next: "hep flows ls",
 	}
@@ -294,28 +293,6 @@ func parseVersion(arg string) (int, error) {
 	}
 
 	return n, nil
-}
-
-// flowsFailure is a refused Flows command: its exit code, the API's stable
-// problem code, the message and the command that comes next, if any.
-type flowsFailure struct {
-	code    exit.Code
-	problem string
-	message string
-	next    string
-}
-
-func (f *flowsFailure) Error() string { return f.message }
-
-func (f *flowsFailure) Unwrap() error { return &exit.Error{Code: f.code, Err: errors.New(f.message)} }
-
-// jsonError is a --json error document's error object, its members always
-// in this order; problem and next only for a Flows refusal.
-type jsonError struct {
-	Code    string `json:"code"`
-	Message string `json:"message"`
-	Problem string `json:"problem,omitempty"`
-	Next    string `json:"next,omitempty"`
 }
 
 // flowsMessages are what hep says for each problem code of the Flows API.
@@ -383,7 +360,7 @@ func flowsError(err error, keys, grant string) error {
 
 	switch {
 	case keys != "" && problem.Status == http.StatusUnauthorized:
-		return &flowsFailure{
+		return &apiFailure{
 			code: exit.Auth, problem: problem.Code,
 			message: "Flows refused the key: it is unknown, expired or revoked; create one in " + keys,
 		}
@@ -392,24 +369,11 @@ func flowsError(err error, keys, grant string) error {
 	}
 
 	if known, ok := flowsMessages[problem.Code]; ok {
-		return &flowsFailure{code: known.code, problem: problem.Code, message: known.message}
+		return &apiFailure{code: known.code, problem: problem.Code, message: known.message}
 	}
 
-	code := exit.Failure
-
-	switch problem.Status {
-	case http.StatusBadRequest, http.StatusRequestEntityTooLarge, http.StatusUnprocessableEntity:
-		code = exit.Usage
-	case http.StatusUnauthorized, http.StatusForbidden:
-		code = exit.Auth
-	case http.StatusNotFound:
-		code = exit.NotFound
-	case http.StatusConflict:
-		code = exit.Conflict
-	}
-
-	return &flowsFailure{
-		code: code, problem: "http_" + strconv.Itoa(problem.Status),
+	return &apiFailure{
+		code: problemExit(problem.Status), problem: "http_" + strconv.Itoa(problem.Status),
 		message: fmt.Sprintf("Flows request failed (HTTP %d)", problem.Status),
 	}
 }
@@ -426,28 +390,9 @@ func grantFailure(grant, keys string) error {
 		keys = "Accounts → Workspace → API keys"
 	}
 
-	return &flowsFailure{
+	return &apiFailure{
 		code: exit.Auth, problem: "grant_required", message: message + "; create a key with it in " + keys + ".",
 	}
-}
-
-// flowsText makes server text safe for a terminal: control and other
-// non-graphic characters are escaped, quotes and spaces kept.
-func flowsText(value string) string {
-	var b strings.Builder
-
-	for _, c := range value {
-		if c == ' ' || unicode.IsGraphic(c) {
-			b.WriteRune(c)
-
-			continue
-		}
-
-		quoted := strconv.QuoteRune(c)
-		b.WriteString(quoted[1 : len(quoted)-1])
-	}
-
-	return b.String()
 }
 
 // seconds is a duration in milliseconds as "7.1 s".

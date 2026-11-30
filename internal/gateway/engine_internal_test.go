@@ -16,14 +16,17 @@ import (
 )
 
 // failSync makes syncDir fail for dir from its nth call on, until the test
-// ends. Tests that use it cannot run in parallel.
+// ends. Tests that use it cannot run in parallel. Directories compare with
+// their symlinks resolved, as hep syncs them (macOS's temporary directory
+// is under the /var symlink).
 func failSync(t *testing.T, dir string, nth int) {
 	t.Helper()
 
 	calls := 0
+	dir = realDir(dir)
 
 	syncDir = func(d string) error {
-		if d == dir {
+		if realDir(d) == dir {
 			calls++
 			if calls >= nth {
 				return errors.New("injected sync failure")
@@ -34,6 +37,15 @@ func failSync(t *testing.T, dir string, nth int) {
 	}
 
 	t.Cleanup(func() { syncDir = syncDirectory })
+}
+
+// realDir is dir with its symlinks resolved, or dir when it cannot be.
+func realDir(dir string) string {
+	if resolved, err := filepath.EvalSymlinks(dir); err == nil {
+		return resolved
+	}
+
+	return dir
 }
 
 // applyFailingSync installs items with the directory of file failing its
@@ -417,7 +429,7 @@ func TestBackupCreatedElsewhereIsKept(t *testing.T) { //nolint:paralleltest // R
 	// The pending record's save syncs the manifest directory between hep
 	// choosing the backup's name and creating it.
 	syncDir = func(d string) error {
-		if d == manifestDir(dir) {
+		if realDir(d) == realDir(manifestDir(dir)) {
 			if _, err := os.Lstat(backup); errors.Is(err, fs.ErrNotExist) {
 				if err = os.WriteFile(backup, other, 0o600); err != nil {
 					return err

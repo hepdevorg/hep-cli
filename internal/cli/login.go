@@ -64,7 +64,7 @@ func loginCommand(env *Env) *cobra.Command {
 			"approval page lists the products the sign-in grants. hep keeps one sign-in in the OS credential " +
 			"store and mints short-lived access tokens from it for each product that runs on it: hepos Gateway " +
 			"for Claude Code and Codex before 0.166 (`hep gateway token`) and hepos MCP Gateway installed with " +
-			"--auth login (`hep mcp serve`). Use --product for a separate Todo or Approvals sign-in. Signing in " +
+			"--auth login (`hep mcp serve`). Use --product for a separate Todo, Approvals or Publish sign-in. Signing in " +
 			"again replaces the earlier sign-in and signs it out. With --product and --auth key, hep instead " +
 			"stores a scoped workspace key (hep_, from Accounts → Workspace → API keys) for that product, pasted " +
 			"at a no-echo prompt or piped with --key-stdin; the product's commands that take a key (not Todo " +
@@ -103,7 +103,7 @@ func loginCommand(env *Env) *cobra.Command {
 	}
 
 	command.Flags().StringVar(&envName, "env", gateway.DefaultEnv, "hepos environment: qa or prod")
-	command.Flags().StringVar(&product, "product", "", "Sign in to a single product: todo or approvals")
+	command.Flags().StringVar(&product, "product", "", "Sign in to a single product: todo, approvals or publish")
 	command.Flags().StringVar(&auth, "auth", gateway.AuthLogin,
 		"With --product: login (device sign-in) or key (store a hep_ key)")
 	command.Flags().BoolVar(&keyStdin, "key-stdin", false, "With --auth key: read the hep_ key from stdin")
@@ -120,7 +120,7 @@ func checkLoginAuth(cmd *cobra.Command, auth string, keyStdin bool) error {
 	case auth != gateway.AuthKey && auth != gateway.AuthLogin:
 		return exit.New(exit.Usage, "--auth must be login or key")
 	case auth == gateway.AuthKey && !cmd.Flags().Changed("product"):
-		return exit.New(exit.Usage, "--auth key needs --product todo or approvals; store a key for hepos "+
+		return exit.New(exit.Usage, "--auth key needs --product todo, approvals or publish; store a key for hepos "+
 			"Gateway, MCP Gateway or Registry with `hep install <product> --auth key`")
 	case keyStdin && auth != gateway.AuthKey:
 		return exit.New(exit.Usage, "--key-stdin needs --auth key")
@@ -288,7 +288,8 @@ func logoutCommand(env *Env) *cobra.Command {
 		Short: "Sign hep out of hepos or one product and delete its stored sign-in",
 		Long: "Revokes hep's sign-in at the issuer and deletes it with its cached access tokens. The products " +
 			"that run on it ask for a sign-in until you run `hep login` again. When the issuer does not confirm, " +
-			"hep keeps the sign-in so a later logout can revoke it. Use --product to sign out of Todo or Approvals only.",
+			"hep keeps the sign-in so a later logout can revoke it. Use --product to sign out of Todo, Approvals or " +
+			"Publish only.",
 		RunE: func(cmd *cobra.Command, _ []string) error {
 			if cmd.Flags().Changed("product") {
 				auth, err := newProductAuth(env, cmd, envName, product)
@@ -339,12 +340,12 @@ func logoutCommand(env *Env) *cobra.Command {
 
 	command.Flags().StringVar(&envName, "env", gateway.DefaultEnv, "hepos environment: qa or prod")
 	command.Flags().StringVar(&product, "product", "",
-		"Sign out of a single product and delete its stored key: todo or approvals")
+		"Sign out of a single product and delete its stored key: todo, approvals or publish")
 
 	return command
 }
 
-// productAuth is one environment's separate Todo or Approvals sign-in.
+// productAuth is one environment's separate Todo, Approvals or Publish sign-in.
 type productAuth struct {
 	profile gateway.Profile
 	service *gateway.Service
@@ -364,8 +365,10 @@ func newProductAuth(env *Env, cmd *cobra.Command, envName, product string) (prod
 		lookup, newService, name = todoProfile, todoSessionService, "Todo"
 	case gateway.AudienceApprovals:
 		lookup, newService, name = approvalsProfile, approvalsSessionService, "Approvals"
+	case gateway.AudiencePublish:
+		lookup, newService, name = publishProfile, publishSessionService, "Publish"
 	default:
-		return productAuth{}, exit.New(exit.Usage, "unknown --product; choose todo or approvals")
+		return productAuth{}, exit.New(exit.Usage, "unknown --product; choose todo, approvals or publish")
 	}
 
 	profile, err := lookup(env, envName)
