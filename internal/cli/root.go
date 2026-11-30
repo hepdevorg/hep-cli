@@ -38,12 +38,16 @@ type Env struct {
 	// Executable is this program's path; Getwd the working directory.
 	Executable func() (string, error)
 	Getwd      func() (string, error)
+	// OpenURL opens an https URL in the person's browser.
+	OpenURL func(ctx context.Context, url string) error
 	// Gateway overrides hepos Gateway dependencies in tests; nil in hep.
 	Gateway *GatewayHooks
 	// Approvals overrides hepos Approvals dependencies in tests; nil in hep.
 	Approvals *ApprovalsHooks
 	// Todo overrides hepos Todo dependencies in tests; nil in hep.
 	Todo *TodoHooks
+	// Publish overrides hepos Publish dependencies in tests; nil in hep.
+	Publish *PublishHooks
 	// lines reads Stdin by line for every prompt of one run, so no prompt's
 	// buffer swallows the answers to the next.
 	lines *bufio.Reader
@@ -109,7 +113,7 @@ func New(env *Env) *cobra.Command {
 
 	root.AddCommand(versionCommand(), loginCommand(env), logoutCommand(env), installCommand(env),
 		uninstallCommand(env), statusCommand(env), gatewayCommand(env), mcpCommand(env), approvalsCommand(env),
-		registryCommand(env), todoCommand(env), flowsCommand(env))
+		registryCommand(env), todoCommand(env), flowsCommand(env), publishCommand(env))
 	requireArgs(root)
 
 	return root
@@ -197,8 +201,8 @@ func Execute(ctx context.Context, env *Env, args []string) int {
 
 	if jsonRequested(args) {
 		fields := jsonError{Code: code.Name(), Message: err.Error()}
-		// A Flows refusal also names the API's problem and the next command.
-		if failure, ok := errors.AsType[*flowsFailure](err); ok {
+		// A Flows or Publish refusal also names the API's problem and the next command.
+		if failure, ok := errors.AsType[*apiFailure](err); ok {
 			fields.Problem, fields.Next = failure.problem, failure.next
 		}
 

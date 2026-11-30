@@ -175,6 +175,15 @@ func TestNoCommandEchoesArguments(t *testing.T) {
 			}
 		}
 
+		if len(path) == 2 && path[0] == "publish" {
+			slots := map[string]int{
+				"push": 2, "history": 1, "get": 1, "fetch": 1, "restore": 1, "unpublish": 1, "search": 1, "open": 1,
+			}[path[1]]
+			for range slots {
+				args = append(args, "x")
+			}
+		}
+
 		stdout, stderr, code := run(t, append(args, sentinel)...)
 		if strings.Contains(stdout, "SENTINEL") || strings.Contains(stderr, "SENTINEL") {
 			t.Fatalf("%q echoed the argument: %q %q", path, stdout, stderr)

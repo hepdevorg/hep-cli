@@ -103,7 +103,7 @@ func stepLine(s client.RunStep) string {
 		name = s.Path
 	}
 
-	line := fmt.Sprintf("%s %-14s %-6s %8s", stepMark(s.Status), flowsText(name), flowsText(s.Kind),
+	line := fmt.Sprintf("%s %-14s %-6s %8s", stepMark(s.Status), terminalText(name), terminalText(s.Kind),
 		seconds(s.DurationMs))
 	if s.Attempt > 1 {
 		line += "  attempt " + strconv.Itoa(s.Attempt)
@@ -122,9 +122,9 @@ func outcome(run client.Run) string {
 	default:
 		line := "Failed in " + seconds(run.ActiveMs)
 		if run.Error != nil {
-			line += ": " + flowsText(run.Error.Code)
+			line += ": " + terminalText(run.Error.Code)
 			if run.Error.Step != nil && run.Error.Step.Title != "" {
-				line += ", " + flowsText(run.Error.Step.Title)
+				line += ", " + terminalText(run.Error.Step.Title)
 			}
 		}
 
@@ -137,7 +137,7 @@ func runFailed(run client.Run) error {
 		return nil
 	}
 
-	return &flowsFailure{code: exit.Failure, problem: "run_" + run.Status, message: "The run " + run.Status + "."}
+	return &apiFailure{code: exit.Failure, problem: "run_" + run.Status, message: "The run " + run.Status + "."}
 }
 
 // versionLabel is "v6", or "the draft (revision 23)".
@@ -364,9 +364,9 @@ func (f flowsCommands) runs() *cobra.Command {
 			}
 
 			if run.Error != nil {
-				detail = flowsText(run.Error.Code)
+				detail = terminalText(run.Error.Code)
 				if run.Error.Step != nil && run.Error.Step.Title != "" {
-					detail += ", " + flowsText(run.Error.Step.Title)
+					detail += ", " + terminalText(run.Error.Step.Title)
 				}
 			}
 
@@ -460,7 +460,7 @@ func (f flowsCommands) cancel() *cobra.Command {
 // stepError is a step error's title and detail as one line: the title ends
 // its sentence with a period only when it has no closing punctuation yet.
 func stepError(e *client.StepError) string {
-	title := flowsText(e.Title)
+	title := terminalText(e.Title)
 	if e.Detail == "" {
 		return title
 	}
@@ -469,5 +469,5 @@ func stepError(e *client.StepError) string {
 		title += "."
 	}
 
-	return title + " " + flowsText(e.Detail)
+	return title + " " + terminalText(e.Detail)
 }

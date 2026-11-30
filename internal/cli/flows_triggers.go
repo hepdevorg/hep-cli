@@ -42,15 +42,15 @@ func (f flowsCommands) triggers() *cobra.Command {
 
 				switch {
 				case t.Schedule != nil:
-					at = flowsText(t.Schedule.Cron) + " " + flowsText(t.Schedule.Timezone)
+					at = terminalText(t.Schedule.Cron) + " " + terminalText(t.Schedule.Timezone)
 					if t.Schedule.NextFireAt != nil {
 						next = when(*t.Schedule.NextFireAt, t.Schedule.Timezone)
 					}
 				case t.Webhook != nil:
-					verify, at = flowsText(t.Webhook.Verify), "POST "+flowsText(t.Webhook.Path)
+					verify, at = terminalText(t.Webhook.Verify), "POST "+terminalText(t.Webhook.Path)
 				}
 
-				fmt.Fprintf(table, "%s\t%s\t%s\t%s\t%s\t%s\n", flowsText(t.Name), flowsText(t.Kind), verify, at,
+				fmt.Fprintf(table, "%s\t%s\t%s\t%s\t%s\t%s\n", terminalText(t.Name), terminalText(t.Kind), verify, at,
 					triggerState(t), next)
 			}
 
@@ -71,7 +71,7 @@ func triggerState(t client.Trigger) string {
 		return "no secret"
 	}
 
-	return flowsText(t.State)
+	return terminalText(t.State)
 }
 
 // triggerInDefinition answers the removed `triggers add` and `triggers rm`:
@@ -90,7 +90,7 @@ func triggerInDefinition(verb string) *cobra.Command {
 		RunE: func(_ *cobra.Command, args []string) error {
 			workflow := "ID"
 			if len(args) != 0 && !strings.HasPrefix(args[0], "-") {
-				workflow = flowsText(args[0])
+				workflow = terminalText(args[0])
 			}
 
 			return exit.New(exit.Usage, "triggers are part of the workflow definition: "+change+
@@ -117,12 +117,12 @@ func (f flowsCommands) triggerPause() *cobra.Command {
 			}
 
 			if t.Webhook != nil {
-				r.print("Paused %s. Its deliveries start no run until you resume it.\n", flowsText(t.Name))
+				r.print("Paused %s. Its deliveries start no run until you resume it.\n", terminalText(t.Name))
 
 				return nil
 			}
 
-			r.print("Paused %s. Its fire times pass without a run until you resume it.\n", flowsText(t.Name))
+			r.print("Paused %s. Its fire times pass without a run until you resume it.\n", terminalText(t.Name))
 
 			return nil
 		})
@@ -144,7 +144,7 @@ func (f flowsCommands) triggerResume() *cobra.Command {
 			return printJSON(r.cmd, t)
 		}
 
-		r.print("Resumed %s.", flowsText(t.Name))
+		r.print("Resumed %s.", terminalText(t.Name))
 
 		if t.Schedule != nil && t.Schedule.NextFireAt != nil {
 			r.print(" Next: %s", when(*t.Schedule.NextFireAt, t.Schedule.Timezone))
@@ -215,11 +215,11 @@ func (f flowsCommands) triggerDeliveries() *cobra.Command {
 			for _, d := range page.Items {
 				event := "—"
 				if d.Event != nil {
-					event = flowsText(*d.Event)
+					event = terminalText(*d.Event)
 				}
 
 				fmt.Fprintf(table, "%s\t%s\t%s\t%s\t%s\n", d.ReceivedAt.UTC().Format("Mon 2 Jan 15:04"), event,
-					triggerOutcome(d.Outcome, d.Reason), flowsText(d.Delivery), runOrDash(d.RunID))
+					triggerOutcome(d.Outcome, d.Reason), terminalText(d.Delivery), runOrDash(d.RunID))
 			}
 
 			return table.Flush()
@@ -270,10 +270,10 @@ func (f flowsCommands) triggerFires() *cobra.Command {
 // triggerOutcome is "admitted", or "skipped: ping" with its reason.
 func triggerOutcome(what string, reason *string) string {
 	if reason == nil || *reason == "" {
-		return flowsText(what)
+		return terminalText(what)
 	}
 
-	return flowsText(what) + ": " + flowsText(*reason)
+	return terminalText(what) + ": " + terminalText(*reason)
 }
 
 func runOrDash(id *string) string {
@@ -281,7 +281,7 @@ func runOrDash(id *string) string {
 		return "—"
 	}
 
-	return flowsText(*id)
+	return terminalText(*id)
 }
 
 // triggersOn prints, after a promotion or rollback, what the Active
@@ -293,7 +293,7 @@ func (r *flowsRun) triggersOn(ctx context.Context, w client.Workflow) {
 	triggers, err := r.api.ListTriggers(ctx, w.ID)
 	if err != nil {
 		fmt.Fprintf(r.cmd.ErrOrStderr(), "hep: could not list its triggers now; see them with hep flows triggers %s\n",
-			flowsText(w.Slug))
+			terminalText(w.Slug))
 
 		return
 	}
@@ -301,7 +301,7 @@ func (r *flowsRun) triggersOn(ctx context.Context, w client.Workflow) {
 	on, paused := make([]string, 0, len(triggers)), make([]string, 0, len(triggers))
 
 	for _, t := range triggers {
-		name := flowsText(t.Name)
+		name := terminalText(t.Name)
 
 		switch {
 		case t.State == "paused":
@@ -310,7 +310,7 @@ func (r *flowsRun) triggersOn(ctx context.Context, w client.Workflow) {
 		case t.Webhook != nil && t.Webhook.Verify == "github":
 			on = append(on, name+" (GitHub webhook)")
 		default:
-			on = append(on, name+" ("+flowsText(t.Kind)+")")
+			on = append(on, name+" ("+terminalText(t.Kind)+")")
 		}
 	}
 
@@ -324,11 +324,11 @@ func (r *flowsRun) triggersOn(ctx context.Context, w client.Workflow) {
 
 	for _, t := range triggers {
 		if t.State == "on" && t.Webhook != nil && t.Webhook.SecretStatus == "none" {
-			name := flowsText(t.Name)
+			name := terminalText(t.Name)
 			r.print(
 				"webhook %s: no secret yet, generate one: hep flows triggers rotate %s %s --json > %s-secret.json\n",
 				name,
-				flowsText(w.Slug),
+				terminalText(w.Slug),
 				name,
 				kebab(name),
 			)

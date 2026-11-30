@@ -134,9 +134,10 @@ func browserFlags(proxy string) []chromedp.ExecAllocatorOption {
 		chromedp.Flag("hide-scrollbars", true),
 		chromedp.Flag("mute-audio", true),
 		chromedp.Flag("force-device-scale-factor", "1"),
-		// Only exactly these loopback hosts bypass the refusing proxy.
+		// Only exactly these loopback hosts bypass the refusing proxy, and
+		// chromeBlackhole, which resolves to nothing.
 		chromedp.Flag("proxy-server", "http://"+proxy),
-		chromedp.Flag("proxy-bypass-list", "<-loopback>;localhost;127.0.0.1;[::1]"),
+		chromedp.Flag("proxy-bypass-list", "<-loopback>;localhost;127.0.0.1;[::1];"+chromeBlackhole),
 		// localhost is 127.0.0.1 for Chrome, as for the build proof hep reads,
 		// keeping the URL's host for HTTP and TLS; nothing else resolves.
 		chromedp.Flag("host-resolver-rules", "MAP localhost 127.0.0.1, MAP * ~NOTFOUND, EXCLUDE 127.0.0.1, "+
@@ -146,12 +147,29 @@ func browserFlags(proxy string) []chromedp.ExecAllocatorOption {
 		// Frames of another loopback origin stay in the tab's process, where
 		// the interception and the blocking script apply.
 		chromedp.Flag("disable-site-isolation-trials", true),
-		chromedp.Flag("disable-features", "Translate,BlinkGenPropertyTrees,IsolateOrigins,site-per-process"),
+		// Chrome's own requests off loopback that --disable-background-networking
+		// leaves on (Chrome 158, named by a net-log's traffic annotations) are
+		// turned off: network time, AI Mode eligibility, optimization hints,
+		// Safe Browsing's hash-prefix lookups and the search engine preconnect.
+		chromedp.Flag("disable-features", "Translate,BlinkGenPropertyTrees,IsolateOrigins,site-per-process,"+
+			"NetworkTimeServiceQuerying,AimEnabled,OptimizationHints,SafeBrowsingHashPrefixRealTimeLookups,"+
+			"PreconnectToSearch"),
+		// No flag turns off the accounts list and the component updater, so
+		// they go to chromeBlackhole. Not to a loopback address: Chrome
+		// isolates the accounts origin, which would move loopback frames out
+		// of the tab's process.
+		chromedp.Flag("gaia-url", "http://"+chromeBlackhole),
+		chromedp.Flag("component-updater", "url-source=http://"+chromeBlackhole),
 		chromedp.Flag("disable-popup-blocking", false),
 		// The sandbox stays on, also as root.
 		chromedp.Flag("no-sandbox", false),
 	}
 }
+
+// chromeBlackhole is the host Chrome's own unavoidable requests go to: it
+// bypasses the proxy and resolves to nothing (host-resolver-rules), so they
+// fail before reaching the sink.
+const chromeBlackhole = "hep-capture.invalid"
 
 // Launch starts the Chrome at path headless with a temporary profile and
 // only the environment env, and refuses a version older than MinChromeMajor.
@@ -486,13 +504,17 @@ func (s *shot) load(tab context.Context, target *url.URL) ([]byte, error) {
 		return nil, fmt.Errorf("%w: the page navigated away from %s during the capture", ErrRefused, target.Host)
 	}
 
-	err = s.idle(loadCtx)
+	err = s.idle(loadCtx, documents)
 	if refused := s.refusal(); refused != nil {
 		return nil, refused
 	}
 
 	if err != nil {
 		return nil, err
+	}
+
+	if s.documents.Load() != documents {
+		return nil, fmt.Errorf("%w: the page navigated away from %s during the capture", ErrRefused, target.Host)
 	}
 
 	if _, err = chromedp.Run(loadCtx, chromedp.Evaluate[bool](readyScript, chromedp.EvalAwaitPromise)); err != nil {
@@ -574,13 +596,17 @@ func port(u *url.URL) string {
 	return "80"
 }
 
-// idle waits until no request has been in flight for idleFor.
-func (s *shot) idle(ctx context.Context) error {
+// idle waits until no request has been in flight for idleFor, or until the
+// main frame commits a document other than the documents-th: a replaced
+// document's requests may never end (Chrome 158 reports no end for its
+// cancelled favicon request).
+func (s *shot) idle(ctx context.Context, documents int64) error {
 	tick := time.NewTicker(poll)
 	defer tick.Stop()
 
 	for {
-		if s.inflight.Load() <= 0 && time.Since(time.Unix(0, s.quiet.Load())) >= idleFor {
+		if s.documents.Load() != documents ||
+			s.inflight.Load() <= 0 && time.Since(time.Unix(0, s.quiet.Load())) >= idleFor {
 			return nil
 		}
 

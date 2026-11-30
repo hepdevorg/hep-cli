@@ -110,7 +110,16 @@ func (f flowsCommands) list() *cobra.Command {
 					note = "! " + strings.ReplaceAll(*row.CredentialWarning, "_", " ")
 				}
 
-				fmt.Fprintf(table, "%s\t%s\t%s\t%s\t%s\t%s\n", flowsText(row.Slug), row.State, active, last, next, note)
+				fmt.Fprintf(
+					table,
+					"%s\t%s\t%s\t%s\t%s\t%s\n",
+					terminalText(row.Slug),
+					row.State,
+					active,
+					last,
+					next,
+					note,
+				)
 			}
 
 			return table.Flush()
@@ -136,8 +145,8 @@ func (f flowsCommands) get() *cobra.Command {
 			active = "v" + strconv.Itoa(*w.ActiveVersionNumber)
 		}
 
-		r.print("%s (%s)\nID: %s\nState: %s\nActive version: %s\nOwner: %s\n", flowsText(w.Name),
-			flowsText(w.Slug), w.ID, w.State, active, flowsText(w.OwnerUserID))
+		r.print("%s (%s)\nID: %s\nState: %s\nActive version: %s\nOwner: %s\n", terminalText(w.Name),
+			terminalText(w.Slug), w.ID, w.State, active, terminalText(w.OwnerUserID))
 
 		if w.PausedReason != nil {
 			r.print("Paused: %s\n", strings.ReplaceAll(*w.PausedReason, "_", " "))
@@ -145,7 +154,7 @@ func (f flowsCommands) get() *cobra.Command {
 
 		credential := "none"
 		if w.Credential != nil {
-			credential = flowsText(*w.Credential)
+			credential = terminalText(*w.Credential)
 		}
 
 		r.print("Credential: %s\n", credential)
@@ -190,7 +199,7 @@ func (f flowsCommands) version() *cobra.Command {
 			}
 
 			r.print("Created v%d (%s).\nNothing runs it yet. Test it: hep flows test %s v%d\n", v.Number,
-				shortDigest(v.Digest), flowsText(w.Slug), v.Number)
+				shortDigest(v.Digest), terminalText(w.Slug), v.Number)
 
 			return nil
 		})
@@ -240,9 +249,9 @@ func (f flowsCommands) promote() *cobra.Command {
 
 			p, err := r.api.Promote(ctx, w.ID, in)
 			if client.IsCode(err, "test_required") {
-				test := "hep flows test " + flowsText(w.Slug) + " v" + strconv.Itoa(number)
+				test := "hep flows test " + terminalText(w.Slug) + " v" + strconv.Itoa(number)
 
-				return &flowsFailure{
+				return &apiFailure{
 					code: exit.Blocked, problem: "test_required", next: test,
 					message: "v" + strconv.Itoa(number) + " has no passing test run. Test it first: " + test +
 						"\n(Owners and admins can promote without one: --override-reason \"…\")",

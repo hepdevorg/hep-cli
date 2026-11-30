@@ -183,11 +183,11 @@ func (r *flowsRun) pullInto(file, name string, w client.Workflow, draft client.D
 		}
 
 		if !merge {
-			return &flowsFailure{
+			return &apiFailure{
 				code: exit.Conflict, problem: "local_changes",
-				next: "hep flows pull " + flowsText(w.Slug) + " --merge",
+				next: "hep flows pull " + terminalText(w.Slug) + " --merge",
 				message: name + " has changes that are not pushed. Merge the draft into it: hep flows pull " +
-					flowsText(w.Slug) + " --merge, or overwrite it: --force",
+					terminalText(w.Slug) + " --merge, or overwrite it: --force",
 			}
 		}
 
@@ -198,7 +198,7 @@ func (r *flowsRun) pullInto(file, name string, w client.Workflow, draft client.D
 
 		content, err = merge3(previous.Source, string(local), draft.Source)
 		if err != nil {
-			return &flowsFailure{
+			return &apiFailure{
 				code: exit.Conflict, problem: "merge_conflict",
 				message: fmt.Sprintf("Your changes and revision %d overlap at line %v; %s is unchanged. "+
 					"Edit it by hand, then: hep flows push %s --force", draft.Revision, err, name, name),
@@ -309,9 +309,9 @@ func (f flowsCommands) push() *cobra.Command {
 					current = "revision " + strconv.FormatInt(*at, 10)
 				}
 
-				return &flowsFailure{
+				return &apiFailure{
 					code: exit.Conflict, problem: "revision_conflict",
-					next: "hep flows pull " + flowsText(w.Slug) + " --merge",
+					next: "hep flows pull " + terminalText(w.Slug) + " --merge",
 					message: fmt.Sprintf("The draft changed since you pulled it: %s (you have %d).\n"+
 						"Pull and merge, or replace it with: hep flows push %s --force", current, revision, args[0]),
 				}
@@ -445,8 +445,8 @@ func (r *flowsRun) reportProblems(label string, problems []client.ValidationProb
 		}
 	} else {
 		for _, p := range problems {
-			r.print("%s:%d:%d  %s  %s  %s\n  %s\n", label, p.Line, p.Column, flowsText(p.Severity),
-				flowsText(p.Code), flowsText(p.Path), flowsText(p.Message))
+			r.print("%s:%d:%d  %s  %s  %s\n  %s\n", label, p.Line, p.Column, terminalText(p.Severity),
+				terminalText(p.Code), terminalText(p.Path), terminalText(p.Message))
 		}
 	}
 
@@ -459,7 +459,7 @@ func (r *flowsRun) reportProblems(label string, problems []client.ValidationProb
 		message = "The draft has " + plural(errs, "error") + ", so it cannot become a version. Fix them and push."
 	}
 
-	return &flowsFailure{code: exit.Usage, problem: "draft_invalid", message: message}
+	return &apiFailure{code: exit.Usage, problem: "draft_invalid", message: message}
 }
 
 func countErrors(problems []client.ValidationProblem) int {
