@@ -456,37 +456,56 @@ func TestFlowsKeyAndFailedTest(t *testing.T) {
 
 // TestFlowsKeyRefusals: HEP_FLOWS_API_KEY takes only a hep_ key, refusing a
 // retired hep-v1- key unsent; a refused key says to make one in Accounts; a
-// missing grant is named only when the catalog knows it.
+// missing grant is named only when the catalog knows it. No output ever
+// holds the key, and a set but blank variable never falls back to the
+// sign-in.
 func TestFlowsKeyRefusals(t *testing.T) {
 	t.Parallel()
 
 	f, fake := newFlowsFixture(t)
 
-	f.env = map[string]string{"HEP_FLOWS_API_KEY": "hep-v1-retiredkey0123456789"}
+	run := func(key, stdin string, args ...string) (string, int) {
+		t.Helper()
 
-	_, stderr, code := f.run("", "flows", "ls")
+		f.env = map[string]string{"HEP_FLOWS_API_KEY": key}
+
+		stdout, stderr, code := f.run(stdin, args...)
+		if trimmed := strings.TrimSpace(key); trimmed != "" && strings.Contains(stdout+stderr, trimmed) {
+			t.Fatalf("%v echoed the key: %q %q", args, stdout, stderr)
+		}
+
+		return stderr, code
+	}
+
+	stderr, code := run("hep-v1-retiredkey0123456789", "", "flows", "ls")
 	if code != int(exit.Auth) || !strings.Contains(stderr, "not a hep_ key") || fake.auths.Size() != 0 {
 		t.Fatalf("hep-v1- key = %d, %q", code, stderr)
 	}
 
-	f.env = map[string]string{"HEP_FLOWS_API_KEY": "hep_" + strings.Repeat("x", 88)}
+	f.login()
 
-	_, stderr, code = f.run("", "flows", "ls")
+	stderr, code = run("  ", "", "flows", "ls")
+	if code != int(exit.Auth) || !strings.Contains(stderr, "not a hep_ key") || fake.auths.Size() != 0 {
+		t.Fatalf("blank key with a sign-in = %d, %q", code, stderr)
+	}
+
+	stderr, code = run("hep_"+strings.Repeat("x", 88), "", "flows", "ls")
 	if code != int(exit.Auth) || !strings.Contains(stderr, "unknown, expired or revoked") ||
 		!strings.Contains(stderr, "API keys") || strings.Contains(stderr, "hep login") {
 		t.Fatalf("unknown key = %d, %q", code, stderr)
 	}
 
-	f.env = map[string]string{"HEP_FLOWS_API_KEY": flowsReadKey}
-	f.mustRun("", "flows", "ls")
+	if _, code = run(flowsReadKey, "", "flows", "ls"); code != 0 {
+		t.Fatalf("ls with a read key = %d", code)
+	}
 
-	_, stderr, code = f.run("s3cr3t-value\n", "flows", "secrets", "set", "ONCALL_TOKEN")
+	stderr, code = run(flowsReadKey, "s3cr3t-value\n", "flows", "secrets", "set", "ONCALL_TOKEN")
 	if code != int(exit.Auth) || !strings.Contains(stderr, "lacks the flows.write_secrets grant") ||
 		!strings.Contains(stderr, "API keys") || strings.Contains(stderr, "server detail") {
 		t.Fatalf("secrets set without the grant = %d, %q", code, stderr)
 	}
 
-	_, stderr, code = f.run("", "flows", "promote", "triage-inbox", "v6", "--json")
+	stderr, code = run(flowsReadKey, "", "flows", "promote", "triage-inbox", "v6", "--json")
 	if code != int(exit.Auth) || !strings.Contains(stderr, `"problem":"grant_required"`) ||
 		strings.Contains(stderr, "made_up") {
 		t.Fatalf("promote without the grant = %d, %q", code, stderr)

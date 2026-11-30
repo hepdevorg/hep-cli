@@ -187,9 +187,13 @@ transport, not Todo credentials or a live environment.
 hepw-api tokens for it) or a scoped workspace key (`hep_`, from Accounts → Workspace → API keys)
 in `HEP_FLOWS_API_KEY`, never on the command line. The key needs the Flows grant of each command
 (`flows.read`, `flows.write`, `flows.run`, `flows.promote`, `flows.write_triggers`,
-`flows.write_secrets`, `flows.write_credentials`); a 403 `grant_required` names the one it lacks,
-and an automation key cannot do what only a workspace member can (edit, version, promote).
-A `hep-v1-` key is refused unsent. Workflows are named by slug or ID.
+`flows.write_secrets`, `flows.write_credentials`; pausing or resuming a workflow needs `flows.write`
+and `flows.run`); a 403 `grant_required` names the one it lacks. A personal key acts within its
+person's workspace role. An automation key only reads and runs, whatever its grants: it cannot
+create, edit, archive or transfer workflows, push drafts, cut versions, promote, roll back, pause
+or resume triggers, or set secrets or credential settings (`member_required`, `owner_required`,
+`role_required`); use a personal key or `hep login` for those. A `hep-v1-` key is refused
+unsent. Workflows are named by slug or ID.
 
 ```sh
 hep flows ls                                       # state, active version, last and next run
