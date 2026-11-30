@@ -249,7 +249,7 @@ func (r *flowsRun) workflow(ctx context.Context, ref string) (client.Workflow, e
 
 		for _, w := range workflows {
 			if w.Slug == ref {
-				return w, nil
+				return w.Workflow, nil
 			}
 		}
 	}

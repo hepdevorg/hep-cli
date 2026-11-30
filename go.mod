@@ -9,8 +9,8 @@ require (
 	github.com/bytedance/sonic v1.15.4
 	github.com/chromedp/cdproto v0.160.1
 	github.com/chromedp/chromedp v0.24.0
-	github.com/hepdevorg/accounts v0.0.0-20261130025859-c05119bb3c91
-	github.com/hepdevorg/hepflows v0.0.0-20261129084602-4bd37d9a75f0
+	github.com/hepdevorg/accounts v0.0.0-20261130071948-d4c898fa792c
+	github.com/hepdevorg/hepflows v0.0.0-20261130132746-941d4226862a
 	github.com/hepdevorg/hepos-approvals v0.0.0-20261128214356-5d9289ccb785
 	github.com/hepdevorg/hept v0.0.0-20261128215418-ac03c03d615c
 	github.com/pelletier/go-toml/v2 v2.4.3

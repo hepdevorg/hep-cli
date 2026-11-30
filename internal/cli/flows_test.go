@@ -41,6 +41,8 @@ type fakeFlows struct {
 	reads  atomic.Int64
 	// fail makes test runs fail.
 	fail atomic.Bool
+	// paused is whether the schedule weekdayMorning is paused.
+	paused atomic.Bool
 	// auths are the Authorization headers seen; secrets the values set.
 	auths   *xsync.Map[string, struct{}]
 	secrets *xsync.Map[string, string]
@@ -132,6 +134,19 @@ func (fake *fakeFlows) workflow() map[string]any {
 	}
 }
 
+// schedule is the trigger weekdayMorning, on or paused.
+func (fake *fakeFlows) schedule() map[string]any {
+	state, next := "on", any("2026-11-30T09:00:00Z")
+	if fake.paused.Load() {
+		state, next = "paused", nil
+	}
+
+	return map[string]any{
+		"name": "weekdayMorning", "kind": "schedule", "state": state, "enabled": state == "on",
+		"schedule": map[string]any{"cron": "0 9 * * 1-5", "timezone": "Europe/Lisbon", "next_fire_at": next},
+	}
+}
+
 func (fake *fakeFlows) draft() map[string]any {
 	return map[string]any{
 		"workflow_id": flowsWorkflowID, "source": *fake.source.Load(), "revision": fake.revision.Load(),
@@ -211,11 +226,40 @@ func (fake *fakeFlows) serve(t *testing.T, w http.ResponseWriter, r *http.Reques
 	case "GET /v1/runs":
 		flowsJSON(t, w, map[string]any{"items": []any{}})
 	case "GET " + flowsBase + "/triggers":
-		flowsJSON(t, w, map[string]any{"items": []any{map[string]any{
-			"id": "sch_triage_weekdays", "kind": "schedule", "enabled": true,
-			"schedule": map[string]any{
-				"cron": "0 9 * * 1-5", "timezone": "UTC", "next_fire_at": "2026-11-30T09:00:00Z",
+		flowsJSON(t, w, map[string]any{"items": []any{
+			fake.schedule(),
+			map[string]any{
+				"name":    "issueOpened",
+				"kind":    "webhook",
+				"state":   "on",
+				"enabled": true,
+				"webhook": map[string]any{
+					"path":          "/v1/hooks/northstar/019ad3e1",
+					"verify":        "github",
+					"secret_status": "none",
+				},
 			},
+		}})
+	case "GET " + flowsBase + "/triggers/weekdayMorning":
+		flowsJSON(t, w, fake.schedule())
+	case "POST " + flowsBase + "/triggers/weekdayMorning/pause":
+		fake.paused.Store(true)
+		flowsJSON(t, w, fake.schedule())
+	case "POST " + flowsBase + "/triggers/weekdayMorning/resume":
+		fake.paused.Store(false)
+		flowsJSON(t, w, fake.schedule())
+	case "GET " + flowsBase + "/triggers/weekdayMorning/fires":
+		flowsJSON(t, w, map[string]any{"items": []any{map[string]any{
+			"fire_at": "2026-11-27T09:00:00Z", "outcome": "admitted", "run_id": "019acf10-3c55",
+		}}})
+	case "POST " + flowsBase + "/triggers/issueOpened/rotate-secret":
+		flowsJSON(t, w, map[string]any{"name": "issueOpened", "kind": "webhook", "webhook": map[string]any{
+			"path": "/v1/hooks/northstar/019ad3e1", "verify": "github", "secret_status": "set", "secret": "whsec_once",
+		}})
+	case "GET " + flowsBase + "/triggers/issueOpened/deliveries":
+		flowsJSON(t, w, map[string]any{"items": []any{map[string]any{
+			"delivery": "0c51e7a2", "event": "ping", "outcome": "skipped", "reason": "ping",
+			"received_at": "2026-11-28T14:06:00Z",
 		}}})
 	case "GET " + flowsBase + "/draft":
 		flowsJSON(t, w, fake.draft())
@@ -306,7 +350,7 @@ func TestFlowsEditTestPromote(t *testing.T) {
 
 	stdout := f.mustRun("", "flows", "ls")
 	if !strings.Contains(stdout, "WORKFLOW") || !strings.Contains(stdout, "triage-inbox") ||
-		!strings.Contains(stdout, "v4") || !strings.Contains(stdout, "Mon 30 Nov 09:00 UTC") {
+		!strings.Contains(stdout, "v4") || !strings.Contains(stdout, "Mon 30 Nov 09:00 Europe/Lisbon, and on webhook") {
 		t.Fatalf("ls:\n%s", stdout)
 	}
 
@@ -393,6 +437,9 @@ func TestFlowsEditTestPromote(t *testing.T) {
 
 	stdout = f.mustRun("", "flows", "promote", "triage-inbox", "v6")
 	if stdout != "Promoted v6 (was v4). You're recorded as accountable.\n"+
+		"Triggers on: weekdayMorning (schedule), issueOpened (GitHub webhook).\n"+
+		"webhook issueOpened: no secret yet, generate one: "+
+		"hep flows triggers rotate triage-inbox issueOpened --json > issue-opened-secret.json\n"+
 		"Automatic rollback to v4 after 3 failed runs.\n" {
 		t.Fatalf("promote = %q", stdout)
 	}
@@ -603,5 +650,85 @@ func TestFlowsJSONErrorOrder(t *testing.T) {
 	_, stderr, _ := f.run("", "flows", "--json", "bogus")
 	if !strings.HasPrefix(stderr, `{"error":{"code":"usage","message":`) || strings.Contains(stderr, "problem") {
 		t.Fatalf("usage --json = %q", stderr)
+	}
+}
+
+// TestFlowsTriggers walks the mockup's triggers session: the list, add
+// refused for the definition, pause, resume, fires, deliveries, and rotate,
+// whose secret goes only to --json off a terminal.
+func TestFlowsTriggers(t *testing.T) {
+	t.Parallel()
+
+	f, _ := newFlowsFixture(t)
+	f.env = map[string]string{"HEP_FLOWS_API_KEY": flowsKey}
+
+	stdout := f.mustRun("", "flows", "triggers", "triage-inbox")
+	for _, want := range []string{
+		"NAME            KIND      VERIFY  WHEN                               STATE      NEXT\n",
+		"weekdayMorning  schedule  —       0 9 * * 1-5 Europe/Lisbon          on         Mon 30 Nov 09:00 Europe/Lisbon\n",
+		"issueOpened     webhook   github  POST /v1/hooks/northstar/019ad3e1  no secret  —\n",
+		"manual          —         —       console, CLI, MCP, API             on         —\n",
+	} {
+		if !strings.Contains(stdout, want) {
+			t.Fatalf("triggers:\n%s", stdout)
+		}
+	}
+
+	_, stderr, code := f.run("", "flows", "triggers", "add", "triage-inbox", "--webhook")
+	if code != int(exit.Usage) || !strings.Contains(stderr, "hep: triggers are part of the workflow definition: "+
+		"add one under triggers in the YAML (hep flows pull triage-inbox), then version, test and promote it.") {
+		t.Fatalf("triggers add = %d, %q", code, stderr)
+	}
+
+	if stdout = f.mustRun("", "flows", "triggers", "pause", "triage-inbox", "weekdayMorning"); stdout !=
+		"Paused weekdayMorning. Its fire times pass without a run until you resume it.\n" {
+		t.Fatalf("pause = %q", stdout)
+	}
+
+	if stdout = f.mustRun("", "flows", "triggers", "resume", "triage-inbox", "weekdayMorning"); stdout !=
+		"Resumed weekdayMorning. Next: Mon 30 Nov 09:00 Europe/Lisbon\n" {
+		t.Fatalf("resume = %q", stdout)
+	}
+
+	if stdout = f.mustRun("", "flows", "triggers", "fires", "triage-inbox", "weekdayMorning"); stdout !=
+		"FIRE TIME                       OUTCOME   RUN\nFri 27 Nov 09:00 Europe/Lisbon  admitted  019acf10-3c55\n" {
+		t.Fatalf("fires = %q", stdout)
+	}
+
+	if stdout = f.mustRun("", "flows", "triggers", "deliveries", "triage-inbox", "issueOpened"); stdout !=
+		"RECEIVED          EVENT  OUTCOME        DELIVERY  RUN\n"+
+			"Sat 28 Nov 14:06  ping   skipped: ping  0c51e7a2  —\n" {
+		t.Fatalf("deliveries = %q", stdout)
+	}
+
+	// The secret never reaches a terminal, nor text output.
+	for _, terminal := range []bool{true, false} {
+		f.terminal = terminal
+
+		args := []string{"flows", "triggers", "rotate", "triage-inbox", "issueOpened"}
+		if terminal {
+			args = append(args, "--json")
+		}
+
+		stdout, stderr, code = f.run("", args...)
+		if code != int(exit.Blocked) || strings.Contains(stdout+stderr, "whsec_once") ||
+			!strings.Contains(stderr, "hep flows triggers rotate WORKFLOW NAME --json > secret.json") {
+			t.Fatalf("rotate (terminal %v) = %d, %q, %q", terminal, code, stdout, stderr)
+		}
+	}
+
+	if stdout = f.mustRun(
+		"",
+		"flows",
+		"triggers",
+		"rotate",
+		"triage-inbox",
+		"issueOpened",
+		"--json",
+	); !strings.Contains(
+		stdout,
+		`"secret":"whsec_once"`,
+	) {
+		t.Fatalf("rotate --json = %q", stdout)
 	}
 }

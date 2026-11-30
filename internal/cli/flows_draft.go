@@ -302,7 +302,7 @@ func (f flowsCommands) push() *cobra.Command {
 					"pull and merge, or replace the draft with --force")
 			}
 
-			draft, err := r.api.PutDraft(ctx, w.ID, source, revision)
+			draft, err := r.api.PutDraft(ctx, w.ID, source, revision, nil)
 			if client.IsCode(err, "revision_conflict") {
 				current := "a newer revision"
 				if at := client.DetailsOf(err).CurrentRevision; at != nil {
