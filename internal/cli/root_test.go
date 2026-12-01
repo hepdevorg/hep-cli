@@ -177,7 +177,8 @@ func TestNoCommandEchoesArguments(t *testing.T) {
 
 		if len(path) == 2 && path[0] == "publish" {
 			slots := map[string]int{
-				"push": 2, "history": 1, "get": 1, "fetch": 1, "restore": 1, "unpublish": 1, "search": 1, "open": 1,
+				"push": 2, "access": 1, "history": 1, "get": 1, "fetch": 1, "restore": 1, "unpublish": 1, "search": 1,
+				"open": 1,
 			}[path[1]]
 			for range slots {
 				args = append(args, "x")
