@@ -766,8 +766,6 @@ var publishMessages = map[string]struct {
 	"projection_pending": {exit.Blocked, "Publish is still setting up this workspace; try again shortly."},
 	"access_denied":      {exit.Auth, "Your workspace role does not allow that."},
 	"forbidden":          {exit.Auth, "Publish refused the request."},
-	"agent_required":     {exit.Auth, "Publish takes a personal key, not a service key."},
-	"agent_inactive":     {exit.Auth, "The key's Agent is inactive in Publish."},
 	"not_found":          {exit.NotFound, "No such Document, revision or file in this workspace."},
 	"slug_taken":         {exit.Conflict, "Another workspace owns that slug; choose another."},
 	"taken_down":         {exit.Blocked, "The Document or its workspace is taken down."},
