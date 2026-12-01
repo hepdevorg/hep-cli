@@ -11,7 +11,7 @@ require (
 	github.com/chromedp/chromedp v0.24.0
 	github.com/hepdevorg/accounts v0.0.0-20261130071948-d4c898fa792c
 	github.com/hepdevorg/hepf v0.0.0-20261201144745-621dfc5d284a
-	github.com/hepdevorg/hepflows v0.0.0-20261130132746-941d4226862a
+	github.com/hepdevorg/hepflows v0.0.0-20261130155506-76cc406849fc
 	github.com/hepdevorg/hepos-approvals v0.0.0-20261128214356-5d9289ccb785
 	github.com/hepdevorg/hept v0.0.0-20261128215418-ac03c03d615c
 	github.com/pelletier/go-toml/v2 v2.4.3
