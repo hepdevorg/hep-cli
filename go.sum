@@ -44,6 +44,8 @@ github.com/hepdevorg/hepf v0.0.0-20261201144745-621dfc5d284a h1:3E5tu84/08aEh1SJ
 github.com/hepdevorg/hepf v0.0.0-20261201144745-621dfc5d284a/go.mod h1:YdKP7iIxWKYzrFS6oW2RsoiU8Js0eFAv9FURnN8AyUc=
 github.com/hepdevorg/hepflows v0.0.0-20261130132746-941d4226862a h1:a+K9N9T5QK2Jfrq80VC+3qnO/palnoxg5iZsU629fgY=
 github.com/hepdevorg/hepflows v0.0.0-20261130132746-941d4226862a/go.mod h1:/VJdNAhQf2HmS3jwgTvPaAKIxHgbYczuDiGI7ZEzlE4=
+github.com/hepdevorg/hepflows v0.0.0-20261130155506-76cc406849fc h1:tyOeIT8Nd4gAnb8D7AJM+na4aPxrxjXh/Eg5w3PtCtY=
+github.com/hepdevorg/hepflows v0.0.0-20261130155506-76cc406849fc/go.mod h1:/VJdNAhQf2HmS3jwgTvPaAKIxHgbYczuDiGI7ZEzlE4=
 github.com/hepdevorg/hepos-approvals v0.0.0-20261128214356-5d9289ccb785 h1:t3ScGvtPPRFN6k9+eiCtF61GU657PsM8PCUpW2WSRAI=
 github.com/hepdevorg/hepos-approvals v0.0.0-20261128214356-5d9289ccb785/go.mod h1:ZT/gDwV7bPVbMJ/n90rBOBIl7E3fY1qwTGQ4gB510NM=
 github.com/hepdevorg/hept v0.0.0-20261128215418-ac03c03d615c h1:IRfDFbl0MHxeauqZtA7hgZS3WCoaG2cb7xJT4prmXVY=
