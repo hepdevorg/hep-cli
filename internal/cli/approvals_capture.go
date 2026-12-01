@@ -65,7 +65,7 @@ func approvalsCaptureCommand(env *Env, envName *string) *cobra.Command {
 			"uncommitted changes; the manifest records both commits and the covered trees at HEAD. Nothing is uploaded; " +
 			"hep reads the workspace of your Approvals credential. Write the summary for the person deciding: " +
 			"what changed on screen and what to check, in plain language. The console shows the revision, commit " +
-			"and covered paths itself, so leave IDs, SHAs and ADR numbers out.",
+			"and covered paths itself, so leave out revision IDs, commit SHAs, ADR numbers, file paths and test results.",
 		Args: func(cmd *cobra.Command, args []string) error {
 			if len(args) > 0 {
 				return exit.New(exit.Usage, fmt.Sprintf("%s takes no arguments (got %d)", cmd.CommandPath(), len(args)))
@@ -85,7 +85,8 @@ func approvalsCaptureCommand(env *Env, envName *string) *cobra.Command {
 	f.StringVar(&flags.before, "before", "", "The loopback URL of the preview before the change")
 	f.StringVar(&flags.after, "after", "", "The loopback URL of the preview after the change")
 	f.StringVar(&flags.summary, "summary", "", "What the reviewer will see and what to check, in plain language "+
-		"(required, at most 8000 UTF-8 bytes); leave IDs, SHAs and ADR numbers out")
+		"(required, at most 8000 UTF-8 bytes); leave out revision IDs, commit SHAs, ADR numbers, file paths and "+
+		"test results")
 	f.StringVar(&flags.rationale, "rationale", "",
 		"Why it changes, in a sentence or two (for example, the feedback it answers)")
 	f.StringVar(&flags.harness, "harness", "", "Required submitting harness ID (e.g. omp)")
