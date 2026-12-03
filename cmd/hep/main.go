@@ -122,8 +122,8 @@ func withSignals(
 	}
 }
 
-// waitForHold returns once no exit.Hold is in progress, on a second signal,
-// or when limit fires; finished is whether the command ended meanwhile.
+// waitForHold waits for the protected operation, then lets the command report
+// its outcome. A second signal or the original deadline can end either wait.
 func waitForHold(signals <-chan os.Signal, done <-chan struct{}, limit <-chan time.Time) (finished bool) {
 	poll := time.NewTicker(20 * time.Millisecond)
 	defer poll.Stop()
@@ -138,6 +138,17 @@ func waitForHold(signals <-chan os.Signal, done <-chan struct{}, limit <-chan ti
 			return true
 		case <-poll.C:
 		}
+	}
+
+	report := time.NewTimer(200 * time.Millisecond)
+	defer report.Stop()
+
+	select {
+	case <-done:
+		return true
+	case <-signals:
+	case <-limit:
+	case <-report.C:
 	}
 
 	return false

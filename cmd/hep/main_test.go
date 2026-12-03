@@ -22,6 +22,8 @@ func TestMain(m *testing.M) {
 		stuckProcess()
 	case "held":
 		heldProcess()
+	case "release-and-report":
+		releaseAndReport()
 	}
 
 	os.Exit(m.Run())
@@ -45,6 +47,24 @@ func heldProcess() {
 
 	exit.Hold()
 	stuckProcess()
+}
+
+func releaseAndReport() {
+	holdLimit = 1500 * time.Millisecond
+	ctx, stop := withSignals(context.Background(), os.Exit, 200*time.Millisecond)
+	release := exit.Hold()
+
+	if _, err := os.Stdout.WriteString("ready\n"); err != nil { //nolint:forbidigo // the helper's own stdout.
+		os.Exit(1)
+	}
+
+	<-ctx.Done()
+	<-time.After(350 * time.Millisecond)
+	release()
+	// Model formatting and delivering an interrupted credential outcome.
+	<-time.After(80 * time.Millisecond)
+	stop()
+	os.Exit(0)
 }
 
 // startHelper starts the test binary as a helper of kind and waits until it
@@ -116,6 +136,21 @@ func TestInterruptWaitsForHold(t *testing.T) {
 
 	if !interrupted(*result) {
 		t.Fatalf("held process after SIGINT: %v; want exit %d", *result, exit.Interrupted)
+	}
+}
+
+func TestInterruptAllowsReportingAfterHold(t *testing.T) {
+	t.Parallel()
+
+	command, done, result := startHelper(t, "release-and-report")
+	if err := command.Process.Signal(syscall.SIGINT); err != nil {
+		t.Fatal(err)
+	}
+
+	<-done
+
+	if *result != nil {
+		t.Fatalf("process exited before reporting the interrupted outcome: %v", *result)
 	}
 }
 
