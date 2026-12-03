@@ -1,13 +1,19 @@
 package cli
 
 import (
+	"bufio"
 	"context"
 	"errors"
 	"fmt"
+	"io"
 	"net/http"
+	"os"
 	"os/user"
 	"path/filepath"
 	"regexp"
+	"runtime"
+	"strconv"
+	"strings"
 
 	"github.com/bytedance/sonic"
 	"github.com/spf13/cobra"
@@ -70,8 +76,8 @@ func (c *chatCommands) deviceRun(cmd *cobra.Command, requireWorkspace bool) (*ch
 	var home string
 	if hooks := c.env.Chat; hooks != nil && hooks.HTTP != nil {
 		home = c.env.Source["HOME"] // Local command fixture.
-	} else if account, lookupErr := user.Current(); lookupErr == nil {
-		home = account.HomeDir
+	} else {
+		home = chatDeviceAccountHome()
 	}
 
 	if !filepath.IsAbs(home) {
@@ -85,6 +91,39 @@ func (c *chatCommands) deviceRun(cmd *cobra.Command, requireWorkspace bool) (*ch
 	r.device = true
 
 	return r, nil
+}
+
+func chatDeviceAccountHome() string {
+	if runtime.GOOS == "linux" {
+		// The pure-Go os/user.Current falls back to process HOME when
+		// /etc/passwd has no entry. Fail closed instead of switching locks.
+		passwd, err := os.Open("/etc/passwd")
+		if err != nil {
+			return ""
+		}
+		defer passwd.Close() //nolint:errcheck // Read-only system account file.
+
+		return chatDevicePasswdHome(passwd, strconv.Itoa(os.Getuid()))
+	}
+
+	account, err := user.Current()
+	if err != nil {
+		return ""
+	}
+
+	return account.HomeDir
+}
+
+func chatDevicePasswdHome(passwd io.Reader, uid string) string {
+	lines := bufio.NewScanner(passwd)
+	for lines.Scan() {
+		fields := strings.SplitN(lines.Text(), ":", 7)
+		if len(fields) == 7 && fields[2] == uid && filepath.IsAbs(fields[5]) {
+			return fields[5]
+		}
+	}
+
+	return ""
 }
 
 func (c *chatCommands) joinDevice(cmd *cobra.Command, name string) error {
