@@ -6,6 +6,8 @@ import (
 	"errors"
 	"fmt"
 	"net/http"
+	"os"
+	"os/exec"
 	"slices"
 	"strings"
 	"testing"
@@ -261,13 +263,8 @@ func TestChatLoginInterruptionReportsCleanupOutcome(t *testing.T) {
 				}
 
 				res, err := f.transport(r)
-				switch r.URL.Path {
-				case "/oauth/token":
-					if tc.stageFail {
-						cancel()
-					}
-				case "/oauth/revoke":
-					res.StatusCode = http.StatusServiceUnavailable
+				if r.URL.Path == "/oauth/token" && tc.stageFail {
+					cancel()
 				}
 
 				return res, err
@@ -293,8 +290,8 @@ func TestChatLoginInterruptionReportsCleanupOutcome(t *testing.T) {
 				t.Fatalf("interruption did not use the requested error format: %s", output)
 			}
 
-			if !slices.Equal(f.revocations, []string{"chat-secret-refresh-1"}) {
-				t.Fatal("interruption did not attempt to revoke only the new Chat grant")
+			if len(f.revocations) != 0 {
+				t.Fatal("interrupt handling waited on a network revocation")
 			}
 		})
 	}
@@ -571,6 +568,63 @@ func TestChatPostReportsCommittedRequestWhenReceiptWriteFails(t *testing.T) {
 				t.Fatalf("expected exactly one post attempt: %v", f.apiCalls)
 			}
 		})
+	}
+}
+
+func TestChatPostReportsReceiptOnBrokenStdoutPipe(t *testing.T) {
+	const child = "HEP_TEST_CHAT_BROKEN_STDOUT"
+	//nolint:forbidigo // the test binary's own re-exec switch.
+	if os.Getenv(child) == "1" {
+		f := newChatFixture(t)
+		f.selected(exit.OK, "", "login")
+		f.api = func(*http.Request) *http.Response {
+			return approvalsAuthReply(http.StatusCreated, `{"id":"`+chatPostID+`"}`)
+		}
+
+		//nolint:forbidigo // exercise the real broken fd 1.
+		f.env.Stdout, f.env.Stderr = os.Stdout, os.Stderr
+		code := cli.Execute(t.Context(), &f.env, []string{
+			"chat", "--workspace", chatWorkspace, "post", chatChannelID, "committed",
+			"--request-id", chatRequestID,
+		})
+		os.Exit(code)
+	}
+
+	binary, err := os.Executable()
+	if err != nil {
+		t.Fatal(err)
+	}
+
+	reader, writer, err := os.Pipe()
+	if err != nil {
+		t.Fatal(err)
+	}
+
+	t.Cleanup(func() {
+		if err := writer.Close(); err != nil {
+			t.Error(err)
+		}
+	})
+
+	if err := reader.Close(); err != nil {
+		t.Fatal(err)
+	}
+
+	var stderr bytes.Buffer
+
+	//nolint:gosec // G204: the test binary itself.
+	cmd := exec.CommandContext(t.Context(), binary, "-test.run=^"+t.Name()+"$")
+	//nolint:forbidigo // the child inherits the test environment.
+	cmd.Env = append(os.Environ(), child+"=1", "TMPDIR="+t.TempDir())
+
+	cmd.Stdout, cmd.Stderr = writer, &stderr
+	if err := cmd.Run(); err == nil || cmd.ProcessState == nil || cmd.ProcessState.ExitCode() != int(exit.Failure) {
+		t.Fatalf("broken pipe bypassed the receipt recovery exit: %v: %s", err, stderr.String())
+	}
+
+	if !strings.Contains(stderr.String(), "Chat post was committed") ||
+		!strings.Contains(stderr.String(), "--request-id "+chatRequestID) {
+		t.Fatalf("broken pipe lost the request ID: %s", stderr.String())
 	}
 }
 

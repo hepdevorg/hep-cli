@@ -256,8 +256,8 @@ func checkRejectedChatSignIn(t *testing.T, cancelOnRedeem bool) {
 		t.Fatalf("issuer's pending response or cancellation not honored: waits %d; verification %d", waits, verifyCalls)
 	}
 
-	if rejectedRevokes.Load() != 1 {
-		t.Fatal("the rejected grant was not immediately submitted for revocation")
+	if rejectedRevokes.Load() != 0 {
+		t.Fatal("an interrupted grant should be recoverable without waiting on network revocation")
 	}
 
 	saved, _, err := service.LoadSession(profile)
@@ -276,11 +276,15 @@ func checkRejectedChatSignIn(t *testing.T, cancelOnRedeem bool) {
 		t.Fatalf("disconnect crossed environments: %v", err)
 	}
 
-	if rejectedRevokes.Load() != 1 {
+	if rejectedRevokes.Load() != 0 {
 		t.Fatal("another environment attempted to revoke the rejected grant")
 	}
 
-	if signedOut, err := disconnector.SignOut(t.Context(), profile); !signedOut || err != nil {
+	if _, err := disconnector.SignOut(t.Context(), profile); err == nil {
+		t.Fatal("disconnect reported success before the issuer confirmed revocation")
+	}
+
+	if _, err := disconnector.SignOut(t.Context(), profile); err != nil {
 		t.Fatalf("disconnect did not complete after revocation recovered: %v", err)
 	}
 

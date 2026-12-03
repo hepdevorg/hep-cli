@@ -9,9 +9,12 @@ import (
 	"io"
 	"net/http"
 	"net/url"
+	"os"
+	"os/signal"
 	"regexp"
 	"strconv"
 	"strings"
+	"syscall"
 	"time"
 	"unicode/utf8"
 
@@ -463,6 +466,13 @@ func (c *chatCommands) post() *cobra.Command {
 					fmt.Errorf("chat returned no post receipt; retry the same message with --request-id %s", id),
 				)
 			}
+
+			// With the default SIGPIPE action Go exits on a broken stdout
+			// pipe before Write can return EPIPE and report the receipt ID.
+			pipe := make(chan os.Signal, 1)
+
+			signal.Notify(pipe, syscall.SIGPIPE)
+			defer signal.Stop(pipe)
 
 			if jsonOutput(cmd) {
 				err = printJSON(cmd, struct {

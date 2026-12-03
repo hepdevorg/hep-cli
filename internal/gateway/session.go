@@ -485,16 +485,25 @@ func (e *RejectedSignIn) Error() string {
 
 // revokeRejected runs with the lock held, without touching the prior sign-in.
 func (s *Service) revokeRejected(ctx context.Context, profile Profile, rejected *Session, retained bool) error {
-	ctx, cancel := context.WithTimeout(context.WithoutCancel(ctx), tokenTimeout)
+	outcome := &RejectedSignIn{env: profile.Name, retained: retained}
+	if ctx.Err() != nil {
+		// The handle is already staged, or the operator must revoke it in
+		// Accounts. Do not spend the remaining interruption budget on I/O.
+		return outcome
+	}
+
+	ctx, cancel := context.WithTimeout(ctx, tokenTimeout)
 	defer cancel()
 
 	confirmed := s.revoke(ctx, profile, rejected.ClientID, rejected.RefreshToken) == nil
-	if confirmed && retained {
+	if confirmed && retained && ctx.Err() == nil {
 		//nolint:errcheck,gosec // A later retry of an already revoked grant is safe.
 		s.removeStagedSignIn(profile, rejected.ID)
 	}
 
-	return &RejectedSignIn{env: profile.Name, retained: retained, confirmed: confirmed}
+	outcome.confirmed = confirmed
+
+	return outcome
 }
 
 // previousSignIn is the stored sign-in a new one replaces. An unreadable one
