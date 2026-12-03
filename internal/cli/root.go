@@ -48,6 +48,8 @@ type Env struct {
 	Todo *TodoHooks
 	// Publish overrides hepos Publish dependencies in tests; nil in hep.
 	Publish *PublishHooks
+	// Chat overrides hepos Chat dependencies in tests; nil in hep.
+	Chat *ChatHooks
 	// lines reads Stdin by line for every prompt of one run, so no prompt's
 	// buffer swallows the answers to the next.
 	lines *bufio.Reader
@@ -113,7 +115,7 @@ func New(env *Env) *cobra.Command {
 
 	root.AddCommand(versionCommand(), loginCommand(env), logoutCommand(env), installCommand(env),
 		uninstallCommand(env), statusCommand(env), gatewayCommand(env), mcpCommand(env), approvalsCommand(env),
-		registryCommand(env), todoCommand(env), flowsCommand(env), publishCommand(env))
+		registryCommand(env), todoCommand(env), flowsCommand(env), publishCommand(env), chatCommand(env))
 	requireArgs(root)
 
 	return root

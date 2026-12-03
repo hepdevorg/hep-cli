@@ -305,6 +305,20 @@ func (s *Service) SignIn(
 	allowFile bool,
 	show func(DeviceCode),
 ) (*SignedIn, error) {
+	return s.signIn(ctx, profile, allowFile, show, nil)
+}
+
+// SignInVerified checks the freshly redeemed access token before replacing a
+// stored sign-in. A rejected sign-in is revoked rather than saved.
+func (s *Service) SignInVerified(
+	ctx context.Context, profile Profile, show func(DeviceCode), verify func(context.Context, string) error,
+) (*SignedIn, error) {
+	return s.signIn(ctx, profile, false, show, verify)
+}
+
+func (s *Service) signIn(
+	ctx context.Context, profile Profile, allowFile bool, show func(DeviceCode), verify func(context.Context, string) error,
+) (*SignedIn, error) {
 	// Refuse before the person approves anything that could not be stored,
 	// or that would replace a sign-in hep cannot read to sign it out.
 	if !allowFile && !s.Store.KeyringAvailable() {
@@ -350,6 +364,14 @@ func (s *Service) SignIn(
 	}
 
 	access := session.setTokens(redeemed.tokens, redeemed.audience, now)
+	if verify != nil {
+		if err = verify(ctx, access.Token); err != nil {
+			ctx, cancel := context.WithTimeout(context.WithoutCancel(ctx), tokenTimeout)
+			defer cancel()
+
+			return nil, errors.Join(err, s.revoke(ctx, profile, profile.deviceClient(), session.RefreshToken))
+		}
+	}
 
 	signedIn, err := s.keep(ctx, profile, session, redeemed.audience, &access, allowFile)
 	if err != nil {
@@ -758,6 +780,10 @@ func errOtherIssuer(profile Profile) error {
 }
 
 func errNotSignedIn(profile Profile) error {
+	if profile.product == &chatDevice {
+		return exit.New(exit.Auth, "hep is not signed in to Chat; run `"+profile.loginCommand()+"`")
+	}
+
 	if profile.product != nil {
 		return exit.New(exit.Auth, "hep is not signed in to "+profile.product.name+"; run `"+profile.loginCommand()+
 			"` (device sign-in), store a hep_ key with `"+profile.loginCommand()+" --auth key`, or set "+

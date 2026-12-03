@@ -1,0 +1,511 @@
+package cli
+
+import (
+	"bytes"
+	"context"
+	"crypto/rand"
+	"errors"
+	"fmt"
+	"io"
+	"net/http"
+	"net/url"
+	"regexp"
+	"strconv"
+	"strings"
+	"time"
+	"unicode/utf8"
+
+	"github.com/bytedance/sonic"
+	"github.com/spf13/cobra"
+
+	"github.com/hepdevorg/hep-cli/internal/exit"
+	"github.com/hepdevorg/hep-cli/internal/gateway"
+)
+
+// ChatHooks overrides the API, issuer and device polling in local command fixtures.
+type ChatHooks struct {
+	APIURL string
+	Issuer string
+	HTTP   *http.Client
+	Now    func() time.Time
+	Sleep  func(context.Context, time.Duration) error
+}
+
+const (
+	chatMaxResponse = 4 << 20 // A page can contain 50 JSON-escaped messages.
+	chatMaxText     = 10000
+)
+
+var chatUUID = regexp.MustCompile(`^[0-9a-f]{8}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{12}$`)
+
+type chatCommands struct {
+	env       *Env
+	envName   string
+	workspace string
+}
+
+type chatRun struct {
+	profile   gateway.Profile
+	service   *gateway.Service
+	http      http.Client
+	api       string
+	console   string
+	workspace string
+}
+
+type chatSession struct {
+	WorkspaceID   string `json:"workspace_id"`
+	WorkspaceName string `json:"workspace_name"`
+	UserID        string `json:"user_id"`
+	Role          string `json:"role"`
+	MayLink       bool   `json:"may_link"`
+}
+
+type chatChannel struct {
+	ID         string `json:"id"`
+	CanManage  bool   `json:"can_manage"`
+	Repository struct {
+		InstallationID string `json:"installation_id"`
+		RepositoryID   string `json:"repository_id"`
+		FullName       string `json:"full_name"`
+		CanWrite       bool   `json:"can_write"`
+		Archived       bool   `json:"archived"`
+	} `json:"repository"`
+}
+
+type chatPost struct {
+	ID          string `json:"id"`
+	Body        string `json:"body"`
+	AuthorLogin string `json:"author_login"`
+	CreatedAt   string `json:"created_at"`
+}
+
+type chatPage[T any] struct {
+	Items      []T    `json:"items"`
+	NextCursor string `json:"next_cursor,omitempty"`
+	LiveCursor string `json:"live_cursor,omitempty"`
+}
+
+func chatCommand(env *Env) *cobra.Command {
+	c := chatCommands{env: env}
+	group := &cobra.Command{
+		Use:   "chat",
+		Short: "Read and post in hepos Chat repository channels",
+		RunE:  func(cmd *cobra.Command, _ []string) error { return cmd.Help() },
+	}
+	group.PersistentFlags().StringVar(&c.envName, "env", gateway.DefaultEnv, "hepos environment (prod or qa)")
+	group.PersistentFlags().StringVar(&c.workspace, "workspace", "", "Selected Accounts workspace UUID (required except for disconnect)")
+	channels := &cobra.Command{
+		Use: "channels", Short: "Find repository channels",
+		RunE: func(cmd *cobra.Command, _ []string) error { return cmd.Help() },
+	}
+	channels.AddCommand(c.page(false))
+	group.AddCommand(c.login(), c.status(), c.disconnect(), channels, c.page(true), c.post(), c.open())
+	return group
+}
+
+func (c *chatCommands) newRun(cmd *cobra.Command, requireWorkspace bool) (*chatRun, error) {
+	workspace := strings.ToLower(c.workspace)
+	if (requireWorkspace || workspace != "") && !chatUUID.MatchString(workspace) {
+		return nil, exit.New(exit.Usage, "select a workspace explicitly with --workspace UUID")
+	}
+	profile, err := gateway.LookupProfile(c.envName)
+	if err != nil {
+		return nil, exit.With(exit.Usage, err)
+	}
+	r := &chatRun{profile: profile.ForChat(), workspace: workspace, http: http.Client{Timeout: 20 * time.Second}}
+	domain := "chat.hep.dev"
+	if profile.Name == "qa" {
+		domain = "chat.qa.hep.dev"
+	}
+	r.api, r.console = "https://api."+domain, "https://app."+domain
+	if hooks := c.env.Chat; hooks != nil {
+		if hooks.APIURL != "" {
+			r.api = hooks.APIURL
+		}
+		if hooks.Issuer != "" {
+			r.profile.Issuer = hooks.Issuer
+		}
+		if hooks.HTTP != nil {
+			r.http = *hooks.HTTP
+		}
+		r.service, err = productSessionService(c.env, cmd, hooks.HTTP, hooks.Now, hooks.Sleep)
+	} else {
+		r.service, err = productSessionService(c.env, cmd, nil, nil, nil)
+	}
+	r.http.CheckRedirect = func(*http.Request, []*http.Request) error { return http.ErrUseLastResponse }
+	return r, err
+}
+
+func (c *chatCommands) login() *cobra.Command {
+	return &cobra.Command{Use: "login", Short: "Sign in to Chat with Accounts device OAuth", RunE: func(cmd *cobra.Command, _ []string) error {
+		r, err := c.newRun(cmd, true)
+		if err != nil {
+			return err
+		}
+		var session chatSession
+		signedIn, err := r.service.SignInVerified(cmd.Context(), r.profile, func(code gateway.DeviceCode) {
+			fmt.Fprintf(cmd.ErrOrStderr(), "To sign hep in to Chat (%s), select workspace %s, open\n  %s\nand confirm the code %s. Waiting…\n",
+				r.profile.Name, r.workspace, code.URL, code.UserCode)
+		}, func(ctx context.Context, token string) error {
+			var err error
+			session, err = r.verifyWorkspace(ctx, token)
+			return err
+		})
+		if err != nil {
+			return err
+		}
+		if signedIn.RevokeErr != nil {
+			fmt.Fprintln(cmd.ErrOrStderr(), "hep: the issuer did not confirm signing out the earlier Chat sign-in; retry with `hep chat disconnect`.")
+		}
+		return chatPrintSession(cmd, r, session)
+	}}
+}
+
+func (c *chatCommands) disconnect() *cobra.Command {
+	return &cobra.Command{Use: "disconnect", Short: "Revoke and remove the local Chat sign-in for this environment", RunE: func(cmd *cobra.Command, _ []string) error {
+		if cmd.Flags().Changed("workspace") {
+			return exit.New(exit.Usage, "disconnect signs out the Chat sign-in for --env; omit --workspace")
+		}
+		r, err := c.newRun(cmd, false)
+		if err != nil {
+			return err
+		}
+		signedOut, err := r.service.SignOut(cmd.Context(), r.profile)
+		if err != nil {
+			return err
+		}
+		if jsonOutput(cmd) {
+			return printJSON(cmd, struct {
+				Env       string `json:"env"`
+				SignedOut bool   `json:"signed_out"`
+			}{r.profile.Name, signedOut})
+		}
+		if signedOut {
+			fmt.Fprintf(cmd.OutOrStdout(), "Signed hep out of Chat (%s).\n", r.profile.Name)
+		} else {
+			fmt.Fprintf(cmd.OutOrStdout(), "hep was not signed in to Chat (%s).\n", r.profile.Name)
+		}
+		return nil
+	}}
+}
+
+func (c *chatCommands) status() *cobra.Command {
+	return &cobra.Command{Use: "status", Short: "Verify Chat admission to the selected workspace", RunE: func(cmd *cobra.Command, _ []string) error {
+		r, err := c.newRun(cmd, true)
+		if err != nil {
+			return err
+		}
+		session, err := r.authorized(cmd.Context(), nil)
+		if err != nil {
+			return err
+		}
+		return chatPrintSession(cmd, r, session)
+	}}
+}
+
+func chatPrintSession(cmd *cobra.Command, r *chatRun, session chatSession) error {
+	if jsonOutput(cmd) {
+		return printJSON(cmd, struct {
+			chatSession
+			Env      string `json:"env"`
+			SignedIn bool   `json:"signed_in"`
+		}{session, r.profile.Name, true})
+	}
+	fmt.Fprintf(cmd.OutOrStdout(), "Signed in to Chat (%s): %s (%s), %s.\n", r.profile.Name,
+		terminalText(session.WorkspaceName), r.workspace, terminalText(session.Role))
+	return nil
+}
+
+func chatChannelPath(args []string) (string, error) {
+	if len(args) != 1 || !chatUUID.MatchString(strings.ToLower(args[0])) {
+		return "", exit.New(exit.Usage, "specify a channel UUID from `hep chat channels list`")
+	}
+	return "/channels/" + strings.ToLower(args[0]), nil
+}
+
+func (c *chatCommands) page(posts bool) *cobra.Command {
+	var cursor string
+	var limit int
+	cmd := &cobra.Command{Use: "list", Short: "List readable repository channels"}
+	if posts {
+		cmd.Use, cmd.Short = "read CHANNEL", "Read one page of channel posts"
+		cmd.Args = func(_ *cobra.Command, args []string) error { _, err := chatChannelPath(args); return err }
+	}
+	cmd.Flags().StringVar(&cursor, "cursor", "", "Continue from the previous page's next_cursor")
+	cmd.Flags().IntVar(&limit, "limit", 20, "Page size (1–50)")
+	cmd.RunE = func(cmd *cobra.Command, args []string) error {
+		if limit < 1 || limit > 50 || len(cursor) > 128 || cmd.Flags().Changed("cursor") && cursor == "" {
+			return exit.New(exit.Usage, "use a --limit from 1 to 50 and a nonempty --cursor of at most 128 bytes")
+		}
+		query := url.Values{"limit": {strconv.Itoa(limit)}}
+		if cursor != "" {
+			query.Set("cursor", cursor)
+		}
+		r, err := c.newRun(cmd, true)
+		if err != nil {
+			return err
+		}
+		if posts {
+			path, _ := chatChannelPath(args)
+			return chatReadPage(cmd, r, path+"/posts?"+query.Encode(), func(p chatPost) {
+				fmt.Fprintf(cmd.OutOrStdout(), "%s\t%s\t%s\n%s\n", terminalText(p.ID), terminalText(p.AuthorLogin),
+					terminalText(p.CreatedAt), chatTerminalBody(p.Body))
+			})
+		}
+		return chatReadPage(cmd, r, "/channels?"+query.Encode(), func(channel chatChannel) {
+			fmt.Fprintf(cmd.OutOrStdout(), "%s\t%s\n", terminalText(channel.ID), terminalText(channel.Repository.FullName))
+		})
+	}
+	return cmd
+}
+
+func chatReadPage[T any](cmd *cobra.Command, r *chatRun, path string, printItem func(T)) error {
+	var page chatPage[T]
+	_, err := r.authorized(cmd.Context(), func(token string) error {
+		return r.request(cmd.Context(), token, http.MethodGet, path, nil, http.StatusOK, &page)
+	})
+	if err != nil {
+		return err
+	}
+	if page.Items == nil {
+		return exit.New(exit.Failure, "Chat returned no items array")
+	}
+	if jsonOutput(cmd) {
+		return printJSON(cmd, page)
+	}
+	for _, item := range page.Items {
+		printItem(item)
+	}
+	if page.NextCursor != "" {
+		fmt.Fprintf(cmd.OutOrStdout(), "Next cursor: %s\n", terminalText(page.NextCursor))
+	}
+	return nil
+}
+
+func chatTerminalBody(body string) string {
+	lines := strings.Split(body, "\n")
+	for i, line := range lines {
+		lines[i] = terminalText(line)
+	}
+	return strings.Join(lines, "\n")
+}
+
+func (c *chatCommands) post() *cobra.Command {
+	var stdin bool
+	var requestID string
+	cmd := &cobra.Command{
+		Use:   "post CHANNEL [TEXT]",
+		Short: "Post plain text to a repository channel",
+		Args: func(_ *cobra.Command, args []string) error {
+			if len(args) != 2 && !stdin || len(args) != 1 && stdin {
+				return exit.New(exit.Usage, "provide one message argument or use --stdin")
+			}
+			_, err := chatChannelPath(args[:1])
+			return err
+		},
+		RunE: func(cmd *cobra.Command, args []string) error {
+			r, err := c.newRun(cmd, true)
+			if err != nil {
+				return err
+			}
+			var text string
+			if stdin {
+				data, err := io.ReadAll(io.LimitReader(cmd.InOrStdin(), chatMaxText*utf8.UTFMax+1))
+				if err != nil {
+					return exit.New(exit.Failure, "could not read Chat message from stdin")
+				}
+				text = string(data)
+			} else {
+				text = args[1]
+			}
+			if strings.TrimSpace(text) == "" || !utf8.ValidString(text) || utf8.RuneCountInString(text) > chatMaxText {
+				return exit.New(exit.Usage, "a Chat message needs 1–10000 characters of valid UTF-8 and cannot be blank")
+			}
+			id := strings.ToLower(requestID)
+			if cmd.Flags().Changed("request-id") {
+				if !chatUUID.MatchString(id) || id == "00000000-0000-0000-0000-000000000000" {
+					return exit.New(exit.Usage, "--request-id must be a nonzero UUID")
+				}
+			} else {
+				id = newChatRequestID()
+			}
+			body, err := sonic.ConfigStd.Marshal(struct {
+				Body      string `json:"body"`
+				RequestID string `json:"request_id"`
+			}{text, id})
+			if err != nil {
+				return err
+			}
+			path, _ := chatChannelPath(args[:1])
+			var post chatPost
+			_, err = r.authorized(cmd.Context(), func(token string) error {
+				return r.request(cmd.Context(), token, http.MethodPost, path+"/posts", body, http.StatusCreated, &post)
+			})
+			if err != nil {
+				if code := exit.CodeOf(err); code == exit.Failure || code == exit.Interrupted {
+					return fmt.Errorf("%w (retry the same message with --request-id %s)", err, id)
+				}
+				return err
+			}
+			if !chatUUID.MatchString(post.ID) {
+				return exit.With(exit.Failure, fmt.Errorf("Chat returned no post receipt; retry the same message with --request-id %s", id))
+			}
+			if jsonOutput(cmd) {
+				return printJSON(cmd, struct {
+					chatPost
+					RequestID string `json:"request_id"`
+				}{post, id})
+			}
+			fmt.Fprintf(cmd.OutOrStdout(), "Posted %s (request %s).\n", terminalText(post.ID), id)
+			return nil
+		},
+	}
+	cmd.Flags().BoolVar(&stdin, "stdin", false, "Read the message from stdin")
+	cmd.Flags().StringVar(&requestID, "request-id", "", "Reuse a UUID when retrying the same post")
+	return cmd
+}
+
+func newChatRequestID() string {
+	var id [16]byte
+	rand.Read(id[:]) // crypto/rand.Read either fills the buffer or terminates the process.
+	id[6] = id[6]&0x0f | 0x40
+	id[8] = id[8]&0x3f | 0x80
+	return fmt.Sprintf("%x-%x-%x-%x-%x", id[:4], id[4:6], id[6:8], id[8:10], id[10:])
+}
+
+func (c *chatCommands) open() *cobra.Command {
+	return &cobra.Command{
+		Use:   "open CHANNEL",
+		Short: "Open a readable repository channel in your browser",
+		Args:  func(_ *cobra.Command, args []string) error { _, err := chatChannelPath(args); return err },
+		RunE: func(cmd *cobra.Command, args []string) error {
+			r, err := c.newRun(cmd, true)
+			if err != nil {
+				return err
+			}
+			path, _ := chatChannelPath(args)
+			var channel chatChannel
+			_, err = r.authorized(cmd.Context(), func(token string) error {
+				return r.request(cmd.Context(), token, http.MethodGet, path, nil, http.StatusOK, &channel)
+			})
+			if err != nil {
+				return err
+			}
+			if channel.ID != strings.ToLower(args[0]) {
+				return exit.New(exit.Failure, "Chat returned a different channel")
+			}
+			address := r.console + path
+			if c.env.OpenURL == nil || c.env.OpenURL(cmd.Context(), address) != nil {
+				return exit.New(exit.Failure, "could not open the browser; the address is "+address)
+			}
+			if jsonOutput(cmd) {
+				return printJSON(cmd, struct {
+					URL string `json:"url"`
+				}{address})
+			}
+			fmt.Fprintln(cmd.OutOrStdout(), "Opened "+address)
+			return nil
+		},
+	}
+}
+
+// Verify the exact bearer used for the operation, including after a refresh.
+// Retry only an explicit 401, and never switch sign-ins or rebuild a post.
+func (r *chatRun) authorized(ctx context.Context, operation func(string) error) (chatSession, error) {
+	var signIn, rejected string
+	for {
+		minted, err := r.service.Mint(ctx, r.profile, gateway.AudienceChat, signIn, rejected)
+		if err != nil {
+			return chatSession{}, err
+		}
+		token := minted.Access.Token
+		session, err := r.verifyWorkspace(ctx, token)
+		if err == nil && operation != nil {
+			err = operation(token)
+		}
+		if rejected != "" || !errors.Is(err, errChatUnauthorized) {
+			return session, err
+		}
+		signIn, rejected = minted.Session.ID, token
+	}
+}
+
+func (r *chatRun) verifyWorkspace(ctx context.Context, token string) (chatSession, error) {
+	var session chatSession
+	err := r.request(ctx, token, http.MethodGet, "/session", nil, http.StatusOK, &session)
+	if err == nil && session.WorkspaceID != r.workspace {
+		err = exit.New(exit.Auth, "the Chat sign-in is not for --workspace; sign in again and select that workspace in Accounts")
+	}
+	return session, err
+}
+
+var errChatUnauthorized = exit.New(exit.Auth, "Chat refused the sign-in; run `hep chat login` again")
+
+func (r *chatRun) request(ctx context.Context, token, method, path string, body []byte, want int, out any) error {
+	req, err := http.NewRequestWithContext(ctx, method, r.api+"/v1"+path, bytes.NewReader(body))
+	if err != nil {
+		return exit.New(exit.Failure, "could not prepare Chat request")
+	}
+	req.Header.Set("Authorization", "Bearer "+token)
+	req.Header.Set("Accept", "application/json")
+	if body != nil {
+		req.Header.Set("Content-Type", "application/json")
+	}
+	res, err := r.http.Do(req)
+	if err != nil {
+		if ctx.Err() != nil {
+			return ctx.Err()
+		}
+		return exit.New(exit.Failure, "could not reach Chat")
+	}
+	defer res.Body.Close()
+	if res.StatusCode != want {
+		switch res.StatusCode {
+		case http.StatusUnauthorized:
+			return errChatUnauthorized
+		case http.StatusForbidden:
+			return exit.New(exit.Auth, "Chat denied access to the workspace or channel")
+		case http.StatusNotFound:
+			return exit.New(exit.NotFound, "the requested Chat resource is unavailable")
+		case http.StatusBadRequest:
+			return exit.New(exit.Usage, "Chat rejected the request; check the channel, message or cursor")
+		case http.StatusConflict:
+			return chatConflict(res.Body, r.console)
+		case http.StatusTooManyRequests:
+			return exit.New(exit.Failure, "Chat is rate limited; retry later")
+		default:
+			if res.StatusCode >= 300 && res.StatusCode < 400 {
+				return exit.New(exit.Failure, "Chat redirects are not allowed")
+			}
+			return exit.With(exit.Failure, fmt.Errorf("Chat returned HTTP %d", res.StatusCode))
+		}
+	}
+	data, err := io.ReadAll(io.LimitReader(res.Body, chatMaxResponse+1))
+	if err != nil || len(data) > chatMaxResponse || sonic.ConfigStd.Unmarshal(data, out) != nil {
+		return exit.New(exit.Failure, "Chat returned an unreadable response")
+	}
+	return nil
+}
+
+// Never reflect backend problem text into logs or the terminal.
+func chatConflict(body io.Reader, console string) error {
+	const limit = 8 << 10
+	var problem struct {
+		Code string `json:"code"`
+	}
+	data, err := io.ReadAll(io.LimitReader(body, limit+1))
+	if err == nil && len(data) <= limit && sonic.ConfigStd.Unmarshal(data, &problem) == nil {
+		switch problem.Code {
+		case "github_connection_required":
+			return exit.New(exit.Conflict, "connect or reconnect GitHub in "+console)
+		case "github_identity_conflict":
+			return exit.New(exit.Conflict, "Chat could not match the linked GitHub identity; check the connection in "+console)
+		case "channel_archived":
+			return exit.New(exit.Conflict, "the repository is archived; its channel is read-only")
+		case "post_intent_conflict":
+			return exit.New(exit.Conflict, "the request ID already belongs to a different message")
+		}
+	}
+	return exit.New(exit.Conflict, "Chat could not apply the request")
+}

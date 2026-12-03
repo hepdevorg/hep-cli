@@ -169,6 +169,8 @@ const (
 	AudiencePublish = "publish"
 	// AudienceTodo identifies Todo's dedicated device sign-in audience.
 	AudienceTodo = "todo"
+	// AudienceChat identifies Chat's dedicated device sign-in audience.
+	AudienceChat = "chat"
 )
 
 type deviceProduct struct {
@@ -192,6 +194,11 @@ var (
 		audiences: [1]Audience{{ID: AudiencePublish, Name: "hepos Publish", Resource: "hepf-api"}},
 		clientID:  "hepf-cli",
 		name:      "Publish",
+	}
+	chatDevice = deviceProduct{
+		audiences: [1]Audience{{ID: AudienceChat, Name: "hepos Chat", Resource: "hepy-api"}},
+		clientID:  "hepy-cli",
+		name:      "Chat",
 	}
 )
 
@@ -220,6 +227,12 @@ func (p Profile) ForTodo() Profile {
 	return p
 }
 
+// ForChat selects Chat's own device sign-in instead of hep's aggregate one.
+func (p Profile) ForChat() Profile {
+	p.product = &chatDevice
+	return p
+}
+
 func (p Profile) deviceClient() string {
 	if p.product != nil {
 		return p.product.clientID
@@ -239,6 +252,10 @@ func (p Profile) sessionAudiences() []Audience {
 }
 
 func (p Profile) loginCommand() string {
+	if p.product == &chatDevice {
+		return "hep chat login --env " + p.Name + " --workspace UUID"
+	}
+
 	command := "hep login"
 	if p.product != nil {
 		command += " --product " + p.product.audiences[0].ID
