@@ -54,6 +54,7 @@ type chatRun struct {
 	api       string
 	console   string
 	workspace string
+	device    bool
 }
 
 type chatSession struct {
@@ -105,7 +106,7 @@ func chatCommand(env *Env) *cobra.Command {
 		RunE: func(cmd *cobra.Command, _ []string) error { return cmd.Help() },
 	}
 	channels.AddCommand(c.page(false))
-	group.AddCommand(c.login(), c.status(), c.disconnect(), channels, c.page(true), c.post(), c.open())
+	group.AddCommand(c.login(), c.status(), c.disconnect(), channels, c.page(true), c.post(), c.open(), c.device())
 
 	return group
 }
@@ -620,6 +621,10 @@ func (r *chatRun) request(ctx context.Context, token, method, path string, body 
 	defer res.Body.Close() //nolint:errcheck // A read-only response close cannot change the receipt already read.
 
 	if res.StatusCode != want {
+		if r.device {
+			return chatDeviceHTTPError(res.StatusCode)
+		}
+
 		switch res.StatusCode {
 		case http.StatusUnauthorized:
 			return errChatUnauthorized
@@ -642,8 +647,17 @@ func (r *chatRun) request(ctx context.Context, token, method, path string, body 
 		}
 	}
 
-	data, err := io.ReadAll(io.LimitReader(res.Body, chatMaxResponse+1))
-	if err != nil || len(data) > chatMaxResponse || sonic.ConfigStd.Unmarshal(data, out) != nil {
+	if out == nil {
+		return nil
+	}
+
+	limit := chatMaxResponse
+	if r.device {
+		limit = 4 << 10
+	}
+
+	data, err := io.ReadAll(io.LimitReader(res.Body, int64(limit)+1))
+	if err != nil || len(data) > limit || sonic.ConfigStd.Unmarshal(data, out) != nil {
 		return exit.New(exit.Failure, "Chat returned an unreadable response")
 	}
 

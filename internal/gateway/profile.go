@@ -171,6 +171,8 @@ const (
 	AudienceTodo = "todo"
 	// AudienceChat identifies Chat's dedicated device sign-in audience.
 	AudienceChat = "chat"
+	// AudienceChatDevice identifies the separate Chat device seat credential.
+	AudienceChatDevice = "chat-device"
 )
 
 type deviceProduct struct {
@@ -199,6 +201,11 @@ var (
 		audiences: [1]Audience{{ID: AudienceChat, Name: "hepos Chat", Resource: "hepy-api"}},
 		clientID:  "hepy-cli",
 		name:      "Chat",
+	}
+	chatSeatDevice = deviceProduct{
+		audiences: [1]Audience{{ID: AudienceChatDevice, Name: "hepos Chat device", Resource: "hepy-api"}},
+		clientID:  "hepy-device",
+		name:      "Chat device",
 	}
 )
 
@@ -233,6 +240,12 @@ func (p Profile) ForChat() Profile {
 	return p
 }
 
+// ForChatDevice selects the public client for a single enrolled Chat device.
+func (p Profile) ForChatDevice() Profile {
+	p.product = &chatSeatDevice
+	return p
+}
+
 func (p Profile) deviceClient() string {
 	if p.product != nil {
 		return p.product.clientID
@@ -254,6 +267,10 @@ func (p Profile) sessionAudiences() []Audience {
 func (p Profile) loginCommand() string {
 	if p.product == &chatDevice {
 		return "hep chat login --env " + p.Name + " --workspace UUID"
+	}
+
+	if p.product == &chatSeatDevice {
+		return "hep chat device join --env " + p.Name + " --workspace UUID --name LABEL"
 	}
 
 	command := "hep login"
