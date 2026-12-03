@@ -314,7 +314,7 @@ func (s *Service) SignIn(
 	allowFile bool,
 	show func(DeviceCode),
 ) (*SignedIn, error) {
-	return s.signIn(ctx, profile, allowFile, show, nil, nil)
+	return s.signIn(ctx, profile, allowFile, show, nil)
 }
 
 // SignInVerified checks the freshly redeemed access token before replacing a
@@ -322,9 +322,7 @@ func (s *Service) SignIn(
 func (s *Service) SignInVerified(
 	ctx context.Context, profile Profile, show func(DeviceCode), verify func(context.Context, string) error,
 ) (*SignedIn, error) {
-	return s.signIn(ctx, profile, false, show, func(ctx context.Context, _ *Session, token string) error {
-		return verify(ctx, token)
-	}, nil)
+	return s.signIn(ctx, profile, false, show, verify)
 }
 
 func (s *Service) signIn(
@@ -332,8 +330,7 @@ func (s *Service) signIn(
 	profile Profile,
 	allowFile bool,
 	show func(DeviceCode),
-	verify func(context.Context, *Session, string) error,
-	rollback func(context.Context, *Session, string) error,
+	verify func(context.Context, string) error,
 ) (*SignedIn, error) {
 	// Refuse before the person approves anything that could not be stored,
 	// or that would replace a sign-in hep cannot read to sign it out.
@@ -346,10 +343,6 @@ func (s *Service) signIn(
 	previous, err := s.previousSignIn(profile, allowFile)
 	if err != nil {
 		return nil, err
-	}
-
-	if profile.product == &chatSeatDevice && previous != nil {
-		return nil, errChatDeviceAlreadyJoined
 	}
 
 	if verify != nil || (previous != nil && previous.Issuer == profile.Issuer) {
@@ -374,23 +367,9 @@ func (s *Service) signIn(
 		defer redeemed.finish()
 	}
 
-	now := s.Now()
-	session := &Session{
-		Version:    sessionVersion,
-		ID:         id,
-		Issuer:     profile.Issuer,
-		ClientID:   profile.deviceClient(),
-		SignedInAt: now.UTC(),
-		Granted:    make(map[string]bool, audienceCount),
-	}
-
-	for _, refused := range redeemed.refused {
-		session.Granted[refused] = false
-	}
-
-	access := session.setTokens(redeemed.tokens, redeemed.audience, now)
+	session, access := s.sessionFromRedemption(profile, id, redeemed)
 	if verify != nil {
-		return s.verifyAndKeep(ctx, profile, session, redeemed.audience, &access, verify, rollback)
+		return s.verifyAndKeep(ctx, profile, session, redeemed.audience, &access, verify)
 	}
 
 	signedIn, err := s.keep(ctx, profile, session, redeemed.audience, &access, allowFile)
@@ -405,6 +384,21 @@ func (s *Service) signIn(
 	return signedIn, nil
 }
 
+func (s *Service) sessionFromRedemption(profile Profile, id string, redeemed redemption) (*Session, AccessToken) {
+	now := s.Now()
+
+	session := &Session{
+		Version: sessionVersion, ID: id, Issuer: profile.Issuer,
+		ClientID: profile.deviceClient(), SignedInAt: now.UTC(),
+		Granted: make(map[string]bool, len(profile.sessionAudiences())),
+	}
+	for _, refused := range redeemed.refused {
+		session.Granted[refused] = false
+	}
+
+	return session, session.setTokens(redeemed.tokens, redeemed.audience, now)
+}
+
 // verifyAndKeep runs with the session lock held from before redemption and
 // keeps the new handle recoverable before contacting Chat. The grant does
 // not become the active sign-in until its workspace has been verified.
@@ -414,8 +408,7 @@ func (s *Service) verifyAndKeep(
 	session *Session,
 	redeemed Audience,
 	access *AccessToken,
-	verify func(context.Context, *Session, string) error,
-	rollback func(context.Context, *Session, string) error,
+	verify func(context.Context, string) error,
 ) (*SignedIn, error) {
 	if err := s.stageSignIn(profile, session); err != nil {
 		return nil, errors.Join(
@@ -426,32 +419,14 @@ func (s *Service) verifyAndKeep(
 
 	err := ctx.Err()
 	if err == nil {
-		err = verify(ctx, session, access.Token)
+		err = verify(ctx, access.Token)
 		if err == nil {
 			err = ctx.Err()
 		}
 	}
 
-	reject := func(err error) error {
-		if rollback != nil && session.ChatDevice != nil {
-			if ctx.Err() == nil {
-				cleanup, cancel := context.WithTimeout(ctx, tokenTimeout)
-				err = errors.Join(err, rollback(cleanup, session, access.Token))
-
-				cancel()
-			} else {
-				err = errors.Join(
-					err,
-					exit.New(exit.Failure, "Chat did not confirm revoking the new seat; check the device in Chat"),
-				)
-			}
-		}
-
-		return errors.Join(err, s.revokeRejected(ctx, profile, session, true))
-	}
-
 	if err != nil {
-		return nil, reject(err)
+		return nil, errors.Join(err, s.revokeRejected(ctx, profile, session, true))
 	}
 
 	signedIn, err := s.keepLocked(ctx, profile, session, redeemed, access, false, true)
@@ -462,7 +437,7 @@ func (s *Service) verifyAndKeep(
 			err = exit.New(exit.CodeOf(err), "hep could not save the verified Chat sign-in")
 		}
 
-		return nil, reject(err)
+		return nil, errors.Join(err, s.revokeRejected(ctx, profile, session, true))
 	}
 
 	return signedIn, nil
@@ -769,7 +744,7 @@ func (s *Service) mintLocked(
 	if errors.Is(err, errSignedOutMarker) {
 		if profile.product == &chatSeatDevice {
 			// Keep the receipt for manual recovery when Accounts has already ended the grant.
-			return nil, exit.New(exit.Auth, "Accounts ended the Chat device sign-in; revoke the seat in Chat")
+			return nil, errChatDeviceGrantEnded
 		}
 
 		// The issuer ended the sign-in: it is of no use any more.
@@ -1037,6 +1012,13 @@ func errNotSignedIn(profile Profile) error {
 // install's confirmation prompt.
 func (s *Service) lockSession(profile Profile) (func(), error) {
 	file, err := lockNamed(s.Dir, profile.SessionName()+".lock", "using the hepos sign-in")
+	if err != nil && profile.product == &chatSeatDevice {
+		return nil, exit.New(
+			exit.Blocked,
+			"could not lock the shared Chat device credential; check the OS user's state directory and retry",
+		)
+	}
+
 	if err != nil {
 		return nil, err
 	}

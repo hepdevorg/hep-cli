@@ -1,12 +1,14 @@
 package cli_test
 
 import (
+	"context"
 	"errors"
 	"io"
 	"net/http"
 	"slices"
 	"strings"
 	"testing"
+	"time"
 
 	"github.com/hepdevorg/hep-cli/internal/credentials"
 	"github.com/hepdevorg/hep-cli/internal/exit"
@@ -25,17 +27,24 @@ func TestChatDeviceSeatLifecycle(t *testing.T) {
 	person := f.secrets[credentials.Service+"/session-chat-qa"]
 
 	var (
-		events                       []string
-		wrongConsent, wrongReceipt   bool
-		chatOffline, accountsOffline bool
-		revoked                      bool
+		events                         []string
+		wrongConsent, wrongReceipt     bool
+		chatOffline, accountsOffline   bool
+		revoked                        bool
+		deviceGrantEnded, personDenied bool
+		competingGrant                 bool
 	)
 
 	f.env.Chat.HTTP.Transport = todoRoundTripFunc(func(r *http.Request) (*http.Response, error) {
 		switch {
 		case strings.HasPrefix(r.URL.String(), chatAPI+"/v1/devices"):
-			if r.Header.Get("Authorization") != "Bearer chat-secret-seat-access" {
-				t.Error("seat request used a different credential")
+			bearer := r.Header.Get("Authorization")
+
+			//nolint:gosec // Nonproduction fixture bearer values.
+			personDelete := r.Method == http.MethodDelete && bearer == "Bearer chat-secret-access-1"
+			//nolint:gosec // Nonproduction fixture bearer values.
+			if !personDelete && bearer != "Bearer chat-secret-seat-access" {
+				t.Error("seat request used an unrelated credential")
 			}
 
 			events = append(events, r.Method+" "+r.URL.Path)
@@ -50,18 +59,34 @@ func TestChatDeviceSeatLifecycle(t *testing.T) {
 					return approvalsAuthReply(http.StatusForbidden, `{"detail":"chat-secret-server-body"}`), nil
 				}
 
+				revoked = false
+
 				if wrongReceipt {
 					return approvalsAuthReply(http.StatusOK, strings.Replace(seat, chatWorkspace, otherWork, 1)), nil
 				}
 
 				return approvalsAuthReply(http.StatusOK, seat), nil
 			case "GET /v1/devices/current":
+				if chatOffline {
+					return nil, errors.New("chat-secret-transport")
+				}
+
 				if revoked {
 					return approvalsAuthReply(http.StatusNotFound, `{}`), nil
 				}
 
 				return approvalsAuthReply(http.StatusOK, seat), nil
 			case "DELETE /v1/devices/" + seatID:
+				if personDelete {
+					events = append(events, "person recovery")
+
+					if personDenied {
+						return approvalsAuthReply(http.StatusNotFound, `{}`), nil
+					}
+				} else if deviceGrantEnded {
+					return approvalsAuthReply(http.StatusForbidden, `{}`), nil
+				}
+
 				if chatOffline {
 					return nil, errors.New("chat-secret-transport")
 				}
@@ -97,9 +122,34 @@ func TestChatDeviceSeatLifecycle(t *testing.T) {
 						`"verification_uri":"`+chatIssuer+`/approve","interval":1,"expires_in":600}`,
 				), nil
 			case "/oauth/token":
+				if r.PostForm.Get("grant_type") == "refresh_token" {
+					if !deviceGrantEnded || r.PostForm.Get("refresh_token") != "chat-secret-seat-refresh" {
+						t.Error("unexpected device refresh")
+					}
+
+					events = append(events, "device refresh")
+
+					return approvalsAuthReply(http.StatusBadRequest, `{"error":"invalid_grant"}`), nil
+				}
+
+				if competingGrant {
+					return approvalsAuthReply(http.StatusOK, `{"access_token":"chat-secret-other-access",`+
+						`"refresh_token":"chat-secret-other-refresh","token_type":"Bearer","expires_in":300}`), nil
+				}
+
 				return approvalsAuthReply(http.StatusOK, `{"access_token":"chat-secret-seat-access",`+
 					`"refresh_token":"chat-secret-seat-refresh","token_type":"Bearer","expires_in":300}`), nil
 			case "/oauth/revoke":
+				if competingGrant {
+					if r.PostForm.Get("token") != "chat-secret-other-refresh" {
+						t.Error("competing join revoked the winning device grant")
+					}
+
+					events = append(events, "competing Accounts revoke")
+
+					return approvalsAuthReply(http.StatusOK, `{}`), nil
+				}
+
 				if r.PostForm.Get("token") != "chat-secret-seat-refresh" {
 					t.Error("revocation used another client's token")
 				}
@@ -134,9 +184,13 @@ func TestChatDeviceSeatLifecycle(t *testing.T) {
 
 	f.selected(exit.Auth, "", join...)
 
-	wrongConsent, wrongReceipt = false, true
+	wrongConsent, wrongReceipt, chatOffline = false, true, true
 
-	f.selected(exit.Auth, "", join...)
+	out := f.selected(exit.Auth, "", join...)
+	if !strings.Contains(out, "select workspace "+chatWorkspace) || !strings.Contains(out, "join is pending") {
+		t.Fatal("join did not report the original workspace or pending recovery")
+	}
+
 	f.selected(exit.Auth, "", "device", "status")
 
 	if want := []string{
@@ -145,20 +199,26 @@ func TestChatDeviceSeatLifecycle(t *testing.T) {
 		"Accounts revoke",
 		"approve",
 		"POST /v1/devices",
-		"Accounts revoke",
+		"GET /v1/devices/current",
 	}; !slices.Equal(
 		events,
 		want,
 	) {
-		t.Fatalf("mismatched workspace events = %v; want %v", events, want)
+		t.Fatalf("unconfirmed enrollment events = %v; want %v", events, want)
 	}
 
-	wrongReceipt = false
+	events = nil
+	f.env.Source["XDG_CONFIG_HOME"] = t.TempDir()
+	f.run(exit.Conflict, "", append([]string{"--workspace", otherWork}, join...)...)
+	f.selected(exit.Conflict, "", "device", "join", "--name", "Other label")
 
-	out := f.selected(exit.OK, "", join...)
-	if !strings.Contains(out, "select workspace "+chatWorkspace) || !strings.Contains(out, seatID) ||
-		!strings.Contains(out, label) {
-		t.Fatal("join did not report the selected workspace and confirmed seat")
+	chatOffline = false
+	out = f.selected(exit.OK, "", join...)
+	delete(f.env.Source, "XDG_CONFIG_HOME")
+
+	if !strings.Contains(out, seatID) || !strings.Contains(out, label) ||
+		!slices.Equal(events, []string{"GET /v1/devices/current"}) {
+		t.Fatalf("resume did not reconcile against the original grant: %v", events)
 	}
 
 	f.selected(exit.OK, "", "device", "status")
@@ -204,6 +264,72 @@ func TestChatDeviceSeatLifecycle(t *testing.T) {
 	) {
 		t.Fatalf("disconnect events = %v; want %v", events, want)
 	}
+
+	// An ended device grant cannot delete its seat; a separately selected
+	// person sign-in must confirm the exact stored ID before Accounts cleanup.
+	wrongReceipt = false
+
+	f.selected(exit.OK, "", join...)
+
+	deviceGrantEnded, personDenied = true, true
+	events = nil
+
+	f.run(exit.NotFound, "", "device", "disconnect")
+
+	if slices.Contains(events, "Accounts revoke") {
+		t.Fatal("person recovery discarded a grant without an exact revocation receipt")
+	}
+
+	personDenied = false
+	events = nil
+
+	f.run(exit.OK, "", "device", "disconnect")
+
+	if want := []string{
+		"DELETE /v1/devices/" + seatID,
+		"device refresh",
+		"DELETE /v1/devices/" + seatID,
+		"person recovery",
+		"Accounts revoke",
+	}; !slices.Equal(
+		events,
+		want,
+	) {
+		t.Fatalf("person recovery events = %v; want %v", events, want)
+	}
+
+	// The first process to persist wins even if another process started first.
+	deviceGrantEnded = false
+	events = nil
+	sleep := f.env.Chat.Sleep
+	f.env.Chat.Sleep = func(ctx context.Context, _ time.Duration) error {
+		f.env.Chat.Sleep = sleep
+		f.env.Source["XDG_CONFIG_HOME"] = t.TempDir()
+		f.runContext(ctx, exit.OK, "", append([]string{"--workspace", chatWorkspace}, join...)...)
+		delete(f.env.Source, "XDG_CONFIG_HOME")
+
+		competingGrant = true
+
+		return ctx.Err()
+	}
+	f.selected(exit.Conflict, "", join...)
+
+	if want := []string{
+		"approve",
+		"approve",
+		"POST /v1/devices",
+		"competing Accounts revoke",
+	}; !slices.Equal(
+		events,
+		want,
+	) {
+		t.Fatalf("competing join events = %v; want %v", events, want)
+	}
+
+	competingGrant = false
+
+	f.selected(exit.OK, "", "device", "status")
+	f.run(exit.OK, "", "device", "disconnect")
 
 	if person == "" || f.secrets[credentials.Service+"/session-chat-qa"] != person ||
 		f.secrets[credentials.Service+"/session-qa"] != "preserve-aggregate" ||
