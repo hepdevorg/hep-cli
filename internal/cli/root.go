@@ -20,6 +20,7 @@ import (
 	"github.com/hepdevorg/hep-cli/internal/config"
 	"github.com/hepdevorg/hep-cli/internal/credentials"
 	"github.com/hepdevorg/hep-cli/internal/exit"
+	"github.com/hepdevorg/hep-cli/internal/gateway"
 )
 
 // Env is everything a command may touch outside its own arguments.
@@ -48,6 +49,8 @@ type Env struct {
 	Todo *TodoHooks
 	// Publish overrides hepos Publish dependencies in tests; nil in hep.
 	Publish *PublishHooks
+	// Chat overrides hepos Chat dependencies in tests; nil in hep.
+	Chat *ChatHooks
 	// lines reads Stdin by line for every prompt of one run, so no prompt's
 	// buffer swallows the answers to the next.
 	lines *bufio.Reader
@@ -113,7 +116,7 @@ func New(env *Env) *cobra.Command {
 
 	root.AddCommand(versionCommand(), loginCommand(env), logoutCommand(env), installCommand(env),
 		uninstallCommand(env), statusCommand(env), gatewayCommand(env), mcpCommand(env), approvalsCommand(env),
-		registryCommand(env), todoCommand(env), flowsCommand(env), publishCommand(env))
+		registryCommand(env), todoCommand(env), flowsCommand(env), publishCommand(env), chatCommand(env))
 	requireArgs(root)
 
 	return root
@@ -186,8 +189,14 @@ func Execute(ctx context.Context, env *Env, args []string) int {
 	}
 
 	if ctx.Err() != nil {
-		if err == nil || errors.Is(err, context.Canceled) {
-			err = exit.New(exit.Interrupted, "interrupted")
+		if rejected, ok := errors.AsType[*gateway.RejectedSignIn](err); ok {
+			err = exit.New(exit.Interrupted, "interrupted: "+rejected.Error())
+		} else if err == nil || errors.Is(err, context.Canceled) {
+			if retry, ok := errors.AsType[*chatPostRetry](err); ok {
+				err = exit.New(exit.Interrupted, "interrupted"+retry.retrySuffix())
+			} else {
+				err = exit.New(exit.Interrupted, "interrupted")
+			}
 		} else {
 			err = exit.With(exit.Interrupted, fmt.Errorf("interrupted: %w", err))
 		}
