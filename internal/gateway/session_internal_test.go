@@ -13,6 +13,8 @@ import (
 	"testing"
 	"time"
 
+	"golang.org/x/sys/unix"
+
 	"github.com/hepdevorg/hep-cli/internal/credentials"
 	"github.com/hepdevorg/hep-cli/internal/exit"
 )
@@ -173,17 +175,41 @@ func TestIssuerTransportErrorDoesNotEchoLocation(t *testing.T) {
 func TestRejectedChatSignInKeepsFailedRevocation(t *testing.T) {
 	t.Parallel()
 
+	t.Run("during verification", func(t *testing.T) { checkRejectedChatSignIn(t, false) })
+	t.Run("during redemption", func(t *testing.T) { checkRejectedChatSignIn(t, true) })
+}
+
+func checkRejectedChatSignIn(t *testing.T, cancelOnRedeem bool) {
+	t.Helper()
+
 	priorToken, err := newSignInID()
 	if err != nil {
 		t.Fatal(err)
 	}
 
-	issuer, rejectedRevokes := rejectedChatIssuer(t, priorToken)
+	ctx, cancel := context.WithCancel(t.Context())
+	defer cancel()
+
+	var beforeTokens func()
+	if cancelOnRedeem {
+		beforeTokens = cancel
+	}
+
+	issuer, rejectedRevokes := rejectedChatIssuer(t, priorToken, beforeTokens)
 	service, _, profile := markedService(t)
 	profile = profile.ForChat()
 	profile.Issuer = issuer.URL
 	service.HTTP = issuer.Client()
-	service.Sleep = func(ctx context.Context, _ time.Duration) error { return ctx.Err() }
+
+	probeWait := chatApprovalLockProbe(t, service, profile)
+	waits := 0
+	service.Sleep = func(ctx context.Context, _ time.Duration) error {
+		probeWait()
+
+		waits++
+
+		return ctx.Err()
+	}
 
 	previous := &Session{
 		Version: sessionVersion, ID: "prior", Issuer: profile.Issuer,
@@ -193,27 +219,41 @@ func TestRejectedChatSignInKeepsFailedRevocation(t *testing.T) {
 		t.Fatal(err)
 	}
 
-	rejected := exit.New(exit.Auth, "the approved workspace does not match")
-
-	ctx, cancel := context.WithCancel(t.Context())
-	defer cancel()
+	verifyCalls := 0
 
 	signedIn, err := service.SignInVerified(
 		ctx,
 		profile,
-		func(DeviceCode) {},
-		func(_ context.Context, token string) error {
+		func(DeviceCode) { probeWait() },
+		func(verifyCtx context.Context, token string) error {
+			verifyCalls++
+
 			if token != "fixture-rejected-access" {
 				t.Fatal("verification did not receive the freshly redeemed access token")
 			}
 
+			// The verifier may block until the process is forced to exit.
+			// The exact new handle must already be in the keyring when it starts.
+			entries, inFile, err := service.loadRevokes(profile)
+			if err != nil || inFile || len(entries) != 1 || entries[0].Token != "fixture-rejected-refresh" {
+				t.Fatalf("verification began before the new handle reached the keyring: %v", err)
+			}
+
 			cancel()
 
-			return rejected
+			return verifyCtx.Err()
 		},
 	)
-	if signedIn != nil || !errors.Is(err, rejected) || exit.CodeOf(err) != exit.Auth {
-		t.Fatalf("workspace rejection was not returned: %v", err)
+	if signedIn != nil || !errors.Is(err, context.Canceled) || exit.CodeOf(err) != exit.Interrupted {
+		t.Fatalf("interrupted sign-in did not report cancellation: %v", err)
+	}
+
+	if _, ok := errors.AsType[*RejectedSignIn](err); !ok {
+		t.Fatalf("interrupted sign-in did not report its cleanup: %v", err)
+	}
+
+	if waits != 2 || (verifyCalls == 0) != cancelOnRedeem || verifyCalls > 1 {
+		t.Fatalf("issuer's pending response or cancellation not honored: waits %d; verification %d", waits, verifyCalls)
 	}
 
 	if rejectedRevokes.Load() != 1 {
@@ -230,6 +270,16 @@ func TestRejectedChatSignInKeepsFailedRevocation(t *testing.T) {
 	}
 
 	disconnector := &Service{HTTP: service.HTTP, Store: service.Store, Dir: service.Dir}
+
+	unrelated := Profile{Name: "prod", Issuer: profile.Issuer}.ForChat()
+	if signedOut, err := disconnector.SignOut(t.Context(), unrelated); signedOut || err != nil {
+		t.Fatalf("disconnect crossed environments: %v", err)
+	}
+
+	if rejectedRevokes.Load() != 1 {
+		t.Fatal("another environment attempted to revoke the rejected grant")
+	}
+
 	if signedOut, err := disconnector.SignOut(t.Context(), profile); !signedOut || err != nil {
 		t.Fatalf("disconnect did not complete after revocation recovered: %v", err)
 	}
@@ -243,10 +293,36 @@ func TestRejectedChatSignInKeepsFailedRevocation(t *testing.T) {
 	}
 }
 
-func rejectedChatIssuer(t *testing.T, priorToken string) (*httptest.Server, *atomic.Int32) {
+func chatApprovalLockProbe(t *testing.T, service *Service, profile Profile) func() {
 	t.Helper()
 
-	var rejectedRevokes atomic.Int32
+	file, err := lockNamed(service.Dir, profile.SessionName()+".lock", "checking the approval wait")
+	if err != nil {
+		t.Fatal(err)
+	}
+
+	t.Cleanup(func() { unlock(file) })
+
+	unlockProbe := func() {
+		if err := unix.Flock(int(file.Fd()), unix.LOCK_UN); err != nil {
+			t.Fatal(err)
+		}
+	}
+	unlockProbe()
+
+	return func() {
+		if err := unix.Flock(int(file.Fd()), unix.LOCK_EX|unix.LOCK_NB); err != nil {
+			t.Fatalf("device approval or a poll interval held the session lock: %v", err)
+		}
+
+		unlockProbe()
+	}
+}
+
+func rejectedChatIssuer(t *testing.T, priorToken string, beforeTokens func()) (*httptest.Server, *atomic.Int32) {
+	t.Helper()
+
+	var polls, rejectedRevokes atomic.Int32
 
 	issuer := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
 		addr, ok := r.Context().Value(http.LocalAddrContextKey).(net.Addr)
@@ -258,6 +334,7 @@ func rejectedChatIssuer(t *testing.T, priorToken string) (*httptest.Server, *ato
 		}
 
 		origin := "http://" + addr.String()
+		status := http.StatusOK
 
 		var body string
 
@@ -270,6 +347,16 @@ func rejectedChatIssuer(t *testing.T, priorToken string) (*httptest.Server, *ato
 			body = `{"device_code":"fixture-device","user_code":"CHAT-1","verification_uri":"` + origin +
 				`/approve","expires_in":600}`
 		case "/oauth/token":
+			if polls.Add(1) == 1 {
+				status, body = http.StatusBadRequest, `{"error":"authorization_pending"}`
+
+				break
+			}
+
+			if beforeTokens != nil {
+				beforeTokens()
+			}
+
 			body = `{"access_token":"fixture-rejected-access","refresh_token":"fixture-rejected-refresh",` +
 				`"expires_in":300,"token_type":"Bearer"}`
 		case "/oauth/revoke":
@@ -302,6 +389,7 @@ func rejectedChatIssuer(t *testing.T, priorToken string) (*httptest.Server, *ato
 		}
 
 		w.Header().Set("Content-Type", "application/json")
+		w.WriteHeader(status)
 
 		//nolint:gosec // G705: only the local listener address is interpolated into the JSON fixture.
 		if _, err := io.WriteString(w, body); err != nil {

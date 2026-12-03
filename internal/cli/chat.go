@@ -465,13 +465,23 @@ func (c *chatCommands) post() *cobra.Command {
 			}
 
 			if jsonOutput(cmd) {
-				return printJSON(cmd, struct {
+				err = printJSON(cmd, struct {
 					chatPost
 					RequestID string `json:"request_id"`
 				}{post, id})
+			} else {
+				_, err = fmt.Fprintf(cmd.OutOrStdout(), "Posted %s (request %s).\n", terminalText(post.ID), id)
 			}
 
-			fmt.Fprintf(cmd.OutOrStdout(), "Posted %s (request %s).\n", terminalText(post.ID), id)
+			if err != nil {
+				return &chatPostRetry{
+					err: exit.New(
+						exit.Failure,
+						"Chat post was committed, but the receipt could not be written to stdout",
+					),
+					requestID: id,
+				}
+			}
 
 			return nil
 		},

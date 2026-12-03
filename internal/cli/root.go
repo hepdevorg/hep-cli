@@ -20,6 +20,7 @@ import (
 	"github.com/hepdevorg/hep-cli/internal/config"
 	"github.com/hepdevorg/hep-cli/internal/credentials"
 	"github.com/hepdevorg/hep-cli/internal/exit"
+	"github.com/hepdevorg/hep-cli/internal/gateway"
 )
 
 // Env is everything a command may touch outside its own arguments.
@@ -188,7 +189,9 @@ func Execute(ctx context.Context, env *Env, args []string) int {
 	}
 
 	if ctx.Err() != nil {
-		if err == nil || errors.Is(err, context.Canceled) {
+		if rejected, ok := errors.AsType[*gateway.RejectedSignIn](err); ok {
+			err = exit.New(exit.Interrupted, "interrupted: "+rejected.Error())
+		} else if err == nil || errors.Is(err, context.Canceled) {
 			if retry, ok := errors.AsType[*chatPostRetry](err); ok {
 				err = exit.New(exit.Interrupted, "interrupted"+retry.retrySuffix())
 			} else {

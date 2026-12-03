@@ -231,6 +231,75 @@ func TestChatDeviceSignInRequiresWorkspaceAndKeepsPreviousOnMismatch(t *testing.
 	}
 }
 
+func TestChatLoginInterruptionReportsCleanupOutcome(t *testing.T) {
+	for _, tc := range []struct {
+		name      string
+		json      bool
+		stageFail bool
+	}{
+		{name: "text with retained grant"},
+		{name: "json with retained grant", json: true},
+		{name: "json with unsaved grant", json: true, stageFail: true},
+	} {
+		t.Run(tc.name, func(t *testing.T) {
+			f := newChatFixture(t)
+
+			ctx, cancel := context.WithCancel(t.Context())
+			defer cancel()
+
+			if tc.stageFail {
+				f.env.Keyring = flakyRing{
+					memRing: memRing{secrets: f.secrets}, unwritable: "session-chat-qa-revoke",
+				}
+			}
+
+			f.env.Chat.HTTP.Transport = todoRoundTripFunc(func(r *http.Request) (*http.Response, error) {
+				if r.URL.Path == "/v1/session" {
+					cancel()
+
+					return nil, r.Context().Err()
+				}
+
+				res, err := f.transport(r)
+				switch r.URL.Path {
+				case "/oauth/token":
+					if tc.stageFail {
+						cancel()
+					}
+				case "/oauth/revoke":
+					res.StatusCode = http.StatusServiceUnavailable
+				}
+
+				return res, err
+			})
+
+			args := []string{"login", "--env", "qa", "--workspace", chatWorkspace}
+			if tc.json {
+				args = append(args, "--json")
+			}
+
+			output := f.runContext(ctx, exit.Interrupted, "", args...)
+			if tc.stageFail {
+				if !strings.Contains(output, "hep could not keep it") || strings.Contains(output, "disconnect") {
+					t.Fatalf("interruption did not report that the grant was not retained: %s", output)
+				}
+			} else if !strings.Contains(output, "hep kept it") ||
+				!strings.Contains(output, "hep chat disconnect --env qa") || strings.Contains(output, "hep logout") {
+				t.Fatalf("interruption did not report Chat recovery for the correct environment: %s", output)
+			}
+
+			if (tc.json && !strings.Contains(output, `"code":"interrupted"`)) ||
+				(!tc.json && !strings.Contains(output, "hep: interrupted:")) {
+				t.Fatalf("interruption did not use the requested error format: %s", output)
+			}
+
+			if !slices.Equal(f.revocations, []string{"chat-secret-refresh-1"}) {
+				t.Fatal("interruption did not attempt to revoke only the new Chat grant")
+			}
+		})
+	}
+}
+
 func TestChatChannelPaginationAndVerifiedOpen(t *testing.T) {
 	f := newChatFixture(t)
 	f.selected(exit.OK, "", "login")
@@ -446,9 +515,96 @@ func TestChatAmbiguousPostCanBeRetriedWithGeneratedID(t *testing.T) {
 	f.selected(exit.OK, "", "post", chatChannelID, text, "--request-id", sentID)
 }
 
-func TestChatInterruptedPostCanBeRetriedWithGeneratedID(t *testing.T) {
+const chatReceiptWriterError = "private stdout writer details"
+
+type chatReceiptFailWriter struct{}
+
+func (chatReceiptFailWriter) Write([]byte) (int, error) {
+	return 0, errors.New(chatReceiptWriterError)
+}
+
+func TestChatPostReportsCommittedRequestWhenReceiptWriteFails(t *testing.T) {
 	for _, format := range []string{"text", "json"} {
 		t.Run(format, func(t *testing.T) {
+			f := newChatFixture(t)
+			f.selected(exit.OK, "", "login")
+
+			var requestID string
+
+			f.api = func(r *http.Request) *http.Response {
+				var body struct {
+					RequestID string `json:"request_id"`
+				}
+				if err := sonic.ConfigStd.NewDecoder(r.Body).Decode(&body); err != nil {
+					t.Fatalf("decode post: %v", err)
+				}
+
+				requestID = body.RequestID
+
+				return approvalsAuthReply(http.StatusCreated, `{"id":"`+chatPostID+`"}`)
+			}
+
+			var stderr bytes.Buffer
+
+			env := f.env
+			env.Stdout, env.Stderr = chatReceiptFailWriter{}, &stderr
+
+			args := []string{"chat", "--workspace", chatWorkspace, "post", chatChannelID, "receipt write fails"}
+			if format == "json" {
+				args = append(args, "--json")
+			}
+
+			code := cli.Execute(t.Context(), &env, args)
+
+			got := stderr.String()
+			if code != int(exit.Failure) || len(requestID) != 36 || strings.Contains(got, chatReceiptWriterError) {
+				t.Fatalf("expected a sanitized receipt delivery error (exit %d): %s", code, got)
+			}
+
+			got = chatPostErrorMessage(t, format, exit.Failure, got)
+			if !strings.Contains(got, "Chat post was committed") || !strings.Contains(got, "--request-id "+requestID) {
+				t.Fatalf("expected a committed post and its original request ID: %s", got)
+			}
+
+			post := "POST /v1/channels/" + chatChannelID + "/posts"
+			if !slices.Equal(f.apiCalls, []string{"GET /v1/session", "GET /v1/session", post}) {
+				t.Fatalf("expected exactly one post attempt: %v", f.apiCalls)
+			}
+		})
+	}
+}
+
+func chatPostErrorMessage(t *testing.T, format string, code exit.Code, output string) string {
+	t.Helper()
+
+	if format != "json" {
+		return output
+	}
+
+	var failure struct {
+		Error struct {
+			Code    string `json:"code"`
+			Message string `json:"message"`
+		} `json:"error"`
+	}
+	if err := sonic.ConfigStd.Unmarshal([]byte(output), &failure); err != nil || failure.Error.Code != code.Name() {
+		t.Fatalf("expected a JSON %s error: %s", code.Name(), output)
+	}
+
+	return failure.Error.Message
+}
+
+func TestChatPostCanBeRetriedAfterInterruptionOrTimeout(t *testing.T) {
+	for _, tc := range []struct {
+		name, format string
+		code         exit.Code
+	}{
+		{"canceled/text", "text", exit.Interrupted},
+		{"canceled/json", "json", exit.Interrupted},
+		{"timeout/text", "text", exit.Failure},
+		{"timeout/json", "json", exit.Failure},
+	} {
+		t.Run(tc.name, func(t *testing.T) {
 			f := newChatFixture(t)
 			f.selected(exit.OK, "", "login")
 
@@ -484,6 +640,10 @@ func TestChatInterruptedPostCanBeRetriedWithGeneratedID(t *testing.T) {
 				if attempts == 1 {
 					sentID = body.RequestID
 
+					if tc.code == exit.Failure {
+						return nil, fmt.Errorf("private timeout details: %w", context.DeadlineExceeded)
+					}
+
 					cancel()
 
 					return nil, r.Context().Err()
@@ -497,32 +657,16 @@ func TestChatInterruptedPostCanBeRetriedWithGeneratedID(t *testing.T) {
 			})
 
 			args := []string{"--workspace", chatWorkspace, "post", chatChannelID, "--stdin"}
-			if format == "json" {
+			if tc.format == "json" {
 				args = append(args, "--json")
 			}
 
-			got := f.runContext(ctx, exit.Interrupted, text, args...)
+			got := f.runContext(ctx, tc.code, text, args...)
+			got = chatPostErrorMessage(t, tc.format, tc.code, got)
 
-			if format == "json" {
-				var failure struct {
-					Error struct {
-						Code    string `json:"code"`
-						Message string `json:"message"`
-					} `json:"error"`
-				}
-				if err := sonic.ConfigStd.Unmarshal(
-					[]byte(got),
-					&failure,
-				); err != nil ||
-					failure.Error.Code != "interrupted" {
-					t.Fatalf("expected a JSON interruption: %s", got)
-				}
-
-				got = failure.Error.Message
-			}
-
-			if attempts != 1 || len(sentID) != 36 || !strings.Contains(got, "--request-id "+sentID) {
-				t.Fatalf("could not recover the interrupted request ID: %s", got)
+			if attempts != 1 || len(sentID) != 36 || !strings.Contains(got, "--request-id "+sentID) ||
+				strings.Contains(got, "private timeout details") {
+				t.Fatalf("could not recover the original request ID from a sanitized error: %s", got)
 			}
 
 			got = f.runContext(t.Context(), exit.OK, text, append(args, "--request-id", sentID)...)

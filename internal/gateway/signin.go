@@ -307,12 +307,15 @@ type redemption struct {
 	refused  []string
 	audience Audience
 	tokens   tokenResponse
+	finish   func() // on a verified redemption, releases the session lock and exit hold
 }
 
 // deviceSignIn runs the selected device grant. The aggregate client starts
 // without a resource (approval decides the products); a dedicated client
 // names its sole resource when starting and redeeming the grant.
-func (s *Service) deviceSignIn(ctx context.Context, profile Profile, show func(DeviceCode)) (redemption, error) {
+func (s *Service) deviceSignIn(
+	ctx context.Context, profile Profile, show func(DeviceCode), guarded bool,
+) (redemption, error) {
 	found, err := s.discover(ctx, profile)
 	if err != nil {
 		return redemption{}, err
@@ -361,7 +364,7 @@ func (s *Service) deviceSignIn(ctx context.Context, profile Profile, show func(D
 
 	show(DeviceCode{URL: page.String(), UserCode: start.UserCode})
 
-	return s.pollDevice(ctx, profile, found, start)
+	return s.pollDevice(ctx, profile, found, start, guarded)
 }
 
 // pollDevice polls the token endpoint at the issuer's interval (5 s by
@@ -375,6 +378,7 @@ func (s *Service) pollDevice(
 	profile Profile,
 	found endpoints,
 	start deviceStart,
+	guarded bool,
 ) (redemption, error) {
 	ctx, cancel := context.WithTimeout(ctx, time.Duration(start.ExpiresIn)*time.Second)
 	defer cancel()
@@ -392,38 +396,24 @@ func (s *Service) pollDevice(
 	for wait := true; ; {
 		if wait {
 			if err := s.Sleep(ctx, interval); err != nil {
-				if errors.Is(err, context.DeadlineExceeded) {
-					return redemption{}, exit.New(exit.Auth, "the sign-in code expired before it was approved; "+
-						"run the command again")
-				}
-
-				return redemption{}, err
+				return redemption{}, deviceWaitError(err)
 			}
 		}
 
 		wait = true
 		audience := audiences[next]
 
-		body, status, err := s.postForm(ctx, found.Token, url.Values{
+		tokens, status, finish, err := s.pollToken(ctx, profile, found.Token, url.Values{
 			"grant_type": {deviceGrant}, "device_code": {start.DeviceCode}, "client_id": {profile.deviceClient()},
 			"resource": {audience.Resource},
-		})
+		}, guarded)
 		if err != nil {
-			return redemption{}, fmt.Errorf("finish the sign-in: %w", err)
-		}
-
-		var tokens tokenResponse
-		if sonic.Unmarshal(body, &tokens) != nil {
-			return redemption{}, profile.issuerError("finish the sign-in", status, "")
+			return redemption{}, err
 		}
 
 		switch {
 		case status == http.StatusOK:
-			if !tokens.valid() {
-				return redemption{}, errors.New("finish the sign-in: the issuer's tokens are incomplete")
-			}
-
-			return redemption{tokens: tokens, audience: audience, refused: refused}, nil
+			return redemption{tokens: tokens, audience: audience, refused: refused, finish: finish}, nil
 		case tokens.Error == "invalid_target":
 			if profile.product != nil {
 				return redemption{}, errNotGranted(profile, audience)
@@ -443,12 +433,80 @@ func (s *Service) pollDevice(
 		case tokens.Error == "access_denied":
 			return redemption{}, exit.New(exit.Auth, "the sign-in was refused at the approval page")
 		case tokens.Error == "expired_token":
-			return redemption{}, exit.New(exit.Auth, "the sign-in code expired before it was approved; "+
-				"run the command again")
+			return redemption{}, deviceWaitError(context.DeadlineExceeded)
 		default:
 			return redemption{}, profile.issuerError("finish the sign-in", status, tokens.Error)
 		}
 	}
+}
+
+func deviceWaitError(err error) error {
+	if errors.Is(err, context.DeadlineExceeded) {
+		return exit.New(exit.Auth, "the sign-in code expired before it was approved; run the command again")
+	}
+
+	return err
+}
+
+// A verified sign-in must have the lock before the exchange can mint a grant.
+// Release it on an unsuccessful poll: the person approves and waits outside
+// the lock. On success the caller takes it to stage the revocation handle.
+func (s *Service) pollToken(
+	ctx context.Context, profile Profile, address string, form url.Values, guarded bool,
+) (_ tokenResponse, status int, finish func(), _ error) {
+	var end func()
+
+	if guarded {
+		unlock, err := s.lockSession(profile)
+		if err != nil {
+			return tokenResponse{}, 0, nil, err
+		}
+
+		if err = ctx.Err(); err != nil {
+			unlock()
+
+			return tokenResponse{}, 0, nil, deviceWaitError(err)
+		}
+
+		release := exit.Hold()
+		end = func() {
+			unlock()
+			release()
+		}
+
+		defer func() {
+			if finish == nil {
+				end()
+			}
+		}()
+
+		// The issuer may already have redeemed the code when cancellation
+		// arrives. Give its response and the keyring write time to finish.
+		exchange, cancel := context.WithTimeout(context.WithoutCancel(ctx), tokenTimeout)
+		defer cancel()
+
+		ctx = exchange
+	}
+
+	body, status, err := s.postForm(ctx, address, form)
+	if err != nil {
+		return tokenResponse{}, 0, nil, fmt.Errorf("finish the sign-in: %w", err)
+	}
+
+	var tokens tokenResponse
+	if sonic.Unmarshal(body, &tokens) != nil {
+		return tokenResponse{}, 0, nil, profile.issuerError("finish the sign-in", status, "")
+	}
+
+	if status != http.StatusOK {
+		return tokens, status, nil, nil
+	}
+
+	if !tokens.valid() {
+		return tokenResponse{}, 0, nil, errors.New("finish the sign-in: the issuer's tokens are incomplete")
+	}
+
+	return tokens, status, end, nil
 }
 
 // refresh trades refreshToken for an access token for audience and the

@@ -7,6 +7,7 @@ import (
 	"errors"
 	"fmt"
 	"maps"
+	"slices"
 	"time"
 
 	"github.com/bytedance/sonic"
@@ -347,10 +348,15 @@ func (s *Service) signIn(
 		return nil, err
 	}
 
-	// No lock while the person approves: only storing the result needs it.
-	redeemed, err := s.deviceSignIn(ctx, profile, show)
+	// Approval and the wait between polls are outside the lock. A verified
+	// redemption takes it before the issuer can mint a revocable grant.
+	redeemed, err := s.deviceSignIn(ctx, profile, show, verify != nil)
 	if err != nil {
 		return nil, err
+	}
+
+	if redeemed.finish != nil {
+		defer redeemed.finish()
 	}
 
 	now := s.Now()
@@ -369,9 +375,7 @@ func (s *Service) signIn(
 
 	access := session.setTokens(redeemed.tokens, redeemed.audience, now)
 	if verify != nil {
-		if err = verify(ctx, access.Token); err != nil {
-			return nil, errors.Join(err, s.revokeRejected(ctx, profile, session))
-		}
+		return s.verifyAndKeep(ctx, profile, session, redeemed.audience, &access, verify)
 	}
 
 	signedIn, err := s.keep(ctx, profile, session, redeemed.audience, &access, allowFile)
@@ -386,33 +390,111 @@ func (s *Service) signIn(
 	return signedIn, nil
 }
 
-// revokeRejected signs out a newly redeemed grant without touching the
-// active sign-in. If the issuer cannot confirm, record only the revocation
-// under the same lock used by sign-in, refresh and sign-out.
-func (s *Service) revokeRejected(ctx context.Context, profile Profile, rejected *Session) error {
-	release := exit.Hold()
-	defer release()
+// verifyAndKeep runs with the session lock held from before redemption and
+// keeps the new handle recoverable before contacting Chat. The grant does
+// not become the active sign-in until its workspace has been verified.
+func (s *Service) verifyAndKeep(
+	ctx context.Context,
+	profile Profile,
+	session *Session,
+	redeemed Audience,
+	access *AccessToken,
+	verify func(context.Context, string) error,
+) (*SignedIn, error) {
+	if err := s.stageSignIn(profile, session); err != nil {
+		return nil, errors.Join(
+			exit.New(exit.Blocked, "hep could not stage the new Chat sign-in in the OS credential store"),
+			s.revokeRejected(ctx, profile, session, false),
+		)
+	}
 
-	ctx, cancel := context.WithTimeout(context.WithoutCancel(ctx), tokenTimeout)
-	revokeErr := s.revoke(ctx, profile, rejected.ClientID, rejected.RefreshToken)
+	err := ctx.Err()
+	if err == nil {
+		err = verify(ctx, access.Token)
+		if err == nil {
+			err = ctx.Err()
+		}
+	}
 
-	cancel()
+	if err != nil {
+		return nil, errors.Join(err, s.revokeRejected(ctx, profile, session, true))
+	}
 
-	if revokeErr == nil {
+	signedIn, err := s.keepLocked(ctx, profile, session, redeemed, access, false, true)
+	if err != nil {
+		if interrupted := ctx.Err(); interrupted != nil {
+			err = interrupted
+		} else {
+			err = exit.New(exit.CodeOf(err), "hep could not save the verified Chat sign-in")
+		}
+
+		return nil, errors.Join(err, s.revokeRejected(ctx, profile, session, true))
+	}
+
+	return signedIn, nil
+}
+
+func (s *Service) stageSignIn(profile Profile, session *Session) error {
+	entries, _, err := s.loadRevokes(profile)
+	if err != nil {
+		return err
+	}
+
+	return s.saveRevokes(profile, append(entries, pendingRevoke{
+		Token: session.RefreshToken, Issuer: session.Issuer, SignIn: session.ID,
+	}), false)
+}
+
+// removeStagedSignIn removes only this grant, after its revocation or after
+// saving it as the active sign-in. If removal fails after promotion, pending
+// revocation still skips the active sign-in by ID.
+func (s *Service) removeStagedSignIn(profile Profile, id string) error {
+	entries, _, err := s.loadRevokes(profile)
+	if err != nil {
+		return err
+	}
+
+	left := slices.DeleteFunc(entries, func(entry pendingRevoke) bool { return entry.SignIn == id })
+	if len(left) == len(entries) {
 		return nil
 	}
 
-	unlock, err := s.lockSession(profile)
-	if err != nil {
-		return errors.Join(revokeErr, err)
-	}
-	defer unlock()
+	return s.saveRevokes(profile, left, false)
+}
 
-	if err = s.keepForRevoke(profile, rejected, false); err != nil {
-		return errors.Join(revokeErr, fmt.Errorf("keep the rejected sign-in for revocation: %w", err))
+// RejectedSignIn reports the sanitized cleanup outcome for an unverified
+// Chat grant, independently of the error that interrupted or refused login.
+type RejectedSignIn struct {
+	env       string
+	retained  bool
+	confirmed bool
+}
+
+func (e *RejectedSignIn) Error() string {
+	switch {
+	case e.confirmed:
+		return "hep revoked the unverified Chat sign-in"
+	case e.retained:
+		return "the issuer did not confirm revoking the unverified Chat sign-in; hep kept it for another attempt: " +
+			"`hep chat disconnect --env " + e.env + "`"
+	default:
+		return "the issuer did not confirm revoking the unverified Chat sign-in and hep could not keep it; " +
+			"revoke the sign-in in Accounts"
+	}
+}
+
+// revokeRejected runs with the lock held, without touching the prior sign-in.
+func (s *Service) revokeRejected(ctx context.Context, profile Profile, rejected *Session, retained bool) error {
+	ctx, cancel := context.WithTimeout(context.WithoutCancel(ctx), tokenTimeout)
+	defer cancel()
+
+	confirmed := s.revoke(ctx, profile, rejected.ClientID, rejected.RefreshToken) == nil
+	if confirmed && retained {
+		//nolint:errcheck,gosec // A later retry of an already revoked grant is safe.
+		s.removeStagedSignIn(profile, rejected.ID)
 	}
 
-	return fmt.Errorf("hep kept the rejected sign-in for a later revocation attempt: %w", revokeErr)
+	return &RejectedSignIn{env: profile.Name, retained: retained, confirmed: confirmed}
 }
 
 // previousSignIn is the stored sign-in a new one replaces. An unreadable one
@@ -462,6 +544,17 @@ func (s *Service) keep(
 	}
 	defer unlock()
 
+	return s.keepLocked(ctx, profile, session, redeemed, access, allowFile, false)
+}
+
+func (s *Service) keepLocked(
+	ctx context.Context,
+	profile Profile,
+	session *Session,
+	redeemed Audience,
+	access *AccessToken,
+	allowFile, staged bool,
+) (*SignedIn, error) {
 	previous, err := s.previousSignIn(profile, allowFile)
 	if err != nil {
 		return nil, err
@@ -477,6 +570,10 @@ func (s *Service) keep(
 		}
 	}
 
+	if staged && ctx.Err() != nil {
+		return nil, ctx.Err()
+	}
+
 	location, err := s.saveSession(profile, session, allowFile)
 	if err != nil {
 		return nil, err
@@ -487,8 +584,18 @@ func (s *Service) keep(
 	s.forgetTokens(profile, redeemed.ID)
 	s.cacheToken(profile, redeemed, access, inFile)
 
-	signedIn := &SignedIn{Session: session, Location: location, Replaced: replaced}
-	signedIn.RevokeErr = s.revokePending(ctx, profile, session.ID, tokenTimeout, inFile)
+	var stageErr error
+	if staged {
+		stageErr = s.removeStagedSignIn(profile, session.ID)
+	}
+
+	signedIn := &SignedIn{
+		Session: session, Location: location, Replaced: replaced,
+		RevokeErr: s.revokePending(ctx, profile, session.ID, tokenTimeout, inFile),
+	}
+	if stageErr != nil {
+		signedIn.RevokeErr = errors.Join(stageErr, signedIn.RevokeErr)
+	}
 
 	for _, audience := range profile.sessionAudiences() {
 		if _, asked := session.Granted[audience.ID]; asked {
@@ -745,7 +852,7 @@ func (s *Service) deleteSignIn(profile Profile) error {
 // session lock so no refresh in flight writes it back; signedIn is false
 // when there was none. When the issuer cannot be reached the sign-in stays,
 // so a later logout can still revoke it. Pending revocations go next; those
-// the issuer does not confirm stay recorded (ErrPendingRevoke).
+// the issuer does not confirm stay recorded for another attempt.
 func (s *Service) SignOut(ctx context.Context, profile Profile) (signedIn bool, err error) {
 	unlock, err := s.lockSession(profile)
 	if err != nil {
@@ -757,7 +864,7 @@ func (s *Service) SignOut(ctx context.Context, profile Profile) (signedIn bool, 
 	if profile.product != nil && errors.Is(err, credentials.ErrUnavailable) && !s.keyringMarked(profile.SessionName()) {
 		// No file and no record of storing a keyring sign-in.
 		if err = s.revokePending(ctx, profile, "", tokenTimeout, false); err != nil {
-			return false, errors.Join(ErrPendingRevoke, err)
+			return false, pendingRevokeError(profile, err)
 		}
 
 		return false, nil
@@ -783,7 +890,7 @@ func (s *Service) SignOut(ctx context.Context, profile Profile) (signedIn bool, 
 	}
 
 	if err = s.revokePending(ctx, profile, "", tokenTimeout, location == credentials.InFile); err != nil {
-		return session != nil, errors.Join(ErrPendingRevoke, err)
+		return session != nil, pendingRevokeError(profile, err)
 	}
 
 	return session != nil, nil
@@ -793,6 +900,15 @@ func (s *Service) SignOut(ctx context.Context, profile Profile) (signedIn bool, 
 // did not confirm; hep keeps them to try again.
 var ErrPendingRevoke = exit.New(exit.Failure, "the issuer did not confirm signing out earlier hep sign-ins; hep "+
 	"keeps them and tries again at the next `hep login` or `hep logout`")
+
+func pendingRevokeError(profile Profile, err error) error {
+	if profile.product == &chatDevice {
+		return exit.New(exit.Failure, "hep could not finish revoking earlier Chat sign-ins; "+
+			"retry with `hep chat disconnect --env "+profile.Name+"`")
+	}
+
+	return errors.Join(ErrPendingRevoke, err)
+}
 
 // ErrRevokeFailed is a sign-out the issuer did not confirm; the sign-in is
 // kept so it can be revoked later.
