@@ -50,11 +50,12 @@ type Session struct {
 	ClientID     string `json:"client_id"`
 	RefreshToken string `json:"refresh_token"`
 	// Subject, Email, Workspace and SessionID are display claims.
-	Subject   string `json:"subject"`
-	Email     string `json:"email,omitempty"`
-	Workspace string `json:"workspace,omitempty"`
-	SessionID string `json:"session_id,omitempty"`
-	Version   int    `json:"version"`
+	Subject    string             `json:"subject"`
+	Email      string             `json:"email,omitempty"`
+	Workspace  string             `json:"workspace,omitempty"`
+	SessionID  string             `json:"session_id,omitempty"`
+	Version    int                `json:"version"`
+	ChatDevice *ChatDeviceBinding `json:"chat_device,omitempty"`
 }
 
 // AccessToken is an access token of hep's sign-in for one audience.
@@ -172,6 +173,13 @@ func (s *Service) LoadSession(profile Profile) (*Session, credentials.Location, 
 			"the stored "+profile.product.name+" sign-in has the wrong client; run `"+profile.loginCommand()+"`")
 	}
 
+	if profile.product == &chatSeatDevice && (location != credentials.InKeyring || session.ChatDevice == nil) {
+		return nil, "", exit.New(
+			exit.Blocked,
+			"the Chat device enrollment is not usable in the OS credential store; revoke it in Chat and Accounts",
+		)
+	}
+
 	return &session, location, nil
 }
 
@@ -210,8 +218,8 @@ func (p Profile) tokenFresh(token *AccessToken, now time.Time) bool {
 // storedToken is session's cached access token for audience, whatever its
 // lifetime; nil when there is none of session's or it cannot be read.
 func (s *Service) storedToken(profile Profile, session *Session, audience Audience) *AccessToken {
-	body, _, err := s.Store.Load(profile.TokenName(audience))
-	if err != nil {
+	body, location, err := s.Store.Load(profile.TokenName(audience))
+	if err != nil || profile.product == &chatSeatDevice && location != credentials.InKeyring {
 		return nil
 	}
 
@@ -359,21 +367,7 @@ func (s *Service) signIn(
 		defer redeemed.finish()
 	}
 
-	now := s.Now()
-	session := &Session{
-		Version:    sessionVersion,
-		ID:         id,
-		Issuer:     profile.Issuer,
-		ClientID:   profile.deviceClient(),
-		SignedInAt: now.UTC(),
-		Granted:    make(map[string]bool, audienceCount),
-	}
-
-	for _, refused := range redeemed.refused {
-		session.Granted[refused] = false
-	}
-
-	access := session.setTokens(redeemed.tokens, redeemed.audience, now)
+	session, access := s.sessionFromRedemption(profile, id, redeemed)
 	if verify != nil {
 		return s.verifyAndKeep(ctx, profile, session, redeemed.audience, &access, verify)
 	}
@@ -388,6 +382,21 @@ func (s *Service) signIn(
 	}
 
 	return signedIn, nil
+}
+
+func (s *Service) sessionFromRedemption(profile Profile, id string, redeemed redemption) (*Session, AccessToken) {
+	now := s.Now()
+
+	session := &Session{
+		Version: sessionVersion, ID: id, Issuer: profile.Issuer,
+		ClientID: profile.deviceClient(), SignedInAt: now.UTC(),
+		Granted: make(map[string]bool, len(profile.sessionAudiences())),
+	}
+	for _, refused := range redeemed.refused {
+		session.Granted[refused] = false
+	}
+
+	return session, session.setTokens(redeemed.tokens, redeemed.audience, now)
 }
 
 // verifyAndKeep runs with the session lock held from before redemption and
@@ -465,18 +474,30 @@ func (s *Service) removeStagedSignIn(profile Profile, id string) error {
 // RejectedSignIn reports the sanitized cleanup outcome for an unverified
 // Chat grant, independently of the error that interrupted or refused login.
 type RejectedSignIn struct {
-	env       string
+	profile   Profile
 	retained  bool
 	confirmed bool
 }
 
 func (e *RejectedSignIn) Error() string {
+	if e.profile.product == &chatSeatDevice {
+		switch {
+		case e.confirmed:
+			return "hep revoked the unverified Chat device sign-in"
+		case e.retained:
+			return "Accounts did not confirm revoking the unverified Chat device sign-in; retry with `hep chat device disconnect --env " +
+				e.profile.Name + "`"
+		default:
+			return "Accounts did not confirm revoking the unverified Chat device sign-in and hep could not keep it; revoke it in Accounts"
+		}
+	}
+
 	switch {
 	case e.confirmed:
 		return "hep revoked the unverified Chat sign-in"
 	case e.retained:
 		return "the issuer did not confirm revoking the unverified Chat sign-in; hep kept it for another attempt: " +
-			"`hep chat disconnect --env " + e.env + "`"
+			"`hep chat disconnect --env " + e.profile.Name + "`"
 	default:
 		return "the issuer did not confirm revoking the unverified Chat sign-in and hep could not keep it; " +
 			"revoke the sign-in in Accounts"
@@ -485,7 +506,7 @@ func (e *RejectedSignIn) Error() string {
 
 // revokeRejected runs with the lock held, without touching the prior sign-in.
 func (s *Service) revokeRejected(ctx context.Context, profile Profile, rejected *Session, retained bool) error {
-	outcome := &RejectedSignIn{env: profile.Name, retained: retained}
+	outcome := &RejectedSignIn{profile: profile, retained: retained}
 	if ctx.Err() != nil {
 		// The handle is already staged, or the operator must revoke it in
 		// Accounts. Do not spend the remaining interruption budget on I/O.
@@ -517,7 +538,7 @@ func (s *Service) previousSignIn(profile Profile, allowFile bool) (*Session, err
 	switch {
 	case err == nil:
 		return previous, nil
-	case exit.CodeOf(err) == exit.Auth:
+	case exit.CodeOf(err) == exit.Auth && profile.product != &chatSeatDevice:
 		return nil, nil
 	case allowFile && errors.Is(err, credentials.ErrUnavailable) && !s.Store.KeyringAvailable() &&
 		!s.keyringMarked(profile.SessionName()):
@@ -685,6 +706,15 @@ func (s *Service) Mint(ctx context.Context, profile Profile, id, signIn, rejecte
 	}
 	defer unlock()
 
+	return s.mintLocked(ctx, profile, audience, signIn, rejected)
+}
+
+func (s *Service) mintLocked(
+	ctx context.Context,
+	profile Profile,
+	audience Audience,
+	signIn, rejected string,
+) (*Minted, error) {
 	session, location, err := s.usableSession(profile, audience, signIn)
 	if err != nil {
 		return nil, err
@@ -712,6 +742,11 @@ func (s *Service) Mint(ctx context.Context, profile Profile, id, signIn, rejecte
 
 	access, err := s.refreshAndKeep(ctx, profile, session, audience, location == credentials.InFile)
 	if errors.Is(err, errSignedOutMarker) {
+		if profile.product == &chatSeatDevice {
+			// Keep the receipt for manual recovery when Accounts has already ended the grant.
+			return nil, errChatDeviceGrantEnded
+		}
+
 		// The issuer ended the sign-in: it is of no use any more.
 		return nil, errors.Join(err, s.deleteSignIn(profile))
 	}
@@ -871,6 +906,12 @@ func (s *Service) SignOut(ctx context.Context, profile Profile) (signedIn bool, 
 	}
 	defer unlock()
 
+	return s.signOutLocked(ctx, profile, nil)
+}
+
+func (s *Service) signOutLocked(
+	ctx context.Context, profile Profile, beforeRevoke func(*Session) error,
+) (bool, error) {
 	session, location, err := s.LoadSession(profile)
 	if profile.product != nil && errors.Is(err, credentials.ErrUnavailable) && !s.keyringMarked(profile.SessionName()) {
 		// No file and no record of storing a keyring sign-in.
@@ -881,8 +922,14 @@ func (s *Service) SignOut(ctx context.Context, profile Profile) (signedIn bool, 
 		return false, nil
 	}
 
-	if err != nil && exit.CodeOf(err) != exit.Auth {
+	if err != nil && (beforeRevoke != nil || exit.CodeOf(err) != exit.Auth) {
 		return false, err
+	}
+
+	if session != nil && beforeRevoke != nil {
+		if err = beforeRevoke(session); err != nil {
+			return false, err
+		}
 	}
 
 	// A sign-in of another issuer is only deleted: its refresh token goes to
@@ -913,6 +960,11 @@ var ErrPendingRevoke = exit.New(exit.Failure, "the issuer did not confirm signin
 	"keeps them and tries again at the next `hep login` or `hep logout`")
 
 func pendingRevokeError(profile Profile, err error) error {
+	if profile.product == &chatSeatDevice {
+		return exit.New(exit.Failure, "hep could not finish revoking earlier Chat device sign-ins; "+
+			"retry with `hep chat device disconnect --env "+profile.Name+"`")
+	}
+
 	if profile.product == &chatDevice {
 		return exit.New(exit.Failure, "hep could not finish revoking earlier Chat sign-ins; "+
 			"retry with `hep chat disconnect --env "+profile.Name+"`")
@@ -936,6 +988,10 @@ func errOtherIssuer(profile Profile) error {
 }
 
 func errNotSignedIn(profile Profile) error {
+	if profile.product == &chatSeatDevice {
+		return exit.New(exit.Auth, "hep has no Chat device sign-in; run `"+profile.loginCommand()+"`")
+	}
+
 	if profile.product == &chatDevice {
 		return exit.New(exit.Auth, "hep is not signed in to Chat; run `"+profile.loginCommand()+"`")
 	}
@@ -956,6 +1012,13 @@ func errNotSignedIn(profile Profile) error {
 // install's confirmation prompt.
 func (s *Service) lockSession(profile Profile) (func(), error) {
 	file, err := lockNamed(s.Dir, profile.SessionName()+".lock", "using the hepos sign-in")
+	if err != nil && profile.product == &chatSeatDevice {
+		return nil, exit.New(
+			exit.Blocked,
+			"could not lock the shared Chat device credential; check the OS user's state directory and retry",
+		)
+	}
+
 	if err != nil {
 		return nil, err
 	}

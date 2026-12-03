@@ -1,0 +1,376 @@
+package cli
+
+import (
+	"bufio"
+	"context"
+	"errors"
+	"fmt"
+	"io"
+	"net/http"
+	"os"
+	"os/user"
+	"path/filepath"
+	"regexp"
+	"runtime"
+	"strconv"
+	"strings"
+
+	"github.com/bytedance/sonic"
+	"github.com/spf13/cobra"
+
+	"github.com/hepdevorg/hep-cli/internal/credentials"
+	"github.com/hepdevorg/hep-cli/internal/exit"
+	"github.com/hepdevorg/hep-cli/internal/gateway"
+)
+
+var chatDeviceName = regexp.MustCompile(`^[A-Za-z0-9]([A-Za-z0-9 _-]{0,62}[A-Za-z0-9])?$`)
+
+type chatDeviceSeat struct {
+	ID          string `json:"id"`
+	Name        string `json:"name"`
+	WorkspaceID string `json:"workspace_id"`
+}
+
+func (c *chatCommands) device() *cobra.Command {
+	group := &cobra.Command{
+		Use: "device", Short: "Manage this terminal's Chat device enrollment",
+		RunE: func(cmd *cobra.Command, _ []string) error { return cmd.Help() },
+	}
+
+	var name string
+
+	join := &cobra.Command{
+		Use: "join", Short: "Join the selected workspace with a separate Chat device sign-in",
+		Args: noArgs,
+		RunE: func(cmd *cobra.Command, _ []string) error {
+			if !chatDeviceName.MatchString(name) {
+				return exit.New(
+					exit.Usage,
+					"provide --name with 1–64 ASCII letters or digits, allowing internal spaces, underscores and hyphens",
+				)
+			}
+
+			return c.joinDevice(cmd, name)
+		},
+	}
+	join.Flags().StringVar(&name, "name", "", "Device label (do not include secrets or paths)")
+	group.AddCommand(join, &cobra.Command{
+		Use: "status", Short: "Check whether this Chat device is admitted to the selected workspace",
+		Args: noArgs, RunE: c.deviceStatus,
+	}, &cobra.Command{
+		Use: "disconnect", Short: "Revoke this Chat device and its Accounts sign-in",
+		Args: noArgs, RunE: c.disconnectDevice,
+	})
+
+	return group
+}
+
+func (c *chatCommands) deviceRun(cmd *cobra.Command, requireWorkspace bool) (*chatRun, error) {
+	r, err := c.newRun(cmd, requireWorkspace)
+	if err != nil {
+		return nil, err
+	}
+
+	// XDG_CONFIG_HOME and process HOME can differ for commands sharing an OS
+	// keyring. The login user's home anchors both the lock and keyring markers.
+	var home string
+	if hooks := c.env.Chat; hooks != nil && hooks.HTTP != nil {
+		home = c.env.Source["HOME"] // Local command fixture.
+	} else {
+		home = chatDeviceAccountHome()
+	}
+
+	if !filepath.IsAbs(home) {
+		return nil, exit.New(exit.Blocked, "could not find the OS user's Chat device state directory")
+	}
+
+	r.service.Dir = filepath.Join(home, ".hep-chat-device")
+	r.service.Store = credentials.New(c.env.Keyring, filepath.Join(r.service.Dir, "credentials"))
+
+	r.profile = r.profile.ForChatDevice()
+	r.device = true
+
+	return r, nil
+}
+
+func chatDeviceAccountHome() string {
+	if runtime.GOOS == "linux" {
+		// The pure-Go os/user.Current falls back to process HOME when
+		// /etc/passwd has no entry. Fail closed instead of switching locks.
+		passwd, err := os.Open("/etc/passwd")
+		if err != nil {
+			return ""
+		}
+		defer passwd.Close() //nolint:errcheck // Read-only system account file.
+
+		return chatDevicePasswdHome(passwd, strconv.Itoa(os.Getuid()))
+	}
+
+	account, err := user.Current()
+	if err != nil {
+		return ""
+	}
+
+	return account.HomeDir
+}
+
+func chatDevicePasswdHome(passwd io.Reader, uid string) string {
+	lines := bufio.NewScanner(passwd)
+	for lines.Scan() {
+		fields := strings.SplitN(lines.Text(), ":", 7)
+		if len(fields) == 7 && fields[2] == uid && filepath.IsAbs(fields[5]) {
+			return fields[5]
+		}
+	}
+
+	return ""
+}
+
+func (c *chatCommands) joinDevice(cmd *cobra.Command, name string) error {
+	r, err := c.deviceRun(cmd, true)
+	if err != nil {
+		return err
+	}
+
+	body, err := sonic.ConfigStd.Marshal(struct {
+		Name        string `json:"name"`
+		WorkspaceID string `json:"workspace_id"`
+	}{name, r.workspace})
+	if err != nil {
+		return err
+	}
+
+	intent := gateway.ChatDeviceBinding{Name: name, WorkspaceID: r.workspace}
+
+	var attempted bool
+
+	id, err := r.service.JoinChatDevice(cmd.Context(), r.profile, func(code gateway.DeviceCode) {
+		fmt.Fprintf(cmd.ErrOrStderr(),
+			"To join Chat (%s) as %q, select workspace %s in Accounts, open\n  %s\nand confirm the code %s. Waiting…\n",
+			r.profile.Name, name, r.workspace, code.URL, code.UserCode)
+	}, intent, func(ctx context.Context, token string, resume bool) (string, error) {
+		lookup := func() (string, error) { return r.lookupDeviceSeat(ctx, token, name, r.workspace) }
+
+		replaying := resume || attempted
+		if replaying {
+			id, err := lookup()
+			if exit.CodeOf(err) != exit.NotFound {
+				return id, err
+			}
+			// A matching-session 404 permits the exact same POST. It does
+			// not by itself prove the Accounts grant can be discarded.
+		}
+
+		var seat chatDeviceSeat
+
+		err := r.request(ctx, token, http.MethodPost, "/devices", body, http.StatusOK, &seat)
+		switch {
+		case err == nil && seat.matches(name, r.workspace):
+			return seat.ID, nil
+		case errors.Is(err, gateway.ErrChatDeviceUnauthorized):
+			return "", err
+		case errors.Is(err, gateway.ErrChatDeviceEnrollmentDenied) && !replaying:
+			return "", err
+		case errors.Is(err, gateway.ErrChatDeviceEnrollmentDenied):
+			// Replay denial is not evidence that an earlier POST did not commit.
+			err = exit.New(exit.Auth, "Chat denied replaying the pending device enrollment")
+		case err == nil:
+			err = exit.New(exit.Auth, "Chat returned a different device or workspace")
+		}
+
+		attempted = true
+
+		id, lookupErr := lookup()
+		if lookupErr != nil {
+			return "", errors.Join(err, lookupErr)
+		}
+
+		return id, nil
+	})
+	if err != nil {
+		return err
+	}
+
+	return printChatDevice(cmd, chatDeviceSeat{ID: id, Name: name, WorkspaceID: r.workspace})
+}
+
+func (c *chatCommands) deviceStatus(cmd *cobra.Command, _ []string) error {
+	r, err := c.deviceRun(cmd, true)
+	if err != nil {
+		return err
+	}
+
+	ctx := cmd.Context()
+
+	session, _, err := r.service.LoadSession(r.profile)
+	if err != nil {
+		return err
+	}
+
+	if session == nil {
+		return exit.New(exit.Auth, "no local Chat device enrollment; run `hep chat device join`")
+	}
+
+	if session.ChatDevice.WorkspaceID != r.workspace {
+		return exit.New(exit.Auth, "the local Chat device does not match --workspace")
+	}
+
+	if session.ChatDevice.Revoked {
+		return exit.New(exit.Auth, "the Chat device is revoked; finish `hep chat device disconnect`")
+	}
+
+	if session.ChatDevice.ID == "" {
+		return exit.New(exit.Auth, "Chat device join is pending; retry the original join")
+	}
+
+	var rejected string
+	for {
+		minted, err := r.service.Mint(ctx, r.profile, gateway.AudienceChatDevice, session.ID, rejected)
+		if err != nil {
+			return err
+		}
+
+		binding := minted.Session.ChatDevice
+		if binding.Revoked {
+			return exit.New(exit.Auth, "the Chat device is revoked; finish `hep chat device disconnect`")
+		}
+
+		var seat chatDeviceSeat
+
+		token := minted.Access.Token
+
+		err = r.request(ctx, token, http.MethodGet, "/devices/current", nil, http.StatusOK, &seat)
+		if rejected == "" && errors.Is(err, gateway.ErrChatDeviceUnauthorized) {
+			rejected = token
+			continue
+		}
+
+		if err != nil {
+			return err
+		}
+
+		if seat.WorkspaceID != r.workspace || seat.ID != binding.ID || seat.Name != binding.Name {
+			return exit.New(exit.Auth, "Chat returned a different device or workspace")
+		}
+
+		return printChatDevice(cmd, seat)
+	}
+}
+
+func (c *chatCommands) disconnectDevice(cmd *cobra.Command, _ []string) error {
+	r, err := c.deviceRun(cmd, cmd.Flags().Changed("workspace"))
+	if err != nil {
+		return err
+	}
+
+	ctx := cmd.Context()
+
+	disconnected, err := r.service.DisconnectChatDevice(ctx, r.profile, r.workspace,
+		func(token, name, workspace string) (string, error) {
+			return r.lookupDeviceSeat(ctx, token, name, workspace)
+		}, func(token, id string) error {
+			return r.revokeDeviceSeat(ctx, token, id)
+		}, func(id, workspace string) error {
+			person, err := c.newRun(cmd, false)
+			if err != nil {
+				return err
+			}
+
+			person.workspace = workspace
+			_, err = person.authorized(ctx, func(token string) error {
+				err := r.revokeDeviceSeat(ctx, token, id)
+				if errors.Is(err, gateway.ErrChatDeviceUnauthorized) {
+					return errChatUnauthorized
+				}
+
+				return err
+			})
+
+			return err
+		})
+	if err != nil {
+		return exit.With(
+			exit.CodeOf(err),
+			fmt.Errorf(
+				"disconnect incomplete; when Chat and Accounts are reachable, retry `hep chat device disconnect`: %w",
+				err,
+			),
+		)
+	}
+
+	if jsonOutput(cmd) {
+		return printJSON(cmd, struct {
+			Disconnected bool `json:"disconnected"`
+		}{disconnected})
+	}
+
+	if disconnected {
+		fmt.Fprintln(cmd.OutOrStdout(), "Revoked the Chat device and its Accounts sign-in.")
+	} else {
+		fmt.Fprintln(cmd.OutOrStdout(), "No local Chat device enrollment to disconnect.")
+	}
+
+	return nil
+}
+
+func (seat chatDeviceSeat) matches(name, workspace string) bool {
+	return seat.WorkspaceID == workspace && seat.Name == name && chatUUID.MatchString(seat.ID)
+}
+
+func (r *chatRun) lookupDeviceSeat(ctx context.Context, token, name, workspace string) (string, error) {
+	var seat chatDeviceSeat
+	if err := r.request(ctx, token, http.MethodGet, "/devices/current", nil, http.StatusOK, &seat); err != nil {
+		return "", err
+	}
+
+	if !seat.matches(name, workspace) {
+		return "", exit.New(exit.Auth, "Chat returned a different device or workspace")
+	}
+
+	return seat.ID, nil
+}
+
+func (r *chatRun) revokeDeviceSeat(ctx context.Context, token, id string) error {
+	if !chatUUID.MatchString(id) {
+		return exit.New(exit.Auth, "the local Chat device ID is invalid; revoke it in Chat and Accounts")
+	}
+
+	return r.request(ctx, token, http.MethodDelete, "/devices/"+id, nil, http.StatusNoContent, nil)
+}
+
+func printChatDevice(cmd *cobra.Command, seat chatDeviceSeat) error {
+	if jsonOutput(cmd) {
+		return printJSON(cmd, seat)
+	}
+
+	fmt.Fprintf(
+		cmd.OutOrStdout(),
+		"Chat device %s (%s) is joined to workspace %s.\n",
+		seat.Name,
+		seat.ID,
+		seat.WorkspaceID,
+	)
+
+	return nil
+}
+
+func chatDeviceHTTPError(method string, status int) error {
+	switch status {
+	case http.StatusUnauthorized:
+		return gateway.ErrChatDeviceUnauthorized
+	case http.StatusForbidden:
+		if method == http.MethodPost {
+			return gateway.ErrChatDeviceEnrollmentDenied
+		}
+
+		return gateway.ErrChatDeviceForbidden
+	case http.StatusNotFound:
+		return exit.New(exit.NotFound, "the Chat device is missing or revoked")
+	case http.StatusBadRequest:
+		return exit.New(exit.Usage, "Chat rejected the device label or workspace")
+	case http.StatusConflict:
+		return exit.New(exit.Conflict, "Chat could not apply this device enrollment")
+	default:
+		return exit.With(exit.Failure, fmt.Errorf("chat device request returned HTTP %d", status))
+	}
+}

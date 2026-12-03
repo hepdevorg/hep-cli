@@ -326,8 +326,10 @@ func (s *Service) deviceSignIn(
 		form.Set("resource", profile.product.audiences[0].Resource)
 	}
 
-	if name := s.deviceName(); name != "" {
-		form.Set("hep_device_name", name)
+	if profile.product != &chatSeatDevice {
+		if name := s.deviceName(); name != "" {
+			form.Set("hep_device_name", name)
+		}
 	}
 
 	body, status, err := s.postForm(ctx, found.DeviceAuthorization, form)
