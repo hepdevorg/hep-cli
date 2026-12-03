@@ -603,8 +603,10 @@ func (s *Service) keepLocked(
 		}
 
 		// An interrupt stops before the next exchange, never inside one.
-		if ctx.Err() != nil {
-			break
+		select {
+		case <-ctx.Done():
+			return signedIn, nil
+		default:
 		}
 
 		release := exit.Hold()
