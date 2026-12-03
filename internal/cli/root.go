@@ -189,7 +189,11 @@ func Execute(ctx context.Context, env *Env, args []string) int {
 
 	if ctx.Err() != nil {
 		if err == nil || errors.Is(err, context.Canceled) {
-			err = exit.New(exit.Interrupted, "interrupted")
+			if retry, ok := errors.AsType[*chatPostRetry](err); ok {
+				err = exit.New(exit.Interrupted, "interrupted"+retry.retrySuffix())
+			} else {
+				err = exit.New(exit.Interrupted, "interrupted")
+			}
 		} else {
 			err = exit.With(exit.Interrupted, fmt.Errorf("interrupted: %w", err))
 		}

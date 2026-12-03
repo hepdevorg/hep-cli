@@ -238,12 +238,12 @@ func (s *Service) discover(ctx context.Context, profile Profile) (endpoints, err
 func (s *Service) issuerDo(request *http.Request) ([]byte, int, error) {
 	response, err := s.HTTP.Do(request)
 	if err != nil {
-		return nil, 0, errors.Join(errNoAnswer, err)
+		return nil, 0, noIssuerAnswer(err)
 	}
 
 	body, readErr := io.ReadAll(io.LimitReader(response.Body, maxIssuerBody))
 	if err = errors.Join(readErr, response.Body.Close()); err != nil {
-		return nil, 0, errors.Join(errNoAnswer, err)
+		return nil, 0, noIssuerAnswer(err)
 	}
 
 	return body, response.StatusCode, nil
@@ -252,6 +252,27 @@ func (s *Service) issuerDo(request *http.Request) ([]byte, int, error) {
 // errNoAnswer marks a request whose answer hep did not read: the issuer may
 // have acted on it (rotated a refresh token) all the same.
 var errNoAnswer = errors.New("no answer from the issuer")
+
+// issuerTransportError preserves cancellation and deadline checks without
+// retaining transport text, which can include a URL or a malformed Location.
+type issuerTransportError struct {
+	canceled bool
+	deadline bool
+}
+
+func (issuerTransportError) Error() string { return errNoAnswer.Error() }
+
+func (e issuerTransportError) Is(target error) bool {
+	return target == errNoAnswer || (e.canceled && target == context.Canceled) ||
+		(e.deadline && target == context.DeadlineExceeded)
+}
+
+func noIssuerAnswer(err error) error {
+	return issuerTransportError{
+		canceled: errors.Is(err, context.Canceled),
+		deadline: errors.Is(err, context.DeadlineExceeded),
+	}
+}
 
 // postForm posts an OAuth form to endpoint.
 func (s *Service) postForm(ctx context.Context, endpoint string, form url.Values) ([]byte, int, error) {

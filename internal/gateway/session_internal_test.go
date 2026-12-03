@@ -3,6 +3,8 @@ package gateway
 import (
 	"context"
 	"errors"
+	"io"
+	"net"
 	"net/http"
 	"net/http/httptest"
 	"os"
@@ -125,6 +127,190 @@ func TestApprovalsStrictIssuer(t *testing.T) {
 	if exit.CodeOf(err) != exit.Auth || strings.Contains(err.Error(), echoed) {
 		t.Fatal("the issuer error did not keep auth classification and redact the response")
 	}
+}
+
+func TestIssuerTransportErrorDoesNotEchoLocation(t *testing.T) {
+	t.Parallel()
+
+	const echoed = "fixture-refresh-secret"
+
+	issuer := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, _ *http.Request) {
+		w.Header().Set("Location", "/"+echoed+"/%zz")
+		w.WriteHeader(http.StatusTemporaryRedirect)
+	}))
+	t.Cleanup(issuer.Close)
+
+	client := issuer.Client()
+	client.CheckRedirect = func(*http.Request, []*http.Request) error { return http.ErrUseLastResponse }
+	service := &Service{HTTP: client}
+
+	_, _, err := service.postForm(t.Context(), issuer.URL, nil)
+	if !errors.Is(err, errNoAnswer) {
+		t.Fatal("malformed issuer redirect did not retain the retry classification")
+	}
+
+	if strings.Contains(err.Error(), echoed) || strings.Contains(err.Error(), issuer.URL) {
+		t.Fatal("the issuer transport error disclosed a URL or the malformed Location")
+	}
+
+	ctx, cancel := context.WithCancel(t.Context())
+	cancel()
+
+	if _, _, err = service.postForm(ctx, issuer.URL, nil); !errors.Is(err, errNoAnswer) ||
+		!errors.Is(err, context.Canceled) || exit.CodeOf(err) != exit.Interrupted {
+		t.Fatalf("canceled issuer request lost its classification: %v", err)
+	}
+
+	ctx, cancel = context.WithTimeout(t.Context(), 0)
+	defer cancel()
+
+	if _, _, err = service.postForm(ctx, issuer.URL, nil); !errors.Is(err, errNoAnswer) ||
+		!errors.Is(err, context.DeadlineExceeded) {
+		t.Fatalf("expired issuer request lost its classification: %v", err)
+	}
+}
+
+func TestRejectedChatSignInKeepsFailedRevocation(t *testing.T) {
+	t.Parallel()
+
+	priorToken, err := newSignInID()
+	if err != nil {
+		t.Fatal(err)
+	}
+
+	issuer, rejectedRevokes := rejectedChatIssuer(t, priorToken)
+	service, _, profile := markedService(t)
+	profile = profile.ForChat()
+	profile.Issuer = issuer.URL
+	service.HTTP = issuer.Client()
+	service.Sleep = func(ctx context.Context, _ time.Duration) error { return ctx.Err() }
+
+	previous := &Session{
+		Version: sessionVersion, ID: "prior", Issuer: profile.Issuer,
+		ClientID: profile.deviceClient(), RefreshToken: priorToken,
+	}
+	if _, err := service.saveSession(profile, previous, false); err != nil {
+		t.Fatal(err)
+	}
+
+	rejected := exit.New(exit.Auth, "the approved workspace does not match")
+
+	ctx, cancel := context.WithCancel(t.Context())
+	defer cancel()
+
+	signedIn, err := service.SignInVerified(
+		ctx,
+		profile,
+		func(DeviceCode) {},
+		func(_ context.Context, token string) error {
+			if token != "fixture-rejected-access" {
+				t.Fatal("verification did not receive the freshly redeemed access token")
+			}
+
+			cancel()
+
+			return rejected
+		},
+	)
+	if signedIn != nil || !errors.Is(err, rejected) || exit.CodeOf(err) != exit.Auth {
+		t.Fatalf("workspace rejection was not returned: %v", err)
+	}
+
+	if rejectedRevokes.Load() != 1 {
+		t.Fatal("the rejected grant was not immediately submitted for revocation")
+	}
+
+	saved, _, err := service.LoadSession(profile)
+	if err != nil || saved == nil || saved.ID != previous.ID || saved.RefreshToken != previous.RefreshToken {
+		t.Fatalf("workspace rejection did not preserve the prior sign-in: %v", err)
+	}
+
+	if _, location, err := service.Store.Load(profile.RevokeName()); err != nil || location != credentials.InKeyring {
+		t.Fatalf("failed revocation was not retained in the OS credential store: %v", err)
+	}
+
+	disconnector := &Service{HTTP: service.HTTP, Store: service.Store, Dir: service.Dir}
+	if signedOut, err := disconnector.SignOut(t.Context(), profile); !signedOut || err != nil {
+		t.Fatalf("disconnect did not complete after revocation recovered: %v", err)
+	}
+
+	if rejectedRevokes.Load() != 2 {
+		t.Fatal("disconnect did not retry revoking the rejected grant")
+	}
+
+	if _, _, err := service.Store.Load(profile.RevokeName()); !errors.Is(err, credentials.ErrNotFound) {
+		t.Fatalf("confirmed revocation did not clear pending state: %v", err)
+	}
+}
+
+func rejectedChatIssuer(t *testing.T, priorToken string) (*httptest.Server, *atomic.Int32) {
+	t.Helper()
+
+	var rejectedRevokes atomic.Int32
+
+	issuer := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
+		addr, ok := r.Context().Value(http.LocalAddrContextKey).(net.Addr)
+		if !ok {
+			t.Error("OAuth fixture request has no listener address")
+			w.WriteHeader(http.StatusInternalServerError)
+
+			return
+		}
+
+		origin := "http://" + addr.String()
+
+		var body string
+
+		switch r.URL.Path {
+		case "/.well-known/openid-configuration":
+			body = `{"issuer":"` + origin + `","token_endpoint":"` + origin +
+				`/oauth/token","device_authorization_endpoint":"` + origin +
+				`/oauth/device","revocation_endpoint":"` + origin + `/oauth/revoke"}`
+		case "/oauth/device":
+			body = `{"device_code":"fixture-device","user_code":"CHAT-1","verification_uri":"` + origin +
+				`/approve","expires_in":600}`
+		case "/oauth/token":
+			body = `{"access_token":"fixture-rejected-access","refresh_token":"fixture-rejected-refresh",` +
+				`"expires_in":300,"token_type":"Bearer"}`
+		case "/oauth/revoke":
+			if err := r.ParseForm(); err != nil || r.PostForm.Get("client_id") != "hepy-cli" {
+				t.Error("revocation did not use the Chat device client")
+				w.WriteHeader(http.StatusBadRequest)
+
+				return
+			}
+
+			switch r.PostForm.Get("token") {
+			case priorToken:
+				w.WriteHeader(http.StatusOK)
+			case "fixture-rejected-refresh":
+				if rejectedRevokes.Add(1) == 1 {
+					w.WriteHeader(http.StatusServiceUnavailable)
+				} else {
+					w.WriteHeader(http.StatusOK)
+				}
+			default:
+				t.Error("revocation did not use a Chat refresh token")
+				w.WriteHeader(http.StatusBadRequest)
+			}
+
+			return
+		default:
+			w.WriteHeader(http.StatusNotFound)
+
+			return
+		}
+
+		w.Header().Set("Content-Type", "application/json")
+
+		//nolint:gosec // G705: only the local listener address is interpolated into the JSON fixture.
+		if _, err := io.WriteString(w, body); err != nil {
+			t.Error(err)
+		}
+	}))
+	t.Cleanup(issuer.Close)
+
+	return issuer, &rejectedRevokes
 }
 
 // TestMintCancelledRefreshesNothing: Mint called with a context already

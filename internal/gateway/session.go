@@ -309,7 +309,7 @@ func (s *Service) SignIn(
 }
 
 // SignInVerified checks the freshly redeemed access token before replacing a
-// stored sign-in. A rejected sign-in is revoked rather than saved.
+// stored sign-in. A rejected sign-in is revoked or kept only for revocation.
 func (s *Service) SignInVerified(
 	ctx context.Context, profile Profile, show func(DeviceCode), verify func(context.Context, string) error,
 ) (*SignedIn, error) {
@@ -317,7 +317,11 @@ func (s *Service) SignInVerified(
 }
 
 func (s *Service) signIn(
-	ctx context.Context, profile Profile, allowFile bool, show func(DeviceCode), verify func(context.Context, string) error,
+	ctx context.Context,
+	profile Profile,
+	allowFile bool,
+	show func(DeviceCode),
+	verify func(context.Context, string) error,
 ) (*SignedIn, error) {
 	// Refuse before the person approves anything that could not be stored,
 	// or that would replace a sign-in hep cannot read to sign it out.
@@ -325,14 +329,14 @@ func (s *Service) signIn(
 		return nil, credentials.ErrNoSecureStorage
 	}
 
-	// A sign-in to replace is recorded among those to revoke, so that list
-	// must be readable too.
+	// A replaced or rejected sign-in may need to join the list of pending
+	// revocations, so that list must be readable too.
 	previous, err := s.previousSignIn(profile, allowFile)
 	if err != nil {
 		return nil, err
 	}
 
-	if previous != nil && previous.Issuer == profile.Issuer {
+	if verify != nil || (previous != nil && previous.Issuer == profile.Issuer) {
 		if _, _, err = s.loadRevokes(profile); err != nil {
 			return nil, err
 		}
@@ -366,10 +370,7 @@ func (s *Service) signIn(
 	access := session.setTokens(redeemed.tokens, redeemed.audience, now)
 	if verify != nil {
 		if err = verify(ctx, access.Token); err != nil {
-			ctx, cancel := context.WithTimeout(context.WithoutCancel(ctx), tokenTimeout)
-			defer cancel()
-
-			return nil, errors.Join(err, s.revoke(ctx, profile, profile.deviceClient(), session.RefreshToken))
+			return nil, errors.Join(err, s.revokeRejected(ctx, profile, session))
 		}
 	}
 
@@ -383,6 +384,35 @@ func (s *Service) signIn(
 	}
 
 	return signedIn, nil
+}
+
+// revokeRejected signs out a newly redeemed grant without touching the
+// active sign-in. If the issuer cannot confirm, record only the revocation
+// under the same lock used by sign-in, refresh and sign-out.
+func (s *Service) revokeRejected(ctx context.Context, profile Profile, rejected *Session) error {
+	release := exit.Hold()
+	defer release()
+
+	ctx, cancel := context.WithTimeout(context.WithoutCancel(ctx), tokenTimeout)
+	revokeErr := s.revoke(ctx, profile, rejected.ClientID, rejected.RefreshToken)
+
+	cancel()
+
+	if revokeErr == nil {
+		return nil
+	}
+
+	unlock, err := s.lockSession(profile)
+	if err != nil {
+		return errors.Join(revokeErr, err)
+	}
+	defer unlock()
+
+	if err = s.keepForRevoke(profile, rejected, false); err != nil {
+		return errors.Join(revokeErr, fmt.Errorf("keep the rejected sign-in for revocation: %w", err))
+	}
+
+	return fmt.Errorf("hep kept the rejected sign-in for a later revocation attempt: %w", revokeErr)
 }
 
 // previousSignIn is the stored sign-in a new one replaces. An unreadable one
@@ -701,7 +731,7 @@ func (s *Service) refreshOnce(
 	return &access, false, nil
 }
 
-// deleteSignIn deletes the stored sign-in and its cached tokens; the replaced
+// deleteSignIn deletes the stored sign-in and its cached tokens; the
 // sign-ins still to revoke stay. Once the OS credential store confirmed it
 // holds no sign-in, its marker goes.
 func (s *Service) deleteSignIn(profile Profile) error {
@@ -714,9 +744,8 @@ func (s *Service) deleteSignIn(profile Profile) error {
 // SignOut revokes hep's sign-in at the issuer and deletes it, under the
 // session lock so no refresh in flight writes it back; signedIn is false
 // when there was none. When the issuer cannot be reached the sign-in stays,
-// so a later logout can still revoke it. The sign-ins it replaced that are
-// still to revoke go next; those the issuer does not confirm stay recorded
-// (ErrPendingRevoke).
+// so a later logout can still revoke it. Pending revocations go next; those
+// the issuer does not confirm stay recorded (ErrPendingRevoke).
 func (s *Service) SignOut(ctx context.Context, profile Profile) (signedIn bool, err error) {
 	unlock, err := s.lockSession(profile)
 	if err != nil {
@@ -760,8 +789,8 @@ func (s *Service) SignOut(ctx context.Context, profile Profile) (signedIn bool, 
 	return session != nil, nil
 }
 
-// ErrPendingRevoke is a sign-out that left earlier, replaced sign-ins the
-// issuer did not confirm revoking; hep keeps them to try again.
+// ErrPendingRevoke is a sign-out that left pending revocations the issuer
+// did not confirm; hep keeps them to try again.
 var ErrPendingRevoke = exit.New(exit.Failure, "the issuer did not confirm signing out earlier hep sign-ins; hep "+
 	"keeps them and tries again at the next `hep login` or `hep logout`")
 
