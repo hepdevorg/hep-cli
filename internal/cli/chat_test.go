@@ -463,6 +463,7 @@ func TestChatThreadReadPreservesCursorsAndActorLabels(t *testing.T) {
 	}
 
 	got = f.runContext(t.Context(), exit.OK, "", append(args, "--limit", "2")...)
+
 	want := chatThreadID + "\talice\t2026-12-03T00:00:00Z\n> Root\n" +
 		chatPostID + "\tDesk\\x1b[31m (local agent; shared by owner\\tname)\t2026-12-03T00:01:00Z\n" +
 		"> Update\n> Next cursor: fake\\r\n" +
@@ -532,6 +533,7 @@ func TestChatThreadReplyCanBeRetriedWithGeneratedID(t *testing.T) {
 	}
 
 	args := []string{"thread", "reply", chatChannelID, chatThreadID, "--stdin"}
+
 	got := f.selected(exit.Failure, text, args...)
 	if attempts != 1 || len(sentID) != 36 || !strings.Contains(got, "--request-id "+sentID) {
 		t.Fatalf("could not recover the original request ID: %s", got)
@@ -576,18 +578,21 @@ func TestChatThreadOpenReauthorizesExactDestination(t *testing.T) {
 	const address = "https://app.chat.qa.hep.dev/channels/" + chatChannelID + "?thread=" + chatThreadID
 
 	args := []string{"thread", "open", chatChannelID, strings.ToUpper(chatThreadID)}
+
 	got := f.selected(exit.NotFound, "", args...)
 	if f.opened != "" || strings.Contains(got, address) {
 		t.Fatalf("open disclosed an unavailable thread: %s (opened %q)", got, f.opened)
 	}
 
 	status = http.StatusOK
+
 	got = f.selected(exit.Failure, "", args...)
 	if f.opened != "" || strings.Contains(got, address) {
 		t.Fatalf("open accepted another thread root: %s (opened %q)", got, f.opened)
 	}
 
 	root = chatThreadID
+
 	got = f.selected(exit.OK, "", args...)
 	if f.opened != address || !strings.Contains(got, `"url":"`+address+`"`) {
 		t.Fatalf("open did not use the canonical console URL: %s (opened %q)", got, f.opened)

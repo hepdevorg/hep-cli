@@ -487,6 +487,7 @@ func (r *chatRun) readThread(ctx context.Context, channel, root, query string) (
 	var thread chatThreadPage
 
 	path := chatThreadPath(channel, root) + "?" + query
+
 	_, err := r.authorized(ctx, func(token string) error {
 		return r.request(ctx, token, http.MethodGet, path, nil, http.StatusOK, &thread)
 	})
@@ -546,6 +547,7 @@ func (c *chatCommands) post(reply bool) *cobra.Command {
 	use, short, kind, success := "post CHANNEL [TEXT]", "Post plain text to a repository channel", "post", "Posted"
 	targetArgs := 1
 	validate := validateChatChannel
+
 	if reply {
 		use, short, kind, success = "reply CHANNEL THREAD [TEXT]", "Reply to a thread with plain text", "reply", "Posted reply"
 		targetArgs, validate = 2, validateChatThread
