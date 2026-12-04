@@ -76,6 +76,15 @@ func TestChatDeviceSeatLifecycle(t *testing.T) {
 				}
 
 				return approvalsAuthReply(http.StatusOK, seat), nil
+			case "GET /v1/devices/channels":
+				if revoked {
+					return approvalsAuthReply(http.StatusNotFound, `{}`), nil
+				}
+				if r.URL.Query().Get("limit") != "1" || r.URL.Query().Get("cursor") != "first-page" {
+					t.Errorf("device inventory lost pagination: %s", r.URL.RawQuery)
+				}
+				return approvalsAuthReply(http.StatusOK,
+					`{"items":[{"id":"`+seatID+`","repository":{"full_name":"example/private-repo"}}],"next_cursor":"more-eligible"}`), nil
 			case "DELETE /v1/devices/" + seatID:
 				if personDelete {
 					events = append(events, "person recovery")
@@ -175,6 +184,8 @@ func TestChatDeviceSeatLifecycle(t *testing.T) {
 	f.run(exit.Usage, "", join...)
 	f.selected(exit.Usage, "", "device", "join", "--name", "/private/session.jsonl")
 	f.selected(exit.Auth, "", "device", "status")
+	f.selected(exit.Auth, "", "device", "channels")
+	f.selected(exit.Usage, "", "device", "channels", "--limit", "0")
 
 	if len(events) != 0 {
 		t.Fatal("unenrolled or invalid command contacted device services")
@@ -222,8 +233,13 @@ func TestChatDeviceSeatLifecycle(t *testing.T) {
 	}
 
 	f.selected(exit.OK, "", "device", "status")
+	inventory := f.selected(exit.OK, "", "device", "channels", "--limit", "1", "--cursor", "first-page", "--json")
+	if !strings.Contains(inventory, "example/private-repo") || !strings.Contains(inventory, "more-eligible") {
+		t.Fatal("device channel inventory lost visible repository or continuation cursor")
+	}
 
 	revoked = true // A Workspace admin can revoke the seat before this terminal disconnects.
+	f.selected(exit.NotFound, "", "device", "channels", "--limit", "1", "--cursor", "first-page")
 
 	f.selected(exit.NotFound, "", "device", "status")
 

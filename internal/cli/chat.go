@@ -340,6 +340,10 @@ func chatReadPage[T any](cmd *cobra.Command, r *chatRun, path string, printItem 
 	if err != nil {
 		return err
 	}
+	return printChatPage(cmd, page, printItem)
+}
+
+func printChatPage[T any](cmd *cobra.Command, page chatPage[T], printItem func(T)) error {
 
 	if page.Items == nil {
 		return exit.New(exit.Failure, "Chat returned no items array")

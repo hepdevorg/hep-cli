@@ -7,6 +7,7 @@ import (
 	"fmt"
 	"io"
 	"net/http"
+	"net/url"
 	"os"
 	"os/user"
 	"path/filepath"
@@ -54,7 +55,7 @@ func (c *chatCommands) device() *cobra.Command {
 		},
 	}
 	join.Flags().StringVar(&name, "name", "", "Device label (do not include secrets or paths)")
-	group.AddCommand(join, &cobra.Command{
+	group.AddCommand(join, c.deviceChannels(), &cobra.Command{
 		Use: "status", Short: "Check whether this Chat device is admitted to the selected workspace",
 		Args: noArgs, RunE: c.deviceStatus,
 	}, &cobra.Command{
@@ -194,7 +195,52 @@ func (c *chatCommands) joinDevice(cmd *cobra.Command, name string) error {
 	return printChatDevice(cmd, chatDeviceSeat{ID: id, Name: name, WorkspaceID: r.workspace})
 }
 
+func (c *chatCommands) deviceChannels() *cobra.Command {
+	var cursor string
+	var limit int
+	cmd := &cobra.Command{Use: "channels", Short: "List repository channels visible to this enrolled Chat device", Args: noArgs}
+	cmd.Flags().StringVar(&cursor, "cursor", "", "Continue from the previous page's next_cursor")
+	cmd.Flags().IntVar(&limit, "limit", 20, "Page size (1–50)")
+	cmd.RunE = func(cmd *cobra.Command, _ []string) error {
+		if limit < 1 || limit > 50 || len(cursor) > 128 || cmd.Flags().Changed("cursor") && cursor == "" {
+			return exit.New(exit.Usage, "use a --limit from 1 to 50 and a nonempty --cursor of at most 128 bytes")
+		}
+		query := url.Values{"limit": {strconv.Itoa(limit)}}
+		if cursor != "" {
+			query.Set("cursor", cursor)
+		}
+		var page chatPage[chatChannel]
+		err := c.withDevice(cmd, func(r *chatRun, token string, _ chatDeviceSeat) error {
+			return r.request(cmd.Context(), token, http.MethodGet, "/devices/channels?"+query.Encode(), nil, http.StatusOK, &page)
+		})
+		if err != nil {
+			return err
+		}
+		return printChatPage(cmd, page, func(channel chatChannel) {
+			fmt.Fprintf(cmd.OutOrStdout(), "%s\t%s\n", terminalText(channel.ID), terminalText(channel.Repository.FullName))
+		})
+	}
+	return cmd
+}
+
 func (c *chatCommands) deviceStatus(cmd *cobra.Command, _ []string) error {
+	var seat chatDeviceSeat
+	err := c.withDevice(cmd, func(r *chatRun, token string, expected chatDeviceSeat) error {
+		if err := r.request(cmd.Context(), token, http.MethodGet, "/devices/current", nil, http.StatusOK, &seat); err != nil {
+			return err
+		}
+		if seat != expected {
+			return exit.New(exit.Auth, "Chat returned a different device or workspace")
+		}
+		return nil
+	})
+	if err != nil {
+		return err
+	}
+	return printChatDevice(cmd, seat)
+}
+
+func (c *chatCommands) withDevice(cmd *cobra.Command, run func(*chatRun, string, chatDeviceSeat) error) error {
 	r, err := c.deviceRun(cmd, true)
 	if err != nil {
 		return err
@@ -235,25 +281,15 @@ func (c *chatCommands) deviceStatus(cmd *cobra.Command, _ []string) error {
 			return exit.New(exit.Auth, "the Chat device is revoked; finish `hep chat device disconnect`")
 		}
 
-		var seat chatDeviceSeat
-
 		token := minted.Access.Token
 
-		err = r.request(ctx, token, http.MethodGet, "/devices/current", nil, http.StatusOK, &seat)
+		err = run(r, token, chatDeviceSeat{ID: binding.ID, Name: binding.Name, WorkspaceID: r.workspace})
 		if rejected == "" && errors.Is(err, gateway.ErrChatDeviceUnauthorized) {
 			rejected = token
 			continue
 		}
 
-		if err != nil {
-			return err
-		}
-
-		if seat.WorkspaceID != r.workspace || seat.ID != binding.ID || seat.Name != binding.Name {
-			return exit.New(exit.Auth, "Chat returned a different device or workspace")
-		}
-
-		return printChatDevice(cmd, seat)
+		return err
 	}
 }
 
