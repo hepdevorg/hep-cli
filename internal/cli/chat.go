@@ -116,7 +116,17 @@ func chatCommand(env *Env) *cobra.Command {
 		RunE: func(cmd *cobra.Command, _ []string) error { return cmd.Help() },
 	}
 	channels.AddCommand(c.page(false))
-	group.AddCommand(c.login(), c.status(), c.disconnect(), channels, c.page(true), c.post(false), c.open(), c.thread(), c.device())
+	group.AddCommand(
+		c.login(),
+		c.status(),
+		c.disconnect(),
+		channels,
+		c.page(true),
+		c.post(false),
+		c.open(),
+		c.thread(),
+		c.device(),
+	)
 
 	return group
 }
