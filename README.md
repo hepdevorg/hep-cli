@@ -34,6 +34,19 @@ This is not the CLI of the archived `hepdevorg/hep` proof of concept.
 Every command accepts `--json` for one machine-readable JSON document on stdout; help stays
 text.
 
+### QA Chat device and local omp attachment
+
+Enroll the device with `hep chat --env qa --workspace WORKSPACE device join --name NAME`.
+Use `hep chat --env qa --workspace WORKSPACE device channels --json` to list its
+authorized repository channels.
+
+To load the Chat extension explicitly from this checkout, start omp with
+`omp -e "$PWD/harness/omp-chat.ts"`. In the local omp session, enter
+`/attach-hep-chat WORKSPACE CHANNEL THREAD` and confirm the three IDs. Use
+`/detach-hep-chat` in that same session before switching threads. The extension
+uses `hep` from `PATH` and sends only opaque identifiers. It does not send
+conversation history, launch work, or read responses into model context.
+
 ### hep login
 
 ```sh
