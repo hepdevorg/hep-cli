@@ -381,11 +381,15 @@ func chatTerminalBody(body string) string {
 type chatPostRetry struct {
 	err       error
 	requestID string
+	progress  bool
 }
 
 func (e *chatPostRetry) Error() string { return e.err.Error() + e.retrySuffix() }
 
 func (e *chatPostRetry) retrySuffix() string {
+	if e.progress {
+		return " (retry the same stdin note and attachment with --request-id " + e.requestID + ")"
+	}
 	return " (retry the same message with --request-id " + e.requestID + ")"
 }
 
@@ -658,6 +662,9 @@ func (r *chatRun) request(ctx context.Context, token, method, path string, body 
 	limit := chatMaxResponse
 	if r.device {
 		limit = 4 << 10
+		if strings.HasSuffix(path, "/progress") {
+			limit = 8 << 10 // Up to 1000 Unicode code points, plus receipt fields.
+		}
 	}
 
 	data, err := io.ReadAll(io.LimitReader(res.Body, int64(limit)+1))
