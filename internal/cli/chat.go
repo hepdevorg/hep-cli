@@ -390,6 +390,7 @@ func (e *chatPostRetry) retrySuffix() string {
 	if e.progress {
 		return " (retry the same stdin note and attachment with --request-id " + e.requestID + ")"
 	}
+
 	return " (retry the same message with --request-id " + e.requestID + ")"
 }
 
@@ -660,6 +661,7 @@ func (r *chatRun) request(ctx context.Context, token, method, path string, body 
 	}
 
 	limit := chatMaxResponse
+
 	if r.device {
 		route, _, _ := strings.Cut(path, "?")
 		switch {

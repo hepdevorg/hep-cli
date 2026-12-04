@@ -185,6 +185,7 @@ func (c *chatCommands) joinDevice(cmd *cobra.Command, name string, codeJSON bool
 
 			return
 		}
+
 		fmt.Fprintf(cmd.ErrOrStderr(),
 			"To join Chat (%s) as %q, select workspace %s in Accounts, open\n  %s\nand confirm the code %s. Waiting…\n",
 			r.profile.Name, name, r.workspace, code.URL, code.UserCode)
