@@ -10,7 +10,7 @@ interface Attachment {
   channel: string;
   thread: string;
   id: string;
-  confirmed: boolean;
+  state: "pending" | "active" | "detaching";
 }
 
 interface Progress {
@@ -18,12 +18,29 @@ interface Progress {
   body: string;
 }
 
-function sendProgress(args: string[], body: string): Promise<boolean> {
-  const { promise, resolve } = Promise.withResolvers<boolean>();
-  const child = spawn("hep", args, { stdio: ["pipe", "ignore", "ignore"], timeout: 15_000 });
-  child.once("error", () => resolve(false));
-  child.once("close", code => resolve(code === 0));
-  child.stdin.once("error", () => resolve(false));
+// Keep transport failures distinct from CLI rejections (internal/exit/exit.go).
+const rejected = (code: number) => code >= 2 && code <= 6;
+const qaDevice = (workspace: string) => ["chat", "--env", "qa", "--workspace", workspace, "device"];
+
+function sendProgress(args: string[], body: string): Promise<number> {
+  const { promise, resolve } = Promise.withResolvers<number>();
+  const child = spawn("hep", args, { stdio: ["pipe", "pipe", "ignore"], timeout: 15_000 });
+  let output = "", oversized = false;
+  child.stdout.setEncoding("utf8").on("data", (chunk: string) => {
+    if (oversized) return;
+    if (output.length + chunk.length > 16_384) { oversized = true; return; }
+    output += chunk;
+  });
+  child.once("error", () => resolve(-1));
+  child.once("close", code => {
+    if (code !== 0) { resolve(code ?? -1); return; }
+    if (oversized) { resolve(-1); return; }
+    try {
+      const receipt = JSON.parse(output);
+      resolve(receipt?.request_id === args.at(-1) && receipt.body === body && typeof receipt.id === "string" && uuid.test(receipt.id) ? 0 : -1);
+    } catch { resolve(-1); }
+  });
+  child.stdin.once("error", () => resolve(-1));
   child.stdin.end(body, "utf8");
   return promise;
 }
@@ -68,10 +85,41 @@ export default function registerChat(
     return id || undefined;
   }
 
-  async function change(action: "attach" | "detach", entry: Attachment): Promise<boolean> {
-    const result = await pi.exec("hep", ["chat", "--env", "qa", "--workspace", entry.workspace,
-      "device", action, entry.channel, entry.thread, "--attachment", entry.id], { timeout: 15_000 });
-    return result.code === 0;
+  async function deviceJSON(workspace: string, ...args: string[]) {
+    const result = await pi.exec("hep", [...qaDevice(workspace), ...args, "--json"], { timeout: 15_000 });
+    if (result.code !== 0) throw new Error("Chat device is unavailable");
+    return JSON.parse(result.stdout);
+  }
+
+  async function audience(workspace: string, channel: string): Promise<string> {
+    const seat = await deviceJSON(workspace, "status");
+    if (seat?.workspace_id !== workspace || typeof seat.name !== "string" ||
+      !/^[A-Za-z0-9 _-]{1,64}$/.test(seat.name)) throw new Error("Invalid Chat enrollment");
+    const cursors = new Set<string>();
+    let cursor: string | undefined;
+    do {
+      const page = await deviceJSON(workspace, "channels", "--limit", "50", ...(cursor ? ["--cursor", cursor] : []));
+      const repo = page?.items?.find((item: { id: string }) => item.id === channel)?.repository?.full_name;
+      if (typeof repo === "string" && /^[\w.-]+\/[\w.-]+$/.test(repo)) {
+        return `QA workspace ${workspace}\nRepository ${repo}\nDevice ${seat.name}\nChannel ${channel}`;
+      }
+      const next = page?.next_cursor;
+      if (typeof next !== "string" || !next || cursors.has(next)) break;
+      cursors.add(next);
+      cursor = next;
+    } while (cursor);
+    throw new Error("Repository is not visible to this device");
+  }
+
+  async function change(action: "attach" | "detach", entry: Attachment): Promise<number> {
+    const result = await pi.exec("hep", [...qaDevice(entry.workspace), action, entry.channel, entry.thread,
+      "--json", "--attachment", entry.id], { timeout: 15_000 });
+    if (result.code !== 0) return result.code;
+    try {
+      const receipt = JSON.parse(result.stdout);
+      return receipt?.workspace_id === entry.workspace && receipt.channel_id === entry.channel
+        && receipt.thread_id === entry.thread && receipt.attachment_id === entry.id ? 0 : -1;
+    } catch { return -1; }
   }
 
   pi.registerCommand("join-hep-chat", {
@@ -114,19 +162,29 @@ export default function registerChat(
         ctx.ui.notify("Detach this session before choosing a different thread.", "warning");
         return;
       }
-      if (previous?.confirmed) {
+      if (previous?.state === "detaching") {
+        ctx.ui.notify("Finish detaching before attaching again.", "warning");
+        return;
+      }
+      if (previous?.state === "active") {
         ctx.ui.notify("This session is already attached to that thread.");
         return;
       }
       busy.add(owner);
       try {
-        if (!await ctx.ui.confirm("Attach this local session?", `QA workspace ${workspace}\nChannel ${channel}\nThread ${thread}\nThis shares only an attachment ID, not the transcript.`)) return;
+        const destination = await audience(workspace, channel);
         if (ctx.sessionManager.getSessionId() !== owner) return;
-        const entry = previous ?? { workspace, channel, thread, id: crypto.randomUUID(), confirmed: false };
+        if (!await ctx.ui.confirm("Attach this local session?", `${destination}\nThread ${thread}\nOnly an attachment ID is shared, not the transcript.`)) return;
+        if (ctx.sessionManager.getSessionId() !== owner) return;
+        const entry = previous ?? { workspace, channel, thread, id: crypto.randomUUID(), state: "pending" };
         local.set(owner, entry);
-        entry.confirmed = await change("attach", entry);
+        const code = await change("attach", entry);
+        if (code === 0) entry.state = "active";
+        else if (!previous && rejected(code)) local.delete(owner);
         if (ctx.sessionManager.getSessionId() === owner) {
-          ctx.ui.notify(entry.confirmed ? "Session attached to the QA Chat thread." : "Attachment not confirmed. Check your Chat device and retry the same command.", entry.confirmed ? "info" : "warning");
+          ctx.ui.notify(code === 0 ? "Session attached to the QA Chat thread."
+            : !previous && rejected(code) ? "Chat refused this attachment. Verify the destination and try again."
+            : "Attachment not confirmed. Retry the same destination.", code === 0 ? "info" : "warning");
         }
       } catch {
         ctx.ui.notify("Attachment not confirmed. Check your Chat device and retry the same command.", "warning");
@@ -136,7 +194,7 @@ export default function registerChat(
 
   pi.registerCommand("detach-hep-chat", {
     description: "Detach this local session from its QA Chat thread",
-    async handler(_, ctx) {
+    async handler(args, ctx) {
       const owner = session(ctx);
       if (!owner || busy.has(owner)) return;
       const entry = local.get(owner);
@@ -144,9 +202,23 @@ export default function registerChat(
         ctx.ui.notify("This local session has no Chat attachment.");
         return;
       }
+      const forget = args.trim() === "forget";
+      if (args.trim() && !forget) {
+        ctx.ui.notify("Use /detach-hep-chat, or /detach-hep-chat forget to clear local state only.", "warning");
+        return;
+      }
       busy.add(owner);
       try {
-        if (await change("detach", entry)) {
+        if (forget) {
+          if (!await ctx.ui.confirm("Forget this local attachment?", "This stops sharing from this session. It does not confirm remote detachment.")) return;
+          if (ctx.sessionManager.getSessionId() !== owner) return;
+          local.delete(owner);
+          pendingProgress.delete(owner);
+          ctx.ui.notify("Local attachment forgotten.");
+          return;
+        }
+        entry.state = "detaching";
+        if (await change("detach", entry) === 0) {
           local.delete(owner);
           pendingProgress.delete(owner);
           ctx.ui.notify("Session detached from the QA Chat thread.");
@@ -165,16 +237,24 @@ export default function registerChat(
       const owner = session(ctx);
       if (!owner || busy.has(owner)) return;
       const entry = local.get(owner);
-      if (args.trim() || !entry?.confirmed) {
+      const discard = args.trim() === "discard";
+      if ((args.trim() && !discard) || entry?.state !== "active") {
         ctx.ui.notify("Attach this session first, then run /share-hep-chat-progress without arguments.", "warning");
         return;
       }
       busy.add(owner);
       try {
         let note = pendingProgress.get(owner);
+        const retrying = note !== undefined;
         if (note) {
+          if (discard) {
+            if (await ctx.ui.confirm("Discard the unconfirmed note?", "If it already reached Chat, its thread copy will remain.")
+              && ctx.sessionManager.getSessionId() === owner) pendingProgress.delete(owner);
+            return;
+          }
           if (!await ctx.ui.confirm("Retry sharing the previous note?", "The prior attempt was not confirmed. Retrying won’t post a duplicate.")) return;
         } else {
+          if (discard) return;
           const body = (await ctx.ui.editor("Write a note for the attached QA Chat thread"))?.trim();
           if (!body) return;
           if ([...body].length > 1000 || /[\u0000-\u0008\u000b-\u001f\u007f-\u009f]/u.test(body)) {
@@ -186,12 +266,14 @@ export default function registerChat(
         }
         if (ctx.sessionManager.getSessionId() !== owner) return;
         pendingProgress.set(owner, note);
-        const shared = await publish(["chat", "--env", "qa", "--workspace", entry.workspace,
-          "device", "progress", entry.channel, entry.thread, "--attachment", entry.id, "--request-id", note.id], note.body);
-        if (shared) pendingProgress.delete(owner);
+        const code = await publish([...qaDevice(entry.workspace), "progress", entry.channel, entry.thread,
+          "--json", "--attachment", entry.id, "--request-id", note.id], note.body);
+        const refused = !retrying && rejected(code);
+        if (code === 0 || refused) pendingProgress.delete(owner);
         if (ctx.sessionManager.getSessionId() === owner) {
-          ctx.ui.notify(shared ? "Progress shared." : "Progress not confirmed. Run /share-hep-chat-progress to retry.",
-            shared ? "info" : "warning");
+          ctx.ui.notify(code === 0 ? "Progress shared." : refused
+            ? "Chat refused the note. Check thread access before composing another."
+            : "Progress not confirmed. Retry, or run /share-hep-chat-progress discard.", code === 0 ? "info" : "warning");
         }
       } catch {
         ctx.ui.notify("Progress not confirmed. Run /share-hep-chat-progress to retry.", "warning");
