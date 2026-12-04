@@ -77,3 +77,35 @@ test("progress shares only the reviewed editor text and safely retries an ambigu
   await progress("", ctx);
   assert.notEqual(sent[2].args.at(-1), sent[1].args.at(-1));
 });
+
+test("join requires explicit approval, never sends a prompt, and clears the approval widget", async () => {
+  type Command = Parameters<ExtensionAPI["registerCommand"]>[1]["handler"];
+  const commands = new Map<string, Command>();
+  const calls: string[][] = [];
+  const widgets: Array<string[] | undefined> = [];
+  let approved = false;
+  const ctx = {
+    hasUI: true,
+    ui: {
+      confirm: async () => approved,
+      setWidget: (_key: string, lines: string[] | undefined) => widgets.push(lines),
+      notify: () => {},
+    },
+  } as unknown as ExtensionCommandContext;
+  registerChat({
+    registerCommand: (name, command) => { commands.set(name, command.handler); },
+    exec: async () => { throw Error("join must use the interactive device-code stream"); },
+  }, undefined, async (args, showApproval) => {
+    calls.push(args);
+    showApproval("https://id.qa.hep.dev/approve", "EXAMPLE");
+    return true;
+  });
+  const join = commands.get("join-hep-chat")!;
+  await join(`${target[0]} /private/path`, ctx);
+  await join(`${target[0]} Sandbox laptop`, ctx);
+  assert.equal(calls.length, 0);
+  approved = true;
+  await join(`${target[0]} Sandbox laptop`, ctx);
+  assert.deepEqual(calls, [["chat", "--env", "qa", "--workspace", target[0], "device", "join", "--name", "Sandbox laptop", "--device-code-json"]]);
+  assert.deepEqual(widgets.slice(-2), [["Approve the Chat device in Accounts", "https://id.qa.hep.dev/approve", "Code: EXAMPLE"], undefined]);
+});

@@ -1,4 +1,5 @@
 import { spawn } from "node:child_process";
+import { createInterface } from "node:readline";
 import type { ExtensionAPI, ExtensionCommandContext } from "@oh-my-pi/pi-coding-agent";
 
 const uuid = /^[0-9a-f]{8}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{12}$/;
@@ -27,15 +28,38 @@ function sendProgress(args: string[], body: string): Promise<boolean> {
   return promise;
 }
 
+function enrollDevice(args: string[], showApproval: (url: string, code: string) => void): Promise<boolean> {
+  const { promise, resolve } = Promise.withResolvers<boolean>();
+  const child = spawn("hep", args, { stdio: ["ignore", "ignore", "pipe"], timeout: 10 * 60_000 });
+  const lines = createInterface({ input: child.stderr });
+  lines.on("line", line => {
+    if (!line.startsWith("{") || line.length > 2048) return;
+    try {
+      const event = JSON.parse(line);
+      if (event?.event !== "chat_device_code" || typeof event.verification_uri !== "string"
+        || typeof event.user_code !== "string" || !/^[A-Za-z0-9-]{3,32}$/.test(event.user_code)) return;
+      const url = new URL(event.verification_uri);
+      if (url.origin === "https://id.qa.hep.dev" && !url.username && !url.password && !url.hash) {
+        showApproval(url.href, event.user_code);
+      }
+    } catch { /* Never forward raw CLI output to the UI. */ }
+  });
+  child.once("error", () => resolve(false));
+  child.once("close", code => resolve(code === 0));
+  return promise;
+}
+
 // This extension never registers a model tool or sends a prompt. It only calls
 // the installed hep CLI after the person explicitly confirms the destination.
 export default function registerChat(
   pi: Pick<ExtensionAPI, "registerCommand" | "exec">,
   publish = sendProgress,
+  enroll = enrollDevice,
 ): void {
   const local = new Map<string, Attachment>();
   const busy = new Set<string>();
   const pendingProgress = new Map<string, Progress>();
+  let joining = false;
 
   function session(ctx: ExtensionCommandContext): string | undefined {
     if (!ctx.hasUI) return;
@@ -49,6 +73,30 @@ export default function registerChat(
       "device", action, entry.channel, entry.thread, "--attachment", entry.id], { timeout: 15_000 });
     return result.code === 0;
   }
+
+  pi.registerCommand("join-hep-chat", {
+    description: "Enroll this device in QA Chat: WORKSPACE DEVICE NAME",
+    async handler(args, ctx) {
+      if (!ctx.hasUI || joining) return;
+      const [, workspace = "", label = ""] = /^(\S+)\s+(.+)$/.exec(args.trim()) ?? [];
+      if (!uuid.test(workspace) || workspace === nilUUID || !/^[A-Za-z0-9](?:[A-Za-z0-9 _-]{0,62}[A-Za-z0-9])?$/.test(label)) {
+        ctx.ui.notify("Use /join-hep-chat WORKSPACE DEVICE NAME. Choose a short label, not a path.", "warning");
+        return;
+      }
+      joining = true;
+      const widget = "hepos-chat-device-approval";
+      try {
+        if (!await ctx.ui.confirm("Enroll this device in QA Chat?", `${label}\nWorkspace ${workspace}`)) return;
+        const joined = await enroll(["chat", "--env", "qa", "--workspace", workspace, "device", "join", "--name", label, "--device-code-json"], (url, code) => {
+          ctx.ui.setWidget(widget, ["Approve the Chat device in Accounts", url, `Code: ${code}`]);
+        });
+        ctx.ui.notify(joined ? "Device enrolled in QA Chat." : "Enrollment wasn’t confirmed. Check QA access and your local hep version, then retry.", joined ? "info" : "warning");
+      } finally {
+        ctx.ui.setWidget(widget, undefined);
+        joining = false;
+      }
+    },
+  });
 
   pi.registerCommand("attach-hep-chat", {
     description: "Attach this local session to a QA Chat thread: WORKSPACE CHANNEL THREAD",

@@ -36,7 +36,9 @@ text.
 
 ### QA Chat device and local omp attachment
 
-Enroll the device with `hep chat --env qa --workspace WORKSPACE device join --name NAME`.
+Enroll the device with `hep chat --env qa --workspace WORKSPACE device join --name NAME`,
+or run `/join-hep-chat WORKSPACE DEVICE NAME` in omp with the extension loaded.
+Approve the device in Accounts using the URL and code shown in your terminal.
 Use `hep chat --env qa --workspace WORKSPACE device channels --json` to list its
 authorized repository channels.
 

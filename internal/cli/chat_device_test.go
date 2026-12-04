@@ -198,11 +198,15 @@ func TestChatDeviceSeatLifecycle(t *testing.T) {
 
 	wrongConsent = true
 
-	f.selected(exit.Auth, "", join...)
+	out := f.selected(exit.Auth, "", append(slices.Clone(join), "--device-code-json")...)
+	if !strings.Contains(out, `{"event":"chat_device_code","verification_uri":"`+chatIssuer+`/approve","user_code":"SEAT-1234"}`) ||
+		strings.Contains(out, "chat-secret-seat-code") {
+		t.Fatal("the device-code event must contain only the Accounts URL and user code")
+	}
 
 	wrongConsent, wrongReceipt, chatOffline = false, true, true
 
-	out := f.selected(exit.Auth, "", join...)
+	out = f.selected(exit.Auth, "", join...)
 	if !strings.Contains(out, "select workspace "+chatWorkspace) || !strings.Contains(out, "join is pending") {
 		t.Fatal("join did not report the original workspace or pending recovery")
 	}

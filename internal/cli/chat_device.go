@@ -41,6 +41,7 @@ func (c *chatCommands) device() *cobra.Command {
 	}
 
 	var name string
+	var codeJSON bool
 
 	join := &cobra.Command{
 		Use: "join", Short: "Join the selected workspace with a separate Chat device sign-in",
@@ -53,10 +54,11 @@ func (c *chatCommands) device() *cobra.Command {
 				)
 			}
 
-			return c.joinDevice(cmd, name)
+			return c.joinDevice(cmd, name, codeJSON)
 		},
 	}
 	join.Flags().StringVar(&name, "name", "", "Device label (do not include secrets or paths)")
+	join.Flags().BoolVar(&codeJSON, "device-code-json", false, "Emit the Accounts approval URL and user code as a JSON event on stderr")
 	group.AddCommand(join, c.deviceChannels(), c.deviceAttachment(true), c.deviceAttachment(false), c.deviceProgress(), &cobra.Command{
 		Use: "status", Short: "Check whether this Chat device is admitted to the selected workspace",
 		Args: noArgs, RunE: c.deviceStatus,
@@ -129,7 +131,7 @@ func chatDevicePasswdHome(passwd io.Reader, uid string) string {
 	return ""
 }
 
-func (c *chatCommands) joinDevice(cmd *cobra.Command, name string) error {
+func (c *chatCommands) joinDevice(cmd *cobra.Command, name string, codeJSON bool) error {
 	r, err := c.deviceRun(cmd, true)
 	if err != nil {
 		return err
@@ -148,6 +150,15 @@ func (c *chatCommands) joinDevice(cmd *cobra.Command, name string) error {
 	var attempted bool
 
 	id, err := r.service.JoinChatDevice(cmd.Context(), r.profile, func(code gateway.DeviceCode) {
+		if codeJSON {
+			event, _ := sonic.ConfigStd.Marshal(struct {
+				Event    string `json:"event"`
+				URL      string `json:"verification_uri"`
+				UserCode string `json:"user_code"`
+			}{"chat_device_code", code.URL, code.UserCode})
+			fmt.Fprintln(cmd.ErrOrStderr(), string(event))
+			return
+		}
 		fmt.Fprintf(cmd.ErrOrStderr(),
 			"To join Chat (%s) as %q, select workspace %s in Accounts, open\n  %s\nand confirm the code %s. Waiting…\n",
 			r.profile.Name, name, r.workspace, code.URL, code.UserCode)
