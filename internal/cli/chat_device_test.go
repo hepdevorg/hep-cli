@@ -263,6 +263,8 @@ func TestChatDeviceSeatLifecycle(t *testing.T) {
 
 	f.run(exit.Failure, "", "device", "disconnect")
 	f.selected(exit.Auth, "", "device", "status")
+	f.selected(exit.Auth, "", "device", "attach", chatChannelID, chatPostID, "--attachment", chatRequestID)
+	f.selected(exit.Auth, "", "device", "detach", chatChannelID, chatPostID, "--attachment", chatRequestID)
 
 	accountsOffline = false
 
@@ -354,4 +356,170 @@ func TestChatDeviceSeatLifecycle(t *testing.T) {
 	}
 
 	f.selected(exit.OK, "", "status")
+}
+
+func TestChatDeviceAttachment(t *testing.T) {
+	const (
+		seatID            = "50000000-0000-4000-8000-000000000001"
+		attachmentID      = "60000000-0000-4000-8000-00000000000a"
+		childAttachmentID = "60000000-0000-4000-8000-00000000000b"
+		childThreadID     = "40000000-0000-4000-8000-000000000002"
+		routePrefix       = "/v1/devices/channels/" + chatChannelID + "/threads/"
+		rootRoute         = routePrefix + chatPostID + "/attachments/" + attachmentID
+		childRoute        = routePrefix + childThreadID + "/attachments/" + childAttachmentID
+		receipt           = `{"workspace_id":"` + chatWorkspace + `","channel_id":"` + chatChannelID +
+			`","thread_id":"` + chatPostID + `","attachment_id":"` + attachmentID + "\"}\n"
+	)
+
+	f := newChatFixture(t)
+	f.selected(exit.OK, "", "login")
+
+	var (
+		enrolling                       = true
+		wantMethod, wantRoute, wantBody string
+		requests, status                int
+	)
+
+	f.env.Chat.HTTP.Transport = todoRoundTripFunc(func(r *http.Request) (*http.Response, error) {
+		if enrolling {
+			switch r.Method + " " + r.URL.String() {
+			case "GET " + chatIssuer + "/.well-known/openid-configuration":
+				return f.transport(r)
+			case "POST " + chatIssuer + "/oauth/device_authorization", "POST " + chatIssuer + "/oauth/token":
+				if err := r.ParseForm(); err != nil {
+					return nil, err
+				}
+
+				if r.PostForm.Get("client_id") != "hepy-device" {
+					t.Error("enrollment did not use the device client")
+				}
+
+				if r.URL.Path == "/oauth/device_authorization" {
+					return approvalsAuthReply(http.StatusOK, `{"device_code":"chat-secret-seat-code",`+
+						`"user_code":"SEAT-1234","verification_uri":"`+chatIssuer+`/approve","interval":1,"expires_in":600}`), nil
+				}
+
+				return approvalsAuthReply(http.StatusOK, `{"access_token":"chat-secret-seat-access",`+
+					`"refresh_token":"chat-secret-seat-refresh","token_type":"Bearer","expires_in":300}`), nil
+			case "POST " + chatAPI + "/v1/devices":
+				return approvalsAuthReply(http.StatusOK, `{"id":"`+seatID+`","name":"Fixture",`+
+					`"workspace_id":"`+chatWorkspace+`"}`), nil
+			}
+		}
+
+		requests++
+
+		if r.Method != wantMethod || r.URL.String() != chatAPI+wantRoute {
+			t.Errorf("unexpected attachment request: %s %s", r.Method, r.URL)
+			return nil, errors.New("unexpected attachment request")
+		}
+
+		if r.Header.Get("Authorization") != "Bearer chat-secret-seat-access" {
+			t.Error("attachment request did not use the enrolled device bearer")
+		}
+
+		switch {
+		case wantBody == "":
+			if r.Body != nil && r.Body != http.NoBody || r.Header.Get("Content-Type") != "" {
+				t.Error("detach sent a request body")
+			}
+		case r.Body == nil:
+			t.Error("attach sent no request body")
+		default:
+			body, err := io.ReadAll(r.Body)
+			if err != nil || string(body) != wantBody || r.Header.Get("Content-Type") != "application/json" {
+				t.Error("attach did not send exactly the explicit parent, if any")
+			}
+		}
+
+		if status == http.StatusNoContent {
+			return approvalsAuthReply(status, ""), nil
+		}
+
+		return approvalsAuthReply(status, `{"detail":"chat-secret-server-body"}`), nil
+	})
+
+	attach := []string{"device", "attach", chatChannelID, chatPostID, "--attachment", strings.ToUpper(attachmentID)}
+	detach := []string{"device", "detach", chatChannelID, chatPostID, "--attachment", attachmentID}
+
+	// A human Chat sign-in must not substitute for device enrollment.
+	f.selected(exit.Auth, "", attach...)
+	f.selected(exit.Auth, "", detach...)
+	f.selected(exit.OK, "", "device", "join", "--name", "Fixture")
+
+	enrolling = false
+
+	for _, args := range [][]string{
+		{"device", "attach", "/private/session", chatPostID, "--attachment", attachmentID},
+		{"device", "attach", chatChannelID, "/private/session", "--attachment", attachmentID},
+		{"device", "attach", chatChannelID, chatPostID},
+		{"device", "detach", chatChannelID, chatPostID, "--attachment", "/private/session"},
+		append(slices.Clone(attach), "--parent", "/private/session"),
+		append(slices.Clone(attach), "--parent="),
+		append(slices.Clone(detach), "--parent", attachmentID),
+		append(slices.Clone(detach), "/private/session"),
+	} {
+		if got := f.selected(exit.Usage, "", args...); strings.Contains(got, "/private/session") {
+			t.Fatal("validation echoed local data")
+		}
+	}
+
+	f.run(exit.Usage, "", attach...)
+	f.run(exit.Auth, "", append([]string{"--workspace", otherWork}, attach...)...)
+
+	if requests != 0 {
+		t.Fatal("invalid, unselected or unenrolled attachment command contacted a service")
+	}
+
+	wantMethod, wantRoute, wantBody, status = http.MethodPut, rootRoute, `{}`, http.StatusNoContent
+
+	if got := f.selected(exit.OK, "", attach...); got != receipt {
+		t.Errorf("attach JSON receipt = %q; want %q", got, receipt)
+	}
+
+	wantRoute, wantBody = childRoute, `{"parent_attachment_id":"`+attachmentID+`"}`
+
+	withParent := []string{
+		"device", "attach", chatChannelID, childThreadID, "--attachment", childAttachmentID, "--parent", attachmentID,
+	}
+	wantAttach := "Attached " + childAttachmentID + " to Chat thread " + childThreadID +
+		" in channel " + chatChannelID + " (workspace " + chatWorkspace + ").\n"
+	text := func(args ...string) string {
+		t.Helper()
+		return f.runContext(t.Context(), exit.OK, "", append([]string{"--workspace", chatWorkspace}, args...)...)
+	}
+
+	if got := text(withParent...); got != wantAttach {
+		t.Errorf("unexpected attach text receipt: %q", got)
+	}
+
+	wantMethod, wantRoute, wantBody = http.MethodDelete, rootRoute, ""
+
+	if got := f.selected(exit.OK, "", detach...); got != receipt {
+		t.Errorf("detach JSON receipt = %q; want %q", got, receipt)
+	}
+
+	wantDetach := "Detached " + attachmentID + " from Chat thread " + chatPostID +
+		" in channel " + chatChannelID + " (workspace " + chatWorkspace + ").\n"
+	if got := text(detach...); got != wantDetach {
+		t.Errorf("unexpected detach text receipt: %q", got)
+	}
+
+	// Detaching twice is safe, but a retired handle cannot be attached again.
+	wantMethod, wantBody, status = http.MethodPut, `{}`, http.StatusConflict
+
+	f.selected(exit.Conflict, "", attach...)
+
+	// A revoked seat is unavailable; neither mutation can switch to the human client.
+	wantMethod, wantBody, status = http.MethodDelete, "", http.StatusNotFound
+
+	f.selected(exit.NotFound, "", detach...)
+
+	wantMethod, wantBody = http.MethodPut, `{}`
+
+	f.selected(exit.NotFound, "", attach...)
+
+	if requests != 7 {
+		t.Errorf("sent %d attachment requests; want 7 explicit mutations", requests)
+	}
 }

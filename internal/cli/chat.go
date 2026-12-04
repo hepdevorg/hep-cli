@@ -626,7 +626,7 @@ func (r *chatRun) request(ctx context.Context, token, method, path string, body 
 
 	if res.StatusCode != want {
 		if r.device {
-			return chatDeviceHTTPError(method, res.StatusCode)
+			return chatDeviceHTTPError(method, path, res.StatusCode)
 		}
 
 		switch res.StatusCode {
