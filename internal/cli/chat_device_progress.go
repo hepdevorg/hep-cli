@@ -43,16 +43,16 @@ func (c *chatCommands) deviceProgress() *cobra.Command {
 	cmd.RunE = func(cmd *cobra.Command, args []string) error {
 		channel, root := strings.ToLower(args[0]), strings.ToLower(args[1])
 		attachmentID, id := strings.ToLower(attachment), strings.ToLower(requestID)
-		if !chatProgressUUID(channel) || !chatProgressUUID(root) {
+		if !chatDeviceUUID(channel) || !chatDeviceUUID(root) {
 			return exit.New(exit.Usage, "provide the channel and thread root UUIDs")
 		}
-		if !chatProgressUUID(attachmentID) {
+		if !chatDeviceUUID(attachmentID) {
 			return exit.New(exit.Usage, "provide --attachment UUID")
 		}
-		if !chatProgressUUID(id) {
+		if !chatDeviceUUID(id) {
 			return exit.New(exit.Usage, "provide --request-id with a nonzero UUID")
 		}
-		if !chatProgressUUID(strings.ToLower(c.workspace)) {
+		if !chatDeviceUUID(strings.ToLower(c.workspace)) {
 			return exit.New(exit.Usage, "select a workspace explicitly with --workspace UUID")
 		}
 
@@ -87,7 +87,7 @@ func (c *chatCommands) deviceProgress() *cobra.Command {
 			return err
 		}
 		_, dateErr := time.Parse(time.RFC3339Nano, receipt.CreatedAt)
-		if !chatProgressUUID(receipt.ID) || receipt.ID == root || receipt.Body != text ||
+		if !chatDeviceUUID(receipt.ID) || receipt.ID == root || receipt.Body != text ||
 			!chatDeviceName.MatchString(receipt.DeviceName) || strings.TrimSpace(receipt.AuthorLogin) == "" || dateErr != nil {
 			return &chatPostRetry{
 				err: exit.New(exit.Failure, "Chat returned no valid progress receipt"), requestID: requestID, progress: true,
@@ -116,10 +116,6 @@ func (c *chatCommands) deviceProgress() *cobra.Command {
 		return nil
 	}
 	return cmd
-}
-
-func chatProgressUUID(id string) bool {
-	return chatUUID.MatchString(id) && id != "00000000-0000-0000-0000-000000000000"
 }
 
 func validChatProgressText(text string) bool {

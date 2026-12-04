@@ -4,6 +4,7 @@ import (
 	"bytes"
 	"context"
 	"errors"
+	"fmt"
 	"io"
 	"net/http"
 	"net/url"
@@ -25,6 +26,21 @@ func TestChatDeviceSeatLifecycle(t *testing.T) {
 		label  = "Fixture workstation"
 		seat   = `{"id":"` + seatID + `","name":"` + label + `","workspace_id":"` + chatWorkspace + `"}`
 	)
+
+	repoPrefix := strings.Repeat("o", 39) + "/" + strings.Repeat("r", 98)
+	cursor := strings.Repeat("x", 128)
+	var pageBody strings.Builder
+	pageBody.WriteString(`{"items":[`)
+	for i := 1; i <= 50; i++ {
+		if i > 1 {
+			pageBody.WriteByte(',')
+		}
+		fmt.Fprintf(&pageBody, `{"id":"50000000-0000-7000-8000-%012x","can_manage":false,"repository":{`+
+			`"installation_id":"1234567890123456789","repository_id":"12345678901234567%02d",`+
+			`"full_name":"%s%02d","can_write":true,"archived":false}}`, i, i, repoPrefix, i)
+	}
+	fmt.Fprintf(&pageBody, `],"next_cursor":%q}`, cursor)
+	inventoryBody := pageBody.String()
 
 	f := newChatFixture(t)
 	f.secrets[credentials.Service+"/session-chat-bff-qa"] = "preserve-bff"
@@ -85,11 +101,10 @@ func TestChatDeviceSeatLifecycle(t *testing.T) {
 				if revoked {
 					return approvalsAuthReply(http.StatusNotFound, `{}`), nil
 				}
-				if r.URL.Query().Get("limit") != "1" || r.URL.Query().Get("cursor") != "first-page" {
+				if r.URL.Query().Get("limit") != "50" || r.URL.Query().Get("cursor") != "first-page" {
 					t.Errorf("device inventory lost pagination: %s", r.URL.RawQuery)
 				}
-				return approvalsAuthReply(http.StatusOK,
-					`{"items":[{"id":"`+seatID+`","repository":{"full_name":"example/private-repo"}}],"next_cursor":"more-eligible"}`), nil
+				return approvalsAuthReply(http.StatusOK, inventoryBody), nil
 			case "DELETE /v1/devices/" + seatID:
 				if personDelete {
 					events = append(events, "person recovery")
@@ -242,13 +257,35 @@ func TestChatDeviceSeatLifecycle(t *testing.T) {
 	}
 
 	f.selected(exit.OK, "", "device", "status")
-	inventory := f.selected(exit.OK, "", "device", "channels", "--limit", "1", "--cursor", "first-page", "--json")
-	if !strings.Contains(inventory, "example/private-repo") || !strings.Contains(inventory, "more-eligible") {
-		t.Fatal("device channel inventory lost visible repository or continuation cursor")
+	list := []string{"device", "channels", "--limit", "50", "--cursor", "first-page"}
+	inventory := f.selected(exit.OK, "", list...)
+	var page struct {
+		Items []struct {
+			ID         string `json:"id"`
+			Repository struct {
+				FullName string `json:"full_name"`
+			} `json:"repository"`
+		} `json:"items"`
+		NextCursor string `json:"next_cursor"`
+	}
+	if err := sonic.Unmarshal([]byte(inventory), &page); err != nil {
+		t.Fatalf("inventory JSON: %v", err)
+	}
+	if len(page.Items) != 50 || page.NextCursor != cursor {
+		t.Fatalf("inventory returned %d channels and cursor %q", len(page.Items), page.NextCursor)
+	}
+	for i, item := range page.Items {
+		if item.ID != fmt.Sprintf("50000000-0000-7000-8000-%012x", i+1) ||
+			item.Repository.FullName != fmt.Sprintf("%s%02d", repoPrefix, i+1) {
+			t.Fatalf("inventory lost channel or repository at position %d", i)
+		}
 	}
 
+	inventoryBody += strings.Repeat(" ", 32<<10)
+	f.selected(exit.Failure, "", list...)
+
 	revoked = true // A Workspace admin can revoke the seat before this terminal disconnects.
-	f.selected(exit.NotFound, "", "device", "channels", "--limit", "1", "--cursor", "first-page")
+	f.selected(exit.NotFound, "", list...)
 
 	f.selected(exit.NotFound, "", "device", "status")
 
@@ -370,6 +407,7 @@ func TestChatDeviceSeatLifecycle(t *testing.T) {
 func TestChatDeviceAttachment(t *testing.T) {
 	const (
 		seatID            = "50000000-0000-4000-8000-000000000001"
+		nilID             = "00000000-0000-0000-0000-000000000000"
 		attachmentID      = "60000000-0000-4000-8000-00000000000a"
 		childAttachmentID = "60000000-0000-4000-8000-00000000000b"
 		childThreadID     = "40000000-0000-4000-8000-000000000002"
@@ -467,6 +505,7 @@ func TestChatDeviceAttachment(t *testing.T) {
 		append(slices.Clone(attach), "--parent", "/private/session"),
 		append(slices.Clone(attach), "--parent="),
 		append(slices.Clone(detach), "--parent", attachmentID),
+		append(slices.Clone(attach), "--parent", nilID),
 		append(slices.Clone(detach), "/private/session"),
 	} {
 		if got := f.selected(exit.Usage, "", args...); strings.Contains(got, "/private/session") {
@@ -476,6 +515,12 @@ func TestChatDeviceAttachment(t *testing.T) {
 
 	f.run(exit.Usage, "", attach...)
 	f.run(exit.Auth, "", append([]string{"--workspace", otherWork}, attach...)...)
+	for _, command := range []string{"attach", "detach"} {
+		f.selected(exit.Usage, "", "device", command, nilID, chatPostID, "--attachment", attachmentID)
+		f.selected(exit.Usage, "", "device", command, chatChannelID, nilID, "--attachment", attachmentID)
+		f.selected(exit.Usage, "", "device", command, chatChannelID, chatPostID, "--attachment", nilID)
+		f.run(exit.Usage, "", "--workspace", nilID, "device", command, chatChannelID, chatPostID, "--attachment", attachmentID)
+	}
 
 	if requests != 0 {
 		t.Fatal("invalid, unselected or unenrolled attachment command contacted a service")

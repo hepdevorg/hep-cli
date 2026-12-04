@@ -24,9 +24,17 @@ import (
 	"github.com/hepdevorg/hep-cli/internal/gateway"
 )
 
-const chatDeviceChannelsPath = "/devices/channels"
+const (
+	chatDeviceChannelsPath         = "/devices/channels"
+	chatDeviceInventoryMaxResponse = 32 << 10 // Up to 50 channel summaries with full repository names, plus a cursor.
+	chatNilUUID                    = "00000000-0000-0000-0000-000000000000"
+)
 
 var chatDeviceName = regexp.MustCompile(`^[A-Za-z0-9]([A-Za-z0-9 _-]{0,62}[A-Za-z0-9])?$`)
+
+func chatDeviceUUID(id string) bool {
+	return id != chatNilUUID && chatUUID.MatchString(id)
+}
 
 type chatDeviceSeat struct {
 	ID          string `json:"id"`
@@ -71,6 +79,10 @@ func (c *chatCommands) device() *cobra.Command {
 }
 
 func (c *chatCommands) deviceRun(cmd *cobra.Command, requireWorkspace bool) (*chatRun, error) {
+	if c.workspace == chatNilUUID {
+		return nil, exit.New(exit.Usage, "select a workspace explicitly with --workspace UUID")
+	}
+
 	r, err := c.newRun(cmd, requireWorkspace)
 	if err != nil {
 		return nil, err
@@ -274,11 +286,11 @@ func (c *chatCommands) deviceAttachment(attach bool) *cobra.Command {
 			ThreadID:     strings.ToLower(args[1]),
 			AttachmentID: strings.ToLower(attachment),
 		}
-		if !chatUUID.MatchString(receipt.ChannelID) || !chatUUID.MatchString(receipt.ThreadID) {
+		if !chatDeviceUUID(receipt.ChannelID) || !chatDeviceUUID(receipt.ThreadID) {
 			return exit.New(exit.Usage, "provide the channel and thread root UUIDs")
 		}
 
-		if !chatUUID.MatchString(receipt.AttachmentID) {
+		if !chatDeviceUUID(receipt.AttachmentID) {
 			return exit.New(exit.Usage, "provide --attachment UUID")
 		}
 
@@ -286,7 +298,7 @@ func (c *chatCommands) deviceAttachment(attach bool) *cobra.Command {
 
 		if attach {
 			parentID := strings.ToLower(parent)
-			if cmd.Flags().Changed("parent") && !chatUUID.MatchString(parentID) {
+			if cmd.Flags().Changed("parent") && !chatDeviceUUID(parentID) {
 				return exit.New(exit.Usage, "--parent must be an attachment UUID")
 			}
 

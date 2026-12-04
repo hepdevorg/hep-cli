@@ -661,9 +661,14 @@ func (r *chatRun) request(ctx context.Context, token, method, path string, body 
 
 	limit := chatMaxResponse
 	if r.device {
-		limit = 4 << 10
-		if strings.HasSuffix(path, "/progress") {
+		route, _, _ := strings.Cut(path, "?")
+		switch {
+		case method == http.MethodGet && route == chatDeviceChannelsPath:
+			limit = chatDeviceInventoryMaxResponse
+		case strings.HasSuffix(route, "/progress"):
 			limit = 8 << 10 // Up to 1000 Unicode code points, plus receipt fields.
+		default:
+			limit = 4 << 10
 		}
 	}
 
