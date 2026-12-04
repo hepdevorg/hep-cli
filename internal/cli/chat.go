@@ -90,6 +90,16 @@ type chatPage[T any] struct {
 	LiveCursor string `json:"live_cursor,omitempty"`
 }
 
+type chatThreadReply struct {
+	chatPost
+	DeviceName string `json:"device_name,omitempty"`
+}
+
+type chatThreadPage struct {
+	Root chatPost `json:"root"`
+	chatPage[chatThreadReply]
+}
+
 func chatCommand(env *Env) *cobra.Command {
 	c := chatCommands{env: env}
 	group := &cobra.Command{
@@ -106,7 +116,7 @@ func chatCommand(env *Env) *cobra.Command {
 		RunE: func(cmd *cobra.Command, _ []string) error { return cmd.Help() },
 	}
 	channels.AddCommand(c.page(false))
-	group.AddCommand(c.login(), c.status(), c.disconnect(), channels, c.page(true), c.post(), c.open(), c.device())
+	group.AddCommand(c.login(), c.status(), c.disconnect(), channels, c.page(true), c.post(false), c.open(), c.thread(), c.device())
 
 	return group
 }
@@ -280,11 +290,51 @@ func validateChatChannel(_ *cobra.Command, args []string) error {
 
 func chatChannelPath(channel string) string { return "/channels/" + strings.ToLower(channel) }
 
+func validateChatThread(_ *cobra.Command, args []string) error {
+	if len(args) != 2 {
+		return exit.New(exit.Usage, "specify a channel UUID and a thread root post UUID")
+	}
+
+	if err := validateChatChannel(nil, args[:1]); err != nil {
+		return err
+	}
+
+	if !chatUUID.MatchString(strings.ToLower(args[1])) {
+		return exit.New(exit.Usage, "specify a thread root post UUID from `hep chat read CHANNEL`")
+	}
+
+	return nil
+}
+
+func chatThreadPath(channel, root string) string {
+	return chatChannelPath(channel) + "/threads/" + strings.ToLower(root)
+}
+
+type chatPagination struct {
+	cursor string
+	limit  int
+}
+
+func (p *chatPagination) flags(cmd *cobra.Command) {
+	cmd.Flags().StringVar(&p.cursor, "cursor", "", "Continue from the previous page's next_cursor")
+	cmd.Flags().IntVar(&p.limit, "limit", 20, "Page size (1–50)")
+}
+
+func (p *chatPagination) query(cmd *cobra.Command) (string, error) {
+	if p.limit < 1 || p.limit > 50 || len(p.cursor) > 128 || cmd.Flags().Changed("cursor") && p.cursor == "" {
+		return "", exit.New(exit.Usage, "use a --limit from 1 to 50 and a nonempty --cursor of at most 128 bytes")
+	}
+
+	query := url.Values{"limit": {strconv.Itoa(p.limit)}}
+	if p.cursor != "" {
+		query.Set("cursor", p.cursor)
+	}
+
+	return query.Encode(), nil
+}
+
 func (c *chatCommands) page(posts bool) *cobra.Command {
-	var (
-		cursor string
-		limit  int
-	)
+	var page chatPagination
 
 	cmd := &cobra.Command{Use: "list", Short: "List readable repository channels"}
 	if posts {
@@ -292,16 +342,11 @@ func (c *chatCommands) page(posts bool) *cobra.Command {
 		cmd.Args = validateChatChannel
 	}
 
-	cmd.Flags().StringVar(&cursor, "cursor", "", "Continue from the previous page's next_cursor")
-	cmd.Flags().IntVar(&limit, "limit", 20, "Page size (1–50)")
+	page.flags(cmd)
 	cmd.RunE = func(cmd *cobra.Command, args []string) error {
-		if limit < 1 || limit > 50 || len(cursor) > 128 || cmd.Flags().Changed("cursor") && cursor == "" {
-			return exit.New(exit.Usage, "use a --limit from 1 to 50 and a nonempty --cursor of at most 128 bytes")
-		}
-
-		query := url.Values{"limit": {strconv.Itoa(limit)}}
-		if cursor != "" {
-			query.Set("cursor", cursor)
+		query, err := page.query(cmd)
+		if err != nil {
+			return err
 		}
 
 		r, err := c.newRun(cmd, true)
@@ -312,13 +357,12 @@ func (c *chatCommands) page(posts bool) *cobra.Command {
 		if posts {
 			path := chatChannelPath(args[0])
 
-			return chatReadPage(cmd, r, path+"/posts?"+query.Encode(), func(p chatPost) {
-				fmt.Fprintf(cmd.OutOrStdout(), "%s\t%s\t%s\n%s\n", terminalText(p.ID), terminalText(p.AuthorLogin),
-					terminalText(p.CreatedAt), chatTerminalBody(p.Body))
+			return chatReadPage(cmd, r, path+"/posts?"+query, func(p chatPost) {
+				printChatPost(cmd.OutOrStdout(), p, "")
 			})
 		}
 
-		return chatReadPage(cmd, r, "/channels?"+query.Encode(), func(channel chatChannel) {
+		return chatReadPage(cmd, r, "/channels?"+query, func(channel chatChannel) {
 			fmt.Fprintf(
 				cmd.OutOrStdout(),
 				"%s\t%s\n",
@@ -353,6 +397,12 @@ func printChatPage[T any](cmd *cobra.Command, page chatPage[T], printItem func(T
 		return printJSON(cmd, page)
 	}
 
+	printChatPageText(cmd, page, printItem)
+
+	return nil
+}
+
+func printChatPageText[T any](cmd *cobra.Command, page chatPage[T], printItem func(T)) {
 	for _, item := range page.Items {
 		printItem(item)
 	}
@@ -360,8 +410,89 @@ func printChatPage[T any](cmd *cobra.Command, page chatPage[T], printItem func(T
 	if page.NextCursor != "" {
 		fmt.Fprintf(cmd.OutOrStdout(), "Next cursor: %s\n", terminalText(page.NextCursor))
 	}
+}
 
-	return nil
+func printChatPost(w io.Writer, post chatPost, deviceName string) {
+	actor := terminalText(post.AuthorLogin)
+	if deviceName != "" {
+		actor = terminalText(deviceName) + " (local agent; shared by " + actor + ")"
+	}
+
+	fmt.Fprintf(w, "%s\t%s\t%s\n%s\n", terminalText(post.ID), actor,
+		terminalText(post.CreatedAt), chatTerminalBody(post.Body))
+}
+
+func (c *chatCommands) thread() *cobra.Command {
+	group := &cobra.Command{
+		Use: "thread", Short: "Read, reply to, or open a repository channel thread",
+		RunE: func(cmd *cobra.Command, _ []string) error { return cmd.Help() },
+	}
+	group.AddCommand(c.threadRead(), c.post(true), c.threadOpen())
+
+	return group
+}
+
+func (c *chatCommands) threadRead() *cobra.Command {
+	var page chatPagination
+
+	cmd := &cobra.Command{
+		Use:   "read CHANNEL THREAD",
+		Short: "Read the thread root and one page of replies",
+		Args:  validateChatThread,
+		RunE: func(cmd *cobra.Command, args []string) error {
+			query, err := page.query(cmd)
+			if err != nil {
+				return err
+			}
+
+			r, err := c.newRun(cmd, true)
+			if err != nil {
+				return err
+			}
+
+			thread, err := r.readThread(cmd.Context(), args[0], args[1], query)
+			if err != nil {
+				return err
+			}
+
+			if jsonOutput(cmd) {
+				return printJSON(cmd, thread)
+			}
+
+			w := cmd.OutOrStdout()
+			printChatPost(w, thread.Root, "")
+			printChatPageText(cmd, thread.chatPage, func(reply chatThreadReply) {
+				printChatPost(w, reply.chatPost, reply.DeviceName)
+			})
+
+			return nil
+		},
+	}
+	page.flags(cmd)
+
+	return cmd
+}
+
+func (r *chatRun) readThread(ctx context.Context, channel, root, query string) (chatThreadPage, error) {
+	var thread chatThreadPage
+
+	path := chatThreadPath(channel, root) + "?" + query
+	_, err := r.authorized(ctx, func(token string) error {
+		return r.request(ctx, token, http.MethodGet, path, nil, http.StatusOK, &thread)
+	})
+	if err != nil {
+		return chatThreadPage{}, err
+	}
+
+	if thread.Root.ID != strings.ToLower(root) {
+		return chatThreadPage{}, exit.New(exit.Failure, "Chat returned a different thread root")
+	}
+
+	if thread.Items == nil {
+		return chatThreadPage{}, exit.New(exit.Failure, "Chat returned no items array")
+	}
+
+	return thread, nil
 }
 
 func chatTerminalBody(body string) string {
@@ -396,21 +527,29 @@ func (e *chatPostRetry) retrySuffix() string {
 
 func (e *chatPostRetry) Unwrap() error { return e.err }
 
-func (c *chatCommands) post() *cobra.Command {
+func (c *chatCommands) post(reply bool) *cobra.Command {
 	var (
 		stdin     bool
 		requestID string
 	)
 
+	use, short, kind, success := "post CHANNEL [TEXT]", "Post plain text to a repository channel", "post", "Posted"
+	targetArgs := 1
+	validate := validateChatChannel
+	if reply {
+		use, short, kind, success = "reply CHANNEL THREAD [TEXT]", "Reply to a thread with plain text", "reply", "Posted reply"
+		targetArgs, validate = 2, validateChatThread
+	}
+
 	cmd := &cobra.Command{
-		Use:   "post CHANNEL [TEXT]",
-		Short: "Post plain text to a repository channel",
-		Args: func(_ *cobra.Command, args []string) error {
-			if len(args) != 2 && !stdin || len(args) != 1 && stdin {
+		Use:   use,
+		Short: short,
+		Args: func(cmd *cobra.Command, args []string) error {
+			if len(args) != targetArgs+1 && !stdin || len(args) != targetArgs && stdin {
 				return exit.New(exit.Usage, "provide one message argument or use --stdin")
 			}
 
-			return validateChatChannel(nil, args[:1])
+			return validate(cmd, args[:targetArgs])
 		},
 		RunE: func(cmd *cobra.Command, args []string) error {
 			r, err := c.newRun(cmd, true)
@@ -428,7 +567,7 @@ func (c *chatCommands) post() *cobra.Command {
 
 				text = string(data)
 			} else {
-				text = args[1]
+				text = args[targetArgs]
 			}
 
 			if strings.TrimSpace(text) == "" || !utf8.ValidString(text) || utf8.RuneCountInString(text) > chatMaxText {
@@ -455,12 +594,15 @@ func (c *chatCommands) post() *cobra.Command {
 				return err
 			}
 
-			path := chatChannelPath(args[0])
+			path := chatChannelPath(args[0]) + "/posts"
+			if reply {
+				path = chatThreadPath(args[0], args[1])
+			}
 
 			var post chatPost
 
 			_, err = r.authorized(cmd.Context(), func(token string) error {
-				return r.request(cmd.Context(), token, http.MethodPost, path+"/posts", body, http.StatusCreated, &post)
+				return r.request(cmd.Context(), token, http.MethodPost, path, body, http.StatusCreated, &post)
 			})
 			if err != nil {
 				if code := exit.CodeOf(err); code == exit.Failure || code == exit.Interrupted {
@@ -473,7 +615,7 @@ func (c *chatCommands) post() *cobra.Command {
 			if !chatUUID.MatchString(post.ID) {
 				return exit.With(
 					exit.Failure,
-					fmt.Errorf("chat returned no post receipt; retry the same message with --request-id %s", id),
+					fmt.Errorf("chat returned no %s receipt; retry the same message with --request-id %s", kind, id),
 				)
 			}
 
@@ -490,14 +632,14 @@ func (c *chatCommands) post() *cobra.Command {
 					RequestID string `json:"request_id"`
 				}{post, id})
 			} else {
-				_, err = fmt.Fprintf(cmd.OutOrStdout(), "Posted %s (request %s).\n", terminalText(post.ID), id)
+				_, err = fmt.Fprintf(cmd.OutOrStdout(), "%s %s (request %s).\n", success, post.ID, id)
 			}
 
 			if err != nil {
 				return &chatPostRetry{
 					err: exit.New(
 						exit.Failure,
-						"Chat post was committed, but the receipt could not be written to stdout",
+						"Chat "+kind+" was committed, but the receipt could not be written to stdout",
 					),
 					requestID: id,
 				}
@@ -507,7 +649,7 @@ func (c *chatCommands) post() *cobra.Command {
 		},
 	}
 	cmd.Flags().BoolVar(&stdin, "stdin", false, "Read the message from stdin")
-	cmd.Flags().StringVar(&requestID, "request-id", "", "Reuse a UUID when retrying the same post")
+	cmd.Flags().StringVar(&requestID, "request-id", "", "Reuse a UUID when retrying the same "+kind)
 
 	return cmd
 }
@@ -547,22 +689,46 @@ func (c *chatCommands) open() *cobra.Command {
 				return exit.New(exit.Failure, "Chat returned a different channel")
 			}
 
-			address := r.console + path
-			if c.env.OpenURL == nil || c.env.OpenURL(cmd.Context(), address) != nil {
-				return exit.New(exit.Failure, "could not open the browser; the address is "+address)
-			}
-
-			if jsonOutput(cmd) {
-				return printJSON(cmd, struct {
-					URL string `json:"url"`
-				}{address})
-			}
-
-			fmt.Fprintln(cmd.OutOrStdout(), "Opened "+address)
-
-			return nil
+			return c.openChatURL(cmd, r.console+path)
 		},
 	}
+}
+
+func (c *chatCommands) threadOpen() *cobra.Command {
+	return &cobra.Command{
+		Use:   "open CHANNEL THREAD",
+		Short: "Open a readable thread in your browser",
+		Args:  validateChatThread,
+		RunE: func(cmd *cobra.Command, args []string) error {
+			r, err := c.newRun(cmd, true)
+			if err != nil {
+				return err
+			}
+
+			thread, err := r.readThread(cmd.Context(), args[0], args[1], "limit=1")
+			if err != nil {
+				return err
+			}
+
+			return c.openChatURL(cmd, r.console+chatChannelPath(args[0])+"?thread="+thread.Root.ID)
+		},
+	}
+}
+
+func (c *chatCommands) openChatURL(cmd *cobra.Command, address string) error {
+	if c.env.OpenURL == nil || c.env.OpenURL(cmd.Context(), address) != nil {
+		return exit.New(exit.Failure, "could not open the browser; the address is "+address)
+	}
+
+	if jsonOutput(cmd) {
+		return printJSON(cmd, struct {
+			URL string `json:"url"`
+		}{address})
+	}
+
+	fmt.Fprintln(cmd.OutOrStdout(), "Opened "+address)
+
+	return nil
 }
 
 // Verify the exact bearer used for the operation, including after a refresh.

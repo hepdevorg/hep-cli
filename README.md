@@ -21,6 +21,7 @@ This is not the CLI of the archived `hepdevorg/hep` proof of concept.
 | `hep gateway token --harness <id> --auth login\|key` | Print a hepos Gateway access token from hep's sign-in (login) or the key (key) for a harness's helper; the configuration names which (refuses a terminal) |
 | `hep todo <command> [--env qa\|prod]` | Work the hepos Todo queue; see [Todo commands](#hep-todo) |
 | `hep flows <command> [--env qa\|prod]` | Build, test, promote and run hepos Flows workflows; see [Flows commands](#hep-flows) |
+| `hep chat <command> --workspace UUID [--env qa\|prod]` | Use your Chat sign-in to read, post in, and open repository channels and threads; see [Chat commands](#hep-chat) |
 | `hep publish <command> [--env qa\|prod]` | Publish folders and `.html`/`.md` files as Documents at `{base}/{slug}/` with hepos Publish; see [Publish commands](#hep-publish) |
 | `hep registry publish --file PATH [--env qa\|prod] [--json]` | Record an immutable workspace Registry version from one explicit JSON snapshot |
 | `hep approvals capture --id ID --title … --summary … --harness ID --rationale … --before URL --after URL [--covered DIR…] [--mockup-before DIR] [--mockup-after DIR] [--out DIR]` | Render the eight captures in your Chrome and write a local bundle for `propose`; prints the revision. Nothing is uploaded |
@@ -33,6 +34,37 @@ This is not the CLI of the archived `hepdevorg/hep` proof of concept.
 
 Every command accepts `--json` for one machine-readable JSON document on stdout; help stays
 text.
+
+### hep chat
+
+Sign in as yourself with `hep chat login` and select the same Accounts workspace
+in your browser that you pass as `--workspace`. Thread commands require this
+human sign-in and explicit workspace, channel, and root post IDs. They do not
+use an enrolled Chat device or infer a repository from your working directory.
+
+```sh
+hep chat --env qa --workspace WORKSPACE login
+hep chat --env qa --workspace WORKSPACE channels list --json
+hep chat --env qa --workspace WORKSPACE read CHANNEL --json
+hep chat --env qa --workspace WORKSPACE thread read CHANNEL THREAD --limit 20 --json
+hep chat --env qa --workspace WORKSPACE thread read CHANNEL THREAD --cursor "$NEXT_CURSOR"
+hep chat --env qa --workspace WORKSPACE thread reply CHANNEL THREAD 'Thanks for the update.'
+hep chat --env qa --workspace WORKSPACE thread reply CHANNEL THREAD --stdin < reply.txt
+hep chat --env qa --workspace WORKSPACE thread open CHANNEL THREAD
+```
+
+`THREAD` is the ID of the top-level post, not a reply. `thread read` shows the
+root followed by one page of replies, newest first. Pass `next_cursor` to
+`--cursor` to read older replies in the same thread. The newest page's JSON
+also includes `live_cursor` for clients resuming live updates; it is not a
+paging cursor. Replies shared from a local agent include its device name and
+who shared them.
+
+`thread reply` sends plain text only. To retry a reply after a lost receipt,
+send the same text to the same thread with the original `--request-id UUID`.
+The receipt includes the reply ID and request ID. `thread open` checks your
+current access to the thread before opening its exact browser link; `--json`
+also returns that link as `url`.
 
 ### QA Chat device and local omp attachment
 
