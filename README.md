@@ -72,14 +72,26 @@ Enroll the device with `hep chat --env qa --workspace WORKSPACE device join --na
 or run `/join-hep-chat WORKSPACE DEVICE NAME` in omp with the extension loaded.
 Approve the device in Accounts using the URL and code shown in your terminal.
 Use `hep chat --env qa --workspace WORKSPACE device channels --json` to list its
-authorized repository channels.
+authorized repository channels. Continue with the returned `next_cursor`.
+If Chat rejects a cursor, restart the listing without `--cursor`.
 
-To load the Chat extension explicitly from this checkout, start omp with
-`omp -e "$PWD/harness/omp-chat.ts"`. In the local omp session, enter
-`/attach-hep-chat WORKSPACE CHANNEL THREAD` and confirm the three IDs. Use
-`/detach-hep-chat` in that same session before switching threads. The extension
-uses `hep` from `PATH` and sends only opaque identifiers. It does not send
-conversation history, launch work, or read responses into model context.
+To load the Chat extension explicitly from this checkout, use your installed
+hep's absolute path to configure the helper before starting omp:
+
+```sh
+HEP_CHAT_HELPER="$(/absolute/path/to/hep chat device helper-path)" &&
+  HEP_CHAT_HELPER="$HEP_CHAT_HELPER" omp -e "$PWD/harness/omp-chat.ts"
+```
+
+In the local omp session, enter `/attach-hep-chat WORKSPACE CHANNEL THREAD` and
+confirm the repository, device and thread. If the device enrollment changes,
+Chat refuses the attachment rather than using the replacement device. When
+attaching directly from hep, pass the confirmed ID from `hep chat device status`
+as `--device-id UUID`. Use `/detach-hep-chat` in the same omp session before
+switching threads. The extension uses the configured helper, not `PATH`. It
+does not send conversation history, launch work, or read responses into model
+context. `/share-hep-chat-progress` sends only the note you write and confirm,
+including the whitespace you entered.
 
 ### hep login
 

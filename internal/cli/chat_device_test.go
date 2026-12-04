@@ -8,6 +8,8 @@ import (
 	"io"
 	"net/http"
 	"net/url"
+	"os"
+	"path/filepath"
 	"slices"
 	"strings"
 	"testing"
@@ -19,6 +21,36 @@ import (
 	"github.com/hepdevorg/hep-cli/internal/credentials"
 	"github.com/hepdevorg/hep-cli/internal/exit"
 )
+
+func TestChatDeviceHelperPath(t *testing.T) {
+	f := newChatFixture(t)
+
+	dir, err := filepath.EvalSymlinks(privateDir(t))
+	if err != nil {
+		t.Fatal(err)
+	}
+
+	target := filepath.Join(dir, "trusted hep")
+	link := filepath.Join(dir, "hep")
+
+	writeExecutable(t, target)
+
+	if err := os.Symlink(target, link); err != nil {
+		t.Fatal(err)
+	}
+
+	f.env.Executable = func() (string, error) { return link, nil }
+	if got := f.runContext(t.Context(), exit.OK, "", "device", "helper-path"); got != target+"\n" {
+		t.Fatalf("helper path = %q; want unquoted canonical path %q", got, target)
+	}
+
+	f.env.Source["TMPDIR"] = dir
+
+	got := f.runContext(t.Context(), exit.Blocked, "", "device", "helper-path")
+	if !strings.Contains(got, "temporary directory") {
+		t.Fatalf("helper-path did not explain the rejected executable: %q", got)
+	}
+}
 
 func TestChatDeviceSeatLifecycle(t *testing.T) {
 	const (
@@ -56,6 +88,7 @@ func TestChatDeviceSeatLifecycle(t *testing.T) {
 		wrongConsent, wrongReceipt     bool
 		chatOffline, accountsOffline   bool
 		revoked                        bool
+		cursorExpired                  bool
 		deviceGrantEnded, personDenied bool
 		competingGrant                 bool
 	)
@@ -108,6 +141,10 @@ func TestChatDeviceSeatLifecycle(t *testing.T) {
 
 				if r.URL.Query().Get("limit") != "50" || r.URL.Query().Get("cursor") != "first-page" {
 					t.Errorf("device inventory lost pagination: %s", r.URL.RawQuery)
+				}
+
+				if cursorExpired {
+					return approvalsAuthReply(http.StatusBadRequest, `{"error":"invalid_cursor"}`), nil
 				}
 
 				return approvalsAuthReply(http.StatusOK, inventoryBody), nil
@@ -294,6 +331,15 @@ func TestChatDeviceSeatLifecycle(t *testing.T) {
 		}
 	}
 
+	cursorExpired = true
+
+	out = f.selected(exit.Usage, "", list...)
+	if !strings.Contains(out, "inventory cursor; restart pagination without --cursor") {
+		t.Fatalf("expired device inventory cursor did not explain how to restart: %q", out)
+	}
+
+	cursorExpired = false
+
 	inventoryBody += strings.Repeat(" ", 32<<10)
 
 	f.selected(exit.Failure, "", list...)
@@ -324,7 +370,18 @@ func TestChatDeviceSeatLifecycle(t *testing.T) {
 
 	f.run(exit.Failure, "", "device", "disconnect")
 	f.selected(exit.Auth, "", "device", "status")
-	f.selected(exit.Auth, "", "device", "attach", chatChannelID, chatPostID, "--attachment", chatRequestID)
+	f.selected(
+		exit.Auth,
+		"",
+		"device",
+		"attach",
+		chatChannelID,
+		chatPostID,
+		"--attachment",
+		chatRequestID,
+		"--device-id",
+		seatID,
+	)
 	f.selected(exit.Auth, "", "device", "detach", chatChannelID, chatPostID, "--attachment", chatRequestID)
 
 	accountsOffline = false
@@ -501,7 +558,16 @@ func TestChatDeviceAttachment(t *testing.T) {
 		return approvalsAuthReply(status, `{"detail":"chat-secret-server-body"}`), nil
 	})
 
-	attach := []string{"device", "attach", chatChannelID, chatPostID, "--attachment", strings.ToUpper(attachmentID)}
+	attach := []string{
+		"device",
+		"attach",
+		chatChannelID,
+		chatPostID,
+		"--attachment",
+		strings.ToUpper(attachmentID),
+		"--device-id",
+		seatID,
+	}
 	detach := []string{"device", "detach", chatChannelID, chatPostID, "--attachment", attachmentID}
 
 	// A human Chat sign-in must not substitute for device enrollment.
@@ -527,6 +593,9 @@ func TestChatDeviceAttachment(t *testing.T) {
 		{"device", "attach", "/private/session", chatPostID, "--attachment", attachmentID},
 		{"device", "attach", chatChannelID, "/private/session", "--attachment", attachmentID},
 		{"device", "attach", chatChannelID, chatPostID},
+		attach[:len(attach)-2], // Missing confirmed device ID.
+		append(slices.Clone(attach[:len(attach)-1]), nilID),
+		append(slices.Clone(attach[:len(attach)-1]), "/private/session"),
 		{"device", "detach", chatChannelID, chatPostID, "--attachment", "/private/session"},
 		append(slices.Clone(attach), "--parent", "/private/session"),
 		append(slices.Clone(attach), "--parent="),
@@ -541,6 +610,11 @@ func TestChatDeviceAttachment(t *testing.T) {
 
 	f.run(exit.Usage, "", attach...)
 	f.run(exit.Auth, "", append([]string{"--workspace", otherWork}, attach...)...)
+
+	mismatchedDevice := append(slices.Clone(attach[:len(attach)-1]), childThreadID)
+	if out := f.selected(exit.Auth, "", mismatchedDevice...); !strings.Contains(out, "enrollment changed") {
+		t.Fatalf("mismatched confirmed device did not explain the refusal: %q", out)
+	}
 
 	for _, command := range []string{"attach", "detach"} {
 		f.selected(exit.Usage, "", "device", command, nilID, chatPostID, "--attachment", attachmentID)
@@ -574,6 +648,7 @@ func TestChatDeviceAttachment(t *testing.T) {
 
 	withParent := []string{
 		"device", "attach", chatChannelID, childThreadID, "--attachment", childAttachmentID, "--parent", attachmentID,
+		"--device-id", seatID,
 	}
 	wantAttach := "Attached " + childAttachmentID + " to Chat thread " + childThreadID +
 		" in channel " + chatChannelID + " (workspace " + chatWorkspace + ").\n"

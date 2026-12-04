@@ -109,7 +109,7 @@ func chatCommand(env *Env) *cobra.Command {
 	}
 	group.PersistentFlags().StringVar(&c.envName, "env", gateway.DefaultEnv, "hepos environment (prod or qa)")
 	group.PersistentFlags().
-		StringVar(&c.workspace, "workspace", "", "Selected Accounts workspace UUID (required except for disconnect)")
+		StringVar(&c.workspace, "workspace", "", "Selected Accounts workspace UUID (required for Chat requests)")
 
 	channels := &cobra.Command{
 		Use: "channels", Short: "Find repository channels",

@@ -77,6 +77,10 @@ func (c *chatCommands) device() *cobra.Command {
 		c.deviceAttachment(false),
 		c.deviceProgress(),
 		&cobra.Command{
+			Use: "helper-path", Short: "Print the validated absolute hep executable path for local Chat extensions",
+			Args: noArgs, RunE: c.deviceHelperPath,
+		},
+		&cobra.Command{
 			Use: "status", Short: "Check whether this Chat device is admitted to the selected workspace",
 			Args: noArgs, RunE: c.deviceStatus,
 		},
@@ -87,6 +91,27 @@ func (c *chatCommands) device() *cobra.Command {
 	)
 
 	return group
+}
+
+func (c *chatCommands) deviceHelperPath(cmd *cobra.Command, _ []string) error {
+	self, err := c.env.Executable()
+	if err != nil {
+		return exit.New(exit.Blocked, "could not find this hep executable")
+	}
+
+	_, path, warnings, err := gateway.HepCommand(c.env.Source, self)
+	if err != nil {
+		return err
+	}
+
+	warn := c.env.warnOnce(cmd.ErrOrStderr())
+	for _, warning := range warnings {
+		warn(warning)
+	}
+
+	_, err = fmt.Fprintln(cmd.OutOrStdout(), path)
+
+	return err
 }
 
 func (c *chatCommands) deviceRun(cmd *cobra.Command, requireWorkspace bool) (*chatRun, error) {
@@ -283,7 +308,7 @@ func (c *chatCommands) deviceChannels() *cobra.Command {
 }
 
 func (c *chatCommands) deviceAttachment(attach bool) *cobra.Command {
-	var attachment, parent string
+	var attachment, parent, device string
 
 	method, verb, relation := http.MethodDelete, "Detached", "from"
 	cmd := &cobra.Command{
@@ -300,9 +325,10 @@ func (c *chatCommands) deviceAttachment(attach bool) *cobra.Command {
 
 	if attach {
 		method, verb, relation = http.MethodPut, "Attached", "to"
-		cmd.Use = "attach CHANNEL THREAD --attachment UUID [--parent UUID]"
+		cmd.Use = "attach CHANNEL THREAD --attachment UUID --device-id UUID [--parent UUID]"
 		cmd.Short = "Attach an explicit session reference to an existing Chat thread"
 		cmd.Flags().StringVar(&parent, "parent", "", "Parent attachment UUID (optional)")
+		cmd.Flags().StringVar(&device, "device-id", "", "Confirmed device ID from device status (required)")
 	}
 
 	cmd.Flags().StringVar(&attachment, "attachment", "", "Session attachment UUID (required)")
@@ -327,7 +353,13 @@ func (c *chatCommands) deviceAttachment(attach bool) *cobra.Command {
 
 		var body []byte
 
+		expectedDevice := strings.ToLower(device)
+
 		if attach {
+			if !chatDeviceUUID(expectedDevice) {
+				return exit.New(exit.Usage, "provide --device-id UUID from `hep chat device status`")
+			}
+
 			parentID := strings.ToLower(parent)
 			if cmd.Flags().Changed("parent") && !chatDeviceUUID(parentID) {
 				return exit.New(exit.Usage, "--parent must be an attachment UUID")
@@ -346,8 +378,16 @@ func (c *chatCommands) deviceAttachment(attach bool) *cobra.Command {
 		path := chatDeviceChannelsPath + "/" + receipt.ChannelID + "/threads/" + receipt.ThreadID +
 			"/attachments/" + receipt.AttachmentID
 
-		err := c.withDevice(cmd, func(r *chatRun, token string, _ chatDeviceSeat) error {
+		err := c.withDevice(cmd, func(r *chatRun, token string, seat chatDeviceSeat) error {
+			if attach && !strings.EqualFold(seat.ID, expectedDevice) {
+				return exit.New(
+					exit.Auth,
+					"the Chat device enrollment changed; confirm the current device before attaching",
+				)
+			}
+
 			receipt.WorkspaceID = r.workspace
+
 			return r.request(cmd.Context(), token, method, path, body, http.StatusNoContent, nil)
 		})
 		if err != nil {
@@ -563,6 +603,10 @@ func chatDeviceHTTPError(method, path string, status int) error {
 
 		return exit.New(exit.NotFound, "the Chat device is missing or revoked")
 	case http.StatusBadRequest:
+		if route, _, _ := strings.Cut(path, "?"); route == chatDeviceChannelsPath {
+			return exit.New(exit.Usage, "Chat rejected the inventory cursor; restart pagination without --cursor")
+		}
+
 		if strings.HasSuffix(path, "/progress") {
 			return exit.New(exit.Usage, "Chat rejected the progress note request")
 		}
