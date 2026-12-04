@@ -1,3 +1,4 @@
+import { spawn } from "node:child_process";
 import type { ExtensionAPI, ExtensionCommandContext } from "@oh-my-pi/pi-coding-agent";
 
 const uuid = /^[0-9a-f]{8}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{12}$/;
@@ -11,11 +12,30 @@ interface Attachment {
   confirmed: boolean;
 }
 
+interface Progress {
+  id: string;
+  body: string;
+}
+
+function sendProgress(args: string[], body: string): Promise<boolean> {
+  const { promise, resolve } = Promise.withResolvers<boolean>();
+  const child = spawn("hep", args, { stdio: ["pipe", "ignore", "ignore"], timeout: 15_000 });
+  child.once("error", () => resolve(false));
+  child.once("close", code => resolve(code === 0));
+  child.stdin.once("error", () => resolve(false));
+  child.stdin.end(body, "utf8");
+  return promise;
+}
+
 // This extension never registers a model tool or sends a prompt. It only calls
 // the installed hep CLI after the person explicitly confirms the destination.
-export default function registerChat(pi: Pick<ExtensionAPI, "registerCommand" | "exec">): void {
+export default function registerChat(
+  pi: Pick<ExtensionAPI, "registerCommand" | "exec">,
+  publish = sendProgress,
+): void {
   const local = new Map<string, Attachment>();
   const busy = new Set<string>();
+  const pendingProgress = new Map<string, Progress>();
 
   function session(ctx: ExtensionCommandContext): string | undefined {
     if (!ctx.hasUI) return;
@@ -80,12 +100,53 @@ export default function registerChat(pi: Pick<ExtensionAPI, "registerCommand" | 
       try {
         if (await change("detach", entry)) {
           local.delete(owner);
+          pendingProgress.delete(owner);
           ctx.ui.notify("Session detached from the QA Chat thread.");
         } else {
           ctx.ui.notify("Detach not confirmed. Retry before attaching to a different thread.", "warning");
         }
       } catch {
         ctx.ui.notify("Detach not confirmed. Retry before attaching to a different thread.", "warning");
+      } finally { busy.delete(owner); }
+    },
+  });
+
+  pi.registerCommand("share-hep-chat-progress", {
+    description: "Write and share a progress note with this session’s attached QA thread",
+    async handler(args, ctx) {
+      const owner = session(ctx);
+      if (!owner || busy.has(owner)) return;
+      const entry = local.get(owner);
+      if (args.trim() || !entry?.confirmed) {
+        ctx.ui.notify("Attach this session first, then run /share-hep-chat-progress without arguments.", "warning");
+        return;
+      }
+      busy.add(owner);
+      try {
+        let note = pendingProgress.get(owner);
+        if (note) {
+          if (!await ctx.ui.confirm("Retry sharing the previous note?", "The prior attempt was not confirmed. Retrying won’t post a duplicate.")) return;
+        } else {
+          const body = (await ctx.ui.editor("Write a note for the attached QA Chat thread"))?.trim();
+          if (!body) return;
+          if ([...body].length > 1000 || /[\u0000-\u0008\u000b-\u001f\u007f-\u009f]/u.test(body)) {
+            ctx.ui.notify("Use up to 1,000 characters of plain text, with no control codes.", "warning");
+            return;
+          }
+          if (!await ctx.ui.confirm("Share this note?", `Only the note you wrote will be sent to QA thread ${entry.thread}.`)) return;
+          note = { id: crypto.randomUUID(), body };
+        }
+        if (ctx.sessionManager.getSessionId() !== owner) return;
+        pendingProgress.set(owner, note);
+        const shared = await publish(["chat", "--env", "qa", "--workspace", entry.workspace,
+          "device", "progress", entry.channel, entry.thread, "--attachment", entry.id, "--request-id", note.id], note.body);
+        if (shared) pendingProgress.delete(owner);
+        if (ctx.sessionManager.getSessionId() === owner) {
+          ctx.ui.notify(shared ? "Progress shared." : "Progress not confirmed. Run /share-hep-chat-progress to retry.",
+            shared ? "info" : "warning");
+        }
+      } catch {
+        ctx.ui.notify("Progress not confirmed. Run /share-hep-chat-progress to retry.", "warning");
       } finally { busy.delete(owner); }
     },
   });

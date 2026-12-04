@@ -1,15 +1,20 @@
 package cli_test
 
 import (
+	"bytes"
 	"context"
 	"errors"
 	"io"
 	"net/http"
+	"net/url"
 	"slices"
 	"strings"
 	"testing"
 	"time"
 
+	"github.com/bytedance/sonic"
+
+	"github.com/hepdevorg/hep-cli/internal/cli"
 	"github.com/hepdevorg/hep-cli/internal/credentials"
 	"github.com/hepdevorg/hep-cli/internal/exit"
 )
@@ -445,6 +450,7 @@ func TestChatDeviceAttachment(t *testing.T) {
 	// A human Chat sign-in must not substitute for device enrollment.
 	f.selected(exit.Auth, "", attach...)
 	f.selected(exit.Auth, "", detach...)
+	f.selected(exit.Auth, "note", "device", "progress", chatChannelID, chatPostID, "--attachment", attachmentID, "--request-id", chatRequestID)
 	f.selected(exit.OK, "", "device", "join", "--name", "Fixture")
 
 	enrolling = false
@@ -521,5 +527,113 @@ func TestChatDeviceAttachment(t *testing.T) {
 
 	if requests != 7 {
 		t.Errorf("sent %d attachment requests; want 7 explicit mutations", requests)
+	}
+
+	t.Run("progress", func(t *testing.T) {
+		f := *f
+		f.t = t
+		testChatDeviceProgress(&f, rootRoute, attachmentID)
+	})
+}
+
+func testChatDeviceProgress(f *chatFixture, attachmentRoute, attachmentID string) {
+	t := f.t
+	const (
+		requestID = "30000000-0000-4000-8000-0000000000ab"
+		postID    = "40000000-0000-4000-8000-000000000003"
+	)
+	// Include exact whitespace and enough multibyte text to exercise bounded
+	// UTF-8 input and a response larger than ordinary device receipts.
+	note := "  update\t\n" + strings.Repeat("📝", 989) + "\n"
+	suppliedID := strings.ToUpper(requestID)
+	args := []string{"device", "progress", chatChannelID, chatPostID, "--attachment", attachmentID, "--request-id", suppliedID}
+	route := chatAPI + attachmentRoute + "/progress"
+	requests := 0
+	f.env.Chat.HTTP.Transport = todoRoundTripFunc(func(r *http.Request) (*http.Response, error) {
+		requests++
+		if r.Method != http.MethodPost || r.URL.String() != route {
+			t.Errorf("unexpected progress request: %s %s", r.Method, r.URL)
+			return nil, errors.New("unexpected request")
+		}
+		if r.Header.Get("Authorization") != "Bearer chat-secret-seat-access" || r.Header.Get("Content-Type") != "application/json" {
+			t.Error("progress did not use the enrolled device JSON route")
+		}
+		data, err := io.ReadAll(r.Body)
+		var payload map[string]string
+		if err != nil || sonic.Unmarshal(data, &payload) != nil || len(payload) != 2 ||
+			payload["body"] != note || payload["request_id"] != requestID {
+			t.Error("progress did not send exactly the unchanged stdin note and request UUID")
+		}
+		switch requests {
+		case 1:
+			return nil, &url.Error{Op: "Post", URL: route, Err: errors.New("chat-secret-transport")}
+		case 2:
+			return approvalsAuthReply(http.StatusCreated, `{"id":"`+postID+`","device_name":"Fixture"}`), nil
+		case 3, 4:
+			data, err := sonic.Marshal(map[string]string{
+				"id": postID, "body": note, "device_name": "Current Device Label",
+				"author_login": "fixture-user", "created_at": "2026-01-01T10:00:00Z",
+			})
+			return approvalsAuthReply(http.StatusCreated, string(data)), err
+		default:
+			return approvalsAuthReply(http.StatusConflict, `{"detail":"chat-secret-server-body"}`), nil
+		}
+	})
+	run := func(code exit.Code, stdin, workspace string, args ...string) (string, string) {
+		t.Helper()
+		var out, stderr bytes.Buffer
+		env := f.env
+		env.Stdin, env.Stdout, env.Stderr = strings.NewReader(stdin), &out, &stderr
+		if got := cli.Execute(t.Context(), &env, append([]string{"chat", "--env", "qa", "--workspace", workspace}, args...)); got != int(code) {
+			t.Fatalf("progress exit = %d, want %d: %s", got, code, stderr.String())
+		}
+		if strings.Contains(stderr.String(), "chat-secret") || strings.Contains(stderr.String(), "/private/session") {
+			t.Fatal("progress disclosed local data")
+		}
+		return out.String(), stderr.String()
+	}
+
+	for _, stdin := range []string{"", " \n\t", "\xff", "line\r\n", "bad\x1btext", "bad\u0085text", strings.Repeat("📝", 1001)} {
+		out, _ := run(exit.Usage, stdin, chatWorkspace, args...)
+		if out != "" {
+			t.Fatal("invalid note printed a receipt")
+		}
+	}
+	for _, bad := range [][]string{
+		append(slices.Clone(args), "/private/session"),
+		append(slices.Clone(args), "--file", "/private/session"),
+		{"device", "progress", "/private/session", chatPostID, "--attachment", attachmentID, "--request-id", suppliedID},
+		{"device", "progress", chatChannelID, "/private/session", "--attachment", attachmentID, "--request-id", suppliedID},
+		{"device", "progress", chatChannelID, chatPostID, "--attachment", "/private/session", "--request-id", suppliedID},
+		{"device", "progress", chatChannelID, chatPostID, "--attachment", attachmentID},
+		{"device", "progress", chatChannelID, chatPostID, "--attachment", attachmentID, "--request-id", "00000000-0000-0000-0000-000000000000"},
+	} {
+		run(exit.Usage, note, chatWorkspace, bad...)
+	}
+	run(exit.Usage, note, "/private/session", args...)
+	run(exit.Auth, note, otherWork, args...)
+	if requests != 0 {
+		t.Fatal("invalid or out-of-workspace progress contacted a service")
+	}
+	for range 2 {
+		out, stderr := run(exit.Failure, note, chatWorkspace, args...)
+		if out != "" || !strings.Contains(stderr, "--request-id "+suppliedID) {
+			t.Fatal("ambiguous progress did not direct replay of the same request")
+		}
+	}
+	out, stderr := run(exit.OK, note, chatWorkspace, args...)
+	if out != "Shared progress "+postID+" as Current Device Label (request "+requestID+").\n" ||
+		!strings.Contains(stderr, "will be shared in the attached Chat thread") {
+		t.Fatal("successful progress omitted the sharing notice or used an unverified receipt")
+	}
+	out, stderr = run(exit.OK, note, chatWorkspace, append([]string{"--json"}, args...)...)
+	var receipt map[string]string
+	if stderr != "" || sonic.Unmarshal([]byte(out), &receipt) != nil || receipt["id"] != postID ||
+		receipt["request_id"] != requestID || receipt["device_name"] != "Current Device Label" {
+		t.Fatal("progress did not print a clean JSON receipt")
+	}
+	out, _ = run(exit.Conflict, note, chatWorkspace, args...)
+	if out != "" || requests != 5 {
+		t.Fatal("progress printed a false receipt or automatically replayed an ambiguous request")
 	}
 }

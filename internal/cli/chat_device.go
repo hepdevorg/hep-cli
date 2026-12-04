@@ -57,7 +57,7 @@ func (c *chatCommands) device() *cobra.Command {
 		},
 	}
 	join.Flags().StringVar(&name, "name", "", "Device label (do not include secrets or paths)")
-	group.AddCommand(join, c.deviceChannels(), c.deviceAttachment(true), c.deviceAttachment(false), &cobra.Command{
+	group.AddCommand(join, c.deviceChannels(), c.deviceAttachment(true), c.deviceAttachment(false), c.deviceProgress(), &cobra.Command{
 		Use: "status", Short: "Check whether this Chat device is admitted to the selected workspace",
 		Args: noArgs, RunE: c.deviceStatus,
 	}, &cobra.Command{
@@ -485,7 +485,7 @@ func chatDeviceHTTPError(method, path string, status int) error {
 	case http.StatusUnauthorized:
 		return gateway.ErrChatDeviceUnauthorized
 	case http.StatusForbidden:
-		if method == http.MethodPost {
+		if method == http.MethodPost && path == "/devices" {
 			return gateway.ErrChatDeviceEnrollmentDenied
 		}
 
@@ -497,12 +497,18 @@ func chatDeviceHTTPError(method, path string, status int) error {
 
 		return exit.New(exit.NotFound, "the Chat device is missing or revoked")
 	case http.StatusBadRequest:
+		if strings.HasSuffix(path, "/progress") {
+			return exit.New(exit.Usage, "Chat rejected the progress note request")
+		}
 		if strings.HasPrefix(path, chatDeviceChannelsPath+"/") {
 			return exit.New(exit.Usage, "Chat rejected the thread attachment request")
 		}
 
 		return exit.New(exit.Usage, "Chat rejected the device label or workspace")
 	case http.StatusConflict:
+		if strings.HasSuffix(path, "/progress") {
+			return exit.New(exit.Conflict, "Chat could not share progress in the requested scope with this request ID")
+		}
 		if strings.HasPrefix(path, chatDeviceChannelsPath+"/") {
 			return exit.New(exit.Conflict, "Chat could not apply this thread attachment in the requested scope")
 		}

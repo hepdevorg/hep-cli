@@ -41,3 +41,39 @@ test("an ambiguous attach retries the same ID without transferring it to a diffe
   await detach("", ctx);
   assert.deepEqual(calls[2], calls[0].map(value => value === "attach" ? "detach" : value));
 });
+
+test("progress shares only the reviewed editor text and safely retries an ambiguous response", async () => {
+  type Command = Parameters<ExtensionAPI["registerCommand"]>[1]["handler"];
+  const commands = new Map<string, Command>();
+  const sent: Array<{ args: string[]; body: string }> = [];
+  const note = "Checked validation on the sandbox repository.";
+  let approve = true, localSession = "session-that-must-not-leave-omp";
+  const ui = { notify: () => {}, confirm: async () => approve, editor: async () => note };
+  const ctx = { hasUI: true, ui, sessionManager: { getSessionId: () => localSession } } as unknown as ExtensionCommandContext;
+  registerChat({
+    registerCommand: (name, command) => { commands.set(name, command.handler); },
+    exec: async () => ({ code: 0, killed: false, stdout: "", stderr: "" }),
+  }, async (args, body) => {
+    sent.push({ args, body });
+    return sent.length > 1;
+  });
+  const progress = commands.get("share-hep-chat-progress")!;
+  await progress("", ctx);
+  await commands.get("attach-hep-chat")!(target.join(" "), ctx);
+  await progress("local-only-input", ctx);
+  approve = false;
+  await progress("", ctx);
+  assert.equal(sent.length, 0);
+  approve = true;
+  await progress("", ctx);
+  assert.equal(sent[0].body, note);
+  assert.ok(!sent[0].args.includes(note) && !sent[0].args.includes(localSession));
+  localSession = "unrelated-session";
+  await progress("", ctx);
+  assert.equal(sent.length, 1);
+  localSession = "session-that-must-not-leave-omp";
+  await progress("", ctx);
+  assert.deepEqual(sent[1], sent[0]);
+  await progress("", ctx);
+  assert.notEqual(sent[2].args.at(-1), sent[1].args.at(-1));
+});
