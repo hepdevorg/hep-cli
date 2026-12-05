@@ -215,6 +215,10 @@ func (a *chatTUI) interact(parent context.Context, terminal *chatTerminal, stder
 
 	a.reportPending(stderr)
 
+	if flushChatTerminalInput(int(terminal.fd)) != nil {
+		return errors.Join(err, exit.New(exit.Failure, "could not discard pending Chat input"))
+	}
+
 	return err
 }
 

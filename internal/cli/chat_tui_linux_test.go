@@ -454,6 +454,7 @@ func TestChatTUIExitIsBoundedWhileOutputStaysStopped(t *testing.T) {
 			if !reflect.DeepEqual(pty.termState(), before) {
 				t.Error("stalled screen teardown did not restore cooked mode")
 			}
+
 			pty.expectInputFlushed()
 
 			if stderr == &redirected && !strings.Contains(redirected.String(), "hep: could not close the Chat screen") {
@@ -461,6 +462,90 @@ func TestChatTUIExitIsBoundedWhileOutputStaysStopped(t *testing.T) {
 			}
 		})
 	}
+}
+
+func TestChatTUIFlushesInputWhileWaitingForCredentialRefresh(t *testing.T) {
+	f := newChatShutdownFixture(t)
+	f.api = func(*http.Request) *http.Response {
+		return approvalsAuthReply(http.StatusUnauthorized, `{}`)
+	}
+	refreshStarted := make(chan struct{})
+	releaseRefresh := make(chan struct{})
+	released := false
+
+	t.Cleanup(func() {
+		if !released {
+			close(releaseRefresh)
+		}
+	})
+
+	f.env.Chat.HTTP.Transport = todoRoundTripFunc(func(r *http.Request) (*http.Response, error) {
+		if r.URL.Path == "/oauth/token" {
+			close(refreshStarted)
+			<-releaseRefresh
+		}
+
+		return f.transport(r)
+	})
+
+	pty := openChatPTY(t)
+	before := pty.termState()
+	done := pty.start(f)
+
+	select {
+	case <-refreshStarted:
+	case <-time.After(3 * time.Second):
+		t.Fatal("Chat never started token refresh")
+	}
+
+	pty.pauseOutput()
+	pty.send("\x03")
+	pty.waitForTermState(before)
+
+	select {
+	case <-done:
+		t.Fatal("Chat exited before credential refresh completed")
+	case <-time.After(350 * time.Millisecond):
+	}
+
+	pty.send("input after screen reset timed out\n")
+
+	deadline := time.After(time.Second)
+
+	poll := time.NewTicker(time.Millisecond)
+	defer poll.Stop()
+
+	for {
+		queued, err := unix.IoctlGetInt(pty.slaveFD, unix.TIOCINQ)
+		if err != nil {
+			t.Fatal(err)
+		}
+
+		if queued != 0 {
+			break
+		}
+
+		select {
+		case <-poll.C:
+		case <-deadline:
+			t.Fatal("terminal did not queue cooked input")
+		}
+	}
+
+	close(releaseRefresh)
+
+	released = true
+
+	select {
+	case code := <-done:
+		if code != int(exit.Failure) {
+			t.Fatalf("stalled screen reset returned exit %d, want failure", code)
+		}
+	case <-time.After(3 * time.Second):
+		t.Fatal("Chat did not return after credential refresh")
+	}
+
+	pty.expectInputFlushed()
 }
 
 func newChatShutdownFixture(t *testing.T) *chatFixture {
