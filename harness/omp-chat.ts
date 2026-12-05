@@ -4,8 +4,8 @@ import { isAbsolute } from "node:path";
 import { createInterface } from "node:readline";
 import type { ExtensionAPI, ExtensionContext } from "@oh-my-pi/pi-coding-agent";
 
-const uuid = /^[0-9a-f]{8}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{12}$/;
-const nilUUID = "00000000-0000-0000-0000-000000000000";
+import { chatSeat, registerChatDM, validChatUUID } from "./omp-chat-dm.ts";
+
 const approvalWidget = "hepos-chat-device-approval";
 
 type ShowApproval = (url: string, code: string, opened: boolean) => void;
@@ -42,11 +42,9 @@ function enrollDevice(helper: string, args: string[], signal: AbortSignal, showA
     signal.removeEventListener("abort", stop);
     if (code !== 0 || signal.aborted || oversized) { resolve({ code: code || -1 }); return; }
     try {
-      const seat = JSON.parse(output);
-      if (seat?.name === "hep Chat device" && typeof seat.id === "string" &&
-        uuid.test(seat.id) && seat.id !== nilUUID && typeof seat.workspace_id === "string" &&
-        uuid.test(seat.workspace_id) && seat.workspace_id !== nilUUID) {
-        resolve({ code: 0, workspace: seat.workspace_id });
+      const seat = chatSeat(JSON.parse(output));
+      if (seat) {
+        resolve({ code: 0, workspace: seat.workspace });
         return;
       }
     } catch { /* Never forward raw CLI output to the UI. */ }
@@ -65,8 +63,11 @@ export default function registerChat(
   const helper = configuredHelper && isAbsolute(configuredHelper) && !configuredHelper.includes("\0") ? configuredHelper : undefined;
   let pendingJoin: { owner: string; cancel: () => boolean } | undefined;
 
+  const dm = registerChatDM(pi, helper, () => !!pendingJoin);
+
   const cancelSessionJoin = (_event: unknown, ctx: ExtensionContext) => {
     if (pendingJoin?.owner === ctx.sessionManager.getSessionId()) pendingJoin.cancel();
+    dm.stop();
   };
   pi.on("session_before_switch", cancelSessionJoin);
   pi.on("session_before_branch", cancelSessionJoin);
@@ -81,7 +82,7 @@ export default function registerChat(
         return;
       }
       const owner = ctx.sessionManager.getSessionId();
-      if (!uuid.test(owner) || owner === nilUUID) {
+      if (!validChatUUID(owner)) {
         ctx.ui.notify("Start a local omp session before joining Chat.", "warning");
         return;
       }
@@ -93,6 +94,10 @@ export default function registerChat(
         } else {
           ctx.ui.notify("Finish the Chat join in its initiating session.", "warning");
         }
+        return;
+      }
+      if (dm.busy()) {
+        ctx.ui.notify("Finish the open Chat DM operation before joining.", "warning");
         return;
       }
       if (!helper) {

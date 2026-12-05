@@ -1,0 +1,82 @@
+import type { ExtensionCommandContext } from "@oh-my-pi/pi-coding-agent";
+import type { DMMessage } from "./omp-chat-dm.ts";
+
+// Load Bun-only omp UI modules inside the TUI factory; Node can load the
+// extension and test its transport without booting omp's terminal runtime.
+
+// No Markdown, links, or terminal control sequences from remote text. Keep
+// the sender and timestamps separate from prefixed message lines.
+export function dmDisplayLines(messages: readonly DMMessage[]): string[] {
+  if (!messages.length) return ["No messages yet."];
+  return messages.flatMap(message => [
+    `${message.sender === "owner" ? "Owner" : "Agent"}  ${message.created_at}`,
+    ...message.body.split("\n").map(line => "> " + line.replace(/[\p{Cc}\p{Cf}\p{Cs}\p{Zl}\p{Zp}]/gu,
+      char => `\\u{${char.codePointAt(0)!.toString(16)}}`)),
+    "",
+  ]);
+}
+
+export async function showDMPage(
+  ctx: ExtensionCommandContext, messages: readonly DMMessage[], hasOlder: boolean, signal: AbortSignal,
+): Promise<void> {
+  const lines = dmDisplayLines(messages);
+  await ctx.ui.custom<void>(async (tui, theme, _keys, done) => {
+    const { matchesKey, truncateToWidth, wrapTextWithAnsi } = await import("@oh-my-pi/pi-tui");
+    let offset = 0, widthUsed = 0, wrapped: string[] = [], max = 0;
+    return {
+      render(width) {
+        if (widthUsed !== width) {
+          widthUsed = width;
+          wrapped = lines.flatMap(line => wrapTextWithAnsi(line, Math.max(1, width)));
+        }
+        const rows = Math.max(1, Math.min(14, tui.terminal.rows - 10));
+        max = Math.max(0, wrapped.length - rows);
+        offset = Math.max(0, Math.min(offset, max));
+        const keys = hasOlder ? "↑/↓ Scroll · Esc Close · /read-hep-chat older for the next page" : "↑/↓ Scroll · Esc Close";
+        return [
+          theme.fg("accent", truncateToWidth("Private Chat DM · Newest first", width)),
+          ...wrapped.slice(offset, offset + rows),
+          theme.fg("muted", truncateToWidth(keys, width)),
+        ];
+      },
+      handleInput(data) {
+        if (matchesKey(data, "escape") || matchesKey(data, "enter") || matchesKey(data, "ctrl+c")) done();
+        else if (matchesKey(data, "up") || matchesKey(data, "down")) {
+          offset = Math.max(0, Math.min(max, offset + (matchesKey(data, "up") ? -1 : 1)));
+          tui.requestRender();
+        }
+      },
+      invalidate() { widthUsed = 0; },
+    };
+  }, { signal });
+}
+
+export function composeDM(ctx: ExtensionCommandContext, signal: AbortSignal): Promise<string | undefined> {
+  // Use the standalone editor: omp's shared editor dialog can delegate to
+  // an external editor with a temp file. This editor has no such route, no
+  // agent context, no autocomplete and no transcript/history integration.
+  return ctx.ui.custom<string | undefined>(async (tui, theme, _keys, done) => {
+    const { Editor, matchesKey, truncateToWidth } = await import("@oh-my-pi/pi-tui");
+    const { getEditorTheme } = await import("@oh-my-pi/pi-tui/theme");
+    const editor = new Editor(getEditorTheme());
+    editor.disableSubmit = true;
+    editor.setMaxHeight(Math.max(2, Math.min(10, tui.terminal.rows - 10)));
+    return {
+      get focused() { return editor.focused; },
+      set focused(value: boolean) { editor.focused = value; },
+      render(width) {
+        return [theme.fg("accent", truncateToWidth("Send a private Chat DM", width)),
+          ...editor.render(width), theme.fg("muted", truncateToWidth("Ctrl+Q Send · Enter New line · Esc Cancel", width))];
+      },
+      handleInput(data) {
+        if (matchesKey(data, "escape") || matchesKey(data, "ctrl+c")) done(undefined);
+        else if (matchesKey(data, "ctrl+q")) done(editor.getExpandedText());
+        else editor.handleInput(matchesKey(data, "enter") ? "\n" : data);
+        tui.requestRender();
+      },
+      invalidate() { editor.invalidate(); },
+      pasteText(text: string) { editor.pasteText(text); },
+      dispose() { editor.setText(""); },
+    };
+  }, { signal });
+}
