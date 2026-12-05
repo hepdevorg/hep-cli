@@ -1,7 +1,8 @@
 import { spawn } from "node:child_process";
 import { isAbsolute } from "node:path";
 import { createInterface } from "node:readline";
-import type { ExtensionAPI, ExtensionCommandContext } from "@oh-my-pi/pi-coding-agent";
+import type { ExtensionAPI, ExtensionCommandContext, ExtensionContext } from "@oh-my-pi/pi-coding-agent";
+import { loadTaskWidgets, privateTaskConfirm, privateTaskResult, taskPreview, type TaskWidgets } from "./omp-chat-task-ui.ts";
 
 const uuid = /^[0-9a-f]{8}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{12}$/;
 const nilUUID = "00000000-0000-0000-0000-000000000000";
@@ -15,6 +16,7 @@ interface Attachment {
   state: "pending" | "active" | "detaching";
   repository: string;
   acceptTasks: boolean;
+  inbox?: TaskInbox;
 }
 
 interface Progress {
@@ -29,14 +31,19 @@ interface ClaimedTask {
   result?: string;
 }
 
+interface TaskInbox {
+  delay: number;
+  disabled?: boolean;
+  task?: ClaimedTask;
+}
+
 interface TaskPoll {
   owner: string;
   entry: Attachment;
-  ctx: ExtensionCommandContext;
+  ctx: ExtensionContext;
+  inbox: TaskInbox;
   controller: AbortController;
-  delay: number;
   cancelTimer?: () => void;
-  task?: ClaimedTask;
 }
 
 const taskPollMin = 10_000;
@@ -50,7 +57,7 @@ const scheduleTaskPoll: Schedule = (callback, delay) => {
 
 function validTaskText(text: unknown): text is string {
   return typeof text === "string" && !!text.trim() && [...text].length <= 1000
-    && !/[\u0000-\u0008\u000b-\u001f\u007f-\u009f\uD800-\uDFFF]/u.test(text);
+    && !/[\u0000-\u0008\u000b-\u001f\u007f-\u009f\uD800-\uDFFF\uFEFF]/u.test(text);
 }
 
 function taskScope(receipt: unknown, entry: Attachment): receipt is Record<string, unknown> {
@@ -60,7 +67,7 @@ function taskScope(receipt: unknown, entry: Attachment): receipt is Record<strin
     && candidate.thread_id === entry.thread && candidate.attachment_id === entry.id && candidate.device_id === entry.device;
 }
 
-function taskArgs(entry: Attachment, action: "claim" | "confirm" | "complete", id?: string): string[] {
+function taskArgs(entry: Attachment, action: "claim" | "confirm" | "complete" | "abandon", id?: string): string[] {
   return [...qaDevice(entry.workspace), `${action}-task`, entry.channel, entry.thread, ...(id ? [id] : []),
     "--device-id", entry.device, "--attachment", entry.id, "--json"];
 }
@@ -132,12 +139,15 @@ function enrollDevice(helper: string, args: string[], showApproval: (url: string
 // Device task instructions are review-only. In particular they never enter the
 // composer, the model's context, its tool loop, or any shell command.
 export default function registerChat(
-  pi: Pick<ExtensionAPI, "registerCommand" | "exec"> & Partial<Pick<ExtensionAPI, "on">>,
+  pi: Pick<ExtensionAPI, "registerCommand" | "exec"> & Partial<Pick<ExtensionAPI, "on">> & {
+    pi?: Pick<ExtensionAPI["pi"], "VERSION">;
+  },
   publish = sendProgress,
   enroll = enrollDevice,
   configuredHelper = process.env.HEP_CHAT_HELPER,
   schedule = scheduleTaskPoll,
   complete = sendTaskResult,
+  widgetsLoader = loadTaskWidgets,
 ): void {
   const local = new Map<string, Attachment>();
   const busy = new Set<string>();
@@ -145,62 +155,91 @@ export default function registerChat(
   let joining = false;
   const helper = configuredHelper && isAbsolute(configuredHelper) && !configuredHelper.includes("\0") ? configuredHelper : undefined;
   let polling: TaskPoll | undefined;
-  let claimInFlight = false;
+  let claimInFlight: AbortController | undefined;
+  let widgets: Promise<TaskWidgets> | undefined;
   let epoch = 0;
+  let focused: ExtensionContext | undefined;
 
-  function stopTasks(scope: TaskPoll | undefined = polling) {
-    if (!scope || polling !== scope) return;
+  function localTaskUI(ctx: ExtensionContext) {
+    return ctx.hasUI && ctx.mode === "tui" && pi.pi?.VERSION === "19.1.1" && typeof ctx.ui.custom === "function";
+  }
+
+  function parkTasks() {
+    if (!polling) return;
+    const scope = polling;
     polling = undefined;
     scope.cancelTimer?.();
     scope.controller.abort();
-    scope.task = undefined;
   }
 
-  const sessionChanged = () => {
+  function disableTasks(scope: TaskPoll) {
+    scope.inbox.disabled = true;
+    scope.inbox.task = undefined;
+    if (polling?.inbox === scope.inbox) parkTasks();
+  }
+
+  function focusTasks(ctx: ExtensionContext) {
+    focused = ctx;
+    const owner = ctx.sessionManager.getSessionId();
+    if (polling?.owner === owner) return;
+    parkTasks();
+    const entry = local.get(owner);
+    const inbox = entry?.inbox;
+    if (entry?.state !== "active" || !inbox || inbox.disabled || !localTaskUI(ctx)) return;
+    polling = { owner, entry, inbox, ctx, controller: new AbortController() };
+    if (inbox.task) ctx.ui.notify("An approved Chat task is pending in this session. Run /review-hep-chat-task.");
+    else scheduleClaim(polling);
+  }
+
+  const sessionChanged = (_event: unknown, ctx: ExtensionContext) => {
     epoch++;
-    stopTasks();
+    focusTasks(ctx);
   };
-  pi.on?.("session_before_switch", sessionChanged);
-  pi.on?.("session_before_branch", sessionChanged);
-  pi.on?.("session_before_tree", sessionChanged);
-  pi.on?.("session_clear", sessionChanged);
   pi.on?.("session_switch", sessionChanged);
   pi.on?.("session_branch", sessionChanged);
-  pi.on?.("session_before_shutdown", sessionChanged);
-  pi.on?.("session_shutdown", sessionChanged);
+  pi.on?.("session_shutdown", () => {
+    epoch++;
+    parkTasks();
+    claimInFlight?.abort();
+  });
+
+  function owns(scope: TaskPoll): boolean {
+    return !scope.inbox.disabled && scope.entry.state === "active" && local.get(scope.owner) === scope.entry;
+  }
 
   function current(scope: TaskPoll, ctx = scope.ctx): boolean {
-    return polling === scope && !scope.controller.signal.aborted && ctx.hasUI && ctx.mode === "tui"
-      && ctx.sessionManager.getSessionId() === scope.owner
-      && scope.entry.state === "active" && local.get(scope.owner) === scope.entry;
+    return polling === scope && owns(scope) && !scope.controller.signal.aborted && localTaskUI(ctx)
+      && ctx.sessionManager.getSessionId() === scope.owner;
   }
 
   function scheduleClaim(scope: TaskPoll) {
-    if (!current(scope)) { stopTasks(scope); return; }
-    if (scope.task || scope.cancelTimer) return;
+    if (!current(scope) || scope.inbox.task || scope.cancelTimer) return;
     scope.cancelTimer = schedule(() => {
       scope.cancelTimer = undefined;
       void claim(scope);
-    }, scope.delay);
+    }, scope.inbox.delay);
   }
 
   async function claim(scope: TaskPoll) {
-    if (!helper || !current(scope)) { stopTasks(scope); return; }
-    if (scope.task) return;
+    if (!helper || !current(scope) || scope.inbox.task) return;
     if (claimInFlight || busy.has(scope.owner) || !scope.ctx.isIdle() || scope.ctx.hasPendingMessages()) {
       scheduleClaim(scope);
       return;
     }
-    claimInFlight = true;
-    const entry = scope.entry;
+    const request = new AbortController();
+    claimInFlight = request;
+    const { entry, inbox } = scope;
     try {
       const result = await pi.exec(helper, taskArgs(entry, "claim"), {
-        signal: scope.controller.signal, timeout: 15_000,
+        signal: request.signal, timeout: 15_000,
       });
-      if (!current(scope)) { stopTasks(scope); return; }
+      // Claim is at-most-once. An already issued claim can settle while its
+      // exact session is parked, but must never become a new session's work.
+      if (!owns(scope)) return;
+      const active = polling?.inbox === inbox && current(polling) ? polling : undefined;
       if (rejected(result.code)) {
-        stopTasks(scope);
-        scope.ctx.ui.notify("Chat task polling stopped: this device or attachment is no longer available.", "warning");
+        disableTasks(scope);
+        active?.ctx.ui.notify("Chat task polling stopped: this device or attachment is no longer available.", "warning");
         return;
       }
       if (result.code !== 0) return;
@@ -213,18 +252,18 @@ export default function registerChat(
         && scoped.instruction === undefined && scoped.repository === undefined) return;
       if (scoped?.state !== "claimed" || typeof scoped.id !== "string" || !uuid.test(scoped.id)
         || scoped.id === nilUUID || scoped.repository !== entry.repository || !validTaskText(scoped.instruction)) {
-        stopTasks(scope);
-        scope.ctx.ui.notify("Chat task polling stopped: the claim did not confirm this exact attachment and repository.", "warning");
+        disableTasks(scope);
+        active?.ctx.ui.notify("Chat task polling stopped: the claim did not confirm this exact attachment and repository.", "warning");
         return;
       }
-      scope.delay = taskPollMin;
-      scope.task = { id: scoped.id, instruction: scoped.instruction, accepted: false };
-      scope.ctx.ui.notify("An approved Chat task is ready for local review. Run /review-hep-chat-task.");
+      inbox.delay = taskPollMin;
+      inbox.task = { id: scoped.id, instruction: scoped.instruction, accepted: false };
+      active?.ctx.ui.notify("An approved Chat task is ready for local review. Run /review-hep-chat-task.");
     } catch { /* Never display helper output. Retry after backoff, not concurrently. */ }
     finally {
-      claimInFlight = false;
-      if (!scope.task) scope.delay = Math.min(scope.delay * 2, taskPollMax);
-      scheduleClaim(scope);
+      claimInFlight = undefined;
+      if (!inbox.task) inbox.delay = Math.min(inbox.delay * 2, taskPollMax);
+      if (polling?.inbox === inbox) scheduleClaim(polling);
     }
   }
 
@@ -321,8 +360,8 @@ export default function registerChat(
       }
       const [workspace, channel, thread] = parts as [string, string, string];
       const previous = local.get(owner);
-      if (acceptTasks && (ctx.mode !== "tui" || !pi.on)) {
-        ctx.ui.notify("Task opt-in requires an interactive omp terminal with session lifecycle events.", "warning");
+      if (acceptTasks && (!pi.on || !localTaskUI(ctx))) {
+        ctx.ui.notify("Task opt-in requires the verified private terminal UI in omp 19.1.1.", "warning");
         return;
       }
       if (previous && previous.acceptTasks !== acceptTasks) {
@@ -352,25 +391,28 @@ export default function registerChat(
           ctx.ui.notify("The Chat device changed. Restore the original enrollment or run /detach-hep-chat forget before attaching again.", "warning");
           return;
         }
-        if (!await ctx.ui.confirm("Attach this local session?", `${destination}\nThread ${thread}\nOnly an attachment ID is shared, not the transcript.`)) return;
+        if (acceptTasks) {
+          if (!await privateTaskConfirm(ctx, await (widgets ??= widgetsLoader()), {
+            title: "Attach and receive approved Chat tasks?",
+            details: `${destination}\nThread ${thread}\nOnly an attachment ID is shared. Nothing is dispatched to the agent. Results go only to the verified owner if you write and confirm them.`,
+            action: "Attach and opt in",
+          })) return;
+        } else if (!await ctx.ui.confirm("Attach this local session?", `${destination}\nThread ${thread}\nOnly an attachment ID is shared, not the transcript.`)) return;
         if (epoch !== startEpoch || ctx.sessionManager.getSessionId() !== owner) return;
-        if (acceptTasks && !await ctx.ui.confirm("Receive approved tasks for local review?", `${destination}\nThread ${thread}\nThis session can claim approved task text. Nothing runs automatically; results are private and shared only if you write and confirm one.`)) return;
-        if (epoch !== startEpoch || ctx.sessionManager.getSessionId() !== owner) return;
-        const entry = previous ?? { workspace, channel, thread, device, repository, acceptTasks, id: crypto.randomUUID(), state: "pending" };
+        const entry: Attachment = previous ?? {
+          workspace, channel, thread, device, repository, acceptTasks, id: crypto.randomUUID(), state: "pending",
+          inbox: acceptTasks ? { delay: taskPollMin } : undefined,
+        };
         local.set(owner, entry);
         const code = await change(helper, "attach", entry);
         if (code === 0) entry.state = "active";
         else if (!previous && rejected(code)) local.delete(owner);
         if (epoch === startEpoch && ctx.sessionManager.getSessionId() === owner) {
-          if (code === 0 && entry.acceptTasks) {
-            stopTasks();
-            polling = { owner, entry, ctx, controller: new AbortController(), delay: taskPollMin };
-            scheduleClaim(polling);
-          }
+          if (code === 0 && entry.inbox) focusTasks(ctx);
           ctx.ui.notify(code === 0 ? "Session attached to the QA Chat thread."
             : !previous && rejected(code) ? "Chat refused this attachment. Verify the destination and try again."
             : "Attachment not confirmed. Retry the same destination.", code === 0 ? "info" : "warning");
-        }
+        } else if (code === 0 && focused?.sessionManager.getSessionId() === owner && entry.inbox) focusTasks(focused);
       } catch {
         ctx.ui.notify("Attachment not confirmed. Check your Chat device and retry the same command.", "warning");
       } finally { busy.delete(owner); }
@@ -397,7 +439,7 @@ export default function registerChat(
         if (forget) {
           if (!await ctx.ui.confirm("Forget this local attachment?", "This stops sharing from this session. It does not confirm remote detachment.")) return;
           if (ctx.sessionManager.getSessionId() !== owner) return;
-          if (polling?.entry === entry) stopTasks();
+          if (polling?.entry === entry) parkTasks();
           local.delete(owner);
           pendingProgress.delete(owner);
           ctx.ui.notify("Local attachment forgotten.");
@@ -406,7 +448,7 @@ export default function registerChat(
         const helper = requireHelper(ctx);
         if (!helper) return;
         entry.state = "detaching";
-        if (polling?.entry === entry) stopTasks();
+        if (polling?.entry === entry) parkTasks();
         if (await change(helper, "detach", entry) === 0) {
           local.delete(owner);
           pendingProgress.delete(owner);
@@ -420,12 +462,30 @@ export default function registerChat(
     },
   });
 
+  function advanceTask(scope: TaskPoll) {
+    scope.inbox.task = undefined;
+    if (polling?.inbox === scope.inbox) scheduleClaim(polling);
+  }
+
+  function taskRejected(scope: TaskPoll, code: number, ctx: ExtensionContext): boolean {
+    if (!rejected(code)) return false;
+    if (code === 5 || code === 6) {
+      const active = current(scope, ctx);
+      disableTasks(scope);
+      if (active) ctx.ui.notify("Chat task polling stopped: this device is no longer authorized. No result was sent by this attempt.", "warning");
+    } else {
+      advanceTask(scope);
+      if (current(scope, ctx)) ctx.ui.notify("Chat refused this task action. The queue can continue; no result was sent by this attempt.", "warning");
+    }
+    return true;
+  }
+
   pi.registerCommand("review-hep-chat-task", {
     description: "Review and accept the exact approved Chat text for manual handling",
     async handler(args, ctx) {
       const scope = polling;
       if (!helper || !scope || !current(scope, ctx) || busy.has(scope.owner)) return;
-      const task = scope.task;
+      const task = scope.inbox.task;
       if (args.trim() || !task) {
         ctx.ui.notify("There is no approved Chat task available for this session.");
         return;
@@ -433,35 +493,36 @@ export default function registerChat(
       const { owner, entry, controller: { signal } } = scope;
       busy.add(owner);
       try {
-        // Reversible text makes whitespace and bidirectional formatting explicit.
-        // This editor is not the omp prompt composer.
-        const exact = JSON.stringify(task.instruction).replace(/[\p{Cf}\p{Zl}\p{Zp}]/gu, c =>
-          c.split("").map(unit => `\\u${unit.charCodeAt(0).toString(16).padStart(4, "0")}`).join(""));
-        const viewed = await ctx.ui.editor(`Approved instruction (JSON text) for ${entry.repository}`, exact, { signal });
-        if (!current(scope, ctx) || viewed === undefined || task.accepted) return;
-        if (viewed !== exact) {
-          ctx.ui.notify("The preview changed. Review the original exact instruction to accept it.", "warning");
-          return;
-        }
-        if (!await ctx.ui.confirm("Accept this exact Chat task for manual handling?",
-          `Repository ${entry.repository}\nTask ${task.id}\nThis omp runtime cannot enforce repository-scoped tool access. The text will not be dispatched to the agent.`, { signal })
-          || !current(scope, ctx)) return;
+        const accepted = await privateTaskConfirm(ctx, await (widgets ??= widgetsLoader()), {
+          title: task.accepted ? "Approved instruction" : "Accept this exact Chat task for manual handling?",
+          details: `Repository ${entry.repository}\nTask ${task.id}\nThis is JSON text for review. It will not be sent to the agent.`,
+          preview: taskPreview(task.instruction),
+          action: task.accepted ? "Close review" : "Accept task",
+        }, signal);
+        if (!accepted || !current(scope, ctx) || task.accepted) return;
         const status = await pi.exec(helper, [...qaDevice(entry.workspace), "status", "--json"], { signal, timeout: 15_000 });
         if (!current(scope, ctx)) return;
-        if (rejected(status.code)) { stopTasks(scope); throw new Error(); }
+        if (rejected(status.code)) {
+          disableTasks(scope);
+          ctx.ui.notify("The Chat device is no longer available. Nothing was dispatched.", "warning");
+          return;
+        }
         if (status.code !== 0 || status.stdout.length > 1024) throw new Error();
         const seat = JSON.parse(status.stdout);
-        if (seat?.id !== entry.device || seat.workspace_id !== entry.workspace) { stopTasks(scope); throw new Error(); }
+        if (seat?.id !== entry.device || seat.workspace_id !== entry.workspace) {
+          disableTasks(scope);
+          ctx.ui.notify("The Chat device changed. Nothing was dispatched.", "warning");
+          return;
+        }
         const result = await pi.exec(helper, taskArgs(entry, "confirm", task.id), { signal, timeout: 15_000 });
-        if (!current(scope, ctx)) return;
-        if (rejected(result.code)) { stopTasks(scope); throw new Error(); }
+        if (!current(scope, ctx) || taskRejected(scope, result.code, ctx)) return;
         if (result.code !== 0 || result.stdout.length > 1024) throw new Error();
         const receipt: unknown = JSON.parse(result.stdout);
         if (!taskScope(receipt, entry) || receipt.state !== "confirmed" || receipt.id !== task.id) throw new Error();
         task.accepted = true;
         ctx.ui.notify("Task accepted for manual handling; no agent was started. Use /share-hep-chat-task-result to write a private result.");
       } catch {
-        if (ctx.sessionManager.getSessionId() === owner) ctx.ui.notify("Chat could not confirm this task and device. Nothing was dispatched.", "warning");
+        if (current(scope, ctx)) ctx.ui.notify("Chat could not confirm this task and device. Nothing was dispatched.", "warning");
       } finally { busy.delete(owner); }
     },
   });
@@ -471,7 +532,7 @@ export default function registerChat(
     async handler(args, ctx) {
       const scope = polling;
       if (!helper || args.trim() || !scope || !current(scope, ctx) || busy.has(scope.owner)) return;
-      const task = scope.task;
+      const task = scope.inbox.task;
       if (!task?.accepted) {
         ctx.ui.notify("Review and accept the task locally before sharing a private result.");
         return;
@@ -479,31 +540,60 @@ export default function registerChat(
       const { owner, entry, controller: { signal } } = scope;
       busy.add(owner);
       try {
-        const result = task.result ?? await ctx.ui.editor("Write a private task result (no secrets or transcript)", "", { signal });
+        const ui = await (widgets ??= widgetsLoader());
+        const result = task.result ?? await privateTaskResult(ctx, ui, signal);
         if (!current(scope, ctx) || result === undefined) return;
         if (!validTaskText(result)) {
-          ctx.ui.notify("Write up to 1,000 characters of nonblank plain text with no control codes.", "warning");
+          ctx.ui.notify("Write up to 1,000 characters of nonblank plain text, without a BOM or control codes.", "warning");
           return;
         }
-        if (!await ctx.ui.confirm(task.result === undefined ? "Share only your authored result?" : "Retry the same private result?",
-          `Repository ${entry.repository}\nTask ${task.id}\nOnly this text goes to the verified owner’s Chat task inbox, not the thread.`, { signal })
-          || !current(scope, ctx)) return;
+        if (!await privateTaskConfirm(ctx, ui, {
+          title: task.result === undefined ? "Share this exact private result?" : "Retry this exact private result?",
+          details: `Repository ${entry.repository}\nTask ${task.id}\nOnly the text below (shown as JSON) goes to the verified owner’s Chat task inbox.`,
+          preview: taskPreview(result),
+          action: "Share private result",
+        }, signal) || !current(scope, ctx)) return;
         task.result = result;
         const reply = await complete(helper, taskArgs(entry, "complete", task.id), result, signal);
-        if (!current(scope, ctx)) return;
-        if (reply.code === 3 || reply.code === 5 || reply.code === 6) {
-          stopTasks(scope);
-          ctx.ui.notify("Chat task polling stopped: this device or attachment is no longer available.", "warning");
-          return;
-        }
+        if (!current(scope, ctx) || taskRejected(scope, reply.code, ctx)) return;
         if (reply.code !== 0 || reply.stdout.length > 1024) throw new Error();
         const receipt: unknown = JSON.parse(reply.stdout);
         if (!taskScope(receipt, entry) || receipt.state !== "completed" || receipt.id !== task.id) throw new Error();
-        scope.task = undefined;
-        scheduleClaim(scope);
+        advanceTask(scope);
         ctx.ui.notify("Private task result shared.");
       } catch {
         if (current(scope, ctx)) ctx.ui.notify("Private result not confirmed. Retry only the same result.", "warning");
+      } finally { busy.delete(owner); }
+    },
+  });
+
+  pi.registerCommand("abandon-hep-chat-task", {
+    description: "Cancel the claimed task without sharing a result",
+    async handler(args, ctx) {
+      const scope = polling;
+      if (!helper || args.trim() || !scope || !current(scope, ctx) || busy.has(scope.owner)) return;
+      const task = scope.inbox.task;
+      if (!task) {
+        ctx.ui.notify("There is no claimed Chat task to abandon for this session.");
+        return;
+      }
+      const { owner, entry, controller: { signal } } = scope;
+      busy.add(owner);
+      try {
+        if (!await privateTaskConfirm(ctx, await (widgets ??= widgetsLoader()), {
+          title: "Abandon this claimed Chat task?",
+          details: `Repository ${entry.repository}\nTask ${task.id}\nThis cancels the task. No draft result will be sent.`,
+          action: "Abandon task",
+        }, signal) || !current(scope, ctx)) return;
+        const result = await pi.exec(helper, taskArgs(entry, "abandon", task.id), { signal, timeout: 15_000 });
+        if (!current(scope, ctx) || taskRejected(scope, result.code, ctx)) return;
+        if (result.code !== 0 || result.stdout.length > 1024) throw new Error();
+        const receipt: unknown = JSON.parse(result.stdout);
+        if (!taskScope(receipt, entry) || receipt.state !== "abandoned" || receipt.id !== task.id) throw new Error();
+        advanceTask(scope);
+        ctx.ui.notify("Chat task abandoned. No result was shared.");
+      } catch {
+        if (current(scope, ctx)) ctx.ui.notify("Abandonment not confirmed. Retry /abandon-hep-chat-task.", "warning");
       } finally { busy.delete(owner); }
     },
   });

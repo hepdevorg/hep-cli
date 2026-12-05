@@ -743,6 +743,8 @@ func testChatDeviceTasks(f *chatFixture, attachmentRoute, attachmentID, seatID s
 	f.run(exit.Usage, "", args("claim")...)
 	f.selected(exit.Auth, "", append(args("claim"), "--device-id", taskID)...)
 	f.selected(exit.Usage, "", args("complete", taskID)...)
+	f.selected(exit.Usage, "\ufeff", args("complete", taskID)...)
+	f.selected(exit.Usage, "a\ufeffb", args("complete", taskID)...)
 	if requests != 0 {
 		t.Fatal("invalid or wrong-device command attempted a task request")
 	}
@@ -762,6 +764,8 @@ func testChatDeviceTasks(f *chatFixture, attachmentRoute, attachmentID, seatID s
 	f.selected(exit.Failure, "", args("claim")...)
 	payload = `{"id":"` + taskID + `","instruction":"\u001b","repository":"example/sandbox"}`
 	f.selected(exit.Failure, "", args("claim")...)
+	payload = `{"id":"` + taskID + `","instruction":"\ufeff","repository":"example/sandbox"}`
+	f.selected(exit.Failure, "", args("claim")...)
 	raw, err := sonic.Marshal(map[string]string{"id": taskID, "instruction": instruction, "repository": repository})
 	if err != nil {
 		t.Fatal(err)
@@ -772,6 +776,8 @@ func testChatDeviceTasks(f *chatFixture, attachmentRoute, attachmentID, seatID s
 	assertReceipt(f.selected(exit.OK, "", args("confirm", taskID)...), "confirmed", taskID, "", "")
 	path = route + "/" + taskID + "/complete"
 	assertReceipt(f.selected(exit.OK, authored, args("complete", taskID)...), "completed", taskID, "", "")
+	path = route + "/" + taskID + "/abandon"
+	assertReceipt(f.selected(exit.OK, "", args("abandon", taskID)...), "abandoned", taskID, "", "")
 }
 
 func testChatDeviceProgress(f *chatFixture, attachmentRoute, attachmentID string) {

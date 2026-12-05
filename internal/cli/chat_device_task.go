@@ -34,6 +34,7 @@ func (c *chatCommands) deviceTask(action string) *cobra.Command {
 			"claim":    "Claim an approved task for this exact local session attachment",
 			"confirm":  "Confirm a claimed task still belongs to this exact active attachment",
 			"complete": "Privately share only an authored task result from stdin",
+			"abandon":  "Cancel this claimed task without sharing a result",
 		}[action],
 		Args: func(_ *cobra.Command, args []string) error {
 			if len(args) != wanted {
@@ -82,8 +83,8 @@ func (c *chatCommands) deviceTask(action string) *cobra.Command {
 				return exit.New(exit.Failure, "could not read the task result from stdin")
 			}
 			text := string(data)
-			if !validChatProgressText(text) {
-				return exit.New(exit.Usage, "provide 1–1000 characters of nonblank UTF-8 plain text on stdin (no control characters except tab and newline)")
+			if !validChatTaskText(text) {
+				return exit.New(exit.Usage, "provide 1–1000 characters of nonblank UTF-8 plain text on stdin (no BOM or controls except tab and newline)")
 			}
 			body, err = sonic.ConfigStd.Marshal(struct {
 				Result string `json:"result"`
@@ -98,9 +99,13 @@ func (c *chatCommands) deviceTask(action string) *cobra.Command {
 				return exit.New(exit.Auth, "the Chat device enrollment changed")
 			}
 			if hasTaskID {
-				receipt.State = "confirmed"
-				if action == "complete" {
+				switch action {
+				case "confirm":
+					receipt.State = "confirmed"
+				case "complete":
 					receipt.State = "completed"
+				case "abandon":
+					receipt.State = "abandoned"
 				}
 				return r.request(cmd.Context(), token, http.MethodPost, path+"/"+receipt.ID+"/"+action, body, http.StatusNoContent, nil)
 			}
@@ -118,7 +123,7 @@ func (c *chatCommands) deviceTask(action string) *cobra.Command {
 			if err != nil {
 				return err
 			}
-			if !chatDeviceUUID(claimed.ID) || !validChatProgressText(claimed.Instruction) ||
+			if !chatDeviceUUID(claimed.ID) || !validChatTaskText(claimed.Instruction) ||
 				len(claimed.Repository) > 256 || !chatTaskRepository.MatchString(claimed.Repository) {
 				return exit.New(exit.Failure, "Chat returned an invalid task receipt")
 			}
@@ -133,4 +138,8 @@ func (c *chatCommands) deviceTask(action string) *cobra.Command {
 		return printJSON(cmd, receipt)
 	}
 	return cmd
+}
+
+func validChatTaskText(text string) bool {
+	return !strings.ContainsRune(text, '\ufeff') && validChatProgressText(text)
 }

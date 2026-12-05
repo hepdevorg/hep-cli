@@ -79,6 +79,7 @@ func (c *chatCommands) device() *cobra.Command {
 		c.deviceTask("claim"),
 		c.deviceTask("confirm"),
 		c.deviceTask("complete"),
+		c.deviceTask("abandon"),
 		&cobra.Command{
 			Use: "helper-path", Short: "Print the validated absolute hep executable path for local Chat extensions",
 			Args: noArgs, RunE: c.deviceHelperPath,
