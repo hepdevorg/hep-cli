@@ -109,6 +109,18 @@ does not send conversation history, launch work, or read responses into model
 context. `/share-hep-chat-progress` sends only the note you write and confirm,
 including the whitespace you entered.
 
+To receive approved tasks, use `/attach-hep-chat WORKSPACE CHANNEL THREAD --accept-tasks`
+in an interactive omp 19.1.1 terminal and confirm there. Plain attachments
+do not receive tasks. `/review-hep-chat-task` shows the exact approved
+instruction for local acceptance and manual handling; it never dispatches it
+to the agent. Switch back to the same session in that omp process to resume
+review. If a failed session switch interrupts polling, repeat the exact
+attach command there to resume the existing attachment. `/share-hep-chat-task-result`
+previews the editor’s exact outgoing text after any terminal paste normalization.
+It sends only that text to the verified owner's task inbox, not the thread. Use
+`/abandon-hep-chat-task` to cancel a claimed task without sharing a result.
+Task review and result dialogs aren't sent to omp collaboration guests.
+
 ### hep login
 
 ```sh

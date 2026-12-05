@@ -815,6 +815,12 @@ func (r *chatRun) verifyWorkspace(ctx context.Context, token string) (chatSessio
 var errChatUnauthorized = exit.New(exit.Auth, "Chat refused the sign-in; run `hep chat login` again")
 
 func (r *chatRun) request(ctx context.Context, token, method, path string, body []byte, want int, out any) error {
+	return r.requestWithOptionalBody(ctx, token, method, path, body, want, out, false)
+}
+
+func (r *chatRun) requestWithOptionalBody(
+	ctx context.Context, token, method, path string, body []byte, want int, out any, emptyOK bool,
+) error {
 	req, err := http.NewRequestWithContext(ctx, method, r.api+"/v1"+path, bytes.NewReader(body))
 	if err != nil {
 		return exit.New(exit.Failure, "could not prepare Chat request")
@@ -836,6 +842,10 @@ func (r *chatRun) request(ctx context.Context, token, method, path string, body 
 		return exit.New(exit.Failure, "could not reach Chat")
 	}
 	defer res.Body.Close() //nolint:errcheck // A read-only response close cannot change the receipt already read.
+
+	if emptyOK && res.StatusCode == http.StatusNoContent {
+		return errChatNoTask
+	}
 
 	if res.StatusCode != want {
 		if r.device {
@@ -877,6 +887,8 @@ func (r *chatRun) request(ctx context.Context, token, method, path string, body 
 			limit = chatDeviceInventoryMaxResponse
 		case strings.HasSuffix(route, "/progress"):
 			limit = 8 << 10 // Up to 1000 Unicode code points, plus receipt fields.
+		case strings.HasSuffix(route, "/tasks/claim"):
+			limit = 16 << 10 // Escaped instruction plus the claim envelope.
 		default:
 			limit = 4 << 10
 		}
