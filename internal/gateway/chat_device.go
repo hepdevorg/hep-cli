@@ -1,6 +1,7 @@
 package gateway
 
 import (
+	"cmp"
 	"context"
 	"errors"
 
@@ -10,73 +11,137 @@ import (
 var errChatDeviceAlreadyJoined = exit.New(exit.Conflict,
 	"a Chat device is already joined for this environment; disconnect it before joining another")
 
-// ChatDeviceBinding records the explicit enrollment intent, verified seat and
-// any subsequent revocation confirmation. An empty ID is pending, not joined.
-type ChatDeviceBinding struct {
-	ID          string `json:"id,omitempty"`
-	Name        string `json:"name"`
+// ChatDeviceLabel identifies Chat enrollment without exposing a hostname.
+const ChatDeviceLabel = "hep Chat device"
+
+// ChatDeviceIdentity is the person, workspace, and issuer session verified
+// by Chat for the bearer, not the bearer's unverified display claims.
+type ChatDeviceIdentity struct {
 	WorkspaceID string `json:"workspace_id"`
-	Revoked     bool   `json:"revoked,omitempty"`
+	SessionID   string `json:"session_id"`
+	UserID      string `json:"user_id"`
 }
 
-// JoinChatDevice keeps the grant and intent before contacting Chat. A failed
-// or interrupted enrollment can resume on exactly that Accounts session.
+// ChatDeviceBinding records the enrollment and any revocation confirmation.
+// An empty ID is pending, not joined. LocalSession never leaves the machine.
+type ChatDeviceBinding struct {
+	ID string `json:"id,omitempty"`
+	// SeatReceiptID records a successful POST without marking the seat active.
+	SeatReceiptID   string `json:"seat_receipt_id,omitempty"`
+	Name            string `json:"name"`
+	WorkspaceID     string `json:"workspace_id"`
+	IssuerSessionID string `json:"issuer_session_id,omitempty"`
+	UserID          string `json:"user_id,omitempty"`
+	LocalSession    string `json:"local_session,omitempty"`
+	Revoked         bool   `json:"revoked,omitempty"`
+}
+
+// CheckIdentity pins use of a chooser enrollment to its verified issuer
+// session and person, including after refresh.
+func (b ChatDeviceBinding) CheckIdentity(
+	ctx context.Context,
+	token string,
+	verify func(context.Context, string) (ChatDeviceIdentity, error),
+) error {
+	if b.IssuerSessionID == "" {
+		return nil // Explicit workspace enrollment has no chooser receipt.
+	}
+
+	identity, err := verify(ctx, token)
+	if err != nil {
+		return err
+	}
+
+	if identity.WorkspaceID != b.WorkspaceID || identity.SessionID != b.IssuerSessionID || identity.UserID != b.UserID {
+		return exit.New(exit.Auth, "Chat returned a different Accounts session, workspace, or person")
+	}
+
+	return nil
+}
+
+// ChatDeviceJoin describes a local enrollment. Verify is required for the
+// Accounts workspace chooser; otherwise Intent already names a workspace.
+type ChatDeviceJoin struct {
+	Intent ChatDeviceBinding
+	Show   func(DeviceCode)
+	Verify func(context.Context, string) (ChatDeviceIdentity, error)
+	Enroll func(context.Context, string, ChatDeviceBinding, bool, func(string) error) (string, error)
+}
+
+// JoinChatDevice keeps the grant and intent before attempting enrollment. A
+// failed or interrupted enrollment can resume on exactly that Accounts session.
 func (s *Service) JoinChatDevice(
-	ctx context.Context, profile Profile, show func(DeviceCode), intent ChatDeviceBinding,
-	enroll func(context.Context, string, bool) (string, error),
-) (string, error) {
+	ctx context.Context, profile Profile, join ChatDeviceJoin,
+) (ChatDeviceBinding, error) {
 	profile = profile.ForChatDevice()
+	intent := join.Intent
+	chooser := join.Verify != nil
 
 	if !s.Store.KeyringAvailable() {
-		return "", exit.New(exit.Blocked, "unlock the OS credential store before joining a Chat device")
+		return ChatDeviceBinding{}, exit.New(
+			exit.Blocked,
+			"unlock the OS credential store before joining a Chat device",
+		)
 	}
 
 	unlock, err := s.lockSession(profile)
 	if err != nil {
-		return "", err
+		return ChatDeviceBinding{}, err
+	}
+
+	if err = ctx.Err(); err != nil {
+		unlock()
+		return ChatDeviceBinding{}, err
 	}
 
 	previous, _, err := s.LoadSession(profile)
 	if err != nil {
 		unlock()
-		return "", err
+		return ChatDeviceBinding{}, err
 	}
 
 	if previous != nil {
 		defer unlock()
 
 		binding := previous.ChatDevice
-		if binding.ID != "" || binding.Revoked {
-			return "", errChatDeviceAlreadyJoined
+		if binding.Revoked || binding.ID != "" && !chooser {
+			return ChatDeviceBinding{}, errChatDeviceAlreadyJoined
 		}
 
 		if previous.Issuer != profile.Issuer || binding.Name != intent.Name ||
-			binding.WorkspaceID != intent.WorkspaceID {
-			return "", exit.New(
+			binding.LocalSession != intent.LocalSession ||
+			(chooser && binding.IssuerSessionID == "") ||
+			(!chooser && (binding.IssuerSessionID != "" || binding.WorkspaceID != intent.WorkspaceID)) {
+			return ChatDeviceBinding{}, exit.New(
 				exit.Conflict,
-				"a different Chat device join is pending; use its original workspace and label or disconnect it",
+				"a different Chat device join is stored; use its original session or workspace and label, or disconnect it",
 			)
 		}
 
-		return s.finishChatDeviceJoin(ctx, profile, previous, true, enroll)
+		return s.finishChatDeviceJoin(ctx, profile, previous, join, true, "")
 	}
 
 	unlock()
 
+	if chooser {
+		if _, _, err = s.loadRevokes(profile); err != nil {
+			return ChatDeviceBinding{}, err
+		}
+	}
+
 	id, err := newSignInID()
 	if err != nil {
-		return "", err
+		return ChatDeviceBinding{}, err
 	}
 	// The guarded exchange reacquires the shared lock before redemption, but
 	// allows the user to approve the account without holding a lock.
-	redeemed, err := s.deviceSignIn(ctx, profile, show, true)
+	redeemed, err := s.deviceSignIn(ctx, profile, join.Show, true, chooser)
 	if err != nil {
-		return "", err
+		return ChatDeviceBinding{}, err
 	}
 	defer redeemed.finish()
 
 	session, access := s.sessionFromRedemption(profile, id, redeemed)
-	session.ChatDevice = &intent
 
 	// Durable pending state is never a replacement, even if another process
 	// joined while the browser was granting approval.
@@ -88,31 +153,62 @@ func (s *Service) JoinChatDevice(
 
 		stageErr := s.stageSignIn(profile, session)
 
-		return "", errors.Join(err, s.revokeRejected(ctx, profile, session, stageErr == nil))
+		return ChatDeviceBinding{}, errors.Join(err, s.revokeRejected(ctx, profile, session, stageErr == nil))
 	}
 
+	if chooser {
+		if err = s.stageSignIn(profile, session); err != nil {
+			return ChatDeviceBinding{}, errors.Join(err, s.revokeRejected(ctx, profile, session, false))
+		}
+
+		identity, err := join.Verify(ctx, access.Token)
+		if err != nil {
+			return ChatDeviceBinding{}, errors.Join(err, s.revokeRejected(ctx, profile, session, true))
+		}
+
+		if err = ctx.Err(); err != nil {
+			return ChatDeviceBinding{}, errors.Join(err, s.revokeRejected(ctx, profile, session, true))
+		}
+
+		intent.WorkspaceID, intent.IssuerSessionID, intent.UserID = identity.WorkspaceID, identity.SessionID, identity.UserID
+	}
+
+	session.ChatDevice = &intent
+
 	if _, err = s.saveSession(profile, session, false); err != nil {
-		return "", errors.Join(
+		return ChatDeviceBinding{}, errors.Join(
 			exit.New(exit.Blocked, "could not save the pending Chat device in the OS credential store"),
-			s.revokeRejected(ctx, profile, session, false),
+			s.revokeRejected(ctx, profile, session, chooser),
 		)
+	}
+
+	if chooser {
+		// If the cleanup fails, pending revocation skips the stored sign-in.
+		s.removeStagedSignIn(profile, id) //nolint:errcheck,gosec // An already staged, active grant is not orphaned.
 	}
 
 	s.cacheToken(profile, redeemed.audience, &access, false)
 
-	return s.finishChatDeviceJoin(ctx, profile, session, false, enroll)
+	return s.finishChatDeviceJoin(ctx, profile, session, join, false, access.Token)
 }
 
 func (s *Service) finishChatDeviceJoin(
-	ctx context.Context, profile Profile, session *Session, resume bool,
-	enroll func(context.Context, string, bool) (string, error),
-) (string, error) {
+	ctx context.Context, profile Profile, session *Session, join ChatDeviceJoin, resume bool, verified string,
+) (ChatDeviceBinding, error) {
 	var id string
 
 	err := s.withChatDeviceToken(ctx, profile, session, false, func(token string) error {
+		if token != verified {
+			if err := session.ChatDevice.CheckIdentity(ctx, token, join.Verify); err != nil {
+				return err
+			}
+		}
+
 		var err error
 
-		id, err = enroll(ctx, token, resume)
+		id, err = join.Enroll(ctx, token, *session.ChatDevice, resume, func(seatID string) error {
+			return s.saveChatDeviceReceipt(profile, session, seatID, false)
+		})
 
 		return err
 	})
@@ -121,38 +217,65 @@ func (s *Service) finishChatDeviceJoin(
 			// A definitive first rejection did not create a seat. Save that
 			// fact so an interrupted Accounts revocation is retryable.
 			if saveErr := s.markChatDeviceRevoked(profile, session); saveErr != nil {
-				return "", errors.Join(err, saveErr)
+				return ChatDeviceBinding{}, errors.Join(err, saveErr)
 			}
 
 			_, revokeErr := s.signOutLocked(ctx, profile, nil)
 
-			return "", errors.Join(err, revokeErr)
+			return ChatDeviceBinding{}, errors.Join(err, revokeErr)
 		}
 
-		return "", errors.Join(err, exit.New(exit.Failure,
-			"Chat device join is pending; retry the same workspace and label when Chat and Accounts are reachable"))
+		if session.ChatDevice.ID != "" {
+			return ChatDeviceBinding{}, err
+		}
+
+		return ChatDeviceBinding{}, errors.Join(err, errors.New(
+			"the Chat device join is pending; retry the original join when Chat and Accounts are reachable"))
 	}
 
-	// Recheck the shared entry before promotion. The receipt must attach to
-	// precisely the pending grant and locally chosen intent.
+	if err = ctx.Err(); err != nil {
+		return ChatDeviceBinding{}, err
+	}
+
+	if session.ChatDevice.ID != "" {
+		return *session.ChatDevice, nil // An idempotent join verified the existing active seat.
+	}
+
+	if err = s.saveChatDeviceReceipt(profile, session, id, true); err != nil {
+		return ChatDeviceBinding{}, err
+	}
+
+	return *session.ChatDevice, nil
+}
+
+// The shared lock covers both the recovery receipt and promotion to an active
+// seat. Recheck that each write still belongs to exactly the same local grant.
+func (s *Service) saveChatDeviceReceipt(profile Profile, session *Session, id string, confirmed bool) error {
 	current, _, err := s.LoadSession(profile)
 	if err != nil {
-		return "", err
+		return err
 	}
 
 	if current == nil || current.ID != session.ID || *current.ChatDevice != *session.ChatDevice {
-		return "", ErrSignInChanged
+		return ErrSignInChanged
 	}
 
-	current.ChatDevice.ID = id
+	if confirmed {
+		current.ChatDevice.ID, current.ChatDevice.SeatReceiptID = id, ""
+	} else {
+		current.ChatDevice.SeatReceiptID = id
+	}
+
 	if _, err = s.saveSession(profile, current, false); err != nil {
-		return "", exit.New(
+		return exit.New(
 			exit.Blocked,
 			"could not save the Chat device receipt; retry the same join after unlocking the OS credential store",
 		)
 	}
 
-	return id, nil
+	*session = *current
+
+	return nil
 }
 
 // DisconnectChatDevice confirms seat revocation before revoking Accounts. If
@@ -160,6 +283,7 @@ func (s *Service) finishChatDeviceJoin(
 // person sign-in; an unknown seat remains pending rather than dropping proof.
 func (s *Service) DisconnectChatDevice(
 	ctx context.Context, profile Profile, workspace string,
+	verify func(context.Context, string) (ChatDeviceIdentity, error),
 	lookup func(token, name, workspace string) (string, error),
 	revokeSeat func(token, id string) error,
 	revokeAsPerson func(id, workspace string) error,
@@ -172,6 +296,10 @@ func (s *Service) DisconnectChatDevice(
 	}
 	defer unlock()
 
+	if err = ctx.Err(); err != nil {
+		return false, err
+	}
+
 	return s.signOutLocked(ctx, profile, func(session *Session) error {
 		binding := session.ChatDevice
 		if session.Issuer != profile.Issuer || workspace != "" && binding.WorkspaceID != workspace {
@@ -182,14 +310,22 @@ func (s *Service) DisconnectChatDevice(
 			return nil
 		}
 
-		id := binding.ID
+		id := cmp.Or(binding.ID, binding.SeatReceiptID)
 
 		err := s.withChatDeviceToken(ctx, profile, session, true, func(token string) error {
+			if err := binding.CheckIdentity(ctx, token, verify); err != nil {
+				return err
+			}
+
 			if id == "" {
 				var err error
 
 				id, err = lookup(token, binding.Name, binding.WorkspaceID)
 				if err != nil {
+					if binding.IssuerSessionID != "" && exit.CodeOf(err) == exit.NotFound {
+						return nil // No active seat exists for the verified issuer session.
+					}
+
 					return errors.Join(
 						err,
 						exit.New(
@@ -199,8 +335,7 @@ func (s *Service) DisconnectChatDevice(
 					)
 				}
 				// Preserve the reconciled ID even if the seat DELETE fails.
-				session.ChatDevice.ID = id
-				if _, err = s.saveSession(profile, session, false); err != nil {
+				if err = s.saveChatDeviceReceipt(profile, session, id, false); err != nil {
 					return err
 				}
 			}
