@@ -31,7 +31,7 @@ func (s *Service) JoinChatDevice(
 		return "", exit.New(exit.Blocked, "unlock the OS credential store before joining a Chat device")
 	}
 
-	unlock, err := s.lockSession(profile)
+	unlock, err := s.lockSession(ctx, profile)
 	if err != nil {
 		return "", err
 	}
@@ -166,7 +166,7 @@ func (s *Service) DisconnectChatDevice(
 ) (bool, error) {
 	profile = profile.ForChatDevice()
 
-	unlock, err := s.lockSession(profile)
+	unlock, err := s.lockSession(ctx, profile)
 	if err != nil {
 		return false, err
 	}

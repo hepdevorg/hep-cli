@@ -297,10 +297,33 @@ func checkRejectedChatSignIn(t *testing.T, cancelOnRedeem bool) {
 	}
 }
 
+func TestSessionLockObservesCancellation(t *testing.T) {
+	t.Parallel()
+	dir := t.TempDir()
+
+	held, err := lockNamed(t.Context(), dir, "chat-test.lock", "checking cancellation")
+	if err != nil {
+		t.Fatal(err)
+	}
+	defer unlock(held)
+
+	ctx, cancel := context.WithTimeout(t.Context(), 50*time.Millisecond)
+	defer cancel()
+
+	f, err := lockNamed(ctx, dir, "chat-test.lock", "waiting to refresh")
+	if !errors.Is(err, context.DeadlineExceeded) {
+		if f != nil {
+			unlock(f)
+		}
+
+		t.Fatalf("expected context deadline for a held credential lock, got %v", err)
+	}
+}
+
 func chatApprovalLockProbe(t *testing.T, service *Service, profile Profile) func() {
 	t.Helper()
 
-	file, err := lockNamed(service.Dir, profile.SessionName()+".lock", "checking the approval wait")
+	file, err := lockNamed(t.Context(), service.Dir, profile.SessionName()+".lock", "checking the approval wait")
 	if err != nil {
 		t.Fatal(err)
 	}
