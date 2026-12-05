@@ -314,7 +314,7 @@ type redemption struct {
 // without a resource (approval decides the products); a dedicated client
 // names its sole resource when starting and redeeming the grant.
 func (s *Service) deviceSignIn(
-	ctx context.Context, profile Profile, show func(DeviceCode), guarded bool,
+	ctx context.Context, profile Profile, show func(DeviceCode), guarded, requireComplete bool,
 ) (redemption, error) {
 	found, err := s.discover(ctx, profile)
 	if err != nil {
@@ -326,7 +326,10 @@ func (s *Service) deviceSignIn(
 		form.Set("resource", profile.product.audiences[0].Resource)
 	}
 
-	if profile.product != &chatSeatDevice {
+	switch {
+	case requireComplete:
+		form.Set("hep_device_name", ChatDeviceLabel)
+	case profile.product != &chatSeatDevice:
 		if name := s.deviceName(); name != "" {
 			form.Set("hep_device_name", name)
 		}
@@ -354,6 +357,17 @@ func (s *Service) deviceSignIn(
 	// The approval page must be the issuer's own: hep shows its address.
 	issuer, _ := secureURL(profile.Issuer)
 
+	if requireComplete {
+		page, ok := completeDeviceApproval(issuer, start.VerificationURIComplete, start.UserCode)
+		if !ok {
+			return redemption{}, errors.New("start the sign-in: Accounts returned no valid prefilled approval URL")
+		}
+
+		show(DeviceCode{URL: page.String(), UserCode: start.UserCode})
+
+		return s.pollDevice(ctx, profile, found, start, guarded)
+	}
+
 	verification := start.VerificationURIComplete
 	if profile.product != nil || !sameOrigin(issuer, verification) {
 		verification = start.VerificationURI
@@ -367,6 +381,19 @@ func (s *Service) deviceSignIn(
 	show(DeviceCode{URL: page.String(), UserCode: start.UserCode})
 
 	return s.pollDevice(ctx, profile, found, start, guarded)
+}
+
+// The Accounts chooser's complete URL may carry only the displayed user
+// code. Never open a different route, a redirect parameter, or plain HTTP.
+func completeDeviceApproval(issuer *url.URL, address, code string) (*url.URL, bool) {
+	page, ok := secureURL(address)
+	if !ok || issuer.Scheme != "https" || page.Scheme != issuer.Scheme || !strings.EqualFold(page.Host, issuer.Host) ||
+		page.EscapedPath() != strings.TrimRight(issuer.EscapedPath(), "/")+"/device" ||
+		strings.Contains(address, "#") {
+		return nil, false
+	}
+
+	return page, page.RawQuery == "user_code="+code
 }
 
 // pollDevice polls the token endpoint at the issuer's interval (5 s by

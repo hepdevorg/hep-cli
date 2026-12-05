@@ -42,19 +42,21 @@ const (
 var chatUUID = regexp.MustCompile(`^[0-9a-f]{8}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{12}$`)
 
 type chatCommands struct {
-	env       *Env
-	envName   string
-	workspace string
+	env        *Env
+	envName    string
+	workspace  string
+	ompSession string
 }
 
 type chatRun struct {
-	profile   gateway.Profile
-	service   *gateway.Service
-	http      http.Client
-	api       string
-	console   string
-	workspace string
-	device    bool
+	profile             gateway.Profile
+	service             *gateway.Service
+	http                http.Client
+	api                 string
+	console             string
+	workspace           string
+	device              bool
+	deviceJoinAttempted bool
 }
 
 type chatSession struct {
@@ -99,7 +101,7 @@ func chatCommand(env *Env) *cobra.Command {
 	}
 	group.PersistentFlags().StringVar(&c.envName, "env", gateway.DefaultEnv, "hepos environment (prod or qa)")
 	group.PersistentFlags().
-		StringVar(&c.workspace, "workspace", "", "Selected Accounts workspace UUID (required except for disconnect)")
+		StringVar(&c.workspace, "workspace", "", "Explicit Accounts workspace UUID")
 
 	channels := &cobra.Command{
 		Use: "channels", Short: "Find repository channels",

@@ -34,6 +34,36 @@ This is not the CLI of the archived `hepdevorg/hep` proof of concept.
 Every command accepts `--json` for one machine-readable JSON document on stdout; help stays
 text.
 
+### Join QA Chat
+
+Load the Chat extension from the same release as your installed `hep`, using
+omp 19.1.1. To load it for one run from this checkout:
+
+```sh
+HEP_CHAT_HELPER="$(/absolute/path/to/hep chat device helper-path)" &&
+  HEP_CHAT_HELPER="$HEP_CHAT_HELPER" npx --yes --package @oh-my-pi/pi-coding-agent@19.1.1 omp -e "$PWD/harness/omp-chat.ts"
+```
+
+If you already have omp 19.1.1, use `omp -e "$PWD/harness/omp-chat.ts"` in
+place of the `npx` command. The extension runs only the configured, validated
+absolute path to `hep`, not a command found through `PATH`.
+
+Run `/join-hep-chat` without arguments in the omp session you want to connect.
+Keep session saving enabled. Accounts opens with a prefilled one-time code;
+confirm it and choose your workspace there. Only the initiating session is
+bound to the enrollment. Untitled sessions appear as **Chat session** in the
+resume picker. Joining does not upload prompts, start agents, or subscribe to
+threads.
+
+For standalone enrollment, use `hep chat --env qa device join`. The OS
+credential store must be available. If the browser doesn't open, use the
+verified Accounts link shown in omp or the terminal. To stop waiting, run
+`/join-hep-chat` again in omp or press Ctrl-C in the standalone CLI. If
+enrollment could not be confirmed, retry from the original session.
+
+Use `hep chat --env qa device status` to check enrollment or
+`hep chat --env qa device disconnect` to revoke it from a terminal.
+
 ### hep login
 
 ```sh
