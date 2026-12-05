@@ -359,6 +359,50 @@ func (s *Service) DisconnectChatDevice(
 	})
 }
 
+// WithChatDeviceDM authorizes one operation on an existing chooser enrollment.
+// Keep the same session lock as join and disconnect until the operation ends.
+func (s *Service) WithChatDeviceDM(
+	ctx context.Context, profile Profile, workspace, localSession, deviceID string,
+	verify func(context.Context, string) (ChatDeviceIdentity, error),
+	operation func(token string, binding ChatDeviceBinding) error,
+) error {
+	profile = profile.ForChatDevice()
+
+	unlock, err := s.lockSession(profile)
+	if err != nil {
+		return err
+	}
+	defer unlock()
+
+	session, _, err := s.LoadSession(profile)
+	if err != nil {
+		return err
+	}
+
+	if session == nil || session.Issuer != profile.Issuer {
+		return exit.New(exit.Auth, "no Chat device enrollment for this environment")
+	}
+
+	binding := *session.ChatDevice
+	if binding.Revoked || binding.ID == "" || binding.ID != deviceID ||
+		binding.WorkspaceID != workspace || binding.LocalSession == "" || binding.LocalSession != localSession ||
+		binding.IssuerSessionID == "" || binding.UserID == "" {
+		return exit.New(exit.Auth, "no active Chat device enrollment matches this session, device and workspace")
+	}
+
+	return s.withChatDeviceToken(ctx, profile, session, false, func(token string) error {
+		if *session.ChatDevice != binding {
+			return ErrSignInChanged
+		}
+
+		if err := binding.CheckIdentity(ctx, token, verify); err != nil {
+			return err
+		}
+
+		return operation(token, binding)
+	})
+}
+
 func (s *Service) withChatDeviceToken(
 	ctx context.Context, profile Profile, session *Session, retryForbidden bool, operation func(string) error,
 ) error {

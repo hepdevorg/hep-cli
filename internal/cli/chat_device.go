@@ -91,6 +91,7 @@ func (c *chatCommands) device() *cobra.Command {
 		Use: "helper-path", Short: "Print the validated absolute hep executable path for the Chat extension",
 		Args: noArgs, RunE: c.deviceHelperPath,
 	})
+	group.AddCommand(c.deviceDM())
 
 	return group
 }

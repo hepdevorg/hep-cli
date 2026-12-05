@@ -210,9 +210,10 @@ func Execute(ctx context.Context, env *Env, args []string) int {
 
 	if jsonRequested(args) {
 		fields := jsonError{Code: code.Name(), Message: err.Error()}
-		// A Flows or Publish refusal also names the API's problem and the next command.
+		// Product API refusals can carry allowlisted retry or recovery details.
 		if failure, ok := errors.AsType[*apiFailure](err); ok {
 			fields.Problem, fields.Next = failure.problem, failure.next
+			fields.RetryAfterSeconds = failure.retryAfterSeconds
 		}
 
 		body, marshalErr := sonic.Marshal(struct {
