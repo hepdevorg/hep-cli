@@ -47,6 +47,7 @@ func validChatDMText(text string) bool {
 
 func (c *chatCommands) deviceDM() *cobra.Command {
 	var device string
+
 	group := &cobra.Command{
 		Use: "dm", Short: "Transport explicit Chat DMs for this enrolled local session", Hidden: true,
 		RunE: func(cmd *cobra.Command, _ []string) error { return cmd.Help() },
@@ -58,8 +59,11 @@ func (c *chatCommands) deviceDM() *cobra.Command {
 }
 
 func (c *chatCommands) readDeviceDM(device *string) *cobra.Command {
-	var cursor string
-	var limit int
+	var (
+		cursor string
+		limit  int
+	)
+
 	cmd := &cobra.Command{
 		Use: "read", Short: "Return one JSON page from the existing private DM", Args: noArgs,
 		RunE: func(cmd *cobra.Command, _ []string) error {
@@ -76,10 +80,16 @@ func (c *chatCommands) readDeviceDM(device *string) *cobra.Command {
 				Items      []chatAgentDMMessage `json:"items"`
 				NextCursor string               `json:"next_cursor,omitempty"`
 			}
-			err := c.withDeviceDM(cmd, *device, http.MethodGet, func(ctx context.Context, r *chatRun, token, path string) error {
-				page.Items, page.NextCursor = nil, ""
-				return r.request(ctx, token, http.MethodGet, path+"?"+query.Encode(), nil, http.StatusOK, &page)
-			})
+
+			err := c.withDeviceDM(
+				cmd,
+				*device,
+				http.MethodGet,
+				func(ctx context.Context, r *chatRun, token, path string) error {
+					page.Items, page.NextCursor = nil, ""
+					return r.request(ctx, token, http.MethodGet, path+"?"+query.Encode(), nil, http.StatusOK, &page)
+				},
+			)
 			if err != nil {
 				return err
 			}
@@ -88,6 +98,7 @@ func (c *chatCommands) readDeviceDM(device *string) *cobra.Command {
 				page.NextCursor != "" && (page.NextCursor == cursor || len(page.Items) == 0) {
 				return exit.New(exit.Failure, "Chat returned an invalid DM page")
 			}
+
 			for _, message := range page.Items {
 				if !message.valid() {
 					return exit.New(exit.Failure, "Chat returned an invalid DM message")
@@ -109,18 +120,23 @@ func validChatDMCursor(cursor string) bool {
 
 func (c *chatCommands) sendDeviceDM(device *string) *cobra.Command {
 	var requestID string
+
 	cmd := &cobra.Command{
 		Use: "send", Short: "Send one explicit message from stdin and return its JSON receipt", Args: noArgs,
 		RunE: func(cmd *cobra.Command, _ []string) error {
 			id := strings.ToLower(requestID)
 			if !chatDeviceUUID(id) {
-				return exit.New(exit.Usage, "provide --request-id with a nonzero UUID; reuse it only for the exact same message")
+				return exit.New(
+					exit.Usage,
+					"provide --request-id with a nonzero UUID; reuse it only for the exact same message",
+				)
 			}
 
 			data, err := io.ReadAll(io.LimitReader(cmd.InOrStdin(), chatMaxText*utf8.UTFMax+1))
 			if err != nil {
 				return exit.New(exit.Failure, "could not read the Chat DM from stdin")
 			}
+
 			text := string(data)
 			if !validChatDMText(text) {
 				return exit.New(exit.Usage, "a Chat DM needs 1–10000 characters of valid UTF-8 and cannot be blank")
@@ -134,35 +150,56 @@ func (c *chatCommands) sendDeviceDM(device *string) *cobra.Command {
 				return err
 			}
 
-			var message chatAgentDMMessage
-			var possiblySent bool
-			err = c.withDeviceDM(cmd, *device, http.MethodPost, func(ctx context.Context, r *chatRun, token, path string) error {
-				for {
-					message = chatAgentDMMessage{}
-					err := r.request(ctx, token, http.MethodPost, path, body, http.StatusCreated, &message)
-					if err == nil && (!message.valid() || message.Sender != "agent" || message.Body != text) {
-						err = errChatDMAmbiguous
+			var (
+				message      chatAgentDMMessage
+				possiblySent bool
+			)
+
+			err = c.withDeviceDM(
+				cmd,
+				*device,
+				http.MethodPost,
+				func(ctx context.Context, r *chatRun, token, path string) error {
+					for {
+						message = chatAgentDMMessage{}
+
+						err := r.request(ctx, token, http.MethodPost, path, body, http.StatusCreated, &message)
+						if err == nil && (!message.valid() || message.Sender != "agent" || message.Body != text) {
+							err = errChatDMAmbiguous
+						}
+
+						if errors.Is(err, errChatDMAmbiguous) && !possiblySent && ctx.Err() == nil {
+							possiblySent = true
+							continue // Same bearer, DM, request UUID and serialized text; never regenerate intent.
+						}
+
+						possiblySent = possiblySent || errors.Is(err, errChatDMAmbiguous) || ctx.Err() != nil
+
+						return err
 					}
-					if errors.Is(err, errChatDMAmbiguous) && !possiblySent && ctx.Err() == nil {
-						possiblySent = true
-						continue // Same bearer, DM, request UUID and serialized text; never regenerate intent.
-					}
-					possiblySent = possiblySent || errors.Is(err, errChatDMAmbiguous) || ctx.Err() != nil
-					return err
-				}
-			})
+				},
+			)
 			if err != nil {
 				if possiblySent {
 					return &chatPostRetry{err: err, requestID: id}
 				}
+
 				return err
 			}
+
+			defer catchChatReceiptSIGPIPE()()
 
 			if err := printJSON(cmd, struct {
 				chatAgentDMMessage
 				RequestID string `json:"request_id"`
 			}{message, id}); err != nil {
-				return &chatPostRetry{err: exit.New(exit.Failure, "could not write the Chat DM receipt"), requestID: id}
+				return &chatPostRetry{
+					err: exit.New(
+						exit.Failure,
+						"Chat DM was committed, but the receipt could not be written to stdout",
+					),
+					requestID: id,
+				}
 			}
 
 			return nil
@@ -187,33 +224,47 @@ func (c *chatCommands) withDeviceDM(
 	}
 
 	ctx := cmd.Context()
+
 	var dmID string
+
 	return r.service.WithChatDeviceDM(ctx, r.profile, r.workspace, c.ompSession, device, r.verifyChatDeviceIdentity,
 		func(token string, binding gateway.ChatDeviceBinding) error {
 			seatID, err := r.lookupDeviceSeat(ctx, token, binding.Name, binding.WorkspaceID)
 			if err != nil {
 				return err
 			}
+
 			if seatID != binding.ID {
 				return exit.New(exit.Auth, "Chat returned a different device enrollment")
 			}
 
 			var dm chatAgentDM
+
 			err = r.request(ctx, token, currentMethod, chatCurrentAgentDM, nil, http.StatusOK, &dm)
 			if err != nil {
 				return err
 			}
+
 			if !chatDeviceUUID(dm.ID) || dm.DeviceID != binding.ID || dm.WorkspaceID != binding.WorkspaceID ||
 				dmID != "" && dmID != dm.ID {
 				return exit.New(exit.Auth, "Chat returned a different DM, device or workspace")
 			}
 
 			dmID = dm.ID
+
 			return operation(ctx, r, token, "/agent-dms/"+dmID+"/messages")
 		})
 }
 
-func chatDMHTTPError(status int) error {
+func chatDMHTTPError(res *http.Response) error {
+	status := res.StatusCode
+	if status == http.StatusConflict || status == http.StatusTooManyRequests ||
+		status == http.StatusServiceUnavailable {
+		if failure := chatDMProblem(res); failure != nil {
+			return failure
+		}
+	}
+
 	switch {
 	case status == http.StatusUnauthorized:
 		return gateway.ErrChatDeviceUnauthorized
@@ -224,10 +275,63 @@ func chatDMHTTPError(status int) error {
 	case status == http.StatusBadRequest:
 		return exit.New(exit.Usage, "Chat rejected the DM request; check the message, request ID or cursor")
 	case status == http.StatusConflict:
-		return exit.New(exit.Conflict, "Chat could not apply the DM request; the request ID may belong to different text")
+		return exit.New(exit.Conflict, "Chat could not apply the DM request")
+	case status == http.StatusTooManyRequests:
+		return exit.New(exit.Failure, "Chat DM is rate limited; retry later")
 	case status >= 500:
 		return errChatDMAmbiguous
 	default:
 		return exit.With(exit.Failure, fmt.Errorf("chat DM request returned HTTP %d", status))
 	}
+}
+
+// Only known status/code pairs may affect the CLI error contract. Never relay
+// any server text, including problem detail, title or unparsed Retry-After.
+func chatDMProblem(res *http.Response) *apiFailure {
+	const limit = 8 << 10
+
+	var problem struct {
+		Code string `json:"code"`
+	}
+
+	data, err := io.ReadAll(io.LimitReader(res.Body, limit+1))
+	if err != nil || len(data) > limit || sonic.ConfigStd.Unmarshal(data, &problem) != nil {
+		return nil //nolint:nilerr // Fall back to the HTTP status without untrusted problem metadata.
+	}
+
+	switch {
+	case res.StatusCode == http.StatusConflict && problem.Code == "dm_message_intent_conflict":
+		return &apiFailure{
+			code:    exit.Conflict,
+			problem: problem.Code,
+			message: "the request ID already belongs to a different Chat DM message",
+		}
+	case res.StatusCode == http.StatusConflict && problem.Code == "dm_storage_limit":
+		return &apiFailure{code: exit.Conflict, problem: problem.Code, message: "the Chat DM storage limit was reached"}
+	case res.StatusCode == http.StatusTooManyRequests && problem.Code == "dm_rate_limit":
+		return chatDMThrottle(res, problem.Code, "Chat DM is rate limited")
+	case res.StatusCode == http.StatusServiceUnavailable && problem.Code == "dm_append_busy":
+		return chatDMThrottle(res, problem.Code, "Chat DM append is busy")
+	default:
+		return nil
+	}
+}
+
+func chatDMThrottle(res *http.Response, problem, message string) *apiFailure {
+	failure := &apiFailure{code: exit.Failure, problem: problem, message: message + "; retry later"}
+
+	value := res.Header.Get("Retry-After")
+	if value == "" || len(value) > 4 || strings.Trim(value, "0123456789") != "" {
+		return failure
+	}
+
+	const maxRetryAfter = 3600
+
+	seconds, err := strconv.Atoi(value)
+	if err == nil && seconds > 0 && seconds <= maxRetryAfter {
+		failure.retryAfterSeconds = seconds
+		failure.message = fmt.Sprintf("%s; retry after %d seconds", message, seconds)
+	}
+
+	return failure
 }

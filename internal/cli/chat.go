@@ -389,6 +389,14 @@ func (e *chatPostRetry) retrySuffix() string {
 
 func (e *chatPostRetry) Unwrap() error { return e.err }
 
+// Let receipt writers report the committed request ID when stdout closes.
+func catchChatReceiptSIGPIPE() func() {
+	pipe := make(chan os.Signal, 1)
+	signal.Notify(pipe, syscall.SIGPIPE)
+
+	return func() { signal.Stop(pipe) }
+}
+
 func (c *chatCommands) post() *cobra.Command {
 	var (
 		stdin     bool
@@ -470,12 +478,7 @@ func (c *chatCommands) post() *cobra.Command {
 				)
 			}
 
-			// With the default SIGPIPE action Go exits on a broken stdout
-			// pipe before Write can return EPIPE and report the receipt ID.
-			pipe := make(chan os.Signal, 1)
-
-			signal.Notify(pipe, syscall.SIGPIPE)
-			defer signal.Stop(pipe)
+			defer catchChatReceiptSIGPIPE()()
 
 			if jsonOutput(cmd) {
 				err = printJSON(cmd, struct {
@@ -630,7 +633,7 @@ func (r *chatRun) request(ctx context.Context, token, method, path string, body 
 
 	if res.StatusCode != want {
 		if dm {
-			return chatDMHTTPError(res.StatusCode)
+			return chatDMHTTPError(res)
 		}
 
 		if r.device {

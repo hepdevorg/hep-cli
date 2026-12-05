@@ -590,6 +590,16 @@ func TestChatPostReportsReceiptOnBrokenStdoutPipe(t *testing.T) {
 		os.Exit(code)
 	}
 
+	stderr := runChatWithBrokenStdout(t, child)
+	if !strings.Contains(stderr, "Chat post was committed") ||
+		!strings.Contains(stderr, "--request-id "+chatRequestID) {
+		t.Fatalf("broken pipe lost the request ID: %s", stderr)
+	}
+}
+
+func runChatWithBrokenStdout(t *testing.T, child string) string {
+	t.Helper()
+
 	binary, err := os.Executable()
 	if err != nil {
 		t.Fatal(err)
@@ -622,10 +632,7 @@ func TestChatPostReportsReceiptOnBrokenStdoutPipe(t *testing.T) {
 		t.Fatalf("broken pipe bypassed the receipt recovery exit: %v: %s", err, stderr.String())
 	}
 
-	if !strings.Contains(stderr.String(), "Chat post was committed") ||
-		!strings.Contains(stderr.String(), "--request-id "+chatRequestID) {
-		t.Fatalf("broken pipe lost the request ID: %s", stderr.String())
-	}
+	return stderr.String()
 }
 
 func chatPostErrorMessage(t *testing.T, format string, code exit.Code, output string) string {
