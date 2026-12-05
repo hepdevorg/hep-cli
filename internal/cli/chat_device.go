@@ -2,6 +2,7 @@ package cli
 
 import (
 	"bufio"
+	"cmp"
 	"context"
 	"errors"
 	"fmt"
@@ -279,15 +280,15 @@ func (r *chatRun) verifyChatDeviceIdentity(ctx context.Context, token string) (g
 }
 
 func (r *chatRun) enrollChatDevice(
-	ctx context.Context, token string, binding gateway.ChatDeviceBinding, resume bool,
+	ctx context.Context, token string, binding gateway.ChatDeviceBinding, resume bool, rememberSeat func(string) error,
 ) (string, error) {
 	lookup := func() (string, error) {
 		return r.lookupDeviceSeat(ctx, token, binding.Name, binding.WorkspaceID)
 	}
 
-	if binding.ID != "" {
+	if expected := cmp.Or(binding.ID, binding.SeatReceiptID); expected != "" {
 		id, err := lookup()
-		if err == nil && id != binding.ID {
+		if err == nil && id != expected {
 			err = exit.New(exit.Auth, "Chat returned a different device enrollment")
 		}
 
@@ -310,6 +311,11 @@ func (r *chatRun) enrollChatDevice(
 		return "", err
 	}
 
+	// A signal still cancels HTTP, but lets us finish storing any seat receipt
+	// the POST already returned, including on a resumed join.
+	release := exit.Hold()
+	defer release()
+
 	var seat chatDeviceSeat
 
 	err = r.request(ctx, token, http.MethodPost, "/devices", body, http.StatusOK, &seat)
@@ -327,6 +333,12 @@ func (r *chatRun) enrollChatDevice(
 		err = exit.New(exit.Auth, "Chat returned a different device or workspace")
 	case err == nil && binding.IssuerSessionID == "":
 		return seat.ID, nil
+	case err == nil:
+		// Save the POST receipt before asking Chat to confirm the active
+		// seat: an interruption or an ended grant still needs this ID.
+		if saveErr := rememberSeat(seat.ID); saveErr != nil {
+			return "", saveErr
+		}
 	}
 
 	r.deviceJoinAttempted = true
@@ -493,7 +505,7 @@ func (c *chatCommands) deviceAttachment(attach bool) *cobra.Command {
 func (c *chatCommands) deviceStatus(cmd *cobra.Command, _ []string) error {
 	var seat chatDeviceSeat
 
-	err := c.withDeviceInWorkspace(cmd, false, func(r *chatRun, token string, expected chatDeviceSeat) error {
+	err := c.withDeviceInWorkspace(cmd, true, func(r *chatRun, token string, expected chatDeviceSeat) error {
 		if err := r.request(
 			cmd.Context(),
 			token,
@@ -520,13 +532,13 @@ func (c *chatCommands) deviceStatus(cmd *cobra.Command, _ []string) error {
 }
 
 func (c *chatCommands) withDevice(cmd *cobra.Command, run func(*chatRun, string, chatDeviceSeat) error) error {
-	return c.withDeviceInWorkspace(cmd, true, run)
+	return c.withDeviceInWorkspace(cmd, false, run)
 }
 
 func (c *chatCommands) withDeviceInWorkspace(
-	cmd *cobra.Command, requireWorkspace bool, run func(*chatRun, string, chatDeviceSeat) error,
+	cmd *cobra.Command, statusOnly bool, run func(*chatRun, string, chatDeviceSeat) error,
 ) error {
-	r, err := c.deviceRun(cmd, requireWorkspace || cmd.Flags().Changed("workspace"))
+	r, err := c.deviceRun(cmd, !statusOnly || cmd.Flags().Changed("workspace"))
 	if err != nil {
 		return err
 	}
@@ -543,8 +555,10 @@ func (c *chatCommands) withDeviceInWorkspace(
 	}
 
 	binding := session.ChatDevice
-	if c.ompSession != "" && binding.LocalSession != "" && binding.LocalSession != c.ompSession {
-		return exit.New(exit.Auth, "the Chat device enrollment belongs to a different omp session")
+	// A standalone status check may inspect the OS user's enrollment but
+	// neither an unscoped caller nor a different session may use its seat.
+	if (!statusOnly || c.ompSession != "") && binding.LocalSession != c.ompSession {
+		return exit.New(exit.Auth, "the Chat device is not enrolled for this session")
 	}
 
 	if r.workspace != "" && binding.WorkspaceID != r.workspace {
@@ -588,6 +602,10 @@ func (c *chatCommands) withDeviceInWorkspace(
 }
 
 func (c *chatCommands) disconnectDevice(cmd *cobra.Command, _ []string) error {
+	if cmd.Flags().Changed("omp-session") {
+		return exit.New(exit.Usage, "disconnect from the terminal without an omp session")
+	}
+
 	r, err := c.deviceRun(cmd, cmd.Flags().Changed("workspace"))
 	if err != nil {
 		return err

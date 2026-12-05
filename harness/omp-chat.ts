@@ -1,7 +1,8 @@
 import { spawn } from "node:child_process";
+import { stat } from "node:fs/promises";
 import { isAbsolute } from "node:path";
 import { createInterface } from "node:readline";
-import type { ExtensionAPI, ExtensionCommandContext } from "@oh-my-pi/pi-coding-agent";
+import type { ExtensionAPI, ExtensionCommandContext, ExtensionContext } from "@oh-my-pi/pi-coding-agent";
 
 const uuid = /^[0-9a-f]{8}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{12}$/;
 const nilUUID = "00000000-0000-0000-0000-000000000000";
@@ -160,12 +161,12 @@ export default function registerChat(
     } catch { return -1; }
   }
 
-  pi.on("session_before_switch", (_event, ctx) => {
+  const cancelSessionJoin = (_event: unknown, ctx: ExtensionContext) => {
     if (pendingJoin?.owner === ctx.sessionManager.getSessionId()) pendingJoin.cancel();
-  });
-  pi.on("session_shutdown", (_event, ctx) => {
-    if (pendingJoin?.owner === ctx.sessionManager.getSessionId()) pendingJoin.cancel();
-  });
+  };
+  pi.on("session_before_switch", cancelSessionJoin);
+  pi.on("session_before_branch", cancelSessionJoin);
+  pi.on("session_shutdown", cancelSessionJoin);
 
   pi.registerCommand("join-hep-chat", {
     description: "Open Accounts to connect this session to a QA Chat workspace",
@@ -192,6 +193,11 @@ export default function registerChat(
       }
       const helper = requireHelper(ctx);
       if (!helper) return;
+      const file = ctx.sessionManager.getSessionFile();
+      if (!file) {
+        ctx.ui.notify("Chat needs a saved omp session. Start omp with session saving enabled, then retry.", "warning");
+        return;
+      }
       const controller = new AbortController();
       const active = () => ctx.sessionManager.getSessionId() === owner && !controller.signal.aborted;
       pendingJoin = { owner, cancel: () => {
@@ -200,6 +206,18 @@ export default function registerChat(
         if (ctx.sessionManager.getSessionId() === owner) ctx.ui.setWidget(approvalWidget, undefined);
         return true;
       } };
+
+      let saved = false;
+      try {
+        await ctx.sessionManager.ensureOnDisk();
+        saved = active() && ctx.sessionManager.getSessionFile() === file && (await stat(file)).isFile();
+      } catch { /* The session must be locally durable before enrollment. */ }
+      if (!saved || !active()) {
+        pendingJoin = undefined;
+        if (active()) ctx.ui.notify("omp couldn’t save this session. Check the session directory and retry /join-hep-chat.", "warning");
+        return;
+      }
+
       void (async () => {
         try {
           const result = await enroll(helper, ["chat", "--env", "qa", "device", "join", "--omp-session", owner,

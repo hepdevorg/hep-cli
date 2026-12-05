@@ -9,6 +9,7 @@ import registerChat from "./omp-chat.ts";
 const target = ["07238ca8-277c-49d8-aa66-24084e676514", "f1afda14-aab1-4e26-b512-371a3dace3f7", "39f8b781-281e-4c87-9960-f1ad730874ab"];
 const device = "50000000-0000-4000-8000-000000000001";
 const helper = "/trusted/bin/hep";
+const savedSession = { getSessionFile: () => import.meta.filename, ensureOnDisk: async () => {} };
 
 function deviceQuery(args: string[], seat = device) {
   const action = args[8];
@@ -151,7 +152,7 @@ test("join starts without a destination and reports the verified result only in 
   const widgets: Array<string[] | undefined> = [];
   const notices: string[] = [];
   const ctx = {
-    hasUI: true, sessionManager: { getSessionId: () => owner },
+    hasUI: true, sessionManager: { ...savedSession, getSessionId: () => owner },
     ui: {
       confirm: async () => assert.fail("Accounts is the only confirmation"),
       setWidget: (_key: string, lines: string[] | undefined) => widgets.push(lines),
@@ -189,16 +190,16 @@ test("join starts without a destination and reports the verified result only in 
   assert.equal(widgets.at(-1), undefined);
 });
 
-test("cancel and session switch fence late approval and success notices", async () => {
+test("cancel, switch, and branch clear the approval widget before a late join can report", async () => {
   type Command = Parameters<ExtensionAPI["registerCommand"]>[1]["handler"];
-  type BeforeSwitch = (event: { type: "session_before_switch"; reason: "new" }, ctx: ExtensionCommandContext) => void;
+  type Transition = (event: { type: string; reason: string; entryId?: string }, ctx: ExtensionCommandContext) => void;
   const commands = new Map<string, Command>();
-  let switchSession: BeforeSwitch | undefined;
+  const transitions = new Map<string, Transition>();
   let owner = crypto.randomUUID();
   const widgets: Array<string[] | undefined> = [];
   const notices: string[] = [];
   const ctx = {
-    hasUI: true, sessionManager: { getSessionId: () => owner },
+    hasUI: true, sessionManager: { ...savedSession, getSessionId: () => owner },
     ui: {
       setWidget: (_key: string, lines: string[] | undefined) => widgets.push(lines),
       notify: (message: string) => notices.push(message),
@@ -206,9 +207,7 @@ test("cancel and session switch fence late approval and success notices", async 
   } as unknown as ExtensionCommandContext;
   const attempts: Array<{ signal: AbortSignal; finish: () => void }> = [];
   registerChat({
-    on: (event: string, handler: unknown) => {
-      if (event === "session_before_switch") switchSession = handler as BeforeSwitch;
-    },
+    on: (event: string, handler: unknown) => { transitions.set(event, handler as Transition); },
     registerCommand: (name, command) => { commands.set(name, command.handler); },
     exec: async () => assert.fail("must not execute"),
   }, undefined, (_binary, _args, signal, showApproval) => {
@@ -229,13 +228,21 @@ test("cancel and session switch fence late approval and success notices", async 
   attempts[0].finish();
   await Promise.resolve();
   assert.equal(widgets.at(-1), undefined);
-  await join("", ctx);
-  switchSession!({ type: "session_before_switch", reason: "new" }, ctx);
-  owner = crypto.randomUUID();
-  assert.ok(attempts[1].signal.aborted);
-  attempts[1].finish();
-  await Promise.resolve();
-  assert.equal(widgets.at(-1), undefined);
+  for (const [type, reason, entryId] of [
+    ["session_before_switch", "new"],
+    ["session_before_branch", "branch", "entry"],
+  ]) {
+    await join("", ctx);
+    const attempt = attempts.at(-1)!;
+    assert.ok(widgets.at(-1)?.includes("https://id.qa.hep.dev/device?user_code=EXAMPLE"));
+    transitions.get(type)!({ type, reason, entryId }, ctx);
+    assert.ok(attempt.signal.aborted);
+    assert.equal(widgets.at(-1), undefined);
+    owner = crypto.randomUUID();
+    attempt.finish();
+    await Promise.resolve();
+    assert.equal(widgets.at(-1), undefined);
+  }
   assert.equal(notices.some(line => line.includes("connected")), false);
 });
 
@@ -278,7 +285,7 @@ printf '%s\\n' '${JSON.stringify({ id: device, name: "hep Chat device", workspac
   const notice = Promise.withResolvers<string>();
   const owner = crypto.randomUUID();
   const ctx = {
-    hasUI: true, sessionManager: { getSessionId: () => owner },
+    hasUI: true, sessionManager: { ...savedSession, getSessionId: () => owner },
     ui: {
       setWidget: (_key: string, lines?: string[]) => { if (lines) widgets.push(lines); },
       notify: (message: string) => notice.resolve(message),
@@ -292,4 +299,48 @@ printf '%s\\n' '${JSON.stringify({ id: device, name: "hep Chat device", workspac
   await commands.get("join-hep-chat")!("", ctx as unknown as ExtensionCommandContext);
   assert.match(await notice.promise, new RegExp(`connected to QA Chat workspace ${target[0]}`));
   assert.deepEqual(widgets.flat().filter(line => line.startsWith("https:")), [approval]);
+});
+
+test("join materializes an allocated session and refuses ephemeral or unwritable ones", async t => {
+  type Command = Parameters<ExtensionAPI["registerCommand"]>[1]["handler"];
+  const dir = await mkdtemp(joinPath(tmpdir(), "omp-chat-persist-"));
+  t.after(() => rm(dir, { recursive: true, force: true }));
+  const file = joinPath(dir, "private-session.jsonl");
+  const owner = crypto.randomUUID();
+  const commands = new Map<string, Command>();
+  const notices: string[] = [];
+  const calls: string[][] = [];
+  let allocated: string | undefined;
+  let canSave = false;
+  const ctx = {
+    hasUI: true,
+    sessionManager: {
+      getSessionId: () => owner,
+      getSessionFile: () => allocated,
+      async ensureOnDisk() {
+        if (canSave) await writeFile(file, '{"type":"session"}\n');
+      },
+    },
+    ui: { notify: (message: string) => notices.push(message), setWidget: () => {} },
+  } as unknown as ExtensionCommandContext;
+  registerChat({
+    on: () => {},
+    registerCommand: (name, command) => { commands.set(name, command.handler); },
+    exec: async () => assert.fail("must not use a model to save"),
+  }, undefined, async (_binary, args) => {
+    calls.push(args);
+    return { code: 0, workspace: target[0] };
+  }, helper);
+  const join = commands.get("join-hep-chat")!;
+  await join("", ctx);
+  assert.match(notices.at(-1)!, /session saving enabled/);
+  allocated = file;
+  await join("", ctx);
+  assert.match(notices.at(-1)!, /Check the session directory/);
+  assert.equal(calls.length, 0);
+  canSave = true;
+  await join("", ctx);
+  assert.equal(calls.length, 1);
+  assert.ok(calls[0].includes(owner));
+  assert.ok(!calls[0].includes(file));
 });

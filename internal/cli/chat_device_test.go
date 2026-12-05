@@ -856,6 +856,7 @@ func TestChatDeviceChooserBindsVerifiedSeatToOriginalOMPSession(t *testing.T) {
 	var (
 		calls          []string
 		cancelSeatRead context.CancelFunc
+		grantEnded     bool
 	)
 
 	// The token payload is deliberately untrusted and disagrees with the
@@ -876,6 +877,18 @@ func TestChatDeviceChooserBindsVerifiedSeatToOriginalOMPSession(t *testing.T) {
 			case "/oauth/device_authorization":
 				return chooserAuthorization(t, r, chooserURL)
 			case "/oauth/token":
+				if r.ParseForm() != nil {
+					t.Error("could not read the chooser grant")
+				}
+
+				if r.PostForm.Get("grant_type") == "refresh_token" {
+					if !grantEnded || r.PostForm.Get("refresh_token") != "chat-secret-chooser-refresh" {
+						t.Error("unexpected refresh of a chooser grant")
+					}
+
+					return approvalsAuthReply(http.StatusBadRequest, `{"error":"invalid_grant"}`), nil
+				}
+
 				return approvalsAuthReply(http.StatusOK, `{"access_token":"`+access+
 					`","refresh_token":"chat-secret-chooser-refresh","token_type":"Bearer","expires_in":300}`), nil
 			case "/oauth/revoke":
@@ -887,13 +900,34 @@ func TestChatDeviceChooserBindsVerifiedSeatToOriginalOMPSession(t *testing.T) {
 			}
 		}
 
+		if r.URL.Path == "/v1/session" {
+			return f.transport(r)
+		}
+
+		if grantEnded && r.Method == http.MethodDelete && r.URL.Path == "/v1/devices/"+chooserSeat {
+			if r.Header.Get("Authorization") != "Bearer chat-secret-access-1" {
+				t.Error("the exact seat must be revoked by the verified person after the issuer grant ends")
+			}
+
+			return approvalsAuthReply(http.StatusNoContent, ""), nil
+		}
+
+		query := ""
+		if r.URL.Path == "/v1/devices/channels" {
+			query = "limit=20"
+		}
+
 		if r.URL.Host != "api.chat.qa.hep.dev" || r.Header.Get("Authorization") != "Bearer "+access ||
-			r.URL.RawQuery != "" {
+			r.URL.RawQuery != query {
 			t.Error("Chat did not receive only the dedicated bearer at the expected API")
 		}
 
 		switch r.Method + " " + r.URL.Path {
 		case "GET /v1/devices/session":
+			if grantEnded {
+				return approvalsAuthReply(http.StatusUnauthorized, `{}`), nil
+			}
+
 			return approvalsAuthReply(http.StatusOK, receipt), nil
 		case "POST /v1/devices":
 			body, err := io.ReadAll(r.Body)
@@ -910,6 +944,8 @@ func TestChatDeviceChooserBindsVerifiedSeatToOriginalOMPSession(t *testing.T) {
 			}
 
 			return approvalsAuthReply(http.StatusOK, current), nil
+		case "GET /v1/devices/channels":
+			return approvalsAuthReply(http.StatusOK, `{"items":[]}`), nil
 		case "DELETE /v1/devices/" + chooserSeat:
 			return approvalsAuthReply(http.StatusNoContent, ""), nil
 		}
@@ -987,6 +1023,9 @@ func TestChatDeviceChooserBindsVerifiedSeatToOriginalOMPSession(t *testing.T) {
 
 	f.run(exit.Auth, "", "device", "status", "--omp-session", ompOtherSession)
 	f.run(exit.Conflict, "", "device", "join")
+	f.selected(exit.Auth, "", "device", "channels")
+	f.selected(exit.Auth, "", "device", "channels", "--omp-session", ompOtherSession)
+	f.run(exit.Usage, "", "device", "disconnect", "--omp-session", ompOtherSession)
 	f.run(exit.OK, "", "device", "status")
 
 	if !slices.Equal(calls, []string{"GET /v1/devices/session", "GET /v1/devices/current"}) ||
@@ -994,6 +1033,7 @@ func TestChatDeviceChooserBindsVerifiedSeatToOriginalOMPSession(t *testing.T) {
 		t.Fatalf("status retargeted or join replaced the previous person sign-in: %v", calls)
 	}
 
+	f.selected(exit.OK, "", "device", "channels", "--omp-session", ompJoinOwner)
 	f.run(exit.OK, "", "device", "disconnect")
 	f.run(exit.Auth, "", "device", "status")
 
@@ -1011,6 +1051,36 @@ func TestChatDeviceChooserBindsVerifiedSeatToOriginalOMPSession(t *testing.T) {
 	}
 
 	receipt = verified
+	calls = nil
+
+	ctx, cancel = context.WithCancel(t.Context())
+	defer cancel()
+
+	cancelSeatRead = cancel
+
+	f.runContext(ctx, exit.Interrupted, "", join...)
+	f.run(exit.Auth, "", "device", "status")
+
+	if !slices.Equal(calls, want) {
+		t.Fatalf("a successful POST without active confirmation was treated as joined: %v", calls)
+	}
+
+	calls, cancelSeatRead, grantEnded = nil, nil, true
+
+	f.run(exit.OK, "", "device", "disconnect")
+	f.run(exit.Auth, "", "device", "status")
+
+	if !slices.Equal(calls, []string{
+		"GET /v1/devices/session",
+		"POST /oauth/token",
+		"GET /v1/session",
+		"DELETE /v1/devices/" + chooserSeat,
+		"POST /oauth/revoke",
+	}) {
+		t.Fatalf("disconnect did not recover the exact unconfirmed POST receipt through the verified person: %v", calls)
+	}
+
+	grantEnded = false
 
 	if out = f.runContext(
 		t.Context(),
@@ -1024,6 +1094,17 @@ func TestChatDeviceChooserBindsVerifiedSeatToOriginalOMPSession(t *testing.T) {
 	) {
 		t.Fatalf("standalone join did not confirm the chosen workspace: %s", out)
 	}
+
+	calls = nil
+
+	f.run(exit.Auth, "", "device", "status", "--omp-session", ompJoinOwner)
+	f.selected(exit.Auth, "", "device", "channels", "--omp-session", ompJoinOwner)
+
+	if len(calls) != 0 {
+		t.Fatalf("an omp session used a standalone enrollment: %v", calls)
+	}
+
+	f.selected(exit.OK, "", "device", "channels")
 }
 
 func TestChatDeviceChooserRefusesUnverifiedApprovalURLs(t *testing.T) {
