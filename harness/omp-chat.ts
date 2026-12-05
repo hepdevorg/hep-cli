@@ -98,7 +98,7 @@ function enrollDevice(helper: string, args: string[], signal: AbortSignal, showA
 // This extension never registers a model tool or sends a prompt. The
 // installed hep CLI owns enrollment and checks the local session binding.
 export default function registerChat(
-  pi: Pick<ExtensionAPI, "registerCommand" | "exec" | "on">,
+  pi: Pick<ExtensionAPI, "registerCommand" | "exec" | "on" | "appendEntry" | "setSessionName">,
   publish = sendProgress,
   enroll = enrollDevice,
   configuredHelper = process.env.HEP_CHAT_HELPER,
@@ -209,8 +209,18 @@ export default function registerChat(
 
       let saved = false;
       try {
-        await ctx.sessionManager.ensureOnDisk();
-        saved = active() && ctx.sessionManager.getSessionFile() === file && (await stat(file)).isFile();
+        // Omp hides unnamed zero-turn sessions and drops consumed-draft
+        // sessions without durable entries. Keep both paths resumable using
+        // local metadata only, without renaming a session that has a title.
+        if (ctx.sessionManager.getSessionName()) {
+          pi.appendEntry("hepos-chat-enrollment");
+        } else {
+          await pi.setSessionName("Chat session");
+        }
+        if (active() && ctx.sessionManager.getSessionName()) {
+          await ctx.sessionManager.ensureOnDisk();
+          saved = active() && ctx.sessionManager.getSessionFile() === file && (await stat(file)).isFile();
+        }
       } catch { /* The session must be locally durable before enrollment. */ }
       if (!saved || !active()) {
         pendingJoin = undefined;

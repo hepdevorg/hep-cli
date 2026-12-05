@@ -90,6 +90,7 @@ browser with a prefilled one-time code. Confirm the code and choose your
 workspace in Accounts. The session shows which workspace it joined after
 Chat confirms the device enrollment. It does not connect any other omp
 session or attach to a repository thread.
+Untitled sessions appear as **Chat session** in omp’s resume picker.
 
 For a standalone enrollment, run `hep chat --env qa device join`. Use
 `hep chat --env qa device status` to inspect either kind of enrollment and

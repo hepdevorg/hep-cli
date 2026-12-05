@@ -9,7 +9,15 @@ import registerChat from "./omp-chat.ts";
 const target = ["07238ca8-277c-49d8-aa66-24084e676514", "f1afda14-aab1-4e26-b512-371a3dace3f7", "39f8b781-281e-4c87-9960-f1ad730874ab"];
 const device = "50000000-0000-4000-8000-000000000001";
 const helper = "/trusted/bin/hep";
-const savedSession = { getSessionFile: () => import.meta.filename, ensureOnDisk: async () => {} };
+const savedSession = {
+  getSessionName: () => "Existing name",
+  getSessionFile: () => import.meta.filename,
+  ensureOnDisk: async () => {},
+};
+const persistence = {
+  appendEntry: () => {},
+  setSessionName: async () => assert.fail("must not rename a named session"),
+};
 
 function deviceQuery(args: string[], seat = device) {
   const action = args[8];
@@ -46,6 +54,7 @@ test("an ambiguous attach retries the same ID without transferring it to a diffe
     } },
   } as unknown as ExtensionCommandContext;
   registerChat({
+    ...persistence,
     on: () => {},
     registerCommand: (name, command) => { commands.set(name, command.handler); },
     exec: async (binary, args) => {
@@ -93,6 +102,7 @@ test("progress shares only the reviewed editor text and safely retries an ambigu
   const ui = { notify: () => {}, confirm: async () => approve, editor: async () => note };
   const ctx = { hasUI: true, ui, sessionManager: { getSessionId: () => localSession } } as unknown as ExtensionCommandContext;
   registerChat({
+    ...persistence,
     on: () => {},
     registerCommand: (name, command) => { commands.set(name, command.handler); },
     exec: async (binary, args) => {
@@ -163,6 +173,7 @@ test("join starts without a destination and reports the verified result only in 
     },
   } as unknown as ExtensionCommandContext;
   registerChat({
+    ...persistence,
     on: () => {},
     registerCommand: (name, command) => { commands.set(name, command.handler); },
     exec: async () => assert.fail("join must not invoke a destination or a model"),
@@ -207,6 +218,7 @@ test("cancel, switch, and branch clear the approval widget before a late join ca
   } as unknown as ExtensionCommandContext;
   const attempts: Array<{ signal: AbortSignal; finish: () => void }> = [];
   registerChat({
+    ...persistence,
     on: (event: string, handler: unknown) => { transitions.set(event, handler as Transition); },
     registerCommand: (name, command) => { commands.set(name, command.handler); },
     exec: async () => assert.fail("must not execute"),
@@ -257,6 +269,7 @@ test("a missing or relative helper cannot run Chat commands through PATH", async
       ui: { notify: (message: string) => notices.push(message), confirm: async () => assert.fail("must not prompt") },
     } as unknown as ExtensionCommandContext;
     registerChat({
+      ...persistence,
       on: () => {},
       registerCommand: (name, command) => { commands.set(name, command.handler); },
       exec: async () => assert.fail("must not execute"),
@@ -292,6 +305,7 @@ printf '%s\\n' '${JSON.stringify({ id: device, name: "hep Chat device", workspac
     },
   };
   registerChat({
+    ...persistence,
     on: () => {},
     registerCommand: (name, command) => { commands.set(name, command.handler); },
     exec: async () => assert.fail("must not execute a second command"),
@@ -311,12 +325,14 @@ test("join materializes an allocated session and refuses ephemeral or unwritable
   const notices: string[] = [];
   const calls: string[][] = [];
   let allocated: string | undefined;
+  let name: string | undefined;
   let canSave = false;
   const ctx = {
     hasUI: true,
     sessionManager: {
       getSessionId: () => owner,
       getSessionFile: () => allocated,
+      getSessionName: () => name,
       async ensureOnDisk() {
         if (canSave) await writeFile(file, '{"type":"session"}\n');
       },
@@ -324,6 +340,8 @@ test("join materializes an allocated session and refuses ephemeral or unwritable
     ui: { notify: (message: string) => notices.push(message), setWidget: () => {} },
   } as unknown as ExtensionCommandContext;
   registerChat({
+    appendEntry: () => {},
+    async setSessionName(value) { name = value; },
     on: () => {},
     registerCommand: (name, command) => { commands.set(name, command.handler); },
     exec: async () => assert.fail("must not use a model to save"),
@@ -336,6 +354,7 @@ test("join materializes an allocated session and refuses ephemeral or unwritable
   assert.match(notices.at(-1)!, /session saving enabled/);
   allocated = file;
   await join("", ctx);
+  assert.equal(name, "Chat session");
   assert.match(notices.at(-1)!, /Check the session directory/);
   assert.equal(calls.length, 0);
   canSave = true;
