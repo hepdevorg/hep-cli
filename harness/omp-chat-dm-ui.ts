@@ -16,6 +16,34 @@ export function dmDisplayLines(messages: readonly DMMessage[]): string[] {
   ]);
 }
 
+export async function confirmDMAction(
+  ctx: ExtensionCommandContext, action: "read" | "retry" | "discard", signal: AbortSignal,
+): Promise<boolean> {
+  const title = {
+    read: "Read the private Chat DM on this terminal?",
+    retry: "Retry the same unconfirmed Chat DM?",
+    discard: "Forget the unconfirmed Chat DM retry?",
+  }[action];
+  // Unlike shared selectors, this custom surface only accepts the host
+  // terminal's key event. Never put message text in a confirmation prompt.
+  return await ctx.ui.custom<boolean>(async (_tui, theme, _keys, done) => {
+    const { matchesKey, truncateToWidth } = await import("@oh-my-pi/pi-tui");
+    return {
+      render(width) {
+        return [
+          theme.fg("accent", truncateToWidth(title, width)),
+          theme.fg("muted", truncateToWidth("Ctrl+Q Confirm · Esc Cancel", width)),
+        ];
+      },
+      handleInput(data) {
+        if (matchesKey(data, "ctrl+q")) done(true);
+        else if (matchesKey(data, "escape") || matchesKey(data, "ctrl+c")) done(false);
+      },
+      invalidate() {},
+    };
+  }, { signal });
+}
+
 export async function showDMPage(
   ctx: ExtensionCommandContext, messages: readonly DMMessage[], hasOlder: boolean, signal: AbortSignal,
 ): Promise<void> {
@@ -60,6 +88,9 @@ export function composeDM(ctx: ExtensionCommandContext, signal: AbortSignal): Pr
     const { getEditorTheme } = await import("@oh-my-pi/pi-tui/theme");
     const editor = new Editor(getEditorTheme());
     editor.disableSubmit = true;
+    // Keep even marker-sized pastes visible in the buffer; typed strings
+    // resembling paste markers are ordinary text, not references.
+    editor.onLargePaste = text => { editor.insertText(text); return true; };
     editor.setMaxHeight(Math.max(2, Math.min(10, tui.terminal.rows - 10)));
     return {
       get focused() { return editor.focused; },
@@ -70,7 +101,7 @@ export function composeDM(ctx: ExtensionCommandContext, signal: AbortSignal): Pr
       },
       handleInput(data) {
         if (matchesKey(data, "escape") || matchesKey(data, "ctrl+c")) done(undefined);
-        else if (matchesKey(data, "ctrl+q")) done(editor.getExpandedText());
+        else if (matchesKey(data, "ctrl+q")) done(editor.getText());
         else editor.handleInput(matchesKey(data, "enter") ? "\n" : data);
         tui.requestRender();
       },

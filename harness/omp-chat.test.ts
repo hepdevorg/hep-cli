@@ -212,11 +212,11 @@ if (args.includes("status")) {
 test("reads require fresh exact-session status, preserve the opaque cursor, and never append session entries", async t => {
   const f = await dmFixture(t);
   let opened = 0;
-  f.ctx.ui.custom = async <T>() => { opened++; return undefined as T; };
+  f.ctx.ui.custom = async <T>() => (++opened % 2 === 1 ? true : undefined) as T;
   const read = f.commands.get("read-hep-chat")!;
   await read("", f.ctx);
   await read("older", f.ctx);
-  assert.equal(opened, 2);
+  assert.equal(opened, 4); // A separate host confirmation and viewer for each page.
   const steps = (await f.calls()).map(call => call.args);
   const status = ["chat", "--env", "qa", "device", "status", "--omp-session", f.session.owner, "--json"];
   const page = ["chat", "--env", "qa", "--workspace", workspace, "device", "dm", "read", "--omp-session",
@@ -237,6 +237,7 @@ test("only a deliberate private compose sends; ambiguous retries keep the origin
   await send("", f.ctx);
   assert.match(f.notices.at(-1)!, /\/retry-hep-chat/);
   assert.ok(!f.notices.at(-1)!.includes("private helper"));
+  f.ctx.ui.custom = async <T>() => true as T;
   const owner = f.session.owner;
   f.session.owner = crypto.randomUUID();
   await retry("", f.ctx);
@@ -292,7 +293,10 @@ test("literal DM rendering cannot emit terminal controls or fabricate message he
 test("a session switch closes the private read surface and forgets its cursor", async t => {
   const f = await dmFixture(t);
   const showing = Promise.withResolvers<AbortSignal>();
+  let show = false;
   f.ctx.ui.custom = <T>(_factory: unknown, options?: { signal?: AbortSignal }) => {
+    show = !show;
+    if (show) return Promise.resolve(true as T);
     const signal = options?.signal;
     assert.ok(signal);
     const closed = Promise.withResolvers<T>();
@@ -318,4 +322,46 @@ test("RPC callers cannot open or send private DMs even with a UI bridge", async 
     await f.commands.get(name)!("", f.ctx);
   }
   assert.deepEqual(f.notices, []);
+});
+
+test("a TUI command invocation cannot read, retry or discard without a separate local confirmation", async t => {
+  const f = await dmFixture(t);
+  f.ctx.ui.custom = async <T>() => "unconfirmed private text" as T;
+  await f.commands.get("send-hep-chat")!("", f.ctx);
+  const before = await f.calls();
+  const retry = f.commands.get("retry-hep-chat")!;
+  f.ctx.ui.custom = async <T>() => false as T;
+  await f.commands.get("read-hep-chat")!("", f.ctx);
+  await retry("", f.ctx);
+  await retry("discard", f.ctx);
+  assert.deepEqual(await f.calls(), before);
+  f.ctx.ui.custom = async <T>() => true as T;
+  await retry("", f.ctx);
+  assert.match(f.notices.at(-1)!, /DM sent/);
+  const sends = (await f.calls()).filter(row => row.args.includes("send"));
+  assert.deepEqual(sends, [before.at(-1), before.at(-1)]);
+});
+
+test("a relocated session can discard only after confirming the original active enrollment; it cannot retry", async t => {
+  const f = await dmFixture(t);
+  const send = f.commands.get("send-hep-chat")!;
+  const retry = f.commands.get("retry-hep-chat")!;
+  f.ctx.ui.custom = async <T>() => "original private draft" as T;
+  await send("", f.ctx);
+  f.session.file = `${f.session.file}.relocated`;
+  f.ctx.ui.custom = async <T>() => true as T;
+  await retry("", f.ctx);
+  assert.match(f.notices.at(-1)!, /session file moved/);
+  await writeFile(f.control, JSON.stringify({ id: crypto.randomUUID(), name: "hep Chat device", workspace_id: workspace }));
+  await retry("discard", f.ctx);
+  assert.match(f.notices.at(-1)!, /original enrollment/);
+  await send("", f.ctx);
+  assert.match(f.notices.at(-1)!, /needs a receipt/);
+  await writeFile(f.control, JSON.stringify({ id: seat, name: "hep Chat device", workspace_id: workspace }));
+  await retry("discard", f.ctx);
+  assert.match(f.notices.at(-1)!, /Forgot the retry/);
+  assert.equal((await f.calls()).filter(row => row.args.includes("send")).length, 1);
+  f.ctx.ui.custom = async <T>() => "replacement draft" as T;
+  await send("", f.ctx);
+  assert.match(f.notices.at(-1)!, /DM sent/);
 });

@@ -1,7 +1,7 @@
 import { spawn } from "node:child_process";
 import { randomUUID } from "node:crypto";
 import type { ExtensionAPI, ExtensionCommandContext } from "@oh-my-pi/pi-coding-agent";
-import { composeDM, showDMPage } from "./omp-chat-dm-ui.ts";
+import { composeDM, confirmDMAction, showDMPage } from "./omp-chat-dm-ui.ts";
 
 const uuid = /^[0-9a-f]{8}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{12}$/;
 const nilUUID = "00000000-0000-0000-0000-000000000000";
@@ -119,6 +119,7 @@ export function registerChatDM(
   async function inSession(
     ctx: ExtensionCommandContext,
     run: (session: DMDestination, signal: AbortSignal, active: () => boolean) => Promise<void>,
+    confirmation?: "read" | "retry" | "discard",
   ) {
     const owner = ctx.sessionManager.getSessionId();
     const file = ctx.sessionManager.getSessionFile();
@@ -137,6 +138,7 @@ export function registerChatDM(
     const active = () => !signal.aborted && ctx.sessionManager.getSessionId() === owner &&
       ctx.sessionManager.getSessionFile() === file;
     try {
+      if (confirmation && (!await confirmDMAction(ctx, confirmation, signal) || !active())) return;
       const status = await runDMHelper(helper, ["chat", "--env", "qa", "device", "status", "--omp-session", owner, "--json"], signal);
       if (!active()) return;
       const seat = status.code === 0 ? chatSeat(status.value) : undefined;
@@ -189,7 +191,7 @@ export function registerChatDM(
         }
         older = page.cursor ? { ...session, cursor: page.cursor } : undefined;
         await showDMPage(ctx, page.items, !!page.cursor, signal);
-      });
+      }, "read");
     },
   });
 
@@ -198,7 +200,10 @@ export function registerChatDM(
     async handler(args, ctx) {
       if (ctx.mode !== "tui" || !ctx.hasUI) return;
       if (args.trim()) { ctx.ui.notify("Use /send-hep-chat without arguments to open the private composer.", "warning"); return; }
-      if (pending) { ctx.ui.notify("A message needs a receipt. Use /retry-hep-chat in its original session.", "warning"); return; }
+      if (pending) {
+        ctx.ui.notify("A message needs a receipt. Use /retry-hep-chat or /retry-hep-chat discard.", "warning");
+        return;
+      }
       await inSession(ctx, async (session, signal, active) => {
         const text = await composeDM(ctx, signal);
         if (!active() || text === undefined) return;
@@ -216,24 +221,28 @@ export function registerChatDM(
       if (ctx.mode !== "tui" || !ctx.hasUI) return;
       const action = args.trim();
       if (action && action !== "discard") { ctx.ui.notify("Use /retry-hep-chat or /retry-hep-chat discard.", "warning"); return; }
+      const discard = action === "discard";
       const intent = pending;
-      if (!intent || intent.owner !== ctx.sessionManager.getSessionId() || intent.file !== ctx.sessionManager.getSessionFile()) {
+      if (!intent || intent.owner !== ctx.sessionManager.getSessionId()) {
         ctx.ui.notify("No unconfirmed send belongs to this session.", "info");
         return;
       }
-      if (operation) { ctx.ui.notify("Another Chat operation is still open.", "warning"); return; }
-      if (action === "discard") {
-        pending = undefined;
-        ctx.ui.notify("Forgot the retry. A message Chat already received is not deleted.", "info");
-        return;
-      }
       await inSession(ctx, async (session, signal, active) => {
+        if (intent.id !== session.id || intent.workspace !== session.workspace) {
+          ctx.ui.notify("The Chat device changed. This retry belongs to the original enrollment.", "warning");
+          return;
+        }
+        if (discard) {
+          pending = undefined;
+          ctx.ui.notify("Forgot the retry. A message Chat already received is not deleted.", "info");
+          return;
+        }
         if (!sameDestination(intent, session)) {
-          ctx.ui.notify("The Chat device changed. This retry cannot follow the replacement enrollment.", "warning");
+          ctx.ui.notify("The session file moved. Use /retry-hep-chat discard to forget the old retry.", "warning");
           return;
         }
         await deliver(ctx, intent, signal, active);
-      });
+      }, discard ? "discard" : "retry");
     },
   });
 
