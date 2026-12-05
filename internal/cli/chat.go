@@ -48,13 +48,14 @@ type chatCommands struct {
 }
 
 type chatRun struct {
-	profile   gateway.Profile
-	service   *gateway.Service
-	http      http.Client
-	api       string
-	console   string
-	workspace string
-	device    bool
+	profile      gateway.Profile
+	service      *gateway.Service
+	http         http.Client
+	api          string
+	console      string
+	workspace    string
+	device       bool
+	pinnedSignIn *string // Set only for a long-running person session.
 }
 
 type chatSession struct {
@@ -122,6 +123,7 @@ func chatCommand(env *Env) *cobra.Command {
 		c.disconnect(),
 		channels,
 		c.page(true),
+		c.tui(),
 		c.post(false),
 		c.open(),
 		c.thread(),
@@ -335,12 +337,16 @@ func (p *chatPagination) query(cmd *cobra.Command) (string, error) {
 		return "", exit.New(exit.Usage, "use a --limit from 1 to 50 and a nonempty --cursor of at most 128 bytes")
 	}
 
-	query := url.Values{"limit": {strconv.Itoa(p.limit)}}
-	if p.cursor != "" {
-		query.Set("cursor", p.cursor)
+	return chatPageQuery(p.limit, p.cursor), nil
+}
+
+func chatPageQuery(limit int, cursor string) string {
+	query := url.Values{"limit": {strconv.Itoa(limit)}}
+	if cursor != "" {
+		query.Set("cursor", cursor)
 	}
 
-	return query.Encode(), nil
+	return query.Encode()
 }
 
 func (c *chatCommands) page(posts bool) *cobra.Command {
@@ -386,16 +392,22 @@ func (c *chatCommands) page(posts bool) *cobra.Command {
 }
 
 func chatReadPage[T any](cmd *cobra.Command, r *chatRun, path string, printItem func(T)) error {
-	var page chatPage[T]
-
-	_, err := r.authorized(cmd.Context(), func(token string) error {
-		return r.request(cmd.Context(), token, http.MethodGet, path, nil, http.StatusOK, &page)
-	})
+	page, err := chatFetchPage[T](cmd.Context(), r, path)
 	if err != nil {
 		return err
 	}
 
 	return printChatPage(cmd, page, printItem)
+}
+
+func chatFetchPage[T any](ctx context.Context, r *chatRun, path string) (chatPage[T], error) {
+	var page chatPage[T]
+
+	_, err := r.authorized(ctx, func(token string) error {
+		return r.request(ctx, token, http.MethodGet, path, nil, http.StatusOK, &page)
+	})
+
+	return page, err
 }
 
 func printChatPage[T any](cmd *cobra.Command, page chatPage[T], printItem func(T)) error {
@@ -598,10 +610,7 @@ func (c *chatCommands) post(reply bool) *cobra.Command {
 				id = newChatRequestID()
 			}
 
-			body, err := sonic.ConfigStd.Marshal(struct {
-				Body      string `json:"body"`
-				RequestID string `json:"request_id"`
-			}{text, id})
+			body, err := chatTextPayload(text, id)
 			if err != nil {
 				return err
 			}
@@ -611,11 +620,7 @@ func (c *chatCommands) post(reply bool) *cobra.Command {
 				path = chatThreadPath(args[0], args[1])
 			}
 
-			var post chatPost
-
-			_, err = r.authorized(cmd.Context(), func(token string) error {
-				return r.request(cmd.Context(), token, http.MethodPost, path, body, http.StatusCreated, &post)
-			})
+			post, err := r.sendChatText(cmd.Context(), path, body)
 			if err != nil {
 				if code := exit.CodeOf(err); code == exit.Failure || code == exit.Interrupted {
 					return &chatPostRetry{err: err, requestID: id}
@@ -664,6 +669,23 @@ func (c *chatCommands) post(reply bool) *cobra.Command {
 	cmd.Flags().StringVar(&requestID, "request-id", "", "Reuse a UUID when retrying the same "+kind)
 
 	return cmd
+}
+
+func chatTextPayload(text, id string) ([]byte, error) {
+	return sonic.ConfigStd.Marshal(struct {
+		Body      string `json:"body"`
+		RequestID string `json:"request_id"`
+	}{text, id})
+}
+
+func (r *chatRun) sendChatText(ctx context.Context, path string, body []byte) (chatPost, error) {
+	var post chatPost
+
+	_, err := r.authorized(ctx, func(token string) error {
+		return r.request(ctx, token, http.MethodPost, path, body, http.StatusCreated, &post)
+	})
+
+	return post, err
 }
 
 func newChatRequestID() string {
@@ -747,6 +769,10 @@ func (c *chatCommands) openChatURL(cmd *cobra.Command, address string) error {
 // Retry only an explicit 401, and never switch sign-ins or rebuild a post.
 func (r *chatRun) authorized(ctx context.Context, operation func(string) error) (chatSession, error) {
 	var signIn, rejected string
+	if r.pinnedSignIn != nil {
+		signIn = *r.pinnedSignIn
+	}
+
 	for {
 		minted, err := r.service.Mint(ctx, r.profile, gateway.AudienceChat, signIn, rejected)
 		if err != nil {
@@ -756,6 +782,10 @@ func (r *chatRun) authorized(ctx context.Context, operation func(string) error) 
 		token := minted.Access.Token
 
 		session, err := r.verifyWorkspace(ctx, token)
+		if err == nil && r.pinnedSignIn != nil {
+			*r.pinnedSignIn = minted.Session.ID
+		}
+
 		if err == nil && operation != nil {
 			err = operation(token)
 		}
@@ -860,6 +890,8 @@ func (r *chatRun) request(ctx context.Context, token, method, path string, body 
 	return nil
 }
 
+var errChatArchived = exit.New(exit.Conflict, "the repository is archived; its channel is read-only")
+
 // Never reflect backend problem text into logs or the terminal.
 func chatConflict(body io.Reader, console string) error {
 	const limit = 8 << 10
@@ -879,7 +911,7 @@ func chatConflict(body io.Reader, console string) error {
 				"Chat could not match the linked GitHub identity; check the connection in "+console,
 			)
 		case "channel_archived":
-			return exit.New(exit.Conflict, "the repository is archived; its channel is read-only")
+			return errChatArchived
 		case "post_intent_conflict":
 			return exit.New(exit.Conflict, "the request ID already belongs to a different message")
 		}

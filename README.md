@@ -32,7 +32,7 @@ This is not the CLI of the archived `hepdevorg/hep` proof of concept.
 | `hep approvals withdraw ID` | Withdraw a proposal |
 | `hep mcp serve --server hepm\|suite --auth login\|key` | The stdio MCP server harnesses start for hepos MCP Gateway or the hepos Suite MCP; adds an access token from hep's sign-in (login) or, for hepm, the stored key (key) to each request |
 
-Every command accepts `--json` for one machine-readable JSON document on stdout; help stays
+Commands accept `--json` for machine-readable output unless noted; help stays
 text.
 
 ### hep chat
@@ -44,6 +44,7 @@ use an enrolled Chat device or infer a repository from your working directory.
 
 ```sh
 hep chat --env qa --workspace WORKSPACE login
+hep chat tui --env qa --workspace WORKSPACE
 hep chat --env qa --workspace WORKSPACE channels list --json
 hep chat --env qa --workspace WORKSPACE read CHANNEL --json
 hep chat --env qa --workspace WORKSPACE thread read CHANNEL THREAD --limit 20 --json
@@ -52,6 +53,20 @@ hep chat --env qa --workspace WORKSPACE thread reply CHANNEL THREAD 'Thanks for 
 hep chat --env qa --workspace WORKSPACE thread reply CHANNEL THREAD --stdin < reply.txt
 hep chat --env qa --workspace WORKSPACE thread open CHANNEL THREAD
 ```
+
+`tui` requires an xterm-compatible ANSI terminal (at least 48 columns by
+12 rows) and does not accept `--json`.
+Use Up/Down to select a repository channel or message, Enter to open a channel
+or thread or load the next page, and Page Up/Down to read a long message.
+Press `R` to fetch new messages in the current view, Esc to go back, or
+Ctrl-C to quit. The TUI does not stream updates.
+Archived channels can be browsed but not posted to.
+
+Press `C` in a writable channel to draft a post, or in a thread to draft a
+reply. Enter adds a newline; Ctrl-S sends. Esc keeps drafts while you browse.
+If a send is not confirmed, Ctrl-S retries the same text with the same request
+ID. Drafts are kept only while the TUI runs. On exit it prints manual retry
+commands for unconfirmed sends; use the original text and sign-in.
 
 `THREAD` is the ID of the top-level post, not a reply. `thread read` shows the
 root followed by one page of replies, newest first. Pass `next_cursor` to
