@@ -71,7 +71,7 @@ func (s *Service) loadRevokes(profile Profile) (entries []pendingRevoke, inFile 
 		return nil, false, err
 	}
 
-	if profile.product == &chatSeatDevice && location != credentials.InKeyring {
+	if profile.chatDevice && location != credentials.InKeyring {
 		return nil, false, exit.New(exit.Blocked, "the Chat device revocation list is not in the OS credential store")
 	}
 

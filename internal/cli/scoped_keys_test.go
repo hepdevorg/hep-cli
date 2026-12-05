@@ -97,7 +97,6 @@ func (s *todoServer) env(stdin string, out, errs *bytes.Buffer) *cli.Env {
 		ReadSecret: s.secret,
 		Todo: &cli.TodoHooks{
 			APIURL: s.server.URL,
-			Issuer: s.server.URL,
 			HTTP:   s.server.Client(),
 			Now:    func() time.Time { return todoNow },
 			Sleep: func(ctx context.Context, d time.Duration) error {
@@ -165,19 +164,19 @@ func reply(t *testing.T, w http.ResponseWriter, status int, body string) {
 	}
 }
 
-// TestTodoScopedKeyFromStdin stores a key piped to `hep login --product todo
-// --auth key --key-stdin`, sends it as the only Authorization header, maps a
-// refused grant and a refused key, and never prints the key.
+// TestTodoScopedKeyFromStdin stores a key piped to `hep key store todo
+// --key-stdin`, sends it as the only Authorization header, maps a refused
+// grant and a refused key, and never prints the key.
 func TestTodoScopedKeyFromStdin(t *testing.T) {
 	t.Parallel()
 
 	s := newTodoServer(t)
 	key := scopedKey("todoKey0-_")
 
-	output, code := s.run(key+"\n", "login", "--product", "todo", "--auth", "key", "--key-stdin")
+	output, code := s.run(key+"\n", "key", "store", "todo", "--key-stdin")
 	if code != int(exit.OK) || s.ring.secrets[credentials.Service+"/todo-qa"] != key ||
 		strings.Contains(output, key) || len(s.requests()) != 0 {
-		t.Fatalf("key login: exit %d, %s", code, output)
+		t.Fatalf("key store: exit %d, %s", code, output)
 	}
 
 	output, code = s.run("", "todo", "ready")
@@ -196,9 +195,9 @@ func TestTodoScopedKeyFromStdin(t *testing.T) {
 		t.Fatalf("unreachable store: exit %d, %s", code, output)
 	}
 
-	if output, code = s.run("", "logout", "--product", "todo"); code == int(exit.OK) ||
+	if output, code = s.run("", "key", "remove", "todo"); code == int(exit.OK) ||
 		s.ring.secrets[credentials.Service+"/todo-qa"] != key {
-		t.Fatalf("logout with an unreachable store: exit %d, %s", code, output)
+		t.Fatalf("key removal with an unreachable store: exit %d, %s", code, output)
 	}
 
 	s.ringDown = false
@@ -240,17 +239,17 @@ func TestTodoScopedKeyFromStdin(t *testing.T) {
 		t.Fatalf("revoked key: exit %d, %s", code, output)
 	}
 
-	output, code = s.run("", "logout", "--product", "todo")
+	output, code = s.run("", "key", "remove", "todo")
 	if _, stored := s.ring.secrets[credentials.Service+"/todo-qa"]; code != int(exit.OK) || stored ||
 		!strings.Contains(output, "Deleted the stored Todo key") {
-		t.Fatalf("logout: exit %d, %s", code, output)
+		t.Fatalf("key removal: exit %d, %s", code, output)
 	}
 
 	s.requests()
 
 	if output, code = s.run("", "todo", "ready"); code != int(exit.Auth) || len(s.requests()) != 0 ||
-		!strings.Contains(output, "--auth key") {
-		t.Fatalf("after logout: exit %d, %s", code, output)
+		!strings.Contains(output, "hep login --env qa") {
+		t.Fatalf("after key removal: exit %d, %s", code, output)
 	}
 }
 
@@ -334,11 +333,12 @@ func TestTodoScopedKeyRefusedLocally(t *testing.T) {
 	key := scopedKey("argvKey")
 
 	for _, args := range [][]string{
-		{"login", "--product", "todo", "--auth", "key", key},
-		{"login", "--product", "todo", "--auth", "key", "--key-stdin=" + key},
+		{"key", "store", "todo", key},
+		{"key", "store", "todo", "--key-stdin=" + key},
+		{"key", "store", key, "--key-stdin"},
+		{"login", "--product", "todo"},
 		{"login", "--auth", "key", "--key-stdin"},
-		{"login", "--product", "todo", "--key-stdin"},
-		{"login", "--product", "todo", "--auth", "token"},
+		{"logout", "--product", "todo"},
 	} {
 		output, code := s.run(key+"\n", args...)
 		if code != int(exit.Usage) || strings.Contains(output, "argvKey") || len(s.ring.secrets) != 0 {
@@ -347,12 +347,12 @@ func TestTodoScopedKeyRefusedLocally(t *testing.T) {
 	}
 
 	// No terminal and nothing piped: the prompt cannot run.
-	if output, code := s.run("", "login", "--product", "todo", "--auth", "key"); code != int(exit.Blocked) {
+	if output, code := s.run("", "key", "store", "todo"); code != int(exit.Blocked) {
 		t.Errorf("no terminal: exit %d, %s", code, output)
 	}
 
 	for _, malformed := range []string{"hep-v1-" + strings.Repeat("a", 43), key + "a", key[:91] + "+", "sk-other"} {
-		output, code := s.run(malformed+"\n", "login", "--product", "todo", "--auth", "key", "--key-stdin")
+		output, code := s.run(malformed+"\n", "key", "store", "todo", "--key-stdin")
 		if code != int(exit.Usage) || strings.Contains(output, malformed) || len(s.ring.secrets) != 0 {
 			t.Errorf("malformed key stored: exit %d, %s", code, output)
 		}
@@ -367,7 +367,7 @@ func TestTodoScopedKeyRefusedLocally(t *testing.T) {
 	s.ring.secrets[credentials.Service+"/todo-qa"] = "hep-v1-" + strings.Repeat("r", 43)
 
 	if output, code := s.run("", "todo", "ready"); code != int(exit.Auth) || len(s.requests()) != 0 ||
-		strings.Contains(output, "rrrr") || !strings.Contains(output, "--auth key") {
+		strings.Contains(output, "rrrr") || !strings.Contains(output, "hep key store todo") {
 		t.Errorf("retired stored key: exit %d, %s", code, output)
 	}
 
@@ -383,12 +383,12 @@ func TestTodoScopedKeyRefusedLocally(t *testing.T) {
 		return []byte(" " + key + "\n"), nil
 	}
 
-	if output, code := s.run(key+"\n", "login", "--product", "todo", "--auth", "key", "--key-stdin"); code !=
+	if output, code := s.run(key+"\n", "key", "store", "todo", "--key-stdin"); code !=
 		int(exit.Usage) || strings.Contains(output, key) || len(prompts) != 0 {
 		t.Errorf("--key-stdin in a terminal: exit %d, %s", code, output)
 	}
 
-	output, code := s.run("", "login", "--product", "todo", "--auth", "key", "--json")
+	output, code := s.run("", "key", "store", "todo", "--json")
 	if code != int(exit.OK) || s.ring.secrets[credentials.Service+"/todo-qa"] != key || strings.Contains(output, key) ||
 		len(prompts) != 1 || !strings.Contains(prompts[0], "hep_") || !strings.Contains(output, `"auth":"key"`) {
 		t.Errorf("prompted key: exit %d, %s, prompts %q", code, output, prompts)
@@ -396,7 +396,7 @@ func TestTodoScopedKeyRefusedLocally(t *testing.T) {
 
 	s.secret = func(string) ([]byte, error) { return nil, errors.New("no terminal") }
 
-	if _, code = s.run("", "login", "--product", "todo", "--auth", "key"); code == int(exit.OK) {
+	if _, code = s.run("", "key", "store", "todo"); code == int(exit.OK) {
 		t.Error("a failed prompt stored a key")
 	}
 }
@@ -456,9 +456,8 @@ func TestGatewayScopedKey(t *testing.T) {
 	}
 }
 
-// TestApprovalsStoredScopedKey: `hep login --product approvals --auth key
-// --key-stdin` stores a hep_ key that `hep approvals` sends instead of the
-// Approvals sign-in, until `hep logout --product approvals` deletes it.
+// TestApprovalsStoredScopedKey: a stored key authenticates `hep approvals`
+// until `hep key remove approvals` deletes it.
 func TestApprovalsStoredScopedKey(t *testing.T) {
 	t.Parallel()
 
@@ -470,10 +469,10 @@ func TestApprovalsStoredScopedKey(t *testing.T) {
 	env := f.env
 	env.Stdin, env.Stdout, env.Stderr = strings.NewReader(approvalsKey+"\n"), &out, &errs
 
-	code := cli.Execute(t.Context(), &env, []string{"login", "--product", "approvals", "--auth", "key", "--key-stdin"})
+	code := cli.Execute(t.Context(), &env, []string{"key", "store", "approvals", "--key-stdin"})
 	if code != int(exit.OK) || ring.secrets[credentials.Service+"/approvals-qa"] != approvalsKey ||
 		strings.Contains(out.String()+errs.String(), approvalsKey) {
-		t.Fatalf("approvals key login: exit %d, %s%s", code, out.String(), errs.String())
+		t.Fatalf("approvals key store: exit %d, %s%s", code, out.String(), errs.String())
 	}
 
 	f.api = func(r *http.Request) *http.Response {
@@ -487,9 +486,9 @@ func TestApprovalsStoredScopedKey(t *testing.T) {
 		t.Fatal("the stored key was not sent, or the sign-in was used")
 	}
 
-	if output := f.run(exit.OK, "logout", "--product", "approvals"); !strings.Contains(output, "Deleted the stored") ||
+	if output := f.run(exit.OK, "key", "remove", "approvals"); !strings.Contains(output, "Deleted the stored") ||
 		len(ring.secrets) != 0 {
-		t.Fatalf("logout kept the key: %s", output)
+		t.Fatalf("key removal kept the key: %s", output)
 	}
 
 	ring.secrets[credentials.Service+"/approvals-qa"] = "hep-v1-retiredapprovalskey0123456789"

@@ -22,14 +22,21 @@ import (
 // The audiences of hep's sign-in for --env qa, in the issuer's registry
 // order (accounts ADR 0014).
 const (
-	gatewayAudience  = "hepg-data"
-	suiteAudience    = "https://mcp.os.qa.hep.dev"
-	hepmAudience     = "hepm-data"
-	registryAudience = "heps-api"
-	flowsAudience    = "hepw-api"
+	gatewayAudience   = "hepg-data"
+	suiteAudience     = "https://mcp.os.qa.hep.dev"
+	hepmAudience      = "hepm-data"
+	registryAudience  = "heps-api"
+	flowsAudience     = "hepw-api"
+	todoAudience      = "hept-api"
+	approvalsAudience = "hepa-api"
+	publishAudience   = "hepf-api"
+	chatAudience      = "hepy-api"
 )
 
-var hepAudiences = []string{gatewayAudience, suiteAudience, hepmAudience, registryAudience, flowsAudience}
+var hepAudiences = []string{
+	gatewayAudience, suiteAudience, hepmAudience, registryAudience, flowsAudience,
+	todoAudience, approvalsAudience, publishAudience, chatAudience,
+}
 
 // fakeIssuer is the hepaccount customer issuer on the fixture gateway's
 // origin, as it serves the device client hep: discovery, the device grant

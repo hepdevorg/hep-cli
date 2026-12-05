@@ -68,6 +68,7 @@ func TestHepmConcurrentRefusalsRenewOnce(t *testing.T) {
 
 	f := newFixture(t)
 	f.login()
+	f.mustRun("", "install", "hepm", "--yes", "--harness", "omp")
 
 	var (
 		first   atomic.Pointer[string]
@@ -122,6 +123,7 @@ func TestHepmNotGrantedWhileServing(t *testing.T) {
 
 	f := newFixture(t)
 	f.login()
+	f.mustRun("", "install", "hepm", "--yes", "--harness", "omp")
 
 	var turnedOff atomic.Bool
 
@@ -153,12 +155,13 @@ func TestHepmNotGrantedWhileServing(t *testing.T) {
 	}
 }
 
-// TestLoginProbesStopOnInterrupt: an interrupt while `hep login` learns what the sign-in
-// grants lets the exchange in flight finish and be stored, and starts no other.
-func TestLoginProbesStopOnInterrupt(t *testing.T) {
+// An interrupt during the first on-demand token exchange still saves the
+// rotated credential for the next command.
+func TestLazyMintStoresRotationOnInterrupt(t *testing.T) {
 	t.Parallel()
 
 	f := newFixture(t)
+	f.login()
 
 	ctx, cancel := context.WithCancel(context.Background())
 	t.Cleanup(cancel)
@@ -168,31 +171,34 @@ func TestLoginProbesStopOnInterrupt(t *testing.T) {
 	interrupt := func() { cancel() }
 	f.issuer.onRefresh.Store(&interrupt)
 
-	_, _, code := f.run("", "login")
+	_, _, code := f.run(`{"jsonrpc":"2.0","id":7,"method":"tools/list"}`+"\n",
+		"mcp", "serve", "--server", "hepm", "--auth", "login")
 	if code != int(exit.Interrupted) {
-		t.Fatalf("interrupted login = %d", code)
+		t.Fatalf("interrupted mint = %d", code)
 	}
 
 	if f.issuer.refreshes.Load() != 1 || !strings.Contains(f.session(), f.issuer.refreshToken()) ||
 		f.issuer.ended.Load() {
-		t.Fatalf("%d probes after the interrupt; stored the last refresh token: %v", f.issuer.refreshes.Load(),
+		t.Fatalf("%d refreshes after the interrupt; stored the last refresh token: %v", f.issuer.refreshes.Load(),
 			strings.Contains(f.session(), f.issuer.refreshToken()))
 	}
 }
 
-// TestLoginProbeSignedOut: a sign-in the issuer ends while `hep login` learns what it
-// grants is not kept or reported as signed in.
-func TestLoginProbeSignedOut(t *testing.T) {
+// The first request for an uncached product detects a shared sign-in the
+// issuer has ended and discards the credential and cached access tokens.
+func TestLazyMintDropsEndedSignIn(t *testing.T) {
 	t.Parallel()
 
 	f := newFixture(t)
+	f.login()
 
 	end := func() { f.issuer.ended.Store(true) }
 	f.issuer.onRefresh.Store(&end)
 
-	_, stderr, code := f.run("", "login")
+	_, stderr, code := f.run(`{"jsonrpc":"2.0","id":7,"method":"tools/list"}`+"\n",
+		"mcp", "serve", "--server", "hepm", "--auth", "login")
 	if code != int(exit.Auth) || f.session() != "" || !strings.Contains(stderr, "hep login --env qa") {
-		t.Fatalf("login whose sign-in ended = %d, %q (stored %v)", code, stderr, f.session() != "")
+		t.Fatalf("mint whose sign-in ended = %d, %q (stored %v)", code, stderr, f.session() != "")
 	}
 
 	for _, id := range []string{"gateway", "suite", "hepm", "registry"} {

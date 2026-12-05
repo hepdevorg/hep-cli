@@ -23,8 +23,8 @@ func TestChatDeviceSeatLifecycle(t *testing.T) {
 
 	f := newChatFixture(t)
 	f.secrets[credentials.Service+"/session-chat-bff-qa"] = "preserve-bff"
-	f.selected(exit.OK, "", "login")
-	person := f.secrets[credentials.Service+"/session-chat-qa"]
+	f.login()
+	person := f.secrets[credentials.Service+"/session-qa"]
 
 	var (
 		events                         []string
@@ -274,7 +274,9 @@ func TestChatDeviceSeatLifecycle(t *testing.T) {
 	deviceGrantEnded, personDenied = true, true
 	events = nil
 
-	f.run(exit.NotFound, "", "device", "disconnect")
+	if output := f.run(exit.NotFound, "", "device", "disconnect"); !strings.Contains(output, "hep login --env qa") {
+		t.Fatalf("device recovery did not point to the shared human sign-in: %s", output)
+	}
 
 	if slices.Contains(events, "Accounts revoke") {
 		t.Fatal("person recovery discarded a grant without an exact revocation receipt")
@@ -331,11 +333,16 @@ func TestChatDeviceSeatLifecycle(t *testing.T) {
 	f.selected(exit.OK, "", "device", "status")
 	f.run(exit.OK, "", "device", "disconnect")
 
-	if person == "" || f.secrets[credentials.Service+"/session-chat-qa"] != person ||
-		f.secrets[credentials.Service+"/session-qa"] != "preserve-aggregate" ||
+	if person == "" || f.secrets[credentials.Service+"/session-qa"] != person ||
+		f.secrets[credentials.Service+"/session-chat-qa"] != "old-chat-session" ||
 		f.secrets[credentials.Service+"/session-chat-bff-qa"] != "preserve-bff" {
 		t.Fatal("device operations altered a different credential namespace")
 	}
 
 	f.selected(exit.OK, "", "status")
+	f.selected(exit.OK, "", join...)
+	f.execute(t.Context(), exit.OK, "", "logout")
+	f.selected(exit.Auth, "", "status")
+	f.selected(exit.OK, "", "device", "status")
+	f.run(exit.OK, "", "device", "disconnect")
 }

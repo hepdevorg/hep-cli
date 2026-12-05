@@ -375,6 +375,7 @@ func TestSuiteAccessDeniedRenews(t *testing.T) {
 	suite := newSuiteServer(t, f.issuer)
 	f.suite = suite.URL
 	f.login()
+	f.mustRun("", "install", "suite", "--yes", "--harness", "omp")
 	suite.denyOnce.Store(true)
 
 	refreshes := f.issuer.refreshes.Load()

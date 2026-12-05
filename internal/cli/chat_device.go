@@ -87,6 +87,26 @@ func (c *chatCommands) deviceRun(cmd *cobra.Command, requireWorkspace bool) (*ch
 	r.service.Dir = filepath.Join(home, ".hep-chat-device")
 	r.service.Store = credentials.New(c.env.Keyring, filepath.Join(r.service.Dir, "credentials"))
 
+	if hooks := c.env.Chat; hooks != nil {
+		if hooks.Issuer != "" {
+			r.profile.Issuer = hooks.Issuer
+		}
+
+		if hooks.HTTP != nil {
+			client := *hooks.HTTP
+			client.CheckRedirect = r.service.HTTP.CheckRedirect
+			r.service.HTTP = &client
+		}
+
+		if hooks.Now != nil {
+			r.service.Now = hooks.Now
+		}
+
+		if hooks.Sleep != nil {
+			r.service.Sleep = hooks.Sleep
+		}
+	}
+
 	r.profile = r.profile.ForChatDevice()
 	r.device = true
 

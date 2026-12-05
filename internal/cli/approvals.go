@@ -30,12 +30,10 @@ import (
 type ApprovalsHooks struct {
 	// Profile replaces the compiled-in environments (a local test api).
 	Profile func(name string) (approvals.Profile, error)
-	// HTTP replaces the API and issuer HTTP clients; hep still refuses redirects.
+	// HTTP replaces the API HTTP client; hep still refuses redirects.
 	HTTP *http.Client
-	// Now replaces the clock for `hep approvals wait` and the issuer session.
+	// Now replaces the clock for `hep approvals wait`.
 	Now func() time.Time
-	// Sleep replaces the device authorization polling delay.
-	Sleep func(context.Context, time.Duration) error
 	// Browser replaces the Chrome `hep approvals capture` renders with.
 	Browser func(ctx context.Context) (capture.Browser, error)
 	// Preview replaces the HTTP client that reads a preview's build proof.
@@ -76,9 +74,9 @@ func approvalsCommand(env *Env) *cobra.Command {
 		Use:   "approvals",
 		Short: "Propose visual changes to hepos Approvals and check their approval",
 		Long: "Capture a visual change into a local bundle, submit it as a revision of a proposal, follow its " +
-			"review, and check that an approval still covers the local HEAD. Run `hep login --product approvals` " +
-			"(device sign-in), store a scoped workspace key (hep_, from Accounts → Workspace → API keys) with " +
-			"`hep login --product approvals --auth key`, or set " + approvalsKeyVariable + " to one. " +
+			"review, and check that an approval still covers the local HEAD. Run `hep login` (device sign-in), " +
+			"store a scoped workspace key (hep_, from Accounts → Workspace → API keys) with " +
+			"`hep key store approvals`, or set " + approvalsKeyVariable + " to one. " +
 			"Attestations and offline verification are not in this build.",
 		RunE: func(cmd *cobra.Command, _ []string) error { return cmd.Help() },
 	}

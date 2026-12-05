@@ -77,12 +77,9 @@ type DeviceCode struct {
 
 // errSignedOut is a refresh token the issuer no longer accepts.
 func errSignedOut(profile Profile) error {
-	if profile.product != nil {
-		return exit.With(
-			exit.Auth,
-			signedOut{"the " + profile.product.name + " sign-in ended or was revoked; run `" +
-				profile.loginCommand() + "`"},
-		)
+	if profile.chatDevice {
+		return exit.With(exit.Auth, signedOut{"the Chat device sign-in ended or was revoked; run `" +
+			profile.loginCommand() + "`"})
 	}
 
 	return exit.With(exit.Auth, signedOut{"hep's hepos sign-in for --env " + profile.Name +
@@ -103,9 +100,9 @@ func (signedOut) Is(target error) bool { return target == errSignedOutMarker }
 // answered invalid_target for it. Direct products are fixed when the person
 // approves the sign-in, so only a new sign-in can add one.
 func errNotGranted(profile Profile, audience Audience) error {
-	if profile.product != nil {
-		return exit.With(exit.Auth, notGranted{"the approved workspace does not grant " + profile.product.name +
-			"; turn on " + profile.product.name + " in the workspace and run `" + profile.loginCommand() + "`"})
+	if profile.chatDevice {
+		return exit.With(exit.Auth, notGranted{"the approved workspace does not grant Chat device enrollment" +
+			"; turn on Chat in the workspace and run `" + profile.loginCommand() + "`"})
 	}
 
 	return exit.With(exit.Auth, notGranted{audience.Name + " is not part of hep's hepos sign-in for --env " +
@@ -140,29 +137,20 @@ func oauthError(body []byte) string {
 	return answer.Error
 }
 
-// issuerError describes an issuer answer without echoing its body.
+// issuerError classifies a rejection without printing any issuer-controlled text.
 func issuerError(action string, status int, code string) error {
-	if code != "" && safeCode(code) {
-		return fmt.Errorf("%s: the issuer answered %s (HTTP %d)", action, code, status)
-	}
+	err := fmt.Errorf("%s: the issuer answered HTTP %d", action, status)
 
-	return fmt.Errorf("%s: the issuer answered HTTP %d", action, status)
-}
-
-// safeCode reports whether an OAuth error code is a plain RFC 6749 code, so
-// printing it echoes nothing else from the response.
-func safeCode(code string) bool {
-	if code == "" || len(code) > 64 {
-		return false
-	}
-
-	for _, c := range code {
-		if (c < 'a' || c > 'z') && c != '_' {
-			return false
+	switch code {
+	case "invalid_client", "unauthorized_client", "access_denied", "invalid_target":
+		return exit.With(exit.Auth, err)
+	default:
+		if status == http.StatusUnauthorized || status == http.StatusForbidden {
+			return exit.With(exit.Auth, err)
 		}
-	}
 
-	return true
+		return err
+	}
 }
 
 // secureURL accepts https, and plain http only on loopback hosts (tests and
@@ -219,16 +207,16 @@ func (s *Service) discover(ctx context.Context, profile Profile) (endpoints, err
 		return found, fmt.Errorf("read the issuer's configuration at %s: HTTP %d", profile.Issuer, status)
 	}
 
-	if profile.product != nil && found.Issuer != profile.Issuer {
-		return found, errors.New("the issuer's discovery document does not match the configured " +
-			profile.product.name + " issuer")
-	}
-
 	for _, endpoint := range []string{found.Token, found.DeviceAuthorization, found.Revocation} {
 		if !sameOrigin(issuer, endpoint) {
 			return found, errors.New("the issuer " + profile.Issuer +
 				" names an endpoint on another origin, or none; hep refuses to sign in there")
 		}
+	}
+
+	if found.Issuer != profile.Issuer {
+		return found, errors.New("the issuer's discovery document does not match the configured " +
+			profile.signInName() + " issuer")
 	}
 
 	return found, nil
@@ -310,9 +298,8 @@ type redemption struct {
 	finish   func() // on a verified redemption, releases the session lock and exit hold
 }
 
-// deviceSignIn runs the selected device grant. The aggregate client starts
-// without a resource (approval decides the products); a dedicated client
-// names its sole resource when starting and redeeming the grant.
+// deviceSignIn starts the human grant without a resource (approval decides
+// the products); the separate Chat device grant names its sole resource.
 func (s *Service) deviceSignIn(
 	ctx context.Context, profile Profile, show func(DeviceCode), guarded bool,
 ) (redemption, error) {
@@ -322,11 +309,9 @@ func (s *Service) deviceSignIn(
 	}
 
 	form := url.Values{"client_id": {profile.deviceClient()}, "scope": {signInScope}}
-	if profile.product != nil {
-		form.Set("resource", profile.product.audiences[0].Resource)
-	}
-
-	if profile.product != &chatSeatDevice {
+	if profile.chatDevice {
+		form.Set("resource", chatSeatAudiences[0].Resource)
+	} else {
 		if name := s.deviceName(); name != "" {
 			form.Set("hep_device_name", name)
 		}
@@ -338,7 +323,7 @@ func (s *Service) deviceSignIn(
 	}
 
 	if status != http.StatusOK {
-		return redemption{}, profile.issuerError("start the sign-in", status, oauthError(body))
+		return redemption{}, issuerError("start the sign-in", status, oauthError(body))
 	}
 
 	var start deviceStart
@@ -355,7 +340,10 @@ func (s *Service) deviceSignIn(
 	issuer, _ := secureURL(profile.Issuer)
 
 	verification := start.VerificationURIComplete
-	if profile.product != nil || !sameOrigin(issuer, verification) {
+	_, query, _ := strings.Cut(verification, "?")
+
+	// The complete URL may prefill the public code, not carry the device code.
+	if profile.chatDevice || query != "user_code="+start.UserCode || !sameOrigin(issuer, verification) {
 		verification = start.VerificationURI
 	}
 
@@ -417,7 +405,7 @@ func (s *Service) pollDevice(
 		case status == http.StatusOK:
 			return redemption{tokens: tokens, audience: audience, refused: refused, finish: finish}, nil
 		case tokens.Error == "invalid_target":
-			if profile.product != nil {
+			if profile.chatDevice {
 				return redemption{}, errNotGranted(profile, audience)
 			}
 
@@ -437,7 +425,7 @@ func (s *Service) pollDevice(
 		case tokens.Error == "expired_token":
 			return redemption{}, deviceWaitError(context.DeadlineExceeded)
 		default:
-			return redemption{}, profile.issuerError("finish the sign-in", status, tokens.Error)
+			return redemption{}, issuerError("finish the sign-in", status, tokens.Error)
 		}
 	}
 }
@@ -497,7 +485,7 @@ func (s *Service) pollToken(
 
 	var tokens tokenResponse
 	if sonic.Unmarshal(body, &tokens) != nil {
-		return tokenResponse{}, 0, nil, profile.issuerError("finish the sign-in", status, "")
+		return tokenResponse{}, 0, nil, issuerError("finish the sign-in", status, "")
 	}
 
 	if status != http.StatusOK {
@@ -548,7 +536,7 @@ func (s *Service) refresh(
 	case status == http.StatusOK:
 		return tokenResponse{}, errors.New("refresh the sign-in: the issuer's tokens are incomplete")
 	default:
-		return tokenResponse{}, profile.issuerError("refresh the sign-in", status, tokens.Error)
+		return tokenResponse{}, issuerError("refresh the sign-in", status, tokens.Error)
 	}
 }
 
@@ -568,30 +556,10 @@ func (s *Service) revoke(ctx context.Context, profile Profile, client, refreshTo
 	}
 
 	if status != http.StatusOK {
-		return profile.issuerError("sign out at the issuer", status, oauthError(body))
+		return issuerError("sign out at the issuer", status, oauthError(body))
 	}
 
 	return nil
-}
-
-func (p Profile) issuerError(action string, status int, code string) error {
-	if p.product == nil {
-		return issuerError(action, status, code)
-	}
-
-	// An unexpected response may echo a credential even in its OAuth error code.
-	err := issuerError(action, status, "")
-
-	switch code {
-	case "invalid_client", "unauthorized_client", "access_denied", "invalid_target":
-		return exit.With(exit.Auth, err)
-	default:
-		if status == http.StatusUnauthorized || status == http.StatusForbidden {
-			return exit.With(exit.Auth, err)
-		}
-
-		return err
-	}
 }
 
 func (t *tokenResponse) valid() bool {

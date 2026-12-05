@@ -25,7 +25,7 @@ import (
 	"github.com/hepdevorg/hep-cli/internal/gateway"
 )
 
-// ChatHooks overrides the API, issuer and device polling in local command fixtures.
+// ChatHooks overrides the API and the separate device enrollment in local fixtures.
 type ChatHooks struct {
 	APIURL string
 	Issuer string
@@ -99,14 +99,14 @@ func chatCommand(env *Env) *cobra.Command {
 	}
 	group.PersistentFlags().StringVar(&c.envName, "env", gateway.DefaultEnv, "hepos environment (prod or qa)")
 	group.PersistentFlags().
-		StringVar(&c.workspace, "workspace", "", "Selected Accounts workspace UUID (required except for disconnect)")
+		StringVar(&c.workspace, "workspace", "", "Selected Accounts workspace UUID (required except for device disconnect)")
 
 	channels := &cobra.Command{
 		Use: "channels", Short: "Find repository channels",
 		RunE: func(cmd *cobra.Command, _ []string) error { return cmd.Help() },
 	}
 	channels.AddCommand(c.page(false))
-	group.AddCommand(c.login(), c.status(), c.disconnect(), channels, c.page(true), c.post(), c.open(), c.device())
+	group.AddCommand(c.status(), channels, c.page(true), c.post(), c.open(), c.device())
 
 	return group
 }
@@ -117,12 +117,12 @@ func (c *chatCommands) newRun(cmd *cobra.Command, requireWorkspace bool) (*chatR
 		return nil, exit.New(exit.Usage, "select a workspace explicitly with --workspace UUID")
 	}
 
-	profile, err := gateway.LookupProfile(c.envName)
+	profile, err := lookupProfile(c.env, c.envName)
 	if err != nil {
-		return nil, exit.With(exit.Usage, err)
+		return nil, err
 	}
 
-	r := &chatRun{profile: profile.ForChat(), workspace: workspace, http: http.Client{Timeout: 20 * time.Second}}
+	r := &chatRun{profile: profile, workspace: workspace, http: http.Client{Timeout: 20 * time.Second}}
 
 	domain := "chat.hep.dev"
 	if profile.Name == "qa" {
@@ -136,103 +136,16 @@ func (c *chatCommands) newRun(cmd *cobra.Command, requireWorkspace bool) (*chatR
 			r.api = hooks.APIURL
 		}
 
-		if hooks.Issuer != "" {
-			r.profile.Issuer = hooks.Issuer
-		}
-
 		if hooks.HTTP != nil {
 			r.http = *hooks.HTTP
 		}
-
-		r.service, err = productSessionService(c.env, cmd, hooks.HTTP, hooks.Now, hooks.Sleep)
-	} else {
-		r.service, err = productSessionService(c.env, cmd, nil, nil, nil)
 	}
 
 	r.http.CheckRedirect = func(*http.Request, []*http.Request) error { return http.ErrUseLastResponse }
 
+	r.service, err = newHepService(c.env, cmd, "", "")
+
 	return r, err
-}
-
-func (c *chatCommands) login() *cobra.Command {
-	return &cobra.Command{
-		Use:   "login",
-		Short: "Sign in to Chat with Accounts device OAuth",
-		RunE: func(cmd *cobra.Command, _ []string) error {
-			r, err := c.newRun(cmd, true)
-			if err != nil {
-				return err
-			}
-
-			var session chatSession
-
-			signedIn, err := r.service.SignInVerified(cmd.Context(), r.profile, func(code gateway.DeviceCode) {
-				fmt.Fprintf(
-					cmd.ErrOrStderr(),
-					"To sign hep in to Chat (%s), select workspace %s, open\n  %s\nand confirm the code %s. Waiting…\n",
-					r.profile.Name,
-					r.workspace,
-					code.URL,
-					code.UserCode,
-				)
-			}, func(ctx context.Context, token string) error {
-				var err error
-
-				session, err = r.verifyWorkspace(ctx, token)
-
-				return err
-			})
-			if err != nil {
-				return err
-			}
-
-			if signedIn.RevokeErr != nil {
-				fmt.Fprintln(
-					cmd.ErrOrStderr(),
-					"hep: the issuer did not confirm signing out the earlier Chat sign-in; retry with `hep chat disconnect`.",
-				)
-			}
-
-			return chatPrintSession(cmd, r, session)
-		},
-	}
-}
-
-func (c *chatCommands) disconnect() *cobra.Command {
-	return &cobra.Command{
-		Use:   "disconnect",
-		Short: "Revoke and remove the local Chat sign-in for this environment",
-		RunE: func(cmd *cobra.Command, _ []string) error {
-			if cmd.Flags().Changed("workspace") {
-				return exit.New(exit.Usage, "disconnect signs out the Chat sign-in for --env; omit --workspace")
-			}
-
-			r, err := c.newRun(cmd, false)
-			if err != nil {
-				return err
-			}
-
-			signedOut, err := r.service.SignOut(cmd.Context(), r.profile)
-			if err != nil {
-				return err
-			}
-
-			if jsonOutput(cmd) {
-				return printJSON(cmd, struct {
-					Env       string `json:"env"`
-					SignedOut bool   `json:"signed_out"`
-				}{r.profile.Name, signedOut})
-			}
-
-			if signedOut {
-				fmt.Fprintf(cmd.OutOrStdout(), "Signed hep out of Chat (%s).\n", r.profile.Name)
-			} else {
-				fmt.Fprintf(cmd.OutOrStdout(), "hep was not signed in to Chat (%s).\n", r.profile.Name)
-			}
-
-			return nil
-		},
-	}
 }
 
 func (c *chatCommands) status() *cobra.Command {
@@ -573,8 +486,15 @@ func (r *chatRun) authorized(ctx context.Context, operation func(string) error) 
 			err = operation(token)
 		}
 
-		if rejected != "" || !errors.Is(err, errChatUnauthorized) {
+		if !errors.Is(err, errChatUnauthorized) {
 			return session, err
+		}
+
+		if rejected != "" {
+			return session, exit.New(
+				exit.Auth,
+				"Chat refused the hepos sign-in; run `hep login --env "+r.profile.Name+"`",
+			)
 		}
 
 		signIn, rejected = minted.Session.ID, token
@@ -588,14 +508,15 @@ func (r *chatRun) verifyWorkspace(ctx context.Context, token string) (chatSessio
 	if err == nil && session.WorkspaceID != r.workspace {
 		err = exit.New(
 			exit.Auth,
-			"the Chat sign-in is not for --workspace; sign in again and select that workspace in Accounts",
+			"the Chat sign-in is not for --workspace; run `hep login --env "+r.profile.Name+
+				"` and select that workspace in Accounts",
 		)
 	}
 
 	return session, err
 }
 
-var errChatUnauthorized = exit.New(exit.Auth, "Chat refused the sign-in; run `hep chat login` again")
+var errChatUnauthorized = errors.New("chat refused the access token")
 
 func (r *chatRun) request(ctx context.Context, token, method, path string, body []byte, want int, out any) error {
 	req, err := http.NewRequestWithContext(ctx, method, r.api+"/v1"+path, bytes.NewReader(body))

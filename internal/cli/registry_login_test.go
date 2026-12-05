@@ -282,21 +282,39 @@ func TestRegistryDryRunReadsOnly(t *testing.T) {
 	f, fake := newRegistryFixture(t)
 	f.login()
 
+	session := f.session()
+
+	_, stderr, code := f.run("", "install", "registry", "--dry-run", "--agent", "reviewer", "--harness", "omp")
+	if code != int(exit.Auth) || !strings.Contains(stderr, "hep install registry --env qa") ||
+		f.issuer.refreshes.Load() != 0 || fake.requests.Load() != 0 || f.session() != session {
+		t.Fatalf("dry run without its first token = %d, %q", code, stderr)
+	}
+
+	f.terminal = true
+
+	_, stderr, code = f.run("q\n", "install", "registry")
+	if code != int(exit.Usage) || !strings.Contains(stderr, "cancelled; nothing was changed") {
+		t.Fatalf("opening the catalogue without installing = %d, %q", code, stderr)
+	}
+
+	f.terminal = false
+
 	refreshes, session, token := f.issuer.refreshes.Load(), f.session(), f.cachedToken("registry")
+	requests := fake.requests.Load()
 
 	stdout, stderr, code := f.run("", "install", "registry", "--dry-run", "--agent", "reviewer", "--harness", "omp")
-	if code != 0 || !strings.Contains(stdout+stderr, "agnthub") || fake.requests.Load() == 0 {
+	if code != 0 || !strings.Contains(stdout+stderr, "agnthub") || fake.requests.Load() <= requests {
 		t.Fatalf("dry run = %d, %q, %q", code, stdout, stderr)
 	}
 
 	// The cached token runs out.
 	f.shift(15 * time.Minute)
 
-	requests := fake.requests.Load()
+	requests = fake.requests.Load()
 
 	_, stderr, code = f.run("", "install", "registry", "--dry-run", "--agent", "reviewer", "--harness", "omp")
 	if code != int(exit.Auth) || !strings.Contains(stderr, "a dry run changes nothing") ||
-		!strings.Contains(stderr, "run `hep login --env qa`") || fake.requests.Load() != requests {
+		!strings.Contains(stderr, "hep install registry --env qa") || fake.requests.Load() != requests {
 		t.Fatalf("dry run without a usable token = %d, %q", code, stderr)
 	}
 

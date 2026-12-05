@@ -211,7 +211,8 @@ func (s *Service) DisconnectChatDevice(
 			if err = revokeAsPerson(id, binding.WorkspaceID); err != nil {
 				return errors.Join(err, exit.New(
 					exit.Auth,
-					"Accounts ended the device sign-in; sign in with `hep chat login` for the original workspace and retry disconnect",
+					"Accounts ended the device sign-in; run `hep login --env "+profile.Name+
+						"` and select the original workspace, then retry disconnect",
 				))
 			}
 		}

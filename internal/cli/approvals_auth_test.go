@@ -6,8 +6,6 @@ import (
 	"errors"
 	"io"
 	"net/http"
-	"os"
-	"path/filepath"
 	"slices"
 	"strings"
 	"testing"
@@ -17,6 +15,7 @@ import (
 	"github.com/hepdevorg/hep-cli/internal/config"
 	"github.com/hepdevorg/hep-cli/internal/credentials"
 	"github.com/hepdevorg/hep-cli/internal/exit"
+	"github.com/hepdevorg/hep-cli/internal/gateway"
 )
 
 const (
@@ -52,7 +51,8 @@ func newApprovalsAuthFixture(t *testing.T, ring credentials.Keyring) *approvalsA
 	}
 	f.env = cli.Env{
 		Source: config.Source{"HOME": t.TempDir()}, Keyring: ring,
-		Approvals: &cli.ApprovalsHooks{
+		Approvals: &cli.ApprovalsHooks{HTTP: &http.Client{Transport: f}, Now: func() time.Time { return f.now }},
+		Gateway: &cli.GatewayHooks{
 			HTTP:  &http.Client{Transport: f},
 			Now:   func() time.Time { return f.now },
 			Sleep: func(ctx context.Context, _ time.Duration) error { return ctx.Err() },
@@ -132,14 +132,14 @@ func (f *approvalsAuthFixture) issuer(r *http.Request) (*http.Response, error) {
 			`"revocation_endpoint":"`+approvalsIssuer+`/oauth/revoke"}`), nil
 	}
 
-	if r.Method != http.MethodPost || r.ParseForm() != nil || r.PostForm.Get("client_id") != "hepa-cli" {
-		f.t.Error("issuer request was not made by the public Approvals client")
+	if r.Method != http.MethodPost || r.ParseForm() != nil || r.PostForm.Get("client_id") != gateway.HepClient {
+		f.t.Error("issuer request was not made by the shared hep client")
 
 		return nil, errors.New("unexpected issuer request")
 	}
 
-	if r.URL.Path != "/oauth/revoke" && !slices.Equal(r.PostForm["resource"], []string{"hepa-api"}) {
-		f.t.Error("issuer request did not name only the Approvals audience")
+	if r.URL.Path != "/oauth/token" && r.PostForm.Has("resource") {
+		f.t.Error("device authorization or revocation named a resource")
 	}
 
 	switch r.URL.Path {
@@ -178,6 +178,10 @@ func (f *approvalsAuthFixture) token(r *http.Request) *http.Response {
 
 	switch r.PostForm.Get("grant_type") {
 	case "urn:ietf:params:oauth:grant-type:device_code":
+		if r.PostForm.Get("resource") != approvalsAudience {
+			return approvalsAuthReply(http.StatusBadRequest, `{"error":"invalid_target"}`)
+		}
+
 		f.polls++
 		if r.PostForm.Get("device_code") != approvalsDeviceCode {
 			f.t.Error("device redemption used the wrong code")
@@ -187,6 +191,10 @@ func (f *approvalsAuthFixture) token(r *http.Request) *http.Response {
 			access, refresh = approvalsReplacement, approvalsRotated
 		}
 	case "refresh_token":
+		if !slices.Equal(r.PostForm["resource"], []string{approvalsAudience}) {
+			f.t.Error("refresh did not name only the Approvals audience")
+		}
+
 		f.refreshes++
 		if r.PostForm.Get("refresh_token") != approvalsRefresh {
 			f.t.Error("refresh did not use the saved Approvals credential")
@@ -221,19 +229,17 @@ func expectApprovalsCredential(t *testing.T, r *http.Request, method, path, bear
 func TestApprovalsProductAuthLifecycle(t *testing.T) {
 	t.Parallel()
 
-	const aggregate, todo = credentials.Service + "/session-qa", credentials.Service + "/session-todo-qa"
-
-	ring := memRing{secrets: map[string]string{aggregate: "aggregate", todo: "todo"}}
+	ring := memRing{secrets: map[string]string{}}
 	f := newApprovalsAuthFixture(t, ring)
 
-	output := f.run(exit.OK, "login", "--product", "approvals", "--env", "qa", "--json")
-	if !strings.Contains(output, `"product":"approvals"`) || !strings.Contains(output, `"storage":"keyring"`) ||
+	output := f.run(exit.OK, "login", "--env", "qa", "--json")
+	if !strings.Contains(output, `"id":"approvals"`) || !strings.Contains(output, `"storage":"keyring"`) ||
 		!strings.Contains(output, "APRV-4321") || f.authorizes != 1 || f.polls != 1 || f.apiCalls != 0 {
-		t.Fatal("Approvals login did not complete its own device grant")
+		t.Fatal("login did not complete the shared device grant in an Approvals-only workspace")
 	}
 
 	output = f.run(exit.Auth, "approvals", "status", proposalID, "--env", "prod")
-	if !strings.Contains(output, "hep login --product approvals --env prod") {
+	if !strings.Contains(output, "hep login --env prod") {
 		t.Fatal("QA sign-in was not isolated from production")
 	}
 
@@ -262,14 +268,14 @@ func TestApprovalsProductAuthLifecycle(t *testing.T) {
 		t.Fatal("wait did not refresh between polls after expiry")
 	}
 
-	output = f.run(exit.OK, "logout", "--product", "approvals", "--json")
+	output = f.run(exit.OK, "logout", "--json")
 	if !strings.Contains(output, `"signed_out":true`) || !slices.Equal(f.revocations, []string{approvalsRotated}) ||
-		len(ring.secrets) != 2 || ring.secrets[aggregate] != "aggregate" || ring.secrets[todo] != "todo" {
-		t.Fatal("logout did not revoke the rotated token and leave other products alone")
+		len(ring.secrets) != 0 {
+		t.Fatal("logout did not revoke and remove the shared sign-in")
 	}
 
 	output = f.run(exit.Auth, "approvals", "status", proposalID)
-	if !strings.Contains(output, "hep login --product approvals --env qa") || f.apiCalls != 2 {
+	if !strings.Contains(output, "hep login --env qa") || f.apiCalls != 2 {
 		t.Fatal("missing Approvals sign-in did not fail closed")
 	}
 }
@@ -279,7 +285,7 @@ func TestApprovalsProposeRefreshesBetweenUploads(t *testing.T) {
 
 	bundle := newApprovalsFixture(t)
 	f := newApprovalsAuthFixture(t, memRing{secrets: map[string]string{}})
-	f.run(exit.OK, "login", "--product", "approvals")
+	f.run(exit.OK, "login")
 
 	first, second := fixtureArtifacts["capture"], fixtureArtifacts["diff"]
 	firstHash, secondHash := sum(first), sum(second)
@@ -336,7 +342,7 @@ func TestApprovalsWaitDoesNotAdoptReplacementSignIn(t *testing.T) {
 	t.Parallel()
 
 	f := newApprovalsAuthFixture(t, memRing{secrets: map[string]string{}})
-	f.run(exit.OK, "login", "--product", "approvals")
+	f.run(exit.OK, "login")
 
 	revision := strings.Repeat("a", 64)
 	f.api = func(r *http.Request) *http.Response {
@@ -344,7 +350,7 @@ func TestApprovalsWaitDoesNotAdoptReplacementSignIn(t *testing.T) {
 			path := "/v1/proposals/" + proposalID + "/revisions/" + revision + "/wait"
 			expectApprovalsCredential(t, r, http.MethodGet, path, approvalsAccess)
 			// A second login replaces the stored sign-in while the first poll is in flight.
-			f.run(exit.OK, "login", "--product", "approvals")
+			f.run(exit.OK, "login")
 
 			return approvalsAuthReply(http.StatusOK, `{"verdict":"pending"}`)
 		}
@@ -367,7 +373,7 @@ func TestApprovalsExplicitKeyDoesNotFallBack(t *testing.T) {
 	t.Parallel()
 
 	f := newApprovalsAuthFixture(t, memRing{secrets: map[string]string{}})
-	f.run(exit.OK, "login", "--product", "approvals")
+	f.run(exit.OK, "login")
 
 	const (
 		variable  = "HEP_APPROVALS_API_KEY"
@@ -414,7 +420,7 @@ func TestApprovalsAuthDoesNotPrintReflectedCredential(t *testing.T) {
 	t.Parallel()
 
 	f := newApprovalsAuthFixture(t, memRing{secrets: map[string]string{}})
-	f.run(exit.OK, "login", "--product", "approvals")
+	f.run(exit.OK, "login")
 
 	for _, reflection := range []string{approvalsAccess, `\u0066` + approvalsAccess[1:]} {
 		f.api = func(r *http.Request) *http.Response {
@@ -432,7 +438,7 @@ func TestApprovalsAuthRefusesRedirectsAndForeignEndpoints(t *testing.T) {
 	ring := memRing{secrets: map[string]string{}}
 	f := newApprovalsAuthFixture(t, ring)
 	f.deviceURL = "https://other.approvals.test/authorize?secret=" + approvalsDeviceCode
-	f.run(exit.Failure, "login", "--product", "approvals")
+	f.run(exit.Failure, "login")
 
 	if f.authorizes != 0 || f.polls != 0 || len(ring.secrets) != 0 {
 		t.Fatal("foreign discovery endpoint did not fail closed")
@@ -440,7 +446,7 @@ func TestApprovalsAuthRefusesRedirectsAndForeignEndpoints(t *testing.T) {
 
 	f.deviceURL = approvalsIssuer + "/oauth/device_authorization"
 	f.redirect = approvalsIssuer + "/elsewhere?secret=" + approvalsDeviceCode
-	f.run(exit.Failure, "login", "--product", "approvals")
+	f.run(exit.Failure, "login")
 
 	if f.authorizes != 1 || f.polls != 0 || len(ring.secrets) != 0 {
 		t.Fatal("issuer redirect did not fail closed")
@@ -459,31 +465,5 @@ func TestApprovalsAuthRefusesRedirectsAndForeignEndpoints(t *testing.T) {
 
 	if f.apiCalls != 1 {
 		t.Fatal("the Approvals API's redirect was followed")
-	}
-}
-
-func TestApprovalsLoginFileOptIn(t *testing.T) {
-	t.Parallel()
-
-	f := newApprovalsAuthFixture(t, downRing{})
-	f.run(exit.Blocked, "login", "--product", "approvals")
-
-	if f.authorizes != 0 {
-		t.Fatal("login started before confirming credential storage")
-	}
-
-	f.run(exit.OK, "login", "--product", "approvals", "--allow-file-storage")
-
-	path := filepath.Join(f.env.Source["HOME"], ".config", "hep", "credentials", "session-approvals-qa.secret")
-
-	info, err := os.Stat(path)
-	if err != nil || info.Mode().Perm() != 0o600 {
-		t.Fatal("Approvals sign-in did not use a mode-0600 private file")
-	}
-
-	f.run(exit.OK, "logout", "--product", "approvals")
-
-	if _, err = os.Stat(path); !errors.Is(err, os.ErrNotExist) {
-		t.Fatal("Approvals logout left the private session file")
 	}
 }

@@ -155,6 +155,15 @@ func newGatewayRun(env *Env, cmd *cobra.Command, envName string) (*gatewayRun, e
 		}
 	}
 
+	service, err := newHepService(env, cmd, self, cwd)
+	if err != nil {
+		return nil, err
+	}
+
+	return &gatewayRun{env: env, cmd: cmd, service: service, profile: profile, key: gatewayKeyFor(profile)}, nil
+}
+
+func newHepService(env *Env, cmd *cobra.Command, self, cwd string) (*gateway.Service, error) {
 	service, err := gateway.NewService(env.Source, env.Keyring, self, cwd)
 	if err != nil {
 		return nil, err
@@ -166,7 +175,9 @@ func newGatewayRun(env *Env, cmd *cobra.Command, envName string) (*gatewayRun, e
 		}
 
 		if hooks.HTTP != nil {
-			service.HTTP = hooks.HTTP
+			client := *hooks.HTTP
+			client.CheckRedirect = service.HTTP.CheckRedirect
+			service.HTTP = &client
 		}
 
 		if hooks.Now != nil {
@@ -184,7 +195,7 @@ func newGatewayRun(env *Env, cmd *cobra.Command, envName string) (*gatewayRun, e
 
 	service.Warn = env.warnOnce(cmd.ErrOrStderr())
 
-	return &gatewayRun{env: env, cmd: cmd, service: service, profile: profile, key: gatewayKeyFor(profile)}, nil
+	return service, nil
 }
 
 func (r *gatewayRun) interactive() bool {

@@ -49,8 +49,8 @@ type Profile struct {
 	FlowsAPI, FlowsConsole, FlowsHooks string
 	// PublishAPI is the hepos Publish (hepf) API origin.
 	PublishAPI string
-	// product selects a separate, single-audience device grant when set.
-	product *deviceProduct
+	// chatDevice selects the isolated Chat device seat credential.
+	chatDevice bool
 }
 
 var profiles = map[string]Profile{
@@ -140,15 +140,21 @@ type Audience struct {
 
 // The products hep's sign-in serves, by audience ID.
 const (
-	AudienceGateway  = ProductGateway
-	AudienceSuite    = "suite"
-	AudienceHepm     = "hepm"
-	AudienceRegistry = "registry"
-	AudienceFlows    = "flows"
+	AudienceGateway   = ProductGateway
+	AudienceSuite     = "suite"
+	AudienceHepm      = "hepm"
+	AudienceRegistry  = "registry"
+	AudienceFlows     = "flows"
+	AudienceTodo      = "todo"
+	AudienceApprovals = "approvals"
+	AudiencePublish   = "publish"
+	AudienceChat      = "chat"
+	// AudienceChatDevice identifies the separate Chat device seat credential.
+	AudienceChatDevice = "chat-device"
 )
 
 // audienceCount is how many audiences hep's sign-in has.
-const audienceCount = 5
+const audienceCount = 9
 
 // Audiences are the audiences of hep's sign-in in the issuer's registry
 // order, the order a new sign-in tries them in.
@@ -159,104 +165,34 @@ func (p Profile) Audiences() [audienceCount]Audience {
 		{ID: AudienceHepm, Name: "hepos MCP Gateway", Resource: "hepm-data"},
 		{ID: AudienceRegistry, Name: "hepos Registry", Resource: "heps-api"},
 		{ID: AudienceFlows, Name: "hepos Flows", Resource: "hepw-api"},
+		{ID: AudienceTodo, Name: "hepos Todo", Resource: "hept-api"},
+		{ID: AudienceApprovals, Name: "hepos Approvals", Resource: "hepa-api"},
+		{ID: AudiencePublish, Name: "hepos Publish", Resource: "hepf-api"},
+		{ID: AudienceChat, Name: "hepos Chat", Resource: "hepy-api"},
 	}
 }
 
-const (
-	// AudienceApprovals identifies Approvals' dedicated device sign-in audience.
-	AudienceApprovals = "approvals"
-	// AudiencePublish identifies Publish's dedicated device sign-in audience.
-	AudiencePublish = "publish"
-	// AudienceTodo identifies Todo's dedicated device sign-in audience.
-	AudienceTodo = "todo"
-	// AudienceChat identifies Chat's dedicated device sign-in audience.
-	AudienceChat = "chat"
-	// AudienceChatDevice identifies the separate Chat device seat credential.
-	AudienceChatDevice = "chat-device"
-)
+const chatSeatClient = "hepy-device"
 
-type deviceProduct struct {
-	audiences [1]Audience
-	clientID  string
-	name      string
-}
-
-var (
-	todoDevice = deviceProduct{
-		audiences: [1]Audience{{ID: AudienceTodo, Name: "hepos Todo", Resource: "hept-api"}},
-		clientID:  "hept-cli",
-		name:      "Todo",
-	}
-	approvalsDevice = deviceProduct{
-		audiences: [1]Audience{{ID: AudienceApprovals, Name: "hepos Approvals", Resource: "hepa-api"}},
-		clientID:  "hepa-cli",
-		name:      "Approvals",
-	}
-	publishDevice = deviceProduct{
-		audiences: [1]Audience{{ID: AudiencePublish, Name: "hepos Publish", Resource: "hepf-api"}},
-		clientID:  "hepf-cli",
-		name:      "Publish",
-	}
-	chatDevice = deviceProduct{
-		audiences: [1]Audience{{ID: AudienceChat, Name: "hepos Chat", Resource: "hepy-api"}},
-		clientID:  "hepy-cli",
-		name:      "Chat",
-	}
-	chatSeatDevice = deviceProduct{
-		audiences: [1]Audience{{ID: AudienceChatDevice, Name: "hepos Chat device", Resource: "hepy-api"}},
-		clientID:  "hepy-device",
-		name:      "Chat device",
-	}
-)
-
-func (p Profile) keyEnvironment() string {
-	return "HEP_" + strings.ToUpper(p.product.audiences[0].ID) + "_API_KEY"
-}
-
-// ForApprovals selects Approvals' own device sign-in instead of hep's aggregate one.
-func (p Profile) ForApprovals() Profile {
-	p.product = &approvalsDevice
-
-	return p
-}
-
-// ForPublish selects Publish's own device sign-in instead of hep's aggregate one.
-func (p Profile) ForPublish() Profile {
-	p.product = &publishDevice
-
-	return p
-}
-
-// ForTodo selects Todo's own device sign-in instead of hep's aggregate one.
-func (p Profile) ForTodo() Profile {
-	p.product = &todoDevice
-
-	return p
-}
-
-// ForChat selects Chat's own device sign-in instead of hep's aggregate one.
-func (p Profile) ForChat() Profile {
-	p.product = &chatDevice
-	return p
-}
+var chatSeatAudiences = [...]Audience{{ID: AudienceChatDevice, Name: "hepos Chat device", Resource: "hepy-api"}}
 
 // ForChatDevice selects the public client for a single enrolled Chat device.
 func (p Profile) ForChatDevice() Profile {
-	p.product = &chatSeatDevice
+	p.chatDevice = true
 	return p
 }
 
 func (p Profile) deviceClient() string {
-	if p.product != nil {
-		return p.product.clientID
+	if p.chatDevice {
+		return chatSeatClient
 	}
 
 	return HepClient
 }
 
 func (p Profile) sessionAudiences() []Audience {
-	if p.product != nil {
-		return p.product.audiences[:]
+	if p.chatDevice {
+		return chatSeatAudiences[:]
 	}
 
 	audiences := p.Audiences()
@@ -265,20 +201,19 @@ func (p Profile) sessionAudiences() []Audience {
 }
 
 func (p Profile) loginCommand() string {
-	if p.product == &chatDevice {
-		return "hep chat login --env " + p.Name + " --workspace UUID"
-	}
-
-	if p.product == &chatSeatDevice {
+	if p.chatDevice {
 		return "hep chat device join --env " + p.Name + " --workspace UUID --name LABEL"
 	}
 
-	command := "hep login"
-	if p.product != nil {
-		command += " --product " + p.product.audiences[0].ID
+	return "hep login --env " + p.Name
+}
+
+func (p Profile) signInName() string {
+	if p.chatDevice {
+		return "Chat device"
 	}
 
-	return command + " --env " + p.Name
+	return "hepos"
 }
 
 // Audience is the audience id of hep's sign-in.

@@ -18,8 +18,7 @@ import (
 
 // TestLoginDeviceGrant: `hep login` runs the device grant as the device
 // client hep without a resource, redeems the code naming the first audience,
-// learns which products the sign-in grants, and stores one sign-in; no token
-// is printed.
+// stores one sign-in without probing other audiences, and prints no token.
 func TestLoginDeviceGrant(t *testing.T) {
 	t.Parallel()
 
@@ -53,18 +52,16 @@ func TestLoginDeviceGrant(t *testing.T) {
 		t.Fatalf("polled %d times, redeemed %d", f.issuer.polls.Load(), f.issuer.redemptions.Load())
 	}
 
-	// Every poll names the first audience; then each other audience is
-	// minted once, in registry order, to learn what the sign-in grants.
-	want := []string{
-		gatewayAudience, gatewayAudience, gatewayAudience, suiteAudience, hepmAudience, registryAudience, flowsAudience,
-	}
+	// Every poll names the first audience. The successful redemption does
+	// not probe any other resource.
+	want := []string{gatewayAudience, gatewayAudience, gatewayAudience}
 	if got := listOf(&f.issuer.resources); !slices.Equal(got, want) {
 		t.Fatalf("resources = %q, want %q", got, want)
 	}
 
-	for _, product := range []string{"hepos Gateway", "hepos Suite MCP", "hepos MCP Gateway", "hepos Registry"} {
-		if !strings.Contains(stdout, product+strings.Repeat(" ", 19-len(product))+"granted") {
-			t.Fatalf("login does not list %s as granted:\n%s", product, stdout)
+	for _, product := range []string{"hepos Todo", "hepos Approvals", "hepos Publish", "hepos Chat"} {
+		if !strings.Contains(stdout, product+strings.Repeat(" ", 19-len(product))+"not checked yet") {
+			t.Fatalf("login does not list the unchecked product %s:\n%s", product, stdout)
 		}
 	}
 
@@ -73,22 +70,17 @@ func TestLoginDeviceGrant(t *testing.T) {
 		t.Fatal("the sign-in was not stored, or a token was printed")
 	}
 
-	// One cached access token per audience, each for its own audience.
-	for id, audience := range map[string]string{
-		"gateway": gatewayAudience, "suite": suiteAudience, "hepm": hepmAudience, "registry": registryAudience,
-	} {
-		var cached struct {
-			Token string `json:"token"`
-		}
+	var cached struct {
+		Token string `json:"token"`
+	}
 
-		if sonic.Unmarshal([]byte(f.cachedToken(id)), &cached) != nil ||
-			!f.issuer.validAccess("Bearer "+cached.Token, audience) {
-			t.Fatalf("no cached %s token for %s", id, audience)
-		}
+	if sonic.Unmarshal([]byte(f.cachedToken("gateway")), &cached) != nil ||
+		!f.issuer.validAccess("Bearer "+cached.Token, gatewayAudience) {
+		t.Fatal("login did not cache the access token from the successful redemption")
+	}
 
-		if strings.Contains(f.session(), cached.Token) {
-			t.Fatal("the sign-in itself holds an access token")
-		}
+	if strings.Contains(f.session(), cached.Token) || f.cachedToken("todo") != "" {
+		t.Fatal("the sign-in holds an access token, or login cached an unrequested audience")
 	}
 
 	// --json says the same, without tokens.
@@ -107,8 +99,9 @@ func TestLoginDeviceGrant(t *testing.T) {
 
 	if code != 0 || sonic.Unmarshal([]byte(stdout), &report) != nil || report.Subject != issuerSubject ||
 		report.Workspace != issuerWorkspace || report.Storage != "keyring" || !report.Replaced ||
-		len(report.Products) != 5 || report.Products[4].ID != "flows" || report.Products[4].Granted == nil ||
-		!*report.Products[4].Granted || strings.Contains(stdout, "rt-") {
+		len(report.Products) != len(hepAudiences) || report.Products[0].Granted == nil ||
+		!*report.Products[0].Granted || report.Products[8].ID != "chat" || report.Products[8].Granted != nil ||
+		strings.Contains(stdout, "rt-") {
 		t.Fatalf("login --json = %d, %q", code, stdout)
 	}
 }
@@ -169,7 +162,7 @@ func TestLoginPartialApproval(t *testing.T) {
 			f.issuer.refusedRedemption.Load())
 	}
 
-	want := hepAudiences
+	want := hepAudiences[:3]
 	if got := listOf(&f.issuer.resources); !slices.Equal(got, want) {
 		t.Fatalf("resources = %q, want %q", got, want)
 	}

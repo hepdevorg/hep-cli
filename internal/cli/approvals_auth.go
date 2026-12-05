@@ -7,32 +7,13 @@ import (
 
 	"github.com/spf13/cobra"
 
-	"github.com/hepdevorg/hep-cli/internal/exit"
 	"github.com/hepdevorg/hep-cli/internal/gateway"
 )
 
-func approvalsProfile(_ *Env, envName string) (gateway.Profile, error) {
-	profile, err := gateway.LookupProfile(envName)
-	if err != nil {
-		return gateway.Profile{}, exit.With(exit.Usage, err)
-	}
-
-	return profile.ForApprovals(), nil
-}
-
-func approvalsSessionService(env *Env, cmd *cobra.Command) (*gateway.Service, error) {
-	if hooks := env.Approvals; hooks != nil {
-		return productSessionService(env, cmd, hooks.HTTP, hooks.Now, hooks.Sleep)
-	}
-
-	return productSessionService(env, cmd, nil, nil, nil)
-}
-
-// approvalsBearer authenticates with HEP_APPROVALS_API_KEY, else the key
-// `hep login --product approvals --auth key` stored, else Approvals' own
-// sign-in.
+// approvalsBearer uses HEP_APPROVALS_API_KEY, else the key stored with
+// `hep key store approvals`, else hep's sign-in.
 func approvalsBearer(env *Env, cmd *cobra.Command, envName string) (func(context.Context) (string, error), error) {
-	profile, err := approvalsProfile(env, envName)
+	profile, err := lookupProfile(env, envName)
 	if err != nil {
 		return nil, err
 	}
@@ -46,7 +27,7 @@ func approvalsBearer(env *Env, cmd *cobra.Command, envName string) (func(context
 		return func(context.Context) (string, error) { return string(key), nil }, nil
 	}
 
-	service, err := approvalsSessionService(env, cmd)
+	service, err := newHepService(env, cmd, "", "")
 	if err != nil {
 		return nil, err
 	}

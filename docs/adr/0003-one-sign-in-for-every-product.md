@@ -18,14 +18,15 @@ session, one rotating refresh token, and one access token per audience, minted w
 
 1. **`hep login` and `hep logout` replace `hep gateway login|logout`.** There is one sign-in per
    environment, as the device client `hep`. Its device authorization asks for
-   `openid profile email` and names no resource: the approval decides the products.
+   `openid profile email` and names no resource: the approval decides the products. The issuer
+   enforces a 168-hour idle limit and a 720-hour absolute limit for this human credential.
 
 2. **Every redemption and refresh names one audience.** hep's audiences, in the issuer's registry
-   order, are `hepg-data`, the Suite MCP origin (`https://mcp.os.qa.hep.dev` on QA), `hepm-data`
-   and `heps-api`. The device code's redemption tries them in that order: `invalid_target` leaves
-   the code unredeemed, so hep moves to the next, and fails only when none is granted. After
-   redemption `hep login` mints once for each audience it has not asked for yet and records which
-   the sign-in grants; it lists them.
+   order, are `hepg-data`, the Suite MCP origin (`https://mcp.os.qa.hep.dev` on QA), `hepm-data`,
+   `heps-api`, `hepw-api`, `hept-api`, `hepa-api`, `hepf-api` and `hepy-api`. Redemption tries
+   them in that order: `invalid_target` leaves the code unredeemed, so hep tries the next and
+   fails only when none is granted. A successful redemption establishes the sign-in; hep mints
+   for each other audience only when a command needs the token.
 
 3. **One stored sign-in, one cached token per audience.** The sign-in (refresh token, who, which
    workspace, which audiences are granted, an ID) is the secret `session-<env>`; each audience's
@@ -76,6 +77,11 @@ session, one rotating refresh token, and one access token per audience, minted w
    placeholder. Key mode keeps each product's own console key: the account API refuses `hep`
    tokens.
 
+   Todo, Approvals and Publish use their own audience from the same human sign-in unless a
+   scoped workspace key takes precedence. Human Chat uses its own audience, verifies the
+   selected workspace with the API on each command, and has no key mode. Chat device seats
+   keep the separate `hepy-device` client and credential; human login and logout do not touch them.
+
 8. **One MCP server, one sign-in.** hepm binds an MCP session to the bearer that opened it. Under
    a token rotated within the same sign-in the bridge reopens the session first (initialize,
    initialized) and never resumes the old session's streams. Once the server accepted a
@@ -91,9 +97,11 @@ session, one rotating refresh token, and one access token per audience, minted w
 
 ## Consequences
 
-- The issuer must register `hep` (accounts ADR 0014 Rollout) and hepos Gateway must accept it
-  (`AUTH_HARNESS_CLIENTS`) before `hep login` works on QA.
-- The earlier `gateway-<env>-session` secret is no longer read; no migration (planning#140).
+- The issuer and resource servers must register and accept client `hep` for each granted audience
+  before the CLI is rolled out. This does not override the workspace's product activation,
+  consent or the resource server's authorization checks.
+- Earlier Gateway and dedicated Todo, Approvals, Publish and Chat human credentials are no
+  longer read; no migration. Existing scoped workspace keys are unaffected.
 - `hep install suite` runs the Suite MCP router's stdio server (`hep mcp serve --server suite
   --auth login`) on the same sign-in, minting for the Suite's origin as its audience. The Suite
   takes only a person's token, so it has no key mode; `uninstall suite --logout` has no key to
