@@ -22,7 +22,7 @@ interface Progress {
 
 // Keep transport failures distinct from CLI rejections (internal/exit/exit.go).
 const rejected = (code: number) => code >= 2 && code <= 6;
-const qaDevice = (workspace: string) => ["chat", "--env", "qa", "--workspace", workspace, "device"];
+const qaDevice = (workspace: string, owner: string) => ["chat", "--env", "qa", "--workspace", workspace, "device", "--omp-session", owner];
 
 function sendProgress(helper: string, args: string[], body: string): Promise<number> {
   const { promise, resolve } = Promise.withResolvers<number>();
@@ -47,31 +47,57 @@ function sendProgress(helper: string, args: string[], body: string): Promise<num
   return promise;
 }
 
-function enrollDevice(helper: string, args: string[], showApproval: (url: string, code: string) => void): Promise<boolean> {
-  const { promise, resolve } = Promise.withResolvers<boolean>();
-  const child = spawn(helper, args, { stdio: ["ignore", "ignore", "pipe"], timeout: 10 * 60_000 });
+type ShowApproval = (url: string, code: string, opened: boolean) => void;
+interface JoinResult { code: number; workspace?: string }
+
+function enrollDevice(helper: string, args: string[], signal: AbortSignal, showApproval: ShowApproval): Promise<JoinResult> {
+  const { promise, resolve } = Promise.withResolvers<JoinResult>();
+  const child = spawn(helper, args, { stdio: ["ignore", "pipe", "pipe"], timeout: 10 * 60_000 + 30_000 });
+  const stop = () => child.kill();
+  signal.addEventListener("abort", stop, { once: true });
+  if (signal.aborted) stop();
+  let output = "", oversized = false;
+  child.stdout.setEncoding("utf8").on("data", (chunk: string) => {
+    if (oversized) return;
+    if (output.length + chunk.length > 2048) { oversized = true; return; }
+    output += chunk;
+  });
   const lines = createInterface({ input: child.stderr });
   lines.on("line", line => {
-    if (!line.startsWith("{") || line.length > 2048) return;
+    if (signal.aborted || !line.startsWith("{") || line.length > 2048) return;
     try {
       const event = JSON.parse(line);
       if (event?.event !== "chat_device_code" || typeof event.verification_uri !== "string"
-        || typeof event.user_code !== "string" || !/^[A-Za-z0-9-]{3,32}$/.test(event.user_code)) return;
+        || typeof event.user_code !== "string" || !/^[A-Z0-9-]{1,32}$/.test(event.user_code)) return;
       const url = new URL(event.verification_uri);
-      if (url.origin === "https://id.qa.hep.dev" && !url.username && !url.password && !url.hash) {
-        showApproval(url.href, event.user_code);
+      if (url.origin === "https://id.qa.hep.dev" && url.pathname === "/device" &&
+        !url.username && !url.password && !url.hash && url.search === `?user_code=${event.user_code}`) {
+        showApproval(url.href, event.user_code, event.browser_opened === true);
       }
     } catch { /* Never forward raw CLI output to the UI. */ }
   });
-  child.once("error", () => resolve(false));
-  child.once("close", code => resolve(code === 0));
+  child.once("error", () => resolve({ code: -1 }));
+  child.once("close", code => {
+    signal.removeEventListener("abort", stop);
+    if (code !== 0 || signal.aborted || oversized) { resolve({ code: code || -1 }); return; }
+    try {
+      const seat = JSON.parse(output);
+      if (seat?.name === "hep Chat device" && typeof seat.id === "string" &&
+        uuid.test(seat.id) && seat.id !== nilUUID && typeof seat.workspace_id === "string" &&
+        uuid.test(seat.workspace_id) && seat.workspace_id !== nilUUID) {
+        resolve({ code: 0, workspace: seat.workspace_id });
+        return;
+      }
+    } catch { /* Never forward raw CLI output to the UI. */ }
+    resolve({ code: -1 });
+  });
   return promise;
 }
 
-// This extension never registers a model tool or sends a prompt. It only calls
-// the installed hep CLI after the person explicitly confirms the destination.
+// This extension never registers a model tool or sends a prompt. The
+// installed hep CLI owns enrollment and checks the local session binding.
 export default function registerChat(
-  pi: Pick<ExtensionAPI, "registerCommand" | "exec">,
+  pi: Pick<ExtensionAPI, "registerCommand" | "exec" | "on">,
   publish = sendProgress,
   enroll = enrollDevice,
   configuredHelper = process.env.HEP_CHAT_HELPER,
@@ -79,7 +105,8 @@ export default function registerChat(
   const local = new Map<string, Attachment>();
   const busy = new Set<string>();
   const pendingProgress = new Map<string, Progress>();
-  let joining = false;
+  const approvalWidget = "hepos-chat-device-approval";
+  let pendingJoin: { owner: string; cancel: () => boolean } | undefined;
   const helper = configuredHelper && isAbsolute(configuredHelper) && !configuredHelper.includes("\0") ? configuredHelper : undefined;
 
   function requireHelper(ctx: ExtensionCommandContext) {
@@ -94,21 +121,21 @@ export default function registerChat(
     return id || undefined;
   }
 
-  async function deviceJSON(helper: string, workspace: string, ...args: string[]) {
-    const result = await pi.exec(helper, [...qaDevice(workspace), ...args, "--json"], { timeout: 15_000 });
+  async function deviceJSON(helper: string, workspace: string, owner: string, ...args: string[]) {
+    const result = await pi.exec(helper, [...qaDevice(workspace, owner), ...args, "--json"], { timeout: 15_000 });
     if (result.code !== 0) throw new Error("Chat device is unavailable");
     return JSON.parse(result.stdout);
   }
 
-  async function audience(helper: string, workspace: string, channel: string) {
-    const seat = await deviceJSON(helper, workspace, "status");
+  async function audience(helper: string, workspace: string, channel: string, owner: string) {
+    const seat = await deviceJSON(helper, workspace, owner, "status");
     if (seat?.workspace_id !== workspace || typeof seat.id !== "string" || !uuid.test(seat.id) || seat.id === nilUUID ||
       typeof seat.name !== "string" || !/^[A-Za-z0-9 _-]{1,64}$/.test(seat.name)) throw new Error("Invalid Chat enrollment");
     const device: string = seat.id;
     const cursors = new Set<string>();
     let cursor: string | undefined;
     do {
-      const page = await deviceJSON(helper, workspace, "channels", "--limit", "50", ...(cursor ? ["--cursor", cursor] : []));
+      const page = await deviceJSON(helper, workspace, owner, "channels", "--limit", "50", ...(cursor ? ["--cursor", cursor] : []));
       const repo = page?.items?.find((item: { id: string }) => item.id === channel)?.repository?.full_name;
       if (typeof repo === "string" && /^[\w.-]+\/[\w.-]+$/.test(repo)) {
         return { device, destination: `QA workspace ${workspace}\nRepository ${repo}\nDevice ${seat.name} (${device})\nChannel ${channel}` };
@@ -121,8 +148,8 @@ export default function registerChat(
     throw new Error("Repository is not visible to this device");
   }
 
-  async function change(helper: string, action: "attach" | "detach", entry: Attachment): Promise<number> {
-    const result = await pi.exec(helper, [...qaDevice(entry.workspace), action, entry.channel, entry.thread,
+  async function change(helper: string, action: "attach" | "detach", entry: Attachment, owner: string): Promise<number> {
+    const result = await pi.exec(helper, [...qaDevice(entry.workspace, owner), action, entry.channel, entry.thread,
       ...(action === "attach" ? ["--device-id", entry.device] : []),
       "--json", "--attachment", entry.id], { timeout: 15_000 });
     if (result.code !== 0) return result.code;
@@ -133,29 +160,70 @@ export default function registerChat(
     } catch { return -1; }
   }
 
+  pi.on("session_before_switch", (_event, ctx) => {
+    if (pendingJoin?.owner === ctx.sessionManager.getSessionId()) pendingJoin.cancel();
+  });
+  pi.on("session_shutdown", (_event, ctx) => {
+    if (pendingJoin?.owner === ctx.sessionManager.getSessionId()) pendingJoin.cancel();
+  });
+
   pi.registerCommand("join-hep-chat", {
-    description: "Enroll this device in QA Chat: WORKSPACE DEVICE NAME",
+    description: "Open Accounts to connect this session to a QA Chat workspace",
     async handler(args, ctx) {
-      if (!ctx.hasUI || joining) return;
-      const [, workspace = "", label = ""] = /^(\S+)\s+(.+)$/.exec(args.trim()) ?? [];
-      if (!uuid.test(workspace) || workspace === nilUUID || !/^[A-Za-z0-9](?:[A-Za-z0-9 _-]{0,62}[A-Za-z0-9])?$/.test(label)) {
-        ctx.ui.notify("Use /join-hep-chat WORKSPACE DEVICE NAME. Choose a short label, not a path.", "warning");
+      if (!ctx.hasUI) return;
+      if (args.trim()) {
+        ctx.ui.notify("Use /join-hep-chat without arguments. Choose the workspace in Accounts.", "warning");
+        return;
+      }
+      const owner = ctx.sessionManager.getSessionId();
+      if (!uuid.test(owner) || owner === nilUUID) {
+        ctx.ui.notify("Start a local omp session before joining Chat.", "warning");
+        return;
+      }
+      if (pendingJoin) {
+        if (pendingJoin.owner === owner) {
+          const cancelled = pendingJoin.cancel();
+          ctx.ui.notify(cancelled ? "Stopped waiting for Chat enrollment. Run /join-hep-chat to retry."
+            : "The previous Chat join is still stopping. Try again in a moment.");
+        } else {
+          ctx.ui.notify("Finish the Chat join in its initiating session.", "warning");
+        }
         return;
       }
       const helper = requireHelper(ctx);
       if (!helper) return;
-      joining = true;
-      const widget = "hepos-chat-device-approval";
-      try {
-        if (!await ctx.ui.confirm("Enroll this device in QA Chat?", `${label}\nWorkspace ${workspace}`)) return;
-        const joined = await enroll(helper, ["chat", "--env", "qa", "--workspace", workspace, "device", "join", "--name", label, "--device-code-json"], (url, code) => {
-          ctx.ui.setWidget(widget, ["Approve the Chat device in Accounts", url, `Code: ${code}`]);
-        });
-        ctx.ui.notify(joined ? "Device enrolled in QA Chat." : "Enrollment wasn’t confirmed. Check QA access and your local hep version, then retry.", joined ? "info" : "warning");
-      } finally {
-        ctx.ui.setWidget(widget, undefined);
-        joining = false;
-      }
+      const controller = new AbortController();
+      const active = () => ctx.sessionManager.getSessionId() === owner && !controller.signal.aborted;
+      pendingJoin = { owner, cancel: () => {
+        if (controller.signal.aborted) return false;
+        controller.abort();
+        if (ctx.sessionManager.getSessionId() === owner) ctx.ui.setWidget(approvalWidget, undefined);
+        return true;
+      } };
+      void (async () => {
+        try {
+          const result = await enroll(helper, ["chat", "--env", "qa", "device", "join", "--omp-session", owner,
+            "--device-code-json", "--json"], controller.signal, (url, code, opened) => {
+            if (!active()) return;
+            ctx.ui.setWidget(approvalWidget, ["Approve the Chat device in Accounts",
+              ...(opened ? [] : [url]), `Confirm code: ${code}`, "Run /join-hep-chat again to cancel."]);
+          });
+          if (!active()) return;
+          if (result.code === 0 && result.workspace) {
+            ctx.ui.notify(`This session is connected to QA Chat workspace ${result.workspace}.`, "info");
+          } else {
+            const recovery = result.code === 6 ? "Unlock the OS credential store before retrying."
+              : result.code === 4 ? "Disconnect the existing enrollment or return to its originating session."
+              : "Check Accounts and QA Chat access, then retry /join-hep-chat.";
+            ctx.ui.notify(`Chat enrollment wasn’t confirmed. ${recovery}`, "warning");
+          }
+        } catch {
+          if (active()) ctx.ui.notify("Could not join QA Chat. Check the local hep helper and retry.", "warning");
+        } finally {
+          if (active()) ctx.ui.setWidget(approvalWidget, undefined);
+          pendingJoin = undefined;
+        }
+      })();
     },
   });
 
@@ -187,7 +255,7 @@ export default function registerChat(
       if (!helper) return;
       busy.add(owner);
       try {
-        const { device, destination } = await audience(helper, workspace, channel);
+        const { device, destination } = await audience(helper, workspace, channel, owner);
         if (ctx.sessionManager.getSessionId() !== owner) return;
         if (previous && previous.device !== device) {
           ctx.ui.notify("The Chat device changed. Restore the original enrollment or run /detach-hep-chat forget before attaching again.", "warning");
@@ -197,7 +265,7 @@ export default function registerChat(
         if (ctx.sessionManager.getSessionId() !== owner) return;
         const entry = previous ?? { workspace, channel, thread, device, id: crypto.randomUUID(), state: "pending" };
         local.set(owner, entry);
-        const code = await change(helper, "attach", entry);
+        const code = await change(helper, "attach", entry, owner);
         if (code === 0) entry.state = "active";
         else if (!previous && rejected(code)) local.delete(owner);
         if (ctx.sessionManager.getSessionId() === owner) {
@@ -239,7 +307,7 @@ export default function registerChat(
         const helper = requireHelper(ctx);
         if (!helper) return;
         entry.state = "detaching";
-        if (await change(helper, "detach", entry) === 0) {
+        if (await change(helper, "detach", entry, owner) === 0) {
           local.delete(owner);
           pendingProgress.delete(owner);
           ctx.ui.notify("Session detached from the QA Chat thread.");
@@ -289,7 +357,7 @@ export default function registerChat(
         }
         if (ctx.sessionManager.getSessionId() !== owner) return;
         pendingProgress.set(owner, note);
-        const code = await publish(helper, [...qaDevice(entry.workspace), "progress", entry.channel, entry.thread,
+        const code = await publish(helper, [...qaDevice(entry.workspace, owner), "progress", entry.channel, entry.thread,
           "--json", "--attachment", entry.id, "--request-id", note.id], note.body);
         const refused = !retrying && rejected(code);
         if (code === 0 || refused) pendingProgress.delete(owner);

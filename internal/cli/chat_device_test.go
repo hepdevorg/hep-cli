@@ -3,6 +3,7 @@ package cli_test
 import (
 	"bytes"
 	"context"
+	"encoding/base64"
 	"errors"
 	"fmt"
 	"io"
@@ -834,4 +835,283 @@ func testChatDeviceProgress(f *chatFixture, attachmentRoute, attachmentID string
 	if out != "" || requests != 5 {
 		t.Fatal("progress printed a false receipt or automatically replayed an ambiguous request")
 	}
+}
+
+const (
+	chooserLabel    = "hep Chat device"
+	chooserSession  = "60000000-0000-4000-8000-000000000001"
+	chooserPerson   = "60000000-0000-4000-8000-000000000002"
+	chooserSeat     = "60000000-0000-4000-8000-000000000003"
+	ompJoinOwner    = "01980000-0000-7000-8000-000000000001"
+	ompOtherSession = "01980000-0000-7000-8000-000000000002"
+	chooserCode     = "BCDF-GHJK"
+	chooserURL      = chatIssuer + "/device?user_code=" + chooserCode
+)
+
+func TestChatDeviceChooserBindsVerifiedSeatToOriginalOMPSession(t *testing.T) {
+	f := newChatFixture(t)
+	f.selected(exit.OK, "", "login")
+	person := f.secrets[credentials.Service+"/session-chat-qa"]
+
+	var (
+		calls          []string
+		cancelSeatRead context.CancelFunc
+	)
+
+	// The token payload is deliberately untrusted and disagrees with the
+	// service's verified workspace, session, and person.
+	claims := `{"wid":"` + otherWork + `","sid":"` + ompOtherSession + `","sub":"unverified"}`
+	access := "e30." + base64.RawURLEncoding.EncodeToString([]byte(claims)) + ".signature"
+	receipt := `{"workspace_id":"` + chatWorkspace + `","session_id":"` + chooserSession + `","user_id":"` + chooserPerson + `"}`
+	seat := `{"id":"` + chooserSeat + `","name":"` + chooserLabel + `","workspace_id":"` + chatWorkspace + `"}`
+	current := strings.Replace(seat, chooserSeat, ompOtherSession, 1)
+	f.env.Chat.HTTP.Transport = todoRoundTripFunc(func(r *http.Request) (*http.Response, error) {
+		if r.URL.Host == "id.qa.hep.dev" && r.Method == http.MethodGet {
+			return f.transport(r)
+		}
+
+		calls = append(calls, r.Method+" "+r.URL.Path)
+		if r.URL.Host == "id.qa.hep.dev" {
+			switch r.URL.Path {
+			case "/oauth/device_authorization":
+				return chooserAuthorization(t, r, chooserURL)
+			case "/oauth/token":
+				return approvalsAuthReply(http.StatusOK, `{"access_token":"`+access+
+					`","refresh_token":"chat-secret-chooser-refresh","token_type":"Bearer","expires_in":300}`), nil
+			case "/oauth/revoke":
+				if r.ParseForm() != nil || r.PostForm.Get("token") != "chat-secret-chooser-refresh" {
+					t.Error("revocation did not receive the exact chooser grant")
+				}
+
+				return approvalsAuthReply(http.StatusOK, `{}`), nil
+			}
+		}
+
+		if r.URL.Host != "api.chat.qa.hep.dev" || r.Header.Get("Authorization") != "Bearer "+access ||
+			r.URL.RawQuery != "" {
+			t.Error("Chat did not receive only the dedicated bearer at the expected API")
+		}
+
+		switch r.Method + " " + r.URL.Path {
+		case "GET /v1/devices/session":
+			return approvalsAuthReply(http.StatusOK, receipt), nil
+		case "POST /v1/devices":
+			body, err := io.ReadAll(r.Body)
+			if err != nil || string(body) != `{"name":"`+chooserLabel+`","workspace_id":"`+chatWorkspace+`"}` {
+				t.Error("the enrollment body did not match the verified workspace and generic label")
+			}
+
+			return approvalsAuthReply(http.StatusOK, seat), nil
+		case "GET /v1/devices/current":
+			if cancelSeatRead != nil {
+				cancelSeatRead()
+
+				return nil, r.Context().Err()
+			}
+
+			return approvalsAuthReply(http.StatusOK, current), nil
+		case "DELETE /v1/devices/" + chooserSeat:
+			return approvalsAuthReply(http.StatusNoContent, ""), nil
+		}
+
+		return nil, errors.New("unexpected chooser request")
+	})
+
+	join := []string{"device", "join", "--omp-session", ompJoinOwner}
+
+	out := f.run(exit.Auth, "", append(slices.Clone(join), "--device-code-json")...)
+	if f.opened != chooserURL || !strings.Contains(out, `"browser_opened":true`) ||
+		strings.Contains(
+			out,
+			access,
+		) || strings.Contains(out, ompJoinOwner) || !strings.Contains(out, "join is pending") {
+		t.Fatalf("join did not open the exact Accounts URL or exposed the pending scope: %s", out)
+	}
+
+	want := []string{
+		"POST /oauth/device_authorization", "POST /oauth/token", "GET /v1/devices/session",
+		"POST /v1/devices", "GET /v1/devices/current",
+	}
+	if !slices.Equal(calls, want) {
+		t.Fatalf("joined without reconciling the active seat: got %v; want %v", calls, want)
+	}
+
+	calls = nil
+
+	f.run(exit.Conflict, "", "device", "join", "--omp-session", ompOtherSession)
+	f.run(exit.Auth, "", "device", "status")
+
+	if len(calls) != 0 {
+		t.Fatalf("an unconfirmed or differently owned seat reached the server: %v", calls)
+	}
+
+	verified := receipt
+
+	for _, pair := range [][2]string{{chooserSession, ompOtherSession}, {chooserPerson, ompOtherSession}, {chatWorkspace, otherWork}} {
+		calls = nil
+		receipt = strings.Replace(verified, pair[0], pair[1], 1)
+
+		f.run(exit.Auth, "", join...)
+
+		if !slices.Equal(calls, []string{"GET /v1/devices/session"}) {
+			t.Fatalf("retry did not refuse a different Accounts session, person, or workspace: %v", calls)
+		}
+	}
+
+	calls = nil
+	receipt = verified
+	current = seat
+
+	ctx, cancel := context.WithCancel(t.Context())
+	defer cancel()
+
+	cancelSeatRead = cancel
+
+	f.runContext(ctx, exit.Interrupted, "", join...)
+	f.run(exit.Auth, "", "device", "status")
+
+	calls = nil
+	cancelSeatRead = nil
+	f.opened = ""
+
+	if out = f.run(exit.OK, "", join...); !strings.Contains(out, seat) ||
+		strings.Contains(out, access) || strings.Contains(out, ompJoinOwner) {
+		t.Fatalf("join did not return only the verified seat: %s", out)
+	}
+
+	if f.opened != "" || !slices.Equal(calls, []string{"GET /v1/devices/session", "GET /v1/devices/current"}) {
+		t.Fatalf("retry did not reuse the exact pending Accounts grant: %v", calls)
+	}
+
+	calls = nil
+
+	f.run(exit.Auth, "", "device", "status", "--omp-session", ompOtherSession)
+	f.run(exit.Conflict, "", "device", "join")
+	f.run(exit.OK, "", "device", "status")
+
+	if !slices.Equal(calls, []string{"GET /v1/devices/session", "GET /v1/devices/current"}) ||
+		f.secrets[credentials.Service+"/session-chat-qa"] != person {
+		t.Fatalf("status retargeted or join replaced the previous person sign-in: %v", calls)
+	}
+
+	f.run(exit.OK, "", "device", "disconnect")
+	f.run(exit.Auth, "", "device", "status")
+
+	calls = nil
+	receipt = strings.Replace(verified, chooserSession, "00000000-0000-0000-0000-000000000000", 1)
+
+	f.run(exit.Auth, "", "device", "join")
+	f.run(exit.Auth, "", "device", "status")
+
+	if !slices.Equal(calls, []string{
+		"POST /oauth/device_authorization", "POST /oauth/token", "GET /v1/devices/session",
+		"POST /oauth/revoke",
+	}) || f.secrets[credentials.Service+"/session-chat-qa"] != person {
+		t.Fatalf("an invalid chooser receipt was persisted or its grant was not revoked: %v", calls)
+	}
+
+	receipt = verified
+
+	if out = f.runContext(
+		t.Context(),
+		exit.OK,
+		"",
+		"device",
+		"join",
+	); !strings.Contains(
+		out,
+		"joined to workspace "+chatWorkspace,
+	) {
+		t.Fatalf("standalone join did not confirm the chosen workspace: %s", out)
+	}
+}
+
+func TestChatDeviceChooserRefusesUnverifiedApprovalURLs(t *testing.T) {
+	for name, address := range map[string]string{
+		"missing":    "",
+		"foreign":    "https://foreign.example/device?user_code=" + chooserCode,
+		"wrong code": chatIssuer + "/device?user_code=XXXX-XXXX",
+		"duplicate":  chooserURL + "&user_code=" + chooserCode,
+		"redirect":   chooserURL + "&redirect=https://foreign.example",
+		"fragment":   chooserURL + "#",
+		"route":      chatIssuer + "/not-device?user_code=" + chooserCode,
+		"plain HTTP": "http://id.qa.hep.dev/device?user_code=" + chooserCode,
+	} {
+		t.Run(name, func(t *testing.T) {
+			f := newChatFixture(t)
+			f.env.Chat.HTTP.Transport = todoRoundTripFunc(func(r *http.Request) (*http.Response, error) {
+				if r.URL.Path == "/oauth/device_authorization" {
+					return chooserAuthorization(t, r, address)
+				}
+
+				return f.transport(r)
+			})
+
+			out := f.run(exit.Failure, "", "--env", "qa", "device", "join")
+			if f.opened != "" || !strings.Contains(out, "no valid prefilled approval URL") {
+				t.Fatalf("unverified approval URL was not refused: %s", out)
+			}
+		})
+	}
+}
+
+func TestChatDeviceChooserRequiresStoreAndRecoversFromCancel(t *testing.T) {
+	f := newChatFixture(t)
+
+	var requests int
+
+	f.env.Chat.HTTP.Transport = todoRoundTripFunc(func(r *http.Request) (*http.Response, error) {
+		requests++
+
+		if r.URL.Path == "/oauth/device_authorization" {
+			return chooserAuthorization(t, r, chooserURL)
+		}
+
+		return f.transport(r)
+	})
+	f.env.Keyring = nil
+	f.run(exit.Blocked, "", "device", "join")
+
+	if requests != 0 || f.opened != "" {
+		t.Fatal("the join started before checking the OS credential store")
+	}
+
+	f.env.Keyring = memRing{secrets: f.secrets}
+
+	ctx, cancel := context.WithCancel(t.Context())
+	defer cancel()
+
+	f.env.OpenURL = func(_ context.Context, address string) error {
+		if address != chooserURL {
+			t.Error("failed opener received an unverified URL")
+		}
+
+		cancel()
+
+		return errors.New("chat-secret-opener-error")
+	}
+
+	out := f.runContext(ctx, exit.Interrupted, "", "device", "join")
+	if requests != 2 || !strings.Contains(out, chooserURL) || !strings.Contains(out, "Could not open the browser") {
+		t.Fatalf("cancel polled or failed to display the verified fallback link: %s", out)
+	}
+
+	f.run(exit.Auth, "", "device", "status")
+}
+
+func chooserAuthorization(t *testing.T, r *http.Request, address string) (*http.Response, error) {
+	t.Helper()
+
+	if r.ParseForm() != nil || r.URL.RawQuery != "" || r.Header.Get("Authorization") != "" ||
+		len(r.PostForm) != 4 || r.PostForm.Get("client_id") != "hepy-device" ||
+		r.PostForm.Get("resource") != "hepy-api" || r.PostForm.Get("scope") != "openid profile email" ||
+		r.PostForm.Get("hep_device_name") != chooserLabel {
+		t.Error("chooser authorization included a workspace hint, unrelated credential, or local metadata")
+	}
+
+	return approvalsAuthReply(http.StatusOK, fmt.Sprintf(
+		`{"device_code":"chat-secret-chooser-code","user_code":%q,"verification_uri":%q,`+
+			`"verification_uri_complete":%q,"expires_in":600,"interval":1}`,
+		chooserCode, chatIssuer+"/device", address,
+	)), nil
 }
