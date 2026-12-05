@@ -97,6 +97,24 @@ func TestRetireOnlyLegacyFilesInCurrentConfig(t *testing.T) {
 	}
 }
 
+func TestOrdinaryTokenCommandBlocksWhenLegacyStoreCannotBeChecked(t *testing.T) {
+	t.Parallel()
+
+	f := newFixture(t)
+	f.login()
+	f.shift(14 * time.Minute)
+
+	// An untraversable credential path must not be treated as absence.
+	f.write("unavailable-config/hep/credentials", "not a directory")
+	f.env = config.Source{"XDG_CONFIG_HOME": f.path("unavailable-config")}
+
+	_, stderr, code := f.run("", "gateway", "token", "--harness", "claude-code", "--auth", "login")
+	if code != int(exit.Blocked) || !strings.Contains(stderr, "hep login --env qa") ||
+		f.issuer.refreshes.Load() != 0 || f.issuer.revokes.Load() != 0 {
+		t.Fatalf("token with an inaccessible legacy store = %d, %q", code, stderr)
+	}
+}
+
 func TestFileSignInThroughAliasOfSharedStore(t *testing.T) {
 	t.Parallel()
 
@@ -111,6 +129,7 @@ func TestFileSignInThroughAliasOfSharedStore(t *testing.T) {
 
 	previous := f.issuer.refreshToken()
 	f.env = config.Source{"XDG_CONFIG_HOME": alias}
+	f.mustRun("", "gateway", "token", "--harness", "claude-code", "--auth", "login")
 	f.login("--allow-file-storage")
 
 	if got := listOf(&f.issuer.revoked); !slices.Equal(got, []string{previous}) {

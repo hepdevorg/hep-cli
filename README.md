@@ -66,8 +66,9 @@ their own credentials.
 - **Upgrading from per-directory file storage:** Before switching versions, revoke sign-ins
   from any other previously used config directories in Accounts. `hep login` and `hep logout`
   retire older file-backed grants in the current config directory only; hep does not look in
-  other directories. Old product-specific sign-ins are not used; run `hep login` for the
-  environment and workspace you want.
+  other directories. Until you run one of those commands here, ordinary commands refuse
+  to switch to the shared sign-in. Old product-specific sign-ins are not used; run
+  `hep login` for the environment and workspace you want.
 - The hepos account API refuses these tokens: key mode (`--auth key`) still needs a scoped
   workspace key (`hep_…`, [accounts ADR 0015](https://github.com/hepdevorg/accounts/blob/main/docs/adr/0015-scoped-workspace-api-keys.md))
   made in Accounts → Workspace → API keys (https://app.accounts.qa.hep.dev on QA). Give each

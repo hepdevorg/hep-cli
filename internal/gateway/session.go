@@ -143,8 +143,18 @@ func first(values ...string) string {
 	return ""
 }
 
-// LoadSession reads hep's sign-in for profile; nil when there is none.
+// LoadSession reads hep's usable sign-in for profile; nil when there is none.
+// An older file-backed sign-in must be retired explicitly before switching
+// to the shared one.
 func (s *Service) LoadSession(profile Profile) (*Session, credentials.Location, error) {
+	if err := s.requireLegacyRetirement(profile); err != nil {
+		return nil, "", err
+	}
+
+	return s.loadSharedSession(profile)
+}
+
+func (s *Service) loadSharedSession(profile Profile) (*Session, credentials.Location, error) {
 	if s.SessionDir == "" {
 		return nil, "", errSessionStateDir
 	}
@@ -464,7 +474,7 @@ func (s *Service) revokeRejected(ctx context.Context, profile Profile, rejected 
 // in and hep never stored the sign-in in the OS credential store (no marker):
 // then that store is absent, not locked, and holds none.
 func (s *Service) previousSignIn(profile Profile, allowFile bool) (*Session, error) {
-	previous, _, err := s.LoadSession(profile)
+	previous, _, err := s.loadSharedSession(profile)
 
 	switch {
 	case err == nil:
@@ -792,7 +802,7 @@ func (s *Service) SignOut(ctx context.Context, profile Profile) (signedIn bool, 
 func (s *Service) signOutLocked(
 	ctx context.Context, profile Profile, beforeRevoke func(*Session) error,
 ) (bool, error) {
-	session, location, err := s.LoadSession(profile)
+	session, location, err := s.loadSharedSession(profile)
 	if errors.Is(err, credentials.ErrUnavailable) && !s.sessionCredentials().marked(profile.SessionName()) &&
 		(profile.chatDevice || !s.SessionStore.KeyringAvailable()) {
 		// No file and no record of storing a keyring sign-in.

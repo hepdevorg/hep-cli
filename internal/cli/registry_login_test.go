@@ -10,6 +10,7 @@ import (
 
 	"github.com/bytedance/sonic"
 
+	"github.com/hepdevorg/hep-cli/internal/config"
 	"github.com/hepdevorg/hep-cli/internal/credentials"
 	"github.com/hepdevorg/hep-cli/internal/exit"
 )
@@ -320,6 +321,65 @@ func TestRegistryDryRunReadsOnly(t *testing.T) {
 
 	if f.issuer.refreshes.Load() != refreshes || f.session() != session || f.cachedToken("registry") != token {
 		t.Fatal("a dry run changed hep's sign-in")
+	}
+}
+
+func TestOrdinaryCommandsBlockOnLegacyWorkspace(t *testing.T) {
+	t.Parallel()
+
+	f, fake := newRegistryFixture(t)
+	f.login()
+	f.terminal = true
+
+	if _, stderr, code := f.run("q\n", "install", "registry"); code != int(exit.Usage) ||
+		!strings.Contains(stderr, "cancelled; nothing was changed") {
+		t.Fatalf("populating the Registry cache = %d, %q", code, stderr)
+	}
+
+	f.terminal = false
+
+	const path = "old-config/hep/credentials/session-qa.secret"
+
+	body := `{"version":1,"id":"legacy-sign-in","client_id":"hep","workspace":"ws_legacy",` +
+		`"refresh_token":"fixture-legacy-refresh","issuer":"` + f.gateway.URL + `"}`
+	f.write(path, body)
+	f.env = config.Source{"XDG_CONFIG_HOME": f.path("old-config")}
+
+	account, token := f.session(), f.cachedToken("registry")
+	refreshes, revokes := f.issuer.refreshes.Load(), f.issuer.revokes.Load()
+	requests, approval := fake.requests.Load(), f.issuer.deviceForm.Load()
+
+	mint := []string{"gateway", "token", "--harness", "claude-code", "--auth", "login"}
+	cached := []string{"install", "registry", "--dry-run", "--agent", "reviewer", "--harness", "omp"}
+
+	for _, args := range [][]string{mint, cached, mint} {
+		out, stderr, code := f.run("", args...)
+		if code != int(exit.Blocked) || out != "" || !strings.Contains(stderr, "hep login --env qa") ||
+			!strings.Contains(stderr, "hep logout --env qa") {
+			t.Errorf("%v: expected an explicit login or logout, got exit %d", args, code)
+		}
+
+		// Exercise both fast cached paths first, then force a token refresh.
+		if args[0] == "install" {
+			f.shift(14 * time.Minute)
+		}
+	}
+
+	if f.issuer.refreshes.Load() != refreshes || f.issuer.revokes.Load() != revokes ||
+		fake.requests.Load() != requests || f.issuer.deviceForm.Load() != approval ||
+		f.session() != account || f.cachedToken("registry") != token || f.read(path) != body {
+		t.Fatal("ordinary commands used or changed the shared or legacy sign-in")
+	}
+
+	// With no shared sign-in, an interactive install must not start its
+	// usual automatic sign-in and retire the legacy workspace as a side effect.
+	delete(f.ring.secrets, credentials.Service+"/session-qa")
+	f.terminal = true
+
+	_, stderr, code := f.run("", "install", "gateway", "--yes", "--harness", "claude-code")
+	if code != int(exit.Blocked) || !strings.Contains(stderr, "hep login --env qa") ||
+		f.issuer.deviceForm.Load() != approval || f.issuer.revokes.Load() != revokes || f.read(path) != body {
+		t.Fatalf("interactive install with only a legacy sign-in = %d, %q", code, stderr)
 	}
 }
 

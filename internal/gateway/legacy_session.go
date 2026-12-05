@@ -12,16 +12,59 @@ import (
 	"github.com/hepdevorg/hep-cli/internal/exit"
 )
 
-// legacySessionFiles identifies only the previous file store in the config
+// legacyCredentialDir identifies only the previous file store in the config
 // root this command is using. No other root is searched.
+func (s *Service) legacyCredentialDir(profile Profile) string {
+	if profile.chatDevice || s.Dir == "" || s.SessionDir == "" || s.Dir == s.SessionDir {
+		return ""
+	}
+
+	return filepath.Join(s.Dir, "credentials")
+}
+
 func (s *Service) legacySessionFiles(profile Profile) (session, revokes string) {
-	if profile.chatDevice || s.Dir == "" || s.Dir == s.SessionDir {
+	dir := s.legacyCredentialDir(profile)
+	if dir == "" {
 		return "", ""
 	}
 
-	dir := filepath.Join(s.Dir, "credentials")
-
 	return filepath.Join(dir, profile.SessionName()+".secret"), filepath.Join(dir, profile.RevokeName()+".secret")
+}
+
+// requireLegacyRetirement prevents ordinary commands from silently switching
+// to the shared sign-in when this config root previously used its own.
+func (s *Service) requireLegacyRetirement(profile Profile) error {
+	dir := s.legacyCredentialDir(profile)
+	if dir == "" || !credentialPathMayExist(filepath.Join(dir, profile.SessionName()+".secret")) {
+		return nil
+	}
+
+	shared, err := s.isSharedSessionDir(dir)
+	if shared {
+		return nil
+	}
+
+	blocked := exit.New(exit.Blocked, "this config directory may have an older file-backed sign-in; "+
+		"run `hep login --env "+profile.Name+"` or `hep logout --env "+profile.Name+"` here before using the shared sign-in")
+	if err != nil {
+		return errors.Join(blocked, err)
+	}
+
+	return blocked
+}
+
+func (s *Service) isSharedSessionDir(dir string) (bool, error) {
+	old, err := os.Stat(dir)
+	if err != nil {
+		return false, err
+	}
+
+	shared, err := os.Stat(filepath.Join(s.SessionDir, "credentials"))
+	if errors.Is(err, os.ErrNotExist) {
+		return false, nil
+	}
+
+	return err == nil && os.SameFile(old, shared), err
 }
 
 func (s *Service) retireLegacyBeforeSignIn(ctx context.Context, profile Profile) error {
@@ -52,17 +95,8 @@ func (s *Service) retireLegacySession(ctx context.Context, profile Profile) (boo
 
 	legacyDir := filepath.Dir(sessionPath)
 
-	legacyInfo, err := os.Stat(legacyDir)
-	if err != nil {
-		return false, err
-	}
-
-	sharedInfo, err := os.Stat(filepath.Join(s.SessionDir, "credentials"))
-	switch {
-	case err == nil && os.SameFile(legacyInfo, sharedInfo):
-		// An aliased config root is not another credential store.
-		return false, nil
-	case err != nil && !errors.Is(err, os.ErrNotExist):
+	shared, err := s.isSharedSessionDir(legacyDir)
+	if err != nil || shared {
 		return false, err
 	}
 
@@ -77,7 +111,7 @@ func (s *Service) retireLegacySession(ctx context.Context, profile Profile) (boo
 		return false, err
 	}
 
-	active, _, err := s.LoadSession(profile)
+	active, _, err := s.loadSharedSession(profile)
 	if err != nil && (!errors.Is(err, credentials.ErrUnavailable) ||
 		s.sessionCredentials().marked(profile.SessionName()) || s.SessionStore.KeyringAvailable()) {
 		return false, err
