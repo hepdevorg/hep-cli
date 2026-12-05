@@ -82,12 +82,26 @@ The receipt includes the reply ID and request ID. `thread open` checks your
 current access to the thread before opening its exact browser link; `--json`
 also returns that link as `url`.
 
-### QA Chat device and local omp attachment
+### QA Chat device and local omp session
 
-Enroll the device with `hep chat --env qa --workspace WORKSPACE device join --name NAME`,
-or run `/join-hep-chat WORKSPACE DEVICE NAME` in omp with the extension loaded.
-Approve the device in Accounts using the URL and code shown in your terminal.
-Use `hep chat --env qa --workspace WORKSPACE device channels --json` to list its
+With the extension loaded, run `/join-hep-chat` in the omp session you want
+to connect. Start omp with session saving enabled. Accounts opens in your
+browser with a prefilled one-time code. Confirm the code and choose your
+workspace in Accounts. The session shows which workspace it joined after
+Chat confirms the device enrollment. It does not connect any other omp
+session or attach to a repository thread.
+Untitled sessions appear as **Chat session** in omp’s resume picker.
+
+For a standalone enrollment, run `hep chat --env qa device join`. Use
+`hep chat --env qa device status` to inspect either kind of enrollment and
+`hep chat --env qa device disconnect` to revoke it. Enrollment requires a
+working OS credential store. If the browser does not open, use the verified
+Accounts link shown in omp or the terminal. To stop waiting in omp, run
+`/join-hep-chat` again; in the CLI, press Ctrl-C. If approval was redeemed
+but the enrollment could not be confirmed, retry from its original session.
+
+For a standalone enrollment, use
+`hep chat --env qa --workspace WORKSPACE device channels --json` to list its
 authorized repository channels. Continue with the returned `next_cursor`.
 If Chat rejects a cursor, restart the listing without `--cursor`.
 
@@ -99,12 +113,13 @@ HEP_CHAT_HELPER="$(/absolute/path/to/hep chat device helper-path)" &&
   HEP_CHAT_HELPER="$HEP_CHAT_HELPER" omp -e "$PWD/harness/omp-chat.ts"
 ```
 
-In the local omp session, enter `/attach-hep-chat WORKSPACE CHANNEL THREAD` and
-confirm the repository, device and thread. If the device enrollment changes,
-Chat refuses the attachment rather than using the replacement device. When
-attaching directly from hep, pass the confirmed ID from `hep chat device status`
-as `--device-id UUID`. Use `/detach-hep-chat` in the same omp session before
-switching threads. The extension uses the configured helper, not `PATH`. It
+To explicitly share a progress note in a repository thread, enter
+`/attach-hep-chat WORKSPACE CHANNEL THREAD` and confirm the repository, device
+and thread. If the device enrollment changes, Chat refuses the attachment
+rather than using the replacement device. To attach directly from hep, use a
+standalone enrollment and pass its confirmed ID as `--device-id UUID`.
+Use `/detach-hep-chat` in the same omp session before switching threads.
+The extension uses the configured helper, not `PATH`. It
 does not send conversation history, launch work, or read responses into model
 context. `/share-hep-chat-progress` sends only the note you write and confirm,
 including the whitespace you entered.

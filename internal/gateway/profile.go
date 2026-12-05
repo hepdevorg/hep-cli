@@ -270,7 +270,7 @@ func (p Profile) loginCommand() string {
 	}
 
 	if p.product == &chatSeatDevice {
-		return "hep chat device join --env " + p.Name + " --workspace UUID --name LABEL"
+		return "hep chat device join --env " + p.Name
 	}
 
 	command := "hep login"

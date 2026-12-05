@@ -358,7 +358,7 @@ func (s *Service) signIn(
 
 	// Approval and the wait between polls are outside the lock. A verified
 	// redemption takes it before the issuer can mint a revocable grant.
-	redeemed, err := s.deviceSignIn(ctx, profile, show, verify != nil)
+	redeemed, err := s.deviceSignIn(ctx, profile, show, verify != nil, false)
 	if err != nil {
 		return nil, err
 	}
