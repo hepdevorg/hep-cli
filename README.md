@@ -114,8 +114,10 @@ in an interactive omp 19.1.1 terminal and confirm there. Plain attachments
 do not receive tasks. `/review-hep-chat-task` shows the exact approved
 instruction for local acceptance and manual handling; it never dispatches it
 to the agent. Switch back to the same session in that omp process to resume
-review. `/share-hep-chat-task-result` shows the result you wrote before sending
-only that text to the verified owner's task inbox, not the thread. Use
+review. If a failed session switch interrupts polling, repeat the exact
+attach command there to resume the existing attachment. `/share-hep-chat-task-result`
+previews the editor’s exact outgoing text after any terminal paste normalization.
+It sends only that text to the verified owner's task inbox, not the thread. Use
 `/abandon-hep-chat-task` to cancel a claimed task without sharing a result.
 Task review and result dialogs aren't sent to omp collaboration guests.
 

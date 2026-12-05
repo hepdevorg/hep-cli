@@ -44,6 +44,7 @@ interface TaskPoll {
   inbox: TaskInbox;
   controller: AbortController;
   cancelTimer?: () => void;
+  announcedTaskId?: string;
 }
 
 const taskPollMin = 10_000;
@@ -187,7 +188,7 @@ export default function registerChat(
     const inbox = entry?.inbox;
     if (entry?.state !== "active" || !inbox || inbox.disabled || !localTaskUI(ctx)) return;
     polling = { owner, entry, inbox, ctx, controller: new AbortController() };
-    if (inbox.task) ctx.ui.notify("An approved Chat task is pending in this session. Run /review-hep-chat-task.");
+    if (inbox.task) announceTask(polling, inbox.task);
     else scheduleClaim(polling);
   }
 
@@ -207,13 +208,21 @@ export default function registerChat(
     return !scope.inbox.disabled && scope.entry.state === "active" && local.get(scope.owner) === scope.entry;
   }
 
+  function livePoll(scope: TaskPoll): boolean {
+    return polling === scope && owns(scope) && !scope.controller.signal.aborted && localTaskUI(scope.ctx);
+  }
+
   function current(scope: TaskPoll, ctx = scope.ctx): boolean {
-    return polling === scope && owns(scope) && !scope.controller.signal.aborted && localTaskUI(ctx)
-      && ctx.sessionManager.getSessionId() === scope.owner;
+    return livePoll(scope) && localTaskUI(ctx) && ctx.sessionManager.getSessionId() === scope.owner;
+  }
+
+  function announceTask(scope: TaskPoll, task: ClaimedTask) {
+    scope.announcedTaskId = task.id;
+    scope.ctx.ui.notify("An approved Chat task is ready for local review. Run /review-hep-chat-task.");
   }
 
   function scheduleClaim(scope: TaskPoll) {
-    if (!current(scope) || scope.inbox.task || scope.cancelTimer) return;
+    if (!livePoll(scope) || scope.cancelTimer || (scope.inbox.task && scope.announcedTaskId === scope.inbox.task.id)) return;
     scope.cancelTimer = schedule(() => {
       scope.cancelTimer = undefined;
       void claim(scope);
@@ -221,7 +230,17 @@ export default function registerChat(
   }
 
   async function claim(scope: TaskPoll) {
-    if (!helper || !current(scope) || scope.inbox.task) return;
+    if (!helper || !livePoll(scope)) return;
+    // A failed resume can temporarily replace the manager's ID without a
+    // session_switch event. Keep the original timer but issue no request.
+    if (!current(scope)) {
+      scheduleClaim(scope);
+      return;
+    }
+    if (scope.inbox.task) {
+      announceTask(scope, scope.inbox.task);
+      return;
+    }
     if (claimInFlight || busy.has(scope.owner) || !scope.ctx.isIdle() || scope.ctx.hasPendingMessages()) {
       scheduleClaim(scope);
       return;
@@ -258,7 +277,7 @@ export default function registerChat(
       }
       inbox.delay = taskPollMin;
       inbox.task = { id: scoped.id, instruction: scoped.instruction, accepted: false };
-      active?.ctx.ui.notify("An approved Chat task is ready for local review. Run /review-hep-chat-task.");
+      if (active) announceTask(active, inbox.task);
     } catch { /* Never display helper output. Retry after backoff, not concurrently. */ }
     finally {
       claimInFlight = undefined;
@@ -377,6 +396,11 @@ export default function registerChat(
         return;
       }
       if (previous?.state === "active") {
+        if (previous.inbox && !previous.inbox.disabled && polling?.entry !== previous) {
+          focusTasks(ctx);
+          ctx.ui.notify("Task review resumed for this exact attachment.");
+          return;
+        }
         ctx.ui.notify("This session is already attached to that thread.");
         return;
       }
@@ -495,7 +519,7 @@ export default function registerChat(
       try {
         const accepted = await privateTaskConfirm(ctx, await (widgets ??= widgetsLoader()), {
           title: task.accepted ? "Approved instruction" : "Accept this exact Chat task for manual handling?",
-          details: `Repository ${entry.repository}\nTask ${task.id}\nThis is JSON text for review. It will not be sent to the agent.`,
+          details: `Repository ${entry.repository}\nTask ${task.id}\nThe JSON text is between | markers. It will not be sent to the agent.`,
           preview: taskPreview(task.instruction),
           action: task.accepted ? "Close review" : "Accept task",
         }, signal);
@@ -549,7 +573,7 @@ export default function registerChat(
         }
         if (!await privateTaskConfirm(ctx, ui, {
           title: task.result === undefined ? "Share this exact private result?" : "Retry this exact private result?",
-          details: `Repository ${entry.repository}\nTask ${task.id}\nOnly the text below (shown as JSON) goes to the verified owner’s Chat task inbox.`,
+          details: `Repository ${entry.repository}\nTask ${task.id}\nOnly the text below (JSON between | markers) goes to the verified owner’s Chat task inbox.`,
           preview: taskPreview(result),
           action: "Share private result",
         }, signal) || !current(scope, ctx)) return;

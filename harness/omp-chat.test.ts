@@ -213,6 +213,8 @@ function taskHarness(runtime = "19.1.1") {
   let claimCount = 0;
   let seat = device;
   let callback: (() => void) | undefined, interval = 0;
+  const terminal = { rows: 40, columns: 160 };
+  let driveDialog: ((press: (key: string) => void, paint: () => string[]) => void) | undefined;
   const scope = (overrides: Record<string, unknown>, id = attachment) => ({
     workspace_id: target[0], channel_id: target[1], thread_id: target[2], attachment_id: id,
     device_id: device, id: taskID, ...overrides,
@@ -227,16 +229,23 @@ function taskHarness(runtime = "19.1.1") {
       editor: async (_title: string, prefill: string) => { guestDialogs.push(prefill); return "guest result"; },
       custom: async <T>(factory: Parameters<ExtensionCommandContext["ui"]["custom"]>[0]) => {
         const { promise, resolve } = Promise.withResolvers<T>();
-        const tui = { terminal: { rows: 40 }, requestRender() {} };
+        const tui = { terminal, requestRender() {} };
         const component = await factory(tui as never, { bold: (text: string) => text } as never, {} as never, resolve as (value: unknown) => void);
-        const frame = component.render(160).join("\n");
-        screens.push(frame);
+        const paint = () => {
+          const lines = [...component.render(terminal.columns)];
+          assert.ok(lines.length <= terminal.rows);
+          screens.push(lines.join("\n"));
+          return lines;
+        };
+        const frame = paint().join("\n");
         if (frame.startsWith("Write a private task result")) {
           if (cancelAuthoring) component.handleInput?.("escape");
           else {
             component.handleInput?.(localText);
             component.handleInput?.("enter");
           }
+        } else if (driveDialog) {
+          driveDialog(key => component.handleInput?.(key), paint);
         } else component.handleInput?.(localDecision);
         return promise;
       },
@@ -283,15 +292,21 @@ function taskHarness(runtime = "19.1.1") {
       let text = "";
       return {
         focused: false,
-        onSubmit: undefined,
-        handleInput(data) { if (data === "enter") void this.onSubmit?.(text); else text += data; },
+        disableSubmit: false,
+        getExpandedText() { return text; },
+        handleInput(data) { text += data; },
         invalidate() {},
         render() { return [text]; },
         setMaxHeight() {},
       };
     },
     matchesKey: (data, key) => data === key,
-    wrapTextWithAnsi: text => text.split("\n"),
+    visibleWidth: text => text.length,
+    wrapTextWithAnsi: (text, width) => text.split("\n").flatMap(line => {
+      const lines = [];
+      for (let i = 0; i < line.length; i += width) lines.push(line.slice(i, i + width));
+      return lines.length ? lines : [""];
+    }),
   }));
   function fire() {
     const next = callback;
@@ -305,10 +320,13 @@ function taskHarness(runtime = "19.1.1") {
   }
   return {
     commands, events, ctx, calls, shares, screens, guestDialogs, notices, fire, switchTo, instruction, authored, taskID,
+    terminal,
     get interval() { return interval; },
     get scheduled() { return !!callback; },
     get claimCount() { return claimCount; },
     get attachment() { return attachment; },
+    set temporarySessionID(value: string) { owner = value; },
+    set driveDialog(value: typeof driveDialog) { driveDialog = value; },
     set localDecision(value: string) { localDecision = value; },
     set localText(value: string) { localText = value; },
     set cancelAuthoring(value: boolean) { cancelAuthoring = value; },
@@ -469,4 +487,100 @@ test("a replacement device cannot accept parked work or send a result", async ()
   assert.equal(f.calls.at(-1)?.[6], "status");
   assert.deepEqual(f.shares, []);
   assert.equal(f.scheduled, false);
+});
+
+test("a failed resume cannot retarget or consume the exact-session claim timer", async () => {
+  const f = taskHarness();
+  await f.commands.get("attach-hep-chat")!(`${target.join(" ")} --accept-tasks`, f.ctx);
+  f.temporarySessionID = "resume-candidate";
+  f.fire();
+  await settleClaim();
+  assert.equal(f.claimCount, 0);
+  assert.equal(f.scheduled, true);
+  // A failed resume rolls back the manager without a session_switch event.
+  f.temporarySessionID = "local-session";
+  f.fire();
+  await settleClaim();
+  assert.equal(f.claimCount, 1);
+  assert.ok(f.calls.at(-1)?.includes(f.attachment));
+});
+
+test("clipped, resized, and not-yet-painted previews cannot authorize a task", async () => {
+  const f = taskHarness();
+  const cmd = (name: string, args = "") => f.commands.get(name)!(args, f.ctx);
+  await cmd("attach-hep-chat", `${target.join(" ")} --accept-tasks`);
+  f.fire();
+  await settleClaim();
+
+  f.terminal.columns = 24;
+  f.terminal.rows = 3;
+  f.driveDialog = press => { press("ctrl+y"); press("escape"); };
+  await cmd("review-hep-chat-task");
+  assert.match(f.screens.at(-1)!, /Resize terminal/);
+  assert.equal(f.calls.at(-1)?.[6], "claim-task");
+
+  f.terminal.columns = 160;
+  f.terminal.rows = 40;
+  f.driveDialog = press => {
+    f.terminal.rows = 3;
+    press("ctrl+y");
+    press("escape");
+  };
+  await cmd("review-hep-chat-task");
+  assert.equal(f.calls.at(-1)?.[6], "claim-task");
+
+  f.terminal.columns = 30;
+  f.terminal.rows = 9;
+  f.driveDialog = (press, paint) => {
+    for (let pages = 0; pages < 20; pages++) {
+      if (paint().join("").includes("Ctrl+Y")) {
+        press("up");
+        paint();
+        press("down");
+        press("ctrl+y");
+        press("escape");
+        return;
+      }
+      press("down");
+    }
+    assert.fail("no final review page");
+  };
+  await cmd("review-hep-chat-task");
+  assert.equal(f.calls.at(-1)?.[6], "claim-task");
+
+  f.driveDialog = (press, paint) => {
+    let json = "";
+    for (let pages = 0; pages < 20; pages++) {
+      const frame = paint();
+      for (const line of frame) if (line.startsWith("|")) json += line.slice(1, -1);
+      if (frame.join("").includes("Ctrl+Y")) {
+        assert.equal(json, JSON.stringify(f.instruction));
+        press("ctrl+y");
+        return;
+      }
+      press("down");
+    }
+    assert.fail("no final review page");
+  };
+  await cmd("review-hep-chat-task");
+  assert.equal(f.calls.at(-1)?.[6], "confirm-task");
+});
+
+test("after a late rollback, only the explicit original attach command resumes the parked attachment", async () => {
+  const f = taskHarness();
+  const attach = f.commands.get("attach-hep-chat")!;
+  const exact = `${target.join(" ")} --accept-tasks`;
+  await attach(exact, f.ctx);
+  const original = f.attachment;
+  f.switchTo("failed-after-switch-event");
+  f.temporarySessionID = "local-session";
+  assert.equal(f.scheduled, false);
+  await attach(`${target[0]} ${target[1]} ${crypto.randomUUID()} --accept-tasks`, f.ctx);
+  assert.equal(f.scheduled, false);
+  await attach(exact, f.ctx);
+  assert.equal(f.scheduled, true);
+  assert.equal(f.calls.filter(args => args[6] === "attach").length, 1);
+  f.fire();
+  await settleClaim();
+  assert.ok(f.calls.at(-1)?.includes(original));
 });
