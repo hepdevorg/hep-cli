@@ -1,18 +1,56 @@
 package cli_test
 
 import (
+	"bytes"
 	"context"
 	"errors"
+	"fmt"
 	"io"
 	"net/http"
+	"net/url"
+	"os"
+	"path/filepath"
 	"slices"
 	"strings"
 	"testing"
 	"time"
 
+	"github.com/bytedance/sonic"
+
+	"github.com/hepdevorg/hep-cli/internal/cli"
 	"github.com/hepdevorg/hep-cli/internal/credentials"
 	"github.com/hepdevorg/hep-cli/internal/exit"
 )
+
+func TestChatDeviceHelperPath(t *testing.T) {
+	f := newChatFixture(t)
+
+	dir, err := filepath.EvalSymlinks(privateDir(t))
+	if err != nil {
+		t.Fatal(err)
+	}
+
+	target := filepath.Join(dir, "trusted hep")
+	link := filepath.Join(dir, "hep")
+
+	writeExecutable(t, target)
+
+	if err := os.Symlink(target, link); err != nil {
+		t.Fatal(err)
+	}
+
+	f.env.Executable = func() (string, error) { return link, nil }
+	if got := f.runContext(t.Context(), exit.OK, "", "device", "helper-path"); got != target+"\n" {
+		t.Fatalf("helper path = %q; want unquoted canonical path %q", got, target)
+	}
+
+	f.env.Source["TMPDIR"] = dir
+
+	got := f.runContext(t.Context(), exit.Blocked, "", "device", "helper-path")
+	if !strings.Contains(got, "temporary directory") {
+		t.Fatalf("helper-path did not explain the rejected executable: %q", got)
+	}
+}
 
 func TestChatDeviceSeatLifecycle(t *testing.T) {
 	const (
@@ -20,6 +58,25 @@ func TestChatDeviceSeatLifecycle(t *testing.T) {
 		label  = "Fixture workstation"
 		seat   = `{"id":"` + seatID + `","name":"` + label + `","workspace_id":"` + chatWorkspace + `"}`
 	)
+
+	repoPrefix := strings.Repeat("o", 39) + "/" + strings.Repeat("r", 98)
+	cursor := strings.Repeat("x", 128)
+
+	var pageBody strings.Builder
+	pageBody.WriteString(`{"items":[`)
+
+	for i := 1; i <= 50; i++ {
+		if i > 1 {
+			pageBody.WriteByte(',')
+		}
+
+		fmt.Fprintf(&pageBody, `{"id":"50000000-0000-7000-8000-%012x","can_manage":false,"repository":{`+
+			`"installation_id":"1234567890123456789","repository_id":"12345678901234567%02d",`+
+			`"full_name":"%s%02d","can_write":true,"archived":false}}`, i, i, repoPrefix, i)
+	}
+
+	fmt.Fprintf(&pageBody, `],"next_cursor":%q}`, cursor)
+	inventoryBody := pageBody.String()
 
 	f := newChatFixture(t)
 	f.secrets[credentials.Service+"/session-chat-bff-qa"] = "preserve-bff"
@@ -31,6 +88,7 @@ func TestChatDeviceSeatLifecycle(t *testing.T) {
 		wrongConsent, wrongReceipt     bool
 		chatOffline, accountsOffline   bool
 		revoked                        bool
+		cursorExpired                  bool
 		deviceGrantEnded, personDenied bool
 		competingGrant                 bool
 	)
@@ -76,6 +134,20 @@ func TestChatDeviceSeatLifecycle(t *testing.T) {
 				}
 
 				return approvalsAuthReply(http.StatusOK, seat), nil
+			case "GET /v1/devices/channels":
+				if revoked {
+					return approvalsAuthReply(http.StatusNotFound, `{}`), nil
+				}
+
+				if r.URL.Query().Get("limit") != "50" || r.URL.Query().Get("cursor") != "first-page" {
+					t.Errorf("device inventory lost pagination: %s", r.URL.RawQuery)
+				}
+
+				if cursorExpired {
+					return approvalsAuthReply(http.StatusBadRequest, `{"error":"invalid_cursor"}`), nil
+				}
+
+				return approvalsAuthReply(http.StatusOK, inventoryBody), nil
 			case "DELETE /v1/devices/" + seatID:
 				if personDelete {
 					events = append(events, "person recovery")
@@ -175,6 +247,8 @@ func TestChatDeviceSeatLifecycle(t *testing.T) {
 	f.run(exit.Usage, "", join...)
 	f.selected(exit.Usage, "", "device", "join", "--name", "/private/session.jsonl")
 	f.selected(exit.Auth, "", "device", "status")
+	f.selected(exit.Auth, "", "device", "channels")
+	f.selected(exit.Usage, "", "device", "channels", "--limit", "0")
 
 	if len(events) != 0 {
 		t.Fatal("unenrolled or invalid command contacted device services")
@@ -182,11 +256,18 @@ func TestChatDeviceSeatLifecycle(t *testing.T) {
 
 	wrongConsent = true
 
-	f.selected(exit.Auth, "", join...)
+	out := f.selected(exit.Auth, "", append(slices.Clone(join), "--device-code-json")...)
+	if !strings.Contains(
+		out,
+		`{"event":"chat_device_code","verification_uri":"`+chatIssuer+`/approve","user_code":"SEAT-1234"}`,
+	) ||
+		strings.Contains(out, "chat-secret-seat-code") {
+		t.Fatal("the device-code event must contain only the Accounts URL and user code")
+	}
 
 	wrongConsent, wrongReceipt, chatOffline = false, true, true
 
-	out := f.selected(exit.Auth, "", join...)
+	out = f.selected(exit.Auth, "", join...)
 	if !strings.Contains(out, "select workspace "+chatWorkspace) || !strings.Contains(out, "join is pending") {
 		t.Fatal("join did not report the original workspace or pending recovery")
 	}
@@ -223,7 +304,49 @@ func TestChatDeviceSeatLifecycle(t *testing.T) {
 
 	f.selected(exit.OK, "", "device", "status")
 
+	list := []string{"device", "channels", "--limit", "50", "--cursor", "first-page"}
+	inventory := f.selected(exit.OK, "", list...)
+
+	var page struct {
+		Items []struct {
+			ID         string `json:"id"`
+			Repository struct {
+				FullName string `json:"full_name"`
+			} `json:"repository"`
+		} `json:"items"`
+		NextCursor string `json:"next_cursor"`
+	}
+	if err := sonic.Unmarshal([]byte(inventory), &page); err != nil {
+		t.Fatalf("inventory JSON: %v", err)
+	}
+
+	if len(page.Items) != 50 || page.NextCursor != cursor {
+		t.Fatalf("inventory returned %d channels and cursor %q", len(page.Items), page.NextCursor)
+	}
+
+	for i, item := range page.Items {
+		if item.ID != fmt.Sprintf("50000000-0000-7000-8000-%012x", i+1) ||
+			item.Repository.FullName != fmt.Sprintf("%s%02d", repoPrefix, i+1) {
+			t.Fatalf("inventory lost channel or repository at position %d", i)
+		}
+	}
+
+	cursorExpired = true
+
+	out = f.selected(exit.Usage, "", list...)
+	if !strings.Contains(out, "inventory cursor; restart pagination without --cursor") {
+		t.Fatalf("expired device inventory cursor did not explain how to restart: %q", out)
+	}
+
+	cursorExpired = false
+
+	inventoryBody += strings.Repeat(" ", 32<<10)
+
+	f.selected(exit.Failure, "", list...)
+
 	revoked = true // A Workspace admin can revoke the seat before this terminal disconnects.
+
+	f.selected(exit.NotFound, "", list...)
 
 	f.selected(exit.NotFound, "", "device", "status")
 
@@ -247,6 +370,19 @@ func TestChatDeviceSeatLifecycle(t *testing.T) {
 
 	f.run(exit.Failure, "", "device", "disconnect")
 	f.selected(exit.Auth, "", "device", "status")
+	f.selected(
+		exit.Auth,
+		"",
+		"device",
+		"attach",
+		chatChannelID,
+		chatPostID,
+		"--attachment",
+		chatRequestID,
+		"--device-id",
+		seatID,
+	)
+	f.selected(exit.Auth, "", "device", "detach", chatChannelID, chatPostID, "--attachment", chatRequestID)
 
 	accountsOffline = false
 
@@ -338,4 +474,364 @@ func TestChatDeviceSeatLifecycle(t *testing.T) {
 	}
 
 	f.selected(exit.OK, "", "status")
+}
+
+func TestChatDeviceAttachment(t *testing.T) {
+	const (
+		seatID            = "50000000-0000-4000-8000-000000000001"
+		nilID             = "00000000-0000-0000-0000-000000000000"
+		attachmentID      = "60000000-0000-4000-8000-00000000000a"
+		childAttachmentID = "60000000-0000-4000-8000-00000000000b"
+		childThreadID     = "40000000-0000-4000-8000-000000000002"
+		routePrefix       = "/v1/devices/channels/" + chatChannelID + "/threads/"
+		rootRoute         = routePrefix + chatPostID + "/attachments/" + attachmentID
+		childRoute        = routePrefix + childThreadID + "/attachments/" + childAttachmentID
+		receipt           = `{"workspace_id":"` + chatWorkspace + `","channel_id":"` + chatChannelID +
+			`","thread_id":"` + chatPostID + `","attachment_id":"` + attachmentID + "\"}\n"
+	)
+
+	f := newChatFixture(t)
+	f.selected(exit.OK, "", "login")
+
+	var (
+		enrolling                       = true
+		wantMethod, wantRoute, wantBody string
+		requests, status                int
+	)
+
+	f.env.Chat.HTTP.Transport = todoRoundTripFunc(func(r *http.Request) (*http.Response, error) {
+		if enrolling {
+			switch r.Method + " " + r.URL.String() {
+			case "GET " + chatIssuer + "/.well-known/openid-configuration":
+				return f.transport(r)
+			case "POST " + chatIssuer + "/oauth/device_authorization", "POST " + chatIssuer + "/oauth/token":
+				if err := r.ParseForm(); err != nil {
+					return nil, err
+				}
+
+				if r.PostForm.Get("client_id") != "hepy-device" {
+					t.Error("enrollment did not use the device client")
+				}
+
+				if r.URL.Path == "/oauth/device_authorization" {
+					return approvalsAuthReply(http.StatusOK, `{"device_code":"chat-secret-seat-code",`+
+						`"user_code":"SEAT-1234","verification_uri":"`+chatIssuer+`/approve","interval":1,"expires_in":600}`), nil
+				}
+
+				return approvalsAuthReply(http.StatusOK, `{"access_token":"chat-secret-seat-access",`+
+					`"refresh_token":"chat-secret-seat-refresh","token_type":"Bearer","expires_in":300}`), nil
+			case "POST " + chatAPI + "/v1/devices":
+				return approvalsAuthReply(http.StatusOK, `{"id":"`+seatID+`","name":"Fixture",`+
+					`"workspace_id":"`+chatWorkspace+`"}`), nil
+			}
+		}
+
+		requests++
+
+		if r.Method != wantMethod || r.URL.String() != chatAPI+wantRoute {
+			t.Errorf("unexpected attachment request: %s %s", r.Method, r.URL)
+			return nil, errors.New("unexpected attachment request")
+		}
+
+		if r.Header.Get("Authorization") != "Bearer chat-secret-seat-access" {
+			t.Error("attachment request did not use the enrolled device bearer")
+		}
+
+		switch {
+		case wantBody == "":
+			if r.Body != nil && r.Body != http.NoBody || r.Header.Get("Content-Type") != "" {
+				t.Error("detach sent a request body")
+			}
+		case r.Body == nil:
+			t.Error("attach sent no request body")
+		default:
+			body, err := io.ReadAll(r.Body)
+			if err != nil || string(body) != wantBody || r.Header.Get("Content-Type") != "application/json" {
+				t.Error("attach did not send exactly the explicit parent, if any")
+			}
+		}
+
+		if status == http.StatusNoContent {
+			return approvalsAuthReply(status, ""), nil
+		}
+
+		return approvalsAuthReply(status, `{"detail":"chat-secret-server-body"}`), nil
+	})
+
+	attach := []string{
+		"device",
+		"attach",
+		chatChannelID,
+		chatPostID,
+		"--attachment",
+		strings.ToUpper(attachmentID),
+		"--device-id",
+		seatID,
+	}
+	detach := []string{"device", "detach", chatChannelID, chatPostID, "--attachment", attachmentID}
+
+	// A human Chat sign-in must not substitute for device enrollment.
+	f.selected(exit.Auth, "", attach...)
+	f.selected(exit.Auth, "", detach...)
+	f.selected(
+		exit.Auth,
+		"note",
+		"device",
+		"progress",
+		chatChannelID,
+		chatPostID,
+		"--attachment",
+		attachmentID,
+		"--request-id",
+		chatRequestID,
+	)
+	f.selected(exit.OK, "", "device", "join", "--name", "Fixture")
+
+	enrolling = false
+
+	for _, args := range [][]string{
+		{"device", "attach", "/private/session", chatPostID, "--attachment", attachmentID},
+		{"device", "attach", chatChannelID, "/private/session", "--attachment", attachmentID},
+		{"device", "attach", chatChannelID, chatPostID},
+		attach[:len(attach)-2], // Missing confirmed device ID.
+		append(slices.Clone(attach[:len(attach)-1]), nilID),
+		append(slices.Clone(attach[:len(attach)-1]), "/private/session"),
+		{"device", "detach", chatChannelID, chatPostID, "--attachment", "/private/session"},
+		append(slices.Clone(attach), "--parent", "/private/session"),
+		append(slices.Clone(attach), "--parent="),
+		append(slices.Clone(detach), "--parent", attachmentID),
+		append(slices.Clone(attach), "--parent", nilID),
+		append(slices.Clone(detach), "/private/session"),
+	} {
+		if got := f.selected(exit.Usage, "", args...); strings.Contains(got, "/private/session") {
+			t.Fatal("validation echoed local data")
+		}
+	}
+
+	f.run(exit.Usage, "", attach...)
+	f.run(exit.Auth, "", append([]string{"--workspace", otherWork}, attach...)...)
+
+	mismatchedDevice := append(slices.Clone(attach[:len(attach)-1]), childThreadID)
+	if out := f.selected(exit.Auth, "", mismatchedDevice...); !strings.Contains(out, "enrollment changed") {
+		t.Fatalf("mismatched confirmed device did not explain the refusal: %q", out)
+	}
+
+	for _, command := range []string{"attach", "detach"} {
+		f.selected(exit.Usage, "", "device", command, nilID, chatPostID, "--attachment", attachmentID)
+		f.selected(exit.Usage, "", "device", command, chatChannelID, nilID, "--attachment", attachmentID)
+		f.selected(exit.Usage, "", "device", command, chatChannelID, chatPostID, "--attachment", nilID)
+		f.run(
+			exit.Usage,
+			"",
+			"--workspace",
+			nilID,
+			"device",
+			command,
+			chatChannelID,
+			chatPostID,
+			"--attachment",
+			attachmentID,
+		)
+	}
+
+	if requests != 0 {
+		t.Fatal("invalid, unselected or unenrolled attachment command contacted a service")
+	}
+
+	wantMethod, wantRoute, wantBody, status = http.MethodPut, rootRoute, `{}`, http.StatusNoContent
+
+	if got := f.selected(exit.OK, "", attach...); got != receipt {
+		t.Errorf("attach JSON receipt = %q; want %q", got, receipt)
+	}
+
+	wantRoute, wantBody = childRoute, `{"parent_attachment_id":"`+attachmentID+`"}`
+
+	withParent := []string{
+		"device", "attach", chatChannelID, childThreadID, "--attachment", childAttachmentID, "--parent", attachmentID,
+		"--device-id", seatID,
+	}
+	wantAttach := "Attached " + childAttachmentID + " to Chat thread " + childThreadID +
+		" in channel " + chatChannelID + " (workspace " + chatWorkspace + ").\n"
+	text := func(args ...string) string {
+		t.Helper()
+		return f.runContext(t.Context(), exit.OK, "", append([]string{"--workspace", chatWorkspace}, args...)...)
+	}
+
+	if got := text(withParent...); got != wantAttach {
+		t.Errorf("unexpected attach text receipt: %q", got)
+	}
+
+	wantMethod, wantRoute, wantBody = http.MethodDelete, rootRoute, ""
+
+	if got := f.selected(exit.OK, "", detach...); got != receipt {
+		t.Errorf("detach JSON receipt = %q; want %q", got, receipt)
+	}
+
+	wantDetach := "Detached " + attachmentID + " from Chat thread " + chatPostID +
+		" in channel " + chatChannelID + " (workspace " + chatWorkspace + ").\n"
+	if got := text(detach...); got != wantDetach {
+		t.Errorf("unexpected detach text receipt: %q", got)
+	}
+
+	// Detaching twice is safe, but a retired handle cannot be attached again.
+	wantMethod, wantBody, status = http.MethodPut, `{}`, http.StatusConflict
+
+	f.selected(exit.Conflict, "", attach...)
+
+	// A revoked seat is unavailable; neither mutation can switch to the human client.
+	wantMethod, wantBody, status = http.MethodDelete, "", http.StatusNotFound
+
+	f.selected(exit.NotFound, "", detach...)
+
+	wantMethod, wantBody = http.MethodPut, `{}`
+
+	f.selected(exit.NotFound, "", attach...)
+
+	if requests != 7 {
+		t.Errorf("sent %d attachment requests; want 7 explicit mutations", requests)
+	}
+
+	t.Run("progress", func(t *testing.T) {
+		f := *f
+		f.t = t
+		testChatDeviceProgress(&f, rootRoute, attachmentID)
+	})
+}
+
+func testChatDeviceProgress(f *chatFixture, attachmentRoute, attachmentID string) {
+	t := f.t
+
+	const (
+		requestID = "30000000-0000-4000-8000-0000000000ab"
+		postID    = "40000000-0000-4000-8000-000000000003"
+	)
+	// Include exact whitespace and enough multibyte text to exercise bounded
+	// UTF-8 input and a response larger than ordinary device receipts.
+	note := "  update\t\n" + strings.Repeat("📝", 989) + "\n"
+	suppliedID := strings.ToUpper(requestID)
+	args := []string{
+		"device",
+		"progress",
+		chatChannelID,
+		chatPostID,
+		"--attachment",
+		attachmentID,
+		"--request-id",
+		suppliedID,
+	}
+	route := chatAPI + attachmentRoute + "/progress"
+	requests := 0
+	f.env.Chat.HTTP.Transport = todoRoundTripFunc(func(r *http.Request) (*http.Response, error) {
+		requests++
+
+		if r.Method != http.MethodPost || r.URL.String() != route {
+			t.Errorf("unexpected progress request: %s %s", r.Method, r.URL)
+			return nil, errors.New("unexpected request")
+		}
+
+		if r.Header.Get("Authorization") != "Bearer chat-secret-seat-access" ||
+			r.Header.Get("Content-Type") != "application/json" {
+			t.Error("progress did not use the enrolled device JSON route")
+		}
+
+		data, err := io.ReadAll(r.Body)
+
+		var payload map[string]string
+		if err != nil || sonic.Unmarshal(data, &payload) != nil || len(payload) != 2 ||
+			payload["body"] != note || payload["request_id"] != requestID {
+			t.Error("progress did not send exactly the unchanged stdin note and request UUID")
+		}
+
+		switch requests {
+		case 1:
+			return nil, &url.Error{Op: "Post", URL: route, Err: errors.New("chat-secret-transport")}
+		case 2:
+			return approvalsAuthReply(http.StatusCreated, `{"id":"`+postID+`","device_name":"Fixture"}`), nil
+		case 3, 4:
+			data, err := sonic.Marshal(map[string]string{
+				"id": postID, "body": note, "device_name": "Current Device Label",
+				"author_login": "fixture-user", "created_at": "2026-01-01T10:00:00Z",
+			})
+
+			return approvalsAuthReply(http.StatusCreated, string(data)), err
+		default:
+			return approvalsAuthReply(http.StatusConflict, `{"detail":"chat-secret-server-body"}`), nil
+		}
+	})
+	run := func(code exit.Code, stdin, workspace string, args ...string) (string, string) {
+		t.Helper()
+
+		var out, stderr bytes.Buffer
+
+		env := f.env
+
+		env.Stdin, env.Stdout, env.Stderr = strings.NewReader(stdin), &out, &stderr
+		if got := cli.Execute(
+			t.Context(),
+			&env,
+			append([]string{"chat", "--env", "qa", "--workspace", workspace}, args...),
+		); got != int(
+			code,
+		) {
+			t.Fatalf("progress exit = %d, want %d: %s", got, code, stderr.String())
+		}
+
+		if strings.Contains(stderr.String(), "chat-secret") || strings.Contains(stderr.String(), "/private/session") {
+			t.Fatal("progress disclosed local data")
+		}
+
+		return out.String(), stderr.String()
+	}
+
+	for _, stdin := range []string{"", " \n\t", "\xff", "line\r\n", "bad\x1btext", "bad\u0085text", strings.Repeat("📝", 1001)} {
+		out, _ := run(exit.Usage, stdin, chatWorkspace, args...)
+		if out != "" {
+			t.Fatal("invalid note printed a receipt")
+		}
+	}
+
+	for _, bad := range [][]string{
+		append(slices.Clone(args), "/private/session"),
+		append(slices.Clone(args), "--file", "/private/session"),
+		{"device", "progress", "/private/session", chatPostID, "--attachment", attachmentID, "--request-id", suppliedID},
+		{"device", "progress", chatChannelID, "/private/session", "--attachment", attachmentID, "--request-id", suppliedID},
+		{"device", "progress", chatChannelID, chatPostID, "--attachment", "/private/session", "--request-id", suppliedID},
+		{"device", "progress", chatChannelID, chatPostID, "--attachment", attachmentID},
+		{"device", "progress", chatChannelID, chatPostID, "--attachment", attachmentID, "--request-id", "00000000-0000-0000-0000-000000000000"},
+	} {
+		run(exit.Usage, note, chatWorkspace, bad...)
+	}
+
+	run(exit.Usage, note, "/private/session", args...)
+	run(exit.Auth, note, otherWork, args...)
+
+	if requests != 0 {
+		t.Fatal("invalid or out-of-workspace progress contacted a service")
+	}
+
+	for range 2 {
+		out, stderr := run(exit.Failure, note, chatWorkspace, args...)
+		if out != "" || !strings.Contains(stderr, "--request-id "+suppliedID) {
+			t.Fatal("ambiguous progress did not direct replay of the same request")
+		}
+	}
+
+	out, stderr := run(exit.OK, note, chatWorkspace, args...)
+	if out != "Shared progress "+postID+" as Current Device Label (request "+requestID+").\n" ||
+		!strings.Contains(stderr, "will be shared in the attached Chat thread") {
+		t.Fatal("successful progress omitted the sharing notice or used an unverified receipt")
+	}
+
+	out, stderr = run(exit.OK, note, chatWorkspace, append([]string{"--json"}, args...)...)
+
+	var receipt map[string]string
+	if stderr != "" || sonic.Unmarshal([]byte(out), &receipt) != nil || receipt["id"] != postID ||
+		receipt["request_id"] != requestID || receipt["device_name"] != "Current Device Label" {
+		t.Fatal("progress did not print a clean JSON receipt")
+	}
+
+	out, _ = run(exit.Conflict, note, chatWorkspace, args...)
+	if out != "" || requests != 5 {
+		t.Fatal("progress printed a false receipt or automatically replayed an ambiguous request")
+	}
 }

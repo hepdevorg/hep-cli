@@ -568,7 +568,7 @@ func (s *Service) keep(
 	access *AccessToken,
 	allowFile bool,
 ) (*SignedIn, error) {
-	unlock, err := s.lockSession(profile)
+	unlock, err := s.lockSession(context.WithoutCancel(ctx), profile)
 	if err != nil {
 		return nil, err
 	}
@@ -700,7 +700,7 @@ func (s *Service) Mint(ctx context.Context, profile Profile, id, signIn, rejecte
 		return &Minted{Session: session, Audience: audience, Access: *access}, nil
 	}
 
-	unlock, err := s.lockSession(profile)
+	unlock, err := s.lockSession(ctx, profile)
 	if err != nil {
 		return nil, err
 	}
@@ -900,7 +900,7 @@ func (s *Service) deleteSignIn(profile Profile) error {
 // so a later logout can still revoke it. Pending revocations go next; those
 // the issuer does not confirm stay recorded for another attempt.
 func (s *Service) SignOut(ctx context.Context, profile Profile) (signedIn bool, err error) {
-	unlock, err := s.lockSession(profile)
+	unlock, err := s.lockSession(ctx, profile)
 	if err != nil {
 		return false, err
 	}
@@ -1010,9 +1010,9 @@ func errNotSignedIn(profile Profile) error {
 // stored sign-in (login, minting, logout) with an exclusive OS file lock,
 // apart from the install lock, so a harness's key helper never waits for an
 // install's confirmation prompt.
-func (s *Service) lockSession(profile Profile) (func(), error) {
-	file, err := lockNamed(s.Dir, profile.SessionName()+".lock", "using the hepos sign-in")
-	if err != nil && profile.product == &chatSeatDevice {
+func (s *Service) lockSession(ctx context.Context, profile Profile) (func(), error) {
+	file, err := lockNamed(ctx, s.Dir, profile.SessionName()+".lock", "using the hepos sign-in")
+	if err != nil && profile.product == &chatSeatDevice && ctx.Err() == nil {
 		return nil, exit.New(
 			exit.Blocked,
 			"could not lock the shared Chat device credential; check the OS user's state directory and retry",

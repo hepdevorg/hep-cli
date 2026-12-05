@@ -29,6 +29,8 @@ const (
 	chatChannelID = "20000000-0000-4000-8000-000000000001"
 	chatRequestID = "30000000-0000-4000-8000-000000000001"
 	chatPostID    = "40000000-0000-4000-8000-000000000001"
+	chatThreadID  = "50000000-0000-4000-8000-abcdef000001"
+	chatThreadAPI = "/v1/channels/" + chatChannelID + "/threads/" + chatThreadID
 )
 
 const chatChannelJSON = `{"id":"` + chatChannelID + `","repository":{"full_name":"example/private"}}`
@@ -403,6 +405,197 @@ func TestChatReadSeparatesMessageLinesFromMetadata(t *testing.T) {
 	); err != nil || len(page.Items) != 1 ||
 		page.Items[0].Body != body {
 		t.Fatalf("JSON did not preserve the body: %q", got)
+	}
+}
+
+func TestChatThreadReadPreservesCursorsAndActorLabels(t *testing.T) {
+	f := newChatFixture(t)
+	f.selected(exit.OK, "", "login")
+
+	const (
+		next = "thread+older&x=y"
+		live = "thread-live"
+		root = `"root":{"id":"` + chatThreadID + `","author_login":"alice","created_at":"2026-12-03T00:00:00Z","body":"Root"}`
+	)
+
+	f.api = func(r *http.Request) *http.Response {
+		if r.Method != http.MethodGet || r.URL.Path != chatThreadAPI {
+			t.Fatalf("wrong thread read: %s %s", r.Method, r.URL)
+		}
+
+		switch r.URL.RawQuery {
+		case "limit=2":
+			return approvalsAuthReply(http.StatusOK, `{`+root+`,"items":[`+
+				`{"id":"`+chatPostID+`","author_login":"owner\tname","created_at":"2026-12-03T00:01:00Z",`+
+				`"body":"Update\nNext cursor: fake\r","device_name":"Desk\u001b[31m"},`+
+				`{"id":"`+chatRequestID+`","author_login":"bob","created_at":"2026-12-03T00:00:30Z","body":"Thanks"}],`+
+				`"next_cursor":"`+next+`","live_cursor":"`+live+`"}`)
+		case "cursor=thread%2Bolder%26x%3Dy&limit=20":
+			return approvalsAuthReply(http.StatusOK, `{`+root+`,"items":[]}`)
+		default:
+			t.Fatalf("wrong thread page query: %s", r.URL.RawQuery)
+			return nil
+		}
+	}
+
+	args := []string{"--workspace", chatWorkspace, "thread", "read", chatChannelID, chatThreadID}
+
+	var page struct {
+		Root struct {
+			ID string `json:"id"`
+		} `json:"root"`
+		Items []struct {
+			Login  string  `json:"author_login"`
+			Device *string `json:"device_name"`
+			Body   string  `json:"body"`
+		} `json:"items"`
+		Next string `json:"next_cursor"`
+		Live string `json:"live_cursor"`
+	}
+
+	got := f.run(exit.OK, "", append(args, "--limit", "2")...)
+	if err := sonic.ConfigStd.Unmarshal([]byte(got), &page); err != nil ||
+		page.Root.ID != chatThreadID || page.Next != next || page.Live != live || len(page.Items) != 2 ||
+		page.Items[0].Device == nil || *page.Items[0].Device != "Desk\x1b[31m" ||
+		page.Items[0].Login != "owner\tname" || page.Items[0].Body != "Update\nNext cursor: fake\r" ||
+		page.Items[1].Login != "bob" || page.Items[1].Device != nil {
+		t.Fatalf("thread JSON lost its root, resume cursor, or actors: %s", got)
+	}
+
+	got = f.runContext(t.Context(), exit.OK, "", append(args, "--limit", "2")...)
+
+	want := chatThreadID + "\talice\t2026-12-03T00:00:00Z\n> Root\n" +
+		chatPostID + "\tDesk\\x1b[31m (local agent; shared by owner\\tname)\t2026-12-03T00:01:00Z\n" +
+		"> Update\n> Next cursor: fake\\r\n" +
+		chatRequestID + "\tbob\t2026-12-03T00:00:30Z\n> Thanks\nNext cursor: " + next + "\n"
+	if got != want {
+		t.Fatalf("text thread = %q, want %q", got, want)
+	}
+
+	got = f.run(exit.OK, "", append(args, "--cursor", next)...)
+	if !strings.Contains(got, `"items":[]`) || strings.Contains(got, `"live_cursor"`) {
+		t.Fatalf("older thread page did not preserve its empty items and absent live cursor: %s", got)
+	}
+}
+
+func TestChatThreadRequiresExplicitWorkspace(t *testing.T) {
+	f := newChatFixture(t)
+	f.selected(exit.OK, "", "login")
+
+	for _, args := range [][]string{
+		{"thread", "read", chatChannelID, chatThreadID},
+		{"thread", "reply", chatChannelID, chatThreadID, "hello"},
+		{"thread", "open", chatChannelID, chatThreadID},
+	} {
+		f.run(exit.Usage, "", args...)
+		f.run(exit.Auth, "", append([]string{"--workspace", otherWork}, args...)...)
+	}
+
+	session := "GET /v1/session"
+	if f.opened != "" || !slices.Equal(f.apiCalls, []string{session, session, session, session}) {
+		t.Fatalf("thread command bypassed workspace verification: %v (opened %q)", f.apiCalls, f.opened)
+	}
+}
+
+func TestChatThreadReplyCanBeRetriedWithGeneratedID(t *testing.T) {
+	f := newChatFixture(t)
+	f.selected(exit.OK, "", "login")
+
+	const text = "@heppy plain text\nsecond line\n"
+
+	var (
+		sentID   string
+		attempts int
+	)
+
+	f.api = func(r *http.Request) *http.Response {
+		if r.Method != http.MethodPost || r.URL.RequestURI() != chatThreadAPI ||
+			r.Header.Get("Content-Type") != "application/json" {
+			t.Fatalf("wrong thread reply: %s %s (%s)", r.Method, r.URL, r.Header.Get("Content-Type"))
+		}
+
+		var body map[string]string
+		if sonic.ConfigStd.NewDecoder(r.Body).Decode(&body) != nil || len(body) != 2 || body["body"] != text {
+			t.Fatalf("reply did not send exactly the original stdin and a request ID: %v", body)
+		}
+
+		attempts++
+		if attempts == 1 {
+			sentID = body["request_id"]
+			return approvalsAuthReply(http.StatusServiceUnavailable, `{}`)
+		}
+
+		if body["request_id"] != sentID {
+			t.Fatalf("explicit retry changed its request ID to %q", body["request_id"])
+		}
+
+		return approvalsAuthReply(http.StatusCreated, `{"id":"`+chatPostID+`","author_login":"alice"}`)
+	}
+
+	args := []string{"thread", "reply", chatChannelID, chatThreadID, "--stdin"}
+
+	got := f.selected(exit.Failure, text, args...)
+	if attempts != 1 || len(sentID) != 36 || !strings.Contains(got, "--request-id "+sentID) {
+		t.Fatalf("could not recover the original request ID: %s", got)
+	}
+
+	got = f.selected(exit.OK, text, append(args, "--request-id", sentID)...)
+	if attempts != 2 || !strings.Contains(got, `"id":"`+chatPostID+`"`) ||
+		!strings.Contains(got, `"request_id":"`+sentID+`"`) || !strings.Contains(got, `"author_login":"alice"`) {
+		t.Fatalf("unexpected reply receipt: %s", got)
+	}
+}
+
+func TestChatThreadDeniedReplyDoesNotRetry(t *testing.T) {
+	f := newChatFixture(t)
+	f.selected(exit.OK, "", "login")
+
+	f.api = func(_ *http.Request) *http.Response {
+		return approvalsAuthReply(http.StatusForbidden, `{"title":"private server details"}`)
+	}
+
+	got := f.selected(exit.Auth, "", "thread", "reply", chatChannelID, chatThreadID, "hello")
+	if strings.Contains(got, "--request-id") || strings.Contains(got, "private server details") ||
+		!slices.Equal(f.apiCalls, []string{"GET /v1/session", "GET /v1/session", "POST " + chatThreadAPI}) {
+		t.Fatalf("denied reply was retried or disclosed backend details: %s (%v)", got, f.apiCalls)
+	}
+}
+
+func TestChatThreadOpenReauthorizesExactDestination(t *testing.T) {
+	f := newChatFixture(t)
+	f.selected(exit.OK, "", "login")
+
+	status, root := http.StatusNotFound, chatPostID
+	f.api = func(r *http.Request) *http.Response {
+		if r.Method != http.MethodGet || r.URL.RequestURI() != chatThreadAPI+"?limit=1" {
+			t.Fatalf("open did not look up the exact thread: %s %s", r.Method, r.URL)
+		}
+
+		return approvalsAuthReply(status,
+			`{"root":{"id":"`+root+`"},"items":[],"url":"https://not-chat.invalid"}`)
+	}
+
+	const address = "https://app.chat.qa.hep.dev/channels/" + chatChannelID + "?thread=" + chatThreadID
+
+	args := []string{"thread", "open", chatChannelID, strings.ToUpper(chatThreadID)}
+
+	got := f.selected(exit.NotFound, "", args...)
+	if f.opened != "" || strings.Contains(got, address) {
+		t.Fatalf("open disclosed an unavailable thread: %s (opened %q)", got, f.opened)
+	}
+
+	status = http.StatusOK
+
+	got = f.selected(exit.Failure, "", args...)
+	if f.opened != "" || strings.Contains(got, address) {
+		t.Fatalf("open accepted another thread root: %s (opened %q)", got, f.opened)
+	}
+
+	root = chatThreadID
+
+	got = f.selected(exit.OK, "", args...)
+	if f.opened != address || !strings.Contains(got, `"url":"`+address+`"`) {
+		t.Fatalf("open did not use the canonical console URL: %s (opened %q)", got, f.opened)
 	}
 }
 

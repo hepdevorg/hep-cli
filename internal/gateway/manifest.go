@@ -2,6 +2,7 @@ package gateway
 
 import (
 	"bytes"
+	"context"
 	"encoding/json"
 	"errors"
 	"fmt"
@@ -203,16 +204,14 @@ const installLock = "install.lock"
 // lockWait bounds how long a command waits for another one to finish.
 const lockWait = 30 * time.Second
 
-// lock takes the exclusive install lock on hep's gateway directory, waiting
-// up to lockWait for another hep process to release it.
-func lock(dir string) (*os.File, error) {
-	return lockNamed(dir, installLock, "changing harness configuration")
-}
-
 // lockNamed takes the exclusive lock name in hep's gateway directory,
 // waiting up to lockWait for another hep process to release it; what names
 // the work the lock guards when the wait runs out.
-func lockNamed(dir, name, what string) (*os.File, error) {
+func lockNamed(ctx context.Context, dir, name, what string) (*os.File, error) {
+	if err := ctx.Err(); err != nil {
+		return nil, err
+	}
+
 	if err := privateManifestDir(dir); err != nil {
 		return nil, err
 	}
@@ -242,6 +241,8 @@ func lockNamed(dir, name, what string) (*os.File, error) {
 		}
 
 		select {
+		case <-ctx.Done():
+			return nil, errors.Join(ctx.Err(), file.Close())
 		case <-retry.C:
 		case <-timeout.C:
 			return nil, errors.Join(exit.New(exit.Blocked,

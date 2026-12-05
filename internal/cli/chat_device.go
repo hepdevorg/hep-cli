@@ -7,6 +7,7 @@ import (
 	"fmt"
 	"io"
 	"net/http"
+	"net/url"
 	"os"
 	"os/user"
 	"path/filepath"
@@ -23,7 +24,17 @@ import (
 	"github.com/hepdevorg/hep-cli/internal/gateway"
 )
 
+const (
+	chatDeviceChannelsPath         = "/devices/channels"
+	chatDeviceInventoryMaxResponse = 32 << 10 // Up to 50 channel summaries with full repository names, plus a cursor.
+	chatNilUUID                    = "00000000-0000-0000-0000-000000000000"
+)
+
 var chatDeviceName = regexp.MustCompile(`^[A-Za-z0-9]([A-Za-z0-9 _-]{0,62}[A-Za-z0-9])?$`)
+
+func chatDeviceUUID(id string) bool {
+	return id != chatNilUUID && chatUUID.MatchString(id)
+}
 
 type chatDeviceSeat struct {
 	ID          string `json:"id"`
@@ -33,11 +44,14 @@ type chatDeviceSeat struct {
 
 func (c *chatCommands) device() *cobra.Command {
 	group := &cobra.Command{
-		Use: "device", Short: "Manage this terminal's Chat device enrollment",
+		Use: "device", Short: "Manage this terminal's Chat device enrollment and thread attachments",
 		RunE: func(cmd *cobra.Command, _ []string) error { return cmd.Help() },
 	}
 
-	var name string
+	var (
+		name     string
+		codeJSON bool
+	)
 
 	join := &cobra.Command{
 		Use: "join", Short: "Join the selected workspace with a separate Chat device sign-in",
@@ -50,22 +64,61 @@ func (c *chatCommands) device() *cobra.Command {
 				)
 			}
 
-			return c.joinDevice(cmd, name)
+			return c.joinDevice(cmd, name, codeJSON)
 		},
 	}
 	join.Flags().StringVar(&name, "name", "", "Device label (do not include secrets or paths)")
-	group.AddCommand(join, &cobra.Command{
-		Use: "status", Short: "Check whether this Chat device is admitted to the selected workspace",
-		Args: noArgs, RunE: c.deviceStatus,
-	}, &cobra.Command{
-		Use: "disconnect", Short: "Revoke this Chat device and its Accounts sign-in",
-		Args: noArgs, RunE: c.disconnectDevice,
-	})
+	join.Flags().
+		BoolVar(&codeJSON, "device-code-json", false, "Emit the Accounts approval URL and user code as a JSON event on stderr")
+	group.AddCommand(
+		join,
+		c.deviceChannels(),
+		c.deviceAttachment(true),
+		c.deviceAttachment(false),
+		c.deviceProgress(),
+		&cobra.Command{
+			Use: "helper-path", Short: "Print the validated absolute hep executable path for local Chat extensions",
+			Args: noArgs, RunE: c.deviceHelperPath,
+		},
+		&cobra.Command{
+			Use: "status", Short: "Check whether this Chat device is admitted to the selected workspace",
+			Args: noArgs, RunE: c.deviceStatus,
+		},
+		&cobra.Command{
+			Use: "disconnect", Short: "Revoke this Chat device and its Accounts sign-in",
+			Args: noArgs, RunE: c.disconnectDevice,
+		},
+	)
 
 	return group
 }
 
+func (c *chatCommands) deviceHelperPath(cmd *cobra.Command, _ []string) error {
+	self, err := c.env.Executable()
+	if err != nil {
+		return exit.New(exit.Blocked, "could not find this hep executable")
+	}
+
+	_, path, warnings, err := gateway.HepCommand(c.env.Source, self)
+	if err != nil {
+		return err
+	}
+
+	warn := c.env.warnOnce(cmd.ErrOrStderr())
+	for _, warning := range warnings {
+		warn(warning)
+	}
+
+	_, err = fmt.Fprintln(cmd.OutOrStdout(), path)
+
+	return err
+}
+
 func (c *chatCommands) deviceRun(cmd *cobra.Command, requireWorkspace bool) (*chatRun, error) {
+	if c.workspace == chatNilUUID {
+		return nil, exit.New(exit.Usage, "select a workspace explicitly with --workspace UUID")
+	}
+
 	r, err := c.newRun(cmd, requireWorkspace)
 	if err != nil {
 		return nil, err
@@ -126,7 +179,7 @@ func chatDevicePasswdHome(passwd io.Reader, uid string) string {
 	return ""
 }
 
-func (c *chatCommands) joinDevice(cmd *cobra.Command, name string) error {
+func (c *chatCommands) joinDevice(cmd *cobra.Command, name string, codeJSON bool) error {
 	r, err := c.deviceRun(cmd, true)
 	if err != nil {
 		return err
@@ -145,6 +198,19 @@ func (c *chatCommands) joinDevice(cmd *cobra.Command, name string) error {
 	var attempted bool
 
 	id, err := r.service.JoinChatDevice(cmd.Context(), r.profile, func(code gateway.DeviceCode) {
+		if codeJSON {
+			event, encodeErr := sonic.ConfigStd.Marshal(struct {
+				Event    string `json:"event"`
+				URL      string `json:"verification_uri"`
+				UserCode string `json:"user_code"`
+			}{"chat_device_code", code.URL, code.UserCode})
+			if encodeErr == nil {
+				fmt.Fprintln(cmd.ErrOrStderr(), string(event))
+			}
+
+			return
+		}
+
 		fmt.Fprintf(cmd.ErrOrStderr(),
 			"To join Chat (%s) as %q, select workspace %s in Accounts, open\n  %s\nand confirm the code %s. Waiting…\n",
 			r.profile.Name, name, r.workspace, code.URL, code.UserCode)
@@ -194,7 +260,183 @@ func (c *chatCommands) joinDevice(cmd *cobra.Command, name string) error {
 	return printChatDevice(cmd, chatDeviceSeat{ID: id, Name: name, WorkspaceID: r.workspace})
 }
 
+func (c *chatCommands) deviceChannels() *cobra.Command {
+	var (
+		cursor string
+		limit  int
+	)
+
+	cmd := &cobra.Command{
+		Use:   "channels",
+		Short: "List repository channels visible to this enrolled Chat device",
+		Args:  noArgs,
+	}
+	cmd.Flags().StringVar(&cursor, "cursor", "", "Continue from the previous page's next_cursor")
+	cmd.Flags().IntVar(&limit, "limit", 20, "Page size (1–50)")
+	cmd.RunE = func(cmd *cobra.Command, _ []string) error {
+		if limit < 1 || limit > 50 || len(cursor) > 128 || cmd.Flags().Changed("cursor") && cursor == "" {
+			return exit.New(exit.Usage, "use a --limit from 1 to 50 and a nonempty --cursor of at most 128 bytes")
+		}
+
+		query := url.Values{"limit": {strconv.Itoa(limit)}}
+		if cursor != "" {
+			query.Set("cursor", cursor)
+		}
+
+		path := chatDeviceChannelsPath + "?" + query.Encode()
+
+		var page chatPage[chatChannel]
+
+		err := c.withDevice(cmd, func(r *chatRun, token string, _ chatDeviceSeat) error {
+			return r.request(cmd.Context(), token, http.MethodGet, path, nil, http.StatusOK, &page)
+		})
+		if err != nil {
+			return err
+		}
+
+		return printChatPage(cmd, page, func(channel chatChannel) {
+			fmt.Fprintf(
+				cmd.OutOrStdout(),
+				"%s\t%s\n",
+				terminalText(channel.ID),
+				terminalText(channel.Repository.FullName),
+			)
+		})
+	}
+
+	return cmd
+}
+
+func (c *chatCommands) deviceAttachment(attach bool) *cobra.Command {
+	var attachment, parent, device string
+
+	method, verb, relation := http.MethodDelete, "Detached", "from"
+	cmd := &cobra.Command{
+		Use:   "detach CHANNEL THREAD --attachment UUID",
+		Short: "Detach this device's attachment from a Chat thread",
+		Args: func(_ *cobra.Command, args []string) error {
+			if len(args) != 2 {
+				return exit.New(exit.Usage, "provide the channel and thread root UUIDs")
+			}
+
+			return nil
+		},
+	}
+
+	if attach {
+		method, verb, relation = http.MethodPut, "Attached", "to"
+		cmd.Use = "attach CHANNEL THREAD --attachment UUID --device-id UUID [--parent UUID]"
+		cmd.Short = "Attach an explicit session reference to an existing Chat thread"
+		cmd.Flags().StringVar(&parent, "parent", "", "Parent attachment UUID (optional)")
+		cmd.Flags().StringVar(&device, "device-id", "", "Confirmed device ID from device status (required)")
+	}
+
+	cmd.Flags().StringVar(&attachment, "attachment", "", "Session attachment UUID (required)")
+	cmd.RunE = func(cmd *cobra.Command, args []string) error {
+		receipt := struct {
+			WorkspaceID  string `json:"workspace_id"`
+			ChannelID    string `json:"channel_id"`
+			ThreadID     string `json:"thread_id"`
+			AttachmentID string `json:"attachment_id"`
+		}{
+			ChannelID:    strings.ToLower(args[0]),
+			ThreadID:     strings.ToLower(args[1]),
+			AttachmentID: strings.ToLower(attachment),
+		}
+		if !chatDeviceUUID(receipt.ChannelID) || !chatDeviceUUID(receipt.ThreadID) {
+			return exit.New(exit.Usage, "provide the channel and thread root UUIDs")
+		}
+
+		if !chatDeviceUUID(receipt.AttachmentID) {
+			return exit.New(exit.Usage, "provide --attachment UUID")
+		}
+
+		var body []byte
+
+		expectedDevice := strings.ToLower(device)
+
+		if attach {
+			if !chatDeviceUUID(expectedDevice) {
+				return exit.New(exit.Usage, "provide --device-id UUID from `hep chat device status`")
+			}
+
+			parentID := strings.ToLower(parent)
+			if cmd.Flags().Changed("parent") && !chatDeviceUUID(parentID) {
+				return exit.New(exit.Usage, "--parent must be an attachment UUID")
+			}
+
+			var err error
+
+			body, err = sonic.ConfigStd.Marshal(struct {
+				ParentID string `json:"parent_attachment_id,omitempty"`
+			}{parentID})
+			if err != nil {
+				return err
+			}
+		}
+
+		path := chatDeviceChannelsPath + "/" + receipt.ChannelID + "/threads/" + receipt.ThreadID +
+			"/attachments/" + receipt.AttachmentID
+
+		err := c.withDevice(cmd, func(r *chatRun, token string, seat chatDeviceSeat) error {
+			if attach && !strings.EqualFold(seat.ID, expectedDevice) {
+				return exit.New(
+					exit.Auth,
+					"the Chat device enrollment changed; confirm the current device before attaching",
+				)
+			}
+
+			receipt.WorkspaceID = r.workspace
+
+			return r.request(cmd.Context(), token, method, path, body, http.StatusNoContent, nil)
+		})
+		if err != nil {
+			return err
+		}
+
+		if jsonOutput(cmd) {
+			return printJSON(cmd, receipt)
+		}
+
+		_, err = fmt.Fprintf(cmd.OutOrStdout(), "%s %s %s Chat thread %s in channel %s (workspace %s).\n",
+			verb, receipt.AttachmentID, relation, receipt.ThreadID, receipt.ChannelID, receipt.WorkspaceID)
+
+		return err
+	}
+
+	return cmd
+}
+
 func (c *chatCommands) deviceStatus(cmd *cobra.Command, _ []string) error {
+	var seat chatDeviceSeat
+
+	err := c.withDevice(cmd, func(r *chatRun, token string, expected chatDeviceSeat) error {
+		if err := r.request(
+			cmd.Context(),
+			token,
+			http.MethodGet,
+			"/devices/current",
+			nil,
+			http.StatusOK,
+			&seat,
+		); err != nil {
+			return err
+		}
+
+		if seat != expected {
+			return exit.New(exit.Auth, "Chat returned a different device or workspace")
+		}
+
+		return nil
+	})
+	if err != nil {
+		return err
+	}
+
+	return printChatDevice(cmd, seat)
+}
+
+func (c *chatCommands) withDevice(cmd *cobra.Command, run func(*chatRun, string, chatDeviceSeat) error) error {
 	r, err := c.deviceRun(cmd, true)
 	if err != nil {
 		return err
@@ -235,25 +477,15 @@ func (c *chatCommands) deviceStatus(cmd *cobra.Command, _ []string) error {
 			return exit.New(exit.Auth, "the Chat device is revoked; finish `hep chat device disconnect`")
 		}
 
-		var seat chatDeviceSeat
-
 		token := minted.Access.Token
 
-		err = r.request(ctx, token, http.MethodGet, "/devices/current", nil, http.StatusOK, &seat)
+		err = run(r, token, chatDeviceSeat{ID: binding.ID, Name: binding.Name, WorkspaceID: r.workspace})
 		if rejected == "" && errors.Is(err, gateway.ErrChatDeviceUnauthorized) {
 			rejected = token
 			continue
 		}
 
-		if err != nil {
-			return err
-		}
-
-		if seat.WorkspaceID != r.workspace || seat.ID != binding.ID || seat.Name != binding.Name {
-			return exit.New(exit.Auth, "Chat returned a different device or workspace")
-		}
-
-		return printChatDevice(cmd, seat)
+		return err
 	}
 }
 
@@ -354,21 +586,45 @@ func printChatDevice(cmd *cobra.Command, seat chatDeviceSeat) error {
 	return nil
 }
 
-func chatDeviceHTTPError(method string, status int) error {
+func chatDeviceHTTPError(method, path string, status int) error {
 	switch status {
 	case http.StatusUnauthorized:
 		return gateway.ErrChatDeviceUnauthorized
 	case http.StatusForbidden:
-		if method == http.MethodPost {
+		if method == http.MethodPost && path == "/devices" {
 			return gateway.ErrChatDeviceEnrollmentDenied
 		}
 
 		return gateway.ErrChatDeviceForbidden
 	case http.StatusNotFound:
+		if strings.HasPrefix(path, chatDeviceChannelsPath+"/") {
+			return exit.New(exit.NotFound, "the Chat device or requested thread attachment is unavailable")
+		}
+
 		return exit.New(exit.NotFound, "the Chat device is missing or revoked")
 	case http.StatusBadRequest:
+		if route, _, _ := strings.Cut(path, "?"); route == chatDeviceChannelsPath {
+			return exit.New(exit.Usage, "Chat rejected the inventory cursor; restart pagination without --cursor")
+		}
+
+		if strings.HasSuffix(path, "/progress") {
+			return exit.New(exit.Usage, "Chat rejected the progress note request")
+		}
+
+		if strings.HasPrefix(path, chatDeviceChannelsPath+"/") {
+			return exit.New(exit.Usage, "Chat rejected the thread attachment request")
+		}
+
 		return exit.New(exit.Usage, "Chat rejected the device label or workspace")
 	case http.StatusConflict:
+		if strings.HasSuffix(path, "/progress") {
+			return exit.New(exit.Conflict, "Chat could not share progress in the requested scope with this request ID")
+		}
+
+		if strings.HasPrefix(path, chatDeviceChannelsPath+"/") {
+			return exit.New(exit.Conflict, "Chat could not apply this thread attachment in the requested scope")
+		}
+
 		return exit.New(exit.Conflict, "Chat could not apply this device enrollment")
 	default:
 		return exit.With(exit.Failure, fmt.Errorf("chat device request returned HTTP %d", status))

@@ -434,7 +434,7 @@ func (p mcpProduct) install(ctx context.Context, env *Env, cmd *cobra.Command, f
 	}
 
 	if !flags.dryRun {
-		unlock, err := run.service.Lock()
+		unlock, err := run.service.Lock(ctx)
 		if err != nil {
 			return err
 		}
@@ -493,7 +493,7 @@ func (p mcpProduct) installLogin(
 		return err
 	}
 
-	unlock, err := run.service.Lock()
+	unlock, err := run.service.Lock(ctx)
 	if err != nil {
 		return err
 	}
@@ -822,7 +822,7 @@ func (p mcpProduct) uninstallCommand(env *Env) *cobra.Command {
 			}
 
 			if !dryRun {
-				unlock, err := run.service.Lock()
+				unlock, err := run.service.Lock(cmd.Context())
 				if err != nil {
 					return err
 				}

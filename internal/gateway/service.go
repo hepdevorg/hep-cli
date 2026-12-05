@@ -64,9 +64,9 @@ var errUnlocked = errors.New("gateway: Lock must be held from planning to applyi
 // changes harness files: hold it from PlanInstall or PlanUninstall through
 // Apply or ApplyUninstall, so no other hep process plans against files or a
 // manifest this one is about to change. It waits up to 30 seconds for
-// another hep process. The returned function releases it.
-func (s *Service) Lock() (func(), error) {
-	file, err := lock(s.Dir)
+// another hep process, or until ctx is done. The returned function releases it.
+func (s *Service) Lock(ctx context.Context) (func(), error) {
+	file, err := lockNamed(ctx, s.Dir, installLock, "changing harness configuration")
 	if err != nil {
 		return nil, err
 	}

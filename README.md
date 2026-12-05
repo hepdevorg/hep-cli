@@ -21,6 +21,7 @@ This is not the CLI of the archived `hepdevorg/hep` proof of concept.
 | `hep gateway token --harness <id> --auth login\|key` | Print a hepos Gateway access token from hep's sign-in (login) or the key (key) for a harness's helper; the configuration names which (refuses a terminal) |
 | `hep todo <command> [--env qa\|prod]` | Work the hepos Todo queue; see [Todo commands](#hep-todo) |
 | `hep flows <command> [--env qa\|prod]` | Build, test, promote and run hepos Flows workflows; see [Flows commands](#hep-flows) |
+| `hep chat <command> --workspace UUID [--env qa\|prod]` | Use your Chat sign-in to read, post in, and open repository channels and threads; see [Chat commands](#hep-chat) |
 | `hep publish <command> [--env qa\|prod]` | Publish folders and `.html`/`.md` files as Documents at `{base}/{slug}/` with hepos Publish; see [Publish commands](#hep-publish) |
 | `hep registry publish --file PATH [--env qa\|prod] [--json]` | Record an immutable workspace Registry version from one explicit JSON snapshot |
 | `hep approvals capture --id ID --title … --summary … --harness ID --rationale … --before URL --after URL [--covered DIR…] [--mockup-before DIR] [--mockup-after DIR] [--out DIR]` | Render the eight captures in your Chrome and write a local bundle for `propose`; prints the revision. Nothing is uploaded |
@@ -31,8 +32,82 @@ This is not the CLI of the archived `hepdevorg/hep` proof of concept.
 | `hep approvals withdraw ID` | Withdraw a proposal |
 | `hep mcp serve --server hepm\|suite --auth login\|key` | The stdio MCP server harnesses start for hepos MCP Gateway or the hepos Suite MCP; adds an access token from hep's sign-in (login) or, for hepm, the stored key (key) to each request |
 
-Every command accepts `--json` for one machine-readable JSON document on stdout; help stays
+Commands accept `--json` for machine-readable output unless noted; help stays
 text.
+
+### hep chat
+
+Sign in as yourself with `hep chat login` and select the same Accounts workspace
+in your browser that you pass as `--workspace`. Thread commands require this
+human sign-in and explicit workspace, channel, and root post IDs. They do not
+use an enrolled Chat device or infer a repository from your working directory.
+
+```sh
+hep chat --env qa --workspace WORKSPACE login
+hep chat tui --env qa --workspace WORKSPACE
+hep chat --env qa --workspace WORKSPACE channels list --json
+hep chat --env qa --workspace WORKSPACE read CHANNEL --json
+hep chat --env qa --workspace WORKSPACE thread read CHANNEL THREAD --limit 20 --json
+hep chat --env qa --workspace WORKSPACE thread read CHANNEL THREAD --cursor "$NEXT_CURSOR"
+hep chat --env qa --workspace WORKSPACE thread reply CHANNEL THREAD 'Thanks for the update.'
+hep chat --env qa --workspace WORKSPACE thread reply CHANNEL THREAD --stdin < reply.txt
+hep chat --env qa --workspace WORKSPACE thread open CHANNEL THREAD
+```
+
+`tui` requires an xterm-compatible ANSI terminal (at least 48 columns by
+12 rows) and does not accept `--json`.
+Use Up/Down to select a repository channel or message, Enter to open a channel
+or thread or load the next page, and Page Up/Down to read a long message.
+Press `R` to fetch new messages in the current view, Esc to go back, or
+Ctrl-C to quit. The TUI does not stream updates.
+Archived channels can be browsed but cannot receive new messages. An
+unconfirmed reply can still be retried after archival with `C` and Ctrl-S.
+
+Press `C` in a writable channel to draft a post, or in a thread to draft a
+reply. Enter adds a newline; Ctrl-S sends. Esc keeps drafts while you browse.
+If a send is not confirmed, Ctrl-S retries the same text with the same request
+ID. Drafts are kept only while the TUI runs. On exit it prints manual retry
+commands for unconfirmed sends; use the original text and sign-in.
+
+`THREAD` is the ID of the top-level post, not a reply. `thread read` shows the
+root followed by one page of replies, newest first. Pass `next_cursor` to
+`--cursor` to read older replies in the same thread. The newest page's JSON
+also includes `live_cursor` for clients resuming live updates; it is not a
+paging cursor. Replies shared from a local agent include its device name and
+who shared them.
+
+`thread reply` sends plain text only. To retry a reply after a lost receipt,
+send the same text to the same thread with the original `--request-id UUID`.
+The receipt includes the reply ID and request ID. `thread open` checks your
+current access to the thread before opening its exact browser link; `--json`
+also returns that link as `url`.
+
+### QA Chat device and local omp attachment
+
+Enroll the device with `hep chat --env qa --workspace WORKSPACE device join --name NAME`,
+or run `/join-hep-chat WORKSPACE DEVICE NAME` in omp with the extension loaded.
+Approve the device in Accounts using the URL and code shown in your terminal.
+Use `hep chat --env qa --workspace WORKSPACE device channels --json` to list its
+authorized repository channels. Continue with the returned `next_cursor`.
+If Chat rejects a cursor, restart the listing without `--cursor`.
+
+To load the Chat extension explicitly from this checkout, use your installed
+hep's absolute path to configure the helper before starting omp:
+
+```sh
+HEP_CHAT_HELPER="$(/absolute/path/to/hep chat device helper-path)" &&
+  HEP_CHAT_HELPER="$HEP_CHAT_HELPER" omp -e "$PWD/harness/omp-chat.ts"
+```
+
+In the local omp session, enter `/attach-hep-chat WORKSPACE CHANNEL THREAD` and
+confirm the repository, device and thread. If the device enrollment changes,
+Chat refuses the attachment rather than using the replacement device. When
+attaching directly from hep, pass the confirmed ID from `hep chat device status`
+as `--device-id UUID`. Use `/detach-hep-chat` in the same omp session before
+switching threads. The extension uses the configured helper, not `PATH`. It
+does not send conversation history, launch work, or read responses into model
+context. `/share-hep-chat-progress` sends only the note you write and confirm,
+including the whitespace you entered.
 
 ### hep login
 

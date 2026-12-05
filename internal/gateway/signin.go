@@ -459,9 +459,9 @@ func (s *Service) pollToken(
 	var end func()
 
 	if guarded {
-		unlock, err := s.lockSession(profile)
+		unlock, err := s.lockSession(ctx, profile)
 		if err != nil {
-			return tokenResponse{}, 0, nil, err
+			return tokenResponse{}, 0, nil, deviceWaitError(err)
 		}
 
 		if err = ctx.Err(); err != nil {
