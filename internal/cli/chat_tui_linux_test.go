@@ -413,9 +413,12 @@ func TestChatTUIExitRestoresScreenAfterOutputResumes(t *testing.T) {
 	case <-time.After(25 * time.Millisecond):
 	}
 
+	pty.send("during screen reset\n")
+
 	resume()
 	pty.waitForQuit(done)
 	pty.expect("\x1b[?1049l")
+	pty.expectInputFlushed()
 }
 
 func TestChatTUIExitIsBoundedWhileOutputStaysStopped(t *testing.T) {
@@ -436,6 +439,8 @@ func TestChatTUIExitIsBoundedWhileOutputStaysStopped(t *testing.T) {
 			pty.expect("No readable repository channels")
 			pty.pauseOutput()
 			pty.send("\x03")
+			pty.waitForTermState(before)
+			pty.send("during stalled reset\n")
 
 			select {
 			case code := <-done:
@@ -449,6 +454,7 @@ func TestChatTUIExitIsBoundedWhileOutputStaysStopped(t *testing.T) {
 			if !reflect.DeepEqual(pty.termState(), before) {
 				t.Error("stalled screen teardown did not restore cooked mode")
 			}
+			pty.expectInputFlushed()
 
 			if stderr == &redirected && !strings.Contains(redirected.String(), "hep: could not close the Chat screen") {
 				t.Errorf("missing redirected teardown diagnostic: %q", redirected.String())
@@ -471,6 +477,19 @@ func newChatShutdownFixture(t *testing.T) *chatFixture {
 	}
 
 	return f
+}
+
+func (p *chatPTY) expectInputFlushed() {
+	p.t.Helper()
+
+	queued, err := unix.IoctlGetInt(p.slaveFD, unix.TIOCINQ)
+	if err != nil {
+		p.t.Fatal(err)
+	}
+
+	if queued != 0 {
+		p.t.Fatalf("shell would inherit %d bytes of Chat input", queued)
+	}
 }
 
 func (p *chatPTY) termState() *term.State {

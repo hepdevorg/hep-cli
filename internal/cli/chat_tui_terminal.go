@@ -76,13 +76,12 @@ func openChatTerminal(terminalType string, in io.Reader, out io.Writer) (*chatTe
 }
 
 func (t *chatTerminal) close() error {
-	// A stalled terminal must not prevent cooked-mode restoration. Discard
-	// input after Restore (which does not flush it), before returning control
-	// to the shell; none of the unread TUI keystrokes belongs to the shell.
+	// Restore cooked mode even if the screen reset stalls. Flush input at
+	// handoff so keystrokes typed during that reset do not reach the shell.
 	restoreErr := term.Restore(int(t.fd), t.state)
-	flushErr := flushChatTerminalInput(int(t.fd))
 	writeErr := t.writeControl(chatTerminalLeave)
 	flagsErr := t.restoreFlags()
+	flushErr := flushChatTerminalInput(int(t.fd))
 
 	switch {
 	case restoreErr != nil || flushErr != nil || flagsErr != nil:
