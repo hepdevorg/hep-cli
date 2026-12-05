@@ -60,7 +60,8 @@ Use Up/Down to select a repository channel or message, Enter to open a channel
 or thread or load the next page, and Page Up/Down to read a long message.
 Press `R` to fetch new messages in the current view, Esc to go back, or
 Ctrl-C to quit. The TUI does not stream updates.
-Archived channels can be browsed but not posted to.
+Archived channels can be browsed but cannot receive new messages. An
+unconfirmed reply can still be retried after archival with `C` and Ctrl-S.
 
 Press `C` in a writable channel to draft a post, or in a thread to draft a
 reply. Enter adds a newline; Ctrl-S sends. Esc keeps drafts while you browse.

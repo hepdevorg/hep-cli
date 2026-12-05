@@ -25,32 +25,48 @@ const (
 )
 
 type chatTerminal struct {
-	in, out *os.File
-	fd      int32
-	state   *term.State
+	fd, outFD int32
+	outFlags  int
+	state     *term.State
 }
 
 func openChatTerminal(terminalType string, in io.Reader, out io.Writer) (*chatTerminal, error) {
 	stdin, inOK := in.(*os.File)
 
 	stdout, outOK := out.(*os.File)
-	if terminalType == "" || terminalType == "dumb" || !inOK || !outOK ||
-		!term.IsTerminal(int(stdout.Fd())) {
+	if terminalType == "" || terminalType == "dumb" || !inOK || !outOK {
 		return nil, exit.New(exit.Blocked, "hep chat tui needs an interactive ANSI terminal on stdin and stdout")
 	}
 
-	fd := stdin.Fd()
-	if fd > math.MaxInt32 || !term.IsTerminal(int(fd)) {
+	fd, outFD := stdin.Fd(), stdout.Fd()
+	if fd > math.MaxInt32 || outFD > math.MaxInt32 ||
+		!term.IsTerminal(int(fd)) || !term.IsTerminal(int(outFD)) {
 		return nil, exit.New(exit.Blocked, "hep chat tui needs an interactive ANSI terminal on stdin and stdout")
 	}
+
+	flags, err := unix.FcntlInt(outFD, unix.F_GETFL, 0)
+	if err != nil {
+		return nil, exit.New(exit.Blocked, "could not inspect the Chat terminal")
+	}
+
+	if flags&unix.O_NONBLOCK == 0 {
+		if err = unix.SetNonblock(int(outFD), true); err != nil {
+			return nil, exit.New(exit.Blocked, "could not enable nonblocking Chat terminal output")
+		}
+	}
+
+	t := &chatTerminal{fd: int32(fd), outFD: int32(outFD), outFlags: flags}
 
 	state, err := term.MakeRaw(int(fd))
 	if err != nil {
-		return nil, exit.New(exit.Blocked, "could not put the terminal in interactive mode")
+		return nil, errors.Join(
+			exit.New(exit.Blocked, "could not put the terminal in interactive mode"),
+			t.restoreFlags(),
+		)
 	}
 
-	t := &chatTerminal{in: stdin, out: stdout, fd: int32(fd), state: state}
-	if _, err = io.WriteString(stdout, chatTerminalEnter); err != nil {
+	t.state = state
+	if err = t.writeControl(chatTerminalEnter); err != nil {
 		return nil, errors.Join(exit.New(exit.Failure, "could not open the Chat screen"), t.close())
 	}
 
@@ -58,11 +74,53 @@ func openChatTerminal(terminalType string, in io.Reader, out io.Writer) (*chatTe
 }
 
 func (t *chatTerminal) close() error {
-	_, writeErr := io.WriteString(t.out, chatTerminalLeave)
-
+	// A stalled terminal must not prevent cooked-mode restoration. Discard
+	// input after Restore (which does not flush it), before returning control
+	// to the shell; none of the unread TUI keystrokes belongs to the shell.
 	restoreErr := term.Restore(int(t.fd), t.state)
-	if writeErr != nil || restoreErr != nil {
+	flushErr := flushChatTerminalInput(int(t.fd))
+	writeErr := t.writeControl(chatTerminalLeave)
+	flagsErr := t.restoreFlags()
+
+	switch {
+	case restoreErr != nil || flushErr != nil || flagsErr != nil:
 		return exit.New(exit.Failure, "could not restore the Chat terminal")
+	case writeErr != nil:
+		return exit.New(exit.Failure, "could not close the Chat screen")
+	default:
+		return nil
+	}
+}
+
+func (t *chatTerminal) restoreFlags() error {
+	if t.outFlags&unix.O_NONBLOCK != 0 {
+		return nil
+	}
+
+	if err := unix.SetNonblock(int(t.outFD), false); err != nil {
+		return exit.New(exit.Failure, "could not restore terminal output flags")
+	}
+
+	return nil
+}
+
+func (t *chatTerminal) writeControl(seq string) error {
+	data := []byte(seq)
+	for len(data) > 0 {
+		n, err := unix.Write(int(t.outFD), data)
+		if errors.Is(err, unix.EINTR) {
+			continue
+		}
+
+		if err != nil {
+			return err
+		}
+
+		if n == 0 {
+			return io.ErrShortWrite
+		}
+
+		data = data[n:]
 	}
 
 	return nil
@@ -73,9 +131,10 @@ func (t *chatTerminal) interact(ctx context.Context, app *chatTUI) error {
 		input         chatTUIInput
 		buf           [4096]byte
 		width, height int
+		pending       []byte
 	)
 
-	poll := []unix.PollFd{{Fd: t.fd, Events: unix.POLLIN}}
+	poll := [...]unix.PollFd{{Fd: t.fd, Events: unix.POLLIN}, {Fd: t.outFD}}
 	dirty := true
 	key := func(k chatTUIKey) bool {
 		dirty = true
@@ -96,21 +155,25 @@ func (t *chatTerminal) interact(ctx context.Context, app *chatTUI) error {
 		default:
 		}
 
-		w, h, err := term.GetSize(int(t.out.Fd()))
+		w, h, err := term.GetSize(int(t.outFD))
 		if err != nil {
 			return exit.New(exit.Failure, "could not measure the Chat terminal")
 		}
 
-		if dirty || w != width || h != height {
-			width, height = w, h
-			if _, err = io.WriteString(t.out, app.frame(w, h)); err != nil {
-				return exit.New(exit.Failure, "could not write the Chat screen")
-			}
+		dirty = dirty || w != width || h != height
+		width, height = w, h
 
+		if dirty && len(pending) == 0 {
+			pending = []byte(app.frame(w, h))
 			dirty = false
 		}
 
-		n, err := unix.Poll(poll, 40) // Notice responses, resizes, cancellation and bare Escape.
+		poll[1].Events = 0
+		if len(pending) > 0 {
+			poll[1].Events = unix.POLLOUT
+		}
+
+		n, err := unix.Poll(poll[:], 40) // Notice responses, resizes, cancellation and bare Escape.
 		if err != nil && !errors.Is(err, unix.EINTR) {
 			return exit.New(exit.Failure, "could not read the Chat terminal")
 		}
@@ -124,23 +187,50 @@ func (t *chatTerminal) interact(ctx context.Context, app *chatTUI) error {
 			continue
 		}
 
-		count, err := t.in.Read(buf[:])
-		if err != nil {
-			if errors.Is(err, io.EOF) || errors.Is(err, unix.EIO) {
-				return nil
+		if poll[0].Revents != 0 {
+			if keepGoing, readErr := t.readKeys(buf[:], &input, now, key); readErr != nil || !keepGoing {
+				return readErr
 			}
-
-			return exit.New(exit.Failure, "could not read the Chat terminal")
 		}
 
-		for _, b := range buf[:count] {
-			if !input.feed(b, now, key) {
-				return nil
+		if len(pending) > 0 && poll[1].Revents != 0 {
+			written, writeErr := unix.Write(int(t.outFD), pending)
+			if writeErr != nil && !errors.Is(writeErr, unix.EINTR) && !errors.Is(writeErr, unix.EAGAIN) {
+				return exit.New(exit.Failure, "could not write the Chat screen")
+			}
+
+			if written > 0 {
+				pending = pending[written:]
 			}
 		}
 	}
 
 	return ctx.Err()
+}
+
+func (t *chatTerminal) readKeys(
+	buf []byte,
+	input *chatTUIInput,
+	now time.Time,
+	key func(chatTUIKey) bool,
+) (bool, error) {
+	count, err := unix.Read(int(t.fd), buf)
+	switch {
+	case errors.Is(err, unix.EAGAIN), errors.Is(err, unix.EINTR):
+		return true, nil
+	case errors.Is(err, unix.EIO), err == nil && count == 0:
+		return false, nil
+	case err != nil:
+		return false, exit.New(exit.Failure, "could not read the Chat terminal")
+	}
+
+	for _, b := range buf[:count] {
+		if !input.feed(b, now, key) {
+			return false, nil
+		}
+	}
+
+	return true, nil
 }
 
 type chatTUIKeyCode uint8
@@ -189,12 +279,12 @@ func (p *chatTUIInput) flushEscape(now time.Time, emit func(chatTUIKey) bool) bo
 }
 
 func (p *chatTUIInput) feed(b byte, now time.Time, emit func(chatTUIKey) bool) bool {
-	if b == 0x03 {
-		return emit(chatTUIKey{code: chatKeyQuit})
-	}
-
 	if p.paste {
 		return p.feedPaste(b, emit)
+	}
+
+	if b == 0x03 {
+		return emit(chatTUIKey{code: chatKeyQuit})
 	}
 
 	if b == 0x1b {

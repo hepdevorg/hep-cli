@@ -211,7 +211,7 @@ func registryInstall(ctx context.Context, env *Env, cmd *cobra.Command, flags in
 	}
 
 	if !flags.dryRun {
-		unlock, err := run.service.Lock()
+		unlock, err := run.service.Lock(ctx)
 		if err != nil {
 			return err
 		}
@@ -702,7 +702,7 @@ func registryUninstallCommand(env *Env) *cobra.Command {
 			}
 
 			if !dryRun {
-				unlock, err := run.service.Lock()
+				unlock, err := run.service.Lock(cmd.Context())
 				if err != nil {
 					return err
 				}

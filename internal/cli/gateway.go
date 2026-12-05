@@ -362,7 +362,7 @@ func runInstall(ctx context.Context, env *Env, cmd *cobra.Command, flags install
 	// and apply, so no other hep (an uninstall --logout, another key) changes
 	// the key, the files or the manifest in between.
 	if !flags.dryRun {
-		unlock, err := run.service.Lock()
+		unlock, err := run.service.Lock(ctx)
 		if err != nil {
 			return err
 		}
@@ -1058,7 +1058,7 @@ func gatewayUninstallCommand(env *Env) *cobra.Command {
 			}
 
 			if !dryRun {
-				unlock, err := run.service.Lock()
+				unlock, err := run.service.Lock(cmd.Context())
 				if err != nil {
 					return err
 				}

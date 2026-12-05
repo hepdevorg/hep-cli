@@ -28,11 +28,12 @@ func TestChatTUIInputNeverSendsFromPasteOrPartialEscape(t *testing.T) {
 	now = now.Add(chatEscapeWait)
 	input.flushEscape(now, emit) // Bare Escape already went Back; a late paste prefix must still be consumed.
 	feed("[20")
-	feed("0~c\x13\r\né\x1b[20")
+	feed("0~c\x13\x03\r\né\x1b[20")
 	feed("1~")
 	feed("\x1b[12")
 	feed("\x13A") // An unsupported CSI cannot emit a send, either.
 	feed("\x13")  // The only intentional hardware send.
+	feed("\x03")  // Only an unpasted Ctrl-C quits.
 
 	want := []chatTUIKey{
 		{code: chatKeyEscape},
@@ -40,6 +41,7 @@ func TestChatTUIInputNeverSendsFromPasteOrPartialEscape(t *testing.T) {
 		{code: chatKeyText, text: '\n', paste: true},
 		{code: chatKeyText, text: 'é', paste: true},
 		{code: chatKeySend},
+		{code: chatKeyQuit},
 	}
 	if !slices.Equal(got, want) {
 		t.Errorf("terminal keys: got %+v, want %+v", got, want)

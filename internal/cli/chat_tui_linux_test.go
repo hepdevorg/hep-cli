@@ -106,7 +106,7 @@ func TestChatTUIInPTY(t *testing.T) {
 		case chatThreadAPI:
 			if cursor == "older-replies" {
 				return approvalsAuthReply(http.StatusOK, `{"root":{"id":"`+chatThreadID+`","body":"A real root"},`+
-					`"items":[{"id":"`+chatPostID+`","body":"Earlier reply"}]}`)
+					`"items":[{"id":"30000000-0000-4000-8000-000000000013","body":"Earlier reply"}]}`)
 			}
 
 			return approvalsAuthReply(http.StatusOK, `{"root":{"id":"`+chatThreadID+`","body":"A real root"},`+
@@ -150,12 +150,13 @@ func TestChatTUIInPTY(t *testing.T) {
 	pty.send("c")
 	pty.expect("Draft reply")
 	pty.send("\x1b[20")
-	pty.send("0~hello\rworld\x13\x1b[201~")
+	pty.send("0~hello\rworld\x13\x03\x1b[201~")
 	pty.expect("world")
 	pty.send("\x13")
+	pty.expect("chat returned HTTP 503")
 	pty.expect("Ctrl-S retries the same message")
 	pty.send("\x1b")
-	pty.expect("Thread")
+	pty.expect("Enter More")
 	pty.send("c")
 	pty.expect("world")
 	pty.send("\x13")
@@ -223,6 +224,174 @@ func TestChatTUIQuitCancelsInFlightPost(t *testing.T) {
 	pty.expect("Chat send not confirmed")
 	pty.expect("hep chat post " + chatChannelID + " --env qa --workspace " + chatWorkspace + " --request-id ")
 	pty.expect(" --stdin")
+}
+
+func TestChatTUIRecoversArchivedReplyInServerOrder(t *testing.T) {
+	f := newChatFixture(t)
+	f.selected(exit.OK, "", "login", "--env", "qa")
+
+	const recovered = `{"id":"30000000-0000-4000-8000-000000000011","body":"Recovered old reply"}`
+
+	const threadRoot = `{"root":{"id":"` + chatThreadID + `","body":"Thread root"},"items":[`
+
+	var writes [][]byte
+
+	f.api = func(r *http.Request) *http.Response {
+		switch r.Method + " " + r.URL.Path {
+		case "GET /v1/channels":
+			return approvalsAuthReply(http.StatusOK, fmt.Sprintf(`{"items":[{"id":%q,`+
+				`"repository":{"full_name":"example/repo","archived":%t}}]}`, chatChannelID, len(writes) != 0))
+		case "GET /v1/channels/" + chatChannelID + "/posts":
+			return approvalsAuthReply(http.StatusOK, `{"items":[{"id":"`+chatThreadID+`","body":"Thread root"}]}`)
+		case "GET " + chatThreadAPI:
+			switch {
+			case len(writes) == 0:
+				return approvalsAuthReply(http.StatusOK, threadRoot+
+					`{"id":"30000000-0000-4000-8000-000000000014","body":"First historical reply"}]}`)
+			case r.URL.Query().Get("cursor") == "older":
+				return approvalsAuthReply(http.StatusOK, threadRoot+recovered+
+					`,{"id":"30000000-0000-4000-8000-000000000012","body":"Much older reply"}]}`)
+			default:
+				return approvalsAuthReply(http.StatusOK, threadRoot+
+					`{"id":"30000000-0000-4000-8000-000000000010","body":"Most recent reply"},`+
+					recovered+`],"next_cursor":"older"}`)
+			}
+		case "POST " + chatThreadAPI:
+			body, err := io.ReadAll(r.Body)
+			if err != nil {
+				t.Error(err)
+			}
+
+			writes = append(writes, body)
+			if len(writes) == 1 {
+				return approvalsAuthReply(http.StatusServiceUnavailable, `{}`)
+			}
+
+			return approvalsAuthReply(http.StatusCreated, recovered)
+		default:
+			t.Errorf("unexpected Chat route: %s %s", r.Method, r.URL.Path)
+			return approvalsAuthReply(http.StatusNotFound, `{}`)
+		}
+	}
+
+	pty := openChatPTY(t)
+	done := pty.start(f)
+	pty.expect("example/repo")
+	pty.send("\r")
+	pty.expect("> Unknown author: Thread root")
+	pty.send("\r")
+	pty.expect("First historical reply")
+	pty.send("cRecovered old reply\x13")
+	pty.expect("chat returned HTTP 503")
+	pty.expect("Ctrl-S retries the same message")
+	pty.send("\x1b")
+	pty.expect("Enter More")
+	pty.send("\x1b")
+	pty.expect("Channel / example/repo")
+	pty.send("\x1b")
+	pty.expect("Repository channels")
+	pty.send("r")
+	pty.expect("example/repo [archived]")
+	pty.send("\r")
+	pty.expect("> Unknown author: Thread root")
+	pty.send("\r")
+	pty.expect("Most recent reply")
+	pty.expect("C Resume")
+	pty.send("cignored edit\x13")
+
+	rows := lastChatPTYFrame(pty.expect("Reply posted"))
+
+	recent, recoveredRow := strings.Index(
+		rows,
+		"Most recent reply",
+	), strings.Index(
+		rows,
+		"> Unknown author: Recovered old reply",
+	)
+	if recent < 0 || recoveredRow <= recent {
+		t.Errorf("replayed receipt moved ahead of newer replies: %q", rows)
+	}
+
+	pty.send("\x1b[B\r")
+
+	rows = lastChatPTYFrame(pty.expect("Much older reply"))
+	if count := strings.Count(rows, "Recovered old reply"); count != 1 {
+		t.Errorf("expected one recovered row after paging, got %d in %q", count, rows)
+	}
+
+	pty.send("cblocked\x13")
+	pty.expect("Archived: read-only")
+	pty.send("\x03")
+	pty.waitForQuit(done)
+
+	if len(writes) != 2 || !bytes.Equal(writes[0], writes[1]) {
+		t.Errorf("an archived channel allowed a new send or changed the retry: %q", writes)
+	}
+}
+
+func TestChatTUIEscapeCancelsReadAndRestoresSelection(t *testing.T) {
+	f := newChatFixture(t)
+	f.selected(exit.OK, "", "login", "--env", "qa")
+
+	started := make(chan struct{})
+	cancelled := make(chan struct{})
+
+	f.api = func(r *http.Request) *http.Response {
+		switch r.URL.Path {
+		case "/v1/channels":
+			return approvalsAuthReply(http.StatusOK,
+				`{"items":[{"id":"`+chatChannelID+`","repository":{"full_name":"example/repo"}}]}`)
+		case "/v1/channels/" + chatChannelID + "/posts":
+			return approvalsAuthReply(http.StatusOK, `{"items":[`+
+				`{"id":"`+chatPostID+`","body":"First post"},`+
+				`{"id":"`+chatThreadID+`","body":"Selected root"}]}`)
+		case chatThreadAPI:
+			close(started)
+			<-r.Context().Done()
+			close(cancelled)
+
+			return approvalsAuthReply(http.StatusBadRequest, `{}`)
+		default:
+			t.Errorf("unexpected Chat read: %s", r.URL.Path)
+			return approvalsAuthReply(http.StatusNotFound, `{}`)
+		}
+	}
+
+	pty := openChatPTY(t)
+	done := pty.start(f)
+	pty.expect("example/repo")
+	pty.send("\r")
+	pty.expect("Selected root")
+	pty.send("\x1b[B\r")
+	pty.expect("Loading thread")
+
+	select {
+	case <-started:
+	case <-time.After(3 * time.Second):
+		t.Fatal("Chat did not receive the thread read")
+	}
+
+	pty.send("\x1b")
+	pty.expect("Channel / example/repo")
+	pty.expect("> Unknown author: Selected root")
+
+	select {
+	case <-cancelled:
+	case <-time.After(3 * time.Second):
+		t.Fatal("Esc did not cancel the thread read")
+	}
+
+	pty.send("\x03")
+	pty.waitForQuit(done)
+}
+
+func lastChatPTYFrame(output string) string {
+	const start = "\x1b[H\x1b[J"
+	if i := strings.LastIndex(output, start); i >= 0 {
+		return output[i+len(start):]
+	}
+
+	return output
 }
 
 func (p *chatPTY) start(f *chatFixture) <-chan int {
@@ -308,7 +477,7 @@ func (p *chatPTY) send(keys string) {
 	}
 }
 
-func (p *chatPTY) expect(want string) {
+func (p *chatPTY) expect(want string) string {
 	p.t.Helper()
 
 	var buf [4096]byte
@@ -316,7 +485,7 @@ func (p *chatPTY) expect(want string) {
 	fd := p.master.Fd()
 	if fd > math.MaxInt32 {
 		p.t.Fatal("PTY file descriptor exceeds poll range")
-		return
+		return ""
 	}
 
 	deadline := time.Now().Add(3 * time.Second)
@@ -324,8 +493,11 @@ func (p *chatPTY) expect(want string) {
 
 	for {
 		if i := bytes.Index(p.buffer, []byte(want)); i >= 0 {
+			prefix := string(p.buffer[:i])
+
 			p.buffer = p.buffer[i+len(want):]
-			return
+
+			return prefix
 		}
 
 		timeout := time.Until(deadline).Milliseconds()

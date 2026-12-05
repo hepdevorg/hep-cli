@@ -2,9 +2,8 @@ package cli
 
 import (
 	"strings"
-	"unicode"
 
-	"golang.org/x/text/width"
+	"github.com/rivo/uniseg"
 )
 
 func (a *chatTUI) frame(columns, rows int) string {
@@ -81,6 +80,8 @@ func (a *chatTUI) browseKeys() (string, string) {
 	keys := "R Refresh   Esc Back   Ctrl-C Quit"
 	if !a.channel().Repository.Archived {
 		keys = "C Compose   " + keys
+	} else if a.canReplayArchived(a.destination()) {
+		keys = "C Resume   " + keys
 	}
 
 	if a.view == chatTUIThread {
@@ -299,51 +300,45 @@ func chatTUISafeBody(body string) string {
 	return out.String()
 }
 
-func chatTUIWidth(r rune) int {
-	if unicode.IsMark(r) {
-		return 0
-	}
-
-	switch width.LookupRune(r).Kind() {
-	case width.EastAsianWide, width.EastAsianFullwidth:
-		return 2
-	default:
-		return 1
-	}
-}
-
 func chatTUIWrap(text string, columns int) []string {
 	var lines []string
 
-	start, used := 0, 0
+	start, used, state := 0, 0, -1
 
-	for i, r := range text {
-		if r == '\n' {
-			lines = append(lines, text[start:i])
-			start, used = i+1, 0
+	for rest := text; len(rest) > 0; {
+		offset := len(text) - len(rest)
+		cluster, next, cells, nextState := uniseg.FirstGraphemeClusterInString(rest, state)
+		rest, state = next, nextState
 
-			continue
+		switch cluster {
+		case "\n":
+			lines = append(lines, text[start:offset])
+			start, used = offset+len(cluster), 0
+		default:
+			if used+cells > columns && start != offset {
+				lines = append(lines, text[start:offset])
+				start, used = offset, 0
+			}
+
+			used += cells
 		}
-
-		cells := chatTUIWidth(r)
-		if used+cells > columns {
-			lines = append(lines, text[start:i])
-			start, used = i, 0
-		}
-
-		used += cells
 	}
 
 	return append(lines, text[start:])
 }
 
 func chatTUICrop(text string, columns int) string {
-	used := 0
-	for i, r := range text {
-		used += chatTUIWidth(r)
+	used, state := 0, -1
+
+	for rest := text; len(rest) > 0; {
+		_, next, cells, nextState := uniseg.FirstGraphemeClusterInString(rest, state)
+
+		used += cells
 		if used > columns {
-			return text[:i]
+			return text[:len(text)-len(rest)]
 		}
+
+		rest, state = next, nextState
 	}
 
 	return text

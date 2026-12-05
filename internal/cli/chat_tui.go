@@ -57,9 +57,17 @@ type chatTUIPosition struct {
 	next     string
 }
 
-type chatTUIList[T any] struct {
+type chatTUIItem interface {
+	chatTUIID() string
+}
+
+func (c chatChannel) chatTUIID() string { return c.ID }
+func (p chatPost) chatTUIID() string    { return p.ID }
+
+type chatTUIList[T chatTUIItem] struct {
 	chatTUIPosition
 	items []T
+	seen  map[string]struct{}
 }
 
 func (l *chatTUIList[T]) load(page chatPage[T], cursor string, prefix int) error {
@@ -72,15 +80,56 @@ func (l *chatTUIList[T]) load(page chatPage[T], cursor string, prefix int) error
 	}
 
 	if cursor == "" {
-		l.items, l.selected = page.Items, 0
-	} else {
-		l.items = append(l.items, page.Items...)
+		l.items, l.selected = page.Items[:0], 0
+		clear(l.seen)
+	}
+
+	for _, item := range page.Items {
+		if l.remember(item.chatTUIID()) {
+			l.items = append(l.items, item)
+		}
 	}
 
 	l.next, l.detail = page.NextCursor, 0
 	l.selected = min(l.selected, max(0, l.count(prefix)-1))
 
 	return nil
+}
+
+func (l *chatTUIList[T]) remember(id string) bool {
+	if id == "" {
+		return true // Do not collapse distinct malformed rows into one.
+	}
+
+	if _, seen := l.seen[id]; seen {
+		return false
+	}
+
+	if l.seen == nil {
+		l.seen = make(map[string]struct{})
+	}
+
+	l.seen[id] = struct{}{}
+
+	return true
+}
+
+func (l *chatTUIList[T]) acceptReceipt(item T, retry bool, prefix int) {
+	id := item.chatTUIID()
+
+	if pos := slices.IndexFunc(l.items, func(row T) bool { return row.chatTUIID() == id }); pos >= 0 {
+		l.selected, l.detail = pos+prefix, 0
+
+		return
+	}
+
+	// A replay can acknowledge a message older than the current page. Let
+	// the server's history place it, rather than guessing where it belongs.
+	if !retry {
+		l.remember(id)
+		l.items = slices.Insert(l.items, 0, item)
+		l.selected, l.detail = prefix, 0
+	}
 }
 
 func (l *chatTUIList[T]) count(prefix int) int {
@@ -121,10 +170,12 @@ type chatTUI struct {
 	rootID    string
 	readLines int
 
-	drafts  map[chatTUIDestination]*chatTUIDraft
-	compose bool
-	busy    string
-	notice  string
+	drafts      map[chatTUIDestination]*chatTUIDraft
+	compose     bool
+	busy        string
+	notice      string
+	cancelWork  context.CancelFunc
+	discardRead bool
 }
 
 func (a *chatTUI) interact(parent context.Context, terminal *chatTerminal, stderr io.Writer) error {
@@ -173,13 +224,21 @@ func (a *chatTUI) reportPending(stderr io.Writer) {
 // Only one request runs at a time. Its result is applied on the terminal loop,
 // which also owns all navigation and draft state.
 func (a *chatTUI) start(ctx context.Context, label string, work func(context.Context) func()) {
+	ctx, a.cancelWork = context.WithCancel(ctx)
+
 	a.busy, a.notice = label, ""
 
 	go func() { a.done <- work(ctx) }()
 }
 
 func (a *chatTUI) finish(apply func()) {
-	a.busy = ""
+	a.cancelWork()
+
+	a.busy, a.cancelWork = "", nil
+	if a.discardRead {
+		a.discardRead = false
+		return
+	}
 
 	apply()
 }
@@ -241,7 +300,7 @@ func (a *chatTUI) refresh(ctx context.Context, cursor string) {
 	}
 }
 
-func loadChatTUIPage[T any](ctx context.Context, a *chatTUI, list *chatTUIList[T], path, cursor, label string) {
+func loadChatTUIPage[T chatTUIItem](ctx context.Context, a *chatTUI, list *chatTUIList[T], path, cursor, label string) {
 	run := a.run
 	a.start(ctx, label, func(ctx context.Context) func() {
 		page, err := chatFetchPage[T](ctx, run, path)
@@ -263,11 +322,16 @@ func (a *chatTUI) key(ctx context.Context, key chatTUIKey) bool {
 		return false
 	}
 
-	if a.busy != "" {
+	if a.busy != "" && (key.code != chatKeyEscape || a.compose) {
 		return true
 	}
 
 	if key.code == chatKeyEscape {
+		if a.busy != "" && !a.discardRead {
+			a.cancelWork()
+			a.discardRead, a.busy = true, "Cancelling read…"
+		}
+
 		switch {
 		case a.compose:
 			a.compose = false
@@ -353,18 +417,22 @@ func (a *chatTUI) open(ctx context.Context, index int) {
 }
 
 func (a *chatTUI) beginDraft() {
-	channel := a.channel()
-	if channel.Repository.Archived {
+	d := a.destination()
+	if a.channel().Repository.Archived && !a.canReplayArchived(d) {
 		a.notice = "Archived: read-only"
 		return
 	}
 
-	d := a.destination()
 	if a.drafts[d] == nil {
 		a.drafts[d] = &chatTUIDraft{}
 	}
 
 	a.compose, a.notice = true, ""
+}
+
+func (a *chatTUI) canReplayArchived(d chatTUIDestination) bool {
+	draft := a.drafts[d]
+	return d.root != "" && draft != nil && draft.requestID != ""
 }
 
 func (a *chatTUI) editDraft(ctx context.Context, key chatTUIKey) {
@@ -459,21 +527,10 @@ func (a *chatTUI) sent(d chatTUIDestination, draft *chatTUIDraft, retry bool, po
 	a.compose = false
 
 	if d.root == "" {
-		a.posts.items = mergeChatTUIReceipt(a.posts.items, post, func(p chatPost) string { return p.ID })
-		a.posts.selected, a.posts.detail, a.notice = 0, 0, "Posted to channel"
+		a.posts.acceptReceipt(post, retry, 0)
+		a.notice = "Posted to channel"
 	} else {
-		reply := chatThreadReply{chatPost: post}
-		a.replies.items = mergeChatTUIReceipt(a.replies.items, reply, func(p chatThreadReply) string { return p.ID })
-		a.replies.selected, a.replies.detail, a.notice = 1, 0, "Reply posted"
+		a.replies.acceptReceipt(chatThreadReply{chatPost: post}, retry, 1)
+		a.notice = "Reply posted"
 	}
-}
-
-func mergeChatTUIReceipt[T any](items []T, receipt T, id func(T) string) []T {
-	receiptID := id(receipt)
-
-	if old := slices.IndexFunc(items, func(item T) bool { return id(item) == receiptID }); old >= 0 {
-		items = slices.Delete(items, old, old+1)
-	}
-
-	return slices.Insert(items, 0, receipt)
 }

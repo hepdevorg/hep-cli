@@ -86,7 +86,7 @@ func (r *gatewayRun) installLogin(ctx context.Context, selected []gateway.Detect
 		}
 	}
 
-	unlock, err := r.service.Lock()
+	unlock, err := r.service.Lock(ctx)
 	if err != nil {
 		return err
 	}

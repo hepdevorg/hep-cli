@@ -204,12 +204,6 @@ const installLock = "install.lock"
 // lockWait bounds how long a command waits for another one to finish.
 const lockWait = 30 * time.Second
 
-// lock takes the exclusive install lock on hep's gateway directory, waiting
-// up to lockWait for another hep process to release it.
-func lock(dir string) (*os.File, error) {
-	return lockNamed(context.Background(), dir, installLock, "changing harness configuration")
-}
-
 // lockNamed takes the exclusive lock name in hep's gateway directory,
 // waiting up to lockWait for another hep process to release it; what names
 // the work the lock guards when the wait runs out.

@@ -286,7 +286,7 @@ func claudeService(t *testing.T, original string) (*Service, InstallRequest, str
 func locked(t *testing.T, service *Service, fn func() error) error {
 	t.Helper()
 
-	unlock, err := service.Lock()
+	unlock, err := service.Lock(t.Context())
 	if err != nil {
 		t.Fatal(err)
 	}
