@@ -312,8 +312,10 @@ func (c *chatCommands) deviceChannels() *cobra.Command {
 }
 
 func (c *chatCommands) deviceAttachment(attach bool) *cobra.Command {
-	var attachment, parent, device string
-	var acceptTasks bool
+	var (
+		attachment, parent, device string
+		acceptTasks                bool
+	)
 
 	method, verb, relation := http.MethodDelete, "Detached", "from"
 	cmd := &cobra.Command{

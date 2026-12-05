@@ -21,13 +21,16 @@ var (
 
 func (c *chatCommands) deviceTask(action string) *cobra.Command {
 	var attachment, device string
+
 	hasTaskID := action != "claim"
 	operands := " CHANNEL THREAD"
 	wanted := 2
+
 	if hasTaskID {
 		operands += " TASK"
 		wanted++
 	}
+
 	cmd := &cobra.Command{
 		Use: action + "-task" + operands + " --attachment UUID --device-id UUID --json",
 		Short: map[string]string{
@@ -40,6 +43,7 @@ func (c *chatCommands) deviceTask(action string) *cobra.Command {
 			if len(args) != wanted {
 				return exit.New(exit.Usage, "provide exact target IDs")
 			}
+
 			return nil
 		},
 	}
@@ -51,6 +55,7 @@ func (c *chatCommands) deviceTask(action string) *cobra.Command {
 		}
 
 		workspace, channel, root := strings.ToLower(c.workspace), strings.ToLower(args[0]), strings.ToLower(args[1])
+
 		attachmentID, deviceID := strings.ToLower(attachment), strings.ToLower(device)
 		if !chatDeviceUUID(workspace) || !chatDeviceUUID(channel) || !chatDeviceUUID(root) ||
 			!chatDeviceUUID(attachmentID) || !chatDeviceUUID(deviceID) {
@@ -71,21 +76,28 @@ func (c *chatCommands) deviceTask(action string) *cobra.Command {
 		}{WorkspaceID: workspace, ChannelID: channel, ThreadID: root, AttachmentID: attachmentID, DeviceID: deviceID}
 
 		var body []byte
+
 		if hasTaskID {
 			receipt.ID = strings.ToLower(args[2])
 			if !chatDeviceUUID(receipt.ID) {
 				return exit.New(exit.Usage, "provide a task UUID")
 			}
 		}
+
 		if action == "complete" {
 			data, err := io.ReadAll(io.LimitReader(cmd.InOrStdin(), chatProgressMaxText*utf8.UTFMax+1))
 			if err != nil {
 				return exit.New(exit.Failure, "could not read the task result from stdin")
 			}
+
 			text := string(data)
 			if !validChatTaskText(text) {
-				return exit.New(exit.Usage, "provide 1–1000 characters of nonblank UTF-8 plain text on stdin (no BOM or controls except tab and newline)")
+				return exit.New(
+					exit.Usage,
+					"provide 1–1000 characters of nonblank UTF-8 plain text on stdin (no BOM or controls except tab and newline)",
+				)
 			}
+
 			body, err = sonic.ConfigStd.Marshal(struct {
 				Result string `json:"result"`
 			}{text})
@@ -98,6 +110,7 @@ func (c *chatCommands) deviceTask(action string) *cobra.Command {
 			if r.workspace != workspace || !strings.EqualFold(seat.ID, deviceID) {
 				return exit.New(exit.Auth, "the Chat device enrollment changed")
 			}
+
 			if hasTaskID {
 				switch action {
 				case "confirm":
@@ -107,7 +120,16 @@ func (c *chatCommands) deviceTask(action string) *cobra.Command {
 				case "abandon":
 					receipt.State = "abandoned"
 				}
-				return r.request(cmd.Context(), token, http.MethodPost, path+"/"+receipt.ID+"/"+action, body, http.StatusNoContent, nil)
+
+				return r.request(
+					cmd.Context(),
+					token,
+					http.MethodPost,
+					path+"/"+receipt.ID+"/"+action,
+					body,
+					http.StatusNoContent,
+					nil,
+				)
 			}
 
 			var claimed struct {
@@ -115,20 +137,34 @@ func (c *chatCommands) deviceTask(action string) *cobra.Command {
 				Instruction string `json:"instruction"`
 				Repository  string `json:"repository"`
 			}
-			err := r.requestWithOptionalBody(cmd.Context(), token, http.MethodPost, path+"/claim", nil, http.StatusOK, &claimed, true)
+
+			err := r.requestWithOptionalBody(
+				cmd.Context(),
+				token,
+				http.MethodPost,
+				path+"/claim",
+				nil,
+				http.StatusOK,
+				&claimed,
+				true,
+			)
 			if errors.Is(err, errChatNoTask) {
 				receipt.State = "empty"
 				return nil
 			}
+
 			if err != nil {
 				return err
 			}
+
 			if !chatDeviceUUID(claimed.ID) || !validChatTaskText(claimed.Instruction) ||
 				len(claimed.Repository) > 256 || !chatTaskRepository.MatchString(claimed.Repository) {
 				return exit.New(exit.Failure, "Chat returned an invalid task receipt")
 			}
+
 			receipt.State = "claimed"
 			receipt.ID, receipt.Instruction, receipt.Repository = claimed.ID, claimed.Instruction, claimed.Repository
+
 			return nil
 		})
 		if err != nil {
@@ -137,6 +173,7 @@ func (c *chatCommands) deviceTask(action string) *cobra.Command {
 
 		return printJSON(cmd, receipt)
 	}
+
 	return cmd
 }
 

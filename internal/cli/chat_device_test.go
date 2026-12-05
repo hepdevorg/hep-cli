@@ -692,7 +692,14 @@ func TestChatDeviceAttachment(t *testing.T) {
 	}
 
 	status, wantBody = http.StatusNoContent, `{"accept_tasks":true}`
-	if got := f.selected(exit.OK, "", append(attach, "--accept-tasks")...); got != strings.TrimSuffix(receipt, "}\n")+`,"accept_tasks":true}`+"\n" {
+
+	if got := f.selected(
+		exit.OK,
+		"",
+		append(attach, "--accept-tasks")...); got != strings.TrimSuffix(
+		receipt,
+		"}\n",
+	)+`,"accept_tasks":true}`+"\n" {
 		t.Errorf("opt-in attachment receipt = %q", got)
 	}
 
@@ -711,9 +718,13 @@ func TestChatDeviceAttachment(t *testing.T) {
 
 func testChatDeviceTasks(f *chatFixture, attachmentRoute, attachmentID, seatID string) {
 	t := f.t
-	const taskID = "30000000-0000-4000-8000-0000000000ab"
-	const authored = "  Wrote this result myself.\t\n"
-	const repository = "example/sandbox"
+
+	const (
+		taskID     = "30000000-0000-4000-8000-0000000000ab"
+		authored   = "  Wrote this result myself.\t\n"
+		repository = "example/sandbox"
+	)
+
 	instruction := "  Preserve exact text.\t\n" + strings.Repeat("📝", 975)
 	route := chatAPI + attachmentRoute + "/tasks"
 	flags := []string{"--attachment", attachmentID, "--device-id", seatID}
@@ -724,12 +735,15 @@ func testChatDeviceTasks(f *chatFixture, attachmentRoute, attachmentID, seatID s
 	status, path, payload := http.StatusNoContent, route+"/claim", ""
 	f.env.Chat.HTTP.Transport = todoRoundTripFunc(func(r *http.Request) (*http.Response, error) {
 		requests++
+
 		if r.Method != http.MethodPost || r.URL.String() != path ||
 			r.Header.Get("Authorization") != "Bearer chat-secret-seat-access" {
 			t.Errorf("unexpected task request: %s %s", r.Method, r.URL)
 		}
+
 		if strings.HasSuffix(path, "/complete") {
 			body, err := io.ReadAll(r.Body)
+
 			var value map[string]string
 			if err != nil || sonic.Unmarshal(body, &value) != nil || len(value) != 1 || value["result"] != authored {
 				t.Error("completion did not send exactly the author's result")
@@ -737,6 +751,7 @@ func testChatDeviceTasks(f *chatFixture, attachmentRoute, attachmentID, seatID s
 		} else if r.Body != nil && r.Body != http.NoBody || r.Header.Get("Content-Type") != "" {
 			t.Error("claim or confirmation sent a body")
 		}
+
 		return approvalsAuthReply(status, payload), nil
 	})
 
@@ -745,11 +760,14 @@ func testChatDeviceTasks(f *chatFixture, attachmentRoute, attachmentID, seatID s
 	f.selected(exit.Usage, "", args("complete", taskID)...)
 	f.selected(exit.Usage, "\ufeff", args("complete", taskID)...)
 	f.selected(exit.Usage, "a\ufeffb", args("complete", taskID)...)
+
 	if requests != 0 {
 		t.Fatal("invalid or wrong-device command attempted a task request")
 	}
+
 	assertReceipt := func(out, state, id, text, repo string) {
 		t.Helper()
+
 		var receipt map[string]string
 		if err := sonic.UnmarshalString(out, &receipt); err != nil ||
 			receipt["workspace_id"] != chatWorkspace || receipt["device_id"] != seatID ||
@@ -760,17 +778,26 @@ func testChatDeviceTasks(f *chatFixture, attachmentRoute, attachmentID, seatID s
 		}
 	}
 	assertReceipt(f.selected(exit.OK, "", args("claim")...), "empty", "", "", "")
+
 	status, payload = http.StatusOK, "null"
+
 	f.selected(exit.Failure, "", args("claim")...)
+
 	payload = `{"id":"` + taskID + `","instruction":"\u001b","repository":"example/sandbox"}`
+
 	f.selected(exit.Failure, "", args("claim")...)
+
 	payload = `{"id":"` + taskID + `","instruction":"\ufeff","repository":"example/sandbox"}`
+
 	f.selected(exit.Failure, "", args("claim")...)
+
 	raw, err := sonic.Marshal(map[string]string{"id": taskID, "instruction": instruction, "repository": repository})
 	if err != nil {
 		t.Fatal(err)
 	}
+
 	payload = string(raw)
+
 	assertReceipt(f.selected(exit.OK, "", args("claim")...), "claimed", taskID, instruction, repository)
 	path, status, payload = route+"/"+taskID+"/confirm", http.StatusNoContent, ""
 	assertReceipt(f.selected(exit.OK, "", args("confirm", taskID)...), "confirmed", taskID, "", "")
