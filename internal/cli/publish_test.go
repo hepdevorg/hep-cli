@@ -676,7 +676,7 @@ func TestDirectProductsShareOneSignInButNotBearerOrKey(t *testing.T) {
 	var publishBearer, todoBearer string
 
 	env := &cli.Env{
-		Source: f.source(), Keyring: f.ring,
+		Source: f.source(), Keyring: f.ring, AccountHome: f.home,
 		Gateway: &cli.GatewayHooks{
 			Profile: func(name string) (gateway.Profile, error) {
 				profile, err := gateway.LookupProfile(name)

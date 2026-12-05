@@ -169,6 +169,10 @@ func newHepService(env *Env, cmd *cobra.Command, self, cwd string) (*gateway.Ser
 		return nil, err
 	}
 
+	if home := env.accountHome(); filepath.IsAbs(home) {
+		service.SessionDir = filepath.Join(home, ".hep-session")
+	}
+
 	if hooks := env.Gateway; hooks != nil {
 		if hooks.Run != nil {
 			service.Run = hooks.Run

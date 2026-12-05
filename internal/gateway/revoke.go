@@ -119,7 +119,7 @@ func (s *Service) saveMarked(name string, secret []byte, allowFile bool) (creden
 	var err error
 
 	switch {
-	case s.keyringMarked(name):
+	case keyringMarkerMayExist(s.keyringMarker(name)):
 		err = s.syncMarker(name)
 	case !s.Store.KeyringAvailable():
 		return s.Store.SaveFile(name, secret, allowFile)
@@ -219,6 +219,17 @@ func (s *Service) revokePending(
 // OS credential store: then a credential store that does not answer may be locked, not
 // absent, and may hold that secret, which a file must not shadow.
 func (s *Service) keyringMarker(name string) string {
+	return filepath.Join(s.SessionDir, "credentials", name+".keyring")
+}
+
+// legacyKeyringMarker is where older hep recorded a human sign-in's keyring
+// state. It still counts if this config root used it, but new writes always
+// record the marker at the shared location first.
+func (s *Service) legacyKeyringMarker(name string) string {
+	if s.Dir == "" || s.Dir == s.SessionDir {
+		return ""
+	}
+
 	return filepath.Join(s.Dir, "credentials", name+".keyring")
 }
 
@@ -271,8 +282,14 @@ func (s *Service) syncedMarkers() *xsync.Map[string, struct{}] {
 func (s *Service) unmarkKeyring(name string) error {
 	s.syncedMarkers().Delete(name)
 
-	if err := os.Remove(s.keyringMarker(name)); err != nil && !errors.Is(err, os.ErrNotExist) {
-		return err
+	for _, path := range [...]string{s.keyringMarker(name), s.legacyKeyringMarker(name)} {
+		if path == "" {
+			continue
+		}
+
+		if err := os.Remove(path); err != nil && !errors.Is(err, os.ErrNotExist) {
+			return err
+		}
 	}
 
 	return nil
@@ -280,7 +297,16 @@ func (s *Service) unmarkKeyring(name string) error {
 
 // keyringMarked reports whether the secret name may be in the OS credential store.
 func (s *Service) keyringMarked(name string) bool {
-	_, err := os.Lstat(s.keyringMarker(name))
+	return s.SessionDir == "" || keyringMarkerMayExist(s.keyringMarker(name)) ||
+		keyringMarkerMayExist(s.legacyKeyringMarker(name))
+}
+
+func keyringMarkerMayExist(path string) bool {
+	if path == "" {
+		return false
+	}
+
+	_, err := os.Lstat(path)
 
 	return !errors.Is(err, os.ErrNotExist)
 }

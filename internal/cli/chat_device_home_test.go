@@ -5,7 +5,7 @@ import (
 	"testing"
 )
 
-func TestChatDeviceLockHomeRequiresAnOSAccountEntry(t *testing.T) {
+func TestSharedCredentialHomeRequiresAnOSAccountEntry(t *testing.T) {
 	t.Setenv("HOME", "/fixture/override")
 
 	const accounts = "system:x:4:4::/srv/system:/bin/false\n" +
@@ -15,7 +15,7 @@ func TestChatDeviceLockHomeRequiresAnOSAccountEntry(t *testing.T) {
 	for _, pair := range []struct{ uid, want string }{
 		{"101", "/home/person"}, {"999", ""}, {"102", ""},
 	} {
-		if got := chatDevicePasswdHome(strings.NewReader(accounts), pair.uid); got != pair.want {
+		if got := passwdHome(strings.NewReader(accounts), pair.uid); got != pair.want {
 			t.Fatalf("uid %s: lock home %q; want %q", pair.uid, got, pair.want)
 		}
 	}

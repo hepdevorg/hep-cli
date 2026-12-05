@@ -9,6 +9,10 @@ import (
 	"errors"
 	"fmt"
 	"io"
+	"os"
+	"os/user"
+	"path/filepath"
+	"runtime"
 	"strconv"
 	"strings"
 
@@ -32,6 +36,8 @@ type Env struct {
 	Source config.Source
 	// Keyring is the OS credential store.
 	Keyring credentials.Keyring
+	// AccountHome overrides the OS account home in command fixtures.
+	AccountHome string
 	// Terminal reports whether a stream is an interactive terminal.
 	Terminal func(stream any) bool
 	// ReadSecret prompts on the terminal and reads a line without echo.
@@ -56,6 +62,45 @@ type Env struct {
 	lines *bufio.Reader
 	// warned holds the warnings one run already showed.
 	warned *xsync.Map[string, struct{}]
+}
+
+// accountHome is independent of HOME and XDG paths so commands sharing an
+// OS credential store also share the lock and markers for each sign-in.
+func (env *Env) accountHome() string {
+	if env.AccountHome != "" {
+		return env.AccountHome
+	}
+
+	if runtime.GOOS == "linux" {
+		// With no /etc/passwd entry, pure-Go os/user.Current falls back
+		// to process HOME. Fail closed instead of switching locks.
+		passwd, err := os.Open("/etc/passwd")
+		if err != nil {
+			return ""
+		}
+		defer passwd.Close() //nolint:errcheck // Read-only system account file.
+
+		return passwdHome(passwd, strconv.Itoa(os.Getuid()))
+	}
+
+	account, err := user.Current()
+	if err != nil {
+		return ""
+	}
+
+	return account.HomeDir
+}
+
+func passwdHome(passwd io.Reader, uid string) string {
+	lines := bufio.NewScanner(passwd)
+	for lines.Scan() {
+		fields := strings.SplitN(lines.Text(), ":", 7)
+		if len(fields) == 7 && fields[2] == uid && filepath.IsAbs(fields[5]) {
+			return fields[5]
+		}
+	}
+
+	return ""
 }
 
 // input is Stdin as the prompts read it: every read of one run goes through

@@ -308,6 +308,10 @@ func (s *Service) SignIn(
 	allowFile bool,
 	show func(DeviceCode),
 ) (*SignedIn, error) {
+	if s.SessionDir == "" {
+		return nil, errSessionStateDir
+	}
+
 	// Refuse before the person approves anything that could not be stored,
 	// or that would replace a sign-in hep cannot read to sign it out.
 	if !allowFile && !s.Store.KeyringAvailable() {
@@ -843,12 +847,17 @@ func errNotSignedIn(profile Profile, audience Audience) error {
 		"; run `hep login --env "+profile.Name+"`")
 }
 
-// lockSession serializes every read-modify-write of the environment's
-// stored sign-in (login, minting, logout) with an exclusive OS file lock,
-// apart from the install lock, so a harness's key helper never waits for an
-// install's confirmation prompt.
+var errSessionStateDir = exit.New(exit.Blocked, "could not find the OS user's hepos sign-in state directory")
+
+// lockSession serializes every read-modify-write of the stored sign-in
+// (login, minting, logout) across config roots for this OS account. The
+// install lock is separate, so a token helper never waits for a prompt.
 func (s *Service) lockSession(profile Profile) (func(), error) {
-	file, err := lockNamed(s.Dir, profile.SessionName()+".lock", "using the hepos sign-in")
+	if s.SessionDir == "" {
+		return nil, errSessionStateDir
+	}
+
+	file, err := lockNamed(s.SessionDir, profile.SessionName()+".lock", "using the hepos sign-in")
 	if err != nil && profile.chatDevice {
 		return nil, exit.New(
 			exit.Blocked,

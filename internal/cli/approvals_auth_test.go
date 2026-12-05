@@ -49,8 +49,10 @@ func newApprovalsAuthFixture(t *testing.T, ring credentials.Keyring) *approvalsA
 	f := &approvalsAuthFixture{
 		t: t, now: time.Now(), deviceURL: approvalsIssuer + "/oauth/device_authorization",
 	}
+	home := t.TempDir()
+
 	f.env = cli.Env{
-		Source: config.Source{"HOME": t.TempDir()}, Keyring: ring,
+		Source: config.Source{"HOME": home}, Keyring: ring, AccountHome: home,
 		Approvals: &cli.ApprovalsHooks{HTTP: &http.Client{Transport: f}, Now: func() time.Time { return f.now }},
 		Gateway: &cli.GatewayHooks{
 			HTTP:  &http.Client{Transport: f},

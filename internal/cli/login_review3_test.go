@@ -1,20 +1,68 @@
 package cli_test
 
 import (
+	"os"
 	"slices"
 	"strings"
 	"sync/atomic"
 	"testing"
 	"time"
 
+	"github.com/hepdevorg/hep-cli/internal/config"
 	"github.com/hepdevorg/hep-cli/internal/credentials"
 	"github.com/hepdevorg/hep-cli/internal/exit"
 )
 
-// TestRevokeListOutlivesTheSessionMarker: the replaced sign-ins still to revoke keep their
-// own marker in the OS credential store. Once the active sign-in is gone (and its marker
-// with it), a locked keychain still holding that list stops a file sign-in from shadowing
-// it, and the list is revoked once the keychain answers again.
+func TestLoginAcrossConfigHomesKeepsLockedKeyringSession(t *testing.T) {
+	t.Parallel()
+
+	f := newFixture(t)
+	f.login()
+
+	previous := f.session()
+	devices := f.issuer.deviceForm.Load()
+	f.env = config.Source{"XDG_CONFIG_HOME": f.path("other-config"), "HOME": f.path("other-home")}
+	f.keyringDown = true
+
+	_, stderr, code := f.run("", "login", "--allow-file-storage")
+	if code != int(exit.Blocked) || !strings.Contains(stderr, "unlock the OS credential store") ||
+		f.issuer.deviceForm.Load() != devices || f.session() != previous ||
+		f.exists("other-config/hep/credentials/session-qa.secret") {
+		t.Fatalf("login over a locked keyring sign-in in another config root = %d, %q", code, stderr)
+	}
+}
+
+func TestLoginKeepsLockedKeyringSignInFromOlderHep(t *testing.T) {
+	t.Parallel()
+
+	f := newFixture(t)
+	f.login()
+
+	if err := os.Remove(f.path(".hep-session/credentials/session-qa.keyring")); err != nil {
+		t.Fatal(err)
+	}
+
+	f.write(".config/hep/credentials/session-qa.keyring", "")
+	f.keyringDown = true
+	devices := f.issuer.deviceForm.Load()
+
+	_, stderr, code := f.run("", "login", "--allow-file-storage")
+	if code != int(exit.Blocked) || !strings.Contains(stderr, "unlock the OS credential store") ||
+		f.issuer.deviceForm.Load() != devices {
+		t.Fatalf("login over a locked sign-in created by older hep = %d, %q", code, stderr)
+	}
+
+	f.keyringDown = false
+	f.mustRun("", "logout")
+
+	if f.exists(".config/hep/credentials/session-qa.keyring") {
+		t.Fatal("logout left the old keyring marker after confirming the sign-in was removed")
+	}
+}
+
+// TestRevokeListOutlivesTheSessionMarker: a locked keychain may hold earlier grants
+// after the active sign-in is gone. Their marker protects the list from a file
+// sign-in in another config root until the keychain can be read again.
 func TestRevokeListOutlivesTheSessionMarker(t *testing.T) {
 	t.Parallel()
 
@@ -31,10 +79,16 @@ func TestRevokeListOutlivesTheSessionMarker(t *testing.T) {
 		t.Fatalf("token after the issuer ended the sign-in = %d", code)
 	}
 
-	// The keychain is locked; the person signs in with file storage, twice.
+	// A first file sign-in can be kept without replacing any prior grant.
+	f.env = config.Source{"XDG_CONFIG_HOME": f.path("other-config")}
 	f.keyringDown = true
 	f.issuer.revokeStatus.Store(0)
 	f.login("--allow-file-storage")
+
+	if !f.exists("other-config/hep/credentials/session-qa.secret") ||
+		f.exists(".config/hep/credentials/session-qa.secret") {
+		t.Fatal("the opted-in file did not stay in the chosen config root")
+	}
 
 	devices := f.issuer.deviceForm.Load()
 

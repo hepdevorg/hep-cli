@@ -49,8 +49,10 @@ func runTodoAuthCLI(env *cli.Env, args ...string) (int, string) {
 func todoAuthEnv(t *testing.T, keyring credentials.Keyring, transport todoAuthTransport) *cli.Env {
 	t.Helper()
 
+	home := t.TempDir()
+
 	return &cli.Env{
-		Source: config.Source{"HOME": t.TempDir()}, Keyring: keyring,
+		Source: config.Source{"HOME": home}, Keyring: keyring, AccountHome: home,
 		Todo: &cli.TodoHooks{APIURL: todoAPIOrigin, HTTP: &http.Client{Transport: transport}},
 		Gateway: &cli.GatewayHooks{
 			Profile: func(name string) (gateway.Profile, error) {

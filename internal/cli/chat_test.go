@@ -52,9 +52,12 @@ func newChatFixture(t *testing.T) *chatFixture {
 
 	secrets := map[string]string{credentials.Service + "/session-chat-qa": "old-chat-session"}
 	f := &chatFixture{t: t, secrets: secrets, workspace: chatWorkspace}
+	home := t.TempDir()
+
 	f.env = cli.Env{
-		Source:  config.Source{"HOME": t.TempDir(), "HEP_CHAT_API_KEY": "hep_fixture_unused"},
-		Keyring: memRing{secrets: secrets},
+		Source:      config.Source{"HOME": home, "HEP_CHAT_API_KEY": "hep_fixture_unused"},
+		Keyring:     memRing{secrets: secrets},
+		AccountHome: home,
 		Getwd: func() (string, error) {
 			t.Error("Chat inferred context from the working directory")
 			return "", errors.New("unexpected cwd")
