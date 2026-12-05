@@ -116,19 +116,15 @@ export function registerChatDM(
     older = undefined;
   };
 
-  async function inSession(
+  async function inLocalSession(
     ctx: ExtensionCommandContext,
-    run: (session: DMDestination, signal: AbortSignal, active: () => boolean) => Promise<void>,
+    run: (session: DMSession, signal: AbortSignal, active: () => boolean) => Promise<void> | void,
     confirmation?: "read" | "retry" | "discard",
   ) {
     const owner = ctx.sessionManager.getSessionId();
     const file = ctx.sessionManager.getSessionFile();
     if (!validChatUUID(owner) || !file) {
       ctx.ui.notify("Open the saved omp session that joined Chat.", "warning");
-      return;
-    }
-    if (!helper) {
-      ctx.ui.notify("Set HEP_CHAT_HELPER to the output of `/absolute/path/to/hep chat device helper-path`, then restart omp.", "warning");
       return;
     }
     if (joinPending() || operation) { ctx.ui.notify("Another Chat operation is still open.", "warning"); return; }
@@ -139,19 +135,38 @@ export function registerChatDM(
       ctx.sessionManager.getSessionFile() === file;
     try {
       if (confirmation && (!await confirmDMAction(ctx, confirmation, signal) || !active())) return;
-      const status = await runDMHelper(helper, ["chat", "--env", "qa", "device", "status", "--omp-session", owner, "--json"], signal);
+      await run({ owner, file }, signal, active);
+    } catch {
+      if (active()) ctx.ui.notify("The local Chat command could not finish.", "warning");
+    } finally {
+      operation = undefined;
+    }
+  }
+
+  async function inSession(
+    ctx: ExtensionCommandContext,
+    run: (session: DMDestination, signal: AbortSignal, active: () => boolean) => Promise<void>,
+    confirmation?: "read" | "retry" | "discard",
+  ) {
+    if (!helper) {
+      ctx.ui.notify("Set HEP_CHAT_HELPER to the output of `/absolute/path/to/hep chat device helper-path`, then restart omp.", "warning");
+      return;
+    }
+    await inLocalSession(ctx, async (session, signal, active) => {
+      const status = await runDMHelper(helper, ["chat", "--env", "qa", "device", "status", "--omp-session", session.owner, "--json"], signal);
       if (!active()) return;
       const seat = status.code === 0 ? chatSeat(status.value) : undefined;
       if (!seat) {
         ctx.ui.notify("No verified Chat device for this saved session. Return to the enrolled session or run /join-hep-chat.", "warning");
         return;
       }
-      await run({ owner, file, ...seat }, signal, active);
-    } catch {
-      if (active()) ctx.ui.notify("The local Chat command could not finish.", "warning");
-    } finally {
-      operation = undefined;
-    }
+      await run({ ...session, ...seat }, signal, active);
+    }, confirmation);
+  }
+
+  function forgetRetry(ctx: ExtensionCommandContext) {
+    pending = undefined;
+    ctx.ui.notify("Forgot the retry. A message Chat already received is not deleted.", "info");
   }
 
   function call(session: DMDestination, action: string, signal: AbortSignal, flags: string[], text?: string) {
@@ -227,14 +242,21 @@ export function registerChatDM(
         ctx.ui.notify("No unconfirmed send belongs to this session.", "info");
         return;
       }
+      if (discard && intent.file === ctx.sessionManager.getSessionFile()) {
+        // This forgets only local memory in the original session; it does
+        // not access Chat and must still work once the device is revoked.
+        await inLocalSession(ctx, session => {
+          if (intent.owner === session.owner && intent.file === session.file) forgetRetry(ctx);
+        }, "discard");
+        return;
+      }
       await inSession(ctx, async (session, signal, active) => {
         if (intent.id !== session.id || intent.workspace !== session.workspace) {
           ctx.ui.notify("The Chat device changed. This retry belongs to the original enrollment.", "warning");
           return;
         }
         if (discard) {
-          pending = undefined;
-          ctx.ui.notify("Forgot the retry. A message Chat already received is not deleted.", "info");
+          forgetRetry(ctx);
           return;
         }
         if (!sameDestination(intent, session)) {

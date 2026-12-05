@@ -190,7 +190,10 @@ fs.appendFileSync(trace, JSON.stringify({ args, body }) + "\\n");
 const reply = value => process.stdout.write(JSON.stringify(value) + "\\n");
 const message = { id: ${JSON.stringify(dmMessageID)}, created_at: ${JSON.stringify(timestamp)} };
 if (args.includes("status")) {
-  process.stdout.write(fs.readFileSync(${JSON.stringify(control)}, "utf8"));
+  const status = fs.readFileSync(${JSON.stringify(control)}, "utf8");
+  const value = JSON.parse(status);
+  if (Number.isInteger(value)) process.exitCode = value;
+  else process.stdout.write(status);
 } else if (args.includes("read")) {
   reply(args.includes("--cursor") ? { items: [] } : {
     items: [{ ...message, sender: "owner", body: ${JSON.stringify(ownerBody)} }], next_cursor: "cur+/?&or=2"
@@ -364,4 +367,32 @@ test("a relocated session can discard only after confirming the original active 
   f.ctx.ui.custom = async <T>() => "replacement draft" as T;
   await send("", f.ctx);
   assert.match(f.notices.at(-1)!, /DM sent/);
+});
+
+test("a failed device status blocks relocated discard but never traps the original session's retry", async t => {
+  for (const [failure, code] of [["unreachable", 1], ["revoked", 5]] as const) {
+    await t.test(failure, async t => {
+      const f = await dmFixture(t);
+      const send = f.commands.get("send-hep-chat")!;
+      const retry = f.commands.get("retry-hep-chat")!;
+      f.ctx.ui.custom = async <T>() => "draft with a lost receipt" as T;
+      await send("", f.ctx);
+      const originalFile = f.session.file;
+      f.session.file = `${originalFile}.relocated`;
+      f.ctx.ui.custom = async <T>() => true as T;
+      await writeFile(f.control, JSON.stringify(code));
+      await retry("discard", f.ctx);
+      assert.match(f.notices.at(-1)!, /No verified Chat device/);
+      const before = await f.calls();
+      assert.equal(before.at(-1)?.args[4], "status");
+      await send("", f.ctx);
+      assert.match(f.notices.at(-1)!, /needs a receipt/);
+      f.session.file = originalFile;
+      await retry("discard", f.ctx);
+      assert.match(f.notices.at(-1)!, /Forgot the retry/);
+      assert.deepEqual(await f.calls(), before);
+      await retry("", f.ctx);
+      assert.match(f.notices.at(-1)!, /No unconfirmed send/);
+    });
+  }
 });
