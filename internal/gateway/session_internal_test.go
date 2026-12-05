@@ -147,7 +147,10 @@ func TestMintCancelledRefreshesNothing(t *testing.T) {
 
 	dir := t.TempDir()
 	service := &Service{
-		HTTP: issuer.Client(), Now: time.Now, Store: credentials.New(mapRing{}, dir+"/credentials"), SessionDir: dir,
+		HTTP:         issuer.Client(),
+		Now:          time.Now,
+		SessionStore: credentials.New(mapRing{}, dir+"/credentials"),
+		SessionDir:   dir,
 	}
 	profile := Profile{Name: "qa", Issuer: issuer.URL}
 
@@ -183,7 +186,10 @@ func TestMintBoundToItsSignIn(t *testing.T) {
 
 	dir := t.TempDir()
 	service := &Service{
-		HTTP: issuer.Client(), Now: time.Now, Store: credentials.New(mapRing{}, dir+"/credentials"), SessionDir: dir,
+		HTTP:         issuer.Client(),
+		Now:          time.Now,
+		SessionStore: credentials.New(mapRing{}, dir+"/credentials"),
+		SessionDir:   dir,
 	}
 	profile := Profile{Name: "qa", Issuer: issuer.URL}
 
@@ -255,7 +261,10 @@ func TestPendingRevokeSkipsTheActiveSignIn(t *testing.T) {
 
 	dir := t.TempDir()
 	service := &Service{
-		HTTP: issuer.Client(), Now: time.Now, Store: credentials.New(mapRing{}, dir+"/credentials"), SessionDir: dir,
+		HTTP:         issuer.Client(),
+		Now:          time.Now,
+		SessionStore: credentials.New(mapRing{}, dir+"/credentials"),
+		SessionDir:   dir,
 	}
 	profile := Profile{Name: "qa", Issuer: issuer.URL}
 
@@ -350,8 +359,8 @@ func markedService(t *testing.T) (*Service, *watchRing, Profile) {
 	dir := t.TempDir()
 	service := &Service{Now: time.Now, SessionDir: dir}
 	ring := &watchRing{mapRing: mapRing{}, seen: map[string]bool{}}
-	ring.marked = service.keyringMarked
-	service.Store = credentials.New(ring, dir+"/credentials")
+	ring.marked = service.sessionCredentials().marked
+	service.SessionStore = credentials.New(ring, dir+"/credentials")
 
 	return service, ring, Profile{Name: "qa", Issuer: "https://issuer.example"}
 }
@@ -387,7 +396,7 @@ func TestUnsyncedMarkerIsNotTrusted(t *testing.T) {
 	}
 
 	// A later process finds the marker in place, still unsynced.
-	later := &Service{Now: time.Now, SessionDir: service.SessionDir, Store: service.Store}
+	later := &Service{Now: time.Now, SessionDir: service.SessionDir, SessionStore: service.SessionStore}
 	if _, err := later.saveSession(profile, session, false); err == nil {
 		t.Fatal("a later process trusted the unsynced marker")
 	}
@@ -433,7 +442,7 @@ func TestUnsyncedMarkerFallsBackToTheFile(t *testing.T) {
 	})
 
 	// A later process rotates the refresh token while the marker it finds cannot sync.
-	later := &Service{Now: time.Now, SessionDir: service.SessionDir, Store: service.Store}
+	later := &Service{Now: time.Now, SessionDir: service.SessionDir, SessionStore: service.SessionStore}
 	rotated := &Session{Version: sessionVersion, ID: "a", ClientID: HepClient, RefreshToken: "rt-2"}
 
 	location, err := later.saveSession(profile, rotated, true)
@@ -508,7 +517,7 @@ func TestKeychainMarkerStaysUntilAbsent(t *testing.T) {
 	}
 
 	for _, name := range []string{profile.SessionName(), profile.RevokeName()} {
-		if !service.keyringMarked(name) {
+		if !service.sessionCredentials().marked(name) {
 			t.Fatalf("the marker of %s, still in the keychain, went", name)
 		}
 	}
@@ -521,7 +530,7 @@ func TestKeychainMarkerStaysUntilAbsent(t *testing.T) {
 	}
 
 	for _, name := range []string{profile.SessionName(), profile.RevokeName()} {
-		if _, err := os.Lstat(service.keyringMarker(name)); err == nil {
+		if _, err := os.Lstat(service.sessionCredentials().marker(name)); err == nil {
 			t.Fatalf("the marker of %s stayed after the keychain confirmed it gone", name)
 		}
 	}

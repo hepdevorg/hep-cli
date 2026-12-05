@@ -51,14 +51,14 @@ func (p Profile) RevokeName() string { return p.SessionName() + "-revoke" }
 // in hep's private file (where they are saved again). A list the OS credential store may
 // hold but cannot read now is an error: writing one beside it would shadow it.
 func (s *Service) loadRevokes(profile Profile) (entries []pendingRevoke, inFile bool, _ error) {
-	body, location, err := s.Store.Load(profile.RevokeName())
+	body, location, err := s.SessionStore.Load(profile.RevokeName())
 	if errors.Is(err, credentials.ErrNotFound) {
 		return nil, false, nil
 	}
 
 	// No OS credential store, and hep never kept the list in one here (no marker).
-	if errors.Is(err, credentials.ErrUnavailable) && !s.Store.KeyringAvailable() &&
-		!s.keyringMarked(profile.RevokeName()) {
+	if errors.Is(err, credentials.ErrUnavailable) && !s.SessionStore.KeyringAvailable() &&
+		!s.sessionCredentials().marked(profile.RevokeName()) {
 		return nil, true, nil
 	}
 
@@ -93,7 +93,7 @@ func decodeRevokes(body []byte) []pendingRevoke {
 // (saveMarked, deleteMarked).
 func (s *Service) saveRevokes(profile Profile, entries []pendingRevoke, allowFile bool) error {
 	if len(entries) == 0 {
-		return s.deleteMarked(profile.RevokeName())
+		return s.deleteMarked(s.sessionCredentials(), profile.RevokeName())
 	}
 
 	body, err := sonic.ConfigStd.Marshal(revokeList{Version: revokeVersion, Entries: entries})
@@ -101,7 +101,7 @@ func (s *Service) saveRevokes(profile Profile, entries []pendingRevoke, allowFil
 		return err
 	}
 
-	_, err = s.saveMarked(profile.RevokeName(), body, allowFile)
+	_, err = s.saveMarked(s.sessionCredentials(), profile.RevokeName(), body, allowFile)
 
 	return err
 }
@@ -115,16 +115,20 @@ func (s *Service) saveRevokes(profile Profile, entries []pendingRevoke, allowFil
 // an earlier sync of it may have failed. A marker that cannot be made durable
 // leaves the private file, when file storage is allowed (a file-backed
 // sign-in always is), so a rotated refresh token is never lost.
-func (s *Service) saveMarked(name string, secret []byte, allowFile bool) (credentials.Location, error) {
+func (s *Service) saveMarked(c credentialScope, name string, secret []byte, allowFile bool) (
+	credentials.Location, error,
+) {
+	path := c.marker(name)
+
 	var err error
 
 	switch {
-	case keyringMarkerMayExist(s.keyringMarker(name)):
-		err = s.syncMarker(name)
-	case !s.Store.KeyringAvailable():
-		return s.Store.SaveFile(name, secret, allowFile)
+	case credentialPathMayExist(path):
+		err = s.syncMarker(path)
+	case !c.store.KeyringAvailable():
+		return c.store.SaveFile(name, secret, allowFile)
 	default:
-		err = s.markKeyring(name)
+		err = s.markKeyring(path)
 	}
 
 	if err != nil {
@@ -132,22 +136,22 @@ func (s *Service) saveMarked(name string, secret []byte, allowFile bool) (creden
 			return "", err
 		}
 
-		return s.Store.SaveFile(name, secret, allowFile)
+		return c.store.SaveFile(name, secret, allowFile)
 	}
 
-	return s.Store.Save(name, secret, allowFile)
+	return c.store.Save(name, secret, allowFile)
 }
 
 // deleteMarked deletes the secret name, and its marker once the OS credential
 // store answered that it holds no such secret.
-func (s *Service) deleteMarked(name string) error {
-	err := s.Store.Delete(name)
+func (s *Service) deleteMarked(c credentialScope, name string) error {
+	err := c.store.Delete(name)
 	if errors.Is(err, credentials.ErrNotFound) {
 		err = nil
 	}
 
-	if err == nil && s.Store.AbsentFromKeyring(name) {
-		err = s.unmarkKeyring(name)
+	if err == nil && c.store.AbsentFromKeyring(name) {
+		err = s.unmarkKeyring(c, name)
 	}
 
 	return err
@@ -215,35 +219,45 @@ func (s *Service) revokePending(
 	return errors.Join(errs...)
 }
 
-// keyringMarker is a non-secret file hep writes whenever it stores the secret name in the
-// OS credential store: then a credential store that does not answer may be locked, not
-// absent, and may hold that secret, which a file must not shadow.
-func (s *Service) keyringMarker(name string) string {
-	return filepath.Join(s.SessionDir, "credentials", name+".keyring")
+// credentialScope keeps a credential's keyring markers beside its private
+// files and under the same lock. Only sign-ins have legacy markers.
+type credentialScope struct {
+	store     credentials.Store
+	dir       string
+	legacyDir string
 }
 
-// legacyKeyringMarker is where older hep recorded a human sign-in's keyring
-// state. It still counts if this config root used it, but new writes always
-// record the marker at the shared location first.
-func (s *Service) legacyKeyringMarker(name string) string {
-	if s.Dir == "" || s.Dir == s.SessionDir {
+func (s *Service) keyCredentials() credentialScope {
+	return credentialScope{store: s.Store, dir: s.Dir}
+}
+
+func (s *Service) sessionCredentials() credentialScope {
+	return credentialScope{store: s.SessionStore, dir: s.SessionDir, legacyDir: s.Dir}
+}
+
+func (c credentialScope) marker(name string) string {
+	return filepath.Join(c.dir, "credentials", name+".keyring")
+}
+
+func (c credentialScope) legacyMarker(name string) string {
+	if c.legacyDir == "" || c.legacyDir == c.dir {
 		return ""
 	}
 
-	return filepath.Join(s.Dir, "credentials", name+".keyring")
+	return filepath.Join(c.legacyDir, "credentials", name+".keyring")
 }
 
 // markKeyring records, durably, that the secret name may be in the OS
 // credential store.
-func (s *Service) markKeyring(name string) error {
-	err := credentials.WritePrivateFile(s.keyringMarker(name), nil)
+func (s *Service) markKeyring(path string) error {
+	err := credentials.WritePrivateFile(path, nil)
 	if errors.Is(err, credentials.ErrNotDurable) {
 		// In place, but not yet durable: it does not count until synced.
-		return s.syncMarker(name)
+		return s.syncMarker(path)
 	}
 
 	if err == nil {
-		s.syncedMarkers().Store(name, struct{}{})
+		s.syncedMarkers().Store(path, struct{}{})
 	}
 
 	return err
@@ -251,17 +265,17 @@ func (s *Service) markKeyring(name string) error {
 
 // syncMarker makes the marker of name durable, once per process: a marker in
 // place is not trusted until its directory synced.
-func (s *Service) syncMarker(name string) error {
+func (s *Service) syncMarker(path string) error {
 	synced := s.syncedMarkers()
-	if _, ok := synced.Load(name); ok {
+	if _, ok := synced.Load(path); ok {
 		return nil
 	}
 
-	if err := credentials.SyncDir(filepath.Dir(s.keyringMarker(name))); err != nil {
+	if err := credentials.SyncDir(filepath.Dir(path)); err != nil {
 		return fmt.Errorf("make the OS credential store marker durable: %w", err)
 	}
 
-	synced.Store(name, struct{}{})
+	synced.Store(path, struct{}{})
 
 	return nil
 }
@@ -279,10 +293,11 @@ func (s *Service) syncedMarkers() *xsync.Map[string, struct{}] {
 
 // unmarkKeyring forgets the marker once the OS credential store answered that it holds no
 // secret name.
-func (s *Service) unmarkKeyring(name string) error {
-	s.syncedMarkers().Delete(name)
+func (s *Service) unmarkKeyring(c credentialScope, name string) error {
+	path := c.marker(name)
+	s.syncedMarkers().Delete(path)
 
-	for _, path := range [...]string{s.keyringMarker(name), s.legacyKeyringMarker(name)} {
+	for _, path := range [...]string{path, c.legacyMarker(name)} {
 		if path == "" {
 			continue
 		}
@@ -295,13 +310,13 @@ func (s *Service) unmarkKeyring(name string) error {
 	return nil
 }
 
-// keyringMarked reports whether the secret name may be in the OS credential store.
-func (s *Service) keyringMarked(name string) bool {
-	return s.SessionDir == "" || keyringMarkerMayExist(s.keyringMarker(name)) ||
-		keyringMarkerMayExist(s.legacyKeyringMarker(name))
+// marked reports whether the secret name may be in the OS credential store.
+func (c credentialScope) marked(name string) bool {
+	return c.dir == "" || credentialPathMayExist(c.marker(name)) ||
+		credentialPathMayExist(c.legacyMarker(name))
 }
 
-func keyringMarkerMayExist(path string) bool {
+func credentialPathMayExist(path string) bool {
 	if path == "" {
 		return false
 	}

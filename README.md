@@ -54,24 +54,20 @@ their own credentials.
 - A product the workspace did not grant (or turned off later) is answered `invalid_target` by
   the issuer; hep says it is not part of the sign-in and, once the product is turned on, to run
   `hep login` again. The other products keep working.
-- Every mint rotates the sign-in's one refresh token. hep takes `session-<env>.lock` (an OS
-  exclusive lock in `~/.config/hep/gateway`) around reading the stored sign-in, refreshing and
-  storing the successor, and reads the sign-in again after taking it, so two harnesses never
-  present the same refresh token; `hep login`'s swap and `hep logout` hold the same lock.
-- Signing in again replaces the earlier sign-in and revokes it at the issuer, so a re-sign-in
-  leaves no session behind. One the issuer does not confirm revoking is kept as
-  `session-<env>-revoke` (with its issuer, to which alone it goes, and its sign-in, never
-  revoked while still active), apart from the active sign-in, and revoked again at the next
-  token (within a 3-second budget), `hep login` or `hep logout`, which revokes the active
-  sign-in first. `hep login` refuses while the OS credential store cannot read the sign-in it
-  would replace, or that list; with `--allow-file-storage` it goes on only when hep never kept
-  them there (the non-secret markers `~/.config/hep/credentials/session-<env>.keyring` and
-  `session-<env>-revoke.keyring`, made durable before any keychain write, which goes to the
-  private file instead when the keychain did not answer first, and removed only once the
-  keychain answers that the secret is gone, are absent).
-- hep keeps the sign-in and cached access tokens in the OS credential store. Without an OS
-  credential store, pass `--allow-file-storage` to opt into a private file. Old product-specific
-  human sign-ins are not used; run `hep login` for the environment and workspace you want.
+- Token refresh, `hep login`, and `hep logout` share an exclusive lock for the OS account and
+  environment, even when `HOME` or `XDG_CONFIG_HOME` differs. This keeps two commands from
+  refreshing or replacing the same sign-in at once.
+- Signing in again revokes the previous sign-in at the issuer. If the issuer does not confirm
+  revocation, hep keeps that sign-in to retry on the next token refresh, login, or logout. Unlock
+  the OS credential store before replacing a sign-in or a revocation list it may still hold.
+- By default hep keeps the sign-in and its cached tokens in the OS credential store. If that
+  store is not available, `hep login --allow-file-storage` opts in to private mode-0600 files
+  shared by this OS account, regardless of the config directory.
+- **Upgrading from per-directory file storage:** Before switching versions, revoke sign-ins
+  from any other previously used config directories in Accounts. `hep login` and `hep logout`
+  retire older file-backed grants in the current config directory only; hep does not look in
+  other directories. Old product-specific sign-ins are not used; run `hep login` for the
+  environment and workspace you want.
 - The hepos account API refuses these tokens: key mode (`--auth key`) still needs a scoped
   workspace key (`hep_…`, [accounts ADR 0015](https://github.com/hepdevorg/accounts/blob/main/docs/adr/0015-scoped-workspace-api-keys.md))
   made in Accounts → Workspace → API keys (https://app.accounts.qa.hep.dev on QA). Give each

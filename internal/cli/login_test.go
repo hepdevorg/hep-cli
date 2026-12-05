@@ -281,7 +281,7 @@ func TestMintSerializedByTheSessionLock(t *testing.T) {
 			f.issuer.reused.Load(), f.issuer.ended.Load())
 	}
 
-	if !strings.Contains(f.read(".config/hep/credentials/session-qa.secret"), f.issuer.refreshToken()) {
+	if !strings.Contains(f.read(".hep-session/credentials/session-qa.secret"), f.issuer.refreshToken()) {
 		t.Fatal("the rotated refresh token was not stored")
 	}
 }
@@ -303,9 +303,9 @@ func TestLoginNeedsStorageFirst(t *testing.T) {
 
 	f.login("--allow-file-storage")
 
-	stored := ".config/hep/credentials/session-qa.secret"
+	stored := ".hep-session/credentials/session-qa.secret"
 
-	for _, rel := range []string{stored, ".config/hep/credentials/session-qa-gateway.secret"} {
+	for _, rel := range []string{stored, ".hep-session/credentials/session-qa-gateway.secret"} {
 		info, err := os.Stat(f.path(rel))
 		if err != nil || info.Mode().Perm() != 0o600 {
 			t.Fatalf("%s is not a private file: %v", rel, err)

@@ -27,7 +27,7 @@ func (s *Service) JoinChatDevice(
 ) (string, error) {
 	profile = profile.ForChatDevice()
 
-	if !s.Store.KeyringAvailable() {
+	if !s.SessionStore.KeyringAvailable() {
 		return "", exit.New(exit.Blocked, "unlock the OS credential store before joining a Chat device")
 	}
 

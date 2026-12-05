@@ -103,7 +103,7 @@ func (s *Service) SaveKey(name string, key []byte, allowFile bool) (credentials.
 	}
 	defer unlock()
 
-	return s.saveMarked(name, key, allowFile)
+	return s.saveMarked(s.keyCredentials(), name, key, allowFile)
 }
 
 // LoadKey reads the product key stored under name. found is false only when
@@ -117,7 +117,7 @@ func (s *Service) LoadKey(name string) (key []byte, found bool, err error) {
 	case err == nil:
 		return key, true, nil
 	case errors.Is(err, credentials.ErrNotFound),
-		errors.Is(err, credentials.ErrUnavailable) && !s.keyringMarked(name):
+		errors.Is(err, credentials.ErrUnavailable) && !s.keyCredentials().marked(name):
 		return nil, false, nil
 	default:
 		return nil, false, err
@@ -138,11 +138,11 @@ func (s *Service) DeleteKey(name string) (deleted bool, err error) {
 		return false, err
 	}
 
-	if !deleted && !s.keyringMarked(name) {
+	if !deleted && !s.keyCredentials().marked(name) {
 		return false, nil
 	}
 
-	return deleted, s.deleteMarked(name)
+	return deleted, s.deleteMarked(s.keyCredentials(), name)
 }
 
 // lockKey serializes, across hep processes, the saves and deletes of the key

@@ -145,7 +145,11 @@ func first(values ...string) string {
 
 // LoadSession reads hep's sign-in for profile; nil when there is none.
 func (s *Service) LoadSession(profile Profile) (*Session, credentials.Location, error) {
-	body, location, err := s.Store.Load(profile.SessionName())
+	if s.SessionDir == "" {
+		return nil, "", errSessionStateDir
+	}
+
+	body, location, err := s.SessionStore.Load(profile.SessionName())
 	if errors.Is(err, credentials.ErrNotFound) {
 		return nil, "", nil
 	}
@@ -154,16 +158,9 @@ func (s *Service) LoadSession(profile Profile) (*Session, credentials.Location, 
 		return nil, "", err
 	}
 
-	var session Session
-	if err = sonic.Unmarshal(body, &session); err != nil || session.RefreshToken == "" || session.ID == "" ||
-		session.Version != sessionVersion {
-		return nil, "", exit.New(exit.Auth, "the stored "+profile.signInName()+" sign-in is unreadable; run `"+
-			profile.loginCommand()+"`")
-	}
-
-	if session.ClientID != profile.deviceClient() {
-		return nil, "", exit.New(exit.Auth, "the stored "+profile.signInName()+
-			" sign-in has the wrong client; run `"+profile.loginCommand()+"`")
+	session, err := profile.decodeSession(body)
+	if err != nil {
+		return nil, "", err
 	}
 
 	if profile.chatDevice && (location != credentials.InKeyring || session.ChatDevice == nil) {
@@ -173,7 +170,23 @@ func (s *Service) LoadSession(profile Profile) (*Session, credentials.Location, 
 		)
 	}
 
-	return &session, location, nil
+	return session, location, nil
+}
+
+func (p Profile) decodeSession(body []byte) (*Session, error) {
+	var session Session
+	if err := sonic.Unmarshal(body, &session); err != nil || session.RefreshToken == "" || session.ID == "" ||
+		session.Version != sessionVersion {
+		return nil, exit.New(exit.Auth, "the stored "+p.signInName()+" sign-in is unreadable; run `"+
+			p.loginCommand()+"`")
+	}
+
+	if session.ClientID != p.deviceClient() {
+		return nil, exit.New(exit.Auth, "the stored "+p.signInName()+
+			" sign-in has the wrong client; run `"+p.loginCommand()+"`")
+	}
+
+	return &session, nil
 }
 
 // saveSession stores session, with its keychain marker (saveMarked) saying a
@@ -184,7 +197,7 @@ func (s *Service) saveSession(profile Profile, session *Session, allowFile bool)
 		return "", err
 	}
 
-	return s.saveMarked(profile.SessionName(), body, allowFile)
+	return s.saveMarked(s.sessionCredentials(), profile.SessionName(), body, allowFile)
 }
 
 // cachedToken is session's cached access token for audience when it stays
@@ -212,7 +225,7 @@ func (a Audience) tokenFresh(token *AccessToken, now time.Time) bool {
 // storedToken is session's cached access token for audience, whatever its
 // lifetime; nil when there is none of session's or it cannot be read.
 func (s *Service) storedToken(profile Profile, session *Session, audience Audience) *AccessToken {
-	body, location, err := s.Store.Load(profile.TokenName(audience))
+	body, location, err := s.SessionStore.Load(profile.TokenName(audience))
 	if err != nil || profile.chatDevice && location != credentials.InKeyring {
 		return nil
 	}
@@ -259,7 +272,7 @@ func (s *Service) Cached(profile Profile, id, signIn string) (*Minted, error) {
 func (s *Service) cacheToken(profile Profile, audience Audience, token *AccessToken, allowFile bool) {
 	body, err := sonic.ConfigStd.Marshal(token)
 	if err == nil {
-		_, err = s.Store.Save(profile.TokenName(audience), body, allowFile)
+		_, err = s.SessionStore.Save(profile.TokenName(audience), body, allowFile)
 	}
 
 	if err != nil && s.Warn != nil {
@@ -275,7 +288,7 @@ func (s *Service) forgetTokens(profile Profile, keep string) {
 	for _, audience := range profile.sessionAudiences() {
 		if audience.ID != keep {
 			//nolint:errcheck,gosec // Best effort: a leftover token is bound to an ended sign-in.
-			s.Store.Delete(profile.TokenName(audience))
+			s.SessionStore.Delete(profile.TokenName(audience))
 		}
 	}
 }
@@ -314,8 +327,12 @@ func (s *Service) SignIn(
 
 	// Refuse before the person approves anything that could not be stored,
 	// or that would replace a sign-in hep cannot read to sign it out.
-	if !allowFile && !s.Store.KeyringAvailable() {
+	if !allowFile && !s.SessionStore.KeyringAvailable() {
 		return nil, credentials.ErrNoSecureStorage
+	}
+
+	if err := s.retireLegacyBeforeSignIn(ctx, profile); err != nil {
+		return nil, err
 	}
 
 	// A replaced sign-in may need to join the list of pending revocations,
@@ -454,8 +471,8 @@ func (s *Service) previousSignIn(profile Profile, allowFile bool) (*Session, err
 		return previous, nil
 	case exit.CodeOf(err) == exit.Auth && !profile.chatDevice:
 		return nil, nil
-	case allowFile && errors.Is(err, credentials.ErrUnavailable) && !s.Store.KeyringAvailable() &&
-		!s.keyringMarked(profile.SessionName()):
+	case allowFile && errors.Is(err, credentials.ErrUnavailable) && !s.SessionStore.KeyringAvailable() &&
+		!s.sessionCredentials().marked(profile.SessionName()):
 		return nil, nil
 	}
 
@@ -481,6 +498,10 @@ func (s *Service) keep(
 		return nil, err
 	}
 	defer unlock()
+
+	if _, err = s.retireLegacySession(ctx, profile); err != nil {
+		return nil, err
+	}
 
 	previous, err := s.previousSignIn(profile, allowFile)
 	if err != nil {
@@ -631,7 +652,7 @@ func (s *Service) usableSession(profile Profile, audience Audience, signIn strin
 	session, location, err := s.LoadSession(profile)
 
 	switch {
-	case errors.Is(err, credentials.ErrUnavailable) && !s.keyringMarked(profile.SessionName()):
+	case errors.Is(err, credentials.ErrUnavailable) && !s.sessionCredentials().marked(profile.SessionName()):
 		return nil, "", errNotSignedIn(profile, audience)
 	case err != nil:
 		return nil, "", err
@@ -740,7 +761,7 @@ func (s *Service) refreshOnce(
 // sign-ins still to revoke stay. Once the OS credential store confirmed it
 // holds no sign-in, its marker goes.
 func (s *Service) deleteSignIn(profile Profile) error {
-	err := s.deleteMarked(profile.SessionName())
+	err := s.deleteMarked(s.sessionCredentials(), profile.SessionName())
 	s.forgetTokens(profile, "")
 
 	return err
@@ -758,14 +779,22 @@ func (s *Service) SignOut(ctx context.Context, profile Profile) (signedIn bool, 
 	}
 	defer unlock()
 
-	return s.signOutLocked(ctx, profile, nil)
+	signedIn, err = s.signOutLocked(ctx, profile, nil)
+	if err != nil {
+		return signedIn, err
+	}
+
+	retired, err := s.retireLegacySession(ctx, profile)
+
+	return signedIn || retired, err
 }
 
 func (s *Service) signOutLocked(
 	ctx context.Context, profile Profile, beforeRevoke func(*Session) error,
 ) (bool, error) {
 	session, location, err := s.LoadSession(profile)
-	if profile.chatDevice && errors.Is(err, credentials.ErrUnavailable) && !s.keyringMarked(profile.SessionName()) {
+	if errors.Is(err, credentials.ErrUnavailable) && !s.sessionCredentials().marked(profile.SessionName()) &&
+		(profile.chatDevice || !s.SessionStore.KeyringAvailable()) {
 		// No file and no record of storing a keyring sign-in.
 		if err = s.revokePending(ctx, profile, "", tokenTimeout, false); err != nil {
 			return false, pendingRevokeError(profile, err)

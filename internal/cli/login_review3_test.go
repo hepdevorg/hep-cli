@@ -13,6 +13,129 @@ import (
 	"github.com/hepdevorg/hep-cli/internal/exit"
 )
 
+func TestFileSignInAndPendingRevokesAreSharedAcrossConfigHomes(t *testing.T) {
+	t.Parallel()
+
+	f := newFixture(t)
+	f.keyringDown = true
+	f.login("--allow-file-storage")
+
+	first := f.issuer.refreshToken()
+	f.issuer.revokeStatus.Store(503)
+	f.env = config.Source{"XDG_CONFIG_HOME": f.path("other-config"), "HOME": f.path("other-home")}
+	f.login("--allow-file-storage")
+
+	second := f.issuer.refreshToken()
+	f.issuer.revokeStatus.Store(0)
+	f.env = config.Source{"XDG_CONFIG_HOME": f.path("third-config")}
+	before := len(listOf(&f.issuer.revoked))
+	f.mustRun("", "logout")
+
+	if got := listOf(&f.issuer.revoked)[before:]; !slices.Equal(got, []string{second, first}) {
+		t.Fatalf("logout in a third config root did not revoke both file-backed grants: %d revocations", len(got))
+	}
+
+	if f.exists(".hep-session/credentials/session-qa.secret") ||
+		f.exists(".hep-session/credentials/session-qa-revoke.secret") {
+		t.Fatal("logout left file-backed credentials behind")
+	}
+}
+
+func TestRetireOnlyLegacyFilesInCurrentConfig(t *testing.T) {
+	t.Parallel()
+
+	f := newFixture(t)
+	f.keyringDown = true
+	f.login("--allow-file-storage")
+
+	previous := f.issuer.refreshToken()
+	f.issuer.revokeStatus.Store(503)
+	f.login("--allow-file-storage")
+
+	current := f.issuer.refreshToken()
+
+	const (
+		shared = ".hep-session/credentials/"
+		legacy = ".config/hep/credentials/"
+		other  = "other-config/hep/credentials/"
+	)
+
+	files := []string{"session-qa.secret", "session-qa-revoke.secret"}
+	for _, name := range files {
+		body := f.read(shared + name)
+		f.write(legacy+name, body)
+		f.write(other+name, body)
+
+		if err := os.Remove(f.path(shared + name)); err != nil {
+			t.Fatal(err)
+		}
+	}
+
+	devices := f.issuer.deviceForm.Load()
+	if _, _, code := f.run("", "login", "--allow-file-storage"); code == 0 || f.issuer.deviceForm.Load() != devices {
+		t.Fatal("login started a new approval while legacy revocation was unavailable")
+	}
+
+	for _, name := range files {
+		if !f.exists(legacy + name) {
+			t.Fatal("unconfirmed revocation lost an old credential")
+		}
+	}
+
+	f.issuer.revokeStatus.Store(0)
+	before := len(listOf(&f.issuer.revoked))
+	f.mustRun("", "logout")
+
+	if got := listOf(&f.issuer.revoked)[before:]; !slices.Equal(got, []string{current, previous}) {
+		t.Fatalf("logout did not revoke both old grants: %d attempts", len(got))
+	}
+
+	for _, name := range files {
+		if f.exists(legacy+name) || !f.exists(other+name) {
+			t.Fatal("logout did not retire only the current config root's legacy files")
+		}
+	}
+}
+
+func TestFileSignInThroughAliasOfSharedStore(t *testing.T) {
+	t.Parallel()
+
+	f := newFixture(t)
+	f.keyringDown = true
+	f.login("--allow-file-storage")
+
+	alias := t.TempDir()
+	if err := os.Symlink(f.path(".hep-session"), alias+"/hep"); err != nil {
+		t.Fatal(err)
+	}
+
+	previous := f.issuer.refreshToken()
+	f.env = config.Source{"XDG_CONFIG_HOME": alias}
+	f.login("--allow-file-storage")
+
+	if got := listOf(&f.issuer.revoked); !slices.Equal(got, []string{previous}) {
+		t.Fatalf("login through the alias did not replace the shared sign-in exactly once: %d attempts", len(got))
+	}
+}
+
+func TestScopedKeyMarkerStaysWithItsConfigRoot(t *testing.T) {
+	t.Parallel()
+
+	f := newFixture(t)
+	f.mustRun(scopedKey("k"), "key", "store", "todo", "--key-stdin")
+	f.keyringDown = true
+
+	if _, _, code := f.run("", "key", "remove", "todo"); code != int(exit.Blocked) {
+		t.Fatalf("the keyring marker did not protect the key in its config root: exit %d", code)
+	}
+
+	f.env = config.Source{"XDG_CONFIG_HOME": f.path("other-config")}
+
+	if out := f.mustRun("", "key", "remove", "todo"); !strings.Contains(out, "No stored") {
+		t.Fatal("another config root treated the original keyring marker as its own")
+	}
+}
+
 func TestLoginAcrossConfigHomesKeepsLockedKeyringSession(t *testing.T) {
 	t.Parallel()
 
@@ -27,7 +150,7 @@ func TestLoginAcrossConfigHomesKeepsLockedKeyringSession(t *testing.T) {
 	_, stderr, code := f.run("", "login", "--allow-file-storage")
 	if code != int(exit.Blocked) || !strings.Contains(stderr, "unlock the OS credential store") ||
 		f.issuer.deviceForm.Load() != devices || f.session() != previous ||
-		f.exists("other-config/hep/credentials/session-qa.secret") {
+		f.exists(".hep-session/credentials/session-qa.secret") {
 		t.Fatalf("login over a locked keyring sign-in in another config root = %d, %q", code, stderr)
 	}
 }
@@ -85,9 +208,9 @@ func TestRevokeListOutlivesTheSessionMarker(t *testing.T) {
 	f.issuer.revokeStatus.Store(0)
 	f.login("--allow-file-storage")
 
-	if !f.exists("other-config/hep/credentials/session-qa.secret") ||
-		f.exists(".config/hep/credentials/session-qa.secret") {
-		t.Fatal("the opted-in file did not stay in the chosen config root")
+	if !f.exists(".hep-session/credentials/session-qa.secret") ||
+		f.exists("other-config/hep/credentials/session-qa.secret") {
+		t.Fatal("the opted-in file did not stay in the account's shared store")
 	}
 
 	devices := f.issuer.deviceForm.Load()
