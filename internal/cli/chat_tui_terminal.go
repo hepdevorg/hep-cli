@@ -6,6 +6,7 @@ import (
 	"io"
 	"math"
 	"os"
+	"syscall"
 	"time"
 	"unicode"
 	"unicode/utf8"
@@ -17,11 +18,12 @@ import (
 )
 
 const (
-	chatTerminalEnter = "\x1b[?1049h\x1b[?25l\x1b[?7l\x1b[?2004h"
-	chatTerminalLeave = "\x1b[0m\x1b[?2004l\x1b[?7h\x1b[?25h\x1b[?1049l"
-	chatTerminalMinW  = 48
-	chatTerminalMinH  = 12
-	chatEscapeWait    = 80 * time.Millisecond
+	chatTerminalEnter       = "\x1b[?1049h\x1b[?25l\x1b[?7l\x1b[?2004h"
+	chatTerminalLeave       = "\x1b[0m\x1b[?2004l\x1b[?7h\x1b[?25h\x1b[?1049l"
+	chatTerminalMinW        = 48
+	chatTerminalMinH        = 12
+	chatEscapeWait          = 80 * time.Millisecond
+	chatTerminalControlWait = 250 * time.Millisecond
 )
 
 type chatTerminal struct {
@@ -105,10 +107,24 @@ func (t *chatTerminal) restoreFlags() error {
 }
 
 func (t *chatTerminal) writeControl(seq string) error {
+	deadline := time.Now().Add(chatTerminalControlWait)
+
 	data := []byte(seq)
 	for len(data) > 0 {
 		n, err := unix.Write(int(t.outFD), data)
+		if errors.Is(err, unix.EAGAIN) {
+			if err = t.waitWritable(deadline); err != nil {
+				return err
+			}
+
+			continue
+		}
+
 		if errors.Is(err, unix.EINTR) {
+			if !time.Now().Before(deadline) {
+				return err
+			}
+
 			continue
 		}
 
@@ -124,6 +140,98 @@ func (t *chatTerminal) writeControl(seq string) error {
 	}
 
 	return nil
+}
+
+func (t *chatTerminal) waitWritable(deadline time.Time) error {
+	poll := []unix.PollFd{{Fd: t.outFD, Events: unix.POLLOUT}}
+
+	for {
+		remaining := time.Until(deadline)
+		if remaining <= 0 {
+			return unix.EAGAIN
+		}
+
+		n, err := unix.Poll(poll, int((remaining+time.Millisecond-1)/time.Millisecond))
+		switch {
+		case errors.Is(err, unix.EINTR):
+			continue
+		case err != nil:
+			return err
+		case n == 0:
+			return unix.EAGAIN
+		case poll[0].Revents&unix.POLLOUT == 0:
+			return io.ErrClosedPipe
+		default:
+			return nil
+		}
+	}
+}
+
+// Terminal diagnostics are best-effort. A terminal that cannot accept an
+// exit sequence must not hold the process here while it reports that error.
+// Redirected stderr keeps its usual behavior.
+func chatTUIDiagnosticWriter(w io.Writer) io.Writer {
+	file, ok := w.(*os.File)
+	if !ok {
+		return w
+	}
+
+	conn, err := file.SyscallConn()
+	if err != nil {
+		return w
+	}
+
+	isTTY := false
+	if conn.Control(func(fd uintptr) { isTTY = term.IsTerminal(int(fd)) }) == nil && isTTY {
+		return chatTUITerminalDiagnostic{conn}
+	}
+
+	return w
+}
+
+type chatTUITerminalDiagnostic struct{ conn syscall.RawConn }
+
+func (d chatTUITerminalDiagnostic) Write(data []byte) (int, error) {
+	var (
+		n   int
+		err error
+	)
+
+	controlErr := d.conn.Control(func(fd uintptr) {
+		n, err = writeChatTUITerminalDiagnostic(fd, data)
+	})
+	if controlErr != nil {
+		return 0, controlErr
+	}
+
+	return n, err
+}
+
+func writeChatTUITerminalDiagnostic(fd uintptr, data []byte) (int, error) {
+	flags, err := unix.FcntlInt(fd, unix.F_GETFL, 0)
+	if err != nil {
+		return 0, err
+	}
+
+	blocking := flags&unix.O_NONBLOCK == 0
+	if blocking {
+		if err = unix.SetNonblock(int(fd), true); err != nil {
+			return 0, err
+		}
+	}
+
+	n, err := unix.Write(int(fd), data)
+	if blocking {
+		if restoreErr := unix.SetNonblock(int(fd), false); restoreErr != nil {
+			err = errors.Join(err, restoreErr)
+		}
+	}
+
+	if err == nil && n < len(data) {
+		err = io.ErrShortWrite
+	}
+
+	return max(0, n), err
 }
 
 func (t *chatTerminal) interact(ctx context.Context, app *chatTUI) error {

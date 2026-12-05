@@ -178,6 +178,8 @@ func Execute(ctx context.Context, env *Env, args []string) int {
 	root := New(env) //nolint:contextcheck // commands take ctx from ExecuteContext below, via cmd.Context().
 	root.SetArgs(args)
 
+	stderr := env.Stderr
+
 	var err error
 
 	if refusesCompletion(args) {
@@ -185,7 +187,10 @@ func Execute(ctx context.Context, env *Env, args []string) int {
 		// hep's redaction; never dispatch to them.
 		err = exit.New(exit.Usage, "shell completion is not supported")
 	} else if err = ctx.Err(); err == nil {
-		err = root.ExecuteContext(ctx)
+		var cmd *cobra.Command
+
+		cmd, err = root.ExecuteContextC(ctx)
+		stderr = cmd.ErrOrStderr()
 	}
 
 	if ctx.Err() != nil {
@@ -219,13 +224,13 @@ func Execute(ctx context.Context, env *Env, args []string) int {
 			Error jsonError `json:"error"`
 		}{fields})
 		if marshalErr == nil {
-			fmt.Fprintln(env.Stderr, string(body))
+			fmt.Fprintln(stderr, string(body))
 
 			return int(code)
 		}
 	}
 
-	fmt.Fprintln(env.Stderr, "hep:", err)
+	fmt.Fprintln(stderr, "hep:", err)
 
 	return int(code)
 }

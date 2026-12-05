@@ -394,11 +394,141 @@ func lastChatPTYFrame(output string) string {
 	return output
 }
 
+func TestChatTUIExitRestoresScreenAfterOutputResumes(t *testing.T) {
+	f := newChatShutdownFixture(t)
+	pty := openChatPTY(t)
+	before := pty.termState()
+	done := pty.start(f)
+	pty.expect("No readable repository channels")
+	resume := pty.pauseOutput()
+	pty.send("\x03")
+
+	// Observe cooked mode while writes are still stopped. A short drain
+	// grace gives the already-restored terminal time to resume output.
+	pty.waitForTermState(before)
+
+	select {
+	case code := <-done:
+		t.Fatalf("TUI exited before stalled output could resume: exit %d", code)
+	case <-time.After(25 * time.Millisecond):
+	}
+
+	resume()
+	pty.waitForQuit(done)
+	pty.expect("\x1b[?1049l")
+}
+
+func TestChatTUIExitIsBoundedWhileOutputStaysStopped(t *testing.T) {
+	for _, name := range []string{"shared stderr", "redirected stderr"} {
+		t.Run(name, func(t *testing.T) {
+			f := newChatShutdownFixture(t)
+			pty := openChatPTY(t)
+			before := pty.termState()
+
+			var redirected bytes.Buffer
+
+			var stderr io.Writer = pty.slave
+			if name == "redirected stderr" {
+				stderr = &redirected
+			}
+
+			done := pty.startWithStderr(f, stderr)
+			pty.expect("No readable repository channels")
+			pty.pauseOutput()
+			pty.send("\x03")
+
+			select {
+			case code := <-done:
+				if code != int(exit.Failure) {
+					t.Errorf("stalled screen teardown returned exit %d, want failure", code)
+				}
+			case <-time.After(3 * time.Second):
+				t.Fatal("Ctrl-C blocked writing to a stalled terminal")
+			}
+
+			if !reflect.DeepEqual(pty.termState(), before) {
+				t.Error("stalled screen teardown did not restore cooked mode")
+			}
+
+			if stderr == &redirected && !strings.Contains(redirected.String(), "hep: could not close the Chat screen") {
+				t.Errorf("missing redirected teardown diagnostic: %q", redirected.String())
+			}
+		})
+	}
+}
+
+func newChatShutdownFixture(t *testing.T) *chatFixture {
+	t.Helper()
+	f := newChatFixture(t)
+	f.selected(exit.OK, "", "login", "--env", "qa")
+
+	f.api = func(r *http.Request) *http.Response {
+		if r.Method != http.MethodGet || r.URL.Path != "/v1/channels" {
+			t.Errorf("unexpected Chat request: %s %s", r.Method, r.URL.Path)
+		}
+
+		return approvalsAuthReply(http.StatusOK, `{"items":[]}`)
+	}
+
+	return f
+}
+
+func (p *chatPTY) termState() *term.State {
+	p.t.Helper()
+
+	state, err := term.GetState(p.slaveFD)
+	if err != nil {
+		p.t.Fatal(err)
+	}
+
+	return state
+}
+
+func (p *chatPTY) waitForTermState(want *term.State) {
+	p.t.Helper()
+
+	poll := time.NewTicker(time.Millisecond)
+	defer poll.Stop()
+
+	deadline := time.After(500 * time.Millisecond)
+
+	for !reflect.DeepEqual(p.termState(), want) {
+		select {
+		case <-poll.C:
+		case <-deadline:
+			p.t.Fatal("TUI did not restore cooked mode before resuming output")
+		}
+	}
+}
+
+func (p *chatPTY) pauseOutput() func() {
+	p.t.Helper()
+
+	if err := unix.IoctlSetInt(p.slaveFD, unix.TCXONC, unix.TCOOFF); err != nil {
+		p.t.Fatal(err)
+	}
+
+	resume := func() {
+		if err := unix.IoctlSetInt(p.slaveFD, unix.TCXONC, unix.TCOON); err != nil {
+			p.t.Error(err)
+		}
+	}
+	p.t.Cleanup(resume)
+
+	return resume
+}
+
 func (p *chatPTY) start(f *chatFixture) <-chan int {
 	p.t.Helper()
 
+	return p.startWithStderr(f, p.slave)
+}
+
+func (p *chatPTY) startWithStderr(f *chatFixture, stderr io.Writer) <-chan int {
+	p.t.Helper()
+
 	f.env.Source["TERM"] = "xterm-256color"
-	f.env.Stdin, f.env.Stdout, f.env.Stderr = p.slave, p.slave, p.slave
+	f.env.Stdin, f.env.Stdout, f.env.Stderr = p.slave, p.slave, stderr
 	done := make(chan int, 1)
 
 	go func() {
@@ -422,10 +552,11 @@ func (p *chatPTY) waitForQuit(done <-chan int) {
 }
 
 type chatPTY struct {
-	t      *testing.T
-	master *os.File
-	slave  *os.File
-	buffer []byte
+	t       *testing.T
+	master  *os.File
+	slave   *os.File
+	slaveFD int // Calling File.Fd during a run can reset its nonblocking flag.
+	buffer  []byte
 }
 
 func openChatPTY(t *testing.T) *chatPTY {
@@ -454,11 +585,12 @@ func openChatPTY(t *testing.T) *chatPTY {
 
 	t.Cleanup(func() { closeChatPTY(t, slave) })
 
-	if err = unix.IoctlSetWinsize(int(slave.Fd()), unix.TIOCSWINSZ, &unix.Winsize{Row: 30, Col: 100}); err != nil {
+	slaveFD := int(slave.Fd())
+	if err = unix.IoctlSetWinsize(slaveFD, unix.TIOCSWINSZ, &unix.Winsize{Row: 30, Col: 100}); err != nil {
 		t.Fatal(err)
 	}
 
-	return &chatPTY{t: t, master: master, slave: slave}
+	return &chatPTY{t: t, master: master, slave: slave, slaveFD: slaveFD}
 }
 
 func closeChatPTY(t *testing.T, file *os.File) {

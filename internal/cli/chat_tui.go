@@ -23,6 +23,9 @@ func (c *chatCommands) tui() *cobra.Command {
 				return exit.New(exit.Usage, "hep chat tui does not support --json")
 			}
 
+			stderr := chatTUIDiagnosticWriter(cmd.ErrOrStderr())
+			cmd.SetErr(stderr)
+
 			run, err := c.newRun(cmd, true)
 			if err != nil {
 				return err
@@ -33,10 +36,21 @@ func (c *chatCommands) tui() *cobra.Command {
 				return err
 			}
 
+			// The request worker may warn while the terminal is restoring its
+			// flags. Output only from the terminal owner, after the worker ends.
+			var warnings strings.Builder
+
+			run.service.Warn = c.env.warnOnce(&warnings)
+
 			run.pinnedSignIn = new(string)
 			app := &chatTUI{run: run, done: make(chan func(), 1), drafts: make(map[chatTUIDestination]*chatTUIDraft)}
 
-			return app.interact(cmd.Context(), terminal, cmd.ErrOrStderr())
+			err = app.interact(cmd.Context(), terminal, stderr)
+			if warnings.Len() != 0 {
+				fmt.Fprint(stderr, warnings.String())
+			}
+
+			return err
 		},
 	}
 }
