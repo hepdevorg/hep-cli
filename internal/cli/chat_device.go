@@ -76,6 +76,9 @@ func (c *chatCommands) device() *cobra.Command {
 		c.deviceAttachment(true),
 		c.deviceAttachment(false),
 		c.deviceProgress(),
+		c.deviceTask("claim"),
+		c.deviceTask("confirm"),
+		c.deviceTask("complete"),
 		&cobra.Command{
 			Use: "helper-path", Short: "Print the validated absolute hep executable path for local Chat extensions",
 			Args: noArgs, RunE: c.deviceHelperPath,
@@ -309,6 +312,7 @@ func (c *chatCommands) deviceChannels() *cobra.Command {
 
 func (c *chatCommands) deviceAttachment(attach bool) *cobra.Command {
 	var attachment, parent, device string
+	var acceptTasks bool
 
 	method, verb, relation := http.MethodDelete, "Detached", "from"
 	cmd := &cobra.Command{
@@ -325,10 +329,11 @@ func (c *chatCommands) deviceAttachment(attach bool) *cobra.Command {
 
 	if attach {
 		method, verb, relation = http.MethodPut, "Attached", "to"
-		cmd.Use = "attach CHANNEL THREAD --attachment UUID --device-id UUID [--parent UUID]"
+		cmd.Use = "attach CHANNEL THREAD --attachment UUID --device-id UUID [--parent UUID] [--accept-tasks]"
 		cmd.Short = "Attach an explicit session reference to an existing Chat thread"
 		cmd.Flags().StringVar(&parent, "parent", "", "Parent attachment UUID (optional)")
 		cmd.Flags().StringVar(&device, "device-id", "", "Confirmed device ID from device status (required)")
+		cmd.Flags().BoolVar(&acceptTasks, "accept-tasks", false, "Opt in to approved tasks for this attachment")
 	}
 
 	cmd.Flags().StringVar(&attachment, "attachment", "", "Session attachment UUID (required)")
@@ -338,10 +343,12 @@ func (c *chatCommands) deviceAttachment(attach bool) *cobra.Command {
 			ChannelID    string `json:"channel_id"`
 			ThreadID     string `json:"thread_id"`
 			AttachmentID string `json:"attachment_id"`
+			AcceptTasks  bool   `json:"accept_tasks,omitempty"`
 		}{
 			ChannelID:    strings.ToLower(args[0]),
 			ThreadID:     strings.ToLower(args[1]),
 			AttachmentID: strings.ToLower(attachment),
+			AcceptTasks:  acceptTasks,
 		}
 		if !chatDeviceUUID(receipt.ChannelID) || !chatDeviceUUID(receipt.ThreadID) {
 			return exit.New(exit.Usage, "provide the channel and thread root UUIDs")
@@ -368,8 +375,9 @@ func (c *chatCommands) deviceAttachment(attach bool) *cobra.Command {
 			var err error
 
 			body, err = sonic.ConfigStd.Marshal(struct {
-				ParentID string `json:"parent_attachment_id,omitempty"`
-			}{parentID})
+				ParentID    string `json:"parent_attachment_id,omitempty"`
+				AcceptTasks bool   `json:"accept_tasks,omitempty"`
+			}{parentID, acceptTasks})
 			if err != nil {
 				return err
 			}
@@ -611,6 +619,10 @@ func chatDeviceHTTPError(method, path string, status int) error {
 			return exit.New(exit.Usage, "Chat rejected the progress note request")
 		}
 
+		if strings.Contains(path, "/tasks/") {
+			return exit.New(exit.Usage, "Chat rejected the task request")
+		}
+
 		if strings.HasPrefix(path, chatDeviceChannelsPath+"/") {
 			return exit.New(exit.Usage, "Chat rejected the thread attachment request")
 		}
@@ -619,6 +631,10 @@ func chatDeviceHTTPError(method, path string, status int) error {
 	case http.StatusConflict:
 		if strings.HasSuffix(path, "/progress") {
 			return exit.New(exit.Conflict, "Chat could not share progress in the requested scope with this request ID")
+		}
+
+		if strings.Contains(path, "/tasks/") {
+			return exit.New(exit.Conflict, "Chat could not apply this task request in the requested scope")
 		}
 
 		if strings.HasPrefix(path, chatDeviceChannelsPath+"/") {
