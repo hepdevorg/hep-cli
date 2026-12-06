@@ -4,6 +4,7 @@ import { isAbsolute } from "node:path";
 import { createInterface } from "node:readline";
 import type { ExtensionAPI, ExtensionContext } from "@oh-my-pi/pi-coding-agent";
 
+import { registerChatAgents } from "./omp-chat-agents.ts";
 import { chatSeat, registerChatDM, validChatUUID } from "./omp-chat-dm.ts";
 import { type FeedOptions, registerChatFeed } from "./omp-chat-feed.ts";
 
@@ -68,6 +69,7 @@ export default function registerChat(
 
   const dm = registerChatDM(pi, helper, () => !!pendingJoin);
   const feed = registerChatFeed(pi, helper, feedOptions);
+  registerChatAgents(pi, dm, feed.lastAgentMessage);
 
   const cancelSessionJoin = (_event: unknown, ctx: ExtensionContext) => {
     if (pendingJoin?.owner === ctx.sessionManager.getSessionId()) pendingJoin.cancel();

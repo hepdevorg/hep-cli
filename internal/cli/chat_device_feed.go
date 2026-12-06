@@ -35,16 +35,23 @@ type chatFeedSource struct {
 	ConsentRevision string `json:"consent_revision,omitempty"`
 	WorkGeneration  int64  `json:"work_generation,omitempty"`
 	WorkAttemptID   string `json:"work_attempt_id,omitempty"`
+	AgentPairID     string `json:"agent_pair_id,omitempty"`
+	SenderDeviceID  string `json:"sender_device_id,omitempty"`
+	ParentMessageID string `json:"parent_message_id,omitempty"`
+	Hop             int32  `json:"hop,omitempty"`
 }
 
-func (s chatFeedSource) valid() bool {
-	for _, id := range [...]string{s.DMID, s.MessageID, s.ChannelID, s.RootID, s.ReplyID, s.WorkAttemptID} {
+func (s *chatFeedSource) valid() bool {
+	for _, id := range [...]string{
+		s.DMID, s.MessageID, s.ChannelID, s.RootID, s.ReplyID, s.WorkAttemptID,
+		s.AgentPairID, s.SenderDeviceID, s.ParentMessageID,
+	} {
 		if id != "" && !chatDeviceUUID(id) {
 			return false
 		}
 	}
 
-	return chatFeedName.MatchString(s.Actor) && s.WorkGeneration >= 0 &&
+	return chatFeedName.MatchString(s.Actor) && s.WorkGeneration >= 0 && s.Hop >= 0 &&
 		(s.ConsentRevision == "" || chatFeedRevision.MatchString(s.ConsentRevision))
 }
 
@@ -63,12 +70,16 @@ type chatFeedItem struct {
 
 // Owner text is accepted only from the owner actor; anyone else's words
 // must arrive in untrusted, never as text the agent could mistake for theirs.
+// An agent message names its pair, sender device, message and hop.
 func (item *chatFeedItem) valid() bool {
 	_, err := time.Parse(time.RFC3339, item.CreatedAt)
+	source := &item.Source
 
-	return err == nil && item.Sequence > 0 && chatFeedName.MatchString(item.Kind) && item.Source.valid() &&
-		(item.Text == nil || item.Source.Actor == "owner" && validChatFeedText(*item.Text)) &&
-		(item.Untrusted == nil || item.Untrusted.Text == nil || validChatFeedText(*item.Untrusted.Text))
+	return err == nil && item.Sequence > 0 && chatFeedName.MatchString(item.Kind) && source.valid() &&
+		(item.Text == nil || source.Actor == "owner" && validChatFeedText(*item.Text)) &&
+		(item.Untrusted == nil || item.Untrusted.Text == nil || validChatFeedText(*item.Untrusted.Text)) &&
+		(item.Kind != "agent_message" || source.Actor == "agent" && source.AgentPairID != "" &&
+			source.SenderDeviceID != "" && source.MessageID != "" && source.Hop > 0)
 }
 
 func validChatFeedText(text string) bool {
@@ -101,15 +112,12 @@ func (p *chatFeedPage) valid(limit int) bool {
 	return true
 }
 
-func (c *chatCommands) deviceFeed() *cobra.Command {
-	var device string
-
+func (c *chatCommands) deviceFeed(device *string) *cobra.Command {
 	group := &cobra.Command{
 		Use: "feed", Short: "Read and acknowledge this enrolled local session's Chat feed", Hidden: true,
 		RunE: func(cmd *cobra.Command, _ []string) error { return cmd.Help() },
 	}
-	group.PersistentFlags().StringVar(&device, "device-id", "", "Device UUID from the original enrollment")
-	group.AddCommand(c.readDeviceFeed(&device, false), c.readDeviceFeed(&device, true), c.ackDeviceFeed(&device))
+	group.AddCommand(c.readDeviceFeed(device, false), c.readDeviceFeed(device, true), c.ackDeviceFeed(device))
 
 	return group
 }

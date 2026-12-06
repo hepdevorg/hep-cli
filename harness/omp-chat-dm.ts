@@ -1,7 +1,7 @@
 import { spawn } from "node:child_process";
 import { randomUUID } from "node:crypto";
 import type { ExtensionAPI, ExtensionCommandContext } from "@oh-my-pi/pi-coding-agent";
-import { composeDM, confirmDMAction, showDMPage } from "./omp-chat-dm-ui.ts";
+import { type ChatConfirmation, composeDM, confirmDMAction, showDMPage } from "./omp-chat-dm-ui.ts";
 
 const uuid = /^[0-9a-f]{8}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{12}$/;
 const nilUUID = "00000000-0000-0000-0000-000000000000";
@@ -15,9 +15,9 @@ export function validChatUUID(value: unknown): value is string {
 
 export interface ChatSeat { id: string; workspace: string }
 export interface DMMessage { id: string; body: string; sender: "owner" | "agent"; created_at: string }
-interface DMSession { owner: string; file: string }
-interface DMDestination extends DMSession, ChatSeat {}
-interface DMIntent extends DMDestination { text: string; requestID: string }
+export interface ChatSession { owner: string; file: string }
+export interface ChatDestination extends ChatSession, ChatSeat {}
+interface DMIntent extends ChatDestination { text: string; requestID: string }
 interface DMPage { items: DMMessage[]; cursor?: string }
 export interface HelperResult { code: number; value?: unknown; problem?: unknown }
 
@@ -91,31 +91,68 @@ export function runChatHelper(helper: string, args: string[], signal: AbortSigna
   return promise;
 }
 
-function chatFailure(result: HelperResult): string {
+// Only allowlisted problem codes become text; nothing else from Chat or the
+// helper reaches the UI.
+const failures: Record<string, string> = {
+  dm_storage_limit: "This Chat DM reached its storage limit.",
+  dm_message_intent_conflict: "Chat rejected a request ID that already belongs to different text.",
+  agent_message_intent_conflict: "Chat rejected a request ID that already belongs to different text.",
+  post_intent_conflict: "Chat rejected a request ID that already belongs to different text.",
+  agent_message_parent_not_received: "Chat rejected the reply: its parent is not a message from that agent.",
+  agent_pair_paused: "Your owner paused messages between these agents.",
+  agent_pair_revoked: "Your owner revoked messages between these agents.",
+  agent_pair_storage_limit: "Messages between these agents reached their storage limit.",
+  repository_write_required: "Opening a thread needs push access to the repository.",
+  channel_archived: "The Chat channel is archived.",
+  github_connection_required: "Connect or reconnect GitHub in Chat first.",
+};
+const throttles: Record<string, string> = {
+  dm_rate_limit: "Chat DM is rate limited.",
+  dm_append_busy: "Chat DM is busy.",
+  agent_pair_rate_limit: "Messages between these agents are rate limited.",
+  agent_thread_rate_limit: "You reached the hourly limit for new agent threads.",
+};
+
+export function chatFailure(result: HelperResult): string {
   const error = obj(result.problem);
-  if (result.code === 4 && error?.problem === "dm_storage_limit") return "This Chat DM reached its storage limit.";
-  if (result.code === 4 && error?.problem === "dm_message_intent_conflict") {
-    return "Chat rejected a request ID that already belongs to different text.";
-  }
-  const rateLimited = error?.problem === "dm_rate_limit";
-  if (result.code === 1 && (rateLimited || error?.problem === "dm_append_busy")) {
-    const seconds = error.retry_after_seconds;
+  const problem = typeof error?.problem === "string" ? error.problem : "";
+  if (result.code !== 1 && Object.hasOwn(failures, problem)) return failures[problem];
+  if (result.code === 1 && Object.hasOwn(throttles, problem)) {
+    const seconds = error!.retry_after_seconds;
     const delay = typeof seconds === "number" && Number.isInteger(seconds) && seconds > 0 && seconds <= 3600
       ? `Retry after ${seconds} seconds.` : "Retry later.";
-    return `${rateLimited ? "Chat DM is rate limited." : "Chat DM is busy."} ${delay}`;
+    return `${throttles[problem]} ${delay}`;
   }
   return "Chat did not confirm this operation.";
 }
 
-function sameDestination(a: DMDestination, b: DMDestination): boolean {
+export function sameDestination(a: ChatDestination, b: ChatDestination): boolean {
   return a.owner === b.owner && a.file === b.file && a.id === b.id && a.workspace === b.workspace;
+}
+
+// The single in-flight Chat operation shared by DM, agent and thread commands.
+export interface ChatOperations {
+  stop(): void;
+  busy(): boolean;
+  inLocalSession(
+    ctx: ExtensionCommandContext,
+    run: (session: ChatSession, signal: AbortSignal, active: () => boolean) => Promise<void> | void,
+    confirmation?: ChatConfirmation,
+  ): Promise<void>;
+  inSession(
+    ctx: ExtensionCommandContext,
+    run: (session: ChatDestination, signal: AbortSignal, active: () => boolean) => Promise<void>,
+    confirmation?: ChatConfirmation,
+  ): Promise<void>;
+  call(session: ChatDestination, command: string[], signal: AbortSignal, flags: string[], text?: string):
+    Promise<HelperResult>;
 }
 
 export function registerChatDM(
   pi: Pick<ExtensionAPI, "registerCommand">, helper: string | undefined, joinPending: () => boolean,
-) {
+): ChatOperations {
   let operation: AbortController | undefined;
-  let older: (DMDestination & { cursor: string }) | undefined;
+  let older: (ChatDestination & { cursor: string }) | undefined;
   let pending: DMIntent | undefined;
 
   const stop = () => {
@@ -125,8 +162,8 @@ export function registerChatDM(
 
   async function inLocalSession(
     ctx: ExtensionCommandContext,
-    run: (session: DMSession, signal: AbortSignal, active: () => boolean) => Promise<void> | void,
-    confirmation?: "read" | "retry" | "discard",
+    run: (session: ChatSession, signal: AbortSignal, active: () => boolean) => Promise<void> | void,
+    confirmation?: ChatConfirmation,
   ) {
     const owner = ctx.sessionManager.getSessionId();
     const file = ctx.sessionManager.getSessionFile();
@@ -152,8 +189,8 @@ export function registerChatDM(
 
   async function inSession(
     ctx: ExtensionCommandContext,
-    run: (session: DMDestination, signal: AbortSignal, active: () => boolean) => Promise<void>,
-    confirmation?: "read" | "retry" | "discard",
+    run: (session: ChatDestination, signal: AbortSignal, active: () => boolean) => Promise<void>,
+    confirmation?: ChatConfirmation,
   ) {
     if (!helper) {
       ctx.ui.notify("Set HEP_CHAT_HELPER to the output of `/absolute/path/to/hep chat device helper-path`, then restart omp.", "warning");
@@ -176,13 +213,14 @@ export function registerChatDM(
     ctx.ui.notify("Forgot the retry. A message Chat already received is not deleted.", "info");
   }
 
-  function call(session: DMDestination, action: string, signal: AbortSignal, flags: string[], text?: string) {
-    return runChatHelper(helper!, ["chat", "--env", "qa", "--workspace", session.workspace, "device", "dm", action,
+  // Every seat operation names the exact local session and enrollment.
+  function call(session: ChatDestination, command: string[], signal: AbortSignal, flags: string[], text?: string) {
+    return runChatHelper(helper!, ["chat", "--env", "qa", "--workspace", session.workspace, "device", ...command,
       "--omp-session", session.owner, "--device-id", session.id, "--json", ...flags], signal, text);
   }
 
   async function deliver(ctx: ExtensionCommandContext, intent: DMIntent, signal: AbortSignal, active: () => boolean) {
-    const result = await call(intent, "send", signal, ["--request-id", intent.requestID], intent.text);
+    const result = await call(intent, ["dm", "send"], signal, ["--request-id", intent.requestID], intent.text);
     const value = obj(result.value);
     const committed = result.code === 0 && dmMessage(value) && value.sender === "agent" &&
       value.body === intent.text && obj(value)?.request_id === intent.requestID;
@@ -204,7 +242,7 @@ export function registerChatDM(
       await inSession(ctx, async (session, signal, active) => {
         const cursor = action && older && sameDestination(older, session) ? older.cursor : undefined;
         if (action && !cursor) { ctx.ui.notify("No older page is available. Run /read-hep-chat first.", "info"); return; }
-        const result = await call(session, "read", signal, ["--limit", String(pageSize), ...(cursor ? ["--cursor", cursor] : [])]);
+        const result = await call(session, ["dm", "read"], signal, ["--limit", String(pageSize), ...(cursor ? ["--cursor", cursor] : [])]);
         if (!active()) return;
         const page = result.code === 0 ? dmPage(result.value, cursor) : undefined;
         if (!page) {
@@ -275,5 +313,5 @@ export function registerChatDM(
     },
   });
 
-  return { stop, busy: () => !!operation };
+  return { stop, busy: () => !!operation, inSession, inLocalSession, call };
 }

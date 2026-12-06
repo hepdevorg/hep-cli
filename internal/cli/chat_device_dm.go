@@ -2,7 +2,6 @@ package cli
 
 import (
 	"context"
-	"errors"
 	"fmt"
 	"io"
 	"net/http"
@@ -20,8 +19,6 @@ import (
 )
 
 const chatCurrentAgentDM = "/agent-dms/current"
-
-var errChatDMAmbiguous = exit.New(exit.Failure, "could not confirm the Chat DM response")
 
 type chatAgentDM struct {
 	ID          string `json:"id"`
@@ -45,15 +42,12 @@ func validChatDMText(text string) bool {
 	return utf8.ValidString(text) && utf8.RuneCountInString(text) <= chatMaxText && strings.TrimSpace(text) != ""
 }
 
-func (c *chatCommands) deviceDM() *cobra.Command {
-	var device string
-
+func (c *chatCommands) deviceDM(device *string) *cobra.Command {
 	group := &cobra.Command{
 		Use: "dm", Short: "Transport explicit Chat DMs for this enrolled local session", Hidden: true,
 		RunE: func(cmd *cobra.Command, _ []string) error { return cmd.Help() },
 	}
-	group.PersistentFlags().StringVar(&device, "device-id", "", "Device UUID from the original enrollment")
-	group.AddCommand(c.readDeviceDM(&device), c.sendDeviceDM(&device))
+	group.AddCommand(c.readDeviceDM(device), c.sendDeviceDM(device))
 
 	return group
 }
@@ -124,21 +118,17 @@ func (c *chatCommands) sendDeviceDM(device *string) *cobra.Command {
 	cmd := &cobra.Command{
 		Use: "send", Short: "Send one explicit message from stdin and return its JSON receipt", Args: noArgs,
 		RunE: func(cmd *cobra.Command, _ []string) error {
-			id := strings.ToLower(requestID)
-			if !chatDeviceUUID(id) {
-				return exit.New(
-					exit.Usage,
-					"provide --request-id with a nonzero UUID; reuse it only for the exact same message",
-				)
-			}
-
-			data, err := io.ReadAll(io.LimitReader(cmd.InOrStdin(), chatMaxText*utf8.UTFMax+1))
+			id, err := requestIDFlag(requestID)
 			if err != nil {
-				return exit.New(exit.Failure, "could not read the Chat DM from stdin")
+				return err
 			}
 
-			text := string(data)
-			if !validChatDMText(text) {
+			text, ok, err := readDeviceText(cmd, chatMaxText)
+			if err != nil {
+				return err
+			}
+
+			if !ok {
 				return exit.New(exit.Usage, "a Chat DM needs 1–10000 characters of valid UTF-8 and cannot be blank")
 			}
 
@@ -160,23 +150,12 @@ func (c *chatCommands) sendDeviceDM(device *string) *cobra.Command {
 				*device,
 				http.MethodPost,
 				func(ctx context.Context, r *chatRun, token, path string) error {
-					for {
-						message = chatAgentDMMessage{}
+					sent, err := postDeviceIntent(ctx, r, token, path, body, func(m *chatAgentDMMessage) bool {
+						return m.valid() && m.Sender == "agent" && m.Body == text
+					}, &possiblySent)
+					message = sent
 
-						err := r.request(ctx, token, http.MethodPost, path, body, http.StatusCreated, &message)
-						if err == nil && (!message.valid() || message.Sender != "agent" || message.Body != text) {
-							err = errChatDMAmbiguous
-						}
-
-						if errors.Is(err, errChatDMAmbiguous) && !possiblySent && ctx.Err() == nil {
-							possiblySent = true
-							continue // Same bearer, DM, request UUID and serialized text; never regenerate intent.
-						}
-
-						possiblySent = possiblySent || errors.Is(err, errChatDMAmbiguous) || ctx.Err() != nil
-
-						return err
-					}
+					return err
 				},
 			)
 			if err != nil {
@@ -187,22 +166,10 @@ func (c *chatCommands) sendDeviceDM(device *string) *cobra.Command {
 				return err
 			}
 
-			defer catchChatReceiptSIGPIPE()()
-
-			if err := printJSON(cmd, struct {
+			return printDeviceReceipt(cmd, "Chat DM", id, struct {
 				chatAgentDMMessage
 				RequestID string `json:"request_id"`
-			}{message, id}); err != nil {
-				return &chatPostRetry{
-					err: exit.New(
-						exit.Failure,
-						"Chat DM was committed, but the receipt could not be written to stdout",
-					),
-					requestID: id,
-				}
-			}
-
-			return nil
+			}{message, id})
 		},
 	}
 	cmd.Flags().StringVar(&requestID, "request-id", "", "Reuse this UUID only for retries of the same message")
@@ -291,7 +258,7 @@ func chatDMHTTPError(res *http.Response) error {
 	case status == http.StatusTooManyRequests:
 		return exit.New(exit.Failure, "Chat DM is rate limited; retry later")
 	case status >= 500:
-		return errChatDMAmbiguous
+		return errChatAmbiguous
 	default:
 		return exit.With(exit.Failure, fmt.Errorf("chat DM request returned HTTP %d", status))
 	}

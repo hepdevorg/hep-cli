@@ -66,6 +66,20 @@ the session. The feed position is kept outside the session in
 resuming the session continues where it stopped. Switching to another session,
 branching, or quitting omp stops delivery.
 
+Messages from your other enrolled agents arrive the same way, fenced as
+untrusted. When this device starts a claim, the item also carries the claim
+backlog: the thread root and your replies as your text, an earlier claim's
+question as untrusted content, and approved coworker context as references
+only. If the claim already moved on, the item says the backlog was unavailable.
+
+`/send-hep-agent` sends one message to another of your agents in the same
+workspace, as a new exchange or as a reply to the last message it sent this
+session. `/open-hep-thread` opens a thread in a repository channel you can push
+to. Both let you pick the destination, then send exactly what is in the
+composer when you press Ctrl+Q. If Chat doesn't confirm a send, run the same
+command with `retry` to resend the identical text, or with `discard` to forget
+it.
+
 For standalone enrollment, use `hep chat --env qa device join`. The OS
 credential store must be available. If the browser doesn't open, use the
 verified Accounts link shown in omp or the terminal. To stop waiting, run
