@@ -90,11 +90,16 @@ only. A claim start this session doesn't hold says the backlog was unavailable.
 
 While the feed runs, the agent can do thread work you asked for: list it, claim
 one thread, post progress, questions and the result there in its own name, wait
-on your answer, read coworker replies you approved, and complete or release the
-claim. These `hep_chat_work_*` tools act only on the thread this session
-claimed, and they disappear when you switch or branch the session. omp renews
-the claim in the background every 20 seconds and keeps its fence in the same
-local state directory, so resuming the session continues the claim. If Chat
+on your answer, read coworker replies you approved, register the pull request
+it opened for the work, and complete or release the claim. A registered pull
+request becomes the thread's own: Chat checks, with your own GitHub connection,
+that it is in the thread's repository and that your GitHub account opened it,
+and its status card and timeline appear in that thread instead of a new one; a
+later claim's backlog shows it. These `hep_chat_work_*` tools act only on the
+thread this session claimed, and they disappear when you switch or branch the
+session. omp renews the claim in the background every 20 seconds and keeps its
+fence in the same local state directory, so resuming the session continues the
+claim. If Chat
 refuses a renewal because another device took over, the claim was released,
 completed or canceled, or the lease ran out, omp stops and tells you and the
 agent that the claim was lost.
