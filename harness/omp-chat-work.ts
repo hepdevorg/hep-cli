@@ -405,7 +405,7 @@ export function registerChatWork(pi: ToolHost, stateDir: string, timings: WorkTi
             JSON.stringify({ reply_id: params.reply_id }), untrustedNotice,
             ...fence("untrusted-third-party-content", reply.body)].join("\n"));
         }
-        // A revoked approval is a conflict too; only a refused fence ends the claim.
+        // A revoked approval is a 404; only a refused fence (409 thread_work_conflict) ends the claim.
         const reason = lossReason(read);
         if (reason && obj(read.problem)?.problem === "thread_work_conflict") {
           await lose(b, reason);

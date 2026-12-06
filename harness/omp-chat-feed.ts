@@ -256,14 +256,19 @@ export function registerChatFeed(
           await pause(idleInterval / 1000);
           if (!active()) return;
         }
+        // Hand the whole page over in one synchronous pass while the agent is
+        // idle; nothing may wait in between, or later items would arrive
+        // mid-turn as steers.
+        const approvals: Array<Record<string, string | number>> = [];
         for (const item of items) {
           pi.sendMessage({ customType: feedMessageType, content: feedContent(item), display: true, details: item });
           if (item.kind === "agent_message") {
             current.received.set(item.source.sender_device_id as string, item.source.message_id as string);
           }
-          // The model now knows of this approval; let the held claim read it.
-          if (item.kind === "approved_context_available") await work.noteApproval(item.source);
+          if (item.kind === "approved_context_available") approvals.push(item.source);
         }
+        // The model now knows of these approvals; let the held claim read them.
+        for (const source of approvals) await work.noteApproval(source);
       }
       if (page.missed) notify(`${page.missed} Chat items expired before this session received them.`);
       if (page.cursor === cursor) continue;

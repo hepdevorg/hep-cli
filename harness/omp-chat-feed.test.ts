@@ -65,6 +65,8 @@ async function feedFixture(
   const calls: Array<{ args: string[]; signal: AbortSignal; text?: string }> = [];
   const events: string[] = [];
   const sent: Sent[] = [];
+  /** Whether the agent was idle when each message was handed over. */
+  const idleAtSend: boolean[] = [];
   const notices: string[] = [];
   const session = { owner, file: `/sessions/${owner}.jsonl`, idle: true };
   const ctx = {
@@ -83,6 +85,7 @@ async function feedFixture(
     setSessionName: async () => {},
     sendMessage: (payload: unknown) => {
       sent.push(payload as Sent);
+      idleAtSend.push(session.idle);
       const details = (payload as Sent).details as ChatFeedItem & { event?: string };
       events.push(details.event ?? `deliver ${details.sequence}`);
     },
@@ -112,7 +115,9 @@ async function feedFixture(
     return { text: output.content.map(part => part.type === "text" ? part.text : "").join("\n"), error: !!output.isError };
   };
   const ourTools = () => tools.active().filter(name => workTools.includes(name));
-  return { dir, ctx, session, calls, events, sent, notices, fire, state, feedArgs, tool, ourTools, tools };
+  return {
+    dir, ctx, session, calls, events, sent, idleAtSend, notices, fire, state, feedArgs, tool, ourTools, tools,
+  };
 }
 
 function prompt(f: { fire: (event: string, payload: Record<string, unknown>) => unknown }) {
@@ -538,4 +543,45 @@ test("an approval announced during the claim becomes readable; other threads' ap
   const stored = JSON.parse(await readFile(joinPath(f.dir, `${f.session.owner}.claim.json`), "utf8"));
   assert.deepEqual(stored.approvals, { [reply]: consent, [later]: laterConsent });
   f.fire("session_shutdown");
+});
+
+test("a page is handed over whole while idle even when recording an approval waits behind a renewal", async t => {
+  const claim = fakeClaim();
+  const renewing = Promise.withResolvers<void>();
+  const release = Promise.withResolvers<void>();
+  let held = false;
+  const later = "60000000-0000-4000-8000-000000000006";
+  const approval = {
+    sequence: 1, kind: "approved_context_available", created_at: created,
+    source: { actor: "owner", channel_id: channel, root_id: root, reply_id: later, consent_revision: "c".repeat(64) },
+  };
+  const f = await feedFixture(t, [() => status, async () => {
+    await renewing.promise;
+    return page([approval, ownerDM(2), ownerDM(3)], "c3");
+  }, () => ({ code: 0 })], undefined, undefined, {
+    renewEvery: 10,
+    // The first renewal holds the fence queue until the test releases it.
+    work: async (verb, args, text) => {
+      if (verb === "renew" && !held) {
+        held = true;
+        renewing.resolve();
+        await release.promise;
+      }
+      return claim.route(verb, args, text);
+    },
+  });
+  f.fire("session_start");
+  await until(() => f.ourTools().length > 0, "the tools");
+  await f.tool("hep_chat_work_claim", { channel_id: channel, root_id: root, generation: 2 });
+  await until(() => f.sent.length > 0, "the first item");
+  await sleep(20);
+  f.session.idle = false; // The agent starts a turn while the approval waits for the queue.
+  release.resolve();
+  await until(() => f.events.includes("ack c3"), "the ack after recording the approval");
+  f.fire("session_shutdown");
+
+  assert.deepEqual(f.sent.map(item => item.details.sequence), [1, 2, 3]);
+  assert.deepEqual(f.idleAtSend, [true, true, true]);
+  const stored = JSON.parse(await readFile(joinPath(f.dir, `${f.session.owner}.claim.json`), "utf8"));
+  assert.equal(stored.approvals[later], "c".repeat(64));
 });
