@@ -50,7 +50,8 @@ function fixture(enroll: Parameters<typeof registerChat>[1], executable = helper
     on: (event: string, run: unknown) => { transitions.set(event, run as Transition); },
     appendEntry: (type, data) => { markers.push([type, data]); },
     async setSessionName(name) { session.name = name; },
-  }, enroll, executable);
+    sendMessage: () => assert.fail("no feed is delivered without an enrolled seat"),
+  }, enroll, executable, { run: async () => ({ code: 5 }) });
   assert.deepEqual([...commands.keys()], ["read-hep-chat", "send-hep-chat", "retry-hep-chat", "join-hep-chat"]);
   return { commands, join: commands.get("join-hep-chat")!, ctx, session, transitions, notices, widgets, connected, markers };
 }

@@ -19,9 +19,9 @@ interface DMSession { owner: string; file: string }
 interface DMDestination extends DMSession, ChatSeat {}
 interface DMIntent extends DMDestination { text: string; requestID: string }
 interface DMPage { items: DMMessage[]; cursor?: string }
-interface HelperResult { code: number; value?: unknown; problem?: unknown }
+export interface HelperResult { code: number; value?: unknown; problem?: unknown }
 
-const obj = (value: unknown) => value !== null && typeof value === "object" && !Array.isArray(value)
+export const obj = (value: unknown) => value !== null && typeof value === "object" && !Array.isArray(value)
   ? value as Record<string, unknown> : undefined;
 
 export function chatSeat(value: unknown): ChatSeat | undefined {
@@ -31,7 +31,7 @@ export function chatSeat(value: unknown): ChatSeat | undefined {
   }
 }
 
-function validText(text: unknown): text is string {
+export function validChatText(text: unknown): text is string {
   if (typeof text !== "string" || text.length > maxMessageLength * 2 || !text.isWellFormed() || !text.trim()) return false;
   let count = 0;
   for (const _ of text) if (++count > maxMessageLength) return false;
@@ -40,16 +40,21 @@ function validText(text: unknown): text is string {
 
 function dmMessage(value: unknown): value is DMMessage {
   const m = obj(value);
-  return !!m && validChatUUID(m.id) && validText(m.body) && (m.sender === "owner" || m.sender === "agent") &&
+  return !!m && validChatUUID(m.id) && validChatText(m.body) && (m.sender === "owner" || m.sender === "agent") &&
     typeof m.created_at === "string" && timestamp.test(m.created_at) && Number.isFinite(Date.parse(m.created_at));
+}
+
+// Cursors are opaque: bounded, single-line and passed back byte for byte.
+export function validChatCursor(cursor: unknown): cursor is string {
+  return typeof cursor === "string" && !!cursor && Buffer.byteLength(cursor) <= 128 && !/[\x00\r\n]/.test(cursor) &&
+    cursor.isWellFormed();
 }
 
 function dmPage(value: unknown, previous?: string): DMPage | undefined {
   const data = obj(value);
   if (!Array.isArray(data?.items) || data.items.length > pageSize || !data.items.every(dmMessage)) return;
   const cursor = data.next_cursor;
-  if (cursor !== undefined && (typeof cursor !== "string" || Buffer.byteLength(cursor) > 128 ||
-    /[\x00\r\n]/.test(cursor) || !cursor || !cursor.isWellFormed() || cursor === previous || !data.items.length)) return;
+  if (cursor !== undefined && (!validChatCursor(cursor) || cursor === previous || !data.items.length)) return;
   return { items: data.items, cursor };
 }
 
@@ -57,7 +62,9 @@ function parseJSON(text: string): unknown {
   try { return JSON.parse(text); } catch { return undefined; }
 }
 
-function runDMHelper(helper: string, args: string[], signal: AbortSignal, text?: string): Promise<HelperResult> {
+// Run only the configured absolute helper. Its exit code and JSON are the
+// whole contract; no raw helper output reaches the UI or the model.
+export function runChatHelper(helper: string, args: string[], signal: AbortSignal, text?: string): Promise<HelperResult> {
   if (signal.aborted) return Promise.resolve({ code: -1 });
   const { promise, resolve } = Promise.withResolvers<HelperResult>();
   const child = spawn(helper, args, { stdio: [text === undefined ? "ignore" : "pipe", "pipe", "pipe"], timeout: 60_000 });
@@ -153,7 +160,7 @@ export function registerChatDM(
       return;
     }
     await inLocalSession(ctx, async (session, signal, active) => {
-      const status = await runDMHelper(helper, ["chat", "--env", "qa", "device", "status", "--omp-session", session.owner, "--json"], signal);
+      const status = await runChatHelper(helper, ["chat", "--env", "qa", "device", "status", "--omp-session", session.owner, "--json"], signal);
       if (!active()) return;
       const seat = status.code === 0 ? chatSeat(status.value) : undefined;
       if (!seat) {
@@ -170,7 +177,7 @@ export function registerChatDM(
   }
 
   function call(session: DMDestination, action: string, signal: AbortSignal, flags: string[], text?: string) {
-    return runDMHelper(helper!, ["chat", "--env", "qa", "--workspace", session.workspace, "device", "dm", action,
+    return runChatHelper(helper!, ["chat", "--env", "qa", "--workspace", session.workspace, "device", "dm", action,
       "--omp-session", session.owner, "--device-id", session.id, "--json", ...flags], signal, text);
   }
 
@@ -222,7 +229,7 @@ export function registerChatDM(
       await inSession(ctx, async (session, signal, active) => {
         const text = await composeDM(ctx, signal);
         if (!active() || text === undefined) return;
-        if (!validText(text)) { ctx.ui.notify("A Chat message must be nonblank and at most 10,000 characters.", "warning"); return; }
+        if (!validChatText(text)) { ctx.ui.notify("A Chat message must be nonblank and at most 10,000 characters.", "warning"); return; }
         const intent = { ...session, text, requestID: randomUUID() };
         pending = intent;
         await deliver(ctx, intent, signal, active);

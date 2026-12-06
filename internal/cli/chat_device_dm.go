@@ -213,34 +213,13 @@ func (c *chatCommands) sendDeviceDM(device *string) *cobra.Command {
 func (c *chatCommands) withDeviceDM(
 	cmd *cobra.Command, device, currentMethod string, operation func(context.Context, *chatRun, string, string) error,
 ) error {
-	device = strings.ToLower(device)
-	if !chatDeviceUUID(c.ompSession) || !chatDeviceUUID(device) {
-		return exit.New(exit.Usage, "provide --omp-session and --device-id with the original enrollment UUIDs")
-	}
-
-	r, err := c.deviceRun(cmd, true)
-	if err != nil {
-		return err
-	}
-
-	ctx := cmd.Context()
-
 	var dmID string
 
-	return r.service.WithChatDeviceDM(ctx, r.profile, r.workspace, c.ompSession, device, r.verifyChatDeviceIdentity,
-		func(token string, binding gateway.ChatDeviceBinding) error {
-			seatID, err := r.lookupDeviceSeat(ctx, token, binding.Name, binding.WorkspaceID)
-			if err != nil {
-				return err
-			}
-
-			if seatID != binding.ID {
-				return exit.New(exit.Auth, "Chat returned a different device enrollment")
-			}
-
+	return c.withDeviceSeat(cmd, device,
+		func(ctx context.Context, r *chatRun, token string, binding gateway.ChatDeviceBinding) error {
 			var dm chatAgentDM
 
-			err = r.request(ctx, token, currentMethod, chatCurrentAgentDM, nil, http.StatusOK, &dm)
+			err := r.request(ctx, token, currentMethod, chatCurrentAgentDM, nil, http.StatusOK, &dm)
 			if err != nil {
 				return err
 			}
@@ -253,6 +232,39 @@ func (c *chatCommands) withDeviceDM(
 			dmID = dm.ID
 
 			return operation(ctx, r, token, "/agent-dms/"+dmID+"/messages")
+		})
+}
+
+// withDeviceSeat runs one operation with the dedicated device credential of
+// the exact enrolled omp session, after Chat confirms that seat is current.
+func (c *chatCommands) withDeviceSeat(
+	cmd *cobra.Command, device string,
+	operation func(context.Context, *chatRun, string, gateway.ChatDeviceBinding) error,
+) error {
+	device = strings.ToLower(device)
+	if !chatDeviceUUID(c.ompSession) || !chatDeviceUUID(device) {
+		return exit.New(exit.Usage, "provide --omp-session and --device-id with the original enrollment UUIDs")
+	}
+
+	r, err := c.deviceRun(cmd, true)
+	if err != nil {
+		return err
+	}
+
+	ctx := cmd.Context()
+
+	return r.service.WithChatDevice(ctx, r.profile, r.workspace, c.ompSession, device, r.verifyChatDeviceIdentity,
+		func(token string, binding gateway.ChatDeviceBinding) error {
+			seatID, err := r.lookupDeviceSeat(ctx, token, binding.Name, binding.WorkspaceID)
+			if err != nil {
+				return err
+			}
+
+			if seatID != binding.ID {
+				return exit.New(exit.Auth, "Chat returned a different device enrollment")
+			}
+
+			return operation(ctx, r, token, binding)
 		})
 }
 
@@ -288,6 +300,29 @@ func chatDMHTTPError(res *http.Response) error {
 // Only known status/code pairs may affect the CLI error contract. Never relay
 // any server text, including problem detail, title or unparsed Retry-After.
 func chatDMProblem(res *http.Response) *apiFailure {
+	code := chatProblemCode(res)
+
+	switch {
+	case res.StatusCode == http.StatusConflict && code == "dm_message_intent_conflict":
+		return &apiFailure{
+			code:    exit.Conflict,
+			problem: code,
+			message: "the request ID already belongs to a different Chat DM message",
+		}
+	case res.StatusCode == http.StatusConflict && code == "dm_storage_limit":
+		return &apiFailure{code: exit.Conflict, problem: code, message: "the Chat DM storage limit was reached"}
+	case res.StatusCode == http.StatusTooManyRequests && code == "dm_rate_limit":
+		return chatThrottle(res, code, "Chat DM is rate limited")
+	case res.StatusCode == http.StatusServiceUnavailable && code == "dm_append_busy":
+		return chatThrottle(res, code, "Chat DM append is busy")
+	default:
+		return nil
+	}
+}
+
+// chatProblemCode reads only the stable problem code of a bounded problem
+// body, or "" when the body is missing, oversized or unreadable.
+func chatProblemCode(res *http.Response) string {
 	const limit = 8 << 10
 
 	var problem struct {
@@ -296,28 +331,13 @@ func chatDMProblem(res *http.Response) *apiFailure {
 
 	data, err := io.ReadAll(io.LimitReader(res.Body, limit+1))
 	if err != nil || len(data) > limit || sonic.ConfigStd.Unmarshal(data, &problem) != nil {
-		return nil //nolint:nilerr // Fall back to the HTTP status without untrusted problem metadata.
+		return ""
 	}
 
-	switch {
-	case res.StatusCode == http.StatusConflict && problem.Code == "dm_message_intent_conflict":
-		return &apiFailure{
-			code:    exit.Conflict,
-			problem: problem.Code,
-			message: "the request ID already belongs to a different Chat DM message",
-		}
-	case res.StatusCode == http.StatusConflict && problem.Code == "dm_storage_limit":
-		return &apiFailure{code: exit.Conflict, problem: problem.Code, message: "the Chat DM storage limit was reached"}
-	case res.StatusCode == http.StatusTooManyRequests && problem.Code == "dm_rate_limit":
-		return chatDMThrottle(res, problem.Code, "Chat DM is rate limited")
-	case res.StatusCode == http.StatusServiceUnavailable && problem.Code == "dm_append_busy":
-		return chatDMThrottle(res, problem.Code, "Chat DM append is busy")
-	default:
-		return nil
-	}
+	return problem.Code
 }
 
-func chatDMThrottle(res *http.Response, problem, message string) *apiFailure {
+func chatThrottle(res *http.Response, problem, message string) *apiFailure {
 	failure := &apiFailure{code: exit.Failure, problem: problem, message: message + "; retry later"}
 
 	value := res.Header.Get("Retry-After")

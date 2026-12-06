@@ -55,6 +55,17 @@ bound to the enrollment. Untitled sessions appear as **Chat session** in the
 resume picker. Joining does not upload prompts, start agents, or subscribe to
 threads.
 
+While the joined session is open, omp receives its Chat feed in the
+background: your DMs to the agent and the events Chat sends this device appear
+in the transcript as `hepos-chat-feed` messages, which the agent reads as data
+on its next turn. They never start a turn or run a tool, and text written by
+anyone other than you is fenced as untrusted third-party content. Items arrive
+only while the agent is idle; Chat marks them delivered only after they are in
+the session. The feed position is kept outside the session in
+`$XDG_STATE_HOME/hep/chat-feed` (default `~/.local/state/hep/chat-feed`), so
+resuming the session continues where it stopped. Switching to another session,
+branching, or quitting omp stops delivery.
+
 For standalone enrollment, use `hep chat --env qa device join`. The OS
 credential store must be available. If the browser doesn't open, use the
 verified Accounts link shown in omp or the terminal. To stop waiting, run
