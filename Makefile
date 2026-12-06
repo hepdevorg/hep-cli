@@ -40,7 +40,7 @@ help:
 	  'make ts-test       Run the harness extension tests (Node 23.6 or later)' \
 	  'make race          Run behavior checks under the race detector' \
 	  'make build         Build the hep command into .local/hep' \
-	  'make release VERSION=v0.1.0-qa.1       From a clean checkout of a commit on origin/main: Linux and macOS binaries, SHA256SUMS and GOVERSION in .local/dist/VERSION' \
+	  'make release VERSION=v0.1.0-qa.1       From a clean checkout of a commit on origin/main: Linux and macOS binaries, the omp Chat extension modules, SHA256SUMS and GOVERSION in .local/dist/VERSION' \
 	  'make reproducible VERSION=v0.1.0-qa.1  Build the release twice (the second fully rebuilt) and require identical checksums' \
 	  'make gate-fast     fmt-check, lint, test, ts-check, ts-test' \
 	  'make gate-release  gate-fast, race, reproducible'
@@ -82,9 +82,12 @@ race:
 build:
 	@mkdir -p .local
 	go build -trimpath -o .local/hep ./cmd/hep
-# build-release builds every platform into a staging directory and publishes
-# the complete set to DIST/VERSION only once every build succeeded.
-# BUILD_ARGS=-a forces a full rebuild.
+# build-release builds every platform into a staging directory, adds the omp
+# Chat extension's modules (the entry and everything it imports, from the
+# import graph; regular files only, copied by the Go tool so no symlink is
+# followed), checks that bundle, and publishes the complete set to
+# DIST/VERSION only once every step succeeded. BUILD_ARGS=-a forces a full
+# rebuild.
 build-release: need-version
 	@set -e; stage="$$(mktemp -d)"; trap 'rm -rf "$$stage"' EXIT; \
 	  for platform in $(RELEASE_PLATFORMS); do \
@@ -92,7 +95,9 @@ build-release: need-version
 	    $(RELEASE_ENV) GOOS=$$os GOARCH=$$arch go build $(BUILD_ARGS) $(RELEASE_FLAGS) -o "$$stage/hep_$(VERSION)_$${os}_$${arch}" ./cmd/hep; \
 	  done; \
 	  $(RELEASE_ENV) go version > "$$stage/GOVERSION"; \
-	  ( cd "$$stage" && if command -v sha256sum >/dev/null 2>&1; then sha256sum hep_* > SHA256SUMS; else shasum -a 256 hep_* > SHA256SUMS; fi ); \
+	  modules="$$(go run ./harness/cmd/omp-chat-release stage harness "$$stage")"; \
+	  ( cd "$$stage" && if command -v sha256sum >/dev/null 2>&1; then sha256sum hep_* $$modules > SHA256SUMS; else shasum -a 256 hep_* $$modules > SHA256SUMS; fi ); \
+	  go run ./harness/cmd/omp-chat-release check harness "$$stage"; \
 	  out="$(DIST)/$(VERSION)"; rm -rf "$$out"; mkdir -p "$$out"; cp "$$stage"/* "$$out"/; \
 	  cat "$$out/SHA256SUMS" "$$out/GOVERSION"
 release: need-version need-clean

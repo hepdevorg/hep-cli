@@ -37,16 +37,32 @@ text.
 ### Join QA Chat
 
 Load the Chat extension from the same release as your installed `hep`, using
-omp 19.1.1. To load it for one run from this checkout:
+omp 19.1.1. The extension is several modules (`omp-chat.ts` and the
+`omp-chat-*.ts` files it imports); each release ships all of them, and
+`SHA256SUMS` lists every one. Keep them together in one directory, under
+their release names, since they import each other by relative path. Use a
+directory only you can write, since omp runs them as code:
+
+```sh
+version="$(hep version --json | jq -r .version)"   # e.g. v0.1.0-qa.8
+dir="$HOME/.local/share/hep/omp-chat/$version"
+mkdir -p -m 700 "$dir" && cd "$dir" &&
+  gh release download "$version" -R hepdevorg/hep-cli -p 'omp-chat*.ts' -p SHA256SUMS &&
+  grep '  omp-chat[^ ]*\.ts$' SHA256SUMS | sha256sum -c -   # macOS: shasum -a 256 -c -
+```
+
+The check fails if any module listed in `SHA256SUMS` is missing or differs.
+Then start omp with the extension:
 
 ```sh
 HEP_CHAT_HELPER="$(/absolute/path/to/hep chat device helper-path)" &&
-  HEP_CHAT_HELPER="$HEP_CHAT_HELPER" npx --yes --package @oh-my-pi/pi-coding-agent@19.1.1 omp -e "$PWD/harness/omp-chat.ts"
+  HEP_CHAT_HELPER="$HEP_CHAT_HELPER" npx --yes --package @oh-my-pi/pi-coding-agent@19.1.1 omp -e "$dir/omp-chat.ts"
 ```
 
-If you already have omp 19.1.1, use `omp -e "$PWD/harness/omp-chat.ts"` in
-place of the `npx` command. The extension runs only the configured, validated
-absolute path to `hep`, not a command found through `PATH`.
+If you already have omp 19.1.1, use `omp -e "$dir/omp-chat.ts"` in place of
+the `npx` command. To run the extension from this checkout instead, use
+`"$PWD/harness/omp-chat.ts"`. The extension runs only the configured,
+validated absolute path to `hep`, not a command found through `PATH`.
 
 Run `/join-hep-chat` without arguments in the omp session you want to connect.
 Keep session saving enabled. Accounts opens with a prefilled one-time code;
@@ -900,10 +916,19 @@ There is no CI; the local gate is the merge authority (RULES.md).
 ### Releases
 
 ```sh
-make release VERSION=v0.1.0-qa.1        # clean checkout of a commit on origin/main → .local/dist/v0.1.0-qa.1/: binaries, SHA256SUMS, GOVERSION
+make release VERSION=v0.1.0-qa.1        # clean checkout of a commit on origin/main → .local/dist/v0.1.0-qa.1/: binaries, omp Chat modules, SHA256SUMS, GOVERSION
 make reproducible VERSION=v0.1.0-qa.1   # builds twice, the second a full rebuild with an empty cache; checksums must match
 ```
 
 Release binaries are built without cgo, with `-trimpath`, no build ID, the `go.mod` toolchain
 (`GOTOOLCHAIN`) and pinned target levels (`GOAMD64=v1`, `GOARM64=v8.0`), and no inherited
 `GOFLAGS`, so anyone with the same commit reproduces the checksums.
+
+Each release also carries the omp Chat extension's modules, byte for byte from `harness/`:
+`omp-chat.ts`, every non-test `omp-chat-*.ts`, and every module they import, found by
+following their relative imports. `SHA256SUMS` lists them with the binaries. The build fails,
+and publishes nothing, if an import does not resolve to a module beside it, a module is not a
+regular file (a symlink would ship what it points to), a module is not named `omp-chat*.ts`
+(the only assets users download), or the staged bundle differs from that set
+(`go run ./harness/cmd/omp-chat-release check harness DIR`).
+Publish every file in the release directory.

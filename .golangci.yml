@@ -83,6 +83,10 @@ linters:
       - path: ^cmd/hep/main\.go$
         linters: [forbidigo]
         text: (os\.(Stdin|Stdout|Stderr)|os\.Environ)
+      # The release build tool, not hep: its process streams are its interface.
+      - path: ^harness/cmd/omp-chat-release/main\.go$
+        linters: [forbidigo]
+        text: os\.(Stdout|Stderr)
       - path: ^internal/config/config\.go$
         linters: [forbidigo]
         text: os\.Environ
