@@ -103,18 +103,39 @@ func (c *chatCommands) deviceSiblings(device *string) *cobra.Command {
 
 type chatDeviceChannel struct {
 	ID         string `json:"id"`
-	Repository struct {
+	Product    string `json:"product,omitempty"`
+	Repository *struct {
 		FullName string `json:"full_name"`
 		CanWrite bool   `json:"can_write"`
 		Archived bool   `json:"archived"`
-	} `json:"repository"`
+	} `json:"repository,omitempty"`
+}
+
+// chatProductChannelName returns a product channel's display name, or "" for an unknown product.
+func chatProductChannelName(product string) string {
+	switch product {
+	case "approvals", "flows":
+		return "#" + product
+	case "code_review":
+		return "#code-review"
+	default:
+		return ""
+	}
 }
 
 func (c *chatCommands) deviceChannels(device *string) *cobra.Command {
 	cmd := listDevicePage(c, chatDeviceChannels, func(ch *chatDeviceChannel, _ gateway.ChatDeviceBinding) bool {
-		return chatDeviceUUID(ch.ID) && chatRepositoryName.MatchString(ch.Repository.FullName)
+		if !chatDeviceUUID(ch.ID) {
+			return false
+		}
+
+		if ch.Repository == nil {
+			return chatProductChannelName(ch.Product) != ""
+		}
+
+		return ch.Product == "" && chatRepositoryName.MatchString(ch.Repository.FullName)
 	})(device)
-	cmd.Use, cmd.Hidden, cmd.Short = "channels", true, "List the repository channels the owner can see"
+	cmd.Use, cmd.Hidden, cmd.Short = "channels", true, "List the repository and product channels the owner can see"
 
 	return cmd
 }

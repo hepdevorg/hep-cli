@@ -14,6 +14,7 @@ const workspace = "07238ca8-277c-49d8-aa66-24084e676514";
 const seat = "50000000-0000-4000-8000-000000000001";
 const app = "60000000-0000-4000-8000-000000000001";
 const docs = "60000000-0000-4000-8000-000000000002";
+const review = "60000000-0000-4000-8000-000000000003";
 const root = "70000000-0000-4000-8000-000000000001";
 const reply = "70000000-0000-4000-8000-000000000002";
 const channelSub = "80000000-0000-4000-8000-000000000001";
@@ -49,6 +50,7 @@ if (args.includes("status")) reply(${JSON.stringify(seatJSON)});
 else if (args.includes("channels")) reply({ items: [
   { id: ${JSON.stringify(app)}, repository: { full_name: "octo/app", can_write: true, archived: false } },
   { id: ${JSON.stringify(docs)}, repository: { full_name: "octo/docs", can_write: false, archived: false } },
+  { id: ${JSON.stringify(review)}, product: "code_review" },
 ] });
 else if (args.includes("event-types")) reply({ items: [
   { event_type: "checks_failing", label: "Checks failing", channel_wide: true },
@@ -133,9 +135,9 @@ test("/hep-chat-subscribe needs a host-terminal confirmation and a cancel sends 
 test("/hep-chat-subscribe offers threads and channels, never the workspace", async t => {
   const f = await fixture(t);
   const subscribe = f.commands.get("hep-chat-subscribe")!;
-  // Without feed threads the picker holds exactly the two channels: a third
+  // Without feed threads the picker holds exactly the three channels: a fourth
   // entry (where a workspace scope would sit) does not exist.
-  f.answers.push(2);
+  f.answers.push(3);
   await subscribe("", f.ctx);
   f.answers.push(0, 1, []); // Accepting no marked event refuses rather than widening.
   await subscribe("", f.ctx);
@@ -152,6 +154,17 @@ test("/hep-chat-subscribe offers threads and channels, never the workspace", asy
   await f.commands.get("hep-chat-unsubscribe")!("", f.ctx);
   await f.commands.get("hep-chat-subscriptions")!("", f.ctx);
   assert.equal((await f.writes()).length, 1);
+});
+
+test("/hep-chat-subscribe names product channels and subscribes to them", async t => {
+  const f = await fixture(t);
+  f.answers.push(2, 0, true); // #code-review · whole channel, every event, confirmed.
+  await f.commands.get("hep-chat-subscribe")!("", f.ctx);
+  const [add] = await f.writes();
+  assert.equal(at(add, "--channel-id"), review);
+  assert.deepEqual(events(add), []);
+  assert.match(f.notices.at(-1)!, /^Subscribed to #code-review · whole channel/);
+  assert.deepEqual(f.answers, []);
 });
 
 test("/hep-chat-subscribe offers threads this session's feed delivered, without a filter", async t => {

@@ -1,5 +1,5 @@
 import type { ExtensionAPI } from "@oh-my-pi/pi-coding-agent";
-import { listed } from "./omp-chat-agents.ts";
+import { listed, productChannelName } from "./omp-chat-agents.ts";
 import { confirmChatChoice, pickChatMany, pickChatTarget, showChatLines } from "./omp-chat-dm-ui.ts";
 import { type ChatDestination, type ChatOperations as ChatOps, chatFailure, obj, validChatUUID } from "./omp-chat-dm.ts";
 import type { RecentThread } from "./omp-chat-feed.ts";
@@ -35,7 +35,14 @@ async function channelNames(ops: ChatOps, session: ChatDestination, signal: Abor
   const names = new Map<string, string>();
   for (const item of items) {
     const channel = obj(item), repository = obj(channel?.repository);
-    if (!channel || !repository || !validChatUUID(channel.id) || typeof repository.full_name !== "string" ||
+    if (!channel || !validChatUUID(channel.id)) return unconfirmed;
+    if (channel.repository === undefined) {
+      const name = productChannelName(channel.product);
+      if (!name) return unconfirmed;
+      names.set(channel.id as string, name);
+      continue;
+    }
+    if (channel.product !== undefined || !repository || typeof repository.full_name !== "string" ||
       !repositoryName.test(repository.full_name)) return unconfirmed;
     names.set(channel.id as string, repository.full_name);
   }
@@ -88,7 +95,7 @@ export function registerChatSubscriptions(
   pi: Pick<ExtensionAPI, "registerCommand">, ops: ChatOps, recentThreads: (owner: string) => RecentThread[],
 ) {
   pi.registerCommand("hep-chat-subscribe", {
-    description: "Subscribe this enrolled agent to a Chat thread or repository channel",
+    description: "Subscribe this enrolled agent to a Chat thread, repository channel or product channel",
     async handler(args, ctx) {
       if (ctx.mode !== "tui" || !ctx.hasUI) return;
       if (args.trim()) { ctx.ui.notify("Use /hep-chat-subscribe without arguments.", "warning"); return; }
@@ -96,7 +103,7 @@ export function registerChatSubscriptions(
         const names = await channelNames(ops, session, signal);
         if (!active()) return;
         if (typeof names === "string") { ctx.ui.notify(names, "warning"); return; }
-        if (!names.size) { ctx.ui.notify("No repository channel is available to your owner.", "warning"); return; }
+        if (!names.size) { ctx.ui.notify("No channel is available to your owner.", "warning"); return; }
         const choices: Choice[] = [
           ...recentThreads(session.owner).filter(thread => names.has(thread.channel)).map(thread => ({
             label: `${names.get(thread.channel)} · thread ${thread.root.slice(0, 8)}${thread.pull ? ` · PR #${thread.pull}` : ""}${thread.issue ? ` · issue #${thread.issue}` : ""}`,

@@ -70,13 +70,14 @@ type chatSession struct {
 type chatChannel struct {
 	ID         string `json:"id"`
 	CanManage  bool   `json:"can_manage"`
-	Repository struct {
+	Product    string `json:"product,omitempty"`
+	Repository *struct {
 		InstallationID string `json:"installation_id"`
 		RepositoryID   string `json:"repository_id"`
 		FullName       string `json:"full_name"`
 		CanWrite       bool   `json:"can_write"`
 		Archived       bool   `json:"archived"`
-	} `json:"repository"`
+	} `json:"repository,omitempty"`
 }
 
 type chatPost struct {
@@ -104,7 +105,7 @@ func chatCommand(env *Env) *cobra.Command {
 		StringVar(&c.workspace, "workspace", "", "Explicit Accounts workspace UUID")
 
 	channels := &cobra.Command{
-		Use: "channels", Short: "Find repository channels",
+		Use: "channels", Short: "Find repository and product channels",
 		RunE: func(cmd *cobra.Command, _ []string) error { return cmd.Help() },
 	}
 	channels.AddCommand(c.page(false))
@@ -201,7 +202,7 @@ func (c *chatCommands) page(posts bool) *cobra.Command {
 		limit  int
 	)
 
-	cmd := &cobra.Command{Use: "list", Short: "List readable repository channels"}
+	cmd := &cobra.Command{Use: "list", Short: "List readable repository and product channels"}
 	if posts {
 		cmd.Use, cmd.Short = "read CHANNEL", "Read one page of channel posts"
 		cmd.Args = validateChatChannel
@@ -234,12 +235,12 @@ func (c *chatCommands) page(posts bool) *cobra.Command {
 		}
 
 		return chatReadPage(cmd, r, "/channels?"+query.Encode(), func(channel chatChannel) {
-			fmt.Fprintf(
-				cmd.OutOrStdout(),
-				"%s\t%s\n",
-				terminalText(channel.ID),
-				terminalText(channel.Repository.FullName),
-			)
+			name := chatProductChannelName(channel.Product)
+			if channel.Repository != nil {
+				name = channel.Repository.FullName
+			}
+
+			fmt.Fprintf(cmd.OutOrStdout(), "%s\t%s\n", terminalText(channel.ID), terminalText(name))
 		})
 	}
 

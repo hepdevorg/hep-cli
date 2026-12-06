@@ -16,6 +16,7 @@ const received = "50000000-0000-4000-8000-00000000000c";
 const writable = "60000000-0000-4000-8000-000000000001";
 const archived = "60000000-0000-4000-8000-000000000002";
 const readOnly = "60000000-0000-4000-8000-000000000003";
+const product = "60000000-0000-4000-8000-000000000004";
 const created = "2026-12-05T01:02:03.000Z";
 const seatJSON = { id: seat, name: "hep Chat device", workspace_id: workspace };
 
@@ -46,6 +47,7 @@ const fail = (code, problem, retry) => {
 if (args.includes("status")) reply(${JSON.stringify(seatJSON)});
 else if (args.includes("siblings")) reply({ items: [{ id: ${JSON.stringify(sibling)}, name: "Writing laptop", workspace_id: ${JSON.stringify(workspace)} }] });
 else if (args.includes("channels")) reply({ items: [
+  { id: ${JSON.stringify(product)}, product: "approvals" },
   { id: ${JSON.stringify(archived)}, repository: { full_name: "octo/old", can_write: true, archived: true } },
   { id: ${JSON.stringify(writable)}, repository: { full_name: "octo/app", can_write: true, archived: false } },
   { id: ${JSON.stringify(readOnly)}, repository: { full_name: "octo/docs", can_write: false, archived: false } },
@@ -144,7 +146,7 @@ test("/send-hep-agent can answer the last agent message this session received", 
   f.handlers.get("session_shutdown")!({ type: "session_shutdown" }, f.ctx);
 });
 
-test("/open-hep-thread offers only writable channels and sends the exact buffer", async t => {
+test("/open-hep-thread offers only writable repository channels, never product channels, and sends the exact buffer", async t => {
   const f = await agentsFixture(t);
   const open = f.commands.get("open-hep-thread")!;
   f.answers.push(0, "escape \u001b[2J");
