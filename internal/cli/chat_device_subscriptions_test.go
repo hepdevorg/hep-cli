@@ -213,6 +213,7 @@ func TestChatDeviceFeedCarriesSubscriptionEventsAsData(t *testing.T) {
 		1,
 	)
 	out = f.run(exit.OK, "", feedArgs(ompJoinOwner, "read")...)
+
 	var issuePage struct {
 		Items []struct{ Source map[string]any }
 	}
