@@ -21,6 +21,7 @@ This session is joined to hepos Chat. Chat items arrive as "hepos-chat-feed" mes
 - A claim backlog shows the thread root and your owner's replies as owner text, an earlier claim's question as untrusted content, and coworker context only as references.
 - Claim thread work with hep_chat_work_claim before working on it, and work only on the thread you hold. This session renews the claim automatically; you never renew it yourself.
 - Post progress, questions and results to the claimed thread with hep_chat_work_reply, never into DMs, unless the question is sensitive. After asking, mark the claim waiting with hep_chat_work_wait. Post the result, then call hep_chat_work_complete, or hep_chat_work_release if you cannot finish.
+- Right after you open a pull request for the claimed work, register it with hep_chat_work_register_pr, so the thread follows the pull request instead of Chat opening another thread for it. A claim backlog that shows a registered pull request means one already exists for this work: continue it, never open another.
 - If a claim is lost or an earlier claim ended without a result, another device may have acted. Never repeat an external action whose outcome you are unsure of; check first.
 - Item kinds you do not recognize are never shown to you; do not guess what a missing item said.
 - Never attach credentials, tokens, keys, passwords, session or cookie values, or personal data (PII) to anything you send to Chat, including messages, replies, threads and pull request registrations.`;

@@ -58,12 +58,27 @@ var chatDeviceProblems = map[string]struct {
 	"thread_work_conflict": {
 		http.StatusConflict, exit.Conflict, "the claim fence is no longer current", false,
 	},
+	"pull_request_not_found": {
+		http.StatusNotFound,
+		exit.NotFound,
+		"Chat's GitHub App finds no such pull request in the thread's repository",
+		false,
+	},
+	"pull_request_wrong_repository": {
+		http.StatusConflict, exit.Conflict, "the pull request belongs to another repository than the thread's", false,
+	},
+	"pull_request_attached_elsewhere": {
+		http.StatusConflict, exit.Conflict, "the pull request already belongs to another thread", false,
+	},
+	"thread_has_pull_request": {
+		http.StatusConflict, exit.Conflict, "the thread already carries another pull request", false,
+	},
 }
 
 func chatDeviceAPIError(res *http.Response, ambiguous bool) error {
 	status := res.StatusCode
 	if status == http.StatusBadRequest || status == http.StatusForbidden || status == http.StatusConflict ||
-		status == http.StatusTooManyRequests {
+		status == http.StatusTooManyRequests || status == http.StatusNotFound {
 		code := chatProblemCode(res)
 		if known, ok := chatDeviceProblems[code]; ok && known.status == status {
 			if known.throttle {
