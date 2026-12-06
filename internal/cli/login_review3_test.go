@@ -97,6 +97,88 @@ func TestRetireOnlyLegacyFilesInCurrentConfig(t *testing.T) {
 	}
 }
 
+func TestLegacySignInTombstoneKeepsOlderKeyringGrantHidden(t *testing.T) {
+	t.Parallel()
+
+	f := newFixture(t)
+	f.login()
+
+	const marker = "old-config/hep/credentials/session-qa.deleted"
+
+	account, older := f.session(), f.issuer.refreshToken()
+	approval := f.issuer.deviceForm.Load()
+	f.write(marker, "")
+	f.env = config.Source{"XDG_CONFIG_HOME": f.path("old-config")}
+
+	for _, shift := range []time.Duration{0, 14 * time.Minute} {
+		f.shift(shift)
+
+		out, stderr, code := f.run("", "gateway", "token", "--harness", "claude-code", "--auth", "login")
+		if code != int(exit.Blocked) || out != "" || !strings.Contains(stderr, "hep logout --env qa") {
+			t.Errorf("token with an older sign-in deletion marker = exit %d, want blocked", code)
+		}
+	}
+
+	if f.session() != account || f.issuer.refreshes.Load() != 0 || f.issuer.revokes.Load() != 0 {
+		t.Fatal("ordinary token use reached or changed the hidden grant")
+	}
+
+	f.keyringDown = true
+	if _, _, code := f.run("", "logout"); code == 0 || !f.exists(marker) {
+		t.Fatal("logout discarded the marker without checking the hidden grant")
+	}
+
+	f.keyringDown = false
+	f.issuer.revokeStatus.Store(503)
+
+	if _, _, code := f.run("", "login"); code == 0 || !f.exists(marker) ||
+		f.issuer.deviceForm.Load() != approval || f.session() != account {
+		t.Fatal("login replaced the hidden grant before Accounts confirmed revocation")
+	}
+
+	f.issuer.revokeStatus.Store(0)
+	f.deleteFails = true
+
+	if _, _, code := f.run("", "logout"); code == 0 || !f.exists(marker) || f.session() != account {
+		t.Fatal("logout discarded the marker before the keyring confirmed deletion")
+	}
+
+	f.deleteFails = false
+
+	before := len(listOf(&f.issuer.revoked))
+	f.mustRun("", "logout")
+
+	if got := listOf(&f.issuer.revoked)[before:]; !slices.Equal(got, []string{older}) ||
+		f.exists(marker) || f.session() != "" {
+		t.Fatal("logout did not revoke the hidden grant and then clear its marker")
+	}
+}
+
+func TestLoginRetiresTombstonedKeyringGrantBehindSharedFile(t *testing.T) {
+	t.Parallel()
+
+	f := newFixture(t)
+	f.login()
+
+	const (
+		marker = ".config/hep/credentials/session-qa.deleted"
+		file   = ".hep-session/credentials/session-qa.secret"
+		prior  = "fixture-shared-file-refresh"
+	)
+
+	older := f.issuer.refreshToken()
+	f.write(file, `{"version":1,"id":"shared-file","client_id":"hep","workspace":"ws_file",`+
+		`"refresh_token":"`+prior+`","issuer":"`+f.gateway.URL+`"}`)
+	f.write(marker, "")
+
+	f.login()
+
+	if got := listOf(&f.issuer.revoked); !slices.Equal(got, []string{older, prior}) ||
+		f.exists(marker) || f.exists(file) || !strings.Contains(f.session(), f.issuer.refreshToken()) {
+		t.Fatal("login did not retire both previous grants before leaving the new sign-in")
+	}
+}
+
 func TestOrdinaryTokenCommandBlocksWhenLegacyStoreCannotBeChecked(t *testing.T) {
 	t.Parallel()
 

@@ -144,8 +144,8 @@ func first(values ...string) string {
 }
 
 // LoadSession reads hep's usable sign-in for profile; nil when there is none.
-// An older file-backed sign-in must be retired explicitly before switching
-// to the shared one.
+// An older file-backed sign-in or deletion marker must be resolved
+// explicitly before switching to the shared sign-in.
 func (s *Service) LoadSession(profile Profile) (*Session, credentials.Location, error) {
 	if err := s.requireLegacyRetirement(profile); err != nil {
 		return nil, "", err
@@ -789,14 +789,24 @@ func (s *Service) SignOut(ctx context.Context, profile Profile) (signedIn bool, 
 	}
 	defer unlock()
 
-	signedIn, err = s.signOutLocked(ctx, profile, nil)
+	// Deleting the active shared file also clears the keyring entry. A
+	// legacy tombstone requires revoking that hidden grant first.
+	_, _, deleted := s.legacySessionFiles(profile)
+	if credentialPathMayExist(deleted) {
+		signedIn, err = s.retireLegacySession(ctx, profile)
+		if err != nil {
+			return signedIn, err
+		}
+	}
+
+	shared, err := s.signOutLocked(ctx, profile, nil)
 	if err != nil {
-		return signedIn, err
+		return signedIn || shared, err
 	}
 
 	retired, err := s.retireLegacySession(ctx, profile)
 
-	return signedIn || retired, err
+	return signedIn || shared || retired, err
 }
 
 func (s *Service) signOutLocked(
