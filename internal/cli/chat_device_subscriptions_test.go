@@ -206,7 +206,12 @@ func TestChatDeviceFeedCarriesSubscriptionEventsAsData(t *testing.T) {
 	}
 
 	// An issue thread's event names its issue, not a pull request.
-	body = strings.Replace(strings.Replace(event, `"pull_number":7`, `"issue_number":9`, 1), "checks_failing", "issue_closed", 1)
+	body = strings.Replace(
+		strings.Replace(event, `"pull_number":7`, `"issue_number":9`, 1),
+		"checks_failing",
+		"issue_closed",
+		1,
+	)
 	out = f.run(exit.OK, "", feedArgs(ompJoinOwner, "read")...)
 	var issuePage struct {
 		Items []struct{ Source map[string]any }
