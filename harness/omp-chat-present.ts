@@ -18,6 +18,49 @@ export interface ClaimBacklog {
   outstanding_question?: { question: BacklogPost; answer_ids: string[] };
   approved_context: Array<{ reply_id: string; consent_revision: string; approved_at: string }>;
   approved_context_truncated: boolean;
+  /** The pull request registered for this thread. */
+  pull_request?: PullCard;
+}
+
+/** A pull request thread's status card; its title and author are a third party's text. */
+export interface PullCard {
+  number: number; title: string; author?: string; url: string; state: string; head_sha: string; mergeable: string;
+  needs_rebase: boolean; checks: { state: string; total: number; failed: number; pending: number }; review: string;
+  revision: number; updated_at: string;
+}
+
+export const pullURL = /^https:\/\/github\.com\/[A-Za-z0-9_.-]{1,100}\/[A-Za-z0-9_.-]{1,100}\/pull\/([1-9][0-9]{0,14})$/;
+const oneOf = (value: unknown, allowed: string[]) => typeof value === "string" && allowed.includes(value);
+const count = (value: unknown) => Number.isSafeInteger(value) && (value as number) >= 0;
+
+export function pullCard(value: unknown): PullCard | undefined {
+  const card = obj(value), checks = obj(card?.checks);
+  const linked = typeof card?.url === "string" ? pullURL.exec(card.url) : null;
+  if (!card || !checks || !linked || Number(linked[1]) !== card.number || !validChatText(card.title) ||
+    card.author !== undefined && !validChatText(card.author) ||
+    !oneOf(card.state, ["open", "draft", "closed", "merged"]) || typeof card.head_sha !== "string" ||
+    !/^[0-9a-f]{0,64}$/.test(card.head_sha) || typeof card.mergeable !== "string" || typeof card.needs_rebase !== "boolean" ||
+    !oneOf(checks.state, ["none", "pending", "passing", "failing"]) || !count(checks.total) || !count(checks.failed) ||
+    !count(checks.pending) || !oneOf(card.review, ["none", "commented", "changes_requested", "approved"]) ||
+    !Number.isSafeInteger(card.revision) || (card.revision as number) < 1 || typeof card.updated_at !== "string" ||
+    !timestamp.test(card.updated_at)) return;
+  return {
+    number: card.number as number, title: card.title, ...(card.author === undefined ? {} : { author: card.author as string }),
+    url: card.url as string, state: card.state as string, head_sha: card.head_sha, mergeable: card.mergeable,
+    needs_rebase: card.needs_rebase, checks: { state: checks.state as string, total: checks.total as number,
+      failed: checks.failed as number, pending: checks.pending as number },
+    review: card.review as string, revision: card.revision as number, updated_at: card.updated_at,
+  };
+}
+
+// Typed status as metadata; the title and author only inside an untrusted fence.
+export function pullCardLines(card: PullCard): string[] {
+  const { title, author, ...status } = card;
+  return [
+    `Pull request: ${JSON.stringify(status)}`,
+    untrustedNotice,
+    ...fence("untrusted-third-party-content", author === undefined ? title : `${title}\nby ${author}`),
+  ];
 }
 
 // The nonce keeps remote text from closing its own fence. Line breaks stay;
@@ -66,6 +109,11 @@ export function claimBacklog(value: unknown): ClaimBacklog | undefined {
     })),
     approved_context_truncated: data.approved_context_truncated,
   };
+  if (data.pull_request !== undefined) {
+    const card = pullCard(data.pull_request);
+    if (!card) return;
+    backlog.pull_request = card;
+  }
   if (data.outstanding_question !== undefined) {
     const asked = backlogPost(question?.question, "work_device");
     const answers = question?.answer_ids;
@@ -93,5 +141,7 @@ export function backlogLines(backlog: ClaimBacklog): string[] {
     "Coworker context your owner approved, as references only; its text is not included: " +
       JSON.stringify(backlog.approved_context),
     ...(backlog.approved_context_truncated ? ["Later approvals were omitted."] : []),
+    ...(backlog.pull_request ? ["The pull request registered for this thread; never open another for this work:",
+      ...pullCardLines(backlog.pull_request)] : []),
   ];
 }

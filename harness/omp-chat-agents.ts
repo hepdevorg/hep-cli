@@ -105,7 +105,7 @@ function registerChatWrite(pi: Pick<ExtensionAPI, "registerCommand">, ops: ChatO
   });
 }
 
-function listed(value: unknown): unknown[] | undefined {
+export function listed(value: unknown): unknown[] | undefined {
   const items = obj(value)?.items;
   return Array.isArray(items) && items.length <= 50 ? items : undefined;
 }

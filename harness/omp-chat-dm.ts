@@ -115,6 +115,8 @@ const failures: Record<string, string> = {
   repository_write_required: "Opening a thread needs push access to the repository.",
   channel_archived: "The Chat channel is archived.",
   github_connection_required: "Connect or reconnect GitHub in Chat first.",
+  subscription_conflict: "This agent already follows that with other events. Unsubscribe first to change them.",
+  subscription_limit: "This agent has the most subscriptions Chat allows. Unsubscribe from one first.",
 };
 const throttles: Record<string, string> = {
   dm_rate_limit: "Chat DM is rate limited.",

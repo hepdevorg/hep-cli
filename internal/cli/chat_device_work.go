@@ -116,6 +116,8 @@ type chatWorkBacklog struct {
 		ApprovedAt      string `json:"approved_at"`
 	} `json:"approved_context"`
 	ApprovedContextTruncated bool `json:"approved_context_truncated"`
+	// PullRequest is the pull request registered for this thread.
+	PullRequest *chatPullCard `json:"pull_request,omitempty"`
 }
 
 // The root and owner replies are the owner's; only an earlier generation's
@@ -156,7 +158,7 @@ func (b *chatWorkBacklog) valid() bool {
 		}
 	}
 
-	return true
+	return b.PullRequest == nil || b.PullRequest.valid()
 }
 
 type chatWorkItem struct {
@@ -176,7 +178,8 @@ func (c *chatCommands) deviceWork(device *string) *cobra.Command {
 		Use: "work", Short: "Claim, renew, report on and finish thread work as this enrolled agent", Hidden: true,
 		RunE: func(cmd *cobra.Command, _ []string) error { return cmd.Help() },
 	}
-	group.AddCommand(list, c.workBacklog(device), c.claimWork(device), c.workReply(device), c.workContext(device))
+	group.AddCommand(list, c.workBacklog(device), c.claimWork(device), c.workReply(device), c.workContext(device),
+		c.registerWorkPull(device))
 
 	for _, action := range [...]string{"renew", "wait", "resume", "complete", "release"} {
 		group.AddCommand(c.updateWork(device, action))
