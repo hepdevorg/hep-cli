@@ -41,6 +41,7 @@ type chatFeedSource struct {
 	Hop             int32  `json:"hop,omitempty"`
 	EventType       string `json:"event_type,omitempty"`
 	PullNumber      int64  `json:"pull_number,omitempty"`
+	IssueNumber     int64  `json:"issue_number,omitempty"`
 }
 
 func (s *chatFeedSource) valid() bool {
@@ -53,7 +54,9 @@ func (s *chatFeedSource) valid() bool {
 		}
 	}
 
+	// A subscription event's thread is about a pull request or an issue, never both.
 	return chatFeedName.MatchString(s.Actor) && s.WorkGeneration >= 0 && s.Hop >= 0 && s.PullNumber >= 0 &&
+		s.IssueNumber >= 0 && (s.PullNumber == 0 || s.IssueNumber == 0) &&
 		(s.ConsentRevision == "" || chatFeedRevision.MatchString(s.ConsentRevision)) &&
 		(s.EventType == "" || chatFeedName.MatchString(s.EventType))
 }

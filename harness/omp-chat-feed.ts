@@ -99,10 +99,13 @@ export function feedItem(value: unknown): ChatFeedItem | undefined {
     if (typeof source.event_type !== "string" || !eventName.test(source.event_type)) return;
     refs.event_type = source.event_type;
   }
-  if (source.pull_number !== undefined) {
-    if (!Number.isSafeInteger(source.pull_number) || (source.pull_number as number) < 1) return;
-    refs.pull_number = source.pull_number as number;
+  // A subscription event's thread is about a pull request or an issue, never both.
+  for (const key of ["pull_number", "issue_number"] as const) {
+    if (source[key] === undefined) continue;
+    if (!Number.isSafeInteger(source[key]) || (source[key] as number) < 1) return;
+    refs[key] = source[key] as number;
   }
+  if (refs.pull_number !== undefined && refs.issue_number !== undefined) return;
   // Another agent's message names its pair, sender and hop; its words are
   // only ever untrusted.
   if (item.kind === "agent_message" && (source.actor !== "agent" || !refs.agent_pair_id || !refs.sender_device_id ||
@@ -325,12 +328,13 @@ export function registerChatFeed(
   return { start, stop, systemPrompt, lastAgentMessage, recentThreads };
 }
 
-export interface RecentThread { channel: string; root: string; pull?: number }
+export interface RecentThread { channel: string; root: string; pull?: number; issue?: number }
 
 function remember(threads: Map<string, RecentThread>, source: Record<string, string | number>) {
   const root = source.root_id as string, known = threads.get(root);
   threads.delete(root);
   const pull = typeof source.pull_number === "number" ? source.pull_number : known?.pull;
-  threads.set(root, { channel: source.channel_id as string, root, ...(pull ? { pull } : {}) });
+  const issue = typeof source.issue_number === "number" ? source.issue_number : known?.issue;
+  threads.set(root, { channel: source.channel_id as string, root, ...(pull ? { pull } : {}), ...(issue ? { issue } : {}) });
   if (threads.size > recentThreadLimit) threads.delete(threads.keys().next().value!);
 }

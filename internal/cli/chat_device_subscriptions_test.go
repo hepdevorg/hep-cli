@@ -205,12 +205,26 @@ func TestChatDeviceFeedCarriesSubscriptionEventsAsData(t *testing.T) {
 		t.Fatalf("subscription event lost its data: %s", out)
 	}
 
+	// An issue thread's event names its issue, not a pull request.
+	body = strings.Replace(strings.Replace(event, `"pull_number":7`, `"issue_number":9`, 1), "checks_failing", "issue_closed", 1)
+	out = f.run(exit.OK, "", feedArgs(ompJoinOwner, "read")...)
+	var issuePage struct {
+		Items []struct{ Source map[string]any }
+	}
+	if err := sonic.ConfigStd.Unmarshal([]byte(out), &issuePage); err != nil || len(issuePage.Items) != 1 ||
+		issuePage.Items[0].Source["issue_number"] != float64(9) || issuePage.Items[0].Source["pull_number"] != nil ||
+		issuePage.Items[0].Source["event_type"] != "issue_closed" {
+		t.Fatalf("issue event lost its data: %s (%v)", out, err)
+	}
+
 	for _, invalid := range []string{
 		strings.Replace(event, `"untrusted":{"text":"Checks failing (2)"}`, `"text":"Checks failing (2)"`, 1),
 		strings.Replace(event, `,"event_type":"checks_failing"`, "", 1),
 		strings.Replace(event, `"root_id":"`+workRoot+`",`, "", 1),
 		strings.Replace(event, `"event_type":"checks_failing"`, `"event_type":"Checks failing"`, 1),
 		strings.Replace(event, `"pull_number":7`, `"pull_number":-7`, 1),
+		strings.Replace(event, `"pull_number":7`, `"issue_number":-9`, 1),
+		strings.Replace(event, `"pull_number":7`, `"pull_number":7,"issue_number":9`, 1),
 	} {
 		body = invalid
 

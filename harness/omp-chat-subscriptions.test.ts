@@ -262,6 +262,17 @@ test("subscription events stay data: untrusted text is fenced and coworkers brin
   assert.equal(feedItem({ ...coworker, source: { ...coworker.source, root_id: undefined } }), undefined);
   assert.equal(feedItem({ ...coworker, source: { ...coworker.source, event_type: "Thread reply" } }), undefined);
   assert.equal(feedItem({ ...coworker, source: { ...coworker.source, pull_number: 0 } }), undefined);
+  // An issue thread's event names its issue to the model; a thread is never both.
+  const { pull_number: _, ...issueSource } = { ...source, event_type: "issue_closed", issue_number: 9 };
+  const issue = feedItem({ sequence: 5, kind: "subscription_event", created_at: created,
+    source: { actor: "integration", ...issueSource }, untrusted: { text: "Closed" } });
+  assert.ok(issue);
+  assert.deepEqual(issue.source, issueSource);
+  assert.match(feedContent(issue), /"event_type":"issue_closed","issue_number":9/);
+  assert.ok(!feedContent(issue).includes("pull_number"));
+  assert.equal(feedItem({ ...coworker, source: { ...coworker.source, issue_number: 9 } }), undefined);
+  assert.equal(feedItem({ ...coworker, source: { ...issueSource, actor: "coworker", issue_number: 0 } }), undefined);
+  assert.equal(feedItem({ ...coworker, source: { ...issueSource, actor: "coworker", issue_number: 1.5 } }), undefined);
   const owner = feedItem({ ...coworker, source: { ...coworker.source, actor: "owner" }, text: "my own note" });
   assert.match(feedContent(owner!), /Your owner wrote:\n<owner-text nonce="[0-9a-f]{16}">\nmy own note\n/);
 });

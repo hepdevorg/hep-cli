@@ -99,7 +99,7 @@ export function registerChatSubscriptions(
         if (!names.size) { ctx.ui.notify("No repository channel is available to your owner.", "warning"); return; }
         const choices: Choice[] = [
           ...recentThreads(session.owner).filter(thread => names.has(thread.channel)).map(thread => ({
-            label: `${names.get(thread.channel)} · thread ${thread.root.slice(0, 8)}${thread.pull ? ` · PR #${thread.pull}` : ""}`,
+            label: `${names.get(thread.channel)} · thread ${thread.root.slice(0, 8)}${thread.pull ? ` · PR #${thread.pull}` : ""}${thread.issue ? ` · issue #${thread.issue}` : ""}`,
             channel: thread.channel, root: thread.root,
           })),
           ...[...names].map(([channel, name]) => ({ label: `${name} · whole channel`, channel })),
