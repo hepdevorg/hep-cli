@@ -330,8 +330,9 @@ export function registerChatWork(pi: ToolHost, stateDir: string, timings: WorkTi
 
   // Chat's verdicts on a registration; none of them ends the claim.
   const pullVerdicts: Record<string, string> = {
-    pull_request_not_found: "Chat's GitHub App finds no such pull request in the claimed thread's repository. Check the URL; do not open another pull request because of this.",
+    pull_request_not_found: "The claim owner's GitHub connection finds no such pull request in the claimed thread's repository. Check the URL; do not open another pull request because of this.",
     pull_request_wrong_repository: "That pull request is in another repository than the claimed thread's. Chat attaches only pull requests in the thread's repository.",
+    pull_request_not_authored: "The claim owner's GitHub account did not open that pull request. Register only the pull request you opened for this thread.",
     pull_request_attached_elsewhere: "That pull request already belongs to another thread, and it stays there.",
     thread_has_pull_request: "The claimed thread already carries another pull request.",
   };
@@ -339,7 +340,7 @@ export function registerChatWork(pi: ToolHost, stateDir: string, timings: WorkTi
   pi.registerTool({
     name: "hep_chat_work_register_pr",
     label: "Register your pull request",
-    description: "Right after you open a pull request for the claimed work, register it here by its GitHub URL. Chat verifies it exists in the claimed thread's repository and attaches it to that thread, whose card and timeline then follow it. Registering the same pull request again is harmless.",
+    description: "Right after you open a pull request for the claimed work, register it here by its GitHub URL. Chat checks it is in the claimed thread's repository and was opened by the claim owner's GitHub account, then attaches it to that thread, whose card and timeline then follow it. Registering the same pull request again is harmless.",
     parameters: Type.Object({ url: Type.String({ description: "The pull request's URL: https://github.com/OWNER/REPO/pull/NUMBER" }) }),
     approval: "write",
     loadMode: "essential",

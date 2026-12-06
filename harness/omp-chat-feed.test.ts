@@ -454,7 +454,8 @@ test("registering a pull request acts on the held claim's thread, shows its card
 
   // Chat's verdicts never end the claim; the fence is still current.
   for (const [problem, pattern] of [["pull_request_not_found", /no such pull request/], ["pull_request_wrong_repository", /another repository/],
-    ["pull_request_attached_elsewhere", /another thread/], ["thread_has_pull_request", /already carries another/]] as const) {
+    ["pull_request_not_authored", /did not open/], ["pull_request_attached_elsewhere", /another thread/],
+    ["thread_has_pull_request", /already carries another/]] as const) {
     verdict = { code: problem === "pull_request_not_found" ? 3 : 4, problem: { problem } };
     const refused = await f.tool("hep_chat_work_register_pr", { url: prURL });
     assert.ok(refused.error && pattern.test(refused.text), problem);

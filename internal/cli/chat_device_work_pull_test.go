@@ -59,6 +59,7 @@ func TestChatDeviceWorkRegisterPRSendsTheFenceAndPrintsTheVerifiedCard(t *testin
 	}{
 		{http.StatusNotFound, "pull_request_not_found", exit.NotFound},
 		{http.StatusConflict, "pull_request_wrong_repository", exit.Conflict},
+		{http.StatusConflict, "pull_request_not_authored", exit.Conflict},
 		{http.StatusConflict, "pull_request_attached_elsewhere", exit.Conflict},
 		{http.StatusConflict, "thread_work_conflict", exit.Conflict},
 	} {

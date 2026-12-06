@@ -61,11 +61,14 @@ var chatDeviceProblems = map[string]struct {
 	"pull_request_not_found": {
 		http.StatusNotFound,
 		exit.NotFound,
-		"Chat's GitHub App finds no such pull request in the thread's repository",
+		"the claim owner's GitHub connection finds no such pull request in the thread's repository",
 		false,
 	},
 	"pull_request_wrong_repository": {
 		http.StatusConflict, exit.Conflict, "the pull request belongs to another repository than the thread's", false,
+	},
+	"pull_request_not_authored": {
+		http.StatusConflict, exit.Conflict, "the claim owner's GitHub account did not open the pull request", false,
 	},
 	"pull_request_attached_elsewhere": {
 		http.StatusConflict, exit.Conflict, "the pull request already belongs to another thread", false,
