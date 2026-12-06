@@ -8,6 +8,7 @@ import (
 	"errors"
 	"fmt"
 	"io/fs"
+	"path"
 	"regexp"
 	"slices"
 	"strings"
@@ -16,6 +17,25 @@ import (
 // OmpChat is the omp Chat extension module users load with `omp -e`. Every
 // module it imports ships beside it under the same name in each release.
 const OmpChat = "omp-chat.ts"
+
+// OmpChatPattern names every shipped module: users download exactly the
+// release assets that match it.
+const OmpChatPattern = "omp-chat*.ts"
+
+// ReadOmpChatModule reads one module, refusing anything but a regular file:
+// a symlink would ship whatever it points to, not a reviewed module.
+func ReadOmpChatModule(fsys fs.FS, name string) ([]byte, error) {
+	info, err := fs.Lstat(fsys, name)
+	if err != nil {
+		return nil, fmt.Errorf("omp Chat module %s: %w", name, err)
+	}
+
+	if !info.Mode().IsRegular() {
+		return nil, fmt.Errorf("omp Chat module %s is not a regular file", name)
+	}
+
+	return fs.ReadFile(fsys, name)
+}
 
 // A relative module specifier: `from "./x.ts"` (imports and re-exports),
 // `import "./x.ts"` and `import("./x.ts")`.
@@ -50,9 +70,9 @@ func OmpChatModules(fsys fs.FS) ([]string, error) {
 			continue
 		}
 
-		data, err := fs.ReadFile(fsys, name)
+		data, err := ReadOmpChatModule(fsys, name)
 		if err != nil {
-			return nil, fmt.Errorf("omp Chat module %s: %w", name, err)
+			return nil, err
 		}
 
 		seen[name] = true
@@ -79,8 +99,9 @@ func OmpChatModules(fsys fs.FS) ([]string, error) {
 }
 
 // CheckOmpChatBundle checks a release bundle against the source modules: it
-// holds exactly those modules, byte for byte, every import among them
-// resolves inside the bundle, and SHA256SUMS lists each with its checksum.
+// holds exactly those modules, as regular files named like OmpChatPattern and
+// byte for byte, every import among them resolves inside the bundle, and
+// SHA256SUMS lists each with its checksum.
 func CheckOmpChatBundle(source, bundle fs.FS) error {
 	want, err := OmpChatModules(source)
 	if err != nil {
@@ -94,6 +115,13 @@ func CheckOmpChatBundle(source, bundle fs.FS) error {
 
 	if !slices.Equal(got, want) {
 		return fmt.Errorf("release bundle has omp Chat modules %v, want %v", got, want)
+	}
+
+	for _, name := range got {
+		if matched, err := path.Match(OmpChatPattern, name); err != nil || !matched {
+			return fmt.Errorf("release bundle module %s is not named %s, so users would not download it", name,
+				OmpChatPattern)
+		}
 	}
 
 	sums, err := fs.ReadFile(bundle, "SHA256SUMS")
@@ -115,12 +143,12 @@ func CheckOmpChatBundle(source, bundle fs.FS) error {
 	var problems []error
 
 	for _, name := range want {
-		data, err := fs.ReadFile(bundle, name)
+		data, err := ReadOmpChatModule(bundle, name)
 		if err != nil {
 			return err
 		}
 
-		original, err := fs.ReadFile(source, name)
+		original, err := ReadOmpChatModule(source, name)
 		if err != nil {
 			return err
 		}

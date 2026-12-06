@@ -84,7 +84,8 @@ build:
 	go build -trimpath -o .local/hep ./cmd/hep
 # build-release builds every platform into a staging directory, adds the omp
 # Chat extension's modules (the entry and everything it imports, from the
-# import graph), checks that bundle, and publishes the complete set to
+# import graph; regular files only, copied by the Go tool so no symlink is
+# followed), checks that bundle, and publishes the complete set to
 # DIST/VERSION only once every step succeeded. BUILD_ARGS=-a forces a full
 # rebuild.
 build-release: need-version
@@ -94,8 +95,7 @@ build-release: need-version
 	    $(RELEASE_ENV) GOOS=$$os GOARCH=$$arch go build $(BUILD_ARGS) $(RELEASE_FLAGS) -o "$$stage/hep_$(VERSION)_$${os}_$${arch}" ./cmd/hep; \
 	  done; \
 	  $(RELEASE_ENV) go version > "$$stage/GOVERSION"; \
-	  modules="$$(go run ./harness/cmd/omp-chat-release list harness)"; \
-	  for module in $$modules; do cp "harness/$$module" "$$stage/$$module"; done; \
+	  modules="$$(go run ./harness/cmd/omp-chat-release stage harness "$$stage")"; \
 	  ( cd "$$stage" && if command -v sha256sum >/dev/null 2>&1; then sha256sum hep_* $$modules > SHA256SUMS; else shasum -a 256 hep_* $$modules > SHA256SUMS; fi ); \
 	  go run ./harness/cmd/omp-chat-release check harness "$$stage"; \
 	  out="$(DIST)/$(VERSION)"; rm -rf "$$out"; mkdir -p "$$out"; cp "$$stage"/* "$$out"/; \

@@ -3,7 +3,9 @@ package harness_test
 import (
 	"crypto/sha256"
 	"encoding/hex"
+	"io/fs"
 	"os"
+	"path/filepath"
 	"slices"
 	"strings"
 	"testing"
@@ -128,5 +130,67 @@ func TestCheckOmpChatBundleRequiresEveryModuleAndItsChecksum(t *testing.T) {
 
 	if err := harness.CheckOmpChatBundle(source, tampered); err == nil {
 		t.Fatal("a module whose checksum does not match was accepted")
+	}
+}
+
+// A committed symlink would ship the bytes it points to, not a reviewed module.
+func TestOmpChatModulesRefuseSymlinks(t *testing.T) {
+	t.Parallel()
+
+	_, err := harness.OmpChatModules(fstest.MapFS{
+		"omp-chat.ts":   {Data: []byte(`export const x = 1;`)},
+		"omp-chat-x.ts": {Mode: fs.ModeSymlink, Data: []byte("../../etc/passwd")},
+	})
+	if err == nil || !strings.Contains(err.Error(), "omp-chat-x.ts is not a regular file") {
+		t.Fatalf("a symlinked module was accepted: %v", err)
+	}
+
+	dir := t.TempDir()
+	if err := os.WriteFile(filepath.Join(dir, "omp-chat.ts"), []byte(`import "./omp-chat-x.ts";`), 0o600); err != nil {
+		t.Fatal(err)
+	}
+
+	if err := os.WriteFile(filepath.Join(dir, "real.ts"), []byte(`export const x = 1;`), 0o600); err != nil {
+		t.Fatal(err)
+	}
+
+	if err := os.Symlink("real.ts", filepath.Join(dir, "omp-chat-x.ts")); err != nil {
+		t.Fatal(err)
+	}
+
+	root, err := os.OpenRoot(dir)
+	if err != nil {
+		t.Fatal(err)
+	}
+	defer root.Close() //nolint:errcheck // Read-only.
+
+	if _, err := harness.OmpChatModules(root.FS()); err == nil {
+		t.Fatal("a symlink inside the source root was followed")
+	}
+}
+
+func TestCheckOmpChatBundleRefusesSymlinksAndUndownloadedNames(t *testing.T) {
+	t.Parallel()
+
+	source := fstest.MapFS{
+		"omp-chat.ts": {Data: []byte(`import { x } from "./shared.ts";`)},
+		"shared.ts":   {Data: []byte(`export const x = 1;`)},
+	}
+	bundle := fstest.MapFS{"omp-chat.ts": source["omp-chat.ts"], "shared.ts": source["shared.ts"]}
+	bundle["SHA256SUMS"] = &fstest.MapFile{Data: sums(bundle, "omp-chat.ts", "shared.ts")}
+
+	// The README downloads only omp-chat*.ts, so shared.ts would be missing for users.
+	err := harness.CheckOmpChatBundle(source, bundle)
+	if err == nil || !strings.Contains(err.Error(), "shared.ts is not named omp-chat*.ts") {
+		t.Fatalf("a module users would not download was accepted: %v", err)
+	}
+
+	source = fstest.MapFS{"omp-chat.ts": {Data: []byte(`export const x = 1;`)}}
+	bundle = fstest.MapFS{"omp-chat.ts": {Mode: fs.ModeSymlink, Data: []byte("/home/someone/omp-chat.ts")}}
+	bundle["SHA256SUMS"] = &fstest.MapFile{Data: sums(source, "omp-chat.ts")}
+
+	if err := harness.CheckOmpChatBundle(source, bundle); err == nil ||
+		!strings.Contains(err.Error(), "not a regular file") {
+		t.Fatalf("a symlinked bundle module was accepted: %v", err)
 	}
 }
