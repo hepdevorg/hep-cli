@@ -57,9 +57,9 @@ else if (args.includes("event-types")) reply({ items: [
   { event_type: "run_failed", label: "Workflow run failed", channel_wide: true },
 ] });
 else if (args.includes("list")) reply({ items: [
-  { id: ${JSON.stringify(channelSub)}, device, target: "channel", channel_id: ${JSON.stringify(app)},
-    event_types: ["checks_failing"], origin: "device", created_at: ${JSON.stringify(created)} },
   { id: ${JSON.stringify(workspaceSub)}, device, target: "workspace", origin: "browser", created_at: ${JSON.stringify(created)} },
+  ...(control.browserOnly ? [] : [{ id: ${JSON.stringify(channelSub)}, device, target: "channel", channel_id: ${JSON.stringify(app)},
+    event_types: ["checks_failing"], origin: "device", created_at: ${JSON.stringify(created)} }]),
 ] });
 else if (args.includes("add") && control.addProblem) fail(control.addProblem);
 else if (args.includes("add")) reply({ id: ${JSON.stringify(channelSub)}, device, target: flag("--root-id") ? "thread" : "channel",
@@ -182,17 +182,25 @@ test("/hep-chat-subscribe offers threads this session's feed delivered, without 
   f.handlers.get("session_shutdown")!({ type: "session_shutdown" }, f.ctx);
 });
 
-test("/hep-chat-unsubscribe confirms, revokes the chosen subscription and surfaces Chat's codes", async t => {
+test("/hep-chat-unsubscribe offers only what this agent created, confirms, and surfaces Chat's codes", async t => {
   const f = await fixture(t);
   const unsubscribe = f.commands.get("hep-chat-unsubscribe")!;
-  f.answers.push(1, false);
+  // The browser-created workspace subscription comes first in the listing but
+  // is never offered: the picker holds only the agent's own channel subscription.
+  f.answers.push(1);
+  await unsubscribe("", f.ctx);
+  f.answers.push(0, false);
   await unsubscribe("", f.ctx);
   assert.deepEqual(await f.writes(), []);
-  f.answers.push(1, true);
+  f.answers.push(0, true);
   await unsubscribe("", f.ctx);
   const [remove] = await f.writes();
-  assert.equal(at(remove, "--subscription-id"), workspaceSub);
+  assert.equal(at(remove, "--subscription-id"), channelSub);
   assert.equal(f.notices.at(-1), "Unsubscribed. Chat stops sending those events at once.");
+  await f.setControl({ browserOnly: "yes" });
+  await unsubscribe("", f.ctx);
+  assert.equal(f.notices.at(-1), "This agent created none of its Chat subscriptions here. Manage the others in Chat in the browser.");
+  assert.equal((await f.writes()).length, 1);
 
   await f.setControl({ addProblem: "subscription_conflict" });
   f.answers.push(0, 0, true);

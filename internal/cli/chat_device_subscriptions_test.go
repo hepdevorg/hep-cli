@@ -94,6 +94,12 @@ func TestChatDeviceSubscriptionsListRemoveAndEventTypes(t *testing.T) {
 			deleted++
 
 			return approvalsAuthReply(http.StatusNoContent, ""), nil
+		case r.Method == http.MethodDelete && r.URL.Path == subscriptionPath+"/"+workRoot:
+			// Chat refuses a browser-created or another seat's subscription.
+			return approvalsAuthReply(
+				http.StatusNotFound,
+				`{"code":"not_found","detail":"private upstream description"}`,
+			), nil
 		case r.Method == http.MethodGet && r.URL.Path == "/v1/agent-subscriptions/event-types":
 			return approvalsAuthReply(http.StatusOK,
 				`{"items":[{"event_type":"checks_failing","label":"Checks failing","channel_wide":true},`+
@@ -134,6 +140,11 @@ func TestChatDeviceSubscriptionsListRemoveAndEventTypes(t *testing.T) {
 	}
 
 	f.run(exit.Usage, "", seatArgs([]string{"subscriptions", "remove"}, "--subscription-id", "not-a-uuid")...)
+
+	out = f.run(exit.NotFound, "", seatArgs([]string{"subscriptions", "remove"}, "--subscription-id", workRoot)...)
+	if !strings.Contains(out, "this device created") || strings.Contains(out, "private upstream description") {
+		t.Fatalf("unexpected refusal: %s", out)
+	}
 
 	out = f.run(exit.OK, "", seatArgs([]string{"subscriptions", "event-types"})...)
 	if !strings.Contains(out, `"event_type":"checks_failing"`) || !strings.Contains(out, `"channel_wide":false`) {

@@ -163,7 +163,7 @@ func (c *chatCommands) removeSubscription(device *string) *cobra.Command {
 	var id string
 
 	cmd := &cobra.Command{
-		Use: "remove", Short: "Revoke one of this device's own subscriptions", Args: noArgs,
+		Use: "remove", Short: "Revoke a subscription this device created for itself", Args: noArgs,
 		RunE: func(cmd *cobra.Command, _ []string) error {
 			id = strings.ToLower(id)
 			if !chatDeviceUUID(id) {
@@ -175,6 +175,13 @@ func (c *chatCommands) removeSubscription(device *string) *cobra.Command {
 					return r.request(ctx, token, http.MethodDelete, chatDeviceSubscriptions+"/"+id, nil,
 						http.StatusNoContent, nil)
 				})
+			if exit.CodeOf(err) == exit.NotFound {
+				// Chat revokes from a seat only what that seat created; the
+				// owner's browser manages the rest.
+				return exit.New(exit.NotFound,
+					"no subscription this device created has that ID; the owner manages the others in Chat")
+			}
+
 			if err != nil {
 				return err
 			}
@@ -185,7 +192,8 @@ func (c *chatCommands) removeSubscription(device *string) *cobra.Command {
 			}{true, id})
 		},
 	}
-	cmd.Flags().StringVar(&id, "subscription-id", "", "Subscription UUID from `subscriptions list`")
+	cmd.Flags().
+		StringVar(&id, "subscription-id", "", "ID of a subscription with origin device from `subscriptions list`")
 
 	return cmd
 }

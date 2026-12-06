@@ -142,7 +142,7 @@ export function registerChatSubscriptions(
   });
 
   pi.registerCommand("hep-chat-unsubscribe", {
-    description: "Revoke one of this enrolled agent's Chat subscriptions",
+    description: "Revoke a Chat subscription this enrolled agent created",
     async handler(args, ctx) {
       if (ctx.mode !== "tui" || !ctx.hasUI) return;
       if (args.trim()) { ctx.ui.notify("Use /hep-chat-unsubscribe without arguments.", "warning"); return; }
@@ -150,12 +150,18 @@ export function registerChatSubscriptions(
         const own = await listing(ops, session, signal);
         if (!active()) return;
         if (typeof own === "string") { ctx.ui.notify(own, "warning"); return; }
-        const { items, lines } = own;
-        if (!items.length) { ctx.ui.notify("This agent has no Chat subscriptions.", "info"); return; }
-        const picked = await pickChatTarget(ctx, "Unsubscribe this agent from", lines, signal);
-        if (!active() || picked === undefined || !items[picked]) return;
-        const target = items[picked];
-        if (!await confirmChatChoice(ctx, `Stop sending ${lines[picked]} to this agent?`, signal) || !active()) return;
+        // A seat revokes only what it created; the owner manages the rest in Chat.
+        const removable = own.items.flatMap((item, i) => item.origin === "device" ? [{ item, line: own.lines[i] }] : []);
+        if (!removable.length) {
+          ctx.ui.notify(own.items.length
+            ? "This agent created none of its Chat subscriptions here. Manage the others in Chat in the browser."
+            : "This agent has no Chat subscriptions.", "info");
+          return;
+        }
+        const picked = await pickChatTarget(ctx, "Unsubscribe this agent from", removable.map(entry => entry.line), signal);
+        if (!active() || picked === undefined || !removable[picked]) return;
+        const { item: target, line } = removable[picked];
+        if (!await confirmChatChoice(ctx, `Stop sending ${line} to this agent?`, signal) || !active()) return;
         const result = await ops.call(session, ["subscriptions", "remove"], signal, ["--subscription-id", target.id]);
         if (!active()) return;
         const value = obj(result.value);
