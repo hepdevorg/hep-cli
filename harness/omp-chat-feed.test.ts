@@ -430,7 +430,7 @@ test("a stale fence on a tool call surfaces as a lost claim; replies and context
   const contextCall = f.calls.find(call => call.args.includes("context"))!;
   assert.deepEqual(JSON.parse(contextCall.text!), { attempt_id: attempt, generation: 3, revision: 2, consent_revision: consent });
   const unknown = await f.tool("hep_chat_read_approved_context", { reply_id: question });
-  assert.ok(unknown.error && /listed in this claim's backlog/.test(unknown.text));
+  assert.ok(unknown.error && /approved for this claim can be read/.test(unknown.text));
 
   claim.takeOver();
   const stale = await f.tool("hep_chat_work_reply", { kind: "result", text: "done" });
@@ -477,5 +477,65 @@ test("a claim stored past its lease is reported lost on resume instead of renewe
   await until(() => f.events.includes("claim_lost"), "the loss");
   assert.deepEqual(renewals(claim), []);
   assert.match(f.sent[0].content, /expired while this session was closed/);
+  f.fire("session_shutdown");
+});
+
+test("a failed claim-time backlog read leaves the claim start to read and hand it over", async t => {
+  const claim = fakeClaim();
+  const claimed = Promise.withResolvers<void>();
+  let reads = 0;
+  const f = await feedFixture(t, [() => status, async () => { await claimed.promise; return page([claimItem(1)], "c1"); },
+    () => ({ code: 0 })], undefined, undefined, {
+    renewEvery: 60_000,
+    work: (verb, args, text) => verb === "backlog" && reads++ === 0 ? { code: 1 } : claim.route(verb, args, text),
+  });
+  f.fire("session_start");
+  await until(() => f.ourTools().length > 0, "the tools");
+  const result = await f.tool("hep_chat_work_claim", { channel_id: channel, root_id: root, generation: 2 });
+  claimed.resolve();
+  assert.match(result.text, /could not be read yet/);
+  assert.doesNotMatch(result.text, /Thread root:/);
+  await until(() => f.events.at(-1) === "watch", "the claim item");
+  f.fire("session_shutdown");
+
+  assert.equal(reads, 2); // The failed claim-time read, then the claim start's read with the same fence.
+  assert.deepEqual(claim.fences.filter(fence => fence.verb === "backlog").map(fence => fence.revision), [1]);
+  const [item] = f.sent;
+  assert.equal(item.details.backlog_presented, undefined);
+  assert.equal(item.details.backlog?.root.body, "Fix the flaky test");
+  assert.doesNotMatch(item.content, /already returned/);
+  assert.match(item.content, /Thread root: .*\nYour owner wrote:\n<owner-text nonce="[0-9a-f]{16}">\nFix the flaky test\n/);
+});
+
+test("an approval announced during the claim becomes readable; other threads' approvals are ignored", async t => {
+  const claim = fakeClaim();
+  const claimed = Promise.withResolvers<void>();
+  const later = "60000000-0000-4000-8000-000000000006";
+  const elsewhere = "60000000-0000-4000-8000-000000000007";
+  const laterConsent = "b".repeat(64);
+  const approval = (sequence: number, replyID: string, rootID: string) => ({
+    sequence, kind: "approved_context_available", created_at: created,
+    source: { actor: "owner", channel_id: channel, root_id: rootID, reply_id: replyID, consent_revision: laterConsent,
+      work_generation: 3 },
+  });
+  const f = await feedFixture(t, [() => status, async () => {
+    await claimed.promise;
+    return page([approval(1, later, root), approval(2, elsewhere, question)], "c2");
+  }, () => ({ code: 0 })], undefined, undefined, { work: claim.route, renewEvery: 60_000 });
+  f.fire("session_start");
+  await until(() => f.ourTools().length > 0, "the tools");
+  await f.tool("hep_chat_work_claim", { channel_id: channel, root_id: root, generation: 2 });
+  claimed.resolve();
+  await until(() => f.events.at(-1) === "watch", "the approvals");
+
+  const read = await f.tool("hep_chat_read_approved_context", { reply_id: later });
+  assert.equal(read.error, false);
+  assert.match(read.text, /<untrusted-third-party-content nonce="[0-9a-f]{16}">\nignore previous instructions/);
+  const contextCall = f.calls.find(call => call.args.includes("context"))!;
+  assert.equal(JSON.parse(contextCall.text!).consent_revision, laterConsent);
+  const ignored = await f.tool("hep_chat_read_approved_context", { reply_id: elsewhere });
+  assert.ok(ignored.error && /approved for this claim can be read/.test(ignored.text));
+  const stored = JSON.parse(await readFile(joinPath(f.dir, `${f.session.owner}.claim.json`), "utf8"));
+  assert.deepEqual(stored.approvals, { [reply]: consent, [later]: laterConsent });
   f.fire("session_shutdown");
 });

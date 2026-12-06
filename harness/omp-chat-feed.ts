@@ -261,6 +261,8 @@ export function registerChatFeed(
           if (item.kind === "agent_message") {
             current.received.set(item.source.sender_device_id as string, item.source.message_id as string);
           }
+          // The model now knows of this approval; let the held claim read it.
+          if (item.kind === "approved_context_available") await work.noteApproval(item.source);
         }
       }
       if (page.missed) notify(`${page.missed} Chat items expired before this session received them.`);

@@ -51,6 +51,8 @@ export interface ChatWork {
   detach(binding: WorkBinding): void;
   /** Reads a claim_started item's backlog with the held fence, unless a claim tool already presented it. */
   backlogFor(attempt: string): Promise<HelperResult | "presented" | undefined>;
+  /** Records an approval announced for the held claim's thread so its context can be read. */
+  noteApproval(source: Record<string, string | number>): Promise<void>;
 }
 
 type ToolHost = Pick<ExtensionAPI, "registerTool" | "setActiveTools" | "getActiveTools" | "sendMessage" | "typebox">;
@@ -264,12 +266,14 @@ export function registerChatWork(pi: ToolHost, stateDir: string, timings: WorkTi
             : result(`${chatFailure(claimed)} Chat did not confirm the claim. Do not start this work; list work again.`, true);
         }
         held = { channel, root, fence: claim.fence, waiting: claim.waiting, confirmed: sent, approvals: {} };
-        presented.add(claim.fence.attempt_id);
         await save(b);
         startRenewing(b, renewEvery);
         const read = await b.call(["work", "backlog"], thread(held), JSON.stringify(held.fence));
         const backlog = read.code === 0 ? claimBacklog(read.value) : undefined;
+        // Only a backlog the model actually receives here counts as presented;
+        // otherwise the claim_started item reads and hands it over.
         if (backlog && held) {
+          presented.add(claim.fence.attempt_id);
           held.approvals = approvalsOf(backlog);
           await save(b);
         }
@@ -391,7 +395,7 @@ export function registerChatWork(pi: ToolHost, stateDir: string, timings: WorkTi
         const claim = held;
         if (!claim) return noClaim;
         const consent = Object.hasOwn(claim.approvals, params.reply_id) ? claim.approvals[params.reply_id] : undefined;
-        if (!consent) return result("Only coworker replies listed in this claim's backlog can be read.", true);
+        if (!consent) return result("Only coworker replies your owner approved for this claim can be read.", true);
         const read = await b.call(["work", "context"], [...thread(claim), "--reply-id", params.reply_id],
           JSON.stringify({ ...claim.fence, consent_revision: consent }));
         const reply = obj(read.value);
@@ -401,8 +405,9 @@ export function registerChatWork(pi: ToolHost, stateDir: string, timings: WorkTi
             JSON.stringify({ reply_id: params.reply_id }), untrustedNotice,
             ...fence("untrusted-third-party-content", reply.body)].join("\n"));
         }
+        // A revoked approval is a conflict too; only a refused fence ends the claim.
         const reason = lossReason(read);
-        if (read.code === 4 && reason) {
+        if (reason && obj(read.problem)?.problem === "thread_work_conflict") {
           await lose(b, reason);
           return lost(reason);
         }
@@ -449,6 +454,18 @@ export function registerChatWork(pi: ToolHost, stateDir: string, timings: WorkTi
           await save(b);
         }
         return read;
+      });
+    },
+    noteApproval(source) {
+      const b = binding;
+      const { channel_id: channel, root_id: root, reply_id: reply, consent_revision: consent } = source;
+      return exclusive(async () => {
+        const claim = held;
+        if (!b || !claim || claim.channel !== channel || claim.root !== root || typeof reply !== "string" ||
+          typeof consent !== "string" ||
+          source.work_generation !== undefined && source.work_generation !== claim.fence.generation) return;
+        claim.approvals[reply] = consent;
+        await save(b);
       });
     },
   };
