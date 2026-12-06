@@ -42,19 +42,21 @@ const (
 var chatUUID = regexp.MustCompile(`^[0-9a-f]{8}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{12}$`)
 
 type chatCommands struct {
-	env       *Env
-	envName   string
-	workspace string
+	env        *Env
+	envName    string
+	workspace  string
+	ompSession string
 }
 
 type chatRun struct {
-	profile   gateway.Profile
-	service   *gateway.Service
-	http      http.Client
-	api       string
-	console   string
-	workspace string
-	device    bool
+	profile             gateway.Profile
+	service             *gateway.Service
+	http                http.Client
+	api                 string
+	console             string
+	workspace           string
+	device              bool
+	deviceJoinAttempted bool
 }
 
 type chatSession struct {
@@ -99,7 +101,7 @@ func chatCommand(env *Env) *cobra.Command {
 	}
 	group.PersistentFlags().StringVar(&c.envName, "env", gateway.DefaultEnv, "hepos environment (prod or qa)")
 	group.PersistentFlags().
-		StringVar(&c.workspace, "workspace", "", "Selected Accounts workspace UUID (required except for device disconnect)")
+		StringVar(&c.workspace, "workspace", "", "Explicit Accounts workspace UUID")
 
 	channels := &cobra.Command{
 		Use: "channels", Short: "Find repository channels",
@@ -300,6 +302,14 @@ func (e *chatPostRetry) retrySuffix() string {
 
 func (e *chatPostRetry) Unwrap() error { return e.err }
 
+// Let receipt writers report the committed request ID when stdout closes.
+func catchChatReceiptSIGPIPE() func() {
+	pipe := make(chan os.Signal, 1)
+	signal.Notify(pipe, syscall.SIGPIPE)
+
+	return func() { signal.Stop(pipe) }
+}
+
 func (c *chatCommands) post() *cobra.Command {
 	var (
 		stdin     bool
@@ -381,12 +391,7 @@ func (c *chatCommands) post() *cobra.Command {
 				)
 			}
 
-			// With the default SIGPIPE action Go exits on a broken stdout
-			// pipe before Write can return EPIPE and report the receipt ID.
-			pipe := make(chan os.Signal, 1)
-
-			signal.Notify(pipe, syscall.SIGPIPE)
-			defer signal.Stop(pipe)
+			defer catchChatReceiptSIGPIPE()()
 
 			if jsonOutput(cmd) {
 				err = printJSON(cmd, struct {
@@ -519,6 +524,8 @@ func (r *chatRun) verifyWorkspace(ctx context.Context, token string) (chatSessio
 var errChatUnauthorized = errors.New("chat refused the access token")
 
 func (r *chatRun) request(ctx context.Context, token, method, path string, body []byte, want int, out any) error {
+	dm := r.device && strings.HasPrefix(path, "/agent-dms/")
+
 	req, err := http.NewRequestWithContext(ctx, method, r.api+"/v1"+path, bytes.NewReader(body))
 	if err != nil {
 		return exit.New(exit.Failure, "could not prepare Chat request")
@@ -537,11 +544,19 @@ func (r *chatRun) request(ctx context.Context, token, method, path string, body 
 			return ctx.Err()
 		}
 
+		if dm {
+			return errChatDMAmbiguous
+		}
+
 		return exit.New(exit.Failure, "could not reach Chat")
 	}
 	defer res.Body.Close() //nolint:errcheck // A read-only response close cannot change the receipt already read.
 
 	if res.StatusCode != want {
+		if dm {
+			return chatDMHTTPError(res)
+		}
+
 		if r.device {
 			return chatDeviceHTTPError(method, res.StatusCode)
 		}
@@ -573,12 +588,16 @@ func (r *chatRun) request(ctx context.Context, token, method, path string, body 
 	}
 
 	limit := chatMaxResponse
-	if r.device {
+	if r.device && !dm {
 		limit = 4 << 10
 	}
 
 	data, err := io.ReadAll(io.LimitReader(res.Body, int64(limit)+1))
 	if err != nil || len(data) > limit || sonic.ConfigStd.Unmarshal(data, out) != nil {
+		if dm {
+			return errChatDMAmbiguous
+		}
+
 		return exit.New(exit.Failure, "Chat returned an unreadable response")
 	}
 

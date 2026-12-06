@@ -10,14 +10,15 @@ import (
 	"github.com/hepdevorg/hep-cli/internal/exit"
 )
 
-// apiFailure is a product API's refusal of a command (Flows, Publish): its
+// apiFailure is a product API's refusal of a command:
 // exit code, the API's stable problem code, the message and the command that
 // comes next, if any.
 type apiFailure struct {
-	code    exit.Code
-	problem string
-	message string
-	next    string
+	code              exit.Code
+	problem           string
+	message           string
+	next              string
+	retryAfterSeconds int
 }
 
 func (f *apiFailure) Error() string { return f.message }
@@ -25,12 +26,13 @@ func (f *apiFailure) Error() string { return f.message }
 func (f *apiFailure) Unwrap() error { return &exit.Error{Code: f.code, Err: errors.New(f.message)} }
 
 // jsonError is a --json error document's error object, its members always
-// in this order; problem and next only for an apiFailure.
+// in this order; product problem, next command and retry delay are optional.
 type jsonError struct {
-	Code    string `json:"code"`
-	Message string `json:"message"`
-	Problem string `json:"problem,omitempty"`
-	Next    string `json:"next,omitempty"`
+	Code              string `json:"code"`
+	Message           string `json:"message"`
+	Problem           string `json:"problem,omitempty"`
+	Next              string `json:"next,omitempty"`
+	RetryAfterSeconds int    `json:"retry_after_seconds,omitempty"`
 }
 
 // problemExit is the exit code of an API answer status whose problem code

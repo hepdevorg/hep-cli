@@ -1,0 +1,272 @@
+import { spawn } from "node:child_process";
+import { randomUUID } from "node:crypto";
+import type { ExtensionAPI, ExtensionCommandContext } from "@oh-my-pi/pi-coding-agent";
+import { composeDM, confirmDMAction, showDMPage } from "./omp-chat-dm-ui.ts";
+
+const uuid = /^[0-9a-f]{8}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{12}$/;
+const nilUUID = "00000000-0000-0000-0000-000000000000";
+const pageSize = 10;
+const maxMessageLength = 10_000;
+const timestamp = /^\d{4}-\d\d-\d\dT\d\d:\d\d:\d\d(?:\.\d+)?Z$/;
+
+export function validChatUUID(value: unknown): value is string {
+  return typeof value === "string" && uuid.test(value) && value !== nilUUID;
+}
+
+export interface ChatSeat { id: string; workspace: string }
+export interface DMMessage { id: string; body: string; sender: "owner" | "agent"; created_at: string }
+interface DMSession { owner: string; file: string }
+interface DMDestination extends DMSession, ChatSeat {}
+interface DMIntent extends DMDestination { text: string; requestID: string }
+interface DMPage { items: DMMessage[]; cursor?: string }
+interface HelperResult { code: number; value?: unknown; problem?: unknown }
+
+const obj = (value: unknown) => value !== null && typeof value === "object" && !Array.isArray(value)
+  ? value as Record<string, unknown> : undefined;
+
+export function chatSeat(value: unknown): ChatSeat | undefined {
+  const item = obj(value);
+  if (item?.name === "hep Chat device" && validChatUUID(item.id) && validChatUUID(item.workspace_id)) {
+    return { id: item.id, workspace: item.workspace_id };
+  }
+}
+
+function validText(text: unknown): text is string {
+  if (typeof text !== "string" || text.length > maxMessageLength * 2 || !text.isWellFormed() || !text.trim()) return false;
+  let count = 0;
+  for (const _ of text) if (++count > maxMessageLength) return false;
+  return true;
+}
+
+function dmMessage(value: unknown): value is DMMessage {
+  const m = obj(value);
+  return !!m && validChatUUID(m.id) && validText(m.body) && (m.sender === "owner" || m.sender === "agent") &&
+    typeof m.created_at === "string" && timestamp.test(m.created_at) && Number.isFinite(Date.parse(m.created_at));
+}
+
+function dmPage(value: unknown, previous?: string): DMPage | undefined {
+  const data = obj(value);
+  if (!Array.isArray(data?.items) || data.items.length > pageSize || !data.items.every(dmMessage)) return;
+  const cursor = data.next_cursor;
+  if (cursor !== undefined && (typeof cursor !== "string" || Buffer.byteLength(cursor) > 128 ||
+    /[\x00\r\n]/.test(cursor) || !cursor || !cursor.isWellFormed() || cursor === previous || !data.items.length)) return;
+  return { items: data.items, cursor };
+}
+
+function parseJSON(text: string): unknown {
+  try { return JSON.parse(text); } catch { return undefined; }
+}
+
+function runDMHelper(helper: string, args: string[], signal: AbortSignal, text?: string): Promise<HelperResult> {
+  if (signal.aborted) return Promise.resolve({ code: -1 });
+  const { promise, resolve } = Promise.withResolvers<HelperResult>();
+  const child = spawn(helper, args, { stdio: [text === undefined ? "ignore" : "pipe", "pipe", "pipe"], timeout: 60_000 });
+  let stdout = "", stderr = "", oversized = false;
+  const stop = () => { child.kill(); };
+  signal.addEventListener("abort", stop, { once: true });
+  const take = (kind: "stdout" | "stderr", chunk: string, bound: number) => {
+    if (oversized) return;
+    const current = kind === "stdout" ? stdout : stderr;
+    if (current.length + chunk.length > bound) { oversized = true; stop(); return; }
+    if (kind === "stdout") stdout += chunk;
+    else stderr += chunk;
+  };
+  child.stdout!.setEncoding("utf8").on("data", (chunk: string) => take("stdout", chunk, 1 << 20));
+  child.stderr!.setEncoding("utf8").on("data", (chunk: string) => take("stderr", chunk, 8 << 10));
+  child.stdin?.on("error", () => { /* The exit and receipt determine whether the send succeeded. */ });
+  child.once("error", stop);
+  child.once("close", code => {
+    signal.removeEventListener("abort", stop);
+    if (signal.aborted || oversized || code === null) { resolve({ code: -1 }); return; }
+    resolve(code === 0 ? { code, value: parseJSON(stdout) } : { code, problem: obj(parseJSON(stderr))?.error });
+  });
+  if (text !== undefined) child.stdin!.end(text, "utf8");
+  return promise;
+}
+
+function chatFailure(result: HelperResult): string {
+  const error = obj(result.problem);
+  if (result.code === 4 && error?.problem === "dm_storage_limit") return "This Chat DM reached its storage limit.";
+  if (result.code === 4 && error?.problem === "dm_message_intent_conflict") {
+    return "Chat rejected a request ID that already belongs to different text.";
+  }
+  const rateLimited = error?.problem === "dm_rate_limit";
+  if (result.code === 1 && (rateLimited || error?.problem === "dm_append_busy")) {
+    const seconds = error.retry_after_seconds;
+    const delay = typeof seconds === "number" && Number.isInteger(seconds) && seconds > 0 && seconds <= 3600
+      ? `Retry after ${seconds} seconds.` : "Retry later.";
+    return `${rateLimited ? "Chat DM is rate limited." : "Chat DM is busy."} ${delay}`;
+  }
+  return "Chat did not confirm this operation.";
+}
+
+function sameDestination(a: DMDestination, b: DMDestination): boolean {
+  return a.owner === b.owner && a.file === b.file && a.id === b.id && a.workspace === b.workspace;
+}
+
+export function registerChatDM(
+  pi: Pick<ExtensionAPI, "registerCommand">, helper: string | undefined, joinPending: () => boolean,
+) {
+  let operation: AbortController | undefined;
+  let older: (DMDestination & { cursor: string }) | undefined;
+  let pending: DMIntent | undefined;
+
+  const stop = () => {
+    operation?.abort();
+    older = undefined;
+  };
+
+  async function inLocalSession(
+    ctx: ExtensionCommandContext,
+    run: (session: DMSession, signal: AbortSignal, active: () => boolean) => Promise<void> | void,
+    confirmation?: "read" | "retry" | "discard",
+  ) {
+    const owner = ctx.sessionManager.getSessionId();
+    const file = ctx.sessionManager.getSessionFile();
+    if (!validChatUUID(owner) || !file) {
+      ctx.ui.notify("Open the saved omp session that joined Chat.", "warning");
+      return;
+    }
+    if (joinPending() || operation) { ctx.ui.notify("Another Chat operation is still open.", "warning"); return; }
+    const controller = new AbortController();
+    operation = controller;
+    const { signal } = controller;
+    const active = () => !signal.aborted && ctx.sessionManager.getSessionId() === owner &&
+      ctx.sessionManager.getSessionFile() === file;
+    try {
+      if (confirmation && (!await confirmDMAction(ctx, confirmation, signal) || !active())) return;
+      await run({ owner, file }, signal, active);
+    } catch {
+      if (active()) ctx.ui.notify("The local Chat command could not finish.", "warning");
+    } finally {
+      operation = undefined;
+    }
+  }
+
+  async function inSession(
+    ctx: ExtensionCommandContext,
+    run: (session: DMDestination, signal: AbortSignal, active: () => boolean) => Promise<void>,
+    confirmation?: "read" | "retry" | "discard",
+  ) {
+    if (!helper) {
+      ctx.ui.notify("Set HEP_CHAT_HELPER to the output of `/absolute/path/to/hep chat device helper-path`, then restart omp.", "warning");
+      return;
+    }
+    await inLocalSession(ctx, async (session, signal, active) => {
+      const status = await runDMHelper(helper, ["chat", "--env", "qa", "device", "status", "--omp-session", session.owner, "--json"], signal);
+      if (!active()) return;
+      const seat = status.code === 0 ? chatSeat(status.value) : undefined;
+      if (!seat) {
+        ctx.ui.notify("No verified Chat device for this saved session. Return to the enrolled session or run /join-hep-chat.", "warning");
+        return;
+      }
+      await run({ ...session, ...seat }, signal, active);
+    }, confirmation);
+  }
+
+  function forgetRetry(ctx: ExtensionCommandContext) {
+    pending = undefined;
+    ctx.ui.notify("Forgot the retry. A message Chat already received is not deleted.", "info");
+  }
+
+  function call(session: DMDestination, action: string, signal: AbortSignal, flags: string[], text?: string) {
+    return runDMHelper(helper!, ["chat", "--env", "qa", "--workspace", session.workspace, "device", "dm", action,
+      "--omp-session", session.owner, "--device-id", session.id, "--json", ...flags], signal, text);
+  }
+
+  async function deliver(ctx: ExtensionCommandContext, intent: DMIntent, signal: AbortSignal, active: () => boolean) {
+    const result = await call(intent, "send", signal, ["--request-id", intent.requestID], intent.text);
+    const value = obj(result.value);
+    const committed = result.code === 0 && dmMessage(value) && value.sender === "agent" &&
+      value.body === intent.text && obj(value)?.request_id === intent.requestID;
+    if (committed && pending === intent) pending = undefined;
+    if (!active()) return;
+    if (committed) {
+      ctx.ui.notify("Chat DM sent.", "info");
+    } else {
+      ctx.ui.notify(`${chatFailure(result)} Use /retry-hep-chat to resend the exact message, or /retry-hep-chat discard to forget it.`, "warning");
+    }
+  }
+
+  pi.registerCommand("read-hep-chat", {
+    description: "Read the private Chat DM here; use ‘older’ for the next page",
+    async handler(args, ctx) {
+      if (ctx.mode !== "tui" || !ctx.hasUI) return;
+      const action = args.trim();
+      if (action && action !== "older") { ctx.ui.notify("Use /read-hep-chat or /read-hep-chat older.", "warning"); return; }
+      await inSession(ctx, async (session, signal, active) => {
+        const cursor = action && older && sameDestination(older, session) ? older.cursor : undefined;
+        if (action && !cursor) { ctx.ui.notify("No older page is available. Run /read-hep-chat first.", "info"); return; }
+        const result = await call(session, "read", signal, ["--limit", String(pageSize), ...(cursor ? ["--cursor", cursor] : [])]);
+        if (!active()) return;
+        const page = result.code === 0 ? dmPage(result.value, cursor) : undefined;
+        if (!page) {
+          ctx.ui.notify(result.code === 3 ? "No private Chat DM is available yet." : chatFailure(result), "warning");
+          return;
+        }
+        older = page.cursor ? { ...session, cursor: page.cursor } : undefined;
+        await showDMPage(ctx, page.items, !!page.cursor, signal);
+      }, "read");
+    },
+  });
+
+  pi.registerCommand("send-hep-chat", {
+    description: "Compose and explicitly send one plain-text message to your private Chat DM",
+    async handler(args, ctx) {
+      if (ctx.mode !== "tui" || !ctx.hasUI) return;
+      if (args.trim()) { ctx.ui.notify("Use /send-hep-chat without arguments to open the private composer.", "warning"); return; }
+      if (pending) {
+        ctx.ui.notify("A message needs a receipt. Use /retry-hep-chat or /retry-hep-chat discard.", "warning");
+        return;
+      }
+      await inSession(ctx, async (session, signal, active) => {
+        const text = await composeDM(ctx, signal);
+        if (!active() || text === undefined) return;
+        if (!validText(text)) { ctx.ui.notify("A Chat message must be nonblank and at most 10,000 characters.", "warning"); return; }
+        const intent = { ...session, text, requestID: randomUUID() };
+        pending = intent;
+        await deliver(ctx, intent, signal, active);
+      });
+    },
+  });
+
+  pi.registerCommand("retry-hep-chat", {
+    description: "Retry the exact unconfirmed message, or discard the in-memory retry",
+    async handler(args, ctx) {
+      if (ctx.mode !== "tui" || !ctx.hasUI) return;
+      const action = args.trim();
+      if (action && action !== "discard") { ctx.ui.notify("Use /retry-hep-chat or /retry-hep-chat discard.", "warning"); return; }
+      const discard = action === "discard";
+      const intent = pending;
+      if (!intent || intent.owner !== ctx.sessionManager.getSessionId()) {
+        ctx.ui.notify("No unconfirmed send belongs to this session.", "info");
+        return;
+      }
+      if (discard && intent.file === ctx.sessionManager.getSessionFile()) {
+        // This forgets only local memory in the original session; it does
+        // not access Chat and must still work once the device is revoked.
+        await inLocalSession(ctx, session => {
+          if (intent.owner === session.owner && intent.file === session.file) forgetRetry(ctx);
+        }, "discard");
+        return;
+      }
+      await inSession(ctx, async (session, signal, active) => {
+        if (intent.id !== session.id || intent.workspace !== session.workspace) {
+          ctx.ui.notify("The Chat device changed. This retry belongs to the original enrollment.", "warning");
+          return;
+        }
+        if (discard) {
+          forgetRetry(ctx);
+          return;
+        }
+        if (!sameDestination(intent, session)) {
+          ctx.ui.notify("The session file moved. Use /retry-hep-chat discard to forget the old retry.", "warning");
+          return;
+        }
+        await deliver(ctx, intent, signal, active);
+      }, discard ? "discard" : "retry");
+    },
+  });
+
+  return { stop, busy: () => !!operation };
+}

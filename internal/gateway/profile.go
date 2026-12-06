@@ -202,7 +202,7 @@ func (p Profile) sessionAudiences() []Audience {
 
 func (p Profile) loginCommand() string {
 	if p.chatDevice {
-		return "hep chat device join --env " + p.Name + " --workspace UUID --name LABEL"
+		return "hep chat device join --env " + p.Name
 	}
 
 	return "hep login --env " + p.Name

@@ -363,7 +363,7 @@ func (s *Service) SignIn(
 		return nil, err
 	}
 
-	redeemed, err := s.deviceSignIn(ctx, profile, show, false)
+	redeemed, err := s.deviceSignIn(ctx, profile, show, false, false)
 	if err != nil {
 		return nil, err
 	}
