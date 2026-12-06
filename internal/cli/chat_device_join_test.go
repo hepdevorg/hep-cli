@@ -174,8 +174,8 @@ func (f *chatChooserFixture) chooserTransport(r *http.Request) (*http.Response, 
 
 func TestChatDeviceChooserBindsVerifiedSeatToOriginalOMPSession(t *testing.T) {
 	f := newChatChooserFixture(t)
-	f.selected(exit.OK, "", "login")
-	person := f.secrets[credentials.Service+"/session-chat-qa"]
+	f.login()
+	person := f.secrets[credentials.Service+"/session-qa"]
 	f.calls = nil
 	f.currentSeat = strings.Replace(chooserSeatJSON, chooserSeat, ompOtherSession, 1)
 
@@ -241,7 +241,7 @@ func TestChatDeviceChooserBindsVerifiedSeatToOriginalOMPSession(t *testing.T) {
 	f.run(exit.OK, "", "device", "status")
 
 	if !slices.Equal(f.calls, []string{"GET /v1/devices/session", "GET /v1/devices/current"}) ||
-		f.secrets[credentials.Service+"/session-chat-qa"] != person {
+		f.secrets[credentials.Service+"/session-qa"] != person {
 		t.Fatalf("status retargeted or join replaced the previous person sign-in: %v", f.calls)
 	}
 
@@ -256,7 +256,7 @@ func TestChatDeviceChooserBindsVerifiedSeatToOriginalOMPSession(t *testing.T) {
 
 	if !slices.Equal(f.calls, []string{
 		"POST /oauth/device_authorization", "POST /oauth/token", "GET /v1/devices/session", "POST /oauth/revoke",
-	}) || f.secrets[credentials.Service+"/session-chat-qa"] != person {
+	}) || f.secrets[credentials.Service+"/session-qa"] != person {
 		t.Fatalf("an invalid receipt was persisted or its grant was not revoked: %v", f.calls)
 	}
 
@@ -286,7 +286,7 @@ func TestChatDeviceChooserBindsVerifiedSeatToOriginalOMPSession(t *testing.T) {
 
 func TestChatDeviceChooserCanDisconnectAfterInterruptedConfirmationAndEndedGrant(t *testing.T) {
 	f := newChatChooserFixture(t)
-	f.selected(exit.OK, "", "login")
+	f.login()
 
 	ctx, cancel := context.WithCancel(t.Context())
 	defer cancel()
@@ -353,7 +353,7 @@ func TestChatDeviceChooserRefusesUnverifiedApprovalURLs(t *testing.T) {
 
 func TestChatDeviceChooserRequiresStoreAndRecoversFromCancel(t *testing.T) {
 	f := newChatChooserFixture(t)
-	f.env.Keyring = nil
+	f.env.Keyring = downRing{}
 	f.run(exit.Blocked, "", "device", "join")
 
 	if len(f.calls) != 0 || f.opened != "" {

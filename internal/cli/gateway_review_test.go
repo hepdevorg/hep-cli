@@ -335,18 +335,28 @@ func TestGatewayShortSessionRefused(t *testing.T) {
 	}
 }
 
-// TestGatewaySignInRevokedOnLockError: a sign-in hep cannot store (here:
-// the session lock fails) is revoked at once.
+// A login in another config root must use the same lock as the existing
+// sign-in. If that lock fails, revoke only the new grant and keep the old one.
 func TestGatewaySignInRevokedOnLockError(t *testing.T) {
 	t.Parallel()
 
 	f := newFixture(t)
-	if err := os.MkdirAll(f.path(".config/hep/gateway/session-qa.lock"), 0o700); err != nil {
+	f.login()
+	previous := f.session()
+	path := f.path(".hep-session/gateway/session-qa.lock")
+
+	if err := os.Remove(path); err != nil && !os.IsNotExist(err) {
 		t.Fatal(err)
 	}
 
+	if err := os.MkdirAll(path, 0o700); err != nil {
+		t.Fatal(err)
+	}
+
+	f.env = config.Source{"XDG_CONFIG_HOME": f.path("other-config"), "HOME": f.path("other-home")}
+
 	if _, _, code := f.run("", "login"); code == 0 || f.issuer.revokes.Load() != 1 ||
-		f.issuer.revokeForm.Load().Get("token") != f.issuer.refreshToken() {
+		f.issuer.revokeForm.Load().Get("token") != f.issuer.refreshToken() || f.session() != previous {
 		t.Fatalf("login with a broken lock = %d, revokes %d", code, f.issuer.revokes.Load())
 	}
 }

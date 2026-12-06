@@ -22,10 +22,10 @@ func todoCommand(env *Env) *cobra.Command {
 	group := &cobra.Command{
 		Use:   "todo",
 		Short: "Work the hepos Todo queue",
-		Long: "Work the hepos Todo queue. Run `hep login --product todo` (device sign-in), store a scoped " +
-			"workspace key (hep_, from Accounts → Workspace → API keys) with `hep login --product todo --auth " +
-			"key`, or set " + todoKeyVariable + " to one; the variable wins over a stored key, which wins over " +
-			"the sign-in.",
+		Long: "Work the hepos Todo queue. Run `hep login` (device sign-in), store a scoped workspace key " +
+			"(hep_, from Accounts → Workspace → API keys) with `hep key store todo`, or set " + todoKeyVariable +
+			" to one; the variable wins over a stored key, which wins over the sign-in. Notifications require " +
+			"the human sign-in.",
 		Args: func(_ *cobra.Command, args []string) error {
 			if len(args) != 0 {
 				return exit.New(exit.Usage, "unknown Todo command; run `hep todo --help`")

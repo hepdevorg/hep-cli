@@ -19,6 +19,7 @@ import (
 	"github.com/hepdevorg/hep-cli/internal/config"
 	"github.com/hepdevorg/hep-cli/internal/credentials"
 	"github.com/hepdevorg/hep-cli/internal/exit"
+	"github.com/hepdevorg/hep-cli/internal/gateway"
 )
 
 const (
@@ -49,11 +50,14 @@ type chatFixture struct {
 func newChatFixture(t *testing.T) *chatFixture {
 	t.Helper()
 
-	secrets := map[string]string{credentials.Service + "/session-qa": "preserve-aggregate"}
+	secrets := map[string]string{credentials.Service + "/session-chat-qa": "old-chat-session"}
 	f := &chatFixture{t: t, secrets: secrets, workspace: chatWorkspace}
+	home := t.TempDir()
+
 	f.env = cli.Env{
-		Source:  config.Source{"HOME": t.TempDir(), "HEP_CHAT_API_KEY": "hep_fixture_unused"},
-		Keyring: memRing{secrets: secrets},
+		Source:      config.Source{"HOME": home, "HEP_CHAT_API_KEY": "hep_fixture_unused"},
+		Keyring:     memRing{secrets: secrets},
+		AccountHome: home,
 		Getwd: func() (string, error) {
 			t.Error("Chat inferred context from the working directory")
 			return "", errors.New("unexpected cwd")
@@ -61,6 +65,10 @@ func newChatFixture(t *testing.T) *chatFixture {
 		OpenURL: func(_ context.Context, address string) error {
 			f.opened = address
 			return nil
+		},
+		Gateway: &cli.GatewayHooks{
+			HTTP:  &http.Client{Transport: todoRoundTripFunc(f.transport)},
+			Sleep: func(ctx context.Context, _ time.Duration) error { return ctx.Err() },
 		},
 		Chat: &cli.ChatHooks{
 			HTTP:  &http.Client{Transport: todoRoundTripFunc(f.transport)},
@@ -77,6 +85,16 @@ func (f *chatFixture) run(want exit.Code, stdin string, args ...string) string {
 }
 
 func (f *chatFixture) runContext(ctx context.Context, want exit.Code, stdin string, args ...string) string {
+	return f.execute(ctx, want, stdin, append([]string{"chat"}, args...)...)
+}
+
+func (f *chatFixture) login() {
+	f.t.Helper()
+
+	f.execute(f.t.Context(), exit.OK, "", "login", "--json")
+}
+
+func (f *chatFixture) execute(ctx context.Context, want exit.Code, stdin string, args ...string) string {
 	f.t.Helper()
 
 	var out, stderr bytes.Buffer
@@ -84,8 +102,7 @@ func (f *chatFixture) runContext(ctx context.Context, want exit.Code, stdin stri
 	env := f.env
 	env.Stdin, env.Stdout, env.Stderr = strings.NewReader(stdin), &out, &stderr
 
-	cmd := append([]string{"chat"}, args...)
-	code := cli.Execute(ctx, &env, cmd)
+	code := cli.Execute(ctx, &env, args)
 
 	output := out.String() + stderr.String()
 	for _, secret := range []string{"chat-secret", "hep_fixture_unused"} {
@@ -124,7 +141,7 @@ func (f *chatFixture) transport(r *http.Request) (*http.Response, error) {
 			r.Header.Get("Authorization"),
 		) ||
 			r.URL.User != nil {
-			f.t.Error("Chat request did not use the dedicated OAuth bearer")
+			f.t.Error("Chat request did not use a Chat audience bearer")
 		}
 
 		if r.Method == http.MethodGet && r.URL.Path == "/v1/session" {
@@ -148,13 +165,13 @@ func (f *chatFixture) transport(r *http.Request) (*http.Response, error) {
 				`"token_endpoint":"`+chatIssuer+`/oauth/token","revocation_endpoint":"`+chatIssuer+`/oauth/revoke"}`), nil
 		}
 
-		if r.Method != http.MethodPost || r.ParseForm() != nil || r.PostForm.Get("client_id") != "hepy-cli" {
-			f.t.Error("Chat must use the dedicated device client")
+		if r.Method != http.MethodPost || r.ParseForm() != nil || r.PostForm.Get("client_id") != gateway.HepClient {
+			f.t.Error("human Chat authentication must use the shared hep client")
 			return nil, errors.New("unexpected issuer request")
 		}
 
-		if r.URL.Path != "/oauth/revoke" && !slices.Equal(r.PostForm["resource"], []string{"hepy-api"}) {
-			f.t.Error("Chat must request exactly one audience")
+		if r.URL.Path != "/oauth/token" && r.PostForm.Has("resource") {
+			f.t.Error("device authorization or revocation named a resource")
 		}
 
 		switch r.URL.Path {
@@ -164,6 +181,10 @@ func (f *chatFixture) transport(r *http.Request) (*http.Response, error) {
 		case "/oauth/token":
 			switch r.PostForm.Get("grant_type") {
 			case "urn:ietf:params:oauth:grant-type:device_code":
+				if r.PostForm.Get("resource") != chatAudience {
+					return approvalsAuthReply(http.StatusBadRequest, `{"error":"invalid_target"}`), nil
+				}
+
 				f.polls++
 				if r.PostForm.Get("device_code") != "chat-secret-device" {
 					f.t.Error("wrong device code")
@@ -178,6 +199,10 @@ func (f *chatFixture) transport(r *http.Request) (*http.Response, error) {
 					),
 				), nil
 			case "refresh_token":
+				if !slices.Equal(r.PostForm["resource"], []string{chatAudience}) {
+					f.t.Error("refresh did not request exactly the Chat audience")
+				}
+
 				f.refreshes++
 				if r.PostForm.Get("refresh_token") != "chat-secret-refresh-1" {
 					f.t.Error("refresh did not use the saved Chat credential")
@@ -199,107 +224,50 @@ func (f *chatFixture) transport(r *http.Request) (*http.Response, error) {
 	return nil, errors.New("unexpected Chat fixture request")
 }
 
-func TestChatDeviceSignInRequiresWorkspaceAndKeepsPreviousOnMismatch(t *testing.T) {
+func TestChatVerifiesWorkspaceOnEachCommand(t *testing.T) {
 	f := newChatFixture(t)
 	f.run(exit.Usage, "", "channels", "list")
 	f.selected(exit.Auth, "", "channels", "list")
 	f.selected(exit.Usage, "", "channels", "list", "--token", "chat-secret-unsafe")
+	f.selected(exit.Usage, "", "login")
+	f.run(exit.Usage, "", "disconnect")
 
 	if len(f.apiCalls) != 0 || f.polls != 0 {
 		t.Fatal("invalid or unsigned commands reached the service")
 	}
 
-	if got := f.selected(exit.OK, "", "login"); !strings.Contains(got, chatWorkspace) {
-		t.Fatalf("login did not report the verified workspace: %s", got)
+	f.login()
+
+	if len(f.apiCalls) != 0 {
+		t.Fatal("shared login called the Chat API")
+	}
+
+	if got := f.selected(exit.OK, "", "status"); !strings.Contains(got, chatWorkspace) {
+		t.Fatalf("status did not report the verified workspace: %s", got)
 	}
 
 	f.workspace = otherWork
-	f.selected(exit.Auth, "", "login")
 	f.selected(exit.Auth, "", "read", chatChannelID)
 
-	if !slices.Equal(f.apiCalls, []string{"GET /v1/session", "GET /v1/session", "GET /v1/session"}) ||
-		!slices.Equal(f.revocations, []string{"chat-secret-refresh-2"}) {
-		t.Fatal("workspace mismatch performed an operation or retained the new sign-in")
+	if !slices.Equal(f.apiCalls, []string{"GET /v1/session", "GET /v1/session"}) ||
+		len(f.revocations) != 0 || f.polls != 1 {
+		t.Fatal("workspace mismatch performed an operation or triggered a new sign-in")
 	}
 
 	f.workspace = chatWorkspace
 	f.selected(exit.OK, "", "status")
-	f.run(exit.OK, "", "disconnect")
+	f.execute(t.Context(), exit.OK, "", "logout")
 	f.selected(exit.Auth, "", "status")
 
-	if !slices.Equal(f.revocations, []string{"chat-secret-refresh-2", "chat-secret-refresh-1"}) ||
-		f.secrets[credentials.Service+"/session-qa"] != "preserve-aggregate" {
-		t.Fatal("disconnect did not revoke exactly the Chat sign-in")
-	}
-}
-
-func TestChatLoginInterruptionReportsCleanupOutcome(t *testing.T) {
-	for _, tc := range []struct {
-		name      string
-		json      bool
-		stageFail bool
-	}{
-		{name: "text with retained grant"},
-		{name: "json with retained grant", json: true},
-		{name: "json with unsaved grant", json: true, stageFail: true},
-	} {
-		t.Run(tc.name, func(t *testing.T) {
-			f := newChatFixture(t)
-
-			ctx, cancel := context.WithCancel(t.Context())
-			defer cancel()
-
-			if tc.stageFail {
-				f.env.Keyring = flakyRing{
-					memRing: memRing{secrets: f.secrets}, unwritable: "session-chat-qa-revoke",
-				}
-			}
-
-			f.env.Chat.HTTP.Transport = todoRoundTripFunc(func(r *http.Request) (*http.Response, error) {
-				if r.URL.Path == "/v1/session" {
-					cancel()
-
-					return nil, r.Context().Err()
-				}
-
-				res, err := f.transport(r)
-				if r.URL.Path == "/oauth/token" && tc.stageFail {
-					cancel()
-				}
-
-				return res, err
-			})
-
-			args := []string{"login", "--env", "qa", "--workspace", chatWorkspace}
-			if tc.json {
-				args = append(args, "--json")
-			}
-
-			output := f.runContext(ctx, exit.Interrupted, "", args...)
-			if tc.stageFail {
-				if !strings.Contains(output, "hep could not keep it") || strings.Contains(output, "disconnect") {
-					t.Fatalf("interruption did not report that the grant was not retained: %s", output)
-				}
-			} else if !strings.Contains(output, "hep kept it") ||
-				!strings.Contains(output, "hep chat disconnect --env qa") || strings.Contains(output, "hep logout") {
-				t.Fatalf("interruption did not report Chat recovery for the correct environment: %s", output)
-			}
-
-			if (tc.json && !strings.Contains(output, `"code":"interrupted"`)) ||
-				(!tc.json && !strings.Contains(output, "hep: interrupted:")) {
-				t.Fatalf("interruption did not use the requested error format: %s", output)
-			}
-
-			if len(f.revocations) != 0 {
-				t.Fatal("interrupt handling waited on a network revocation")
-			}
-		})
+	if !slices.Equal(f.revocations, []string{"chat-secret-refresh-1"}) ||
+		f.secrets[credentials.Service+"/session-chat-qa"] != "old-chat-session" {
+		t.Fatal("logout did not revoke exactly the shared session")
 	}
 }
 
 func TestChatChannelPaginationAndVerifiedOpen(t *testing.T) {
 	f := newChatFixture(t)
-	f.selected(exit.OK, "", "login")
+	f.login()
 
 	f.api = func(r *http.Request) *http.Response {
 		switch r.URL.Path {
@@ -373,7 +341,7 @@ func TestChatChannelPaginationAndVerifiedOpen(t *testing.T) {
 
 func TestChatReadSeparatesMessageLinesFromMetadata(t *testing.T) {
 	f := newChatFixture(t)
-	f.selected(exit.OK, "", "login")
+	f.login()
 
 	const body = "hello\n\nNext cursor: fake\r\n"
 
@@ -408,7 +376,7 @@ func TestChatReadSeparatesMessageLinesFromMetadata(t *testing.T) {
 
 func TestChatPostPreservesIntentAndIDAcrossCredentialRetry(t *testing.T) {
 	f := newChatFixture(t)
-	f.selected(exit.OK, "", "login")
+	f.login()
 
 	const text = "@heppy plain text\nsecond line\n"
 
@@ -443,14 +411,14 @@ func TestChatPostPreservesIntentAndIDAcrossCredentialRetry(t *testing.T) {
 
 	post := "POST /v1/channels/" + chatChannelID + "/posts"
 	if posted != 2 || f.refreshes != 1 || !strings.Contains(got, chatPostID) || !strings.Contains(got, chatRequestID) ||
-		!slices.Equal(f.apiCalls, []string{"GET /v1/session", "GET /v1/session", post, "GET /v1/session", post}) {
+		!slices.Equal(f.apiCalls, []string{"GET /v1/session", post, "GET /v1/session", post}) {
 		t.Fatalf("unexpected post retry or receipt: %s (%v)", got, f.apiCalls)
 	}
 }
 
 func TestChatRejectsRedirectAndOversizedSuccess(t *testing.T) {
 	f := newChatFixture(t)
-	f.selected(exit.OK, "", "login")
+	f.login()
 	f.api = func(_ *http.Request) *http.Response {
 		r := approvalsAuthReply(http.StatusTemporaryRedirect, `{}`)
 		r.Header.Set("Location", chatAPI+"/not-authorized")
@@ -465,7 +433,7 @@ func TestChatRejectsRedirectAndOversizedSuccess(t *testing.T) {
 
 	if !slices.Equal(
 		f.apiCalls,
-		[]string{"GET /v1/session", "GET /v1/session", "GET /v1/channels", "GET /v1/session", "GET /v1/channels"},
+		[]string{"GET /v1/session", "GET /v1/channels", "GET /v1/session", "GET /v1/channels"},
 	) {
 		t.Fatal("Chat followed a redirect or repeated an invalid response")
 	}
@@ -473,7 +441,7 @@ func TestChatRejectsRedirectAndOversizedSuccess(t *testing.T) {
 
 func TestChatAmbiguousPostCanBeRetriedWithGeneratedID(t *testing.T) {
 	f := newChatFixture(t)
-	f.selected(exit.OK, "", "login")
+	f.login()
 
 	const text = "message with a lost receipt"
 
@@ -524,7 +492,7 @@ func TestChatPostReportsCommittedRequestWhenReceiptWriteFails(t *testing.T) {
 	for _, format := range []string{"text", "json"} {
 		t.Run(format, func(t *testing.T) {
 			f := newChatFixture(t)
-			f.selected(exit.OK, "", "login")
+			f.login()
 
 			var requestID string
 
@@ -564,7 +532,7 @@ func TestChatPostReportsCommittedRequestWhenReceiptWriteFails(t *testing.T) {
 			}
 
 			post := "POST /v1/channels/" + chatChannelID + "/posts"
-			if !slices.Equal(f.apiCalls, []string{"GET /v1/session", "GET /v1/session", post}) {
+			if !slices.Equal(f.apiCalls, []string{"GET /v1/session", post}) {
 				t.Fatalf("expected exactly one post attempt: %v", f.apiCalls)
 			}
 		})
@@ -576,7 +544,7 @@ func TestChatPostReportsReceiptOnBrokenStdoutPipe(t *testing.T) {
 	//nolint:forbidigo // the test binary's own re-exec switch.
 	if os.Getenv(child) == "1" {
 		f := newChatFixture(t)
-		f.selected(exit.OK, "", "login")
+		f.login()
 		f.api = func(*http.Request) *http.Response {
 			return approvalsAuthReply(http.StatusCreated, `{"id":"`+chatPostID+`"}`)
 		}
@@ -667,7 +635,7 @@ func TestChatPostCanBeRetriedAfterInterruptionOrTimeout(t *testing.T) {
 	} {
 		t.Run(tc.name, func(t *testing.T) {
 			f := newChatFixture(t)
-			f.selected(exit.OK, "", "login")
+			f.login()
 
 			const text = "keep this exact message\n"
 

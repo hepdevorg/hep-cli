@@ -185,8 +185,7 @@ func registryInstall(ctx context.Context, env *Env, cmd *cobra.Command, flags in
 				return err
 			}
 		} else {
-			client.Remedy = "a dry run sends only hep's cached access token; run `hep login --env " +
-				run.profile.Name + "`, then the dry run again"
+			client.Remedy = "a dry run sends only hep's cached access token; " + run.registryDryRunRemedy()
 		}
 
 		client.Credential = run.registryTokens(signIn, flags.dryRun)
@@ -341,6 +340,11 @@ func registrySignInChanged(err error) error {
 		"to another workspace); nothing more was sent to "+registryName+": run the install again")
 }
 
+func (r *gatewayRun) registryDryRunRemedy() string {
+	return "open the catalogue with `hep install registry --env " + r.profile.Name +
+		"` in a terminal and press q to cancel once it loads, then retry the dry run; or use --auth key"
+}
+
 // registryTokens hands out the Registry's (heps-api) access tokens of one
 // install, every one from the sign-in signIn (empty: the one the first
 // came from). The Registry picks the workspace from the bearer, so once
@@ -360,8 +364,7 @@ func (r *gatewayRun) registryTokens(signIn string, dryRun bool) registry.Credent
 			minted, err = r.service.Cached(r.profile, gateway.AudienceRegistry, signIn)
 			if err == nil && minted == nil {
 				err = exit.New(exit.Auth, "a dry run changes nothing, so it sends only hep's cached "+
-					registryName+" access token, and none is usable; run `hep login --env "+r.profile.Name+
-					"`, then the dry run again")
+					registryName+" access token, and none is usable; "+r.registryDryRunRemedy())
 			}
 		} else {
 			minted, err = r.service.Mint(ctx, r.profile, gateway.AudienceRegistry, signIn, string(rejected))

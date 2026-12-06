@@ -238,16 +238,34 @@ func (s Store) Load(name string) ([]byte, Location, error) {
 		return nil, "", ErrNotFound
 	}
 
-	secret, ringErr := s.ring.Get(Service, name)
-	if ringErr == nil {
-		return []byte(secret), InKeyring, nil
+	secret, err := s.loadKeyring(name)
+	if err != nil {
+		return nil, "", err
 	}
 
-	if errors.Is(ringErr, ErrNotFound) {
-		return nil, "", ErrNotFound
+	return secret, InKeyring, nil
+}
+
+// LoadKeyring reads the OS keyring entry directly. A caller retiring an
+// older entry can account for it even when a private file hides it.
+func (s Store) LoadKeyring(name string) ([]byte, error) {
+	if err := checkName(name); err != nil {
+		return nil, err
 	}
 
-	return nil, "", errors.Join(ErrUnavailable, ringErr)
+	return s.loadKeyring(name)
+}
+
+func (s Store) loadKeyring(name string) ([]byte, error) {
+	secret, err := s.ring.Get(Service, name)
+	switch {
+	case err == nil:
+		return []byte(secret), nil
+	case errors.Is(err, ErrNotFound):
+		return nil, ErrNotFound
+	default:
+		return nil, errors.Join(ErrUnavailable, err)
+	}
 }
 
 // tombstoned reports the deletion marker. Only a private regular file owned
@@ -301,8 +319,8 @@ func (s Store) Delete(name string) error {
 		}
 	}
 
-	ringErr := s.ring.Delete(Service, name)
-	if ringErr == nil || errors.Is(ringErr, ErrNotFound) {
+	ringErr := s.deleteKeyring(name)
+	if ringErr == nil {
 		return removeIfPresent(s.tombstone(name))
 	}
 
@@ -315,7 +333,26 @@ func (s Store) Delete(name string) error {
 		return nil
 	}
 
-	return errors.Join(ErrUnavailable, ringErr)
+	return ringErr
+}
+
+// DeleteKeyring removes only the OS keyring entry. A caller retiring an
+// older entry must leave an unrelated private file and its marker intact.
+func (s Store) DeleteKeyring(name string) error {
+	if err := checkName(name); err != nil {
+		return err
+	}
+
+	return s.deleteKeyring(name)
+}
+
+func (s Store) deleteKeyring(name string) error {
+	err := s.ring.Delete(Service, name)
+	if err != nil && !errors.Is(err, ErrNotFound) {
+		return errors.Join(ErrUnavailable, err)
+	}
+
+	return nil
 }
 
 // writeTombstone makes the deletion marker durable (file and directory

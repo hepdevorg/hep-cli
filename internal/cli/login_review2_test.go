@@ -204,7 +204,7 @@ func TestLoginRefusesALockedKeyring(t *testing.T) {
 
 	_, stderr, code := f.run("", "login", "--allow-file-storage")
 	if code != int(exit.Blocked) || !strings.Contains(stderr, "unlock the OS credential store") ||
-		f.issuer.deviceForm.Load() != devices || f.exists(".config/hep/credentials/session-qa.secret") {
+		f.issuer.deviceForm.Load() != devices || f.exists(".hep-session/credentials/session-qa.secret") {
 		t.Fatalf("login with the keyring locked = %d, %q", code, stderr)
 	}
 }

@@ -3,8 +3,6 @@ package gateway
 import (
 	"context"
 	"errors"
-	"io"
-	"net"
 	"net/http"
 	"net/http/httptest"
 	"os"
@@ -12,8 +10,6 @@ import (
 	"sync/atomic"
 	"testing"
 	"time"
-
-	"golang.org/x/sys/unix"
 
 	"github.com/hepdevorg/hep-cli/internal/credentials"
 	"github.com/hepdevorg/hep-cli/internal/exit"
@@ -42,90 +38,53 @@ func (m mapRing) Delete(service, user string) error {
 	return nil
 }
 
-func TestApprovalsSessionIsolation(t *testing.T) {
+func TestHumanSessionDoesNotUseAnotherClient(t *testing.T) {
 	t.Parallel()
 
-	service, _, aggregate := markedService(t)
-	approvals := aggregate.ForApprovals()
-	todo := aggregate.ForTodo()
-	audience, ok := approvals.Audience(AudienceApprovals)
-
-	if !ok || audience.Resource != "hepa-api" || approvals.deviceClient() != "hepa-cli" ||
-		len(approvals.sessionAudiences()) != 1 {
-		t.Fatal("the Approvals profile must request only hepa-api as hepa-cli")
-	}
-
-	for _, other := range []Profile{aggregate, todo} {
-		if _, ok = other.Audience(AudienceApprovals); ok {
-			t.Fatal("a non-Approvals sign-in serves Approvals")
-		}
-	}
-
-	if approvals.SessionName() != "session-approvals-qa" ||
-		approvals.TokenName(audience) != "session-approvals-qa-approvals" ||
-		approvals.RevokeName() != "session-approvals-qa-revoke" ||
-		todo.SessionName() != "session-todo-qa" || aggregate.SessionName() != "session-qa" ||
-		(Profile{Name: "prod"}).ForApprovals().SessionName() != "session-approvals-prod" {
-		t.Fatal("device credentials must stay isolated by product and environment")
-	}
-
+	service, _, profile := markedService(t)
 	session := &Session{
-		Version: sessionVersion, ID: "session-1", Issuer: approvals.Issuer,
-		ClientID: todo.deviceClient(), RefreshToken: "fixture-refresh-token",
+		Version: sessionVersion, ID: "session-1", Issuer: profile.Issuer,
+		ClientID: chatSeatClient, RefreshToken: "fixture-refresh-token",
 	}
-	if _, err := service.saveSession(approvals, session, false); err != nil {
+
+	if _, err := service.saveSession(profile, session, false); err != nil {
 		t.Fatal(err)
 	}
 
-	if _, _, err := service.LoadSession(approvals); exit.CodeOf(err) != exit.Auth ||
-		!strings.Contains(err.Error(), "hep login --product approvals --env qa") {
-		t.Fatalf("wrong-client sign-in did not give Approvals login advice: %v", err)
-	}
-
-	session.ClientID = approvals.deviceClient()
-	if _, err := service.saveSession(approvals, session, false); err != nil {
-		t.Fatal(err)
-	}
-
-	token := AccessToken{
-		Version: sessionVersion, SignIn: session.ID, Token: "fixture-access-token",
-		ExpiresAt: service.Now().Add(2 * time.Minute),
-	}
-	if aggregate.tokenFresh(&token, service.Now()) {
-		t.Fatal("a short-lived token must not be fresh enough for the aggregate harness profile")
-	}
-
-	service.cacheToken(approvals, audience, &token, false)
-
-	minted, err := service.Mint(t.Context(), approvals, AudienceApprovals, "", "")
-	if err != nil || minted == nil || minted.Access.Token != token.Token {
-		t.Fatalf("did not reuse a short-lived Approvals token: %v", err)
+	if _, err := service.Mint(t.Context(), profile, AudienceChat, "", ""); exit.CodeOf(err) != exit.Auth ||
+		!strings.Contains(err.Error(), "hep login --env qa") {
+		t.Fatalf("the shared session accepted a machine credential or gave no remedy: %v", err)
 	}
 }
 
-func TestApprovalsStrictIssuer(t *testing.T) {
+func TestHumanSignInStrictIssuer(t *testing.T) {
 	t.Parallel()
 
 	const echoed = "fixture_secret_that_looks_like_an_oauth_error"
 
-	issuer := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, _ *http.Request) {
-		_, err := w.Write([]byte(`{"issuer":"` + echoed + `"}`))
+	issuer := httptest.NewUnstartedServer(nil)
+	base := "http://" + issuer.Listener.Addr().String()
+
+	issuer.Config.Handler = http.HandlerFunc(func(w http.ResponseWriter, _ *http.Request) {
+		_, err := w.Write([]byte(`{"issuer":"` + echoed + `","token_endpoint":"` + base +
+			`/token","device_authorization_endpoint":"` + base + `/device","revocation_endpoint":"` + base + `/revoke"}`))
 		if err != nil {
 			t.Error(err)
 		}
-	}))
+	})
+	issuer.Start()
 	t.Cleanup(issuer.Close)
 
-	profile := (Profile{Name: "qa", Issuer: issuer.URL}).ForApprovals()
+	profile := Profile{Name: "qa", Issuer: issuer.URL}
 	service := &Service{HTTP: issuer.Client()}
 
 	_, err := service.discover(t.Context(), profile)
-	if err == nil || !strings.Contains(err.Error(), "does not match the configured Approvals issuer") ||
+	if err == nil || !strings.Contains(err.Error(), "does not match the configured hepos issuer") ||
 		strings.Contains(err.Error(), echoed) {
 		t.Fatal("discovery did not reject the wrong issuer without echoing the response")
 	}
 
-	err = profile.issuerError("refresh the sign-in", http.StatusForbidden, echoed)
+	err = issuerError("refresh the sign-in", http.StatusForbidden, echoed)
 	if exit.CodeOf(err) != exit.Auth || strings.Contains(err.Error(), echoed) {
 		t.Fatal("the issuer error did not keep auth classification and redact the response")
 	}
@@ -172,239 +131,6 @@ func TestIssuerTransportErrorDoesNotEchoLocation(t *testing.T) {
 	}
 }
 
-func TestRejectedChatSignInKeepsFailedRevocation(t *testing.T) {
-	t.Parallel()
-
-	t.Run("during verification", func(t *testing.T) { checkRejectedChatSignIn(t, false) })
-	t.Run("during redemption", func(t *testing.T) { checkRejectedChatSignIn(t, true) })
-}
-
-func checkRejectedChatSignIn(t *testing.T, cancelOnRedeem bool) {
-	t.Helper()
-
-	priorToken, err := newSignInID()
-	if err != nil {
-		t.Fatal(err)
-	}
-
-	ctx, cancel := context.WithCancel(t.Context())
-	defer cancel()
-
-	var beforeTokens func()
-	if cancelOnRedeem {
-		beforeTokens = cancel
-	}
-
-	issuer, rejectedRevokes := rejectedChatIssuer(t, priorToken, beforeTokens)
-	service, _, profile := markedService(t)
-	profile = profile.ForChat()
-	profile.Issuer = issuer.URL
-	service.HTTP = issuer.Client()
-
-	probeWait := chatApprovalLockProbe(t, service, profile)
-	waits := 0
-	service.Sleep = func(ctx context.Context, _ time.Duration) error {
-		probeWait()
-
-		waits++
-
-		return ctx.Err()
-	}
-
-	previous := &Session{
-		Version: sessionVersion, ID: "prior", Issuer: profile.Issuer,
-		ClientID: profile.deviceClient(), RefreshToken: priorToken,
-	}
-	if _, err := service.saveSession(profile, previous, false); err != nil {
-		t.Fatal(err)
-	}
-
-	verifyCalls := 0
-
-	signedIn, err := service.SignInVerified(
-		ctx,
-		profile,
-		func(DeviceCode) { probeWait() },
-		func(verifyCtx context.Context, token string) error {
-			verifyCalls++
-
-			if token != "fixture-rejected-access" {
-				t.Fatal("verification did not receive the freshly redeemed access token")
-			}
-
-			// The verifier may block until the process is forced to exit.
-			// The exact new handle must already be in the keyring when it starts.
-			entries, inFile, err := service.loadRevokes(profile)
-			if err != nil || inFile || len(entries) != 1 || entries[0].Token != "fixture-rejected-refresh" {
-				t.Fatalf("verification began before the new handle reached the keyring: %v", err)
-			}
-
-			cancel()
-
-			return verifyCtx.Err()
-		},
-	)
-	if signedIn != nil || !errors.Is(err, context.Canceled) || exit.CodeOf(err) != exit.Interrupted {
-		t.Fatalf("interrupted sign-in did not report cancellation: %v", err)
-	}
-
-	if _, ok := errors.AsType[*RejectedSignIn](err); !ok {
-		t.Fatalf("interrupted sign-in did not report its cleanup: %v", err)
-	}
-
-	if waits != 2 || (verifyCalls == 0) != cancelOnRedeem || verifyCalls > 1 {
-		t.Fatalf("issuer's pending response or cancellation not honored: waits %d; verification %d", waits, verifyCalls)
-	}
-
-	if rejectedRevokes.Load() != 0 {
-		t.Fatal("an interrupted grant should be recoverable without waiting on network revocation")
-	}
-
-	saved, _, err := service.LoadSession(profile)
-	if err != nil || saved == nil || saved.ID != previous.ID || saved.RefreshToken != previous.RefreshToken {
-		t.Fatalf("workspace rejection did not preserve the prior sign-in: %v", err)
-	}
-
-	if _, location, err := service.Store.Load(profile.RevokeName()); err != nil || location != credentials.InKeyring {
-		t.Fatalf("failed revocation was not retained in the OS credential store: %v", err)
-	}
-
-	disconnector := &Service{HTTP: service.HTTP, Store: service.Store, Dir: service.Dir}
-
-	unrelated := Profile{Name: "prod", Issuer: profile.Issuer}.ForChat()
-	if signedOut, err := disconnector.SignOut(t.Context(), unrelated); signedOut || err != nil {
-		t.Fatalf("disconnect crossed environments: %v", err)
-	}
-
-	if rejectedRevokes.Load() != 0 {
-		t.Fatal("another environment attempted to revoke the rejected grant")
-	}
-
-	if _, err := disconnector.SignOut(t.Context(), profile); err == nil {
-		t.Fatal("disconnect reported success before the issuer confirmed revocation")
-	}
-
-	if _, err := disconnector.SignOut(t.Context(), profile); err != nil {
-		t.Fatalf("disconnect did not complete after revocation recovered: %v", err)
-	}
-
-	if rejectedRevokes.Load() != 2 {
-		t.Fatal("disconnect did not retry revoking the rejected grant")
-	}
-
-	if _, _, err := service.Store.Load(profile.RevokeName()); !errors.Is(err, credentials.ErrNotFound) {
-		t.Fatalf("confirmed revocation did not clear pending state: %v", err)
-	}
-}
-
-func chatApprovalLockProbe(t *testing.T, service *Service, profile Profile) func() {
-	t.Helper()
-
-	file, err := lockNamed(service.Dir, profile.SessionName()+".lock", "checking the approval wait")
-	if err != nil {
-		t.Fatal(err)
-	}
-
-	t.Cleanup(func() { unlock(file) })
-
-	unlockProbe := func() {
-		if err := unix.Flock(int(file.Fd()), unix.LOCK_UN); err != nil {
-			t.Fatal(err)
-		}
-	}
-	unlockProbe()
-
-	return func() {
-		if err := unix.Flock(int(file.Fd()), unix.LOCK_EX|unix.LOCK_NB); err != nil {
-			t.Fatalf("device approval or a poll interval held the session lock: %v", err)
-		}
-
-		unlockProbe()
-	}
-}
-
-func rejectedChatIssuer(t *testing.T, priorToken string, beforeTokens func()) (*httptest.Server, *atomic.Int32) {
-	t.Helper()
-
-	var polls, rejectedRevokes atomic.Int32
-
-	issuer := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
-		addr, ok := r.Context().Value(http.LocalAddrContextKey).(net.Addr)
-		if !ok {
-			t.Error("OAuth fixture request has no listener address")
-			w.WriteHeader(http.StatusInternalServerError)
-
-			return
-		}
-
-		origin := "http://" + addr.String()
-		status := http.StatusOK
-
-		var body string
-
-		switch r.URL.Path {
-		case "/.well-known/openid-configuration":
-			body = `{"issuer":"` + origin + `","token_endpoint":"` + origin +
-				`/oauth/token","device_authorization_endpoint":"` + origin +
-				`/oauth/device","revocation_endpoint":"` + origin + `/oauth/revoke"}`
-		case "/oauth/device":
-			body = `{"device_code":"fixture-device","user_code":"CHAT-1","verification_uri":"` + origin +
-				`/approve","expires_in":600}`
-		case "/oauth/token":
-			if polls.Add(1) == 1 {
-				status, body = http.StatusBadRequest, `{"error":"authorization_pending"}`
-
-				break
-			}
-
-			if beforeTokens != nil {
-				beforeTokens()
-			}
-
-			body = `{"access_token":"fixture-rejected-access","refresh_token":"fixture-rejected-refresh",` +
-				`"expires_in":300,"token_type":"Bearer"}`
-		case "/oauth/revoke":
-			if err := r.ParseForm(); err != nil || r.PostForm.Get("client_id") != "hepy-cli" {
-				t.Error("revocation did not use the Chat device client")
-				w.WriteHeader(http.StatusBadRequest)
-
-				return
-			}
-
-			switch r.PostForm.Get("token") {
-			case priorToken:
-				w.WriteHeader(http.StatusOK)
-			case "fixture-rejected-refresh":
-				if rejectedRevokes.Add(1) == 1 {
-					w.WriteHeader(http.StatusServiceUnavailable)
-				} else {
-					w.WriteHeader(http.StatusOK)
-				}
-			default:
-				t.Error("revocation did not use a Chat refresh token")
-				w.WriteHeader(http.StatusBadRequest)
-			}
-
-			return
-		default:
-			w.WriteHeader(http.StatusNotFound)
-
-			return
-		}
-
-		w.Header().Set("Content-Type", "application/json")
-		w.WriteHeader(status)
-
-		//nolint:gosec // G705: only the local listener address is interpolated into the JSON fixture.
-		if _, err := io.WriteString(w, body); err != nil {
-			t.Error(err)
-		}
-	}))
-	t.Cleanup(issuer.Close)
-
-	return issuer, &rejectedRevokes
-}
-
 // TestMintCancelledRefreshesNothing: Mint called with a context already
 // cancelled returns before talking to the issuer, so no refresh token is
 // rotated (hep-cli#33).
@@ -421,7 +147,10 @@ func TestMintCancelledRefreshesNothing(t *testing.T) {
 
 	dir := t.TempDir()
 	service := &Service{
-		HTTP: issuer.Client(), Now: time.Now, Store: credentials.New(mapRing{}, dir+"/credentials"), Dir: dir,
+		HTTP:         issuer.Client(),
+		Now:          time.Now,
+		SessionStore: credentials.New(mapRing{}, dir+"/credentials"),
+		SessionDir:   dir,
 	}
 	profile := Profile{Name: "qa", Issuer: issuer.URL}
 
@@ -457,7 +186,10 @@ func TestMintBoundToItsSignIn(t *testing.T) {
 
 	dir := t.TempDir()
 	service := &Service{
-		HTTP: issuer.Client(), Now: time.Now, Store: credentials.New(mapRing{}, dir+"/credentials"), Dir: dir,
+		HTTP:         issuer.Client(),
+		Now:          time.Now,
+		SessionStore: credentials.New(mapRing{}, dir+"/credentials"),
+		SessionDir:   dir,
 	}
 	profile := Profile{Name: "qa", Issuer: issuer.URL}
 
@@ -529,7 +261,10 @@ func TestPendingRevokeSkipsTheActiveSignIn(t *testing.T) {
 
 	dir := t.TempDir()
 	service := &Service{
-		HTTP: issuer.Client(), Now: time.Now, Store: credentials.New(mapRing{}, dir+"/credentials"), Dir: dir,
+		HTTP:         issuer.Client(),
+		Now:          time.Now,
+		SessionStore: credentials.New(mapRing{}, dir+"/credentials"),
+		SessionDir:   dir,
 	}
 	profile := Profile{Name: "qa", Issuer: issuer.URL}
 
@@ -600,8 +335,11 @@ func TestNoUnmarkedKeychainWrite(t *testing.T) {
 	service, ring, profile := markedService(t)
 	ring.probeDown = 1
 
-	location, err := service.saveSession(profile, &Session{Version: sessionVersion, ID: "a", RefreshToken: "rt"},
-		true)
+	location, err := service.saveSession(
+		profile,
+		&Session{Version: sessionVersion, ID: "a", ClientID: HepClient, RefreshToken: "rt"},
+		true,
+	)
 	if err != nil {
 		t.Fatal(err)
 	}
@@ -619,10 +357,10 @@ func markedService(t *testing.T) (*Service, *watchRing, Profile) {
 	t.Helper()
 
 	dir := t.TempDir()
-	service := &Service{Now: time.Now, Dir: dir}
+	service := &Service{Now: time.Now, SessionDir: dir}
 	ring := &watchRing{mapRing: mapRing{}, seen: map[string]bool{}}
-	ring.marked = service.keyringMarked
-	service.Store = credentials.New(ring, dir+"/credentials")
+	ring.marked = service.sessionCredentials().marked
+	service.SessionStore = credentials.New(ring, dir+"/credentials")
 
 	return service, ring, Profile{Name: "qa", Issuer: "https://issuer.example"}
 }
@@ -634,7 +372,7 @@ func TestUnsyncedMarkerIsNotTrusted(t *testing.T) {
 	t.Parallel()
 
 	service, ring, profile := markedService(t)
-	credentialsDir := service.Dir + "/credentials"
+	credentialsDir := service.SessionDir + "/credentials"
 
 	if err := os.Mkdir(credentialsDir, 0o700); err != nil {
 		t.Fatal(err)
@@ -651,14 +389,14 @@ func TestUnsyncedMarkerIsNotTrusted(t *testing.T) {
 		}
 	})
 
-	session := &Session{Version: sessionVersion, ID: "a", RefreshToken: "rt"}
+	session := &Session{Version: sessionVersion, ID: "a", ClientID: HepClient, RefreshToken: "rt"}
 
 	if _, err := service.saveSession(profile, session, false); err == nil {
 		t.Fatal("a sign-in was saved after its marker failed to sync")
 	}
 
 	// A later process finds the marker in place, still unsynced.
-	later := &Service{Now: time.Now, Dir: service.Dir, Store: service.Store}
+	later := &Service{Now: time.Now, SessionDir: service.SessionDir, SessionStore: service.SessionStore}
 	if _, err := later.saveSession(profile, session, false); err == nil {
 		t.Fatal("a later process trusted the unsynced marker")
 	}
@@ -683,8 +421,8 @@ func TestUnsyncedMarkerFallsBackToTheFile(t *testing.T) {
 	t.Parallel()
 
 	service, ring, profile := markedService(t)
-	credentialsDir := service.Dir + "/credentials"
-	first := &Session{Version: sessionVersion, ID: "a", RefreshToken: "rt-1"}
+	credentialsDir := service.SessionDir + "/credentials"
+	first := &Session{Version: sessionVersion, ID: "a", ClientID: HepClient, RefreshToken: "rt-1"}
 
 	if location, err := service.saveSession(profile, first, false); err != nil || location != credentials.InKeyring {
 		t.Fatalf("first save = %q, %v", location, err)
@@ -704,8 +442,8 @@ func TestUnsyncedMarkerFallsBackToTheFile(t *testing.T) {
 	})
 
 	// A later process rotates the refresh token while the marker it finds cannot sync.
-	later := &Service{Now: time.Now, Dir: service.Dir, Store: service.Store}
-	rotated := &Session{Version: sessionVersion, ID: "a", RefreshToken: "rt-2"}
+	later := &Service{Now: time.Now, SessionDir: service.SessionDir, SessionStore: service.SessionStore}
+	rotated := &Session{Version: sessionVersion, ID: "a", ClientID: HepClient, RefreshToken: "rt-2"}
 
 	location, err := later.saveSession(profile, rotated, true)
 	if err != nil || location != credentials.InFile {
@@ -733,8 +471,11 @@ func TestKeychainMarkerBeforeTheWrite(t *testing.T) {
 
 	service, ring, profile := markedService(t)
 
-	if _, err := service.saveSession(profile, &Session{Version: sessionVersion, ID: "a", RefreshToken: "rt"},
-		false); err != nil {
+	if _, err := service.saveSession(
+		profile,
+		&Session{Version: sessionVersion, ID: "a", ClientID: HepClient, RefreshToken: "rt"},
+		false,
+	); err != nil {
 		t.Fatal(err)
 	}
 
@@ -757,8 +498,11 @@ func TestKeychainMarkerStaysUntilAbsent(t *testing.T) {
 
 	service, ring, profile := markedService(t)
 
-	if _, err := service.saveSession(profile, &Session{Version: sessionVersion, ID: "a", RefreshToken: "rt"},
-		false); err != nil {
+	if _, err := service.saveSession(
+		profile,
+		&Session{Version: sessionVersion, ID: "a", ClientID: HepClient, RefreshToken: "rt"},
+		false,
+	); err != nil {
 		t.Fatal(err)
 	}
 
@@ -773,7 +517,7 @@ func TestKeychainMarkerStaysUntilAbsent(t *testing.T) {
 	}
 
 	for _, name := range []string{profile.SessionName(), profile.RevokeName()} {
-		if !service.keyringMarked(name) {
+		if !service.sessionCredentials().marked(name) {
 			t.Fatalf("the marker of %s, still in the keychain, went", name)
 		}
 	}
@@ -786,7 +530,7 @@ func TestKeychainMarkerStaysUntilAbsent(t *testing.T) {
 	}
 
 	for _, name := range []string{profile.SessionName(), profile.RevokeName()} {
-		if _, err := os.Lstat(service.keyringMarker(name)); err == nil {
+		if _, err := os.Lstat(service.sessionCredentials().marker(name)); err == nil {
 			t.Fatalf("the marker of %s stayed after the keychain confirmed it gone", name)
 		}
 	}

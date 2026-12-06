@@ -6,8 +6,6 @@ import (
 	"errors"
 	"io"
 	"net/http"
-	"os"
-	"path/filepath"
 	"strings"
 	"testing"
 	"time"
@@ -16,6 +14,7 @@ import (
 	"github.com/hepdevorg/hep-cli/internal/config"
 	"github.com/hepdevorg/hep-cli/internal/credentials"
 	"github.com/hepdevorg/hep-cli/internal/exit"
+	"github.com/hepdevorg/hep-cli/internal/gateway"
 )
 
 const (
@@ -50,10 +49,19 @@ func runTodoAuthCLI(env *cli.Env, args ...string) (int, string) {
 func todoAuthEnv(t *testing.T, keyring credentials.Keyring, transport todoAuthTransport) *cli.Env {
 	t.Helper()
 
+	home := t.TempDir()
+
 	return &cli.Env{
-		Source: config.Source{"HOME": t.TempDir()}, Keyring: keyring,
-		Todo: &cli.TodoHooks{
-			Issuer: todoIssuerOrigin, APIURL: todoAPIOrigin, HTTP: &http.Client{Transport: transport},
+		Source: config.Source{"HOME": home}, Keyring: keyring, AccountHome: home,
+		Todo: &cli.TodoHooks{APIURL: todoAPIOrigin, HTTP: &http.Client{Transport: transport}},
+		Gateway: &cli.GatewayHooks{
+			Profile: func(name string) (gateway.Profile, error) {
+				profile, err := gateway.LookupProfile(name)
+				profile.Issuer = todoIssuerOrigin
+
+				return profile, err
+			},
+			HTTP:  &http.Client{Transport: transport},
 			Sleep: func(ctx context.Context, _ time.Duration) error { return ctx.Err() },
 		},
 	}
@@ -74,16 +82,14 @@ func todoAuthFixtureReply(r *http.Request) *http.Response {
 	}
 }
 
-func TestTodoProductAuthLifecycle(t *testing.T) {
+func TestTodoUsesTheEnvironmentSignIn(t *testing.T) {
 	t.Parallel()
 
 	var polls, refreshes, revokes, calls int
 
-	// A key stored earlier gives way to the newer device sign-in.
-	ring := memRing{secrets: map[string]string{
-		credentials.Service + "/session-qa": "aggregate-not-todo",
-		credentials.Service + "/todo-qa":    "hep_" + strings.Repeat("k", 88),
-	}}
+	const legacy = credentials.Service + "/session-todo-qa"
+
+	ring := memRing{secrets: map[string]string{legacy: "old-product-session"}}
 	now := time.Now()
 	env := todoAuthEnv(t, ring, func(r *http.Request) (*http.Response, error) {
 		if r.URL.Host == "api.todo.test" {
@@ -110,18 +116,22 @@ func TestTodoProductAuthLifecycle(t *testing.T) {
 				return nil, err
 			}
 
-			if r.Form.Get("client_id") != "hept-cli" {
-				t.Error("the Todo device flow did not use its own public client")
+			if r.Form.Get("client_id") != gateway.HepClient {
+				t.Error("the Todo flow did not use the shared hep client")
 			}
 
-			if r.URL.Path != "/revoke" && r.Form.Get("resource") != "hept-api" {
-				t.Error("the Todo device flow did not request its own audience")
+			if r.URL.Path == "/authorize" && r.Form.Has("resource") {
+				t.Error("device authorization named a product")
 			}
 		}
 
 		switch r.URL.Path {
 		case "/token":
 			if r.Form.Get("grant_type") == "refresh_token" {
+				if r.Form.Get("resource") != todoAudience {
+					t.Error("the Todo refresh did not name its own audience")
+				}
+
 				refreshes++
 
 				if r.Form.Get("refresh_token") != todoRefresh {
@@ -145,6 +155,10 @@ func TestTodoProductAuthLifecycle(t *testing.T) {
 			case 2:
 				return todoAuthReply(http.StatusBadRequest, `{"error":"slow_down"}`), nil
 			default:
+				if r.Form.Get("resource") != todoAudience {
+					return todoAuthReply(http.StatusBadRequest, `{"error":"invalid_target"}`), nil
+				}
+
 				return todoAuthReply(http.StatusOK, `{"access_token":"`+todoAccess+`",`+
 					`"refresh_token":"`+todoRefresh+`","token_type":"Bearer","expires_in":300}`), nil
 			}
@@ -165,20 +179,24 @@ func TestTodoProductAuthLifecycle(t *testing.T) {
 		}
 	})
 
-	env.Todo.Now = func() time.Time { return now }
+	env.Gateway.Now = func() time.Time { return now }
 
 	var intervals []time.Duration
 
-	env.Todo.Sleep = func(ctx context.Context, interval time.Duration) error {
+	env.Gateway.Sleep = func(ctx context.Context, interval time.Duration) error {
 		intervals = append(intervals, interval)
 
 		return ctx.Err()
 	}
 
-	code, output := runTodoAuthCLI(env, "login", "--product", "todo", "--json")
-	if code != int(exit.OK) || !strings.Contains(output, `"signed_in":true`) ||
+	if code, _ := runTodoAuthCLI(env, "todo", "ready"); code != int(exit.Auth) || polls != 0 || calls != 0 {
+		t.Fatal("Todo used the retired product credential or started a login")
+	}
+
+	code, output := runTodoAuthCLI(env, "login", "--json")
+	if code != int(exit.OK) || !strings.Contains(output, `"id":"todo","name":"hepos Todo"`) ||
 		!strings.Contains(output, "TODO-4321") {
-		t.Fatalf("Todo login failed (exit %d)", code)
+		t.Fatalf("hepos login for a Todo-only workspace failed (exit %d)", code)
 	}
 
 	if len(intervals) != 3 || intervals[0] != time.Second || intervals[1] != time.Second ||
@@ -190,11 +208,6 @@ func TestTodoProductAuthLifecycle(t *testing.T) {
 		if strings.Contains(output, secret) {
 			t.Fatal("login disclosed a device credential")
 		}
-	}
-
-	if _, stored := ring.secrets[credentials.Service+"/todo-qa"]; stored ||
-		!strings.Contains(output, "deleted the stored Todo key") {
-		t.Fatal("the device sign-in left the stored Todo key in charge")
 	}
 
 	if code, _ = runTodoAuthCLI(env, "todo", "ready", "--env", "prod"); code != int(exit.Auth) || calls != 0 {
@@ -211,67 +224,23 @@ func TestTodoProductAuthLifecycle(t *testing.T) {
 		t.Fatalf("Todo did not refresh its expired token (exit %d, refreshes %d)", code, refreshes)
 	}
 
-	code, output = runTodoAuthCLI(env, "logout", "--product", "todo")
+	code, output = runTodoAuthCLI(env, "logout")
 	if code == int(exit.OK) || strings.Contains(output, todoRotated) {
 		t.Fatal("unconfirmed logout succeeded or disclosed a credential")
 	}
 
-	code, output = runTodoAuthCLI(env, "logout", "--product", "todo", "--env", "qa", "--json")
+	code, output = runTodoAuthCLI(env, "logout", "--env", "qa", "--json")
 	if code != int(exit.OK) || !strings.Contains(output, `"signed_out":true`) || revokes != 2 {
 		t.Fatalf("Todo logout did not retry the revoke (exit %d, revokes %d)", code, revokes)
 	}
 
-	if ring.secrets[credentials.Service+"/session-qa"] != "aggregate-not-todo" || len(ring.secrets) != 1 {
-		t.Fatal("Todo logout touched aggregate credentials or left Todo credentials")
+	if ring.secrets[legacy] != "old-product-session" || len(ring.secrets) != 1 {
+		t.Fatal("logout touched the retired product credential or kept the shared session")
 	}
 
 	code, output = runTodoAuthCLI(env, "todo", "ready", "--env", "qa")
-	if code != int(exit.Auth) || !strings.Contains(output, "hep login --product todo --env qa") || calls != 2 {
+	if code != int(exit.Auth) || !strings.Contains(output, "hep login --env qa") || calls != 2 {
 		t.Fatalf("missing Todo sign-in did not fail closed (exit %d, calls %d)", code, calls)
-	}
-}
-
-func TestTodoLoginFileOptIn(t *testing.T) {
-	t.Parallel()
-
-	var polls int
-
-	env := todoAuthEnv(t, downRing{}, func(r *http.Request) (*http.Response, error) {
-		if r.URL.Path == "/token" {
-			polls++
-
-			return todoAuthReply(http.StatusOK, `{"access_token":"`+todoAccess+`",`+
-				`"refresh_token":"`+todoRefresh+`","token_type":"Bearer","expires_in":300}`), nil
-		}
-
-		if r.URL.Path == "/revoke" {
-			return todoAuthReply(http.StatusOK, "{}"), nil
-		}
-
-		return todoAuthFixtureReply(r), nil
-	})
-
-	if code, _ := runTodoAuthCLI(env, "login", "--product", "todo"); code != int(exit.Blocked) || polls != 0 {
-		t.Fatalf("login without secure storage should fail before approval (exit %d, polls %d)", code, polls)
-	}
-
-	if code, _ := runTodoAuthCLI(env, "login", "--product", "todo", "--allow-file-storage"); code != int(exit.OK) {
-		t.Fatalf("explicit private file login failed (exit %d)", code)
-	}
-
-	path := filepath.Join(env.Source["HOME"], ".config", "hep", "credentials", "session-todo-qa.secret")
-
-	info, err := os.Stat(path)
-	if err != nil || info.Mode().Perm() != 0o600 {
-		t.Fatalf("Todo sign-in did not use a private file: %v", err)
-	}
-
-	if code, _ := runTodoAuthCLI(env, "logout", "--product", "todo"); code != int(exit.OK) {
-		t.Fatalf("private file logout failed (exit %d)", code)
-	}
-
-	if _, err = os.Stat(path); !errors.Is(err, os.ErrNotExist) {
-		t.Fatal("Todo logout left the private credential file")
 	}
 }
 
@@ -291,7 +260,7 @@ func TestTodoAuthDeviceRefusal(t *testing.T) {
 				return todoAuthFixtureReply(r), nil
 			})
 
-			code, output := runTodoAuthCLI(env, "login", "--product", "todo", "--json")
+			code, output := runTodoAuthCLI(env, "login", "--json")
 			if code != int(exit.Auth) || !strings.Contains(output, `"code":"auth"`) ||
 				strings.Contains(output, todoDeviceCode) || len(ring.secrets) != 0 {
 				t.Fatalf("device refusal did not fail closed (exit %d)", code)

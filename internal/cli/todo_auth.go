@@ -12,7 +12,6 @@ import (
 	heptclient "github.com/hepdevorg/hept/client"
 	"github.com/spf13/cobra"
 
-	"github.com/hepdevorg/hep-cli/internal/exit"
 	"github.com/hepdevorg/hep-cli/internal/gateway"
 )
 
@@ -29,14 +28,12 @@ const (
 	maxDrain = 64 << 10
 )
 
-// TodoHooks overrides Todo's compiled-in endpoints, transport and device clock in tests.
+// TodoHooks overrides Todo API dependencies in tests.
 type TodoHooks struct {
 	APIURL string
-	Issuer string
 	HTTP   *http.Client
 	Now    func() time.Time
-	// Sleep replaces the wait between device sign-in polls and before a
-	// retried 503.
+	// Sleep replaces the wait before retrying a 503.
 	Sleep func(context.Context, time.Duration) error
 }
 
@@ -52,22 +49,16 @@ type todoAuth struct {
 }
 
 func todoProfile(env *Env, envName string) (gateway.Profile, error) {
-	profile, err := gateway.LookupProfile(envName)
+	profile, err := lookupProfile(env, envName)
 	if err != nil {
-		return gateway.Profile{}, exit.With(exit.Usage, err)
+		return gateway.Profile{}, err
 	}
 
-	if hooks := env.Todo; hooks != nil {
-		if hooks.APIURL != "" {
-			profile.TodoAPI = hooks.APIURL
-		}
-
-		if hooks.Issuer != "" {
-			profile.Issuer = hooks.Issuer
-		}
+	if hooks := env.Todo; hooks != nil && hooks.APIURL != "" {
+		profile.TodoAPI = hooks.APIURL
 	}
 
-	return profile.ForTodo(), nil
+	return profile, nil
 }
 
 // todoHTTP is the Todo API's HTTP client: it refuses redirects, retries a
@@ -180,16 +171,8 @@ func (t *todoTransport) retryAfter(response *http.Response, attempt int) (time.D
 	return wait, wait <= todoMaxRetryAfter
 }
 
-func todoSessionService(env *Env, cmd *cobra.Command) (*gateway.Service, error) {
-	if hooks := env.Todo; hooks != nil {
-		return productSessionService(env, cmd, hooks.HTTP, hooks.Now, hooks.Sleep)
-	}
-
-	return productSessionService(env, cmd, nil, nil, nil)
-}
-
-// todoClient authenticates with HEP_TODO_API_KEY, else the key `hep login
-// --product todo --auth key` stored, else Todo's own sign-in.
+// todoClient uses HEP_TODO_API_KEY, else the key stored with `hep key store
+// todo`, else hep's sign-in.
 func todoClient(env *Env, cmd *cobra.Command, envName string) (*heptclient.Client, todoAuth, error) {
 	profile, err := todoProfile(env, envName)
 	if err != nil {
@@ -207,7 +190,7 @@ func todoClient(env *Env, cmd *cobra.Command, envName string) (*heptclient.Clien
 		return client, auth, nil
 	}
 
-	service, err := todoSessionService(env, cmd)
+	service, err := newHepService(env, cmd, "", "")
 	if err != nil {
 		return nil, todoAuth{}, err
 	}
@@ -225,15 +208,14 @@ func todoClient(env *Env, cmd *cobra.Command, envName string) (*heptclient.Clien
 	return todoClientWithPerson(env, cmd, service, profile)
 }
 
-// todoPersonClient authenticates with Todo's own sign-in only, for what only
-// a person can do.
+// todoPersonClient uses hep's sign-in for what only a person can do.
 func todoPersonClient(env *Env, cmd *cobra.Command, envName string) (*heptclient.Client, todoAuth, error) {
 	profile, err := todoProfile(env, envName)
 	if err != nil {
 		return nil, todoAuth{}, err
 	}
 
-	service, err := todoSessionService(env, cmd)
+	service, err := newHepService(env, cmd, "", "")
 	if err != nil {
 		return nil, todoAuth{}, err
 	}

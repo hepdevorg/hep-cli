@@ -25,42 +25,23 @@ import (
 // that replaces Publish's sign-in, for scripts and agents.
 const publishKeyVariable = "HEP_PUBLISH_API_KEY"
 
-// PublishHooks overrides hepos Publish's compiled-in endpoints, transport and
-// device clock in tests.
+// PublishHooks overrides the Publish API dependencies in tests.
 type PublishHooks struct {
 	APIURL string
-	Issuer string
 	HTTP   *http.Client
-	Now    func() time.Time
-	// Sleep replaces the wait between device sign-in polls.
-	Sleep func(context.Context, time.Duration) error
 }
 
 func publishProfile(env *Env, envName string) (gateway.Profile, error) {
-	profile, err := gateway.LookupProfile(envName)
+	profile, err := lookupProfile(env, envName)
 	if err != nil {
-		return gateway.Profile{}, exit.With(exit.Usage, err)
+		return gateway.Profile{}, err
 	}
 
-	if hooks := env.Publish; hooks != nil {
-		if hooks.APIURL != "" {
-			profile.PublishAPI = hooks.APIURL
-		}
-
-		if hooks.Issuer != "" {
-			profile.Issuer = hooks.Issuer
-		}
+	if hooks := env.Publish; hooks != nil && hooks.APIURL != "" {
+		profile.PublishAPI = hooks.APIURL
 	}
 
-	return profile.ForPublish(), nil
-}
-
-func publishSessionService(env *Env, cmd *cobra.Command) (*gateway.Service, error) {
-	if hooks := env.Publish; hooks != nil {
-		return productSessionService(env, cmd, hooks.HTTP, hooks.Now, hooks.Sleep)
-	}
-
-	return productSessionService(env, cmd, nil, nil, nil)
+	return profile, nil
 }
 
 func publishCommand(env *Env) *cobra.Command {
@@ -74,9 +55,9 @@ func publishCommand(env *Env) *cobra.Command {
 			"needs --access: public (anyone with the address), workspace (every Member) or restricted (the Members " +
 			"named with --viewer EMAIL, the Creator and the workspace's owners and admins). An agent asks its " +
 			"person which Access to use before the first push. Later the Creator, a workspace owner or admin, or " +
-			"an automation key with publish.write changes it with `hep publish access SLUG`. Run `hep login " +
-			"--product publish` (device sign-in), store a scoped workspace key (hep_, from Accounts → Workspace → " +
-			"API keys) with `hep login --product publish --auth key`, or set " + publishKeyVariable + " to one; the " +
+			"an automation key with publish.write changes it with `hep publish access SLUG`. Run `hep login` " +
+			"(device sign-in), store a scoped workspace key (hep_, from Accounts → Workspace → API keys) with " +
+			"`hep key store publish`, or set " + publishKeyVariable + " to one; the " +
 			"variable wins over a stored key, which wins over the sign-in. Every command but get takes --json.\n\n" +
 			"First push:  hep publish push q3-report ./site --access workspace\n\n" + publishExitCodes,
 		Args: func(_ *cobra.Command, args []string) error {
@@ -110,9 +91,9 @@ type publishRun struct {
 	cmd *cobra.Command
 	api *client.Client
 	// keys is where a person makes a new key when the command sends one;
-	// empty for Publish's sign-in.
+	// empty for hep's sign-in.
 	keys string
-	// login is the command that signs Publish in again.
+	// login is the command that renews hep's sign-in in this environment.
 	login string
 	// envName is the hepos environment, which suggested commands keep.
 	envName string
@@ -168,7 +149,7 @@ func newPublishRun(env *Env, cmd *cobra.Command, envName string) (*publishRun, e
 	}
 
 	r := &publishRun{
-		env: env, cmd: cmd, login: "hep login --product publish --env " + profile.Name, envName: profile.Name,
+		env: env, cmd: cmd, login: "hep login --env " + profile.Name, envName: profile.Name,
 		api: client.New(profile.PublishAPI, credential, client.WithHTTPClient(httpClient)),
 	}
 	if key {
@@ -178,10 +159,9 @@ func newPublishRun(env *Env, cmd *cobra.Command, envName string) (*publishRun, e
 	return r, nil
 }
 
-// publishCredential is the key in HEP_PUBLISH_API_KEY, else the key `hep
-// login --product publish --auth key` stored (key is true for both), else
-// hepf-api access tokens of Publish's own sign-in, every one from the sign-in
-// the first came from.
+// publishCredential is the key in HEP_PUBLISH_API_KEY, else the key stored with
+// `hep key store publish` (key is true for both), else hepf-api access tokens
+// from the same human sign-in for all the requests in one command.
 func publishCredential(env *Env, cmd *cobra.Command, profile gateway.Profile) (
 	option client.Option, key bool, err error,
 ) {
@@ -194,7 +174,7 @@ func publishCredential(env *Env, cmd *cobra.Command, profile gateway.Profile) (
 		return client.WithAPIKey(string(apiKey)), true, nil
 	}
 
-	service, err := publishSessionService(env, cmd)
+	service, err := newHepService(env, cmd, "", "")
 	if err != nil {
 		return nil, false, err
 	}

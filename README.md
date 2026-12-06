@@ -17,11 +17,13 @@ This is not the CLI of the archived `hepdevorg/hep` proof of concept.
 | `hep install [product]` | Set up hepos products in your harnesses: without a product, pick them (in a terminal; `--yes` takes every one but the Registry, which needs picks), then show what is installed. Products: `gateway` (omp, Claude Code, Codex, OpenCode and Pi), `hepm`, `registry` and `suite`; `--auth login\|key`, login by default (`suite` is login only); `--omp-profile <name>\|all` (repeatable) picks [omp profiles](#omp-profiles) |
 | `hep status [--env]` | What hep installed, per product and harness (each omp profile apart): each harness's version, its sign-in or key, the Gateway's `/v1/models` check, and drift (`--json`: one document keyed by product) |
 | `hep uninstall <product>` | Remove a product and restore what was there before, from every omp profile unless `--omp-profile` names some (`--logout` also deletes the product's key, signs hep out once no remaining install uses its sign-in, and for the Gateway signs the harnesses out where possible) |
-| `hep login [--product todo\|approvals\|publish]`, `hep logout [--product todo\|approvals\|publish]` | Start or revoke the shared hepos device sign-in, or a separate sign-in to one product |
+| `hep login [--env]`, `hep logout [--env]` | Start or revoke the one human hepos sign-in for that environment |
+| `hep key store\|remove todo\|approvals\|publish [--env]` | Store or remove a local scoped workspace key without changing the human sign-in |
 | `hep gateway token --harness <id> --auth login\|key` | Print a hepos Gateway access token from hep's sign-in (login) or the key (key) for a harness's helper; the configuration names which (refuses a terminal) |
 | `hep todo <command> [--env qa\|prod]` | Work the hepos Todo queue; see [Todo commands](#hep-todo) |
 | `hep flows <command> [--env qa\|prod]` | Build, test, promote and run hepos Flows workflows; see [Flows commands](#hep-flows) |
 | `hep publish <command> [--env qa\|prod]` | Publish folders and `.html`/`.md` files as Documents at `{base}/{slug}/` with hepos Publish; see [Publish commands](#hep-publish) |
+| `hep chat <command> --workspace UUID [--env]` | Read and post in a verified hepos Chat workspace; see [Chat commands](#hep-chat) |
 | `hep registry publish --file PATH [--env qa\|prod] [--json]` | Record an immutable workspace Registry version from one explicit JSON snapshot |
 | `hep approvals capture --id ID --title … --summary … --harness ID --rationale … --before URL --after URL [--covered DIR…] [--mockup-before DIR] [--mockup-after DIR] [--out DIR]` | Render the eight captures in your Chrome and write a local bundle for `propose`; prints the revision. Nothing is uploaded |
 | `hep approvals propose [DIR] [--policy ID] [--blocks HEP-1,…] [--pr N] [--project NAME]` | Upload a capture bundle's missing artifacts and submit it as a revision; prints `{proposal_id, revision, verdict, console_url}` |
@@ -139,55 +141,50 @@ hep login --env qa      # one device sign-in for every product that runs on it
 hep logout --env qa     # revoke it at the issuer and delete it
 ```
 
-`hep login` signs hep in once as the hepos device client `hep` (accounts ADR 0014): open the
-address it shows, confirm the code and pick the workspace. The approval page lists the products
-the sign-in grants, those the workspace has turned on: hepos Gateway (`hepg-data`), the hepos
-Suite MCP (`https://mcp.os.qa.hep.dev` on QA), hepos MCP Gateway (`hepm-data`) and hepos
-Registry (`heps-api`). hep then mints a short-lived access token for one product at a time from
-that one sign-in: `hep gateway token` for Claude Code and Codex before 0.166,
-`hep mcp serve --auth login` for hepm and the Suite MCP, and `hep install registry` for the
-Registry's catalogue and its tools' git. `hep login` lists which products the sign-in grants.
+`hep login` signs in once per environment. Open the address it shows, confirm the code and select
+the workspace in Accounts. The approval page lists the products the workspace grants. Gateway,
+Suite MCP, MCP Gateway, Registry, Flows, Todo, Approvals, Publish and Chat can use the same sign-in,
+but each gets its own short-lived access token. The sign-in lasts up to 30 days and can sit idle
+for up to seven days. `hep login` lists the products: those not checked during redemption are
+checked when a command first asks for their token. Harnesses that sign in on their own still use
+their own credentials.
 
 - A product the workspace did not grant (or turned off later) is answered `invalid_target` by
   the issuer; hep says it is not part of the sign-in and, once the product is turned on, to run
   `hep login` again. The other products keep working.
-- Every mint rotates the sign-in's one refresh token. hep takes `session-<env>.lock` (an OS
-  exclusive lock in `~/.config/hep/gateway`) around reading the stored sign-in, refreshing and
-  storing the successor, and reads the sign-in again after taking it, so two harnesses never
-  present the same refresh token; `hep login`'s swap and `hep logout` hold the same lock.
-- Signing in again replaces the earlier sign-in and revokes it at the issuer, so a re-sign-in
-  leaves no session behind. One the issuer does not confirm revoking is kept as
-  `session-<env>-revoke` (with its issuer, to which alone it goes, and its sign-in, never
-  revoked while still active), apart from the active sign-in, and revoked again at the next
-  token (within a 3-second budget), `hep login` or `hep logout`, which revokes the active
-  sign-in first. `hep login` refuses while the OS credential store cannot read the sign-in it
-  would replace, or that list; with `--allow-file-storage` it goes on only when hep never kept
-  them there (the non-secret markers `~/.config/hep/credentials/session-<env>.keyring` and
-  `session-<env>-revoke.keyring`, made durable before any keychain write, which goes to the
-  private file instead when the keychain did not answer first, and removed only once the
-  keychain answers that the secret is gone, are absent).
-- hep keeps the sign-in in the credential store as `session-<env>` (refresh token, who, which
-  workspace, which products it grants) and each product's last access token as
-  `session-<env>-<product>`. Without an OS credential store pass `--allow-file-storage`.
+- Token refresh, `hep login`, and `hep logout` share an exclusive lock for the OS account and
+  environment, even when `HOME` or `XDG_CONFIG_HOME` differs. This keeps two commands from
+  refreshing or replacing the same sign-in at once.
+- Signing in again revokes the previous sign-in at the issuer. If the issuer does not confirm
+  revocation, hep keeps that sign-in to retry on the next token refresh, login, or logout. Unlock
+  the OS credential store before replacing a sign-in or a revocation list it may still hold.
+- By default hep keeps the sign-in and its cached tokens in the OS credential store. If that
+  store is not available, `hep login --allow-file-storage` opts in to private mode-0600 files
+  shared by this OS account, regardless of the config directory.
+- **Upgrading from per-directory file storage:** Before switching versions, revoke sign-ins
+  from any other previously used config directories in Accounts. `hep login` and `hep logout`
+  retire older file-backed grants in the current config directory only; hep does not look in
+  other directories. Until you run one of those commands here, ordinary commands refuse
+  to switch to the shared sign-in. Old product-specific sign-ins are not used; run
+  `hep login` for the environment and workspace you want.
 - The hepos account API refuses these tokens: key mode (`--auth key`) still needs a scoped
   workspace key (`hep_…`, [accounts ADR 0015](https://github.com/hepdevorg/accounts/blob/main/docs/adr/0015-scoped-workspace-api-keys.md))
   made in Accounts → Workspace → API keys (https://app.accounts.qa.hep.dev on QA). Give each
   key only the grants its product needs; hep stores a copy per product. `hep-v1-` keys are
   retired: no product takes them, and hep refuses one before sending it.
 
+`hep key store todo|approvals|publish` reads a scoped workspace key at a no-echo prompt or from
+piped stdin with `--key-stdin`. The key is used by that product's commands that accept a key,
+unless their API key environment variable is set. `hep key remove` deletes only the local copy.
+To invalidate the key itself, revoke it in Accounts. Human login and logout do not change keys.
+
 ### hep todo
 
-Sign in with `hep login --product todo --env qa` (use `prod` for production), store a
-scoped workspace key with `hep login --product todo --env qa --auth key` (a no-echo prompt in
-a terminal; `--key-stdin < key.txt` from a pipe), or provide the key in `HEP_TODO_API_KEY`.
-The variable takes precedence over a stored key, which takes precedence over the sign-in; a
-device sign-in deletes the stored key so the newest choice wins. Never put a key on the
-command line: hep reads it only from the prompt, stdin or that variable, checks only its shape
-(`hep_` and 88 more characters) and sends it only as `Authorization: Bearer`. The Todo sign-in
-is separate from the default `hep login` sign-in. `hep logout --product todo --env qa` deletes
-the stored key (revoke it in Accounts) and signs out of Todo in QA only. Use the same `--env` on
-every command in a workflow; this QA build defaults to `qa` for sign-in, Todo commands, and
-sign-out.
+Sign in with `hep login --env qa` (use `prod` for production), store a scoped workspace key
+with `hep key store todo --env qa` (`--key-stdin < key.txt` from a pipe), or provide the key
+in `HEP_TODO_API_KEY`. The variable takes precedence over a stored key, which takes precedence
+over the human sign-in. Never put a key on the command line. Use the same `--env` on
+every command in a workflow; this QA build defaults to `qa`.
 
 With a key, Todo's refusals say what to do: 401 means the key is unknown, expired or revoked
 (create one in Accounts → Workspace → API keys); 403 `grant_required` names the missing grant
@@ -260,7 +257,7 @@ Queue filters are `--project`, `--labels`, `--skills` and `--assignee`.
 Read or replace your own Todo email preferences in the signed-in workspace:
 
 ```sh
-hep login --product todo --env qa
+hep login --env qa
 hep todo notifications get --env qa
 hep todo notifications set --env qa --digest daily --urgent inherit --timezone America/Sao_Paulo
 ```
@@ -336,11 +333,10 @@ Run the fixtures with `go test ./internal/cli -run '^TestFlows'`.
 
 ### hep publish
 
-`hep publish` works with hepos Publish (hepf). Sign in with `hep login --product publish --env qa`
-(its own device sign-in, client `hepf-cli`, audience `hepf-api`), store a scoped workspace key
-with `hep login --product publish --env qa --auth key [--key-stdin]`, or provide the key in
-`HEP_PUBLISH_API_KEY`, never on the command line. The variable wins over a stored key, which wins
-over the sign-in; a new device sign-in or `hep logout --product publish` deletes the stored key.
+`hep publish` works with hepos Publish (hepf). Sign in with `hep login --env qa`,
+store a scoped workspace key with `hep key store publish --env qa [--key-stdin]`,
+or provide the key in `HEP_PUBLISH_API_KEY`, never on the command line. The variable wins over a
+stored key, which wins over the sign-in. Remove the local key with `hep key remove publish --env qa`.
 A `hep-v1-` key is refused unsent.
 
 Every Document has an Access: `public` (anyone with the address), `workspace` (every Member of
@@ -591,9 +587,9 @@ from the token, so every token of one install comes from the sign-in it began on
 `hep login` (perhaps to another workspace) replaces it meanwhile, nothing more is sent and the
 install stops (exit 5); run it again. A sign-in that does not grant the Registry stops the
 install before any request (exit 5) with that message and `hep login`. A dry run changes
-nothing: it sends only the access token hep cached (one lasts about 15 minutes after `hep login`
-or an install) and never refreshes, stores or deletes any of the sign-in; with none usable it
-says to run `hep login`, then the dry run again.
+nothing: it only uses a cached Registry access token and never refreshes, stores or deletes the
+sign-in. To obtain a token without installing anything, run `hep install registry` in a terminal
+for the same environment and press `q` when the catalogue loads. Then run the dry run again.
 The Registry writes nothing that reaches it after the install (agents and skills are files), so
 no token outlives the run and no path needs a key; hep never takes the key from the Registry's
 `GET /v1/client-env`, which answers a token with a placeholder. In key mode (`--auth key`) it is
@@ -816,25 +812,35 @@ credential gone (two reads a second apart, its token stored nowhere else), so on
 OpenCode with the plugin is running. Any sign-in left over ends after 7 days idle, or now from
 the account console, where each harness sign-in can be signed out.
 
+### hep chat
+
+Sign in with `hep login --env qa` and select the Accounts workspace you want. Each human Chat
+command checks that its access token matches the explicit `--workspace UUID` before acting.
+For example:
+
+```sh
+hep chat status --env qa --workspace UUID
+hep chat channels list --env qa --workspace UUID
+```
+
+`hep logout --env qa` signs the human out of Chat along with the other products. Chat device seats
+are separate (see [Join QA Chat](#join-qa-chat)): use `hep chat device join`, `hep chat device status`,
+and `hep chat device disconnect` for this terminal's enrollment.
+
 ### hepos Approvals
 
 `hep approvals` submits visual changes to hepos Approvals and tells an agent whether the
-approval still covers its code. Sign in with `hep login --product approvals --env qa`
-(use `prod` for production). This sign-in is separate from the default `hep login` and from
-Todo. It uses the OS credential store unless you pass `--allow-file-storage` to opt into a
-private file when the store is unavailable. Use the same `--env` throughout a workflow.
-`hep logout --product approvals --env qa` revokes only the Approvals sign-in for QA.
+approval still covers its code. Sign in with `hep login --env qa` (use `prod` for production).
+Use the same `--env` throughout a workflow.
 
-The sign-in uses the `hepa-cli` device client for the `hepa-api` audience;
-Todo instead uses `hept-cli` for `hept-api`. The CLI consumes the [Approvals
-Go client](https://github.com/hepdevorg/hepos-approvals/tree/main/client)
+The CLI consumes the [Approvals Go client](https://github.com/hepdevorg/hepos-approvals/tree/main/client)
 and [Todo's Go client](https://github.com/hepdevorg/hept/tree/main/client).
 [Planning #91](https://github.com/hepdevorg/planning/issues/91) owns Approvals
 CLI/MCP qualification; [Planning #100](https://github.com/hepdevorg/planning/issues/100)
 owns the Todo API/MCP/CLI contract and hosted qualification.
 
 An explicitly set `HEP_APPROVALS_API_KEY` takes precedence over a key stored with
-`hep login --product approvals --env qa --auth key [--key-stdin]`, which takes precedence over
+`hep key store approvals --env qa [--key-stdin]`, which takes precedence over the human
 sign-in. Use a scoped workspace key (`hep_…`) from Accounts → Workspace → API keys; hep does not
 fall back to sign-in if the key is invalid or refused. The API receives the key or access token
 only in the `Authorization` header, and hep does not follow redirects. Reviewers make decisions
@@ -843,7 +849,7 @@ Attestations and offline `hep approvals verify` ([#7](https://github.com/hepdevo
 are not in this build.
 
 ```sh
-hep login --product approvals --env qa
+hep login --env qa
 hep approvals capture --id checkout-redesign --title "Checkout redesign" \
   --summary "Larger pay button" --harness omp --rationale "People missed it" \
   --before http://127.0.0.1:4317/?story=checkout --after http://127.0.0.1:4318/?story=checkout \

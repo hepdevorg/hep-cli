@@ -14,15 +14,15 @@ verifiers: after the cutover no product takes a `hep-v1-` key.
 
 ## Decisions
 
-1. **Every key hep reads is a scoped workspace key.** Gateway, hepos MCP Gateway, Registry, Todo
-   and Approvals take only `hep_` keys from the no-echo prompt, `--key-stdin`,
-   `HEP_TODO_API_KEY` or `HEP_APPROVALS_API_KEY`. hep checks only the shape
+1. **Every key hep reads is a scoped workspace key.** Gateway, hepos MCP Gateway, Registry, Todo,
+   Approvals and Publish take only `hep_` keys. Todo, Approvals and Publish also accept the
+   existing `HEP_TODO_API_KEY`, `HEP_APPROVALS_API_KEY` and `HEP_PUBLISH_API_KEY`. hep checks only the shape
    (`scopedkey.Prefix`, `scopedkey.Length`, the base64url alphabet) through
    `github.com/hepdevorg/accounts/client/scopedkey`, never decodes grants, and leaves validity to
    the product. A key of another shape is refused before any request and never repeated.
 
 2. **A stored `hep-v1-` key is retired, not handed out.** `hep gateway token`, `hep mcp serve`,
-   installs that reuse the stored key, and Todo and Approvals commands refuse a stored key
+   installs that reuse the stored key, and Todo, Approvals and Publish commands refuse a stored key
    without the scoped shape and name the command that stores a new one. Diffs keep redacting both
    prefixes, so an old key pasted into a configuration stays hidden.
 
@@ -31,12 +31,12 @@ verifiers: after the cutover no product takes a `hep-v1-` key.
    grants; the Registry's reaches the pinned tools' environment, so it carries only
    `registry.read` and `registry.install`.
 
-4. **Todo and Approvals store keys too.** `hep login --product todo|approvals --auth key` stores
-   one (`todo-<env>`, `approvals-<env>`); their commands send `HEP_*_API_KEY`, else the stored
-   key, else the product's device sign-in. A device sign-in deletes the stored key, and
-   `hep logout --product` deletes it, so the newest choice wins. The key is marked when it goes
-   to the OS credential store, as the sign-in is: when the store does not answer and may hold
-   the key, the command fails rather than falling back to the sign-in.
+4. **Human sign-in is separate from local key storage.** `hep key store todo|approvals|publish`
+   keeps the existing `<product>-<env>` storage names; `hep key remove` deletes the local copy
+   without revoking it in Accounts. Commands that accept a key use the environment override,
+   else the stored key, else the human sign-in. Human login and logout never change keys.
+   The key is marked when it goes to the OS credential store: when the store does not answer and
+   may hold the key, the command fails rather than falling back to the sign-in.
 
 5. **Refusals say what to do.** 401: the key is unknown, expired or revoked; make a new one in
    Accounts. 403 `grant_required`: the answer's `grant` is named only when the catalog knows it
@@ -53,4 +53,4 @@ verifiers: after the cutover no product takes a `hep-v1-` key.
 ## Consequences
 
 People with a `hep-v1-` key make a `hep_` key with the grants they need (Gateway harnesses:
-`gateway.read` and `gateway.execute`) and store it again. Login mode is unchanged.
+`gateway.read` and `gateway.execute`) and store it again.

@@ -82,7 +82,7 @@ func TestTodoNotificationsUseOnlyPersonOAuth(t *testing.T) {
 		t.Fatalf("a raw key authorized the prefs command or was exposed (exit %d)", code)
 	}
 
-	if code, _ = runTodoAuthCLI(env, "login", "--product", "todo"); code != int(exit.OK) {
+	if code, _ = runTodoAuthCLI(env, "login"); code != int(exit.OK) {
 		t.Fatalf("Todo device login failed (exit %d)", code)
 	}
 

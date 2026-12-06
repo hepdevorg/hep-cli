@@ -25,6 +25,7 @@ func runContext(ctx context.Context, t *testing.T, args ...string) (stdout, stde
 		Stdout:   &out,
 		Stderr:   &errs,
 		Source:   config.Source{"HOME": t.TempDir()},
+		Keyring:  memRing{},
 		Terminal: func(any) bool { return false },
 	}
 	code = cli.Execute(ctx, env, args)
@@ -155,8 +156,12 @@ func TestNoCommandEchoesArguments(t *testing.T) {
 				args = append(args, "TODO-1")
 			case "wait":
 				// Wait accepts more item IDs; missing credentials must fail closed.
-				want = exit.Blocked
+				want = exit.Auth
 			}
+		}
+
+		if len(path) == 2 && path[0] == "key" {
+			args = append(args, "todo")
 		}
 
 		if len(path) > 1 && path[0] == "flows" {

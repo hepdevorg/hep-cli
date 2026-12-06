@@ -18,13 +18,13 @@ import (
 
 	"github.com/hepdevorg/hep-cli/internal/cli"
 	"github.com/hepdevorg/hep-cli/internal/config"
+	"github.com/hepdevorg/hep-cli/internal/credentials"
 	"github.com/hepdevorg/hep-cli/internal/exit"
+	"github.com/hepdevorg/hep-cli/internal/gateway"
 )
 
 const (
 	publishAPIOrigin = "https://api.publish.test"
-	publishIssuer    = "https://issuer.publish.test"
-	publishAccess    = "publish-access-private-value"
 	publishRevision  = `{"number":2,"title":"Demo","description":"","tags":[],"source_kind":"html",` +
 		`"created_at":"2026-11-30T14:00:00Z","published_by_user_id":"u1","published_by_agent_id":null,` +
 		`"restored_from":null,"url":"https://qa.hepvw.com/demo/r/2/"}`
@@ -667,96 +667,105 @@ func TestPublishErrors(t *testing.T) {
 	}
 }
 
-func TestPublishProductSignIn(t *testing.T) {
+func TestDirectProductsShareOneSignInButNotBearerOrKey(t *testing.T) {
 	t.Parallel()
 
-	ring := memRing{secrets: map[string]string{}}
+	f := newFixture(t)
+	f.issuer.refuse(approvalsAudience)
+
+	var publishBearer, todoBearer string
+
 	env := &cli.Env{
-		Source: config.Source{"HOME": t.TempDir()}, Keyring: ring,
-		Publish: &cli.PublishHooks{
-			Issuer: publishIssuer, APIURL: publishAPIOrigin,
+		Source: f.source(), Keyring: f.ring, AccountHome: f.home,
+		Gateway: &cli.GatewayHooks{
+			Profile: func(name string) (gateway.Profile, error) {
+				profile, err := gateway.LookupProfile(name)
+				profile.Issuer = f.gateway.URL
+
+				return profile, err
+			},
+			HTTP:  f.gateway.Client(),
+			Now:   f.issuer.clock,
 			Sleep: func(ctx context.Context, _ time.Duration) error { return ctx.Err() },
+		},
+		Publish: &cli.PublishHooks{
+			APIURL: publishAPIOrigin,
+			HTTP: &http.Client{Transport: todoAuthTransport(func(r *http.Request) (*http.Response, error) {
+				publishBearer = r.Header.Get("Authorization")
+
+				return todoAuthReply(http.StatusOK, `{"items":[],"next_cursor":""}`), nil
+			})},
+		},
+		Todo: &cli.TodoHooks{
+			APIURL: todoAPIOrigin,
+			HTTP: &http.Client{Transport: todoAuthTransport(func(r *http.Request) (*http.Response, error) {
+				todoBearer = r.Header.Get("Authorization")
+
+				return todoAuthReply(http.StatusOK, `{}`), nil
+			})},
 		},
 	}
 
-	var bearers []string
+	run := func(want exit.Code, stdin string, args ...string) string {
+		t.Helper()
 
-	env.Publish.HTTP = &http.Client{Transport: todoAuthTransport(func(r *http.Request) (*http.Response, error) {
-		if r.URL.Host == "api.publish.test" {
-			bearers = append(bearers, r.Header.Get("Authorization"))
-
-			return todoAuthReply(http.StatusOK, `{"items":[],"next_cursor":""}`), nil
-		}
-
-		if r.Method == http.MethodPost {
-			if err := r.ParseForm(); err != nil {
-				return nil, err
-			}
-
-			if r.Form.Get("client_id") != "hepf-cli" {
-				t.Error("the Publish device flow did not use the hepf-cli client")
-			}
-
-			if r.URL.Path != "/revoke" && r.Form.Get("resource") != "hepf-api" {
-				t.Error("the Publish device flow did not ask for the hepf-api audience")
-			}
-		}
-
-		switch r.URL.Path {
-		case "/.well-known/openid-configuration":
-			return todoAuthReply(http.StatusOK, `{"issuer":"`+publishIssuer+`",`+
-				`"device_authorization_endpoint":"`+publishIssuer+`/authorize",`+
-				`"token_endpoint":"`+publishIssuer+`/token","revocation_endpoint":"`+publishIssuer+`/revoke"}`), nil
-		case "/authorize":
-			return todoAuthReply(http.StatusOK, `{"device_code":"publish-device","user_code":"PUBL-1234",`+
-				`"verification_uri":"`+publishIssuer+`/approve","interval":1,"expires_in":600}`), nil
-		case "/token":
-			return todoAuthReply(http.StatusOK, `{"access_token":"`+publishAccess+`",`+
-				`"refresh_token":"publish-refresh","token_type":"Bearer","expires_in":300}`), nil
-		case "/revoke":
-			return todoAuthReply(http.StatusOK, "{}"), nil
-		}
-
-		return todoAuthReply(http.StatusNotFound, "{}"), nil
-	})}
-
-	run := func(stdin string, args ...string) (int, string) {
 		var out bytes.Buffer
 
 		copyEnv := *env
 		copyEnv.Stdout, copyEnv.Stderr, copyEnv.Stdin = &out, &out, strings.NewReader(stdin)
 
-		return cli.Execute(context.Background(), &copyEnv, args), out.String()
+		if code := cli.Execute(t.Context(), &copyEnv, args); code != int(want) {
+			t.Fatalf("exit %d, want %d: %s", code, want, out.String())
+		}
+
+		return out.String()
 	}
 
-	if code, output := run("", "publish", "ls"); code != int(exit.Auth) ||
-		!strings.Contains(output, "hep login --product publish --env qa") || len(bearers) != 0 {
-		t.Fatalf("no sign-in did not fail closed (exit %d): %s", code, output)
+	if output := run(exit.Auth, "", "publish", "ls"); !strings.Contains(output, "hep login --env qa") {
+		t.Fatalf("Publish did not give shared sign-in advice: %s", output)
 	}
 
-	if code, output := run("", "login", "--product", "publish"); code != int(exit.OK) ||
-		!strings.Contains(output, "Signed hep in to Publish (qa).") || strings.Contains(output, publishAccess) {
-		t.Fatalf("Publish login failed (exit %d): %s", code, output)
+	run(exit.OK, "", "login")
+	f.shift(7*24*time.Hour - time.Minute)
+
+	run(exit.OK, "", "todo", "ready")
+	run(exit.OK, "", "publish", "ls")
+
+	todoClaims, _ := claimsOf(strings.TrimPrefix(todoBearer, "Bearer "))
+	publishClaims, _ := claimsOf(strings.TrimPrefix(publishBearer, "Bearer "))
+
+	if !f.issuer.validAccess(todoBearer, todoAudience) || !f.issuer.validAccess(publishBearer, publishAudience) ||
+		todoClaims.ClientID != gateway.HepClient || publishClaims.ClientID != gateway.HepClient {
+		t.Fatal("the shared sign-in did not give each product an audience-specific bearer")
 	}
 
-	if code, _ := run("", "publish", "ls"); code != int(exit.OK) || bearers[0] != "Bearer "+publishAccess {
-		t.Fatalf("ls did not send the sign-in's token (exit %d)", code)
+	if output := run(exit.Auth, "", "approvals", "status", proposalID); !strings.Contains(output,
+		"hepos Approvals is not part of hep's hepos sign-in") {
+		t.Fatalf("an ungranted product did not report the grant problem: %s", output)
 	}
 
-	// A stored key wins over the sign-in until a logout deletes both.
-	if code, _ := run(hepPublishKey+"\n", "login", "--product", "publish", "--auth", "key", "--key-stdin"); code != 0 {
-		t.Fatalf("storing the key failed (exit %d)", code)
+	run(exit.Auth, "", "approvals", "status", proposalID)
+
+	if resources := listOf(&f.issuer.resources); !slices.Equal(resources,
+		[]string{gatewayAudience, todoAudience, publishAudience, approvalsAudience}) ||
+		f.issuer.redemptions.Load() != 1 || f.issuer.ended.Load() {
+		t.Fatalf("product commands retried a denied resource or started a new sign-in: %q", resources)
 	}
 
-	if code, _ := run("", "publish", "ls"); code != int(exit.OK) || bearers[1] != "Bearer "+hepPublishKey {
-		t.Fatalf("ls did not send the stored key (exit %d)", code)
+	run(exit.OK, hepPublishKey+"\n", "key", "store", "publish", "--key-stdin")
+	run(exit.OK, "", "logout")
+	run(exit.OK, "", "publish", "ls")
+
+	if publishBearer != "Bearer "+hepPublishKey || f.issuer.revokes.Load() != 1 ||
+		f.ring.secrets[credentials.Service+"/publish-qa"] != hepPublishKey {
+		t.Fatal("logout did not revoke only the shared human sign-in")
 	}
 
-	if code, _ := run("", "logout", "--product", "publish"); code != int(exit.OK) {
-		t.Fatalf("logout failed (exit %d)", code)
-	}
+	run(exit.Auth, "", "todo", "ready")
+	run(exit.OK, "", "key", "remove", "publish")
+	run(exit.Auth, "", "publish", "ls")
 
-	if len(ring.secrets) != 0 {
-		t.Fatalf("logout left Publish credentials: %d", len(ring.secrets))
+	if len(f.ring.secrets) != 0 || f.issuer.revokes.Load() != 1 {
+		t.Fatal("local key removal left credentials or contacted the issuer")
 	}
 }

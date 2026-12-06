@@ -34,6 +34,10 @@ type Service struct {
 	Store    credentials.Store
 	// Dir is hep's configuration directory (~/.config/hep).
 	Dir string
+	// SessionDir and SessionStore hold the OS account's sign-in state.
+	// Store and Dir remain configuration-scoped for keys and installs.
+	SessionDir   string
+	SessionStore credentials.Store
 	// Self is this hep executable.
 	Self string
 	// Cwd is the working directory (--scope project).

@@ -285,14 +285,15 @@ func (f *fixture) run(stdin string, args ...string) (stdout, stderr string, code
 	}
 
 	env := &cli.Env{
-		Stdin:      in,
-		Stdout:     &out,
-		Stderr:     &errs,
-		Source:     f.source(),
-		Keyring:    ring,
-		Terminal:   func(any) bool { return f.terminal },
-		Executable: func() (string, error) { return f.self, nil },
-		ReadSecret: f.readSecret,
+		Stdin:       in,
+		Stdout:      &out,
+		Stderr:      &errs,
+		Source:      f.source(),
+		Keyring:     ring,
+		AccountHome: f.home,
+		Terminal:    func(any) bool { return f.terminal },
+		Executable:  func() (string, error) { return f.self, nil },
+		ReadSecret:  f.readSecret,
 		Getwd: func() (string, error) {
 			if f.cwd != "" {
 				return f.path(f.cwd), nil
@@ -447,16 +448,22 @@ func (f *fixture) exists(rel string) bool {
 }
 
 // snapshot is every regular file under home but the fake binaries and hep's
-// empty lock file.
+// empty lock files.
 func (f *fixture) snapshot() map[string]string {
 	f.t.Helper()
 
 	files := map[string]string{}
 
 	err := filepath.WalkDir(f.home, func(path string, entry fs.DirEntry, err error) error {
-		if err != nil || entry.IsDir() || strings.HasPrefix(path, f.path("bin")) ||
-			filepath.Dir(path) == f.path(".config/hep/gateway") && strings.HasSuffix(path, ".lock") {
+		if err != nil || entry.IsDir() || strings.HasPrefix(path, f.path("bin")) {
 			return err
+		}
+
+		if strings.HasSuffix(path, ".lock") {
+			switch filepath.Dir(path) {
+			case f.path(".config/hep/gateway"), f.path(".hep-session/gateway"):
+				return nil
+			}
 		}
 
 		body, err := os.ReadFile(path) //nolint:gosec // G122: a test fixture tree.
