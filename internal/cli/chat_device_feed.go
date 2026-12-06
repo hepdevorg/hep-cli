@@ -39,6 +39,8 @@ type chatFeedSource struct {
 	SenderDeviceID  string `json:"sender_device_id,omitempty"`
 	ParentMessageID string `json:"parent_message_id,omitempty"`
 	Hop             int32  `json:"hop,omitempty"`
+	EventType       string `json:"event_type,omitempty"`
+	PullNumber      int64  `json:"pull_number,omitempty"`
 }
 
 func (s *chatFeedSource) valid() bool {
@@ -51,8 +53,9 @@ func (s *chatFeedSource) valid() bool {
 		}
 	}
 
-	return chatFeedName.MatchString(s.Actor) && s.WorkGeneration >= 0 && s.Hop >= 0 &&
-		(s.ConsentRevision == "" || chatFeedRevision.MatchString(s.ConsentRevision))
+	return chatFeedName.MatchString(s.Actor) && s.WorkGeneration >= 0 && s.Hop >= 0 && s.PullNumber >= 0 &&
+		(s.ConsentRevision == "" || chatFeedRevision.MatchString(s.ConsentRevision)) &&
+		(s.EventType == "" || chatFeedName.MatchString(s.EventType))
 }
 
 type chatFeedUntrusted struct {
@@ -70,7 +73,8 @@ type chatFeedItem struct {
 
 // Owner text is accepted only from the owner actor; anyone else's words
 // must arrive in untrusted, never as text the agent could mistake for theirs.
-// An agent message names its pair, sender device, message and hop.
+// An agent message names its pair, sender device, message and hop; a
+// subscription event names its thread and event type.
 func (item *chatFeedItem) valid() bool {
 	_, err := time.Parse(time.RFC3339, item.CreatedAt)
 	source := &item.Source
@@ -79,7 +83,8 @@ func (item *chatFeedItem) valid() bool {
 		(item.Text == nil || source.Actor == "owner" && validChatFeedText(*item.Text)) &&
 		(item.Untrusted == nil || item.Untrusted.Text == nil || validChatFeedText(*item.Untrusted.Text)) &&
 		(item.Kind != "agent_message" || source.Actor == "agent" && source.AgentPairID != "" &&
-			source.SenderDeviceID != "" && source.MessageID != "" && source.Hop > 0)
+			source.SenderDeviceID != "" && source.MessageID != "" && source.Hop > 0) &&
+		(item.Kind != "subscription_event" || source.ChannelID != "" && source.RootID != "" && source.EventType != "")
 }
 
 func validChatFeedText(text string) bool {
