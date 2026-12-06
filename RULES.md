@@ -40,5 +40,5 @@ are not the whole proof.
 
 - Internal QA builds (`v0.x.y-qa.N`) are built on the owner's machine with
   `make release VERSION=…` from a merged `main` commit, after `make reproducible` passes for the
-  same version. Publish the binaries with their `SHA256SUMS`. The public first release waits
-  for hep-cli#8.
+  same version. Publish every file in `.local/dist/VERSION`: the binaries, the omp Chat
+  extension modules and `SHA256SUMS`. The public first release waits for hep-cli#8.
