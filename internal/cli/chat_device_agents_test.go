@@ -42,7 +42,7 @@ func newSeatFixture(t *testing.T, handler func(*http.Request, []byte) (*http.Res
 	f.run(exit.OK, "", "device", "join", "--omp-session", ompJoinOwner)
 	f.env.Chat.HTTP.Transport = todoRoundTripFunc(func(r *http.Request) (*http.Response, error) {
 		if !strings.HasPrefix(r.URL.Path, "/v1/devices/current/") &&
-			!strings.HasPrefix(r.URL.Path, "/v1/devices/channels") {
+			!strings.HasPrefix(r.URL.Path, "/v1/devices/channels") && r.URL.Path != "/v1/devices/thread-work" {
 			return f.chooserTransport(r)
 		}
 

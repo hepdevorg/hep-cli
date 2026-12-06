@@ -6,6 +6,7 @@ import { setTimeout as sleep } from "node:timers/promises";
 import test, { type TestContext } from "node:test";
 import type { ExtensionAPI, ExtensionCommandContext, ExtensionContext } from "@oh-my-pi/pi-coding-agent";
 import registerChat from "./omp-chat.ts";
+import { fakeToolHost } from "./testkit.ts";
 import type { HelperResult } from "./omp-chat-dm.ts";
 
 const workspace = "07238ca8-277c-49d8-aa66-24084e676514";
@@ -76,6 +77,7 @@ else process.exitCode = 2;
     },
   } as unknown as ExtensionCommandContext;
   registerChat({
+    ...fakeToolHost().host,
     registerCommand: (name, command) => { commands.set(name, command.handler); },
     on: (event: string, run: unknown) => { handlers.set(event, run as Handler); },
     appendEntry: () => assert.fail("writes never append session entries"),

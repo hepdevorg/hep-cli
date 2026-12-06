@@ -2,12 +2,10 @@ package cli
 
 import (
 	"context"
-	"io"
 	"net/http"
 	"strings"
 	"time"
 	"unicode"
-	"unicode/utf8"
 
 	"github.com/bytedance/sonic"
 	"github.com/spf13/cobra"
@@ -17,9 +15,6 @@ import (
 )
 
 const chatMaxThreadText = 4000
-
-// chatStrictJSON decodes local structured input exactly: no unknown fields.
-var chatStrictJSON = sonic.Config{DisallowUnknownFields: true, ValidateString: true}.Froze()
 
 type chatAgentThread struct {
 	ID          string `json:"id"`
@@ -79,6 +74,7 @@ func (c *chatCommands) deviceThread(device *string) *cobra.Command {
 			err = c.withDeviceSeat(cmd, *device,
 				func(ctx context.Context, r *chatRun, token string, binding gateway.ChatDeviceBinding) error {
 					sent, err := postDeviceIntent(ctx, r, token, chatDeviceChannels+"/"+channel+"/threads", body,
+						http.StatusCreated,
 						func(t *chatAgentThread) bool {
 							_, err := time.Parse(time.RFC3339, t.CreatedAt)
 
@@ -112,150 +108,6 @@ func (c *chatCommands) deviceThread(device *string) *cobra.Command {
 		RunE: func(cmd *cobra.Command, _ []string) error { return cmd.Help() },
 	}
 	group.AddCommand(open)
-
-	return group
-}
-
-type chatWorkFence struct {
-	AttemptID  string `json:"attempt_id"`
-	Generation int64  `json:"generation"`
-	Revision   int64  `json:"revision"`
-}
-
-type chatWorkPost struct {
-	ID             string `json:"id"`
-	Body           string `json:"body"`
-	AuthorLogin    string `json:"author_login"`
-	CreatedAt      string `json:"created_at"`
-	Sender         string `json:"sender,omitempty"`
-	DeviceName     string `json:"device_name,omitempty"`
-	WorkKind       string `json:"work_kind,omitempty"`
-	WorkGeneration int64  `json:"work_generation,omitempty"`
-}
-
-func (p *chatWorkPost) valid() bool {
-	_, err := time.Parse(time.RFC3339, p.CreatedAt)
-
-	return err == nil && chatDeviceUUID(p.ID) && p.AuthorLogin != "" && validChatFeedText(p.Body) &&
-		(p.DeviceName == "" || chatDeviceName.MatchString(p.DeviceName)) && p.WorkGeneration >= 0
-}
-
-type chatWorkBacklog struct {
-	Root                  chatWorkPost   `json:"root"`
-	OwnerReplies          []chatWorkPost `json:"owner_replies"`
-	OwnerRepliesTruncated bool           `json:"owner_replies_truncated"`
-	OutstandingQuestion   *struct {
-		Question  chatWorkPost `json:"question"`
-		AnswerIDs []string     `json:"answer_ids"`
-	} `json:"outstanding_question,omitempty"`
-	ApprovedContext []struct {
-		ReplyID         string `json:"reply_id"`
-		ConsentRevision string `json:"consent_revision"`
-		ApprovedAt      string `json:"approved_at"`
-	} `json:"approved_context"`
-	ApprovedContextTruncated bool `json:"approved_context_truncated"`
-}
-
-// The root and owner replies are the owner's; only an earlier generation's
-// question is written by a work device. Coworker context stays a reference.
-func (b *chatWorkBacklog) valid() bool {
-	if !b.Root.valid() || b.Root.Sender != "" && b.Root.Sender != "agent" || b.Root.WorkKind != "" ||
-		b.OwnerReplies == nil || b.ApprovedContext == nil {
-		return false
-	}
-
-	replies := make(map[string]bool, len(b.OwnerReplies))
-	for i := range b.OwnerReplies {
-		reply := &b.OwnerReplies[i]
-		if !reply.valid() || reply.Sender != "" || reply.WorkKind != "" {
-			return false
-		}
-
-		replies[reply.ID] = true
-	}
-
-	if q := b.OutstandingQuestion; q != nil {
-		if !q.Question.valid() || q.Question.Sender != "work_device" || q.Question.WorkKind != "question" ||
-			q.AnswerIDs == nil {
-			return false
-		}
-
-		for _, id := range q.AnswerIDs {
-			if !replies[id] {
-				return false
-			}
-		}
-	}
-
-	for _, ref := range b.ApprovedContext {
-		_, err := time.Parse(time.RFC3339, ref.ApprovedAt)
-		if err != nil || !chatDeviceUUID(ref.ReplyID) || !chatFeedRevision.MatchString(ref.ConsentRevision) {
-			return false
-		}
-	}
-
-	return true
-}
-
-func (c *chatCommands) deviceWork(device *string) *cobra.Command {
-	var channel, root string
-
-	backlog := &cobra.Command{
-		Use: "backlog", Short: "Read a held claim's backlog; the claim fence is JSON on stdin", Args: noArgs,
-		RunE: func(cmd *cobra.Command, _ []string) error {
-			channel, root = strings.ToLower(channel), strings.ToLower(root)
-			if !chatDeviceUUID(channel) || !chatDeviceUUID(root) {
-				return exit.New(exit.Usage, "provide --channel-id and --root-id as nonzero UUIDs")
-			}
-
-			const limit = 1 << 10
-
-			data, err := io.ReadAll(io.LimitReader(cmd.InOrStdin(), limit+1))
-			if err != nil {
-				return exit.New(exit.Failure, "could not read the claim fence from stdin")
-			}
-
-			var fence chatWorkFence
-
-			if len(data) > limit || !utf8.Valid(data) || chatStrictJSON.Unmarshal(data, &fence) != nil ||
-				!chatDeviceUUID(fence.AttemptID) || fence.Generation < 1 || fence.Revision < 1 {
-				return exit.New(exit.Usage,
-					`provide the claim fence on stdin as {"attempt_id":UUID,"generation":N,"revision":N}`)
-			}
-
-			body, err := sonic.ConfigStd.Marshal(fence)
-			if err != nil {
-				return err
-			}
-
-			var out chatWorkBacklog
-
-			path := chatDeviceChannels + "/" + channel + "/threads/" + root + "/work-backlog"
-
-			err = c.withDeviceSeat(cmd, *device,
-				func(ctx context.Context, r *chatRun, token string, _ gateway.ChatDeviceBinding) error {
-					out = chatWorkBacklog{}
-					return r.request(ctx, token, http.MethodPost, path, body, http.StatusOK, &out)
-				})
-			if err != nil {
-				return err
-			}
-
-			if !out.valid() {
-				return exit.New(exit.Failure, "Chat returned an invalid claim backlog")
-			}
-
-			return printJSON(cmd, out)
-		},
-	}
-	backlog.Flags().StringVar(&channel, "channel-id", "", "Channel UUID of the claimed thread")
-	backlog.Flags().StringVar(&root, "root-id", "", "Root post UUID of the claimed thread")
-
-	group := &cobra.Command{
-		Use: "work", Short: "Read work this enrolled agent holds", Hidden: true,
-		RunE: func(cmd *cobra.Command, _ []string) error { return cmd.Help() },
-	}
-	group.AddCommand(backlog)
 
 	return group
 }

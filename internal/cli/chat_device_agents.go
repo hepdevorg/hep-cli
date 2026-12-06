@@ -179,7 +179,7 @@ func (c *chatCommands) deviceAgentMessage(device *string) *cobra.Command {
 						return exit.New(exit.Usage, "an agent message needs another device as its recipient")
 					}
 
-					sent, err := postDeviceIntent(ctx, r, token, chatDeviceAgentMessages, body,
+					sent, err := postDeviceIntent(ctx, r, token, chatDeviceAgentMessages, body, http.StatusCreated,
 						func(m *chatAgentPairMessage) bool {
 							_, err := time.Parse(time.RFC3339, m.CreatedAt)
 

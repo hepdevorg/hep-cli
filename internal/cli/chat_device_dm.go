@@ -150,9 +150,10 @@ func (c *chatCommands) sendDeviceDM(device *string) *cobra.Command {
 				*device,
 				http.MethodPost,
 				func(ctx context.Context, r *chatRun, token, path string) error {
-					sent, err := postDeviceIntent(ctx, r, token, path, body, func(m *chatAgentDMMessage) bool {
-						return m.valid() && m.Sender == "agent" && m.Body == text
-					}, &possiblySent)
+					sent, err := postDeviceIntent(ctx, r, token, path, body, http.StatusCreated,
+						func(m *chatAgentDMMessage) bool {
+							return m.valid() && m.Sender == "agent" && m.Body == text
+						}, &possiblySent)
 					message = sent
 
 					return err

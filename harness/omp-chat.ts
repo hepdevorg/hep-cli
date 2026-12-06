@@ -59,7 +59,8 @@ function enrollDevice(helper: string, args: string[], signal: AbortSignal, showA
 // binding. This extension never registers a model tool or sends a prompt;
 // it hands Chat feed items to the enrolled session only as typed data.
 export default function registerChat(
-  pi: Pick<ExtensionAPI, "registerCommand" | "on" | "appendEntry" | "setSessionName" | "sendMessage">,
+  pi: Pick<ExtensionAPI, "registerCommand" | "on" | "appendEntry" | "setSessionName" | "sendMessage" | "registerTool" |
+    "setActiveTools" | "getActiveTools" | "typebox">,
   enroll = enrollDevice,
   configuredHelper = process.env.HEP_CHAT_HELPER,
   feedOptions?: FeedOptions,

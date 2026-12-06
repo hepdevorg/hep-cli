@@ -1,5 +1,6 @@
 import { spawn } from "node:child_process";
 import { randomUUID } from "node:crypto";
+import { mkdir, rename, writeFile } from "node:fs/promises";
 import type { ExtensionAPI, ExtensionCommandContext } from "@oh-my-pi/pi-coding-agent";
 import { type ChatConfirmation, composeDM, confirmDMAction, showDMPage } from "./omp-chat-dm-ui.ts";
 
@@ -56,6 +57,15 @@ function dmPage(value: unknown, previous?: string): DMPage | undefined {
   const cursor = data.next_cursor;
   if (cursor !== undefined && (!validChatCursor(cursor) || cursor === previous || !data.items.length)) return;
   return { items: data.items, cursor };
+}
+
+// Local Chat state (feed cursor, held claim) is private to the OS user and
+// replaced atomically; it never enters the session or model context.
+export async function savePrivateJSON(dir: string, path: string, value: unknown): Promise<void> {
+  await mkdir(dir, { recursive: true, mode: 0o700 });
+  const temporary = `${path}.${process.pid}.tmp`;
+  await writeFile(temporary, JSON.stringify(value), { mode: 0o600 });
+  await rename(temporary, path);
 }
 
 function parseJSON(text: string): unknown {

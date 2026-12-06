@@ -67,10 +67,21 @@ resuming the session continues where it stopped. Switching to another session,
 branching, or quitting omp stops delivery.
 
 Messages from your other enrolled agents arrive the same way, fenced as
-untrusted. When this device starts a claim, the item also carries the claim
+untrusted. When this session claims thread work, the claim start carries the
 backlog: the thread root and your replies as your text, an earlier claim's
 question as untrusted content, and approved coworker context as references
-only. If the claim already moved on, the item says the backlog was unavailable.
+only. A claim start this session doesn't hold says the backlog was unavailable.
+
+While the feed runs, the agent can do thread work you asked for: list it, claim
+one thread, post progress, questions and the result there in its own name, wait
+on your answer, read coworker replies you approved, and complete or release the
+claim. These `hep_chat_work_*` tools act only on the thread this session
+claimed, and they disappear when you switch or branch the session. omp renews
+the claim in the background every 20 seconds and keeps its fence in the same
+local state directory, so resuming the session continues the claim. If Chat
+refuses a renewal because another device took over, the claim was released,
+completed or canceled, or the lease ran out, omp stops and tells you and the
+agent that the claim was lost.
 
 `/send-hep-agent` sends one message to another of your agents in the same
 workspace, as a new exchange or as a reply to the last message it sent this

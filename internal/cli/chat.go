@@ -605,11 +605,12 @@ var errChatUnauthorized = exit.New(exit.Auth, "Chat refused the sign-in; run `he
 func (r *chatRun) request(ctx context.Context, token, method, path string, body []byte, want int, out any) error {
 	dm := r.device && strings.HasPrefix(path, "/agent-dms/")
 	feed := r.device && strings.HasPrefix(path, chatDeviceFeed)
-	// Device operations beyond enrollment; their idempotent creates may have
-	// committed when the response is lost.
-	api := r.device && !feed &&
-		(strings.HasPrefix(path, "/devices/current/") || strings.HasPrefix(path, chatDeviceChannels))
-	ambiguous := dm || api && want == http.StatusCreated
+	// Device operations beyond enrollment; their idempotent creates and claim
+	// replays may have committed when the response is lost.
+	api := r.device && !feed && (strings.HasPrefix(path, "/devices/current/") ||
+		strings.HasPrefix(path, chatDeviceChannels) || strings.HasPrefix(path, chatDeviceThreadWork))
+	ambiguous := dm || api && method == http.MethodPost &&
+		(want == http.StatusCreated || strings.HasSuffix(path, "/work-claim"))
 
 	req, err := http.NewRequestWithContext(ctx, method, r.api+"/v1"+path, bytes.NewReader(body))
 	if err != nil {

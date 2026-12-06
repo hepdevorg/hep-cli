@@ -109,16 +109,17 @@ func readDeviceText(cmd *cobra.Command, limit int) (string, bool, error) {
 	return text, utf8.ValidString(text) && utf8.RuneCountInString(text) <= limit && strings.TrimSpace(text) != "", nil
 }
 
-// postDeviceIntent creates one idempotent record. An ambiguous receipt is
-// retried once with the same bearer, path, request ID and serialized body;
-// the intent is never regenerated.
+// postDeviceIntent creates one idempotent record, or replays a claim. An
+// ambiguous receipt is retried once with the same bearer, path, request ID
+// and serialized body; the intent is never regenerated.
 func postDeviceIntent[T any](
-	ctx context.Context, r *chatRun, token, path string, body []byte, confirm func(*T) bool, possiblySent *bool,
+	ctx context.Context, r *chatRun, token, path string, body []byte, want int, confirm func(*T) bool,
+	possiblySent *bool,
 ) (T, error) {
 	for {
 		var out T
 
-		err := r.request(ctx, token, http.MethodPost, path, body, http.StatusCreated, &out)
+		err := r.request(ctx, token, http.MethodPost, path, body, want, &out)
 		if err == nil && !confirm(&out) {
 			err = errChatAmbiguous
 		}
