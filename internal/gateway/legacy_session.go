@@ -176,6 +176,12 @@ func (s *Service) retireLegacyDeletion(ctx context.Context, profile Profile, pat
 	name := profile.SessionName()
 
 	body, err := s.SessionStore.LoadKeyring(name)
+	if errors.Is(err, credentials.ErrUnavailable) && !s.SessionStore.KeyringAvailable() &&
+		!s.sessionCredentials().marked(name) {
+		// hep never put this sign-in in a keyring, so nothing is hidden there.
+		err = credentials.ErrNotFound
+	}
+
 	if err != nil && !errors.Is(err, credentials.ErrNotFound) {
 		return false, err
 	}

@@ -399,3 +399,30 @@ func TestUninstallLogoutLeavesPendingRevokes(t *testing.T) {
 		t.Fatal("the replaced sign-ins the issuer did not revoke were dropped")
 	}
 }
+
+// A keyring-less user's old deletion marker hides nothing hep put in a
+// keyring, so login and logout retire it instead of failing closed forever.
+func TestLegacyTombstoneWithoutKeyringDoesNotLockOutFileStorage(t *testing.T) {
+	t.Parallel()
+
+	f := newFixture(t)
+	f.keyringDown = true
+
+	const marker = "old-config/hep/credentials/session-qa.deleted"
+
+	f.write(marker, "")
+	f.env = config.Source{"XDG_CONFIG_HOME": f.path("old-config")}
+
+	f.login("--allow-file-storage")
+
+	if f.exists(marker) {
+		t.Fatal("login kept a marker that hides no keyring entry")
+	}
+
+	f.write(marker, "")
+	f.mustRun("", "logout")
+
+	if f.exists(marker) {
+		t.Fatal("logout kept a marker that hides no keyring entry")
+	}
+}
