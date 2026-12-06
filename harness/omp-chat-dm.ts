@@ -72,12 +72,56 @@ function parseJSON(text: string): unknown {
   try { return JSON.parse(text); } catch { return undefined; }
 }
 
+// The helper is hep: it gets where it runs, its locale and temporary files,
+// the XDG directories, the proxy and certificate settings its network I/O
+// needs and the session bus its OS credential store needs, never a product or
+// provider key omp holds. Names are exact (no LC_* or XDG_* wildcard: the
+// XDG activation token must not pass) and mirror config.Source.Child in the Go
+// command; Windows spells some of them in mixed case. Enrollment opens the
+// person's browser, so it adds the names that find their session. The
+// HEP_<SERVICE>_URL origin overrides (ADR 0001 §5) pass by exact name, in the
+// order of internal/gateway/override.go: they hold no secret, and the helper
+// must sign in against the same hosts as the extension's HEP_ISSUER_URL check.
+const helperNames = new Set([
+  "PATH", "HOME", "USER", "LOGNAME", "SHELL", "TERM", "NO_COLOR", "TMPDIR", "TMP", "TEMP", "TZ", "LANG", "LANGUAGE",
+  "LC_ALL", "LC_CTYPE", "LC_COLLATE", "LC_MESSAGES", "LC_MONETARY", "LC_NUMERIC", "LC_TIME", "LC_PAPER", "LC_NAME",
+  "LC_ADDRESS", "LC_TELEPHONE", "LC_MEASUREMENT", "LC_IDENTIFICATION",
+  "XDG_RUNTIME_DIR", "XDG_CONFIG_HOME", "XDG_DATA_HOME", "XDG_CACHE_HOME", "XDG_STATE_HOME",
+  "USERPROFILE", "APPDATA", "LOCALAPPDATA", "SYSTEMROOT", "SYSTEMDRIVE", "WINDIR", "COMSPEC", "PATHEXT", "PROGRAMFILES",
+  "PROGRAMFILES(X86)", "PROGRAMDATA", "HOMEDRIVE", "HOMEPATH", "USERNAME", "USERDOMAIN", "OS", "PROCESSOR_ARCHITECTURE",
+  "NUMBER_OF_PROCESSORS", "HTTP_PROXY", "HTTPS_PROXY", "ALL_PROXY", "NO_PROXY", "SSL_CERT_FILE", "SSL_CERT_DIR",
+  "CURL_CA_BUNDLE", "REQUESTS_CA_BUNDLE", "DBUS_SESSION_BUS_ADDRESS",
+  "HEP_ISSUER_URL", "HEP_ACCOUNTS_API_URL", "HEP_ACCOUNTS_CONSOLE_URL", "HEP_GATEWAY_URL", "HEP_GATEWAY_CONSOLE_URL",
+  "HEP_TODO_API_URL", "HEP_TODO_CONSOLE_URL", "HEP_APPROVALS_API_URL", "HEP_APPROVALS_CONSOLE_URL",
+  "HEP_PUBLISH_API_URL", "HEP_FLOWS_API_URL", "HEP_FLOWS_CONSOLE_URL", "HEP_FLOWS_HOOKS_URL", "HEP_MCP_URL",
+  "HEP_REGISTRY_API_URL", "HEP_REGISTRY_GIT_URL", "HEP_REGISTRY_CONSOLE_URL", "HEP_SUITE_MCP_URL", "HEP_CHAT_API_URL",
+  "HEP_CHAT_CONSOLE_URL", "HEP_BRAIN_API_URL",
+]);
+
+export const browserNames = [
+  "DISPLAY", "WAYLAND_DISPLAY", "XAUTHORITY", "BROWSER", "DESKTOP_SESSION", "XDG_SESSION_TYPE", "XDG_CURRENT_DESKTOP",
+  "XDG_DATA_DIRS", "XDG_CONFIG_DIRS",
+] as const;
+
+export function helperEnvironment(
+  env: NodeJS.ProcessEnv = process.env,
+  extraNames: readonly string[] = [],
+): NodeJS.ProcessEnv {
+  const extra = new Set(extraNames.map(name => name.toUpperCase()));
+  const kept: NodeJS.ProcessEnv = {};
+  for (const [name, value] of Object.entries(env)) {
+    const upper = name.toUpperCase();
+    if (helperNames.has(upper) || extra.has(upper)) kept[name] = value;
+  }
+  return kept;
+}
+
 // Run only the configured absolute helper. Its exit code and JSON are the
 // whole contract; no raw helper output reaches the UI or the model.
 export function runChatHelper(helper: string, args: string[], signal: AbortSignal, text?: string): Promise<HelperResult> {
   if (signal.aborted) return Promise.resolve({ code: -1 });
   const { promise, resolve } = Promise.withResolvers<HelperResult>();
-  const child = spawn(helper, args, { stdio: [text === undefined ? "ignore" : "pipe", "pipe", "pipe"], timeout: 60_000 });
+  const child = spawn(helper, args, { stdio: [text === undefined ? "ignore" : "pipe", "pipe", "pipe"], timeout: 60_000, env: helperEnvironment() });
   let stdout = "", stderr = "", oversized = false;
   const stop = () => { child.kill(); };
   signal.addEventListener("abort", stop, { once: true });

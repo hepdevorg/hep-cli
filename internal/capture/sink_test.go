@@ -42,7 +42,7 @@ func TestChromeSendsEveryRemoteRequestToHepsSink(t *testing.T) {
 	remote.Start()
 	t.Cleanup(remote.Close)
 
-	chrome, err := Launch(context.Background(), path, ChromeEnv(config.FromEnviron().Get))
+	chrome, err := Launch(context.Background(), path, ChromeEnv(config.FromEnviron()))
 	if err != nil {
 		t.Fatal(err)
 	}
@@ -81,7 +81,7 @@ func TestChromeRefusesACaptureTheSinkSawTrafficDuring(t *testing.T) {
 		t.Skip("no Chrome on this machine:", err)
 	}
 
-	chrome, err := Launch(context.Background(), path, ChromeEnv(config.FromEnviron().Get))
+	chrome, err := Launch(context.Background(), path, ChromeEnv(config.FromEnviron()))
 	if err != nil {
 		t.Fatal(err)
 	}

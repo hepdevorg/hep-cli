@@ -17,6 +17,7 @@ import (
 	"io"
 	"io/fs"
 	"net/http"
+	"net/url"
 	"os"
 	"os/exec"
 	"path"
@@ -591,7 +592,7 @@ func (t *Toolbox) Preflight(ctx context.Context) error {
 	defer cancel()
 
 	command := exec.CommandContext(ctx, node, "--version") //nolint:gosec // G204: node found on PATH.
-	command.Env = Environ(t.Source, nil)
+	command.Env = t.Source.Child(nil, config.NodeNames...)
 
 	output, err := command.Output()
 	if err != nil {
@@ -642,6 +643,33 @@ func (t *Toolbox) ensureInstaller() error {
 	return writeAtomic(path, []byte(skillInstallerScript), 0o755)
 }
 
+// npmMirror is the person's npm registry mirror, from the first
+// npm_config_registry variable (any case, in name order), when it is an
+// absolute https URL with no userinfo, query or fragment: npm's
+// replace-registry-host rewrites the pinned lock's registry.npmjs.org URLs to
+// it, which mirror-only networks need for a cold install. Any other value
+// (a password or token in the URL, plain http, a relative URL) is dropped:
+// the install then goes to registry.npmjs.org.
+func npmMirror(source config.Source) (name, mirror string, ok bool) {
+	for key, value := range source {
+		if strings.EqualFold(key, "npm_config_registry") && (name == "" || key < name) {
+			name, mirror = key, strings.TrimSpace(value)
+		}
+	}
+
+	if name == "" || strings.ContainsAny(mirror, "?#@ \t\r\n\\") {
+		return "", "", false
+	}
+
+	u, err := url.Parse(mirror)
+	if err != nil || u.Scheme != "https" || u.Host == "" || u.Hostname() == "" || u.User != nil || u.RawQuery != "" ||
+		u.Fragment != "" || u.Opaque != "" {
+		return "", "", false
+	}
+
+	return name, mirror, true
+}
+
 func (t *Toolbox) ensureSkills(ctx context.Context) error {
 	npm, hasNPM := gateway.LookPath(t.Source, "npm")
 	if !hasNPM {
@@ -667,7 +695,13 @@ func (t *Toolbox) ensureSkills(ctx context.Context) error {
 
 		command := exec.CommandContext(ctx, npm, "ci", "--ignore-scripts", "--no-audit", "--no-fund")
 		command.Dir = dir
-		command.Env = Environ(t.Source, map[string]string{"npm_config_update_notifier": "false"})
+		extra := map[string]string{"npm_config_update_notifier": "false"}
+
+		if name, mirror, ok := npmMirror(t.Source); ok {
+			extra[name] = mirror
+		}
+
+		command.Env = t.Source.Child(extra, config.Names(config.NetworkNames, config.NodeNames, config.NPMNames)...)
 		command.Stdout, command.Stderr = t.Output, t.Output
 
 		if err := command.Run(); err != nil {

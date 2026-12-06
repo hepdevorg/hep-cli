@@ -59,12 +59,11 @@ func (v Version) String() string { return fmt.Sprintf("%d.%d.%d", v[0], v[1], v[
 // Runner runs a program and returns its combined output.
 type Runner func(ctx context.Context, path string, args ...string) ([]byte, error)
 
-// ExecRunner runs programs with the environment of source.
+// ExecRunner runs programs with the environment a child may read from
+// source (config.Source.Child) and the harnesses' own directories, never
+// hep's keys or the person's provider keys.
 func ExecRunner(source config.Source) Runner {
-	env := make([]string, 0, len(source))
-	for key, value := range source {
-		env = append(env, key+"="+value)
-	}
+	env := source.Child(nil, config.HarnessNames...)
 
 	return func(ctx context.Context, path string, args ...string) ([]byte, error) {
 		ctx, cancel := context.WithTimeout(ctx, 15*time.Second)

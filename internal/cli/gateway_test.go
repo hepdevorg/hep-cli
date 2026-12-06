@@ -440,8 +440,24 @@ func (f *fixture) source() config.Source {
 		"HOME": f.home, "PATH": filepath.Join(f.home, "bin"), "XDG_CONFIG_HOME": filepath.Join(f.home, ".config"),
 		"TMPDIR": f.path("tmp"),
 	}
+
+	var controls []string
+
 	for name, value := range f.env {
 		source[name] = value
+
+		if strings.HasPrefix(name, fakeControlPrefix) {
+			controls = append(controls, name+"="+value)
+		}
+	}
+
+	// hep gives its children no variable it does not name, so the fake tools
+	// read their controls from a file, as the real ones read their own files.
+	if len(controls) > 0 {
+		slices.Sort(controls)
+		f.write(fakeControlFile, strings.Join(controls, "\n")+"\n")
+	} else if err := os.Remove(f.path(fakeControlFile)); err != nil && !errors.Is(err, fs.ErrNotExist) {
+		f.t.Fatal(err)
 	}
 
 	return source

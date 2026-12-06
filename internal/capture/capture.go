@@ -12,6 +12,8 @@ import (
 	"net"
 	"net/url"
 	"strings"
+
+	"github.com/hepdevorg/hep-cli/internal/config"
 )
 
 // Viewport is one capture size.
@@ -84,15 +86,5 @@ var chromeVariables = []string{
 	"LD_LIBRARY_PATH", "SYSTEMROOT", "TEMP", "TMP", "LOCALAPPDATA", "APPDATA", "USERPROFILE", "PROGRAMFILES",
 }
 
-// ChromeEnv is the environment Chrome starts with, read through get.
-func ChromeEnv(get func(string) string) []string {
-	env := make([]string, 0, len(chromeVariables))
-
-	for _, name := range chromeVariables {
-		if value := get(name); value != "" {
-			env = append(env, name+"="+value)
-		}
-	}
-
-	return env
-}
+// ChromeEnv is the environment Chrome starts with, read from source.
+func ChromeEnv(source config.Source) []string { return source.Select(chromeVariables) }

@@ -40,6 +40,10 @@ rather than inventing parallel conventions. Repository rules are in `RULES.md`.
 - Secrets live in the OS credential store whenever it answers; without one, in a private
   mode-0600 file (mode-0700 directory, never through a symlink or a wider-mode file), announced
   once on stderr per command, never with the secret (ADR 0001 §4).
+- A child program gets its environment from `config.Source.Child`: exact variable names only (no
+  prefix or wildcard), a base set plus the groups its purpose names (proxy and CA only for network
+  I/O), and only the key it is launched with, set through its `extra` argument. Never pass
+  `os.Environ()` or a whole `Source` to `exec`.
 - Service hosts come from profiles compiled into the binary, never from downloaded files; a
   person may override one origin with its `HEP_<SERVICE>_URL` variable (ADR 0001 §5): only an
   ASCII origin (https, http for loopback), announced on stderr, never echoed when refused, with

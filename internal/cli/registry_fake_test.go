@@ -93,9 +93,54 @@ func isolationFailed(step string, err error) int {
 	return 1
 }
 
-// fakeEnv is the fake tool's environment.
+// fakeControlPrefix names the variables a test sets in the fixture's
+// environment to steer the fake tools; fakeControlFile, in the fixture's home,
+// carries them to the tools (hep gives its children no such variable).
+const (
+	fakeControlPrefix = "FAKE_"
+	fakeControlFile   = ".fake-tool-env"
+)
+
+// fakeEnv is the fake tool's environment; its FAKE_* controls come from
+// fakeControlFile.
 func fakeEnv(name string) string {
-	return os.Getenv(name) //nolint:forbidigo // the fake tool's own environment, as a real tool reads it.
+	if !strings.HasPrefix(name, fakeControlPrefix) {
+		return os.Getenv(name) //nolint:forbidigo // the fake tool's own environment, as a real tool reads it.
+	}
+
+	//nolint:forbidigo,gosec // G304: the fake tool's own home, as a real tool reads it.
+	body, err := os.ReadFile(filepath.Join(os.Getenv("HOME"), fakeControlFile))
+	if err != nil {
+		return ""
+	}
+
+	for line := range strings.SplitSeq(string(body), "\n") {
+		if key, value, ok := strings.Cut(line, "="); ok && key == name {
+			return value
+		}
+	}
+
+	return ""
+}
+
+// fakeClaudeDir is Claude Code's configuration directory as the tools place
+// into it: $CLAUDE_CONFIG_DIR, else ~/.claude.
+func fakeClaudeDir(home string) string {
+	if dir := fakeEnv("CLAUDE_CONFIG_DIR"); dir != "" {
+		return dir
+	}
+
+	return filepath.Join(home, ".claude")
+}
+
+// fakeOMPRoot is omp's root as agnthub places into it: ~/$PI_CONFIG_DIR,
+// else ~/.omp.
+func fakeOMPRoot(home string) string {
+	if dir := fakeEnv("PI_CONFIG_DIR"); dir != "" {
+		return filepath.Join(home, dir)
+	}
+
+	return filepath.Join(home, ".omp")
 }
 
 func runFakeTool(tool string, args []string) int {
@@ -115,6 +160,13 @@ func runFakeTool(tool string, args []string) int {
 		"protocol=" + fakeEnv("GIT_ALLOW_PROTOCOL"), "askpass=" + fakeEnv("GIT_ASKPASS"),
 		"skills=" + fakeEnv("SKILLS_DOWNLOAD_URL"), "track=" + fakeEnv("DO_NOT_TRACK"),
 	}, gitConfig...), "|"))
+
+	// FAKE_RECORD_ENV: every variable the tool got, to check what hep leaves out.
+	if fakeEnv("FAKE_RECORD_ENV") == "1" {
+		environ := os.Environ() //nolint:forbidigo // the tool's own environment.
+
+		logLine(filepath.Join(home, "tools.fullenv"), tool+"\n"+strings.Join(environ, "\n"))
+	}
 
 	var err error
 	if tool == "agnthub" {
@@ -320,21 +372,21 @@ func fakeAgnthub(home string, args []string) error {
 
 	// omp's file is in the profile --extra omp.profile binds (agnthub's
 	// default profile without one).
-	ompAgent := filepath.Join(home, ".omp", "agent")
+	ompAgent := filepath.Join(fakeOMPRoot(home), "agent")
 
 	for _, extra := range flagValues(args, "--extra") {
 		if profile, ok := strings.CutPrefix(extra, "omp.profile="); ok {
 			binding.profile = profile
 
 			if profile != "default" {
-				ompAgent = filepath.Join(home, ".omp", "profiles", profile, "agent")
+				ompAgent = filepath.Join(fakeOMPRoot(home), "profiles", profile, "agent")
 			}
 		}
 	}
 
 	artifact := func(harness, name string) string {
 		return map[string]string{
-			"claude": filepath.Join(home, ".claude", "agents", name+".md"),
+			"claude": filepath.Join(fakeClaudeDir(home), "agents", name+".md"),
 			"omp":    filepath.Join(ompAgent, "agents", name+".md"),
 		}[harness]
 	}
@@ -657,7 +709,7 @@ func fakeAgnthubAdd(
 
 		skill := filepath.Join(home, ".agents", "skills", "fixture-greeter")
 		if harness == "claude" {
-			skill = filepath.Join(home, ".claude", "skills", "fixture-greeter")
+			skill = filepath.Join(fakeClaudeDir(home), "skills", "fixture-greeter")
 		}
 
 		if err = writeFakeFile(filepath.Join(skill, "SKILL.md"), "fixture-greeter\n"); err != nil {
@@ -774,7 +826,7 @@ func fakeSkills(home string, args []string) error {
 	ref, commit, _ := strings.Cut(args[1], "#")
 	name := flagValues(args, "--skill")[0]
 	canonical := filepath.Join(home, ".agents", "skills", name)
-	link := filepath.Join(home, ".claude", "skills", name)
+	link := filepath.Join(fakeClaudeDir(home), "skills", name)
 	agents := flagValues(args, "--agent")
 
 	// For Claude Code alone skills 1.9 copies straight into its directory.
