@@ -94,7 +94,7 @@ func (c *chatCommands) device() *cobra.Command {
 
 	for _, build := range []func(*string) *cobra.Command{
 		c.deviceDM, c.deviceFeed, c.deviceSiblings, c.deviceChannels, c.deviceAgentMessage, c.deviceThread,
-		c.deviceWork,
+		c.deviceWork, c.deviceSubscriptions,
 	} {
 		var device string
 

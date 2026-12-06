@@ -116,6 +116,98 @@ export function pickChatTarget(
   }, { signal });
 }
 
+const literal = (text: string) => text.replace(/[\p{Cc}\p{Cf}\p{Cs}\p{Zl}\p{Zp}]/gu, "?");
+
+// Confirm one choice with the host terminal's keys. The title names only
+// validated repository names and event labels, never remote free text.
+export function confirmChatChoice(ctx: ExtensionCommandContext, title: string, signal: AbortSignal): Promise<boolean> {
+  const line = literal(title);
+  return ctx.ui.custom<boolean>(async (_tui, theme, _keys, done) => {
+    const { matchesKey, wrapTextWithAnsi, truncateToWidth } = await import("@oh-my-pi/pi-tui");
+    return {
+      render(width) {
+        return [
+          ...wrapTextWithAnsi(line, Math.max(1, width)).map(row => theme.fg("accent", row)),
+          theme.fg("muted", truncateToWidth("Ctrl+Q Confirm · Esc Cancel", width)),
+        ];
+      },
+      handleInput(data) {
+        if (matchesKey(data, "ctrl+q")) done(true);
+        else if (matchesKey(data, "escape") || matchesKey(data, "ctrl+c")) done(false);
+      },
+      invalidate() {},
+    };
+  }, { signal });
+}
+
+// Pick any number of entries: Space toggles, Enter accepts the marked ones.
+export function pickChatMany(
+  ctx: ExtensionCommandContext, title: string, labels: readonly string[], signal: AbortSignal,
+): Promise<number[] | undefined> {
+  const lines = labels.map(literal);
+  return ctx.ui.custom<number[] | undefined>(async (tui, theme, _keys, done) => {
+    const { matchesKey, truncateToWidth } = await import("@oh-my-pi/pi-tui");
+    const marked = new Set<number>();
+    let selected = 0;
+    return {
+      render(width) {
+        return [
+          theme.fg("accent", truncateToWidth(title, width)),
+          ...lines.map((line, i) => truncateToWidth(`${i === selected ? "›" : " "} [${marked.has(i) ? "x" : " "}] ${line}`, width)),
+          theme.fg("muted", truncateToWidth("↑/↓ Move · Space Mark · Enter Accept · Esc Cancel", width)),
+        ];
+      },
+      handleInput(data) {
+        if (matchesKey(data, "escape") || matchesKey(data, "ctrl+c")) done(undefined);
+        else if (matchesKey(data, "enter")) done([...marked].sort((a, b) => a - b));
+        else if (matchesKey(data, "space")) {
+          if (!marked.delete(selected)) marked.add(selected);
+          tui.requestRender();
+        } else if (matchesKey(data, "up") || matchesKey(data, "down")) {
+          selected = (selected + (matchesKey(data, "up") ? lines.length - 1 : 1)) % lines.length;
+          tui.requestRender();
+        }
+      },
+      invalidate() {},
+    };
+  }, { signal });
+}
+
+// A read-only listing; its lines name validated identifiers and labels only.
+export async function showChatLines(
+  ctx: ExtensionCommandContext, title: string, rows: readonly string[], signal: AbortSignal,
+): Promise<void> {
+  const lines = rows.map(literal);
+  await ctx.ui.custom<void>(async (tui, theme, _keys, done) => {
+    const { matchesKey, truncateToWidth, wrapTextWithAnsi } = await import("@oh-my-pi/pi-tui");
+    let offset = 0, widthUsed = 0, wrapped: string[] = [], max = 0;
+    return {
+      render(width) {
+        if (widthUsed !== width) {
+          widthUsed = width;
+          wrapped = lines.flatMap(line => wrapTextWithAnsi(line, Math.max(1, width)));
+        }
+        const rows = Math.max(1, Math.min(14, tui.terminal.rows - 10));
+        max = Math.max(0, wrapped.length - rows);
+        offset = Math.max(0, Math.min(offset, max));
+        return [
+          theme.fg("accent", truncateToWidth(title, width)),
+          ...wrapped.slice(offset, offset + rows),
+          theme.fg("muted", truncateToWidth("↑/↓ Scroll · Esc Close", width)),
+        ];
+      },
+      handleInput(data) {
+        if (matchesKey(data, "escape") || matchesKey(data, "enter") || matchesKey(data, "ctrl+c")) done();
+        else if (matchesKey(data, "up") || matchesKey(data, "down")) {
+          offset = Math.max(0, Math.min(max, offset + (matchesKey(data, "up") ? -1 : 1)));
+          tui.requestRender();
+        }
+      },
+      invalidate() { widthUsed = 0; },
+    };
+  }, { signal });
+}
+
 export function composeDM(
   ctx: ExtensionCommandContext, signal: AbortSignal, title = "Send a private Chat DM",
 ): Promise<string | undefined> {

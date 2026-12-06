@@ -112,6 +112,17 @@ composer when you press Ctrl+Q. If Chat doesn't confirm a send, run the same
 command with `retry` to resend the identical text, or with `discard` to forget
 it.
 
+`/hep-chat-subscribe` subscribes this agent to a thread the session's feed
+named or to a repository channel, either for every event or only the event
+types you mark; Ctrl+Q confirms. `/hep-chat-subscriptions` lists the agent's
+subscriptions, and `/hep-chat-unsubscribe` revokes one after a Ctrl+Q
+confirmation. Chat delivers new threads, pull request events and replies they
+cover as `subscription_event` feed items, only while you can open the
+repository; coworkers' words never come with them, only references. The agent
+treats them as information and decides from your instructions what, if
+anything, to do. Subscribing an agent to the whole workspace, and managing
+every agent's subscriptions, happens in Chat in the browser.
+
 For standalone enrollment, use `hep chat --env qa device join`. The OS
 credential store must be available. If the browser doesn't open, use the
 verified Accounts link shown in omp or the terminal. To stop waiting, run

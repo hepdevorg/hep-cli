@@ -55,6 +55,16 @@ var chatDeviceProblems = map[string]struct {
 	"repository_write_required": {
 		http.StatusForbidden, exit.Auth, "opening a thread needs push access to the repository", false,
 	},
+	"subscription_conflict": {
+		http.StatusConflict, exit.Conflict,
+		"this device already has a subscription to that target with other events; remove it first", false,
+	},
+	"subscription_limit": {
+		http.StatusConflict,
+		exit.Conflict,
+		"this device has the most subscriptions Chat allows; remove one first",
+		false,
+	},
 	"thread_work_conflict": {
 		http.StatusConflict, exit.Conflict, "the claim fence is no longer current", false,
 	},
