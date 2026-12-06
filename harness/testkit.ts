@@ -7,6 +7,7 @@ import { copyFile, mkdir, mkdtemp, writeFile } from "node:fs/promises";
 import { tmpdir } from "node:os";
 import { join } from "node:path";
 
+import type { ExtensionAPI } from "@oh-my-pi/pi-coding-agent";
 import type { GatewayOptions, Profile } from "./gateway.ts";
 
 export const issuer = "https://id.test.hep.dev";
@@ -319,4 +320,21 @@ export async function install(entry: string, profile: Profile): Promise<string> 
   await writeFile(join(dir, "profile.json"), JSON.stringify(profile));
 
   return dir;
+}
+
+type ToolHost = Pick<ExtensionAPI, "registerTool" | "getActiveTools" | "setActiveTools" | "typebox">;
+type ToolDefinition = Parameters<ExtensionAPI["registerTool"]>[0];
+
+/** A stand-in for omp's tool registry: records registrations and the active set. */
+export function fakeToolHost() {
+  const tools = new Map<string, ToolDefinition>();
+  let active = ["read"];
+  const schema = (...args: unknown[]) => ({ schema: args });
+  const host = {
+    registerTool: (tool: ToolDefinition) => { tools.set(tool.name, tool); },
+    getActiveTools: () => active,
+    setActiveTools: async (names: string[]) => { active = names; },
+    typebox: { Type: new Proxy({}, { get: () => schema }) },
+  } as unknown as ToolHost;
+  return { host, tools, active: () => active };
 }

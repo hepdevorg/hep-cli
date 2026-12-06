@@ -359,9 +359,10 @@ func (s *Service) DisconnectChatDevice(
 	})
 }
 
-// WithChatDeviceDM authorizes one operation on an existing chooser enrollment.
-// Keep the same session lock as join and disconnect until the operation ends.
-func (s *Service) WithChatDeviceDM(
+// WithChatDevice authorizes one device operation on an existing chooser
+// enrollment. Keep the same session lock as join and disconnect until the
+// operation ends.
+func (s *Service) WithChatDevice(
 	ctx context.Context, profile Profile, workspace, localSession, deviceID string,
 	verify func(context.Context, string) (ChatDeviceIdentity, error),
 	operation func(token string, binding ChatDeviceBinding) error,

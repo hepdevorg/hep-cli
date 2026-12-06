@@ -604,6 +604,13 @@ var errChatUnauthorized = exit.New(exit.Auth, "Chat refused the sign-in; run `he
 
 func (r *chatRun) request(ctx context.Context, token, method, path string, body []byte, want int, out any) error {
 	dm := r.device && strings.HasPrefix(path, "/agent-dms/")
+	feed := r.device && strings.HasPrefix(path, chatDeviceFeed)
+	// Device operations beyond enrollment; their idempotent creates and claim
+	// replays may have committed when the response is lost.
+	api := r.device && !feed && (strings.HasPrefix(path, "/devices/current/") ||
+		strings.HasPrefix(path, chatDeviceChannels) || strings.HasPrefix(path, chatDeviceThreadWork))
+	ambiguous := dm || api && method == http.MethodPost &&
+		(want == http.StatusCreated || strings.HasSuffix(path, "/work-claim"))
 
 	req, err := http.NewRequestWithContext(ctx, method, r.api+"/v1"+path, bytes.NewReader(body))
 	if err != nil {
@@ -623,8 +630,8 @@ func (r *chatRun) request(ctx context.Context, token, method, path string, body 
 			return ctx.Err()
 		}
 
-		if dm {
-			return errChatDMAmbiguous
+		if ambiguous {
+			return errChatAmbiguous
 		}
 
 		return exit.New(exit.Failure, "could not reach Chat")
@@ -634,6 +641,14 @@ func (r *chatRun) request(ctx context.Context, token, method, path string, body 
 	if res.StatusCode != want {
 		if dm {
 			return chatDMHTTPError(res)
+		}
+
+		if feed {
+			return chatFeedHTTPError(res)
+		}
+
+		if api {
+			return chatDeviceAPIError(res, ambiguous)
 		}
 
 		if r.device {
@@ -667,14 +682,14 @@ func (r *chatRun) request(ctx context.Context, token, method, path string, body 
 	}
 
 	limit := chatMaxResponse
-	if r.device && !dm {
+	if r.device && !dm && !feed && !api {
 		limit = 4 << 10
 	}
 
 	data, err := io.ReadAll(io.LimitReader(res.Body, int64(limit)+1))
 	if err != nil || len(data) > limit || sonic.ConfigStd.Unmarshal(data, out) != nil {
-		if dm {
-			return errChatDMAmbiguous
+		if ambiguous {
+			return errChatAmbiguous
 		}
 
 		return exit.New(exit.Failure, "Chat returned an unreadable response")

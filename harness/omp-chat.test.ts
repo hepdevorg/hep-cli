@@ -5,6 +5,7 @@ import { join as joinPath } from "node:path";
 import test, { type TestContext } from "node:test";
 import type { ExtensionAPI, ExtensionCommandContext } from "@oh-my-pi/pi-coding-agent";
 import registerChat from "./omp-chat.ts";
+import { fakeToolHost } from "./testkit.ts";
 import { dmDisplayLines } from "./omp-chat-dm-ui.ts";
 
 const workspace = "07238ca8-277c-49d8-aa66-24084e676514";
@@ -46,12 +47,15 @@ function fixture(enroll: Parameters<typeof registerChat>[1], executable = helper
     },
   } as unknown as ExtensionCommandContext;
   registerChat({
+    ...fakeToolHost().host,
     registerCommand: (name, command) => { commands.set(name, command.handler); },
     on: (event: string, run: unknown) => { transitions.set(event, run as Transition); },
     appendEntry: (type, data) => { markers.push([type, data]); },
     async setSessionName(name) { session.name = name; },
-  }, enroll, executable);
-  assert.deepEqual([...commands.keys()], ["read-hep-chat", "send-hep-chat", "retry-hep-chat", "join-hep-chat"]);
+    sendMessage: () => assert.fail("no feed is delivered without an enrolled seat"),
+  }, enroll, executable, { run: async () => ({ code: 5 }) });
+  assert.deepEqual([...commands.keys()], ["read-hep-chat", "send-hep-chat", "retry-hep-chat", "send-hep-agent",
+    "open-hep-thread", "join-hep-chat"]);
   return { commands, join: commands.get("join-hep-chat")!, ctx, session, transitions, notices, widgets, connected, markers };
 }
 
