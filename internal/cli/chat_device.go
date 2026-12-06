@@ -84,7 +84,17 @@ func (c *chatCommands) device() *cobra.Command {
 		Use: "helper-path", Short: "Print the validated absolute hep executable path for the Chat extension",
 		Args: noArgs, RunE: c.deviceHelperPath,
 	})
-	group.AddCommand(c.deviceDM())
+
+	for _, build := range []func(*string) *cobra.Command{
+		c.deviceDM, c.deviceFeed, c.deviceSiblings, c.deviceChannels, c.deviceAgentMessage, c.deviceThread,
+		c.deviceWork,
+	} {
+		var device string
+
+		seat := build(&device)
+		seat.PersistentFlags().StringVar(&device, "device-id", "", "Device UUID from the original enrollment")
+		group.AddCommand(seat)
+	}
 
 	return group
 }

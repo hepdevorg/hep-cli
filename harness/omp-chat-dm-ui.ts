@@ -16,13 +16,20 @@ export function dmDisplayLines(messages: readonly DMMessage[]): string[] {
   ]);
 }
 
+export type ChatConfirmation = "read" | "retry" | "discard" | "agent-retry" | "agent-discard" | "thread-retry" |
+  "thread-discard";
+
 export async function confirmDMAction(
-  ctx: ExtensionCommandContext, action: "read" | "retry" | "discard", signal: AbortSignal,
+  ctx: ExtensionCommandContext, action: ChatConfirmation, signal: AbortSignal,
 ): Promise<boolean> {
   const title = {
     read: "Read the private Chat DM on this terminal?",
     retry: "Retry the same unconfirmed Chat DM?",
     discard: "Forget the unconfirmed Chat DM retry?",
+    "agent-retry": "Retry the same unconfirmed agent message?",
+    "agent-discard": "Forget the unconfirmed agent message retry?",
+    "thread-retry": "Retry opening the same unconfirmed Chat thread?",
+    "thread-discard": "Forget the unconfirmed Chat thread retry?",
   }[action];
   // Unlike shared selectors, this custom surface only accepts the host
   // terminal's key event. Never put message text in a confirmation prompt.
@@ -79,7 +86,39 @@ export async function showDMPage(
   }, { signal });
 }
 
-export function composeDM(ctx: ExtensionCommandContext, signal: AbortSignal): Promise<string | undefined> {
+// Pick one entry with the host terminal's keys. Labels are rendered
+// literally; remote names never carry terminal controls.
+export function pickChatTarget(
+  ctx: ExtensionCommandContext, title: string, labels: readonly string[], signal: AbortSignal,
+): Promise<number | undefined> {
+  const lines = labels.map(label => label.replace(/[\p{Cc}\p{Cf}\p{Cs}\p{Zl}\p{Zp}]/gu, "?"));
+  return ctx.ui.custom<number | undefined>(async (tui, theme, _keys, done) => {
+    const { matchesKey, truncateToWidth } = await import("@oh-my-pi/pi-tui");
+    let selected = 0;
+    return {
+      render(width) {
+        return [
+          theme.fg("accent", truncateToWidth(title, width)),
+          ...lines.map((line, i) => truncateToWidth(`${i === selected ? "›" : " "} ${line}`, width)),
+          theme.fg("muted", truncateToWidth("↑/↓ Move · Enter Choose · Esc Cancel", width)),
+        ];
+      },
+      handleInput(data) {
+        if (matchesKey(data, "escape") || matchesKey(data, "ctrl+c")) done(undefined);
+        else if (matchesKey(data, "enter")) done(selected);
+        else if (matchesKey(data, "up") || matchesKey(data, "down")) {
+          selected = (selected + (matchesKey(data, "up") ? lines.length - 1 : 1)) % lines.length;
+          tui.requestRender();
+        }
+      },
+      invalidate() {},
+    };
+  }, { signal });
+}
+
+export function composeDM(
+  ctx: ExtensionCommandContext, signal: AbortSignal, title = "Send a private Chat DM",
+): Promise<string | undefined> {
   // Use the standalone editor: omp's shared editor dialog can delegate to
   // an external editor with a temp file. This editor has no such route, no
   // agent context, no autocomplete and no transcript/history integration.
@@ -96,7 +135,7 @@ export function composeDM(ctx: ExtensionCommandContext, signal: AbortSignal): Pr
       get focused() { return editor.focused; },
       set focused(value: boolean) { editor.focused = value; },
       render(width) {
-        return [theme.fg("accent", truncateToWidth("Send a private Chat DM", width)),
+        return [theme.fg("accent", truncateToWidth(title, width)),
           ...editor.render(width), theme.fg("muted", truncateToWidth("Ctrl+Q Send · Enter New line · Esc Cancel", width))];
       },
       handleInput(data) {

@@ -1,7 +1,8 @@
 import { spawn } from "node:child_process";
 import { randomUUID } from "node:crypto";
+import { mkdir, rename, writeFile } from "node:fs/promises";
 import type { ExtensionAPI, ExtensionCommandContext } from "@oh-my-pi/pi-coding-agent";
-import { composeDM, confirmDMAction, showDMPage } from "./omp-chat-dm-ui.ts";
+import { type ChatConfirmation, composeDM, confirmDMAction, showDMPage } from "./omp-chat-dm-ui.ts";
 
 const uuid = /^[0-9a-f]{8}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{12}$/;
 const nilUUID = "00000000-0000-0000-0000-000000000000";
@@ -15,13 +16,13 @@ export function validChatUUID(value: unknown): value is string {
 
 export interface ChatSeat { id: string; workspace: string }
 export interface DMMessage { id: string; body: string; sender: "owner" | "agent"; created_at: string }
-interface DMSession { owner: string; file: string }
-interface DMDestination extends DMSession, ChatSeat {}
-interface DMIntent extends DMDestination { text: string; requestID: string }
+export interface ChatSession { owner: string; file: string }
+export interface ChatDestination extends ChatSession, ChatSeat {}
+interface DMIntent extends ChatDestination { text: string; requestID: string }
 interface DMPage { items: DMMessage[]; cursor?: string }
-interface HelperResult { code: number; value?: unknown; problem?: unknown }
+export interface HelperResult { code: number; value?: unknown; problem?: unknown }
 
-const obj = (value: unknown) => value !== null && typeof value === "object" && !Array.isArray(value)
+export const obj = (value: unknown) => value !== null && typeof value === "object" && !Array.isArray(value)
   ? value as Record<string, unknown> : undefined;
 
 export function chatSeat(value: unknown): ChatSeat | undefined {
@@ -31,7 +32,7 @@ export function chatSeat(value: unknown): ChatSeat | undefined {
   }
 }
 
-function validText(text: unknown): text is string {
+export function validChatText(text: unknown): text is string {
   if (typeof text !== "string" || text.length > maxMessageLength * 2 || !text.isWellFormed() || !text.trim()) return false;
   let count = 0;
   for (const _ of text) if (++count > maxMessageLength) return false;
@@ -40,24 +41,40 @@ function validText(text: unknown): text is string {
 
 function dmMessage(value: unknown): value is DMMessage {
   const m = obj(value);
-  return !!m && validChatUUID(m.id) && validText(m.body) && (m.sender === "owner" || m.sender === "agent") &&
+  return !!m && validChatUUID(m.id) && validChatText(m.body) && (m.sender === "owner" || m.sender === "agent") &&
     typeof m.created_at === "string" && timestamp.test(m.created_at) && Number.isFinite(Date.parse(m.created_at));
+}
+
+// Cursors are opaque: bounded, single-line and passed back byte for byte.
+export function validChatCursor(cursor: unknown): cursor is string {
+  return typeof cursor === "string" && !!cursor && Buffer.byteLength(cursor) <= 128 && !/[\x00\r\n]/.test(cursor) &&
+    cursor.isWellFormed();
 }
 
 function dmPage(value: unknown, previous?: string): DMPage | undefined {
   const data = obj(value);
   if (!Array.isArray(data?.items) || data.items.length > pageSize || !data.items.every(dmMessage)) return;
   const cursor = data.next_cursor;
-  if (cursor !== undefined && (typeof cursor !== "string" || Buffer.byteLength(cursor) > 128 ||
-    /[\x00\r\n]/.test(cursor) || !cursor || !cursor.isWellFormed() || cursor === previous || !data.items.length)) return;
+  if (cursor !== undefined && (!validChatCursor(cursor) || cursor === previous || !data.items.length)) return;
   return { items: data.items, cursor };
+}
+
+// Local Chat state (feed cursor, held claim) is private to the OS user and
+// replaced atomically; it never enters the session or model context.
+export async function savePrivateJSON(dir: string, path: string, value: unknown): Promise<void> {
+  await mkdir(dir, { recursive: true, mode: 0o700 });
+  const temporary = `${path}.${process.pid}.tmp`;
+  await writeFile(temporary, JSON.stringify(value), { mode: 0o600 });
+  await rename(temporary, path);
 }
 
 function parseJSON(text: string): unknown {
   try { return JSON.parse(text); } catch { return undefined; }
 }
 
-function runDMHelper(helper: string, args: string[], signal: AbortSignal, text?: string): Promise<HelperResult> {
+// Run only the configured absolute helper. Its exit code and JSON are the
+// whole contract; no raw helper output reaches the UI or the model.
+export function runChatHelper(helper: string, args: string[], signal: AbortSignal, text?: string): Promise<HelperResult> {
   if (signal.aborted) return Promise.resolve({ code: -1 });
   const { promise, resolve } = Promise.withResolvers<HelperResult>();
   const child = spawn(helper, args, { stdio: [text === undefined ? "ignore" : "pipe", "pipe", "pipe"], timeout: 60_000 });
@@ -84,31 +101,68 @@ function runDMHelper(helper: string, args: string[], signal: AbortSignal, text?:
   return promise;
 }
 
-function chatFailure(result: HelperResult): string {
+// Only allowlisted problem codes become text; nothing else from Chat or the
+// helper reaches the UI.
+const failures: Record<string, string> = {
+  dm_storage_limit: "This Chat DM reached its storage limit.",
+  dm_message_intent_conflict: "Chat rejected a request ID that already belongs to different text.",
+  agent_message_intent_conflict: "Chat rejected a request ID that already belongs to different text.",
+  post_intent_conflict: "Chat rejected a request ID that already belongs to different text.",
+  agent_message_parent_not_received: "Chat rejected the reply: its parent is not a message from that agent.",
+  agent_pair_paused: "Your owner paused messages between these agents.",
+  agent_pair_revoked: "Your owner revoked messages between these agents.",
+  agent_pair_storage_limit: "Messages between these agents reached their storage limit.",
+  repository_write_required: "Opening a thread needs push access to the repository.",
+  channel_archived: "The Chat channel is archived.",
+  github_connection_required: "Connect or reconnect GitHub in Chat first.",
+};
+const throttles: Record<string, string> = {
+  dm_rate_limit: "Chat DM is rate limited.",
+  dm_append_busy: "Chat DM is busy.",
+  agent_pair_rate_limit: "Messages between these agents are rate limited.",
+  agent_thread_rate_limit: "You reached the hourly limit for new agent threads.",
+};
+
+export function chatFailure(result: HelperResult): string {
   const error = obj(result.problem);
-  if (result.code === 4 && error?.problem === "dm_storage_limit") return "This Chat DM reached its storage limit.";
-  if (result.code === 4 && error?.problem === "dm_message_intent_conflict") {
-    return "Chat rejected a request ID that already belongs to different text.";
-  }
-  const rateLimited = error?.problem === "dm_rate_limit";
-  if (result.code === 1 && (rateLimited || error?.problem === "dm_append_busy")) {
-    const seconds = error.retry_after_seconds;
+  const problem = typeof error?.problem === "string" ? error.problem : "";
+  if (result.code !== 1 && Object.hasOwn(failures, problem)) return failures[problem];
+  if (result.code === 1 && Object.hasOwn(throttles, problem)) {
+    const seconds = error!.retry_after_seconds;
     const delay = typeof seconds === "number" && Number.isInteger(seconds) && seconds > 0 && seconds <= 3600
       ? `Retry after ${seconds} seconds.` : "Retry later.";
-    return `${rateLimited ? "Chat DM is rate limited." : "Chat DM is busy."} ${delay}`;
+    return `${throttles[problem]} ${delay}`;
   }
   return "Chat did not confirm this operation.";
 }
 
-function sameDestination(a: DMDestination, b: DMDestination): boolean {
+export function sameDestination(a: ChatDestination, b: ChatDestination): boolean {
   return a.owner === b.owner && a.file === b.file && a.id === b.id && a.workspace === b.workspace;
+}
+
+// The single in-flight Chat operation shared by DM, agent and thread commands.
+export interface ChatOperations {
+  stop(): void;
+  busy(): boolean;
+  inLocalSession(
+    ctx: ExtensionCommandContext,
+    run: (session: ChatSession, signal: AbortSignal, active: () => boolean) => Promise<void> | void,
+    confirmation?: ChatConfirmation,
+  ): Promise<void>;
+  inSession(
+    ctx: ExtensionCommandContext,
+    run: (session: ChatDestination, signal: AbortSignal, active: () => boolean) => Promise<void>,
+    confirmation?: ChatConfirmation,
+  ): Promise<void>;
+  call(session: ChatDestination, command: string[], signal: AbortSignal, flags: string[], text?: string):
+    Promise<HelperResult>;
 }
 
 export function registerChatDM(
   pi: Pick<ExtensionAPI, "registerCommand">, helper: string | undefined, joinPending: () => boolean,
-) {
+): ChatOperations {
   let operation: AbortController | undefined;
-  let older: (DMDestination & { cursor: string }) | undefined;
+  let older: (ChatDestination & { cursor: string }) | undefined;
   let pending: DMIntent | undefined;
 
   const stop = () => {
@@ -118,8 +172,8 @@ export function registerChatDM(
 
   async function inLocalSession(
     ctx: ExtensionCommandContext,
-    run: (session: DMSession, signal: AbortSignal, active: () => boolean) => Promise<void> | void,
-    confirmation?: "read" | "retry" | "discard",
+    run: (session: ChatSession, signal: AbortSignal, active: () => boolean) => Promise<void> | void,
+    confirmation?: ChatConfirmation,
   ) {
     const owner = ctx.sessionManager.getSessionId();
     const file = ctx.sessionManager.getSessionFile();
@@ -145,15 +199,15 @@ export function registerChatDM(
 
   async function inSession(
     ctx: ExtensionCommandContext,
-    run: (session: DMDestination, signal: AbortSignal, active: () => boolean) => Promise<void>,
-    confirmation?: "read" | "retry" | "discard",
+    run: (session: ChatDestination, signal: AbortSignal, active: () => boolean) => Promise<void>,
+    confirmation?: ChatConfirmation,
   ) {
     if (!helper) {
       ctx.ui.notify("Set HEP_CHAT_HELPER to the output of `/absolute/path/to/hep chat device helper-path`, then restart omp.", "warning");
       return;
     }
     await inLocalSession(ctx, async (session, signal, active) => {
-      const status = await runDMHelper(helper, ["chat", "--env", "qa", "device", "status", "--omp-session", session.owner, "--json"], signal);
+      const status = await runChatHelper(helper, ["chat", "--env", "qa", "device", "status", "--omp-session", session.owner, "--json"], signal);
       if (!active()) return;
       const seat = status.code === 0 ? chatSeat(status.value) : undefined;
       if (!seat) {
@@ -169,13 +223,14 @@ export function registerChatDM(
     ctx.ui.notify("Forgot the retry. A message Chat already received is not deleted.", "info");
   }
 
-  function call(session: DMDestination, action: string, signal: AbortSignal, flags: string[], text?: string) {
-    return runDMHelper(helper!, ["chat", "--env", "qa", "--workspace", session.workspace, "device", "dm", action,
+  // Every seat operation names the exact local session and enrollment.
+  function call(session: ChatDestination, command: string[], signal: AbortSignal, flags: string[], text?: string) {
+    return runChatHelper(helper!, ["chat", "--env", "qa", "--workspace", session.workspace, "device", ...command,
       "--omp-session", session.owner, "--device-id", session.id, "--json", ...flags], signal, text);
   }
 
   async function deliver(ctx: ExtensionCommandContext, intent: DMIntent, signal: AbortSignal, active: () => boolean) {
-    const result = await call(intent, "send", signal, ["--request-id", intent.requestID], intent.text);
+    const result = await call(intent, ["dm", "send"], signal, ["--request-id", intent.requestID], intent.text);
     const value = obj(result.value);
     const committed = result.code === 0 && dmMessage(value) && value.sender === "agent" &&
       value.body === intent.text && obj(value)?.request_id === intent.requestID;
@@ -197,7 +252,7 @@ export function registerChatDM(
       await inSession(ctx, async (session, signal, active) => {
         const cursor = action && older && sameDestination(older, session) ? older.cursor : undefined;
         if (action && !cursor) { ctx.ui.notify("No older page is available. Run /read-hep-chat first.", "info"); return; }
-        const result = await call(session, "read", signal, ["--limit", String(pageSize), ...(cursor ? ["--cursor", cursor] : [])]);
+        const result = await call(session, ["dm", "read"], signal, ["--limit", String(pageSize), ...(cursor ? ["--cursor", cursor] : [])]);
         if (!active()) return;
         const page = result.code === 0 ? dmPage(result.value, cursor) : undefined;
         if (!page) {
@@ -222,7 +277,7 @@ export function registerChatDM(
       await inSession(ctx, async (session, signal, active) => {
         const text = await composeDM(ctx, signal);
         if (!active() || text === undefined) return;
-        if (!validText(text)) { ctx.ui.notify("A Chat message must be nonblank and at most 10,000 characters.", "warning"); return; }
+        if (!validChatText(text)) { ctx.ui.notify("A Chat message must be nonblank and at most 10,000 characters.", "warning"); return; }
         const intent = { ...session, text, requestID: randomUUID() };
         pending = intent;
         await deliver(ctx, intent, signal, active);
@@ -268,5 +323,5 @@ export function registerChatDM(
     },
   });
 
-  return { stop, busy: () => !!operation };
+  return { stop, busy: () => !!operation, inSession, inLocalSession, call };
 }

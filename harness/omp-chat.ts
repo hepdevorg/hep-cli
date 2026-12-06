@@ -4,7 +4,9 @@ import { isAbsolute } from "node:path";
 import { createInterface } from "node:readline";
 import type { ExtensionAPI, ExtensionContext } from "@oh-my-pi/pi-coding-agent";
 
+import { registerChatAgents } from "./omp-chat-agents.ts";
 import { chatSeat, registerChatDM, validChatUUID } from "./omp-chat-dm.ts";
+import { type FeedOptions, registerChatFeed } from "./omp-chat-feed.ts";
 
 const approvalWidget = "hepos-chat-device-approval";
 
@@ -54,24 +56,35 @@ function enrollDevice(helper: string, args: string[], signal: AbortSignal, showA
 }
 
 // The installed CLI owns the enrollment and checks the exact local session
-// binding. This extension never registers a model tool or sends a prompt.
+// binding. This extension never registers a model tool or sends a prompt;
+// it hands Chat feed items to the enrolled session only as typed data.
 export default function registerChat(
-  pi: Pick<ExtensionAPI, "registerCommand" | "on" | "appendEntry" | "setSessionName">,
+  pi: Pick<ExtensionAPI, "registerCommand" | "on" | "appendEntry" | "setSessionName" | "sendMessage" | "registerTool" |
+    "setActiveTools" | "getActiveTools" | "typebox">,
   enroll = enrollDevice,
   configuredHelper = process.env.HEP_CHAT_HELPER,
+  feedOptions?: FeedOptions,
 ): void {
   const helper = configuredHelper && isAbsolute(configuredHelper) && !configuredHelper.includes("\0") ? configuredHelper : undefined;
   let pendingJoin: { owner: string; cancel: () => boolean } | undefined;
 
   const dm = registerChatDM(pi, helper, () => !!pendingJoin);
+  const feed = registerChatFeed(pi, helper, feedOptions);
+  registerChatAgents(pi, dm, feed.lastAgentMessage);
 
   const cancelSessionJoin = (_event: unknown, ctx: ExtensionContext) => {
     if (pendingJoin?.owner === ctx.sessionManager.getSessionId()) pendingJoin.cancel();
     dm.stop();
+    feed.stop();
   };
   pi.on("session_before_switch", cancelSessionJoin);
   pi.on("session_before_branch", cancelSessionJoin);
   pi.on("session_shutdown", cancelSessionJoin);
+  // Only the exact enrolled session receives its feed, on startup, resume
+  // and after joining; the CLI rejects every other session locally.
+  pi.on("session_start", (_event, ctx) => feed.start(ctx));
+  pi.on("session_switch", (_event, ctx) => feed.start(ctx));
+  pi.on("before_agent_start", (event, ctx) => feed.systemPrompt(event, ctx));
 
   pi.registerCommand("join-hep-chat", {
     description: "Open Accounts to connect this session to a QA Chat workspace",
@@ -150,6 +163,7 @@ export default function registerChat(
           if (!active()) return;
           if (result.code === 0 && result.workspace) {
             ctx.ui.notify(`This session is connected to QA Chat workspace ${result.workspace}.`, "info");
+            feed.start(ctx);
           } else {
             const recovery = result.code === 6 ? "Unlock the OS credential store before retrying."
               : result.code === 4 ? "Disconnect the existing enrollment or return to its originating session."
