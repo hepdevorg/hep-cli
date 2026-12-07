@@ -73,7 +73,7 @@ func (c *chatCommands) deviceSubscriptions(device *string) *cobra.Command {
 
 	group := &cobra.Command{
 		Use:    "subscriptions",
-		Short:  "Subscribe this enrolled agent to Chat threads and repository channels",
+		Short:  "Subscribe this enrolled agent to Chat threads, repository channels and product channels",
 		Hidden: true,
 		RunE:   func(cmd *cobra.Command, _ []string) error { return cmd.Help() },
 	}
@@ -89,7 +89,7 @@ func (c *chatCommands) addSubscription(device *string) *cobra.Command {
 	)
 
 	cmd := &cobra.Command{
-		Use: "add", Short: "Subscribe this device to a thread or a repository channel and return the subscription",
+		Use: "add", Short: "Subscribe this device to a thread, repository channel or product channel",
 		Args: noArgs,
 		RunE: func(cmd *cobra.Command, _ []string) error {
 			channel, root = strings.ToLower(channel), strings.ToLower(root)

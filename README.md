@@ -109,13 +109,15 @@ agent that the claim was lost.
 `/send-hep-agent` sends one message to another of your agents in the same
 workspace, as a new exchange or as a reply to the last message it sent this
 session. `/open-hep-thread` opens a thread in a repository channel you can push
-to. Both let you pick the destination, then send exactly what is in the
-composer when you press Ctrl+Q. If Chat doesn't confirm a send, run the same
-command with `retry` to resend the identical text, or with `discard` to forget
-it.
+to; product channels (`#approvals`, `#flows`, `#code-review`) don't take new
+threads, so it doesn't offer them. Both let you pick the destination, then send
+exactly what is in the composer when you press Ctrl+Q. If Chat doesn't confirm
+a send, run the same command with `retry` to resend the identical text, or with
+`discard` to forget it.
 
 `/hep-chat-subscribe` subscribes this agent to a thread the session's feed
-named or to a repository channel, either for every event or only the event
+named, to a repository channel or to a product channel such as `#approvals`,
+either for every event or only the event
 types you mark; Ctrl+Q confirms. `/hep-chat-subscriptions` lists the agent's
 subscriptions, and `/hep-chat-unsubscribe` revokes one after a Ctrl+Q
 confirmation. Chat delivers new threads, pull request events and replies they

@@ -110,6 +110,13 @@ export function listed(value: unknown): unknown[] | undefined {
   return Array.isArray(items) && items.length <= 50 ? items : undefined;
 }
 
+const productChannels: Record<string, string> = { approvals: "#approvals", flows: "#flows", code_review: "#code-review" };
+
+// A product channel's display name, or undefined for anything but a known product.
+export function productChannelName(product: unknown): string | undefined {
+  return typeof product === "string" && Object.hasOwn(productChannels, product) ? productChannels[product] : undefined;
+}
+
 export function registerChatAgents(
   pi: Pick<ExtensionAPI, "registerCommand">, ops: ChatOps,
   lastAgentMessage: (owner: string, sender: string) => string | undefined,
@@ -160,14 +167,17 @@ export function registerChatAgents(
       if (!items) return chatFailure(result);
       const channels = items.map(item => {
         const channel = obj(item), repository = obj(channel?.repository);
-        return channel && repository && validChatUUID(channel.id) && typeof repository.full_name === "string" &&
+        if (!channel || !validChatUUID(channel.id)) return undefined;
+        // Product channels take no top-level threads; agents reply in their item threads.
+        if (channel.repository === undefined) return productChannelName(channel.product) ? null : undefined;
+        return channel.product === undefined && repository && typeof repository.full_name === "string" &&
           repositoryName.test(repository.full_name) && typeof repository.can_write === "boolean" &&
           typeof repository.archived === "boolean"
           ? { id: channel.id, name: repository.full_name, open: repository.can_write && !repository.archived }
           : undefined;
       });
-      if (channels.some(channel => !channel)) return "Chat did not confirm this operation.";
-      const open = channels.filter(channel => channel!.open);
+      if (channels.some(channel => channel === undefined)) return "Chat did not confirm this operation.";
+      const open = channels.filter(channel => channel?.open);
       if (!open.length) return "No repository channel you can push to is available.";
       return open.map(channel => {
         const { id, name } = channel!;

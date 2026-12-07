@@ -265,6 +265,23 @@ func TestChatVerifiesWorkspaceOnEachCommand(t *testing.T) {
 	}
 }
 
+func TestChatChannelListNamesProductChannels(t *testing.T) {
+	f := newChatFixture(t)
+	f.login()
+
+	f.api = func(*http.Request) *http.Response {
+		return approvalsAuthReply(http.StatusOK, `{"items":[`+chatChannelJSON+
+			`,{"id":"`+chatPostID+`","product":"approvals"},{"id":"`+chatPostID+`","product":"code_review"}]}`)
+	}
+
+	got := f.execute(t.Context(), exit.OK, "", "chat", "--workspace", chatWorkspace, "channels", "list")
+	want := chatChannelID + "\texample/private\n" + chatPostID + "\t#approvals\n" + chatPostID + "\t#code-review\n"
+
+	if got != want {
+		t.Fatalf("channel list = %q, want %q", got, want)
+	}
+}
+
 func TestChatChannelPaginationAndVerifiedOpen(t *testing.T) {
 	f := newChatFixture(t)
 	f.login()

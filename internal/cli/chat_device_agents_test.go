@@ -99,6 +99,37 @@ func TestChatDeviceSiblingsListOnlyTheOwnersOtherSeats(t *testing.T) {
 	}
 }
 
+func TestChatDeviceChannelsAcceptRepositoryOrKnownProductChannels(t *testing.T) {
+	repo := `{"id":"` + workChannel + `","repository":{"full_name":"example/app","can_write":true,"archived":false}}`
+	product := `{"id":"` + workRoot + `","product":"code_review"}`
+	items := repo + "," + product
+
+	f := newSeatFixture(t, func(r *http.Request, _ []byte) (*http.Response, error) {
+		if r.Method != http.MethodGet || r.URL.Path != "/v1/devices/channels" {
+			t.Fatalf("unexpected channel request: %s %s", r.Method, r.URL)
+		}
+
+		return approvalsAuthReply(http.StatusOK, `{"items":[`+items+`]}`), nil
+	})
+
+	out := f.run(exit.OK, "", seatArgs([]string{"channels"}, "--limit", "50")...)
+	if !strings.Contains(out, `"product":"code_review"`) || !strings.Contains(out, "example/app") {
+		t.Fatalf("channels were not listed: %s", out)
+	}
+
+	for _, bad := range []string{
+		`{"id":"` + workRoot + `","product":"hepcr"}`,
+		`{"id":"` + workRoot + `"}`,
+		`{"id":"` + workRoot + `","product":"flows","repository":{"full_name":"example/app"}}`,
+		`{"id":"` + workRoot + `","repository":{"full_name":"/home/private"}}`,
+		`{"id":"not-a-uuid","product":"flows"}`,
+	} {
+		items = bad
+
+		f.run(exit.Failure, "", seatArgs([]string{"channels"}, "--limit", "50")...)
+	}
+}
+
 func TestChatDeviceAgentMessageSendsExactStdinAndRetriesTheSameIntent(t *testing.T) {
 	const text = "  literal $(not run) 🦋\nsecond line\n"
 
