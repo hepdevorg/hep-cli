@@ -122,7 +122,7 @@ func chatCommand(env *Env) *cobra.Command {
 		RunE: func(cmd *cobra.Command, _ []string) error { return cmd.Help() },
 	}
 	channels.AddCommand(c.page(false))
-	group.AddCommand(c.status(), channels, c.page(true), c.post(), c.open(), c.device())
+	group.AddCommand(c.status(), channels, c.page(true), c.post(), c.open(), c.flows(), c.device())
 
 	return group
 }
@@ -397,11 +397,17 @@ func chatTerminalBody(body string) string {
 type chatPostRetry struct {
 	err       error
 	requestID string
+	// run: the retried request is a Flows run's launch, not a message.
+	run bool
 }
 
 func (e *chatPostRetry) Error() string { return e.err.Error() + e.retrySuffix() }
 
 func (e *chatPostRetry) retrySuffix() string {
+	if e.run {
+		return " (retry the same run with the same inputs and --request-id " + e.requestID + ")"
+	}
+
 	return " (retry the same message with --request-id " + e.requestID + ")"
 }
 

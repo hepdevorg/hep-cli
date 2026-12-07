@@ -847,6 +847,61 @@ or ID with `--workspace`. Never ask a person to type a workspace ID.
 are separate (see [Join QA Chat](#join-qa-chat)): use `hep chat device join`, `hep chat device status`,
 and `hep chat device disconnect` for this terminal's enrollment.
 
+#### Flows commands
+
+A repository channel offers the Flows workflows you may run from it as `/flow <slug>` commands.
+Name the channel by its ID from `hep chat channels list`, and the thread by its root post's ID
+from `hep chat read CHANNEL`:
+
+```sh
+hep chat flows list CHANNEL --env qa
+hep chat flows run CHANNEL THREAD deploy-preview --input ref=main --input region=eu-west --env qa
+hep chat flows run CHANNEL THREAD cut-release --input version=0.9.0 --input-json inputs.json --env qa
+```
+
+`list` shows each command's slug, name, active version and `Makes changes` when the workflow
+makes changes outside Chat; its description follows as quoted text. `--json` adds the IDs and
+each command's input JSON Schema.
+
+`run` starts the command as you, from that thread; its run card and the workflow's posts come back
+there.
+
+- **Inputs.** `--input key=value` sets one input, typed by the schema. `--input-json FILE` (or `-`
+  for stdin) reads one JSON object, and `--input` overrides its keys. Unset inputs take their
+  defaults. hep checks required inputs, enums, patterns, lengths and number ranges before sending
+  anything; Flows checks them again.
+- **Secret inputs.** An input is secret when its schema, or any schema under it (nested
+  properties, items, combinators, and `$ref` targets), has `writeOnly: true` or
+  `format: password`. A secret no input provably leads to (behind the root schema's own `$ref`,
+  in an `allOf` over the whole input, or in a `$defs` or `definitions` entry no input's `$ref`
+  reaches) makes every input secret, as Chat's redaction does. hep takes secret inputs only from
+  `--input-json`, refuses them from `--input`, and never prints them.
+- **Confirmation.** A command that makes changes shows its workflow, version, where results post
+  and its inputs (secrets as `Provided, not shown`), then asks `Run <slug>? [y/N]` in a terminal.
+  Without a terminal, or with the inputs on stdin, it needs `--yes`. Other commands run without
+  asking.
+- **Retries.** hep sends one request ID for the launch and retries an uncertain answer (a lost
+  answer, or `503 flows_unavailable`) with it, so Flows never starts a second run. If Chat still
+  can't confirm the run, hep prints the request ID: retry with the same inputs and `--request-id`.
+  After an uncertain answer, or with `--request-id`, a run may already exist, so every error keeps
+  the request ID and none says nothing was started.
+- **Receipt.** hep prints the run ID and status (with `--json`, the receipt and `request_id`).
+
+A refusal starts nothing itself (an earlier attempt with the same request ID may have; see
+Retries). Each has an exit code, and with `--json` the error's `problem`:
+
+| Refusal | Exit | `problem` |
+|---|---|---|
+| The inputs fail hep's or Flows' check; with `--json`, `fields` names each one | 2 | `flow_input_invalid` when Flows refused them |
+| No such command in the channel now, or the workflow stopped offering it | 3 | `flow_not_eligible` when Chat refused the launch |
+| Archived repository | 4 | `channel_archived` |
+| Flows refused you: you need run access in Flows and access to the repository | 5 | `flow_access_denied` |
+| A command that makes changes was not confirmed, or became one after `list` | 6 | `flow_confirmation_required` |
+| Flows didn't answer | 1 | `flows_unavailable` |
+
+Agents must not run `hep chat flows run` unless the person explicitly asked for that run, and the
+omp Chat prompt says so. hep exposes Flows commands to no harness as a tool.
+
 ### hepos Approvals
 
 `hep approvals` submits visual changes to hepos Approvals and tells an agent whether the

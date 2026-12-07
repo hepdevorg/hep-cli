@@ -35,20 +35,6 @@ func flowsBasePath(file string) string {
 	return filepath.Join(filepath.Dir(file), "."+filepath.Base(file)+".hep")
 }
 
-// path resolves name against the working directory.
-func (r *flowsRun) path(name string) (string, error) {
-	if filepath.IsAbs(name) || r.env.Getwd == nil {
-		return name, nil
-	}
-
-	cwd, err := r.env.Getwd()
-	if err != nil {
-		return "", err
-	}
-
-	return filepath.Join(cwd, name), nil
-}
-
 func readFlowsBase(file string) (*flowsBase, error) {
 	raw, err := os.ReadFile(flowsBasePath(file))
 	if errors.Is(err, fs.ErrNotExist) {
@@ -134,7 +120,7 @@ func (f flowsCommands) pull() *cobra.Command {
 				name = w.Slug + flowsFileSuffix
 			}
 
-			file, err := r.path(name)
+			file, err := r.env.path(name)
 			if err != nil {
 				return err
 			}
@@ -275,7 +261,7 @@ func (f flowsCommands) push() *cobra.Command {
 		func(r *flowsRun, args []string) error {
 			ctx := r.cmd.Context()
 
-			file, err := r.path(args[0])
+			file, err := r.env.path(args[0])
 			if err != nil {
 				return err
 			}
@@ -380,7 +366,7 @@ func (f flowsCommands) validate() *cobra.Command {
 		func(r *flowsRun, args []string) error {
 			ctx := r.cmd.Context()
 
-			file, err := r.path(args[0])
+			file, err := r.env.path(args[0])
 			if err != nil {
 				return err
 			}
