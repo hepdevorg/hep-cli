@@ -838,22 +838,44 @@ func (in *chatFlowsInput) readSchema(schema json.RawMessage) error {
 		return unreadable
 	}
 
-	// A secret no property leads to (in a combinator over the whole input,
-	// say) could be any input's, so every input is then secret, as Chat
-	// then redacts every refused field.
+	described, ok := root["properties"].(map[string]any)
+	if !ok {
+		return unreadable
+	}
+
+	// A secret no property provably leads to (behind the root's own $ref, in
+	// a combinator over the whole input, or in a definition no property's
+	// $ref names) could be any input's, so every input is then secret, as
+	// Chat then redacts every refused field.
 	unplaced := chatFlowsSecretKeyword(root)
 
 	for key, value := range root {
 		switch key {
 		case "properties", "$defs", "definitions":
+		case "$ref":
+			unplaced = unplaced || chatFlowsSecretNode(root, map[string]any{key: value}, map[string]bool{})
 		default:
 			unplaced = unplaced || chatFlowsSecretNode(root, value, map[string]bool{})
 		}
 	}
 
-	described, ok := root["properties"].(map[string]any)
-	if !ok {
-		return unreadable
+	reached := map[string]bool{}
+	for _, property := range described {
+		chatFlowsRefs(root, property, reached)
+	}
+
+	for _, key := range []string{"$defs", "definitions"} {
+		definitions, isMap := root[key].(map[string]any)
+		if !isMap {
+			unplaced = unplaced || chatFlowsSecretNode(root, root[key], map[string]bool{})
+
+			continue
+		}
+
+		for name, definition := range definitions {
+			pointer := "#/" + key + "/" + strings.ReplaceAll(strings.ReplaceAll(name, "~", "~0"), "/", "~1")
+			unplaced = unplaced || !reached[pointer] && chatFlowsSecretNode(root, definition, map[string]bool{})
+		}
 	}
 
 	var required []any
@@ -892,6 +914,28 @@ func (in *chatFlowsInput) readSchema(schema json.RawMessage) error {
 // Chat's own redaction reads it.
 func chatFlowsSecretKeyword(node map[string]any) bool {
 	return node["writeOnly"] == true || node["format"] == "password"
+}
+
+// chatFlowsRefs adds every $ref node leads to, transitively, to reached.
+func chatFlowsRefs(root map[string]any, node any, reached map[string]bool) {
+	switch v := node.(type) {
+	case map[string]any:
+		if ref, ok := v["$ref"].(string); ok && !reached[ref] {
+			reached[ref] = true
+
+			if target, found := chatFlowsPointer(root, ref); found {
+				chatFlowsRefs(root, target, reached)
+			}
+		}
+
+		for _, child := range v {
+			chatFlowsRefs(root, child, reached)
+		}
+	case []any:
+		for _, child := range v {
+			chatFlowsRefs(root, child, reached)
+		}
+	}
 }
 
 // chatFlowsSecretNode reports whether a secret sits anywhere in node: under

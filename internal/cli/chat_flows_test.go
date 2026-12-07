@@ -349,7 +349,15 @@ const chatFlowSecretsJSON = `{"items":[{"command":"/flow rotate-keys","slug":"ro
 	`{"command":"/flow unplaced","slug":"unplaced","name":"Unplaced","description":"",` +
 	`"workflow_id":"70000000-0000-4000-8000-000000000005","version_id":"80000000-0000-4000-8000-000000000005",` +
 	`"version_number":1,"side_effects":false,"input_schema":{"type":"object",` +
-	`"properties":{"name":{"type":"string"}},"allOf":[{"properties":{"pin":{"writeOnly":true}}}]}}]}`
+	`"properties":{"name":{"type":"string"}},"allOf":[{"properties":{"pin":{"writeOnly":true}}}]}},` +
+	`{"command":"/flow root-ref","slug":"root-ref","name":"Root ref","description":"",` +
+	`"workflow_id":"70000000-0000-4000-8000-000000000006","version_id":"80000000-0000-4000-8000-000000000006",` +
+	`"version_number":1,"side_effects":false,"input_schema":{"$ref":"#/$defs/base",` +
+	`"$defs":{"base":{"properties":{"pin":{"writeOnly":true}}}},"properties":{"pin":{"type":"string"}}}},` +
+	`{"command":"/flow unused-def","slug":"unused-def","name":"Unused definition","description":"",` +
+	`"workflow_id":"70000000-0000-4000-8000-000000000007","version_id":"80000000-0000-4000-8000-000000000007",` +
+	`"version_number":1,"side_effects":false,"input_schema":{"$defs":{"unused":{"writeOnly":true}},` +
+	`"properties":{"name":{"type":"string"}}}}]}`
 
 func TestChatFlowsRunFindsEverySecretInput(t *testing.T) {
 	f := newChatFixture(t)
@@ -366,9 +374,15 @@ func TestChatFlowsRunFindsEverySecretInput(t *testing.T) {
 		}
 	}
 
-	if got := f.run(exit.Usage, "", chatFlowArgs("unplaced", "--input", "name="+chatSecretIn)...); !strings.Contains(
-		got, "is secret") || strings.Contains(got, chatSecretIn) {
-		t.Fatalf("a secret no input leads to did not make every input secret: %s", got)
+	for _, args := range [][]string{
+		{"unplaced", "--input", "name=" + chatSecretIn},
+		{"root-ref", "--input", "pin=" + chatSecretIn},
+		{"unused-def", "--input", "name=" + chatSecretIn},
+	} {
+		if got := f.run(exit.Usage, "", chatFlowArgs(args[0], args[1:]...)...); !strings.Contains(got, "is secret") ||
+			strings.Contains(got, chatSecretIn) {
+			t.Fatalf("%s: a secret no input provably leads to did not make every input secret: %s", args[0], got)
+		}
 	}
 
 	f.env.Terminal = func(any) bool { return true }

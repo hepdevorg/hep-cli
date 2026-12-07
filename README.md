@@ -872,9 +872,10 @@ there.
   anything; Flows checks them again.
 - **Secret inputs.** An input is secret when its schema, or any schema under it (nested
   properties, items, combinators, and `$ref` targets), has `writeOnly: true` or
-  `format: password`; a secret no input leads to (say, in an `allOf` over the whole input) makes
-  every input secret, as Chat's redaction does. hep takes secret inputs only from `--input-json`,
-  refuses them from `--input`, and never prints them.
+  `format: password`. A secret no input provably leads to (behind the root schema's own `$ref`,
+  in an `allOf` over the whole input, or in a `$defs` or `definitions` entry no input's `$ref`
+  reaches) makes every input secret, as Chat's redaction does. hep takes secret inputs only from
+  `--input-json`, refuses them from `--input`, and never prints them.
 - **Confirmation.** A command that makes changes shows its workflow, version, where results post
   and its inputs (secrets as `Provided, not shown`), then asks `Run <slug>? [y/N]` in a terminal.
   Without a terminal, or with the inputs on stdin, it needs `--yes`. Other commands run without
