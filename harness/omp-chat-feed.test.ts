@@ -220,6 +220,9 @@ test("a session switch while waiting to deliver hands over nothing and stops the
   f.fire("session_start");
   await until(() => f.calls.length === 2, "the read");
   assert.deepEqual(prompt(f), { systemPrompt: ["base", chatSkill] });
+  // The enrolled agent picks workspaces by name, never by asking for an ID.
+  assert.match(chatSkill, /Never ask a person to type a workspace ID/);
+  assert.match(chatSkill, /hep workspaces list --json/);
 
   f.fire("session_before_switch");
   assert.ok(f.calls[1].signal.aborted);

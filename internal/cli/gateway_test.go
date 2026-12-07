@@ -127,7 +127,11 @@ type fixture struct {
 	// CLI's tree hash.
 	registryURL string
 	// flowsURL replaces hepos Flows' API origin when set.
-	flowsURL   string
+	flowsURL string
+	// accountsURL replaces Accounts' account API origin when set.
+	accountsURL string
+	// chatURL replaces hepos Chat's API origin when set.
+	chatURL    string
 	agnthub    *registry.Pin
 	skillsTree string
 }
@@ -318,6 +322,10 @@ func (f *fixture) run(stdin string, args ...string) (stdout, stderr string, code
 					profile.FlowsAPI = f.flowsURL
 				}
 
+				if f.accountsURL != "" {
+					profile.AccountsAPI = f.accountsURL
+				}
+
 				return profile, err
 			},
 			Run:        f.runHarness,
@@ -328,6 +336,10 @@ func (f *fixture) run(stdin string, args ...string) (stdout, stderr string, code
 			Sleep:      func(ctx context.Context, _ time.Duration) error { return ctx.Err() },
 			Hostname:   func() (string, error) { return "devbox", nil },
 		},
+	}
+
+	if f.chatURL != "" {
+		env.Chat = &cli.ChatHooks{APIURL: f.chatURL, HTTP: f.httpClient()}
 	}
 
 	ctx := context.Background()

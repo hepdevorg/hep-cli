@@ -49,12 +49,15 @@ type chatCommands struct {
 }
 
 type chatRun struct {
-	profile             gateway.Profile
-	service             *gateway.Service
-	http                http.Client
-	api                 string
-	console             string
+	profile gateway.Profile
+	service *gateway.Service
+	http    http.Client
+	api     string
+	console string
+	// workspace is the workspace ID the command must act in: --workspace,
+	// resolved, or the verified Chat sign-in's own when omitted.
 	workspace           string
+	workspaceName       string
 	device              bool
 	deviceJoinAttempted bool
 }
@@ -98,11 +101,18 @@ func chatCommand(env *Env) *cobra.Command {
 	group := &cobra.Command{
 		Use:   "chat",
 		Short: "Read and post in hepos Chat repository channels",
-		RunE:  func(cmd *cobra.Command, _ []string) error { return cmd.Help() },
+		Long: "Chat commands act in the workspace of hep's sign-in (`hep login --env ENV`, where the person " +
+			"chooses it in Accounts); --workspace is optional and takes the workspace's name or ID. To join this " +
+			"terminal as a Chat device, run `hep chat device join` and let the person choose the workspace in " +
+			"Accounts. To act in another workspace, run `hep workspaces list --json`, ask the person to choose " +
+			"by name, and pass that name or ID with --workspace; when hep's sign-in is for another workspace, hep " +
+			"says to run `hep login`, where the person chooses it in Accounts. Never ask a person to type a " +
+			"workspace ID.",
+		RunE: func(cmd *cobra.Command, _ []string) error { return cmd.Help() },
 	}
 	group.PersistentFlags().StringVar(&c.envName, "env", gateway.DefaultEnv, "hepos environment (prod or qa)")
-	group.PersistentFlags().
-		StringVar(&c.workspace, "workspace", "", "Explicit Accounts workspace UUID")
+	group.PersistentFlags().StringVar(&c.workspace, "workspace", "",
+		"Workspace name or ID (default: the workspace of hep's sign-in; see `hep workspaces list`)")
 
 	channels := &cobra.Command{
 		Use: "channels", Short: "Find repository and product channels",
@@ -114,18 +124,16 @@ func chatCommand(env *Env) *cobra.Command {
 	return group
 }
 
-func (c *chatCommands) newRun(cmd *cobra.Command, requireWorkspace bool) (*chatRun, error) {
-	workspace := strings.ToLower(c.workspace)
-	if (requireWorkspace || workspace != "") && !chatUUID.MatchString(workspace) {
-		return nil, exit.New(exit.Usage, "select a workspace explicitly with --workspace UUID")
-	}
-
+// newRun prepares a Chat command. signInDefault makes an omitted --workspace
+// the workspace of hep's sign-in now; otherwise an omitted one is the
+// verified Chat sign-in's own.
+func (c *chatCommands) newRun(ctx context.Context, cmd *cobra.Command, signInDefault bool) (*chatRun, error) {
 	profile, err := lookupProfile(c.env, c.envName)
 	if err != nil {
 		return nil, err
 	}
 
-	r := &chatRun{profile: profile, workspace: workspace, http: http.Client{Timeout: 20 * time.Second}}
+	r := &chatRun{profile: profile, http: http.Client{Timeout: 20 * time.Second}}
 
 	domain := "chat.hep.dev"
 	if profile.Name == "qa" {
@@ -146,9 +154,61 @@ func (c *chatCommands) newRun(cmd *cobra.Command, requireWorkspace bool) (*chatR
 
 	r.http.CheckRedirect = func(*http.Request, []*http.Request) error { return http.ErrUseLastResponse }
 
-	r.service, err = newHepService(c.env, cmd, "", "")
+	if r.service, err = newHepService(c.env, cmd, "", ""); err != nil {
+		return nil, err
+	}
 
-	return r, err
+	return r, c.selectWorkspace(ctx, r, signInDefault)
+}
+
+// selectWorkspace sets the workspace --workspace names (an ID, or a name
+// resolved through `hep workspaces list`'s source), else, with
+// signInDefault, the workspace of hep's sign-in.
+func (c *chatCommands) selectWorkspace(ctx context.Context, r *chatRun, signInDefault bool) error {
+	ref := strings.TrimSpace(c.workspace)
+	if id := strings.ToLower(ref); chatUUID.MatchString(id) {
+		r.workspace = id
+
+		return nil
+	}
+
+	if ref == "" && !signInDefault {
+		return nil
+	}
+
+	directory, err := newWorkspaceDirectory(c.env, r.service, r.profile)
+	if err != nil {
+		return err
+	}
+
+	if ref == "" {
+		if !chatUUID.MatchString(directory.session.Workspace) {
+			return exit.New(
+				exit.Auth,
+				"hep's sign-in for --env "+r.profile.Name+" names no workspace; run `hep login --env "+
+					r.profile.Name+"` and choose the workspace in Accounts",
+			)
+		}
+
+		r.workspace, r.workspaceName = directory.session.Workspace, directory.session.WorkspaceName
+
+		return nil
+	}
+
+	entry, err := directory.resolve(ctx, ref)
+	r.workspace, r.workspaceName = entry.ID, entry.Name
+
+	return err
+}
+
+// workspaceLabel names the selected workspace for a person: its name when
+// known, else its ID.
+func (r *chatRun) workspaceLabel() string {
+	if r.workspaceName != "" {
+		return terminalText(r.workspaceName)
+	}
+
+	return r.workspace
 }
 
 func (c *chatCommands) status() *cobra.Command {
@@ -156,7 +216,7 @@ func (c *chatCommands) status() *cobra.Command {
 		Use:   "status",
 		Short: "Verify Chat admission to the selected workspace",
 		RunE: func(cmd *cobra.Command, _ []string) error {
-			r, err := c.newRun(cmd, true)
+			r, err := c.newRun(cmd.Context(), cmd, false)
 			if err != nil {
 				return err
 			}
@@ -220,7 +280,7 @@ func (c *chatCommands) page(posts bool) *cobra.Command {
 			query.Set("cursor", cursor)
 		}
 
-		r, err := c.newRun(cmd, true)
+		r, err := c.newRun(cmd.Context(), cmd, false)
 		if err != nil {
 			return err
 		}
@@ -328,7 +388,7 @@ func (c *chatCommands) post() *cobra.Command {
 			return validateChatChannel(nil, args[:1])
 		},
 		RunE: func(cmd *cobra.Command, args []string) error {
-			r, err := c.newRun(cmd, true)
+			r, err := c.newRun(cmd.Context(), cmd, false)
 			if err != nil {
 				return err
 			}
@@ -437,7 +497,7 @@ func (c *chatCommands) open() *cobra.Command {
 		Short: "Open a readable repository channel in your browser",
 		Args:  validateChatChannel,
 		RunE: func(cmd *cobra.Command, args []string) error {
-			r, err := c.newRun(cmd, true)
+			r, err := c.newRun(cmd.Context(), cmd, false)
 			if err != nil {
 				return err
 			}
@@ -488,8 +548,12 @@ func (r *chatRun) authorized(ctx context.Context, operation func(string) error) 
 		token := minted.Access.Token
 
 		session, err := r.verifyWorkspace(ctx, token)
-		if err == nil && operation != nil {
-			err = operation(token)
+		if err == nil {
+			r.service.RememberWorkspaceName(r.profile, minted.Session.ID, session.WorkspaceID, session.WorkspaceName)
+
+			if operation != nil {
+				err = operation(token)
+			}
 		}
 
 		if !errors.Is(err, errChatUnauthorized) {
@@ -507,15 +571,31 @@ func (r *chatRun) authorized(ctx context.Context, operation func(string) error) 
 	}
 }
 
+// verifyWorkspace reads the token's Chat session: its workspace must be the
+// selected one; with none selected, it becomes the selected one, so a
+// refreshed token cannot move the command to another workspace.
 func (r *chatRun) verifyWorkspace(ctx context.Context, token string) (chatSession, error) {
 	var session chatSession
 
 	err := r.request(ctx, token, http.MethodGet, "/session", nil, http.StatusOK, &session)
-	if err == nil && session.WorkspaceID != r.workspace {
+	if err != nil {
+		return session, err
+	}
+
+	if r.workspace == "" {
+		if !chatUUID.MatchString(session.WorkspaceID) {
+			return session, exit.New(exit.Failure, "Chat returned an unreadable response")
+		}
+
+		r.workspace, r.workspaceName = session.WorkspaceID, session.WorkspaceName
+	}
+
+	if session.WorkspaceID != r.workspace {
 		err = exit.New(
 			exit.Auth,
-			"the Chat sign-in is not for --workspace; run `hep login --env "+r.profile.Name+
-				"` and select that workspace in Accounts",
+			"hep's Chat sign-in is for "+first(terminalText(session.WorkspaceName), "another workspace")+", not "+
+				r.workspaceLabel()+"; run `hep login --env "+r.profile.Name+"` and choose "+r.workspaceLabel()+
+				" in Accounts",
 		)
 	}
 

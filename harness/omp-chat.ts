@@ -164,7 +164,7 @@ export default function registerChat(
           });
           if (!active()) return;
           if (result.code === 0 && result.workspace) {
-            ctx.ui.notify(`This session is connected to QA Chat workspace ${result.workspace}.`, "info");
+            ctx.ui.notify("This session is connected to QA Chat in the workspace you chose in Accounts.", "info");
             feed.start(ctx);
           } else {
             const recovery = result.code === 6 ? "Unlock the OS credential store before retrying."

@@ -31,6 +31,8 @@ const (
 	approvalsAudience = "hepa-api"
 	publishAudience   = "hepf-api"
 	chatAudience      = "hepy-api"
+	// accountsAudience is the account API's: no product, minted on refresh.
+	accountsAudience = "hepaccount-api"
 )
 
 var hepAudiences = []string{
@@ -68,8 +70,9 @@ type fakeIssuer struct {
 	dropRefresh atomic.Int64
 	// revokeStatus, when set, is the revocation endpoint's answer.
 	revokeStatus atomic.Int64
-	// verifyBase, userCode and subject replace what the issuer hands out.
-	verifyBase, userCode, subject atomic.Pointer[string]
+	// verifyBase, userCode, subject and workspace replace what the issuer
+	// hands out.
+	verifyBase, userCode, subject, workspace atomic.Pointer[string]
 	// refused are the audiences the approval did not grant: the issuer
 	// answers invalid_target for them.
 	refused atomic.Pointer[[]string]
@@ -116,10 +119,14 @@ func or(value *string, fallback string) string {
 // refuse makes the approval grant every audience but those named.
 func (i *fakeIssuer) refuse(audiences ...string) { i.refused.Store(&audiences) }
 
+// granted reports whether a refresh mints for audience: one of hep's product
+// audiences the approval granted, or the account API's, which every sign-in
+// holds unless refused.
 func (i *fakeIssuer) granted(audience string) bool {
 	refused := i.refused.Load()
 
-	return slices.Contains(hepAudiences, audience) && (refused == nil || !slices.Contains(*refused, audience))
+	return (slices.Contains(hepAudiences, audience) || audience == accountsAudience) &&
+		(refused == nil || !slices.Contains(*refused, audience))
 }
 
 // appendTo appends value to the list in list.
@@ -331,9 +338,17 @@ func (i *fakeIssuer) accessToken(client, resource string, n int64) string {
 	}
 
 	payload, err := sonic.Marshal(map[string]any{
-		"sub": or(i.subject.Load(), issuerSubject), "email": issuerEmail, "wid": issuerWorkspace, "sid": "ds_01",
-		"client_id": client, "aud": resource, "scope": scope,
-		"exp": i.clock().Add(time.Duration(i.lifetime()) * time.Second).Unix(),
+		"sub": or(
+			i.subject.Load(),
+			issuerSubject,
+		),
+		"email":     issuerEmail,
+		"wid":       or(i.workspace.Load(), issuerWorkspace),
+		"sid":       "ds_01",
+		"client_id": client,
+		"aud":       resource,
+		"scope":     scope,
+		"exp":       i.clock().Add(time.Duration(i.lifetime()) * time.Second).Unix(),
 	})
 	if err != nil {
 		panic(err)

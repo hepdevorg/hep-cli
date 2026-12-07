@@ -214,7 +214,12 @@ func (c *chatCommands) withDeviceSeat(
 		return exit.New(exit.Usage, "provide --omp-session and --device-id with the original enrollment UUIDs")
 	}
 
-	r, err := c.deviceRun(cmd, true)
+	// The omp Chat extension passes the enrollment's own workspace.
+	if !chatDeviceUUID(strings.ToLower(c.workspace)) {
+		return exit.New(exit.Usage, "provide --workspace with the enrollment's workspace ID")
+	}
+
+	r, err := c.deviceRun(cmd, false)
 	if err != nil {
 		return err
 	}

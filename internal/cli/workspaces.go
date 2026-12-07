@@ -1,0 +1,332 @@
+package cli
+
+import (
+	"context"
+	"errors"
+	"fmt"
+	"net/http"
+	"strconv"
+	"strings"
+	"text/tabwriter"
+	"time"
+
+	"github.com/hepdevorg/accounts/client/accountapi"
+	"github.com/spf13/cobra"
+
+	"github.com/hepdevorg/hep-cli/internal/exit"
+	"github.com/hepdevorg/hep-cli/internal/gateway"
+)
+
+// maxWorkspaceText bounds a workspace name or role hep keeps and prints.
+const maxWorkspaceText = 128
+
+// workspaceEntry is one workspace hep's sign-in can use. Products are the
+// products on there: hep's ID for a product its sign-in serves (gateway,
+// flows, chat, ...), else the Accounts catalog ID.
+type workspaceEntry struct {
+	ID       string   `json:"id"`
+	Name     string   `json:"name"`
+	Role     string   `json:"role,omitempty"`
+	Personal bool     `json:"personal"`
+	Products []string `json:"products"`
+	Current  bool     `json:"current"`
+}
+
+// catalogAudiences maps the Accounts catalog's products to the audiences of
+// hep's sign-in that serve them.
+var catalogAudiences = map[string]string{
+	"hepg": gateway.AudienceGateway, "hepx": gateway.AudienceSuite, "hepm": gateway.AudienceHepm,
+	"heps": gateway.AudienceRegistry, "hepw": gateway.AudienceFlows, "hept": gateway.AudienceTodo,
+	"hepa": gateway.AudienceApprovals, "hepf": gateway.AudiencePublish, "hepy": gateway.AudienceChat,
+}
+
+// otherProducts names the catalog's products hep's sign-in does not serve.
+var otherProducts = map[string]string{"hepc": "hepos Content", "hepcr": "hepos Code Review"}
+
+// workspaceDirectory names the workspaces of hep's sign-in. Its source is
+// Accounts' GET /v1/me/workspaces (client/accountapi Person), with the
+// sign-in's own token for the account API (accounts ADR 0022): every
+// workspace the person belongs to, whatever product is on. Listing grants
+// nothing; switching is a new `hep login`, where the person chooses the
+// workspace in Accounts.
+type workspaceDirectory struct {
+	env     *Env
+	service *gateway.Service
+	profile gateway.Profile
+	session *gateway.Session
+}
+
+func errWorkspaceSignIn(profile gateway.Profile) error {
+	return exit.New(exit.Auth, "hep is not signed in to hepos for --env "+profile.Name+"; run `hep login --env "+
+		profile.Name+"` and choose the workspace in Accounts")
+}
+
+func newWorkspaceDirectory(env *Env, service *gateway.Service, profile gateway.Profile) (*workspaceDirectory, error) {
+	session, _, err := service.LoadSession(profile)
+	if err != nil {
+		return nil, err
+	}
+
+	if session == nil || session.Issuer != profile.Issuer {
+		return nil, errWorkspaceSignIn(profile)
+	}
+
+	return &workspaceDirectory{env: env, service: service, profile: profile, session: session}, nil
+}
+
+// list is every workspace the signed-in person belongs to, as Accounts
+// answers it: personal first, then by name.
+func (d *workspaceDirectory) list(ctx context.Context) ([]workspaceEntry, error) {
+	httpClient := &http.Client{Timeout: 20 * time.Second}
+	if hooks := d.env.Gateway; hooks != nil && hooks.HTTP != nil {
+		*httpClient = *hooks.HTTP
+	}
+
+	httpClient.CheckRedirect = func(*http.Request, []*http.Request) error {
+		return errors.New("redirects are not allowed for Accounts requests")
+	}
+
+	person, err := accountapi.NewPerson(accountapi.PersonConfig{BaseURL: d.profile.AccountsAPI, HTTPClient: httpClient})
+	if err != nil {
+		return nil, err
+	}
+
+	workspaces, err := d.read(ctx, person)
+	if err != nil {
+		return nil, err
+	}
+
+	entries := make([]workspaceEntry, 0, len(workspaces))
+
+	for _, workspace := range workspaces {
+		entry := workspaceEntry{
+			ID: workspace.WorkspaceID.String(), Name: gateway.Clean(workspace.Name, maxWorkspaceText),
+			Role: gateway.Clean(workspace.Role, maxWorkspaceText), Personal: workspace.Personal,
+			Products: make([]string, 0, len(workspace.Products)), Current: workspace.Current,
+		}
+
+		for _, product := range workspace.Products {
+			if !product.Active {
+				continue
+			}
+
+			if audience, served := catalogAudiences[product.Product]; served {
+				entry.Products = append(entry.Products, audience)
+			} else {
+				entry.Products = append(entry.Products, gateway.Clean(product.Product, maxWorkspaceText))
+			}
+		}
+
+		if entry.Current && entry.ID == d.session.Workspace {
+			d.session.WorkspaceName = entry.Name
+			d.service.RememberWorkspaceName(d.profile, d.session.ID, d.session.Workspace, entry.Name)
+		}
+
+		entries = append(entries, entry)
+	}
+
+	return entries, nil
+}
+
+// read asks Accounts with the sign-in's account API token, minting a new
+// one once if Accounts refuses the cached one.
+func (d *workspaceDirectory) read(ctx context.Context, person *accountapi.Person) ([]accountapi.MeWorkspace, error) {
+	rejected := ""
+
+	for {
+		minted, err := d.service.Mint(ctx, d.profile, gateway.AudienceAccounts, d.session.ID, rejected)
+		if gateway.IsNotGranted(err) {
+			return nil, exit.New(exit.Blocked, "Accounts for --env "+d.profile.Name+" does not let hep list "+
+				"workspaces yet; choose the workspace in Accounts with `hep login --env "+d.profile.Name+"`")
+		}
+
+		if err != nil {
+			return nil, err
+		}
+
+		workspaces, err := person.Workspaces(ctx, minted.Access.Token)
+		if refusal, ok := errors.AsType[*accountapi.Error](err); ok && refusal.Code == accountapi.InvalidToken &&
+			rejected == "" {
+			rejected = minted.Access.Token
+
+			continue
+		}
+
+		return workspaces, d.accountsError(err)
+	}
+}
+
+// accountsError is a failed Accounts read as hep reports it.
+func (d *workspaceDirectory) accountsError(err error) error {
+	if err == nil {
+		return nil
+	}
+
+	refusal, ok := errors.AsType[*accountapi.Error](err)
+	if !ok {
+		if errors.Is(err, context.Canceled) {
+			return context.Canceled
+		}
+
+		return exit.With(exit.Failure, err)
+	}
+
+	login := "`hep login --env " + d.profile.Name + "`"
+
+	switch refusal.Code {
+	case accountapi.SessionEnded, accountapi.InvalidToken:
+		return &apiFailure{
+			code: exit.Auth, problem: refusal.Code, next: "hep login --env " + d.profile.Name,
+			message: "hep's hepos sign-in for --env " + d.profile.Name + " has ended; run " + login,
+		}
+	case accountapi.RateLimited:
+		return &apiFailure{
+			code: exit.Blocked, problem: refusal.Code,
+			message: "Accounts is limiting how often this sign-in lists workspaces; try again shortly",
+		}
+	}
+
+	return &apiFailure{
+		code: problemExit(refusal.Status), problem: "http_" + strconv.Itoa(refusal.Status),
+		message: fmt.Sprintf("Accounts request failed (HTTP %d)", refusal.Status),
+	}
+}
+
+// resolve is the workspace ref names: a workspace ID as it is, else the one
+// workspace whose name it is (case-insensitive). The ref is never echoed: it
+// may be something pasted in the wrong place.
+func (d *workspaceDirectory) resolve(ctx context.Context, ref string) (workspaceEntry, error) {
+	if id := strings.ToLower(ref); chatUUID.MatchString(id) {
+		return workspaceEntry{ID: id}, nil
+	}
+
+	name := strings.TrimSpace(ref)
+
+	entries, err := d.list(ctx)
+	if err != nil {
+		// Without the listing only the sign-in's own workspace can be named.
+		if d.session.WorkspaceName != "" && strings.EqualFold(name, d.session.WorkspaceName) &&
+			chatUUID.MatchString(d.session.Workspace) {
+			return workspaceEntry{ID: d.session.Workspace, Name: d.session.WorkspaceName, Current: true}, nil
+		}
+
+		return workspaceEntry{}, err
+	}
+
+	var matches []workspaceEntry
+
+	for _, entry := range entries {
+		if entry.Name != "" && strings.EqualFold(name, entry.Name) {
+			matches = append(matches, entry)
+		}
+	}
+
+	switch len(matches) {
+	case 1:
+		return matches[0], nil
+	case 0:
+		return workspaceEntry{}, exit.New(exit.NotFound, "no workspace you can use in --env "+d.profile.Name+
+			" has that name; run `hep workspaces list --env "+d.profile.Name+"`")
+	}
+
+	described := make([]string, len(matches))
+	for i, m := range matches {
+		role := ""
+		if m.Role != "" {
+			role = terminalText(m.Role) + ", "
+		}
+
+		described[i] = terminalText(m.Name) + " (" + role + m.ID + ")"
+	}
+
+	return workspaceEntry{}, exit.New(exit.Usage, "several workspaces have that name: "+
+		strings.Join(described, "; ")+"; pass the chosen one's ID with --workspace")
+}
+
+// ---------------------------------------------------------------- workspaces
+
+func workspacesCommand(env *Env) *cobra.Command {
+	var envName string
+
+	group := &cobra.Command{
+		Use:   "workspaces",
+		Short: "List the hepos workspaces you can use, by name",
+		Long: "hep acts in the workspace of its sign-in: `hep login --env ENV` opens Accounts, where you " +
+			"choose it. `hep workspaces list` names every workspace you belong to, whatever product is on " +
+			"there, so an agent can ask you to choose one by name (--json adds each ID). To switch, run " +
+			"`hep login` again and choose the workspace in Accounts.",
+		RunE: func(cmd *cobra.Command, _ []string) error { return cmd.Help() },
+	}
+	group.PersistentFlags().StringVar(&envName, "env", gateway.DefaultEnv, "hepos environment (prod or qa)")
+	group.AddCommand(&cobra.Command{
+		Use:   "list",
+		Short: "List your workspaces by name; * marks the one hep's sign-in is for",
+		Args:  noArgs,
+		RunE: func(cmd *cobra.Command, _ []string) error {
+			profile, err := lookupProfile(env, envName)
+			if err != nil {
+				return err
+			}
+
+			service, err := newHepService(env, cmd, "", "")
+			if err != nil {
+				return err
+			}
+
+			directory, err := newWorkspaceDirectory(env, service, profile)
+			if err != nil {
+				return err
+			}
+
+			entries, err := directory.list(cmd.Context())
+			if err != nil {
+				return err
+			}
+
+			return printWorkspaces(cmd, profile, entries)
+		},
+	})
+
+	return group
+}
+
+func printWorkspaces(cmd *cobra.Command, profile gateway.Profile, entries []workspaceEntry) error {
+	if jsonOutput(cmd) {
+		return printJSON(cmd, struct {
+			Env        string           `json:"env"`
+			Workspaces []workspaceEntry `json:"workspaces"`
+		}{profile.Name, entries})
+	}
+
+	w := tabwriter.NewWriter(cmd.OutOrStdout(), 0, 0, 2, ' ', 0)
+	fmt.Fprintln(w, "\tNAME\tROLE\tPRODUCTS ON")
+
+	for _, entry := range entries {
+		mark := ""
+		if entry.Current {
+			mark = "*"
+		}
+
+		products := make([]string, len(entry.Products))
+		for i, id := range entry.Products {
+			products[i] = terminalText(id)
+			if audience, ok := profile.Audience(id); ok {
+				products[i] = audience.Name
+			} else if name, ok := otherProducts[id]; ok {
+				products[i] = name
+			}
+		}
+
+		fmt.Fprintf(w, "%s\t%s\t%s\t%s\n", mark, terminalText(entry.Name), first(terminalText(entry.Role), "-"),
+			first(strings.Join(products, ", "), "-"))
+	}
+
+	if err := w.Flush(); err != nil {
+		return err
+	}
+
+	fmt.Fprintln(cmd.OutOrStdout(), "* hep's sign-in for --env "+profile.Name+
+		". To switch, run `hep login --env "+profile.Name+"` and choose the workspace in Accounts.")
+
+	return nil
+}

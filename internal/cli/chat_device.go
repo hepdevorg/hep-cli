@@ -120,16 +120,18 @@ func (c *chatCommands) deviceHelperPath(cmd *cobra.Command, _ []string) error {
 	return err
 }
 
-func (c *chatCommands) deviceRun(cmd *cobra.Command, requireWorkspace bool) (*chatRun, error) {
+// deviceRun prepares a Chat device command; signInDefault (a named join)
+// makes an omitted --workspace the workspace of hep's sign-in.
+func (c *chatCommands) deviceRun(cmd *cobra.Command, signInDefault bool) (*chatRun, error) {
 	if c.workspace == chatNilUUID {
-		return nil, exit.New(exit.Usage, "select a workspace explicitly with --workspace UUID")
+		return nil, exit.New(exit.Usage, "--workspace takes a workspace name or ID from `hep workspaces list`")
 	}
 
 	if cmd.Flags().Changed("omp-session") && !chatDeviceUUID(c.ompSession) {
 		return nil, exit.New(exit.Usage, "the local omp session ID is invalid")
 	}
 
-	r, err := c.newRun(cmd, requireWorkspace)
+	r, err := c.newRun(cmd.Context(), cmd, signInDefault)
 	if err != nil {
 		return nil, err
 	}
@@ -235,8 +237,8 @@ func (c *chatCommands) showChatDeviceApproval(
 	}
 
 	fmt.Fprintf(cmd.ErrOrStderr(),
-		"To join Chat (%s) as %q, select workspace %s in Accounts, open\n  %s\nand confirm the code %s. Waiting…\n",
-		r.profile.Name, name, r.workspace, code.URL, code.UserCode)
+		"To join Chat (%s) as %q, choose the workspace %s in Accounts, open\n  %s\nand confirm the code %s. Waiting…\n",
+		r.profile.Name, name, r.workspaceLabel(), code.URL, code.UserCode)
 }
 
 func (r *chatRun) verifyChatDeviceIdentity(ctx context.Context, token string) (gateway.ChatDeviceIdentity, error) {
@@ -331,7 +333,7 @@ func (r *chatRun) enrollChatDevice(
 }
 
 func (c *chatCommands) deviceStatus(cmd *cobra.Command, _ []string) error {
-	r, err := c.deviceRun(cmd, cmd.Flags().Changed("workspace"))
+	r, err := c.deviceRun(cmd, false)
 	if err != nil {
 		return err
 	}
@@ -407,7 +409,7 @@ func (c *chatCommands) disconnectDevice(cmd *cobra.Command, _ []string) error {
 		return exit.New(exit.Usage, "disconnect from the terminal without an omp session")
 	}
 
-	r, err := c.deviceRun(cmd, cmd.Flags().Changed("workspace"))
+	r, err := c.deviceRun(cmd, false)
 	if err != nil {
 		return err
 	}
@@ -420,7 +422,7 @@ func (c *chatCommands) disconnectDevice(cmd *cobra.Command, _ []string) error {
 		}, func(token, id string) error {
 			return r.revokeDeviceSeat(ctx, token, id)
 		}, func(id, workspace string) error {
-			person, err := c.newRun(cmd, false)
+			person, err := c.newRun(ctx, cmd, false)
 			if err != nil {
 				return err
 			}

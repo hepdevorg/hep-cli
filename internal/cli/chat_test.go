@@ -226,7 +226,11 @@ func (f *chatFixture) transport(r *http.Request) (*http.Response, error) {
 
 func TestChatVerifiesWorkspaceOnEachCommand(t *testing.T) {
 	f := newChatFixture(t)
-	f.run(exit.Usage, "", "channels", "list")
+	if got := f.run(exit.Auth, "", "channels", "list"); !strings.Contains(got, "run `hep login --env qa`") ||
+		strings.Contains(got, "UUID") {
+		t.Fatalf("an unsigned command did not point at hep login: %s", got)
+	}
+
 	f.selected(exit.Auth, "", "channels", "list")
 	f.selected(exit.Usage, "", "channels", "list", "--token", "chat-secret-unsafe")
 	f.selected(exit.Usage, "", "login")
@@ -252,6 +256,11 @@ func TestChatVerifiesWorkspaceOnEachCommand(t *testing.T) {
 	if !slices.Equal(f.apiCalls, []string{"GET /v1/session", "GET /v1/session"}) ||
 		len(f.revocations) != 0 || f.polls != 1 {
 		t.Fatal("workspace mismatch performed an operation or triggered a new sign-in")
+	}
+
+	// Without --workspace, a command acts in the workspace of hep's sign-in.
+	if got := f.run(exit.OK, "", "status"); !strings.Contains(got, `"workspace_id":"`+otherWork+`"`) {
+		t.Fatalf("status did not default to the signed-in workspace: %s", got)
 	}
 
 	f.workspace = chatWorkspace

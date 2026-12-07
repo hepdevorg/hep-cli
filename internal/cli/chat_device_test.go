@@ -172,7 +172,11 @@ func TestChatDeviceSeatLifecycle(t *testing.T) {
 	})
 
 	join := []string{"device", "join", "--name", label}
-	f.run(exit.Usage, "", join...)
+	// The fixture's sign-in names no workspace to default to.
+	if got := f.run(exit.Auth, "", join...); !strings.Contains(got, "run `hep login --env qa`") {
+		t.Fatalf("a named join without a workspace did not point at hep login: %s", got)
+	}
+
 	f.selected(exit.Usage, "", "device", "join", "--name", "/private/session.jsonl")
 	f.selected(exit.Auth, "", "device", "status")
 
@@ -187,7 +191,7 @@ func TestChatDeviceSeatLifecycle(t *testing.T) {
 	wrongConsent, wrongReceipt, chatOffline = false, true, true
 
 	out := f.selected(exit.Auth, "", join...)
-	if !strings.Contains(out, "select workspace "+chatWorkspace) || !strings.Contains(out, "join is pending") {
+	if !strings.Contains(out, "choose the workspace "+chatWorkspace) || !strings.Contains(out, "join is pending") {
 		t.Fatal("join did not report the original workspace or pending recovery")
 	}
 

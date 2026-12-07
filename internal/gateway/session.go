@@ -50,12 +50,15 @@ type Session struct {
 	ClientID     string `json:"client_id"`
 	RefreshToken string `json:"refresh_token"`
 	// Subject, Email, Workspace and SessionID are display claims.
-	Subject    string             `json:"subject"`
-	Email      string             `json:"email,omitempty"`
-	Workspace  string             `json:"workspace,omitempty"`
-	SessionID  string             `json:"session_id,omitempty"`
-	Version    int                `json:"version"`
-	ChatDevice *ChatDeviceBinding `json:"chat_device,omitempty"`
+	Subject   string `json:"subject"`
+	Email     string `json:"email,omitempty"`
+	Workspace string `json:"workspace,omitempty"`
+	// WorkspaceName is the display name of Workspace once a product named it
+	// (RememberWorkspaceName); tokens carry no workspace name.
+	WorkspaceName string             `json:"workspace_name,omitempty"`
+	SessionID     string             `json:"session_id,omitempty"`
+	Version       int                `json:"version"`
+	ChatDevice    *ChatDeviceBinding `json:"chat_device,omitempty"`
 }
 
 // AccessToken is an access token of hep's sign-in for one audience.
@@ -208,6 +211,35 @@ func (s *Service) saveSession(profile Profile, session *Session, allowFile bool)
 	}
 
 	return s.saveMarked(s.sessionCredentials(), profile.SessionName(), body, allowFile)
+}
+
+// RememberWorkspaceName records name as the display name of the workspace of
+// hep's sign-in signIn, when that sign-in is still the stored one and is for
+// workspace. Products name the workspace, tokens do not. It is only a
+// display claim: a sign-in that cannot be locked, read or stored now keeps
+// showing the ID, and the next product answer tries again.
+func (s *Service) RememberWorkspaceName(profile Profile, signIn, workspace, name string) {
+	name = Clean(name, maxClaim)
+	if profile.chatDevice || signIn == "" || workspace == "" || name == "" {
+		return
+	}
+
+	unlock, err := s.lockSession(profile)
+	if err != nil {
+		return
+	}
+	defer unlock()
+
+	session, location, err := s.LoadSession(profile)
+	if err != nil || session == nil || session.ID != signIn || session.Workspace != workspace ||
+		session.WorkspaceName == name {
+		return
+	}
+
+	session.WorkspaceName = name
+	if _, err = s.saveSession(profile, session, location == credentials.InFile); err != nil {
+		return
+	}
 }
 
 // cachedToken is session's cached access token for audience when it stays
@@ -528,6 +560,13 @@ func (s *Service) keep(
 		}
 	}
 
+	// The workspace's display name stays when the new sign-in is for the same
+	// workspace.
+	if previous != nil && previous.Issuer == profile.Issuer && previous.Workspace != "" &&
+		previous.Workspace == session.Workspace {
+		session.WorkspaceName = previous.WorkspaceName
+	}
+
 	location, err := s.saveSession(profile, session, allowFile)
 	if err != nil {
 		return nil, err
@@ -716,9 +755,10 @@ func (s *Service) refreshAndKeep(
 }
 
 // refreshOnce is one refresh and save; retry reports whether the issuer
-// may have rotated the token without hep storing the successor. An audience
-// the issuer does not grant (it rotated nothing) is recorded, so later
-// requests are answered without asking.
+// may have rotated the token without hep storing the successor. A product
+// audience the issuer does not grant (it rotated nothing) is recorded, so
+// later requests are answered without asking; the account API's audience,
+// which no approval decides, is asked again each time.
 func (s *Service) refreshOnce(
 	ctx context.Context,
 	profile Profile,
@@ -730,6 +770,10 @@ func (s *Service) refreshOnce(
 	defer cancel()
 
 	tokens, err := s.refresh(ctx, profile, session.ClientID, session.RefreshToken, audience)
+	if IsNotGranted(err) && !audience.approved() {
+		return nil, false, err
+	}
+
 	if IsNotGranted(err) {
 		next := *session
 		next.Granted = maps.Clone(session.Granted)

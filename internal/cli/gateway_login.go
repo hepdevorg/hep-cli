@@ -151,12 +151,17 @@ func (r *gatewayRun) signInHow(d gateway.Detected) string {
 	return fmt.Sprintf("Codex %s signs in itself in the browser when it starts", d.Version)
 }
 
-func workspaceSuffix(workspace string) string {
-	if workspace == "" {
+// workspaceSuffix names a sign-in's workspace: its name and ID once a
+// product named it, else its ID.
+func workspaceSuffix(workspace, name string) string {
+	switch {
+	case workspace == "":
 		return ""
+	case name == "":
+		return ", workspace " + workspace
 	}
 
-	return ", workspace " + workspace
+	return ", workspace " + terminalText(name) + " (" + workspace + ")"
 }
 
 func timestamp(t time.Time) string {
@@ -569,6 +574,7 @@ type signInStatus struct {
 	Subject            string `json:"subject,omitempty"`
 	Email              string `json:"email,omitempty"`
 	Workspace          string `json:"workspace,omitempty"`
+	WorkspaceName      string `json:"workspace_name,omitempty"`
 	AccessExpiresAt    string `json:"access_expires_at,omitempty"`
 	SessionExpiresHint string `json:"session_expires_hint,omitempty"`
 	// LastReportedAt is when the extension last wrote its status file: its
@@ -597,6 +603,7 @@ type sessionStatus struct {
 	Subject         string        `json:"subject,omitempty"`
 	Email           string        `json:"email,omitempty"`
 	Workspace       string        `json:"workspace,omitempty"`
+	WorkspaceName   string        `json:"workspace_name,omitempty"`
 	AccessExpiresAt string        `json:"access_expires_at,omitempty"`
 	SignedInAt      string        `json:"signed_in_at,omitempty"`
 	Storage         string        `json:"storage,omitempty"`
@@ -658,6 +665,7 @@ func (r *gatewayRun) sessionStatus(ctx context.Context, check bool) *sessionStat
 
 	status.SignedIn, status.Storage = true, string(location)
 	status.Subject, status.Email, status.Workspace = session.Subject, session.Email, session.Workspace
+	status.WorkspaceName = session.WorkspaceName
 	status.SignedInAt = timestamp(session.SignedInAt)
 
 	return status
@@ -672,7 +680,8 @@ func (r *gatewayRun) signInOf(install *gateway.Install, session *sessionStatus) 
 	if install.SignIn == gateway.SignInHep {
 		status := &signInStatus{
 			By: gateway.SignInHep, SignedIn: session.SignedIn, Subject: session.Subject, Email: session.Email,
-			Workspace: session.Workspace, AccessExpiresAt: session.AccessExpiresAt, Models: session.Models,
+			Workspace: session.Workspace, WorkspaceName: session.WorkspaceName,
+			AccessExpiresAt: session.AccessExpiresAt, Models: session.Models,
 			Error: session.Error,
 		}
 		if !session.SignedIn {
@@ -759,7 +768,7 @@ func describeSignIn(status *signInStatus) string {
 			who = "last reported by the extension at " + status.LastReportedAt + ": " + who
 		}
 
-		parts = append(parts, who+workspaceSuffix(status.Workspace))
+		parts = append(parts, who+workspaceSuffix(status.Workspace, status.WorkspaceName))
 
 		if status.AccessExpiresAt != "" {
 			parts = append(parts, "access token until "+status.AccessExpiresAt)
