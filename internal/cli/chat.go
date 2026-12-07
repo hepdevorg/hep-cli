@@ -218,12 +218,12 @@ func (c *chatCommands) selectWorkspace(ctx context.Context, r *chatRun, selectio
 			)
 		}
 
-		entry = workspaceEntry{ID: directory.session.Workspace, Name: directory.signInName(ctx)}
-	case byID:
-		entry = workspaceEntry{ID: id}
-		if id == directory.session.Workspace {
-			entry.Name = directory.signInName(ctx)
+		entry = workspaceEntry{
+			ID:   directory.session.Workspace,
+			Name: directory.nameOf(ctx, directory.session.Workspace),
 		}
+	case byID:
+		entry = workspaceEntry{ID: id, Name: directory.nameOf(ctx, id)}
 	default:
 		entry, err = directory.resolve(ctx, ref)
 	}
@@ -237,11 +237,19 @@ func (c *chatCommands) selectWorkspace(ctx context.Context, r *chatRun, selectio
 // ID: by name when known, else as the workspace hep's sign-in is for, else
 // as the one the command named.
 func (r *chatRun) workspaceLabel() string {
-	switch {
-	case r.workspaceName != "":
-		return "the workspace " + terminalText(r.workspaceName)
-	case r.workspace != "" && r.workspace == r.signInWorkspace:
+	if r.workspace != "" && r.workspace == r.signInWorkspace && r.workspaceName == "" {
 		return "the workspace hep's sign-in is for"
+	}
+
+	return r.requestedLabel()
+}
+
+// requestedLabel names the workspace the command asked for, never by its ID
+// and never as the sign-in's: by name when known, else as the one the
+// command named.
+func (r *chatRun) requestedLabel() string {
+	if r.workspaceName != "" {
+		return "the workspace " + terminalText(r.workspaceName)
 	}
 
 	return "the workspace you named"
@@ -630,7 +638,7 @@ func (r *chatRun) verifyWorkspace(ctx context.Context, token string) (chatSessio
 		err = exit.New(
 			exit.Auth,
 			"hep's Chat sign-in is for "+first(terminalText(session.WorkspaceName), "another workspace")+", not "+
-				r.workspaceLabel()+"; run `hep login --env "+r.profile.Name+"` and choose "+r.workspaceLabel()+
+				r.requestedLabel()+"; run `hep login --env "+r.profile.Name+"` and choose "+r.requestedLabel()+
 				" in Accounts",
 		)
 	}

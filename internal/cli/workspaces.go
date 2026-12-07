@@ -208,12 +208,18 @@ func listNotOffered(err error) bool {
 	return ok && failure.problem == workspaceListNotOffered
 }
 
-// signInName is the name of the sign-in's workspace: the remembered one,
-// else the listing's. Without either it is "" and the person reads "the
-// workspace hep's sign-in is for".
-func (d *workspaceDirectory) signInName(ctx context.Context) string {
-	if d.session.WorkspaceName != "" {
+// nameOf is the name of the person's workspace id, best effort: the
+// remembered one for the sign-in's own, else the listing's. A sign-in whose
+// token named no workspace (an old one) is not listed for it, as choose
+// does. Without a name it is "", and the person reads "the workspace hep's
+// sign-in is for" or "the workspace you named".
+func (d *workspaceDirectory) nameOf(ctx context.Context, id string) string {
+	if id == d.session.Workspace && d.session.WorkspaceName != "" {
 		return d.session.WorkspaceName
+	}
+
+	if !chatUUID.MatchString(d.session.Workspace) {
+		return ""
 	}
 
 	entries, err := d.list(ctx)
@@ -221,10 +227,8 @@ func (d *workspaceDirectory) signInName(ctx context.Context) string {
 		return ""
 	}
 
-	for _, entry := range entries {
-		if entry.ID == d.session.Workspace {
-			return entry.Name
-		}
+	if at := slices.IndexFunc(entries, func(entry workspaceEntry) bool { return entry.ID == id }); at >= 0 {
+		return entries[at].Name
 	}
 
 	return ""

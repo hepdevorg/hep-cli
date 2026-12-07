@@ -374,6 +374,21 @@ func TestANamedChatJoinNamesTheSignInsWorkspaceAfterAFreshLogin(t *testing.T) {
 	}
 }
 
+func TestANamedChatJoinForAnotherWorkspaceIDNamesIt(t *testing.T) {
+	f, _ := newWorkspacesFixture(t)
+	f.issuer.deny.Store(true)
+
+	for ref, want := range map[string]string{
+		deltaWorkspace:                         "choose the workspace Delta in Accounts",
+		"60000000-0000-4000-8000-0000000000ff": "choose the workspace you named in Accounts",
+	} {
+		out, stderr, code := f.run("", "chat", "device", "join", "--env", "qa", "--name", "Laptop", "--workspace", ref)
+		if code == 0 || !strings.Contains(stderr, want) || strings.Contains(out+stderr, ref) {
+			t.Fatalf("a named join for %s = %d: %s%s", ref, code, out, stderr)
+		}
+	}
+}
+
 func TestChatFallsBackToTheRememberedNameOnlyWhenAccountsOffersNoList(t *testing.T) {
 	f, chatCalls := newWorkspacesFixture(t)
 
