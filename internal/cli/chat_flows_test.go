@@ -50,7 +50,7 @@ type chatFlowLaunch struct {
 
 // chatFlowsServer answers the commands list and records each launch;
 // answer picks the launch's reply by its attempt (1-based).
-func chatFlowsServer(t *testing.T, f *chatFixture, answer func(int) *http.Response) *[]chatFlowLaunch {
+func chatFlowsServer(t *testing.T, f *chatFixture, commands string, answer func(int) *http.Response) *[]chatFlowLaunch {
 	t.Helper()
 
 	launches := &[]chatFlowLaunch{}
@@ -59,7 +59,7 @@ func chatFlowsServer(t *testing.T, f *chatFixture, answer func(int) *http.Respon
 
 		switch {
 		case r.Method == http.MethodGet && r.URL.Path == channel+"/flows/commands":
-			return approvalsAuthReply(http.StatusOK, chatFlowCommandsJSON)
+			return approvalsAuthReply(http.StatusOK, commands)
 		case r.Method == http.MethodGet && r.URL.Path == channel:
 			return approvalsAuthReply(http.StatusOK, chatChannelJSON)
 		case r.Method == http.MethodPost && r.URL.Path == channel+"/threads/"+chatThreadID+"/flows/runs":
@@ -94,7 +94,7 @@ func chatFlowArgs(slug string, extra ...string) []string {
 func TestChatFlowsListShowsTheChannelsCommands(t *testing.T) {
 	f := newChatFixture(t)
 	f.login()
-	chatFlowsServer(t, f, chatFlowCreated)
+	chatFlowsServer(t, f, chatFlowCommandsJSON, chatFlowCreated)
 
 	got := f.runContext(t.Context(), exit.OK, "", "--workspace", chatWorkspace, "flows", "list", chatChannelID)
 	want := "cut-release\tCut a release\tversion 6\tMakes changes\n" +
@@ -139,7 +139,7 @@ func TestChatFlowsRunNeedsConfirmationForChanges(t *testing.T) {
 	f := newChatFixture(t)
 	f.login()
 
-	launches := chatFlowsServer(t, f, chatFlowCreated)
+	launches := chatFlowsServer(t, f, chatFlowCommandsJSON, chatFlowCreated)
 	inputs := `{"version":"0.9.0","registry_token":"` + chatSecretIn + `"}`
 	file := filepath.Join(t.TempDir(), "inputs.json")
 
@@ -205,7 +205,7 @@ func TestChatFlowsRunReadsSecretsOnlyFromStdinOrFile(t *testing.T) {
 	f := newChatFixture(t)
 	f.login()
 
-	launches := chatFlowsServer(t, f, chatFlowCreated)
+	launches := chatFlowsServer(t, f, chatFlowCommandsJSON, chatFlowCreated)
 
 	got := f.run(exit.Usage, "", chatFlowArgs("cut-release", "--yes", "--input", "version=0.9.0",
 		"--input", "registry_token="+chatSecretIn)...)
@@ -228,7 +228,7 @@ func TestChatFlowsRunChecksInputsBeforeSending(t *testing.T) {
 	f := newChatFixture(t)
 	f.login()
 
-	launches := chatFlowsServer(t, f, chatFlowCreated)
+	launches := chatFlowsServer(t, f, chatFlowCommandsJSON, chatFlowCreated)
 
 	got := f.run(exit.Usage, "", chatFlowArgs("deploy-preview", "--yes", "--input", "ttl_hours=99",
 		"--input", "region=mars")...)
@@ -270,7 +270,7 @@ func TestChatFlowsRunRetriesWithTheSameRequestID(t *testing.T) {
 	f := newChatFixture(t)
 	f.login()
 
-	launches := chatFlowsServer(t, f, func(attempt int) *http.Response {
+	launches := chatFlowsServer(t, f, chatFlowCommandsJSON, func(attempt int) *http.Response {
 		switch attempt {
 		case 1:
 			return approvalsAuthReply(http.StatusServiceUnavailable, `{"code":"flows_unavailable"}`)
@@ -307,6 +307,108 @@ func TestChatFlowsRunRetriesWithTheSameRequestID(t *testing.T) {
 	}
 }
 
+func TestChatFlowsRunKeepsTheRequestIDWhenARunMayExist(t *testing.T) {
+	f := newChatFixture(t)
+	f.login()
+
+	launches := chatFlowsServer(t, f, chatFlowCommandsJSON, func(attempt int) *http.Response {
+		if attempt == 1 {
+			return approvalsAuthReply(http.StatusServiceUnavailable, `{"code":"flows_unavailable"}`)
+		}
+
+		return approvalsAuthReply(http.StatusConflict, `{"code":"flow_not_eligible"}`)
+	})
+
+	// An uncertain answer, then a refusal: the first attempt may have started it.
+	got := f.run(exit.NotFound, "", chatFlowArgs("open-pulls-digest")...)
+	if len(*launches) != 2 || strings.Contains(got, "Nothing was started") ||
+		!strings.Contains(got, "--request-id "+(*launches)[0].RequestID+")") {
+		t.Fatalf("a refusal after an uncertain answer lost the request ID: %s", got)
+	}
+
+	// A given request ID may already have a run, refused now (the third
+	// launch: flow_not_eligible) or before sending.
+	got = f.run(exit.NotFound, "", chatFlowArgs("open-pulls-digest", "--request-id", chatRequestID)...)
+	got += f.run(exit.Usage, "", chatFlowArgs("deploy-preview", "--yes", "--request-id", chatRequestID)...)
+
+	if len(*launches) != 3 || strings.Contains(got, "othing was started") ||
+		strings.Count(got, "--request-id "+chatRequestID+")") != 2 {
+		t.Fatalf("a refusal of a given request ID claimed nothing started: %s", got)
+	}
+}
+
+// Secrets nested in an input, behind a $ref, or where no input leads.
+const chatFlowSecretsJSON = `{"items":[{"command":"/flow rotate-keys","slug":"rotate-keys","name":"Rotate keys",` +
+	`"description":"","workflow_id":"70000000-0000-4000-8000-000000000004",` +
+	`"version_id":"80000000-0000-4000-8000-000000000004","version_number":2,"side_effects":true,` +
+	`"input_schema":{"type":"object","required":["name"],"$defs":{"key":{"type":"string","format":"password"}},` +
+	`"properties":{"name":{"type":"string","title":"Name","pattern":"^[a-z]+$","minLength":3,"maxLength":5},` +
+	`"creds":{"type":"object","title":"Credentials","properties":{"token":{"type":"string","writeOnly":true}}},` +
+	`"key":{"title":"Key","$ref":"#/$defs/key"},` +
+	`"keys":{"type":"array","title":"Keys","items":{"anyOf":[{"$ref":"#/$defs/key"}]}}}}},` +
+	`{"command":"/flow unplaced","slug":"unplaced","name":"Unplaced","description":"",` +
+	`"workflow_id":"70000000-0000-4000-8000-000000000005","version_id":"80000000-0000-4000-8000-000000000005",` +
+	`"version_number":1,"side_effects":false,"input_schema":{"type":"object",` +
+	`"properties":{"name":{"type":"string"}},"allOf":[{"properties":{"pin":{"writeOnly":true}}}]}}]}`
+
+func TestChatFlowsRunFindsEverySecretInput(t *testing.T) {
+	f := newChatFixture(t)
+	f.login()
+
+	launches := chatFlowsServer(t, f, chatFlowSecretsJSON, chatFlowCreated)
+
+	for _, input := range []string{
+		"creds={\"token\":\"" + chatSecretIn + "\"}", "key=" + chatSecretIn, "keys=[\"" + chatSecretIn + "\"]",
+	} {
+		got := f.run(exit.Usage, "", chatFlowArgs("rotate-keys", "--yes", "--input", "name=abc", "--input", input)...)
+		if !strings.Contains(got, "is secret") || strings.Contains(got, chatSecretIn) {
+			t.Fatalf("a nested or referenced secret was taken from argv: %s", got)
+		}
+	}
+
+	if got := f.run(exit.Usage, "", chatFlowArgs("unplaced", "--input", "name="+chatSecretIn)...); !strings.Contains(
+		got, "is secret") || strings.Contains(got, chatSecretIn) {
+		t.Fatalf("a secret no input leads to did not make every input secret: %s", got)
+	}
+
+	f.env.Terminal = func(any) bool { return true }
+	inputs := `{"name":"abc","creds":{"token":"` + chatSecretIn + `"},"key":"` + chatSecretIn + `","keys":["` +
+		chatSecretIn + `"]}`
+	file := filepath.Join(t.TempDir(), "inputs.json")
+
+	if err := os.WriteFile(file, []byte(inputs), 0o600); err != nil {
+		t.Fatal(err)
+	}
+
+	review := f.runContext(t.Context(), exit.OK, "n\n", chatFlowArgs("rotate-keys", "--input-json", file)...)
+	if !strings.Contains(review, "  Name: abc\n  Credentials: Provided, not shown\n  Key: Provided, not shown\n"+
+		"  Keys: Provided, not shown\n") || strings.Contains(review, chatSecretIn) || len(*launches) != 0 {
+		t.Fatalf("the review showed a secret input: %s", review)
+	}
+}
+
+func TestChatFlowsRunChecksLengthsWithThePattern(t *testing.T) {
+	f := newChatFixture(t)
+	f.login()
+
+	launches := chatFlowsServer(t, f, chatFlowSecretsJSON, chatFlowCreated)
+
+	for name, want := range map[string]string{
+		"abcdefg": "Use at most 5 characters.", "ab": "Use at least 3 characters.", "ab1": "This doesn't match the format",
+	} {
+		if got := f.run(exit.Usage, "", chatFlowArgs("rotate-keys", "--yes", "--input", "name="+name)...); !strings.
+			Contains(got, `{"path":"/name","message":"`+want) {
+			t.Fatalf("name %q was not refused with %q: %s", name, want, got)
+		}
+	}
+
+	f.run(exit.OK, "", chatFlowArgs("rotate-keys", "--yes", "--input", "name=abcd")...)
+
+	if len(*launches) != 1 {
+		t.Fatalf("launches = %d, want only the valid one", len(*launches))
+	}
+}
+
 func TestChatFlowsRunExplainsRefusals(t *testing.T) {
 	for _, tc := range []struct {
 		status              int
@@ -331,7 +433,7 @@ func TestChatFlowsRunExplainsRefusals(t *testing.T) {
 			f := newChatFixture(t)
 			f.login()
 
-			launches := chatFlowsServer(t, f, func(int) *http.Response {
+			launches := chatFlowsServer(t, f, chatFlowCommandsJSON, func(int) *http.Response {
 				return approvalsAuthReply(tc.status, `{"code":"`+tc.code+`"`+tc.body+`}`)
 			})
 

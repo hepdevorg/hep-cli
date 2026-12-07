@@ -870,8 +870,11 @@ there.
   for stdin) reads one JSON object, and `--input` overrides its keys. Unset inputs take their
   defaults. hep checks required inputs, enums, patterns, lengths and number ranges before sending
   anything; Flows checks them again.
-- **Secret inputs.** A schema property with `writeOnly: true` or `format: password` is secret. hep
-  takes it only from `--input-json`, refuses it from `--input`, and never prints it.
+- **Secret inputs.** An input is secret when its schema, or any schema under it (nested
+  properties, items, combinators, and `$ref` targets), has `writeOnly: true` or
+  `format: password`; a secret no input leads to (say, in an `allOf` over the whole input) makes
+  every input secret, as Chat's redaction does. hep takes secret inputs only from `--input-json`,
+  refuses them from `--input`, and never prints them.
 - **Confirmation.** A command that makes changes shows its workflow, version, where results post
   and its inputs (secrets as `Provided, not shown`), then asks `Run <slug>? [y/N]` in a terminal.
   Without a terminal, or with the inputs on stdin, it needs `--yes`. Other commands run without
@@ -879,9 +882,12 @@ there.
 - **Retries.** hep sends one request ID for the launch and retries an uncertain answer (a lost
   answer, or `503 flows_unavailable`) with it, so Flows never starts a second run. If Chat still
   can't confirm the run, hep prints the request ID: retry with the same inputs and `--request-id`.
+  After an uncertain answer, or with `--request-id`, a run may already exist, so every error keeps
+  the request ID and none says nothing was started.
 - **Receipt.** hep prints the run ID and status (with `--json`, the receipt and `request_id`).
 
-Refusals change nothing. Each has an exit code, and with `--json` the error's `problem`:
+A refusal starts nothing itself (an earlier attempt with the same request ID may have; see
+Retries). Each has an exit code, and with `--json` the error's `problem`:
 
 | Refusal | Exit | `problem` |
 |---|---|---|

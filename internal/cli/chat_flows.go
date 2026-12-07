@@ -203,7 +203,8 @@ func (c *chatCommands) flowsRun() *cobra.Command {
 		Short: "Run a /flow command from a thread, as you",
 		Long: "Runs the channel's `/flow SLUG` command from the thread whose root post is THREAD; the run's cards " +
 			"and posts come back to that thread. --input key=value sets an input; secret inputs (writeOnly or " +
-			"format password) are read only from --input-json FILE or --input-json - (stdin), never from " +
+			"format password anywhere in the input's schema) are read only from --input-json FILE or " +
+			"--input-json - (stdin), never from " +
 			"arguments, and never shown. A command that makes changes outside Chat shows what will run and asks " +
 			"for confirmation in a terminal; --yes confirms it without asking. hep keeps one request ID for the " +
 			"launch and retries with it, so Flows never starts a second run for it; to retry later, pass the same " +
@@ -222,16 +223,56 @@ func (c *chatCommands) flowsRun() *cobra.Command {
 	return cmd
 }
 
-func (c *chatCommands) runFlow(cmd *cobra.Command, flags chatFlowsRunFlags, channel, thread, slug string) error {
-	ctx := cmd.Context()
+// chatFlowsLaunch is one launch's request ID and whether a run may already
+// exist for it: the person gave the ID, or an answer to it was uncertain.
+type chatFlowsLaunch struct {
+	id           string
+	maybeStarted bool
+	sent         bool
+}
 
-	id := newChatRequestID()
+// nothing ends a refusal's message: " Nothing was started.", unless a run
+// may exist for the request ID.
+func (l *chatFlowsLaunch) nothing() string {
+	if l.maybeStarted {
+		return ""
+	}
+
+	return " " + chatFlowsNothing
+}
+
+// keep wraps err with the request ID whenever the person may need it to
+// retry: a run may exist for it, or a sent launch failed or was cut short.
+func (l *chatFlowsLaunch) keep(err error) error {
+	if _, ok := errors.AsType[*chatPostRetry](err); ok || err == nil {
+		return err
+	}
+
+	code := exit.CodeOf(err)
+	if code != exit.OK && (l.maybeStarted || l.sent && (code == exit.Failure || code == exit.Interrupted)) {
+		return &chatPostRetry{err: err, requestID: l.id, run: true}
+	}
+
+	return err
+}
+
+func (c *chatCommands) runFlow(cmd *cobra.Command, flags chatFlowsRunFlags, channel, thread, slug string) error {
+	launch := &chatFlowsLaunch{id: newChatRequestID()}
+
 	if cmd.Flags().Changed("request-id") {
-		id = strings.ToLower(flags.requestID)
-		if !chatUUID.MatchString(id) || id == "00000000-0000-0000-0000-000000000000" {
+		launch.id, launch.maybeStarted = strings.ToLower(flags.requestID), true
+		if !chatUUID.MatchString(launch.id) || launch.id == "00000000-0000-0000-0000-000000000000" {
 			return exit.New(exit.Usage, "--request-id must be a nonzero UUID")
 		}
 	}
+
+	return launch.keep(c.startFlow(cmd, flags, launch, channel, thread, slug))
+}
+
+func (c *chatCommands) startFlow(
+	cmd *cobra.Command, flags chatFlowsRunFlags, launch *chatFlowsLaunch, channel, thread, slug string,
+) error {
+	ctx := cmd.Context()
 
 	given, err := chatFlowsPairs(flags.inputs)
 	if err != nil {
@@ -265,12 +306,12 @@ func (c *chatCommands) runFlow(cmd *cobra.Command, flags chatFlowsRunFlags, chan
 		return &apiFailure{
 			code: exit.NotFound,
 			message: "no Flows command /flow " + slug + " here. A workflow appears when its active version allows " +
-				"Chat commands and you can run it. " + chatFlowsNothing,
+				"Chat commands and you can run it." + launch.nothing(),
 			next: "hep chat flows list " + channel,
 		}
 	}
 
-	input, err := newChatFlowsInput(command, file, given)
+	input, err := newChatFlowsInput(command, file, given, launch)
 	if err != nil {
 		return err
 	}
@@ -278,7 +319,7 @@ func (c *chatCommands) runFlow(cmd *cobra.Command, flags chatFlowsRunFlags, chan
 	if refused := input.validate(); len(refused) > 0 {
 		return &apiFailure{
 			code:    exit.Usage,
-			message: "check these inputs. " + chatFlowsNothing + "\n" + chatFlowsFieldLines(refused),
+			message: "check these inputs." + launch.nothing() + "\n" + chatFlowsFieldLines(refused),
 			fields:  refused,
 		}
 	}
@@ -289,7 +330,7 @@ func (c *chatCommands) runFlow(cmd *cobra.Command, flags chatFlowsRunFlags, chan
 	}
 
 	if command.SideEffects && !flags.yes {
-		if err := c.confirmFlow(cmd, command, input, thread, flags.inputJSON == "-"); err != nil {
+		if err := c.confirmFlow(cmd, command, input, thread, flags.inputJSON == "-", launch); err != nil {
 			return err
 		}
 	}
@@ -300,19 +341,16 @@ func (c *chatCommands) runFlow(cmd *cobra.Command, flags chatFlowsRunFlags, chan
 		Input              json.RawMessage `json:"input,omitempty"`
 		RequestID          string          `json:"request_id"`
 		ConfirmSideEffects bool            `json:"confirm_side_effects"`
-	}{"flow_command", slug, body, id, command.SideEffects})
+	}{"flow_command", slug, body, launch.id, command.SideEffects})
 	if err != nil {
 		return err
 	}
 
-	receipt, err := c.launchFlow(ctx, r, chatChannelPath(channel)+"/threads/"+thread+"/flows/runs", request)
-	if err != nil {
-		err = r.flowsLaunchError(ctx, command, channel, err)
-		if code := exit.CodeOf(err); code == exit.Failure || code == exit.Interrupted {
-			return &chatPostRetry{err: err, requestID: id, run: true}
-		}
+	path := chatChannelPath(channel) + "/threads/" + thread + "/flows/runs"
 
-		return err
+	receipt, err := c.launchFlow(ctx, r, path, request, launch)
+	if err != nil {
+		return r.flowsLaunchError(ctx, command, channel, err, launch)
 	}
 
 	defer catchChatReceiptSIGPIPE()()
@@ -321,7 +359,7 @@ func (c *chatCommands) runFlow(cmd *cobra.Command, flags chatFlowsRunFlags, chan
 		err = printJSON(cmd, struct {
 			chatFlowReceipt
 			RequestID string `json:"request_id"`
-		}{receipt, id})
+		}{receipt, launch.id})
 	} else {
 		version := ""
 		if receipt.VersionID == command.VersionID {
@@ -329,7 +367,7 @@ func (c *chatCommands) runFlow(cmd *cobra.Command, flags chatFlowsRunFlags, chan
 		}
 
 		_, err = fmt.Fprintf(cmd.OutOrStdout(), "Ran /flow %s%s: run %s, %s (request %s). Its run card posts in "+
-			"this thread.\n", slug, version, receipt.RunID, terminalText(receipt.Status), id)
+			"this thread.\n", slug, version, receipt.RunID, terminalText(receipt.Status), launch.id)
 	}
 
 	if err != nil {
@@ -338,7 +376,7 @@ func (c *chatCommands) runFlow(cmd *cobra.Command, flags chatFlowsRunFlags, chan
 				exit.Failure,
 				"the Flows run was started, but the receipt could not be written to stdout",
 			),
-			requestID: id,
+			requestID: launch.id,
 			run:       true,
 		}
 	}
@@ -350,6 +388,7 @@ func (c *chatCommands) runFlow(cmd *cobra.Command, flags chatFlowsRunFlags, chan
 // person in a terminal; without one, --yes is the only confirmation.
 func (c *chatCommands) confirmFlow(
 	cmd *cobra.Command, command *chatFlowCommand, input *chatFlowsInput, thread string, inputOnStdin bool,
+	launch *chatFlowsLaunch,
 ) error {
 	name := terminalText(command.Name)
 
@@ -358,13 +397,13 @@ func (c *chatCommands) confirmFlow(
 		return &apiFailure{
 			code: exit.Blocked, problem: "flow_confirmation_required",
 			message: name + " makes changes outside Chat and needs your confirmation, but stdin holds the inputs: " +
-				"put them in a file and run this in a terminal to review it, or pass --yes. " + chatFlowsNothing,
+				"put them in a file and run this in a terminal to review it, or pass --yes." + launch.nothing(),
 		}
 	case c.env.Terminal == nil || !c.env.Terminal(c.env.Stdin):
 		return &apiFailure{
 			code: exit.Blocked, problem: "flow_confirmation_required",
 			message: name + " makes changes outside Chat and needs your confirmation: run this in a terminal to " +
-				"review it, or pass --yes. " + chatFlowsNothing,
+				"review it, or pass --yes." + launch.nothing(),
 		}
 	}
 
@@ -392,6 +431,10 @@ func (c *chatCommands) confirmFlow(
 	}
 
 	if answer := strings.ToLower(strings.TrimSpace(line)); answer != "y" && answer != "yes" {
+		if launch.maybeStarted {
+			return exit.New(exit.OK, "cancelled")
+		}
+
 		return exit.New(exit.OK, "cancelled; nothing was started")
 	}
 
@@ -400,13 +443,17 @@ func (c *chatCommands) confirmFlow(
 
 // launchFlow asks Chat to start the run, retrying an uncertain answer with
 // the same request (and so the same request ID).
-func (c *chatCommands) launchFlow(ctx context.Context, r *chatRun, path string, body []byte) (chatFlowReceipt, error) {
+func (c *chatCommands) launchFlow(
+	ctx context.Context, r *chatRun, path string, body []byte, launch *chatFlowsLaunch,
+) (chatFlowReceipt, error) {
 	sleep := sleepContext
 	if hooks := c.env.Chat; hooks != nil && hooks.Sleep != nil {
 		sleep = hooks.Sleep
 	}
 
 	var receipt chatFlowReceipt
+
+	launch.sent = true
 
 	for attempt := 1; ; attempt++ {
 		_, err := r.authorized(ctx, func(token string) error {
@@ -425,6 +472,8 @@ func (c *chatCommands) launchFlow(ctx context.Context, r *chatRun, path string, 
 			return receipt, err
 		}
 
+		launch.maybeStarted = true
+
 		if err := sleep(ctx, time.Duration(attempt)*time.Second); err != nil {
 			return receipt, err
 		}
@@ -432,8 +481,11 @@ func (c *chatCommands) launchFlow(ctx context.Context, r *chatRun, path string, 
 }
 
 // flowsLaunchError says what a launch's refusal means for the person.
-func (r *chatRun) flowsLaunchError(ctx context.Context, command *chatFlowCommand, channel string, err error) error {
+func (r *chatRun) flowsLaunchError(
+	ctx context.Context, command *chatFlowCommand, channel string, err error, launch *chatFlowsLaunch,
+) error {
 	name := terminalText(command.Name)
+	nothing := launch.nothing()
 
 	problem, ok := errors.AsType[*chatFlowsProblem](err)
 
@@ -458,19 +510,18 @@ func (r *chatRun) flowsLaunchError(ctx context.Context, command *chatFlowCommand
 		return &apiFailure{
 			code: exit.NotFound, problem: problem.Code,
 			message: name + " can't run from Chat now. Its active version no longer offers it as a Chat command, " +
-				"or the workflow was paused. " + chatFlowsNothing,
+				"or the workflow was paused." + nothing,
 		}
 	case "flow_confirmation_required":
 		return &apiFailure{
 			code: exit.Blocked, problem: problem.Code,
-			message: name + " now makes changes outside Chat: run the command again to review it. " +
-				chatFlowsNothing,
+			message: name + " now makes changes outside Chat: run the command again to review it." + nothing,
 		}
 	case "flow_access_denied":
 		return &apiFailure{
 			code: exit.Auth, problem: problem.Code,
 			message: "You can't run " + name + ". Running it from this channel needs run access in Flows and " +
-				"access to " + r.channelRepository(ctx, channel) + ". " + chatFlowsNothing,
+				"access to " + r.channelRepository(ctx, channel) + "." + nothing,
 		}
 	case "flow_input_invalid":
 		fields := make([]problemField, 0, len(problem.Fields))
@@ -483,13 +534,12 @@ func (r *chatRun) flowsLaunchError(ctx context.Context, command *chatFlowCommand
 		return &apiFailure{
 			code: exit.Usage, problem: problem.Code, fields: fields,
 			message: fmt.Sprintf("Flows refused these inputs. Version %d checked them against its input "+
-				"schema. Fix these fields. %s\n%s", command.VersionNumber, chatFlowsNothing,
-				chatFlowsFieldLines(fields)),
+				"schema. Fix these fields.%s\n%s", command.VersionNumber, nothing, chatFlowsFieldLines(fields)),
 		}
 	case "channel_archived":
 		return &apiFailure{
 			code: exit.Conflict, problem: problem.Code,
-			message: "the repository is archived; its channel is read-only. " + chatFlowsNothing,
+			message: "the repository is archived; its channel is read-only." + nothing,
 		}
 	}
 
@@ -667,15 +717,14 @@ func (c *chatCommands) readFlowsInput(cmd *cobra.Command, name string) (map[stri
 type chatFlowsProperty struct {
 	Type      json.RawMessage   `json:"type"`
 	Title     string            `json:"title"`
-	Format    string            `json:"format"`
 	Pattern   string            `json:"pattern"`
 	Enum      []json.RawMessage `json:"enum"`
 	Examples  []json.RawMessage `json:"examples"`
 	Default   json.RawMessage   `json:"default"`
+	MinLength *int              `json:"minLength"`
 	MaxLength *int              `json:"maxLength"`
 	Minimum   *float64          `json:"minimum"`
 	Maximum   *float64          `json:"maximum"`
-	WriteOnly bool              `json:"writeOnly"`
 }
 
 type chatFlowsField struct {
@@ -683,9 +732,10 @@ type chatFlowsField struct {
 	name     string
 	kind     string
 	required bool
+	// secret: the input is, or holds, a secret value, so hep never takes it
+	// from argv or shows it.
+	secret bool
 }
-
-func (f *chatFlowsField) secret() bool { return f.schema.WriteOnly || f.schema.Format == "password" }
 
 func (f *chatFlowsField) label() string { return first(f.schema.Title, f.name) }
 
@@ -697,7 +747,7 @@ type chatFlowsInput struct {
 }
 
 func newChatFlowsInput(
-	command *chatFlowCommand, file map[string]json.RawMessage, given []chatFlowsPair,
+	command *chatFlowCommand, file map[string]json.RawMessage, given []chatFlowsPair, launch *chatFlowsLaunch,
 ) (*chatFlowsInput, error) {
 	in := &chatFlowsInput{values: make(map[string]json.RawMessage, len(file)+len(given))}
 
@@ -739,10 +789,10 @@ func newChatFlowsInput(
 		}
 
 		field := &in.fields[i]
-		if field.secret() {
+		if field.secret {
 			return nil, exit.New(exit.Usage, strconv.Quote(pair.key)+" is secret: put it in the --input-json "+
-				"file, or write the inputs to stdin with --input-json -; never pass it as an argument. "+
-				chatFlowsNothing)
+				"file, or write the inputs to stdin with --input-json -; never pass it as an argument."+
+				launch.nothing())
 		}
 
 		raw, problem := field.parse(pair.value)
@@ -773,10 +823,8 @@ func newChatFlowsInput(
 func (in *chatFlowsInput) readSchema(schema json.RawMessage) error {
 	unreadable := exit.New(exit.Failure, "Chat returned an unreadable input schema")
 
-	var top struct {
-		Required []string `json:"required"`
-	}
-	if sonic.ConfigStd.Unmarshal(schema, &top) != nil {
+	var root map[string]any
+	if sonic.ConfigStd.Unmarshal(schema, &root) != nil || root == nil {
 		return unreadable
 	}
 
@@ -788,6 +836,29 @@ func (in *chatFlowsInput) readSchema(schema json.RawMessage) error {
 	iterator, err := properties.Properties()
 	if err != nil {
 		return unreadable
+	}
+
+	// A secret no property leads to (in a combinator over the whole input,
+	// say) could be any input's, so every input is then secret, as Chat
+	// then redacts every refused field.
+	unplaced := chatFlowsSecretKeyword(root)
+
+	for key, value := range root {
+		switch key {
+		case "properties", "$defs", "definitions":
+		default:
+			unplaced = unplaced || chatFlowsSecretNode(root, value, map[string]bool{})
+		}
+	}
+
+	described, ok := root["properties"].(map[string]any)
+	if !ok {
+		return unreadable
+	}
+
+	var required []any
+	if names, ok := root["required"].([]any); ok {
+		required = names
 	}
 
 	var pair ast.Pair
@@ -806,14 +877,96 @@ func (in *chatFlowsInput) readSchema(schema json.RawMessage) error {
 			field.kind = ""
 		}
 
-		for _, name := range top.Required {
+		for _, name := range required {
 			field.required = field.required || name == pair.Key
 		}
 
+		field.secret = unplaced || chatFlowsSecretNode(root, described[pair.Key], map[string]bool{})
 		in.fields = append(in.fields, field)
 	}
 
 	return nil
+}
+
+// chatFlowsSecretKeyword: the schema node itself marks a secret value, as
+// Chat's own redaction reads it.
+func chatFlowsSecretKeyword(node map[string]any) bool {
+	return node["writeOnly"] == true || node["format"] == "password"
+}
+
+// chatFlowsSecretNode reports whether a secret sits anywhere in node: under
+// properties, items, combinators or any other keyword, or in a definition a
+// $ref there leads to. A $ref hep cannot follow might lead to one, so it
+// counts as secret.
+func chatFlowsSecretNode(root map[string]any, node any, seen map[string]bool) bool {
+	switch v := node.(type) {
+	case map[string]any:
+		if chatFlowsSecretKeyword(v) {
+			return true
+		}
+
+		if ref, ok := v["$ref"].(string); ok && !seen[ref] {
+			seen[ref] = true
+
+			target, found := chatFlowsPointer(root, ref)
+			if !found || chatFlowsSecretNode(root, target, seen) {
+				return true
+			}
+		}
+
+		for _, child := range v {
+			if chatFlowsSecretNode(root, child, seen) {
+				return true
+			}
+		}
+	case []any:
+		for _, child := range v {
+			if chatFlowsSecretNode(root, child, seen) {
+				return true
+			}
+		}
+	}
+
+	return false
+}
+
+// chatFlowsPointer resolves a $ref within the schema ("#/$defs/token").
+func chatFlowsPointer(root map[string]any, ref string) (any, bool) {
+	pointer, ok := strings.CutPrefix(ref, "#")
+	if !ok {
+		return nil, false
+	}
+
+	var node any = root
+	if pointer == "" {
+		return node, true
+	}
+
+	if !strings.HasPrefix(pointer, "/") {
+		return nil, false
+	}
+
+	for segment := range strings.SplitSeq(pointer[1:], "/") {
+		segment = strings.ReplaceAll(strings.ReplaceAll(segment, "~1", "/"), "~0", "~")
+
+		switch v := node.(type) {
+		case map[string]any:
+			if node, ok = v[segment]; !ok {
+				return nil, false
+			}
+		case []any:
+			i, err := strconv.Atoi(segment)
+			if err != nil || i < 0 || i >= len(v) {
+				return nil, false
+			}
+
+			node = v[i]
+		default:
+			return nil, false
+		}
+	}
+
+	return node, true
 }
 
 // parse reads an --input value as the field's JSON type.
@@ -921,18 +1074,19 @@ func (f *chatFlowsField) check(raw json.RawMessage) string {
 
 	if s.Pattern != "" {
 		pattern, err := regexp.Compile(s.Pattern)
-		if err != nil || pattern.MatchString(text) {
-			return ""
-		}
+		if err == nil && !pattern.MatchString(text) {
+			if len(s.Examples) > 0 {
+				return "Use the format " + chatFlowsList(s.Examples[:1]) + "."
+			}
 
-		if len(s.Examples) > 0 {
-			return "Use the format " + chatFlowsList(s.Examples[:1]) + "."
+			return "This doesn't match the format the workflow expects."
 		}
-
-		return "This doesn't match the format the workflow expects."
 	}
 
-	if s.MaxLength != nil && utf8.RuneCountInString(text) > *s.MaxLength {
+	switch length := utf8.RuneCountInString(text); {
+	case s.MinLength != nil && length < *s.MinLength:
+		return "Use at least " + strconv.Itoa(*s.MinLength) + " characters."
+	case s.MaxLength != nil && length > *s.MaxLength:
 		return "Use at most " + strconv.Itoa(*s.MaxLength) + " characters."
 	}
 
@@ -1004,9 +1158,9 @@ func chatFlowsValue(raw json.RawMessage) string {
 // shown is how the review shows an input; a secret one never.
 func (f *chatFlowsField) shown(raw json.RawMessage) string {
 	switch {
-	case f.secret() && chatFlowsEmpty(raw):
+	case f.secret && chatFlowsEmpty(raw):
 		return "Not set"
-	case f.secret():
+	case f.secret:
 		return "Provided, not shown"
 	case f.kind == "boolean" && string(bytes.TrimSpace(raw)) == "true":
 		return "Yes"
