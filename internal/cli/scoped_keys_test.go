@@ -92,7 +92,7 @@ func (s *todoServer) env(stdin string, out, errs *bytes.Buffer) *cli.Env {
 
 	return &cli.Env{
 		Stdin: strings.NewReader(stdin), Stdout: out, Stderr: errs,
-		Source: config.Source{"HOME": s.home}, Keyring: ring,
+		Source: config.Source{"HOME": s.home}, Keyring: ring, AccountHome: s.home,
 		Terminal:   func(any) bool { return s.terminal },
 		ReadSecret: s.secret,
 		Todo: &cli.TodoHooks{

@@ -131,7 +131,7 @@ func TestEnvReuseReadsTheNewStdin(t *testing.T) {
 
 	env := &cli.Env{
 		Stdin: strings.NewReader("q\n"), Stdout: io.Discard, Stderr: &stderr, Source: f.source(),
-		Keyring: f.ring, Terminal: func(any) bool { return true },
+		Keyring: f.ring, Terminal: func(any) bool { return true }, AccountHome: f.home,
 	}
 
 	if code := cli.Execute(context.Background(), env, []string{"install"}); code != int(exit.Usage) {

@@ -20,13 +20,15 @@ func runContext(ctx context.Context, t *testing.T, args ...string) (stdout, stde
 
 	var out, errs bytes.Buffer
 
+	home := t.TempDir()
 	env := &cli.Env{
-		Stdin:    strings.NewReader(""),
-		Stdout:   &out,
-		Stderr:   &errs,
-		Source:   config.Source{"HOME": t.TempDir()},
-		Keyring:  memRing{},
-		Terminal: func(any) bool { return false },
+		Stdin:       strings.NewReader(""),
+		Stdout:      &out,
+		Stderr:      &errs,
+		Source:      config.Source{"HOME": home},
+		AccountHome: home,
+		Keyring:     memRing{secrets: map[string]string{}},
+		Terminal:    func(any) bool { return false },
 	}
 	code = cli.Execute(ctx, env, args)
 
@@ -37,6 +39,31 @@ func run(t *testing.T, args ...string) (stdout, stderr string, code int) {
 	t.Helper()
 
 	return runContext(context.Background(), t, args...)
+}
+
+// A command run from a test Env without an AccountHome fails before it can
+// resolve the OS account home, where the person's real sign-ins live.
+func TestCommandsNeverReachTheRealAccountHome(t *testing.T) {
+	for _, args := range [][]string{
+		{"logout", "--env", "qa"},
+		{"chat", "status", "--env", "qa", "--workspace", "10000000-0000-4000-8000-000000000001"},
+		{"status"},
+	} {
+		t.Run(strings.Join(args, " "), func(t *testing.T) {
+			defer func() {
+				if got := recover(); got != cli.ErrRealAccountHome {
+					t.Fatalf("recovered %v; want the account home guard", got)
+				}
+			}()
+
+			cli.Execute(t.Context(), &cli.Env{
+				Stdin: strings.NewReader(""), Stdout: io.Discard, Stderr: io.Discard,
+				Source: config.Source{"HOME": t.TempDir()}, Keyring: memRing{secrets: map[string]string{}},
+				Terminal: func(any) bool { return false },
+			}, args)
+			t.Fatal("the command ran without an account home and never reached the guard")
+		})
+	}
 }
 
 type errorBody struct {

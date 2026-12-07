@@ -318,12 +318,13 @@ func runTodo(
 
 	var out, errs bytes.Buffer
 
-	key := "hep_" + strings.Repeat("a", 88)
+	key, home := "hep_"+strings.Repeat("a", 88), t.TempDir()
 	env := &cli.Env{
-		Stdin:  strings.NewReader(input),
-		Stdout: &out,
-		Stderr: &errs,
-		Source: config.Source{"HOME": t.TempDir(), "HEP_TODO_API_KEY": key},
+		Stdin:       strings.NewReader(input),
+		Stdout:      &out,
+		Stderr:      &errs,
+		Source:      config.Source{"HOME": home, "HEP_TODO_API_KEY": key},
+		AccountHome: home,
 		Todo: &cli.TodoHooks{
 			APIURL: "https://todo.example.test",
 			HTTP: &http.Client{Transport: todoRoundTripFunc(func(request *http.Request) (*http.Response, error) {

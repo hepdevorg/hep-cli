@@ -433,13 +433,14 @@ func (f *approvalsFixture) run(args ...string) (stdout, stderr string, code int)
 	}
 
 	env := &cli.Env{
-		Stdin:    strings.NewReader(""),
-		Stdout:   &out,
-		Stderr:   &errs,
-		Source:   source,
-		Keyring:  memRing{secrets: map[string]string{}},
-		Terminal: func(any) bool { return false },
-		Getwd:    func() (string, error) { return cwd, nil },
+		Stdin:       strings.NewReader(""),
+		Stdout:      &out,
+		Stderr:      &errs,
+		Source:      source,
+		AccountHome: source["HOME"],
+		Keyring:     memRing{secrets: map[string]string{}},
+		Terminal:    func(any) bool { return false },
+		Getwd:       func() (string, error) { return cwd, nil },
 		Approvals: &cli.ApprovalsHooks{
 			Profile: func(name string) (approvals.Profile, error) {
 				profile, err := approvals.LookupProfile(name)
