@@ -120,9 +120,9 @@ func (c *chatCommands) deviceHelperPath(cmd *cobra.Command, _ []string) error {
 	return err
 }
 
-// deviceRun prepares a Chat device command; signInDefault (a named join)
-// makes an omitted --workspace the workspace of hep's sign-in.
-func (c *chatCommands) deviceRun(cmd *cobra.Command, signInDefault bool) (*chatRun, error) {
+// deviceRun prepares a Chat device command; join (a named join) makes an
+// omitted --workspace the workspace of hep's sign-in, named for the person.
+func (c *chatCommands) deviceRun(cmd *cobra.Command, join bool) (*chatRun, error) {
 	if c.workspace == chatNilUUID {
 		return nil, exit.New(exit.Usage, "--workspace takes a workspace name or ID from `hep workspaces list`")
 	}
@@ -131,7 +131,12 @@ func (c *chatCommands) deviceRun(cmd *cobra.Command, signInDefault bool) (*chatR
 		return nil, exit.New(exit.Usage, "the local omp session ID is invalid")
 	}
 
-	r, err := c.newRun(cmd.Context(), cmd, signInDefault)
+	selection := chatDeviceWorkspace
+	if join {
+		selection = chatJoinWorkspace
+	}
+
+	r, err := c.newRun(cmd.Context(), cmd, selection)
 	if err != nil {
 		return nil, err
 	}
@@ -237,7 +242,7 @@ func (c *chatCommands) showChatDeviceApproval(
 	}
 
 	fmt.Fprintf(cmd.ErrOrStderr(),
-		"To join Chat (%s) as %q, choose the workspace %s in Accounts, open\n  %s\nand confirm the code %s. Waiting…\n",
+		"To join Chat (%s) as %q, choose %s in Accounts, open\n  %s\nand confirm the code %s. Waiting…\n",
 		r.profile.Name, name, r.workspaceLabel(), code.URL, code.UserCode)
 }
 
@@ -422,7 +427,7 @@ func (c *chatCommands) disconnectDevice(cmd *cobra.Command, _ []string) error {
 		}, func(token, id string) error {
 			return r.revokeDeviceSeat(ctx, token, id)
 		}, func(id, workspace string) error {
-			person, err := c.newRun(ctx, cmd, false)
+			person, err := c.newRun(ctx, cmd, chatDeviceWorkspace)
 			if err != nil {
 				return err
 			}

@@ -11,6 +11,7 @@ import (
 	"github.com/bytedance/sonic"
 
 	"github.com/hepdevorg/hep-cli/internal/exit"
+	"github.com/hepdevorg/hep-cli/internal/gateway"
 )
 
 const (
@@ -304,5 +305,147 @@ func TestChatResolvesWorkspaceNames(t *testing.T) {
 
 	if chatCalls.Load() != before {
 		t.Fatal("an unresolved workspace name reached Chat")
+	}
+}
+
+// chatMints counts the token requests for hepos Chat's audience.
+func chatMints(f *fixture) int {
+	resources := f.issuer.resources.Load()
+	if resources == nil {
+		return 0
+	}
+
+	count := 0
+
+	for _, resource := range *resources {
+		if resource == chatAudience {
+			count++
+		}
+	}
+
+	return count
+}
+
+func TestChatRefusesAnotherWorkspaceBeforeMintingAndNamesBoth(t *testing.T) {
+	// Chat is off in the signed-in workspace: the refusal must not be
+	// "Chat is not part of hep's sign-in", which points at the wrong one.
+	f := newFixture(t)
+	newFakeAccounts(t, f)
+
+	workspace := acmeWorkspace
+	f.issuer.workspace.Store(&workspace)
+	f.issuer.refuse(chatAudience)
+	f.login("--env", "qa")
+
+	before := chatMints(f)
+
+	for _, ref := range []string{"Delta", "delta", deltaWorkspace, strings.ToUpper(deltaWorkspace)} {
+		out, stderr, code := f.run("", "chat", "status", "--env", "qa", "--workspace", ref)
+		if code != int(exit.Auth) || !strings.Contains(stderr, "is for Acme QA, not Delta") ||
+			!strings.Contains(stderr, "choose Delta in Accounts") || strings.Contains(stderr, "not part of") ||
+			strings.Contains(out+stderr, deltaWorkspace) || strings.Contains(out+stderr, acmeWorkspace) {
+			t.Fatalf("chat status --workspace %s = %d: %s%s", ref, code, out, stderr)
+		}
+	}
+
+	// An ID the person does not belong to is refused without echoing it.
+	const stranger = "60000000-0000-4000-8000-0000000000ff"
+
+	out, stderr, code := f.run("", "chat", "status", "--env", "qa", "--workspace", stranger)
+	if code != int(exit.NotFound) || strings.Contains(out+stderr, stranger) ||
+		!strings.Contains(stderr, "hep workspaces list --env qa") {
+		t.Fatalf("chat status --workspace <unknown ID> = %d: %s%s", code, out, stderr)
+	}
+
+	if chatMints(f) != before {
+		t.Fatal("a command for another workspace minted a Chat token")
+	}
+}
+
+func TestANamedChatJoinNamesTheSignInsWorkspaceAfterAFreshLogin(t *testing.T) {
+	f, _ := newWorkspacesFixture(t)
+	f.issuer.deny.Store(true)
+
+	// Nothing has named the workspace since the login: Accounts does.
+	out, stderr, code := f.run("", "chat", "device", "join", "--env", "qa", "--name", "Laptop")
+	if code == 0 || !strings.Contains(stderr, "choose the workspace Acme QA in Accounts") ||
+		strings.Contains(out+stderr, acmeWorkspace) {
+		t.Fatalf("a named join after a fresh login = %d: %s%s", code, out, stderr)
+	}
+}
+
+func TestChatFallsBackToTheRememberedNameOnlyWhenAccountsOffersNoList(t *testing.T) {
+	f, chatCalls := newWorkspacesFixture(t)
+
+	if out, stderr, code := f.run("", "workspaces", "list", "--env", "qa"); code != 0 {
+		t.Fatalf("workspaces list = %d: %s%s", code, out, stderr)
+	}
+
+	accounts := newFakeAccounts(t, f)
+	limited := "rate_limited"
+	accounts.refusal.Store(&limited)
+
+	before := chatCalls.Load()
+
+	out, stderr, code := f.run("", "chat", "status", "--env", "qa", "--workspace", "acme qa")
+	if code != int(exit.Blocked) || !strings.Contains(stderr, "limiting") || chatCalls.Load() != before {
+		t.Fatalf("a name while Accounts limits the listing = %d: %s%s", code, out, stderr)
+	}
+
+	// Accounts refuses the cached token and the issuer no longer grants the
+	// account API's audience: the listing is not offered.
+	invalid := "invalid_token"
+	accounts.refusal.Store(&invalid)
+	f.issuer.refuse(accountsAudience)
+
+	out, stderr, code = f.run("", "chat", "status", "--env", "qa", "--workspace", "acme qa")
+	if code != 0 || !strings.Contains(out, "Acme QA") || accounts.reads.Load() != 2 {
+		t.Fatalf("the remembered name without Accounts' listing = %d: %s%s", code, out, stderr)
+	}
+}
+
+func TestSigningOutOrInAgainForgetsTheAccountsToken(t *testing.T) {
+	f, _ := newWorkspacesFixture(t)
+
+	for _, step := range [][]string{{"login", "--env", "qa"}, {"logout", "--env", "qa"}} {
+		if out, stderr, code := f.run("", "workspaces", "list", "--env", "qa"); code != 0 ||
+			f.cachedToken(gateway.AudienceAccounts) == "" {
+			t.Fatalf("workspaces list cached no Accounts token = %d: %s%s", code, out, stderr)
+		}
+
+		if out, stderr, code := f.run("", step...); code != 0 || f.cachedToken(gateway.AudienceAccounts) != "" {
+			t.Fatalf("hep %s kept the Accounts token = %d: %s%s", step[0], code, out, stderr)
+		}
+	}
+}
+
+func TestTheWorkspaceNameSurvivesOnlyASignInToTheSameWorkspace(t *testing.T) {
+	f, _ := newWorkspacesFixture(t)
+
+	if out, stderr, code := f.run("", "workspaces", "list", "--env", "qa"); code != 0 {
+		t.Fatalf("workspaces list = %d: %s%s", code, out, stderr)
+	}
+
+	f.login("--env", "qa")
+
+	if out, _, _ := f.run(
+		"",
+		"status",
+		"--env",
+		"qa",
+	); !strings.Contains(
+		out,
+		"workspace Acme QA ("+acmeWorkspace+")",
+	) {
+		t.Fatalf("a sign-in to the same workspace lost its name:\n%s", out)
+	}
+
+	other := deltaWorkspace
+	f.issuer.workspace.Store(&other)
+	f.login("--env", "qa")
+
+	if out, _, _ := f.run("", "status", "--env", "qa"); strings.Contains(out, "Acme QA") ||
+		!strings.Contains(out, deltaWorkspace) {
+		t.Fatalf("a sign-in to another workspace kept the old name:\n%s", out)
 	}
 }

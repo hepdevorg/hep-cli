@@ -5,6 +5,7 @@ import (
 	"errors"
 	"fmt"
 	"net/http"
+	"slices"
 	"strconv"
 	"strings"
 	"text/tabwriter"
@@ -117,9 +118,8 @@ func (d *workspaceDirectory) list(ctx context.Context) ([]workspaceEntry, error)
 			}
 		}
 
-		if entry.Current && entry.ID == d.session.Workspace {
-			d.session.WorkspaceName = entry.Name
-			d.service.RememberWorkspaceName(d.profile, d.session.ID, d.session.Workspace, entry.Name)
+		if entry.Current {
+			d.service.RememberWorkspaceName(d.profile, d.session, entry.ID, entry.Name)
 		}
 
 		entries = append(entries, entry)
@@ -136,8 +136,11 @@ func (d *workspaceDirectory) read(ctx context.Context, person *accountapi.Person
 	for {
 		minted, err := d.service.Mint(ctx, d.profile, gateway.AudienceAccounts, d.session.ID, rejected)
 		if gateway.IsNotGranted(err) {
-			return nil, exit.New(exit.Blocked, "Accounts for --env "+d.profile.Name+" does not let hep list "+
-				"workspaces yet; choose the workspace in Accounts with `hep login --env "+d.profile.Name+"`")
+			return nil, &apiFailure{
+				code: exit.Blocked, problem: workspaceListNotOffered, next: "hep login --env " + d.profile.Name,
+				message: "Accounts for --env " + d.profile.Name + " does not let hep list workspaces yet; choose " +
+					"the workspace in Accounts with `hep login --env " + d.profile.Name + "`",
+			}
 		}
 
 		if err != nil {
@@ -192,27 +195,141 @@ func (d *workspaceDirectory) accountsError(err error) error {
 	}
 }
 
-// resolve is the workspace ref names: a workspace ID as it is, else the one
-// workspace whose name it is (case-insensitive). The ref is never echoed: it
-// may be something pasted in the wrong place.
-func (d *workspaceDirectory) resolve(ctx context.Context, ref string) (workspaceEntry, error) {
-	if id := strings.ToLower(ref); chatUUID.MatchString(id) {
-		return workspaceEntry{ID: id}, nil
-	}
+// workspaceListNotOffered is the problem of a listing Accounts does not
+// offer hep's sign-in yet (its registry does not list hepaccount-api).
+const workspaceListNotOffered = "workspace_list_not_offered"
 
-	name := strings.TrimSpace(ref)
+// listNotOffered reports whether err is the listing Accounts does not offer
+// yet: the one refusal that lets a command fall back to the sign-in's
+// remembered name. Every other listing error is reported.
+func listNotOffered(err error) bool {
+	failure, ok := errors.AsType[*apiFailure](err)
+
+	return ok && failure.problem == workspaceListNotOffered
+}
+
+// signInName is the name of the sign-in's workspace: the remembered one,
+// else the listing's. Without either it is "" and the person reads "the
+// workspace hep's sign-in is for".
+func (d *workspaceDirectory) signInName(ctx context.Context) string {
+	if d.session.WorkspaceName != "" {
+		return d.session.WorkspaceName
+	}
 
 	entries, err := d.list(ctx)
 	if err != nil {
-		// Without the listing only the sign-in's own workspace can be named.
-		if d.session.WorkspaceName != "" && strings.EqualFold(name, d.session.WorkspaceName) &&
-			chatUUID.MatchString(d.session.Workspace) {
-			return workspaceEntry{ID: d.session.Workspace, Name: d.session.WorkspaceName, Current: true}, nil
-		}
-
-		return workspaceEntry{}, err
+		return ""
 	}
 
+	for _, entry := range entries {
+		if entry.ID == d.session.Workspace {
+			return entry.Name
+		}
+	}
+
+	return ""
+}
+
+// resolve is the one workspace of the person's whose name name is
+// (case-insensitive), whichever it is. The name is never echoed: it may be
+// something pasted in the wrong place.
+func (d *workspaceDirectory) resolve(ctx context.Context, name string) (workspaceEntry, error) {
+	entries, err := d.list(ctx)
+	if err != nil {
+		return d.remembered(name, err)
+	}
+
+	return d.named(entries, name)
+}
+
+// choose is the workspace ref (a name or an ID) names when it is the
+// sign-in's own. Another workspace is refused with the switch guidance,
+// naming both workspaces and never showing an ID, before any product token
+// is minted. A sign-in whose token named no workspace (an old one) cannot be
+// compared: an ID is taken as it is, for the product to verify.
+func (d *workspaceDirectory) choose(ctx context.Context, ref string) (workspaceEntry, error) {
+	signIn := d.session.Workspace
+	id := strings.ToLower(ref)
+	byID := chatUUID.MatchString(id)
+
+	switch {
+	case byID && (id == signIn || !chatUUID.MatchString(signIn)):
+		entry := workspaceEntry{ID: id, Current: id == signIn}
+		if entry.Current {
+			entry.Name = d.session.WorkspaceName
+		}
+
+		return entry, nil
+	case !chatUUID.MatchString(signIn):
+		return d.resolve(ctx, ref)
+	}
+
+	entries, err := d.list(ctx)
+
+	var target workspaceEntry
+
+	switch {
+	case err != nil && byID && listNotOffered(err):
+		return workspaceEntry{}, d.otherWorkspace(d.session.WorkspaceName, "")
+	case err != nil:
+		return d.remembered(ref, err)
+	case byID:
+		at := slices.IndexFunc(entries, func(entry workspaceEntry) bool { return entry.ID == id })
+		if at < 0 {
+			return workspaceEntry{}, exit.New(exit.NotFound, "no workspace you can use in --env "+d.profile.Name+
+				" has that ID; run `hep workspaces list --env "+d.profile.Name+"`")
+		}
+
+		target = entries[at]
+	default:
+		if target, err = d.named(entries, ref); err != nil {
+			return target, err
+		}
+	}
+
+	if target.ID == signIn {
+		return target, nil
+	}
+
+	current := d.session.WorkspaceName
+	if at := slices.IndexFunc(entries, func(entry workspaceEntry) bool { return entry.ID == signIn }); at >= 0 {
+		current = entries[at].Name
+	}
+
+	return workspaceEntry{}, d.otherWorkspace(current, target.Name)
+}
+
+// otherWorkspace refuses a command for a workspace other than the sign-in's,
+// naming both when known and never by ID: switching is a new sign-in.
+func (d *workspaceDirectory) otherWorkspace(signIn, target string) error {
+	signIn, target = terminalText(signIn), terminalText(target)
+	choose := "that workspace"
+
+	if target == "" {
+		target = "the workspace you named"
+	} else {
+		choose = target
+	}
+
+	return exit.New(exit.Auth, "hep's sign-in for --env "+d.profile.Name+" is for "+
+		first(signIn, "another workspace")+", not "+target+"; run `hep login --env "+d.profile.Name+
+		"` and choose "+choose+" in Accounts")
+}
+
+// remembered answers a name when the listing failed: only when Accounts does
+// not offer the listing yet, the sign-in's own workspace by its remembered
+// name; every other listing error is reported.
+func (d *workspaceDirectory) remembered(name string, err error) (workspaceEntry, error) {
+	if listNotOffered(err) && d.session.WorkspaceName != "" && strings.EqualFold(name, d.session.WorkspaceName) &&
+		chatUUID.MatchString(d.session.Workspace) {
+		return workspaceEntry{ID: d.session.Workspace, Name: d.session.WorkspaceName, Current: true}, nil
+	}
+
+	return workspaceEntry{}, err
+}
+
+// named is the one listed workspace whose name name is (case-insensitive).
+func (d *workspaceDirectory) named(entries []workspaceEntry, name string) (workspaceEntry, error) {
 	var matches []workspaceEntry
 
 	for _, entry := range entries {

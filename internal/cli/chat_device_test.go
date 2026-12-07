@@ -190,9 +190,11 @@ func TestChatDeviceSeatLifecycle(t *testing.T) {
 
 	wrongConsent, wrongReceipt, chatOffline = false, true, true
 
+	// The person is never told a workspace ID to choose in Accounts.
 	out := f.selected(exit.Auth, "", join...)
-	if !strings.Contains(out, "choose the workspace "+chatWorkspace) || !strings.Contains(out, "join is pending") {
-		t.Fatal("join did not report the original workspace or pending recovery")
+	if !strings.Contains(out, "choose the workspace you named in Accounts") || strings.Contains(out, chatWorkspace) ||
+		!strings.Contains(out, "join is pending") {
+		t.Fatal("join did not name the workspace without its ID or report pending recovery")
 	}
 
 	f.selected(exit.Auth, "", "device", "status")

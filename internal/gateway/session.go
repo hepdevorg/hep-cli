@@ -214,13 +214,15 @@ func (s *Service) saveSession(profile Profile, session *Session, allowFile bool)
 }
 
 // RememberWorkspaceName records name as the display name of the workspace of
-// hep's sign-in signIn, when that sign-in is still the stored one and is for
+// hep's sign-in known, when that sign-in is still the stored one and is for
 // workspace. Products name the workspace, tokens do not. It is only a
 // display claim: a sign-in that cannot be locked, read or stored now keeps
-// showing the ID, and the next product answer tries again.
-func (s *Service) RememberWorkspaceName(profile Profile, signIn, workspace, name string) {
+// no name, and the next product answer tries again. A name known already
+// holds takes no lock and reads nothing.
+func (s *Service) RememberWorkspaceName(profile Profile, known *Session, workspace, name string) {
 	name = Clean(name, maxClaim)
-	if profile.chatDevice || signIn == "" || workspace == "" || name == "" {
+	if profile.chatDevice || known == nil || known.ID == "" || workspace == "" || name == "" ||
+		known.Workspace != workspace || known.WorkspaceName == name {
 		return
 	}
 
@@ -231,15 +233,18 @@ func (s *Service) RememberWorkspaceName(profile Profile, signIn, workspace, name
 	defer unlock()
 
 	session, location, err := s.LoadSession(profile)
-	if err != nil || session == nil || session.ID != signIn || session.Workspace != workspace ||
-		session.WorkspaceName == name {
+	if err != nil || session == nil || session.ID != known.ID || session.Workspace != workspace {
 		return
 	}
 
-	session.WorkspaceName = name
-	if _, err = s.saveSession(profile, session, location == credentials.InFile); err != nil {
-		return
+	if session.WorkspaceName != name {
+		session.WorkspaceName = name
+		if _, err = s.saveSession(profile, session, location == credentials.InFile); err != nil {
+			return
+		}
 	}
+
+	known.WorkspaceName = name
 }
 
 // cachedToken is session's cached access token for audience when it stays
@@ -323,15 +328,21 @@ func (s *Service) cacheToken(profile Profile, audience Audience, token *AccessTo
 }
 
 // forgetTokens deletes the cached access tokens of every audience but keep
-// (empty: all). They are bound to their sign-in's ID, which no later
-// sign-in shares, so one left behind (in an unreachable keyring) is never
-// handed out: deleting them is tidying, and its errors are ignored.
+// (empty: all), the account API's included for hep's own sign-in. They are
+// bound to their sign-in's ID, which no later sign-in shares, so one left
+// behind (in an unreachable keyring) is never handed out: deleting them is
+// tidying, and its errors are ignored.
 func (s *Service) forgetTokens(profile Profile, keep string) {
 	for _, audience := range profile.sessionAudiences() {
 		if audience.ID != keep {
 			//nolint:errcheck,gosec // Best effort: a leftover token is bound to an ended sign-in.
 			s.SessionStore.Delete(profile.TokenName(audience))
 		}
+	}
+
+	if !profile.chatDevice {
+		//nolint:errcheck,gosec // Best effort, as above.
+		s.SessionStore.Delete(profile.TokenName(accountsAudience))
 	}
 }
 

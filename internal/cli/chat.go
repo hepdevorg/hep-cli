@@ -55,9 +55,12 @@ type chatRun struct {
 	api     string
 	console string
 	// workspace is the workspace ID the command must act in: --workspace,
-	// resolved, or the verified Chat sign-in's own when omitted.
+	// resolved, or the verified Chat sign-in's own when omitted;
+	// workspaceName its name when known, and signInWorkspace the workspace
+	// of hep's sign-in when the selection read it.
 	workspace           string
 	workspaceName       string
+	signInWorkspace     string
 	device              bool
 	deviceJoinAttempted bool
 }
@@ -124,10 +127,27 @@ func chatCommand(env *Env) *cobra.Command {
 	return group
 }
 
-// newRun prepares a Chat command. signInDefault makes an omitted --workspace
-// the workspace of hep's sign-in now; otherwise an omitted one is the
-// verified Chat sign-in's own.
-func (c *chatCommands) newRun(ctx context.Context, cmd *cobra.Command, signInDefault bool) (*chatRun, error) {
+// chatSelection is how a Chat command picks its workspace.
+type chatSelection int
+
+const (
+	// chatPersonWorkspace: a person's command. --workspace (a name or an
+	// ID) must be the workspace of hep's sign-in, else the command is refused
+	// before any Chat token is minted; an omitted one is the verified Chat
+	// sign-in's own.
+	chatPersonWorkspace chatSelection = iota
+	// chatDeviceWorkspace: a device command, which the omp extension runs
+	// with its enrollment's workspace ID; a name is resolved, any workspace
+	// of the person's.
+	chatDeviceWorkspace
+	// chatJoinWorkspace: a named device join, shown to a person: an omitted
+	// --workspace is the workspace of hep's sign-in, and the workspace is
+	// named, never shown by ID.
+	chatJoinWorkspace
+)
+
+// newRun prepares a Chat command whose workspace selection picks.
+func (c *chatCommands) newRun(ctx context.Context, cmd *cobra.Command, selection chatSelection) (*chatRun, error) {
 	profile, err := lookupProfile(c.env, c.envName)
 	if err != nil {
 		return nil, err
@@ -158,21 +178,22 @@ func (c *chatCommands) newRun(ctx context.Context, cmd *cobra.Command, signInDef
 		return nil, err
 	}
 
-	return r, c.selectWorkspace(ctx, r, signInDefault)
+	return r, c.selectWorkspace(ctx, r, selection)
 }
 
 // selectWorkspace sets the workspace --workspace names (an ID, or a name
-// resolved through `hep workspaces list`'s source), else, with
-// signInDefault, the workspace of hep's sign-in.
-func (c *chatCommands) selectWorkspace(ctx context.Context, r *chatRun, signInDefault bool) error {
+// resolved through `hep workspaces list`'s source) as selection requires.
+func (c *chatCommands) selectWorkspace(ctx context.Context, r *chatRun, selection chatSelection) error {
 	ref := strings.TrimSpace(c.workspace)
-	if id := strings.ToLower(ref); chatUUID.MatchString(id) {
+	id := strings.ToLower(ref)
+	byID := chatUUID.MatchString(id)
+
+	switch {
+	case ref == "" && selection != chatJoinWorkspace:
+		return nil
+	case byID && selection == chatDeviceWorkspace:
 		r.workspace = id
 
-		return nil
-	}
-
-	if ref == "" && !signInDefault {
 		return nil
 	}
 
@@ -181,7 +202,14 @@ func (c *chatCommands) selectWorkspace(ctx context.Context, r *chatRun, signInDe
 		return err
 	}
 
-	if ref == "" {
+	r.signInWorkspace = directory.session.Workspace
+
+	var entry workspaceEntry
+
+	switch {
+	case selection == chatPersonWorkspace:
+		entry, err = directory.choose(ctx, ref)
+	case ref == "":
 		if !chatUUID.MatchString(directory.session.Workspace) {
 			return exit.New(
 				exit.Auth,
@@ -190,25 +218,33 @@ func (c *chatCommands) selectWorkspace(ctx context.Context, r *chatRun, signInDe
 			)
 		}
 
-		r.workspace, r.workspaceName = directory.session.Workspace, directory.session.WorkspaceName
-
-		return nil
+		entry = workspaceEntry{ID: directory.session.Workspace, Name: directory.signInName(ctx)}
+	case byID:
+		entry = workspaceEntry{ID: id}
+		if id == directory.session.Workspace {
+			entry.Name = directory.signInName(ctx)
+		}
+	default:
+		entry, err = directory.resolve(ctx, ref)
 	}
 
-	entry, err := directory.resolve(ctx, ref)
 	r.workspace, r.workspaceName = entry.ID, entry.Name
 
 	return err
 }
 
-// workspaceLabel names the selected workspace for a person: its name when
-// known, else its ID.
+// workspaceLabel names the selected workspace for a person, never by its
+// ID: by name when known, else as the workspace hep's sign-in is for, else
+// as the one the command named.
 func (r *chatRun) workspaceLabel() string {
-	if r.workspaceName != "" {
-		return terminalText(r.workspaceName)
+	switch {
+	case r.workspaceName != "":
+		return "the workspace " + terminalText(r.workspaceName)
+	case r.workspace != "" && r.workspace == r.signInWorkspace:
+		return "the workspace hep's sign-in is for"
 	}
 
-	return r.workspace
+	return "the workspace you named"
 }
 
 func (c *chatCommands) status() *cobra.Command {
@@ -216,7 +252,7 @@ func (c *chatCommands) status() *cobra.Command {
 		Use:   "status",
 		Short: "Verify Chat admission to the selected workspace",
 		RunE: func(cmd *cobra.Command, _ []string) error {
-			r, err := c.newRun(cmd.Context(), cmd, false)
+			r, err := c.newRun(cmd.Context(), cmd, chatPersonWorkspace)
 			if err != nil {
 				return err
 			}
@@ -280,7 +316,7 @@ func (c *chatCommands) page(posts bool) *cobra.Command {
 			query.Set("cursor", cursor)
 		}
 
-		r, err := c.newRun(cmd.Context(), cmd, false)
+		r, err := c.newRun(cmd.Context(), cmd, chatPersonWorkspace)
 		if err != nil {
 			return err
 		}
@@ -388,7 +424,7 @@ func (c *chatCommands) post() *cobra.Command {
 			return validateChatChannel(nil, args[:1])
 		},
 		RunE: func(cmd *cobra.Command, args []string) error {
-			r, err := c.newRun(cmd.Context(), cmd, false)
+			r, err := c.newRun(cmd.Context(), cmd, chatPersonWorkspace)
 			if err != nil {
 				return err
 			}
@@ -497,7 +533,7 @@ func (c *chatCommands) open() *cobra.Command {
 		Short: "Open a readable repository channel in your browser",
 		Args:  validateChatChannel,
 		RunE: func(cmd *cobra.Command, args []string) error {
-			r, err := c.newRun(cmd.Context(), cmd, false)
+			r, err := c.newRun(cmd.Context(), cmd, chatPersonWorkspace)
 			if err != nil {
 				return err
 			}
@@ -549,7 +585,7 @@ func (r *chatRun) authorized(ctx context.Context, operation func(string) error) 
 
 		session, err := r.verifyWorkspace(ctx, token)
 		if err == nil {
-			r.service.RememberWorkspaceName(r.profile, minted.Session.ID, session.WorkspaceID, session.WorkspaceName)
+			r.service.RememberWorkspaceName(r.profile, minted.Session, session.WorkspaceID, session.WorkspaceName)
 
 			if operation != nil {
 				err = operation(token)
