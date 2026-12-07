@@ -223,6 +223,8 @@ test("a session switch while waiting to deliver hands over nothing and stops the
   // The enrolled agent picks workspaces by name, never by asking for an ID.
   assert.match(chatSkill, /Never ask a person to type a workspace ID/);
   assert.match(chatSkill, /hep workspaces list --json/);
+  // Flows runs start only when the person explicitly asks.
+  assert.match(chatSkill, /Never run `hep chat flows run` unless the person using this session explicitly asked/);
 
   f.fire("session_before_switch");
   assert.ok(f.calls[1].signal.aborted);

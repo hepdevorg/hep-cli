@@ -125,6 +125,20 @@ func (env *Env) readLine() (string, error) {
 	return env.input().ReadString('\n')
 }
 
+// path resolves a file name the person gave against the working directory.
+func (env *Env) path(name string) (string, error) {
+	if filepath.IsAbs(name) || env.Getwd == nil {
+		return name, nil
+	}
+
+	cwd, err := env.Getwd()
+	if err != nil {
+		return "", err
+	}
+
+	return filepath.Join(cwd, name), nil
+}
+
 // warnOnce returns a warning sink that shows each warning on w once per
 // run, however many products or steps hit it.
 func (env *Env) warnOnce(w io.Writer) func(text string) {
@@ -266,7 +280,7 @@ func Execute(ctx context.Context, env *Env, args []string) int {
 		// Product API refusals can carry allowlisted retry or recovery details.
 		if failure, ok := errors.AsType[*apiFailure](err); ok {
 			fields.Problem, fields.Next = failure.problem, failure.next
-			fields.RetryAfterSeconds = failure.retryAfterSeconds
+			fields.RetryAfterSeconds, fields.Fields = failure.retryAfterSeconds, failure.fields
 		}
 
 		body, marshalErr := sonic.Marshal(struct {

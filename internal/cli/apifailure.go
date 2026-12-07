@@ -11,28 +11,37 @@ import (
 )
 
 // apiFailure is a product API's refusal of a command:
-// exit code, the API's stable problem code, the message and the command that
-// comes next, if any.
+// exit code, the API's stable problem code, the message, the command that
+// comes next and the input fields refused, if any.
 type apiFailure struct {
 	code              exit.Code
 	problem           string
 	message           string
 	next              string
 	retryAfterSeconds int
+	fields            []problemField
 }
 
 func (f *apiFailure) Error() string { return f.message }
 
 func (f *apiFailure) Unwrap() error { return &exit.Error{Code: f.code, Err: errors.New(f.message)} }
 
+// problemField is one refused input field: its JSON pointer and why.
+type problemField struct {
+	Path    string `json:"path"`
+	Message string `json:"message"`
+}
+
 // jsonError is a --json error document's error object, its members always
-// in this order; product problem, next command and retry delay are optional.
+// in this order; product problem, next command, retry delay and refused
+// fields are optional.
 type jsonError struct {
-	Code              string `json:"code"`
-	Message           string `json:"message"`
-	Problem           string `json:"problem,omitempty"`
-	Next              string `json:"next,omitempty"`
-	RetryAfterSeconds int    `json:"retry_after_seconds,omitempty"`
+	Code              string         `json:"code"`
+	Message           string         `json:"message"`
+	Problem           string         `json:"problem,omitempty"`
+	Next              string         `json:"next,omitempty"`
+	RetryAfterSeconds int            `json:"retry_after_seconds,omitempty"`
+	Fields            []problemField `json:"fields,omitempty"`
 }
 
 // problemExit is the exit code of an API answer status whose problem code

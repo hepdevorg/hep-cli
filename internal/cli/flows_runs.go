@@ -37,7 +37,7 @@ func (r *flowsRun) readInput(value string) (json.RawMessage, error) {
 		} else {
 			var path string
 
-			if path, err = r.path(name); err == nil {
+			if path, err = r.env.path(name); err == nil {
 				raw, err = os.ReadFile(path) //nolint:gosec // G304: the --input file the person named.
 			}
 		}
