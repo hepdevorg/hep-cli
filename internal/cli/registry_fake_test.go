@@ -44,13 +44,17 @@ func runIsolated(m *testing.M) int {
 	// hep refuses to trust paths others can write, and fixtures keep their
 	// private directories in the (isolated) cache directory.
 	base, err := os.UserCacheDir() //nolint:forbidigo // a real directory no other user can write.
-	if err != nil || os.MkdirAll(base, 0o700) != nil {
-		return 1
+	if err != nil {
+		return isolationFailed("find the user cache directory", err)
+	}
+
+	if err := os.MkdirAll(base, 0o700); err != nil {
+		return isolationFailed("create the user cache directory", err)
 	}
 
 	home, err := os.MkdirTemp(base, "hep-cli-test-home-")
 	if err != nil {
-		return 1
+		return isolationFailed("create the test home", err)
 	}
 
 	//nolint:forbidigo // clearing the person's variables from the test process before any test runs.
@@ -60,7 +64,7 @@ func runIsolated(m *testing.M) int {
 			!strings.HasPrefix(name, "HEP_FAKE_") {
 			//nolint:forbidigo // the test process's own environment, before any test runs.
 			if err := os.Unsetenv(name); err != nil {
-				return 1
+				return isolationFailed("clear "+name, err)
 			}
 		}
 	}
@@ -68,16 +72,25 @@ func runIsolated(m *testing.M) int {
 	for _, name := range []string{"HOME", "XDG_CONFIG_HOME", "XDG_STATE_HOME", "XDG_DATA_HOME", "XDG_CACHE_HOME"} {
 		//nolint:forbidigo // the test process's own environment, before any test runs.
 		if err := os.Setenv(name, filepath.Join(home, strings.ToLower(name))); err != nil {
-			return 1
+			return isolationFailed("set "+name, err)
 		}
 	}
 
 	code := m.Run()
 	if err := os.RemoveAll(home); err != nil && code == 0 {
-		return 1
+		return isolationFailed("remove the test home", err)
 	}
 
 	return code
+}
+
+// isolationFailed reports why the package could not run isolated; without
+// it the whole package fails with only an exit status.
+func isolationFailed(step string, err error) int {
+	//nolint:forbidigo // the test binary's own stderr, before or after every test.
+	fmt.Fprintf(os.Stderr, "hep-cli tests: could not %s: %v\n", step, err)
+
+	return 1
 }
 
 // fakeEnv is the fake tool's environment.
