@@ -50,12 +50,15 @@ type Session struct {
 	ClientID     string `json:"client_id"`
 	RefreshToken string `json:"refresh_token"`
 	// Subject, Email, Workspace and SessionID are display claims.
-	Subject    string             `json:"subject"`
-	Email      string             `json:"email,omitempty"`
-	Workspace  string             `json:"workspace,omitempty"`
-	SessionID  string             `json:"session_id,omitempty"`
-	Version    int                `json:"version"`
-	ChatDevice *ChatDeviceBinding `json:"chat_device,omitempty"`
+	Subject   string `json:"subject"`
+	Email     string `json:"email,omitempty"`
+	Workspace string `json:"workspace,omitempty"`
+	// WorkspaceName is the display name of Workspace once a product named it
+	// (RememberWorkspaceName); tokens carry no workspace name.
+	WorkspaceName string             `json:"workspace_name,omitempty"`
+	SessionID     string             `json:"session_id,omitempty"`
+	Version       int                `json:"version"`
+	ChatDevice    *ChatDeviceBinding `json:"chat_device,omitempty"`
 }
 
 // AccessToken is an access token of hep's sign-in for one audience.
@@ -210,6 +213,40 @@ func (s *Service) saveSession(profile Profile, session *Session, allowFile bool)
 	return s.saveMarked(s.sessionCredentials(), profile.SessionName(), body, allowFile)
 }
 
+// RememberWorkspaceName records name as the display name of the workspace of
+// hep's sign-in known, when that sign-in is still the stored one and is for
+// workspace. Products name the workspace, tokens do not. It is only a
+// display claim: a sign-in that cannot be locked, read or stored now keeps
+// no name, and the next product answer tries again. A name known already
+// holds takes no lock and reads nothing.
+func (s *Service) RememberWorkspaceName(profile Profile, known *Session, workspace, name string) {
+	name = Clean(name, maxClaim)
+	if profile.chatDevice || known == nil || known.ID == "" || workspace == "" || name == "" ||
+		known.Workspace != workspace || known.WorkspaceName == name {
+		return
+	}
+
+	unlock, err := s.lockSession(profile)
+	if err != nil {
+		return
+	}
+	defer unlock()
+
+	session, location, err := s.LoadSession(profile)
+	if err != nil || session == nil || session.ID != known.ID || session.Workspace != workspace {
+		return
+	}
+
+	if session.WorkspaceName != name {
+		session.WorkspaceName = name
+		if _, err = s.saveSession(profile, session, location == credentials.InFile); err != nil {
+			return
+		}
+	}
+
+	known.WorkspaceName = name
+}
+
 // cachedToken is session's cached access token for audience when it stays
 // valid for the caller's use and is not rejected (one a product just refused);
 // nil otherwise, or when it cannot be read.
@@ -291,15 +328,21 @@ func (s *Service) cacheToken(profile Profile, audience Audience, token *AccessTo
 }
 
 // forgetTokens deletes the cached access tokens of every audience but keep
-// (empty: all). They are bound to their sign-in's ID, which no later
-// sign-in shares, so one left behind (in an unreachable keyring) is never
-// handed out: deleting them is tidying, and its errors are ignored.
+// (empty: all), the account API's included for hep's own sign-in. They are
+// bound to their sign-in's ID, which no later sign-in shares, so one left
+// behind (in an unreachable keyring) is never handed out: deleting them is
+// tidying, and its errors are ignored.
 func (s *Service) forgetTokens(profile Profile, keep string) {
 	for _, audience := range profile.sessionAudiences() {
 		if audience.ID != keep {
 			//nolint:errcheck,gosec // Best effort: a leftover token is bound to an ended sign-in.
 			s.SessionStore.Delete(profile.TokenName(audience))
 		}
+	}
+
+	if !profile.chatDevice {
+		//nolint:errcheck,gosec // Best effort, as above.
+		s.SessionStore.Delete(profile.TokenName(accountsAudience))
 	}
 }
 
@@ -528,6 +571,13 @@ func (s *Service) keep(
 		}
 	}
 
+	// The workspace's display name stays when the new sign-in is for the same
+	// workspace.
+	if previous != nil && previous.Issuer == profile.Issuer && previous.Workspace != "" &&
+		previous.Workspace == session.Workspace {
+		session.WorkspaceName = previous.WorkspaceName
+	}
+
 	location, err := s.saveSession(profile, session, allowFile)
 	if err != nil {
 		return nil, err
@@ -716,9 +766,10 @@ func (s *Service) refreshAndKeep(
 }
 
 // refreshOnce is one refresh and save; retry reports whether the issuer
-// may have rotated the token without hep storing the successor. An audience
-// the issuer does not grant (it rotated nothing) is recorded, so later
-// requests are answered without asking.
+// may have rotated the token without hep storing the successor. A product
+// audience the issuer does not grant (it rotated nothing) is recorded, so
+// later requests are answered without asking; the account API's audience,
+// which no approval decides, is asked again each time.
 func (s *Service) refreshOnce(
 	ctx context.Context,
 	profile Profile,
@@ -730,6 +781,10 @@ func (s *Service) refreshOnce(
 	defer cancel()
 
 	tokens, err := s.refresh(ctx, profile, session.ClientID, session.RefreshToken, audience)
+	if IsNotGranted(err) && !audience.approved() {
+		return nil, false, err
+	}
+
 	if IsNotGranted(err) {
 		next := *session
 		next.Granted = maps.Clone(session.Granted)

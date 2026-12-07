@@ -82,7 +82,8 @@ test("join accepts no destination and pins the initiating session through focus 
   f.session.owner = owner;
   pending.resolve(success);
   await f.connected.promise;
-  assert.match(f.notices.at(-1)!, new RegExp(`connected to QA Chat workspace ${workspace}`));
+  assert.match(f.notices.at(-1)!, /connected to QA Chat in the workspace you chose in Accounts/);
+  assert.ok(!f.notices.some(notice => notice.includes(workspace)), "a person was shown a workspace ID");
   assert.equal(f.widgets.at(-1), undefined);
 });
 

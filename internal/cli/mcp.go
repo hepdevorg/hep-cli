@@ -986,10 +986,11 @@ type mcpStatusEntry struct {
 // the Suite MCP, the Registry) use it: who is signed in, and whether the sign-in grants
 // the product (null: not learnt yet).
 type productSignIn struct {
-	Granted   *bool  `json:"granted"`
-	Subject   string `json:"subject,omitempty"`
-	Email     string `json:"email,omitempty"`
-	Workspace string `json:"workspace,omitempty"`
+	Granted       *bool  `json:"granted"`
+	Subject       string `json:"subject,omitempty"`
+	Email         string `json:"email,omitempty"`
+	Workspace     string `json:"workspace,omitempty"`
+	WorkspaceName string `json:"workspace_name,omitempty"`
 	// How is what to do, when the product cannot use the sign-in.
 	How      string `json:"how,omitempty"`
 	Error    string `json:"error,omitempty"`
@@ -1074,6 +1075,7 @@ func (r *gatewayRun) productSignIn(audience, name string) *productSignIn {
 	default:
 		status.SignedIn = true
 		status.Subject, status.Email, status.Workspace = session.Subject, session.Email, session.Workspace
+		status.WorkspaceName = session.WorkspaceName
 
 		if granted, asked := session.Granted[audience]; asked {
 			status.Granted = &granted
@@ -1099,7 +1101,7 @@ func (r *gatewayRun) printProductSignIn(signIn *productSignIn, name string) {
 	case !signIn.SignedIn:
 		line += "not signed in; run `" + signIn.How + "`"
 	default:
-		line += first(signIn.Email, signIn.Subject) + workspaceSuffix(signIn.Workspace)
+		line += first(signIn.Email, signIn.Subject) + workspaceSuffix(signIn.Workspace, signIn.WorkspaceName)
 
 		if signIn.Granted != nil && !*signIn.Granted {
 			line += "; it does not grant " + name + ": " + signIn.How

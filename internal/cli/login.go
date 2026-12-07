@@ -38,12 +38,15 @@ type loginProduct struct {
 }
 
 type loginReport struct {
-	Env       string         `json:"env"`
-	Subject   string         `json:"subject"`
-	Email     string         `json:"email,omitempty"`
-	Workspace string         `json:"workspace,omitempty"`
-	Storage   string         `json:"storage"`
-	Products  []loginProduct `json:"products"`
+	Env       string `json:"env"`
+	Subject   string `json:"subject"`
+	Email     string `json:"email,omitempty"`
+	Workspace string `json:"workspace,omitempty"`
+	// WorkspaceName is known when the sign-in kept the previous one's
+	// workspace; products name it later (`hep workspaces list`).
+	WorkspaceName string         `json:"workspace_name,omitempty"`
+	Storage       string         `json:"storage"`
+	Products      []loginProduct `json:"products"`
 	// Replaced is whether the sign-in replaced (and signed out) an earlier
 	// one.
 	Replaced bool `json:"replaced"`
@@ -126,7 +129,8 @@ func (r *gatewayRun) printLogin(signedIn *gateway.SignedIn) error {
 	session := signedIn.Session
 	report := loginReport{
 		Env: r.profile.Name, Subject: session.Subject, Email: session.Email, Workspace: session.Workspace,
-		Storage: string(signedIn.Location), Replaced: signedIn.Replaced, Products: []loginProduct{},
+		WorkspaceName: session.WorkspaceName,
+		Storage:       string(signedIn.Location), Replaced: signedIn.Replaced, Products: []loginProduct{},
 	}
 
 	for _, audience := range r.profile.Audiences() {
@@ -144,7 +148,7 @@ func (r *gatewayRun) printLogin(signedIn *gateway.SignedIn) error {
 
 	w := r.out()
 	fmt.Fprintf(w, "Signed in to %s as %s%s.\n", heposName(r.profile), session.Who(),
-		workspaceSuffix(session.Workspace))
+		workspaceSuffix(session.Workspace, session.WorkspaceName))
 
 	for _, entry := range report.Products {
 		state := "not checked yet"

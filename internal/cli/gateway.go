@@ -1430,7 +1430,8 @@ func (r *gatewayRun) printStatus(report *statusReport) {
 	if report.Session.SignedIn || report.Session.Error != "" {
 		fmt.Fprintf(w, "hep's sign-in: %s\n", describeSignIn(&signInStatus{
 			By: "session", SignedIn: report.Session.SignedIn, Subject: report.Session.Subject,
-			Email: report.Session.Email, Workspace: report.Session.Workspace, Error: report.Session.Error,
+			Email: report.Session.Email, Workspace: report.Session.Workspace,
+			WorkspaceName: report.Session.WorkspaceName, Error: report.Session.Error,
 			AccessExpiresAt: report.Session.AccessExpiresAt, Models: report.Session.Models,
 		}))
 	}

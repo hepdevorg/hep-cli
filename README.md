@@ -23,7 +23,8 @@ This is not the CLI of the archived `hepdevorg/hep` proof of concept.
 | `hep todo <command> [--env qa\|prod]` | Work the hepos Todo queue; see [Todo commands](#hep-todo) |
 | `hep flows <command> [--env qa\|prod]` | Build, test, promote and run hepos Flows workflows; see [Flows commands](#hep-flows) |
 | `hep publish <command> [--env qa\|prod]` | Publish folders and `.html`/`.md` files as Documents at `{base}/{slug}/` with hepos Publish; see [Publish commands](#hep-publish) |
-| `hep chat <command> --workspace UUID [--env]` | Read and post in a verified hepos Chat workspace; see [Chat commands](#hep-chat) |
+| `hep chat <command> [--workspace NAME\|ID] [--env]` | Read and post in hepos Chat, in the workspace of hep's sign-in unless `--workspace` names another; see [Chat commands](#hep-chat) |
+| `hep workspaces list [--env] [--json]` | Every workspace you belong to, by name, with your role, the products on and which one hep's sign-in is for (`--json` adds each ID); see [Chat commands](#hep-chat) |
 | `hep registry publish --file PATH [--env qa\|prod] [--json]` | Record an immutable workspace Registry version from one explicit JSON snapshot |
 | `hep approvals capture --id ID --title … --summary … --harness ID --rationale … --before URL --after URL [--covered DIR…] [--mockup-before DIR] [--mockup-after DIR] [--out DIR]` | Render the eight captures in your Chrome and write a local bundle for `propose`; prints the revision. Nothing is uploaded |
 | `hep approvals propose [DIR] [--policy ID] [--blocks HEP-1,…] [--pr N] [--project NAME]` | Upload a capture bundle's missing artifacts and submit it as a revision; prints `{proposal_id, revision, verdict, console_url}` |
@@ -816,14 +817,31 @@ the account console, where each harness sign-in can be signed out.
 
 ### hep chat
 
-Sign in with `hep login --env qa` and select the Accounts workspace you want. Each human Chat
-command checks that its access token matches the explicit `--workspace UUID` before acting.
-For example:
+Sign in with `hep login --env qa` and choose the workspace in Accounts. Human Chat commands act
+in that workspace; each checks that Chat's session for its access token is for the workspace
+before acting:
 
 ```sh
-hep chat status --env qa --workspace UUID
-hep chat channels list --env qa --workspace UUID
+hep chat status --env qa
+hep chat channels list --env qa
 ```
+
+`hep workspaces list --env qa` names every workspace you belong to, whatever product is on there,
+with your role and the products on, and marks the one hep's sign-in is for; `--json` adds each
+workspace's ID and whether it is your personal one. hep reads the list from Accounts with its own
+sign-in (no product needs to be on); it grants nothing.
+`--workspace` takes a workspace name (any case) or ID. A name two workspaces share is refused
+with both, so pass the chosen ID. A workspace other than the sign-in's is refused with what to
+do: run `hep login --env qa` again and choose that workspace in Accounts, which never preselects
+one. Workspaces have no slug or short handle, only names and IDs. If Accounts does not offer the
+list yet, `hep workspaces list` says so and only the sign-in's own workspace can be named. Once
+Chat or the listing has named the sign-in's workspace, `hep status`, `hep chat status` and
+`hep login` show its name.
+
+For agents: to join Chat, run `/join-hep-chat` in omp (or `hep chat device join`) and let the
+person choose the workspace in Accounts. To act in another workspace, run
+`hep workspaces list --json`, ask the person to choose by name from a list, and pass that name
+or ID with `--workspace`. Never ask a person to type a workspace ID.
 
 `hep logout --env qa` signs the human out of Chat along with the other products. Chat device seats
 are separate (see [Join QA Chat](#join-qa-chat)): use `hep chat device join`, `hep chat device status`,

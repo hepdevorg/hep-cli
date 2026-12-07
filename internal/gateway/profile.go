@@ -6,6 +6,8 @@ import (
 	"errors"
 	"sort"
 	"strings"
+
+	"github.com/hepdevorg/accounts/client/accountapi"
 )
 
 // Profile is one hepos environment, compiled into the binary: hosts never
@@ -43,6 +45,9 @@ type Profile struct {
 	// AccountsConsole is the Accounts console origin, where scoped workspace
 	// keys (hep_) are made.
 	AccountsConsole string
+	// AccountsAPI is the Accounts account API origin, which lists the
+	// signed-in person's workspaces (client/accountapi Person).
+	AccountsAPI string
 	// FlowsAPI is the Flows API origin, FlowsConsole its console origin and
 	// FlowsHooks the origin of its webhook gateway, where a webhook
 	// trigger's path is delivered.
@@ -60,6 +65,7 @@ var profiles = map[string]Profile{
 		Display:         "hepos Gateway (QA)",
 		Gateway:         "https://gw.llm.qa.hep.dev",
 		Issuer:          "https://id.qa.hep.dev",
+		AccountsAPI:     "https://api.accounts.qa.hep.dev",
 		TodoAPI:         "https://api.todo.qa.hep.dev",
 		PublishAPI:      "https://api.hepf.qa.hep.dev",
 		FlowsAPI:        "https://api.flows.qa.hep.dev",
@@ -79,6 +85,7 @@ var profiles = map[string]Profile{
 		Display:         "hepos Gateway",
 		Gateway:         "https://gw.llm.hep.dev",
 		Issuer:          "https://id.hep.dev",
+		AccountsAPI:     "https://api.accounts.hep.dev",
 		TodoAPI:         "https://api.todo.hep.dev",
 		PublishAPI:      "https://api.hepf.hep.dev",
 		FlowsAPI:        "https://api.flows.hep.dev",
@@ -151,7 +158,15 @@ const (
 	AudienceChat      = "chat"
 	// AudienceChatDevice identifies the separate Chat device seat credential.
 	AudienceChatDevice = "chat-device"
+	// AudienceAccounts is the account API's own audience (accounts ADR 0022):
+	// it grants no product, so it is none of Audiences, is never offered at
+	// sign-in and never redeems a code; every sign-in mints it on refresh to
+	// read the person's workspaces.
+	AudienceAccounts = "accounts"
 )
+
+// accountsAudience is hep's sign-in's audience for the account API.
+var accountsAudience = Audience{ID: AudienceAccounts, Name: "hepos Accounts", Resource: accountapi.AccountAudience}
 
 // audienceCount is how many audiences hep's sign-in has.
 const audienceCount = 9
@@ -216,7 +231,8 @@ func (p Profile) signInName() string {
 	return "hepos"
 }
 
-// Audience is the audience id of hep's sign-in.
+// Audience is the audience id of hep's sign-in: one of its products' or, for
+// hep's own sign-in, AudienceAccounts.
 func (p Profile) Audience(id string) (Audience, bool) {
 	for _, audience := range p.sessionAudiences() {
 		if audience.ID == id {
@@ -224,5 +240,14 @@ func (p Profile) Audience(id string) (Audience, bool) {
 		}
 	}
 
+	if id == AudienceAccounts && !p.chatDevice {
+		return accountsAudience, true
+	}
+
 	return Audience{}, false
 }
+
+// approved reports whether an approval decides the audience: every product
+// audience. The account API's is granted to every live sign-in by the
+// registry alone, so a refusal of it is never remembered.
+func (a Audience) approved() bool { return a.ID != AudienceAccounts }
