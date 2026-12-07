@@ -71,6 +71,13 @@ func (env *Env) accountHome() string {
 		return env.AccountHome
 	}
 
+	return osAccountHome()
+}
+
+// osAccountHome is the OS account's home from the account database. It is
+// assigned only before any command runs: the test binary replaces it so no
+// test reaches the person's real sign-in state.
+var osAccountHome = func() string {
 	if runtime.GOOS == "linux" {
 		// With no /etc/passwd entry, pure-Go os/user.Current falls back
 		// to process HOME. Fail closed instead of switching locks.

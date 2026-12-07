@@ -30,7 +30,54 @@ func TestMain(m *testing.M) {
 		os.Exit(runFakeTool(tool, os.Args[1:]))
 	}
 
-	os.Exit(m.Run())
+	os.Exit(runIsolated(m))
+}
+
+// runIsolated runs the tests with HOME and the XDG directories in a
+// temporary directory and without the person's HEP_ variables (keys, base
+// URLs), so neither a command nor a re-executed test binary can reach the
+// person's real configuration or credentials. The test binary's own re-exec
+// switches (HEP_TEST_*, HEP_FAKE_*) stay. cli.Env's account home is guarded
+// separately (accounthome_guard_test.go).
+func runIsolated(m *testing.M) int {
+	// Below the user cache directory, not the shared temporary directory:
+	// hep refuses to trust paths others can write, and fixtures keep their
+	// private directories in the (isolated) cache directory.
+	base, err := os.UserCacheDir() //nolint:forbidigo // a real directory no other user can write.
+	if err != nil || os.MkdirAll(base, 0o700) != nil {
+		return 1
+	}
+
+	home, err := os.MkdirTemp(base, "hep-cli-test-home-")
+	if err != nil {
+		return 1
+	}
+
+	//nolint:forbidigo // clearing the person's variables from the test process before any test runs.
+	for _, entry := range os.Environ() {
+		name, _, _ := strings.Cut(entry, "=")
+		if strings.HasPrefix(name, "HEP_") && !strings.HasPrefix(name, "HEP_TEST_") &&
+			!strings.HasPrefix(name, "HEP_FAKE_") {
+			//nolint:forbidigo // the test process's own environment, before any test runs.
+			if err := os.Unsetenv(name); err != nil {
+				return 1
+			}
+		}
+	}
+
+	for _, name := range []string{"HOME", "XDG_CONFIG_HOME", "XDG_STATE_HOME", "XDG_DATA_HOME", "XDG_CACHE_HOME"} {
+		//nolint:forbidigo // the test process's own environment, before any test runs.
+		if err := os.Setenv(name, filepath.Join(home, strings.ToLower(name))); err != nil {
+			return 1
+		}
+	}
+
+	code := m.Run()
+	if err := os.RemoveAll(home); err != nil && code == 0 {
+		return 1
+	}
+
+	return code
 }
 
 // fakeEnv is the fake tool's environment.

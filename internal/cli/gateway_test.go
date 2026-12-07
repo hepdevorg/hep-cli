@@ -1921,11 +1921,11 @@ func TestGatewayTokenRefusesTerminal(t *testing.T) {
 
 	var out bytes.Buffer
 
-	ring := memRing{secrets: map[string]string{}}
+	ring, home := memRing{secrets: map[string]string{}}, t.TempDir()
 
 	code := cli.Execute(context.Background(), &cli.Env{
 		Stdin: strings.NewReader(""), Stdout: &out, Stderr: &out, Keyring: ring,
-		Source:   config.Source{"HOME": t.TempDir()},
+		Source: config.Source{"HOME": home}, AccountHome: home,
 		Terminal: func(any) bool { return true },
 	}, []string{"gateway", "token", "--harness", "omp"})
 	if code != int(exit.Blocked) || strings.Contains(out.String(), testKey) {
