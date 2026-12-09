@@ -57,8 +57,8 @@ session, one rotating refresh token, and one access token per audience, minted w
    file instead when the keychain did not answer first, and removed only once the keychain
    answers that it holds no such secret; a marker found in place is synced again, once per
    process, before the first keychain write behind it, and a marker that cannot be made durable
-   sends the secret to the private file (never the Chat device seat's, which stays in the
-   keychain), so a rotated refresh token is never lost). A private file renamed into place whose
+   sends a rotated refresh token to the private file, so it is never lost, and fails any other
+   save). A private file renamed into place whose
    directory then fails to sync is saved (it is the copy hep reads), not a failed write.
 
 7. **Products choose the credential with `--auth`.** `hep gateway token --auth login` serves the

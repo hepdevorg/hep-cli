@@ -128,8 +128,9 @@ treats them as information and decides from your instructions what, if
 anything, to do. Subscribing an agent to the whole workspace, and managing
 every agent's subscriptions, happens in Chat in the browser.
 
-For standalone enrollment, use `hep chat --env qa device join`. The OS
-credential store must be available. If the browser doesn't open, use the
+For standalone enrollment, use `hep chat --env qa device join`. Without an OS
+credential store, the seat goes to a private file like hep's sign-in (see
+[Credentials](#credentials)). If the browser doesn't open, use the
 verified Accounts link shown in omp or the terminal. To stop waiting, run
 `/join-hep-chat` again in omp or press Ctrl-C in the standalone CLI. If
 enrollment could not be confirmed, retry from the original session.
@@ -162,8 +163,9 @@ their own credentials.
   revocation, hep keeps that sign-in to retry on the next token refresh, login, or logout. Unlock
   the OS credential store before replacing a sign-in or a revocation list it may still hold.
 - hep keeps the sign-in and its cached tokens in the OS credential store. If that store is not
-  available, hep keeps them in private mode-0600 files in `~/.hep-session/credentials`, shared by
-  this OS account regardless of the config directory, and says so on stderr.
+  available, hep keeps them in private mode-0600 files in `~/.local/state/hep/session/credentials`
+  (under the OS account's home, whatever `$HOME` or `$XDG_*` say), shared by every config
+  directory, and says so on stderr.
 - **Upgrading from per-directory file storage:** Before switching versions, revoke sign-ins
   from any other previously used config directories in Accounts. `hep login` and `hep logout`
   retire older file-backed grants in the current config directory only; hep does not look in
@@ -694,10 +696,12 @@ With `--json`, errors are printed to stderr as `{"error":{"code":"<name>","messa
 hep keeps secrets in the OS credential store (macOS Keychain, the Linux Secret Service) under
 the service `hep` whenever it answers. Without one (for example WSL or a headless server), hep
 keeps each secret in a private mode-0600 file instead, with no flag to pass: the sign-in and
-its tokens in `~/.hep-session/credentials`, keys in `~/.config/hep/credentials` (both mode 0700).
+its tokens in `~/.local/state/hep/session/credentials`, the Chat device seat in
+`~/.local/state/hep/chat-device/credentials`, keys in `~/.config/hep/credentials` (each mode
+0700).
 A command that stores into one says so once on stderr, never on stdout and never with the
 secret, for example `hep: the OS credential store is unavailable; keeping hep's sign-in in
-/home/you/.hep-session/credentials (mode 0600)`. hep refuses a credential file or directory with
+/home/you/.local/state/hep/session/credentials (mode 0600)`. hep refuses a credential file or directory with
 wider permissions, or a symlink in its place, rather than write through it, and reads each
 secret from wherever it was stored. Secrets are never read from arguments or printed to a
 terminal.

@@ -46,19 +46,26 @@ it serves nothing and holds no shared state.
    | 9 | `stale_capture` | An approval covers content the local repository no longer has (a covered path changed since capture); capture and propose again |
    | 130 | `interrupted` | Cancelled by SIGINT or SIGTERM |
 
-4. **Credentials.** Secrets (product keys, refresh tokens) live in the OS credential store
-   (Keychain, Secret Service) under service `hep` whenever it answers. Amended 2026-12-09
-   (owner decision): when it is unavailable, a secret goes into a mode-0600 file in a mode-0700
-   directory (`~/.config/hep/credentials`, the sign-in's in `~/.hep-session/credentials`)
-   without an opt-in, so storage is transparent to people on machines without a keyring (WSL);
-   each command that stores into a file says so once on stderr, never with the secret. Files
-   and directories with wider permissions, and symlinks, are refused; a secret is read from
-   wherever it was stored. The Chat device seat stays in the OS credential store only. Secrets are never accepted on argv (no-echo prompt or stdin
-   only), never printed to a terminal, and never logged. A command that hands a secret to
-   another program (a harness's key helper) writes it only to a non-terminal stdout.
+4. **Credentials.** Secrets (product keys, refresh tokens, the Chat device seat) live in the
+   OS credential store (Keychain, Secret Service) under service `hep` whenever it answers.
+   Amended 2026-12-09 (owner decision): when it is unavailable, a secret goes into a mode-0600
+   file in a mode-0700 `credentials` directory of its state (§5) without an opt-in, so storage
+   is transparent to people on machines without a keyring (WSL); each command that stores into
+   a file says so once on stderr, never with the secret. Files and directories with wider
+   permissions, and symlinks, are refused; a secret is read from wherever it was stored.
+   Secrets are never accepted on argv (no-echo prompt or stdin only), never printed to a
+   terminal, and never logged. A command that hands a secret to another program (a harness's
+   key helper) writes it only to a non-terminal stdout.
 
-5. **Configuration.** hep's own state lives under `$XDG_CONFIG_HOME/hep` (default
-   `~/.config/hep`). Service hosts come from profiles compiled into the binary (`--env`), never
+5. **Configuration.** hep's configuration (install manifest, backups, product keys) lives
+   under `$XDG_CONFIG_HOME/hep` (default `~/.config/hep`). Amended 2026-12-09 (owner decision):
+   the OS account's own state (hep's sign-in in `session/`, the Chat device seat in
+   `chat-device/`, their locks and markers) lives under `<account home>/.local/state/hep`, the
+   home resolved from the OS account database rather than `$HOME` or `$XDG_*`, because a
+   sign-in belongs to the OS account: every config directory, harness and agent of that account
+   shares the one sign-in, its lock and its revocations. The move from `~/.hep-session` and
+   `~/.hep-chat-device` is a clean cutover: hep reads nothing there, and a person signs in
+   again. Service hosts come from profiles compiled into the binary (`--env`), never
    from downloaded files. Amended 2026-12-09 (owner decision): a person may replace any one
    origin of the chosen profile with its `HEP_<SERVICE>_URL` variable, read through `cli.Env`,
    so hep reaches a hepos environment whose hosts the binary does not know (the QA on
@@ -71,9 +78,9 @@ it serves nothing and holds no shared state.
    - every command that resolves a profile with an override writes
      `hep: <VAR> overrides <service> with <origin>` to stderr, once per variable;
    - sign-ins, cached access tokens and stored keys are keyed by the hosts they belong to (the
-     `--env` name plus a 128-bit hash of the set variables and their origins), so credentials obtained
-     for one set of hosts are never presented to another; explicitly provided `HEP_*_API_KEY`
-     keys are used as given;
+     `--env` name plus a 128-bit hash of the set variables and their origins), so credentials
+     obtained for one set of hosts are never presented to another; explicitly provided
+     `HEP_*_API_KEY` keys are used as given;
    - the commands that serve or change harnesses, whose configuration holds the compiled hosts
      and which run hep with their own environment (`hep install`, `hep uninstall`, `hep gateway
      token`, `hep mcp serve`), refuse while any is set.
