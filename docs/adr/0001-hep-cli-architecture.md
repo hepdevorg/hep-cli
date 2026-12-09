@@ -2,7 +2,8 @@
 
 Status: accepted (2026-11-24); amended 2026-11-25 (exit codes 8 and 9 for `hep approvals`,
 [hep-cli#6](https://github.com/hepdevorg/hep-cli/issues/6)); amended 2026-12-09 (§5, per-service
-URL overrides, owner decision).
+URL overrides, owner decision); amended 2026-12-09 (§4, transparent file storage, owner
+decision).
 Sources: [hep-cli#2](https://github.com/hepdevorg/hep-cli/issues/2) (the shared binary),
 [hep-cli#3](https://github.com/hepdevorg/hep-cli/issues/3) (delivery checklist), the
 [connect-and-use spec](https://github.com/hepdevorg/planning/blob/main/products/hepg/connect-and-use/spec.md)
@@ -46,9 +47,13 @@ it serves nothing and holds no shared state.
    | 130 | `interrupted` | Cancelled by SIGINT or SIGTERM |
 
 4. **Credentials.** Secrets (product keys, refresh tokens) live in the OS credential store
-   (Keychain, Secret Service) under service `hep`. Only when that is unavailable, and only
-   with `--allow-file-storage`, a secret goes into a mode-0600 file in the mode-0700
-   `~/.config/hep/credentials`. Secrets are never accepted on argv (no-echo prompt or stdin
+   (Keychain, Secret Service) under service `hep` whenever it answers. Amended 2026-12-09
+   (owner decision): when it is unavailable, a secret goes into a mode-0600 file in a mode-0700
+   directory (`~/.config/hep/credentials`, the sign-in's in `~/.hep-session/credentials`)
+   without an opt-in, so storage is transparent to people on machines without a keyring (WSL);
+   each command that stores into a file says so once on stderr, never with the secret. Files
+   and directories with wider permissions, and symlinks, are refused; a secret is read from
+   wherever it was stored. The Chat device seat stays in the OS credential store only. Secrets are never accepted on argv (no-echo prompt or stdin
    only), never printed to a terminal, and never logged. A command that hands a secret to
    another program (a harness's key helper) writes it only to a non-terminal stdout.
 
@@ -84,4 +89,5 @@ it serves nothing and holds no shared state.
 ## Consequences
 
 - Scripts and agents branch on exit codes and `--json`, never on text.
-- A machine without a keyring needs an explicit opt-in before hep writes any secret to disk.
+- A machine without a keyring keeps hep's secrets in private files; the stderr notice is the
+  person's signal that they are on disk.

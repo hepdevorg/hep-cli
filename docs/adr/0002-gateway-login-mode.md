@@ -1,7 +1,8 @@
 # ADR 0002: login mode for hepos Gateway harnesses
 
 Status: accepted (2026-11-25); decisions 2 and 4 amended by
-[ADR 0003](0003-one-sign-in-for-every-product.md) (one sign-in, client `hep`, for every product).
+[ADR 0003](0003-one-sign-in-for-every-product.md) (one sign-in, client `hep`, for every product);
+Codex file storage without an opt-in since 2026-12-09 (ADR 0001 §4).
 Sources: [hep-cli#11](https://github.com/hepdevorg/hep-cli/issues/11) (login mode),
 [hep-cli#10](https://github.com/hepdevorg/hep-cli/issues/10) (the extensions), the
 [connect-and-use spec](https://github.com/hepdevorg/planning/blob/main/products/hepg/connect-and-use/spec.md)
@@ -62,6 +63,6 @@ tokens, revocation (RFC 7009). People should sign in, not copy keys.
 
 - No configuration file holds a key or a token in login mode; tests grep for both.
 - Codex in login mode lists no models until the gateway serves `/v1/codex/models`.
-- Codex 0.167+ keeps its sign-in in the OS keyring; without one it needs
-  `--allow-file-storage`, which hep then passes on as `credentials_store = "file"`. Codex 0.166
+- Codex 0.167+ keeps its sign-in in the OS keyring; without one hep writes
+  `credentials_store = "file"` and says so on stderr. Codex 0.166
   has no `credentials_store`, so hep refuses it without a keyring.

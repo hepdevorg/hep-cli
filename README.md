@@ -161,9 +161,9 @@ their own credentials.
 - Signing in again revokes the previous sign-in at the issuer. If the issuer does not confirm
   revocation, hep keeps that sign-in to retry on the next token refresh, login, or logout. Unlock
   the OS credential store before replacing a sign-in or a revocation list it may still hold.
-- By default hep keeps the sign-in and its cached tokens in the OS credential store. If that
-  store is not available, `hep login --allow-file-storage` opts in to private mode-0600 files
-  shared by this OS account, regardless of the config directory.
+- hep keeps the sign-in and its cached tokens in the OS credential store. If that store is not
+  available, hep keeps them in private mode-0600 files in `~/.hep-session/credentials`, shared by
+  this OS account regardless of the config directory, and says so on stderr.
 - **Upgrading from per-directory file storage:** Before switching versions, revoke sign-ins
   from any other previously used config directories in Accounts. `hep login` and `hep logout`
   retire older file-backed grants in the current config directory only; hep does not look in
@@ -391,7 +391,7 @@ hep status --env qa
 ```
 
 `hep install` takes the products' shared flags (`--env`, `--harness`, `--omp-profile`, `--auth`,
-`--yes`, `--dry-run`, `--force`, `--allow-file-storage`, `--key-stdin`, and the Gateway's
+`--yes`, `--dry-run`, `--force`, `--key-stdin`, and the Gateway's
 `--scope`, `--make-default`, `--opencode-key-file`) and runs each picked product's installer in
 turn; a product whose changes you decline is skipped and the others go on. With `--json`, name one
 product. In key mode (`--auth key`) each product keeps its own copy of a scoped workspace key
@@ -581,8 +581,7 @@ installs each skill an agent requires, whatever agnthub resolved since it planne
 backed up and restored like every file hep edits.
 
 In login mode (`--auth login`, the default) hep reaches the Registry on its sign-in (`hep
-login`; installing in a terminal without one signs in, to a private file with
-`--allow-file-storage` when there is no OS credential store): the catalogue requests carry a
+login`; installing in a terminal without one signs in): the catalogue requests carry a
 `heps-api` access token minted from it, and a request the Registry refuses (401) is sent once
 more with a token it was not sent; each tool run gets a token minted just before it (valid for
 at least 11 minutes) as git's `http.<git origin>/.extraHeader`. The Registry picks the workspace
@@ -693,9 +692,14 @@ With `--json`, errors are printed to stderr as `{"error":{"code":"<name>","messa
 ### Credentials
 
 hep keeps secrets in the OS credential store (macOS Keychain, the Linux Secret Service) under
-the service `hep`. Without one (for example WSL or a headless server), pass
-`--allow-file-storage` where a command stores a secret: hep then writes a mode-0600 file in
-`~/.config/hep/credentials` (mode 0700). Secrets are never read from arguments or printed to a
+the service `hep` whenever it answers. Without one (for example WSL or a headless server), hep
+keeps each secret in a private mode-0600 file instead, with no flag to pass: the sign-in and
+its tokens in `~/.hep-session/credentials`, keys in `~/.config/hep/credentials` (both mode 0700).
+A command that stores into one says so once on stderr, never on stdout and never with the
+secret, for example `hep: the OS credential store is unavailable; keeping hep's sign-in in
+/home/you/.hep-session/credentials (mode 0600)`. hep refuses a credential file or directory with
+wider permissions, or a symlink in its place, rather than write through it, and reads each
+secret from wherever it was stored. Secrets are never read from arguments or printed to a
 terminal.
 
 ### Service URLs
@@ -784,9 +788,9 @@ file:
   sign-in. The install output names the variant. Both read the model list from
   `<gateway>/v1/codex/models` (`model_catalog_url`) and start on its first model; a
   `model_catalog_json` in `config.toml` or the profile would hide that catalog, so login mode
-  refuses it. Without an OS credential store, `--allow-file-storage` also lets Codex 0.167 and
-  later keep its sign-in in `$CODEX_HOME/secrets/gateway_oauth.json` (mode 0600); hep refuses
-  Codex 0.166 there (upgrade it, or use `--auth key`).
+  refuses it. Without an OS credential store, Codex 0.167 and later keep their sign-in in
+  `$CODEX_HOME/secrets/gateway_oauth.json` (mode 0600), which the install says on stderr; hep
+  refuses Codex 0.166 there (upgrade it, or use `--auth key`).
 - Claude Code gets the same settings as in key mode; its helper `hep gateway token` prints a
   short-lived access token from hep's sign-in, refreshed when 11 minutes or less remain (the
   10 minutes Claude Code and Codex keep it, plus one).
