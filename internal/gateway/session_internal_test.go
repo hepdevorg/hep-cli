@@ -6,6 +6,7 @@ import (
 	"net/http"
 	"net/http/httptest"
 	"os"
+	"path/filepath"
 	"strings"
 	"sync/atomic"
 	"testing"
@@ -536,11 +537,14 @@ func TestKeychainMarkerStaysUntilAbsent(t *testing.T) {
 	}
 }
 
-// TestRefreshKeepsItsRotatedTokenBehindAnUnsyncedMarker: a refresh whose
-// marker cannot be made durable keeps the rotated refresh token in the
-// private file, through Mint.
-func TestRefreshKeepsItsRotatedTokenBehindAnUnsyncedMarker(t *testing.T) {
-	t.Parallel()
+// behindUnsyncedMarker is a sign-in in the keychain, rt-1, whose marker can no
+// longer be made durable, and a later process that refreshes it at an issuer
+// answering every token request with status and body. sessionFile is where
+// the private file of the sign-in would be; ring holds the keychain copy.
+func behindUnsyncedMarker(t *testing.T, status int, body string) (
+	later *Service, profile Profile, ring *watchRing, sessionFile string,
+) {
+	t.Helper()
 
 	var issuer *httptest.Server
 
@@ -555,8 +559,8 @@ func TestRefreshKeepsItsRotatedTokenBehindAnUnsyncedMarker(t *testing.T) {
 				`/oauth/token","revocation_endpoint":"` + issuer.URL + `/oauth/revoke",` +
 				`"device_authorization_endpoint":"` + issuer.URL + `/oauth/device_authorization"}`))
 		case "/oauth/token":
-			_, err = w.Write([]byte(`{"access_token":"at-2","refresh_token":"rt-rotated","token_type":"Bearer",` +
-				`"expires_in":900}`))
+			w.WriteHeader(status)
+			_, err = w.Write([]byte(body))
 		default:
 			w.WriteHeader(http.StatusNotFound)
 		}
@@ -567,7 +571,7 @@ func TestRefreshKeepsItsRotatedTokenBehindAnUnsyncedMarker(t *testing.T) {
 	}))
 	t.Cleanup(issuer.Close)
 
-	service, _, profile := markedService(t)
+	service, ring, profile := markedService(t)
 	profile.Issuer = issuer.URL
 	session := &Session{
 		Version: sessionVersion, ID: "a", Issuer: issuer.URL, ClientID: HepClient, RefreshToken: "rt-1",
@@ -590,21 +594,59 @@ func TestRefreshKeepsItsRotatedTokenBehindAnUnsyncedMarker(t *testing.T) {
 		}
 	})
 
-	later := &Service{
+	later = &Service{
 		HTTP: issuer.Client(), Now: time.Now, SessionDir: service.SessionDir, SessionStore: service.SessionStore,
 	}
+
+	return later, profile, ring, credentialsDir + "/" + profile.SessionName() + ".secret"
+}
+
+// TestRefreshKeepsItsRotatedTokenBehindAnUnsyncedMarker: a refresh whose
+// marker cannot be made durable keeps the rotated refresh token in the
+// private file, through Mint.
+func TestRefreshKeepsItsRotatedTokenBehindAnUnsyncedMarker(t *testing.T) {
+	t.Parallel()
+
+	later, profile, _, sessionFile := behindUnsyncedMarker(t, http.StatusOK,
+		`{"access_token":"at-2","refresh_token":"rt-rotated","token_type":"Bearer","expires_in":900}`)
+
 	if _, err := later.Mint(t.Context(), profile, AudienceRegistry, "", ""); err != nil {
 		t.Fatalf("Mint behind an unsynced marker = %v", err)
 	}
 
-	if err := os.Chmod(credentialsDir, 0o700); err != nil { //nolint:gosec // G302: a private directory again.
+	if err := os.Chmod(filepath.Dir(sessionFile), 0o700); err != nil { //nolint:gosec // G302: private again.
 		t.Fatal(err)
 	}
 
-	secret := credentialsDir + "/" + profile.SessionName() + ".secret"
-
-	body, err := os.ReadFile(secret) //nolint:gosec // G304: the test's own credentials file.
+	body, err := os.ReadFile(sessionFile) //nolint:gosec // G304: the test's own credentials file.
 	if err != nil || !strings.Contains(string(body), "rt-rotated") {
 		t.Fatalf("the rotated refresh token is not in the private file: %v", err)
+	}
+}
+
+// TestNotGrantedRefreshRotatesNothing: an issuer that does not grant an
+// approved audience rotated nothing, so recording that behind an unsynced
+// marker writes no private file and leaves the keychain sign-in as it was.
+func TestNotGrantedRefreshRotatesNothing(t *testing.T) {
+	t.Parallel()
+
+	later, profile, ring, sessionFile := behindUnsyncedMarker(t, http.StatusBadRequest,
+		`{"error":"invalid_target"}`)
+	before := ring.mapRing[credentials.Service+"/"+profile.SessionName()]
+
+	if _, err := later.Mint(t.Context(), profile, AudienceRegistry, "", ""); !IsNotGranted(err) {
+		t.Fatalf("Mint of an audience the issuer does not grant = %v", err)
+	}
+
+	if err := os.Chmod(filepath.Dir(sessionFile), 0o700); err != nil { //nolint:gosec // G302: private again.
+		t.Fatal(err)
+	}
+
+	if _, err := os.Lstat(sessionFile); !errors.Is(err, os.ErrNotExist) {
+		t.Fatalf("a refresh that rotated nothing wrote the private file: %v", err)
+	}
+
+	if ring.mapRing[credentials.Service+"/"+profile.SessionName()] != before {
+		t.Fatal("the keychain sign-in changed")
 	}
 }

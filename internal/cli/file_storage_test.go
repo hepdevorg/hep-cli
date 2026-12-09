@@ -266,3 +266,48 @@ func TestChatDeviceStatusWithoutKeyringOrSeat(t *testing.T) {
 		t.Fatalf("status = %s", out)
 	}
 }
+
+// TestChatDeviceSaveFailuresNameTheirCause: when the seat's private file
+// cannot be written, the receipt of a resumed join and the revocation
+// receipt of a disconnect fail with the cause, not advice about a keyring.
+func TestChatDeviceSaveFailuresNameTheirCause(t *testing.T) {
+	t.Parallel()
+
+	join := []string{"device", "join", "--omp-session", ompJoinOwner}
+	locked := func(f *chatChooserFixture) func() {
+		dir := filepath.Join(f.env.AccountHome, ".local/state/hep/chat-device/credentials")
+		if err := os.Chmod(dir, 0o500); err != nil { //nolint:gosec // G302: a directory hep cannot write.
+			t.Fatal(err)
+		}
+
+		return func() {
+			if err := os.Chmod(dir, 0o700); err != nil { //nolint:gosec // G302: a private directory again.
+				t.Error(err)
+			}
+		}
+	}
+	refused := func(name, out string) {
+		t.Helper()
+
+		if !strings.Contains(out, "permission denied") || strings.Contains(out, "unlock the OS credential store") {
+			t.Errorf("%s: %s; want the cause, no keyring advice", name, out)
+		}
+	}
+
+	// A join left pending (another seat answered) resumes into its receipt.
+	f := newChatChooserFixture(t)
+	f.env.Keyring = downRing{}
+	f.currentSeat = strings.Replace(chooserSeatJSON, chooserSeat, ompOtherSession, 1)
+	f.run(exit.Auth, "", join...)
+	f.currentSeat = chooserSeatJSON
+	unlock := locked(f)
+	refused("receipt", f.run(exit.Blocked, "", join...))
+	unlock()
+
+	f = newChatChooserFixture(t)
+	f.env.Keyring = downRing{}
+	f.run(exit.OK, "", join...)
+	unlock = locked(f)
+	refused("revocation receipt", f.run(exit.Blocked, "", "device", "disconnect"))
+	unlock()
+}
