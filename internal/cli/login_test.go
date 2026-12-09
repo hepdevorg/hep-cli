@@ -281,7 +281,7 @@ func TestMintSerializedByTheSessionLock(t *testing.T) {
 			f.issuer.reused.Load(), f.issuer.ended.Load())
 	}
 
-	if !strings.Contains(f.read(".hep-session/credentials/session-qa.secret"), f.issuer.refreshToken()) {
+	if !strings.Contains(f.read(".local/state/hep/session/credentials/session-qa.secret"), f.issuer.refreshToken()) {
 		t.Fatal("the rotated refresh token was not stored")
 	}
 }
@@ -296,9 +296,9 @@ func TestLoginWithoutKeyringKeepsTokensInFiles(t *testing.T) {
 	f.keyringDown = true
 	f.login()
 
-	stored := ".hep-session/credentials/session-qa.secret"
+	stored := ".local/state/hep/session/credentials/session-qa.secret"
 
-	for _, rel := range []string{stored, ".hep-session/credentials/session-qa-gateway.secret"} {
+	for _, rel := range []string{stored, ".local/state/hep/session/credentials/session-qa-gateway.secret"} {
 		info, err := os.Stat(f.path(rel))
 		if err != nil || info.Mode().Perm() != 0o600 {
 			t.Fatalf("%s is not a private file: %v", rel, err)

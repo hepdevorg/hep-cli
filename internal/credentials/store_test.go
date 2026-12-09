@@ -107,7 +107,7 @@ func TestKeyringRoundTrip(t *testing.T) {
 }
 
 // Without a reachable keyring, a secret goes to a private file, and the
-// store tells its notice; a keyring-only save refuses and writes nothing.
+// store tells its notice.
 func TestUnavailableKeyringUsesAPrivateFile(t *testing.T) {
 	t.Parallel()
 
@@ -117,16 +117,7 @@ func TestUnavailableKeyringUsesAPrivateFile(t *testing.T) {
 
 	store := credentials.New(&fakeKeyring{broken: true}, dir).Noticing(func(d string) { noticed = append(noticed, d) })
 
-	_, err := store.SaveKeyring("gateway-qa", []byte("hep-v1-secret"))
-	if !errors.Is(err, credentials.ErrUnavailable) || exit.CodeOf(err) != exit.Blocked {
-		t.Fatalf("SaveKeyring = %v; want ErrUnavailable (exit blocked)", err)
-	}
-
-	if _, err = os.Stat(dir); !errors.Is(err, os.ErrNotExist) || len(noticed) != 0 {
-		t.Fatalf("a refused save must write nothing: %v", err)
-	}
-
-	_, _, err = store.Load("gateway-qa")
+	_, _, err := store.Load("gateway-qa")
 	if !errors.Is(err, credentials.ErrUnavailable) || exit.CodeOf(err) != exit.Blocked {
 		t.Fatalf("Load from an unreachable keyring = %v; want ErrUnavailable (exit blocked), not not_found", err)
 	}

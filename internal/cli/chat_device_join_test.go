@@ -351,16 +351,8 @@ func TestChatDeviceChooserRefusesUnverifiedApprovalURLs(t *testing.T) {
 	}
 }
 
-func TestChatDeviceChooserRequiresStoreAndRecoversFromCancel(t *testing.T) {
+func TestChatDeviceChooserRecoversFromCancel(t *testing.T) {
 	f := newChatChooserFixture(t)
-	f.env.Keyring = downRing{}
-	f.run(exit.Blocked, "", "device", "join")
-
-	if len(f.calls) != 0 || f.opened != "" {
-		t.Fatal("the join started before checking the OS credential store")
-	}
-
-	f.env.Keyring = memRing{secrets: f.secrets}
 
 	ctx, cancel := context.WithCancel(t.Context())
 	defer cancel()

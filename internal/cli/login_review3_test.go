@@ -35,8 +35,8 @@ func TestFileSignInAndPendingRevokesAreSharedAcrossConfigHomes(t *testing.T) {
 		t.Fatalf("logout in a third config root did not revoke both file-backed grants: %d revocations", len(got))
 	}
 
-	if f.exists(".hep-session/credentials/session-qa.secret") ||
-		f.exists(".hep-session/credentials/session-qa-revoke.secret") {
+	if f.exists(".local/state/hep/session/credentials/session-qa.secret") ||
+		f.exists(".local/state/hep/session/credentials/session-qa-revoke.secret") {
 		t.Fatal("logout left file-backed credentials behind")
 	}
 }
@@ -55,7 +55,7 @@ func TestRetireOnlyLegacyFilesInCurrentConfig(t *testing.T) {
 	current := f.issuer.refreshToken()
 
 	const (
-		shared = ".hep-session/credentials/"
+		shared = ".local/state/hep/session/credentials/"
 		legacy = ".config/hep/credentials/"
 		other  = "other-config/hep/credentials/"
 	)
@@ -162,7 +162,7 @@ func TestLoginRetiresTombstonedKeyringGrantBehindSharedFile(t *testing.T) {
 
 	const (
 		marker = ".config/hep/credentials/session-qa.deleted"
-		file   = ".hep-session/credentials/session-qa.secret"
+		file   = ".local/state/hep/session/credentials/session-qa.secret"
 		prior  = "fixture-shared-file-refresh"
 	)
 
@@ -205,7 +205,7 @@ func TestFileSignInThroughAliasOfSharedStore(t *testing.T) {
 	f.login()
 
 	alias := t.TempDir()
-	if err := os.Symlink(f.path(".hep-session"), alias+"/hep"); err != nil {
+	if err := os.Symlink(f.path(".local/state/hep/session"), alias+"/hep"); err != nil {
 		t.Fatal(err)
 	}
 
@@ -251,7 +251,7 @@ func TestLoginAcrossConfigHomesKeepsLockedKeyringSession(t *testing.T) {
 	_, stderr, code := f.run("", "login")
 	if code != int(exit.Blocked) || !strings.Contains(stderr, "unlock the OS credential store") ||
 		f.issuer.deviceForm.Load() != devices || f.session() != previous ||
-		f.exists(".hep-session/credentials/session-qa.secret") {
+		f.exists(".local/state/hep/session/credentials/session-qa.secret") {
 		t.Fatalf("login over a locked keyring sign-in in another config root = %d, %q", code, stderr)
 	}
 }
@@ -262,7 +262,7 @@ func TestLoginKeepsLockedKeyringSignInFromOlderHep(t *testing.T) {
 	f := newFixture(t)
 	f.login()
 
-	if err := os.Remove(f.path(".hep-session/credentials/session-qa.keyring")); err != nil {
+	if err := os.Remove(f.path(".local/state/hep/session/credentials/session-qa.keyring")); err != nil {
 		t.Fatal(err)
 	}
 
@@ -309,7 +309,7 @@ func TestRevokeListOutlivesTheSessionMarker(t *testing.T) {
 	f.issuer.revokeStatus.Store(0)
 	f.login()
 
-	if !f.exists(".hep-session/credentials/session-qa.secret") ||
+	if !f.exists(".local/state/hep/session/credentials/session-qa.secret") ||
 		f.exists("other-config/hep/credentials/session-qa.secret") {
 		t.Fatal("the opted-in file did not stay in the account's shared store")
 	}

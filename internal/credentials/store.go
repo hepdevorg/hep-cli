@@ -160,7 +160,7 @@ func checkName(name string) error {
 // keyring (Load reads it first), and a successful keyring save removes it, so
 // a stale copy never shadows a newer secret.
 func (s Store) Save(name string, secret []byte) (Location, error) {
-	location, err := s.SaveKeyring(name, secret)
+	location, err := s.saveKeyring(name, secret)
 	if !errors.Is(err, ErrUnavailable) {
 		return location, err
 	}
@@ -168,10 +168,9 @@ func (s Store) Save(name string, secret []byte) (Location, error) {
 	return s.saveFile(name, secret)
 }
 
-// SaveKeyring stores secret under name in the OS credential store only, for
-// a secret that must never go to a file (the Chat device seat); an
+// saveKeyring stores secret under name in the OS credential store only; an
 // unavailable store is ErrUnavailable.
-func (s Store) SaveKeyring(name string, secret []byte) (Location, error) {
+func (s Store) saveKeyring(name string, secret []byte) (Location, error) {
 	if err := checkName(name); err != nil {
 		return "", err
 	}

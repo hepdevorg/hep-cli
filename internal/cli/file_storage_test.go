@@ -51,13 +51,13 @@ func TestStorageWithoutKeyringIsAPrivateFile(t *testing.T) {
 		t.Errorf("login --json = %q, %v; want one document with storage file", stdout, err)
 	}
 
-	sessions := f.path(".hep-session/credentials")
+	sessions := f.path(".local/state/hep/session/credentials")
 	if notice := fileNotice("hep's sign-in", sessions); strings.Count(stderr, notice) != 1 ||
 		strings.Contains(stdout, "credential store") {
 		t.Errorf("login stderr = %q; want %q once, and nothing on stdout", stderr, notice)
 	}
 
-	session := ".hep-session/credentials/session-qa.secret"
+	session := ".local/state/hep/session/credentials/session-qa.secret"
 	requirePrivate(f, session)
 
 	refresh := f.issuer.refreshToken()
@@ -158,30 +158,10 @@ func TestStorageWithKeyringWritesNoFile(t *testing.T) {
 		t.Fatalf("with a keyring: %d, %q %q", code, stderr, keyErr)
 	}
 
-	for _, dir := range []string{".hep-session/credentials", ".config/hep/credentials"} {
+	for _, dir := range []string{".local/state/hep/session/credentials", ".config/hep/credentials"} {
 		matches, err := filepath.Glob(filepath.Join(f.path(dir), "*.secret"))
 		if err != nil || len(matches) != 0 {
 			t.Errorf("secrets went to files beside a working keyring: %v", matches)
-		}
-	}
-}
-
-// TestAllowFileStorageIsGone: the retired opt-in is an unknown flag.
-func TestAllowFileStorageIsGone(t *testing.T) {
-	t.Parallel()
-
-	f := newFixture(t)
-
-	for _, args := range [][]string{
-		{"login", "--allow-file-storage"},
-		{"key", "store", "todo", "--key-stdin", "--allow-file-storage"},
-		{"install", "gateway", "--yes", "--allow-file-storage"},
-		{"install", "hepm", "--yes", "--allow-file-storage"},
-		{"install", "registry", "--yes", "--allow-file-storage"},
-	} {
-		if _, stderr, code := f.run(scopedKey("g")+"\n", args...); code != int(exit.Usage) ||
-			!strings.Contains(stderr, "unknown flag") {
-			t.Errorf("%v = %d, %q; want an unknown flag", args, code, stderr)
 		}
 	}
 }
@@ -207,5 +187,43 @@ func (f *fixture) writeMode(rel, body string, mode os.FileMode) {
 
 	if err := os.Chmod(f.path(rel), mode); err != nil {
 		f.t.Fatal(err)
+	}
+}
+
+// TestChatDeviceSeatWithoutKeyringIsAPrivateFile: the Chat device seat
+// falls back to a private file like the sign-in, says so once, and is read
+// back from it; with a keyring nothing goes to a file.
+func TestChatDeviceSeatWithoutKeyringIsAPrivateFile(t *testing.T) {
+	t.Parallel()
+
+	dir := ".local/state/hep/chat-device/credentials"
+
+	for _, keyring := range []bool{false, true} {
+		f := newChatChooserFixture(t)
+		home := f.env.AccountHome
+
+		if !keyring {
+			f.env.Keyring = downRing{}
+		}
+
+		out := f.run(exit.OK, "", "device", "join", "--omp-session", ompJoinOwner)
+		seat := filepath.Join(home, dir, "session-chat-device-qa.secret")
+		notice := fileNotice("the Chat device seat", filepath.Join(home, dir))
+		_, err := os.Lstat(seat)
+
+		switch {
+		case keyring && (err == nil || strings.Contains(out, "credential store is unavailable")):
+			t.Errorf("a seat went to a file beside a working keyring: %s", out)
+		case !keyring && (err != nil || strings.Count(out, notice) != 1):
+			t.Errorf("join without a keyring = %v, %s; want the seat in a file and %q once", err, out, notice)
+		}
+
+		if !keyring {
+			if info, err := os.Lstat(seat); err != nil || info.Mode().Perm() != 0o600 {
+				t.Errorf("the seat file is not private: %v", err)
+			}
+		}
+
+		f.run(exit.OK, "", "device", "status", "--omp-session", ompJoinOwner)
 	}
 }

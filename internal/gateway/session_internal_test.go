@@ -47,7 +47,7 @@ func TestHumanSessionDoesNotUseAnotherClient(t *testing.T) {
 		ClientID: chatSeatClient, RefreshToken: "fixture-refresh-token",
 	}
 
-	if _, err := service.saveSession(profile, session); err != nil {
+	if _, err := service.saveSession(profile, session, false); err != nil {
 		t.Fatal(err)
 	}
 
@@ -158,7 +158,7 @@ func TestMintCancelledRefreshesNothing(t *testing.T) {
 	stale := &Session{
 		Version: sessionVersion, ID: "s1", Issuer: issuer.URL, ClientID: HepClient, RefreshToken: "rt-1",
 	}
-	if _, err := service.saveSession(profile, stale); err != nil {
+	if _, err := service.saveSession(profile, stale, false); err != nil {
 		t.Fatal(err)
 	}
 
@@ -197,7 +197,7 @@ func TestMintBoundToItsSignIn(t *testing.T) {
 	other := &Session{
 		Version: sessionVersion, ID: "s2", Issuer: issuer.URL, ClientID: HepClient, RefreshToken: "rt-2",
 	}
-	if _, err := service.saveSession(profile, other); err != nil {
+	if _, err := service.saveSession(profile, other, false); err != nil {
 		t.Fatal(err)
 	}
 
@@ -338,6 +338,7 @@ func TestNoUnmarkedKeychainWrite(t *testing.T) {
 	location, err := service.saveSession(
 		profile,
 		&Session{Version: sessionVersion, ID: "a", ClientID: HepClient, RefreshToken: "rt"},
+		false,
 	)
 	if err != nil {
 		t.Fatal(err)
@@ -366,7 +367,8 @@ func markedService(t *testing.T) (*Service, *watchRing, Profile) {
 
 // TestUnsyncedMarkerIsNotTrusted: a marker whose directory did not sync does not count:
 // no keychain write follows it, in this process or in a later one that finds it in place,
-// until the directory syncs; the sign-in goes to the private file meanwhile.
+// until the directory syncs. A new sign-in is refused meanwhile: only a rotated one
+// falls back to the private file (TestUnsyncedMarkerFallsBackToTheFile).
 func TestUnsyncedMarkerIsNotTrusted(t *testing.T) {
 	t.Parallel()
 
@@ -390,14 +392,14 @@ func TestUnsyncedMarkerIsNotTrusted(t *testing.T) {
 
 	session := &Session{Version: sessionVersion, ID: "a", ClientID: HepClient, RefreshToken: "rt"}
 
-	if location, err := service.saveSession(profile, session); err != nil || location != credentials.InFile {
-		t.Fatalf("save with an unsynced marker = %q, %v; want the private file", location, err)
+	if _, err := service.saveSession(profile, session, false); err == nil {
+		t.Fatal("a sign-in was saved after its marker failed to sync")
 	}
 
 	// A later process finds the marker in place, still unsynced.
 	later := &Service{Now: time.Now, SessionDir: service.SessionDir, SessionStore: service.SessionStore}
-	if location, err := later.saveSession(profile, session); err != nil || location != credentials.InFile {
-		t.Fatalf("a later process trusted the unsynced marker: %q, %v", location, err)
+	if _, err := later.saveSession(profile, session, false); err == nil {
+		t.Fatal("a later process trusted the unsynced marker")
 	}
 
 	if _, written := ring.seen[profile.SessionName()]; written {
@@ -408,7 +410,7 @@ func TestUnsyncedMarkerIsNotTrusted(t *testing.T) {
 		t.Fatal(err)
 	}
 
-	if location, err := later.saveSession(profile, session); err != nil || location != credentials.InKeyring {
+	if location, err := later.saveSession(profile, session, false); err != nil || location != credentials.InKeyring {
 		t.Fatalf("save once the marker syncs = %q, %v", location, err)
 	}
 }
@@ -422,7 +424,7 @@ func TestUnsyncedMarkerFallsBackToTheFile(t *testing.T) {
 	credentialsDir := service.SessionDir + "/credentials"
 	first := &Session{Version: sessionVersion, ID: "a", ClientID: HepClient, RefreshToken: "rt-1"}
 
-	if location, err := service.saveSession(profile, first); err != nil || location != credentials.InKeyring {
+	if location, err := service.saveSession(profile, first, false); err != nil || location != credentials.InKeyring {
 		t.Fatalf("first save = %q, %v", location, err)
 	}
 
@@ -443,7 +445,7 @@ func TestUnsyncedMarkerFallsBackToTheFile(t *testing.T) {
 	later := &Service{Now: time.Now, SessionDir: service.SessionDir, SessionStore: service.SessionStore}
 	rotated := &Session{Version: sessionVersion, ID: "a", ClientID: HepClient, RefreshToken: "rt-2"}
 
-	location, err := later.saveSession(profile, rotated)
+	location, err := later.saveSession(profile, rotated, true)
 	if err != nil || location != credentials.InFile {
 		t.Fatalf("save with an unsynced marker = %q, %v; want the file", location, err)
 	}
@@ -472,6 +474,7 @@ func TestKeychainMarkerBeforeTheWrite(t *testing.T) {
 	if _, err := service.saveSession(
 		profile,
 		&Session{Version: sessionVersion, ID: "a", ClientID: HepClient, RefreshToken: "rt"},
+		false,
 	); err != nil {
 		t.Fatal(err)
 	}
@@ -498,6 +501,7 @@ func TestKeychainMarkerStaysUntilAbsent(t *testing.T) {
 	if _, err := service.saveSession(
 		profile,
 		&Session{Version: sessionVersion, ID: "a", ClientID: HepClient, RefreshToken: "rt"},
+		false,
 	); err != nil {
 		t.Fatal(err)
 	}

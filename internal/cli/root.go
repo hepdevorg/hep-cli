@@ -74,6 +74,10 @@ func (env *Env) accountHome() string {
 	return osAccountHome()
 }
 
+// accountStateDir is hep's state of the OS account under home (accountHome):
+// the sign-in and the Chat device seat, shared by every config directory.
+func accountStateDir(home string) string { return filepath.Join(home, ".local", "state", "hep") }
+
 // osAccountHome is the OS account's home from the account database. It is
 // assigned only before any command runs: the test binary replaces it so no
 // test reaches the person's real sign-in state.

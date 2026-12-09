@@ -50,7 +50,7 @@ func (p Profile) RevokeName() string { return p.SessionName() + "-revoke" }
 // loadRevokes reads the replaced sign-ins still to revoke. A list the OS credential store
 // may hold but cannot read now is an error: writing one beside it would shadow it.
 func (s *Service) loadRevokes(profile Profile) ([]pendingRevoke, error) {
-	body, location, err := s.SessionStore.Load(profile.RevokeName())
+	body, _, err := s.SessionStore.Load(profile.RevokeName())
 	if errors.Is(err, credentials.ErrNotFound) {
 		return nil, nil
 	}
@@ -68,10 +68,6 @@ func (s *Service) loadRevokes(profile Profile) ([]pendingRevoke, error) {
 
 	if err != nil {
 		return nil, err
-	}
-
-	if profile.chatDevice && location != credentials.InKeyring {
-		return nil, exit.New(exit.Blocked, "the Chat device revocation list is not in the OS credential store")
 	}
 
 	return decodeRevokes(body), nil
@@ -100,7 +96,7 @@ func (s *Service) saveRevokes(profile Profile, entries []pendingRevoke) error {
 		return err
 	}
 
-	_, err = s.saveMarked(s.sessionCredentials(), profile.RevokeName(), body, profile.chatDevice)
+	_, err = s.saveMarked(s.sessionCredentials(), profile.RevokeName(), body, false)
 
 	return err
 }
@@ -112,9 +108,9 @@ func (s *Service) saveRevokes(profile Profile, entries []pendingRevoke) error {
 // keychain that recovers in between never gets it unmarked); a marker found
 // in place is synced once per process before the first keychain write, since
 // an earlier sync of it may have failed. A marker that cannot be made durable
-// leaves the private file, so a rotated refresh token is never lost. A
-// keyringOnly secret (the Chat device seat's) never goes to a file.
-func (s *Service) saveMarked(c credentialScope, name string, secret []byte, keyringOnly bool) (
+// while the keychain answers fails the save, except for a rotated refresh
+// token, which goes to the private file so it is never lost.
+func (s *Service) saveMarked(c credentialScope, name string, secret []byte, rotated bool) (
 	credentials.Location, error,
 ) {
 	path := c.marker(name)
@@ -125,28 +121,27 @@ func (s *Service) saveMarked(c credentialScope, name string, secret []byte, keyr
 	case credentialPathMayExist(path):
 		err = s.syncMarker(path)
 	case !c.store.KeyringAvailable():
-		err = credentials.ErrUnavailable
+		return c.store.SaveFile(name, secret)
 	default:
 		err = s.markKeyring(path)
 	}
 
 	switch {
-	case err != nil && keyringOnly:
-		return "", err
-	case err != nil:
+	case err != nil && rotated:
 		return c.store.SaveFile(name, secret)
-	case keyringOnly:
-		return c.store.SaveKeyring(name, secret)
+	case err != nil:
+		return "", err
 	default:
 		return c.store.Save(name, secret)
 	}
 }
 
 // deleteMarked deletes the secret name, and its marker once the OS credential
-// store answered that it holds no such secret.
+// store answered that it holds no such secret. With no private file and no
+// marker, a store that does not answer holds none either.
 func (s *Service) deleteMarked(c credentialScope, name string) error {
 	err := c.store.Delete(name)
-	if errors.Is(err, credentials.ErrNotFound) {
+	if errors.Is(err, credentials.ErrNotFound) || errors.Is(err, credentials.ErrUnavailable) && !c.marked(name) {
 		err = nil
 	}
 

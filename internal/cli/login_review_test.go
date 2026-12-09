@@ -223,7 +223,7 @@ func TestHepmUninstallLogoutWithoutKeyring(t *testing.T) {
 
 	stdout, stderr, code := f.run("", "uninstall", "hepm", "--yes", "--logout")
 	if code != 0 || !strings.Contains(stdout, "Signed hep out") ||
-		f.exists(".hep-session/credentials/session-qa.secret") ||
+		f.exists(".local/state/hep/session/credentials/session-qa.secret") ||
 		!slices.Contains(listOf(&f.issuer.revoked), token) {
 		t.Fatalf("uninstall --logout without a keyring = %d, %q, %q", code, stdout, stderr)
 	}

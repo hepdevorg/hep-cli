@@ -343,7 +343,7 @@ func TestGatewaySignInRevokedOnLockError(t *testing.T) {
 	f := newFixture(t)
 	f.login()
 	previous := f.session()
-	path := f.path(".hep-session/gateway/session-qa.lock")
+	path := f.path(".local/state/hep/session/gateway/session-qa.lock")
 
 	if err := os.Remove(path); err != nil && !os.IsNotExist(err) {
 		t.Fatal(err)

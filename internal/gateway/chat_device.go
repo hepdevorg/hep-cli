@@ -5,6 +5,7 @@ import (
 	"context"
 	"errors"
 
+	"github.com/hepdevorg/hep-cli/internal/credentials"
 	"github.com/hepdevorg/hep-cli/internal/exit"
 )
 
@@ -68,6 +69,19 @@ type ChatDeviceJoin struct {
 	Enroll func(context.Context, string, ChatDeviceBinding, bool, func(string) error) (string, error)
 }
 
+// loadSeat reads the stored Chat device seat; nil when there is none. A store
+// that does not answer, where hep never kept the seat (no marker), holds none:
+// hep's private file would.
+func (s *Service) loadSeat(profile Profile) (*Session, error) {
+	session, _, err := s.LoadSession(profile)
+	if errors.Is(err, credentials.ErrUnavailable) && !s.SessionStore.KeyringAvailable() &&
+		!s.sessionCredentials().marked(profile.SessionName()) {
+		return nil, nil
+	}
+
+	return session, err
+}
+
 // JoinChatDevice keeps the grant and intent before attempting enrollment. A
 // failed or interrupted enrollment can resume on exactly that Accounts session.
 func (s *Service) JoinChatDevice(
@@ -76,13 +90,6 @@ func (s *Service) JoinChatDevice(
 	profile = profile.ForChatDevice()
 	intent := join.Intent
 	chooser := join.Verify != nil
-
-	if !s.SessionStore.KeyringAvailable() {
-		return ChatDeviceBinding{}, exit.New(
-			exit.Blocked,
-			"unlock the OS credential store before joining a Chat device",
-		)
-	}
 
 	unlock, err := s.lockSession(profile)
 	if err != nil {
@@ -94,7 +101,7 @@ func (s *Service) JoinChatDevice(
 		return ChatDeviceBinding{}, err
 	}
 
-	previous, _, err := s.LoadSession(profile)
+	previous, err := s.loadSeat(profile)
 	if err != nil {
 		unlock()
 		return ChatDeviceBinding{}, err
@@ -145,7 +152,7 @@ func (s *Service) JoinChatDevice(
 
 	// Durable pending state is never a replacement, even if another process
 	// joined while the browser was granting approval.
-	previous, _, err = s.LoadSession(profile)
+	previous, err = s.loadSeat(profile)
 	if err != nil || previous != nil {
 		if err == nil {
 			err = errChatDeviceAlreadyJoined
@@ -175,7 +182,7 @@ func (s *Service) JoinChatDevice(
 
 	session.ChatDevice = &intent
 
-	if _, err = s.saveSession(profile, session); err != nil {
+	if _, err = s.saveSession(profile, session, false); err != nil {
 		return ChatDeviceBinding{}, errors.Join(
 			exit.New(exit.Blocked, "could not save the pending Chat device in the OS credential store"),
 			s.revokeRejected(ctx, profile, session, chooser),
@@ -251,7 +258,7 @@ func (s *Service) finishChatDeviceJoin(
 // The shared lock covers both the recovery receipt and promotion to an active
 // seat. Recheck that each write still belongs to exactly the same local grant.
 func (s *Service) saveChatDeviceReceipt(profile Profile, session *Session, id string, confirmed bool) error {
-	current, _, err := s.LoadSession(profile)
+	current, err := s.loadSeat(profile)
 	if err != nil {
 		return err
 	}
@@ -266,7 +273,7 @@ func (s *Service) saveChatDeviceReceipt(profile Profile, session *Session, id st
 		current.ChatDevice.SeatReceiptID = id
 	}
 
-	if _, err = s.saveSession(profile, current); err != nil {
+	if _, err = s.saveSession(profile, current, false); err != nil {
 		return exit.New(
 			exit.Blocked,
 			"could not save the Chat device receipt; retry the same join after unlocking the OS credential store",
@@ -376,7 +383,7 @@ func (s *Service) WithChatDevice(
 	}
 	defer unlock()
 
-	session, _, err := s.LoadSession(profile)
+	session, err := s.loadSeat(profile)
 	if err != nil {
 		return err
 	}
@@ -433,7 +440,7 @@ func (s *Service) withChatDeviceToken(
 
 func (s *Service) markChatDeviceRevoked(profile Profile, session *Session) error {
 	session.ChatDevice.Revoked = true
-	if _, err := s.saveSession(profile, session); err != nil {
+	if _, err := s.saveSession(profile, session, false); err != nil {
 		return exit.New(
 			exit.Blocked,
 			"could not save the Chat device revocation receipt; unlock the OS credential store and retry disconnect",

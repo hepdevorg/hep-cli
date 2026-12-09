@@ -59,9 +59,10 @@ func loginCommand(env *Env) *cobra.Command {
 		Use:   "login",
 		Short: "Sign hep in to one hepos environment with a device code",
 		Long: "Open the address shown, confirm the device code and pick the workspace. The approval page " +
-			"lists the products the workspace grants. hep keeps one sign-in per environment in the OS credential " +
-			"store (a private mode-0600 file without one) and mints a separate short-lived access token when a product needs it. Signing in again " +
-			"replaces the earlier sign-in and signs it out. Use `hep key` to manage scoped workspace keys separately.",
+			"lists the products the workspace grants. hep keeps one sign-in per environment in the OS " +
+			"credential store (a private mode-0600 file without one) and mints a separate short-lived access " +
+			"token when a product needs it. Signing in again replaces the earlier sign-in and signs it out. " +
+			"Use `hep key` to manage scoped workspace keys separately.",
 		RunE: func(cmd *cobra.Command, _ []string) error {
 			run, err := newSignInRun(env, cmd, envName)
 			if err != nil {

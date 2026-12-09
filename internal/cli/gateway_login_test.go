@@ -86,7 +86,7 @@ func TestGatewayLoginIsTheDefault(t *testing.T) {
 		delete(after, ".config/hep/gateway/install.json")
 		// hep's sign-in stays (no --logout), and with it the non-secret marker that it is
 		// in the OS credential store.
-		delete(after, ".hep-session/credentials/session-qa.keyring")
+		delete(after, ".local/state/hep/session/credentials/session-qa.keyring")
 		assertSame(t, before, after, "uninstall")
 
 		for _, rel := range []string{
@@ -669,12 +669,12 @@ func TestGatewayLoginConfigsHoldNoToken(t *testing.T) {
 	}
 
 	// Only the non-secret marker that the sign-in is in the OS credential store.
-	if entries, err := os.ReadDir(f.path(".hep-session/credentials")); err != nil || len(entries) != 1 ||
-		entries[0].Name() != "session-qa.keyring" || f.read(".hep-session/credentials/session-qa.keyring") != "" {
+	if entries, err := os.ReadDir(f.path(".local/state/hep/session/credentials")); err != nil || len(entries) != 1 ||
+		entries[0].Name() != "session-qa.keyring" || f.read(".local/state/hep/session/credentials/session-qa.keyring") != "" {
 		t.Fatalf("hep wrote credential files with an OS keyring: %v", entries)
 	}
 
-	if _, err := os.Stat(f.path(".hep-session/gateway/session-qa.lock")); err != nil {
+	if _, err := os.Stat(f.path(".local/state/hep/session/gateway/session-qa.lock")); err != nil {
 		t.Fatal("the session lock was not used")
 	}
 }

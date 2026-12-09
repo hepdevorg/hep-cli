@@ -177,10 +177,10 @@ func (s *Service) loadSharedSession(profile Profile) (*Session, credentials.Loca
 		return nil, "", err
 	}
 
-	if profile.chatDevice && (location != credentials.InKeyring || session.ChatDevice == nil) {
+	if profile.chatDevice && session.ChatDevice == nil {
 		return nil, "", exit.New(
 			exit.Blocked,
-			"the Chat device enrollment is not usable in the OS credential store; revoke it in Chat and Accounts",
+			"the stored Chat device enrollment is not usable; revoke it in Chat and Accounts",
 		)
 	}
 
@@ -204,14 +204,15 @@ func (p Profile) decodeSession(body []byte) (*Session, error) {
 }
 
 // saveSession stores session, with its keychain marker (saveMarked) saying a
-// sign-in may be in the OS credential store when that store does not answer.
-func (s *Service) saveSession(profile Profile, session *Session) (credentials.Location, error) {
+// sign-in may be in the OS credential store when that store does not answer;
+// rotated is a refresh's successor, which must never be lost.
+func (s *Service) saveSession(profile Profile, session *Session, rotated bool) (credentials.Location, error) {
 	body, err := sonic.ConfigStd.Marshal(session)
 	if err != nil {
 		return "", err
 	}
 
-	return s.saveMarked(s.sessionCredentials(), profile.SessionName(), body, profile.chatDevice)
+	return s.saveMarked(s.sessionCredentials(), profile.SessionName(), body, rotated)
 }
 
 // RememberWorkspaceName records name as the display name of the workspace of
@@ -240,7 +241,7 @@ func (s *Service) RememberWorkspaceName(profile Profile, known *Session, workspa
 
 	if session.WorkspaceName != name {
 		session.WorkspaceName = name
-		if _, err = s.saveSession(profile, session); err != nil {
+		if _, err = s.saveSession(profile, session, false); err != nil {
 			return
 		}
 	}
@@ -273,8 +274,8 @@ func (a Audience) tokenFresh(token *AccessToken, now time.Time) bool {
 // storedToken is session's cached access token for audience, whatever its
 // lifetime; nil when there is none of session's or it cannot be read.
 func (s *Service) storedToken(profile Profile, session *Session, audience Audience) *AccessToken {
-	body, location, err := s.SessionStore.Load(profile.TokenName(audience))
-	if err != nil || profile.chatDevice && location != credentials.InKeyring {
+	body, _, err := s.SessionStore.Load(profile.TokenName(audience))
+	if err != nil {
 		return nil
 	}
 
@@ -319,9 +320,7 @@ func (s *Service) Cached(profile Profile, id, signIn string) (*Minted, error) {
 // minted again next time, so a failure is a warning.
 func (s *Service) cacheToken(profile Profile, audience Audience, token *AccessToken) {
 	body, err := sonic.ConfigStd.Marshal(token)
-	if err == nil && profile.chatDevice {
-		_, err = s.SessionStore.SaveKeyring(profile.TokenName(audience), body)
-	} else if err == nil {
+	if err == nil {
 		_, err = s.SessionStore.Save(profile.TokenName(audience), body)
 	}
 
@@ -512,7 +511,7 @@ func (s *Service) revokeRejected(ctx context.Context, profile Profile, rejected 
 // previousSignIn is the stored sign-in a new one replaces. An unreadable one
 // is simply replaced. One in a credential store that does not answer would be
 // orphaned, so hep refuses until it can read it, unless hep never stored this
-// sign-in (not a Chat device seat) in the OS credential store (no marker):
+// sign-in in the OS credential store (no marker):
 // then that store is absent, not locked, and holds none.
 func (s *Service) previousSignIn(profile Profile) (*Session, error) {
 	previous, _, err := s.loadSharedSession(profile)
@@ -522,7 +521,7 @@ func (s *Service) previousSignIn(profile Profile) (*Session, error) {
 		return previous, nil
 	case exit.CodeOf(err) == exit.Auth && !profile.chatDevice:
 		return nil, nil
-	case !profile.chatDevice && errors.Is(err, credentials.ErrUnavailable) && !s.SessionStore.KeyringAvailable() &&
+	case errors.Is(err, credentials.ErrUnavailable) && !s.SessionStore.KeyringAvailable() &&
 		!s.sessionCredentials().marked(profile.SessionName()):
 		return nil, nil
 	}
@@ -575,7 +574,7 @@ func (s *Service) keep(
 		session.WorkspaceName = previous.WorkspaceName
 	}
 
-	location, err := s.saveSession(profile, session)
+	location, err := s.saveSession(profile, session, false)
 	if err != nil {
 		return nil, err
 	}
@@ -789,7 +788,7 @@ func (s *Service) refreshOnce(
 		next.Granted[audience.ID] = false
 
 		// Unrecorded, it is only asked again.
-		if _, saveErr := s.saveSession(profile, &next); saveErr == nil {
+		if _, saveErr := s.saveSession(profile, &next, true); saveErr == nil {
 			*session = next
 		}
 
@@ -804,7 +803,7 @@ func (s *Service) refreshOnce(
 	next.Granted = maps.Clone(session.Granted)
 	access := next.setTokens(tokens, audience, s.Now())
 
-	if _, err = s.saveSession(profile, &next); err != nil {
+	if _, err = s.saveSession(profile, &next, true); err != nil {
 		return nil, true, err
 	}
 
