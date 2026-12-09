@@ -121,7 +121,9 @@ func gatewayKeyFor(profile gateway.Profile) productKey {
 	}
 }
 
-// lookupProfile is the compiled-in environment envName (a test's in tests).
+// lookupProfile is the compiled-in environment envName (a test's in tests)
+// with the person's HEP_<SERVICE>_URL overrides, each announced on stderr
+// once per run.
 func lookupProfile(env *Env, envName string) (gateway.Profile, error) {
 	lookup := gateway.LookupProfile
 	if env.Gateway != nil && env.Gateway.Profile != nil {
@@ -133,7 +135,31 @@ func lookupProfile(env *Env, envName string) (gateway.Profile, error) {
 		return gateway.Profile{}, exit.With(exit.Usage, err)
 	}
 
+	profile, overrides, err := profile.Override(env.Source)
+	if err != nil {
+		return gateway.Profile{}, err
+	}
+
+	for _, o := range overrides {
+		line := "hep: " + o.Variable + " overrides " + o.Service + " with " + o.Origin
+		if _, seen := env.warned.LoadOrStore(line, struct{}{}); !seen {
+			fmt.Fprintln(env.Stderr, line)
+		}
+	}
+
 	return profile, nil
+}
+
+// refuseOverrides refuses, for the reason why, a command whose hosts or
+// credentials another program uses later, when it runs hep without this
+// run's HEP_<SERVICE>_URL variables.
+func refuseOverrides(env *Env, why string) error {
+	set := gateway.OverrideVariables(env.Source)
+	if len(set) == 0 {
+		return nil
+	}
+
+	return exit.New(exit.Usage, why+"; unset "+strings.Join(set, ", ")+" first")
 }
 
 func newGatewayRun(env *Env, cmd *cobra.Command, envName string) (*gatewayRun, error) {
@@ -1500,6 +1526,11 @@ func gatewayTokenCommand(env *Env) *cobra.Command {
 			if env.Terminal != nil && env.Terminal(env.Stdout) {
 				return exit.New(exit.Blocked, "hep gateway token writes the credential only to a program that "+
 					"reads it (a harness's key helper), never to a terminal")
+			}
+
+			if err := refuseOverrides(env, "hep gateway token hands a credential to a harness, which sends it "+
+				"to the compiled --env hosts hep installed"); err != nil {
+				return err
 			}
 
 			run, err := newGatewayRun(env, cmd, envName)

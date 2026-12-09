@@ -153,14 +153,10 @@ func (c *chatCommands) newRun(ctx context.Context, cmd *cobra.Command, selection
 		return nil, err
 	}
 
-	r := &chatRun{profile: profile, http: http.Client{Timeout: 20 * time.Second}}
-
-	domain := "chat.hep.dev"
-	if profile.Name == "qa" {
-		domain = "chat.qa.hep.dev"
+	r := &chatRun{
+		profile: profile, http: http.Client{Timeout: 20 * time.Second}, api: profile.ChatAPI,
+		console: profile.ChatConsole,
 	}
-
-	r.api, r.console = "https://api."+domain, "https://app."+domain
 
 	if hooks := c.env.Chat; hooks != nil {
 		if hooks.APIURL != "" {

@@ -28,8 +28,6 @@ import (
 
 // ApprovalsHooks replaces hepos Approvals dependencies in tests.
 type ApprovalsHooks struct {
-	// Profile replaces the compiled-in environments (a local test api).
-	Profile func(name string) (approvals.Profile, error)
 	// HTTP replaces the API HTTP client; hep still refuses redirects.
 	HTTP *http.Client
 	// Now replaces the clock for `hep approvals wait`.
@@ -81,7 +79,7 @@ func approvalsCommand(env *Env) *cobra.Command {
 		RunE: func(cmd *cobra.Command, _ []string) error { return cmd.Help() },
 	}
 
-	command.PersistentFlags().StringVar(&envName, "env", approvals.DefaultEnv, "hepos environment: qa or prod")
+	command.PersistentFlags().StringVar(&envName, "env", gateway.DefaultEnv, "hepos environment: qa or prod")
 	command.AddCommand(
 		approvalsCaptureCommand(env, &envName),
 		approvalsProposeCommand(env, &envName),
@@ -99,23 +97,18 @@ type approvalsRun struct {
 	env     *Env
 	cmd     *cobra.Command
 	client  *hepa.Client
-	profile approvals.Profile
+	profile gateway.Profile
 	now     func() time.Time
 	cwd     string
 }
 
 func newApprovalsRun(env *Env, cmd *cobra.Command, envName string) (*approvalsRun, error) {
-	lookup := approvals.LookupProfile
-	if env.Approvals != nil && env.Approvals.Profile != nil {
-		lookup = env.Approvals.Profile
-	}
-
-	profile, err := lookup(envName)
+	profile, err := lookupProfile(env, envName)
 	if err != nil {
-		return nil, exit.With(exit.Usage, err)
+		return nil, err
 	}
 
-	bearer, err := approvalsBearer(env, cmd, envName)
+	bearer, err := approvalsBearer(env, cmd, profile)
 	if err != nil {
 		return nil, err
 	}
@@ -126,7 +119,7 @@ func newApprovalsRun(env *Env, cmd *cobra.Command, envName string) (*approvalsRu
 		httpClient = env.Approvals.HTTP
 	}
 
-	client, err := hepa.New(profile.API, httpClient, bearer)
+	client, err := hepa.New(profile.ApprovalsAPI, httpClient, bearer)
 	if err != nil {
 		return nil, err
 	}
@@ -153,7 +146,7 @@ func (r *approvalsRun) out() io.Writer { return r.cmd.OutOrStdout() }
 
 // consoleURL is where people review the revision of the proposal.
 func (r *approvalsRun) consoleURL(id, revision string) string {
-	return r.profile.Console + "/proposals/" + url.PathEscape(id) + "/revisions/" + url.PathEscape(revision)
+	return r.profile.ApprovalsConsole + "/proposals/" + url.PathEscape(id) + "/revisions/" + url.PathEscape(revision)
 }
 
 // apiError gives an api failure its exit code.

@@ -85,13 +85,14 @@ func (s *Session) Who() string {
 }
 
 // SessionName is the credential store name of hep's sign-in for this
-// environment; the separate Chat device uses its own credential.
+// environment and its hosts (StoreName); the separate Chat device uses its
+// own credential.
 func (p Profile) SessionName() string {
 	if p.chatDevice {
-		return "session-chat-device-" + p.Name
+		return "session-chat-device-" + p.StoreName()
 	}
 
-	return "session-" + p.Name
+	return "session-" + p.StoreName()
 }
 
 // TokenName is the credential store name of the sign-in's cached access

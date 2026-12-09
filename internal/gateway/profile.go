@@ -11,7 +11,9 @@ import (
 )
 
 // Profile is one hepos environment, compiled into the binary: hosts never
-// come from a downloaded file (spec Step 1, "Environment").
+// come from a downloaded file (spec Step 1, "Environment"). A person may
+// replace any origin with its HEP_<SERVICE>_URL variable (Override, ADR 0001
+// §5).
 type Profile struct {
 	// Name is the --env value.
 	Name string
@@ -40,8 +42,14 @@ type Profile struct {
 	// RegistryConsole is the Registry's console origin, where agents and
 	// skills are approved.
 	RegistryConsole string
-	// TodoAPI is the Todo API origin.
-	TodoAPI string
+	// TodoAPI is the Todo API origin, TodoConsole its console's origin,
+	// where people answer decisions.
+	TodoAPI, TodoConsole string
+	// ApprovalsAPI is the Approvals api plane's origin (no /v1),
+	// ApprovalsConsole its console's origin, where people decide.
+	ApprovalsAPI, ApprovalsConsole string
+	// ChatAPI is the Chat API origin, ChatConsole its console's origin.
+	ChatAPI, ChatConsole string
 	// AccountsConsole is the Accounts console origin, where scoped workspace
 	// keys (hep_) are made.
 	AccountsConsole string
@@ -56,48 +64,61 @@ type Profile struct {
 	PublishAPI string
 	// chatDevice selects the isolated Chat device seat credential.
 	chatDevice bool
+	// hosts names the overridden origins (Override): "" for the compiled
+	// ones.
+	hosts string
 }
 
 var profiles = map[string]Profile{
 	"qa": {
-		Name:            "qa",
-		Provider:        "hep-qa",
-		Display:         "hepos Gateway (QA)",
-		Gateway:         "https://gw.llm.qa.hep.dev",
-		Issuer:          "https://id.qa.hep.dev",
-		AccountsAPI:     "https://api.accounts.qa.hep.dev",
-		TodoAPI:         "https://api.todo.qa.hep.dev",
-		PublishAPI:      "https://api.hepf.qa.hep.dev",
-		FlowsAPI:        "https://api.flows.qa.hep.dev",
-		FlowsConsole:    "https://app.flows.qa.hep.dev",
-		FlowsHooks:      "https://gw.flows.qa.hep.dev",
-		Console:         "https://app.llm.qa.hep.dev",
-		Hepm:            "https://gw.mcp.qa.hep.dev",
-		Registry:        "https://api.registry.qa.hep.dev",
-		RegistryGit:     "https://git.registry.qa.hep.dev",
-		RegistryConsole: "https://app.registry.qa.hep.dev",
-		AccountsConsole: "https://app.accounts.qa.hep.dev",
-		Suite:           "https://mcp.os.qa.hep.dev",
+		Name:             "qa",
+		Provider:         "hep-qa",
+		Display:          "hepos Gateway (QA)",
+		Gateway:          "https://gw.llm.qa.hep.dev",
+		Issuer:           "https://id.qa.hep.dev",
+		AccountsAPI:      "https://api.accounts.qa.hep.dev",
+		TodoAPI:          "https://api.todo.qa.hep.dev",
+		TodoConsole:      "https://app.todo.qa.hep.dev",
+		ApprovalsAPI:     "https://api.approvals.qa.hep.dev",
+		ApprovalsConsole: "https://app.approvals.qa.hep.dev",
+		ChatAPI:          "https://api.chat.qa.hep.dev",
+		ChatConsole:      "https://app.chat.qa.hep.dev",
+		PublishAPI:       "https://api.hepf.qa.hep.dev",
+		FlowsAPI:         "https://api.flows.qa.hep.dev",
+		FlowsConsole:     "https://app.flows.qa.hep.dev",
+		FlowsHooks:       "https://gw.flows.qa.hep.dev",
+		Console:          "https://app.llm.qa.hep.dev",
+		Hepm:             "https://gw.mcp.qa.hep.dev",
+		Registry:         "https://api.registry.qa.hep.dev",
+		RegistryGit:      "https://git.registry.qa.hep.dev",
+		RegistryConsole:  "https://app.registry.qa.hep.dev",
+		AccountsConsole:  "https://app.accounts.qa.hep.dev",
+		Suite:            "https://mcp.os.qa.hep.dev",
 	},
 	"prod": {
-		Name:            "prod",
-		Provider:        "hep",
-		Display:         "hepos Gateway",
-		Gateway:         "https://gw.llm.hep.dev",
-		Issuer:          "https://id.hep.dev",
-		AccountsAPI:     "https://api.accounts.hep.dev",
-		TodoAPI:         "https://api.todo.hep.dev",
-		PublishAPI:      "https://api.hepf.hep.dev",
-		FlowsAPI:        "https://api.flows.hep.dev",
-		FlowsConsole:    "https://app.flows.hep.dev",
-		FlowsHooks:      "https://gw.flows.hep.dev",
-		Console:         "https://app.llm.hep.dev",
-		Hepm:            "https://gw.mcp.hep.dev",
-		Registry:        "https://api.registry.hep.dev",
-		RegistryGit:     "https://git.registry.hep.dev",
-		RegistryConsole: "https://app.registry.hep.dev",
-		AccountsConsole: "https://app.accounts.hep.dev",
-		Suite:           "https://mcp.os.hep.dev",
+		Name:             "prod",
+		Provider:         "hep",
+		Display:          "hepos Gateway",
+		Gateway:          "https://gw.llm.hep.dev",
+		Issuer:           "https://id.hep.dev",
+		AccountsAPI:      "https://api.accounts.hep.dev",
+		TodoAPI:          "https://api.todo.hep.dev",
+		TodoConsole:      "https://app.todo.hep.dev",
+		ApprovalsAPI:     "https://api.approvals.hep.dev",
+		ApprovalsConsole: "https://app.approvals.hep.dev",
+		ChatAPI:          "https://api.chat.hep.dev",
+		ChatConsole:      "https://app.chat.hep.dev",
+		PublishAPI:       "https://api.hepf.hep.dev",
+		FlowsAPI:         "https://api.flows.hep.dev",
+		FlowsConsole:     "https://app.flows.hep.dev",
+		FlowsHooks:       "https://gw.flows.hep.dev",
+		Console:          "https://app.llm.hep.dev",
+		Hepm:             "https://gw.mcp.hep.dev",
+		Registry:         "https://api.registry.hep.dev",
+		RegistryGit:      "https://git.registry.hep.dev",
+		RegistryConsole:  "https://app.registry.hep.dev",
+		AccountsConsole:  "https://app.accounts.hep.dev",
+		Suite:            "https://mcp.os.hep.dev",
 	},
 }
 
@@ -131,7 +152,7 @@ func EnvNames() []string {
 func (p Profile) API() string { return p.Gateway + "/v1" }
 
 // CredentialName is the credential store name of this environment's key.
-func (p Profile) CredentialName() string { return "gateway-" + p.Name }
+func (p Profile) CredentialName() string { return "gateway-" + p.StoreName() }
 
 // Audience is a product hep's sign-in mints access tokens for (accounts ADR
 // 0014): one token per audience, never one for several.

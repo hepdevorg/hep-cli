@@ -34,7 +34,8 @@ function enrollDevice(helper: string, args: string[], signal: AbortSignal, showA
       if (event?.event !== "chat_device_code" || typeof event.verification_uri !== "string"
         || typeof event.user_code !== "string" || !/^[A-Z0-9-]{1,32}$/.test(event.user_code)) return;
       const url = new URL(event.verification_uri);
-      if (url.origin === "https://id.qa.hep.dev" && url.pathname === "/device" &&
+      // hep accepts HEP_ISSUER_URL only as an origin and passes it on to the device page it names.
+      if (url.origin === (process.env.HEP_ISSUER_URL || "https://id.qa.hep.dev") && url.pathname === "/device" &&
         !url.username && !url.password && !url.hash && url.search === `?user_code=${event.user_code}`) {
         showApproval(url.href, event.user_code, event.browser_opened === true);
       }

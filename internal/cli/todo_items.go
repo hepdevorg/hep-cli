@@ -32,12 +32,14 @@ func (t todoCommands) show() *cobra.Command {
 				return item, err
 			}
 
-			origin := "https://app.todo.hep.dev"
-			if *t.envName == "qa" {
-				origin = "https://app.todo.qa.hep.dev"
+			profile, err := lookupProfile(t.env, *t.envName)
+			if err != nil {
+				return nil, err
 			}
 
-			return todoDecision{Item: item, Inbox: origin + "/inbox?decision=" + url.QueryEscape(item.ID)}, nil
+			return todoDecision{
+				Item: item, Inbox: profile.TodoConsole + "/inbox?decision=" + url.QueryEscape(item.ID),
+			}, nil
 		})
 	cmd.Flags().BoolVar(&full, "full", false, "Include status, revision, links, comments and history")
 

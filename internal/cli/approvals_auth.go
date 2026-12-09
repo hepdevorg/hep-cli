@@ -11,13 +11,10 @@ import (
 )
 
 // approvalsBearer uses HEP_APPROVALS_API_KEY, else the key stored with
-// `hep key store approvals`, else hep's sign-in.
-func approvalsBearer(env *Env, cmd *cobra.Command, envName string) (func(context.Context) (string, error), error) {
-	profile, err := lookupProfile(env, envName)
-	if err != nil {
-		return nil, err
-	}
-
+// `hep key store approvals` for profile's hosts, else hep's sign-in.
+func approvalsBearer(
+	env *Env, cmd *cobra.Command, profile gateway.Profile,
+) (func(context.Context) (string, error), error) {
 	key, found, err := envAPIKey(env, approvalsKeyVariable, profile)
 	if err != nil {
 		return nil, err

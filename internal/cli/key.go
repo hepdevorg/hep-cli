@@ -116,7 +116,7 @@ func envAPIKey(env *Env, variable string, profile gateway.Profile) (key []byte, 
 // environment. A key that may sit in an unreachable OS credential store is
 // an error, never a reason to fall back to the human sign-in.
 func storedAPIKey(service *gateway.Service, profile gateway.Profile, product string) ([]byte, bool, error) {
-	key, found, err := service.LoadKey(product + "-" + profile.Name)
+	key, found, err := service.LoadKey(product + "-" + profile.StoreName())
 
 	switch {
 	case err != nil || !found:
@@ -161,7 +161,7 @@ func (a productKeyStore) store(env *Env, cmd *cobra.Command, keyStdin, allowFile
 		return err
 	}
 
-	location, err := a.service.SaveKey(a.id+"-"+a.profile.Name, key, allowFile)
+	location, err := a.service.SaveKey(a.id+"-"+a.profile.StoreName(), key, allowFile)
 	if err != nil {
 		return err
 	}
@@ -187,7 +187,7 @@ func (a productKeyStore) store(env *Env, cmd *cobra.Command, keyStdin, allowFile
 }
 
 func (a productKeyStore) remove(cmd *cobra.Command) error {
-	deleted, err := a.service.DeleteKey(a.id + "-" + a.profile.Name)
+	deleted, err := a.service.DeleteKey(a.id + "-" + a.profile.StoreName())
 	if err != nil {
 		return err
 	}
