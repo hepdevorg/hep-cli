@@ -782,9 +782,9 @@ file:
 - Codex 0.166 and later sign in natively (`gateway_oauth`, client `hepg-codex`, browser sign-in
   on loopback port 43127). Codex 0.164–0.165 run `hep gateway token` (`auth.command`) on hep's
   sign-in. The install output names the variant. Both read the model list from
-  `<gateway>/v1/codex/models` (`model_catalog_url`) and start on its first model; a
-  `model_catalog_json` in `config.toml` or the profile would hide that catalog, so login mode
-  refuses it. Without an OS credential store, `--allow-file-storage` also lets Codex 0.167 and
+  `<gateway>/v1/codex/models` (`model_catalog_url`, in key mode too) and start on its first
+  model; a `model_catalog_json` in `config.toml` or the profile would hide that catalog, so hep
+  refuses it in either mode. Without an OS credential store, `--allow-file-storage` also lets Codex 0.167 and
   later keep its sign-in in `$CODEX_HOME/secrets/gateway_oauth.json` (mode 0600); hep refuses
   Codex 0.166 there (upgrade it, or use `--auth key`).
 - Claude Code gets the same settings as in key mode; its helper `hep gateway token` prints a
@@ -832,13 +832,29 @@ restore exactly is kept and named). `--scope project` (Claude Code) writes only
 when hep's configuration directory (`XDG_CONFIG_HOME/hep`) resolves inside the project's Git
 worktree. Then pick a gateway model: `hep-qa/<model>` in omp, OpenCode and Pi, the plain model
 ID in Claude Code (`claude --model claude-opus-5.5`), and `codex --profile hep-qa` in Codex
-unless installed with `--make-default`. omp and Pi talk to Claude models over Anthropic
-Messages (`/v1/messages`: a model the gateway lists with an Anthropic endpoint, or, listed
-without endpoint types, one by Anthropic or named `claude-*`) and to every other model over
-Chat Completions. hep fixes each model's wire from the listing at install time (for omp,
-`modelOverrides`, needed until the gateway lists endpoint types for slugs, hepg#333); re-run
-`hep install gateway` after the workspace's models change. Minimum versions: omp 19,
-Claude Code 2.1.257, Codex 0.164, OpenCode 2.1, Pi 1.5.2.
+unless installed with `--make-default`.
+
+Each model goes on the wire the gateway serves it on natively and prefers: the first of its
+`supported_endpoint_types` (`anthropic` → Messages, `openai-responses` → Responses, `openai` →
+Chat Completions; a model listed without endpoint types is on Messages when it is by Anthropic
+or named `claude-*`, else on Chat). omp (`modelOverrides.<id>.api`), Pi (per-model `api`, with
+the gateway origin as `baseUrl` for Messages) and OpenCode (per-model `package`:
+`anthropic-compatible`, `openai` for OpenAI's models on Responses, else
+`openai-compatible-responses`) speak all three, so they always use the preferred one and
+the payer the listing shows is the one that pays. Claude Code speaks only Messages and Codex
+only Responses. hep also writes the model's own facts from the listing: Pi gets `maxTokens`
+(`max_output_tokens`), `input` (image when listed) and a `thinkingLevelMap` of the listed
+efforts (`off` unsupported when thinking cannot be turned off); OpenCode gets
+`capabilities.input`, `capabilities.reasoning` (`effort`, `toggle`), from which it builds its
+variants, and `limit.output` (16384 when none is listed). Claude Code gets `modelOverrides`
+mapping each Claude model's `native_model_id` to its gateway ID, so it sizes the model and
+resolves `opus`/`sonnet`/`haiku` as it does for Anthropic's own IDs, and
+`ENABLE_PROMPT_CACHING_1H=1` when a Claude model bills to the person's own subscription
+(`hep_credential.billing` `provider_subscription`), the hour of caching Claude Code gets
+signed in to that subscription directly. Re-run `hep install gateway` after the workspace's
+models change. Minimum versions: omp 19, Claude Code 2.1.257, Codex 0.164, OpenCode 2.1,
+Pi 1.5.2 (`@earendil-works/pi-coding-agent`; the older `@mariozechner/pi-coding-agent` also
+installs `pi`, and hep refuses it as too old).
 
 ### Harness extensions
 
@@ -857,7 +873,10 @@ grant instead (the person approves a code in any browser). Where omp or Pi offer
 extension also takes the address the browser landed on, pasted, when the callback cannot be
 reached. Each lets the harness store
 and refresh the rotating tokens, and lists the person's gateway models from `/v1/models?view=harness`
-(reducing a plain listing the way hep does). `hep install gateway --auth login` will install them
+(reducing a plain listing the way hep does), each on its preferred native wire with its output
+limit, input and thinking efforts, by the same rule as key mode (omp: `thinking` with mode
+`anthropic-adaptive`, `budget` or `effort` from the listed thinking types; OpenCode: variants
+built from the listed efforts and thinking types). `hep install gateway --auth login` will install them
 once [#11](https://github.com/hepdevorg/hep-cli/issues/11) (PR #29) lands; until then this is
 the layout it follows: a directory holding `index.ts` (the harness entry), `gateway.ts` (shared)
 and the `profile.json` hep writes:

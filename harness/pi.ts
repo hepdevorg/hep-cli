@@ -13,13 +13,20 @@ import {
   finishBrowserLogin,
   type Gateway,
   type GatewayModel,
+  imageInput,
   loadProfile,
+  thinkingToggles,
   validModelID,
 } from "./gateway.ts";
 
-// The harness view lists no output limit; this is hep's OpenCode limit.
+// The output limit for a model the gateway lists none for; hep's OpenCode limit.
 const maxTokens = 16_384;
 const defaultContextWindow = 128_000;
+// Pi's thinking levels other than off, lowest first.
+const piLevels = ["minimal", "low", "medium", "high", "xhigh", "max"] as const;
+
+type ThinkingLevelMap = NonNullable<Extract<ProviderModelConfig, { reasoning: boolean }>["thinkingLevelMap"]>;
+
 // Pi refreshes before inference once `expires` is less than 5 minutes away
 // (DEFAULT_OAUTH_MINIMUM_VALIDITY_MS), but before its model catalog only once
 // `expires` has passed. So `expires` stays refreshLeadMs before the token's
@@ -117,14 +124,14 @@ async function refreshModels(gateway: Gateway, provider: string, context: Refres
 type StoredModel = NonNullable<RefreshContext["stored"]>["models"][number];
 
 // storedModel reads back a model refreshModels persisted. Only its ID, name,
-// wire, reasoning and context come from the file; the base URL is always the
-// current profile's, so a stale or edited catalog cannot send the token
-// elsewhere.
+// wire, reasoning, context, output limit, input and thinking levels come from
+// the file; the base URL is always the current profile's, so a stale or
+// edited catalog cannot send the token elsewhere.
 function storedModel(gateway: Gateway, provider: string, model: StoredModel): ProviderModelConfig[] {
   if (
     model.provider !== provider ||
     (model.type !== undefined && model.type !== "chat") ||
-    (model.api !== "openai-completions" && model.api !== "anthropic-messages") ||
+    (model.api !== "openai-completions" && model.api !== "openai-responses" && model.api !== "anthropic-messages") ||
     typeof model.id !== "string" ||
     !validModelID.test(model.id) ||
     typeof model.name !== "string" ||
@@ -136,15 +143,23 @@ function storedModel(gateway: Gateway, provider: string, model: StoredModel): Pr
     return [];
   }
 
+  const levels: Partial<Record<string, unknown>> = model.thinkingLevelMap ?? {};
+  // A level stored as itself is one the gateway listed; off stored as
+  // unsupported (null) is a model that cannot turn thinking off.
+  const reasoningLevels = piLevels.filter((level) => levels[level] === level);
+
   return [
     piModel(gateway, {
       id: model.id,
       name: displayText(model.name) || model.id,
-      wire: model.api === "anthropic-messages" ? "anthropic-messages" : "openai-completions",
+      wire: model.api as GatewayModel["wire"],
       reasoning: model.reasoning === true,
       contextLength: model.contextWindow,
+      maxOutputTokens:
+        Number.isSafeInteger(model.maxTokens) && model.maxTokens > 0 ? model.maxTokens : undefined,
       endpointTypes: [],
-      reasoningLevels: [],
+      reasoningLevels: levels.off === null || reasoningLevels.length === 0 ? reasoningLevels : ["none", ...reasoningLevels],
+      inputModalities: Array.isArray(model.input) && model.input.includes("image") ? ["text", "image"] : [],
     }),
   ];
 }
@@ -159,12 +174,14 @@ export type PiModel = ProviderModelConfig & {
 };
 
 /**
- * One Pi model. Messages-only models keep the Anthropic wire with the gateway
- * origin as base URL (the SDK appends /v1/messages); the rest use OpenAI Chat
- * Completions at `<gateway>/v1`.
+ * One Pi model, on the wire the gateway serves it on natively: Messages with
+ * the gateway origin as base URL (the SDK appends /v1/messages), Responses
+ * and Chat Completions at `<gateway>/v1`. Its thinking levels map onto the
+ * efforts the gateway lists.
  */
 export function piModel(gateway: Gateway, model: GatewayModel): PiModel {
   const contextWindow = model.contextLength ?? defaultContextWindow;
+  const thinkingLevelMap = piThinking(model);
 
   return {
     id: model.id,
@@ -172,9 +189,28 @@ export function piModel(gateway: Gateway, model: GatewayModel): PiModel {
     api: model.wire,
     baseUrl: model.wire === "anthropic-messages" ? gateway.anthropicBaseUrl : gateway.openaiBaseUrl,
     reasoning: model.reasoning,
-    input: ["text"],
+    ...(thinkingLevelMap === undefined ? {} : { thinkingLevelMap }),
+    input: imageInput(model),
     cost: { input: 0, output: 0, cacheRead: 0, cacheWrite: 0 },
     contextWindow,
-    maxTokens: Math.min(maxTokens, contextWindow),
+    maxTokens: model.maxOutputTokens ?? Math.min(maxTokens, contextWindow),
   };
+}
+
+/**
+ * Pi's thinking levels mapped onto the gateway's efforts, exactly like hep's
+ * Go piThinking: each listed level as itself, the rest unsupported (null),
+ * and off unsupported when the model cannot turn thinking off. Undefined for
+ * a model that does not reason.
+ */
+function piThinking(model: GatewayModel): ThinkingLevelMap | undefined {
+  if (!model.reasoning) return undefined;
+
+  const levels: ThinkingLevelMap = {};
+
+  for (const level of piLevels) levels[level] = model.reasoningLevels.includes(level) ? level : null;
+
+  if (!thinkingToggles(model)) levels.off = null;
+
+  return levels;
 }

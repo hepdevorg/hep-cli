@@ -100,8 +100,9 @@ type fixture struct {
 	issuer *fakeIssuer
 	// now replaces the clock when set.
 	now func() time.Time
-	// codexVersion replaces Codex's version when set.
+	// codexVersion and piVersion replace Codex's and Pi's versions when set.
 	codexVersion string
+	piVersion    string
 	// ran records the harness commands hep ran (beyond version checks).
 	ran *[]string
 	// keyringDown makes the OS credential store unreachable.
@@ -254,10 +255,6 @@ func writeExecutable(t *testing.T, path string) {
 	}
 }
 
-// codexBundled is `codex debug models --bundled`, after a stderr line.
-const codexBundled = "WARN something\n" + `{"models":[{"slug":"gpt-6","base_instructions":"other"},` +
-	`{"slug":"gpt-5.5","base_instructions":"You are Codex."}]}`
-
 var versions = map[string]string{
 	"omp": "omp/19.1.1", "claude": "2.1.309 (Claude Code)", "codex": "codex-cli 0.164.0",
 	"opencode": "2.1.3", "pi": "1.5.2",
@@ -358,11 +355,13 @@ func (f *fixture) runHarness(_ context.Context, path string, args ...string) ([]
 	name := filepath.Base(path)
 
 	switch {
-	case len(args) > 0 && args[0] == "debug":
-		return []byte(codexBundled), nil
 	case len(args) == 1 && args[0] == "--version":
 		if name == "codex" && f.codexVersion != "" {
 			return []byte(f.codexVersion), nil
+		}
+
+		if name == "pi" && f.piVersion != "" {
+			return []byte(f.piVersion), nil
 		}
 
 		return []byte(versions[name]), nil
@@ -536,7 +535,7 @@ var harnessCases = []harnessCase{
 		existing: map[string]string{
 			".codex/config.toml": "# codex\nmodel = \"gpt-5\"\n\n[mcp_servers.docs]\ncommand = \"docs\"\n",
 		},
-		created: []string{".codex/hep-qa.models.json", ".codex/hep-qa.config.toml"},
+		created: []string{".codex/hep-qa.config.toml"},
 		want: map[string][]string{
 			".codex/config.toml": {
 				"# codex",
@@ -546,15 +545,12 @@ var harnessCases = []harnessCase{
 				`wire_api = "responses"`,
 				`command = "{hep}"`,
 				`args = ["gateway", "token", "--harness", "codex", "--env", "qa", "--auth", "key"]`,
+				`model_catalog_url = "{gateway}/v1/codex/models"`,
 			},
 			".codex/hep-qa.config.toml": {
 				`model_provider = "hep-qa"`,
 				`model = "claude-opus-5.5"`,
 				`web_search = "disabled"`,
-			},
-			".codex/hep-qa.models.json": {
-				`"slug": "claude-opus-5.5"`, `"slug": "gpt-5.5"`, `"slug": "local/qwen"`,
-				`"base_instructions": "You are Codex."`,
 			},
 		},
 		edited: ".codex/config.toml",
@@ -635,7 +631,7 @@ func (f *fixture) installAndCheck(hc harnessCase, fresh bool) {
 	for rel, fragments := range hc.want {
 		body := f.read(rel)
 		for _, fragment := range fragments {
-			fragment = strings.ReplaceAll(fragment, "{hep}", f.self)
+			fragment = strings.NewReplacer("{hep}", f.self, "{gateway}", f.gateway.URL).Replace(fragment)
 			if fresh && strings.Contains(hc.existing[rel], fragment) {
 				continue
 			}

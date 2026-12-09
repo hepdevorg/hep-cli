@@ -127,7 +127,7 @@ test("login shows the device code through onAuth and returns rotating credential
   assert.notEqual(refreshed?.access, credentials.access);
 });
 
-test("fetchDynamicModels maps each model to its wire", async () => {
+test("fetchDynamicModels maps each model to its native wire and metadata", async () => {
   const { fake, config } = setup();
 
   await assert.rejects(config.fetchDynamicModels?.(undefined) ?? Promise.resolve(), /no current access token/);
@@ -141,15 +141,16 @@ test("fetchDynamicModels maps each model to its wire", async () => {
       name: "Claude Opus 5.5",
       api: "anthropic-messages",
       reasoning: true,
-      input: ["text"],
+      thinking: { mode: "anthropic-adaptive", efforts: ["low", "medium", "high"] },
+      input: ["text", "image"],
       cost: { input: 0, output: 0, cacheRead: 0, cacheWrite: 0 },
       contextWindow: 200000,
-      maxTokens: 16384,
+      maxTokens: 128000,
     },
     {
       id: "gpt-5.5",
       name: "GPT-5.5",
-      api: "openai-completions",
+      api: "openai-responses",
       reasoning: false,
       input: ["text"],
       cost: { input: 0, output: 0, cacheRead: 0, cacheWrite: 0 },

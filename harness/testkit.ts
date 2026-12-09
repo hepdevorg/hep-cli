@@ -42,30 +42,40 @@ export interface Call {
 
 type Answer = { status: number; body: unknown };
 
-/** HARNESS rows as hepg#374 serves them (also fake.py's). */
+/** HARNESS rows as hepg serves them (also fake.py's): native wires preferred first, with model metadata. */
 export const harnessRows = [
   {
     id: "claude-opus-5.5",
     object: "model",
     type: "model",
     owned_by: "anthropic",
+    name: "Claude Opus 5.5",
     display_name: "Claude Opus 5.5",
     description: "hepos credits",
+    native_model_id: "claude-opus-5-5",
     context_length: 200000,
-    supported_endpoint_types: ["anthropic"],
+    max_output_tokens: 128000,
+    input_modalities: ["text", "image", "file"],
+    thinking_types: ["adaptive"],
+    supported_endpoint_types: ["anthropic", "openai"],
     supported_reasoning_levels: ["low", "medium", "high"],
     default_reasoning_level: "high",
+    hep_credential: { billing: "hepos_credits" },
   },
   {
     id: "gpt-5.5",
     object: "model",
     type: "model",
     owned_by: "openai",
+    name: "GPT-5.5",
     display_name: "GPT-5.5",
     description: "hepos credits",
+    native_model_id: "gpt-5.5",
     context_length: 400000,
-    supported_endpoint_types: ["openai"],
+    input_modalities: ["text"],
+    supported_endpoint_types: ["openai-responses", "openai"],
     supported_reasoning_levels: ["none"],
+    hep_credential: { billing: "hepos_credits" },
   },
 ];
 

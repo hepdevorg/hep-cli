@@ -17,10 +17,11 @@ import {
   type Gateway,
   type GatewayModel,
   loadProfile,
+  thinkingToggles,
   type Tokens,
 } from "./gateway.ts";
 
-// The harness view lists no output limit; this is hep's OpenCode limit.
+// The output limit for a model the gateway lists none for; hep's Standard plan refuses requests without one.
 const outputLimit = 16_384;
 // OpenCode's ANTHROPIC_OUTPUT_TOKEN_MAX (packages/core/src/variant.ts).
 const anthropicOutputTokenMax = 32_000;
@@ -313,36 +314,64 @@ export function openCodeProvider(gateway: Gateway): Provider.Info {
 }
 
 /**
- * One OpenCode model. Messages-only models use OpenCode's Anthropic-compatible
- * package, which appends /messages to the same `<gateway>/v1` base and sends
- * the access token as a bearer token. Reasoning levels become variants:
- * Chat Completions' reasoningEffort (levels other than `none`), Messages' per
- * messagesVariants.
+ * One OpenCode model, on the wire the gateway serves it on natively, exactly
+ * like hep's Go planner: OpenCode's Anthropic-compatible package for
+ * Messages (it appends /messages to the same `<gateway>/v1` base and sends
+ * the access token as a bearer token), OpenAI's own package for OpenAI's
+ * models on Responses, the compatible Responses package for other Responses
+ * models, and the provider's Chat Completions otherwise. A plugin's model
+ * carries variants rather than models.dev's capabilities.reasoning, so they
+ * are built here as OpenCode builds them from it: reasoningEffort per listed
+ * level on the OpenAI wires, Messages' per messagesVariants.
  */
 export function openCodeModel(gateway: Gateway, model: GatewayModel): Model.Info {
   const id = model.id as Model.ID;
   const context = model.contextLength ?? defaultContext;
-  const output = Math.min(outputLimit, context);
-  const messages = model.wire === "anthropic-messages";
+  const output = model.maxOutputTokens ?? Math.min(outputLimit, context);
+  const packageName = openCodePackage(model);
 
   return {
     id,
     modelID: id,
     providerID: gateway.profile.provider as Provider.ID,
     name: model.name,
-    ...(messages ? { package: "@opencode/ai/providers/anthropic-compatible" } : {}),
-    capabilities: { tools: true, input: ["text"], output: ["text"] },
-    variants: messages
-      ? messagesVariants(model, output)
-      : model.reasoningLevels
-          .filter((level) => level !== "none")
-          .map((level) => variant(level, { reasoningEffort: level })),
+    ...(packageName === undefined ? {} : { package: packageName }),
+    capabilities: { tools: true, input: openCodeInput(model), output: ["text"] },
+    variants:
+      model.wire === "anthropic-messages"
+        ? messagesVariants(model, output)
+        : model.reasoningLevels
+            .filter((level) => level !== "none")
+            .map((level) => variant(level, { reasoningEffort: level })),
     time: { released: 0 },
     cost: [],
     status: "active",
     enabled: true,
     limit: { context, output },
   };
+}
+
+function openCodePackage(model: GatewayModel): string | undefined {
+  switch (model.wire) {
+    case "anthropic-messages":
+      return "@opencode/ai/providers/anthropic-compatible";
+    case "openai-responses":
+      return model.ownedBy === "openai"
+        ? "@opencode/ai/providers/openai"
+        : "@opencode/ai/providers/openai-compatible-responses";
+    default:
+      return undefined;
+  }
+}
+
+// openCodeInput is the model's input as models.dev names it (documents are
+// pdf); text only when the gateway lists no modalities.
+function openCodeInput(model: GatewayModel): string[] {
+  const input = (model.inputModalities ?? []).flatMap((modality) =>
+    modality === "text" || modality === "image" ? [modality] : modality === "file" ? ["pdf"] : [],
+  );
+
+  return input.length > 0 ? input : ["text"];
 }
 
 type Variant = Model.Info["variants"][number];
@@ -353,7 +382,8 @@ function variant(id: string, settings: Record<string, unknown>): Variant {
 
 // claudeInfo is OpenCode 2.1.3's (packages/core/src/variant.ts), on the
 // gateway's model ID: the family and version, whether the model needs manual
-// thinking (budget_tokens: 3.7 and 4.x before 4.6) and whether it always thinks.
+// thinking (budget_tokens: 3.7 and 4.x before 4.6) and whether it always
+// thinks. thinkingInfo lets the thinking types the gateway lists overrule it.
 function claudeInfo(id: string) {
   const familyFirst = /(?:claude-)?(opus|sonnet|haiku|fable|mythos)-(\d+)(?:[.-](\d+))?/i.exec(id);
   const versionFirst = /claude-(\d+)(?:[.-](\d+))?-(opus|sonnet|haiku|fable|mythos)/i.exec(id);
@@ -374,6 +404,19 @@ function claudeInfo(id: string) {
   };
 }
 
+function thinkingInfo(model: GatewayModel) {
+  const info = claudeInfo(model.id);
+  const types = model.thinkingTypes ?? [];
+
+  if (types.length === 0) return info;
+
+  return {
+    opus45: info.opus45,
+    manual: !types.includes("adaptive") && types.includes("enabled"),
+    always: !thinkingToggles(model),
+  };
+}
+
 /**
  * Messages variants exactly as OpenCode 2.1.3's anthropicMessages builds them
  * for effort support (packages/core/src/variant.ts), with the gateway's
@@ -386,7 +429,7 @@ function claudeInfo(id: string) {
 function messagesVariants(model: GatewayModel, output: number): Variant[] {
   if (model.reasoningLevels.length === 0) return [];
 
-  const info = claudeInfo(model.id);
+  const info = thinkingInfo(model);
 
   if (info.manual && !info.opus45) {
     const maximum = Math.min(anthropicOutputTokenMax - 1, output - 1);

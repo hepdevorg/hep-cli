@@ -421,10 +421,24 @@ test("the provider lists the active connection's models and follows credential c
     headers: { "X-Harness-ID": "opencode" },
   });
   assert.deepEqual(
-    inventory.models.map((model: Model.Info) => [model.id, model.providerID, model.name, model.package, model.limit]),
+    inventory.models.map((model: Model.Info) => [
+      model.id,
+      model.providerID,
+      model.name,
+      model.package,
+      model.capabilities.input,
+      model.limit,
+    ]),
     [
-      ["claude-opus-5.5", "hep-qa", "Claude Opus 5.5", "@opencode/ai/providers/anthropic-compatible", { context: 200000, output: 16384 }],
-      ["gpt-5.5", "hep-qa", "GPT-5.5", undefined, { context: 400000, output: 16384 }],
+      [
+        "claude-opus-5.5",
+        "hep-qa",
+        "Claude Opus 5.5",
+        "@opencode/ai/providers/anthropic-compatible",
+        ["text", "image", "pdf"],
+        { context: 200000, output: 128000 },
+      ],
+      ["gpt-5.5", "hep-qa", "GPT-5.5", "@opencode/ai/providers/openai", ["text"], { context: 400000, output: 16384 }],
     ],
   );
   assert.equal(fake.calls.at(-1)?.headers.get("x-harness-id"), "opencode");
@@ -635,4 +649,35 @@ test("Messages variants follow OpenCode 2.1.3's own per-model thinking rule", as
   assert.deepEqual(variants("claude-mythos-1", ["none", "high"]), [
     { id: "high", settings: { thinking: { type: "adaptive", display: "summarized" }, effort: "high" } },
   ]);
+});
+
+test("the gateway's thinking types overrule the model ID's guesses for Messages variants", () => {
+  const variants = (id: string, levels: string[], thinkingTypes: string[]) =>
+    openCodeModel(testGateway, {
+      id,
+      name: id,
+      contextLength: 200_000,
+      endpointTypes: ["anthropic"],
+      reasoningLevels: levels,
+      thinkingTypes,
+      wire: "anthropic-messages",
+      reasoning: true,
+    }).variants;
+  const adaptive = { type: "adaptive", display: "summarized" };
+
+  // An ID OpenCode would guess always thinks, listed as able to turn it off.
+  assert.deepEqual(variants("claude-opus-5.5", ["none", "high"], ["adaptive", "disabled"]), [
+    { id: "none", settings: { thinking: { type: "disabled" } } },
+    { id: "high", settings: { thinking: adaptive, effort: "high" } },
+  ]);
+  // An ID OpenCode would guess needs manual thinking, listed as adaptive.
+  assert.deepEqual(variants("claude-sonnet-4.5", ["low", "high"], ["adaptive"]), [
+    { id: "low", settings: { thinking: adaptive, effort: "low" } },
+    { id: "high", settings: { thinking: adaptive, effort: "high" } },
+  ]);
+  // Manual thinking only: budget variants.
+  assert.deepEqual(
+    variants("vendor/haiku-x", ["low", "high"], ["enabled", "disabled"]).map((variant) => variant.id),
+    ["high", "max"],
+  );
 });
