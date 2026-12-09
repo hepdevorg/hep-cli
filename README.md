@@ -698,6 +698,66 @@ the service `hep`. Without one (for example WSL or a headless server), pass
 `~/.config/hep/credentials` (mode 0700). Secrets are never read from arguments or printed to a
 terminal.
 
+### Service URLs
+
+`--env` picks the compiled hosts (`qa`: `*.qa.hep.dev`). To reach an environment on other
+hosts, set one variable per origin; each applies on top of the chosen `--env`:
+
+| Variable | Replaces |
+|---|---|
+| `HEP_ISSUER_URL` | the hepos issuer (sign-in) |
+| `HEP_ACCOUNTS_API_URL` | hepos Accounts API (`hep workspaces`) |
+| `HEP_ACCOUNTS_CONSOLE_URL` | hepos Accounts console (where keys are made) |
+| `HEP_GATEWAY_URL` | hepos Gateway |
+| `HEP_GATEWAY_CONSOLE_URL` | hepos Gateway console |
+| `HEP_TODO_API_URL` | hepos Todo API |
+| `HEP_TODO_CONSOLE_URL` | hepos Todo console (decision inbox links) |
+| `HEP_APPROVALS_API_URL` | hepos Approvals API |
+| `HEP_APPROVALS_CONSOLE_URL` | hepos Approvals console |
+| `HEP_PUBLISH_API_URL` | hepos Publish API |
+| `HEP_FLOWS_API_URL` | hepos Flows API |
+| `HEP_FLOWS_CONSOLE_URL` | hepos Flows console |
+| `HEP_FLOWS_HOOKS_URL` | hepos Flows webhooks |
+| `HEP_MCP_URL` | hepos MCP Gateway |
+| `HEP_REGISTRY_API_URL` | hepos Registry API |
+| `HEP_REGISTRY_GIT_URL` | hepos Registry git |
+| `HEP_REGISTRY_CONSOLE_URL` | hepos Registry console |
+| `HEP_SUITE_MCP_URL` | hepos Suite MCP (also its sign-in audience) |
+| `HEP_CHAT_API_URL` | hepos Chat API |
+| `HEP_CHAT_CONSOLE_URL` | hepos Chat console |
+
+For example, the QA environment on `qa.hepinfra.dev`:
+
+```sh
+export HEP_ISSUER_URL=https://id.qa.hepinfra.dev
+export HEP_ACCOUNTS_API_URL=https://api.accounts.qa.hepinfra.dev
+export HEP_TODO_API_URL=https://api.todo.qa.hepinfra.dev
+export HEP_TODO_CONSOLE_URL=https://app.todo.qa.hepinfra.dev
+export HEP_APPROVALS_API_URL=https://api.approvals.qa.hepinfra.dev
+export HEP_APPROVALS_CONSOLE_URL=https://app.approvals.qa.hepinfra.dev
+export HEP_GATEWAY_URL=https://gw.llm.qa.hepinfra.dev
+export HEP_GATEWAY_CONSOLE_URL=https://app.llm.qa.hepinfra.dev
+hep login --env qa
+hep todo ready
+```
+
+hep sends access tokens and `hep_` keys to these origins, so:
+
+- Each value must be an origin, `https://host[:port]` with no user, path (not even `/`),
+  query or fragment; `http://` only for a loopback host (`localhost`, `127.0.0.0/8`, `::1`).
+  Anything else refuses the command (exit 2) before any request, naming the variable but never
+  its value.
+- Every command that resolves its `--env` while a variable is set says so on stderr (never
+  stdout, so `--json` stays clean), one line per variable: `hep: HEP_TODO_API_URL overrides
+  hepos Todo API with https://api.todo.qa.hepinfra.dev`.
+- Sign-ins, cached access tokens and stored keys belong to the hosts they were made for: with
+  any override set, hep keeps them under the `--env` name plus a hash of the set variables and
+  their origins. A `hep login --env qa` on the compiled hosts and one with overrides are two
+  separate sign-ins, neither ever sent to the other's hosts; `hep logout` and `hep key` act on
+  the one the current variables select. Keys in `HEP_*_API_KEY` variables are used as given.
+- `hep install` and `hep gateway token` refuse while a variable is set: harnesses run hep
+  later without your shell's environment, with the hosts hep wrote for the compiled `--env`.
+
 ### hepos Gateway (login mode, the default)
 
 ```sh
