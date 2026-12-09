@@ -40,7 +40,11 @@ rather than inventing parallel conventions. Repository rules are in `RULES.md`.
   writes it only to a non-terminal stdout.
 - Secrets live in the OS credential store; a private mode-0600 file only with the person's
   explicit `--allow-file-storage`.
-- Service hosts come from profiles compiled into the binary, never from downloaded files.
+- Service hosts come from profiles compiled into the binary, never from downloaded files; a
+  person may override one origin with its `HEP_<SERVICE>_URL` variable (ADR 0001 §5): only an
+  ASCII origin (https, http for loopback), announced on stderr, never echoed when refused, with
+  credentials keyed by the hosts they belong to; `hep install`, `hep uninstall`, `hep gateway
+  token` and `hep mcp serve` refuse while one is set.
 - Files hep writes into other programs' configuration are written atomically, keep their mode,
   are backed up before the first change, and never hold a secret.
 

@@ -165,9 +165,7 @@ func secureURL(raw string) (*url.URL, bool) {
 	case "https":
 		return u, true
 	case "http":
-		host := u.Hostname()
-
-		return u, host == "localhost" || host == "127.0.0.1" || host == "::1"
+		return u, loopbackHost(u.Hostname())
 	default:
 		return nil, false
 	}

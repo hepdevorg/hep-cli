@@ -4,7 +4,7 @@ import { tmpdir } from "node:os";
 import { join as joinPath } from "node:path";
 import test, { type TestContext } from "node:test";
 import type { ExtensionAPI, ExtensionCommandContext } from "@oh-my-pi/pi-coding-agent";
-import registerChat from "./omp-chat.ts";
+import registerChat, { approvalPage } from "./omp-chat.ts";
 import { fakeToolHost } from "./testkit.ts";
 import { dmDisplayLines } from "./omp-chat-dm-ui.ts";
 
@@ -134,6 +134,11 @@ test("missing and relative helpers never fall back to PATH", async () => {
 test("a real helper subprocess exposes only the verified approval URL and seat", { timeout: 2_000 }, async t => {
   const dir = await mkdtemp(joinPath(tmpdir(), "omp-chat-helper-"));
   t.after(() => rm(dir, { recursive: true, force: true }));
+  const issuer = process.env.HEP_ISSUER_URL;
+  delete process.env.HEP_ISSUER_URL;
+  t.after(() => {
+    if (issuer !== undefined) process.env.HEP_ISSUER_URL = issuer;
+  });
   const binary = joinPath(dir, "hep");
   const event = { event: "chat_device_code", user_code: "ABCD-EFGH" };
   await writeFile(binary, `#!/bin/sh
@@ -400,4 +405,20 @@ test("a failed device status blocks relocated discard but never traps the origin
       assert.match(f.notices.at(-1)!, /No unconfirmed send/);
     });
   }
+});
+
+test("only a device page on the issuer's origin is shown, HEP_ISSUER_URL's when set", () => {
+  const page = (uri: string) => ({ event: "chat_device_code", user_code: "ABCD-EFGH", verification_uri: uri });
+  const qa = "https://id.qa.hep.dev/device?user_code=ABCD-EFGH";
+  const hepinfra = "https://id.qa.hepinfra.dev/device?user_code=ABCD-EFGH";
+  assert.equal(approvalPage(page(qa), undefined)?.url, qa);
+  assert.equal(approvalPage(page(hepinfra), undefined), undefined);
+  assert.equal(approvalPage(page(hepinfra), "https://id.qa.hepinfra.dev")?.url, hepinfra);
+  assert.equal(approvalPage(page(hepinfra), "https://id.qa.hepinfra.dev:443")?.url, hepinfra);
+  assert.equal(approvalPage(page(qa), "https://id.qa.hepinfra.dev"), undefined);
+  assert.equal(approvalPage(page("https://foreign.example/device?user_code=ABCD-EFGH"), "https://id.qa.hepinfra.dev"),
+    undefined);
+  assert.equal(approvalPage(page(hepinfra), "not an origin"), undefined);
+  assert.equal(approvalPage(page("https://id.qa.hepinfra.dev/device?user_code=OTHER"), "https://id.qa.hepinfra.dev"),
+    undefined);
 });

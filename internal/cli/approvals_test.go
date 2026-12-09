@@ -26,6 +26,7 @@ import (
 	"github.com/hepdevorg/hep-cli/internal/cli"
 	"github.com/hepdevorg/hep-cli/internal/config"
 	"github.com/hepdevorg/hep-cli/internal/exit"
+	"github.com/hepdevorg/hep-cli/internal/gateway"
 )
 
 const (
@@ -82,6 +83,15 @@ type approvalsFixture struct {
 	laterView string
 	hangLater bool
 	viewCall  atomic.Int64
+	// vars are further environment variables, stdin the command's input.
+	vars  config.Source
+	stdin string
+	// ring, when set, is the credential store every run shares; by default
+	// each run has an empty one.
+	ring memRing
+	// compiled runs against the compiled profiles, without the fixture's
+	// local Approvals origins.
+	compiled bool
 }
 
 // artifacts of the fixture bundle: one capture, one mockup file, the diff.
@@ -427,31 +437,43 @@ func (f *approvalsFixture) run(args ...string) (stdout, stderr string, code int)
 		source["HEP_APPROVALS_API_KEY"] = f.key
 	}
 
+	for name, value := range f.vars {
+		source[name] = value
+	}
+
+	ring := f.ring
+	if ring.secrets == nil {
+		ring = memRing{secrets: map[string]string{}}
+	}
+
 	cwd := f.repo
 	if f.cwd != "" {
 		cwd = f.cwd
 	}
 
 	env := &cli.Env{
-		Stdin:       strings.NewReader(""),
+		Stdin:       strings.NewReader(f.stdin),
 		Stdout:      &out,
 		Stderr:      &errs,
 		Source:      source,
 		AccountHome: source["HOME"],
-		Keyring:     memRing{secrets: map[string]string{}},
+		Keyring:     ring,
 		Terminal:    func(any) bool { return false },
 		Getwd:       func() (string, error) { return cwd, nil },
 		Approvals: &cli.ApprovalsHooks{
-			Profile: func(name string) (approvals.Profile, error) {
-				profile, err := approvals.LookupProfile(name)
-				profile.API, profile.Console = f.api.URL, consoleURL
-
-				return profile, err
-			},
 			HTTP:    f.api.Client(),
 			Now:     func() time.Time { return time.Unix(0, f.clock.Load()) },
 			Browser: f.launchBrowser,
 		},
+	}
+
+	if !f.compiled {
+		env.Gateway = &cli.GatewayHooks{Profile: func(name string) (gateway.Profile, error) {
+			profile, err := gateway.LookupProfile(name)
+			profile.ApprovalsAPI, profile.ApprovalsConsole = f.api.URL, consoleURL
+
+			return profile, err
+		}}
 	}
 
 	code = cli.Execute(context.Background(), env, args)

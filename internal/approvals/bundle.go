@@ -1,3 +1,7 @@
+// Package approvals supplies the CLI's local capture bundles and checks of
+// covered paths against the local Git tree. The wire client and manifest
+// rules come from the Approvals module; its origins are the hepos profile's
+// (gateway.Profile).
 package approvals
 
 import (
