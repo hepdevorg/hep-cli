@@ -86,7 +86,7 @@ func TestGatewayLoginIsTheDefault(t *testing.T) {
 		delete(after, ".config/hep/gateway/install.json")
 		// hep's sign-in stays (no --logout), and with it the non-secret marker that it is
 		// in the OS credential store.
-		delete(after, ".hep-session/credentials/session-qa.keyring")
+		delete(after, ".local/state/hep/session/credentials/session-qa.keyring")
 		assertSame(t, before, after, "uninstall")
 
 		for _, rel := range []string{
@@ -233,7 +233,7 @@ func TestGatewayCodexProfileKeepsCodexSettings(t *testing.T) {
 }
 
 // TestGatewayCodexFileStore: without an OS keyring, Codex keeps its own
-// sign-in in a file only with --allow-file-storage.
+// sign-in in a private file, and the install says so on stderr.
 func TestGatewayCodexFileStore(t *testing.T) {
 	t.Parallel()
 
@@ -242,18 +242,13 @@ func TestGatewayCodexFileStore(t *testing.T) {
 	f.keyringDown = true
 
 	_, stderr, code := f.run("", "install", "gateway", "--yes", "--harness", "codex")
-	if code != 0 || !strings.Contains(stderr, "--allow-file-storage") {
+	if code != 0 || !strings.Contains(stderr, "hep: the OS credential store is unavailable; Codex keeps its "+
+		"hepos sign-in in $CODEX_HOME/secrets/gateway_oauth.json (mode 0600)") {
 		t.Fatalf("install = %d, %q", code, stderr)
 	}
 
-	if strings.Contains(f.read(".codex/config.toml"), "credentials_store") {
-		t.Fatal("Codex was told to keep its sign-in in a file without the opt-in")
-	}
-
-	f.mustRun("", "install", "gateway", "--yes", "--allow-file-storage", "--harness", "codex")
-
 	if !strings.Contains(f.read(".codex/config.toml"), `credentials_store = "file"`) {
-		t.Fatal("Codex keeps its sign-in in the unreachable keyring despite the opt-in")
+		t.Fatal("Codex keeps its sign-in in the unreachable keyring")
 	}
 }
 
@@ -674,12 +669,12 @@ func TestGatewayLoginConfigsHoldNoToken(t *testing.T) {
 	}
 
 	// Only the non-secret marker that the sign-in is in the OS credential store.
-	if entries, err := os.ReadDir(f.path(".hep-session/credentials")); err != nil || len(entries) != 1 ||
-		entries[0].Name() != "session-qa.keyring" || f.read(".hep-session/credentials/session-qa.keyring") != "" {
+	if entries, err := os.ReadDir(f.path(".local/state/hep/session/credentials")); err != nil || len(entries) != 1 ||
+		entries[0].Name() != "session-qa.keyring" || f.read(".local/state/hep/session/credentials/session-qa.keyring") != "" {
 		t.Fatalf("hep wrote credential files with an OS keyring: %v", entries)
 	}
 
-	if _, err := os.Stat(f.path(".hep-session/gateway/session-qa.lock")); err != nil {
+	if _, err := os.Stat(f.path(".local/state/hep/session/gateway/session-qa.lock")); err != nil {
 		t.Fatal("the session lock was not used")
 	}
 }

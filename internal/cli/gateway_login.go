@@ -40,7 +40,7 @@ func (r *gatewayRun) installLogin(ctx context.Context, selected []gateway.Detect
 	request := gateway.InstallRequest{
 		Product: gateway.ProductGateway, Profile: r.profile, Auth: gateway.AuthLogin, Scope: flags.scope,
 		Harnesses:   selected,
-		MakeDefault: flags.makeDefault, Force: flags.force, CodexFileStore: noKeyring && flags.allowFile,
+		MakeDefault: flags.makeDefault, Force: flags.force, CodexFileStore: noKeyring,
 	}
 
 	// Validate and confirm first, without the lock: nothing is signed in
@@ -54,10 +54,9 @@ func (r *gatewayRun) installLogin(ctx context.Context, selected []gateway.Detect
 		fmt.Fprintln(r.errOut(), "hep: warning: "+warning)
 	}
 
-	if noKeyring && !flags.allowFile {
-		fmt.Fprintln(r.errOut(), "hep: warning: Codex keeps its hepos sign-in in the OS credential store, which is "+
-			"unavailable; re-run with --allow-file-storage to let it keep the sign-in in a private mode-0600 file "+
-			"($CODEX_HOME/secrets/gateway_oauth.json)")
+	if noKeyring {
+		fmt.Fprintln(r.errOut(), "hep: the OS credential store is unavailable; Codex keeps its hepos sign-in in "+
+			"$CODEX_HOME/secrets/gateway_oauth.json (mode 0600)")
 	}
 
 	if flags.dryRun {
@@ -81,7 +80,7 @@ func (r *gatewayRun) installLogin(ctx context.Context, selected []gateway.Detect
 	if usesHep {
 		// Sign in outside the lock, like a pasted key: a person approving
 		// the device code must not hold up other hep commands.
-		if signedIn, err = r.ensureSignedIn(ctx, flags.allowFile, gateway.AudienceGateway); err != nil {
+		if signedIn, err = r.ensureSignedIn(ctx, gateway.AudienceGateway); err != nil {
 			return err
 		}
 	}

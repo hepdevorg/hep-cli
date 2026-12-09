@@ -195,7 +195,7 @@ func TestGatewayOpenCodeLogoutInstalledDatabase(t *testing.T) {
 }
 
 // TestGatewayCodex166WithoutKeyring: Codex 0.166 without an OS keyring is
-// refused up front, with or without --allow-file-storage.
+// refused up front.
 func TestGatewayCodex166WithoutKeyring(t *testing.T) {
 	t.Parallel()
 

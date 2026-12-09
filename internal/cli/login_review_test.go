@@ -216,14 +216,14 @@ func TestHepmUninstallLogoutWithoutKeyring(t *testing.T) {
 
 	f := newFixture(t)
 	f.keyringDown = true
-	f.login("--allow-file-storage")
-	f.mustRun("", "install", "hepm", "--yes", "--allow-file-storage", "--harness", "omp")
+	f.login()
+	f.mustRun("", "install", "hepm", "--yes", "--harness", "omp")
 
 	token := f.issuer.refreshToken()
 
 	stdout, stderr, code := f.run("", "uninstall", "hepm", "--yes", "--logout")
 	if code != 0 || !strings.Contains(stdout, "Signed hep out") ||
-		f.exists(".hep-session/credentials/session-qa.secret") ||
+		f.exists(".local/state/hep/session/credentials/session-qa.secret") ||
 		!slices.Contains(listOf(&f.issuer.revoked), token) {
 		t.Fatalf("uninstall --logout without a keyring = %d, %q, %q", code, stdout, stderr)
 	}

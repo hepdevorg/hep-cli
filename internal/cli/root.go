@@ -74,6 +74,10 @@ func (env *Env) accountHome() string {
 	return osAccountHome()
 }
 
+// accountStateDir is hep's state of the OS account under home (accountHome):
+// the sign-in and the Chat device seat, shared by every config directory.
+func accountStateDir(home string) string { return filepath.Join(home, ".local", "state", "hep") }
+
 // osAccountHome is the OS account's home from the account database. It is
 // assigned only before any command runs: the test binary replaces it so no
 // test reaches the person's real sign-in state.
@@ -146,6 +150,21 @@ func (env *Env) warnOnce(w io.Writer) func(text string) {
 		if _, seen := env.warned.LoadOrStore(text, struct{}{}); !seen {
 			fmt.Fprintln(w, "hep: warning: "+text)
 		}
+	}
+}
+
+// noteOnce writes line to stderr, once per run.
+func (env *Env) noteOnce(line string) {
+	if _, seen := env.warned.LoadOrStore(line, struct{}{}); !seen {
+		fmt.Fprintln(env.Stderr, line)
+	}
+}
+
+// fileNotice tells the person, once per run, that what went to a private
+// file in dir because the OS credential store is unavailable.
+func (env *Env) fileNotice(what string) func(dir string) {
+	return func(dir string) {
+		env.noteOnce("hep: the OS credential store is unavailable; keeping " + what + " in " + dir + " (mode 0600)")
 	}
 }
 

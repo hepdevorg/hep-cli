@@ -1,6 +1,7 @@
 # ADR 0003: one sign-in for every product
 
 Status: proposed (2026-11-25). Amends [ADR 0002](0002-gateway-login-mode.md) decisions 2 and 4.
+File storage needs no opt-in since 2026-12-09 (ADR 0001 §4).
 Sources: accounts ADR 0014 (one device sign-in for several products) and its "The `hep` CLI's
 obligations", accounts ADR 0013 (harness sign-in sessions).
 
@@ -50,14 +51,14 @@ session, one rotating refresh token, and one access token per audience, minted w
    under the lock at the next mint (one 3-second budget for all), login or logout (after the
    active sign-in); only to its own issuer, and never while it is still the active sign-in (its
    replacement was not stored). A credential store that does not answer may be locked: login
-   then refuses, unless file storage is opted in and hep never kept the sign-in or the list
+   then refuses, unless hep never kept the sign-in or the list
    there (no `session-<env>.keyring` or `session-<env>-revoke.keyring` marker, each made durable
    (and its directory synced) before any keychain write of its secret, which goes to the private
    file instead when the keychain did not answer first, and removed only once the keychain
    answers that it holds no such secret; a marker found in place is synced again, once per
    process, before the first keychain write behind it, and a marker that cannot be made durable
-   sends the secret to the private file when file storage is allowed, as for a file-backed
-   sign-in, so a rotated refresh token is never lost). A private file renamed into place whose
+   sends a rotated refresh token to the private file, so it is never lost, and fails any other
+   save). A private file renamed into place whose
    directory then fails to sync is saved (it is the copy hep reads), not a failed write.
 
 7. **Products choose the credential with `--auth`.** `hep gateway token --auth login` serves the

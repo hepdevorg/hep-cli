@@ -354,8 +354,6 @@ func (p mcpProduct) installCommand(env *Env) *cobra.Command {
 		"Do not ask for confirmation; without --harness, install every supported harness")
 	f.BoolVar(&flags.force, "force", false, "Overwrite managed values you changed since hep wrote them")
 	f.BoolVar(&flags.keyStdin, "key-stdin", false, "Read the hep_ key from stdin")
-	f.BoolVar(&flags.allowFile, "allow-file-storage", false,
-		"Without an OS credential store, keep the key or hep's sign-in in a private mode-0600 file")
 
 	return command
 }
@@ -386,8 +384,6 @@ func (p mcpProduct) loginInstallCommand(env *Env) *cobra.Command {
 	f.BoolVar(&flags.yes, "yes", false,
 		"Do not ask for confirmation; without --harness, install every supported harness")
 	f.BoolVar(&flags.force, "force", false, "Overwrite managed values you changed since hep wrote them")
-	f.BoolVar(&flags.allowFile, "allow-file-storage", false,
-		"Without an OS credential store, keep hep's sign-in in a private mode-0600 file")
 
 	return command
 }
@@ -459,13 +455,8 @@ func (p mcpProduct) install(ctx context.Context, env *Env, cmd *cobra.Command, f
 	}
 
 	if !stored {
-		location, err := run.saveKey(key, flags.allowFile)
-		if err != nil {
+		if _, err := run.saveKey(key); err != nil {
 			return err
-		}
-
-		if location == credentials.InFile {
-			fmt.Fprintln(run.errOut(), "hep: the key is in a private mode-0600 file (no OS credential store).")
 		}
 	}
 
@@ -493,7 +484,7 @@ func (p mcpProduct) installLogin(
 		return err
 	}
 
-	signedIn, err := run.ensureSignedIn(ctx, flags.allowFile, p.audience)
+	signedIn, err := run.ensureSignedIn(ctx, p.audience)
 	if err != nil {
 		return err
 	}

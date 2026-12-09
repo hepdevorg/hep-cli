@@ -6,6 +6,7 @@ import (
 	"net/http"
 	"net/http/httptest"
 	"os"
+	"path/filepath"
 	"strings"
 	"sync/atomic"
 	"testing"
@@ -210,7 +211,7 @@ func TestMintBoundToItsSignIn(t *testing.T) {
 	audience, _ := profile.Audience(AudienceRegistry)
 	service.cacheToken(profile, audience, &AccessToken{
 		Version: sessionVersion, SignIn: "s2", Token: "at-2", ExpiresAt: time.Now().Add(time.Hour),
-	}, false)
+	})
 
 	if _, err := service.Mint(t.Context(), profile, AudienceRegistry, "s1", ""); !errors.Is(err, ErrSignInChanged) {
 		t.Fatalf("Mint bound to s1 with s2's token cached = %v", err)
@@ -273,12 +274,12 @@ func TestPendingRevokeSkipsTheActiveSignIn(t *testing.T) {
 		{ID: "old", RefreshToken: "rt-old", Issuer: issuer.URL},
 		{ID: "elsewhere", RefreshToken: "rt-elsewhere", Issuer: "https://other.example"},
 	} {
-		if err := service.keepForRevoke(profile, replaced, false); err != nil {
+		if err := service.keepForRevoke(profile, replaced); err != nil {
 			t.Fatal(err)
 		}
 	}
 
-	if err := service.revokePending(context.Background(), profile, "active", time.Second, false); err != nil {
+	if err := service.revokePending(context.Background(), profile, "active", time.Second); err != nil {
 		t.Fatal(err)
 	}
 
@@ -286,7 +287,7 @@ func TestPendingRevokeSkipsTheActiveSignIn(t *testing.T) {
 		t.Fatalf("revoked %v, want only rt-old", got)
 	}
 
-	left, _, err := service.loadRevokes(profile)
+	left, err := service.loadRevokes(profile)
 	if err != nil || len(left) != 2 || left[0].Token != "rt-active" || left[1].Token != "rt-elsewhere" {
 		t.Fatalf("kept %+v (%v), want rt-active and rt-elsewhere", left, err)
 	}
@@ -338,7 +339,7 @@ func TestNoUnmarkedKeychainWrite(t *testing.T) {
 	location, err := service.saveSession(
 		profile,
 		&Session{Version: sessionVersion, ID: "a", ClientID: HepClient, RefreshToken: "rt"},
-		true,
+		false,
 	)
 	if err != nil {
 		t.Fatal(err)
@@ -367,7 +368,8 @@ func markedService(t *testing.T) (*Service, *watchRing, Profile) {
 
 // TestUnsyncedMarkerIsNotTrusted: a marker whose directory did not sync does not count:
 // no keychain write follows it, in this process or in a later one that finds it in place,
-// until the directory syncs.
+// until the directory syncs. A new sign-in is refused meanwhile: only a rotated one
+// falls back to the private file (TestUnsyncedMarkerFallsBackToTheFile).
 func TestUnsyncedMarkerIsNotTrusted(t *testing.T) {
 	t.Parallel()
 
@@ -415,8 +417,7 @@ func TestUnsyncedMarkerIsNotTrusted(t *testing.T) {
 }
 
 // TestUnsyncedMarkerFallsBackToTheFile: a rotated sign-in whose marker cannot be made
-// durable is kept in the private file when file storage is allowed (as for a file-backed
-// sign-in), never written to the keychain behind that marker, and never lost.
+// durable is kept in the private file, never written to the keychain behind that marker, and never lost.
 func TestUnsyncedMarkerFallsBackToTheFile(t *testing.T) {
 	t.Parallel()
 
@@ -447,7 +448,7 @@ func TestUnsyncedMarkerFallsBackToTheFile(t *testing.T) {
 
 	location, err := later.saveSession(profile, rotated, true)
 	if err != nil || location != credentials.InFile {
-		t.Fatalf("save with file storage allowed = %q, %v; want the file", location, err)
+		t.Fatalf("save with an unsynced marker = %q, %v; want the file", location, err)
 	}
 
 	if _, written := ring.seen[profile.SessionName()]; written {
@@ -479,7 +480,7 @@ func TestKeychainMarkerBeforeTheWrite(t *testing.T) {
 		t.Fatal(err)
 	}
 
-	if err := service.keepForRevoke(profile, &Session{ID: "old", RefreshToken: "rt-old"}, false); err != nil {
+	if err := service.keepForRevoke(profile, &Session{ID: "old", RefreshToken: "rt-old"}); err != nil {
 		t.Fatal(err)
 	}
 
@@ -506,13 +507,13 @@ func TestKeychainMarkerStaysUntilAbsent(t *testing.T) {
 		t.Fatal(err)
 	}
 
-	if err := service.keepForRevoke(profile, &Session{ID: "old", RefreshToken: "rt-old"}, false); err != nil {
+	if err := service.keepForRevoke(profile, &Session{ID: "old", RefreshToken: "rt-old"}); err != nil {
 		t.Fatal(err)
 	}
 
 	ring.sticky = true
 
-	if err := errors.Join(service.deleteSignIn(profile), service.saveRevokes(profile, nil, false)); err != nil {
+	if err := errors.Join(service.deleteSignIn(profile), service.saveRevokes(profile, nil)); err != nil {
 		t.Fatal(err)
 	}
 
@@ -525,7 +526,7 @@ func TestKeychainMarkerStaysUntilAbsent(t *testing.T) {
 	// Once the keychain no longer holds them, the markers go.
 	ring.sticky = false
 
-	if err := errors.Join(service.deleteSignIn(profile), service.saveRevokes(profile, nil, false)); err != nil {
+	if err := errors.Join(service.deleteSignIn(profile), service.saveRevokes(profile, nil)); err != nil {
 		t.Fatal(err)
 	}
 
@@ -533,5 +534,119 @@ func TestKeychainMarkerStaysUntilAbsent(t *testing.T) {
 		if _, err := os.Lstat(service.sessionCredentials().marker(name)); err == nil {
 			t.Fatalf("the marker of %s stayed after the keychain confirmed it gone", name)
 		}
+	}
+}
+
+// behindUnsyncedMarker is a sign-in in the keychain, rt-1, whose marker can no
+// longer be made durable, and a later process that refreshes it at an issuer
+// answering every token request with status and body. sessionFile is where
+// the private file of the sign-in would be; ring holds the keychain copy.
+func behindUnsyncedMarker(t *testing.T, status int, body string) (
+	later *Service, profile Profile, ring *watchRing, sessionFile string,
+) {
+	t.Helper()
+
+	var issuer *httptest.Server
+
+	issuer = httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
+		w.Header().Set("Content-Type", "application/json")
+
+		var err error
+
+		switch r.URL.Path {
+		case "/.well-known/openid-configuration":
+			_, err = w.Write([]byte(`{"issuer":"` + issuer.URL + `","token_endpoint":"` + issuer.URL +
+				`/oauth/token","revocation_endpoint":"` + issuer.URL + `/oauth/revoke",` +
+				`"device_authorization_endpoint":"` + issuer.URL + `/oauth/device_authorization"}`))
+		case "/oauth/token":
+			w.WriteHeader(status)
+			_, err = w.Write([]byte(body))
+		default:
+			w.WriteHeader(http.StatusNotFound)
+		}
+
+		if err != nil {
+			t.Error(err)
+		}
+	}))
+	t.Cleanup(issuer.Close)
+
+	service, ring, profile := markedService(t)
+	profile.Issuer = issuer.URL
+	session := &Session{
+		Version: sessionVersion, ID: "a", Issuer: issuer.URL, ClientID: HepClient, RefreshToken: "rt-1",
+	}
+
+	if location, err := service.saveSession(profile, session, false); err != nil || location != credentials.InKeyring {
+		t.Fatalf("first save = %q, %v", location, err)
+	}
+
+	credentialsDir := service.SessionDir + "/credentials"
+
+	// Without read permission the directory cannot be opened to sync.
+	if err := os.Chmod(credentialsDir, 0o300); err != nil { //nolint:gosec // G302: a directory that cannot sync.
+		t.Fatal(err)
+	}
+
+	t.Cleanup(func() {
+		if err := os.Chmod(credentialsDir, 0o700); err != nil { //nolint:gosec // G302: a private directory again.
+			t.Error(err)
+		}
+	})
+
+	later = &Service{
+		HTTP: issuer.Client(), Now: time.Now, SessionDir: service.SessionDir, SessionStore: service.SessionStore,
+	}
+
+	return later, profile, ring, credentialsDir + "/" + profile.SessionName() + ".secret"
+}
+
+// TestRefreshKeepsItsRotatedTokenBehindAnUnsyncedMarker: a refresh whose
+// marker cannot be made durable keeps the rotated refresh token in the
+// private file, through Mint.
+func TestRefreshKeepsItsRotatedTokenBehindAnUnsyncedMarker(t *testing.T) {
+	t.Parallel()
+
+	later, profile, _, sessionFile := behindUnsyncedMarker(t, http.StatusOK,
+		`{"access_token":"at-2","refresh_token":"rt-rotated","token_type":"Bearer","expires_in":900}`)
+
+	if _, err := later.Mint(t.Context(), profile, AudienceRegistry, "", ""); err != nil {
+		t.Fatalf("Mint behind an unsynced marker = %v", err)
+	}
+
+	if err := os.Chmod(filepath.Dir(sessionFile), 0o700); err != nil { //nolint:gosec // G302: private again.
+		t.Fatal(err)
+	}
+
+	body, err := os.ReadFile(sessionFile) //nolint:gosec // G304: the test's own credentials file.
+	if err != nil || !strings.Contains(string(body), "rt-rotated") {
+		t.Fatalf("the rotated refresh token is not in the private file: %v", err)
+	}
+}
+
+// TestNotGrantedRefreshRotatesNothing: an issuer that does not grant an
+// approved audience rotated nothing, so recording that behind an unsynced
+// marker writes no private file and leaves the keychain sign-in as it was.
+func TestNotGrantedRefreshRotatesNothing(t *testing.T) {
+	t.Parallel()
+
+	later, profile, ring, sessionFile := behindUnsyncedMarker(t, http.StatusBadRequest,
+		`{"error":"invalid_target"}`)
+	before := ring.mapRing[credentials.Service+"/"+profile.SessionName()]
+
+	if _, err := later.Mint(t.Context(), profile, AudienceRegistry, "", ""); !IsNotGranted(err) {
+		t.Fatalf("Mint of an audience the issuer does not grant = %v", err)
+	}
+
+	if err := os.Chmod(filepath.Dir(sessionFile), 0o700); err != nil { //nolint:gosec // G302: private again.
+		t.Fatal(err)
+	}
+
+	if _, err := os.Lstat(sessionFile); !errors.Is(err, os.ErrNotExist) {
+		t.Fatalf("a refresh that rotated nothing wrote the private file: %v", err)
+	}
+
+	if ring.mapRing[credentials.Service+"/"+profile.SessionName()] != before {
+		t.Fatal("the keychain sign-in changed")
 	}
 }

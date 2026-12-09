@@ -128,8 +128,9 @@ treats them as information and decides from your instructions what, if
 anything, to do. Subscribing an agent to the whole workspace, and managing
 every agent's subscriptions, happens in Chat in the browser.
 
-For standalone enrollment, use `hep chat --env qa device join`. The OS
-credential store must be available. If the browser doesn't open, use the
+For standalone enrollment, use `hep chat --env qa device join`. Without an OS
+credential store, the seat goes to a private file like hep's sign-in (see
+[Credentials](#credentials)). If the browser doesn't open, use the
 verified Accounts link shown in omp or the terminal. To stop waiting, run
 `/join-hep-chat` again in omp or press Ctrl-C in the standalone CLI. If
 enrollment could not be confirmed, retry from the original session.
@@ -161,15 +162,24 @@ their own credentials.
 - Signing in again revokes the previous sign-in at the issuer. If the issuer does not confirm
   revocation, hep keeps that sign-in to retry on the next token refresh, login, or logout. Unlock
   the OS credential store before replacing a sign-in or a revocation list it may still hold.
-- By default hep keeps the sign-in and its cached tokens in the OS credential store. If that
-  store is not available, `hep login --allow-file-storage` opts in to private mode-0600 files
-  shared by this OS account, regardless of the config directory.
+- hep keeps the sign-in and its cached tokens in the OS credential store. If that store is not
+  available, hep keeps them in private mode-0600 files in `~/.local/state/hep/session/credentials`
+  (under the OS account's home, whatever `$HOME` or `$XDG_*` say), shared by every config
+  directory, and says so on stderr.
 - **Upgrading from per-directory file storage:** Before switching versions, revoke sign-ins
   from any other previously used config directories in Accounts. `hep login` and `hep logout`
   retire older file-backed grants in the current config directory only; hep does not look in
   other directories. Until you run one of those commands here, ordinary commands refuse
   to switch to the shared sign-in. Old product-specific sign-ins are not used; run
   `hep login` for the environment and workspace you want.
+- **Upgrading to account state under `~/.local/state/hep`:** hep no longer looks in
+  `~/.hep-session` or `~/.hep-chat-device` (no migration). Before upgrading, with the old
+  version, run `hep logout --env <env>` for each environment and `hep chat --env <env> device
+  disconnect`, or revoke those sign-ins in Accounts; then remove
+  `~/.hep-session` and `~/.hep-chat-device`, upgrade, and run `hep login` (and join Chat
+  devices) again. Skipping the sign-out leaves old sign-ins behind: keyring entries keep their
+  names, but the old markers, locks and file-backed sign-ins do not carry over, so with a
+  locked keyring or no keyring an old sign-in stays at the issuer unrevoked.
 - The hepos account API refuses these tokens: key mode (`--auth key`) still needs a scoped
   workspace key (`hep_…`, [accounts ADR 0015](https://github.com/hepdevorg/accounts/blob/main/docs/adr/0015-scoped-workspace-api-keys.md))
   made in Accounts → Workspace → API keys (https://app.accounts.qa.hep.dev on QA). Give each
@@ -391,7 +401,7 @@ hep status --env qa
 ```
 
 `hep install` takes the products' shared flags (`--env`, `--harness`, `--omp-profile`, `--auth`,
-`--yes`, `--dry-run`, `--force`, `--allow-file-storage`, `--key-stdin`, and the Gateway's
+`--yes`, `--dry-run`, `--force`, `--key-stdin`, and the Gateway's
 `--scope`, `--make-default`, `--opencode-key-file`) and runs each picked product's installer in
 turn; a product whose changes you decline is skipped and the others go on. With `--json`, name one
 product. In key mode (`--auth key`) each product keeps its own copy of a scoped workspace key
@@ -581,8 +591,7 @@ installs each skill an agent requires, whatever agnthub resolved since it planne
 backed up and restored like every file hep edits.
 
 In login mode (`--auth login`, the default) hep reaches the Registry on its sign-in (`hep
-login`; installing in a terminal without one signs in, to a private file with
-`--allow-file-storage` when there is no OS credential store): the catalogue requests carry a
+login`; installing in a terminal without one signs in): the catalogue requests carry a
 `heps-api` access token minted from it, and a request the Registry refuses (401) is sent once
 more with a token it was not sent; each tool run gets a token minted just before it (valid for
 at least 11 minutes) as git's `http.<git origin>/.extraHeader`. The Registry picks the workspace
@@ -693,9 +702,16 @@ With `--json`, errors are printed to stderr as `{"error":{"code":"<name>","messa
 ### Credentials
 
 hep keeps secrets in the OS credential store (macOS Keychain, the Linux Secret Service) under
-the service `hep`. Without one (for example WSL or a headless server), pass
-`--allow-file-storage` where a command stores a secret: hep then writes a mode-0600 file in
-`~/.config/hep/credentials` (mode 0700). Secrets are never read from arguments or printed to a
+the service `hep` whenever it answers. Without one (for example WSL or a headless server), hep
+keeps each secret in a private mode-0600 file instead, with no flag to pass: the sign-in and
+its tokens in `~/.local/state/hep/session/credentials`, the Chat device seat in
+`~/.local/state/hep/chat-device/credentials`, keys in `~/.config/hep/credentials` (each mode
+0700).
+A command that stores into one says so once on stderr, never on stdout and never with the
+secret, for example `hep: the OS credential store is unavailable; keeping hep's sign-in in
+/home/you/.local/state/hep/session/credentials (mode 0600)`. hep refuses a credential file or directory with
+wider permissions, or a symlink in its place, rather than write through it, and reads each
+secret from wherever it was stored. Secrets are never read from arguments or printed to a
 terminal.
 
 ### Service URLs
@@ -784,9 +800,9 @@ file:
   sign-in. The install output names the variant. Both read the model list from
   `<gateway>/v1/codex/models` (`model_catalog_url`) and start on its first model; a
   `model_catalog_json` in `config.toml` or the profile would hide that catalog, so login mode
-  refuses it. Without an OS credential store, `--allow-file-storage` also lets Codex 0.167 and
-  later keep its sign-in in `$CODEX_HOME/secrets/gateway_oauth.json` (mode 0600); hep refuses
-  Codex 0.166 there (upgrade it, or use `--auth key`).
+  refuses it. Without an OS credential store, Codex 0.167 and later keep their sign-in in
+  `$CODEX_HOME/secrets/gateway_oauth.json` (mode 0600), which the install says on stderr; hep
+  refuses Codex 0.166 there (upgrade it, or use `--auth key`).
 - Claude Code gets the same settings as in key mode; its helper `hep gateway token` prints a
   short-lived access token from hep's sign-in, refreshed when 11 minutes or less remain (the
   10 minutes Claude Code and Codex keep it, plus one).

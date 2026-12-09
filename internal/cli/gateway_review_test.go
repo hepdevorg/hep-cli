@@ -225,7 +225,7 @@ func TestGatewayCodex166FileStore(t *testing.T) {
 	f.codexVersion = "codex-cli 0.166.0"
 	f.keyringDown = true
 
-	_, stderr, code := f.run("", "install", "gateway", "--yes", "--allow-file-storage", "--harness", "codex")
+	_, stderr, code := f.run("", "install", "gateway", "--yes", "--harness", "codex")
 	if code != int(exit.Blocked) || !strings.Contains(stderr, "0.167") || f.exists(".codex/config.toml") {
 		t.Fatalf("Codex 0.166 with file storage = %d, %q", code, stderr)
 	}
@@ -343,7 +343,7 @@ func TestGatewaySignInRevokedOnLockError(t *testing.T) {
 	f := newFixture(t)
 	f.login()
 	previous := f.session()
-	path := f.path(".hep-session/gateway/session-qa.lock")
+	path := f.path(".local/state/hep/session/gateway/session-qa.lock")
 
 	if err := os.Remove(path); err != nil && !os.IsNotExist(err) {
 		t.Fatal(err)

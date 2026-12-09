@@ -473,7 +473,7 @@ func (f *fixture) snapshot() map[string]string {
 
 		if strings.HasSuffix(path, ".lock") {
 			switch filepath.Dir(path) {
-			case f.path(".config/hep/gateway"), f.path(".hep-session/gateway"):
+			case f.path(".config/hep/gateway"), f.path(".local/state/hep/session/gateway"):
 				return nil
 			}
 		}

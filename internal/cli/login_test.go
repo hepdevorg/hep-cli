@@ -248,7 +248,7 @@ func TestMintSerializedByTheSessionLock(t *testing.T) {
 	// A private file stands in for the OS credential store, which every
 	// process reads and writes on its own.
 	f.keyringDown = true
-	f.login("--allow-file-storage")
+	f.login()
 	f.mustRun("", "install", "gateway", "--yes", "--harness", "claude-code")
 	f.shift(14 * time.Minute)
 
@@ -281,31 +281,24 @@ func TestMintSerializedByTheSessionLock(t *testing.T) {
 			f.issuer.reused.Load(), f.issuer.ended.Load())
 	}
 
-	if !strings.Contains(f.read(".hep-session/credentials/session-qa.secret"), f.issuer.refreshToken()) {
+	if !strings.Contains(f.read(".local/state/hep/session/credentials/session-qa.secret"), f.issuer.refreshToken()) {
 		t.Fatal("the rotated refresh token was not stored")
 	}
 }
 
-// TestLoginNeedsStorageFirst: without an OS keyring, login refuses before
-// the person approves a sign-in hep could not keep; with
-// --allow-file-storage it keeps it, and its cached tokens, in private files.
-func TestLoginNeedsStorageFirst(t *testing.T) {
+// TestLoginWithoutKeyringKeepsTokensInFiles: without an OS keyring, login
+// keeps the sign-in and its cached tokens in private files, and refreshes
+// it there.
+func TestLoginWithoutKeyringKeepsTokensInFiles(t *testing.T) {
 	t.Parallel()
 
 	f := newFixture(t)
 	f.keyringDown = true
+	f.login()
 
-	_, stderr, code := f.run("", "login")
-	if code != int(exit.Blocked) || !strings.Contains(stderr, "--allow-file-storage") ||
-		f.issuer.deviceForm.Load() != nil {
-		t.Fatalf("login without storage = %d, %q", code, stderr)
-	}
+	stored := ".local/state/hep/session/credentials/session-qa.secret"
 
-	f.login("--allow-file-storage")
-
-	stored := ".hep-session/credentials/session-qa.secret"
-
-	for _, rel := range []string{stored, ".hep-session/credentials/session-qa-gateway.secret"} {
+	for _, rel := range []string{stored, ".local/state/hep/session/credentials/session-qa-gateway.secret"} {
 		info, err := os.Stat(f.path(rel))
 		if err != nil || info.Mode().Perm() != 0o600 {
 			t.Fatalf("%s is not a private file: %v", rel, err)

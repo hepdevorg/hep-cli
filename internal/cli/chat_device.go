@@ -146,9 +146,10 @@ func (c *chatCommands) deviceRun(cmd *cobra.Command, join bool) (*chatRun, error
 		return nil, exit.New(exit.Blocked, "could not find the OS user's Chat device state directory")
 	}
 
-	r.service.Dir = filepath.Join(home, ".hep-chat-device")
+	r.service.Dir = filepath.Join(accountStateDir(home), "chat-device")
 	r.service.SessionDir = r.service.Dir
-	r.service.SessionStore = credentials.New(c.env.Keyring, filepath.Join(r.service.Dir, "credentials"))
+	r.service.SessionStore = credentials.New(c.env.Keyring, filepath.Join(r.service.Dir, "credentials")).
+		Noticing(c.env.fileNotice("the Chat device seat"))
 
 	if hooks := c.env.Chat; hooks != nil {
 		if hooks.Issuer != "" {
@@ -345,7 +346,7 @@ func (c *chatCommands) deviceStatus(cmd *cobra.Command, _ []string) error {
 
 	ctx := cmd.Context()
 
-	session, _, err := r.service.LoadSession(r.profile)
+	session, err := r.service.ChatDeviceSeat(r.profile)
 	if err != nil {
 		return err
 	}

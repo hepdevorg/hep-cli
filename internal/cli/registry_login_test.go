@@ -190,17 +190,17 @@ func TestRegistryInstallStaysOnItsSignIn(t *testing.T) {
 	f, fake := newRegistryFixture(t)
 	// Private files stand in for the OS credential store: two hep processes use it at once.
 	f.keyringDown = true
-	f.login("--allow-file-storage")
+	f.login()
 
 	var before atomic.Int64
 
 	relogin := func() {
 		before.Store(f.issuer.issued.Load())
-		f.login("--allow-file-storage")
+		f.login()
 	}
 	fake.onRequest.Store(&relogin)
 
-	_, stderr, code := f.run("", "install", "registry", "--yes", "--allow-file-storage", "--agent", "reviewer",
+	_, stderr, code := f.run("", "install", "registry", "--yes", "--agent", "reviewer",
 		"--harness", "omp")
 	if code != int(exit.Auth) || !strings.Contains(stderr, "sign-in changed during the install") ||
 		f.exists("tools.log") {
@@ -252,8 +252,7 @@ func TestRegistryInstallKeepsItsOwnSignIn(t *testing.T) {
 }
 
 // TestRegistryFirstSignInToAFile: in a terminal without an OS credential
-// store, --allow-file-storage lets the install's own sign-in go to a
-// private file.
+// store, the install's own sign-in goes to a private file.
 func TestRegistryFirstSignInToAFile(t *testing.T) {
 	t.Parallel()
 
@@ -261,7 +260,7 @@ func TestRegistryFirstSignInToAFile(t *testing.T) {
 	f.keyringDown = true
 	f.terminal = true
 
-	_, stderr, code := f.run("", "install", "registry", "--yes", "--allow-file-storage", "--agent", "reviewer",
+	_, stderr, code := f.run("", "install", "registry", "--yes", "--agent", "reviewer",
 		"--harness", "omp")
 	if code != 0 || !strings.Contains(stderr, "To sign hep in") || f.issuer.redemptions.Load() != 1 {
 		t.Fatalf("install signing in to a file = %d, %q", code, stderr)

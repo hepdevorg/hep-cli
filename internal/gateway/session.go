@@ -177,10 +177,10 @@ func (s *Service) loadSharedSession(profile Profile) (*Session, credentials.Loca
 		return nil, "", err
 	}
 
-	if profile.chatDevice && (location != credentials.InKeyring || session.ChatDevice == nil) {
+	if profile.chatDevice && session.ChatDevice == nil {
 		return nil, "", exit.New(
 			exit.Blocked,
-			"the Chat device enrollment is not usable in the OS credential store; revoke it in Chat and Accounts",
+			"the stored Chat device enrollment is not usable; revoke it in Chat and Accounts",
 		)
 	}
 
@@ -204,14 +204,15 @@ func (p Profile) decodeSession(body []byte) (*Session, error) {
 }
 
 // saveSession stores session, with its keychain marker (saveMarked) saying a
-// sign-in may be in the OS credential store when that store does not answer.
-func (s *Service) saveSession(profile Profile, session *Session, allowFile bool) (credentials.Location, error) {
+// sign-in may be in the OS credential store when that store does not answer;
+// rotated is a refresh's successor, which must never be lost.
+func (s *Service) saveSession(profile Profile, session *Session, rotated bool) (credentials.Location, error) {
 	body, err := sonic.ConfigStd.Marshal(session)
 	if err != nil {
 		return "", err
 	}
 
-	return s.saveMarked(s.sessionCredentials(), profile.SessionName(), body, allowFile)
+	return s.saveMarked(s.sessionCredentials(), profile.SessionName(), body, rotated)
 }
 
 // RememberWorkspaceName records name as the display name of the workspace of
@@ -233,14 +234,14 @@ func (s *Service) RememberWorkspaceName(profile Profile, known *Session, workspa
 	}
 	defer unlock()
 
-	session, location, err := s.LoadSession(profile)
+	session, _, err := s.LoadSession(profile)
 	if err != nil || session == nil || session.ID != known.ID || session.Workspace != workspace {
 		return
 	}
 
 	if session.WorkspaceName != name {
 		session.WorkspaceName = name
-		if _, err = s.saveSession(profile, session, location == credentials.InFile); err != nil {
+		if _, err = s.saveSession(profile, session, false); err != nil {
 			return
 		}
 	}
@@ -273,8 +274,8 @@ func (a Audience) tokenFresh(token *AccessToken, now time.Time) bool {
 // storedToken is session's cached access token for audience, whatever its
 // lifetime; nil when there is none of session's or it cannot be read.
 func (s *Service) storedToken(profile Profile, session *Session, audience Audience) *AccessToken {
-	body, location, err := s.SessionStore.Load(profile.TokenName(audience))
-	if err != nil || profile.chatDevice && location != credentials.InKeyring {
+	body, _, err := s.SessionStore.Load(profile.TokenName(audience))
+	if err != nil {
 		return nil
 	}
 
@@ -317,10 +318,10 @@ func (s *Service) Cached(profile Profile, id, signIn string) (*Minted, error) {
 
 // cacheToken keeps token for audience. A token hep could not cache is only
 // minted again next time, so a failure is a warning.
-func (s *Service) cacheToken(profile Profile, audience Audience, token *AccessToken, allowFile bool) {
+func (s *Service) cacheToken(profile Profile, audience Audience, token *AccessToken) {
 	body, err := sonic.ConfigStd.Marshal(token)
 	if err == nil {
-		_, err = s.SessionStore.Save(profile.TokenName(audience), body, allowFile)
+		_, err = s.SessionStore.Save(profile.TokenName(audience), body)
 	}
 
 	if err != nil && s.Warn != nil {
@@ -372,32 +373,27 @@ type SignedIn struct {
 func (s *Service) SignIn(
 	ctx context.Context,
 	profile Profile,
-	allowFile bool,
 	show func(DeviceCode),
 ) (*SignedIn, error) {
 	if s.SessionDir == "" {
 		return nil, errSessionStateDir
 	}
 
-	// Refuse before the person approves anything that could not be stored,
-	// or that would replace a sign-in hep cannot read to sign it out.
-	if !allowFile && !s.SessionStore.KeyringAvailable() {
-		return nil, credentials.ErrNoSecureStorage
-	}
-
+	// Refuse before the person approves anything that would replace a sign-in
+	// hep cannot read to sign it out.
 	if err := s.retireLegacyBeforeSignIn(ctx, profile); err != nil {
 		return nil, err
 	}
 
 	// A replaced sign-in may need to join the list of pending revocations,
 	// so that list must be readable too.
-	previous, err := s.previousSignIn(profile, allowFile)
+	previous, err := s.previousSignIn(profile)
 	if err != nil {
 		return nil, err
 	}
 
 	if previous != nil && previous.Issuer == profile.Issuer {
-		if _, _, err = s.loadRevokes(profile); err != nil {
+		if _, err = s.loadRevokes(profile); err != nil {
 			return nil, err
 		}
 	}
@@ -414,7 +410,7 @@ func (s *Service) SignIn(
 
 	session, access := s.sessionFromRedemption(profile, id, redeemed)
 
-	signedIn, err := s.keep(ctx, profile, session, redeemed.audience, &access, allowFile)
+	signedIn, err := s.keep(ctx, profile, session, redeemed.audience, &access)
 	if err != nil {
 		// A sign-in hep could not keep must not linger at the issuer.
 		ctx, cancel := context.WithTimeout(context.WithoutCancel(ctx), tokenTimeout)
@@ -442,21 +438,21 @@ func (s *Service) sessionFromRedemption(profile Profile, id string, redeemed red
 }
 
 func (s *Service) stageSignIn(profile Profile, session *Session) error {
-	entries, _, err := s.loadRevokes(profile)
+	entries, err := s.loadRevokes(profile)
 	if err != nil {
 		return err
 	}
 
 	return s.saveRevokes(profile, append(entries, pendingRevoke{
 		Token: session.RefreshToken, Issuer: session.Issuer, SignIn: session.ID,
-	}), false)
+	}))
 }
 
 // removeStagedSignIn removes only this grant, after its revocation or after
 // saving it as the active sign-in. If removal fails after promotion, pending
 // revocation still skips the active sign-in by ID.
 func (s *Service) removeStagedSignIn(profile Profile, id string) error {
-	entries, _, err := s.loadRevokes(profile)
+	entries, err := s.loadRevokes(profile)
 	if err != nil {
 		return err
 	}
@@ -466,7 +462,7 @@ func (s *Service) removeStagedSignIn(profile Profile, id string) error {
 		return nil
 	}
 
-	return s.saveRevokes(profile, left, false)
+	return s.saveRevokes(profile, left)
 }
 
 // RejectedSignIn reports the sanitized cleanup outcome for a rejected Chat
@@ -514,10 +510,10 @@ func (s *Service) revokeRejected(ctx context.Context, profile Profile, rejected 
 
 // previousSignIn is the stored sign-in a new one replaces. An unreadable one
 // is simply replaced. One in a credential store that does not answer would be
-// orphaned, so hep refuses until it can read it, unless file storage is opted
-// in and hep never stored the sign-in in the OS credential store (no marker):
+// orphaned, so hep refuses until it can read it, unless hep never stored this
+// sign-in in the OS credential store (no marker):
 // then that store is absent, not locked, and holds none.
-func (s *Service) previousSignIn(profile Profile, allowFile bool) (*Session, error) {
+func (s *Service) previousSignIn(profile Profile) (*Session, error) {
 	previous, _, err := s.loadSharedSession(profile)
 
 	switch {
@@ -525,7 +521,7 @@ func (s *Service) previousSignIn(profile Profile, allowFile bool) (*Session, err
 		return previous, nil
 	case exit.CodeOf(err) == exit.Auth && !profile.chatDevice:
 		return nil, nil
-	case allowFile && errors.Is(err, credentials.ErrUnavailable) && !s.SessionStore.KeyringAvailable() &&
+	case errors.Is(err, credentials.ErrUnavailable) && !s.SessionStore.KeyringAvailable() &&
 		!s.sessionCredentials().marked(profile.SessionName()):
 		return nil, nil
 	}
@@ -545,7 +541,6 @@ func (s *Service) keep(
 	session *Session,
 	redeemed Audience,
 	access *AccessToken,
-	allowFile bool,
 ) (*SignedIn, error) {
 	unlock, err := s.lockSession(profile)
 	if err != nil {
@@ -557,7 +552,7 @@ func (s *Service) keep(
 		return nil, err
 	}
 
-	previous, err := s.previousSignIn(profile, allowFile)
+	previous, err := s.previousSignIn(profile)
 	if err != nil {
 		return nil, err
 	}
@@ -567,7 +562,7 @@ func (s *Service) keep(
 	// overwrites it, so it is never lost unrevoked.
 	replaced := previous != nil && previous.RefreshToken != session.RefreshToken
 	if replaced && previous.Issuer == profile.Issuer {
-		if err = s.keepForRevoke(profile, previous, allowFile); err != nil {
+		if err = s.keepForRevoke(profile, previous); err != nil {
 			return nil, err
 		}
 	}
@@ -579,19 +574,17 @@ func (s *Service) keep(
 		session.WorkspaceName = previous.WorkspaceName
 	}
 
-	location, err := s.saveSession(profile, session, allowFile)
+	location, err := s.saveSession(profile, session, false)
 	if err != nil {
 		return nil, err
 	}
 
-	inFile := location == credentials.InFile
-
 	s.forgetTokens(profile, redeemed.ID)
-	s.cacheToken(profile, redeemed, access, inFile)
+	s.cacheToken(profile, redeemed, access)
 
 	return &SignedIn{
 		Session: session, Location: location, Replaced: replaced,
-		RevokeErr: s.revokePending(ctx, profile, session.ID, tokenTimeout, inFile),
+		RevokeErr: s.revokePending(ctx, profile, session.ID, tokenTimeout),
 	}, nil
 }
 
@@ -650,7 +643,7 @@ func (s *Service) mintLocked(
 	audience Audience,
 	signIn, rejected string,
 ) (*Minted, error) {
-	session, location, err := s.usableSession(profile, audience, signIn)
+	session, _, err := s.usableSession(profile, audience, signIn)
 	if err != nil {
 		return nil, err
 	}
@@ -659,7 +652,7 @@ func (s *Service) mintLocked(
 	// out are tried again, within a small budget; a failure only leaves them
 	// for next time.
 	//nolint:errcheck,gosec // Kept in their own secret; retried under the next lock.
-	s.revokePending(ctx, profile, session.ID, mintRevokeBudget, location == credentials.InFile)
+	s.revokePending(ctx, profile, session.ID, mintRevokeBudget)
 
 	if access := s.cachedToken(profile, session, audience, rejected); access != nil {
 		return &Minted{Session: session, Audience: audience, Access: *access}, nil
@@ -675,7 +668,7 @@ func (s *Service) mintLocked(
 	release := exit.Hold()
 	defer release()
 
-	access, err := s.refreshAndKeep(ctx, profile, session, audience, location == credentials.InFile)
+	access, err := s.refreshAndKeep(ctx, profile, session, audience)
 	if errors.Is(err, errSignedOutMarker) {
 		if profile.chatDevice {
 			// Keep the receipt for manual recovery when Accounts has already ended the grant.
@@ -745,7 +738,6 @@ func (s *Service) refreshAndKeep(
 	profile Profile,
 	session *Session,
 	audience Audience,
-	allowFile bool,
 ) (*AccessToken, error) {
 	ctx = context.WithoutCancel(ctx)
 
@@ -757,7 +749,7 @@ func (s *Service) refreshAndKeep(
 	for attempt := range 2 {
 		var retry bool
 
-		if access, retry, err = s.refreshOnce(ctx, profile, session, audience, allowFile); err == nil || !retry ||
+		if access, retry, err = s.refreshOnce(ctx, profile, session, audience); err == nil || !retry ||
 			attempt == 1 {
 			return access, err
 		}
@@ -776,7 +768,6 @@ func (s *Service) refreshOnce(
 	profile Profile,
 	session *Session,
 	audience Audience,
-	allowFile bool,
 ) (_ *AccessToken, retry bool, _ error) {
 	ctx, cancel := context.WithTimeout(ctx, tokenTimeout)
 	defer cancel()
@@ -797,7 +788,7 @@ func (s *Service) refreshOnce(
 		next.Granted[audience.ID] = false
 
 		// Unrecorded, it is only asked again.
-		if _, saveErr := s.saveSession(profile, &next, allowFile); saveErr == nil {
+		if _, saveErr := s.saveSession(profile, &next, false); saveErr == nil {
 			*session = next
 		}
 
@@ -812,13 +803,13 @@ func (s *Service) refreshOnce(
 	next.Granted = maps.Clone(session.Granted)
 	access := next.setTokens(tokens, audience, s.Now())
 
-	if _, err = s.saveSession(profile, &next, allowFile); err != nil {
+	if _, err = s.saveSession(profile, &next, true); err != nil {
 		return nil, true, err
 	}
 
 	*session = next
 
-	s.cacheToken(profile, audience, &access, allowFile)
+	s.cacheToken(profile, audience, &access)
 
 	return &access, false, nil
 }
@@ -868,11 +859,11 @@ func (s *Service) SignOut(ctx context.Context, profile Profile) (signedIn bool, 
 func (s *Service) signOutLocked(
 	ctx context.Context, profile Profile, beforeRevoke func(*Session) error,
 ) (bool, error) {
-	session, location, err := s.loadSharedSession(profile)
+	session, _, err := s.loadSharedSession(profile)
 	if errors.Is(err, credentials.ErrUnavailable) && !s.sessionCredentials().marked(profile.SessionName()) &&
 		(profile.chatDevice || !s.SessionStore.KeyringAvailable()) {
 		// No file and no record of storing a keyring sign-in.
-		if err = s.revokePending(ctx, profile, "", tokenTimeout, false); err != nil {
+		if err = s.revokePending(ctx, profile, "", tokenTimeout); err != nil {
 			return false, pendingRevokeError(profile, err)
 		}
 
@@ -904,7 +895,7 @@ func (s *Service) signOutLocked(
 		return session != nil, err
 	}
 
-	if err = s.revokePending(ctx, profile, "", tokenTimeout, location == credentials.InFile); err != nil {
+	if err = s.revokePending(ctx, profile, "", tokenTimeout); err != nil {
 		return session != nil, pendingRevokeError(profile, err)
 	}
 
