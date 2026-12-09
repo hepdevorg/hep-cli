@@ -671,9 +671,10 @@ func (r *gatewayRun) sessionStatus(ctx context.Context, check bool) *sessionStat
 	return status
 }
 
-// signInOf is the sign-in of a login-mode install.
+// signInOf is the sign-in of a login-mode install. hep's sign-in for overridden
+// hosts is none of an install's, which are made for the compiled ones.
 func (r *gatewayRun) signInOf(install *gateway.Install, session *sessionStatus) *signInStatus {
-	if install.Auth != gateway.AuthLogin {
+	if install.Auth != gateway.AuthLogin || install.SignIn == gateway.SignInHep && r.profile.Overridden() {
 		return nil
 	}
 

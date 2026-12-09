@@ -224,9 +224,14 @@ func (r *gatewayRun) currentSession() (*gateway.Session, error) {
 }
 
 // signInUsers names the installs of the environment that run on hep's
-// sign-in, outside leaving (the install targets about to go, by product).
+// sign-in, outside leaving (the install targets about to go, by product). Installs
+// are made for the compiled hosts: none uses a sign-in for overridden ones.
 func (r *gatewayRun) signInUsers(leaving map[string][]string) ([]string, error) {
 	var users []string
+
+	if r.profile.Overridden() {
+		return users, nil
+	}
 
 	for _, p := range products() {
 		installs, err := r.service.Installed(p.id, r.profile)

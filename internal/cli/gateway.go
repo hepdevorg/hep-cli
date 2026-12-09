@@ -1370,9 +1370,8 @@ func (r *gatewayRun) collectStatus(ctx context.Context) (*statusReport, error) {
 	}
 
 	report := &statusReport{Env: r.profile.Name, Provider: r.profile.Provider, Installs: []statusEntry{}}
-	report.Session = r.sessionStatus(ctx, slices.ContainsFunc(installs, func(install *gateway.Install) bool {
-		return install.SignIn == gateway.SignInHep
-	}))
+	report.Session = r.sessionStatus(ctx, !r.profile.Overridden() && slices.ContainsFunc(installs,
+		func(install *gateway.Install) bool { return install.SignIn == gateway.SignInHep }))
 	detected := map[string]gateway.Detected{}
 
 	for _, d := range r.service.Detect(ctx) {

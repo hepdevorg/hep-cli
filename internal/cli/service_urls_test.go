@@ -502,3 +502,52 @@ func TestSignInThroughAnyLoopbackIssuer(t *testing.T) {
 		t.Errorf("login through %s = %d, %s", issuer.base, code, errs.String())
 	}
 }
+
+// TestOverriddenSignInIsNotTheInstalls: harness installs belong to the
+// compiled hosts, so neither `hep logout` nor `hep status` ties an
+// overridden sign-in to them.
+func TestOverriddenSignInIsNotTheInstalls(t *testing.T) {
+	t.Parallel()
+
+	f := newFixture(t)
+	f.login()
+	f.mustRun("", "install", "gateway", "--yes", "--harness", "claude-code")
+
+	statusSignIn := func() (bool, string) {
+		t.Helper()
+
+		stdout, stderr, code := f.run("", "status", "--json")
+		if code != 0 {
+			t.Fatalf("status = %d, %q", code, stderr)
+		}
+
+		var report struct {
+			Gateway struct {
+				Installs []struct {
+					SignIn *struct{} `json:"sign_in"`
+				} `json:"installs"`
+			} `json:"gateway"`
+		}
+
+		if err := sonic.UnmarshalString(stdout, &report); err != nil || len(report.Gateway.Installs) != 1 {
+			t.Fatalf("status --json = %s, %v", stdout, err)
+		}
+
+		return report.Gateway.Installs[0].SignIn != nil, stdout
+	}
+
+	if attributed, stdout := statusSignIn(); !attributed {
+		t.Fatalf("the compiled sign-in is not shown for Claude Code: %s", stdout)
+	}
+
+	f.env = config.Source{"HEP_GATEWAY_URL": "https://gw.llm.qa.hepinfra.dev"}
+
+	if attributed, stdout := statusSignIn(); attributed {
+		t.Errorf("status tied the overridden sign-in to a compiled-hosts install: %s", stdout)
+	}
+
+	stdout, stderr, code := f.run("", "logout", "--json")
+	if code != 0 || !strings.Contains(stdout, `"used_by":[]`) {
+		t.Errorf("logout with overrides = %d, %s %q; want no installs using the sign-in", code, stdout, stderr)
+	}
+}
