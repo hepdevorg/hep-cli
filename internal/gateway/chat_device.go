@@ -124,7 +124,7 @@ func (s *Service) JoinChatDevice(
 	unlock()
 
 	if chooser {
-		if _, _, err = s.loadRevokes(profile); err != nil {
+		if _, err = s.loadRevokes(profile); err != nil {
 			return ChatDeviceBinding{}, err
 		}
 	}
@@ -175,7 +175,7 @@ func (s *Service) JoinChatDevice(
 
 	session.ChatDevice = &intent
 
-	if _, err = s.saveSession(profile, session, false); err != nil {
+	if _, err = s.saveSession(profile, session); err != nil {
 		return ChatDeviceBinding{}, errors.Join(
 			exit.New(exit.Blocked, "could not save the pending Chat device in the OS credential store"),
 			s.revokeRejected(ctx, profile, session, chooser),
@@ -187,7 +187,7 @@ func (s *Service) JoinChatDevice(
 		s.removeStagedSignIn(profile, id) //nolint:errcheck,gosec // An already staged, active grant is not orphaned.
 	}
 
-	s.cacheToken(profile, redeemed.audience, &access, false)
+	s.cacheToken(profile, redeemed.audience, &access)
 
 	return s.finishChatDeviceJoin(ctx, profile, session, join, false, access.Token)
 }
@@ -266,7 +266,7 @@ func (s *Service) saveChatDeviceReceipt(profile Profile, session *Session, id st
 		current.ChatDevice.SeatReceiptID = id
 	}
 
-	if _, err = s.saveSession(profile, current, false); err != nil {
+	if _, err = s.saveSession(profile, current); err != nil {
 		return exit.New(
 			exit.Blocked,
 			"could not save the Chat device receipt; retry the same join after unlocking the OS credential store",
@@ -433,7 +433,7 @@ func (s *Service) withChatDeviceToken(
 
 func (s *Service) markChatDeviceRevoked(profile Profile, session *Session) error {
 	session.ChatDevice.Revoked = true
-	if _, err := s.saveSession(profile, session, false); err != nil {
+	if _, err := s.saveSession(profile, session); err != nil {
 		return exit.New(
 			exit.Blocked,
 			"could not save the Chat device revocation receipt; unlock the OS credential store and retry disconnect",

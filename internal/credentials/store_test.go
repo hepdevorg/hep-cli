@@ -78,7 +78,7 @@ func TestKeyringRoundTrip(t *testing.T) {
 	dir := filepath.Join(t.TempDir(), "credentials")
 	store := credentials.New(newRing(), dir)
 
-	location, err := store.Save("gateway-qa", []byte("hep-v1-secret"), false)
+	location, err := store.Save("gateway-qa", []byte("hep-v1-secret"))
 	if err != nil || location != credentials.InKeyring {
 		t.Fatalf("Save = %q, %v; want keyring", location, err)
 	}
@@ -106,18 +106,23 @@ func TestKeyringRoundTrip(t *testing.T) {
 	}
 }
 
-func TestUnavailableKeyringNeedsOptIn(t *testing.T) {
+// Without a reachable keyring, a secret goes to a private file, and the
+// store tells its notice; a keyring-only save refuses and writes nothing.
+func TestUnavailableKeyringUsesAPrivateFile(t *testing.T) {
 	t.Parallel()
 
 	dir := filepath.Join(t.TempDir(), "credentials")
-	store := credentials.New(&fakeKeyring{broken: true}, dir)
 
-	_, err := store.Save("gateway-qa", []byte("hep-v1-secret"), false)
-	if !errors.Is(err, credentials.ErrNoSecureStorage) || exit.CodeOf(err) != exit.Blocked {
-		t.Fatalf("Save without opt-in = %v; want ErrNoSecureStorage (exit blocked)", err)
+	var noticed []string
+
+	store := credentials.New(&fakeKeyring{broken: true}, dir).Noticing(func(d string) { noticed = append(noticed, d) })
+
+	_, err := store.SaveKeyring("gateway-qa", []byte("hep-v1-secret"))
+	if !errors.Is(err, credentials.ErrUnavailable) || exit.CodeOf(err) != exit.Blocked {
+		t.Fatalf("SaveKeyring = %v; want ErrUnavailable (exit blocked)", err)
 	}
 
-	if _, err = os.Stat(dir); !errors.Is(err, os.ErrNotExist) {
+	if _, err = os.Stat(dir); !errors.Is(err, os.ErrNotExist) || len(noticed) != 0 {
 		t.Fatalf("a refused save must write nothing: %v", err)
 	}
 
@@ -130,9 +135,9 @@ func TestUnavailableKeyringNeedsOptIn(t *testing.T) {
 		t.Fatalf("Delete with an unreachable keyring and no file = %v; want ErrUnavailable", err)
 	}
 
-	location, err := store.Save("gateway-qa", []byte("hep-v1-secret"), true)
-	if err != nil || location != credentials.InFile {
-		t.Fatalf("Save with opt-in = %q, %v; want the file, no error", location, err)
+	location, err := store.Save("gateway-qa", []byte("hep-v1-secret"))
+	if err != nil || location != credentials.InFile || len(noticed) != 1 || noticed[0] != dir {
+		t.Fatalf("Save = %q, %v, notices %v; want the file, one notice for its directory", location, err, noticed)
 	}
 
 	assertMode(t, dir, 0o700)
@@ -160,13 +165,13 @@ func TestStaleKeyringCopyNeverResurfaces(t *testing.T) {
 	ring := newRing()
 	store := credentials.New(ring, filepath.Join(t.TempDir(), "credentials"))
 
-	if _, err := store.Save("gateway-qa", []byte("old"), false); err != nil {
+	if _, err := store.Save("gateway-qa", []byte("old")); err != nil {
 		t.Fatal(err)
 	}
 
 	ring.broken = true
 
-	if location, err := store.Save("gateway-qa", []byte("new"), true); err != nil || location != credentials.InFile {
+	if location, err := store.Save("gateway-qa", []byte("new")); err != nil || location != credentials.InFile {
 		t.Fatalf("Save = %q, %v", location, err)
 	}
 
@@ -193,12 +198,7 @@ func TestStaleKeyringCopyNeverResurfaces(t *testing.T) {
 		t.Fatalf("a Delete with the keyring reachable must remove the stale copy: %v, %v", err, ring.secrets)
 	}
 
-	if location, err = store.Save(
-		"gateway-qa",
-		[]byte("newest"),
-		false,
-	); err != nil ||
-		location != credentials.InKeyring {
+	if location, err = store.Save("gateway-qa", []byte("newest")); err != nil || location != credentials.InKeyring {
 		t.Fatalf("Save after Delete = %q, %v", location, err)
 	}
 
@@ -215,13 +215,13 @@ func TestLoadDuringDelete(t *testing.T) {
 	ring := newRing()
 	store := credentials.New(ring, filepath.Join(t.TempDir(), "credentials"))
 
-	if _, err := store.Save("gateway-qa", []byte("old"), false); err != nil {
+	if _, err := store.Save("gateway-qa", []byte("old")); err != nil {
 		t.Fatal(err)
 	}
 
 	ring.broken = true
 
-	if _, err := store.Save("gateway-qa", []byte("new"), true); err != nil {
+	if _, err := store.Save("gateway-qa", []byte("new")); err != nil {
 		t.Fatal(err)
 	}
 
@@ -251,13 +251,13 @@ func TestFallbackSaveLeavesKeyringAlone(t *testing.T) {
 	ring := newRing()
 	store := credentials.New(ring, filepath.Join(t.TempDir(), "credentials"))
 
-	if _, err := store.Save("gateway-qa", []byte("keyring"), false); err != nil {
+	if _, err := store.Save("gateway-qa", []byte("keyring")); err != nil {
 		t.Fatal(err)
 	}
 
 	ring.setFails = true
 
-	location, err := store.Save("gateway-qa", []byte("file"), true)
+	location, err := store.Save("gateway-qa", []byte("file"))
 	if err != nil || location != credentials.InFile {
 		t.Fatalf("Save = %q, %v", location, err)
 	}
@@ -280,7 +280,7 @@ func TestDeleteRefusesFIFOMarker(t *testing.T) {
 	dir := filepath.Join(t.TempDir(), "credentials")
 	store := credentials.New(&fakeKeyring{broken: true}, dir)
 
-	if _, err := store.Save("gateway-qa", []byte("secret"), true); err != nil {
+	if _, err := store.Save("gateway-qa", []byte("secret")); err != nil {
 		t.Fatal(err)
 	}
 
@@ -345,7 +345,7 @@ func TestTooLargeDoesNotFallBack(t *testing.T) {
 	dir := filepath.Join(t.TempDir(), "credentials")
 	store := credentials.New(&fakeKeyring{secrets: map[string]string{}, tooLarge: true}, dir)
 
-	if _, err := store.Save("gateway-qa", []byte("big"), true); !errors.Is(err, credentials.ErrTooLarge) {
+	if _, err := store.Save("gateway-qa", []byte("big")); !errors.Is(err, credentials.ErrTooLarge) {
 		t.Fatalf("Save = %v; want ErrTooLarge", err)
 	}
 
@@ -361,13 +361,13 @@ func TestKeyringSaveRemovesOlderFile(t *testing.T) {
 	dir := filepath.Join(t.TempDir(), "credentials")
 	store := credentials.New(ring, dir)
 
-	if _, err := store.Save("gateway-qa", []byte("old"), true); err != nil {
+	if _, err := store.Save("gateway-qa", []byte("old")); err != nil {
 		t.Fatal(err)
 	}
 
 	ring.broken = false
 
-	if _, err := store.Save("gateway-qa", []byte("new"), false); err != nil {
+	if _, err := store.Save("gateway-qa", []byte("new")); err != nil {
 		t.Fatal(err)
 	}
 
@@ -394,7 +394,7 @@ func TestRefusesInsecureFiles(t *testing.T) {
 		}
 
 		store := credentials.New(&fakeKeyring{broken: true}, dir)
-		if _, err := store.Save("gateway-qa", []byte("secret"), true); err == nil {
+		if _, err := store.Save("gateway-qa", []byte("secret")); err == nil {
 			t.Fatal("a shared credential directory must be refused")
 		}
 
@@ -409,7 +409,7 @@ func TestRefusesInsecureFiles(t *testing.T) {
 		dir := filepath.Join(t.TempDir(), "credentials")
 		store := credentials.New(&fakeKeyring{broken: true}, dir)
 
-		if _, err := store.Save("gateway-qa", []byte("secret"), true); err != nil {
+		if _, err := store.Save("gateway-qa", []byte("secret")); err != nil {
 			t.Fatal(err)
 		}
 
@@ -462,11 +462,11 @@ func TestRefusesInsecureFiles(t *testing.T) {
 		dir := filepath.Join(t.TempDir(), "credentials")
 		store := credentials.New(&fakeKeyring{broken: true}, dir)
 
-		if _, err := store.Save("gateway-qa", []byte("readable"), true); err != nil {
+		if _, err := store.Save("gateway-qa", []byte("readable")); err != nil {
 			t.Fatal(err)
 		}
 
-		if _, err := store.Save("gateway-qa", make([]byte, 128<<10), true); err == nil {
+		if _, err := store.Save("gateway-qa", make([]byte, 128<<10)); err == nil {
 			t.Fatal("a secret Load could not read back must be refused")
 		}
 
@@ -491,7 +491,7 @@ func TestRefusesInsecureFiles(t *testing.T) {
 		}
 
 		store := credentials.New(&fakeKeyring{broken: true}, dir)
-		if _, err := store.Save("gateway-qa", []byte("secret"), true); err == nil {
+		if _, err := store.Save("gateway-qa", []byte("secret")); err == nil {
 			t.Fatal("a symlinked credential directory must be refused on Save")
 		}
 
@@ -524,7 +524,7 @@ func TestRefusesInsecureFiles(t *testing.T) {
 			t.Fatal("a symlinked credential file must be refused on Load")
 		}
 
-		if _, err := store.Save("gateway-qa", []byte("secret"), true); err == nil {
+		if _, err := store.Save("gateway-qa", []byte("secret")); err == nil {
 			t.Fatal("a symlinked credential file must be refused on Save")
 		}
 
@@ -540,7 +540,7 @@ func TestRejectsPathNames(t *testing.T) {
 
 	store := credentials.New(newRing(), t.TempDir())
 	for _, name := range []string{"../x", "a/b", "", "UPPER"} {
-		if _, err := store.Save(name, []byte("s"), true); err == nil {
+		if _, err := store.Save(name, []byte("s")); err == nil {
 			t.Fatalf("Save(%q) must be refused", name)
 		}
 	}
@@ -571,7 +571,7 @@ func TestUnsyncedFileIsSaved(t *testing.T) {
 
 	store := credentials.New(&fakeKeyring{broken: true}, dir)
 
-	location, err := store.Save("gateway-qa", []byte("hep-v1-secret"), true)
+	location, err := store.Save("gateway-qa", []byte("hep-v1-secret"))
 	if err != nil || location != credentials.InFile {
 		t.Fatalf("Save with a directory that does not sync = %q, %v; want the file, no error", location, err)
 	}

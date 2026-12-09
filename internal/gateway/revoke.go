@@ -47,35 +47,34 @@ type revokeList struct {
 // has not confirmed revoking.
 func (p Profile) RevokeName() string { return p.SessionName() + "-revoke" }
 
-// loadRevokes reads the replaced sign-ins still to revoke; inFile reports whether they are
-// in hep's private file (where they are saved again). A list the OS credential store may
-// hold but cannot read now is an error: writing one beside it would shadow it.
-func (s *Service) loadRevokes(profile Profile) (entries []pendingRevoke, inFile bool, _ error) {
+// loadRevokes reads the replaced sign-ins still to revoke. A list the OS credential store
+// may hold but cannot read now is an error: writing one beside it would shadow it.
+func (s *Service) loadRevokes(profile Profile) ([]pendingRevoke, error) {
 	body, location, err := s.SessionStore.Load(profile.RevokeName())
 	if errors.Is(err, credentials.ErrNotFound) {
-		return nil, false, nil
+		return nil, nil
 	}
 
 	// No OS credential store, and hep never kept the list in one here (no marker).
 	if errors.Is(err, credentials.ErrUnavailable) && !s.SessionStore.KeyringAvailable() &&
 		!s.sessionCredentials().marked(profile.RevokeName()) {
-		return nil, true, nil
+		return nil, nil
 	}
 
 	if errors.Is(err, credentials.ErrUnavailable) {
-		return nil, false, exit.With(exit.Blocked, fmt.Errorf("hep cannot read its list of earlier sign-ins "+
+		return nil, exit.With(exit.Blocked, fmt.Errorf("hep cannot read its list of earlier sign-ins "+
 			"still to sign out, which a new one would shadow; unlock the OS credential store first: %w", err))
 	}
 
 	if err != nil {
-		return nil, false, err
+		return nil, err
 	}
 
 	if profile.chatDevice && location != credentials.InKeyring {
-		return nil, false, exit.New(exit.Blocked, "the Chat device revocation list is not in the OS credential store")
+		return nil, exit.New(exit.Blocked, "the Chat device revocation list is not in the OS credential store")
 	}
 
-	return decodeRevokes(body), location == credentials.InFile, nil
+	return decodeRevokes(body), nil
 }
 
 // decodeRevokes reads a stored list; an unreadable one holds nothing hep could revoke, and
@@ -91,7 +90,7 @@ func decodeRevokes(body []byte) []pendingRevoke {
 
 // saveRevokes stores entries (none: deletes the list), with the list's keychain marker
 // (saveMarked, deleteMarked).
-func (s *Service) saveRevokes(profile Profile, entries []pendingRevoke, allowFile bool) error {
+func (s *Service) saveRevokes(profile Profile, entries []pendingRevoke) error {
 	if len(entries) == 0 {
 		return s.deleteMarked(s.sessionCredentials(), profile.RevokeName())
 	}
@@ -101,7 +100,7 @@ func (s *Service) saveRevokes(profile Profile, entries []pendingRevoke, allowFil
 		return err
 	}
 
-	_, err = s.saveMarked(s.sessionCredentials(), profile.RevokeName(), body, allowFile)
+	_, err = s.saveMarked(s.sessionCredentials(), profile.RevokeName(), body, profile.chatDevice)
 
 	return err
 }
@@ -113,9 +112,9 @@ func (s *Service) saveRevokes(profile Profile, entries []pendingRevoke, allowFil
 // keychain that recovers in between never gets it unmarked); a marker found
 // in place is synced once per process before the first keychain write, since
 // an earlier sync of it may have failed. A marker that cannot be made durable
-// leaves the private file, when file storage is allowed (a file-backed
-// sign-in always is), so a rotated refresh token is never lost.
-func (s *Service) saveMarked(c credentialScope, name string, secret []byte, allowFile bool) (
+// leaves the private file, so a rotated refresh token is never lost. A
+// keyringOnly secret (the Chat device seat's) never goes to a file.
+func (s *Service) saveMarked(c credentialScope, name string, secret []byte, keyringOnly bool) (
 	credentials.Location, error,
 ) {
 	path := c.marker(name)
@@ -126,20 +125,21 @@ func (s *Service) saveMarked(c credentialScope, name string, secret []byte, allo
 	case credentialPathMayExist(path):
 		err = s.syncMarker(path)
 	case !c.store.KeyringAvailable():
-		return c.store.SaveFile(name, secret, allowFile)
+		err = credentials.ErrUnavailable
 	default:
 		err = s.markKeyring(path)
 	}
 
-	if err != nil {
-		if !allowFile {
-			return "", err
-		}
-
-		return c.store.SaveFile(name, secret, allowFile)
+	switch {
+	case err != nil && keyringOnly:
+		return "", err
+	case err != nil:
+		return c.store.SaveFile(name, secret)
+	case keyringOnly:
+		return c.store.SaveKeyring(name, secret)
+	default:
+		return c.store.Save(name, secret)
 	}
-
-	return c.store.Save(name, secret, allowFile)
 }
 
 // deleteMarked deletes the secret name, and its marker once the OS credential
@@ -158,8 +158,8 @@ func (s *Service) deleteMarked(c credentialScope, name string) error {
 }
 
 // keepForRevoke records previous, a sign-in about to be replaced, among those to revoke.
-func (s *Service) keepForRevoke(profile Profile, previous *Session, allowFile bool) error {
-	entries, inFile, err := s.loadRevokes(profile)
+func (s *Service) keepForRevoke(profile Profile, previous *Session) error {
+	entries, err := s.loadRevokes(profile)
 	if err != nil {
 		return err
 	}
@@ -170,20 +170,14 @@ func (s *Service) keepForRevoke(profile Profile, previous *Session, allowFile bo
 
 	return s.saveRevokes(profile, append(entries, pendingRevoke{
 		Token: previous.RefreshToken, Issuer: previous.Issuer, SignIn: previous.ID,
-	}), allowFile || inFile)
+	}))
 }
 
 // revokePending revokes the recorded replaced sign-ins of this issuer within budget, all of
 // them sharing it, and keeps the ones the issuer did not confirm, budget left untried,
 // another issuer's, and the active sign-in active (its replacement was never stored).
-func (s *Service) revokePending(
-	ctx context.Context,
-	profile Profile,
-	active string,
-	budget time.Duration,
-	allowFile bool,
-) error {
-	entries, inFile, err := s.loadRevokes(profile)
+func (s *Service) revokePending(ctx context.Context, profile Profile, active string, budget time.Duration) error {
+	entries, err := s.loadRevokes(profile)
 	if err != nil || len(entries) == 0 {
 		return err
 	}
@@ -213,7 +207,7 @@ func (s *Service) revokePending(
 	}
 
 	if len(left) < len(entries) {
-		errs = append(errs, s.saveRevokes(profile, left, allowFile || inFile))
+		errs = append(errs, s.saveRevokes(profile, left))
 	}
 
 	return errors.Join(errs...)

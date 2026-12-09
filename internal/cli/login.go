@@ -53,17 +53,14 @@ type loginReport struct {
 }
 
 func loginCommand(env *Env) *cobra.Command {
-	var (
-		envName   string
-		allowFile bool
-	)
+	var envName string
 
 	command := &cobra.Command{
 		Use:   "login",
 		Short: "Sign hep in to one hepos environment with a device code",
 		Long: "Open the address shown, confirm the device code and pick the workspace. The approval page " +
 			"lists the products the workspace grants. hep keeps one sign-in per environment in the OS credential " +
-			"store and mints a separate short-lived access token when a product needs it. Signing in again " +
+			"store (a private mode-0600 file without one) and mints a separate short-lived access token when a product needs it. Signing in again " +
 			"replaces the earlier sign-in and signs it out. Use `hep key` to manage scoped workspace keys separately.",
 		RunE: func(cmd *cobra.Command, _ []string) error {
 			run, err := newSignInRun(env, cmd, envName)
@@ -71,7 +68,7 @@ func loginCommand(env *Env) *cobra.Command {
 				return err
 			}
 
-			signedIn, err := run.signIn(cmd.Context(), allowFile)
+			signedIn, err := run.signIn(cmd.Context())
 			if err != nil {
 				return err
 			}
@@ -81,8 +78,6 @@ func loginCommand(env *Env) *cobra.Command {
 	}
 
 	command.Flags().StringVar(&envName, "env", gateway.DefaultEnv, "hepos environment: qa or prod")
-	command.Flags().BoolVar(&allowFile, "allow-file-storage", false,
-		"Without an OS credential store, keep the sign-in in a private mode-0600 file")
 
 	return command
 }
@@ -102,17 +97,13 @@ func newSignInRun(env *Env, cmd *cobra.Command, envName string) (*gatewayRun, er
 }
 
 // signIn runs hep's device sign-in, showing the code on stderr.
-func (r *gatewayRun) signIn(ctx context.Context, allowFile bool) (*gateway.SignedIn, error) {
-	signedIn, err := r.service.SignIn(ctx, r.profile, allowFile, func(code gateway.DeviceCode) {
+func (r *gatewayRun) signIn(ctx context.Context) (*gateway.SignedIn, error) {
+	signedIn, err := r.service.SignIn(ctx, r.profile, func(code gateway.DeviceCode) {
 		fmt.Fprintf(r.errOut(), "To sign hep in to %s, open\n  %s\nand confirm the code %s. Waiting…\n",
 			heposName(r.profile), code.URL, code.UserCode)
 	})
 	if err != nil {
 		return nil, err
-	}
-
-	if signedIn.Location == credentials.InFile {
-		fmt.Fprintln(r.errOut(), "hep: the sign-in is in a private mode-0600 file (no OS credential store).")
 	}
 
 	// The replaced sign-in stays recorded and is revoked again later.
@@ -173,7 +164,7 @@ func (r *gatewayRun) printLogin(signedIn *gateway.SignedIn) error {
 // a new one in a terminal. signedIn is false without a terminal to sign in
 // from. A sign-in that does not grant the audience is kept, with a warning:
 // only turning the product on, then a new sign-in, adds it.
-func (r *gatewayRun) ensureSignedIn(ctx context.Context, allowFile bool, id string) (signedIn bool, err error) {
+func (r *gatewayRun) ensureSignedIn(ctx context.Context, id string) (signedIn bool, err error) {
 	session, err := r.currentSession()
 	if err != nil {
 		return false, err
@@ -197,7 +188,7 @@ func (r *gatewayRun) ensureSignedIn(ctx context.Context, allowFile bool, id stri
 		return false, nil
 	}
 
-	if _, err = r.signIn(ctx, allowFile); err != nil {
+	if _, err = r.signIn(ctx); err != nil {
 		return false, err
 	}
 

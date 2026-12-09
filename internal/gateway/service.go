@@ -158,7 +158,7 @@ type InstallRequest struct {
 	MakeDefault bool
 	Force       bool
 	// CodexFileStore lets Codex's native sign-in keep its tokens in a
-	// mode-0600 file (no OS keyring, file storage opted in).
+	// mode-0600 file (no OS keyring).
 	CodexFileStore bool
 	// Product is the hepos product installed (ProductGateway for hepos
 	// Gateway). Another product's values are planned by Items instead of

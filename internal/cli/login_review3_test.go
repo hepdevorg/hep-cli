@@ -18,12 +18,12 @@ func TestFileSignInAndPendingRevokesAreSharedAcrossConfigHomes(t *testing.T) {
 
 	f := newFixture(t)
 	f.keyringDown = true
-	f.login("--allow-file-storage")
+	f.login()
 
 	first := f.issuer.refreshToken()
 	f.issuer.revokeStatus.Store(503)
 	f.env = config.Source{"XDG_CONFIG_HOME": f.path("other-config"), "HOME": f.path("other-home")}
-	f.login("--allow-file-storage")
+	f.login()
 
 	second := f.issuer.refreshToken()
 	f.issuer.revokeStatus.Store(0)
@@ -46,11 +46,11 @@ func TestRetireOnlyLegacyFilesInCurrentConfig(t *testing.T) {
 
 	f := newFixture(t)
 	f.keyringDown = true
-	f.login("--allow-file-storage")
+	f.login()
 
 	previous := f.issuer.refreshToken()
 	f.issuer.revokeStatus.Store(503)
-	f.login("--allow-file-storage")
+	f.login()
 
 	current := f.issuer.refreshToken()
 
@@ -72,7 +72,7 @@ func TestRetireOnlyLegacyFilesInCurrentConfig(t *testing.T) {
 	}
 
 	devices := f.issuer.deviceForm.Load()
-	if _, _, code := f.run("", "login", "--allow-file-storage"); code == 0 || f.issuer.deviceForm.Load() != devices {
+	if _, _, code := f.run("", "login"); code == 0 || f.issuer.deviceForm.Load() != devices {
 		t.Fatal("login started a new approval while legacy revocation was unavailable")
 	}
 
@@ -202,7 +202,7 @@ func TestFileSignInThroughAliasOfSharedStore(t *testing.T) {
 
 	f := newFixture(t)
 	f.keyringDown = true
-	f.login("--allow-file-storage")
+	f.login()
 
 	alias := t.TempDir()
 	if err := os.Symlink(f.path(".hep-session"), alias+"/hep"); err != nil {
@@ -212,7 +212,7 @@ func TestFileSignInThroughAliasOfSharedStore(t *testing.T) {
 	previous := f.issuer.refreshToken()
 	f.env = config.Source{"XDG_CONFIG_HOME": alias}
 	f.mustRun("", "gateway", "token", "--harness", "claude-code", "--auth", "login")
-	f.login("--allow-file-storage")
+	f.login()
 
 	if got := listOf(&f.issuer.revoked); !slices.Equal(got, []string{previous}) {
 		t.Fatalf("login through the alias did not replace the shared sign-in exactly once: %d attempts", len(got))
@@ -248,7 +248,7 @@ func TestLoginAcrossConfigHomesKeepsLockedKeyringSession(t *testing.T) {
 	f.env = config.Source{"XDG_CONFIG_HOME": f.path("other-config"), "HOME": f.path("other-home")}
 	f.keyringDown = true
 
-	_, stderr, code := f.run("", "login", "--allow-file-storage")
+	_, stderr, code := f.run("", "login")
 	if code != int(exit.Blocked) || !strings.Contains(stderr, "unlock the OS credential store") ||
 		f.issuer.deviceForm.Load() != devices || f.session() != previous ||
 		f.exists(".hep-session/credentials/session-qa.secret") {
@@ -270,7 +270,7 @@ func TestLoginKeepsLockedKeyringSignInFromOlderHep(t *testing.T) {
 	f.keyringDown = true
 	devices := f.issuer.deviceForm.Load()
 
-	_, stderr, code := f.run("", "login", "--allow-file-storage")
+	_, stderr, code := f.run("", "login")
 	if code != int(exit.Blocked) || !strings.Contains(stderr, "unlock the OS credential store") ||
 		f.issuer.deviceForm.Load() != devices {
 		t.Fatalf("login over a locked sign-in created by older hep = %d, %q", code, stderr)
@@ -307,7 +307,7 @@ func TestRevokeListOutlivesTheSessionMarker(t *testing.T) {
 	f.env = config.Source{"XDG_CONFIG_HOME": f.path("other-config")}
 	f.keyringDown = true
 	f.issuer.revokeStatus.Store(0)
-	f.login("--allow-file-storage")
+	f.login()
 
 	if !f.exists(".hep-session/credentials/session-qa.secret") ||
 		f.exists("other-config/hep/credentials/session-qa.secret") {
@@ -316,7 +316,7 @@ func TestRevokeListOutlivesTheSessionMarker(t *testing.T) {
 
 	devices := f.issuer.deviceForm.Load()
 
-	_, stderr, code := f.run("", "login", "--allow-file-storage")
+	_, stderr, code := f.run("", "login")
 	if code != int(exit.Blocked) || !strings.Contains(stderr, "unlock the OS credential store") ||
 		f.issuer.deviceForm.Load() != devices {
 		t.Fatalf("a second file sign-in over a locked keychain list = %d, %q", code, stderr)
@@ -413,7 +413,7 @@ func TestLegacyTombstoneWithoutKeyringDoesNotLockOutFileStorage(t *testing.T) {
 	f.write(marker, "")
 	f.env = config.Source{"XDG_CONFIG_HOME": f.path("old-config")}
 
-	f.login("--allow-file-storage")
+	f.login()
 
 	if f.exists(marker) {
 		t.Fatal("login kept a marker that hides no keyring entry")

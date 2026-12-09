@@ -13,8 +13,8 @@ import (
 
 func keyCommand(env *Env) *cobra.Command {
 	var (
-		envName             string
-		allowFile, keyStdin bool
+		envName  string
+		keyStdin bool
 	)
 
 	group := &cobra.Command{
@@ -47,12 +47,10 @@ func keyCommand(env *Env) *cobra.Command {
 
 	store := command("store", "Store a scoped workspace key from Accounts for one product",
 		func(cmd *cobra.Command, key productKeyStore) error {
-			return key.store(env, cmd, keyStdin, allowFile)
+			return key.store(env, cmd, keyStdin)
 		})
 	store.Flags().
 		BoolVar(&keyStdin, "key-stdin", false, "Read the hep_ key from piped stdin instead of a no-echo prompt")
-	store.Flags().BoolVar(&allowFile, "allow-file-storage", false,
-		"Without an OS credential store, keep the key in a private mode-0600 file")
 	group.AddCommand(store, command("remove", "Remove a locally stored key without revoking it in Accounts",
 		func(cmd *cobra.Command, key productKeyStore) error { return key.remove(cmd) }))
 
@@ -131,7 +129,7 @@ func storedAPIKey(service *gateway.Service, profile gateway.Profile, product str
 
 // store reads one line of piped stdin or a no-echo prompt. The key is checked
 // by shape only and never echoed.
-func (a productKeyStore) store(env *Env, cmd *cobra.Command, keyStdin, allowFile bool) error {
+func (a productKeyStore) store(env *Env, cmd *cobra.Command, keyStdin bool) error {
 	terminal := env.Terminal != nil && env.Terminal(env.Stdin)
 	label := "hepos " + a.name
 
@@ -161,14 +159,9 @@ func (a productKeyStore) store(env *Env, cmd *cobra.Command, keyStdin, allowFile
 		return err
 	}
 
-	location, err := a.service.SaveKey(a.id+"-"+a.profile.StoreName(), key, allowFile)
+	location, err := a.service.SaveKey(a.id+"-"+a.profile.StoreName(), key)
 	if err != nil {
 		return err
-	}
-
-	if location == credentials.InFile {
-		fmt.Fprintf(cmd.ErrOrStderr(), "hep: the %s key is in a private mode-0600 file (no OS credential store).\n",
-			a.name)
 	}
 
 	if jsonOutput(cmd) {

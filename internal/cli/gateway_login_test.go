@@ -233,7 +233,7 @@ func TestGatewayCodexProfileKeepsCodexSettings(t *testing.T) {
 }
 
 // TestGatewayCodexFileStore: without an OS keyring, Codex keeps its own
-// sign-in in a file only with --allow-file-storage.
+// sign-in in a private file, and the install says so on stderr.
 func TestGatewayCodexFileStore(t *testing.T) {
 	t.Parallel()
 
@@ -242,18 +242,13 @@ func TestGatewayCodexFileStore(t *testing.T) {
 	f.keyringDown = true
 
 	_, stderr, code := f.run("", "install", "gateway", "--yes", "--harness", "codex")
-	if code != 0 || !strings.Contains(stderr, "--allow-file-storage") {
+	if code != 0 || !strings.Contains(stderr, "hep: the OS credential store is unavailable; Codex keeps its "+
+		"hepos sign-in in $CODEX_HOME/secrets/gateway_oauth.json (mode 0600)") {
 		t.Fatalf("install = %d, %q", code, stderr)
 	}
 
-	if strings.Contains(f.read(".codex/config.toml"), "credentials_store") {
-		t.Fatal("Codex was told to keep its sign-in in a file without the opt-in")
-	}
-
-	f.mustRun("", "install", "gateway", "--yes", "--allow-file-storage", "--harness", "codex")
-
 	if !strings.Contains(f.read(".codex/config.toml"), `credentials_store = "file"`) {
-		t.Fatal("Codex keeps its sign-in in the unreachable keyring despite the opt-in")
+		t.Fatal("Codex keeps its sign-in in the unreachable keyring")
 	}
 }
 

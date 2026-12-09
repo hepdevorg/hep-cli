@@ -97,12 +97,12 @@ func (r *gatewayRun) loadKey() ([]byte, credentials.Location, error) {
 	return r.service.Store.Load(r.key.credential)
 }
 
-func (r *gatewayRun) saveKey(key []byte, allowFile bool) (credentials.Location, error) {
+func (r *gatewayRun) saveKey(key []byte) (credentials.Location, error) {
 	if r.key.credential == "" {
 		return "", errNoKey
 	}
 
-	return r.service.Store.Save(r.key.credential, key, allowFile)
+	return r.service.Store.Save(r.key.credential, key)
 }
 
 func (r *gatewayRun) deleteKey() error {
@@ -141,10 +141,7 @@ func lookupProfile(env *Env, envName string) (gateway.Profile, error) {
 	}
 
 	for _, o := range overrides {
-		line := "hep: " + o.Variable + " overrides " + o.Service + " with " + o.Origin
-		if _, seen := env.warned.LoadOrStore(line, struct{}{}); !seen {
-			fmt.Fprintln(env.Stderr, line)
-		}
+		env.noteOnce("hep: " + o.Variable + " overrides " + o.Service + " with " + o.Origin)
 	}
 
 	return profile, nil
@@ -195,9 +192,12 @@ func newHepService(env *Env, cmd *cobra.Command, self, cwd string) (*gateway.Ser
 		return nil, err
 	}
 
+	service.Store = service.Store.Noticing(env.fileNotice("hep's keys"))
+
 	if home := env.accountHome(); filepath.IsAbs(home) {
 		service.SessionDir = filepath.Join(home, ".hep-session")
-		service.SessionStore = credentials.New(env.Keyring, filepath.Join(service.SessionDir, "credentials"))
+		service.SessionStore = credentials.New(env.Keyring, filepath.Join(service.SessionDir, "credentials")).
+			Noticing(env.fileNotice("hep's sign-in"))
 	}
 
 	if hooks := env.Gateway; hooks != nil {
@@ -260,7 +260,6 @@ type installFlags struct {
 	agents, skills           []string
 	makeDefault, dryRun, yes bool
 	force, keyStdin          bool
-	allowFile                bool
 	// openCodeKeyFile accepts OpenCode's plaintext key file.
 	openCodeKeyFile bool
 	// key is the product's key `hep install` read with --key-stdin before
@@ -314,9 +313,6 @@ func addInstallFlags(command *cobra.Command, flags *installFlags) {
 	)
 	f.BoolVar(&flags.force, "force", false, "Overwrite managed values you changed since hep wrote them")
 	f.BoolVar(&flags.keyStdin, "key-stdin", false, "Read the hep_ key from stdin")
-	f.BoolVar(&flags.allowFile, "allow-file-storage", false,
-		"Without an OS credential store, keep the key or hep's sign-in (and Codex's own) in a private "+
-			"mode-0600 file")
 	f.BoolVar(&flags.openCodeKeyFile, "opencode-key-file", false,
 		"Let OpenCode, which cannot run a key helper, read the key from a plaintext mode-0600 file "+
 			"(required whenever hep writes that file)")
@@ -471,13 +467,8 @@ func runInstall(ctx context.Context, env *Env, cmd *cobra.Command, flags install
 	}
 
 	if !stored {
-		location, err := run.service.Store.Save(run.profile.CredentialName(), key, flags.allowFile)
-		if err != nil {
+		if _, err := run.service.Store.Save(run.profile.CredentialName(), key); err != nil {
 			return err
-		}
-
-		if location == credentials.InFile {
-			fmt.Fprintln(run.errOut(), "hep: the key is in a private mode-0600 file (no OS credential store).")
 		}
 	}
 

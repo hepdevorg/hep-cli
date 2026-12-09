@@ -102,7 +102,7 @@ type PlanInput struct {
 	// a name); empty for other harnesses.
 	HarnessProfile string
 	// CodexFileStore lets Codex keep its gateway sign-in in a mode-0600 file
-	// (the person opted in to file storage and there is no OS keyring).
+	// (there is no OS keyring).
 	CodexFileStore bool
 }
 

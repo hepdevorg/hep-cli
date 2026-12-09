@@ -105,8 +105,6 @@ func registryInstallCommand(env *Env) *cobra.Command {
 		"Do not ask for confirmation; without --harness, install into every supported harness on PATH")
 	f.BoolVar(&flags.force, "force", false, "Overwrite managed values you changed since hep wrote them")
 	f.BoolVar(&flags.keyStdin, "key-stdin", false, "Read the hep_ key from stdin")
-	f.BoolVar(&flags.allowFile, "allow-file-storage", false,
-		"Without an OS credential store, keep the key or hep's sign-in in a private mode-0600 file")
 
 	return command
 }
@@ -181,7 +179,7 @@ func registryInstall(ctx context.Context, env *Env, cmd *cobra.Command, flags in
 
 		// A dry run changes nothing: it sends only a token hep cached.
 		if !flags.dryRun {
-			if signIn, err = run.registrySignIn(ctx, flags.allowFile); err != nil {
+			if signIn, err = run.registrySignIn(ctx); err != nil {
 				return err
 			}
 		} else {
@@ -260,13 +258,8 @@ func registryInstall(ctx context.Context, env *Env, cmd *cobra.Command, flags in
 	}
 
 	if key != nil && !stored {
-		location, err := run.saveKey(key, flags.allowFile)
-		if err != nil {
+		if _, err := run.saveKey(key); err != nil {
 			return err
-		}
-
-		if location == credentials.InFile {
-			fmt.Fprintln(run.errOut(), "hep: the key is in a private mode-0600 file (no OS credential store).")
 		}
 	}
 
@@ -298,11 +291,10 @@ func registryInstall(ctx context.Context, env *Env, cmd *cobra.Command, flags in
 
 // registrySignIn makes sure hep holds a sign-in that can mint the
 // Registry's tokens, and returns its ID: one that cannot (none, ended, of
-// another issuer, or one the OS credential store cannot answer for, where
-// --allow-file-storage may let the new one go to a private file) is
+// another issuer, or one the OS credential store cannot answer for) is
 // replaced in a terminal. One that does not grant the Registry stops the
 // install with the way back, before any request.
-func (r *gatewayRun) registrySignIn(ctx context.Context, allowFile bool) (string, error) {
+func (r *gatewayRun) registrySignIn(ctx context.Context) (string, error) {
 	minted, err := r.service.Mint(ctx, r.profile, gateway.AudienceRegistry, "", "")
 
 	switch {
@@ -315,7 +307,7 @@ func (r *gatewayRun) registrySignIn(ctx context.Context, allowFile bool) (string
 		return "", err
 	}
 
-	signedIn, err := r.signIn(ctx, allowFile)
+	signedIn, err := r.signIn(ctx)
 	if err != nil {
 		return "", err
 	}

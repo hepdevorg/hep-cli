@@ -1,5 +1,5 @@
 // Package credentials keeps hep's secrets (gateway keys, refresh tokens) in the
-// OS credential store, or, only when the person opts in, in private mode-0600
+// OS credential store, or, when that is unavailable, in private mode-0600
 // files under a mode-0700 directory. Secrets never travel through argv or
 // output; callers hand them to the one consumer that needs them.
 package credentials
@@ -30,11 +30,6 @@ var (
 	// ErrUnavailable means the OS credential store could not be reached
 	// (locked, not configured, no session bus); exit blocked.
 	ErrUnavailable = exit.New(exit.Blocked, "the OS credential store is unavailable")
-	// ErrNoSecureStorage means the OS credential store is unavailable and the
-	// person has not opted in to the private file (exit blocked).
-	ErrNoSecureStorage = exit.New(exit.Blocked,
-		"the OS credential store is unavailable; unlock or configure it, or opt in with "+
-			"--allow-file-storage to keep the secret in a private mode-0600 file")
 	// ErrTooLarge means the OS credential store refused the secret's size; the
 	// store works, so hep does not fall back to a file.
 	ErrTooLarge = exit.New(
@@ -93,7 +88,8 @@ type Location string
 const (
 	// InKeyring is the OS credential store.
 	InKeyring Location = "keyring"
-	// InFile is the opted-in private file.
+	// InFile is the private file, used when the OS credential store is
+	// unavailable.
 	InFile Location = "file"
 )
 
@@ -101,6 +97,9 @@ const (
 type Store struct {
 	ring Keyring
 	dir  string
+	// notice, when set, hears of every secret written to a private file,
+	// with the file's directory.
+	notice func(dir string)
 }
 
 // New returns a store using ring, with its private file fallback in dir
@@ -109,11 +108,19 @@ func New(ring Keyring, dir string) Store {
 	return Store{ring: ring, dir: dir}
 }
 
+// Noticing returns s with notice called, with the private directory, after
+// each secret s writes to a file there instead of the OS credential store.
+func (s Store) Noticing(notice func(dir string)) Store {
+	s.notice = notice
+
+	return s
+}
+
 func (s Store) path(name string) string { return filepath.Join(s.dir, name+".secret") }
 
 // KeyringAvailable reports whether the OS credential store answers, so a
 // caller can tell another program that keeps its own secrets there (Codex)
-// to use a file instead, once the person opted in to file storage.
+// to use a file instead.
 func (s Store) KeyringAvailable() bool {
 	_, err := s.ring.Get(Service, "keyring-probe")
 
@@ -148,46 +155,48 @@ func checkName(name string) error {
 	return nil
 }
 
-// Save stores secret under name in the OS credential store. When that is
-// unavailable it writes the private file only if allowFile is set. The file,
-// when present, wins over the keyring (Load reads it first), and a
-// successful keyring save removes it, so a stale copy never shadows a newer
-// secret.
-func (s Store) Save(name string, secret []byte, allowFile bool) (Location, error) {
-	if err := checkName(name); err != nil {
-		return "", err
-	}
-
-	err := s.ring.Set(Service, name, string(secret))
-	if err == nil {
-		if e := errors.Join(removeIfPresent(s.path(name)), removeIfPresent(s.tombstone(name))); e != nil {
-			return InKeyring, fmt.Errorf("remove the private credential file: %w", e)
-		}
-
-		return InKeyring, nil
-	}
-
-	if errors.Is(err, ErrTooLarge) {
-		return "", ErrTooLarge
-	}
-
-	if !allowFile {
-		return "", errors.Join(ErrNoSecureStorage, err)
+// Save stores secret under name in the OS credential store, or in the private
+// file when that store is unavailable. The file, when present, wins over the
+// keyring (Load reads it first), and a successful keyring save removes it, so
+// a stale copy never shadows a newer secret.
+func (s Store) Save(name string, secret []byte) (Location, error) {
+	location, err := s.SaveKeyring(name, secret)
+	if !errors.Is(err, ErrUnavailable) {
+		return location, err
 	}
 
 	return s.saveFile(name, secret)
 }
 
-// SaveFile stores secret under name in the private file only, never the OS
-// credential store: for a caller that must not write there now (it could not
-// first record that it would). Without allowFile it is ErrNoSecureStorage.
-func (s Store) SaveFile(name string, secret []byte, allowFile bool) (Location, error) {
+// SaveKeyring stores secret under name in the OS credential store only, for
+// a secret that must never go to a file (the Chat device seat); an
+// unavailable store is ErrUnavailable.
+func (s Store) SaveKeyring(name string, secret []byte) (Location, error) {
 	if err := checkName(name); err != nil {
 		return "", err
 	}
 
-	if !allowFile {
-		return "", ErrNoSecureStorage
+	err := s.ring.Set(Service, name, string(secret))
+	switch {
+	case err == nil:
+		if e := errors.Join(removeIfPresent(s.path(name)), removeIfPresent(s.tombstone(name))); e != nil {
+			return InKeyring, fmt.Errorf("remove the private credential file: %w", e)
+		}
+
+		return InKeyring, nil
+	case errors.Is(err, ErrTooLarge):
+		return "", ErrTooLarge
+	default:
+		return "", errors.Join(ErrUnavailable, err)
+	}
+}
+
+// SaveFile stores secret under name in the private file only, never the OS
+// credential store: for a caller that must not write there now (it could not
+// first record that it would).
+func (s Store) SaveFile(name string, secret []byte) (Location, error) {
+	if err := checkName(name); err != nil {
+		return "", err
 	}
 
 	return s.saveFile(name, secret)
@@ -204,6 +213,10 @@ func (s Store) saveFile(name string, secret []byte) (Location, error) {
 	// place whose directory did not sync is saved: it is the one Load reads.
 	if err := s.writeFile(name, secret); err != nil && !errors.Is(err, ErrNotDurable) {
 		return "", err
+	}
+
+	if s.notice != nil {
+		s.notice(s.dir)
 	}
 
 	return InFile, nil
@@ -291,7 +304,7 @@ func (s Store) tombstoned(name string) (bool, error) {
 }
 
 // Delete removes the secret from both places. A secret stored nowhere is not
-// an error. When the private file exists (the opted-in case), Delete first
+// an error. When the private file exists (no keyring when it was saved), Delete first
 // records a durable tombstone, then removes the file, then the keyring copy;
 // the tombstone stays while the keyring is unreachable, so an older keyring
 // copy can never come back, until a keyring save or a Delete that reaches

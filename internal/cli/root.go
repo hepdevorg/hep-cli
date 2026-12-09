@@ -149,6 +149,21 @@ func (env *Env) warnOnce(w io.Writer) func(text string) {
 	}
 }
 
+// noteOnce writes line to stderr, once per run.
+func (env *Env) noteOnce(line string) {
+	if _, seen := env.warned.LoadOrStore(line, struct{}{}); !seen {
+		fmt.Fprintln(env.Stderr, line)
+	}
+}
+
+// fileNotice tells the person, once per run, that what went to a private
+// file in dir because the OS credential store is unavailable.
+func (env *Env) fileNotice(what string) func(dir string) {
+	return func(dir string) {
+		env.noteOnce("hep: the OS credential store is unavailable; keeping " + what + " in " + dir + " (mode 0600)")
+	}
+}
+
 // New builds the hep command tree for env. The tree works on its own copy
 // of env, so its stdin buffer never outlives one execution.
 func New(env *Env) *cobra.Command {

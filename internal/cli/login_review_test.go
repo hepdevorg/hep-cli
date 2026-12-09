@@ -216,8 +216,8 @@ func TestHepmUninstallLogoutWithoutKeyring(t *testing.T) {
 
 	f := newFixture(t)
 	f.keyringDown = true
-	f.login("--allow-file-storage")
-	f.mustRun("", "install", "hepm", "--yes", "--allow-file-storage", "--harness", "omp")
+	f.login()
+	f.mustRun("", "install", "hepm", "--yes", "--harness", "omp")
 
 	token := f.issuer.refreshToken()
 

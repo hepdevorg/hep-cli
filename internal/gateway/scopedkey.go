@@ -96,14 +96,14 @@ func PeekRequiredGrant(response *http.Response) string {
 // SaveKey stores a product's scoped key under name. Like the sign-in, it is
 // marked first when it goes to the OS credential store, so an unreachable
 // store later is told apart from no key.
-func (s *Service) SaveKey(name string, key []byte, allowFile bool) (credentials.Location, error) {
+func (s *Service) SaveKey(name string, key []byte) (credentials.Location, error) {
 	unlock, err := s.lockKey(name)
 	if err != nil {
 		return "", err
 	}
 	defer unlock()
 
-	return s.saveMarked(s.keyCredentials(), name, key, allowFile)
+	return s.saveMarked(s.keyCredentials(), name, key, false)
 }
 
 // LoadKey reads the product key stored under name. found is false only when

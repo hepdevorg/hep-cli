@@ -21,7 +21,7 @@ func TestHepmStopsOnANewSignIn(t *testing.T) {
 	f := newFixture(t)
 	// Private files stand in for the OS credential store: two hep processes use it at once.
 	f.keyringDown = true
-	f.login("--allow-file-storage")
+	f.login()
 
 	var (
 		first, relogged, other atomic.Bool
@@ -75,7 +75,7 @@ func TestHepmStopsOnANewSignIn(t *testing.T) {
 		t.Fatal("the first request was not answered")
 	}
 
-	f.login("--allow-file-storage")
+	f.login()
 	relogged.Store(true)
 
 	if _, err := io.WriteString(input, `{"jsonrpc":"2.0","id":2,"method":"tools/list"}`+"\n"); err != nil {
@@ -202,7 +202,7 @@ func TestLoginRefusesALockedKeyring(t *testing.T) {
 	devices := f.issuer.deviceForm.Load()
 	f.keyringDown = true
 
-	_, stderr, code := f.run("", "login", "--allow-file-storage")
+	_, stderr, code := f.run("", "login")
 	if code != int(exit.Blocked) || !strings.Contains(stderr, "unlock the OS credential store") ||
 		f.issuer.deviceForm.Load() != devices || f.exists(".hep-session/credentials/session-qa.secret") {
 		t.Fatalf("login with the keyring locked = %d, %q", code, stderr)

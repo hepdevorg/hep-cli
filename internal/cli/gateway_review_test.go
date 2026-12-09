@@ -225,7 +225,7 @@ func TestGatewayCodex166FileStore(t *testing.T) {
 	f.codexVersion = "codex-cli 0.166.0"
 	f.keyringDown = true
 
-	_, stderr, code := f.run("", "install", "gateway", "--yes", "--allow-file-storage", "--harness", "codex")
+	_, stderr, code := f.run("", "install", "gateway", "--yes", "--harness", "codex")
 	if code != int(exit.Blocked) || !strings.Contains(stderr, "0.167") || f.exists(".codex/config.toml") {
 		t.Fatalf("Codex 0.166 with file storage = %d, %q", code, stderr)
 	}

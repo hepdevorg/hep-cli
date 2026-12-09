@@ -248,7 +248,7 @@ func TestMintSerializedByTheSessionLock(t *testing.T) {
 	// A private file stands in for the OS credential store, which every
 	// process reads and writes on its own.
 	f.keyringDown = true
-	f.login("--allow-file-storage")
+	f.login()
 	f.mustRun("", "install", "gateway", "--yes", "--harness", "claude-code")
 	f.shift(14 * time.Minute)
 
@@ -286,22 +286,15 @@ func TestMintSerializedByTheSessionLock(t *testing.T) {
 	}
 }
 
-// TestLoginNeedsStorageFirst: without an OS keyring, login refuses before
-// the person approves a sign-in hep could not keep; with
-// --allow-file-storage it keeps it, and its cached tokens, in private files.
-func TestLoginNeedsStorageFirst(t *testing.T) {
+// TestLoginWithoutKeyringKeepsTokensInFiles: without an OS keyring, login
+// keeps the sign-in and its cached tokens in private files, and refreshes
+// it there.
+func TestLoginWithoutKeyringKeepsTokensInFiles(t *testing.T) {
 	t.Parallel()
 
 	f := newFixture(t)
 	f.keyringDown = true
-
-	_, stderr, code := f.run("", "login")
-	if code != int(exit.Blocked) || !strings.Contains(stderr, "--allow-file-storage") ||
-		f.issuer.deviceForm.Load() != nil {
-		t.Fatalf("login without storage = %d, %q", code, stderr)
-	}
-
-	f.login("--allow-file-storage")
+	f.login()
 
 	stored := ".hep-session/credentials/session-qa.secret"
 
