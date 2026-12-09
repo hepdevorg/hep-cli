@@ -64,8 +64,11 @@ it serves nothing and holds no shared state.
    home resolved from the OS account database rather than `$HOME` or `$XDG_*`, because a
    sign-in belongs to the OS account: every config directory, harness and agent of that account
    shares the one sign-in, its lock and its revocations. The move from `~/.hep-session` and
-   `~/.hep-chat-device` is a clean cutover: hep reads nothing there, and a person signs in
-   again. Service hosts come from profiles compiled into the binary (`--env`), never
+   `~/.hep-chat-device` is a clean cutover with no migration or legacy reader: OS credential
+   store entries carry over by name, but the old directories' keyring markers, locks and
+   file-backed sign-ins do not, so a person signs out (or revokes in Accounts) with the old
+   version before upgrading, removes those directories, and signs in again (README,
+   "Upgrading"). Service hosts come from profiles compiled into the binary (`--env`), never
    from downloaded files. Amended 2026-12-09 (owner decision): a person may replace any one
    origin of the chosen profile with its `HEP_<SERVICE>_URL` variable, read through `cli.Env`,
    so hep reaches a hepos environment whose hosts the binary does not know (the QA on
