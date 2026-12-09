@@ -134,6 +134,11 @@ test("missing and relative helpers never fall back to PATH", async () => {
 test("a real helper subprocess exposes only the verified approval URL and seat", { timeout: 2_000 }, async t => {
   const dir = await mkdtemp(joinPath(tmpdir(), "omp-chat-helper-"));
   t.after(() => rm(dir, { recursive: true, force: true }));
+  const issuer = process.env.HEP_ISSUER_URL;
+  delete process.env.HEP_ISSUER_URL;
+  t.after(() => {
+    if (issuer !== undefined) process.env.HEP_ISSUER_URL = issuer;
+  });
   const binary = joinPath(dir, "hep");
   const event = { event: "chat_device_code", user_code: "ABCD-EFGH" };
   await writeFile(binary, `#!/bin/sh
