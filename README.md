@@ -176,10 +176,10 @@ their own credentials.
   `~/.hep-session` or `~/.hep-chat-device` (no migration). Before upgrading, with the old
   version, run `hep logout --env <env>` for each environment and `hep chat --env <env> device
   disconnect`, or revoke those sign-ins in Accounts; then remove
-  `~/.hep-session` and `~/.hep-chat-device`. Keyring entries keep their names, so a sign-in in
-  an unlocked OS credential store still works after the upgrade; the old markers, locks and
-  file-backed sign-ins do not carry over, so with a locked keyring or no keyring an old
-  sign-in is left behind unrevoked. Otherwise run `hep login` (and join Chat devices) again.
+  `~/.hep-session` and `~/.hep-chat-device`, upgrade, and run `hep login` (and join Chat
+  devices) again. Skipping the sign-out leaves old sign-ins behind: keyring entries keep their
+  names, but the old markers, locks and file-backed sign-ins do not carry over, so with a
+  locked keyring or no keyring an old sign-in stays at the issuer unrevoked.
 - The hepos account API refuses these tokens: key mode (`--auth key`) still needs a scoped
   workspace key (`hep_…`, [accounts ADR 0015](https://github.com/hepdevorg/accounts/blob/main/docs/adr/0015-scoped-workspace-api-keys.md))
   made in Accounts → Workspace → API keys (https://app.accounts.qa.hep.dev on QA). Give each
