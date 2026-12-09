@@ -60,17 +60,18 @@ it serves nothing and holds no shared state.
    `*.qa.hepinfra.dev`) without a new build. One table in `internal/gateway` maps every
    variable to its profile field; no product keeps hosts of its own. Because hep sends access
    tokens and `hep_` keys to these origins and agents can set variables:
-   - a value must be an origin (`https://host[:port]`; `http://` only for a loopback host,
-     no userinfo, path, query or fragment), or the command refuses with `usage` before any
+   - a value must be an ASCII origin (`https://host[:port]`; `http://` only for a loopback
+     host, no userinfo, path, query or fragment), or the command refuses with `usage` before any
      request, naming the variable and never echoing its value;
    - every command that resolves a profile with an override writes
      `hep: <VAR> overrides <service> with <origin>` to stderr, once per variable;
    - sign-ins, cached access tokens and stored keys are keyed by the hosts they belong to (the
-     `--env` name plus a hash of the set variables and their origins), so credentials obtained
+     `--env` name plus a 128-bit hash of the set variables and their origins), so credentials obtained
      for one set of hosts are never presented to another; explicitly provided `HEP_*_API_KEY`
      keys are used as given;
-   - commands whose output another program uses later without the variables (`hep install`,
-     `hep gateway token`) refuse while any is set.
+   - the commands that serve or change harnesses, whose configuration holds the compiled hosts
+     and which run hep with their own environment (`hep install`, `hep uninstall`, `hep gateway
+     token`, `hep mcp serve`), refuse while any is set.
 
 6. **Releases.** `make release VERSION=…` builds Linux and macOS binaries (amd64, arm64)
    without cgo, with `-trimpath`, no build ID, the `go.mod` toolchain and pinned target levels,

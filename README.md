@@ -743,20 +743,23 @@ hep todo ready
 
 hep sends access tokens and `hep_` keys to these origins, so:
 
-- Each value must be an origin, `https://host[:port]` with no user, path (not even `/`),
-  query or fragment; `http://` only for a loopback host (`localhost`, `127.0.0.0/8`, `::1`).
-  Anything else refuses the command (exit 2) before any request, naming the variable but never
-  its value.
+- Each value must be an origin, `https://host[:port]` with an ASCII host (use the `xn--` form
+  of an international name) and no user, path (not even `/`), query or fragment; `http://` only
+  for a loopback host (`localhost`, `127.0.0.0/8`, `::1`). Anything else refuses the command
+  (exit 2) before any request, naming the variable but never its value.
 - Every command that resolves its `--env` while a variable is set says so on stderr (never
   stdout, so `--json` stays clean), one line per variable: `hep: HEP_TODO_API_URL overrides
   hepos Todo API with https://api.todo.qa.hepinfra.dev`.
 - Sign-ins, cached access tokens and stored keys belong to the hosts they were made for: with
-  any override set, hep keeps them under the `--env` name plus a hash of the set variables and
-  their origins. A `hep login --env qa` on the compiled hosts and one with overrides are two
-  separate sign-ins, neither ever sent to the other's hosts; `hep logout` and `hep key` act on
-  the one the current variables select. Keys in `HEP_*_API_KEY` variables are used as given.
-- `hep install` and `hep gateway token` refuse while a variable is set: harnesses run hep
-  later without your shell's environment, with the hosts hep wrote for the compiled `--env`.
+  any override set, hep keeps them under the `--env` name plus a 128-bit hash of the set
+  variables and their origins. A `hep login --env qa` on the compiled hosts and one with
+  overrides are two separate sign-ins, neither ever sent to the other's hosts; `hep logout` and
+  `hep key` act on the one the current variables select. Keys in `HEP_*_API_KEY` variables are
+  used as given.
+- `hep install`, `hep uninstall` (including `--logout`), `hep gateway token` and `hep mcp serve`
+  refuse while a variable is set: harnesses run hep later with their own environment and the
+  hosts hep wrote for the compiled `--env`, and the sign-ins and keys they use belong to those
+  hosts.
 
 ### hepos Gateway (login mode, the default)
 
