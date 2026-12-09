@@ -71,7 +71,7 @@ func (p mcpProduct) newRun(env *Env, cmd *cobra.Command, envName string) (*gatew
 }
 
 // newProductRun is a run that stores and reads product id's own copy of a
-// scoped workspace key (`<id>-<env>`), made in Accounts.
+// scoped workspace key (`<id>-<env>`, StoreName), made in Accounts.
 func newProductRun(env *Env, cmd *cobra.Command, envName, id, name string) (*gatewayRun, error) {
 	run, err := newGatewayRun(env, cmd, envName)
 	if err != nil {
@@ -79,7 +79,7 @@ func newProductRun(env *Env, cmd *cobra.Command, envName, id, name string) (*gat
 	}
 
 	run.key = productKey{
-		credential: id + "-" + run.profile.Name, label: name, where: run.profile.KeysPage(),
+		credential: id + "-" + run.profile.StoreName(), label: name, where: run.profile.KeysPage(),
 		install: "hep install " + id,
 	}
 
@@ -175,6 +175,11 @@ func mcpServeCommand(env *Env) *cobra.Command {
 
 			if p.loginOnly && auth != gateway.AuthLogin {
 				return exit.New(exit.Usage, p.name+" runs only on hep's sign-in: --auth login")
+			}
+
+			if err := refuseOverrides(env, "hep mcp serve runs for a harness, which hep configured with the "+
+				"compiled --env hosts and starts it with its own environment"); err != nil {
+				return err
 			}
 
 			run, err := p.newRun(env, cmd, envName)

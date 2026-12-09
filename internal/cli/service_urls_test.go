@@ -4,16 +4,23 @@ import (
 	"bytes"
 	"context"
 	"io"
+	"maps"
+	"net"
 	"net/http"
 	"net/http/httptest"
 	"os"
+	"regexp"
 	"slices"
 	"strings"
 	"sync/atomic"
 	"testing"
+	"time"
+
+	"github.com/bytedance/sonic"
 
 	"github.com/hepdevorg/hep-cli/internal/cli"
 	"github.com/hepdevorg/hep-cli/internal/config"
+	"github.com/hepdevorg/hep-cli/internal/credentials"
 	"github.com/hepdevorg/hep-cli/internal/exit"
 )
 
@@ -84,6 +91,8 @@ func TestServiceURLOverridesRefuseAnythingButAnOrigin(t *testing.T) {
 		"https://",
 		"api.approvals.qa.hepinfra.dev",
 		"HTTPS://API.APPROVALS.QA.HEPINFRA.DEV",
+		"https://\u0430pi.approvals.qa.hepinfra.dev",
+		"https://api.approvals.qa.hepinfra\u202e.dev",
 		" " + f.api.URL,
 		"",
 	} {
@@ -166,6 +175,16 @@ func TestStoredKeysBelongToTheirHosts(t *testing.T) {
 	}
 
 	store(overriddenKey, override)
+
+	if !slices.ContainsFunc(
+		slices.Collect(maps.Keys(f.ring.secrets)),
+		regexp.MustCompile(`^hep/approvals-qa-[a-z2-7]{26}$`).MatchString,
+	) {
+		t.Errorf(
+			"the overridden hosts' key is not named for them with a 128-bit hash: %v",
+			slices.Collect(maps.Keys(f.ring.secrets)),
+		)
+	}
 
 	// The fixture api accepts only approvalsKey: it refuses this one, after
 	// recording what it was sent.
@@ -255,6 +274,11 @@ func TestHarnessCommandsRefuseOverriddenHosts(t *testing.T) {
 		{"install", "gateway", "--yes"},
 		{"install", "--yes"},
 		{"gateway", "token", "--harness", "omp"},
+		{"mcp", "serve", "--server", "hepm", "--auth", "key"},
+		{"mcp", "serve", "--server", "suite", "--auth", "login"},
+		{"uninstall", "gateway", "--yes", "--logout"},
+		{"uninstall", "hepm", "--yes", "--logout"},
+		{"uninstall", "registry", "--yes", "--logout"},
 	} {
 		var out, errs bytes.Buffer
 
@@ -367,5 +391,114 @@ func TestSignInThroughOverriddenIssuer(t *testing.T) {
 	if _, stderr, code = f.run("", "logout", "--json"); code != 0 || compiled.revokes.Load() != 1 ||
 		issuer.revokes.Load() != 1 || f.session() != "" {
 		t.Errorf("logout without overrides did not end the compiled sign-in: exit %d, %s", code, stderr)
+	}
+}
+
+// TestUninstallLogoutKeepsCompiledSignInsFromOverriddenHosts: Pi's sign-in,
+// made for the compiled issuer, is never sent to an overridden one.
+func TestUninstallLogoutKeepsCompiledSignInsFromOverriddenHosts(t *testing.T) {
+	t.Parallel()
+
+	f := newFixture(t)
+	f.login()
+	f.mustRun("", "install", "gateway", "--yes", "--harness", "pi")
+	f.write(".pi/agent/auth.json", `{"hep-qa":{"type":"oauth","access":"a","refresh":"rt-pi","expires":1}}`)
+
+	other := newFakeIssuer(t)
+	otherServer := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
+		other.serve(w, r)
+	}))
+	t.Cleanup(otherServer.Close)
+	other.base = otherServer.URL
+	f.env = config.Source{"HEP_ISSUER_URL": otherServer.URL}
+
+	_, stderr, code := f.run("", "uninstall", "gateway", "--yes", "--logout")
+	if code != int(exit.Usage) || !strings.Contains(stderr, "HEP_ISSUER_URL") || other.revokes.Load() != 0 ||
+		f.issuer.revokes.Load() != 0 || strings.Contains(stderr, "signed out") {
+		t.Errorf("uninstall --logout with an overridden issuer = %d, %q", code, stderr)
+	}
+
+	if !strings.Contains(f.read(".pi/agent/auth.json"), "rt-pi") {
+		t.Error("Pi's sign-in was removed")
+	}
+}
+
+// TestProductKeysBelongToTheirHosts: a product key stored for the compiled
+// hosts is not the key of overridden ones.
+func TestProductKeysBelongToTheirHosts(t *testing.T) {
+	t.Parallel()
+
+	f := newFixture(t)
+	f.ring.secrets[credentials.Service+"/hepm-qa"] = scopedKey("m")
+
+	key := func() string {
+		t.Helper()
+
+		stdout, stderr, code := f.run("", "status", "--json")
+		if code != 0 {
+			t.Fatalf("status = %d, %q", code, stderr)
+		}
+
+		var report struct {
+			HEPM struct {
+				Key string `json:"key"`
+			} `json:"hepm"`
+		}
+
+		if err := sonic.UnmarshalString(stdout, &report); err != nil {
+			t.Fatal(err)
+		}
+
+		return report.HEPM.Key
+	}
+
+	if got := key(); got != "keyring" {
+		t.Fatalf("compiled hosts' hepm key = %q; want keyring", got)
+	}
+
+	f.env = config.Source{"HEP_MCP_URL": "https://gw.mcp.qa.hepinfra.dev"}
+
+	if got := key(); got != "missing" {
+		t.Errorf("overridden hosts' hepm key = %q; want missing", got)
+	}
+}
+
+// TestSignInThroughAnyLoopbackIssuer: an http issuer on any loopback
+// address the override accepts also serves hep's sign-in.
+func TestSignInThroughAnyLoopbackIssuer(t *testing.T) {
+	t.Parallel()
+
+	issuer := newFakeIssuer(t)
+	server := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
+		if !issuer.serve(w, r) {
+			w.WriteHeader(http.StatusNotFound)
+		}
+	}))
+	t.Cleanup(server.Close)
+
+	// 127.0.0.2 need not be configured: every connection reaches server.
+	issuer.base = "http://127.0.0.2:8080"
+	dial := func(ctx context.Context, network, _ string) (net.Conn, error) {
+		return (&net.Dialer{}).DialContext(ctx, network, server.Listener.Addr().String())
+	}
+
+	var out, errs bytes.Buffer
+
+	home := t.TempDir()
+	env := &cli.Env{
+		Stdin: strings.NewReader(""), Stdout: &out, Stderr: &errs, AccountHome: home,
+		Source:   config.Source{"HOME": home, "HEP_ISSUER_URL": issuer.base},
+		Keyring:  memRing{secrets: map[string]string{}},
+		Terminal: func(any) bool { return false },
+		Gateway: &cli.GatewayHooks{
+			HTTP:     &http.Client{Transport: &http.Transport{DialContext: dial}},
+			Sleep:    func(ctx context.Context, _ time.Duration) error { return ctx.Err() },
+			Hostname: func() (string, error) { return "devbox", nil },
+		},
+	}
+
+	if code := cli.Execute(context.Background(), env, []string{"login", "--json"}); code != 0 ||
+		issuer.redemptions.Load() != 1 {
+		t.Errorf("login through %s = %d, %s", issuer.base, code, errs.String())
 	}
 }

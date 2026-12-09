@@ -306,7 +306,11 @@ func uninstallCommand(env *Env) *cobra.Command {
 		Use:   "uninstall",
 		Short: "Remove a hepos product from your coding harnesses",
 		Long:  "Products: " + productIDs() + ".",
-		RunE:  func(cmd *cobra.Command, _ []string) error { return cmd.Help() },
+		PersistentPreRunE: func(*cobra.Command, []string) error {
+			return refuseOverrides(env, "hep uninstall changes what hep installed for the compiled --env hosts, "+
+				"and --logout signs out sign-ins made for them")
+		},
+		RunE: func(cmd *cobra.Command, _ []string) error { return cmd.Help() },
 	}
 
 	for _, p := range products() {

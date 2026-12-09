@@ -14,6 +14,23 @@ const approvalWidget = "hepos-chat-device-approval";
 type ShowApproval = (url: string, code: string, opened: boolean) => void;
 interface JoinResult { code: number; workspace?: string }
 
+// approvalPage is the device page a chat_device_code event names, when it is on the
+// issuer's origin: QA's, or that of HEP_ISSUER_URL (issuer), which hep also uses.
+export function approvalPage(event: unknown, issuer: string | undefined): { url: string; code: string; opened: boolean } | undefined {
+  const e = event as { event?: unknown; verification_uri?: unknown; user_code?: unknown; browser_opened?: unknown } | null;
+  if (e?.event !== "chat_device_code" || typeof e.verification_uri !== "string"
+    || typeof e.user_code !== "string" || !/^[A-Z0-9-]{1,32}$/.test(e.user_code)) return undefined;
+  try {
+    const origin = new URL(issuer || "https://id.qa.hep.dev").origin;
+    const url = new URL(e.verification_uri);
+    if (url.origin !== origin || url.pathname !== "/device" || url.username || url.password || url.hash
+      || url.search !== `?user_code=${e.user_code}`) return undefined;
+    return { url: url.href, code: e.user_code, opened: e.browser_opened === true };
+  } catch {
+    return undefined;
+  }
+}
+
 function enrollDevice(helper: string, args: string[], signal: AbortSignal, showApproval: ShowApproval): Promise<JoinResult> {
   const { promise, resolve } = Promise.withResolvers<JoinResult>();
   const child = spawn(helper, args, { stdio: ["ignore", "pipe", "pipe"], timeout: 10 * 60_000 + 30_000 });
@@ -30,15 +47,8 @@ function enrollDevice(helper: string, args: string[], signal: AbortSignal, showA
   lines.on("line", line => {
     if (signal.aborted || !line.startsWith("{") || line.length > 2048) return;
     try {
-      const event = JSON.parse(line);
-      if (event?.event !== "chat_device_code" || typeof event.verification_uri !== "string"
-        || typeof event.user_code !== "string" || !/^[A-Z0-9-]{1,32}$/.test(event.user_code)) return;
-      const url = new URL(event.verification_uri);
-      // hep accepts HEP_ISSUER_URL only as an origin and passes it on to the device page it names.
-      if (url.origin === (process.env.HEP_ISSUER_URL || "https://id.qa.hep.dev") && url.pathname === "/device" &&
-        !url.username && !url.password && !url.hash && url.search === `?user_code=${event.user_code}`) {
-        showApproval(url.href, event.user_code, event.browser_opened === true);
-      }
+      const page = approvalPage(JSON.parse(line), process.env.HEP_ISSUER_URL);
+      if (page) showApproval(page.url, page.code, page.opened);
     } catch { /* Never forward raw CLI output to the UI. */ }
   });
   child.once("error", () => resolve({ code: -1 }));

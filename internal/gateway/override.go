@@ -2,10 +2,11 @@ package gateway
 
 import (
 	"crypto/sha256"
-	"encoding/hex"
+	"encoding/base32"
 	"net"
 	"net/url"
 	"strconv"
+	"strings"
 
 	"github.com/hepdevorg/hep-cli/internal/config"
 	"github.com/hepdevorg/hep-cli/internal/exit"
@@ -77,7 +78,7 @@ func (p Profile) Override(source config.Source) (Profile, []Override, error) {
 			digest.Write([]byte(o.Variable + "=" + o.Origin + "\n"))
 		}
 
-		p.hosts = hex.EncodeToString(digest.Sum(nil)[:6])
+		p.hosts = strings.ToLower(hostsEncoding.EncodeToString(digest.Sum(nil)[:16]))
 	}
 
 	return p, applied, nil
@@ -101,7 +102,8 @@ func OverrideVariables(source config.Source) []string {
 func (p Profile) Overridden() bool { return p.hosts != "" }
 
 // StoreName names p's credentials in the credential store: the --env value,
-// and for overridden origins a hash of the variables and their origins, so a
+// and for overridden origins a 128-bit hash of the variables and their
+// origins (26 base32 letters, short enough for the longest credential name), so a
 // key or sign-in obtained for one set of hosts is never sent to another.
 func (p Profile) StoreName() string {
 	if p.hosts == "" {
@@ -111,12 +113,22 @@ func (p Profile) StoreName() string {
 	return p.Name + "-" + p.hosts
 }
 
-// isOrigin reports whether value is exactly scheme://host[:port]: https, or
-// http for a loopback host, as the product clients allow.
+// hostsEncoding spells the hash of overridden origins in a credential name.
+var hostsEncoding = base32.StdEncoding.WithPadding(base32.NoPadding)
+
+// isOrigin reports whether value is exactly scheme://host[:port] in ASCII (no
+// look-alike or bidirectional host the announcement could disguise): https,
+// or http for a loopback host, as the product clients allow.
 func isOrigin(value string) bool {
 	u, err := url.Parse(value)
 	if err != nil || u.Host == "" || u.Scheme+"://"+u.Host != value {
 		return false
+	}
+
+	for i := range len(u.Host) {
+		if u.Host[i] >= 0x80 {
+			return false
+		}
 	}
 
 	if port := u.Port(); port != "" || u.Host[len(u.Host)-1] == ':' {
@@ -129,11 +141,16 @@ func isOrigin(value string) bool {
 	case "https":
 		return true
 	case "http":
-		host := u.Hostname()
-		ip := net.ParseIP(host)
-
-		return host == "localhost" || ip != nil && ip.IsLoopback()
+		return loopbackHost(u.Hostname())
 	default:
 		return false
 	}
+}
+
+// loopbackHost reports whether host (no port, no brackets) is localhost or a
+// loopback address (127.0.0.0/8, ::1): the only hosts hep reaches over http.
+func loopbackHost(host string) bool {
+	ip := net.ParseIP(host)
+
+	return host == "localhost" || ip != nil && ip.IsLoopback()
 }
