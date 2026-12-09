@@ -227,3 +227,42 @@ func TestChatDeviceSeatWithoutKeyringIsAPrivateFile(t *testing.T) {
 		f.run(exit.OK, "", "device", "status", "--omp-session", ompJoinOwner)
 	}
 }
+
+// TestChatDeviceSeatInALockedKeyring: a seat kept in the OS credential store
+// (its marker in place) is never taken for none while that store is locked:
+// join, disconnect and status refuse before any request and write no file.
+func TestChatDeviceSeatInALockedKeyring(t *testing.T) {
+	t.Parallel()
+
+	f := newChatChooserFixture(t)
+	f.run(exit.OK, "", "device", "join", "--omp-session", ompJoinOwner)
+
+	f.env.Keyring = downRing{}
+	f.calls = nil
+
+	for _, args := range [][]string{
+		{"device", "join", "--omp-session", ompJoinOwner},
+		{"device", "disconnect"},
+		{"device", "status"},
+	} {
+		f.run(exit.Blocked, "", args...)
+	}
+
+	seat := filepath.Join(f.env.AccountHome, ".local/state/hep/chat-device/credentials/session-chat-device-qa.secret")
+	if _, err := os.Lstat(seat); err == nil || len(f.calls) != 0 {
+		t.Fatalf("a locked seat was replaced or reached Accounts: %v", f.calls)
+	}
+}
+
+// TestChatDeviceStatusWithoutKeyringOrSeat: with no OS credential store and
+// no seat, status says there is no enrollment.
+func TestChatDeviceStatusWithoutKeyringOrSeat(t *testing.T) {
+	t.Parallel()
+
+	f := newChatChooserFixture(t)
+	f.env.Keyring = downRing{}
+
+	if out := f.run(exit.Auth, "", "device", "status"); !strings.Contains(out, "no local Chat device enrollment") {
+		t.Fatalf("status = %s", out)
+	}
+}

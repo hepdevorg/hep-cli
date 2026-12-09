@@ -788,7 +788,7 @@ func (s *Service) refreshOnce(
 		next.Granted[audience.ID] = false
 
 		// Unrecorded, it is only asked again.
-		if _, saveErr := s.saveSession(profile, &next, true); saveErr == nil {
+		if _, saveErr := s.saveSession(profile, &next, false); saveErr == nil {
 			*session = next
 		}
 

@@ -346,7 +346,7 @@ func (c *chatCommands) deviceStatus(cmd *cobra.Command, _ []string) error {
 
 	ctx := cmd.Context()
 
-	session, _, err := r.service.LoadSession(r.profile)
+	session, err := r.service.ChatDeviceSeat(r.profile)
 	if err != nil {
 		return err
 	}

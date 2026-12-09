@@ -535,3 +535,76 @@ func TestKeychainMarkerStaysUntilAbsent(t *testing.T) {
 		}
 	}
 }
+
+// TestRefreshKeepsItsRotatedTokenBehindAnUnsyncedMarker: a refresh whose
+// marker cannot be made durable keeps the rotated refresh token in the
+// private file, through Mint.
+func TestRefreshKeepsItsRotatedTokenBehindAnUnsyncedMarker(t *testing.T) {
+	t.Parallel()
+
+	var issuer *httptest.Server
+
+	issuer = httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
+		w.Header().Set("Content-Type", "application/json")
+
+		var err error
+
+		switch r.URL.Path {
+		case "/.well-known/openid-configuration":
+			_, err = w.Write([]byte(`{"issuer":"` + issuer.URL + `","token_endpoint":"` + issuer.URL +
+				`/oauth/token","revocation_endpoint":"` + issuer.URL + `/oauth/revoke",` +
+				`"device_authorization_endpoint":"` + issuer.URL + `/oauth/device_authorization"}`))
+		case "/oauth/token":
+			_, err = w.Write([]byte(`{"access_token":"at-2","refresh_token":"rt-rotated","token_type":"Bearer",` +
+				`"expires_in":900}`))
+		default:
+			w.WriteHeader(http.StatusNotFound)
+		}
+
+		if err != nil {
+			t.Error(err)
+		}
+	}))
+	t.Cleanup(issuer.Close)
+
+	service, _, profile := markedService(t)
+	profile.Issuer = issuer.URL
+	session := &Session{
+		Version: sessionVersion, ID: "a", Issuer: issuer.URL, ClientID: HepClient, RefreshToken: "rt-1",
+	}
+
+	if location, err := service.saveSession(profile, session, false); err != nil || location != credentials.InKeyring {
+		t.Fatalf("first save = %q, %v", location, err)
+	}
+
+	credentialsDir := service.SessionDir + "/credentials"
+
+	// Without read permission the directory cannot be opened to sync.
+	if err := os.Chmod(credentialsDir, 0o300); err != nil { //nolint:gosec // G302: a directory that cannot sync.
+		t.Fatal(err)
+	}
+
+	t.Cleanup(func() {
+		if err := os.Chmod(credentialsDir, 0o700); err != nil { //nolint:gosec // G302: a private directory again.
+			t.Error(err)
+		}
+	})
+
+	later := &Service{
+		HTTP: issuer.Client(), Now: time.Now, SessionDir: service.SessionDir, SessionStore: service.SessionStore,
+	}
+	if _, err := later.Mint(t.Context(), profile, AudienceRegistry, "", ""); err != nil {
+		t.Fatalf("Mint behind an unsynced marker = %v", err)
+	}
+
+	if err := os.Chmod(credentialsDir, 0o700); err != nil { //nolint:gosec // G302: a private directory again.
+		t.Fatal(err)
+	}
+
+	secret := credentialsDir + "/" + profile.SessionName() + ".secret"
+
+	body, err := os.ReadFile(secret) //nolint:gosec // G304: the test's own credentials file.
+	if err != nil || !strings.Contains(string(body), "rt-rotated") {
+		t.Fatalf("the rotated refresh token is not in the private file: %v", err)
+	}
+}
