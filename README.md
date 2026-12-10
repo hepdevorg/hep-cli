@@ -1080,8 +1080,8 @@ Requirements: Go (see `go.mod`), Node 23.6 or later and npm (the harness extensi
 
 ```sh
 make tools          # pinned golangci-lint v2.15.0 into .local/tools
-make gate-fast      # fmt-check, lint, unit tests, ts-check, ts-test
-make gate-release   # gate-fast, race, reproducible release check (the merge gate; RULES.md)
+make gate-fast      # fmt-check, lint, unit tests, ts-check, ts-test (the merge gate; RULES.md)
+make gate-release   # gate-fast, race, reproducible release check (before every release)
 make build          # .local/hep
 make ts-test        # harness extension tests on Node's built-in type stripping, against a fake issuer and gateway
 make ts-check       # npm ci of the pinned harness packages into harness/node_modules, then tsc
