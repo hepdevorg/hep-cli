@@ -2,17 +2,14 @@
 
 ## Local verification before completing a PR
 
-- There is no CI: the local gate is the merge authority (owner decision 2026-11-23). Before
-  completing code changes for a PR (marking it ready, requesting review, merging, or reporting
-  the work done), run `make gate-release` at the PR head through `with-test-lock` from the PR's
-  worktree, with the teardown as ONE quoted argument followed by `--` (the lock refuses
-  anything else), for example
-  `~/.local/share/hep-tools/with-test-lock <owner> 900 'true' -- bash -c 'git rev-parse HEAD; make gate-release'`.
-  hep-cli has no test infrastructure, so the teardown is `true`; until a collision-free proof
-  (`scripts/concurrent-gates`) lands, the lock runs hep-cli gates alone (ORG.md
-  "Verification").
-- `make gate-fast` (fmt-check, lint, test) is the quick loop; `make gate-release` adds the race
-  detector and the reproducible-release check.
+- **Merge gate:** `make gate-fast` (fmt-check, lint, unit tests, ts-check, ts-test) at the PR
+  head, from the PR's worktree, is the merge evidence (owner decisions 2026-12-09 and
+  2026-12-10, planning `products/org/decisions.md`: a fast gate per PR, each test in one tier).
+  hep-cli has no containers, so it never runs under `with-test-lock`. Until hep-cli has a CI
+  workflow on the runners, the local run is the evidence.
+- **Release gate:** `make gate-release` adds the race detector and the reproducible-release
+  check. It runs before every release (`make release`), and before a merge only when the owner
+  asks for it on a risky PR.
 - A failing or unrunnable suite blocks completion. Fix the cause; do not skip, narrow or retry
   a suite to make it pass. Record the commands and results in the PR description's
   verification section.
