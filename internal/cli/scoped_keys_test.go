@@ -113,7 +113,7 @@ func (s *todoServer) run(stdin string, args ...string) (output string, code int)
 
 	var out, errs bytes.Buffer
 
-	code = cli.Execute(context.Background(), s.env(stdin, &out, &errs), args)
+	code = cli.Execute(context.Background(), s.env(stdin, &out, &errs), qaTestArgs(args))
 
 	return out.String() + errs.String(), code
 }
@@ -128,7 +128,7 @@ func (s *todoServer) runWith(source config.Source, args ...string) (output strin
 		env.Source[name] = value
 	}
 
-	code = cli.Execute(context.Background(), env, args)
+	code = cli.Execute(context.Background(), env, qaTestArgs(args))
 
 	return out.String() + errs.String(), code
 }
@@ -469,7 +469,7 @@ func TestApprovalsStoredScopedKey(t *testing.T) {
 	env := f.env
 	env.Stdin, env.Stdout, env.Stderr = strings.NewReader(approvalsKey+"\n"), &out, &errs
 
-	code := cli.Execute(t.Context(), &env, []string{"key", "store", "approvals", "--key-stdin"})
+	code := cli.Execute(t.Context(), &env, []string{"--qa", "key", "store", "approvals", "--key-stdin"})
 	if code != int(exit.OK) || ring.secrets[credentials.Service+"/approvals-qa"] != approvalsKey ||
 		strings.Contains(out.String()+errs.String(), approvalsKey) {
 		t.Fatalf("approvals key store: exit %d, %s%s", code, out.String(), errs.String())

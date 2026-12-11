@@ -195,6 +195,7 @@ func New(env *Env) *cobra.Command {
 	root.SetErr(env.Stderr)
 	root.SetFlagErrorFunc(func(_ *cobra.Command, err error) error { return exit.With(exit.Usage, flagError(err)) })
 	root.PersistentFlags().Bool("json", false, "Print machine-readable JSON instead of text (help stays text)")
+	root.PersistentFlags().Bool("qa", false, "Use hepos QA instead of production")
 	root.Flags().Bool("version", false, "Print the hep version (as `hep version`)")
 	root.CompletionOptions.DisableDefaultCmd = true
 	root.SetHelpCommand(helpCommand())

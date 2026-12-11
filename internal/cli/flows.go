@@ -103,7 +103,7 @@ func (f flowsCommands) command(
 }
 
 func newFlowsRun(env *Env, cmd *cobra.Command, envName string) (*flowsRun, error) {
-	profile, err := lookupProfile(env, envName)
+	profile, err := lookupProfile(env, cmd, envName)
 	if err != nil {
 		return nil, err
 	}

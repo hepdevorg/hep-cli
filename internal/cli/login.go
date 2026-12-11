@@ -84,7 +84,7 @@ func loginCommand(env *Env) *cobra.Command {
 }
 
 func newSignInRun(env *Env, cmd *cobra.Command, envName string) (*gatewayRun, error) {
-	profile, err := lookupProfile(env, envName)
+	profile, err := lookupProfile(env, cmd, envName)
 	if err != nil {
 		return nil, err
 	}

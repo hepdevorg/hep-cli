@@ -102,7 +102,7 @@ func (f *publishFixture) run(args ...string) (stdout, stderr string, code int) {
 
 	env := *f.env
 	env.Stdout, env.Stderr, env.Stdin = &out, &errs, strings.NewReader("")
-	code = cli.Execute(context.Background(), &env, append([]string{"publish"}, args...))
+	code = cli.Execute(context.Background(), &env, qaTestArgs(append([]string{"publish"}, args...)))
 
 	return out.String(), errs.String(), code
 }
@@ -714,7 +714,7 @@ func TestDirectProductsShareOneSignInButNotBearerOrKey(t *testing.T) {
 		copyEnv := *env
 		copyEnv.Stdout, copyEnv.Stderr, copyEnv.Stdin = &out, &out, strings.NewReader(stdin)
 
-		if code := cli.Execute(t.Context(), &copyEnv, args); code != int(want) {
+		if code := cli.Execute(t.Context(), &copyEnv, qaTestArgs(args)); code != int(want) {
 			t.Fatalf("exit %d, want %d: %s", code, want, out.String())
 		}
 

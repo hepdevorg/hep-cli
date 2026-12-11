@@ -476,7 +476,7 @@ func (f *approvalsFixture) run(args ...string) (stdout, stderr string, code int)
 		}}
 	}
 
-	code = cli.Execute(context.Background(), env, args)
+	code = cli.Execute(context.Background(), env, qaTestArgs(args))
 
 	if strings.Contains(out.String()+errs.String(), approvalsKey) {
 		f.t.Fatalf("the api key was printed:\n%s\n%s", out.String(), errs.String())

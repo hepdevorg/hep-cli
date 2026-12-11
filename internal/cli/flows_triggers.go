@@ -85,7 +85,7 @@ func triggerInDefinition(verb string) *cobra.Command {
 	return &cobra.Command{
 		Use:                verb,
 		Hidden:             true,
-		DisableFlagParsing: true,
+		FParseErrWhitelist: cobra.FParseErrWhitelist{UnknownFlags: true},
 		Args:               cobra.ArbitraryArgs,
 		RunE: func(_ *cobra.Command, args []string) error {
 			workflow := "ID"

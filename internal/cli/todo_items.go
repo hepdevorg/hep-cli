@@ -19,9 +19,12 @@ import (
 )
 
 func (t todoCommands) show() *cobra.Command {
-	var full bool
+	var (
+		full bool
+		cmd  *cobra.Command
+	)
 
-	cmd := t.operation("show ID", "Show a task (lean unless --full is set)", 1, 1,
+	cmd = t.operation("show ID", "Show a task (lean unless --full is set)", 1, 1,
 		func(ctx context.Context, c *client.Client, args []string) (any, error) {
 			if !full {
 				return c.Show(ctx, args[0])
@@ -32,7 +35,7 @@ func (t todoCommands) show() *cobra.Command {
 				return item, err
 			}
 
-			profile, err := lookupProfile(t.env, *t.envName)
+			profile, err := lookupProfile(t.env, cmd, *t.envName)
 			if err != nil {
 				return nil, err
 			}

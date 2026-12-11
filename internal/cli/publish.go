@@ -31,8 +31,8 @@ type PublishHooks struct {
 	HTTP   *http.Client
 }
 
-func publishProfile(env *Env, envName string) (gateway.Profile, error) {
-	profile, err := lookupProfile(env, envName)
+func publishProfile(env *Env, cmd *cobra.Command, envName string) (gateway.Profile, error) {
+	profile, err := lookupProfile(env, cmd, envName)
 	if err != nil {
 		return gateway.Profile{}, err
 	}
@@ -128,7 +128,7 @@ func (p publishCommands) command(
 }
 
 func newPublishRun(env *Env, cmd *cobra.Command, envName string) (*publishRun, error) {
-	profile, err := publishProfile(env, envName)
+	profile, err := publishProfile(env, cmd, envName)
 	if err != nil {
 		return nil, err
 	}

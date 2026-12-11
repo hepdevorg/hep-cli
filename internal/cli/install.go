@@ -113,7 +113,7 @@ func runInstallProducts(ctx context.Context, env *Env, cmd *cobra.Command, flags
 		return err
 	}
 
-	if _, err := lookupProfile(env, flags.envName); err != nil {
+	if _, err := lookupProfile(env, cmd, flags.envName); err != nil {
 		return err
 	}
 

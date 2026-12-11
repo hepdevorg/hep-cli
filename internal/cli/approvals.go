@@ -103,7 +103,7 @@ type approvalsRun struct {
 }
 
 func newApprovalsRun(env *Env, cmd *cobra.Command, envName string) (*approvalsRun, error) {
-	profile, err := lookupProfile(env, envName)
+	profile, err := lookupProfile(env, cmd, envName)
 	if err != nil {
 		return nil, err
 	}

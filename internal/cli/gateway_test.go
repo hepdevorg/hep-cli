@@ -116,7 +116,8 @@ type fixture struct {
 	// unwritable is a secret the OS credential store refuses to store now.
 	unwritable string
 	// ctx replaces the command's context when set.
-	ctx context.Context
+	ctx                   context.Context
+	useDefaultEnvironment bool
 	// hepm replaces hepos MCP Gateway's origin when set.
 	hepm string
 	// suite, when set, is where requests to the Suite MCP's QA origin go:
@@ -258,6 +259,20 @@ func writeExecutable(t *testing.T, path string) {
 const codexBundled = "WARN something\n" + `{"models":[{"slug":"gpt-6","base_instructions":"other"},` +
 	`{"slug":"gpt-5.5","base_instructions":"You are Codex."}]}`
 
+func qaTestArgs(args []string) []string {
+	for _, arg := range args {
+		if arg == "--" {
+			break
+		}
+
+		if arg == "--qa" || strings.HasPrefix(arg, "--qa=") || arg == "--env" || strings.HasPrefix(arg, "--env=") {
+			return args
+		}
+	}
+
+	return append([]string{"--qa"}, args...)
+}
+
 var versions = map[string]string{
 	"omp": "omp/19.1.1", "claude": "2.1.309 (Claude Code)", "codex": "codex-cli 0.164.0",
 	"opencode": "2.1.3", "pi": "1.5.2",
@@ -345,6 +360,10 @@ func (f *fixture) run(stdin string, args ...string) (stdout, stderr string, code
 	ctx := context.Background()
 	if f.ctx != nil {
 		ctx = f.ctx
+	}
+
+	if !f.useDefaultEnvironment {
+		args = qaTestArgs(args)
 	}
 
 	code = cli.Execute(ctx, env, args)

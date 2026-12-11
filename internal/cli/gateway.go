@@ -124,7 +124,15 @@ func gatewayKeyFor(profile gateway.Profile) productKey {
 // lookupProfile is the compiled-in environment envName (a test's in tests)
 // with the person's HEP_<SERVICE>_URL overrides, each announced on stderr
 // once per run.
-func lookupProfile(env *Env, envName string) (gateway.Profile, error) {
+func lookupProfile(env *Env, cmd *cobra.Command, envName string) (gateway.Profile, error) {
+	if qa, err := cmd.Flags().GetBool("qa"); err == nil && qa {
+		if cmd.Flags().Changed("env") && envName != "qa" {
+			return gateway.Profile{}, exit.New(exit.Usage, "--qa conflicts with --env; choose one environment")
+		}
+
+		envName = "qa"
+	}
+
 	lookup := gateway.LookupProfile
 	if env.Gateway != nil && env.Gateway.Profile != nil {
 		lookup = env.Gateway.Profile
@@ -160,7 +168,7 @@ func refuseOverrides(env *Env, why string) error {
 }
 
 func newGatewayRun(env *Env, cmd *cobra.Command, envName string) (*gatewayRun, error) {
-	profile, err := lookupProfile(env, envName)
+	profile, err := lookupProfile(env, cmd, envName)
 	if err != nil {
 		return nil, err
 	}

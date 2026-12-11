@@ -71,7 +71,7 @@ func (f *approvalsAuthFixture) run(want exit.Code, args ...string) string {
 
 	env := f.env
 	env.Stdin, env.Stdout, env.Stderr = strings.NewReader(""), &stdout, &stderr
-	code := cli.Execute(f.t.Context(), &env, args)
+	code := cli.Execute(f.t.Context(), &env, qaTestArgs(args))
 	output := stdout.String() + stderr.String()
 
 	for _, secret := range []string{
