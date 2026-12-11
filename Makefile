@@ -1,8 +1,28 @@
 SHELL := /bin/sh
 .DEFAULT_GOAL := help
 
-GOLANGCI_VERSION := 2.15.0
-GOLANGCI_LINT ?= $(CURDIR)/.local/tools/golangci-lint
+VXC_VERSION := v0.4.0
+VTC_REVISION := 2e247a67c462e5155c4042b6e6eee987b7a89264
+QUALITY_GO := go1.27.3
+QUALITY_CACHE := $(if $(filter /%,$(XDG_CACHE_HOME)),$(XDG_CACHE_HOME),$(HOME)/.cache)/hep-cli
+QUALITY_HOST = $(eval QUALITY_HOST := $$(shell go env GOHOSTOS GOHOSTARCH | paste -sd- -))$(QUALITY_HOST)
+QUALITY_GO_BUILD = GOTOOLCHAIN=$(QUALITY_GO) GOWORK=off GOOS="$$(go env GOHOSTOS)" GOARCH="$$(go env GOHOSTARCH)"
+VXC_BIN = $(QUALITY_CACHE)/vxc-$(VXC_VERSION)-$(QUALITY_HOST)-$(QUALITY_GO)
+VTC_BIN = $(QUALITY_CACHE)/vtc-$(VTC_REVISION)-$(QUALITY_HOST)-$(QUALITY_GO)
+VXLINT = $(VXC_BIN)/vxlint
+VXFMT = $(VXC_BIN)/vxfmt
+VTC = $(VTC_BIN)/shinsoku
+VXC_CACHE_DIR ?= $(QUALITY_CACHE)/vxc
+VXLINT_TIMEOUT ?= 10m
+VTC_RUN = "$(VTC)" run --all --serial --ui=stream
+
+# Rename completed binaries into place so simultaneous worktrees never run a partial build.
+define install-vxc-tool
+	set -eu; mkdir -p "$(VXC_BIN)"; tmp=$$(mktemp -d "$(VXC_BIN)/install.XXXXXX"); \
+	trap 'rm -rf "$$tmp"' EXIT; \
+	GOBIN="$$tmp" $(QUALITY_GO_BUILD) go install "github.com/versatile-sh/vxc/$(1)/cmd/$(2)@$(VXC_VERSION)"; \
+	mv -f "$$tmp/$(2)" "$(VXC_BIN)/$(2)"
+endef
 GO_PACKAGES := ./cmd/... ./harness/... ./internal/...
 # The harness extensions (harness/*.ts) run their tests on Node's built-in
 # type stripping and type-check against the pinned harness packages in
@@ -28,10 +48,10 @@ RELEASE_FLAGS = -trimpath -buildvcs=false -ldflags "-s -w -buildid= \
   -X github.com/hepdevorg/hep-cli/internal/version.Commit=$(COMMIT)"
 DIST ?= $(CURDIR)/.local/dist
 
-.PHONY: help tools need-golangci-lint need-node need-version need-clean fmt fmt-check lint test ts-check ts-test race build build-release release reproducible gate-fast gate-release
+.PHONY: help tools need-vxlint need-vxfmt need-vtc need-node need-version need-clean fmt fmt-check lint test ts-check ts-test race build build-release release reproducible gate-fast gate-release
 help:
 	@printf '%s\n' \
-	  'make tools         Install the pinned native golangci-lint v2 tool' \
+	  'make tools         Install the pinned vxlint, vxfmt and VTC tools' \
 	  'make fmt           Apply gofumpt/goimports/golines' \
 	  'make fmt-check     Check formatting without rewriting' \
 	  'make lint          Strict lint, tests included' \
@@ -44,27 +64,35 @@ help:
 	  'make reproducible VERSION=v0.1.0-qa.1  Build the release twice (the second fully rebuilt) and require identical checksums' \
 	  'make gate-fast     fmt-check, lint, test, ts-check, ts-test' \
 	  'make gate-release  gate-fast, race, reproducible'
-tools:
-	@mkdir -p .local/tools
-	GOBIN="$(CURDIR)/.local/tools" go install github.com/golangci/golangci-lint/v2/cmd/golangci-lint@v$(GOLANGCI_VERSION)
-need-golangci-lint:
-	@version="$$("$(GOLANGCI_LINT)" version 2>/dev/null)"; case "$$version" in *"version $(GOLANGCI_VERSION)"*) ;; *) printf '%s\n' 'Pinned golangci-lint v$(GOLANGCI_VERSION) is required; run make tools or set GOLANGCI_LINT.' >&2; exit 1 ;; esac
+tools: need-vxlint need-vxfmt need-vtc
+need-vxlint:
+	@test -x "$(VXLINT)" || { $(call install-vxc-tool,lint,vxlint); }
+need-vxfmt:
+	@test -x "$(VXFMT)" || { $(call install-vxc-tool,fmt,vxfmt); }
+need-vtc:
+	@test -x "$(VTC)" || { \
+	  set -eu; mkdir -p "$(VTC_BIN)"; tmp=$$(mktemp -d "$(VTC_BIN)/install.XXXXXX"); \
+	  trap 'rm -rf "$$tmp"' EXIT; \
+	  git -C "$$tmp" init -q; \
+	  git -C "$$tmp" fetch --quiet --depth=1 https://github.com/versatile-sh/vtc.git "$(VTC_REVISION)"; \
+	  git -C "$$tmp" checkout --quiet --detach FETCH_HEAD; \
+	  (cd "$$tmp" && $(QUALITY_GO_BUILD) go build -o "$$tmp/shinsoku" ./cmd/shinsoku); \
+	  mv -f "$$tmp/shinsoku" "$(VTC)"; \
+	}
 need-version:
 	@printf '%s' '$(VERSION)' | grep -Eq '^v[0-9]+\.[0-9]+\.[0-9]+(-[0-9A-Za-z.]+)?$$' || { printf '%s\n' 'VERSION must be a semantic version such as v0.1.0-qa.1' >&2; exit 2; }
 need-clean:
 	@test -z "$$(git status --porcelain)" || { printf '%s\n' 'Releases build from a clean checkout; commit or stash your changes.' >&2; exit 1; }
 	@git fetch -q origin main || { printf '%s\n' 'Could not fetch origin/main to check the release commit.' >&2; exit 1; }
 	@git merge-base --is-ancestor HEAD origin/main || { printf '%s\n' 'Releases build from a commit on origin/main.' >&2; exit 1; }
-fmt: need-golangci-lint
-	"$(GOLANGCI_LINT)" fmt $(GO_PACKAGES)
-fmt-check: need-golangci-lint
-	@output="$$("$(GOLANGCI_LINT)" fmt --diff $(GO_PACKAGES))"; status=$$?; \
-	  test $$status -eq 0 || { printf '%s\n' "$$output"; exit $$status; }; \
-	  test -z "$$output" || { printf '%s\n' "$$output"; exit 1; }
-lint: need-golangci-lint
-	"$(GOLANGCI_LINT)" run --allow-parallel-runners $(GO_PACKAGES)
-test:
-	go test -count=1 $(GO_PACKAGES)
+fmt: need-vxfmt
+	"$(VXFMT)" -config .vxfmt.yml -cache-dir "$(VXC_CACHE_DIR)" -w $(GO_PACKAGES)
+fmt-check: need-vxfmt
+	"$(VXFMT)" -config .vxfmt.yml -cache-dir "$(VXC_CACHE_DIR)" -check $(GO_PACKAGES)
+lint: fmt-check need-vxlint
+	"$(VXLINT)" -config .golangci.yml -cache-dir "$(VXC_CACHE_DIR)" -timeout "$(VXLINT_TIMEOUT)" ./...
+test race: need-vtc
+	$(VTC_RUN) --gate checks $@
 need-node:
 	@$(NODE) -e 'process.exit(process.features.typescript ? 0 : 1)' 2>/dev/null || { printf '%s\n' 'Node 23.6 or later (built-in TypeScript type stripping) is required; set NODE.' >&2; exit 1; }
 # npm ci always installs devDependencies here (--include=dev overrides an
@@ -75,10 +103,8 @@ $(HARNESS_TSC): harness/package.json harness/package-lock.json
 	@test -x "$@" && touch "$@"
 ts-check: need-node $(HARNESS_TSC)
 	$(HARNESS_TSC) -p harness
-ts-test: need-node
-	$(NODE) --test harness/*.test.ts
-race:
-	go test -race -count=1 $(GO_PACKAGES)
+ts-test: need-node need-vtc
+	NODE="$(NODE)" $(VTC_RUN) --gate checks ts-test
 build:
 	@mkdir -p .local
 	go build -trimpath -o .local/hep ./cmd/hep
@@ -109,6 +135,6 @@ reproducible: need-version
 	  cmp "$$repro/a/$(VERSION)/SHA256SUMS" "$$repro/b/$(VERSION)/SHA256SUMS"; \
 	  cat "$$repro/a/$(VERSION)/SHA256SUMS" "$$repro/a/$(VERSION)/GOVERSION"; \
 	  printf '%s\n' 'Reproducible: two builds have identical checksums.'
-gate-fast: fmt-check lint test ts-check ts-test
+gate-fast: lint test ts-check ts-test
 gate-release: gate-fast race
 	@$(MAKE) --no-print-directory reproducible VERSION=$${VERSION:-v0.0.0-gate}

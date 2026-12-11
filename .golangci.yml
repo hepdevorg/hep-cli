@@ -1,6 +1,5 @@
 version: "2"
 run:
-  timeout: 10m
   tests: true
 linters:
   default: standard
@@ -90,15 +89,6 @@ linters:
       - path: ^internal/config/config\.go$
         linters: [forbidigo]
         text: os\.Environ
-formatters:
-  enable: [gofumpt, goimports, golines]
-  settings:
-    goimports:
-      local-prefixes: [github.com/hepdevorg/hep-cli]
-    golines:
-      max-len: 120
-  exclusions:
-    generated: strict
 issues:
   max-issues-per-linter: 0
   max-same-issues: 0

@@ -1,0 +1,10 @@
+enable: [gofumpt, goimports, golines]
+settings:
+  gofumpt:
+    ignore-go-mod: true
+  goimports:
+    local-prefixes: [github.com/hepdevorg/hep-cli]
+  golines:
+    max-len: 120
+exclusions:
+  generated: strict
