@@ -197,33 +197,40 @@ func (c *Client) entry(ctx context.Context, kind string, e entryJSON) (Entry, bo
 	}, true, nil
 }
 
-// get reads path into into. A credential the Registry refuses (401) is
-// replaced once by one it has not been sent: a token that expired early or
-// was revoked; a key is not sent again.
+// get reads path into into.
 func (c *Client) get(ctx context.Context, kind, path string, into any) error {
-	credential, err := c.Credential(ctx, nil)
-	if err != nil {
-		return err
-	}
-
-	status, err := c.request(ctx, kind, path, credential, into)
-	if status == http.StatusUnauthorized {
-		next, nextErr := c.Credential(ctx, credential)
-		if nextErr != nil {
-			return nextErr
-		}
-
-		if !bytes.Equal(next, credential) {
-			status, err = c.request(ctx, kind, path, next, into)
-		}
-	}
-
+	status, err := c.authenticated(ctx, func(credential []byte) (int, error) {
+		return c.request(ctx, kind, path, credential, into)
+	})
 	if status == http.StatusUnauthorized || status == http.StatusForbidden {
 		return exit.New(exit.Auth, fmt.Sprintf("the hepos Registry refused %s (HTTP %d); %s", c.Holder, status,
 			c.Remedy))
 	}
 
 	return err
+}
+
+// authenticated retries a refusal (401) once with a different credential.
+// The closure sends the same request again, without changing its workspace.
+func (c *Client) authenticated(ctx context.Context, attempt func([]byte) (int, error)) (int, error) {
+	credential, err := c.Credential(ctx, nil)
+	if err != nil {
+		return 0, err
+	}
+
+	status, err := attempt(credential)
+	if status == http.StatusUnauthorized {
+		next, nextErr := c.Credential(ctx, credential)
+		if nextErr != nil {
+			return 0, nextErr
+		}
+
+		if !bytes.Equal(next, credential) {
+			return attempt(next)
+		}
+	}
+
+	return status, err
 }
 
 // request is one GET of path with credential as the bearer, and its HTTP

@@ -547,6 +547,35 @@ and a missing or refused sign-in or publishing role exits 5. The CLI does not re
 even after a server or connection failure; check the Registry for the version before trying
 again if the outcome was not confirmed.
 
+#### Native project install preview
+
+```sh
+hep skills add owner/repo --skill name --agent claude-code -y
+hep subagent add owner/repo --agent name --harness claude-code --yes
+```
+
+These commands use your `hep login` and the selected `--env`. The Registry resolves
+GitHub `owner/repo` and serves the exact approved version subject to workspace install
+policy. The client verifies the bundle before writing files and never runs Git, Node,
+npm, or the external installers. Run from the project directory. Use `--yes` (`-y`) to
+skip confirmation, or `--json` for a machine-readable receipt.
+
+The skill install creates `.agents/skills/<name>`, preserves its file bytes and
+executable bits, links it into `.claude/skills`, and records it in `skills-lock.json`
+(v2). The subagent install accepts a standalone, dependency-free Claude Code file
+with `name`, `description`, and optional `tools`, `disallowedTools`, or `model`.
+It writes `.claude/agents/<name>.md` and `agnthub-lock.json` (v1), without recording
+upstream agnthub's machine-local ownership receipts. Existing compatible lock entries
+are backed up and preserved; existing artifacts are never overwritten. Repeating
+the same install succeeds only while the lock, bytes, and file modes still match.
+
+This is not full `skills` or `agnthub` parity. Only single-artifact `add` is available:
+no global scope, other harnesses, arbitrary source types or refs, dependency installs,
+portable-agent conversion, plugins, upgrades, or removal. Sources with a truncated
+resolve listing and locks with unsupported schema versions are refused. Existing
+`hep install registry` and `hep uninstall registry` still use their original tools and
+user-scope behavior described below.
+
 #### Install approved agents and skills
 
 ```sh
