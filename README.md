@@ -1079,13 +1079,20 @@ not the spec's 1/2/3 ([planning#138](https://github.com/hepdevorg/planning/issue
 Requirements: Go (see `go.mod`), Node 23.6 or later and npm (the harness extension checks).
 
 ```sh
-make tools          # pinned golangci-lint v2.15.0 into .local/tools
+make tools          # preload pinned vxlint, vxfmt and VTC for offline checks
 make gate-fast      # fmt-check, lint, unit tests, ts-check, ts-test (the merge gate; RULES.md)
 make gate-release   # gate-fast, race, reproducible release check (before every release)
 make build          # .local/hep
 make ts-test        # harness extension tests on Node's built-in type stripping, against a fake issuer and gateway
 make ts-check       # npm ci of the pinned harness packages into harness/node_modules, then tsc
 ```
+
+`make lint` uses vxlint with `.golangci.yml`; `make fmt` and `make fmt-check`
+use vxfmt with `.vxfmt.yml`. VTC (`shinsoku`) runs the Go, Go race, and Node
+test suites in full and records logs under `.shinsoku/runs/`.
+
+Tools are built on first use and reused across worktrees under
+`${XDG_CACHE_HOME:-~/.cache}/hep-cli/`.
 
 There is no CI; the local gate is the merge authority (RULES.md).
 

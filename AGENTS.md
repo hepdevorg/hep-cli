@@ -28,8 +28,8 @@ rather than inventing parallel conventions. Repository rules are in `RULES.md`.
   scripts must not assume the host OS, architecture or userland.
 - Shared mutable state MUST use `github.com/puzpuzpuz/xsync/v4` concurrent structures or
   `sync/atomic`, never mutexes (including `xsync.RBMutex`) or custom lock substitutes.
-- Use strict golangci-lint v2 (pinned v2.15.0) with `wsl_v5`, gofumpt and golines. Tests meet
-  the same checks; no blanket exclusions or suppressed findings.
+- Apply the strict vxlint and vxfmt checks to production and test code. Keep `wsl_v5`, gofumpt
+  and golines; no blanket exclusions or suppressed findings.
 - Keep the exit-code contract (`internal/exit`, ADR 0001): never change a released code's value
   or meaning.
 

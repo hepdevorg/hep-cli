@@ -1,0 +1,11 @@
+version: 1
+affected: false
+gates:
+  checks:
+    steps:
+      - id: test
+        run: go test -count=1 ./cmd/... ./harness/... ./internal/...
+      - id: race
+        run: go test -race -count=1 ./cmd/... ./harness/... ./internal/...
+      - id: ts-test
+        run: '"${NODE:-node}" --test harness/*.test.ts'
