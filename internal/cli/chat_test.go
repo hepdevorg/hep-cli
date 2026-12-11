@@ -102,7 +102,7 @@ func (f *chatFixture) execute(ctx context.Context, want exit.Code, stdin string,
 	env := f.env
 	env.Stdin, env.Stdout, env.Stderr = strings.NewReader(stdin), &out, &stderr
 
-	code := cli.Execute(ctx, &env, args)
+	code := cli.Execute(ctx, &env, qaTestArgs(args))
 
 	output := out.String() + stderr.String()
 	for _, secret := range []string{"chat-secret", "hep_fixture_unused"} {
@@ -545,7 +545,7 @@ func TestChatPostReportsCommittedRequestWhenReceiptWriteFails(t *testing.T) {
 				args = append(args, "--json")
 			}
 
-			code := cli.Execute(t.Context(), &env, args)
+			code := cli.Execute(t.Context(), &env, qaTestArgs(args))
 
 			got := stderr.String()
 			if code != int(exit.Failure) || len(requestID) != 36 || strings.Contains(got, chatReceiptWriterError) {
@@ -578,7 +578,7 @@ func TestChatPostReportsReceiptOnBrokenStdoutPipe(t *testing.T) {
 		//nolint:forbidigo // exercise the real broken fd 1.
 		f.env.Stdout, f.env.Stderr = os.Stdout, os.Stderr
 		code := cli.Execute(t.Context(), &f.env, []string{
-			"chat", "--workspace", chatWorkspace, "post", chatChannelID, "committed",
+			"--qa", "chat", "--workspace", chatWorkspace, "post", chatChannelID, "committed",
 			"--request-id", chatRequestID,
 		})
 		os.Exit(code)

@@ -148,7 +148,7 @@ const (
 
 // newRun prepares a Chat command whose workspace selection picks.
 func (c *chatCommands) newRun(ctx context.Context, cmd *cobra.Command, selection chatSelection) (*chatRun, error) {
-	profile, err := lookupProfile(c.env, c.envName)
+	profile, err := lookupProfile(c.env, cmd, c.envName)
 	if err != nil {
 		return nil, err
 	}

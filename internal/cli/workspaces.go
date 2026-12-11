@@ -384,7 +384,7 @@ func workspacesCommand(env *Env) *cobra.Command {
 		Short: "List your workspaces by name; * marks the one hep's sign-in is for",
 		Args:  noArgs,
 		RunE: func(cmd *cobra.Command, _ []string) error {
-			profile, err := lookupProfile(env, envName)
+			profile, err := lookupProfile(env, cmd, envName)
 			if err != nil {
 				return err
 			}

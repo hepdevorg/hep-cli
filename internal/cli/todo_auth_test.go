@@ -41,7 +41,7 @@ func runTodoAuthCLI(env *cli.Env, args ...string) (int, string) {
 	copyEnv := *env
 	copyEnv.Stdout, copyEnv.Stderr = &out, &errs
 	copyEnv.Stdin = strings.NewReader("")
-	code := cli.Execute(context.Background(), &copyEnv, args)
+	code := cli.Execute(context.Background(), &copyEnv, qaTestArgs(args))
 
 	return code, out.String() + errs.String()
 }

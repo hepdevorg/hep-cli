@@ -344,7 +344,7 @@ func runTodo(
 			})},
 		},
 	}
-	code = cli.Execute(context.Background(), env, args)
+	code = cli.Execute(context.Background(), env, qaTestArgs(args))
 
 	return out.String(), errs.String(), code
 }

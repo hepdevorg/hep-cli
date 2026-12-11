@@ -141,12 +141,13 @@ Use `hep chat --env qa device status` to check enrollment or
 ### hep login
 
 ```sh
-hep login --env qa      # one device sign-in for every product that runs on it
-hep logout --env qa     # revoke it at the issuer and delete it
+hep login     # one production sign-in for every product
+hep logout    # revoke it at the issuer and delete it
 ```
 
-`hep login` signs in once per environment. Open the address it shows, confirm the code and select
-the workspace in Accounts. The approval page lists the products the workspace grants. Gateway,
+`hep` uses production unless you pass `--qa`. Use `hep login --qa` to sign in to QA.
+Open the address the CLI shows, confirm the code and select the workspace in Accounts.
+Sign-ins are separate per environment. The approval page lists the products the workspace grants. Gateway,
 Suite MCP, MCP Gateway, Registry, Flows, Todo, Approvals, Publish and Chat can use the same sign-in,
 but each gets its own short-lived access token. The sign-in lasts up to 30 days and can sit idle
 for up to seven days. `hep login` lists the products: those not checked during redemption are
@@ -554,7 +555,8 @@ hep skills add owner/repo --skill name --agent claude-code -y
 hep subagent add owner/repo --agent name --harness claude-code --yes
 ```
 
-These commands use your `hep login` and the selected `--env`. The Registry resolves
+These commands use your production `hep login`. For QA, add `--qa` to the sign-in and
+install commands. The Registry resolves
 GitHub `owner/repo` and serves the exact approved version subject to workspace install
 policy. The client verifies the bundle before writing files and never runs Git, Node,
 npm, or the external installers. Run from the project directory. Use `--yes` (`-y`) to

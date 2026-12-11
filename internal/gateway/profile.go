@@ -122,8 +122,8 @@ var profiles = map[string]Profile{
 	},
 }
 
-// DefaultEnv is the environment of this internal QA build (owner decision D7).
-const DefaultEnv = "qa"
+// DefaultEnv is the environment used when the command selects none.
+const DefaultEnv = "prod"
 
 // LookupProfile returns the compiled-in profile for name.
 func LookupProfile(name string) (Profile, error) {

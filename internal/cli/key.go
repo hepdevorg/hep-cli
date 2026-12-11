@@ -78,7 +78,7 @@ func newProductKeyStore(env *Env, cmd *cobra.Command, envName, product string) (
 		return productKeyStore{}, exit.New(exit.Usage, "unknown product; choose todo, approvals or publish")
 	}
 
-	profile, err := lookupProfile(env, envName)
+	profile, err := lookupProfile(env, cmd, envName)
 	if err != nil {
 		return productKeyStore{}, err
 	}

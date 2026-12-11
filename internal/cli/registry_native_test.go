@@ -219,6 +219,62 @@ func writeNativeFixtureTar(t *testing.T, archive *tar.Writer, path, body string,
 	}
 }
 
+func TestNativeRegistryProductionDefault(t *testing.T) {
+	f := nativeBundleFixture(t, nativeSkillBundle())
+	f.useDefaultEnvironment = true
+
+	args := []string{"skills", "add", "acme/approved", "--skill", "binary-skill", "--agent", "claude-code", "-y"}
+
+	out, stderr, code := f.run("", args...)
+	if code != int(exit.Auth) {
+		t.Fatalf("bare install used the QA sign-in: %d, %s %s", code, out, stderr)
+	}
+
+	f.login()
+
+	if out, stderr, code = f.run("", args...); code != int(exit.OK) {
+		t.Fatalf("bare install with production sign-in: %d, %s %s", code, out, stderr)
+	}
+}
+
+func TestNativeRegistryQAFlag(t *testing.T) {
+	f := nativeBundleFixture(t, nativeAgentBundle())
+	f.useDefaultEnvironment = true
+
+	args := []string{
+		"subagent",
+		"add",
+		"acme/approved",
+		"--agent",
+		"reviewer",
+		"--harness",
+		"claude-code",
+		"-y",
+		"--qa",
+	}
+
+	out, stderr, code := f.run("", append(args, "--env", "prod")...)
+	if code != int(exit.Usage) || !strings.Contains(stderr, "--qa conflicts with --env") {
+		t.Fatalf("contradictory environment flags: %d, %s %s", code, out, stderr)
+	}
+
+	if out, stderr, code = f.run("", args...); code != int(exit.OK) {
+		t.Fatalf("QA subagent install: %d, %s %s", code, out, stderr)
+	}
+
+	f.env = map[string]string{"HEP_ISSUER_URL": f.gateway.URL, "HEP_REGISTRY_API_URL": f.registryURL}
+
+	if out, stderr, code = f.run("", args...); code != int(exit.Auth) {
+		t.Fatalf("overridden origins reused the regular QA sign-in: %d, %s %s", code, out, stderr)
+	}
+
+	f.login("--qa")
+
+	if out, stderr, code = f.run("", args...); code != int(exit.OK) {
+		t.Fatalf("QA subagent install with origin overrides: %d, %s %s", code, out, stderr)
+	}
+}
+
 func TestNativeRegistrySkill(t *testing.T) {
 	f := nativeBundleFixture(t, nativeSkillBundle())
 	f.write("project/skills-lock.json", `{"version":2,"skills":{"other":{"source":"org/repo","computedHash":"keep"}}}`)

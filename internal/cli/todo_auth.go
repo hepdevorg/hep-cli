@@ -48,8 +48,8 @@ type todoAuth struct {
 	key bool
 }
 
-func todoProfile(env *Env, envName string) (gateway.Profile, error) {
-	profile, err := lookupProfile(env, envName)
+func todoProfile(env *Env, cmd *cobra.Command, envName string) (gateway.Profile, error) {
+	profile, err := lookupProfile(env, cmd, envName)
 	if err != nil {
 		return gateway.Profile{}, err
 	}
@@ -174,7 +174,7 @@ func (t *todoTransport) retryAfter(response *http.Response, attempt int) (time.D
 // todoClient uses HEP_TODO_API_KEY, else the key stored with `hep key store
 // todo`, else hep's sign-in.
 func todoClient(env *Env, cmd *cobra.Command, envName string) (*heptclient.Client, todoAuth, error) {
-	profile, err := todoProfile(env, envName)
+	profile, err := todoProfile(env, cmd, envName)
 	if err != nil {
 		return nil, todoAuth{}, err
 	}
@@ -210,7 +210,7 @@ func todoClient(env *Env, cmd *cobra.Command, envName string) (*heptclient.Clien
 
 // todoPersonClient uses hep's sign-in for what only a person can do.
 func todoPersonClient(env *Env, cmd *cobra.Command, envName string) (*heptclient.Client, todoAuth, error) {
-	profile, err := todoProfile(env, envName)
+	profile, err := todoProfile(env, cmd, envName)
 	if err != nil {
 		return nil, todoAuth{}, err
 	}
