@@ -100,9 +100,65 @@ func TestLoginDeviceGrant(t *testing.T) {
 	if code != 0 || sonic.Unmarshal([]byte(stdout), &report) != nil || report.Subject != issuerSubject ||
 		report.Workspace != issuerWorkspace || report.Storage != "keyring" || !report.Replaced ||
 		len(report.Products) != len(hepAudiences) || report.Products[0].Granted == nil ||
-		!*report.Products[0].Granted || report.Products[8].ID != "chat" || report.Products[8].Granted != nil ||
+		!*report.Products[0].Granted || report.Products[7].ID != "chat" || report.Products[7].Granted != nil ||
 		strings.Contains(stdout, "rt-") {
 		t.Fatalf("login --json = %d, %q", code, stdout)
+	}
+}
+
+func TestLoginFirstPartyTools(t *testing.T) {
+	t.Parallel()
+
+	f := newFixture(t)
+	f.mustRun("", "login", "--first-party-tools")
+
+	form := *f.issuer.deviceForm.Load()
+	if !slices.Equal(form["scope"], []string{"mcp.suite"}) || form.Has("resource") {
+		t.Fatalf("opt-in scopes = %q; resource sent = %t", form["scope"], form.Has("resource"))
+	}
+
+	// Requesting the grant doesn't add it to a token the issuer returned
+	// without it. The Gateway must receive that token unchanged.
+	server := newHepmServer(t, f.issuer)
+	f.hepm = server.URL
+	f.mustRun(initialize, "mcp", "serve", "--server", "hepm", "--auth", "login")
+	seen := listOf(&server.seen)
+	if len(seen) != 1 || !f.issuer.validAccess(seen[0], hepmAudience) {
+		t.Fatal("the Gateway did not receive the issuer's access token")
+	}
+
+	claims, ok := claimsOf(strings.TrimPrefix(seen[0], "Bearer "))
+	if !ok || slices.Contains(strings.Fields(claims.Scope), "mcp.suite") {
+		t.Fatal("the CLI added the requested scope to a token without the grant")
+	}
+
+	f.login()
+	form = *f.issuer.deviceForm.Load()
+	if !slices.Equal(form["scope"], []string{"openid profile email"}) || form.Has("resource") {
+		t.Fatalf("default scopes after opt-in = %q; resource sent = %t", form["scope"], form.Has("resource"))
+	}
+}
+
+func TestMCPGatewayUsage(t *testing.T) {
+	t.Parallel()
+
+	f := newFixture(t)
+	for _, args := range [][]string{
+		{"install", "suite", "--yes"},
+		{"uninstall", "suite", "--yes"},
+		{"mcp", "serve", "--server", "suite", "--auth", "login"},
+	} {
+		if _, stderr, code := f.run("", args...); code != int(exit.Usage) {
+			t.Errorf("%v: exit = %d, stderr = %q", args, code, stderr)
+		}
+	}
+
+	if help := f.mustRun("", "mcp", "serve", "--help"); !strings.Contains(help, "hepm") || strings.Contains(help, "suite") {
+		t.Fatalf("MCP serve help does not name only the Gateway: %q", help)
+	}
+
+	if help := f.mustRun("", "login", "--help"); !strings.Contains(help, "--first-party-tools") {
+		t.Fatalf("login help doesn't describe the first-party opt-in: %q", help)
 	}
 }
 
@@ -153,16 +209,16 @@ func TestLoginPartialApproval(t *testing.T) {
 	t.Parallel()
 
 	f := newFixture(t)
-	f.issuer.refuse(gatewayAudience, suiteAudience)
+	f.issuer.refuse(gatewayAudience)
 
 	stdout, _ := f.login()
 
-	if f.issuer.redemptions.Load() != 1 || f.issuer.refusedRedemption.Load() != 2 {
+	if f.issuer.redemptions.Load() != 1 || f.issuer.refusedRedemption.Load() != 1 {
 		t.Fatalf("redeemed %d times after %d refusals", f.issuer.redemptions.Load(),
 			f.issuer.refusedRedemption.Load())
 	}
 
-	want := hepAudiences[:3]
+	want := hepAudiences[:2]
 	if got := listOf(&f.issuer.resources); !slices.Equal(got, want) {
 		t.Fatalf("resources = %q, want %q", got, want)
 	}
@@ -363,7 +419,7 @@ func TestLogoutRevokes(t *testing.T) {
 		t.Fatalf("logout = %q", stdout)
 	}
 
-	for _, id := range []string{"gateway", "suite", "hepm", "registry"} {
+	for _, id := range []string{"gateway", "hepm", "registry"} {
 		if f.cachedToken(id) != "" {
 			t.Fatalf("logout left the cached %s token", id)
 		}

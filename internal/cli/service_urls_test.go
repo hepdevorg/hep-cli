@@ -30,7 +30,7 @@ var serviceURLVariables = []string{
 	"HEP_GATEWAY_CONSOLE_URL", "HEP_TODO_API_URL", "HEP_TODO_CONSOLE_URL", "HEP_APPROVALS_API_URL",
 	"HEP_APPROVALS_CONSOLE_URL", "HEP_PUBLISH_API_URL", "HEP_FLOWS_API_URL", "HEP_FLOWS_CONSOLE_URL",
 	"HEP_FLOWS_HOOKS_URL", "HEP_MCP_URL", "HEP_REGISTRY_API_URL", "HEP_REGISTRY_GIT_URL",
-	"HEP_REGISTRY_CONSOLE_URL", "HEP_SUITE_MCP_URL", "HEP_CHAT_API_URL", "HEP_CHAT_CONSOLE_URL",
+	"HEP_REGISTRY_CONSOLE_URL", "HEP_CHAT_API_URL", "HEP_CHAT_CONSOLE_URL",
 }
 
 // newApprovalsStatusFixture answers `hep approvals status proposalID`.
@@ -275,7 +275,6 @@ func TestHarnessCommandsRefuseOverriddenHosts(t *testing.T) {
 		{"install", "--yes"},
 		{"gateway", "token", "--harness", "omp"},
 		{"mcp", "serve", "--server", "hepm", "--auth", "key"},
-		{"mcp", "serve", "--server", "suite", "--auth", "login"},
 		{"uninstall", "gateway", "--yes", "--logout"},
 		{"uninstall", "hepm", "--yes", "--logout"},
 		{"uninstall", "registry", "--yes", "--logout"},
@@ -310,8 +309,6 @@ func TestHarnessCommandsRefuseOverriddenHosts(t *testing.T) {
 func TestSignInThroughOverriddenIssuer(t *testing.T) {
 	t.Parallel()
 
-	const overriddenSuite = "https://mcp.os.qa.hepinfra.dev"
-
 	f := newFixture(t)
 	compiled := f.issuer
 
@@ -324,7 +321,7 @@ func TestSignInThroughOverriddenIssuer(t *testing.T) {
 	}))
 	t.Cleanup(issuerServer.Close)
 	issuer.base = issuerServer.URL
-	issuer.refuse(overriddenSuite, hepmAudience, registryAudience, flowsAudience, publishAudience, chatAudience)
+	issuer.refuse(hepmAudience, registryAudience, flowsAudience, publishAudience, chatAudience)
 
 	var reads atomic.Int64
 
@@ -353,7 +350,7 @@ func TestSignInThroughOverriddenIssuer(t *testing.T) {
 	}
 
 	f.env = config.Source{
-		"HEP_ISSUER_URL": issuerServer.URL, "HEP_ACCOUNTS_API_URL": accounts.URL, "HEP_SUITE_MCP_URL": overriddenSuite,
+		"HEP_ISSUER_URL": issuerServer.URL, "HEP_ACCOUNTS_API_URL": accounts.URL,
 	}
 
 	stdout, stderr := f.login("--env", "qa", "--json")
@@ -364,11 +361,6 @@ func TestSignInThroughOverriddenIssuer(t *testing.T) {
 	if !strings.Contains(stderr, "hep: HEP_ISSUER_URL overrides the hepos issuer with "+issuerServer.URL+"\n") ||
 		!strings.Contains(stdout, `"id":"todo"`) {
 		t.Errorf("login: %s %s", stdout, stderr)
-	}
-
-	resources := listOf(&issuer.resources)
-	if slices.Contains(resources, suiteAudience) || slices.Contains(listOf(&compiled.resources), overriddenSuite) {
-		t.Errorf("the Suite audience did not follow HEP_SUITE_MCP_URL: %v", resources)
 	}
 
 	if f.session() != railway {

@@ -54,6 +54,7 @@ type loginReport struct {
 
 func loginCommand(env *Env) *cobra.Command {
 	var envName string
+	var firstPartyTools bool
 
 	command := &cobra.Command{
 		Use:   "login",
@@ -69,7 +70,7 @@ func loginCommand(env *Env) *cobra.Command {
 				return err
 			}
 
-			signedIn, err := run.signIn(cmd.Context())
+			signedIn, err := run.signIn(cmd.Context(), firstPartyTools)
 			if err != nil {
 				return err
 			}
@@ -79,6 +80,8 @@ func loginCommand(env *Env) *cobra.Command {
 	}
 
 	command.Flags().StringVar(&envName, "env", gateway.DefaultEnv, "hepos environment: qa or prod")
+	command.Flags().BoolVar(&firstPartyTools, "first-party-tools", false,
+		"Request access to first-party tools in the hepos MCP Gateway (requires Accounts approval)")
 
 	return command
 }
@@ -98,8 +101,8 @@ func newSignInRun(env *Env, cmd *cobra.Command, envName string) (*gatewayRun, er
 }
 
 // signIn runs hep's device sign-in, showing the code on stderr.
-func (r *gatewayRun) signIn(ctx context.Context) (*gateway.SignedIn, error) {
-	signedIn, err := r.service.SignIn(ctx, r.profile, func(code gateway.DeviceCode) {
+func (r *gatewayRun) signIn(ctx context.Context, firstPartyTools bool) (*gateway.SignedIn, error) {
+	signedIn, err := r.service.SignIn(ctx, r.profile, firstPartyTools, func(code gateway.DeviceCode) {
 		fmt.Fprintf(r.errOut(), "To sign hep in to %s, open\n  %s\nand confirm the code %s. Waiting…\n",
 			heposName(r.profile), code.URL, code.UserCode)
 	})
@@ -189,7 +192,7 @@ func (r *gatewayRun) ensureSignedIn(ctx context.Context, id string) (signedIn bo
 		return false, nil
 	}
 
-	if _, err = r.signIn(ctx); err != nil {
+	if _, err = r.signIn(ctx, false); err != nil {
 		return false, err
 	}
 

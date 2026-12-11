@@ -307,7 +307,7 @@ func (r *gatewayRun) registrySignIn(ctx context.Context) (string, error) {
 		return "", err
 	}
 
-	signedIn, err := r.signIn(ctx)
+	signedIn, err := r.signIn(ctx, false)
 	if err != nil {
 		return "", err
 	}

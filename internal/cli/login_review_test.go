@@ -201,7 +201,7 @@ func TestLazyMintDropsEndedSignIn(t *testing.T) {
 		t.Fatalf("mint whose sign-in ended = %d, %q (stored %v)", code, stderr, f.session() != "")
 	}
 
-	for _, id := range []string{"gateway", "suite", "hepm", "registry"} {
+	for _, id := range []string{"gateway", "hepm", "registry"} {
 		if f.cachedToken(id) != "" {
 			t.Fatalf("the ended sign-in's %s token was kept", id)
 		}

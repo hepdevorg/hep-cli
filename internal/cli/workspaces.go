@@ -36,7 +36,7 @@ type workspaceEntry struct {
 // catalogAudiences maps the Accounts catalog's products to the audiences of
 // hep's sign-in that serve them.
 var catalogAudiences = map[string]string{
-	"hepg": gateway.AudienceGateway, "hepx": gateway.AudienceSuite, "hepm": gateway.AudienceHepm,
+	"hepg": gateway.AudienceGateway, "hepm": gateway.AudienceHepm,
 	"heps": gateway.AudienceRegistry, "hepw": gateway.AudienceFlows, "hept": gateway.AudienceTodo,
 	"hepa": gateway.AudienceApprovals, "hepf": gateway.AudiencePublish, "hepy": gateway.AudienceChat,
 }

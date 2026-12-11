@@ -23,7 +23,6 @@ import (
 // order (accounts ADR 0014).
 const (
 	gatewayAudience   = "hepg-data"
-	suiteAudience     = "https://mcp.os.qa.hep.dev"
 	hepmAudience      = "hepm-data"
 	registryAudience  = "heps-api"
 	flowsAudience     = "hepw-api"
@@ -36,7 +35,7 @@ const (
 )
 
 var hepAudiences = []string{
-	gatewayAudience, suiteAudience, hepmAudience, registryAudience, flowsAudience,
+	gatewayAudience, hepmAudience, registryAudience, flowsAudience,
 	todoAudience, approvalsAudience, publishAudience, chatAudience,
 }
 
@@ -333,7 +332,7 @@ func (i *fakeIssuer) mint(client, resource string) map[string]any {
 // mcp for an MCP resource.
 func (i *fakeIssuer) accessToken(client, resource string, n int64) string {
 	scope := "openid profile email"
-	if resource == hepmAudience || resource == suiteAudience {
+	if resource == hepmAudience {
 		scope += " mcp"
 	}
 

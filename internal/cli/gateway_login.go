@@ -308,7 +308,7 @@ func (r *gatewayRun) signOutHep(ctx context.Context, removed []*gateway.Install,
 }
 
 // logoutProduct is uninstall --logout of a product hep reaches with its own
-// key or hep's sign-in (hepm, the Suite MCP, the Registry), once removed
+// key or hep's sign-in (hepm, the Registry), once removed
 // went: the key is deleted when there is one, or when a key-mode install
 // went (its key may sit in an unreachable keyring), unless keepKey (a
 // key-mode install of the product is still recorded, or the product has no

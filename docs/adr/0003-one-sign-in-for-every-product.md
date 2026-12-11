@@ -8,8 +8,8 @@ obligations", accounts ADR 0013 (harness sign-in sessions).
 ## Context
 
 ADR 0002 gave hep a sign-in of its own as the harness client `hep-gateway`, for one product
-(hepos Gateway, audience `hepg-data`). hep now also runs the stdio servers of hepos MCP Gateway
-and the Suite MCP router, and installs from hepos Registry. A harness client is for one
+(hepos Gateway, audience `hepg-data`). hep also runs the hepos MCP Gateway stdio server and
+installs from hepos Registry. A harness client is for one
 product, so each would need its own approval, refresh-token family and console row. hepaccount's
 device client `hep` (accounts ADR 0014) grants several products from one approval: one device
 session, one rotating refresh token, and one access token per audience, minted with RFC 8707
@@ -19,11 +19,12 @@ session, one rotating refresh token, and one access token per audience, minted w
 
 1. **`hep login` and `hep logout` replace `hep gateway login|logout`.** There is one sign-in per
    environment, as the device client `hep`. Its device authorization asks for
-   `openid profile email` and names no resource: the approval decides the products. The issuer
-   enforces a 168-hour idle limit and a 720-hour absolute limit for this human credential.
+   `openid profile email` by default, or exactly `mcp.suite` with `--first-party-tools`.
+   Neither request names a resource: the approval decides the products. The issuer enforces
+   a 168-hour idle limit and a 720-hour absolute limit for this human credential.
 
 2. **Every redemption and refresh names one audience.** hep's audiences, in the issuer's registry
-   order, are `hepg-data`, the Suite MCP origin (`https://mcp.os.qa.hep.dev` on QA), `hepm-data`,
+   order, are `hepg-data`, `hepm-data`,
    `heps-api`, `hepw-api`, `hept-api`, `hepa-api`, `hepf-api` and `hepy-api`. Redemption tries
    them in that order: `invalid_target` leaves the code unredeemed, so hep tries the next and
    fails only when none is granted. A successful redemption establishes the sign-in; hep mints
@@ -103,10 +104,10 @@ session, one rotating refresh token, and one access token per audience, minted w
   consent or the resource server's authorization checks.
 - Earlier Gateway and dedicated Todo, Approvals, Publish and Chat human credentials are no
   longer read; no migration. Existing scoped workspace keys are unaffected.
-- `hep install suite` runs the Suite MCP router's stdio server (`hep mcp serve --server suite
-  --auth login`) on the same sign-in, minting for the Suite's origin as its audience. The Suite
-  takes only a person's token, so it has no key mode; `uninstall suite --logout` has no key to
-  delete and signs hep out by the same rule.
+- First-party tools use the same `hep mcp serve --server hepm --auth login` and `hepm-data`
+  resource. Accounts must display the opt-in on the approval page and issue `mcp.suite` only
+  for an approved `hepm-data` person grant. The CLI stores only issuer-returned credentials;
+  hepm checks the token's `mcp` and `mcp.suite` scopes. Scoped keys retain third-party access only.
 - `hep status` shows each install's auth mode, and the sign-in its login-mode installs use;
   `uninstall hepm|registry --logout` deletes the product's key and signs hep out once no install
   of any product still uses its sign-in.

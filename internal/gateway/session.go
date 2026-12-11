@@ -373,6 +373,7 @@ type SignedIn struct {
 func (s *Service) SignIn(
 	ctx context.Context,
 	profile Profile,
+	firstPartyTools bool,
 	show func(DeviceCode),
 ) (*SignedIn, error) {
 	if s.SessionDir == "" {
@@ -403,7 +404,12 @@ func (s *Service) SignIn(
 		return nil, err
 	}
 
-	redeemed, err := s.deviceSignIn(ctx, profile, show, false, false)
+	scope := signInScope
+	if firstPartyTools {
+		scope = "mcp.suite"
+	}
+
+	redeemed, err := s.deviceSignIn(ctx, profile, scope, show, false, false)
 	if err != nil {
 		return nil, err
 	}

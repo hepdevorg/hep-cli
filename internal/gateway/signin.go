@@ -299,14 +299,14 @@ type redemption struct {
 // deviceSignIn starts the human grant without a resource (approval decides
 // the products); the separate Chat device grant names its sole resource.
 func (s *Service) deviceSignIn(
-	ctx context.Context, profile Profile, show func(DeviceCode), guarded, requireComplete bool,
+	ctx context.Context, profile Profile, scope string, show func(DeviceCode), guarded, requireComplete bool,
 ) (redemption, error) {
 	found, err := s.discover(ctx, profile)
 	if err != nil {
 		return redemption{}, err
 	}
 
-	form := url.Values{"client_id": {profile.deviceClient()}, "scope": {signInScope}}
+	form := url.Values{"client_id": {profile.deviceClient()}, "scope": {scope}}
 	if profile.chatDevice {
 		form.Set("resource", chatSeatAudiences[0].Resource)
 	}

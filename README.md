@@ -14,10 +14,10 @@ This is not the CLI of the archived `hepdevorg/hep` proof of concept.
 | Command | What it does |
 |---|---|
 | `hep version [--json]`, `hep --version` | The version, commit and platform of this build |
-| `hep install [product]` | Set up hepos products in your harnesses: without a product, pick them (in a terminal; `--yes` takes every one but the Registry, which needs picks), then show what is installed. Products: `gateway` (omp, Claude Code, Codex, OpenCode and Pi), `hepm`, `registry` and `suite`; `--auth login\|key`, login by default (`suite` is login only); `--omp-profile <name>\|all` (repeatable) picks [omp profiles](#omp-profiles) |
+| `hep install [product]` | Set up hepos products in your harnesses: without a product, pick them (in a terminal; `--yes` takes every one but the Registry, which needs picks), then show what is installed. Products: `gateway` (omp, Claude Code, Codex, OpenCode and Pi), `hepm` and `registry`; `--auth login\|key`, login by default; `--omp-profile <name>\|all` (repeatable) picks [omp profiles](#omp-profiles) |
 | `hep status [--env]` | What hep installed, per product and harness (each omp profile apart): each harness's version, its sign-in or key, the Gateway's `/v1/models` check, and drift (`--json`: one document keyed by product) |
 | `hep uninstall <product>` | Remove a product and restore what was there before, from every omp profile unless `--omp-profile` names some (`--logout` also deletes the product's key, signs hep out once no remaining install uses its sign-in, and for the Gateway signs the harnesses out where possible) |
-| `hep login [--env]`, `hep logout [--env]` | Start or revoke the one human hepos sign-in for that environment |
+| `hep login [--env] [--first-party-tools]`, `hep logout [--env]` | Start or revoke the one human hepos sign-in for that environment; opt in to first-party MCP tools at sign-in |
 | `hep key store\|remove todo\|approvals\|publish [--env]` | Store or remove a local scoped workspace key without changing the human sign-in |
 | `hep gateway token --harness <id> --auth login\|key` | Print a hepos Gateway access token from hep's sign-in (login) or the key (key) for a harness's helper; the configuration names which (refuses a terminal) |
 | `hep todo <command> [--env qa\|prod]` | Work the hepos Todo queue; see [Todo commands](#hep-todo) |
@@ -32,7 +32,7 @@ This is not the CLI of the archived `hepdevorg/hep` proof of concept.
 | `hep approvals wait ID --revision R [--timeout 10m]` | Wait for a decision on one revision (exit 0, 7, 8 or 9) |
 | `hep approvals check ID [--revision R]`, `hep approvals check --pr N [--repository …]` | Whether the current revision is approved for the local `HEAD` (exit 0, 7, 8, 9, or 3 with no linked proposal) |
 | `hep approvals withdraw ID` | Withdraw a proposal |
-| `hep mcp serve --server hepm\|suite --auth login\|key` | The stdio MCP server harnesses start for hepos MCP Gateway or the hepos Suite MCP; adds an access token from hep's sign-in (login) or, for hepm, the stored key (key) to each request |
+| `hep mcp serve --server hepm --auth login\|key` | The stdio MCP server harnesses start for hepos MCP Gateway; adds an access token from hep's sign-in (login) or the stored key (key) to each request |
 
 Every command accepts `--json` for one machine-readable JSON document on stdout; help stays
 text.
@@ -148,7 +148,7 @@ hep logout    # revoke it at the issuer and delete it
 `hep` uses production unless you pass `--qa`. Use `hep login --qa` to sign in to QA.
 Open the address the CLI shows, confirm the code and select the workspace in Accounts.
 Sign-ins are separate per environment. The approval page lists the products the workspace grants. Gateway,
-Suite MCP, MCP Gateway, Registry, Flows, Todo, Approvals, Publish and Chat can use the same sign-in,
+MCP Gateway, Registry, Flows, Todo, Approvals, Publish and Chat can use the same sign-in,
 but each gets its own short-lived access token. The sign-in lasts up to 30 days and can sit idle
 for up to seven days. `hep login` lists the products: those not checked during redemption are
 checked when a command first asks for their token. Harnesses that sign in on their own still use
@@ -409,8 +409,8 @@ product. In key mode (`--auth key`) each product keeps its own copy of a scoped 
 (`hep_…`, each with only that product's grants); `--key-stdin` reads one key per
 line from a pipe (never a terminal: there, leave it out and paste each key at the no-echo
 prompt), one for each picked product in picker order except the Registry (without a terminal
-`hep install` skips it; use `hep install registry --agent ...`) and the Suite MCP (login only:
-`hep install --auth key` skips it), all read and checked before any product runs.
+`hep install` skips it; use `hep install registry --agent ...`), all read and checked before any
+product runs.
 
 ### omp profiles
 
@@ -452,7 +452,7 @@ hep uninstall hepm --env qa            # keeps hepm's key and hep's sign-in
 hep uninstall hepm --env qa --logout   # also deletes the key (refused while another harness still has hepm) and signs hep out once nothing uses its sign-in
 ```
 
-hepm serves your workspace's third-party MCP servers as one MCP server
+hepm serves your workspace's third-party MCP servers and approved first-party tools as one MCP server
 (`https://gw.mcp.qa.hep.dev/` on QA). `hep install hepm` adds it to each harness with an MCP client
 as a stdio server named `hepm-qa` (`hepm` on prod) that runs `hep mcp serve --env qa --server
 hepm --auth login` (or `--auth key`) by hep's absolute path:
@@ -493,27 +493,14 @@ that lock for 10 s, or the lock changes under hep, hep gives up without writing.
 has refreshed for 10 s is never broken: hep stops and asks you to quit Claude Code and remove the
 empty `.claude.json.lock` directory.
 
-### hepos Suite MCP (suite)
+To use first-party tools, run `hep login --env qa --first-party-tools` (use `prod` for production)
+and approve the first-party tools grant on the Accounts approval page. Then use `hep install hepm`
+in login mode. If hepm is already installed in login mode, restart the harness to use the new
+sign-in; no reinstall is needed. Only active products' first-party tools are available.
 
-```sh
-hep install suite --env qa --harness omp,claude-code,codex,opencode,pi --yes
-hep uninstall suite --env qa            # keeps hep's sign-in
-hep uninstall suite --env qa --logout   # also signs hep out once no install of any product uses its sign-in
-```
-
-The Suite MCP router (`https://mcp.os.qa.hep.dev/` on QA, `https://mcp.os.hep.dev/` on prod)
-serves the tools of the hepos products your workspace turned on as one MCP server. `hep install
-suite` adds it to each harness exactly as for hepm (same files, same backups, the same Claude Code
-lock), as a stdio server named `suite-qa` (`suite` on prod) that runs `hep mcp serve --env qa
---server suite --auth login` by hep's absolute path. The Suite takes only a person's access
-token, so it runs on hep's sign-in alone: there is no key mode, no `--auth` and no `--key-stdin`
-(`hep install --auth key` skips it, and its server refuses `--auth key`). The server mints
-tokens for the Suite's audience, its origin (with `mcp`), renews them as for hepm, and after a
-refusal (401, or the router's 403 `access_denied`) sends once more with a token it has not sent; a sign-in that does not grant the Suite (also once the
-workspace turns it off while the server runs) answers the request with that message and `hep
-login`, and the server stops (exit 5). Installing in a terminal without a sign-in signs in. `hep status`
-shows each install and hep's sign-in (no key). `hep uninstall suite --logout` has no key to
-delete: it signs hep out once no install of any product uses its sign-in.
+Without this opt-in or with a scoped workspace key, hepm serves third-party tools only. If you
+previously installed the separate Suite MCP server, remove its `suite` or `suite-qa` entry from
+your harness configuration and use `hepm` instead.
 
 ### hepos Registry (registry)
 
@@ -769,7 +756,6 @@ hosts, set one variable per origin; each applies on top of the chosen `--env`:
 | `HEP_REGISTRY_API_URL` | hepos Registry API |
 | `HEP_REGISTRY_GIT_URL` | hepos Registry git |
 | `HEP_REGISTRY_CONSOLE_URL` | hepos Registry console |
-| `HEP_SUITE_MCP_URL` | hepos Suite MCP (also its sign-in audience) |
 | `HEP_CHAT_API_URL` | hepos Chat API |
 | `HEP_CHAT_CONSOLE_URL` | hepos Chat console |
 

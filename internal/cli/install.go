@@ -53,7 +53,7 @@ func products() []product {
 		},
 		installCommand:   gatewayInstallCommand,
 		uninstallCommand: gatewayUninstallCommand,
-	}, hepm.product(), registryProduct(), suite.product()}
+	}, hepm.product(), registryProduct()}
 }
 
 func productIDs() string {
