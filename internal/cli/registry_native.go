@@ -19,7 +19,11 @@ func nativeSubagentCommand(env *Env) *cobra.Command {
 }
 
 func nativeRegistryCommand(env *Env, group, kind, nameFlag, targetFlag string) *cobra.Command {
-	root := &cobra.Command{Use: group, Short: "Install a " + kind + " from hepos Registry (project preview)"}
+	root := &cobra.Command{
+		Use:   group,
+		Short: "Install a " + kind + " from hepos Registry (project preview)",
+		RunE:  func(cmd *cobra.Command, _ []string) error { return cmd.Help() },
+	}
 
 	var (
 		options        nativeRegistryOptions
