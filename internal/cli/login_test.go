@@ -122,6 +122,7 @@ func TestLoginFirstPartyTools(t *testing.T) {
 	server := newHepmServer(t, f.issuer)
 	f.hepm = server.URL
 	f.mustRun(initialize, "mcp", "serve", "--server", "hepm", "--auth", "login")
+
 	seen := listOf(&server.seen)
 	if len(seen) != 1 || !f.issuer.validAccess(seen[0], hepmAudience) {
 		t.Fatal("the Gateway did not receive the issuer's access token")
@@ -133,6 +134,7 @@ func TestLoginFirstPartyTools(t *testing.T) {
 	}
 
 	f.login()
+
 	form = *f.issuer.deviceForm.Load()
 	if !slices.Equal(form["scope"], []string{"openid profile email"}) || form.Has("resource") {
 		t.Fatalf("default scopes after opt-in = %q; resource sent = %t", form["scope"], form.Has("resource"))
@@ -153,7 +155,13 @@ func TestMCPGatewayUsage(t *testing.T) {
 		}
 	}
 
-	if help := f.mustRun("", "mcp", "serve", "--help"); !strings.Contains(help, "hepm") || strings.Contains(help, "suite") {
+	if help := f.mustRun(
+		"",
+		"mcp",
+		"serve",
+		"--help",
+	); !strings.Contains(help, "hepm") ||
+		strings.Contains(help, "suite") {
 		t.Fatalf("MCP serve help does not name only the Gateway: %q", help)
 	}
 

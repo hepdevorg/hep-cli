@@ -53,8 +53,10 @@ type loginReport struct {
 }
 
 func loginCommand(env *Env) *cobra.Command {
-	var envName string
-	var firstPartyTools bool
+	var (
+		envName         string
+		firstPartyTools bool
+	)
 
 	command := &cobra.Command{
 		Use:   "login",
