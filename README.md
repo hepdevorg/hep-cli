@@ -22,6 +22,7 @@ This is not the CLI of the archived `hepdevorg/hep` proof of concept.
 | `hep gateway token --harness <id> --auth login\|key` | Print a hepos Gateway access token from hep's sign-in (login) or the key (key) for a harness's helper; the configuration names which (refuses a terminal) |
 | `hep todo <command> [--env qa\|prod]` | Work the hepos Todo queue; see [Todo commands](#hep-todo) |
 | `hep flows <command> [--env qa\|prod]` | Build, test, promote and run hepos Flows workflows; see [Flows commands](#hep-flows) |
+| `hep brain init\|sync [--repo OWNER/NAME\|ID]` | Select and render Brain instructions for a repository; see [Brain instructions](#brain-instructions) |
 | `hep publish <command> [--env qa\|prod]` | Publish folders and `.html`/`.md` files as Documents at `{base}/{slug}/` with hepos Publish; see [Publish commands](#hep-publish) |
 | `hep chat <command> [--workspace NAME\|ID] [--env]` | Read and post in hepos Chat, in the workspace of hep's sign-in unless `--workspace` names another; see [Chat commands](#hep-chat) |
 | `hep workspaces list [--env] [--json]` | Every workspace you belong to, by name, with your role, the products on and which one hep's sign-in is for (`--json` adds each ID); see [Chat commands](#hep-chat) |
@@ -36,6 +37,47 @@ This is not the CLI of the archived `hepdevorg/hep` proof of concept.
 
 Every command accepts `--json` for one machine-readable JSON document on stdout; help stays
 text.
+
+### Brain instructions
+
+From a Git checkout, sign in with `hep brain login`, then run `hep brain init` to
+create `.brain.yaml` from the repository's Brain scopes. The repository defaults
+to the GitHub `origin`; both `init` and `sync` accept `--repo OWNER/NAME` or a
+numeric GitHub repository ID.
+
+Run `hep brain sync` and commit `.brain.yaml`, the managed block in `AGENTS.md`,
+and the managed Markdown files under `.claude/rules/brain/`. Text outside the
+managed block and files outside the managed rules directory are left alone. Set
+`outputs.agents_md`, `outputs.path_rules`, or `budget_lines` in `.brain.yaml` to
+override the defaults.
+
+For personal additions, use `$XDG_CONFIG_HOME/hep/brain.yaml` (default
+`~/.config/hep/brain.yaml`) and `.brain.local.yaml` in the checkout. Personal
+instructions go only into the managed block in the gitignored
+`CLAUDE.local.md`. If you set `outputs.local` to a different Markdown path in a
+personal configuration, ignore that path in Git before syncing.
+
+`hep brain sync --dry-run` reports whether anything would change without writing.
+`hep brain sync --check` verifies only committed instructions, without reading
+personal configuration or writing files. It exits 4 on drift. Set
+`HEP_BRAIN_RENDER_TOKEN` for a repository-bound check; in that case the check
+never falls back to a workspace credential, and can use `GITHUB_REPOSITORY_ID`
+when `--repo` is omitted.
+
+An owner or admin can approve an exact item revision for every reader of one
+repository with `hep brain repository export-allow <repository-id> <item-id>
+--revision <n> --acknowledge-publication`. A render credential only sees these
+explicitly approved revisions. Issue it directly into a repository secret:
+
+```sh
+set -o pipefail
+hep brain render-credential issue "$REPOSITORY_ID" --expires-in 168h \
+  | gh secret set HEP_BRAIN_RENDER_TOKEN --repo "$REPOSITORY"
+```
+
+The token is written only to non-terminal stdout. Save the credential ID from
+stderr to revoke it with `hep brain render-credential revoke`. Use `--env qa`
+to sign in, approve publication, and issue credentials for QA repositories.
 
 ### Join QA Chat
 

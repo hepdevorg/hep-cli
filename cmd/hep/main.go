@@ -8,6 +8,7 @@ import (
 	"os/exec"
 	"os/signal"
 	"runtime"
+	"strings"
 	"syscall"
 	"time"
 
@@ -42,12 +43,37 @@ func main() {
 		Executable: os.Executable,
 		Getwd:      os.Getwd,
 		OpenURL:    openURL,
+		EditBrain:  editBrain,
 	}
 
 	code := cli.Execute(ctx, env, os.Args[1:])
 
 	stop()
 	os.Exit(code)
+}
+
+// editBrain runs only the person's configured editor, never text from Brain.
+// Pass the temp path as a shell argument, not as part of the command text.
+func editBrain(ctx context.Context, editor, path string) error {
+	//nolint:gosec // The user explicitly configures the local editor; the private draft path is a separate argument.
+	command := exec.CommandContext(
+		ctx,
+		"/bin/sh",
+		"-c",
+		"exec "+editor+` "$1"`,
+		"hep-brain-editor",
+		path,
+	)
+	command.Stdin, command.Stdout, command.Stderr = os.Stdin, os.Stderr, os.Stderr
+	command.Env = []string{}
+
+	for _, item := range os.Environ() {
+		if !strings.HasPrefix(item, "HEP_BRAIN_API_KEY=") {
+			command.Env = append(command.Env, item)
+		}
+	}
+
+	return command.Run()
 }
 
 // readSecret prompts on stderr and reads one line from the terminal on stdin

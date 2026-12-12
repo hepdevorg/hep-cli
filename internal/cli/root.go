@@ -47,6 +47,8 @@ type Env struct {
 	Getwd      func() (string, error)
 	// OpenURL opens an https URL in the person's browser.
 	OpenURL func(ctx context.Context, url string) error
+	// EditBrain opens a private Markdown draft with the person's configured editor.
+	EditBrain func(ctx context.Context, editor, path string) error
 	// Gateway overrides hepos Gateway dependencies in tests; nil in hep.
 	Gateway *GatewayHooks
 	// Approvals overrides hepos Approvals dependencies in tests; nil in hep.
@@ -203,7 +205,7 @@ func New(env *Env) *cobra.Command {
 	root.AddCommand(versionCommand(), loginCommand(env), logoutCommand(env), keyCommand(env), installCommand(env),
 		uninstallCommand(env), statusCommand(env), gatewayCommand(env), mcpCommand(env), approvalsCommand(env),
 		registryCommand(env), nativeSkillCommand(env), nativeSubagentCommand(env), todoCommand(env), flowsCommand(env),
-		publishCommand(env), chatCommand(env), workspacesCommand(env))
+		publishCommand(env), chatCommand(env), brainCommand(env), workspacesCommand(env))
 	requireArgs(root)
 
 	return root

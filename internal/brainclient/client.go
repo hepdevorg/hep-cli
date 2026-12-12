@@ -1,0 +1,291 @@
+// Package brainclient implements Brain's authenticated HTTP operations.
+package brainclient
+
+import (
+	"bytes"
+	"context"
+	"errors"
+	"io"
+	"mime"
+	"net/http"
+	"net/url"
+	"slices"
+	"strconv"
+	"strings"
+	"time"
+
+	"github.com/bytedance/sonic"
+)
+
+const (
+	markdown = "text/markdown"
+	jsonType = "application/json"
+	// MaxDocument is the vault listener's request body limit.
+	MaxDocument = 1 << 20
+	maxJSON     = 4 << 20
+)
+
+var (
+	ErrResponse  = errors.New("unreadable response from Brain")
+	ErrTransport = errors.New("could not reach Brain")
+)
+
+// Problem contains only fields used by callers to classify a refused request.
+// Error never includes strings provided by the server.
+type Problem struct {
+	Status int    `json:"-"`
+	Code   string `json:"code"`
+	Floor  string `json:"floor"`
+}
+
+func (*Problem) Error() string { return "Brain refused the request" }
+
+// Client talks to one configured Brain API origin. It does not follow redirects
+// or share a cookie jar.
+type Client struct {
+	origin string
+	http   http.Client
+}
+
+// New uses a compiled or validated origin, without a trailing slash.
+func New(origin string) *Client {
+	return &Client{
+		origin: origin,
+		http: http.Client{
+			Timeout:       20 * time.Second,
+			CheckRedirect: func(*http.Request, []*http.Request) error { return http.ErrUseLastResponse },
+		},
+	}
+}
+
+// Entry is one item or directory the caller can read.
+type Entry struct {
+	Name  string `json:"name"`
+	Type  string `json:"type"`
+	Path  string `json:"path"`
+	ID    string `json:"id,omitempty"`
+	Kind  string `json:"kind,omitempty"`
+	State string `json:"state,omitempty"`
+	Title string `json:"title,omitempty"`
+}
+
+// Page is one page of readable directory entries, in server order.
+type Page struct {
+	Entries    []Entry `json:"entries"`
+	NextCursor string  `json:"next_cursor,omitempty"`
+}
+
+// List obtains one directory page. Directory paths end with a slash.
+func (c *Client) List(ctx context.Context, bearer, path, cursor string) (Page, error) {
+	var query string
+	if cursor != "" {
+		query = "?cursor=" + url.QueryEscape(cursor)
+	}
+
+	headers := http.Header{"Accept": {jsonType}}
+
+	body, _, err := c.vaultRequest(ctx, http.MethodGet, path, query, bearer, nil, headers)
+	if err != nil {
+		return Page{}, err
+	}
+
+	var page Page
+	if sonic.Unmarshal(body, &page) != nil || page.Entries == nil {
+		return Page{}, ErrResponse
+	}
+
+	return page, nil
+}
+
+// Document is canonical Markdown and its revision validator.
+type Document struct {
+	Markdown []byte
+	ETag     string
+}
+
+// Get reads the canonical Markdown without normalizing it.
+func (c *Client) Get(ctx context.Context, bearer, path string) (Document, error) {
+	headers := http.Header{"Accept": {markdown}}
+
+	body, reply, err := c.vaultRequest(ctx, http.MethodGet, path, "", bearer, nil, headers)
+	if err != nil {
+		return Document{}, err
+	}
+
+	return Document{Markdown: body, ETag: reply.Get("ETag")}, nil
+}
+
+// Receipt identifies the revision written without returning vault content.
+type Receipt struct {
+	ID             string `json:"id"`
+	Revision       int64  `json:"revision"`
+	State          string `json:"state"`
+	Replayed       bool   `json:"replayed,omitempty"`
+	ETag           string `json:"etag,omitempty"`
+	LinksRewritten int    `json:"links_rewritten,omitempty"`
+}
+
+// PendingWrite identifies a proposal, not a live vault revision.
+type PendingWrite struct {
+	ID       string `json:"proposal_id"`
+	State    string `json:"state"`
+	Replayed bool   `json:"replayed,omitempty"`
+}
+
+func (*PendingWrite) Error() string {
+	return "Brain submitted a proposal instead of writing a revision"
+}
+
+// Put writes Markdown bytes under an idempotency key and optional If-Match.
+func (c *Client) Put(ctx context.Context, bearer, path string, body []byte, key, match string) (Receipt, error) {
+	headers := http.Header{"Accept": {jsonType}, "Content-Type": {markdown}, "Idempotency-Key": {key}}
+	if match != "" {
+		headers.Set("If-Match", match)
+	}
+
+	if !ValidPath(path) {
+		return Receipt{}, errors.New("invalid Brain vault path")
+	}
+
+	data, reply, status, err := c.exchange(ctx, http.MethodPut, "/v1/vault"+path, bearer, body, headers,
+		http.StatusOK, http.StatusCreated, http.StatusAccepted)
+	if err != nil {
+		return Receipt{}, err
+	}
+
+	if status == http.StatusAccepted {
+		var proposal struct {
+			ID    string `json:"id"`
+			State string `json:"state"`
+		}
+		if sonic.Unmarshal(data, &proposal) != nil || !ValidID(proposal.ID) || !validProposalState(proposal.State) {
+			return Receipt{}, ErrResponse
+		}
+
+		return Receipt{}, &PendingWrite{proposal.ID, proposal.State, reply.Get("Idempotent-Replayed") == "true"}
+	}
+
+	var answer struct {
+		Receipt
+		Warnings []struct {
+			Code string `json:"code"`
+		} `json:"warnings"`
+	}
+	if sonic.Unmarshal(data, &answer) != nil || answer.ID == "" || answer.Revision < 1 || answer.State == "" {
+		return Receipt{}, ErrResponse
+	}
+
+	answer.Replayed = reply.Get("Idempotent-Replayed") == "true"
+
+	answer.ETag = reply.Get("ETag")
+	if answer.ETag != "" && answer.ETag != strconv.Quote(strconv.FormatInt(answer.Revision, 10)) {
+		return Receipt{}, ErrResponse
+	}
+
+	for _, warning := range answer.Warnings {
+		if warning.Code == "link_rewritten" {
+			answer.LinksRewritten++
+		}
+	}
+
+	return answer.Receipt, nil
+}
+
+// ValidPath checks the transport-level path restrictions. Brain validates the
+// scope, item kind and names; paths are not cleaned or silently redirected.
+func ValidPath(path string) bool {
+	path = strings.TrimSuffix(path, "/")
+	if len(path) < 2 || len(path) > 512 || path[0] != '/' {
+		return false
+	}
+
+	for _, c := range path {
+		switch {
+		case c >= 'a' && c <= 'z', c >= 'A' && c <= 'Z', c >= '0' && c <= '9', strings.ContainsRune("/._-", c):
+		default:
+			return false
+		}
+	}
+
+	for segment := range strings.SplitSeq(path[1:], "/") {
+		if segment == "" || segment == "." || segment == ".." {
+			return false
+		}
+	}
+
+	return true
+}
+
+func (c *Client) vaultRequest(
+	ctx context.Context,
+	method, path, query, bearer string,
+	body []byte,
+	headers http.Header,
+) ([]byte, http.Header, error) {
+	if !ValidPath(path) {
+		return nil, nil, errors.New("invalid Brain vault path")
+	}
+
+	return c.request(ctx, method, "/v1/vault"+path+query, bearer, body, headers)
+}
+
+func (c *Client) request(
+	ctx context.Context,
+	method, path, bearer string,
+	body []byte,
+	headers http.Header,
+) ([]byte, http.Header, error) {
+	data, reply, _, err := c.exchange(ctx, method, path, bearer, body, headers, http.StatusOK)
+
+	return data, reply, err
+}
+
+func (c *Client) exchange(
+	ctx context.Context,
+	method, path, bearer string,
+	body []byte,
+	headers http.Header,
+	statuses ...int,
+) ([]byte, http.Header, int, error) {
+	req, err := http.NewRequestWithContext(ctx, method, c.origin+path, bytes.NewReader(body))
+	if err != nil {
+		return nil, nil, 0, ErrTransport
+	}
+
+	req.Header = headers
+	req.Header.Set("Authorization", "Bearer "+bearer)
+
+	res, err := c.http.Do(req)
+	if err != nil {
+		return nil, nil, 0, ErrTransport
+	}
+	defer res.Body.Close() //nolint:errcheck // Read errors are checked before closing the response.
+
+	media, _, mediaErr := mime.ParseMediaType(res.Header.Get("Content-Type"))
+	if !slices.Contains(statuses, res.StatusCode) {
+		problem := &Problem{Status: res.StatusCode}
+		if mediaErr == nil && media == "application/problem+json" {
+			data, readErr := io.ReadAll(io.LimitReader(res.Body, 16<<10))
+			if readErr == nil && sonic.Unmarshal(data, problem) != nil {
+				problem.Code, problem.Floor = "", ""
+			}
+		}
+
+		return nil, nil, 0, problem
+	}
+
+	if res.StatusCode == http.StatusNoContent {
+		return nil, res.Header, res.StatusCode, nil
+	}
+
+	if mediaErr != nil || media != headers.Get("Accept") {
+		return nil, nil, 0, ErrResponse
+	}
+
+	data, err := io.ReadAll(io.LimitReader(res.Body, maxJSON+1))
+	if err != nil || len(data) > maxJSON {
+		return nil, nil, 0, ErrResponse
+	}
+
+	return data, res.Header, res.StatusCode, nil
+}

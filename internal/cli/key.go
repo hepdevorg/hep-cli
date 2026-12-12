@@ -19,7 +19,7 @@ func keyCommand(env *Env) *cobra.Command {
 
 	group := &cobra.Command{
 		Use:   "key",
-		Short: "Manage local scoped workspace keys for Todo, Approvals and Publish",
+		Short: "Manage local scoped workspace keys for Todo, Approvals, Publish and Brain",
 		RunE:  func(cmd *cobra.Command, _ []string) error { return cmd.Help() },
 	}
 	group.PersistentFlags().StringVar(&envName, "env", gateway.DefaultEnv, "hepos environment: qa or prod")
@@ -29,7 +29,7 @@ func keyCommand(env *Env) *cobra.Command {
 			Use: use + " PRODUCT", Short: short,
 			Args: func(cmd *cobra.Command, args []string) error {
 				if len(args) != 1 {
-					return exit.New(exit.Usage, "usage: "+cmd.CommandPath()+" todo|approvals|publish")
+					return exit.New(exit.Usage, "usage: "+cmd.CommandPath()+" todo|approvals|publish|brain")
 				}
 
 				return nil
@@ -74,8 +74,10 @@ func newProductKeyStore(env *Env, cmd *cobra.Command, envName, product string) (
 		name = "Approvals"
 	case gateway.AudiencePublish:
 		name = "Publish"
+	case gateway.AudienceBrain:
+		name = "Brain"
 	default:
-		return productKeyStore{}, exit.New(exit.Usage, "unknown product; choose todo, approvals or publish")
+		return productKeyStore{}, exit.New(exit.Usage, "unknown product; choose todo, approvals, publish or brain")
 	}
 
 	profile, err := lookupProfile(env, cmd, envName)

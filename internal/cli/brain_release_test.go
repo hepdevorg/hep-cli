@@ -1,0 +1,169 @@
+package cli_test
+
+import (
+	"encoding/json"
+	"fmt"
+	"net/http"
+	"strings"
+	"testing"
+
+	"github.com/hepdevorg/hep-cli/internal/exit"
+)
+
+func TestBrainReleaseRetrieval(t *testing.T) {
+	for _, tc := range []struct{ command, endpoint string }{
+		{"context", "/v1/context:assemble"}, {"recall", "/v1/context:assemble"}, {"search", "/v1/search"},
+	} {
+		t.Run(tc.command, func(t *testing.T) {
+			env := brainFixture(t, func(w http.ResponseWriter, r *http.Request) {
+				if r.Method != http.MethodPost || r.URL.Path != tc.endpoint {
+					t.Errorf("unexpected route: %s %s", r.Method, r.URL.Path)
+				}
+
+				var request struct {
+					Repository string   `json:"repository"`
+					Paths      []string `json:"paths"`
+					Query      string   `json:"query"`
+					Kinds      []string `json:"kinds"`
+					Budget     int      `json:"budget_tokens"`
+					AsOf       string   `json:"as_of"`
+				}
+				if err := json.NewDecoder(r.Body).
+					Decode(&request); err != nil || request.Repository != "acme/refunds" ||
+					strings.Join(
+						request.Paths,
+						",",
+					) != "internal/payments,internal/refunds" || strings.Join(request.Kinds, ",") != "learning,decision" ||
+					request.Query != "partial refunds" || request.Budget != 3000 ||
+					request.AsOf != "2026-03-03T00:00:00Z" {
+					t.Errorf("unexpected retrieval request: %+v (%v)", request, err)
+				}
+
+				w.Header().Set("Content-Type", "application/json")
+				fmt.Fprint(w, `{"text":"# Refunds\n","items":[],"estimated_tokens":2,"resolution_etag":"revision"}`)
+			})
+			args := []string{
+				tc.command, "--repo", "acme/refunds", "--kind", "learning,decision", "--path", "internal/payments",
+				"--path", "internal/refunds", "--budget", "3000", "--as-of", "2026-03-03",
+			}
+			if tc.command == "context" {
+				args = append(args, "--query")
+			}
+			args = append(args, "partial refunds")
+			out, _ := brainExecute(t, env, "", exit.OK, args...)
+			if out != "# Refunds\n" {
+				t.Fatalf("unexpected packed context: %q", out)
+			}
+
+			out, _ = brainExecute(t, env, "", exit.OK, append(args, "--json")...)
+			if !strings.Contains(out, `"resolution_etag":"revision"`) {
+				t.Fatalf("missing structured retrieval metadata: %s", out)
+			}
+		})
+	}
+}
+
+func TestBrainReleaseLifecycle(t *testing.T) {
+	const (
+		id       = "00000000-0000-7000-8000-000000000001"
+		path     = "/teams/payments/learnings/refunds.md"
+		proposal = "00000000-0000-7000-8000-000000000002"
+	)
+	for _, tc := range []struct {
+		action, target, method, route, response, expect string
+		status                                          int
+		exitCode                                        exit.Code
+	}{
+		{"promote", path, http.MethodPost, "/v1/items/" + id + ":promote", `{"id":"` + proposal + `","state":"pending"}`, proposal, http.StatusAccepted, exit.Waiting},
+		{"retire", path, http.MethodDelete, "/v1/vault" + path, `{"id":"` + id + `","state":"retired","revision":4}`, "retired at revision 4", http.StatusOK, exit.OK},
+		{"restore", id, http.MethodPost, "/v1/items/" + id + ":restore", `{"id":"` + id + `","state":"accepted","revision":4}`, "accepted at revision 4", http.StatusOK, exit.OK},
+		{"confirm", id, http.MethodPost, "/v1/items/" + id + ":confirm", "", `at revision "3"`, http.StatusNoContent, exit.OK},
+		{"retire", path, http.MethodDelete, "/v1/vault" + path, `{"code":"stale_revision"}`, "revision changed", http.StatusConflict, exit.Conflict},
+	} {
+		t.Run(tc.action+fmt.Sprint(tc.status), func(t *testing.T) {
+			env := brainFixture(t, func(w http.ResponseWriter, r *http.Request) {
+				w.Header().Set("Content-Type", "application/json")
+				if r.Method == http.MethodGet {
+					lookup := "/v1/vault" + path
+					if tc.target == id {
+						lookup = "/v1/items/" + id
+					}
+					if r.URL.Path != lookup || tc.status == http.StatusConflict {
+						t.Errorf("unexpected lookup: %s", r.URL.Path)
+					}
+					w.Header().Set("ETag", `"3"`)
+					fmt.Fprintf(w, `{"id":%q}`, id)
+					return
+				}
+
+				if r.Method != tc.method || r.URL.Path != tc.route || r.Header.Get("If-Match") != `"3"` {
+					t.Errorf("incorrect mutation: %s %s If-Match=%q", r.Method, r.URL.Path, r.Header.Get("If-Match"))
+				}
+				if tc.action == "promote" {
+					var request struct {
+						To        string `json:"to"`
+						KeepLocal bool   `json:"keep_local"`
+					}
+					if err := json.NewDecoder(r.Body).
+						Decode(&request); err != nil || request.To != "/company" ||
+						!request.KeepLocal {
+						t.Errorf("unexpected promotion: %+v (%v)", request, err)
+					}
+				}
+				if tc.status == http.StatusConflict {
+					w.Header().Set("Content-Type", "application/problem+json")
+				}
+				w.WriteHeader(tc.status)
+				if tc.response != "" {
+					fmt.Fprint(w, tc.response)
+				}
+			})
+			args := []string{tc.action, tc.target}
+			if tc.action == "promote" {
+				args = append(args, "--to", "/company", "--keep-local")
+			}
+			if tc.status == http.StatusConflict {
+				args = append(args, "--if-match", `"3"`)
+			}
+
+			out, stderr := brainExecute(t, env, "", tc.exitCode, args...)
+			if !strings.Contains(out+stderr, tc.expect) {
+				t.Fatalf("expected %q in %q", tc.expect, out+stderr)
+			}
+		})
+	}
+
+	t.Run("unquoted revision", func(t *testing.T) {
+		env := brainFixture(
+			t,
+			func(http.ResponseWriter, *http.Request) { t.Error("unquoted revision reached network") },
+		)
+		brainExecute(t, env, "", exit.Usage, "retire", path, "--if-match", "3")
+	})
+}
+
+func TestBrainReleaseHealthAndDecision(t *testing.T) {
+	env := brainFixture(t, func(w http.ResponseWriter, r *http.Request) {
+		query := r.URL.Query()
+		if r.Method != http.MethodGet || r.URL.Path != "/v1/health" || query.Get("filter") != "stale" ||
+			query.Get("cursor") != "a+b/=" || query.Get("limit") != "7" {
+			t.Errorf("unexpected health request: %s %s", r.Method, r.URL)
+		}
+		w.Header().Set("Content-Type", "application/json")
+		fmt.Fprint(
+			w,
+			`{"counts":{"never_used":1,"stale":2,"pending_retirement":3,"mandatory_flagged":4,"quarantined":5},"items":[],"next_cursor":"next"}`,
+		)
+	})
+	out, _ := brainExecute(t, env, "", exit.OK, "health", "--filter", "stale", "--cursor", "a+b/=", "--limit", "7")
+	if !strings.Contains(out, "stale: 2\n") || !strings.Contains(out, "Next cursor: next\n") {
+		t.Fatalf("missing health counts or pagination: %q", out)
+	}
+
+	delete(env.Source, "HEP_BRAIN_API_KEY")
+	out, _ = brainExecute(t, env, "", exit.OK, "decision", "new", "--scope", "/divisions/commerce")
+	if !strings.Contains(out, "/divisions/commerce/decisions/0000-decision-title.md") ||
+		!strings.Contains(out, "status: proposed\n") || !strings.Contains(out, "## Decision outcome\n") {
+		t.Fatalf("incorrect decision template: %q", out)
+	}
+}

@@ -92,6 +92,10 @@ func (p Profile) SessionName() string {
 		return "session-chat-device-" + p.StoreName()
 	}
 
+	if p.brainCLI {
+		return "session-brain-" + p.StoreName()
+	}
+
 	return "session-" + p.StoreName()
 }
 
@@ -263,7 +267,7 @@ func (s *Service) cachedToken(profile Profile, session *Session, audience Audien
 
 func (a Audience) tokenFresh(token *AccessToken, now time.Time) bool {
 	switch a.ID {
-	case AudienceTodo, AudienceApprovals, AudiencePublish, AudienceChat, AudienceChatDevice:
+	case AudienceTodo, AudienceApprovals, AudiencePublish, AudienceChat, AudienceChatDevice, AudienceBrain:
 		// The CLI uses the token immediately rather than handing it to a caching harness.
 		return token.Token != "" && token.ExpiresAt.Sub(now) > cachedUse
 	default:
@@ -342,7 +346,7 @@ func (s *Service) forgetTokens(profile Profile, keep string) {
 		}
 	}
 
-	if !profile.chatDevice {
+	if !profile.chatDevice && !profile.brainCLI {
 		//nolint:errcheck,gosec // Best effort, as above.
 		s.SessionStore.Delete(profile.TokenName(accountsAudience))
 	}
@@ -691,7 +695,7 @@ func (s *Service) mintLocked(
 		}
 
 		return nil, exit.New(exit.Auth, "hep's hepos sign-in for --env "+profile.Name+" ends at "+
-			access.ExpiresAt.Format(time.RFC3339)+"; run `hep login --env "+profile.Name+"`")
+			access.ExpiresAt.Format(time.RFC3339)+"; run `"+profile.loginCommand()+"`")
 	}
 
 	return &Minted{Session: session, Audience: audience, Access: *access}, nil
@@ -934,7 +938,7 @@ func errNotSignedIn(profile Profile, audience Audience) error {
 	switch audience.ID {
 	case AudienceChatDevice:
 		return exit.New(exit.Auth, "hep has no Chat device sign-in; run `"+profile.loginCommand()+"`")
-	case AudienceTodo, AudienceApprovals, AudiencePublish, AudienceChat:
+	case AudienceTodo, AudienceApprovals, AudiencePublish, AudienceChat, AudienceBrain:
 		return exit.New(exit.Auth, "hep is not signed in to "+audience.Name+" for --env "+profile.Name+
 			"; run `"+profile.loginCommand()+"`")
 	}

@@ -82,8 +82,8 @@ func errSignedOut(profile Profile) error {
 			profile.loginCommand() + "`"})
 	}
 
-	return exit.With(exit.Auth, signedOut{"hep's hepos sign-in for --env " + profile.Name +
-		" ended or was revoked; run `hep login --env " + profile.Name + "`"})
+	return exit.With(exit.Auth, signedOut{"the " + profile.signInName() + " sign-in for --env " + profile.Name +
+		" ended or was revoked; run `" + profile.loginCommand() + "`"})
 }
 
 // errSignedOutMarker matches errSignedOut: the issuer refused the refresh
@@ -107,7 +107,7 @@ func errNotGranted(profile Profile, audience Audience) error {
 
 	return exit.With(exit.Auth, notGranted{audience.Name + " is not part of hep's hepos sign-in for --env " +
 		profile.Name + " (it was not turned on in the workspace you approved, or was turned off since); once " +
-		"it is turned on, run `hep login --env " + profile.Name + "`"})
+		"it is turned on, run `" + profile.loginCommand() + "`"})
 }
 
 // errNotGrantedMarker matches errNotGranted.
@@ -307,8 +307,8 @@ func (s *Service) deviceSignIn(
 	}
 
 	form := url.Values{"client_id": {profile.deviceClient()}, "scope": {signInScope}}
-	if profile.chatDevice {
-		form.Set("resource", chatSeatAudiences[0].Resource)
+	if profile.chatDevice || profile.brainCLI {
+		form.Set("resource", profile.sessionAudiences()[0].Resource)
 	}
 
 	switch {
@@ -432,7 +432,7 @@ func (s *Service) pollDevice(
 		case status == http.StatusOK:
 			return redemption{tokens: tokens, audience: audience, refused: refused, finish: finish}, nil
 		case tokens.Error == "invalid_target":
-			if profile.chatDevice {
+			if profile.chatDevice || profile.brainCLI {
 				return redemption{}, errNotGranted(profile, audience)
 			}
 

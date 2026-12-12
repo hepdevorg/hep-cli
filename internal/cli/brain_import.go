@@ -1,0 +1,317 @@
+package cli
+
+import (
+	"bytes"
+	"errors"
+	"fmt"
+	"io"
+	"io/fs"
+	"net/http"
+	"os"
+	"path"
+	"path/filepath"
+	"strings"
+	"syscall"
+	"unicode"
+	"unicode/utf8"
+
+	"github.com/bytedance/sonic"
+	"github.com/spf13/cobra"
+	"gopkg.in/yaml.v3"
+
+	"github.com/hepdevorg/hep-cli/internal/brainclient"
+	"github.com/hepdevorg/hep-cli/internal/exit"
+)
+
+const (
+	brainImportFiles     = 256
+	brainImportBytes     = 1 << 20
+	brainImportFileBytes = 256 << 10
+)
+
+type brainImportMapping struct {
+	Directory string `yaml:"directory" json:"directory"`
+	Scope     string `yaml:"scope"     json:"scope"`
+	Kind      string `yaml:"kind"      json:"kind,omitempty"`
+}
+
+type brainImportFile struct {
+	Path     string `json:"path"`
+	Markdown string `json:"markdown"`
+}
+
+type brainImportRequest struct {
+	Kind     string               `json:"kind"`
+	Source   string               `json:"source"`
+	Revision string               `json:"revision,omitempty"`
+	Mappings []brainImportMapping `json:"mappings"`
+	Files    []brainImportFile    `json:"files"`
+	bytes    int
+}
+
+var errBrainImportLimit = exit.New(
+	exit.Usage,
+	"Brain import exceeds its file count or size limit; split the mapping into smaller imports",
+)
+
+func (c *brainCommands) imports() *cobra.Command {
+	group := &cobra.Command{Use: "import", Short: "Import Markdown with explicit Brain scope mapping"}
+	for _, kind := range []string{"obsidian", "repo", "adr"} {
+		var mapFile, dir, scope string
+		cmd := &cobra.Command{
+			Use: kind + " <source>", Args: cobra.ExactArgs(1),
+			RunE: func(cmd *cobra.Command, args []string) error {
+				var mapping []brainImportMapping
+				var err error
+				if mapFile != "" && dir == "" && scope == "" {
+					mapping, err = readBrainImportMap(mapFile)
+				} else if kind == "adr" && mapFile == "" && dir != "" && scope != "" {
+					mapping = []brainImportMapping{{Directory: dir, Scope: scope, Kind: "decision"}}
+				} else {
+					return exit.New(exit.Usage, "provide --map; ADR imports can instead use --dir and --scope together")
+				}
+				if err != nil {
+					return err
+				}
+
+				return c.runImport(cmd, kind, args[0], mapping)
+			},
+		}
+		cmd.Flags().StringVar(&mapFile, "map", "", "YAML mappings from source directories to Brain scopes")
+		if kind == "adr" {
+			cmd.Flags().StringVar(&dir, "dir", "", "Repository directory containing decisions")
+			cmd.Flags().StringVar(&scope, "scope", "", "Destination scope for the ADR directory")
+		}
+		group.AddCommand(cmd)
+	}
+	return group
+}
+
+func readBrainImportMap(file string) ([]brainImportMapping, error) {
+	data, err := readBrainImportFile(nil, file, 64<<10)
+	if err != nil {
+		return nil, err
+	}
+
+	decoder := yaml.NewDecoder(bytes.NewReader(data))
+	decoder.KnownFields(true)
+
+	var cfg struct {
+		Mappings []brainImportMapping `yaml:"mappings"`
+	}
+	if err := decoder.Decode(&cfg); err != nil {
+		return nil, exit.New(exit.Usage, "invalid import YAML; supply mappings with directory, scope and optional kind")
+	}
+	var more yaml.Node
+	if err := decoder.Decode(&more); !errors.Is(err, io.EOF) {
+		return nil, exit.New(exit.Usage, "the Brain import map must contain one YAML document")
+	}
+
+	return cfg.Mappings, nil
+}
+
+func readBrainImportFile(root *os.Root, path string, limit int) ([]byte, error) {
+	flags := os.O_RDONLY | syscall.O_NOFOLLOW | syscall.O_NONBLOCK
+	var file *os.File
+	var err error
+	if root == nil {
+		file, err = os.OpenFile(path, flags, 0)
+	} else {
+		file, err = root.OpenFile(path, flags, 0)
+	}
+	if err != nil {
+		return nil, errBrainRead
+	}
+	defer file.Close() //nolint:errcheck // The input is read-only.
+
+	info, err := file.Stat()
+	if err != nil || !info.Mode().IsRegular() {
+		return nil, errBrainPath
+	}
+	if info.Size() > int64(limit) {
+		return nil, errBrainImportLimit
+	}
+	data, err := io.ReadAll(io.LimitReader(file, int64(limit)+1))
+	if err != nil {
+		return nil, errBrainRead
+	}
+	if len(data) > limit {
+		return nil, errBrainImportLimit
+	}
+	return data, nil
+}
+
+func validBrainImportPath(name string) bool {
+	if !fs.ValidPath(name) || len(name) > 512 || strings.ContainsAny(name, "\\%:@") ||
+		strings.ContainsFunc(name, unicode.IsControl) {
+		return false
+	}
+	for part := range strings.SplitSeq(name, "/") {
+		if strings.TrimSpace(part) != part {
+			return false
+		}
+	}
+	return true
+}
+
+func brainImportMarkdown(name string) bool {
+	ext := path.Ext(name)
+	return strings.EqualFold(ext, ".md") || strings.EqualFold(ext, ".markdown")
+}
+
+func (req *brainImportRequest) mapped(name string, ancestor bool) bool {
+	for _, mapping := range req.Mappings {
+		dir := mapping.Directory
+		if dir == "." || name == dir || strings.HasPrefix(name, dir+"/") ||
+			(ancestor && (name == "." || strings.HasPrefix(dir, name+"/"))) {
+			return true
+		}
+	}
+	return false
+}
+
+func (req *brainImportRequest) add(name string, content []byte) error {
+	if len(req.Files) >= brainImportFiles || len(content) > brainImportBytes-req.bytes {
+		return errBrainImportLimit
+	}
+	if !utf8.Valid(content) {
+		return exit.New(exit.Usage, "Brain imports require UTF-8 Markdown")
+	}
+	req.bytes += len(content)
+	req.Files = append(req.Files, brainImportFile{Path: name, Markdown: string(content)})
+	return nil
+}
+
+func (req *brainImportRequest) obsidian(source string) error {
+	info, err := os.Lstat(source)
+	if err != nil || !info.IsDir() {
+		return errBrainPath
+	}
+	root, err := os.OpenRoot(source)
+	if err != nil {
+		return errBrainRead
+	}
+	defer root.Close() //nolint:errcheck // The input is read-only.
+
+	abs, err := filepath.Abs(source)
+	if err != nil {
+		return errBrainPath
+	}
+	req.Source = filepath.Base(abs)
+	if !validBrainImportPath(req.Source) || req.Source == "." || len(req.Source) > 100 {
+		return exit.New(exit.Usage, "provide a local Obsidian directory with a valid vault name")
+	}
+	visited := 0
+	return fs.WalkDir(root.FS(), ".", func(name string, entry fs.DirEntry, err error) error {
+		visited++
+		if visited > 16_384 {
+			return errBrainImportLimit
+		}
+		if err != nil {
+			return errBrainRead
+		}
+		if name != "." && strings.HasPrefix(path.Base(name), ".") {
+			if entry.IsDir() {
+				return fs.SkipDir
+			}
+			return nil
+		}
+		if entry.IsDir() && !req.mapped(name, true) {
+			return fs.SkipDir
+		}
+		if !req.mapped(name, true) || entry.IsDir() {
+			return nil
+		}
+		if entry.Type()&fs.ModeSymlink != 0 {
+			return errBrainPath
+		}
+		if !brainImportMarkdown(name) {
+			return nil
+		}
+		if !validBrainImportPath(name) {
+			return errBrainPath
+		}
+		data, err := readBrainImportFile(root, name, min(brainImportFileBytes, brainImportBytes-req.bytes))
+		if err != nil {
+			return err
+		}
+		return req.add(name, data)
+	})
+}
+
+func (c *brainCommands) runImport(cmd *cobra.Command, kind, source string, mappings []brainImportMapping) error {
+	if len(mappings) == 0 || len(mappings) > brainImportFiles {
+		return exit.New(exit.Usage, "provide between 1 and 256 explicit Brain import mappings")
+	}
+	seen := make(map[string]bool, len(mappings))
+	for _, mapping := range mappings {
+		if !validBrainImportPath(mapping.Directory) || !brainclient.ValidScope(mapping.Scope) ||
+			mapping.Scope == "/me" ||
+			seen[mapping.Directory] ||
+			(mapping.Kind != "" && mapping.Kind != "learning" && mapping.Kind != "decision" && mapping.Kind != "preference") {
+			return exit.New(
+				exit.Usage,
+				"invalid import mapping; use unique relative directories, explicit scope roots, and a valid kind",
+			)
+		}
+		seen[mapping.Directory] = true
+	}
+
+	request := brainImportRequest{Kind: kind, Mappings: mappings}
+	var err error
+	if kind == "obsidian" {
+		err = request.obsidian(source)
+	} else {
+		err = request.repository(cmd.Context(), c.env, source)
+	}
+	if err != nil {
+		return err
+	}
+	if len(request.Files) == 0 {
+		return exit.New(exit.NotFound, "no Markdown matched the Brain import map")
+	}
+	body, err := sonic.Marshal(request)
+	if err != nil {
+		return err
+	}
+	if len(body) > brainclient.MaxDocument {
+		return errBrainImportLimit
+	}
+
+	run, err := c.run(cmd)
+	if err != nil {
+		return err
+	}
+	res, err := run.jsonRequest(cmd, http.MethodPost, "/v1/imports", body)
+	if err != nil {
+		return err
+	}
+	if jsonOutput(cmd) {
+		return printJSON(cmd, res.Body)
+	}
+
+	var receipt struct {
+		ID         string `json:"id"`
+		Created    int    `json:"created"`
+		Updated    int    `json:"updated"`
+		Proposed   int    `json:"proposed"`
+		Duplicate  int    `json:"duplicate"`
+		Skipped    int    `json:"skipped"`
+		Unresolved int    `json:"unresolved"`
+	}
+	if sonic.Unmarshal(res.Body, &receipt) != nil || !brainclient.ValidID(receipt.ID) {
+		return brainclient.ErrResponse
+	}
+	_, err = fmt.Fprintf(
+		cmd.OutOrStdout(),
+		"Brain import %s: %d created, %d updated, %d proposed, %d duplicates, %d skipped, %d unresolved.\n",
+		receipt.ID,
+		receipt.Created,
+		receipt.Updated,
+		receipt.Proposed,
+		receipt.Duplicate,
+		receipt.Skipped,
+		receipt.Unresolved,
+	)
+	return err
+}

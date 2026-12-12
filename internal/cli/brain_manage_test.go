@@ -1,0 +1,271 @@
+package cli_test
+
+import (
+	"context"
+	"fmt"
+	"net/http"
+	"os"
+	"strconv"
+	"strings"
+	"testing"
+
+	"github.com/bytedance/sonic"
+
+	"github.com/hepdevorg/hep-cli/internal/exit"
+)
+
+const (
+	brainItemID        = "018dd575-3a7e-7020-8922-8623cec9c1fa"
+	brainProposalID    = "018dd575-3a7e-7020-8922-8623cec9c1fb"
+	brainItemPath      = "/teams/payments/learnings/amounts.md"
+	brainItemRoute     = "/v1/items/" + brainItemID
+	brainProposalRoute = "/v1/proposals/" + brainProposalID
+)
+
+func TestBrainProposalWriteAndEdit(t *testing.T) {
+	env := brainFixture(t, func(w http.ResponseWriter, r *http.Request) {
+		if r.URL.Path != "/v1/vault"+brainItemPath {
+			t.Errorf("unexpected path %s", r.URL.Path)
+		}
+
+		if r.Method == http.MethodGet {
+			w.Header().Set("Content-Type", "text/markdown")
+			w.Header().Set("ETag", `"4"`)
+			fmt.Fprint(w, "old")
+
+			return
+		}
+
+		if r.Method != http.MethodPut || r.Header.Get("If-Match") != `"4"` {
+			t.Error("proposal submission did not preserve its expected revision")
+		}
+
+		w.Header().Set("Content-Type", "application/json")
+		w.WriteHeader(http.StatusAccepted)
+		fmt.Fprintf(
+			w,
+			`{"id":%q,"state":"pending","expected_revision":4,"evidence":{"body":"HIDDEN"}}`,
+			brainProposalID,
+		)
+	})
+	env.Source["EDITOR"] = "fixture"
+	env.Terminal = func(any) bool { return true }
+	env.EditBrain = func(_ context.Context, _, path string) error { return os.WriteFile(path, []byte("new"), 0o600) }
+
+	out, _ := brainExecute(t, env, "", exit.Waiting, "edit", brainItemPath)
+	if !strings.Contains(out, brainProposalID) || strings.Contains(out, "Saved Brain revision") ||
+		strings.Contains(out, "HIDDEN") {
+		t.Fatalf("edit reported a live write or leaked evidence: %s", out)
+	}
+
+	env.Terminal = nil
+	out, _ = brainExecute(t, env, "draft", exit.Waiting, "write", brainItemPath, "--if-match", `"4"`, "--json")
+
+	var proposal map[string]any
+	if err := sonic.Unmarshal([]byte(out), &proposal); err != nil || proposal["proposal_id"] != brainProposalID ||
+		proposal["state"] != "pending" || proposal["revision"] != nil || strings.Contains(out, "HIDDEN") {
+		t.Fatalf("write receipt = %s", out)
+	}
+}
+
+func TestBrainManagementScopeAndItem(t *testing.T) {
+	const cursor = "a+/?="
+
+	env := brainFixture(t, func(w http.ResponseWriter, r *http.Request) {
+		if r.Method != http.MethodGet || r.Header.Get("Accept") != "application/json" {
+			t.Error("management reads must negotiate JSON")
+		}
+
+		w.Header().Set("Content-Type", "application/json")
+
+		switch r.URL.Path {
+		case "/v1/scopes":
+			switch r.URL.Query().Get("cursor") {
+			case "":
+				fmt.Fprintf(
+					w,
+					`{"scopes":[{"id":"company","path":"/company","kind":"company","revision":1,"via":"company"}],"next_cursor":%q}`,
+					cursor,
+				)
+			case cursor:
+				fmt.Fprint(
+					w,
+					`{"scopes":[{"id":"team","parent_id":"company","path":"/teams/payments","kind":"team","revision":2,"via":"member"}]}`,
+				)
+			default:
+				t.Error("scope cursor did not round-trip")
+			}
+		case "/v1/vault" + brainItemPath, brainItemRoute:
+			w.Header().Set("ETag", `"4"`)
+			fmt.Fprintf(
+				w,
+				`{"id":%q,"path":%q,"title":"Amounts","state":"accepted","revision":4,"rendered_body":"Use minor units."}`,
+				brainItemID,
+				brainItemPath,
+			)
+		case brainItemRoute + "/revisions":
+			fmt.Fprintf(
+				w,
+				`{"revisions":[{"revision":3,"path":%q,"title":"Amounts v3","state":"accepted"}]}`,
+				brainItemPath,
+			)
+		case brainItemRoute + "/revisions/3":
+			w.Header().Set("ETag", `"3"`)
+			fmt.Fprintf(
+				w,
+				`{"id":%q,"path":%q,"title":"Amounts v3","state":"accepted","revision":3}`,
+				brainItemID,
+				brainItemPath,
+			)
+		case brainItemRoute + "/backlinks":
+			fmt.Fprint(
+				w,
+				`{"backlinks":[{"path":"/teams/payments/learnings/ledger.md","title":"Ledger","state":"accepted"}]}`,
+			)
+		default:
+			t.Errorf("unexpected route %s", r.URL.Path)
+			w.WriteHeader(http.StatusNotFound)
+		}
+	})
+
+	out, _ := brainExecute(t, env, "", exit.OK, "scope", "tree")
+	if out != "/company (company)\n  /teams/payments (member)\n" {
+		t.Fatalf("scope tree = %q", out)
+	}
+
+	out, _ = brainExecute(t, env, "", exit.OK, "scope", "show", "/teams/payments")
+	if !strings.Contains(out, "Revision: 2") {
+		t.Fatalf("scope detail = %q", out)
+	}
+
+	brainExecute(t, env, "", exit.NotFound, "scope", "show", "/teams/hidden")
+
+	out, _ = brainExecute(t, env, "", exit.OK, "show", brainItemPath, "--revisions", "--backlinks", "--json")
+
+	var item struct {
+		ETag      string                   `json:"etag"`
+		Revisions []struct{ Revision int } `json:"revisions"`
+		Backlinks []struct{ Title string } `json:"backlinks"`
+	}
+	if err := sonic.Unmarshal([]byte(out), &item); err != nil || item.ETag != `"4"` ||
+		len(item.Revisions) != 1 || item.Revisions[0].Revision != 3 ||
+		len(item.Backlinks) != 1 || item.Backlinks[0].Title != "Ledger" {
+		t.Fatalf("item detail = %s", out)
+	}
+
+	out, _ = brainExecute(t, env, "", exit.OK, "show", brainItemID, "--revision", "3")
+	if !strings.Contains(out, `Revision: 3 (ETag: "3")`) {
+		t.Fatalf("historical revision = %q", out)
+	}
+}
+
+func TestBrainManagementProposalsPolicyAndAPI(t *testing.T) {
+	const secret = "foreign workspace document"
+
+	env := brainFixture(t, func(w http.ResponseWriter, r *http.Request) {
+		w.Header().Set("Content-Type", "application/json")
+
+		proposal := fmt.Sprintf(
+			`{"id":%q,"action":"update","state":"pending","approvals":1,"required":2}`,
+			brainProposalID,
+		)
+
+		switch r.Method + " " + r.URL.Path {
+		case "GET /v1/proposals":
+			fmt.Fprint(w, `{"proposals":[`+proposal+`]}`)
+		case "GET " + brainProposalRoute, "POST " + brainProposalRoute + ":approve":
+			fmt.Fprint(w, proposal)
+		case "POST " + brainProposalRoute + ":reject", "POST " + brainProposalRoute + ":withdraw":
+			state := "rejected"
+			if strings.HasSuffix(r.URL.Path, ":withdraw") {
+				state = "withdrawn"
+			}
+
+			fmt.Fprint(w, strings.Replace(proposal, `"pending"`, strconv.Quote(state), 1))
+		case "POST " + "/v1/proposals/" + brainItemID + ":reject":
+			w.Header().Set("Content-Type", "application/problem+json")
+			w.WriteHeader(http.StatusConflict)
+			fmt.Fprintf(w, `{"code":"invalid_proposal_state","detail":%q}`, secret)
+		case "POST " + "/v1/proposals/" + brainItemID + ":withdraw":
+			w.WriteHeader(http.StatusPreconditionRequired)
+		case "GET /v1/approval-policy":
+			fmt.Fprint(w, `[{"level":"team","create":1,"update":2,"delete":3}]`)
+		case "PUT /v1/approval-policy":
+			var input map[string]any
+
+			err := sonic.ConfigDefault.NewDecoder(r.Body).Decode(&input)
+			if err != nil || r.Header.Get("Content-Type") != "application/json" {
+				t.Error("invalid policy request content")
+			}
+
+			if input["level"] == "team" {
+				if input["create"] != float64(1) || input["update"] != float64(5) || input["delete"] != float64(3) {
+					t.Errorf("lost unrelated counts: %v", input)
+				}
+			} else if input["scope"] != "/teams/payments" || input["create"] != nil || input["update"] != float64(2) || input["delete"] != nil {
+				t.Errorf("wrong scope overrides: %v", input)
+			}
+
+			w.WriteHeader(http.StatusNoContent)
+		case "GET /v1/workspace":
+			fmt.Fprint(w, `{"id":"visible-workspace"}`)
+		case "GET " + brainItemRoute:
+			w.Header().Set("Content-Type", "application/problem+json")
+			w.WriteHeader(http.StatusNotFound)
+			fmt.Fprintf(w, `{"code":"not_found","detail":%q}`, secret)
+		default:
+			t.Errorf("unexpected route %s %s", r.Method, r.URL.RequestURI())
+			w.WriteHeader(http.StatusNotFound)
+		}
+	})
+
+	out, _ := brainExecute(t, env, "", exit.OK, "proposals", "list")
+	if !strings.Contains(out, "1/2 approvals") || !strings.Contains(out, brainProposalID) {
+		t.Fatalf("proposal list = %q", out)
+	}
+
+	brainExecute(t, env, "", exit.OK, "proposals", "show", brainProposalID)
+
+	out, _ = brainExecute(t, env, "", exit.OK, "proposals", "approve", brainProposalID)
+	if !strings.Contains(out, "pending") {
+		t.Fatalf("one vote was not shown as still pending: %q", out)
+	}
+
+	for action, state := range map[string]string{"reject": "rejected", "withdraw": "withdrawn"} {
+		out, _ = brainExecute(t, env, "", exit.OK, "proposals", action, brainProposalID)
+		if !strings.Contains(out, state) {
+			t.Fatalf("%s did not report %s: %q", action, state, out)
+		}
+	}
+
+	out, stderr := brainExecute(t, env, "", exit.Conflict, "proposals", "reject", brainItemID)
+	if out != "" || !strings.Contains(stderr, "current state") || strings.Contains(stderr, secret) {
+		t.Fatalf("unsanitized or misclassified proposal error: %q %q", out, stderr)
+	}
+
+	brainExecute(t, env, "", exit.Blocked, "proposals", "withdraw", brainItemID)
+	brainExecute(t, env, "", exit.OK, "policy", "show")
+	brainExecute(t, env, "", exit.OK, "policy", "set", "team", "update", "5")
+	brainExecute(t, env, "", exit.OK, "policy", "set", "/teams/payments", "inherit", "2", "inherit")
+
+	out, _ = brainExecute(t, env, "", exit.OK, "api", "GET", "/v1/workspace")
+	if !strings.Contains(out, "visible-workspace") {
+		t.Fatalf("API workspace = %q", out)
+	}
+
+	out, stderr = brainExecute(t, env, "", exit.NotFound, "api", "GET", brainItemRoute)
+	if out != "" || strings.Contains(stderr, secret) {
+		t.Fatalf("API printed hidden error content: %q %q", out, stderr)
+	}
+
+	for _, path := range []string{
+		"https://example.com/v1/workspace", "//example.com/v1/workspace", "/v1/unknown",
+		"/v1/workspace?access_token=exfiltrate", "/v1/workspace?workspace_id=foreign", "/v1/vault/me/../workspace",
+		"/v1/vault/me/%2e%2e/workspace", "/v1/workspace#fragment",
+	} {
+		brainExecute(t, env, "", exit.Usage, "api", "GET", path)
+	}
+
+	brainExecute(t, env, `{"workspace_id":"foreign"}`, exit.Usage, "api", "PUT", "/v1/approval-policy", "--stdin")
+	brainExecute(t, env, "{}", exit.Usage, "api", "POST", "/v1/repositories/123/render-credentials", "--stdin")
+}
