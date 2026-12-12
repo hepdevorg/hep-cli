@@ -116,7 +116,13 @@ func brainOwnedBlock(path string, body []byte) bool {
 }
 
 func brainOwnedRule(path string, body []byte) bool {
-	last := bytes.TrimSuffix(bytes.TrimSuffix(body, []byte("\n")), []byte("\r"))
+	marker := []byte(brainRuleOwner + path + " -->")
 
-	return bytes.HasSuffix(last, []byte("\n"+brainRuleOwner+path+" -->"))
+	for line := range bytes.SplitSeq(body, []byte("\n")) {
+		if bytes.Equal(bytes.TrimSuffix(line, []byte("\r")), marker) {
+			return true
+		}
+	}
+
+	return false
 }

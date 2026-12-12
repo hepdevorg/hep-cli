@@ -423,6 +423,33 @@ func TestBrainSyncMovedOutputs(t *testing.T) {
 
 			brainMissing(t, root, oldRule)
 			brainExecute(t, env, "", exit.OK, "sync", "--check")
+
+			// Rules own the whole file even if an edit moves the marker away from EOF.
+			edited := rule + "appended after generation\n"
+			brainFile(t, root, oldRule, edited)
+			brainExecute(t, env, "", exit.Conflict, "sync", "--check")
+
+			if brainRead(t, root, oldRule) != edited {
+				t.Fatal("check changed an edited obsolete rule")
+			}
+
+			brainExecute(t, env, "", exit.OK, "sync")
+			brainMissing(t, root, oldRule)
+
+			marker := "<!-- hep-brain:rule " + oldRule + " -->"
+			notes := "Mention: " + marker + "\n" + marker + " (example)\n"
+			brainFile(t, root, oldRule, notes)
+			brainExecute(t, env, "", exit.OK, "sync", "--check")
+			brainExecute(t, env, "", exit.OK, "sync")
+
+			if brainRead(t, root, oldRule) != notes {
+				t.Fatal("a partial ownership line claimed a handwritten file")
+			}
+
+			if err := os.Remove(filepath.Join(root, oldRule)); err != nil {
+				t.Fatal(err)
+			}
+
 			brainFile(t, root, tc.agents, human)
 
 			outside := t.TempDir()
