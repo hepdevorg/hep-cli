@@ -1,54 +1,55 @@
-# hep: the hepos command-line client
+<img src="docs/assets/hepos-mark.svg" width="63" height="35" alt="">
 
-Use `hep` to work in your hepos workspace and connect your coding assistant to hepos Gateway.
-The CLI also gives you access to products such as Todo, Approvals, and Chat.
+# hep
 
-[Public install guide](https://github.com/hepdevorg/homebrew-hep#install) ·
-[Releases](https://github.com/hepdevorg/homebrew-hep/releases) ·
-[Command reference](#commands)
+**Your hepos workspace, from the terminal.**
+
+Connect Claude Code, Codex, OpenCode, Pi, or omp to hepos Gateway. Find ready tasks and check approvals from the same terminal.
+
+[Install hep](#install) · [Latest release][release] · [Commands](#commands)
+
+[release]: https://github.com/hepdevorg/homebrew-hep/releases/latest
 
 ## Install
 
-Homebrew installs `hep` on macOS and Linux (64-bit Intel/AMD and ARM64). You don't need a
-GitHub account.
+Install on macOS or Linux (amd64 and arm64). No GitHub account required.
 
 ```sh
 brew install hepdevorg/hep/hep
 hep version
 ```
 
-Run `brew upgrade hepdevorg/hep/hep` to update. If `hep version` shows an older build,
-use `command -v hep` to see which install is first on your `PATH`.
+Run `brew upgrade hepdevorg/hep/hep` to update. If `hep version` shows an older build, use `command -v hep` to see which install is first on your `PATH`.
 
-Without Homebrew, use the [checksum-verifying shell installer](https://github.com/hepdevorg/homebrew-hep#shell-installer)
-or [download a binary](https://github.com/hepdevorg/homebrew-hep#manual-download).
+Without Homebrew, use the [shell installer](https://github.com/hepdevorg/homebrew-hep#shell-installer)
+or download a [release binary][release] and verify it against `SHA256SUMS`.
 
 ## Getting started
 
-1. Run `hep login`. Open the address it prints, confirm the device code, and choose your
-   workspace.
-2. Run `hep workspaces list`. The `*` marks the workspace selected at sign-in.
-3. Try a command for a product you have access to:
-   - **Todo:** `hep todo ready` lists ready work without claiming a task.
-   - **Gateway:** `hep install gateway` lets you pick which installed coding tools to
-     configure. Add `--dry-run` to see the changes without writing them. Run `hep status`
-     afterwards to check what was installed.
-
-If your workspace doesn't grant the product, ask a workspace admin to enable it, then
-run `hep login` again. Run `hep --help` to explore more commands or `hep logout` to sign out.
-
-## Build from source
-
-This repository is public. Building `v0.1.0` requires Go 1.27.1 or later and GitHub read
-access to its private Go dependencies. If Git doesn't already have credentials for those
-repositories, sign in with the GitHub CLI and run `gh auth setup-git` once. Then install:
+You'll need access to a hepos workspace to sign in. If you don't have one, ask your team
+for an invitation.
 
 ```sh
-GOPRIVATE='github.com/hepdevorg/*' go install github.com/hepdevorg/hep-cli/cmd/hep@v0.1.0
+hep login
 ```
 
-Use the desired tag. Add your `GOBIN`, or `$(go env GOPATH)/bin` if unset, to `PATH`.
-Use Homebrew or a release binary if you don't have dependency access.
+Open the address `hep login` prints, confirm the device code, and choose your workspace.
+
+Run `hep workspaces list` to check your selection. The `*` marks your current workspace.
+
+Try a command for a product you can access:
+
+- **Find a task:** `hep todo ready` lists ready work without claiming a task.
+- **Connect a coding tool:** Run `hep install gateway` in a terminal and pick the tools
+  you want to configure. Add `--dry-run` to preview the changes. After installing, run
+  `hep status` to check what was set up.
+
+If you can't access a product, ask a workspace admin to enable it, then run `hep login`
+again. Use `hep --help` to explore or `hep logout` to sign out.
+
+**Have a suggestion or found a bug?** [Open a public GitHub issue](https://github.com/hepdevorg/hep-cli/issues/new).
+If something went wrong, include your OS, the command you ran, and `hep version`.
+Don't include tokens or device codes.
 
 ## Commands
 
@@ -1196,6 +1197,21 @@ fork's checkout); otherwise exit 6. These codes follow ADR 0001,
 not the spec's 1/2/3 ([planning#138](https://github.com/hepdevorg/planning/issues/138)).
 
 ## Development
+
+### Build from source
+
+This repository is public. Building `v0.1.0` requires Go 1.27.1 or later and GitHub read
+access to its private Go dependencies. If Git doesn't already have credentials for those
+repositories, run `gh auth login` and `gh auth setup-git` once. Then install:
+
+```sh
+GOPRIVATE='github.com/hepdevorg/*' go install github.com/hepdevorg/hep-cli/cmd/hep@v0.1.0
+```
+
+Use the desired tag. Add your `GOBIN`, or `$(go env GOPATH)/bin` if unset, to `PATH`.
+Use Homebrew or a release binary if you don't have dependency access.
+
+### Local checks
 
 Requirements: Go (see `go.mod`), Node 23.6 or later and npm (the harness extension checks).
 
