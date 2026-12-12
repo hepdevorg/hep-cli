@@ -22,18 +22,6 @@ builds:
         -X github.com/hepdevorg/hep-cli/internal/version.Commit={{ .FullCommit }}
     mod_timestamp: '{{ .CommitTimestamp }}'
 
-notarize:
-  macos:
-    - enabled: '{{ not .IsSnapshot }}'
-      sign:
-        certificate: '{{ .Env.MACOS_SIGN_P12 }}'
-        password: '{{ .Env.MACOS_SIGN_PASSWORD }}'
-      notarize:
-        issuer_id: '{{ .Env.MACOS_NOTARY_ISSUER_ID }}'
-        key_id: '{{ .Env.MACOS_NOTARY_KEY_ID }}'
-        key: '{{ .Env.MACOS_NOTARY_KEY }}'
-        wait: true
-
 archives:
   - id: binaries
     formats: [binary]
@@ -68,19 +56,11 @@ release:
   header: |
     hep is the command-line client for hepos products. The assets below support
     macOS and Linux on amd64 and arm64. Verify downloads against `SHA256SUMS`.
-  extra_files: *extras
 
-homebrew_casks:
-  - name: hep
-    ids: [tarballs]
-    homepage: https://github.com/hepdevorg/homebrew-hep
-    description: The command-line client for hepos products
-    url:
-      template: 'https://github.com/hepdevorg/homebrew-hep/releases/download/v{{ .Version }}/{{ .ArtifactName }}'
-    repository:
-      owner: hepdevorg
-      name: homebrew-hep
-      branch: main
+    - Homebrew: `brew install hepdevorg/hep/hep`
+    - Shell installer: download and review `install.sh`, then run `sh install.sh {{ .Tag }}`
+    - Docker: `docker run --rm ghcr.io/hepdevorg/hep-cli:{{ .Tag }} version`
+  extra_files: *extras
 
 dockers_v2:
   - images: [ghcr.io/hepdevorg/hep-cli]
@@ -95,5 +75,5 @@ dockers_v2:
     sbom: false
     hooks:
       pre:
-        - cmd: 'sh scripts/check-release.sh v{{ .Version }}{{ if not .IsSnapshot }} .local/goreleaser-publish.log{{ end }}'
+        - cmd: 'sh scripts/check-release.sh v{{ .Version }}'
           output: true

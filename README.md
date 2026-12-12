@@ -16,7 +16,7 @@ Stable binaries support Linux and macOS on amd64 and arm64.
   checksum with `sha256sum` (Linux) or `shasum -a 256` (macOS), then create
   `$HOME/.local/bin` and run `install -m 0755 hep_<tag>_<os>_<arch> "$HOME/.local/bin/hep"`.
   Put that directory on `PATH`.
-- **Homebrew 7.0.11+:** `brew install --cask hepdevorg/hep/hep`.
+- **Homebrew:** `brew install hepdevorg/hep/hep`.
 - **Docker:** `docker run --rm ghcr.io/hepdevorg/hep-cli:v0.1.0 version --json` (use the
   released tag). The nonroot image is for headless commands; it does not include a browser,
   Git, or a host credential store.
@@ -41,6 +41,9 @@ Stable binaries support Linux and macOS on amd64 and arm64.
 
   Use the desired release tag and put `$(go env GOPATH)/bin` (or your `GOBIN`) on `PATH`.
   Public binary and container installs do not require this GitHub access.
+
+macOS binaries are not notarized. Use Homebrew or the shell installer if macOS blocks a
+binary downloaded through a browser.
 
 ## Commands
 
@@ -1231,13 +1234,10 @@ private. Authenticate Docker to GHCR with a classic GitHub personal access token
 `write:packages` (authorize it for org SSO if required). Pass it on stdin to
 `docker login ghcr.io --username <github-login> --password-stdin`.
 After the first push, set the GHCR package visibility to **Public** in its package settings.
-Configure Apple notarization for macOS: `MACOS_SIGN_P12` (Developer ID Application certificate
-path), `MACOS_SIGN_PASSWORD`, `MACOS_NOTARY_ISSUER_ID`, `MACOS_NOTARY_KEY_ID` and
-`MACOS_NOTARY_KEY` (App Store Connect key path). Supply secrets through the environment.
 
 1. Run `make release-snapshot` to validate the config and build without uploading. It builds
    four binaries and their tarballs, checks the installer and bundle checksums, generates
-   `.local/goreleaser/homebrew/Casks/hep.rb`, and loads two Docker images with `-amd64` and
+   `.local/goreleaser/hep.rb`, and loads two Docker images with `-amd64` and
    `-arm64` suffixes.
    Run `make test-installer` for offline install, pinning and checksum failure checks.
 2. From a clean checkout of a reviewed `origin/main` commit, create and push the stable tag
@@ -1250,10 +1250,10 @@ path), `MACOS_SIGN_PASSWORD`, `MACOS_NOTARY_ISSUER_ID`, `MACOS_NOTARY_KEY_ID` an
    make release-public VERSION=v0.1.0  # GITHUB_TOKEN must be in the environment
    ```
 
-   The target runs the fast and race checks, then compares two unsigned GoReleaser builds
-   (the second has an empty Go build cache). It requires Apple to accept both macOS
-   binaries and verifies the final artifacts before the first push. GoReleaser pushes the
-   multi-platform GHCR tag, uploads the checksummed release assets, then updates the tap.
+   The target runs the fast and race checks, then compares two GoReleaser builds
+   (the second has an empty Go build cache). It verifies the final artifacts and generates
+   the Homebrew formula from their checksums before the first push. GoReleaser pushes the
+   multi-platform GHCR tag and uploads the release assets; the target then updates the tap.
    GitHub's automatic source archives are for the tap, not for hep's private source.
 3. Verify the release checksums, install with Homebrew, curl, and `go install` at the
    exact tag, and pull the GHCR image without signing in. Add reviewed public release notes
@@ -1261,8 +1261,7 @@ path), `MACOS_SIGN_PASSWORD`, `MACOS_NOTARY_ISSUER_ID`, `MACOS_NOTARY_KEY_ID` an
 
 Release binaries are built without cgo, with `-trimpath`, no build ID, the `go.mod` toolchain
 and pinned target levels (`GOAMD64=v1`, `GOARM64=v8.0`), and no inherited `GOFLAGS`.
-The same commit and version reproduce the unsigned binaries. Public macOS checksums cover
-the signed, notarized binaries.
+The same commit and version reproduce the binaries.
 
 Each release also carries the omp Chat extension's modules, byte for byte from `harness/`:
 `omp-chat.ts`, every non-test `omp-chat-*.ts`, and every module they import, found by
