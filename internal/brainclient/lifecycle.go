@@ -83,15 +83,7 @@ func (c *Client) Revise(
 	case http.StatusNoContent:
 		return Receipt{ID: target, Revision: revision, State: "confirmed", ETag: match}, nil
 	case http.StatusAccepted:
-		var proposal struct {
-			ID    string `json:"id"`
-			State string `json:"state"`
-		}
-		if sonic.Unmarshal(data, &proposal) != nil || !ValidID(proposal.ID) || !validProposalState(proposal.State) {
-			return Receipt{}, ErrResponse
-		}
-
-		return Receipt{}, &PendingWrite{proposal.ID, proposal.State, reply.Get("Idempotent-Replayed") == "true"}
+		return Receipt{}, proposalReceipt(data, reply)
 	default:
 		var receipt Receipt
 		if sonic.Unmarshal(data, &receipt) != nil || !ValidID(receipt.ID) || receipt.Revision < 1 ||

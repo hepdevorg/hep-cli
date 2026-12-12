@@ -344,8 +344,18 @@ func (c *brainCommands) api() *cobra.Command {
 			result, err := brainRequest(ctx, run, func(token string) (brainclient.JSONResult, error) {
 				return run.client.JSON(ctx, token, endpoint, body)
 			})
-			if err != nil || len(result.Body) == 0 {
+			if err != nil {
 				return err
+			}
+
+			if len(result.Body) == 0 {
+				if !jsonOutput(cmd) {
+					return nil
+				}
+
+				return printJSON(cmd, struct {
+					Status int `json:"status"`
+				}{http.StatusNoContent})
 			}
 
 			return printJSON(cmd, result.Body)

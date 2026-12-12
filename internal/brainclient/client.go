@@ -125,15 +125,28 @@ type Receipt struct {
 	LinksRewritten int    `json:"links_rewritten,omitempty"`
 }
 
-// PendingWrite identifies a proposal, not a live vault revision.
-type PendingWrite struct {
+// ProposalReceipt identifies a proposal, not a live vault revision. A replay
+// returns its current state, even when it has already been decided.
+type ProposalReceipt struct {
 	ID       string `json:"proposal_id"`
 	State    string `json:"state"`
 	Replayed bool   `json:"replayed,omitempty"`
 }
 
-func (*PendingWrite) Error() string {
-	return "Brain submitted a proposal instead of writing a revision"
+func (*ProposalReceipt) Error() string {
+	return "Brain returned a proposal rather than a live write"
+}
+
+func proposalReceipt(data []byte, reply http.Header) error {
+	var proposal struct {
+		ID    string `json:"id"`
+		State string `json:"state"`
+	}
+	if sonic.Unmarshal(data, &proposal) != nil || !ValidID(proposal.ID) || !validProposalState(proposal.State) {
+		return ErrResponse
+	}
+
+	return &ProposalReceipt{proposal.ID, proposal.State, reply.Get("Idempotent-Replayed") == "true"}
 }
 
 // Put writes Markdown bytes under an idempotency key and optional If-Match.
@@ -154,15 +167,7 @@ func (c *Client) Put(ctx context.Context, bearer, path string, body []byte, key,
 	}
 
 	if status == http.StatusAccepted {
-		var proposal struct {
-			ID    string `json:"id"`
-			State string `json:"state"`
-		}
-		if sonic.Unmarshal(data, &proposal) != nil || !ValidID(proposal.ID) || !validProposalState(proposal.State) {
-			return Receipt{}, ErrResponse
-		}
-
-		return Receipt{}, &PendingWrite{proposal.ID, proposal.State, reply.Get("Idempotent-Replayed") == "true"}
+		return Receipt{}, proposalReceipt(data, reply)
 	}
 
 	var answer struct {

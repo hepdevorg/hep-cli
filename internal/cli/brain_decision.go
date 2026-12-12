@@ -49,6 +49,10 @@ func (c *brainCommands) decision() *cobra.Command {
 				return exit.New(exit.Usage, "--scope must name a Brain scope root, such as /divisions/commerce")
 			}
 
+			if jsonOutput(cmd) {
+				return printBrainMarkdownJSON(cmd, fmt.Sprintf(brainDecisionTemplate, scope))
+			}
+
 			_, err := fmt.Fprintf(cmd.OutOrStdout(), brainDecisionTemplate, scope)
 
 			return err

@@ -121,24 +121,8 @@ func (c *brainCommands) runLifecycle(cmd *cobra.Command, request brainLifecycle)
 		)
 	})
 
-	var pending *brainclient.PendingWrite
-	if errors.As(err, &pending) {
-		if jsonOutput(cmd) {
-			err = printJSON(cmd, pending)
-		} else {
-			_, err = fmt.Fprintf(
-				cmd.OutOrStdout(),
-				"Brain proposal %s (%s); no live revision written by this request.\n",
-				pending.ID,
-				pending.State,
-			)
-		}
-
-		if err != nil {
-			return err
-		}
-
-		return exit.New(exit.Waiting, "Brain returned a proposal rather than a live write")
+	if proposal, ok := errors.AsType[*brainclient.ProposalReceipt](err); ok {
+		return printBrainProposalReceipt(cmd, proposal)
 	}
 
 	if err != nil {

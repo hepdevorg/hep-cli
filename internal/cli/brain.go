@@ -377,10 +377,16 @@ func (r *brainRun) document(ctx context.Context, path string) (brainclient.Docum
 	)
 }
 
+func printBrainMarkdownJSON(cmd *cobra.Command, markdown string) error {
+	return printJSON(cmd, struct {
+		Markdown string `json:"markdown"`
+	}{markdown})
+}
+
 func (c *brainCommands) cat() *cobra.Command {
 	return &cobra.Command{
 		Use:   "cat <path>",
-		Short: "Print canonical Markdown verbatim (also with --json)",
+		Short: "Print canonical Markdown verbatim or as the markdown field with --json",
 		Args:  brainPathArgs,
 		RunE: func(cmd *cobra.Command, args []string) error {
 			run, err := c.run(cmd)
@@ -391,6 +397,10 @@ func (c *brainCommands) cat() *cobra.Command {
 			doc, err := run.document(cmd.Context(), args[0])
 			if err != nil {
 				return err
+			}
+
+			if jsonOutput(cmd) {
+				return printBrainMarkdownJSON(cmd, string(doc.Markdown))
 			}
 
 			_, err = cmd.OutOrStdout().Write(doc.Markdown)
@@ -569,17 +579,8 @@ func (r *brainRun) put(cmd *cobra.Command, path string, doc []byte, key, match s
 		return r.client.Put(cmd.Context(), token, path, doc, key, match)
 	})
 
-	var pending *brainclient.PendingWrite
-	if errors.As(err, &pending) {
-		if jsonOutput(cmd) {
-			if err := printJSON(cmd, pending); err != nil {
-				return err
-			}
-		} else if _, err := fmt.Fprintf(cmd.OutOrStdout(), "Brain proposal %s (%s); no live revision written by this request.\n", pending.ID, pending.State); err != nil {
-			return err
-		}
-
-		return exit.New(exit.Waiting, "Brain returned a proposal rather than a live write")
+	if proposal, ok := errors.AsType[*brainclient.ProposalReceipt](err); ok {
+		return printBrainProposalReceipt(cmd, proposal)
 	}
 
 	if err != nil {
@@ -597,4 +598,34 @@ func (r *brainRun) put(cmd *cobra.Command, path string, doc []byte, key, match s
 	_, err = fmt.Fprintf(cmd.OutOrStdout(), "Saved Brain revision %d.\n", receipt.Revision)
 
 	return err
+}
+
+func printBrainProposalReceipt(cmd *cobra.Command, proposal *brainclient.ProposalReceipt) error {
+	var err error
+
+	if jsonOutput(cmd) {
+		err = printJSON(cmd, proposal)
+	} else {
+		_, err = fmt.Fprintf(
+			cmd.OutOrStdout(),
+			"Brain proposal %s (%s); no live revision written by this request.\n",
+			proposal.ID,
+			proposal.State,
+		)
+	}
+
+	if err != nil {
+		return err
+	}
+
+	switch proposal.State {
+	case "accepted":
+		return nil
+	case "pending":
+		return exit.New(exit.Waiting, proposal.Error())
+	case "rejected", "withdrawn":
+		return exit.New(exit.Rejected, "the Brain proposal was "+proposal.State)
+	default:
+		return brainclient.ErrResponse
+	}
 }
