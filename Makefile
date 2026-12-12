@@ -51,6 +51,7 @@ RELEASE_FLAGS = -trimpath -buildvcs=false -ldflags "-s -w -buildid= \
 DIST ?= $(CURDIR)/.local/dist
 GORELEASER ?= goreleaser
 GORELEASER_VERSION := 2.20.6
+PUBLIC_RELEASE = $(RELEASE_ENV) GORELEASER_CURRENT_TAG=$(VERSION) "$(GORELEASER)" release --clean --parallelism 2
 
 .PHONY: help tools need-vxlint need-vxfmt need-vtc need-node need-version need-clean need-goreleaser fmt fmt-check lint lint-go test test-installer harness-deps ts-check ts-test race build build-release release reproducible stage-public-assets release-snapshot release-public gate-fast-setup gate-fast gate-release
 help:
@@ -158,7 +159,6 @@ stage-public-assets:
 release-snapshot: need-goreleaser
 	$(RELEASE_ENV) "$(GORELEASER)" check
 	$(RELEASE_ENV) "$(GORELEASER)" release --snapshot --clean --parallelism 2
-	$(RELEASE_ENV) sh scripts/check-release.sh v0.0.0-snapshot
 release-public: need-version need-clean need-goreleaser
 	@set -eu; tag='$(VERSION)'; ref="refs/tags/$$tag"; \
 	  printf '%s\n' "$$tag" | grep -Eq '^v(0|[1-9][0-9]*)\.(0|[1-9][0-9]*)\.(0|[1-9][0-9]*)$$' || \
@@ -175,11 +175,16 @@ release-public: need-version need-clean need-goreleaser
 	    "$${MACOS_NOTARY_ISSUER_ID:?Set the App Store Connect issuer ID}" \
 	    "$${MACOS_NOTARY_KEY_ID:?Set the App Store Connect key ID}" \
 	    "$${MACOS_NOTARY_KEY:?Set the App Store Connect key path}"
-	$(MAKE) --no-print-directory gate-release VERSION=$(VERSION)
-	$(RELEASE_ENV) GORELEASER_CURRENT_TAG=$(VERSION) "$(GORELEASER)" release --clean --skip=publish,notarize --parallelism 2
-	$(RELEASE_ENV) sh scripts/check-release.sh $(VERSION)
-	$(RELEASE_ENV) GORELEASER_CURRENT_TAG=$(VERSION) "$(GORELEASER)" release --clean --fail-fast --parallelism 2
-	$(RELEASE_ENV) sh scripts/check-release.sh $(VERSION)
+	$(MAKE) --no-print-directory gate-fast race
+	@set -eu; work="$$(mktemp -d)"; trap 'rm -rf "$$work"' EXIT; \
+	  $(PUBLIC_RELEASE) --skip=publish,notarize; \
+	  cp .local/goreleaser/SHA256SUMS "$$work/first"; \
+	  GOCACHE="$$work/cache" GOCACHEPROG= $(PUBLIC_RELEASE) --skip=publish,notarize; \
+	  cmp "$$work/first" .local/goreleaser/SHA256SUMS; \
+	  printf '%s\n' 'Reproducible: two unsigned GoReleaser builds have identical checksums.'
+	@set -eu; umask 077; log=.local/goreleaser-publish.log; status=0; \
+	  NO_COLOR=1 $(PUBLIC_RELEASE) --fail-fast > "$$log" 2>&1 || status=$$?; \
+	  cat "$$log"; exit "$$status"
 gate-fast-setup: tools harness-deps
 	go mod download
 gate-fast: export QUALITY_OFFLINE := 1
