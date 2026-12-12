@@ -49,8 +49,10 @@ RELEASE_FLAGS = -trimpath -buildvcs=false -ldflags "-s -w -buildid= \
   -X github.com/hepdevorg/hep-cli/internal/version.Version=$(VERSION) \
   -X github.com/hepdevorg/hep-cli/internal/version.Commit=$(COMMIT)"
 DIST ?= $(CURDIR)/.local/dist
+GORELEASER ?= goreleaser
+GORELEASER_VERSION := 2.20.6
 
-.PHONY: help tools need-vxlint need-vxfmt need-vtc need-node need-version need-clean fmt fmt-check lint lint-go test harness-deps ts-check ts-test race build build-release release reproducible gate-fast-setup gate-fast gate-release
+.PHONY: help tools need-vxlint need-vxfmt need-vtc need-node need-version need-clean need-goreleaser fmt fmt-check lint lint-go test test-installer harness-deps ts-check ts-test race build build-release release reproducible stage-public-assets release-snapshot release-public gate-fast-setup gate-fast gate-release
 help:
 	@printf '%s\n' \
 	  'make tools         Install the pinned vxlint, vxfmt and VTC tools' \
@@ -62,10 +64,12 @@ help:
 	  'make ts-test       Run the harness extension tests (Node 23.6 or later)' \
 	  'make race          Run behavior checks under the race detector' \
 	  'make build         Build the hep command into .local/hep' \
-	  'make release VERSION=v0.1.0-qa.1       From a clean checkout of a commit on origin/main: Linux and macOS binaries, the omp Chat extension modules, SHA256SUMS and GOVERSION in .local/dist/VERSION' \
+	  'make release VERSION=v0.1.0-qa.1       Build private QA assets from a clean checkout of a commit on origin/main' \
 	  'make reproducible VERSION=v0.1.0-qa.1  Build the release twice (the second fully rebuilt) and require identical checksums' \
+	  'make release-snapshot  Build public release assets and local Docker images without publishing' \
+	  'make release-public VERSION=v0.1.0    Publish a GitHub release, Homebrew cask and GHCR image from a tagged commit on origin/main' \
 	  'make gate-fast-setup  Install the tools and dependencies for the offline fast gate' \
-	  'make gate-fast     Offline fmt-check, lint, test, ts-check, ts-test' \
+	  'make gate-fast     Offline fmt-check, lint, test, test-installer, ts-check, ts-test' \
 	  'make gate-release  gate-fast, race, reproducible'
 tools: need-vxlint need-vxfmt need-vtc
 need-vxlint:
@@ -91,6 +95,8 @@ need-clean:
 	@test -z "$$(git status --porcelain)" || { printf '%s\n' 'Releases build from a clean checkout; commit or stash your changes.' >&2; exit 1; }
 	@git fetch -q origin main || { printf '%s\n' 'Could not fetch origin/main to check the release commit.' >&2; exit 1; }
 	@git merge-base --is-ancestor HEAD origin/main || { printf '%s\n' 'Releases build from a commit on origin/main.' >&2; exit 1; }
+need-goreleaser:
+	@"$(GORELEASER)" --version | grep -Fx "GitVersion:    $(GORELEASER_VERSION)" >/dev/null || { printf '%s\n' 'Install GoReleaser v$(GORELEASER_VERSION) or set GORELEASER.' >&2; exit 1; }
 fmt: need-vxfmt
 	"$(VXFMT)" -config .vxfmt.yml -cache-dir "$(VXC_CACHE_DIR)" -w $(GO_PACKAGES)
 fmt-check: need-vxfmt
@@ -100,6 +106,8 @@ lint-go: need-vxlint
 	"$(VXLINT)" -config .golangci.yml -cache-dir "$(VXC_CACHE_DIR)" -timeout "$(VXLINT_TIMEOUT)" ./...
 test race: need-vtc
 	$(VTC_RUN) --gate checks $@
+test-installer:
+	sh scripts/test-install.sh
 need-node:
 	@$(NODE) -e 'process.exit(process.features.typescript ? 0 : 1)' 2>/dev/null || { printf '%s\n' 'Node 23.6 or later (built-in TypeScript type stripping) is required; set NODE.' >&2; exit 1; }
 # npm ci always installs devDependencies here (--include=dev overrides an
@@ -143,6 +151,35 @@ reproducible: need-version
 	  cmp "$$repro/a/$(VERSION)/SHA256SUMS" "$$repro/b/$(VERSION)/SHA256SUMS"; \
 	  cat "$$repro/a/$(VERSION)/SHA256SUMS" "$$repro/a/$(VERSION)/GOVERSION"; \
 	  printf '%s\n' 'Reproducible: two builds have identical checksums.'
+stage-public-assets:
+	@set -e; out=.local/goreleaser-assets; mkdir -p "$$out"; rm -f "$$out"/omp-chat*.ts; \
+	  $(RELEASE_ENV) go run ./harness/cmd/omp-chat-release stage harness "$$out"; \
+	  $(RELEASE_ENV) go version > "$$out/GOVERSION"
+release-snapshot: need-goreleaser
+	$(RELEASE_ENV) "$(GORELEASER)" check
+	$(RELEASE_ENV) "$(GORELEASER)" release --snapshot --clean --parallelism 2
+	$(RELEASE_ENV) sh scripts/check-release.sh v0.0.0-snapshot
+release-public: need-version need-clean need-goreleaser
+	@set -eu; tag='$(VERSION)'; ref="refs/tags/$$tag"; \
+	  printf '%s\n' "$$tag" | grep -Eq '^v(0|[1-9][0-9]*)\.(0|[1-9][0-9]*)\.(0|[1-9][0-9]*)$$' || \
+	    { printf '%s\n' 'Public releases require a stable vMAJOR.MINOR.PATCH tag.' >&2; exit 1; }; \
+	  test "$$(git rev-parse --verify "$$ref^{commit}")" = "$(COMMIT)" && \
+	    test "$$(git ls-remote --exit-code origin "$$ref" | cut -f1)" = "$$(git rev-parse --verify "$$ref")" || \
+	    { printf '%s\n' 'Push the exact release tag pointing to this commit to origin first.' >&2; exit 1; }; \
+	  : "$${GITHUB_TOKEN:?Set GITHUB_TOKEN to a token that can publish to hepdevorg/homebrew-hep}"; \
+	  test "$$(GH_TOKEN="$$GITHUB_TOKEN" gh api repos/hepdevorg/homebrew-hep \
+	    --jq '.visibility == "public" and .default_branch == "main"')" = true || \
+	    { printf '%s\n' 'hepdevorg/homebrew-hep must be public and initialized on main.' >&2; exit 1; }; \
+	  : "$${MACOS_SIGN_P12:?Set the Developer ID Application certificate path}" \
+	    "$${MACOS_SIGN_PASSWORD:?Set the certificate password}" \
+	    "$${MACOS_NOTARY_ISSUER_ID:?Set the App Store Connect issuer ID}" \
+	    "$${MACOS_NOTARY_KEY_ID:?Set the App Store Connect key ID}" \
+	    "$${MACOS_NOTARY_KEY:?Set the App Store Connect key path}"
+	$(MAKE) --no-print-directory gate-release VERSION=$(VERSION)
+	$(RELEASE_ENV) GORELEASER_CURRENT_TAG=$(VERSION) "$(GORELEASER)" release --clean --skip=publish,notarize --parallelism 2
+	$(RELEASE_ENV) sh scripts/check-release.sh $(VERSION)
+	$(RELEASE_ENV) GORELEASER_CURRENT_TAG=$(VERSION) "$(GORELEASER)" release --clean --fail-fast --parallelism 2
+	$(RELEASE_ENV) sh scripts/check-release.sh $(VERSION)
 gate-fast-setup: tools harness-deps
 	go mod download
 gate-fast: export QUALITY_OFFLINE := 1
@@ -151,6 +188,6 @@ gate-fast: export GONOPROXY := none
 gate-fast: export GOVCS := *:off
 gate-fast: export GOSUMDB := off
 gate-fast: export npm_config_offline := true
-gate-fast: lint test ts-check ts-test
+gate-fast: lint test test-installer ts-check ts-test
 gate-release: gate-fast race
 	@$(MAKE) --no-print-directory reproducible VERSION=$${VERSION:-v0.0.0-gate}

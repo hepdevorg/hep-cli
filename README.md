@@ -3,11 +3,44 @@
 `hep` is the command-line client for hepos products. It will host `hep gateway` (hepos
 Gateway), `hep todo` (hepos Todo) and `hep approvals` (hepos Approvals); see
 [#2](https://github.com/hepdevorg/hep-cli/issues/2) and
-[ADR 0001](docs/adr/0001-hep-cli-architecture.md). Internal QA builds ship before the first
-public release (owner decision D7); the public release waits for
-[#8](https://github.com/hepdevorg/hep-cli/issues/8).
+[ADR 0001](docs/adr/0001-hep-cli-architecture.md).
 
 This is not the CLI of the archived `hepdevorg/hep` proof of concept.
+
+## Install hep
+
+Stable binaries support Linux and macOS on amd64 and arm64.
+
+- **GitHub:** Download `hep_<tag>_<os>_<arch>` and `SHA256SUMS` from
+  [the release](https://github.com/hepdevorg/homebrew-hep/releases). Verify the matching
+  checksum with `sha256sum` (Linux) or `shasum -a 256` (macOS), then create
+  `$HOME/.local/bin` and run `install -m 0755 hep_<tag>_<os>_<arch> "$HOME/.local/bin/hep"`.
+  Put that directory on `PATH`.
+- **Homebrew 7.0.11+:** `brew install --cask hepdevorg/hep/hep`.
+- **Docker:** `docker run --rm ghcr.io/hepdevorg/hep-cli:v0.1.0 version --json` (use the
+  released tag). The nonroot image is for headless commands; it does not include a browser,
+  Git, or a host credential store.
+- **Installer:** Downloads the stable binary, verifies its checksum, and installs it to
+  `$HOME/.local/bin`. Set `HEP_INSTALL_DIR` to override the directory. To pin a version,
+  use that tag in the URL and pass it to `sh install.sh` as the first argument.
+
+  ```sh
+  curl -q --proto '=https' --proto-redir '=https' -fsSL \
+    https://github.com/hepdevorg/homebrew-hep/releases/latest/download/install.sh -o install.sh
+  # Review install.sh before running it.
+  sh install.sh
+  ```
+
+- **Go source:** Requires Go 1.27.1 or later and GitHub read access to this repository and its
+  private hepos modules. With GitHub CLI signed in, run:
+
+  ```sh
+  gh auth setup-git
+  GOPRIVATE='github.com/hepdevorg/*' go install github.com/hepdevorg/hep-cli/cmd/hep@v0.1.0
+  ```
+
+  Use the desired release tag and put `$(go env GOPATH)/bin` (or your `GOBIN`) on `PATH`.
+  Public binary and container installs do not require this GitHub access.
 
 ## Commands
 
@@ -102,6 +135,7 @@ mkdir -p -m 700 "$dir" && cd "$dir" &&
   grep '  omp-chat[^ ]*\.ts$' SHA256SUMS | sha256sum -c -   # macOS: shasum -a 256 -c -
 ```
 
+For a stable build, use `-R hepdevorg/homebrew-hep` instead.
 The check fails if any module listed in `SHA256SUMS` is missing or differs.
 Then start omp with the extension:
 
@@ -1159,7 +1193,7 @@ Requirements: Go (see `go.mod`), Node 23.6 or later and npm (the harness extensi
 
 ```sh
 make gate-fast-setup # install pinned tools, private Go modules, and locked harness dependencies
-make gate-fast       # offline fmt-check, lint, unit tests, ts-check, and ts-test (before each push)
+make gate-fast       # offline fmt-check, lint, Go/installer/harness tests and ts-check (before each push)
 make gate-release    # gate-fast, race, reproducible release check (before every release)
 make build          # .local/hep
 make ts-test        # harness extension tests on Node's built-in type stripping, against a fake issuer and gateway
@@ -1179,14 +1213,54 @@ race suite and release reproducibility without publishing anything. See
 
 ### Releases
 
+For private QA releases, build from a clean checkout of a commit on `origin/main`:
+
 ```sh
-make release VERSION=v0.1.0-qa.1        # clean checkout of a commit on origin/main → .local/dist/v0.1.0-qa.1/: binaries, omp Chat modules, SHA256SUMS, GOVERSION
-make reproducible VERSION=v0.1.0-qa.1   # builds twice, the second a full rebuild with an empty cache; checksums must match
+make gate-release VERSION=v0.1.0-qa.1
+make release VERSION=v0.1.0-qa.1
 ```
 
+Upload every file from `.local/dist/v0.1.0-qa.1/` to the private `hep-cli` prerelease.
+`make reproducible VERSION=…` builds twice, the second a full rebuild with an empty cache.
+
+For public releases, use [GoReleaser v2.20.6](https://github.com/goreleaser/goreleaser/releases/tag/v2.20.6)
+and Docker Buildx with a multi-platform builder (`docker-container` driver). One-time setup:
+initialize `hepdevorg/homebrew-hep` as a public repository with branch `main`, and give a
+release token **Contents: write** on that repository. Keep `hep-cli` and its Go modules
+private. Authenticate Docker to GHCR with a separate token authorized to push
+`ghcr.io/hepdevorg/hep-cli`; pass it via `docker login ghcr.io --password-stdin`.
+After the first push, set the GHCR package visibility to **Public** in its package settings.
+Configure Apple notarization for macOS: `MACOS_SIGN_P12` (Developer ID Application certificate
+path), `MACOS_SIGN_PASSWORD`, `MACOS_NOTARY_ISSUER_ID`, `MACOS_NOTARY_KEY_ID` and
+`MACOS_NOTARY_KEY` (App Store Connect key path). Supply secrets through the environment.
+
+1. Run `make release-snapshot` to validate the config and build without uploading. It builds
+   four binaries and their tarballs, checks the installer and bundle checksums, generates
+   `.local/goreleaser/homebrew/Casks/hep.rb`, and loads two Docker images with `-amd64` and
+   `-arm64` suffixes.
+   Run `make test-installer` for offline install, pinning and checksum failure checks.
+2. From a clean checkout of a reviewed `origin/main` commit, create and push the stable tag
+   in **this** repository so `go install` can find it. Use an annotated tag with no private
+   content and substitute the intended version for `v0.1.0`:
+
+   ```sh
+   git tag -a v0.1.0 -m 'hep v0.1.0'
+   git push origin refs/tags/v0.1.0
+   make release-public VERSION=v0.1.0  # GITHUB_TOKEN must be in the environment
+   ```
+
+   The target runs the release gate and checks the unsigned GoReleaser assets before
+   publishing. GoReleaser notarizes the macOS binaries, pushes the multi-platform GHCR
+   tag, uploads the checksummed release assets, then updates the tap. GitHub's automatic
+   source archives are for the tap, not for hep's private source.
+3. Verify the release checksums, install with Homebrew, curl, and `go install` at the
+   exact tag, and pull the GHCR image without signing in. Add reviewed public release notes
+   in the distribution repository.
+
 Release binaries are built without cgo, with `-trimpath`, no build ID, the `go.mod` toolchain
-(`GOTOOLCHAIN`) and pinned target levels (`GOAMD64=v1`, `GOARM64=v8.0`), and no inherited
-`GOFLAGS`, so anyone with the same commit reproduces the checksums.
+and pinned target levels (`GOAMD64=v1`, `GOARM64=v8.0`), and no inherited `GOFLAGS`.
+The same commit and version reproduce the unsigned binaries. Public macOS checksums cover
+the signed, notarized binaries.
 
 Each release also carries the omp Chat extension's modules, byte for byte from `harness/`:
 `omp-chat.ts`, every non-test `omp-chat-*.ts`, and every module they import, found by
@@ -1195,4 +1269,3 @@ and publishes nothing, if an import does not resolve to a module beside it, a mo
 regular file (a symlink would ship what it points to), a module is not named `omp-chat*.ts`
 (the only assets users download), or the staged bundle differs from that set
 (`go run ./harness/cmd/omp-chat-release check harness DIR`).
-Publish every file in the release directory.

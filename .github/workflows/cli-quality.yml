@@ -84,6 +84,7 @@ jobs:
         run: make need-vtc
       - run: make test
         env: *offline-go
+      - run: make test-installer
 
   javascript-typecheck:
     name: JavaScript typecheck

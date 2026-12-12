@@ -231,7 +231,7 @@ func runCapture(env *Env, cmd *cobra.Command, envName string, flags captureFlags
 		return err
 	}
 
-	m.CaptureEnv.Tool, m.CaptureEnv.DeviceScale, m.CaptureEnv.ReducedMotion = "hep/"+version.Version, 1, true
+	m.CaptureEnv.Tool, m.CaptureEnv.DeviceScale, m.CaptureEnv.ReducedMotion = "hep/"+version.Current().Version, 1, true
 
 	for side, dir := range map[string]string{manifest.SideBefore: flags.mockupBefore, manifest.SideAfter: flags.mockupAfter} {
 		if dir == "" {

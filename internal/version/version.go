@@ -6,14 +6,11 @@ import (
 	"runtime/debug"
 )
 
-// Version is the release version, set at link time by `make release`
-// (`-X github.com/hepdevorg/hep-cli/internal/version.Version=v0.1.0-qa.1`).
-// Development builds report "dev".
+// Version is set at link time for binary releases.
 var Version = "dev"
 
-// Commit is the release commit, set at link time by `make release`, which
-// builds without Go's VCS stamping (it would embed locally visible tags).
-// Development builds read the stamped revision instead.
+// Commit is set at link time for binary releases, which disable VCS stamping
+// because it can depend on locally visible tags.
 var Commit = ""
 
 // Info describes one build.
@@ -25,8 +22,7 @@ type Info struct {
 	Platform string `json:"platform"`
 }
 
-// Current reads the build: the linked version, and the VCS revision Go
-// stamped into the binary when it was built from a checkout.
+// Current reads the linked release identity or Go's source build metadata.
 func Current() Info {
 	info := Info{Version: Version, Commit: Commit, Go: runtime.Version(), Platform: runtime.GOOS + "/" + runtime.GOARCH}
 	if info.Commit != "" {
@@ -36,6 +32,10 @@ func Current() Info {
 	build, ok := debug.ReadBuildInfo()
 	if !ok {
 		return info
+	}
+
+	if info.Version == "dev" && build.Main.Version != "" && build.Main.Version != "(devel)" {
+		info.Version = build.Main.Version
 	}
 
 	for _, setting := range build.Settings {
