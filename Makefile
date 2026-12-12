@@ -68,7 +68,7 @@ help:
 	  'make release VERSION=v0.1.0-qa.1       Build private QA assets from a clean checkout of a commit on origin/main' \
 	  'make reproducible VERSION=v0.1.0-qa.1  Build the release twice (the second fully rebuilt) and require identical checksums' \
 	  'make release-snapshot  Build public release assets and local Docker images without publishing' \
-	  'make release-public VERSION=v0.1.0    Publish a GitHub release, Homebrew cask and GHCR image from a tagged commit on origin/main' \
+	  'make release-public VERSION=v0.1.0    Publish a GitHub release, Homebrew formula and GHCR image from a tagged commit on origin/main' \
 	  'make gate-fast-setup  Install the tools and dependencies for the offline fast gate' \
 	  'make gate-fast     Offline fmt-check, lint, test, test-installer, ts-check, ts-test' \
 	  'make gate-release  gate-fast, race, reproducible'
@@ -169,22 +169,16 @@ release-public: need-version need-clean need-goreleaser
 	  : "$${GITHUB_TOKEN:?Set GITHUB_TOKEN to a token that can publish to hepdevorg/homebrew-hep}"; \
 	  test "$$(GH_TOKEN="$$GITHUB_TOKEN" gh api repos/hepdevorg/homebrew-hep \
 	    --jq '.visibility == "public" and .default_branch == "main"')" = true || \
-	    { printf '%s\n' 'hepdevorg/homebrew-hep must be public and initialized on main.' >&2; exit 1; }; \
-	  : "$${MACOS_SIGN_P12:?Set the Developer ID Application certificate path}" \
-	    "$${MACOS_SIGN_PASSWORD:?Set the certificate password}" \
-	    "$${MACOS_NOTARY_ISSUER_ID:?Set the App Store Connect issuer ID}" \
-	    "$${MACOS_NOTARY_KEY_ID:?Set the App Store Connect key ID}" \
-	    "$${MACOS_NOTARY_KEY:?Set the App Store Connect key path}"
+	    { printf '%s\n' 'hepdevorg/homebrew-hep must be public and initialized on main.' >&2; exit 1; }
 	$(MAKE) --no-print-directory gate-fast race
 	@set -eu; work="$$(mktemp -d)"; trap 'rm -rf "$$work"' EXIT; \
-	  $(PUBLIC_RELEASE) --skip=publish,notarize; \
+	  $(PUBLIC_RELEASE) --skip=publish; \
 	  cp .local/goreleaser/SHA256SUMS "$$work/first"; \
-	  GOCACHE="$$work/cache" GOCACHEPROG= $(PUBLIC_RELEASE) --skip=publish,notarize; \
+	  GOCACHE="$$work/cache" GOCACHEPROG= $(PUBLIC_RELEASE) --skip=publish; \
 	  cmp "$$work/first" .local/goreleaser/SHA256SUMS; \
-	  printf '%s\n' 'Reproducible: two unsigned GoReleaser builds have identical checksums.'
-	@set -eu; umask 077; log=.local/goreleaser-publish.log; status=0; \
-	  NO_COLOR=1 $(PUBLIC_RELEASE) --fail-fast > "$$log" 2>&1 || status=$$?; \
-	  cat "$$log"; exit "$$status"
+	  printf '%s\n' 'Reproducible: two GoReleaser builds have identical checksums.'; \
+	  HEP_RELEASE_REFERENCE="$$work/first" $(PUBLIC_RELEASE) --fail-fast
+	sh scripts/publish-formula.sh $(VERSION)
 gate-fast-setup: tools harness-deps
 	go mod download
 gate-fast: export QUALITY_OFFLINE := 1

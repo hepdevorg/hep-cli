@@ -95,7 +95,7 @@ it serves nothing and holds no shared state.
    requires identical checksums. Internal QA builds (`v0.x.y-qa.N`) may ship before the first
    public release (owner decision D7). The first release's Todo and Approvals prerequisite
    (backlog decision #13, hep-cli#8) was accepted in [planning#149](https://github.com/hepdevorg/planning/issues/149).
-   `make release-public` publishes stable binaries and the Homebrew cask to a public
+   `make release-public` publishes stable binaries and the Homebrew formula to a public
    distribution repository and the container to GHCR. The Go source stays private.
 
 ## Consequences
