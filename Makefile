@@ -1,5 +1,7 @@
 SHELL := /bin/sh
 .DEFAULT_GOAL := help
+export GOWORK := off
+export GOPRIVATE ?= github.com/hepdevorg/*
 
 VXC_VERSION := v0.4.0
 VTC_REVISION := 2e247a67c462e5155c4042b6e6eee987b7a89264
@@ -48,7 +50,7 @@ RELEASE_FLAGS = -trimpath -buildvcs=false -ldflags "-s -w -buildid= \
   -X github.com/hepdevorg/hep-cli/internal/version.Commit=$(COMMIT)"
 DIST ?= $(CURDIR)/.local/dist
 
-.PHONY: help tools need-vxlint need-vxfmt need-vtc need-node need-version need-clean fmt fmt-check lint test ts-check ts-test race build build-release release reproducible gate-fast gate-release
+.PHONY: help tools need-vxlint need-vxfmt need-vtc need-node need-version need-clean fmt fmt-check lint lint-go test harness-deps ts-check ts-test race build build-release release reproducible gate-fast-setup gate-fast gate-release
 help:
 	@printf '%s\n' \
 	  'make tools         Install the pinned vxlint, vxfmt and VTC tools' \
@@ -62,7 +64,8 @@ help:
 	  'make build         Build the hep command into .local/hep' \
 	  'make release VERSION=v0.1.0-qa.1       From a clean checkout of a commit on origin/main: Linux and macOS binaries, the omp Chat extension modules, SHA256SUMS and GOVERSION in .local/dist/VERSION' \
 	  'make reproducible VERSION=v0.1.0-qa.1  Build the release twice (the second fully rebuilt) and require identical checksums' \
-	  'make gate-fast     fmt-check, lint, test, ts-check, ts-test' \
+	  'make gate-fast-setup  Install the tools and dependencies for the offline fast gate' \
+	  'make gate-fast     Offline fmt-check, lint, test, ts-check, ts-test' \
 	  'make gate-release  gate-fast, race, reproducible'
 tools: need-vxlint need-vxfmt need-vtc
 need-vxlint:
@@ -71,6 +74,9 @@ need-vxfmt:
 	@test -x "$(VXFMT)" || { $(call install-vxc-tool,fmt,vxfmt); }
 need-vtc:
 	@test -x "$(VTC)" || { \
+	  if [ "$${QUALITY_OFFLINE:-}" = 1 ]; then \
+	    printf '%s\n' 'Install the pinned Go test coordinator with make gate-fast-setup.' >&2; exit 1; \
+	  fi; \
 	  set -eu; mkdir -p "$(VTC_BIN)"; tmp=$$(mktemp -d "$(VTC_BIN)/install.XXXXXX"); \
 	  trap 'rm -rf "$$tmp"' EXIT; \
 	  git -C "$$tmp" init -q; \
@@ -89,7 +95,8 @@ fmt: need-vxfmt
 	"$(VXFMT)" -config .vxfmt.yml -cache-dir "$(VXC_CACHE_DIR)" -w $(GO_PACKAGES)
 fmt-check: need-vxfmt
 	"$(VXFMT)" -config .vxfmt.yml -cache-dir "$(VXC_CACHE_DIR)" -check $(GO_PACKAGES)
-lint: fmt-check need-vxlint
+lint: fmt-check lint-go
+lint-go: need-vxlint
 	"$(VXLINT)" -config .golangci.yml -cache-dir "$(VXC_CACHE_DIR)" -timeout "$(VXLINT_TIMEOUT)" ./...
 test race: need-vtc
 	$(VTC_RUN) --gate checks $@
@@ -101,7 +108,8 @@ need-node:
 $(HARNESS_TSC): harness/package.json harness/package-lock.json
 	$(NPM) ci --prefix harness --include=dev --ignore-scripts --no-audit --no-fund
 	@test -x "$@" && touch "$@"
-ts-check: need-node $(HARNESS_TSC)
+harness-deps: need-node $(HARNESS_TSC)
+ts-check: harness-deps
 	$(HARNESS_TSC) -p harness
 ts-test: need-node need-vtc
 	NODE="$(NODE)" $(VTC_RUN) --gate checks ts-test
@@ -135,6 +143,14 @@ reproducible: need-version
 	  cmp "$$repro/a/$(VERSION)/SHA256SUMS" "$$repro/b/$(VERSION)/SHA256SUMS"; \
 	  cat "$$repro/a/$(VERSION)/SHA256SUMS" "$$repro/a/$(VERSION)/GOVERSION"; \
 	  printf '%s\n' 'Reproducible: two builds have identical checksums.'
+gate-fast-setup: tools harness-deps
+	go mod download
+gate-fast: export QUALITY_OFFLINE := 1
+gate-fast: export GOPROXY := off
+gate-fast: export GONOPROXY := none
+gate-fast: export GOVCS := *:off
+gate-fast: export GOSUMDB := off
+gate-fast: export npm_config_offline := true
 gate-fast: lint test ts-check ts-test
 gate-release: gate-fast race
 	@$(MAKE) --no-print-directory reproducible VERSION=$${VERSION:-v0.0.0-gate}
