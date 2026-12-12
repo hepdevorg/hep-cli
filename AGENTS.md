@@ -8,9 +8,8 @@ project; repository-local issues live in `hepdevorg/hep-cli` (the delivery check
 ### Pull requests
 
 Open every pull request as a draft, then mark it ready for review once the local gates pass.
-There is no CI: the local gate at the exact head commit, plus clean review rounds, is the merge
-evidence (RULES.md). Merge with `--match-head-commit`. Write commit messages to a file and
-commit with `git commit -F <file>`.
+See [RULES.md](RULES.md) for the exact-head CI and local merge evidence. Merge with
+`--match-head-commit`. Write commit messages to a file and commit with `git commit -F <file>`.
 
 ### Domain docs
 

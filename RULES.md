@@ -2,14 +2,15 @@
 
 ## Local verification before completing a PR
 
-- **Merge gate:** `make gate-fast` (fmt-check, lint, unit tests, ts-check, ts-test) at the PR
-  head, from the PR's worktree, is the merge evidence (owner decisions 2026-12-09 and
-  2026-12-10, planning `products/org/decisions.md`: a fast gate per PR, each test in one tier).
-  hep-cli has no containers, so it never runs under `with-test-lock`. Until hep-cli has a CI
-  workflow on the runners, the local run is the evidence.
-- **Release gate:** `make gate-release` adds the race detector and the reproducible-release
-  check. It runs before every release (`make release`), and before a merge only when the owner
-  asks for it on a risky PR.
+- **Before each push:** run `make gate-fast` from the PR's worktree. It runs offline after
+  `make gate-fast-setup` installs the tools and dependencies. hep-cli has no containers and
+  does not use `with-test-lock`.
+- **Merge gate:** record the local gate result, link a green `cli-quality` run for the exact
+  PR head, and complete clean review rounds. CI runs on private same-repository PRs (including
+  drafts) and `main`.
+- **Release gate:** CI runs the Go race suite (with Chrome for the capture sandbox tests) and
+  the reproducible-release check after the fast checks. Run `make gate-release` locally before
+  every release (`make release`) and when the owner asks for it on a risky PR.
 - A failing or unrunnable suite blocks completion. Fix the cause; do not skip, narrow or retry
   a suite to make it pass. Record the commands and results in the PR description's
   verification section.
