@@ -75,5 +75,5 @@ dockers_v2:
     sbom: false
     hooks:
       pre:
-        - cmd: 'sh scripts/check-release.sh v{{ .Version }}'
+        - cmd: 'sh scripts/check-release.sh v{{ .Version }}{{ if not .IsSnapshot }} --require-reference{{ end }}'
           output: true

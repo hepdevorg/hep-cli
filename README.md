@@ -1255,6 +1255,9 @@ After the first push, set the GHCR package visibility to **Public** in its packa
    the Homebrew formula from their checksums before the first push. GoReleaser pushes the
    multi-platform GHCR tag and uploads the release assets; the target then updates the tap.
    GitHub's automatic source archives are for the tap, not for hep's private source.
+   If only the tap update fails, retry `sh scripts/publish-formula.sh v0.1.0` from the
+   same checkout with `GITHUB_TOKEN` set. It compares the local manifest with the one
+   GitHub published before updating the formula.
 3. Verify the release checksums, install with Homebrew, curl, and `go install` at the
    exact tag, and pull the GHCR image without signing in. Add reviewed public release notes
    in the distribution repository.

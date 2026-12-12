@@ -6,6 +6,10 @@ dist=.local/goreleaser
 extras=.local/goreleaser-assets
 sums=$dist/SHA256SUMS
 
+if [ "${2-}" = --require-reference ]; then
+    cmp "${HEP_RELEASE_REFERENCE:?Missing reproducible release checksum reference}" "$sums"
+fi
+
 binary_path() {
     platform=${1#"hep_${version}_"}
     case $platform in

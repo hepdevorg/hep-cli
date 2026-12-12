@@ -176,8 +176,8 @@ release-public: need-version need-clean need-goreleaser
 	  cp .local/goreleaser/SHA256SUMS "$$work/first"; \
 	  GOCACHE="$$work/cache" GOCACHEPROG= $(PUBLIC_RELEASE) --skip=publish; \
 	  cmp "$$work/first" .local/goreleaser/SHA256SUMS; \
-	  printf '%s\n' 'Reproducible: two GoReleaser builds have identical checksums.'
-	$(PUBLIC_RELEASE) --fail-fast
+	  printf '%s\n' 'Reproducible: two GoReleaser builds have identical checksums.'; \
+	  HEP_RELEASE_REFERENCE="$$work/first" $(PUBLIC_RELEASE) --fail-fast
 	sh scripts/publish-formula.sh $(VERSION)
 gate-fast-setup: tools harness-deps
 	go mod download
