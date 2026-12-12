@@ -8,6 +8,7 @@ trap 'rm -rf "$work"' EXIT
 export FIXTURE="$work/fixture"
 export HOME="$work/home"
 export PATH="$work/tools:$PATH"
+unset HEP_INSTALL_DIR
 mkdir -p "$FIXTURE" "$HOME" "$work/tools"
 
 cat > "$work/tools/uname" <<'EOF'

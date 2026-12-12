@@ -1227,8 +1227,9 @@ For public releases, use [GoReleaser v2.20.6](https://github.com/goreleaser/gore
 and Docker Buildx with a multi-platform builder (`docker-container` driver). One-time setup:
 initialize `hepdevorg/homebrew-hep` as a public repository with branch `main`, and give a
 release token **Contents: write** on that repository. Keep `hep-cli` and its Go modules
-private. Authenticate Docker to GHCR with a separate token authorized to push
-`ghcr.io/hepdevorg/hep-cli`; pass it via `docker login ghcr.io --password-stdin`.
+private. Authenticate Docker to GHCR with a classic GitHub personal access token with
+`write:packages` (authorize it for org SSO if required). Pass it on stdin to
+`docker login ghcr.io --username <github-login> --password-stdin`.
 After the first push, set the GHCR package visibility to **Public** in its package settings.
 Configure Apple notarization for macOS: `MACOS_SIGN_P12` (Developer ID Application certificate
 path), `MACOS_SIGN_PASSWORD`, `MACOS_NOTARY_ISSUER_ID`, `MACOS_NOTARY_KEY_ID` and
@@ -1249,10 +1250,11 @@ path), `MACOS_SIGN_PASSWORD`, `MACOS_NOTARY_ISSUER_ID`, `MACOS_NOTARY_KEY_ID` an
    make release-public VERSION=v0.1.0  # GITHUB_TOKEN must be in the environment
    ```
 
-   The target runs the release gate and checks the unsigned GoReleaser assets before
-   publishing. GoReleaser notarizes the macOS binaries, pushes the multi-platform GHCR
-   tag, uploads the checksummed release assets, then updates the tap. GitHub's automatic
-   source archives are for the tap, not for hep's private source.
+   The target runs the fast and race checks, then compares two unsigned GoReleaser builds
+   (the second has an empty Go build cache). It requires Apple to accept both macOS
+   binaries and verifies the final artifacts before the first push. GoReleaser pushes the
+   multi-platform GHCR tag, uploads the checksummed release assets, then updates the tap.
+   GitHub's automatic source archives are for the tap, not for hep's private source.
 3. Verify the release checksums, install with Homebrew, curl, and `go install` at the
    exact tag, and pull the GHCR image without signing in. Add reviewed public release notes
    in the distribution repository.

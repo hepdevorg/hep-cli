@@ -9,8 +9,9 @@
   PR head, and complete clean review rounds. CI runs on private same-repository PRs (including
   drafts) and `main`.
 - **Release gate:** CI runs the Go race suite (with Chrome for the capture sandbox tests) and
-  the reproducible-release check after the fast checks. Run `make gate-release` locally before
-  every release (`make release-public` runs it) and when the owner asks for it on a risky PR.
+  the reproducible-release check after the fast checks. Run `make gate-release` locally before a
+  private QA release and when the owner asks for it on a risky PR. `make release-public` runs the
+  same fast and race checks, then checks reproducibility of the unsigned GoReleaser assets.
 - A failing or unrunnable suite blocks completion. Fix the cause; do not skip, narrow or retry
   a suite to make it pass. Record the commands and results in the PR description's
   verification section.

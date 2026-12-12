@@ -93,3 +93,7 @@ dockers_v2:
       org.opencontainers.image.version: 'v{{ .Version }}'
       org.opencontainers.image.revision: '{{ .FullCommit }}'
     sbom: false
+    hooks:
+      pre:
+        - cmd: 'sh scripts/check-release.sh v{{ .Version }}{{ if not .IsSnapshot }} .local/goreleaser-publish.log{{ end }}'
+          output: true
