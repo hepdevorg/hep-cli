@@ -41,15 +41,16 @@ State the chosen option and why it fits the decision drivers.
 func (c *brainCommands) decision() *cobra.Command {
 	var scope string
 
-	group := &cobra.Command{Use: "decision", Short: "Draft Brain decisions"}
+	group := brainGroup("decision", "Draft Brain decisions")
 	cmd := &cobra.Command{
-		Use: "new", Short: "Print a proposed MADR decision template; nothing is written", Args: cobra.NoArgs,
+		Use: "new", Short: "Print a proposed MADR decision template; nothing is written", Args: noArgs,
 		RunE: func(cmd *cobra.Command, _ []string) error {
 			if !brainclient.ValidScope(scope) {
 				return exit.New(exit.Usage, "--scope must name a Brain scope root, such as /divisions/commerce")
 			}
 
 			_, err := fmt.Fprintf(cmd.OutOrStdout(), brainDecisionTemplate, scope)
+
 			return err
 		},
 	}

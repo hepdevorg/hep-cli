@@ -28,6 +28,7 @@ func (c *Client) Revise(
 	}
 
 	method := http.MethodPost
+
 	path := "/v1/items/" + target + ":" + action
 	if action == "retire" {
 		if !ValidPath(target) {
@@ -41,8 +42,10 @@ func (c *Client) Revise(
 
 	headers := http.Header{"Accept": {jsonType}, "If-Match": {match}}
 
-	var body []byte
-	var statuses []int
+	var (
+		body     []byte
+		statuses []int
+	)
 
 	switch action {
 	case "retire", "restore":
@@ -65,6 +68,7 @@ func (c *Client) Revise(
 		}
 
 		headers.Set("Content-Type", jsonType)
+
 		statuses = []int{http.StatusAccepted}
 	default:
 		return Receipt{}, ErrResponse
@@ -96,6 +100,7 @@ func (c *Client) Revise(
 		}
 
 		receipt.ETag = reply.Get("ETag")
+
 		return receipt, nil
 	}
 }

@@ -89,14 +89,14 @@ type brainScope struct {
 }
 
 func (c *brainCommands) scope() *cobra.Command {
-	group := &cobra.Command{Use: "scope", Short: "Inspect readable Brain scopes"}
+	group := brainGroup("scope", "Inspect readable Brain scopes")
 	group.AddCommand(
 		&cobra.Command{
-			Use: "tree", Short: "List readable scopes in their hierarchy", Args: cobra.NoArgs,
+			Use: "tree", Short: "List readable scopes in their hierarchy", Args: noArgs,
 			RunE: func(cmd *cobra.Command, _ []string) error { return c.scopes(cmd, "") },
 		},
 		&cobra.Command{
-			Use: "show <path>", Short: "Show one readable scope", Args: cobra.ExactArgs(1),
+			Use: "show <path>", Short: "Show one readable scope", Args: brainArgs(1, 1),
 			RunE: func(cmd *cobra.Command, args []string) error {
 				path := strings.TrimSuffix(args[0], "/")
 				if !brainclient.ValidScope(path) {
@@ -228,7 +228,7 @@ func (c *brainCommands) show() *cobra.Command {
 	cmd := &cobra.Command{
 		Use:   "show <id|path>",
 		Short: "Show a Brain item and its revision, history or backlinks",
-		Args:  cobra.ExactArgs(1),
+		Args:  brainArgs(1, 1),
 		RunE: func(cmd *cobra.Command, args []string) error {
 			if cmd.Flags().Changed("revision") && revision < 1 {
 				return exit.New(exit.Usage, "--revision must be a positive revision number")

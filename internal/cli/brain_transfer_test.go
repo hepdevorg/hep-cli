@@ -1,7 +1,6 @@
 package cli_test
 
 import (
-	"encoding/json"
 	"fmt"
 	"net/http"
 	"os"
@@ -9,6 +8,8 @@ import (
 	"path/filepath"
 	"strings"
 	"testing"
+
+	"github.com/bytedance/sonic"
 
 	"github.com/hepdevorg/hep-cli/internal/exit"
 )
@@ -18,6 +19,7 @@ func TestBrainTransferObsidian(t *testing.T) {
 	if err := os.Mkdir(filepath.Join(root, "mapped"), 0o700); err != nil {
 		t.Fatal(err)
 	}
+
 	writeBrainTransferFixture(t, root, "mapped/note.md", "# Shared")
 	writeBrainTransferFixture(t, root, "private.md", "# Omitted")
 	mapping := writeBrainTransferFixture(
@@ -30,6 +32,7 @@ func TestBrainTransferObsidian(t *testing.T) {
 		if r.Method != http.MethodPost || r.URL.Path != "/v1/imports" {
 			t.Errorf("unexpected import request: %s %s", r.Method, r.URL)
 		}
+
 		var payload struct {
 			Kind     string `json:"kind"`
 			Mappings []struct {
@@ -40,7 +43,7 @@ func TestBrainTransferObsidian(t *testing.T) {
 				Markdown string `json:"markdown"`
 			} `json:"files"`
 		}
-		if err := json.NewDecoder(r.Body).
+		if err := sonic.ConfigDefault.NewDecoder(r.Body).
 			Decode(&payload); err != nil || payload.Kind != "obsidian" || len(payload.Mappings) != 1 ||
 			payload.Mappings[0].Scope != "/teams/payments" || len(payload.Files) != 1 || payload.Files[0].Path != "mapped/note.md" ||
 			payload.Files[0].Markdown != "# Shared" {
@@ -51,6 +54,7 @@ func TestBrainTransferObsidian(t *testing.T) {
 		w.WriteHeader(http.StatusCreated)
 		fmt.Fprint(w, `{"id":"00000000-0000-7000-8000-000000000001","created":1}`)
 	})
+
 	out, _ := brainExecute(t, env, "", exit.OK, "import", "obsidian", root, "--map", mapping)
 	if !strings.Contains(out, "1 created") {
 		t.Fatalf("bad receipt: %s", out)
@@ -71,9 +75,11 @@ func TestBrainTransferObsidian(t *testing.T) {
 		filepath.Base(mapping),
 		"mappings:\n- directory: mapped\n  scope: /teams/payments\n",
 	)
+
 	if err := os.Symlink(filepath.Join(root, "private.md"), filepath.Join(root, "mapped", "link.md")); err != nil {
 		t.Fatal(err)
 	}
+
 	brainExecute(t, blocked, "", exit.Usage, "import", "obsidian", root, "--map", mapping)
 }
 
@@ -82,10 +88,11 @@ func TestBrainTransferPinnedGit(t *testing.T) {
 	if err != nil {
 		t.Skip("Git is not installed")
 	}
+
 	root := t.TempDir()
-	runGit := func(args ...string) string {
+	runGit := func(cmd *exec.Cmd) string {
 		t.Helper()
-		cmd := exec.CommandContext(t.Context(), git, args...)
+
 		cmd.Dir = root
 		cmd.Env = []string{
 			"GIT_CONFIG_NOSYSTEM=1",
@@ -95,21 +102,27 @@ func TestBrainTransferPinnedGit(t *testing.T) {
 			"GIT_AUTHOR_NAME=Test",
 			"GIT_COMMITTER_NAME=Test",
 		}
+
 		out, err := cmd.CombinedOutput()
 		if err != nil {
-			t.Fatalf("git %s: %v: %s", args[0], err, out)
+			t.Fatalf("%s: %v: %s", cmd, err, out)
 		}
+
 		return strings.TrimSpace(string(out))
 	}
-	runGit("init", "--template=", "-q")
-	runGit("remote", "add", "origin", "https://github.com/Acme/Refunds.git")
+	ctx := t.Context()
+	runGit(exec.CommandContext(ctx, "git", "init", "--template=", "-q"))
+	runGit(exec.CommandContext(ctx, "git", "remote", "add", "origin", "https://github.com/Acme/Refunds.git"))
+
 	if err := os.Mkdir(filepath.Join(root, "docs"), 0o700); err != nil {
 		t.Fatal(err)
 	}
+
 	writeBrainTransferFixture(t, root, "docs/0001-test.md", "# Committed")
-	runGit("add", "docs")
-	runGit("commit", "-qm", "fixture")
-	head := runGit("rev-parse", "HEAD")
+	runGit(exec.CommandContext(ctx, "git", "add", "docs"))
+	runGit(exec.CommandContext(ctx, "git", "commit", "-qm", "fixture"))
+	head := runGit(exec.CommandContext(ctx, "git", "rev-parse", "HEAD"))
+
 	writeBrainTransferFixture(t, root, "docs/0001-test.md", "# Uncommitted")
 
 	env := brainFixture(t, func(w http.ResponseWriter, r *http.Request) {
@@ -120,11 +133,12 @@ func TestBrainTransferPinnedGit(t *testing.T) {
 				Markdown string `json:"markdown"`
 			} `json:"files"`
 		}
-		if err := json.NewDecoder(r.Body).
+		if err := sonic.ConfigDefault.NewDecoder(r.Body).
 			Decode(&request); err != nil || request.Source != "acme/refunds" || request.Revision != head || len(request.Files) != 1 ||
 			request.Files[0].Markdown != "# Committed" {
 			t.Errorf("expected pinned Git content: %+v (%v)", request, err)
 		}
+
 		w.Header().Set("Content-Type", "application/json")
 		w.WriteHeader(http.StatusCreated)
 		fmt.Fprint(w, `{"id":"00000000-0000-7000-8000-000000000001","created":1}`)
@@ -151,8 +165,10 @@ func TestBrainTransferRenderedExport(t *testing.T) {
 		api = "/v1/vault/me/"
 		id  = "00000000-0000-7000-8000-000000000001"
 	)
+
 	env := brainFixture(t, func(w http.ResponseWriter, r *http.Request) {
 		w.Header().Set("Content-Type", "application/json")
+
 		switch r.URL.Path {
 		case api:
 			fmt.Fprint(w, `{"entries":[{"name":"decisions","type":"directory","path":"/people/self/decisions/"}]}`)
@@ -169,29 +185,42 @@ func TestBrainTransferRenderedExport(t *testing.T) {
 			w.WriteHeader(http.StatusNotFound)
 		}
 	})
+
 	out, _ := brainExecute(t, env, "", exit.OK, "export", "--scope", "/me", "--format", "jsonl")
 	if strings.Contains(out, "private-target") || !strings.Contains(out, "[[restricted]]") ||
 		!strings.Contains(out, "/me/decisions/0001-test.md") {
 		t.Fatalf("not a rendered JSONL export: %s", out)
 	}
+
 	destination := filepath.Join(t.TempDir(), "export")
 	brainExecute(t, env, "", exit.OK, "export", "--scope", "/me", "--format", "adr", "--output", destination)
-	file := filepath.Join(destination, "decisions", "0001-test.md")
-	if data, err := os.ReadFile(
-		file,
-	); err != nil ||
+
+	root, err := os.OpenRoot(destination)
+	if err != nil {
+		t.Fatal(err)
+	}
+
+	data, err := root.ReadFile("decisions/0001-test.md")
+	if closeErr := root.Close(); closeErr != nil {
+		t.Fatal(closeErr)
+	}
+
+	if err != nil ||
 		string(data) != "# Choose X\n\nStatus: accepted\n\nUse [[restricted]].\n" {
 		t.Fatalf("not a rendered ADR: %q (%v)", data, err)
 	}
+
 	brainExecute(t, env, "", exit.Usage, "export", "--scope", "/people/another-person")
 	brainExecute(t, env, "", exit.Failure, "export", "--scope", "/me", "--format", "obsidian", "--output", destination)
 }
 
 func writeBrainTransferFixture(t *testing.T, root, name, data string) string {
 	t.Helper()
+
 	file := filepath.Join(root, filepath.FromSlash(name))
 	if err := os.WriteFile(file, []byte(data), 0o600); err != nil {
 		t.Fatal(err)
 	}
+
 	return file
 }

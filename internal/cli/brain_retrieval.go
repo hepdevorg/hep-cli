@@ -29,12 +29,12 @@ type brainRetrieval struct {
 func (c *brainCommands) retrieve(name, short, endpoint string) *cobra.Command {
 	var input brainRetrieval
 
-	cmd := &cobra.Command{Use: name, Short: short, Args: cobra.NoArgs}
+	cmd := &cobra.Command{Use: name, Short: short, Args: noArgs}
 	switch name {
 	case "recall":
-		cmd.Use, cmd.Args = "recall [query]", cobra.MaximumNArgs(1)
+		cmd.Use, cmd.Args = "recall [query]", brainArgs(0, 1)
 	case "search":
-		cmd.Use, cmd.Args = "search <query>", cobra.ExactArgs(1)
+		cmd.Use, cmd.Args = "search <query>", brainArgs(1, 1)
 	default:
 		cmd.Flags().StringVar(&input.Query, "query", "", "Include memory relevant to this query")
 	}
@@ -128,17 +128,20 @@ func (c *brainCommands) runRetrieval(cmd *cobra.Command, endpoint string, input 
 	}
 
 	_, err = fmt.Fprint(cmd.OutOrStdout(), *answer.Text)
+
 	return err
 }
 
 var brainHealthFilters = []string{"never_used", "stale", "pending_retirement", "mandatory_flagged", "quarantined"}
 
 func (c *brainCommands) health() *cobra.Command {
-	var filter, cursor string
-	var limit int
+	var (
+		filter, cursor string
+		limit          int
+	)
 
 	cmd := &cobra.Command{
-		Use: "health", Short: "Show visible vault health counts and items", Args: cobra.NoArgs,
+		Use: "health", Short: "Show visible vault health counts and items", Args: noArgs,
 		RunE: func(cmd *cobra.Command, _ []string) error {
 			if cmd.Flags().Changed("filter") && !slices.Contains(brainHealthFilters, filter) {
 				return exit.New(
@@ -146,6 +149,7 @@ func (c *brainCommands) health() *cobra.Command {
 					"--filter must be never_used, stale, pending_retirement, mandatory_flagged, or quarantined",
 				)
 			}
+
 			if limit < 1 || limit > 100 {
 				return exit.New(exit.Usage, "--limit must be between 1 and 100")
 			}
@@ -154,6 +158,7 @@ func (c *brainCommands) health() *cobra.Command {
 			if filter != "" {
 				query.Set("filter", filter)
 			}
+
 			if cursor != "" {
 				query.Set("cursor", cursor)
 			}
@@ -197,19 +202,23 @@ func printBrainHealth(cmd *cobra.Command, result brainclient.JSONResult) error {
 	}
 
 	out := cmd.OutOrStdout()
+
 	for _, category := range brainHealthFilters {
 		count, ok := health.Counts[category]
 		if !ok || count < 0 {
 			return brainclient.ErrResponse
 		}
+
 		if _, err := fmt.Fprintf(out, "%s: %d\n", category, count); err != nil {
 			return err
 		}
 	}
+
 	for _, item := range health.Items {
 		if !brainclient.ValidID(item.ID) || item.Revision < 1 {
 			return brainclient.ErrResponse
 		}
+
 		if _, err := fmt.Fprintf(
 			out,
 			"%s  %s  revision %d\n",
@@ -220,6 +229,7 @@ func printBrainHealth(cmd *cobra.Command, result brainclient.JSONResult) error {
 			return err
 		}
 	}
+
 	if health.Next != "" {
 		_, err := fmt.Fprintf(out, "Next cursor: %s\n", terminalText(health.Next))
 		return err

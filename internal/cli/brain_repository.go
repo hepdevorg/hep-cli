@@ -14,14 +14,16 @@ import (
 )
 
 func (c *brainCommands) repositoryAdmin() *cobra.Command {
-	var revision int64
-	var acknowledge bool
+	var (
+		revision    int64
+		acknowledge bool
+	)
 
-	group := &cobra.Command{Use: "repository", Short: "Manage Brain publication to a repository"}
+	group := brainGroup("repository", "Manage Brain publication to a repository")
 	allow := &cobra.Command{
 		Use:   "export-allow <repository-id> <item-id>",
 		Short: "Approve one exact revision for disclosure to all repository readers",
-		Args:  cobra.ExactArgs(2),
+		Args:  brainArgs(2, 2),
 		RunE: func(cmd *cobra.Command, args []string) error {
 			if revision < 1 || !acknowledge {
 				return exit.New(
@@ -47,7 +49,7 @@ func (c *brainCommands) repositoryAdmin() *cobra.Command {
 	group.AddCommand(allow, &cobra.Command{
 		Use:   "export-revoke <repository-id> <item-id>",
 		Short: "Remove approval from the repository's next render",
-		Args:  cobra.ExactArgs(2),
+		Args:  brainArgs(2, 2),
 		RunE: func(cmd *cobra.Command, args []string) error {
 			return c.changeRepositoryExport(cmd, args[0], args[1], http.MethodDelete, nil)
 		},
@@ -69,6 +71,7 @@ func (c *brainCommands) changeRepositoryExport(cmd *cobra.Command, repository, i
 	if _, err := run.jsonRequest(cmd, method, "/v1/repositories/"+repository+"/exports/"+id, body); err != nil {
 		return err
 	}
+
 	if method == http.MethodPut {
 		return printBrainChange(cmd, true, "Brain export approved for this revision.", "")
 	}
@@ -80,6 +83,7 @@ func brainRepositoryTarget(repository, id string) error {
 	if !brainclient.ValidRepositoryID(repository) {
 		return exit.New(exit.Usage, "provide a positive numeric GitHub repository ID (at most 18 digits)")
 	}
+
 	if !brainclient.ValidID(id) || id != strings.ToLower(id) {
 		return exit.New(exit.Usage, "provide a canonical lowercase UUID")
 	}
@@ -90,13 +94,13 @@ func brainRepositoryTarget(repository, id string) error {
 func (c *brainCommands) renderCredentials() *cobra.Command {
 	var ttl time.Duration
 
-	group := &cobra.Command{Use: "render-credential", Short: "Manage repository-bound Brain freshness credentials"}
+	group := brainGroup("render-credential", "Manage repository-bound Brain freshness credentials")
 	issue := &cobra.Command{
 		Use:   "issue <repository-id>",
 		Short: "Issue a render-only credential for the repository",
 		Long: "Issue a render-only credential. The token is returned only once, on non-terminal stdout. " +
 			"Pipe it to GitHub Actions secret HEP_BRAIN_RENDER_TOKEN. Use --json to include the credential ID and expiry.",
-		Args: cobra.ExactArgs(1),
+		Args: brainArgs(1, 1),
 		RunE: func(cmd *cobra.Command, args []string) error {
 			return c.issueRenderCredential(cmd, args[0], ttl)
 		},
@@ -105,7 +109,7 @@ func (c *brainCommands) renderCredentials() *cobra.Command {
 	group.AddCommand(issue, &cobra.Command{
 		Use:   "revoke <repository-id> <credential-id>",
 		Short: "Revoke a repository's render credential",
-		Args:  cobra.ExactArgs(2),
+		Args:  brainArgs(2, 2),
 		RunE: func(cmd *cobra.Command, args []string) error {
 			return c.revokeRenderCredential(cmd, args[0], args[1])
 		},
@@ -118,9 +122,11 @@ func (c *brainCommands) issueRenderCredential(cmd *cobra.Command, repository str
 	if !brainclient.ValidRepositoryID(repository) {
 		return exit.New(exit.Usage, "provide a positive numeric GitHub repository ID (at most 18 digits)")
 	}
+
 	if ttl <= 0 || ttl > 30*24*time.Hour {
 		return exit.New(exit.Usage, "--expires-in must be positive and at most 720h")
 	}
+
 	if c.env.Terminal != nil && c.env.Terminal(cmd.OutOrStdout()) {
 		return exit.New(
 			exit.Blocked,
@@ -140,6 +146,7 @@ func (c *brainCommands) issueRenderCredential(cmd *cobra.Command, repository str
 
 	expiresAt := now().UTC().Add(ttl)
 	ctx := cmd.Context()
+
 	issued, err := brainRequest(ctx, run, func(token string) (brainclient.RenderCredential, error) {
 		return run.client.IssueRenderCredential(ctx, token, repository, expiresAt)
 	})
@@ -152,10 +159,12 @@ func (c *brainCommands) issueRenderCredential(cmd *cobra.Command, repository str
 	} else {
 		_, err = fmt.Fprintln(cmd.OutOrStdout(), issued.Token)
 	}
+
 	if err != nil {
 		// A caller-supplied writer may include the bytes it could not write in its error.
 		return exit.New(exit.Failure, "could not write the newly issued Brain credential to stdout")
 	}
+
 	if !jsonOutput(cmd) {
 		// The token was already delivered; failure to write the metadata is not an issuance failure.
 		fmt.Fprintf(

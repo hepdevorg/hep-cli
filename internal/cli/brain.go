@@ -31,14 +31,18 @@ type brainCommands struct {
 	envName string
 }
 
-func brainCommand(env *Env) *cobra.Command {
-	c := brainCommands{env: env}
-	group := &cobra.Command{
-		Use: "brain", Short: "Use the hepos Brain vault and sync repository instructions",
-		Long: "Read and write the live hepos Brain vault, or sync Brain instructions into a repository. " +
-			"Use `hep brain login`, `hep key store brain`, or HEP_BRAIN_API_KEY.",
+func brainGroup(use, short string) *cobra.Command {
+	return &cobra.Command{
+		Use: use, Short: short,
 		RunE: func(cmd *cobra.Command, _ []string) error { return cmd.Help() },
 	}
+}
+
+func brainCommand(env *Env) *cobra.Command {
+	c := brainCommands{env: env}
+	group := brainGroup("brain", "Use the hepos Brain vault and sync repository instructions")
+	group.Long = "Read and write the live hepos Brain vault, or sync Brain instructions into a repository. " +
+		"Use `hep brain login`, `hep key store brain`, or HEP_BRAIN_API_KEY."
 	group.PersistentFlags().StringVar(&c.envName, "env", gateway.DefaultEnv, "hepos environment: qa or prod")
 	group.AddCommand(
 		c.sessionCommand(false),
@@ -274,6 +278,16 @@ func brainError(err error) error {
 		return exit.New(exit.Usage, "Brain Markdown exceeds the 1 MiB request limit")
 	default:
 		return exit.New(exit.Failure, "Brain could not complete the request")
+	}
+}
+
+func brainArgs(minimum, maximum int) cobra.PositionalArgs {
+	return func(cmd *cobra.Command, args []string) error {
+		if len(args) < minimum || len(args) > maximum {
+			return exit.New(exit.Usage, "usage: "+cmd.UseLine())
+		}
+
+		return nil
 	}
 }
 

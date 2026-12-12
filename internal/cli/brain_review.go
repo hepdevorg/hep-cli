@@ -16,9 +16,9 @@ import (
 )
 
 func (c *brainCommands) proposals() *cobra.Command {
-	group := &cobra.Command{Use: "proposals", Short: "Inspect and review Brain proposals"}
+	group := brainGroup("proposals", "Inspect and review Brain proposals")
 	group.AddCommand(&cobra.Command{
-		Use: "list", Short: "List visible proposals", Args: cobra.NoArgs,
+		Use: "list", Short: "List visible proposals", Args: noArgs,
 		RunE: func(cmd *cobra.Command, _ []string) error {
 			run, err := c.run(cmd)
 			if err != nil {
@@ -51,7 +51,7 @@ func (c *brainCommands) proposals() *cobra.Command {
 		{"withdraw", "Withdraw your proposal with a fresh person sign-in"},
 	} {
 		group.AddCommand(&cobra.Command{
-			Use: operation.name + " <id>", Short: operation.help, Args: cobra.ExactArgs(1),
+			Use: operation.name + " <id>", Short: operation.help, Args: brainArgs(1, 1),
 			RunE: func(cmd *cobra.Command, args []string) error {
 				return c.proposal(cmd, operation.name, args[0])
 			},
@@ -128,10 +128,10 @@ func (r *brainRun) policyRows(cmd *cobra.Command) ([]brainPolicyRow, error) {
 }
 
 func (c *brainCommands) policy() *cobra.Command {
-	group := &cobra.Command{Use: "policy", Short: "Inspect and configure Brain approval counts"}
+	group := brainGroup("policy", "Inspect and configure Brain approval counts")
 	group.AddCommand(
 		&cobra.Command{
-			Use: "show", Short: "Show workspace approval counts", Args: cobra.NoArgs,
+			Use: "show", Short: "Show workspace approval counts", Args: noArgs,
 			RunE: c.showPolicy,
 		},
 		&cobra.Command{
@@ -140,7 +140,7 @@ func (c *brainCommands) policy() *cobra.Command {
 			Long: "Set a workspace approval count with `hep brain policy set <level> <action> <count>`.\n" +
 				"Replace all scope overrides with `hep brain policy set <scope-path> <create> <update> <delete>`. " +
 				"Use 'inherit' for a scope count that should follow the workspace level.",
-			Args: cobra.RangeArgs(3, 4), RunE: c.setPolicy,
+			Args: brainArgs(3, 4), RunE: c.setPolicy,
 		},
 	)
 
@@ -298,7 +298,7 @@ func (c *brainCommands) api() *cobra.Command {
 
 	cmd := &cobra.Command{
 		Use: "api <method> </v1/path>", Short: "Call a known Brain JSON endpoint using the current Brain credential",
-		Args: cobra.ExactArgs(2),
+		Args: brainArgs(2, 2),
 		RunE: func(cmd *cobra.Command, args []string) error {
 			method, path := strings.ToUpper(args[0]), args[1]
 

@@ -24,7 +24,7 @@ func (c *brainCommands) init() *cobra.Command {
 	cmd := &cobra.Command{
 		Use:   "init",
 		Short: "Create a repository Brain selection and ignore personal outputs",
-		Args:  cobra.NoArgs,
+		Args:  noArgs,
 		RunE: func(cmd *cobra.Command, _ []string) error {
 			return c.initCheckout(cmd, repo)
 		},
@@ -43,7 +43,7 @@ func (c *brainCommands) sync() *cobra.Command {
 		Long: "Render committed Brain instructions and a separate gitignored personal file. " +
 			"Use --check to verify committed files with no writes or personal configuration. " +
 			"A repository-bound HEP_BRAIN_RENDER_TOKEN is used only by --check.",
-		Args: cobra.NoArgs,
+		Args: noArgs,
 		RunE: func(cmd *cobra.Command, _ []string) error {
 			return c.syncCheckout(cmd, opts)
 		},

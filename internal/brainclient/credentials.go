@@ -40,6 +40,7 @@ func (c *Client) IssueRenderCredential(
 	}
 
 	headers := http.Header{"Accept": {jsonType}, "Content-Type": {jsonType}}
+
 	data, _, _, err := c.exchange(
 		ctx,
 		http.MethodPost,

@@ -1,12 +1,14 @@
 package cli_test
 
 import (
-	"encoding/json"
+	"crypto/rand"
 	"fmt"
 	"net/http"
 	"strings"
 	"testing"
 	"time"
+
+	"github.com/bytedance/sonic"
 
 	"github.com/hepdevorg/hep-cli/internal/cli"
 	"github.com/hepdevorg/hep-cli/internal/exit"
@@ -31,7 +33,7 @@ func TestBrainRepositoryExportApproval(t *testing.T) {
 				Revision    int64 `json:"revision"`
 				Acknowledge bool  `json:"acknowledge_publication"`
 			}
-			if err := json.NewDecoder(r.Body).
+			if err := sonic.ConfigDefault.NewDecoder(r.Body).
 				Decode(&request); err != nil || request.Revision != 3 ||
 				!request.Acknowledge {
 				t.Errorf("export approval did not pin the acknowledged revision: %+v (%v)", request, err)
@@ -43,8 +45,10 @@ func TestBrainRepositoryExportApproval(t *testing.T) {
 		default:
 			t.Errorf("unexpected export method %s", r.Method)
 		}
+
 		w.WriteHeader(http.StatusNoContent)
 	})
+
 	out, _ := brainExecute(
 		t,
 		env,
@@ -61,6 +65,7 @@ func TestBrainRepositoryExportApproval(t *testing.T) {
 	if !strings.Contains(out, "approved") {
 		t.Fatalf("approval was not reported: %q", out)
 	}
+
 	out, _ = brainExecute(
 		t,
 		env,
@@ -79,7 +84,7 @@ func TestBrainRepositoryExportApproval(t *testing.T) {
 
 func TestBrainRenderCredentialIssue(t *testing.T) {
 	now := time.Date(2026, 6, 1, 12, 0, 0, 0, time.UTC)
-	const issuedToken = "brv1.render-fixture-token"
+	issuedToken := "brv1." + rand.Text()
 	env := brainFixture(t, func(w http.ResponseWriter, r *http.Request) {
 		if r.URL.Path != brainCredentialPath || r.Method != http.MethodPost {
 			t.Errorf("unexpected issue route: %s %s", r.Method, r.URL)
@@ -88,8 +93,11 @@ func TestBrainRenderCredentialIssue(t *testing.T) {
 		var request struct {
 			ExpiresAt time.Time `json:"expires_at"`
 		}
+
 		want := now.Add(48 * time.Hour)
-		if err := json.NewDecoder(r.Body).Decode(&request); err != nil || !request.ExpiresAt.Equal(want) {
+		if err := sonic.ConfigDefault.NewDecoder(r.Body).
+			Decode(&request); err != nil ||
+			!request.ExpiresAt.Equal(want) {
 			t.Errorf("wrong credential expiry: got %s, want %s (%v)", request.ExpiresAt, want, err)
 		}
 
@@ -105,6 +113,7 @@ func TestBrainRenderCredentialIssue(t *testing.T) {
 	})
 	env.Gateway = &cli.GatewayHooks{Now: func() time.Time { return now }}
 	args := []string{"render-credential", "issue", brainRepositoryID, "--expires-in", "48h"}
+
 	out, stderr := brainExecute(t, env, "", exit.OK, args...)
 	if out != issuedToken+"\n" || strings.Contains(stderr, issuedToken) ||
 		!strings.Contains(stderr, brainRepositoryItemID) {
@@ -112,11 +121,12 @@ func TestBrainRenderCredentialIssue(t *testing.T) {
 	}
 
 	out, stderr = brainExecute(t, env, "", exit.OK, append(args, "--json")...)
+
 	var issued struct {
 		Token string `json:"token"`
 		ID    string `json:"id"`
 	}
-	if err := json.Unmarshal(
+	if err := sonic.Unmarshal(
 		[]byte(out),
 		&issued,
 	); err != nil || issued.ID != brainRepositoryItemID || issued.Token != issuedToken ||
@@ -126,7 +136,7 @@ func TestBrainRenderCredentialIssue(t *testing.T) {
 }
 
 func TestBrainRenderCredentialRevokeAndFreshness(t *testing.T) {
-	const refusalToken = "brv1.never-print-me"
+	refusalToken := "brv1." + rand.Text()
 	env := brainFixture(t, func(w http.ResponseWriter, r *http.Request) {
 		switch r.Method + " " + r.URL.Path {
 		case http.MethodDelete + " " + brainCredentialPath + "/" + brainRepositoryItemID:
@@ -140,10 +150,12 @@ func TestBrainRenderCredentialRevokeAndFreshness(t *testing.T) {
 			w.WriteHeader(http.StatusNotFound)
 		}
 	})
+
 	out, _ := brainExecute(t, env, "", exit.OK, "render-credential", "revoke", brainRepositoryID, brainRepositoryItemID)
 	if !strings.Contains(out, "revoked") {
 		t.Fatalf("revocation was not reported: %q", out)
 	}
+
 	out, stderr := brainExecute(
 		t,
 		env,

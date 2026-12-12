@@ -1,7 +1,6 @@
 package cli
 
 import (
-	"encoding/json"
 	"errors"
 	"fmt"
 	"net/http"
@@ -32,12 +31,14 @@ type brainExportItem struct {
 
 func (c *brainCommands) exports() *cobra.Command {
 	var scope, format, output string
+
 	cmd := &cobra.Command{
-		Use: "export", Short: "Export readable vault notes without exposing restricted links", Args: cobra.NoArgs,
+		Use: "export", Short: "Export readable vault notes without exposing restricted links", Args: noArgs,
 		RunE: func(cmd *cobra.Command, _ []string) error {
 			if !brainclient.ValidScope(scope) || strings.HasPrefix(scope, "/people/") {
 				return exit.New(exit.Usage, "provide a Brain scope root; use /me for your personal scope")
 			}
+
 			switch format {
 			case "jsonl":
 				if output != "" {
@@ -50,6 +51,7 @@ func (c *brainCommands) exports() *cobra.Command {
 			default:
 				return exit.New(exit.Usage, "--format must be obsidian, adr, or jsonl")
 			}
+
 			return c.runExport(cmd, scope, format, output)
 		},
 	}
@@ -57,6 +59,7 @@ func (c *brainCommands) exports() *cobra.Command {
 	cmd.Flags().StringVar(&format, "format", "jsonl", "Output format: obsidian, adr, or jsonl")
 	cmd.Flags().
 		StringVar(&output, "output", "", "New directory for Obsidian or ADR Markdown files (default: brain-export)")
+
 	return cmd
 }
 
@@ -65,9 +68,10 @@ func (c *brainCommands) runExport(cmd *cobra.Command, scope, format, output stri
 	if err != nil {
 		return err
 	}
+
 	if format == "jsonl" {
-		encoder := json.NewEncoder(cmd.OutOrStdout())
-		encoder.SetEscapeHTML(false)
+		encoder := sonic.ConfigDefault.NewEncoder(cmd.OutOrStdout())
+
 		return walkBrainExport(cmd, run, scope, func(item brainExportItem) error {
 			return encoder.Encode(item)
 		})
@@ -76,12 +80,14 @@ func (c *brainCommands) runExport(cmd *cobra.Command, scope, format, output stri
 	if err := os.Mkdir(output, 0o700); err != nil {
 		return exit.New(exit.Failure, "could not create a new, private Brain export directory")
 	}
+
 	finished := false
 	defer func() {
 		if !finished && os.RemoveAll(output) != nil {
 			err = errors.Join(err, exit.New(exit.Failure, "could not clean up the incomplete export directory"))
 		}
 	}()
+
 	root, err := os.OpenRoot(output)
 	if err != nil {
 		return errBrainWrite
@@ -89,46 +95,57 @@ func (c *brainCommands) runExport(cmd *cobra.Command, scope, format, output stri
 	defer root.Close() //nolint:errcheck // Each file's write and close are checked.
 
 	count := 0
+
 	err = walkBrainExport(cmd, run, scope, func(item brainExportItem) error {
 		if format == "adr" && item.Kind != "decision" {
 			return nil
 		}
+
 		relative := strings.TrimPrefix(item.Path, scope+"/")
 		if !brainMarkdownPath(relative) {
 			return brainclient.ErrResponse
 		}
+
 		if err := root.MkdirAll(filepath.FromSlash(path.Dir(relative)), 0o700); err != nil {
 			return errBrainWrite
 		}
+
 		file, err := root.OpenFile(filepath.FromSlash(relative), os.O_CREATE|os.O_EXCL|os.O_WRONLY, 0o600)
 		if err != nil {
 			return errBrainWrite
 		}
 
 		writeErr := writeBrainExportItem(file, format, item)
+
 		closeErr := file.Close()
 		if writeErr != nil || closeErr != nil {
 			return errBrainWrite
 		}
+
 		count++
+
 		return nil
 	})
 	if err != nil {
 		return err
 	}
+
 	finished = true
 	_, err = fmt.Fprintf(cmd.OutOrStdout(), "Exported %d Brain items.\n", count)
+
 	return err
 }
 
 func walkBrainExport(cmd *cobra.Command, run *brainRun, scope string, emit func(brainExportItem) error) error {
 	ctx := cmd.Context()
+
 	dirs := []string{scope + "/"}
 	for len(dirs) > 0 {
 		dir := dirs[len(dirs)-1]
 		dirs = dirs[:len(dirs)-1]
 		seen := make(map[string]bool)
 		cursor := ""
+
 		for {
 			page, err := brainRequest(ctx, run, func(token string) (brainclient.Page, error) {
 				return run.client.List(ctx, token, dir, cursor)
@@ -136,23 +153,28 @@ func walkBrainExport(cmd *cobra.Command, run *brainRun, scope string, emit func(
 			if err != nil {
 				return err
 			}
+
 			for _, entry := range page.Entries {
 				if !brainOutputPath(entry.Name) || strings.Contains(entry.Name, "/") || seen[entry.Name] {
 					return brainclient.ErrResponse
 				}
+
 				seen[entry.Name] = true
+
 				vaultPath := dir + entry.Name
 				switch entry.Type {
 				case "directory":
 					if !brainclient.ValidPath(vaultPath) {
 						return brainclient.ErrResponse
 					}
+
 					dirs = append(dirs, vaultPath+"/")
 				case "item":
 					result, err := run.jsonRequest(cmd, http.MethodGet, "/v1/vault"+vaultPath, nil)
 					if err != nil {
 						return err
 					}
+
 					var item brainExportItem
 					if sonic.Unmarshal(result.Body, &item) != nil || item.Body == nil ||
 						!brainclient.ValidID(item.ID) ||
@@ -160,6 +182,7 @@ func walkBrainExport(cmd *cobra.Command, run *brainRun, scope string, emit func(
 						item.Revision < 1 {
 						return brainclient.ErrResponse
 					}
+
 					item.Path = vaultPath
 					if err := emit(item); err != nil {
 						return err
@@ -168,15 +191,19 @@ func walkBrainExport(cmd *cobra.Command, run *brainRun, scope string, emit func(
 					return brainclient.ErrResponse
 				}
 			}
+
 			if page.NextCursor == "" {
 				break
 			}
+
 			if len(page.Entries) == 0 || page.NextCursor == cursor {
 				return brainclient.ErrResponse
 			}
+
 			cursor = page.NextCursor
 		}
 	}
+
 	return nil
 }
 
@@ -196,9 +223,12 @@ func writeBrainExportItem(out *os.File, format string, item brainExportItem) err
 
 		header = "---\n" + string(frontmatter) + "---\n"
 	}
+
 	if _, err := out.WriteString(header); err != nil {
 		return err
 	}
+
 	_, err := out.WriteString(*item.Body)
+
 	return err
 }
