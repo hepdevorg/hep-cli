@@ -1,55 +1,66 @@
-<img src="docs/assets/hepos-mark.svg" width="63" height="35" alt="">
+<picture>
+  <img src="docs/assets/hepos-mark.svg" width="63" height="35" alt="">
+</picture>
 
 # hep
 
-**Your hepos workspace, from the terminal.**
+**See what’s ready to work on in your hepos workspace.**
 
-Connect Claude Code, Codex, OpenCode, Pi, or omp to hepos Gateway. Find ready tasks and check approvals from the same terminal.
+Install `hep`, sign in, and see your team’s ready tasks without claiming anything. You can also use `hep` to connect your coding assistant to hepos Gateway or check approvals.
 
-[Install hep](#install) · [Latest release][release] · [Commands](#commands)
-
-[release]: https://github.com/hepdevorg/homebrew-hep/releases/latest
+[Already installed? Sign in](#getting-started) · [Command reference](#commands)
 
 ## Install
 
-Install on macOS or Linux (amd64 and arm64). No GitHub account required.
+### 1. Install with Homebrew
+
+`hep` runs on macOS and Linux (amd64 and arm64). You don't need a GitHub account to install it.
 
 ```sh
 brew install hepdevorg/hep/hep
 hep version
 ```
 
-Run `brew upgrade hepdevorg/hep/hep` to update. If `hep version` shows an older build, use `command -v hep` to see which install is first on your `PATH`.
-
-Without Homebrew, use the [shell installer](https://github.com/hepdevorg/homebrew-hep#shell-installer)
-or download a [release binary][release] and verify it against `SHA256SUMS`.
+`hep version` prints the build your terminal found. Without Homebrew, follow the [shell installer](https://github.com/hepdevorg/homebrew-hep#shell-installer) or [manual download guide](https://github.com/hepdevorg/homebrew-hep#manual-download) to verify, install, and put `hep` on your `PATH`. Then run `hep version`.
 
 ## Getting started
 
-You'll need access to a hepos workspace to sign in. If you don't have one, ask your team
-for an invitation.
+### 2. Sign in and choose your workspace
+
+You'll need an invitation to a hepos workspace. The Todo example also requires Todo access in that workspace.
 
 ```sh
 hep login
 ```
 
-Open the address `hep login` prints, confirm the device code, and choose your workspace.
+Leave the terminal open. In your browser, open the address `hep` prints, confirm the device code, and choose the workspace whose tasks you want to see. Continue once `hep login` reports a successful sign-in. If the code expires, run `hep login` again.
++
++**Optional: confirm your workspace.** You can skip this check and go straight to Todo.
 
-Run `hep workspaces list` to check your selection. The `*` marks your current workspace.
+```sh
+hep workspaces list
+```
 
-Try a command for a product you can access:
+The `*` marks the workspace `hep` will use. If it marks the wrong one, run `hep login` again and choose the right workspace. If you can't list workspaces, use the workspace you selected in the browser.
 
-- **Find a task:** `hep todo ready` lists ready work without claiming a task.
-- **Connect a coding tool:** Run `hep install gateway` in a terminal and pick the tools
-  you want to configure. Add `--dry-run` to preview the changes. After installing, run
-  `hep status` to check what was set up.
+### 3. See what’s ready in Todo
 
-If you can't access a product, ask a workspace admin to enable it, then run `hep login`
-again. Use `hep --help` to explore or `hep logout` to sign out.
+```sh
+hep todo ready
+```
 
-**Have a suggestion or found a bug?** [Open a public GitHub issue](https://github.com/hepdevorg/hep-cli/issues/new).
-If something went wrong, include your OS, the command you ran, and `hep version`.
-Don't include tokens or device codes.
+This prints task IDs and titles from the workspace you just selected. It doesn't claim or change any tasks. `No matching items.` means there’s no ready work to show right now.
+
+If you can’t access Todo, ask a workspace admin for access and sign in again. You can also skip Todo and [connect a coding tool](#next-steps) instead.
+
+## Next steps
+
+- **Connect a coding tool:** If your workspace has Gateway, run `hep install gateway` in a terminal and pick your tools. Add `--dry-run` to preview the changes. After installing, run `hep status` to check what was set up. See [Gateway sign-in by tool](#hepos-gateway-login-mode-the-default).
+- **Work on a task:** See the [Todo command examples](#hep-todo) when you’re ready to claim one.
+- **Find other commands:** Run `hep --help` to explore, or `hep logout` to sign out.
+- **Update a Homebrew install:** Run `brew upgrade hepdevorg/hep/hep`. If the version looks wrong after updating, use `command -v hep` to see which executable your shell picked.
+
+**Have a suggestion or found a bug?** [Open a public GitHub issue](https://github.com/hepdevorg/hep-cli/issues/new). If something went wrong, include your OS, the command you ran, and `hep version`. Don't include tokens or device codes.
 
 ## Commands
 
