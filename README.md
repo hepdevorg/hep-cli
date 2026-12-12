@@ -1,49 +1,55 @@
-# hep-cli: the hepos command-line client
+<img src="docs/assets/hepos-mark.svg" width="63" height="35" alt="">
 
-`hep` is the command-line client for hepos products. It will host `hep gateway` (hepos
-Gateway), `hep todo` (hepos Todo) and `hep approvals` (hepos Approvals); see
-[#2](https://github.com/hepdevorg/hep-cli/issues/2) and
-[ADR 0001](docs/adr/0001-hep-cli-architecture.md).
+# hep
 
-This is not the CLI of the archived `hepdevorg/hep` proof of concept.
+**Your hepos workspace, from the terminal.**
 
-## Install hep
+Connect Claude Code, Codex, OpenCode, Pi, or omp to hepos Gateway. Find ready tasks and check approvals from the same terminal.
 
-Stable binaries support Linux and macOS on amd64 and arm64.
+[Install hep](#install) · [Latest release][release] · [Commands](#commands)
 
-- **GitHub:** Download `hep_<tag>_<os>_<arch>` and `SHA256SUMS` from
-  [the release](https://github.com/hepdevorg/homebrew-hep/releases). Verify the matching
-  checksum with `sha256sum` (Linux) or `shasum -a 256` (macOS), then create
-  `$HOME/.local/bin` and run `install -m 0755 hep_<tag>_<os>_<arch> "$HOME/.local/bin/hep"`.
-  Put that directory on `PATH`.
-- **Homebrew:** `brew install hepdevorg/hep/hep`.
-- **Docker:** `docker run --rm ghcr.io/hepdevorg/hep-cli:v0.1.0 version --json` (use the
-  released tag). The nonroot image is for headless commands; it does not include a browser,
-  Git, or a host credential store.
-- **Installer:** Downloads the stable binary, verifies its checksum, and installs it to
-  `$HOME/.local/bin`. Set `HEP_INSTALL_DIR` to override the directory. To pin a version,
-  use that tag in the URL and pass it to `sh install.sh` as the first argument.
+[release]: https://github.com/hepdevorg/homebrew-hep/releases/latest
 
-  ```sh
-  curl -q --proto '=https' --proto-redir '=https' -fsSL \
-    https://github.com/hepdevorg/homebrew-hep/releases/latest/download/install.sh -o install.sh
-  # Review install.sh before running it.
-  sh install.sh
-  ```
+## Install
 
-- **Go source:** Requires Go 1.27.1 or later and GitHub read access to this repository and its
-  private hepos modules. With GitHub CLI signed in, run:
+Install on macOS or Linux (amd64 and arm64). No GitHub account required.
 
-  ```sh
-  gh auth setup-git
-  GOPRIVATE='github.com/hepdevorg/*' go install github.com/hepdevorg/hep-cli/cmd/hep@v0.1.0
-  ```
+```sh
+brew install hepdevorg/hep/hep
+hep version
+```
 
-  Use the desired release tag and put `$(go env GOPATH)/bin` (or your `GOBIN`) on `PATH`.
-  Public binary and container installs do not require this GitHub access.
+Run `brew upgrade hepdevorg/hep/hep` to update. If `hep version` shows an older build, use `command -v hep` to see which install is first on your `PATH`.
 
-macOS binaries are not notarized. Use Homebrew or the shell installer if macOS blocks a
-binary downloaded through a browser.
+Without Homebrew, use the [shell installer](https://github.com/hepdevorg/homebrew-hep#shell-installer)
+or download a [release binary][release] and verify it against `SHA256SUMS`.
+
+## Getting started
+
+You'll need access to a hepos workspace to sign in. If you don't have one, ask your team
+for an invitation.
+
+```sh
+hep login
+```
+
+Open the address `hep login` prints, confirm the device code, and choose your workspace.
+
+Run `hep workspaces list` to check your selection. The `*` marks your current workspace.
+
+Try a command for a product you can access:
+
+- **Find a task:** `hep todo ready` lists ready work without claiming a task.
+- **Connect a coding tool:** Run `hep install gateway` in a terminal and pick the tools
+  you want to configure. Add `--dry-run` to preview the changes. After installing, run
+  `hep status` to check what was set up.
+
+If you can't access a product, ask a workspace admin to enable it, then run `hep login`
+again. Use `hep --help` to explore or `hep logout` to sign out.
+
+**Have a suggestion or found a bug?** [Open a public GitHub issue](https://github.com/hepdevorg/hep-cli/issues/new).
+If something went wrong, include your OS, the command you ran, and `hep version`.
+Don't include tokens or device codes.
 
 ## Commands
 
@@ -283,7 +289,7 @@ Sign in with `hep login --env qa` (use `prod` for production), store a scoped wo
 with `hep key store todo --env qa` (`--key-stdin < key.txt` from a pipe), or provide the key
 in `HEP_TODO_API_KEY`. The variable takes precedence over a stored key, which takes precedence
 over the human sign-in. Never put a key on the command line. Use the same `--env` on
-every command in a workflow; this QA build defaults to `qa`.
+every command in a workflow. Production is the default; pass `--qa` or `--env qa` for QA.
 
 With a key, Todo's refusals say what to do: 401 means the key is unknown, expired or revoked
 (create one in Accounts → Workspace → API keys); 403 `grant_required` names the missing grant
@@ -1192,6 +1198,21 @@ not the spec's 1/2/3 ([planning#138](https://github.com/hepdevorg/planning/issue
 
 ## Development
 
+### Build from source
+
+This repository is public. Building `v0.1.0` requires Go 1.27.1 or later and GitHub read
+access to its private Go dependencies. If Git doesn't already have credentials for those
+repositories, run `gh auth login` and `gh auth setup-git` once. Then install:
+
+```sh
+GOPRIVATE='github.com/hepdevorg/*' go install github.com/hepdevorg/hep-cli/cmd/hep@v0.1.0
+```
+
+Use the desired tag. Add your `GOBIN`, or `$(go env GOPATH)/bin` if unset, to `PATH`.
+Use Homebrew or a release binary if you don't have dependency access.
+
+### Local checks
+
 Requirements: Go (see `go.mod`), Node 23.6 or later and npm (the harness extension checks).
 
 ```sh
@@ -1216,24 +1237,26 @@ race suite and release reproducibility without publishing anything. See
 
 ### Releases
 
-For private QA releases, build from a clean checkout of a commit on `origin/main`:
+For internal QA builds, build from a clean checkout of a commit on `origin/main`:
 
 ```sh
 make gate-release VERSION=v0.1.0-qa.1
 make release VERSION=v0.1.0-qa.1
 ```
 
-Upload every file from `.local/dist/v0.1.0-qa.1/` to the private `hep-cli` prerelease.
+Share every file from `.local/dist/v0.1.0-qa.1/` through an access-controlled location,
+not a public GitHub release.
 `make reproducible VERSION=…` builds twice, the second a full rebuild with an empty cache.
 
 For public releases, use [GoReleaser v2.20.6](https://github.com/goreleaser/goreleaser/releases/tag/v2.20.6)
 and Docker Buildx with a multi-platform builder (`docker-container` driver). One-time setup:
 initialize `hepdevorg/homebrew-hep` as a public repository with branch `main`, and give a
-release token **Contents: write** on that repository. Keep `hep-cli` and its Go modules
-private. Authenticate Docker to GHCR with a classic GitHub personal access token with
-`write:packages` (authorize it for org SSO if required). Pass it on stdin to
+release token **Contents: write** on that repository. Some Go dependencies require
+repository read access. To authenticate Docker to GHCR, use a classic GitHub personal
+access token with `write:packages` (authorize it for org SSO if required). Pass it on stdin to
 `docker login ghcr.io --username <github-login> --password-stdin`.
-After the first push, set the GHCR package visibility to **Public** in its package settings.
+Keep the GHCR package **Internal** unless the owner approves a public image after reviewing
+its contents.
 
 1. Run `make release-snapshot` to validate the config and build without uploading. It builds
    four binaries and their tarballs, checks the installer and bundle checksums, generates
@@ -1254,13 +1277,14 @@ After the first push, set the GHCR package visibility to **Public** in its packa
    (the second has an empty Go build cache). It verifies the final artifacts and generates
    the Homebrew formula from their checksums before the first push. GoReleaser pushes the
    multi-platform GHCR tag and uploads the release assets; the target then updates the tap.
-   GitHub's automatic source archives are for the tap, not for hep's private source.
+   GitHub's automatic source archives are for the tap repository, not the CLI.
    If only the tap update fails, retry `sh scripts/publish-formula.sh v0.1.0` from the
    same checkout with `GITHUB_TOKEN` set. It compares the local manifest with the one
    GitHub published before updating the formula.
-3. Verify the release checksums, install with Homebrew, curl, and `go install` at the
-   exact tag, and pull the GHCR image without signing in. Add reviewed public release notes
-   in the distribution repository.
+3. Verify that Homebrew, the shell installer, and direct downloads work without GitHub
+   credentials. Check the release checksums. With authenticated access, run `go install`
+   at the exact tag and pull the GHCR image. Test an anonymous pull only if the package
+   is public. Add reviewed release notes in the distribution repository.
 
 Release binaries are built without cgo, with `-trimpath`, no build ID, the `go.mod` toolchain
 and pinned target levels (`GOAMD64=v1`, `GOARM64=v8.0`), and no inherited `GOFLAGS`.
