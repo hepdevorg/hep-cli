@@ -50,6 +50,8 @@ type Profile struct {
 	ApprovalsAPI, ApprovalsConsole string
 	// ChatAPI is the Chat API origin, ChatConsole its console's origin.
 	ChatAPI, ChatConsole string
+	// BrainAPI is the hepos Brain API origin.
+	BrainAPI string
 	// AccountsConsole is the Accounts console origin, where scoped workspace
 	// keys (hep_) are made.
 	AccountsConsole string
@@ -64,6 +66,9 @@ type Profile struct {
 	PublishAPI string
 	// chatDevice selects the isolated Chat device seat credential.
 	chatDevice bool
+	// brainCLI selects Brain's standalone public device client.
+	brainCLI    bool
+	brainIssuer string
 	// hosts names the overridden origins (Override): "" for the compiled
 	// ones.
 	hosts string
@@ -82,6 +87,8 @@ var profiles = map[string]Profile{
 		ApprovalsAPI:     "https://api.approvals.qa.hep.dev",
 		ApprovalsConsole: "https://app.approvals.qa.hep.dev",
 		ChatAPI:          "https://api.chat.qa.hep.dev",
+		BrainAPI:         "https://api.brain.qa.hepinfra.dev",
+		brainIssuer:      "https://id.qa.hepinfra.dev",
 		ChatConsole:      "https://app.chat.qa.hep.dev",
 		PublishAPI:       "https://api.hepf.qa.hep.dev",
 		FlowsAPI:         "https://api.flows.qa.hep.dev",
@@ -107,6 +114,7 @@ var profiles = map[string]Profile{
 		ApprovalsAPI:     "https://api.approvals.hep.dev",
 		ApprovalsConsole: "https://app.approvals.hep.dev",
 		ChatAPI:          "https://api.chat.hep.dev",
+		BrainAPI:         "https://api.brain.hep.dev",
 		ChatConsole:      "https://app.chat.hep.dev",
 		PublishAPI:       "https://api.hepf.hep.dev",
 		FlowsAPI:         "https://api.flows.hep.dev",
@@ -177,6 +185,7 @@ const (
 	AudienceApprovals = "approvals"
 	AudiencePublish   = "publish"
 	AudienceChat      = "chat"
+	AudienceBrain     = "brain"
 	// AudienceChatDevice identifies the separate Chat device seat credential.
 	AudienceChatDevice = "chat-device"
 	// AudienceAccounts is the account API's own audience (accounts ADR 0022):
@@ -218,9 +227,27 @@ func (p Profile) ForChatDevice() Profile {
 	return p
 }
 
+const brainCLIClient = "brains-cli"
+
+var brainCLIAudiences = [...]Audience{{ID: AudienceBrain, Name: "hepos Brain", Resource: "brains-api"}}
+
+// ForBrainCLI selects Brain's device-code sign-in, separate from hep's shared sign-in.
+func (p Profile) ForBrainCLI() Profile {
+	p.brainCLI = true
+	if p.brainIssuer != "" {
+		p.Issuer = p.brainIssuer
+	}
+
+	return p
+}
+
 func (p Profile) deviceClient() string {
 	if p.chatDevice {
 		return chatSeatClient
+	}
+
+	if p.brainCLI {
+		return brainCLIClient
 	}
 
 	return HepClient
@@ -229,6 +256,10 @@ func (p Profile) deviceClient() string {
 func (p Profile) sessionAudiences() []Audience {
 	if p.chatDevice {
 		return chatSeatAudiences[:]
+	}
+
+	if p.brainCLI {
+		return brainCLIAudiences[:]
 	}
 
 	audiences := p.Audiences()
@@ -241,12 +272,20 @@ func (p Profile) loginCommand() string {
 		return "hep chat device join --env " + p.Name
 	}
 
+	if p.brainCLI {
+		return "hep brain login --env " + p.Name
+	}
+
 	return "hep login --env " + p.Name
 }
 
 func (p Profile) signInName() string {
 	if p.chatDevice {
 		return "Chat device"
+	}
+
+	if p.brainCLI {
+		return "Brain"
 	}
 
 	return "hepos"
@@ -261,7 +300,7 @@ func (p Profile) Audience(id string) (Audience, bool) {
 		}
 	}
 
-	if id == AudienceAccounts && !p.chatDevice {
+	if id == AudienceAccounts && !p.chatDevice && !p.brainCLI {
 		return accountsAudience, true
 	}
 

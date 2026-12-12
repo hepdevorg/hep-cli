@@ -15,7 +15,7 @@ import (
 // legacyCredentialDir identifies only the previous file store in the config
 // root this command is using. No other root is searched.
 func (s *Service) legacyCredentialDir(profile Profile) string {
-	if profile.chatDevice || s.Dir == "" || s.SessionDir == "" || s.Dir == s.SessionDir {
+	if profile.chatDevice || profile.brainCLI || s.Dir == "" || s.SessionDir == "" || s.Dir == s.SessionDir {
 		return ""
 	}
 

@@ -76,6 +76,8 @@ type fakeIssuer struct {
 	// refused are the audiences the approval did not grant: the issuer
 	// answers invalid_target for them.
 	refused atomic.Pointer[[]string]
+	// brain enables the standalone Brain audience in Brain command fixtures.
+	brain bool
 	// The last form posted to each endpoint.
 	deviceForm, refreshForm, revokeForm atomic.Pointer[url.Values]
 	// resources are the resources of every token request, in order, and
@@ -125,7 +127,8 @@ func (i *fakeIssuer) refuse(audiences ...string) { i.refused.Store(&audiences) }
 func (i *fakeIssuer) granted(audience string) bool {
 	refused := i.refused.Load()
 
-	return (slices.Contains(hepAudiences, audience) || audience == accountsAudience) &&
+	return (slices.Contains(hepAudiences, audience) || audience == accountsAudience ||
+		i.brain && audience == "brains-api") &&
 		(refused == nil || !slices.Contains(*refused, audience))
 }
 
