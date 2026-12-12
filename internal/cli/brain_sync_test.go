@@ -7,6 +7,7 @@ import (
 	"net/http"
 	"net/http/httptest"
 	"os"
+	"os/exec"
 	"path/filepath"
 	"strings"
 	"sync/atomic"
@@ -90,9 +91,10 @@ func TestBrainSyncCommittedAndPersonal(t *testing.T) {
 
 	env := brainFixture(t, func(w http.ResponseWriter, r *http.Request) {
 		var req struct {
-			Repository string `json:"repository"`
-			Mode       string `json:"mode"`
-			Budget     int    `json:"budget_lines"`
+			Repository string          `json:"repository"`
+			Mode       string          `json:"mode"`
+			Budget     int             `json:"budget_lines"`
+			Committed  json.RawMessage `json:"committed_selection"`
 			Selection  struct {
 				Include []struct {
 					Scope   string   `json:"scope"`
@@ -126,7 +128,8 @@ func TestBrainSyncCommittedAndPersonal(t *testing.T) {
 		case "committed":
 			committed.Add(1)
 
-			if strings.Join(scopes, ",") != "/company" || req.Selection.Include[0].Subject != "go/**" ||
+			if req.Committed != nil || strings.Join(scopes, ",") != "/company" ||
+				req.Selection.Include[0].Subject != "go/**" ||
 				strings.Join(req.Selection.Include[0].Kinds, ",") != "learning" ||
 				strings.Join(req.Selection.Include[0].Applies.Paths, ",") != "**/*.go" ||
 				strings.Join(req.Selection.Include[0].Applies.Languages, ",") != "go" {
@@ -135,19 +138,24 @@ func TestBrainSyncCommittedAndPersonal(t *testing.T) {
 
 			fmt.Fprintf(
 				w,
-				`{"resolution_etag":"committed-etag","agents_md":"Shared memory\n","rules":[{"name":"go.md","content":%q}],"ignored_excludes":[{"reason":"mandatory","detail":"private ignore reason"}]}`,
+				`{"resolution_etag":"committed-etag","agents_md":"Shared memory\n","rules":[{"name":"go.md","content":%q}],"ignored_excludes":[{"selector_index":0,"reason":"mandatory_learning","id":"private ignore reason"}]}`,
 				brainRule,
 			)
 		case "personal":
 			personal.Add(1)
 
-			if strings.Join(scopes, ",") != "/company,/me,/teams/guild" {
+			if !strings.Contains(string(req.Committed), `"scope":"/company"`) ||
+				strings.Contains(
+					string(req.Committed),
+					"/me",
+				) || strings.Contains(string(req.Committed), "/teams/guild") ||
+				strings.Join(scopes, ",") != "/company,/me,/teams/guild" {
 				t.Error("personal selectors not merged in order")
 			}
 
 			fmt.Fprint(
 				w,
-				`{"resolution_etag":"personal-etag","agents_md":"not for AGENTS","rules":[{"name":"private.md","content":"not for rules"}],"personal_md":"Private memory\n"}`,
+				`{"resolution_etag":"personal-etag","agents_md":"not for AGENTS","rules":[{"name":"private.md","content":"not for rules"}],"personal_md":"Private memory\n","ignored_excludes":[{"selector_index":2,"reason":"accepted_decision"}]}`,
 			)
 		default:
 			t.Error("invalid render mode")
@@ -159,8 +167,9 @@ func TestBrainSyncCommittedAndPersonal(t *testing.T) {
 	env.Source["GITHUB_REPOSITORY_ID"] = "99999"
 
 	brainFile(t, root, ".gitignore", "/.brain.local.yaml\n/CLAUDE.local.md\n")
-	brainFile(t, env.Source["HOME"], ".config/hep/brain.yaml", "include: [{scope: /me}]\n")
-	brainFile(t, root, ".brain.local.yaml", "include: [{scope: /teams/guild}]\n")
+	brainFile(t, root, ".brain.yaml", brainSyncConfig+"exclude: [{tags: [shared]}]\n")
+	brainFile(t, env.Source["HOME"], ".config/hep/brain.yaml", "include: [{scope: /me}]\nexclude: [{tags: [home]}]\n")
+	brainFile(t, root, ".brain.local.yaml", "include: [{scope: /teams/guild}]\nexclude: [{tags: [local]}]\n")
 	brainFile(
 		t,
 		root,
@@ -171,7 +180,8 @@ func TestBrainSyncCommittedAndPersonal(t *testing.T) {
 	brainFile(t, root, brainRuleDir+"/handwritten.txt", "retain")
 
 	_, warning := brainExecute(t, env, "", exit.OK, "sync", "--dry-run")
-	if !strings.Contains(warning, "ignored excludes for mandatory learnings or accepted decisions") ||
+	if !strings.Contains(warning, ".brain.yaml exclude[0]: mandatory learning") ||
+		!strings.Contains(warning, ".brain.local.yaml exclude[0]: accepted decision") ||
 		strings.Contains(warning, "private ignore reason") {
 		t.Fatalf("expected a sanitized warning for ignored excludes: %s", warning)
 	}
@@ -184,12 +194,16 @@ func TestBrainSyncCommittedAndPersonal(t *testing.T) {
 	brainMissing(t, root, "CLAUDE.local.md")
 	brainExecute(t, env, "", exit.OK, "sync")
 
-	want := "Unmanaged intro\r\n\r\n<!-- hep-brain:begin etag=committed-etag -->\nShared memory\n<!-- hep-brain:end -->\nUnmanaged footer"
+	want := "Unmanaged intro\r\n\r\n<!-- hep-brain:begin etag=committed-etag -->\n<!-- hep-brain:agents AGENTS.md -->\nShared memory\n<!-- hep-brain:end -->\nUnmanaged footer"
 	if got := brainRead(t, root, "AGENTS.md"); got != want {
 		t.Fatalf("managed replacement changed unmanaged content: %q", got)
 	}
 
-	if got := brainRead(t, root, brainRuleDir+"/go.md"); got != brainRule {
+	if got := brainRead(
+		t,
+		root,
+		brainRuleDir+"/go.md",
+	); got != brainRule+"<!-- hep-brain:rule "+brainRuleDir+"/go.md -->\n" {
 		t.Fatalf("rule = %q", got)
 	}
 
@@ -220,7 +234,7 @@ func TestBrainSyncCheckDriftAndIsolation(t *testing.T) {
 			r.Header.Get("Authorization") != "Bearer "+brainRenderKey ||
 			sonic.ConfigDefault.NewDecoder(r.Body).Decode(&req) != nil || string(req["repository"]) != `"4231"` ||
 			string(req["mode"]) != `"committed"` || string(req["check"]) != "true" ||
-			strings.Contains(string(req["selection"]), "/me") {
+			req["committed_selection"] != nil || strings.Contains(string(req["selection"]), "/me") {
 			t.Error("check did not use isolated render credentials and committed input")
 			w.WriteHeader(http.StatusUnauthorized)
 
@@ -249,7 +263,7 @@ func TestBrainSyncCheckDriftAndIsolation(t *testing.T) {
 		w.Header().Set("Content-Type", "application/json")
 		fmt.Fprint(
 			w,
-			`{"resolution_etag":"current","agents_md":"private body\n","rules":[{"name":"go.md","content":"rule\n"}]}`,
+			`{"resolution_etag":"current","agents_md":"private body\n","rules":[{"name":"go.md","content":"rule\n"}],"ignored_excludes":[{"selector_index":1,"reason":"accepted_decision","id":"private body"}]}`,
 		)
 	}))
 	t.Cleanup(server.Close)
@@ -260,6 +274,7 @@ func TestBrainSyncCheckDriftAndIsolation(t *testing.T) {
 		"HEP_BRAIN_RENDER_TOKEN": brainRenderKey, "GITHUB_REPOSITORY_ID": "4231",
 	}}
 	root := brainCheckout(t, &env)
+	brainFile(t, root, ".brain.yaml", brainSyncConfig+"exclude: [{tags: [other]}, {tags: [private-selector]}]\n")
 	brainFile(t, root, ".brain.local.yaml", "bad: [ malformed personal")
 	brainFile(t, home, ".config/hep/brain.yaml", "local config should never be read [")
 	brainFile(t, root, "CLAUDE.local.md", "user local text")
@@ -268,7 +283,8 @@ func TestBrainSyncCheckDriftAndIsolation(t *testing.T) {
 		t.Helper()
 
 		out, stderr := brainExecute(t, env, "", want, "sync", "--check")
-		if strings.Contains(out+stderr, "private body") || strings.Contains(out+stderr, brainRenderKey) {
+		if strings.Contains(out+stderr, "private body") || strings.Contains(out+stderr, brainRenderKey) ||
+			strings.Contains(out+stderr, "private-selector") {
 			t.Fatal("check leaked rendered content or bearer")
 		}
 
@@ -278,13 +294,13 @@ func TestBrainSyncCheckDriftAndIsolation(t *testing.T) {
 	run(exit.Conflict)
 	brainMissing(t, root, "AGENTS.md")
 
-	block := "<!-- hep-brain:begin etag=current -->\nprivate body\n<!-- hep-brain:end -->\n"
+	block := "<!-- hep-brain:begin etag=current -->\n<!-- hep-brain:agents AGENTS.md -->\nprivate body\n<!-- hep-brain:end -->\n"
 	brainFile(t, root, "AGENTS.md", "Fresh unmanaged text\n"+block)
 	run(exit.Conflict)
 	brainMissing(t, root, brainRuleDir+"/go.md")
 	brainFile(t, root, brainRuleDir+"/go.md", "old rule\n")
 	run(exit.Conflict)
-	brainFile(t, root, brainRuleDir+"/go.md", "rule\n")
+	brainFile(t, root, brainRuleDir+"/go.md", "rule\n<!-- hep-brain:rule "+brainRuleDir+"/go.md -->\n")
 	brainFile(t, root, brainRuleDir+"/obsolete.md", "old rule\n")
 	run(exit.Conflict)
 
@@ -295,7 +311,10 @@ func TestBrainSyncCheckDriftAndIsolation(t *testing.T) {
 	brainFile(t, root, "AGENTS.md", strings.Replace(block, "current", "stale", 1))
 	run(exit.Conflict)
 	brainFile(t, root, "AGENTS.md", block+"Unmanaged footer\n")
-	run(exit.OK)
+
+	if warning := run(exit.OK); !strings.Contains(warning, ".brain.yaml exclude[1]: accepted decision") {
+		t.Fatalf("check did not identify the ignored selector: %s", warning)
+	}
 
 	if stderr := run(exit.Auth); !strings.Contains(stderr, "render credential") {
 		t.Fatalf("missing render-specific auth error: %s", stderr)
@@ -319,6 +338,127 @@ func TestBrainSyncCheckDriftAndIsolation(t *testing.T) {
 	if requests.Load() != 9 {
 		t.Fatal("an empty render credential fell back to a workspace credential")
 	}
+}
+
+func TestBrainSyncMovedOutputs(t *testing.T) {
+	for _, tc := range []struct {
+		name, agents, rules string
+		tracked             bool
+	}{
+		{"defaults", "AGENTS.md", brainRuleDir, false},
+		{"tracked custom", "docs/agent.md", "docs/old-rules", true},
+	} {
+		t.Run(tc.name, func(t *testing.T) {
+			env := brainFixture(t, func(w http.ResponseWriter, _ *http.Request) {
+				w.Header().Set("Content-Type", "application/json")
+				fmt.Fprint(
+					w,
+					`{"resolution_etag":"fresh","agents_md":"shared","rules":[{"name":"go.md","content":"rule\n"}]}`,
+				)
+			})
+			root := brainCheckout(t, &env)
+			oldRule := tc.rules + "/go.md"
+
+			brainFile(
+				t,
+				root,
+				".brain.yaml",
+				"version: 1\noutputs: {agents_md: "+tc.agents+", path_rules: "+tc.rules+"}\n",
+			)
+			brainExecute(t, env, "", exit.OK, "sync")
+			block, rule := brainRead(t, root, tc.agents), brainRead(t, root, oldRule)
+			human := "Intro\r\n" + block + "Footer"
+			brainFile(t, root, tc.agents, human)
+			brainFile(t, root, tc.rules+"/notes.md", "keep my notes")
+			brainFile(t, root, "example.md", "```md\n"+block+rule+"```\n")
+			brainFile(t, root, "private.md", strings.Replace(block, tc.agents, "private.md", 1))
+
+			if tc.tracked {
+				cmd := exec.CommandContext(
+					t.Context(),
+					"git",
+					"update-index",
+					"--add",
+					"--",
+					"docs/agent.md",
+					"docs/old-rules/go.md",
+					"example.md",
+				)
+				cmd.Dir = root
+				cmd.Env = []string{"GIT_CONFIG_NOSYSTEM=1", "GIT_CONFIG_GLOBAL=/dev/null"}
+
+				if output, err := cmd.CombinedOutput(); err != nil {
+					t.Fatalf("track fixtures: %v: %s", err, output)
+				}
+			}
+
+			brainFile(t, root, ".brain.yaml", "version: 1\noutputs: {agents_md: new.md, path_rules: new-rules}\n")
+			brainExecute(t, env, "", exit.OK, "sync")
+
+			// A merge candidate can contain both fresh destinations and obsolete files.
+			brainFile(t, root, oldRule, rule)
+			brainExecute(t, env, "", exit.Conflict, "sync", "--check")
+			brainExecute(t, env, "", exit.OK, "sync", "--dry-run")
+
+			if brainRead(t, root, oldRule) != rule {
+				t.Fatal("a read-only command removed a stale rule")
+			}
+
+			brainExecute(t, env, "", exit.OK, "sync")
+			brainFile(t, root, tc.agents, human)
+			brainExecute(t, env, "", exit.Conflict, "sync", "--check")
+
+			if brainRead(t, root, tc.agents) != human {
+				t.Fatal("check wrote a stale block")
+			}
+
+			brainExecute(t, env, "", exit.OK, "sync")
+
+			if brainRead(t, root, tc.agents) != "Intro\r\nFooter" ||
+				brainRead(t, root, tc.rules+"/notes.md") != "keep my notes" ||
+				brainRead(t, root, "example.md") != "```md\n"+block+rule+"```\n" ||
+				brainRead(t, root, "private.md") != strings.Replace(block, tc.agents, "private.md", 1) {
+				t.Fatal("moving outputs damaged text outside the managed destinations")
+			}
+
+			brainMissing(t, root, oldRule)
+			brainExecute(t, env, "", exit.OK, "sync", "--check")
+			brainFile(t, root, tc.agents, human)
+
+			outside := t.TempDir()
+			brainFile(t, outside, "rule.md", rule)
+
+			if err := os.Symlink(filepath.Join(outside, "rule.md"), filepath.Join(root, oldRule)); err != nil {
+				t.Fatal(err)
+			}
+
+			brainExecute(t, env, "", exit.Usage, "sync")
+
+			if brainRead(t, outside, "rule.md") != rule || brainRead(t, root, tc.agents) != human {
+				t.Fatal("unsafe retired path was not refused before applying changes")
+			}
+		})
+	}
+}
+
+func TestBrainSyncMovedRulesWouldEraseHumanText(t *testing.T) {
+	env := brainFixture(t, func(w http.ResponseWriter, _ *http.Request) {
+		w.Header().Set("Content-Type", "application/json")
+		fmt.Fprint(w, `{"resolution_etag":"fresh","agents_md":"shared","rules":[]}`)
+	})
+	root := brainCheckout(t, &env)
+	brainFile(t, root, ".brain.yaml", "version: 1\noutputs: {agents_md: docs/agent.md}\n")
+	brainFile(t, root, "docs/agent.md", "Handwritten instructions\n")
+	brainExecute(t, env, "", exit.OK, "sync")
+	before := brainRead(t, root, "docs/agent.md")
+	brainFile(t, root, ".brain.yaml", "version: 1\noutputs: {path_rules: docs}\n")
+	brainExecute(t, env, "", exit.Conflict, "sync")
+
+	if brainRead(t, root, "docs/agent.md") != before {
+		t.Fatal("repurposing the parent directory erased handwritten instructions")
+	}
+
+	brainMissing(t, root, "AGENTS.md")
 }
 
 func TestBrainInitUsesChain(t *testing.T) {
@@ -377,6 +517,7 @@ func TestBrainSyncRejectsBadPathsAndDocuments(t *testing.T) {
 	for _, cfg := range []string{
 		"version: 1\noutputs: {agents_md: '../AGENTS.md'}\n",
 		"version: 1\noutputs: {path_rules: .git/hooks}\n",
+		"version: 1\noutputs: {agents_md: CLAUDE.local.md}\n",
 		"version: 1\ninclude: [{scpoe: /company}]\n",
 		"version: 1\ninclude: [{scope: /me}]\n",
 		"version: 1\ninclude: [{scope: true}]\n",
@@ -410,7 +551,8 @@ func TestBrainSyncRejectsBadPathsAndDocuments(t *testing.T) {
 func TestBrainSyncPersonalOutputMustBeIgnored(t *testing.T) {
 	env := brainFixture(t, func(w http.ResponseWriter, r *http.Request) {
 		var req struct {
-			Mode string `json:"mode"`
+			Mode      string          `json:"mode"`
+			Committed json.RawMessage `json:"committed_selection"`
 		}
 
 		if sonic.ConfigDefault.NewDecoder(r.Body).Decode(&req) != nil {
@@ -420,6 +562,10 @@ func TestBrainSyncPersonalOutputMustBeIgnored(t *testing.T) {
 		w.Header().Set("Content-Type", "application/json")
 
 		if req.Mode == "personal" {
+			if string(req.Committed) != "{}" {
+				t.Error("personal render omitted the empty committed selection")
+			}
+
 			fmt.Fprint(w, `{"resolution_etag":"local","agents_md":"","rules":[],"personal_md":"only for me"}`)
 
 			return
@@ -428,6 +574,7 @@ func TestBrainSyncPersonalOutputMustBeIgnored(t *testing.T) {
 		fmt.Fprint(w, `{"resolution_etag":"committed","agents_md":"shared","rules":[]}`)
 	})
 	root := brainCheckout(t, &env)
+	brainFile(t, root, ".brain.yaml", "version: 1\n")
 	brainFile(t, root, ".brain.local.yaml", "outputs: {local: .claude/PRIVATE.md}\n")
 
 	brainExecute(t, env, "", exit.Usage, "sync")

@@ -328,7 +328,9 @@ func (c *brainCheckoutFS) git(ctx context.Context, env *Env, args ...string) ([]
 		//nolint:gosec // The executable is absolute and outside the checkout; callers supply fixed Git operations and validated paths.
 		cmd := exec.CommandContext(ctx, git, append(base, args...)...)
 		cmd.Dir = cwd
-		cmd.Env = []string{"GIT_CONFIG_NOSYSTEM=1", "GIT_CONFIG_GLOBAL=/dev/null"}
+		cmd.Env = []string{
+			"GIT_CONFIG_NOSYSTEM=1", "GIT_CONFIG_GLOBAL=/dev/null", "GIT_OPTIONAL_LOCKS=0", "GIT_NO_LAZY_FETCH=1",
+		}
 
 		return cmd.Output()
 	}

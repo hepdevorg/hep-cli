@@ -36,11 +36,12 @@ type Selection struct {
 
 // RenderRequest requests one visibility tier and an optional line budget.
 type RenderRequest struct {
-	Repository  string    `json:"repository"`
-	Mode        string    `json:"mode"`
-	Selection   Selection `json:"selection"`
-	BudgetLines int       `json:"budget_lines,omitempty"`
-	Check       bool      `json:"check,omitempty"`
+	Repository         string     `json:"repository"`
+	Mode               string     `json:"mode"`
+	Selection          Selection  `json:"selection"`
+	CommittedSelection *Selection `json:"committed_selection,omitempty"`
+	BudgetLines        int        `json:"budget_lines,omitempty"`
+	Check              bool       `json:"check,omitempty"`
 }
 
 // Rule is one path-scoped Markdown instruction file.
@@ -49,13 +50,20 @@ type Rule struct {
 	Content string `json:"content"`
 }
 
+// IgnoredExclude identifies a zero-based exclude in the submitted selection.
+// Item IDs and other server-supplied detail are not part of CLI diagnostics.
+type IgnoredExclude struct {
+	SelectorIndex int    `json:"selector_index"`
+	Reason        string `json:"reason"`
+}
+
 // Rendered holds the server-rendered Markdown, without local management markers.
 type Rendered struct {
-	ETag           string `json:"resolution_etag"`
-	Agents         string `json:"agents_md"`
-	Rules          []Rule `json:"rules"`
-	Personal       string `json:"personal_md"`
-	IgnoredExclude int    `json:"-"`
+	ETag            string           `json:"resolution_etag"`
+	Agents          string           `json:"agents_md"`
+	Rules           []Rule           `json:"rules"`
+	Personal        string           `json:"personal_md"`
+	IgnoredExcludes []IgnoredExclude `json:"ignored_excludes,omitempty"`
 }
 
 // Render obtains current Markdown for a repository and visibility tier.
@@ -73,21 +81,28 @@ func (c *Client) Render(ctx context.Context, bearer string, input RenderRequest)
 	}
 
 	var result struct {
-		ETag           string            `json:"resolution_etag"`
-		Agents         *string           `json:"agents_md"`
-		Rules          json.RawMessage   `json:"rules"`
-		Personal       string            `json:"personal_md"`
-		IgnoredExclude []json.RawMessage `json:"ignored_excludes"`
+		ETag            string           `json:"resolution_etag"`
+		Agents          *string          `json:"agents_md"`
+		Rules           json.RawMessage  `json:"rules"`
+		Personal        string           `json:"personal_md"`
+		IgnoredExcludes []IgnoredExclude `json:"ignored_excludes"`
 	}
 	if sonic.Unmarshal(data, &result) != nil || result.ETag == "" || result.Agents == nil || len(result.Rules) == 0 {
 		return Rendered{}, ErrResponse
 	}
 
+	for _, ignored := range result.IgnoredExcludes {
+		if ignored.SelectorIndex < 0 || ignored.SelectorIndex >= len(input.Selection.Exclude) ||
+			ignored.Reason != "mandatory_learning" && ignored.Reason != "accepted_decision" {
+			return Rendered{}, ErrResponse
+		}
+	}
+
 	out := Rendered{
-		ETag:           result.ETag,
-		Agents:         *result.Agents,
-		Personal:       result.Personal,
-		IgnoredExclude: len(result.IgnoredExclude),
+		ETag:            result.ETag,
+		Agents:          *result.Agents,
+		Personal:        result.Personal,
+		IgnoredExcludes: result.IgnoredExcludes,
 	}
 
 	var rules []struct {

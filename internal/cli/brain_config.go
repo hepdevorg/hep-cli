@@ -168,7 +168,8 @@ func brainCommittedConfig(root *brainCheckoutFS) (brainConfig, error) {
 
 	cfg.Outputs.Rules = strings.TrimSuffix(cfg.Outputs.Rules, "/")
 	if !brainMarkdownPath(cfg.Outputs.Agents) || !brainOutputPath(cfg.Outputs.Rules) ||
-		brainPathsOverlap(cfg.Outputs.Agents, cfg.Outputs.Rules) {
+		brainPathsOverlap(cfg.Outputs.Agents, cfg.Outputs.Rules) ||
+		brainPathsOverlap(cfg.Outputs.Agents, brainLocalFile) || brainPathsOverlap(cfg.Outputs.Rules, brainLocalFile) {
 		return cfg, brainConfigError(brainConfigName, "outputs must be distinct paths inside the checkout")
 	}
 

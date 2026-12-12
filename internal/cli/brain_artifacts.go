@@ -14,6 +14,8 @@ import (
 const (
 	brainMarkerBegin = "<!-- hep-brain:begin"
 	brainMarkerEnd   = "<!-- hep-brain:end -->"
+	brainAgentsOwner = "<!-- hep-brain:agents "
+	brainRuleOwner   = "<!-- hep-brain:rule "
 )
 
 type brainFileChange struct {
@@ -49,7 +51,7 @@ func brainMarkerLine(line []byte) bool {
 	return bytes.HasPrefix(line, []byte(brainMarkerBegin)) || bytes.HasPrefix(line, []byte("<!-- hep-brain:end"))
 }
 
-func brainBlock(etag, body string) ([]byte, error) {
+func brainBlock(etag, body, committedPath string) ([]byte, error) {
 	if !brainETagValid(etag) {
 		return nil, brainclient.ErrResponse
 	}
@@ -61,11 +63,17 @@ func brainBlock(etag, body string) ([]byte, error) {
 	}
 
 	var block bytes.Buffer
-	block.Grow(len(body) + len(etag) + len(brainMarkerBegin) + len(brainMarkerEnd) + 15)
+	block.Grow(len(body) + len(etag) + len(brainMarkerBegin) + len(brainMarkerEnd) +
+		len(brainAgentsOwner) + len(committedPath) + 20)
 	block.WriteString(brainMarkerBegin)
 	block.WriteString(" etag=")
 	block.WriteString(etag)
 	block.WriteString(" -->\n")
+
+	if committedPath != "" {
+		block.WriteString(brainAgentsOwner + committedPath + " -->\n")
+	}
+
 	block.WriteString(body)
 
 	if body != "" && !strings.HasSuffix(body, "\n") {
@@ -169,7 +177,7 @@ func planBrainBlock(
 	return change, nil
 }
 
-func (c *brainCheckoutFS) listRules(dir string) (map[string]struct{}, error) {
+func (c *brainCheckoutFS) listRules(dir string, retired bool) (map[string]struct{}, error) {
 	exists, err := c.directory(dir)
 	if err != nil || !exists {
 		return nil, err
@@ -188,6 +196,10 @@ func (c *brainCheckoutFS) listRules(dir string) (map[string]struct{}, error) {
 
 	rules := make(map[string]struct{}, len(entries))
 	for _, entry := range entries {
+		if retired && entry.IsDir() {
+			continue
+		}
+
 		if entry.IsDir() || entry.Type()&fs.ModeSymlink != 0 {
 			return nil, errBrainPath
 		}
@@ -203,6 +215,25 @@ func (c *brainCheckoutFS) listRules(dir string) (map[string]struct{}, error) {
 	}
 
 	return rules, nil
+}
+
+// Rules own whole files. Refuse to repurpose a former block destination
+// until its surrounding handwritten instructions have been moved elsewhere.
+func (c *brainCheckoutFS) readRule(path string) (brainCheckoutFile, error) {
+	file, err := c.read(path)
+	if err != nil || !bytes.Contains(file.bytes, []byte(brainAgentsOwner)) || !brainOwnedBlock(path, file.bytes) {
+		return file, err
+	}
+
+	start, end, valid := brainBlockSpan(file.bytes)
+	if !valid || start != 0 || end != len(file.bytes) {
+		return brainCheckoutFile{}, exit.New(
+			exit.Conflict,
+			"Brain rules would overwrite text outside a managed block; move the text or choose another rules directory",
+		)
+	}
+
+	return file, nil
 }
 
 func (c *brainCheckoutFS) planRules(
@@ -231,7 +262,14 @@ func (c *brainCheckoutFS) planRules(
 	// Remove obsolete names first, including case-only renames on macOS.
 	for name := range current {
 		if names[strings.ToLower(name)] != name {
-			changes = append(changes, brainFileChange{path: filepath.Join(dir, name), remove: true})
+			path := filepath.Join(dir, name)
+			if !check {
+				if _, err := c.readRule(path); err != nil {
+					return nil, err
+				}
+			}
+
+			changes = append(changes, brainFileChange{path: path, remove: true})
 		}
 	}
 
@@ -243,13 +281,23 @@ func (c *brainCheckoutFS) planRules(
 		if _, exists := current[rule.Name]; exists {
 			var err error
 
-			file, err = c.read(path)
+			file, err = c.readRule(path)
 			if err != nil {
 				return nil, err
 			}
 		}
 
-		if file.exists && bytes.Equal(file.bytes, []byte(rule.Content)) {
+		// Leave path-scoped YAML frontmatter at the very start of the file.
+		suffix := brainRuleOwner + path + " -->\n"
+		if !strings.HasSuffix(rule.Content, "\n") {
+			suffix = "\n" + suffix
+		}
+
+		if content, ok := bytes.CutSuffix(
+			file.bytes,
+			[]byte(suffix),
+		); ok &&
+			bytes.Equal(content, []byte(rule.Content)) {
 			continue
 		}
 
@@ -260,7 +308,7 @@ func (c *brainCheckoutFS) planRules(
 
 		change := brainFileChange{path: path, mode: mode}
 		if !check {
-			change.body = []byte(rule.Content)
+			change.body = []byte(rule.Content + suffix)
 		}
 
 		changes = append(changes, change)

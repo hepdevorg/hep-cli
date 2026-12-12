@@ -4,6 +4,7 @@ import (
 	"bytes"
 	"context"
 	"errors"
+	"fmt"
 	"io/fs"
 	"net/http"
 	"os"
@@ -232,14 +233,24 @@ func (c *brainCommands) syncCheckout(cmd *cobra.Command, opts brainSyncOptions) 
 		return brainSyncServiceError(err, renderOnly)
 	}
 
+	retired, err := checkout.retiredChanges(ctx, c.env, &input, opts.check)
+	if err != nil {
+		return err
+	}
+
 	changes, err := checkout.committedChanges(&input, committed, opts.check)
 	if err != nil {
 		return brainSyncServiceError(err, renderOnly)
 	}
 
-	if opts.check {
-		c.warnBrainExcludes(cmd, committed.IgnoredExclude)
+	if len(retired) > 0 {
+		changes = append(retired, changes...)
+	}
 
+	n := len(input.cfg.Exclude)
+	c.warnBrainExcludes(cmd, committed.IgnoredExcludes, n, n)
+
+	if opts.check {
 		if len(changes) != 0 {
 			return exit.New(
 				exit.Conflict,
@@ -250,7 +261,7 @@ func (c *brainCommands) syncCheckout(cmd *cobra.Command, opts brainSyncOptions) 
 		return printBrainChange(cmd, false, "", "Brain instructions are up to date.")
 	}
 
-	local, ignored, err := c.personalChange(ctx, checkout, run, request, &input)
+	local, err := c.personalChange(cmd, checkout, run, request, &input)
 	if err != nil {
 		return brainSyncServiceError(err, false)
 	}
@@ -258,8 +269,6 @@ func (c *brainCommands) syncCheckout(cmd *cobra.Command, opts brainSyncOptions) 
 	if local.path != "" {
 		changes = append(changes, local)
 	}
-
-	c.warnBrainExcludes(cmd, committed.IgnoredExclude+ignored)
 
 	if opts.dryRun {
 		return printBrainChange(
@@ -277,9 +286,28 @@ func (c *brainCommands) syncCheckout(cmd *cobra.Command, opts brainSyncOptions) 
 	return printBrainChange(cmd, len(changes) != 0, "Updated Brain instructions.", "Brain instructions are up to date.")
 }
 
-func (c *brainCommands) warnBrainExcludes(cmd *cobra.Command, count int) {
-	if count != 0 {
-		c.env.warnOnce(cmd.ErrOrStderr())("Brain ignored excludes for mandatory learnings or accepted decisions")
+func (c *brainCommands) warnBrainExcludes(
+	cmd *cobra.Command,
+	ignored []brainclient.IgnoredExclude,
+	globalStart, localStart int,
+) {
+	warn := c.env.warnOnce(cmd.ErrOrStderr())
+
+	for _, exclude := range ignored {
+		file, index := brainConfigName, exclude.SelectorIndex
+		switch {
+		case index >= localStart:
+			file, index = brainLocalConfig, index-localStart
+		case index >= globalStart:
+			file, index = "global brain.yaml", index-globalStart
+		}
+
+		reason := "mandatory learning"
+		if exclude.Reason == "accepted_decision" {
+			reason = "accepted decision"
+		}
+
+		warn(fmt.Sprintf("Brain ignored %s exclude[%d]: %s", file, index, reason))
 	}
 }
 
@@ -294,7 +322,7 @@ func (c *brainCheckoutFS) syncInput() (brainSyncInput, error) {
 		return brainSyncInput{}, err
 	}
 
-	rules, err := c.listRules(cfg.Outputs.Rules)
+	rules, err := c.listRules(cfg.Outputs.Rules, false)
 	if err != nil {
 		return brainSyncInput{}, err
 	}
@@ -307,7 +335,7 @@ func (c *brainCheckoutFS) committedChanges(
 	committed brainclient.Rendered,
 	check bool,
 ) ([]brainFileChange, error) {
-	block, err := brainBlock(committed.ETag, committed.Agents)
+	block, err := brainBlock(committed.ETag, committed.Agents, input.cfg.Outputs.Agents)
 	if err != nil {
 		return nil, err
 	}
@@ -353,35 +381,39 @@ func renderBrain(ctx context.Context, run *brainRun, input brainclient.RenderReq
 }
 
 func (c *brainCommands) personalChange(
-	ctx context.Context,
+	cmd *cobra.Command,
 	checkout *brainCheckoutFS,
 	run *brainRun,
 	request brainclient.RenderRequest,
 	input *brainSyncInput,
-) (brainFileChange, int, error) {
+) (brainFileChange, error) {
+	ctx := cmd.Context()
 	output := brainLocalFile
 	request.Mode = "personal"
+	request.CommittedSelection = &input.cfg.Selection
 
 	global, err := c.readGlobalBrainConfig()
 	if err != nil {
-		return brainFileChange{}, 0, err
+		return brainFileChange{}, err
 	}
 
 	if err := applyBrainPersonal(global.bytes, "personal Brain config", &request.Selection, &output); err != nil {
-		return brainFileChange{}, 0, err
+		return brainFileChange{}, err
 	}
+
+	localStart := len(request.Selection.Exclude)
 
 	local, err := checkout.read(brainLocalConfig)
 	if err != nil {
-		return brainFileChange{}, 0, err
+		return brainFileChange{}, err
 	}
 
 	if err := applyBrainPersonal(local.bytes, brainLocalConfig, &request.Selection, &output); err != nil {
-		return brainFileChange{}, 0, err
+		return brainFileChange{}, err
 	}
 
 	if brainPathsOverlap(output, input.cfg.Outputs.Agents) || brainPathsOverlap(output, input.cfg.Outputs.Rules) {
-		return brainFileChange{}, 0, brainConfigError(
+		return brainFileChange{}, brainConfigError(
 			"personal Brain config",
 			"local output overlaps a committed output",
 		)
@@ -389,30 +421,30 @@ func (c *brainCommands) personalChange(
 
 	file, err := checkout.read(output)
 	if err != nil {
-		return brainFileChange{}, 0, err
+		return brainFileChange{}, err
 	}
 
 	personal, err := renderBrain(ctx, run, request)
 	if err != nil {
-		return brainFileChange{}, 0, err
+		return brainFileChange{}, err
 	}
 
 	var block []byte
 
 	if personal.Personal != "" {
 		if err := checkout.canWritePersonal(ctx, c.env, output); err != nil {
-			return brainFileChange{}, 0, err
+			return brainFileChange{}, err
 		}
 
-		block, err = brainBlock(personal.ETag, personal.Personal)
+		block, err = brainBlock(personal.ETag, personal.Personal, "")
 		if err != nil {
-			return brainFileChange{}, 0, err
+			return brainFileChange{}, err
 		}
 	}
 
-	change, err := planBrainBlock(output, file, block, 0o600, false)
+	c.warnBrainExcludes(cmd, personal.IgnoredExcludes, len(input.cfg.Exclude), localStart)
 
-	return change, personal.IgnoredExclude, err
+	return planBrainBlock(output, file, block, 0o600, false)
 }
 
 func (c *brainCommands) readGlobalBrainConfig() (brainCheckoutFile, error) {

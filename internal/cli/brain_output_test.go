@@ -34,6 +34,7 @@ func TestBrainMarkdownJSON(t *testing.T) {
 
 	plain, _ := brainExecute(t, env, "", exit.OK, "decision", "new", "--scope", "/teams/payments")
 	out, _ = brainExecute(t, env, "", exit.OK, "--json", "decision", "new", "--scope", "/teams/payments")
+
 	if err := sonic.Unmarshal([]byte(out), &result); err != nil || result.Markdown != plain ||
 		!strings.Contains(result.Markdown, "/teams/payments/decisions/") {
 		t.Fatalf("decision JSON lost the scoped template: %q", out)

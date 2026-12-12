@@ -46,10 +46,16 @@ to the GitHub `origin`; both `init` and `sync` accept `--repo OWNER/NAME` or a
 numeric GitHub repository ID.
 
 Run `hep brain sync` and commit `.brain.yaml`, the managed block in `AGENTS.md`,
-and the managed Markdown files under `.claude/rules/brain/`. Text outside the
-managed block and files outside the managed rules directory are left alone. Set
+and the managed Markdown files under `.claude/rules/brain/`. Set
 `outputs.agents_md`, `outputs.path_rules`, or `budget_lines` in `.brain.yaml` to
-override the defaults.
+override the defaults. After changing destinations, sync removes obsolete
+Brain-marked rules and blocks, keeping text outside the blocks. It checks Git's
+index and the two default destinations, not arbitrary untracked files. If you
+never tracked a previous custom output, remove it yourself. Commit the removals
+alongside the new files.
+
+If a mandatory learning or accepted decision overrides an exclude, sync reports
+the selection file and the zero-based `exclude` index without printing the item.
 
 For personal additions, use `$XDG_CONFIG_HOME/hep/brain.yaml` (default
 `~/.config/hep/brain.yaml`) and `.brain.local.yaml` in the checkout. Personal
