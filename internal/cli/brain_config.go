@@ -8,7 +8,8 @@ import (
 
 	"gopkg.in/yaml.v3"
 
-	"github.com/hepdevorg/hep-cli/internal/brainclient"
+	brainclient "github.com/hepdevorg/brains/client"
+
 	"github.com/hepdevorg/hep-cli/internal/exit"
 )
 

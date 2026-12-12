@@ -7,7 +7,8 @@ import (
 	"path/filepath"
 	"strings"
 
-	"github.com/hepdevorg/hep-cli/internal/brainclient"
+	brainclient "github.com/hepdevorg/brains/client"
+
 	"github.com/hepdevorg/hep-cli/internal/exit"
 )
 
