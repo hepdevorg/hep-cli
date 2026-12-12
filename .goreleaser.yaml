@@ -1,0 +1,95 @@
+version: 2
+project_name: hep
+
+dist: .local/goreleaser
+
+before:
+  hooks:
+    - make stage-public-assets
+
+builds:
+  - main: ./cmd/hep
+    binary: hep
+    goos: [linux, darwin]
+    goarch: [amd64, arm64]
+    goamd64: [v1]
+    goarm64: [v8.0]
+    flags: [-trimpath, -buildvcs=false]
+    ldflags:
+      - >-
+        -s -w -buildid=
+        -X github.com/hepdevorg/hep-cli/internal/version.Version=v{{ .Version }}
+        -X github.com/hepdevorg/hep-cli/internal/version.Commit={{ .FullCommit }}
+    mod_timestamp: '{{ .CommitTimestamp }}'
+
+notarize:
+  macos:
+    - enabled: '{{ not .IsSnapshot }}'
+      sign:
+        certificate: '{{ .Env.MACOS_SIGN_P12 }}'
+        password: '{{ .Env.MACOS_SIGN_PASSWORD }}'
+      notarize:
+        issuer_id: '{{ .Env.MACOS_NOTARY_ISSUER_ID }}'
+        key_id: '{{ .Env.MACOS_NOTARY_KEY_ID }}'
+        key: '{{ .Env.MACOS_NOTARY_KEY }}'
+        wait: true
+
+archives:
+  - id: binaries
+    formats: [binary]
+    name_template: 'hep_v{{ .Version }}_{{ .Os }}_{{ .Arch }}'
+  - id: tarballs
+    formats: [tar.gz]
+    name_template: 'hep_v{{ .Version }}_{{ .Os }}_{{ .Arch }}'
+    builds_info:
+      owner: root
+      group: root
+      mtime: '2000-01-01T00:00:00Z'
+    files: ['none*']
+
+checksum:
+  name_template: SHA256SUMS
+  extra_files: &extras
+    - glob: .local/goreleaser-assets/omp-chat*.ts
+    - glob: .local/goreleaser-assets/GOVERSION
+    - glob: scripts/install.sh
+
+snapshot:
+  version_template: '0.0.0-snapshot'
+
+changelog:
+  disable: true
+
+release:
+  github:
+    owner: hepdevorg
+    name: homebrew-hep
+  target_commitish: main
+  header: |
+    hep is the command-line client for hepos products. The assets below support
+    macOS and Linux on amd64 and arm64. Verify downloads against `SHA256SUMS`.
+  extra_files: *extras
+
+homebrew_casks:
+  - name: hep
+    ids: [tarballs]
+    homepage: https://github.com/hepdevorg/homebrew-hep
+    description: The command-line client for hepos products
+    url:
+      template: 'https://github.com/hepdevorg/homebrew-hep/releases/download/v{{ .Version }}/{{ .ArtifactName }}'
+    repository:
+      owner: hepdevorg
+      name: homebrew-hep
+      branch: main
+
+dockers_v2:
+  - images: [ghcr.io/hepdevorg/hep-cli]
+    tags: ['v{{ .Version }}']
+    platforms: [linux/amd64, linux/arm64]
+    labels:
+      org.opencontainers.image.title: hep
+      org.opencontainers.image.description: The command-line client for hepos products
+      org.opencontainers.image.url: https://github.com/hepdevorg/homebrew-hep
+      org.opencontainers.image.version: 'v{{ .Version }}'
+      org.opencontainers.image.revision: '{{ .FullCommit }}'
+    sbom: false
