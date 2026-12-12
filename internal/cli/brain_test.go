@@ -310,6 +310,50 @@ func TestBrainVaultDeviceSignIn(t *testing.T) {
 	}
 }
 
+func TestBrainCategoryListStaysOnItsSignIn(t *testing.T) {
+	issuer := newFakeIssuer(t)
+	issuer.brain = true
+
+	var relogin atomic.Bool
+
+	server := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
+		if issuer.serve(w, r) {
+			return
+		}
+
+		if r.URL.Query().Has("cursor") {
+			t.Error("sent a cursor after the Brain sign-in changed")
+			w.WriteHeader(http.StatusForbidden)
+
+			return
+		}
+
+		relogin.Store(true)
+		w.Header().Set("Content-Type", "application/json")
+		fmt.Fprint(w, `{"categories":["first workspace"],"next_cursor":"next"}`)
+	}))
+	defer server.Close()
+
+	issuer.base = server.URL
+	home := t.TempDir()
+	env := cli.Env{
+		AccountHome: home,
+		Source:      config.Source{"HOME": home, "HEP_BRAIN_API_URL": server.URL, "HEP_ISSUER_URL": server.URL},
+		Gateway:     &cli.GatewayHooks{Sleep: func(ctx context.Context, _ time.Duration) error { return ctx.Err() }},
+	}
+	env.Keyring = memRing{secrets: map[string]string{}, get: func(string) {
+		if relogin.Swap(false) {
+			brainExecute(t, env, "", exit.OK, "login")
+		}
+	}}
+	brainExecute(t, env, "", exit.OK, "login")
+
+	out, stderr := brainExecute(t, env, "", exit.Auth, "category", "list", "--json")
+	if out != "" || !strings.Contains(stderr, "sign-in changed") {
+		t.Fatalf("category read across a new sign-in = %q, %q", out, stderr)
+	}
+}
+
 func TestBrainVaultDoesNotFollowRedirects(t *testing.T) {
 	target := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, _ *http.Request) {
 		t.Error("Brain followed a redirect to another origin")
