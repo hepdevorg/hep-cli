@@ -39,9 +39,21 @@ func brainObject(data json.RawMessage) (map[string]json.RawMessage, error) {
 	return object, nil
 }
 
+type brainCursors map[string]struct{}
+
+func (seen brainCursors) record(cursor string) error {
+	if _, repeated := seen[cursor]; repeated {
+		return brainclient.ErrResponse
+	}
+
+	seen[cursor] = struct{}{}
+
+	return nil
+}
+
 func brainPages(cmd *cobra.Command, run *brainRun, path, key string) ([]json.RawMessage, error) {
 	entries := make([]json.RawMessage, 0)
-	seen := make(map[string]struct{})
+	seen := make(brainCursors)
 	target := path
 
 	for {
@@ -71,11 +83,10 @@ func brainPages(cmd *cobra.Command, run *brainRun, path, key string) ([]json.Raw
 			return entries, nil
 		}
 
-		if _, repeated := seen[cursor]; repeated {
-			return nil, brainclient.ErrResponse
+		if err := seen.record(cursor); err != nil {
+			return nil, err
 		}
 
-		seen[cursor] = struct{}{}
 		target = path + "?cursor=" + url.QueryEscape(cursor)
 	}
 }
@@ -99,7 +110,7 @@ func (c *brainCommands) listCategories(cmd *cobra.Command, _ []string) error {
 	}
 
 	ctx := cmd.Context()
-	seen := make(map[string]struct{})
+	seen := make(brainCursors)
 
 	var (
 		categories []string
@@ -125,11 +136,9 @@ func (c *brainCommands) listCategories(cmd *cobra.Command, _ []string) error {
 			break
 		}
 
-		if _, repeated := seen[cursor]; repeated {
-			return brainclient.ErrResponse
+		if err := seen.record(cursor); err != nil {
+			return err
 		}
-
-		seen[cursor] = struct{}{}
 	}
 
 	if jsonOutput(cmd) {
