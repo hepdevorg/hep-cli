@@ -175,9 +175,18 @@ func printBrainProposal(cmd *cobra.Command, data json.RawMessage) error {
 		label = "change requested"
 	}
 
-	_, err := fmt.Fprintf(cmd.OutOrStdout(), "%s  %s  %s  %s (%d/%d approvals, %d %s)\n",
-		proposal.ID, terminalText(proposal.Action), terminalText(first(strings.TrimSpace(proposal.Title), proposal.Path)),
-		terminalText(proposal.State), proposal.Approvals, proposal.Required, proposal.ChangesRequested, label)
+	_, err := fmt.Fprintf(
+		cmd.OutOrStdout(),
+		"%s  %s  %s  %s (%d/%d approvals, %d %s)\n",
+		proposal.ID,
+		terminalText(proposal.Action),
+		terminalText(first(strings.TrimSpace(proposal.Title), proposal.Path)),
+		terminalText(proposal.State),
+		proposal.Approvals,
+		proposal.Required,
+		proposal.ChangesRequested,
+		label,
+	)
 
 	return err
 }

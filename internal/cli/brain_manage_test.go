@@ -311,7 +311,16 @@ func TestBrainProposalFeedback(t *testing.T) {
 		{"approve", "1/2 approvals, 0 changes requested"},
 		{"reject", "0/2 approvals"},
 	} {
-		out, stderr := brainExecute(t, env, " "+feedback+"\n", exit.OK, "proposals", tc.action, brainProposalID, "--stdin")
+		out, stderr := brainExecute(
+			t,
+			env,
+			" "+feedback+"\n",
+			exit.OK,
+			"proposals",
+			tc.action,
+			brainProposalID,
+			"--stdin",
+		)
 		if !strings.Contains(out, tc.votes) || strings.Contains(out+stderr, "units") {
 			t.Errorf("%s: wrong vote totals or echoed feedback", tc.action)
 		}
@@ -324,7 +333,16 @@ func TestBrainProposalFeedback(t *testing.T) {
 
 	brainExecute(t, env, "", exit.Usage, "proposals", "comment", brainProposalID)
 	brainExecute(t, env, "", exit.Usage, "api", "POST", brainProposalRoute+":request-changes")
-	brainExecute(t, env, `{"comment":"check \"units\""}`, exit.OK, "api", "POST", brainProposalRoute+":approve", "--stdin")
+	brainExecute(
+		t,
+		env,
+		`{"comment":"check \"units\""}`,
+		exit.OK,
+		"api",
+		"POST",
+		brainProposalRoute+":approve",
+		"--stdin",
+	)
 
 	for _, input := range []string{" \t", strings.Repeat("é", 4097), "\xff"} {
 		brainExecute(t, env, input, exit.Usage, "proposals", "request-changes", brainProposalID, "--stdin")
