@@ -94,5 +94,5 @@ Makes workspace content searchable while respecting who can read it.
 - [Development](docs/development.md) — building from source, local checks, and release workflows.
 - [Report a problem](https://github.com/hepdevorg/hep-cli/issues/new) — include your OS, the command, and `hep version`. Leave out tokens and device codes.
 
-[installer]: https://github.com/hepdevorg/homebrew-hep#shell-installer
-[download]: https://github.com/hepdevorg/homebrew-hep#manual-download
+[installer]: docs/install.md#shell-installer
+[download]: docs/install.md#manual-download

@@ -51,15 +51,13 @@ changelog:
 release:
   github:
     owner: hepdevorg
-    name: homebrew-hep
-  target_commitish: main
+    name: hep-cli
   header: |
     hep is the command-line client for hepos products. The assets below support
     macOS and Linux on amd64 and arm64. Verify downloads against `SHA256SUMS`.
 
     - Homebrew: `brew install hepdevorg/hep/hep`
     - Shell installer: download and review `install.sh`, then run `sh install.sh {{ .Tag }}`
-    - Docker: `docker run --rm ghcr.io/hepdevorg/hep-cli:{{ .Tag }} version`
   extra_files: *extras
 
 dockers_v2:
@@ -69,7 +67,7 @@ dockers_v2:
     labels:
       org.opencontainers.image.title: hep
       org.opencontainers.image.description: The command-line client for hepos products
-      org.opencontainers.image.url: https://github.com/hepdevorg/homebrew-hep
+      org.opencontainers.image.url: https://github.com/hepdevorg/hep-cli
       org.opencontainers.image.version: 'v{{ .Version }}'
       org.opencontainers.image.revision: '{{ .FullCommit }}'
     sbom: false

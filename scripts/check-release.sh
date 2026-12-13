@@ -31,7 +31,7 @@ formula=$(mktemp "$dist/hep.rb.XXXXXX")
     cat <<EOF
 class Hep < Formula
   desc "Command-line client for hepos products"
-  homepage "https://github.com/hepdevorg/homebrew-hep"
+  homepage "https://github.com/hepdevorg/hep-cli"
   version "${version#v}"
 EOF
     for os in linux darwin; do
@@ -53,7 +53,7 @@ EOF
             checksum "$asset" >/dev/null
             hash=$(checksum "$asset.tar.gz")
             printf '    on_%s do\n' "$cpu"
-            printf '      url "https://github.com/hepdevorg/homebrew-hep/releases/download/%s/%s.tar.gz"\n' "$version" "$asset"
+            printf '      url "https://github.com/hepdevorg/hep-cli/releases/download/%s/%s.tar.gz"\n' "$version" "$asset"
             printf '      sha256 "%s"\n    end\n' "$hash"
         done
         printf '  end\n'

@@ -27,7 +27,7 @@ while [ "$#" -gt 1 ]; do
     if [ "$1" = -o ]; then out=$2; shift; fi
     shift
 done
-base=https://github.com/hepdevorg/homebrew-hep/releases
+base=https://github.com/hepdevorg/hep-cli/releases
 url=$1
 printf '%s\n' "$url" >> "$FIXTURE/requests"
 case $url in
@@ -70,7 +70,7 @@ refuses() {
 
 run_install
 [ "$("$HOME/.local/bin/hep")" = 'linux v1.2.3' ]
-grep -Fx 'https://github.com/hepdevorg/homebrew-hep/releases/latest' "$FIXTURE/requests"
+grep -Fx 'https://github.com/hepdevorg/hep-cli/releases/latest' "$FIXTURE/requests"
 
 export HEP_INSTALL_DIR="$work/custom bin" TEST_OS=Darwin TEST_ARCH=arm64
 : > "$FIXTURE/requests"

@@ -166,10 +166,12 @@ release-public: need-version need-clean need-goreleaser
 	  test "$$(git rev-parse --verify "$$ref^{commit}")" = "$(COMMIT)" && \
 	    test "$$(git ls-remote --exit-code origin "$$ref" | cut -f1)" = "$$(git rev-parse --verify "$$ref")" || \
 	    { printf '%s\n' 'Push the exact release tag pointing to this commit to origin first.' >&2; exit 1; }; \
-	  : "$${GITHUB_TOKEN:?Set GITHUB_TOKEN to a token that can publish to hepdevorg/homebrew-hep}"; \
-	  test "$$(GH_TOKEN="$$GITHUB_TOKEN" gh api repos/hepdevorg/homebrew-hep \
-	    --jq '.visibility == "public" and .default_branch == "main"')" = true || \
-	    { printf '%s\n' 'hepdevorg/homebrew-hep must be public and initialized on main.' >&2; exit 1; }
+	  : "$${GITHUB_TOKEN:?Set GITHUB_TOKEN to a token with write access to hep-cli and homebrew-hep}"; \
+	  for repository in hep-cli homebrew-hep; do \
+	    test "$$(GH_TOKEN="$$GITHUB_TOKEN" gh api "repos/hepdevorg/$$repository" \
+	      --jq '.visibility == "public" and .default_branch == "main" and .permissions.push')" = true || \
+	      { printf 'hepdevorg/%s must be public, use main, and grant the release token write access.\n' "$$repository" >&2; exit 1; }; \
+	  done
 	$(MAKE) --no-print-directory gate-fast race
 	@set -eu; work="$$(mktemp -d)"; trap 'rm -rf "$$work"' EXIT; \
 	  $(PUBLIC_RELEASE) --skip=publish; \
