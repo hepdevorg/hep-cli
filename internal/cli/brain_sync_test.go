@@ -14,6 +14,7 @@ import (
 	"testing"
 
 	"github.com/bytedance/sonic"
+	"gopkg.in/yaml.v3"
 
 	"github.com/hepdevorg/hep-cli/internal/cli"
 	"github.com/hepdevorg/hep-cli/internal/config"
@@ -21,7 +22,8 @@ import (
 )
 
 const (
-	brainSyncConfig = "version: 1\ninclude:\n  - scope: /company\n    subject: go/**\n    kinds: [learning]\n" +
+	brainSyncProject = "version: 1\nproject: widgets\n"
+	brainSyncConfig  = brainSyncProject + "include:\n  - scope: /company\n    subject: go/**\n    kinds: [learning]\n" +
 		"    applies_to: {paths: ['**/*.go'], languages: [go]}\nbudget_lines: 100\n"
 	brainRuleDir   = ".claude/rules/brain"
 	brainRenderKey = "check-only-fixture-credential"
@@ -31,14 +33,23 @@ const (
 func brainCheckout(t *testing.T, env *cli.Env) string {
 	t.Helper()
 
-	root := t.TempDir()
+	root := brainInitCheckout(t, env, "services")
+	brainFile(t, root, ".brain.yaml", brainSyncConfig)
+
+	return root
+}
+
+func brainInitCheckout(t *testing.T, env *cli.Env, name string) string {
+	t.Helper()
+
+	root := filepath.Join(t.TempDir(), name)
 
 	subdir := filepath.Join(root, "nested")
 	if err := os.MkdirAll(subdir, 0o700); err != nil {
 		t.Fatal(err)
 	}
 
-	brainFile(t, root, ".git/config", "[remote \"origin\"]\n\turl = git@github.com:Acme/Widgets.git\n")
+	brainFile(t, root, ".git/config", "")
 	brainFile(t, root, ".git/HEAD", "ref: refs/heads/main\n")
 
 	for _, dir := range []string{".git/objects", ".git/refs"} {
@@ -46,8 +57,6 @@ func brainCheckout(t *testing.T, env *cli.Env) string {
 			t.Fatal(err)
 		}
 	}
-
-	brainFile(t, root, ".brain.yaml", brainSyncConfig)
 
 	env.Getwd = func() (string, error) { return subdir, nil }
 
@@ -91,11 +100,11 @@ func TestBrainSyncCommittedAndPersonal(t *testing.T) {
 
 	env := brainFixture(t, func(w http.ResponseWriter, r *http.Request) {
 		var req struct {
-			Repository string          `json:"repository"`
-			Mode       string          `json:"mode"`
-			Budget     int             `json:"budget_lines"`
-			Committed  json.RawMessage `json:"committed_selection"`
-			Selection  struct {
+			Project   string          `json:"project"`
+			Mode      string          `json:"mode"`
+			Budget    int             `json:"budget_lines"`
+			Committed json.RawMessage `json:"committed_selection"`
+			Selection struct {
 				Include []struct {
 					Scope   string   `json:"scope"`
 					Subject string   `json:"subject"`
@@ -109,7 +118,7 @@ func TestBrainSyncCommittedAndPersonal(t *testing.T) {
 		}
 		if r.Method != http.MethodPost || r.URL.Path != "/v1/render" ||
 			sonic.ConfigDefault.NewDecoder(r.Body).Decode(&req) != nil ||
-			req.Repository != "Acme/Widgets" ||
+			req.Project != "widgets" ||
 			req.Budget != 100 {
 			t.Error("invalid render request")
 			w.WriteHeader(http.StatusBadRequest)
@@ -232,7 +241,8 @@ func TestBrainSyncCheckDriftAndIsolation(t *testing.T) {
 		var req map[string]json.RawMessage
 		if r.Method != http.MethodPost || r.URL.Path != "/v1/render" ||
 			r.Header.Get("Authorization") != "Bearer "+brainRenderKey ||
-			sonic.ConfigDefault.NewDecoder(r.Body).Decode(&req) != nil || string(req["repository"]) != `"4231"` ||
+			sonic.ConfigDefault.NewDecoder(r.Body).Decode(&req) != nil || string(req["project"]) != `"widgets"` ||
+			req["repository"] != nil ||
 			string(req["mode"]) != `"committed"` || string(req["check"]) != "true" ||
 			req["committed_selection"] != nil || strings.Contains(string(req["selection"]), "/me") {
 			t.Error("check did not use isolated render credentials and committed input")
@@ -363,7 +373,7 @@ func TestBrainSyncMovedOutputs(t *testing.T) {
 				t,
 				root,
 				".brain.yaml",
-				"version: 1\noutputs: {agents_md: "+tc.agents+", path_rules: "+tc.rules+"}\n",
+				brainSyncProject+"outputs: {agents_md: "+tc.agents+", path_rules: "+tc.rules+"}\n",
 			)
 			brainExecute(t, env, "", exit.OK, "sync")
 			block, rule := brainRead(t, root, tc.agents), brainRead(t, root, oldRule)
@@ -392,7 +402,7 @@ func TestBrainSyncMovedOutputs(t *testing.T) {
 				}
 			}
 
-			brainFile(t, root, ".brain.yaml", "version: 1\noutputs: {agents_md: new.md, path_rules: new-rules}\n")
+			brainFile(t, root, ".brain.yaml", brainSyncProject+"outputs: {agents_md: new.md, path_rules: new-rules}\n")
 			brainExecute(t, env, "", exit.OK, "sync")
 
 			// A merge candidate can contain both fresh destinations and obsolete files.
@@ -474,11 +484,11 @@ func TestBrainSyncMovedRulesWouldEraseHumanText(t *testing.T) {
 		fmt.Fprint(w, `{"resolution_etag":"fresh","agents_md":"shared","rules":[]}`)
 	})
 	root := brainCheckout(t, &env)
-	brainFile(t, root, ".brain.yaml", "version: 1\noutputs: {agents_md: docs/agent.md}\n")
+	brainFile(t, root, ".brain.yaml", brainSyncProject+"outputs: {agents_md: docs/agent.md}\n")
 	brainFile(t, root, "docs/agent.md", "Handwritten instructions\n")
 	brainExecute(t, env, "", exit.OK, "sync")
 	before := brainRead(t, root, "docs/agent.md")
-	brainFile(t, root, ".brain.yaml", "version: 1\noutputs: {path_rules: docs}\n")
+	brainFile(t, root, ".brain.yaml", brainSyncProject+"outputs: {path_rules: docs}\n")
 	brainExecute(t, env, "", exit.Conflict, "sync")
 
 	if brainRead(t, root, "docs/agent.md") != before {
@@ -490,30 +500,32 @@ func TestBrainSyncMovedRulesWouldEraseHumanText(t *testing.T) {
 
 func TestBrainInitUsesChain(t *testing.T) {
 	env := brainFixture(t, func(w http.ResponseWriter, r *http.Request) {
-		if r.Method != http.MethodGet || r.URL.Path != "/v1/resolve" || r.URL.Query().Get("repository") != "42" {
+		if r.Method != http.MethodGet || r.URL.RequestURI() != "/v1/resolve?project=accounts" {
 			t.Error("invalid resolve request")
 		}
 
 		w.Header().Set("Content-Type", "application/json")
 		fmt.Fprint(
 			w,
-			`{"chain":["/company","/teams/payments","/repos/acme/widgets"],"items":[],"trace":[],"resolution_etag":"abc"}`,
+			`{"chain":["/company","/teams/payments","/projects/accounts","/people/self"],"resolution_etag":"abc"}`,
 		)
 	})
 
-	root := brainCheckout(t, &env)
-	if err := os.Remove(filepath.Join(root, ".brain.yaml")); err != nil {
-		t.Fatal(err)
-	}
-
+	root := brainInitCheckout(t, &env, "services")
 	brainFile(t, root, ".gitignore", "# Preserve this\nsecrets\n")
-	brainExecute(t, env, "", exit.OK, "init", "--repo", "42")
+	brainExecute(t, env, "", exit.OK, "init", "--project", "accounts")
 
 	starter := brainRead(t, root, ".brain.yaml")
-	for _, want := range []string{"version: 1", "scope: /company", "scope: /teams/payments", "scope: /repos/acme/widgets"} {
-		if !strings.Contains(starter, want) {
-			t.Fatalf("starter config missing %q: %s", want, starter)
-		}
+
+	var cfg struct {
+		Version int
+		Project string
+		Include []struct{ Scope string }
+	}
+	if err := yaml.Unmarshal([]byte(starter), &cfg); err != nil || cfg.Version != 1 ||
+		cfg.Project != "accounts" || len(cfg.Include) != 2 ||
+		cfg.Include[0].Scope != "/projects/accounts" || cfg.Include[1].Scope != "/company" {
+		t.Fatalf("expected only the selected project and company: %s (%v)", starter, err)
 	}
 
 	if got := brainRead(t, root, ".gitignore"); !strings.HasPrefix(got, "# Preserve this\nsecrets\n") ||
@@ -523,7 +535,62 @@ func TestBrainInitUsesChain(t *testing.T) {
 
 	brainMissing(t, root, "AGENTS.md")
 	brainMissing(t, root, "CLAUDE.local.md")
-	brainExecute(t, env, "", exit.Conflict, "init", "--repo", "42")
+	brainExecute(t, env, "", exit.Conflict, "init", "--project", "accounts")
+}
+
+func TestBrainInitInfersProjectWithoutRemote(t *testing.T) {
+	env := brainFixture(t, func(w http.ResponseWriter, r *http.Request) {
+		if r.URL.RequestURI() != "/v1/resolve?project=services" {
+			t.Error("init did not resolve the checkout name")
+		}
+
+		w.Header().Set("Content-Type", "application/json")
+		fmt.Fprint(w, `{"chain":["/projects/services","/company"],"resolution_etag":"abc"}`)
+	})
+
+	root := brainInitCheckout(t, &env, "services")
+	brainExecute(t, env, "", exit.Usage, "init", "--repo", "org/services")
+	brainExecute(t, env, "", exit.Usage, "init", "--project=")
+	brainExecute(t, env, "", exit.Usage, "init", "--project", "/projects/services")
+	brainExecute(t, env, "", exit.OK, "init")
+
+	if got := brainRead(t, root, ".brain.yaml"); !strings.Contains(got, "project: services\n") {
+		t.Fatalf("wrong project: %s", got)
+	}
+}
+
+func TestBrainInitUsesOriginNameForNonSlugCheckout(t *testing.T) {
+	env := brainFixture(t, func(w http.ResponseWriter, r *http.Request) {
+		if r.URL.RequestURI() != "/v1/resolve?project=billing" {
+			t.Error("init did not resolve only the project name from origin")
+		}
+
+		w.Header().Set("Content-Type", "application/json")
+		fmt.Fprint(w, `{"chain":["/company","/projects/billing"],"resolution_etag":"abc"}`)
+	})
+
+	root := brainInitCheckout(t, &env, "dev.copy")
+	brainExecute(t, env, "", exit.Usage, "init")
+	brainFile(t, root, ".git/config", "[remote \"origin\"]\n\turl = git@forge.example:finance/billing.git\n")
+	brainExecute(t, env, "", exit.OK, "init")
+
+	if got := brainRead(t, root, ".brain.yaml"); !strings.Contains(got, "project: billing\n") {
+		t.Fatalf("wrong project: %s", got)
+	}
+}
+
+func TestBrainInitRequiresBothResolvedScopesBeforeWriting(t *testing.T) {
+	for _, chain := range []string{`["/company","/projects/other"]`, `["/projects/accounts"]`} {
+		env := brainFixture(t, func(w http.ResponseWriter, _ *http.Request) {
+			w.Header().Set("Content-Type", "application/json")
+			fmt.Fprintf(w, `{"chain":%s,"resolution_etag":"abc"}`, chain)
+		})
+
+		root := brainInitCheckout(t, &env, "services")
+		brainExecute(t, env, "", exit.Failure, "init", "--project", "accounts")
+		brainMissing(t, root, ".brain.yaml")
+		brainMissing(t, root, ".gitignore")
+	}
 }
 
 func TestBrainSyncRejectsBadPathsAndDocuments(t *testing.T) {
@@ -541,17 +608,27 @@ func TestBrainSyncRejectsBadPathsAndDocuments(t *testing.T) {
 	outside := t.TempDir()
 	brainFile(t, outside, "AGENTS.md", "outside")
 
+	brainExecute(t, env, "", exit.Usage, "sync", "--check", "--repo", "42")
+	brainExecute(t, env, "", exit.Usage, "sync", "--project", "other")
+
 	for _, cfg := range []string{
-		"version: 1\noutputs: {agents_md: '../AGENTS.md'}\n",
-		"version: 1\noutputs: {path_rules: .git/hooks}\n",
-		"version: 1\noutputs: {agents_md: CLAUDE.local.md}\n",
-		"version: 1\ninclude: [{scpoe: /company}]\n",
-		"version: 1\ninclude: [{scope: /me}]\n",
-		"version: 1\ninclude: [{scope: true}]\n",
-		"version: 1\n---\nversion: 1\n",
+		"version: 1\n",
+		"version: 1\nproject: /projects/widgets\n",
+		"version: 1\nproject: Widgets\n",
+		"version: 1\nproject: true\n",
+		brainSyncProject + "repository: acme/widgets\n",
+		brainSyncProject + "include: [{scope: /repos/acme/widgets}]\n",
+		brainSyncProject + "include: [{scope: /projects/other}]\n",
+		brainSyncProject + "outputs: {agents_md: '../AGENTS.md'}\n",
+		brainSyncProject + "outputs: {path_rules: .git/hooks}\n",
+		brainSyncProject + "outputs: {agents_md: CLAUDE.local.md}\n",
+		brainSyncProject + "include: [{scpoe: /company}]\n",
+		brainSyncProject + "include: [{scope: /me}]\n",
+		brainSyncProject + "include: [{scope: true}]\n",
+		brainSyncProject + "---\nversion: 1\n",
 	} {
 		brainFile(t, root, ".brain.yaml", cfg)
-		brainExecute(t, env, "", exit.Usage, "sync", "--check", "--repo", "42")
+		brainExecute(t, env, "", exit.Usage, "sync", "--check")
 	}
 
 	brainFile(t, root, ".brain.yaml", brainSyncConfig)
@@ -560,7 +637,7 @@ func TestBrainSyncRejectsBadPathsAndDocuments(t *testing.T) {
 		t.Fatal(err)
 	}
 
-	brainExecute(t, env, "", exit.Usage, "sync", "--check", "--repo", "42")
+	brainExecute(t, env, "", exit.Usage, "sync", "--check")
 
 	if requests.Load() != 0 || brainRead(t, outside, "AGENTS.md") != "outside" {
 		t.Fatal("invalid paths reached the service or changed files outside the checkout")
@@ -570,7 +647,7 @@ func TestBrainSyncRejectsBadPathsAndDocuments(t *testing.T) {
 		t.Fatal(err)
 	}
 
-	brainExecute(t, env, "", exit.Failure, "sync", "--repo", "42")
+	brainExecute(t, env, "", exit.Failure, "sync")
 	brainMissing(t, root, "AGENTS.md")
 	brainMissing(t, outside, "outside.md")
 }
@@ -601,7 +678,7 @@ func TestBrainSyncPersonalOutputMustBeIgnored(t *testing.T) {
 		fmt.Fprint(w, `{"resolution_etag":"committed","agents_md":"shared","rules":[]}`)
 	})
 	root := brainCheckout(t, &env)
-	brainFile(t, root, ".brain.yaml", "version: 1\n")
+	brainFile(t, root, ".brain.yaml", brainSyncProject)
 	brainFile(t, root, ".brain.local.yaml", "outputs: {local: .claude/PRIVATE.md}\n")
 
 	brainExecute(t, env, "", exit.Usage, "sync")

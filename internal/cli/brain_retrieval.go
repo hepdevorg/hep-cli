@@ -18,13 +18,13 @@ import (
 )
 
 type brainRetrieval struct {
-	Repository string   `json:"repository,omitempty"`
-	Paths      []string `json:"paths,omitempty"`
-	Languages  []string `json:"languages,omitempty"`
-	Query      string   `json:"query,omitempty"`
-	Kinds      []string `json:"kinds,omitempty"`
-	AsOf       string   `json:"as_of,omitempty"`
-	Budget     int      `json:"budget_tokens"`
+	Project   string   `json:"project,omitempty"`
+	Paths     []string `json:"paths,omitempty"`
+	Languages []string `json:"languages,omitempty"`
+	Query     string   `json:"query,omitempty"`
+	Kinds     []string `json:"kinds,omitempty"`
+	AsOf      string   `json:"as_of,omitempty"`
+	Budget    int      `json:"budget_tokens"`
 }
 
 func (c *brainCommands) retrieve(name, short, endpoint string) *cobra.Command {
@@ -40,9 +40,8 @@ func (c *brainCommands) retrieve(name, short, endpoint string) *cobra.Command {
 		cmd.Flags().StringVar(&input.Query, "query", "", "Include memory relevant to this query")
 	}
 
-	cmd.Flags().
-		StringVar(&input.Repository, "repo", "", "GitHub owner/name, repository ID, or . for the current checkout")
-	cmd.Flags().StringArrayVar(&input.Paths, "path", nil, "Repository-relative path (repeatable)")
+	cmd.Flags().StringVar(&input.Project, "project", "", "Brain project slug, for example accounts")
+	cmd.Flags().StringArrayVar(&input.Paths, "path", nil, "Checkout-relative path (repeatable)")
 	cmd.Flags().StringSliceVar(&input.Languages, "language", nil, "Filter by language (comma-separated or repeatable)")
 	cmd.Flags().StringSliceVar(&input.Kinds, "kind", nil, "Filter by decision, learning, or preference")
 	cmd.Flags().StringVar(&input.AsOf, "as-of", "", "Read at a YYYY-MM-DD UTC date or an RFC3339 instant")
@@ -87,19 +86,8 @@ func (c *brainCommands) runRetrieval(cmd *cobra.Command, endpoint string, input 
 		input.AsOf = instant.UTC().Format(time.RFC3339Nano)
 	}
 
-	if input.Repository == "." {
-		checkout, err := openBrainCheckout(c.env)
-		if err != nil {
-			return err
-		}
-		defer checkout.root.Close() //nolint:errcheck // Read-only checkout lookup.
-
-		input.Repository, err = checkout.repository(cmd.Context(), c.env, "", false)
-		if err != nil {
-			return err
-		}
-	} else if cmd.Flags().Changed("repo") && !validBrainRepo(input.Repository) {
-		return exit.New(exit.Usage, "--repo must be a GitHub owner/name, a positive repository ID, or .")
+	if cmd.Flags().Changed("project") && !brainclient.ValidProjectSlug(input.Project) {
+		return errBrainProject
 	}
 
 	body, err := sonic.Marshal(input)

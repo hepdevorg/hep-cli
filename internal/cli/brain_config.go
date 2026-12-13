@@ -22,8 +22,9 @@ const (
 )
 
 type brainConfig struct {
+	Version               int    `yaml:"version"`
+	Project               string `yaml:"project"`
 	brainclient.Selection `             yaml:",inline"`
-	Version               int          `yaml:"version"`
 	Outputs               brainOutputs `yaml:"outputs,omitempty"`
 	BudgetLines           int          `yaml:"budget_lines,omitempty"`
 }
@@ -103,32 +104,22 @@ func brainYAMLTypes(node *yaml.Node, key string) bool {
 	}
 }
 
-func brainScopePath(scope string, personal bool) bool {
-	if !brainclient.ValidPath(scope) || strings.HasSuffix(scope, "/") {
+func brainScopePath(scope, project string, personal bool) bool {
+	if !brainclient.ValidScope(scope) {
 		return false
 	}
 
-	kind, name, hasName := strings.Cut(scope[1:], "/")
-	switch kind {
-	case "company":
-		return !hasName
-	case "me":
-		return personal && !hasName
-	case "people":
-		return personal && hasName && !strings.Contains(name, "/")
-	case "teams", "divisions", "projects":
-		return hasName && !strings.Contains(name, "/")
-	case "repos":
-		return strings.Count(name, "/") == 1
-	default:
-		return false
+	if slug, ok := strings.CutPrefix(scope, "/projects/"); ok {
+		return slug == project
 	}
+
+	return personal || (scope != "/me" && !strings.HasPrefix(scope, "/people/"))
 }
 
-func brainSelectorsValid(selection brainclient.Selection, personal bool) bool {
+func brainSelectorsValid(selection brainclient.Selection, project string, personal bool) bool {
 	for _, list := range [][]brainclient.Selector{selection.Include, selection.Exclude} {
 		for _, s := range list {
-			if s.Scope != "" && !brainScopePath(s.Scope, personal) {
+			if s.Scope != "" && !brainScopePath(s.Scope, project, personal) {
 				return false
 			}
 
@@ -155,8 +146,16 @@ func brainCommittedConfig(root *brainCheckoutFS) (brainConfig, error) {
 		return cfg, brainConfigError(brainConfigName, "file is missing; run `hep brain init`")
 	}
 
-	if !decodeBrainConfig(body.bytes, &cfg, false) || cfg.Version != 1 || !brainSelectorsValid(cfg.Selection, false) {
-		return cfg, brainConfigError(brainConfigName, "expected version 1 and valid committed selectors and outputs")
+	if !decodeBrainConfig(body.bytes, &cfg, false) || cfg.Version != 1 {
+		return cfg, brainConfigError(brainConfigName, "expected version 1 and valid project, selectors and outputs")
+	}
+
+	if !brainclient.ValidProjectSlug(cfg.Project) {
+		return cfg, brainConfigError(brainConfigName, "project must be a slug such as accounts")
+	}
+
+	if !brainSelectorsValid(cfg.Selection, cfg.Project, false) {
+		return cfg, brainConfigError(brainConfigName, "expected valid committed selectors for this project")
 	}
 
 	if cfg.Outputs.Agents == "" {
@@ -177,16 +176,16 @@ func brainCommittedConfig(root *brainCheckoutFS) (brainConfig, error) {
 	return cfg, nil
 }
 
-func applyBrainPersonal(body []byte, file string, selection *brainclient.Selection, output *string) error {
+func applyBrainPersonal(body []byte, file string, request *brainclient.RenderRequest, output *string) error {
 	var personal brainPersonalConfig
 
 	if !decodeBrainConfig(body, &personal, true) || personal.Version > 1 ||
-		!brainSelectorsValid(personal.Selection, true) {
+		!brainSelectorsValid(personal.Selection, request.Project, true) {
 		return brainConfigError(file, "expected valid personal selectors and local output")
 	}
 
-	selection.Include = append(selection.Include, personal.Include...)
-	selection.Exclude = append(selection.Exclude, personal.Exclude...)
+	request.Selection.Include = append(request.Selection.Include, personal.Include...)
+	request.Selection.Exclude = append(request.Selection.Exclude, personal.Exclude...)
 
 	if personal.Outputs.Local != "" {
 		if !brainMarkdownPath(personal.Outputs.Local) {

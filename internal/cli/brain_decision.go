@@ -16,7 +16,6 @@ kind: decision
 number: 0
 title: Decision title
 status: proposed
-decision-makers: ["@handle"]
 ---
 ## Context and problem statement
 

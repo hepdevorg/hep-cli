@@ -70,7 +70,7 @@ Find conversations in your team's repository channels and read or reply from the
 
 ### hepos Brain
 
-Keep shared decisions and instructions where your team and agents can find them. Use `hep login` to choose a workspace with Brain enabled, then [set up a repository to receive shared instructions](docs/commands.md#brain-instructions).
+Keep shared decisions and instructions where your team and agents can find them. Use `hep login` to choose a workspace with Brain enabled, then [select a Brain project for your Git checkout](docs/commands.md#brain-instructions).
 
 ### hepos Publish
 
