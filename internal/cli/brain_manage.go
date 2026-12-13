@@ -87,7 +87,12 @@ func brainPages(cmd *cobra.Command, run *brainRun, path, key string) ([]json.Raw
 			return nil, err
 		}
 
-		target = path + "?cursor=" + url.QueryEscape(cursor)
+		separator := "?"
+		if strings.Contains(path, "?") {
+			separator = "&"
+		}
+
+		target = path + separator + "cursor=" + url.QueryEscape(cursor)
 	}
 }
 

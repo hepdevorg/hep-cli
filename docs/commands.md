@@ -16,6 +16,7 @@
 | `hep todo <command> [--env qa\|prod]` | Work the hepos Todo queue; see [Todo commands](#hep-todo) |
 | `hep flows <command> [--env qa\|prod]` | Build, test, promote and run hepos Flows workflows; see [Flows commands](#hep-flows) |
 | `hep brain category list [--env qa\|prod] [--json]` | List every distinct [Brain category](#brain-categories) you can read |
+| `hep brain proposals list [--action create\|update\|delete]` | Find and [review Brain proposals](#brain-proposals) |
 | `hep brain init\|sync [--repo OWNER/NAME\|ID]` | Select and render Brain instructions for a repository; see [Brain instructions](#brain-instructions) |
 | `hep publish <command> [--env qa\|prod]` | Publish folders and `.html`/`.md` files as Documents at `{base}/{slug}/` with hepos Publish; see [Publish commands](#hep-publish) |
 | `hep chat <command> [--workspace NAME\|ID] [--env]` | Read and post in hepos Chat, in the workspace of hep's sign-in unless `--workspace` names another; see [Chat commands](#hep-chat) |
@@ -31,6 +32,29 @@
 
 Every command accepts `--json` for one machine-readable JSON document on stdout; help stays
 text.
+
+### Brain proposals
+
+`hep brain proposals list` follows all pages and shows the title (or path),
+action, state, approval count and current requests for changes. Use `--action
+create`, `--action update` or `--action delete` to narrow the list. Add `--json`
+for the combined results. `hep brain proposals show ID` prints the full JSON
+including evidence and review history.
+
+```sh
+hep brain proposals comment ID --stdin < question.txt
+hep brain proposals request-changes ID --stdin < feedback.txt
+hep brain proposals approve ID
+hep brain proposals reject ID --stdin < reason.txt
+```
+
+Use a pipe or file for plain-text feedback, not a command argument. `--stdin`
+is required for comments and change requests and optional for approval and
+rejection. Feedback must be nonblank and at most 8192 UTF-8 bytes. Review
+commands print a summary, not the discussion. A comment leaves votes unchanged.
+Requesting changes blocks approval until that reviewer approves instead.
+You cannot approve your own proposal. Use `hep brain proposals withdraw ID`
+to withdraw it.
 
 ### Brain categories
 

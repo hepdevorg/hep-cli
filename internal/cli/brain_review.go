@@ -7,6 +7,7 @@ import (
 	"net/http"
 	"strconv"
 	"strings"
+	"unicode/utf8"
 
 	"github.com/bytedance/sonic"
 	"github.com/spf13/cobra"
@@ -17,16 +18,28 @@ import (
 )
 
 func (c *brainCommands) proposals() *cobra.Command {
+	var action string
+
 	group := brainGroup("proposals", "Inspect and review Brain proposals")
-	group.AddCommand(&cobra.Command{
+	list := &cobra.Command{
 		Use: "list", Short: "List visible proposals", Args: noArgs,
 		RunE: func(cmd *cobra.Command, _ []string) error {
+			path := "/v1/proposals"
+
+			switch action {
+			case "":
+			case "create", "update", "delete":
+				path += "?action=" + action
+			default:
+				return exit.New(exit.Usage, "use --action create, update or delete")
+			}
+
 			run, err := c.run(cmd)
 			if err != nil {
 				return err
 			}
 
-			entries, err := brainPages(cmd, run, "/v1/proposals", "proposals")
+			entries, err := brainPages(cmd, run, path, "proposals")
 			if err != nil {
 				return err
 			}
@@ -36,35 +49,81 @@ func (c *brainCommands) proposals() *cobra.Command {
 			}
 
 			for _, entry := range entries {
-				if err := printBrainProposal(cmd.OutOrStdout(), entry); err != nil {
+				if err := printBrainProposal(cmd, entry); err != nil {
 					return err
 				}
 			}
 
 			return nil
 		},
-	})
+	}
+	list.Flags().StringVar(&action, "action", "", "Filter by create, update or delete")
+	group.AddCommand(list)
 
 	for _, operation := range []struct{ name, help string }{
-		{"show", "Show the proposal and its evidence"},
+		{"show", "Show the proposal, evidence and review history"},
+		{"comment", "Comment on a pending proposal using --stdin"},
+		{"request-changes", "Request changes with feedback from --stdin"},
 		{"approve", "Approve a proposal with a fresh person sign-in"},
 		{"reject", "Reject a proposal with a fresh person sign-in"},
 		{"withdraw", "Withdraw your proposal with a fresh person sign-in"},
 	} {
-		group.AddCommand(&cobra.Command{
+		var stdin bool
+
+		command := &cobra.Command{
 			Use: operation.name + " <id>", Short: operation.help, Args: brainArgs(1, 1),
 			RunE: func(cmd *cobra.Command, args []string) error {
-				return c.proposal(cmd, operation.name, args[0])
+				return c.proposal(cmd, operation.name, args[0], stdin)
 			},
-		})
+		}
+		if operation.name != "show" && operation.name != "withdraw" {
+			command.Flags().BoolVar(&stdin, "stdin", false, "Read a plain-text comment from stdin (8192 UTF-8 bytes)")
+		}
+
+		group.AddCommand(command)
 	}
 
 	return group
 }
 
-func (c *brainCommands) proposal(cmd *cobra.Command, operation, id string) error {
+func (c *brainCommands) proposalComment() ([]byte, error) {
+	const maxComment = 8192
+
+	if c.env.Terminal != nil && c.env.Terminal(c.env.Stdin) {
+		return nil, exit.New(exit.Usage, "pipe a Brain comment or redirect a file to stdin")
+	}
+
+	data, err := io.ReadAll(io.LimitReader(c.env.input(), maxComment+3))
+	if err != nil || len(data) > maxComment+2 || !utf8.Valid(data) {
+		return nil, exit.New(exit.Usage, "provide a readable Brain comment of at most 8192 UTF-8 bytes")
+	}
+
+	comment := strings.TrimSpace(string(data))
+	if comment == "" || len(comment) > maxComment {
+		return nil, exit.New(exit.Usage, "provide a non-empty Brain comment of at most 8192 UTF-8 bytes")
+	}
+
+	return sonic.Marshal(struct {
+		Comment string `json:"comment"`
+	}{comment})
+}
+
+func (c *brainCommands) proposal(cmd *cobra.Command, operation, id string, stdin bool) error {
 	if !brainclient.ValidID(id) {
 		return exit.New(exit.Usage, "provide a Brain proposal UUID")
+	}
+
+	var body []byte
+
+	if stdin {
+		comment, err := c.proposalComment()
+		if err != nil {
+			return err
+		}
+
+		body = comment
+	} else if operation == "comment" || operation == "request-changes" {
+		return exit.New(exit.Usage, "provide a Brain comment using --stdin")
 	}
 
 	run, err := c.run(cmd)
@@ -77,32 +136,48 @@ func (c *brainCommands) proposal(cmd *cobra.Command, operation, id string) error
 		method, path = http.MethodPost, path+":"+operation
 	}
 
-	response, err := run.jsonRequest(cmd, method, path, nil)
+	response, err := run.jsonRequest(cmd, method, path, body)
 	if err != nil {
 		return err
 	}
 
-	if jsonOutput(cmd) || operation == "show" {
+	if operation == "show" {
 		return printJSON(cmd, response.Body)
 	}
 
-	return printBrainProposal(cmd.OutOrStdout(), response.Body)
+	return printBrainProposal(cmd, response.Body)
 }
 
-func printBrainProposal(out io.Writer, data json.RawMessage) error {
-	var proposal struct {
-		ID        string `json:"id"`
-		Action    string `json:"action"`
-		State     string `json:"state"`
-		Approvals int    `json:"approvals"`
-		Required  int    `json:"required"`
-	}
+type brainProposalSummary struct {
+	ID               string `json:"id"`
+	ScopeID          string `json:"scope_id,omitempty"`
+	Title            string `json:"title,omitempty"`
+	Path             string `json:"path,omitempty"`
+	Action           string `json:"action"`
+	State            string `json:"state"`
+	Approvals        int    `json:"approvals"`
+	Required         int    `json:"required"`
+	ChangesRequested int    `json:"changes_requested"`
+}
+
+func printBrainProposal(cmd *cobra.Command, data json.RawMessage) error {
+	var proposal brainProposalSummary
 	if sonic.Unmarshal(data, &proposal) != nil || !brainclient.ValidID(proposal.ID) || proposal.State == "" {
 		return brainclient.ErrResponse
 	}
 
-	_, err := fmt.Fprintf(out, "%s  %s  %s (%d/%d approvals)\n", proposal.ID, terminalText(proposal.Action),
-		terminalText(proposal.State), proposal.Approvals, proposal.Required)
+	if jsonOutput(cmd) {
+		return printJSON(cmd, proposal)
+	}
+
+	label := "changes requested"
+	if proposal.ChangesRequested == 1 {
+		label = "change requested"
+	}
+
+	_, err := fmt.Fprintf(cmd.OutOrStdout(), "%s  %s  %s  %s (%d/%d approvals, %d %s)\n",
+		proposal.ID, terminalText(proposal.Action), terminalText(first(strings.TrimSpace(proposal.Title), proposal.Path)),
+		terminalText(proposal.State), proposal.Approvals, proposal.Required, proposal.ChangesRequested, label)
 
 	return err
 }
@@ -308,8 +383,12 @@ func (c *brainCommands) api() *cobra.Command {
 				return exit.New(exit.Usage, "provide a supported Brain API method and /v1 path")
 			}
 
-			if endpoint.NeedsBody() != stdin {
-				return exit.New(exit.Usage, "use --stdin only for operations requiring a JSON request body")
+			if endpoint.NeedsBody() && !stdin {
+				return exit.New(exit.Usage, "provide a JSON request body using --stdin")
+			}
+
+			if stdin && !endpoint.AcceptsBody() {
+				return exit.New(exit.Usage, "this operation does not accept a JSON request body")
 			}
 
 			var body []byte
