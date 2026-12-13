@@ -39,9 +39,21 @@ func brainObject(data json.RawMessage) (map[string]json.RawMessage, error) {
 	return object, nil
 }
 
+type brainCursors map[string]struct{}
+
+func (seen brainCursors) record(cursor string) error {
+	if _, repeated := seen[cursor]; repeated {
+		return brainclient.ErrResponse
+	}
+
+	seen[cursor] = struct{}{}
+
+	return nil
+}
+
 func brainPages(cmd *cobra.Command, run *brainRun, path, key string) ([]json.RawMessage, error) {
 	entries := make([]json.RawMessage, 0)
-	seen := make(map[string]struct{})
+	seen := make(brainCursors)
 	target := path
 
 	for {
@@ -71,13 +83,76 @@ func brainPages(cmd *cobra.Command, run *brainRun, path, key string) ([]json.Raw
 			return entries, nil
 		}
 
-		if _, repeated := seen[cursor]; repeated {
-			return nil, brainclient.ErrResponse
+		if err := seen.record(cursor); err != nil {
+			return nil, err
 		}
 
-		seen[cursor] = struct{}{}
 		target = path + "?cursor=" + url.QueryEscape(cursor)
 	}
+}
+
+func (c *brainCommands) category() *cobra.Command {
+	group := brainGroup("category", "Discover categories on readable Brain items")
+	group.AddCommand(&cobra.Command{
+		Use:   "list",
+		Short: "List distinct categories on current, readable items",
+		Args:  noArgs,
+		RunE:  c.listCategories,
+	})
+
+	return group
+}
+
+func (c *brainCommands) listCategories(cmd *cobra.Command, _ []string) error {
+	run, err := c.run(cmd)
+	if err != nil {
+		return err
+	}
+
+	ctx := cmd.Context()
+	seen := make(brainCursors)
+
+	var (
+		categories []string
+		cursor     string
+	)
+
+	for {
+		page, err := brainRequest(ctx, run, func(token string) (brainclient.CategoryPage, error) {
+			return run.client.ListCategories(ctx, token, cursor)
+		})
+		if err != nil {
+			return err
+		}
+
+		if categories == nil {
+			categories = page.Categories
+		} else {
+			categories = append(categories, page.Categories...)
+		}
+
+		cursor = page.NextCursor
+		if cursor == "" {
+			break
+		}
+
+		if err := seen.record(cursor); err != nil {
+			return err
+		}
+	}
+
+	if jsonOutput(cmd) {
+		return printJSON(cmd, brainclient.CategoryPage{Categories: categories})
+	}
+
+	out := cmd.OutOrStdout()
+	for _, name := range categories {
+		if _, err := fmt.Fprintln(out, terminalText(name)); err != nil {
+			return err
+		}
+	}
+
+	return nil
 }
 
 type brainScope struct {

@@ -7,6 +7,7 @@ import (
 	"os"
 	"strconv"
 	"strings"
+	"sync/atomic"
 	"testing"
 
 	"github.com/bytedance/sonic"
@@ -65,6 +66,92 @@ func TestBrainProposalWriteAndEdit(t *testing.T) {
 	if err := sonic.Unmarshal([]byte(out), &proposal); err != nil || proposal["proposal_id"] != brainProposalID ||
 		proposal["state"] != "pending" || proposal["revision"] != nil || strings.Contains(out, "HIDDEN") {
 		t.Fatalf("write receipt = %s", out)
+	}
+}
+
+func TestBrainCategoryList(t *testing.T) {
+	const cursor = "a+/=&?"
+
+	env := brainFixture(t, func(w http.ResponseWriter, r *http.Request) {
+		if r.Method != http.MethodGet || r.URL.Path != "/v1/categories" ||
+			r.Header.Get("Accept") != "application/json" {
+			t.Error("expected a category page as JSON")
+		}
+
+		w.Header().Set("Content-Type", "application/json")
+
+		switch r.URL.Query().Get("cursor") {
+		case "":
+			fmt.Fprintf(w, `{"categories":["Code review","Engineering"],"next_cursor":%q}`, cursor)
+		case cursor:
+			fmt.Fprint(w, `{"categories":["R&D / café","engineering"]}`)
+		default:
+			t.Error("category cursor did not round-trip")
+			w.WriteHeader(http.StatusBadRequest)
+		}
+	})
+
+	out, _ := brainExecute(t, env, "", exit.OK, "category", "list")
+	if out != "Code review\nEngineering\nR&D / café\nengineering\n" {
+		t.Fatalf("category list = %q", out)
+	}
+
+	out, _ = brainExecute(t, env, "", exit.OK, "category", "list", "--json")
+	if strings.TrimSpace(out) != `{"categories":["Code review","Engineering","R&D / café","engineering"]}` {
+		t.Fatalf("category JSON = %q", out)
+	}
+
+	brainExecute(t, env, "", exit.Usage, "category", "list", "Engineering")
+}
+
+func TestBrainCategoryListOutput(t *testing.T) {
+	env := brainFixture(t, func(w http.ResponseWriter, _ *http.Request) {
+		w.Header().Set("Content-Type", "application/json")
+		fmt.Fprint(w, `{"categories":["one\nline\u001b[2J\u202e"]}`)
+	})
+
+	out, _ := brainExecute(t, env, "", exit.OK, "category", "list")
+	if out != `one\nline\x1b[2J\u202e`+"\n" {
+		t.Fatalf("unsafe terminal category = %q", out)
+	}
+
+	empty := brainFixture(t, func(w http.ResponseWriter, _ *http.Request) {
+		w.Header().Set("Content-Type", "application/json")
+		fmt.Fprint(w, `{"categories":[]}`)
+	})
+
+	out, _ = brainExecute(t, empty, "", exit.OK, "category", "list", "--json")
+	if strings.TrimSpace(out) != `{"categories":[]}` {
+		t.Fatalf("empty category JSON = %q", out)
+	}
+}
+
+func TestBrainCategoryListRefusesCursorCycle(t *testing.T) {
+	var requests atomic.Int32
+
+	env := brainFixture(t, func(w http.ResponseWriter, r *http.Request) {
+		if requests.Add(1) > 3 {
+			t.Error("continued after a repeated cursor")
+			w.WriteHeader(http.StatusBadRequest)
+
+			return
+		}
+
+		w.Header().Set("Content-Type", "application/json")
+
+		switch r.URL.Query().Get("cursor") {
+		case "":
+			fmt.Fprint(w, `{"categories":["A"],"next_cursor":"first"}`)
+		case "first":
+			fmt.Fprint(w, `{"categories":["B"],"next_cursor":"second"}`)
+		case "second":
+			fmt.Fprint(w, `{"categories":["C"],"next_cursor":"first"}`)
+		}
+	})
+
+	out, _ := brainExecute(t, env, "", exit.Failure, "category", "list", "--json")
+	if out != "" {
+		t.Fatalf("printed a partial category list: %q", out)
 	}
 }
 

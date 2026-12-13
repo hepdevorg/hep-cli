@@ -10,7 +10,7 @@ require (
 	github.com/chromedp/cdproto v0.160.1
 	github.com/chromedp/chromedp v0.24.0
 	github.com/hepdevorg/accounts v0.0.0-20261212033319-aa0fa3e8608e
-	github.com/hepdevorg/brains v0.0.0-20261212145025-4640255f29c0
+	github.com/hepdevorg/brains v0.0.0-20261213000948-0a0d4bc9f31f
 	github.com/hepdevorg/hepf v0.0.0-20261201144745-621dfc5d284a
 	github.com/hepdevorg/hepflows v0.0.0-20261130155506-76cc406849fc
 	github.com/hepdevorg/hepos-approvals v0.0.0-20261128214356-5d9289ccb785

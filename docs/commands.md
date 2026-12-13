@@ -15,6 +15,7 @@
 | `hep gateway token --harness <id> --auth login\|key` | Print a hepos Gateway access token from hep's sign-in (login) or the key (key) for a harness's helper; the configuration names which (refuses a terminal) |
 | `hep todo <command> [--env qa\|prod]` | Work the hepos Todo queue; see [Todo commands](#hep-todo) |
 | `hep flows <command> [--env qa\|prod]` | Build, test, promote and run hepos Flows workflows; see [Flows commands](#hep-flows) |
+| `hep brain category list [--env qa\|prod] [--json]` | List every distinct [Brain category](#brain-categories) you can read |
 | `hep brain init\|sync [--repo OWNER/NAME\|ID]` | Select and render Brain instructions for a repository; see [Brain instructions](#brain-instructions) |
 | `hep publish <command> [--env qa\|prod]` | Publish folders and `.html`/`.md` files as Documents at `{base}/{slug}/` with hepos Publish; see [Publish commands](#hep-publish) |
 | `hep chat <command> [--workspace NAME\|ID] [--env]` | Read and post in hepos Chat, in the workspace of hep's sign-in unless `--workspace` names another; see [Chat commands](#hep-chat) |
@@ -30,6 +31,19 @@
 
 Every command accepts `--json` for one machine-readable JSON document on stdout; help stays
 text.
+
+### Brain categories
+
+Run `hep brain category list` to see the categories on current, accepted Brain
+items you can read in your workspace. The command reads all pages and prints one
+name per line in UTF-8 byte order. `--json` returns one document, for example
+`{"categories":["Code review","Engineering"]}`. If there are no categories,
+the command prints no lines or `{"categories":[]}` with `--json`.
+
+You can reuse a name or add a new one in any item's Markdown frontmatter:
+`categories: ["Engineering", "Code review"]`. Categories are optional and
+separate from tags. Use up to 16 distinct, case-sensitive names, each 1–80
+UTF-8 bytes, without control characters or leading or trailing whitespace.
 
 ### Brain instructions
 

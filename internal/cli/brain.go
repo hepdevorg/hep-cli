@@ -53,6 +53,7 @@ func brainCommand(env *Env) *cobra.Command {
 		c.edit(),
 		c.write(),
 		c.scope(),
+		c.category(),
 		c.show(),
 		c.proposals(),
 		c.policy(),
@@ -324,7 +325,7 @@ func (c *brainCommands) list() *cobra.Command {
 			var cursor string
 
 			entries := []brainclient.Entry{}
-			seen := make(map[string]struct{})
+			seen := make(brainCursors)
 
 			for {
 				page, err := brainRequest(cmd.Context(), run, func(token string) (brainclient.Page, error) {
@@ -354,11 +355,9 @@ func (c *brainCommands) list() *cobra.Command {
 					break
 				}
 
-				if _, repeated := seen[cursor]; repeated {
-					return brainclient.ErrResponse
+				if err := seen.record(cursor); err != nil {
+					return err
 				}
-
-				seen[cursor] = struct{}{}
 			}
 
 			if jsonOutput(cmd) {
