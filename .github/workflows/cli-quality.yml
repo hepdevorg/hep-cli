@@ -69,11 +69,9 @@ jobs:
   go-unit:
     name: Go unit tests
     if: *trusted
-    runs-on: blacksmith-16vcpu-ubuntu-2404-arm
+    runs-on: *runner
     timeout-minutes: 30
     env:
-      GOMAXPROCS: '16'
-      GOFLAGS: -p=16
       GO_TEST_SCHEDULE: -parallel=2
     steps:
       - *checkout
