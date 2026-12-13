@@ -109,7 +109,6 @@ mkdir -p -m 700 "$dir" && cd "$dir" &&
   grep '  omp-chat[^ ]*\.ts$' SHA256SUMS | sha256sum -c -   # macOS: shasum -a 256 -c -
 ```
 
-For a stable build, use `-R hepdevorg/homebrew-hep` instead.
 The check fails if any module listed in `SHA256SUMS` is missing or differs.
 Then start omp with the extension:
 

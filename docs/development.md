@@ -54,8 +54,8 @@ not a public GitHub release.
 
 For public releases, use [GoReleaser v2.20.6](https://github.com/goreleaser/goreleaser/releases/tag/v2.20.6)
 and Docker Buildx with a multi-platform builder (`docker-container` driver). One-time setup:
-initialize `hepdevorg/homebrew-hep` as a public repository with branch `main`, and give a
-release token **Contents: write** on that repository. Some Go dependencies require
+both `hepdevorg/hep-cli` and `hepdevorg/homebrew-hep` must be public with branch `main`.
+Grant the release token **Contents: write** on both repositories. Some Go dependencies require
 repository read access. To authenticate Docker to GHCR, use a classic GitHub personal
 access token with `write:packages` (authorize it for org SSO if required). Pass it on stdin to
 `docker login ghcr.io --username <github-login> --password-stdin`.
@@ -80,15 +80,15 @@ its contents.
    The target runs the fast and race checks, then compares two GoReleaser builds
    (the second has an empty Go build cache). It verifies the final artifacts and generates
    the Homebrew formula from their checksums before the first push. GoReleaser pushes the
-   multi-platform GHCR tag and uploads the release assets; the target then updates the tap.
-   GitHub's automatic source archives are for the tap repository, not the CLI.
+   multi-platform GHCR tag and uploads the release assets to `hepdevorg/hep-cli`.
+   The target then updates the formula in `hepdevorg/homebrew-hep` to use those assets.
    If only the tap update fails, retry `sh scripts/publish-formula.sh v0.1.0` from the
    same checkout with `GITHUB_TOKEN` set. It compares the local manifest with the one
    GitHub published before updating the formula.
 3. Verify that Homebrew, the shell installer, and direct downloads work without GitHub
    credentials. Check the release checksums. With authenticated access, run `go install`
    at the exact tag and pull the GHCR image. Test an anonymous pull only if the package
-   is public. Add reviewed release notes in the distribution repository.
+   is public. Add reviewed release notes to the `hepdevorg/hep-cli` release.
 
 Release binaries are built without cgo, with `-trimpath`, no build ID, the `go.mod` toolchain
 and pinned target levels (`GOAMD64=v1`, `GOARM64=v8.0`), and no inherited `GOFLAGS`.

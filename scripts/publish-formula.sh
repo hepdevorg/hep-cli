@@ -9,7 +9,7 @@ export GH_TOKEN="$GITHUB_TOKEN"
 test -s "$formula"
 tmp=$(mktemp -d)
 trap 'rm -rf "$tmp"' EXIT
-gh release download "$version" --repo hepdevorg/homebrew-hep --pattern SHA256SUMS --output "$tmp/SHA256SUMS"
+gh release download "$version" --repo hepdevorg/hep-cli --pattern SHA256SUMS --output "$tmp/SHA256SUMS"
 cmp .local/goreleaser/SHA256SUMS "$tmp/SHA256SUMS"
 content=$(base64 < "$formula" | tr -d '\n')
 sha=$(gh api "$repo/git/trees/main?recursive=1" --jq '.tree[] | select(.path == "Formula/hep.rb") | .sha')

@@ -12,7 +12,7 @@ fetch() {
 
 main() {
     [ "$#" -le 1 ] || fail 'usage: install.sh [vMAJOR.MINOR.PATCH]'
-    base=https://github.com/hepdevorg/homebrew-hep/releases
+    base=https://github.com/hepdevorg/hep-cli/releases
     bin_dir=${HEP_INSTALL_DIR:-"$HOME/.local/bin"}
     case $bin_dir in
         /*) ;;
