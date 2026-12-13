@@ -19,8 +19,8 @@ import (
 )
 
 const (
-	approvalsIssuer      = "https://id.qa.hep.dev"
-	approvalsAPI         = "https://api.approvals.qa.hep.dev"
+	approvalsIssuer      = "https://id.qa.hepinfra.dev"
+	approvalsAPI         = "https://api.approvals.qa.hepinfra.dev"
 	approvalsDeviceCode  = "fixture-approvals-private-device-code"
 	approvalsRefresh     = "fixture-approvals-private-refresh"
 	approvalsAccess      = "fixture-approvals-private-access"

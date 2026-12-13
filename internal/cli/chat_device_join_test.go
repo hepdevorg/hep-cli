@@ -89,12 +89,12 @@ func newChatChooserFixture(t *testing.T) *chatChooserFixture {
 }
 
 func (f *chatChooserFixture) chooserTransport(r *http.Request) (*http.Response, error) {
-	if r.URL.Host == "id.qa.hep.dev" && r.Method == http.MethodGet {
+	if r.URL.Host == "id.qa.hepinfra.dev" && r.Method == http.MethodGet {
 		return f.transport(r)
 	}
 
 	f.calls = append(f.calls, r.Method+" "+r.URL.Path)
-	if r.URL.Host == "id.qa.hep.dev" {
+	if r.URL.Host == "id.qa.hepinfra.dev" {
 		if r.ParseForm() != nil {
 			return nil, errors.New("could not read chooser OAuth form")
 		}
@@ -138,7 +138,7 @@ func (f *chatChooserFixture) chooserTransport(r *http.Request) (*http.Response, 
 		return approvalsAuthReply(http.StatusNoContent, ""), nil
 	}
 
-	if r.URL.Host != "api.chat.qa.hep.dev" || r.Header.Get("Authorization") != "Bearer "+f.access ||
+	if r.URL.Host != "api.chat.qa.hepinfra.dev" || r.Header.Get("Authorization") != "Bearer "+f.access ||
 		r.URL.RawQuery != "" {
 		f.t.Error("Chat did not receive only the dedicated bearer at the expected API")
 	}
@@ -175,7 +175,7 @@ func (f *chatChooserFixture) chooserTransport(r *http.Request) (*http.Response, 
 func TestChatDeviceChooserBindsVerifiedSeatToOriginalOMPSession(t *testing.T) {
 	f := newChatChooserFixture(t)
 	f.login()
-	person := f.secrets[credentials.Service+"/session-qa"]
+	person := f.secrets[credentials.Service+"/session-qa.hepinfra.dev"]
 	f.calls = nil
 	f.currentSeat = strings.Replace(chooserSeatJSON, chooserSeat, ompOtherSession, 1)
 
@@ -241,7 +241,7 @@ func TestChatDeviceChooserBindsVerifiedSeatToOriginalOMPSession(t *testing.T) {
 	f.run(exit.OK, "", "device", "status")
 
 	if !slices.Equal(f.calls, []string{"GET /v1/devices/session", "GET /v1/devices/current"}) ||
-		f.secrets[credentials.Service+"/session-qa"] != person {
+		f.secrets[credentials.Service+"/session-qa.hepinfra.dev"] != person {
 		t.Fatalf("status retargeted or join replaced the previous person sign-in: %v", f.calls)
 	}
 
@@ -256,7 +256,7 @@ func TestChatDeviceChooserBindsVerifiedSeatToOriginalOMPSession(t *testing.T) {
 
 	if !slices.Equal(f.calls, []string{
 		"POST /oauth/device_authorization", "POST /oauth/token", "GET /v1/devices/session", "POST /oauth/revoke",
-	}) || f.secrets[credentials.Service+"/session-qa"] != person {
+	}) || f.secrets[credentials.Service+"/session-qa.hepinfra.dev"] != person {
 		t.Fatalf("an invalid receipt was persisted or its grant was not revoked: %v", f.calls)
 	}
 
@@ -331,7 +331,7 @@ func TestChatDeviceChooserRefusesUnverifiedApprovalURLs(t *testing.T) {
 		"redirect":   chooserURL + "&redirect=https://foreign.example",
 		"fragment":   chooserURL + "#",
 		"route":      chatIssuer + "/not-device?user_code=" + chooserCode,
-		"plain HTTP": "http://id.qa.hep.dev/device?user_code=" + chooserCode,
+		"plain HTTP": "http://id.qa.hepinfra.dev/device?user_code=" + chooserCode,
 	} {
 		t.Run(name, func(t *testing.T) {
 			f := newChatFixture(t)

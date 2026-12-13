@@ -39,6 +39,7 @@ var catalogAudiences = map[string]string{
 	"hepg": gateway.AudienceGateway, "hepx": gateway.AudienceSuite, "hepm": gateway.AudienceHepm,
 	"heps": gateway.AudienceRegistry, "hepw": gateway.AudienceFlows, "hept": gateway.AudienceTodo,
 	"hepa": gateway.AudienceApprovals, "hepf": gateway.AudiencePublish, "hepy": gateway.AudienceChat,
+	"brains": gateway.AudienceBrain,
 }
 
 // otherProducts names the catalog's products hep's sign-in does not serve.

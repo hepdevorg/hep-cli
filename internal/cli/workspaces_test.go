@@ -22,7 +22,7 @@ const (
 	deltaWorkspace    = "60000000-0000-4000-8000-000000000004"
 )
 
-// meProducts is the catalog with hepg, hepw and hepcr on, or nothing on.
+// meProducts is the catalog with hepg, hepw, hepcr and brains on, or nothing on.
 func meProducts(on bool) string {
 	active := "false"
 	if on {
@@ -30,7 +30,8 @@ func meProducts(on bool) string {
 	}
 
 	return `[{"product":"hepg","active":` + active + `},{"product":"hepw","active":` + active + `},` +
-		`{"product":"hepcr","active":` + active + `},{"product":"hepy","active":false}]`
+		`{"product":"hepcr","active":` + active + `},{"product":"hepy","active":false},` +
+		`{"product":"brains","active":` + active + `}]`
 }
 
 // The person's workspaces as Accounts lists them: the personal one first,
@@ -142,7 +143,7 @@ func TestWorkspacesListNamesEveryWorkspaceOfThePerson(t *testing.T) {
 	if len(lines) < 6 || !strings.Contains(lines[1], "Ada") || !strings.HasSuffix(strings.TrimSpace(lines[1]), "-") ||
 		!strings.HasPrefix(lines[2], "*") || !strings.Contains(lines[2], "Acme QA") ||
 		!strings.Contains(lines[2], "owner") ||
-		!strings.Contains(lines[2], "hepos Gateway, hepos Flows, hepos Code Review") ||
+		!strings.Contains(lines[2], "hepos Gateway, hepos Flows, hepos Code Review, hepos Brain") ||
 		!strings.Contains(lines[5], "Delta") || !strings.Contains(lines[5], "hepos Chat") ||
 		!strings.Contains(out, "hep login --env qa") {
 		t.Fatalf("the list did not name every workspace, its products and the current one:\n%s", out)
@@ -176,7 +177,7 @@ func TestWorkspacesListNamesEveryWorkspaceOfThePerson(t *testing.T) {
 	personal, acme, delta := listed.Workspaces[0], listed.Workspaces[1], listed.Workspaces[4]
 	if personal.ID != personalWorkspace || !personal.Personal || personal.Current || len(personal.Products) != 0 ||
 		acme.ID != acmeWorkspace || acme.Name != "Acme QA" || acme.Role != "owner" || !acme.Current ||
-		strings.Join(acme.Products, ",") != "gateway,flows,hepcr" ||
+		strings.Join(acme.Products, ",") != "gateway,flows,hepcr,brain" ||
 		delta.ID != deltaWorkspace || delta.Current || strings.Join(delta.Products, ",") != "chat" {
 		t.Fatalf("the JSON list lost IDs, names, roles, products or the current mark: %s", out)
 	}

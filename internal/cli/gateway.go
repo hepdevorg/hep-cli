@@ -1502,7 +1502,7 @@ func (r *gatewayRun) printStatus(report *statusReport) {
 // ---------------------------------------------------------------- token
 
 func gatewayTokenCommand(env *Env) *cobra.Command {
-	var envName, harness, auth string
+	var envName, harness, auth, realm string
 
 	command := &cobra.Command{
 		Use:   "token",
@@ -1534,6 +1534,13 @@ func gatewayTokenCommand(env *Env) *cobra.Command {
 			run, err := newGatewayRun(env, cmd, envName)
 			if err != nil {
 				return err
+			}
+
+			// An old helper still points at its old Gateway. It must not
+			// hand the new realm's credential to that configuration.
+			if first(realm, run.profile.Name) != run.profile.StoreName() {
+				return exit.New(exit.Blocked, "the Gateway hosts changed; run `hep install gateway --env "+
+					run.profile.Name+"` again to update the harness")
 			}
 
 			if auth == gateway.AuthLogin {
@@ -1574,6 +1581,7 @@ func gatewayTokenCommand(env *Env) *cobra.Command {
 
 	command.Flags().StringVar(&envName, "env", gateway.DefaultEnv, "hepos environment: qa or prod")
 	command.Flags().StringVar(&harness, "harness", "", "The harness asking (omp, claude-code, codex, opencode, pi)")
+	command.Flags().StringVar(&realm, "realm", "", "The Gateway credential realm recorded by hep install")
 	command.Flags().StringVar(&auth, "auth", gateway.AuthKey,
 		"The credential the harness's configuration asks for: key or login")
 

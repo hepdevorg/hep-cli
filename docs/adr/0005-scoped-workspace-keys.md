@@ -15,24 +15,24 @@ verifiers: after the cutover no product takes a `hep-v1-` key.
 ## Decisions
 
 1. **Every key hep reads is a scoped workspace key.** Gateway, hepos MCP Gateway, Registry, Todo,
-   Approvals and Publish take only `hep_` keys. Todo, Approvals and Publish also accept the
-   existing `HEP_TODO_API_KEY`, `HEP_APPROVALS_API_KEY` and `HEP_PUBLISH_API_KEY`. hep checks only the shape
+   Approvals, Publish and Brain take only `hep_` workspace keys. Todo, Approvals, Publish and Brain accept
+   `HEP_TODO_API_KEY`, `HEP_APPROVALS_API_KEY`, `HEP_PUBLISH_API_KEY` and `HEP_BRAIN_API_KEY`. hep checks only the shape
    (`scopedkey.Prefix`, `scopedkey.Length`, the base64url alphabet) through
    `github.com/hepdevorg/accounts/client/scopedkey`, never decodes grants, and leaves validity to
    the product. A key of another shape is refused before any request and never repeated.
 
 2. **A stored `hep-v1-` key is retired, not handed out.** `hep gateway token`, `hep mcp serve`,
-   installs that reuse the stored key, and Todo, Approvals and Publish commands refuse a stored key
+   installs that reuse the stored key, and Todo, Approvals, Publish and Brain commands refuse a stored key
    without the scoped shape and name the command that stores a new one. Diffs keep redacting both
    prefixes, so an old key pasted into a configuration stays hidden.
 
-3. **hep keeps a copy per product.** Keys stay stored under `<product>-<env>`, so one product's
+3. **hep keeps a copy per product.** Keys are stored per product and set of hosts, so one product's
    key change or uninstall never touches another's. Each copy should carry only its product's
    grants; the Registry's reaches the pinned tools' environment, so it carries only
    `registry.read` and `registry.install`.
 
-4. **Human sign-in is separate from local key storage.** `hep key store todo|approvals|publish`
-   keeps the existing `<product>-<env>` storage names; `hep key remove` deletes the local copy
+4. **Human sign-in is separate from local key storage.** `hep key store todo|approvals|publish|brain`
+   stores the key for the chosen product; `hep key remove` deletes the local copy
    without revoking it in Accounts. Commands that accept a key use the environment override,
    else the stored key, else the human sign-in. Human login and logout never change keys.
    The key is marked when it goes to the OS credential store: when the store does not answer and

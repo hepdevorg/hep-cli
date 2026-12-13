@@ -59,7 +59,7 @@ func TestLoginDeviceGrant(t *testing.T) {
 		t.Fatalf("resources = %q, want %q", got, want)
 	}
 
-	for _, product := range []string{"hepos Todo", "hepos Approvals", "hepos Publish", "hepos Chat"} {
+	for _, product := range []string{"hepos Todo", "hepos Approvals", "hepos Publish", "hepos Chat", "hepos Brain"} {
 		if !strings.Contains(stdout, product+strings.Repeat(" ", 19-len(product))+"not checked yet") {
 			t.Fatalf("login does not list the unchecked product %s:\n%s", product, stdout)
 		}
@@ -101,6 +101,7 @@ func TestLoginDeviceGrant(t *testing.T) {
 		report.Workspace != issuerWorkspace || report.Storage != "keyring" || !report.Replaced ||
 		len(report.Products) != len(hepAudiences) || report.Products[0].Granted == nil ||
 		!*report.Products[0].Granted || report.Products[8].ID != "chat" || report.Products[8].Granted != nil ||
+		report.Products[9].ID != "brain" || report.Products[9].Granted != nil ||
 		strings.Contains(stdout, "rt-") {
 		t.Fatalf("login --json = %d, %q", code, stdout)
 	}
@@ -178,7 +179,16 @@ func TestLoginPartialApproval(t *testing.T) {
 
 	requests := len(listOf(&f.issuer.resources))
 
-	stdout, stderr, code := f.run("", "gateway", "token", "--harness", "claude-code", "--auth", "login")
+	stdout, stderr, code := f.run(
+		"",
+		"gateway",
+		"token",
+		"--realm=qa.hepinfra.dev",
+		"--harness",
+		"claude-code",
+		"--auth",
+		"login",
+	)
 	if code != int(exit.Auth) || stdout != "" ||
 		!strings.Contains(stderr, "hepos Gateway is not part of hep's hepos sign-in for --env qa") ||
 		!strings.Contains(stderr, "run `hep login --env qa`") || len(listOf(&f.issuer.resources)) != requests {
@@ -215,7 +225,16 @@ func TestMintInvalidTargetKeepsTheSignIn(t *testing.T) {
 
 	current := f.issuer.refreshToken()
 
-	_, stderr, code := f.run("", "gateway", "token", "--harness", "claude-code", "--auth", "login")
+	_, stderr, code := f.run(
+		"",
+		"gateway",
+		"token",
+		"--realm=qa.hepinfra.dev",
+		"--harness",
+		"claude-code",
+		"--auth",
+		"login",
+	)
 	if code != int(exit.Auth) || !strings.Contains(stderr, "hepos Gateway is not part of hep's hepos sign-in") ||
 		!strings.Contains(stderr, "hep login --env qa") {
 		t.Fatalf("token after the Gateway was turned off = %d, %q", code, stderr)
@@ -228,8 +247,18 @@ func TestMintInvalidTargetKeepsTheSignIn(t *testing.T) {
 	// hep remembers it: the next request does not ask again.
 	requests := len(listOf(&f.issuer.resources))
 
-	if _, _, code = f.run("", "gateway", "token", "--harness", "claude-code", "--auth", "login"); code !=
-		int(exit.Auth) || len(listOf(&f.issuer.resources)) != requests {
+	if _, _, code = f.run(
+		"",
+		"gateway",
+		"token",
+		"--realm=qa.hepinfra.dev",
+		"--harness",
+		"claude-code",
+		"--auth",
+		"login",
+	); code !=
+		int(exit.Auth) ||
+		len(listOf(&f.issuer.resources)) != requests {
 		t.Fatalf("the second token = %d after %d requests", code, len(listOf(&f.issuer.resources))-requests)
 	}
 
@@ -264,7 +293,16 @@ func TestMintSerializedByTheSessionLock(t *testing.T) {
 
 	for n := range helpers {
 		wait.Go(func() {
-			tokens[n], _, codes[n] = f.run("", "gateway", "token", "--harness", "claude-code", "--auth", "login")
+			tokens[n], _, codes[n] = f.run(
+				"",
+				"gateway",
+				"token",
+				"--realm=qa.hepinfra.dev",
+				"--harness",
+				"claude-code",
+				"--auth",
+				"login",
+			)
 		})
 	}
 
@@ -281,7 +319,10 @@ func TestMintSerializedByTheSessionLock(t *testing.T) {
 			f.issuer.reused.Load(), f.issuer.ended.Load())
 	}
 
-	if !strings.Contains(f.read(".local/state/hep/session/credentials/session-qa.secret"), f.issuer.refreshToken()) {
+	if !strings.Contains(
+		f.read(".local/state/hep/session/credentials/session-qa.hepinfra.dev.secret"),
+		f.issuer.refreshToken(),
+	) {
 		t.Fatal("the rotated refresh token was not stored")
 	}
 }
@@ -296,9 +337,9 @@ func TestLoginWithoutKeyringKeepsTokensInFiles(t *testing.T) {
 	f.keyringDown = true
 	f.login()
 
-	stored := ".local/state/hep/session/credentials/session-qa.secret"
+	stored := ".local/state/hep/session/credentials/session-qa.hepinfra.dev.secret"
 
-	for _, rel := range []string{stored, ".local/state/hep/session/credentials/session-qa-gateway.secret"} {
+	for _, rel := range []string{stored, ".local/state/hep/session/credentials/session-qa.hepinfra.dev-gateway.secret"} {
 		info, err := os.Stat(f.path(rel))
 		if err != nil || info.Mode().Perm() != 0o600 {
 			t.Fatalf("%s is not a private file: %v", rel, err)
@@ -313,8 +354,18 @@ func TestLoginWithoutKeyringKeepsTokensInFiles(t *testing.T) {
 	f.mustRun("", "install", "gateway", "--yes", "--harness", "claude-code")
 	f.shift(14 * time.Minute)
 
-	if token, _, code := f.run("", "gateway", "token", "--harness", "claude-code", "--auth", "login"); code != 0 ||
-		token == "" || !strings.Contains(f.read(stored), f.issuer.refreshToken()) {
+	if token, _, code := f.run(
+		"",
+		"gateway",
+		"token",
+		"--realm=qa.hepinfra.dev",
+		"--harness",
+		"claude-code",
+		"--auth",
+		"login",
+	); code != 0 ||
+		token == "" ||
+		!strings.Contains(f.read(stored), f.issuer.refreshToken()) {
 		t.Fatalf("token from the file = %d", code)
 	}
 }
@@ -510,7 +561,16 @@ func TestHepmNotGranted(t *testing.T) {
 
 	f.mustRun("", "install", "gateway", "--yes", "--harness", "claude-code")
 
-	if token, _, code := f.run("", "gateway", "token", "--harness", "claude-code", "--auth", "login"); code != 0 ||
+	if token, _, code := f.run(
+		"",
+		"gateway",
+		"token",
+		"--realm=qa.hepinfra.dev",
+		"--harness",
+		"claude-code",
+		"--auth",
+		"login",
+	); code != 0 ||
 		!f.issuer.validAccess("Bearer "+token, gatewayAudience) {
 		t.Fatalf("the Gateway's token = %d", code)
 	}

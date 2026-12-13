@@ -21,7 +21,7 @@ export function approvalPage(event: unknown, issuer: string | undefined): { url:
   if (e?.event !== "chat_device_code" || typeof e.verification_uri !== "string"
     || typeof e.user_code !== "string" || !/^[A-Z0-9-]{1,32}$/.test(e.user_code)) return undefined;
   try {
-    const origin = new URL(issuer || "https://id.qa.hep.dev").origin;
+    const origin = new URL(issuer || "https://id.qa.hepinfra.dev").origin;
     const url = new URL(e.verification_uri);
     if (url.origin !== origin || url.pathname !== "/device" || url.username || url.password || url.hash
       || url.search !== `?user_code=${e.user_code}`) return undefined;

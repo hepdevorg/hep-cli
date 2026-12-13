@@ -70,15 +70,17 @@ func (p Profile) Override(source config.Source) (Profile, []Override, error) {
 		}
 
 		*o.field(&p) = value
-		if o.variable == "HEP_ISSUER_URL" {
-			p.brainIssuer = value
-		}
-
 		applied = append(applied, Override{Variable: o.variable, Service: o.service, Origin: value})
 	}
 
 	if len(applied) != 0 {
 		digest := sha256.New()
+		// A partial override still uses the other compiled origins. Never
+		// reuse its credentials after the environment changes realms.
+		if p.realm != "" {
+			digest.Write([]byte(p.realm + "\n"))
+		}
+
 		for _, o := range applied {
 			digest.Write([]byte(o.Variable + "=" + o.Origin + "\n"))
 		}
@@ -106,16 +108,15 @@ func OverrideVariables(source config.Source) []string {
 // p's origins.
 func (p Profile) Overridden() bool { return p.hosts != "" }
 
-// StoreName names p's credentials in the credential store: the --env value,
-// and for overridden origins a 128-bit hash of the variables and their
-// origins (26 base32 letters, short enough for the longest credential name), so a
-// key or sign-in obtained for one set of hosts is never sent to another.
+// StoreName scopes keys and sign-ins to the compiled environment's realm.
+// Overrides use a 128-bit hash of the realm and overrides (26 base32
+// letters, short enough for the longest credential name).
 func (p Profile) StoreName() string {
-	if p.hosts == "" {
-		return p.Name
+	if p.hosts != "" {
+		return p.Name + "-" + p.hosts
 	}
 
-	return p.Name + "-" + p.hosts
+	return first(p.realm, p.Name)
 }
 
 // hostsEncoding spells the hash of overridden origins in a credential name.

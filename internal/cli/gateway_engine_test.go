@@ -331,7 +331,7 @@ func TestGatewayDiffsRedactCredentials(t *testing.T) {
 	f := newFixture(t)
 	f.write(".omp/agent/models.yml", "providers:\n"+
 		"  local:\n    baseUrl: http://localhost:1234/v1\n    apiKey: "+local+"\n"+
-		"  hep-qa:\n    baseUrl: https://old.example/v1\n    apiKey: "+previous+"\n"+
+		"  hep-qa-infra:\n    baseUrl: https://old.example/v1\n    apiKey: "+previous+"\n"+
 		"    headers:\n      Authorization: Bearer abcdefghijklmnop\n")
 
 	stdout := f.mustRun(testKey, "install", "gateway", "--auth", "key", "--dry-run", "--key-stdin", "--harness", "omp")
@@ -346,7 +346,7 @@ func TestGatewayDiffsRedactCredentials(t *testing.T) {
 			}
 		}
 
-		if !strings.Contains(out, "hep-qa") || !strings.Contains(out, "<redacted>") {
+		if !strings.Contains(out, "hep-qa-infra") || !strings.Contains(out, "<redacted>") {
 			t.Fatalf("no redacted diff:\n%s", out)
 		}
 	}
@@ -473,7 +473,7 @@ func TestGatewayDiffsRedactCompactLayouts(t *testing.T) {
 	f.write(
 		".omp/agent/models.yml",
 		"providers:\n  local: {apiKey: inlineopaquevalue, baseUrl: http://localhost:1234/v1}\n"+
-			"  hep-qa: {apiKey: x, baseUrl: \"https://me:userinfosecret@old.example/v1\"}\n",
+			"  hep-qa-infra: {apiKey: x, baseUrl: \"https://me:userinfosecret@old.example/v1\"}\n",
 	)
 	f.write(".codex/config.toml", "model = \"gpt-5\"\n\n[mcp_servers.docs]\ncommand = \"docs\"\n"+
 		"args = [\"--api-key\", \"arrayopaquevalue\"]\nnote = \"\"\"\n--opaque multiopaquevalue\n\"\"\"\n")
@@ -500,7 +500,7 @@ func TestGatewayDiffsRedactCompactLayouts(t *testing.T) {
 	}
 }
 
-const openCodeKey = ".config/hep/credentials/opencode-hep-qa.key"
+const openCodeKey = ".config/hep/credentials/opencode-hep-qa-infra.key"
 
 // TestGatewayUnchangedKeyFileIsChecked: an install that would leave
 // OpenCode's key file as it is still refuses one others can read, or a
@@ -530,11 +530,11 @@ func TestGatewayUnchangedKeyFileIsChecked(t *testing.T) {
 		}
 
 		_, stderr, code := f.run("", install...)
-		if code != int(exit.Blocked) || !strings.Contains(stderr, "opencode-hep-qa.key") {
+		if code != int(exit.Blocked) || !strings.Contains(stderr, "opencode-hep-qa-infra.key") {
 			t.Fatalf("%s: install over an unsafe key file = %d, %q", unsafe, code, stderr)
 		}
 
-		if stdout, _, _ := f.run("", "status"); !strings.Contains(stdout, "opencode-hep-qa.key") {
+		if stdout, _, _ := f.run("", "status"); !strings.Contains(stdout, "opencode-hep-qa-infra.key") {
 			t.Fatalf("%s: status does not report the key file:\n%s", unsafe, stdout)
 		}
 	}
@@ -818,7 +818,7 @@ func TestGatewayDiffsRedactURLQuery(t *testing.T) {
 	f := newFixture(t)
 	f.write(
 		".omp/agent/models.yml",
-		"providers:\n  hep-qa:\n    baseUrl: https://old.example/v1?api_key=queryopaquevalue\n"+
+		"providers:\n  hep-qa-infra:\n    baseUrl: https://old.example/v1?api_key=queryopaquevalue\n"+
 			"    docs: https://old.example/cb#access_token=fragopaquevalue\n",
 	)
 

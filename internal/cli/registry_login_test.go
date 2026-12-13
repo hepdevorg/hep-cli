@@ -32,7 +32,7 @@ func TestRegistryLoginMode(t *testing.T) {
 		t.Fatalf("install registry = %d, %q, %q", code, stdout, stderr)
 	}
 
-	if f.ring.secrets[credentials.Service+"/registry-qa"] != "" {
+	if f.ring.secrets[credentials.Service+"/registry-qa.hepinfra.dev"] != "" {
 		t.Fatal("login mode stored a Registry key")
 	}
 
@@ -153,12 +153,12 @@ func TestRegistryUninstallLogout(t *testing.T) {
 
 	_, stderr, code := f.run("", "uninstall", "registry", "--yes", "--harness", "omp", "--logout")
 	if code != int(exit.Usage) || !strings.Contains(stderr, "--logout deletes the key Claude Code still use;") ||
-		f.ring.secrets[credentials.Service+"/registry-qa"] != testKey {
+		f.ring.secrets[credentials.Service+"/registry-qa.hepinfra.dev"] != testKey {
 		t.Fatalf("a partial --logout = %d, %q", code, stderr)
 	}
 
 	stdout = f.mustRun("", "uninstall", "registry", "--yes", "--logout")
-	if f.ring.secrets[credentials.Service+"/registry-qa"] != "" ||
+	if f.ring.secrets[credentials.Service+"/registry-qa.hepinfra.dev"] != "" ||
 		!strings.Contains(stdout, "Deleted the stored hepos Registry key for --env qa") {
 		t.Fatalf("the key-mode --logout = %q", stdout)
 	}
@@ -233,7 +233,7 @@ func TestRegistryInstallKeepsItsOwnSignIn(t *testing.T) {
 	// read of the stored sign-in, outside its lock, is the install's first
 	// mint: another hep signs in just before it.
 	f.onRingGet = func(user string) {
-		if user != "session-qa" || !slices.Contains(listOf(&f.issuer.resources), registryAudience) ||
+		if user != "session-qa.hepinfra.dev" || !slices.Contains(listOf(&f.issuer.resources), registryAudience) ||
 			!phase.CompareAndSwap(0, 1) {
 			return
 		}
@@ -337,7 +337,7 @@ func TestOrdinaryCommandsBlockOnLegacyWorkspace(t *testing.T) {
 
 	f.terminal = false
 
-	const path = "old-config/hep/credentials/session-qa.secret"
+	const path = "old-config/hep/credentials/session-qa.hepinfra.dev.secret"
 
 	body := `{"version":1,"id":"legacy-sign-in","client_id":"hep","workspace":"ws_legacy",` +
 		`"refresh_token":"fixture-legacy-refresh","issuer":"` + f.gateway.URL + `"}`
@@ -348,7 +348,7 @@ func TestOrdinaryCommandsBlockOnLegacyWorkspace(t *testing.T) {
 	refreshes, revokes := f.issuer.refreshes.Load(), f.issuer.revokes.Load()
 	requests, approval := fake.requests.Load(), f.issuer.deviceForm.Load()
 
-	mint := []string{"gateway", "token", "--harness", "claude-code", "--auth", "login"}
+	mint := []string{"gateway", "token", "--realm=qa.hepinfra.dev", "--harness", "claude-code", "--auth", "login"}
 	cached := []string{"install", "registry", "--dry-run", "--agent", "reviewer", "--harness", "omp"}
 
 	for _, args := range [][]string{mint, cached, mint} {
@@ -372,7 +372,7 @@ func TestOrdinaryCommandsBlockOnLegacyWorkspace(t *testing.T) {
 
 	// With no shared sign-in, an interactive install must not start its
 	// usual automatic sign-in and retire the legacy workspace as a side effect.
-	delete(f.ring.secrets, credentials.Service+"/session-qa")
+	delete(f.ring.secrets, credentials.Service+"/session-qa.hepinfra.dev")
 	f.terminal = true
 
 	_, stderr, code := f.run("", "install", "gateway", "--yes", "--harness", "claude-code")
@@ -398,7 +398,7 @@ func TestRegistryLogoutKeepsAKeyStillInUse(t *testing.T) {
 	f.write(".omp/agent/agents/reviewer.md", "mine\n")
 
 	stdout, stderr, code := f.run("", "uninstall", "registry", "--yes", "--logout")
-	if code != int(exit.Blocked) || f.ring.secrets[credentials.Service+"/registry-qa"] != testKey ||
+	if code != int(exit.Blocked) || f.ring.secrets[credentials.Service+"/registry-qa.hepinfra.dev"] != testKey ||
 		!strings.Contains(stdout, "Kept the stored hepos Registry key") || len(f.registryPackages()) == 0 {
 		t.Fatalf("--logout with a kept placement = %d, %q, %q", code, stdout, stderr)
 	}

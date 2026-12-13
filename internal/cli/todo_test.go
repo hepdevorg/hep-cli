@@ -96,7 +96,7 @@ func TestTodoCommands(t *testing.T) {
 			name: "show full decision link", method: http.MethodGet, target: "/v1/items/TODO-1?full=true",
 			args:     []string{"show", "TODO-1", "--full", "--env", "qa"},
 			response: strings.Replace(full, `"kind":"task"`, `"kind":"decision"`, 1),
-			want:     `"inbox":"https://app.todo.qa.hep.dev/inbox?decision=TODO-1"`,
+			want:     `"inbox":"https://app.todo.qa.hepinfra.dev/inbox?decision=TODO-1"`,
 		},
 		{
 			name: "create", method: http.MethodPost, target: "/v1/items",

@@ -246,6 +246,112 @@ func TestBrainManagementScopeAndItem(t *testing.T) {
 	}
 }
 
+func TestBrainProposalFilteredPages(t *testing.T) {
+	const cursor = "a+/=&?"
+
+	env := brainFixture(t, func(w http.ResponseWriter, r *http.Request) {
+		query := r.URL.Query()
+		if r.URL.Path != "/v1/proposals" || query.Get("action") != "delete" {
+			t.Error("lost deletion filter")
+		}
+
+		w.Header().Set("Content-Type", "application/json")
+
+		switch query.Get("cursor") {
+		case "":
+			fmt.Fprintf(w, `{"proposals":[{"id":%q,"state":"pending","action":"delete","title":"Old guide",
+				"changes_requested":2}],"next_cursor":%q}`, brainProposalID, cursor)
+		case cursor:
+			fmt.Fprintf(w, `{"proposals":[{"id":%q,"state":"pending","action":"delete",
+				"path":"/team/old-notes.md"}]}`, brainItemID)
+		default:
+			t.Error("wrong cursor")
+		}
+	})
+
+	brainExecute(t, env, "", exit.Usage, "proposals", "list", "--action", "delete&cursor=x")
+
+	out, _ := brainExecute(t, env, "", exit.OK, "proposals", "list", "--action", "delete")
+	if !strings.Contains(out, "Old guide") || !strings.Contains(out, "2 changes requested") ||
+		!strings.Contains(out, "old-notes.md") {
+		t.Fatalf("missing proposal details: %q", out)
+	}
+}
+
+func TestBrainProposalFeedback(t *testing.T) {
+	const feedback = `check "units"`
+
+	env := brainFixture(t, func(w http.ResponseWriter, r *http.Request) {
+		var body map[string]string
+		if r.Method != http.MethodPost || r.Header.Get("Content-Type") != "application/json" ||
+			sonic.ConfigDefault.NewDecoder(r.Body).Decode(&body) != nil || body["comment"] != feedback {
+			t.Error("expected trimmed JSON feedback")
+		}
+
+		approvals, requests := 0, 0
+
+		switch r.URL.Path {
+		case brainProposalRoute + ":request-changes":
+			requests = 1
+		case brainProposalRoute + ":approve":
+			approvals = 1
+		case brainProposalRoute + ":comment", brainProposalRoute + ":reject":
+		default:
+			t.Error("unexpected proposal operation")
+		}
+
+		w.Header().Set("Content-Type", "application/json")
+		fmt.Fprintf(w, `{"id":%q,"state":"pending","approvals":%d,"required":2,
+			"changes_requested":%d,"reviews":[{"comment":%q}]}`, brainProposalID, approvals, requests, feedback)
+	})
+
+	for _, tc := range []struct{ action, votes string }{
+		{"comment", "0/2 approvals, 0 changes requested"},
+		{"request-changes", "0/2 approvals, 1 change requested"},
+		{"approve", "1/2 approvals, 0 changes requested"},
+		{"reject", "0/2 approvals"},
+	} {
+		out, stderr := brainExecute(
+			t,
+			env,
+			" "+feedback+"\n",
+			exit.OK,
+			"proposals",
+			tc.action,
+			brainProposalID,
+			"--stdin",
+		)
+		if !strings.Contains(out, tc.votes) || strings.Contains(out+stderr, "units") {
+			t.Errorf("%s: wrong vote totals or echoed feedback", tc.action)
+		}
+	}
+
+	out, stderr := brainExecute(t, env, feedback, exit.OK, "proposals", "comment", brainProposalID, "--stdin", "--json")
+	if !strings.Contains(out, brainProposalID) || strings.Contains(out+stderr, "units") {
+		t.Error("JSON receipt missing or leaked feedback")
+	}
+
+	brainExecute(t, env, "", exit.Usage, "proposals", "comment", brainProposalID)
+	brainExecute(t, env, "", exit.Usage, "api", "POST", brainProposalRoute+":request-changes")
+	brainExecute(
+		t,
+		env,
+		`{"comment":"check \"units\""}`,
+		exit.OK,
+		"api",
+		"POST",
+		brainProposalRoute+":approve",
+		"--stdin",
+	)
+
+	for _, input := range []string{" \t", strings.Repeat("é", 4097), "\xff"} {
+		brainExecute(t, env, input, exit.Usage, "proposals", "request-changes", brainProposalID, "--stdin")
+	}
+
+	env.Terminal = func(any) bool { return true }
+	brainExecute(t, env, feedback, exit.Usage, "proposals", "comment", brainProposalID, "--stdin")
+}
+
 func TestBrainManagementProposalsPolicyAndAPI(t *testing.T) {
 	const secret = "foreign workspace document"
 

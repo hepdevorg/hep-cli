@@ -2,6 +2,7 @@ package cli
 
 import (
 	"encoding/json"
+	"errors"
 	"fmt"
 	"io"
 	"net/http"
@@ -26,7 +27,16 @@ func (r *brainRun) jsonRequest(cmd *cobra.Command, method, target string, body [
 	ctx := cmd.Context()
 
 	return brainRequest(ctx, r, func(token string) (brainclient.JSONResult, error) {
-		return r.client.JSON(ctx, token, endpoint, body)
+		response, err := r.client.JSON(ctx, token, endpoint, body)
+		if err != nil && strings.HasSuffix(target, ":approve") {
+			var problem *brainclient.Problem
+			if errors.As(err, &problem) && problem.Status == http.StatusForbidden && problem.Code == "access_denied" {
+				return response, exit.New(exit.Auth, "Brain requires a maintainer for this scope. "+
+					"If this is your proposal, review it in the Brain console instead of the CLI.")
+			}
+		}
+
+		return response, err
 	})
 }
 
@@ -87,7 +97,12 @@ func brainPages(cmd *cobra.Command, run *brainRun, path, key string) ([]json.Raw
 			return nil, err
 		}
 
-		target = path + "?cursor=" + url.QueryEscape(cursor)
+		separator := "?"
+		if strings.Contains(path, "?") {
+			separator = "&"
+		}
+
+		target = path + separator + "cursor=" + url.QueryEscape(cursor)
 	}
 }
 

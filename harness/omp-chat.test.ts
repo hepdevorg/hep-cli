@@ -11,7 +11,7 @@ import { dmDisplayLines } from "./omp-chat-dm-ui.ts";
 const workspace = "07238ca8-277c-49d8-aa66-24084e676514";
 const seat = "50000000-0000-4000-8000-000000000001";
 const helper = "/trusted/bin/hep";
-const approval = "https://id.qa.hep.dev/device?user_code=ABCD-EFGH";
+const approval = "https://id.qa.hepinfra.dev/device?user_code=ABCD-EFGH";
 const success = { code: 0, workspace };
 
 type Command = Parameters<ExtensionAPI["registerCommand"]>[1]["handler"];
@@ -93,7 +93,7 @@ test("cancel, switch, branch and shutdown fence late results and clear the old w
     const pending = Promise.withResolvers<typeof success>();
     showApproval(approval, "ABCD-EFGH", false);
     attempts.push({ signal, finish: () => {
-      showApproval("https://id.qa.hep.dev/device?user_code=LATE", "LATE", true);
+      showApproval("https://id.qa.hepinfra.dev/device?user_code=LATE", "LATE", true);
       pending.resolve(success);
     } });
     return pending.promise;
@@ -409,16 +409,15 @@ test("a failed device status blocks relocated discard but never traps the origin
 
 test("only a device page on the issuer's origin is shown, HEP_ISSUER_URL's when set", () => {
   const page = (uri: string) => ({ event: "chat_device_code", user_code: "ABCD-EFGH", verification_uri: uri });
-  const qa = "https://id.qa.hep.dev/device?user_code=ABCD-EFGH";
-  const hepinfra = "https://id.qa.hepinfra.dev/device?user_code=ABCD-EFGH";
-  assert.equal(approvalPage(page(qa), undefined)?.url, qa);
-  assert.equal(approvalPage(page(hepinfra), undefined), undefined);
-  assert.equal(approvalPage(page(hepinfra), "https://id.qa.hepinfra.dev")?.url, hepinfra);
-  assert.equal(approvalPage(page(hepinfra), "https://id.qa.hepinfra.dev:443")?.url, hepinfra);
-  assert.equal(approvalPage(page(qa), "https://id.qa.hepinfra.dev"), undefined);
-  assert.equal(approvalPage(page("https://foreign.example/device?user_code=ABCD-EFGH"), "https://id.qa.hepinfra.dev"),
+  const custom = "https://id.custom.example/device?user_code=ABCD-EFGH";
+  assert.equal(approvalPage(page(approval), undefined)?.url, approval);
+  assert.equal(approvalPage(page(custom), undefined), undefined);
+  assert.equal(approvalPage(page(custom), "https://id.custom.example")?.url, custom);
+  assert.equal(approvalPage(page(custom), "https://id.custom.example:443")?.url, custom);
+  assert.equal(approvalPage(page(approval), "https://id.custom.example"), undefined);
+  assert.equal(approvalPage(page("https://foreign.example/device?user_code=ABCD-EFGH"), "https://id.custom.example"),
     undefined);
-  assert.equal(approvalPage(page(hepinfra), "not an origin"), undefined);
-  assert.equal(approvalPage(page("https://id.qa.hepinfra.dev/device?user_code=OTHER"), "https://id.qa.hepinfra.dev"),
+  assert.equal(approvalPage(page(custom), "not an origin"), undefined);
+  assert.equal(approvalPage(page("https://id.custom.example/device?user_code=OTHER"), "https://id.custom.example"),
     undefined);
 });

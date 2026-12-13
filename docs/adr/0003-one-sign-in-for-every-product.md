@@ -23,15 +23,16 @@ session, one rotating refresh token, and one access token per audience, minted w
    enforces a 168-hour idle limit and a 720-hour absolute limit for this human credential.
 
 2. **Every redemption and refresh names one audience.** hep's audiences, in the issuer's registry
-   order, are `hepg-data`, the Suite MCP origin (`https://mcp.os.qa.hep.dev` on QA), `hepm-data`,
-   `heps-api`, `hepw-api`, `hept-api`, `hepa-api`, `hepf-api` and `hepy-api`. Redemption tries
+   order, are `hepg-data`, the Suite MCP origin (`https://mcp.os.qa.hepinfra.dev` on QA), `hepm-data`,
+   `heps-api`, `hepw-api`, `hept-api`, `hepa-api`, `hepf-api`, `hepy-api` and `brains-api`. Redemption tries
    them in that order: `invalid_target` leaves the code unredeemed, so hep tries the next and
    fails only when none is granted. A successful redemption establishes the sign-in; hep mints
    for each other audience only when a command needs the token.
 
 3. **One stored sign-in, one cached token per audience.** The sign-in (refresh token, who, which
-   workspace, which audiences are granted, an ID) is the secret `session-<env>`; each audience's
-   last access token is `session-<env>-<product>`, bound to the sign-in's ID, so no secret
+   workspace, which audiences are granted, an ID) is the secret `session-<env>`, where `<env>`
+   is the host-scoped credential name (ADR 0001 §5). Each audience's last access token is
+   `session-<env>-<product>`, bound to the sign-in's ID, so no secret
    outgrows the macOS keychain and no token of an earlier sign-in is handed out.
 
 4. **One lock around every read-modify-write.** Minting, `hep login`'s swap and `hep logout`
@@ -78,8 +79,10 @@ session, one rotating refresh token, and one access token per audience, minted w
    placeholder. Key mode keeps each product's own console key: the account API refuses `hep`
    tokens.
 
-   Todo, Approvals and Publish use their own audience from the same human sign-in unless a
-   scoped workspace key takes precedence. Human Chat uses its own audience, verifies the
+   Todo, Approvals, Publish and Brain use their own audience from the same human sign-in unless a
+   scoped workspace key takes precedence. Brain's repository-bound render credential is only for
+   `sync --check`. A fresh sign-in requirement is met by signing in again with `hep login`,
+   never by refreshing the token. Human Chat uses its own audience, verifies the
    selected workspace with the API on each command, and has no key mode. Chat device seats
    keep the separate `hepy-device` client and credential; human login and logout do not touch them.
 
@@ -101,8 +104,9 @@ session, one rotating refresh token, and one access token per audience, minted w
 - The issuer and resource servers must register and accept client `hep` for each granted audience
   before the CLI is rolled out. This does not override the workspace's product activation,
   consent or the resource server's authorization checks.
-- Earlier Gateway and dedicated Todo, Approvals, Publish and Chat human credentials are no
-  longer read; no migration. Existing scoped workspace keys are unaffected.
+- Earlier Gateway and dedicated Todo, Approvals, Publish, Chat and Brain human credentials are no
+  longer read; no migration. Signing in does not change scoped workspace keys. Changing
+  the QA hosts requires fresh credentials for that environment (ADR 0001 §5).
 - `hep install suite` runs the Suite MCP router's stdio server (`hep mcp serve --server suite
   --auth login`) on the same sign-in, minting for the Suite's origin as its audience. The Suite
   takes only a person's token, so it has no key mode; `uninstall suite --logout` has no key to

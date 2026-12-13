@@ -11,11 +11,12 @@
 | `hep status [--env]` | What hep installed, per product and harness (each omp profile apart): each harness's version, its sign-in or key, the Gateway's `/v1/models` check, and drift (`--json`: one document keyed by product) |
 | `hep uninstall <product>` | Remove a product and restore what was there before, from every omp profile unless `--omp-profile` names some (`--logout` also deletes the product's key, signs hep out once no remaining install uses its sign-in, and for the Gateway signs the harnesses out where possible) |
 | `hep login [--env]`, `hep logout [--env]` | Start or revoke the one human hepos sign-in for that environment |
-| `hep key store\|remove todo\|approvals\|publish [--env]` | Store or remove a local scoped workspace key without changing the human sign-in |
-| `hep gateway token --harness <id> --auth login\|key` | Print a hepos Gateway access token from hep's sign-in (login) or the key (key) for a harness's helper; the configuration names which (refuses a terminal) |
+| `hep key store\|remove todo\|approvals\|publish\|brain [--env]` | Store or remove a local scoped workspace key without changing the human sign-in |
+| `hep gateway token --harness <id> --auth login\|key [--realm <domain>]` | Print a hepos Gateway access token from hep's sign-in (login) or the key (key) for a harness's helper; `hep install gateway` supplies the required QA realm (refuses a terminal) |
 | `hep todo <command> [--env qa\|prod]` | Work the hepos Todo queue; see [Todo commands](#hep-todo) |
 | `hep flows <command> [--env qa\|prod]` | Build, test, promote and run hepos Flows workflows; see [Flows commands](#hep-flows) |
 | `hep brain category list [--env qa\|prod] [--json]` | List every distinct [Brain category](#brain-categories) you can read |
+| `hep brain proposals list [--action create\|update\|delete]` | Find and [review Brain proposals](#brain-proposals) |
 | `hep brain init\|sync [--repo OWNER/NAME\|ID]` | Select and render Brain instructions for a repository; see [Brain instructions](#brain-instructions) |
 | `hep publish <command> [--env qa\|prod]` | Publish folders and `.html`/`.md` files as Documents at `{base}/{slug}/` with hepos Publish; see [Publish commands](#hep-publish) |
 | `hep chat <command> [--workspace NAME\|ID] [--env]` | Read and post in hepos Chat, in the workspace of hep's sign-in unless `--workspace` names another; see [Chat commands](#hep-chat) |
@@ -32,6 +33,47 @@
 Every command accepts `--json` for one machine-readable JSON document on stdout; help stays
 text.
 
+### Using Brain
+
+Run `hep login` and choose a workspace with Brain enabled. For QA, use `hep --qa login`
+and keep `--qa` on subsequent commands, for example `hep --qa brain ls`. Brain uses
+the same sign-in as the other products, with its own access token. `hep logout` ends
+the shared sign-in. If you previously signed in to Brain separately, revoke that old
+sign-in in Accounts; hep no longer uses it.
+
+For commands that accept a scoped key, `HEP_BRAIN_API_KEY` takes precedence over
+`hep key store brain`, then the shared sign-in. There is no fallback after a key is
+refused. For actions requiring a person, unset `HEP_BRAIN_API_KEY` and remove any
+stored copy with `hep key remove brain` in the same environment.
+
+### Brain proposals
+
+`hep brain proposals list` follows all pages and shows the title (or path),
+action, state, approval count and current requests for changes. Use `--action
+create`, `--action update` or `--action delete` to narrow the list. Add `--json`
+for the combined results. `hep brain proposals show ID` prints the full JSON
+including evidence and review history.
+
+```sh
+hep brain proposals comment ID --stdin < question.txt
+hep brain proposals request-changes ID --stdin < feedback.txt
+hep brain proposals approve ID
+hep brain proposals reject ID --stdin < reason.txt
+```
+
+Use a pipe or file for plain-text feedback, not a command argument. `--stdin`
+is required for comments and change requests and optional for approval and
+rejection. Feedback must be nonblank and at most 8192 UTF-8 bytes. Review
+commands print a summary, not the discussion. A comment leaves votes unchanged.
+Requesting changes blocks approval until that reviewer approves instead.
+You cannot approve your own proposal. Use `hep brain proposals withdraw ID`
+to withdraw it.
+
+Approval, rejection and withdrawal need a recent sign-in. If Brain requests a fresh
+sign-in (HTTP 428, exit 6), run `hep login` again (`hep --qa login` on QA), confirm
+the new code in Accounts for the same workspace and retry the command. Refreshing
+the access token alone does not count as signing in again.
+
 ### Brain categories
 
 Run `hep brain category list` to see the categories on current, accepted Brain
@@ -47,7 +89,7 @@ UTF-8 bytes, without control characters or leading or trailing whitespace.
 
 ### Brain instructions
 
-From a Git checkout, sign in with `hep brain login`, then run `hep brain init` to
+From a Git checkout, sign in with `hep login`, then run `hep brain init` to
 create `.brain.yaml` from the repository's Brain scopes. The repository defaults
 to the GitHub `origin`; both `init` and `sync` accept `--repo OWNER/NAME` or a
 numeric GitHub repository ID.
@@ -203,7 +245,7 @@ hep logout    # revoke it at the issuer and delete it
 `hep` uses production unless you pass `--qa`. Use `hep login --qa` to sign in to QA.
 Open the address the CLI shows, confirm the code and select the workspace in Accounts.
 Sign-ins are separate per environment. The approval page lists the products the workspace grants. Gateway,
-Suite MCP, MCP Gateway, Registry, Flows, Todo, Approvals, Publish and Chat can use the same sign-in,
+Suite MCP, MCP Gateway, Registry, Flows, Todo, Approvals, Publish, Chat and Brain can use the same sign-in,
 but each gets its own short-lived access token. The sign-in lasts up to 30 days and can sit idle
 for up to seven days. `hep login` lists the products: those not checked during redemption are
 checked when a command first asks for their token. Harnesses that sign in on their own still use
@@ -222,6 +264,13 @@ their own credentials.
   available, hep keeps them in private mode-0600 files in `~/.local/state/hep/session/credentials`
   (under the OS account's home, whatever `$HOME` or `$XDG_*` say), shared by every config
   directory, and says so on stderr.
+- **Upgrading QA to `qa.hepinfra.dev`:** The old QA credentials are not reused, even with
+  partial URL overrides. Revoke old QA sign-ins and unused keys in Accounts. Remove any
+  temporary QA URL overrides you no longer need, run `hep --qa login` and store fresh QA
+  keys if needed. Re-run `hep --qa install gateway` with your usual options for each
+  installed harness and restart it. The QA provider is now `hep-qa-infra`; sign in again
+  in harnesses that manage their own credentials. Rejoin QA Chat devices separately with
+  `hep --qa chat device join`. Production is unchanged.
 - **Upgrading from per-directory file storage:** Before switching versions, revoke sign-ins
   from any other previously used config directories in Accounts. `hep login` and `hep logout`
   retire older file-backed grants in the current config directory only; hep does not look in
@@ -238,11 +287,11 @@ their own credentials.
   locked keyring or no keyring an old sign-in stays at the issuer unrevoked.
 - The hepos account API refuses these tokens: key mode (`--auth key`) still needs a scoped
   workspace key (`hep_…`, [accounts ADR 0015](https://github.com/hepdevorg/accounts/blob/main/docs/adr/0015-scoped-workspace-api-keys.md))
-  made in Accounts → Workspace → API keys (https://app.accounts.qa.hep.dev on QA). Give each
+  made in Accounts → Workspace → API keys (https://app.accounts.qa.hepinfra.dev on QA). Give each
   key only the grants its product needs; hep stores a copy per product. `hep-v1-` keys are
   retired: no product takes them, and hep refuses one before sending it.
 
-`hep key store todo|approvals|publish` reads a scoped workspace key at a no-echo prompt or from
+`hep key store todo|approvals|publish|brain` reads a scoped workspace key at a no-echo prompt or from
 piped stdin with `--key-stdin`. The key is used by that product's commands that accept a key,
 unless their API key environment variable is set. `hep key remove` deletes only the local copy.
 To invalidate the key itself, revoke it in Accounts. Human login and logout do not change keys.
@@ -508,7 +557,7 @@ hep uninstall hepm --env qa --logout   # also deletes the key (refused while ano
 ```
 
 hepm serves your workspace's third-party MCP servers as one MCP server
-(`https://gw.mcp.qa.hep.dev/` on QA). `hep install hepm` adds it to each harness with an MCP client
+(`https://gw.mcp.qa.hepinfra.dev/` on QA). `hep install hepm` adds it to each harness with an MCP client
 as a stdio server named `hepm-qa` (`hepm` on prod) that runs `hep mcp serve --env qa --server
 hepm --auth login` (or `--auth key`) by hep's absolute path:
 
@@ -556,7 +605,7 @@ hep uninstall suite --env qa            # keeps hep's sign-in
 hep uninstall suite --env qa --logout   # also signs hep out once no install of any product uses its sign-in
 ```
 
-The Suite MCP router (`https://mcp.os.qa.hep.dev/` on QA, `https://mcp.os.hep.dev/` on prod)
+The Suite MCP router (`https://mcp.os.qa.hepinfra.dev/` on QA, `https://mcp.os.hep.dev/` on prod)
 serves the tools of the hepos products your workspace turned on as one MCP server. `hep install
 suite` adds it to each harness exactly as for hepm (same files, same backups, the same Claude Code
 lock), as a stdio server named `suite-qa` (`suite` on prod) that runs `hep mcp serve --env qa
@@ -643,8 +692,8 @@ hep uninstall registry --env qa [--harness pi]
 hep uninstall registry --env qa --logout  # also deletes the key and signs hep out once nothing uses its sign-in
 ```
 
-The Registry (`https://api.registry.qa.hep.dev` on QA) lists the agents and skills your
-workspace approved; its git origin (`https://git.registry.qa.hep.dev`) serves their sources at
+The Registry (`https://api.registry.qa.hepinfra.dev` on QA) lists the agents and skills your
+workspace approved; its git origin (`https://git.registry.qa.hepinfra.dev`) serves their sources at
 the approved commits. `hep install registry` lists them (`GET /v1/agents` and `/v1/skills`, every
 page, each at its newest approved version: the latest, else the detail's `current` when that is
 approved) and installs the ones you pick (the picker shows each as `host/owner/repo:name`), or
@@ -802,7 +851,7 @@ terminal.
 
 ### Service URLs
 
-`--env` picks the compiled hosts (`qa`: `*.qa.hep.dev`). To reach an environment on other
+`--env` picks the compiled hosts (`qa`: `*.qa.hepinfra.dev`). To reach an environment on other
 hosts, set one variable per origin; each applies on top of the chosen `--env`:
 
 | Variable | Replaces |
@@ -827,20 +876,17 @@ hosts, set one variable per origin; each applies on top of the chosen `--env`:
 | `HEP_SUITE_MCP_URL` | hepos Suite MCP (also its sign-in audience) |
 | `HEP_CHAT_API_URL` | hepos Chat API |
 | `HEP_CHAT_CONSOLE_URL` | hepos Chat console |
+| `HEP_BRAIN_API_URL` | hepos Brain API |
 
-For example, the QA environment on `qa.hepinfra.dev`:
+QA uses `https://id.qa.hepinfra.dev` and `https://api.brain.qa.hepinfra.dev` without
+overrides. To use a different installation, set its trusted origins before signing
+in and keep the same variables set when running commands. For example:
 
 ```sh
-export HEP_ISSUER_URL=https://id.qa.hepinfra.dev
-export HEP_ACCOUNTS_API_URL=https://api.accounts.qa.hepinfra.dev
-export HEP_TODO_API_URL=https://api.todo.qa.hepinfra.dev
-export HEP_TODO_CONSOLE_URL=https://app.todo.qa.hepinfra.dev
-export HEP_APPROVALS_API_URL=https://api.approvals.qa.hepinfra.dev
-export HEP_APPROVALS_CONSOLE_URL=https://app.approvals.qa.hepinfra.dev
-export HEP_GATEWAY_URL=https://gw.llm.qa.hepinfra.dev
-export HEP_GATEWAY_CONSOLE_URL=https://app.llm.qa.hepinfra.dev
-hep login --env qa
-hep todo ready
+export HEP_ISSUER_URL=https://id.custom.example
+export HEP_BRAIN_API_URL=https://api.brain.custom.example
+hep --qa login
+hep --qa brain ls
 ```
 
 hep sends access tokens and `hep_` keys to these origins, so:
@@ -851,11 +897,12 @@ hep sends access tokens and `hep_` keys to these origins, so:
   (exit 2) before any request, naming the variable but never its value.
 - Every command that resolves its `--env` while a variable is set says so on stderr (never
   stdout, so `--json` stays clean), one line per variable: `hep: HEP_TODO_API_URL overrides
-  hepos Todo API with https://api.todo.qa.hepinfra.dev`.
+  hepos Todo API with https://api.todo.custom.example`.
 - Sign-ins, cached access tokens and stored keys belong to the hosts they were made for: with
-  any override set, hep keeps them under the `--env` name plus a 128-bit hash of the set
-  variables and their origins. A `hep login --env qa` on the compiled hosts and one with
-  overrides are two separate sign-ins, neither ever sent to the other's hosts; `hep logout` and
+  any override set, hep keeps them under the `--env` name plus a 128-bit hash of the QA
+  realm (if applicable), set variables and their origins. A `hep login --env qa` on the
+  compiled hosts and one with overrides are two separate sign-ins, neither ever sent to the
+  other's hosts; `hep logout` and
   `hep key` act on the one the current variables select. Keys in `HEP_*_API_KEY` variables are
   used as given.
 - `hep install`, `hep uninstall` (including `--logout`), `hep gateway token` and `hep mcp serve`
@@ -876,7 +923,7 @@ file:
 
 - omp and Pi get the hepos extension in `<agent dir>/extensions/hepos-gateway-<provider>/`
   (`index.ts`, `gateway.ts`, `profile.json`); sign in inside the harness with
-  `/login hep-qa`. OpenCode gets the plugin in
+  `/login hep-qa-infra`. OpenCode gets the plugin in
   `${OPENCODE_CONFIG_DIR:-~/.config/opencode}/plugins/hepos-gateway-<provider>/`; sign in with
   `/connect`. The extensions report their sign-in (no tokens) to
   `~/.config/hep/gateway/sessions/<harness>-<env>-<hash of the extension dir>.json`, which `hep status`
@@ -901,7 +948,7 @@ issuer and removes it with `pi auth logout <provider>` (a revoke the issuer does
 keeps Pi installed, to retry); removes every stored OpenCode account of the integration with
 `opencode auth logout` while the plugin is still installed (those tokens stay valid at
 hepaccount until they expire, or end them in the account console); and names what is left:
-`/logout hep-qa` inside omp (`omp --profile <name>` for a named profile), and Codex's own store,
+`/logout hep-qa-infra` inside omp (`omp --profile <name>` for a named profile), and Codex's own store,
 which Codex has no command to clear.
 Re-installing in the other `--auth` mode removes the first mode's values.
 
@@ -932,8 +979,8 @@ redacted diff, and `hep uninstall gateway` restores them byte for byte (a backup
 restore exactly is kept and named). `--scope project` (Claude Code) writes only
 `.claude/settings.local.json` in the project and refuses when it or `.claude` is a symlink, or
 when hep's configuration directory (`XDG_CONFIG_HOME/hep`) resolves inside the project's Git
-worktree. Then pick a gateway model: `hep-qa/<model>` in omp, OpenCode and Pi, the plain model
-ID in Claude Code (`claude --model claude-opus-5.5`), and `codex --profile hep-qa` in Codex
+worktree. Then pick a gateway model: `hep-qa-infra/<model>` in omp, OpenCode and Pi, the plain model
+ID in Claude Code (`claude --model claude-opus-5.5`), and `codex --profile hep-qa-infra` in Codex
 unless installed with `--make-default`. omp and Pi talk to Claude models over Anthropic
 Messages (`/v1/messages`: a model the gateway lists with an Anthropic endpoint, or, listed
 without endpoint types, one by Anthropic or named `claude-*`) and to every other model over

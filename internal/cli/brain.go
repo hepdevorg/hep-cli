@@ -43,11 +43,18 @@ func brainCommand(env *Env) *cobra.Command {
 	c := brainCommands{env: env}
 	group := brainGroup("brain", "Use the hepos Brain vault and sync repository instructions")
 	group.Long = "Read and write the live hepos Brain vault, or sync Brain instructions into a repository. " +
-		"Use `hep brain login`, `hep key store brain`, or HEP_BRAIN_API_KEY."
+		"Use `hep login` for your workspace. Scoped keys from `hep key store brain` or HEP_BRAIN_API_KEY " +
+		"take precedence and cannot perform actions that require a person."
+	group.Args = func(_ *cobra.Command, args []string) error {
+		if len(args) != 0 {
+			return exit.New(exit.Usage, "unknown Brain command; use `hep login` or `hep logout` for the shared "+
+				"sign-in, or `hep brain --help` for Brain commands")
+		}
+
+		return nil
+	}
 	group.PersistentFlags().StringVar(&c.envName, "env", gateway.DefaultEnv, "hepos environment: qa or prod")
 	group.AddCommand(
-		c.sessionCommand(false),
-		c.sessionCommand(true),
 		c.list(),
 		c.cat(),
 		c.edit(),
@@ -76,53 +83,6 @@ func brainCommand(env *Env) *cobra.Command {
 	)
 
 	return group
-}
-
-func (c *brainCommands) sessionCommand(logout bool) *cobra.Command {
-	if logout {
-		return &cobra.Command{
-			Use:   "logout",
-			Short: "Sign out of Brain without removing scoped keys",
-			RunE: func(cmd *cobra.Command, _ []string) error {
-				run, err := newSignInRun(c.env, cmd, c.envName)
-				if err != nil {
-					return err
-				}
-
-				signedIn, err := run.service.SignOut(cmd.Context(), run.profile.ForBrainCLI())
-				if err != nil {
-					return err
-				}
-
-				return printBrainChange(cmd, signedIn, "Signed out of Brain.", "No Brain sign-in to remove.")
-			},
-		}
-	}
-
-	return &cobra.Command{
-		Use:   "login",
-		Short: "Sign in to Brain in one workspace",
-		RunE: func(cmd *cobra.Command, _ []string) error {
-			run, err := newSignInRun(c.env, cmd, c.envName)
-			if err != nil {
-				return err
-			}
-
-			_, err = run.service.SignIn(cmd.Context(), run.profile.ForBrainCLI(), func(code gateway.DeviceCode) {
-				fmt.Fprintf(
-					cmd.ErrOrStderr(),
-					"To sign in to Brain, open\n  %s\nand confirm the code %s. Waiting…\n",
-					code.URL,
-					code.UserCode,
-				)
-			})
-			if err != nil {
-				return err
-			}
-
-			return printBrainChange(cmd, true, "Signed in to Brain.", "")
-		},
-	}
 }
 
 func printBrainChange(cmd *cobra.Command, changed bool, yes, no string) error {
@@ -162,7 +122,7 @@ func (c *brainCommands) run(cmd *cobra.Command) (*brainRun, error) {
 		return nil, err
 	}
 
-	run := &brainRun{client: brainclient.New(profile.BrainAPI), profile: profile.ForBrainCLI()}
+	run := &brainRun{client: brainclient.New(profile.BrainAPI), profile: profile}
 	if !found {
 		run.service, err = newHepService(c.env, cmd, "", "")
 		if err != nil {
@@ -183,7 +143,7 @@ func (c *brainCommands) run(cmd *cobra.Command) (*brainRun, error) {
 func brainRequest[T any](ctx context.Context, run *brainRun, op func(string) (T, error)) (T, error) {
 	answer, err := brainBearerRequest(ctx, run, op)
 
-	return answer, brainError(err)
+	return answer, brainError(err, run.profile.Name)
 }
 
 func brainBearerRequest[T any](ctx context.Context, run *brainRun, op func(string) (T, error)) (T, error) {
@@ -213,7 +173,7 @@ func brainBearerRequest[T any](ctx context.Context, run *brainRun, op func(strin
 	}
 }
 
-func brainError(err error) error {
+func brainError(err error, envName string) error {
 	var problem *brainclient.Problem
 	if !errors.As(err, &problem) {
 		return err
@@ -238,19 +198,26 @@ func brainError(err error) error {
 	}
 
 	switch problem.Status {
-	case http.StatusUnauthorized, http.StatusForbidden:
+	case http.StatusUnauthorized:
+		return exit.New(
+			exit.Auth,
+			"Brain could not verify the credential; check your scoped key or run `hep login --env "+envName+"`",
+		)
+	case http.StatusForbidden:
 		if problem.Code == "person_token_required" {
-			return exit.New(exit.Auth, "Brain needs a person signed in; use `hep brain login` without a scoped key")
+			return exit.New(exit.Auth, "Brain needs a person signed in; use `hep login --env "+envName+
+				"` without a scoped key")
 		}
 
 		return exit.New(
 			exit.Auth,
-			"Brain refused access; check your scoped key or run `hep brain login` for this environment",
+			"Brain refused access; check your workspace permissions or scoped key",
 		)
 	case http.StatusNotFound:
 		return exit.New(exit.NotFound, "Brain resource not found")
 	case http.StatusPreconditionRequired:
-		return exit.New(exit.Blocked, "Brain requires a fresh sign-in; run `hep brain login` for this environment")
+		return exit.New(exit.Blocked, "Brain requires a fresh sign-in; run `hep login --env "+envName+
+			"`, confirm the code in Accounts for the same workspace, then retry without a scoped key")
 	case http.StatusConflict, http.StatusPreconditionFailed:
 		if problem.Code == "invalid_proposal_state" {
 			return exit.New(exit.Conflict, "the Brain proposal cannot be changed in its current state")
