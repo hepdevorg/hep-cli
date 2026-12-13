@@ -8,6 +8,7 @@ import (
 	"io/fs"
 	"net/http"
 	"os"
+	"slices"
 	"strings"
 
 	"github.com/spf13/cobra"
@@ -21,17 +22,17 @@ import (
 const brainRenderVariable = "HEP_BRAIN_RENDER_TOKEN"
 
 func (c *brainCommands) init() *cobra.Command {
-	var repo string
+	var project string
 
 	cmd := &cobra.Command{
 		Use:   "init",
-		Short: "Create a repository Brain selection and ignore personal outputs",
+		Short: "Select one Brain project and the company for this checkout and ignore personal outputs",
 		Args:  noArgs,
 		RunE: func(cmd *cobra.Command, _ []string) error {
-			return c.initCheckout(cmd, repo)
+			return c.initCheckout(cmd, project)
 		},
 	}
-	cmd.Flags().StringVar(&repo, "repo", "", "GitHub owner/name or repository ID (default: origin)")
+	cmd.Flags().StringVar(&project, "project", "", "Brain project slug (default: checkout name, then origin name)")
 
 	return cmd
 }
@@ -41,36 +42,23 @@ func (c *brainCommands) sync() *cobra.Command {
 
 	cmd := &cobra.Command{
 		Use:   "sync",
-		Short: "Render repository Brain instructions",
+		Short: "Render instructions for the project in .brain.yaml",
 		Long: "Render committed Brain instructions and a separate gitignored personal file. " +
 			"Use --check to verify committed files with no writes or personal configuration. " +
 			"Use `hep login` for sync; scoped API keys cannot render. " +
-			"A repository-bound HEP_BRAIN_RENDER_TOKEN is used only by --check.",
+			"A project-bound HEP_BRAIN_RENDER_TOKEN is used only by --check.",
 		Args: noArgs,
 		RunE: func(cmd *cobra.Command, _ []string) error {
 			return c.syncCheckout(cmd, opts)
 		},
 	}
-	cmd.Flags().StringVar(&opts.repo, "repo", "", "GitHub owner/name or repository ID (default: origin)")
 	cmd.Flags().BoolVar(&opts.check, "check", false, "Verify committed instructions; exit 4 if out of date")
 	cmd.Flags().BoolVar(&opts.dryRun, "dry-run", false, "Report changes without writing any files")
 
 	return cmd
 }
 
-func brainRepoFlag(cmd *cobra.Command, repo string) error {
-	if cmd.Flags().Changed("repo") && repo == "" {
-		return exit.New(exit.Usage, "--repo must be a GitHub owner/name or a positive repository ID")
-	}
-
-	return nil
-}
-
-func (c *brainCommands) initCheckout(cmd *cobra.Command, repo string) error {
-	if err := brainRepoFlag(cmd, repo); err != nil {
-		return err
-	}
-
+func (c *brainCommands) initCheckout(cmd *cobra.Command, project string) error {
 	checkout, err := openBrainCheckout(c.env)
 	if err != nil {
 		return err
@@ -90,9 +78,12 @@ func (c *brainCommands) initCheckout(cmd *cobra.Command, repo string) error {
 
 	ctx := cmd.Context()
 
-	repo, err = checkout.repository(ctx, c.env, repo, false)
-	if err != nil {
-		return err
+	if !cmd.Flags().Changed("project") {
+		project = checkout.inferredProject(ctx, c.env)
+	}
+
+	if !brainclient.ValidProjectSlug(project) {
+		return errBrainProject
 	}
 
 	tracked, err := checkout.git(ctx, c.env, "ls-files", "--cached", "-z", "--", brainLocalConfig, brainLocalFile)
@@ -110,13 +101,13 @@ func (c *brainCommands) initCheckout(cmd *cobra.Command, repo string) error {
 	}
 
 	chain, err := brainBearerRequest(ctx, run, func(token string) ([]string, error) {
-		return run.client.ResolveChain(ctx, token, repo)
+		return run.client.ResolveChain(ctx, token, project)
 	})
 	if err != nil {
 		return brainSyncServiceError(err, false)
 	}
 
-	starter, err := brainStarter(chain)
+	starter, err := brainStarter(project, chain)
 	if err != nil {
 		return brainSyncServiceError(err, false)
 	}
@@ -133,24 +124,14 @@ func (c *brainCommands) initCheckout(cmd *cobra.Command, repo string) error {
 	return printBrainChange(cmd, true, "Created .brain.yaml. Run `hep brain sync` to render instructions.", "")
 }
 
-func brainStarter(chain []string) ([]byte, error) {
-	cfg := brainConfig{Version: 1}
-	seen := make(map[string]struct{}, len(chain))
-
-	for _, scope := range chain {
-		if scope == "/me" || strings.HasPrefix(scope, "/people/") {
-			continue
-		}
-
-		if !brainScopePath(scope, false) {
-			return nil, brainclient.ErrResponse
-		}
-
-		if _, exists := seen[scope]; !exists {
-			cfg.Include = append(cfg.Include, brainclient.Selector{Scope: scope})
-			seen[scope] = struct{}{}
-		}
+func brainStarter(project string, chain []string) ([]byte, error) {
+	scope := "/projects/" + project
+	if !slices.Contains(chain, scope) || !slices.Contains(chain, "/company") {
+		return nil, exit.New(exit.Failure, "Brain did not resolve both the selected project and /company")
 	}
+
+	cfg := brainConfig{Version: 1, Project: project}
+	cfg.Include = []brainclient.Selector{{Scope: scope}, {Scope: "/company"}}
 
 	body, err := yaml.Marshal(&cfg)
 	if err != nil {
@@ -183,7 +164,6 @@ func addBrainIgnores(checkout *brainCheckoutFS, current brainCheckoutFile) error
 }
 
 type brainSyncOptions struct {
-	repo   string
 	check  bool
 	dryRun bool
 }
@@ -195,10 +175,6 @@ type brainSyncInput struct {
 }
 
 func (c *brainCommands) syncCheckout(cmd *cobra.Command, opts brainSyncOptions) error {
-	if err := brainRepoFlag(cmd, opts.repo); err != nil {
-		return err
-	}
-
 	checkout, err := openBrainCheckout(c.env)
 	if err != nil {
 		return err
@@ -209,11 +185,6 @@ func (c *brainCommands) syncCheckout(cmd *cobra.Command, opts brainSyncOptions) 
 	renderOnly := opts.check && hasToken
 
 	ctx := cmd.Context()
-
-	repo, err := checkout.repository(ctx, c.env, opts.repo, renderOnly)
-	if err != nil {
-		return err
-	}
 
 	input, err := checkout.syncInput()
 	if err != nil {
@@ -226,8 +197,11 @@ func (c *brainCommands) syncCheckout(cmd *cobra.Command, opts brainSyncOptions) 
 	}
 
 	request := brainclient.RenderRequest{
-		Repository: repo, Mode: "committed", Selection: input.cfg.Selection, BudgetLines: input.cfg.BudgetLines,
-		Check: opts.check,
+		Project:     input.cfg.Project,
+		Mode:        "committed",
+		Selection:   input.cfg.Selection,
+		BudgetLines: input.cfg.BudgetLines,
+		Check:       opts.check,
 	}
 
 	committed, err := renderBrain(ctx, run, request)
@@ -399,7 +373,7 @@ func (c *brainCommands) personalChange(
 		return brainFileChange{}, err
 	}
 
-	if err := applyBrainPersonal(global.bytes, "personal Brain config", &request.Selection, &output); err != nil {
+	if err := applyBrainPersonal(global.bytes, "personal Brain config", &request, &output); err != nil {
 		return brainFileChange{}, err
 	}
 
@@ -410,7 +384,7 @@ func (c *brainCommands) personalChange(
 		return brainFileChange{}, err
 	}
 
-	if err := applyBrainPersonal(local.bytes, brainLocalConfig, &request.Selection, &output); err != nil {
+	if err := applyBrainPersonal(local.bytes, brainLocalConfig, &request, &output); err != nil {
 		return brainFileChange{}, err
 	}
 
@@ -482,18 +456,18 @@ func brainSyncServiceError(err error, renderOnly bool) error {
 	switch problem.Status {
 	case http.StatusUnauthorized, http.StatusForbidden:
 		if renderOnly {
-			return exit.New(exit.Auth, "Brain refused the render credential; check its repository grant")
+			return exit.New(exit.Auth, "Brain refused the render credential; check its project grant")
 		}
 
 		return exit.New(
 			exit.Auth,
-			"Brain refused repository access; check the grant and use `hep login` for this environment without a scoped API key",
+			"Brain refused project access; check the grant and use `hep login` for this environment without a scoped API key",
 		)
 	case http.StatusNotFound:
-		return exit.New(exit.NotFound, "Brain could not find this repository or its export grant")
+		return exit.New(exit.NotFound, "Brain could not find this project or its export grant")
 	case http.StatusBadRequest, http.StatusUnprocessableEntity, http.StatusRequestEntityTooLarge:
-		return exit.New(exit.Usage, "Brain refused the selection document; check the repository and filters")
+		return exit.New(exit.Usage, "Brain refused the selection document; check the project and filters")
 	default:
-		return exit.New(exit.Failure, "Brain could not render the repository; check that the service is available")
+		return exit.New(exit.Failure, "Brain could not render the project; check that the service is available")
 	}
 }

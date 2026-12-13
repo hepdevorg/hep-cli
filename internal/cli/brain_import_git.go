@@ -18,6 +18,28 @@ import (
 
 var brainGitObject = regexp.MustCompile(`^(?:[a-f0-9]{40}|[a-f0-9]{64})$`)
 
+func validBrainRepo(repo string) bool {
+	owner, name, ok := strings.Cut(repo, "/")
+
+	return ok && len(owner) <= 39 && len(name) <= 100 && brainName(owner, "-") &&
+		brainName(name, "_.-") && name != "." && name != ".."
+}
+
+func brainOriginRepository(origin string) string {
+	origin = strings.TrimSpace(origin)
+	if repo, ok := strings.CutPrefix(origin, "git@github.com:"); ok {
+		return strings.TrimSuffix(repo, ".git")
+	}
+
+	u, err := url.Parse(origin)
+	if err != nil || !strings.EqualFold(u.Hostname(), "github.com") || u.RawQuery != "" || u.Fragment != "" ||
+		(u.Scheme != "https" && u.Scheme != "ssh" && u.Scheme != "git" && u.Scheme != "http") {
+		return ""
+	}
+
+	return strings.TrimSuffix(strings.TrimPrefix(strings.TrimSuffix(u.EscapedPath(), "/"), "/"), ".git")
+}
+
 func brainGitHubSource(source string) string {
 	u, err := url.Parse(source)
 	if err != nil || u.Scheme != "https" || u.Host != "github.com" || u.User != nil || u.RawQuery != "" ||
@@ -28,7 +50,7 @@ func brainGitHubSource(source string) string {
 	}
 
 	slug := strings.TrimSuffix(strings.TrimPrefix(u.Path, "/"), ".git")
-	if !validBrainRepo(slug) || brainRepoID(slug) {
+	if !validBrainRepo(slug) {
 		return ""
 	}
 
@@ -122,7 +144,7 @@ func (req *brainImportRequest) repository(ctx context.Context, env *Env, source 
 		}
 
 		req.Source = strings.ToLower(brainOriginRepository(string(origin)))
-		if !validBrainRepo(req.Source) || brainRepoID(req.Source) {
+		if !validBrainRepo(req.Source) {
 			return exit.New(exit.Usage, "the local Git checkout must have a GitHub origin")
 		}
 	}

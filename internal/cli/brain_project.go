@@ -14,22 +14,28 @@ import (
 	"github.com/hepdevorg/hep-cli/internal/exit"
 )
 
-func (c *brainCommands) repositoryAdmin() *cobra.Command {
+var errBrainProject = exit.New(
+	exit.Usage,
+	"provide a project slug such as accounts (1–63 lowercase letters, digits or hyphens; no leading hyphen)",
+)
+
+func (c *brainCommands) projectAdmin() *cobra.Command {
 	var (
 		revision    int64
 		acknowledge bool
 	)
 
-	group := brainGroup("repository", "Manage Brain publication to a repository")
+	group := brainGroup("project", "Manage Brain publication for a project")
 	allow := &cobra.Command{
-		Use:   "export-allow <repository-id> <item-id>",
-		Short: "Approve one exact revision for disclosure to all repository readers",
+		Use:   "export-allow <project> <item-id>",
+		Short: "Approve one exact revision for all readers of any checkout using this project",
 		Args:  brainArgs(2, 2),
 		RunE: func(cmd *cobra.Command, args []string) error {
 			if revision < 1 || !acknowledge {
 				return exit.New(
 					exit.Usage,
-					"provide a positive --revision and --acknowledge-publication to publish it to all repository readers",
+					"provide a positive --revision and --acknowledge-publication to publish it to all readers "+
+						"of any checkout using this project",
 				)
 			}
 
@@ -41,26 +47,30 @@ func (c *brainCommands) repositoryAdmin() *cobra.Command {
 				return err
 			}
 
-			return c.changeRepositoryExport(cmd, args[0], args[1], http.MethodPut, body)
+			return c.changeProjectExport(cmd, args[0], args[1], http.MethodPut, body)
 		},
 	}
 	allow.Flags().Int64Var(&revision, "revision", 0, "Exact item revision to publish")
-	allow.Flags().
-		BoolVar(&acknowledge, "acknowledge-publication", false, "Allow all repository readers to see this revision")
+	allow.Flags().BoolVar(
+		&acknowledge,
+		"acknowledge-publication",
+		false,
+		"Allow all readers of any checkout using this project to see this revision",
+	)
 	group.AddCommand(allow, &cobra.Command{
-		Use:   "export-revoke <repository-id> <item-id>",
-		Short: "Remove approval from the repository's next render",
+		Use:   "export-revoke <project> <item-id>",
+		Short: "Remove approval from the project's next render",
 		Args:  brainArgs(2, 2),
 		RunE: func(cmd *cobra.Command, args []string) error {
-			return c.changeRepositoryExport(cmd, args[0], args[1], http.MethodDelete, nil)
+			return c.changeProjectExport(cmd, args[0], args[1], http.MethodDelete, nil)
 		},
 	})
 
 	return group
 }
 
-func (c *brainCommands) changeRepositoryExport(cmd *cobra.Command, repository, id, method string, body []byte) error {
-	if err := brainRepositoryTarget(repository, id); err != nil {
+func (c *brainCommands) changeProjectExport(cmd *cobra.Command, project, id, method string, body []byte) error {
+	if err := brainProjectTarget(project, id); err != nil {
 		return err
 	}
 
@@ -69,7 +79,7 @@ func (c *brainCommands) changeRepositoryExport(cmd *cobra.Command, repository, i
 		return err
 	}
 
-	if _, err := run.jsonRequest(cmd, method, "/v1/repositories/"+repository+"/exports/"+id, body); err != nil {
+	if _, err := run.jsonRequest(cmd, method, "/v1/projects/"+project+"/exports/"+id, body); err != nil {
 		return err
 	}
 
@@ -80,9 +90,9 @@ func (c *brainCommands) changeRepositoryExport(cmd *cobra.Command, repository, i
 	return printBrainChange(cmd, true, "Brain export approval revoked.", "")
 }
 
-func brainRepositoryTarget(repository, id string) error {
-	if !brainclient.ValidRepositoryID(repository) {
-		return exit.New(exit.Usage, "provide a positive numeric GitHub repository ID (at most 18 digits)")
+func brainProjectTarget(project, id string) error {
+	if !brainclient.ValidProjectSlug(project) {
+		return errBrainProject
 	}
 
 	if !brainclient.ValidID(id) || id != strings.ToLower(id) {
@@ -93,35 +103,40 @@ func brainRepositoryTarget(repository, id string) error {
 }
 
 func (c *brainCommands) renderCredentials() *cobra.Command {
-	var ttl time.Duration
+	var (
+		project string
+		ttl     time.Duration
+	)
 
-	group := brainGroup("render-credential", "Manage repository-bound Brain freshness credentials")
+	group := brainGroup("render-credential", "Manage project-bound Brain freshness credentials")
+	group.PersistentFlags().StringVar(&project, "project", "", "Brain project slug (required)")
+
 	issue := &cobra.Command{
-		Use:   "issue <repository-id>",
-		Short: "Issue a render-only credential for the repository",
+		Use:   "issue --project <slug> --expires-in <duration>",
+		Short: "Issue a render-only credential for the project",
 		Long: "Issue a render-only credential. The token is returned only once, on non-terminal stdout. " +
 			"Pipe it to GitHub Actions secret HEP_BRAIN_RENDER_TOKEN. Use --json to include the credential ID and expiry.",
-		Args: brainArgs(1, 1),
-		RunE: func(cmd *cobra.Command, args []string) error {
-			return c.issueRenderCredential(cmd, args[0], ttl)
+		Args: noArgs,
+		RunE: func(cmd *cobra.Command, _ []string) error {
+			return c.issueRenderCredential(cmd, project, ttl)
 		},
 	}
 	issue.Flags().DurationVar(&ttl, "expires-in", 0, "Credential lifetime, for example 24h (required; at most 720h)")
 	group.AddCommand(issue, &cobra.Command{
-		Use:   "revoke <repository-id> <credential-id>",
-		Short: "Revoke a repository's render credential",
-		Args:  brainArgs(2, 2),
+		Use:   "revoke --project <slug> <credential-id>",
+		Short: "Revoke a project's render credential",
+		Args:  brainArgs(1, 1),
 		RunE: func(cmd *cobra.Command, args []string) error {
-			return c.revokeRenderCredential(cmd, args[0], args[1])
+			return c.revokeRenderCredential(cmd, project, args[0])
 		},
 	})
 
 	return group
 }
 
-func (c *brainCommands) issueRenderCredential(cmd *cobra.Command, repository string, ttl time.Duration) error {
-	if !brainclient.ValidRepositoryID(repository) {
-		return exit.New(exit.Usage, "provide a positive numeric GitHub repository ID (at most 18 digits)")
+func (c *brainCommands) issueRenderCredential(cmd *cobra.Command, project string, ttl time.Duration) error {
+	if !brainclient.ValidProjectSlug(project) {
+		return errBrainProject
 	}
 
 	if ttl <= 0 || ttl > 30*24*time.Hour {
@@ -149,7 +164,7 @@ func (c *brainCommands) issueRenderCredential(cmd *cobra.Command, repository str
 	ctx := cmd.Context()
 
 	issued, err := brainRequest(ctx, run, func(token string) (brainclient.RenderCredential, error) {
-		return run.client.IssueRenderCredential(ctx, token, repository, expiresAt)
+		return run.client.IssueRenderCredential(ctx, token, project, expiresAt)
 	})
 	if err != nil {
 		return err
@@ -179,8 +194,8 @@ func (c *brainCommands) issueRenderCredential(cmd *cobra.Command, repository str
 	return nil
 }
 
-func (c *brainCommands) revokeRenderCredential(cmd *cobra.Command, repository, id string) error {
-	if err := brainRepositoryTarget(repository, id); err != nil {
+func (c *brainCommands) revokeRenderCredential(cmd *cobra.Command, project, id string) error {
+	if err := brainProjectTarget(project, id); err != nil {
 		return err
 	}
 
@@ -191,7 +206,7 @@ func (c *brainCommands) revokeRenderCredential(cmd *cobra.Command, repository, i
 
 	ctx := cmd.Context()
 	if _, err := brainRequest(ctx, run, func(token string) (struct{}, error) {
-		return struct{}{}, run.client.RevokeRenderCredential(ctx, token, repository, id)
+		return struct{}{}, run.client.RevokeRenderCredential(ctx, token, project, id)
 	}); err != nil {
 		return err
 	}

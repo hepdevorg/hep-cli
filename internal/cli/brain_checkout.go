@@ -10,9 +10,10 @@ import (
 	"os"
 	"os/exec"
 	"path/filepath"
-	"strconv"
 	"strings"
 	"syscall"
+
+	brainclient "github.com/hepdevorg/brains/client"
 
 	"github.com/hepdevorg/hep-cli/internal/exit"
 )
@@ -233,67 +234,30 @@ func writeBrainCheckoutFile(parent *os.Root, name string, body []byte, mode fs.F
 	return nil
 }
 
-func brainRepoID(repo string) bool {
-	if repo == "" || repo[0] < '1' || repo[0] > '9' || strings.Trim(repo, "0123456789") != "" {
-		return false
-	}
-
-	_, err := strconv.ParseInt(repo, 10, 64)
-
-	return err == nil
-}
-
-func validBrainRepo(repo string) bool {
-	owner, name, ok := strings.Cut(repo, "/")
-
-	return brainRepoID(repo) || (ok && len(owner) <= 39 && len(name) <= 100 && brainName(owner, "-") &&
-		brainName(name, "_.-") && name != "." && name != "..")
-}
-
-func brainOriginRepository(origin string) string {
-	origin = strings.TrimSpace(origin)
-	if repo, ok := strings.CutPrefix(origin, "git@github.com:"); ok {
-		return strings.TrimSuffix(repo, ".git")
-	}
-
-	u, err := url.Parse(origin)
-	if err != nil || !strings.EqualFold(u.Hostname(), "github.com") || u.RawQuery != "" || u.Fragment != "" ||
-		(u.Scheme != "https" && u.Scheme != "ssh" && u.Scheme != "git" && u.Scheme != "http") {
-		return ""
-	}
-
-	return strings.TrimSuffix(strings.TrimPrefix(strings.TrimSuffix(u.EscapedPath(), "/"), "/"), ".git")
-}
-
-func (c *brainCheckoutFS) repository(ctx context.Context, env *Env, explicit string, ci bool) (string, error) {
-	if explicit != "" {
-		if !validBrainRepo(explicit) {
-			return "", exit.New(exit.Usage, "--repo must be a GitHub owner/name or a positive repository ID")
-		}
-
-		return explicit, nil
-	}
-
-	if ci && env.Source["GITHUB_REPOSITORY_ID"] != "" {
-		id := env.Source.Get("GITHUB_REPOSITORY_ID")
-		if !brainRepoID(id) {
-			return "", exit.New(exit.Usage, "GITHUB_REPOSITORY_ID must be a positive repository ID")
-		}
-
-		return id, nil
+func (c *brainCheckoutFS) inferredProject(ctx context.Context, env *Env) string {
+	if name := filepath.Base(c.root.Name()); brainclient.ValidProjectSlug(name) {
+		return name
 	}
 
 	out, err := c.git(ctx, env, "config", "--local", "--no-includes", "--get", "remote.origin.url")
-	repo := brainOriginRepository(string(out))
-
-	if err != nil || !validBrainRepo(repo) || brainRepoID(repo) {
-		return "", exit.New(
-			exit.Usage,
-			"could not identify a GitHub origin; use `--repo owner/name` or a repository ID",
-		)
+	if err != nil {
+		return ""
 	}
 
-	return repo, nil
+	origin := strings.TrimSpace(string(out))
+	if !strings.Contains(origin, "://") {
+		// Git also accepts the scp-style [user@]host:path form.
+		if _, path, ok := strings.Cut(origin, ":"); ok {
+			origin = path
+		}
+	}
+
+	u, err := url.Parse(origin)
+	if err != nil {
+		return ""
+	}
+
+	return strings.TrimSuffix(filepath.Base(u.EscapedPath()), ".git")
 }
 
 func (c *brainCheckoutFS) git(ctx context.Context, env *Env, args ...string) ([]byte, error) {

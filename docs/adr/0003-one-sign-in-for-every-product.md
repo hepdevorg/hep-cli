@@ -80,7 +80,7 @@ session, one rotating refresh token, and one access token per audience, minted w
    tokens.
 
    Todo, Approvals, Publish and Brain use their own audience from the same human sign-in unless a
-   scoped workspace key takes precedence. Brain's repository-bound render credential is only for
+   scoped workspace key takes precedence. Brain's project-bound render credential is only for
    `sync --check`. A fresh sign-in requirement is met by signing in again with `hep login`,
    never by refreshing the token. Human Chat uses its own audience, verifies the
    selected workspace with the API on each command, and has no key mode. Chat device seats

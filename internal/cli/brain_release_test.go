@@ -23,15 +23,15 @@ func TestBrainReleaseRetrieval(t *testing.T) {
 				}
 
 				var request struct {
-					Repository string   `json:"repository"`
-					Paths      []string `json:"paths"`
-					Query      string   `json:"query"`
-					Kinds      []string `json:"kinds"`
-					Budget     int      `json:"budget_tokens"`
-					AsOf       string   `json:"as_of"`
+					Project string   `json:"project"`
+					Paths   []string `json:"paths"`
+					Query   string   `json:"query"`
+					Kinds   []string `json:"kinds"`
+					Budget  int      `json:"budget_tokens"`
+					AsOf    string   `json:"as_of"`
 				}
 				if err := sonic.ConfigDefault.NewDecoder(r.Body).
-					Decode(&request); err != nil || request.Repository != "acme/refunds" ||
+					Decode(&request); err != nil || request.Project != "refunds" ||
 					strings.Join(
 						request.Paths,
 						",",
@@ -46,7 +46,7 @@ func TestBrainReleaseRetrieval(t *testing.T) {
 			})
 
 			args := []string{
-				tc.command, "--repo", "acme/refunds", "--kind", "learning,decision", "--path", "internal/payments",
+				tc.command, "--project", "refunds", "--kind", "learning,decision", "--path", "internal/payments",
 				"--path", "internal/refunds", "--budget", "3000", "--as-of", "2026-03-03",
 			}
 			if tc.command == "context" {
@@ -65,6 +65,44 @@ func TestBrainReleaseRetrieval(t *testing.T) {
 				t.Fatalf("missing structured retrieval metadata: %s", out)
 			}
 		})
+	}
+}
+
+func TestBrainRetrievalWithoutProjectKeepsGeneralResolution(t *testing.T) {
+	env := brainFixture(t, func(w http.ResponseWriter, r *http.Request) {
+		var request map[string]any
+		if err := sonic.ConfigDefault.NewDecoder(r.Body).Decode(&request); err != nil {
+			t.Errorf("invalid retrieval request: %v", err)
+		}
+
+		if _, ok := request["project"]; ok {
+			t.Error("retrieval silently selected a project from the checkout")
+		}
+
+		w.Header().Set("Content-Type", "application/json")
+		fmt.Fprint(w, `{"text":"General"}`)
+	})
+	brainCheckout(t, &env)
+
+	out, _ := brainExecute(t, env, "", exit.OK, "context")
+	if out != "General" {
+		t.Fatalf("general context = %q", out)
+	}
+}
+
+func TestBrainRetrievalRejectsInvalidProjectInsteadOfBroadening(t *testing.T) {
+	env := brainFixture(t, func(http.ResponseWriter, *http.Request) {
+		t.Error("invalid project reached the service")
+	})
+	for _, args := range [][]string{
+		{"context", "--repo", "acme/refunds"},
+		{"recall", "--project="},
+		{"search", "payments", "--project", "acme/refunds"},
+		{"context", "--project", "/projects/refunds"},
+		{"context", "--project", "Refunds"},
+		{"context", "--project", strings.Repeat("a", 64)},
+	} {
+		brainExecute(t, env, "", exit.Usage, args...)
 	}
 }
 

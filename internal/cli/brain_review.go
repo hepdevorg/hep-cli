@@ -329,11 +329,11 @@ func brainPolicyCount(value string) (int, error) {
 func (c *brainCommands) brainLevelPolicy(cmd *cobra.Command, args []string) (*brainRun, []byte, error) {
 	level, action := args[0], args[1]
 	switch level {
-	case "company", "division", "team", "project", "repository", "person":
+	case "company", "division", "team", "project", "person":
 	default:
 		return nil, nil, exit.New(
 			exit.Usage,
-			"provide a Brain scope level: company, division, team, project, repository or person",
+			"provide a Brain scope level: company, division, team, project or person",
 		)
 	}
 

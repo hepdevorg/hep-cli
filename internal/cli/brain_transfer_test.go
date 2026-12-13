@@ -129,13 +129,17 @@ func TestBrainTransferPinnedGit(t *testing.T) {
 		var request struct {
 			Source   string `json:"source"`
 			Revision string `json:"revision"`
-			Files    []struct {
+			Mappings []struct {
+				Scope string `json:"scope"`
+			} `json:"mappings"`
+			Files []struct {
 				Markdown string `json:"markdown"`
 			} `json:"files"`
 		}
 		if err := sonic.ConfigDefault.NewDecoder(r.Body).
 			Decode(&request); err != nil || request.Source != "acme/refunds" || request.Revision != head || len(request.Files) != 1 ||
-			request.Files[0].Markdown != "# Committed" {
+			request.Files[0].Markdown != "# Committed" || len(request.Mappings) != 1 ||
+			request.Mappings[0].Scope != "/projects/accounts" {
 			t.Errorf("expected pinned Git content: %+v (%v)", request, err)
 		}
 
@@ -144,7 +148,7 @@ func TestBrainTransferPinnedGit(t *testing.T) {
 		fmt.Fprint(w, `{"id":"00000000-0000-7000-8000-000000000001","created":1}`)
 	})
 	env.Source["PATH"] = filepath.Dir(git)
-	brainExecute(t, env, "", exit.OK, "import", "adr", root, "--dir", "docs", "--scope", "/repos/acme/refunds")
+	brainExecute(t, env, "", exit.OK, "import", "adr", root, "--dir", "docs", "--scope", "/projects/accounts")
 	brainExecute(
 		t,
 		env,
@@ -156,7 +160,7 @@ func TestBrainTransferPinnedGit(t *testing.T) {
 		"--dir",
 		"docs",
 		"--scope",
-		"/repos/acme/refunds",
+		"/projects/accounts",
 	)
 }
 

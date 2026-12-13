@@ -41,8 +41,8 @@ func brainGroup(use, short string) *cobra.Command {
 
 func brainCommand(env *Env) *cobra.Command {
 	c := brainCommands{env: env}
-	group := brainGroup("brain", "Use the hepos Brain vault and sync repository instructions")
-	group.Long = "Read and write the live hepos Brain vault, or sync Brain instructions into a repository. " +
+	group := brainGroup("brain", "Use the hepos Brain vault and sync project instructions")
+	group.Long = "Read and write the live hepos Brain vault, or sync project instructions into a Git checkout. " +
 		"Use `hep login` for your workspace. Scoped keys from `hep key store brain` or HEP_BRAIN_API_KEY " +
 		"take precedence and cannot perform actions that require a person."
 	group.Args = func(_ *cobra.Command, args []string) error {
@@ -75,7 +75,7 @@ func brainCommand(env *Env) *cobra.Command {
 		c.decision(),
 		c.imports(),
 		c.exports(),
-		c.repositoryAdmin(),
+		c.projectAdmin(),
 		c.renderCredentials(),
 		c.api(),
 		c.init(),

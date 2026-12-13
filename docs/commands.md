@@ -17,7 +17,8 @@
 | `hep flows <command> [--env qa\|prod]` | Build, test, promote and run hepos Flows workflows; see [Flows commands](#hep-flows) |
 | `hep brain category list [--env qa\|prod] [--json]` | List every distinct [Brain category](#brain-categories) you can read |
 | `hep brain proposals list [--action create\|update\|delete]` | Find and [review Brain proposals](#brain-proposals) |
-| `hep brain init\|sync [--repo OWNER/NAME\|ID]` | Select and render Brain instructions for a repository; see [Brain instructions](#brain-instructions) |
+| `hep brain init [--project SLUG]`, `hep brain sync [--dry-run\|--check]` | Select one project and render [Brain instructions](#brain-instructions) in a Git checkout |
+| `hep brain context\|recall\|search [--project SLUG]` | Retrieve readable Brain memory, optionally for one project |
 | `hep publish <command> [--env qa\|prod]` | Publish folders and `.html`/`.md` files as Documents at `{base}/{slug}/` with hepos Publish; see [Publish commands](#hep-publish) |
 | `hep chat <command> [--workspace NAME\|ID] [--env]` | Read and post in hepos Chat, in the workspace of hep's sign-in unless `--workspace` names another; see [Chat commands](#hep-chat) |
 | `hep workspaces list [--env] [--json]` | Every workspace you belong to, by name, with your role, the products on and which one hep's sign-in is for (`--json` adds each ID); see [Chat commands](#hep-chat) |
@@ -89,12 +90,40 @@ UTF-8 bytes, without control characters or leading or trailing whitespace.
 
 ### Brain instructions
 
-From a Git checkout, sign in with `hep login`, then run `hep brain init` to
-create `.brain.yaml` from the repository's Brain scopes. The repository defaults
-to the GitHub `origin`; both `init` and `sync` accept `--repo OWNER/NAME` or a
-numeric GitHub repository ID.
+From a Git checkout, choose one project in your Brain workspace. Use its slug
+(`accounts`), not its scope path (`/projects/accounts`):
 
-Run `hep brain sync` and commit `.brain.yaml`, the managed block in `AGENTS.md`,
+```sh
+hep login
+hep brain init --project accounts
+hep brain sync
+```
+
+A slug has 1–63 lowercase letters, digits or hyphens and starts with a letter
+or digit. Without `--project`, `init` tries the checkout directory name, then
+the name from `origin` if the directory name isn't a valid slug. No remote is
+required. Brain must resolve both the project and `/company` before `init`
+writes `.brain.yaml`. It doesn't add your team memberships or personal scopes:
+
+```yaml
+version: 1
+project: accounts
+include:
+  - scope: /projects/accounts
+  - scope: /company
+```
+
+`sync` always uses the required `project` in this file, including in CI. To
+change projects, edit `project` and any project scope selectors together.
+For an existing checkout, replace old repository selectors with the project's
+scope. Selecting a project does **not** approve anything for publication.
+
+Use `hep brain context --project accounts`, `hep brain recall --project accounts`
+or `hep brain search --project accounts "session expiry"` to query one project
+alongside your other applicable scopes. Without `--project`, these commands use
+general resolution, including company-owned projects, not the checkout's config.
+
+Commit `.brain.yaml`, the changes to `.gitignore`, the managed block in `AGENTS.md`,
 and the managed Markdown files under `.claude/rules/brain/`. Set
 `outputs.agents_md`, `outputs.path_rules`, or `budget_lines` in `.brain.yaml` to
 override the defaults. After changing destinations, sync removes obsolete
@@ -115,24 +144,32 @@ personal configuration, ignore that path in Git before syncing.
 `hep brain sync --dry-run` reports whether anything would change without writing.
 `hep brain sync --check` verifies only committed instructions, without reading
 personal configuration or writing files. It exits 4 on drift. Set
-`HEP_BRAIN_RENDER_TOKEN` for a repository-bound check; in that case the check
-never falls back to a workspace credential, and can use `GITHUB_REPOSITORY_ID`
-when `--repo` is omitted.
+`HEP_BRAIN_RENDER_TOKEN` for a project-bound check. With that variable set,
+the check never falls back to a workspace credential.
 
-An owner or admin can approve an exact item revision for every reader of one
-repository with `hep brain repository export-allow <repository-id> <item-id>
---revision <n> --acknowledge-publication`. A render credential only sees these
-explicitly approved revisions. Issue it directly into a repository secret:
+An owner or admin can approve an exact revision for **all readers of any
+checkout using the project**. Review the revision before publishing. For
+example, to approve revision 3 of an item for `accounts`:
+
+```sh
+hep brain project export-allow accounts "$ITEM_ID" --revision 3 --acknowledge-publication
+```
+
+Later revisions need separate approval. `hep brain project export-revoke accounts
+"$ITEM_ID"` removes approval for future renders, not copies already published.
+A render credential sees only approved revisions. To issue one directly into
+the current checkout's GitHub Actions secret:
 
 ```sh
 set -o pipefail
-hep brain render-credential issue "$REPOSITORY_ID" --expires-in 168h \
-  | gh secret set HEP_BRAIN_RENDER_TOKEN --repo "$REPOSITORY"
+hep brain render-credential issue --project accounts --expires-in 168h \
+  | gh secret set HEP_BRAIN_RENDER_TOKEN
 ```
 
 The token is written only to non-terminal stdout. Save the credential ID from
-stderr to revoke it with `hep brain render-credential revoke`. Use `--env qa`
-to sign in, approve publication, and issue credentials for QA repositories.
+stderr to revoke it with `hep brain render-credential revoke --project accounts
+"$CREDENTIAL_ID"`. Use `--env qa` to sign in, approve publication, and issue
+credentials for QA projects.
 
 ### Join QA Chat
 

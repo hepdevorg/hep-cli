@@ -439,6 +439,7 @@ func TestBrainManagementProposalsPolicyAndAPI(t *testing.T) {
 	brainExecute(t, env, "", exit.Blocked, "proposals", "withdraw", brainItemID)
 	brainExecute(t, env, "", exit.OK, "policy", "show")
 	brainExecute(t, env, "", exit.OK, "policy", "set", "team", "update", "5")
+	brainExecute(t, env, "", exit.Usage, "policy", "set", "repository", "update", "5")
 	brainExecute(t, env, "", exit.OK, "policy", "set", "/teams/payments", "inherit", "2", "inherit")
 
 	out, _ = brainExecute(t, env, "", exit.OK, "api", "GET", "/v1/workspace")
@@ -460,5 +461,6 @@ func TestBrainManagementProposalsPolicyAndAPI(t *testing.T) {
 	}
 
 	brainExecute(t, env, `{"workspace_id":"foreign"}`, exit.Usage, "api", "PUT", "/v1/approval-policy", "--stdin")
-	brainExecute(t, env, "{}", exit.Usage, "api", "POST", "/v1/repositories/123/render-credentials", "--stdin")
+	brainExecute(t, env, "{}", exit.Usage, "api", "POST", "/v1/projects/accounts/render-credentials", "--stdin")
+	brainExecute(t, env, "", exit.Usage, "api", "GET", "/v1/resolve?repository=123")
 }

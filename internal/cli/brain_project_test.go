@@ -15,14 +15,14 @@ import (
 )
 
 const (
-	brainRepositoryID     = "40321"
-	brainRepositoryItemID = "00000000-0000-7000-8000-000000000001"
-	brainCredentialPath   = "/v1/repositories/" + brainRepositoryID + "/render-credentials"
+	brainProject        = "accounts"
+	brainProjectItemID  = "00000000-0000-7000-8000-000000000001"
+	brainCredentialPath = "/v1/projects/" + brainProject + "/render-credentials"
 )
 
-func TestBrainRepositoryExportApproval(t *testing.T) {
+func TestBrainProjectExportApproval(t *testing.T) {
 	env := brainFixture(t, func(w http.ResponseWriter, r *http.Request) {
-		wantPath := "/v1/repositories/" + brainRepositoryID + "/exports/" + brainRepositoryItemID
+		wantPath := "/v1/projects/" + brainProject + "/exports/" + brainProjectItemID
 		if r.URL.Path != wantPath {
 			t.Errorf("export request path: got %q, want %q", r.URL.Path, wantPath)
 		}
@@ -54,10 +54,10 @@ func TestBrainRepositoryExportApproval(t *testing.T) {
 		env,
 		"",
 		exit.OK,
-		"repository",
+		"project",
 		"export-allow",
-		brainRepositoryID,
-		brainRepositoryItemID,
+		brainProject,
+		brainProjectItemID,
 		"--revision",
 		"3",
 		"--acknowledge-publication",
@@ -71,10 +71,10 @@ func TestBrainRepositoryExportApproval(t *testing.T) {
 		env,
 		"",
 		exit.OK,
-		"repository",
+		"project",
 		"export-revoke",
-		brainRepositoryID,
-		brainRepositoryItemID,
+		brainProject,
+		brainProjectItemID,
 		"--json",
 	)
 	if !strings.Contains(out, `"changed":true`) {
@@ -106,17 +106,17 @@ func TestBrainRenderCredentialIssue(t *testing.T) {
 		fmt.Fprintf(
 			w,
 			`{"id":%q,"token":%q,"expires_at":%q}`,
-			brainRepositoryItemID,
+			brainProjectItemID,
 			issuedToken,
 			want.Format(time.RFC3339),
 		)
 	})
 	env.Gateway = &cli.GatewayHooks{Now: func() time.Time { return now }}
-	args := []string{"render-credential", "issue", brainRepositoryID, "--expires-in", "48h"}
+	args := []string{"render-credential", "issue", "--project", brainProject, "--expires-in", "48h"}
 
 	out, stderr := brainExecute(t, env, "", exit.OK, args...)
 	if out != issuedToken+"\n" || strings.Contains(stderr, issuedToken) ||
-		!strings.Contains(stderr, brainRepositoryItemID) {
+		!strings.Contains(stderr, brainProjectItemID) {
 		t.Fatal("credential did not go exclusively to issue stdout with revocation metadata on stderr")
 	}
 
@@ -129,7 +129,7 @@ func TestBrainRenderCredentialIssue(t *testing.T) {
 	if err := sonic.Unmarshal(
 		[]byte(out),
 		&issued,
-	); err != nil || issued.ID != brainRepositoryItemID || issued.Token != issuedToken ||
+	); err != nil || issued.ID != brainProjectItemID || issued.Token != issuedToken ||
 		strings.Contains(stderr, issuedToken) {
 		t.Fatal("structured issuance did not confine the token to stdout")
 	}
@@ -139,7 +139,7 @@ func TestBrainRenderCredentialRevokeAndFreshness(t *testing.T) {
 	refusalToken := "brv1." + rand.Text()
 	env := brainFixture(t, func(w http.ResponseWriter, r *http.Request) {
 		switch r.Method + " " + r.URL.Path {
-		case http.MethodDelete + " " + brainCredentialPath + "/" + brainRepositoryItemID:
+		case http.MethodDelete + " " + brainCredentialPath + "/" + brainProjectItemID:
 			w.WriteHeader(http.StatusNoContent)
 		case http.MethodPost + " " + brainCredentialPath:
 			w.Header().Set("Content-Type", "application/problem+json")
@@ -151,7 +151,17 @@ func TestBrainRenderCredentialRevokeAndFreshness(t *testing.T) {
 		}
 	})
 
-	out, _ := brainExecute(t, env, "", exit.OK, "render-credential", "revoke", brainRepositoryID, brainRepositoryItemID)
+	out, _ := brainExecute(
+		t,
+		env,
+		"",
+		exit.OK,
+		"render-credential",
+		"revoke",
+		"--project",
+		brainProject,
+		brainProjectItemID,
+	)
 	if !strings.Contains(out, "revoked") {
 		t.Fatalf("revocation was not reported: %q", out)
 	}
@@ -163,7 +173,8 @@ func TestBrainRenderCredentialRevokeAndFreshness(t *testing.T) {
 		exit.Blocked,
 		"render-credential",
 		"issue",
-		brainRepositoryID,
+		"--project",
+		brainProject,
 		"--expires-in",
 		"24h",
 	)
@@ -172,23 +183,38 @@ func TestBrainRenderCredentialRevokeAndFreshness(t *testing.T) {
 	}
 }
 
-func TestBrainRepositoryInvalidAdminRequests(t *testing.T) {
+func TestBrainProjectInvalidAdminRequests(t *testing.T) {
 	env := brainFixture(t, func(w http.ResponseWriter, _ *http.Request) {
 		t.Error("invalid command reached the server")
 		w.WriteHeader(http.StatusInternalServerError)
 	})
 	for _, args := range [][]string{
-		{"repository", "export-allow", brainRepositoryID, brainRepositoryItemID, "--revision", "3"},
-		{"repository", "export-allow", brainRepositoryID, brainRepositoryItemID, "--revision", "0", "--acknowledge-publication"},
-		{"repository", "export-revoke", "040321", brainRepositoryItemID},
-		{"repository", "export-revoke", brainRepositoryID, "../item"},
-		{"render-credential", "issue", "9999999999999999999", "--expires-in", "1h"},
-		{"render-credential", "issue", brainRepositoryID, "--expires-in", "721h"},
+		{"project", "export-allow", brainProject, brainProjectItemID, "--revision", "3"},
+		{"project", "export-allow", brainProject, brainProjectItemID, "--revision", "0", "--acknowledge-publication"},
+		{"project", "export-revoke", "Accounts", brainProjectItemID},
+		{"project", "export-revoke", brainProject, "../item"},
+		{"repository", "export-revoke", "40321", brainProjectItemID},
+		{"render-credential", "issue", "--project", "org/accounts", "--expires-in", "1h"},
+		{"render-credential", "issue", "--project", brainProject, "--expires-in", "721h"},
+		{"render-credential", "issue", "--expires-in", "24h"},
+		{"render-credential", "revoke", "--project", "/projects/accounts", brainProjectItemID},
+		{"render-credential", "revoke", "40321", brainProjectItemID},
 		{"api", "POST", brainCredentialPath},
 	} {
 		brainExecute(t, env, "", exit.Usage, args...)
 	}
 
 	env.Terminal = func(any) bool { return true }
-	brainExecute(t, env, "", exit.Blocked, "render-credential", "issue", brainRepositoryID, "--expires-in", "24h")
+	brainExecute(
+		t,
+		env,
+		"",
+		exit.Blocked,
+		"render-credential",
+		"issue",
+		"--project",
+		brainProject,
+		"--expires-in",
+		"24h",
+	)
 }
