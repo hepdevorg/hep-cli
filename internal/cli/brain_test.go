@@ -14,11 +14,9 @@ import (
 	"strings"
 	"sync/atomic"
 	"testing"
-	"time"
 
 	"github.com/hepdevorg/hep-cli/internal/cli"
 	"github.com/hepdevorg/hep-cli/internal/config"
-	"github.com/hepdevorg/hep-cli/internal/credentials"
 	"github.com/hepdevorg/hep-cli/internal/exit"
 )
 
@@ -233,96 +231,211 @@ func TestBrainVaultEditAndWrite(t *testing.T) {
 	}
 }
 
-func TestBrainVaultDeviceSignIn(t *testing.T) {
-	issuer := newFakeIssuer(t)
-	issuer.brain = true
+func TestBrainVaultUsesSharedSignIn(t *testing.T) {
+	const path = "/me/learnings/note.md"
 
-	var requests atomic.Int32
+	f := newFixture(t)
+
+	var reads, votes atomic.Int32
 
 	server := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
-		if issuer.serve(w, r) {
-			return
-		}
-
 		bearer := r.Header.Get("Authorization")
 		claims, ok := claimsOf(strings.TrimPrefix(bearer, "Bearer "))
 
-		if r.URL.Path != "/v1/vault/me/learnings/note.md" || !ok || claims.ClientID != "brains-cli" ||
-			!issuer.validAccess(bearer, "brains-api") {
-			t.Error("the vault request did not carry Brain's audience from its standalone sign-in")
+		if !ok || claims.ClientID != "hep" || !f.issuer.validAccess(bearer, brainAudience) {
+			t.Error("Brain did not receive a hep token for brains-api")
 		}
 
-		if requests.Add(1) == 1 {
-			w.WriteHeader(http.StatusUnauthorized)
+		switch r.Method + " " + r.URL.Path {
+		case "GET /v1/vault" + path:
+			if reads.Add(1) == 1 {
+				w.WriteHeader(http.StatusUnauthorized)
 
-			return
+				return
+			}
+
+			w.Header().Set("Content-Type", "text/markdown")
+			fmt.Fprint(w, "note")
+		case "GET /v1/scopes":
+			w.Header().Set("Content-Type", "application/json")
+			fmt.Fprint(w, `{"scopes":[{"id":"me","path":"/me"}]}`)
+		case "POST " + brainProposalRoute + ":approve":
+			w.Header().Set("Content-Type", "application/problem+json")
+
+			if votes.Add(1) == 2 {
+				w.WriteHeader(http.StatusForbidden)
+				fmt.Fprint(w, `{"code":"access_denied","detail":"private detail"}`)
+
+				return
+			}
+
+			w.WriteHeader(http.StatusPreconditionRequired)
+			fmt.Fprint(w, `{"code":"fresh_auth_required","detail":"private detail"}`)
+		default:
+			t.Error("unexpected request to Brain")
+			w.WriteHeader(http.StatusNotFound)
+		}
+	}))
+	defer server.Close()
+
+	f.env = config.Source{"HEP_BRAIN_API_URL": server.URL}
+
+	_, stderr, code := f.run("", "--qa", "brain", "cat", path)
+	if code != int(exit.Auth) || !strings.Contains(stderr, "hep login --env qa") {
+		t.Fatalf("missing shared sign-in advice: %d, %s", code, stderr)
+	}
+
+	f.mustRun("", "--qa", "login")
+
+	form := f.issuer.deviceForm.Load()
+	if form == nil || form.Get("client_id") != "hep" || form.Has("resource") {
+		t.Fatal("device authorization did not use the shared grant")
+	}
+
+	if out := f.mustRun("", "--qa", "brain", "cat", path); out != "note" || reads.Load() != 2 {
+		t.Fatal("Brain did not recover a rejected access token")
+	}
+
+	if out := f.mustRun("", "--qa", "brain", "scope", "tree"); !strings.Contains(out, "/me") {
+		t.Fatal("could not read Brain scopes on the shared sign-in")
+	}
+
+	out, stderr, code := f.run("", "--qa", "brain", "proposals", "approve", brainProposalID)
+	if code != int(exit.Blocked) || out != "" || !strings.Contains(stderr, "fresh sign-in") ||
+		!strings.Contains(stderr, "hep login --env qa") || strings.Contains(stderr, "private detail") ||
+		votes.Load() != 1 {
+		t.Fatalf("stale sign-in did not stop with a fresh login instruction: %d, %s", code, stderr)
+	}
+
+	out, stderr, code = f.run("", "--qa", "brain", "proposals", "approve", brainProposalID)
+	if code != int(exit.Auth) || out != "" || !strings.Contains(stderr, "Brain console") ||
+		strings.Contains(stderr, "hep login") || strings.Contains(stderr, "private detail") || votes.Load() != 2 {
+		t.Fatalf("permission denial sent the reviewer back to login: %d, %s", code, stderr)
+	}
+
+	if got := listOf(&f.issuer.resources); !slices.Equal(got, []string{gatewayAudience, brainAudience, brainAudience}) {
+		t.Fatalf("unexpected tokens requested: %v", got)
+	}
+
+	f.mustRun("", "--qa", "logout")
+
+	if _, _, code = f.run("", "--qa", "brain", "cat", path); code != int(exit.Auth) ||
+		f.issuer.revokes.Load() != 1 || len(f.ring.secrets) != 0 || reads.Load() != 2 {
+		t.Fatal("shared logout did not revoke and remove access to Brain")
+	}
+}
+
+func TestBrainGrantIsolation(t *testing.T) {
+	f := newFixture(t)
+
+	server := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
+		if !f.issuer.validAccess(r.Header.Get("Authorization"), brainAudience) {
+			t.Error("Brain received a token for a different audience")
 		}
 
+		w.Header().Set("Content-Type", "text/markdown")
+		fmt.Fprint(w, "granted")
+	}))
+	defer server.Close()
+
+	f.env = config.Source{"HEP_BRAIN_API_URL": server.URL}
+	f.issuer.refuse(brainAudience)
+	f.login()
+
+	for range 2 {
+		out, stderr, code := f.run("", "brain", "cat", brainItemPath)
+		if code != int(exit.Auth) || out != "" || !strings.Contains(stderr, "hep login --env qa") {
+			t.Fatalf("no Brain grant: %d, %s", code, stderr)
+		}
+	}
+
+	if f.issuer.refreshes.Load() != 1 || f.issuer.ended.Load() {
+		t.Fatal("a refused Brain grant was retried or ended the shared sign-in")
+	}
+
+	f.issuer.refuse(hepAudiences[:len(hepAudiences)-1]...)
+	f.login()
+
+	if out := f.mustRun("", "brain", "cat", brainItemPath); out != "granted" ||
+		f.issuer.redemptions.Load() != 2 || f.issuer.refreshes.Load() != 1 || f.issuer.revokes.Load() != 1 {
+		t.Fatal("a workspace granting only Brain did not redeem and use its own audience")
+	}
+}
+
+func TestBrainKeyAndSessionBelongToTheirOrigins(t *testing.T) {
+	f := newFixture(t)
+
+	var reads atomic.Int32
+
+	server := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
+		if r.Header.Get("Authorization") != "Bearer "+brainFixtureKey {
+			t.Error("a stored Brain key did not take precedence")
+		}
+
+		reads.Add(1)
 		w.Header().Set("Content-Type", "text/markdown")
 		fmt.Fprint(w, "note")
 	}))
 	defer server.Close()
 
-	issuer.base = server.URL
-	home := t.TempDir()
-	keys := map[string]string{}
-	env := cli.Env{
-		AccountHome: home,
-		Keyring:     memRing{secrets: keys},
-		Source:      config.Source{"HOME": home, "HEP_BRAIN_API_URL": server.URL, "HEP_ISSUER_URL": server.URL},
-		Gateway:     &cli.GatewayHooks{Sleep: func(ctx context.Context, _ time.Duration) error { return ctx.Err() }},
+	other := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, _ *http.Request) {
+		t.Error("a changed override received a request using another origin's credentials")
+		w.WriteHeader(http.StatusForbidden)
+	}))
+	defer other.Close()
+
+	f.env = config.Source{"HEP_BRAIN_API_URL": server.URL}
+	f.login()
+	f.mustRun(brainFixtureKey, "key", "store", "brain", "--key-stdin")
+	f.mustRun("", "brain", "cat", brainItemPath)
+
+	f.env["HEP_BRAIN_API_URL"] = other.URL
+
+	if _, _, code := f.run("", "brain", "cat", brainItemPath); code != int(exit.Auth) {
+		t.Fatal("Brain accepted a sign-in or key for the wrong API origin")
 	}
 
-	const path = "/me/learnings/note.md"
+	f.env["HEP_BRAIN_API_URL"] = server.URL
+	f.env["HEP_ISSUER_URL"] = other.URL
 
-	_, stderr := brainExecute(t, env, "", exit.Auth, "cat", path)
-	if !strings.Contains(stderr, "hep brain login --env qa") {
-		t.Fatal("missing Brain-specific sign-in advice")
+	if _, _, code := f.run("", "brain", "cat", brainItemPath); code != int(exit.Auth) {
+		t.Fatal("Brain accepted a sign-in or key for the wrong issuer")
 	}
 
-	_, stderr = brainExecute(t, env, "", exit.OK, "login")
-	if strings.Contains(stderr, "rt-1") || !strings.Contains(stderr, userCode) {
-		t.Fatal("sign-in did not safely present the device code")
-	}
+	delete(f.env, "HEP_ISSUER_URL")
+	f.mustRun("", "logout")
+	f.mustRun("", "brain", "cat", brainItemPath)
+	f.mustRun("", "key", "remove", "brain")
 
-	form := issuer.deviceForm.Load()
-	if form == nil || form.Get("client_id") != "brains-cli" || form.Get("resource") != "brains-api" {
-		t.Fatal("device start did not ask for Brain's standalone client and audience")
+	if _, _, code := f.run("", "brain", "cat", brainItemPath); code != int(exit.Auth) ||
+		f.issuer.refreshes.Load() != 0 || reads.Load() != 2 {
+		t.Fatal("shared logout or key removal affected the wrong credential")
 	}
+}
 
-	out, _ := brainExecute(t, env, "", exit.OK, "cat", path)
-	if out != "note" || requests.Load() != 2 ||
-		!slices.Equal(listOf(&issuer.resources), []string{"brains-api", "brains-api"}) {
-		t.Fatal("Brain did not recover a rejected access token with a refresh for the same audience")
-	}
+func TestBrainHasNoSeparateSessionCommands(t *testing.T) {
+	f := newFixture(t)
 
-	for name := range keys {
-		if !strings.HasPrefix(name, credentials.Service+"/session-brain-") {
-			t.Fatal("Brain changed another product's credential")
+	for _, name := range []string{"login", "logout", "status"} {
+		out, stderr, code := f.run("", "--qa", "brain", name)
+		if code != int(exit.Usage) || out != "" || !strings.Contains(stderr, "hep login") {
+			t.Fatalf("unexpected Brain subcommand %s: exit %d, %s", name, code, stderr)
 		}
 	}
 
-	brainExecute(t, env, "", exit.OK, "logout")
-	brainExecute(t, env, "", exit.Auth, "cat", path)
-
-	if issuer.revokes.Load() != 1 || len(keys) != 0 {
-		t.Fatal("Brain sign-out did not revoke and remove its sign-in")
+	if f.issuer.deviceForm.Load() != nil {
+		t.Fatal("Brain started a separate device authorization")
 	}
 }
 
 func TestBrainCategoryListStaysOnItsSignIn(t *testing.T) {
-	issuer := newFakeIssuer(t)
-	issuer.brain = true
+	f := newFixture(t)
 
 	var relogin atomic.Bool
 
 	server := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
-		if issuer.serve(w, r) {
-			return
-		}
-
 		if r.URL.Query().Has("cursor") {
-			t.Error("sent a cursor after the Brain sign-in changed")
+			t.Error("sent a cursor after the shared sign-in changed")
 			w.WriteHeader(http.StatusForbidden)
 
 			return
@@ -334,22 +447,16 @@ func TestBrainCategoryListStaysOnItsSignIn(t *testing.T) {
 	}))
 	defer server.Close()
 
-	issuer.base = server.URL
-	home := t.TempDir()
-	env := cli.Env{
-		AccountHome: home,
-		Source:      config.Source{"HOME": home, "HEP_BRAIN_API_URL": server.URL, "HEP_ISSUER_URL": server.URL},
-		Gateway:     &cli.GatewayHooks{Sleep: func(ctx context.Context, _ time.Duration) error { return ctx.Err() }},
-	}
-	env.Keyring = memRing{secrets: map[string]string{}, get: func(string) {
+	f.env = config.Source{"HEP_BRAIN_API_URL": server.URL}
+	f.onRingGet = func(string) {
 		if relogin.Swap(false) {
-			brainExecute(t, env, "", exit.OK, "login")
+			f.login()
 		}
-	}}
-	brainExecute(t, env, "", exit.OK, "login")
+	}
+	f.login()
 
-	out, stderr := brainExecute(t, env, "", exit.Auth, "category", "list", "--json")
-	if out != "" || !strings.Contains(stderr, "sign-in changed") {
+	out, stderr, code := f.run("", "brain", "category", "list", "--json")
+	if code != int(exit.Auth) || out != "" || !strings.Contains(stderr, "sign-in changed") {
 		t.Fatalf("category read across a new sign-in = %q, %q", out, stderr)
 	}
 }

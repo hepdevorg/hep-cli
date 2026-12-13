@@ -42,7 +42,7 @@ export interface SetupOptions {
   readonly wait?: (ms: number) => Promise<void>;
 }
 
-/** The plugin ID: one per installed provider, so hep-qa and hep installs load side by side. */
+/** The plugin ID: one per installed provider, so QA and production installs load side by side. */
 export function pluginID(provider: string): string {
   return `hepos.gateway.${provider}`;
 }

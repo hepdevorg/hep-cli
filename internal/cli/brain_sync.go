@@ -44,7 +44,7 @@ func (c *brainCommands) sync() *cobra.Command {
 		Short: "Render repository Brain instructions",
 		Long: "Render committed Brain instructions and a separate gitignored personal file. " +
 			"Use --check to verify committed files with no writes or personal configuration. " +
-			"Use `hep brain login` for sync; scoped API keys cannot render. " +
+			"Use `hep login` for sync; scoped API keys cannot render. " +
 			"A repository-bound HEP_BRAIN_RENDER_TOKEN is used only by --check.",
 		Args: noArgs,
 		RunE: func(cmd *cobra.Command, _ []string) error {
@@ -487,7 +487,7 @@ func brainSyncServiceError(err error, renderOnly bool) error {
 
 		return exit.New(
 			exit.Auth,
-			"Brain refused repository access; check the grant and use `hep brain login` without a scoped API key",
+			"Brain refused repository access; check the grant and use `hep login` for this environment without a scoped API key",
 		)
 	case http.StatusNotFound:
 		return exit.New(exit.NotFound, "Brain could not find this repository or its export grant")

@@ -71,8 +71,8 @@ it serves nothing and holds no shared state.
    "Upgrading"). Service hosts come from profiles compiled into the binary (`--env`), never
    from downloaded files. Amended 2026-12-09 (owner decision): a person may replace any one
    origin of the chosen profile with its `HEP_<SERVICE>_URL` variable, read through `cli.Env`,
-   so hep reaches a hepos environment whose hosts the binary does not know (the QA on
-   `*.qa.hepinfra.dev`) without a new build. One table in `internal/gateway` maps every
+   so hep reaches a hepos environment whose hosts the binary does not know
+   without a new build. One table in `internal/gateway` maps every
    variable to its profile field; no product keeps hosts of its own. Because hep sends access
    tokens and `hep_` keys to these origins and agents can set variables:
    - a value must be an ASCII origin (`https://host[:port]`; `http://` only for a loopback
@@ -80,10 +80,11 @@ it serves nothing and holds no shared state.
      request, naming the variable and never echoing its value;
    - every command that resolves a profile with an override writes
      `hep: <VAR> overrides <service> with <origin>` to stderr, once per variable;
-   - sign-ins, cached access tokens and stored keys are keyed by the hosts they belong to (the
-     `--env` name plus a 128-bit hash of the set variables and their origins), so credentials
-     obtained for one set of hosts are never presented to another; explicitly provided
-     `HEP_*_API_KEY` keys are used as given;
+   - sign-ins, cached access tokens and stored keys belong to the compiled environment's realm.
+     With overrides, their names include a 128-bit hash of that realm and the set variables and
+     origins. Moving QA to `*.qa.hepinfra.dev` requires new credentials, including a new QA
+     provider ID for harnesses and a realm on generated Gateway helpers: neither old credentials
+     nor new ones may cross the change of hosts. Explicit `HEP_*_API_KEY` keys are used as given;
    - the commands that serve or change harnesses, whose configuration holds the compiled hosts
      and which run hep with their own environment (`hep install`, `hep uninstall`, `hep gateway
      token`, `hep mcp serve`), refuse while any is set.

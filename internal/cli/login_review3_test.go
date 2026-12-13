@@ -35,8 +35,8 @@ func TestFileSignInAndPendingRevokesAreSharedAcrossConfigHomes(t *testing.T) {
 		t.Fatalf("logout in a third config root did not revoke both file-backed grants: %d revocations", len(got))
 	}
 
-	if f.exists(".local/state/hep/session/credentials/session-qa.secret") ||
-		f.exists(".local/state/hep/session/credentials/session-qa-revoke.secret") {
+	if f.exists(".local/state/hep/session/credentials/session-qa.hepinfra.dev.secret") ||
+		f.exists(".local/state/hep/session/credentials/session-qa.hepinfra.dev-revoke.secret") {
 		t.Fatal("logout left file-backed credentials behind")
 	}
 }
@@ -60,7 +60,7 @@ func TestRetireOnlyLegacyFilesInCurrentConfig(t *testing.T) {
 		other  = "other-config/hep/credentials/"
 	)
 
-	files := []string{"session-qa.secret", "session-qa-revoke.secret"}
+	files := []string{"session-qa.hepinfra.dev.secret", "session-qa.hepinfra.dev-revoke.secret"}
 	for _, name := range files {
 		body := f.read(shared + name)
 		f.write(legacy+name, body)
@@ -103,7 +103,7 @@ func TestLegacySignInTombstoneKeepsOlderKeyringGrantHidden(t *testing.T) {
 	f := newFixture(t)
 	f.login()
 
-	const marker = "old-config/hep/credentials/session-qa.deleted"
+	const marker = "old-config/hep/credentials/session-qa.hepinfra.dev.deleted"
 
 	account, older := f.session(), f.issuer.refreshToken()
 	approval := f.issuer.deviceForm.Load()
@@ -113,7 +113,16 @@ func TestLegacySignInTombstoneKeepsOlderKeyringGrantHidden(t *testing.T) {
 	for _, shift := range []time.Duration{0, 14 * time.Minute} {
 		f.shift(shift)
 
-		out, stderr, code := f.run("", "gateway", "token", "--harness", "claude-code", "--auth", "login")
+		out, stderr, code := f.run(
+			"",
+			"gateway",
+			"token",
+			"--realm=qa.hepinfra.dev",
+			"--harness",
+			"claude-code",
+			"--auth",
+			"login",
+		)
 		if code != int(exit.Blocked) || out != "" || !strings.Contains(stderr, "hep logout --env qa") {
 			t.Errorf("token with an older sign-in deletion marker = exit %d, want blocked", code)
 		}
@@ -161,8 +170,8 @@ func TestLoginRetiresTombstonedKeyringGrantBehindSharedFile(t *testing.T) {
 	f.login()
 
 	const (
-		marker = ".config/hep/credentials/session-qa.deleted"
-		file   = ".local/state/hep/session/credentials/session-qa.secret"
+		marker = ".config/hep/credentials/session-qa.hepinfra.dev.deleted"
+		file   = ".local/state/hep/session/credentials/session-qa.hepinfra.dev.secret"
 		prior  = "fixture-shared-file-refresh"
 	)
 
@@ -190,7 +199,16 @@ func TestOrdinaryTokenCommandBlocksWhenLegacyStoreCannotBeChecked(t *testing.T) 
 	f.write("unavailable-config/hep/credentials", "not a directory")
 	f.env = config.Source{"XDG_CONFIG_HOME": f.path("unavailable-config")}
 
-	_, stderr, code := f.run("", "gateway", "token", "--harness", "claude-code", "--auth", "login")
+	_, stderr, code := f.run(
+		"",
+		"gateway",
+		"token",
+		"--realm=qa.hepinfra.dev",
+		"--harness",
+		"claude-code",
+		"--auth",
+		"login",
+	)
 	if code != int(exit.Blocked) || !strings.Contains(stderr, "hep login --env qa") ||
 		f.issuer.refreshes.Load() != 0 || f.issuer.revokes.Load() != 0 {
 		t.Fatalf("token with an inaccessible legacy store = %d, %q", code, stderr)
@@ -211,7 +229,7 @@ func TestFileSignInThroughAliasOfSharedStore(t *testing.T) {
 
 	previous := f.issuer.refreshToken()
 	f.env = config.Source{"XDG_CONFIG_HOME": alias}
-	f.mustRun("", "gateway", "token", "--harness", "claude-code", "--auth", "login")
+	f.mustRun("", "gateway", "token", "--realm=qa.hepinfra.dev", "--harness", "claude-code", "--auth", "login")
 	f.login()
 
 	if got := listOf(&f.issuer.revoked); !slices.Equal(got, []string{previous}) {
@@ -251,7 +269,7 @@ func TestLoginAcrossConfigHomesKeepsLockedKeyringSession(t *testing.T) {
 	_, stderr, code := f.run("", "login")
 	if code != int(exit.Blocked) || !strings.Contains(stderr, "unlock the OS credential store") ||
 		f.issuer.deviceForm.Load() != devices || f.session() != previous ||
-		f.exists(".local/state/hep/session/credentials/session-qa.secret") {
+		f.exists(".local/state/hep/session/credentials/session-qa.hepinfra.dev.secret") {
 		t.Fatalf("login over a locked keyring sign-in in another config root = %d, %q", code, stderr)
 	}
 }
@@ -262,11 +280,11 @@ func TestLoginKeepsLockedKeyringSignInFromOlderHep(t *testing.T) {
 	f := newFixture(t)
 	f.login()
 
-	if err := os.Remove(f.path(".local/state/hep/session/credentials/session-qa.keyring")); err != nil {
+	if err := os.Remove(f.path(".local/state/hep/session/credentials/session-qa.hepinfra.dev.keyring")); err != nil {
 		t.Fatal(err)
 	}
 
-	f.write(".config/hep/credentials/session-qa.keyring", "")
+	f.write(".config/hep/credentials/session-qa.hepinfra.dev.keyring", "")
 	f.keyringDown = true
 	devices := f.issuer.deviceForm.Load()
 
@@ -279,7 +297,7 @@ func TestLoginKeepsLockedKeyringSignInFromOlderHep(t *testing.T) {
 	f.keyringDown = false
 	f.mustRun("", "logout")
 
-	if f.exists(".config/hep/credentials/session-qa.keyring") {
+	if f.exists(".config/hep/credentials/session-qa.hepinfra.dev.keyring") {
 		t.Fatal("logout left the old keyring marker after confirming the sign-in was removed")
 	}
 }
@@ -298,8 +316,18 @@ func TestRevokeListOutlivesTheSessionMarker(t *testing.T) {
 	f.issuer.ended.Store(true)
 	f.shift(14 * time.Minute)
 
-	if _, _, code := f.run("", "gateway", "token", "--harness", "claude-code", "--auth", "login"); code !=
-		int(exit.Auth) || f.session() != "" {
+	if _, _, code := f.run(
+		"",
+		"gateway",
+		"token",
+		"--realm=qa.hepinfra.dev",
+		"--harness",
+		"claude-code",
+		"--auth",
+		"login",
+	); code !=
+		int(exit.Auth) ||
+		f.session() != "" {
 		t.Fatalf("token after the issuer ended the sign-in = %d", code)
 	}
 
@@ -309,8 +337,8 @@ func TestRevokeListOutlivesTheSessionMarker(t *testing.T) {
 	f.issuer.revokeStatus.Store(0)
 	f.login()
 
-	if !f.exists(".local/state/hep/session/credentials/session-qa.secret") ||
-		f.exists("other-config/hep/credentials/session-qa.secret") {
+	if !f.exists(".local/state/hep/session/credentials/session-qa.hepinfra.dev.secret") ||
+		f.exists("other-config/hep/credentials/session-qa.hepinfra.dev.secret") {
 		t.Fatal("the opted-in file did not stay in the account's shared store")
 	}
 
@@ -353,7 +381,7 @@ func TestPendingRevokeGoesOnlyToItsIssuer(t *testing.T) {
 	f.login()
 
 	// The environment's issuer changed since that sign-in was replaced.
-	name := credentials.Service + "/session-qa-revoke"
+	name := credentials.Service + "/session-qa.hepinfra.dev-revoke"
 	f.ring.secrets[name] = strings.Replace(f.ring.secrets[name], `"issuer":"`+f.gateway.URL,
 		`"issuer":"https://other.example`, 1)
 
@@ -408,7 +436,7 @@ func TestLegacyTombstoneWithoutKeyringDoesNotLockOutFileStorage(t *testing.T) {
 	f := newFixture(t)
 	f.keyringDown = true
 
-	const marker = "old-config/hep/credentials/session-qa.deleted"
+	const marker = "old-config/hep/credentials/session-qa.hepinfra.dev.deleted"
 
 	f.write(marker, "")
 	f.env = config.Source{"XDG_CONFIG_HOME": f.path("old-config")}

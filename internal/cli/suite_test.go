@@ -19,7 +19,7 @@ import (
 )
 
 // suiteHost is the Suite MCP's QA host: its origin is its audience.
-const suiteHost = "mcp.os.qa.hep.dev"
+const suiteHost = "mcp.os.qa.hepinfra.dev"
 
 // httpClient is the fixture's HTTP client: the fake gateway's, with
 // requests to the Suite MCP's QA origin sent to f.suite when set.
@@ -199,7 +199,7 @@ func TestSuiteLoginMode(t *testing.T) {
 		t.Fatalf("Codex's Suite server:\n%s", config)
 	}
 
-	if f.ring.secrets[credentials.Service+"/suite-qa"] != "" {
+	if f.ring.secrets[credentials.Service+"/suite-qa.hepinfra.dev"] != "" {
 		t.Fatal("the Suite stored a key")
 	}
 
@@ -279,7 +279,7 @@ func TestSuiteIsLoginOnly(t *testing.T) {
 		"--harness", "omp")
 	if code != 0 || !strings.Contains(stderr, "hepos Suite MCP: skipped") ||
 		strings.Contains(f.read(".omp/agent/mcp.json"), "suite-qa") ||
-		f.ring.secrets[credentials.Service+"/hepm-qa"] != testKey2 {
+		f.ring.secrets[credentials.Service+"/hepm-qa.hepinfra.dev"] != testKey2 {
 		t.Fatalf("install --auth key = %d, %q, %q", code, stdout, stderr)
 	}
 }

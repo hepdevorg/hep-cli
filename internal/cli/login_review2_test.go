@@ -136,8 +136,18 @@ func TestPendingRevokesOutliveAnEndedSignIn(t *testing.T) {
 	f.issuer.ended.Store(true)
 	f.shift(14 * time.Minute)
 
-	if _, _, code := f.run("", "gateway", "token", "--harness", "claude-code", "--auth", "login"); code !=
-		int(exit.Auth) || f.session() != "" {
+	if _, _, code := f.run(
+		"",
+		"gateway",
+		"token",
+		"--realm=qa.hepinfra.dev",
+		"--harness",
+		"claude-code",
+		"--auth",
+		"login",
+	); code !=
+		int(exit.Auth) ||
+		f.session() != "" {
 		t.Fatalf("token after the issuer ended the sign-in = %d", code)
 	}
 
@@ -175,7 +185,16 @@ func TestMintRevokeBudget(t *testing.T) {
 
 	start := time.Now()
 
-	if _, _, code := f.run("", "gateway", "token", "--harness", "claude-code", "--auth", "login"); code != 0 {
+	if _, _, code := f.run(
+		"",
+		"gateway",
+		"token",
+		"--realm=qa.hepinfra.dev",
+		"--harness",
+		"claude-code",
+		"--auth",
+		"login",
+	); code != 0 {
 		t.Fatalf("token with the issuer not answering revocations = %d", code)
 	}
 
@@ -204,7 +223,7 @@ func TestLoginRefusesALockedKeyring(t *testing.T) {
 
 	_, stderr, code := f.run("", "login")
 	if code != int(exit.Blocked) || !strings.Contains(stderr, "unlock the OS credential store") ||
-		f.issuer.deviceForm.Load() != devices || f.exists(".local/state/hep/session/credentials/session-qa.secret") {
+		f.issuer.deviceForm.Load() != devices || f.exists(".local/state/hep/session/credentials/session-qa.hepinfra.dev.secret") {
 		t.Fatalf("login with the keyring locked = %d, %q", code, stderr)
 	}
 }

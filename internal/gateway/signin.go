@@ -307,7 +307,7 @@ func (s *Service) deviceSignIn(
 	}
 
 	form := url.Values{"client_id": {profile.deviceClient()}, "scope": {signInScope}}
-	if profile.chatDevice || profile.brainCLI {
+	if profile.chatDevice {
 		form.Set("resource", profile.sessionAudiences()[0].Resource)
 	}
 
@@ -432,7 +432,7 @@ func (s *Service) pollDevice(
 		case status == http.StatusOK:
 			return redemption{tokens: tokens, audience: audience, refused: refused, finish: finish}, nil
 		case tokens.Error == "invalid_target":
-			if profile.chatDevice || profile.brainCLI {
+			if profile.chatDevice {
 				return redemption{}, errNotGranted(profile, audience)
 			}
 

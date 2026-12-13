@@ -23,8 +23,8 @@ import (
 )
 
 const (
-	chatIssuer    = "https://id.qa.hep.dev"
-	chatAPI       = "https://api.chat.qa.hep.dev"
+	chatIssuer    = "https://id.qa.hepinfra.dev"
+	chatAPI       = "https://api.chat.qa.hepinfra.dev"
 	chatWorkspace = "10000000-0000-4000-8000-000000000001"
 	otherWork     = "10000000-0000-4000-8000-000000000002"
 	chatChannelID = "20000000-0000-4000-8000-000000000001"
@@ -360,7 +360,7 @@ func TestChatChannelPaginationAndVerifiedOpen(t *testing.T) {
 	}
 	f.selected(exit.OK, "", "open", chatChannelID)
 
-	if f.opened != "https://app.chat.qa.hep.dev/channels/"+chatChannelID {
+	if f.opened != "https://app.chat.qa.hepinfra.dev/channels/"+chatChannelID {
 		t.Fatalf("open did not construct the canonical console URL: %s", f.opened)
 	}
 }

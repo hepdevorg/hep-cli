@@ -31,6 +31,7 @@ var serviceURLVariables = []string{
 	"HEP_APPROVALS_CONSOLE_URL", "HEP_PUBLISH_API_URL", "HEP_FLOWS_API_URL", "HEP_FLOWS_CONSOLE_URL",
 	"HEP_FLOWS_HOOKS_URL", "HEP_MCP_URL", "HEP_REGISTRY_API_URL", "HEP_REGISTRY_GIT_URL",
 	"HEP_REGISTRY_CONSOLE_URL", "HEP_SUITE_MCP_URL", "HEP_CHAT_API_URL", "HEP_CHAT_CONSOLE_URL",
+	"HEP_BRAIN_API_URL",
 }
 
 // newApprovalsStatusFixture answers `hep approvals status proposalID`.
@@ -205,10 +206,44 @@ func TestStoredKeysBelongToTheirHosts(t *testing.T) {
 	}
 }
 
+func TestQARealmDoesNotReuseEarlierCredentials(t *testing.T) {
+	t.Parallel()
+
+	ring := memRing{secrets: map[string]string{
+		credentials.Service + "/approvals-qa": approvalsKey,
+	}}
+	approvals := newApprovalsAuthFixture(t, ring)
+	approvals.run(exit.Auth, "approvals", "status", proposalID)
+
+	if approvals.apiCalls != 0 {
+		t.Fatal("the previous QA key reached the new origin")
+	}
+
+	f := newFixture(t)
+	f.ring.secrets[credentials.Service+"/gateway-qa"] = testKey
+
+	if out, _, code := f.run("", "gateway", "token", "--realm=qa.hepinfra.dev", "--harness", "omp"); out != "" ||
+		code != int(exit.Auth) {
+		t.Fatal("the new Gateway helper returned a previous QA key")
+	}
+
+	f.login()
+
+	for _, args := range [][]string{
+		{"gateway", "token", "--harness", "claude-code", "--auth", "login"},
+		{"gateway", "token", "--harness", "claude-code", "--auth", "login", "--realm=other.example"},
+	} {
+		out, stderr, code := f.run("", args...)
+		if code != int(exit.Blocked) || out != "" || !strings.Contains(stderr, "hep install gateway --env qa") {
+			t.Fatal("the old Gateway helper could access the new sign-in or got no reinstall instruction")
+		}
+	}
+}
+
 func TestSignInsBelongToTheirHosts(t *testing.T) {
 	t.Parallel()
 
-	const overridden = "https://api.approvals.qa.hepinfra.dev"
+	const overridden = "https://api.approvals.custom.example"
 
 	compiled := newApprovalsAuthFixture(t, memRing{secrets: map[string]string{}})
 	compiled.run(exit.OK, "login")
@@ -243,12 +278,12 @@ func TestTodoHonorsItsOverriddenOrigins(t *testing.T) {
 		AccountHome: home,
 		Source: config.Source{
 			"HOME": home, "HEP_TODO_API_KEY": key,
-			"HEP_TODO_API_URL":     "https://api.todo.qa.hepinfra.dev",
-			"HEP_TODO_CONSOLE_URL": "https://app.todo.qa.hepinfra.dev",
+			"HEP_TODO_API_URL":     "https://api.todo.custom.example",
+			"HEP_TODO_CONSOLE_URL": "https://app.todo.custom.example",
 		},
 		Todo: &cli.TodoHooks{
 			HTTP: &http.Client{Transport: todoRoundTripFunc(func(r *http.Request) (*http.Response, error) {
-				if r.URL.Scheme+"://"+r.URL.Host != "https://api.todo.qa.hepinfra.dev" ||
+				if r.URL.Scheme+"://"+r.URL.Host != "https://api.todo.custom.example" ||
 					r.Header.Get("Authorization") != "Bearer "+key {
 					t.Error("todo did not call the overridden API origin with its key")
 				}
@@ -262,7 +297,7 @@ func TestTodoHonorsItsOverriddenOrigins(t *testing.T) {
 	}
 
 	code := cli.Execute(context.Background(), env, []string{"todo", "show", "TODO-1", "--full"})
-	if code != 0 || !strings.Contains(out.String(), "https://app.todo.qa.hepinfra.dev/inbox?decision=TODO-1") {
+	if code != 0 || !strings.Contains(out.String(), "https://app.todo.custom.example/inbox?decision=TODO-1") {
 		t.Errorf("exit %d, %s %s; want the overridden console's inbox", code, out.String(), errs.String())
 	}
 }
@@ -285,7 +320,7 @@ func TestHarnessCommandsRefuseOverriddenHosts(t *testing.T) {
 		home := t.TempDir()
 		env := &cli.Env{
 			Stdin: strings.NewReader(""), Stdout: &out, Stderr: &errs, AccountHome: home,
-			Source:   config.Source{"HOME": home, "HEP_GATEWAY_URL": "https://gw.llm.qa.hepinfra.dev"},
+			Source:   config.Source{"HOME": home, "HEP_GATEWAY_URL": "https://gw.llm.custom.example"},
 			Keyring:  memRing{secrets: map[string]string{}},
 			Terminal: func(any) bool { return false },
 			Gateway: &cli.GatewayHooks{HTTP: &http.Client{Transport: todoRoundTripFunc(
@@ -310,7 +345,7 @@ func TestHarnessCommandsRefuseOverriddenHosts(t *testing.T) {
 func TestSignInThroughOverriddenIssuer(t *testing.T) {
 	t.Parallel()
 
-	const overriddenSuite = "https://mcp.os.qa.hepinfra.dev"
+	const overriddenSuite = "https://mcp.os.custom.example"
 
 	f := newFixture(t)
 	compiled := f.issuer
@@ -402,7 +437,7 @@ func TestUninstallLogoutKeepsCompiledSignInsFromOverriddenHosts(t *testing.T) {
 	f := newFixture(t)
 	f.login()
 	f.mustRun("", "install", "gateway", "--yes", "--harness", "pi")
-	f.write(".pi/agent/auth.json", `{"hep-qa":{"type":"oauth","access":"a","refresh":"rt-pi","expires":1}}`)
+	f.write(".pi/agent/auth.json", `{"hep-qa-infra":{"type":"oauth","access":"a","refresh":"rt-pi","expires":1}}`)
 
 	other := newFakeIssuer(t)
 	otherServer := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
@@ -429,7 +464,7 @@ func TestProductKeysBelongToTheirHosts(t *testing.T) {
 	t.Parallel()
 
 	f := newFixture(t)
-	f.ring.secrets[credentials.Service+"/hepm-qa"] = scopedKey("m")
+	f.ring.secrets[credentials.Service+"/hepm-qa.hepinfra.dev"] = scopedKey("m")
 
 	key := func() string {
 		t.Helper()
@@ -456,7 +491,7 @@ func TestProductKeysBelongToTheirHosts(t *testing.T) {
 		t.Fatalf("compiled hosts' hepm key = %q; want keyring", got)
 	}
 
-	f.env = config.Source{"HEP_MCP_URL": "https://gw.mcp.qa.hepinfra.dev"}
+	f.env = config.Source{"HEP_MCP_URL": "https://gw.mcp.custom.example"}
 
 	if got := key(); got != "missing" {
 		t.Errorf("overridden hosts' hepm key = %q; want missing", got)
@@ -540,7 +575,7 @@ func TestOverriddenSignInIsNotTheInstalls(t *testing.T) {
 		t.Fatalf("the compiled sign-in is not shown for Claude Code: %s", stdout)
 	}
 
-	f.env = config.Source{"HEP_GATEWAY_URL": "https://gw.llm.qa.hepinfra.dev"}
+	f.env = config.Source{"HEP_GATEWAY_URL": "https://gw.llm.custom.example"}
 
 	if attributed, stdout := statusSignIn(); attributed {
 		t.Errorf("status tied the overridden sign-in to a compiled-hosts install: %s", stdout)

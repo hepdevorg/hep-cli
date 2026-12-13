@@ -32,7 +32,16 @@ func TestGatewayRefreshSurvivesLostAnswer(t *testing.T) {
 
 	refreshes := f.issuer.refreshes.Load()
 
-	token, stderr, code := f.run("", "gateway", "token", "--harness", "claude-code", "--auth", "login")
+	token, stderr, code := f.run(
+		"",
+		"gateway",
+		"token",
+		"--realm=qa.hepinfra.dev",
+		"--harness",
+		"claude-code",
+		"--auth",
+		"login",
+	)
 	if code != 0 || !f.issuer.validAccess("Bearer "+token, gatewayAudience) ||
 		f.issuer.refreshes.Load() != refreshes+2 || !strings.Contains(f.session(), f.issuer.refreshToken()) {
 		t.Fatalf("token after a lost answer = %d, %q (refreshes %d)", code, stderr, f.issuer.refreshes.Load())
@@ -40,7 +49,16 @@ func TestGatewayRefreshSurvivesLostAnswer(t *testing.T) {
 
 	f.shift(28 * time.Minute)
 
-	if _, stderr, code = f.run("", "gateway", "token", "--harness", "claude-code", "--auth", "login"); code != 0 ||
+	if _, stderr, code = f.run(
+		"",
+		"gateway",
+		"token",
+		"--realm=qa.hepinfra.dev",
+		"--harness",
+		"claude-code",
+		"--auth",
+		"login",
+	); code != 0 ||
 		f.issuer.ended.Load() {
 		t.Fatalf("the next refresh = %d, %q", code, stderr)
 	}
@@ -63,7 +81,7 @@ func TestGatewayUninstallLogoutIssuerDown(t *testing.T) {
 		t.Fatalf("uninstall --logout with the issuer down = %d, %q, %q", code, stdout, stderr)
 	}
 
-	if f.storedKey() != "" || f.session() == "" || !f.ranMatching("auth logout hep-qa") ||
+	if f.storedKey() != "" || f.session() == "" || !f.ranMatching("auth logout hep-qa-infra") ||
 		f.exists(".pi/agent/extensions") || f.exists(".omp/agent/models.yml") {
 		t.Fatalf("cleanup stopped at the revoke failure: key %v, session %v, ran %q", f.storedKey() != "",
 			f.session() != "", *f.ran)
@@ -92,7 +110,7 @@ func TestGatewaySanitizesIssuerText(t *testing.T) {
 	}
 
 	f.mustRun("", "install", "gateway", "--yes", "--harness", "omp")
-	f.write(f.statusFile("omp", ".omp/agent/extensions/hepos-gateway-hep-qa"),
+	f.write(f.statusFile("omp", ".omp/agent/extensions/hepos-gateway-hep-qa-infra"),
 		`{"version":1,"signed_in":true,"subject":"u\u202e\u001b]0;x\u0007","updated_at":"t"}`)
 
 	if text := f.mustRun("", "status"); strings.ContainsAny(text, "\u202e\x1b\a") {
@@ -133,14 +151,23 @@ func TestGatewayTokenRefusesOtherIssuer(t *testing.T) {
 	f.login()
 	f.mustRun("", "install", "gateway", "--yes", "--harness", "claude-code")
 
-	name := credentials.Service + "/session-qa"
+	name := credentials.Service + "/session-qa.hepinfra.dev"
 	f.ring.secrets[name] = strings.Replace(f.ring.secrets[name], `"issuer":"`+f.gateway.URL,
 		`"issuer":"https://other.example`, 1)
 	f.shift(14 * time.Minute)
 
 	refreshes := f.issuer.refreshes.Load()
 
-	_, stderr, code := f.run("", "gateway", "token", "--harness", "claude-code", "--auth", "login")
+	_, stderr, code := f.run(
+		"",
+		"gateway",
+		"token",
+		"--realm=qa.hepinfra.dev",
+		"--harness",
+		"claude-code",
+		"--auth",
+		"login",
+	)
 	if code != int(exit.Auth) || !strings.Contains(stderr, "sign in again") ||
 		f.issuer.refreshes.Load() != refreshes {
 		t.Fatalf("token from another issuer's sign-in = %d, %q", code, stderr)
@@ -156,7 +183,7 @@ func TestGatewayTokenLoginOnlyForHepHarnesses(t *testing.T) {
 	f.login()
 	f.mustRun("", "install", "gateway", "--yes", "--harness", "omp")
 
-	stdout, _, code := f.run("", "gateway", "token", "--harness", "omp", "--auth", "login")
+	stdout, _, code := f.run("", "gateway", "token", "--realm=qa.hepinfra.dev", "--harness", "omp", "--auth", "login")
 	if code != int(exit.Usage) || stdout != "" {
 		t.Fatalf("token for omp = %d, %q", code, stdout)
 	}
@@ -171,8 +198,8 @@ func TestGatewayMixedModesOpenCode(t *testing.T) {
 	f.mustRun("", "install", "gateway", "--yes", "--harness", "opencode")
 	f.mustRun(testKey, "install", "gateway", "--auth", "key", "--yes", "--key-stdin", "--harness", "omp")
 
-	if !f.exists(".config/opencode/plugins/hepos-gateway-hep-qa/index.ts") ||
-		f.exists(".config/hep/credentials/opencode-hep-qa.key") {
+	if !f.exists(".config/opencode/plugins/hepos-gateway-hep-qa-infra/index.ts") ||
+		f.exists(".config/hep/credentials/opencode-hep-qa-infra.key") {
 		t.Fatal("the key-mode install changed the login-mode OpenCode")
 	}
 
@@ -201,7 +228,10 @@ func TestGatewayHelperNamesItsCredential(t *testing.T) {
 	f.login()
 	f.mustRun(testKey, "install", "gateway", "--auth", "key", "--yes", "--key-stdin", "--harness", "claude-code")
 
-	if !strings.Contains(f.read(".claude/settings.json"), "--harness claude-code --env qa --auth key") {
+	if !strings.Contains(
+		f.read(".claude/settings.json"),
+		"--harness claude-code --env qa --auth key --realm qa.hepinfra.dev",
+	) {
 		t.Fatal("the key-mode helper does not name its credential")
 	}
 
@@ -210,7 +240,16 @@ func TestGatewayHelperNamesItsCredential(t *testing.T) {
 		manifest.Installs["gateway/qa/claude-code"].SignIn = gateway.SignInHep
 	})
 
-	if key, _, code := f.run("", "gateway", "token", "--harness", "claude-code", "--auth", "key"); code != 0 ||
+	if key, _, code := f.run(
+		"",
+		"gateway",
+		"token",
+		"--realm=qa.hepinfra.dev",
+		"--harness",
+		"claude-code",
+		"--auth",
+		"key",
+	); code != 0 ||
 		key != testKey {
 		t.Fatalf("the key-mode helper got another credential (%d)", code)
 	}
@@ -255,12 +294,12 @@ func TestGatewayPiLogoutUsesInstalledDir(t *testing.T) {
 	f := newFixture(t)
 	f.env = config.Source{"PI_CODING_AGENT_DIR": f.path("pi-a")}
 	f.mustRun("", "install", "gateway", "--yes", "--harness", "pi")
-	f.write("pi-a/auth.json", `{"hep-qa":{"type":"oauth","refresh":"rt-a"}}`)
+	f.write("pi-a/auth.json", `{"hep-qa-infra":{"type":"oauth","refresh":"rt-a"}}`)
 
 	f.env = config.Source{"PI_CODING_AGENT_DIR": f.path("pi-b")}
 	f.mustRun("", "uninstall", "gateway", "--yes", "--logout")
 
-	if !f.ranMatching("PI_CODING_AGENT_DIR="+f.path("pi-a")+" ", "auth logout hep-qa") ||
+	if !f.ranMatching("PI_CODING_AGENT_DIR="+f.path("pi-a")+" ", "auth logout hep-qa-infra") ||
 		f.issuer.revokeForm.Load() == nil || f.issuer.revokeForm.Load().Get("token") != "rt-a" {
 		t.Fatalf("Pi signed out elsewhere: %q", *f.ran)
 	}
@@ -309,8 +348,18 @@ func TestGatewayEndedSignInIsDeleted(t *testing.T) {
 	f.issuer.ended.Store(true)
 	f.shift(14 * time.Minute)
 
-	if _, _, code := f.run("", "gateway", "token", "--harness", "claude-code", "--auth", "login"); code !=
-		int(exit.Auth) || f.session() != "" {
+	if _, _, code := f.run(
+		"",
+		"gateway",
+		"token",
+		"--realm=qa.hepinfra.dev",
+		"--harness",
+		"claude-code",
+		"--auth",
+		"login",
+	); code !=
+		int(exit.Auth) ||
+		f.session() != "" {
 		t.Fatalf("token after the issuer ended the sign-in = %d (session kept: %v)", code, f.session() != "")
 	}
 
@@ -329,7 +378,16 @@ func TestGatewayShortSessionRefused(t *testing.T) {
 	f.login()
 	f.mustRun("", "install", "gateway", "--yes", "--harness", "claude-code")
 
-	stdout, stderr, code := f.run("", "gateway", "token", "--harness", "claude-code", "--auth", "login")
+	stdout, stderr, code := f.run(
+		"",
+		"gateway",
+		"token",
+		"--realm=qa.hepinfra.dev",
+		"--harness",
+		"claude-code",
+		"--auth",
+		"login",
+	)
 	if code != int(exit.Auth) || stdout != "" || !strings.Contains(stderr, "ends at") {
 		t.Fatalf("token near the session's end = %d, %q", code, stderr)
 	}
@@ -343,7 +401,7 @@ func TestGatewaySignInRevokedOnLockError(t *testing.T) {
 	f := newFixture(t)
 	f.login()
 	previous := f.session()
-	path := f.path(".local/state/hep/session/gateway/session-qa.lock")
+	path := f.path(".local/state/hep/session/gateway/session-qa.hepinfra.dev.lock")
 
 	if err := os.Remove(path); err != nil && !os.IsNotExist(err) {
 		t.Fatal(err)
@@ -369,7 +427,7 @@ func TestGatewayStatusFileBoundToDir(t *testing.T) {
 
 	f := newFixture(t)
 	f.mustRun("", "install", "gateway", "--yes", "--harness", "omp")
-	f.write(f.statusFile("omp", ".omp/agent/extensions/hepos-gateway-hep-qa"),
+	f.write(f.statusFile("omp", ".omp/agent/extensions/hepos-gateway-hep-qa-infra"),
 		`{"version":1,"signed_in":true,"subject":"old-profile","updated_at":"t"}`)
 
 	f.env = config.Source{"OMP_PROFILE": "work"}

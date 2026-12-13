@@ -36,7 +36,7 @@ func newAgentDMFixture(t *testing.T, handler func(*http.Request) (*http.Response
 	f.run(exit.OK, "", "device", "join", "--omp-session", ompJoinOwner)
 	f.env.Chat.HTTP.Transport = todoRoundTripFunc(func(r *http.Request) (*http.Response, error) {
 		if strings.HasPrefix(r.URL.Path, "/v1/agent-dms/") {
-			if r.URL.Scheme != "https" || r.URL.Host != "api.chat.qa.hep.dev" ||
+			if r.URL.Scheme != "https" || r.URL.Host != "api.chat.qa.hepinfra.dev" ||
 				r.Header.Get("Authorization") != "Bearer "+f.access {
 				t.Fatal("DM transport escaped its original environment or dedicated credential")
 			}
@@ -278,7 +278,7 @@ func TestChatDeviceDMRechecksAccountsIdentityAfterRefresh(t *testing.T) {
 	})
 	transport := f.env.Chat.HTTP.Transport
 	f.env.Chat.HTTP.Transport = todoRoundTripFunc(func(r *http.Request) (*http.Response, error) {
-		if r.URL.Host == "id.qa.hep.dev" && r.URL.Path == "/oauth/token" && r.ParseForm() == nil &&
+		if r.URL.Host == "id.qa.hepinfra.dev" && r.URL.Path == "/oauth/token" && r.ParseForm() == nil &&
 			r.PostForm.Get("grant_type") == "refresh_token" {
 			if r.PostForm.Get("client_id") != "hepy-device" ||
 				r.PostForm.Get("refresh_token") != "chat-secret-chooser-refresh" {

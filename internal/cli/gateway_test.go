@@ -530,8 +530,12 @@ var harnessCases = []harnessCase{
 			".omp/agent/models.yml": "# my providers\nproviders:\n  local:\n    baseUrl: http://localhost:1234/v1 # lm studio\n",
 		},
 		want: map[string][]string{".omp/agent/models.yml": {
-			"# my providers", "# lm studio", "hep-qa:", "!{hep} gateway token --harness omp --env qa --auth key",
-			"X-Harness-ID: omp", "type: proxy",
+			"# my providers",
+			"# lm studio",
+			"hep-qa-infra:",
+			"!{hep} gateway token --harness omp --env qa --auth key --realm qa.hepinfra.dev",
+			"X-Harness-ID: omp",
+			"type: proxy",
 		}},
 		edited: ".omp/agent/models.yml",
 		edit:   func(body string) string { return strings.Replace(body, "type: proxy", "type: none", 1) },
@@ -544,7 +548,7 @@ var harnessCases = []harnessCase{
 		want: map[string][]string{".claude/settings.json": {
 			`"theme": "dark"`,
 			`"FOO": "bar"`,
-			`"apiKeyHelper": "{hep} gateway token --harness claude-code --env qa --auth key"`,
+			`"apiKeyHelper": "{hep} gateway token --harness claude-code --env qa --auth key --realm qa.hepinfra.dev"`,
 			`"ANTHROPIC_CUSTOM_HEADERS": "X-Harness-ID: claude-code"`,
 		}},
 		edited: ".claude/settings.json",
@@ -555,23 +559,23 @@ var harnessCases = []harnessCase{
 		existing: map[string]string{
 			".codex/config.toml": "# codex\nmodel = \"gpt-5\"\n\n[mcp_servers.docs]\ncommand = \"docs\"\n",
 		},
-		created: []string{".codex/hep-qa.models.json", ".codex/hep-qa.config.toml"},
+		created: []string{".codex/hep-qa-infra.models.json", ".codex/hep-qa-infra.config.toml"},
 		want: map[string][]string{
 			".codex/config.toml": {
 				"# codex",
 				`model = "gpt-5"`,
 				"[mcp_servers.docs]",
-				"[model_providers.hep-qa]",
+				"[model_providers.hep-qa-infra]",
 				`wire_api = "responses"`,
 				`command = "{hep}"`,
-				`args = ["gateway", "token", "--harness", "codex", "--env", "qa", "--auth", "key"]`,
+				`args = ["gateway", "token", "--harness", "codex", "--env", "qa", "--auth", "key", "--realm", "qa.hepinfra.dev"]`,
 			},
-			".codex/hep-qa.config.toml": {
-				`model_provider = "hep-qa"`,
+			".codex/hep-qa-infra.config.toml": {
+				`model_provider = "hep-qa-infra"`,
 				`model = "claude-opus-5.5"`,
 				`web_search = "disabled"`,
 			},
-			".codex/hep-qa.models.json": {
+			".codex/hep-qa-infra.models.json": {
 				`"slug": "claude-opus-5.5"`, `"slug": "gpt-5.5"`, `"slug": "local/qwen"`,
 				`"base_instructions": "You are Codex."`,
 			},
@@ -586,11 +590,11 @@ var harnessCases = []harnessCase{
 		existing: map[string]string{
 			".config/opencode/opencode.json": "{\n  \"$schema\": \"https://opencode.ai/config.json\",\n  \"theme\": \"tokyonight\"\n}\n",
 		},
-		created: []string{".config/hep/credentials/opencode-hep-qa.key"},
+		created: []string{".config/hep/credentials/opencode-hep-qa-infra.key"},
 		flags:   []string{"--opencode-key-file"},
 		want: map[string][]string{".config/opencode/opencode.json": {
 			`"theme": "tokyonight"`, `"package": "@opencode/ai/providers/openai-compatible"`,
-			`"apiKey": "{file:`, `opencode-hep-qa.key}`, `"X-Harness-ID": "opencode"`, `"output": 16384`,
+			`"apiKey": "{file:`, `opencode-hep-qa-infra.key}`, `"X-Harness-ID": "opencode"`, `"output": 16384`,
 		}},
 		edited: ".config/opencode/opencode.json",
 		edit:   func(body string) string { return strings.Replace(body, `"output": 16384`, `"output": 1`, 1) },
@@ -601,8 +605,11 @@ var harnessCases = []harnessCase{
 			".pi/agent/models.json": "{\n  \"providers\": {\n    \"ollama\": {\"baseUrl\": \"http://localhost:11434/v1\", \"api\": \"openai-completions\"}\n  }\n}\n",
 		},
 		want: map[string][]string{".pi/agent/models.json": {
-			`"ollama"`, `"hep-qa"`, `"apiKey": "!{hep} gateway token --harness pi --env qa --auth key"`,
-			`"api": "anthropic-messages"`, `"id": "gpt-5.5"`,
+			`"ollama"`,
+			`"hep-qa-infra"`,
+			`"apiKey": "!{hep} gateway token --harness pi --env qa --auth key --realm qa.hepinfra.dev"`,
+			`"api": "anthropic-messages"`,
+			`"id": "gpt-5.5"`,
 		}},
 		edited: ".pi/agent/models.json",
 		edit: func(body string) string {
@@ -686,7 +693,7 @@ func (f *fixture) installAndCheck(hc harnessCase, fresh bool) {
 	assertSame(t, snapshot, f.snapshot(), "re-install")
 
 	// The token helper gives the harness the stored key.
-	stdout, _, code = f.run("", "gateway", "token", "--harness", hc.id)
+	stdout, _, code = f.run("", "gateway", "token", "--realm=qa.hepinfra.dev", "--harness", hc.id)
 	if code != 0 || stdout != testKey {
 		t.Fatalf("token = %d", code)
 	}
@@ -842,7 +849,7 @@ func TestGatewayConfigsHoldNoKey(t *testing.T) {
 			continue
 		}
 
-		if rel != ".config/hep/credentials/opencode-hep-qa.key" {
+		if rel != ".config/hep/credentials/opencode-hep-qa-infra.key" {
 			t.Fatalf("%s holds the key", rel)
 		}
 
@@ -999,7 +1006,7 @@ func TestGatewayInstallClaudeUsesMessages(t *testing.T) {
 		t.Fatal(err)
 	}
 
-	provider := omp.Providers["hep-qa"]
+	provider := omp.Providers["hep-qa-infra"]
 	if provider.API != "openai-completions" {
 		t.Errorf("omp provider api = %q, want openai-completions", provider.API)
 	}
@@ -1029,10 +1036,10 @@ func TestGatewayInstallClaudeUsesMessages(t *testing.T) {
 
 	got := map[string]string{}
 
-	for _, model := range pi.Providers["hep-qa"].Models {
+	for _, model := range pi.Providers["hep-qa-infra"].Models {
 		api := model.API
 		if api == "" {
-			api = pi.Providers["hep-qa"].API
+			api = pi.Providers["hep-qa-infra"].API
 		} else if model.BaseURL != f.gateway.URL {
 			t.Errorf("pi %s baseUrl = %q, want the gateway origin %q", model.ID, model.BaseURL, f.gateway.URL)
 		}
@@ -1172,7 +1179,7 @@ func TestGatewayPlainListingKeepsChatModels(t *testing.T) {
 		t.Fatalf("Pi models are not the chat rows:\n%s", body)
 	}
 
-	if !strings.Contains(stdout, "for example hep-qa/openrouter/z-ai/glm-5.3-flash") ||
+	if !strings.Contains(stdout, "for example hep-qa-infra/openrouter/z-ai/glm-5.3-flash") ||
 		strings.Contains(stdout, "claude-opus-5.5") {
 		t.Fatalf("the hint names a model the gateway does not list:\n%s", stdout)
 	}
@@ -1531,7 +1538,7 @@ func TestGatewayOpenCodeKeyFileIsPrivate(t *testing.T) {
 		t.Fatal(err)
 	}
 
-	keyFile := f.path(".config/hep/credentials/opencode-hep-qa.key")
+	keyFile := f.path(".config/hep/credentials/opencode-hep-qa-infra.key")
 	if err := os.Symlink(f.path("elsewhere"), keyFile); err != nil {
 		t.Fatal(err)
 	}
@@ -1555,7 +1562,7 @@ func TestGatewayOpenCodeKeyFollowsKey(t *testing.T) {
 	t.Parallel()
 
 	f := newFixture(t)
-	keyFile := ".config/hep/credentials/opencode-hep-qa.key"
+	keyFile := ".config/hep/credentials/opencode-hep-qa-infra.key"
 
 	if _, stderr, code := f.run(testKey, "install", "gateway", "--auth",
 		"key",
@@ -1610,7 +1617,7 @@ func TestGatewayOpenCodeRotationNeedsOptIn(t *testing.T) {
 	t.Parallel()
 
 	f := newFixture(t)
-	keyFile := ".config/hep/credentials/opencode-hep-qa.key"
+	keyFile := ".config/hep/credentials/opencode-hep-qa-infra.key"
 
 	if _, stderr, code := f.run(testKey, "install", "gateway", "--auth",
 		"key",
@@ -1642,7 +1649,9 @@ func TestGatewayOpenCodeRotationNeedsOptIn(t *testing.T) {
 	}
 }
 
-func (f *fixture) storedKey() string { return f.ring.secrets[credentials.Service+"/gateway-qa"] }
+func (f *fixture) storedKey() string {
+	return f.ring.secrets[credentials.Service+"/gateway-qa.hepinfra.dev"]
+}
 
 // TestGatewayInstallRechecksKeyUnderLock: install reads the stored key again
 // once it holds hep's lock and stops when another hep changed it meanwhile,
@@ -1668,7 +1677,7 @@ func TestGatewayInstallRechecksKeyUnderLock(t *testing.T) {
 	f.onRingGet = func(string) {
 		if !changed && f.lockHeld() {
 			changed = true
-			f.ring.secrets[credentials.Service+"/gateway-qa"] = testKey2
+			f.ring.secrets[credentials.Service+"/gateway-qa.hepinfra.dev"] = testKey2
 		}
 	}
 
@@ -1729,7 +1738,7 @@ func TestGatewayOpenCodeKeyFileIsCompared(t *testing.T) {
 
 	for _, damage := range []string{"removed", "changed"} {
 		f := newFixture(t)
-		keyFile := ".config/hep/credentials/opencode-hep-qa.key"
+		keyFile := ".config/hep/credentials/opencode-hep-qa-infra.key"
 
 		if _, stderr, code := f.run(testKey, "install", "gateway", "--auth",
 			"key",
@@ -1826,7 +1835,7 @@ func TestGatewayOpenCodeKeySelfHeals(t *testing.T) {
 	t.Parallel()
 
 	f := newFixture(t)
-	keyFile := ".config/hep/credentials/opencode-hep-qa.key"
+	keyFile := ".config/hep/credentials/opencode-hep-qa-infra.key"
 	credentialsDir := f.path(".config/hep/credentials")
 
 	if _, stderr, code := f.run(testKey, "install", "gateway", "--auth",
@@ -1933,7 +1942,7 @@ func TestGatewayInstallRefusesBadKey(t *testing.T) {
 	stdout, stderr, code := f.run(unknownKey, "install", "gateway", "--auth", "key", "--yes", "--key-stdin",
 		"--harness", "omp")
 	if code != int(exit.Auth) || f.exists(".omp/agent/models.yml") || f.keyStored() ||
-		strings.Contains(stdout+stderr, unknownKey) || !strings.Contains(stderr, "app.accounts.qa.hep.dev") {
+		strings.Contains(stdout+stderr, unknownKey) || !strings.Contains(stderr, "app.accounts.qa.hepinfra.dev") {
 		t.Fatalf("install with a refused key = %d: %s", code, stderr)
 	}
 

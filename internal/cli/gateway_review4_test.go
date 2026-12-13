@@ -13,7 +13,7 @@ import (
 // Review round 4 of PR #29, and hep-cli#34.
 
 // openCodeOneAccount is `opencode auth list --format json` with one account.
-const openCodeOneAccount = `[{"id":"hep-qa","connections":[{"type":"credential","id":"cred_1"}]}]`
+const openCodeOneAccount = `[{"id":"hep-qa-infra","connections":[{"type":"credential","id":"cred_1"}]}]`
 
 // TestGatewayOpenCodeRelativeDatabase: a relative OPENCODE_DB is where
 // OpenCode 2.1.3 puts it, under $XDG_DATA_HOME/opencode.

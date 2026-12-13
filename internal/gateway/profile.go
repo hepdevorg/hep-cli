@@ -17,7 +17,8 @@ import (
 type Profile struct {
 	// Name is the --env value.
 	Name string
-	// Provider is the provider ID every harness registers (hep, hep-qa).
+	// Provider is the provider ID every harness registers. Native harness
+	// credentials are keyed by it, so a new trust domain needs a new ID.
 	Provider string
 	// Display is the provider's human name in pickers.
 	Display string
@@ -66,41 +67,43 @@ type Profile struct {
 	PublishAPI string
 	// chatDevice selects the isolated Chat device seat credential.
 	chatDevice bool
-	// brainCLI selects Brain's standalone public device client.
-	brainCLI    bool
-	brainIssuer string
+	// realm isolates credentials when a compiled environment moves to new
+	// hosts. Empty preserves the original environment's store names.
+	realm string
 	// hosts names the overridden origins (Override): "" for the compiled
 	// ones.
 	hosts string
 }
 
+const qaDomain = "qa.hepinfra.dev"
+
 var profiles = map[string]Profile{
 	"qa": {
 		Name:             "qa",
-		Provider:         "hep-qa",
+		realm:            qaDomain,
+		Provider:         "hep-qa-infra",
 		Display:          "hepos Gateway (QA)",
-		Gateway:          "https://gw.llm.qa.hep.dev",
-		Issuer:           "https://id.qa.hep.dev",
-		AccountsAPI:      "https://api.accounts.qa.hep.dev",
-		TodoAPI:          "https://api.todo.qa.hep.dev",
-		TodoConsole:      "https://app.todo.qa.hep.dev",
-		ApprovalsAPI:     "https://api.approvals.qa.hep.dev",
-		ApprovalsConsole: "https://app.approvals.qa.hep.dev",
-		ChatAPI:          "https://api.chat.qa.hep.dev",
-		BrainAPI:         "https://api.brain.qa.hepinfra.dev",
-		brainIssuer:      "https://id.qa.hepinfra.dev",
-		ChatConsole:      "https://app.chat.qa.hep.dev",
-		PublishAPI:       "https://api.hepf.qa.hep.dev",
-		FlowsAPI:         "https://api.flows.qa.hep.dev",
-		FlowsConsole:     "https://app.flows.qa.hep.dev",
-		FlowsHooks:       "https://gw.flows.qa.hep.dev",
-		Console:          "https://app.llm.qa.hep.dev",
-		Hepm:             "https://gw.mcp.qa.hep.dev",
-		Registry:         "https://api.registry.qa.hep.dev",
-		RegistryGit:      "https://git.registry.qa.hep.dev",
-		RegistryConsole:  "https://app.registry.qa.hep.dev",
-		AccountsConsole:  "https://app.accounts.qa.hep.dev",
-		Suite:            "https://mcp.os.qa.hep.dev",
+		Gateway:          "https://gw.llm." + qaDomain,
+		Issuer:           "https://id." + qaDomain,
+		AccountsAPI:      "https://api.accounts." + qaDomain,
+		TodoAPI:          "https://api.todo." + qaDomain,
+		TodoConsole:      "https://app.todo." + qaDomain,
+		ApprovalsAPI:     "https://api.approvals." + qaDomain,
+		ApprovalsConsole: "https://app.approvals." + qaDomain,
+		ChatAPI:          "https://api.chat." + qaDomain,
+		BrainAPI:         "https://api.brain." + qaDomain,
+		ChatConsole:      "https://app.chat." + qaDomain,
+		PublishAPI:       "https://api.hepf." + qaDomain,
+		FlowsAPI:         "https://api.flows." + qaDomain,
+		FlowsConsole:     "https://app.flows." + qaDomain,
+		FlowsHooks:       "https://gw.flows." + qaDomain,
+		Console:          "https://app.llm." + qaDomain,
+		Hepm:             "https://gw.mcp." + qaDomain,
+		Registry:         "https://api.registry." + qaDomain,
+		RegistryGit:      "https://git.registry." + qaDomain,
+		RegistryConsole:  "https://app.registry." + qaDomain,
+		AccountsConsole:  "https://app.accounts." + qaDomain,
+		Suite:            "https://mcp.os." + qaDomain,
 	},
 	"prod": {
 		Name:             "prod",
@@ -199,7 +202,7 @@ const (
 var accountsAudience = Audience{ID: AudienceAccounts, Name: "hepos Accounts", Resource: accountapi.AccountAudience}
 
 // audienceCount is how many audiences hep's sign-in has.
-const audienceCount = 9
+const audienceCount = 10
 
 // Audiences are the audiences of hep's sign-in in the issuer's registry
 // order, the order a new sign-in tries them in.
@@ -214,6 +217,7 @@ func (p Profile) Audiences() [audienceCount]Audience {
 		{ID: AudienceApprovals, Name: "hepos Approvals", Resource: "hepa-api"},
 		{ID: AudiencePublish, Name: "hepos Publish", Resource: "hepf-api"},
 		{ID: AudienceChat, Name: "hepos Chat", Resource: "hepy-api"},
+		{ID: AudienceBrain, Name: "hepos Brain", Resource: "brains-api"},
 	}
 }
 
@@ -227,27 +231,9 @@ func (p Profile) ForChatDevice() Profile {
 	return p
 }
 
-const brainCLIClient = "brains-cli"
-
-var brainCLIAudiences = [...]Audience{{ID: AudienceBrain, Name: "hepos Brain", Resource: "brains-api"}}
-
-// ForBrainCLI selects Brain's device-code sign-in, separate from hep's shared sign-in.
-func (p Profile) ForBrainCLI() Profile {
-	p.brainCLI = true
-	if p.brainIssuer != "" {
-		p.Issuer = p.brainIssuer
-	}
-
-	return p
-}
-
 func (p Profile) deviceClient() string {
 	if p.chatDevice {
 		return chatSeatClient
-	}
-
-	if p.brainCLI {
-		return brainCLIClient
 	}
 
 	return HepClient
@@ -256,10 +242,6 @@ func (p Profile) deviceClient() string {
 func (p Profile) sessionAudiences() []Audience {
 	if p.chatDevice {
 		return chatSeatAudiences[:]
-	}
-
-	if p.brainCLI {
-		return brainCLIAudiences[:]
 	}
 
 	audiences := p.Audiences()
@@ -272,20 +254,12 @@ func (p Profile) loginCommand() string {
 		return "hep chat device join --env " + p.Name
 	}
 
-	if p.brainCLI {
-		return "hep brain login --env " + p.Name
-	}
-
 	return "hep login --env " + p.Name
 }
 
 func (p Profile) signInName() string {
 	if p.chatDevice {
 		return "Chat device"
-	}
-
-	if p.brainCLI {
-		return "Brain"
 	}
 
 	return "hepos"
@@ -300,7 +274,7 @@ func (p Profile) Audience(id string) (Audience, bool) {
 		}
 	}
 
-	if id == AudienceAccounts && !p.chatDevice && !p.brainCLI {
+	if id == AudienceAccounts && !p.chatDevice {
 		return accountsAudience, true
 	}
 

@@ -202,7 +202,12 @@ func tokenCommand(in PlanInput, harness string) string {
 }
 
 func tokenArgs(in PlanInput, harness string) []string {
-	return []string{"gateway", "token", "--harness", harness, "--env", in.Profile.Name, "--auth", in.Auth}
+	args := []string{"gateway", "token", "--harness", harness, "--env", in.Profile.Name, "--auth", in.Auth}
+	if in.Profile.realm != "" {
+		args = append(args, "--realm", in.Profile.realm)
+	}
+
+	return args
 }
 
 func harnessHeaders(harness string) map[string]string {

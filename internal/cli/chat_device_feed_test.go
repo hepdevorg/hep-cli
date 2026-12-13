@@ -37,7 +37,7 @@ func newFeedFixture(t *testing.T, handler func(*http.Request) (*http.Response, e
 	f.run(exit.OK, "", "device", "join", "--omp-session", ompJoinOwner)
 	f.env.Chat.HTTP.Transport = todoRoundTripFunc(func(r *http.Request) (*http.Response, error) {
 		if strings.HasPrefix(r.URL.Path, feedPath) {
-			if r.URL.Scheme != "https" || r.URL.Host != "api.chat.qa.hep.dev" ||
+			if r.URL.Scheme != "https" || r.URL.Host != "api.chat.qa.hepinfra.dev" ||
 				r.Header.Get("Authorization") != "Bearer "+f.access {
 				t.Fatal("feed transport escaped its environment or dedicated device credential")
 			}

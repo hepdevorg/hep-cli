@@ -643,7 +643,7 @@ func TestPublishErrors(t *testing.T) {
 			name: "refused key", status: http.StatusUnauthorized, response: `{"status":401,"code":"unauthenticated"}`,
 			code: exit.Auth,
 			want: `{"error":{"code":"auth","message":"Publish refused the key: it is unknown, expired or revoked; ` +
-				`create one in Accounts → Workspace → API keys (https://app.accounts.qa.hep.dev)",` +
+				`create one in Accounts → Workspace → API keys (https://app.accounts.qa.hepinfra.dev)",` +
 				`"problem":"unauthenticated"}}`,
 		},
 		{
@@ -757,7 +757,7 @@ func TestDirectProductsShareOneSignInButNotBearerOrKey(t *testing.T) {
 	run(exit.OK, "", "publish", "ls")
 
 	if publishBearer != "Bearer "+hepPublishKey || f.issuer.revokes.Load() != 1 ||
-		f.ring.secrets[credentials.Service+"/publish-qa"] != hepPublishKey {
+		f.ring.secrets[credentials.Service+"/publish-qa.hepinfra.dev"] != hepPublishKey {
 		t.Fatal("logout did not revoke only the shared human sign-in")
 	}
 

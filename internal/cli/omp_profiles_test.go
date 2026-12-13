@@ -12,7 +12,7 @@ import (
 )
 
 // ompExtension is the Gateway extension's entry in an omp agent directory.
-const ompExtension = "extensions/hepos-gateway-hep-qa/index.ts"
+const ompExtension = "extensions/hepos-gateway-hep-qa-infra/index.ts"
 
 // withOMPProfiles gives the fixture omp profiles work and home besides the
 // default one, and a directory omp would refuse as a profile.
@@ -59,7 +59,7 @@ func TestGatewayInstallPerOMPProfile(t *testing.T) {
 
 	status := f.mustRun("", "status")
 	if !strings.Contains(status, "  omp ") || !strings.Contains(status, "omp (profile work)") ||
-		!strings.Contains(status, "/login hep-qa inside omp --profile work") {
+		!strings.Contains(status, "/login hep-qa-infra inside omp --profile work") {
 		t.Fatalf("status does not list each profile:\n%s", status)
 	}
 
@@ -94,7 +94,7 @@ func TestGatewayInstallEveryOMPProfile(t *testing.T) {
 		"--omp-profile", "all")
 
 	for _, dir := range []string{".omp/agent", ".omp/profiles/work/agent", ".omp/profiles/home/agent"} {
-		if !strings.Contains(f.read(dir+"/models.yml"), "hep-qa") {
+		if !strings.Contains(f.read(dir+"/models.yml"), "hep-qa-infra") {
 			t.Fatalf("%s/models.yml lacks the provider", dir)
 		}
 	}
@@ -376,8 +376,8 @@ func TestPiIgnoresOMPProfileDir(t *testing.T) {
 
 	f.mustRun("", "install", "gateway", "--yes", "--harness", "pi")
 
-	if !f.exists(".pi/agent/extensions/hepos-gateway-hep-qa/index.ts") ||
-		f.exists(".omp/profiles/work/agent/extensions/hepos-gateway-hep-qa/index.ts") {
+	if !f.exists(".pi/agent/extensions/hepos-gateway-hep-qa-infra/index.ts") ||
+		f.exists(".omp/profiles/work/agent/extensions/hepos-gateway-hep-qa-infra/index.ts") {
 		t.Fatal("Pi was installed into omp's profile directory")
 	}
 }
@@ -621,7 +621,7 @@ func TestRegistryCredentialFailureKeepsHepsGit(t *testing.T) {
 
 	// The next mint after the default profile's run: another hep signs in.
 	f.onRingGet = func(user string) {
-		if user != "session-qa" || !f.exists("tools.log") ||
+		if user != "session-qa.hepinfra.dev" || !f.exists("tools.log") ||
 			!strings.Contains(f.read("tools.log"), "omp.profile=default --global --yes") ||
 			!replaced.CompareAndSwap(false, true) {
 			return

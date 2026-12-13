@@ -36,7 +36,10 @@ func TestGatewayCodexEffectiveCatalog(t *testing.T) {
 
 	g := newFixture(t)
 	g.mustRun("", "install", "gateway", "--yes", "--harness", "codex")
-	g.write(".codex/hep-qa.config.toml", g.read(".codex/hep-qa.config.toml")+"model_catalog_json = \"/opt/x.json\"\n")
+	g.write(
+		".codex/hep-qa-infra.config.toml",
+		g.read(".codex/hep-qa-infra.config.toml")+"model_catalog_json = \"/opt/x.json\"\n",
+	)
 
 	if _, stderr, code = g.run("", "install", "gateway", "--yes", "--harness", "codex"); code != int(exit.Blocked) ||
 		!strings.Contains(stderr, "model_catalog_json") {
@@ -53,11 +56,20 @@ func TestGatewayFreshTokenOtherIssuer(t *testing.T) {
 	f.login()
 	f.mustRun("", "install", "gateway", "--yes", "--harness", "claude-code")
 
-	name := credentials.Service + "/session-qa"
+	name := credentials.Service + "/session-qa.hepinfra.dev"
 	f.ring.secrets[name] = strings.Replace(f.ring.secrets[name], `"issuer":"`+f.gateway.URL,
 		`"issuer":"https://other.example`, 1)
 
-	stdout, _, code := f.run("", "gateway", "token", "--harness", "claude-code", "--auth", "login")
+	stdout, _, code := f.run(
+		"",
+		"gateway",
+		"token",
+		"--realm=qa.hepinfra.dev",
+		"--harness",
+		"claude-code",
+		"--auth",
+		"login",
+	)
 	if code != int(exit.Auth) || stdout != "" {
 		t.Fatalf("a fresh token of another issuer = %d, %q", code, stdout)
 	}
@@ -76,12 +88,12 @@ func TestGatewayPiRevokeFailureKeepsPi(t *testing.T) {
 
 	f := newFixture(t)
 	f.mustRun("", "install", "gateway", "--yes", "--harness", "omp,pi")
-	f.write(".pi/agent/auth.json", `{"hep-qa":{"type":"oauth","refresh":"rt-pi"}}`)
+	f.write(".pi/agent/auth.json", `{"hep-qa-infra":{"type":"oauth","refresh":"rt-pi"}}`)
 	f.issuer.revokeStatus.Store(503)
 
 	stdout, stderr, code := f.run("", "uninstall", "gateway", "--yes", "--logout")
-	if code == 0 || !f.exists(".pi/agent/extensions/hepos-gateway-hep-qa/index.ts") ||
-		f.exists(".omp/agent/extensions") || f.ranMatching("auth logout hep-qa") {
+	if code == 0 || !f.exists(".pi/agent/extensions/hepos-gateway-hep-qa-infra/index.ts") ||
+		f.exists(".omp/agent/extensions") || f.ranMatching("auth logout hep-qa-infra") {
 		t.Fatalf("uninstall --logout with Pi's revoke failing = %d, %q, %q", code, stdout, stderr)
 	}
 
@@ -92,7 +104,7 @@ func TestGatewayPiRevokeFailureKeepsPi(t *testing.T) {
 	f.issuer.revokeStatus.Store(0)
 	f.mustRun("", "uninstall", "gateway", "--yes", "--logout", "--harness", "pi")
 
-	if f.exists(".pi/agent/extensions") || !f.ranMatching("auth logout hep-qa") ||
+	if f.exists(".pi/agent/extensions") || !f.ranMatching("auth logout hep-qa-infra") ||
 		f.issuer.revokeForm.Load().Get("token") != "rt-pi" {
 		t.Fatalf("the retry did not sign Pi out: %q", *f.ran)
 	}
@@ -115,7 +127,7 @@ func TestGatewayPiLogoutWithoutRecordedDir(t *testing.T) {
 	})
 
 	stdout, stderr, code := f.run("", "uninstall", "gateway", "--yes", "--logout")
-	if code != 0 || f.ranMatching("auth logout") || !strings.Contains(stdout, "pi auth logout hep-qa") {
+	if code != 0 || f.ranMatching("auth logout") || !strings.Contains(stdout, "pi auth logout hep-qa-infra") {
 		t.Fatalf("uninstall --logout without Pi's directory = %d, %q, %q, ran %q", code, stdout, stderr, *f.ran)
 	}
 }
@@ -130,7 +142,7 @@ func TestGatewayOpenCodeLogoutInstalledRoot(t *testing.T) {
 	f.env = config.Source{"OPENCODE_CONFIG_DIR": f.path("oc-a")}
 	f.mustRun("", "install", "gateway", "--yes", "--harness", "opencode")
 
-	f.openCodeAuth = `[{"id":"hep-qa","name":"hepos Gateway (QA)","connections":[` +
+	f.openCodeAuth = `[{"id":"hep-qa-infra","name":"hepos Gateway (QA)","connections":[` +
 		`{"type":"credential","id":"cred_2","label":"hepos Gateway (QA) 2","method":"oauth"},` +
 		`{"type":"credential","id":"cred_1","label":"hepos Gateway (QA)","method":"oauth"}]},` +
 		`{"id":"other","name":"Other","connections":[{"type":"credential","id":"cred_x","label":"Other"}]}]`
@@ -140,8 +152,8 @@ func TestGatewayOpenCodeLogoutInstalledRoot(t *testing.T) {
 
 	root := "OPENCODE_CONFIG_DIR=" + f.path("oc-a") + " "
 	if !f.ranMatching(root, "auth list --standalone --format json") ||
-		!f.ranMatching(root, "auth logout --standalone hep-qa cred_1") ||
-		!f.ranMatching(root, "auth logout --standalone hep-qa cred_2") || f.ranMatching("cred_x") {
+		!f.ranMatching(root, "auth logout --standalone hep-qa-infra cred_1") ||
+		!f.ranMatching(root, "auth logout --standalone hep-qa-infra cred_2") || f.ranMatching("cred_x") {
 		t.Fatalf("OpenCode sign-out ran %q\n%s", *f.ran, stdout)
 	}
 }
@@ -182,11 +194,11 @@ func TestGatewayOpenCodeLogoutInstalledDatabase(t *testing.T) {
 	f.env = config.Source{"XDG_DATA_HOME": f.path("data-a"), "OPENCODE_DB": f.path("data-a/oc.db")}
 	f.mustRun("", "install", "gateway", "--yes", "--harness", "opencode")
 
-	f.openCodeAuth = `[{"id":"hep-qa","connections":[{"type":"credential","id":"cred_1"}]}]`
+	f.openCodeAuth = `[{"id":"hep-qa-infra","connections":[{"type":"credential","id":"cred_1"}]}]`
 	f.env = config.Source{"XDG_DATA_HOME": f.path("data-b"), "OPENCODE_DB": f.path("data-b/oc.db")}
 	f.mustRun("", "uninstall", "gateway", "--yes", "--logout")
 
-	for _, command := range []string{"auth list", "auth logout --standalone hep-qa cred_1"} {
+	for _, command := range []string{"auth list", "auth logout --standalone hep-qa-infra cred_1"} {
 		if !f.ranMatching("XDG_DATA_HOME="+f.path("data-a")+" ", "OPENCODE_DB="+f.path("data-a/oc.db")+" ",
 			command) {
 			t.Fatalf("OpenCode's %s ran against another database: %q", command, *f.ran)

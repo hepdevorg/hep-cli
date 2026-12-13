@@ -23,7 +23,7 @@ import (
 // order (accounts ADR 0014).
 const (
 	gatewayAudience   = "hepg-data"
-	suiteAudience     = "https://mcp.os.qa.hep.dev"
+	suiteAudience     = "https://mcp.os.qa.hepinfra.dev"
 	hepmAudience      = "hepm-data"
 	registryAudience  = "heps-api"
 	flowsAudience     = "hepw-api"
@@ -31,13 +31,14 @@ const (
 	approvalsAudience = "hepa-api"
 	publishAudience   = "hepf-api"
 	chatAudience      = "hepy-api"
+	brainAudience     = "brains-api"
 	// accountsAudience is the account API's: no product, minted on refresh.
 	accountsAudience = "hepaccount-api"
 )
 
 var hepAudiences = []string{
 	gatewayAudience, suiteAudience, hepmAudience, registryAudience, flowsAudience,
-	todoAudience, approvalsAudience, publishAudience, chatAudience,
+	todoAudience, approvalsAudience, publishAudience, chatAudience, brainAudience,
 }
 
 // fakeIssuer is the hepaccount customer issuer on the fixture gateway's
@@ -76,8 +77,6 @@ type fakeIssuer struct {
 	// refused are the audiences the approval did not grant: the issuer
 	// answers invalid_target for them.
 	refused atomic.Pointer[[]string]
-	// brain enables the standalone Brain audience in Brain command fixtures.
-	brain bool
 	// The last form posted to each endpoint.
 	deviceForm, refreshForm, revokeForm atomic.Pointer[url.Values]
 	// resources are the resources of every token request, in order, and
@@ -127,8 +126,7 @@ func (i *fakeIssuer) refuse(audiences ...string) { i.refused.Store(&audiences) }
 func (i *fakeIssuer) granted(audience string) bool {
 	refused := i.refused.Load()
 
-	return (slices.Contains(hepAudiences, audience) || audience == accountsAudience ||
-		i.brain && audience == "brains-api") &&
+	return (slices.Contains(hepAudiences, audience) || audience == accountsAudience) &&
 		(refused == nil || !slices.Contains(*refused, audience))
 }
 
@@ -423,17 +421,19 @@ func (i *fakeIssuer) json(w http.ResponseWriter, status int, value any) {
 }
 
 // session is hep's stored sign-in for qa, "" when none.
-func (f *fixture) session() string { return f.ring.secrets[credentials.Service+"/session-qa"] }
+func (f *fixture) session() string {
+	return f.ring.secrets[credentials.Service+"/session-qa.hepinfra.dev"]
+}
 
 // cachedToken is hep's cached access token for the audience id for qa, ""
 // when none.
 func (f *fixture) cachedToken(id string) string {
-	return f.ring.secrets[credentials.Service+"/session-qa-"+id]
+	return f.ring.secrets[credentials.Service+"/session-qa.hepinfra.dev-"+id]
 }
 
 // pendingRevoke is hep's record of replaced sign-ins still to revoke for qa, "" when none.
 func (f *fixture) pendingRevoke() string {
-	return f.ring.secrets[credentials.Service+"/session-qa-revoke"]
+	return f.ring.secrets[credentials.Service+"/session-qa.hepinfra.dev-revoke"]
 }
 
 // shift moves the clock of hep and of the issuer by d from now.

@@ -43,14 +43,14 @@ func TestInstallYesSetsUpEveryProduct(t *testing.T) {
 		t.Fatalf("install = %d, %q, %q", code, stdout, stderr)
 	}
 
-	if !strings.Contains(f.read(".omp/agent/models.yml"), "hep-qa") || !f.keyStored() {
+	if !strings.Contains(f.read(".omp/agent/models.yml"), "hep-qa-infra") || !f.keyStored() {
 		t.Fatal("hepos Gateway was not installed into omp")
 	}
 
 	// Each product stored the key of its own line.
 	if !strings.Contains(f.read(".omp/agent/mcp.json"), `"hepm-qa"`) ||
-		f.ring.secrets[credentials.Service+"/gateway-qa"] != testKey ||
-		f.ring.secrets[credentials.Service+"/hepm-qa"] != testKey2 {
+		f.ring.secrets[credentials.Service+"/gateway-qa.hepinfra.dev"] != testKey ||
+		f.ring.secrets[credentials.Service+"/hepm-qa.hepinfra.dev"] != testKey2 {
 		t.Fatal("hepos MCP Gateway was not installed into omp with its own key")
 	}
 
@@ -96,7 +96,7 @@ func TestInstallDeclinedProductIsNotSummarized(t *testing.T) {
 
 	// Stored keys: a status would list the gateway's models with its key;
 	// hepm has its own.
-	f.ring.secrets[credentials.Service+"/hepm-qa"] = testKey2
+	f.ring.secrets[credentials.Service+"/hepm-qa.hepinfra.dev"] = testKey2
 
 	if _, stderr, code := f.run(testKey, "install", "gateway", "--auth", "key", "--key-stdin", "--yes",
 		"--harness", "pi"); code != 0 {
@@ -189,11 +189,11 @@ func TestInstallKeyStdinBindsEachProduct(t *testing.T) {
 		t.Fatalf("install = %d, %q", code, stderr)
 	}
 
-	if got := f.ring.secrets[credentials.Service+"/hepm-qa"]; got != testKey2 {
+	if got := f.ring.secrets[credentials.Service+"/hepm-qa.hepinfra.dev"]; got != testKey2 {
 		t.Fatalf("hepm stored %q, want its own key", got)
 	}
 
-	if _, ok := f.ring.secrets[credentials.Service+"/gateway-qa"]; ok {
+	if _, ok := f.ring.secrets[credentials.Service+"/gateway-qa.hepinfra.dev"]; ok {
 		t.Fatal("the Gateway stored a key although it failed")
 	}
 }
@@ -240,7 +240,7 @@ func TestInstallPicksProductsInATerminal(t *testing.T) {
 		t.Fatal("the unticked hepm was installed")
 	}
 
-	if !f.exists(".omp/agent/extensions/hepos-gateway-hep-qa/index.ts") {
+	if !f.exists(".omp/agent/extensions/hepos-gateway-hep-qa-infra/index.ts") {
 		t.Fatal("the omp extension was not installed")
 	}
 }
@@ -272,7 +272,7 @@ func TestInstallGatewayRoundTrip(t *testing.T) {
 	before := f.snapshot()
 
 	_, stderr, code := f.run(testKey, "install", "gateway", "--auth", "key", "--key-stdin", "--yes", "--harness", "pi")
-	if code != 0 || !strings.Contains(f.read(".pi/agent/models.json"), "hep-qa") {
+	if code != 0 || !strings.Contains(f.read(".pi/agent/models.json"), "hep-qa-infra") {
 		t.Fatalf("install gateway = %d, %q", code, stderr)
 	}
 

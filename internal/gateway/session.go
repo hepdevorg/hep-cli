@@ -92,10 +92,6 @@ func (p Profile) SessionName() string {
 		return "session-chat-device-" + p.StoreName()
 	}
 
-	if p.brainCLI {
-		return "session-brain-" + p.StoreName()
-	}
-
 	return "session-" + p.StoreName()
 }
 
@@ -346,7 +342,7 @@ func (s *Service) forgetTokens(profile Profile, keep string) {
 		}
 	}
 
-	if !profile.chatDevice && !profile.brainCLI {
+	if !profile.chatDevice {
 		//nolint:errcheck,gosec // Best effort, as above.
 		s.SessionStore.Delete(profile.TokenName(accountsAudience))
 	}
