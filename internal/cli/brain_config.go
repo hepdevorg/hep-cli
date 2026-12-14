@@ -14,11 +14,12 @@ import (
 )
 
 const (
-	brainConfigName  = ".brain.yaml"
-	brainLocalConfig = ".brain.local.yaml"
-	brainAgentsFile  = "AGENTS.md"
-	brainRulesPath   = ".claude/rules/brain"
-	brainLocalFile   = "CLAUDE.local.md"
+	brainConfigName    = ".brain.yaml"
+	brainLocalConfig   = ".brain.local.yaml"
+	brainAgentsFile    = "AGENTS.md"
+	brainLearningsFile = "LEARNINGS.md"
+	brainRulesPath     = ".claude/rules/brain"
+	brainLocalFile     = "CLAUDE.local.md"
 )
 
 type brainConfig struct {
@@ -26,7 +27,7 @@ type brainConfig struct {
 	Project               string `yaml:"project"`
 	brainclient.Selection `             yaml:",inline"`
 	Outputs               brainOutputs `yaml:"outputs,omitempty"`
-	BudgetLines           int          `yaml:"budget_lines,omitempty"`
+	BudgetTokens          int          `yaml:"budget_tokens,omitempty"`
 }
 
 type brainPersonalConfig struct {
@@ -93,7 +94,7 @@ func brainYAMLTypes(node *yaml.Node, key string) bool {
 
 		return true
 	case yaml.ScalarNode:
-		if key == "version" || key == "budget_lines" {
+		if key == "version" || key == "budget_tokens" {
 			return node.Tag == "!!int" && node.Value == strings.TrimSpace(node.Value) &&
 				strings.Trim(node.Value, "0123456789") == "" && node.Value[0] != '0'
 		}
@@ -148,6 +149,10 @@ func brainCommittedConfig(root *brainCheckoutFS) (brainConfig, error) {
 
 	if !decodeBrainConfig(body.bytes, &cfg, false) || cfg.Version != 1 {
 		return cfg, brainConfigError(brainConfigName, "expected version 1 and valid project, selectors and outputs")
+	}
+
+	if cfg.BudgetTokens > 64000 {
+		return cfg, brainConfigError(brainConfigName, "budget_tokens must be between 1 and 64000")
 	}
 
 	if !brainclient.ValidProjectSlug(cfg.Project) {

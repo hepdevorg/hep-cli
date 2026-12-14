@@ -173,6 +173,7 @@ type brainSyncInput struct {
 	cfg    brainConfig
 	agents brainCheckoutFile
 	rules  map[string]struct{}
+	files  []brainclient.Contribution
 }
 
 func (c *brainCommands) syncCheckout(cmd *cobra.Command, opts brainSyncOptions) error {
@@ -198,11 +199,11 @@ func (c *brainCommands) syncCheckout(cmd *cobra.Command, opts brainSyncOptions) 
 	}
 
 	request := brainclient.RenderRequest{
-		Project:     input.cfg.Project,
-		Mode:        "committed",
-		Selection:   input.cfg.Selection,
-		BudgetLines: input.cfg.BudgetLines,
-		Check:       opts.check,
+		Project:      input.cfg.Project,
+		Mode:         "committed",
+		Selection:    input.cfg.Selection,
+		BudgetTokens: input.cfg.BudgetTokens,
+		Check:        opts.check,
 	}
 
 	committed, err := renderBrain(ctx, run, request)
@@ -210,31 +211,22 @@ func (c *brainCommands) syncCheckout(cmd *cobra.Command, opts brainSyncOptions) 
 		return brainSyncServiceError(err, renderOnly)
 	}
 
-	retired, err := checkout.retiredChanges(ctx, c.env, &input, opts.check)
-	if err != nil {
-		return err
+	changes, err := checkout.committedChanges(ctx, c.env, &input, committed, opts.check)
+	if opts.check && (exit.CodeOf(err) == exit.Conflict || err == nil && len(changes) != 0) {
+		return exit.New(
+			exit.Conflict,
+			"Brain instructions are out of date; run `hep brain sync` and commit the managed files",
+		)
 	}
 
-	changes, err := checkout.committedChanges(&input, committed, opts.check)
 	if err != nil {
 		return brainSyncServiceError(err, renderOnly)
-	}
-
-	if len(retired) > 0 {
-		changes = append(retired, changes...)
 	}
 
 	n := len(input.cfg.Exclude)
 	c.warnBrainExcludes(cmd, committed.IgnoredExcludes, n, n)
 
 	if opts.check {
-		if len(changes) != 0 {
-			return exit.New(
-				exit.Conflict,
-				"Brain instructions are out of date; run `hep brain sync` and commit the managed files",
-			)
-		}
-
 		return printBrainChange(cmd, false, "", "Brain instructions are up to date.")
 	}
 
@@ -308,30 +300,81 @@ func (c *brainCheckoutFS) syncInput() (brainSyncInput, error) {
 }
 
 func (c *brainCheckoutFS) committedChanges(
+	ctx context.Context,
+	env *Env,
 	input *brainSyncInput,
 	committed brainclient.Rendered,
 	check bool,
 ) ([]brainFileChange, error) {
-	block, err := brainBlock(committed.ETag, committed.Agents, input.cfg.Outputs.Agents)
+	outputs := input.cfg.Outputs
+	input.files = committed.Files
+
+	for _, file := range committed.Files {
+		if brainPathsOverlap(file.Path, outputs.Agents) || brainPathsOverlap(file.Path, outputs.Rules) {
+			return nil, brainConfigError(brainConfigName, "a configured output overlaps a rendered document")
+		}
+	}
+
+	changes, err := c.retiredChanges(ctx, env, input, check)
 	if err != nil {
 		return nil, err
 	}
 
-	agents, err := planBrainBlock(input.cfg.Outputs.Agents, input.agents, block, 0o644, check)
+	rules, err := c.planRules(outputs, input.rules, committed.Rules, check)
 	if err != nil {
 		return nil, err
 	}
 
-	changes, err := c.planRules(input.cfg.Outputs.Rules, input.rules, committed.Rules, check)
+	changes = append(changes, rules...)
+
+	add := func(from, path, owner, body string, current brainCheckoutFile) error {
+		content, err := outputs.rebaseLinks(body, from, path)
+		if err != nil {
+			return err
+		}
+
+		block, err := brainBlock(committed.ETag, content, owner+path)
+		if err != nil {
+			return err
+		}
+
+		change, err := planBrainBlock(path, current, block, owner, check)
+		if err != nil {
+			return err
+		}
+
+		if change.path != "" {
+			changes = append(changes, change)
+		}
+
+		return nil
+	}
+
+	if err := add(brainAgentsFile, outputs.Agents, brainAgentsOwner, committed.Agents, input.agents); err != nil {
+		return nil, err
+	}
+
+	for _, file := range committed.Files {
+		if brainclient.IsReferenceAsset(file.Path) {
+			continue
+		}
+
+		current, err := c.read(file.Path)
+		if err != nil {
+			return nil, err
+		}
+
+		if err := add(file.Path, file.Path, brainFileOwner, file.Content, current); err != nil {
+			return nil, err
+		}
+	}
+
+	assets, err := c.planAssets(committed.Files, check)
 	if err != nil {
 		return nil, err
 	}
 
-	if agents.path != "" {
-		changes = append(changes, agents)
-	}
-
-	return changes, nil
+	return append(changes, assets...), nil
 }
 
 func (c *brainCommands) syncRun(cmd *cobra.Command, token string, renderOnly bool) (*brainRun, error) {
@@ -396,6 +439,15 @@ func (c *brainCommands) personalChange(
 		)
 	}
 
+	for _, file := range input.files {
+		if brainPathsOverlap(output, file.Path) {
+			return brainFileChange{}, brainConfigError(
+				"personal Brain config",
+				"local output overlaps a rendered document",
+			)
+		}
+	}
+
 	file, err := checkout.read(output)
 	if err != nil {
 		return brainFileChange{}, err
@@ -421,7 +473,7 @@ func (c *brainCommands) personalChange(
 
 	c.warnBrainExcludes(cmd, personal.IgnoredExcludes, len(input.cfg.Exclude), localStart)
 
-	return planBrainBlock(output, file, block, 0o600, false)
+	return planBrainBlock(output, file, block, "", false)
 }
 
 func (c *brainCommands) readGlobalBrainConfig() (brainCheckoutFile, error) {
