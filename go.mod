@@ -10,7 +10,7 @@ require (
 	github.com/chromedp/cdproto v0.160.1
 	github.com/chromedp/chromedp v0.24.0
 	github.com/hepdevorg/accounts v0.0.0-20261213023500-339e57277300
-	github.com/hepdevorg/brains v0.0.0-20261214180336-95c012ea5f63
+	github.com/hepdevorg/brains v0.0.0-20261214214119-e1d0f39e6d65
 	github.com/hepdevorg/hepf v0.0.0-20261201144745-621dfc5d284a
 	github.com/hepdevorg/hepflows v0.0.0-20261130155506-76cc406849fc
 	github.com/hepdevorg/hepos-approvals v0.0.0-20261128214356-5d9289ccb785
@@ -20,6 +20,7 @@ require (
 	github.com/spf13/cobra v1.10.2
 	github.com/spf13/pflag v1.0.9
 	github.com/tailscale/hujson v0.0.0-20260727124030-b80ff77dac4f
+	github.com/yuin/goldmark v1.8.7
 	github.com/zalando/go-keyring v0.2.8
 	golang.org/x/sys v0.50.0
 	golang.org/x/term v0.48.0

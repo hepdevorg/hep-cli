@@ -129,14 +129,52 @@ or `hep brain search --project accounts "session expiry"` to query one project
 alongside your other applicable scopes. Without `--project`, these commands use
 general resolution, including company-owned projects, not the checkout's config.
 
-Commit `.brain.yaml`, the changes to `.gitignore`, the managed block in `AGENTS.md`,
-and the managed Markdown files under `.claude/rules/brain/`. Set
-`outputs.agents_md`, `outputs.path_rules`, or `budget_lines` in `.brain.yaml` to
-override the defaults. After changing destinations, sync removes obsolete
-Brain-marked rules and blocks, keeping text outside the blocks. It checks Git's
-index and the two default destinations, not arbitrary untracked files. If you
-never tracked a previous custom output, remove it yourself. Commit the removals
-alongside the new files.
+Keep the instruction an agent needs every time in `AGENTS.md`. Put short lessons
+in `LEARNINGS.md` and examples or rationale under `docs/`. For example, one
+decision in Brain can contain both the instruction and its reference:
+
+```markdown
+<!-- brain:file AGENTS.md -->
+Use test doubles instead of live services. [Examples](docs/testing/doubles.md)
+
+<!-- brain:file docs/testing/doubles.md -->
+For HTTP clients, use an in-process fixture server with a test-specific handler.
+```
+
+Each marker starts a section and must be on its own line. A decision or learning
+can include up to 32 distinct, nonempty sections. Both root files are optional.
+Under `docs/`, use lowercase path components made of letters, digits, underscores
+and hyphens, starting with a letter or digit, and end the filename in `.md`.
+Keep the entire path within 240 bytes. Don't put instruction files such as
+`agents.md` or `claude.md` under `docs/`. Keep relative Markdown links within
+the same item. Without markers, a decision defaults to `AGENTS.md` and a
+learning to `LEARNINGS.md`.
+
+Brain combines approved contributions for each destination. `hep brain sync`
+updates one marked block per file, preserving text outside it. Path-specific
+rules under `.claude/rules/brain/` are managed as whole files. Commit
+`.brain.yaml`, the changes to `.gitignore`, the shared outputs and any removals.
+
+Override the defaults in `.brain.yaml` if needed:
+
+```yaml
+budget_tokens: 4000
+outputs:
+  agents_md: instructions/AGENTS.md
+  path_rules: .claude/rules/brain
+```
+
+`budget_tokens` limits always-loaded context, not reference documents. Omit
+it for Brain's default of 4,000 tokens, or set an integer from 1 to 64,000.
+Replace any old `budget_lines` setting. Keep the output paths distinct from
+each other and the rendered documents. Sync adjusts Markdown links for custom
+locations. Paths must stay inside the checkout and cannot use symlinks.
+
+When a destination moves or is no longer needed, sync removes only Brain-owned
+blocks and rules. It checks Git's index, the default destinations and unignored
+Markdown files under `docs/`. Remove any previous custom output outside those
+locations yourself if it was never tracked. If two outputs conflict or the
+markers are ambiguous, fix the paths or markers and rerun sync.
 
 If a mandatory learning or accepted decision overrides an exclude, sync reports
 the selection file and the zero-based `exclude` index without printing the item.
@@ -148,8 +186,10 @@ instructions go only into the managed block in the gitignored
 personal configuration, ignore that path in Git before syncing.
 
 `hep brain sync --dry-run` reports whether anything would change without writing.
-`hep brain sync --check` verifies only committed instructions, without reading
-personal configuration or writing files. It exits 4 on drift. Set
+`hep brain sync --check` compares the shared blocks and rules in the checkout
+with the current render, including the contents of each reference document.
+It never reads personal configuration or writes files. It exits 4 on drift
+without printing the changed instructions or naming the stale files. Set
 `HEP_BRAIN_RENDER_TOKEN` for a project-bound check. With that variable set,
 the check never falls back to a workspace credential.
 

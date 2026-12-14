@@ -21,9 +21,13 @@ import (
 const brainMaxFile = 4 << 20
 
 var (
-	errBrainPath  = exit.New(exit.Usage, "unsafe Brain checkout path; use regular files and directories, not symlinks")
-	errBrainRead  = exit.New(exit.Failure, "could not read Brain checkout files")
-	errBrainWrite = exit.New(exit.Failure, "could not write Brain checkout files")
+	errBrainPath = exit.New(
+		exit.Usage,
+		"unsafe Brain checkout path; use regular files and directories, not symlinks",
+	)
+	errBrainRead    = exit.New(exit.Failure, "could not read Brain checkout files")
+	errBrainWrite   = exit.New(exit.Failure, "could not write Brain checkout files")
+	errBrainChanged = exit.New(exit.Conflict, "Brain checkout files changed during sync; retry the command")
 )
 
 type brainCheckoutFS struct {
@@ -216,6 +220,10 @@ func writeBrainCheckoutFile(parent *os.Root, name string, body []byte, mode fs.F
 
 	if exclusive {
 		if err := parent.Link(tmp, name); errors.Is(err, fs.ErrExist) {
+			if name != brainConfigName {
+				return errBrainChanged
+			}
+
 			return exit.New(
 				exit.Conflict,
 				"`.brain.yaml` already exists; keep or edit it before running `hep brain sync`",

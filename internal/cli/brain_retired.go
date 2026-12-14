@@ -7,37 +7,50 @@ import (
 	"os/exec"
 	"path/filepath"
 
+	brainclient "github.com/hepdevorg/brains/client"
+
 	"github.com/hepdevorg/hep-cli/internal/exit"
 )
 
-// The index provides discovery on a fresh checkout, not authority to delete a
-// file. Never search the worktree for markers: it includes private local files.
-// Inspect only the two public defaults and tracked candidates through os.Root.
+// Git provides discovery, not authority to delete. Outside the public
+// destinations only inspect tracked candidates, never private local files.
 func (c *brainCheckoutFS) retiredCandidates(
 	ctx context.Context,
 	env *Env,
-	current brainOutputs,
+	input *brainSyncInput,
 ) (map[string]struct{}, error) {
-	paths, err := c.git(ctx, env, "grep", "--cached", "--no-textconv", "--no-recurse-submodules", "--no-color",
-		"-l", "-z", "-F", "-e", brainAgentsOwner, "-e", brainRuleOwner, "--", "*.md", ":(exclude,icase)"+brainLocalFile)
-	if err != nil {
-		var status *exec.ExitError
-		if !errors.As(err, &status) || status.ExitCode() != 1 { // git grep returns 1 for no matches.
-			return nil, exit.New(exit.Failure, "could not check tracked Brain destinations")
-		}
-	}
-
+	current := input.cfg.Outputs
 	candidates := make(map[string]struct{})
 
-	for name := range bytes.SplitSeq(paths, []byte{0}) {
-		path := string(name)
-		if brainMarkdownPath(path) && path != current.Agents && filepath.Dir(path) != current.Rules {
-			candidates[path] = struct{}{}
+	for _, search := range [][]string{
+		{"--cached", "--", "*.md", ":(exclude,icase)" + brainLocalFile},
+		{"--untracked", "--exclude-standard", "--", "docs/*.md"},
+	} {
+		args := []string{
+			"grep", "--no-textconv", "--no-recurse-submodules", "--no-color", "-l", "-z", "-F",
+			"-e", brainAgentsOwner, "-e", brainFileOwner, "-e", brainRuleOwner,
+		}
+
+		paths, err := c.git(ctx, env, append(args, search...)...)
+		if err != nil {
+			var status *exec.ExitError
+			if !errors.As(err, &status) || status.ExitCode() != 1 { // git grep returns 1 for no matches.
+				return nil, exit.New(exit.Failure, "could not check Brain destinations")
+			}
+		}
+
+		for name := range bytes.SplitSeq(paths, []byte{0}) {
+			path := string(name)
+			if brainMarkdownPath(path) && path != current.Agents && filepath.Dir(path) != current.Rules {
+				candidates[path] = struct{}{}
+			}
 		}
 	}
 
-	if !brainPathsOverlap(brainAgentsFile, current.Agents) && !brainPathsOverlap(brainAgentsFile, current.Rules) {
-		candidates[brainAgentsFile] = struct{}{}
+	for _, path := range []string{brainAgentsFile, brainLearningsFile} {
+		if !brainPathsOverlap(path, current.Agents) && !brainPathsOverlap(path, current.Rules) {
+			candidates[path] = struct{}{}
+		}
 	}
 
 	if current.Rules != brainRulesPath {
@@ -54,6 +67,10 @@ func (c *brainCheckoutFS) retiredCandidates(
 		}
 	}
 
+	for _, file := range input.files {
+		delete(candidates, file.Path)
+	}
+
 	return candidates, nil
 }
 
@@ -63,16 +80,9 @@ func (c *brainCheckoutFS) retiredChanges(
 	input *brainSyncInput,
 	check bool,
 ) ([]brainFileChange, error) {
-	current := input.cfg.Outputs
-
-	candidates, err := c.retiredCandidates(ctx, env, current)
+	candidates, err := c.retiredCandidates(ctx, env, input)
 	if err != nil {
 		return nil, err
-	}
-
-	// A former rule may itself become the configured instructions file.
-	if brainOwnedRule(current.Agents, input.agents.bytes) {
-		input.agents.bytes = nil
 	}
 
 	var changes []brainFileChange
@@ -83,11 +93,16 @@ func (c *brainCheckoutFS) retiredChanges(
 			return nil, err
 		}
 
+		rule, err := brainOwnedRule(path, file.bytes)
+		if err != nil {
+			return nil, err
+		}
+
 		switch {
-		case brainOwnedRule(path, file.bytes):
-			changes = append(changes, brainFileChange{path: path, remove: true})
+		case rule:
+			changes = append(changes, brainFileChange{path: path, before: file, remove: true})
 		case brainOwnedBlock(path, file.bytes):
-			change, err := planBrainBlock(path, file, nil, file.mode, check)
+			change, err := planBrainBlock(path, file, nil, brainFileOwner, check)
 			if err != nil {
 				return nil, err
 			}
@@ -101,28 +116,41 @@ func (c *brainCheckoutFS) retiredChanges(
 
 // Bind ownership to the precise destination, not just an example of a marker
 // in another Markdown file. A personal block never has an ownership line.
-func brainOwnedBlock(path string, body []byte) bool {
-	var begin bool
+func brainOwnerLine(path string, line []byte) bool {
+	if bytes.HasPrefix(line, []byte(brainAgentsOwner)) {
+		return bytes.Equal(line, []byte(brainAgentsOwner+path+" -->"))
+	}
 
+	return bytes.HasPrefix(line, []byte(brainFileOwner)) && bytes.Equal(line, []byte(brainFileOwner+path+" -->")) &&
+		brainclient.ValidContributionPath(path)
+}
+
+func brainOwnedBlock(path string, body []byte) bool {
 	for line := range bytes.SplitSeq(body, []byte("\n")) {
-		if begin && bytes.Equal(bytes.TrimSuffix(line, []byte("\r")), []byte(brainAgentsOwner+path+" -->")) {
+		if brainOwnerLine(path, bytes.TrimSuffix(line, []byte("\r"))) {
 			return true
 		}
-
-		begin = bytes.HasPrefix(line, []byte(brainMarkerBegin+" etag="))
 	}
 
 	return false
 }
 
-func brainOwnedRule(path string, body []byte) bool {
+func brainOwnedRule(path string, body []byte) (bool, error) {
+	if !bytes.Contains(body, []byte(brainRuleOwner)) {
+		return false, nil
+	}
+
 	marker := []byte(brainRuleOwner + path + " -->")
 
 	for line := range bytes.SplitSeq(body, []byte("\n")) {
 		if bytes.Equal(bytes.TrimSuffix(line, []byte("\r")), marker) {
-			return true
+			if bytes.Count(body, []byte("<!-- hep-brain:")) != 1 {
+				return false, errBrainOwnership
+			}
+
+			return true, nil
 		}
 	}
 
-	return false
+	return false, nil
 }
