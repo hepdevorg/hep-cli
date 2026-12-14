@@ -16,71 +16,9 @@ import (
 
 const (
 	brainProject        = "accounts"
-	brainProjectItemID  = "00000000-0000-7000-8000-000000000001"
+	brainCredentialID   = "00000000-0000-7000-8000-000000000001"
 	brainCredentialPath = "/v1/projects/" + brainProject + "/render-credentials"
 )
-
-func TestBrainProjectExportApproval(t *testing.T) {
-	env := brainFixture(t, func(w http.ResponseWriter, r *http.Request) {
-		wantPath := "/v1/projects/" + brainProject + "/exports/" + brainProjectItemID
-		if r.URL.Path != wantPath {
-			t.Errorf("export request path: got %q, want %q", r.URL.Path, wantPath)
-		}
-
-		switch r.Method {
-		case http.MethodPut:
-			var request struct {
-				Revision    int64 `json:"revision"`
-				Acknowledge bool  `json:"acknowledge_publication"`
-			}
-			if err := sonic.ConfigDefault.NewDecoder(r.Body).
-				Decode(&request); err != nil || request.Revision != 3 ||
-				!request.Acknowledge {
-				t.Errorf("export approval did not pin the acknowledged revision: %+v (%v)", request, err)
-			}
-		case http.MethodDelete:
-			if r.ContentLength != 0 {
-				t.Error("unexpected revoke request body")
-			}
-		default:
-			t.Errorf("unexpected export method %s", r.Method)
-		}
-
-		w.WriteHeader(http.StatusNoContent)
-	})
-
-	out, _ := brainExecute(
-		t,
-		env,
-		"",
-		exit.OK,
-		"project",
-		"export-allow",
-		brainProject,
-		brainProjectItemID,
-		"--revision",
-		"3",
-		"--acknowledge-publication",
-	)
-	if !strings.Contains(out, "approved") {
-		t.Fatalf("approval was not reported: %q", out)
-	}
-
-	out, _ = brainExecute(
-		t,
-		env,
-		"",
-		exit.OK,
-		"project",
-		"export-revoke",
-		brainProject,
-		brainProjectItemID,
-		"--json",
-	)
-	if !strings.Contains(out, `"changed":true`) {
-		t.Fatalf("revocation was not reported: %q", out)
-	}
-}
 
 func TestBrainRenderCredentialIssue(t *testing.T) {
 	now := time.Date(2026, 6, 1, 12, 0, 0, 0, time.UTC)
@@ -106,7 +44,7 @@ func TestBrainRenderCredentialIssue(t *testing.T) {
 		fmt.Fprintf(
 			w,
 			`{"id":%q,"token":%q,"expires_at":%q}`,
-			brainProjectItemID,
+			brainCredentialID,
 			issuedToken,
 			want.Format(time.RFC3339),
 		)
@@ -116,7 +54,7 @@ func TestBrainRenderCredentialIssue(t *testing.T) {
 
 	out, stderr := brainExecute(t, env, "", exit.OK, args...)
 	if out != issuedToken+"\n" || strings.Contains(stderr, issuedToken) ||
-		!strings.Contains(stderr, brainProjectItemID) {
+		!strings.Contains(stderr, brainCredentialID) {
 		t.Fatal("credential did not go exclusively to issue stdout with revocation metadata on stderr")
 	}
 
@@ -129,7 +67,7 @@ func TestBrainRenderCredentialIssue(t *testing.T) {
 	if err := sonic.Unmarshal(
 		[]byte(out),
 		&issued,
-	); err != nil || issued.ID != brainProjectItemID || issued.Token != issuedToken ||
+	); err != nil || issued.ID != brainCredentialID || issued.Token != issuedToken ||
 		strings.Contains(stderr, issuedToken) {
 		t.Fatal("structured issuance did not confine the token to stdout")
 	}
@@ -139,7 +77,7 @@ func TestBrainRenderCredentialRevokeAndFreshness(t *testing.T) {
 	refusalToken := "brv1." + rand.Text()
 	env := brainFixture(t, func(w http.ResponseWriter, r *http.Request) {
 		switch r.Method + " " + r.URL.Path {
-		case http.MethodDelete + " " + brainCredentialPath + "/" + brainProjectItemID:
+		case http.MethodDelete + " " + brainCredentialPath + "/" + brainCredentialID:
 			w.WriteHeader(http.StatusNoContent)
 		case http.MethodPost + " " + brainCredentialPath:
 			w.Header().Set("Content-Type", "application/problem+json")
@@ -160,7 +98,7 @@ func TestBrainRenderCredentialRevokeAndFreshness(t *testing.T) {
 		"revoke",
 		"--project",
 		brainProject,
-		brainProjectItemID,
+		brainCredentialID,
 	)
 	if !strings.Contains(out, "revoked") {
 		t.Fatalf("revocation was not reported: %q", out)
@@ -189,16 +127,14 @@ func TestBrainProjectInvalidAdminRequests(t *testing.T) {
 		w.WriteHeader(http.StatusInternalServerError)
 	})
 	for _, args := range [][]string{
-		{"project", "export-allow", brainProject, brainProjectItemID, "--revision", "3"},
-		{"project", "export-allow", brainProject, brainProjectItemID, "--revision", "0", "--acknowledge-publication"},
-		{"project", "export-revoke", "Accounts", brainProjectItemID},
-		{"project", "export-revoke", brainProject, "../item"},
-		{"repository", "export-revoke", "40321", brainProjectItemID},
+		{"project"},
+		{"repository"},
 		{"render-credential", "issue", "--project", "org/accounts", "--expires-in", "1h"},
 		{"render-credential", "issue", "--project", brainProject, "--expires-in", "721h"},
 		{"render-credential", "issue", "--expires-in", "24h"},
-		{"render-credential", "revoke", "--project", "/projects/accounts", brainProjectItemID},
-		{"render-credential", "revoke", "40321", brainProjectItemID},
+		{"render-credential", "revoke", "--project", "/projects/accounts", brainCredentialID},
+		{"render-credential", "revoke", "--project", brainProject, "../item"},
+		{"render-credential", "revoke", "40321", brainCredentialID},
 		{"api", "POST", brainCredentialPath},
 	} {
 		brainExecute(t, env, "", exit.Usage, args...)

@@ -24,7 +24,7 @@ import (
 const (
 	brainSyncProject = "version: 1\nproject: widgets\n"
 	brainSyncConfig  = brainSyncProject + "include:\n  - scope: /company\n    subject: go/**\n    kinds: [learning]\n" +
-		"    applies_to: {paths: ['**/*.go'], languages: [go]}\nbudget_lines: 100\n"
+		"    applies_to: {paths: ['**/*.go'], languages: [go]}\nbudget_tokens: 100\n"
 	brainRuleDir   = ".claude/rules/brain"
 	brainRenderKey = "check-only-fixture-credential"
 	brainRule      = "---\npaths: [**/*.go]\n---\nGo rule\n"
@@ -102,7 +102,7 @@ func TestBrainSyncCommittedAndPersonal(t *testing.T) {
 		var req struct {
 			Project   string          `json:"project"`
 			Mode      string          `json:"mode"`
-			Budget    int             `json:"budget_lines"`
+			Budget    int             `json:"budget_tokens"`
 			Committed json.RawMessage `json:"committed_selection"`
 			Selection struct {
 				Include []struct {
@@ -147,7 +147,7 @@ func TestBrainSyncCommittedAndPersonal(t *testing.T) {
 
 			fmt.Fprintf(
 				w,
-				`{"resolution_etag":"committed-etag","agents_md":"Shared memory\n","rules":[{"name":"go.md","content":%q}],"ignored_excludes":[{"selector_index":0,"reason":"mandatory_learning","id":"private ignore reason"}]}`,
+				`{"resolution_etag":"committed-etag","agents_md":"Shared memory\n","files":[],"rules":[{"name":"go.md","content":%q}],"ignored_excludes":[{"selector_index":0,"reason":"mandatory_learning","id":"private ignore reason"}]}`,
 				brainRule,
 			)
 		case "personal":
@@ -164,7 +164,7 @@ func TestBrainSyncCommittedAndPersonal(t *testing.T) {
 
 			fmt.Fprint(
 				w,
-				`{"resolution_etag":"personal-etag","agents_md":"not for AGENTS","rules":[{"name":"private.md","content":"not for rules"}],"personal_md":"Private memory\n","ignored_excludes":[{"selector_index":2,"reason":"accepted_decision"}]}`,
+				`{"resolution_etag":"personal-etag","agents_md":"not for AGENTS","files":[],"rules":[{"name":"private.md","content":"not for rules"}],"personal_md":"Private memory\n","ignored_excludes":[{"selector_index":2,"reason":"accepted_decision"}]}`,
 			)
 		default:
 			t.Error("invalid render mode")
@@ -185,7 +185,10 @@ func TestBrainSyncCommittedAndPersonal(t *testing.T) {
 		"AGENTS.md",
 		"Unmanaged intro\r\n\r\n<!-- hep-brain:begin etag=old -->\nold\n<!-- hep-brain:end -->\nUnmanaged footer",
 	)
-	brainFile(t, root, brainRuleDir+"/old.md", "obsolete")
+
+	obsolete := "obsolete\n<!-- hep-brain:rule " + brainRuleDir + "/old.md -->\n"
+	brainFile(t, root, brainRuleDir+"/old.md", obsolete)
+	brainFile(t, root, brainRuleDir+"/notes.md", "not a managed rule")
 	brainFile(t, root, brainRuleDir+"/handwritten.txt", "retain")
 
 	_, warning := brainExecute(t, env, "", exit.OK, "sync", "--dry-run")
@@ -196,7 +199,7 @@ func TestBrainSyncCommittedAndPersonal(t *testing.T) {
 	}
 
 	if !strings.Contains(brainRead(t, root, "AGENTS.md"), "old\n") ||
-		brainRead(t, root, brainRuleDir+"/old.md") != "obsolete" {
+		brainRead(t, root, brainRuleDir+"/old.md") != obsolete {
 		t.Fatal("dry-run changed output")
 	}
 
@@ -222,6 +225,10 @@ func TestBrainSyncCommittedAndPersonal(t *testing.T) {
 
 	brainMissing(t, root, brainRuleDir+"/old.md")
 	brainMissing(t, root, brainRuleDir+"/private.md")
+
+	if brainRead(t, root, brainRuleDir+"/notes.md") != "not a managed rule" {
+		t.Fatal("sync removed an unowned Markdown file")
+	}
 
 	if brainRead(t, root, brainRuleDir+"/handwritten.txt") != "retain" {
 		t.Fatal("sync changed a non-Markdown file in the managed rules directory")
@@ -254,12 +261,14 @@ func TestBrainSyncCheckDriftAndIsolation(t *testing.T) {
 		var status int
 
 		switch requests.Load() {
-		case 7:
-			status = http.StatusUnauthorized
 		case 8:
-			status = http.StatusUnprocessableEntity
+			status = http.StatusUnauthorized
 		case 9:
+			status = http.StatusUnprocessableEntity
+		case 10:
 			status = http.StatusServiceUnavailable
+		case 11:
+			status = http.StatusNotFound
 		}
 
 		if status != 0 {
@@ -273,7 +282,7 @@ func TestBrainSyncCheckDriftAndIsolation(t *testing.T) {
 		w.Header().Set("Content-Type", "application/json")
 		fmt.Fprint(
 			w,
-			`{"resolution_etag":"current","agents_md":"private body\n","rules":[{"name":"go.md","content":"rule\n"}],"ignored_excludes":[{"selector_index":1,"reason":"accepted_decision","id":"private body"}]}`,
+			`{"resolution_etag":"current","agents_md":"private body\n","files":[{"path":"docs/private-manual.md","content":"private reference\n"}],"rules":[{"name":"go.md","content":"rule\n"}],"ignored_excludes":[{"selector_index":1,"reason":"accepted_decision","id":"private body"}]}`,
 		)
 	}))
 	t.Cleanup(server.Close)
@@ -293,8 +302,8 @@ func TestBrainSyncCheckDriftAndIsolation(t *testing.T) {
 		t.Helper()
 
 		out, stderr := brainExecute(t, env, "", want, "sync", "--check")
-		if strings.Contains(out+stderr, "private body") || strings.Contains(out+stderr, brainRenderKey) ||
-			strings.Contains(out+stderr, "private-selector") {
+		if strings.Contains(out+stderr, "private") || strings.Contains(out+stderr, brainRenderKey) ||
+			want == exit.Conflict && strings.Contains(stderr, "exclude[") {
 			t.Fatal("check leaked rendered content or bearer")
 		}
 
@@ -306,18 +315,30 @@ func TestBrainSyncCheckDriftAndIsolation(t *testing.T) {
 
 	block := "<!-- hep-brain:begin etag=current -->\n<!-- hep-brain:agents AGENTS.md -->\nprivate body\n<!-- hep-brain:end -->\n"
 	brainFile(t, root, "AGENTS.md", "Fresh unmanaged text\n"+block)
+
+	doc := "Notes\n<!-- hep-brain:begin etag=current -->\n<!-- hep-brain:file docs/private-manual.md -->\nprivate reference\n<!-- hep-brain:end -->\n"
+	brainFile(t, root, "docs/private-manual.md", doc)
 	run(exit.Conflict)
 	brainMissing(t, root, brainRuleDir+"/go.md")
 	brainFile(t, root, brainRuleDir+"/go.md", "old rule\n")
 	run(exit.Conflict)
 	brainFile(t, root, brainRuleDir+"/go.md", "rule\n<!-- hep-brain:rule "+brainRuleDir+"/go.md -->\n")
-	brainFile(t, root, brainRuleDir+"/obsolete.md", "old rule\n")
+	brainFile(t, root, brainRuleDir+"/obsolete.md", "old rule\n<!-- hep-brain:rule "+brainRuleDir+"/obsolete.md -->\n")
 	run(exit.Conflict)
 
 	if err := os.Remove(filepath.Join(root, brainRuleDir, "obsolete.md")); err != nil {
 		t.Fatal(err)
 	}
 
+	tampered := strings.Replace(doc, "private reference", "different contents", 1)
+	brainFile(t, root, "docs/private-manual.md", tampered)
+	run(exit.Conflict)
+
+	if brainRead(t, root, "docs/private-manual.md") != tampered {
+		t.Fatal("check repaired a stale document")
+	}
+
+	brainFile(t, root, "docs/private-manual.md", doc)
 	brainFile(t, root, "AGENTS.md", strings.Replace(block, "current", "stale", 1))
 	run(exit.Conflict)
 	brainFile(t, root, "AGENTS.md", block+"Unmanaged footer\n")
@@ -338,14 +359,18 @@ func TestBrainSyncCheckDriftAndIsolation(t *testing.T) {
 		t.Fatalf("missing unavailable service diagnostic: %s", stderr)
 	}
 
-	if requests.Load() != 9 || brainRead(t, root, "CLAUDE.local.md") != "user local text" {
+	if stderr := run(exit.NotFound); !strings.Contains(stderr, "project slug") {
+		t.Fatalf("missing project selection diagnostic: %s", stderr)
+	}
+
+	if requests.Load() != 11 || brainRead(t, root, "CLAUDE.local.md") != "user local text" {
 		t.Fatal("check retried auth using a different credential or modified personal output")
 	}
 
 	env.Source["HEP_BRAIN_RENDER_TOKEN"] = ""
 	brainExecute(t, env, "", exit.Auth, "sync", "--check")
 
-	if requests.Load() != 9 {
+	if requests.Load() != 11 {
 		t.Fatal("an empty render credential fell back to a workspace credential")
 	}
 }
@@ -363,7 +388,7 @@ func TestBrainSyncMovedOutputs(t *testing.T) {
 				w.Header().Set("Content-Type", "application/json")
 				fmt.Fprint(
 					w,
-					`{"resolution_etag":"fresh","agents_md":"shared","rules":[{"name":"go.md","content":"rule\n"}]}`,
+					`{"resolution_etag":"fresh","agents_md":"shared","files":[],"rules":[{"name":"go.md","content":"rule\n"}]}`,
 				)
 			})
 			root := brainCheckout(t, &env)
@@ -481,7 +506,7 @@ func TestBrainSyncMovedOutputs(t *testing.T) {
 func TestBrainSyncMovedRulesWouldEraseHumanText(t *testing.T) {
 	env := brainFixture(t, func(w http.ResponseWriter, _ *http.Request) {
 		w.Header().Set("Content-Type", "application/json")
-		fmt.Fprint(w, `{"resolution_etag":"fresh","agents_md":"shared","rules":[]}`)
+		fmt.Fprint(w, `{"resolution_etag":"fresh","agents_md":"shared","files":[],"rules":[]}`)
 	})
 	root := brainCheckout(t, &env)
 	brainFile(t, root, ".brain.yaml", brainSyncProject+"outputs: {agents_md: docs/agent.md}\n")
@@ -601,7 +626,7 @@ func TestBrainSyncRejectsBadPathsAndDocuments(t *testing.T) {
 		w.Header().Set("Content-Type", "application/json")
 		fmt.Fprint(
 			w,
-			`{"resolution_etag":"ok","agents_md":"Shared text","rules":[{"name":"../outside.md","content":"wrong"}]}`,
+			`{"resolution_etag":"ok","agents_md":"Shared text","files":[],"rules":[{"name":"../outside.md","content":"wrong"}]}`,
 		)
 	})
 	root := brainCheckout(t, &env)
@@ -622,6 +647,10 @@ func TestBrainSyncRejectsBadPathsAndDocuments(t *testing.T) {
 		brainSyncProject + "outputs: {agents_md: '../AGENTS.md'}\n",
 		brainSyncProject + "outputs: {path_rules: .git/hooks}\n",
 		brainSyncProject + "outputs: {agents_md: CLAUDE.local.md}\n",
+		brainSyncProject + "budget_lines: 100\n",
+		brainSyncProject + "budget_tokens: 0\n",
+		brainSyncProject + "budget_tokens: 64001\n",
+		brainSyncProject + "budget_tokens: '4000'\n",
 		brainSyncProject + "include: [{scpoe: /company}]\n",
 		brainSyncProject + "include: [{scope: /me}]\n",
 		brainSyncProject + "include: [{scope: true}]\n",
@@ -670,12 +699,15 @@ func TestBrainSyncPersonalOutputMustBeIgnored(t *testing.T) {
 				t.Error("personal render omitted the empty committed selection")
 			}
 
-			fmt.Fprint(w, `{"resolution_etag":"local","agents_md":"","rules":[],"personal_md":"only for me"}`)
+			fmt.Fprint(
+				w,
+				`{"resolution_etag":"local","agents_md":"","files":[],"rules":[],"personal_md":"only for me"}`,
+			)
 
 			return
 		}
 
-		fmt.Fprint(w, `{"resolution_etag":"committed","agents_md":"shared","rules":[]}`)
+		fmt.Fprint(w, `{"resolution_etag":"committed","agents_md":"shared","files":[],"rules":[]}`)
 	})
 	root := brainCheckout(t, &env)
 	brainFile(t, root, ".brain.yaml", brainSyncProject)

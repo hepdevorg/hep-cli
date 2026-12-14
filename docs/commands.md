@@ -116,49 +116,106 @@ include:
 `sync` always uses the required `project` in this file, including in CI. To
 change projects, edit `project` and any project scope selectors together.
 For an existing checkout, replace old repository selectors with the project's
-scope. Selecting a project does **not** approve anything for publication.
+scope.
+
+Once an entry is approved in Brain, the next `hep brain sync` includes its
+current live revision if it matches the checkout's filters and is eligible
+for sharing. No separate project approval is needed. Shared instructions
+come only from `/company` and the selected project. Access restrictions still
+apply. Anyone who can read the checkout can read the files you commit.
 
 Use `hep brain context --project accounts`, `hep brain recall --project accounts`
 or `hep brain search --project accounts "session expiry"` to query one project
 alongside your other applicable scopes. Without `--project`, these commands use
 general resolution, including company-owned projects, not the checkout's config.
 
-Commit `.brain.yaml`, the changes to `.gitignore`, the managed block in `AGENTS.md`,
-and the managed Markdown files under `.claude/rules/brain/`. Set
-`outputs.agents_md`, `outputs.path_rules`, or `budget_lines` in `.brain.yaml` to
-override the defaults. After changing destinations, sync removes obsolete
-Brain-marked rules and blocks, keeping text outside the blocks. It checks Git's
-index and the two default destinations, not arbitrary untracked files. If you
-never tracked a previous custom output, remove it yourself. Commit the removals
-alongside the new files.
+Keep the instruction an agent needs every time in `AGENTS.md`. Put short lessons
+in `LEARNINGS.md` and examples or rationale under `docs/`. For example, one
+decision in Brain can contain both the instruction and its reference:
+
+```markdown
+<!-- brain:file AGENTS.md -->
+Use test doubles instead of live services. [Examples](docs/testing/doubles.md)
+
+<!-- brain:file docs/testing/doubles.md -->
+For HTTP clients, use an in-process fixture server with a test-specific handler.
+```
+
+Each marker starts a section and must be on its own line. A decision or learning
+can include up to 32 distinct, nonempty sections. Both root files are optional.
+Under `docs/`, use lowercase path components made of letters, digits, underscores
+and hyphens, starting with a letter or digit. Keep the entire path within 240
+bytes. Don't put instruction files such as `agents.md` or `claude.md` under
+`docs/`. Keep relative Markdown links within the same item. Without markers, a
+decision defaults to `AGENTS.md` and a learning to `LEARNINGS.md`.
+
+References under `docs/` can be:
+
+- Markdown (`.md`). Brain combines approved contributions to the same file.
+  `hep brain sync` updates one marked block, preserving text outside it.
+- Scripts (`.sh`, `.py`, `.js`, `.ts`, `.sql`). Put plain UTF-8 source in the
+  section, without a code fence. Use LF line endings. Sync preserves indentation
+  and adds a final newline if missing. It never runs the script.
+- Images (`.png`, `.jpg`, `.jpeg`). Use one line of standard base64 without a
+  data URL prefix. Sync writes the decoded image, not the base64 text. Keep
+  the image within 512 KiB decoded, 4,096 pixels per side and 8 megapixels.
+
+Give each script or image its own path. They don't merge. Sync writes them as
+whole, non-executable files without Markdown markers. It records the SHA-256
+hash of each file in `docs/.brain-assets.json`. Commit that file together with
+the assets. Don't edit it by hand or use its path for another output.
+
+Path-specific rules under `.claude/rules/brain/` are also managed as whole
+files. Commit `.brain.yaml`, the changes to `.gitignore`, the shared outputs
+and any removals.
+
+Override the defaults in `.brain.yaml` if needed:
+
+```yaml
+budget_tokens: 4000
+outputs:
+  agents_md: instructions/AGENTS.md
+  path_rules: .claude/rules/brain
+```
+
+`budget_tokens` limits always-loaded context, not reference documents. Omit
+it for Brain's default of 4,000 tokens, or set an integer from 1 to 64,000.
+Replace any old `budget_lines` setting. Keep the output paths distinct from
+each other and the rendered documents. Sync adjusts Markdown links for custom
+locations. Paths must stay inside the checkout and cannot use symlinks.
+
+When a destination moves or is no longer needed, sync removes only Brain-owned
+content. For blocks and rules it checks Git's index, the default destinations
+and unignored Markdown files under `docs/`. Remove any previous custom Markdown
+output outside those locations yourself if it was never tracked. If two outputs
+conflict or the markers are ambiguous, fix the paths or markers and rerun sync.
+
+For scripts and images, sync checks ownership before writing any changes. It
+won't overwrite an existing file without a recorded hash, even if its contents
+match, or replace or remove a file whose contents have changed locally. Move
+your copy aside or restore the committed file and its hash before retrying.
+Sync removes `docs/.brain-assets.json` when the last asset retires.
 
 If a mandatory learning or accepted decision overrides an exclude, sync reports
 the selection file and the zero-based `exclude` index without printing the item.
 
-For personal additions, use `$XDG_CONFIG_HOME/hep/brain.yaml` (default
+For team and private additions, use `$XDG_CONFIG_HOME/hep/brain.yaml` (default
 `~/.config/hep/brain.yaml`) and `.brain.local.yaml` in the checkout. Personal
 instructions go only into the managed block in the gitignored
 `CLAUDE.local.md`. If you set `outputs.local` to a different Markdown path in a
 personal configuration, ignore that path in Git before syncing.
 
 `hep brain sync --dry-run` reports whether anything would change without writing.
-`hep brain sync --check` verifies only committed instructions, without reading
-personal configuration or writing files. It exits 4 on drift. Set
+`hep brain sync --check` compares the shared blocks, rules and reference files
+in the checkout with the current render. It also checks asset ownership, stale
+assets and file permissions (scripts, images and their hash file use `0644`).
+It never reads personal configuration or writes files. It exits 4 on drift
+without printing the changed instructions or naming the stale files. Set
 `HEP_BRAIN_RENDER_TOKEN` for a project-bound check. With that variable set,
 the check never falls back to a workspace credential.
 
-An owner or admin can approve an exact revision for **all readers of any
-checkout using the project**. Review the revision before publishing. For
-example, to approve revision 3 of an item for `accounts`:
-
-```sh
-hep brain project export-allow accounts "$ITEM_ID" --revision 3 --acknowledge-publication
-```
-
-Later revisions need separate approval. `hep brain project export-revoke accounts
-"$ITEM_ID"` removes approval for future renders, not copies already published.
-A render credential sees only approved revisions. To issue one directly into
-the current checkout's GitHub Actions secret:
+A render credential can check only the shared instructions for its project.
+To issue one directly into the current checkout's GitHub Actions secret:
 
 ```sh
 set -o pipefail
@@ -168,8 +225,8 @@ hep brain render-credential issue --project accounts --expires-in 168h \
 
 The token is written only to non-terminal stdout. Save the credential ID from
 stderr to revoke it with `hep brain render-credential revoke --project accounts
-"$CREDENTIAL_ID"`. Use `--env qa` to sign in, approve publication, and issue
-credentials for QA projects.
+"$CREDENTIAL_ID"`. Use `--env qa` to sign in and issue credentials for QA
+projects.
 
 ### Join QA Chat
 

@@ -195,7 +195,7 @@ func TestNoCommandEchoesArguments(t *testing.T) {
 			slots := map[string]int{
 				"ls": 1, "cat": 1, "edit": 1, "write": 1, "show": 1, "scope show": 1,
 				"recall": 1, "search": 1, "promote": 1, "retire": 1, "restore": 1, "confirm": 1,
-				"api": 2, "policy set": 4, "repository export-allow": 2, "repository export-revoke": 2,
+				"api": 2, "policy set": 4,
 				"render-credential issue": 1, "render-credential revoke": 2,
 				"import obsidian": 1, "import repo": 1, "import adr": 1,
 				"proposals show": 1, "proposals approve": 1, "proposals reject": 1, "proposals withdraw": 1,
