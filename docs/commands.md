@@ -67,10 +67,12 @@ is required for comments and change requests and optional for approval and
 rejection. Feedback must be nonblank and at most 8192 UTF-8 bytes. Review
 commands print a summary, not the discussion. A comment leaves votes unchanged.
 Requesting changes blocks approval until that reviewer approves instead.
-You cannot approve your own proposal. Use `hep brain proposals withdraw ID`
-to withdraw it.
+Approval uses your active session. If you maintain the scope, you can approve
+your own proposal in the Brain console, not through the CLI. Use
+`hep brain proposals withdraw ID` to withdraw it.
 
-Approval, rejection and withdrawal need a recent sign-in. If Brain requests a fresh
+Comments, change requests, rejection and withdrawal need a recent sign-in.
+If Brain requests a fresh
 sign-in (HTTP 428, exit 6), run `hep login` again (`hep --qa login` on QA), confirm
 the new code in Accounts for the same workspace and retry the command. Refreshing
 the access token alone does not count as signing in again.
