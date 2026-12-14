@@ -4,7 +4,7 @@ on:
   push:
     branches: [main]
   pull_request:
-    types: [opened, synchronize, reopened]
+    types: [opened, synchronize, reopened, ready_for_review, converted_to_draft]
 
 permissions:
   contents: read
@@ -25,7 +25,7 @@ env:
 jobs:
   go-lint:
     name: Go lint
-    if: &trusted github.event_name == 'push' || github.event.pull_request.head.repo.full_name == github.repository
+    if: &trusted (github.event_name == 'push' || github.event.pull_request.head.repo.full_name == github.repository) && !github.event.pull_request.draft
     runs-on: &runner ubuntu-24.04-arm
     timeout-minutes: 30
     steps:
