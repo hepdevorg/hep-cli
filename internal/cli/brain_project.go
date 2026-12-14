@@ -2,11 +2,9 @@ package cli
 
 import (
 	"fmt"
-	"net/http"
 	"strings"
 	"time"
 
-	"github.com/bytedance/sonic"
 	"github.com/spf13/cobra"
 
 	brainclient "github.com/hepdevorg/brains/client"
@@ -18,77 +16,6 @@ var errBrainProject = exit.New(
 	exit.Usage,
 	"provide a project slug such as accounts (1–63 lowercase letters, digits or hyphens; no leading hyphen)",
 )
-
-func (c *brainCommands) projectAdmin() *cobra.Command {
-	var (
-		revision    int64
-		acknowledge bool
-	)
-
-	group := brainGroup("project", "Manage Brain publication for a project")
-	allow := &cobra.Command{
-		Use:   "export-allow <project> <item-id>",
-		Short: "Approve one exact revision for all readers of any checkout using this project",
-		Args:  brainArgs(2, 2),
-		RunE: func(cmd *cobra.Command, args []string) error {
-			if revision < 1 || !acknowledge {
-				return exit.New(
-					exit.Usage,
-					"provide a positive --revision and --acknowledge-publication to publish it to all readers "+
-						"of any checkout using this project",
-				)
-			}
-
-			body, err := sonic.Marshal(struct {
-				Revision    int64 `json:"revision"`
-				Acknowledge bool  `json:"acknowledge_publication"`
-			}{revision, acknowledge})
-			if err != nil {
-				return err
-			}
-
-			return c.changeProjectExport(cmd, args[0], args[1], http.MethodPut, body)
-		},
-	}
-	allow.Flags().Int64Var(&revision, "revision", 0, "Exact item revision to publish")
-	allow.Flags().BoolVar(
-		&acknowledge,
-		"acknowledge-publication",
-		false,
-		"Allow all readers of any checkout using this project to see this revision",
-	)
-	group.AddCommand(allow, &cobra.Command{
-		Use:   "export-revoke <project> <item-id>",
-		Short: "Remove approval from the project's next render",
-		Args:  brainArgs(2, 2),
-		RunE: func(cmd *cobra.Command, args []string) error {
-			return c.changeProjectExport(cmd, args[0], args[1], http.MethodDelete, nil)
-		},
-	})
-
-	return group
-}
-
-func (c *brainCommands) changeProjectExport(cmd *cobra.Command, project, id, method string, body []byte) error {
-	if err := brainProjectTarget(project, id); err != nil {
-		return err
-	}
-
-	run, err := c.run(cmd)
-	if err != nil {
-		return err
-	}
-
-	if _, err := run.jsonRequest(cmd, method, "/v1/projects/"+project+"/exports/"+id, body); err != nil {
-		return err
-	}
-
-	if method == http.MethodPut {
-		return printBrainChange(cmd, true, "Brain export approved for this revision.", "")
-	}
-
-	return printBrainChange(cmd, true, "Brain export approval revoked.", "")
-}
 
 func brainProjectTarget(project, id string) error {
 	if !brainclient.ValidProjectSlug(project) {

@@ -42,8 +42,9 @@ func (c *brainCommands) sync() *cobra.Command {
 
 	cmd := &cobra.Command{
 		Use:   "sync",
-		Short: "Render instructions for the project in .brain.yaml",
-		Long: "Render committed Brain instructions and a separate gitignored personal file. " +
+		Short: "Sync approved company and project instructions into this checkout",
+		Long: "Render eligible, approved entries from /company and the project selected in .brain.yaml. " +
+			"New revisions sync once approved in Brain. Team and private additions go only to a gitignored personal file. " +
 			"Use --check to verify committed files with no writes or personal configuration. " +
 			"Use `hep login` for sync; scoped API keys cannot render. " +
 			"A project-bound HEP_BRAIN_RENDER_TOKEN is used only by --check.",
@@ -456,15 +457,18 @@ func brainSyncServiceError(err error, renderOnly bool) error {
 	switch problem.Status {
 	case http.StatusUnauthorized, http.StatusForbidden:
 		if renderOnly {
-			return exit.New(exit.Auth, "Brain refused the render credential; check its project grant")
+			return exit.New(
+				exit.Auth,
+				"Brain refused the render credential; check that it is valid for the project in .brain.yaml",
+			)
 		}
 
 		return exit.New(
 			exit.Auth,
-			"Brain refused project access; check the grant and use `hep login` for this environment without a scoped API key",
+			"Brain refused project access; check your permissions and use `hep login` without a scoped API key",
 		)
 	case http.StatusNotFound:
-		return exit.New(exit.NotFound, "Brain could not find this project or its export grant")
+		return exit.New(exit.NotFound, "Brain could not find this project; check the project slug and workspace")
 	case http.StatusBadRequest, http.StatusUnprocessableEntity, http.StatusRequestEntityTooLarge:
 		return exit.New(exit.Usage, "Brain refused the selection document; check the project and filters")
 	default:

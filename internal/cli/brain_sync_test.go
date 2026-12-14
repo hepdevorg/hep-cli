@@ -260,6 +260,8 @@ func TestBrainSyncCheckDriftAndIsolation(t *testing.T) {
 			status = http.StatusUnprocessableEntity
 		case 9:
 			status = http.StatusServiceUnavailable
+		case 10:
+			status = http.StatusNotFound
 		}
 
 		if status != 0 {
@@ -338,14 +340,18 @@ func TestBrainSyncCheckDriftAndIsolation(t *testing.T) {
 		t.Fatalf("missing unavailable service diagnostic: %s", stderr)
 	}
 
-	if requests.Load() != 9 || brainRead(t, root, "CLAUDE.local.md") != "user local text" {
+	if stderr := run(exit.NotFound); !strings.Contains(stderr, "project slug") {
+		t.Fatalf("missing project selection diagnostic: %s", stderr)
+	}
+
+	if requests.Load() != 10 || brainRead(t, root, "CLAUDE.local.md") != "user local text" {
 		t.Fatal("check retried auth using a different credential or modified personal output")
 	}
 
 	env.Source["HEP_BRAIN_RENDER_TOKEN"] = ""
 	brainExecute(t, env, "", exit.Auth, "sync", "--check")
 
-	if requests.Load() != 9 {
+	if requests.Load() != 10 {
 		t.Fatal("an empty render credential fell back to a workspace credential")
 	}
 }

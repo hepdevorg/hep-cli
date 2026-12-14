@@ -116,7 +116,13 @@ include:
 `sync` always uses the required `project` in this file, including in CI. To
 change projects, edit `project` and any project scope selectors together.
 For an existing checkout, replace old repository selectors with the project's
-scope. Selecting a project does **not** approve anything for publication.
+scope.
+
+Once an entry is approved in Brain, the next `hep brain sync` includes its
+current live revision if it matches the checkout's filters and is eligible
+for sharing. No separate project approval is needed. Shared instructions
+come only from `/company` and the selected project. Access restrictions still
+apply. Anyone who can read the checkout can read the files you commit.
 
 Use `hep brain context --project accounts`, `hep brain recall --project accounts`
 or `hep brain search --project accounts "session expiry"` to query one project
@@ -135,7 +141,7 @@ alongside the new files.
 If a mandatory learning or accepted decision overrides an exclude, sync reports
 the selection file and the zero-based `exclude` index without printing the item.
 
-For personal additions, use `$XDG_CONFIG_HOME/hep/brain.yaml` (default
+For team and private additions, use `$XDG_CONFIG_HOME/hep/brain.yaml` (default
 `~/.config/hep/brain.yaml`) and `.brain.local.yaml` in the checkout. Personal
 instructions go only into the managed block in the gitignored
 `CLAUDE.local.md`. If you set `outputs.local` to a different Markdown path in a
@@ -147,18 +153,8 @@ personal configuration or writing files. It exits 4 on drift. Set
 `HEP_BRAIN_RENDER_TOKEN` for a project-bound check. With that variable set,
 the check never falls back to a workspace credential.
 
-An owner or admin can approve an exact revision for **all readers of any
-checkout using the project**. Review the revision before publishing. For
-example, to approve revision 3 of an item for `accounts`:
-
-```sh
-hep brain project export-allow accounts "$ITEM_ID" --revision 3 --acknowledge-publication
-```
-
-Later revisions need separate approval. `hep brain project export-revoke accounts
-"$ITEM_ID"` removes approval for future renders, not copies already published.
-A render credential sees only approved revisions. To issue one directly into
-the current checkout's GitHub Actions secret:
+A render credential can check only the shared instructions for its project.
+To issue one directly into the current checkout's GitHub Actions secret:
 
 ```sh
 set -o pipefail
@@ -168,8 +164,8 @@ hep brain render-credential issue --project accounts --expires-in 168h \
 
 The token is written only to non-terminal stdout. Save the credential ID from
 stderr to revoke it with `hep brain render-credential revoke --project accounts
-"$CREDENTIAL_ID"`. Use `--env qa` to sign in, approve publication, and issue
-credentials for QA projects.
+"$CREDENTIAL_ID"`. Use `--env qa` to sign in and issue credentials for QA
+projects.
 
 ### Join QA Chat
 

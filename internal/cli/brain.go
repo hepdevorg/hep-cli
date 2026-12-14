@@ -75,7 +75,6 @@ func brainCommand(env *Env) *cobra.Command {
 		c.decision(),
 		c.imports(),
 		c.exports(),
-		c.projectAdmin(),
 		c.renderCredentials(),
 		c.api(),
 		c.init(),
