@@ -212,7 +212,7 @@ func (c *brainCommands) syncCheckout(cmd *cobra.Command, opts brainSyncOptions) 
 	}
 
 	changes, err := checkout.committedChanges(ctx, c.env, &input, committed, opts.check)
-	if opts.check && (errors.Is(err, errBrainOwnership) || err == nil && len(changes) != 0) {
+	if opts.check && (exit.CodeOf(err) == exit.Conflict || err == nil && len(changes) != 0) {
 		return exit.New(
 			exit.Conflict,
 			"Brain instructions are out of date; run `hep brain sync` and commit the managed files",
@@ -355,6 +355,10 @@ func (c *brainCheckoutFS) committedChanges(
 	}
 
 	for _, file := range committed.Files {
+		if brainclient.IsReferenceAsset(file.Path) {
+			continue
+		}
+
 		current, err := c.read(file.Path)
 		if err != nil {
 			return nil, err
@@ -365,7 +369,12 @@ func (c *brainCheckoutFS) committedChanges(
 		}
 	}
 
-	return changes, nil
+	assets, err := c.planAssets(committed.Files, check)
+	if err != nil {
+		return nil, err
+	}
+
+	return append(changes, assets...), nil
 }
 
 func (c *brainCommands) syncRun(cmd *cobra.Command, token string, renderOnly bool) (*brainRun, error) {

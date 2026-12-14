@@ -73,7 +73,9 @@ func openBrainCheckout(env *Env) (*brainCheckoutFS, error) {
 }
 
 func brainOutputPath(path string) bool {
-	if path == "" || len(path) > 512 {
+	// The ledger is a file, never an output directory (or its ancestor).
+	if path == "" || len(path) > 512 ||
+		len(path) >= len(brainAssetLedger) && brainPathsOverlap(path, brainAssetLedger) {
 		return false
 	}
 

@@ -144,16 +144,30 @@ For HTTP clients, use an in-process fixture server with a test-specific handler.
 Each marker starts a section and must be on its own line. A decision or learning
 can include up to 32 distinct, nonempty sections. Both root files are optional.
 Under `docs/`, use lowercase path components made of letters, digits, underscores
-and hyphens, starting with a letter or digit, and end the filename in `.md`.
-Keep the entire path within 240 bytes. Don't put instruction files such as
-`agents.md` or `claude.md` under `docs/`. Keep relative Markdown links within
-the same item. Without markers, a decision defaults to `AGENTS.md` and a
-learning to `LEARNINGS.md`.
+and hyphens, starting with a letter or digit. Keep the entire path within 240
+bytes. Don't put instruction files such as `agents.md` or `claude.md` under
+`docs/`. Keep relative Markdown links within the same item. Without markers, a
+decision defaults to `AGENTS.md` and a learning to `LEARNINGS.md`.
 
-Brain combines approved contributions for each destination. `hep brain sync`
-updates one marked block per file, preserving text outside it. Path-specific
-rules under `.claude/rules/brain/` are managed as whole files. Commit
-`.brain.yaml`, the changes to `.gitignore`, the shared outputs and any removals.
+References under `docs/` can be:
+
+- Markdown (`.md`). Brain combines approved contributions to the same file.
+  `hep brain sync` updates one marked block, preserving text outside it.
+- Scripts (`.sh`, `.py`, `.js`, `.ts`, `.sql`). Put plain UTF-8 source in the
+  section, without a code fence. Use LF line endings. Sync preserves indentation
+  and adds a final newline if missing. It never runs the script.
+- Images (`.png`, `.jpg`, `.jpeg`). Use one line of standard base64 without a
+  data URL prefix. Sync writes the decoded image, not the base64 text. Keep
+  the image within 512 KiB decoded, 4,096 pixels per side and 8 megapixels.
+
+Give each script or image its own path. They don't merge. Sync writes them as
+whole, non-executable files without Markdown markers. It records the SHA-256
+hash of each file in `docs/.brain-assets.json`. Commit that file together with
+the assets. Don't edit it by hand or use its path for another output.
+
+Path-specific rules under `.claude/rules/brain/` are also managed as whole
+files. Commit `.brain.yaml`, the changes to `.gitignore`, the shared outputs
+and any removals.
 
 Override the defaults in `.brain.yaml` if needed:
 
@@ -171,10 +185,16 @@ each other and the rendered documents. Sync adjusts Markdown links for custom
 locations. Paths must stay inside the checkout and cannot use symlinks.
 
 When a destination moves or is no longer needed, sync removes only Brain-owned
-blocks and rules. It checks Git's index, the default destinations and unignored
-Markdown files under `docs/`. Remove any previous custom output outside those
-locations yourself if it was never tracked. If two outputs conflict or the
-markers are ambiguous, fix the paths or markers and rerun sync.
+content. For blocks and rules it checks Git's index, the default destinations
+and unignored Markdown files under `docs/`. Remove any previous custom Markdown
+output outside those locations yourself if it was never tracked. If two outputs
+conflict or the markers are ambiguous, fix the paths or markers and rerun sync.
+
+For scripts and images, sync checks ownership before writing any changes. It
+won't overwrite an existing file without a recorded hash, even if its contents
+match, or replace or remove a file whose contents have changed locally. Move
+your copy aside or restore the committed file and its hash before retrying.
+Sync removes `docs/.brain-assets.json` when the last asset retires.
 
 If a mandatory learning or accepted decision overrides an exclude, sync reports
 the selection file and the zero-based `exclude` index without printing the item.
@@ -186,8 +206,9 @@ instructions go only into the managed block in the gitignored
 personal configuration, ignore that path in Git before syncing.
 
 `hep brain sync --dry-run` reports whether anything would change without writing.
-`hep brain sync --check` compares the shared blocks and rules in the checkout
-with the current render, including the contents of each reference document.
+`hep brain sync --check` compares the shared blocks, rules and reference files
+in the checkout with the current render. It also checks asset ownership, stale
+assets and file permissions (scripts, images and their hash file use `0644`).
 It never reads personal configuration or writes files. It exits 4 on drift
 without printing the changed instructions or naming the stale files. Set
 `HEP_BRAIN_RENDER_TOKEN` for a project-bound check. With that variable set,

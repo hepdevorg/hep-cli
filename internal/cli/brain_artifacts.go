@@ -26,11 +26,12 @@ var errBrainOwnership = exit.New(
 )
 
 type brainFileChange struct {
-	before brainCheckoutFile
-	body   []byte
-	path   string
-	mode   fs.FileMode
-	remove bool
+	before     brainCheckoutFile
+	body       []byte
+	path       string
+	mode       fs.FileMode
+	remove     bool
+	verifyOnly bool
 }
 
 func (c *brainCheckoutFS) apply(changes []brainFileChange) error {
@@ -53,6 +54,10 @@ func (c *brainCheckoutFS) apply(changes []brainFileChange) error {
 	}
 
 	for _, change := range changes {
+		if change.verifyOnly {
+			continue
+		}
+
 		if change.remove {
 			if err := c.root.Remove(change.path); err != nil && !errors.Is(err, fs.ErrNotExist) {
 				return errBrainWrite

@@ -238,6 +238,11 @@ func TestBrainSyncRejectsUnsafeContributions(t *testing.T) {
 		want                       exit.Code
 	}{
 		{"traversal", `{"path":"docs/../../outside.md","content":"x"}`, "", "", exit.Failure},
+		{"asset traversal", `{"path":"docs/../outside.py","content":"x"}`, "", "", exit.Failure},
+		{"invalid image", `{"path":"docs/bad.png","content":"bm90IHBuZw=="}`, "", "", exit.Failure},
+		{"invalid script", `{"path":"docs/bad.sh","content":"bad\u0000script"}`, "", "", exit.Failure},
+		{"ledger as rule directory", file, "outputs: {path_rules: Docs/.brain-assets.json}\n", "", exit.Usage},
+		{"ledger as parent", file, "", "outputs: {local: docs/.brain-assets.json/local.md}\n", exit.Usage},
 		{"root", `{"path":"AGENTS.md","content":"x"}`, "", "", exit.Failure},
 		{"nested instructions", `{"path":"docs/agents.md","content":"x"}`, "", "", exit.Failure},
 		{"duplicate", file + "," + file, "", "", exit.Failure},
