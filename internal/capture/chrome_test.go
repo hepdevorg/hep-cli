@@ -35,7 +35,7 @@ func launch(t *testing.T) *capture.Chrome {
 		t.Skip("no Chrome on this machine:", err)
 	}
 
-	chrome, err := capture.Launch(context.Background(), path, capture.ChromeEnv(config.FromEnviron().Get))
+	chrome, err := capture.Launch(context.Background(), path, capture.ChromeEnv(config.FromEnviron()))
 	if err != nil {
 		t.Fatal(err)
 	}

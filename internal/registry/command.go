@@ -216,8 +216,10 @@ func AgentKey(source, name string) string {
 	return "git:" + strings.TrimPrefix(source, "https://") + "::" + name
 }
 
-// Env is the tools' environment: source with telemetry off and git fetching
-// only from the Registry. Git reads no global or system configuration and
+// Env is the tools' environment: the variables of source a child may read
+// (config.Source.Child: the network, Node and install-destination variables,
+// no product or provider key, no SSH agent), with telemetry off and git
+// fetching only from the Registry. Git reads no global or system configuration and
 // only hep's GIT_CONFIG_* settings (a rewrite of the user's could win over
 // hep's); every https, http, git, ssh and file URL is rewritten to the
 // Registry's git origin (which keeps its own URLs), SSH cannot run, no
@@ -253,26 +255,5 @@ func Env(source config.Source, git string, key []byte) []string {
 		extra["GIT_CONFIG_KEY_"+n], extra["GIT_CONFIG_VALUE_"+n] = setting[0], setting[1]
 	}
 
-	return Environ(source, extra)
-}
-
-// Environ is source with extra set, as NAME=value entries in name order.
-func Environ(source config.Source, extra map[string]string) []string {
-	merged := make(map[string]string, len(source)+len(extra))
-	for name, value := range source {
-		merged[name] = value
-	}
-
-	for name, value := range extra {
-		merged[name] = value
-	}
-
-	env := make([]string, 0, len(merged))
-	for name, value := range merged {
-		env = append(env, name+"="+value)
-	}
-
-	slices.Sort(env)
-
-	return env
+	return source.Child(extra, config.Names(config.NetworkNames, config.NodeNames, config.DestinationNames)...)
 }

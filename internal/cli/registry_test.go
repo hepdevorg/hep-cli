@@ -33,12 +33,14 @@ const (
 	greeterID     = "01a213e2-968d-70e8-9e6b-b52efefaef26"
 )
 
-// fakeNPM's `ci` installs the fake skills CLI from $FAKE_SKILLS.
-const fakeNPM = `#!/bin/sh
+// fakeNPM's `ci` installs the fake skills CLI script at skills.
+func fakeNPM(skills string) string {
+	return `#!/bin/sh
 /bin/mkdir -p node_modules/skills node_modules/.bin
 printf '{"version":"1.9.0"}' > node_modules/skills/package.json
-/bin/cp "$FAKE_SKILLS" node_modules/.bin/skills
+/bin/cp '` + skills + `' node_modules/.bin/skills
 `
+}
 
 func writeScript(t *testing.T, path, body string) {
 	t.Helper()
@@ -89,11 +91,11 @@ func newRegistryFixture(t *testing.T) (*fixture, *fakeRegistry) {
 	f := newFixture(t)
 	skills := toolScript(t, "skills")
 	writeScript(t, f.path("bin/fake-skills"), skills)
-	writeScript(t, f.path("bin/npm"), fakeNPM)
+	writeScript(t, f.path("bin/npm"), fakeNPM(f.path("bin/fake-skills")))
 	writeScript(t, f.path("bin/node"), "#!/bin/sh\necho v22.21.1\n")
 
 	f.env = config.Source{
-		"FAKE_SKILLS": f.path("bin/fake-skills"), "XDG_DATA_HOME": privateDir(t),
+		"XDG_DATA_HOME":    privateDir(t),
 		"GIT_CONFIG_COUNT": "1", "GIT_CONFIG_KEY_0": "core.askPass", "GIT_CONFIG_VALUE_0": "",
 	}
 
@@ -265,6 +267,131 @@ func (f *fixture) registryPackages() []gateway.Package {
 	}
 
 	return report.Registry.Packages
+}
+
+// TestRegistryToolsGetNoAmbientKeys: the pinned tools (and the git they run)
+// get the Registry's key only as git's bearer header to the Registry, and
+// no product or provider key the person exported; the key is no argument.
+func TestRegistryToolsGetNoAmbientKeys(t *testing.T) {
+	t.Parallel()
+
+	f, fake := newRegistryFixture(t)
+	f.env["FAKE_RECORD_ENV"] = "1"
+
+	ambient := []string{
+		"HEP_FLOWS_API_KEY", "HEP_TODO_API_KEY", "HEP_APPROVALS_API_KEY", "HEP_PUBLISH_API_KEY", "HEP_CHAT_API_KEY",
+		"OPENAI_API_KEY", "ANTHROPIC_API_KEY", "GITHUB_TOKEN", "NPM_TOKEN", "NPM_CONFIG__AUTHTOKEN", "HF_TOKEN",
+		"AWS_SECRET_ACCESS_KEY", "GIT_ASKPASS_TOKEN", "NPM_CONFIG_OTP", "NPM_CONFIG_USERCONFIG", "NODE_OPTIONS",
+		"SSH_AUTH_SOCK",
+	}
+	for _, name := range ambient {
+		f.env[name] = "synthetic-" + name
+	}
+
+	f.env["HTTPS_PROXY"] = "http://proxy.test:3128"
+
+	stdout, stderr, code := f.installRegistryKey(
+		testKey,
+		"--key-stdin",
+		"--yes",
+		"--agent",
+		"reviewer",
+		"--skill",
+		"pdf",
+		"--harness",
+		"omp,claude-code",
+	)
+	if code != 0 {
+		t.Fatalf("install registry = %d, %q, %q", code, stdout, stderr)
+	}
+
+	recorded := f.read("tools.fullenv")
+	if strings.Count(recorded, "agnthub\n") == 0 || strings.Count(recorded, "skills\n") == 0 {
+		t.Fatalf("a tool did not run:\n%s", recorded)
+	}
+
+	for _, name := range ambient {
+		if strings.Contains(recorded, name) || strings.Contains(recorded, "synthetic-") {
+			t.Fatalf("a tool got the ambient %s:\n%s", name, recorded)
+		}
+	}
+
+	// What the tools need stays, and the Registry's key is only git's bearer
+	// header for the Registry's origin: never an argument, never a variable
+	// of its own.
+	header := "http." + f.registryURL + "/git/.extraHeader"
+	if !strings.Contains(recorded, "HTTPS_PROXY=http://proxy.test:3128") ||
+		!strings.Contains(recorded, "HOME="+f.home) ||
+		!strings.Contains(recorded, "="+header) ||
+		!strings.Contains(recorded, "=Authorization: Bearer "+testKey) {
+		t.Fatalf("a tool lost what it needs or the Registry's bearer:\n%s", recorded)
+	}
+
+	for _, line := range strings.Split(recorded, "\n") {
+		if strings.Contains(line, testKey) && !strings.HasPrefix(line, "GIT_CONFIG_VALUE_") {
+			t.Fatalf("the key is in %q", line)
+		}
+	}
+
+	if strings.Contains(f.read("tools.log")+stdout+stderr, testKey) || fake.requests.Load() == 0 {
+		t.Fatal("the key is on an argument or output, or nothing authenticated")
+	}
+}
+
+// TestRegistryInstallsWhereTheEnvironmentPointsTheHarnesses: the pinned
+// installers get the destination variables hep verifies against
+// (CLAUDE_CONFIG_DIR, PI_CONFIG_DIR), so an agent and a skill land in the
+// directories the person's harnesses read and hep records them as installed.
+func TestRegistryInstallsWhereTheEnvironmentPointsTheHarnesses(t *testing.T) {
+	t.Parallel()
+
+	f, _ := newRegistryFixture(t)
+	f.env["CLAUDE_CONFIG_DIR"] = f.path("alt/claude")
+	f.env["PI_CONFIG_DIR"] = ".alt-omp"
+
+	stdout, stderr, code := f.installRegistryKey(
+		testKey,
+		"--key-stdin",
+		"--yes",
+		"--agent",
+		"reviewer",
+		"--skill",
+		"pdf",
+		"--harness",
+		"omp,claude-code",
+	)
+	if code != 0 {
+		t.Fatalf("install registry = %d, %q, %q", code, stdout, stderr)
+	}
+
+	for _, placed := range []string{
+		"alt/claude/agents/reviewer.md", ".alt-omp/agent/agents/reviewer.md",
+		"alt/claude/skills/pdf/SKILL.md",
+	} {
+		if !f.exists(placed) {
+			t.Errorf("%s was not installed", placed)
+		}
+	}
+
+	for _, unmoved := range []string{".claude", ".omp"} {
+		if f.exists(unmoved) {
+			t.Errorf("a tool installed into the default %s the environment moved", unmoved)
+		}
+	}
+
+	paths := map[string]bool{}
+	for _, pkg := range f.registryPackages() {
+		paths[pkg.Path] = true
+	}
+
+	for _, verified := range []string{
+		"alt/claude/agents/reviewer.md", ".alt-omp/agent/agents/reviewer.md",
+		"alt/claude/skills/pdf",
+	} {
+		if !paths[f.path(verified)] {
+			t.Errorf("hep did not record %s as installed: %v", verified, paths)
+		}
+	}
 }
 
 // TestRegistryInstallAndUninstall: hep points agnthub's skill installer at

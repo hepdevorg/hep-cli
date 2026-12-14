@@ -396,7 +396,7 @@ func (r *approvalsRun) browser(ctx context.Context) (capture.Browser, error) {
 		return nil, exit.With(exit.Blocked, err)
 	}
 
-	chrome, err := capture.Launch(ctx, path, capture.ChromeEnv(r.env.Source.Get))
+	chrome, err := capture.Launch(ctx, path, capture.ChromeEnv(r.env.Source))
 	if err != nil {
 		return nil, exit.With(exit.Blocked, err)
 	}

@@ -21,15 +21,12 @@ type Git func(ctx context.Context, args ...string) ([]byte, error)
 // gitTimeout bounds one git command.
 const gitTimeout = 30 * time.Second
 
-// ExecGit runs git in dir with the environment of source, less hep's own
-// HEP_* variables: they hold keys git and its hooks have no use for.
+// ExecGit runs git in dir with the environment a child may read from source
+// (config.Source.Child), the network settings of a lazy partial-clone fetch
+// and git's repository, configuration and SSH agent variables: no key of
+// hep's or provider key reaches git or its hooks.
 func ExecGit(source config.Source, dir string) Git {
-	env := make([]string, 0, len(source))
-	for key, value := range source {
-		if !strings.HasPrefix(key, "HEP_") {
-			env = append(env, key+"="+value)
-		}
-	}
+	env := source.Child(nil, config.Names(config.NetworkNames, config.GitNames)...)
 
 	return func(ctx context.Context, args ...string) ([]byte, error) {
 		ctx, cancel := context.WithTimeout(ctx, gitTimeout)

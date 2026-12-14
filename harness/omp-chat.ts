@@ -5,7 +5,7 @@ import { createInterface } from "node:readline";
 import type { ExtensionAPI, ExtensionContext } from "@oh-my-pi/pi-coding-agent";
 
 import { registerChatAgents } from "./omp-chat-agents.ts";
-import { chatSeat, registerChatDM, validChatUUID } from "./omp-chat-dm.ts";
+import { browserNames, chatSeat, helperEnvironment, registerChatDM, validChatUUID } from "./omp-chat-dm.ts";
 import { type FeedOptions, registerChatFeed } from "./omp-chat-feed.ts";
 import { registerChatSubscriptions } from "./omp-chat-subscriptions.ts";
 
@@ -31,9 +31,9 @@ export function approvalPage(event: unknown, issuer: string | undefined): { url:
   }
 }
 
-function enrollDevice(helper: string, args: string[], signal: AbortSignal, showApproval: ShowApproval): Promise<JoinResult> {
+export function enrollDevice(helper: string, args: string[], signal: AbortSignal, showApproval: ShowApproval): Promise<JoinResult> {
   const { promise, resolve } = Promise.withResolvers<JoinResult>();
-  const child = spawn(helper, args, { stdio: ["ignore", "pipe", "pipe"], timeout: 10 * 60_000 + 30_000 });
+  const child = spawn(helper, args, { stdio: ["ignore", "pipe", "pipe"], timeout: 10 * 60_000 + 30_000, env: helperEnvironment(process.env, browserNames) });
   const stop = () => child.kill();
   signal.addEventListener("abort", stop, { once: true });
   if (signal.aborted) stop();

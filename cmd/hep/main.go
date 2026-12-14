@@ -8,7 +8,6 @@ import (
 	"os/exec"
 	"os/signal"
 	"runtime"
-	"strings"
 	"syscall"
 	"time"
 
@@ -32,18 +31,19 @@ var holdLimit = 20 * time.Second
 
 func main() {
 	ctx, stop := withSignals(context.Background(), os.Exit, interruptGrace)
+	source := config.FromEnviron()
 	env := &cli.Env{
 		Stdin:      os.Stdin,
 		Stdout:     os.Stdout,
 		Stderr:     os.Stderr,
-		Source:     config.FromEnviron(),
+		Source:     source,
 		Keyring:    credentials.OS(),
 		Terminal:   isTerminal,
 		ReadSecret: readSecret,
 		Executable: os.Executable,
 		Getwd:      os.Getwd,
-		OpenURL:    openURL,
-		EditBrain:  editBrain,
+		OpenURL:    openURL(source),
+		EditBrain:  editBrain(source),
 	}
 
 	code := cli.Execute(ctx, env, os.Args[1:])
@@ -53,8 +53,15 @@ func main() {
 }
 
 // editBrain runs only the person's configured editor, never text from Brain.
-// Pass the temp path as a shell argument, not as part of the command text.
-func editBrain(ctx context.Context, editor, path string) error {
+// The editor gets the variables a child may read from source and those that
+// find the person's desktop session (a graphical editor), no key.
+func editBrain(source config.Source) func(ctx context.Context, editor, path string) error {
+	return func(ctx context.Context, editor, path string) error { return runEditor(ctx, source, editor, path) }
+}
+
+// runEditor passes the temp path as a shell argument, not as part of the
+// command text.
+func runEditor(ctx context.Context, source config.Source, editor, path string) error {
 	//nolint:gosec // The user explicitly configures the local editor; the private draft path is a separate argument.
 	command := exec.CommandContext(
 		ctx,
@@ -65,13 +72,7 @@ func editBrain(ctx context.Context, editor, path string) error {
 		path,
 	)
 	command.Stdin, command.Stdout, command.Stderr = os.Stdin, os.Stderr, os.Stderr
-	command.Env = []string{}
-
-	for _, item := range os.Environ() {
-		if !strings.HasPrefix(item, "HEP_BRAIN_API_KEY=") {
-			command.Env = append(command.Env, item)
-		}
-	}
+	command.Env = source.Child(nil, config.BrowserNames...)
 
 	return command.Run()
 }
@@ -188,12 +189,22 @@ func isTerminal(stream any) bool {
 }
 
 // openURL opens url in the default browser: open on macOS, xdg-open on
-// Linux (the platforms hep is released for).
-func openURL(ctx context.Context, url string) error {
+// Linux (the platforms hep is released for). The opener gets the variables
+// a child may read from source and those that find the person's browser
+// session, no key.
+func openURL(source config.Source) func(ctx context.Context, url string) error {
 	opener := "xdg-open"
 	if runtime.GOOS == "darwin" {
 		opener = "open"
 	}
 
-	return exec.CommandContext(ctx, opener, url).Run() //nolint:gosec // url is an https URL the Publish API returned.
+	return func(ctx context.Context, url string) error { return runOpener(ctx, source, opener, url) }
+}
+
+func runOpener(ctx context.Context, source config.Source, opener, url string) error {
+	// G204: url is an https URL the Publish API returned.
+	command := exec.CommandContext(ctx, opener, url) //nolint:gosec // see above.
+	command.Env = source.Child(nil, config.BrowserNames...)
+
+	return command.Run()
 }
