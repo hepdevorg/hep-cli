@@ -32,6 +32,7 @@ var origins = [...]struct {
 	{"HEP_ACCOUNTS_API_URL", "hepos Accounts API", func(p *Profile) *string { return &p.AccountsAPI }},
 	{"HEP_ACCOUNTS_CONSOLE_URL", "hepos Accounts console", func(p *Profile) *string { return &p.AccountsConsole }},
 	{"HEP_GATEWAY_URL", "hepos Gateway", func(p *Profile) *string { return &p.Gateway }},
+	{"HEP_GATEWAY_CONTROL_URL", "hepos Gateway API", func(p *Profile) *string { return &p.GatewayControl }},
 	{"HEP_GATEWAY_CONSOLE_URL", "hepos Gateway console", func(p *Profile) *string { return &p.Console }},
 	{"HEP_TODO_API_URL", "hepos Todo API", func(p *Profile) *string { return &p.TodoAPI }},
 	{"HEP_TODO_CONSOLE_URL", "hepos Todo console", func(p *Profile) *string { return &p.TodoConsole }},

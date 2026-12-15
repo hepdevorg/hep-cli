@@ -40,6 +40,8 @@ Accounts manages sign-in and workspace membership for hepos. Use [`hep login`](d
 
 Give your coding assistant access to the AI models your team makes available. Run `hep install gateway --dry-run` to preview the setup, or follow the [Gateway setup and sign-in guide](docs/commands.md#hepos-gateway-login-mode-the-default) for Claude Code, Codex, OpenCode, Pi, or omp.
 
+Use [`hep byok`](docs/commands.md#provider-credentials-byok) to check your own provider connections, connect eligible accounts in your browser, or set a workspace API key without putting it on the command line.
+
 ### hepos MCP Gateway
 
 Give your coding assistant access to your workspace's approved third-party MCP tools through one connection. Preview the setup with `hep install hepm --dry-run`. [MCP Gateway setup](docs/commands.md#hepos-mcp-gateway-hepm)

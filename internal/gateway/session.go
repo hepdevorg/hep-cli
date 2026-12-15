@@ -330,7 +330,7 @@ func (s *Service) cacheToken(profile Profile, audience Audience, token *AccessTo
 }
 
 // forgetTokens deletes the cached access tokens of every audience but keep
-// (empty: all), the account API's included for hep's own sign-in. They are
+// (empty: all), including hep's on-demand audiences. They are
 // bound to their sign-in's ID, which no later sign-in shares, so one left
 // behind (in an unreachable keyring) is never handed out: deleting them is
 // tidying, and its errors are ignored.
@@ -343,8 +343,10 @@ func (s *Service) forgetTokens(profile Profile, keep string) {
 	}
 
 	if !profile.chatDevice {
-		//nolint:errcheck,gosec // Best effort, as above.
-		s.SessionStore.Delete(profile.TokenName(accountsAudience))
+		for _, audience := range onDemandAudiences {
+			//nolint:errcheck,gosec // Best effort, as above.
+			s.SessionStore.Delete(profile.TokenName(audience))
+		}
 	}
 }
 

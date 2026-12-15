@@ -13,6 +13,7 @@ require (
 	github.com/hepdevorg/brains v0.0.0-20261214223550-4f4816615aef
 	github.com/hepdevorg/hepf v0.0.0-20261201144745-621dfc5d284a
 	github.com/hepdevorg/hepflows v0.0.0-20261130155506-76cc406849fc
+	github.com/hepdevorg/hepg/sdk/byok v0.0.0-20261215011613-d28da621582a
 	github.com/hepdevorg/hepos-approvals v0.0.0-20261128214356-5d9289ccb785
 	github.com/hepdevorg/hept v0.0.0-20261128215418-ac03c03d615c
 	github.com/pelletier/go-toml/v2 v2.4.3

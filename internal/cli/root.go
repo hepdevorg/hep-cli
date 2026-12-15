@@ -207,7 +207,7 @@ func New(env *Env) *cobra.Command {
 	root.AddCommand(versionCommand(env), loginCommand(env), logoutCommand(env), keyCommand(env), installCommand(env),
 		uninstallCommand(env), statusCommand(env), gatewayCommand(env), mcpCommand(env), approvalsCommand(env),
 		registryCommand(env), nativeSkillCommand(env), nativeSubagentCommand(env), todoCommand(env), flowsCommand(env),
-		publishCommand(env), chatCommand(env), brainCommand(env), workspacesCommand(env))
+		publishCommand(env), chatCommand(env), brainCommand(env), workspacesCommand(env), byokCommand(env))
 	requireArgs(root)
 
 	return root
