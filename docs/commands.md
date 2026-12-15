@@ -9,7 +9,7 @@
 | `hep version [--json]`, `hep --version` | The version, commit and platform of this build |
 | `hep byok [PROVIDER [connect\|set-api-key]] [--workspace]` | List or connect [Gateway provider credentials](#provider-credentials-byok), personal by default |
 | `hep version --check [--json]` | Also look for a newer hep release and say how to upgrade; see [Update check](#update-check) |
-| `hep install [product]` | Set up hepos products in your harnesses: without a product, pick them (in a terminal; `--yes` takes every one but the Registry, which needs picks), then show what is installed. Products: `gateway` (omp, Claude Code, Codex, OpenCode and Pi), `hepm`, `registry` and `suite`; `--auth login\|key`, login by default (`suite` is login only); `--omp-profile <name>\|all` (repeatable) picks [omp profiles](#omp-profiles) |
+| `hep install [product]` | Set up hepos products in your harnesses: without a product, pick them (in a terminal; `--yes` takes every one but the Registry, which needs picks), then show what is installed. Products: `gateway` (omp, Claude Code, Codex, OpenCode and Pi), `hepm` and `registry`; `--auth login\|key`, login by default; `--omp-profile <name>\|all` (repeatable) picks [omp profiles](#omp-profiles) |
 | `hep status [--env]` | What hep installed, per product and harness (each omp profile apart): each harness's version, its sign-in or key, the Gateway's `/v1/models` check, drift, and for Claude Code its helper, mapped models and plugin (`--json`: one document keyed by product; see [Claude Code](#claude-code)) |
 | `hep uninstall <product>` | Remove a product and restore what was there before, from every omp profile unless `--omp-profile` names some (`--logout` also deletes the product's key, signs hep out once no remaining install uses its sign-in, and for the Gateway signs the harnesses out where possible) |
 | `hep login [--env]`, `hep logout [--env]` | Start or revoke the one human hepos sign-in for that environment |
@@ -32,7 +32,7 @@
 | `hep approvals check ID [--revision R]`, `hep approvals check --pr N [--repository …]` | Whether the current revision is approved for the local `HEAD` (exit 0, 7, 8, 9, or 3 with no linked proposal) |
 | `hep approvals withdraw ID` | Withdraw a proposal |
 | `hep claude [--direct] [--] [claude arguments]` | Start Claude Code with the arguments given; `--direct` runs the session on your own claude.ai login and Anthropic's models instead of hepos Gateway; see [Direct sessions](#direct-sessions) |
-| `hep mcp serve --server hepm\|suite --auth login\|key` | The stdio MCP server harnesses start for hepos MCP Gateway or the hepos Suite MCP; adds an access token from hep's sign-in (login) or, for hepm, the stored key (key) to each request |
+| `hep mcp serve --server hepm --auth login\|key` | The stdio MCP server harnesses start for hepos MCP Gateway; adds an access token from hep's sign-in (login) or the stored key (key) to each request |
 
 Every command but `hep claude` accepts `--json` for one machine-readable JSON document on stdout;
 help stays text.
@@ -363,7 +363,7 @@ hep logout    # revoke it at the issuer and delete it
 `hep` uses production unless you pass `--qa`. Use `hep login --qa` to sign in to QA.
 Open the address the CLI shows, confirm the code and select the workspace in Accounts.
 Sign-ins are separate per environment. The approval page lists the products the workspace grants. Gateway,
-Suite MCP, MCP Gateway, Registry, Flows, Todo, Approvals, Publish, Chat and Brain can use the same sign-in,
+MCP Gateway, Registry, Flows, Todo, Approvals, Publish, Chat and Brain can use the same sign-in,
 but each gets its own short-lived access token. The sign-in lasts up to 30 days and can sit idle
 for up to seven days. `hep login` lists the products: those not checked during redemption are
 checked when a command first asks for their token. Harnesses that sign in on their own still use
@@ -631,8 +631,7 @@ product. In key mode (`--auth key`) each product keeps its own copy of a scoped 
 (`hep_…`, each with only that product's grants); `--key-stdin` reads one key per
 line from a pipe (never a terminal: there, leave it out and paste each key at the no-echo
 prompt), one for each picked product in picker order except the Registry (without a terminal
-`hep install` skips it; use `hep install registry --agent ...`) and the Suite MCP (login only:
-`hep install --auth key` skips it), all read and checked before any product runs.
+`hep install` skips it; use `hep install registry --agent ...`), all read and checked before any product runs.
 
 In a terminal (without `--yes` or `--dry-run`), once the products are installed, `hep install`
 also offers hepos Brain for the Git checkout you run it in when that has no `.brain.yaml`: it asks
@@ -832,27 +831,12 @@ that lock for 10 s, or the lock changes under hep, hep gives up without writing.
 has refreshed for 10 s is never broken: hep stops and asks you to quit Claude Code and remove the
 empty `.claude.json.lock` directory.
 
-### hepos Suite MCP (suite)
-
-```sh
-hep install suite --env qa --harness omp,claude-code,codex,opencode,pi --yes
-hep uninstall suite --env qa            # keeps hep's sign-in
-hep uninstall suite --env qa --logout   # also signs hep out once no install of any product uses its sign-in
-```
-
-The Suite MCP router (`https://mcp.os.qa.hepinfra.dev/` on QA, `https://mcp.os.hep.dev/` on prod)
-serves the tools of the hepos products your workspace turned on as one MCP server. `hep install
-suite` adds it to each harness exactly as for hepm (same files, same backups, the same Claude Code
-lock), as a stdio server named `suite-qa` (`suite` on prod) that runs `hep mcp serve --env qa
---server suite --auth login` by hep's absolute path. The Suite takes only a person's access
-token, so it runs on hep's sign-in alone: there is no key mode, no `--auth` and no `--key-stdin`
-(`hep install --auth key` skips it, and its server refuses `--auth key`). The server mints
-tokens for the Suite's audience, its origin (with `mcp`), renews them as for hepm, and after a
-refusal (401, or the router's 403 `access_denied`) sends once more with a token it has not sent; a sign-in that does not grant the Suite (also once the
-workspace turns it off while the server runs) answers the request with that message and `hep
-login`, and the server stops (exit 5). Installing in a terminal without a sign-in signs in. `hep status`
-shows each install and hep's sign-in (no key). `hep uninstall suite --logout` has no key to
-delete: it signs hep out once no install of any product uses its sign-in.
+hep no longer has the retired hepos Suite MCP (`suite`); hepos MCP Gateway replaces it, and `hep
+uninstall suite` no longer exists. An install of it made by an earlier hep stays in hep's install
+manifest, where `hep status` ignores it and it keeps nothing signed in, while each harness's
+`suite-qa` server (`suite` on prod) fails to start until you remove it from that harness's MCP
+configuration by hand (omp `mcp.json`, Claude Code `.claude.json`, Codex `config.toml`, OpenCode
+and Pi configuration).
 
 ### hepos Registry (registry)
 
@@ -1109,7 +1093,6 @@ hosts, set one variable per origin; each applies on top of the chosen `--env`:
 | `HEP_REGISTRY_API_URL` | hepos Registry API |
 | `HEP_REGISTRY_GIT_URL` | hepos Registry git |
 | `HEP_REGISTRY_CONSOLE_URL` | hepos Registry console |
-| `HEP_SUITE_MCP_URL` | hepos Suite MCP (also its sign-in audience) |
 | `HEP_CHAT_API_URL` | hepos Chat API |
 | `HEP_CHAT_CONSOLE_URL` | hepos Chat console |
 | `HEP_BRAIN_API_URL` | hepos Brain API |

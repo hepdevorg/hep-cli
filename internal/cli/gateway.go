@@ -84,32 +84,17 @@ type productKey struct {
 	install string
 }
 
-// errNoKey: the run's product has no key (a login-only product's run).
-var errNoKey = errors.New("this hepos product has no key: it runs only on hep's sign-in")
-
 // loadKey, saveKey and deleteKey read, store and delete the run's product
-// key; a run without one (a login-only product) never touches the store.
+// key.
 func (r *gatewayRun) loadKey() ([]byte, credentials.Location, error) {
-	if r.key.credential == "" {
-		return nil, "", errNoKey
-	}
-
 	return r.service.Store.Load(r.key.credential)
 }
 
 func (r *gatewayRun) saveKey(key []byte) (credentials.Location, error) {
-	if r.key.credential == "" {
-		return "", errNoKey
-	}
-
 	return r.service.Store.Save(r.key.credential, key)
 }
 
 func (r *gatewayRun) deleteKey() error {
-	if r.key.credential == "" {
-		return errNoKey
-	}
-
 	return r.service.Store.Delete(r.key.credential)
 }
 

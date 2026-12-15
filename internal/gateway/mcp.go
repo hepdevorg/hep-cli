@@ -10,7 +10,7 @@ import (
 // `hep mcp serve`, a local stdio server that adds hep's credential: no
 // configuration file holds a key or a token.
 type MCPServer struct {
-	// ID is the `hep mcp serve --server` value (hepm, suite).
+	// ID is the `hep mcp serve --server` value (hepm).
 	ID string
 	// Name is the server's name in each harness's configuration: ID for
 	// prod, ID-<env> otherwise (hepm-qa), as the Gateway's provider is named.

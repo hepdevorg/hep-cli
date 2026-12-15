@@ -297,31 +297,6 @@ func TestRegistryInstallPerOMPProfile(t *testing.T) {
 	}
 }
 
-// TestSuiteInstallPerOMPProfile: the login-only Suite installs into the named
-// omp profiles and removes one profile's alone.
-func TestSuiteInstallPerOMPProfile(t *testing.T) {
-	t.Parallel()
-
-	f := newFixture(t)
-	f.withOMPProfiles()
-	f.suite = newSuiteServer(t, f.issuer).URL
-	f.login()
-
-	f.mustRun("", "install", "suite", "--yes", "--harness", "omp", "--omp-profile", "all")
-
-	for _, dir := range []string{".omp/agent", ".omp/profiles/work/agent", ".omp/profiles/home/agent"} {
-		if !strings.Contains(f.read(dir+"/mcp.json"), "suite-qa") {
-			t.Fatalf("%s/mcp.json lacks the Suite", dir)
-		}
-	}
-
-	f.mustRun("", "uninstall", "suite", "--yes", "--omp-profile", "default")
-
-	if f.exists(".omp/agent/mcp.json") || !f.exists(".omp/profiles/work/agent/mcp.json") {
-		t.Fatal("uninstall --omp-profile default did not remove that profile's alone")
-	}
-}
-
 // TestGatewayRefusesAliasedOMPProfiles: omp profiles whose agent directories
 // are one (PI_CODING_AGENT_DIR pointing into a named profile) are refused
 // while planning, before anything is written.

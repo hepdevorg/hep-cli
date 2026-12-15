@@ -43,8 +43,8 @@ var errNoCredential = errors.New("no usable credential")
 type requestBuilder func(ctx context.Context, gen uint64, session string) (*http.Request, error)
 
 // send performs one authenticated request, renewing the credential once after a 401, or a
-// 403 access_denied: the server knows the token but refuses what it grants (the Suite MCP
-// router, when the workspace turned a product off), which a fresh token tells apart; so is a
+// 403 access_denied: the server knows the token but refuses what it grants (a
+// product the workspace turned off), which a fresh token tells apart; so is a
 // session reopen refused that way. A renewal the token source refuses (the sign-in no longer
 // grants the product) ends Serve.
 // It returns the session the answered attempt carried.
