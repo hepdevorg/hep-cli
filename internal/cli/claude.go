@@ -468,6 +468,8 @@ func runModelsOnly(ctx context.Context, env *Env, cmd *cobra.Command, flags inst
 
 	run.printKept(plan.Plans)
 
+	run.warnNoClaudeModel(models)
+
 	setup := gateway.ClaudeSetup(models, run.profile.Display)
 	report.Mapped, report.Rows, report.Changed = setup.Mapped, len(setup.Rows), plan.Changed()
 
@@ -495,6 +497,17 @@ func (r *gatewayRun) skipRefresh(report *modelsReport, why string) error {
 	fmt.Fprintln(r.errOut(), "hep: Claude Code's models were left as they were; "+why)
 
 	return nil
+}
+
+// warnNoClaudeModel says Claude Code's built-in rows will not work when the
+// gateway listed models but no Claude one, so no alias could be mapped.
+func (r *gatewayRun) warnNoClaudeModel(models []gateway.Model) {
+	if len(models) == 0 || len(gateway.ClaudeSetup(models, "").Mapped) > 0 {
+		return
+	}
+
+	fmt.Fprintf(r.errOut(), "hep: warning: your %s workspace has no Claude model, so Claude Code's built-in "+
+		"Opus, Sonnet and Haiku rows won't work until one is enabled\n", r.profile.Display)
 }
 
 // printModels prints a model refresh as one line.

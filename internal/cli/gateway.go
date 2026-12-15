@@ -1047,6 +1047,10 @@ func (r *gatewayRun) printInstallPlan(plan *gateway.InstallPlan, dryRun bool) er
 		}
 	}
 
+	if containsHarness(plan.Plans, "claude-code") {
+		r.warnNoClaudeModel(plan.Request.Models)
+	}
+
 	if login {
 		fmt.Fprintf(w, "Each harness lists the %s models of your workspace once it is signed in", r.profile.Provider)
 
