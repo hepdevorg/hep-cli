@@ -652,17 +652,31 @@ func (s *Service) Installed(product string, profile Profile) ([]*Install, error)
 }
 
 // ClaudeUserInstall is the hepos Gateway install, of any environment, that
-// manages the Claude Code user settings file settings (nil when none).
+// manages the Claude Code user settings file settings, by path or resolved
+// target (nil when none).
 func (s *Service) ClaudeUserInstall(settings string) (*Install, error) {
 	manifest, err := s.loadManifest()
 	if err != nil {
 		return nil, err
 	}
 
+	target, err := resolve(settings)
+	if err != nil {
+		return nil, err
+	}
+
 	for _, key := range manifest.sortedKeys() {
 		install := manifest.Installs[key]
-		if install.Product == ProductGateway && install.Harness == "claude-code" &&
-			claudeSettingsPath(install) == settings {
+		if install.Product != ProductGateway || install.Harness != "claude-code" || install.Scope != ScopeUser {
+			continue
+		}
+
+		path := claudeSettingsPath(install)
+		if path == "" {
+			continue
+		}
+
+		if path == settings || install.Files[path].Target == target {
 			return install, nil
 		}
 	}

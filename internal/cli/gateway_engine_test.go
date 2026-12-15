@@ -959,8 +959,13 @@ func TestGatewayPrunedDirectoryRecovers(t *testing.T) {
 	settings := f.path(claudeSettings)
 	installed := f.read(claudeSettings)
 
+	// Uninstall removes files in path order: the direct-session settings
+	// were removed and recorded before settings.json.
 	f.editManifest(func(manifest *gateway.Manifest) {
-		record := manifest.Installs["gateway/qa/claude-code"].Files[settings]
+		files := manifest.Installs["gateway/qa/claude-code"].Files
+		delete(files, f.path(".claude/hep-direct.settings.json"))
+
+		record := files[settings]
 		record.Pending = &gateway.Pending{From: sha(installed), Target: record.Target}
 	})
 
@@ -968,14 +973,7 @@ func TestGatewayPrunedDirectoryRecovers(t *testing.T) {
 		t.Fatal(err)
 	}
 
-	// The settings recover; only the removed direct-session file is an edit.
-	_, stderr, code := f.run("", "install", "gateway", "--auth", "key", "--yes", "--harness", "claude-code")
-	if code != int(exit.Conflict) || !strings.Contains(stderr, "hep-direct.settings.json (edited)") ||
-		strings.Contains(stderr, "settings.json apiKeyHelper") {
-		t.Fatalf("install after recovery = %d, %q", code, stderr)
-	}
-
-	f.mustRun("", "install", "gateway", "--auth", "key", "--yes", "--force", "--harness", "claude-code")
+	f.mustRun("", "install", "gateway", "--auth", "key", "--yes", "--harness", "claude-code")
 
 	if !strings.Contains(f.read(claudeSettings), "apiKeyHelper") {
 		t.Fatal("the install after recovery did not configure Claude Code")

@@ -632,10 +632,8 @@ func planClaude(in PlanInput) ([]Item, error) {
 	direct := claudeDirect{Env: make(map[string]string, len(values)+len(ClaudeAliases))}
 
 	for _, v := range values {
-		if len(v.path) == 2 {
-			direct.Env[v.path[1]] = v.direct
-		} else {
-			direct.APIKeyHelper = v.direct
+		if err := direct.set(v.path, v.direct); err != nil {
+			return nil, err
 		}
 
 		value, err := item(file, KindJSON, v.value, v.path...)

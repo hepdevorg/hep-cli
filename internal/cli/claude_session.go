@@ -5,6 +5,7 @@ import (
 	"fmt"
 	"io/fs"
 	"os"
+	"strings"
 
 	"github.com/spf13/cobra"
 
@@ -20,12 +21,16 @@ func claudeCommand(env *Env) *cobra.Command {
 			"claude.ai login and Anthropic's models instead of hepos Gateway: hep passes Claude Code its " +
 			"direct-session settings (hep-direct.settings.json next to Claude Code's user settings) with " +
 			"--settings, refreshing them first. --direct needs hepos Gateway installed in Claude Code's user " +
-			"settings (`hep install gateway --harness claude-code`). Every other argument, --help included, " +
-			"goes to Claude Code; put `--` before arguments hep would read.",
+			"settings (`hep install gateway --harness claude-code`). hep's --json and --qa are refused (exit " +
+			"2), before or after `claude`. Every other argument, --help included, goes to Claude Code; put " +
+			"`--` before arguments hep would read.",
 		Args:               cobra.ArbitraryArgs,
 		DisableFlagParsing: true,
 		RunE: func(cmd *cobra.Command, args []string) error {
-			direct, args := claudeArgs(args)
+			direct, args, err := claudeArgs(args)
+			if err != nil {
+				return err
+			}
 
 			path, found := gateway.LookPath(env.Source, "claude")
 			if !found {
@@ -44,7 +49,12 @@ func claudeCommand(env *Env) *cobra.Command {
 				argv = append(argv, "--settings", settings)
 			}
 
-			if err := env.Exec(path, append(argv, args...)); err != nil {
+			// An interrupt during the refresh must not start Claude Code.
+			if err = cmd.Context().Err(); err != nil {
+				return err
+			}
+
+			if err = env.Exec(path, append(argv, args...)); err != nil {
 				return fmt.Errorf("start Claude Code (%s): %w", path, err)
 			}
 
@@ -54,20 +64,25 @@ func claudeCommand(env *Env) *cobra.Command {
 }
 
 // claudeArgs splits hep's own leading arguments (--direct, then an optional
-// `--`) from Claude Code's.
-func claudeArgs(args []string) (direct bool, rest []string) {
+// `--`) from Claude Code's. hep's root flags arrive here too, from either
+// side of `claude` (cobra parses no flags of this command); they mean
+// nothing to a session, so they are refused rather than handed to claude.
+func claudeArgs(args []string) (direct bool, rest []string, err error) {
 	for i, arg := range args {
-		switch arg {
+		switch name, _, _ := strings.Cut(arg, "="); name {
 		case "--direct":
 			direct = true
+		case "--json", "--qa":
+			return false, nil, exit.New(exit.Usage, "hep claude takes no "+name+"; put `--` before arguments "+
+				"meant for Claude Code")
 		case "--":
-			return direct, args[i+1:]
+			return direct, args[i+1:], nil
 		default:
-			return direct, args[i:]
+			return direct, args[i:], nil
 		}
 	}
 
-	return direct, nil
+	return direct, nil, nil
 }
 
 // claudeDirectSettings brings the direct-session settings of the hepos
@@ -105,8 +120,8 @@ func claudeDirectSettings(cmd *cobra.Command, env *Env) (string, error) {
 	}
 
 	if install == nil {
-		return "", exit.New(exit.NotFound, "hepos Gateway is not set up in Claude Code's user settings ("+
-			settings+"), so `claude` already runs on your own login")
+		return "", exit.New(exit.NotFound, "no user-scope hepos Gateway install of Claude Code was found for "+
+			settings+"; --direct overrides that install's settings (`hep install gateway --harness claude-code`)")
 	}
 
 	profile, err := lookupProfile(env, cmd, install.Env)

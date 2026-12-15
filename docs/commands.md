@@ -34,8 +34,8 @@
 | `hep claude [--direct] [--] [claude arguments]` | Start Claude Code with the arguments given; `--direct` runs the session on your own claude.ai login and Anthropic's models instead of hepos Gateway; see [Direct sessions](#direct-sessions) |
 | `hep mcp serve --server hepm\|suite --auth login\|key` | The stdio MCP server harnesses start for hepos MCP Gateway or the hepos Suite MCP; adds an access token from hep's sign-in (login) or, for hepm, the stored key (key) to each request |
 
-Every command accepts `--json` for one machine-readable JSON document on stdout; help stays
-text.
+Every command but `hep claude` accepts `--json` for one machine-readable JSON document on stdout;
+help stays text.
 
 ### Update check
 
@@ -740,11 +740,13 @@ The file belongs to the user-scope Gateway install of Claude Code, of any `--env
 gateway --harness claude-code` writes it, `--models-only` keeps it, and `hep uninstall gateway
 --harness claude-code` removes it. `hep claude --direct` brings it up to date first, recreating
 it when it is gone (one line on stderr), and exits 4 without starting Claude Code when you
-changed it (`hep install gateway --harness claude-code --force` restores it), and 3 when
-hepos Gateway is not set up in Claude Code's user settings (plain `claude` already runs on your
-own login then). Without `--direct`, `hep claude` starts `claude` with exactly the arguments
+changed it (`hep install gateway --harness claude-code --force` restores it), and 3 when no
+user-scope Gateway install manages those user settings (by path, or through a symlink to the
+same directory). Without `--direct`, `hep claude` starts `claude` with exactly the arguments
 given. Every argument after hep's own (`--direct`, then an optional `--`), `--help` included,
-goes to Claude Code; `claude` not on `PATH` exits 3.
+goes to Claude Code; `claude` not on `PATH` exits 3. hep's `--json` and `--qa` mean nothing to
+a session and are refused (exit 2, the error as JSON with `--json`) whether they come before or
+after `claude`; put `--` before them to hand them to Claude Code.
 
 ### omp profiles
 

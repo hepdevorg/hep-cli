@@ -226,6 +226,20 @@ type claudeDirect struct {
 	ModelPicker  claudePicker      `json:"modelPicker"`
 }
 
+// set records value as the direct-session override of the setting at path.
+func (d *claudeDirect) set(path []string, value string) error {
+	switch {
+	case slices.Equal(path, []string{"apiKeyHelper"}):
+		d.APIKeyHelper = value
+	case len(path) == 2 && path[0] == "env":
+		d.Env[path[1]] = value
+	default:
+		return fmt.Errorf("claude-code: no direct-session override for %s", strings.Join(path, "."))
+	}
+
+	return nil
+}
+
 // item is d, with every alias mapping unset, as the direct-session file next
 // to the user settings file settings.
 func (d claudeDirect) item(settings string) (Item, error) {
