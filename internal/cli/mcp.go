@@ -967,7 +967,7 @@ type mcpStatusReport struct {
 	Server   string         `json:"server"`
 	Endpoint string         `json:"endpoint"`
 	// Key is where the product's key is stored.
-	Key      string           `json:"key,omitempty"`
+	Key      string           `json:"key"`
 	Installs []mcpStatusEntry `json:"installs"`
 }
 

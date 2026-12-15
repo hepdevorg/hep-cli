@@ -1,10 +1,12 @@
 package cli_test
 
 import (
+	"io"
 	"net/http"
 	"net/http/httptest"
 	"os"
 	"slices"
+	"strconv"
 	"strings"
 	"sync"
 	"sync/atomic"
@@ -432,20 +434,47 @@ func TestLogoutRevokes(t *testing.T) {
 }
 
 // hepmServer is a fake hepm data plane that accepts hep's hepm-data tokens
-// (with the mcp scope) and answers initialize; refuse makes it answer 401
-// to the next request.
+// (with the mcp scope) and answers initialize. refuse makes it answer 401 to
+// the next request, and denyOnce 403 access_denied (a token it knows whose
+// workspace does not grant the request).
 type hepmServer struct {
 	*httptest.Server
 	issuer     *fakeIssuer
 	authorized atomic.Int64
 	refuse     atomic.Bool
-	seen       atomic.Pointer[[]string]
+	denyOnce   atomic.Bool
+	// sessions makes initialize open a session (Mcp-Session-Id), and
+	// denyReopen turns hepm off at the second initialize, a session reopened
+	// under a renewed token: it is answered 403 access_denied, and every
+	// later refresh for hepm is refused.
+	sessions, denyReopen atomic.Bool
+	initializes          atomic.Int64
+	// answered is closed once the first request is answered.
+	answered     chan struct{}
+	answeredOnce atomic.Bool
+	seen         atomic.Pointer[[]string]
+}
+
+// denyAccess answers 403 access_denied, an RFC 9457 problem with no
+// challenge, as a resource server does for a token it knows but whose
+// workspace does not grant the request.
+func denyAccess(t *testing.T, w http.ResponseWriter) {
+	t.Helper()
+
+	w.Header().Set("Content-Type", "application/problem+json")
+	w.Header().Set("Cache-Control", "no-store")
+	w.WriteHeader(http.StatusForbidden)
+
+	if _, err := w.Write([]byte(`{"type":"about:blank","title":"Forbidden","status":403,` +
+		`"code":"access_denied","detail":"access_denied"}`)); err != nil {
+		t.Error(err)
+	}
 }
 
 func newHepmServer(t *testing.T, issuer *fakeIssuer) *hepmServer {
 	t.Helper()
 
-	h := &hepmServer{issuer: issuer}
+	h := &hepmServer{issuer: issuer, answered: make(chan struct{})}
 	h.Server = httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
 		if r.Method != http.MethodPost {
 			w.WriteHeader(http.StatusMethodNotAllowed)
@@ -455,6 +484,25 @@ func newHepmServer(t *testing.T, issuer *fakeIssuer) *hepmServer {
 
 		auth := r.Header.Get("Authorization")
 		appendTo(&h.seen, auth)
+
+		body, err := io.ReadAll(r.Body)
+		if err != nil {
+			t.Error(err)
+		}
+
+		initialize := strings.Contains(string(body), `"method":"initialize"`)
+		if initialize && h.initializes.Add(1) > 1 && h.denyReopen.Load() {
+			issuer.refuse(hepmAudience)
+			denyAccess(t, w)
+
+			return
+		}
+
+		if h.denyOnce.CompareAndSwap(true, false) {
+			denyAccess(t, w)
+
+			return
+		}
 
 		claims, _ := claimsOf(strings.TrimPrefix(auth, "Bearer "))
 		if h.refuse.CompareAndSwap(true, false) || !issuer.validAccess(auth, hepmAudience) ||
@@ -467,9 +515,21 @@ func newHepmServer(t *testing.T, issuer *fakeIssuer) *hepmServer {
 		h.authorized.Add(1)
 		w.Header().Set("Content-Type", "application/json")
 
+		if initialize && h.sessions.Load() {
+			w.Header().Set("Mcp-Session-Id", "s-"+strconv.FormatInt(h.initializes.Load(), 10))
+		}
+
 		if _, err := w.Write([]byte(`{"jsonrpc":"2.0","id":1,"result":{"protocolVersion":"2025-11-25",` +
 			`"capabilities":{},"serverInfo":{"name":"hepm","version":"1"}}}`)); err != nil {
 			t.Error(err)
+		}
+
+		if h.answeredOnce.CompareAndSwap(false, true) {
+			if flusher, ok := w.(http.Flusher); ok {
+				flusher.Flush()
+			}
+
+			close(h.answered)
 		}
 	}))
 	t.Cleanup(h.Close)
@@ -609,5 +669,104 @@ func TestHepmUninstallLogoutSignsOut(t *testing.T) {
 	stdout = f.mustRun("", "uninstall", "hepm", "--yes", "--logout")
 	if f.session() != "" || f.issuer.revokes.Load() != 1 || !strings.Contains(stdout, "Signed hep out") {
 		t.Fatalf("the last --logout = %q", stdout)
+	}
+}
+
+// TestHepmAccessDeniedRenews: a 403 access_denied the issuer still grants a
+// fresh token for (the server's grants lagged) is retried once with a
+// token the server was not sent, and the server goes on.
+func TestHepmAccessDeniedRenews(t *testing.T) {
+	t.Parallel()
+
+	f := newFixture(t)
+	hepm := newHepmServer(t, f.issuer)
+	f.hepm = hepm.URL
+	f.login()
+	f.mustRun("", "install", "hepm", "--yes", "--harness", "omp")
+	hepm.denyOnce.Store(true)
+
+	refreshes := f.issuer.refreshes.Load()
+
+	stdout, stderr, code := f.run(initialize, "mcp", "serve", "--server", "hepm", "--auth", "login")
+	if code != 0 || !strings.Contains(stdout, `"serverInfo":{"name":"hepm"`) || hepm.authorized.Load() != 1 ||
+		f.issuer.refreshes.Load() != refreshes+1 {
+		t.Fatalf("serve after a 403 access_denied = %d, %q, %q", code, stdout, stderr)
+	}
+
+	if seen := listOf(&hepm.seen); len(seen) != 2 || seen[0] == seen[1] {
+		t.Fatalf("the denied token was sent again: %d requests", len(seen))
+	}
+}
+
+// TestHepmReopenDenied: under a session, a renewed token needs the session
+// reopened first; when hepm denies that reopen (403 access_denied, hepm
+// turned off) the token is renewed once more, and the issuer's refusal ends
+// the server with exit 5, as for any request.
+func TestHepmReopenDenied(t *testing.T) {
+	t.Parallel()
+
+	f := newFixture(t)
+	hepm := newHepmServer(t, f.issuer)
+	f.hepm = hepm.URL
+	f.login()
+	hepm.sessions.Store(true)
+	hepm.denyReopen.Store(true)
+
+	// The clock the running server reads, moved with the issuer's.
+	var offset atomic.Int64
+
+	f.now = func() time.Time { return time.Now().Add(time.Duration(offset.Load())) }
+
+	stdin, input := io.Pipe()
+	f.stdin = stdin
+
+	type result struct {
+		stdout, stderr string
+		code           int
+	}
+
+	done := make(chan result, 1)
+
+	go func() {
+		stdout, stderr, code := f.run("", "mcp", "serve", "--server", "hepm", "--auth", "login")
+		done <- result{stdout, stderr, code}
+	}()
+
+	if _, err := io.WriteString(input, initialize); err != nil {
+		t.Fatal(err)
+	}
+
+	select {
+	case <-hepm.answered:
+	case <-time.After(10 * time.Second):
+		t.Fatal("initialize was not answered")
+	}
+
+	// The token held nears its end: the next request goes under a renewed
+	// one, which needs the session reopened.
+	shift := int64(14*time.Minute + 30*time.Second)
+	offset.Store(shift)
+	f.issuer.offset.Store(shift)
+
+	if _, err := io.WriteString(input, `{"jsonrpc":"2.0","id":2,"method":"tools/list"}`+"\n"); err != nil {
+		t.Fatal(err)
+	}
+
+	var served result
+
+	select {
+	case served = <-done:
+	case <-time.After(10 * time.Second):
+		t.Fatal("the server did not stop")
+	}
+
+	if err := input.Close(); err != nil {
+		t.Fatal(err)
+	}
+
+	if served.code != int(exit.Auth) || hepm.initializes.Load() != 2 ||
+		!strings.Contains(served.stdout, `"id":2,"error"`) ||
+		!strings.Contains(served.stdout, "hepos MCP Gateway is not part of hep's hepos sign-in") {
+		t.Fatalf("serve with its reopen denied = %d, %q, %q", served.code, served.stdout, served.stderr)
 	}
 }

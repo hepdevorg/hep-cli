@@ -831,11 +831,12 @@ that lock for 10 s, or the lock changes under hep, hep gives up without writing.
 has refreshed for 10 s is never broken: hep stops and asks you to quit Claude Code and remove the
 empty `.claude.json.lock` directory.
 
-hep no longer installs the retired hepos Suite MCP (`suite`); hepos MCP Gateway replaces it. An
-install of it made by an earlier hep is left alone: `hep status` and `hep uninstall` skip it, and
-it keeps nothing signed in. Remove its server (`suite-qa`, or `suite` on prod) from each
-harness's MCP configuration by hand (omp `mcp.json`, Claude Code `.claude.json`, Codex
-`config.toml`, OpenCode and Pi configuration).
+hep no longer has the retired hepos Suite MCP (`suite`); hepos MCP Gateway replaces it, and `hep
+uninstall suite` no longer exists. An install of it made by an earlier hep stays in hep's install
+manifest, where `hep status` ignores it and it keeps nothing signed in, while each harness's
+`suite-qa` server (`suite` on prod) fails to start until you remove it from that harness's MCP
+configuration by hand (omp `mcp.json`, Claude Code `.claude.json`, Codex `config.toml`, OpenCode
+and Pi configuration).
 
 ### hepos Registry (registry)
 

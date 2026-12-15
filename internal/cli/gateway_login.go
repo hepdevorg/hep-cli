@@ -245,7 +245,7 @@ type logoutReport struct {
 	KeptFor   []string        `json:"kept_for,omitempty"`
 	Harnesses []harnessLogout `json:"harnesses,omitempty"`
 	// KeyDeleted is whether the Gateway's key was deleted; the other
-	// products report their key beside this report, or have none.
+	// products report their key beside this report.
 	KeyDeleted *bool `json:"key_deleted,omitempty"`
 	// PendingRevoke: earlier, replaced sign-ins the issuer did not confirm
 	// revoking; hep keeps them and tries again.
@@ -357,8 +357,8 @@ func (r *gatewayRun) signOutHep(ctx context.Context, removed []*gateway.Install,
 // key or hep's sign-in (hepm, the Registry), once removed
 // went: the key is deleted when there is one, or when a key-mode install
 // went (its key may sit in an unreachable keyring), unless keepKey (a
-// key-mode install of the product is still recorded, or the product has no
-// key: then the store is not touched), and whether it was is returned. Its
+// key-mode install of the product is still recorded: then the store is not
+// touched), and whether it was is returned. Its
 // failure does not keep hep's sign-in, which goes once no remaining install
 // of any product uses it.
 func (r *gatewayRun) logoutProduct(ctx context.Context, removed []*gateway.Install, keepKey bool) (
