@@ -38,13 +38,13 @@ Accounts manages sign-in and workspace membership for hepos. Use [`hep login`](d
 
 ### hepos Gateway
 
-Give your coding assistant access to the AI models your team makes available. Run `hep install gateway --dry-run` to preview the setup, or follow the [Gateway setup and sign-in guide](docs/commands.md#hepos-gateway-login-mode-the-default) for Claude Code, Codex, OpenCode, Pi, or omp.
+Give your coding assistant access to the AI models your team makes available. Run `hep install gateway --dry-run` to preview the setup, or follow the [Gateway setup and sign-in guide](docs/commands.md#hepos-gateway-login-mode-the-default) for Claude Code, Codex, OpenCode, Pi, or omp. In Claude Code, `hep install --harness claude-code` also maps Opus, Sonnet and Haiku to your workspace's models, lists the others in `/model`, and sets up the hepos plugin, which brings MCP Gateway and Brain. [Claude Code setup](docs/commands.md#claude-code)
 
 Use [`hep byok`](docs/commands.md#provider-credentials-byok) to check your own provider connections, connect eligible accounts in your browser, or set a workspace API key without putting it on the command line.
 
 ### hepos MCP Gateway
 
-Give your coding assistant access to your workspace's approved third-party MCP tools through one connection. Preview the setup with `hep install hepm --dry-run`. [MCP Gateway setup](docs/commands.md#hepos-mcp-gateway-hepm)
+Give your coding assistant access to your workspace's approved third-party MCP tools through one connection. Preview the setup with `hep install hepm --dry-run`. Claude Code gets it from the hepos plugin. [MCP Gateway setup](docs/commands.md#hepos-mcp-gateway-hepm)
 
 ### hepos Suite MCP
 

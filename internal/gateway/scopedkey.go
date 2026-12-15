@@ -7,7 +7,8 @@ import (
 	"net/http"
 
 	"github.com/bytedance/sonic"
-	"github.com/hepdevorg/accounts/client/scopedkey"
+
+	"github.com/hepdevorg/hep-cli/pkg/accounts/scopedkey"
 
 	"github.com/hepdevorg/hep-cli/internal/credentials"
 )
@@ -149,7 +150,7 @@ func (s *Service) DeleteKey(name string) (deleted bool, err error) {
 // name with its keyring marker, so a delete never unmarks a key a concurrent
 // save just stored.
 func (s *Service) lockKey(name string) (func(), error) {
-	file, err := lockNamed(s.Dir, name+".lock", "storing or deleting the stored "+name+" key")
+	file, err := lockNamed(s.Dir, name+".lock", "storing or deleting the stored "+name+" key", lockWait)
 	if err != nil {
 		return nil, err
 	}

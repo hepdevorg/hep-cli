@@ -630,7 +630,14 @@ func (s *Service) Mint(ctx context.Context, profile Profile, id, signIn, rejecte
 		return &Minted{Session: session, Audience: audience, Access: *access}, nil
 	}
 
-	unlock, err := s.lockSession(profile)
+	// A caller with a deadline waits for another hep's sign-in work no
+	// longer than it has left.
+	wait := lockWait
+	if deadline, ok := ctx.Deadline(); ok {
+		wait = min(wait, time.Until(deadline))
+	}
+
+	unlock, err := s.lockSessionWithin(profile, wait)
 	if err != nil {
 		return nil, err
 	}
@@ -951,11 +958,16 @@ var errSessionStateDir = exit.New(exit.Blocked, "could not find the OS user's he
 // (login, minting, logout) across config roots for this OS account. The
 // install lock is separate, so a token helper never waits for a prompt.
 func (s *Service) lockSession(profile Profile) (func(), error) {
+	return s.lockSessionWithin(profile, lockWait)
+}
+
+// lockSessionWithin is lockSession waiting at most wait.
+func (s *Service) lockSessionWithin(profile Profile, wait time.Duration) (func(), error) {
 	if s.SessionDir == "" {
 		return nil, errSessionStateDir
 	}
 
-	file, err := lockNamed(s.SessionDir, profile.SessionName()+".lock", "using the hepos sign-in")
+	file, err := lockNamed(s.SessionDir, profile.SessionName()+".lock", "using the hepos sign-in", wait)
 	if err != nil && profile.chatDevice {
 		return nil, exit.New(
 			exit.Blocked,

@@ -100,6 +100,13 @@ func describe(path string, v ValueRecord) string {
 // the previous install record (nil on a first install), and the file records
 // to store once applied.
 func planInstall(previous *Install, items []Item, force bool) (*planned, error) {
+	return planInstallKeeping(previous, items, force, nil)
+}
+
+// planInstallKeeping is planInstall where the previous values that items do
+// not name and keep reports stay exactly as they are: neither restored nor
+// checked for edits.
+func planInstallKeeping(previous *Install, items []Item, force bool, keep func(ValueRecord) bool) (*planned, error) {
 	var (
 		order  []string
 		byFile = map[string][]Item{}
@@ -128,7 +135,7 @@ func planInstall(previous *Install, items []Item, force bool) (*planned, error) 
 
 		matched[oldPath] = true
 
-		change, record, err := planFile(path, old, byFile[path], force, &found)
+		change, record, err := planFile(path, old, byFile[path], force, &found, keep)
 		if err != nil {
 			return nil, err
 		}
@@ -145,6 +152,18 @@ func planInstall(previous *Install, items []Item, force bool) (*planned, error) 
 	if previous != nil {
 		for _, path := range sortedFiles(previous) {
 			if matched[path] {
+				continue
+			}
+
+			if old := previous.Files[path]; keep != nil && slices.ContainsFunc(old.Values, keep) {
+				change, record, err := planFile(path, old, nil, force, &found, keep)
+				if err != nil {
+					return nil, err
+				}
+
+				out.records[path] = record
+				out.add(change)
+
 				continue
 			}
 
@@ -191,7 +210,14 @@ func previousRecord(previous *Install, path string) (*FileRecord, string, error)
 	return nil, "", nil
 }
 
-func planFile(path string, old *FileRecord, items []Item, force bool, found *conflicts) (*Change, *FileRecord, error) {
+func planFile(
+	path string,
+	old *FileRecord,
+	items []Item,
+	force bool,
+	found *conflicts,
+	keep func(ValueRecord) bool,
+) (*Change, *FileRecord, error) {
 	// A credential file must stay private even when hep leaves it as it is.
 	for _, item := range items {
 		if item.Secret {
@@ -226,9 +252,9 @@ func planFile(path string, old *FileRecord, items []Item, force bool, found *con
 	record.Target = id.target
 
 	if !exists {
-		mode = items[0].Mode
-		if mode == 0 {
-			mode = 0o600
+		mode = 0o600
+		if len(items) > 0 && items[0].Mode != 0 {
+			mode = items[0].Mode
 		}
 	}
 
@@ -256,10 +282,16 @@ func planFile(path string, old *FileRecord, items []Item, force bool, found *con
 
 	after := content
 
-	var stale []ValueRecord
+	var stale, kept []ValueRecord
 
 	for _, key := range slices.Sorted(maps.Keys(previous)) {
 		if wanted[key] {
+			continue
+		}
+
+		if keep != nil && keep(previous[key]) {
+			kept = append(kept, previous[key])
+
 			continue
 		}
 
@@ -317,9 +349,13 @@ func planFile(path string, old *FileRecord, items []Item, force bool, found *con
 		record.Values = append(record.Values, value)
 	}
 
+	// One order whichever values were kept, so a re-run records the same.
+	record.Values = append(record.Values, kept...)
+	slices.SortStableFunc(record.Values, func(a, b ValueRecord) int { return strings.Compare(a.key(), b.key()) })
 	values := slices.Concat(record.Values, stale)
 
-	if exists && bytes.Equal(after, content) {
+	// Nothing to write, or only kept values of a file that is gone.
+	if bytes.Equal(after, content) && (exists || len(items) == 0) {
 		return nil, record, nil
 	}
 
@@ -740,24 +776,9 @@ func applyOne(change *Change, backup string) (created bool, err error) {
 // writeChange is applyOne's write, under the harness's lock (nil when the
 // file has none).
 func writeChange(change *Change, backup string, lock *harnessLock) (created bool, err error) {
-	// Everything the plan relied on is checked under the lock: the target,
-	// the file's identity and mode, and its bytes.
-	id, err := identify(change.Path)
-	if err != nil {
+	// Everything the plan relied on is checked under the lock.
+	if err = change.unchanged(); err != nil {
 		return false, err
-	}
-
-	if !id.same(change.id) {
-		return false, errStale
-	}
-
-	current, exists, _, err := readFile(change.Path)
-	if err != nil {
-		return false, err
-	}
-
-	if exists != change.Existed || !bytes.Equal(current, change.Before) {
-		return false, errStale
 	}
 
 	if change.Delete {
@@ -796,6 +817,42 @@ func writeChange(change *Change, backup string, lock *harnessLock) (created bool
 	// The lock stays fresh through the temporary file's write and sync, and
 	// is checked once more right before the rename makes the write visible.
 	return created, writeFile(change.Path, change.After, change.Mode, lock.check)
+}
+
+// unchanged refuses a change whose file is no longer as planned: its
+// target, identity, mode or bytes.
+func (c *Change) unchanged() error {
+	id, err := identify(c.Path)
+	if err != nil {
+		return err
+	}
+
+	if !id.same(c.id) {
+		return errStale
+	}
+
+	current, exists, _, err := readFile(c.Path)
+	if err != nil {
+		return err
+	}
+
+	if exists != c.Existed || !bytes.Equal(current, c.Before) {
+		return errStale
+	}
+
+	return nil
+}
+
+// Unchanged refuses the plan when a file it changes is no longer as
+// planned, as applying it would; nothing is written.
+func (p *HarnessPlan) Unchanged() error {
+	for _, change := range p.Changes {
+		if err := change.unchanged(); err != nil {
+			return fmt.Errorf("%s %w", change.Path, err)
+		}
+	}
+
+	return nil
 }
 
 // claimed lists the values of items another install (another environment's)

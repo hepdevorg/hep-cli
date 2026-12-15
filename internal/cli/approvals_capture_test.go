@@ -15,7 +15,7 @@ import (
 	"sync/atomic"
 	"testing"
 
-	"github.com/hepdevorg/hepos-approvals/client/manifest"
+	"github.com/hepdevorg/hep-cli/pkg/approvals/manifest"
 
 	"github.com/hepdevorg/hep-cli/internal/approvals"
 	"github.com/hepdevorg/hep-cli/internal/capture"

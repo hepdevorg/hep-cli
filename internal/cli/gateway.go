@@ -270,6 +270,8 @@ type installFlags struct {
 	force, keyStdin          bool
 	// openCodeKeyFile accepts OpenCode's plaintext key file.
 	openCodeKeyFile bool
+	// modelsOnly refreshes only Claude Code's model settings.
+	modelsOnly bool
 	// key is the product's key `hep install` read with --key-stdin before
 	// any product ran.
 	key []byte
@@ -289,11 +291,31 @@ func gatewayInstallCommand(env *Env) *cobra.Command {
 			"in the OS credential store; harnesses read it through `hep gateway token`, so no configuration file " +
 			"holds it (OpenCode, which cannot run a helper, reads a private mode-0600 file and needs " +
 			"--opencode-key-file). " +
-			"Existing files are backed up before the first change; re-running changes only what differs.",
-		RunE: func(cmd *cobra.Command, _ []string) error { return runInstall(cmd.Context(), env, cmd, flags) },
+			"Existing files are backed up before the first change; re-running changes only what differs. " +
+			"In Claude Code it also maps Opus, Sonnet and Haiku to the workspace's newest models, lists the " +
+			"other workspace models in /model, and sets up the hepos plugin; --models-only refreshes only " +
+			"the models.",
+		RunE: func(cmd *cobra.Command, _ []string) error {
+			if flags.modelsOnly {
+				return runModelsOnly(cmd.Context(), env, cmd, flags)
+			}
+
+			if err := runInstall(cmd.Context(), env, cmd, flags); err != nil {
+				return err
+			}
+
+			if !flags.dryRun && !flags.yes && !jsonOutput(cmd) && claudeSetUp(env, cmd, flags.envName) {
+				offerBrain(env, cmd, flags.envName)
+			}
+
+			return nil
+		},
 	}
 
 	addInstallFlags(command, &flags)
+	command.Flags().BoolVar(&flags.modelsOnly, "models-only", false,
+		"Claude Code: only refresh the mapped and listed models from the gateway (within 3 s; nothing changes "+
+			"when it does not answer)")
 
 	return command
 }
@@ -445,10 +467,12 @@ func runInstall(ctx context.Context, env *Env, cmd *cobra.Command, flags install
 		fmt.Fprintf(run.errOut(), "hep: skipped a model with an invalid ID: %q\n", id)
 	}
 
-	plan, err := run.service.PlanInstall(ctx, gateway.InstallRequest{
+	request := gateway.InstallRequest{
 		Product: gateway.ProductGateway, Profile: run.profile, Auth: flags.auth, Scope: flags.scope,
 		Harnesses: selected, Models: models, Key: key, MakeDefault: flags.makeDefault, Force: flags.force,
-	})
+	}
+
+	plan, err := run.service.PlanInstall(ctx, request)
 	if err != nil {
 		return err
 	}
@@ -480,13 +504,33 @@ func runInstall(ctx context.Context, env *Env, cmd *cobra.Command, flags install
 		}
 	}
 
+	// Claude Code's own commands change its settings: plan again after them.
+	registered, err := run.registerClaudePlugin(ctx, plan)
+	if err != nil {
+		return err
+	}
+
+	if registered.ran {
+		if plan, err = run.service.PlanInstall(ctx, request); err != nil {
+			return err
+		}
+	}
+
 	if err = run.service.Apply(plan); err != nil {
+		return err
+	}
+
+	if err = run.recordClaudePlugin(registered); err != nil {
 		return err
 	}
 
 	run.printKept(plan.Plans)
 
-	return run.printInstallPlan(plan, false)
+	if err = run.printInstallPlan(plan, false); err != nil {
+		return err
+	}
+
+	return run.finishClaude(plan)
 }
 
 // selectHarnesses resolves --harness, or asks, or (with --yes) takes every
@@ -1039,22 +1083,7 @@ func (r *gatewayRun) printInstallPlan(plan *gateway.InstallPlan, dryRun bool) er
 	}
 
 	if containsHarness(plan.Plans, "claude-code") {
-		// Claude Code's gateway discovery keeps only IDs naming claude or anthropic.
-		claude := ""
-
-		for _, model := range models {
-			if id := strings.ToLower(model.ID); strings.Contains(id, "claude") || strings.Contains(id, "anthropic") {
-				claude = model.ID
-
-				break
-			}
-		}
-
-		if claude != "" {
-			fmt.Fprintf(w, " (Claude Code: the plain model ID, claude --model %s)", claude)
-		} else {
-			fmt.Fprint(w, " (Claude Code lists only Claude models, and this key has none)")
-		}
+		fmt.Fprint(w, " (Claude Code: /model, where Opus, Sonnet and Haiku run on the workspace's newest ones)")
 	}
 
 	if containsHarness(plan.Plans, "codex") && !plan.Request.MakeDefault {
@@ -1167,6 +1196,8 @@ func gatewayUninstallCommand(env *Env) *cobra.Command {
 			if err = run.service.ApplyUninstall(plan); err != nil {
 				return errors.Join(append(logoutErrs, err)...)
 			}
+
+			logoutErrs = append(logoutErrs, run.unregisterClaudePlugin(cmd.Context(), removed))
 
 			// The extensions are gone; so is what they reported.
 			for _, install := range removed {
@@ -1344,6 +1375,13 @@ type statusEntry struct {
 	InstalledAt     string   `json:"installed_at"`
 	// SignIn is a login-mode install's hepos sign-in.
 	SignIn *signInStatus `json:"sign_in,omitempty"`
+	// Claude Code only: the settings scope, the executable apiKeyHelper runs,
+	// the models its aliases map to and the hepos plugin's registration
+	// (user scope only).
+	APIKeyHelper *string             `json:"api_key_helper,omitempty"`
+	MappedModels *[]claudeMapped     `json:"mapped_models,omitempty"`
+	Plugin       *claudePluginStatus `json:"plugin,omitempty"`
+	Scope        string              `json:"scope,omitempty"`
 }
 
 type statusReport struct {
@@ -1402,6 +1440,9 @@ func (r *gatewayRun) collectStatus(ctx context.Context) (*statusReport, error) {
 
 	key, location, err := r.service.Store.Load(r.profile.CredentialName())
 
+	// keyModels is the listing with the stored key, nil when not read.
+	var keyModels []gateway.Model
+
 	switch {
 	case err == nil && !gateway.ScopedKeyShape(key):
 		// A retired hep-v1- key is never sent, not even to list models.
@@ -1421,12 +1462,25 @@ func (r *gatewayRun) collectStatus(ctx context.Context) (*statusReport, error) {
 		if err != nil {
 			report.ModelsError = err.Error()
 		} else {
-			report.Models = len(models)
+			report.Models, keyModels = len(models), models
 		}
 	case errors.Is(err, credentials.ErrNotFound):
 		report.Key = "missing"
 	default:
 		report.Key = "unavailable"
+	}
+
+	for i, install := range installs {
+		if install.Harness != claudeCode {
+			continue
+		}
+
+		served := report.Session.models
+		if install.Auth == gateway.AuthKey {
+			served = keyModels
+		}
+
+		r.claudeStatus(&report.Installs[i], install, served)
 	}
 
 	return report, nil

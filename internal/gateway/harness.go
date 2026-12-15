@@ -104,6 +104,9 @@ type PlanInput struct {
 	// CodexFileStore lets Codex keep its gateway sign-in in a mode-0600 file
 	// (there is no OS keyring).
 	CodexFileStore bool
+	// ModelsUnlisted: the gateway's model listing could not be read, so
+	// Claude Code's model settings stay as the previous install left them.
+	ModelsUnlisted bool
 }
 
 // Harness is one coding harness hep can install into.
@@ -629,7 +632,7 @@ func planClaude(in PlanInput) ([]Item, error) {
 		{strconv.FormatInt(helperCache.Milliseconds(), 10), []string{"env", "CLAUDE_CODE_API_KEY_HELPER_TTL_MS"}},
 	}
 
-	items := make([]Item, 0, len(values))
+	items := make([]Item, 0, len(values)+len(ClaudeAliases)+3)
 
 	for _, v := range values {
 		value, err := item(file, KindJSON, v.value, v.path...)
@@ -640,7 +643,27 @@ func planClaude(in PlanInput) ([]Item, error) {
 		items = append(items, value)
 	}
 
-	return items, nil
+	if !in.ModelsUnlisted {
+		models, err := planClaudeModels(in, file)
+		if err != nil {
+			return nil, err
+		}
+
+		items = append(items, models...)
+	}
+
+	// The plugin is registered for the person (user settings), never for a
+	// project install.
+	if in.Scope == ScopeProject {
+		return items, nil
+	}
+
+	plugin, err := planClaudePlugin(in, file)
+	if err != nil {
+		return nil, err
+	}
+
+	return append(items, plugin...), nil
 }
 
 // ---------------------------------------------------------------- Codex

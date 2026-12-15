@@ -13,11 +13,11 @@ import (
 	"text/tabwriter"
 	"unicode"
 
-	"github.com/hepdevorg/hepg/sdk/byok"
 	"github.com/spf13/cobra"
 
 	"github.com/hepdevorg/hep-cli/internal/exit"
 	"github.com/hepdevorg/hep-cli/internal/gateway"
+	"github.com/hepdevorg/hep-cli/pkg/byok"
 )
 
 const (

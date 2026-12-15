@@ -19,10 +19,9 @@ import (
 	"syscall"
 	"time"
 
-	"github.com/hepdevorg/hepg/sdk/byok"
-
 	"github.com/hepdevorg/hep-cli/internal/credentials"
 	"github.com/hepdevorg/hep-cli/internal/exit"
+	"github.com/hepdevorg/hep-cli/pkg/byok"
 )
 
 const (

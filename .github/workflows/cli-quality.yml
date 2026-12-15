@@ -15,7 +15,8 @@ concurrency:
 
 env:
   CI_HEAD: ${{ github.event.pull_request.head.sha || github.sha }}
-  GOPRIVATE: github.com/hepdevorg/*
+  GOPROXY: https://proxy.golang.org
+  GOAUTH: 'off'
   GOWORK: 'off'
   GOMAXPROCS: '2'
   GOFLAGS: -p=2
@@ -25,7 +26,6 @@ env:
 jobs:
   go-lint:
     name: Go lint
-    if: &trusted github.event_name == 'push' || github.event.pull_request.head.repo.full_name == github.repository
     runs-on: &runner ubuntu-24.04-arm
     timeout-minutes: 30
     steps:
@@ -40,11 +40,7 @@ jobs:
           go-version-file: go.mod
           cache: false
       - &download-go
-        name: Download locked Go modules
-        env:
-          GIT_CONFIG_COUNT: 1
-          GIT_CONFIG_KEY_0: url.https://x-access-token:${{ secrets.HEP_MODULES_TOKEN }}@github.com/hepdevorg/.insteadOf
-          GIT_CONFIG_VALUE_0: https://github.com/hepdevorg/
+        name: Download public Go modules
         run: go mod download
       - run: make need-vxlint
       - run: make lint-go
@@ -56,7 +52,6 @@ jobs:
 
   go-format:
     name: Go formatting
-    if: *trusted
     runs-on: *runner
     timeout-minutes: 15
     steps:
@@ -68,7 +63,6 @@ jobs:
 
   go-unit:
     name: Go unit tests
-    if: *trusted
     runs-on: *runner
     timeout-minutes: 30
     env:
@@ -86,7 +80,6 @@ jobs:
 
   javascript-typecheck:
     name: JavaScript typecheck
-    if: *trusted
     runs-on: *runner
     timeout-minutes: 15
     steps:
@@ -103,7 +96,6 @@ jobs:
 
   javascript-unit:
     name: JavaScript unit tests
-    if: *trusted
     runs-on: *runner
     timeout-minutes: 15
     steps:
@@ -119,7 +111,6 @@ jobs:
 
   go-race:
     name: Go race tests
-    if: *trusted
     needs: &fast-checks [go-lint, go-format, go-unit, javascript-typecheck, javascript-unit]
     runs-on: *runner
     timeout-minutes: 40
@@ -164,7 +155,6 @@ jobs:
 
   release:
     name: release reproducibility
-    if: *trusted
     needs: *fast-checks
     runs-on: *runner
     timeout-minutes: 60

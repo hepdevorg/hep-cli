@@ -7,8 +7,8 @@ import (
 	"sort"
 	"strings"
 
-	"github.com/hepdevorg/accounts/client/accountapi"
-	"github.com/hepdevorg/hepg/sdk/byok"
+	accountapi "github.com/hepdevorg/hep-cli/pkg/accounts"
+	"github.com/hepdevorg/hep-cli/pkg/byok"
 )
 
 // Profile is one hepos environment, compiled into the binary: hosts never

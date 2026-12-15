@@ -11,8 +11,9 @@ import (
 	"text/tabwriter"
 	"time"
 
-	"github.com/hepdevorg/accounts/client/accountapi"
 	"github.com/spf13/cobra"
+
+	accountapi "github.com/hepdevorg/hep-cli/pkg/accounts"
 
 	"github.com/hepdevorg/hep-cli/internal/exit"
 	"github.com/hepdevorg/hep-cli/internal/gateway"

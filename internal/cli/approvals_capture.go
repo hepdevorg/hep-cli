@@ -13,8 +13,9 @@ import (
 	"strconv"
 	"strings"
 
-	"github.com/hepdevorg/hepos-approvals/client/manifest"
 	"github.com/spf13/cobra"
+
+	"github.com/hepdevorg/hep-cli/pkg/approvals/manifest"
 
 	"github.com/hepdevorg/hep-cli/internal/approvals"
 	"github.com/hepdevorg/hep-cli/internal/capture"

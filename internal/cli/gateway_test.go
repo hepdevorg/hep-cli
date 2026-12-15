@@ -103,8 +103,10 @@ type fixture struct {
 	now func() time.Time
 	// codexVersion replaces Codex's version when set.
 	codexVersion string
-	// ran records the harness commands hep ran (beyond version checks).
-	ran *[]string
+	// ran records the harness commands hep ran (beyond version checks), and
+	// onHarness, when set, acts out each one as the harness would.
+	ran       *[]string
+	onHarness func(name string, args []string) error
 	// keyringDown makes the OS credential store unreachable.
 	keyringDown bool
 	// openCodeAuth is what `opencode auth list --format json` prints.
@@ -133,7 +135,9 @@ type fixture struct {
 	// accountsURL replaces Accounts' account API origin when set.
 	accountsURL string
 	// chatURL replaces hepos Chat's API origin when set.
-	chatURL    string
+	chatURL string
+	// brainURL replaces hepos Brain's API origin when set.
+	brainURL   string
 	agnthub    *registry.Pin
 	skillsTree string
 }
@@ -343,6 +347,10 @@ func (f *fixture) run(stdin string, args ...string) (stdout, stderr string, code
 					profile.AccountsAPI = f.accountsURL
 				}
 
+				if f.brainURL != "" {
+					profile.BrainAPI = f.brainURL
+				}
+
 				return profile, err
 			},
 			Run:        f.runHarness,
@@ -390,6 +398,12 @@ func (f *fixture) runHarness(_ context.Context, path string, args ...string) ([]
 	default:
 		command := strings.Join(append([]string{name}, args...), " ")
 		*f.ran = append(*f.ran, command)
+
+		if f.onHarness != nil {
+			if err := f.onHarness(name, args); err != nil {
+				return []byte(err.Error()), err
+			}
+		}
 
 		if strings.Contains(command, "opencode auth list") {
 			return []byte(f.openCodeAuth), nil
