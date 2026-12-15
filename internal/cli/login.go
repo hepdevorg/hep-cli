@@ -30,10 +30,8 @@ func heposName(profile gateway.Profile) string {
 // ---------------------------------------------------------------- login
 
 type loginProduct struct {
-	// Granted is null: login does not decide product access.
-	Granted *bool  `json:"granted"`
-	ID      string `json:"id"`
-	Name    string `json:"name"`
+	ID   string `json:"id"`
+	Name string `json:"name"`
 }
 
 type loginReport struct {

@@ -965,9 +965,8 @@ type mcpStatusEntry struct {
 }
 
 // productSignIn is hep's sign-in as a product's login-mode installs (hepm,
-// the Registry) use it. Granted is null: offline status cannot assert access.
+// hepos Registry) use it. Offline status cannot assert access.
 type productSignIn struct {
-	Granted       *bool  `json:"granted"`
 	Subject       string `json:"subject,omitempty"`
 	Email         string `json:"email,omitempty"`
 	Workspace     string `json:"workspace,omitempty"`

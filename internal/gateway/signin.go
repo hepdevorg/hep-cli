@@ -291,6 +291,7 @@ type deviceStart struct {
 
 // redemption is a finished device sign-in.
 type redemption struct {
+	existing *SignedIn
 	audience Audience
 	tokens   tokenResponse
 	finish   func() // on a verified redemption, releases the session lock and exit hold
@@ -298,7 +299,7 @@ type redemption struct {
 
 // deviceSignIn requests hepos Accounts for people and hepos Chat for a device seat.
 func (s *Service) deviceSignIn(
-	ctx context.Context, profile Profile, show func(DeviceCode), guarded, requireComplete bool,
+	ctx context.Context, profile Profile, show func(DeviceCode), reuse, requireComplete bool,
 ) (redemption, error) {
 	found, err := s.discover(ctx, profile)
 	if err != nil {
@@ -348,7 +349,7 @@ func (s *Service) deviceSignIn(
 
 		show(DeviceCode{URL: page.String(), UserCode: start.UserCode})
 
-		return s.pollDevice(ctx, profile, found, start, guarded)
+		return s.pollDevice(ctx, profile, found, start, reuse)
 	}
 
 	verification := start.VerificationURIComplete
@@ -366,7 +367,7 @@ func (s *Service) deviceSignIn(
 
 	show(DeviceCode{URL: page.String(), UserCode: start.UserCode})
 
-	return s.pollDevice(ctx, profile, found, start, guarded)
+	return s.pollDevice(ctx, profile, found, start, reuse)
 }
 
 // The Accounts chooser's complete URL may carry only the displayed user
@@ -389,7 +390,7 @@ func (s *Service) pollDevice(
 	profile Profile,
 	found endpoints,
 	start deviceStart,
-	guarded bool,
+	reuse bool,
 ) (redemption, error) {
 	ctx, cancel := context.WithTimeout(ctx, time.Duration(start.ExpiresIn)*time.Second)
 	defer cancel()
@@ -406,10 +407,22 @@ func (s *Service) pollDevice(
 			return redemption{}, deviceWaitError(err)
 		}
 
+		// Another terminal may have finished its approval while this one waited.
+		if reuse {
+			previous, err := s.previousSignIn(profile)
+			if err != nil {
+				return redemption{}, err
+			}
+
+			if existing, err := s.reuseIdentity(ctx, profile, previous); err != nil || existing != nil {
+				return redemption{existing: existing}, err
+			}
+		}
+
 		tokens, status, finish, err := s.pollToken(ctx, profile, found.Token, url.Values{
 			"grant_type": {deviceGrant}, "device_code": {start.DeviceCode}, "client_id": {profile.deviceClient()},
 			"resource": {audience.Resource},
-		}, guarded)
+		})
 		if err != nil {
 			return redemption{}, err
 		}
@@ -448,11 +461,11 @@ func deviceWaitError(err error) error {
 // Release it on an unsuccessful poll: the person approves and waits outside
 // the lock. On success the caller takes it to stage the revocation handle.
 func (s *Service) pollToken(
-	ctx context.Context, profile Profile, address string, form url.Values, guarded bool,
+	ctx context.Context, profile Profile, address string, form url.Values,
 ) (_ tokenResponse, status int, finish func(), _ error) {
 	var end func()
 
-	if guarded {
+	if profile.chatDevice {
 		unlock, err := s.lockSession(profile)
 		if err != nil {
 			return tokenResponse{}, 0, nil, err

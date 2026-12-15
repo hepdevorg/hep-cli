@@ -91,17 +91,15 @@ func TestLoginDeviceGrant(t *testing.T) {
 		Workspace string `json:"workspace"`
 		Storage   string `json:"storage"`
 		Products  []struct {
-			Granted *bool  `json:"granted"`
-			ID      string `json:"id"`
+			ID string `json:"id"`
 		} `json:"products"`
 		Replaced bool `json:"replaced"`
 	}
 
 	if code != 0 || sonic.Unmarshal([]byte(stdout), &report) != nil || report.Subject != issuerSubject ||
 		report.Workspace != issuerWorkspace || report.Storage != "keyring" || report.Replaced ||
-		len(report.Products) != len(hepAudiences) || report.Products[0].Granted != nil ||
-		report.Products[7].ID != "chat" || report.Products[7].Granted != nil ||
-		report.Products[8].ID != "brain" || report.Products[8].Granted != nil ||
+		len(report.Products) != len(hepAudiences) || strings.Contains(stdout, `"granted"`) ||
+		report.Products[7].ID != "chat" || report.Products[8].ID != "brain" ||
 		strings.Contains(stdout, "rt-") {
 		t.Fatalf("login --json = %d, %q", code, stdout)
 	}
@@ -565,8 +563,7 @@ func TestHepmLoginMode(t *testing.T) {
 	var status struct {
 		Hepm struct {
 			SignIn struct {
-				Granted  *bool `json:"granted"`
-				SignedIn bool  `json:"signed_in"`
+				SignedIn bool `json:"signed_in"`
 			} `json:"sign_in"`
 			Installs []struct {
 				Auth string `json:"auth"`
@@ -576,7 +573,7 @@ func TestHepmLoginMode(t *testing.T) {
 
 	stdout = f.mustRun("", "status", "--json")
 	if sonic.Unmarshal([]byte(stdout), &status) != nil || !status.Hepm.SignIn.SignedIn ||
-		status.Hepm.SignIn.Granted != nil || len(status.Hepm.Installs) != 1 ||
+		strings.Contains(stdout, `"granted"`) || len(status.Hepm.Installs) != 1 ||
 		status.Hepm.Installs[0].Auth != "login" {
 		t.Fatalf("status --json = %s", stdout)
 	}

@@ -65,8 +65,7 @@ func TestRegistryLoginMode(t *testing.T) {
 	var status struct {
 		Registry struct {
 			SignIn struct {
-				Granted  *bool `json:"granted"`
-				SignedIn bool  `json:"signed_in"`
+				SignedIn bool `json:"signed_in"`
 			} `json:"sign_in"`
 			Auth string `json:"auth"`
 			Key  string `json:"key"`
@@ -75,7 +74,7 @@ func TestRegistryLoginMode(t *testing.T) {
 
 	stdout = f.mustRun("", "status", "--json")
 	if sonic.Unmarshal([]byte(stdout), &status) != nil || status.Registry.Auth != "login" ||
-		!status.Registry.SignIn.SignedIn || status.Registry.SignIn.Granted != nil || status.Registry.Key != "missing" {
+		!status.Registry.SignIn.SignedIn || strings.Contains(stdout, `"granted"`) || status.Registry.Key != "missing" {
 		t.Fatalf("status --json = %s", stdout)
 	}
 

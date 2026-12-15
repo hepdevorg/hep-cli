@@ -216,6 +216,12 @@ func TestLoginWithNoMembershipCanSelectLater(t *testing.T) {
 	}
 
 	accounts.directory.Store(nil)
+
+	if _, stderr, code := f.run("", "chat", "status", "--workspace", "Acme QA"); code != int(exit.Auth) ||
+		!strings.Contains(stderr, "No workspace selected") || !strings.Contains(stderr, "hep workspaces use") {
+		t.Fatalf("named workspace without a selection: %d %s", code, stderr)
+	}
+
 	f.mustRun("", "workspaces", "use", "Acme QA")
 
 	if claims, ok := claimsOf(f.mustRun("", args...)); !ok || claims.Workspace != acmeWorkspace ||

@@ -385,14 +385,15 @@ restarted; they never retry in your new workspace. If you lose membership, choos
 workspace explicitly. There is no automatic fallback.
 
 - Each product gets a separate short-lived token. hepos Accounts checks current membership,
-  role and product activation when issuing one. Login and offline status report product
-  access as unknown (`granted: null` in JSON), not a list of permissions.
+  role and product activation when issuing one. Login and offline status report the
+  identity, not product permissions.
 - A product denial does not sign you out. Check access with your workspace administrator,
   then retry. Only use `hep login --replace` (`hep --qa login --replace` on QA) to change
   accounts or satisfy a fresh sign-in requirement.
 - Token refresh, workspace changes, login and logout share an exclusive lock for the OS account and
   environment, even when `HOME` or `XDG_CONFIG_HOME` differs. This keeps two commands from
-  refreshing or replacing the same sign-in at once.
+  refreshing or replacing the same sign-in at once. If two terminals are waiting for
+  approval, approve one code. The other terminal picks up the sign-in on its next poll.
 - Replacing a sign-in revokes the previous one at the issuer. If the issuer does not confirm
   revocation, hep keeps that sign-in to retry on the next token refresh, login, or logout. Unlock
   the OS credential store before replacing a sign-in or a revocation list it may still hold.

@@ -195,6 +195,12 @@ func (c *chatCommands) selectWorkspace(ctx context.Context, r *chatRun, selectio
 	}
 
 	r.signInWorkspace = directory.session.Workspace
+	if (selection == chatPersonWorkspace || ref == "") && !chatUUID.MatchString(r.signInWorkspace) {
+		return exit.New(
+			exit.Auth,
+			"No workspace selected; run `hep workspaces use <name-or-id> --env "+r.profile.Name+"`",
+		)
+	}
 
 	var entry workspaceEntry
 
@@ -202,13 +208,6 @@ func (c *chatCommands) selectWorkspace(ctx context.Context, r *chatRun, selectio
 	case selection == chatPersonWorkspace:
 		entry, err = directory.choose(ctx, ref)
 	case ref == "":
-		if !chatUUID.MatchString(directory.session.Workspace) {
-			return exit.New(
-				exit.Auth,
-				"No workspace selected; run `hep workspaces use <name-or-id> --env "+r.profile.Name+"`",
-			)
-		}
-
 		entry = workspaceEntry{
 			ID:   directory.session.Workspace,
 			Name: directory.nameOf(ctx, directory.session.Workspace),

@@ -398,6 +398,24 @@ type SignedIn struct {
 	Replaced  bool
 }
 
+func (s *Service) reuseIdentity(ctx context.Context, profile Profile, previous *Session) (*SignedIn, error) {
+	if previous == nil || previous.Issuer != profile.Issuer {
+		return nil, nil
+	}
+
+	// No product's authorization is evidence of whether the person is signed in.
+	minted, err := s.Mint(ctx, profile, AudienceAccounts, previous.ID, "")
+	if errors.Is(err, errSignedOutMarker) {
+		return nil, nil
+	}
+
+	if err != nil {
+		return nil, err
+	}
+
+	return &SignedIn{Session: minted.Session, Location: minted.Session.location}, nil
+}
+
 // SignIn reuses the shared identity unless replacement was requested.
 // Only a new device approval displays a code.
 func (s *Service) SignIn(
@@ -421,18 +439,12 @@ func (s *Service) SignIn(
 		return nil, err
 	}
 
-	if previous != nil && previous.Issuer == profile.Issuer {
-		if !replace {
-			// No product's authorization is evidence of whether the person is signed in.
-			minted, mintErr := s.Mint(ctx, profile, AudienceAccounts, previous.ID, "")
-			if mintErr == nil {
-				return &SignedIn{Session: minted.Session, Location: minted.Session.location}, nil
-			}
-
-			if !errors.Is(mintErr, errSignedOutMarker) {
-				return nil, mintErr
-			}
-		} else if _, err = s.loadRevokes(profile); err != nil {
+	if !replace {
+		if existing, reuseErr := s.reuseIdentity(ctx, profile, previous); reuseErr != nil || existing != nil {
+			return existing, reuseErr
+		}
+	} else if previous != nil && previous.Issuer == profile.Issuer {
+		if _, err = s.loadRevokes(profile); err != nil {
 			return nil, err
 		}
 	}
@@ -442,9 +454,9 @@ func (s *Service) SignIn(
 		return nil, err
 	}
 
-	redeemed, err := s.deviceSignIn(ctx, profile, show, false, false)
-	if err != nil {
-		return nil, err
+	redeemed, err := s.deviceSignIn(ctx, profile, show, !replace, false)
+	if err != nil || redeemed.existing != nil {
+		return redeemed.existing, err
 	}
 
 	session, access := s.sessionFromRedemption(profile, id, redeemed)

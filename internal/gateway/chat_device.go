@@ -145,7 +145,7 @@ func (s *Service) JoinChatDevice(
 	}
 	// The guarded exchange reacquires the shared lock before redemption, but
 	// allows the user to approve the account without holding a lock.
-	redeemed, err := s.deviceSignIn(ctx, profile, join.Show, true, chooser)
+	redeemed, err := s.deviceSignIn(ctx, profile, join.Show, false, chooser)
 	if err != nil {
 		return ChatDeviceBinding{}, err
 	}
