@@ -381,7 +381,8 @@ their own credentials.
 - hep keeps the sign-in and its cached tokens in the OS credential store. If that store is not
   available, hep keeps them in private mode-0600 files in `~/.local/state/hep/session/credentials`
   (under the OS account's home, whatever `$HOME` or `$XDG_*` say), shared by every config
-  directory, and says so on stderr.
+  directory, and says so on stderr. Once stored in files, that sign-in and its tokens stay
+  there across refreshes, even in a terminal with a working keyring.
 - **Upgrading QA to `qa.hepinfra.dev`:** The old QA credentials are not reused, even with
   partial URL overrides. Revoke old QA sign-ins and unused keys in Accounts. Remove any
   temporary QA URL overrides you no longer need, run `hep --qa login` and store fresh QA
@@ -1059,13 +1060,13 @@ With `--json`, errors are printed to stderr as `{"error":{"code":"<name>","messa
 ### Credentials
 
 hep keeps secrets in the OS credential store (macOS Keychain, the Linux Secret Service) under
-the service `hep` whenever it answers. Without one (for example WSL or a headless server), hep
+the service `hep` when available at sign-in. Without one (for example WSL or a headless server), hep
 keeps each secret in a private mode-0600 file instead, with no flag to pass: the sign-in and
 its tokens in `~/.local/state/hep/session/credentials`, the Chat device seat in
 `~/.local/state/hep/chat-device/credentials`, keys in `~/.config/hep/credentials` (each mode
 0700).
 A command that stores into one says so once on stderr, never on stdout and never with the
-secret, for example `hep: the OS credential store is unavailable; keeping hep's sign-in in
+secret, for example `hep: keeping hep's sign-in in
 /home/you/.local/state/hep/session/credentials (mode 0600)`. hep refuses a credential file or directory with
 wider permissions, or a symlink in its place, rather than write through it, and reads each
 secret from wherever it was stored. Secrets are never read from arguments or printed to a
@@ -1117,7 +1118,11 @@ hep sends access tokens and `hep_` keys to these origins, so:
   of an international name) and no user, path (not even `/`), query or fragment; `http://` only
   for a loopback host (`localhost`, `127.0.0.0/8`, `::1`). Anything else refuses the command
   (exit 2) before any request, naming the variable but never its value.
-- Every command that resolves its `--env` while a variable is set says so on stderr (never
+- Setting a URL to the exact built-in origin for the selected environment has the same
+  effect as leaving it unset. Terminals with and without these settings share one login.
+  If an older version stored a separate login for redundant settings, revoke that session
+  in hepos Accounts. Sign in once if the shared login is missing.
+- Every command that resolves its `--env` with a changed origin says so on stderr (never
   stdout, so `--json` stays clean), one line per variable: `hep: HEP_TODO_API_URL overrides
   hepos Todo API with https://api.todo.custom.example`.
 - Sign-ins, cached access tokens and stored keys belong to the hosts they were made for: with
@@ -1128,7 +1133,7 @@ hep sends access tokens and `hep_` keys to these origins, so:
   `hep key` act on the one the current variables select. Keys in `HEP_*_API_KEY` variables are
   used as given.
 - `hep install`, `hep uninstall` (including `--logout`), `hep gateway token` and `hep mcp serve`
-  refuse while a variable is set: harnesses run hep later with their own environment and the
+  refuse changes to the built-in origins: harnesses run hep later with their own environment and the
   hosts hep wrote for the compiled `--env`, and the sign-ins and keys they use belong to those
   hosts.
 

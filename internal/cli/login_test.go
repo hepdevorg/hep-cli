@@ -285,7 +285,7 @@ func TestMintSerializedByTheSessionLock(t *testing.T) {
 
 	refreshes := f.issuer.refreshes.Load()
 
-	const helpers = 6
+	const helpers = 10
 
 	var (
 		wait   sync.WaitGroup

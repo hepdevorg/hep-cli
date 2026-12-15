@@ -69,7 +69,12 @@ func (p Profile) Override(source config.Source) (Profile, []Override, error) {
 				"or http:// for a loopback host, with no user, path, query or fragment")
 		}
 
-		*o.field(&p) = value
+		field := o.field(&p)
+		if *field == value {
+			continue
+		}
+
+		*field = value
 		applied = append(applied, Override{Variable: o.variable, Service: o.service, Origin: value})
 	}
 
@@ -89,19 +94,6 @@ func (p Profile) Override(source config.Source) (Profile, []Override, error) {
 	}
 
 	return p, applied, nil
-}
-
-// OverrideVariables names the HEP_<SERVICE>_URL variables set in source.
-func OverrideVariables(source config.Source) []string {
-	var set []string
-
-	for _, o := range origins {
-		if _, ok := source[o.variable]; ok {
-			set = append(set, o.variable)
-		}
-	}
-
-	return set
 }
 
 // Overridden reports whether a HEP_<SERVICE>_URL variable replaced one of

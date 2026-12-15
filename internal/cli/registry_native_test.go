@@ -264,6 +264,12 @@ func TestNativeRegistryQAFlag(t *testing.T) {
 
 	f.env = map[string]string{"HEP_ISSUER_URL": f.gateway.URL, "HEP_REGISTRY_API_URL": f.registryURL}
 
+	if out, stderr, code = f.run("", args...); code != int(exit.OK) {
+		t.Fatalf("explicit QA origins lost the shared sign-in: %d, %s %s", code, out, stderr)
+	}
+
+	f.env["HEP_REGISTRY_CONSOLE_URL"] = "https://app.registry.custom.example"
+
 	if out, stderr, code = f.run("", args...); code != int(exit.Auth) {
 		t.Fatalf("overridden origins reused the regular QA sign-in: %d, %s %s", code, out, stderr)
 	}

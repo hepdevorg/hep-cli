@@ -106,13 +106,10 @@ func gatewayKeyFor(profile gateway.Profile) productKey {
 	}
 }
 
-// lookupProfile is the compiled-in environment envName (a test's in tests)
-// with the person's HEP_<SERVICE>_URL overrides, each announced on stderr
-// once per run.
-func lookupProfile(env *Env, cmd *cobra.Command, envName string) (gateway.Profile, error) {
+func resolveProfile(env *Env, cmd *cobra.Command, envName string) (gateway.Profile, []gateway.Override, error) {
 	if qa, err := cmd.Flags().GetBool("qa"); err == nil && qa {
 		if cmd.Flags().Changed("env") && envName != "qa" {
-			return gateway.Profile{}, exit.New(exit.Usage, "--qa conflicts with --env; choose one environment")
+			return gateway.Profile{}, nil, exit.New(exit.Usage, "--qa conflicts with --env; choose one environment")
 		}
 
 		envName = "qa"
@@ -125,10 +122,14 @@ func lookupProfile(env *Env, cmd *cobra.Command, envName string) (gateway.Profil
 
 	profile, err := lookup(envName)
 	if err != nil {
-		return gateway.Profile{}, exit.With(exit.Usage, err)
+		return gateway.Profile{}, nil, exit.With(exit.Usage, err)
 	}
 
-	profile, overrides, err := profile.Override(env.Source)
+	return profile.Override(env.Source)
+}
+
+func lookupProfile(env *Env, cmd *cobra.Command, envName string) (gateway.Profile, error) {
+	profile, overrides, err := resolveProfile(env, cmd, envName)
 	if err != nil {
 		return gateway.Profile{}, err
 	}
@@ -143,10 +144,20 @@ func lookupProfile(env *Env, cmd *cobra.Command, envName string) (gateway.Profil
 // refuseOverrides refuses, for the reason why, a command whose hosts or
 // credentials another program uses later, when it runs hep without this
 // run's HEP_<SERVICE>_URL variables.
-func refuseOverrides(env *Env, why string) error {
-	set := gateway.OverrideVariables(env.Source)
-	if len(set) == 0 {
-		return nil
+func refuseOverrides(env *Env, cmd *cobra.Command, why string) error {
+	envName := gateway.DefaultEnv
+	if flag := cmd.Flags().Lookup("env"); flag != nil {
+		envName = flag.Value.String()
+	}
+
+	_, overrides, err := resolveProfile(env, cmd, envName)
+	if err != nil || len(overrides) == 0 {
+		return err
+	}
+
+	set := make([]string, len(overrides))
+	for i, o := range overrides {
+		set[i] = o.Variable
 	}
 
 	return exit.New(exit.Usage, why+"; unset "+strings.Join(set, ", ")+" first")
@@ -1569,7 +1580,7 @@ func gatewayTokenCommand(env *Env) *cobra.Command {
 					"reads it (a harness's key helper), never to a terminal")
 			}
 
-			if err := refuseOverrides(env, "hep gateway token hands a credential to a harness, which sends it "+
+			if err := refuseOverrides(env, cmd, "hep gateway token hands a credential to a harness, which sends it "+
 				"to the compiled --env hosts hep installed"); err != nil {
 				return err
 			}

@@ -211,7 +211,7 @@ func TestMintBoundToItsSignIn(t *testing.T) {
 	audience, _ := profile.Audience(AudienceRegistry)
 	service.cacheToken(profile, audience, &AccessToken{
 		Version: sessionVersion, SignIn: "s2", Token: "at-2", ExpiresAt: time.Now().Add(time.Hour),
-	})
+	}, credentials.InKeyring)
 
 	if _, err := service.Mint(t.Context(), profile, AudienceRegistry, "s1", ""); !errors.Is(err, ErrSignInChanged) {
 		t.Fatalf("Mint bound to s1 with s2's token cached = %v", err)

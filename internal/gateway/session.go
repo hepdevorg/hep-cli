@@ -59,6 +59,7 @@ type Session struct {
 	SessionID     string             `json:"session_id,omitempty"`
 	Version       int                `json:"version"`
 	ChatDevice    *ChatDeviceBinding `json:"chat_device,omitempty"`
+	location      credentials.Location
 }
 
 // AccessToken is an access token of hep's sign-in for one audience.
@@ -184,6 +185,8 @@ func (s *Service) loadSharedSession(profile Profile) (*Session, credentials.Loca
 		)
 	}
 
+	session.location = location
+
 	return session, location, nil
 }
 
@@ -212,7 +215,14 @@ func (s *Service) saveSession(profile Profile, session *Session, rotated bool) (
 		return "", err
 	}
 
-	return s.saveMarked(s.sessionCredentials(), profile.SessionName(), body, rotated)
+	// Another terminal may have no access to this terminal's keyring.
+	if session.location == credentials.InFile {
+		return s.SessionStore.SaveFile(profile.SessionName(), body)
+	}
+
+	session.location, err = s.saveMarked(s.sessionCredentials(), profile.SessionName(), body, rotated)
+
+	return session.location, err
 }
 
 // RememberWorkspaceName records name as the display name of the workspace of
@@ -318,10 +328,14 @@ func (s *Service) Cached(profile Profile, id, signIn string) (*Minted, error) {
 
 // cacheToken keeps token for audience. A token hep could not cache is only
 // minted again next time, so a failure is a warning.
-func (s *Service) cacheToken(profile Profile, audience Audience, token *AccessToken) {
+func (s *Service) cacheToken(profile Profile, audience Audience, token *AccessToken, location credentials.Location) {
 	body, err := sonic.ConfigStd.Marshal(token)
 	if err == nil {
-		_, err = s.SessionStore.Save(profile.TokenName(audience), body)
+		if location == credentials.InFile {
+			_, err = s.SessionStore.SaveFile(profile.TokenName(audience), body)
+		} else {
+			_, err = s.SessionStore.Save(profile.TokenName(audience), body)
+		}
 	}
 
 	if err != nil && s.Warn != nil {
@@ -582,7 +596,7 @@ func (s *Service) keep(
 	}
 
 	s.forgetTokens(profile, redeemed.ID)
-	s.cacheToken(profile, redeemed, access)
+	s.cacheToken(profile, redeemed, access, location)
 
 	return &SignedIn{
 		Session: session, Location: location, Replaced: replaced,
@@ -818,7 +832,7 @@ func (s *Service) refreshOnce(
 
 	*session = next
 
-	s.cacheToken(profile, audience, &access)
+	s.cacheToken(profile, audience, &access, session.location)
 
 	return &access, false, nil
 }

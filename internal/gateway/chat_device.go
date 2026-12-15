@@ -197,7 +197,7 @@ func (s *Service) JoinChatDevice(
 		s.removeStagedSignIn(profile, id) //nolint:errcheck,gosec // An already staged, active grant is not orphaned.
 	}
 
-	s.cacheToken(profile, redeemed.audience, &access)
+	s.cacheToken(profile, redeemed.audience, &access, session.location)
 
 	return s.finishChatDeviceJoin(ctx, profile, session, join, false, access.Token)
 }

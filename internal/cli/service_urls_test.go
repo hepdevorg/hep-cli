@@ -136,7 +136,11 @@ func TestStoredKeysBelongToTheirHosts(t *testing.T) {
 
 	f := newApprovalsStatusFixture(t)
 	f.key, f.ring = "", memRing{secrets: map[string]string{}}
-	override := config.Source{"HEP_APPROVALS_API_URL": f.api.URL}
+
+	other := httptest.NewServer(http.HandlerFunc(f.serve))
+	defer other.Close()
+
+	override := config.Source{"HEP_APPROVALS_API_URL": other.URL}
 	overriddenKey := "hep_" + strings.Repeat("o", 88)
 
 	store := func(key string, vars config.Source) {

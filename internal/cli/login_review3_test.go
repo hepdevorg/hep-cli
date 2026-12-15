@@ -13,6 +13,64 @@ import (
 	"github.com/hepdevorg/hep-cli/internal/exit"
 )
 
+func TestSharedLoginWithExplicitQAOrigins(t *testing.T) {
+	t.Parallel()
+
+	f := newFixture(t)
+	f.keyringDown = true
+	f.env = config.Source{
+		"HEP_ISSUER_URL":            f.gateway.URL,
+		"HEP_GATEWAY_URL":           f.gateway.URL,
+		"HEP_TODO_API_URL":          "https://api.todo.qa.hepinfra.dev",
+		"HEP_APPROVALS_API_URL":     "https://api.approvals.qa.hepinfra.dev",
+		"HEP_APPROVALS_CONSOLE_URL": "https://app.approvals.qa.hepinfra.dev",
+		"HEP_ACCOUNTS_API_URL":      "https://api.accounts.qa.hepinfra.dev",
+	}
+	f.login()
+
+	f.env = config.Source{"HOME": f.path("second"), "XDG_CONFIG_HOME": f.path("other")}
+	args := []string{"gateway", "token", "--realm=qa.hepinfra.dev", "--harness", "claude-code", "--auth", "login"}
+	first := f.mustRun("", args...)
+
+	f.env = config.Source{"HEP_ISSUER_URL": f.gateway.URL}
+	if got := f.mustRun("", args...); got != first || !f.issuer.validAccess("Bearer "+got, gatewayAudience) {
+		t.Fatal("the helper did not reuse the original QA token")
+	}
+
+	f.mustRun("", "logout")
+
+	f.env = nil
+	if out, _, code := f.run("", args...); code != int(exit.Auth) || out != "" || !f.issuer.ended.Load() {
+		t.Fatal("logout did not reach the other terminal")
+	}
+}
+
+func TestSharedFileLoginSurvivesRefreshWithKeyring(t *testing.T) {
+	t.Parallel()
+
+	f := newFixture(t)
+	f.keyringDown = true
+	f.login()
+	f.shift(14 * time.Minute)
+
+	f.keyringDown = false
+	args := []string{"gateway", "token", "--realm=qa.hepinfra.dev", "--harness", "claude-code", "--auth", "login"}
+	refreshed := f.mustRun("", args...)
+
+	f.keyringDown = true
+	f.env = config.Source{"HOME": f.path("third"), "XDG_CONFIG_HOME": f.path("different")}
+
+	if got := f.mustRun("", args...); got != refreshed || f.issuer.refreshes.Load() != 1 {
+		t.Fatal("the file-only terminal lost the refreshed token")
+	}
+
+	f.shift(28 * time.Minute)
+
+	if next := f.mustRun("", args...); next == refreshed || !f.issuer.validAccess("Bearer "+next, gatewayAudience) {
+		t.Fatal("the file-only terminal could not rotate the successor")
+	}
+}
+
 func TestFileSignInAndPendingRevokesAreSharedAcrossConfigHomes(t *testing.T) {
 	t.Parallel()
 

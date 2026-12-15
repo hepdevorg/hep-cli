@@ -76,8 +76,8 @@ func installCommand(env *Env) *cobra.Command {
 		Long: "Without a product, asks which hepos products to set up (in a terminal; --yes sets up every one), " +
 			"installs each into the harnesses you pick, and shows what is installed. `hep install <product>` " +
 			"sets up one product with that product's flags. Products: " + productIDs() + ".",
-		PersistentPreRunE: func(*cobra.Command, []string) error {
-			return refuseOverrides(env, "hep install writes harness configuration that runs hep later without "+
+		PersistentPreRunE: func(cmd *cobra.Command, _ []string) error {
+			return refuseOverrides(env, cmd, "hep install writes harness configuration that runs hep later without "+
 				"this environment, with the compiled --env hosts")
 		},
 		RunE: func(cmd *cobra.Command, _ []string) error {
@@ -316,8 +316,8 @@ func uninstallCommand(env *Env) *cobra.Command {
 		Use:   "uninstall",
 		Short: "Remove a hepos product from your coding harnesses",
 		Long:  "Products: " + productIDs() + ".",
-		PersistentPreRunE: func(*cobra.Command, []string) error {
-			return refuseOverrides(env, "hep uninstall changes what hep installed for the compiled --env hosts, "+
+		PersistentPreRunE: func(cmd *cobra.Command, _ []string) error {
+			return refuseOverrides(env, cmd, "hep uninstall changes what hep installed for the compiled --env hosts, "+
 				"and --logout signs out sign-ins made for them")
 		},
 		RunE: func(cmd *cobra.Command, _ []string) error { return cmd.Help() },
