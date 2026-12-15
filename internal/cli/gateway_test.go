@@ -91,6 +91,7 @@ type fixture struct {
 	onRingGet func(user string)
 	// readSecret is the terminal's no-echo prompt; nil has none.
 	readSecret func(prompt string) ([]byte, error)
+	openURL    func(context.Context, string) error
 	// cwd replaces the working directory (relative to home) when set; it
 	// defaults to "project".
 	cwd string
@@ -317,6 +318,7 @@ func (f *fixture) run(stdin string, args ...string) (stdout, stderr string, code
 		Terminal:    func(any) bool { return f.terminal },
 		Executable:  func() (string, error) { return f.self, nil },
 		ReadSecret:  f.readSecret,
+		OpenURL:     f.openURL,
 		Getwd: func() (string, error) {
 			if f.cwd != "" {
 				return f.path(f.cwd), nil

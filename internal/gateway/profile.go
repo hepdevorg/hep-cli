@@ -8,6 +8,7 @@ import (
 	"strings"
 
 	accountapi "github.com/hepdevorg/hep-cli/pkg/accounts"
+	"github.com/hepdevorg/hep-cli/pkg/byok"
 )
 
 // Profile is one hepos environment, compiled into the binary: hosts never
@@ -24,6 +25,8 @@ type Profile struct {
 	Display string
 	// Gateway is the data plane origin (no trailing slash, no /v1).
 	Gateway string
+	// GatewayControl is the tenant API origin.
+	GatewayControl string
 	// Issuer is the hepaccount customer issuer.
 	Issuer string
 	// Console is the Gateway console origin.
@@ -84,6 +87,7 @@ var profiles = map[string]Profile{
 		Provider:         "hep-qa-infra",
 		Display:          "hepos Gateway (QA)",
 		Gateway:          "https://gw.llm." + qaDomain,
+		GatewayControl:   "https://api.llm." + qaDomain,
 		Issuer:           "https://id." + qaDomain,
 		AccountsAPI:      "https://api.accounts." + qaDomain,
 		TodoAPI:          "https://api.todo." + qaDomain,
@@ -110,6 +114,7 @@ var profiles = map[string]Profile{
 		Provider:         "hep",
 		Display:          "hepos Gateway",
 		Gateway:          "https://gw.llm.hep.dev",
+		GatewayControl:   "https://api.llm.hep.dev",
 		Issuer:           "https://id.hep.dev",
 		AccountsAPI:      "https://api.accounts.hep.dev",
 		TodoAPI:          "https://api.todo.hep.dev",
@@ -196,10 +201,14 @@ const (
 	// sign-in and never redeems a code; every sign-in mints it on refresh to
 	// read the person's workspaces.
 	AudienceAccounts = "accounts"
+	// AudienceBYOK is Gateway's credential management audience, minted on demand.
+	AudienceBYOK = "byok"
 )
 
-// accountsAudience is hep's sign-in's audience for the account API.
-var accountsAudience = Audience{ID: AudienceAccounts, Name: "hepos Accounts", Resource: accountapi.AccountAudience}
+var onDemandAudiences = [...]Audience{
+	{ID: AudienceAccounts, Name: "hepos Accounts", Resource: accountapi.AccountAudience},
+	{ID: AudienceBYOK, Name: "Gateway BYOK", Resource: byok.Resource},
+}
 
 // audienceCount is how many audiences hep's sign-in has.
 const audienceCount = 10
@@ -265,8 +274,8 @@ func (p Profile) signInName() string {
 	return "hepos"
 }
 
-// Audience is the audience id of hep's sign-in: one of its products' or, for
-// hep's own sign-in, AudienceAccounts.
+// Audience looks up an audience of the sign-in, including on-demand audiences
+// that are not offered separately on the approval screen.
 func (p Profile) Audience(id string) (Audience, bool) {
 	for _, audience := range p.sessionAudiences() {
 		if audience.ID == id {
@@ -274,8 +283,12 @@ func (p Profile) Audience(id string) (Audience, bool) {
 		}
 	}
 
-	if id == AudienceAccounts && !p.chatDevice {
-		return accountsAudience, true
+	if !p.chatDevice {
+		for _, audience := range onDemandAudiences {
+			if audience.ID == id {
+				return audience, true
+			}
+		}
 	}
 
 	return Audience{}, false

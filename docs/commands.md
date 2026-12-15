@@ -7,6 +7,7 @@
 | Command | What it does |
 |---|---|
 | `hep version [--json]`, `hep --version` | The version, commit and platform of this build |
+| `hep byok [PROVIDER [connect\|set-api-key]] [--workspace]` | List or connect [Gateway provider credentials](#provider-credentials-byok), personal by default |
 | `hep version --check [--json]` | Also look for a newer hep release and say how to upgrade; see [Update check](#update-check) |
 | `hep install [product]` | Set up hepos products in your harnesses: without a product, pick them (in a terminal; `--yes` takes every one but the Registry, which needs picks), then show what is installed. Products: `gateway` (omp, Claude Code, Codex, OpenCode and Pi), `hepm`, `registry` and `suite`; `--auth login\|key`, login by default (`suite` is login only); `--omp-profile <name>\|all` (repeatable) picks [omp profiles](#omp-profiles) |
 | `hep status [--env]` | What hep installed, per product and harness (each omp profile apart): each harness's version, its sign-in or key, the Gateway's `/v1/models` check, drift, and for Claude Code its helper, mapped models and plugin (`--json`: one document keyed by product; see [Claude Code](#claude-code)) |
@@ -1052,6 +1053,7 @@ hosts, set one variable per origin; each applies on top of the chosen `--env`:
 | `HEP_ACCOUNTS_API_URL` | hepos Accounts API (`hep workspaces`) |
 | `HEP_ACCOUNTS_CONSOLE_URL` | hepos Accounts console (where keys are made) |
 | `HEP_GATEWAY_URL` | hepos Gateway |
+| `HEP_GATEWAY_CONTROL_URL` | hepos Gateway API used for BYOK |
 | `HEP_GATEWAY_CONSOLE_URL` | hepos Gateway console |
 | `HEP_TODO_API_URL` | hepos Todo API |
 | `HEP_TODO_CONSOLE_URL` | hepos Todo console (decision inbox links) |
@@ -1101,6 +1103,37 @@ hep sends access tokens and `hep_` keys to these origins, so:
   refuse while a variable is set: harnesses run hep later with their own environment and the
   hosts hep wrote for the compiled `--env`, and the sign-ins and keys they use belong to those
   hosts.
+
+### Provider credentials (BYOK)
+
+After `hep login`, check your personal connections with `hep byok`, or name one
+provider with `hep byok openrouter`. Use `--workspace` to show shared connections
+instead. This reports connection metadata, never a provider credential.
+
+```sh
+hep byok openrouter connect                 # your own OpenRouter account
+hep byok huggingface connect --workspace   # shared billing; owner or admin
+hep byok claude set-api-key --workspace     # Anthropic API key; hidden prompt
+hep byok vercel set-api-key --workspace --key-stdin < "$HOME/.config/vercel-api-key"
+```
+
+Browser sign-in requires a browser on the same machine as `hep`. The browser
+returns automatically; there's no address or code to paste. OpenRouter and
+Hugging Face use browser sign-in rather than pasted keys. Other sign-in methods
+depend on what Gateway allows for your workspace. `claude` is an alias for
+`anthropic`.
+
+Gateway owns provider credentials. `set-api-key` never takes a key as an
+argument or writes it to a local configuration. Built-in pasted keys belong
+to the workspace and require `--workspace`, owner or admin access, and a
+fresh sign-in. To replace a key, get its ID with `hep byok PROVIDER` (add
+`--workspace` for a shared key), then pass `--connection ID` to `set-api-key`
+in the same scope. If Gateway asks for a fresh sign-in, run `hep login` again
+for the same environment and workspace, then rerun the command.
+
+A workspace's custom provider may accept a personal key. Use its provider ID
+with `set-api-key` and supply any required non-secret settings with
+`--parameter NAME=VALUE`.
 
 ### hepos Gateway (login mode, the default)
 

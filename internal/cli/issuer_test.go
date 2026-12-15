@@ -34,6 +34,7 @@ const (
 	brainAudience     = "brains-api"
 	// accountsAudience is the account API's: no product, minted on refresh.
 	accountsAudience = "hepaccount-api"
+	byokAudience     = "hepg-byok"
 )
 
 var hepAudiences = []string{
@@ -126,7 +127,7 @@ func (i *fakeIssuer) refuse(audiences ...string) { i.refused.Store(&audiences) }
 func (i *fakeIssuer) granted(audience string) bool {
 	refused := i.refused.Load()
 
-	return (slices.Contains(hepAudiences, audience) || audience == accountsAudience) &&
+	return (slices.Contains(hepAudiences, audience) || audience == accountsAudience || audience == byokAudience) &&
 		(refused == nil || !slices.Contains(*refused, audience))
 }
 

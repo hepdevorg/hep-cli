@@ -195,5 +195,6 @@ func openURL(ctx context.Context, url string) error {
 		opener = "open"
 	}
 
-	return exec.CommandContext(ctx, opener, url).Run() //nolint:gosec // url is an https URL the Publish API returned.
+	//nolint:gosec // The destination is a validated URL or a private file.
+	return exec.CommandContext(ctx, opener, url).Run()
 }

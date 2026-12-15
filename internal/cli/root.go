@@ -45,7 +45,7 @@ type Env struct {
 	// Executable is this program's path; Getwd the working directory.
 	Executable func() (string, error)
 	Getwd      func() (string, error)
-	// OpenURL opens an https URL in the person's browser.
+	// OpenURL opens a verified HTTPS URL or hep's private browser handoff in the person's browser.
 	OpenURL func(ctx context.Context, url string) error
 	// EditBrain opens a private Markdown draft with the person's configured editor.
 	EditBrain func(ctx context.Context, editor, path string) error
@@ -207,7 +207,7 @@ func New(env *Env) *cobra.Command {
 	root.AddCommand(versionCommand(env), loginCommand(env), logoutCommand(env), keyCommand(env), installCommand(env),
 		uninstallCommand(env), statusCommand(env), gatewayCommand(env), mcpCommand(env), approvalsCommand(env),
 		registryCommand(env), nativeSkillCommand(env), nativeSubagentCommand(env), todoCommand(env), flowsCommand(env),
-		publishCommand(env), chatCommand(env), brainCommand(env), workspacesCommand(env))
+		publishCommand(env), chatCommand(env), brainCommand(env), workspacesCommand(env), byokCommand(env))
 	requireArgs(root)
 
 	return root
