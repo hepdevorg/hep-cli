@@ -177,13 +177,13 @@ func (d *workspaceDirectory) accountsError(err error) error {
 		return exit.With(exit.Failure, err)
 	}
 
-	login := "`hep login --env " + d.profile.Name + "`"
-
 	switch refusal.Code {
 	case accountapi.SessionEnded, accountapi.InvalidToken:
+		login := "hep login --env " + d.profile.Name + " --replace"
+
 		return &apiFailure{
-			code: exit.Auth, problem: refusal.Code, next: "hep login --env " + d.profile.Name,
-			message: "hep's hepos sign-in for --env " + d.profile.Name + " has ended; run " + login,
+			code: exit.Auth, problem: refusal.Code, next: login,
+			message: "hep's hepos sign-in for --env " + d.profile.Name + " has ended; run `" + login + "`",
 		}
 	case accountapi.RateLimited:
 		return &apiFailure{

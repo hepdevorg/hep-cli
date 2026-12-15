@@ -238,7 +238,8 @@ func TestWorkspacesListMintsOnceMoreForARefusedTokenAndReportsAnEndedSignIn(t *t
 	accounts.refusal.Store(&refused)
 
 	out, stderr, code := f.run("", "workspaces", "list", "--env", "qa")
-	if code != int(exit.Auth) || accounts.refusals.Load() != 2 || !strings.Contains(stderr, "hep login --env qa") {
+	if code != int(exit.Auth) || accounts.refusals.Load() != 2 ||
+		!strings.Contains(stderr, "hep login --env qa --replace") {
 		t.Fatalf("workspaces list with refused tokens = %d after %d reads: %s%s", code, accounts.refusals.Load(),
 			out, stderr)
 	}
@@ -248,7 +249,7 @@ func TestWorkspacesListMintsOnceMoreForARefusedTokenAndReportsAnEndedSignIn(t *t
 
 	out, stderr, code = f.run("", "workspaces", "list", "--env", "qa")
 	if code != int(exit.Auth) || !strings.Contains(stderr, "has ended") ||
-		!strings.Contains(stderr, "hep login --env qa") {
+		!strings.Contains(stderr, "hep login --env qa --replace") {
 		t.Fatalf("workspaces list of an ended sign-in = %d: %s%s", code, out, stderr)
 	}
 }
