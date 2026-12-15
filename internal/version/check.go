@@ -9,11 +9,16 @@ import (
 	"strings"
 	"time"
 
+	"golang.org/x/mod/module"
 	"golang.org/x/mod/semver"
 )
 
-// LatestURL answers with a redirect to the newest hep release's tag page.
-const LatestURL = "https://github.com/hepdevorg/hep-cli/releases/latest"
+// LatestURL answers with a redirect to the newest hep release's tag page,
+// tagPath followed by the tag, on the same host.
+const (
+	LatestURL = "https://github.com/hepdevorg/hep-cli/releases/latest"
+	tagPath   = "/hepdevorg/hep-cli/releases/tag/"
+)
 
 // CheckTimeout bounds one release check, the request included.
 const CheckTimeout = 3 * time.Second
@@ -70,20 +75,27 @@ func (g GitHub) Latest(ctx context.Context) (string, error) {
 		return "", errors.New("the latest release did not redirect to a tag")
 	}
 
-	location := resp.Header.Get("Location")
+	noTag := errors.New("the latest release redirect names no release tag")
 
-	before, tag, ok := strings.Cut(location, "/releases/tag/")
-	if !ok || before == "" || !semver.IsValid(tag) {
-		return "", errors.New("the latest release redirect names no release tag")
+	location, err := resp.Location()
+	if err != nil {
+		return "", noTag
+	}
+
+	tag, ok := strings.CutPrefix(location.Path, tagPath)
+	if !ok || location.Host != req.URL.Host || location.RawQuery != "" || !semver.IsValid(tag) {
+		return "", noTag
 	}
 
 	return tag, nil
 }
 
 // Newer reports whether latest is a later release than current. A build
-// without a release version (a source build) is never told to upgrade.
+// without a release version (a source build: "dev", or the pseudo-version
+// or +dirty version Go stamps from the checkout) is never told to upgrade.
 func Newer(current, latest string) bool {
-	return semver.IsValid(current) && semver.IsValid(latest) && semver.Compare(latest, current) > 0
+	return semver.IsValid(current) && !module.IsPseudoVersion(current) && semver.Build(current) == "" &&
+		semver.IsValid(latest) && semver.Compare(latest, current) > 0
 }
 
 // UpgradeCommand is the command that upgrades the hep at executable: brew's

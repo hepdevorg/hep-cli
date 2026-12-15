@@ -9,6 +9,7 @@ import (
 
 	"github.com/bytedance/sonic"
 	"github.com/spf13/cobra"
+	"golang.org/x/mod/semver"
 
 	"github.com/hepdevorg/hep-cli/internal/version"
 )
@@ -205,7 +206,8 @@ func readReleaseCache(path string) (releaseCache, bool) {
 	}
 
 	var cached releaseCache
-	if sonic.Unmarshal(body, &cached) != nil || cached.CheckedAt.IsZero() {
+	if sonic.Unmarshal(body, &cached) != nil || cached.CheckedAt.IsZero() ||
+		cached.Latest != "" && !semver.IsValid(cached.Latest) {
 		return releaseCache{}, false
 	}
 

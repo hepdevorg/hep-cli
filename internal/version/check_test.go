@@ -35,7 +35,7 @@ func releaseServer(t *testing.T, status int, location string) version.GitHub {
 func TestGitHubReadsTheLatestTagFromTheRedirect(t *testing.T) {
 	t.Parallel()
 
-	source := releaseServer(t, http.StatusFound, "https://github.com/hepdevorg/hep-cli/releases/tag/v0.1.4")
+	source := releaseServer(t, http.StatusFound, "/hepdevorg/hep-cli/releases/tag/v0.1.4")
 
 	tag, err := source.Latest(t.Context())
 	if err != nil || tag != "v0.1.4" {
@@ -52,9 +52,13 @@ func TestGitHubRefusesAnswersWithoutAReleaseTag(t *testing.T) {
 	}{
 		"no redirect":     {http.StatusOK, ""},
 		"not found":       {http.StatusNotFound, ""},
-		"releases page":   {http.StatusFound, "https://github.com/hepdevorg/hep-cli/releases"},
-		"not a version":   {http.StatusFound, "https://github.com/hepdevorg/hep-cli/releases/tag/nightly"},
-		"sign-in walled":  {http.StatusFound, "https://github.com/login?return_to=%2Freleases%2Ftag%2Fv1.0.0"},
+		"releases page":   {http.StatusFound, "/hepdevorg/hep-cli/releases"},
+		"not a version":   {http.StatusFound, "/hepdevorg/hep-cli/releases/tag/nightly"},
+		"sign-in walled":  {http.StatusFound, "/login?return_to=%2Freleases%2Ftag%2Fv1.0.0"},
+		"sign-in, slash":  {http.StatusFound, "/login?return_to=/hepdevorg/hep-cli/releases/tag/v9.0.0"},
+		"query on tag":    {http.StatusFound, "/hepdevorg/hep-cli/releases/tag/v9.0.0?x=1"},
+		"foreign host":    {http.StatusFound, "https://evil.example/hepdevorg/hep-cli/releases/tag/v9.0.0"},
+		"other repo":      {http.StatusFound, "/someone/hep-cli/releases/tag/v9.0.0"},
 		"empty location":  {http.StatusFound, ""},
 		"bare tag suffix": {http.StatusFound, "/releases/tag/v1.0.0"},
 	} {
@@ -81,6 +85,8 @@ func TestNewer(t *testing.T) {
 		{"v0.1.4-qa.3", "v0.1.4", true},
 		{"v0.1.10", "v0.1.9", false},
 		{"dev", "v0.1.4", false},
+		{"v0.1.5-0.20261214090000-344f8963eaf9", "v0.1.5", false},
+		{"v0.1.4+dirty", "v0.1.5", false},
 		{"v0.1.3", "", false},
 	} {
 		if got := version.Newer(c.current, c.latest); got != c.want {

@@ -226,6 +226,27 @@ func TestVersionCheckRetriesAFailedLookupAfterAnHour(t *testing.T) {
 	}
 }
 
+func TestVersionCheckDoesNotPrintACachedLatestThatIsNoVersion(t *testing.T) {
+	t.Parallel()
+
+	v := newVersionCheck(t, "v0.1.4")
+	path := filepath.Join(v.home, ".local", "state", "hep", "release-check.json")
+
+	if err := os.MkdirAll(filepath.Dir(path), 0o700); err != nil {
+		t.Fatal(err)
+	}
+
+	cached := `{"checked_at":"` + v.now.Add(-time.Minute).Format(time.RFC3339) + `","latest":"v9\u001b[2J"}`
+	if err := os.WriteFile(path, []byte(cached), 0o600); err != nil {
+		t.Fatal(err)
+	}
+
+	if got := v.checkJSON(t); v.releases.asked.Load() != 1 || got.Latest == nil || *got.Latest != "v0.1.4" {
+		t.Fatalf("with a cached latest that is no version: asked %d times, latest %v", v.releases.asked.Load(),
+			got.Latest)
+	}
+}
+
 func TestVersionCheckUpgradesAHomebrewInstallWithBrew(t *testing.T) {
 	t.Parallel()
 
