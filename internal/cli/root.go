@@ -59,6 +59,8 @@ type Env struct {
 	Publish *PublishHooks
 	// Chat overrides hepos Chat dependencies in tests; nil in hep.
 	Chat *ChatHooks
+	// Version overrides `hep version --check`'s dependencies in tests; nil in hep.
+	Version *VersionHooks
 	// lines reads Stdin by line for every prompt of one run, so no prompt's
 	// buffer swallows the answers to the next.
 	lines *bufio.Reader
@@ -186,7 +188,7 @@ func New(env *Env) *cobra.Command {
 		Args:          noArgs,
 		RunE: func(cmd *cobra.Command, _ []string) error {
 			if show, err := cmd.Flags().GetBool("version"); err == nil && show {
-				return printVersion(cmd)
+				return printVersion(cmd, env)
 			}
 
 			return cmd.Help()
@@ -202,7 +204,7 @@ func New(env *Env) *cobra.Command {
 	root.CompletionOptions.DisableDefaultCmd = true
 	root.SetHelpCommand(helpCommand())
 
-	root.AddCommand(versionCommand(), loginCommand(env), logoutCommand(env), keyCommand(env), installCommand(env),
+	root.AddCommand(versionCommand(env), loginCommand(env), logoutCommand(env), keyCommand(env), installCommand(env),
 		uninstallCommand(env), statusCommand(env), gatewayCommand(env), mcpCommand(env), approvalsCommand(env),
 		registryCommand(env), nativeSkillCommand(env), nativeSubagentCommand(env), todoCommand(env), flowsCommand(env),
 		publishCommand(env), chatCommand(env), brainCommand(env), workspacesCommand(env))
