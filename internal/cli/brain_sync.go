@@ -29,7 +29,7 @@ func (c *brainCommands) init() *cobra.Command {
 		Short: "Select one Brain project and the company for this checkout and ignore personal outputs",
 		Args:  noArgs,
 		RunE: func(cmd *cobra.Command, _ []string) error {
-			return c.initCheckout(cmd, project)
+			return c.initCheckout(cmd, project, nil)
 		},
 	}
 	cmd.Flags().StringVar(&project, "project", "", "Brain project slug (default: checkout name, then origin name)")
@@ -59,7 +59,16 @@ func (c *brainCommands) sync() *cobra.Command {
 	return cmd
 }
 
-func (c *brainCommands) initCheckout(cmd *cobra.Command, project string) error {
+// brainPick chooses the scopes a checkout includes from those Brain offers
+// for its project. Only the project and the company are shared in
+// .brain.yaml; the others resolve from the person's own sign-in (their
+// division, team or self), so they go to the gitignored personal file.
+type brainPick func(offered []string) ([]string, error)
+
+// initCheckout writes .brain.yaml for project (inferred when the command
+// has no --project), including the project and the company, or what pick
+// chooses from the scopes Brain resolves for it.
+func (c *brainCommands) initCheckout(cmd *cobra.Command, project string, pick brainPick) error {
 	checkout, err := openBrainCheckout(c.env)
 	if err != nil {
 		return err
@@ -108,14 +117,36 @@ func (c *brainCommands) initCheckout(cmd *cobra.Command, project string) error {
 		return brainSyncServiceError(err, false)
 	}
 
-	starter, err := brainStarter(project, chain)
+	scopes := []string{"/projects/" + project, "/company"}
+
+	if pick != nil {
+		offered := slices.DeleteFunc(slices.Clone(chain), func(scope string) bool {
+			return !brainScopePath(scope, project, true)
+		})
+
+		if scopes, err = pick(offered); err != nil {
+			return err
+		}
+	}
+
+	shared := func(scope string) bool { return scope == "/projects/"+project || scope == "/company" }
+	committed := slices.DeleteFunc(slices.Clone(scopes), func(scope string) bool { return !shared(scope) })
+	personal := slices.DeleteFunc(slices.Clone(scopes), shared)
+
+	starter, err := brainStarter(project, chain, committed)
 	if err != nil {
 		return brainSyncServiceError(err, false)
 	}
 
-	// Ignore private output before publishing the new selection file.
+	// Ignore private output before publishing the new selection files.
 	if err := addBrainIgnores(checkout, ignore); err != nil {
 		return err
+	}
+
+	if len(personal) > 0 {
+		if err := writeBrainPersonal(checkout, personal); err != nil {
+			return err
+		}
 	}
 
 	if err := checkout.write(brainConfigName, starter, 0o644, true); err != nil {
@@ -125,14 +156,15 @@ func (c *brainCommands) initCheckout(cmd *cobra.Command, project string) error {
 	return printBrainChange(cmd, true, "Created .brain.yaml. Run `hep brain sync` to render instructions.", "")
 }
 
-func brainStarter(project string, chain []string) ([]byte, error) {
-	scope := "/projects/" + project
-	if !slices.Contains(chain, scope) || !slices.Contains(chain, "/company") {
+func brainStarter(project string, chain, scopes []string) ([]byte, error) {
+	if !slices.Contains(chain, "/projects/"+project) || !slices.Contains(chain, "/company") {
 		return nil, exit.New(exit.Failure, "Brain did not resolve both the selected project and /company")
 	}
 
 	cfg := brainConfig{Version: 1, Project: project}
-	cfg.Include = []brainclient.Selector{{Scope: scope}, {Scope: "/company"}}
+	for _, scope := range scopes {
+		cfg.Include = append(cfg.Include, brainclient.Selector{Scope: scope})
+	}
 
 	body, err := yaml.Marshal(&cfg)
 	if err != nil {
@@ -140,6 +172,23 @@ func brainStarter(project string, chain []string) ([]byte, error) {
 	}
 
 	return body, nil
+}
+
+// writeBrainPersonal includes scopes from the gitignored personal selection
+// file, which must not exist yet.
+func writeBrainPersonal(checkout *brainCheckoutFS, scopes []string) error {
+	cfg := brainPersonalConfig{Version: 1}
+
+	for _, scope := range scopes {
+		cfg.Include = append(cfg.Include, brainclient.Selector{Scope: scope})
+	}
+
+	body, err := yaml.Marshal(&cfg)
+	if err != nil {
+		return brainclient.ErrResponse
+	}
+
+	return checkout.write(brainLocalConfig, body, 0o600, true)
 }
 
 func addBrainIgnores(checkout *brainCheckoutFS, current brainCheckoutFile) error {

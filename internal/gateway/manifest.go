@@ -204,15 +204,15 @@ const installLock = "install.lock"
 const lockWait = 30 * time.Second
 
 // lock takes the exclusive install lock on hep's gateway directory, waiting
-// up to lockWait for another hep process to release it.
-func lock(dir string) (*os.File, error) {
-	return lockNamed(dir, installLock, "changing harness configuration")
+// up to wait for another hep process to release it.
+func lock(dir string, wait time.Duration) (*os.File, error) {
+	return lockNamed(dir, installLock, "changing harness configuration", wait)
 }
 
 // lockNamed takes the exclusive lock name in hep's gateway directory,
-// waiting up to lockWait for another hep process to release it; what names
-// the work the lock guards when the wait runs out.
-func lockNamed(dir, name, what string) (*os.File, error) {
+// waiting up to wait for another hep process to release it; what names the
+// work the lock guards when the wait runs out.
+func lockNamed(dir, name, what string, wait time.Duration) (*os.File, error) {
 	if err := privateManifestDir(dir); err != nil {
 		return nil, err
 	}
@@ -228,7 +228,7 @@ func lockNamed(dir, name, what string) (*os.File, error) {
 	retry := time.NewTicker(50 * time.Millisecond)
 	defer retry.Stop()
 
-	timeout := time.NewTimer(lockWait)
+	timeout := time.NewTimer(wait)
 	defer timeout.Stop()
 
 	for {

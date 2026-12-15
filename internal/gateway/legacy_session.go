@@ -110,7 +110,7 @@ func (s *Service) retireLegacySession(ctx context.Context, profile Profile) (boo
 		return false, err
 	}
 
-	file, err := lockNamed(s.Dir, profile.SessionName()+".lock", "retiring an older hepos sign-in")
+	file, err := lockNamed(s.Dir, profile.SessionName()+".lock", "retiring an older hepos sign-in", lockWait)
 	if err != nil {
 		return false, err
 	}

@@ -19,7 +19,6 @@ var hepmFiles = map[string][]string{
 		`"hepm-qa"`, `"type": "stdio"`, `"command": "{hep}"`,
 		`"args": [`, `"serve"`, `"--server"`, `"hepm"`, `"cwd": "{home}"`,
 	},
-	".claude.json": {`"mcpServers"`, `"hepm-qa"`, `"command": "{hep}"`, `"numStartups": 7`},
 	".codex/config.toml": {
 		"[mcp_servers.hepm-qa]", `command = "{hep}"`,
 		`args = ["mcp", "serve", "--env", "qa", "--server", "hepm", "--auth", "key"]`, `model = "gpt-5"`,
@@ -38,8 +37,9 @@ var hepmExisting = map[string]string{
 }
 
 // TestHepmInstallPerHarness: hepm is one stdio server running `hep mcp
-// serve` in every harness with an MCP client; no file holds the key; a
-// re-install changes nothing; uninstall restores every file.
+// serve` in every harness with an MCP client but Claude Code, which gets it
+// from the hepos plugin; no file holds the key; a re-install changes
+// nothing; uninstall restores every file.
 func TestHepmInstallPerHarness(t *testing.T) {
 	t.Parallel()
 
@@ -53,8 +53,12 @@ func TestHepmInstallPerHarness(t *testing.T) {
 
 	stdout, stderr, code := f.run(testKey, "install", "hepm", "--auth", "key", "--key-stdin", "--yes",
 		"--harness", "omp,claude-code,codex,opencode,pi")
-	if code != 0 {
+	if code != 0 || !strings.Contains(stderr, "from the hepos plugin") {
 		t.Fatalf("install hepm = %d, %q, %q", code, stdout, stderr)
+	}
+
+	if f.read(".claude.json") != hepmExisting[".claude.json"] {
+		t.Fatalf("hep install hepm wrote Claude Code's MCP servers:\n%s", f.read(".claude.json"))
 	}
 
 	// hepm keeps its own key, never the Gateway's credential.
@@ -83,7 +87,7 @@ func TestHepmInstallPerHarness(t *testing.T) {
 
 	stdout, _, code = f.run("", "install", "hepm", "--auth", "key", "--yes", "--harness",
 		"omp,claude-code,codex,opencode,pi")
-	if code != 0 || strings.Count(stdout, "up to date") != 5 {
+	if code != 0 || strings.Count(stdout, "up to date") != 4 {
 		t.Fatalf("re-install = %d, %q", code, stdout)
 	}
 

@@ -333,8 +333,9 @@ func (p mcpProduct) installCommand(env *Env) *cobra.Command {
 	command := &cobra.Command{
 		Use:   p.id,
 		Short: "Add " + p.name + " to the harnesses you pick",
-		Long: "Adds " + p.name + " as one MCP server to each picked harness (omp, Claude Code, Codex, OpenCode, " +
-			"Pi). The harness starts `hep mcp serve`, which adds an access token from hep's sign-in (`hep login`; " +
+		Long: "Adds " + p.name + " as one MCP server to each picked harness (omp, Codex, OpenCode, Pi; Claude " +
+			"Code gets it from the hepos plugin, which `hep install gateway --harness claude-code` sets up). The " +
+			"harness starts `hep mcp serve`, which adds an access token from hep's sign-in (`hep login`; " +
 			"--auth login, the default) or your hep_ key from the OS credential store (--auth key), so no " +
 			"configuration file holds either. Existing files are backed up before the first change; re-running " +
 			"changes only what differs.",
@@ -582,12 +583,23 @@ func (p mcpProduct) selectDetected(
 
 	switch {
 	case len(flags.harnesses) > 0:
-		var selected []gateway.Detected
+		var (
+			selected []gateway.Detected
+			skipped  bool
+		)
 
 		for _, name := range flags.harnesses {
 			harness, ok := gateway.LookupHarness(strings.TrimSpace(name))
 			if !ok {
 				return nil, exit.New(exit.Usage, "unknown harness; choose from omp, claude-code, codex, opencode, pi")
+			}
+
+			if p.pluginServed(harness.ID) {
+				fmt.Fprintln(run.errOut(), "hep: "+p.pluginNote())
+
+				skipped = true
+
+				continue
 			}
 
 			for _, d := range detected {
@@ -603,6 +615,10 @@ func (p mcpProduct) selectDetected(
 			}
 		}
 
+		if skipped && len(selected) == 0 {
+			return nil, exit.New(exit.OK, "skipped: no harness left to add "+p.name+" to")
+		}
+
 		return selected, nil
 	case run.interactive() && !flags.yes:
 		installed, err := run.service.Installed(p.id, run.profile)
@@ -610,18 +626,28 @@ func (p mcpProduct) selectDetected(
 			return nil, err
 		}
 
-		return pickHarnesses(run, "Add "+p.name+" to these harnesses:", detected, installed, mcpSupported)
+		return pickHarnesses(run, "Add "+p.name+" to these harnesses:", detected, installed, p.offered)
 	case !flags.yes:
 		return nil, exit.New(exit.Usage, "name the harnesses with --harness, use --yes for every supported one, "+
 			"or run in a terminal to pick them")
 	}
 
-	var selected []gateway.Detected
+	var (
+		selected []gateway.Detected
+		skipped  bool
+	)
 
 	for _, d := range detected {
-		if mcpSupported(d) == nil {
+		switch {
+		case p.offered(d) == nil:
 			selected = append(selected, d)
+		case d.Found && p.pluginServed(d.ID):
+			skipped = true
 		}
+	}
+
+	if skipped && len(selected) == 0 {
+		return nil, exit.New(exit.OK, "skipped: "+p.pluginNote())
 	}
 
 	if len(selected) == 0 {
@@ -634,6 +660,25 @@ func (p mcpProduct) selectDetected(
 // mcpSupported: every harness hep supports has an MCP client at the
 // versions hep supports (Pi from 1.5.2).
 func mcpSupported(d gateway.Detected) error { return supported(d, gateway.AuthKey) }
+
+// pluginServed reports whether harness id gets the product from the hepos
+// plugin instead: Claude Code reaches hepos MCP Gateway over HTTP with its
+// own sign-in, from the plugin that `hep install gateway` sets up.
+func (p mcpProduct) pluginServed(id string) bool { return p.id == hepm.id && id == claudeCode }
+
+func (p mcpProduct) pluginNote() string {
+	return "Claude Code gets " + p.name + " from the hepos plugin (hep install gateway --harness claude-code), " +
+		"not from hep install " + p.id
+}
+
+// offered is mcpSupported for the harnesses hep adds the product to.
+func (p mcpProduct) offered(d gateway.Detected) error {
+	if p.pluginServed(d.ID) {
+		return exit.New(exit.Blocked, d.Name+": "+p.pluginNote())
+	}
+
+	return mcpSupported(d)
+}
 
 // pickHarnesses is the interactive multi-select of harnesses supported
 // reports usable; they start ticked.
