@@ -4,10 +4,12 @@ import (
 	"context"
 	"errors"
 	"fmt"
+	"html"
 	"io"
 	"net/http"
 	"net/http/httptest"
 	"net/url"
+	"os"
 	"strings"
 	"sync/atomic"
 	"testing"
@@ -15,6 +17,7 @@ import (
 
 	"github.com/bytedance/sonic"
 
+	"github.com/hepdevorg/hep-cli/internal/credentials"
 	"github.com/hepdevorg/hep-cli/internal/exit"
 )
 
@@ -197,8 +200,26 @@ func TestByokBrowserCallbackCompletesOnceWithoutPastedCode(t *testing.T) {
 			w.WriteHeader(http.StatusNotFound)
 		}
 	})
+
+	var handoffPath string
+
 	f.openURL = func(ctx context.Context, target string) error {
-		consent, err := url.Parse(target)
+		file, err := url.Parse(target)
+		if err != nil || file.Scheme != "file" || strings.Contains(target, byokFixtureState) {
+			return errors.New("browser launcher received OAuth state instead of a private handoff")
+		}
+
+		handoffPath = file.Path
+
+		page, err := credentials.ReadPrivateFile(handoffPath)
+		if err != nil {
+			return errors.New("browser handoff was not private")
+		}
+
+		_, link, _ := strings.Cut(string(page), `href="`)
+		link, _, _ = strings.Cut(link, `"`)
+
+		consent, err := url.Parse(html.UnescapeString(link))
 		if err != nil || consent.Host != "openrouter.ai" {
 			return errors.New("unexpected consent origin")
 		}
@@ -241,5 +262,9 @@ func TestByokBrowserCallbackCompletesOnceWithoutPastedCode(t *testing.T) {
 	if code != 0 || completions.Load() != 1 || !strings.Contains(out, "openrouter") ||
 		strings.Contains(out+stderr, byokFixtureCode) || strings.Contains(out+stderr, byokFixtureState) {
 		t.Fatalf("browser connect = %d, completions %d, %s%s", code, completions.Load(), out, stderr)
+	}
+
+	if _, err := os.Stat(handoffPath); !errors.Is(err, os.ErrNotExist) {
+		t.Fatal("the private handoff remains after sign-in")
 	}
 }

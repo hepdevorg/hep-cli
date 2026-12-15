@@ -7,10 +7,13 @@ import (
 	"encoding/base64"
 	"errors"
 	"fmt"
+	"html"
 	"io"
 	"net"
 	"net/http"
 	"net/url"
+	"os"
+	"path/filepath"
 	"strconv"
 	"sync/atomic"
 	"syscall"
@@ -18,6 +21,7 @@ import (
 
 	"github.com/hepdevorg/hepg/sdk/byok"
 
+	"github.com/hepdevorg/hep-cli/internal/credentials"
 	"github.com/hepdevorg/hep-cli/internal/exit"
 )
 
@@ -36,7 +40,7 @@ var byokCallbackCSP = func() string {
 }()
 
 func (o byokOptions) connect(
-	ctx context.Context, env *Env, api *byok.Client, scope byok.Scope, provider string,
+	ctx context.Context, env *Env, api *byok.Client, scope byok.Scope, provider, privateDir string,
 	reopen func(context.Context) (*byok.Client, error),
 ) (_ byok.Connection, resultErr error) {
 	if env.OpenURL == nil {
@@ -64,7 +68,7 @@ func (o byokOptions) connect(
 		return byok.Connection{}, err
 	}
 
-	callback, err := awaitByokCallback(ctx, env, listeners, endpoint, auth)
+	callback, err := awaitByokCallback(ctx, env, listeners, endpoint, auth, privateDir)
 	if err != nil {
 		return byok.Connection{}, err
 	}
@@ -175,7 +179,12 @@ type byokBrowserResult struct {
 }
 
 func awaitByokCallback(
-	ctx context.Context, env *Env, listeners []net.Listener, endpoint *url.URL, auth byok.Authorization,
+	ctx context.Context,
+	env *Env,
+	listeners []net.Listener,
+	endpoint *url.URL,
+	auth byok.Authorization,
+	privateDir string,
 ) (_ byok.Callback, resultErr error) {
 	deadline := time.Now().Add(byokBrowserWait)
 	if !auth.ExpiresAt.IsZero() && auth.ExpiresAt.Before(deadline) {
@@ -202,7 +211,13 @@ func awaitByokCallback(
 		}()
 	}
 
-	if err := env.OpenURL(wait, auth.URL); err != nil {
+	handoff, clean, err := byokBrowserHandoff(privateDir, auth.URL)
+	if err != nil {
+		return byok.Callback{}, err
+	}
+	defer func() { resultErr = errors.Join(resultErr, clean()) }()
+
+	if err := env.OpenURL(wait, handoff); err != nil {
 		return byok.Callback{}, exit.New(exit.Blocked, "could not open the browser for provider sign-in")
 	}
 
@@ -223,6 +238,39 @@ func awaitByokCallback(
 			"provider sign-in expired before the browser returned; run connect again",
 		)
 	}
+}
+
+// Launchers pass their URL on argv. Other local users must not see the OAuth
+// state there, so the browser starts at a file only this account can read.
+func byokBrowserHandoff(privateDir, consentURL string) (string, func() error, error) {
+	if !filepath.IsAbs(privateDir) {
+		return "", nil, exit.New(exit.Blocked, "no private browser handoff directory is available")
+	}
+
+	dir, err := os.MkdirTemp(privateDir, "byok-")
+	if err != nil {
+		return "", nil, exit.New(exit.Blocked, "could not create a private browser handoff")
+	}
+
+	path := filepath.Join(dir, "connect.html")
+	clean := func() error {
+		err := os.Remove(path)
+		if errors.Is(err, os.ErrNotExist) {
+			err = nil
+		}
+
+		return errors.Join(err, os.Remove(dir))
+	}
+	target := html.EscapeString(consentURL)
+	page := "<!doctype html><meta charset=utf-8><title>Open provider sign-in</title>" +
+		`<meta name="referrer" content="no-referrer"><meta http-equiv="refresh" content="0;url=` + target + `">` +
+		`<a rel="noreferrer" href="` + target + `">Continue to provider sign-in</a>`
+
+	if err = credentials.WritePrivateFile(path, []byte(page)); err != nil {
+		return "", nil, errors.Join(exit.New(exit.Blocked, "could not write the private browser handoff"), clean())
+	}
+
+	return (&url.URL{Scheme: "file", Path: path}).String(), clean, nil
 }
 
 func byokCallbackHandler(endpoint *url.URL, state string, results chan<- byokBrowserResult) http.Handler {

@@ -159,7 +159,7 @@ func (o byokOptions) run(cmd *cobra.Command, env *Env, args []string) error {
 
 			return byok.New(run.profile.GatewayControl, current.Session.Workspace, current.Access.Token, &httpClient)
 		}
-		conn, err = o.connect(ctx, env, api, scope, provider, reopen)
+		conn, err = o.connect(ctx, env, api, scope, provider, run.service.SessionDir, reopen)
 	} else {
 		conn, err = o.setAPIKey(ctx, env, api, scope, provider)
 	}
