@@ -18,7 +18,7 @@ verifiers: after the cutover no product takes a `hep-v1-` key.
    Approvals, Publish and Brain take only `hep_` workspace keys. Todo, Approvals, Publish and Brain accept
    `HEP_TODO_API_KEY`, `HEP_APPROVALS_API_KEY`, `HEP_PUBLISH_API_KEY` and `HEP_BRAIN_API_KEY`. hep checks only the shape
    (`scopedkey.Prefix`, `scopedkey.Length`, the base64url alphabet) through
-   `github.com/hepdevorg/accounts/client/scopedkey`, never decodes grants, and leaves validity to
+   `github.com/hepdevorg/hep-cli/pkg/accounts/scopedkey`, never decodes grants, and leaves validity to
    the product. A key of another shape is refused before any request and never repeated.
 
 2. **A stored `hep-v1-` key is retired, not handed out.** `hep gateway token`, `hep mcp serve`,

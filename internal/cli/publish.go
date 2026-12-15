@@ -14,8 +14,9 @@ import (
 	"strings"
 	"time"
 
-	"github.com/hepdevorg/hepf/pkg/client"
 	"github.com/spf13/cobra"
+
+	client "github.com/hepdevorg/hep-cli/pkg/publish"
 
 	"github.com/hepdevorg/hep-cli/internal/exit"
 	"github.com/hepdevorg/hep-cli/internal/gateway"

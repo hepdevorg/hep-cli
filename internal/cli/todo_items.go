@@ -13,7 +13,7 @@ import (
 	"github.com/spf13/cobra"
 	"github.com/spf13/pflag"
 
-	"github.com/hepdevorg/hept/client"
+	client "github.com/hepdevorg/hep-cli/pkg/todo"
 
 	"github.com/hepdevorg/hep-cli/internal/exit"
 )

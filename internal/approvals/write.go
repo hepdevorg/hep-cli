@@ -18,7 +18,8 @@ import (
 	"strings"
 
 	"github.com/bytedance/sonic"
-	"github.com/hepdevorg/hepos-approvals/client/manifest"
+
+	"github.com/hepdevorg/hep-cli/pkg/approvals/manifest"
 )
 
 // Mockup limits: a mockup is a small static bundle, not a site; its files'

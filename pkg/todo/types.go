@@ -1,0 +1,313 @@
+package todo
+
+import (
+	"encoding/json"
+	"time"
+)
+
+// Item kinds and link types.
+const (
+	KindProject  = "project"
+	KindEpic     = "epic"
+	KindTask     = "task"
+	KindSubtask  = "subtask"
+	KindDecision = "decision"
+	KindExternal = "external"
+
+	LinkBlocks         = "blocks"
+	LinkRelated        = "related"
+	LinkDiscoveredFrom = "discovered-from"
+	LinkParentChild    = "parent-child"
+)
+
+// NotificationCadence is how often Todo sends a personal digest.
+type NotificationCadence string
+
+const (
+	NotificationHourly      NotificationCadence = "hourly"
+	NotificationEvery4Hours NotificationCadence = "every_4_hours"
+	NotificationDaily       NotificationCadence = "daily"
+	NotificationOff         NotificationCadence = "off"
+)
+
+// PutNotificationPreferences replaces all overrides. Nil overrides inherit;
+// nil Timezone resets it to UTC.
+type PutNotificationPreferences struct {
+	DigestCadence *NotificationCadence `json:"digest_cadence"`
+	UrgentPing    *bool                `json:"urgent_ping"`
+	Timezone      *string              `json:"timezone,omitempty"`
+}
+
+// NotificationPreferences contains stored settings and their effective values.
+type NotificationPreferences struct {
+	DigestCadence *NotificationCadence             `json:"digest_cadence"`
+	UrgentPing    *bool                            `json:"urgent_ping"`
+	Timezone      string                           `json:"timezone"`
+	Effective     EffectiveNotificationPreferences `json:"effective"`
+}
+
+// EffectiveNotificationPreferences reflects workspace policy and personal overrides.
+type EffectiveNotificationPreferences struct {
+	DigestCadence NotificationCadence `json:"digest_cadence"`
+	UrgentPing    bool                `json:"urgent_ping"`
+	Timezone      string              `json:"timezone"`
+}
+
+// Filter selects ready work: a project's subtree, labels the item has, the
+// caller's skills (the item's must be a subset), and the assignee ("" for
+// unassigned or the caller, "any", or user:<id> / key:<id>).
+type Filter struct {
+	Project  string   `json:"project,omitempty"`
+	Labels   []string `json:"labels,omitempty"`
+	Skills   []string `json:"skills,omitempty"`
+	Assignee string   `json:"assignee,omitempty"`
+}
+
+// Lease is a claim's fencing token and expiry.
+type Lease struct {
+	Token     int64     `json:"token"`
+	ExpiresAt time.Time `json:"expires_at"`
+}
+
+// Answer is an answered decision a task waited on.
+type Answer struct {
+	Decision string    `json:"decision"`
+	Question string    `json:"question"`
+	Answer   string    `json:"answer"`
+	Label    string    `json:"label"`
+	By       string    `json:"by"`
+	At       time.Time `json:"at"`
+}
+
+// Lean is the token-lean task shape. Answers is the first page of the
+// answers the task waited on; AnswersNext, when set, continues them
+// (Client.Answers).
+type Lean struct {
+	ID          string   `json:"id"`
+	Title       string   `json:"title"`
+	Acceptance  string   `json:"acceptance"`
+	Answers     []Answer `json:"answers,omitempty"`
+	AnswersNext int64    `json:"answers_next,omitempty"`
+	Lease       *Lease   `json:"lease,omitempty"`
+}
+
+// Answers is a page of the answers an item waits on and the cursor of the
+// next page (0 when this is the last).
+type Answers struct {
+	Answers []Answer `json:"answers"`
+	Next    int64    `json:"next,omitempty"`
+}
+
+// Leans is a page of lean items and the offset of the next page (0 when
+// this is the last): pass it as the next call's after.
+type Leans struct {
+	Items []Lean `json:"items"`
+	Next  int    `json:"next,omitempty"`
+}
+
+// Blocking is an open decision or external item and how much of the
+// claimer's matching work it blocks.
+type Blocking struct {
+	ID       string `json:"id"`
+	Kind     string `json:"kind"`
+	Title    string `json:"title"`
+	Unblocks int    `json:"unblocks"`
+}
+
+// ClaimOptions shape a claim: the lease length (0 keeps the API's default)
+// and Full for the whole claimed item instead of the lean task.
+type ClaimOptions struct {
+	LeaseSeconds int
+	Full         bool
+}
+
+// Claimed is a claim's answer: the task with its lease (and, with Full, the
+// whole Item carrying it), or None with the decisions blocking the most of
+// the claimer's matching work.
+type Claimed struct {
+	Task     *Lean
+	Item     *Item
+	None     bool
+	Blocking []Blocking
+}
+
+// NewLink is a link a created item carries: outgoing to Target, or incoming
+// (Target blocks the new item) with Incoming.
+type NewLink struct {
+	Type     string `json:"type"`
+	Target   string `json:"target"`
+	Incoming bool   `json:"incoming,omitempty"`
+}
+
+// NewItem is an item to create; Parent and link targets may name earlier
+// items of the batch as "#0", "#1", …
+type NewItem struct {
+	Kind       string     `json:"kind,omitempty"`
+	Parent     string     `json:"parent,omitempty"`
+	Project    string     `json:"project,omitempty"`
+	Title      string     `json:"title"`
+	Body       string     `json:"body,omitempty"`
+	Acceptance string     `json:"acceptance,omitempty"`
+	Priority   *int       `json:"priority,omitempty"`
+	Labels     []string   `json:"labels,omitempty"`
+	Skills     []string   `json:"skills,omitempty"`
+	Assignee   string     `json:"assignee,omitempty"`
+	DeferUntil *time.Time `json:"defer_until,omitempty"`
+	Links      []NewLink  `json:"links,omitempty"`
+}
+
+// Patch changes an item; nil fields are kept. IfRev must match when set.
+type Patch struct {
+	IfRev      *int64     `json:"if_rev,omitempty"`
+	Title      *string    `json:"title,omitempty"`
+	Body       *string    `json:"body,omitempty"`
+	Acceptance *string    `json:"acceptance,omitempty"`
+	Status     *string    `json:"status,omitempty"`
+	Priority   *int       `json:"priority,omitempty"`
+	Labels     *[]string  `json:"labels,omitempty"`
+	Skills     *[]string  `json:"skills,omitempty"`
+	Assignee   *string    `json:"assignee,omitempty"`
+	DeferUntil *time.Time `json:"defer_until,omitempty"`
+	ClearDefer bool       `json:"clear_defer,omitempty"`
+	Parent     *string    `json:"parent,omitempty"`
+}
+
+// Complete closes a claimed task: outcome done or canceled, a note, the
+// discovered work, and the filter of the next claim when wanted.
+type Complete struct {
+	Lease      int64     `json:"lease"`
+	Outcome    string    `json:"outcome,omitempty"`
+	Note       string    `json:"note,omitempty"`
+	Discovered []NewItem `json:"discovered,omitempty"`
+	ClaimNext  *Filter   `json:"claim_next,omitempty"`
+}
+
+// Completion is complete's answer.
+type Completion struct {
+	Discovered []string `json:"discovered"`
+	Next       *Lean    `json:"next,omitempty"`
+}
+
+// Option is a choice of a decision; exactly one is recommended.
+type Option struct {
+	Key         string `json:"key"`
+	Label       string `json:"label"`
+	Tradeoff    string `json:"tradeoff,omitempty"`
+	Recommended bool   `json:"recommended,omitempty"`
+	Reason      string `json:"reason,omitempty"`
+}
+
+// Question is one decision of a set; After names earlier questions (indexes).
+type Question struct {
+	Question    string   `json:"question"`
+	Context     string   `json:"context,omitempty"`
+	Options     []Option `json:"options"`
+	AllowsOther *bool    `json:"allows_other,omitempty"`
+	Answerers   string   `json:"answerers,omitempty"`
+	People      []string `json:"people,omitempty"`
+	After       []int    `json:"after,omitempty"`
+}
+
+// Ask is a decision set and the items it blocks.
+type Ask struct {
+	Title     string     `json:"title,omitempty"`
+	Context   string     `json:"context,omitempty"`
+	Project   string     `json:"project,omitempty"`
+	Decisions []Question `json:"decisions"`
+	Blocks    []string   `json:"blocks,omitempty"`
+	Deadline  *time.Time `json:"deadline,omitempty"`
+	OnTimeout string     `json:"on_timeout,omitempty"`
+	KeepClaim bool       `json:"keep_claim,omitempty"`
+}
+
+// Asked is ask's answer: the decision IDs and where a person answers them.
+type Asked struct {
+	Decisions []string `json:"decisions"`
+	Inbox     string   `json:"inbox,omitempty"`
+}
+
+// Event is one history row.
+type Event struct {
+	Seq   int64           `json:"seq"`
+	Item  string          `json:"item,omitempty"`
+	Type  string          `json:"type"`
+	Actor string          `json:"actor"`
+	Data  json.RawMessage `json:"data"`
+	At    time.Time       `json:"at"`
+}
+
+// Waited is a wait's (or history page's) answer and the new cursor.
+type Waited struct {
+	Events []Event `json:"events"`
+	Cursor int64   `json:"cursor"`
+}
+
+// Item is the full item shape (show with full).
+type Item struct {
+	Lean
+
+	Kind          string          `json:"kind"`
+	Body          string          `json:"body"`
+	Status        string          `json:"status"`
+	Category      string          `json:"category"`
+	Priority      int             `json:"priority"`
+	Labels        []string        `json:"labels"`
+	Skills        []string        `json:"skills"`
+	Assignee      string          `json:"assignee,omitempty"`
+	Parent        string          `json:"parent,omitempty"`
+	Project       string          `json:"project,omitempty"`
+	DeferUntil    *time.Time      `json:"defer_until,omitempty"`
+	Rev           int64           `json:"rev"`
+	ClaimedBy     string          `json:"claimed_by,omitempty"`
+	LastClaimedBy string          `json:"last_claimed_by,omitempty"`
+	LeaseExpires  *time.Time      `json:"lease_expires_at,omitempty"`
+	Ready         bool            `json:"ready"`
+	OpenBlockers  int             `json:"open_blockers"`
+	OpenChildren  int             `json:"open_children"`
+	Unblocks      int             `json:"unblocks"`
+	CreatedBy     string          `json:"created_by"`
+	CreatedAt     time.Time       `json:"created_at"`
+	UpdatedBy     string          `json:"updated_by"`
+	UpdatedAt     time.Time       `json:"updated_at"`
+	ClosedBy      string          `json:"closed_by,omitempty"`
+	ClosedAt      *time.Time      `json:"closed_at,omitempty"`
+	Links         []Link          `json:"links"`
+	LinksNext     int             `json:"links_next,omitempty"`
+	Comments      []Comment       `json:"comments"`
+	CommentsNext  int64           `json:"comments_next,omitempty"`
+	History       []Event         `json:"history"`
+	Decision      json.RawMessage `json:"decision,omitempty"`
+	// ExternalState and ExternalURL describe an external blocker.
+	ExternalState string `json:"external_state,omitempty"`
+	ExternalURL   string `json:"external_url,omitempty"`
+}
+
+// Comments is a page of an item's comments and the cursor of the next page
+// (0 when this is the last).
+type Comments struct {
+	Comments []Comment `json:"comments"`
+	Next     int64     `json:"next,omitempty"`
+}
+
+// Links is a page of an item's links and the offset of the next page (0
+// when this is the last).
+type Links struct {
+	Links []Link `json:"links"`
+	Next  int    `json:"next,omitempty"`
+}
+
+// Link is one link of an item.
+type Link struct {
+	Type string `json:"type"`
+	From string `json:"from"`
+	To   string `json:"to"`
+}
+
+// Comment is one comment.
+type Comment struct {
+	ID       int64     `json:"id"`
+	Body     string    `json:"body"`
+	Actor    string    `json:"actor"`
+	At       time.Time `json:"at"`
+	Redacted bool      `json:"redacted,omitempty"`
+}

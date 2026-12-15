@@ -7,7 +7,8 @@ import (
 	"net/http"
 
 	"github.com/bytedance/sonic"
-	"github.com/hepdevorg/accounts/client/scopedkey"
+
+	"github.com/hepdevorg/hep-cli/pkg/accounts/scopedkey"
 
 	"github.com/hepdevorg/hep-cli/internal/credentials"
 )

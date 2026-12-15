@@ -1,7 +1,6 @@
 SHELL := /bin/sh
 .DEFAULT_GOAL := help
 export GOWORK := off
-export GOPRIVATE ?= github.com/hepdevorg/*
 
 VXC_VERSION := v0.4.0
 VTC_REVISION := 2e247a67c462e5155c4042b6e6eee987b7a89264
@@ -25,7 +24,7 @@ define install-vxc-tool
 	GOBIN="$$tmp" $(QUALITY_GO_BUILD) go install "github.com/versatile-sh/vxc/$(1)/cmd/$(2)@$(VXC_VERSION)"; \
 	mv -f "$$tmp/$(2)" "$(VXC_BIN)/$(2)"
 endef
-GO_PACKAGES := ./cmd/... ./harness/... ./internal/...
+GO_PACKAGES := ./cmd/... ./harness/... ./internal/... ./pkg/...
 # The harness extensions (harness/*.ts) run their tests on Node's built-in
 # type stripping and type-check against the pinned harness packages in
 # harness/package-lock.json (development only; the extensions have no runtime
@@ -43,8 +42,7 @@ COMMIT := $(shell git rev-parse HEAD 2>/dev/null)
 RELEASE_PLATFORMS := linux/amd64 linux/arm64 darwin/amd64 darwin/arm64
 RELEASE_TOOLCHAIN := $(shell sed -n 's/^toolchain //p' go.mod)
 RELEASE_ENV = CGO_ENABLED=0 GOTOOLCHAIN=$(RELEASE_TOOLCHAIN) GOFLAGS=-mod=readonly GOWORK=off GOAMD64=v1 GOARM64=v8.0 \
-  GOEXPERIMENT= GOENV=off GOPROXY=https://proxy.golang.org,direct GOSUMDB=sum.golang.org GONOSUMDB= GONOSUMCHECK= GOINSECURE= \
-  GOPRIVATE=github.com/hepdevorg/*
+  GOEXPERIMENT= GOENV=off GOAUTH=off GOPROXY=https://proxy.golang.org GOSUMDB=sum.golang.org GONOSUMDB= GONOPROXY= GOINSECURE= GOPRIVATE=
 RELEASE_FLAGS = -trimpath -buildvcs=false -ldflags "-s -w -buildid= \
   -X github.com/hepdevorg/hep-cli/internal/version.Version=$(VERSION) \
   -X github.com/hepdevorg/hep-cli/internal/version.Commit=$(COMMIT)"

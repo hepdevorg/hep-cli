@@ -12,8 +12,9 @@ import (
 
 	"github.com/aymanbagabas/go-udiff"
 	"github.com/bytedance/sonic"
-	"github.com/hepdevorg/hepflows/client"
 	"github.com/spf13/cobra"
+
+	client "github.com/hepdevorg/hep-cli/pkg/flows"
 
 	"github.com/hepdevorg/hep-cli/internal/exit"
 )
