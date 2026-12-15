@@ -445,7 +445,7 @@ func (s *Service) pollDevice(
 
 			if next++; next == len(audiences) {
 				return redemption{}, exit.New(exit.Auth, "the workspace you approved grants hep none of its "+
-					"products; turn one on in the workspace and run `hep login --env "+profile.Name+"` again")
+					"products; turn one on in the workspace and run `hep login --env "+profile.Name+" --replace`")
 			}
 
 			wait = false

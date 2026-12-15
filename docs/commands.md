@@ -1125,6 +1125,8 @@ hep sends access tokens and `hep_` keys to these origins, so:
   effect as leaving it unset. Terminals with and without these settings share one login.
   If an older version stored a separate login for redundant settings, revoke that session
   in hepos Accounts. Sign in once if the shared login is missing.
+  This also applies when you mix redundant settings with custom origins. Re-enter any
+  stored product keys for the new profile. Keys never move between profiles automatically.
 - Every command that resolves its `--env` with a changed origin says so on stderr (never
   stdout, so `--json` stays clean), one line per variable: `hep: HEP_TODO_API_URL overrides
   hepos Todo API with https://api.todo.custom.example`.

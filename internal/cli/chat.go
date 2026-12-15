@@ -609,7 +609,7 @@ func (r *chatRun) authorized(ctx context.Context, operation func(string) error) 
 		if rejected != "" {
 			return session, exit.New(
 				exit.Auth,
-				"Chat refused the hepos sign-in; run `hep login --env "+r.profile.Name+"`",
+				"hepos Chat refused the sign-in; run `hep login --env "+r.profile.Name+" --replace`",
 			)
 		}
 

@@ -59,7 +59,7 @@ func registryPublish(ctx context.Context, env *Env, cmd *cobra.Command, envName,
 
 	client := registry.Client{
 		HTTP: run.service.HTTP, API: run.profile.Registry, UserAgent: "hep/" + versionString(),
-		Remedy: "run `hep login --env " + run.profile.Name + "` before publishing again",
+		Remedy: "run `hep login --env " + run.profile.Name + " --replace` before publishing again",
 	}
 
 	receipt, err := client.Publish(ctx, snapshot, minted.Access.Token)

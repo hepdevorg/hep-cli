@@ -71,6 +71,24 @@ func TestSharedFileLoginSurvivesRefreshWithKeyring(t *testing.T) {
 	}
 }
 
+func TestFileLoginReplacementStaysVisibleWithoutKeyring(t *testing.T) {
+	t.Parallel()
+
+	f := newFixture(t)
+	f.keyringDown = true
+	f.login()
+	f.keyringDown = false
+	f.login("--replace")
+
+	f.keyringDown = true
+
+	token := f.mustRun("", "gateway", "token", "--realm=qa.hepinfra.dev",
+		"--harness", "claude-code", "--auth", "login")
+	if !f.issuer.validAccess("Bearer "+token, gatewayAudience) || f.issuer.revokes.Load() != 1 {
+		t.Fatal("the other terminal lost the replacement session")
+	}
+}
+
 func TestFileSignInAndPendingRevokesAreSharedAcrossConfigHomes(t *testing.T) {
 	t.Parallel()
 
@@ -241,7 +259,7 @@ func TestLoginRetiresTombstonedKeyringGrantBehindSharedFile(t *testing.T) {
 	f.login("--replace")
 
 	if got := listOf(&f.issuer.revoked); !slices.Equal(got, []string{older, prior}) ||
-		f.exists(marker) || f.exists(file) || !strings.Contains(f.session(), f.issuer.refreshToken()) {
+		f.exists(marker) || f.session() != "" || !strings.Contains(f.read(file), f.issuer.refreshToken()) {
 		t.Fatal("login did not retire both previous grants before leaving the new sign-in")
 	}
 }

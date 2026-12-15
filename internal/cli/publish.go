@@ -810,8 +810,8 @@ func publishError(err error, r *publishRun) error {
 		}
 	case problem.Status == http.StatusUnauthorized:
 		return &apiFailure{
-			code: exit.Auth, problem: problem.Code, next: r.login,
-			message: "Publish refused the sign-in; run `" + r.login + "` again",
+			code: exit.Auth, problem: problem.Code, next: r.login + " --replace",
+			message: "hepos Publish refused the sign-in; run `" + r.login + " --replace`",
 		}
 	case problem.Code == "revision_conflict":
 		message := "The Document changed; check its current revision with `hep publish history`."

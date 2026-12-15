@@ -393,6 +393,20 @@ func TestGatewayShortSessionRefused(t *testing.T) {
 	}
 }
 
+func TestGatewayInstallWithExpiringSession(t *testing.T) {
+	t.Parallel()
+
+	f := newFixture(t)
+	f.terminal = true
+	f.issuer.ttl.Store(300)
+	f.login()
+
+	_, stderr, code := f.run("", "install", "gateway", "--yes", "--harness", "claude-code")
+	if code != int(exit.Auth) || !strings.Contains(stderr, "--replace") || f.issuer.redemptions.Load() != 1 {
+		t.Fatal("installation did not report an unusable token or replaced the sign-in")
+	}
+}
+
 // A login in another config root must use the same lock as the existing
 // sign-in. If that lock fails, revoke only the new grant and keep the old one.
 func TestGatewaySignInRevokedOnLockError(t *testing.T) {

@@ -591,6 +591,8 @@ func (s *Service) keep(
 		if err = s.keepForRevoke(profile, previous); err != nil {
 			return nil, err
 		}
+
+		session.location = previous.location
 	}
 
 	// The workspace's display name stays when the new sign-in is for the same

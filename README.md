@@ -30,7 +30,7 @@ Open the address `hep` prints in your browser, confirm the device code, and choo
 
 ## Products
 
-Your workspace controls which products you can use. If a product isn't available to you, ask your workspace admin and sign in again after access changes.
+Your workspace controls which products you can use. If your admin enables another product, run `hep login --replace` in the same environment to approve the new access.
 
 ### hepos Accounts
 

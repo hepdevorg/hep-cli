@@ -20,7 +20,9 @@ session, one rotating refresh token, and one access token per audience, minted w
 ## Decisions
 
 1. **`hep login` and `hep logout` replace `hep gateway login|logout`.** There is one sign-in per
-   environment, as the device client `hep`. Its device authorization asks for
+   environment, as the device client `hep`. Plain `hep login` reuses the sign-in while
+   hepos Accounts accepts it. `hep login --replace` starts a new approval to change
+   account, workspace or product grants. Device authorization asks for
    `openid profile email` and names no resource: the approval decides the products. The issuer
    enforces a 168-hour idle limit and a 720-hour absolute limit for this human credential.
 
@@ -45,7 +47,7 @@ session, one rotating refresh token, and one access token per audience, minted w
 
 5. **`invalid_target` is a product outside the sign-in.** hep rotates nothing, records the
    audience as not granted (later requests are answered without asking), keeps serving the other
-   audiences, and tells the person to run `hep login` once the product is turned on.
+   audiences, and tells the person to run `hep login --replace` once the product is turned on.
    `invalid_grant` ends the sign-in: hep deletes it.
 
 6. **A new sign-in revokes the one it replaces** (`/oauth/revoke`), while holding the lock. One
@@ -83,7 +85,7 @@ session, one rotating refresh token, and one access token per audience, minted w
 
    Todo, Approvals, Publish and Brain use their own audience from the same human sign-in unless a
    scoped workspace key takes precedence. Brain's project-bound render credential is only for
-   `sync --check`. A fresh sign-in requirement is met by signing in again with `hep login`,
+   `sync --check`. A fresh sign-in requirement is met by signing in again with `hep login --replace`,
    never by refreshing the token. Human Chat uses its own audience, verifies the
    selected workspace with the API on each command, and has no key mode. Chat device seats
    keep the separate `hepy-device` client and credential; human login and logout do not touch them.

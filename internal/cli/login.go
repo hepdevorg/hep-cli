@@ -190,12 +190,15 @@ func (r *gatewayRun) ensureSignedIn(ctx context.Context, id string) (signedIn bo
 		return false, nil
 	}
 
-	if _, err = r.signIn(ctx, false); err != nil {
+	login, err := r.signIn(ctx, false)
+	if err != nil {
 		return false, err
 	}
 
-	if _, err = r.service.Mint(ctx, r.profile, id, "", ""); gateway.IsNotGranted(err) {
+	if _, err = r.service.Mint(ctx, r.profile, id, login.Session.ID, ""); gateway.IsNotGranted(err) {
 		fmt.Fprintln(r.errOut(), "hep: warning: "+err.Error())
+	} else if err != nil {
+		return false, err
 	}
 
 	return true, nil

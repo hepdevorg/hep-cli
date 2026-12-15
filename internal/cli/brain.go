@@ -200,7 +200,7 @@ func brainError(err error, envName string) error {
 	case http.StatusUnauthorized:
 		return exit.New(
 			exit.Auth,
-			"Brain could not verify the credential; check your scoped key or run `hep login --env "+envName+"`",
+			"hepos Brain could not verify the credential; check your scoped key or run `hep login --env "+envName+" --replace`",
 		)
 	case http.StatusForbidden:
 		if problem.Code == "person_token_required" {
