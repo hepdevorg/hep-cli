@@ -1050,8 +1050,9 @@ depend on what Gateway allows for your workspace. `claude` is an alias for
 Gateway owns provider credentials. `set-api-key` never takes a key as an
 argument or writes it to a local configuration. Built-in pasted keys belong
 to the workspace and require `--workspace`, owner or admin access, and a
-fresh sign-in. To replace a key, pass `--connection ID` from the matching
-status command. If Gateway asks for a fresh sign-in, run `hep login` again
+fresh sign-in. To replace a key, get its ID with `hep byok PROVIDER` (add
+`--workspace` for a shared key), then pass `--connection ID` to `set-api-key`
+in the same scope. If Gateway asks for a fresh sign-in, run `hep login` again
 for the same environment and workspace, then rerun the command.
 
 A workspace's custom provider may accept a personal key. Use its provider ID
