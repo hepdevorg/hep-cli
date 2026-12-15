@@ -188,15 +188,35 @@ func (r *gatewayRun) registerClaudePlugin(ctx context.Context, plan *gateway.Ins
 	return done, nil
 }
 
-// recordClaudePlugin records on the Claude Code install what
-// registerClaudePlugin added. The caller holds the gateway lock and has
-// applied the install.
+// recordClaudePlugin adds to the Claude Code install's record what
+// registerClaudePlugin added, keeping what an earlier registration
+// recorded. The caller holds the gateway lock and has applied the install.
 func (r *gatewayRun) recordClaudePlugin(done claudeRegistration) error {
 	if len(done.added) == 0 {
 		return nil
 	}
 
-	return r.service.SetPackages(gateway.ProductGateway, r.profile, claudeCode, done.added)
+	installs, err := r.service.Installed(gateway.ProductGateway, r.profile)
+	if err != nil {
+		return err
+	}
+
+	var packages []gateway.Package
+
+	if i := slices.IndexFunc(installs, func(i *gateway.Install) bool { return i.Harness == claudeCode }); i >= 0 {
+		packages = slices.Clone(installs[i].Packages)
+	}
+
+	for _, p := range done.added {
+		if !slices.ContainsFunc(
+			packages,
+			func(q gateway.Package) bool { return q.Kind == p.Kind && q.Name == p.Name },
+		) {
+			packages = append(packages, p)
+		}
+	}
+
+	return r.service.SetPackages(gateway.ProductGateway, r.profile, claudeCode, packages)
 }
 
 // unregisterClaudePlugin undoes registerClaudePlugin for removed installs of

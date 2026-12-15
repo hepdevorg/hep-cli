@@ -281,6 +281,9 @@ func (f *fixture) actAsClaude(added bool) {
 		}
 
 		settings := f.path(claudeSettingsFile)
+		if err = os.MkdirAll(filepath.Dir(settings), 0o700); err != nil {
+			return err
+		}
 
 		return os.WriteFile(settings, body, 0o600) //nolint:gosec // G703: the test's own file.
 	}
@@ -403,6 +406,73 @@ func TestClaudeUninstallKeepsMarketplaceInUse(t *testing.T) {
 	if got, want := (*f.ran)[ran:], []string{"claude plugin uninstall hep-qa@hepos --scope user"}; !reflect.DeepEqual(
 		got, want) {
 		t.Errorf("uninstall ran %q, want %q", got, want)
+	}
+}
+
+// TestClaudeUninstallKeepsKnownMarketplace: a marketplace Claude Code has
+// added (plugins/known_marketplaces.json) but no settings declare is not
+// hep's to remove.
+func TestClaudeUninstallKeepsKnownMarketplace(t *testing.T) {
+	t.Parallel()
+
+	f := newFixture(t)
+	f.models = claudeModelList
+	f.actAsClaude(true)
+	f.write(".claude/plugins/known_marketplaces.json", `{"hepos": {"source": {"source": "github", "repo": `+
+		`"hepdevorg/hep-plugin"}, "installLocation": "/x"}}`+"\n")
+
+	if _, stderr, code := f.run(testKey, "install", "gateway", "--auth", "key", "--key-stdin", "--yes",
+		"--harness", "claude-code"); code != 0 {
+		t.Fatalf("install: exit %d: %s", code, stderr)
+	}
+
+	ran := len(*f.ran)
+
+	if _, stderr, code := f.run("", "uninstall", "gateway", "--harness", "claude-code", "--yes"); code != 0 {
+		t.Fatalf("uninstall: exit %d: %s", code, stderr)
+	}
+
+	if got, want := (*f.ran)[ran:], []string{"claude plugin uninstall hep-qa@hepos --scope user"}; !reflect.DeepEqual(
+		got, want) {
+		t.Errorf("uninstall ran %q, want %q", got, want)
+	}
+}
+
+// TestClaudeReRegistrationKeepsRecord: registering the plugin again (after a
+// project install restored the user settings, and the person uninstalled
+// the plugin) adds to what hep recorded, so uninstall still removes the
+// marketplace hep added first.
+func TestClaudeReRegistrationKeepsRecord(t *testing.T) {
+	t.Parallel()
+
+	f := newFixture(t)
+	f.models = claudeModelList
+	f.actAsClaude(false)
+
+	for _, args := range [][]string{
+		{"install", "gateway", "--auth", "key", "--key-stdin", "--yes", "--harness", "claude-code"},
+		{"install", "gateway", "--auth", "key", "--yes", "--harness", "claude-code", "--scope", "project"},
+	} {
+		if _, stderr, code := f.run(testKey, args...); code != 0 {
+			t.Fatalf("%v: exit %d: %s", args, code, stderr)
+		}
+	}
+
+	if err := f.onHarness("claude", []string{"plugin", "uninstall", "hep-qa@hepos", "--scope", "user"}); err != nil {
+		t.Fatal(err)
+	}
+
+	for _, args := range [][]string{
+		{"install", "gateway", "--auth", "key", "--yes", "--harness", "claude-code"},
+		{"uninstall", "gateway", "--harness", "claude-code", "--yes"},
+	} {
+		if _, stderr, code := f.run("", args...); code != 0 {
+			t.Fatalf("%v: exit %d: %s", args, code, stderr)
+		}
+	}
+
+	if got := *f.ran; got[len(got)-1] != "claude plugin marketplace remove hepos" {
+		t.Errorf("uninstall kept the marketplace hep added: claude ran %q", got)
 	}
 }
 
@@ -617,6 +687,39 @@ func TestClaudeLoginModels(t *testing.T) {
 	}
 
 	assertSame(t, snapshot, f.snapshot(), "re-install")
+}
+
+// TestClaudeLoginModelsListedOnce: a login install lists the models again
+// only when it signed in anew: a refused sign-in renewed in a terminal
+// maps them, and a listing that fails under a working sign-in is tried and
+// reported once.
+func TestClaudeLoginModelsListedOnce(t *testing.T) {
+	t.Parallel()
+
+	const warning = "Claude Code's models were left as they were"
+
+	f := newFixture(t)
+	f.models = claudeModelList
+	f.login()
+	f.issuer.ended.Store(true)
+	f.shift(time.Hour)
+	f.terminal = true
+
+	_, stderr, code := f.run("", "install", "gateway", "--yes", "--harness", "claude-code")
+	if code != 0 || strings.Count(stderr, warning) != 1 || !strings.Contains(stderr, userCode) {
+		t.Fatalf("install over a refused sign-in = %d, %q", code, stderr)
+	}
+
+	f.checkClaudeModels(claudeWant)
+
+	g := newFixture(t)
+	g.models = "not a model listing"
+	g.login()
+
+	_, stderr, code = g.run("", "install", "gateway", "--yes", "--harness", "claude-code")
+	if code != 0 || strings.Count(stderr, warning) != 1 {
+		t.Fatalf("install with a failing listing = %d, %q", code, stderr)
+	}
 }
 
 // TestClaudeModelsOnlyNeedsClaudeInstall: a refresh names only Claude Code,

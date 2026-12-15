@@ -98,9 +98,17 @@ func (r *gatewayRun) installLogin(ctx context.Context, selected []gateway.Detect
 		}
 	}
 
-	// Also when the sign-in there was refused and was renewed just now.
+	// Listed again only under a sign-in made just now (also one renewing a
+	// refused one): the same sign-in would fail the same way.
 	if request.ModelsUnlisted && signedIn {
-		request.Models, request.ModelsUnlisted = r.claudeLoginModels(ctx, selected)
+		after, err := r.currentSession()
+		if err != nil {
+			return err
+		}
+
+		if after != nil && (before == nil || after.ID != before.ID) {
+			request.Models, request.ModelsUnlisted = r.claudeLoginModels(ctx, selected)
+		}
 	}
 
 	// Claude Code's own commands change its settings, before hep plans them
