@@ -34,10 +34,6 @@ type Profile struct {
 	// Hepm is hepos MCP Gateway's data origin (third-party MCP servers),
 	// whose MCP endpoint is its root.
 	Hepm string
-	// Suite is the Suite MCP router's origin, which is also its audience,
-	// the suite resource (accounts ADR 0011): https and the host, no
-	// trailing slash.
-	Suite string
 	// Registry is hepos Registry's API origin (approved agents and skills).
 	Registry string
 	// RegistryGit is the Registry's git origin, which serves approved
@@ -107,7 +103,6 @@ var profiles = map[string]Profile{
 		RegistryGit:      "https://git.registry." + qaDomain,
 		RegistryConsole:  "https://app.registry." + qaDomain,
 		AccountsConsole:  "https://app.accounts." + qaDomain,
-		Suite:            "https://mcp.os." + qaDomain,
 	},
 	"prod": {
 		Name:             "prod",
@@ -134,7 +129,6 @@ var profiles = map[string]Profile{
 		RegistryGit:      "https://git.registry.hep.dev",
 		RegistryConsole:  "https://app.registry.hep.dev",
 		AccountsConsole:  "https://app.accounts.hep.dev",
-		Suite:            "https://mcp.os.hep.dev",
 	},
 }
 
@@ -185,7 +179,6 @@ type Audience struct {
 // The products hep's sign-in serves, by audience ID.
 const (
 	AudienceGateway   = ProductGateway
-	AudienceSuite     = "suite"
 	AudienceHepm      = "hepm"
 	AudienceRegistry  = "registry"
 	AudienceFlows     = "flows"
@@ -211,14 +204,13 @@ var onDemandAudiences = [...]Audience{
 }
 
 // audienceCount is how many audiences hep's sign-in has.
-const audienceCount = 10
+const audienceCount = 9
 
 // Audiences are the audiences of hep's sign-in in the issuer's registry
 // order, the order a new sign-in tries them in.
 func (p Profile) Audiences() [audienceCount]Audience {
 	return [audienceCount]Audience{
 		{ID: AudienceGateway, Name: "hepos Gateway", Resource: GatewayResource},
-		{ID: AudienceSuite, Name: "hepos Suite MCP", Resource: p.Suite},
 		{ID: AudienceHepm, Name: "hepos MCP Gateway", Resource: "hepm-data"},
 		{ID: AudienceRegistry, Name: "hepos Registry", Resource: "heps-api"},
 		{ID: AudienceFlows, Name: "hepos Flows", Resource: "hepw-api"},

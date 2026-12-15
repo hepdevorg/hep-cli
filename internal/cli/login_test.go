@@ -100,8 +100,8 @@ func TestLoginDeviceGrant(t *testing.T) {
 	if code != 0 || sonic.Unmarshal([]byte(stdout), &report) != nil || report.Subject != issuerSubject ||
 		report.Workspace != issuerWorkspace || report.Storage != "keyring" || !report.Replaced ||
 		len(report.Products) != len(hepAudiences) || report.Products[0].Granted == nil ||
-		!*report.Products[0].Granted || report.Products[8].ID != "chat" || report.Products[8].Granted != nil ||
-		report.Products[9].ID != "brain" || report.Products[9].Granted != nil ||
+		!*report.Products[0].Granted || report.Products[7].ID != "chat" || report.Products[7].Granted != nil ||
+		report.Products[8].ID != "brain" || report.Products[8].Granted != nil ||
 		strings.Contains(stdout, "rt-") {
 		t.Fatalf("login --json = %d, %q", code, stdout)
 	}
@@ -154,16 +154,16 @@ func TestLoginPartialApproval(t *testing.T) {
 	t.Parallel()
 
 	f := newFixture(t)
-	f.issuer.refuse(gatewayAudience, suiteAudience)
+	f.issuer.refuse(gatewayAudience)
 
 	stdout, _ := f.login()
 
-	if f.issuer.redemptions.Load() != 1 || f.issuer.refusedRedemption.Load() != 2 {
+	if f.issuer.redemptions.Load() != 1 || f.issuer.refusedRedemption.Load() != 1 {
 		t.Fatalf("redeemed %d times after %d refusals", f.issuer.redemptions.Load(),
 			f.issuer.refusedRedemption.Load())
 	}
 
-	want := hepAudiences[:3]
+	want := hepAudiences[:2]
 	if got := listOf(&f.issuer.resources); !slices.Equal(got, want) {
 		t.Fatalf("resources = %q, want %q", got, want)
 	}
@@ -414,7 +414,7 @@ func TestLogoutRevokes(t *testing.T) {
 		t.Fatalf("logout = %q", stdout)
 	}
 
-	for _, id := range []string{"gateway", "suite", "hepm", "registry"} {
+	for _, id := range []string{"gateway", "hepm", "registry"} {
 		if f.cachedToken(id) != "" {
 			t.Fatalf("logout left the cached %s token", id)
 		}

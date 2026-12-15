@@ -46,10 +46,6 @@ Use [`hep byok`](docs/commands.md#provider-credentials-byok) to check your own p
 
 Give your coding assistant access to your workspace's approved third-party MCP tools through one connection. Preview the setup with `hep install hepm --dry-run`. Claude Code gets it from the hepos plugin. [MCP Gateway setup](docs/commands.md#hepos-mcp-gateway-hepm)
 
-### hepos Suite MCP
-
-Gives your coding assistant tools from hepos products, rather than third-party MCP servers. If your workspace uses standalone Suite MCP, see [`hep install suite --help`](docs/commands.md#hepos-suite-mcp-suite) for setup options.
-
 ### hepos Registry
 
 Install agents and skills your workspace has approved for your coding assistant. See `hep install registry --help` for options, or follow the [Registry setup guide](docs/commands.md#hepos-registry-registry).

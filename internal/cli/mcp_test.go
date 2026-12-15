@@ -274,3 +274,40 @@ func TestMCPServeNeedsAKey(t *testing.T) {
 		t.Fatalf("serve without a key = %d, %q", code, stderr)
 	}
 }
+
+// TestRetiredSuiteRecord: a manifest from a hep that still installed the
+// Suite MCP keeps its record; hep no longer has the product, so status and
+// uninstall skip it (its harness entry stays for manual cleanup) while hepm
+// installs and uninstalls beside it and --logout still signs hep out.
+func TestRetiredSuiteRecord(t *testing.T) {
+	t.Parallel()
+
+	f := newFixture(t)
+	f.login()
+	f.mustRun("", "install", "hepm", "--yes", "--harness", "omp")
+
+	const manifest = ".config/hep/gateway/install.json"
+	f.write(manifest, strings.ReplaceAll(f.read(manifest), "hepm", "suite"))
+	f.write(".omp/agent/mcp.json", strings.ReplaceAll(f.read(".omp/agent/mcp.json"), "hepm", "suite"))
+
+	stdout := f.mustRun("", "status", "--json")
+	if strings.Contains(stdout, "suite") {
+		t.Fatalf("status reports the retired Suite: %s", stdout)
+	}
+
+	if _, stderr, code := f.run("", "uninstall", "suite", "--yes"); code != int(exit.Usage) {
+		t.Fatalf("uninstall suite = %d, %q", code, stderr)
+	}
+
+	f.mustRun("", "install", "hepm", "--yes", "--harness", "omp")
+	stdout = f.mustRun("", "uninstall", "hepm", "--yes", "--logout")
+
+	if config := f.read(".omp/agent/mcp.json"); strings.Contains(config, "hepm-qa") ||
+		!strings.Contains(config, "suite-qa") {
+		t.Fatalf("uninstall hepm beside the retired Suite left:\n%s", config)
+	}
+
+	if f.session() != "" {
+		t.Fatalf("the retired Suite record kept hep's sign-in: %q", stdout)
+	}
+}

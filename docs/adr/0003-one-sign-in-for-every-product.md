@@ -2,6 +2,8 @@
 
 Status: proposed (2026-11-25). Amends [ADR 0002](0002-gateway-login-mode.md) decisions 2 and 4.
 File storage needs no opt-in since 2026-12-09 (ADR 0001 §4).
+Amended 2026-12-14: the Suite MCP is removed (hepdevorg/planning#370); hepos MCP Gateway replaces
+it. The Suite audience and `hep install suite` described below no longer exist.
 Sources: accounts ADR 0014 (one device sign-in for several products) and its "The `hep` CLI's
 obligations", accounts ADR 0013 (harness sign-in sessions).
 
