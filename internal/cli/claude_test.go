@@ -1052,3 +1052,114 @@ func TestClaudeInstallOffersBrain(t *testing.T) {
 		t.Error("the install did not sync Brain after init")
 	}
 }
+
+// claudeFallbackList is the claudeModelList workspace with only the Claude
+// models whose IDs contain keep (none when keep is empty).
+func claudeFallbackList(keep string) string {
+	entries := []string{
+		`{"id":"gpt-5.5","display_name":"GPT-5.5","members":["openai/gpt-5.5"]}`,
+		`{"id":"openai/gpt-5.5","model_slug":"gpt-5.5","owned_by":"openai","supported_endpoint_types":["openai"]}`,
+	}
+
+	switch keep {
+	case "opus":
+		entries = append(entries,
+			`{"id":"claude-opus-5.5","model_slug":null,"name":"Claude Opus 5.5","owned_by":"anthropic"}`,
+			`{"id":"claude-opus-4-8","model_slug":null,"name":"Claude Opus 4.8","owned_by":"anthropic"}`)
+	case "haiku":
+		entries = append(entries,
+			`{"id":"claude-haiku-4-5-20251001","model_slug":null,"name":"Claude Haiku 4.5","owned_by":"anthropic"}`,
+			`{"id":"claude-haiku-5","model_slug":null,"name":"Claude Haiku 5","owned_by":"anthropic"}`)
+	}
+
+	return `{"data":[` + strings.Join(entries, ",") + `]}`
+}
+
+// TestClaudeMissingFamiliesFallBack: a workspace serving one Claude family
+// maps every alias to its newest model, so Claude Code's built-in Sonnet and
+// Haiku rows and its background tasks still reach a served model, for an
+// install and for --models-only.
+func TestClaudeMissingFamiliesFallBack(t *testing.T) {
+	t.Parallel()
+
+	for family, newest := range map[string]string{"opus": "claude-opus-5.5", "haiku": "claude-haiku-5"} {
+		t.Run(family, func(t *testing.T) {
+			t.Parallel()
+
+			f := newFixture(t)
+			f.models = claudeFallbackList(family)
+
+			_, stderr, code := f.run(testKey, "install", "gateway", "--auth", "key", "--key-stdin", "--yes",
+				"--harness", "claude-code")
+			if code != 0 {
+				t.Fatalf("install: exit %d: %s", code, stderr)
+			}
+
+			if strings.Contains(stderr, "no Claude model") {
+				t.Errorf("install warned of no Claude model: %s", stderr)
+			}
+
+			want := map[string]string{}
+			for _, alias := range gateway.ClaudeAliases {
+				want[alias.Variable] = newest
+			}
+
+			f.checkClaudeModels(want)
+
+			f.write(claudeSettingsFile, "{}\n")
+
+			if stdout, stderr, code := f.run("", "install", "gateway", "--harness", "claude-code", "--models-only",
+				"--force"); code != 0 {
+				t.Fatalf("--models-only = %d, %q, %q", code, stdout, stderr)
+			}
+
+			for _, alias := range gateway.ClaudeAliases {
+				if got := f.claudeUserSettings().Env[alias.Variable]; got != newest {
+					t.Errorf("--models-only: %s = %q, want %q", alias.Variable, got, newest)
+				}
+			}
+		})
+	}
+}
+
+// TestClaudeNoClaudeModelLeavesAliasesUnset: a workspace with no Claude
+// model maps no alias, says the built-in rows won't work, and status
+// reports nothing mapped.
+func TestClaudeNoClaudeModelLeavesAliasesUnset(t *testing.T) {
+	t.Parallel()
+
+	f := newFixture(t)
+	f.models = claudeFallbackList("")
+
+	_, stderr, code := f.run(testKey, "install", "gateway", "--auth", "key", "--key-stdin", "--yes",
+		"--harness", "claude-code")
+	if code != 0 {
+		t.Fatalf("install: exit %d: %s", code, stderr)
+	}
+
+	if strings.Count(stderr, "no Claude model") != 1 {
+		t.Errorf("install stderr = %q, want one line saying the workspace has no Claude model", stderr)
+	}
+
+	f.checkClaudeModels(map[string]string{})
+
+	stdout, stderr, code := f.run("", "status", "--json")
+	if code != 0 {
+		t.Fatalf("status = %d, %q", code, stderr)
+	}
+
+	var status struct {
+		Gateway struct {
+			Installs []struct {
+				MappedModels []any `json:"mapped_models"`
+			} `json:"installs"`
+		} `json:"gateway"`
+	}
+	if err := sonic.Unmarshal([]byte(stdout), &status); err != nil {
+		t.Fatal(err)
+	}
+
+	if len(status.Gateway.Installs) != 1 || len(status.Gateway.Installs[0].MappedModels) != 0 {
+		t.Errorf("status = %s, want one install with no mapped models", stdout)
+	}
+}

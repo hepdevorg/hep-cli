@@ -287,7 +287,7 @@ type claudePicker struct {
 
 // ClaudeModels is Claude Code's model setup from a gateway listing: the
 // gateway ID each alias maps to (by Variable; absent when the gateway lists
-// none of its family) and the picker rows for every other model.
+// no Claude model) and the picker rows for every other model.
 type ClaudeModels struct {
 	Mapped map[string]string
 	Rows   []ClaudeRow
@@ -351,9 +351,19 @@ func anthropicID(id string) string {
 	return strings.ReplaceAll(strings.ToLower(id[strings.LastIndexByte(id, '/')+1:]), ".", "-")
 }
 
+// claudeFallback is, per alias, the families whose newest gateway model it
+// maps to, nearest first: an alias whose family the gateway lacks runs on
+// the nearest Claude model it has, and the default follows Sonnet.
+var claudeFallback = map[string][]string{
+	"opus":    {"opus", "sonnet", "haiku"},
+	"sonnet":  {"sonnet", "opus", "haiku"},
+	"haiku":   {"haiku", "sonnet", "opus"},
+	"default": {"sonnet", "opus", "haiku"},
+}
+
 // ClaudeSetup maps each alias to the newest gateway model of its family (of
-// one release, the one served over Messages, then the shortest ID), the
-// default to the newest Sonnet, and lists every other model as a picker row
+// one release, the one served over Messages, then the shortest ID), or of
+// the nearest family the gateway has (claudeFallback), and lists every other model as a picker row
 // labelled for the gateway.
 func ClaudeSetup(models []Model, display string) ClaudeModels {
 	setup := ClaudeModels{Mapped: map[string]string{}}
@@ -377,14 +387,14 @@ func ClaudeSetup(models []Model, display string) ClaudeModels {
 		best[parsed.family], bestModel[parsed.family] = parsed, model
 	}
 
-	for _, alias := range ClaudeAliases[:3] {
-		if model, ok := bestModel[alias.Alias]; ok {
-			setup.Mapped[alias.Variable] = model.ID
-		}
-	}
+	for _, alias := range ClaudeAliases {
+		for _, family := range claudeFallback[alias.Alias] {
+			if model, ok := bestModel[family]; ok {
+				setup.Mapped[alias.Variable] = model.ID
 
-	if sonnet, ok := bestModel["sonnet"]; ok {
-		setup.Mapped["ANTHROPIC_DEFAULT_MODEL"] = sonnet.ID
+				break
+			}
+		}
 	}
 
 	mapped := make(map[string]bool, len(setup.Mapped))
