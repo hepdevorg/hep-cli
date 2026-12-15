@@ -217,6 +217,16 @@ func (p mcpProduct) serve(ctx context.Context, run *gatewayRun, auth string) err
 
 	token := func(ctx context.Context, rejected uint64) (mcpbridge.Credential, error) {
 		current := cached.Load()
+		if auth == gateway.AuthLogin && current != nil {
+			session, _, err := run.service.LoadSession(run.profile)
+			if err != nil {
+				return mcpbridge.Credential{}, err
+			}
+
+			if session == nil || session.ID != current.Principal {
+				return mcpbridge.Credential{}, mcpbridge.ErrCredentialChanged
+			}
+		}
 
 		switch {
 		case current == nil:
@@ -234,7 +244,16 @@ func (p mcpProduct) serve(ctx context.Context, run *gatewayRun, auth string) err
 				refused = current.Token
 			}
 
-			minted, err := run.service.Mint(ctx, run.profile, p.audience, "", refused)
+			signIn := ""
+			if current != nil {
+				signIn = current.Principal
+			}
+
+			minted, err := run.service.Mint(ctx, run.profile, p.audience, signIn, refused)
+			if errors.Is(err, gateway.ErrSignInChanged) {
+				return mcpbridge.Credential{}, mcpbridge.ErrCredentialChanged
+			}
+
 			if gateway.IsNotGranted(err) {
 				// Its message names the product and the way back, nothing secret.
 				return mcpbridge.Credential{}, &mcpbridge.Refusal{Err: err}
@@ -946,10 +965,8 @@ type mcpStatusEntry struct {
 }
 
 // productSignIn is hep's sign-in as a product's login-mode installs (hepm,
-// the Registry) use it: who is signed in, and whether the sign-in grants
-// the product (null: not learnt yet).
+// hepos Registry) use it. Offline status cannot assert access.
 type productSignIn struct {
-	Granted       *bool  `json:"granted"`
 	Subject       string `json:"subject,omitempty"`
 	Email         string `json:"email,omitempty"`
 	Workspace     string `json:"workspace,omitempty"`
@@ -1010,17 +1027,15 @@ func (p mcpProduct) status(ctx context.Context, env *Env, cmd *cobra.Command, en
 		report.Installs = append(report.Installs, entry)
 
 		if install.SignIn == gateway.SignInHep && report.SignIn == nil {
-			report.SignIn = run.productSignIn(p.audience, p.name)
+			report.SignIn = run.productSignIn()
 		}
 	}
 
 	return report, func() { p.printStatus(run, report) }, nil
 }
 
-// productSignIn reads hep's sign-in for the login-mode installs of the
-// product name, whose audience is audience, from what the sign-in recorded
-// (no request to the issuer).
-func (r *gatewayRun) productSignIn(audience, name string) *productSignIn {
+// productSignIn reports the shared identity, not live product permissions.
+func (r *gatewayRun) productSignIn() *productSignIn {
 	status := &productSignIn{}
 
 	session, _, err := r.service.LoadSession(r.profile)
@@ -1034,23 +1049,12 @@ func (r *gatewayRun) productSignIn(audience, name string) *productSignIn {
 		status.SignedIn = true
 		status.Subject, status.Email, status.Workspace = session.Subject, session.Email, session.Workspace
 		status.WorkspaceName = session.WorkspaceName
-
-		if granted, asked := session.Granted[audience]; asked {
-			status.Granted = &granted
-
-			if !granted {
-				status.How = "turn " + name + " on in the workspace, then run `hep login --env " +
-					r.profile.Name + " --replace`"
-			}
-		}
 	}
 
 	return status
 }
 
-// printProductSignIn prints signIn, the sign-in of the product name's
-// login-mode installs.
-func (r *gatewayRun) printProductSignIn(signIn *productSignIn, name string) {
+func (r *gatewayRun) printProductSignIn(signIn *productSignIn) {
 	line := "hep's sign-in: "
 
 	switch {
@@ -1060,10 +1064,6 @@ func (r *gatewayRun) printProductSignIn(signIn *productSignIn, name string) {
 		line += "not signed in; run `" + signIn.How + "`"
 	default:
 		line += first(signIn.Email, signIn.Subject) + workspaceSuffix(signIn.Workspace, signIn.WorkspaceName)
-
-		if signIn.Granted != nil && !*signIn.Granted {
-			line += "; it does not grant " + name + ": " + signIn.How
-		}
 	}
 
 	fmt.Fprintln(r.out(), line)
@@ -1075,7 +1075,7 @@ func (p mcpProduct) printStatus(run *gatewayRun, report *mcpStatusReport) {
 	fmt.Fprintf(w, "%s (MCP server %s, %s), key: %s\n", p.name, report.Server, report.Endpoint, report.Key)
 
 	if report.SignIn != nil {
-		run.printProductSignIn(report.SignIn, p.name)
+		run.printProductSignIn(report.SignIn)
 	}
 
 	if len(report.Installs) == 0 {

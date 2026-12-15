@@ -94,8 +94,6 @@ type publishRun struct {
 	// keys is where a person makes a new key when the command sends one;
 	// empty for hep's sign-in.
 	keys string
-	// login is the command that renews hep's sign-in in this environment.
-	login string
 	// envName is the hepos environment, which suggested commands keep.
 	envName string
 }
@@ -150,7 +148,7 @@ func newPublishRun(env *Env, cmd *cobra.Command, envName string) (*publishRun, e
 	}
 
 	r := &publishRun{
-		env: env, cmd: cmd, login: "hep login --env " + profile.Name, envName: profile.Name,
+		env: env, cmd: cmd, envName: profile.Name,
 		api: client.New(profile.PublishAPI, credential, client.WithHTTPClient(httpClient)),
 	}
 	if key {
@@ -810,8 +808,8 @@ func publishError(err error, r *publishRun) error {
 		}
 	case problem.Status == http.StatusUnauthorized:
 		return &apiFailure{
-			code: exit.Auth, problem: problem.Code, next: r.login + " --replace",
-			message: "hepos Publish refused the sign-in; run `" + r.login + " --replace`",
+			code: exit.Auth, problem: problem.Code, next: "hep workspaces list --env " + r.envName,
+			message: "hepos Publish refused access; check `hep workspaces list --env " + r.envName + "`",
 		}
 	case problem.Code == "revision_conflict":
 		message := "The Document changed; check its current revision with `hep publish history`."

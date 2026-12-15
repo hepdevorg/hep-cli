@@ -24,6 +24,7 @@ func TestChatDeviceSeatLifecycle(t *testing.T) {
 	f := newChatFixture(t)
 	f.secrets[credentials.Service+"/session-chat-bff-qa"] = "preserve-bff"
 	f.login()
+	f.selected(exit.OK, "", "status")
 	person := f.secrets[credentials.Service+"/session-qa.hepinfra.dev"]
 
 	var (
@@ -40,8 +41,7 @@ func TestChatDeviceSeatLifecycle(t *testing.T) {
 		case strings.HasPrefix(r.URL.String(), chatAPI+"/v1/devices"):
 			bearer := r.Header.Get("Authorization")
 
-			//nolint:gosec // Nonproduction fixture bearer values.
-			personDelete := r.Method == http.MethodDelete && bearer == "Bearer chat-secret-access-1"
+			personDelete := r.Method == http.MethodDelete && bearer == "Bearer "+chatFirstToken
 			//nolint:gosec // Nonproduction fixture bearer values.
 			if !personDelete && bearer != "Bearer chat-secret-seat-access" {
 				t.Error("seat request used an unrelated credential")
@@ -172,10 +172,6 @@ func TestChatDeviceSeatLifecycle(t *testing.T) {
 	})
 
 	join := []string{"device", "join", "--name", label}
-	// The fixture's sign-in names no workspace to default to.
-	if got := f.run(exit.Auth, "", join...); !strings.Contains(got, "run `hep login --env qa --replace`") {
-		t.Fatalf("a named join without a workspace did not point at hep login: %s", got)
-	}
 
 	f.selected(exit.Usage, "", "device", "join", "--name", "/private/session.jsonl")
 	f.selected(exit.Auth, "", "device", "status")
@@ -192,7 +188,8 @@ func TestChatDeviceSeatLifecycle(t *testing.T) {
 
 	// The person is never told a workspace ID to choose in Accounts.
 	out := f.selected(exit.Auth, "", join...)
-	if !strings.Contains(out, "choose the workspace you named in Accounts") || strings.Contains(out, chatWorkspace) ||
+	if !strings.Contains(out, "choose the workspace Test workspace in Accounts") ||
+		strings.Contains(out, chatWorkspace) ||
 		!strings.Contains(out, "join is pending") {
 		t.Fatal("join did not name the workspace without its ID or report pending recovery")
 	}

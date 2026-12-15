@@ -23,13 +23,15 @@ import (
 )
 
 const (
-	chatIssuer    = "https://id.qa.hepinfra.dev"
-	chatAPI       = "https://api.chat.qa.hepinfra.dev"
-	chatWorkspace = "10000000-0000-4000-8000-000000000001"
-	otherWork     = "10000000-0000-4000-8000-000000000002"
-	chatChannelID = "20000000-0000-4000-8000-000000000001"
-	chatRequestID = "30000000-0000-4000-8000-000000000001"
-	chatPostID    = "40000000-0000-4000-8000-000000000001"
+	chatFirstToken = "chat-secret-access-1" + fixtureWorkspaceClaims
+	chatRetryToken = "chat-secret-rotated" + fixtureWorkspaceClaims
+	chatIssuer     = "https://id.qa.hepinfra.dev"
+	chatAPI        = "https://api.chat.qa.hepinfra.dev"
+	chatWorkspace  = "10000000-0000-4000-8000-000000000001"
+	otherWork      = "10000000-0000-4000-8000-000000000002"
+	chatChannelID  = "20000000-0000-4000-8000-000000000001"
+	chatRequestID  = "30000000-0000-4000-8000-000000000001"
+	chatPostID     = "40000000-0000-4000-8000-000000000001"
 )
 
 const chatChannelJSON = `{"id":"` + chatChannelID + `","repository":{"full_name":"example/private"}}`
@@ -133,11 +135,21 @@ func (f *chatFixture) transport(r *http.Request) (*http.Response, error) {
 	}
 
 	origin := r.URL.Scheme + "://" + r.URL.Host
+	if r.URL.Path == "/v1/me/workspaces" {
+		profile, err := gateway.LookupProfile("qa")
+		if err != nil || origin != profile.AccountsAPI || r.Header.Get("Authorization") != "Bearer "+accountAccess {
+			f.t.Error("unexpected workspace directory request")
+		}
+
+		return approvalsAuthReply(http.StatusOK, `{"workspaces":[{"workspace_id":"`+chatWorkspace+
+			`","name":"Test workspace","role":"member","current":true,"products":[]}]}`), nil
+	}
+
 	switch origin {
 	case chatAPI:
 		f.apiCalls = append(f.apiCalls, r.Method+" "+r.URL.Path)
 		if !slices.Contains(
-			[]string{"Bearer chat-secret-access-1", "Bearer chat-secret-access-2", "Bearer chat-secret-rotated"},
+			[]string{"Bearer " + chatFirstToken, "Bearer " + chatRetryToken},
 			r.Header.Get("Authorization"),
 		) ||
 			r.URL.User != nil {
@@ -170,8 +182,9 @@ func (f *chatFixture) transport(r *http.Request) (*http.Response, error) {
 			return nil, errors.New("unexpected issuer request")
 		}
 
-		if r.URL.Path != "/oauth/token" && r.PostForm.Has("resource") {
-			f.t.Error("device authorization or revocation named a resource")
+		if r.URL.Path == "/oauth/device_authorization" && r.PostForm.Get("resource") != accountsAudience ||
+			r.URL.Path == "/oauth/revoke" && r.PostForm.Has("resource") {
+			f.t.Error("incorrect human authorization or revocation resource")
 		}
 
 		switch r.URL.Path {
@@ -181,7 +194,7 @@ func (f *chatFixture) transport(r *http.Request) (*http.Response, error) {
 		case "/oauth/token":
 			switch r.PostForm.Get("grant_type") {
 			case "urn:ietf:params:oauth:grant-type:device_code":
-				if r.PostForm.Get("resource") != chatAudience {
+				if r.PostForm.Get("resource") != accountsAudience {
 					return approvalsAuthReply(http.StatusBadRequest, `{"error":"invalid_target"}`), nil
 				}
 
@@ -190,28 +203,27 @@ func (f *chatFixture) transport(r *http.Request) (*http.Response, error) {
 					f.t.Error("wrong device code")
 				}
 
-				return approvalsAuthReply(
-					http.StatusOK,
-					fmt.Sprintf(
-						`{"access_token":"chat-secret-access-%d","refresh_token":"chat-secret-refresh-%d","token_type":"Bearer","expires_in":300}`,
-						f.polls,
-						f.polls,
-					),
-				), nil
+				return approvalsAuthReply(http.StatusOK, `{"access_token":"`+accountAccess+`",`+
+					`"refresh_token":"`+initialRefresh+`","token_type":"Bearer","expires_in":300}`), nil
 			case "refresh_token":
-				if !slices.Equal(r.PostForm["resource"], []string{chatAudience}) {
-					f.t.Error("refresh did not request exactly the Chat audience")
+				if !slices.Equal(r.PostForm["resource"], []string{chatAudience}) ||
+					r.PostForm.Get("workspace_id") != chatWorkspace {
+					f.t.Error("refresh did not request the Chat audience for the selected workspace")
 				}
 
 				f.refreshes++
+
+				if r.PostForm.Get("refresh_token") == initialRefresh {
+					return approvalsAuthReply(http.StatusOK, `{"access_token":"`+chatFirstToken+`",`+
+						`"refresh_token":"chat-secret-refresh-1","token_type":"Bearer","expires_in":300}`), nil
+				}
+
 				if r.PostForm.Get("refresh_token") != "chat-secret-refresh-1" {
 					f.t.Error("refresh did not use the saved Chat credential")
 				}
 
-				return approvalsAuthReply(
-					http.StatusOK,
-					`{"access_token":"chat-secret-rotated","refresh_token":"chat-secret-refresh-rotated","token_type":"Bearer","expires_in":300}`,
-				), nil
+				return approvalsAuthReply(http.StatusOK, `{"access_token":"`+chatRetryToken+`",`+
+					`"refresh_token":"chat-secret-refresh-rotated","token_type":"Bearer","expires_in":300}`), nil
 			}
 		case "/oauth/revoke":
 			f.revocations = append(f.revocations, r.PostForm.Get("token"))
@@ -258,9 +270,9 @@ func TestChatVerifiesWorkspaceOnEachCommand(t *testing.T) {
 		t.Fatal("workspace mismatch performed an operation or triggered a new sign-in")
 	}
 
-	// Without --workspace, a command acts in the workspace of hep's sign-in.
-	if got := f.run(exit.OK, "", "status"); !strings.Contains(got, `"workspace_id":"`+otherWork+`"`) {
-		t.Fatalf("status did not default to the signed-in workspace: %s", got)
+	// Omitting --workspace must not silently accept a different workspace.
+	if got := f.run(exit.Auth, "", "status"); !strings.Contains(got, "hep workspaces use") {
+		t.Fatalf("status accepted a different workspace: %s", got)
 	}
 
 	f.workspace = chatWorkspace
@@ -427,7 +439,7 @@ func TestChatPostPreservesIntentAndIDAcrossCredentialRetry(t *testing.T) {
 			return approvalsAuthReply(http.StatusUnauthorized, `{}`)
 		}
 
-		if r.Header.Get("Authorization") != "Bearer chat-secret-rotated" {
+		if r.Header.Get("Authorization") != "Bearer "+chatRetryToken {
 			t.Error("retried post did not use refreshed authorization")
 		}
 
@@ -436,7 +448,7 @@ func TestChatPostPreservesIntentAndIDAcrossCredentialRetry(t *testing.T) {
 	got := f.selected(exit.OK, text, "post", chatChannelID, "--stdin", "--request-id", chatRequestID)
 
 	post := "POST /v1/channels/" + chatChannelID + "/posts"
-	if posted != 2 || f.refreshes != 1 || !strings.Contains(got, chatPostID) || !strings.Contains(got, chatRequestID) ||
+	if posted != 2 || f.refreshes != 2 || !strings.Contains(got, chatPostID) || !strings.Contains(got, chatRequestID) ||
 		!slices.Equal(f.apiCalls, []string{"GET /v1/session", post, "GET /v1/session", post}) {
 		t.Fatalf("unexpected post retry or receipt: %s (%v)", got, f.apiCalls)
 	}

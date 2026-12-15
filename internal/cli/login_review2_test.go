@@ -11,14 +11,69 @@ import (
 	"github.com/hepdevorg/hep-cli/internal/exit"
 )
 
-// TestHepmStopsOnANewSignIn: after `hep login` signs in again (perhaps to another
-// workspace) while hepm's server runs, a refused token is not replaced by the new
-// sign-in's: the request is answered with the way back and the server stops, so the
-// harness starts it again under the new sign-in. Nothing reaches hepm under it.
-func TestHepmStopsOnANewSignIn(t *testing.T) {
+func TestPlainLoginAdoptsAnotherTerminalsApprovalWhilePolling(t *testing.T) {
 	t.Parallel()
 
 	f := newFixture(t)
+	f.issuer.pending.Store(1)
+
+	var winner string
+
+	f.beforePoll = func() {
+		if f.issuer.polls.Load() == 1 {
+			f.beforePoll = nil
+			f.login()
+			winner = f.session()
+		}
+	}
+
+	stdout, _, code := f.run("", "login")
+	if code != 0 || !strings.Contains(stdout, issuerEmail) || winner == "" || f.session() != winner ||
+		f.issuer.redemptions.Load() != 1 || f.issuer.revokes.Load() != 0 {
+		t.Fatalf("the waiting terminal did not reuse the completed approval: exit %d", code)
+	}
+}
+
+func TestPlainLoginCannotReplaceAnIdentityStoredDuringRedemption(t *testing.T) {
+	t.Parallel()
+
+	f := newFixture(t)
+
+	var winner, lateToken string
+
+	f.now = func() time.Time {
+		if f.issuer.redemptions.Load() == 1 && lateToken == "" {
+			lateToken = f.issuer.refreshToken()
+			f.login()
+			winner = f.session()
+		}
+
+		return time.Now()
+	}
+
+	_, stderr, code := f.run("", "login")
+	if code != int(exit.Auth) || !strings.Contains(stderr, "sign-in changed") ||
+		winner == "" || f.session() != winner || f.issuer.redemptions.Load() != 2 ||
+		!slices.Equal(listOf(&f.issuer.revoked), []string{lateToken}) {
+		t.Fatalf("late approval replaced the first sign-in or revoked the wrong grant: %d", code)
+	}
+}
+
+func TestHepmStopsOnANewSignIn(t *testing.T) {
+	t.Parallel()
+	checkBridgeStops(t, false)
+}
+
+func TestHepmStopsOnWorkspaceSwitchWithValidToken(t *testing.T) {
+	t.Parallel()
+	checkBridgeStops(t, true)
+}
+
+func checkBridgeStops(t *testing.T, switchWorkspace bool) {
+	t.Helper()
+
+	f := newFixture(t)
+	newFakeAccounts(t, f)
 	// Private files stand in for the OS credential store: two hep processes use it at once.
 	f.keyringDown = true
 	f.login()
@@ -39,8 +94,11 @@ func TestHepmStopsOnANewSignIn(t *testing.T) {
 
 			return false
 		case relogged.Load():
-			// The first sign-in's token, refused once the person signed in again.
-			return true
+			if switchWorkspace {
+				other.Store(true)
+			}
+
+			return !switchWorkspace
 		}
 
 		if first.CompareAndSwap(false, true) {
@@ -75,7 +133,12 @@ func TestHepmStopsOnANewSignIn(t *testing.T) {
 		t.Fatal("the first request was not answered")
 	}
 
-	f.login("--replace")
+	if switchWorkspace {
+		f.mustRun("", "workspaces", "use", "Delta")
+	} else {
+		f.login("--replace")
+	}
+
 	relogged.Store(true)
 
 	if _, err := io.WriteString(input, `{"jsonrpc":"2.0","id":2,"method":"tools/list"}`+"\n"); err != nil {

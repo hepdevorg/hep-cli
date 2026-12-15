@@ -13,6 +13,7 @@ import (
 	"time"
 
 	"github.com/bytedance/sonic"
+	"github.com/google/uuid"
 	"github.com/puzpuzpuz/xsync/v4"
 
 	"github.com/hepdevorg/hep-cli/internal/credentials"
@@ -31,7 +32,7 @@ const (
 	publishAudience   = "hepf-api"
 	chatAudience      = "hepy-api"
 	brainAudience     = "brains-api"
-	// accountsAudience is the account API's: no product, minted on refresh.
+	// accountsAudience is the only resource at human sign-in.
 	accountsAudience = "hepaccount-api"
 	byokAudience     = "hepg-byok"
 )
@@ -74,16 +75,16 @@ type fakeIssuer struct {
 	// verifyBase, userCode, subject and workspace replace what the issuer
 	// hands out.
 	verifyBase, userCode, subject, workspace atomic.Pointer[string]
-	// refused are the audiences the approval did not grant: the issuer
-	// answers invalid_target for them.
+	wrongWorkspace                           atomic.Pointer[string]
+	// refused lists resources the issuer currently denies.
 	refused atomic.Pointer[[]string]
 	// The last form posted to each endpoint.
 	deviceForm, refreshForm, revokeForm atomic.Pointer[url.Values]
 	// resources are the resources of every token request, in order, and
 	// revoked every token revoked.
-	resources, revoked             atomic.Pointer[[]string]
-	refreshes, revokes, reused     atomic.Int64
-	redemptions, refusedRedemption atomic.Int64
+	resources, revoked         atomic.Pointer[[]string]
+	refreshes, revokes, reused atomic.Int64
+	redemptions                atomic.Int64
 	// onRefresh, when set, runs as each refresh arrives, before it is
 	// answered.
 	onRefresh atomic.Pointer[func()]
@@ -97,7 +98,7 @@ type fakeIssuer struct {
 const (
 	issuerSubject   = "user_01"
 	issuerEmail     = "dev@example.test"
-	issuerWorkspace = "ws_01"
+	issuerWorkspace = acmeWorkspace
 	userCode        = "ABCD-EFGH"
 )
 
@@ -117,12 +118,10 @@ func or(value *string, fallback string) string {
 	return fallback
 }
 
-// refuse makes the approval grant every audience but those named.
+// refuse changes which resources the issuer currently denies.
 func (i *fakeIssuer) refuse(audiences ...string) { i.refused.Store(&audiences) }
 
-// granted reports whether a refresh mints for audience: one of hep's product
-// audiences the approval granted, or the account API's, which every sign-in
-// holds unless refused.
+// granted reports whether a refresh currently mints for audience.
 func (i *fakeIssuer) granted(audience string) bool {
 	refused := i.refused.Load()
 
@@ -171,8 +170,7 @@ func (i *fakeIssuer) serve(w http.ResponseWriter, r *http.Request) bool {
 		form := i.form(r)
 		i.deviceForm.Store(&form)
 
-		// A device client's authorization names no resource.
-		if form.Get("client_id") == gateway.HepClient && form.Has("resource") {
+		if form.Get("client_id") == gateway.HepClient && form.Get("resource") != accountsAudience {
 			i.json(w, http.StatusBadRequest, map[string]any{"error": "invalid_target"})
 
 			return true
@@ -231,15 +229,13 @@ func (i *fakeIssuer) token(w http.ResponseWriter, form url.Values) {
 			i.json(w, http.StatusBadRequest, map[string]any{"error": "access_denied"})
 		case i.polls.Add(1) <= i.pending.Load():
 			i.json(w, http.StatusBadRequest, map[string]any{"error": "authorization_pending"})
-		case !i.granted(resource):
-			// The code stays unredeemed for a retry with another resource.
-			i.refusedRedemption.Add(1)
+		case !i.granted(resource) || form.Get("client_id") == gateway.HepClient && resource != accountsAudience:
 			i.json(w, http.StatusBadRequest, map[string]any{"error": "invalid_target"})
 		default:
 			i.redemptions.Add(1)
 			i.ended.Store(false)
 			i.answer.Store(nil)
-			i.json(w, http.StatusOK, i.mint(form.Get("client_id"), resource))
+			i.json(w, http.StatusOK, i.mint(form.Get("client_id"), resource, or(i.workspace.Load(), issuerWorkspace)))
 		}
 	case "refresh_token":
 		i.refreshForm.Store(&form)
@@ -256,6 +252,14 @@ func (i *fakeIssuer) token(w http.ResponseWriter, form url.Values) {
 
 		answer := i.answer.Load()
 
+		workspace := form.Get("workspace_id")
+		if form.Get("client_id") == gateway.HepClient && resource != accountsAudience &&
+			uuid.Validate(workspace) != nil {
+			i.t.Error("a product refresh omitted the workspace UUID")
+		}
+
+		workspace = or(i.wrongWorkspace.Load(), workspace)
+
 		switch {
 		case i.ended.Load():
 			i.json(w, http.StatusBadRequest, map[string]any{"error": "invalid_grant"})
@@ -264,7 +268,7 @@ func (i *fakeIssuer) token(w http.ResponseWriter, form url.Values) {
 			i.json(w, http.StatusBadRequest, map[string]any{"error": "invalid_target"})
 		case presented == i.refreshToken():
 			i.previous.Store(i.current.Load())
-			fresh := i.mint(form.Get("client_id"), resource)
+			fresh := i.mint(form.Get("client_id"), resource, workspace)
 			i.answer.Store(&fresh)
 			i.send(w, fresh)
 		case answer != nil && presented == "rt-"+strconv.FormatInt(i.previous.Load(), 10) &&
@@ -272,7 +276,7 @@ func (i *fakeIssuer) token(w http.ResponseWriter, form url.Values) {
 			// The reuse grace: the same successor, with an access token for
 			// the resource this retry names.
 			again := maps.Clone(*answer)
-			again["access_token"] = i.accessToken(form.Get("client_id"), resource, i.current.Load())
+			again["access_token"] = i.accessToken(form.Get("client_id"), resource, workspace, i.current.Load())
 			i.send(w, again)
 		default:
 			// Replaying a rotated token ends the sign-in.
@@ -320,37 +324,54 @@ func (i *fakeIssuer) lifetime() int64 {
 }
 
 // mint issues the next refresh token and an access token for resource.
-func (i *fakeIssuer) mint(client, resource string) map[string]any {
+func (i *fakeIssuer) mint(client, resource, workspace string) map[string]any {
 	n := i.issued.Add(1)
 	i.current.Store(n)
 
 	return map[string]any{
-		"access_token": i.accessToken(client, resource, n), "token_type": "Bearer", "expires_in": i.lifetime(),
+		"access_token": i.accessToken(
+			client,
+			resource,
+			workspace,
+			n,
+		),
+		"token_type":    "Bearer",
+		"expires_in":    i.lifetime(),
 		"refresh_token": "rt-" + strconv.FormatInt(n, 10),
 	}
 }
 
 // accessToken is the n-th access token for resource: the grant's scope plus
 // mcp for an MCP resource.
-func (i *fakeIssuer) accessToken(client, resource string, n int64) string {
+func (i *fakeIssuer) accessToken(client, resource, workspace string, n int64) string {
 	scope := "openid profile email"
 	if resource == hepmAudience {
 		scope += " mcp"
 	}
 
-	payload, err := sonic.Marshal(map[string]any{
+	sid := "ds_01"
+	if resource != accountsAudience {
+		sid = "workspace-" + workspace
+	}
+
+	claims := map[string]any{
 		"sub": or(
 			i.subject.Load(),
 			issuerSubject,
 		),
 		"email":     issuerEmail,
-		"wid":       or(i.workspace.Load(), issuerWorkspace),
-		"sid":       "ds_01",
+		"sid":       sid,
 		"client_id": client,
 		"aud":       resource,
 		"scope":     scope,
 		"exp":       i.clock().Add(time.Duration(i.lifetime()) * time.Second).Unix(),
-	})
+	}
+
+	if workspace != "" {
+		claims["wid"] = workspace
+	}
+
+	payload, err := sonic.Marshal(claims)
 	if err != nil {
 		panic(err)
 	}
@@ -362,10 +383,11 @@ func (i *fakeIssuer) accessToken(client, resource string, n int64) string {
 
 // tokenClaims are the claims tests check on an access token.
 type tokenClaims struct {
-	Audience string `json:"aud"`
-	Scope    string `json:"scope"`
-	ClientID string `json:"client_id"`
-	Exp      int64  `json:"exp"`
+	Workspace string `json:"wid"`
+	Audience  string `json:"aud"`
+	Scope     string `json:"scope"`
+	ClientID  string `json:"client_id"`
+	Exp       int64  `json:"exp"`
 }
 
 func claimsOf(token string) (tokenClaims, bool) {

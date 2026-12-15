@@ -50,8 +50,7 @@ var otherProducts = map[string]string{"hepc": "hepos Content", "hepcr": "hepos C
 // Accounts' GET /v1/me/workspaces (client/accountapi Person), with the
 // sign-in's own token for the account API (accounts ADR 0022): every
 // workspace the person belongs to, whatever product is on. Listing grants
-// nothing; switching is a new `hep login`, where the person chooses the
-// workspace in Accounts.
+// nothing; selection only changes which workspace future commands request.
 type workspaceDirectory struct {
 	env     *Env
 	service *gateway.Service
@@ -61,7 +60,7 @@ type workspaceDirectory struct {
 
 func errWorkspaceSignIn(profile gateway.Profile) error {
 	return exit.New(exit.Auth, "hep is not signed in to hepos for --env "+profile.Name+"; run `hep login --env "+
-		profile.Name+"` and choose the workspace in Accounts")
+		profile.Name+"`")
 }
 
 func newWorkspaceDirectory(env *Env, service *gateway.Service, profile gateway.Profile) (*workspaceDirectory, error) {
@@ -137,15 +136,6 @@ func (d *workspaceDirectory) read(ctx context.Context, person *accountapi.Person
 
 	for {
 		minted, err := d.service.Mint(ctx, d.profile, gateway.AudienceAccounts, d.session.ID, rejected)
-		if gateway.IsNotGranted(err) {
-			return nil, &apiFailure{
-				code: exit.Blocked, problem: workspaceListNotOffered,
-				next: "hep login --env " + d.profile.Name + " --replace",
-				message: "hepos Accounts for --env " + d.profile.Name + " does not let hep list workspaces; choose " +
-					"the workspace in hepos Accounts with `hep login --env " + d.profile.Name + " --replace`",
-			}
-		}
-
 		if err != nil {
 			return nil, err
 		}
@@ -198,31 +188,10 @@ func (d *workspaceDirectory) accountsError(err error) error {
 	}
 }
 
-// workspaceListNotOffered is the problem of a listing Accounts does not
-// offer hep's sign-in yet (its registry does not list hepaccount-api).
-const workspaceListNotOffered = "workspace_list_not_offered"
-
-// listNotOffered reports whether err is the listing Accounts does not offer
-// yet: the one refusal that lets a command fall back to the sign-in's
-// remembered name. Every other listing error is reported.
-func listNotOffered(err error) bool {
-	failure, ok := errors.AsType[*apiFailure](err)
-
-	return ok && failure.problem == workspaceListNotOffered
-}
-
-// nameOf is the name of the person's workspace id, best effort: the
-// remembered one for the sign-in's own, else the listing's. A sign-in whose
-// token named no workspace (an old one) is not listed for it, as choose
-// does. Without a name it is "", and the person reads "the workspace hep's
-// sign-in is for" or "the workspace you named".
+// nameOf returns a display name, never evidence of membership.
 func (d *workspaceDirectory) nameOf(ctx context.Context, id string) string {
 	if id == d.session.Workspace && d.session.WorkspaceName != "" {
 		return d.session.WorkspaceName
-	}
-
-	if !chatUUID.MatchString(d.session.Workspace) {
-		return ""
 	}
 
 	entries, err := d.list(ctx)
@@ -243,7 +212,7 @@ func (d *workspaceDirectory) nameOf(ctx context.Context, id string) string {
 func (d *workspaceDirectory) resolve(ctx context.Context, name string) (workspaceEntry, error) {
 	entries, err := d.list(ctx)
 	if err != nil {
-		return d.remembered(name, err)
+		return workspaceEntry{}, err
 	}
 
 	return d.named(entries, name)
@@ -252,46 +221,21 @@ func (d *workspaceDirectory) resolve(ctx context.Context, name string) (workspac
 // choose is the workspace ref (a name or an ID) names when it is the
 // sign-in's own. Another workspace is refused with the switch guidance,
 // naming both workspaces and never showing an ID, before any product token
-// is minted. A sign-in whose token named no workspace (an old one) cannot be
-// compared: an ID is taken as it is, for the product to verify.
+// is minted.
 func (d *workspaceDirectory) choose(ctx context.Context, ref string) (workspaceEntry, error) {
 	signIn := d.session.Workspace
-	id := strings.ToLower(ref)
-	byID := chatUUID.MatchString(id)
-
-	switch {
-	case byID && (id == signIn || !chatUUID.MatchString(signIn)):
-		entry := workspaceEntry{ID: id, Current: id == signIn}
-		if entry.Current {
-			entry.Name = d.session.WorkspaceName
-		}
-
-		return entry, nil
-	case !chatUUID.MatchString(signIn):
-		return d.resolve(ctx, ref)
+	if chatUUID.MatchString(ref) && strings.EqualFold(ref, signIn) {
+		return workspaceEntry{ID: signIn, Name: d.session.WorkspaceName, Current: true}, nil
 	}
 
 	entries, err := d.list(ctx)
+	if err != nil {
+		return workspaceEntry{}, err
+	}
 
-	var target workspaceEntry
-
-	switch {
-	case err != nil && byID && listNotOffered(err):
-		return workspaceEntry{}, d.otherWorkspace(d.session.WorkspaceName, "")
-	case err != nil:
-		return d.remembered(ref, err)
-	case byID:
-		at := slices.IndexFunc(entries, func(entry workspaceEntry) bool { return entry.ID == id })
-		if at < 0 {
-			return workspaceEntry{}, exit.New(exit.NotFound, "no workspace you can use in --env "+d.profile.Name+
-				" has that ID; run `hep workspaces list --env "+d.profile.Name+"`")
-		}
-
-		target = entries[at]
-	default:
-		if target, err = d.named(entries, ref); err != nil {
-			return target, err
-		}
+	target, err := d.named(entries, ref)
+	if err != nil {
+		return workspaceEntry{}, err
 	}
 
 	if target.ID == signIn {
@@ -307,36 +251,26 @@ func (d *workspaceDirectory) choose(ctx context.Context, ref string) (workspaceE
 }
 
 // otherWorkspace refuses a command for a workspace other than the sign-in's,
-// naming both when known and never by ID: switching is a new sign-in.
+// naming both when known and never by ID.
 func (d *workspaceDirectory) otherWorkspace(signIn, target string) error {
-	signIn, target = terminalText(signIn), terminalText(target)
-	choose := "that workspace"
-
-	if target == "" {
-		target = "the workspace you named"
-	} else {
-		choose = target
-	}
-
 	return exit.New(exit.Auth, "hep's sign-in for --env "+d.profile.Name+" is for "+
-		first(signIn, "another workspace")+", not "+target+"; run `hep login --env "+d.profile.Name+
-		" --replace` and choose "+choose+" in hepos Accounts")
+		first(terminalText(signIn), "another workspace")+", not "+terminalText(target)+
+		"; run `hep workspaces use <name-or-id> --env "+d.profile.Name+"`")
 }
 
-// remembered answers a name when the listing failed: only when Accounts does
-// not offer the listing yet, the sign-in's own workspace by its remembered
-// name; every other listing error is reported.
-func (d *workspaceDirectory) remembered(name string, err error) (workspaceEntry, error) {
-	if listNotOffered(err) && d.session.WorkspaceName != "" && strings.EqualFold(name, d.session.WorkspaceName) &&
-		chatUUID.MatchString(d.session.Workspace) {
-		return workspaceEntry{ID: d.session.Workspace, Name: d.session.WorkspaceName, Current: true}, nil
+// named resolves only current directory entries, including for explicit IDs.
+func (d *workspaceDirectory) named(entries []workspaceEntry, name string) (workspaceEntry, error) {
+	if chatUUID.MatchString(strings.ToLower(name)) {
+		for _, entry := range entries {
+			if strings.EqualFold(entry.ID, name) {
+				return entry, nil
+			}
+		}
+
+		return workspaceEntry{}, exit.New(exit.NotFound, "no workspace you can use in --env "+d.profile.Name+
+			" has that ID; run `hep workspaces list --env "+d.profile.Name+" --json`")
 	}
 
-	return workspaceEntry{}, err
-}
-
-// named is the one listed workspace whose name name is (case-insensitive).
-func (d *workspaceDirectory) named(entries []workspaceEntry, name string) (workspaceEntry, error) {
 	var matches []workspaceEntry
 
 	for _, entry := range entries {
@@ -364,7 +298,7 @@ func (d *workspaceDirectory) named(entries []workspaceEntry, name string) (works
 	}
 
 	return workspaceEntry{}, exit.New(exit.Usage, "several workspaces have that name: "+
-		strings.Join(described, "; ")+"; pass the chosen one's ID with --workspace")
+		strings.Join(described, "; ")+"; pass the chosen workspace ID instead of its name")
 }
 
 // ---------------------------------------------------------------- workspaces
@@ -374,39 +308,80 @@ func workspacesCommand(env *Env) *cobra.Command {
 
 	group := &cobra.Command{
 		Use:   "workspaces",
-		Short: "List the hepos workspaces you can use, by name",
-		Long: "List every workspace you belong to, regardless of the products enabled there. " +
-			"Use --json to include IDs. To switch all terminals to another workspace, run " +
-			"`hep login --replace` and choose the workspace in hepos Accounts.",
+		Short: "List or select a hepos workspace",
+		Long: "List every workspace you belong to, including those with no products enabled. " +
+			"Use --json for IDs. Select a workspace for all terminals with `hep workspaces use <name-or-id>`.",
 		RunE: func(cmd *cobra.Command, _ []string) error { return cmd.Help() },
 	}
 	group.PersistentFlags().StringVar(&envName, "env", gateway.DefaultEnv, "hepos environment (prod or qa)")
+
+	directory := func(cmd *cobra.Command) (*workspaceDirectory, error) {
+		run, err := newSignInRun(env, cmd, envName)
+		if err != nil {
+			return nil, err
+		}
+
+		return newWorkspaceDirectory(env, run.service, run.profile)
+	}
 	group.AddCommand(&cobra.Command{
 		Use:   "list",
-		Short: "List your workspaces by name; * marks the one hep's sign-in is for",
+		Short: "List your workspaces by name; * marks the selected one",
 		Args:  noArgs,
 		RunE: func(cmd *cobra.Command, _ []string) error {
-			profile, err := lookupProfile(env, cmd, envName)
+			d, err := directory(cmd)
 			if err != nil {
 				return err
 			}
 
-			service, err := newHepService(env, cmd, "", "")
+			entries, err := d.list(cmd.Context())
 			if err != nil {
 				return err
 			}
 
-			directory, err := newWorkspaceDirectory(env, service, profile)
+			return printWorkspaces(cmd, d.profile, entries)
+		},
+	}, &cobra.Command{
+		Use:   "use <name-or-id>",
+		Short: "Select a workspace for all terminals in this environment without signing in again",
+		Args: func(cmd *cobra.Command, args []string) error {
+			if len(args) != 1 || strings.TrimSpace(args[0]) == "" {
+				return exit.New(exit.Usage, "usage: "+cmd.UseLine())
+			}
+
+			return nil
+		},
+		RunE: func(cmd *cobra.Command, args []string) error {
+			d, err := directory(cmd)
 			if err != nil {
 				return err
 			}
 
-			entries, err := directory.list(cmd.Context())
+			entry, err := d.resolve(cmd.Context(), strings.TrimSpace(args[0]))
 			if err != nil {
 				return err
 			}
 
-			return printWorkspaces(cmd, profile, entries)
+			if err = d.service.UseWorkspace(d.profile, d.session.ID, entry.ID, entry.Name); err != nil {
+				return err
+			}
+
+			if jsonOutput(cmd) {
+				entry.Current = true
+
+				return printJSON(cmd, struct {
+					Env       string         `json:"env"`
+					Workspace workspaceEntry `json:"workspace"`
+				}{d.profile.Name, entry})
+			}
+
+			fmt.Fprintf(
+				cmd.OutOrStdout(),
+				"Using %s for all terminals in %s.\n",
+				terminalText(entry.Name),
+				heposName(d.profile),
+			)
+
+			return nil
 		},
 	})
 
@@ -448,8 +423,10 @@ func printWorkspaces(cmd *cobra.Command, profile gateway.Profile, entries []work
 		return err
 	}
 
-	fmt.Fprintln(cmd.OutOrStdout(), "* hep's sign-in for --env "+profile.Name+
-		". To switch, run `hep login --env "+profile.Name+" --replace` and choose the workspace in hepos Accounts.")
+	fmt.Fprintln(
+		cmd.OutOrStdout(),
+		"* Selected workspace. To switch, run `hep workspaces use <name-or-id> --env "+profile.Name+"`.",
+	)
 
 	return nil
 }

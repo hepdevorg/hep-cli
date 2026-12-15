@@ -19,7 +19,7 @@ import (
 )
 
 // TestLoginDeviceGrant: `hep login` runs the device grant as the device
-// client hep without a resource, redeems the code naming the first audience,
+// client hep for hepos Accounts, redeems the code for the same audience,
 // stores one sign-in without probing other audiences, and prints no token.
 func TestLoginDeviceGrant(t *testing.T) {
 	t.Parallel()
@@ -46,8 +46,8 @@ func TestLoginDeviceGrant(t *testing.T) {
 		}
 	}
 
-	if form.Has("resource") {
-		t.Fatal("the device authorization named a resource")
+	if form.Get("resource") != accountsAudience {
+		t.Fatal("the device authorization did not request hepos Accounts")
 	}
 
 	if f.issuer.polls.Load() != 3 || f.issuer.redemptions.Load() != 1 {
@@ -56,15 +56,13 @@ func TestLoginDeviceGrant(t *testing.T) {
 
 	// Every poll names the first audience. The successful redemption does
 	// not probe any other resource.
-	want := []string{gatewayAudience, gatewayAudience, gatewayAudience}
+	want := []string{accountsAudience, accountsAudience, accountsAudience}
 	if got := listOf(&f.issuer.resources); !slices.Equal(got, want) {
 		t.Fatalf("resources = %q, want %q", got, want)
 	}
 
-	for _, product := range []string{"hepos Todo", "hepos Approvals", "hepos Publish", "hepos Chat", "hepos Brain"} {
-		if !strings.Contains(stdout, product+strings.Repeat(" ", 19-len(product))+"not checked yet") {
-			t.Fatalf("login does not list the unchecked product %s:\n%s", product, stdout)
-		}
+	if !strings.Contains(stdout, "checked on demand") || strings.Contains(stdout, "granted") {
+		t.Fatalf("login assumed product access: %s", stdout)
 	}
 
 	if !strings.Contains(f.session(), f.issuer.refreshToken()) || strings.Contains(stdout+stderr, "rt-") ||
@@ -76,8 +74,8 @@ func TestLoginDeviceGrant(t *testing.T) {
 		Token string `json:"token"`
 	}
 
-	if sonic.Unmarshal([]byte(f.cachedToken("gateway")), &cached) != nil ||
-		!f.issuer.validAccess("Bearer "+cached.Token, gatewayAudience) {
+	if sonic.Unmarshal([]byte(f.cachedToken("accounts")), &cached) != nil ||
+		!f.issuer.validAccess("Bearer "+cached.Token, accountsAudience) {
 		t.Fatal("login did not cache the access token from the successful redemption")
 	}
 
@@ -93,17 +91,15 @@ func TestLoginDeviceGrant(t *testing.T) {
 		Workspace string `json:"workspace"`
 		Storage   string `json:"storage"`
 		Products  []struct {
-			Granted *bool  `json:"granted"`
-			ID      string `json:"id"`
+			ID string `json:"id"`
 		} `json:"products"`
 		Replaced bool `json:"replaced"`
 	}
 
 	if code != 0 || sonic.Unmarshal([]byte(stdout), &report) != nil || report.Subject != issuerSubject ||
 		report.Workspace != issuerWorkspace || report.Storage != "keyring" || report.Replaced ||
-		len(report.Products) != len(hepAudiences) || report.Products[0].Granted == nil ||
-		!*report.Products[0].Granted || report.Products[7].ID != "chat" || report.Products[7].Granted != nil ||
-		report.Products[8].ID != "brain" || report.Products[8].Granted != nil ||
+		len(report.Products) != len(hepAudiences) || strings.Contains(stdout, `"granted"`) ||
+		report.Products[7].ID != "chat" || report.Products[8].ID != "brain" ||
 		strings.Contains(stdout, "rt-") {
 		t.Fatalf("login --json = %d, %q", code, stdout)
 	}
@@ -147,6 +143,7 @@ func TestLoginDoesNotReplaceSessionOnAudienceRefusal(t *testing.T) {
 	f := newFixture(t)
 	f.login()
 	previous := f.session()
+	f.shift(time.Hour)
 	f.issuer.refuse(accountsAudience)
 
 	_, stderr, code := f.run("", "login")
@@ -199,77 +196,19 @@ func TestLoginRevokesThePreviousSignIn(t *testing.T) {
 	}
 }
 
-// TestLoginPartialApproval: a workspace that grants only some of hep's
-// products redeems the same code with the next audience after each
-// invalid_target; products it does not grant are refused at once, with the
-// way back.
-func TestLoginPartialApproval(t *testing.T) {
-	t.Parallel()
-
-	f := newFixture(t)
-	f.issuer.refuse(gatewayAudience)
-
-	stdout, _ := f.login()
-
-	if f.issuer.redemptions.Load() != 1 || f.issuer.refusedRedemption.Load() != 1 {
-		t.Fatalf("redeemed %d times after %d refusals", f.issuer.redemptions.Load(),
-			f.issuer.refusedRedemption.Load())
-	}
-
-	want := hepAudiences[:2]
-	if got := listOf(&f.issuer.resources); !slices.Equal(got, want) {
-		t.Fatalf("resources = %q, want %q", got, want)
-	}
-
-	if !strings.Contains(stdout, "hepos Gateway      not granted") ||
-		!strings.Contains(stdout, "hepos MCP Gateway  granted") {
-		t.Fatalf("login does not say what it grants:\n%s", stdout)
-	}
-
-	// The Gateway is not part of this sign-in: its helper says so without
-	// asking the issuer again.
-	f.mustRun("", "install", "gateway", "--yes", "--harness", "claude-code")
-
-	requests := len(listOf(&f.issuer.resources))
-
-	stdout, stderr, code := f.run(
-		"",
-		"gateway",
-		"token",
-		"--realm=qa.hepinfra.dev",
-		"--harness",
-		"claude-code",
-		"--auth",
-		"login",
-	)
-	if code != int(exit.Auth) || stdout != "" ||
-		!strings.Contains(stderr, "hepos Gateway is not part of hep's hepos sign-in for --env qa") ||
-		!strings.Contains(
-			stderr,
-			"run `hep login --env qa --replace`",
-		) || len(listOf(&f.issuer.resources)) != requests {
-		t.Fatalf("token for an ungranted product = %d, %q", code, stderr)
-	}
-}
-
-// TestLoginGrantsNothing: a workspace that grants none of hep's products
-// fails the sign-in and stores nothing.
-func TestLoginGrantsNothing(t *testing.T) {
+func TestLoginWithoutProducts(t *testing.T) {
 	t.Parallel()
 
 	f := newFixture(t)
 	f.issuer.refuse(hepAudiences...)
+	f.login()
 
-	_, stderr, code := f.run("", "login")
-	if code != int(exit.Auth) || !strings.Contains(stderr, "grants hep none of its products") || f.session() != "" ||
-		f.issuer.refusedRedemption.Load() != int64(len(hepAudiences)) {
-		t.Fatalf("login granting nothing = %d, %q", code, stderr)
+	if f.issuer.redemptions.Load() != 1 || !slices.Equal(listOf(&f.issuer.resources), []string{accountsAudience}) ||
+		f.cachedToken("gateway") != "" {
+		t.Fatal("login assumed product access or probed products")
 	}
 }
 
-// TestMintInvalidTargetKeepsTheSignIn: a product turned off after the
-// sign-in answers invalid_target. hep rotates nothing, keeps the sign-in
-// for the other products, and tells the person to run `hep login`.
 func TestMintInvalidTargetKeepsTheSignIn(t *testing.T) {
 	t.Parallel()
 
@@ -291,8 +230,8 @@ func TestMintInvalidTargetKeepsTheSignIn(t *testing.T) {
 		"--auth",
 		"login",
 	)
-	if code != int(exit.Auth) || !strings.Contains(stderr, "hepos Gateway is not part of hep's hepos sign-in") ||
-		!strings.Contains(stderr, "hep login --env qa") {
+	if code != int(exit.Auth) || !strings.Contains(stderr, "hepos Gateway is unavailable") ||
+		strings.Contains(stderr, "--replace") || !strings.Contains(stderr, "workspaces use") {
 		t.Fatalf("token after the Gateway was turned off = %d, %q", code, stderr)
 	}
 
@@ -300,26 +239,11 @@ func TestMintInvalidTargetKeepsTheSignIn(t *testing.T) {
 		t.Fatal("an invalid target rotated or ended the sign-in")
 	}
 
-	// hep remembers it: the next request does not ask again.
-	requests := len(listOf(&f.issuer.resources))
+	f.issuer.refuse()
 
-	if _, _, code = f.run(
-		"",
-		"gateway",
-		"token",
-		"--realm=qa.hepinfra.dev",
-		"--harness",
-		"claude-code",
-		"--auth",
-		"login",
-	); code !=
-		int(exit.Auth) ||
-		len(listOf(&f.issuer.resources)) != requests {
-		t.Fatalf("the second token = %d after %d requests", code, len(listOf(&f.issuer.resources))-requests)
-	}
-
-	if text := f.mustRun("", "status"); !strings.Contains(text, "not part of hep's hepos sign-in") {
-		t.Fatalf("status does not say the Gateway is not granted:\n%s", text)
+	token := f.mustRun("", "gateway", "token", "--realm=qa.hepinfra.dev", "--harness", "claude-code", "--auth", "login")
+	if !f.issuer.validAccess("Bearer "+token, gatewayAudience) || f.issuer.redemptions.Load() != 1 {
+		t.Fatal("reenabling the product did not restore access on the same sign-in")
 	}
 }
 
@@ -395,7 +319,7 @@ func TestLoginWithoutKeyringKeepsTokensInFiles(t *testing.T) {
 
 	stored := ".local/state/hep/session/credentials/session-qa.hepinfra.dev.secret"
 
-	for _, rel := range []string{stored, ".local/state/hep/session/credentials/session-qa.hepinfra.dev-gateway.secret"} {
+	for _, rel := range []string{stored, ".local/state/hep/session/credentials/session-qa.hepinfra.dev-accounts.secret"} {
 		info, err := os.Stat(f.path(rel))
 		if err != nil || info.Mode().Perm() != 0o600 {
 			t.Fatalf("%s is not a private file: %v", rel, err)
@@ -639,8 +563,7 @@ func TestHepmLoginMode(t *testing.T) {
 	var status struct {
 		Hepm struct {
 			SignIn struct {
-				Granted  *bool `json:"granted"`
-				SignedIn bool  `json:"signed_in"`
+				SignedIn bool `json:"signed_in"`
 			} `json:"sign_in"`
 			Installs []struct {
 				Auth string `json:"auth"`
@@ -650,7 +573,7 @@ func TestHepmLoginMode(t *testing.T) {
 
 	stdout = f.mustRun("", "status", "--json")
 	if sonic.Unmarshal([]byte(stdout), &status) != nil || !status.Hepm.SignIn.SignedIn ||
-		status.Hepm.SignIn.Granted == nil || !*status.Hepm.SignIn.Granted || len(status.Hepm.Installs) != 1 ||
+		strings.Contains(stdout, `"granted"`) || len(status.Hepm.Installs) != 1 ||
 		status.Hepm.Installs[0].Auth != "login" {
 		t.Fatalf("status --json = %s", stdout)
 	}
@@ -668,7 +591,7 @@ func TestHepmNotGranted(t *testing.T) {
 	f.login()
 
 	_, stderr, code := f.run(initialize, "mcp", "serve", "--server", "hepm", "--auth", "login")
-	if code != int(exit.Auth) || !strings.Contains(stderr, "hepos MCP Gateway is not part of hep's hepos sign-in") ||
+	if code != int(exit.Auth) || !strings.Contains(stderr, "hepos MCP Gateway is unavailable") ||
 		hepm.authorized.Load() != 0 || len(listOf(&hepm.seen)) != 0 {
 		t.Fatalf("serve without hepm = %d, %q", code, stderr)
 	}
@@ -691,7 +614,7 @@ func TestHepmNotGranted(t *testing.T) {
 
 	// Installing hepm says so.
 	_, stderr, code = f.run("", "install", "hepm", "--yes", "--harness", "omp")
-	if code != 0 || !strings.Contains(stderr, "hepos MCP Gateway is not part of hep's hepos sign-in") {
+	if code != 0 || !strings.Contains(stderr, "hepos MCP Gateway is unavailable") {
 		t.Fatalf("install hepm without hepm = %d, %q", code, stderr)
 	}
 }
@@ -820,7 +743,7 @@ func TestHepmReopenDenied(t *testing.T) {
 
 	if served.code != int(exit.Auth) || hepm.initializes.Load() != 2 ||
 		!strings.Contains(served.stdout, `"id":2,"error"`) ||
-		!strings.Contains(served.stdout, "hepos MCP Gateway is not part of hep's hepos sign-in") {
+		!strings.Contains(served.stdout, "hepos MCP Gateway is unavailable") {
 		t.Fatalf("serve with its reopen denied = %d, %q, %q", served.code, served.stdout, served.stderr)
 	}
 }

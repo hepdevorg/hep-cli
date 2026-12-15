@@ -303,9 +303,10 @@ func TestFileSignInThroughAliasOfSharedStore(t *testing.T) {
 		t.Fatal(err)
 	}
 
-	previous := f.issuer.refreshToken()
 	f.env = config.Source{"XDG_CONFIG_HOME": alias}
 	f.mustRun("", "gateway", "token", "--realm=qa.hepinfra.dev", "--harness", "claude-code", "--auth", "login")
+
+	previous := f.issuer.refreshToken()
 	f.login("--replace")
 
 	if got := listOf(&f.issuer.revoked); !slices.Equal(got, []string{previous}) {

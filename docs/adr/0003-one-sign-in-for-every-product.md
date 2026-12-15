@@ -21,20 +21,19 @@ session, one rotating refresh token, and one access token per audience, minted w
 
 1. **`hep login` and `hep logout` replace `hep gateway login|logout`.** There is one sign-in per
    environment, as the device client `hep`. Plain `hep login` reuses the sign-in while
-   hepos Accounts accepts it. `hep login --replace` starts a new approval to change
-   account, workspace or product grants. Device authorization asks for
-   `openid profile email` and names no resource: the approval decides the products. The issuer
-   enforces a 168-hour idle limit and a 720-hour absolute limit for this human credential.
+   hepos Accounts accepts it. `hep login --replace` starts a new approval to change accounts
+   or meet a fresh sign-in requirement. The human identity covers all current and future
+   memberships, lasts at most 720 hours and expires after 168 idle hours. An earlier
+   workspace-only approval cannot be upgraded without new consent.
 
-2. **Every redemption and refresh names one audience.** hep's audiences, in the issuer's registry
-   order, are `hepg-data`, the Suite MCP origin (`https://mcp.os.qa.hepinfra.dev` on QA), `hepm-data`,
-   `heps-api`, `hepw-api`, `hept-api`, `hepa-api`, `hepf-api`, `hepy-api` and `brains-api`. Redemption tries
-   them in that order: `invalid_target` leaves the code unredeemed, so hep tries the next and
-   fails only when none is granted. A successful redemption establishes the sign-in; hep mints
-   for each other audience only when a command needs the token.
+2. **Sign-in establishes identity, not product access.** Authorization and redemption both
+   request `hepaccount-api`. The initial selection may be absent. A product refresh names one
+   resource and the selected workspace ID; hepos Accounts evaluates membership, role and
+   activation then. Directory refresh can omit the workspace; it never selects a fallback.
+   The account token names the parent session; a product token names a workspace session.
 
-3. **One stored sign-in, one cached token per audience.** The sign-in (refresh token, who, which
-   workspace, which audiences are granted, an ID) is the secret `session-<env>`, where `<env>`
+3. **One stored sign-in, one cached token per audience.** The sign-in (refresh token, who, selected
+   workspace and local ID) is the secret `session-<env>`, where `<env>`
    is the host-scoped credential name (ADR 0001 §5). Each audience's last access token is
    `session-<env>-<product>`, bound to the sign-in's ID, so no secret
    outgrows the macOS keychain and no token of an earlier sign-in is handed out.
@@ -43,12 +42,12 @@ session, one rotating refresh token, and one access token per audience, minted w
    hold `session-<env>.lock` (an exclusive OS file lock, ADR 0002 decision 4). Minting reads the
    stored sign-in and its cached token again after taking the lock, so concurrent helpers present
    each refresh token once. The rotated refresh token is stored before the access token is handed
-   out.
+   out. `hep workspaces use` resolves a live membership, then takes the same lock, checks the
+   local ID, and changes the selection and local ID together. This invalidates all cached
+   tokens and prevents in-flight retries in another workspace without revoking the family.
 
-5. **`invalid_target` is a product outside the sign-in.** hep rotates nothing, records the
-   audience as not granted (later requests are answered without asking), keeps serving the other
-   audiences, and tells the person to run `hep login --replace` once the product is turned on.
-   `invalid_grant` ends the sign-in: hep deletes it.
+5. **`invalid_target` is a current denial.** Nothing rotates. Keep serving other audiences
+   and check access again on the next request. Only `invalid_grant` ends the sign-in.
 
 6. **A new sign-in revokes the one it replaces** (`/oauth/revoke`), while holding the lock. One
    the issuer does not confirm is recorded first in its own secret (`session-<env>-revoke`, with
@@ -99,8 +98,7 @@ session, one rotating refresh token, and one access token per audience, minted w
    subscription held or in flight). Replaying subscriptions could wedge on a resource the new
    session refuses, so instead the request gets the restart error (on a context of its own)
    and the server stops, and the harness starts it again and subscribes anew. A token of
-   another sign-in (a new `hep login`, perhaps to another
-   workspace, or another key) is never sent: the request is answered with an error and the
+   another identity, workspace selection or key is never sent: the request gets an error and the
    server stops, so the harness starts it again.
 
 ## Consequences

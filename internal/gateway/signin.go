@@ -96,9 +96,7 @@ func (e signedOut) Error() string { return e.message }
 
 func (signedOut) Is(target error) bool { return target == errSignedOutMarker }
 
-// errNotGranted is an audience hep's sign-in does not grant: the issuer
-// answered invalid_target for it. Direct products are fixed when the person
-// approves the sign-in, so only a new sign-in can add one.
+// errNotGranted describes a current authorization failure, not an ended identity.
 func errNotGranted(profile Profile, audience Audience) error {
 	if profile.chatDevice {
 		return exit.With(exit.Auth, notGranted{"the approved workspace does not grant Chat device enrollment" +
@@ -110,9 +108,9 @@ func errNotGranted(profile Profile, audience Audience) error {
 			"your shared sign-in was not replaced"})
 	}
 
-	return exit.With(exit.Auth, notGranted{audience.Name + " is not part of hep's hepos sign-in for --env " +
-		profile.Name + ". Check workspace access. To approve newly enabled access, run `" +
-		profile.loginCommand() + " --replace`"})
+	return exit.With(exit.Auth, notGranted{audience.Name + " is unavailable in the selected workspace for --env " +
+		profile.Name + ". Check product activation and your workspace role, or switch with " +
+		"`hep workspaces use <name-or-id> --env " + profile.Name + "`"})
 }
 
 // errNotGrantedMarker matches errNotGranted.
@@ -291,29 +289,25 @@ type deviceStart struct {
 	Interval                int64  `json:"interval"`
 }
 
-// redemption is a finished device sign-in: the tokens, the audience they are
-// for, and the audiences the issuer answered invalid_target for before it,
-// which the approval did not grant.
+// redemption is a finished device sign-in.
 type redemption struct {
-	refused  []string
+	existing *SignedIn
 	audience Audience
 	tokens   tokenResponse
 	finish   func() // on a verified redemption, releases the session lock and exit hold
 }
 
-// deviceSignIn starts the human grant without a resource (approval decides
-// the products); the separate Chat device grant names its sole resource.
+// deviceSignIn requests hepos Accounts for people and hepos Chat for a device seat.
 func (s *Service) deviceSignIn(
-	ctx context.Context, profile Profile, show func(DeviceCode), guarded, requireComplete bool,
+	ctx context.Context, profile Profile, show func(DeviceCode), reuse, requireComplete bool,
 ) (redemption, error) {
 	found, err := s.discover(ctx, profile)
 	if err != nil {
 		return redemption{}, err
 	}
 
-	form := url.Values{"client_id": {profile.deviceClient()}, "scope": {signInScope}}
-	if profile.chatDevice {
-		form.Set("resource", profile.sessionAudiences()[0].Resource)
+	form := url.Values{
+		"client_id": {profile.deviceClient()}, "scope": {signInScope}, "resource": {profile.deviceAudience().Resource},
 	}
 
 	switch {
@@ -355,7 +349,7 @@ func (s *Service) deviceSignIn(
 
 		show(DeviceCode{URL: page.String(), UserCode: start.UserCode})
 
-		return s.pollDevice(ctx, profile, found, start, guarded)
+		return s.pollDevice(ctx, profile, found, start, reuse)
 	}
 
 	verification := start.VerificationURIComplete
@@ -373,7 +367,7 @@ func (s *Service) deviceSignIn(
 
 	show(DeviceCode{URL: page.String(), UserCode: start.UserCode})
 
-	return s.pollDevice(ctx, profile, found, start, guarded)
+	return s.pollDevice(ctx, profile, found, start, reuse)
 }
 
 // The Accounts chooser's complete URL may carry only the displayed user
@@ -390,17 +384,13 @@ func completeDeviceApproval(issuer *url.URL, address, code string) (*url.URL, bo
 }
 
 // pollDevice polls the token endpoint at the issuer's interval (5 s by
-// default, 5 s more after each slow_down) until the code is approved, naming
-// the first of hep's audiences as the resource. An approved code the issuer
-// answers invalid_target for stays unredeemed (the approval did not grant
-// that audience), so it tries the next audience at once; the first success
-// redeems it. When no audience is granted the sign-in fails.
+// default, 5 s more after each slow_down) until the code is approved.
 func (s *Service) pollDevice(
 	ctx context.Context,
 	profile Profile,
 	found endpoints,
 	start deviceStart,
-	guarded bool,
+	reuse bool,
 ) (redemption, error) {
 	ctx, cancel := context.WithTimeout(ctx, time.Duration(start.ExpiresIn)*time.Second)
 	defer cancel()
@@ -410,45 +400,42 @@ func (s *Service) pollDevice(
 		interval = 5 * time.Second
 	}
 
-	audiences := profile.sessionAudiences()
-	next := 0
+	audience := profile.deviceAudience()
 
-	var refused []string
-
-	for wait := true; ; {
-		if wait {
-			if err := s.Sleep(ctx, interval); err != nil {
-				return redemption{}, deviceWaitError(err)
-			}
+	for {
+		if err := s.Sleep(ctx, interval); err != nil {
+			return redemption{}, deviceWaitError(err)
 		}
 
-		wait = true
-		audience := audiences[next]
+		// Another terminal may have finished its approval while this one waited.
+		if reuse {
+			previous, err := s.previousSignIn(profile)
+			if err != nil {
+				return redemption{}, err
+			}
+
+			if existing, err := s.reuseIdentity(ctx, profile, previous); err != nil || existing != nil {
+				return redemption{existing: existing}, err
+			}
+		}
 
 		tokens, status, finish, err := s.pollToken(ctx, profile, found.Token, url.Values{
 			"grant_type": {deviceGrant}, "device_code": {start.DeviceCode}, "client_id": {profile.deviceClient()},
 			"resource": {audience.Resource},
-		}, guarded)
+		})
 		if err != nil {
 			return redemption{}, err
 		}
 
 		switch {
 		case status == http.StatusOK:
-			return redemption{tokens: tokens, audience: audience, refused: refused, finish: finish}, nil
+			return redemption{tokens: tokens, audience: audience, finish: finish}, nil
 		case tokens.Error == "invalid_target":
 			if profile.chatDevice {
 				return redemption{}, errNotGranted(profile, audience)
 			}
 
-			refused = append(refused, audience.ID)
-
-			if next++; next == len(audiences) {
-				return redemption{}, exit.New(exit.Auth, "the workspace you approved grants hep none of its "+
-					"products; turn one on in the workspace and run `hep login --env "+profile.Name+" --replace`")
-			}
-
-			wait = false
+			return redemption{}, exit.New(exit.Auth, "hepos Accounts refused the device sign-in for its account API")
 		case tokens.Error == "authorization_pending":
 		case tokens.Error == "slow_down":
 			interval += 5 * time.Second
@@ -474,11 +461,11 @@ func deviceWaitError(err error) error {
 // Release it on an unsuccessful poll: the person approves and waits outside
 // the lock. On success the caller takes it to stage the revocation handle.
 func (s *Service) pollToken(
-	ctx context.Context, profile Profile, address string, form url.Values, guarded bool,
+	ctx context.Context, profile Profile, address string, form url.Values,
 ) (_ tokenResponse, status int, finish func(), _ error) {
 	var end func()
 
-	if guarded {
+	if profile.chatDevice {
 		unlock, err := s.lockSession(profile)
 		if err != nil {
 			return tokenResponse{}, 0, nil, err
@@ -538,7 +525,7 @@ func (s *Service) pollToken(
 func (s *Service) refresh(
 	ctx context.Context,
 	profile Profile,
-	client, refreshToken string,
+	session *Session,
 	audience Audience,
 ) (tokenResponse, error) {
 	found, err := s.discover(ctx, profile)
@@ -546,10 +533,15 @@ func (s *Service) refresh(
 		return tokenResponse{}, err
 	}
 
-	body, status, err := s.postForm(ctx, found.Token, url.Values{
-		"grant_type": {"refresh_token"}, "refresh_token": {refreshToken}, "client_id": {client},
+	form := url.Values{
+		"grant_type": {"refresh_token"}, "refresh_token": {session.RefreshToken}, "client_id": {session.ClientID},
 		"resource": {audience.Resource},
-	})
+	}
+	if session.ClientID == HepClient && session.Workspace != "" {
+		form.Set("workspace_id", session.Workspace)
+	}
+
+	body, status, err := s.postForm(ctx, found.Token, form)
 	if err != nil {
 		return tokenResponse{}, fmt.Errorf("refresh the sign-in: %w", err)
 	}

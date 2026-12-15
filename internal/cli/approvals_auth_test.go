@@ -19,14 +19,18 @@ import (
 )
 
 const (
-	approvalsIssuer      = "https://id.qa.hepinfra.dev"
-	approvalsAPI         = "https://api.approvals.qa.hepinfra.dev"
-	approvalsDeviceCode  = "fixture-approvals-private-device-code"
-	approvalsRefresh     = "fixture-approvals-private-refresh"
-	approvalsAccess      = "fixture-approvals-private-access"
-	approvalsRotated     = "fixture-approvals-rotated-refresh"
-	approvalsNewAccess   = "fixture-approvals-rotated-access"
-	approvalsReplacement = "fixture-approvals-replacement-access"
+	// JWT payload: the initial selection and all subsequent product tokens name chatWorkspace.
+	fixtureWorkspaceClaims = ".eyJ3aWQiOiIxMDAwMDAwMC0wMDAwLTQwMDAtODAwMC0wMDAwMDAwMDAwMDEifQ.sig"
+	initialRefresh         = "fixture-initial-refresh"
+	accountAccess          = "fixture-account" + fixtureWorkspaceClaims
+	approvalsIssuer        = "https://id.qa.hepinfra.dev"
+	approvalsAPI           = "https://api.approvals.qa.hepinfra.dev"
+	approvalsDeviceCode    = "fixture-approvals-private-device-code"
+	approvalsRefresh       = "fixture-approvals-private-refresh"
+	approvalsAccess        = "fixture-approvals-private-access" + fixtureWorkspaceClaims
+	approvalsRotated       = "fixture-approvals-rotated-refresh"
+	approvalsNewAccess     = "fixture-approvals-rotated-access" + fixtureWorkspaceClaims
+	approvalsReplacement   = "fixture-approvals-replacement-access" + fixtureWorkspaceClaims
 )
 
 type approvalsAuthFixture struct {
@@ -76,7 +80,7 @@ func (f *approvalsAuthFixture) run(want exit.Code, args ...string) string {
 
 	for _, secret := range []string{
 		approvalsDeviceCode, approvalsRefresh, approvalsAccess, approvalsRotated, approvalsNewAccess,
-		approvalsReplacement, approvalsKey,
+		approvalsReplacement, approvalsKey, accountAccess, initialRefresh,
 	} {
 		if strings.Contains(output, secret) {
 			f.t.Fatal("command disclosed a credential")
@@ -140,8 +144,9 @@ func (f *approvalsAuthFixture) issuer(r *http.Request) (*http.Response, error) {
 		return nil, errors.New("unexpected issuer request")
 	}
 
-	if r.URL.Path != "/oauth/token" && r.PostForm.Has("resource") {
-		f.t.Error("device authorization or revocation named a resource")
+	if r.URL.Path == "/oauth/device_authorization" && r.PostForm.Get("resource") != accountsAudience ||
+		r.URL.Path == "/oauth/revoke" && r.PostForm.Has("resource") {
+		f.t.Error("wrong device authorization or revocation resource")
 	}
 
 	switch r.URL.Path {
@@ -180,7 +185,7 @@ func (f *approvalsAuthFixture) token(r *http.Request) *http.Response {
 
 	switch r.PostForm.Get("grant_type") {
 	case "urn:ietf:params:oauth:grant-type:device_code":
-		if r.PostForm.Get("resource") != approvalsAudience {
+		if r.PostForm.Get("resource") != accountsAudience {
 			return approvalsAuthReply(http.StatusBadRequest, `{"error":"invalid_target"}`)
 		}
 
@@ -189,20 +194,27 @@ func (f *approvalsAuthFixture) token(r *http.Request) *http.Response {
 			f.t.Error("device redemption used the wrong code")
 		}
 
+		access, refresh = accountAccess, initialRefresh
 		if f.authorizes > 1 {
-			access, refresh = approvalsReplacement, approvalsRotated
+			refresh = "replacement-refresh"
 		}
 	case "refresh_token":
-		if !slices.Equal(r.PostForm["resource"], []string{approvalsAudience}) {
-			f.t.Error("refresh did not name only the Approvals audience")
+		if !slices.Equal(r.PostForm["resource"], []string{approvalsAudience}) ||
+			r.PostForm.Get("workspace_id") != chatWorkspace {
+			f.t.Error("refresh did not name the selected workspace and only the Approvals audience")
 		}
 
 		f.refreshes++
-		if r.PostForm.Get("refresh_token") != approvalsRefresh {
-			f.t.Error("refresh did not use the saved Approvals credential")
-		}
 
-		access, refresh = approvalsNewAccess, approvalsRotated
+		switch r.PostForm.Get("refresh_token") {
+		case initialRefresh:
+		case approvalsRefresh:
+			access, refresh = approvalsNewAccess, approvalsRotated
+		case "replacement-refresh":
+			access, refresh = approvalsReplacement, "replacement-rotated"
+		default:
+			f.t.Error("refresh did not use the saved credential")
+		}
 	default:
 		f.t.Error("unexpected token grant")
 	}
@@ -251,8 +263,8 @@ func TestApprovalsProductAuthLifecycle(t *testing.T) {
 		if f.apiCalls == 1 {
 			expectApprovalsCredential(t, r, http.MethodGet, path, approvalsAccess)
 
-			if f.refreshes != 0 {
-				t.Error("wait did not reuse the cached access token")
+			if f.refreshes != 1 {
+				t.Error("wait did not mint its own access token")
 			}
 
 			f.now = f.now.Add(5 * time.Minute)
@@ -266,7 +278,7 @@ func TestApprovalsProductAuthLifecycle(t *testing.T) {
 	}
 	f.run(exit.Rejected, "approvals", "wait", proposalID, "--revision", revision)
 
-	if f.apiCalls != 2 || f.refreshes != 1 {
+	if f.apiCalls != 2 || f.refreshes != 2 {
 		t.Fatal("wait did not refresh between polls after expiry")
 	}
 
@@ -335,7 +347,7 @@ func TestApprovalsProposeRefreshesBetweenUploads(t *testing.T) {
 	}
 	f.run(exit.OK, "approvals", "propose", bundle.bundle)
 
-	if f.apiCalls != 4 || f.refreshes != 1 {
+	if f.apiCalls != 4 || f.refreshes != 2 {
 		t.Fatal("proposal did not refresh once between its uploads")
 	}
 }
@@ -362,7 +374,7 @@ func TestApprovalsWaitDoesNotAdoptReplacementSignIn(t *testing.T) {
 	}
 
 	output := f.run(exit.Auth, "approvals", "wait", proposalID, "--revision", revision)
-	if !strings.Contains(output, "Approvals sign-in changed") || f.apiCalls != 1 || f.refreshes != 0 ||
+	if !strings.Contains(output, "Approvals sign-in changed") || f.apiCalls != 1 || f.refreshes != 1 ||
 		!slices.Equal(f.revocations, []string{approvalsRefresh}) {
 		t.Fatal("wait used a request or refresh from the replacement sign-in")
 	}
@@ -412,7 +424,7 @@ func TestApprovalsExplicitKeyDoesNotFallBack(t *testing.T) {
 	}
 	f.run(exit.Auth, "approvals", "withdraw", proposalID)
 
-	if f.apiCalls != 2 || f.refreshes != 0 {
+	if f.apiCalls != 2 || f.refreshes != 1 {
 		t.Fatal("a refused native token was refreshed or its mutation replayed")
 	}
 }

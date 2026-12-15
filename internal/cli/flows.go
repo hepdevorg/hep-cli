@@ -303,18 +303,18 @@ var flowsMessages = map[string]struct {
 }{
 	"unauthenticated": {
 		exit.Auth,
-		"hepos Flows refused the credential; run `hep login --replace` in this environment",
+		"hepos Flows refused the credential; check your workspace access with `hep workspaces list`",
 	},
 	"invalid_signature": {
 		exit.Auth,
-		"hepos Flows refused the credential; run `hep login --replace` in this environment",
+		"hepos Flows refused the credential; check your workspace access with `hep workspaces list`",
 	},
 	"owner_required":      {exit.Auth, "Only the workflow's owner or a workspace admin can do that."},
 	"member_required":     {exit.Auth, "Only a workspace member can do that; an automation key cannot."},
 	"role_required":       {exit.Auth, "Your workspace role does not allow that."},
-	"forbidden":           {exit.Auth, "Flows refused the request."},
-	"product_inactive":    {exit.Blocked, "Flows is not turned on in this workspace."},
-	"projection_pending":  {exit.Blocked, "Flows is still setting up this workspace; try again shortly."},
+	"forbidden":           {exit.Auth, "hepos Flows refused the request."},
+	"product_inactive":    {exit.Blocked, "hepos Flows is not turned on in this workspace."},
+	"projection_pending":  {exit.Blocked, "hepos Flows is still setting up this workspace; try again shortly."},
 	"not_found":           {exit.NotFound, "Not found."},
 	"revision_conflict":   {exit.Conflict, "The draft changed since you pulled it."},
 	"slug_taken":          {exit.Conflict, "That slug is taken in this workspace."},

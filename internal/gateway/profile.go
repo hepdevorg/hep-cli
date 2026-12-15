@@ -189,10 +189,7 @@ const (
 	AudienceBrain     = "brain"
 	// AudienceChatDevice identifies the separate Chat device seat credential.
 	AudienceChatDevice = "chat-device"
-	// AudienceAccounts is the account API's own audience (accounts ADR 0022):
-	// it grants no product, so it is none of Audiences, is never offered at
-	// sign-in and never redeems a code; every sign-in mints it on refresh to
-	// read the person's workspaces.
+	// AudienceAccounts redeems the human sign-in and reads the workspace directory.
 	AudienceAccounts = "accounts"
 	// AudienceBYOK is Gateway's credential management audience, minted on demand.
 	AudienceBYOK = "byok"
@@ -200,14 +197,13 @@ const (
 
 var onDemandAudiences = [...]Audience{
 	{ID: AudienceAccounts, Name: "hepos Accounts", Resource: accountapi.AccountAudience},
-	{ID: AudienceBYOK, Name: "Gateway BYOK", Resource: byok.Resource},
+	{ID: AudienceBYOK, Name: "hepos Gateway BYOK", Resource: byok.Resource},
 }
 
 // audienceCount is how many audiences hep's sign-in has.
 const audienceCount = 9
 
-// Audiences are the audiences of hep's sign-in in the issuer's registry
-// order, the order a new sign-in tries them in.
+// Audiences lists products that can request tokens from the shared sign-in.
 func (p Profile) Audiences() [audienceCount]Audience {
 	return [audienceCount]Audience{
 		{ID: AudienceGateway, Name: "hepos Gateway", Resource: GatewayResource},
@@ -286,7 +282,13 @@ func (p Profile) Audience(id string) (Audience, bool) {
 	return Audience{}, false
 }
 
-// approved reports whether an approval decides the audience: every product
-// audience. The account API's is granted to every live sign-in by the
-// registry alone, so a refusal of it is never remembered.
-func (a Audience) approved() bool { return a.ID != AudienceAccounts }
+// deviceAudience is the only resource used during authorization and redemption.
+func (p Profile) deviceAudience() Audience {
+	if p.chatDevice {
+		return chatSeatAudiences[0]
+	}
+
+	audience, _ := p.Audience(AudienceAccounts)
+
+	return audience
+}

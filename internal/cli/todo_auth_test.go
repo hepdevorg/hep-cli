@@ -23,8 +23,8 @@ const (
 	todoDeviceCode   = "todo-device-private-value"
 	todoRefresh      = "todo-refresh-private-value"
 	todoRotated      = "todo-rotated-private-value"
-	todoAccess       = "todo-access-private-value"
-	todoNewAccess    = "todo-new-access-private-value"
+	todoAccess       = "todo-access-private-value" + fixtureWorkspaceClaims
+	todoNewAccess    = "todo-new-access-private-value" + fixtureWorkspaceClaims
 )
 
 type todoAuthTransport func(*http.Request) (*http.Response, error)
@@ -96,7 +96,7 @@ func TestTodoUsesTheEnvironmentSignIn(t *testing.T) {
 			calls++
 
 			want := todoAccess
-			if refreshes > 0 {
+			if refreshes > 1 {
 				want = todoNewAccess
 			}
 
@@ -120,7 +120,7 @@ func TestTodoUsesTheEnvironmentSignIn(t *testing.T) {
 				t.Error("the Todo flow did not use the shared hep client")
 			}
 
-			if r.URL.Path == "/authorize" && r.Form.Has("resource") {
+			if r.URL.Path == "/authorize" && r.Form.Get("resource") != accountsAudience {
 				t.Error("device authorization named a product")
 			}
 		}
@@ -128,11 +128,15 @@ func TestTodoUsesTheEnvironmentSignIn(t *testing.T) {
 		switch r.URL.Path {
 		case "/token":
 			if r.Form.Get("grant_type") == "refresh_token" {
-				if r.Form.Get("resource") != todoAudience {
-					t.Error("the Todo refresh did not name its own audience")
+				if r.Form.Get("resource") != todoAudience || r.Form.Get("workspace_id") != chatWorkspace {
+					t.Error("the Todo refresh missed the workspace or audience")
 				}
 
 				refreshes++
+				if refreshes == 1 && r.Form.Get("refresh_token") == initialRefresh {
+					return todoAuthReply(http.StatusOK, `{"access_token":"`+todoAccess+`",`+
+						`"refresh_token":"`+todoRefresh+`","token_type":"Bearer","expires_in":300}`), nil
+				}
 
 				if r.Form.Get("refresh_token") != todoRefresh {
 					t.Error("refresh did not use the stored Todo credential")
@@ -155,12 +159,12 @@ func TestTodoUsesTheEnvironmentSignIn(t *testing.T) {
 			case 2:
 				return todoAuthReply(http.StatusBadRequest, `{"error":"slow_down"}`), nil
 			default:
-				if r.Form.Get("resource") != todoAudience {
+				if r.Form.Get("resource") != accountsAudience {
 					return todoAuthReply(http.StatusBadRequest, `{"error":"invalid_target"}`), nil
 				}
 
-				return todoAuthReply(http.StatusOK, `{"access_token":"`+todoAccess+`",`+
-					`"refresh_token":"`+todoRefresh+`","token_type":"Bearer","expires_in":300}`), nil
+				return todoAuthReply(http.StatusOK, `{"access_token":"`+accountAccess+`",`+
+					`"refresh_token":"`+initialRefresh+`","token_type":"Bearer","expires_in":300}`), nil
 			}
 		case "/revoke":
 			revokes++
@@ -214,13 +218,13 @@ func TestTodoUsesTheEnvironmentSignIn(t *testing.T) {
 		t.Fatalf("QA sign-in was not isolated from production (exit %d, calls %d)", code, calls)
 	}
 
-	if code, _ = runTodoAuthCLI(env, "todo", "ready"); code != int(exit.OK) || refreshes != 0 {
-		t.Fatalf("Todo did not use its cached token (exit %d, refreshes %d)", code, refreshes)
+	if code, _ = runTodoAuthCLI(env, "todo", "ready"); code != int(exit.OK) || refreshes != 1 {
+		t.Fatalf("Todo did not mint its own token (exit %d, refreshes %d)", code, refreshes)
 	}
 
 	now = now.Add(5 * time.Minute)
 
-	if code, _ = runTodoAuthCLI(env, "todo", "ready", "--env", "qa"); code != int(exit.OK) || refreshes != 1 {
+	if code, _ = runTodoAuthCLI(env, "todo", "ready", "--env", "qa"); code != int(exit.OK) || refreshes != 2 {
 		t.Fatalf("Todo did not refresh its expired token (exit %d, refreshes %d)", code, refreshes)
 	}
 

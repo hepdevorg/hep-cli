@@ -100,7 +100,8 @@ type fixture struct {
 	// issuer is the fake hepaccount issuer, on the gateway's origin.
 	issuer *fakeIssuer
 	// now replaces the clock when set.
-	now func() time.Time
+	now        func() time.Time
+	beforePoll func()
 	// codexVersion replaces Codex's version when set.
 	codexVersion string
 	// ran records the harness commands hep ran (beyond version checks), and
@@ -362,8 +363,14 @@ func (f *fixture) run(stdin string, args ...string) (stdout, stderr string, code
 			SkillsTree: f.skillsTree,
 			HTTP:       f.gateway.Client(),
 			Now:        f.now,
-			Sleep:      func(ctx context.Context, _ time.Duration) error { return ctx.Err() },
-			Hostname:   func() (string, error) { return "devbox", nil },
+			Sleep: func(ctx context.Context, _ time.Duration) error {
+				if f.beforePoll != nil {
+					f.beforePoll()
+				}
+
+				return ctx.Err()
+			},
+			Hostname: func() (string, error) { return "devbox", nil },
 		},
 	}
 

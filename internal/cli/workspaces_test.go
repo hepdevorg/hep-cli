@@ -7,6 +7,7 @@ import (
 	"strings"
 	"sync/atomic"
 	"testing"
+	"time"
 
 	"github.com/bytedance/sonic"
 
@@ -54,9 +55,10 @@ type fakeAccounts struct {
 	*httptest.Server
 	// refusal, when set, is the problem code every read answers 401 with;
 	// refusals counts the reads it refused.
-	refusal  atomic.Pointer[string]
-	refusals atomic.Int64
-	reads    atomic.Int64
+	directory atomic.Pointer[string]
+	refusal   atomic.Pointer[string]
+	refusals  atomic.Int64
+	reads     atomic.Int64
 }
 
 func newFakeAccounts(t *testing.T, f *fixture) *fakeAccounts {
@@ -73,7 +75,17 @@ func newFakeAccounts(t *testing.T, f *fixture) *fakeAccounts {
 			r.Method == http.MethodGet && r.URL.Path == "/v1/me/workspaces" {
 			w.Header().Set("Content-Type", "application/json")
 
-			if _, err := io.WriteString(w, workspacesJSON); err != nil {
+			claims, _ := claimsOf(strings.TrimPrefix(r.Header.Get("Authorization"), "Bearer "))
+			list := strings.ReplaceAll(or(fake.directory.Load(), workspacesJSON), `"current":true`, `"current":false`)
+
+			if claims.Workspace != "" {
+				id := `"workspace_id":"` + claims.Workspace + `"`
+				if start, rest, found := strings.Cut(list, id); found {
+					list = start + id + strings.Replace(rest, `"current":false`, `"current":true`, 1)
+				}
+			}
+
+			if _, err := io.WriteString(w, list); err != nil {
 				t.Error(err)
 			}
 
@@ -131,6 +143,138 @@ func newWorkspacesFixture(t *testing.T) (f *fixture, chatCalls *atomic.Int64) {
 	return f, chatCalls
 }
 
+func TestWorkspaceSwitchKeepsIdentityAndInvalidatesTokens(t *testing.T) {
+	f, _ := newWorkspacesFixture(t)
+	args := []string{"gateway", "token", "--realm=qa.hepinfra.dev", "--harness", "claude-code", "--auth", "login"}
+	before := f.mustRun("", args...)
+	refresh := f.issuer.refreshToken()
+	old := f.session()
+
+	for ref, want := range map[string]exit.Code{
+		"Beta": exit.Usage, "nonexistent": exit.NotFound, "60000000-0000-4000-8000-0000000000ff": exit.NotFound,
+	} {
+		out, stderr, code := f.run("", "workspaces", "use", ref)
+		if code != int(want) || !strings.Contains(f.session(), acmeWorkspace) || f.mustRun("", args...) != before {
+			t.Fatalf("invalid selection changed the workspace or failed incorrectly: %d %s%s", code, out, stderr)
+		}
+
+		if ref == "Beta" && (!strings.Contains(stderr, betaWorkspace) || !strings.Contains(stderr, beta2Workspace)) {
+			t.Fatal("ambiguous selection did not identify both choices")
+		}
+	}
+
+	out := f.mustRun("", "workspaces", "use", "dELta", "--json")
+	if !strings.Contains(out, deltaWorkspace) || !strings.Contains(out, "Delta") || f.session() == old ||
+		f.issuer.refreshToken() != refresh || f.cachedToken("gateway") != "" || f.cachedToken("accounts") != "" {
+		t.Fatal("switch lost the refresh family or retained a token from the old workspace")
+	}
+
+	after := f.mustRun("", args...)
+
+	claims, ok := claimsOf(after)
+	if !ok || claims.Workspace != deltaWorkspace || after == before ||
+		!strings.Contains(f.session(), `"session_id":"ds_01"`) {
+		t.Fatal("another command received a token for the wrong workspace")
+	}
+
+	list := f.mustRun("", "workspaces", "list")
+	if !strings.Contains(list, "*  Delta") {
+		t.Fatalf("the directory did not mark the selected workspace: %s", list)
+	}
+
+	f.mustRun("", "workspaces", "use", beta2Workspace)
+
+	if !strings.Contains(f.session(), beta2Workspace) || f.issuer.redemptions.Load() != 1 ||
+		f.issuer.revokes.Load() != 0 || f.pendingRevoke() != "" {
+		t.Fatal("selecting by ID without products replaced the shared identity")
+	}
+}
+
+func TestLoginWithNoMembershipCanSelectLater(t *testing.T) {
+	f := newFixture(t)
+	accounts := newFakeAccounts(t, f)
+	empty := `{"workspaces":[]}`
+	accounts.directory.Store(&empty)
+
+	none := ""
+	f.issuer.workspace.Store(&none)
+	f.login()
+
+	args := []string{"gateway", "token", "--realm=qa.hepinfra.dev", "--harness", "claude-code", "--auth", "login"}
+	if _, stderr, code := f.run("", args...); code != int(exit.Auth) || !strings.Contains(stderr, "workspaces use") ||
+		f.issuer.refreshes.Load() != 0 {
+		t.Fatalf("no selection must not mint a product: %d %s", code, stderr)
+	}
+
+	if _, stderr, code := f.run("", "chat", "device", "join", "--name", "Laptop"); code != int(exit.Auth) ||
+		!strings.Contains(stderr, "hep workspaces use") || strings.Contains(stderr, "--replace") {
+		t.Fatalf("named hepos Chat join without a selected workspace: %d %s", code, stderr)
+	}
+
+	if _, _, code := f.run("", "workspaces", "use", "Acme QA"); code != int(exit.NotFound) {
+		t.Fatal("selected a workspace before joining")
+	}
+
+	accounts.directory.Store(nil)
+
+	if _, stderr, code := f.run("", "chat", "status", "--workspace", "Acme QA"); code != int(exit.Auth) ||
+		!strings.Contains(stderr, "No workspace selected") || !strings.Contains(stderr, "hep workspaces use") {
+		t.Fatalf("named workspace without a selection: %d %s", code, stderr)
+	}
+
+	f.mustRun("", "workspaces", "use", "Acme QA")
+
+	if claims, ok := claimsOf(f.mustRun("", args...)); !ok || claims.Workspace != acmeWorkspace ||
+		f.issuer.redemptions.Load() != 1 {
+		t.Fatal("new membership needed another approval or minted for another workspace")
+	}
+}
+
+func TestWorkspaceLostMembershipDoesNotEndIdentityOrChooseFallback(t *testing.T) {
+	f := newFixture(t)
+	accounts := newFakeAccounts(t, f)
+	f.login()
+
+	remaining := `{"workspaces":[{"workspace_id":"` + deltaWorkspace + `","name":"Delta","products":[]}]}`
+	accounts.directory.Store(&remaining)
+	f.shift(time.Hour)
+
+	none := ""
+	f.issuer.wrongWorkspace.Store(&none)
+
+	out := f.mustRun("", "workspaces", "list", "--json")
+	if strings.Contains(out, `"current":true`) || !strings.Contains(out, deltaWorkspace) ||
+		f.issuer.refreshForm.Load().Get("workspace_id") != acmeWorkspace {
+		t.Fatal("the directory lost access or marked another workspace after membership loss")
+	}
+
+	f.issuer.wrongWorkspace.Store(nil)
+	f.mustRun("", "workspaces", "use", "Delta")
+
+	if !strings.Contains(f.session(), deltaWorkspace) || f.issuer.redemptions.Load() != 1 ||
+		f.issuer.revokes.Load() != 0 {
+		t.Fatal("could not select another workspace with the original identity")
+	}
+}
+
+func TestMismatchedProductTokenCannotChangeWorkspace(t *testing.T) {
+	f, _ := newWorkspacesFixture(t)
+	wrong := deltaWorkspace
+	f.issuer.wrongWorkspace.Store(&wrong)
+
+	args := []string{"gateway", "token", "--realm=qa.hepinfra.dev", "--harness", "claude-code", "--auth", "login"}
+	if out, _, code := f.run("", args...); code == 0 || out != "" || f.cachedToken("gateway") != "" ||
+		!strings.Contains(f.session(), acmeWorkspace) || !strings.Contains(f.session(), f.issuer.refreshToken()) {
+		t.Fatal("wrong workspace token escaped, changed the selection or lost the rotated credential")
+	}
+
+	f.issuer.wrongWorkspace.Store(nil)
+
+	if claims, ok := claimsOf(f.mustRun("", args...)); !ok || claims.Workspace != acmeWorkspace {
+		t.Fatal("could not recover from a mismatched product token")
+	}
+}
+
 func TestWorkspacesListNamesEveryWorkspaceOfThePerson(t *testing.T) {
 	f, _ := newWorkspacesFixture(t)
 
@@ -145,7 +289,7 @@ func TestWorkspacesListNamesEveryWorkspaceOfThePerson(t *testing.T) {
 		!strings.Contains(lines[2], "owner") ||
 		!strings.Contains(lines[2], "hepos Gateway, hepos Flows, hepos Code Review, hepos Brain") ||
 		!strings.Contains(lines[5], "Delta") || !strings.Contains(lines[5], "hepos Chat") ||
-		!strings.Contains(out, "hep login --env qa") {
+		!strings.Contains(out, "hep workspaces use") {
 		t.Fatalf("the list did not name every workspace, its products and the current one:\n%s", out)
 	}
 
@@ -202,13 +346,14 @@ func TestWorkspacesListNeedsASignIn(t *testing.T) {
 func TestWorkspacesListWithoutAccountsReadIsBlocked(t *testing.T) {
 	f := newFixture(t)
 	accounts := newFakeAccounts(t, f)
-	f.issuer.refuse(accountsAudience)
 	f.login("--env", "qa")
+	f.shift(time.Hour)
+	f.issuer.refuse(accountsAudience)
 
 	for range 2 {
 		out, stderr, code := f.run("", "workspaces", "list", "--env", "qa")
-		if code != int(exit.Blocked) || !strings.Contains(stderr, "does not let hep list workspaces") ||
-			!strings.Contains(stderr, "hep login --env qa") || accounts.reads.Load() != 0 {
+		if code != int(exit.Blocked) || !strings.Contains(stderr, "refused the account API") ||
+			strings.Contains(stderr, "--replace") || accounts.reads.Load() != 0 {
 			t.Fatalf("workspaces list without the account API's audience = %d: %s%s", code, out, stderr)
 		}
 	}
@@ -282,7 +427,7 @@ func TestChatResolvesWorkspaceNames(t *testing.T) {
 	t.Run("another workspace", func(t *testing.T) {
 		out, stderr, code := f.run("", "chat", "status", "--env", "qa", "--workspace", "Delta")
 		if code != int(exit.Auth) || !strings.Contains(stderr, "is for Acme QA, not Delta") ||
-			!strings.Contains(stderr, "--replace` and choose Delta in hepos Accounts") {
+			!strings.Contains(stderr, "hep workspaces use") {
 			t.Fatalf("chat status --workspace Delta = %d: %s%s", code, out, stderr)
 		}
 	})
@@ -344,7 +489,7 @@ func TestChatRefusesAnotherWorkspaceBeforeMintingAndNamesBoth(t *testing.T) {
 	for _, ref := range []string{"Delta", "delta", deltaWorkspace, strings.ToUpper(deltaWorkspace)} {
 		out, stderr, code := f.run("", "chat", "status", "--env", "qa", "--workspace", ref)
 		if code != int(exit.Auth) || !strings.Contains(stderr, "is for Acme QA, not Delta") ||
-			!strings.Contains(stderr, "choose Delta in hepos Accounts") || strings.Contains(stderr, "not part of") ||
+			!strings.Contains(stderr, "hep workspaces use") || strings.Contains(stderr, "--replace") ||
 			strings.Contains(out+stderr, deltaWorkspace) || strings.Contains(out+stderr, acmeWorkspace) {
 			t.Fatalf("chat status --workspace %s = %d: %s%s", ref, code, out, stderr)
 		}
@@ -391,7 +536,7 @@ func TestANamedChatJoinForAnotherWorkspaceIDNamesIt(t *testing.T) {
 	}
 }
 
-func TestChatFallsBackToTheRememberedNameOnlyWhenAccountsOffersNoList(t *testing.T) {
+func TestChatDoesNotTrustRememberedNameWhenDirectoryUnavailable(t *testing.T) {
 	f, chatCalls := newWorkspacesFixture(t)
 
 	if out, stderr, code := f.run("", "workspaces", "list", "--env", "qa"); code != 0 {
@@ -416,8 +561,8 @@ func TestChatFallsBackToTheRememberedNameOnlyWhenAccountsOffersNoList(t *testing
 	f.issuer.refuse(accountsAudience)
 
 	out, stderr, code = f.run("", "chat", "status", "--env", "qa", "--workspace", "acme qa")
-	if code != 0 || !strings.Contains(out, "Acme QA") || accounts.reads.Load() != 2 {
-		t.Fatalf("the remembered name without Accounts' listing = %d: %s%s", code, out, stderr)
+	if code != int(exit.Blocked) || accounts.reads.Load() != 2 || chatCalls.Load() != before {
+		t.Fatalf("the remembered name authorized a command without a directory: %d: %s%s", code, out, stderr)
 	}
 }
 
@@ -430,7 +575,9 @@ func TestSigningOutOrInAgainForgetsTheAccountsToken(t *testing.T) {
 			t.Fatalf("workspaces list cached no Accounts token = %d: %s%s", code, out, stderr)
 		}
 
-		if out, stderr, code := f.run("", step...); code != 0 || f.cachedToken(gateway.AudienceAccounts) != "" {
+		old := f.cachedToken(gateway.AudienceAccounts)
+		if out, stderr, code := f.run("", step...); code != 0 || f.cachedToken(gateway.AudienceAccounts) == old ||
+			step[0] == "logout" && f.cachedToken(gateway.AudienceAccounts) != "" {
 			t.Fatalf("hep %s kept the Accounts token = %d: %s%s", step[0], code, out, stderr)
 		}
 	}

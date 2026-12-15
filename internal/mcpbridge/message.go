@@ -35,7 +35,7 @@ const (
 	msgResubscribe    = "hep's hepos credential was renewed while this MCP session holds resource " +
 		"subscriptions, which a new session would lack; the MCP server stops: restart it and subscribe again"
 	msgStale            = "hep's hepos credential changed while this request was sent; retry"
-	msgPrincipalChanged = "hep's hepos sign-in changed (a new `hep login`, or another key); the MCP server stops: " +
+	msgPrincipalChanged = "hep's hepos sign-in changed (account, workspace or key); the MCP server stops: " +
 		"restart it to use the new one"
 )
 
