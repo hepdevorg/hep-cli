@@ -132,7 +132,9 @@ type fixture struct {
 	// accountsURL replaces Accounts' account API origin when set.
 	accountsURL string
 	// chatURL replaces hepos Chat's API origin when set.
-	chatURL    string
+	chatURL string
+	// brainURL replaces hepos Brain's API origin when set.
+	brainURL   string
 	agnthub    *registry.Pin
 	skillsTree string
 }
@@ -339,6 +341,10 @@ func (f *fixture) run(stdin string, args ...string) (stdout, stderr string, code
 
 				if f.accountsURL != "" {
 					profile.AccountsAPI = f.accountsURL
+				}
+
+				if f.brainURL != "" {
+					profile.BrainAPI = f.brainURL
 				}
 
 				return profile, err

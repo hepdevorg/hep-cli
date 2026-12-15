@@ -1,0 +1,513 @@
+package cli
+
+import (
+	"context"
+	"errors"
+	"fmt"
+	"io"
+	"slices"
+	"strconv"
+	"strings"
+	"time"
+
+	"github.com/spf13/cobra"
+
+	"github.com/hepdevorg/hep-cli/internal/exit"
+	"github.com/hepdevorg/hep-cli/internal/gateway"
+)
+
+// claudeCode is Claude Code's harness ID.
+const claudeCode = "claude-code"
+
+// modelRefreshBudget bounds a model refresh (--models-only), which the
+// hepos plugin's session hook runs in the background.
+const modelRefreshBudget = 3 * time.Second
+
+// listModels lists the gateway's models with the credential of auth: the
+// stored key, or an access token from hep's sign-in.
+func (r *gatewayRun) listModels(ctx context.Context, auth string) ([]gateway.Model, error) {
+	var credential []byte
+
+	if auth == gateway.AuthKey {
+		key, found, err := r.storedKey()
+
+		switch {
+		case err != nil:
+			return nil, err
+		case !found:
+			return nil, exit.New(exit.Auth, "no "+r.key.label+" hep_ key stored for --env "+r.profile.Name+
+				"; run `hep install gateway --auth key --env "+r.profile.Name+"`")
+		case !gateway.ScopedKeyShape(key):
+			return nil, r.retiredKey()
+		}
+
+		credential = key
+	} else {
+		minted, err := r.service.Mint(ctx, r.profile, gateway.AudienceGateway, "", "")
+		if err != nil {
+			return nil, err
+		}
+
+		credential = []byte(minted.Access.Token)
+	}
+
+	models, skipped, err := gateway.FetchModels(ctx, r.service.HTTP, r.profile, credential, "hep-cli")
+	for _, id := range skipped {
+		fmt.Fprintf(r.errOut(), "hep: skipped a model with an invalid ID: %q\n", id)
+	}
+
+	return models, err
+}
+
+// claudeLoginModels lists the models for a login-mode install of Claude
+// Code with hep's sign-in, and reports whether they stay unlisted (also
+// when selected has no Claude Code). Unlisted, the install leaves Claude
+// Code's model settings as they are, and says so.
+func (r *gatewayRun) claudeLoginModels(
+	ctx context.Context,
+	selected []gateway.Detected,
+) (models []gateway.Model, unlisted bool) {
+	if !containsDetected(selected, claudeCode) {
+		return nil, true
+	}
+
+	models, err := r.listModels(ctx, gateway.AuthLogin)
+	if err != nil {
+		fmt.Fprintf(r.errOut(), "hep: warning: Claude Code's models were left as they were: %s; once signed in, "+
+			"run `hep install gateway --harness claude-code --env %s --models-only`\n", err, r.profile.Name)
+
+		return nil, true
+	}
+
+	return models, false
+}
+
+// finishClaude completes a user-scope Gateway install of Claude Code in plan:
+// it removes the hepos MCP Gateway server hep added to Claude Code before
+// (the hepos plugin serves it now, signed in by Claude Code itself) and
+// installs the environment's plugin with Claude Code's own command. The
+// caller holds the gateway lock.
+func (r *gatewayRun) finishClaude(ctx context.Context, plan *gateway.InstallPlan) error {
+	i := slices.IndexFunc(plan.Plans, func(p gateway.HarnessPlan) bool { return p.ID == claudeCode })
+	if i < 0 || plan.Request.Scope == gateway.ScopeProject {
+		return nil
+	}
+
+	if err := r.dropClaudeHepm(); err != nil {
+		return err
+	}
+
+	r.installClaudePlugin(ctx, plan.Plans[i].Detected)
+
+	return nil
+}
+
+// dropClaudeHepm uninstalls hepos MCP Gateway from Claude Code for this
+// environment, when hep installed it there.
+func (r *gatewayRun) dropClaudeHepm() error {
+	installs, err := r.service.Installed(hepm.id, r.profile)
+	if err != nil {
+		return err
+	}
+
+	if !slices.ContainsFunc(installs, func(install *gateway.Install) bool { return install.Harness == claudeCode }) {
+		return nil
+	}
+
+	plan, err := r.service.PlanUninstall(hepm.id, r.profile, []string{claudeCode}, false)
+	if exit.CodeOf(err) == exit.Conflict {
+		fmt.Fprintf(r.errOut(), "hep: warning: you changed hep's %s server in Claude Code, so hep left it; the "+
+			"hepos plugin serves it now: hep uninstall %s --harness claude-code --env %s --force\n",
+			hepm.name, hepm.id, r.profile.Name)
+
+		return nil
+	}
+
+	if err != nil {
+		return err
+	}
+
+	if err = r.service.ApplyUninstall(plan); err != nil {
+		return err
+	}
+
+	r.printKept(plan.Plans)
+	fmt.Fprintf(r.errOut(), "hep: removed hep's %s server from Claude Code; the %s plugin serves it now\n",
+		hepm.name, gateway.ClaudePlugin(r.profile))
+
+	return nil
+}
+
+// installClaudePlugin runs `claude plugin install <plugin> --scope user`.
+// The settings hep wrote already declare the marketplace and enable the
+// plugin, so Claude Code also fetches it when it next starts: a failure
+// here is only reported.
+func (r *gatewayRun) installClaudePlugin(ctx context.Context, claude gateway.Detected) {
+	plugin := gateway.ClaudePlugin(r.profile)
+
+	if claude.Path == "" {
+		fmt.Fprintf(r.errOut(), "hep: claude is not on PATH; Claude Code installs %s when it next starts\n", plugin)
+
+		return
+	}
+
+	if out, err := r.service.Run(ctx, claude.Path, "plugin", "install", plugin, "--scope", "user"); err != nil {
+		fmt.Fprintf(r.errOut(), "hep: `claude plugin install %s --scope user` failed (%s); Claude Code installs it "+
+			"when it next starts\n", plugin, shorten(strings.TrimSpace(firstLine(string(out), err.Error()))))
+	}
+}
+
+// firstLine is the first non-empty line of text, else fallback.
+func firstLine(text, fallback string) string {
+	for line := range strings.Lines(text) {
+		if line = strings.TrimSpace(line); line != "" {
+			return line
+		}
+	}
+
+	return fallback
+}
+
+// ---------------------------------------------------------------- --models-only
+
+// modelsReport is the result of a model refresh.
+type modelsReport struct {
+	// Mapped is the gateway model of each alias, by its env setting.
+	Mapped map[string]string `json:"mapped"`
+	// Skipped says why nothing was refreshed (the gateway did not answer).
+	Skipped string `json:"skipped,omitempty"`
+	Env     string `json:"env"`
+	// Rows is how many other models the picker lists.
+	Rows    int  `json:"rows"`
+	Changed bool `json:"changed"`
+}
+
+// runModelsOnly rewrites only Claude Code's model settings from the
+// gateway's current listing, with the recorded install's credential and
+// scope. It is bounded by modelRefreshBudget; when the gateway cannot be
+// reached in time it changes nothing and succeeds.
+func runModelsOnly(ctx context.Context, env *Env, cmd *cobra.Command, flags installFlags) error {
+	if len(flags.harnesses) != 1 || !isClaudeCode(flags.harnesses[0]) {
+		return exit.New(exit.Usage, "--models-only refreshes Claude Code's models; use it with --harness claude-code")
+	}
+
+	for _, name := range []string{"auth", "scope", "key-stdin", "opencode-key-file", "make-default", "omp-profile"} {
+		if cmd.Flags().Changed(name) {
+			return exit.New(exit.Usage, "--models-only keeps the install's own settings; leave out --"+name)
+		}
+	}
+
+	run, err := newGatewayRun(env, cmd, flags.envName)
+	if err != nil {
+		return err
+	}
+
+	installs, err := run.service.Installed(gateway.ProductGateway, run.profile)
+	if err != nil {
+		return err
+	}
+
+	i := slices.IndexFunc(installs, func(install *gateway.Install) bool { return install.Harness == claudeCode })
+	if i < 0 {
+		return exit.New(exit.NotFound, "hepos Gateway is not set up in Claude Code for --env "+run.profile.Name+
+			"; run `hep install gateway --harness claude-code --env "+run.profile.Name+"`")
+	}
+
+	install := installs[i]
+
+	ctx, cancel := context.WithTimeout(ctx, modelRefreshBudget)
+	defer cancel()
+
+	report := &modelsReport{Env: run.profile.Name, Mapped: map[string]string{}}
+
+	models, err := run.listModels(ctx, install.Auth)
+
+	switch {
+	case exit.CodeOf(err) == exit.Auth:
+		return err
+	case err != nil:
+		return run.skipRefresh(report, "the gateway did not answer: "+err.Error())
+	}
+
+	if !flags.dryRun {
+		deadline, _ := ctx.Deadline()
+
+		unlock, err := run.service.LockWithin(time.Until(deadline))
+		if exit.CodeOf(err) == exit.Blocked {
+			return run.skipRefresh(report, err.Error())
+		}
+
+		if err != nil {
+			return err
+		}
+
+		defer unlock()
+	}
+
+	harness, _ := gateway.LookupHarness(claudeCode)
+	version, _ := gateway.ParseVersion(install.HarnessVersion)
+
+	plan, err := run.service.PlanInstall(ctx, gateway.InstallRequest{
+		Product: gateway.ProductGateway, Profile: run.profile, Auth: install.Auth, Scope: install.Scope,
+		Harnesses: []gateway.Detected{{Harness: harness, Version: version, Found: true, Known: true}},
+		Models:    models, ModelsOnly: true, Force: flags.force,
+	})
+	if err != nil {
+		return err
+	}
+
+	if flags.dryRun {
+		return run.printInstallPlan(plan, true)
+	}
+
+	if err = run.service.Apply(plan); err != nil {
+		return err
+	}
+
+	run.printKept(plan.Plans)
+
+	setup := gateway.ClaudeSetup(models, run.profile.Display)
+	report.Mapped, report.Rows, report.Changed = setup.Mapped, len(setup.Rows), plan.Changed()
+
+	if install.Scope == gateway.ScopeProject {
+		report.Rows = 0
+	}
+
+	return run.printModels(report)
+}
+
+// isClaudeCode reports whether a --harness value names Claude Code.
+func isClaudeCode(name string) bool {
+	harness, ok := gateway.LookupHarness(strings.TrimSpace(name))
+
+	return ok && harness.ID == claudeCode
+}
+
+// skipRefresh reports a model refresh that changed nothing because of why.
+func (r *gatewayRun) skipRefresh(report *modelsReport, why string) error {
+	report.Skipped = why
+	if jsonOutput(r.cmd) {
+		return printJSON(r.cmd, report)
+	}
+
+	fmt.Fprintln(r.errOut(), "hep: Claude Code's models were left as they were; "+why)
+
+	return nil
+}
+
+// printModels prints a model refresh as one line.
+func (r *gatewayRun) printModels(report *modelsReport) error {
+	if jsonOutput(r.cmd) {
+		return printJSON(r.cmd, report)
+	}
+
+	if !report.Changed {
+		_, err := fmt.Fprintln(r.out(), "Claude Code's models are up to date.")
+
+		return err
+	}
+
+	mapped := make([]string, 0, len(gateway.ClaudeAliases))
+
+	for _, alias := range gateway.ClaudeAliases {
+		if id, ok := report.Mapped[alias.Variable]; ok {
+			mapped = append(mapped, alias.Alias+" "+id)
+		}
+	}
+
+	_, err := fmt.Fprintf(r.out(), "Claude Code's models updated (%s; %d more in /model); restart Claude Code to "+
+		"use them.\n", strings.Join(mapped, ", "), report.Rows)
+
+	return err
+}
+
+// ---------------------------------------------------------------- Brain
+
+// claudeSetUp reports whether hepos Gateway is installed in Claude Code
+// for envName.
+func claudeSetUp(env *Env, cmd *cobra.Command, envName string) bool {
+	run, err := newGatewayRun(env, cmd, envName)
+	if err != nil {
+		return false
+	}
+
+	installs, err := run.service.Installed(gateway.ProductGateway, run.profile)
+
+	return err == nil && slices.ContainsFunc(installs, func(i *gateway.Install) bool { return i.Harness == claudeCode })
+}
+
+// offerBrain asks, in a terminal and inside a Git checkout without
+// .brain.yaml, whether to set up hepos Brain there; then which of the
+// scopes Brain offers for the checkout to include, and runs `hep brain init`
+// and `hep brain sync`. Elsewhere it does nothing. A Brain failure is
+// reported, not returned: the install itself is done.
+func offerBrain(env *Env, cmd *cobra.Command, envName string) {
+	if env.Terminal == nil || !env.Terminal(env.Stdin) {
+		return
+	}
+
+	checkout, err := openBrainCheckout(env)
+	if err != nil {
+		return
+	}
+
+	root := checkout.root.Name()
+	_, statErr := checkout.root.Lstat(brainConfigName)
+	checkout.root.Close() //nolint:errcheck,gosec // Only read.
+
+	if statErr == nil {
+		return
+	}
+
+	w := cmd.ErrOrStderr()
+	fmt.Fprintf(w, "\nInitialize hep brain in %s? [y/N] ", root)
+
+	line, err := env.readLine()
+	if answer := strings.ToLower(strings.TrimSpace(line)); err != nil && !errors.Is(err, io.EOF) ||
+		answer != "y" && answer != "yes" {
+		return
+	}
+
+	brain := &brainCommands{env: env, envName: envName}
+
+	err = brain.initCheckout(cmd, "", func(offered []string) ([]string, error) {
+		return pickBrainScopes(env, w, offered)
+	})
+	if err == nil {
+		err = brain.syncCheckout(cmd, brainSyncOptions{})
+	}
+
+	if err != nil && exit.CodeOf(err) != exit.OK {
+		fmt.Fprintf(w, "hep: hepos Brain: %s; run `hep brain init` and `hep brain sync --env %s` here later\n",
+			err, envName)
+	}
+}
+
+// pickBrainScopes is the multi-select of the scopes Brain offers; every one
+// starts ticked.
+func pickBrainScopes(env *Env, w io.Writer, offered []string) ([]string, error) {
+	if len(offered) == 0 {
+		return nil, exit.New(exit.NotFound, "Brain offers no scopes for this checkout")
+	}
+
+	ticked := make([]bool, len(offered))
+	for i := range ticked {
+		ticked[i] = true
+	}
+
+	for {
+		fmt.Fprintln(w, "Include these Brain scopes (personal ones only in your gitignored .brain.local.yaml):")
+
+		for i, scope := range offered {
+			box := "[ ]"
+			if ticked[i] {
+				box = "[x]"
+			}
+
+			fmt.Fprintf(w, "  %d. %s %s\n", i+1, box, scope)
+		}
+
+		fmt.Fprint(w, "Type numbers to toggle (e.g. \"2 4\"), Enter to continue, q to cancel: ")
+
+		line, err := env.readLine()
+		if err != nil && !errors.Is(err, io.EOF) {
+			return nil, err
+		}
+
+		answer := strings.TrimSpace(line)
+
+		switch {
+		case answer == "q" || (answer == "" && errors.Is(err, io.EOF) && line == ""):
+			return nil, exit.New(exit.OK, "cancelled; nothing was changed")
+		case answer == "":
+			var chosen []string
+
+			for i, scope := range offered {
+				if ticked[i] {
+					chosen = append(chosen, scope)
+				}
+			}
+
+			if len(chosen) > 0 {
+				return chosen, nil
+			}
+
+			fmt.Fprintln(w, "Tick at least one scope, or q to cancel.")
+
+			continue
+		}
+
+		for field := range strings.FieldsSeq(strings.ReplaceAll(answer, ",", " ")) {
+			n, convErr := strconv.Atoi(field)
+			if convErr != nil || n < 1 || n > len(offered) {
+				fmt.Fprintln(w, "Numbers between 1 and", len(offered), "only.")
+
+				continue
+			}
+
+			ticked[n-1] = !ticked[n-1]
+		}
+	}
+}
+
+// ---------------------------------------------------------------- status
+
+// claudeMapped is one alias mapping of a Claude Code install.
+type claudeMapped struct {
+	// Served is whether the gateway lists Model; absent when the listing
+	// could not be read.
+	Served   *bool  `json:"served,omitempty"`
+	Alias    string `json:"alias"`
+	Variable string `json:"variable"`
+	Model    string `json:"model"`
+}
+
+// claudePluginStatus is the hepos plugin's registration in Claude Code.
+type claudePluginStatus struct {
+	ID          string `json:"id"`
+	Marketplace string `json:"marketplace"`
+	Registered  bool   `json:"registered"`
+	Enabled     bool   `json:"enabled"`
+}
+
+// claudeStatus adds a Claude Code install's settings to entry: its helper,
+// mapped models (checked against served when it is not nil) and plugin.
+func (r *gatewayRun) claudeStatus(entry *statusEntry, install *gateway.Install, served []gateway.Model) {
+	state, err := gateway.ReadClaudeState(install, r.profile)
+	if err != nil {
+		return
+	}
+
+	entry.Scope = install.Scope
+	if entry.Scope == "" {
+		entry.Scope = gateway.ScopeUser
+	}
+
+	helper := state.APIKeyHelper
+	entry.APIKeyHelper = &helper
+	mappedModels := []claudeMapped{}
+	entry.MappedModels = &mappedModels
+
+	for _, alias := range gateway.ClaudeAliases {
+		id, ok := state.Mapped[alias.Variable]
+		if !ok {
+			continue
+		}
+
+		mapped := claudeMapped{Alias: alias.Alias, Variable: alias.Variable, Model: id}
+
+		if served != nil {
+			listed := slices.ContainsFunc(served, func(m gateway.Model) bool { return m.ID == id })
+			mapped.Served = &listed
+		}
+
+		mappedModels = append(mappedModels, mapped)
+	}
+
+	if entry.Scope == gateway.ScopeUser {
+		_, marketplace, _ := strings.Cut(state.Plugin, "@")
+		entry.Plugin = &claudePluginStatus{
+			ID: state.Plugin, Marketplace: marketplace, Registered: state.Registered, Enabled: state.Enabled,
+		}
+	}
+}

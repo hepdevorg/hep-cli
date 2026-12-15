@@ -953,7 +953,7 @@ func (s *Service) lockSession(profile Profile) (func(), error) {
 		return nil, errSessionStateDir
 	}
 
-	file, err := lockNamed(s.SessionDir, profile.SessionName()+".lock", "using the hepos sign-in")
+	file, err := lockNamed(s.SessionDir, profile.SessionName()+".lock", "using the hepos sign-in", lockWait)
 	if err != nil && profile.chatDevice {
 		return nil, exit.New(
 			exit.Blocked,

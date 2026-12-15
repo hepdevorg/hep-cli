@@ -70,7 +70,12 @@ var errUnlocked = errors.New("gateway: Lock must be held from planning to applyi
 // manifest this one is about to change. It waits up to 30 seconds for
 // another hep process. The returned function releases it.
 func (s *Service) Lock() (func(), error) {
-	file, err := lock(s.Dir)
+	return s.LockWithin(lockWait)
+}
+
+// LockWithin is Lock waiting at most wait for another hep process.
+func (s *Service) LockWithin(wait time.Duration) (func(), error) {
+	file, err := lock(s.Dir, wait)
 	if err != nil {
 		return nil, err
 	}
@@ -166,6 +171,12 @@ type InstallRequest struct {
 	// apart.
 	Product string
 	Items   func(in PlanInput, d Detected) ([]Item, error)
+	// ModelsUnlisted: the gateway's model listing could not be read; Claude
+	// Code's model settings stay as the previous install left them.
+	ModelsUnlisted bool
+	// ModelsOnly changes only Claude Code's model settings (a model
+	// refresh); every other value stays as it is.
+	ModelsOnly bool
 }
 
 // HarnessPlan is the changes for one harness.
@@ -250,7 +261,8 @@ func (s *Service) PlanInstall(ctx context.Context, request InstallRequest) (*Ins
 	runsHep := func(d Detected) bool {
 		switch request.Product {
 		case ProductGateway:
-			return d.RunsHep(request.Auth)
+			// A model refresh writes no command that runs hep.
+			return !request.ModelsOnly && d.RunsHep(request.Auth)
 		case ProductRegistry:
 			// The Registry's configuration names its tools, never hep.
 			return false
@@ -269,7 +281,7 @@ func (s *Service) PlanInstall(ctx context.Context, request InstallRequest) (*Ins
 		Source: s.Source, HepCommand: shell, HepPath: path, Home: home, Cwd: s.Cwd, ConfigDir: s.Dir,
 		CredentialsDir: filepath.Join(s.Dir, "credentials"), Profile: request.Profile, Auth: request.Auth,
 		Scope: request.Scope, Models: request.Models, Key: request.Key, MakeDefault: request.MakeDefault,
-		CodexFileStore: request.CodexFileStore,
+		CodexFileStore: request.CodexFileStore, ModelsUnlisted: request.ModelsUnlisted,
 	}
 
 	plan := &InstallPlan{manifest: manifest, Profile: request.Profile, Request: request, Warnings: warnings}
@@ -299,6 +311,15 @@ func (s *Service) PlanInstall(ctx context.Context, request InstallRequest) (*Ins
 			return nil, err
 		}
 
+		keep := claudeKeep(request, detected)
+		if request.ModelsOnly {
+			if keep == nil {
+				return nil, errors.New("install request: a model refresh is for hepos Gateway in Claude Code only")
+			}
+
+			items = slices.DeleteFunc(items, func(it Item) bool { return !ClaudeModelValue(it.record()) })
+		}
+
 		key := installKey(request.Product, request.Profile.Name, detected.Target())
 
 		taken, err := claimed(manifest, key, items)
@@ -315,7 +336,7 @@ func (s *Service) PlanInstall(ctx context.Context, request InstallRequest) (*Ins
 			continue
 		}
 
-		out, err := planInstall(manifest.Installs[key], items, request.Force)
+		out, err := planInstallKeeping(manifest.Installs[key], items, request.Force, keep)
 		if err != nil {
 			if exit.CodeOf(err) == exit.Conflict {
 				conflictErrs = append(conflictErrs, err)
@@ -355,6 +376,22 @@ func (s *Service) PlanInstall(ctx context.Context, request InstallRequest) (*Ins
 	}
 
 	return plan, nil
+}
+
+// claudeKeep is what a Gateway install of Claude Code leaves as it is: every
+// value but the model settings in a model refresh, the model settings when
+// the listing could not be read.
+func claudeKeep(request InstallRequest, detected Detected) func(ValueRecord) bool {
+	switch {
+	case request.Product != ProductGateway || detected.ID != "claude-code":
+		return nil
+	case request.ModelsOnly:
+		return func(v ValueRecord) bool { return !ClaudeModelValue(v) }
+	case request.ModelsUnlisted:
+		return ClaudeModelValue
+	default:
+		return nil
+	}
 }
 
 // sharedOMPDir refuses omp profiles whose agent directories are one (a

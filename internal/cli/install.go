@@ -80,7 +80,17 @@ func installCommand(env *Env) *cobra.Command {
 			return refuseOverrides(env, "hep install writes harness configuration that runs hep later without "+
 				"this environment, with the compiled --env hosts")
 		},
-		RunE: func(cmd *cobra.Command, _ []string) error { return runInstallProducts(cmd.Context(), env, cmd, flags) },
+		RunE: func(cmd *cobra.Command, _ []string) error {
+			if err := runInstallProducts(cmd.Context(), env, cmd, flags); err != nil {
+				return err
+			}
+
+			if !flags.dryRun && !flags.yes {
+				offerBrain(env, cmd, flags.envName)
+			}
+
+			return nil
+		},
 	}
 
 	addInstallFlags(command, &flags)

@@ -43,6 +43,19 @@ func (r *gatewayRun) installLogin(ctx context.Context, selected []gateway.Detect
 		MakeDefault: flags.makeDefault, Force: flags.force, CodexFileStore: noKeyring,
 	}
 
+	// Claude Code's models come from the gateway with hep's sign-in, when
+	// there is one already; else they are listed once it signs in below,
+	// and until then its model settings stay as they are.
+	before, err := r.currentSession()
+	if err != nil {
+		return err
+	}
+
+	request.ModelsUnlisted = true
+	if before != nil {
+		request.Models, request.ModelsUnlisted = r.claudeLoginModels(ctx, selected)
+	}
+
 	// Validate and confirm first, without the lock: nothing is signed in
 	// for a plan that fails or that the person declines.
 	plan, err := r.service.PlanInstall(ctx, request)
@@ -85,6 +98,10 @@ func (r *gatewayRun) installLogin(ctx context.Context, selected []gateway.Detect
 		}
 	}
 
+	if before == nil && signedIn {
+		request.Models, request.ModelsUnlisted = r.claudeLoginModels(ctx, selected)
+	}
+
 	unlock, err := r.service.Lock()
 	if err != nil {
 		return err
@@ -106,9 +123,18 @@ func (r *gatewayRun) installLogin(ctx context.Context, selected []gateway.Detect
 		return err
 	}
 
+	if err = r.finishClaude(ctx, plan); err != nil {
+		return err
+	}
+
 	if usesHep && !signedIn {
 		fmt.Fprintln(r.errOut(), "hep: "+strings.Join(r.hepSigned(selected), " and ")+
 			" sign in to hepos through hep; run `hep login --env "+r.profile.Name+"`")
+
+		if containsDetected(selected, claudeCode) {
+			fmt.Fprintln(r.errOut(), "hep: then `hep install gateway --harness claude-code --env "+r.profile.Name+
+				" --models-only` sets up Claude Code's models")
+		}
 	}
 
 	return nil
@@ -598,16 +624,18 @@ type modelsStatus struct {
 
 // sessionStatus is hep's own sign-in.
 type sessionStatus struct {
-	Models          *modelsStatus `json:"models,omitempty"`
-	Subject         string        `json:"subject,omitempty"`
-	Email           string        `json:"email,omitempty"`
-	Workspace       string        `json:"workspace,omitempty"`
-	WorkspaceName   string        `json:"workspace_name,omitempty"`
-	AccessExpiresAt string        `json:"access_expires_at,omitempty"`
-	SignedInAt      string        `json:"signed_in_at,omitempty"`
-	Storage         string        `json:"storage,omitempty"`
-	Error           string        `json:"error,omitempty"`
-	SignedIn        bool          `json:"signed_in"`
+	Models *modelsStatus `json:"models,omitempty"`
+	// models is the listing read with it, nil when not read.
+	models          []gateway.Model
+	Subject         string `json:"subject,omitempty"`
+	Email           string `json:"email,omitempty"`
+	Workspace       string `json:"workspace,omitempty"`
+	WorkspaceName   string `json:"workspace_name,omitempty"`
+	AccessExpiresAt string `json:"access_expires_at,omitempty"`
+	SignedInAt      string `json:"signed_in_at,omitempty"`
+	Storage         string `json:"storage,omitempty"`
+	Error           string `json:"error,omitempty"`
+	SignedIn        bool   `json:"signed_in"`
 }
 
 // sessionStatus reads hep's sign-in and, when installs use it (check),
@@ -655,6 +683,9 @@ func (r *gatewayRun) sessionStatus(ctx context.Context, check bool) *sessionStat
 			}
 
 			status.Models.OK, status.Models.Count = err == nil, len(models)
+			if err == nil {
+				status.models = models
+			}
 		}
 
 		if err != nil {

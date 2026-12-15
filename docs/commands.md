@@ -8,7 +8,7 @@
 |---|---|
 | `hep version [--json]`, `hep --version` | The version, commit and platform of this build |
 | `hep install [product]` | Set up hepos products in your harnesses: without a product, pick them (in a terminal; `--yes` takes every one but the Registry, which needs picks), then show what is installed. Products: `gateway` (omp, Claude Code, Codex, OpenCode and Pi), `hepm`, `registry` and `suite`; `--auth login\|key`, login by default (`suite` is login only); `--omp-profile <name>\|all` (repeatable) picks [omp profiles](#omp-profiles) |
-| `hep status [--env]` | What hep installed, per product and harness (each omp profile apart): each harness's version, its sign-in or key, the Gateway's `/v1/models` check, and drift (`--json`: one document keyed by product) |
+| `hep status [--env]` | What hep installed, per product and harness (each omp profile apart): each harness's version, its sign-in or key, the Gateway's `/v1/models` check, drift, and for Claude Code its helper, mapped models and plugin (`--json`: one document keyed by product; see [Claude Code](#claude-code)) |
 | `hep uninstall <product>` | Remove a product and restore what was there before, from every omp profile unless `--omp-profile` names some (`--logout` also deletes the product's key, signs hep out once no remaining install uses its sign-in, and for the Gateway signs the harnesses out where possible) |
 | `hep login [--env]`, `hep logout [--env]` | Start or revoke the one human hepos sign-in for that environment |
 | `hep key store\|remove todo\|approvals\|publish\|brain [--env]` | Store or remove a local scoped workspace key without changing the human sign-in |
@@ -610,6 +610,64 @@ prompt), one for each picked product in picker order except the Registry (withou
 `hep install` skips it; use `hep install registry --agent ...`) and the Suite MCP (login only:
 `hep install --auth key` skips it), all read and checked before any product runs.
 
+In a terminal (without `--yes` or `--dry-run`), once the products are installed, `hep install`
+also offers hepos Brain for the Git checkout you run it in when that has no `.brain.yaml`: it asks
+"Initialize hep brain here?", then lists the scopes Brain resolves for the checkout's project
+(company, division, team, project, person), all ticked. The ones you keep go into `.brain.yaml`,
+personal ones (`/me`, `/people/…`) into the gitignored `.brain.local.yaml`, and it runs what
+`hep brain init` and `hep brain sync` run. `hep install gateway` asks the same once Claude Code is
+set up. Without a terminal it asks nothing.
+
+### Claude Code
+
+```sh
+hep install --env qa --harness claude-code                               # gateway, Registry, plugin, Brain prompt
+hep install gateway --env qa --harness claude-code --yes
+hep install gateway --env qa --harness claude-code --models-only         # refresh the models only
+hep status --env qa --json
+```
+
+`hep install gateway --harness claude-code` writes the Gateway settings (below), and in user
+settings (`~/.claude/settings.json`, or `$CLAUDE_CONFIG_DIR/settings.json`) also:
+
+| Setting | Value |
+|---|---|
+| `env.ANTHROPIC_DEFAULT_OPUS_MODEL`, `…_SONNET_MODEL`, `…_HAIKU_MODEL` | The newest gateway model of each Claude family in your workspace's `GET /v1/models` (of one release, the one served over Anthropic Messages, then the shortest ID), so Claude Code's built-in Opus, Sonnet and Haiku rows run through the Gateway |
+| `env.ANTHROPIC_DEFAULT_MODEL` | The newest Sonnet (the Gateway's model listing names no workspace default) |
+| `modelPicker` | `replaceBuiltInOptions: false` (the built-in rows stay) and one row `{model, label, description}` for every other workspace model, Claude or not; a Claude model listed under another ID than Anthropic's (`anthropic/claude-sonnet-4.6`) gets `behavesAs` with Anthropic's (`claude-sonnet-4-6`). The mapped models get no row of their own |
+| `extraKnownMarketplaces.hepos` | `{"source": {"source": "github", "repo": "hepdevorg/hep-plugin"}, "autoUpdate": true}` |
+| `enabledPlugins["hep@hepos"]` | `true` (`hep-qa@hepos` with `--env qa`) |
+
+hep never writes `CLAUDE_CODE_DISABLE_NONESSENTIAL_TRAFFIC`, which turns the plugin's
+auto-update off. After writing, it runs `claude plugin install hep@hepos --scope user`
+(`hep-qa@hepos` for QA); when that fails, Claude Code installs the plugin from the declared
+marketplace when it next starts. The plugin brings hepos MCP Gateway as a remote server that
+Claude Code signs in to itself (`/mcp`), so `hep install hepm` no longer adds hepm to Claude Code,
+and `hep install gateway --harness claude-code` removes the `hepm` server an earlier hep added
+there. Every value is in hep's manifest: a re-install changes only what differs, and
+`hep uninstall gateway --harness claude-code` removes the models, the picker rows, the
+marketplace and the plugin entry with the rest. `--scope project` writes only the model
+mappings (Claude Code reads `modelPicker` only from user settings) and registers no plugin. The
+picker needs Claude Code 2.1.242 and `behavesAs` 2.1.257, the minimum hep supports.
+
+In login mode the models come from the Gateway with hep's sign-in; without one (or when the
+Gateway does not answer) the install leaves Claude Code's model settings as they were and says
+so. `--models-only` rewrites only `modelPicker` and the four model variables from the current
+listing, with the install's recorded `--auth` and `--scope`: it prints one line (exit 0), leaves
+everything else in the file alone even when you changed it, and changes nothing when the Gateway
+does not answer within 3 seconds (exit 0, one line on stderr). It exits 5 when the sign-in or key
+is refused, 3 when the Gateway is not set up in Claude Code for that `--env`, and 4 when you
+changed a model setting hep wrote (`--force` overwrites it). The hepos plugin's session hook
+runs it at most every 6 hours.
+
+`hep status --json` adds, to the `gateway.installs` entry with `"harness": "claude-code"`:
+`scope`; `api_key_helper`, the executable `apiKeyHelper` runs now; `mapped_models`, one
+`{alias, variable, model, served}` per mapped alias (`alias` is `opus`, `sonnet`, `haiku` or
+`default`; `served` says whether the Gateway still lists the model and is absent when the listing
+could not be read); and, for a user-scope install, `plugin`
+(`{id, marketplace, registered, enabled}`). The environment is `gateway.env` and the
+credential mode the entry's `auth`.
+
 ### omp profiles
 
 ```sh
@@ -658,10 +716,13 @@ hepm --auth login` (or `--auth key`) by hep's absolute path:
 | Harness | Where |
 |---|---|
 | omp | `<agent dir>/mcp.json` `mcpServers.hepm-qa` (with `cwd` your home, so one process serves every project) |
-| Claude Code | `~/.claude.json` (or `$CLAUDE_CONFIG_DIR/.claude.json`) `mcpServers.hepm-qa`, the user scope |
 | Codex | `$CODEX_HOME/config.toml` `[mcp_servers.hepm-qa]` |
 | OpenCode | `opencode.json` `mcp.hepm-qa` (`"type": "local"`) |
 | Pi (1.5.2 and later) | `<agent dir>/mcp.json` (`~/.pi/agent`, or `$PI_CODING_AGENT_DIR`) `mcpServers.hepm-qa`, as `pi mcp add` writes it |
+
+Claude Code gets hepm from the hepos plugin instead (see [Claude Code](#claude-code)): `hep
+install hepm` skips it with a note, and `hep uninstall hepm --harness claude-code` still removes
+a server an earlier hep added.
 
 `hep mcp serve` bridges the harness's MCP messages (stdin and stdout) to hepm's Streamable HTTP
 endpoint and adds the credential its configuration names. In login mode (the default) that is a
@@ -1073,8 +1134,8 @@ redacted diff, and `hep uninstall gateway` restores them byte for byte (a backup
 restore exactly is kept and named). `--scope project` (Claude Code) writes only
 `.claude/settings.local.json` in the project and refuses when it or `.claude` is a symlink, or
 when hep's configuration directory (`XDG_CONFIG_HOME/hep`) resolves inside the project's Git
-worktree. Then pick a gateway model: `hep-qa-infra/<model>` in omp, OpenCode and Pi, the plain model
-ID in Claude Code (`claude --model claude-opus-5.5`), and `codex --profile hep-qa-infra` in Codex
+worktree. Then pick a gateway model: `hep-qa-infra/<model>` in omp, OpenCode and Pi, `/model` in
+Claude Code (see [Claude Code](#claude-code)), and `codex --profile hep-qa-infra` in Codex
 unless installed with `--make-default`. omp and Pi talk to Claude models over Anthropic
 Messages (`/v1/messages`: a model the gateway lists with an Anthropic endpoint, or, listed
 without endpoint types, one by Anthropic or named `claude-*`) and to every other model over
