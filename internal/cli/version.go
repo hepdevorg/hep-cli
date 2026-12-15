@@ -1,29 +1,91 @@
 package cli
 
 import (
+	"context"
 	"fmt"
+	"os"
+	"path/filepath"
+	"time"
 
+	"github.com/bytedance/sonic"
 	"github.com/spf13/cobra"
 
 	"github.com/hepdevorg/hep-cli/internal/version"
 )
 
-func versionCommand() *cobra.Command {
-	return &cobra.Command{
+// VersionHooks overrides the release check's dependencies in tests; nil in hep.
+type VersionHooks struct {
+	// Releases replaces GitHub as the source of the newest release.
+	Releases version.Releases
+	// Now replaces the clock the check's cache is aged by.
+	Now func() time.Time
+	// Build replaces this binary's build identity.
+	Build func() version.Info
+}
+
+// releaseCheckTTL is how long a found latest release is reused before
+// GitHub is asked again.
+const releaseCheckTTL = 24 * time.Hour
+
+// checkedVersion is `hep version --check`: the build, the newest release
+// (null when it could not be found) and how to upgrade to it.
+type checkedVersion struct {
+	version.Info
+
+	Latest          *string `json:"latest"`
+	UpdateAvailable bool    `json:"update_available"`
+	UpgradeCommand  string  `json:"upgrade_command"`
+}
+
+// releaseCache is the last latest release found, in hep's state directory.
+type releaseCache struct {
+	CheckedAt time.Time `json:"checked_at"`
+	Latest    string    `json:"latest"`
+}
+
+func versionCommand(env *Env) *cobra.Command {
+	var check bool
+
+	command := &cobra.Command{
 		Use:   "version",
 		Short: "Print the hep version, commit and platform",
-		Args:  noArgs,
-		RunE:  func(cmd *cobra.Command, _ []string) error { return printVersion(cmd) },
+		Long: "Print the hep version, commit and platform. --check also looks for a newer hep release " +
+			"(at most once a day, for up to 3 seconds) and says how to upgrade.",
+		Args: noArgs,
+		RunE: func(cmd *cobra.Command, _ []string) error {
+			if check {
+				return printCheckedVersion(cmd, env)
+			}
+
+			return printVersion(cmd, env)
+		},
 	}
+
+	command.Flags().BoolVar(&check, "check", false, "Also report the newest hep release and how to upgrade")
+
+	return command
+}
+
+// buildInfo is this binary's build identity.
+func buildInfo(env *Env) version.Info {
+	if env.Version != nil && env.Version.Build != nil {
+		return env.Version.Build()
+	}
+
+	return version.Current()
 }
 
 // printVersion serves `hep version` and `hep --version`.
-func printVersion(cmd *cobra.Command) error {
-	info := version.Current()
+func printVersion(cmd *cobra.Command, env *Env) error {
+	info := buildInfo(env)
 	if jsonOutput(cmd) {
 		return printJSON(cmd, info)
 	}
 
+	return printVersionLine(cmd, info)
+}
+
+func printVersionLine(cmd *cobra.Command, info version.Info) error {
 	commit := info.Commit
 	if commit == "" {
 		commit = "unknown"
@@ -35,6 +97,122 @@ func printVersion(cmd *cobra.Command) error {
 		info.Version, commit, info.Go, info.Platform)
 
 	return err
+}
+
+// printCheckedVersion serves `hep version --check`. Not finding the newest
+// release is not a failure: it reports none.
+func printCheckedVersion(cmd *cobra.Command, env *Env) error {
+	checked := checkedVersion{Info: buildInfo(env), UpgradeCommand: version.UpgradeCommand(executablePath(env))}
+
+	latest := latestRelease(cmd.Context(), env)
+	if latest != "" {
+		checked.Latest = &latest
+		checked.UpdateAvailable = version.Newer(checked.Version, latest)
+	}
+
+	if jsonOutput(cmd) {
+		return printJSON(cmd, checked)
+	}
+
+	if err := printVersionLine(cmd, checked.Info); err != nil || !checked.UpdateAvailable {
+		return err
+	}
+
+	_, err := fmt.Fprintf(cmd.OutOrStdout(), "hep %s is available; upgrade with: %s\n", latest, checked.UpgradeCommand)
+
+	return err
+}
+
+func executablePath(env *Env) string {
+	if env.Executable == nil {
+		return ""
+	}
+
+	path, err := env.Executable()
+	if err != nil {
+		return ""
+	}
+
+	return path
+}
+
+// latestRelease is the newest release's tag, from the cache when it was
+// found within releaseCheckTTL, else from the release source; "" when
+// neither knows it.
+func latestRelease(ctx context.Context, env *Env) string {
+	now, releases := time.Now, version.Releases(version.NewGitHub())
+	if hooks := env.Version; hooks != nil {
+		if hooks.Now != nil {
+			now = hooks.Now
+		}
+
+		if hooks.Releases != nil {
+			releases = hooks.Releases
+		}
+	}
+
+	path := releaseCachePath(env)
+	if cached, ok := readReleaseCache(path); ok {
+		if age := now().Sub(cached.CheckedAt); age >= 0 && age < releaseCheckTTL {
+			return cached.Latest
+		}
+	}
+
+	ctx, cancel := context.WithTimeout(ctx, version.CheckTimeout)
+	defer cancel()
+
+	tag, err := releases.Latest(ctx)
+	if err != nil {
+		return ""
+	}
+
+	if path != "" {
+		writeReleaseCache(path, releaseCache{CheckedAt: now().UTC(), Latest: tag})
+	}
+
+	return tag
+}
+
+// releaseCachePath is <state home>/hep/release-check.json; "" without a
+// usable home.
+func releaseCachePath(env *Env) string {
+	dir, err := env.Source.StateHome()
+	if err != nil {
+		return ""
+	}
+
+	return filepath.Join(dir, "hep", "release-check.json")
+}
+
+func readReleaseCache(path string) (releaseCache, bool) {
+	if path == "" {
+		return releaseCache{}, false
+	}
+
+	body, err := os.ReadFile(path) //nolint:gosec // hep's own state file.
+	if err != nil {
+		return releaseCache{}, false
+	}
+
+	var cached releaseCache
+	if sonic.Unmarshal(body, &cached) != nil || cached.Latest == "" {
+		return releaseCache{}, false
+	}
+
+	return cached, true
+}
+
+// writeReleaseCache records a found release. A cache that cannot be written
+// only means the next check asks GitHub again.
+func writeReleaseCache(path string, cached releaseCache) {
+	body, err := sonic.Marshal(cached)
+	if err != nil {
+		return
+	}
+
+	if os.MkdirAll(filepath.Dir(path), 0o700) == nil {
+		_ = writeFileAtomic(path, body) //nolint:errcheck // unwritten, the next check asks GitHub again.
+	}
 }
 
 // versionString is this build's version, as recorded in install manifests.
