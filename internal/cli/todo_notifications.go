@@ -4,8 +4,9 @@ import (
 	"context"
 	"strings"
 
-	"github.com/hepdevorg/hept/client"
 	"github.com/spf13/cobra"
+
+	client "github.com/hepdevorg/hep-cli/pkg/todo"
 
 	"github.com/hepdevorg/hep-cli/internal/exit"
 )

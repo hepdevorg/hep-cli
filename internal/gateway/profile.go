@@ -7,7 +7,7 @@ import (
 	"sort"
 	"strings"
 
-	"github.com/hepdevorg/accounts/client/accountapi"
+	accountapi "github.com/hepdevorg/hep-cli/pkg/accounts"
 )
 
 // Profile is one hepos environment, compiled into the binary: hosts never

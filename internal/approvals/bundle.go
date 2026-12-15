@@ -17,7 +17,8 @@ import (
 	"path"
 
 	"github.com/bytedance/sonic"
-	"github.com/hepdevorg/hepos-approvals/client/manifest"
+
+	"github.com/hepdevorg/hep-cli/pkg/approvals/manifest"
 )
 
 const (

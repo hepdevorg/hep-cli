@@ -7,6 +7,7 @@
 | Command | What it does |
 |---|---|
 | `hep version [--json]`, `hep --version` | The version, commit and platform of this build |
+| `hep version --check [--json]` | Also look for a newer hep release and say how to upgrade; see [Update check](#update-check) |
 | `hep install [product]` | Set up hepos products in your harnesses: without a product, pick them (in a terminal; `--yes` takes every one but the Registry, which needs picks), then show what is installed. Products: `gateway` (omp, Claude Code, Codex, OpenCode and Pi), `hepm`, `registry` and `suite`; `--auth login\|key`, login by default (`suite` is login only); `--omp-profile <name>\|all` (repeatable) picks [omp profiles](#omp-profiles) |
 | `hep status [--env]` | What hep installed, per product and harness (each omp profile apart): each harness's version, its sign-in or key, the Gateway's `/v1/models` check, drift, and for Claude Code its helper, mapped models and plugin (`--json`: one document keyed by product; see [Claude Code](#claude-code)) |
 | `hep uninstall <product>` | Remove a product and restore what was there before, from every omp profile unless `--omp-profile` names some (`--logout` also deletes the product's key, signs hep out once no remaining install uses its sign-in, and for the Gateway signs the harnesses out where possible) |
@@ -33,6 +34,27 @@
 
 Every command accepts `--json` for one machine-readable JSON document on stdout; help stays
 text.
+
+### Update check
+
+`hep version --check` looks up the newest release on
+[hep-cli Releases](https://github.com/hepdevorg/hep-cli/releases/latest) (no GitHub account
+needed) and, when it is newer than this build, prints one more line with the upgrade command:
+`brew upgrade hepdevorg/hep/hep` for a Homebrew install, else the
+[shell installer](install.md#shell-installer). hep remembers the answer in
+`$XDG_STATE_HOME/hep/release-check.json` (default `~/.local/state/hep/release-check.json`) and
+asks GitHub again only after a day, or an hour after a lookup that failed; each lookup gives up
+after 3 seconds. A build without a release version (built from source) is never told to
+upgrade.
+
+With `--json` it adds three fields to `hep version --json`:
+
+```json
+{"version":"v0.1.3","go":"go1.26.0","platform":"darwin/arm64","latest":"v0.1.4","update_available":true,"upgrade_command":"brew upgrade hepdevorg/hep/hep"}
+```
+
+When the release cannot be found (offline, GitHub unreachable), `latest` is `null`,
+`update_available` is `false`, and the command still exits 0.
 
 ### Using Brain
 
@@ -1290,8 +1312,8 @@ omp Chat prompt says so. hep exposes Flows commands to no harness as a tool.
 approval still covers its code. Sign in with `hep login --env qa` (use `prod` for production).
 Use the same `--env` throughout a workflow.
 
-The CLI consumes the [Approvals Go client](https://github.com/hepdevorg/hepos-approvals/tree/main/client)
-and [Todo's Go client](https://github.com/hepdevorg/hept/tree/main/client).
+The CLI uses the public [Approvals Go client](../pkg/approvals)
+and [Todo Go client](../pkg/todo).
 [Planning #91](https://github.com/hepdevorg/planning/issues/91) owns Approvals
 CLI/MCP qualification; [Planning #100](https://github.com/hepdevorg/planning/issues/100)
 owns the Todo API/MCP/CLI contract and hosted qualification.

@@ -4,23 +4,26 @@
 
 ### Build from source
 
-This repository is public. Building `v0.1.0` requires Go 1.27.1 or later and GitHub read
-access to its private Go dependencies. If Git doesn't already have credentials for those
-repositories, run `gh auth login` and `gh auth setup-git` once. Then install:
+Build from a checkout with the Go version in `go.mod`. No GitHub login, private module
+access or workspace checkout is required.
 
 ```sh
-GOPRIVATE='github.com/hepdevorg/*' go install github.com/hepdevorg/hep-cli/cmd/hep@v0.1.0
+go install ./cmd/hep
 ```
 
-Use the desired tag. Add your `GOBIN`, or `$(go env GOPATH)/bin` if unset, to `PATH`.
-Use Homebrew or a release binary if you don't have dependency access.
+Add your `GOBIN`, or `$(go env GOPATH)/bin` if unset, to `PATH`.
+
+Import reusable Go clients from `github.com/hepdevorg/hep-cli/pkg/<product>`:
+`accounts`, `approvals`, `brain`, `flows`, `publish` or `todo`. Keep command parsing,
+credential storage and terminal output in `internal/`. Clients take credentials from
+the caller and must build using only public dependencies.
 
 ### Local checks
 
 Requirements: Go (see `go.mod`), Node 23.6 or later and npm (the harness extension checks).
 
 ```sh
-make gate-fast-setup # install pinned tools, private Go modules, and locked harness dependencies
+make gate-fast-setup # install pinned tools, public Go modules, and locked harness dependencies
 make gate-fast       # offline fmt-check, lint, Go/installer/harness tests and ts-check (before each push)
 make gate-release    # gate-fast, race, reproducible release check (before every release)
 make build          # .local/hep
@@ -55,8 +58,8 @@ not a public GitHub release.
 For public releases, use [GoReleaser v2.20.6](https://github.com/goreleaser/goreleaser/releases/tag/v2.20.6)
 and Docker Buildx with a multi-platform builder (`docker-container` driver). One-time setup:
 both `hepdevorg/hep-cli` and `hepdevorg/homebrew-hep` must be public with branch `main`.
-Grant the release token **Contents: write** on both repositories. Some Go dependencies require
-repository read access. To authenticate Docker to GHCR, use a classic GitHub personal
+Grant the release token **Contents: write** on both repositories. To authenticate Docker
+to GHCR, use a classic GitHub personal
 access token with `write:packages` (authorize it for org SSO if required). Pass it on stdin to
 `docker login ghcr.io --username <github-login> --password-stdin`.
 Keep the GHCR package **Internal** unless the owner approves a public image after reviewing
@@ -86,8 +89,8 @@ its contents.
    same checkout with `GITHUB_TOKEN` set. It compares the local manifest with the one
    GitHub published before updating the formula.
 3. Verify that Homebrew, the shell installer, and direct downloads work without GitHub
-   credentials. Check the release checksums. With authenticated access, run `go install`
-   at the exact tag and pull the GHCR image. Test an anonymous pull only if the package
+   credentials. Check the release checksums. Run `go install` at the exact tag without
+   credentials, then authenticate to pull the GHCR image. Test an anonymous pull only if the package
    is public. Add reviewed release notes to the `hepdevorg/hep-cli` release.
 
 Release binaries are built without cgo, with `-trimpath`, no build ID, the `go.mod` toolchain

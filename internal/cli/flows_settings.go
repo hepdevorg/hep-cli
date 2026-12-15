@@ -8,8 +8,9 @@ import (
 	"strings"
 	"text/tabwriter"
 
-	"github.com/hepdevorg/hepflows/client"
 	"github.com/spf13/cobra"
+
+	client "github.com/hepdevorg/hep-cli/pkg/flows"
 
 	"github.com/hepdevorg/hep-cli/internal/exit"
 )

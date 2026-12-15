@@ -19,8 +19,9 @@ import (
 	"time"
 
 	"github.com/bytedance/sonic"
-	hepa "github.com/hepdevorg/hepos-approvals/client"
-	"github.com/hepdevorg/hepos-approvals/client/manifest"
+
+	hepa "github.com/hepdevorg/hep-cli/pkg/approvals"
+	"github.com/hepdevorg/hep-cli/pkg/approvals/manifest"
 
 	"github.com/hepdevorg/hep-cli/internal/approvals"
 	"github.com/hepdevorg/hep-cli/internal/cli"
