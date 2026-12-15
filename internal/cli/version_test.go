@@ -189,10 +189,40 @@ func TestVersionCheckOfflineReportsNoRelease(t *testing.T) {
 	if code != 0 || stderr != "" || stdout != "hep v0.1.3 (commit unknown, go1, linux/amd64)\n" {
 		t.Fatalf("offline version --check = %q, %q, %d", stdout, stderr, code)
 	}
+}
+
+func TestVersionCheckDoesNotRetryAFailedLookupWithinAnHour(t *testing.T) {
+	t.Parallel()
+
+	v := newVersionCheck(t, "v0.1.4")
+	v.releases.err = errors.New("dial tcp: lookup github.com: no such host")
+	v.checkJSON(t)
 
 	v.releases.err = nil
-	if got := v.checkJSON(t); v.releases.asked.Load() != 3 || got.Latest == nil || *got.Latest != "v0.1.4" {
-		t.Fatalf("a failed check was cached: asked %d times, latest %v", v.releases.asked.Load(), got.Latest)
+	v.now = v.now.Add(59 * time.Minute)
+
+	if got := v.checkJSON(t); v.releases.asked.Load() != 1 || got.Latest != nil {
+		t.Fatalf("within the hour after a failure: asked %d times, latest %v", v.releases.asked.Load(), got.Latest)
+	}
+}
+
+func TestVersionCheckRetriesAFailedLookupAfterAnHour(t *testing.T) {
+	t.Parallel()
+
+	v := newVersionCheck(t, "v0.1.4")
+	v.releases.err = errors.New("dial tcp: lookup github.com: no such host")
+	v.checkJSON(t)
+
+	v.releases.err = nil
+	v.now = v.now.Add(61 * time.Minute)
+
+	if got := v.checkJSON(t); v.releases.asked.Load() != 2 || got.Latest == nil || *got.Latest != "v0.1.4" {
+		t.Fatalf("an hour after a failure: asked %d times, latest %v", v.releases.asked.Load(), got.Latest)
+	}
+
+	v.now = v.now.Add(2 * time.Hour)
+	if got := v.checkJSON(t); v.releases.asked.Load() != 2 || got.Latest == nil || *got.Latest != "v0.1.4" {
+		t.Fatalf("a found release after a failure: asked %d times, latest %v", v.releases.asked.Load(), got.Latest)
 	}
 }
 

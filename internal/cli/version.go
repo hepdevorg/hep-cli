@@ -23,9 +23,13 @@ type VersionHooks struct {
 	Build func() version.Info
 }
 
-// releaseCheckTTL is how long a found latest release is reused before
-// GitHub is asked again.
-const releaseCheckTTL = 24 * time.Hour
+// How long a lookup's answer is reused before GitHub is asked again: a found
+// release for a day, a failed lookup for an hour, so an offline machine
+// does not spend the lookup's time on every check.
+const (
+	releaseCheckTTL = 24 * time.Hour
+	failedCheckTTL  = time.Hour
+)
 
 // checkedVersion is `hep version --check`: the build, the newest release
 // (null when it could not be found) and how to upgrade to it.
@@ -37,7 +41,8 @@ type checkedVersion struct {
 	UpgradeCommand  string  `json:"upgrade_command"`
 }
 
-// releaseCache is the last latest release found, in hep's state directory.
+// releaseCache is the last lookup's answer, in hep's state directory; Latest
+// is "" for a failed lookup.
 type releaseCache struct {
 	CheckedAt time.Time `json:"checked_at"`
 	Latest    string    `json:"latest"`
@@ -136,9 +141,8 @@ func executablePath(env *Env) string {
 	return path
 }
 
-// latestRelease is the newest release's tag, from the cache when it was
-// found within releaseCheckTTL, else from the release source; "" when
-// neither knows it.
+// latestRelease is the newest release's tag, from the cache while its answer
+// is fresh, else from the release source; "" when it is not known.
 func latestRelease(ctx context.Context, env *Env) string {
 	now, releases := time.Now, version.Releases(version.NewGitHub())
 	if hooks := env.Version; hooks != nil {
@@ -153,20 +157,26 @@ func latestRelease(ctx context.Context, env *Env) string {
 
 	path := releaseCachePath(env)
 	if cached, ok := readReleaseCache(path); ok {
-		if age := now().Sub(cached.CheckedAt); age >= 0 && age < releaseCheckTTL {
+		ttl := releaseCheckTTL
+		if cached.Latest == "" {
+			ttl = failedCheckTTL
+		}
+
+		if age := now().Sub(cached.CheckedAt); age >= 0 && age < ttl {
 			return cached.Latest
 		}
 	}
 
-	ctx, cancel := context.WithTimeout(ctx, version.CheckTimeout)
+	lookup, cancel := context.WithTimeout(ctx, version.CheckTimeout)
 	defer cancel()
 
-	tag, err := releases.Latest(ctx)
+	tag, err := releases.Latest(lookup)
 	if err != nil {
-		return ""
+		tag = ""
 	}
 
-	if path != "" {
+	// An interrupted lookup says nothing about the network.
+	if path != "" && ctx.Err() == nil {
 		writeReleaseCache(path, releaseCache{CheckedAt: now().UTC(), Latest: tag})
 	}
 
@@ -195,14 +205,14 @@ func readReleaseCache(path string) (releaseCache, bool) {
 	}
 
 	var cached releaseCache
-	if sonic.Unmarshal(body, &cached) != nil || cached.Latest == "" {
+	if sonic.Unmarshal(body, &cached) != nil || cached.CheckedAt.IsZero() {
 		return releaseCache{}, false
 	}
 
 	return cached, true
 }
 
-// writeReleaseCache records a found release. A cache that cannot be written
+// writeReleaseCache records a lookup's answer. A cache that cannot be written
 // only means the next check asks GitHub again.
 func writeReleaseCache(path string, cached releaseCache) {
 	body, err := sonic.Marshal(cached)

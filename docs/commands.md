@@ -41,9 +41,9 @@ text.
 [hep-cli Releases](https://github.com/hepdevorg/hep-cli/releases/latest) (no GitHub account
 needed) and, when it is newer than this build, prints one more line with the upgrade command:
 `brew upgrade hepdevorg/hep/hep` for a Homebrew install, else the
-[shell installer](install.md#shell-installer). A found release is remembered for a day in
-`$XDG_STATE_HOME/hep/release-check.json` (default `~/.local/state/hep/release-check.json`), so
-hep asks GitHub again only after a day or after a lookup that failed; each lookup gives up
+[shell installer](install.md#shell-installer). hep remembers the answer in
+`$XDG_STATE_HOME/hep/release-check.json` (default `~/.local/state/hep/release-check.json`) and
+asks GitHub again only after a day, or an hour after a lookup that failed; each lookup gives up
 after 3 seconds. A build without a release version (built from source) is never told to
 upgrade.
 
