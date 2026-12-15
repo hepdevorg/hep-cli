@@ -191,6 +191,11 @@ func TestNoCommandEchoesArguments(t *testing.T) {
 			args = append(args, "todo")
 		}
 
+		if len(path) == 1 && path[0] == "claude" {
+			// Every argument is Claude Code's; without claude on PATH none starts.
+			want = exit.NotFound
+		}
+
 		if len(path) > 1 && path[0] == "brain" {
 			slots := map[string]int{
 				"ls": 1, "cat": 1, "edit": 1, "write": 1, "show": 1, "scope show": 1,

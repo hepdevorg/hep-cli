@@ -31,10 +31,11 @@
 | `hep approvals wait ID --revision R [--timeout 10m]` | Wait for a decision on one revision (exit 0, 7, 8 or 9) |
 | `hep approvals check ID [--revision R]`, `hep approvals check --pr N [--repository …]` | Whether the current revision is approved for the local `HEAD` (exit 0, 7, 8, 9, or 3 with no linked proposal) |
 | `hep approvals withdraw ID` | Withdraw a proposal |
+| `hep claude [--direct] [--] [claude arguments]` | Start Claude Code with the arguments given; `--direct` runs the session on your own claude.ai login and Anthropic's models instead of hepos Gateway; see [Direct sessions](#direct-sessions) |
 | `hep mcp serve --server hepm\|suite --auth login\|key` | The stdio MCP server harnesses start for hepos MCP Gateway or the hepos Suite MCP; adds an access token from hep's sign-in (login) or, for hepm, the stored key (key) to each request |
 
-Every command accepts `--json` for one machine-readable JSON document on stdout; help stays
-text.
+Every command but `hep claude` accepts `--json` for one machine-readable JSON document on stdout;
+help stays text.
 
 ### Update check
 
@@ -662,6 +663,8 @@ settings (`~/.claude/settings.json`, or `$CLAUDE_CONFIG_DIR/settings.json`) also
 | `extraKnownMarketplaces.hepos` | `{"source": {"source": "github", "repo": "hepdevorg/hep-plugin"}, "autoUpdate": true}` |
 | `enabledPlugins["hep@hepos"]` | `true` (`hep-qa@hepos` with `--env qa`) |
 
+and the [direct-session settings](#direct-sessions) next to them (`hep-direct.settings.json`).
+
 hep never writes `CLAUDE_CODE_DISABLE_NONESSENTIAL_TRAFFIC`, which turns the plugin's
 auto-update off. Claude Code installs a plugin only from a marketplace it has added (declaring
 one in settings is not enough), and adding one rewrites its settings entry without `autoUpdate`.
@@ -705,6 +708,45 @@ runs it at most every 6 hours.
 could not be read); and, for a user-scope install, `plugin`
 (`{id, marketplace, registered, enabled}`). The environment is `gateway.env` and the
 credential mode the entry's `auth`.
+
+#### Direct sessions
+
+```sh
+claude                                  # on hepos Gateway, as installed
+hep claude --direct                     # on your own claude.ai login and Anthropic's models
+hep claude --direct -p "say hi" --model opus
+hep claude -- --direct                  # `--` hands the rest to claude unread
+```
+
+A Claude Code session has one base URL and one credential, so a Gateway install cannot also
+reach Anthropic directly. `hep claude --direct [args…]` starts `claude --settings <file>
+args…`, where `<file>` is `hep-direct.settings.json` next to Claude Code's user settings
+(`~/.claude/`, or `$CLAUDE_CONFIG_DIR`). Settings passed with `--settings` outrank the user
+settings key by key, so the file overrides every Gateway value hep wrote:
+
+| Setting | Value in a direct session |
+|---|---|
+| `apiKeyHelper` | `""`: no helper, so Claude Code uses your claude.ai login |
+| `env.ANTHROPIC_BASE_URL` | `https://api.anthropic.com` |
+| `env.CLAUDE_CODE_ENABLE_GATEWAY_MODEL_DISCOVERY` | `"0"` |
+| `env.ANTHROPIC_CUSTOM_HEADERS`, `env.CLAUDE_CODE_API_KEY_HELPER_TTL_MS`, `env.ANTHROPIC_DEFAULT_OPUS_MODEL`, `…_SONNET_MODEL`, `…_HAIKU_MODEL`, `env.ANTHROPIC_DEFAULT_MODEL` | `""` (unset): Opus, Sonnet, Haiku and the default are Anthropic's own |
+| `modelPicker` | No extra rows; `/model` shows only Anthropic's built-in models |
+
+The plugin and its skills (`enabledPlugins`) stay, so they and hepos MCP Gateway work in both
+sessions. Claude Code 2.1.309 was checked to honour each override
+([hepdevorg/planning#359](https://github.com/hepdevorg/planning/issues/359)).
+
+The file belongs to the user-scope Gateway install of Claude Code, of any `--env`: `hep install
+gateway --harness claude-code` writes it, `--models-only` keeps it, and `hep uninstall gateway
+--harness claude-code` removes it. `hep claude --direct` brings it up to date first, recreating
+it when it is gone (one line on stderr), and exits 4 without starting Claude Code when you
+changed it (`hep install gateway --harness claude-code --force` restores it), and 3 when no
+user-scope Gateway install manages those user settings (by path, or through a symlink to the
+same directory). Without `--direct`, `hep claude` starts `claude` with exactly the arguments
+given. Every argument after hep's own (`--direct`, then an optional `--`), `--help` included,
+goes to Claude Code; `claude` not on `PATH` exits 3. hep's `--json` and `--qa` mean nothing to
+a session and are refused (exit 2, the error as JSON with `--json`) whether they come before or
+after `claude`; put `--` before them to hand them to Claude Code.
 
 ### omp profiles
 

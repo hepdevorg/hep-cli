@@ -582,12 +582,7 @@ func claudeSettings(in PlanInput) (string, error) {
 		return file, noSymlinks(dir, file)
 	}
 
-	dir, err := dirVar(in.Source, "CLAUDE_CONFIG_DIR")
-	if err != nil || dir != "" {
-		return filepath.Join(dir, "settings.json"), err
-	}
-
-	return filepath.Join(in.Home, ".claude", "settings.json"), nil
+	return ClaudeUserSettings(in.Source, in.Home)
 }
 
 // noSymlinks refuses paths that are symlinks (missing ones are fine): a
@@ -620,21 +615,27 @@ func planClaude(in PlanInput) ([]Item, error) {
 
 	// Claude Code has no native sign-in for a public gateway; login mode uses
 	// the same helper, which then prints an access token (spec Step 3).
+	// Direct is the value a direct session overrides it with.
 	values := []struct {
-		value any
-		path  []string
+		value, direct string
+		path          []string
 	}{
-		{tokenCommand(in, "claude-code"), []string{"apiKeyHelper"}},
-		{in.Profile.Gateway, []string{"env", "ANTHROPIC_BASE_URL"}},
-		{"X-Harness-ID: claude-code", []string{"env", "ANTHROPIC_CUSTOM_HEADERS"}},
-		{"1", []string{"env", "CLAUDE_CODE_ENABLE_GATEWAY_MODEL_DISCOVERY"}},
+		{tokenCommand(in, "claude-code"), "", []string{"apiKeyHelper"}},
+		{in.Profile.Gateway, claudeAnthropicAPI, []string{"env", "ANTHROPIC_BASE_URL"}},
+		{"X-Harness-ID: claude-code", "", []string{"env", "ANTHROPIC_CUSTOM_HEADERS"}},
+		{"1", "0", []string{"env", "CLAUDE_CODE_ENABLE_GATEWAY_MODEL_DISCOVERY"}},
 		// Under the 15-minute access token of login mode (helperCache).
-		{strconv.FormatInt(helperCache.Milliseconds(), 10), []string{"env", "CLAUDE_CODE_API_KEY_HELPER_TTL_MS"}},
+		{strconv.FormatInt(helperCache.Milliseconds(), 10), "", []string{"env", "CLAUDE_CODE_API_KEY_HELPER_TTL_MS"}},
 	}
 
-	items := make([]Item, 0, len(values)+len(ClaudeAliases)+3)
+	items := make([]Item, 0, len(values)+len(ClaudeAliases)+4)
+	direct := claudeDirect{Env: make(map[string]string, len(values)+len(ClaudeAliases))}
 
 	for _, v := range values {
+		if err := direct.set(v.path, v.direct); err != nil {
+			return nil, err
+		}
+
 		value, err := item(file, KindJSON, v.value, v.path...)
 		if err != nil {
 			return nil, err
@@ -663,7 +664,12 @@ func planClaude(in PlanInput) ([]Item, error) {
 		return nil, err
 	}
 
-	return append(items, plugin...), nil
+	directItem, err := direct.item(file)
+	if err != nil {
+		return nil, err
+	}
+
+	return append(append(items, plugin...), directItem), nil
 }
 
 // ---------------------------------------------------------------- Codex

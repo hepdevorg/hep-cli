@@ -44,12 +44,18 @@ func main() {
 		Getwd:      os.Getwd,
 		OpenURL:    openURL,
 		EditBrain:  editBrain,
+		Exec:       execProgram,
 	}
 
 	code := cli.Execute(ctx, env, os.Args[1:])
 
 	stop()
 	os.Exit(code)
+}
+
+// execProgram replaces hep with the program at path, in hep's environment.
+func execProgram(path string, argv []string) error {
+	return syscall.Exec(path, argv, os.Environ()) //nolint:gosec // G204: a harness binary found on PATH.
 }
 
 // editBrain runs only the person's configured editor, never text from Brain.

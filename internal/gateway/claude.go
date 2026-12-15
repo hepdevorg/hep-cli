@@ -65,13 +65,9 @@ type ClaudeRegistration struct {
 func ReadClaudeRegistration(source config.Source, home string) (ClaudeRegistration, error) {
 	var registration ClaudeRegistration
 
-	dir, err := dirVar(source, "CLAUDE_CONFIG_DIR")
+	dir, err := claudeConfigDir(source, home)
 	if err != nil {
 		return registration, err
-	}
-
-	if dir == "" {
-		dir = filepath.Join(home, ".claude")
 	}
 
 	// Each file's member, as an object of keys (nil when absent).
@@ -184,6 +180,81 @@ func ClaudePlugin(profile Profile) string {
 	}
 
 	return name + "@" + ClaudeMarketplace
+}
+
+// claudeConfigDir is Claude Code's configuration directory: CLAUDE_CONFIG_DIR,
+// else ~/.claude.
+func claudeConfigDir(source config.Source, home string) (string, error) {
+	dir, err := dirVar(source, "CLAUDE_CONFIG_DIR")
+	if err != nil || dir != "" {
+		return dir, err
+	}
+
+	return filepath.Join(home, ".claude"), nil
+}
+
+// ClaudeUserSettings is Claude Code's user settings file.
+func ClaudeUserSettings(source config.Source, home string) (string, error) {
+	dir, err := claudeConfigDir(source, home)
+
+	return filepath.Join(dir, "settings.json"), err
+}
+
+// claudeAnthropicAPI is Anthropic's own API, which Claude Code uses with
+// the person's claude.ai login when no gateway is set.
+const claudeAnthropicAPI = "https://api.anthropic.com"
+
+// ClaudeDirectFile is the direct-session settings file next to the Claude
+// Code user settings file settings.
+func ClaudeDirectFile(settings string) string {
+	return filepath.Join(filepath.Dir(settings), "hep-direct.settings.json")
+}
+
+// ClaudeDirectValue reports whether a managed value of a Claude Code install
+// is its direct-session settings file, the only whole file it writes.
+func ClaudeDirectValue(value ValueRecord) bool { return value.Kind == KindFile }
+
+// claudeDirect is the direct-session settings (`hep claude --direct`).
+// Passed to Claude Code with --settings, they outrank the user settings key
+// by key, so the session runs on the person's own login and Anthropic's
+// models. Claude Code 2.1.309 treats an empty apiKeyHelper as none, an
+// empty env value as unset, and an empty modelPicker as no extra rows
+// (hepdevorg/planning#359).
+type claudeDirect struct {
+	APIKeyHelper string            `json:"apiKeyHelper"`
+	Env          map[string]string `json:"env"`
+	ModelPicker  claudePicker      `json:"modelPicker"`
+}
+
+// set records value as the direct-session override of the setting at path.
+func (d *claudeDirect) set(path []string, value string) error {
+	switch {
+	case slices.Equal(path, []string{"apiKeyHelper"}):
+		d.APIKeyHelper = value
+	case len(path) == 2 && path[0] == "env":
+		d.Env[path[1]] = value
+	default:
+		return fmt.Errorf("claude-code: no direct-session override for %s", strings.Join(path, "."))
+	}
+
+	return nil
+}
+
+// item is d, with every alias mapping unset, as the direct-session file next
+// to the user settings file settings.
+func (d claudeDirect) item(settings string) (Item, error) {
+	for _, alias := range ClaudeAliases {
+		d.Env[alias.Variable] = ""
+	}
+
+	d.ModelPicker.Options = []ClaudeRow{}
+
+	body, err := sonic.ConfigStd.MarshalIndent(d, "", "  ")
+	if err != nil {
+		return Item{}, err
+	}
+
+	return Item{File: ClaudeDirectFile(settings), Kind: KindFile, Value: append(body, '\n'), Mode: 0o600}, nil
 }
 
 // ClaudeModelValue reports whether a managed value of a Claude Code install

@@ -140,6 +140,8 @@ type fixture struct {
 	brainURL   string
 	agnthub    *registry.Pin
 	skillsTree string
+	// execs records the programs hep replaced itself with: path, then argv.
+	execs [][]string
 }
 
 const modelList = `{"data":[
@@ -319,6 +321,11 @@ func (f *fixture) run(stdin string, args ...string) (stdout, stderr string, code
 		Executable:  func() (string, error) { return f.self, nil },
 		ReadSecret:  f.readSecret,
 		OpenURL:     f.openURL,
+		Exec: func(path string, argv []string) error {
+			f.execs = append(f.execs, append([]string{path}, argv...))
+
+			return nil
+		},
 		Getwd: func() (string, error) {
 			if f.cwd != "" {
 				return f.path(f.cwd), nil

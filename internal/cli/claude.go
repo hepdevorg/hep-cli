@@ -452,7 +452,7 @@ func runModelsOnly(ctx context.Context, env *Env, cmd *cobra.Command, flags inst
 	plan, err := run.service.PlanInstall(ctx, gateway.InstallRequest{
 		Product: gateway.ProductGateway, Profile: run.profile, Auth: install.Auth, Scope: install.Scope,
 		Harnesses: []gateway.Detected{{Harness: harness, Version: version, Found: true, Known: true}},
-		Models:    models, ModelsOnly: true, Force: flags.force,
+		Models:    models, Only: gateway.ClaudeModelValue, Force: flags.force,
 	})
 	if err != nil {
 		return err

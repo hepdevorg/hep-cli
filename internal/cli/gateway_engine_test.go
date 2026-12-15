@@ -959,8 +959,13 @@ func TestGatewayPrunedDirectoryRecovers(t *testing.T) {
 	settings := f.path(claudeSettings)
 	installed := f.read(claudeSettings)
 
+	// Uninstall removes files in path order: the direct-session settings
+	// were removed and recorded before settings.json.
 	f.editManifest(func(manifest *gateway.Manifest) {
-		record := manifest.Installs["gateway/qa/claude-code"].Files[settings]
+		files := manifest.Installs["gateway/qa/claude-code"].Files
+		delete(files, f.path(".claude/hep-direct.settings.json"))
+
+		record := files[settings]
 		record.Pending = &gateway.Pending{From: sha(installed), Target: record.Target}
 	})
 
