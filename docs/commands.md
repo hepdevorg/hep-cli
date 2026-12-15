@@ -639,14 +639,21 @@ settings (`~/.claude/settings.json`, or `$CLAUDE_CONFIG_DIR/settings.json`) also
 | `enabledPlugins["hep@hepos"]` | `true` (`hep-qa@hepos` with `--env qa`) |
 
 hep never writes `CLAUDE_CODE_DISABLE_NONESSENTIAL_TRAFFIC`, which turns the plugin's
-auto-update off. After writing, it runs `claude plugin install hep@hepos --scope user`
-(`hep-qa@hepos` for QA); when that fails, Claude Code installs the plugin from the declared
-marketplace when it next starts. The plugin brings hepos MCP Gateway as a remote server that
-Claude Code signs in to itself (`/mcp`), so `hep install hepm` no longer adds hepm to Claude Code,
-and `hep install gateway --harness claude-code` removes the `hepm` server an earlier hep added
-there. Every value is in hep's manifest: a re-install changes only what differs, and
-`hep uninstall gateway --harness claude-code` removes the models, the picker rows, the
-marketplace and the plugin entry with the rest. `--scope project` writes only the model
+auto-update off. Claude Code installs a plugin only from a marketplace it has added (declaring
+one in settings is not enough), and adding one rewrites its settings entry without `autoUpdate`.
+So the first time, after you confirm, hep runs `claude plugin marketplace add
+hepdevorg/hep-plugin` and `claude plugin install hep@hepos --scope user` (`hep-qa@hepos` for
+QA), then plans and writes its own settings on top (refusing, exit 4, when the file changed
+while you confirmed). A failure is reported with the commands to run later; without `claude` on
+`PATH` hep only declares the marketplace and enables the plugin, and you may need
+`/plugin marketplace add hepdevorg/hep-plugin` in Claude Code. The plugin brings hepos MCP
+Gateway as a remote server that Claude Code signs in to itself (`/mcp`), so `hep install hepm`
+no longer adds hepm to Claude Code, and `hep install gateway --harness claude-code` removes the
+`hepm` server an earlier hep added there. Every value is in hep's manifest: a re-install
+changes only what differs (and runs no `claude` command), and
+`hep uninstall gateway --harness claude-code` restores the settings, then runs
+`claude plugin uninstall <plugin> --scope user` and `claude plugin marketplace remove hepos`
+(or names the `/plugin` commands when `claude` is not on `PATH`). `--scope project` writes only the model
 mappings (Claude Code reads `modelPicker` only from user settings) and registers no plugin. The
 picker needs Claude Code 2.1.242 and `behavesAs` 2.1.257, the minimum hep supports.
 

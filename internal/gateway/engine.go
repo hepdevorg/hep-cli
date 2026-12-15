@@ -776,24 +776,9 @@ func applyOne(change *Change, backup string) (created bool, err error) {
 // writeChange is applyOne's write, under the harness's lock (nil when the
 // file has none).
 func writeChange(change *Change, backup string, lock *harnessLock) (created bool, err error) {
-	// Everything the plan relied on is checked under the lock: the target,
-	// the file's identity and mode, and its bytes.
-	id, err := identify(change.Path)
-	if err != nil {
+	// Everything the plan relied on is checked under the lock.
+	if err = change.unchanged(); err != nil {
 		return false, err
-	}
-
-	if !id.same(change.id) {
-		return false, errStale
-	}
-
-	current, exists, _, err := readFile(change.Path)
-	if err != nil {
-		return false, err
-	}
-
-	if exists != change.Existed || !bytes.Equal(current, change.Before) {
-		return false, errStale
 	}
 
 	if change.Delete {
@@ -832,6 +817,42 @@ func writeChange(change *Change, backup string, lock *harnessLock) (created bool
 	// The lock stays fresh through the temporary file's write and sync, and
 	// is checked once more right before the rename makes the write visible.
 	return created, writeFile(change.Path, change.After, change.Mode, lock.check)
+}
+
+// unchanged refuses a change whose file is no longer as planned: its
+// target, identity, mode or bytes.
+func (c *Change) unchanged() error {
+	id, err := identify(c.Path)
+	if err != nil {
+		return err
+	}
+
+	if !id.same(c.id) {
+		return errStale
+	}
+
+	current, exists, _, err := readFile(c.Path)
+	if err != nil {
+		return err
+	}
+
+	if exists != c.Existed || !bytes.Equal(current, c.Before) {
+		return errStale
+	}
+
+	return nil
+}
+
+// Unchanged refuses the plan when a file it changes is no longer as
+// planned, as applying it would; nothing is written.
+func (p *HarnessPlan) Unchanged() error {
+	for _, change := range p.Changes {
+		if err := change.unchanged(); err != nil {
+			return fmt.Errorf("%s %w", change.Path, err)
+		}
+	}
+
+	return nil
 }
 
 // claimed lists the values of items another install (another environment's)

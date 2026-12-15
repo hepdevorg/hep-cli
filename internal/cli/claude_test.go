@@ -2,7 +2,9 @@ package cli_test
 
 import (
 	"context"
+	"errors"
 	"fmt"
+	"io/fs"
 	"net/http"
 	"net/http/httptest"
 	"os"
@@ -16,6 +18,7 @@ import (
 	"github.com/bytedance/sonic"
 	"gopkg.in/yaml.v3"
 
+	"github.com/hepdevorg/hep-cli/internal/edit"
 	"github.com/hepdevorg/hep-cli/internal/exit"
 	"github.com/hepdevorg/hep-cli/internal/gateway"
 )
@@ -230,6 +233,112 @@ func TestClaudeInstallSetsUpModelsAndPlugin(t *testing.T) {
 	}
 
 	assertSame(t, before, withoutManifest(f.snapshot()), "uninstall")
+}
+
+// actAsClaude makes the fixture's claude change its user settings as Claude
+// Code 2.1.309 does: it installs a plugin only from a marketplace it added,
+// and adding one writes the marketplace's entry without autoUpdate.
+func (f *fixture) actAsClaude() {
+	added := false
+
+	f.onHarness = func(name string, args []string) error {
+		if name != "claude" {
+			return nil
+		}
+
+		body, err := os.ReadFile(f.path(claudeSettingsFile))
+		if err != nil && !errors.Is(err, fs.ErrNotExist) {
+			return err
+		}
+
+		if len(body) == 0 {
+			body = []byte("{}\n")
+		}
+
+		switch command := strings.Join(args, " "); {
+		case command == "plugin marketplace add hepdevorg/hep-plugin":
+			added = true
+			body, err = edit.JSONSet(body, []byte(`{"source":{"source":"github","repo":"hepdevorg/hep-plugin"}}`),
+				"extraKnownMarketplaces", "hepos")
+		case command == "plugin marketplace remove hepos":
+			added = false
+			body, err = edit.JSONDeletePrune(body, "extraKnownMarketplaces", "hepos")
+		case strings.HasPrefix(command, "plugin install ") && strings.HasSuffix(command, " --scope user"):
+			if !added {
+				return errors.New("Plugin hep not found in marketplace hepos")
+			}
+
+			body, err = edit.JSONSet(body, []byte("true"), "enabledPlugins", args[2])
+		case strings.HasPrefix(command, "plugin uninstall ") && strings.HasSuffix(command, " --scope user"):
+			body, err = edit.JSONDeletePrune(body, "enabledPlugins", args[2])
+		default:
+			return nil
+		}
+
+		if err != nil {
+			return err
+		}
+
+		settings := f.path(claudeSettingsFile)
+
+		return os.WriteFile(settings, body, 0o600) //nolint:gosec // G703: the test's own file.
+	}
+}
+
+// TestClaudePluginRegisteredBeforeSettings: hep adds the marketplace and
+// installs the plugin with Claude Code's commands before it writes its own
+// settings, so autoUpdate survives Claude Code's rewrite; a re-install runs
+// Claude Code no more, and uninstall removes the plugin and the marketplace.
+func TestClaudePluginRegisteredBeforeSettings(t *testing.T) {
+	t.Parallel()
+
+	f := newFixture(t)
+	f.models = claudeModelList
+	f.actAsClaude()
+	f.write(claudeSettingsFile, "{\n  \"theme\": \"dark\",\n  \"enabledPlugins\": {\"mine@other\": true}\n}\n")
+
+	if _, stderr, code := f.run(testKey, "install", "gateway", "--auth", "key", "--key-stdin", "--yes",
+		"--harness", "claude-code"); code != 0 || strings.Contains(stderr, "failed") {
+		t.Fatalf("install: exit %d: %s", code, stderr)
+	}
+
+	want := []string{
+		"claude plugin marketplace add hepdevorg/hep-plugin", "claude plugin install hep-qa@hepos --scope user",
+	}
+	if !reflect.DeepEqual(*f.ran, want) {
+		t.Fatalf("claude ran %q, want %q", *f.ran, want)
+	}
+
+	settings := f.claudeUserSettings()
+	if marketplace, ok := settings.Marketplaces["hepos"].(map[string]any); !ok || marketplace["autoUpdate"] != true ||
+		!settings.Enabled["hep-qa@hepos"] || !settings.Enabled["mine@other"] {
+		t.Fatalf("settings after install:\n%s", f.read(claudeSettingsFile))
+	}
+
+	snapshot := f.snapshot()
+
+	if stdout, stderr, code := f.run("", "install", "gateway", "--auth", "key", "--yes", "--harness",
+		"claude-code"); code != 0 || !strings.Contains(stdout, "up to date") || len(*f.ran) != len(want) {
+		t.Fatalf("re-install = %d, %q, %q; claude ran %q", code, stdout, stderr, *f.ran)
+	}
+
+	assertSame(t, snapshot, f.snapshot(), "re-install")
+
+	if _, stderr, code := f.run("", "uninstall", "gateway", "--harness", "claude-code", "--yes"); code != 0 ||
+		strings.Contains(stderr, "failed") {
+		t.Fatalf("uninstall: exit %d: %s", code, stderr)
+	}
+
+	want = append(want, "claude plugin uninstall hep-qa@hepos --scope user", "claude plugin marketplace remove hepos")
+	if !reflect.DeepEqual(*f.ran, want) {
+		t.Fatalf("claude ran %q, want %q", *f.ran, want)
+	}
+
+	settings = f.claudeUserSettings()
+	if _, ok := settings.Marketplaces["hepos"]; ok || settings.Enabled["hep-qa@hepos"] ||
+		!settings.Enabled["mine@other"] || !strings.Contains(f.read(claudeSettingsFile), `"theme": "dark"`) {
+		t.Fatalf("settings after uninstall:\n%s", f.read(claudeSettingsFile))
+	}
 }
 
 // TestClaudeModelsOnlyChangesOnlyModels: --models-only follows the gateway's

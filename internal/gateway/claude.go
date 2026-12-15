@@ -31,11 +31,26 @@ var ClaudeAliases = []ClaudeAlias{
 // in project and local settings.
 const claudeModelPicker = "modelPicker"
 
-// claudeMarketplace is the hepos plugin marketplace's name and repository.
+// ClaudeMarketplace is the hepos plugin marketplace's name, and
+// ClaudeMarketplaceRepo the GitHub repository it is added from.
 const (
-	claudeMarketplace     = "hepos"
-	claudeMarketplaceRepo = "hepdevorg/hep-plugin"
+	ClaudeMarketplace     = "hepos"
+	ClaudeMarketplaceRepo = "hepdevorg/hep-plugin"
 )
+
+// ClaudeMarketplaceManaged reports whether install manages the hepos
+// marketplace's entry in Claude Code's settings.
+func ClaudeMarketplaceManaged(install *Install) bool {
+	for _, record := range install.Files {
+		if slices.ContainsFunc(record.Values, func(v ValueRecord) bool {
+			return v.Kind == KindJSON && slices.Equal(v.Path, []string{"extraKnownMarketplaces", ClaudeMarketplace})
+		}) {
+			return true
+		}
+	}
+
+	return false
+}
 
 // ClaudePlugin is the hepos plugin for profile in the hepos marketplace:
 // hep@hepos for prod, hep-<env>@hepos otherwise.
@@ -45,7 +60,7 @@ func ClaudePlugin(profile Profile) string {
 		name += "-" + profile.Name
 	}
 
-	return name + "@" + claudeMarketplace
+	return name + "@" + ClaudeMarketplace
 }
 
 // ClaudeModelValue reports whether a managed value of a Claude Code install
@@ -249,9 +264,9 @@ func planClaudeModels(in PlanInput, file string) ([]Item, error) {
 // and enables the environment's plugin in Claude Code's user settings.
 func planClaudePlugin(in PlanInput, file string) ([]Item, error) {
 	marketplace, err := item(file, KindJSON, map[string]any{
-		"source":     map[string]any{"source": "github", "repo": claudeMarketplaceRepo},
+		"source":     map[string]any{"source": "github", "repo": ClaudeMarketplaceRepo},
 		"autoUpdate": true,
-	}, "extraKnownMarketplaces", claudeMarketplace)
+	}, "extraKnownMarketplaces", ClaudeMarketplace)
 	if err != nil {
 		return nil, err
 	}
@@ -308,7 +323,7 @@ func ReadClaudeState(install *Install, profile Profile) (ClaudeState, error) {
 			}
 		}
 
-		if _, state.Registered, err = edit.JSONGet(content, "extraKnownMarketplaces", claudeMarketplace); err != nil {
+		if _, state.Registered, err = edit.JSONGet(content, "extraKnownMarketplaces", ClaudeMarketplace); err != nil {
 			return state, err
 		}
 

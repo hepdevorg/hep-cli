@@ -102,6 +102,12 @@ func (r *gatewayRun) installLogin(ctx context.Context, selected []gateway.Detect
 		request.Models, request.ModelsUnlisted = r.claudeLoginModels(ctx, selected)
 	}
 
+	// Claude Code's own commands change its settings, before hep plans them
+	// under the lock.
+	if _, err = r.registerClaudePlugin(ctx, plan); err != nil {
+		return err
+	}
+
 	unlock, err := r.service.Lock()
 	if err != nil {
 		return err
@@ -123,7 +129,7 @@ func (r *gatewayRun) installLogin(ctx context.Context, selected []gateway.Detect
 		return err
 	}
 
-	if err = r.finishClaude(ctx, plan); err != nil {
+	if err = r.finishClaude(plan); err != nil {
 		return err
 	}
 

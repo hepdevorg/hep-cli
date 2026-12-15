@@ -467,10 +467,12 @@ func runInstall(ctx context.Context, env *Env, cmd *cobra.Command, flags install
 		fmt.Fprintf(run.errOut(), "hep: skipped a model with an invalid ID: %q\n", id)
 	}
 
-	plan, err := run.service.PlanInstall(ctx, gateway.InstallRequest{
+	request := gateway.InstallRequest{
 		Product: gateway.ProductGateway, Profile: run.profile, Auth: flags.auth, Scope: flags.scope,
 		Harnesses: selected, Models: models, Key: key, MakeDefault: flags.makeDefault, Force: flags.force,
-	})
+	}
+
+	plan, err := run.service.PlanInstall(ctx, request)
 	if err != nil {
 		return err
 	}
@@ -502,6 +504,18 @@ func runInstall(ctx context.Context, env *Env, cmd *cobra.Command, flags install
 		}
 	}
 
+	// Claude Code's own commands change its settings: plan again after them.
+	registered, err := run.registerClaudePlugin(ctx, plan)
+	if err != nil {
+		return err
+	}
+
+	if registered {
+		if plan, err = run.service.PlanInstall(ctx, request); err != nil {
+			return err
+		}
+	}
+
 	if err = run.service.Apply(plan); err != nil {
 		return err
 	}
@@ -512,7 +526,7 @@ func runInstall(ctx context.Context, env *Env, cmd *cobra.Command, flags install
 		return err
 	}
 
-	return run.finishClaude(ctx, plan)
+	return run.finishClaude(plan)
 }
 
 // selectHarnesses resolves --harness, or asks, or (with --yes) takes every
@@ -1178,6 +1192,8 @@ func gatewayUninstallCommand(env *Env) *cobra.Command {
 			if err = run.service.ApplyUninstall(plan); err != nil {
 				return errors.Join(append(logoutErrs, err)...)
 			}
+
+			run.unregisterClaudePlugin(cmd.Context(), removed)
 
 			// The extensions are gone; so is what they reported.
 			for _, install := range removed {

@@ -82,24 +82,121 @@ func (r *gatewayRun) claudeLoginModels(
 	return models, false
 }
 
-// finishClaude completes a user-scope Gateway install of Claude Code in plan:
-// it removes the hepos MCP Gateway server hep added to Claude Code before
-// (the hepos plugin serves it now, signed in by Claude Code itself) and
-// installs the environment's plugin with Claude Code's own command. The
-// caller holds the gateway lock.
-func (r *gatewayRun) finishClaude(ctx context.Context, plan *gateway.InstallPlan) error {
+// claudeUserPlan is the user-scope Claude Code plan of plan, if any.
+func claudeUserPlan(plan *gateway.InstallPlan) (*gateway.HarnessPlan, bool) {
 	i := slices.IndexFunc(plan.Plans, func(p gateway.HarnessPlan) bool { return p.ID == claudeCode })
 	if i < 0 || plan.Request.Scope == gateway.ScopeProject {
+		return nil, false
+	}
+
+	return &plan.Plans[i], true
+}
+
+// registerClaudePlugin adds the hepos marketplace and installs the
+// environment's plugin with Claude Code's own commands, when plan sets up
+// Claude Code at user scope and hep does not manage the marketplace there
+// yet. Claude Code installs a plugin only from a marketplace it has added
+// (declaring it in settings is not enough), and adding one rewrites its
+// settings entry without autoUpdate; so this runs before hep plans the
+// settings it writes, which then add autoUpdate. It reports whether Claude
+// Code ran, so the caller plans again.
+func (r *gatewayRun) registerClaudePlugin(ctx context.Context, plan *gateway.InstallPlan) (bool, error) {
+	claude, ok := claudeUserPlan(plan)
+	if !ok {
+		return false, nil
+	}
+
+	// What the person confirmed must still be what hep planned on, even
+	// though hep plans again once Claude Code has changed its settings.
+	if err := claude.Unchanged(); err != nil {
+		return false, err
+	}
+
+	installs, err := r.service.Installed(gateway.ProductGateway, r.profile)
+	if err != nil {
+		return false, err
+	}
+
+	if slices.ContainsFunc(installs, func(i *gateway.Install) bool {
+		return i.Harness == claudeCode && gateway.ClaudeMarketplaceManaged(i)
+	}) {
+		return false, nil
+	}
+
+	plugin := gateway.ClaudePlugin(r.profile)
+
+	if claude.Path == "" {
+		fmt.Fprintf(r.errOut(), "hep: claude is not on PATH; hep declares the %s marketplace and enables %s in "+
+			"Claude Code's settings; if Claude Code does not list the plugin, run `/plugin marketplace add %s` "+
+			"in Claude Code\n", gateway.ClaudeMarketplace, plugin, gateway.ClaudeMarketplaceRepo)
+
+		return false, nil
+	}
+
+	commands := [][]string{
+		{"plugin", "marketplace", "add", gateway.ClaudeMarketplaceRepo},
+		{"plugin", "install", plugin, "--scope", "user"},
+	}
+
+	for _, args := range commands {
+		if out, err := r.service.Run(ctx, claude.Path, args...); err != nil {
+			fmt.Fprintf(r.errOut(), "hep: `claude %s` failed (%s); once it works, run `claude plugin install "+
+				"%s --scope user`, or `/plugin marketplace add %s` in Claude Code\n", strings.Join(args, " "),
+				shorten(firstLine(string(out), err.Error())), plugin, gateway.ClaudeMarketplaceRepo)
+
+			break
+		}
+	}
+
+	return true, nil
+}
+
+// unregisterClaudePlugin undoes registerClaudePlugin for removed installs of
+// Claude Code that registered the plugin, once hep restored its settings:
+// it uninstalls the plugin and removes the hepos marketplace with Claude
+// Code's own commands.
+func (r *gatewayRun) unregisterClaudePlugin(ctx context.Context, removed []*gateway.Install) {
+	if !slices.ContainsFunc(removed, func(i *gateway.Install) bool {
+		return i.Harness == claudeCode && gateway.ClaudeMarketplaceManaged(i)
+	}) {
+		return
+	}
+
+	plugin := gateway.ClaudePlugin(r.profile)
+
+	detected := r.service.Detect(ctx)
+
+	i := slices.IndexFunc(detected, func(d gateway.Detected) bool { return d.ID == claudeCode && d.Found })
+	if i < 0 {
+		fmt.Fprintf(r.errOut(), "hep: claude is not on PATH; remove the plugin in Claude Code with `/plugin "+
+			"uninstall %s` and `/plugin marketplace remove %s`\n", plugin, gateway.ClaudeMarketplace)
+
+		return
+	}
+
+	claude := detected[i]
+
+	for _, args := range [][]string{
+		{"plugin", "uninstall", plugin, "--scope", "user"},
+		{"plugin", "marketplace", "remove", gateway.ClaudeMarketplace},
+	} {
+		if out, err := r.service.Run(ctx, claude.Path, args...); err != nil {
+			fmt.Fprintf(r.errOut(), "hep: `claude %s` failed (%s)\n", strings.Join(args, " "),
+				shorten(firstLine(string(out), err.Error())))
+		}
+	}
+}
+
+// finishClaude completes a user-scope Gateway install of Claude Code in
+// plan: it removes the hepos MCP Gateway server hep added to Claude Code
+// before (the hepos plugin serves it now, signed in by Claude Code itself).
+// The caller holds the gateway lock.
+func (r *gatewayRun) finishClaude(plan *gateway.InstallPlan) error {
+	if _, ok := claudeUserPlan(plan); !ok {
 		return nil
 	}
 
-	if err := r.dropClaudeHepm(); err != nil {
-		return err
-	}
-
-	r.installClaudePlugin(ctx, plan.Plans[i].Detected)
-
-	return nil
+	return r.dropClaudeHepm()
 }
 
 // dropClaudeHepm uninstalls hepos MCP Gateway from Claude Code for this
@@ -136,25 +233,6 @@ func (r *gatewayRun) dropClaudeHepm() error {
 		hepm.name, gateway.ClaudePlugin(r.profile))
 
 	return nil
-}
-
-// installClaudePlugin runs `claude plugin install <plugin> --scope user`.
-// The settings hep wrote already declare the marketplace and enable the
-// plugin, so Claude Code also fetches it when it next starts: a failure
-// here is only reported.
-func (r *gatewayRun) installClaudePlugin(ctx context.Context, claude gateway.Detected) {
-	plugin := gateway.ClaudePlugin(r.profile)
-
-	if claude.Path == "" {
-		fmt.Fprintf(r.errOut(), "hep: claude is not on PATH; Claude Code installs %s when it next starts\n", plugin)
-
-		return
-	}
-
-	if out, err := r.service.Run(ctx, claude.Path, "plugin", "install", plugin, "--scope", "user"); err != nil {
-		fmt.Fprintf(r.errOut(), "hep: `claude plugin install %s --scope user` failed (%s); Claude Code installs it "+
-			"when it next starts\n", plugin, shorten(strings.TrimSpace(firstLine(string(out), err.Error()))))
-	}
 }
 
 // firstLine is the first non-empty line of text, else fallback.
