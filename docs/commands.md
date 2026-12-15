@@ -1236,8 +1236,8 @@ omp Chat prompt says so. hep exposes Flows commands to no harness as a tool.
 approval still covers its code. Sign in with `hep login --env qa` (use `prod` for production).
 Use the same `--env` throughout a workflow.
 
-The CLI consumes the [Approvals Go client](https://github.com/hepdevorg/hepos-approvals/tree/main/client)
-and [Todo's Go client](https://github.com/hepdevorg/hept/tree/main/client).
+The CLI uses the public [Approvals Go client](../pkg/approvals)
+and [Todo Go client](../pkg/todo).
 [Planning #91](https://github.com/hepdevorg/planning/issues/91) owns Approvals
 CLI/MCP qualification; [Planning #100](https://github.com/hepdevorg/planning/issues/100)
 owns the Todo API/MCP/CLI contract and hosted qualification.

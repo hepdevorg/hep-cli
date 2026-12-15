@@ -9,8 +9,9 @@ import (
 	"sync/atomic"
 	"time"
 
-	heptclient "github.com/hepdevorg/hept/client"
 	"github.com/spf13/cobra"
+
+	heptclient "github.com/hepdevorg/hep-cli/pkg/todo"
 
 	"github.com/hepdevorg/hep-cli/internal/gateway"
 )

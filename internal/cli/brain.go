@@ -17,7 +17,7 @@ import (
 
 	"github.com/spf13/cobra"
 
-	brainclient "github.com/hepdevorg/brains/client"
+	brainclient "github.com/hepdevorg/hep-cli/pkg/brain"
 
 	"github.com/hepdevorg/hep-cli/internal/exit"
 	"github.com/hepdevorg/hep-cli/internal/gateway"

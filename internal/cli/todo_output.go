@@ -9,7 +9,7 @@ import (
 	"github.com/bytedance/sonic"
 	"github.com/spf13/cobra"
 
-	"github.com/hepdevorg/hept/client"
+	client "github.com/hepdevorg/hep-cli/pkg/todo"
 )
 
 type todoNoClaim struct {

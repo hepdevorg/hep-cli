@@ -9,7 +9,7 @@ import (
 
 	"github.com/bytedance/sonic"
 
-	brainclient "github.com/hepdevorg/brains/client"
+	brainclient "github.com/hepdevorg/hep-cli/pkg/brain"
 
 	"github.com/hepdevorg/hep-cli/internal/exit"
 )

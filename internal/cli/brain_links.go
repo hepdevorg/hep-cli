@@ -10,7 +10,7 @@ import (
 	"github.com/yuin/goldmark/text"
 	"github.com/yuin/goldmark/util"
 
-	brainclient "github.com/hepdevorg/brains/client"
+	brainclient "github.com/hepdevorg/hep-cli/pkg/brain"
 )
 
 var brainMarkdown = goldmark.DefaultParser()

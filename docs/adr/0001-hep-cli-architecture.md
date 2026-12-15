@@ -19,8 +19,10 @@ it serves nothing and holds no shared state.
 ## Decisions
 
 1. **Shape.** Go, one binary `hep`, a cobra command tree in `internal/cli`. Each product gets
-   one subcommand group backed by that product's own client package; hep never implements a
-   product protocol a second time (hep-cli#3). Unlike the hepos services, hep uses no Fx: a
+   one subcommand group backed by a public client in `pkg/<product>`. The CLI originally
+   imported those clients from private service modules (hep-cli#3). Public builds must
+   work without repository credentials, so the reusable client contract now lives here.
+   Unlike the hepos services, hep uses no Fx: a
    command has no lifecycle beyond its run. Every command reads its streams, environment and
    credential store from one `cli.Env`, so tests run real commands against fixture home
    directories, and nothing reads the process environment directly (lint-enforced).
@@ -97,7 +99,7 @@ it serves nothing and holds no shared state.
    public release (owner decision D7). The first release's Todo and Approvals prerequisite
    (backlog decision #13, hep-cli#8) was accepted in [planning#149](https://github.com/hepdevorg/planning/issues/149).
    `make release-public` publishes stable binaries and the Homebrew formula to a public
-   distribution repository and the container to GHCR. The Go source stays private.
+   distribution repository and the container to GHCR. The CLI source is public.
 
 ## Consequences
 
