@@ -174,9 +174,10 @@ type InstallRequest struct {
 	// ModelsUnlisted: the gateway's model listing could not be read; Claude
 	// Code's model settings stay as the previous install left them.
 	ModelsUnlisted bool
-	// ModelsOnly changes only Claude Code's model settings (a model
-	// refresh); every other value stays as it is.
-	ModelsOnly bool
+	// Only, when set, makes a Claude Code install change only the values it
+	// reports (ClaudeModelValue for a model refresh, ClaudeDirectValue for
+	// the direct-session settings); every other value stays as it is.
+	Only func(ValueRecord) bool
 }
 
 // HarnessPlan is the changes for one harness.
@@ -261,8 +262,8 @@ func (s *Service) PlanInstall(ctx context.Context, request InstallRequest) (*Ins
 	runsHep := func(d Detected) bool {
 		switch request.Product {
 		case ProductGateway:
-			// A model refresh writes no command that runs hep.
-			return !request.ModelsOnly && d.RunsHep(request.Auth)
+			// A refresh of some values writes no command that runs hep.
+			return request.Only == nil && d.RunsHep(request.Auth)
 		case ProductRegistry:
 			// The Registry's configuration names its tools, never hep.
 			return false
@@ -312,12 +313,12 @@ func (s *Service) PlanInstall(ctx context.Context, request InstallRequest) (*Ins
 		}
 
 		keep := claudeKeep(request, detected)
-		if request.ModelsOnly {
+		if request.Only != nil {
 			if keep == nil {
-				return nil, errors.New("install request: a model refresh is for hepos Gateway in Claude Code only")
+				return nil, errors.New("install request: a partial refresh is for hepos Gateway in Claude Code only")
 			}
 
-			items = slices.DeleteFunc(items, func(it Item) bool { return !ClaudeModelValue(it.record()) })
+			items = slices.DeleteFunc(items, func(it Item) bool { return !request.Only(it.record()) })
 		}
 
 		key := installKey(request.Product, request.Profile.Name, detected.Target())
@@ -379,14 +380,14 @@ func (s *Service) PlanInstall(ctx context.Context, request InstallRequest) (*Ins
 }
 
 // claudeKeep is what a Gateway install of Claude Code leaves as it is: every
-// value but the model settings in a model refresh, the model settings when
+// value but the refreshed ones in a partial refresh, the model settings when
 // the listing could not be read.
 func claudeKeep(request InstallRequest, detected Detected) func(ValueRecord) bool {
 	switch {
 	case request.Product != ProductGateway || detected.ID != "claude-code":
 		return nil
-	case request.ModelsOnly:
-		return func(v ValueRecord) bool { return !ClaudeModelValue(v) }
+	case request.Only != nil:
+		return func(v ValueRecord) bool { return !request.Only(v) }
 	case request.ModelsUnlisted:
 		return ClaudeModelValue
 	default:
@@ -648,6 +649,25 @@ func (s *Service) Installed(product string, profile Profile) ([]*Install, error)
 	}
 
 	return installs, nil
+}
+
+// ClaudeUserInstall is the hepos Gateway install, of any environment, that
+// manages the Claude Code user settings file settings (nil when none).
+func (s *Service) ClaudeUserInstall(settings string) (*Install, error) {
+	manifest, err := s.loadManifest()
+	if err != nil {
+		return nil, err
+	}
+
+	for _, key := range manifest.sortedKeys() {
+		install := manifest.Installs[key]
+		if install.Product == ProductGateway && install.Harness == "claude-code" &&
+			claudeSettingsPath(install) == settings {
+			return install, nil
+		}
+	}
+
+	return nil, nil
 }
 
 // Drift lists the managed values of install that changed since hep wrote
