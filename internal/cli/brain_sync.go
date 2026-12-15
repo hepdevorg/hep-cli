@@ -60,7 +60,9 @@ func (c *brainCommands) sync() *cobra.Command {
 }
 
 // brainPick chooses the scopes a checkout includes from those Brain offers
-// for its project; personal ones go to the gitignored personal file.
+// for its project. Only the project and the company are shared in
+// .brain.yaml; the others resolve from the person's own sign-in (their
+// division, team or self), so they go to the gitignored personal file.
 type brainPick func(offered []string) ([]string, error)
 
 // initCheckout writes .brain.yaml for project (inferred when the command
@@ -127,9 +129,9 @@ func (c *brainCommands) initCheckout(cmd *cobra.Command, project string, pick br
 		}
 	}
 
-	committed := slices.DeleteFunc(slices.Clone(scopes), func(scope string) bool {
-		return !brainScopePath(scope, project, false)
-	})
+	shared := func(scope string) bool { return scope == "/projects/"+project || scope == "/company" }
+	committed := slices.DeleteFunc(slices.Clone(scopes), func(scope string) bool { return !shared(scope) })
+	personal := slices.DeleteFunc(slices.Clone(scopes), shared)
 
 	starter, err := brainStarter(project, chain, committed)
 	if err != nil {
@@ -141,8 +143,8 @@ func (c *brainCommands) initCheckout(cmd *cobra.Command, project string, pick br
 		return err
 	}
 
-	if len(committed) < len(scopes) {
-		if err := writeBrainPersonal(checkout, scopes, project); err != nil {
+	if len(personal) > 0 {
+		if err := writeBrainPersonal(checkout, personal); err != nil {
 			return err
 		}
 	}
@@ -172,15 +174,13 @@ func brainStarter(project string, chain, scopes []string) ([]byte, error) {
 	return body, nil
 }
 
-// writeBrainPersonal includes the personal scopes of scopes from the
-// gitignored personal selection file, which must not exist yet.
-func writeBrainPersonal(checkout *brainCheckoutFS, scopes []string, project string) error {
+// writeBrainPersonal includes scopes from the gitignored personal selection
+// file, which must not exist yet.
+func writeBrainPersonal(checkout *brainCheckoutFS, scopes []string) error {
 	cfg := brainPersonalConfig{Version: 1}
 
 	for _, scope := range scopes {
-		if !brainScopePath(scope, project, false) {
-			cfg.Include = append(cfg.Include, brainclient.Selector{Scope: scope})
-		}
+		cfg.Include = append(cfg.Include, brainclient.Selector{Scope: scope})
 	}
 
 	body, err := yaml.Marshal(&cfg)

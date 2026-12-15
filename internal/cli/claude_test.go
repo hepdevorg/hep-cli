@@ -13,11 +13,14 @@ import (
 	"reflect"
 	"slices"
 	"strings"
+	"syscall"
 	"testing"
+	"time"
 
 	"github.com/bytedance/sonic"
 	"gopkg.in/yaml.v3"
 
+	"github.com/hepdevorg/hep-cli/internal/credentials"
 	"github.com/hepdevorg/hep-cli/internal/edit"
 	"github.com/hepdevorg/hep-cli/internal/exit"
 	"github.com/hepdevorg/hep-cli/internal/gateway"
@@ -238,9 +241,7 @@ func TestClaudeInstallSetsUpModelsAndPlugin(t *testing.T) {
 // actAsClaude makes the fixture's claude change its user settings as Claude
 // Code 2.1.309 does: it installs a plugin only from a marketplace it added,
 // and adding one writes the marketplace's entry without autoUpdate.
-func (f *fixture) actAsClaude() {
-	added := false
-
+func (f *fixture) actAsClaude(added bool) {
 	f.onHarness = func(name string, args []string) error {
 		if name != "claude" {
 			return nil
@@ -294,7 +295,7 @@ func TestClaudePluginRegisteredBeforeSettings(t *testing.T) {
 
 	f := newFixture(t)
 	f.models = claudeModelList
-	f.actAsClaude()
+	f.actAsClaude(false)
 	f.write(claudeSettingsFile, "{\n  \"theme\": \"dark\",\n  \"enabledPlugins\": {\"mine@other\": true}\n}\n")
 
 	if _, stderr, code := f.run(testKey, "install", "gateway", "--auth", "key", "--key-stdin", "--yes",
@@ -338,6 +339,173 @@ func TestClaudePluginRegisteredBeforeSettings(t *testing.T) {
 	if _, ok := settings.Marketplaces["hepos"]; ok || settings.Enabled["hep-qa@hepos"] ||
 		!settings.Enabled["mine@other"] || !strings.Contains(f.read(claudeSettingsFile), `"theme": "dark"`) {
 		t.Fatalf("settings after uninstall:\n%s", f.read(claudeSettingsFile))
+	}
+}
+
+// TestClaudeUninstallKeepsPluginHepDidNotAdd: when the person added the
+// marketplace and installed the plugin first (the plugin's own setup), hep
+// records nothing it added, and uninstall leaves both as they were.
+func TestClaudeUninstallKeepsPluginHepDidNotAdd(t *testing.T) {
+	t.Parallel()
+
+	f := newFixture(t)
+	f.models = claudeModelList
+	f.actAsClaude(true)
+	f.write(claudeSettingsFile, `{"extraKnownMarketplaces": {"hepos": {"source": {"source": "github", "repo": `+
+		`"hepdevorg/hep-plugin"}}}, "enabledPlugins": {"hep-qa@hepos": true}}`+"\n")
+
+	if _, stderr, code := f.run(testKey, "install", "gateway", "--auth", "key", "--key-stdin", "--yes",
+		"--harness", "claude-code"); code != 0 {
+		t.Fatalf("install: exit %d: %s", code, stderr)
+	}
+
+	ran := len(*f.ran)
+
+	if _, stderr, code := f.run("", "uninstall", "gateway", "--harness", "claude-code", "--yes"); code != 0 {
+		t.Fatalf("uninstall: exit %d: %s", code, stderr)
+	}
+
+	if len(*f.ran) != ran {
+		t.Errorf("uninstall removed what the person had added: %q", (*f.ran)[ran:])
+	}
+
+	settings := f.claudeUserSettings()
+	if _, ok := settings.Marketplaces["hepos"]; !ok || !settings.Enabled["hep-qa@hepos"] {
+		t.Errorf("settings after uninstall:\n%s", f.read(claudeSettingsFile))
+	}
+}
+
+// TestClaudeUninstallKeepsMarketplaceInUse: uninstall removes the plugin hep
+// installed but keeps the marketplace hep added while the other
+// environment's plugin is installed from it (removing a marketplace
+// uninstalls its plugins).
+func TestClaudeUninstallKeepsMarketplaceInUse(t *testing.T) {
+	t.Parallel()
+
+	f := newFixture(t)
+	f.models = claudeModelList
+	f.actAsClaude(false)
+	f.write(".claude/plugins/installed_plugins.json",
+		`{"version": 2, "plugins": {"hep@hepos": [{"scope": "user"}]}}`+"\n")
+
+	if _, stderr, code := f.run(testKey, "install", "gateway", "--auth", "key", "--key-stdin", "--yes",
+		"--harness", "claude-code"); code != 0 {
+		t.Fatalf("install: exit %d: %s", code, stderr)
+	}
+
+	ran := len(*f.ran)
+
+	_, stderr, code := f.run("", "uninstall", "gateway", "--harness", "claude-code", "--yes")
+	if code != 0 || !strings.Contains(stderr, "kept the hepos marketplace") {
+		t.Fatalf("uninstall: exit %d: %s", code, stderr)
+	}
+
+	if got, want := (*f.ran)[ran:], []string{"claude plugin uninstall hep-qa@hepos --scope user"}; !reflect.DeepEqual(
+		got, want) {
+		t.Errorf("uninstall ran %q, want %q", got, want)
+	}
+}
+
+// TestClaudeModelsOnlyFollowsProject: a refresh of a project install
+// writes that project's settings, from whatever directory it runs in.
+func TestClaudeModelsOnlyFollowsProject(t *testing.T) {
+	t.Parallel()
+
+	f := newFixture(t)
+	f.models = claudeModelList
+
+	if _, stderr, code := f.run(testKey, "install", "gateway", "--auth", "key", "--key-stdin", "--yes",
+		"--harness", "claude-code", "--scope", "project"); code != 0 {
+		t.Fatalf("install: exit %d: %s", code, stderr)
+	}
+
+	f.models = strings.Replace(claudeModelList, `{"id":"local/qwen"`,
+		`{"id":"claude-opus-6","model_slug":null,"name":"Claude Opus 6","owned_by":"anthropic"},{"id":"local/qwen"`, 1)
+	f.cwd = "elsewhere"
+	f.write("elsewhere/README", "another checkout\n")
+
+	if stdout, stderr, code := f.run("", "install", "gateway", "--harness", "claude-code",
+		"--models-only"); code != 0 {
+		t.Fatalf("--models-only = %d, %q, %q", code, stdout, stderr)
+	}
+
+	if body := f.read("project/.claude/settings.local.json"); !strings.Contains(body,
+		`"ANTHROPIC_DEFAULT_OPUS_MODEL": "claude-opus-6"`) {
+		t.Errorf("the project's settings were not refreshed:\n%s", body)
+	}
+
+	if f.exists("elsewhere/.claude") {
+		t.Errorf("--models-only wrote into the directory it ran in: %s",
+			f.read("elsewhere/.claude/settings.local.json"))
+	}
+}
+
+// TestClaudeModelsOnlyBoundedBySignInLock: a login-mode refresh that would
+// wait for another hep's work on the sign-in gives up within its budget and
+// changes nothing.
+func TestClaudeModelsOnlyBoundedBySignInLock(t *testing.T) {
+	t.Parallel()
+
+	f := newFixture(t)
+	f.models = claudeModelList
+	f.login()
+
+	if _, stderr, code := f.run("", "install", "gateway", "--yes", "--harness", "claude-code"); code != 0 {
+		t.Fatalf("install: exit %d: %s", code, stderr)
+	}
+
+	// No cached token: the refresh must mint one, under the sign-in's lock.
+	for name := range f.ring.secrets {
+		if strings.HasPrefix(name, credentials.Service+"/session-qa.hepinfra.dev-") &&
+			!strings.HasSuffix(name, "-revoke") {
+			delete(f.ring.secrets, name)
+		}
+	}
+
+	lock, err := os.OpenFile(f.path(".local/state/hep/session/gateway/session-qa.hepinfra.dev.lock"),
+		os.O_RDWR|os.O_CREATE, 0o600)
+	if err != nil {
+		t.Fatal(err)
+	}
+
+	t.Cleanup(func() {
+		if err := lock.Close(); err != nil {
+			t.Error(err)
+		}
+	})
+
+	if err = syscall.Flock(int(lock.Fd()), syscall.LOCK_EX); err != nil {
+		t.Fatal(err)
+	}
+
+	snapshot := f.snapshot()
+	start := time.Now()
+
+	stdout, stderr, code := f.run("", "install", "gateway", "--harness", "claude-code", "--models-only")
+	if elapsed := time.Since(start); code != 0 || elapsed > 10*time.Second ||
+		!strings.Contains(stderr, "left as they were") {
+		t.Fatalf("--models-only while the sign-in is locked = %d after %s, %q, %q", code, elapsed, stdout, stderr)
+	}
+
+	assertSame(t, snapshot, f.snapshot(), "--models-only while the sign-in is locked")
+}
+
+// TestHepmYesSkipsClaudeOnly: `hep install hepm --yes` on a machine whose
+// only harness is Claude Code skips, as naming it does.
+func TestHepmYesSkipsClaudeOnly(t *testing.T) {
+	t.Parallel()
+
+	f := newFixture(t)
+
+	for _, name := range []string{"omp", "codex", "opencode", "pi"} {
+		if err := os.Remove(f.path("bin/" + name)); err != nil {
+			t.Fatal(err)
+		}
+	}
+
+	if _, stderr, code := f.run("", "install", "hepm", "--yes"); code != 0 || !strings.Contains(stderr,
+		"skipped") {
+		t.Fatalf("install hepm --yes = %d, %q", code, stderr)
 	}
 }
 
@@ -737,7 +905,8 @@ func TestClaudeInstallOffersBrain(t *testing.T) {
 
 	f.terminal = true
 
-	_, stderr, code := f.run("y\n2\n\n", "install", "gateway", "--auth", "key", "--harness", "claude-code")
+	// Untick /people/self; the team stays ticked.
+	_, stderr, code := f.run("y\n4\n\n", "install", "gateway", "--auth", "key", "--harness", "claude-code")
 	if code != 0 || !strings.Contains(stderr, "Initialize hep brain in") {
 		t.Fatalf("interactive install = %d, %q", code, stderr)
 	}
@@ -768,7 +937,7 @@ func TestClaudeInstallOffersBrain(t *testing.T) {
 	}
 
 	if committed.Project != "repo" || !reflect.DeepEqual(scopes(committed), []string{"/company", "/projects/repo"}) ||
-		!reflect.DeepEqual(scopes(personal), []string{"/people/self"}) {
+		!reflect.DeepEqual(scopes(personal), []string{"/teams/payments"}) {
 		t.Errorf(
 			".brain.yaml = %s\n.brain.local.yaml = %s",
 			f.read("repo/.brain.yaml"),

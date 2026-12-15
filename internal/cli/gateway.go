@@ -510,13 +510,17 @@ func runInstall(ctx context.Context, env *Env, cmd *cobra.Command, flags install
 		return err
 	}
 
-	if registered {
+	if registered.ran {
 		if plan, err = run.service.PlanInstall(ctx, request); err != nil {
 			return err
 		}
 	}
 
 	if err = run.service.Apply(plan); err != nil {
+		return err
+	}
+
+	if err = run.recordClaudePlugin(registered); err != nil {
 		return err
 	}
 
@@ -1193,7 +1197,7 @@ func gatewayUninstallCommand(env *Env) *cobra.Command {
 				return errors.Join(append(logoutErrs, err)...)
 			}
 
-			run.unregisterClaudePlugin(cmd.Context(), removed)
+			logoutErrs = append(logoutErrs, run.unregisterClaudePlugin(cmd.Context(), removed))
 
 			// The extensions are gone; so is what they reported.
 			for _, install := range removed {

@@ -1,12 +1,15 @@
 package gateway
 
 import (
+	"fmt"
+	"path/filepath"
 	"slices"
 	"strconv"
 	"strings"
 
 	"github.com/bytedance/sonic"
 
+	"github.com/hepdevorg/hep-cli/internal/config"
 	"github.com/hepdevorg/hep-cli/internal/edit"
 )
 
@@ -37,6 +40,126 @@ const (
 	ClaudeMarketplace     = "hepos"
 	ClaudeMarketplaceRepo = "hepdevorg/hep-plugin"
 )
+
+// Package kinds of what a Claude Code install added through Claude Code's
+// own commands; uninstall removes only these.
+const (
+	// PackageClaudeMarketplace is the hepos marketplace (Name "hepos").
+	PackageClaudeMarketplace = "claude-marketplace"
+	// PackageClaudePlugin is a hepos plugin (Name "hep@hepos").
+	PackageClaudePlugin = "claude-plugin"
+)
+
+// ClaudeRegistration is what Claude Code knows of the hepos marketplace and
+// its plugins, in its user settings and its plugin records.
+type ClaudeRegistration struct {
+	// Plugins are the *@hepos plugins installed or enabled.
+	Plugins []string
+	// Marketplace is whether the hepos marketplace is declared or added.
+	Marketplace bool
+}
+
+// ReadClaudeRegistration reads Claude Code's user settings and its records
+// of added marketplaces and installed plugins (plugins/known_marketplaces.json,
+// plugins/installed_plugins.json) in its configuration directory.
+func ReadClaudeRegistration(source config.Source, home string) (ClaudeRegistration, error) {
+	var registration ClaudeRegistration
+
+	dir, err := dirVar(source, "CLAUDE_CONFIG_DIR")
+	if err != nil {
+		return registration, err
+	}
+
+	if dir == "" {
+		dir = filepath.Join(home, ".claude")
+	}
+
+	// Each file's member, as an object of keys (nil when absent).
+	members := func(file string, path ...string) (map[string]any, error) {
+		content, exists, _, err := readFile(filepath.Join(dir, file))
+		if err != nil || !exists {
+			return nil, err
+		}
+
+		raw, found, err := edit.JSONGet(content, path...)
+		if err != nil {
+			return nil, fmt.Errorf("read %s: %w", file, err)
+		}
+
+		var object map[string]any
+		if found {
+			if err = sonic.ConfigStd.Unmarshal(raw, &object); err != nil {
+				return nil, fmt.Errorf("read %s: %w", file, err)
+			}
+		}
+
+		return object, nil
+	}
+
+	marketplaces, err := members("settings.json", "extraKnownMarketplaces")
+	if err != nil {
+		return registration, err
+	}
+
+	enabled, err := members("settings.json", "enabledPlugins")
+	if err != nil {
+		return registration, err
+	}
+
+	known, err := members(filepath.Join("plugins", "known_marketplaces.json"), ClaudeMarketplace)
+	if err != nil {
+		return registration, err
+	}
+
+	installed, err := members(filepath.Join("plugins", "installed_plugins.json"), "plugins")
+	if err != nil {
+		return registration, err
+	}
+
+	_, declared := marketplaces[ClaudeMarketplace]
+	registration.Marketplace = declared || known != nil
+
+	for id, on := range enabled {
+		if on == true && strings.HasSuffix(id, "@"+ClaudeMarketplace) {
+			registration.Plugins = append(registration.Plugins, id)
+		}
+	}
+
+	for id := range installed {
+		if strings.HasSuffix(id, "@"+ClaudeMarketplace) && !slices.Contains(registration.Plugins, id) {
+			registration.Plugins = append(registration.Plugins, id)
+		}
+	}
+
+	slices.Sort(registration.Plugins)
+
+	return registration, nil
+}
+
+// claudeSettingsPath is the settings file of a Claude Code install: the one
+// holding its apiKeyHelper ("" when none does).
+func claudeSettingsPath(install *Install) string {
+	for path, record := range install.Files {
+		if slices.ContainsFunc(record.Values, func(v ValueRecord) bool {
+			return v.Kind == KindJSON && slices.Equal(v.Path, []string{"apiKeyHelper"})
+		}) {
+			return path
+		}
+	}
+
+	return ""
+}
+
+// ClaudeProjectRoot is the project a --scope project install of Claude
+// Code went into: the directory holding its .claude/settings.local.json.
+func ClaudeProjectRoot(install *Install) (string, bool) {
+	path := claudeSettingsPath(install)
+	if install.Scope != ScopeProject || path == "" {
+		return "", false
+	}
+
+	return filepath.Dir(filepath.Dir(path)), true
+}
 
 // ClaudeMarketplaceManaged reports whether install manages the hepos
 // marketplace's entry in Claude Code's settings.
@@ -296,13 +419,7 @@ type ClaudeState struct {
 func ReadClaudeState(install *Install, profile Profile) (ClaudeState, error) {
 	state := ClaudeState{Mapped: map[string]string{}, Plugin: ClaudePlugin(profile)}
 
-	for path, record := range install.Files {
-		if !slices.ContainsFunc(record.Values, func(v ValueRecord) bool {
-			return v.Kind == KindJSON && slices.Equal(v.Path, []string{"apiKeyHelper"})
-		}) {
-			continue
-		}
-
+	if path := claudeSettingsPath(install); path != "" {
 		content, exists, _, err := readFile(path)
 		if err != nil || !exists {
 			return state, err

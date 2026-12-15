@@ -92,35 +92,45 @@ func claudeUserPlan(plan *gateway.InstallPlan) (*gateway.HarnessPlan, bool) {
 	return &plan.Plans[i], true
 }
 
+// claudeRegistration is what registerClaudePlugin did: whether Claude Code
+// ran (its settings changed, so the caller plans again) and the marketplace
+// and plugin it added that were not there before, which the install records
+// so uninstall removes only those.
+type claudeRegistration struct {
+	added []gateway.Package
+	ran   bool
+}
+
 // registerClaudePlugin adds the hepos marketplace and installs the
 // environment's plugin with Claude Code's own commands, when plan sets up
 // Claude Code at user scope and hep does not manage the marketplace there
 // yet. Claude Code installs a plugin only from a marketplace it has added
 // (declaring it in settings is not enough), and adding one rewrites its
 // settings entry without autoUpdate; so this runs before hep plans the
-// settings it writes, which then add autoUpdate. It reports whether Claude
-// Code ran, so the caller plans again.
-func (r *gatewayRun) registerClaudePlugin(ctx context.Context, plan *gateway.InstallPlan) (bool, error) {
+// settings it writes, which then add autoUpdate.
+func (r *gatewayRun) registerClaudePlugin(ctx context.Context, plan *gateway.InstallPlan) (claudeRegistration, error) {
+	var done claudeRegistration
+
 	claude, ok := claudeUserPlan(plan)
 	if !ok {
-		return false, nil
+		return done, nil
 	}
 
 	// What the person confirmed must still be what hep planned on, even
 	// though hep plans again once Claude Code has changed its settings.
 	if err := claude.Unchanged(); err != nil {
-		return false, err
+		return done, err
 	}
 
 	installs, err := r.service.Installed(gateway.ProductGateway, r.profile)
 	if err != nil {
-		return false, err
+		return done, err
 	}
 
 	if slices.ContainsFunc(installs, func(i *gateway.Install) bool {
 		return i.Harness == claudeCode && gateway.ClaudeMarketplaceManaged(i)
 	}) {
-		return false, nil
+		return done, nil
 	}
 
 	plugin := gateway.ClaudePlugin(r.profile)
@@ -130,61 +140,145 @@ func (r *gatewayRun) registerClaudePlugin(ctx context.Context, plan *gateway.Ins
 			"Claude Code's settings; if Claude Code does not list the plugin, run `/plugin marketplace add %s` "+
 			"in Claude Code\n", gateway.ClaudeMarketplace, plugin, gateway.ClaudeMarketplaceRepo)
 
-		return false, nil
+		return done, nil
 	}
 
-	commands := [][]string{
-		{"plugin", "marketplace", "add", gateway.ClaudeMarketplaceRepo},
-		{"plugin", "install", plugin, "--scope", "user"},
+	home, err := r.service.Source.Home()
+	if err != nil {
+		return done, err
 	}
 
-	for _, args := range commands {
-		if out, err := r.service.Run(ctx, claude.Path, args...); err != nil {
+	before, err := gateway.ReadClaudeRegistration(r.service.Source, home)
+	if err != nil {
+		return done, err
+	}
+
+	for _, step := range []struct {
+		pkg    gateway.Package
+		args   []string
+		before bool
+	}{
+		{
+			gateway.Package{Kind: gateway.PackageClaudeMarketplace, Name: gateway.ClaudeMarketplace},
+			[]string{"plugin", "marketplace", "add", gateway.ClaudeMarketplaceRepo},
+			before.Marketplace,
+		},
+		{
+			gateway.Package{Kind: gateway.PackageClaudePlugin, Name: plugin},
+			[]string{"plugin", "install", plugin, "--scope", "user"},
+			slices.Contains(before.Plugins, plugin),
+		},
+	} {
+		done.ran = true
+
+		if out, err := r.service.Run(ctx, claude.Path, step.args...); err != nil {
 			fmt.Fprintf(r.errOut(), "hep: `claude %s` failed (%s); once it works, run `claude plugin install "+
-				"%s --scope user`, or `/plugin marketplace add %s` in Claude Code\n", strings.Join(args, " "),
+				"%s --scope user`, or `/plugin marketplace add %s` in Claude Code\n", strings.Join(step.args, " "),
 				shorten(firstLine(string(out), err.Error())), plugin, gateway.ClaudeMarketplaceRepo)
 
 			break
 		}
+
+		if !step.before {
+			step.pkg.Harness, step.pkg.Source = claudeCode, gateway.ClaudeMarketplaceRepo
+			done.added = append(done.added, step.pkg)
+		}
 	}
 
-	return true, nil
+	return done, nil
+}
+
+// recordClaudePlugin records on the Claude Code install what
+// registerClaudePlugin added. The caller holds the gateway lock and has
+// applied the install.
+func (r *gatewayRun) recordClaudePlugin(done claudeRegistration) error {
+	if len(done.added) == 0 {
+		return nil
+	}
+
+	return r.service.SetPackages(gateway.ProductGateway, r.profile, claudeCode, done.added)
 }
 
 // unregisterClaudePlugin undoes registerClaudePlugin for removed installs of
-// Claude Code that registered the plugin, once hep restored its settings:
-// it uninstalls the plugin and removes the hepos marketplace with Claude
-// Code's own commands.
-func (r *gatewayRun) unregisterClaudePlugin(ctx context.Context, removed []*gateway.Install) {
-	if !slices.ContainsFunc(removed, func(i *gateway.Install) bool {
-		return i.Harness == claudeCode && gateway.ClaudeMarketplaceManaged(i)
-	}) {
-		return
+// Claude Code, once hep restored their settings: it uninstalls the plugin
+// hep installed, and removes the marketplace hep added while no other hepos
+// plugin uses it, with Claude Code's own commands. What was there before
+// hep stays.
+func (r *gatewayRun) unregisterClaudePlugin(ctx context.Context, removed []*gateway.Install) error {
+	var added []gateway.Package
+
+	for _, install := range removed {
+		if install.Harness == claudeCode {
+			added = append(added, install.Packages...)
+		}
 	}
 
-	plugin := gateway.ClaudePlugin(r.profile)
+	marketplace := slices.ContainsFunc(added, func(p gateway.Package) bool {
+		return p.Kind == gateway.PackageClaudeMarketplace
+	})
+	plugins := slices.DeleteFunc(slices.Clone(added), func(p gateway.Package) bool {
+		return p.Kind != gateway.PackageClaudePlugin
+	})
+
+	if !marketplace && len(plugins) == 0 {
+		return nil
+	}
 
 	detected := r.service.Detect(ctx)
 
 	i := slices.IndexFunc(detected, func(d gateway.Detected) bool { return d.ID == claudeCode && d.Found })
 	if i < 0 {
-		fmt.Fprintf(r.errOut(), "hep: claude is not on PATH; remove the plugin in Claude Code with `/plugin "+
-			"uninstall %s` and `/plugin marketplace remove %s`\n", plugin, gateway.ClaudeMarketplace)
+		for _, p := range plugins {
+			fmt.Fprintf(r.errOut(), "hep: claude is not on PATH; uninstall %s in Claude Code: /plugin uninstall %s\n",
+				p.Name, p.Name)
+		}
 
-		return
+		if marketplace {
+			fmt.Fprintf(r.errOut(), "hep: claude is not on PATH; once no hepos plugin is left, remove the "+
+				"marketplace in Claude Code: /plugin marketplace remove %s\n", gateway.ClaudeMarketplace)
+		}
+
+		return nil
 	}
 
 	claude := detected[i]
 
-	for _, args := range [][]string{
-		{"plugin", "uninstall", plugin, "--scope", "user"},
-		{"plugin", "marketplace", "remove", gateway.ClaudeMarketplace},
-	} {
+	run := func(args ...string) {
 		if out, err := r.service.Run(ctx, claude.Path, args...); err != nil {
 			fmt.Fprintf(r.errOut(), "hep: `claude %s` failed (%s)\n", strings.Join(args, " "),
 				shorten(firstLine(string(out), err.Error())))
 		}
 	}
+
+	for _, p := range plugins {
+		run("plugin", "uninstall", p.Name, "--scope", "user")
+	}
+
+	if !marketplace {
+		return nil
+	}
+
+	home, err := r.service.Source.Home()
+	if err != nil {
+		return err
+	}
+
+	// Removing a marketplace uninstalls every plugin from it.
+	left, err := gateway.ReadClaudeRegistration(r.service.Source, home)
+	if err != nil {
+		return err
+	}
+
+	if len(left.Plugins) > 0 {
+		fmt.Fprintf(r.errOut(), "hep: kept the %s marketplace, which %s still use\n", gateway.ClaudeMarketplace,
+			strings.Join(left.Plugins, " and "))
+
+		return nil
+	}
+
+	run("plugin", "marketplace", "remove", gateway.ClaudeMarketplace)
+
+	return nil
 }
 
 // finishClaude completes a user-scope Gateway install of Claude Code in
@@ -293,6 +387,14 @@ func runModelsOnly(ctx context.Context, env *Env, cmd *cobra.Command, flags inst
 
 	install := installs[i]
 
+	// A project install's settings are in its project, wherever this runs.
+	if root, ok := gateway.ClaudeProjectRoot(install); ok {
+		run.service.Cwd = root
+		if err = run.service.CheckProjectScope(); err != nil {
+			return err
+		}
+	}
+
 	ctx, cancel := context.WithTimeout(ctx, modelRefreshBudget)
 	defer cancel()
 
@@ -303,6 +405,8 @@ func runModelsOnly(ctx context.Context, env *Env, cmd *cobra.Command, flags inst
 	switch {
 	case exit.CodeOf(err) == exit.Auth:
 		return err
+	case exit.CodeOf(err) == exit.Blocked:
+		return run.skipRefresh(report, err.Error())
 	case err != nil:
 		return run.skipRefresh(report, "the gateway did not answer: "+err.Error())
 	}

@@ -632,12 +632,22 @@ func (p mcpProduct) selectDetected(
 			"or run in a terminal to pick them")
 	}
 
-	var selected []gateway.Detected
+	var (
+		selected []gateway.Detected
+		skipped  bool
+	)
 
 	for _, d := range detected {
-		if p.offered(d) == nil {
+		switch {
+		case p.offered(d) == nil:
 			selected = append(selected, d)
+		case d.Found && p.pluginServed(d.ID):
+			skipped = true
 		}
+	}
+
+	if skipped && len(selected) == 0 {
+		return nil, exit.New(exit.OK, "skipped: "+p.pluginNote())
 	}
 
 	if len(selected) == 0 {

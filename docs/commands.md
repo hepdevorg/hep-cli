@@ -613,8 +613,9 @@ prompt), one for each picked product in picker order except the Registry (withou
 In a terminal (without `--yes` or `--dry-run`), once the products are installed, `hep install`
 also offers hepos Brain for the Git checkout you run it in when that has no `.brain.yaml`: it asks
 "Initialize hep brain here?", then lists the scopes Brain resolves for the checkout's project
-(company, division, team, project, person), all ticked. The ones you keep go into `.brain.yaml`,
-personal ones (`/me`, `/people/…`) into the gitignored `.brain.local.yaml`, and it runs what
+(company, division, team, project, person), all ticked. Of the ones you keep, the project and
+`/company` go into the shared `.brain.yaml`; the others (division, team, person: they come from
+your own sign-in) into the gitignored `.brain.local.yaml`. Then it runs what
 `hep brain init` and `hep brain sync` run. `hep install gateway` asks the same once Claude Code is
 set up. Without a terminal it asks nothing.
 
@@ -651,18 +652,25 @@ Gateway as a remote server that Claude Code signs in to itself (`/mcp`), so `hep
 no longer adds hepm to Claude Code, and `hep install gateway --harness claude-code` removes the
 `hepm` server an earlier hep added there. Every value is in hep's manifest: a re-install
 changes only what differs (and runs no `claude` command), and
-`hep uninstall gateway --harness claude-code` restores the settings, then runs
-`claude plugin uninstall <plugin> --scope user` and `claude plugin marketplace remove hepos`
-(or names the `/plugin` commands when `claude` is not on `PATH`). `--scope project` writes only the model
+`hep uninstall gateway --harness claude-code` restores the settings and removes only what hep
+added: hep records whether the marketplace (in `extraKnownMarketplaces` or
+`plugins/known_marketplaces.json`) and the plugin (in `enabledPlugins` or
+`plugins/installed_plugins.json`) were there before its first `claude` command. It runs
+`claude plugin uninstall <plugin> --scope user` for a plugin it installed, and `claude plugin
+marketplace remove hepos` for a marketplace it added while no other `*@hepos` plugin is installed
+or enabled (removing a marketplace uninstalls its plugins); without `claude` on `PATH` it names
+the `/plugin` commands. `--scope project` writes only the model
 mappings (Claude Code reads `modelPicker` only from user settings) and registers no plugin. The
 picker needs Claude Code 2.1.242 and `behavesAs` 2.1.257, the minimum hep supports.
 
 In login mode the models come from the Gateway with hep's sign-in; without one (or when the
 Gateway does not answer) the install leaves Claude Code's model settings as they were and says
 so. `--models-only` rewrites only `modelPicker` and the four model variables from the current
-listing, with the install's recorded `--auth` and `--scope`: it prints one line (exit 0), leaves
+listing, with the install's recorded `--auth` and `--scope` (a project install's own project,
+wherever it runs): it prints one line (exit 0), leaves
 everything else in the file alone even when you changed it, and changes nothing when the Gateway
-does not answer within 3 seconds (exit 0, one line on stderr). It exits 5 when the sign-in or key
+does not answer within 3 seconds, or another hep command holds the sign-in or the install lock
+that long (exit 0, one line on stderr). It exits 5 when the sign-in or key
 is refused, 3 when the Gateway is not set up in Claude Code for that `--env`, and 4 when you
 changed a model setting hep wrote (`--force` overwrites it). The hepos plugin's session hook
 runs it at most every 6 hours.

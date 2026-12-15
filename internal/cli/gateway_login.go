@@ -98,13 +98,15 @@ func (r *gatewayRun) installLogin(ctx context.Context, selected []gateway.Detect
 		}
 	}
 
-	if before == nil && signedIn {
+	// Also when the sign-in there was refused and was renewed just now.
+	if request.ModelsUnlisted && signedIn {
 		request.Models, request.ModelsUnlisted = r.claudeLoginModels(ctx, selected)
 	}
 
 	// Claude Code's own commands change its settings, before hep plans them
 	// under the lock.
-	if _, err = r.registerClaudePlugin(ctx, plan); err != nil {
+	registered, err := r.registerClaudePlugin(ctx, plan)
+	if err != nil {
 		return err
 	}
 
@@ -120,6 +122,10 @@ func (r *gatewayRun) installLogin(ctx context.Context, selected []gateway.Detect
 	}
 
 	if err = r.service.Apply(plan); err != nil {
+		return err
+	}
+
+	if err = r.recordClaudePlugin(registered); err != nil {
 		return err
 	}
 
