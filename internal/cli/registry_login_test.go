@@ -75,8 +75,7 @@ func TestRegistryLoginMode(t *testing.T) {
 
 	stdout = f.mustRun("", "status", "--json")
 	if sonic.Unmarshal([]byte(stdout), &status) != nil || status.Registry.Auth != "login" ||
-		!status.Registry.SignIn.SignedIn || status.Registry.SignIn.Granted == nil ||
-		!*status.Registry.SignIn.Granted || status.Registry.Key != "missing" {
+		!status.Registry.SignIn.SignedIn || status.Registry.SignIn.Granted != nil || status.Registry.Key != "missing" {
 		t.Fatalf("status --json = %s", stdout)
 	}
 
@@ -96,8 +95,8 @@ func TestRegistryNotGranted(t *testing.T) {
 	f.login()
 
 	_, stderr, code := f.run("", "install", "registry", "--yes", "--agent", "reviewer", "--harness", "omp")
-	if code != int(exit.Auth) || !strings.Contains(stderr, "hepos Registry is not part of hep's hepos sign-in") ||
-		!strings.Contains(stderr, "run `hep login --env qa --replace`") ||
+	if code != int(exit.Auth) || !strings.Contains(stderr, "hepos Registry is unavailable") ||
+		!strings.Contains(stderr, "hep workspaces use") || strings.Contains(stderr, "--replace") ||
 		fake.requests.Load() != 0 || f.exists("tools.log") {
 		t.Fatalf("install registry without the Registry = %d, %q", code, stderr)
 	}
@@ -211,6 +210,38 @@ func TestRegistryInstallStaysOnItsSignIn(t *testing.T) {
 	for _, auth := range listOf(&fake.seen) {
 		if tokenNumber(auth) > before.Load() {
 			t.Fatal("a Registry request carried the new sign-in's token")
+		}
+	}
+}
+
+func TestRegistryInstallStopsOnWorkspaceSwitch(t *testing.T) {
+	t.Parallel()
+
+	f, fake := newRegistryFixture(t)
+	newFakeAccounts(t, f)
+	f.keyringDown = true
+	f.login()
+
+	var switched atomic.Bool
+
+	switchWorkspace := func() {
+		switched.Store(true)
+
+		if _, stderr, code := f.run("", "workspaces", "use", "Delta"); code != 0 {
+			t.Errorf("switch failed: %s", stderr)
+		}
+	}
+	fake.onRequest.Store(&switchWorkspace)
+
+	_, stderr, code := f.run("", "install", "registry", "--yes", "--agent", "reviewer", "--harness", "omp")
+	if code != int(exit.Auth) || !strings.Contains(stderr, "sign-in changed during the install") ||
+		f.exists("tools.log") || !switched.Load() || f.issuer.redemptions.Load() != 1 || f.issuer.revokes.Load() != 0 {
+		t.Fatalf("install crossed workspaces: %d %s", code, stderr)
+	}
+
+	for _, auth := range listOf(&fake.seen) {
+		if claims, ok := claimsOf(strings.TrimPrefix(auth, "Bearer ")); !ok || claims.Workspace != acmeWorkspace {
+			t.Fatal("a hepos Registry request used the new workspace")
 		}
 	}
 }

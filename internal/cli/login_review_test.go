@@ -144,9 +144,9 @@ func TestHepmNotGrantedWhileServing(t *testing.T) {
 	}
 
 	if code != int(exit.Auth) || sonic.UnmarshalString(strings.TrimSpace(stdout), &answer) != nil ||
-		!strings.Contains(answer.Error.Message, "hepos MCP Gateway is not part of hep's hepos sign-in") ||
-		!strings.Contains(answer.Error.Message, "hep login --env qa") ||
-		!strings.Contains(stderr, "not part of hep's hepos sign-in") {
+		!strings.Contains(answer.Error.Message, "hepos MCP Gateway is unavailable") ||
+		!strings.Contains(answer.Error.Message, "hep workspaces use") ||
+		!strings.Contains(stderr, "hepos MCP Gateway is unavailable") {
 		t.Fatalf("serve after hepm was turned off = %d, %q, %q", code, stdout, stderr)
 	}
 

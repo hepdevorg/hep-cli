@@ -575,6 +575,7 @@ func behindUnsyncedMarker(t *testing.T, status int, body string) (
 	profile.Issuer = issuer.URL
 	session := &Session{
 		Version: sessionVersion, ID: "a", Issuer: issuer.URL, ClientID: HepClient, RefreshToken: "rt-1",
+		Workspace: "10000000-0000-4000-8000-000000000001",
 	}
 
 	if location, err := service.saveSession(profile, session, false); err != nil || location != credentials.InKeyring {
@@ -608,7 +609,8 @@ func TestRefreshKeepsItsRotatedTokenBehindAnUnsyncedMarker(t *testing.T) {
 	t.Parallel()
 
 	later, profile, _, sessionFile := behindUnsyncedMarker(t, http.StatusOK,
-		`{"access_token":"at-2","refresh_token":"rt-rotated","token_type":"Bearer","expires_in":900}`)
+		`{"access_token":"at-2.eyJ3aWQiOiIxMDAwMDAwMC0wMDAwLTQwMDAtODAwMC0wMDAwMDAwMDAwMDEifQ.sig",`+
+			`"refresh_token":"rt-rotated","token_type":"Bearer","expires_in":900}`)
 
 	if _, err := later.Mint(t.Context(), profile, AudienceRegistry, "", ""); err != nil {
 		t.Fatalf("Mint behind an unsynced marker = %v", err)

@@ -288,7 +288,7 @@ func TestBrainVaultUsesSharedSignIn(t *testing.T) {
 	f.mustRun("", "--qa", "login")
 
 	form := f.issuer.deviceForm.Load()
-	if form == nil || form.Get("client_id") != "hep" || form.Has("resource") {
+	if form == nil || form.Get("client_id") != "hep" || form.Get("resource") != accountsAudience {
 		t.Fatal("device authorization did not use the shared grant")
 	}
 
@@ -313,7 +313,12 @@ func TestBrainVaultUsesSharedSignIn(t *testing.T) {
 		t.Fatalf("permission denial sent the reviewer back to login: %d, %s", code, stderr)
 	}
 
-	if got := listOf(&f.issuer.resources); !slices.Equal(got, []string{gatewayAudience, brainAudience, brainAudience}) {
+	if got := listOf(
+		&f.issuer.resources,
+	); !slices.Equal(
+		got,
+		[]string{accountsAudience, brainAudience, brainAudience},
+	) {
 		t.Fatalf("unexpected tokens requested: %v", got)
 	}
 
@@ -344,21 +349,20 @@ func TestBrainGrantIsolation(t *testing.T) {
 
 	for range 2 {
 		out, stderr, code := f.run("", "brain", "cat", brainItemPath)
-		if code != int(exit.Auth) || out != "" || !strings.Contains(stderr, "hep login --env qa") {
+		if code != int(exit.Auth) || out != "" || !strings.Contains(stderr, "hep workspaces use") {
 			t.Fatalf("no Brain grant: %d, %s", code, stderr)
 		}
 	}
 
-	if f.issuer.refreshes.Load() != 1 || f.issuer.ended.Load() {
-		t.Fatal("a refused Brain grant was retried or ended the shared sign-in")
+	if f.issuer.refreshes.Load() != 2 || f.issuer.ended.Load() {
+		t.Fatal("a refused Brain grant was remembered or ended the shared sign-in")
 	}
 
 	f.issuer.refuse(hepAudiences[:len(hepAudiences)-1]...)
-	f.login("--replace")
 
 	if out := f.mustRun("", "brain", "cat", brainItemPath); out != "granted" ||
-		f.issuer.redemptions.Load() != 2 || f.issuer.refreshes.Load() != 1 || f.issuer.revokes.Load() != 1 {
-		t.Fatal("a workspace granting only Brain did not redeem and use its own audience")
+		f.issuer.redemptions.Load() != 1 || f.issuer.refreshes.Load() != 3 || f.issuer.revokes.Load() != 0 {
+		t.Fatal("a newly enabled hepos Brain required another approval")
 	}
 }
 

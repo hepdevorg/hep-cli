@@ -6,19 +6,21 @@ import (
 	"encoding/hex"
 	"errors"
 	"fmt"
-	"maps"
 	"slices"
 	"time"
 
 	"github.com/bytedance/sonic"
+	"github.com/google/uuid"
 
 	"github.com/hepdevorg/hep-cli/internal/credentials"
 	"github.com/hepdevorg/hep-cli/internal/exit"
 )
 
-// sessionVersion is the stored sign-in's schema version, and that of each
-// cached access token.
+// Keep old refresh tokens readable for revocation or the issuer's invalid_grant.
 const sessionVersion = 1
+
+// Human tokens cached before the all-workspaces grant must not authorize commands.
+const humanTokenVersion = 2
 
 // helperCache is how long Claude Code (CLAUDE_CODE_API_KEY_HELPER_TTL_MS)
 // and Codex (auth.refresh_interval_ms) keep what `hep gateway token` prints
@@ -33,23 +35,19 @@ const refreshMargin = helperCache + time.Minute
 
 // Session is hep's sign-in (client hep, `hep login`; accounts ADR 0014) for
 // one environment: one device session whose rotating refresh token mints an
-// access token for each product the approval granted, one audience at a
+// access token for the selected workspace on demand, one audience at a
 // time. It is a secret and lives in the credential store only
 // (SessionName). Each audience's last access token is cached as a secret of
 // its own (TokenName), so no one secret outgrows the OS credential store.
 type Session struct {
 	SignedInAt  time.Time `json:"signed_in_at"`
 	RefreshedAt time.Time `json:"refreshed_at"`
-	// Granted records, by audience ID, whether the issuer minted for the
-	// audience (true) or answered invalid_target (false); an audience hep
-	// has not asked for yet is absent.
-	Granted map[string]bool `json:"granted,omitempty"`
-	// ID names this sign-in: only tokens cached under it are handed out.
+	// ID binds commands and token caches to this identity and workspace selection.
 	ID           string `json:"id"`
 	Issuer       string `json:"issuer"`
 	ClientID     string `json:"client_id"`
 	RefreshToken string `json:"refresh_token"`
-	// Subject, Email, Workspace and SessionID are display claims.
+	// Workspace is the local selection. Only the initial account token seeds it.
 	Subject   string `json:"subject"`
 	Email     string `json:"email,omitempty"`
 	Workspace string `json:"workspace,omitempty"`
@@ -103,7 +101,8 @@ func (p Profile) TokenName(audience Audience) string { return p.SessionName() + 
 // setTokens records tokens the issuer just minted at now for audience and
 // returns the access token; an answer without a new refresh token keeps the
 // current one.
-func (s *Session) setTokens(tokens tokenResponse, audience Audience, now time.Time) AccessToken {
+func (s *Session) setTokens(tokens tokenResponse, now time.Time) (AccessToken, string) {
+	initial := s.RefreshToken == ""
 	access := AccessToken{
 		Version: sessionVersion, SignIn: s.ID, Token: tokens.AccessToken,
 		ExpiresAt: now.Add(time.Duration(tokens.ExpiresIn) * time.Second).UTC(),
@@ -114,11 +113,9 @@ func (s *Session) setTokens(tokens tokenResponse, audience Audience, now time.Ti
 		s.RefreshToken = tokens.RefreshToken
 	}
 
-	if s.Granted == nil {
-		s.Granted = map[string]bool{}
+	if s.ClientID == HepClient {
+		access.Version = humanTokenVersion
 	}
-
-	s.Granted[audience.ID] = true
 
 	claims := decodeClaims(tokens.AccessToken)
 	if claims.Expires > 0 {
@@ -127,15 +124,25 @@ func (s *Session) setTokens(tokens tokenResponse, audience Audience, now time.Ti
 		}
 	}
 
+	// Product access tokens have a workspace-specific session, not the
+	// parent identity established by the initial hepos Accounts token.
+	if s.ClientID == HepClient && !initial {
+		return access, claims.Workspace
+	}
+
 	identity := decodeClaims(tokens.IDToken)
 	for _, c := range []Claims{claims, identity} {
 		s.Subject = first(s.Subject, c.Subject)
 		s.Email = first(s.Email, c.Email)
-		s.Workspace = first(c.Workspace, s.Workspace)
+
+		if s.ClientID != HepClient {
+			s.Workspace = first(c.Workspace, s.Workspace)
+		}
+
 		s.SessionID = first(c.SessionID, s.SessionID)
 	}
 
-	return access
+	return access, claims.Workspace
 }
 
 func first(values ...string) string {
@@ -291,7 +298,13 @@ func (s *Service) storedToken(profile Profile, session *Session, audience Audien
 	}
 
 	var token AccessToken
-	if sonic.Unmarshal(body, &token) != nil || token.Version != sessionVersion || token.SignIn != session.ID {
+
+	version := sessionVersion
+	if !profile.chatDevice {
+		version = humanTokenVersion
+	}
+
+	if sonic.Unmarshal(body, &token) != nil || token.Version != version || token.SignIn != session.ID {
 		return nil
 	}
 
@@ -436,7 +449,7 @@ func (s *Service) SignIn(
 
 	session, access := s.sessionFromRedemption(profile, id, redeemed)
 
-	signedIn, err := s.keep(ctx, profile, session, redeemed.audience, &access)
+	signedIn, err := s.keep(ctx, profile, session, redeemed.audience, &access, replace)
 	if err != nil {
 		// A sign-in hep could not keep must not linger at the issuer.
 		ctx, cancel := context.WithTimeout(context.WithoutCancel(ctx), tokenTimeout)
@@ -454,13 +467,14 @@ func (s *Service) sessionFromRedemption(profile Profile, id string, redeemed red
 	session := &Session{
 		Version: sessionVersion, ID: id, Issuer: profile.Issuer,
 		ClientID: profile.deviceClient(), SignedInAt: now.UTC(),
-		Granted: make(map[string]bool, len(profile.sessionAudiences())),
-	}
-	for _, refused := range redeemed.refused {
-		session.Granted[refused] = false
 	}
 
-	return session, session.setTokens(redeemed.tokens, redeemed.audience, now)
+	access, workspace := session.setTokens(redeemed.tokens, now)
+	if !profile.chatDevice && uuid.Validate(workspace) == nil {
+		session.Workspace = workspace
+	}
+
+	return session, access
 }
 
 func (s *Service) stageSignIn(profile Profile, session *Session) error {
@@ -567,6 +581,7 @@ func (s *Service) keep(
 	session *Session,
 	redeemed Audience,
 	access *AccessToken,
+	replace bool,
 ) (*SignedIn, error) {
 	unlock, err := s.lockSession(profile)
 	if err != nil {
@@ -581,6 +596,12 @@ func (s *Service) keep(
 	previous, err := s.previousSignIn(profile)
 	if err != nil {
 		return nil, err
+	}
+
+	// A competing terminal may have finished approval while this one waited.
+	// Plain login must never replace the identity that won the race.
+	if !replace && previous != nil && previous.Issuer == profile.Issuer {
+		return nil, ErrSignInChanged
 	}
 
 	// A sign-in of another issuer is only replaced: its refresh token goes to
@@ -628,10 +649,53 @@ type Minted struct {
 	Access   AccessToken
 }
 
-// ErrSignInChanged: the stored sign-in is not the one the caller is bound
-// to (another `hep login` replaced it, perhaps with another workspace's).
-var ErrSignInChanged = exit.New(exit.Auth, "hep's hepos sign-in changed (another `hep login`, perhaps to "+
-	"another workspace)")
+// ErrSignInChanged stops a command bound to an earlier identity or workspace.
+var ErrSignInChanged = exit.New(
+	exit.Auth,
+	"hep's hepos sign-in changed or another terminal switched workspaces; rerun the command",
+)
+
+// UseWorkspace commits a selection from this sign-in's live account directory.
+// Reload under the refresh lock so an intervening rotation is not overwritten.
+func (s *Service) UseWorkspace(profile Profile, signIn, workspace, name string) error {
+	if profile.chatDevice || signIn == "" || uuid.Validate(workspace) != nil {
+		return exit.New(exit.Blocked, "cannot select that hepos workspace")
+	}
+
+	unlock, err := s.lockSession(profile)
+	if err != nil {
+		return err
+	}
+	defer unlock()
+
+	session, _, err := s.usableSession(profile, profile.deviceAudience(), signIn)
+	if err != nil {
+		return err
+	}
+
+	if session.Workspace == workspace {
+		return nil
+	}
+
+	// A failed replacement may have staged the active grant. Its old local
+	// ID will no longer protect it from pending revocation after the switch.
+	if err = s.removeStagedSignIn(profile, session.ID); err != nil {
+		return err
+	}
+
+	if session.ID, err = newSignInID(); err != nil {
+		return err
+	}
+
+	session.Workspace, session.WorkspaceName = workspace, Clean(name, maxClaim)
+	if _, err = s.saveSession(profile, session, false); err != nil {
+		return err
+	}
+
+	s.forgetTokens(profile, "")
+
+	return nil
+}
 
 // Mint returns an access token for the audience id from hep's sign-in that
 // stays valid for a harness's cache or a direct product command. signIn,
@@ -669,7 +733,7 @@ func (s *Service) Mint(ctx context.Context, profile Profile, id, signIn, rejecte
 	}
 	defer unlock()
 
-	return s.mintLocked(ctx, profile, audience, signIn, rejected)
+	return s.mintLocked(ctx, profile, audience, session.ID, rejected)
 }
 
 func (s *Service) mintLocked(
@@ -755,8 +819,9 @@ func (s *Service) usableSession(profile Profile, audience Audience, signIn strin
 		return nil, "", errOtherIssuer(profile)
 	}
 
-	if granted, asked := session.Granted[audience.ID]; asked && !granted {
-		return nil, "", errNotGranted(profile, audience)
+	if !profile.chatDevice && audience.ID != AudienceAccounts && uuid.Validate(session.Workspace) != nil {
+		return nil, "", exit.With(exit.Auth, notGranted{"no workspace selected; run `hep workspaces list --env " +
+			profile.Name + "`, then `hep workspaces use <name-or-id> --env " + profile.Name + "`"})
 	}
 
 	return session, location, nil
@@ -794,10 +859,7 @@ func (s *Service) refreshAndKeep(
 }
 
 // refreshOnce is one refresh and save; retry reports whether the issuer
-// may have rotated the token without hep storing the successor. A product
-// audience the issuer does not grant (it rotated nothing) is recorded, so
-// later requests are answered without asking; the account API's audience,
-// which no approval decides, is asked again each time.
+// may have rotated the token without hep storing the successor.
 func (s *Service) refreshOnce(
 	ctx context.Context,
 	profile Profile,
@@ -807,42 +869,33 @@ func (s *Service) refreshOnce(
 	ctx, cancel := context.WithTimeout(ctx, tokenTimeout)
 	defer cancel()
 
-	tokens, err := s.refresh(ctx, profile, session.ClientID, session.RefreshToken, audience)
-	if IsNotGranted(err) && !audience.approved() {
-		return nil, false, err
-	}
-
-	if IsNotGranted(err) {
-		next := *session
-		next.Granted = maps.Clone(session.Granted)
-
-		if next.Granted == nil {
-			next.Granted = map[string]bool{}
-		}
-
-		next.Granted[audience.ID] = false
-
-		// Unrecorded, it is only asked again.
-		if _, saveErr := s.saveSession(profile, &next, false); saveErr == nil {
-			*session = next
-		}
-
-		return nil, false, err
-	}
-
+	tokens, err := s.refresh(ctx, profile, session, audience)
 	if err != nil {
+		if IsNotGranted(err) && !profile.chatDevice {
+			// A rejected cached token must not mask a live denial on the next command.
+			if deleteErr := s.SessionStore.Delete(profile.TokenName(audience)); deleteErr != nil &&
+				!errors.Is(deleteErr, credentials.ErrNotFound) {
+				return nil, false, errors.Join(err, deleteErr)
+			}
+		}
+
 		return nil, errors.Is(err, errNoAnswer), err
 	}
 
 	next := *session
-	next.Granted = maps.Clone(session.Granted)
-	access := next.setTokens(tokens, audience, s.Now())
+	access, workspace := next.setTokens(tokens, s.Now())
 
 	if _, err = s.saveSession(profile, &next, true); err != nil {
 		return nil, true, err
 	}
 
 	*session = next
+
+	// The successor is durable even if the access token is unusable. Accounts
+	// may omit wid when membership ended; products must always bind it.
+	if !profile.chatDevice && workspace != session.Workspace && (audience.ID != AudienceAccounts || workspace != "") {
+		return nil, false, exit.New(exit.Auth, "hepos Accounts returned a token for the wrong workspace")
+	}
 
 	s.cacheToken(profile, audience, &access, session.location)
 

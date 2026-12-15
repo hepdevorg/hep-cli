@@ -23,7 +23,8 @@
 | `hep brain context\|recall\|search [--project SLUG]` | Retrieve readable Brain memory, optionally for one project |
 | `hep publish <command> [--env qa\|prod]` | Publish folders and `.html`/`.md` files as Documents at `{base}/{slug}/` with hepos Publish; see [Publish commands](#hep-publish) |
 | `hep chat <command> [--workspace NAME\|ID] [--env]` | Read and post in hepos Chat, in the workspace of hep's sign-in unless `--workspace` names another; see [Chat commands](#hep-chat) |
-| `hep workspaces list [--env] [--json]` | Every workspace you belong to, by name, with your role, the products on and which one hep's sign-in is for (`--json` adds each ID); see [Chat commands](#hep-chat) |
+| `hep workspaces list [--env] [--json]` | List your workspaces, roles and enabled products. `*` marks the selected workspace; `--json` includes IDs. |
+| `hep workspaces use <name-or-id> [--env] [--json]` | Select a workspace for all terminals in this environment without another approval. |
 | `hep registry publish --file PATH [--env qa\|prod] [--json]` | Record an immutable workspace Registry version from one explicit JSON snapshot |
 | `hep approvals capture --id ID --title … --summary … --harness ID --rationale … --before URL --after URL [--covered DIR…] [--mockup-before DIR] [--mockup-after DIR] [--out DIR]` | Render the eight captures in your Chrome and write a local bundle for `propose`; prints the revision. Nothing is uploaded |
 | `hep approvals propose [DIR] [--policy ID] [--blocks HEP-1,…] [--pr N] [--project NAME]` | Upload a capture bundle's missing artifacts and submit it as a revision; prints `{proposal_id, revision, verdict, console_url}` |
@@ -60,7 +61,7 @@ When the release cannot be found (offline, GitHub unreachable), `latest` is `nul
 
 ### Using Brain
 
-Run `hep login` and choose a workspace with Brain enabled. For QA, use `hep --qa login`
+Sign in with `hep login` and select a workspace with hepos Brain enabled using `hep workspaces use <name-or-id>`. For QA, use `hep --qa login`
 and keep `--qa` on subsequent commands, for example `hep --qa brain ls`. Brain uses
 the same sign-in as the other products, with its own access token. `hep logout` ends
 the shared sign-in. If you previously signed in to Brain separately, revoke that old
@@ -361,21 +362,35 @@ hep logout    # revoke it at the issuer and delete it
 ```
 
 `hep` uses production unless you pass `--qa`. Run `hep --qa login` once. If you are not
-signed in, open the address shown, confirm the code and select a workspace in hepos Accounts.
+signed in, open the address shown, confirm the code and choose an initial workspace in hepos Accounts if you have one.
 Use `--qa` on subsequent commands, in any terminal on the same OS account. Running login again
 reuses your identity without prompting. `hep --qa logout` signs out all those terminals on QA.
 
-The approval page lists the products the workspace grants. Each gets its own short-lived
-access token. The sign-in lasts up to 30 days and can sit idle
-for up to seven days. `hep login` lists the products: those not checked during redemption are
-checked when a command first asks for their token. Harnesses that sign in on their own still use
-their own credentials.
+One approval covers all current and future workspaces. The sign-in lasts up to 30 days, or
+seven days idle, whichever comes first. You can sign in even before joining a workspace or
+enabling a product. Older workspace-only credentials require one new approval; they are not
+expanded automatically.
 
-- A product denial does not sign you out. Check access with your workspace administrator.
-  To approve a newly enabled product, switch workspace or account, or satisfy a fresh sign-in
-  requirement, use `hep login --replace` (`hep --qa login --replace` on QA). This replaces
-  the shared sign-in for all terminals in that environment.
-- Token refresh, `hep login`, and `hep logout` share an exclusive lock for the OS account and
+```sh
+hep workspaces list
+hep workspaces use "Design Team"
+hep --qa workspaces list --json
+```
+
+Names match exactly, ignoring case. If several workspaces share a name, use the ID shown for
+the one you want. Unknown or ambiguous names leave the selection unchanged. Switching affects
+all terminals in that environment. It does not move scoped keys, harnesses with their own
+sign-ins, or hepos Chat device enrollments. Commands tied to the old selection may need to be
+restarted; they never retry in your new workspace. If you lose membership, choose another
+workspace explicitly. There is no automatic fallback.
+
+- Each product gets a separate short-lived token. hepos Accounts checks current membership,
+  role and product activation when issuing one. Login and offline status report product
+  access as unknown (`granted: null` in JSON), not a list of permissions.
+- A product denial does not sign you out. Check access with your workspace administrator,
+  then retry. Only use `hep login --replace` (`hep --qa login --replace` on QA) to change
+  accounts or satisfy a fresh sign-in requirement.
+- Token refresh, workspace changes, login and logout share an exclusive lock for the OS account and
   environment, even when `HOME` or `XDG_CONFIG_HOME` differs. This keeps two commands from
   refreshing or replacing the same sign-in at once.
 - Replacing a sign-in revokes the previous one at the issuer. If the issuer does not confirm
@@ -819,11 +834,10 @@ token of the same sign-in the server first reopens the session with the harness'
 `initialize`; a stream of the old session is not resumed, and once the session holds a
 resource subscription (or one is in flight, or one comes in while it reopens) it is not
 reopened: the request gets an error, the server stops, and the harness starts it again and
-subscribes anew. After a
-`hep login --replace` (perhaps to another workspace) the server answers the next request with an
-error and stops, and the harness starts it again under the new sign-in. A product the
-sign-in does not grant (also one turned off while it runs) is answered with that message and
-`hep login --replace`, and the server stops (exit 5). In key mode it is
+subscribes anew. After `hep workspaces use` changes workspaces or `hep login --replace`
+replaces the sign-in, the server answers the next request with an error and stops. The harness
+starts it again under the new selection. If hepos MCP Gateway access is denied, check product
+activation and your workspace role, then retry. In key mode it is
 a scoped workspace key (`hep_…`), stored as `hepm-<env>` (the Gateway's is `gateway-<env>`):
 `hep install hepm --auth key` asks for it (make one in Accounts → Workspace → API keys) or
 reads it with `--key-stdin`. A stored `hep-v1-` key is refused, not sent. The credential stays
@@ -957,9 +971,9 @@ login`; installing in a terminal without one signs in): the catalogue requests c
 more with a token it was not sent; each tool run gets a token minted just before it (valid for
 at least 11 minutes) as git's `http.<git origin>/.extraHeader`. The Registry picks the workspace
 from the token, so every token of one install comes from the sign-in it began on: when another
-`hep login --replace` changes the sign-in meanwhile, nothing more is sent and the
-install stops (exit 5); run it again. A sign-in that does not grant the Registry stops the
-install before any request (exit 5) with that message and `hep login --replace`. A dry run changes
+terminal switches workspaces or changes the account, nothing more is sent and the
+install stops (exit 5); run it again. If hepos Registry access is denied, check product
+activation and your role in the selected workspace before retrying. A dry run changes
 nothing: it only uses a cached Registry access token and never refreshes, stores or deletes the
 sign-in. To obtain a token without installing anything, run `hep install registry` in a terminal
 for the same environment and press `q` when the catalogue loads. Then run the dry run again.
@@ -1292,7 +1306,7 @@ the account console, where each harness sign-in can be signed out.
 
 ### hep chat
 
-Sign in with `hep login --env qa` and choose the workspace in Accounts. Human Chat commands act
+Sign in with `hep login --env qa` and select a workspace. Human hepos Chat commands act
 in that workspace; each checks that Chat's session for its access token is for the workspace
 before acting:
 
@@ -1306,17 +1320,15 @@ with your role and the products on, and marks the one hep's sign-in is for; `--j
 workspace's ID and whether it is your personal one. hep reads the list from Accounts with its own
 sign-in (no product needs to be on); it grants nothing.
 `--workspace` takes a workspace name (any case) or ID. A name two workspaces share is refused
-with both, so pass the chosen ID. A workspace other than the sign-in's is refused with what to
-do: run `hep login --env qa --replace` and choose that workspace in hepos Accounts, which never preselects
-one. Workspaces have no slug or short handle, only names and IDs. If Accounts does not offer the
-list yet, `hep workspaces list` says so and only the sign-in's own workspace can be named. Once
-Chat or the listing has named the sign-in's workspace, `hep status`, `hep chat status` and
+with both, so pass the chosen ID. This option verifies your selection; it never switches the
+workspace. Use `hep workspaces use <name-or-id> --env qa` to switch. Once hepos Chat or the
+listing has named the selected workspace, `hep status`, `hep chat status` and
 `hep login` show its name.
 
 For agents: to join Chat, run `/join-hep-chat` in omp (or `hep chat device join`) and let the
 person choose the workspace in Accounts. To act in another workspace, run
 `hep workspaces list --json`, ask the person to choose by name from a list, and pass that name
-or ID with `--workspace`. Never ask a person to type a workspace ID.
+or ID to `hep workspaces use` after confirming the switch affects all terminals. Never ask a person to type a workspace ID.
 
 `hep logout --env qa` signs the human out of Chat along with the other products. Chat device seats
 are separate (see [Join QA Chat](#join-qa-chat)): use `hep chat device join`, `hep chat device status`,

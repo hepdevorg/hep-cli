@@ -683,9 +683,9 @@ func (r *gatewayRun) sessionStatus(ctx context.Context, check bool) *sessionStat
 	if check {
 		status.Models = &modelsStatus{Live: true, CheckedAt: timestamp(r.service.Now())}
 
-		minted, err := r.service.Mint(ctx, r.profile, gateway.AudienceGateway, "", "")
-		if exit.CodeOf(err) == exit.Auth {
-			// Ended, from another issuer, not granting the Gateway, or about
+		minted, err := r.service.Mint(ctx, r.profile, gateway.AudienceGateway, session.ID, "")
+		if exit.CodeOf(err) == exit.Auth && !gateway.IsNotGranted(err) {
+			// Ended, from another issuer, or about
 			// to end: not signed in for the Gateway.
 			return &sessionStatus{Error: err.Error()}
 		}
@@ -698,8 +698,9 @@ func (r *gatewayRun) sessionStatus(ctx context.Context, check bool) *sessionStat
 
 			models, _, err = gateway.FetchModels(ctx, r.service.HTTP, r.profile, []byte(minted.Access.Token), "hep-cli")
 			if exit.CodeOf(err) == exit.Auth {
-				err = errors.New(r.profile.Gateway + " refused hep's sign-in; run `hep login --env " +
-					r.profile.Name + " --replace`")
+				err = errors.New(
+					"hepos Gateway refused access; check `hep workspaces list --env " + r.profile.Name + "`",
+				)
 			}
 
 			status.Models.OK, status.Models.Count = err == nil, len(models)

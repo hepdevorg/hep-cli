@@ -68,6 +68,11 @@ func TestTodoNotificationsUseOnlyPersonOAuth(t *testing.T) {
 		}
 
 		if r.URL.Path == "/token" {
+			if r.PostFormValue("resource") == accountsAudience {
+				return todoAuthReply(http.StatusOK, `{"access_token":"`+accountAccess+`",`+
+					`"refresh_token":"`+initialRefresh+`","token_type":"Bearer","expires_in":3600}`), nil
+			}
+
 			return todoAuthReply(http.StatusOK, `{"access_token":"`+todoAccess+`",`+
 				`"refresh_token":"`+todoRefresh+`","token_type":"Bearer","expires_in":3600}`), nil
 		}

@@ -20,21 +20,21 @@ hep version
 
 ## Getting started
 
-Accept an invitation to your team's hepos workspace, then run:
+Sign in to hepos:
 
 ```sh
 hep login
 ```
 
-Open the address `hep` prints in your browser, confirm the device code, and choose your workspace. To check your selection after signing in, run `hep workspaces list`. An asterisk (`*`) marks the current workspace.
+Open the address `hep` prints in your browser, confirm the device code, and choose an initial workspace if you have one. Run `hep workspaces list` to see your memberships. An asterisk (`*`) marks the selected workspace. To switch, run `hep workspaces use "Team name"`.
 
 ## Products
 
-Your workspace controls which products you can use. If your admin enables another product, run `hep login --replace` in the same environment to approve the new access.
+Product access depends on your current workspace membership, role, and which products are enabled. If your admin enables a product, retry the command. You don’t need to sign in again.
 
 ### hepos Accounts
 
-hepos Accounts manages sign-in and workspace membership. [`hep login`](docs/commands.md#hep-login) signs you in once for all terminals on your OS account. QA and production are separate. Use `hep workspaces list` to see where you have access and `hep login --replace` to change the workspace for all terminals.
+hepos Accounts manages sign-in and workspace membership. [`hep login`](docs/commands.md#hep-login) signs you in once for all terminals on your OS account. QA and production are separate. Use `hep workspaces use <name-or-id>` to change the workspace for all terminals in that environment, including to a workspace you joined after signing in.
 
 ### hepos Gateway
 
@@ -68,7 +68,7 @@ Find conversations in your team's repository channels and read or reply from the
 
 ### hepos Brain
 
-Keep shared decisions and instructions where your team and agents can find them. Use `hep login` to choose a workspace with Brain enabled, then [select a Brain project for your Git checkout](docs/commands.md#brain-instructions).
+Keep shared decisions and instructions where your team and agents can find them. Use `hep workspaces use <name-or-id>` to select a workspace with hepos Brain enabled, then [select a Brain project for your Git checkout](docs/commands.md#brain-instructions).
 
 ### hepos Publish
 

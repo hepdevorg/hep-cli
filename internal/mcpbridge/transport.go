@@ -120,6 +120,8 @@ func (b *bridge) credential(ctx context.Context, rejected uint64) (Credential, e
 	var refusal *Refusal
 
 	switch {
+	case errors.Is(err, ErrCredentialChanged):
+		return Credential{}, errPrincipalChanged
 	case errors.As(err, &refusal):
 		return Credential{}, refusal
 	case err != nil || cred.Token == "":

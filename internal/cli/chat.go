@@ -104,13 +104,9 @@ func chatCommand(env *Env) *cobra.Command {
 	group := &cobra.Command{
 		Use:   "chat",
 		Short: "Read and post in hepos Chat repository channels",
-		Long: "Chat commands act in the workspace of hep's sign-in (`hep login --env ENV`, where the person " +
-			"chooses it in Accounts); --workspace is optional and takes the workspace's name or ID. To join this " +
-			"terminal as a Chat device, run `hep chat device join` and let the person choose the workspace in " +
-			"Accounts. To act in another workspace, run `hep workspaces list --json`, ask the person to choose " +
-			"by name, and pass that name or ID with --workspace; when hep's sign-in is for another workspace, hep " +
-			"says to run `hep login --replace` to choose it in hepos Accounts. Never ask a person to type a " +
-			"workspace ID.",
+		Long: "Human hepos Chat commands use the selected workspace. --workspace verifies its name or ID. " +
+			"To switch all terminals, run `hep workspaces use <name-or-id>`. To join this terminal as a " +
+			"hepos Chat device, run `hep chat device join` and choose the workspace in hepos Accounts.",
 		RunE: func(cmd *cobra.Command, _ []string) error { return cmd.Help() },
 	}
 	group.PersistentFlags().StringVar(&c.envName, "env", gateway.DefaultEnv, "hepos environment (prod or qa)")
@@ -209,8 +205,7 @@ func (c *chatCommands) selectWorkspace(ctx context.Context, r *chatRun, selectio
 		if !chatUUID.MatchString(directory.session.Workspace) {
 			return exit.New(
 				exit.Auth,
-				"hep's sign-in for --env "+r.profile.Name+" names no workspace; run `hep login --env "+
-					r.profile.Name+" --replace` and choose the workspace in hepos Accounts",
+				"No workspace selected; run `hep workspaces use <name-or-id> --env "+r.profile.Name+"`",
 			)
 		}
 
@@ -592,6 +587,9 @@ func (r *chatRun) authorized(ctx context.Context, operation func(string) error) 
 		}
 
 		token := minted.Access.Token
+		if r.workspace == "" {
+			r.workspace, r.workspaceName = minted.Session.Workspace, minted.Session.WorkspaceName
+		}
 
 		session, err := r.verifyWorkspace(ctx, token)
 		if err == nil {
@@ -609,7 +607,7 @@ func (r *chatRun) authorized(ctx context.Context, operation func(string) error) 
 		if rejected != "" {
 			return session, exit.New(
 				exit.Auth,
-				"hepos Chat refused the sign-in; run `hep login --env "+r.profile.Name+" --replace`",
+				"hepos Chat refused access; check `hep workspaces list --env "+r.profile.Name+"`",
 			)
 		}
 
@@ -618,8 +616,7 @@ func (r *chatRun) authorized(ctx context.Context, operation func(string) error) 
 }
 
 // verifyWorkspace reads the token's Chat session: its workspace must be the
-// selected one; with none selected, it becomes the selected one, so a
-// refreshed token cannot move the command to another workspace.
+// selected one, including when --workspace was omitted.
 func (r *chatRun) verifyWorkspace(ctx context.Context, token string) (chatSession, error) {
 	var session chatSession
 
@@ -628,20 +625,15 @@ func (r *chatRun) verifyWorkspace(ctx context.Context, token string) (chatSessio
 		return session, err
 	}
 
-	if r.workspace == "" {
-		if !chatUUID.MatchString(session.WorkspaceID) {
-			return session, exit.New(exit.Failure, "Chat returned an unreadable response")
-		}
-
-		r.workspace, r.workspaceName = session.WorkspaceID, session.WorkspaceName
+	if !chatUUID.MatchString(session.WorkspaceID) {
+		return session, exit.New(exit.Failure, "hepos Chat returned an unreadable response")
 	}
 
 	if session.WorkspaceID != r.workspace {
 		err = exit.New(
 			exit.Auth,
 			"hep's Chat sign-in is for "+first(terminalText(session.WorkspaceName), "another workspace")+", not "+
-				r.requestedLabel()+"; run `hep login --env "+r.profile.Name+" --replace` and choose "+r.requestedLabel()+
-				" in Accounts",
+				r.requestedLabel()+"; run `hep workspaces use <name-or-id> --env "+r.profile.Name+"`",
 		)
 	}
 

@@ -166,7 +166,7 @@ func registryInstall(ctx context.Context, env *Env, cmd *cobra.Command, flags in
 	client := &registry.Client{
 		HTTP: run.service.HTTP, API: run.profile.Registry, UserAgent: "hep/" + versionString(),
 		Holder: "hep's sign-in's access token",
-		Remedy: "run `hep login --env " + run.profile.Name + " --replace`, or install with --auth key",
+		Remedy: "check `hep workspaces list --env " + run.profile.Name + "`, or install with --auth key",
 	}
 
 	var (
@@ -300,7 +300,7 @@ func (r *gatewayRun) registrySignIn(ctx context.Context) (string, error) {
 	switch {
 	case err == nil:
 		return minted.Session.ID, nil
-	case gateway.IsNotGranted(err) || !r.interactive():
+	case gateway.IsNotGranted(err) || errors.Is(err, gateway.ErrSignInChanged) || !r.interactive():
 		return "", err
 	case errors.Is(err, credentials.ErrUnavailable), exit.CodeOf(err) == exit.Auth:
 	default:
@@ -328,8 +328,8 @@ func registrySignInChanged(err error) error {
 		return err
 	}
 
-	return exit.New(exit.Auth, "hep's hepos sign-in changed during the install (another `hep login`, perhaps "+
-		"to another workspace); nothing more was sent to "+registryName+": run the install again")
+	return exit.New(exit.Auth, "hep's hepos sign-in changed during the install (account or workspace); "+
+		"nothing more was sent to "+registryName+": run the install again")
 }
 
 func (r *gatewayRun) registryDryRunRemedy() string {
@@ -768,7 +768,7 @@ func registryStatus(_ context.Context, env *Env, cmd *cobra.Command, envName str
 		slices.Sort(report.Config)
 
 		if install.SignIn == gateway.SignInHep {
-			report.SignIn = run.productSignIn(gateway.AudienceRegistry, registryName)
+			report.SignIn = run.productSignIn()
 		}
 	}
 
@@ -786,7 +786,7 @@ func (r *gatewayRun) printRegistryStatus(report *registryStatusReport) {
 	fmt.Fprintf(w, "%s (%s)%s, key: %s\n", registryName, report.API, auth, report.Key)
 
 	if report.SignIn != nil {
-		r.printProductSignIn(report.SignIn, registryName)
+		r.printProductSignIn(report.SignIn)
 	}
 
 	if len(report.Packages) == 0 && len(report.Config) == 0 {

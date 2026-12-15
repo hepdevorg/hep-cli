@@ -131,7 +131,7 @@ func (f *chatChooserFixture) chooserTransport(r *http.Request) (*http.Response, 
 	}
 
 	if f.grantEnded && r.Method == http.MethodDelete && r.URL.Path == "/v1/devices/"+chooserSeat {
-		if r.Header.Get("Authorization") != "Bearer chat-secret-access-1" {
+		if r.Header.Get("Authorization") != "Bearer "+chatFirstToken {
 			f.t.Error("the exact device must be revoked by the verified person after the issuer grant ends")
 		}
 

@@ -740,16 +740,16 @@ func TestDirectProductsShareOneSignInButNotBearerOrKey(t *testing.T) {
 	}
 
 	if output := run(exit.Auth, "", "approvals", "status", proposalID); !strings.Contains(output,
-		"hepos Approvals is not part of hep's hepos sign-in") {
+		"hepos Approvals is unavailable") {
 		t.Fatalf("an ungranted product did not report the grant problem: %s", output)
 	}
 
 	run(exit.Auth, "", "approvals", "status", proposalID)
 
 	if resources := listOf(&f.issuer.resources); !slices.Equal(resources,
-		[]string{gatewayAudience, todoAudience, publishAudience, approvalsAudience}) ||
+		[]string{accountsAudience, todoAudience, publishAudience, approvalsAudience, approvalsAudience}) ||
 		f.issuer.redemptions.Load() != 1 || f.issuer.ended.Load() {
-		t.Fatalf("product commands retried a denied resource or started a new sign-in: %q", resources)
+		t.Fatalf("product commands cached a denial or started a new sign-in: %q", resources)
 	}
 
 	run(exit.OK, hepPublishKey+"\n", "key", "store", "publish", "--key-stdin")

@@ -15,7 +15,7 @@ import (
 )
 
 // hep's sign-in (accounts ADR 0014): `hep login` signs hep in once, as the
-// device client hep, for every product the approved workspace grants; each mints
+// device client hep. Each product mints
 // its own short-lived access tokens from it (gateway.Service.Mint).
 
 // heposName is hepos as the environment's sign-in is named.
@@ -30,8 +30,7 @@ func heposName(profile gateway.Profile) string {
 // ---------------------------------------------------------------- login
 
 type loginProduct struct {
-	// Granted is whether the sign-in grants the product; null when hep has
-	// not learnt it yet (it is learnt when a token is minted).
+	// Granted is null: login does not decide product access.
 	Granted *bool  `json:"granted"`
 	ID      string `json:"id"`
 	Name    string `json:"name"`
@@ -62,9 +61,9 @@ func loginCommand(env *Env) *cobra.Command {
 		Use:   "login",
 		Short: "Reuse your hepos sign-in or sign in with a device code",
 		Long: "All terminals for this OS account share one sign-in per environment. If needed, open the " +
-			"address shown, confirm the code and select a workspace in hepos Accounts. Each product gets " +
-			"its own short-lived token. Use --replace to change accounts or workspaces, approve new " +
-			"access or meet a fresh sign-in requirement. This changes the sign-in for every terminal.",
+			"address shown, confirm the code and choose an initial workspace if available. Use " +
+			"`hep workspaces use <name-or-id>` to switch. Each product gets its own token based on current " +
+			"access. Use --replace to change accounts or satisfy a fresh sign-in requirement for all terminals.",
 		RunE: func(cmd *cobra.Command, _ []string) error {
 			run, err := newSignInRun(env, cmd, envName)
 			if err != nil {
@@ -118,7 +117,7 @@ func (r *gatewayRun) signIn(ctx context.Context, replace bool) (*gateway.SignedI
 	return signedIn, nil
 }
 
-// printLogin reports a finished sign-in and the products it grants.
+// printLogin reports the identity without asserting workspace permissions.
 func (r *gatewayRun) printLogin(signedIn *gateway.SignedIn) error {
 	session := signedIn.Session
 	report := loginReport{
@@ -128,12 +127,7 @@ func (r *gatewayRun) printLogin(signedIn *gateway.SignedIn) error {
 	}
 
 	for _, audience := range r.profile.Audiences() {
-		entry := loginProduct{ID: audience.ID, Name: audience.Name}
-		if granted, asked := session.Granted[audience.ID]; asked {
-			entry.Granted = &granted
-		}
-
-		report.Products = append(report.Products, entry)
+		report.Products = append(report.Products, loginProduct{ID: audience.ID, Name: audience.Name})
 	}
 
 	if jsonOutput(r.cmd) {
@@ -144,19 +138,14 @@ func (r *gatewayRun) printLogin(signedIn *gateway.SignedIn) error {
 	fmt.Fprintf(w, "Signed in to %s as %s%s.\n", heposName(r.profile), session.Who(),
 		workspaceSuffix(session.Workspace, session.WorkspaceName))
 
-	for _, entry := range report.Products {
-		state := "not checked yet"
-
-		switch {
-		case entry.Granted == nil:
-		case *entry.Granted:
-			state = "granted"
-		default:
-			state = "not granted in this workspace"
-		}
-
-		fmt.Fprintf(w, "  %-18s %s\n", entry.Name, state)
+	if session.Workspace == "" {
+		fmt.Fprintln(w, "No workspace selected. Run `hep workspaces list --env "+r.profile.Name+"`.")
 	}
+
+	fmt.Fprintln(
+		w,
+		"Product access is checked on demand. To switch, run `hep workspaces use <name-or-id> --env "+r.profile.Name+"`.",
+	)
 
 	return nil
 }
@@ -165,7 +154,7 @@ func (r *gatewayRun) printLogin(signedIn *gateway.SignedIn) error {
 // id: a stored one the issuer still accepts (one it ended is deleted), else
 // a new one in a terminal. signedIn is false without a terminal to sign in
 // from. A sign-in that does not grant the audience is kept, with a warning:
-// only turning the product on, then a new sign-in, adds it.
+// the next request checks access again.
 func (r *gatewayRun) ensureSignedIn(ctx context.Context, id string) (signedIn bool, err error) {
 	session, err := r.currentSession()
 	if err != nil {
@@ -173,9 +162,11 @@ func (r *gatewayRun) ensureSignedIn(ctx context.Context, id string) (signedIn bo
 	}
 
 	if session != nil {
-		_, err = r.service.Mint(ctx, r.profile, id, "", "")
+		_, err = r.service.Mint(ctx, r.profile, id, session.ID, "")
 
 		switch {
+		case errors.Is(err, gateway.ErrSignInChanged):
+			return false, err
 		case gateway.IsNotGranted(err):
 			fmt.Fprintln(r.errOut(), "hep: warning: "+err.Error())
 
