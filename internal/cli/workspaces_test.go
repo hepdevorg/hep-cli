@@ -281,7 +281,7 @@ func TestChatResolvesWorkspaceNames(t *testing.T) {
 	t.Run("another workspace", func(t *testing.T) {
 		out, stderr, code := f.run("", "chat", "status", "--env", "qa", "--workspace", "Delta")
 		if code != int(exit.Auth) || !strings.Contains(stderr, "is for Acme QA, not Delta") ||
-			!strings.Contains(stderr, "choose Delta in Accounts") {
+			!strings.Contains(stderr, "--replace` and choose Delta in hepos Accounts") {
 			t.Fatalf("chat status --workspace Delta = %d: %s%s", code, out, stderr)
 		}
 	})
@@ -343,7 +343,7 @@ func TestChatRefusesAnotherWorkspaceBeforeMintingAndNamesBoth(t *testing.T) {
 	for _, ref := range []string{"Delta", "delta", deltaWorkspace, strings.ToUpper(deltaWorkspace)} {
 		out, stderr, code := f.run("", "chat", "status", "--env", "qa", "--workspace", ref)
 		if code != int(exit.Auth) || !strings.Contains(stderr, "is for Acme QA, not Delta") ||
-			!strings.Contains(stderr, "choose Delta in Accounts") || strings.Contains(stderr, "not part of") ||
+			!strings.Contains(stderr, "choose Delta in hepos Accounts") || strings.Contains(stderr, "not part of") ||
 			strings.Contains(out+stderr, deltaWorkspace) || strings.Contains(out+stderr, acmeWorkspace) {
 			t.Fatalf("chat status --workspace %s = %d: %s%s", ref, code, out, stderr)
 		}
@@ -423,7 +423,7 @@ func TestChatFallsBackToTheRememberedNameOnlyWhenAccountsOffersNoList(t *testing
 func TestSigningOutOrInAgainForgetsTheAccountsToken(t *testing.T) {
 	f, _ := newWorkspacesFixture(t)
 
-	for _, step := range [][]string{{"login", "--env", "qa"}, {"logout", "--env", "qa"}} {
+	for _, step := range [][]string{{"login", "--env", "qa", "--replace"}, {"logout", "--env", "qa"}} {
 		if out, stderr, code := f.run("", "workspaces", "list", "--env", "qa"); code != 0 ||
 			f.cachedToken(gateway.AudienceAccounts) == "" {
 			t.Fatalf("workspaces list cached no Accounts token = %d: %s%s", code, out, stderr)
@@ -442,7 +442,7 @@ func TestTheWorkspaceNameSurvivesOnlyASignInToTheSameWorkspace(t *testing.T) {
 		t.Fatalf("workspaces list = %d: %s%s", code, out, stderr)
 	}
 
-	f.login("--env", "qa")
+	f.login("--env", "qa", "--replace")
 
 	if out, _, _ := f.run(
 		"",
@@ -458,7 +458,7 @@ func TestTheWorkspaceNameSurvivesOnlyASignInToTheSameWorkspace(t *testing.T) {
 
 	other := deltaWorkspace
 	f.issuer.workspace.Store(&other)
-	f.login("--env", "qa")
+	f.login("--env", "qa", "--replace")
 
 	if out, _, _ := f.run("", "status", "--env", "qa"); strings.Contains(out, "Acme QA") ||
 		!strings.Contains(out, deltaWorkspace) {

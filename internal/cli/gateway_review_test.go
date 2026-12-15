@@ -413,7 +413,7 @@ func TestGatewaySignInRevokedOnLockError(t *testing.T) {
 
 	f.env = config.Source{"XDG_CONFIG_HOME": f.path("other-config"), "HOME": f.path("other-home")}
 
-	if _, _, code := f.run("", "login"); code == 0 || f.issuer.revokes.Load() != 1 ||
+	if _, _, code := f.run("", "login", "--replace"); code == 0 || f.issuer.revokes.Load() != 1 ||
 		f.issuer.revokeForm.Load().Get("token") != f.issuer.refreshToken() || f.session() != previous {
 		t.Fatalf("login with a broken lock = %d, revokes %d", code, f.issuer.revokes.Load())
 	}

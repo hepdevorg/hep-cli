@@ -109,7 +109,7 @@ func chatCommand(env *Env) *cobra.Command {
 			"terminal as a Chat device, run `hep chat device join` and let the person choose the workspace in " +
 			"Accounts. To act in another workspace, run `hep workspaces list --json`, ask the person to choose " +
 			"by name, and pass that name or ID with --workspace; when hep's sign-in is for another workspace, hep " +
-			"says to run `hep login`, where the person chooses it in Accounts. Never ask a person to type a " +
+			"says to run `hep login --replace` to choose it in hepos Accounts. Never ask a person to type a " +
 			"workspace ID.",
 		RunE: func(cmd *cobra.Command, _ []string) error { return cmd.Help() },
 	}
@@ -210,7 +210,7 @@ func (c *chatCommands) selectWorkspace(ctx context.Context, r *chatRun, selectio
 			return exit.New(
 				exit.Auth,
 				"hep's sign-in for --env "+r.profile.Name+" names no workspace; run `hep login --env "+
-					r.profile.Name+"` and choose the workspace in Accounts",
+					r.profile.Name+" --replace` and choose the workspace in hepos Accounts",
 			)
 		}
 
@@ -640,7 +640,7 @@ func (r *chatRun) verifyWorkspace(ctx context.Context, token string) (chatSessio
 		err = exit.New(
 			exit.Auth,
 			"hep's Chat sign-in is for "+first(terminalText(session.WorkspaceName), "another workspace")+", not "+
-				r.requestedLabel()+"; run `hep login --env "+r.profile.Name+"` and choose "+r.requestedLabel()+
+				r.requestedLabel()+"; run `hep login --env "+r.profile.Name+" --replace` and choose "+r.requestedLabel()+
 				" in Accounts",
 		)
 	}

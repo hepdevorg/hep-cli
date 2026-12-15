@@ -273,7 +273,8 @@ func (s *Service) cachedToken(profile Profile, session *Session, audience Audien
 
 func (a Audience) tokenFresh(token *AccessToken, now time.Time) bool {
 	switch a.ID {
-	case AudienceTodo, AudienceApprovals, AudiencePublish, AudienceChat, AudienceChatDevice, AudienceBrain:
+	case AudienceAccounts, AudienceTodo, AudienceApprovals, AudiencePublish, AudienceChat,
+		AudienceChatDevice, AudienceBrain:
 		// The CLI uses the token immediately rather than handing it to a caching harness.
 		return token.Token != "" && token.ExpiresAt.Sub(now) > cachedUse
 	default:
@@ -384,11 +385,12 @@ type SignedIn struct {
 	Replaced  bool
 }
 
-// SignIn runs the device grant as hep and stores the new sign-in, which
-// replaces (and signs out) any earlier one. show tells the person the code.
+// SignIn reuses the shared identity unless replacement was requested.
+// Only a new device approval displays a code.
 func (s *Service) SignIn(
 	ctx context.Context,
 	profile Profile,
+	replace bool,
 	show func(DeviceCode),
 ) (*SignedIn, error) {
 	if s.SessionDir == "" {
@@ -401,15 +403,23 @@ func (s *Service) SignIn(
 		return nil, err
 	}
 
-	// A replaced sign-in may need to join the list of pending revocations,
-	// so that list must be readable too.
 	previous, err := s.previousSignIn(profile)
 	if err != nil {
 		return nil, err
 	}
 
 	if previous != nil && previous.Issuer == profile.Issuer {
-		if _, err = s.loadRevokes(profile); err != nil {
+		if !replace {
+			// No product's authorization is evidence of whether the person is signed in.
+			minted, mintErr := s.Mint(ctx, profile, AudienceAccounts, previous.ID, "")
+			if mintErr == nil {
+				return &SignedIn{Session: minted.Session, Location: minted.Session.location}, nil
+			}
+
+			if !errors.Is(mintErr, errSignedOutMarker) {
+				return nil, mintErr
+			}
+		} else if _, err = s.loadRevokes(profile); err != nil {
 			return nil, err
 		}
 	}
@@ -714,7 +724,7 @@ func (s *Service) mintLocked(
 		}
 
 		return nil, exit.New(exit.Auth, "hep's hepos sign-in for --env "+profile.Name+" ends at "+
-			access.ExpiresAt.Format(time.RFC3339)+"; run `"+profile.loginCommand()+"`")
+			access.ExpiresAt.Format(time.RFC3339)+"; run `"+profile.loginCommand()+" --replace`")
 	}
 
 	return &Minted{Session: session, Audience: audience, Access: *access}, nil

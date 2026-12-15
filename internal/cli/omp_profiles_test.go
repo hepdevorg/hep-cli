@@ -602,7 +602,7 @@ func TestRegistryCredentialFailureKeepsHepsGit(t *testing.T) {
 			return
 		}
 
-		f.login()
+		f.login("--replace")
 	}
 
 	_, stderr, code := f.run("", "install", "registry", "--yes", "--agent", "reviewer", "--harness", "omp",

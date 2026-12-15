@@ -75,7 +75,7 @@ func TestHepmStopsOnANewSignIn(t *testing.T) {
 		t.Fatal("the first request was not answered")
 	}
 
-	f.login()
+	f.login("--replace")
 	relogged.Store(true)
 
 	if _, err := io.WriteString(input, `{"jsonrpc":"2.0","id":2,"method":"tools/list"}`+"\n"); err != nil {
@@ -110,9 +110,9 @@ func replaceTwice(f *fixture) []string {
 	tokens := []string{f.issuer.refreshToken()}
 
 	f.issuer.revokeStatus.Store(503)
-	f.login()
+	f.login("--replace")
 	tokens = append(tokens, f.issuer.refreshToken())
-	f.login()
+	f.login("--replace")
 
 	for _, token := range tokens {
 		if !strings.Contains(f.pendingRevoke(), `"`+token+`"`) {

@@ -351,8 +351,7 @@ func TestApprovalsWaitDoesNotAdoptReplacementSignIn(t *testing.T) {
 		if f.apiCalls == 1 {
 			path := "/v1/proposals/" + proposalID + "/revisions/" + revision + "/wait"
 			expectApprovalsCredential(t, r, http.MethodGet, path, approvalsAccess)
-			// A second login replaces the stored sign-in while the first poll is in flight.
-			f.run(exit.OK, "login")
+			f.run(exit.OK, "login", "--replace")
 
 			return approvalsAuthReply(http.StatusOK, `{"verdict":"pending"}`)
 		}

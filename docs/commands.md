@@ -94,9 +94,9 @@ Requesting changes blocks approval until that reviewer approves instead.
 You cannot approve your own proposal. Use `hep brain proposals withdraw ID`
 to withdraw it.
 
-Approval, rejection and withdrawal need a recent sign-in. If Brain requests a fresh
-sign-in (HTTP 428, exit 6), run `hep login` again (`hep --qa login` on QA), confirm
-the new code in Accounts for the same workspace and retry the command. Refreshing
+Approval, rejection and withdrawal need a recent sign-in. If hepos Brain requests a fresh
+sign-in (HTTP 428, exit 6), run `hep login --replace` (`hep --qa login --replace` on QA), confirm
+the new code in hepos Accounts for the same workspace and retry the command. Refreshing
 the access token alone does not count as signing in again.
 
 ### Brain categories
@@ -360,22 +360,25 @@ hep login     # one production sign-in for every product
 hep logout    # revoke it at the issuer and delete it
 ```
 
-`hep` uses production unless you pass `--qa`. Use `hep login --qa` to sign in to QA.
-Open the address the CLI shows, confirm the code and select the workspace in Accounts.
-Sign-ins are separate per environment. The approval page lists the products the workspace grants. Gateway,
-MCP Gateway, Registry, Flows, Todo, Approvals, Publish, Chat and Brain can use the same sign-in,
-but each gets its own short-lived access token. The sign-in lasts up to 30 days and can sit idle
+`hep` uses production unless you pass `--qa`. Run `hep --qa login` once. If you are not
+signed in, open the address shown, confirm the code and select a workspace in hepos Accounts.
+Use `--qa` on subsequent commands, in any terminal on the same OS account. Running login again
+reuses your identity without prompting. `hep --qa logout` signs out all those terminals on QA.
+
+The approval page lists the products the workspace grants. Each gets its own short-lived
+access token. The sign-in lasts up to 30 days and can sit idle
 for up to seven days. `hep login` lists the products: those not checked during redemption are
 checked when a command first asks for their token. Harnesses that sign in on their own still use
 their own credentials.
 
-- A product the workspace did not grant (or turned off later) is answered `invalid_target` by
-  the issuer; hep says it is not part of the sign-in and, once the product is turned on, to run
-  `hep login` again. The other products keep working.
+- A product denial does not sign you out. Check access with your workspace administrator.
+  To approve a newly enabled product, switch workspace or account, or satisfy a fresh sign-in
+  requirement, use `hep login --replace` (`hep --qa login --replace` on QA). This replaces
+  the shared sign-in for all terminals in that environment.
 - Token refresh, `hep login`, and `hep logout` share an exclusive lock for the OS account and
   environment, even when `HOME` or `XDG_CONFIG_HOME` differs. This keeps two commands from
   refreshing or replacing the same sign-in at once.
-- Signing in again revokes the previous sign-in at the issuer. If the issuer does not confirm
+- Replacing a sign-in revokes the previous one at the issuer. If the issuer does not confirm
   revocation, hep keeps that sign-in to retry on the next token refresh, login, or logout. Unlock
   the OS credential store before replacing a sign-in or a revocation list it may still hold.
 - hep keeps the sign-in and its cached tokens in the OS credential store. If that store is not
@@ -817,10 +820,10 @@ token of the same sign-in the server first reopens the session with the harness'
 resource subscription (or one is in flight, or one comes in while it reopens) it is not
 reopened: the request gets an error, the server stops, and the harness starts it again and
 subscribes anew. After a
-new `hep login` (perhaps to another workspace) the server answers the next request with an
+`hep login --replace` (perhaps to another workspace) the server answers the next request with an
 error and stops, and the harness starts it again under the new sign-in. A product the
 sign-in does not grant (also one turned off while it runs) is answered with that message and
-`hep login`, and the server stops (exit 5). In key mode it is
+`hep login --replace`, and the server stops (exit 5). In key mode it is
 a scoped workspace key (`hep_…`), stored as `hepm-<env>` (the Gateway's is `gateway-<env>`):
 `hep install hepm --auth key` asks for it (make one in Accounts → Workspace → API keys) or
 reads it with `--key-stdin`. A stored `hep-v1-` key is refused, not sent. The credential stays
@@ -954,9 +957,9 @@ login`; installing in a terminal without one signs in): the catalogue requests c
 more with a token it was not sent; each tool run gets a token minted just before it (valid for
 at least 11 minutes) as git's `http.<git origin>/.extraHeader`. The Registry picks the workspace
 from the token, so every token of one install comes from the sign-in it began on: when another
-`hep login` (perhaps to another workspace) replaces it meanwhile, nothing more is sent and the
+`hep login --replace` changes the sign-in meanwhile, nothing more is sent and the
 install stops (exit 5); run it again. A sign-in that does not grant the Registry stops the
-install before any request (exit 5) with that message and `hep login`. A dry run changes
+install before any request (exit 5) with that message and `hep login --replace`. A dry run changes
 nothing: it only uses a cached Registry access token and never refreshes, stores or deletes the
 sign-in. To obtain a token without installing anything, run `hep install registry` in a terminal
 for the same environment and press `q` when the catalogue loads. Then run the dry run again.
@@ -1161,7 +1164,7 @@ argument or writes it to a local configuration. Built-in pasted keys belong
 to the workspace and require `--workspace`, owner or admin access, and a
 fresh sign-in. To replace a key, get its ID with `hep byok PROVIDER` (add
 `--workspace` for a shared key), then pass `--connection ID` to `set-api-key`
-in the same scope. If Gateway asks for a fresh sign-in, run `hep login` again
+in the same scope. If hepos Gateway asks for a fresh sign-in, run `hep login --replace`
 for the same environment and workspace, then rerun the command.
 
 A workspace's custom provider may accept a personal key. Use its provider ID
@@ -1302,7 +1305,7 @@ workspace's ID and whether it is your personal one. hep reads the list from Acco
 sign-in (no product needs to be on); it grants nothing.
 `--workspace` takes a workspace name (any case) or ID. A name two workspaces share is refused
 with both, so pass the chosen ID. A workspace other than the sign-in's is refused with what to
-do: run `hep login --env qa` again and choose that workspace in Accounts, which never preselects
+do: run `hep login --env qa --replace` and choose that workspace in hepos Accounts, which never preselects
 one. Workspaces have no slug or short handle, only names and IDs. If Accounts does not offer the
 list yet, `hep workspaces list` says so and only the sign-in's own workspace can be named. Once
 Chat or the listing has named the sign-in's workspace, `hep status`, `hep chat status` and

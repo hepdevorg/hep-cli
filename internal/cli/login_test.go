@@ -100,7 +100,7 @@ func TestLoginDeviceGrant(t *testing.T) {
 	}
 
 	if code != 0 || sonic.Unmarshal([]byte(stdout), &report) != nil || report.Subject != issuerSubject ||
-		report.Workspace != issuerWorkspace || report.Storage != "keyring" || !report.Replaced ||
+		report.Workspace != issuerWorkspace || report.Storage != "keyring" || report.Replaced ||
 		len(report.Products) != len(hepAudiences) || report.Products[0].Granted == nil ||
 		!*report.Products[0].Granted || report.Products[7].ID != "chat" || report.Products[7].Granted != nil ||
 		report.Products[8].ID != "brain" || report.Products[8].Granted != nil ||
@@ -109,8 +109,59 @@ func TestLoginDeviceGrant(t *testing.T) {
 	}
 }
 
-// TestLoginRevokesThePreviousSignIn: a new `hep login` signs the sign-in it
-// replaces out at the issuer, so re-sign-ins leave no orphaned session.
+func TestLoginReusesIdentityWithoutProductAccess(t *testing.T) {
+	t.Parallel()
+
+	f := newFixture(t)
+	f.keyringDown = true
+	f.issuer.refuse(gatewayAudience)
+	f.login()
+
+	f.shift(time.Hour)
+	f.issuer.ttl.Store(300)
+
+	for range 10 {
+		stdout, stderr := f.login()
+		if strings.Contains(stderr, userCode) || !strings.Contains(stdout, issuerEmail) ||
+			!strings.Contains(stdout, issuerWorkspace) {
+			t.Fatal("a terminal prompted again or lost the original identity")
+		}
+	}
+
+	if f.issuer.redemptions.Load() != 1 || f.issuer.revokes.Load() != 0 ||
+		f.issuer.refreshes.Load() != 1 || f.issuer.refreshForm.Load().Get("resource") != accountsAudience {
+		t.Fatal("login replaced the identity or checked a product instead of hepos Accounts")
+	}
+
+	f.shift(2 * time.Hour)
+	f.issuer.ended.Store(true)
+
+	if _, stderr := f.login(); !strings.Contains(stderr, userCode) || f.issuer.redemptions.Load() != 2 {
+		t.Fatal("an ended session did not start a new sign-in")
+	}
+}
+
+func TestLoginDoesNotReplaceSessionOnAudienceRefusal(t *testing.T) {
+	t.Parallel()
+
+	f := newFixture(t)
+	f.login()
+	previous := f.session()
+	f.issuer.refuse(accountsAudience)
+
+	_, stderr, code := f.run("", "login")
+	if code == 0 || strings.Contains(stderr, userCode) || f.issuer.redemptions.Load() != 1 ||
+		f.issuer.revokes.Load() != 0 || previous != f.session() {
+		t.Fatal("an audience refusal was treated as signed out")
+	}
+
+	token := f.mustRun("", "gateway", "token", "--realm=qa.hepinfra.dev",
+		"--harness", "claude-code", "--auth", "login")
+	if !f.issuer.validAccess("Bearer "+token, gatewayAudience) {
+		t.Fatal("a refusal for one audience blocked a permitted command")
+	}
+}
+
 func TestLoginRevokesThePreviousSignIn(t *testing.T) {
 	t.Parallel()
 
@@ -123,7 +174,7 @@ func TestLoginRevokesThePreviousSignIn(t *testing.T) {
 		t.Fatal("a first sign-in revoked something")
 	}
 
-	f.login()
+	f.login("--replace")
 
 	form := f.issuer.revokeForm.Load()
 	if form == nil || form.Get("token") != previous || form.Get("client_id") != "hep" ||
@@ -141,7 +192,7 @@ func TestLoginRevokesThePreviousSignIn(t *testing.T) {
 	// sign-in stays.
 	f.issuer.revokeStatus.Store(503)
 
-	_, stderr, code := f.run("", "login")
+	_, stderr, code := f.run("", "login", "--replace")
 	if code != 0 || !strings.Contains(stderr, "did not confirm signing out the earlier sign-in; hep keeps it") ||
 		!strings.Contains(f.session(), f.issuer.refreshToken()) {
 		t.Fatalf("login with the revocation refused = %d, %q", code, stderr)
@@ -193,7 +244,10 @@ func TestLoginPartialApproval(t *testing.T) {
 	)
 	if code != int(exit.Auth) || stdout != "" ||
 		!strings.Contains(stderr, "hepos Gateway is not part of hep's hepos sign-in for --env qa") ||
-		!strings.Contains(stderr, "run `hep login --env qa`") || len(listOf(&f.issuer.resources)) != requests {
+		!strings.Contains(
+			stderr,
+			"run `hep login --env qa --replace`",
+		) || len(listOf(&f.issuer.resources)) != requests {
 		t.Fatalf("token for an ungranted product = %d, %q", code, stderr)
 	}
 }

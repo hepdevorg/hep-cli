@@ -1040,7 +1040,7 @@ func (r *gatewayRun) productSignIn(audience, name string) *productSignIn {
 
 			if !granted {
 				status.How = "turn " + name + " on in the workspace, then run `hep login --env " +
-					r.profile.Name + "`"
+					r.profile.Name + " --replace`"
 			}
 		}
 	}

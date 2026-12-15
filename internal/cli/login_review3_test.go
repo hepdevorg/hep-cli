@@ -81,7 +81,7 @@ func TestFileSignInAndPendingRevokesAreSharedAcrossConfigHomes(t *testing.T) {
 	first := f.issuer.refreshToken()
 	f.issuer.revokeStatus.Store(503)
 	f.env = config.Source{"XDG_CONFIG_HOME": f.path("other-config"), "HOME": f.path("other-home")}
-	f.login()
+	f.login("--replace")
 
 	second := f.issuer.refreshToken()
 	f.issuer.revokeStatus.Store(0)
@@ -108,7 +108,7 @@ func TestRetireOnlyLegacyFilesInCurrentConfig(t *testing.T) {
 
 	previous := f.issuer.refreshToken()
 	f.issuer.revokeStatus.Store(503)
-	f.login()
+	f.login("--replace")
 
 	current := f.issuer.refreshToken()
 
@@ -238,7 +238,7 @@ func TestLoginRetiresTombstonedKeyringGrantBehindSharedFile(t *testing.T) {
 		`"refresh_token":"`+prior+`","issuer":"`+f.gateway.URL+`"}`)
 	f.write(marker, "")
 
-	f.login()
+	f.login("--replace")
 
 	if got := listOf(&f.issuer.revoked); !slices.Equal(got, []string{older, prior}) ||
 		f.exists(marker) || f.exists(file) || !strings.Contains(f.session(), f.issuer.refreshToken()) {
@@ -288,7 +288,7 @@ func TestFileSignInThroughAliasOfSharedStore(t *testing.T) {
 	previous := f.issuer.refreshToken()
 	f.env = config.Source{"XDG_CONFIG_HOME": alias}
 	f.mustRun("", "gateway", "token", "--realm=qa.hepinfra.dev", "--harness", "claude-code", "--auth", "login")
-	f.login()
+	f.login("--replace")
 
 	if got := listOf(&f.issuer.revoked); !slices.Equal(got, []string{previous}) {
 		t.Fatalf("login through the alias did not replace the shared sign-in exactly once: %d attempts", len(got))
@@ -402,7 +402,7 @@ func TestRevokeListOutlivesTheSessionMarker(t *testing.T) {
 
 	devices := f.issuer.deviceForm.Load()
 
-	_, stderr, code := f.run("", "login")
+	_, stderr, code := f.run("", "login", "--replace")
 	if code != int(exit.Blocked) || !strings.Contains(stderr, "unlock the OS credential store") ||
 		f.issuer.deviceForm.Load() != devices {
 		t.Fatalf("a second file sign-in over a locked keychain list = %d, %q", code, stderr)
@@ -436,7 +436,7 @@ func TestPendingRevokeGoesOnlyToItsIssuer(t *testing.T) {
 	previous := f.issuer.refreshToken()
 
 	f.issuer.revokeStatus.Store(503)
-	f.login()
+	f.login("--replace")
 
 	// The environment's issuer changed since that sign-in was replaced.
 	name := credentials.Service + "/session-qa.hepinfra.dev-revoke"
@@ -447,7 +447,7 @@ func TestPendingRevokeGoesOnlyToItsIssuer(t *testing.T) {
 
 	before := len(listOf(&f.issuer.revoked))
 
-	f.login()
+	f.login("--replace")
 
 	if revoked := listOf(&f.issuer.revoked)[before:]; slices.Contains(revoked, previous) ||
 		!strings.Contains(f.pendingRevoke(), `"`+previous+`"`) {
