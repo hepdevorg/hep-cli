@@ -260,17 +260,20 @@ func TestBrainVaultUsesSharedSignIn(t *testing.T) {
 			w.Header().Set("Content-Type", "application/json")
 			fmt.Fprint(w, `{"scopes":[{"id":"me","path":"/me"}]}`)
 		case "POST " + brainProposalRoute + ":approve":
-			w.Header().Set("Content-Type", "application/problem+json")
-
-			if votes.Add(1) == 2 {
-				w.WriteHeader(http.StatusForbidden)
-				fmt.Fprint(w, `{"code":"access_denied","detail":"private detail"}`)
+			if votes.Add(1) == 1 {
+				w.Header().Set("Content-Type", "application/json")
+				fmt.Fprintf(
+					w,
+					`{"id":%q,"action":"update","state":"pending","approvals":1,"required":2}`,
+					brainProposalID,
+				)
 
 				return
 			}
 
-			w.WriteHeader(http.StatusPreconditionRequired)
-			fmt.Fprint(w, `{"code":"fresh_auth_required","detail":"private detail"}`)
+			w.Header().Set("Content-Type", "application/problem+json")
+			w.WriteHeader(http.StatusForbidden)
+			fmt.Fprint(w, `{"code":"access_denied","detail":"private detail"}`)
 		default:
 			t.Error("unexpected request to Brain")
 			w.WriteHeader(http.StatusNotFound)
@@ -300,11 +303,9 @@ func TestBrainVaultUsesSharedSignIn(t *testing.T) {
 		t.Fatal("could not read Brain scopes on the shared sign-in")
 	}
 
-	out, stderr, code := f.run("", "--qa", "brain", "proposals", "approve", brainProposalID)
-	if code != int(exit.Blocked) || out != "" || !strings.Contains(stderr, "fresh sign-in") ||
-		!strings.Contains(stderr, "hep login --env qa --replace") || strings.Contains(stderr, "private detail") ||
-		votes.Load() != 1 {
-		t.Fatalf("stale sign-in did not stop with a fresh login instruction: %d, %s", code, stderr)
+	out := f.mustRun("", "--qa", "brain", "proposals", "approve", brainProposalID)
+	if !strings.Contains(out, "1/2 approvals") || votes.Load() != 1 {
+		t.Fatalf("approval did not use the shared sign-in: %s", out)
 	}
 
 	out, stderr, code = f.run("", "--qa", "brain", "proposals", "approve", brainProposalID)
