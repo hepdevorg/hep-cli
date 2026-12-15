@@ -399,7 +399,7 @@ func byokError(profile gateway.Profile, err error) error {
 	case http.StatusUnauthorized, http.StatusPreconditionRequired:
 		return exit.New(
 			exit.Auth,
-			"Gateway BYOK needs a fresh sign-in; run `hep login --env "+profile.Name+"` and try again",
+			"hepos Gateway BYOK needs a fresh sign-in; run `hep login --env "+profile.Name+" --replace` and try again",
 		)
 	case http.StatusForbidden:
 		return exit.New(exit.Blocked, "Gateway did not allow this connection for the current workspace and sign-in")

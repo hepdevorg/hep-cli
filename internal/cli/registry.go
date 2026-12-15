@@ -166,7 +166,7 @@ func registryInstall(ctx context.Context, env *Env, cmd *cobra.Command, flags in
 	client := &registry.Client{
 		HTTP: run.service.HTTP, API: run.profile.Registry, UserAgent: "hep/" + versionString(),
 		Holder: "hep's sign-in's access token",
-		Remedy: "run `hep login --env " + run.profile.Name + "`, or install with --auth key",
+		Remedy: "run `hep login --env " + run.profile.Name + " --replace`, or install with --auth key",
 	}
 
 	var (
@@ -307,7 +307,7 @@ func (r *gatewayRun) registrySignIn(ctx context.Context) (string, error) {
 		return "", err
 	}
 
-	signedIn, err := r.signIn(ctx)
+	signedIn, err := r.signIn(ctx, false)
 	if err != nil {
 		return "", err
 	}

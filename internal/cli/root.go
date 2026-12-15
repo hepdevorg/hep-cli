@@ -167,11 +167,10 @@ func (env *Env) noteOnce(line string) {
 	}
 }
 
-// fileNotice tells the person, once per run, that what went to a private
-// file in dir because the OS credential store is unavailable.
+// fileNotice reports private storage once per run, never the credential.
 func (env *Env) fileNotice(what string) func(dir string) {
 	return func(dir string) {
-		env.noteOnce("hep: the OS credential store is unavailable; keeping " + what + " in " + dir + " (mode 0600)")
+		env.noteOnce("hep: keeping " + what + " in " + dir + " (mode 0600)")
 	}
 }
 

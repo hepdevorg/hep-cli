@@ -301,8 +301,14 @@ var flowsMessages = map[string]struct {
 	code    exit.Code
 	message string
 }{
-	"unauthenticated":     {exit.Auth, "Flows did not accept the credential; run `hep login` again"},
-	"invalid_signature":   {exit.Auth, "Flows did not accept the credential; run `hep login` again"},
+	"unauthenticated": {
+		exit.Auth,
+		"hepos Flows refused the credential; run `hep login --replace` in this environment",
+	},
+	"invalid_signature": {
+		exit.Auth,
+		"hepos Flows refused the credential; run `hep login --replace` in this environment",
+	},
 	"owner_required":      {exit.Auth, "Only the workflow's owner or a workspace admin can do that."},
 	"member_required":     {exit.Auth, "Only a workspace member can do that; an automation key cannot."},
 	"role_required":       {exit.Auth, "Your workspace role does not allow that."},

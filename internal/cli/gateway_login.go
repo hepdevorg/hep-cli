@@ -699,7 +699,7 @@ func (r *gatewayRun) sessionStatus(ctx context.Context, check bool) *sessionStat
 			models, _, err = gateway.FetchModels(ctx, r.service.HTTP, r.profile, []byte(minted.Access.Token), "hep-cli")
 			if exit.CodeOf(err) == exit.Auth {
 				err = errors.New(r.profile.Gateway + " refused hep's sign-in; run `hep login --env " +
-					r.profile.Name + "`")
+					r.profile.Name + " --replace`")
 			}
 
 			status.Models.OK, status.Models.Count = err == nil, len(models)

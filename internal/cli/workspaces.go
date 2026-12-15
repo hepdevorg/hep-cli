@@ -139,9 +139,10 @@ func (d *workspaceDirectory) read(ctx context.Context, person *accountapi.Person
 		minted, err := d.service.Mint(ctx, d.profile, gateway.AudienceAccounts, d.session.ID, rejected)
 		if gateway.IsNotGranted(err) {
 			return nil, &apiFailure{
-				code: exit.Blocked, problem: workspaceListNotOffered, next: "hep login --env " + d.profile.Name,
-				message: "Accounts for --env " + d.profile.Name + " does not let hep list workspaces yet; choose " +
-					"the workspace in Accounts with `hep login --env " + d.profile.Name + "`",
+				code: exit.Blocked, problem: workspaceListNotOffered,
+				next: "hep login --env " + d.profile.Name + " --replace",
+				message: "hepos Accounts for --env " + d.profile.Name + " does not let hep list workspaces; choose " +
+					"the workspace in hepos Accounts with `hep login --env " + d.profile.Name + " --replace`",
 			}
 		}
 
@@ -176,13 +177,13 @@ func (d *workspaceDirectory) accountsError(err error) error {
 		return exit.With(exit.Failure, err)
 	}
 
-	login := "`hep login --env " + d.profile.Name + "`"
-
 	switch refusal.Code {
 	case accountapi.SessionEnded, accountapi.InvalidToken:
+		login := "hep login --env " + d.profile.Name + " --replace"
+
 		return &apiFailure{
-			code: exit.Auth, problem: refusal.Code, next: "hep login --env " + d.profile.Name,
-			message: "hep's hepos sign-in for --env " + d.profile.Name + " has ended; run " + login,
+			code: exit.Auth, problem: refusal.Code, next: login,
+			message: "hep's hepos sign-in for --env " + d.profile.Name + " has ended; run `" + login + "`",
 		}
 	case accountapi.RateLimited:
 		return &apiFailure{
@@ -319,7 +320,7 @@ func (d *workspaceDirectory) otherWorkspace(signIn, target string) error {
 
 	return exit.New(exit.Auth, "hep's sign-in for --env "+d.profile.Name+" is for "+
 		first(signIn, "another workspace")+", not "+target+"; run `hep login --env "+d.profile.Name+
-		"` and choose "+choose+" in Accounts")
+		" --replace` and choose "+choose+" in hepos Accounts")
 }
 
 // remembered answers a name when the listing failed: only when Accounts does
@@ -374,10 +375,9 @@ func workspacesCommand(env *Env) *cobra.Command {
 	group := &cobra.Command{
 		Use:   "workspaces",
 		Short: "List the hepos workspaces you can use, by name",
-		Long: "hep acts in the workspace of its sign-in: `hep login --env ENV` opens Accounts, where you " +
-			"choose it. `hep workspaces list` names every workspace you belong to, whatever product is on " +
-			"there, so an agent can ask you to choose one by name (--json adds each ID). To switch, run " +
-			"`hep login` again and choose the workspace in Accounts.",
+		Long: "List every workspace you belong to, regardless of the products enabled there. " +
+			"Use --json to include IDs. To switch all terminals to another workspace, run " +
+			"`hep login --replace` and choose the workspace in hepos Accounts.",
 		RunE: func(cmd *cobra.Command, _ []string) error { return cmd.Help() },
 	}
 	group.PersistentFlags().StringVar(&envName, "env", gateway.DefaultEnv, "hepos environment (prod or qa)")
@@ -449,7 +449,7 @@ func printWorkspaces(cmd *cobra.Command, profile gateway.Profile, entries []work
 	}
 
 	fmt.Fprintln(cmd.OutOrStdout(), "* hep's sign-in for --env "+profile.Name+
-		". To switch, run `hep login --env "+profile.Name+"` and choose the workspace in Accounts.")
+		". To switch, run `hep login --env "+profile.Name+" --replace` and choose the workspace in hepos Accounts.")
 
 	return nil
 }

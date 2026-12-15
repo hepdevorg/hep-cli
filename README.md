@@ -30,11 +30,11 @@ Open the address `hep` prints in your browser, confirm the device code, and choo
 
 ## Products
 
-Your workspace controls which products you can use. If a product isn't available to you, ask your workspace admin and sign in again after access changes.
+Your workspace controls which products you can use. If your admin enables another product, run `hep login --replace` in the same environment to approve the new access.
 
 ### hepos Accounts
 
-Accounts manages sign-in and workspace membership for hepos. Use [`hep login`](docs/commands.md#hep-login) to choose the workspace the CLI should use, or `hep workspaces list` to see where you have access.
+hepos Accounts manages sign-in and workspace membership. [`hep login`](docs/commands.md#hep-login) signs you in once for all terminals on your OS account. QA and production are separate. Use `hep workspaces list` to see where you have access and `hep login --replace` to change the workspace for all terminals.
 
 ### hepos Gateway
 

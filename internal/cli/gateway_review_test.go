@@ -393,6 +393,20 @@ func TestGatewayShortSessionRefused(t *testing.T) {
 	}
 }
 
+func TestGatewayInstallWithExpiringSession(t *testing.T) {
+	t.Parallel()
+
+	f := newFixture(t)
+	f.terminal = true
+	f.issuer.ttl.Store(300)
+	f.login()
+
+	_, stderr, code := f.run("", "install", "gateway", "--yes", "--harness", "claude-code")
+	if code != int(exit.Auth) || !strings.Contains(stderr, "--replace") || f.issuer.redemptions.Load() != 1 {
+		t.Fatal("installation did not report an unusable token or replaced the sign-in")
+	}
+}
+
 // A login in another config root must use the same lock as the existing
 // sign-in. If that lock fails, revoke only the new grant and keep the old one.
 func TestGatewaySignInRevokedOnLockError(t *testing.T) {
@@ -413,7 +427,7 @@ func TestGatewaySignInRevokedOnLockError(t *testing.T) {
 
 	f.env = config.Source{"XDG_CONFIG_HOME": f.path("other-config"), "HOME": f.path("other-home")}
 
-	if _, _, code := f.run("", "login"); code == 0 || f.issuer.revokes.Load() != 1 ||
+	if _, _, code := f.run("", "login", "--replace"); code == 0 || f.issuer.revokes.Load() != 1 ||
 		f.issuer.revokeForm.Load().Get("token") != f.issuer.refreshToken() || f.session() != previous {
 		t.Fatalf("login with a broken lock = %d, revokes %d", code, f.issuer.revokes.Load())
 	}

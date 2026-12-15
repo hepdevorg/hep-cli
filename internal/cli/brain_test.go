@@ -302,7 +302,7 @@ func TestBrainVaultUsesSharedSignIn(t *testing.T) {
 
 	out, stderr, code := f.run("", "--qa", "brain", "proposals", "approve", brainProposalID)
 	if code != int(exit.Blocked) || out != "" || !strings.Contains(stderr, "fresh sign-in") ||
-		!strings.Contains(stderr, "hep login --env qa") || strings.Contains(stderr, "private detail") ||
+		!strings.Contains(stderr, "hep login --env qa --replace") || strings.Contains(stderr, "private detail") ||
 		votes.Load() != 1 {
 		t.Fatalf("stale sign-in did not stop with a fresh login instruction: %d, %s", code, stderr)
 	}
@@ -354,7 +354,7 @@ func TestBrainGrantIsolation(t *testing.T) {
 	}
 
 	f.issuer.refuse(hepAudiences[:len(hepAudiences)-1]...)
-	f.login()
+	f.login("--replace")
 
 	if out := f.mustRun("", "brain", "cat", brainItemPath); out != "granted" ||
 		f.issuer.redemptions.Load() != 2 || f.issuer.refreshes.Load() != 1 || f.issuer.revokes.Load() != 1 {
@@ -450,7 +450,7 @@ func TestBrainCategoryListStaysOnItsSignIn(t *testing.T) {
 	f.env = config.Source{"HEP_BRAIN_API_URL": server.URL}
 	f.onRingGet = func(string) {
 		if relogin.Swap(false) {
-			f.login()
+			f.login("--replace")
 		}
 	}
 	f.login()

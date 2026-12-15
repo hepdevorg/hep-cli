@@ -97,7 +97,8 @@ func TestRegistryNotGranted(t *testing.T) {
 
 	_, stderr, code := f.run("", "install", "registry", "--yes", "--agent", "reviewer", "--harness", "omp")
 	if code != int(exit.Auth) || !strings.Contains(stderr, "hepos Registry is not part of hep's hepos sign-in") ||
-		!strings.Contains(stderr, "run `hep login --env qa`") || fake.requests.Load() != 0 || f.exists("tools.log") {
+		!strings.Contains(stderr, "run `hep login --env qa --replace`") ||
+		fake.requests.Load() != 0 || f.exists("tools.log") {
 		t.Fatalf("install registry without the Registry = %d, %q", code, stderr)
 	}
 }
@@ -196,7 +197,7 @@ func TestRegistryInstallStaysOnItsSignIn(t *testing.T) {
 
 	relogin := func() {
 		before.Store(f.issuer.issued.Load())
-		f.login()
+		f.login("--replace")
 	}
 	fake.onRequest.Store(&relogin)
 
@@ -238,7 +239,7 @@ func TestRegistryInstallKeepsItsOwnSignIn(t *testing.T) {
 			return
 		}
 
-		f.login()
+		f.login("--replace")
 		refreshes.Store(f.issuer.refreshes.Load())
 	}
 

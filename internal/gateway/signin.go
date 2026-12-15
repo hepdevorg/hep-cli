@@ -105,9 +105,14 @@ func errNotGranted(profile Profile, audience Audience) error {
 			"; turn on Chat in the workspace and run `" + profile.loginCommand() + "`"})
 	}
 
+	if audience.ID == AudienceAccounts {
+		return exit.With(exit.Blocked, notGranted{"hepos Accounts refused the account API audience; " +
+			"your shared sign-in was not replaced"})
+	}
+
 	return exit.With(exit.Auth, notGranted{audience.Name + " is not part of hep's hepos sign-in for --env " +
-		profile.Name + " (it was not turned on in the workspace you approved, or was turned off since); once " +
-		"it is turned on, run `" + profile.loginCommand() + "`"})
+		profile.Name + ". Check workspace access. To approve newly enabled access, run `" +
+		profile.loginCommand() + " --replace`"})
 }
 
 // errNotGrantedMarker matches errNotGranted.
@@ -440,7 +445,7 @@ func (s *Service) pollDevice(
 
 			if next++; next == len(audiences) {
 				return redemption{}, exit.New(exit.Auth, "the workspace you approved grants hep none of its "+
-					"products; turn one on in the workspace and run `hep login --env "+profile.Name+"` again")
+					"products; turn one on in the workspace and run `hep login --env "+profile.Name+" --replace`")
 			}
 
 			wait = false

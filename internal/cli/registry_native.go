@@ -102,9 +102,11 @@ func runNativeRegistry(env *Env, cmd *cobra.Command, options nativeRegistryOptio
 	}
 
 	client := &registry.Client{
-		HTTP: run.service.HTTP, API: run.profile.Registry, UserAgent: "hep/" + versionString(),
+		HTTP:       run.service.HTTP,
+		API:        run.profile.Registry,
+		UserAgent:  "hep/" + versionString(),
 		Credential: run.registryTokens(signIn, false),
-		Remedy:     "check your workspace's Registry access or run `hep login --env " + run.profile.Name + "`",
+		Remedy:     "check your workspace's hepos Registry access or run `hep login --env " + run.profile.Name + " --replace`",
 	}
 
 	bundle, err := client.ResolveBundle(ctx, repo, kind, options.name)

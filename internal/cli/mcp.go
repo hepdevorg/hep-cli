@@ -143,7 +143,7 @@ func mcpServeCommand(env *Env) *cobra.Command {
 				return exit.New(exit.Usage, "--auth must be key or login")
 			}
 
-			if err := refuseOverrides(env, "hep mcp serve runs for a harness, which hep configured with the "+
+			if err := refuseOverrides(env, cmd, "hep mcp serve runs for a harness, which hep configured with the "+
 				"compiled --env hosts and starts it with its own environment"); err != nil {
 				return err
 			}
@@ -1040,7 +1040,7 @@ func (r *gatewayRun) productSignIn(audience, name string) *productSignIn {
 
 			if !granted {
 				status.How = "turn " + name + " on in the workspace, then run `hep login --env " +
-					r.profile.Name + "`"
+					r.profile.Name + " --replace`"
 			}
 		}
 	}

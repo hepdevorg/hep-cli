@@ -49,7 +49,9 @@ it serves nothing and holds no shared state.
    | 130 | `interrupted` | Cancelled by SIGINT or SIGTERM |
 
 4. **Credentials.** Secrets (product keys, refresh tokens, the Chat device seat) live in the
-   OS credential store (Keychain, Secret Service) under service `hep` whenever it answers.
+   OS credential store (Keychain, Secret Service) under service `hep` when available at creation.
+   Keep a file-backed sign-in and its access tokens in files on refresh and replacement:
+   moving them to a keyring would lock out other terminals of the same OS account.
    Amended 2026-12-09 (owner decision): when it is unavailable, a secret goes into a mode-0600
    file in a mode-0700 `credentials` directory of its state (§5) without an opt-in, so storage
    is transparent to people on machines without a keyring (WSL); each command that stores into
@@ -75,7 +77,9 @@ it serves nothing and holds no shared state.
    origin of the chosen profile with its `HEP_<SERVICE>_URL` variable, read through `cli.Env`,
    so hep reaches a hepos environment whose hosts the binary does not know
    without a new build. One table in `internal/gateway` maps every
-   variable to its profile field; no product keeps hosts of its own. Because hep sends access
+   variable to its profile field; no product keeps hosts of its own. An exact match for the
+   compiled origin counts as unset, including in credential names and harness commands.
+   Because hep sends access
    tokens and `hep_` keys to these origins and agents can set variables:
    - a value must be an ASCII origin (`https://host[:port]`; `http://` only for a loopback
      host, no userinfo, path, query or fragment), or the command refuses with `usage` before any

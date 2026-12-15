@@ -53,23 +53,25 @@ type loginReport struct {
 }
 
 func loginCommand(env *Env) *cobra.Command {
-	var envName string
+	var (
+		envName string
+		replace bool
+	)
 
 	command := &cobra.Command{
 		Use:   "login",
-		Short: "Sign hep in to one hepos environment with a device code",
-		Long: "Open the address shown, confirm the device code and pick the workspace. The approval page " +
-			"lists the products the workspace grants. hep keeps one sign-in per environment in the OS " +
-			"credential store (a private mode-0600 file without one) and mints a separate short-lived access " +
-			"token when a product needs it. Signing in again replaces the earlier sign-in and signs it out. " +
-			"Use `hep key` to manage scoped workspace keys separately.",
+		Short: "Reuse your hepos sign-in or sign in with a device code",
+		Long: "All terminals for this OS account share one sign-in per environment. If needed, open the " +
+			"address shown, confirm the code and select a workspace in hepos Accounts. Each product gets " +
+			"its own short-lived token. Use --replace to change accounts or workspaces, approve new " +
+			"access or meet a fresh sign-in requirement. This changes the sign-in for every terminal.",
 		RunE: func(cmd *cobra.Command, _ []string) error {
 			run, err := newSignInRun(env, cmd, envName)
 			if err != nil {
 				return err
 			}
 
-			signedIn, err := run.signIn(cmd.Context())
+			signedIn, err := run.signIn(cmd.Context(), replace)
 			if err != nil {
 				return err
 			}
@@ -79,6 +81,7 @@ func loginCommand(env *Env) *cobra.Command {
 	}
 
 	command.Flags().StringVar(&envName, "env", gateway.DefaultEnv, "hepos environment: qa or prod")
+	command.Flags().BoolVar(&replace, "replace", false, "Replace the sign-in for all terminals in this environment")
 
 	return command
 }
@@ -97,9 +100,8 @@ func newSignInRun(env *Env, cmd *cobra.Command, envName string) (*gatewayRun, er
 	return &gatewayRun{env: env, cmd: cmd, service: service, profile: profile}, nil
 }
 
-// signIn runs hep's device sign-in, showing the code on stderr.
-func (r *gatewayRun) signIn(ctx context.Context) (*gateway.SignedIn, error) {
-	signedIn, err := r.service.SignIn(ctx, r.profile, func(code gateway.DeviceCode) {
+func (r *gatewayRun) signIn(ctx context.Context, replace bool) (*gateway.SignedIn, error) {
+	signedIn, err := r.service.SignIn(ctx, r.profile, replace, func(code gateway.DeviceCode) {
 		fmt.Fprintf(r.errOut(), "To sign hep in to %s, open\n  %s\nand confirm the code %s. Waiting…\n",
 			heposName(r.profile), code.URL, code.UserCode)
 	})
@@ -150,8 +152,7 @@ func (r *gatewayRun) printLogin(signedIn *gateway.SignedIn) error {
 		case *entry.Granted:
 			state = "granted"
 		default:
-			state = "not granted: not turned on in that workspace; once it is, run `hep login --env " +
-				r.profile.Name + "` again"
+			state = "not granted in this workspace"
 		}
 
 		fmt.Fprintf(w, "  %-18s %s\n", entry.Name, state)
@@ -189,12 +190,15 @@ func (r *gatewayRun) ensureSignedIn(ctx context.Context, id string) (signedIn bo
 		return false, nil
 	}
 
-	if _, err = r.signIn(ctx); err != nil {
+	login, err := r.signIn(ctx, false)
+	if err != nil {
 		return false, err
 	}
 
-	if _, err = r.service.Mint(ctx, r.profile, id, "", ""); gateway.IsNotGranted(err) {
+	if _, err = r.service.Mint(ctx, r.profile, id, login.Session.ID, ""); gateway.IsNotGranted(err) {
 		fmt.Fprintln(r.errOut(), "hep: warning: "+err.Error())
+	} else if err != nil {
+		return false, err
 	}
 
 	return true, nil

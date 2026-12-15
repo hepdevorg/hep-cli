@@ -13,7 +13,7 @@ import (
 
 // fileNotice is the stderr line of a command that kept what in dir.
 func fileNotice(what, dir string) string {
-	return "hep: the OS credential store is unavailable; keeping " + what + " in " + dir + " (mode 0600)\n"
+	return "hep: keeping " + what + " in " + dir + " (mode 0600)\n"
 }
 
 // requirePrivate fails unless rel is a mode-0600 file in a mode-0700
@@ -163,7 +163,7 @@ func TestStorageWithKeyringWritesNoFile(t *testing.T) {
 	_, stderr := f.login()
 
 	_, keyErr, code := f.run(scopedKey("k")+"\n", "key", "store", "todo", "--key-stdin")
-	if code != 0 || strings.Contains(stderr+keyErr, "credential store is unavailable") {
+	if code != 0 || strings.Contains(stderr+keyErr, "mode 0600") {
 		t.Fatalf("with a keyring: %d, %q %q", code, stderr, keyErr)
 	}
 
@@ -221,7 +221,7 @@ func TestChatDeviceSeatWithoutKeyringIsAPrivateFile(t *testing.T) {
 		_, err := os.Lstat(seat)
 
 		switch {
-		case keyring && (err == nil || strings.Contains(out, "credential store is unavailable")):
+		case keyring && (err == nil || strings.Contains(out, "mode 0600")):
 			t.Errorf("a seat went to a file beside a working keyring: %s", out)
 		case !keyring && (err != nil || strings.Count(out, notice) != 1):
 			t.Errorf("join without a keyring = %v, %s; want the seat in a file and %q once", err, out, notice)

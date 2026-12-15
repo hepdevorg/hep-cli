@@ -173,7 +173,7 @@ func TestChatDeviceSeatLifecycle(t *testing.T) {
 
 	join := []string{"device", "join", "--name", label}
 	// The fixture's sign-in names no workspace to default to.
-	if got := f.run(exit.Auth, "", join...); !strings.Contains(got, "run `hep login --env qa`") {
+	if got := f.run(exit.Auth, "", join...); !strings.Contains(got, "run `hep login --env qa --replace`") {
 		t.Fatalf("a named join without a workspace did not point at hep login: %s", got)
 	}
 

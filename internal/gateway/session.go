@@ -59,6 +59,7 @@ type Session struct {
 	SessionID     string             `json:"session_id,omitempty"`
 	Version       int                `json:"version"`
 	ChatDevice    *ChatDeviceBinding `json:"chat_device,omitempty"`
+	location      credentials.Location
 }
 
 // AccessToken is an access token of hep's sign-in for one audience.
@@ -184,6 +185,8 @@ func (s *Service) loadSharedSession(profile Profile) (*Session, credentials.Loca
 		)
 	}
 
+	session.location = location
+
 	return session, location, nil
 }
 
@@ -212,7 +215,14 @@ func (s *Service) saveSession(profile Profile, session *Session, rotated bool) (
 		return "", err
 	}
 
-	return s.saveMarked(s.sessionCredentials(), profile.SessionName(), body, rotated)
+	// Another terminal may have no access to this terminal's keyring.
+	if session.location == credentials.InFile {
+		return s.SessionStore.SaveFile(profile.SessionName(), body)
+	}
+
+	session.location, err = s.saveMarked(s.sessionCredentials(), profile.SessionName(), body, rotated)
+
+	return session.location, err
 }
 
 // RememberWorkspaceName records name as the display name of the workspace of
@@ -263,7 +273,8 @@ func (s *Service) cachedToken(profile Profile, session *Session, audience Audien
 
 func (a Audience) tokenFresh(token *AccessToken, now time.Time) bool {
 	switch a.ID {
-	case AudienceTodo, AudienceApprovals, AudiencePublish, AudienceChat, AudienceChatDevice, AudienceBrain:
+	case AudienceAccounts, AudienceTodo, AudienceApprovals, AudiencePublish, AudienceChat,
+		AudienceChatDevice, AudienceBrain:
 		// The CLI uses the token immediately rather than handing it to a caching harness.
 		return token.Token != "" && token.ExpiresAt.Sub(now) > cachedUse
 	default:
@@ -318,10 +329,14 @@ func (s *Service) Cached(profile Profile, id, signIn string) (*Minted, error) {
 
 // cacheToken keeps token for audience. A token hep could not cache is only
 // minted again next time, so a failure is a warning.
-func (s *Service) cacheToken(profile Profile, audience Audience, token *AccessToken) {
+func (s *Service) cacheToken(profile Profile, audience Audience, token *AccessToken, location credentials.Location) {
 	body, err := sonic.ConfigStd.Marshal(token)
 	if err == nil {
-		_, err = s.SessionStore.Save(profile.TokenName(audience), body)
+		if location == credentials.InFile {
+			_, err = s.SessionStore.SaveFile(profile.TokenName(audience), body)
+		} else {
+			_, err = s.SessionStore.Save(profile.TokenName(audience), body)
+		}
 	}
 
 	if err != nil && s.Warn != nil {
@@ -370,11 +385,12 @@ type SignedIn struct {
 	Replaced  bool
 }
 
-// SignIn runs the device grant as hep and stores the new sign-in, which
-// replaces (and signs out) any earlier one. show tells the person the code.
+// SignIn reuses the shared identity unless replacement was requested.
+// Only a new device approval displays a code.
 func (s *Service) SignIn(
 	ctx context.Context,
 	profile Profile,
+	replace bool,
 	show func(DeviceCode),
 ) (*SignedIn, error) {
 	if s.SessionDir == "" {
@@ -387,15 +403,23 @@ func (s *Service) SignIn(
 		return nil, err
 	}
 
-	// A replaced sign-in may need to join the list of pending revocations,
-	// so that list must be readable too.
 	previous, err := s.previousSignIn(profile)
 	if err != nil {
 		return nil, err
 	}
 
 	if previous != nil && previous.Issuer == profile.Issuer {
-		if _, err = s.loadRevokes(profile); err != nil {
+		if !replace {
+			// No product's authorization is evidence of whether the person is signed in.
+			minted, mintErr := s.Mint(ctx, profile, AudienceAccounts, previous.ID, "")
+			if mintErr == nil {
+				return &SignedIn{Session: minted.Session, Location: minted.Session.location}, nil
+			}
+
+			if !errors.Is(mintErr, errSignedOutMarker) {
+				return nil, mintErr
+			}
+		} else if _, err = s.loadRevokes(profile); err != nil {
 			return nil, err
 		}
 	}
@@ -567,6 +591,8 @@ func (s *Service) keep(
 		if err = s.keepForRevoke(profile, previous); err != nil {
 			return nil, err
 		}
+
+		session.location = previous.location
 	}
 
 	// The workspace's display name stays when the new sign-in is for the same
@@ -582,7 +608,7 @@ func (s *Service) keep(
 	}
 
 	s.forgetTokens(profile, redeemed.ID)
-	s.cacheToken(profile, redeemed, access)
+	s.cacheToken(profile, redeemed, access, location)
 
 	return &SignedIn{
 		Session: session, Location: location, Replaced: replaced,
@@ -700,7 +726,7 @@ func (s *Service) mintLocked(
 		}
 
 		return nil, exit.New(exit.Auth, "hep's hepos sign-in for --env "+profile.Name+" ends at "+
-			access.ExpiresAt.Format(time.RFC3339)+"; run `"+profile.loginCommand()+"`")
+			access.ExpiresAt.Format(time.RFC3339)+"; run `"+profile.loginCommand()+" --replace`")
 	}
 
 	return &Minted{Session: session, Audience: audience, Access: *access}, nil
@@ -818,7 +844,7 @@ func (s *Service) refreshOnce(
 
 	*session = next
 
-	s.cacheToken(profile, audience, &access)
+	s.cacheToken(profile, audience, &access, session.location)
 
 	return &access, false, nil
 }

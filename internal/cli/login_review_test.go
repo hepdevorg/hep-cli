@@ -242,7 +242,7 @@ func TestLoginKeepsTheUnrevokedSignIn(t *testing.T) {
 	previous := f.issuer.refreshToken()
 
 	f.issuer.revokeStatus.Store(503)
-	f.login()
+	f.login("--replace")
 
 	if !strings.Contains(f.pendingRevoke(), `"token":"`+previous+`"`) ||
 		strings.Contains(f.session(), `"`+previous+`"`) {
@@ -282,7 +282,7 @@ func TestLogoutRevokesTheUnrevokedSignIn(t *testing.T) {
 	previous := f.issuer.refreshToken()
 
 	f.issuer.revokeStatus.Store(503)
-	f.login()
+	f.login("--replace")
 
 	if _, _, code := f.run("", "logout"); code == 0 || f.session() == "" {
 		t.Fatalf("logout with the issuer down = %d", code)
