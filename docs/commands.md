@@ -33,6 +33,11 @@
 | `hep approvals wait ID --revision R [--timeout 10m]` | Wait for a decision on one revision (exit 0, 7, 8 or 9) |
 | `hep approvals check ID [--revision R]`, `hep approvals check --pr N [--repository …]` | Whether the current revision is approved for the local `HEAD` (exit 0, 7, 8, 9, or 3 with no linked proposal) |
 | `hep approvals withdraw ID` | Withdraw a proposal |
+| `hep approvals projects [list]` | The workspace's projects with their slugs, aliases and repositories (`--json`: `{projects: [...]}`) |
+| `hep approvals projects create --name NAME [--slug SLUG] [--repo REPO…]` | Create a project; the slug defaults to one derived from the name |
+| `hep approvals projects update SLUG [--name NAME] [--slug SLUG] [--repo REPO…] [--no-repos]` | Rename a project, change its slug (the old one becomes an alias) or replace its repositories |
+| `hep approvals projects merge SLUG --into SLUG` | Move a project's proposals, repositories and slugs into another project |
+| `hep approvals projects delete SLUG [--yes]` | Delete a project after confirmation; its slugs stay reserved |
 | `hep claude [--direct] [--] [claude arguments]` | Start Claude Code with the arguments given; `--direct` runs the session on your own claude.ai login and Anthropic's models instead of hepos Gateway; see [Direct sessions](#direct-sessions) |
 | `hep mcp serve --server hepm --auth login\|key` | The stdio MCP server harnesses start for hepos MCP Gateway; adds an access token from hep's sign-in (login) or the stored key (key) to each request |
 
@@ -1501,9 +1506,19 @@ files at paths of letters, digits, `.`, `_` and `-`, within the api's size caps.
 `propose` reads a capture bundle (`manifest.json` and `artifacts/sha256/<hex>`), checks every
 artifact against its address, uploads the ones the api lacks and submits the revision.
 `--policy` binds the manifest to a policy, which rewrites `manifest.json` (a new revision).
-`--project` labels the proposal with a project reviewers can filter by, normalized as the api
-does (NFC, trimmed, each run of white space one space; at most 64 characters, no control or
-format character); without it the label is kept, and `--project ''` clears it.
+`--project` assigns the proposal to an existing project of the workspace, named by its name, slug
+or alias exactly as given (hepos Approvals resolves it); without it the assignment is kept, and
+`--project ''` clears it, so the proposal follows its repository's project again. A value that
+names no project is refused (exit 2) with the workspace's projects listed.
+
+`projects` lists and manages the workspace's projects. A project has a display name, one slug and
+any number of alias slugs; commands name a project by its slug or any alias. A repository
+(`github.com/<owner>/<name>`) belongs to at most one project, and its proposals follow that project
+unless they name another. `update --slug` keeps the old slug as an alias, `--repo` replaces the
+project's repositories (`--no-repos` removes them all); `merge` moves the proposals, repositories and
+slugs of one project into another; `delete` asks for confirmation at a terminal (`--yes` skips it and
+is required without one), and slugs stay reserved after a delete. Changing projects needs a
+workspace owner or admin; a scoped key needs the `approvals.write_projects` grant.
 
 `check` and `wait` exit 0 only for an approved current revision with intact evidence whose
 covered paths are unchanged at the local `HEAD`: each path's tree entry (mode and object) at
