@@ -379,8 +379,6 @@ func TestBrainManagementProposalsPolicyAndAPI(t *testing.T) {
 			w.Header().Set("Content-Type", "application/problem+json")
 			w.WriteHeader(http.StatusConflict)
 			fmt.Fprintf(w, `{"code":"invalid_proposal_state","detail":%q}`, secret)
-		case "POST " + "/v1/proposals/" + brainItemID + ":withdraw":
-			w.WriteHeader(http.StatusPreconditionRequired)
 		case "GET /v1/approval-policy":
 			fmt.Fprint(w, `[{"level":"team","create":1,"update":2,"delete":3}]`)
 		case "PUT /v1/approval-policy":
@@ -436,7 +434,6 @@ func TestBrainManagementProposalsPolicyAndAPI(t *testing.T) {
 		t.Fatalf("unsanitized or misclassified proposal error: %q %q", out, stderr)
 	}
 
-	brainExecute(t, env, "", exit.Blocked, "proposals", "withdraw", brainItemID)
 	brainExecute(t, env, "", exit.OK, "policy", "show")
 	brainExecute(t, env, "", exit.OK, "policy", "set", "team", "update", "5")
 	brainExecute(t, env, "", exit.Usage, "policy", "set", "repository", "update", "5")

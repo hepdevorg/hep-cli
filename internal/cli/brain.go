@@ -214,9 +214,6 @@ func brainError(err error, envName string) error {
 		)
 	case http.StatusNotFound:
 		return exit.New(exit.NotFound, "Brain resource not found")
-	case http.StatusPreconditionRequired:
-		return exit.New(exit.Blocked, "hepos Brain requires a fresh sign-in; run `hep login --env "+envName+
-			" --replace`, confirm the code in hepos Accounts for the same workspace, then retry without a scoped key")
 	case http.StatusConflict, http.StatusPreconditionFailed:
 		if problem.Code == "invalid_proposal_state" {
 			return exit.New(exit.Conflict, "the Brain proposal cannot be changed in its current state")

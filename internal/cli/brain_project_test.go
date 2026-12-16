@@ -73,7 +73,7 @@ func TestBrainRenderCredentialIssue(t *testing.T) {
 	}
 }
 
-func TestBrainRenderCredentialRevokeAndFreshness(t *testing.T) {
+func TestBrainRenderCredentialRevokeAndIssueFailure(t *testing.T) {
 	refusalToken := "brv1." + rand.Text()
 	env := brainFixture(t, func(w http.ResponseWriter, r *http.Request) {
 		switch r.Method + " " + r.URL.Path {
@@ -82,7 +82,7 @@ func TestBrainRenderCredentialRevokeAndFreshness(t *testing.T) {
 		case http.MethodPost + " " + brainCredentialPath:
 			w.Header().Set("Content-Type", "application/problem+json")
 			w.WriteHeader(http.StatusPreconditionRequired)
-			fmt.Fprintf(w, `{"code":"fresh_authentication_required","detail":%q}`, refusalToken)
+			fmt.Fprintf(w, `{"code":"unknown_precondition","detail":%q}`, refusalToken)
 		default:
 			t.Errorf("unexpected credential route: %s %s", r.Method, r.URL)
 			w.WriteHeader(http.StatusNotFound)
@@ -108,7 +108,7 @@ func TestBrainRenderCredentialRevokeAndFreshness(t *testing.T) {
 		t,
 		env,
 		"",
-		exit.Blocked,
+		exit.Failure,
 		"render-credential",
 		"issue",
 		"--project",
@@ -116,8 +116,9 @@ func TestBrainRenderCredentialRevokeAndFreshness(t *testing.T) {
 		"--expires-in",
 		"24h",
 	)
-	if out != "" || strings.Contains(stderr, refusalToken) || !strings.Contains(stderr, "fresh sign-in") {
-		t.Fatal("stale authentication should provide a credential-free sign-in instruction")
+	if out != "" || strings.Contains(stderr, refusalToken) || strings.Contains(stderr, "hep login") ||
+		!strings.Contains(stderr, "Brain could not complete the request") {
+		t.Fatal("unexpected precondition leaked credentials or did not return a generic failure")
 	}
 }
 

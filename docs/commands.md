@@ -95,10 +95,7 @@ Requesting changes blocks approval until that reviewer approves instead.
 You cannot approve your own proposal. Use `hep brain proposals withdraw ID`
 to withdraw it.
 
-Approval, rejection and withdrawal need a recent sign-in. If hepos Brain requests a fresh
-sign-in (HTTP 428, exit 6), run `hep login --replace` (`hep --qa login --replace` on QA), confirm
-the new code in hepos Accounts for the same workspace and retry the command. Refreshing
-the access token alone does not count as signing in again.
+Approval, rejection and withdrawal use your existing hepos Accounts sign-in.
 
 ### Brain categories
 

@@ -65,8 +65,8 @@ func (c *brainCommands) proposals() *cobra.Command {
 		{"comment", "Comment on a pending proposal using --stdin"},
 		{"request-changes", "Request changes with feedback from --stdin"},
 		{"approve", "Approve another author's proposal; review your own in the Brain console"},
-		{"reject", "Reject a proposal with a fresh person sign-in"},
-		{"withdraw", "Withdraw your proposal with a fresh person sign-in"},
+		{"reject", "Reject a proposal"},
+		{"withdraw", "Withdraw your proposal"},
 	} {
 		var stdin bool
 
