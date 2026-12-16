@@ -19,6 +19,7 @@
 | `hep flows <command> [--env qa\|prod]` | Build, test, promote and run hepos Flows workflows; see [Flows commands](#hep-flows) |
 | `hep brain category list [--env qa\|prod] [--json]` | List every distinct [Brain category](#brain-categories) you can read |
 | `hep brain proposals list [--action create\|update\|delete]` | Find and [review Brain proposals](#brain-proposals) |
+| `hep brain proposals submit-group --stdin`, `hep brain proposals revise-group ID --stdin` | [Submit related changes for one review](#grouped-brain-proposals) |
 | `hep brain init [--project SLUG]`, `hep brain sync [--dry-run\|--check]` | Select one project and render [Brain instructions](#brain-instructions) in a Git checkout |
 | `hep brain context\|recall\|search [--project SLUG]` | Retrieve readable Brain memory, optionally for one project |
 | `hep publish <command> [--env qa\|prod]` | Publish folders and `.html`/`.md` files as Documents at `{base}/{slug}/` with hepos Publish; see [Publish commands](#hep-publish) |
@@ -96,6 +97,42 @@ You cannot approve your own proposal. Use `hep brain proposals withdraw ID`
 to withdraw it.
 
 Approval, rejection and withdrawal use your existing hepos Accounts sign-in.
+
+#### Grouped Brain proposals
+
+Use your personal sign-in to submit 2–16 changes in one company or project
+scope. Brain reviews and applies them together. For example, after moving the
+notes into `guide.md` and fixing links to the old page, prepare `group.json`
+with the current revisions and the full Markdown, including frontmatter:
+
+```sh
+jq -n --rawfile guide guide.md '{
+  title: "Merge the notes into the guide",
+  changes: [
+    {path: "/company/learnings/guide.md", action: "update", expected_revision: 4,
+     reason: "Include the notes in the guide", document: $guide},
+    {path: "/company/learnings/notes.md", action: "delete", expected_revision: 3,
+     reason: "The guide now covers these notes"}
+  ]
+}' > group.json
+hep brain proposals submit-group --stdin < group.json
+```
+
+Start with a create or update. For a create, set `expected_revision` to `0`.
+Omit `document` for deletes. To cite source revisions, add a `sources` array
+of objects with `id` (item UUID) and `revision` (number). The entire UTF-8
+JSON request must fit in 1 MiB.
+
+`list` marks each group with its change count. Run `hep brain proposals show ID`
+to review every change, reason and source in `evidence.group`. To approve
+**all** changes, use `hep brain proposals approve ID --group`, optionally
+with `--stdin` for a comment. Comments, requests for changes and rejection
+use the same commands as for one document.
+
+If `group_stale` is true, refresh the affected documents and revisions before
+resubmitting. Use `hep brain proposals revise-group ID --stdin < group.json`
+with the complete group in the original order, keeping paths and actions
+unchanged. The result has a new proposal ID and needs a fresh review.
 
 ### Brain categories
 

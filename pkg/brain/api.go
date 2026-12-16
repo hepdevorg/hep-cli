@@ -63,6 +63,8 @@ var apiRoutes = []apiRoute{
 	route(http.MethodGet, `approval-policy`, http.StatusOK, false),
 	route(http.MethodPut, `approval-policy`, http.StatusNoContent, true),
 	route(http.MethodGet, `proposals`, http.StatusOK, false, "limit", "cursor", "action"),
+	route(http.MethodPost, `proposals/groups`, http.StatusAccepted, true),
+	route(http.MethodPut, `proposals/`+idPattern+`/group`, http.StatusAccepted, true),
 	route(http.MethodPost, `proposals/`+idPattern+`:(?:comment|request-changes)`, http.StatusOK, true),
 	route(http.MethodGet, `proposals/`+idPattern, http.StatusOK, false),
 	route(http.MethodPost, `proposals/`+idPattern+`:(?:approve|reject|withdraw)`, http.StatusOK, false),

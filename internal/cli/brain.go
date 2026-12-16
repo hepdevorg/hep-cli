@@ -215,6 +215,11 @@ func brainError(err error, envName string) error {
 	case http.StatusNotFound:
 		return exit.New(exit.NotFound, "Brain resource not found")
 	case http.StatusConflict, http.StatusPreconditionFailed:
+		if problem.Code == "group_review_required" {
+			return exit.New(exit.Conflict, "review every change with `hep brain proposals show ID`, "+
+				"then approve the whole group with `hep brain proposals approve ID --group`")
+		}
+
 		if problem.Code == "invalid_proposal_state" {
 			return exit.New(exit.Conflict, "the Brain proposal cannot be changed in its current state")
 		}
