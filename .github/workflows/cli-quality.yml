@@ -1,10 +1,11 @@
 name: cli-quality
 
 on:
-  push:
-    branches: [main]
   pull_request:
     types: [opened, synchronize, reopened]
+  # Saves the npm cache pull requests restore from main; the warm-cache job runs no tests.
+  schedule:
+    - cron: '6 5 * * *'
 
 permissions:
   contents: read
@@ -26,6 +27,7 @@ env:
 jobs:
   go-lint:
     name: Go lint
+    if: &pull-request github.event_name == 'pull_request'
     runs-on: &runner ubuntu-24.04-arm
     timeout-minutes: 30
     steps:
@@ -52,6 +54,7 @@ jobs:
 
   go-format:
     name: Go formatting
+    if: *pull-request
     runs-on: *runner
     timeout-minutes: 15
     steps:
@@ -63,6 +66,7 @@ jobs:
 
   go-unit:
     name: Go unit tests
+    if: *pull-request
     runs-on: *runner
     timeout-minutes: 30
     env:
@@ -80,22 +84,26 @@ jobs:
 
   javascript-typecheck:
     name: JavaScript typecheck
+    if: *pull-request
     runs-on: *runner
     timeout-minutes: 15
     steps:
       - *checkout
-      - uses: actions/setup-node@a0853c24544627f65ddf259abe73b1d18a591444 # v5.0.0
+      - &node-cache
+        uses: actions/setup-node@a0853c24544627f65ddf259abe73b1d18a591444 # v5.0.0
         with:
           node-version: 24.14.0
           cache: npm
           cache-dependency-path: harness/package-lock.json
-      - run: make harness-deps
+      - &harness-deps
+        run: make harness-deps
       - run: make ts-check
         env:
           npm_config_offline: 'true'
 
   javascript-unit:
     name: JavaScript unit tests
+    if: *pull-request
     runs-on: *runner
     timeout-minutes: 15
     steps:
@@ -111,6 +119,7 @@ jobs:
 
   go-race:
     name: Go race tests
+    if: *pull-request
     needs: &fast-checks [go-lint, go-format, go-unit, javascript-typecheck, javascript-unit]
     runs-on: *runner
     timeout-minutes: 40
@@ -155,6 +164,7 @@ jobs:
 
   release:
     name: release reproducibility
+    if: *pull-request
     needs: *fast-checks
     runs-on: *runner
     timeout-minutes: 60
@@ -164,3 +174,13 @@ jobs:
       - *download-go
       - name: Check that the staged binaries and harness bundle are reproducible
         run: make reproducible VERSION=v0.0.0-gate
+
+  warm-cache:
+    name: Warm main caches
+    if: github.event_name == 'schedule'
+    runs-on: *runner
+    timeout-minutes: 15
+    steps:
+      - *checkout
+      - *node-cache
+      - *harness-deps

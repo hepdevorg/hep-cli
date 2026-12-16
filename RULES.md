@@ -7,7 +7,7 @@
   does not use `with-test-lock`.
 - **Merge gate:** record the local gate result, link a green `cli-quality` run for the exact
   PR head, and complete clean review rounds. CI runs on private same-repository PRs (including
-  drafts) and `main`.
+  drafts), not on pushes to `main`; a nightly schedule only warms caches and runs no tests.
 - **Release gate:** CI runs the Go race suite (with Chrome for the capture sandbox tests) and
   the reproducible-release check after the fast checks. Run `make gate-release` locally before a
   private QA release and when the owner asks for it on a risky PR. `make release-public` runs the
