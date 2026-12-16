@@ -526,13 +526,13 @@ func TestClaudeModelsOnlyBoundedBySignInLock(t *testing.T) {
 
 	// No cached token: the refresh must mint one, under the sign-in's lock.
 	for name := range f.ring.secrets {
-		if strings.HasPrefix(name, credentials.Service+"/session-qa.hepinfra.dev-") &&
+		if strings.HasPrefix(name, credentials.Service+"/session-qa.hep.dev-") &&
 			!strings.HasSuffix(name, "-revoke") {
 			delete(f.ring.secrets, name)
 		}
 	}
 
-	lock, err := os.OpenFile(f.path(".local/state/hep/session/gateway/session-qa.hepinfra.dev.lock"),
+	lock, err := os.OpenFile(f.path(".local/state/hep/session/gateway/session-qa.hep.dev.lock"),
 		os.O_RDWR|os.O_CREATE, 0o600)
 	if err != nil {
 		t.Fatal(err)

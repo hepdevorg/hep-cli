@@ -399,7 +399,7 @@ workspace explicitly. There is no automatic fallback.
   (under the OS account's home, whatever `$HOME` or `$XDG_*` say), shared by every config
   directory, and says so on stderr. Once stored in files, that sign-in and its tokens stay
   there across refreshes, even in a terminal with a working keyring.
-- **Upgrading QA to `qa.hepinfra.dev`:** The old QA credentials are not reused, even with
+- **Upgrading QA to `qa.hep.dev`:** The old QA credentials are not reused, even with
   partial URL overrides. Revoke old QA sign-ins and unused keys in Accounts. Remove any
   temporary QA URL overrides you no longer need, run `hep --qa login` and store fresh QA
   keys if needed. Re-run `hep --qa install gateway` with your usual options for each
@@ -422,7 +422,7 @@ workspace explicitly. There is no automatic fallback.
   locked keyring or no keyring an old sign-in stays at the issuer unrevoked.
 - The hepos account API refuses these tokens: key mode (`--auth key`) still needs a scoped
   workspace key (`hep_…`, [accounts ADR 0015](https://github.com/hepdevorg/accounts/blob/main/docs/adr/0015-scoped-workspace-api-keys.md))
-  made in Accounts → Workspace → API keys (https://app.accounts.qa.hepinfra.dev on QA). Give each
+  made in Accounts → Workspace → API keys (https://app.accounts.qa.hep.dev on QA). Give each
   key only the grants its product needs; hep stores a copy per product. `hep-v1-` keys are
   retired: no product takes them, and hep refuses one before sending it.
 
@@ -808,7 +808,7 @@ hep uninstall hepm --env qa --logout   # also deletes the key (refused while ano
 ```
 
 hepm serves your workspace's third-party MCP servers as one MCP server
-(`https://gw.mcp.qa.hepinfra.dev/` on QA). `hep install hepm` adds it to each harness with an MCP client
+(`https://gw.mcp.qa.hep.dev/` on QA). `hep install hepm` adds it to each harness with an MCP client
 as a stdio server named `hepm-qa` (`hepm` on prod) that runs `hep mcp serve --env qa --server
 hepm --auth login` (or `--auth key`) by hep's absolute path:
 
@@ -930,8 +930,8 @@ hep uninstall registry --env qa [--harness pi]
 hep uninstall registry --env qa --logout  # also deletes the key and signs hep out once nothing uses its sign-in
 ```
 
-The Registry (`https://api.registry.qa.hepinfra.dev` on QA) lists the agents and skills your
-workspace approved; its git origin (`https://git.registry.qa.hepinfra.dev`) serves their sources at
+The Registry (`https://api.registry.qa.hep.dev` on QA) lists the agents and skills your
+workspace approved; its git origin (`https://git.registry.qa.hep.dev`) serves their sources at
 the approved commits. `hep install registry` lists them (`GET /v1/agents` and `/v1/skills`, every
 page, each at its newest approved version: the latest, else the detail's `current` when that is
 approved) and installs the ones you pick (the picker shows each as `host/owner/repo:name`), or
@@ -1089,7 +1089,7 @@ terminal.
 
 ### Service URLs
 
-`--env` picks the compiled hosts (`qa`: `*.qa.hepinfra.dev`). To reach an environment on other
+`--env` picks the compiled hosts (`qa`: `*.qa.hep.dev`). To reach an environment on other
 hosts, set one variable per origin; each applies on top of the chosen `--env`:
 
 | Variable | Replaces |
@@ -1116,7 +1116,7 @@ hosts, set one variable per origin; each applies on top of the chosen `--env`:
 | `HEP_CHAT_CONSOLE_URL` | hepos Chat console |
 | `HEP_BRAIN_API_URL` | hepos Brain API |
 
-QA uses `https://id.qa.hepinfra.dev` and `https://api.brain.qa.hepinfra.dev` without
+QA uses `https://id.qa.hep.dev` and `https://api.brain.qa.hep.dev` without
 overrides. To use a different installation, set its trusted origins before signing
 in and keep the same variables set when running commands. For example:
 

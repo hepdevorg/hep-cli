@@ -48,7 +48,7 @@ func newSeatFixture(t *testing.T, handler func(*http.Request, []byte) (*http.Res
 			return f.chooserTransport(r)
 		}
 
-		if r.URL.Host != "api.chat.qa.hepinfra.dev" || r.Header.Get("Authorization") != "Bearer "+f.access {
+		if r.URL.Host != "api.chat.qa.hep.dev" || r.Header.Get("Authorization") != "Bearer "+f.access {
 			t.Fatal("a device operation escaped its environment or dedicated device credential")
 		}
 

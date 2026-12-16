@@ -36,7 +36,7 @@ func TestGatewayRefreshSurvivesLostAnswer(t *testing.T) {
 		"",
 		"gateway",
 		"token",
-		"--realm=qa.hepinfra.dev",
+		"--realm=qa.hep.dev",
 		"--harness",
 		"claude-code",
 		"--auth",
@@ -53,7 +53,7 @@ func TestGatewayRefreshSurvivesLostAnswer(t *testing.T) {
 		"",
 		"gateway",
 		"token",
-		"--realm=qa.hepinfra.dev",
+		"--realm=qa.hep.dev",
 		"--harness",
 		"claude-code",
 		"--auth",
@@ -151,7 +151,7 @@ func TestGatewayTokenRefusesOtherIssuer(t *testing.T) {
 	f.login()
 	f.mustRun("", "install", "gateway", "--yes", "--harness", "claude-code")
 
-	name := credentials.Service + "/session-qa.hepinfra.dev"
+	name := credentials.Service + "/session-qa.hep.dev"
 	f.ring.secrets[name] = strings.Replace(f.ring.secrets[name], `"issuer":"`+f.gateway.URL,
 		`"issuer":"https://other.example`, 1)
 	f.shift(14 * time.Minute)
@@ -162,7 +162,7 @@ func TestGatewayTokenRefusesOtherIssuer(t *testing.T) {
 		"",
 		"gateway",
 		"token",
-		"--realm=qa.hepinfra.dev",
+		"--realm=qa.hep.dev",
 		"--harness",
 		"claude-code",
 		"--auth",
@@ -183,7 +183,7 @@ func TestGatewayTokenLoginOnlyForHepHarnesses(t *testing.T) {
 	f.login()
 	f.mustRun("", "install", "gateway", "--yes", "--harness", "omp")
 
-	stdout, _, code := f.run("", "gateway", "token", "--realm=qa.hepinfra.dev", "--harness", "omp", "--auth", "login")
+	stdout, _, code := f.run("", "gateway", "token", "--realm=qa.hep.dev", "--harness", "omp", "--auth", "login")
 	if code != int(exit.Usage) || stdout != "" {
 		t.Fatalf("token for omp = %d, %q", code, stdout)
 	}
@@ -230,7 +230,7 @@ func TestGatewayHelperNamesItsCredential(t *testing.T) {
 
 	if !strings.Contains(
 		f.read(".claude/settings.json"),
-		"--harness claude-code --env qa --auth key --realm qa.hepinfra.dev",
+		"--harness claude-code --env qa --auth key --realm qa.hep.dev",
 	) {
 		t.Fatal("the key-mode helper does not name its credential")
 	}
@@ -244,7 +244,7 @@ func TestGatewayHelperNamesItsCredential(t *testing.T) {
 		"",
 		"gateway",
 		"token",
-		"--realm=qa.hepinfra.dev",
+		"--realm=qa.hep.dev",
 		"--harness",
 		"claude-code",
 		"--auth",
@@ -352,7 +352,7 @@ func TestGatewayEndedSignInIsDeleted(t *testing.T) {
 		"",
 		"gateway",
 		"token",
-		"--realm=qa.hepinfra.dev",
+		"--realm=qa.hep.dev",
 		"--harness",
 		"claude-code",
 		"--auth",
@@ -382,7 +382,7 @@ func TestGatewayShortSessionRefused(t *testing.T) {
 		"",
 		"gateway",
 		"token",
-		"--realm=qa.hepinfra.dev",
+		"--realm=qa.hep.dev",
 		"--harness",
 		"claude-code",
 		"--auth",
@@ -415,7 +415,7 @@ func TestGatewaySignInRevokedOnLockError(t *testing.T) {
 	f := newFixture(t)
 	f.login()
 	previous := f.session()
-	path := f.path(".local/state/hep/session/gateway/session-qa.hepinfra.dev.lock")
+	path := f.path(".local/state/hep/session/gateway/session-qa.hep.dev.lock")
 
 	if err := os.Remove(path); err != nil && !os.IsNotExist(err) {
 		t.Fatal(err)

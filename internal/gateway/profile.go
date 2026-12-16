@@ -74,7 +74,7 @@ type Profile struct {
 	hosts string
 }
 
-const qaDomain = "qa.hepinfra.dev"
+const qaDomain = "qa.hep.dev"
 
 var profiles = map[string]Profile{
 	"qa": {

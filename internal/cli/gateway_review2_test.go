@@ -56,7 +56,7 @@ func TestGatewayFreshTokenOtherIssuer(t *testing.T) {
 	f.login()
 	f.mustRun("", "install", "gateway", "--yes", "--harness", "claude-code")
 
-	name := credentials.Service + "/session-qa.hepinfra.dev"
+	name := credentials.Service + "/session-qa.hep.dev"
 	f.ring.secrets[name] = strings.Replace(f.ring.secrets[name], `"issuer":"`+f.gateway.URL,
 		`"issuer":"https://other.example`, 1)
 
@@ -64,7 +64,7 @@ func TestGatewayFreshTokenOtherIssuer(t *testing.T) {
 		"",
 		"gateway",
 		"token",
-		"--realm=qa.hepinfra.dev",
+		"--realm=qa.hep.dev",
 		"--harness",
 		"claude-code",
 		"--auth",

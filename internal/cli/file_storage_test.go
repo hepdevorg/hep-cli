@@ -57,7 +57,7 @@ func TestStorageWithoutKeyringIsAPrivateFile(t *testing.T) {
 		t.Errorf("login stderr = %q; want %q once, and nothing on stdout", stderr, notice)
 	}
 
-	session := ".local/state/hep/session/credentials/session-qa.hepinfra.dev.secret"
+	session := ".local/state/hep/session/credentials/session-qa.hep.dev.secret"
 	requirePrivate(f, session)
 
 	refresh := f.issuer.refreshToken()
@@ -77,9 +77,9 @@ func TestStorageWithoutKeyringIsAPrivateFile(t *testing.T) {
 		t.Errorf("key store stderr = %q; want %q once", stderr, notice)
 	}
 
-	requirePrivate(f, ".config/hep/credentials/todo-qa.hepinfra.dev.secret")
+	requirePrivate(f, ".config/hep/credentials/todo-qa.hep.dev.secret")
 
-	if f.read(".config/hep/credentials/todo-qa.hepinfra.dev.secret") != key {
+	if f.read(".config/hep/credentials/todo-qa.hep.dev.secret") != key {
 		t.Error("the key file does not hold the key")
 	}
 
@@ -89,7 +89,7 @@ func TestStorageWithoutKeyringIsAPrivateFile(t *testing.T) {
 		"",
 		"gateway",
 		"token",
-		"--realm=qa.hepinfra.dev",
+		"--realm=qa.hep.dev",
 		"--harness",
 		"claude-code",
 		"--auth",
@@ -114,13 +114,13 @@ func TestStorageRefusesUnsafeFiles(t *testing.T) {
 	}{
 		{"group-readable file", func(f *fixture) {
 			f.mkdirMode(".config/hep/credentials", 0o700)
-			f.writeMode(".config/hep/credentials/todo-qa.hepinfra.dev.secret", "old", 0o644)
+			f.writeMode(".config/hep/credentials/todo-qa.hep.dev.secret", "old", 0o644)
 		}, "must be a regular mode-0600 file"},
 		{"symlink", func(f *fixture) {
 			f.mkdirMode(".config/hep/credentials", 0o700)
 			f.writeMode("elsewhere", "old", 0o600)
 
-			if err := os.Symlink(f.path("elsewhere"), f.path(".config/hep/credentials/todo-qa.hepinfra.dev.secret")); err != nil {
+			if err := os.Symlink(f.path("elsewhere"), f.path(".config/hep/credentials/todo-qa.hep.dev.secret")); err != nil {
 				t.Fatal(err)
 			}
 		}, "must be a regular mode-0600 file"},
@@ -145,7 +145,7 @@ func TestStorageRefusesUnsafeFiles(t *testing.T) {
 				t.Error("the key was written through the symlink")
 			}
 
-			if body, err := os.ReadFile(f.path(".config/hep/credentials/todo-qa.hepinfra.dev.secret")); err == nil &&
+			if body, err := os.ReadFile(f.path(".config/hep/credentials/todo-qa.hep.dev.secret")); err == nil &&
 				string(body) == key {
 				t.Error("the key was written into an unsafe place")
 			}
@@ -216,7 +216,7 @@ func TestChatDeviceSeatWithoutKeyringIsAPrivateFile(t *testing.T) {
 		}
 
 		out := f.run(exit.OK, "", "device", "join", "--omp-session", ompJoinOwner)
-		seat := filepath.Join(home, dir, "session-chat-device-qa.hepinfra.dev.secret")
+		seat := filepath.Join(home, dir, "session-chat-device-qa.hep.dev.secret")
 		notice := fileNotice("the Chat device seat", filepath.Join(home, dir))
 		_, err := os.Lstat(seat)
 
@@ -259,7 +259,7 @@ func TestChatDeviceSeatInALockedKeyring(t *testing.T) {
 
 	seat := filepath.Join(
 		f.env.AccountHome,
-		".local/state/hep/chat-device/credentials/session-chat-device-qa.hepinfra.dev.secret",
+		".local/state/hep/chat-device/credentials/session-chat-device-qa.hep.dev.secret",
 	)
 	if _, err := os.Lstat(seat); err == nil || len(f.calls) != 0 {
 		t.Fatalf("a locked seat was replaced or reached Accounts: %v", f.calls)

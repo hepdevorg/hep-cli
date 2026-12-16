@@ -451,7 +451,7 @@ func TestFlowsEditTestPromote(t *testing.T) {
 	stdout = f.mustRun("", "flows", "test", "triage-inbox", "v6")
 	if !strings.HasPrefix(stdout, "Test run run_t7k2p9 of v6\n  ✓ fetchIssues") ||
 		!strings.Contains(stdout, "✓ classify") || strings.Count(stdout, "fetchIssues") != 1 ||
-		!strings.Contains(stdout, "Passed in 7.1 s\nhttps://app.flows.qa.hepinfra.dev/runs/run_t7k2p9\n") {
+		!strings.Contains(stdout, "Passed in 7.1 s\nhttps://app.flows.qa.hep.dev/runs/run_t7k2p9\n") {
 		t.Fatalf("test:\n%s", stdout)
 	}
 
@@ -606,7 +606,7 @@ func TestFlowsWithoutSignIn(t *testing.T) {
 		t.Fatalf("ls without sign-in = %d, %q", code, stderr)
 	}
 
-	if f.ring.secrets[credentials.Service+"/session-qa.hepinfra.dev"] != "" {
+	if f.ring.secrets[credentials.Service+"/session-qa.hep.dev"] != "" {
 		t.Fatal("a sign-in appeared")
 	}
 }
@@ -746,7 +746,7 @@ func TestFlowsTriggers(t *testing.T) {
 		"issueOpened",
 		"--json",
 	); !strings.Contains(stdout, `"secret":"whsec_once"`) ||
-		!strings.Contains(stdout, `"url":"https://gw.flows.qa.hepinfra.dev/v1/hooks/northstar/019ad3e1"`) {
+		!strings.Contains(stdout, `"url":"https://gw.flows.qa.hep.dev/v1/hooks/northstar/019ad3e1"`) {
 		t.Fatalf("rotate --json = %q", stdout)
 	}
 

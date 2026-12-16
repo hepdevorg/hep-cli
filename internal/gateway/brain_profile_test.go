@@ -13,11 +13,11 @@ func TestBrainUsesItsQAAPIAndIssuer(t *testing.T) {
 		t.Fatal(err)
 	}
 
-	if qa.BrainAPI != "https://api.brain.qa.hepinfra.dev" {
+	if qa.BrainAPI != "https://api.brain.qa.hep.dev" {
 		t.Fatalf("Brain QA API = %q", qa.BrainAPI)
 	}
 
-	if qa.Issuer != "https://id.qa.hepinfra.dev" || qa.AccountsAPI != "https://api.accounts.qa.hepinfra.dev" {
+	if qa.Issuer != "https://id.qa.hep.dev" || qa.AccountsAPI != "https://api.accounts.qa.hep.dev" {
 		t.Fatal("the shared QA sign-in is not using the deployed Accounts hosts")
 	}
 

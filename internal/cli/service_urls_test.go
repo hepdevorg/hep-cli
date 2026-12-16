@@ -81,19 +81,19 @@ func TestServiceURLOverridesRefuseAnythingButAnOrigin(t *testing.T) {
 	f := newApprovalsStatusFixture(t)
 
 	for _, value := range []string{
-		"http://api.approvals.qa.hepinfra.dev",
+		"http://api.approvals.qa.hep.dev",
 		"http://10.1.2.3:8080",
 		f.api.URL + "/v1",
 		f.api.URL + "/",
-		"https://hep_overrideuser:overridepass@api.approvals.qa.hepinfra.dev",
+		"https://hep_overrideuser:overridepass@api.approvals.qa.hep.dev",
 		f.api.URL + "?token=hep_overridequery",
 		f.api.URL + "#overridefragment",
-		"ftp://api.approvals.qa.hepinfra.dev",
+		"ftp://api.approvals.qa.hep.dev",
 		"https://",
-		"api.approvals.qa.hepinfra.dev",
+		"api.approvals.qa.hep.dev",
 		"HTTPS://API.APPROVALS.QA.HEPINFRA.DEV",
-		"https://\u0430pi.approvals.qa.hepinfra.dev",
-		"https://api.approvals.qa.hepinfra\u202e.dev",
+		"https://\u0430pi.approvals.qa.hep.dev",
+		"https://api.approvals.qa.hep\u202e.dev",
 		" " + f.api.URL,
 		"",
 	} {
@@ -226,7 +226,7 @@ func TestQARealmDoesNotReuseEarlierCredentials(t *testing.T) {
 	f := newFixture(t)
 	f.ring.secrets[credentials.Service+"/gateway-qa"] = testKey
 
-	if out, _, code := f.run("", "gateway", "token", "--realm=qa.hepinfra.dev", "--harness", "omp"); out != "" ||
+	if out, _, code := f.run("", "gateway", "token", "--realm=qa.hep.dev", "--harness", "omp"); out != "" ||
 		code != int(exit.Auth) {
 		t.Fatal("the new Gateway helper returned a previous QA key")
 	}
@@ -460,7 +460,7 @@ func TestProductKeysBelongToTheirHosts(t *testing.T) {
 	t.Parallel()
 
 	f := newFixture(t)
-	f.ring.secrets[credentials.Service+"/hepm-qa.hepinfra.dev"] = scopedKey("m")
+	f.ring.secrets[credentials.Service+"/hepm-qa.hep.dev"] = scopedKey("m")
 
 	key := func() string {
 		t.Helper()

@@ -152,7 +152,7 @@ func TestLoginDoesNotReplaceSessionOnAudienceRefusal(t *testing.T) {
 		t.Fatal("an audience refusal was treated as signed out")
 	}
 
-	token := f.mustRun("", "gateway", "token", "--realm=qa.hepinfra.dev",
+	token := f.mustRun("", "gateway", "token", "--realm=qa.hep.dev",
 		"--harness", "claude-code", "--auth", "login")
 	if !f.issuer.validAccess("Bearer "+token, gatewayAudience) {
 		t.Fatal("a refusal for one audience blocked a permitted command")
@@ -224,7 +224,7 @@ func TestMintInvalidTargetKeepsTheSignIn(t *testing.T) {
 		"",
 		"gateway",
 		"token",
-		"--realm=qa.hepinfra.dev",
+		"--realm=qa.hep.dev",
 		"--harness",
 		"claude-code",
 		"--auth",
@@ -241,7 +241,7 @@ func TestMintInvalidTargetKeepsTheSignIn(t *testing.T) {
 
 	f.issuer.refuse()
 
-	token := f.mustRun("", "gateway", "token", "--realm=qa.hepinfra.dev", "--harness", "claude-code", "--auth", "login")
+	token := f.mustRun("", "gateway", "token", "--realm=qa.hep.dev", "--harness", "claude-code", "--auth", "login")
 	if !f.issuer.validAccess("Bearer "+token, gatewayAudience) || f.issuer.redemptions.Load() != 1 {
 		t.Fatal("reenabling the product did not restore access on the same sign-in")
 	}
@@ -277,7 +277,7 @@ func TestMintSerializedByTheSessionLock(t *testing.T) {
 				"",
 				"gateway",
 				"token",
-				"--realm=qa.hepinfra.dev",
+				"--realm=qa.hep.dev",
 				"--harness",
 				"claude-code",
 				"--auth",
@@ -300,7 +300,7 @@ func TestMintSerializedByTheSessionLock(t *testing.T) {
 	}
 
 	if !strings.Contains(
-		f.read(".local/state/hep/session/credentials/session-qa.hepinfra.dev.secret"),
+		f.read(".local/state/hep/session/credentials/session-qa.hep.dev.secret"),
 		f.issuer.refreshToken(),
 	) {
 		t.Fatal("the rotated refresh token was not stored")
@@ -317,9 +317,9 @@ func TestLoginWithoutKeyringKeepsTokensInFiles(t *testing.T) {
 	f.keyringDown = true
 	f.login()
 
-	stored := ".local/state/hep/session/credentials/session-qa.hepinfra.dev.secret"
+	stored := ".local/state/hep/session/credentials/session-qa.hep.dev.secret"
 
-	for _, rel := range []string{stored, ".local/state/hep/session/credentials/session-qa.hepinfra.dev-accounts.secret"} {
+	for _, rel := range []string{stored, ".local/state/hep/session/credentials/session-qa.hep.dev-accounts.secret"} {
 		info, err := os.Stat(f.path(rel))
 		if err != nil || info.Mode().Perm() != 0o600 {
 			t.Fatalf("%s is not a private file: %v", rel, err)
@@ -338,7 +338,7 @@ func TestLoginWithoutKeyringKeepsTokensInFiles(t *testing.T) {
 		"",
 		"gateway",
 		"token",
-		"--realm=qa.hepinfra.dev",
+		"--realm=qa.hep.dev",
 		"--harness",
 		"claude-code",
 		"--auth",
@@ -602,7 +602,7 @@ func TestHepmNotGranted(t *testing.T) {
 		"",
 		"gateway",
 		"token",
-		"--realm=qa.hepinfra.dev",
+		"--realm=qa.hep.dev",
 		"--harness",
 		"claude-code",
 		"--auth",

@@ -174,7 +174,7 @@ func TestTodoScopedKeyFromStdin(t *testing.T) {
 	key := scopedKey("todoKey0-_")
 
 	output, code := s.run(key+"\n", "key", "store", "todo", "--key-stdin")
-	if code != int(exit.OK) || s.ring.secrets[credentials.Service+"/todo-qa.hepinfra.dev"] != key ||
+	if code != int(exit.OK) || s.ring.secrets[credentials.Service+"/todo-qa.hep.dev"] != key ||
 		strings.Contains(output, key) || len(s.requests()) != 0 {
 		t.Fatalf("key store: exit %d, %s", code, output)
 	}
@@ -196,7 +196,7 @@ func TestTodoScopedKeyFromStdin(t *testing.T) {
 	}
 
 	if output, code = s.run("", "key", "remove", "todo"); code == int(exit.OK) ||
-		s.ring.secrets[credentials.Service+"/todo-qa.hepinfra.dev"] != key {
+		s.ring.secrets[credentials.Service+"/todo-qa.hep.dev"] != key {
 		t.Fatalf("key removal with an unreachable store: exit %d, %s", code, output)
 	}
 
@@ -212,7 +212,7 @@ func TestTodoScopedKeyFromStdin(t *testing.T) {
 	seen = s.requests()
 
 	if code != int(exit.Auth) || !strings.Contains(output, "lacks the todo.write_tasks grant") ||
-		!strings.Contains(output, "Accounts → Workspace → API keys (https://app.accounts.qa.hepinfra.dev)") ||
+		!strings.Contains(output, "Accounts → Workspace → API keys (https://app.accounts.qa.hep.dev)") ||
 		strings.Contains(output, key) || len(seen) != 1 || seen[0].method != http.MethodPost {
 		t.Fatalf("refused write: exit %d, %s", code, output)
 	}
@@ -235,12 +235,12 @@ func TestTodoScopedKeyFromStdin(t *testing.T) {
 
 	output, code = s.run("", "todo", "ready")
 	if code != int(exit.Auth) || !strings.Contains(output, "unknown, expired or revoked") ||
-		!strings.Contains(output, "app.accounts.qa.hepinfra.dev") || strings.Contains(output, key) {
+		!strings.Contains(output, "app.accounts.qa.hep.dev") || strings.Contains(output, key) {
 		t.Fatalf("revoked key: exit %d, %s", code, output)
 	}
 
 	output, code = s.run("", "key", "remove", "todo")
-	if _, stored := s.ring.secrets[credentials.Service+"/todo-qa.hepinfra.dev"]; code != int(exit.OK) || stored ||
+	if _, stored := s.ring.secrets[credentials.Service+"/todo-qa.hep.dev"]; code != int(exit.OK) || stored ||
 		!strings.Contains(output, "Deleted the stored Todo key") {
 		t.Fatalf("key removal: exit %d, %s", code, output)
 	}
@@ -364,7 +364,7 @@ func TestTodoScopedKeyRefusedLocally(t *testing.T) {
 	}
 
 	// A hep-v1- key stored before the cutover is refused, not sent.
-	s.ring.secrets[credentials.Service+"/todo-qa.hepinfra.dev"] = "hep-v1-" + strings.Repeat("r", 43)
+	s.ring.secrets[credentials.Service+"/todo-qa.hep.dev"] = "hep-v1-" + strings.Repeat("r", 43)
 
 	if output, code := s.run("", "todo", "ready"); code != int(exit.Auth) || len(s.requests()) != 0 ||
 		strings.Contains(output, "rrrr") || !strings.Contains(output, "hep key store todo") {
@@ -389,7 +389,7 @@ func TestTodoScopedKeyRefusedLocally(t *testing.T) {
 	}
 
 	output, code := s.run("", "key", "store", "todo", "--json")
-	if code != int(exit.OK) || s.ring.secrets[credentials.Service+"/todo-qa.hepinfra.dev"] != key ||
+	if code != int(exit.OK) || s.ring.secrets[credentials.Service+"/todo-qa.hep.dev"] != key ||
 		strings.Contains(output, key) || len(prompts) != 1 || !strings.Contains(prompts[0], "hep_") ||
 		!strings.Contains(output, `"auth":"key"`) {
 		t.Errorf("prompted key: exit %d, %s, prompts %q", code, output, prompts)
@@ -423,7 +423,7 @@ func TestGatewayScopedKey(t *testing.T) {
 
 	stdout, stderr, code = f.run(testKey, "install", "gateway", "--auth", "key", "--yes", "--key-stdin",
 		"--harness", "omp")
-	if code != int(exit.OK) || f.ring.secrets[credentials.Service+"/gateway-qa.hepinfra.dev"] != testKey ||
+	if code != int(exit.OK) || f.ring.secrets[credentials.Service+"/gateway-qa.hep.dev"] != testKey ||
 		strings.Contains(stdout+stderr, testKey) {
 		t.Fatalf("install: exit %d, %s", code, stderr)
 	}
@@ -432,7 +432,7 @@ func TestGatewayScopedKey(t *testing.T) {
 		"",
 		"gateway",
 		"token",
-		"--realm=qa.hepinfra.dev",
+		"--realm=qa.hep.dev",
 		"--harness",
 		"omp",
 	); code != 0 ||
@@ -442,9 +442,9 @@ func TestGatewayScopedKey(t *testing.T) {
 
 	const retired = "hep-v1-fixtureretiredkey0123456789"
 
-	f.ring.secrets[credentials.Service+"/gateway-qa.hepinfra.dev"] = retired
+	f.ring.secrets[credentials.Service+"/gateway-qa.hep.dev"] = retired
 
-	token, stderr, code := f.run("", "gateway", "token", "--realm=qa.hepinfra.dev", "--harness", "omp")
+	token, stderr, code := f.run("", "gateway", "token", "--realm=qa.hep.dev", "--harness", "omp")
 	if code != int(exit.Auth) || token != "" || strings.Contains(stderr, retired) ||
 		!strings.Contains(stderr, "--auth key --key-stdin") {
 		t.Fatalf("retired key token: exit %d, %q, %s", code, token, stderr)
@@ -479,7 +479,7 @@ func TestApprovalsStoredScopedKey(t *testing.T) {
 	env.Stdin, env.Stdout, env.Stderr = strings.NewReader(approvalsKey+"\n"), &out, &errs
 
 	code := cli.Execute(t.Context(), &env, []string{"--qa", "key", "store", "approvals", "--key-stdin"})
-	if code != int(exit.OK) || ring.secrets[credentials.Service+"/approvals-qa.hepinfra.dev"] != approvalsKey ||
+	if code != int(exit.OK) || ring.secrets[credentials.Service+"/approvals-qa.hep.dev"] != approvalsKey ||
 		strings.Contains(out.String()+errs.String(), approvalsKey) {
 		t.Fatalf("approvals key store: exit %d, %s%s", code, out.String(), errs.String())
 	}
@@ -500,7 +500,7 @@ func TestApprovalsStoredScopedKey(t *testing.T) {
 		t.Fatalf("key removal kept the key: %s", output)
 	}
 
-	ring.secrets[credentials.Service+"/approvals-qa.hepinfra.dev"] = "hep-v1-retiredapprovalskey0123456789"
+	ring.secrets[credentials.Service+"/approvals-qa.hep.dev"] = "hep-v1-retiredapprovalskey0123456789"
 
 	if output := f.run(exit.Auth, "approvals", "status", proposalID); f.apiCalls != 1 ||
 		strings.Contains(output, "retiredapprovalskey") {
@@ -516,7 +516,7 @@ func TestRetiredKeysAreNeverSent(t *testing.T) {
 	const retired = "hep-v1-fixtureretiredkey0123456789"
 
 	f := newFixture(t)
-	f.ring.secrets[credentials.Service+"/hepm-qa.hepinfra.dev"] = retired
+	f.ring.secrets[credentials.Service+"/hepm-qa.hep.dev"] = retired
 
 	stdout, stderr, code := f.run("", "mcp", "serve", "--server", "hepm", "--auth", "key")
 	if code != int(exit.Auth) || strings.Contains(stdout+stderr, retired) || f.requests.Load() != 0 ||
@@ -525,7 +525,7 @@ func TestRetiredKeysAreNeverSent(t *testing.T) {
 	}
 
 	r, fake := newRegistryFixture(t)
-	r.ring.secrets[credentials.Service+"/registry-qa.hepinfra.dev"] = retired
+	r.ring.secrets[credentials.Service+"/registry-qa.hep.dev"] = retired
 
 	stdout, stderr, code = r.run("", "install", "registry", "--auth", "key", "--yes", "--agent", "reviewer",
 		"--harness", "omp")
