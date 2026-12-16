@@ -88,7 +88,7 @@ it serves nothing and holds no shared state.
      `hep: <VAR> overrides <service> with <origin>` to stderr, once per variable;
    - sign-ins, cached access tokens and stored keys belong to the compiled environment's realm.
      With overrides, their names include a 128-bit hash of that realm and the set variables and
-     origins. Moving QA to `*.qa.hepinfra.dev` requires new credentials, including a new QA
+     origins. Moving QA to `*.qa.hep.dev` requires new credentials, including a new QA
      provider ID for harnesses and a realm on generated Gateway helpers: neither old credentials
      nor new ones may cross the change of hosts. Explicit `HEP_*_API_KEY` keys are used as given;
    - the commands that serve or change harnesses, whose configuration holds the compiled hosts

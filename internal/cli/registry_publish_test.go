@@ -17,7 +17,7 @@ import (
 const (
 	publishSnapshot = `{"repository":"team-skills","version":"v1.0.0","files":[` +
 		`{"path":"SKILL.md","content":"IyBUZWFtCg==","executable":true}]}` + "\n"
-	publishGitURL  = "https://git.registry.qa.hepinfra.dev/registry.local/acme/team-skills.git"
+	publishGitURL  = "https://git.registry.qa.hep.dev/registry.local/acme/team-skills.git"
 	publishReceipt = `{"source":{"id":"source-1"},"commit":{"state":"pending","reasons":[]},` +
 		`"publisher_id":"user-1","version":"v1.0.0","git_url":"` + publishGitURL + `"}`
 	publishKey = "hep_registry-key-must-not-be-read"
@@ -35,9 +35,9 @@ func publishEndpoint(t *testing.T, f *fixture, check func(http.ResponseWriter, *
 	}))
 	t.Cleanup(server.Close)
 	f.registryURL = server.URL
-	f.ring.secrets[credentials.Service+"/registry-qa.hepinfra.dev"] = publishKey
+	f.ring.secrets[credentials.Service+"/registry-qa.hep.dev"] = publishKey
 	f.onRingGet = func(name string) {
-		if name == "registry-qa.hepinfra.dev" {
+		if name == "registry-qa.hep.dev" {
 			t.Error("publication read the legacy Registry key")
 		}
 	}

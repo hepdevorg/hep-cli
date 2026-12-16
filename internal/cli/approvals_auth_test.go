@@ -23,8 +23,8 @@ const (
 	fixtureWorkspaceClaims = ".eyJ3aWQiOiIxMDAwMDAwMC0wMDAwLTQwMDAtODAwMC0wMDAwMDAwMDAwMDEifQ.sig"
 	initialRefresh         = "fixture-initial-refresh"
 	accountAccess          = "fixture-account" + fixtureWorkspaceClaims
-	approvalsIssuer        = "https://id.qa.hepinfra.dev"
-	approvalsAPI           = "https://api.approvals.qa.hepinfra.dev"
+	approvalsIssuer        = "https://id.qa.hep.dev"
+	approvalsAPI           = "https://api.approvals.qa.hep.dev"
 	approvalsDeviceCode    = "fixture-approvals-private-device-code"
 	approvalsRefresh       = "fixture-approvals-private-refresh"
 	approvalsAccess        = "fixture-approvals-private-access" + fixtureWorkspaceClaims

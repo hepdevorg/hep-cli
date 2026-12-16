@@ -62,8 +62,8 @@ func TestHepmInstallPerHarness(t *testing.T) {
 	}
 
 	// hepm keeps its own key, never the Gateway's credential.
-	if f.ring.secrets[credentials.Service+"/hepm-qa.hepinfra.dev"] != testKey ||
-		f.ring.secrets[credentials.Service+"/gateway-qa.hepinfra.dev"] != "" {
+	if f.ring.secrets[credentials.Service+"/hepm-qa.hep.dev"] != testKey ||
+		f.ring.secrets[credentials.Service+"/gateway-qa.hep.dev"] != "" {
 		t.Fatalf("hepm's key is not stored as hepm-qa: %v", len(f.ring.secrets))
 	}
 
@@ -115,7 +115,7 @@ func TestHepmUninstallLogout(t *testing.T) {
 	t.Parallel()
 
 	f := newFixture(t)
-	f.ring.secrets[credentials.Service+"/gateway-qa.hepinfra.dev"] = testKey2
+	f.ring.secrets[credentials.Service+"/gateway-qa.hep.dev"] = testKey2
 
 	if _, stderr, code := f.run(testKey, "install", "hepm", "--auth", "key", "--key-stdin", "--yes",
 		"--harness", "omp,codex"); code != 0 {
@@ -131,7 +131,7 @@ func TestHepmUninstallLogout(t *testing.T) {
 
 	assertSame(t, before, f.snapshot(), "refused --logout")
 
-	if f.ring.secrets[credentials.Service+"/hepm-qa.hepinfra.dev"] != testKey {
+	if f.ring.secrets[credentials.Service+"/hepm-qa.hep.dev"] != testKey {
 		t.Fatal("the refused --logout deleted the key")
 	}
 
@@ -140,11 +140,11 @@ func TestHepmUninstallLogout(t *testing.T) {
 		t.Fatalf("uninstall --logout = %d, %q, %q", code, stdout, stderr)
 	}
 
-	if _, ok := f.ring.secrets[credentials.Service+"/hepm-qa.hepinfra.dev"]; ok {
+	if _, ok := f.ring.secrets[credentials.Service+"/hepm-qa.hep.dev"]; ok {
 		t.Fatal("--logout left hepm's key")
 	}
 
-	if f.ring.secrets[credentials.Service+"/gateway-qa.hepinfra.dev"] != testKey2 {
+	if f.ring.secrets[credentials.Service+"/gateway-qa.hep.dev"] != testKey2 {
 		t.Fatal("hepm's --logout deleted the Gateway's key")
 	}
 }

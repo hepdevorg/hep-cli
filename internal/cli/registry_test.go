@@ -328,7 +328,7 @@ func TestRegistryInstallAndUninstall(t *testing.T) {
 		t.Fatalf("key on an argument or output, or %d Registry requests", fake.requests.Load())
 	}
 
-	if f.ring.secrets[credentials.Service+"/registry-qa.hepinfra.dev"] != testKey {
+	if f.ring.secrets[credentials.Service+"/registry-qa.hep.dev"] != testKey {
 		t.Fatal("the Registry's key is not stored as registry-qa")
 	}
 

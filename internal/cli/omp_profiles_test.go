@@ -596,7 +596,7 @@ func TestRegistryCredentialFailureKeepsHepsGit(t *testing.T) {
 
 	// The next mint after the default profile's run: another hep signs in.
 	f.onRingGet = func(user string) {
-		if user != "session-qa.hepinfra.dev" || !f.exists("tools.log") ||
+		if user != "session-qa.hep.dev" || !f.exists("tools.log") ||
 			!strings.Contains(f.read("tools.log"), "omp.profile=default --global --yes") ||
 			!replaced.CompareAndSwap(false, true) {
 			return

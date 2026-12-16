@@ -223,7 +223,7 @@ func TestHepmUninstallLogoutWithoutKeyring(t *testing.T) {
 
 	stdout, stderr, code := f.run("", "uninstall", "hepm", "--yes", "--logout")
 	if code != 0 || !strings.Contains(stdout, "Signed hep out") ||
-		f.exists(".local/state/hep/session/credentials/session-qa.hepinfra.dev.secret") ||
+		f.exists(".local/state/hep/session/credentials/session-qa.hep.dev.secret") ||
 		!slices.Contains(listOf(&f.issuer.revoked), token) {
 		t.Fatalf("uninstall --logout without a keyring = %d, %q, %q", code, stdout, stderr)
 	}
@@ -256,7 +256,7 @@ func TestLoginKeepsTheUnrevokedSignIn(t *testing.T) {
 		"",
 		"gateway",
 		"token",
-		"--realm=qa.hepinfra.dev",
+		"--realm=qa.hep.dev",
 		"--harness",
 		"claude-code",
 		"--auth",
@@ -311,7 +311,7 @@ func TestLoginRefusesAnUnreadableSignIn(t *testing.T) {
 	f.login()
 
 	devices := f.issuer.deviceForm.Load()
-	f.unreadable = "session-qa.hepinfra.dev"
+	f.unreadable = "session-qa.hep.dev"
 
 	_, stderr, code := f.run("", "login")
 	if code != int(exit.Blocked) || !strings.Contains(stderr, "unlock the OS credential store") ||

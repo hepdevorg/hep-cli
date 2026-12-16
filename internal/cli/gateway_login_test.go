@@ -63,7 +63,7 @@ func TestGatewayLoginIsTheDefault(t *testing.T) {
 			}
 		}
 
-		if _, ok := f.ring.secrets[credentials.Service+"/gateway-qa.hepinfra.dev"]; ok {
+		if _, ok := f.ring.secrets[credentials.Service+"/gateway-qa.hep.dev"]; ok {
 			t.Fatal("login mode stored a key")
 		}
 
@@ -86,7 +86,7 @@ func TestGatewayLoginIsTheDefault(t *testing.T) {
 		delete(after, ".config/hep/gateway/install.json")
 		// hep's sign-in stays (no --logout), and with it the non-secret marker that it is
 		// in the OS credential store.
-		delete(after, ".local/state/hep/session/credentials/session-qa.hepinfra.dev.keyring")
+		delete(after, ".local/state/hep/session/credentials/session-qa.hep.dev.keyring")
 		assertSame(t, before, after, "uninstall")
 
 		for _, rel := range []string{
@@ -143,7 +143,7 @@ func (f *fixture) checkClaudeLogin() {
 
 	body := f.read(".claude/settings.json")
 	for _, fragment := range []string{
-		`"apiKeyHelper": "` + f.self + ` gateway token --harness claude-code --env qa --auth login --realm qa.hepinfra.dev"`,
+		`"apiKeyHelper": "` + f.self + ` gateway token --harness claude-code --env qa --auth login --realm qa.hep.dev"`,
 		`"ANTHROPIC_BASE_URL": "` + f.gateway.URL + `"`,
 		`"CLAUDE_CODE_ENABLE_GATEWAY_MODEL_DISCOVERY": "1"`,
 		`"CLAUDE_CODE_API_KEY_HELPER_TTL_MS": "600000"`,
@@ -185,7 +185,7 @@ func (f *fixture) checkCodexLogin(native bool, stdout string) {
 			want,
 			"[model_providers.hep-qa-infra.auth]",
 			`command = "`+f.self+`"`,
-			`args = ["gateway", "token", "--harness", "codex", "--env", "qa", "--auth", "login", "--realm", "qa.hepinfra.dev"]`,
+			`args = ["gateway", "token", "--harness", "codex", "--env", "qa", "--auth", "login", "--realm", "qa.hep.dev"]`,
 			"timeout_ms = 60000",
 		)
 		unwanted = append(unwanted, "gateway_oauth")
@@ -271,7 +271,7 @@ func TestGatewayTokenInLoginMode(t *testing.T) {
 		"",
 		"gateway",
 		"token",
-		"--realm=qa.hepinfra.dev",
+		"--realm=qa.hep.dev",
 		"--harness",
 		"claude-code",
 		"--auth",
@@ -290,7 +290,7 @@ func TestGatewayTokenInLoginMode(t *testing.T) {
 		"",
 		"gateway",
 		"token",
-		"--realm=qa.hepinfra.dev",
+		"--realm=qa.hep.dev",
 		"--harness",
 		"claude-code",
 		"--auth",
@@ -310,7 +310,7 @@ func TestGatewayTokenInLoginMode(t *testing.T) {
 		"",
 		"gateway",
 		"token",
-		"--realm=qa.hepinfra.dev",
+		"--realm=qa.hep.dev",
 		"--harness",
 		"claude-code",
 		"--auth",
@@ -334,7 +334,7 @@ func TestGatewayTokenInLoginMode(t *testing.T) {
 		"",
 		"gateway",
 		"token",
-		"--realm=qa.hepinfra.dev",
+		"--realm=qa.hep.dev",
 		"--harness",
 		"claude-code",
 		"--auth",
@@ -357,7 +357,7 @@ func TestGatewayTokenInLoginMode(t *testing.T) {
 	// A key-mode install of another harness still gets the key.
 	f.mustRun(testKey, "install", "gateway", "--auth", "key", "--yes", "--key-stdin", "--harness", "omp")
 
-	if key, _, _ := f.run("", "gateway", "token", "--realm=qa.hepinfra.dev", "--harness", "omp"); key != testKey {
+	if key, _, _ := f.run("", "gateway", "token", "--realm=qa.hep.dev", "--harness", "omp"); key != testKey {
 		t.Fatal("key mode no longer gets the key")
 	}
 
@@ -369,7 +369,7 @@ func TestGatewayTokenInLoginMode(t *testing.T) {
 		"",
 		"gateway",
 		"token",
-		"--realm=qa.hepinfra.dev",
+		"--realm=qa.hep.dev",
 		"--harness",
 		"claude-code",
 		"--auth",
@@ -394,7 +394,7 @@ func TestGatewayTokenLoginNeverToTerminal(t *testing.T) {
 		"",
 		"gateway",
 		"token",
-		"--realm=qa.hepinfra.dev",
+		"--realm=qa.hep.dev",
 		"--harness",
 		"claude-code",
 		"--auth",
@@ -711,7 +711,7 @@ func TestGatewayLoginConfigsHoldNoToken(t *testing.T) {
 		"",
 		"gateway",
 		"token",
-		"--realm=qa.hepinfra.dev",
+		"--realm=qa.hep.dev",
 		"--harness",
 		"claude-code",
 		"--auth",
@@ -731,11 +731,11 @@ func TestGatewayLoginConfigsHoldNoToken(t *testing.T) {
 
 	// Only the non-secret marker that the sign-in is in the OS credential store.
 	if entries, err := os.ReadDir(f.path(".local/state/hep/session/credentials")); err != nil || len(entries) != 1 ||
-		entries[0].Name() != "session-qa.hepinfra.dev.keyring" || f.read(".local/state/hep/session/credentials/session-qa.hepinfra.dev.keyring") != "" {
+		entries[0].Name() != "session-qa.hep.dev.keyring" || f.read(".local/state/hep/session/credentials/session-qa.hep.dev.keyring") != "" {
 		t.Fatalf("hep wrote credential files with an OS keyring: %v", entries)
 	}
 
-	if _, err := os.Stat(f.path(".local/state/hep/session/gateway/session-qa.hepinfra.dev.lock")); err != nil {
+	if _, err := os.Stat(f.path(".local/state/hep/session/gateway/session-qa.hep.dev.lock")); err != nil {
 		t.Fatal("the session lock was not used")
 	}
 }

@@ -444,18 +444,18 @@ func (i *fakeIssuer) json(w http.ResponseWriter, status int, value any) {
 
 // session is hep's stored sign-in for qa, "" when none.
 func (f *fixture) session() string {
-	return f.ring.secrets[credentials.Service+"/session-qa.hepinfra.dev"]
+	return f.ring.secrets[credentials.Service+"/session-qa.hep.dev"]
 }
 
 // cachedToken is hep's cached access token for the audience id for qa, ""
 // when none.
 func (f *fixture) cachedToken(id string) string {
-	return f.ring.secrets[credentials.Service+"/session-qa.hepinfra.dev-"+id]
+	return f.ring.secrets[credentials.Service+"/session-qa.hep.dev-"+id]
 }
 
 // pendingRevoke is hep's record of replaced sign-ins still to revoke for qa, "" when none.
 func (f *fixture) pendingRevoke() string {
-	return f.ring.secrets[credentials.Service+"/session-qa.hepinfra.dev-revoke"]
+	return f.ring.secrets[credentials.Service+"/session-qa.hep.dev-revoke"]
 }
 
 // shift moves the clock of hep and of the issuer by d from now.

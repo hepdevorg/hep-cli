@@ -25,7 +25,7 @@ func TestChatDeviceSeatLifecycle(t *testing.T) {
 	f.secrets[credentials.Service+"/session-chat-bff-qa"] = "preserve-bff"
 	f.login()
 	f.selected(exit.OK, "", "status")
-	person := f.secrets[credentials.Service+"/session-qa.hepinfra.dev"]
+	person := f.secrets[credentials.Service+"/session-qa.hep.dev"]
 
 	var (
 		events                         []string
@@ -336,7 +336,7 @@ func TestChatDeviceSeatLifecycle(t *testing.T) {
 	f.selected(exit.OK, "", "device", "status")
 	f.run(exit.OK, "", "device", "disconnect")
 
-	if person == "" || f.secrets[credentials.Service+"/session-qa.hepinfra.dev"] != person ||
+	if person == "" || f.secrets[credentials.Service+"/session-qa.hep.dev"] != person ||
 		f.secrets[credentials.Service+"/session-chat-qa"] != "old-chat-session" ||
 		f.secrets[credentials.Service+"/session-chat-bff-qa"] != "preserve-bff" {
 		t.Fatal("device operations altered a different credential namespace")

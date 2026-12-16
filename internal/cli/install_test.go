@@ -49,8 +49,8 @@ func TestInstallYesSetsUpEveryProduct(t *testing.T) {
 
 	// Each product stored the key of its own line.
 	if !strings.Contains(f.read(".omp/agent/mcp.json"), `"hepm-qa"`) ||
-		f.ring.secrets[credentials.Service+"/gateway-qa.hepinfra.dev"] != testKey ||
-		f.ring.secrets[credentials.Service+"/hepm-qa.hepinfra.dev"] != testKey2 {
+		f.ring.secrets[credentials.Service+"/gateway-qa.hep.dev"] != testKey ||
+		f.ring.secrets[credentials.Service+"/hepm-qa.hep.dev"] != testKey2 {
 		t.Fatal("hepos MCP Gateway was not installed into omp with its own key")
 	}
 
@@ -96,7 +96,7 @@ func TestInstallDeclinedProductIsNotSummarized(t *testing.T) {
 
 	// Stored keys: a status would list the gateway's models with its key;
 	// hepm has its own.
-	f.ring.secrets[credentials.Service+"/hepm-qa.hepinfra.dev"] = testKey2
+	f.ring.secrets[credentials.Service+"/hepm-qa.hep.dev"] = testKey2
 
 	if _, stderr, code := f.run(testKey, "install", "gateway", "--auth", "key", "--key-stdin", "--yes",
 		"--harness", "pi"); code != 0 {
@@ -189,11 +189,11 @@ func TestInstallKeyStdinBindsEachProduct(t *testing.T) {
 		t.Fatalf("install = %d, %q", code, stderr)
 	}
 
-	if got := f.ring.secrets[credentials.Service+"/hepm-qa.hepinfra.dev"]; got != testKey2 {
+	if got := f.ring.secrets[credentials.Service+"/hepm-qa.hep.dev"]; got != testKey2 {
 		t.Fatalf("hepm stored %q, want its own key", got)
 	}
 
-	if _, ok := f.ring.secrets[credentials.Service+"/gateway-qa.hepinfra.dev"]; ok {
+	if _, ok := f.ring.secrets[credentials.Service+"/gateway-qa.hep.dev"]; ok {
 		t.Fatal("the Gateway stored a key although it failed")
 	}
 }

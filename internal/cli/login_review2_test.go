@@ -203,7 +203,7 @@ func TestPendingRevokesOutliveAnEndedSignIn(t *testing.T) {
 		"",
 		"gateway",
 		"token",
-		"--realm=qa.hepinfra.dev",
+		"--realm=qa.hep.dev",
 		"--harness",
 		"claude-code",
 		"--auth",
@@ -252,7 +252,7 @@ func TestMintRevokeBudget(t *testing.T) {
 		"",
 		"gateway",
 		"token",
-		"--realm=qa.hepinfra.dev",
+		"--realm=qa.hep.dev",
 		"--harness",
 		"claude-code",
 		"--auth",
@@ -286,7 +286,7 @@ func TestLoginRefusesALockedKeyring(t *testing.T) {
 
 	_, stderr, code := f.run("", "login")
 	if code != int(exit.Blocked) || !strings.Contains(stderr, "unlock the OS credential store") ||
-		f.issuer.deviceForm.Load() != devices || f.exists(".local/state/hep/session/credentials/session-qa.hepinfra.dev.secret") {
+		f.issuer.deviceForm.Load() != devices || f.exists(".local/state/hep/session/credentials/session-qa.hep.dev.secret") {
 		t.Fatalf("login with the keyring locked = %d, %q", code, stderr)
 	}
 }

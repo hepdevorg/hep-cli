@@ -11,7 +11,7 @@ import { dmDisplayLines } from "./omp-chat-dm-ui.ts";
 const workspace = "07238ca8-277c-49d8-aa66-24084e676514";
 const seat = "50000000-0000-4000-8000-000000000001";
 const helper = "/trusted/bin/hep";
-const approval = "https://id.qa.hepinfra.dev/device?user_code=ABCD-EFGH";
+const approval = "https://id.qa.hep.dev/device?user_code=ABCD-EFGH";
 const success = { code: 0, workspace };
 
 type Command = Parameters<ExtensionAPI["registerCommand"]>[1]["handler"];
@@ -93,7 +93,7 @@ test("cancel, switch, branch and shutdown fence late results and clear the old w
     const pending = Promise.withResolvers<typeof success>();
     showApproval(approval, "ABCD-EFGH", false);
     attempts.push({ signal, finish: () => {
-      showApproval("https://id.qa.hepinfra.dev/device?user_code=LATE", "LATE", true);
+      showApproval("https://id.qa.hep.dev/device?user_code=LATE", "LATE", true);
       pending.resolve(success);
     } });
     return pending.promise;

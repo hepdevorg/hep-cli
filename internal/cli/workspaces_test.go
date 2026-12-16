@@ -145,7 +145,7 @@ func newWorkspacesFixture(t *testing.T) (f *fixture, chatCalls *atomic.Int64) {
 
 func TestWorkspaceSwitchKeepsIdentityAndInvalidatesTokens(t *testing.T) {
 	f, _ := newWorkspacesFixture(t)
-	args := []string{"gateway", "token", "--realm=qa.hepinfra.dev", "--harness", "claude-code", "--auth", "login"}
+	args := []string{"gateway", "token", "--realm=qa.hep.dev", "--harness", "claude-code", "--auth", "login"}
 	before := f.mustRun("", args...)
 	refresh := f.issuer.refreshToken()
 	old := f.session()
@@ -200,7 +200,7 @@ func TestLoginWithNoMembershipCanSelectLater(t *testing.T) {
 	f.issuer.workspace.Store(&none)
 	f.login()
 
-	args := []string{"gateway", "token", "--realm=qa.hepinfra.dev", "--harness", "claude-code", "--auth", "login"}
+	args := []string{"gateway", "token", "--realm=qa.hep.dev", "--harness", "claude-code", "--auth", "login"}
 	if _, stderr, code := f.run("", args...); code != int(exit.Auth) || !strings.Contains(stderr, "workspaces use") ||
 		f.issuer.refreshes.Load() != 0 {
 		t.Fatalf("no selection must not mint a product: %d %s", code, stderr)
@@ -262,7 +262,7 @@ func TestMismatchedProductTokenCannotChangeWorkspace(t *testing.T) {
 	wrong := deltaWorkspace
 	f.issuer.wrongWorkspace.Store(&wrong)
 
-	args := []string{"gateway", "token", "--realm=qa.hepinfra.dev", "--harness", "claude-code", "--auth", "login"}
+	args := []string{"gateway", "token", "--realm=qa.hep.dev", "--harness", "claude-code", "--auth", "login"}
 	if out, _, code := f.run("", args...); code == 0 || out != "" || f.cachedToken("gateway") != "" ||
 		!strings.Contains(f.session(), acmeWorkspace) || !strings.Contains(f.session(), f.issuer.refreshToken()) {
 		t.Fatal("wrong workspace token escaped, changed the selection or lost the rotated credential")

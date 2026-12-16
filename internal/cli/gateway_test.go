@@ -560,7 +560,7 @@ var harnessCases = []harnessCase{
 			"# my providers",
 			"# lm studio",
 			"hep-qa-infra:",
-			"!{hep} gateway token --harness omp --env qa --auth key --realm qa.hepinfra.dev",
+			"!{hep} gateway token --harness omp --env qa --auth key --realm qa.hep.dev",
 			"X-Harness-ID: omp",
 			"type: proxy",
 		}},
@@ -575,7 +575,7 @@ var harnessCases = []harnessCase{
 		want: map[string][]string{".claude/settings.json": {
 			`"theme": "dark"`,
 			`"FOO": "bar"`,
-			`"apiKeyHelper": "{hep} gateway token --harness claude-code --env qa --auth key --realm qa.hepinfra.dev"`,
+			`"apiKeyHelper": "{hep} gateway token --harness claude-code --env qa --auth key --realm qa.hep.dev"`,
 			`"ANTHROPIC_CUSTOM_HEADERS": "X-Harness-ID: claude-code"`,
 		}},
 		edited: ".claude/settings.json",
@@ -595,7 +595,7 @@ var harnessCases = []harnessCase{
 				"[model_providers.hep-qa-infra]",
 				`wire_api = "responses"`,
 				`command = "{hep}"`,
-				`args = ["gateway", "token", "--harness", "codex", "--env", "qa", "--auth", "key", "--realm", "qa.hepinfra.dev"]`,
+				`args = ["gateway", "token", "--harness", "codex", "--env", "qa", "--auth", "key", "--realm", "qa.hep.dev"]`,
 			},
 			".codex/hep-qa-infra.config.toml": {
 				`model_provider = "hep-qa-infra"`,
@@ -634,7 +634,7 @@ var harnessCases = []harnessCase{
 		want: map[string][]string{".pi/agent/models.json": {
 			`"ollama"`,
 			`"hep-qa-infra"`,
-			`"apiKey": "!{hep} gateway token --harness pi --env qa --auth key --realm qa.hepinfra.dev"`,
+			`"apiKey": "!{hep} gateway token --harness pi --env qa --auth key --realm qa.hep.dev"`,
 			`"api": "anthropic-messages"`,
 			`"id": "gpt-5.5"`,
 		}},
@@ -720,7 +720,7 @@ func (f *fixture) installAndCheck(hc harnessCase, fresh bool) {
 	assertSame(t, snapshot, f.snapshot(), "re-install")
 
 	// The token helper gives the harness the stored key.
-	stdout, _, code = f.run("", "gateway", "token", "--realm=qa.hepinfra.dev", "--harness", hc.id)
+	stdout, _, code = f.run("", "gateway", "token", "--realm=qa.hep.dev", "--harness", hc.id)
 	if code != 0 || stdout != testKey {
 		t.Fatalf("token = %d", code)
 	}
@@ -1677,7 +1677,7 @@ func TestGatewayOpenCodeRotationNeedsOptIn(t *testing.T) {
 }
 
 func (f *fixture) storedKey() string {
-	return f.ring.secrets[credentials.Service+"/gateway-qa.hepinfra.dev"]
+	return f.ring.secrets[credentials.Service+"/gateway-qa.hep.dev"]
 }
 
 // TestGatewayInstallRechecksKeyUnderLock: install reads the stored key again
@@ -1704,7 +1704,7 @@ func TestGatewayInstallRechecksKeyUnderLock(t *testing.T) {
 	f.onRingGet = func(string) {
 		if !changed && f.lockHeld() {
 			changed = true
-			f.ring.secrets[credentials.Service+"/gateway-qa.hepinfra.dev"] = testKey2
+			f.ring.secrets[credentials.Service+"/gateway-qa.hep.dev"] = testKey2
 		}
 	}
 
@@ -1969,7 +1969,7 @@ func TestGatewayInstallRefusesBadKey(t *testing.T) {
 	stdout, stderr, code := f.run(unknownKey, "install", "gateway", "--auth", "key", "--yes", "--key-stdin",
 		"--harness", "omp")
 	if code != int(exit.Auth) || f.exists(".omp/agent/models.yml") || f.keyStored() ||
-		strings.Contains(stdout+stderr, unknownKey) || !strings.Contains(stderr, "app.accounts.qa.hepinfra.dev") {
+		strings.Contains(stdout+stderr, unknownKey) || !strings.Contains(stderr, "app.accounts.qa.hep.dev") {
 		t.Fatalf("install with a refused key = %d: %s", code, stderr)
 	}
 
