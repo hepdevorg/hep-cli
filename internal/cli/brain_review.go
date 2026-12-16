@@ -20,7 +20,7 @@ import (
 func (c *brainCommands) proposals() *cobra.Command {
 	var action string
 
-	group := brainGroup("proposals", "Inspect and review Brain proposals")
+	group := brainGroup("proposals", "Submit, inspect and review Brain proposals")
 	list := &cobra.Command{
 		Use: "list", Short: "List visible proposals", Args: noArgs,
 		RunE: func(cmd *cobra.Command, _ []string) error {
@@ -58,7 +58,7 @@ func (c *brainCommands) proposals() *cobra.Command {
 		},
 	}
 	list.Flags().StringVar(&action, "action", "", "Filter by create, update or delete")
-	group.AddCommand(list)
+	group.AddCommand(list, c.proposalGroup(false), c.proposalGroup(true))
 
 	for _, operation := range []struct{ name, help string }{
 		{"show", "Show the proposal, evidence and review history"},
@@ -68,14 +68,19 @@ func (c *brainCommands) proposals() *cobra.Command {
 		{"reject", "Reject a proposal"},
 		{"withdraw", "Withdraw your proposal"},
 	} {
-		var stdin bool
+		var stdin, approveGroup bool
 
 		command := &cobra.Command{
 			Use: operation.name + " <id>", Short: operation.help, Args: brainArgs(1, 1),
 			RunE: func(cmd *cobra.Command, args []string) error {
-				return c.proposal(cmd, operation.name, args[0], stdin)
+				return c.proposal(cmd, operation.name, args[0], stdin, approveGroup)
 			},
 		}
+		if operation.name == "approve" {
+			command.Flags().BoolVar(&approveGroup, "group", false, "Approve every change in the reviewed group")
+			command.Example = "  hep brain proposals show ID\n  hep brain proposals approve ID --group"
+		}
+
 		if operation.name != "show" && operation.name != "withdraw" {
 			command.Flags().BoolVar(&stdin, "stdin", false, "Read a plain-text comment from stdin (8192 UTF-8 bytes)")
 		}
@@ -86,44 +91,196 @@ func (c *brainCommands) proposals() *cobra.Command {
 	return group
 }
 
-func (c *brainCommands) proposalComment() ([]byte, error) {
+func (c *brainCommands) proposalGroup(revise bool) *cobra.Command {
+	var stdin bool
+
+	cmd := &cobra.Command{
+		Use:     "submit-group",
+		Short:   "Submit 2–16 related changes as one proposal",
+		Args:    noArgs,
+		Example: "  hep brain proposals submit-group --stdin < group.json",
+		RunE: func(cmd *cobra.Command, args []string) error {
+			method, path := http.MethodPost, "/v1/proposals/groups"
+
+			if revise {
+				if !brainclient.ValidID(args[0]) {
+					return exit.New(exit.Usage, "provide a Brain proposal UUID")
+				}
+
+				method, path = http.MethodPut, "/v1/proposals/"+args[0]+"/group"
+			}
+
+			if !stdin || (c.env.Terminal != nil && c.env.Terminal(c.env.Stdin)) {
+				return exit.New(exit.Usage, "pipe a Brain proposal group as JSON using --stdin")
+			}
+
+			body, err := c.readBrainJSON()
+			if err != nil {
+				return err
+			}
+
+			if err := validateBrainGroup(body); err != nil {
+				return err
+			}
+
+			run, err := c.run(cmd)
+			if err != nil {
+				return err
+			}
+
+			result, err := run.jsonRequest(cmd, method, path, body)
+			if err != nil {
+				return err
+			}
+
+			return printBrainProposal(cmd, result.Body)
+		},
+	}
+	if revise {
+		cmd.Use = "revise-group <id>"
+		cmd.Short = "Resubmit the complete group for a new review with the same paths, actions and order"
+		cmd.Args = brainArgs(1, 1)
+		cmd.Example = "  hep brain proposals revise-group ID --stdin < revised-group.json"
+	}
+
+	cmd.Long = cmd.Short + ". Sign in as a person. Send one JSON object with a title, changes in one company " +
+		"or project scope, and optional sources (id and revision).\nEach change needs a path, action, " +
+		"expected_revision (0 for create) and reason. Include the full Markdown document for create and update. " +
+		"Start with a create or update."
+	cmd.Flags().BoolVar(&stdin, "stdin", false, "Read the complete group as JSON from stdin (1 MiB maximum)")
+
+	return cmd
+}
+
+var brainGroupJSON = sonic.Config{DisallowUnknownFields: true, ValidateString: true}.Froze()
+
+func validateBrainGroup(body []byte) error {
+	var group struct {
+		Title   string `json:"title"`
+		Changes []struct {
+			Path             string  `json:"path"`
+			Action           string  `json:"action"`
+			ExpectedRevision *int64  `json:"expected_revision"`
+			Reason           string  `json:"reason"`
+			Document         *string `json:"document"`
+		} `json:"changes"`
+		Sources []struct {
+			ID       string `json:"id"`
+			Revision int64  `json:"revision"`
+		} `json:"sources"`
+	}
+
+	if brainGroupJSON.Unmarshal(body, &group) != nil || strings.TrimSpace(group.Title) == "" ||
+		len(group.Title) > 256 || len(group.Changes) < 2 || len(group.Changes) > 16 {
+		return exit.New(exit.Usage, "provide a JSON group with a title of at most 256 UTF-8 bytes and 2–16 changes")
+	}
+
+	scope := "/company/"
+
+	if path, project := strings.CutPrefix(group.Changes[0].Path, "/projects/"); project {
+		slug, _, _ := strings.Cut(path, "/")
+		if !brainclient.ValidProjectSlug(slug) {
+			return exit.New(exit.Usage, "provide a valid Brain project path")
+		}
+
+		scope = "/projects/" + slug + "/"
+	}
+
+	for i := range group.Changes {
+		change := &group.Changes[i]
+		if !strings.HasPrefix(change.Path, scope) {
+			return exit.New(exit.Usage, "keep all changes in one company or project scope")
+		}
+
+		if !brainclient.ValidPath(change.Path) || !strings.HasSuffix(change.Path, ".md") ||
+			strings.TrimSpace(change.Reason) == "" || len(change.Reason) > 1024 {
+			return exit.New(exit.Usage, "each change needs a Markdown path and a reason of at most 1024 UTF-8 bytes")
+		}
+
+		if change.ExpectedRevision == nil || *change.ExpectedRevision < 0 ||
+			(*change.ExpectedRevision == 0) != (change.Action == "create") {
+			return exit.New(exit.Usage, "set expected_revision to 0 for creates or the current revision otherwise")
+		}
+
+		switch change.Action {
+		case "create", "update":
+			if change.Document == nil || strings.TrimSpace(*change.Document) == "" {
+				return exit.New(exit.Usage, "include the full Markdown document for each create or update")
+			}
+		case "delete":
+			if i == 0 || change.Document != nil {
+				return exit.New(exit.Usage, "start with a create or update and omit document for deletes")
+			}
+		default:
+			return exit.New(exit.Usage, "use create, update or delete for each change")
+		}
+	}
+
+	if len(group.Sources) > 32 {
+		return exit.New(exit.Usage, "provide at most 32 Brain sources")
+	}
+
+	for _, source := range group.Sources {
+		if !brainclient.ValidID(source.ID) || source.Revision < 1 {
+			return exit.New(exit.Usage, "provide a Brain item UUID and positive revision for each source")
+		}
+	}
+
+	return nil
+}
+
+func (c *brainCommands) proposalComment() (string, error) {
 	const maxComment = 8192
 
 	if c.env.Terminal != nil && c.env.Terminal(c.env.Stdin) {
-		return nil, exit.New(exit.Usage, "pipe a Brain comment or redirect a file to stdin")
+		return "", exit.New(exit.Usage, "pipe a Brain comment or redirect a file to stdin")
 	}
 
 	data, err := io.ReadAll(io.LimitReader(c.env.input(), maxComment+3))
 	if err != nil || len(data) > maxComment+2 || !utf8.Valid(data) {
-		return nil, exit.New(exit.Usage, "provide a readable Brain comment of at most 8192 UTF-8 bytes")
+		return "", exit.New(exit.Usage, "provide a readable Brain comment of at most 8192 UTF-8 bytes")
 	}
 
 	comment := strings.TrimSpace(string(data))
 	if comment == "" || len(comment) > maxComment {
-		return nil, exit.New(exit.Usage, "provide a non-empty Brain comment of at most 8192 UTF-8 bytes")
+		return "", exit.New(exit.Usage, "provide a non-empty Brain comment of at most 8192 UTF-8 bytes")
 	}
 
-	return sonic.Marshal(struct {
-		Comment string `json:"comment"`
-	}{comment})
+	return comment, nil
 }
 
-func (c *brainCommands) proposal(cmd *cobra.Command, operation, id string, stdin bool) error {
+func (c *brainCommands) proposal(cmd *cobra.Command, operation, id string, stdin, approveGroup bool) error {
 	if !brainclient.ValidID(id) {
 		return exit.New(exit.Usage, "provide a Brain proposal UUID")
 	}
 
-	var body []byte
+	var (
+		body []byte
+		err  error
+		vote struct {
+			Comment string `json:"comment,omitempty"`
+			GroupID string `json:"group_id,omitempty"`
+		}
+	)
 
 	if stdin {
-		comment, err := c.proposalComment()
+		vote.Comment, err = c.proposalComment()
 		if err != nil {
 			return err
 		}
-
-		body = comment
 	} else if operation == "comment" || operation == "request-changes" {
 		return exit.New(exit.Usage, "provide a Brain comment using --stdin")
+	}
+
+	if approveGroup {
+		vote.GroupID = id
+	}
+
+	if stdin || approveGroup {
+		body, err = sonic.Marshal(vote)
+		if err != nil {
+			return err
+		}
 	}
 
 	run, err := c.run(cmd)
@@ -154,6 +311,7 @@ type brainProposalSummary struct {
 	Title            string `json:"title,omitempty"`
 	Path             string `json:"path,omitempty"`
 	Action           string `json:"action"`
+	GroupSize        int    `json:"group_size,omitempty"`
 	State            string `json:"state"`
 	Approvals        int    `json:"approvals"`
 	Required         int    `json:"required"`
@@ -170,6 +328,11 @@ func printBrainProposal(cmd *cobra.Command, data json.RawMessage) error {
 		return printJSON(cmd, proposal)
 	}
 
+	action := terminalText(proposal.Action)
+	if proposal.GroupSize >= 2 {
+		action = fmt.Sprintf("group (%d changes)", proposal.GroupSize)
+	}
+
 	label := "changes requested"
 	if proposal.ChangesRequested == 1 {
 		label = "change requested"
@@ -179,7 +342,7 @@ func printBrainProposal(cmd *cobra.Command, data json.RawMessage) error {
 		cmd.OutOrStdout(),
 		"%s  %s  %s  %s (%d/%d approvals, %d %s)\n",
 		proposal.ID,
-		terminalText(proposal.Action),
+		action,
 		terminalText(first(strings.TrimSpace(proposal.Title), proposal.Path)),
 		terminalText(proposal.State),
 		proposal.Approvals,
@@ -378,6 +541,15 @@ func (c *brainCommands) brainLevelPolicy(cmd *cobra.Command, args []string) (*br
 	return nil, nil, brainclient.ErrResponse
 }
 
+func (c *brainCommands) readBrainJSON() ([]byte, error) {
+	body, err := io.ReadAll(io.LimitReader(c.env.input(), brainclient.MaxDocument+1))
+	if err != nil || len(body) > brainclient.MaxDocument || !utf8.Valid(body) {
+		return nil, exit.New(exit.Usage, "provide a readable UTF-8 Brain JSON request of at most 1 MiB")
+	}
+
+	return body, nil
+}
+
 func (c *brainCommands) api() *cobra.Command {
 	var stdin bool
 
@@ -405,9 +577,9 @@ func (c *brainCommands) api() *cobra.Command {
 			if stdin {
 				var err error
 
-				body, err = io.ReadAll(io.LimitReader(c.env.input(), brainclient.MaxDocument+1))
-				if err != nil || len(body) > brainclient.MaxDocument {
-					return exit.New(exit.Usage, "provide a readable Brain JSON request of at most 1 MiB")
+				body, err = c.readBrainJSON()
+				if err != nil {
+					return err
 				}
 
 				object, err := brainObject(body)
