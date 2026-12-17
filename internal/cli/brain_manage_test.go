@@ -347,6 +347,27 @@ func TestBrainProposalGroupSubmission(t *testing.T) {
 	}
 }
 
+func TestBrainReviseGeneratedSuggestion(t *testing.T) {
+	const single = `{"title":"Clarify retry guidance","changes":[{"path":"/company/learnings/payment.md","action":"update","expected_revision":1,"reason":"Clarify","document":"Check first."}]}`
+
+	env := brainFixture(t, func(w http.ResponseWriter, r *http.Request) {
+		if r.Method != http.MethodPut || r.URL.Path != brainProposalRoute+"/group" {
+			t.Error("single-entry revision must replace its existing review")
+		}
+
+		w.Header().Set("Content-Type", "application/json")
+		w.WriteHeader(http.StatusAccepted)
+		fmt.Fprintf(w, `{"id":%q,"state":"pending","group_size":1}`, brainProposalID)
+	})
+
+	brainExecute(t, env, single, exit.Usage, "proposals", "submit-group", "--stdin")
+
+	out, _ := brainExecute(t, env, single, exit.OK, "proposals", "revise-group", brainProposalID, "--stdin")
+	if !strings.Contains(out, "group (1 change)") {
+		t.Fatalf("missing group review indicator: %q", out)
+	}
+}
+
 func TestBrainProposalGroupInput(t *testing.T) {
 	env := brainFixture(t, func(http.ResponseWriter, *http.Request) {
 		t.Error("invalid group reached Brain")

@@ -133,6 +133,8 @@ If `group_stale` is true, refresh the affected documents and revisions before
 resubmitting. Use `hep brain proposals revise-group ID --stdin < group.json`
 with the complete group in the original order, keeping paths and actions
 unchanged. The result has a new proposal ID and needs a fresh review.
+Dreaming suggestions use this same review flow even for one change. Brain
+keeps the original run and citations when you revise a suggestion.
 
 ### Brain categories
 
