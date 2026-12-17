@@ -119,7 +119,7 @@ func (c *brainCommands) proposalGroup(revise bool) *cobra.Command {
 				return err
 			}
 
-			if err := validateBrainGroup(body); err != nil {
+			if err := validateBrainGroup(body, revise); err != nil {
 				return err
 			}
 
@@ -154,7 +154,7 @@ func (c *brainCommands) proposalGroup(revise bool) *cobra.Command {
 
 var brainGroupJSON = sonic.Config{DisallowUnknownFields: true, ValidateString: true}.Froze()
 
-func validateBrainGroup(body []byte) error {
+func validateBrainGroup(body []byte, revise bool) error {
 	var group struct {
 		Title   string `json:"title"`
 		Changes []struct {
@@ -170,9 +170,17 @@ func validateBrainGroup(body []byte) error {
 		} `json:"sources"`
 	}
 
+	minimum := 2
+	if revise {
+		minimum = 1
+	}
+
 	if brainGroupJSON.Unmarshal(body, &group) != nil || strings.TrimSpace(group.Title) == "" ||
-		len(group.Title) > 256 || len(group.Changes) < 2 || len(group.Changes) > 16 {
-		return exit.New(exit.Usage, "provide a JSON group with a title of at most 256 UTF-8 bytes and 2–16 changes")
+		len(group.Title) > 256 || len(group.Changes) < minimum || len(group.Changes) > 16 {
+		return exit.New(
+			exit.Usage,
+			fmt.Sprintf("provide a JSON group with a title of at most 256 UTF-8 bytes and %d–16 changes", minimum),
+		)
 	}
 
 	scope := "/company/"
@@ -329,7 +337,9 @@ func printBrainProposal(cmd *cobra.Command, data json.RawMessage) error {
 	}
 
 	action := terminalText(proposal.Action)
-	if proposal.GroupSize >= 2 {
+	if proposal.GroupSize == 1 {
+		action = "group (1 change)"
+	} else if proposal.GroupSize > 1 {
 		action = fmt.Sprintf("group (%d changes)", proposal.GroupSize)
 	}
 
