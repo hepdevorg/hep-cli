@@ -231,7 +231,10 @@ type Problem struct {
 	// Project is the slug of the project a repository_assigned repository
 	// belongs to.
 	Project string `json:"project"`
-	Status  int    `json:"-"`
+	// Field is the input a project_invalid refusal refuses: name, slug or
+	// repositories.
+	Field  string `json:"field"`
+	Status int    `json:"-"`
 }
 
 func (p *Problem) Error() string {
@@ -266,6 +269,9 @@ const (
 	ProjectMergeSelf = "project_merge_self"
 	// RoleRequired refuses a write by someone who is not an owner or admin.
 	RoleRequired = "role_required"
+	// RecentSignInRequired refuses a write by a session without a fresh
+	// console sign-in, such as a `hep login` session.
+	RecentSignInRequired = "recent_sign_in_required"
 )
 
 // Client calls one environment's API with a key or a person's access token.
@@ -560,6 +566,7 @@ func (c *Client) call(
 		}
 
 		problem.Project = strings.ReplaceAll(problem.Project, bearer, "[redacted]")
+		problem.Field = strings.ReplaceAll(problem.Field, bearer, "[redacted]")
 
 		return problem
 	}

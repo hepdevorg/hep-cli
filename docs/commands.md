@@ -1518,7 +1518,9 @@ unless they name another. `update --slug` keeps the old slug as an alias, `--rep
 project's repositories (`--no-repos` removes them all); `merge` moves the proposals, repositories and
 slugs of one project into another; `delete` asks for confirmation at a terminal (`--yes` skips it and
 is required without one), and slugs stay reserved after a delete. Changing projects needs a
-workspace owner or admin; a scoped key needs the `approvals.write_projects` grant.
+personal key of a workspace owner or admin holding `approvals.write_projects` (`HEP_APPROVALS_API_KEY`
+or one stored with `hep key store approvals`), or the console; a `hep login` session cannot change
+projects (hepos Approvals refuses it with `recent_sign_in_required`).
 
 `check` and `wait` exit 0 only for an approved current revision with intact evidence whose
 covered paths are unchanged at the local `HEAD`: each path's tree entry (mode and object) at

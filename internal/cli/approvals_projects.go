@@ -18,6 +18,14 @@ import (
 // maxProjectText bounds one project name or slug hep prints.
 const maxProjectText = 256
 
+// projectWriters says who can change projects.
+const projectWriters = "Changing projects needs a personal key of a workspace owner or admin holding " +
+	"approvals.write_projects (" + approvalsKeyVariable + " or one stored with `hep key store approvals`), or " +
+	"the console; a `hep login` session cannot change projects."
+
+// projectFlags names the flag behind each field a project_invalid refusal names.
+var projectFlags = map[string]string{"name": "--name", "slug": "--slug", "repositories": "--repo"}
+
 func approvalsProjectsCommand(env *Env, envName *string) *cobra.Command {
 	command := &cobra.Command{
 		Use:   "projects",
@@ -25,8 +33,7 @@ func approvalsProjectsCommand(env *Env, envName *string) *cobra.Command {
 		Long: "List the workspace's projects (the default), or create, rename, re-slug, assign repositories to, " +
 			"merge and delete them. A project is named by its slug or any of its aliases; a repository " +
 			"(github.com/<owner>/<name>) belongs to at most one project, which its proposals follow unless they " +
-			"name another. Changing projects needs a workspace owner or admin and, with a scoped key, the " +
-			"approvals.write_projects grant.",
+			"name another. " + projectWriters,
 		Args: noArgs,
 		RunE: func(cmd *cobra.Command, _ []string) error { return listProjects(env, cmd, *envName) },
 	}
@@ -317,29 +324,44 @@ func projectError(err error) error {
 
 	var message string
 
+	detail := gateway.Clean(problem.Detail, maxText)
+
 	switch problem.Code {
 	case hepa.ProjectNotFound:
 		message = "no project of this workspace has that slug or alias; list them with `hep approvals projects`"
 	case hepa.ProjectInvalid:
-		message = "a project name is 1 to 64 characters without control or format characters, and a slug " +
-			"1 to 64 letters, digits and dashes"
+		message = "the project is invalid"
+		if flag, ok := projectFlags[problem.Field]; ok {
+			message = flag + " is invalid"
+		}
+
+		if detail != "" {
+			message += ": " + detail
+		}
+
+		detail = ""
 	case hepa.ProjectExists:
 		message = "that slug is already a project's slug or alias (slugs stay reserved after a delete or merge)"
 	case hepa.RepositoryAssigned:
 		message = "a repository already belongs to another project"
 		if problem.Project != "" {
-			message = "a repository already belongs to project " + gateway.Clean(problem.Project, maxProjectText) +
-				"; remove it there first"
+			message = "a repository already belongs to project " + gateway.Clean(problem.Project, maxProjectText)
 		}
+
+		message += "; remove it there first"
+		detail = ""
 	case hepa.ProjectMergeSelf:
 		message = "a project cannot be merged into itself"
 	case hepa.RoleRequired:
 		message = "only workspace owners and admins can change projects"
+	case hepa.RecentSignInRequired:
+		message = projectWriters
+		detail = ""
 	default:
 		return apiError(err)
 	}
 
-	if detail := gateway.Clean(problem.Detail, maxText); detail != "" {
+	if detail != "" {
 		message += " (" + detail + ")"
 	}
 

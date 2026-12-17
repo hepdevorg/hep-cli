@@ -1430,6 +1430,3 @@ func TestApprovalsWaitKeepsARejectionWhoseCommentsStall(t *testing.T) {
 		t.Errorf("a change request whose comments stall: exit %d, %s; want %d", code, stderr, exit.Rejected)
 	}
 }
-
-// --project labels the proposal: absent keeps the label, empty clears it,
-// and a label the api refuses is a usage error before any request.

@@ -247,12 +247,19 @@ func TestApprovalsProjectsExplainRefusals(t *testing.T) {
 			want: "already a project's slug or alias",
 		},
 		"repository": {
-			status: http.StatusConflict, body: `{"code":"repository_assigned","project":"checkout"}`,
-			code: exit.Conflict, want: "belongs to project checkout",
+			status: http.StatusConflict,
+			body:   `{"code":"repository_assigned","project":"checkout","detail":"Remove it there first."}`,
+			code:   exit.Conflict, want: "belongs to project checkout",
 		},
 		"invalid": {
-			status: http.StatusUnprocessableEntity, body: `{"code":"project_invalid","detail":"slug is empty"}`,
-			code: exit.Usage, want: "(slug is empty)",
+			status: http.StatusUnprocessableEntity,
+			body: `{"code":"project_invalid","field":"repositories",` +
+				`"detail":"A project has at most 100 repositories, each github.com/<owner>/<name>."}`,
+			code: exit.Usage, want: "--repo is invalid: A project has at most 100 repositories",
+		},
+		"stale sign-in": {
+			status: http.StatusForbidden, body: `{"code":"recent_sign_in_required","detail":"sign in again"}`,
+			code: exit.Auth, want: "a `hep login` session cannot change projects",
 		},
 		"role": {
 			status: http.StatusForbidden, body: `{"code":"role_required"}`, code: exit.Auth,
@@ -265,6 +272,10 @@ func TestApprovalsProjectsExplainRefusals(t *testing.T) {
 		_, stderr, code := f.run("approvals", "projects", "create", "--name", "Design system")
 		if code != int(test.code) || !strings.Contains(stderr, test.want) {
 			t.Errorf("%s: exit %d, %q; want %d and %q", name, code, stderr, test.code, test.want)
+		}
+
+		if strings.Count(strings.ToLower(stderr), "remove it there first") > 1 {
+			t.Errorf("%s: advice repeated: %q", name, stderr)
 		}
 	}
 
