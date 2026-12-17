@@ -182,8 +182,42 @@ type (
 		Manifest json.RawMessage `json:"manifest"`
 		PR       *PullRequest    `json:"pr,omitempty"`
 		Blocks   []string        `json:"blocks,omitempty"`
-		// Project labels the proposal: nil keeps its label, "" clears it.
+		// Project names an existing project by name, slug or alias: nil keeps
+		// the proposal's explicit project, "" clears it.
 		Project *string `json:"project,omitempty"`
+	}
+
+	// Project is a workspace project: its canonical slug, display name,
+	// alias slugs and the repositories it is the default project of.
+	Project struct {
+		CreatedAt    time.Time `json:"created_at"`
+		UpdatedAt    time.Time `json:"updated_at"`
+		Slug         string    `json:"slug"`
+		Name         string    `json:"name"`
+		Aliases      []string  `json:"aliases"`
+		Repositories []string  `json:"repositories"`
+	}
+
+	// ProjectRef names a project in a project_unknown refusal.
+	ProjectRef struct {
+		Slug string `json:"slug"`
+		Name string `json:"name"`
+	}
+
+	// NewProject is the body of POST /v1/projects; an empty Slug is derived
+	// from Name.
+	NewProject struct {
+		Name         string   `json:"name"`
+		Slug         string   `json:"slug,omitempty"`
+		Repositories []string `json:"repositories,omitempty"`
+	}
+
+	// ProjectChange is the body of PATCH /v1/projects/{slug}: nil fields are
+	// kept; Repositories replaces the set.
+	ProjectChange struct {
+		Name         *string   `json:"name,omitempty"`
+		Slug         *string   `json:"slug,omitempty"`
+		Repositories *[]string `json:"repositories,omitempty"`
 	}
 )
 
@@ -192,7 +226,15 @@ type Problem struct {
 	Code    string   `json:"code"`
 	Detail  string   `json:"detail"`
 	Missing []string `json:"missing"`
-	Status  int      `json:"-"`
+	// Projects lists existing projects in a project_unknown refusal.
+	Projects []ProjectRef `json:"projects"`
+	// Project is the slug of the project a repository_assigned repository
+	// belongs to.
+	Project string `json:"project"`
+	// Field is the input a project_invalid refusal refuses: name, slug or
+	// repositories.
+	Field  string `json:"field"`
+	Status int    `json:"-"`
 }
 
 func (p *Problem) Error() string {
@@ -208,9 +250,29 @@ func (p *Problem) Error() string {
 	return text
 }
 
-// MissingArtifacts is the code of a submission whose artifacts are not all
-// uploaded yet.
-const MissingArtifacts = "missing_artifacts"
+// Problem codes hep reacts to.
+const (
+	// MissingArtifacts is the code of a submission whose artifacts are not
+	// all uploaded yet.
+	MissingArtifacts = "missing_artifacts"
+	// ProjectUnknown refuses a submission naming no existing project.
+	ProjectUnknown = "project_unknown"
+	// ProjectNotFound refuses a project path naming no project.
+	ProjectNotFound = "project_not_found"
+	// ProjectInvalid refuses a name or slug outside the rules.
+	ProjectInvalid = "project_invalid"
+	// ProjectExists refuses a slug already used by a project.
+	ProjectExists = "project_exists"
+	// RepositoryAssigned refuses a repository that is another project's default.
+	RepositoryAssigned = "repository_assigned"
+	// ProjectMergeSelf refuses merging a project into itself.
+	ProjectMergeSelf = "project_merge_self"
+	// RoleRequired refuses a write by someone who is not an owner or admin.
+	RoleRequired = "role_required"
+	// RecentSignInRequired refuses a write by a session without a fresh
+	// console sign-in, such as a `hep login` session.
+	RecentSignInRequired = "recent_sign_in_required"
+)
 
 // Client calls one environment's API with a key or a person's access token.
 // Construct a Client with New.
@@ -370,6 +432,55 @@ func (c *Client) PullRequestGate(ctx context.Context, pr PullRequest) ([]GateEnt
 	return answer.Proposals, err
 }
 
+// Projects is GET /v1/projects, sorted by name, then slug.
+func (c *Client) Projects(ctx context.Context) ([]Project, error) {
+	var answer struct {
+		Projects []Project `json:"projects"`
+	}
+
+	err := c.call(ctx, requestTimeout, http.MethodGet, "/projects", nil, nil, 0, "", &answer)
+
+	return answer.Projects, err
+}
+
+// CreateProject is POST /v1/projects.
+func (c *Client) CreateProject(ctx context.Context, body NewProject) (Project, error) {
+	return c.sendProject(ctx, http.MethodPost, "/projects", body)
+}
+
+// UpdateProject is PATCH /v1/projects/{slug}; slug may be an alias.
+func (c *Client) UpdateProject(ctx context.Context, slug string, body ProjectChange) (Project, error) {
+	return c.sendProject(ctx, http.MethodPatch, projectPath(slug), body)
+}
+
+// MergeProject is POST /v1/projects/{slug}/merge: it answers the target.
+func (c *Client) MergeProject(ctx context.Context, slug, into string) (Project, error) {
+	return c.sendProject(ctx, http.MethodPost, projectPath(slug)+"/merge", struct {
+		Into string `json:"into"`
+	}{into})
+}
+
+// DeleteProject is DELETE /v1/projects/{slug}.
+func (c *Client) DeleteProject(ctx context.Context, slug string) error {
+	return c.call(ctx, requestTimeout, http.MethodDelete, projectPath(slug), nil, nil, 0, "", nil)
+}
+
+func (c *Client) sendProject(ctx context.Context, method, path string, body any) (Project, error) {
+	payload, err := sonic.ConfigStd.Marshal(body)
+	if err != nil {
+		return Project{}, err
+	}
+
+	var project Project
+
+	err = c.call(ctx, requestTimeout, method, path, nil, bytes.NewReader(payload), int64(len(payload)),
+		"application/json", &project)
+
+	return project, err
+}
+
+func projectPath(slug string) string { return "/projects/" + url.PathEscape(slug) }
+
 func proposalPath(id string) string { return "/proposals/" + url.PathEscape(id) }
 
 // call sends one request under timeout and decodes a 2xx answer into out,
@@ -446,6 +557,16 @@ func (c *Client) call(
 		for i, missing := range problem.Missing {
 			problem.Missing[i] = strings.ReplaceAll(missing, bearer, "[redacted]")
 		}
+
+		for i, project := range problem.Projects {
+			problem.Projects[i] = ProjectRef{
+				Slug: strings.ReplaceAll(project.Slug, bearer, "[redacted]"),
+				Name: strings.ReplaceAll(project.Name, bearer, "[redacted]"),
+			}
+		}
+
+		problem.Project = strings.ReplaceAll(problem.Project, bearer, "[redacted]")
+		problem.Field = strings.ReplaceAll(problem.Field, bearer, "[redacted]")
 
 		return problem
 	}

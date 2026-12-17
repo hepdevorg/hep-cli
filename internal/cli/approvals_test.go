@@ -93,6 +93,8 @@ type approvalsFixture struct {
 	// compiled runs against the compiled profiles, without the fixture's
 	// local Approvals origins.
 	compiled bool
+	// terminal makes stdin an interactive terminal.
+	terminal bool
 }
 
 // artifacts of the fixture bundle: one capture, one mockup file, the diff.
@@ -459,7 +461,7 @@ func (f *approvalsFixture) run(args ...string) (stdout, stderr string, code int)
 		Source:      source,
 		AccountHome: source["HOME"],
 		Keyring:     ring,
-		Terminal:    func(any) bool { return false },
+		Terminal:    func(any) bool { return f.terminal },
 		Getwd:       func() (string, error) { return cwd, nil },
 		Approvals: &cli.ApprovalsHooks{
 			HTTP:    f.api.Client(),
@@ -1426,71 +1428,5 @@ func TestApprovalsWaitKeepsARejectionWhoseCommentsStall(t *testing.T) {
 	_, stderr, code := f.run("approvals", "wait", proposalID, "--revision", f.revision(), "--timeout", "3s")
 	if code != int(exit.Rejected) {
 		t.Errorf("a change request whose comments stall: exit %d, %s; want %d", code, stderr, exit.Rejected)
-	}
-}
-
-// --project labels the proposal: absent keeps the label, empty clears it,
-// and a label the api refuses is a usage error before any request.
-func TestApprovalsProposeLabelsTheProject(t *testing.T) {
-	t.Parallel()
-
-	for name, test := range map[string]struct {
-		args []string
-		want string
-		sent bool
-	}{
-		"a label":  {args: []string{"--project", "Checkout"}, want: "Checkout", sent: true},
-		"cleared":  {args: []string{"--project", ""}, want: "", sent: true},
-		"absent":   {},
-		"64 runes": {args: []string{"--project", strings.Repeat("é", 64)}, want: strings.Repeat("é", 64), sent: true},
-		"64 decomposed": {
-			args: []string{"--project", strings.Repeat("e\u0301", 64)}, want: strings.Repeat("é", 64), sent: true,
-		},
-		"white space": {args: []string{"--project", " \tCheck \n\t out  "}, want: "Check out", sent: true},
-	} {
-		f := newApprovalsFixture(t)
-		f.answers["GET /v1/gate"] = `{"proposals":[` + f.gateEntry(proposalID, "pending", "intact") + `]}`
-
-		if _, stderr, code := f.run(append([]string{"approvals", "propose", f.bundle}, test.args...)...); code != 0 {
-			t.Fatalf("%s: propose exit %d: %s", name, code, stderr)
-		}
-
-		for _, call := range f.received() {
-			if call.method != http.MethodPut || !strings.Contains(call.path, "/revisions/") {
-				continue
-			}
-
-			var body map[string]any
-
-			decodeInto(t, string(call.body), &body)
-
-			if project, sent := body["project"]; sent != test.sent || (sent && project != test.want) {
-				t.Errorf("%s: project %v (sent %v); want %q (sent %v)", name, project, sent, test.want, test.sent)
-			}
-		}
-	}
-
-	for name, project := range map[string]string{
-		"65 characters": strings.Repeat("a", 65), "a control": "a\x07b", "a zero-width space": "a\u200bb",
-		"a bidi override": "a\u202eb", "invalid UTF-8": "a\xffb",
-	} {
-		f := newApprovalsFixture(t)
-
-		before, err := os.ReadFile(filepath.Join(f.bundle, "manifest.json"))
-		if err != nil {
-			t.Fatal(err)
-		}
-
-		_, stderr, code := f.run("approvals", "propose", f.bundle, "--project", project, "--policy",
-			"6f0e8d2c-1b3a-4c7d-9e6f-a1b2c3d4e5f6")
-		if code != int(exit.Usage) || len(f.received()) != 0 {
-			t.Errorf("%s: exit %d, %s, %d requests; want a usage error before any request", name, code, stderr,
-				len(f.received()))
-		}
-
-		after, err := os.ReadFile(filepath.Join(f.bundle, "manifest.json"))
-		if err != nil || !bytes.Equal(after, before) {
-			t.Errorf("%s: the refused propose changed manifest.json (%v)", name, err)
-		}
 	}
 }
