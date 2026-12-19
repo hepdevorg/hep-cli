@@ -4,8 +4,10 @@ import (
 	"context"
 	"errors"
 	"fmt"
+	"io"
 	"net/http"
 	"net/url"
+	"os"
 	"os/exec"
 	"path"
 	"path/filepath"
@@ -15,6 +17,7 @@ import (
 
 	"github.com/spf13/cobra"
 
+	hepa "github.com/hepdevorg/hep-cli/pkg/approvals"
 	"github.com/hepdevorg/hep-cli/pkg/approvals/manifest"
 
 	"github.com/hepdevorg/hep-cli/internal/approvals"
@@ -35,8 +38,20 @@ const (
 
 type captureFlags struct {
 	id, title, kind, before, after, summary, rationale, harness string
-	mockupBefore, mockupAfter, out                              string
+	mockupBefore, mockupAfter, options, out                     string
 	covered                                                     []string
+}
+
+// Each preview supplies four captures and optionally one interactive mockup.
+// Only the option metadata and artifact associations go into the manifest.
+type capturePreview struct {
+	url                    *url.URL
+	side, optionID, mockup string
+}
+
+type capturePlan struct {
+	previews []capturePreview
+	options  []manifest.Option
 }
 
 // captureReport is what capture prints.
@@ -54,13 +69,14 @@ func approvalsCaptureCommand(env *Env, envName *string) *cobra.Command {
 
 	command := &cobra.Command{
 		Use:   "capture",
-		Short: "Render a visual change's eight captures into a local bundle",
+		Short: "Capture a visual change or named design options into a local bundle",
 		Long: "Render the before and after previews (desktop 1440x1000 and mobile 390x844, light and dark) in " +
 			"your installed Chrome or Chromium (" + chromeVariable + " names another; Chrome " +
 			strconv.Itoa(capture.MinChromeMajor) + " or later) and write a bundle that `hep approvals propose` " +
-			"submits. Both previews must be loopback URLs whose server answers GET " + capture.BuildProofPath +
+			"submits. Use --after for one change, or --options instead for a design choice. " +
+			"Every preview must use a loopback URL whose server answers GET " + capture.BuildProofPath +
 			` with {"commit": "<40 hex>"}. The before preview names a commit in the local repository; ` +
-			"the after preview must name HEAD. Pages may load nothing but loopback URLs, without redirects. The covered " +
+			"every after preview must name HEAD. Pages may load nothing but loopback URLs, without redirects. The covered " +
 			"paths (--covered, repository-relative directories or files; name each path of the repository's rule; " +
 			"default the whole repository) must have no " +
 			"uncommitted changes; the manifest records both commits and the covered trees at HEAD. Nothing is uploaded; " +
@@ -85,6 +101,8 @@ func approvalsCaptureCommand(env *Env, envName *string) *cobra.Command {
 	f.StringVar(&flags.kind, "type", manifest.TypeVisual, "The proposal type: visual")
 	f.StringVar(&flags.before, "before", "", "The loopback URL of the preview before the change")
 	f.StringVar(&flags.after, "after", "", "The loopback URL of the preview after the change")
+	f.StringVar(&flags.options, "options", "", "JSON file: 2–6 ordered options with id, label, after (loopback URL), "+
+		"optional description and mockup_after (directory relative to the file); replaces --after and --mockup-after")
 	f.StringVar(&flags.summary, "summary", "", "What the reviewer will see and what to check, in plain language "+
 		"(required, at most 8000 UTF-8 bytes); leave out revision IDs, commit SHAs, ADR numbers, file paths and "+
 		"test results")
@@ -111,33 +129,25 @@ func approvalsCaptureCommand(env *Env, envName *string) *cobra.Command {
 }
 
 // validate checks the flags before anything is read; values are not echoed.
-func (flags *captureFlags) validate() ([2]*url.URL, error) {
-	var urls [2]*url.URL
-
+func (flags *captureFlags) validate(cmd *cobra.Command) error {
 	switch {
 	case !manifest.IsProposalID(flags.id):
-		return urls, exit.New(exit.Usage, "--id is a proposal id: lowercase letters, digits and dashes (at most 80)")
+		return exit.New(exit.Usage, "--id is a proposal id: lowercase letters, digits and dashes (at most 80)")
 	case flags.kind != manifest.TypeVisual:
-		return urls, exit.New(exit.Usage, "--type must be visual")
+		return exit.New(exit.Usage, "--type must be visual")
 	case strings.TrimSpace(flags.title) == "" || len(flags.title) > maxTitle:
-		return urls, exit.New(exit.Usage, fmt.Sprintf("--title is required (at most %d bytes)", maxTitle))
+		return exit.New(exit.Usage, fmt.Sprintf("--title is required (at most %d bytes)", maxTitle))
 	case strings.TrimSpace(flags.rationale) == "" || len(flags.rationale) > maxProse:
-		return urls, exit.New(exit.Usage, fmt.Sprintf("--rationale is required (at most %d bytes)", maxProse))
+		return exit.New(exit.Usage, fmt.Sprintf("--rationale is required (at most %d bytes)", maxProse))
+	case cmd.Flags().Changed("options") && flags.options == "":
+		return exit.New(exit.Usage, "--options requires a JSON file")
+	case flags.options != "" && (cmd.Flags().Changed("after") || cmd.Flags().Changed("mockup-after")):
+		return exit.New(exit.Usage, "--options replaces --after and --mockup-after")
 	}
 
 	submission := manifest.Manifest{Summary: flags.summary, Harness: flags.harness}
 	if err := submission.ValidateSubmission(); err != nil {
-		return urls, exit.With(exit.Usage, err)
-	}
-
-	for i, raw := range []string{flags.before, flags.after} {
-		u, err := url.Parse(raw)
-		if raw == "" || err != nil || !capture.Loopback(u) {
-			return urls, exit.New(exit.Usage, "--before and --after are http(s) loopback URLs without credentials "+
-				"(127.0.0.1, localhost or [::1])")
-		}
-
-		urls[i] = u
+		return exit.With(exit.Usage, err)
 	}
 
 	if len(flags.covered) == 0 {
@@ -147,18 +157,117 @@ func (flags *captureFlags) validate() ([2]*url.URL, error) {
 	for _, p := range flags.covered {
 		if p != "." && (p != path.Clean(p) || path.IsAbs(p) || p == ".." || strings.HasPrefix(p, "../") ||
 			strings.Contains(p, `\`)) {
-			return urls, exit.New(exit.Usage, "--covered is a clean repository-relative path (\".\" is the root)")
+			return exit.New(exit.Usage, "--covered is a clean repository-relative path (\".\" is the root)")
 		}
 	}
 
 	slices.Sort(flags.covered)
 	flags.covered = slices.Compact(flags.covered)
 
-	return urls, nil
+	return nil
+}
+
+func previewURL(raw, source string) (*url.URL, error) {
+	u, err := url.Parse(raw)
+	if err != nil || !capture.Loopback(u) {
+		return nil, exit.New(exit.Usage, source+" must be an http(s) loopback URL without credentials "+
+			"(127.0.0.1, localhost or [::1])")
+	}
+
+	return u, nil
+}
+
+func (flags *captureFlags) plan(env *Env) (capturePlan, error) {
+	var plan capturePlan
+
+	before, err := previewURL(flags.before, "--before")
+	if err != nil {
+		return plan, err
+	}
+
+	shared := capturePreview{url: before, side: manifest.SideBefore, mockup: flags.mockupBefore}
+
+	if flags.options == "" {
+		after, err := previewURL(flags.after, "--after")
+		if err != nil {
+			return plan, err
+		}
+
+		plan.previews = []capturePreview{shared, {url: after, side: manifest.SideAfter, mockup: flags.mockupAfter}}
+
+		return plan, nil
+	}
+
+	name, err := env.path(flags.options)
+	if err != nil {
+		return plan, exit.New(exit.Usage, "cannot resolve the --options file")
+	}
+
+	choices, err := readOptionPreviews(name)
+	if err != nil {
+		return plan, err
+	}
+
+	plan.options = make([]manifest.Option, len(choices))
+	for i, choice := range choices {
+		plan.options[i] = choice.Option
+	}
+
+	if err := manifest.ValidateOptions(plan.options); err != nil {
+		return plan, exit.With(exit.Usage, fmt.Errorf("--options: %w", err))
+	}
+
+	plan.previews = make([]capturePreview, 1, 1+len(choices))
+	plan.previews[0] = shared
+
+	for _, choice := range choices {
+		after, err := previewURL(choice.After, "--options: after for "+choice.ID)
+		if err != nil {
+			return plan, err
+		}
+
+		dir := choice.MockupAfter
+		if dir != "" && !filepath.IsAbs(dir) {
+			dir = filepath.Join(filepath.Dir(name), dir)
+		}
+
+		plan.previews = append(plan.previews, capturePreview{
+			url: after, side: manifest.SideAfter, optionID: choice.ID, mockup: dir,
+		})
+	}
+
+	return plan, nil
+}
+
+func readOptionPreviews(name string) ([]hepa.OptionPreview, error) {
+	file, err := os.OpenInRoot(filepath.Dir(name), filepath.Base(name))
+	if err != nil {
+		return nil, exit.New(exit.Usage, "cannot open the --options file")
+	}
+
+	data, err := io.ReadAll(io.LimitReader(file, manifest.MaxSize+1))
+	if errors.Join(err, file.Close()) != nil {
+		return nil, exit.New(exit.Usage, "cannot read the --options file")
+	}
+
+	if len(data) > manifest.MaxSize {
+		return nil, exit.New(exit.Usage, "--options file exceeds 1 MiB")
+	}
+
+	choices, err := hepa.ParseOptionPreviews(data)
+	if err != nil {
+		return nil, exit.With(exit.Usage, fmt.Errorf("--options: %w", err))
+	}
+
+	return choices, nil
 }
 
 func runCapture(env *Env, cmd *cobra.Command, envName string, flags captureFlags) (err error) {
-	urls, err := flags.validate()
+	if err := flags.validate(cmd); err != nil {
+		return err
+	}
+
+	plan, err := flags.plan(env)
 	if err != nil {
 		return err
 	}
@@ -190,7 +299,7 @@ func runCapture(env *Env, cmd *cobra.Command, envName string, flags captureFlags
 		return apiError(err)
 	}
 
-	base, err := run.checkProofs(ctx, urls, "", head)
+	base, err := run.checkProofs(ctx, plan.previews, "", head)
 	if err != nil {
 		return err
 	}
@@ -225,21 +334,22 @@ func runCapture(env *Env, cmd *cobra.Command, envName string, flags captureFlags
 	m := &manifest.Manifest{
 		Schema: manifest.Schema, WorkspaceID: workspace, ProposalID: flags.id, Type: manifest.TypeVisual,
 		Title: flags.title, Summary: flags.summary, Rationale: flags.rationale, Harness: flags.harness,
-		Source: manifest.Source{Repository: repository, Base: base, Commit: head, Covered: covered},
+		Source:  manifest.Source{Repository: repository, Base: base, Commit: head, Covered: covered},
+		Options: plan.options,
 	}
 
-	if m.CaptureEnv.Browser, m.Captures, err = run.render(ctx, writer, urls); err != nil {
+	if m.CaptureEnv.Browser, m.Captures, err = run.render(ctx, writer, plan.previews); err != nil {
 		return err
 	}
 
 	m.CaptureEnv.Tool, m.CaptureEnv.DeviceScale, m.CaptureEnv.ReducedMotion = "hep/"+version.Current().Version, 1, true
 
-	for side, dir := range map[string]string{manifest.SideBefore: flags.mockupBefore, manifest.SideAfter: flags.mockupAfter} {
-		if dir == "" {
+	for _, preview := range plan.previews {
+		if preview.mockup == "" {
 			continue
 		}
 
-		mockup, err := writer.PutMockup(run.abs(dir), side)
+		mockup, err := writer.PutMockup(run.abs(preview.mockup), preview.side, preview.optionID)
 		if err != nil {
 			return bundleError(err)
 		}
@@ -247,16 +357,13 @@ func runCapture(env *Env, cmd *cobra.Command, envName string, flags captureFlags
 		m.Mockups = append(m.Mockups, mockup)
 	}
 
-	slices.SortFunc(m.Mockups, func(a, b manifest.Mockup) int { return strings.Compare(b.Side, a.Side) })
-
 	bundle, err := writer.Finish(m)
 	if err != nil {
 		return bundleError(err)
 	}
 
-	// Both builds must still serve their recorded commits, and the candidate
-	// must still match HEAD, up to the moment the bundle is published.
-	err = run.unchanged(ctx, git, base, head, flags.covered, urls,
+	// Every build must still serve its recorded commit up to publication.
+	err = run.unchanged(ctx, git, base, head, flags.covered, plan.previews,
 		[]string{inside(top, writer.Stage()), inside(top, writer.Dir())})
 	if err != nil {
 		return err
@@ -313,21 +420,21 @@ func inside(top, dir string) string {
 	return filepath.ToSlash(rel) + "/"
 }
 
-// checkProofs pins the before preview on the first read and checks both
-// previews against their respective commits on the final read.
-func (r *approvalsRun) checkProofs(ctx context.Context, urls [2]*url.URL, base, head string) (string, error) {
+// checkProofs pins before on the first read and checks every preview again
+// on the final read.
+func (r *approvalsRun) checkProofs(ctx context.Context, previews []capturePreview, base, head string) (string, error) {
 	client := http.DefaultClient
 	if r.env.Approvals != nil && r.env.Approvals.Preview != nil {
 		client = r.env.Approvals.Preview
 	}
 
-	for i, u := range urls {
-		commit, err := capture.BuildProof(ctx, client, u)
+	for _, preview := range previews {
+		commit, err := capture.BuildProof(ctx, client, preview.url)
 		if err != nil {
 			return "", captureError(err)
 		}
 
-		if i == 0 {
+		if preview.side == manifest.SideBefore {
 			if base != "" && commit != base {
 				return "", exit.New(exit.Blocked, fmt.Sprintf(
 					"the --before preview now serves commit %s, not the recorded before commit %s", commit, base))
@@ -335,17 +442,22 @@ func (r *approvalsRun) checkProofs(ctx context.Context, urls [2]*url.URL, base, 
 
 			base = commit
 		} else if commit != head {
+			source := "--after"
+			if preview.optionID != "" {
+				source = "option " + preview.optionID
+			}
+
 			return "", exit.New(exit.Blocked, fmt.Sprintf(
-				"the --after preview serves commit %s, not HEAD %s: rebuild and restart it from HEAD", commit, head))
+				"the %s preview serves commit %s, not HEAD %s: rebuild and restart it from HEAD", source, commit, head))
 		}
 	}
 
 	return base, nil
 }
 
-// render takes the eight captures and stores them in the bundle.
+// render captures every preview at each viewport and theme.
 func (r *approvalsRun) render(
-	ctx context.Context, writer *approvals.BundleWriter, urls [2]*url.URL,
+	ctx context.Context, writer *approvals.BundleWriter, previews []capturePreview,
 ) (product string, captures []manifest.Capture, err error) {
 	browser, err := r.browser(ctx)
 	if err != nil {
@@ -354,12 +466,14 @@ func (r *approvalsRun) render(
 
 	defer func() { err = errors.Join(err, browser.Close()) }()
 
-	captures = make([]manifest.Capture, 0, 2*len(capture.Viewports)*len(capture.Themes))
+	captures = make([]manifest.Capture, 0, len(previews)*len(capture.Viewports)*len(capture.Themes))
 
 	for _, viewport := range capture.Viewports {
 		for _, theme := range capture.Themes {
-			for i, side := range []string{manifest.SideBefore, manifest.SideAfter} {
-				shot, err := browser.Shoot(ctx, urls[i], viewport, theme)
+			for _, preview := range previews {
+				side := preview.side
+
+				shot, err := browser.Shoot(ctx, preview.url, viewport, theme)
 				if err != nil {
 					return "", nil, captureError(fmt.Errorf("%s %s %s: %w", side, viewport.Name, theme, err))
 				}
@@ -377,7 +491,7 @@ func (r *approvalsRun) render(
 
 				captures = append(captures, manifest.Capture{
 					Side: side, Viewport: viewport.Name, Theme: theme, Width: viewport.Width, Height: viewport.Height,
-					Artifact: ref,
+					Artifact: ref, OptionID: preview.optionID,
 				})
 			}
 		}
@@ -408,11 +522,16 @@ func (r *approvalsRun) browser(ctx context.Context) (capture.Browser, error) {
 // unchanged refuses a capture during which HEAD, the covered paths or a
 // preview's build changed.
 func (r *approvalsRun) unchanged(
-	ctx context.Context, git approvals.Git, base, head string, covered []string, urls [2]*url.URL, owned []string,
+	ctx context.Context,
+	git approvals.Git,
+	base, head string,
+	covered []string,
+	previews []capturePreview,
+	owned []string,
 ) error {
 	// The proofs first: the repository checks are the last thing before the
 	// bundle is published, so nothing that changes meanwhile goes unseen.
-	if _, err := r.checkProofs(ctx, urls, base, head); err != nil {
+	if _, err := r.checkProofs(ctx, previews, base, head); err != nil {
 		return err
 	}
 

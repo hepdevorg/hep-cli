@@ -1,5 +1,5 @@
-// Package capture renders the eight screenshots of a visual proposal (before
-// and after, at two viewports and two themes) in the person's installed
+// Package capture renders screenshots of a visual proposal (before and
+// each after, at two viewports and two themes) in the person's installed
 // Chrome or Chromium, under the rules of the review studio: loopback URLs
 // only, no redirects, no remote subrequests, no WebSockets, no service
 // workers, reduced motion, fonts and images ready, two animation frames and a
@@ -20,8 +20,7 @@ type Viewport struct {
 	Width, Height int
 }
 
-// The studio's viewports and themes: every visual revision has the eight
-// captures of before/after × Viewports × Themes.
+// The studio's viewports and themes: each preview needs all four captures.
 var (
 	Viewports = []Viewport{{Name: "desktop", Width: 1440, Height: 1000}, {Name: "mobile", Width: 390, Height: 844}}
 	Themes    = []string{"light", "dark"}

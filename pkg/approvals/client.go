@@ -46,6 +46,10 @@ const (
 	Invalidated      = "invalidated"
 )
 
+// ImplementationRequired is a gate verdict, not a revision verdict. The
+// reviewer approved a design, not its implementation.
+const ImplementationRequired = "implementation_required"
+
 // Intact is the evidence state of a revision whose artifacts are all held.
 const Intact = "intact"
 
@@ -60,9 +64,11 @@ type (
 	// Tally is a revision's verdict under its bound policy and the
 	// decisions that count.
 	Tally struct {
-		Verdict   string   `json:"verdict"`
-		Approvals int      `json:"approvals"`
-		Decisions []string `json:"decisions"`
+		Verdict         string         `json:"verdict"`
+		Approvals       int            `json:"approvals"`
+		Decisions       []string       `json:"decisions"`
+		OptionVotes     map[string]int `json:"option_votes,omitempty"`
+		WinningOptionID string         `json:"winning_option_id,omitempty"`
 	}
 
 	// Submitter names who submitted a revision.
@@ -74,13 +80,16 @@ type (
 
 	// RevisionSummary is one revision of a proposal's history.
 	RevisionSummary struct {
-		SubmittedAt    time.Time `json:"submitted_at"`
-		Submitter      Submitter `json:"submitter"`
-		Revision       string    `json:"revision"`
-		EvidenceDigest string    `json:"evidence_digest"`
-		Verdict        string    `json:"verdict"`
-		EvidenceState  string    `json:"evidence_state"`
-		CarriedFrom    string    `json:"carried_from,omitempty"`
+		PreviouslyApprovedOptionID string            `json:"previously_approved_option_id,omitempty"`
+		SubmittedAt                time.Time         `json:"submitted_at"`
+		Submitter                  Submitter         `json:"submitter"`
+		Revision                   string            `json:"revision"`
+		EvidenceDigest             string            `json:"evidence_digest"`
+		Verdict                    string            `json:"verdict"`
+		EvidenceState              string            `json:"evidence_state"`
+		CarriedFrom                string            `json:"carried_from,omitempty"`
+		Options                    []manifest.Option `json:"options,omitempty"`
+		WinningOptionID            string            `json:"winning_option_id,omitempty"`
 	}
 
 	// Hept is what hepos Todo last answered about the proposal's item.
@@ -101,6 +110,7 @@ type (
 		Title           string            `json:"title"`
 		State           string            `json:"state"`
 		CurrentRevision string            `json:"current_revision"`
+		WinningOptionID string            `json:"winning_option_id,omitempty"`
 		Verdict         string            `json:"verdict"`
 		Tally           Tally             `json:"tally"`
 		Revisions       []RevisionSummary `json:"revisions"`
@@ -114,6 +124,7 @@ type (
 	Decision struct {
 		At           time.Time `json:"at"`
 		Decision     string    `json:"decision"`
+		OptionID     string    `json:"option_id,omitempty"`
 		DeciderName  string    `json:"decider_name,omitempty"`
 		Role         string    `json:"role,omitempty"`
 		Comment      string    `json:"comment,omitempty"`
@@ -155,6 +166,7 @@ type (
 		Covered        []manifest.Covered `json:"covered"`
 		Tally          Tally              `json:"tally"`
 		Policy         PolicyRef          `json:"policy"`
+		HasOptions     bool               `json:"has_options,omitempty"`
 		// Required lists the paths covered by the repository rule. Missing
 		// lists those absent from the capture, or is nil if not reported.
 		Required []string `json:"required"`
@@ -171,10 +183,11 @@ type (
 
 	// WaitAnswer is one long poll's answer.
 	WaitAnswer struct {
-		Revision   string `json:"revision"`
-		Verdict    string `json:"verdict"`
-		Superseded bool   `json:"superseded"`
-		TimedOut   bool   `json:"timed_out"`
+		Revision        string `json:"revision"`
+		Verdict         string `json:"verdict"`
+		Superseded      bool   `json:"superseded"`
+		TimedOut        bool   `json:"timed_out"`
+		WinningOptionID string `json:"winning_option_id,omitempty"`
 	}
 
 	// Submission is the body of a revision's submission.
