@@ -6,6 +6,7 @@ import (
 	"fmt"
 	"slices"
 	"strings"
+	"time"
 
 	"github.com/spf13/cobra"
 
@@ -39,8 +40,7 @@ type loginReport struct {
 	Subject   string `json:"subject"`
 	Email     string `json:"email,omitempty"`
 	Workspace string `json:"workspace,omitempty"`
-	// WorkspaceName is known when the sign-in kept the previous one's
-	// workspace; products name it later (`hep workspaces list`).
+	// WorkspaceName is empty when Accounts could not name the workspace.
 	WorkspaceName string         `json:"workspace_name,omitempty"`
 	Storage       string         `json:"storage"`
 	Products      []loginProduct `json:"products"`
@@ -115,9 +115,17 @@ func (r *gatewayRun) signIn(ctx context.Context, replace bool) (*gateway.SignedI
 	return signedIn, nil
 }
 
+// workspaceNameWait bounds the Accounts read that names the workspace: the
+// sign-in has already succeeded and must not wait on it for long.
+const workspaceNameWait = 5 * time.Second
+
 // printLogin reports the identity without asserting workspace permissions.
 func (r *gatewayRun) printLogin(signedIn *gateway.SignedIn) error {
 	session := signedIn.Session
+	if session.Workspace != "" && session.WorkspaceName == "" {
+		session.WorkspaceName = r.workspaceName(session.Workspace)
+	}
+
 	report := loginReport{
 		Env: r.profile.Name, Subject: session.Subject, Email: session.Email, Workspace: session.Workspace,
 		WorkspaceName: session.WorkspaceName,
@@ -146,6 +154,33 @@ func (r *gatewayRun) printLogin(signedIn *gateway.SignedIn) error {
 	)
 
 	return nil
+}
+
+// workspaceName is the name Accounts gives workspace, which tokens do not
+// carry, remembered for later commands; "" when Accounts does not answer.
+func (r *gatewayRun) workspaceName(workspace string) string {
+	directory, err := newWorkspaceDirectory(r.env, r.service, r.profile)
+	if err != nil {
+		return ""
+	}
+
+	directory.once = true
+
+	ctx, cancel := context.WithTimeout(r.cmd.Context(), workspaceNameWait)
+	defer cancel()
+
+	entries, err := directory.list(ctx)
+	if err != nil {
+		return ""
+	}
+
+	for _, entry := range entries {
+		if entry.ID == workspace {
+			return entry.Name
+		}
+	}
+
+	return ""
 }
 
 // ensureSignedIn makes sure hep holds a working sign-in for the audience

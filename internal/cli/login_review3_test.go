@@ -18,6 +18,8 @@ func TestSharedLoginWithExplicitQAOrigins(t *testing.T) {
 
 	f := newFixture(t)
 	f.keyringDown = true
+	// Both terminals keep the profile's own QA Accounts origin.
+	f.accountsURL = ""
 	f.env = config.Source{
 		"HEP_ISSUER_URL":            f.gateway.URL,
 		"HEP_GATEWAY_URL":           f.gateway.URL,

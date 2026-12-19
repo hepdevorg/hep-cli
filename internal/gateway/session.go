@@ -237,15 +237,16 @@ func (s *Service) saveSession(profile Profile, session *Session, rotated bool) (
 // workspace. Products name the workspace, tokens do not. It is only a
 // display claim: a sign-in that cannot be locked, read or stored now keeps
 // no name, and the next product answer tries again. A name known already
-// holds takes no lock and reads nothing.
-func (s *Service) RememberWorkspaceName(profile Profile, known *Session, workspace, name string) {
+// holds takes no lock and reads nothing. It waits for the sign-in's lock no
+// longer than ctx's deadline leaves.
+func (s *Service) RememberWorkspaceName(ctx context.Context, profile Profile, known *Session, workspace, name string) {
 	name = Clean(name, maxClaim)
 	if profile.chatDevice || known == nil || known.ID == "" || workspace == "" || name == "" ||
 		known.Workspace != workspace || known.WorkspaceName == name {
 		return
 	}
 
-	unlock, err := s.lockSession(profile)
+	unlock, err := s.lockSessionWithin(profile, lockWaitFor(ctx))
 	if err != nil {
 		return
 	}
@@ -732,14 +733,7 @@ func (s *Service) Mint(ctx context.Context, profile Profile, id, signIn, rejecte
 		return &Minted{Session: session, Audience: audience, Access: *access}, nil
 	}
 
-	// A caller with a deadline waits for another hep's sign-in work no
-	// longer than it has left.
-	wait := lockWait
-	if deadline, ok := ctx.Deadline(); ok {
-		wait = min(wait, time.Until(deadline))
-	}
-
-	unlock, err := s.lockSessionWithin(profile, wait)
+	unlock, err := s.lockSessionWithin(profile, lockWaitFor(ctx))
 	if err != nil {
 		return nil, err
 	}
@@ -1050,6 +1044,16 @@ var errSessionStateDir = exit.New(exit.Blocked, "could not find the OS user's he
 // install lock is separate, so a token helper never waits for a prompt.
 func (s *Service) lockSession(profile Profile) (func(), error) {
 	return s.lockSessionWithin(profile, lockWait)
+}
+
+// lockWaitFor is how long a caller waits for another hep's sign-in work: no
+// longer than ctx's deadline leaves.
+func lockWaitFor(ctx context.Context) time.Duration {
+	if deadline, ok := ctx.Deadline(); ok {
+		return min(lockWait, time.Until(deadline))
+	}
+
+	return lockWait
 }
 
 // lockSessionWithin is lockSession waiting at most wait.

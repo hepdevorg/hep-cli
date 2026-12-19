@@ -56,6 +56,9 @@ type workspaceDirectory struct {
 	service *gateway.Service
 	profile gateway.Profile
 	session *gateway.Session
+	// once reads with one token and never mints another after a refusal:
+	// minting again could end the sign-in, which a lookup must not risk.
+	once bool
 }
 
 func errWorkspaceSignIn(profile gateway.Profile) error {
@@ -120,7 +123,7 @@ func (d *workspaceDirectory) list(ctx context.Context) ([]workspaceEntry, error)
 		}
 
 		if entry.Current {
-			d.service.RememberWorkspaceName(d.profile, d.session, entry.ID, entry.Name)
+			d.service.RememberWorkspaceName(ctx, d.profile, d.session, entry.ID, entry.Name)
 		}
 
 		entries = append(entries, entry)
@@ -142,7 +145,7 @@ func (d *workspaceDirectory) read(ctx context.Context, person *accountapi.Person
 
 		workspaces, err := person.Workspaces(ctx, minted.Access.Token)
 		if refusal, ok := errors.AsType[*accountapi.Error](err); ok && refusal.Code == accountapi.InvalidToken &&
-			rejected == "" {
+			rejected == "" && !d.once {
 			rejected = minted.Access.Token
 
 			continue
