@@ -34,6 +34,8 @@ go.work.sum
 # Local proof binaries, release builds and pinned tooling
 .local/
 /.shinsoku/
+/.vtc/
+/.vxc/
 
 # Type-checking packages for the harness extensions (make ts-check)
 harness/node_modules/

@@ -2,8 +2,8 @@ SHELL := /bin/sh
 .DEFAULT_GOAL := help
 export GOWORK := off
 
-VXC_VERSION := v0.4.0
-VTC_REVISION := 2e247a67c462e5155c4042b6e6eee987b7a89264
+VXC_VERSION := v0.5.1
+VTC_REVISION := cea22d1453272efaa8b9e61c32064f190e1bc272
 QUALITY_GO := go1.27.3
 QUALITY_CACHE := $(if $(filter /%,$(XDG_CACHE_HOME)),$(XDG_CACHE_HOME),$(HOME)/.cache)/hep-cli
 QUALITY_HOST = $(eval QUALITY_HOST := $$(shell go env GOHOSTOS GOHOSTARCH | paste -sd- -))$(QUALITY_HOST)
@@ -12,7 +12,8 @@ VXC_BIN = $(QUALITY_CACHE)/vxc-$(VXC_VERSION)-$(QUALITY_HOST)-$(QUALITY_GO)
 VTC_BIN = $(QUALITY_CACHE)/vtc-$(VTC_REVISION)-$(QUALITY_HOST)-$(QUALITY_GO)
 VXLINT = $(VXC_BIN)/vxlint
 VXFMT = $(VXC_BIN)/vxfmt
-VTC = $(VTC_BIN)/shinsoku
+VXTEST = $(VXC_BIN)/vxtest
+VTC = $(VTC_BIN)/vtc
 VXC_CACHE_DIR ?= $(QUALITY_CACHE)/vxc
 VXLINT_TIMEOUT ?= 10m
 VTC_RUN = "$(VTC)" run --all --serial --ui=stream
@@ -51,14 +52,15 @@ GORELEASER ?= goreleaser
 GORELEASER_VERSION := 2.20.6
 PUBLIC_RELEASE = $(RELEASE_ENV) GORELEASER_CURRENT_TAG=$(VERSION) "$(GORELEASER)" release --clean --parallelism 2
 
-.PHONY: help tools need-vxlint need-vxfmt need-vtc need-node need-version need-clean need-goreleaser fmt fmt-check lint lint-go test test-installer harness-deps ts-check ts-test race build build-release release reproducible stage-public-assets release-snapshot release-public gate-fast-setup gate-fast gate-release
+.PHONY: help tools need-vxlint need-vxfmt need-vtc need-vxtest need-node need-version need-clean need-goreleaser fmt fmt-check lint lint-go test test-vx test-installer harness-deps ts-check ts-test race build build-release release reproducible stage-public-assets release-snapshot release-public gate-fast-setup gate-fast gate-release
 help:
 	@printf '%s\n' \
-	  'make tools         Install the pinned vxlint, vxfmt and VTC tools' \
+	  'make tools         Install the pinned vxlint, vxfmt, vxtest and VTC tools' \
 	  'make fmt           Apply gofumpt/goimports/golines' \
 	  'make fmt-check     Check formatting without rewriting' \
 	  'make lint          Strict lint, tests included' \
 	  'make test          Run behavior checks' \
+	  'make test-vx       Run the behavior checks through vxtest (preview; make test is the gate)' \
 	  'make ts-check      Type-check the harness extensions against the pinned harness packages' \
 	  'make ts-test       Run the harness extension tests (Node 23.6 or later)' \
 	  'make race          Run behavior checks under the race detector' \
@@ -70,11 +72,13 @@ help:
 	  'make gate-fast-setup  Install the tools and dependencies for the offline fast gate' \
 	  'make gate-fast     Offline fmt-check, lint, test, test-installer, ts-check, ts-test' \
 	  'make gate-release  gate-fast, race, reproducible'
-tools: need-vxlint need-vxfmt need-vtc
+tools: need-vxlint need-vxfmt need-vxtest need-vtc
 need-vxlint:
 	@test -x "$(VXLINT)" || { $(call install-vxc-tool,lint,vxlint); }
 need-vxfmt:
 	@test -x "$(VXFMT)" || { $(call install-vxc-tool,fmt,vxfmt); }
+need-vxtest:
+	@test -x "$(VXTEST)" || { $(call install-vxc-tool,test,vxtest); }
 need-vtc:
 	@test -x "$(VTC)" || { \
 	  if [ "$${QUALITY_OFFLINE:-}" = 1 ]; then \
@@ -85,8 +89,8 @@ need-vtc:
 	  git -C "$$tmp" init -q; \
 	  git -C "$$tmp" fetch --quiet --depth=1 https://github.com/versatile-sh/vtc.git "$(VTC_REVISION)"; \
 	  git -C "$$tmp" checkout --quiet --detach FETCH_HEAD; \
-	  (cd "$$tmp" && $(QUALITY_GO_BUILD) go build -o "$$tmp/shinsoku" ./cmd/shinsoku); \
-	  mv -f "$$tmp/shinsoku" "$(VTC)"; \
+	  (cd "$$tmp" && $(QUALITY_GO_BUILD) go build -o "$$tmp/vtc" ./cmd/vtc); \
+	  mv -f "$$tmp/vtc" "$(VTC)"; \
 	}
 need-version:
 	@printf '%s' '$(VERSION)' | grep -Eq '^v[0-9]+\.[0-9]+\.[0-9]+(-[0-9A-Za-z.]+)?$$' || { printf '%s\n' 'VERSION must be a semantic version such as v0.1.0-qa.1' >&2; exit 2; }
@@ -105,6 +109,9 @@ lint-go: need-vxlint
 	"$(VXLINT)" -config .golangci.yml -cache-dir "$(VXC_CACHE_DIR)" -timeout "$(VXLINT_TIMEOUT)" ./...
 test race: need-vtc
 	$(VTC_RUN) --gate checks $@
+# vxtest preview: the packages and flags of the checks gate's test step; VTC stays the gate.
+test-vx: need-vxtest
+	"$(VXTEST)" -all -no-tui -count=1 $${GO_TEST_SCHEDULE:-} $(GO_PACKAGES)
 test-installer:
 	sh scripts/test-install.sh
 need-node:
