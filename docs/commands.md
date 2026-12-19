@@ -21,7 +21,8 @@
 | `hep brain proposals list [--action create\|update\|delete]` | Find and [review Brain proposals](#brain-proposals) |
 | `hep brain proposals submit-group --stdin`, `hep brain proposals revise-group ID --stdin` | [Submit related changes for one review](#grouped-brain-proposals) |
 | `hep brain init [--project SLUG]`, `hep brain sync [--dry-run\|--check]` | Select one project and render [Brain instructions](#brain-instructions) in a Git checkout |
-| `hep brain context\|recall\|search [--project SLUG]` | Retrieve readable Brain memory, optionally for one project |
+| `hep brain context\|recall [--project SLUG]` | Retrieve readable Brain memory, optionally for one project |
+| `hep brain search QUERY`, `hep brain related ID`, `hep brain related --stdin` | [Search Brain](#search-brain) for matches, alternatives and past revisions |
 | `hep publish <command> [--env qa\|prod]` | Publish folders and `.html`/`.md` files as Documents at `{base}/{slug}/` with hepos Publish; see [Publish commands](#hep-publish) |
 | `hep chat <command> [--workspace NAME\|ID] [--env]` | Read and post in hepos Chat, in the workspace of hep's sign-in unless `--workspace` names another; see [Chat commands](#hep-chat) |
 | `hep workspaces list [--env] [--json]` | List your workspaces, roles and enabled products. `*` marks the selected workspace; `--json` includes IDs. |
@@ -77,6 +78,37 @@ For commands that accept a scoped key, `HEP_BRAIN_API_KEY` takes precedence over
 `hep key store brain`, then the shared sign-in. There is no fallback after a key is
 refused. For actions requiring a person, unset `HEP_BRAIN_API_KEY` and remove any
 stored copy with `hep key remove brain` in the same environment.
+
+### Search Brain
+
+```sh
+hep brain search "session expiry" --project accounts --limit 5
+hep brain search "session expiry" --project accounts --limit 5 --cursor "$cursor"
+hep brain search "expiry" --history --state accepted,superseded --scope /company
+hep brain related "$item_id" --origin human --changed-since 2026-01-01T00:00:00Z
+hep brain related --stdin --json < draft.txt
+```
+
+`search` returns effective matches by default. `related` also finds alternatives that
+didn't win resolution. Give it one item UUID or pipe in a plain-text draft (up to
+4096 UTF-8 bytes). Neither command saves the draft. Add `--history` to include
+earlier revisions. Results show provenance, whether each revision is effective
+and why, and the ranking signals available for that match. `rrf` combines the
+keyword and vector rankings. Use `--json` for the full response.
+
+Both commands accept `--project`, repeatable `--scope` (vault roots), `--path`,
+`--language` and `--kind`, plus `--as-of` (UTC date or RFC3339 instant) and
+`--budget` (estimated tokens). Narrow either search with:
+
+- `--state` (repeat or separate with commas): accepted, proposed, rejected,
+  deprecated, superseded, retired, overridden
+- `--enforcement`: mandatory, default, advisory
+- `--origin`: human, agent, import
+- `--author` (user UUID), `--session` or `--changed-since` (RFC3339 instant)
+
+`--limit` requests 1–50 matches per page (default 12). If a next cursor appears,
+repeat the same command and input with `--cursor` set to that value (`next_cursor`
+in JSON).
 
 ### Brain proposals
 

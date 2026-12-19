@@ -18,6 +18,7 @@ import (
 )
 
 type brainRetrieval struct {
+	brainSearch
 	Project   string   `json:"project,omitempty"`
 	Paths     []string `json:"paths,omitempty"`
 	Languages []string `json:"languages,omitempty"`
@@ -28,7 +29,10 @@ type brainRetrieval struct {
 }
 
 func (c *brainCommands) retrieve(name, short, endpoint string) *cobra.Command {
-	var input brainRetrieval
+	var (
+		input brainRetrieval
+		stdin bool
+	)
 
 	cmd := &cobra.Command{Use: name, Short: short, Args: noArgs}
 	switch name {
@@ -36,6 +40,11 @@ func (c *brainCommands) retrieve(name, short, endpoint string) *cobra.Command {
 		cmd.Use, cmd.Args = "recall [query]", brainArgs(0, 1)
 	case "search":
 		cmd.Use, cmd.Args = "search <query>", brainArgs(1, 1)
+		input.flags(cmd)
+	case "related":
+		cmd.Use, cmd.Args = "related [item-id | --stdin]", brainArgs(0, 1)
+		cmd.Flags().BoolVar(&stdin, "stdin", false, "Read a plain-text draft from stdin (up to 4096 bytes)")
+		input.flags(cmd)
 	default:
 		cmd.Flags().StringVar(&input.Query, "query", "", "Include memory relevant to this query")
 	}
@@ -48,10 +57,20 @@ func (c *brainCommands) retrieve(name, short, endpoint string) *cobra.Command {
 	cmd.Flags().IntVar(&input.Budget, "budget", 2000, "Estimated token budget (0–8000)")
 	cmd.RunE = func(cmd *cobra.Command, args []string) error {
 		request := input
-		if len(args) != 0 {
+		if name == "related" {
+			if err := c.relatedSeed(&request.brainSearch, args, stdin); err != nil {
+				return err
+			}
+		} else if len(args) != 0 {
 			request.Query = args[0]
 			if strings.TrimSpace(request.Query) == "" {
 				return exit.New(exit.Usage, "provide a nonempty Brain query")
+			}
+		}
+
+		if name == "search" || name == "related" {
+			if err := request.validate(cmd); err != nil {
+				return err
 			}
 		}
 
@@ -62,7 +81,12 @@ func (c *brainCommands) retrieve(name, short, endpoint string) *cobra.Command {
 }
 
 func (c *brainCommands) runRetrieval(cmd *cobra.Command, endpoint string, input brainRetrieval) error {
-	if input.Budget < 0 || input.Budget > 8000 || len(input.Query) > 4096 || len(input.Paths) > 32 ||
+	if input.Project != "" && len(input.Scopes) != 0 {
+		return exit.New(exit.Usage, "use either --scope or --project")
+	}
+
+	if len(input.Scopes) > 32 || len(input.States) > 7 || len(input.Cursor) > 1024 || len(input.Session) > 128 ||
+		input.Budget < 0 || input.Budget > 8000 || len(input.Query) > 4096 || len(input.Paths) > 32 ||
 		len(input.Languages) > 16 ||
 		len(input.Kinds) > 3 {
 		return exit.New(exit.Usage, "Brain retrieval exceeds the budget or filter limits")
@@ -107,6 +131,10 @@ func (c *brainCommands) runRetrieval(cmd *cobra.Command, endpoint string, input 
 
 	if jsonOutput(cmd) {
 		return printJSON(cmd, result.Body)
+	}
+
+	if input.Limit != 0 {
+		return printBrainSearch(cmd, result)
 	}
 
 	var answer struct {

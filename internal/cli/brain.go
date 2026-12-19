@@ -67,6 +67,7 @@ func brainCommand(env *Env) *cobra.Command {
 		c.retrieve("context", "Assemble effective Brain context", "/v1/context:assemble"),
 		c.retrieve("recall", "Recall relevant Brain memory", "/v1/context:assemble"),
 		c.retrieve("search", "Search readable Brain memory", "/v1/search"),
+		c.retrieve("related", "Find alternatives and matches for a Brain item or draft", "/v1/related"),
 		c.lifecycle("promote", "Propose an item at a wider scope"),
 		c.lifecycle("retire", "Retire an item without erasing its history"),
 		c.lifecycle("restore", "Restore a retired item by stable ID"),

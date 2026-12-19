@@ -55,6 +55,7 @@ var apiRoutes = []apiRoute{
 	route(http.MethodGet, `workspace`, http.StatusOK, false),
 	route(http.MethodPost, `context:assemble`, http.StatusOK, true),
 	route(http.MethodPost, `search`, http.StatusOK, true),
+	route(http.MethodPost, `related`, http.StatusOK, true),
 	route(http.MethodGet, `health`, http.StatusOK, false, "limit", "cursor", "filter"),
 	route(http.MethodPost, `imports`, http.StatusCreated, true),
 	route(http.MethodGet, `imports`, http.StatusOK, false, "limit", "cursor"),
