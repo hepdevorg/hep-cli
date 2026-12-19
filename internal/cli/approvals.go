@@ -1093,7 +1093,11 @@ func (r *approvalsRun) checkEntry(
 	case revision != "" && gate.Revision != revision:
 		entry.Outcome, entry.Reason = outcomeRejected, "superseded: the current revision is "+gate.Revision
 	case gate.HasOptions:
-		entry.Outcome, entry.Reason = outcomeRejected, "design choice: capture and propose the implementation for approval"
+		entry.Outcome, entry.Reason = outcomeRejected, "design choice: "+strings.ReplaceAll(gate.Verdict, "_", " ")
+		if gate.Verdict == "implementation_required" {
+			entry.Reason = "design approved: use hep approvals capture --id " + gate.ProposalID +
+				" without --options and propose the implementation as a new revision"
+		}
 	case gate.Verdict == hepa.Pending:
 		entry.Outcome, entry.Reason = outcomeWaiting, "pending: a reviewer decides in the console"
 	case gate.Verdict != hepa.Approved:

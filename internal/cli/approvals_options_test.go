@@ -357,13 +357,18 @@ func TestApprovalsOptionsStatusWaitAndCodeGate(t *testing.T) {
 		}
 	}
 
-	gate := strings.Replace(f.gateEntry(proposalID, "approved", "intact"), "{", `{"has_options":true,`, 1)
+	gate := strings.Replace(
+		f.gateEntry(proposalID, "implementation_required", "intact"),
+		"{",
+		`{"has_options":true,`,
+		1,
+	)
 	f.answers[proposal+"/gate"] = `{"proposals":[` + gate + `]}`
 	f.answers["GET /v1/gate"] = `{"proposals":[` + gate + `,` + f.gateEntry("implemented", "approved", "intact") + `]}`
 
 	for _, args := range [][]string{{"approvals", "check", proposalID}, {"approvals", "check", "--pr", "1"}} {
 		stdout, stderr, code := f.run(args...)
-		if code != int(exit.Rejected) || !strings.Contains(stdout, "implementation") {
+		if code != int(exit.Rejected) || !strings.Contains(stdout, "capture --id "+proposalID) {
 			t.Errorf("%v accepted a design choice: exit %d, %s %s", args, code, stdout, stderr)
 		}
 	}

@@ -1536,8 +1536,10 @@ descriptions and evidence belong to this revision. The local URLs and directorie
 `option_id`. Only an explicit decision in the console can choose a design. A split vote or
 competing quorums give no winner. For a current approved choice with intact evidence, `wait`
 exits 0 without checking local code. **This does not approve a merge.** `check` rejects a
-design study (exit 8), including when linked to a pull request. Capture and propose the
-implemented change without `--options` for a new approval.
+design study (exit 8), including when linked to a pull request. After the design wins,
+capture the implementation with the **same ID** (`hep approvals capture --id checkout-layout`
+in this example), using `--after` instead of `--options`. Propose that new revision for
+approval. A different proposal leaves the linked design blocking the pull request.
 
 `propose` reads a capture bundle (`manifest.json` and `artifacts/sha256/<hex>`), checks every
 artifact against its address, uploads the ones the api lacks and submits the revision.
