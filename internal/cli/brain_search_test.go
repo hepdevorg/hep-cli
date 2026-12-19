@@ -30,7 +30,8 @@ func TestBrainSearchHistory(t *testing.T) {
 		}
 		if err := sonic.ConfigDefault.NewDecoder(r.Body).Decode(&req); err != nil || req.Query != "refunds" ||
 			strings.Join(req.Scopes, ",") != "/company,/teams/payments" || !req.History ||
-			strings.Join(req.States, ",") != "accepted,overridden" || req.Origin != "agent" ||
+			strings.Join(req.States, ",") != "accepted,overridden,provisional,contested,suspended" ||
+			req.Origin != "agent" ||
 			req.Enforcement != "default" || req.Session != "review" || req.Author != searchID ||
 			req.ChangedSince != "2026-05-01T00:00:00Z" || req.Limit != 2 || req.Cursor != "page+/=" {
 			t.Errorf("unexpected search: %+v (%v)", req, err)
@@ -44,7 +45,8 @@ func TestBrainSearchHistory(t *testing.T) {
 			"supersedes":["00000000-0000-7000-8000-000000000002"]}],"next_cursor":"next+/="}`, searchID, searchID)
 	})
 	out, _ := brainExecute(t, env, "", exit.OK, "search", "refunds", "--history", "--scope", "/company",
-		"--scope", "/teams/payments", "--state", "accepted,overridden", "--origin", "agent", "--author", searchID,
+		"--scope", "/teams/payments", "--state", "accepted,overridden,provisional,contested,suspended",
+		"--origin", "agent", "--author", searchID,
 		"--session", "review", "--enforcement", "default", "--changed-since", "2026-05-01T00:00:00Z",
 		"--limit", "2", "--cursor", "page+/=")
 

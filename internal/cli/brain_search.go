@@ -33,7 +33,8 @@ func (s *brainSearch) flags(cmd *cobra.Command) {
 	flags := cmd.Flags()
 	flags.StringArrayVar(&s.Scopes, "scope", nil, "Limit to a vault scope root, such as /company (repeatable)")
 	flags.StringSliceVar(&s.States, "state", nil,
-		"Filter by accepted, proposed, rejected, deprecated, superseded, retired or overridden (repeatable)")
+		"Filter by accepted, provisional, contested, suspended, proposed, rejected, deprecated, "+
+			"superseded, retired or overridden (repeatable)")
 	flags.StringVar(&s.Enforcement, "enforcement", "", "Filter by mandatory, default or advisory")
 	flags.StringVar(&s.Origin, "origin", "", "Filter by human, agent or import")
 	flags.StringVar(&s.Author, "author", "", "Filter by author UUID")
@@ -63,7 +64,8 @@ func (s *brainSearch) validate(cmd *cobra.Command) error {
 
 	for _, state := range s.States {
 		switch state {
-		case "accepted", "proposed", "rejected", "deprecated", "superseded", "retired", "overridden":
+		case "accepted", "provisional", "contested", "suspended", "proposed", "rejected", "deprecated",
+			"superseded", "retired", "overridden":
 		default:
 			return exit.New(exit.Usage, "invalid Brain state; see --help for allowed states")
 		}

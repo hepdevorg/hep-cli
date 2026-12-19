@@ -56,19 +56,18 @@ var apiRoutes = []apiRoute{
 	route(http.MethodPost, `context:assemble`, http.StatusOK, true),
 	route(http.MethodPost, `search`, http.StatusOK, true),
 	route(http.MethodPost, `related`, http.StatusOK, true),
+	route(http.MethodPost, `(?:compare|activity|revert-preview)`, http.StatusOK, true),
+	route(http.MethodPost, `(?:capture|attest|challenge|findings|resolve-objection)`, http.StatusOK, true),
 	route(http.MethodGet, `health`, http.StatusOK, false, "limit", "cursor", "filter"),
 	route(http.MethodPost, `imports`, http.StatusCreated, true),
 	route(http.MethodGet, `imports`, http.StatusOK, false, "limit", "cursor"),
 	route(http.MethodGet, `resolve`, http.StatusOK, false, "project", "path", "language", "as_of"),
 	route(http.MethodPost, `render`, http.StatusOK, true),
-	route(http.MethodGet, `approval-policy`, http.StatusOK, false),
-	route(http.MethodPut, `approval-policy`, http.StatusNoContent, true),
+	route(http.MethodPost, `dream-(?:policy|history|review|run)`, http.StatusOK, true),
 	route(http.MethodGet, `proposals`, http.StatusOK, false, "limit", "cursor", "action"),
-	route(http.MethodPost, `proposals/groups`, http.StatusAccepted, true),
-	route(http.MethodPut, `proposals/`+idPattern+`/group`, http.StatusAccepted, true),
-	route(http.MethodPost, `proposals/`+idPattern+`:(?:comment|request-changes)`, http.StatusOK, true),
+	route(http.MethodPost, `proposals/`+idPattern+`:comment`, http.StatusOK, true),
 	route(http.MethodGet, `proposals/`+idPattern, http.StatusOK, false),
-	route(http.MethodPost, `proposals/`+idPattern+`:(?:approve|reject|withdraw)`, http.StatusOK, false),
+	route(http.MethodPost, `proposals/`+idPattern+`:withdraw`, http.StatusOK, false),
 	route(http.MethodGet, `vault/`+scopePattern+`(?:/[A-Za-z0-9._/-]*)?`, http.StatusOK, false, "limit", "cursor"),
 	route(http.MethodGet, `items/`+idPattern, http.StatusOK, false, "as_of"),
 	route(http.MethodGet, `items/`+idPattern+`/(?:revisions|backlinks)`, http.StatusOK, false, "limit", "cursor"),
@@ -132,12 +131,6 @@ func ParseEndpoint(method, target string) (Endpoint, bool) {
 // NeedsBody reports whether the operation requires a JSON body.
 func (e Endpoint) NeedsBody() bool { return e.route.body }
 
-// AcceptsBody includes optional feedback accompanying a review decision.
-func (e Endpoint) AcceptsBody() bool {
-	return e.route.body || (e.method == http.MethodPost && (strings.HasSuffix(e.target, ":approve") ||
-		strings.HasSuffix(e.target, ":reject")))
-}
-
 // JSONResult is an authorized JSON response and optional revision validator.
 type JSONResult struct {
 	Body json.RawMessage
@@ -146,8 +139,8 @@ type JSONResult struct {
 
 // JSON makes an allowlisted request using the same restrictions as vault requests.
 func (c *Client) JSON(ctx context.Context, bearer string, endpoint Endpoint, body []byte) (JSONResult, error) {
-	if endpoint.method == "" || (endpoint.NeedsBody() && len(body) == 0) ||
-		(len(body) != 0 && (!endpoint.AcceptsBody() || len(body) > MaxDocument || !sonic.Valid(body))) {
+	if endpoint.method == "" || endpoint.NeedsBody() != (len(body) != 0) ||
+		(len(body) != 0 && (len(body) > MaxDocument || !sonic.Valid(body))) {
 		return JSONResult{}, ErrResponse
 	}
 

@@ -44,7 +44,7 @@ func brainCommand(env *Env) *cobra.Command {
 	group := brainGroup("brain", "Use the hepos Brain vault and sync project instructions")
 	group.Long = "Read and write the live hepos Brain vault, or sync project instructions into a Git checkout. " +
 		"Use `hep login` for your workspace. Scoped keys from `hep key store brain` or HEP_BRAIN_API_KEY " +
-		"take precedence and cannot perform actions that require a person."
+		"take precedence. Automation keys cannot attest. Some actions require a live person sign-in."
 	group.Args = func(_ *cobra.Command, args []string) error {
 		if len(args) != 0 {
 			return exit.New(exit.Usage, "unknown Brain command; use `hep login` or `hep logout` for the shared "+
@@ -63,14 +63,25 @@ func brainCommand(env *Env) *cobra.Command {
 		c.category(),
 		c.show(),
 		c.proposals(),
-		c.policy(),
 		c.retrieve("context", "Assemble effective Brain context", "/v1/context:assemble"),
 		c.retrieve("recall", "Recall relevant Brain memory", "/v1/context:assemble"),
 		c.retrieve("search", "Search readable Brain memory", "/v1/search"),
 		c.retrieve("related", "Find alternatives and matches for a Brain item or draft", "/v1/related"),
-		c.lifecycle("promote", "Propose an item at a wider scope"),
-		c.lifecycle("retire", "Retire an item without erasing its history"),
-		c.lifecycle("restore", "Restore a retired item by stable ID"),
+		c.memory("compare", "Compare a shared Markdown draft with readable Brain entries"),
+		c.memory("capture", "Record, link or isolate a shared Brain draft"),
+		c.memory("attest", "Report the verified outcome of using a Brain revision"),
+		c.memory("challenge", "Dispute a Brain revision or the evidence for an attestation"),
+		c.memory("findings", "Report a machine finding without casting a vote"),
+		c.memory("resolve-objection", "Resolve a Brain objection with evidence"),
+		c.activity(),
+		c.revertPreview(),
+		c.dream("dream-policy", "Read or update the dream policy for a company or project"),
+		c.dream("dream-history", "Read a page of dream runs and their results"),
+		c.dream("dream-run", "Request a manual dream run"),
+		c.dream("dream-review", "Review one suggestion from a dream run"),
+		c.promote(),
+		c.lifecycle("retire", "Retire a personal item without erasing its history"),
+		c.lifecycle("restore", "Restore a retired personal item by stable ID"),
 		c.lifecycle("confirm", "Confirm that an item is still true"),
 		c.health(),
 		c.decision(),
@@ -179,24 +190,6 @@ func brainError(err error, envName string) error {
 		return err
 	}
 
-	if problem.Status == http.StatusConflict && problem.Code == "approval_required" {
-		reason := ""
-
-		switch problem.Floor {
-		case "mandatory":
-			reason = " (mandatory enforcement)"
-		case "decision_status":
-			reason = " (decision status)"
-		case "untrusted_origin":
-			reason = " (untrusted origin)"
-		}
-
-		return exit.New(
-			exit.Waiting,
-			"Brain requires a person's approval"+reason+"; this operation did not write anything",
-		)
-	}
-
 	switch problem.Status {
 	case http.StatusUnauthorized:
 		return exit.New(
@@ -216,9 +209,15 @@ func brainError(err error, envName string) error {
 	case http.StatusNotFound:
 		return exit.New(exit.NotFound, "Brain resource not found")
 	case http.StatusConflict, http.StatusPreconditionFailed:
-		if problem.Code == "group_review_required" {
-			return exit.New(exit.Conflict, "review every change with `hep brain proposals show ID`, "+
-				"then approve the whole group with `hep brain proposals approve ID --group`")
+		if problem.Code == "capture_required" {
+			return exit.New(
+				exit.Conflict,
+				"use `hep brain capture --stdin --compare` for shared decisions and learnings",
+			)
+		}
+
+		if problem.Code == "dream_conflict" {
+			return exit.New(exit.Conflict, "Brain dream state changed; inspect the current policy and run history")
 		}
 
 		if problem.Code == "invalid_proposal_state" {
@@ -234,10 +233,6 @@ func brainError(err error, envName string) error {
 
 		return exit.New(exit.Conflict, "Brain refused a conflicting vault change")
 	case http.StatusUnprocessableEntity:
-		if problem.Code == "invalid_approval_policy" {
-			return exit.New(exit.Usage, "Brain refused the approval counts; a scope can only raise the workspace count")
-		}
-
 		if problem.Code == "idempotency_key_reused" {
 			return exit.New(exit.Conflict, "Brain already used this idempotency key for a different request")
 		}
@@ -382,8 +377,10 @@ func (c *brainCommands) cat() *cobra.Command {
 func (c *brainCommands) edit() *cobra.Command {
 	return &cobra.Command{
 		Use:   "edit <path>",
-		Short: "Open a vault item in $VISUAL or $EDITOR and save if changed",
-		Args:  brainPathArgs,
+		Short: "Edit personal memory or propose a mandatory change to an accepted learning",
+		Long: "Open a personal item or accepted learning in $VISUAL or $EDITOR. For ordinary shared changes, " +
+			"use `hep brain capture --stdin --compare`. Mandatory proposals need console review.",
+		Args: brainPathArgs,
 		RunE: func(cmd *cobra.Command, args []string) error {
 			env := c.env
 
@@ -473,8 +470,10 @@ func (c *brainCommands) write() *cobra.Command {
 
 	cmd := &cobra.Command{
 		Use:   "write <path>",
-		Short: "Create or update a vault item with Markdown from stdin",
-		Args:  brainPathArgs,
+		Short: "Write personal Markdown or propose a mandatory change to an accepted learning",
+		Long: "Pipe Markdown to write personal memory or propose a mandatory change for console review. " +
+			"For shared decisions and learnings, use `hep brain capture --stdin --compare`.",
+		Args: brainPathArgs,
 		RunE: func(cmd *cobra.Command, args []string) error {
 			if cmd.Flags().Changed("idempotency-key") && !validBrainKey(key) {
 				return exit.New(

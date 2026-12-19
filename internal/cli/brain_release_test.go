@@ -108,16 +108,14 @@ func TestBrainRetrievalRejectsInvalidProjectInsteadOfBroadening(t *testing.T) {
 
 func TestBrainReleaseLifecycle(t *testing.T) {
 	const (
-		id       = "00000000-0000-7000-8000-000000000001"
-		path     = "/teams/payments/learnings/refunds.md"
-		proposal = "00000000-0000-7000-8000-000000000002"
+		id   = "00000000-0000-7000-8000-000000000001"
+		path = "/me/learnings/refunds.md"
 	)
 	for _, tc := range []struct {
 		action, target, method, route, response, expect string
 		status                                          int
 		exitCode                                        exit.Code
 	}{
-		{"promote", path, http.MethodPost, "/v1/items/" + id + ":promote", `{"id":"` + proposal + `","state":"pending"}`, proposal, http.StatusAccepted, exit.Waiting},
 		{"retire", path, http.MethodDelete, "/v1/vault" + path, `{"id":"` + id + `","state":"retired","revision":4}`, "retired at revision 4", http.StatusOK, exit.OK},
 		{"restore", id, http.MethodPost, "/v1/items/" + id + ":restore", `{"id":"` + id + `","state":"accepted","revision":4}`, "accepted at revision 4", http.StatusOK, exit.OK},
 		{"confirm", id, http.MethodPost, "/v1/items/" + id + ":confirm", "", `at revision "3"`, http.StatusNoContent, exit.OK},
@@ -147,18 +145,6 @@ func TestBrainReleaseLifecycle(t *testing.T) {
 					t.Errorf("incorrect mutation: %s %s If-Match=%q", r.Method, r.URL.Path, r.Header.Get("If-Match"))
 				}
 
-				if tc.action == "promote" {
-					var request struct {
-						To        string `json:"to"`
-						KeepLocal bool   `json:"keep_local"`
-					}
-					if err := sonic.ConfigDefault.NewDecoder(r.Body).
-						Decode(&request); err != nil || request.To != "/company" ||
-						!request.KeepLocal {
-						t.Errorf("unexpected promotion: %+v (%v)", request, err)
-					}
-				}
-
 				if tc.status == http.StatusConflict {
 					w.Header().Set("Content-Type", "application/problem+json")
 				}
@@ -171,9 +157,6 @@ func TestBrainReleaseLifecycle(t *testing.T) {
 			})
 
 			args := []string{tc.action, tc.target}
-			if tc.action == "promote" {
-				args = append(args, "--to", "/company", "--keep-local")
-			}
 
 			if tc.status == http.StatusConflict {
 				args = append(args, "--if-match", `"3"`)
@@ -192,6 +175,7 @@ func TestBrainReleaseLifecycle(t *testing.T) {
 			func(http.ResponseWriter, *http.Request) { t.Error("unquoted revision reached network") },
 		)
 		brainExecute(t, env, "", exit.Usage, "retire", path, "--if-match", "3")
+		brainExecute(t, env, "", exit.Usage, "retire", "/company/learnings/refunds.md", "--if-match", `"3"`)
 	})
 }
 

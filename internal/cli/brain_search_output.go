@@ -31,12 +31,14 @@ type brainSearchItem struct {
 		Key     string `json:"key"`
 		Agent   string `json:"agent"`
 	} `json:"provenance"`
-	Score struct {
-		KeywordRank *int     `json:"keyword_rank"`
-		VectorRank  *int     `json:"vector_rank"`
-		Cosine      *float64 `json:"cosine"`
-		RRF         *float64 `json:"rrf"`
-	} `json:"score"`
+	Score brainSearchScore `json:"score"`
+}
+
+type brainSearchScore struct {
+	KeywordRank *int     `json:"keyword_rank,omitempty"`
+	VectorRank  *int     `json:"vector_rank,omitempty"`
+	Cosine      *float64 `json:"cosine,omitempty"`
+	RRF         *float64 `json:"rrf,omitempty"`
 }
 
 func printBrainSearch(cmd *cobra.Command, result brainclient.JSONResult) error {

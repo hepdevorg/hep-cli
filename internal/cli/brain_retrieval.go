@@ -85,7 +85,7 @@ func (c *brainCommands) runRetrieval(cmd *cobra.Command, endpoint string, input 
 		return exit.New(exit.Usage, "use either --scope or --project")
 	}
 
-	if len(input.Scopes) > 32 || len(input.States) > 7 || len(input.Cursor) > 1024 || len(input.Session) > 128 ||
+	if len(input.Scopes) > 32 || len(input.States) > 10 || len(input.Cursor) > 1024 || len(input.Session) > 128 ||
 		input.Budget < 0 || input.Budget > 8000 || len(input.Query) > 4096 || len(input.Paths) > 32 ||
 		len(input.Languages) > 16 ||
 		len(input.Kinds) > 3 {
