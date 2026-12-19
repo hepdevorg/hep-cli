@@ -46,6 +46,10 @@ const (
 	Invalidated      = "invalidated"
 )
 
+// ImplementationRequired is a gate verdict, not a revision verdict. The
+// reviewer approved a design, not its implementation.
+const ImplementationRequired = "implementation_required"
+
 // Intact is the evidence state of a revision whose artifacts are all held.
 const Intact = "intact"
 
@@ -76,15 +80,16 @@ type (
 
 	// RevisionSummary is one revision of a proposal's history.
 	RevisionSummary struct {
-		SubmittedAt     time.Time         `json:"submitted_at"`
-		Submitter       Submitter         `json:"submitter"`
-		Revision        string            `json:"revision"`
-		EvidenceDigest  string            `json:"evidence_digest"`
-		Verdict         string            `json:"verdict"`
-		EvidenceState   string            `json:"evidence_state"`
-		CarriedFrom     string            `json:"carried_from,omitempty"`
-		Options         []manifest.Option `json:"options,omitempty"`
-		WinningOptionID string            `json:"winning_option_id,omitempty"`
+		PreviouslyApprovedOptionID string            `json:"previously_approved_option_id,omitempty"`
+		SubmittedAt                time.Time         `json:"submitted_at"`
+		Submitter                  Submitter         `json:"submitter"`
+		Revision                   string            `json:"revision"`
+		EvidenceDigest             string            `json:"evidence_digest"`
+		Verdict                    string            `json:"verdict"`
+		EvidenceState              string            `json:"evidence_state"`
+		CarriedFrom                string            `json:"carried_from,omitempty"`
+		Options                    []manifest.Option `json:"options,omitempty"`
+		WinningOptionID            string            `json:"winning_option_id,omitempty"`
 	}
 
 	// Hept is what hepos Todo last answered about the proposal's item.

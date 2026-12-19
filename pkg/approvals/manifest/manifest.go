@@ -323,8 +323,9 @@ func (m *Manifest) Validate() error {
 		fail("title is required")
 	}
 
-	if err := ValidateOptions(m.Options); err != nil {
-		return err
+	optionsErr := ValidateOptions(m.Options)
+	if optionsErr != nil {
+		fail("%s", strings.TrimPrefix(optionsErr.Error(), ErrInvalid.Error()+": "))
 	}
 
 	m.validateSource(fail)
@@ -339,8 +340,10 @@ func (m *Manifest) Validate() error {
 		}
 	}
 
-	m.validateCaptures(fail)
-	m.validateMockups(fail)
+	if optionsErr == nil {
+		m.validateCaptures(fail)
+		m.validateMockups(fail)
+	}
 
 	if strings.TrimSpace(m.CaptureEnv.Tool) == "" {
 		fail("capture_env.tool is required")

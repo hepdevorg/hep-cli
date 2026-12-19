@@ -575,6 +575,10 @@ func (r *approvalsRun) writeRevision(text *strings.Builder, id string, view *hep
 		fmt.Fprintf(text, "Covered: %s (tree %s)\n", gateway.Clean(c.Path, maxText), gateway.Clean(c.Tree, 64))
 	}
 
+	if view.PreviouslyApprovedOptionID != "" {
+		fmt.Fprintf(text, "Previously approved option: %s\n", gateway.Clean(view.PreviouslyApprovedOptionID, 32))
+	}
+
 	writeDecisions(text, view.WinningOptionID, view.Decisions)
 	fmt.Fprintf(text, "Review: %s\n", r.consoleURL(id, revision))
 }
@@ -1094,7 +1098,7 @@ func (r *approvalsRun) checkEntry(
 		entry.Outcome, entry.Reason = outcomeRejected, "superseded: the current revision is "+gate.Revision
 	case gate.HasOptions:
 		entry.Outcome, entry.Reason = outcomeRejected, "design choice: "+strings.ReplaceAll(gate.Verdict, "_", " ")
-		if gate.Verdict == "implementation_required" {
+		if gate.Verdict == hepa.ImplementationRequired {
 			entry.Reason = "design approved: use hep approvals capture --id " + gate.ProposalID +
 				" without --options and propose the implementation as a new revision"
 		}

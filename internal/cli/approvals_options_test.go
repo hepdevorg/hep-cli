@@ -263,6 +263,21 @@ func TestApprovalsOptionsRejectIncompleteEvidenceBeforeUpload(t *testing.T) {
 	}
 }
 
+func TestApprovalsStatusSeparatesHistoricalChoiceFromLiveWinner(t *testing.T) {
+	t.Parallel()
+
+	f := newApprovalsFixture(t)
+	revision := f.revision()
+	f.answers["GET /v1/proposals/"+proposalID+"/revisions/"+revision] = `{"revision":"` + revision +
+		`","verdict":"superseded","current":false,"previously_approved_option_id":"wide"}`
+
+	stdout, stderr, code := f.run("approvals", "status", proposalID, "--revision", revision)
+	if code != 0 || !strings.Contains(stdout, "Previously approved option: wide") ||
+		strings.Contains(stdout, "Winning option:") {
+		t.Fatalf("historical status: exit %d, %s %s", code, stdout, stderr)
+	}
+}
+
 func TestApprovalsOptionsNeverReportAnEarlierWinner(t *testing.T) {
 	t.Parallel()
 
