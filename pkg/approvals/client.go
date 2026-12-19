@@ -76,15 +76,15 @@ type (
 
 	// RevisionSummary is one revision of a proposal's history.
 	RevisionSummary struct {
-		SubmittedAt     time.Time `json:"submitted_at"`
-		Submitter       Submitter `json:"submitter"`
-		Revision        string    `json:"revision"`
-		EvidenceDigest  string    `json:"evidence_digest"`
-		Verdict         string    `json:"verdict"`
-		EvidenceState   string    `json:"evidence_state"`
-		CarriedFrom     string    `json:"carried_from,omitempty"`
+		SubmittedAt     time.Time         `json:"submitted_at"`
+		Submitter       Submitter         `json:"submitter"`
+		Revision        string            `json:"revision"`
+		EvidenceDigest  string            `json:"evidence_digest"`
+		Verdict         string            `json:"verdict"`
+		EvidenceState   string            `json:"evidence_state"`
+		CarriedFrom     string            `json:"carried_from,omitempty"`
 		Options         []manifest.Option `json:"options,omitempty"`
-		WinningOptionID string    `json:"winning_option_id,omitempty"`
+		WinningOptionID string            `json:"winning_option_id,omitempty"`
 	}
 
 	// Hept is what hepos Todo last answered about the proposal's item.
