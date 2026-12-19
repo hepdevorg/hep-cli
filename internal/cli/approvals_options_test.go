@@ -297,6 +297,7 @@ func TestApprovalsOptionsStatusWaitAndCodeGate(t *testing.T) {
 	f.answers[proposal] = `{"id":"` + proposalID + `","current_revision":"` + revision + `","verdict":"pending","revisions":[{"revision":"` + revision + `","verdict":"pending"}]}`
 	f.answers[proposal+"/revisions/"+revision] = `{"proposal_id":"` + proposalID + `","revision":"` + revision + `","current":true,
 		"verdict":"approved","evidence_state":"intact","winning_option_id":"compact",
+		"options":[{"id":"wide","label":"Two columns"},{"id":"compact","label":"One column"}],
 		"tally":{"verdict":"approved","winning_option_id":"compact","option_votes":{"wide":0,"compact":1},"approvals":1},
 		"decisions":[{"decision":"approved","decider_name":"Ana","option_id":"wide"},
 		{"decision":"approved","decider_name":"Ana","option_id":"compact"}]}`
@@ -337,6 +338,11 @@ func TestApprovalsOptionsStatusWaitAndCodeGate(t *testing.T) {
 
 			decodeInto(t, stdout, &status)
 			report.Decisions = status.Revision.Decisions
+
+			if options := status.Revision.Options; len(options) != 2 || options[1].ID != report.WinningOptionID ||
+				options[1].Label != "One column" {
+				t.Errorf("cannot resolve the winning ID to its declared label: %s", stdout)
+			}
 		}
 
 		if report.WinningOptionID != "compact" || len(report.Decisions) != 2 ||

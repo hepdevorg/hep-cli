@@ -83,6 +83,7 @@ type (
 		Verdict         string    `json:"verdict"`
 		EvidenceState   string    `json:"evidence_state"`
 		CarriedFrom     string    `json:"carried_from,omitempty"`
+		Options         []manifest.Option `json:"options,omitempty"`
 		WinningOptionID string    `json:"winning_option_id,omitempty"`
 	}
 
