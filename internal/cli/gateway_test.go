@@ -152,6 +152,25 @@ const modelList = `{"data":[
  {"id":"local/qwen","model_slug":null,"name":"Qwen","context_length":32000,"supported_endpoint_types":["openai"]}
 ]}`
 
+// loopbackClient is client refusing every host but the test servers', so a
+// test pointing at a real hepos origin never reaches the network.
+func loopbackClient(client *http.Client) *http.Client {
+	guarded := *client
+	guarded.Transport = loopbackOnly{client.Transport}
+
+	return &guarded
+}
+
+type loopbackOnly struct{ base http.RoundTripper }
+
+func (l loopbackOnly) RoundTrip(r *http.Request) (*http.Response, error) {
+	if host := r.URL.Hostname(); host != "127.0.0.1" && host != "localhost" && host != "::1" {
+		return nil, errors.New("test request to " + host + " left the loopback test servers")
+	}
+
+	return l.base.RoundTrip(r)
+}
+
 func newFixture(t *testing.T) *fixture {
 	t.Helper()
 
@@ -213,6 +232,9 @@ func newFixture(t *testing.T) *fixture {
 	if err := os.Symlink(f.self, filepath.Join(f.home, "bin", "hep")); err != nil {
 		t.Fatal(err)
 	}
+
+	// login names the workspace through Accounts' account API.
+	newFakeAccounts(t, f)
 
 	return f
 }
@@ -361,7 +383,7 @@ func (f *fixture) run(stdin string, args ...string) (stdout, stderr string, code
 			Run:        f.runHarness,
 			Agnthub:    f.agnthub,
 			SkillsTree: f.skillsTree,
-			HTTP:       f.gateway.Client(),
+			HTTP:       loopbackClient(f.gateway.Client()),
 			Now:        f.now,
 			Sleep: func(ctx context.Context, _ time.Duration) error {
 				if f.beforePoll != nil {

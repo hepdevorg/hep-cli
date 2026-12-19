@@ -4,6 +4,7 @@ import (
 	"io"
 	"net/http"
 	"net/http/httptest"
+	"slices"
 	"strings"
 	"sync/atomic"
 	"testing"
@@ -343,6 +344,49 @@ func TestWorkspacesListNeedsASignIn(t *testing.T) {
 	}
 }
 
+func TestLoginNamesTheChosenWorkspace(t *testing.T) {
+	f := newFixture(t)
+
+	stdout, _ := f.login("--env", "qa")
+	if !strings.Contains(stdout, "workspace Acme QA ("+acmeWorkspace+")") {
+		t.Fatalf("a fresh sign-in did not name its workspace:\n%s", stdout)
+	}
+
+	if !slices.Equal(listOf(&f.issuer.resources), []string{accountsAudience}) {
+		t.Fatalf("naming the workspace asked the issuer again: %q", listOf(&f.issuer.resources))
+	}
+
+	if out := f.mustRun("", "status"); !strings.Contains(out, "workspace Acme QA ("+acmeWorkspace+")") {
+		t.Fatalf("later commands forgot the workspace's name:\n%s", out)
+	}
+
+	var report struct {
+		WorkspaceName string `json:"workspace_name"`
+	}
+
+	if err := sonic.Unmarshal([]byte(f.mustRun("", "login", "--env", "qa", "--json")), &report); err != nil ||
+		report.WorkspaceName != "Acme QA" {
+		t.Fatalf("login --json workspace_name = %q (%v)", report.WorkspaceName, err)
+	}
+}
+
+func TestLoginKeepsTheSignInWhenAccountsCannotNameTheWorkspace(t *testing.T) {
+	f := newFixture(t)
+	accounts := newFakeAccounts(t, f)
+	refusal := "invalid_token"
+	accounts.refusal.Store(&refusal)
+
+	stdout, _ := f.login("--env", "qa")
+	if !strings.Contains(stdout, "workspace "+acmeWorkspace+".") {
+		t.Fatalf("login without a name did not fall back to the workspace ID:\n%s", stdout)
+	}
+
+	if !slices.Equal(listOf(&f.issuer.resources), []string{accountsAudience}) || f.issuer.ended.Load() ||
+		!strings.Contains(f.session(), f.issuer.refreshToken()) {
+		t.Fatalf("a refused name lookup minted again or ended the sign-in: %q", listOf(&f.issuer.resources))
+	}
+}
+
 func TestWorkspacesListWithoutAccountsReadIsBlocked(t *testing.T) {
 	f := newFixture(t)
 	accounts := newFakeAccounts(t, f)
@@ -350,10 +394,12 @@ func TestWorkspacesListWithoutAccountsReadIsBlocked(t *testing.T) {
 	f.shift(time.Hour)
 	f.issuer.refuse(accountsAudience)
 
+	loginReads := accounts.reads.Load()
+
 	for range 2 {
 		out, stderr, code := f.run("", "workspaces", "list", "--env", "qa")
 		if code != int(exit.Blocked) || !strings.Contains(stderr, "refused the account API") ||
-			strings.Contains(stderr, "--replace") || accounts.reads.Load() != 0 {
+			strings.Contains(stderr, "--replace") || accounts.reads.Load() != loginReads {
 			t.Fatalf("workspaces list without the account API's audience = %d: %s%s", code, out, stderr)
 		}
 	}

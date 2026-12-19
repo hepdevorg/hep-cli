@@ -595,7 +595,7 @@ func TestGatewayStatusLogin(t *testing.T) {
 
 	text := f.mustRun("", "status")
 	for _, fragment := range []string{
-		issuerEmail, "workspace " + issuerWorkspace, "3 models", "managed by Codex", "/login hep-qa-infra",
+		issuerEmail, "workspace Acme QA (" + issuerWorkspace + ")", "3 models", "managed by Codex", "/login hep-qa-infra",
 		// The extension's report may predate a sign-out inside the harness.
 		"last reported by the extension at 2026-11-25T10:00:00Z: user_02",
 	} {

@@ -25,6 +25,7 @@ const (
 	accountAccess          = "fixture-account" + fixtureWorkspaceClaims
 	approvalsIssuer        = "https://id.qa.hep.dev"
 	approvalsAPI           = "https://api.approvals.qa.hep.dev"
+	approvalsAccounts      = "https://api.accounts.qa.hep.dev"
 	approvalsDeviceCode    = "fixture-approvals-private-device-code"
 	approvalsRefresh       = "fixture-approvals-private-refresh"
 	approvalsAccess        = "fixture-approvals-private-access" + fixtureWorkspaceClaims
@@ -119,6 +120,9 @@ func (f *approvalsAuthFixture) RoundTrip(r *http.Request) (*http.Response, error
 		return f.api(r), nil
 	case approvalsIssuer:
 		return f.issuer(r)
+	case approvalsAccounts:
+		// Accounts cannot name the workspace at login: the sign-in still succeeds.
+		return &http.Response{StatusCode: http.StatusServiceUnavailable, Body: http.NoBody, Request: r}, nil
 	default:
 		f.t.Error("request left the fixed QA origins")
 
