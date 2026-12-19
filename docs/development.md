@@ -29,11 +29,12 @@ make gate-release    # gate-fast, race, reproducible release check (before every
 make build          # .local/hep
 make ts-test        # harness extension tests on Node's built-in type stripping, against a fake issuer and gateway
 make ts-check       # npm ci of the pinned harness packages into harness/node_modules, then tsc
+make test-vx        # the Go tests through vxtest (preview; make test stays the gate)
 ```
 
 `make lint` uses vxlint with `.golangci.yml`; `make fmt` and `make fmt-check`
-use vxfmt with `.vxfmt.yml`. VTC (`shinsoku`) runs the Go, Go race, and Node
-test suites in full and records logs under `.shinsoku/runs/`.
+use vxfmt with `.vxfmt.yml`. VTC (`vtc`) runs the Go, Go race, and Node
+test suites in full from `vtc.yml` and records logs under `.vtc/runs/`.
 
 Tools are built on first use and reused across worktrees under
 `${XDG_CACHE_HOME:-~/.cache}/hep-cli/`.
