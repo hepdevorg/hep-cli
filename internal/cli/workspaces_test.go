@@ -102,7 +102,7 @@ func newFakeAccounts(t *testing.T, f *fixture) *fakeAccounts {
 		}
 	}))
 	t.Cleanup(fake.Close)
-	f.accountsURL = fake.URL
+	f.accountsURL, f.accounts = fake.URL, fake
 
 	return fake
 }
@@ -113,7 +113,6 @@ func newWorkspacesFixture(t *testing.T) (f *fixture, chatCalls *atomic.Int64) {
 	t.Helper()
 
 	f = newFixture(t)
-	newFakeAccounts(t, f)
 
 	workspace := acmeWorkspace
 	f.issuer.workspace.Store(&workspace)
@@ -139,7 +138,11 @@ func newWorkspacesFixture(t *testing.T) (f *fixture, chatCalls *atomic.Int64) {
 	t.Cleanup(chat.Close)
 	f.chatURL = chat.URL
 
+	// The login cannot name the workspace, so each test sees which command names it.
+	refused := "invalid_token"
+	f.accounts.refusal.Store(&refused)
 	f.login("--env", "qa")
+	f.accounts.refusal.Store(nil)
 
 	return f, chatCalls
 }
@@ -636,6 +639,9 @@ func TestTheWorkspaceNameSurvivesOnlyASignInToTheSameWorkspace(t *testing.T) {
 		t.Fatalf("workspaces list = %d: %s%s", code, out, stderr)
 	}
 
+	// Only the earlier sign-in can carry the name: Accounts cannot name it now.
+	refused := "invalid_token"
+	f.accounts.refusal.Store(&refused)
 	f.login("--env", "qa", "--replace")
 
 	if out, _, _ := f.run(

@@ -592,7 +592,7 @@ func (r *chatRun) authorized(ctx context.Context, operation func(string) error) 
 
 		session, err := r.verifyWorkspace(ctx, token)
 		if err == nil {
-			r.service.RememberWorkspaceName(r.profile, minted.Session, session.WorkspaceID, session.WorkspaceName)
+			r.service.RememberWorkspaceName(ctx, r.profile, minted.Session, session.WorkspaceID, session.WorkspaceName)
 
 			if operation != nil {
 				err = operation(token)

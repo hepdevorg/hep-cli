@@ -123,7 +123,7 @@ func (d *workspaceDirectory) list(ctx context.Context) ([]workspaceEntry, error)
 		}
 
 		if entry.Current {
-			d.service.RememberWorkspaceName(d.profile, d.session, entry.ID, entry.Name)
+			d.service.RememberWorkspaceName(ctx, d.profile, d.session, entry.ID, entry.Name)
 		}
 
 		entries = append(entries, entry)

@@ -130,8 +130,10 @@ type fixture struct {
 	registryURL string
 	// flowsURL replaces hepos Flows' API origin when set.
 	flowsURL string
-	// accountsURL replaces Accounts' account API origin when set.
+	// accountsURL replaces Accounts' account API origin when set; accounts
+	// is the fake serving it.
 	accountsURL string
+	accounts    *fakeAccounts
 	// chatURL replaces hepos Chat's API origin when set.
 	chatURL string
 	// brainURL replaces hepos Brain's API origin when set.
