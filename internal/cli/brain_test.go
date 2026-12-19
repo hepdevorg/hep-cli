@@ -480,7 +480,7 @@ func TestBrainVaultDoesNotFollowRedirects(t *testing.T) {
 	brainExecute(t, env, "", exit.Failure, "cat", "/me/learnings/note.md")
 }
 
-func TestBrainVaultApprovalFloor(t *testing.T) {
+func TestBrainSharedWriteRequiresCapture(t *testing.T) {
 	env := brainFixture(t, func(w http.ResponseWriter, _ *http.Request) {
 		w.Header().Set("Content-Type", "application/problem+json")
 		w.WriteHeader(http.StatusConflict)

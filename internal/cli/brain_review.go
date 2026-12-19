@@ -83,8 +83,6 @@ func (c *brainCommands) proposals() *cobra.Command {
 	return group
 }
 
-var brainGroupJSON = sonic.Config{DisallowUnknownFields: true, ValidateString: true}.Froze()
-	if brainGroupJSON.Unmarshal(body, &group) != nil || strings.TrimSpace(group.Title) == "" ||
 func (c *brainCommands) proposalComment() (string, error) {
 	const maxComment = 8192
 
