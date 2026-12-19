@@ -23,7 +23,7 @@ import (
 )
 
 // Mockup limits: a mockup is a small static bundle, not a site; its files'
-// paths are served under "mockups/<side>/<name>/", as the api requires.
+// paths are served under "mockups/<side>/[<option>/]<name>/".
 const (
 	maxMockupFiles = 2000
 	maxMockupBytes = 64 << 20
@@ -181,8 +181,9 @@ func (w *BundleWriter) put(r io.Reader) (string, error) {
 // api's rules: regular files only (no links), each of a lowercase allowlisted
 // extension within its media type's size cap, at a path the viewer can serve,
 // and index.html as the entry and only HTML file.
-func (w *BundleWriter) PutMockup(dir, side string) (mockup manifest.Mockup, err error) {
-	mockup = manifest.Mockup{Side: side, Name: side, Entry: "index.html"}
+func (w *BundleWriter) PutMockup(dir, side, optionID string) (mockup manifest.Mockup, err error) {
+	mockup = manifest.Mockup{Side: side, OptionID: optionID, Name: side, Entry: "index.html"}
+	prefix := mockup.ViewPrefix()
 
 	src, err := os.OpenRoot(dir)
 	if err != nil {
@@ -212,7 +213,7 @@ func (w *BundleWriter) PutMockup(dir, side string) (mockup manifest.Mockup, err 
 				name, "html, js, mjs, css, woff2, png, webp, jpg, svg or json")
 		case media == "text/html" && name != mockup.Entry:
 			return bundleError("--mockup-%s holds %s: a mockup's only HTML file is index.html", side, name)
-		case !servable("mockups/" + side + "/" + side + "/" + name):
+		case !servable(prefix + name):
 			return bundleError("--mockup-%s holds %s, a path the viewer cannot serve: use letters, digits, '.', '_' "+
 				"and '-', no segment starting with '.'", side, name)
 		case len(mockup.Files) == maxMockupFiles:

@@ -42,6 +42,16 @@ func Canonicalize(data []byte) ([]byte, error) {
 	return out, nil
 }
 
+// Marshal encodes a value as canonical JSON.
+func Marshal(v any) ([]byte, error) {
+	raw, err := sonic.ConfigStd.Marshal(v)
+	if err != nil {
+		return nil, fmt.Errorf("%w: %w", ErrInvalid, err)
+	}
+
+	return Canonicalize(raw)
+}
+
 // Unmarshal requires the decoded value to encode back to the same canonical
 // form. This prevents a permissive decoder from silently ignoring fields
 // that contribute to a revision hash.
@@ -55,14 +65,9 @@ func Unmarshal(data []byte, v any) error {
 		return fmt.Errorf("%w: %w", ErrInvalid, err)
 	}
 
-	raw, err := sonic.ConfigStd.Marshal(v)
+	again, err := Marshal(v)
 	if err != nil {
-		return fmt.Errorf("%w: %w", ErrInvalid, err)
-	}
-
-	again, err := Canonicalize(raw)
-	if err != nil {
-		return fmt.Errorf("%w: %w", ErrInvalid, err)
+		return err
 	}
 
 	if !bytes.Equal(canonical, again) {

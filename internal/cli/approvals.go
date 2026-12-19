@@ -505,10 +505,12 @@ func (r *approvalsRun) status(ctx context.Context, id string) error {
 		// entry come from the revision read, so a decision between the two
 		// reads cannot show two verdicts.
 		status.Verdict, status.Tally = view.Verdict, view.Tally
+		status.WinningOptionID = view.WinningOptionID
 
 		for i := range status.Revisions {
 			if status.Revisions[i].Revision == view.Revision {
 				status.Revisions[i].Verdict = view.Verdict
+				status.Revisions[i].WinningOptionID = view.WinningOptionID
 				status.Revisions[i].EvidenceState = view.EvidenceState
 			}
 		}
@@ -573,13 +575,21 @@ func (r *approvalsRun) writeRevision(text *strings.Builder, id string, view *hep
 		fmt.Fprintf(text, "Covered: %s (tree %s)\n", gateway.Clean(c.Path, maxText), gateway.Clean(c.Tree, 64))
 	}
 
-	writeDecisions(text, view.Decisions)
+	writeDecisions(text, view.WinningOptionID, view.Decisions)
 	fmt.Fprintf(text, "Review: %s\n", r.consoleURL(id, revision))
 }
 
-func writeDecisions(text *strings.Builder, decisions []hepa.Decision) {
+func writeDecisions(text *strings.Builder, winner string, decisions []hepa.Decision) {
+	if winner != "" {
+		fmt.Fprintf(text, "Winning option: %s\n", gateway.Clean(winner, 32))
+	}
+
 	for _, d := range decisions {
 		fmt.Fprintf(text, "%s by %s", gateway.Clean(d.Decision, 64), gateway.Clean(d.DeciderName, maxText))
+
+		if d.OptionID != "" {
+			fmt.Fprintf(text, " (option %s)", gateway.Clean(d.OptionID, 32))
+		}
 
 		if d.Comment != "" {
 			fmt.Fprintf(text, ":\n    %s", clean(d.Comment))
@@ -598,13 +608,14 @@ type waitReport struct {
 	Verdict    string `json:"verdict"`
 	Outcome    string `json:"outcome"`
 	// EvidenceState is the revision's evidence once decided ("intact").
-	EvidenceState string                `json:"evidence_state,omitempty"`
-	ConsoleURL    string                `json:"console_url"`
-	Decisions     []hepa.Decision       `json:"decisions"`
-	Stale         []approvals.StalePath `json:"stale"`
-	Head          string                `json:"head,omitempty"`
-	Superseded    bool                  `json:"superseded"`
-	TimedOut      bool                  `json:"timed_out"`
+	EvidenceState   string                `json:"evidence_state,omitempty"`
+	ConsoleURL      string                `json:"console_url"`
+	Decisions       []hepa.Decision       `json:"decisions"`
+	WinningOptionID string                `json:"winning_option_id,omitempty"`
+	Stale           []approvals.StalePath `json:"stale"`
+	Head            string                `json:"head,omitempty"`
+	Superseded      bool                  `json:"superseded"`
+	TimedOut        bool                  `json:"timed_out"`
 }
 
 func approvalsWaitCommand(env *Env, envName *string) *cobra.Command {
@@ -617,7 +628,8 @@ func approvalsWaitCommand(env *Env, envName *string) *cobra.Command {
 		Use:   "wait ID --revision R",
 		Short: "Wait for a decision on one revision; exit 0 approved, 7 timeout, 8 rejected, 9 stale capture",
 		Long: "Wait until the revision's verdict leaves pending, another revision supersedes it, or --timeout " +
-			"passes. An approval is checked against the local HEAD as `hep approvals check` does: a covered path " +
+			"passes. An approved design choice reports the winning option, not approval to merge code. " +
+			"Other approvals are checked against the local HEAD as `hep approvals check` does: a covered path " +
 			"that changed since capture exits 9 (stale_capture). Exit 0 approved, 7 still pending, 8 changes " +
 			"requested, superseded, withdrawn or invalidated (with the reviewers' comments).",
 		Args: proposalArg,
@@ -719,8 +731,8 @@ func (r *approvalsRun) wait(ctx context.Context, id, revision string, timeout ti
 
 // decided completes the report of a revision whose verdict left pending.
 // The revision view settles superseded, pending and rejected revisions and
-// carries the comments; an approval is then decided by one gate snapshot
-// (verdict, evidence, content and the rule's coverage together), since the
+// carries the comments and any winning option. For code, one gate snapshot
+// decides verdict, evidence, content and the rule's coverage together, since the
 // verdict may change between the two reads.
 func (r *approvalsRun) decided(ctx context.Context, report *waitReport) error {
 	view, err := r.client.Revision(ctx, report.ProposalID, report.Revision)
@@ -730,6 +742,14 @@ func (r *approvalsRun) decided(ctx context.Context, report *waitReport) error {
 
 	report.Decisions = view.Decisions
 	if !classify(report, !view.Current, view.Verdict, view.EvidenceState) {
+		return nil
+	}
+
+	// A choice approves a design, not the code at HEAD. Use the winner from
+	// this current, intact revision, never a vote or an earlier poll.
+	if view.WinningOptionID != "" {
+		report.WinningOptionID, report.Outcome = view.WinningOptionID, outcomeApproved
+
 		return nil
 	}
 
@@ -761,6 +781,10 @@ func (r *approvalsRun) decided(ctx context.Context, report *waitReport) error {
 		}
 
 		return nil
+	}
+
+	if entry.HasOptions {
+		return errors.New("the approved design has no winning option in its revision")
 	}
 
 	head, git, err := r.head(ctx)
@@ -815,7 +839,7 @@ func (r *approvalsRun) printWait(report waitReport) error {
 	var text strings.Builder
 
 	fmt.Fprintf(&text, "%s revision %s: %s\n", report.ProposalID, report.Revision, waitMessage(report))
-	writeDecisions(&text, report.Decisions)
+	writeDecisions(&text, report.WinningOptionID, report.Decisions)
 	writeStale(&text, report.Stale)
 	fmt.Fprintf(&text, "Review: %s\n", report.ConsoleURL)
 
@@ -832,6 +856,8 @@ func waitMessage(report waitReport) string {
 		return "still pending; a reviewer decides in the console"
 	case report.Outcome == outcomeStale:
 		return "approved, but the capture is stale: covered paths changed since; capture and propose again"
+	case report.WinningOptionID != "":
+		return "design approved, not code"
 	case report.Outcome == outcomeApproved:
 		return "approved"
 	case report.Verdict == hepa.Approved:
@@ -925,7 +951,8 @@ func approvalsCheckCommand(env *Env, envName *string) *cobra.Command {
 		Short: "Check that a proposal's current revision is approved for the local HEAD",
 		Long: "Exit 0 only when the current revision of the proposal (or of every proposal linked to the pull " +
 			"request) is approved, its evidence intact, and every covered path's tree at the local HEAD is the " +
-			"one recorded at capture. Exit 7 pending, 8 changes requested, superseded (or not --revision), " +
+			"one recorded at capture. Design choices never approve code. Exit 7 pending, 8 design choice, " +
+			"changes requested, superseded (or not --revision), " +
 			"withdrawn or with evidence lost, 9 stale_capture naming the changed paths, 3 when no proposal is " +
 			"linked to the pull request. Attestations are not checked in this build.",
 		Args: func(cmd *cobra.Command, args []string) error {
@@ -1065,6 +1092,8 @@ func (r *approvalsRun) checkEntry(
 	switch {
 	case revision != "" && gate.Revision != revision:
 		entry.Outcome, entry.Reason = outcomeRejected, "superseded: the current revision is "+gate.Revision
+	case gate.HasOptions:
+		entry.Outcome, entry.Reason = outcomeRejected, "design choice: capture and propose the implementation for approval"
 	case gate.Verdict == hepa.Pending:
 		entry.Outcome, entry.Reason = outcomeWaiting, "pending: a reviewer decides in the console"
 	case gate.Verdict != hepa.Approved:

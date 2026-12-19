@@ -15,10 +15,13 @@ import (
 	"io/fs"
 	"os"
 	"path"
+	"slices"
 
 	"github.com/bytedance/sonic"
 
 	"github.com/hepdevorg/hep-cli/pkg/approvals/manifest"
+
+	"github.com/hepdevorg/hep-cli/internal/capture"
 )
 
 const (
@@ -88,12 +91,36 @@ func (b *Bundle) set(raw []byte) error {
 		return bundleError("%s: %v", manifest.BundleManifest, err)
 	}
 
+	if len(m.Options) > 0 {
+		if err := checkOptionCaptures(m); err != nil {
+			return err
+		}
+	}
+
 	_, revision, err := manifest.Canonical(raw)
 	if err != nil {
 		return bundleError("%s: %v", manifest.BundleManifest, err)
 	}
 
 	b.Manifest, b.Raw, b.Revision = m, raw, revision
+
+	return nil
+}
+
+// Parse already enforces unique capture slots and declared option IDs. With
+// every slot in the studio's matrix, the count proves no preview is missing.
+func checkOptionCaptures(m *manifest.Manifest) error {
+	want := (1 + len(m.Options)) * len(capture.Viewports) * len(capture.Themes)
+	if len(m.Captures) != want {
+		return bundleError("expected %d captures covering the shared before and every option; capture again", want)
+	}
+
+	for i, c := range m.Captures {
+		viewport := capture.Viewport{Name: c.Viewport, Width: c.Width, Height: c.Height}
+		if !slices.Contains(capture.Viewports, viewport) || !slices.Contains(capture.Themes, c.Theme) {
+			return bundleError("captures[%d] has an unsupported viewport, size or theme; capture again", i)
+		}
+	}
 
 	return nil
 }

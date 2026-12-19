@@ -1,4 +1,4 @@
-// Package manifest defines hepa.manifest/v1 documents and their revision hashes.
+// Package manifest defines hepa.manifest/v1 documents and their revision and evidence hashes.
 package manifest
 
 import (
@@ -24,13 +24,17 @@ const (
 	// ArtifactPrefix prefixes every artifact reference: "sha256:<64 hex>".
 	ArtifactPrefix = "sha256:"
 
+	// RoleCapture and RoleMockup are the evidence roles.
+	RoleCapture = "capture"
+	RoleMockup  = "mockup"
+
 	// SideBefore and SideAfter are the two sides of a visual change.
 	SideBefore = "before"
 	SideAfter  = "after"
 
 	// BundleManifest is the manifest's file name in a local bundle.
 	BundleManifest = "manifest.json"
-	// MaxSize is the largest supported manifest in bytes.
+	// MaxSize bounds a manifest document, the api plane's request body limit.
 	MaxSize = 1 << 20
 )
 
@@ -38,7 +42,10 @@ const (
 // hepa.manifest/v1 document.
 var ErrInvalid = errors.New("manifest: invalid hepa.manifest/v1 document")
 
-var submissionHarness = regexp.MustCompile(`^[a-z0-9][a-z0-9-]{0,38}[a-z0-9]$`)
+var (
+	submissionHarness = regexp.MustCompile(`^[a-z0-9][a-z0-9-]{0,38}[a-z0-9]$`)
+	optionID          = regexp.MustCompile(`^[a-z][a-z0-9-]{0,31}$`)
+)
 
 type (
 	// Manifest is a hepa.manifest/v1 document.
@@ -54,6 +61,7 @@ type (
 		PolicyID    string     `json:"policy_id,omitempty"`
 		Source      Source     `json:"source"`
 		Diff        *Diff      `json:"diff,omitempty"`
+		Options     []Option   `json:"options,omitempty"`
 		Captures    []Capture  `json:"captures"`
 		Mockups     []Mockup   `json:"mockups,omitempty"`
 		CaptureEnv  CaptureEnv `json:"capture_env"`
@@ -81,9 +89,17 @@ type (
 		Deletions  int    `json:"deletions"`
 	}
 
+	// Option is one named alternative, in review order. IDs are revision-local.
+	Option struct {
+		ID          string `json:"id"`
+		Label       string `json:"label"`
+		Description string `json:"description,omitempty"`
+	}
+
 	// Capture is one screenshot of one side at one viewport and theme.
 	Capture struct {
 		Side     string `json:"side"`
+		OptionID string `json:"option_id,omitempty"`
 		Viewport string `json:"viewport"`
 		Theme    string `json:"theme"`
 		Width    int    `json:"width"`
@@ -94,10 +110,11 @@ type (
 
 	// Mockup is one interactive static bundle of one side.
 	Mockup struct {
-		Side  string       `json:"side"`
-		Name  string       `json:"name"`
-		Entry string       `json:"entry"`
-		Files []MockupFile `json:"files"`
+		Side     string       `json:"side"`
+		OptionID string       `json:"option_id,omitempty"`
+		Name     string       `json:"name"`
+		Entry    string       `json:"entry"`
+		Files    []MockupFile `json:"files"`
 	}
 
 	// MockupFile is one file of a mockup, by its path inside the mockup.
@@ -113,10 +130,28 @@ type (
 		DeviceScale   float64 `json:"device_scale,omitempty"`
 		ReducedMotion bool    `json:"reduced_motion,omitempty"`
 	}
+
+	// EvidenceEntry is one element of the evidence digest's list. Only
+	// option_id is optional. A capture has role "capture" and an empty
+	// path; a mockup file has role "mockup", an empty viewport and theme,
+	// and the path "<mockup name>/<file path>".
+	EvidenceEntry struct {
+		Role     string `json:"role"`
+		Side     string `json:"side"`
+		OptionID string `json:"option_id,omitempty"`
+		Viewport string `json:"viewport"`
+		Theme    string `json:"theme"`
+		Path     string `json:"path"`
+		Artifact string `json:"artifact"`
+		// Entry marks the mockup file reviewers see (the mockup's entry).
+		Entry bool `json:"entry"`
+	}
 )
 
-// Parse validates a manifest and rejects any fields that do not round-trip
-// exactly, including duplicate, unknown, miscapitalized and empty optional fields.
+// Parse decodes a manifest document exactly (jcs.Unmarshal: I-JSON, and no
+// member Manifest does not encode exactly, so unknown, differently cased,
+// duplicated and empty optional members are refused and every member the
+// revision hash covers is one this schema defines) and validates it.
 func Parse(raw []byte) (*Manifest, error) {
 	if len(raw) > MaxSize {
 		return nil, fmt.Errorf("%w: larger than %d bytes", ErrInvalid, MaxSize)
@@ -148,6 +183,68 @@ func Canonical(raw []byte) (canonical []byte, revision string, err error) {
 	return canonical, hex.EncodeToString(sum[:]), nil
 }
 
+// Evidence returns the evidence digest's entries in their canonical order:
+// ascending by role, side, option ID, viewport, theme, path, then artifact, comparing
+// bytes.
+func (m *Manifest) Evidence() []EvidenceEntry {
+	n := len(m.Captures)
+	for _, mockup := range m.Mockups {
+		n += len(mockup.Files)
+	}
+
+	entries := make([]EvidenceEntry, 0, n)
+
+	for _, c := range m.Captures {
+		entries = append(entries, EvidenceEntry{
+			Role: RoleCapture, Side: c.Side, OptionID: c.OptionID, Viewport: c.Viewport, Theme: c.Theme,
+			Artifact: c.Artifact,
+		})
+	}
+
+	for _, mockup := range m.Mockups {
+		for _, f := range mockup.Files {
+			entries = append(entries, EvidenceEntry{
+				Role: RoleMockup, Side: mockup.Side, OptionID: mockup.OptionID,
+				Path: mockup.Name + "/" + f.Path, Artifact: f.Artifact, Entry: f.Path == mockup.Entry,
+			})
+		}
+	}
+
+	slices.SortFunc(entries, func(a, b EvidenceEntry) int {
+		for _, pair := range [...][2]string{
+			{a.Role, b.Role},
+			{a.Side, b.Side},
+			{a.OptionID, b.OptionID},
+			{a.Viewport, b.Viewport},
+			{a.Theme, b.Theme},
+			{a.Path, b.Path},
+			{a.Artifact, b.Artifact},
+		} {
+			if c := strings.Compare(pair[0], pair[1]); c != 0 {
+				return c
+			}
+		}
+
+		return 0
+	})
+
+	return entries
+}
+
+// EvidenceDigest is SHA-256(JCS(Evidence())) in lowercase hex. It changes
+// when a capture, mockup file or option association changes. The revision
+// hash separately binds the ordered options and their human-readable text.
+func (m *Manifest) EvidenceDigest() (string, error) {
+	canonical, err := jcs.Marshal(m.Evidence())
+	if err != nil {
+		return "", err
+	}
+
+	sum := sha256.Sum256(canonical)
+
+	return hex.EncodeToString(sum[:]), nil
+}
+
 // Artifacts returns the hex SHA-256 of every artifact the manifest
 // references (diff, captures, mockup files), sorted and without duplicates.
 func (m *Manifest) Artifacts() []string {
@@ -175,11 +272,32 @@ func (m *Manifest) Artifacts() []string {
 	return slices.Compact(refs)
 }
 
-// BundleArtifactPath returns the bundle-relative path of an artifact by hash.
+// BundleArtifactPath is where a local bundle (the CLI's capture output)
+// stores the artifact with the given hex SHA-256, relative to the bundle
+// root; the manifest is at BundleManifest.
 func BundleArtifactPath(sha256Hex string) string { return "artifacts/sha256/" + sha256Hex }
 
+// ViewPath is the path of this capture on the user content host.
+func (c *Capture) ViewPath() string {
+	return "captures/" + evidenceSide(c.Side, c.OptionID) + "/" + c.Viewport + "/" + c.Theme + ".png"
+}
+
+// ViewPrefix scopes a viewing grant to this mockup's files.
+func (m *Mockup) ViewPrefix() string {
+	return "mockups/" + evidenceSide(m.Side, m.OptionID) + "/" + m.Name + "/"
+}
+
+func evidenceSide(side, id string) string {
+	if id == "" {
+		return side
+	}
+
+	return side + "/" + id
+}
+
 // Validate checks the structure every hepa.manifest/v1 document must have.
-// The API applies additional type-specific submission rules.
+// Type-specific submission rules (matched visual captures, media types,
+// size caps) belong to the api.
 func (m *Manifest) Validate() error {
 	var problems []string
 
@@ -203,6 +321,10 @@ func (m *Manifest) Validate() error {
 
 	if strings.TrimSpace(m.Title) == "" {
 		fail("title is required")
+	}
+
+	if err := ValidateOptions(m.Options); err != nil {
+		return err
 	}
 
 	m.validateSource(fail)
@@ -278,12 +400,78 @@ func (m *Manifest) validateSource(fail func(string, ...any)) {
 	}
 }
 
+// IsOptionID reports whether id can name an option in a manifest.
+func IsOptionID(id string) bool { return optionID.MatchString(id) }
+
+// ValidateOptions checks the ordered alternatives before evidence is collected.
+// A nil slice means an ordinary revision.
+func ValidateOptions(options []Option) error {
+	if options == nil {
+		return nil
+	}
+
+	if len(options) < 2 || len(options) > 6 {
+		return fmt.Errorf("%w: options must contain 2 to 6 alternatives", ErrInvalid)
+	}
+
+	for i, opt := range options {
+		if !IsOptionID(opt.ID) {
+			return fmt.Errorf("%w: options[%d].id must match %s", ErrInvalid, i, optionID)
+		}
+
+		if opt.Label == "" || opt.Label != strings.TrimSpace(opt.Label) || len(opt.Label) > 80 ||
+			!utf8.ValidString(opt.Label) || strings.ContainsRune(opt.Label, 0) {
+			return fmt.Errorf(
+				"%w: options[%d].label must be trimmed text of 1 to 80 UTF-8 bytes without NUL",
+				ErrInvalid,
+				i,
+			)
+		}
+
+		if len(opt.Description) > 512 || !utf8.ValidString(opt.Description) ||
+			strings.ContainsRune(opt.Description, 0) {
+			return fmt.Errorf("%w: options[%d].description must be at most 512 UTF-8 bytes without NUL", ErrInvalid, i)
+		}
+
+		for _, previous := range options[:i] {
+			if opt.ID == previous.ID || strings.EqualFold(opt.Label, previous.Label) {
+				return fmt.Errorf("%w: options[%d] repeats an option ID or label", ErrInvalid, i)
+			}
+		}
+	}
+
+	return nil
+}
+
+// HasOption reports whether this revision offers id as a choice.
+func (m *Manifest) HasOption(id string) bool {
+	for _, opt := range m.Options {
+		if opt.ID == id {
+			return true
+		}
+	}
+
+	return false
+}
+
+func (m *Manifest) validAssociation(side, id string) bool {
+	if side == SideAfter && len(m.Options) != 0 {
+		return m.HasOption(id)
+	}
+
+	return id == ""
+}
+
 func (m *Manifest) validateCaptures(fail func(string, ...any)) {
-	seen := make(map[[3]string]struct{}, len(m.Captures))
+	seen := make(map[[4]string]struct{}, len(m.Captures))
 
 	for i, c := range m.Captures {
 		if !isSide(c.Side) {
 			fail("captures[%d].side must be before or after", i)
+		}
+
+		if !m.validAssociation(c.Side, c.OptionID) {
+			fail("captures[%d].option_id must name a declared option only on its after evidence", i)
 		}
 
 		if c.Viewport == "" || c.Theme == "" {
@@ -298,9 +486,9 @@ func (m *Manifest) validateCaptures(fail func(string, ...any)) {
 			fail("captures[%d].artifact must be sha256:<64 lowercase hex>", i)
 		}
 
-		key := [3]string{c.Side, c.Viewport, c.Theme}
+		key := [4]string{c.Side, c.OptionID, c.Viewport, c.Theme}
 		if _, dup := seen[key]; dup {
-			fail("captures[%d] repeats side, viewport and theme", i)
+			fail("captures[%d] repeats side, option, viewport and theme", i)
 		}
 
 		seen[key] = struct{}{}
@@ -315,13 +503,21 @@ func (m *Manifest) validateMockups(fail func(string, ...any)) {
 			fail("mockups[%d].side must be before or after", i)
 		}
 
+		if !m.validAssociation(mockup.Side, mockup.OptionID) {
+			fail("mockups[%d].option_id must name a declared option only on its after evidence", i)
+		}
+
 		if mockup.Name == "" || strings.ContainsAny(mockup.Name, "/\\") {
 			fail("mockups[%d].name must be a non-empty name without slashes", i)
 		}
 
 		key := [2]string{mockup.Side, mockup.Name}
+		if len(m.Options) != 0 {
+			key[1] = mockup.OptionID
+		}
+
 		if _, dup := names[key]; dup {
-			fail("mockups[%d] repeats a side and name", i)
+			fail("mockups[%d] repeats a mockup for the same side and option", i)
 		}
 
 		names[key] = struct{}{}
