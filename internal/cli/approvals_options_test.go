@@ -163,6 +163,23 @@ func TestApprovalsOptionsEvidenceDigestBindsArtifactsToChoices(t *testing.T) {
 	}
 }
 
+func TestApprovalsCaptureNamesTheBrokenOptionWithoutItsDirectory(t *testing.T) {
+	t.Parallel()
+
+	f := newApprovalsFixture(t)
+	args, head := f.optionArgs()
+	f.write(filepath.Join(f.home, "study", "options.json"), fmt.Sprintf(`[
+		{"id":"first","label":"Wide layout","after":%q},
+		{"id":"compact","label":"Compact","after":%q,"mockup_after":"private-directory"}
+	]`, f.preview(head), f.preview(head)))
+
+	_, stderr, code := f.run(args...)
+	if code == 0 || !strings.Contains(stderr, "compact") || !strings.Contains(stderr, "mockup_after") ||
+		strings.Contains(stderr, "--mockup-after") || strings.Contains(stderr, "private-directory") {
+		t.Fatalf("missing option mockup: exit %d, %s", code, stderr)
+	}
+}
+
 func TestApprovalsCaptureOptionsRefusesAmbiguousInput(t *testing.T) {
 	t.Parallel()
 

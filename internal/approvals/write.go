@@ -185,9 +185,14 @@ func (w *BundleWriter) PutMockup(dir, side, optionID string) (mockup manifest.Mo
 	mockup = manifest.Mockup{Side: side, OptionID: optionID, Name: side, Entry: "index.html"}
 	prefix := mockup.ViewPrefix()
 
+	source := "--mockup-" + side
+	if optionID != "" {
+		source = "option " + optionID + " (mockup_after)"
+	}
+
 	src, err := os.OpenRoot(dir)
 	if err != nil {
-		return mockup, bundleError("cannot open the --mockup-%s directory", side)
+		return mockup, bundleError("cannot open the directory for %s", source)
 	}
 
 	defer func() { err = errors.Join(err, src.Close()) }()
@@ -207,17 +212,17 @@ func (w *BundleWriter) PutMockup(dir, side, optionID string) (mockup manifest.Mo
 
 		switch {
 		case !entry.Type().IsRegular():
-			return bundleError("--mockup-%s holds %s, which is not a regular file", side, name)
+			return bundleError("%s holds %s, which is not a regular file", source, name)
 		case !allowed:
-			return bundleError("--mockup-%s holds %s, whose extension a mockup cannot hold (lowercase %s)", side,
+			return bundleError("%s holds %s, whose extension a mockup cannot hold (lowercase %s)", source,
 				name, "html, js, mjs, css, woff2, png, webp, jpg, svg or json")
 		case media == "text/html" && name != mockup.Entry:
-			return bundleError("--mockup-%s holds %s: a mockup's only HTML file is index.html", side, name)
+			return bundleError("%s holds %s: a mockup's only HTML file is index.html", source, name)
 		case !servable(prefix + name):
-			return bundleError("--mockup-%s holds %s, a path the viewer cannot serve: use letters, digits, '.', '_' "+
-				"and '-', no segment starting with '.'", side, name)
+			return bundleError("%s holds %s, a path the viewer cannot serve: use letters, digits, '.', '_' "+
+				"and '-', no segment starting with '.'", source, name)
 		case len(mockup.Files) == maxMockupFiles:
-			return bundleError("--mockup-%s holds more than %d files", side, maxMockupFiles)
+			return bundleError("%s holds more than %d files", source, maxMockupFiles)
 		}
 
 		info, err := entry.Info()
@@ -230,9 +235,9 @@ func (w *BundleWriter) PutMockup(dir, side, optionID string) (mockup manifest.Mo
 
 		switch {
 		case info.Size() > limit:
-			return bundleError("--mockup-%s holds %s, larger than %d MiB", side, name, limit>>20)
+			return bundleError("%s holds %s, larger than %d MiB", source, name, limit>>20)
 		case total > maxMockupBytes:
-			return bundleError("--mockup-%s is larger than %d MiB", side, maxMockupBytes>>20)
+			return bundleError("%s is larger than %d MiB", source, maxMockupBytes>>20)
 		}
 
 		file, err := src.Open(name)
@@ -248,7 +253,7 @@ func (w *BundleWriter) PutMockup(dir, side, optionID string) (mockup manifest.Mo
 			n, _ := io.ReadFull(body, prelude) //nolint:errcheck // a short file fails PNGSize.
 
 			if _, _, ok := PNGSize(prelude[:n]); !ok {
-				return errors.Join(bundleError("--mockup-%s holds %s, which is not a PNG of valid dimensions", side,
+				return errors.Join(bundleError("%s holds %s, which is not a PNG of valid dimensions", source,
 					name), file.Close())
 			}
 
@@ -269,7 +274,7 @@ func (w *BundleWriter) PutMockup(dir, side, optionID string) (mockup manifest.Mo
 			return mockup, err
 		}
 
-		return mockup, bundleError("cannot read --mockup-%s: %v", side, err)
+		return mockup, bundleError("cannot read %s: %v", source, err)
 	}
 
 	for _, file := range mockup.Files {
@@ -278,7 +283,7 @@ func (w *BundleWriter) PutMockup(dir, side, optionID string) (mockup manifest.Mo
 		}
 	}
 
-	return mockup, bundleError("--mockup-%s has no index.html", side)
+	return mockup, bundleError("%s has no index.html", source)
 }
 
 // Finish writes m as manifest.json and returns the bundle as hep reads it
