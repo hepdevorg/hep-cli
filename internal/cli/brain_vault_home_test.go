@@ -3,6 +3,7 @@ package cli_test
 import (
 	"fmt"
 	"net/http"
+	"reflect"
 	"strings"
 	"testing"
 	"time"
@@ -127,8 +128,10 @@ func TestBrainHealthOverlayFiltersAndComposition(t *testing.T) {
 	}
 
 	out, _ = brainExecute(t, env, "", exit.OK, "health", "--filter", "suspended", "--json")
-	if strings.TrimSpace(out) != strings.Join(strings.Fields(body), "") &&
-		!strings.Contains(out, `"composition"`) {
+
+	var printed, api any
+	if sonic.UnmarshalString(out, &printed) != nil || sonic.UnmarshalString(body, &api) != nil ||
+		!reflect.DeepEqual(printed, api) {
 		t.Errorf("--json does not mirror the API: %q", out)
 	}
 
@@ -185,6 +188,10 @@ func TestBrainActivityRefusesBeforeRequest(t *testing.T) {
 	env := brainFixture(t, func(http.ResponseWriter, *http.Request) { t.Error("refused activity reached network") })
 
 	brainExecute(t, env, "", exit.Usage, "activity", "--involvement", "readable", "--since", "91d")
+	// The server measures 90 days after hep sends since, so the exact boundary always fails there.
+	brainExecute(t, env, "", exit.Usage, "activity", "--involvement", "readable", "--since", "90d")
+	brainExecute(t, env, "", exit.Usage, "activity", "--involvement", "readable", "--since",
+		time.Now().Add(-90*24*time.Hour+30*time.Second).UTC().Format(time.RFC3339))
 	brainExecute(t, env, "", exit.Usage, "activity", "--involvement", "everyone")
 	brainExecute(t, env, "", exit.Usage, "activity", "--since", "soon")
 }
@@ -199,7 +206,9 @@ func TestBrainActivityRendering(t *testing.T) {
 		{"id":%[2]q,"item_id":%[2]q,"revision":1,"event":"created","at":%[4]q,"title":"Ship Fridays",
 		"state":"provisional","scope":"/teams/web","kind":"decision","origin":"human","involvement":"authored"},
 		{"id":%[3]q,"item_id":%[3]q,"revision":2,"event":"objection","at":%[4]q,"title":"Pin deps",
-		"state":"contested","scope":"/company","kind":"decision","involvement":"evaluated","note":"too strict"}],
+		"state":"contested","scope":"/company","kind":"decision","involvement":"evaluated","note":"too strict"},
+		{"id":%[3]q,"item_id":%[3]q,"revision":3,"event":"suspension","at":%[4]q,"title":"Pin deps",
+		"state":"suspended","scope":"/company","kind":"decision","involvement":"owner"}],
 		"next_cursor":"n"}`, vaultItemA, vaultItemB, vaultItemC, at)
 
 	env := brainFixture(t, func(w http.ResponseWriter, _ *http.Request) {
@@ -216,6 +225,7 @@ func TestBrainActivityRendering(t *testing.T) {
 		"  by a person  You wrote this\n",
 		"objection  decision  /company  Contested: under dispute.\n",
 		"  You evaluated this\n  note: too strict\n",
+		"  title: Pin deps\n  Escalated to you\n",
 		"Next cursor: n\n",
 	} {
 		if !strings.Contains(out, want) {

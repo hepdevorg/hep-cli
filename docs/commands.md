@@ -283,8 +283,10 @@ hep brain revert-preview --session-id "$session_id"
 hep doesn't store it. Without `--involvement` it shows entries you authored,
 evaluated or were escalated; `--involvement authored` or `evaluated` narrows
 that. `--involvement readable` shows every change on shared entries you can read
-now; its `--since` is at most 90 days ago and defaults to 30 days. `--since` takes
-an RFC3339 instant or a duration such as `7d` or `12h`.
+now; its `--since` defaults to 30 days and must be less than 90 days ago. Brain
+measures the 90 days when it receives the request, so hep refuses anything
+within a minute of 90 days (including `90d`); use `89d` for the widest window.
+`--since` takes an RFC3339 instant or a duration such as `7d` or `12h`.
 
 Each event shows its time (relative and exact UTC), event, kind, scope and state
 in words, then its title as data, who made a revision (`by a person`, `by an

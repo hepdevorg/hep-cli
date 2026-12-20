@@ -113,8 +113,9 @@ type brainActivity struct {
 var brainInvolvements = []string{"authored", "evaluated", "readable"}
 
 const (
-	// brainReadableWindow is the oldest since Brain accepts for the readable feed.
-	brainReadableWindow = 90 * 24 * time.Hour
+	// brainReadableWindow is the oldest since hep sends for the readable feed: Brain refuses anything
+	// older than 90 days when it receives the request, so hep keeps a one-minute margin.
+	brainReadableWindow = 90*24*time.Hour - time.Minute
 	// brainReadableDefault is the window hep asks for when --since is absent, as the Brain home does.
 	brainReadableDefault = 30 * 24 * time.Hour
 )
@@ -130,8 +131,8 @@ func (c *brainCommands) activity() *cobra.Command {
 		Short: "Show one page of changes to Brain entries you are involved in or can read",
 		Long: "Show one page of changes to Brain entries you are involved in or can read. Without " +
 			"--involvement, it shows entries you authored, evaluated or were escalated. --involvement " +
-			"readable shows every change on shared entries you can read now; its --since is at most 90 days " +
-			"old and defaults to 30 days.",
+			"readable shows every change on shared entries you can read now; its --since must be less than " +
+			"90 days ago (hep refuses anything within a minute of 90 days, such as 90d) and defaults to 30 days.",
 		Args: noArgs,
 		RunE: func(cmd *cobra.Command, _ []string) error {
 			request := input
@@ -220,7 +221,7 @@ func (c *brainCommands) readActivity(cmd *cobra.Command, request brainActivity) 
 	}
 
 	if request.Involvement == "readable" && now.Sub(since) > brainReadableWindow {
-		return exit.New(exit.Usage, "readable activity since must be at most 90 days ago")
+		return exit.New(exit.Usage, "readable activity since must be less than 90 days ago, such as 89d")
 	}
 
 	body, err := sonic.Marshal(request)
@@ -326,10 +327,8 @@ func brainActivityPart(origin, involvement string) string {
 		parts = append(parts, "You wrote this")
 	case "evaluated":
 		parts = append(parts, "You evaluated this")
-	case "escalated":
-		parts = append(parts, "Escalated to you")
 	case "owner":
-		parts = append(parts, "You own this scope")
+		parts = append(parts, "Escalated to you")
 	}
 
 	return strings.Join(parts, "  ")
