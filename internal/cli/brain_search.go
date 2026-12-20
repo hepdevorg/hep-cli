@@ -3,6 +3,7 @@ package cli
 import (
 	"bytes"
 	"io"
+	"slices"
 	"strings"
 	"time"
 	"unicode/utf8"
@@ -85,14 +86,33 @@ func (c *brainCommands) runSearch(cmd *cobra.Command, endpoint string, request *
 	return printBrainSearch(cmd, page)
 }
 
+var (
+	brainSearchStates = []string{
+		"accepted",
+		"proposed",
+		"rejected",
+		"deprecated",
+		"superseded",
+		"retired",
+		"overridden",
+	}
+	brainSearchOrigins      = []string{"human", "agent", "import"}
+	brainSearchEnforcements = []string{"mandatory", "default", "advisory"}
+)
+
 func brainSearchFlags(cmd *cobra.Command, s *brainclient.SearchRequest) {
 	brainContextFlags(cmd, &s.ContextRequest)
 	flags := cmd.Flags()
 	flags.StringArrayVar(&s.Scopes, "scope", nil, "Limit to a vault scope root, such as /company (repeatable)")
 	flags.StringSliceVar(&s.States, "state", nil,
-		"Filter by accepted, proposed, rejected, deprecated, superseded, retired or overridden (repeatable)")
-	flags.StringVar(&s.Enforcement, "enforcement", "", "Filter by mandatory, default or advisory")
-	flags.StringVar(&s.Origin, "origin", "", "Filter by human, agent or import")
+		"Filter by state (repeatable): "+strings.Join(brainSearchStates, ", "))
+	flags.StringVar(
+		&s.Enforcement,
+		"enforcement",
+		"",
+		"Filter by enforcement: "+strings.Join(brainSearchEnforcements, ", "),
+	)
+	flags.StringVar(&s.Origin, "origin", "", "Filter by origin: "+strings.Join(brainSearchOrigins, ", "))
 	flags.StringVar(&s.Author, "author", "", "Filter by author UUID")
 	flags.StringVar(&s.Session, "session", "", "Filter by session")
 	flags.StringVar(&s.ChangedSince, "changed-since", "", "Show changes since an RFC3339 instant")
@@ -106,7 +126,7 @@ func validateBrainSearch(cmd *cobra.Command, s *brainclient.SearchRequest) error
 		return exit.New(exit.Usage, "use either --scope or --project")
 	}
 
-	if len(s.Scopes) > 32 || len(s.States) > 7 || len(s.Cursor) > 1024 || len(s.Session) > 128 {
+	if len(s.Scopes) > 32 || len(s.States) > len(brainSearchStates) || len(s.Cursor) > 1024 || len(s.Session) > 128 {
 		return exit.New(exit.Usage, "Brain search exceeds the filter limits")
 	}
 
@@ -127,20 +147,17 @@ func validateBrainSearch(cmd *cobra.Command, s *brainclient.SearchRequest) error
 	}
 
 	for _, state := range s.States {
-		switch state {
-		case "accepted", "proposed", "rejected", "deprecated", "superseded", "retired", "overridden":
-		default:
+		if !slices.Contains(brainSearchStates, state) {
 			return exit.New(exit.Usage, "invalid Brain state; see --help for allowed states")
 		}
 	}
 
-	if flags.Changed("origin") && s.Origin != "human" && s.Origin != "agent" && s.Origin != "import" {
-		return exit.New(exit.Usage, "--origin must be human, agent or import")
+	if flags.Changed("origin") && !slices.Contains(brainSearchOrigins, s.Origin) {
+		return exit.New(exit.Usage, "--origin must be one of: "+strings.Join(brainSearchOrigins, ", "))
 	}
 
-	if flags.Changed("enforcement") && s.Enforcement != "mandatory" && s.Enforcement != "default" &&
-		s.Enforcement != "advisory" {
-		return exit.New(exit.Usage, "--enforcement must be mandatory, default or advisory")
+	if flags.Changed("enforcement") && !slices.Contains(brainSearchEnforcements, s.Enforcement) {
+		return exit.New(exit.Usage, "--enforcement must be one of: "+strings.Join(brainSearchEnforcements, ", "))
 	}
 
 	if flags.Changed("author") && !brainclient.ValidID(s.Author) {
