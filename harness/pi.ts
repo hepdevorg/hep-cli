@@ -7,15 +7,7 @@
 
 import type { ExtensionAPI, ProviderConfig, ProviderModelConfig } from "@earendil-works/pi-coding-agent";
 
-import {
-  createGateway,
-  displayText,
-  finishBrowserLogin,
-  type Gateway,
-  type GatewayModel,
-  loadProfile,
-  validModelID,
-} from "./gateway.ts";
+import { createGateway, displayText, finishBrowserLogin, type Gateway, type GatewayModel, loadProfile, validModelID } from "./gateway.ts";
 
 // The harness view lists no output limit; this is hep's OpenCode limit.
 const maxTokens = 16_384;
@@ -45,7 +37,7 @@ export function register(pi: Pick<ExtensionAPI, "registerProvider">, gateway: Ga
       async login(callbacks) {
         if (gateway.browserSignIn()) {
           const login = await gateway.startBrowserLogin(callbacks.signal);
-          const manual = callbacks.onManualCodeInput;
+          const manual = callbacks.onManualCodeInput?.bind(callbacks);
 
           // Pi's login dialog opens the browser at url itself.
           callbacks.onAuth({
@@ -56,7 +48,7 @@ export function register(pi: Pick<ExtensionAPI, "registerProvider">, gateway: Ga
 
           const tokens = await finishBrowserLogin(login, {
             signal: callbacks.signal,
-            manual: manual === undefined ? undefined : () => manual.call(callbacks),
+            manual,
             report: (message) => callbacks.onProgress?.(message),
           });
 
@@ -74,8 +66,7 @@ export function register(pi: Pick<ExtensionAPI, "registerProvider">, gateway: Ga
 
         return gateway.hostTokens(await device.complete(callbacks.signal), piRefreshSkewMs);
       },
-      refreshToken: async (credentials, signal) =>
-        gateway.hostTokens(await gateway.refresh(credentials.refresh, signal), piRefreshSkewMs),
+      refreshToken: async (credentials, signal) => gateway.hostTokens(await gateway.refresh(credentials.refresh, signal), piRefreshSkewMs),
       getApiKey: (credentials) => credentials.access,
     },
     refreshModels: (context) => refreshModels(gateway, provider, context),
@@ -141,7 +132,7 @@ function storedModel(gateway: Gateway, provider: string, model: StoredModel): Pr
       id: model.id,
       name: displayText(model.name) || model.id,
       wire: model.api === "anthropic-messages" ? "anthropic-messages" : "openai-completions",
-      reasoning: model.reasoning === true,
+      reasoning: model.reasoning,
       contextLength: model.contextWindow,
       endpointTypes: [],
       reasoningLevels: [],

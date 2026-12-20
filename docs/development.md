@@ -20,15 +20,17 @@ the caller and must build using only public dependencies.
 
 ### Local checks
 
-Requirements: Go (see `go.mod`), Node 23.6 or later and npm (the harness extension checks).
+Requirements: Go (see `go.mod`), Node 22.18 or later and npm (the harness extension checks).
 
 ```sh
 make gate-fast-setup # install pinned tools, public Go modules, and locked harness dependencies
-make gate-fast       # offline fmt-check, lint, Go/installer/harness tests and ts-check (before each push)
+make gate-fast       # offline fmt-check, lint, Go/installer/harness tests, ts-check, ts-lint and ts-fmt-check (before each push)
 make gate-release    # gate-fast, race, reproducible release check (before every release)
 make build          # .local/hep
 make ts-test        # harness extension tests on Node's built-in type stripping, against a fake issuer and gateway
-make ts-check       # npm ci of the pinned harness packages into harness/node_modules, then tsc
+make ts-check       # npm ci of the pinned harness packages into harness/node_modules, then tsrs
+make ts-lint        # type-aware oxlint with harness/.oxlintrc.json; inline disable directives fail
+make ts-fmt         # oxfmt with harness/.oxfmtrc.json (ts-fmt-check checks without rewriting)
 make test-vx        # the Go tests through vxtest (preview; make test stays the gate)
 ```
 
