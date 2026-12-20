@@ -166,7 +166,7 @@ func (c *brainCommands) activity() *cobra.Command {
 	cmd.Flags().StringVar(&input.Cursor, "cursor", "", "Continue the same activity window from this cursor")
 	cmd.Flags().IntVar(&input.Limit, "limit", 50, "Maximum events per page (1–100)")
 	cmd.Flags().StringVar(&input.Involvement, "involvement", "",
-		"Show only entries you "+strings.Join(brainInvolvements, ", ")+" (readable: every entry you can read)")
+		"Entries to show: authored or evaluated by you, or readable (every entry you can read)")
 
 	return cmd
 }
