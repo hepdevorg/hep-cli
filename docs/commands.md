@@ -270,7 +270,8 @@ in the Brain console. The CLI cannot approve or execute a revert.
 ### Brain proposals
 
 Use `hep brain write PATH` with Markdown on stdin or `hep brain edit PATH` for
-personal items. `retire` and `restore` apply to personal memory. For ordinary
+personal items. `retire` and `restore` apply to personal memory; a `restore`
+that needs approval returns its proposal ID and exits 7. For ordinary
 shared changes, use [capture](#compare-and-capture), not `write`. For example,
 complete the template from `hep brain decision new --scope /projects/accounts`,
 then include it in a capture with the person's shareable statement.

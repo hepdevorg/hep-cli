@@ -14,6 +14,7 @@ var revisionETag = regexp.MustCompile(`^"[1-9][0-9]*"$`)
 
 // Revise applies an item lifecycle operation to exactly the quoted revision.
 // Retire addresses a vault path; the other operations address stable IDs.
+// A restore that needs approval returns a *ProposalReceipt error.
 func (c *Client) Revise(
 	ctx context.Context,
 	bearer, action, target, match string,
@@ -42,23 +43,28 @@ func (c *Client) Revise(
 
 	headers := http.Header{"Accept": {jsonType}, "If-Match": {match}}
 
-	expected := http.StatusOK
+	expected := []int{http.StatusOK}
 
 	switch action {
-	case "retire", "restore":
+	case "retire":
+	case "restore":
+		expected = append(expected, http.StatusAccepted)
 	case "confirm":
-		expected = http.StatusNoContent
+		expected = []int{http.StatusNoContent}
 	default:
 		return Receipt{}, ErrResponse
 	}
 
-	data, reply, status, err := c.exchange(ctx, method, path, bearer, nil, headers, expected)
+	data, reply, status, err := c.exchange(ctx, method, path, bearer, nil, headers, expected...)
 	if err != nil {
 		return Receipt{}, err
 	}
 
-	if status == http.StatusNoContent {
+	switch status {
+	case http.StatusNoContent:
 		return Receipt{ID: target, Revision: revision, State: "confirmed", ETag: match}, nil
+	case http.StatusAccepted:
+		return Receipt{}, proposalReceipt(data, reply)
 	}
 
 	var receipt Receipt

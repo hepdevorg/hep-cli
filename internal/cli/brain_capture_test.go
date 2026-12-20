@@ -44,7 +44,36 @@ func brainMemoryRequest(t *testing.T, w http.ResponseWriter, r *http.Request, pa
 func staleBrainCapture(w http.ResponseWriter) {
 	w.Header().Set("Content-Type", "application/problem+json")
 	w.WriteHeader(http.StatusConflict)
-	fmt.Fprint(w, `{"detail":"`+brainFixtureKey+`","items":[{"title":"hidden neighbor"}]}`)
+	fmt.Fprint(w, `{"code":"stale_comparison","detail":"`+brainFixtureKey+`","items":[{"title":"hidden neighbor"}]}`)
+}
+
+func TestBrainCaptureRefusalsKeepTheirMeaning(t *testing.T) {
+	for _, tc := range []struct {
+		code, expect string
+		status       int
+	}{
+		{"stale_revision", "reopen the current revision", http.StatusConflict},
+		{"overlay_conflict", "conflicting vault change", http.StatusConflict},
+		{"idempotency_key_reused", "already used this idempotency key", http.StatusUnprocessableEntity},
+	} {
+		t.Run(tc.code, func(t *testing.T) {
+			var calls atomic.Int32
+
+			env := brainFixture(t, func(w http.ResponseWriter, r *http.Request) {
+				calls.Add(1)
+				brainMemoryRequest(t, w, r, "capture")
+				w.Header().Set("Content-Type", "application/problem+json")
+				w.WriteHeader(tc.status)
+				fmt.Fprintf(w, `{"code":%q}`, tc.code)
+			})
+			input := "{" + brainCapture + `,"comparison":"old","considered":[` + brainJudgment + `]}`
+
+			_, stderr := brainExecute(t, env, input, exit.Conflict, "capture", "--stdin")
+			if calls.Load() != 1 || !strings.Contains(stderr, tc.expect) {
+				t.Fatalf("calls=%d, expected %q in %q", calls.Load(), tc.expect, stderr)
+			}
+		})
+	}
 }
 
 func TestBrainCaptureRefreshPreservesDraftAndJudgment(t *testing.T) {

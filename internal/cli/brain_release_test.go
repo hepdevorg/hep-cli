@@ -113,8 +113,9 @@ func TestBrainRetrievalRejectsInvalidProjectInsteadOfBroadening(t *testing.T) {
 
 func TestBrainReleaseLifecycle(t *testing.T) {
 	const (
-		id   = "00000000-0000-7000-8000-000000000001"
-		path = "/me/learnings/refunds.md"
+		id         = "00000000-0000-7000-8000-000000000001"
+		proposalID = "00000000-0000-7000-8000-000000000009"
+		path       = "/me/learnings/refunds.md"
 	)
 	for _, tc := range []struct {
 		action, target, method, route, response, expect string
@@ -123,6 +124,7 @@ func TestBrainReleaseLifecycle(t *testing.T) {
 	}{
 		{"retire", path, http.MethodDelete, "/v1/vault" + path, `{"id":"` + id + `","state":"retired","revision":4}`, "retired at revision 4", http.StatusOK, exit.OK},
 		{"restore", id, http.MethodPost, "/v1/items/" + id + ":restore", `{"id":"` + id + `","state":"accepted","revision":4}`, "accepted at revision 4", http.StatusOK, exit.OK},
+		{"restore", id, http.MethodPost, "/v1/items/" + id + ":restore", `{"id":"` + proposalID + `","state":"pending"}`, "Brain proposal " + proposalID + " (pending)", http.StatusAccepted, exit.Waiting},
 		{"confirm", id, http.MethodPost, "/v1/items/" + id + ":confirm", "", `at revision "3"`, http.StatusNoContent, exit.OK},
 		{"retire", path, http.MethodDelete, "/v1/vault" + path, `{"code":"stale_revision"}`, "revision changed", http.StatusConflict, exit.Conflict},
 	} {

@@ -88,12 +88,11 @@ func (r *brainRun) postMemory(cmd *cobra.Command, name string, body []byte) ([]b
 
 	result, err := r.jsonExchange(cmd, http.MethodPost, "/v1/"+name, body)
 	if problem, ok := errors.AsType[*brainclient.Problem](err); ok {
-		switch problem.Status {
-		case http.StatusConflict:
-			if name == "capture" {
-				return nil, errBrainComparison
-			}
-		case http.StatusBadRequest, http.StatusUnprocessableEntity:
+		switch {
+		case problem.Status == http.StatusConflict && problem.Code == "stale_comparison" && name == "capture":
+			return nil, errBrainComparison
+		case problem.Status == http.StatusBadRequest ||
+			(problem.Status == http.StatusUnprocessableEntity && problem.Code != "idempotency_key_reused"):
 			return nil, exit.New(exit.Usage, "Brain refused the "+name+" request; check the request fields")
 		}
 	}

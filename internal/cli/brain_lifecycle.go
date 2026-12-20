@@ -1,6 +1,7 @@
 package cli
 
 import (
+	"errors"
 	"fmt"
 	"net/http"
 	"strings"
@@ -40,8 +41,12 @@ func (c *brainCommands) lifecycle(action, short string) *cobra.Command {
 	cmd.Flags().
 		StringVar(&options.match, "if-match", "", `Require this quoted ETag (for example '"3"'); defaults to the current revision`)
 
-	if action == "restore" || action == "retire" {
+	switch action {
+	case "retire":
 		cmd.Long = short + ". Use the Brain console to withdraw or restore shared guidance."
+	case "restore":
+		cmd.Long = short + ". A restore that needs approval returns its proposal ID and exits 7. " +
+			"Use the Brain console to withdraw or restore shared guidance."
 	}
 
 	return cmd
@@ -108,6 +113,10 @@ func (c *brainCommands) runLifecycle(cmd *cobra.Command, request brainLifecycle)
 	receipt, err := brainRequest(ctx, run, func(token string) (brainclient.Receipt, error) {
 		return run.client.Revise(ctx, token, request.action, request.target, request.match)
 	})
+	if proposal, ok := errors.AsType[*brainclient.ProposalReceipt](err); ok {
+		return printBrainProposalReceipt(cmd, proposal)
+	}
+
 	if err != nil {
 		return err
 	}
