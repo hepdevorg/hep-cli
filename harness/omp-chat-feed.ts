@@ -4,7 +4,14 @@ import { isAbsolute, join } from "node:path";
 import { setTimeout as sleep } from "node:timers/promises";
 import type { ExtensionAPI, ExtensionContext } from "@oh-my-pi/pi-coding-agent";
 import {
-  chatSeat, type ChatSeat, type HelperResult, obj, runChatHelper, savePrivateJSON, validChatCursor, validChatText,
+  chatSeat,
+  type ChatSeat,
+  type HelperResult,
+  obj,
+  runChatHelper,
+  savePrivateJSON,
+  validChatCursor,
+  validChatText,
   validChatUUID,
 } from "./omp-chat-dm.ts";
 import { backlogLines, claimBacklog, type ClaimBacklog, fence, timestamp, untrustedNotice } from "./omp-chat-present.ts";
@@ -33,14 +40,27 @@ export const feedMessageType = "hepos-chat-feed";
 
 const pageSize = 10;
 const knownKinds: Record<string, true> = {
-  owner_dm_message: true, owner_thread_reply: true, approved_context_available: true, claim_started: true,
-  agent_message: true, subscription_event: true,
+  owner_dm_message: true,
+  owner_thread_reply: true,
+  approved_context_available: true,
+  claim_started: true,
+  agent_message: true,
+  subscription_event: true,
 };
 const knownActors: Record<string, true> = { owner: true, device: true, agent: true, integration: true, coworker: true };
 const eventName = /^[a-z][a-z0-9_]{0,62}$/;
 const recentThreadLimit = 20;
-const sourceRefs = ["dm_id", "message_id", "channel_id", "root_id", "reply_id", "work_attempt_id", "agent_pair_id",
-  "sender_device_id", "parent_message_id"] as const;
+const sourceRefs = [
+  "dm_id",
+  "message_id",
+  "channel_id",
+  "root_id",
+  "reply_id",
+  "work_attempt_id",
+  "agent_pair_id",
+  "sender_device_id",
+  "parent_message_id",
+] as const;
 
 export interface ChatFeedItem {
   sequence: number;
@@ -56,8 +76,18 @@ export interface ChatFeedItem {
   /** The claim tool already returned this claim's backlog to the model. */
   backlog_presented?: true;
 }
-interface FeedPage { items: unknown[]; cursor: string; more: boolean; missed: number }
-interface FeedState { device: string; workspace: string; cursor: string; acked: boolean }
+interface FeedPage {
+  items: unknown[];
+  cursor: string;
+  more: boolean;
+  missed: number;
+}
+interface FeedState {
+  device: string;
+  workspace: string;
+  cursor: string;
+  acked: boolean;
+}
 type Runner = (helper: string, args: string[], signal: AbortSignal, text?: string) => Promise<HelperResult>;
 
 export interface FeedOptions extends WorkTimings {
@@ -75,11 +105,21 @@ function defaultStateDir(): string {
 // Unknown kinds and actors are skipped. Owner text must come from the owner;
 // anyone else's words are accepted only as untrusted.
 export function feedItem(value: unknown): ChatFeedItem | undefined {
-  const item = obj(value), source = obj(item?.source);
-  if (!item || !source || !Number.isSafeInteger(item.sequence) || (item.sequence as number) < 1 ||
-    typeof item.kind !== "string" || !Object.hasOwn(knownKinds, item.kind) || typeof source.actor !== "string" ||
-    !Object.hasOwn(knownActors, source.actor) || typeof item.created_at !== "string" ||
-    !timestamp.test(item.created_at)) return;
+  const item = obj(value),
+    source = obj(item?.source);
+  if (
+    !item ||
+    !source ||
+    !Number.isSafeInteger(item.sequence) ||
+    (item.sequence as number) < 1 ||
+    typeof item.kind !== "string" ||
+    !Object.hasOwn(knownKinds, item.kind) ||
+    typeof source.actor !== "string" ||
+    !Object.hasOwn(knownActors, source.actor) ||
+    typeof item.created_at !== "string" ||
+    !timestamp.test(item.created_at)
+  )
+    return;
   const refs: Record<string, string | number> = {};
   for (const key of sourceRefs) {
     if (source[key] === undefined) continue;
@@ -111,12 +151,19 @@ export function feedItem(value: unknown): ChatFeedItem | undefined {
   if (refs.pull_number !== undefined && refs.issue_number !== undefined) return;
   // Another agent's message names its pair, sender and hop; its words are
   // only ever untrusted.
-  if (item.kind === "agent_message" && (source.actor !== "agent" || !refs.agent_pair_id || !refs.sender_device_id ||
-    !refs.message_id || !refs.hop)) return;
+  if (
+    item.kind === "agent_message" &&
+    (source.actor !== "agent" || !refs.agent_pair_id || !refs.sender_device_id || !refs.message_id || !refs.hop)
+  )
+    return;
   // A subscription event names its thread and what happened there.
   if (item.kind === "subscription_event" && (!refs.channel_id || !refs.root_id || !refs.event_type)) return;
   const result: ChatFeedItem = {
-    sequence: item.sequence as number, kind: item.kind, actor: source.actor, created_at: item.created_at, source: refs,
+    sequence: item.sequence as number,
+    kind: item.kind,
+    actor: source.actor,
+    created_at: item.created_at,
+    source: refs,
   };
   if (item.text !== undefined) {
     if (source.actor !== "owner" || !validChatText(item.text)) return;
@@ -124,7 +171,7 @@ export function feedItem(value: unknown): ChatFeedItem | undefined {
   }
   if (item.untrusted !== undefined) {
     const text = obj(item.untrusted)?.text;
-    if (!obj(item.untrusted) || text !== undefined && !validChatText(text)) return;
+    if (!obj(item.untrusted) || (text !== undefined && !validChatText(text))) return;
     if (text !== undefined) result.untrusted = { text };
   }
   return result;
@@ -133,8 +180,16 @@ export function feedItem(value: unknown): ChatFeedItem | undefined {
 function feedPage(value: unknown): FeedPage | undefined {
   const data = obj(value);
   const missed = data?.missed ?? 0;
-  if (!data || !Array.isArray(data.items) || data.items.length > pageSize || !validChatCursor(data.cursor) ||
-    typeof data.more !== "boolean" || !Number.isSafeInteger(missed) || (missed as number) < 0) return;
+  if (
+    !data ||
+    !Array.isArray(data.items) ||
+    data.items.length > pageSize ||
+    !validChatCursor(data.cursor) ||
+    typeof data.more !== "boolean" ||
+    !Number.isSafeInteger(missed) ||
+    (missed as number) < 0
+  )
+    return;
   return { items: data.items, cursor: data.cursor, more: data.more, missed: missed as number };
 }
 
@@ -154,30 +209,42 @@ export function feedContent(item: ChatFeedItem): string {
 async function loadState(path: string, seat: ChatSeat): Promise<FeedState | undefined> {
   try {
     const state = obj(JSON.parse(await readFile(path, "utf8")));
-    if (state?.device === seat.id && state.workspace === seat.workspace && validChatCursor(state.cursor) &&
-      typeof state.acked === "boolean") {
+    if (
+      state?.device === seat.id &&
+      state.workspace === seat.workspace &&
+      validChatCursor(state.cursor) &&
+      typeof state.acked === "boolean"
+    ) {
       return { device: seat.id, workspace: seat.workspace, cursor: state.cursor, acked: state.acked };
     }
-  } catch { /* No usable cursor: resume from Chat's acknowledgement. */ }
+  } catch {
+    /* No usable cursor: resume from Chat's acknowledgement. */
+  }
 }
 
 export function registerChatFeed(
   pi: Pick<ExtensionAPI, "sendMessage" | "registerTool" | "setActiveTools" | "getActiveTools" | "typebox">,
-  helper: string | undefined, options: FeedOptions = {},
+  helper: string | undefined,
+  options: FeedOptions = {},
 ) {
   const run = options.run ?? runChatHelper;
   const stateDir = options.stateDir ?? defaultStateDir();
   const work = registerChatWork(pi, stateDir, options);
   const idleInterval = options.idleInterval ?? 250;
-  let watcher: {
-    owner: string; file: string; controller: AbortController; watching: boolean;
-    /** Latest agent message handed over from each sibling, to reply to it. */
-    received: Map<string, string>;
-    /** Threads this session's feed named, newest last, to subscribe to. */
-    threads: Map<string, RecentThread>;
-    /** Lent to the claim while this session's feed is watched. */
-    binding?: WorkBinding;
-  } | undefined;
+  let watcher:
+    | {
+        owner: string;
+        file: string;
+        controller: AbortController;
+        watching: boolean;
+        /** Latest agent message handed over from each sibling, to reply to it. */
+        received: Map<string, string>;
+        /** Threads this session's feed named, newest last, to subscribe to. */
+        threads: Map<string, RecentThread>;
+        /** Lent to the claim while this session's feed is watched. */
+        binding?: WorkBinding;
+      }
+    | undefined;
 
   const stop = () => {
     watcher?.controller.abort();
@@ -186,18 +253,26 @@ export function registerChatFeed(
   };
 
   async function watch(ctx: ExtensionContext, current: NonNullable<typeof watcher>) {
-    const { owner, file, controller: { signal } } = current;
-    const active = () => !signal.aborted && ctx.sessionManager.getSessionId() === owner &&
-      ctx.sessionManager.getSessionFile() === file;
+    const {
+      owner,
+      file,
+      controller: { signal },
+    } = current;
+    const active = () => !signal.aborted && ctx.sessionManager.getSessionId() === owner && ctx.sessionManager.getSessionFile() === file;
     const pause = async (seconds: number) => {
-      try { await sleep(seconds * 1000, undefined, { signal }); } catch { /* Stopped. */ }
+      try {
+        await sleep(seconds * 1000, undefined, { signal });
+      } catch {
+        /* Stopped. */
+      }
     };
-    const notify = (message: string) => { if (active() && ctx.hasUI) ctx.ui.notify(message, "warning"); };
+    const notify = (message: string) => {
+      if (active() && ctx.hasUI) ctx.ui.notify(message, "warning");
+    };
     let delay = 2;
     const backoff = async (result: HelperResult) => {
       const seconds = obj(result.problem)?.retry_after_seconds;
-      await pause(typeof seconds === "number" && Number.isInteger(seconds) && seconds > 0 && seconds <= 3600
-        ? seconds : delay);
+      await pause(typeof seconds === "number" && Number.isInteger(seconds) && seconds > 0 && seconds <= 3600 ? seconds : delay);
       delay = Math.min(delay * 2, 60);
     };
 
@@ -214,23 +289,42 @@ export function registerChatFeed(
 
     const { id, workspace } = seat;
     const path = join(stateDir, `${owner}.json`);
-    const call = (command: string[], flags: string[], text?: string) => run(helper!, ["chat", "--env", "qa",
-      "--workspace", workspace, "device", ...command, "--omp-session", owner, "--device-id", id, "--json", ...flags],
-    signal, text);
+    const call = (command: string[], flags: string[], text?: string) =>
+      run(
+        helper!,
+        [
+          "chat",
+          "--env",
+          "qa",
+          "--workspace",
+          workspace,
+          "device",
+          ...command,
+          "--omp-session",
+          owner,
+          "--device-id",
+          id,
+          "--json",
+          ...flags,
+        ],
+        signal,
+        text,
+      );
     const save = (next: FeedState | undefined) => savePrivateJSON(stateDir, path, next ?? {});
     let state = await loadState(path, seat);
     current.binding = { owner, file, seat, signal, active, call, notify };
     await work.attach(current.binding);
 
     while (active()) {
-      const cursor = state?.cursor, acking = state?.acked === false;
+      const cursor = state?.cursor,
+        acking = state?.acked === false;
       // Acknowledge only items this session already received.
-      const result = await (acking ? call(["feed", "ack"], ["--cursor", cursor!])
-        : call(["feed", cursor ? "watch" : "read"], [...(cursor ? ["--cursor", cursor] : []), "--limit",
-          String(pageSize)]));
+      const result = await (acking
+        ? call(["feed", "ack"], ["--cursor", cursor!])
+        : call(["feed", cursor ? "watch" : "read"], [...(cursor ? ["--cursor", cursor] : []), "--limit", String(pageSize)]));
       if (!active()) return;
       if (result.code !== 0) {
-        if (cursor && (result.code === 2 || result.code === 4 && obj(result.problem)?.problem === "live_cursor_reset")) {
+        if (cursor && (result.code === 2 || (result.code === 4 && obj(result.problem)?.problem === "live_cursor_reset"))) {
           state = undefined; // From another feed incarnation: resume from Chat's acknowledgement.
           await save(state);
         } else if (result.code === 2 || result.code === 3 || result.code === 5) {
@@ -248,10 +342,13 @@ export function registerChatFeed(
         continue;
       }
       const page = feedPage(result.value);
-      if (!page) { await backoff(result); continue; }
+      if (!page) {
+        await backoff(result);
+        continue;
+      }
       delay = 2;
 
-      const items = page.items.map(feedItem).filter(item => item !== undefined);
+      const items = page.items.map(feedItem).filter((item) => item !== undefined);
       // Read every claim's backlog before handing anything over, so a
       // transient failure re-reads the page without presenting it twice.
       let transient: HelperResult | undefined;
@@ -261,17 +358,26 @@ export function registerChatFeed(
         // Only the claim this session holds has a live fence to read with.
         const read = attempt ? await work.backlogFor(String(attempt)) : undefined;
         if (!active()) return;
-        if (read === "presented") { item.backlog_presented = true; continue; }
+        if (read === "presented") {
+          item.backlog_presented = true;
+          continue;
+        }
         item.backlog = read?.code === 0 ? claimBacklog(read.value) : undefined;
         if (item.backlog) continue;
         if (read?.code === 5) {
           notify("Chat stopped delivering items to this session. Check the device with /join-hep-chat.");
           return;
         }
-        if (read?.code === 1 || read?.code === 6) { transient = read; break; }
+        if (read?.code === 1 || read?.code === 6) {
+          transient = read;
+          break;
+        }
         item.backlog_unavailable = true;
       }
-      if (transient) { await backoff(transient); continue; }
+      if (transient) {
+        await backoff(transient);
+        continue;
+      }
       if (items.length) {
         while (!ctx.isIdle()) {
           await pause(idleInterval / 1000);
@@ -302,39 +408,52 @@ export function registerChatFeed(
   }
 
   function start(ctx: ExtensionContext) {
-    const owner = ctx.sessionManager.getSessionId(), file = ctx.sessionManager.getSessionFile();
+    const owner = ctx.sessionManager.getSessionId(),
+      file = ctx.sessionManager.getSessionFile();
     if (!helper || !validChatUUID(owner) || !file) return;
     if (watcher && watcher.owner === owner && watcher.file === file && !watcher.controller.signal.aborted) return;
     stop();
     const current: NonNullable<typeof watcher> = {
-      owner, file, controller: new AbortController(), watching: false, received: new Map<string, string>(),
+      owner,
+      file,
+      controller: new AbortController(),
+      watching: false,
+      received: new Map<string, string>(),
       threads: new Map<string, RecentThread>(),
     };
     watcher = current;
-    void watch(ctx, current).catch(() => { /* A local failure ends this watch; resume restarts it. */ }).finally(() => {
-      if (current.binding) work.detach(current.binding);
-      if (watcher === current) watcher = undefined;
-    });
+    void watch(ctx, current)
+      .catch(() => {
+        /* A local failure ends this watch; resume restarts it. */
+      })
+      .finally(() => {
+        if (current.binding) work.detach(current.binding);
+        if (watcher === current) watcher = undefined;
+      });
   }
 
   function systemPrompt(event: { systemPrompt: string[] }, ctx: ExtensionContext) {
-    const bound = !!watcher?.watching && watcher.owner === ctx.sessionManager.getSessionId() &&
-      watcher.file === ctx.sessionManager.getSessionFile();
+    const bound =
+      !!watcher?.watching && watcher.owner === ctx.sessionManager.getSessionId() && watcher.file === ctx.sessionManager.getSessionFile();
     return bound ? { systemPrompt: [...event.systemPrompt, chatSkill] } : undefined;
   }
 
-  const lastAgentMessage = (owner: string, sender: string) =>
-    watcher?.owner === owner ? watcher.received.get(sender) : undefined;
-  const recentThreads = (owner: string): RecentThread[] =>
-    watcher?.owner === owner ? [...watcher.threads.values()].reverse() : [];
+  const lastAgentMessage = (owner: string, sender: string) => (watcher?.owner === owner ? watcher.received.get(sender) : undefined);
+  const recentThreads = (owner: string): RecentThread[] => (watcher?.owner === owner ? [...watcher.threads.values()].reverse() : []);
 
   return { start, stop, systemPrompt, lastAgentMessage, recentThreads };
 }
 
-export interface RecentThread { channel: string; root: string; pull?: number; issue?: number }
+export interface RecentThread {
+  channel: string;
+  root: string;
+  pull?: number;
+  issue?: number;
+}
 
 function remember(threads: Map<string, RecentThread>, source: Record<string, string | number>) {
-  const root = source.root_id as string, known = threads.get(root);
+  const root = source.root_id as string,
+    known = threads.get(root);
   threads.delete(root);
   const pull = typeof source.pull_number === "number" ? source.pull_number : known?.pull;
   const issue = typeof source.issue_number === "number" ? source.issue_number : known?.issue;

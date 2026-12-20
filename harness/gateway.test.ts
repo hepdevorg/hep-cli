@@ -917,7 +917,10 @@ describe("network policy", () => {
       const attempt = key === "revocation_endpoint" ? client.revoke("rt") : client.startDeviceLogin();
 
       await rejects(attempt, "protocol");
-      assert.ok(fake.calls.every((call) => call.url.origin === issuer), key);
+      assert.ok(
+        fake.calls.every((call) => call.url.origin === issuer),
+        key,
+      );
     }
   });
 
@@ -1145,7 +1148,12 @@ describe("harnessView parity with Go", () => {
       status: 200,
       body: {
         data: [
-          { id: "anthropic/claude-opus-5.5", model_slug: "claude-opus-5.5", protocols: ["messages", "chat"], supported_endpoint_types: ["anthropic"] },
+          {
+            id: "anthropic/claude-opus-5.5",
+            model_slug: "claude-opus-5.5",
+            protocols: ["messages", "chat"],
+            supported_endpoint_types: ["anthropic"],
+          },
           { id: "cohere/rerank-4", model_slug: null, protocols: ["rerank"] },
           { id: "claude-opus-5.5", members: ["anthropic/claude-opus-5.5"] },
         ],
@@ -1174,9 +1182,12 @@ describe("profile", () => {
   test("a missing profile.json is a configuration error", async () => {
     const dir = await statusDir();
 
-    assert.throws(() => loadProfile(new URL(`file://${join(dir, "profile.json")}`)), (error: unknown) => {
-      return error instanceof GatewayError && error.code === "config";
-    });
+    assert.throws(
+      () => loadProfile(new URL(`file://${join(dir, "profile.json")}`)),
+      (error: unknown) => {
+        return error instanceof GatewayError && error.code === "config";
+      },
+    );
   });
 
   test("refuses origins that are not https or loopback http, and other bad fields", () => {

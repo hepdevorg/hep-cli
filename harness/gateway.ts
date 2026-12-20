@@ -308,11 +308,7 @@ export function deviceName(name: string): string {
  * claude- or anthropic/); otherwise OpenAI Chat Completions. A Claude model
  * served only through an OpenAI wire (OpenRouter's ["openai"]) stays on Chat.
  */
-export function modelWire(
-  id: string,
-  endpointTypes: readonly string[],
-  ownedBy: string | undefined,
-): GatewayModel["wire"] {
+export function modelWire(id: string, endpointTypes: readonly string[], ownedBy: string | undefined): GatewayModel["wire"] {
   if (endpointTypes.includes("anthropic")) return "anthropic-messages";
 
   if (endpointTypes.length === 0 && (ownedBy === "anthropic" || id.startsWith("claude-") || id.startsWith("anthropic/"))) {
@@ -360,8 +356,7 @@ function listed(entry: Record<string, unknown>): ListedModel {
     reasoningLevels: strings(entry.supported_reasoning_levels),
     defaultLevel: text("default_reasoning_level"),
     ownedBy: text("owned_by") || text("maker"),
-    contextLength:
-      typeof contextLength === "number" && Number.isSafeInteger(contextLength) && contextLength > 0 ? contextLength : 0,
+    contextLength: typeof contextLength === "number" && Number.isSafeInteger(contextLength) && contextLength > 0 ? contextLength : 0,
   };
 }
 
@@ -692,10 +687,13 @@ export function createGateway(profile: Profile, options: GatewayOptions = {}): G
         // Once started, the exchange runs to its own timeout: cut short, the
         // issuer could still mint a sign-in nobody holds. One the caller no
         // longer waits for is revoked (discard).
-        const reply = await post(
-          token,
-          { grant_type: "authorization_code", code, redirect_uri: redirectUri, code_verifier: verifier, resource },
-        );
+        const reply = await post(token, {
+          grant_type: "authorization_code",
+          code,
+          redirect_uri: redirectUri,
+          code_verifier: verifier,
+          resource,
+        });
 
         if (reply.status !== 200) throw oauthFailure(reply, "browser sign-in");
 
@@ -745,11 +743,7 @@ export function createGateway(profile: Profile, options: GatewayOptions = {}): G
         signal,
       );
       const token = await tokenEndpoint(signal);
-      const reply = await post(
-        device,
-        { scope, resource, hep_device_name: deviceName(host()) },
-        signal,
-      );
+      const reply = await post(device, { scope, resource, hep_device_name: deviceName(host()) }, signal);
       const body = isRecord(reply.body) ? reply.body : {};
 
       if (reply.status !== 200) throw oauthFailure(reply, "device sign-in");
@@ -758,9 +752,7 @@ export function createGateway(profile: Profile, options: GatewayOptions = {}): G
       const userCode = body.user_code;
       const verificationUri = verificationURL(body.verification_uri, profile.issuer);
       const complete =
-        body.verification_uri_complete === undefined
-          ? undefined
-          : verificationURL(body.verification_uri_complete, profile.issuer);
+        body.verification_uri_complete === undefined ? undefined : verificationURL(body.verification_uri_complete, profile.issuer);
       const expiresIn = body.expires_in;
 
       if (
@@ -841,11 +833,7 @@ export function createGateway(profile: Profile, options: GatewayOptions = {}): G
     },
 
     async refresh(refreshToken, signal) {
-      const reply = await post(
-        await tokenEndpoint(signal),
-        { grant_type: "refresh_token", refresh_token: refreshToken, resource },
-        signal,
-      );
+      const reply = await post(await tokenEndpoint(signal), { grant_type: "refresh_token", refresh_token: refreshToken, resource }, signal);
 
       if (reply.status === 200) return issue(reply, refreshToken);
 
@@ -997,11 +985,7 @@ interface LoopbackCallback {
    * carrying state, then closes; rejects when the sign-in is stopped. Tokens
    * redeemed after the caller stopped waiting go to discard instead.
    */
-  wait(
-    state: string,
-    redeem: (query: URLSearchParams) => Promise<Tokens>,
-    discard: (tokens: Tokens) => Promise<void>,
-  ): Promise<Tokens>;
+  wait(state: string, redeem: (query: URLSearchParams) => Promise<Tokens>, discard: (tokens: Tokens) => Promise<void>): Promise<Tokens>;
   submit(redirectUrl: string, redirectUri: string): void;
   cancel(): void;
 }
@@ -1093,8 +1077,7 @@ async function listenLoopback(name: string, stopped: AbortSignal): Promise<Loopb
           resolve(tokens);
         },
         (error: unknown) => {
-          const failure =
-            error instanceof GatewayError ? error : new GatewayError("protocol", "hepos Gateway: browser sign-in failed");
+          const failure = error instanceof GatewayError ? error : new GatewayError("protocol", "hepos Gateway: browser sign-in failed");
 
           answer?.(false, `${failure.message}. Return to your terminal and sign in again.`);
           reject(failure);
@@ -1166,8 +1149,7 @@ async function listenLoopback(name: string, stopped: AbortSignal): Promise<Loopb
 // page answers the browser with a small self-contained page: no script, no
 // external resource, nothing cached, nothing sent onward.
 function page(response: ServerResponse, status: number, ok: boolean, name: string, message: string): void {
-  const escape = (text: string) =>
-    displayText(text).replace(/[&<>"']/g, (c) => `&#${c.charCodeAt(0)};`);
+  const escape = (text: string) => displayText(text).replace(/[&<>"']/g, (c) => `&#${c.charCodeAt(0)};`);
   const title = ok ? `Signed in to ${name}` : `${name}: sign-in not completed`;
   const body =
     `<!doctype html><html lang="en"><head><meta charset="utf-8"><title>${escape(title)}</title>` +
@@ -1333,7 +1315,9 @@ class StatusFile {
     }));
   }
 
-  private update(change: (current: Status) => Omit<Status, "updated_at" | "version" | "client_id" | "session_expires_hint">): Promise<void> {
+  private update(
+    change: (current: Status) => Omit<Status, "updated_at" | "version" | "client_id" | "session_expires_hint">,
+  ): Promise<void> {
     const file = this.profile.status_file;
     if (file === undefined) return Promise.resolve();
 

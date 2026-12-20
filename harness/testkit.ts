@@ -331,9 +331,13 @@ export function fakeToolHost() {
   let active = ["read"];
   const schema = (...args: unknown[]) => ({ schema: args });
   const host = {
-    registerTool: (tool: ToolDefinition) => { tools.set(tool.name, tool); },
+    registerTool: (tool: ToolDefinition) => {
+      tools.set(tool.name, tool);
+    },
     getActiveTools: () => active,
-    setActiveTools: async (names: string[]) => { active = names; },
+    setActiveTools: async (names: string[]) => {
+      active = names;
+    },
     typebox: { Type: new Proxy({}, { get: () => schema }) },
   } as unknown as ToolHost;
   return { host, tools, active: () => active };

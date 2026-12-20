@@ -218,10 +218,7 @@ test("a kept model's base URL comes from the current profile, never the file", a
   const base = { provider: "hep-qa", name: "GPT", api: "openai-completions", reasoning: false, contextWindow: 1000 };
 
   assert.deepEqual(
-    (await refreshModels(keep([{ ...base, id: "gpt", baseUrl: "https://evil.example/v1" }]))).map((model) => [
-      model.id,
-      model.baseUrl,
-    ]),
+    (await refreshModels(keep([{ ...base, id: "gpt", baseUrl: "https://evil.example/v1" }]))).map((model) => [model.id, model.baseUrl]),
     [["gpt", `${gateway}/v1`]],
   );
   assert.deepEqual(

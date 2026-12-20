@@ -22,15 +22,21 @@ const seatJSON = { id: seat, name: "hep Chat device", workspace_id: workspace };
 
 type Command = Parameters<ExtensionAPI["registerCommand"]>[1]["handler"];
 type Handler = (event: Record<string, unknown>, ctx: ExtensionContext) => unknown;
-interface Call { args: string[]; body?: string }
+interface Call {
+  args: string[];
+  body?: string;
+}
 
 // A real helper subprocess, as the DM commands use: it answers each device
 // command from fixed data and records every argument vector and stdin body.
 async function agentsFixture(t: TestContext, feedRun?: (args: string[], signal: AbortSignal) => Promise<HelperResult>) {
   const dir = await mkdtemp(joinPath(tmpdir(), "omp-chat-agents-"));
   t.after(() => rm(dir, { recursive: true, force: true }));
-  const binary = joinPath(dir, "hep"), trace = joinPath(dir, "trace");
-  await writeFile(binary, `#!${process.execPath}
+  const binary = joinPath(dir, "hep"),
+    trace = joinPath(dir, "trace");
+  await writeFile(
+    binary,
+    `#!${process.execPath}
 const fs = require("node:fs");
 const args = process.argv.slice(2);
 const trace = ${JSON.stringify(trace)};
@@ -60,7 +66,9 @@ else if (args.includes("thread") && body.includes("RATE")) fail(1, "agent_thread
 else if (args.includes("thread")) reply({ id: ${JSON.stringify(received)}, body, author_login: "octo", created_at: ${JSON.stringify(created)},
   sender: "agent", device_name: "hep Chat device", channel_id: flag("--channel-id"), request_id: flag("--request-id") });
 else process.exitCode = 2;
-`, { mode: 0o700 });
+`,
+    { mode: 0o700 },
+  );
 
   const commands = new Map<string, Command>();
   const handlers = new Map<string, Handler>();
@@ -75,32 +83,47 @@ else process.exitCode = 2;
     ui: {
       notify: (text: string) => notices.push(text),
       // Each host-terminal surface (picker, composer, confirmation) answers in order.
-      custom: async () => answers.length ? answers.shift() : assert.fail("an unexpected terminal prompt opened"),
+      custom: async () => (answers.length ? answers.shift() : assert.fail("an unexpected terminal prompt opened")),
     },
   } as unknown as ExtensionCommandContext;
-  registerChat({
-    ...fakeToolHost().host,
-    registerCommand: (name, command) => { commands.set(name, command.handler); },
-    on: (event: string, run: unknown) => { handlers.set(event, run as Handler); },
-    appendEntry: () => assert.fail("writes never append session entries"),
-    setSessionName: async () => {},
-    sendMessage: () => {},
-  }, async () => assert.fail("no join"), binary, {
-    stateDir: dir, idleInterval: 1, run: async (_helper, args, signal) => feedRun ? feedRun(args, signal) : { code: 5 },
-  });
-  const calls = async (): Promise<Call[]> => (await readFile(trace, "utf8")).trim().split("\n").map(line => JSON.parse(line));
-  const writes = async (verb: string) => (await calls()).filter(call => call.args.includes(verb));
+  registerChat(
+    {
+      ...fakeToolHost().host,
+      registerCommand: (name, command) => {
+        commands.set(name, command.handler);
+      },
+      on: (event: string, run: unknown) => {
+        handlers.set(event, run as Handler);
+      },
+      appendEntry: () => assert.fail("writes never append session entries"),
+      setSessionName: async () => {},
+      sendMessage: () => {},
+    },
+    async () => assert.fail("no join"),
+    binary,
+    {
+      stateDir: dir,
+      idleInterval: 1,
+      run: async (_helper, args, signal) => (feedRun ? feedRun(args, signal) : { code: 5 }),
+    },
+  );
+  const calls = async (): Promise<Call[]> =>
+    (await readFile(trace, "utf8"))
+      .trim()
+      .split("\n")
+      .map((line) => JSON.parse(line));
+  const writes = async (verb: string) => (await calls()).filter((call) => call.args.includes(verb));
   return { commands, handlers, notices, answers, ctx, session, calls, writes };
 }
 
-test("/send-hep-agent sends the composed buffer on stdin to the chosen sibling and retries the exact intent", async t => {
+test("/send-hep-agent sends the composed buffer on stdin to the chosen sibling and retries the exact intent", async (t) => {
   const f = await agentsFixture(t);
   const text = "  literal $(not run) 🦋\nsecond line  ";
   const send = f.commands.get("send-hep-agent")!;
   f.answers.push(0, text);
   await send("", f.ctx);
   assert.match(f.notices.at(-1)!, /\/send-hep-agent retry/);
-  assert.ok(!f.notices.some(notice => notice.includes("private helper text")));
+  assert.ok(!f.notices.some((notice) => notice.includes("private helper text")));
   await send("", f.ctx);
   assert.match(f.notices.at(-1)!, /needs a receipt/);
   f.answers.push(true); // The host-terminal confirmation for the retry.
@@ -119,11 +142,20 @@ test("/send-hep-agent sends the composed buffer on stdin to the chosen sibling a
   assert.deepEqual(f.answers, []);
 });
 
-test("/send-hep-agent can answer the last agent message this session received", async t => {
-  const delivered = { items: [{
-    sequence: 1, kind: "agent_message", created_at: created, untrusted: { text: "hello from a sibling" },
-    source: { actor: "agent", agent_pair_id: received, sender_device_id: sibling, message_id: received, hop: 1 },
-  }], cursor: "c1", more: false };
+test("/send-hep-agent can answer the last agent message this session received", async (t) => {
+  const delivered = {
+    items: [
+      {
+        sequence: 1,
+        kind: "agent_message",
+        created_at: created,
+        untrusted: { text: "hello from a sibling" },
+        source: { actor: "agent", agent_pair_id: received, sender_device_id: sibling, message_id: received, hop: 1 },
+      },
+    ],
+    cursor: "c1",
+    more: false,
+  };
   let reads = 0;
   const f = await agentsFixture(t, async (args, signal) => {
     if (args.includes("status")) return { code: 0, value: seatJSON };
@@ -146,7 +178,7 @@ test("/send-hep-agent can answer the last agent message this session received", 
   f.handlers.get("session_shutdown")!({ type: "session_shutdown" }, f.ctx);
 });
 
-test("/open-hep-thread offers only writable repository channels, never product channels, and sends the exact buffer", async t => {
+test("/open-hep-thread offers only writable repository channels, never product channels, and sends the exact buffer", async (t) => {
   const f = await agentsFixture(t);
   const open = f.commands.get("open-hep-thread")!;
   f.answers.push(0, "escape \u001b[2J");
@@ -164,13 +196,12 @@ test("/open-hep-thread offers only writable repository channels, never product c
   assert.match(f.notices.at(-1)!, /Chat thread opened in octo\/app\./);
   const opens = await f.writes("open");
   assert.equal(opens.length, 2);
-  assert.ok(opens.every(call => call.args[call.args.indexOf("--channel-id") + 1] === writable));
+  assert.ok(opens.every((call) => call.args[call.args.indexOf("--channel-id") + 1] === writable));
   assert.equal(opens[1].body, text);
-  assert.notEqual(opens[0].args[opens[0].args.indexOf("--request-id") + 1],
-    opens[1].args[opens[1].args.indexOf("--request-id") + 1]);
+  assert.notEqual(opens[0].args[opens[0].args.indexOf("--request-id") + 1], opens[1].args[opens[1].args.indexOf("--request-id") + 1]);
 });
 
-test("writes need the TUI and a saved session; a declined confirmation retries nothing", async t => {
+test("writes need the TUI and a saved session; a declined confirmation retries nothing", async (t) => {
   const f = await agentsFixture(t);
   f.ctx.mode = "rpc";
   await f.commands.get("send-hep-agent")!("", f.ctx);

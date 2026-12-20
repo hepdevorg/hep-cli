@@ -12,13 +12,7 @@
 
 import type { Credential, Model, Plugin, Provider } from "@opencode/plugin";
 
-import {
-  createGateway,
-  type Gateway,
-  type GatewayModel,
-  loadProfile,
-  type Tokens,
-} from "./gateway.ts";
+import { createGateway, type Gateway, type GatewayModel, loadProfile, type Tokens } from "./gateway.ts";
 
 // The harness view lists no output limit; this is hep's OpenCode limit.
 const outputLimit = 16_384;
@@ -334,9 +328,7 @@ export function openCodeModel(gateway: Gateway, model: GatewayModel): Model.Info
     capabilities: { tools: true, input: ["text"], output: ["text"] },
     variants: messages
       ? messagesVariants(model, output)
-      : model.reasoningLevels
-          .filter((level) => level !== "none")
-          .map((level) => variant(level, { reasoningEffort: level })),
+      : model.reasoningLevels.filter((level) => level !== "none").map((level) => variant(level, { reasoningEffort: level })),
     time: { released: 0 },
     cost: [],
     status: "active",
@@ -408,7 +400,5 @@ function messagesVariants(model: GatewayModel, output: number): Variant[] {
 
   return model.reasoningLevels
     .filter((level) => !info.always || level !== "none")
-    .map((level) =>
-      level === "none" ? variant(level, { thinking: { type: "disabled" } }) : variant(level, { thinking, effort: level }),
-    );
+    .map((level) => (level === "none" ? variant(level, { thinking: { type: "disabled" } }) : variant(level, { thinking, effort: level })));
 }

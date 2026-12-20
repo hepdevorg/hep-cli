@@ -98,8 +98,7 @@ class Host {
 
           return this.active === undefined ? undefined : this.connection(this.active);
         },
-        resolve: async (connection: Connection) =>
-          connection.type === "credential" ? this.credentials.get(connection.id) : undefined,
+        resolve: async (connection: Connection) => (connection.type === "credential" ? this.credentials.get(connection.id) : undefined),
       },
     },
     provider: {
@@ -153,8 +152,7 @@ class Host {
   }
 }
 
-const oauth = (access: string, refresh = "r") =>
-  ({ type: "oauth", methodID: "device", access, refresh, expires: 0 }) as Credential.Value;
+const oauth = (access: string, refresh = "r") => ({ type: "oauth", methodID: "device", access, refresh, expires: 0 }) as Credential.Value;
 
 /** Signs host in as `sub` with credential `id` (active). */
 function signIn(host: Host, id: string, sub: string, refresh = `rt-${id}`) {
