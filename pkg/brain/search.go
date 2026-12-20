@@ -33,6 +33,10 @@ type SearchRequest struct {
 	History      bool     `json:"history,omitempty"`
 	Limit        int      `json:"limit,omitempty"`
 	Cursor       string   `json:"cursor,omitempty"`
+	// Match is "hybrid" (server default) or "keyword", which skips the embedding.
+	Match string `json:"match,omitempty"`
+	// Within is "chain" (server default) or "readable", every scope the caller can read.
+	Within string `json:"within,omitempty"`
 }
 
 // SearchItem describes a matched revision, which may be an alternative rather
@@ -41,6 +45,7 @@ type SearchItem struct {
 	ID           string   `json:"id"`
 	Path         string   `json:"path"`
 	Kind         string   `json:"kind"`
+	Title        string   `json:"title"`
 	State        string   `json:"state"`
 	Revision     int64    `json:"revision"`
 	Origin       string   `json:"origin"`

@@ -197,7 +197,8 @@ func TestBrainReleaseHealthAndDecision(t *testing.T) {
 		w.Header().Set("Content-Type", "application/json")
 		fmt.Fprint(
 			w,
-			`{"counts":{"never_used":1,"stale":2,"pending_retirement":3,"mandatory_flagged":4,"quarantined":5},"items":[],"next_cursor":"next"}`,
+			`{"counts":{"never_used":1,"stale":2,"pending_retirement":3,"mandatory_flagged":4,"quarantined":5,`+
+				`"suspended":0,"contested":0,"provisional":0},"composition":[],"items":[],"next_cursor":"next"}`,
 		)
 	})
 
