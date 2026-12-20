@@ -88,7 +88,41 @@ type Lean struct {
 	Acceptance  string   `json:"acceptance"`
 	Answers     []Answer `json:"answers,omitempty"`
 	AnswersNext int64    `json:"answers_next,omitempty"`
+	Plan        *Plan    `json:"plan,omitempty"`
 	Lease       *Lease   `json:"lease,omitempty"`
+}
+
+// Criterion is one criterion of a planned epic: ID (AC-1) and text. In a
+// planned epic's own plan, Tasks are the tasks covering it (absent when none
+// does) and, once the epic is completed, Evidence is the proof its completion
+// recorded for the criterion.
+type Criterion struct {
+	ID       string     `json:"id"`
+	Text     string     `json:"text"`
+	Tasks    []Covering `json:"tasks,omitempty"`
+	Evidence string     `json:"evidence,omitempty"`
+}
+
+// Covering is a task covering a criterion in an epic's plan. Outcome is
+// "open" until the task closes, then "done", or "canceled" when it closed in
+// the workspace's default canceled status.
+type Covering struct {
+	ID      string `json:"id"`
+	Status  string `json:"status"`
+	Outcome string `json:"outcome"`
+}
+
+// Plan tells a worker what its task is for: the epic, the revision of its
+// plan a person approved (the epic's current one until a gate approves it)
+// and the criteria the task (or a sub-task's task) covers. Set on a claim or
+// a show of a task with coverage. On a planned epic (claimed once its tasks
+// are closed) it is the whole plan: every criterion with the tasks covering
+// it, the first 500 pairs, TasksOmitted counting the rest.
+type Plan struct {
+	Epic         string      `json:"epic"`
+	Revision     int64       `json:"revision"`
+	Criteria     []Criterion `json:"criteria"`
+	TasksOmitted int         `json:"tasks_omitted,omitempty"`
 }
 
 // Answers is a page of the answers an item waits on and the cursor of the
@@ -154,6 +188,8 @@ type NewItem struct {
 	Assignee   string     `json:"assignee,omitempty"`
 	DeferUntil *time.Time `json:"defer_until,omitempty"`
 	Links      []NewLink  `json:"links,omitempty"`
+	// Covers are the criteria of the parent planned epic this task covers.
+	Covers []string `json:"covers,omitempty"`
 }
 
 // Patch changes an item; nil fields are kept. IfRev must match when set.
@@ -170,16 +206,56 @@ type Patch struct {
 	DeferUntil *time.Time `json:"defer_until,omitempty"`
 	ClearDefer bool       `json:"clear_defer,omitempty"`
 	Parent     *string    `json:"parent,omitempty"`
+	// Covers replaces a task's coverage; [] clears it.
+	Covers *[]string `json:"covers,omitempty"`
+	// Regate carries the gate of a change to a planned epic's body or
+	// acceptance: an ask of one question, which approves the epic at the
+	// revision the update writes (approves may be left out: the server sets it,
+	// and a given one must name that epic and revision). It is required once a
+	// gate approved the plan or while one is unanswered; an unanswered gate is
+	// revised instead of a new one asked.
+	Regate *Ask `json:"regate,omitempty"`
 }
 
-// Complete closes a claimed task: outcome done or canceled, a note, the
-// discovered work, and the filter of the next claim when wanted.
+// Updated is update's answer: the new revision and, for a regate, the gate
+// asked or revised.
+type Updated struct {
+	Rev  int64  `json:"rev"`
+	Gate string `json:"gate,omitempty"`
+}
+
+// Evidence is the proof, in Markdown (1 to 2,000 bytes), that one criterion
+// of a planned epic holds.
+type Evidence struct {
+	Criterion string `json:"criterion"`
+	Proof     string `json:"proof"`
+}
+
+// Complete closes a claimed task or epic: outcome done or canceled, a note,
+// the discovered work, and the filter of the next claim when wanted.
+// Completing a planned epic as done requires Evidence with every current
+// criterion exactly once (422 missing_evidence otherwise); it is refused for
+// anything else.
 type Complete struct {
+	Lease      int64      `json:"lease"`
+	Outcome    string     `json:"outcome,omitempty"`
+	Note       string     `json:"note,omitempty"`
+	Evidence   []Evidence `json:"evidence,omitempty"`
+	Discovered []NewItem  `json:"discovered,omitempty"`
+	ClaimNext  *Filter    `json:"claim_next,omitempty"`
+}
+
+// Release gives a claimed task or epic back with a reason and files the work
+// discovered meanwhile, under the epic itself or, for a task, its parent.
+type Release struct {
 	Lease      int64     `json:"lease"`
-	Outcome    string    `json:"outcome,omitempty"`
-	Note       string    `json:"note,omitempty"`
+	Reason     string    `json:"reason,omitempty"`
 	Discovered []NewItem `json:"discovered,omitempty"`
-	ClaimNext  *Filter   `json:"claim_next,omitempty"`
+}
+
+// Released is release's answer: the discovered items' IDs.
+type Released struct {
+	Discovered []string `json:"discovered"`
 }
 
 // Completion is complete's answer.
@@ -197,15 +273,27 @@ type Option struct {
 	Reason      string `json:"reason,omitempty"`
 }
 
+// Approves makes a question a gate: it approves the plan of Epic at Revision,
+// the epic's current revision. The question must block the epic and have
+// exactly one option with the key approve.
+type Approves struct {
+	Epic     string `json:"epic"`
+	Revision int64  `json:"revision"`
+	// Project is the epic's project; reads set it, an ask leaves it out.
+	Project string `json:"project,omitempty"`
+}
+
 // Question is one decision of a set; After names earlier questions (indexes).
+// Approves makes it a gate; at most one question of a set is one.
 type Question struct {
-	Question    string   `json:"question"`
-	Context     string   `json:"context,omitempty"`
-	Options     []Option `json:"options"`
-	AllowsOther *bool    `json:"allows_other,omitempty"`
-	Answerers   string   `json:"answerers,omitempty"`
-	People      []string `json:"people,omitempty"`
-	After       []int    `json:"after,omitempty"`
+	Question    string    `json:"question"`
+	Context     string    `json:"context,omitempty"`
+	Options     []Option  `json:"options"`
+	AllowsOther *bool     `json:"allows_other,omitempty"`
+	Answerers   string    `json:"answerers,omitempty"`
+	People      []string  `json:"people,omitempty"`
+	After       []int     `json:"after,omitempty"`
+	Approves    *Approves `json:"approves,omitempty"`
 }
 
 // Ask is a decision set and the items it blocks.
@@ -253,8 +341,10 @@ type Item struct {
 	Priority      int             `json:"priority"`
 	Labels        []string        `json:"labels"`
 	Skills        []string        `json:"skills"`
+	Covers        []string        `json:"covers,omitempty"`
 	Assignee      string          `json:"assignee,omitempty"`
 	Parent        string          `json:"parent,omitempty"`
+	Epic          string          `json:"epic,omitempty"`
 	Project       string          `json:"project,omitempty"`
 	DeferUntil    *time.Time      `json:"defer_until,omitempty"`
 	Rev           int64           `json:"rev"`
@@ -277,9 +367,54 @@ type Item struct {
 	CommentsNext  int64           `json:"comments_next,omitempty"`
 	History       []Event         `json:"history"`
 	Decision      json.RawMessage `json:"decision,omitempty"`
+	// PlanReview is a planned epic's gate, last approval and removed
+	// criteria, beside its plan.
+	PlanReview *PlanReview `json:"plan_review,omitempty"`
 	// ExternalState and ExternalURL describe an external blocker.
 	ExternalState string `json:"external_state,omitempty"`
 	ExternalURL   string `json:"external_url,omitempty"`
+}
+
+// PlanGate is the newest gate of a planned epic: waiting, approved or
+// changes_requested. Revision is the revision of the plan it asks (or asked)
+// a person to approve.
+type PlanGate struct {
+	ID         string     `json:"id"`
+	State      string     `json:"state"`
+	Revision   int64      `json:"revision"`
+	AnsweredBy string     `json:"answered_by,omitempty"`
+	AnsweredAt *time.Time `json:"answered_at,omitempty"`
+}
+
+// PlanApproval is the gate whose answer a plan's approved revision is, with
+// who approved it and when. Body and Acceptance are the text approved, set
+// only where the plan has changed since: an unset one is the current text.
+type PlanApproval struct {
+	Gate       string    `json:"gate"`
+	Revision   int64     `json:"revision"`
+	By         string    `json:"by"`
+	At         time.Time `json:"at"`
+	Body       *string   `json:"body,omitempty"`
+	Acceptance *string   `json:"acceptance,omitempty"`
+}
+
+// RemovedCriterion is a criterion a planned epic no longer declares that
+// tasks covered. Text and RemovedIn (the revision whose edit dropped it) are
+// left out when no edit in the epic's history shows them.
+type RemovedCriterion struct {
+	ID        string     `json:"id"`
+	Text      string     `json:"text,omitempty"`
+	RemovedIn int64      `json:"removed_in,omitempty"`
+	Tasks     []Covering `json:"tasks"`
+}
+
+// PlanReview is what a reader of a planned epic needs beside its plan, on its
+// full read: the newest gate, the last approval with the text approved and
+// the criteria since removed that closed tasks covered.
+type PlanReview struct {
+	Gate     *PlanGate          `json:"gate,omitempty"`
+	Approved *PlanApproval      `json:"approved,omitempty"`
+	Removed  []RemovedCriterion `json:"removed,omitempty"`
 }
 
 // Comments is a page of an item's comments and the cursor of the next page

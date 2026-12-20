@@ -189,6 +189,7 @@ func (t todoCommands) done() *cobra.Command {
 		filter   client.Filter
 		next     bool
 		file     string
+		evidence string
 	)
 
 	cmd := t.operation("done ID", "Complete a claim and optionally file discovered work and claim again", 1, 1,
@@ -202,6 +203,7 @@ func (t todoCommands) done() *cobra.Command {
 	flags.StringVar(&complete.Outcome, "outcome", "", "Completion outcome (done or canceled; default done)")
 	flags.StringVar(&complete.Note, "note", "", "Completion note")
 	flags.StringVar(&file, "discovered", "", "JSON array of new items (file or - for stdin)")
+	flags.StringVar(&evidence, "evidence", "", "JSON array of {criterion, proof} for a planned epic (file or -)")
 	flags.BoolVar(&next, "next", false, "Claim the next matching task in the same operation")
 	todoFilterFlags(flags, &filter)
 
@@ -218,6 +220,12 @@ func (t todoCommands) done() *cobra.Command {
 			complete.ClaimNext = &filter
 		}
 
+		if cmd.Flags().Changed("evidence") {
+			if err := readTodoJSON(cmd, evidence, &complete.Evidence); err != nil {
+				return err
+			}
+		}
+
 		if cmd.Flags().Changed("discovered") {
 			return readTodoJSON(cmd, file, &complete.Discovered)
 		}
@@ -230,18 +238,29 @@ func (t todoCommands) done() *cobra.Command {
 
 func (t todoCommands) release() *cobra.Command {
 	var (
-		lease  int64
-		reason string
+		release    client.Release
+		discovered string
 	)
 
 	cmd := t.operation("release ID", "Give a claimed task back to the queue", 1, 1,
 		func(ctx context.Context, c *client.Client, args []string) (any, error) {
-			return todoReleased{ID: args[0]}, c.Release(ctx, args[0], lease, reason)
+			released, err := c.Release(ctx, args[0], release)
+
+			return todoReleased{ID: args[0], Discovered: released.Discovered}, err
 		})
-	cmd.Flags().Int64Var(&lease, "lease", 0, "Fencing token from claim (required)")
-	cmd.Flags().StringVar(&reason, "reason", "", "Reason for giving back the claim")
-	cmd.PreRunE = func(_ *cobra.Command, _ []string) error {
-		return todoLeaseValid(lease, 0, true)
+	cmd.Flags().Int64Var(&release.Lease, "lease", 0, "Fencing token from claim (required)")
+	cmd.Flags().StringVar(&release.Reason, "reason", "", "Reason for giving back the claim")
+	cmd.Flags().StringVar(&discovered, "discovered", "", "JSON array of new items found meanwhile (file or -)")
+	cmd.PreRunE = func(cmd *cobra.Command, _ []string) error {
+		if err := todoLeaseValid(release.Lease, 0, true); err != nil {
+			return err
+		}
+
+		if cmd.Flags().Changed("discovered") {
+			return readTodoJSON(cmd, discovered, &release.Discovered)
+		}
+
+		return nil
 	}
 
 	return cmd
@@ -249,7 +268,9 @@ func (t todoCommands) release() *cobra.Command {
 
 // todoError maps a Todo answer to an exit code and a message. It never echoes
 // server detail or an unknown code: either could contain a credential or item
-// text. A key's refusals name what to do in Accounts (accounts ADR 0015).
+// text. The plan problems print their stable code and a fixed hint instead of
+// the detail, which can echo what the caller sent. A key's refusals name what
+// to do in Accounts (accounts ADR 0015).
 func todoError(err error, auth todoAuth) error {
 	var problem *client.Error
 
@@ -297,6 +318,8 @@ func todoError(err error, auth todoAuth) error {
 	switch problem.Code {
 	case "product_inactive", "projection_pending":
 		return exit.New(exit.Blocked, "Todo: "+problem.Code)
+	case "invalid_coverage", "plan_approved", "covered_criteria", "missing_evidence":
+		return exit.New(code, "Todo: "+problem.Code+": "+todoPlanHints[problem.Code])
 	case "authentication_required", "access_denied", "read_only", "not_found", "invalid", "cycle",
 		"graph_too_large", "lease_lost", "not_ready", "revision_conflict", "stale_decision", "stale_answer",
 		"product_not_allowed", "suite_token_refused", "foreign_product", "rate_limited", "too_large":
@@ -310,10 +333,22 @@ func todoError(err error, auth todoAuth) error {
 	return exit.New(code, fmt.Sprintf("Todo request failed (HTTP %d)", problem.Status))
 }
 
+// todoPlanHints are the fixed, actionable hints of the plan problems.
+var todoPlanHints = map[string]string{
+	"invalid_coverage": "a covered criterion is not one of the parent epic's criteria",
+	"plan_approved": "a person approved this plan; change its body or acceptance with " +
+		"`update --regate FILE` to ask for a new approval",
+	"covered_criteria": "the change drops a criterion an open task covers; " +
+		"move the task's coverage first with `update --covers`",
+	"missing_evidence": "complete the epic with `--evidence FILE`: one proof for every current criterion, " +
+		"each exactly once",
+}
+
 type todoHeartbeat struct {
 	ExpiresAt time.Time `json:"expires_at"`
 }
 
 type todoReleased struct {
-	ID string `json:"id"`
+	ID         string   `json:"id"`
+	Discovered []string `json:"discovered,omitempty"`
 }
