@@ -27,12 +27,12 @@ define install-vxc-tool
 endef
 GO_PACKAGES := ./cmd/... ./harness/... ./internal/... ./pkg/...
 # The harness extensions (harness/*.ts) run their tests on Node's built-in
-# type stripping and type-check against the pinned harness packages in
+# type stripping, type-check with tsrs against the pinned harness packages in
 # harness/package-lock.json (development only; the extensions have no runtime
-# dependencies).
+# dependencies) and are linted with oxlint and formatted with oxfmt.
 NODE ?= node
 NPM ?= npm
-HARNESS_TSC := harness/node_modules/.bin/tsc
+HARNESS_TSRS := harness/node_modules/.bin/tsrs
 # Release builds: built without cgo, path-free and build-ID-free, on the
 # go.mod toolchain with pinned target levels, no inherited GOFLAGS, no Go
 # workspace and the public module proxy and checksum database, so two builds
@@ -52,7 +52,7 @@ GORELEASER ?= goreleaser
 GORELEASER_VERSION := 2.20.6
 PUBLIC_RELEASE = $(RELEASE_ENV) GORELEASER_CURRENT_TAG=$(VERSION) "$(GORELEASER)" release --clean --parallelism 2
 
-.PHONY: help tools need-vxlint need-vxfmt need-vtc need-vxtest need-node need-version need-clean need-goreleaser fmt fmt-check lint lint-go test test-vx test-installer harness-deps ts-check ts-test race build build-release release reproducible stage-public-assets release-snapshot release-public gate-fast-setup gate-fast gate-release
+.PHONY: help tools need-vxlint need-vxfmt need-vtc need-vxtest need-node need-version need-clean need-goreleaser fmt fmt-check lint lint-go test test-vx test-installer harness-deps ts-check ts-lint ts-fmt ts-fmt-check ts-test race build build-release release reproducible stage-public-assets release-snapshot release-public gate-fast-setup gate-fast gate-release
 help:
 	@printf '%s\n' \
 	  'make tools         Install the pinned vxlint, vxfmt, vxtest and VTC tools' \
@@ -61,8 +61,11 @@ help:
 	  'make lint          Strict lint, tests included' \
 	  'make test          Run behavior checks' \
 	  'make test-vx       Run the behavior checks through vxtest (preview; make test is the gate)' \
-	  'make ts-check      Type-check the harness extensions against the pinned harness packages' \
-	  'make ts-test       Run the harness extension tests (Node 23.6 or later)' \
+	  'make ts-check      Type-check the harness extensions with tsrs against the pinned harness packages' \
+	  'make ts-lint       Lint the harness extensions with type-aware oxlint' \
+	  'make ts-fmt        Format the harness extensions with oxfmt' \
+	  'make ts-fmt-check  Check the harness extensions'"'"' formatting without rewriting' \
+	  'make ts-test       Run the harness extension tests (Node 22.18 or later)' \
 	  'make race          Run behavior checks under the race detector' \
 	  'make build         Build the hep command into .local/hep' \
 	  'make release VERSION=v0.1.0-qa.1       Build private QA assets from a clean checkout of a commit on origin/main' \
@@ -70,7 +73,7 @@ help:
 	  'make release-snapshot  Build public release assets and local Docker images without publishing' \
 	  'make release-public VERSION=v0.1.0    Publish a GitHub release, Homebrew formula and GHCR image from a tagged commit on origin/main' \
 	  'make gate-fast-setup  Install the tools and dependencies for the offline fast gate' \
-	  'make gate-fast     Offline fmt-check, lint, test, test-installer, ts-check, ts-test' \
+	  'make gate-fast     Offline fmt-check, lint, test, test-installer, ts-check, ts-lint, ts-fmt-check, ts-test' \
 	  'make gate-release  gate-fast, race, reproducible'
 tools: need-vxlint need-vxfmt need-vxtest need-vtc
 need-vxlint:
@@ -115,16 +118,22 @@ test-vx: need-vxtest
 test-installer:
 	sh scripts/test-install.sh
 need-node:
-	@$(NODE) -e 'process.exit(process.features.typescript ? 0 : 1)' 2>/dev/null || { printf '%s\n' 'Node 23.6 or later (built-in TypeScript type stripping) is required; set NODE.' >&2; exit 1; }
+	@$(NODE) -e 'process.exit(process.features.typescript ? 0 : 1)' 2>/dev/null || { printf '%s\n' 'Node 22.18 or later (built-in TypeScript type stripping) is required; set NODE.' >&2; exit 1; }
 # npm ci always installs devDependencies here (--include=dev overrides an
-# inherited NODE_ENV=production or omit=dev), and the target is the tsc it
+# inherited NODE_ENV=production or omit=dev), and the target is the tsrs it
 # provides, so a partial or production-only install is redone.
-$(HARNESS_TSC): harness/package.json harness/package-lock.json
+$(HARNESS_TSRS): harness/package.json harness/package-lock.json
 	$(NPM) ci --prefix harness --include=dev --ignore-scripts --no-audit --no-fund
 	@test -x "$@" && touch "$@"
-harness-deps: need-node $(HARNESS_TSC)
+harness-deps: need-node $(HARNESS_TSRS)
 ts-check: harness-deps
-	$(HARNESS_TSC) -p harness
+	$(NPM) run --prefix harness typecheck
+ts-lint: harness-deps
+	$(NPM) run --prefix harness lint
+ts-fmt: harness-deps
+	$(NPM) run --prefix harness format
+ts-fmt-check: harness-deps
+	$(NPM) run --prefix harness format:check
 ts-test: need-node need-vtc
 	NODE="$(NODE)" $(VTC_RUN) --gate checks ts-test
 build:
@@ -194,6 +203,6 @@ gate-fast: export GONOPROXY := none
 gate-fast: export GOVCS := *:off
 gate-fast: export GOSUMDB := off
 gate-fast: export npm_config_offline := true
-gate-fast: lint test test-installer ts-check ts-test
+gate-fast: lint test test-installer ts-check ts-lint ts-fmt-check ts-test
 gate-release: gate-fast race
 	@$(MAKE) --no-print-directory reproducible VERSION=$${VERSION:-v0.0.0-gate}
