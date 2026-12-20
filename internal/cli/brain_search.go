@@ -16,7 +16,10 @@ import (
 )
 
 func (c *brainCommands) search() *cobra.Command {
-	var input brainclient.SearchRequest
+	var (
+		input              brainclient.SearchRequest
+		keyword, allScopes bool
+	)
 
 	cmd := &cobra.Command{
 		Use: "search <query>", Short: "Find effective Brain memory and displaced alternatives", Args: brainArgs(1, 1),
@@ -28,10 +31,25 @@ func (c *brainCommands) search() *cobra.Command {
 			request := input
 			request.Query = args[0]
 
+			if keyword {
+				request.Match = "keyword"
+			}
+
+			if allScopes {
+				if request.Project != "" || len(request.Scopes) != 0 {
+					return exit.New(exit.Usage, "use --all-scopes without --project or --scope")
+				}
+
+				request.Within = "readable"
+			}
+
 			return c.runSearch(cmd, "/v1/search", &request)
 		},
 	}
 	brainSearchFlags(cmd, &input)
+	cmd.Flags().BoolVar(&keyword, "keyword", false, "Match keywords only, without an embedding or its hepg charge")
+	cmd.Flags().BoolVar(&allScopes, "all-scopes", false,
+		"Search every scope you can read instead of your resolution chain")
 
 	return cmd
 }

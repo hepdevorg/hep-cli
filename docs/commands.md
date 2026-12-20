@@ -24,10 +24,11 @@
 | `hep brain dream-policy`, `hep brain dream-history`, `hep brain dream-run`, `hep brain dream-review` | [Inspect or manage Brain dreaming](#brain-dreaming) |
 | `hep brain init [--project SLUG]`, `hep brain sync [--dry-run\|--check]` | Select one project and render [Brain instructions](#brain-instructions) in a Git checkout |
 | `hep brain context\|recall [--project SLUG]` | Retrieve readable Brain memory, optionally for one project |
-| `hep brain search QUERY`, `hep brain related ID`, `hep brain related --stdin` | [Search Brain](#search-brain) for matches, alternatives and past revisions |
+| `hep brain search QUERY [--keyword] [--all-scopes]`, `hep brain related ID`, `hep brain related --stdin` | [Search Brain](#search-brain) for matches, alternatives and past revisions |
+| `hep brain health [--filter CATEGORY] [--cursor CURSOR] [--limit N]` | [Read vault health](#brain-health) counts, composition and items you can read |
 | `hep brain compare --stdin`, `hep brain capture --stdin [--compare]` | [Compare and capture](#compare-and-capture) a shared decision or learning |
 | `hep brain attest\|challenge\|findings\|resolve-objection --stdin` | [Report evidence](#report-brain-evidence) for an exact revision |
-| `hep brain activity [--since INSTANT] [--cursor CURSOR] [--limit N]` | [Read changes](#brain-activity-and-revert-previews) to entries you authored or evaluated |
+| `hep brain activity [--involvement authored\|evaluated\|readable] [--since INSTANT\|DURATION] [--cursor CURSOR] [--limit N]` | [Read changes](#brain-activity-and-revert-previews) to entries you are involved in or can read |
 | `hep brain revert-preview --session-id UUID` | [Inspect a possible revert](#brain-activity-and-revert-previews) without applying it |
 | `hep publish <command> [--env qa\|prod]` | Publish folders and `.html`/`.md` files as Documents at `{base}/{slug}/` with hepos Publish; see [Publish commands](#hep-publish) |
 | `hep chat <command> [--workspace NAME\|ID] [--env]` | Read and post in hepos Chat, in the workspace of hep's sign-in unless `--workspace` names another; see [Chat commands](#hep-chat) |
@@ -94,7 +95,14 @@ hep brain search "session expiry" --project accounts --limit 5 --cursor "$cursor
 hep brain search "expiry" --history --state accepted,superseded --scope /company
 hep brain related "$item_id" --origin human --changed-since 2026-01-01T00:00:00Z
 hep brain related --stdin --json < draft.txt
+hep brain search "refund" --keyword --all-scopes
 ```
+
+`--keyword` matches keywords only: it makes no embedding call and has no hepg
+charge. `--all-scopes` searches every scope you can read instead of your
+resolution chain; it can't be combined with `--project` or `--scope`. Each hit
+shows its title as data and its state in words. A suspended hit shows its title
+and `STOP: do not follow this entry.`, never its body.
 
 `search` shows effective guidance alongside displaced alternatives. `related`
 also includes other readable states. Give it one item UUID or pipe in a
@@ -246,19 +254,48 @@ The other evidence commands take the same `item_id`, `revision`, `session_id`,
 - `hep brain resolve-objection` needs `objection_id` and an authorized `action`:
   `retract`, `correct`, `rule`, `void`, `verify` or `dismiss`.
 
+### Brain health
+
+```sh
+hep brain health
+hep brain health --filter suspended --limit 20 --json
+```
+
+`health` counts the current shared entries you can read in each category:
+`never_used`, `stale`, `pending_retirement`, `mandatory_flagged`, `quarantined`,
+`suspended`, `contested` and `provisional`. Composition breaks those entries
+down by level (company, division, team, project), kind, enforcement (learnings
+only) and state. `--filter` lists the items in one category, with state in words
+and title (no title for quarantined items). A suspended item shows `STOP: do not
+follow this entry.`. `--limit` takes 1–100 items (default 50). `--json` prints
+the API response.
+
 ### Brain activity and revert previews
 
 ```sh
 hep brain activity --since 2026-01-01T00:00:00Z --limit 20 --json
 hep brain activity --since 2026-01-01T00:00:00Z --limit 20 --cursor "$cursor" --json
+hep brain activity --involvement readable --since 7d
 hep brain revert-preview --session-id "$session_id"
 ```
 
 `activity` is on demand. Repeat the same window with the returned `next_cursor`;
-hep doesn't store it. Each event gives `id`, `item_id`, `revision`, `event` and
-`at`. Inspect an entry with `hep brain show ID --revisions`. `--limit` takes 1–100
-events (default 50). Instead of flags, use `--stdin` with `since`, `limit` and
-`cursor` as optional JSON fields.
+hep doesn't store it. Without `--involvement` it shows entries you authored,
+evaluated or were escalated; `--involvement authored` or `evaluated` narrows
+that. `--involvement readable` shows every change on shared entries you can read
+now; its `--since` defaults to 30 days and must be less than 90 days ago. Brain
+measures the 90 days when it receives the request, so hep refuses anything
+within a minute of 90 days (including `90d`); use `89d` for the widest window.
+`--since` takes an RFC3339 instant or a duration such as `7d` or `12h`.
+
+Each event shows its time (relative and exact UTC), event, kind, scope and state
+in words, then its title as data, who made a revision (`by a person`, `by an
+agent` or `imported`) and your part in the entry. Notes appear only when you are
+involved. `--json` prints the API response, including `id`, `item_id`,
+`revision`, `event`, `at`, `kind`, `origin` and `involvement`. Inspect an entry
+with `hep brain show ID --revisions`. `--limit` takes 1–100 events (default 50).
+Instead of flags, use `--stdin` with `since`, `limit`, `cursor` and
+`involvement` as optional JSON fields.
 
 A signed-in maintainer can inspect a revert by **one** selector: `--session-id`,
 `--person`, `--dream-run-id` (UUIDs) or a `--since` and `--until` RFC3339 pair.

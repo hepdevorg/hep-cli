@@ -72,7 +72,7 @@ func TestBrainActivityResumesSameWindow(t *testing.T) {
 	})
 	out, _ := brainExecute(t, env, "", exit.OK, "activity", "--since", since, "--cursor", "more+/=", "--limit", "8")
 
-	for _, field := range []string{searchID, brainOperation, "revision 2", "challenge", since, "Next cursor: next+/="} {
+	for _, field := range []string{searchID, brainOperation, "revision 2", "challenge", "(2026-01-02T09:30:00Z)", "Next cursor: next+/="} {
 		if !strings.Contains(out, field) {
 			t.Errorf("activity omitted %s", field)
 		}
