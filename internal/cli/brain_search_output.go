@@ -5,57 +5,12 @@ import (
 	"fmt"
 	"strings"
 
-	"github.com/bytedance/sonic"
 	"github.com/spf13/cobra"
 
 	brainclient "github.com/hepdevorg/hep-cli/pkg/brain"
 )
 
-type brainSearchItem struct {
-	ID           string   `json:"id"`
-	Path         string   `json:"path"`
-	Kind         string   `json:"kind"`
-	State        string   `json:"state"`
-	Revision     int64    `json:"revision"`
-	Origin       string   `json:"origin"`
-	Enforcement  string   `json:"enforcement"`
-	Effective    *bool    `json:"effective"`
-	Reason       string   `json:"reason"`
-	OverriddenBy string   `json:"overridden_by"`
-	Supersedes   []string `json:"supersedes"`
-	Overrides    []string `json:"overrides"`
-	Provenance   struct {
-		User    string `json:"user"`
-		Client  string `json:"client"`
-		Session string `json:"session"`
-		Key     string `json:"key"`
-		Agent   string `json:"agent"`
-	} `json:"provenance"`
-	Score struct {
-		KeywordRank *int     `json:"keyword_rank"`
-		VectorRank  *int     `json:"vector_rank"`
-		Cosine      *float64 `json:"cosine"`
-		RRF         *float64 `json:"rrf"`
-	} `json:"score"`
-}
-
-func printBrainSearch(cmd *cobra.Command, result brainclient.JSONResult) error {
-	var page struct {
-		Text  *string           `json:"text"`
-		Items []brainSearchItem `json:"items"`
-		Next  string            `json:"next_cursor"`
-	}
-	if sonic.Unmarshal(result.Body, &page) != nil || page.Text == nil {
-		return brainclient.ErrResponse
-	}
-
-	for i := range page.Items {
-		item := &page.Items[i]
-		if !brainclient.ValidID(item.ID) || item.Revision < 1 || item.Effective == nil || item.Score.RRF == nil {
-			return brainclient.ErrResponse
-		}
-	}
-
+func printBrainSearch(cmd *cobra.Command, page *brainclient.SearchResponse) error {
 	out := bufio.NewWriter(cmd.OutOrStdout())
 
 	for line := range strings.SplitAfterSeq(*page.Text, "\n") {
@@ -71,20 +26,29 @@ func printBrainSearch(cmd *cobra.Command, result brainclient.JSONResult) error {
 	}
 
 	for i := range page.Items {
-		page.Items[i].writeDetails(out)
+		writeSearchDetails(out, &page.Items[i])
 	}
 
-	if page.Next != "" {
-		fmt.Fprintf(out, "Next cursor: %s\n", terminalText(page.Next))
+	if len(page.Items) == 0 && page.NextCursor == "" && *page.Text == "" {
+		fmt.Fprintln(out, "No matches. This is not proof of absence. Try other terms or broader filters.")
+	}
+
+	if page.NextCursor != "" {
+		fmt.Fprintf(out, "Next cursor: %s\n", terminalText(page.NextCursor))
 	}
 
 	return out.Flush()
 }
 
-func (item *brainSearchItem) writeDetails(out *bufio.Writer) {
+func writeSearchDetails(out *bufio.Writer, item *brainclient.SearchItem) {
 	fmt.Fprintf(out, "%s  %s  revision %d  %s  %s\n", item.ID, terminalText(item.Kind), item.Revision,
 		terminalText(item.Path), terminalText(item.State))
 	fmt.Fprintf(out, "  effective=%t  %s\n", *item.Effective, terminalText(item.Reason))
+
+	if !*item.Effective {
+		fmt.Fprintln(out, "  Alternative only. Not effective guidance.")
+	}
+
 	fmt.Fprintf(out, "  origin=%s", terminalText(item.Origin))
 
 	field := func(label, value string) {
@@ -93,7 +57,10 @@ func (item *brainSearchItem) writeDetails(out *bufio.Writer) {
 		}
 	}
 	field("enforcement", item.Enforcement)
+	field("match_basis", item.MatchBasis)
+	field("next_action", item.NextAction)
 	field("overridden_by", item.OverriddenBy)
+	field("superseded_by", item.SupersededBy)
 	field("author", item.Provenance.User)
 	field("client", item.Provenance.Client)
 	field("session", item.Provenance.Session)

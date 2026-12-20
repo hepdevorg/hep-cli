@@ -17,76 +17,66 @@ import (
 	"github.com/hepdevorg/hep-cli/internal/exit"
 )
 
-type brainRetrieval struct {
-	brainSearch
-	Project   string   `json:"project,omitempty"`
-	Paths     []string `json:"paths,omitempty"`
-	Languages []string `json:"languages,omitempty"`
-	Query     string   `json:"query,omitempty"`
-	Kinds     []string `json:"kinds,omitempty"`
-	AsOf      string   `json:"as_of,omitempty"`
-	Budget    int      `json:"budget_tokens"`
-}
-
-func (c *brainCommands) retrieve(name, short, endpoint string) *cobra.Command {
-	var (
-		input brainRetrieval
-		stdin bool
-	)
+func (c *brainCommands) retrieve(name, short string) *cobra.Command {
+	var input brainclient.ContextRequest
 
 	cmd := &cobra.Command{Use: name, Short: short, Args: noArgs}
-	switch name {
-	case "recall":
+	if name == "recall" {
 		cmd.Use, cmd.Args = "recall [query]", brainArgs(0, 1)
-	case "search":
-		cmd.Use, cmd.Args = "search <query>", brainArgs(1, 1)
-		input.flags(cmd)
-	case "related":
-		cmd.Use, cmd.Args = "related [item-id | --stdin]", brainArgs(0, 1)
-		cmd.Flags().BoolVar(&stdin, "stdin", false, "Read a plain-text draft from stdin (up to 4096 bytes)")
-		input.flags(cmd)
-	default:
+	} else {
 		cmd.Flags().StringVar(&input.Query, "query", "", "Include memory relevant to this query")
 	}
 
-	cmd.Flags().StringVar(&input.Project, "project", "", "Brain project slug, for example accounts")
-	cmd.Flags().StringArrayVar(&input.Paths, "path", nil, "Checkout-relative path (repeatable)")
-	cmd.Flags().StringSliceVar(&input.Languages, "language", nil, "Filter by language (comma-separated or repeatable)")
-	cmd.Flags().StringSliceVar(&input.Kinds, "kind", nil, "Filter by decision, learning, or preference")
-	cmd.Flags().StringVar(&input.AsOf, "as-of", "", "Read at a YYYY-MM-DD UTC date or an RFC3339 instant")
-	cmd.Flags().IntVar(&input.Budget, "budget", 2000, "Estimated token budget (0–8000)")
+	brainContextFlags(cmd, &input)
+
 	cmd.RunE = func(cmd *cobra.Command, args []string) error {
 		request := input
-		if name == "related" {
-			if err := c.relatedSeed(&request.brainSearch, args, stdin); err != nil {
-				return err
-			}
-		} else if len(args) != 0 {
+		if len(args) != 0 {
 			request.Query = args[0]
 			if strings.TrimSpace(request.Query) == "" {
 				return exit.New(exit.Usage, "provide a nonempty Brain query")
 			}
 		}
 
-		if name == "search" || name == "related" {
-			if err := request.validate(cmd); err != nil {
-				return err
-			}
+		if err := validateBrainContext(cmd, &request); err != nil {
+			return err
 		}
 
-		return c.runRetrieval(cmd, endpoint, request)
+		result, err := c.postRetrieval(cmd, "/v1/context:assemble", &request)
+		if err != nil {
+			return err
+		}
+
+		if jsonOutput(cmd) {
+			return printJSON(cmd, result.Body)
+		}
+
+		var answer struct {
+			Text *string `json:"text"`
+		}
+		if sonic.Unmarshal(result.Body, &answer) != nil || answer.Text == nil {
+			return brainclient.ErrResponse
+		}
+
+		_, err = fmt.Fprint(cmd.OutOrStdout(), *answer.Text)
+
+		return err
 	}
 
 	return cmd
 }
 
-func (c *brainCommands) runRetrieval(cmd *cobra.Command, endpoint string, input brainRetrieval) error {
-	if input.Project != "" && len(input.Scopes) != 0 {
-		return exit.New(exit.Usage, "use either --scope or --project")
-	}
+func brainContextFlags(cmd *cobra.Command, input *brainclient.ContextRequest) {
+	cmd.Flags().StringVar(&input.Project, "project", "", "Brain project slug, for example accounts")
+	cmd.Flags().StringArrayVar(&input.Paths, "path", nil, "Checkout-relative path (repeatable)")
+	cmd.Flags().StringSliceVar(&input.Languages, "language", nil, "Filter by language (comma-separated or repeatable)")
+	cmd.Flags().StringSliceVar(&input.Kinds, "kind", nil, "Filter by decision, learning, or preference")
+	cmd.Flags().StringVar(&input.AsOf, "as-of", "", "Read at a YYYY-MM-DD UTC date or an RFC3339 instant")
+	cmd.Flags().IntVar(&input.Budget, "budget", 2000, "Estimated token budget (0–8000)")
+}
 
-	if len(input.Scopes) > 32 || len(input.States) > 7 || len(input.Cursor) > 1024 || len(input.Session) > 128 ||
-		input.Budget < 0 || input.Budget > 8000 || len(input.Query) > 4096 || len(input.Paths) > 32 ||
+func validateBrainContext(cmd *cobra.Command, input *brainclient.ContextRequest) error {
+	if input.Budget < 0 || input.Budget > 8000 || len(input.Query) > 4096 || len(input.Paths) > 32 ||
 		len(input.Languages) > 16 ||
 		len(input.Kinds) > 3 {
 		return exit.New(exit.Usage, "Brain retrieval exceeds the budget or filter limits")
@@ -114,39 +104,21 @@ func (c *brainCommands) runRetrieval(cmd *cobra.Command, endpoint string, input 
 		return errBrainProject
 	}
 
+	return nil
+}
+
+func (c *brainCommands) postRetrieval(cmd *cobra.Command, endpoint string, input any) (brainclient.JSONResult, error) {
 	body, err := sonic.Marshal(input)
 	if err != nil {
-		return err
+		return brainclient.JSONResult{}, err
 	}
 
 	run, err := c.run(cmd)
 	if err != nil {
-		return err
+		return brainclient.JSONResult{}, err
 	}
 
-	result, err := run.jsonRequest(cmd, http.MethodPost, endpoint, body)
-	if err != nil {
-		return err
-	}
-
-	if jsonOutput(cmd) {
-		return printJSON(cmd, result.Body)
-	}
-
-	if input.Limit != 0 {
-		return printBrainSearch(cmd, result)
-	}
-
-	var answer struct {
-		Text *string `json:"text"`
-	}
-	if sonic.Unmarshal(result.Body, &answer) != nil || answer.Text == nil {
-		return brainclient.ErrResponse
-	}
-
-	_, err = fmt.Fprint(cmd.OutOrStdout(), *answer.Text)
-
-	return err
+	return run.jsonRequest(cmd, http.MethodPost, endpoint, body)
 }
 
 var brainHealthFilters = []string{"never_used", "stale", "pending_retirement", "mandatory_flagged", "quarantined"}
