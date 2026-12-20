@@ -5,7 +5,7 @@ import { join as joinPath } from "node:path";
 import test, { type TestContext } from "node:test";
 import type { ExtensionAPI, ExtensionCommandContext } from "@oh-my-pi/pi-coding-agent";
 import registerChat, { approvalPage } from "./omp-chat.ts";
-import { fakeToolHost } from "./testkit.ts";
+import { defined, fakeToolHost } from "./testkit.ts";
 import { dmDisplayLines } from "./omp-chat-dm-ui.ts";
 
 const workspace = "07238ca8-277c-49d8-aa66-24084e676514";
@@ -21,14 +21,14 @@ function fixture(enroll: Parameters<typeof registerChat>[1], executable = helper
   const commands = new Map<string, Command>();
   const transitions = new Map<string, Transition>();
   const notices: string[] = [];
-  const connected = Promise.withResolvers<void>();
-  const widgets: Array<string[] | undefined> = [];
-  const markers: Array<[string, unknown]> = [];
+  const connected = Promise.withResolvers<undefined>();
+  const widgets: (string[] | undefined)[] = [];
+  const markers: [string, unknown][] = [];
   const session = {
     owner: crypto.randomUUID(),
     name: undefined as string | undefined,
     file: import.meta.filename as string | undefined,
-    save: async () => {},
+    save: () => Promise.resolve(),
   };
   const ctx = {
     mode: "tui",
@@ -42,10 +42,10 @@ function fixture(enroll: Parameters<typeof registerChat>[1], executable = helper
     ui: {
       notify(message: string) {
         notices.push(message);
-        if (message.includes("is connected")) connected.resolve();
+        if (message.includes("is connected")) connected.resolve(undefined);
       },
       setWidget: (_key: string, lines: string[] | undefined) => widgets.push(lines),
-      confirm: async () => assert.fail("Accounts is the only confirmation"),
+      confirm: () => assert.fail("Accounts is the only confirmation"),
     },
   } as unknown as ExtensionCommandContext;
   registerChat(
@@ -60,14 +60,15 @@ function fixture(enroll: Parameters<typeof registerChat>[1], executable = helper
       appendEntry: (type, data) => {
         markers.push([type, data]);
       },
-      async setSessionName(name) {
+      setSessionName(name) {
         session.name = name;
+        return Promise.resolve();
       },
       sendMessage: () => assert.fail("no feed is delivered without an enrolled seat"),
     },
     enroll,
     executable,
-    { run: async () => ({ code: 5 }) },
+    { run: () => Promise.resolve({ code: 5 }) },
   );
   assert.deepEqual(
     [...commands.keys()],
@@ -83,10 +84,10 @@ function fixture(enroll: Parameters<typeof registerChat>[1], executable = helper
       "join-hep-chat",
     ],
   );
-  return { commands, join: commands.get("join-hep-chat")!, ctx, session, transitions, notices, widgets, connected, markers };
+  return { commands, join: defined(commands.get("join-hep-chat")), ctx, session, transitions, notices, widgets, connected, markers };
 }
 
-test("join accepts no destination and pins the initiating session through focus changes", async () => {
+void test("join accepts no destination and pins the initiating session through focus changes", async () => {
   const pending = Promise.withResolvers<typeof success>();
   const calls: string[][] = [];
   const f = fixture(async (binary, args, signal, showApproval) => {
@@ -103,19 +104,19 @@ test("join accepts no destination and pins the initiating session through focus 
   f.session.owner = crypto.randomUUID();
   await f.join("", f.ctx);
   assert.deepEqual(calls, [["chat", "--env", "qa", "device", "join", "--omp-session", owner, "--device-code-json", "--json"]]);
-  assert.match(f.notices.at(-1)!, /initiating session/);
+  assert.match(defined(f.notices.at(-1)), /initiating session/);
   assert.ok(f.widgets[0]?.includes("Confirm code: ABCD-EFGH"));
   assert.ok(!f.widgets[0]?.includes(approval));
   f.session.owner = owner;
   pending.resolve(success);
   await f.connected.promise;
-  assert.match(f.notices.at(-1)!, /connected to QA Chat in the workspace you chose in Accounts/);
+  assert.match(defined(f.notices.at(-1)), /connected to QA Chat in the workspace you chose in Accounts/);
   assert.ok(!f.notices.some((notice) => notice.includes(workspace)), "a person was shown a workspace ID");
   assert.equal(f.widgets.at(-1), undefined);
 });
 
-test("cancel, switch, branch and shutdown fence late results and clear the old widget", async () => {
-  const attempts: Array<{ signal: AbortSignal; finish: () => void }> = [];
+void test("cancel, switch, branch and shutdown fence late results and clear the old widget", async () => {
+  const attempts: { signal: AbortSignal; finish: () => void }[] = [];
   const f = fixture((_binary, _args, signal, showApproval) => {
     const pending = Promise.withResolvers<typeof success>();
     showApproval(approval, "ABCD-EFGH", false);
@@ -130,7 +131,7 @@ test("cancel, switch, branch and shutdown fence late results and clear the old w
   });
   await f.join("", f.ctx);
   await f.join("", f.ctx);
-  assert.match(f.notices.at(-1)!, /Stopped waiting/);
+  assert.match(defined(f.notices.at(-1)), /Stopped waiting/);
   assert.ok(attempts[0].signal.aborted);
   attempts[0].finish();
   await Promise.resolve();
@@ -140,9 +141,9 @@ test("cancel, switch, branch and shutdown fence late results and clear the old w
     ["session_shutdown"],
   ]) {
     await f.join("", f.ctx);
-    const attempt = attempts.at(-1)!;
+    const attempt = defined(attempts.at(-1));
     assert.ok(f.widgets.at(-1)?.includes(approval));
-    f.transitions.get(type)!({ type, reason, entryId }, f.ctx);
+    defined(f.transitions.get(type))({ type, reason, entryId }, f.ctx);
     assert.ok(attempt.signal.aborted);
     assert.equal(f.widgets.at(-1), undefined);
     f.session.owner = crypto.randomUUID();
@@ -153,17 +154,17 @@ test("cancel, switch, branch and shutdown fence late results and clear the old w
   assert.ok(!f.notices.some((line) => line.includes("connected")));
 });
 
-test("missing and relative helpers never fall back to PATH", async () => {
+void test("missing and relative helpers never fall back to PATH", async () => {
   for (const path of ["", "./hep"]) {
-    const f = fixture(async () => assert.fail("must not start a helper"), path);
+    const f = fixture(() => assert.fail("must not start a helper"), path);
     await f.join("", f.ctx);
-    assert.match(f.notices.at(-1)!, /HEP_CHAT_HELPER.*chat device helper-path/);
-    await f.commands.get("read-hep-chat")!("", f.ctx);
-    assert.match(f.notices.at(-1)!, /HEP_CHAT_HELPER.*chat device helper-path/);
+    assert.match(defined(f.notices.at(-1)), /HEP_CHAT_HELPER.*chat device helper-path/);
+    await defined(f.commands.get("read-hep-chat"))("", f.ctx);
+    assert.match(defined(f.notices.at(-1)), /HEP_CHAT_HELPER.*chat device helper-path/);
   }
 });
 
-test("a real helper subprocess exposes only the verified approval URL and seat", { timeout: 2_000 }, async (t) => {
+void test("a real helper subprocess exposes only the verified approval URL and seat", { timeout: 2_000 }, async (t) => {
   const dir = await mkdtemp(joinPath(tmpdir(), "omp-chat-helper-"));
   t.after(() => rm(dir, { recursive: true, force: true }));
   const issuer = process.env.HEP_ISSUER_URL;
@@ -191,22 +192,22 @@ printf '%s\\n' '${JSON.stringify({ id: seat, name: "hep Chat device", workspace_
   );
 });
 
-test("an ephemeral or unwritable session cannot enroll; durable metadata preserves the title", async (t) => {
+void test("an ephemeral or unwritable session cannot enroll; durable metadata preserves the title", async (t) => {
   const dir = await mkdtemp(joinPath(tmpdir(), "omp-chat-persist-"));
   t.after(() => rm(dir, { recursive: true, force: true }));
   const path = joinPath(dir, "private-session.jsonl");
   const calls: string[][] = [];
-  const f = fixture(async (_binary, args) => {
+  const f = fixture((_binary, args) => {
     calls.push(args);
-    return success;
+    return Promise.resolve(success);
   });
   f.session.file = undefined;
   await f.join("", f.ctx);
-  assert.match(f.notices.at(-1)!, /session saving enabled/);
+  assert.match(defined(f.notices.at(-1)), /session saving enabled/);
   f.session.file = path;
   await f.join("", f.ctx);
   assert.equal(f.session.name, "Chat session");
-  assert.match(f.notices.at(-1)!, /Check the session directory/);
+  assert.match(defined(f.notices.at(-1)), /Check the session directory/);
   assert.equal(calls.length, 0);
   f.session.name = "User's original title";
   f.session.save = async () => {
@@ -261,7 +262,7 @@ if (args.includes("status")) {
 `,
     { mode: 0o700 },
   );
-  const f = fixture(async () => assert.fail("DMs must never join implicitly"), binary);
+  const f = fixture(() => assert.fail("DMs must never join implicitly"), binary);
   const calls = async () =>
     (await readFile(trace, "utf8"))
       .trim()
@@ -276,11 +277,11 @@ if (args.includes("status")) {
   return { ...f, calls, control };
 }
 
-test("reads require fresh exact-session status, preserve the opaque cursor, and never append session entries", async (t) => {
+void test("reads require fresh exact-session status, preserve the opaque cursor, and never append session entries", async (t) => {
   const f = await dmFixture(t);
   let opened = 0;
-  f.ctx.ui.custom = async <T>() => (++opened % 2 === 1 ? true : undefined) as T;
-  const read = f.commands.get("read-hep-chat")!;
+  f.ctx.ui.custom = <T>() => Promise.resolve((++opened % 2 === 1 ? true : undefined) as T);
+  const read = defined(f.commands.get("read-hep-chat"));
   await read("", f.ctx);
   await read("older", f.ctx);
   assert.equal(opened, 4); // A separate host confirmation and viewer for each page.
@@ -311,33 +312,33 @@ test("reads require fresh exact-session status, preserve the opaque cursor, and 
   );
 });
 
-test("only a deliberate private compose sends; ambiguous retries keep the original text and request ID", async (t) => {
+void test("only a deliberate private compose sends; ambiguous retries keep the original text and request ID", async (t) => {
   const f = await dmFixture(t);
   const text = "  shell-looking $(literal) 🦋\n\nsame message  ";
   let prompt = 0;
-  f.ctx.ui.custom = async <T>() => {
+  f.ctx.ui.custom = <T>() => {
     prompt++;
-    return text as T;
+    return Promise.resolve(text as T);
   };
-  const send = f.commands.get("send-hep-chat")!;
-  const retry = f.commands.get("retry-hep-chat")!;
+  const send = defined(f.commands.get("send-hep-chat"));
+  const retry = defined(f.commands.get("retry-hep-chat"));
   await send("rejected argument", f.ctx);
   await send("", f.ctx);
-  assert.match(f.notices.at(-1)!, /\/retry-hep-chat/);
-  assert.ok(!f.notices.at(-1)!.includes("private helper"));
-  f.ctx.ui.custom = async <T>() => true as T;
+  assert.match(defined(f.notices.at(-1)), /\/retry-hep-chat/);
+  assert.ok(!defined(f.notices.at(-1)).includes("private helper"));
+  f.ctx.ui.custom = <T>() => Promise.resolve(true as T);
   const owner = f.session.owner;
   f.session.owner = crypto.randomUUID();
   await retry("", f.ctx);
-  assert.match(f.notices.at(-1)!, /belongs to this session/);
+  assert.match(defined(f.notices.at(-1)), /belongs to this session/);
   f.session.owner = owner;
   const replacement = crypto.randomUUID();
   await writeFile(f.control, JSON.stringify({ id: replacement, name: "hep Chat device", workspace_id: workspace }));
   await retry("", f.ctx);
-  assert.match(f.notices.at(-1)!, /device changed/);
+  assert.match(defined(f.notices.at(-1)), /device changed/);
   await writeFile(f.control, JSON.stringify({ id: seat, name: "hep Chat device", workspace_id: workspace }));
   await retry("", f.ctx);
-  assert.match(f.notices.at(-1)!, /DM sent/);
+  assert.match(defined(f.notices.at(-1)), /DM sent/);
   assert.equal(prompt, 1);
   const attempts = (await f.calls()).filter((row) => row.args.includes("send"));
   assert.equal(attempts.length, 2);
@@ -347,21 +348,21 @@ test("only a deliberate private compose sends; ambiguous retries keep the origin
   assert.deepEqual(f.markers, []);
 });
 
-test("aborting the originating session during compose never sends or displays its draft elsewhere", async (t) => {
+void test("aborting the originating session during compose never sends or displays its draft elsewhere", async (t) => {
   const f = await dmFixture(t);
-  const composing = Promise.withResolvers<void>();
+  const composing = Promise.withResolvers<undefined>();
   const draft = Promise.withResolvers<string>();
   f.ctx.ui.custom = <T>(_factory: unknown, options?: { signal?: AbortSignal }) => {
     assert.equal(options?.signal?.aborted, false);
-    composing.resolve();
+    composing.resolve(undefined);
     return draft.promise.then((value) => {
-      assert.ok(options?.signal?.aborted);
+      assert.ok(options.signal?.aborted);
       return value as T;
     });
   };
-  const command = f.commands.get("send-hep-chat")!("", f.ctx);
+  const command = defined(f.commands.get("send-hep-chat"))("", f.ctx);
   await composing.promise;
-  f.transitions.get("session_before_switch")!({ type: "session_before_switch" }, f.ctx);
+  defined(f.transitions.get("session_before_switch"))({ type: "session_before_switch" }, f.ctx);
   f.session.owner = crypto.randomUUID();
   draft.resolve("late private draft");
   await command;
@@ -373,7 +374,7 @@ test("aborting the originating session during compose never sends or displays it
   assert.deepEqual(f.markers, []);
 });
 
-test("literal DM rendering cannot emit terminal controls or fabricate message headers", () => {
+void test("literal DM rendering cannot emit terminal controls or fabricate message headers", () => {
   const lines = dmDisplayLines([
     {
       id: dmMessageID,
@@ -390,7 +391,7 @@ test("literal DM rendering cannot emit terminal controls or fabricate message he
   ]);
 });
 
-test("a session switch closes the private read surface and forgets its cursor", async (t) => {
+void test("a session switch closes the private read surface and forgets its cursor", async (t) => {
   const f = await dmFixture(t);
   const showing = Promise.withResolvers<AbortSignal>();
   let show = false;
@@ -400,104 +401,110 @@ test("a session switch closes the private read surface and forgets its cursor", 
     const signal = options?.signal;
     assert.ok(signal);
     const closed = Promise.withResolvers<T>();
-    signal.addEventListener("abort", () => closed.reject(signal.reason), { once: true });
+    signal.addEventListener(
+      "abort",
+      () => {
+        closed.reject(signal.reason);
+      },
+      { once: true },
+    );
     showing.resolve(signal);
     return closed.promise;
   };
-  const read = f.commands.get("read-hep-chat")!;
+  const read = defined(f.commands.get("read-hep-chat"));
   const command = read("", f.ctx);
   const signal = await showing.promise;
-  f.transitions.get("session_before_switch")!({ type: "session_before_switch" }, f.ctx);
+  defined(f.transitions.get("session_before_switch"))({ type: "session_before_switch" }, f.ctx);
   await command;
   assert.ok(signal.aborted);
   await read("older", f.ctx);
-  assert.match(f.notices.at(-1)!, /No older page/);
+  assert.match(defined(f.notices.at(-1)), /No older page/);
   assert.equal((await f.calls()).filter((row) => row.args.includes("read")).length, 1);
 });
 
-test("RPC callers cannot open or send private DMs even with a UI bridge", async () => {
-  const f = fixture(async () => assert.fail("native helper must not run"), "/must-not-spawn");
+void test("RPC callers cannot open or send private DMs even with a UI bridge", async () => {
+  const f = fixture(() => assert.fail("native helper must not run"), "/must-not-spawn");
   f.ctx.mode = "rpc";
   for (const name of ["read-hep-chat", "send-hep-chat", "retry-hep-chat"]) {
-    await f.commands.get(name)!("", f.ctx);
+    await defined(f.commands.get(name))("", f.ctx);
   }
   assert.deepEqual(f.notices, []);
 });
 
-test("a TUI command invocation cannot read, retry or discard without a separate local confirmation", async (t) => {
+void test("a TUI command invocation cannot read, retry or discard without a separate local confirmation", async (t) => {
   const f = await dmFixture(t);
-  f.ctx.ui.custom = async <T>() => "unconfirmed private text" as T;
-  await f.commands.get("send-hep-chat")!("", f.ctx);
+  f.ctx.ui.custom = <T>() => Promise.resolve("unconfirmed private text" as T);
+  await defined(f.commands.get("send-hep-chat"))("", f.ctx);
   const before = await f.calls();
-  const retry = f.commands.get("retry-hep-chat")!;
-  f.ctx.ui.custom = async <T>() => false as T;
-  await f.commands.get("read-hep-chat")!("", f.ctx);
+  const retry = defined(f.commands.get("retry-hep-chat"));
+  f.ctx.ui.custom = <T>() => Promise.resolve(false as T);
+  await defined(f.commands.get("read-hep-chat"))("", f.ctx);
   await retry("", f.ctx);
   await retry("discard", f.ctx);
   assert.deepEqual(await f.calls(), before);
-  f.ctx.ui.custom = async <T>() => true as T;
+  f.ctx.ui.custom = <T>() => Promise.resolve(true as T);
   await retry("", f.ctx);
-  assert.match(f.notices.at(-1)!, /DM sent/);
+  assert.match(defined(f.notices.at(-1)), /DM sent/);
   const sends = (await f.calls()).filter((row) => row.args.includes("send"));
   assert.deepEqual(sends, [before.at(-1), before.at(-1)]);
 });
 
-test("a relocated session can discard only after confirming the original active enrollment; it cannot retry", async (t) => {
+void test("a relocated session can discard only after confirming the original active enrollment; it cannot retry", async (t) => {
   const f = await dmFixture(t);
-  const send = f.commands.get("send-hep-chat")!;
-  const retry = f.commands.get("retry-hep-chat")!;
-  f.ctx.ui.custom = async <T>() => "original private draft" as T;
+  const send = defined(f.commands.get("send-hep-chat"));
+  const retry = defined(f.commands.get("retry-hep-chat"));
+  f.ctx.ui.custom = <T>() => Promise.resolve("original private draft" as T);
   await send("", f.ctx);
-  f.session.file = `${f.session.file}.relocated`;
-  f.ctx.ui.custom = async <T>() => true as T;
+  f.session.file = `${defined(f.session.file)}.relocated`;
+  f.ctx.ui.custom = <T>() => Promise.resolve(true as T);
   await retry("", f.ctx);
-  assert.match(f.notices.at(-1)!, /session file moved/);
+  assert.match(defined(f.notices.at(-1)), /session file moved/);
   await writeFile(f.control, JSON.stringify({ id: crypto.randomUUID(), name: "hep Chat device", workspace_id: workspace }));
   await retry("discard", f.ctx);
-  assert.match(f.notices.at(-1)!, /original enrollment/);
+  assert.match(defined(f.notices.at(-1)), /original enrollment/);
   await send("", f.ctx);
-  assert.match(f.notices.at(-1)!, /needs a receipt/);
+  assert.match(defined(f.notices.at(-1)), /needs a receipt/);
   await writeFile(f.control, JSON.stringify({ id: seat, name: "hep Chat device", workspace_id: workspace }));
   await retry("discard", f.ctx);
-  assert.match(f.notices.at(-1)!, /Forgot the retry/);
+  assert.match(defined(f.notices.at(-1)), /Forgot the retry/);
   assert.equal((await f.calls()).filter((row) => row.args.includes("send")).length, 1);
-  f.ctx.ui.custom = async <T>() => "replacement draft" as T;
+  f.ctx.ui.custom = <T>() => Promise.resolve("replacement draft" as T);
   await send("", f.ctx);
-  assert.match(f.notices.at(-1)!, /DM sent/);
+  assert.match(defined(f.notices.at(-1)), /DM sent/);
 });
 
-test("a failed device status blocks relocated discard but never traps the original session's retry", async (t) => {
+void test("a failed device status blocks relocated discard but never traps the original session's retry", async (t) => {
   for (const [failure, code] of [
     ["unreachable", 1],
     ["revoked", 5],
   ] as const) {
     await t.test(failure, async (t) => {
       const f = await dmFixture(t);
-      const send = f.commands.get("send-hep-chat")!;
-      const retry = f.commands.get("retry-hep-chat")!;
-      f.ctx.ui.custom = async <T>() => "draft with a lost receipt" as T;
+      const send = defined(f.commands.get("send-hep-chat"));
+      const retry = defined(f.commands.get("retry-hep-chat"));
+      f.ctx.ui.custom = <T>() => Promise.resolve("draft with a lost receipt" as T);
       await send("", f.ctx);
       const originalFile = f.session.file;
-      f.session.file = `${originalFile}.relocated`;
-      f.ctx.ui.custom = async <T>() => true as T;
+      f.session.file = `${defined(originalFile)}.relocated`;
+      f.ctx.ui.custom = <T>() => Promise.resolve(true as T);
       await writeFile(f.control, JSON.stringify(code));
       await retry("discard", f.ctx);
-      assert.match(f.notices.at(-1)!, /No verified Chat device/);
+      assert.match(defined(f.notices.at(-1)), /No verified Chat device/);
       const before = await f.calls();
       assert.equal(before.at(-1)?.args[4], "status");
       await send("", f.ctx);
-      assert.match(f.notices.at(-1)!, /needs a receipt/);
+      assert.match(defined(f.notices.at(-1)), /needs a receipt/);
       f.session.file = originalFile;
       await retry("discard", f.ctx);
-      assert.match(f.notices.at(-1)!, /Forgot the retry/);
+      assert.match(defined(f.notices.at(-1)), /Forgot the retry/);
       assert.deepEqual(await f.calls(), before);
       await retry("", f.ctx);
-      assert.match(f.notices.at(-1)!, /No unconfirmed send/);
+      assert.match(defined(f.notices.at(-1)), /No unconfirmed send/);
     });
   }
 });
 
-test("only a device page on the issuer's origin is shown, HEP_ISSUER_URL's when set", () => {
+void test("only a device page on the issuer's origin is shown, HEP_ISSUER_URL's when set", () => {
   const page = (uri: string) => ({ event: "chat_device_code", user_code: "ABCD-EFGH", verification_uri: uri });
   const custom = "https://id.custom.example/device?user_code=ABCD-EFGH";
   assert.equal(approvalPage(page(approval), undefined)?.url, approval);

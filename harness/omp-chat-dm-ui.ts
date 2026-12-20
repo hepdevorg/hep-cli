@@ -12,7 +12,9 @@ export function dmDisplayLines(messages: readonly DMMessage[]): string[] {
     `${message.sender === "owner" ? "Owner" : "Agent"}  ${message.created_at}`,
     ...message.body
       .split("\n")
-      .map((line) => "> " + line.replace(/[\p{Cc}\p{Cf}\p{Cs}\p{Zl}\p{Zp}]/gu, (char) => `\\u{${char.codePointAt(0)!.toString(16)}}`)),
+      .map(
+        (line) => "> " + line.replace(/[\p{Cc}\p{Cf}\p{Cs}\p{Zl}\p{Zp}]/gu, (char) => `\\u{${char.codePointAt(0)?.toString(16) ?? ""}}`),
+      ),
     "",
   ]);
 }
@@ -45,7 +47,9 @@ export async function confirmDMAction(ctx: ExtensionCommandContext, action: Chat
           if (matchesKey(data, "ctrl+q")) done(true);
           else if (matchesKey(data, "escape") || matchesKey(data, "ctrl+c")) done(false);
         },
-        invalidate() {},
+        invalidate() {
+          /* render caches nothing. */
+        },
       };
     },
     { signal },
@@ -59,7 +63,7 @@ export async function showDMPage(
   signal: AbortSignal,
 ): Promise<void> {
   const lines = dmDisplayLines(messages);
-  await ctx.ui.custom<void>(
+  await ctx.ui.custom<undefined>(
     async (tui, theme, _keys, done) => {
       const { matchesKey, truncateToWidth, wrapTextWithAnsi } = await import("@oh-my-pi/pi-tui");
       let offset = 0,
@@ -83,7 +87,7 @@ export async function showDMPage(
           ];
         },
         handleInput(data) {
-          if (matchesKey(data, "escape") || matchesKey(data, "enter") || matchesKey(data, "ctrl+c")) done();
+          if (matchesKey(data, "escape") || matchesKey(data, "enter") || matchesKey(data, "ctrl+c")) done(undefined);
           else if (matchesKey(data, "up") || matchesKey(data, "down")) {
             offset = Math.max(0, Math.min(max, offset + (matchesKey(data, "up") ? -1 : 1)));
             tui.requestRender();
@@ -127,7 +131,9 @@ export function pickChatTarget(
             tui.requestRender();
           }
         },
-        invalidate() {},
+        invalidate() {
+          /* render caches nothing. */
+        },
       };
     },
     { signal },
@@ -154,7 +160,9 @@ export function confirmChatChoice(ctx: ExtensionCommandContext, title: string, s
           if (matchesKey(data, "ctrl+q")) done(true);
           else if (matchesKey(data, "escape") || matchesKey(data, "ctrl+c")) done(false);
         },
-        invalidate() {},
+        invalidate() {
+          /* render caches nothing. */
+        },
       };
     },
     { signal },
@@ -193,7 +201,9 @@ export function pickChatMany(
             tui.requestRender();
           }
         },
-        invalidate() {},
+        invalidate() {
+          /* render caches nothing. */
+        },
       };
     },
     { signal },
@@ -208,7 +218,7 @@ export async function showChatLines(
   signal: AbortSignal,
 ): Promise<void> {
   const lines = rows.map(literal);
-  await ctx.ui.custom<void>(
+  await ctx.ui.custom<undefined>(
     async (tui, theme, _keys, done) => {
       const { matchesKey, truncateToWidth, wrapTextWithAnsi } = await import("@oh-my-pi/pi-tui");
       let offset = 0,
@@ -231,7 +241,7 @@ export async function showChatLines(
           ];
         },
         handleInput(data) {
-          if (matchesKey(data, "escape") || matchesKey(data, "enter") || matchesKey(data, "ctrl+c")) done();
+          if (matchesKey(data, "escape") || matchesKey(data, "enter") || matchesKey(data, "ctrl+c")) done(undefined);
           else if (matchesKey(data, "up") || matchesKey(data, "down")) {
             offset = Math.max(0, Math.min(max, offset + (matchesKey(data, "up") ? -1 : 1)));
             tui.requestRender();

@@ -12,10 +12,10 @@ import { registerChatSubscriptions } from "./omp-chat-subscriptions.ts";
 const approvalWidget = "hepos-chat-device-approval";
 
 type ShowApproval = (url: string, code: string, opened: boolean) => void;
-interface JoinResult {
+type JoinResult = {
   code: number;
   workspace?: string;
-}
+};
 
 // approvalPage is the device page a chat_device_code event names, when it is on the
 // issuer's origin: QA's, or that of HEP_ISSUER_URL (issuer), which hep also uses.
@@ -29,7 +29,7 @@ export function approvalPage(event: unknown, issuer: string | undefined): { url:
   )
     return undefined;
   try {
-    const origin = new URL(issuer || "https://id.qa.hep.dev").origin;
+    const origin = new URL(issuer === undefined || issuer === "" ? "https://id.qa.hep.dev" : issuer).origin;
     const url = new URL(e.verification_uri);
     if (
       url.origin !== origin ||
@@ -72,11 +72,13 @@ function enrollDevice(helper: string, args: string[], signal: AbortSignal, showA
       /* Never forward raw CLI output to the UI. */
     }
   });
-  child.once("error", () => resolve({ code: -1 }));
+  child.once("error", () => {
+    resolve({ code: -1 });
+  });
   child.once("close", (code) => {
     signal.removeEventListener("abort", stop);
     if (code !== 0 || signal.aborted || oversized) {
-      resolve({ code: code || -1 });
+      resolve({ code: code === null || code === 0 ? -1 : code });
       return;
     }
     try {
@@ -131,8 +133,12 @@ export default function registerChat(
   pi.on("session_shutdown", cancelSessionJoin);
   // Only the exact enrolled session receives its feed, on startup, resume
   // and after joining; the CLI rejects every other session locally.
-  pi.on("session_start", (_event, ctx) => feed.start(ctx));
-  pi.on("session_switch", (_event, ctx) => feed.start(ctx));
+  pi.on("session_start", (_event, ctx) => {
+    feed.start(ctx);
+  });
+  pi.on("session_switch", (_event, ctx) => {
+    feed.start(ctx);
+  });
   pi.on("before_agent_start", (event, ctx) => feed.systemPrompt(event, ctx));
 
   pi.registerCommand("join-hep-chat", {

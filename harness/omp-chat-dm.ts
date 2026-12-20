@@ -14,34 +14,34 @@ export function validChatUUID(value: unknown): value is string {
   return typeof value === "string" && uuid.test(value) && value !== nilUUID;
 }
 
-export interface ChatSeat {
+export type ChatSeat = {
   id: string;
   workspace: string;
-}
-export interface DMMessage {
+};
+export type DMMessage = {
   id: string;
   body: string;
   sender: "owner" | "agent";
   created_at: string;
-}
-export interface ChatSession {
+};
+export type ChatSession = {
   owner: string;
   file: string;
-}
-export interface ChatDestination extends ChatSession, ChatSeat {}
-interface DMIntent extends ChatDestination {
+};
+export type ChatDestination = {} & ChatSession & ChatSeat;
+type DMIntent = {
   text: string;
   requestID: string;
-}
-interface DMPage {
+} & ChatDestination;
+type DMPage = {
   items: DMMessage[];
   cursor?: string;
-}
-export interface HelperResult {
+};
+export type HelperResult = {
   code: number;
   value?: unknown;
   problem?: unknown;
-}
+};
 
 export const obj = (value: unknown) =>
   value !== null && typeof value === "object" && !Array.isArray(value) ? (value as Record<string, unknown>) : undefined;
@@ -75,7 +75,7 @@ function dmMessage(value: unknown): value is DMMessage {
 
 // Cursors are opaque: bounded, single-line and passed back byte for byte.
 export function validChatCursor(cursor: unknown): cursor is string {
-  return typeof cursor === "string" && !!cursor && Buffer.byteLength(cursor) <= 128 && !/[\x00\r\n]/.test(cursor) && cursor.isWellFormed();
+  return typeof cursor === "string" && !!cursor && Buffer.byteLength(cursor) <= 128 && !/[\0\r\n]/.test(cursor) && cursor.isWellFormed();
 }
 
 function dmPage(value: unknown, previous?: string): DMPage | undefined {
@@ -90,7 +90,7 @@ function dmPage(value: unknown, previous?: string): DMPage | undefined {
 // replaced atomically; it never enters the session or model context.
 export async function savePrivateJSON(dir: string, path: string, value: unknown): Promise<void> {
   await mkdir(dir, { recursive: true, mode: 0o700 });
-  const temporary = `${path}.${process.pid}.tmp`;
+  const temporary = `${path}.${String(process.pid)}.tmp`;
   await writeFile(temporary, JSON.stringify(value), { mode: 0o600 });
   await rename(temporary, path);
 }
@@ -108,7 +108,7 @@ function parseJSON(text: string): unknown {
 export function runChatHelper(helper: string, args: string[], signal: AbortSignal, text?: string): Promise<HelperResult> {
   if (signal.aborted) return Promise.resolve({ code: -1 });
   const { promise, resolve } = Promise.withResolvers<HelperResult>();
-  const child = spawn(helper, args, { stdio: [text === undefined ? "ignore" : "pipe", "pipe", "pipe"], timeout: 60_000 });
+  const child = spawn(helper, args, { stdio: ["pipe", "pipe", "pipe"], timeout: 60_000 });
   let stdout = "",
     stderr = "",
     oversized = false;
@@ -127,9 +127,13 @@ export function runChatHelper(helper: string, args: string[], signal: AbortSigna
     if (kind === "stdout") stdout += chunk;
     else stderr += chunk;
   };
-  child.stdout!.setEncoding("utf8").on("data", (chunk: string) => take("stdout", chunk, 1 << 20));
-  child.stderr!.setEncoding("utf8").on("data", (chunk: string) => take("stderr", chunk, 8 << 10));
-  child.stdin?.on("error", () => {
+  child.stdout.setEncoding("utf8").on("data", (chunk: string) => {
+    take("stdout", chunk, 1 << 20);
+  });
+  child.stderr.setEncoding("utf8").on("data", (chunk: string) => {
+    take("stderr", chunk, 8 << 10);
+  });
+  child.stdin.on("error", () => {
     /* The exit and receipt determine whether the send succeeded. */
   });
   child.once("error", stop);
@@ -141,7 +145,8 @@ export function runChatHelper(helper: string, args: string[], signal: AbortSigna
     }
     resolve(code === 0 ? { code, value: parseJSON(stdout) } : { code, problem: obj(parseJSON(stderr))?.error });
   });
-  if (text !== undefined) child.stdin!.end(text, "utf8");
+  if (text === undefined) child.stdin.end();
+  else child.stdin.end(text, "utf8");
   return promise;
 }
 
@@ -173,11 +178,11 @@ export function chatFailure(result: HelperResult): string {
   const error = obj(result.problem);
   const problem = typeof error?.problem === "string" ? error.problem : "";
   if (result.code !== 1 && Object.hasOwn(failures, problem)) return failures[problem];
-  if (result.code === 1 && Object.hasOwn(throttles, problem)) {
-    const seconds = error!.retry_after_seconds;
+  if (result.code === 1 && error && Object.hasOwn(throttles, problem)) {
+    const seconds = error.retry_after_seconds;
     const delay =
       typeof seconds === "number" && Number.isInteger(seconds) && seconds > 0 && seconds <= 3600
-        ? `Retry after ${seconds} seconds.`
+        ? `Retry after ${String(seconds)} seconds.`
         : "Retry later.";
     return `${throttles[problem]} ${delay}`;
   }
@@ -189,7 +194,7 @@ export function sameDestination(a: ChatDestination, b: ChatDestination): boolean
 }
 
 // The single in-flight Chat operation shared by DM, agent and thread commands.
-export interface ChatOperations {
+export type ChatOperations = {
   stop(): void;
   busy(): boolean;
   inLocalSession(
@@ -203,7 +208,7 @@ export interface ChatOperations {
     confirmation?: ChatConfirmation,
   ): Promise<void>;
   call(session: ChatDestination, command: string[], signal: AbortSignal, flags: string[], text?: string): Promise<HelperResult>;
-}
+};
 
 export function registerChatDM(
   pi: Pick<ExtensionAPI, "registerCommand">,
@@ -284,8 +289,9 @@ export function registerChatDM(
 
   // Every seat operation names the exact local session and enrollment.
   function call(session: ChatDestination, command: string[], signal: AbortSignal, flags: string[], text?: string) {
+    if (!helper) return Promise.resolve<HelperResult>({ code: -1 });
     return runChatHelper(
-      helper!,
+      helper,
       [
         "chat",
         "--env",

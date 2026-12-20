@@ -7,7 +7,7 @@ import test, { type TestContext } from "node:test";
 import type { ExtensionAPI, ExtensionCommandContext, ExtensionContext } from "@oh-my-pi/pi-coding-agent";
 import registerChat from "./omp-chat.ts";
 import { feedContent, feedItem } from "./omp-chat-feed.ts";
-import { fakeToolHost } from "./testkit.ts";
+import { defined, fakeToolHost } from "./testkit.ts";
 import type { HelperResult } from "./omp-chat-dm.ts";
 
 const workspace = "07238ca8-277c-49d8-aa66-24084e676514";
@@ -24,9 +24,9 @@ const seatJSON = { id: seat, name: "hep Chat device", workspace_id: workspace };
 
 type Command = Parameters<ExtensionAPI["registerCommand"]>[1]["handler"];
 type Handler = (event: Record<string, unknown>, ctx: ExtensionContext) => unknown;
-interface Call {
+type Call = {
   args: string[];
-}
+};
 
 // A real helper subprocess: it answers each device command from fixed data,
 // fails the way control.json says, and records every argument vector.
@@ -93,7 +93,7 @@ else process.exitCode = 2;
     ui: {
       notify: (text: string) => notices.push(text),
       // Each host-terminal surface (picker, marker, confirmation, listing) answers in order.
-      custom: async () => (answers.length ? answers.shift() : assert.fail("an unexpected terminal prompt opened")),
+      custom: () => Promise.resolve(answers.length ? answers.shift() : assert.fail("an unexpected terminal prompt opened")),
     },
   } as unknown as ExtensionCommandContext;
   registerChat(
@@ -106,10 +106,10 @@ else process.exitCode = 2;
         handlers.set(event, run as Handler);
       },
       appendEntry: () => assert.fail("subscriptions never append session entries"),
-      setSessionName: async () => {},
-      sendMessage: () => {},
+      setSessionName: () => Promise.resolve(),
+      sendMessage: () => undefined,
     },
-    async () => assert.fail("no join"),
+    () => assert.fail("no join"),
     binary,
     {
       stateDir: dir,
@@ -121,7 +121,7 @@ else process.exitCode = 2;
     (await readFile(trace, "utf8"))
       .trim()
       .split("\n")
-      .map((line) => JSON.parse(line));
+      .map((line) => JSON.parse(line) as Call);
   const verbs = async () =>
     (await calls()).map((call) => call.args.find((arg) => ["status", "channels", "event-types", "list", "add", "remove"].includes(arg)));
   const writes = async () => (await calls()).filter((call) => call.args.includes("add") || call.args.includes("remove"));
@@ -132,9 +132,9 @@ else process.exitCode = 2;
 const at = (call: Call, name: string) => call.args[call.args.indexOf(name) + 1];
 const events = (call: Call) => call.args.flatMap((arg, i) => (arg === "--event-type" ? [call.args[i + 1]] : []));
 
-test("/hep-chat-subscribe needs a host-terminal confirmation and a cancel sends nothing", async (t) => {
+void test("/hep-chat-subscribe needs a host-terminal confirmation and a cancel sends nothing", async (t) => {
   const f = await fixture(t);
-  const subscribe = f.commands.get("hep-chat-subscribe")!;
+  const subscribe = defined(f.commands.get("hep-chat-subscribe"));
   f.answers.push(0, 0, false); // octo/app · whole channel, every event, then Esc on the confirmation.
   await subscribe("", f.ctx);
   assert.deepEqual(await f.writes(), []);
@@ -155,16 +155,16 @@ test("/hep-chat-subscribe needs a host-terminal confirmation and a cancel sends 
   assert.deepEqual(f.answers, []);
 });
 
-test("/hep-chat-subscribe offers threads and channels, never the workspace", async (t) => {
+void test("/hep-chat-subscribe offers threads and channels, never the workspace", async (t) => {
   const f = await fixture(t);
-  const subscribe = f.commands.get("hep-chat-subscribe")!;
+  const subscribe = defined(f.commands.get("hep-chat-subscribe"));
   // Without feed threads the picker holds exactly the three channels: a fourth
   // entry (where a workspace scope would sit) does not exist.
   f.answers.push(3);
   await subscribe("", f.ctx);
   f.answers.push(0, 1, []); // Accepting no marked event refuses rather than widening.
   await subscribe("", f.ctx);
-  assert.match(f.notices.at(-1)!, /Mark at least one event/);
+  assert.match(defined(f.notices.at(-1)), /Mark at least one event/);
   assert.deepEqual(await f.writes(), []);
   f.answers.push(1, 0, true);
   await subscribe("", f.ctx);
@@ -174,23 +174,23 @@ test("/hep-chat-subscribe offers threads and channels, never the workspace", asy
   assert.deepEqual(events(add), []);
   f.ctx.mode = "rpc";
   await subscribe("", f.ctx);
-  await f.commands.get("hep-chat-unsubscribe")!("", f.ctx);
-  await f.commands.get("hep-chat-subscriptions")!("", f.ctx);
+  await defined(f.commands.get("hep-chat-unsubscribe"))("", f.ctx);
+  await defined(f.commands.get("hep-chat-subscriptions"))("", f.ctx);
   assert.equal((await f.writes()).length, 1);
 });
 
-test("/hep-chat-subscribe names product channels and subscribes to them", async (t) => {
+void test("/hep-chat-subscribe names product channels and subscribes to them", async (t) => {
   const f = await fixture(t);
   f.answers.push(2, 0, true); // #code-review · whole channel, every event, confirmed.
-  await f.commands.get("hep-chat-subscribe")!("", f.ctx);
+  await defined(f.commands.get("hep-chat-subscribe"))("", f.ctx);
   const [add] = await f.writes();
   assert.equal(at(add, "--channel-id"), review);
   assert.deepEqual(events(add), []);
-  assert.match(f.notices.at(-1)!, /^Subscribed to #code-review · whole channel/);
+  assert.match(defined(f.notices.at(-1)), /^Subscribed to #code-review · whole channel/);
   assert.deepEqual(f.answers, []);
 });
 
-test("/hep-chat-subscribe offers threads this session's feed delivered, without a filter", async (t) => {
+void test("/hep-chat-subscribe offers threads this session's feed delivered, without a filter", async (t) => {
   const event = {
     items: [
       {
@@ -210,26 +210,32 @@ test("/hep-chat-subscribe offers threads this session's feed delivered, without 
     if (args.includes("read") && !reads++) return { code: 0, value: event };
     if (args.includes("ack")) return { code: 0 };
     const { promise, resolve } = Promise.withResolvers<HelperResult>();
-    signal.addEventListener("abort", () => resolve({ code: -1 }), { once: true });
+    signal.addEventListener(
+      "abort",
+      () => {
+        resolve({ code: -1 });
+      },
+      { once: true },
+    );
     return promise;
   });
-  f.handlers.get("session_start")!({ type: "session_start" }, f.ctx);
+  defined(f.handlers.get("session_start"))({ type: "session_start" }, f.ctx);
   for (let i = 0; i < 200 && reads === 0; i++) await sleep(5);
   await sleep(20);
   f.answers.push(0, true); // The thread comes first and asks for no event filter.
-  await f.commands.get("hep-chat-subscribe")!("", f.ctx);
+  await defined(f.commands.get("hep-chat-subscribe"))("", f.ctx);
   const [add] = await f.writes();
   assert.equal(at(add, "--channel-id"), app);
   assert.equal(at(add, "--root-id"), root);
   assert.deepEqual(events(add), []);
   assert.ok(!(await f.verbs()).includes("event-types"));
   assert.equal(f.notices.at(-1), "Subscribed to octo/app · thread 70000000 · PR #7.");
-  f.handlers.get("session_shutdown")!({ type: "session_shutdown" }, f.ctx);
+  defined(f.handlers.get("session_shutdown"))({ type: "session_shutdown" }, f.ctx);
 });
 
-test("/hep-chat-unsubscribe offers only what this agent created, confirms, and surfaces Chat's codes", async (t) => {
+void test("/hep-chat-unsubscribe offers only what this agent created, confirms, and surfaces Chat's codes", async (t) => {
   const f = await fixture(t);
-  const unsubscribe = f.commands.get("hep-chat-unsubscribe")!;
+  const unsubscribe = defined(f.commands.get("hep-chat-unsubscribe"));
   // The browser-created workspace subscription comes first in the listing but
   // is never offered: the picker holds only the agent's own channel subscription.
   f.answers.push(1);
@@ -249,11 +255,11 @@ test("/hep-chat-unsubscribe offers only what this agent created, confirms, and s
 
   await f.setControl({ addProblem: "subscription_conflict" });
   f.answers.push(0, 0, true);
-  await f.commands.get("hep-chat-subscribe")!("", f.ctx);
+  await defined(f.commands.get("hep-chat-subscribe"))("", f.ctx);
   assert.equal(f.notices.at(-1), "This agent already follows that with other events. Unsubscribe first to change them.");
   await f.setControl({ addProblem: "subscription_limit" });
   f.answers.push(0, 0, true);
-  await f.commands.get("hep-chat-subscribe")!("", f.ctx);
+  await defined(f.commands.get("hep-chat-subscribe"))("", f.ctx);
   assert.equal(f.notices.at(-1), "This agent has the most subscriptions Chat allows. Unsubscribe from one first.");
   await f.setControl({ removeProblem: "not_found" });
   f.answers.push(0, true);
@@ -262,26 +268,26 @@ test("/hep-chat-unsubscribe offers only what this agent created, confirms, and s
   assert.ok(!f.notices.some((notice) => notice.includes("private helper text")));
 });
 
-test("subscription commands run one at a time and list read-only", async (t) => {
+void test("subscription commands run one at a time and list read-only", async (t) => {
   const f = await fixture(t);
   const { promise: picked, resolve: pick } = Promise.withResolvers<unknown>();
   f.answers.push(picked);
-  const subscribing = f.commands.get("hep-chat-subscribe")!("", f.ctx);
+  const subscribing = defined(f.commands.get("hep-chat-subscribe"))("", f.ctx);
   for (let i = 0; i < 200 && f.answers.length; i++) await sleep(5);
-  await f.commands.get("hep-chat-subscriptions")!("", f.ctx);
-  await f.commands.get("hep-chat-unsubscribe")!("", f.ctx);
+  await defined(f.commands.get("hep-chat-subscriptions"))("", f.ctx);
+  await defined(f.commands.get("hep-chat-unsubscribe"))("", f.ctx);
   assert.deepEqual(f.notices, ["Another Chat operation is still open.", "Another Chat operation is still open."]);
   pick(undefined); // Esc in the open picker.
   await subscribing;
   const before = (await f.calls()).length;
   f.answers.push(undefined); // Closing the listing.
-  await f.commands.get("hep-chat-subscriptions")!("", f.ctx);
+  await defined(f.commands.get("hep-chat-subscriptions"))("", f.ctx);
   // Each helper call finishes before the next starts: each may rotate the device token.
   assert.deepEqual((await f.verbs()).slice(before), ["status", "list", "channels", "event-types"]);
   assert.deepEqual(await f.writes(), []);
 });
 
-test("subscription events stay data: untrusted text is fenced and coworkers bring no words", () => {
+void test("subscription events stay data: untrusted text is fenced and coworkers bring no words", () => {
   const source = { channel_id: app, root_id: root, reply_id: reply, event_type: "checks_failing", pull_number: 7 };
   const integration = feedItem({
     sequence: 3,
@@ -336,5 +342,5 @@ test("subscription events stay data: untrusted text is fenced and coworkers brin
   assert.equal(feedItem({ ...coworker, source: { ...issueSource, actor: "coworker", issue_number: 0 } }), undefined);
   assert.equal(feedItem({ ...coworker, source: { ...issueSource, actor: "coworker", issue_number: 1.5 } }), undefined);
   const owner = feedItem({ ...coworker, source: { ...coworker.source, actor: "owner" }, text: "my own note" });
-  assert.match(feedContent(owner!), /Your owner wrote:\n<owner-text nonce="[0-9a-f]{16}">\nmy own note\n/);
+  assert.match(feedContent(defined(owner)), /Your owner wrote:\n<owner-text nonce="[0-9a-f]{16}">\nmy own note\n/);
 });

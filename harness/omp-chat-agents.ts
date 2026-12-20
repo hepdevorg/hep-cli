@@ -15,20 +15,20 @@ type Fields = Record<string, unknown>;
 
 // One destination the person chose. The flags and receipt check are fixed
 // when it is chosen and reused unchanged for every retry.
-interface Target {
+type Target = {
   label: string;
   title: string;
   flags: string[];
   sent: string;
   check: (receipt: Fields) => boolean;
-}
-interface Intent extends ChatDestination {
+};
+type Intent = {
   target: Target;
   text: string;
   requestID: string;
-}
+} & ChatDestination;
 
-interface WriteSpec {
+type WriteSpec = {
   name: string;
   description: string;
   kind: "agent" | "thread";
@@ -38,7 +38,7 @@ interface WriteSpec {
   targets: (ops: ChatOps, session: ChatDestination, signal: AbortSignal) => Promise<Target[] | string>;
   validText: (text: string) => boolean;
   invalidText: string;
-}
+};
 
 const deviceName = /^[A-Za-z0-9]([A-Za-z0-9 _-]{0,62}[A-Za-z0-9])?$/;
 const repositoryName = /^[A-Za-z0-9_.-]{1,100}\/[A-Za-z0-9_.-]{1,100}$/;
@@ -181,7 +181,7 @@ export function registerChatAgents(
       const siblings = items
         .map(obj)
         .filter(
-          (item) =>
+          (item): item is Record<string, unknown> & { id: string; name: string } =>
             !!item &&
             validChatUUID(item.id) &&
             item.id !== session.id &&
@@ -192,8 +192,7 @@ export function registerChatAgents(
       if (siblings.length !== items.length) return "Chat did not confirm this operation.";
       if (!siblings.length) return "No other agent of yours is enrolled in this workspace.";
       return siblings.flatMap((item) => {
-        const id = item!.id as string,
-          name = item!.name as string,
+        const { id, name } = item,
           short = id.slice(0, 8);
         const target = (parent?: string): Target => ({
           label: `${name} · ${short} · ${parent ? "reply to its last message" : "new message"}`,
@@ -237,10 +236,9 @@ export function registerChatAgents(
           : undefined;
       });
       if (channels.some((channel) => channel === undefined)) return "Chat did not confirm this operation.";
-      const open = channels.filter((channel) => channel?.open);
+      const open = channels.flatMap((channel) => (channel?.open ? [channel] : []));
       if (!open.length) return "No repository channel you can push to is available.";
-      return open.map((channel) => {
-        const { id, name } = channel!;
+      return open.map(({ id, name }) => {
         return {
           label: name,
           title: `Open a thread in ${name}`,
@@ -250,7 +248,7 @@ export function registerChatAgents(
         };
       });
     },
-    validText: (text) => validChatText(text) && [...text].length <= 4000 && !/[^\P{Cc}\t\n]/u.test(text),
+    validText: (text) => validChatText(text) && Array.from(text).length <= 4000 && !/[^\P{Cc}\t\n]/u.test(text),
     invalidText: "A thread must be nonblank, at most 4,000 characters, and use only tabs and line breaks as controls.",
   });
 }

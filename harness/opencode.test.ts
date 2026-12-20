@@ -1,5 +1,5 @@
 import assert from "node:assert/strict";
-import { mkdtemp, readFile } from "node:fs/promises";
+import { mkdtemp } from "node:fs/promises";
 import { tmpdir } from "node:os";
 import { join } from "node:path";
 import { test } from "node:test";
@@ -9,7 +9,7 @@ import type { Credential, Model, Plugin } from "@opencode/plugin";
 
 import { createGateway, type Gateway, type GatewayModel, refreshLeadMs } from "./gateway.ts";
 import type { SetupOptions } from "./opencode.ts";
-import { desktop, FakeService, fakeClock, gateway, headless, install, issuer, jwt, testProfile } from "./testkit.ts";
+import { defined, desktop, FakeService, fakeClock, gateway, headless, install, issuer, jwt, readStatus, testProfile } from "./testkit.ts";
 
 // The plugin reads profile.json beside itself when it loads (its ID names the
 // provider), so the tests drive an installed copy, as OpenCode does.
@@ -49,9 +49,14 @@ class Host {
 
   /** Resolves once the plugin has reloaded providers `count` times in all. */
   reloaded(count: number): Promise<void> {
-    const { promise, resolve } = Promise.withResolvers<void>();
+    const { promise, resolve } = Promise.withResolvers<undefined>();
 
-    this.reloadWaiters.push({ count, resolve });
+    this.reloadWaiters.push({
+      count,
+      resolve: () => {
+        resolve(undefined);
+      },
+    });
     this.settleWaiters();
 
     return promise;
@@ -63,12 +68,12 @@ class Host {
   }
 
   connection(id: string): Connection {
-    return { type: "credential", id, label: "hepos Gateway (QA)", method: "oauth" } as Connection;
+    return { type: "credential", id, label: "hepos Gateway (QA)", method: "oauth" };
   }
 
   readonly ctx = {
     integration: {
-      transform: async (callback: (editor: IntegrationEditor) => void) => {
+      transform: (callback: (editor: IntegrationEditor) => void) => {
         callback({
           update: (id: string, update: (integration: { id: string; name: string }) => void) => {
             const ref = { id, name: id };
@@ -83,36 +88,39 @@ class Host {
           },
         } as unknown as IntegrationEditor);
 
-        return { dispose: async () => undefined };
+        return Promise.resolve({ dispose: () => Promise.resolve() });
       },
-      get: async () => {
+      get: () => {
         const ids = [...this.credentials.keys()].filter((id) => !this.hiddenOnce.has(id));
 
         this.hiddenOnce.clear();
 
-        return { data: { connections: ids.map((id) => this.connection(id)) } };
+        return Promise.resolve({ data: { connections: ids.map((id) => this.connection(id)) } });
       },
       connection: {
-        active: async () => {
+        active: () => {
           this.actives += 1;
 
-          return this.active === undefined ? undefined : this.connection(this.active);
+          return Promise.resolve(this.active === undefined ? undefined : this.connection(this.active));
         },
-        resolve: async (connection: Connection) => (connection.type === "credential" ? this.credentials.get(connection.id) : undefined),
+        resolve: (connection: Connection) =>
+          Promise.resolve(connection.type === "credential" ? this.credentials.get(connection.id) : undefined),
       },
     },
     provider: {
-      transform: async (callback: (editor: ProviderEditor) => void) => {
+      transform: (callback: (editor: ProviderEditor) => void) => {
         this.providerTransform = callback;
         this.replay();
 
-        return { dispose: async () => undefined };
+        return Promise.resolve({ dispose: () => Promise.resolve() });
       },
-      reload: async () => {
+      reload: () => {
         this.reloads += 1;
         this.replay();
         this.onReload?.();
         this.settleWaiters();
+
+        return Promise.resolve();
       },
     },
     event: {
@@ -143,10 +151,18 @@ class Host {
         continue;
       }
 
-      const { promise, resolve } = Promise.withResolvers<void>();
+      const { promise, resolve } = Promise.withResolvers<undefined>();
 
-      this.wake = resolve;
-      signal?.addEventListener("abort", () => resolve(), { once: true });
+      this.wake = () => {
+        resolve(undefined);
+      };
+      signal?.addEventListener(
+        "abort",
+        () => {
+          resolve(undefined);
+        },
+        { once: true },
+      );
       await promise;
     }
   }
@@ -171,7 +187,7 @@ async function until(condition: () => boolean, turns = 1000) {
 async function start(
   host: Host,
   statusFile?: string,
-  wait: (ms: number) => Promise<void> = async () => undefined,
+  wait: (ms: number) => Promise<void> = () => Promise.resolve(),
   environment: typeof headless | typeof desktop = headless,
 ) {
   const fake = new FakeService();
@@ -189,11 +205,7 @@ async function start(
   return { fake, client, stop };
 }
 
-async function statusOf(file: string) {
-  return JSON.parse(await readFile(file, "utf8"));
-}
-
-test("each installed provider gets its own plugin ID", async () => {
+void test("each installed provider gets its own plugin ID", async () => {
   const ids: string[] = [];
 
   for (const provider of ["hep-qa", "hep"]) {
@@ -208,7 +220,7 @@ test("each installed provider gets its own plugin ID", async () => {
   assert.deepEqual(ids, ["hepos.gateway.hep-qa", "hepos.gateway.hep"]);
 });
 
-test("the device method signs in and refreshes with rotation", async () => {
+void test("the device method signs in and refreshes with rotation", async () => {
   const host = new Host();
   const { fake, stop } = await start(host);
 
@@ -228,7 +240,6 @@ test("the device method signs in and refreshes with rotation", async () => {
   assert.equal(authorization.mode, "auto");
   assert.equal(authorization.url, `${issuer}/device?user_code=ABCD-EFGH`);
   assert.equal(authorization.instructions, `Enter code ABCD-EFGH at ${issuer}/device`);
-  assert.ok(authorization.mode === "auto");
 
   const before = Date.now();
   const credential = await authorization.callback;
@@ -252,7 +263,7 @@ test("the device method signs in and refreshes with rotation", async () => {
   stop();
 });
 
-test("the method signs in through the browser: OpenCode opens url, the loopback callback finishes it", async () => {
+void test("the method signs in through the browser: OpenCode opens url, the loopback callback finishes it", async () => {
   const host = new Host();
   const { fake, stop } = await start(host, undefined, undefined, desktop);
   const [method] = host.methods;
@@ -286,7 +297,7 @@ test("the method signs in through the browser: OpenCode opens url, the loopback 
   stop();
 });
 
-test("a sign-in approved after its /connect attempt was cancelled is revoked", async () => {
+void test("a sign-in approved after its /connect attempt was cancelled is revoked", async () => {
   const host = new Host();
   const { fake, stop } = await start(host);
   const [method] = host.methods;
@@ -310,12 +321,12 @@ test("a sign-in approved after its /connect attempt was cancelled is revoked", a
   stop();
 });
 
-test("a sign-in OpenCode stores late, after the polling checks, is not revoked", async () => {
+void test("a sign-in OpenCode stores late, after the polling checks, is not revoked", async () => {
   const host = new Host();
-  let callback: Promise<Credential.OAuth> | undefined;
+  const signingIn: { callback?: Promise<Credential.OAuth> } = {};
   // The final re-check's pause (the longest wait) is when OpenCode stores it.
   const wait = async (ms: number) => {
-    if (ms > 500 && callback !== undefined) host.credentials.set("cred_9", await callback);
+    if (ms > 500 && signingIn.callback !== undefined) host.credentials.set("cred_9", await signingIn.callback);
   };
   const { fake, stop } = await start(host, undefined, wait);
   const [method] = host.methods;
@@ -326,14 +337,14 @@ test("a sign-in OpenCode stores late, after the polling checks, is not revoked",
   const authorization = await method.authorize({});
 
   assert.ok(authorization.mode === "auto");
-  callback = authorization.callback;
-  await callback;
+  signingIn.callback = authorization.callback;
+  await signingIn.callback;
   await until(() => false, 200);
   assert.equal(fake.revocations, 0);
   stop();
 });
 
-test("a credential missing from one read only, or whose token is still stored, is not revoked", async () => {
+void test("a credential missing from one read only, or whose token is still stored, is not revoked", async () => {
   const host = new Host();
 
   signIn(host, "cred_1", "user_a", "rt-shared");
@@ -347,7 +358,7 @@ test("a credential missing from one read only, or whose token is still stored, i
   assert.equal(fake.revocations, 0);
 
   // cred_1 is gone, but its refresh token is stored under cred_2.
-  host.credentials.set("cred_2", host.credentials.get("cred_1") as Credential.Value);
+  host.credentials.set("cred_2", defined(host.credentials.get("cred_1")));
   host.credentials.delete("cred_1");
   host.active = "cred_2";
   host.emit("credential.updated");
@@ -356,7 +367,7 @@ test("a credential missing from one read only, or whose token is still stored, i
   stop();
 });
 
-test("a stored sign-in is not revoked", async () => {
+void test("a stored sign-in is not revoked", async () => {
   const host = new Host();
   const { fake, stop } = await start(host);
   const [method] = host.methods;
@@ -379,7 +390,7 @@ test("a stored sign-in is not revoked", async () => {
   stop();
 });
 
-test("a new /connect attempt ends the previous attempt's polling", async () => {
+void test("a new /connect attempt ends the previous attempt's polling", async () => {
   const host = new Host();
   const { fake, stop } = await start(host);
   const [method] = host.methods;
@@ -396,7 +407,7 @@ test("a new /connect attempt ends the previous attempt's polling", async () => {
   await assert.rejects(second.callback, /cancelled/);
 });
 
-test("the provider lists the active connection's models and follows credential changes", async () => {
+void test("the provider lists the active connection's models and follows credential changes", async () => {
   const host = new Host();
   const statusFile = join(await mkdtemp(join(tmpdir(), "hepos-status-")), "opencode-qa.json");
 
@@ -427,7 +438,7 @@ test("the provider lists the active connection's models and follows credential c
   );
   assert.equal(fake.calls.at(-1)?.headers.get("x-harness-id"), "opencode");
   await client.statusWritten();
-  assert.equal((await statusOf(statusFile)).subject, "user_a");
+  assert.equal((await readStatus(statusFile)).subject, "user_a");
 
   // Switching to another stored account updates the status's identity.
   const reloads = host.reloads;
@@ -437,8 +448,8 @@ test("the provider lists the active connection's models and follows credential c
   await host.reloaded(reloads + 1);
   await client.statusWritten();
   assert.deepEqual(host.inventories[0]?.sourceConnection, host.connection("cred_2"));
-  assert.equal((await statusOf(statusFile)).subject, "user_b");
-  assert.equal((await statusOf(statusFile)).workspace, "ws_user_b");
+  assert.equal((await readStatus(statusFile)).subject, "user_b");
+  assert.equal((await readStatus(statusFile)).workspace, "ws_user_b");
 
   // Other events are ignored: only the credential event after it syncs.
   const actives = host.actives;
@@ -456,11 +467,11 @@ test("the provider lists the active connection's models and follows credential c
   await client.statusWritten();
   assert.equal(host.inventories.length, 0);
   assert.equal(fake.revocations, 0);
-  assert.equal((await statusOf(statusFile)).signed_in, false);
+  assert.equal((await readStatus(statusFile)).signed_in, false);
   stop();
 });
 
-test("logging out revokes the removed account's newest refresh token", async () => {
+void test("logging out revokes the removed account's newest refresh token", async () => {
   const host = new Host();
   const fake = new FakeService();
   const first = String(fake.issue().refresh_token);
@@ -474,7 +485,7 @@ test("logging out revokes the removed account's newest refresh token", async () 
     now: clock.now,
     sleep: clock.sleep,
   });
-  const stop = await setup(host.ctx as unknown as Plugin.Context, client, { wait: async () => undefined });
+  const stop = await setup(host.ctx as unknown as Plugin.Context, client, { wait: () => Promise.resolve() });
   const [method] = host.methods;
 
   assert.ok("authorize" in method && method.refresh);
@@ -501,7 +512,7 @@ test("logging out revokes the removed account's newest refresh token", async () 
   stop();
 });
 
-test("a credential event during the end of a sync is never lost", async () => {
+void test("a credential event during the end of a sync is never lost", async () => {
   // Deliver the event k microtask turns after the sync's reload, for every k
   // up to past the end of the drain: the plugin must always resync.
   for (let turns = 0; turns < 40; turns += 1) {
@@ -519,19 +530,22 @@ test("a credential event during the end of a sync is never lost", async () => {
       host.active = undefined;
 
       let k = turns;
-      const later = () => (k-- > 0 ? queueMicrotask(later) : host.emit("credential.switched"));
+      const later = () => {
+        if (k-- > 0) queueMicrotask(later);
+        else host.emit("credential.switched");
+      };
 
       later();
     };
     signIn(host, "cred_2", "user_b");
     host.emit("credential.updated");
     await host.reloaded(3);
-    assert.equal(host.inventories.length, 0, `event ${turns} turns after the reload was lost`);
+    assert.equal(host.inventories.length, 0, `event ${String(turns)} turns after the reload was lost`);
     stop();
   }
 });
 
-test("a failed listing keeps the previous inventory", async () => {
+void test("a failed listing keeps the previous inventory", async () => {
   const host = new Host();
 
   signIn(host, "cred_1", "user_a");
@@ -550,7 +564,7 @@ test("a failed listing keeps the previous inventory", async () => {
   stop();
 });
 
-test("reasoning levels other than none become variants on each wire", async () => {
+void test("reasoning levels other than none become variants on each wire", async () => {
   const host = new Host();
 
   signIn(host, "cred_1", "user_a");
@@ -587,7 +601,7 @@ test("reasoning levels other than none become variants on each wire", async () =
   stop();
 });
 
-test("Messages variants follow OpenCode 2.1.3's own per-model thinking rule", async () => {
+void test("Messages variants follow OpenCode 2.1.3's own per-model thinking rule", () => {
   const variants = (id: string, levels: string[]) =>
     openCodeModel(testGateway, {
       id,

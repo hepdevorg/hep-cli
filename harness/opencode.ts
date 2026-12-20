@@ -31,10 +31,10 @@ const openCodeRefreshSkewMs = 300_000;
 type Connection = NonNullable<Awaited<ReturnType<Plugin.Context["integration"]["connection"]["active"]>>>;
 type Inventory = { info: Provider.Info; models: Model.Info[]; sourceConnection: Connection };
 
-export interface SetupOptions {
+export type SetupOptions = {
   /** Waits between checks that OpenCode stored a sign-in (default 500 ms). */
   readonly wait?: (ms: number) => Promise<void>;
-}
+};
 
 /** The plugin ID: one per installed provider, so QA and production installs load side by side. */
 export function pluginID(provider: string): string {
@@ -244,21 +244,23 @@ export async function setup(ctx: Plugin.Context, gateway: Gateway, options: Setu
   // sync lists the active connection's models; runs never overlap, and a
   // change during a run schedules one more.
   let running: Promise<void> | undefined;
-  let again = false;
+  let requested = 0;
 
   const drain = async () => {
     try {
+      let loaded: number;
+
       do {
-        again = false;
+        loaded = requested;
 
         try {
           await load();
         } catch {
           // The previous inventory stays; status_file records the failure.
         }
-      } while (again && !controller.signal.aborted);
+      } while (loaded !== requested && !controller.signal.aborted);
     } finally {
-      // Cleared in the same turn as the last check of `again`, so a change
+      // Cleared in the same turn as the last check of `requested`, so a change
       // arriving now starts a new drain instead of being lost.
       running = undefined;
     }
@@ -266,7 +268,7 @@ export async function setup(ctx: Plugin.Context, gateway: Gateway, options: Setu
 
   const sync = (): Promise<void> => {
     if (running !== undefined) {
-      again = true;
+      requested += 1;
 
       return running;
     }
@@ -288,7 +290,9 @@ export async function setup(ctx: Plugin.Context, gateway: Gateway, options: Setu
 
   await sync();
 
-  return () => controller.abort();
+  return () => {
+    controller.abort();
+  };
 }
 
 /** The provider record: OpenAI-compatible at `<gateway>/v1`, signed in through the integration. */

@@ -6,7 +6,7 @@ import { setTimeout as sleep } from "node:timers/promises";
 import test, { type TestContext } from "node:test";
 import type { ExtensionAPI, ExtensionCommandContext, ExtensionContext } from "@oh-my-pi/pi-coding-agent";
 import registerChat from "./omp-chat.ts";
-import { fakeToolHost } from "./testkit.ts";
+import { defined, fakeToolHost } from "./testkit.ts";
 import type { HelperResult } from "./omp-chat-dm.ts";
 
 const workspace = "07238ca8-277c-49d8-aa66-24084e676514";
@@ -22,10 +22,10 @@ const seatJSON = { id: seat, name: "hep Chat device", workspace_id: workspace };
 
 type Command = Parameters<ExtensionAPI["registerCommand"]>[1]["handler"];
 type Handler = (event: Record<string, unknown>, ctx: ExtensionContext) => unknown;
-interface Call {
+type Call = {
   args: string[];
   body?: string;
-}
+};
 
 // A real helper subprocess, as the DM commands use: it answers each device
 // command from fixed data and records every argument vector and stdin body.
@@ -83,7 +83,7 @@ else process.exitCode = 2;
     ui: {
       notify: (text: string) => notices.push(text),
       // Each host-terminal surface (picker, composer, confirmation) answers in order.
-      custom: async () => (answers.length ? answers.shift() : assert.fail("an unexpected terminal prompt opened")),
+      custom: () => Promise.resolve(answers.length ? answers.shift() : assert.fail("an unexpected terminal prompt opened")),
     },
   } as unknown as ExtensionCommandContext;
   registerChat(
@@ -96,10 +96,10 @@ else process.exitCode = 2;
         handlers.set(event, run as Handler);
       },
       appendEntry: () => assert.fail("writes never append session entries"),
-      setSessionName: async () => {},
-      sendMessage: () => {},
+      setSessionName: () => Promise.resolve(),
+      sendMessage: () => undefined,
     },
-    async () => assert.fail("no join"),
+    () => assert.fail("no join"),
     binary,
     {
       stateDir: dir,
@@ -111,24 +111,24 @@ else process.exitCode = 2;
     (await readFile(trace, "utf8"))
       .trim()
       .split("\n")
-      .map((line) => JSON.parse(line));
+      .map((line) => JSON.parse(line) as Call);
   const writes = async (verb: string) => (await calls()).filter((call) => call.args.includes(verb));
   return { commands, handlers, notices, answers, ctx, session, calls, writes };
 }
 
-test("/send-hep-agent sends the composed buffer on stdin to the chosen sibling and retries the exact intent", async (t) => {
+void test("/send-hep-agent sends the composed buffer on stdin to the chosen sibling and retries the exact intent", async (t) => {
   const f = await agentsFixture(t);
   const text = "  literal $(not run) 🦋\nsecond line  ";
-  const send = f.commands.get("send-hep-agent")!;
+  const send = defined(f.commands.get("send-hep-agent"));
   f.answers.push(0, text);
   await send("", f.ctx);
-  assert.match(f.notices.at(-1)!, /\/send-hep-agent retry/);
+  assert.match(defined(f.notices.at(-1)), /\/send-hep-agent retry/);
   assert.ok(!f.notices.some((notice) => notice.includes("private helper text")));
   await send("", f.ctx);
-  assert.match(f.notices.at(-1)!, /needs a receipt/);
+  assert.match(defined(f.notices.at(-1)), /needs a receipt/);
   f.answers.push(true); // The host-terminal confirmation for the retry.
   await send("retry", f.ctx);
-  assert.match(f.notices.at(-1)!, /Message sent to Writing laptop/);
+  assert.match(defined(f.notices.at(-1)), /Message sent to Writing laptop/);
   const sends = await f.writes("agent-message");
   assert.equal(sends.length, 2);
   assert.deepEqual(sends[0], sends[1]);
@@ -142,7 +142,7 @@ test("/send-hep-agent sends the composed buffer on stdin to the chosen sibling a
   assert.deepEqual(f.answers, []);
 });
 
-test("/send-hep-agent can answer the last agent message this session received", async (t) => {
+void test("/send-hep-agent can answer the last agent message this session received", async (t) => {
   const delivered = {
     items: [
       {
@@ -162,38 +162,44 @@ test("/send-hep-agent can answer the last agent message this session received", 
     if (args.includes("read") && !reads++) return { code: 0, value: delivered };
     if (args.includes("ack")) return { code: 0 };
     const { promise, resolve } = Promise.withResolvers<HelperResult>();
-    signal.addEventListener("abort", () => resolve({ code: -1 }), { once: true });
+    signal.addEventListener(
+      "abort",
+      () => {
+        resolve({ code: -1 });
+      },
+      { once: true },
+    );
     return promise;
   });
-  f.handlers.get("session_start")!({ type: "session_start" }, f.ctx);
+  defined(f.handlers.get("session_start"))({ type: "session_start" }, f.ctx);
   for (let i = 0; i < 200 && reads === 0; i++) await sleep(5);
   await sleep(20);
   f.answers.push(1, "a reply");
-  await f.commands.get("send-hep-agent")!("", f.ctx);
+  await defined(f.commands.get("send-hep-agent"))("", f.ctx);
   f.answers.push(true);
-  await f.commands.get("send-hep-agent")!("retry", f.ctx);
+  await defined(f.commands.get("send-hep-agent"))("retry", f.ctx);
   const [first] = await f.writes("agent-message");
   assert.equal(first.args[first.args.indexOf("--parent-id") + 1], received);
-  assert.match(f.notices.at(-1)!, /Message sent/);
-  f.handlers.get("session_shutdown")!({ type: "session_shutdown" }, f.ctx);
+  assert.match(defined(f.notices.at(-1)), /Message sent/);
+  defined(f.handlers.get("session_shutdown"))({ type: "session_shutdown" }, f.ctx);
 });
 
-test("/open-hep-thread offers only writable repository channels, never product channels, and sends the exact buffer", async (t) => {
+void test("/open-hep-thread offers only writable repository channels, never product channels, and sends the exact buffer", async (t) => {
   const f = await agentsFixture(t);
-  const open = f.commands.get("open-hep-thread")!;
+  const open = defined(f.commands.get("open-hep-thread"));
   f.answers.push(0, "escape \u001b[2J");
   await open("", f.ctx);
-  assert.match(f.notices.at(-1)!, /tabs and line breaks/);
+  assert.match(defined(f.notices.at(-1)), /tabs and line breaks/);
   f.answers.push(0, "RATE check");
   await open("", f.ctx);
-  assert.match(f.notices.at(-1)!, /hourly limit for new agent threads\. Retry after 60 seconds\./);
+  assert.match(defined(f.notices.at(-1)), /hourly limit for new agent threads\. Retry after 60 seconds\./);
   f.answers.push(true);
   await open("discard", f.ctx);
-  assert.match(f.notices.at(-1)!, /Forgot the thread retry/);
+  assert.match(defined(f.notices.at(-1)), /Forgot the thread retry/);
   const text = "The nightly build fails on main.\n\tSee the log.";
   f.answers.push(0, text);
   await open("", f.ctx);
-  assert.match(f.notices.at(-1)!, /Chat thread opened in octo\/app\./);
+  assert.match(defined(f.notices.at(-1)), /Chat thread opened in octo\/app\./);
   const opens = await f.writes("open");
   assert.equal(opens.length, 2);
   assert.ok(opens.every((call) => call.args[call.args.indexOf("--channel-id") + 1] === writable));
@@ -201,19 +207,19 @@ test("/open-hep-thread offers only writable repository channels, never product c
   assert.notEqual(opens[0].args[opens[0].args.indexOf("--request-id") + 1], opens[1].args[opens[1].args.indexOf("--request-id") + 1]);
 });
 
-test("writes need the TUI and a saved session; a declined confirmation retries nothing", async (t) => {
+void test("writes need the TUI and a saved session; a declined confirmation retries nothing", async (t) => {
   const f = await agentsFixture(t);
   f.ctx.mode = "rpc";
-  await f.commands.get("send-hep-agent")!("", f.ctx);
-  await f.commands.get("open-hep-thread")!("", f.ctx);
+  await defined(f.commands.get("send-hep-agent"))("", f.ctx);
+  await defined(f.commands.get("open-hep-thread"))("", f.ctx);
   f.ctx.mode = "tui";
   f.answers.push(0, "original");
-  await f.commands.get("send-hep-agent")!("", f.ctx);
+  await defined(f.commands.get("send-hep-agent"))("", f.ctx);
   f.answers.push(false);
-  await f.commands.get("send-hep-agent")!("retry", f.ctx);
+  await defined(f.commands.get("send-hep-agent"))("retry", f.ctx);
   assert.equal((await f.writes("agent-message")).length, 1);
   f.session.owner = crypto.randomUUID();
-  await f.commands.get("send-hep-agent")!("retry", f.ctx);
-  assert.match(f.notices.at(-1)!, /No unconfirmed agent message belongs to this session/);
+  await defined(f.commands.get("send-hep-agent"))("retry", f.ctx);
+  assert.match(defined(f.notices.at(-1)), /No unconfirmed agent message belongs to this session/);
   assert.equal((await f.writes("agent-message")).length, 1);
 });

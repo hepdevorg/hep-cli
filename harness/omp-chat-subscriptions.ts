@@ -9,19 +9,19 @@ const eventName = /^[a-z][a-z0-9_]{0,62}$/;
 const eventLabel = /^[\p{L}\p{N}][\p{L}\p{N} '’()-]{0,79}$/u;
 const unconfirmed = "Chat did not confirm this operation.";
 
-interface Subscription {
+type Subscription = {
   id: string;
   target: string;
   channel?: string;
   root?: string;
   events?: string[];
   origin: string;
-}
-interface Choice {
+};
+type Choice = {
   label: string;
   channel: string;
   root?: string;
-}
+};
 
 // Only this seat's own subscription, in a shape Chat stores.
 function subscription(value: unknown, session: ChatDestination): Subscription | undefined {
@@ -42,9 +42,9 @@ function subscription(value: unknown, session: ChatDestination): Subscription | 
   const workspace = s.target === "workspace" && s.channel_id === undefined && s.root_id === undefined;
   if (!thread && !channel && !workspace) return;
   return {
-    id: s.id as string,
+    id: s.id,
     target: s.target as string,
-    origin: s.origin as string,
+    origin: s.origin,
     ...(s.channel_id ? { channel: s.channel_id as string } : {}),
     ...(s.root_id ? { root: s.root_id as string } : {}),
     ...(events ? { events: events as string[] } : {}),
@@ -63,7 +63,7 @@ async function channelNames(ops: ChatOps, session: ChatDestination, signal: Abor
     if (channel.repository === undefined) {
       const name = productChannelName(channel.product);
       if (!name) return unconfirmed;
-      names.set(channel.id as string, name);
+      names.set(channel.id, name);
       continue;
     }
     if (
@@ -73,7 +73,7 @@ async function channelNames(ops: ChatOps, session: ChatDestination, signal: Abor
       !repositoryName.test(repository.full_name)
     )
       return unconfirmed;
-    names.set(channel.id as string, repository.full_name);
+    names.set(channel.id, repository.full_name);
   }
   return names;
 }
@@ -106,18 +106,22 @@ async function listing(ops: ChatOps, session: ChatDestination, signal: AbortSign
   const result = await ops.call(session, ["subscriptions", "list"], signal, ["--limit", "50"]);
   const items = result.code === 0 ? listed(result.value) : undefined;
   if (!items) return chatFailure(result);
-  const own = items.map((item) => subscription(item, session));
-  if (own.some((item) => !item)) return unconfirmed;
+  const own: Subscription[] = [];
+  for (const item of items) {
+    const s = subscription(item, session);
+    if (!s) return unconfirmed;
+    own.push(s);
+  }
   const names = await channelNames(ops, session, signal);
   if (typeof names === "string") return names;
   const labels = await eventTypes(ops, session, signal);
   if (typeof labels === "string") return labels;
-  return { items: own as Subscription[], lines: own.map((item) => describe(item!, names, labels)), more: !!obj(result.value)?.next_cursor };
+  return { items: own, lines: own.map((item) => describe(item, names, labels)), more: !!obj(result.value)?.next_cursor };
 }
 
 function describe(s: Subscription, names: Map<string, string>, labels: Map<string, string>): string {
   const name = s.channel ? (names.get(s.channel) ?? `channel ${s.channel.slice(0, 8)}`) : "";
-  const what = s.target === "workspace" ? "the whole workspace" : s.target === "thread" ? `${name} · thread ${s.root!.slice(0, 8)}` : name;
+  const what = s.target === "workspace" ? "the whole workspace" : s.root !== undefined ? `${name} · thread ${s.root.slice(0, 8)}` : name;
   const events =
     s.target === "thread"
       ? "every reply and event"
@@ -154,13 +158,13 @@ export function registerChatSubscriptions(
           return;
         }
         const choices: Choice[] = [
-          ...recentThreads(session.owner)
-            .filter((thread) => names.has(thread.channel))
-            .map((thread) => ({
-              label: `${names.get(thread.channel)} · thread ${thread.root.slice(0, 8)}${thread.pull ? ` · PR #${thread.pull}` : ""}${thread.issue ? ` · issue #${thread.issue}` : ""}`,
-              channel: thread.channel,
-              root: thread.root,
-            })),
+          ...recentThreads(session.owner).flatMap((thread) => {
+            const name = names.get(thread.channel);
+            if (name === undefined) return [];
+            const pull = thread.pull ? ` · PR #${String(thread.pull)}` : "";
+            const issue = thread.issue ? ` · issue #${String(thread.issue)}` : "";
+            return [{ label: `${name} · thread ${thread.root.slice(0, 8)}${pull}${issue}`, channel: thread.channel, root: thread.root }];
+          }),
           ...[...names].map(([channel, name]) => ({ label: `${name} · whole channel`, channel })),
         ];
         const picked = await pickChatTarget(
@@ -182,7 +186,7 @@ export function registerChatSubscriptions(
           }
           const scope = await pickChatTarget(
             ctx,
-            `Which events from ${names.get(choice.channel)}?`,
+            `Which events from ${names.get(choice.channel) ?? `channel ${choice.channel.slice(0, 8)}`}?`,
             ["Every event", "Only some events…"],
             signal,
           );

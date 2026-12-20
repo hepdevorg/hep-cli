@@ -2,13 +2,14 @@
 // hepaccount issuer and hepos Gateway behind a stub fetch, a fake clock, and
 // an installer that lays the modules out the way hep install gateway does.
 
+import assert from "node:assert/strict";
 import { createHash } from "node:crypto";
-import { copyFile, mkdir, mkdtemp, writeFile } from "node:fs/promises";
+import { copyFile, mkdir, mkdtemp, readFile, writeFile } from "node:fs/promises";
 import { tmpdir } from "node:os";
 import { join } from "node:path";
 
 import type { ExtensionAPI } from "@oh-my-pi/pi-coding-agent";
-import type { GatewayOptions, Profile } from "./gateway.ts";
+import type { GatewayOptions, Profile, Status } from "./gateway.ts";
 
 export const issuer = "https://id.test.hep.dev";
 export const gateway = "https://gw.test.hep.dev";
@@ -32,13 +33,13 @@ export function jwt(claims: Record<string, unknown>): string {
   return `${part({ alg: "RS256", typ: "at+jwt" })}.${part(claims)}.c2lnbmF0dXJl`;
 }
 
-export interface Call {
+export type Call = {
   readonly url: URL;
   readonly method: string;
   readonly headers: Headers;
   readonly form: URLSearchParams;
   readonly redirect: RequestInit["redirect"];
-}
+};
 
 type Answer = { status: number; body: unknown };
 
@@ -145,7 +146,7 @@ export class FakeService {
       return redirect.href;
     }
 
-    const code = `code-secret-${this.codes.size + 1}`;
+    const code = `code-secret-${String(this.codes.size + 1)}`;
 
     this.codes.set(code, {
       challenge: query.get("code_challenge") ?? "",
@@ -175,10 +176,10 @@ export class FakeService {
       client_id: "hepg-omp",
       sid: "hs_01",
       aud: "hepg-data",
-      jti: `at-${this.issued}`,
+      jti: `at-${String(this.issued)}`,
       exp: 1_700_000_000 + lifetime,
     });
-    const refresh = `rt-secret-${this.issued}`;
+    const refresh = `rt-secret-${String(this.issued)}`;
 
     this.live.add(refresh);
     this.secrets.push(access, refresh);
@@ -205,7 +206,13 @@ export class FakeService {
     if (this.holdDiscovery !== undefined && url.pathname === "/.well-known/openid-configuration") {
       const { promise, reject } = Promise.withResolvers<never>();
 
-      init?.signal?.addEventListener("abort", () => reject(init.signal?.reason), { once: true });
+      init?.signal?.addEventListener(
+        "abort",
+        () => {
+          reject(init.signal?.reason);
+        },
+        { once: true },
+      );
       await Promise.race([this.holdDiscovery, promise]);
     }
 
@@ -309,6 +316,16 @@ export function fakeClock(start = 1_700_000_000_000): Required<Pick<GatewayOptio
   };
 }
 
+/** Fails the test when a value the test relies on is missing. */
+export function defined<T>(value: T | null | undefined): T {
+  assert.ok(value !== undefined && value !== null, "an expected value is missing");
+  return value;
+}
+
+export async function readStatus(statusFile: string): Promise<Status> {
+  return JSON.parse(await readFile(statusFile, "utf8")) as Status;
+}
+
 /** Lays out <dir>/index.ts, gateway.ts and profile.json like hep install gateway. */
 export async function install(entry: string, profile: Profile): Promise<string> {
   const dir = await mkdtemp(join(tmpdir(), "hepos-gateway-"));
@@ -335,8 +352,9 @@ export function fakeToolHost() {
       tools.set(tool.name, tool);
     },
     getActiveTools: () => active,
-    setActiveTools: async (names: string[]) => {
+    setActiveTools: (names: string[]) => {
       active = names;
+      return Promise.resolve();
     },
     typebox: { Type: new Proxy({}, { get: () => schema }) },
   } as unknown as ToolHost;

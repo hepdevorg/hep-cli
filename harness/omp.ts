@@ -30,7 +30,7 @@ export function register(pi: Pick<ExtensionAPI, "registerProvider">, gateway: Ga
       async login(callbacks) {
         if (gateway.browserSignIn()) {
           const login = await gateway.startBrowserLogin(callbacks.signal);
-          const manual = callbacks.onManualCodeInput;
+          const manual = callbacks.onManualCodeInput?.bind(callbacks);
 
           // omp's login dialog opens the browser at url itself.
           callbacks.onAuth({
@@ -41,7 +41,7 @@ export function register(pi: Pick<ExtensionAPI, "registerProvider">, gateway: Ga
 
           const tokens = await finishBrowserLogin(login, {
             signal: callbacks.signal,
-            manual: manual === undefined ? undefined : (signal) => manual.call(callbacks, signal),
+            manual,
             report: (message) => callbacks.onProgress?.(message),
           });
 

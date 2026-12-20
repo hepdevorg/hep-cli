@@ -62,7 +62,7 @@ const sourceRefs = [
   "parent_message_id",
 ] as const;
 
-export interface ChatFeedItem {
+export type ChatFeedItem = {
   sequence: number;
   kind: string;
   actor: string;
@@ -75,27 +75,27 @@ export interface ChatFeedItem {
   backlog_unavailable?: true;
   /** The claim tool already returned this claim's backlog to the model. */
   backlog_presented?: true;
-}
-interface FeedPage {
+};
+type FeedPage = {
   items: unknown[];
   cursor: string;
   more: boolean;
   missed: number;
-}
-interface FeedState {
+};
+type FeedState = {
   device: string;
   workspace: string;
   cursor: string;
   acked: boolean;
-}
+};
 type Runner = (helper: string, args: string[], signal: AbortSignal, text?: string) => Promise<HelperResult>;
 
-export interface FeedOptions extends WorkTimings {
+export type FeedOptions = {
   run?: Runner;
   /** Local cursor and claim directory; never part of the session or model context. */
   stateDir?: string;
   idleInterval?: number;
-}
+} & WorkTimings;
 
 function defaultStateDir(): string {
   const state = process.env.XDG_STATE_HOME;
@@ -148,7 +148,7 @@ export function feedItem(value: unknown): ChatFeedItem | undefined {
     if (!Number.isSafeInteger(source[key]) || (source[key] as number) < 1) return;
     refs[key] = source[key] as number;
   }
-  if (refs.pull_number !== undefined && refs.issue_number !== undefined) return;
+  if (Object.hasOwn(refs, "pull_number") && Object.hasOwn(refs, "issue_number")) return;
   // Another agent's message names its pair, sender and hop; its words are
   // only ever untrusted.
   if (
@@ -252,7 +252,7 @@ export function registerChatFeed(
     watcher = undefined;
   };
 
-  async function watch(ctx: ExtensionContext, current: NonNullable<typeof watcher>) {
+  async function watch(ctx: ExtensionContext, current: NonNullable<typeof watcher>, helper: string) {
     const {
       owner,
       file,
@@ -278,7 +278,7 @@ export function registerChatFeed(
 
     let seat: ChatSeat | undefined;
     while (!seat) {
-      const status = await run(helper!, ["chat", "--env", "qa", "device", "status", "--omp-session", owner, "--json"], signal);
+      const status = await run(helper, ["chat", "--env", "qa", "device", "status", "--omp-session", owner, "--json"], signal);
       if (!active()) return;
       seat = status.code === 0 ? chatSeat(status.value) : undefined;
       // Anything but a transient failure means this session holds no enrollment.
@@ -291,7 +291,7 @@ export function registerChatFeed(
     const path = join(stateDir, `${owner}.json`);
     const call = (command: string[], flags: string[], text?: string) =>
       run(
-        helper!,
+        helper,
         [
           "chat",
           "--env",
@@ -317,10 +317,10 @@ export function registerChatFeed(
 
     while (active()) {
       const cursor = state?.cursor,
-        acking = state?.acked === false;
+        acking = state?.acked === false ? state.cursor : undefined;
       // Acknowledge only items this session already received.
-      const result = await (acking
-        ? call(["feed", "ack"], ["--cursor", cursor!])
+      const result = await (acking !== undefined
+        ? call(["feed", "ack"], ["--cursor", acking])
         : call(["feed", cursor ? "watch" : "read"], [...(cursor ? ["--cursor", cursor] : []), "--limit", String(pageSize)]));
       if (!active()) return;
       if (result.code !== 0) {
@@ -335,9 +335,9 @@ export function registerChatFeed(
         }
         continue;
       }
-      if (acking) {
+      if (acking !== undefined) {
         delay = 2;
-        state = { device: id, workspace, cursor: cursor!, acked: true };
+        state = { device: id, workspace, cursor: acking, acked: true };
         await save(state);
         continue;
       }
@@ -386,7 +386,7 @@ export function registerChatFeed(
         // Hand the whole page over in one synchronous pass while the agent is
         // idle; nothing may wait in between, or later items would arrive
         // mid-turn as steers.
-        const approvals: Array<Record<string, string | number>> = [];
+        const approvals: Record<string, string | number>[] = [];
         for (const item of items) {
           pi.sendMessage({ customType: feedMessageType, content: feedContent(item), display: true, details: item });
           if (item.kind === "agent_message") {
@@ -398,7 +398,7 @@ export function registerChatFeed(
         // The model now knows of these approvals; let the held claim read them.
         for (const source of approvals) await work.noteApproval(source);
       }
-      if (page.missed) notify(`${page.missed} Chat items expired before this session received them.`);
+      if (page.missed) notify(`${String(page.missed)} Chat items expired before this session received them.`);
       if (page.cursor === cursor) continue;
       // Persist before acknowledging: a restart then retries the ack instead
       // of presenting the same items again.
@@ -411,7 +411,7 @@ export function registerChatFeed(
     const owner = ctx.sessionManager.getSessionId(),
       file = ctx.sessionManager.getSessionFile();
     if (!helper || !validChatUUID(owner) || !file) return;
-    if (watcher && watcher.owner === owner && watcher.file === file && !watcher.controller.signal.aborted) return;
+    if (watcher?.owner === owner && watcher.file === file && !watcher.controller.signal.aborted) return;
     stop();
     const current: NonNullable<typeof watcher> = {
       owner,
@@ -422,7 +422,7 @@ export function registerChatFeed(
       threads: new Map<string, RecentThread>(),
     };
     watcher = current;
-    void watch(ctx, current)
+    void watch(ctx, current, helper)
       .catch(() => {
         /* A local failure ends this watch; resume restarts it. */
       })
@@ -444,12 +444,12 @@ export function registerChatFeed(
   return { start, stop, systemPrompt, lastAgentMessage, recentThreads };
 }
 
-export interface RecentThread {
+export type RecentThread = {
   channel: string;
   root: string;
   pull?: number;
   issue?: number;
-}
+};
 
 function remember(threads: Map<string, RecentThread>, source: Record<string, string | number>) {
   const root = source.root_id as string,
@@ -458,5 +458,8 @@ function remember(threads: Map<string, RecentThread>, source: Record<string, str
   const pull = typeof source.pull_number === "number" ? source.pull_number : known?.pull;
   const issue = typeof source.issue_number === "number" ? source.issue_number : known?.issue;
   threads.set(root, { channel: source.channel_id as string, root, ...(pull ? { pull } : {}), ...(issue ? { issue } : {}) });
-  if (threads.size > recentThreadLimit) threads.delete(threads.keys().next().value!);
+  if (threads.size > recentThreadLimit) {
+    const oldest = threads.keys().next();
+    if (!oldest.done) threads.delete(oldest.value);
+  }
 }

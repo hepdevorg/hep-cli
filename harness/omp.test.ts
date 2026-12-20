@@ -40,7 +40,7 @@ function setup(environment: typeof headless | typeof desktop = headless) {
   return { fake, name, config, oauth: config.oauth };
 }
 
-test("the installed extension registers the profile's provider", async () => {
+void test("the installed extension registers the profile's provider", async () => {
   const dir = await install("omp.ts", testProfile({ provider: "hep-dev", name: "hepos Gateway (dev)" }));
   // Loads the installed copy, as omp does, so profile.json is read beside it.
   const { default: extension } = (await import(pathToFileURL(join(dir, "index.ts")).href)) as {
@@ -62,7 +62,7 @@ test("the installed extension registers the profile's provider", async () => {
   assert.equal(config.apiKey, undefined);
 });
 
-test("login signs in through the browser: onAuth names the issuer, the loopback callback finishes it", async () => {
+void test("login signs in through the browser: onAuth names the issuer, the loopback callback finishes it", async () => {
   const { fake, oauth } = setup(desktop);
   const shown: { url: string; instructions?: string }[] = [];
   const progress: string[] = [];
@@ -75,7 +75,7 @@ test("login signs in through the browser: onAuth names the issuer, the loopback 
       landed = fetch(fake.approve(info.url));
     },
     onProgress: (message) => progress.push(message),
-    onPrompt: async () => assert.fail("no prompt"),
+    onPrompt: () => assert.fail("no prompt"),
   } satisfies Callbacks);
 
   assert.ok(typeof credentials === "object");
@@ -90,7 +90,7 @@ test("login signs in through the browser: onAuth names the issuer, the loopback 
   assert.equal(fake.calls.filter((call) => call.url.pathname === "/oauth/device_authorization").length, 0);
 });
 
-test("login shows the device code through onAuth and returns rotating credentials", async () => {
+void test("login shows the device code through onAuth and returns rotating credentials", async () => {
   const { fake, oauth } = setup();
   const shown: { url: string; instructions?: string }[] = [];
 
@@ -98,7 +98,7 @@ test("login shows the device code through onAuth and returns rotating credential
 
   const credentials = await oauth.login({
     onAuth: (info) => shown.push(info),
-    onPrompt: async () => assert.fail("no prompt"),
+    onPrompt: () => assert.fail("no prompt"),
   } satisfies Callbacks);
 
   assert.ok(typeof credentials === "object");
@@ -120,14 +120,14 @@ test("login shows the device code through onAuth and returns rotating credential
 
   // omp passes its refresh signal (the declared type omits it); it reaches the request.
   const aborted = new AbortController();
-  const refreshToken = oauth.refreshToken as (current: typeof credentials, signal?: AbortSignal) => Promise<unknown>;
+  const withSignal = oauth as unknown as { refreshToken(current: typeof credentials, signal?: AbortSignal): Promise<unknown> };
 
   aborted.abort();
-  await assert.rejects(refreshToken(refreshed ?? credentials, aborted.signal), /cancelled/);
-  assert.notEqual(refreshed?.access, credentials.access);
+  await assert.rejects(withSignal.refreshToken(refreshed, aborted.signal), /cancelled/);
+  assert.notEqual(refreshed.access, credentials.access);
 });
 
-test("fetchDynamicModels maps each model to its wire", async () => {
+void test("fetchDynamicModels maps each model to its wire", async () => {
   const { fake, config } = setup();
 
   await assert.rejects(config.fetchDynamicModels?.(undefined) ?? Promise.resolve(), /no current access token/);

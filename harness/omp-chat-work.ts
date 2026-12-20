@@ -28,14 +28,14 @@ export const workTools = [
   "hep_chat_work_register_pr",
 ];
 
-interface Fence {
+type Fence = {
   attempt_id: string;
   generation: number;
   revision: number;
-}
+};
 // The held claim lives only in this module and its local state file; its
 // fence never enters model context.
-interface HeldClaim {
+type HeldClaim = {
   channel: string;
   root: string;
   fence: Fence;
@@ -44,10 +44,10 @@ interface HeldClaim {
   confirmed: number;
   /** Approved coworker replies of this claim's backlog: reply ID to consent revision. */
   approvals: Record<string, string>;
-}
+};
 
 /** The enrolled session a watched feed lends to its claim. */
-export interface WorkBinding {
+export type WorkBinding = {
   owner: string;
   file: string;
   seat: ChatSeat;
@@ -55,18 +55,18 @@ export interface WorkBinding {
   active: () => boolean;
   call: (command: string[], flags: string[], text?: string) => Promise<HelperResult>;
   notify: (message: string) => void;
-}
+};
 
-export interface WorkTimings {
+export type WorkTimings = {
   /** Chat's claim lease. */
   lease?: number;
   /** Renew this often while the claim is held: a third of the lease. */
   renewEvery?: number;
   /** Retry a failed renewal this soon, until the lease runs out. */
   retryEvery?: number;
-}
+};
 
-export interface ChatWork {
+export type ChatWork = {
   attach(binding: WorkBinding): Promise<void>;
   /** Stops renewing for this binding only; the stored claim stays for a resume. */
   detach(binding: WorkBinding): void;
@@ -74,7 +74,7 @@ export interface ChatWork {
   backlogFor(attempt: string): Promise<HelperResult | "presented" | undefined>;
   /** Records an approval announced for the held claim's thread so its context can be read. */
   noteApproval(source: Record<string, string | number>): Promise<void>;
-}
+};
 
 type ToolHost = Pick<ExtensionAPI, "registerTool" | "setActiveTools" | "getActiveTools" | "sendMessage" | "typebox">;
 
@@ -163,7 +163,9 @@ export function registerChatWork(pi: ToolHost, stateDir: string, timings: WorkTi
   let queue: Promise<unknown> = Promise.resolve();
   const exclusive = <T>(run: () => Promise<T>): Promise<T> => {
     const next = queue.then(run);
-    queue = next.catch(() => {});
+    queue = next.catch(() => {
+      /* The caller of run handles its failure; the queue only orders runs. */
+    });
     return next;
   };
 
@@ -200,8 +202,7 @@ export function registerChatWork(pi: ToolHost, stateDir: string, timings: WorkTi
   }
 
   // Consumes exactly one revision of the held fence.
-  async function update(b: WorkBinding, action: "renew" | "wait" | "resume" | "complete" | "release") {
-    const claim = held!;
+  async function update(b: WorkBinding, claim: HeldClaim, action: "renew" | "wait" | "resume" | "complete" | "release") {
     const sent = Date.now();
     const done = await b.call(["work", action], thread(claim), JSON.stringify(claim.fence));
     if (held !== claim) return done;
@@ -237,22 +238,26 @@ export function registerChatWork(pi: ToolHost, stateDir: string, timings: WorkTi
     const controller = new AbortController();
     renewal = controller;
     const signal = AbortSignal.any([controller.signal, b.signal]);
+    // Read through a call: other operations drop the claim and abort the
+    // signal while this loop awaits, which TypeScript's narrowing ignores.
+    const stopped = () => !held || signal.aborted;
     void (async () => {
       let wait = first;
-      while (held && !signal.aborted) {
+      while (!stopped()) {
         try {
           await sleep(wait, undefined, { signal });
         } catch {
           return;
         }
-        if (!held || !b.active()) return;
-        const renewed = await exclusive(() => (held ? update(b, "renew") : Promise.resolve({ code: 0 })));
-        if (!held || signal.aborted) return;
+        if (stopped() || !b.active()) return;
+        const renewed = await exclusive(() => (held ? update(b, held, "renew") : Promise.resolve({ code: 0 })));
+        const claim = held;
+        if (!claim || stopped()) return;
         if (renewed.code === 0) {
           wait = renewEvery;
           continue;
         }
-        if (Date.now() - held.confirmed >= lease) {
+        if (Date.now() - claim.confirmed >= lease) {
           await exclusive(() => lose(b, "its lease expired before a renewal succeeded"));
           return;
         }
@@ -299,18 +304,18 @@ export function registerChatWork(pi: ToolHost, stateDir: string, timings: WorkTi
       const work = items
         .map(obj)
         .filter(
-          (item) =>
-            item &&
+          (item): item is Record<string, unknown> & { channel_id: string; root_id: string; waiting: boolean } =>
+            !!item &&
             validChatUUID(item.channel_id) &&
             validChatUUID(item.root_id) &&
             Number.isSafeInteger(item.generation) &&
             typeof item.waiting === "boolean",
         )
         .map((item) => ({
-          channel_id: item!.channel_id,
-          root_id: item!.root_id,
-          generation: item!.generation,
-          waiting: item!.waiting,
+          channel_id: item.channel_id,
+          root_id: item.root_id,
+          generation: item.generation,
+          waiting: item.waiting,
         }));
       return result(
         [
@@ -359,16 +364,17 @@ export function registerChatWork(pi: ToolHost, stateDir: string, timings: WorkTi
               )
             : result(`${chatFailure(claimed)} Chat did not confirm the claim. Do not start this work; list work again.`, true);
         }
-        held = { channel, root, fence: claim.fence, waiting: claim.waiting, confirmed: sent, approvals: {} };
+        const taken: HeldClaim = { channel, root, fence: claim.fence, waiting: claim.waiting, confirmed: sent, approvals: {} };
+        held = taken;
         await save(b);
         startRenewing(b, renewEvery);
-        const read = await b.call(["work", "backlog"], thread(held), JSON.stringify(held.fence));
+        const read = await b.call(["work", "backlog"], thread(taken), JSON.stringify(taken.fence));
         const backlog = read.code === 0 ? claimBacklog(read.value) : undefined;
         // Only a backlog the model actually receives here counts as presented;
         // otherwise the claim_started item reads and hands it over.
-        if (backlog && held) {
+        if (backlog && held === taken) {
           presented.add(claim.fence.attempt_id);
-          held.approvals = approvalsOf(backlog);
+          taken.approvals = approvalsOf(backlog);
           await save(b);
         }
         return result(
@@ -403,7 +409,7 @@ export function registerChatWork(pi: ToolHost, stateDir: string, timings: WorkTi
       const b = bound(ctx);
       if (!b) return unbound;
       const { kind, text } = params;
-      if (!Object.hasOwn(replyKinds, kind) || !validChatText(text) || [...text].length > 1000 || /[^\P{Cc}\t\n]/u.test(text)) {
+      if (!Object.hasOwn(replyKinds, kind) || !validChatText(text) || Array.from(text).length > 1000 || /[^\P{Cc}\t\n]/u.test(text)) {
         return result(
           "A work reply is progress, question or result, with 1–1,000 characters and only tabs and line breaks as controls.",
           true,
@@ -506,7 +512,7 @@ export function registerChatWork(pi: ToolHost, stateDir: string, timings: WorkTi
         const claim = held;
         if (!claim) return noClaim;
         if (claim.waiting === waiting) return result(waiting ? "The claim is already waiting." : "The claim is already running.");
-        const done = await update(b, waiting ? "wait" : "resume");
+        const done = await update(b, claim, waiting ? "wait" : "resume");
         if (done.code === 0) {
           return result(waiting ? "The claim now waits for an explicit resume; it stays held." : "The claim is running again.");
         }
@@ -543,7 +549,7 @@ export function registerChatWork(pi: ToolHost, stateDir: string, timings: WorkTi
         if (!b) return unbound;
         return exclusive(async () => {
           if (!held) return noClaim;
-          const ended = await update(b, action);
+          const ended = await update(b, held, action);
           if (ended.code === 0) return result(done);
           const reason = lossReason(ended);
           return reason ? lost(reason) : unconfirmed(ended, `the ${action}`);
@@ -621,7 +627,9 @@ export function registerChatWork(pi: ToolHost, stateDir: string, timings: WorkTi
       binding = undefined;
       held = undefined;
       presented.clear();
-      void activate(false).catch(() => {});
+      void activate(false).catch(() => {
+        /* The session is detached either way; its tool list is the host's to restore. */
+      });
     },
     backlogFor(attempt) {
       if (presented.has(attempt)) return Promise.resolve("presented");
@@ -650,7 +658,7 @@ export function registerChatWork(pi: ToolHost, stateDir: string, timings: WorkTi
           claim.root !== root ||
           typeof reply !== "string" ||
           typeof consent !== "string" ||
-          (source.work_generation !== undefined && source.work_generation !== claim.fence.generation)
+          (Object.hasOwn(source, "work_generation") && source.work_generation !== claim.fence.generation)
         )
           return;
         claim.approvals[reply] = consent;
