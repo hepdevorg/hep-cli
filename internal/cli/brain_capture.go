@@ -242,12 +242,12 @@ type brainComparison struct {
 	Mode       string `json:"mode"`
 	Comparison string `json:"comparison"`
 	Items      []struct {
-		ID       string           `json:"id"`
-		Revision int64            `json:"revision"`
-		Path     string           `json:"path"`
-		Title    string           `json:"title"`
-		Body     string           `json:"body"`
-		Score    brainSearchScore `json:"score"`
+		ID       string                  `json:"id"`
+		Revision int64                   `json:"revision"`
+		Path     string                  `json:"path"`
+		Title    string                  `json:"title"`
+		Body     string                  `json:"body"`
+		Score    brainclient.SearchScore `json:"score"`
 	} `json:"items"`
 }
 

@@ -14,22 +14,79 @@ import (
 	"github.com/hepdevorg/hep-cli/internal/exit"
 )
 
-type brainSearch struct {
-	ItemID       string   `json:"item_id,omitempty"`
-	Draft        string   `json:"draft,omitempty"`
-	Scopes       []string `json:"scopes,omitempty"`
-	States       []string `json:"states,omitempty"`
-	Enforcement  string   `json:"enforcement,omitempty"`
-	Origin       string   `json:"origin,omitempty"`
-	Author       string   `json:"author,omitempty"`
-	Session      string   `json:"session,omitempty"`
-	ChangedSince string   `json:"changed_since,omitempty"`
-	History      bool     `json:"history,omitempty"`
-	Limit        int      `json:"limit,omitempty"`
-	Cursor       string   `json:"cursor,omitempty"`
+func (c *brainCommands) search() *cobra.Command {
+	var input brainclient.SearchRequest
+
+	cmd := &cobra.Command{
+		Use: "search <query>", Short: "Find effective Brain memory and displaced alternatives", Args: brainArgs(1, 1),
+		RunE: func(cmd *cobra.Command, args []string) error {
+			if strings.TrimSpace(args[0]) == "" {
+				return exit.New(exit.Usage, "provide a nonempty Brain query")
+			}
+
+			request := input
+			request.Query = args[0]
+
+			return c.runSearch(cmd, "/v1/search", &request)
+		},
+	}
+	brainSearchFlags(cmd, &input)
+
+	return cmd
 }
 
-func (s *brainSearch) flags(cmd *cobra.Command) {
+func (c *brainCommands) related() *cobra.Command {
+	var (
+		input brainclient.SearchRequest
+		stdin bool
+	)
+
+	cmd := &cobra.Command{
+		Use: "related [item-id | --stdin]", Short: "Find alternatives and matches for a Brain item or draft",
+		Args: brainArgs(0, 1),
+		RunE: func(cmd *cobra.Command, args []string) error {
+			request := input
+			if err := c.relatedSeed(&request, args, stdin); err != nil {
+				return err
+			}
+
+			return c.runSearch(cmd, "/v1/related", &request)
+		},
+	}
+	cmd.Flags().BoolVar(&stdin, "stdin", false, "Read a plain-text draft from stdin (up to 4096 bytes)")
+	brainSearchFlags(cmd, &input)
+
+	return cmd
+}
+
+func (c *brainCommands) runSearch(cmd *cobra.Command, endpoint string, request *brainclient.SearchRequest) error {
+	if err := validateBrainContext(cmd, &request.ContextRequest); err != nil {
+		return err
+	}
+
+	if err := validateBrainSearch(cmd, request); err != nil {
+		return err
+	}
+
+	result, err := c.postRetrieval(cmd, endpoint, request)
+	if err != nil {
+		return err
+	}
+
+	page, err := brainclient.ParseSearchResponse(result.Body)
+	if err != nil {
+		return err
+	}
+
+	if jsonOutput(cmd) {
+		return printJSON(cmd, result.Body)
+	}
+
+	return printBrainSearch(cmd, page)
+}
+
+func brainSearchFlags(cmd *cobra.Command, s *brainclient.SearchRequest) {
+	brainContextFlags(cmd, &s.ContextRequest)
 	flags := cmd.Flags()
 	flags.StringArrayVar(&s.Scopes, "scope", nil, "Limit to a vault scope root, such as /company (repeatable)")
 	flags.StringSliceVar(&s.States, "state", nil,
@@ -45,7 +102,15 @@ func (s *brainSearch) flags(cmd *cobra.Command) {
 	flags.StringVar(&s.Cursor, "cursor", "", "Continue the same search from this cursor")
 }
 
-func (s *brainSearch) validate(cmd *cobra.Command) error {
+func validateBrainSearch(cmd *cobra.Command, s *brainclient.SearchRequest) error {
+	if s.Project != "" && len(s.Scopes) != 0 {
+		return exit.New(exit.Usage, "use either --scope or --project")
+	}
+
+	if len(s.Scopes) > 32 || len(s.States) > 10 || len(s.Cursor) > 1024 || len(s.Session) > 128 {
+		return exit.New(exit.Usage, "Brain search exceeds the filter limits")
+	}
+
 	flags := cmd.Flags()
 
 	if s.Limit < 1 || s.Limit > 50 {
@@ -97,7 +162,7 @@ func (s *brainSearch) validate(cmd *cobra.Command) error {
 	return nil
 }
 
-func (c *brainCommands) relatedSeed(s *brainSearch, args []string, stdin bool) error {
+func (c *brainCommands) relatedSeed(s *brainclient.SearchRequest, args []string, stdin bool) error {
 	if !stdin {
 		if len(args) != 1 || !brainclient.ValidID(args[0]) {
 			return exit.New(exit.Usage, "provide a Brain item UUID or pipe a draft using --stdin")

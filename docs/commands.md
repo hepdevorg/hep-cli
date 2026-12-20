@@ -96,14 +96,20 @@ hep brain related "$item_id" --origin human --changed-since 2026-01-01T00:00:00Z
 hep brain related --stdin --json < draft.txt
 ```
 
-`search` returns effective matches by default. `related` also finds alternatives that
-didn't win resolution. Give it one item UUID or pipe in a plain-text draft (up to
-4096 UTF-8 bytes). Neither command saves the draft. Add `--history` to include
-earlier revisions. Results show provenance, whether each revision is effective
-and why, and the ranking signals available for that match. `rrf` combines the
-keyword and vector rankings. Use `--json` for the full response.
+`search` shows effective guidance alongside displaced alternatives. `related`
+also includes other readable states. Give it one item UUID or pipe in a
+plain-text draft (up to 4096 UTF-8 bytes). It doesn't save the draft. Add
+`--history` to include earlier revisions.
 
-Both commands accept `--project`, repeatable `--scope` (vault roots), `--path`,
+Check `effective` and the reason before using a result. An alternative is not
+current guidance. `match_basis` distinguishes similarity from an explicit
+override or replacement. Similarity alone doesn't mean the items conflict.
+Results include provenance, replacement links when available, the next action
+and ranking signals. `rrf` combines the keyword and vector rankings. Use
+`--json` for the full response. No matches is not proof of absence: try other
+terms or broaden your filters.
+
+Both commands accept either `--project` or repeatable `--scope` (vault roots), `--path`,
 `--language` and `--kind`, plus `--as-of` (UTC date or RFC3339 instant) and
 `--budget` (estimated tokens). Narrow either search with:
 

@@ -41,7 +41,9 @@ func TestBrainSearchHistory(t *testing.T) {
 		fmt.Fprintf(w, `{"text":"Refund policy","items":[{"id":%q,"revision":3,"kind":"decision",
 			"path":"/company/decisions/refunds.md","state":"overridden","origin":"agent","enforcement":"default",
 			"provenance":{"user":%q,"session":"review","agent":"helper"},"effective":false,
-			"reason":"team override","score":{"keyword_rank":2,"cosine":0,"vector_rank":1,"rrf":0.032},
+			"reason":"scope_precedence","next_action":"inspect","match_basis":"overrides",
+			"superseded_by":"00000000-0000-7000-8000-000000000003",
+			"score":{"keyword_rank":2,"cosine":0,"vector_rank":1,"rrf":0.032},
 			"supersedes":["00000000-0000-7000-8000-000000000002"]}],"next_cursor":"next+/="}`, searchID, searchID)
 	})
 	out, _ := brainExecute(t, env, "", exit.OK, "search", "refunds", "--history", "--scope", "/company",
@@ -52,11 +54,38 @@ func TestBrainSearchHistory(t *testing.T) {
 
 	for _, want := range []string{
 		"Refund policy", "revision 3", "author=" + searchID, "session=review", "agent=helper", "origin=agent",
-		"enforcement=default", "effective=false", "team override", "keyword_rank=2", "vector_rank=1", "cosine=0",
+		"enforcement=default", "effective=false", "scope_precedence", "keyword_rank=2", "vector_rank=1", "cosine=0",
+		"Alternative only", "match_basis=overrides", "next_action=inspect",
+		"superseded_by=00000000-0000-7000-8000-000000000003",
 		"rrf=0.032", "supersedes=00000000-0000-7000-8000-000000000002", "Next cursor: next+/=",
 	} {
 		if !strings.Contains(out, want) {
 			t.Errorf("missing %q in %q", want, out)
+		}
+	}
+}
+
+func TestBrainSearchNoMatch(t *testing.T) {
+	env := brainFixture(t, func(w http.ResponseWriter, _ *http.Request) {
+		w.Header().Set("Content-Type", "application/json")
+		fmt.Fprint(w, `{"text":"","items":[]}`)
+	})
+
+	out, _ := brainExecute(t, env, "", exit.OK, "search", "unknown")
+	if !strings.Contains(out, "No matches") || !strings.Contains(out, "not proof of absence") {
+		t.Fatalf("missing no-match guidance: %q", out)
+	}
+}
+
+func TestBrainSearchIncompleteResult(t *testing.T) {
+	env := brainFixture(t, func(w http.ResponseWriter, _ *http.Request) {
+		w.Header().Set("Content-Type", "application/json")
+		fmt.Fprintf(w, `{"text":"Unverified","items":[{"id":%q,"revision":3,"score":{"rrf":0.1}}]}`, searchID)
+	})
+	for _, args := range [][]string{{"search", "query"}, {"related", searchID, "--json"}} {
+		out, _ := brainExecute(t, env, "", exit.Failure, args...)
+		if strings.Contains(out, "Unverified") {
+			t.Fatalf("printed a match without an effectiveness decision: %q", out)
 		}
 	}
 }
