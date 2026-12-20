@@ -89,6 +89,9 @@ func (c *brainCommands) runSearch(cmd *cobra.Command, endpoint string, request *
 var (
 	brainSearchStates = []string{
 		"accepted",
+		"provisional",
+		"contested",
+		"suspended",
 		"proposed",
 		"rejected",
 		"deprecated",
