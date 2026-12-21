@@ -8,6 +8,7 @@ import (
 	"net/url"
 	"os"
 	"time"
+	"unicode/utf8"
 
 	"github.com/bytedance/sonic"
 	"github.com/spf13/cobra"
@@ -50,7 +51,10 @@ func (t todoCommands) show() *cobra.Command {
 }
 
 func (t todoCommands) create() *cobra.Command {
-	var items []client.NewItem
+	var (
+		items                    []client.NewItem
+		bodyFile, acceptanceFile string
+	)
 
 	cmd := t.operation("create FILE", "Create a batch of items and their links atomically", 1, 1,
 		func(ctx context.Context, c *client.Client, _ []string) (any, error) {
@@ -58,9 +62,33 @@ func (t todoCommands) create() *cobra.Command {
 
 			return todoCreated{IDs: ids}, err
 		})
-	cmd.Long = "Create a batch from a JSON array of items. Use - to read the array from stdin."
+	cmd.Long = "Create a batch from a JSON array of items. Use - to read the array from stdin. " +
+		"With one item in the array, --body-file and --acceptance-file give its long text."
+	cmd.Flags().StringVar(&bodyFile, "body-file", "", "Read the single item's body from a text file (- for stdin)")
+	cmd.Flags().StringVar(&acceptanceFile, "acceptance-file", "",
+		"Read the single item's acceptance criteria from a text file (- for stdin)")
 	cmd.PreRunE = func(cmd *cobra.Command, args []string) error {
-		return readTodoJSON(cmd, args[0], &items)
+		if err := todoOneStdin(args[0], bodyFile, acceptanceFile); err != nil {
+			return err
+		}
+
+		if err := readTodoJSON(cmd, args[0], &items); err != nil {
+			return err
+		}
+
+		if !cmd.Flags().Changed("body-file") && !cmd.Flags().Changed("acceptance-file") {
+			return nil
+		}
+
+		if len(items) != 1 {
+			return exit.New(exit.Usage, "--body-file and --acceptance-file need an array of exactly one item")
+		}
+
+		if err := todoItemText(cmd, "body-file", bodyFile, &items[0].Body); err != nil {
+			return err
+		}
+
+		return todoItemText(cmd, "acceptance-file", acceptanceFile, &items[0].Acceptance)
 	}
 
 	return cmd
@@ -77,6 +105,8 @@ func (t todoCommands) update() *cobra.Command {
 		prs, removePRs []string
 
 		title, body, acceptance, status, assignee, parent, deferUntil string
+
+		bodyFile, acceptanceFile string
 	)
 
 	cmd := t.operation("update ID", "Update task fields (optionally require a matching revision)", 1, 1,
@@ -89,7 +119,10 @@ func (t todoCommands) update() *cobra.Command {
 	flags.Int64Var(&rev, "if-rev", 0, "Only update the item at this revision")
 	flags.StringVar(&title, "title", "", "Replace the title")
 	flags.StringVar(&body, "body", "", "Replace the body")
+	flags.StringVar(&bodyFile, "body-file", "", "Replace the body with a text file (- for stdin)")
 	flags.StringVar(&acceptance, "acceptance", "", "Replace the acceptance criteria")
+	flags.StringVar(&acceptanceFile, "acceptance-file", "",
+		"Replace the acceptance criteria with a text file (- for stdin)")
 	flags.StringVar(&status, "status", "", "Set the status")
 	flags.StringVar(&priority, "priority", "",
 		"Set the priority: 0 to 4 or Urgent, High, Medium, Low, Backlog (0 is first in the queue)")
@@ -111,10 +144,20 @@ func (t todoCommands) update() *cobra.Command {
 			return exit.New(exit.Usage, "--defer-until and --clear-defer cannot be combined")
 		}
 
+		if err := todoOneStdin(bodyFile, acceptanceFile, regate); err != nil {
+			return err
+		}
+
+		if err := todoFlagText(cmd, "body", bodyFile, &body, &patch.Body); err != nil {
+			return err
+		}
+
+		if err := todoFlagText(cmd, "acceptance", acceptanceFile, &acceptance, &patch.Acceptance); err != nil {
+			return err
+		}
+
 		patch.IfRev = todoFlagValue(flags, "if-rev", &rev)
 		patch.Title = todoFlagValue(flags, "title", &title)
-		patch.Body = todoFlagValue(flags, "body", &body)
-		patch.Acceptance = todoFlagValue(flags, "acceptance", &acceptance)
 		patch.Status = todoFlagValue(flags, "status", &status)
 
 		if flags.Changed("priority") {
@@ -206,12 +249,35 @@ func (t todoCommands) link() *cobra.Command {
 }
 
 func (t todoCommands) comment() *cobra.Command {
-	return t.operation("comment ID TEXT", "Post a comment on an item", 2, 2,
+	const use = "comment ID (TEXT | --file FILE)"
+
+	var text, file string
+
+	cmd := t.operation(use, "Post a comment on an item", 1, 2,
 		func(ctx context.Context, c *client.Client, args []string) (any, error) {
-			id, err := c.Comment(ctx, args[0], args[1])
+			id, err := c.Comment(ctx, args[0], text)
 
 			return todoCommented{ID: id}, err
 		})
+	cmd.Flags().StringVar(&file, "file", "", "Read the comment from a text file (- for stdin)")
+	cmd.PreRunE = func(cmd *cobra.Command, args []string) (err error) {
+		fromFile := cmd.Flags().Changed("file")
+		if fromFile == (len(args) == 2) {
+			return exit.New(exit.Usage, "usage: hep todo "+use)
+		}
+
+		if fromFile {
+			text, err = readTodoText(cmd, "file", file)
+
+			return err
+		}
+
+		text = args[1]
+
+		return nil
+	}
+
+	return cmd
 }
 
 func (t todoCommands) ask() *cobra.Command {
@@ -283,7 +349,8 @@ func (t todoCommands) search() *cobra.Command {
 	return cmd
 }
 
-func readTodoJSON(cmd *cobra.Command, path string, out any) (err error) {
+// readTodoInput reads a named file, or standard input for "-"; name is what its errors call it.
+func readTodoInput(cmd *cobra.Command, name, path string) (body []byte, err error) {
 	const maxBytes = 16 << 20
 
 	input := cmd.InOrStdin()
@@ -291,29 +358,101 @@ func readTodoJSON(cmd *cobra.Command, path string, out any) (err error) {
 	if path != "-" {
 		file, err := os.Open(path) // #nosec G304 -- explicitly selected local input, never executed.
 		if err != nil {
-			return exit.New(exit.Usage, "cannot open Todo JSON input")
+			return nil, exit.New(exit.Usage, "cannot open "+name)
 		}
 
 		defer func() {
 			if closeErr := file.Close(); closeErr != nil && err == nil {
-				err = exit.New(exit.Usage, "cannot close Todo JSON input")
+				err = exit.New(exit.Usage, "cannot close "+name)
 			}
 		}()
 
 		input = file
 	}
 
-	body, err := io.ReadAll(io.LimitReader(input, maxBytes+1))
+	body, err = io.ReadAll(io.LimitReader(input, maxBytes+1))
 	if err != nil {
-		return exit.New(exit.Usage, "cannot read Todo JSON input")
+		return nil, exit.New(exit.Usage, "cannot read "+name)
 	}
 
 	if len(body) > maxBytes {
-		return exit.New(exit.Usage, "Todo JSON input exceeds 16 MiB")
+		return nil, exit.New(exit.Usage, name+" exceeds 16 MiB")
+	}
+
+	return body, nil
+}
+
+func readTodoJSON(cmd *cobra.Command, path string, out any) error {
+	body, err := readTodoInput(cmd, "Todo JSON input", path)
+	if err != nil {
+		return err
 	}
 
 	if err := sonic.Unmarshal(body, out); err != nil || bytes.Equal(bytes.TrimSpace(body), []byte("null")) {
 		return exit.New(exit.Usage, "invalid Todo JSON input")
+	}
+
+	return nil
+}
+
+// readTodoText reads a file flag's exact text. JSON cannot carry invalid UTF-8 unchanged, so it is refused.
+func readTodoText(cmd *cobra.Command, flag, path string) (string, error) {
+	body, err := readTodoInput(cmd, "--"+flag, path)
+	if err != nil {
+		return "", err
+	}
+
+	if !utf8.Valid(body) {
+		return "", exit.New(exit.Usage, "--"+flag+" must be UTF-8 text")
+	}
+
+	return string(body), nil
+}
+
+// todoFlagText sets out from the inline flag name or its name-file twin, whichever was given.
+func todoFlagText(cmd *cobra.Command, name, path string, inline *string, out **string) error {
+	fileFlag := name + "-file"
+	*out = todoFlagValue(cmd.Flags(), name, inline)
+
+	if !cmd.Flags().Changed(fileFlag) {
+		return nil
+	}
+
+	if *out != nil {
+		return exit.New(exit.Usage, "--"+fileFlag+" cannot be combined with --"+name)
+	}
+
+	text, err := readTodoText(cmd, fileFlag, path)
+	*out = &text
+
+	return err
+}
+
+// todoItemText fills a new item's field from a file flag, when given.
+func todoItemText(cmd *cobra.Command, flag, path string, field *string) error {
+	if !cmd.Flags().Changed(flag) {
+		return nil
+	}
+
+	if *field != "" {
+		return exit.New(exit.Usage, "--"+flag+" cannot be combined with the same field in the item's JSON")
+	}
+
+	text, err := readTodoText(cmd, flag, path)
+	*field = text
+
+	return err
+}
+
+func todoOneStdin(paths ...string) error {
+	seen := false
+
+	for _, path := range paths {
+		if path == "-" && seen {
+			return exit.New(exit.Usage, "only one input can read standard input (-)")
+		}
+
+		seen = seen || path == "-"
 	}
 
 	return nil
