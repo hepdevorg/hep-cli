@@ -217,7 +217,7 @@ func newTree(env *Env, interrupt context.CancelFunc) *cobra.Command {
 		uninstallCommand(env), statusCommand(env), gatewayCommand(env), mcpCommand(env), approvalsCommand(env),
 		registryCommand(env), nativeSkillCommand(env), nativeSubagentCommand(env), todoCommand(env), flowsCommand(env),
 		publishCommand(env), chatCommand(env), brainCommand(env), workspacesCommand(env), byokCommand(env),
-		claudeCommand(env))
+		claudeCommand(env), doctorCommand(env))
 	requireArgs(root)
 
 	return root

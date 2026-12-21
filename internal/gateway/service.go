@@ -688,7 +688,17 @@ func (s *Service) ClaudeUserInstall(settings string) (*Install, error) {
 // them, files that are gone, and credential files that are no longer
 // private.
 func Drift(install *Install) []string {
+	drift, _ := inspectDrift(install, false)
+
+	return drift
+}
+
+// inspectDrift can separate a changed Codex provider selection from
+// configuration damage. Status and installers still see all managed edits.
+func inspectDrift(install *Install, separateSelection bool) ([]string, bool) {
 	var drift []string
+
+	otherProvider := false
 
 	for _, path := range sortedFiles(install) {
 		record := install.Files[path]
@@ -707,13 +717,23 @@ func Drift(install *Install) []string {
 
 		for _, value := range record.Values {
 			current, present, err := getValue(value, content)
-			if err != nil || !present || digest(current) != value.Hash {
-				drift = append(drift, describe(path, value))
+			if err == nil && present && digest(current) == value.Hash {
+				continue
 			}
+
+			if separateSelection && install.Harness == "codex" && value.Kind == KindTOMLKey &&
+				len(value.Path) == 1 && value.Path[0] == "model_provider" && err == nil && present &&
+				len(current) > 2 && current[0] == '"' {
+				otherProvider = true
+
+				continue
+			}
+
+			drift = append(drift, describe(path, value))
 		}
 	}
 
-	return drift
+	return drift, otherProvider
 }
 
 // Detect finds the harnesses on PATH.
