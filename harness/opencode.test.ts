@@ -564,6 +564,87 @@ void test("a failed listing keeps the previous inventory", async () => {
   stop();
 });
 
+// A plugin that loaded while the gateway restarted listed no models, and every
+// OpenCode session on one of them failed with "Model unavailable" until the
+// next credential event (QA, 2026-12-21).
+void test("a failed listing is retried, backing off, until the models arrive", async () => {
+  const host = new Host();
+  const fake = new FakeService();
+  const listed = fake.models;
+  const delays: number[] = [];
+  let release: () => void = () => undefined;
+  const retry = (ms: number) => {
+    const { promise, resolve } = Promise.withResolvers<undefined>();
+
+    delays.push(ms);
+    release = () => {
+      resolve(undefined);
+    };
+
+    return promise;
+  };
+
+  signIn(host, "cred_1", "user_a");
+  fake.models = { status: 502, body: {} };
+
+  const clock = fakeClock();
+  const client = createGateway(testProfile({ harness: "opencode", client_id: "hepg-opencode" }), {
+    ...headless,
+    fetch: fake.fetch,
+    now: clock.now,
+    sleep: clock.sleep,
+  });
+  const stop = await setup(host.ctx as unknown as Plugin.Context, client, { wait: () => Promise.resolve(), retry });
+
+  assert.equal(host.inventories.length, 0);
+  assert.deepEqual(delays, [1000]);
+
+  release();
+  await until(() => delays.length === 2);
+  assert.deepEqual(delays, [1000, 2000]);
+  assert.equal(host.inventories.length, 0);
+
+  fake.models = listed;
+  release();
+  await host.reloaded(1);
+  assert.equal(host.inventories.length, 1);
+  assert.equal(host.inventories[0].models.length, 2);
+
+  // Listed: nothing more is scheduled.
+  await until(() => false, 20);
+  assert.equal(delays.length, 2);
+  stop();
+});
+
+void test("a refused sign-in is not retried: OpenCode's refresh sends a credential event", async () => {
+  const host = new Host();
+  const fake = new FakeService();
+  const delays: number[] = [];
+
+  signIn(host, "cred_1", "user_a");
+  fake.models = { status: 401, body: {} };
+
+  const clock = fakeClock();
+  const client = createGateway(testProfile({ harness: "opencode", client_id: "hepg-opencode" }), {
+    ...headless,
+    fetch: fake.fetch,
+    now: clock.now,
+    sleep: clock.sleep,
+  });
+  const stop = await setup(host.ctx as unknown as Plugin.Context, client, {
+    wait: () => Promise.resolve(),
+    retry: (ms) => {
+      delays.push(ms);
+
+      return Promise.resolve();
+    },
+  });
+
+  await until(() => false, 20);
+  assert.deepEqual(delays, []);
+  stop();
+});
+
 void test("reasoning levels other than none become variants on each wire", async () => {
   const host = new Host();
 

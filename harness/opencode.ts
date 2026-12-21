@@ -12,7 +12,7 @@
 
 import type { Credential, Model, Plugin, Provider } from "@opencode/plugin";
 
-import { createGateway, type Gateway, type GatewayModel, loadProfile, type Tokens } from "./gateway.ts";
+import { createGateway, type Gateway, type GatewayError, type GatewayModel, loadProfile, type Tokens } from "./gateway.ts";
 
 // The harness view lists no output limit; this is hep's OpenCode limit.
 const outputLimit = 16_384;
@@ -25,6 +25,9 @@ const methodID = "device";
 // OpenCode refreshes a credential once `expires` is less than 5 minutes away
 // (Integration.connection.resolve).
 const openCodeRefreshSkewMs = 300_000;
+// A failed model listing is retried after 1 s, doubling to at most 1 min.
+const listRetryFirstMs = 1000;
+const listRetryMaxMs = 60_000;
 
 // The connection a provider inventory is bound to (@opencode/plugin does not
 // export the client's ConnectionInfo name).
@@ -34,6 +37,8 @@ type Inventory = { info: Provider.Info; models: Model.Info[]; sourceConnection: 
 export type SetupOptions = {
   /** Waits between checks that OpenCode stored a sign-in (default 500 ms). */
   readonly wait?: (ms: number) => Promise<void>;
+  /** Waits before retrying a failed model listing; resolves early once the plugin stops. */
+  readonly retry?: (ms: number, stopped: AbortSignal) => Promise<void>;
 };
 
 /** The plugin ID: one per installed provider, so QA and production installs load side by side. */
@@ -54,6 +59,7 @@ export async function setup(ctx: Plugin.Context, gateway: Gateway, options: Setu
   const id = gateway.profile.provider;
   const controller = new AbortController();
   const wait = options.wait ?? ((ms: number) => new Promise<void>((resolve) => setTimeout(resolve, ms)));
+  const retry = options.retry ?? pause;
   const credential = (tokens: Tokens) => {
     // Every OpenCode use of the token goes through connection.resolve, which
     // refreshes 5 minutes before `expires`, so `expires` may pass the token's.
@@ -245,18 +251,47 @@ export async function setup(ctx: Plugin.Context, gateway: Gateway, options: Setu
   // change during a run schedules one more.
   let running: Promise<void> | undefined;
   let requested = 0;
+  // Consecutive failed listings, and whether a retry is waiting.
+  let failures = 0;
+  let retrying = false;
+
+  // retryLater lists again after a failed listing. OpenCode finds the
+  // provider's models only here, and a session on a model it cannot find
+  // fails with "Model unavailable", so a listing that failed (the gateway
+  // restarting, the network down) must not stand until the next credential
+  // event. A refused sign-in waits for that event: OpenCode's refresh sends it.
+  const retryLater = (error: unknown) => {
+    // By code, not class: the Gateway passed in may come from another copy of gateway.ts.
+    if ((error as Partial<GatewayError> | undefined)?.code === "unauthorized") return;
+    if (retrying || controller.signal.aborted) return;
+
+    retrying = true;
+
+    const delay = Math.min(listRetryFirstMs * 2 ** failures, listRetryMaxMs);
+
+    failures += 1;
+    void retry(delay, controller.signal).then(() => {
+      retrying = false;
+      // A listing since then may have succeeded.
+      if (failures > 0 && !controller.signal.aborted) void sync();
+    });
+  };
 
   const drain = async () => {
+    let failed: { error: unknown } | undefined;
+
     try {
       let loaded: number;
 
       do {
         loaded = requested;
+        failed = undefined;
 
         try {
           await load();
-        } catch {
+        } catch (error) {
           // The previous inventory stays; status_file records the failure.
+          failed = { error };
         }
       } while (loaded !== requested && !controller.signal.aborted);
     } finally {
@@ -264,6 +299,9 @@ export async function setup(ctx: Plugin.Context, gateway: Gateway, options: Setu
       // arriving now starts a new drain instead of being lost.
       running = undefined;
     }
+
+    if (failed === undefined) failures = 0;
+    else retryLater(failed.error);
   };
 
   const sync = (): Promise<void> => {
@@ -293,6 +331,25 @@ export async function setup(ctx: Plugin.Context, gateway: Gateway, options: Setu
   return () => {
     controller.abort();
   };
+}
+
+/** Resolves after ms, or at once when stopped aborts. */
+function pause(ms: number, stopped: AbortSignal): Promise<void> {
+  const { promise, resolve } = Promise.withResolvers<undefined>();
+  const timer = setTimeout(() => {
+    resolve(undefined);
+  }, ms);
+
+  stopped.addEventListener(
+    "abort",
+    () => {
+      clearTimeout(timer);
+      resolve(undefined);
+    },
+    { once: true },
+  );
+
+  return promise;
 }
 
 /** The provider record: OpenAI-compatible at `<gateway>/v1`, signed in through the integration. */
