@@ -223,9 +223,28 @@ func lockNamed(dir, name, what string, wait time.Duration) (*os.File, error) {
 		return nil, err
 	}
 
-	path := filepath.Join(manifestDir(dir), name)
+	return lockPath(filepath.Join(manifestDir(dir), name), what, wait)
+}
 
-	//nolint:gosec // G304: hep's own lock file under its private configuration directory.
+// LockFile takes the exclusive lock of the file path in a private directory of
+// hep's, which it creates, waiting up to wait for another hep process to
+// release it; what names the work the lock guards when the wait runs out. The
+// returned function releases it.
+func LockFile(path, what string, wait time.Duration) (func(), error) {
+	if err := privateDir(filepath.Dir(path)); err != nil {
+		return nil, err
+	}
+
+	file, err := lockPath(path, what, wait)
+	if err != nil {
+		return nil, err
+	}
+
+	return func() { unlock(file) }, nil
+}
+
+func lockPath(path, what string, wait time.Duration) (*os.File, error) {
+	//nolint:gosec // G304: hep's own lock file under one of its private directories.
 	file, err := os.OpenFile(path, os.O_RDWR|os.O_CREATE|unix.O_NOFOLLOW|unix.O_CLOEXEC, 0o600)
 	if err != nil {
 		return nil, err

@@ -734,6 +734,7 @@ With a key, Todo's refusals say what to do: 401 means the key is unknown, expire
 `Retry-After` of at most 5 seconds is retried twice, then reported (exit 1). Writes are not resent.
 
 ```sh
+hep todo prime --env qa
 hep todo ready --env qa --project TODO-10 --labels backend --json
 hep todo list --env qa --plan TODO-12 --assignee any --with refs,resolution --json
 hep todo list --env qa --mine
@@ -747,6 +748,20 @@ hep todo done --env qa TODO-11 --lease 12 --discovered found.json --next --proje
 hep todo done --env qa TODO-11 --lease 12 --pr https://github.com/hepdevorg/hep-cli/pull/151
 hep todo release --env qa TODO-13 --lease 24 --reason 'Returning to the queue'
 ```
+
+`prime` prints a short brief: the workspace and who you act as, the claims you hold, the claims you
+lost and the answers to your decisions since the last brief, the top ready tasks, the statuses and
+labels in use, and the work loop. hep keeps the position of the last brief it printed per
+environment, workspace and credential in `$XDG_STATE_HOME/hep/todo` (default
+`~/.local/state/hep/todo`, private mode-0600 files), so the first brief tells no news. When there is
+more news than fits (`more` in `--json`), run it again. Briefs asked at the same time take turns.
+
+`prime --hook` is for session-start hooks. It prints a smaller brief and shares the position with
+`prime`. It never prompts or signs in. When hepos Todo is not active, there is no usable sign-in or
+key, or no answer came within 3 seconds, it prints nothing and exits `0`. A sign-in refresh already
+under way gets longer, because cutting it off could end the sign-in, but the command always ends
+within 10 seconds. While another brief is being printed the hook does not wait: it prints its own
+and leaves the position alone, so the next brief may repeat its news.
 
 `list` prints plans, tasks and sub-tasks whatever their status, one row each, last updated first.
 Without `--assignee` it leaves out items assigned to other people or keys; `--assignee any` lists

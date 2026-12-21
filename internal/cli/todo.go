@@ -40,9 +40,21 @@ func todoCommand(env *Env) *cobra.Command {
 
 	commands := todoCommands{env: env, envName: &envName}
 	group.AddCommand(
-		commands.ready(), commands.list(), commands.claim(), commands.heartbeat(), commands.done(), commands.release(),
-		commands.show(), commands.create(), commands.update(), commands.link(), commands.comment(),
-		commands.ask(), commands.wait(), commands.search(),
+		commands.prime(),
+		commands.ready(),
+		commands.list(),
+		commands.claim(),
+		commands.heartbeat(),
+		commands.done(),
+		commands.release(),
+		commands.show(),
+		commands.create(),
+		commands.update(),
+		commands.link(),
+		commands.comment(),
+		commands.ask(),
+		commands.wait(),
+		commands.search(),
 		commands.notifications(),
 	)
 

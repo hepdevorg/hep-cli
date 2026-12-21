@@ -661,3 +661,70 @@ type Comment struct {
 	At       time.Time `json:"at"`
 	Redacted bool      `json:"redacted,omitempty"`
 }
+
+// BriefQuery asks for a brief: Cursor is an earlier brief's (nil tells no
+// news), Hook the smaller variant a session-start hook prints.
+type BriefQuery struct {
+	Cursor *int64
+	Hook   bool
+}
+
+// Brief is where the caller's session stands, in a fixed size: about 6,000
+// bytes, 2,000 with Hook, which leaves out the grants, statuses and labels.
+type Brief struct {
+	Workspace struct {
+		ID  string `json:"id"`
+		Key string `json:"key"`
+	} `json:"workspace"`
+	// Actor is who claims and answers follow (user:<id> or key:<id>) and how
+	// it signed in: access_token, personal_key, automation_key or
+	// exchanged_token.
+	Actor struct {
+		Principal  string   `json:"principal"`
+		Credential string   `json:"credential"`
+		Role       string   `json:"role,omitempty"`
+		Grants     []string `json:"grants,omitempty"`
+	} `json:"actor"`
+	// Claims are the live claims the caller holds.
+	Claims []Held `json:"claims"`
+	// Lost and Answered are the claims the caller lost and the decisions it
+	// asked that were answered, since the cursor.
+	Lost     []Lost         `json:"lost"`
+	Answered []Answer       `json:"answered"`
+	Ready    []BriefTask    `json:"ready"`
+	Statuses []StatusName   `json:"statuses,omitempty"`
+	Labels   []string       `json:"labels,omitempty"`
+	Loop     string         `json:"loop"`
+	Omitted  map[string]int `json:"omitted,omitempty"`
+	// More says news remains: ask again with Cursor.
+	More   bool  `json:"more,omitempty"`
+	Cursor int64 `json:"cursor"`
+}
+
+// Held is a live claim of the caller.
+type Held struct {
+	ID        string    `json:"id"`
+	Title     string    `json:"title"`
+	ExpiresAt time.Time `json:"expires_at"`
+}
+
+// Lost is a claim whose lease expired: Reason is expired, or reclaimed when
+// somebody claimed the item since.
+type Lost struct {
+	ID     string    `json:"id"`
+	Title  string    `json:"title"`
+	Reason string    `json:"reason"`
+	At     time.Time `json:"at"`
+}
+
+// BriefTask is a ready task as a brief names it.
+type BriefTask struct {
+	ID    string `json:"id"`
+	Title string `json:"title"`
+}
+
+// StatusName is a status and its category.
+type StatusName struct {
+	Name     string `json:"name"`
+	Category string `json:"category"`
+}

@@ -3,6 +3,8 @@ package cli
 import (
 	"encoding/json"
 	"fmt"
+	"maps"
+	"slices"
 	"strconv"
 	"strings"
 	"time"
@@ -72,6 +74,8 @@ func printTodo(cmd *cobra.Command, result any) error {
 		if value.Next != 0 {
 			fmt.Fprintf(&text, "Next page: --after %d\n", value.Next)
 		}
+	case todoBrief:
+		writeTodoBrief(&text, &value)
 	case client.Lean:
 		writeTodoLean(&text, &value)
 	case todoNoClaim:
@@ -157,6 +161,53 @@ func printTodo(cmd *cobra.Command, result any) error {
 func writeTodoIDs(text *strings.Builder, label string, ids []string) {
 	for _, id := range ids {
 		fmt.Fprintf(text, "%s: %s\n", label, todoText(id))
+	}
+}
+
+func writeTodoBrief(text *strings.Builder, brief *todoBrief) {
+	fmt.Fprintf(text, "hepos Todo workspace: %s (%s)\n", todoText(brief.Workspace.Key), todoText(brief.Workspace.ID))
+	fmt.Fprintf(text, "You are: %s (%s)\n", todoText(brief.Actor.Principal), todoText(brief.Actor.Credential))
+	writeTodoFields(text, [][2]string{
+		{"Role", brief.Actor.Role},
+		{"Grants", strings.Join(brief.Actor.Grants, ", ")},
+	})
+
+	for _, held := range brief.Claims {
+		fmt.Fprintf(text, "You hold: %s  %s (lease expires %s)\n", todoText(held.ID), todoText(held.Title),
+			held.ExpiresAt.Format(time.RFC3339))
+	}
+
+	for _, lost := range brief.Lost {
+		fmt.Fprintf(text, "You lost: %s  %s (%s at %s)\n", todoText(lost.ID), todoText(lost.Title),
+			todoText(lost.Reason), lost.At.Format(time.RFC3339))
+	}
+
+	for i := range brief.Answered {
+		writeTodoAnswer(text, &brief.Answered[i])
+	}
+
+	for _, ready := range brief.Ready {
+		fmt.Fprintf(text, "Ready: %s  %s\n", todoText(ready.ID), todoText(ready.Title))
+	}
+
+	statuses := make([]string, len(brief.Statuses))
+	for i, status := range brief.Statuses {
+		statuses[i] = status.Name + " (" + status.Category + ")"
+	}
+
+	writeTodoFields(text, [][2]string{
+		{"Statuses", strings.Join(statuses, ", ")},
+		{"Labels", strings.Join(brief.Labels, ", ")},
+	})
+
+	for _, what := range slices.Sorted(maps.Keys(brief.Omitted)) {
+		fmt.Fprintf(text, "Left out: %d more %s\n", brief.Omitted[what], todoText(what))
+	}
+
+	writeTodoFields(text, [][2]string{{"Work loop", brief.Loop}})
+
+	if brief.More {
+		fmt.Fprintf(text, "There is more news: run `hep todo prime --env %s` again.\n", brief.env)
 	}
 }
 
