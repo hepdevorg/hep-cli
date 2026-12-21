@@ -5,7 +5,6 @@ import (
 	"errors"
 	"fmt"
 	"io"
-	"strconv"
 	"strings"
 
 	"github.com/spf13/cobra"
@@ -135,7 +134,7 @@ func runInstallProducts(ctx context.Context, env *Env, cmd *cobra.Command, flags
 	case flags.yes:
 		chosen = all
 	case env.Terminal != nil && env.Terminal(env.Stdin):
-		picked, err := pickProducts(env, cmd.ErrOrStderr(), all)
+		picked, err := pickProducts(ctx, env, cmd.ErrOrStderr(), all)
 		if err != nil {
 			return err
 		}
@@ -248,65 +247,18 @@ func showStatus(ctx context.Context, env *Env, cmd *cobra.Command, envName strin
 
 // pickProducts is the interactive product multi-select; every product starts
 // ticked.
-func pickProducts(env *Env, w io.Writer, all []product) ([]product, error) {
-	ticked := make([]bool, len(all))
-	for i := range ticked {
-		ticked[i] = true
+func pickProducts(ctx context.Context, env *Env, w io.Writer, all []product) ([]product, error) {
+	s := &multiSelect{title: "Set up these hepos products:", noun: "product", choices: make([]choice, len(all))}
+	for i, p := range all {
+		s.choices[i] = choice{label: p.name, note: p.about, ticked: true}
 	}
 
-	for {
-		fmt.Fprintln(w, "Set up these hepos products:")
-
-		for i, p := range all {
-			box := "[ ]"
-			if ticked[i] {
-				box = "[x]"
-			}
-
-			fmt.Fprintf(w, "  %d. %s %s: %s\n", i+1, box, p.name, p.about)
-		}
-
-		fmt.Fprint(w, "Type numbers to toggle (e.g. \"2 4\"), Enter to continue, q to cancel: ")
-
-		line, err := env.readLine()
-		if err != nil && !errors.Is(err, io.EOF) {
-			return nil, err
-		}
-
-		answer := strings.TrimSpace(line)
-
-		switch {
-		case answer == "q" || (answer == "" && errors.Is(err, io.EOF) && line == ""):
-			return nil, exit.New(exit.Usage, "cancelled; nothing was changed")
-		case answer == "":
-			var chosen []product
-
-			for i, p := range all {
-				if ticked[i] {
-					chosen = append(chosen, p)
-				}
-			}
-
-			if len(chosen) > 0 {
-				return chosen, nil
-			}
-
-			fmt.Fprintln(w, "Tick at least one product, or q to cancel.")
-
-			continue
-		}
-
-		for field := range strings.FieldsSeq(strings.ReplaceAll(answer, ",", " ")) {
-			n, convErr := strconv.Atoi(field)
-			if convErr != nil || n < 1 || n > len(all) {
-				fmt.Fprintln(w, "Numbers between 1 and", len(all), "only.")
-
-				continue
-			}
-
-			ticked[n-1] = !ticked[n-1]
-		}
+	picked, err := env.pick(ctx, w, s)
+	if err != nil {
+		return nil, err
 	}
+
+	return pickedOf(all, picked), nil
 }
 
 // ---------------------------------------------------------------- uninstall

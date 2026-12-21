@@ -4,9 +4,7 @@ import (
 	"context"
 	"errors"
 	"fmt"
-	"io"
 	"slices"
-	"strconv"
 	"strings"
 
 	"github.com/spf13/cobra"
@@ -413,7 +411,7 @@ func pickEntries(ctx context.Context, run *gatewayRun, client *registry.Client, 
 				" yet; approve some in "+run.profile.RegistryConsole)
 		}
 
-		return pickCatalog(run, all)
+		return pickCatalog(ctx, run, all)
 	}
 
 	var picked []registry.Entry
@@ -469,68 +467,22 @@ func pickEntries(ctx context.Context, run *gatewayRun, client *registry.Client, 
 
 // pickCatalog is the interactive multi-select of the catalogue, each entry
 // with its source; nothing starts ticked.
-func pickCatalog(run *gatewayRun, all []registry.Entry) ([]registry.Entry, error) {
-	ticked := make([]bool, len(all))
-	w := run.errOut()
-
-	for {
-		fmt.Fprintln(w, "Install these approved agents and skills:")
-
-		for i, e := range all {
-			box := "[ ]"
-			if ticked[i] {
-				box = "[x]"
-			}
-
-			line := fmt.Sprintf("  %d. %s %s %s", i+1, box, e.Kind, e.Label())
-			if e.Description != "" {
-				line += ": " + truncate(e.Description, 72)
-			}
-
-			fmt.Fprintln(w, line)
-		}
-
-		fmt.Fprint(w, "Type numbers to toggle (e.g. \"2 4\"), Enter to continue, q to cancel: ")
-
-		line, err := run.env.readLine()
-		if err != nil && !errors.Is(err, io.EOF) {
-			return nil, err
-		}
-
-		answer := strings.TrimSpace(line)
-
-		switch {
-		case answer == "q" || (answer == "" && errors.Is(err, io.EOF) && line == ""):
-			return nil, exit.New(exit.Usage, "cancelled; nothing was changed")
-		case answer == "":
-			var chosen []registry.Entry
-
-			for i, e := range all {
-				if ticked[i] {
-					chosen = append(chosen, e)
-				}
-			}
-
-			if len(chosen) > 0 {
-				return chosen, nil
-			}
-
-			fmt.Fprintln(w, "Tick at least one agent or skill, or q to cancel.")
-
-			continue
-		}
-
-		for field := range strings.FieldsSeq(strings.ReplaceAll(answer, ",", " ")) {
-			n, convErr := strconv.Atoi(field)
-			if convErr != nil || n < 1 || n > len(all) {
-				fmt.Fprintln(w, "Numbers between 1 and", len(all), "only.")
-
-				continue
-			}
-
-			ticked[n-1] = !ticked[n-1]
-		}
+func pickCatalog(ctx context.Context, run *gatewayRun, all []registry.Entry) ([]registry.Entry, error) {
+	s := &multiSelect{
+		title:   "Install these approved agents and skills:",
+		noun:    "agent or skill",
+		choices: make([]choice, len(all)),
 	}
+	for i, e := range all {
+		s.choices[i] = choice{label: e.Kind + " " + e.Label(), note: truncate(e.Description, 72)}
+	}
+
+	picked, err := run.env.pick(ctx, run.errOut(), s)
+	if err != nil {
+		return nil, err
+	}
+
+	return pickedOf(all, picked), nil
 }
 
 func truncate(text string, n int) string {
@@ -595,7 +547,7 @@ func registrySelectHarnesses(
 		}
 	case run.interactive() && !flags.yes:
 		var err error
-		if selected, err = pickHarnesses(run, "Install them into these harnesses:", detected, nil,
+		if selected, err = pickHarnesses(ctx, run, "Install them into these harnesses:", detected, nil,
 			supports); err != nil {
 			return nil, err
 		}
@@ -636,7 +588,7 @@ func registrySelectHarnesses(
 		}
 	}
 
-	return run.expandOMP(selected, installed, flags)
+	return run.expandOMP(ctx, selected, installed, flags)
 }
 
 // planRegistryTools plans agnthub's configuration: its skill installer is

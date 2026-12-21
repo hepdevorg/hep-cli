@@ -1,12 +1,9 @@
 package cli
 
 import (
-	"errors"
-	"fmt"
-	"io"
+	"context"
 	"maps"
 	"slices"
-	"strconv"
 	"strings"
 
 	"github.com/spf13/pflag"
@@ -96,6 +93,7 @@ func uninstallTargets(harnesses, ompProfiles []string) ([]string, error) {
 
 // expandProductOMP is expandOMP for product's installs in the environment.
 func (r *gatewayRun) expandProductOMP(
+	ctx context.Context,
 	product string,
 	selected []gateway.Detected,
 	flags installFlags,
@@ -105,7 +103,7 @@ func (r *gatewayRun) expandProductOMP(
 		return nil, err
 	}
 
-	return r.expandOMP(selected, installedTargets(installs), flags)
+	return r.expandOMP(ctx, selected, installedTargets(installs), flags)
 }
 
 // pickState is a harness picker's state of harness id from states keyed by
@@ -131,6 +129,7 @@ func pickState(states map[string]string, id string) string {
 // active profile (OMP_PROFILE); in a terminal every profile already holding
 // the product (installed, its targets) and those picked from the rest.
 func (r *gatewayRun) expandOMP(
+	ctx context.Context,
 	selected []gateway.Detected,
 	installed []string,
 	flags installFlags,
@@ -144,7 +143,7 @@ func (r *gatewayRun) expandOMP(
 		return selected, nil
 	}
 
-	profiles, err := r.ompProfiles(installed, flags)
+	profiles, err := r.ompProfiles(ctx, installed, flags)
 	if err != nil {
 		return nil, err
 	}
@@ -160,7 +159,7 @@ func (r *gatewayRun) expandOMP(
 }
 
 // ompProfiles are the omp profiles expandOMP installs into.
-func (r *gatewayRun) ompProfiles(installed []string, flags installFlags) ([]string, error) {
+func (r *gatewayRun) ompProfiles(ctx context.Context, installed []string, flags installFlags) ([]string, error) {
 	home, err := r.env.Source.Home()
 	if err != nil {
 		return nil, err
@@ -219,7 +218,7 @@ func (r *gatewayRun) ompProfiles(installed []string, flags installFlags) ([]stri
 		return all, nil
 	}
 
-	picked, err := r.pickOMPProfiles(offer, have, active)
+	picked, err := r.pickOMPProfiles(ctx, offer, have, active)
 	if err != nil {
 		return nil, err
 	}
@@ -230,71 +229,28 @@ func (r *gatewayRun) ompProfiles(installed []string, flags installFlags) ([]stri
 // pickOMPProfiles is the multi-select of the omp profiles without the
 // product (offer); the active one starts ticked. Profiles that have it
 // (have) are updated too, so the pick may be empty only when there are some.
-func (r *gatewayRun) pickOMPProfiles(offer, have []string, active string) ([]string, error) {
-	ticked := make([]bool, len(offer))
+func (r *gatewayRun) pickOMPProfiles(ctx context.Context, offer, have []string, active string) ([]string, error) {
+	s := &multiSelect{
+		title:     "Install into these omp profiles:",
+		noun:      "profile",
+		choices:   make([]choice, len(offer)),
+		allowNone: len(have) > 0,
+	}
+
 	for i, profile := range offer {
-		ticked[i] = profile == active
+		s.choices[i] = choice{label: profile, ticked: profile == active}
 	}
 
-	w := r.errOut()
-
-	for {
-		fmt.Fprintln(w, "Install into these omp profiles:")
-
-		for i, profile := range offer {
-			box := "[ ]"
-			if ticked[i] {
-				box = "[x]"
-			}
-
-			fmt.Fprintf(w, "  %d. %s %s\n", i+1, box, profile)
-		}
-
-		if len(have) > 0 {
-			fmt.Fprintln(w, "  Already installed, updated too: "+strings.Join(have, ", "))
-		}
-
-		fmt.Fprint(w, "Type numbers to toggle (e.g. \"1 2\"), Enter to continue, q to cancel: ")
-
-		line, err := r.env.readLine()
-		if err != nil && !errors.Is(err, io.EOF) {
-			return nil, err
-		}
-
-		answer := strings.TrimSpace(line)
-
-		switch {
-		case answer == "q" || (answer == "" && errors.Is(err, io.EOF) && line == ""):
-			return nil, exit.New(exit.Usage, "cancelled; nothing was changed")
-		case answer == "":
-			var picked []string
-
-			for i, profile := range offer {
-				if ticked[i] {
-					picked = append(picked, profile)
-				}
-			}
-
-			if len(picked) == 0 && len(have) == 0 {
-				fmt.Fprintln(w, "Tick at least one profile, or q to cancel.")
-
-				continue
-			}
-
-			return picked, nil
-		}
-
-		for field := range strings.FieldsSeq(strings.ReplaceAll(answer, ",", " ")) {
-			n, convErr := strconv.Atoi(field)
-			if convErr != nil || n < 1 || n > len(offer) {
-				fmt.Fprintln(w, "Numbers between 1 and", len(offer), "only.")
-
-				continue
-			}
-
-			ticked[n-1] = !ticked[n-1]
-		}
+	if len(have) > 0 {
+		s.footer = "Already installed, updated too: " + strings.Join(have, ", ")
 	}
+
+	picked, err := r.env.pick(ctx, r.errOut(), s)
+	if err != nil {
+		return nil, err
+	}
+
+	return pickedOf(offer, picked), nil
 }
 
 // installedTargets are the targets of installs.

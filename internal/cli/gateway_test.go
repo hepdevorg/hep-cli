@@ -87,6 +87,8 @@ type fixture struct {
 	// stdin replaces run's stdin, and terminal makes it interactive.
 	stdin    io.Reader
 	terminal bool
+	// tty, when set, is the pseudo-terminal run's stdin and stderr are.
+	tty *os.File
 	// onRingGet runs on every keyring read, with the secret's name.
 	onRingGet func(user string)
 	// readSecret is the terminal's no-echo prompt; nil has none.
@@ -313,10 +315,15 @@ func (f *fixture) run(stdin string, args ...string) (stdout, stderr string, code
 	var (
 		out, errs bytes.Buffer
 		in        io.Reader = strings.NewReader(stdin)
+		errOut    io.Writer = &errs
 	)
 
 	if f.stdin != nil {
 		in = f.stdin
+	}
+
+	if f.tty != nil {
+		in, errOut = f.tty, f.tty
 	}
 
 	var ring credentials.Keyring = f.ring
@@ -335,7 +342,7 @@ func (f *fixture) run(stdin string, args ...string) (stdout, stderr string, code
 	env := &cli.Env{
 		Stdin:       in,
 		Stdout:      &out,
-		Stderr:      &errs,
+		Stderr:      errOut,
 		Source:      f.source(),
 		Keyring:     ring,
 		AccountHome: f.home,
