@@ -180,6 +180,10 @@ func runInstallProducts(ctx context.Context, env *Env, cmd *cobra.Command, flags
 		own.key = keys[i]
 
 		err := p.install(ctx, env, cmd, own)
+		if ctx.Err() != nil {
+			// Interrupted: the products after this one are not asked.
+			return err
+		}
 
 		switch {
 		case err == nil:

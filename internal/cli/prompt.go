@@ -233,8 +233,20 @@ func (c choice) line() string {
 
 // ---------------------------------------------------------------- terminal UI
 
-// errKeyInterrupt is Ctrl+C in the terminal UI, which reads it as a key.
-var errKeyInterrupt = exit.New(exit.Interrupted, "interrupted")
+// interrupted is Ctrl+C in the terminal UI, which reads it as a key instead
+// of sending SIGINT: it cancels the run's context as SIGINT does, so the run
+// stops and exits interrupted.
+func (env *Env) interrupted(ctx context.Context) error {
+	if env.interrupt != nil {
+		env.interrupt()
+	}
+
+	if err := ctx.Err(); err != nil {
+		return err
+	}
+
+	return exit.New(exit.Interrupted, "interrupted")
+}
 
 // pickHelp lists the terminal UI's keys.
 const pickHelp = "↑/↓ move · space toggle · a all · enter confirm · q cancel"
@@ -275,6 +287,10 @@ func (env *Env) pickUI(ctx context.Context, w io.Writer, s *multiSelect) ([]int,
 		return nil, err
 	}
 
+	if model.interrupted {
+		return nil, env.interrupted(ctx)
+	}
+
 	if model.result != nil {
 		return nil, model.result
 	}
@@ -285,14 +301,14 @@ func (env *Env) pickUI(ctx context.Context, w io.Writer, s *multiSelect) ([]int,
 // pickModel is the terminal UI's state; Bubble Tea owns it while it runs.
 type pickModel struct {
 	s *multiSelect
-	// result is the error the pick ends with: a cancel or an interrupt.
+	// result is the error a cancel ends the pick with.
 	result error
 	// status explains the last refused key.
 	status string
 	// cursor is the focused row, top the first row shown; width and height
 	// are the terminal's, 0 until known.
 	cursor, top, width, height int
-	done                       bool
+	done, interrupted          bool
 }
 
 func (*pickModel) Init() tea.Cmd { return nil }
@@ -334,7 +350,9 @@ func (m *pickModel) key(key string) tea.Cmd {
 	case "q", "esc":
 		return m.finish(m.s.cancel())
 	case "ctrl+c":
-		return m.finish(errKeyInterrupt)
+		m.interrupted = true
+
+		return m.finish(m.s.cancel())
 	default:
 		if n, err := strconv.Atoi(key); err == nil && n >= 1 && n <= last+1 {
 			m.cursor = n - 1
@@ -528,7 +546,11 @@ func (env *Env) confirm(ctx context.Context, w io.Writer, question string) (bool
 			return false, err
 		}
 
-		return model.yes, model.result
+		if model.interrupted {
+			return false, env.interrupted(ctx)
+		}
+
+		return model.yes, nil
 	}
 
 	fmt.Fprint(w, question+" [y/N] ")
@@ -549,12 +571,10 @@ const confirmHelp = "y/n answer · ←/→ choose · enter confirm"
 // confirmModel is the yes/no prompt's state; Bubble Tea owns it while it
 // runs.
 type confirmModel struct {
-	// result is an interrupt; yes is false with it.
-	result   error
 	question string
 	width    int
-	yes      bool
-	done     bool
+	// interrupted is Ctrl+C; yes is false with it.
+	yes, done, interrupted bool
 }
 
 func (*confirmModel) Init() tea.Cmd { return nil }
@@ -574,7 +594,7 @@ func (m *confirmModel) Update(msg tea.Msg) (tea.Model, tea.Cmd) {
 		case "enter":
 			m.done = true
 		case "ctrl+c":
-			m.yes, m.result, m.done = false, errKeyInterrupt, true
+			m.yes, m.interrupted, m.done = false, true, true
 		}
 	}
 
@@ -588,6 +608,10 @@ func (m *confirmModel) Update(msg tea.Msg) (tea.Model, tea.Cmd) {
 func (m *confirmModel) View() tea.View {
 	if m.done {
 		mark, answer := pickFaint.Render("✗"), pickFaint.Render("No")
+		if m.interrupted {
+			answer = ""
+		}
+
 		if m.yes {
 			mark, answer = pickOn.Render("✓"), pickAccent.Render("Yes")
 		}

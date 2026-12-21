@@ -262,6 +262,34 @@ func TestGatewayPickerOMPProfilesInNote(t *testing.T) {
 	}
 }
 
+// TestInstallCtrlCStopsEveryProduct: Ctrl+C, which the terminal UI reads as
+// a key, interrupts hep install as SIGINT would: exit 130, nothing written,
+// and the products after the current one are never asked.
+func TestInstallCtrlCStopsEveryProduct(t *testing.T) {
+	t.Parallel()
+
+	f := newFixture(t)
+	before := f.snapshot()
+	term := f.openTTY()
+
+	done := term.start(f, "install", "--harness", "omp")
+	term.expect("Set up these hepos products:")
+	term.keys(keyEnter)
+	term.expect("Write these changes?")
+	term.expect("y/n answer · ←/→ choose · enter confirm")
+	term.keys("\x03")
+
+	if code := term.exit(done); code != int(exit.Interrupted) {
+		t.Fatalf("Ctrl+C = %d:\n%s", code, ansi.Strip(term.seen))
+	}
+
+	if strings.Contains(squash(term.seen), squash("== hepos MCP Gateway")) {
+		t.Fatalf("hep install went on to the next product:\n%s", ansi.Strip(term.seen))
+	}
+
+	assertSame(t, before, f.snapshot(), "an interrupted install")
+}
+
 // TestGatewayConfirmKeys: the yes/no prompt answers no on Enter, and an
 // arrow moves the answer to yes.
 func TestGatewayConfirmKeys(t *testing.T) {
