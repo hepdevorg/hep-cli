@@ -8,7 +8,7 @@ import (
 // Item kinds and link types.
 const (
 	KindProject  = "project"
-	KindEpic     = "epic"
+	KindPlan     = "plan"
 	KindTask     = "task"
 	KindSubtask  = "subtask"
 	KindDecision = "decision"
@@ -88,7 +88,41 @@ type Lean struct {
 	Acceptance  string   `json:"acceptance"`
 	Answers     []Answer `json:"answers,omitempty"`
 	AnswersNext int64    `json:"answers_next,omitempty"`
+	Plan        *Plan    `json:"plan,omitempty"`
 	Lease       *Lease   `json:"lease,omitempty"`
+}
+
+// Criterion is one criterion of a plan: ID (AC-1) and text. In a
+// plan's own Plan object, Tasks are the tasks covering it (absent when none
+// does) and, once the plan is completed, Evidence is the proof its completion
+// recorded for the criterion.
+type Criterion struct {
+	ID       string     `json:"id"`
+	Text     string     `json:"text"`
+	Tasks    []Covering `json:"tasks,omitempty"`
+	Evidence string     `json:"evidence,omitempty"`
+}
+
+// Covering is a task covering a criterion in a plan. Outcome is
+// "open" until the task closes, then "done", or "canceled" when it closed in
+// the workspace's default canceled status.
+type Covering struct {
+	ID      string `json:"id"`
+	Status  string `json:"status"`
+	Outcome string `json:"outcome"`
+}
+
+// Plan tells a worker what its task is for: the plan, the revision of it
+// a person approved (the plan's current one until a gate approves it)
+// and the criteria the task (or a sub-task's task) covers. Set on a claim or
+// a show of a task with coverage. On a plan (claimed once its tasks
+// are closed) it is the whole plan: every criterion with the tasks covering
+// it, the first 500 pairs, TasksOmitted counting the rest.
+type Plan struct {
+	ID           string      `json:"id"`
+	Revision     int64       `json:"revision"`
+	Criteria     []Criterion `json:"criteria"`
+	TasksOmitted int         `json:"tasks_omitted,omitempty"`
 }
 
 // Answers is a page of the answers an item waits on and the cursor of the
@@ -131,6 +165,23 @@ type Claimed struct {
 	Blocking []Blocking
 }
 
+// NewRef is a web link to attach to an item: an https URL (at most 2,048
+// bytes) and an optional title (at most 200 bytes). Re-adding a URL updates
+// its title.
+type NewRef struct {
+	URL   string `json:"url"`
+	Title string `json:"title,omitempty"`
+}
+
+// Ref is a reference of an item as the full read returns it, in insertion
+// order.
+type Ref struct {
+	URL     string    `json:"url"`
+	Title   string    `json:"title,omitempty"`
+	AddedBy string    `json:"added_by"`
+	AddedAt time.Time `json:"added_at"`
+}
+
 // NewLink is a link a created item carries: outgoing to Target, or incoming
 // (Target blocks the new item) with Incoming.
 type NewLink struct {
@@ -154,6 +205,9 @@ type NewItem struct {
 	Assignee   string     `json:"assignee,omitempty"`
 	DeferUntil *time.Time `json:"defer_until,omitempty"`
 	Links      []NewLink  `json:"links,omitempty"`
+	Refs       []NewRef   `json:"refs,omitempty"`
+	// Covers are the criteria of the parent plan this task covers.
+	Covers []string `json:"covers,omitempty"`
 }
 
 // Patch changes an item; nil fields are kept. IfRev must match when set.
@@ -170,16 +224,62 @@ type Patch struct {
 	DeferUntil *time.Time `json:"defer_until,omitempty"`
 	ClearDefer bool       `json:"clear_defer,omitempty"`
 	Parent     *string    `json:"parent,omitempty"`
+	// Covers replaces a task's coverage; [] clears it.
+	Covers *[]string `json:"covers,omitempty"`
+	// AddRefs attaches references; RemoveRefs detaches them by URL. Neither
+	// changes the item's revision.
+	AddRefs    []NewRef `json:"add_refs,omitempty"`
+	RemoveRefs []string `json:"remove_refs,omitempty"`
+	// Regate carries the gate of a change to a plan's body or
+	// acceptance: an ask of one question, which approves the plan at the
+	// revision the update writes (approves may be left out: the server sets it,
+	// and a given one must name that plan and revision). It is required once a
+	// gate approved the plan or while one is unanswered; an unanswered gate is
+	// revised instead of a new one asked.
+	Regate *Ask `json:"regate,omitempty"`
 }
 
-// Complete closes a claimed task: outcome done or canceled, a note, the
-// discovered work, and the filter of the next claim when wanted.
+// Updated is update's answer: the new revision and, for a regate, the gate
+// asked or revised.
+type Updated struct {
+	Rev  int64  `json:"rev"`
+	Gate string `json:"gate,omitempty"`
+}
+
+// Evidence is the proof, in Markdown (1 to 2,000 bytes), that one criterion
+// of a plan holds.
+type Evidence struct {
+	Criterion string `json:"criterion"`
+	Proof     string `json:"proof"`
+}
+
+// Complete closes a claimed task or plan: outcome done or canceled, a note,
+// the discovered work, and the filter of the next claim when wanted.
+// Completing a plan as done requires Evidence with every current
+// criterion exactly once (422 missing_evidence otherwise); it is refused for
+// anything else.
 type Complete struct {
+	Lease      int64      `json:"lease"`
+	Outcome    string     `json:"outcome,omitempty"`
+	Note       string     `json:"note,omitempty"`
+	Evidence   []Evidence `json:"evidence,omitempty"`
+	Refs       []NewRef   `json:"refs,omitempty"`
+	Discovered []NewItem  `json:"discovered,omitempty"`
+	ClaimNext  *Filter    `json:"claim_next,omitempty"`
+}
+
+// Release gives a claimed task or plan back with a reason and files the work
+// discovered meanwhile, under the plan itself or, for a task, its parent.
+type Release struct {
 	Lease      int64     `json:"lease"`
-	Outcome    string    `json:"outcome,omitempty"`
-	Note       string    `json:"note,omitempty"`
+	Reason     string    `json:"reason,omitempty"`
 	Discovered []NewItem `json:"discovered,omitempty"`
-	ClaimNext  *Filter   `json:"claim_next,omitempty"`
+	Refs       []NewRef  `json:"refs,omitempty"`
+}
+
+// Released is release's answer: the discovered items' IDs.
+type Released struct {
+	Discovered []string `json:"discovered"`
 }
 
 // Completion is complete's answer.
@@ -197,15 +297,27 @@ type Option struct {
 	Reason      string `json:"reason,omitempty"`
 }
 
+// Approves makes a question a gate: it approves the plan named Plan at Revision,
+// the plan's current revision. The question must block the plan and have
+// exactly one option with the key approve.
+type Approves struct {
+	Plan     string `json:"plan"`
+	Revision int64  `json:"revision"`
+	// Project is the plan's project; reads set it, an ask leaves it out.
+	Project string `json:"project,omitempty"`
+}
+
 // Question is one decision of a set; After names earlier questions (indexes).
+// Approves makes it a gate; at most one question of a set is one.
 type Question struct {
-	Question    string   `json:"question"`
-	Context     string   `json:"context,omitempty"`
-	Options     []Option `json:"options"`
-	AllowsOther *bool    `json:"allows_other,omitempty"`
-	Answerers   string   `json:"answerers,omitempty"`
-	People      []string `json:"people,omitempty"`
-	After       []int    `json:"after,omitempty"`
+	Question    string    `json:"question"`
+	Context     string    `json:"context,omitempty"`
+	Options     []Option  `json:"options"`
+	AllowsOther *bool     `json:"allows_other,omitempty"`
+	Answerers   string    `json:"answerers,omitempty"`
+	People      []string  `json:"people,omitempty"`
+	After       []int     `json:"after,omitempty"`
+	Approves    *Approves `json:"approves,omitempty"`
 }
 
 // Ask is a decision set and the items it blocks.
@@ -253,8 +365,10 @@ type Item struct {
 	Priority      int             `json:"priority"`
 	Labels        []string        `json:"labels"`
 	Skills        []string        `json:"skills"`
+	Covers        []string        `json:"covers,omitempty"`
 	Assignee      string          `json:"assignee,omitempty"`
 	Parent        string          `json:"parent,omitempty"`
+	PlanID        string          `json:"plan_id,omitempty"`
 	Project       string          `json:"project,omitempty"`
 	DeferUntil    *time.Time      `json:"defer_until,omitempty"`
 	Rev           int64           `json:"rev"`
@@ -271,15 +385,61 @@ type Item struct {
 	UpdatedAt     time.Time       `json:"updated_at"`
 	ClosedBy      string          `json:"closed_by,omitempty"`
 	ClosedAt      *time.Time      `json:"closed_at,omitempty"`
+	Refs          []Ref           `json:"refs,omitempty"`
 	Links         []Link          `json:"links"`
 	LinksNext     int             `json:"links_next,omitempty"`
 	Comments      []Comment       `json:"comments"`
 	CommentsNext  int64           `json:"comments_next,omitempty"`
 	History       []Event         `json:"history"`
 	Decision      json.RawMessage `json:"decision,omitempty"`
+	// PlanReview is a plan's gate, last approval and removed
+	// criteria, beside its plan.
+	PlanReview *PlanReview `json:"plan_review,omitempty"`
 	// ExternalState and ExternalURL describe an external blocker.
 	ExternalState string `json:"external_state,omitempty"`
 	ExternalURL   string `json:"external_url,omitempty"`
+}
+
+// PlanGate is the newest gate of a plan: waiting, approved or
+// changes_requested. Revision is the revision of the plan it asks (or asked)
+// a person to approve.
+type PlanGate struct {
+	ID         string     `json:"id"`
+	State      string     `json:"state"`
+	Revision   int64      `json:"revision"`
+	AnsweredBy string     `json:"answered_by,omitempty"`
+	AnsweredAt *time.Time `json:"answered_at,omitempty"`
+}
+
+// PlanApproval is the gate whose answer a plan's approved revision is, with
+// who approved it and when. Body and Acceptance are the text approved, set
+// only where the plan has changed since: an unset one is the current text.
+type PlanApproval struct {
+	Gate       string    `json:"gate"`
+	Revision   int64     `json:"revision"`
+	By         string    `json:"by"`
+	At         time.Time `json:"at"`
+	Body       *string   `json:"body,omitempty"`
+	Acceptance *string   `json:"acceptance,omitempty"`
+}
+
+// RemovedCriterion is a criterion a plan no longer declares that
+// tasks covered. Text and RemovedIn (the revision whose edit dropped it) are
+// left out when no edit in the plan's history shows them.
+type RemovedCriterion struct {
+	ID        string     `json:"id"`
+	Text      string     `json:"text,omitempty"`
+	RemovedIn int64      `json:"removed_in,omitempty"`
+	Tasks     []Covering `json:"tasks"`
+}
+
+// PlanReview is what a reader of a plan needs beside its plan, on its
+// full read: the newest gate, the last approval with the text approved and
+// the criteria since removed that closed tasks covered.
+type PlanReview struct {
+	Gate     *PlanGate          `json:"gate,omitempty"`
+	Approved *PlanApproval      `json:"approved,omitempty"`
+	Removed  []RemovedCriterion `json:"removed,omitempty"`
 }
 
 // Comments is a page of an item's comments and the cursor of the next page

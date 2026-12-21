@@ -44,6 +44,8 @@ func (c *brainCommands) decision() *cobra.Command {
 	group := brainGroup("decision", "Draft Brain decisions")
 	cmd := &cobra.Command{
 		Use: "new", Short: "Print a proposed MADR decision template; nothing is written", Args: noArgs,
+		Long: "Print a MADR template. Save personal decisions with `hep brain write`. For a shared decision, " +
+			"use `hep brain capture --stdin --compare` with a shareable person_statement.",
 		RunE: func(cmd *cobra.Command, _ []string) error {
 			if !brainclient.ValidScope(scope) {
 				return exit.New(exit.Usage, "--scope must name a Brain scope root, such as /divisions/commerce")

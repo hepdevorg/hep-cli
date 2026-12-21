@@ -1,6 +1,7 @@
 package cli
 
 import (
+	"bufio"
 	"fmt"
 	"net/http"
 	"net/url"
@@ -17,35 +18,18 @@ import (
 	"github.com/hepdevorg/hep-cli/internal/exit"
 )
 
-type brainRetrieval struct {
-	Project   string   `json:"project,omitempty"`
-	Paths     []string `json:"paths,omitempty"`
-	Languages []string `json:"languages,omitempty"`
-	Query     string   `json:"query,omitempty"`
-	Kinds     []string `json:"kinds,omitempty"`
-	AsOf      string   `json:"as_of,omitempty"`
-	Budget    int      `json:"budget_tokens"`
-}
-
-func (c *brainCommands) retrieve(name, short, endpoint string) *cobra.Command {
-	var input brainRetrieval
+func (c *brainCommands) retrieve(name, short string) *cobra.Command {
+	var input brainclient.ContextRequest
 
 	cmd := &cobra.Command{Use: name, Short: short, Args: noArgs}
-	switch name {
-	case "recall":
+	if name == "recall" {
 		cmd.Use, cmd.Args = "recall [query]", brainArgs(0, 1)
-	case "search":
-		cmd.Use, cmd.Args = "search <query>", brainArgs(1, 1)
-	default:
+	} else {
 		cmd.Flags().StringVar(&input.Query, "query", "", "Include memory relevant to this query")
 	}
 
-	cmd.Flags().StringVar(&input.Project, "project", "", "Brain project slug, for example accounts")
-	cmd.Flags().StringArrayVar(&input.Paths, "path", nil, "Checkout-relative path (repeatable)")
-	cmd.Flags().StringSliceVar(&input.Languages, "language", nil, "Filter by language (comma-separated or repeatable)")
-	cmd.Flags().StringSliceVar(&input.Kinds, "kind", nil, "Filter by decision, learning, or preference")
-	cmd.Flags().StringVar(&input.AsOf, "as-of", "", "Read at a YYYY-MM-DD UTC date or an RFC3339 instant")
-	cmd.Flags().IntVar(&input.Budget, "budget", 2000, "Estimated token budget (0–8000)")
+	brainContextFlags(cmd, &input)
+
 	cmd.RunE = func(cmd *cobra.Command, args []string) error {
 		request := input
 		if len(args) != 0 {
@@ -55,13 +39,44 @@ func (c *brainCommands) retrieve(name, short, endpoint string) *cobra.Command {
 			}
 		}
 
-		return c.runRetrieval(cmd, endpoint, request)
+		if err := validateBrainContext(cmd, &request); err != nil {
+			return err
+		}
+
+		result, err := c.postRetrieval(cmd, "/v1/context:assemble", &request)
+		if err != nil {
+			return err
+		}
+
+		if jsonOutput(cmd) {
+			return printJSON(cmd, result.Body)
+		}
+
+		var answer struct {
+			Text *string `json:"text"`
+		}
+		if sonic.Unmarshal(result.Body, &answer) != nil || answer.Text == nil {
+			return brainclient.ErrResponse
+		}
+
+		_, err = fmt.Fprint(cmd.OutOrStdout(), *answer.Text)
+
+		return err
 	}
 
 	return cmd
 }
 
-func (c *brainCommands) runRetrieval(cmd *cobra.Command, endpoint string, input brainRetrieval) error {
+func brainContextFlags(cmd *cobra.Command, input *brainclient.ContextRequest) {
+	cmd.Flags().StringVar(&input.Project, "project", "", "Brain project slug, for example accounts")
+	cmd.Flags().StringArrayVar(&input.Paths, "path", nil, "Checkout-relative path (repeatable)")
+	cmd.Flags().StringSliceVar(&input.Languages, "language", nil, "Filter by language (comma-separated or repeatable)")
+	cmd.Flags().StringSliceVar(&input.Kinds, "kind", nil, "Filter by decision, learning, or preference")
+	cmd.Flags().StringVar(&input.AsOf, "as-of", "", "Read at a YYYY-MM-DD UTC date or an RFC3339 instant")
+	cmd.Flags().IntVar(&input.Budget, "budget", 2000, "Estimated token budget (0–8000)")
+}
+
+func validateBrainContext(cmd *cobra.Command, input *brainclient.ContextRequest) error {
 	if input.Budget < 0 || input.Budget > 8000 || len(input.Query) > 4096 || len(input.Paths) > 32 ||
 		len(input.Languages) > 16 ||
 		len(input.Kinds) > 3 {
@@ -90,38 +105,33 @@ func (c *brainCommands) runRetrieval(cmd *cobra.Command, endpoint string, input 
 		return errBrainProject
 	}
 
+	return nil
+}
+
+func (c *brainCommands) postRetrieval(cmd *cobra.Command, endpoint string, input any) (brainclient.JSONResult, error) {
 	body, err := sonic.Marshal(input)
 	if err != nil {
-		return err
+		return brainclient.JSONResult{}, err
 	}
 
 	run, err := c.run(cmd)
 	if err != nil {
-		return err
+		return brainclient.JSONResult{}, err
 	}
 
-	result, err := run.jsonRequest(cmd, http.MethodPost, endpoint, body)
-	if err != nil {
-		return err
-	}
-
-	if jsonOutput(cmd) {
-		return printJSON(cmd, result.Body)
-	}
-
-	var answer struct {
-		Text *string `json:"text"`
-	}
-	if sonic.Unmarshal(result.Body, &answer) != nil || answer.Text == nil {
-		return brainclient.ErrResponse
-	}
-
-	_, err = fmt.Fprint(cmd.OutOrStdout(), *answer.Text)
-
-	return err
+	return run.jsonRequest(cmd, http.MethodPost, endpoint, body)
 }
 
-var brainHealthFilters = []string{"never_used", "stale", "pending_retirement", "mandatory_flagged", "quarantined"}
+var brainHealthFilters = []string{
+	"never_used",
+	"stale",
+	"pending_retirement",
+	"mandatory_flagged",
+	"quarantined",
+	"suspended",
+	"contested",
+	"provisional",
+}
 
 func (c *brainCommands) health() *cobra.Command {
 	var (
@@ -130,13 +140,10 @@ func (c *brainCommands) health() *cobra.Command {
 	)
 
 	cmd := &cobra.Command{
-		Use: "health", Short: "Show visible vault health counts and items", Args: noArgs,
+		Use: "health", Short: "Show visible vault health counts, composition and items", Args: noArgs,
 		RunE: func(cmd *cobra.Command, _ []string) error {
 			if cmd.Flags().Changed("filter") && !slices.Contains(brainHealthFilters, filter) {
-				return exit.New(
-					exit.Usage,
-					"--filter must be never_used, stale, pending_retirement, mandatory_flagged, or quarantined",
-				)
+				return exit.New(exit.Usage, "--filter must be one of: "+strings.Join(brainHealthFilters, ", "))
 			}
 
 			if limit < 1 || limit > 100 {
@@ -169,7 +176,8 @@ func (c *brainCommands) health() *cobra.Command {
 			return printBrainHealth(cmd, result)
 		},
 	}
-	cmd.Flags().StringVar(&filter, "filter", "", "Show only items in this health category")
+	cmd.Flags().StringVar(&filter, "filter", "",
+		"Show only items in this category: "+strings.Join(brainHealthFilters, ", "))
 	cmd.Flags().StringVar(&cursor, "cursor", "", "Show the next page starting at this cursor")
 	cmd.Flags().IntVar(&limit, "limit", 50, "Maximum items per page (1–100)")
 
@@ -178,11 +186,20 @@ func (c *brainCommands) health() *cobra.Command {
 
 func printBrainHealth(cmd *cobra.Command, result brainclient.JSONResult) error {
 	var health struct {
-		Counts map[string]int `json:"counts"`
-		Items  []struct {
+		Counts      map[string]int `json:"counts"`
+		Composition []struct {
+			Level       string `json:"level"`
+			Kind        string `json:"kind"`
+			Enforcement string `json:"enforcement"`
+			State       string `json:"state"`
+			Count       int    `json:"count"`
+		} `json:"composition"`
+		Items []struct {
 			ID       string `json:"id"`
 			Kind     string `json:"kind"`
 			Revision int64  `json:"revision"`
+			State    string `json:"state"`
+			Title    string `json:"title"`
 		} `json:"items"`
 		Next string `json:"next_cursor"`
 	}
@@ -190,7 +207,7 @@ func printBrainHealth(cmd *cobra.Command, result brainclient.JSONResult) error {
 		return brainclient.ErrResponse
 	}
 
-	out := cmd.OutOrStdout()
+	out := bufio.NewWriter(cmd.OutOrStdout())
 
 	for _, category := range brainHealthFilters {
 		count, ok := health.Counts[category]
@@ -198,9 +215,25 @@ func printBrainHealth(cmd *cobra.Command, result brainclient.JSONResult) error {
 			return brainclient.ErrResponse
 		}
 
-		if _, err := fmt.Fprintf(out, "%s: %d\n", category, count); err != nil {
-			return err
+		fmt.Fprintf(out, "%s: %d\n", category, count)
+	}
+
+	if len(health.Composition) != 0 {
+		fmt.Fprintln(out, "Composition (current shared entries you can read):")
+	}
+
+	for _, row := range health.Composition {
+		if row.Count < 1 {
+			return brainclient.ErrResponse
 		}
+
+		fmt.Fprintf(out, "  %s  %s  ", terminalText(row.Level), terminalText(row.Kind))
+
+		if row.Enforcement != "" {
+			fmt.Fprintf(out, "%s  ", terminalText(row.Enforcement))
+		}
+
+		fmt.Fprintf(out, "%s: %d\n", brainStateWord(row.State), row.Count)
 	}
 
 	for _, item := range health.Items {
@@ -208,21 +241,19 @@ func printBrainHealth(cmd *cobra.Command, result brainclient.JSONResult) error {
 			return brainclient.ErrResponse
 		}
 
-		if _, err := fmt.Fprintf(
-			out,
-			"%s  %s  revision %d\n",
-			item.ID,
-			terminalText(item.Kind),
-			item.Revision,
-		); err != nil {
-			return err
+		fmt.Fprintf(out, "%s  %s  revision %d", item.ID, terminalText(item.Kind), item.Revision)
+
+		if item.State != "" {
+			fmt.Fprintf(out, "  %s", brainStateLabel(item.State))
 		}
+
+		fmt.Fprintln(out)
+		writeBrainTitle(out, item.Title)
 	}
 
 	if health.Next != "" {
-		_, err := fmt.Fprintf(out, "Next cursor: %s\n", terminalText(health.Next))
-		return err
+		fmt.Fprintf(out, "Next cursor: %s\n", terminalText(health.Next))
 	}
 
-	return nil
+	return out.Flush()
 }

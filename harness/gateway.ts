@@ -110,7 +110,8 @@ export type GatewayErrorCode =
   | "expired"
   | "cancelled"
   | "signed_out"
-  | "unauthorized";
+  | "unauthorized"
+  | "forbidden";
 
 /** Every failure of this module. Messages hold no token or response body. */
 export class GatewayError extends Error {
@@ -896,11 +897,12 @@ export function createGateway(profile: Profile, options: GatewayOptions = {}): G
       if (!Array.isArray(data)) {
         let failure: GatewayError;
 
-        if (reply.status === 401 || reply.status === 403) {
-          failure = new GatewayError(
-            "unauthorized",
-            `hepos Gateway: ${profile.gateway} refused the sign-in (HTTP ${String(reply.status)})`,
-          );
+        if (reply.status === 401) {
+          failure = new GatewayError("unauthorized", `hepos Gateway: ${profile.gateway} refused the sign-in (HTTP 401)`);
+        } else if (reply.status === 403) {
+          // A valid sign-in the gateway denies the list: a product activation or
+          // grant change may lift it without any credential change.
+          failure = new GatewayError("forbidden", `hepos Gateway: ${profile.gateway} denied the model list (HTTP 403)`);
         } else if (reply.status !== 200) {
           failure = new GatewayError("http", `hepos Gateway: listing models at ${profile.gateway} failed (HTTP ${String(reply.status)})`);
         } else {

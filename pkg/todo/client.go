@@ -52,7 +52,7 @@ func New(base, credential string, options ...ClientOption) *Client {
 
 // Error is an RFC 9457 problem answer. Code is the stable type: cycle,
 // lease_lost, not_ready, rate_limited, too_large, stale_decision,
-// stale_answer, not_found, invalid, …
+// stale_answer, not_found, invalid, invalid_coverage, …
 type Error struct {
 	Status int    `json:"status"`
 	Code   string `json:"code"`
@@ -235,14 +235,19 @@ func (c *Client) Heartbeat(ctx context.Context, id string, lease int64, leaseSec
 	return out.ExpiresAt, err
 }
 
-// Release is POST /v1/claims/{id}/release: gives the task back.
-func (c *Client) Release(ctx context.Context, id string, lease int64, reason string) error {
-	return c.do(ctx, http.MethodPost, "/v1/claims/"+url.PathEscape(id)+"/release", nil,
-		map[string]any{"lease": lease, "reason": reason}, nil)
+// Release is POST /v1/claims/{id}/release: gives the task or plan back and
+// files the discovered work.
+func (c *Client) Release(ctx context.Context, id string, request Release) (Released, error) {
+	var out Released
+
+	err := c.do(ctx, http.MethodPost, "/v1/claims/"+url.PathEscape(id)+"/release", nil, request, &out)
+
+	return out, err
 }
 
-// Complete is POST /v1/claims/{id}/complete: closes the task, files the
-// discovered work and, with ClaimNext, claims the next task.
+// Complete is POST /v1/claims/{id}/complete: closes the task or plan (a
+// plan needs Evidence), files the discovered work and, with ClaimNext,
+// claims the next task.
 func (c *Client) Complete(ctx context.Context, id string, request Complete) (Completion, error) {
 	var out Completion
 
@@ -304,11 +309,16 @@ func (c *Client) Create(ctx context.Context, items []NewItem) ([]string, error) 
 
 // Update is PATCH /v1/items/{id}: answers the new revision.
 func (c *Client) Update(ctx context.Context, id string, patch Patch) (int64, error) {
-	var out struct {
-		Rev int64 `json:"rev"`
-	}
+	out, err := c.UpdateGated(ctx, id, patch)
 
-	return out.Rev, c.do(ctx, http.MethodPatch, "/v1/items/"+url.PathEscape(id), nil, patch, &out)
+	return out.Rev, err
+}
+
+// UpdateGated is Update answering the gate of a regate too.
+func (c *Client) UpdateGated(ctx context.Context, id string, patch Patch) (Updated, error) {
+	var out Updated
+
+	return out, c.do(ctx, http.MethodPatch, "/v1/items/"+url.PathEscape(id), nil, patch, &out)
 }
 
 // Search is GET /v1/items: lean items matching query and f, the page after

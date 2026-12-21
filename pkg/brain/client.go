@@ -35,7 +35,6 @@ var (
 type Problem struct {
 	Status int    `json:"-"`
 	Code   string `json:"code"`
-	Floor  string `json:"floor"`
 }
 
 func (*Problem) Error() string { return "Brain refused the request" }
@@ -298,7 +297,7 @@ func (c *Client) exchange(
 		if mediaErr == nil && media == "application/problem+json" {
 			data, readErr := io.ReadAll(io.LimitReader(res.Body, 16<<10))
 			if readErr == nil && sonic.Unmarshal(data, problem) != nil {
-				problem.Code, problem.Floor = "", ""
+				problem.Code = ""
 			}
 		}
 

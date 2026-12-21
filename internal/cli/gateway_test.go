@@ -89,6 +89,9 @@ type fixture struct {
 	terminal bool
 	// tty, when set, is the pseudo-terminal run's stdin and stderr are.
 	tty *os.File
+	// stdout also receives what run writes to stdout, as it is written, the way a
+	// harness reads a server's answers.
+	stdout io.Writer
 	// onRingGet runs on every keyring read, with the secret's name.
 	onRingGet func(user string)
 	// readSecret is the terminal's no-echo prompt; nil has none.
@@ -326,6 +329,11 @@ func (f *fixture) run(stdin string, args ...string) (stdout, stderr string, code
 		in, errOut = f.tty, f.tty
 	}
 
+	var written io.Writer = &out
+	if f.stdout != nil {
+		written = io.MultiWriter(&out, f.stdout)
+	}
+
 	var ring credentials.Keyring = f.ring
 	if f.keyringDown {
 		ring = downRing{}
@@ -341,7 +349,7 @@ func (f *fixture) run(stdin string, args ...string) (stdout, stderr string, code
 
 	env := &cli.Env{
 		Stdin:       in,
-		Stdout:      &out,
+		Stdout:      written,
 		Stderr:      errOut,
 		Source:      f.source(),
 		Keyring:     ring,
