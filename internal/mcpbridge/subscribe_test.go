@@ -55,6 +55,58 @@ func TestRefusedSubscriptionDoesNotCount(t *testing.T) {
 	}
 }
 
+// TestRefusedSubscriptionEndsBeforeItsAnswer: a subscription refused on an event stream the
+// server keeps open is no longer in flight once the harness reads the refusal, so the
+// harness's next request under a renewed credential reopens the session instead of
+// stopping the server. Catches the subscription being settled only when its request ends.
+func TestRefusedSubscriptionEndsBeforeItsAnswer(t *testing.T) {
+	t.Parallel()
+
+	release := make(chan struct{})
+
+	var once sync.Once
+
+	stop := func() { once.Do(func() { close(release) }) }
+
+	f := bindingFake(t, func(w http.ResponseWriter, _ *http.Request, c call) bool {
+		if c.Method != "resources/subscribe" {
+			return false
+		}
+
+		stream(t, w, `data: {"jsonrpc":"2.0","id":`+string(c.ID)+
+			`,"error":{"code":-32602,"message":"no such resource"}}`+"\n\n")
+		<-release
+
+		return true
+	})
+
+	var tokens switchable
+
+	tokens.set("tok-1", "p", 1)
+
+	r := start(t, f, tokens.source)
+	t.Cleanup(stop)
+
+	r.send(legacyInit)
+	r.recv()
+	r.send(initialized)
+	r.send(`{"jsonrpc":"2.0","id":2,"method":"resources/subscribe","params":{"uri":"file:///gone"}}`)
+	decodeError(t, r.recv())
+
+	tokens.set("tok-2", "p", 2)
+	r.send(`{"jsonrpc":"2.0","id":3,"method":"ping"}`)
+
+	if line := r.recv(); line != `{"jsonrpc":"2.0","id":3,"result":{}}` {
+		t.Fatalf("ping = %q", line)
+	}
+
+	stop()
+
+	if err := r.finish(); err != nil {
+		t.Fatalf("Serve = %v", err)
+	}
+}
+
 // TestRenewalWithASubscriptionInFlightEndsServe: a subscription in flight holds off a
 // reopen: the request under the renewed credential is answered with the restart error and
 // Serve ends with ErrSessionExpired, so a late subscription never races a new session.
