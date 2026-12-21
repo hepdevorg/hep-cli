@@ -578,47 +578,24 @@ func TestBrainDreamStopWithdrawsOnlyTheInitiatorsGrant(t *testing.T) {
 	}
 }
 
-func TestBrainDreamHistoryShowsPayerAndOlderShapes(t *testing.T) {
+func TestBrainDreamHistoryPassesNewFieldsAndOlderShapes(t *testing.T) {
 	t.Parallel()
 
 	d := newDreamFixture(t)
+	unknownCharge := strings.Replace(dreamHistoryItem(dreamRunID, dreamPerson, dreamGrantID, "running"),
+		`{"amount_micros":2000,"currency":"USD"}`, "null", 1)
 	older := `{"run_id":"` + dreamRunID2 + `","status":"complete","uncovered":0,"applied":[{}],` +
 		`"result":{"suggestions":[{}],"citations":[],"usage":{"calls":2,"output_tokens":900,"charge_micros":null}}}`
-	page := `{"runs":[` + dreamHistoryItem(dreamRunID, dreamPerson, dreamGrantID, "running") + "," + older +
-		`],"next":"` + dreamRunID2 + `"}`
+	page := `{"runs":[` + unknownCharge + "," + older + `],"next":"` + dreamRunID2 + `"}`
 	setString(&d.history, page)
 
-	// Regression: history hid who paid, the cap, or showed an unknown charge as $0.
-	out, stderr, code := d.run("", "brain", "dream-history", "--scope", "/projects/checkout")
-	if code != 0 {
-		t.Fatalf("history = %d: %s", code, stderr)
-	}
-
-	lines := strings.Split(out, "\n")
-	if len(lines) < 3 {
-		t.Fatalf("history table: %s", out)
-	}
-
-	personal, workspace := strings.Fields(lines[1]), lines[2]
-	for _, want := range []string{"Running", "initiator", "you", "1 of 4", "4,096 of 16,384", "$0.002"} {
-		if !strings.Contains(lines[1], want) {
-			t.Errorf("personal run lacks %q: %v", want, personal)
+	// Regression: history dropped the payer, cap, initiator or a null charge, refused the older
+	// shape, or stopped being JSON that scripts page with --before "$next".
+	for _, args := range [][]string{nil, {"--json"}} {
+		out, stderr, code := d.run("", append([]string{"brain", "dream-history", "--scope", "/projects/checkout"},
+			args...)...)
+		if code != 0 || strings.TrimSpace(out) != page {
+			t.Fatalf("history %v = %d, %s%s", args, code, out, stderr)
 		}
-	}
-
-	for _, want := range []string{"Complete", "workspace model", "not yet known", "1 suggestion, 1 applied"} {
-		if !strings.Contains(workspace, want) {
-			t.Errorf("older run lacks %q: %s", want, workspace)
-		}
-	}
-
-	if !strings.Contains(out, "hepos can't see that cost") || !strings.Contains(out, "--before "+dreamRunID2) {
-		t.Fatalf("history lost the payer note or cursor: %s", out)
-	}
-
-	out, _, code = d.run("", "brain", "dream-history", "--scope", "/projects/checkout", "--json")
-	if code != 0 || !strings.Contains(out, `"connection_label":"OpenRouter · key …a1b2"`) ||
-		!strings.Contains(out, `"charge_micros":null`) || !strings.Contains(out, `"grant_id":"`+dreamGrantID+`"`) {
-		t.Fatalf("--json dropped fields: %s", out)
 	}
 }

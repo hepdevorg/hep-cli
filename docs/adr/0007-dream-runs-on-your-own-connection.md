@@ -58,6 +58,5 @@ key to do it unnoticed.
 
 - `pkg/accounts` gains the person run grant routes and `pkg/byok` the eligibility-aware connection
   listing, model listing, BYOK plan fee and credits reads, mirroring the products' published shapes.
-- `hep brain dream-history` prints a table by default; `--json` keeps Brain's full answer. History
-  names its initiator by user ID only, and none of hep's credentials can read the workspace's
-  member names, so the table shows `you` for the signed-in person and the user ID for anyone else.
+- `hep brain dream-history` keeps returning Brain's JSON answer, now with the run grant fields,
+  like every other `hep brain` command; scripts page it with `--before "$next"`.

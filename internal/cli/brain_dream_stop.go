@@ -1,14 +1,11 @@
 package cli
 
 import (
-	"encoding/json"
 	"errors"
 	"fmt"
 	"io"
 	"net/http"
-	"strconv"
 	"strings"
-	"text/tabwriter"
 	"time"
 
 	"github.com/bytedance/sonic"
@@ -30,41 +27,20 @@ func (r *brainRun) subject() string {
 	return r.session.Subject
 }
 
-type dreamAmount struct {
-	Calls        int64 `json:"calls"`
-	OutputTokens int64 `json:"output_tokens"`
-}
-
-// dreamHistoryRun reads both shapes of a history item: today's (kind,
-// initiator, cap, used, workspace_charge, outcome) and the older one, which
-// has only status and the usage in result.
+// dreamHistoryRun is what dream-stop reads of a history item.
 type dreamHistoryRun struct {
 	RunID       string `json:"run_id"`
 	OperationID string `json:"operation_id"`
 	StartedAt   string `json:"started_at"`
 	Status      string `json:"status"`
 	Outcome     string `json:"outcome"`
-	EndedReason string `json:"ended_reason"`
 	Kind        string `json:"kind"`
 	Initiator   *struct {
 		ID string `json:"id"`
 	} `json:"initiator"`
-	Provider        string          `json:"provider"`
-	ConnectionLabel string          `json:"connection_label"`
-	GrantID         string          `json:"grant_id"`
-	Model           string          `json:"model"`
-	Cap             *dreamAmount    `json:"cap"`
-	Used            *dreamAmount    `json:"used"`
-	WorkspaceCharge json.RawMessage `json:"workspace_charge"`
-	Applied         []any           `json:"applied"`
-	Result          struct {
-		Suggestions []any `json:"suggestions"`
-		Usage       struct {
-			Calls        int64  `json:"calls"`
-			OutputTokens int64  `json:"output_tokens"`
-			ChargeMicros *int64 `json:"charge_micros"`
-		} `json:"usage"`
-	} `json:"result"`
+	Provider        string `json:"provider"`
+	ConnectionLabel string `json:"connection_label"`
+	GrantID         string `json:"grant_id"`
 }
 
 type dreamHistoryPage struct {
@@ -88,87 +64,6 @@ func (r *dreamHistoryRun) inProgress() bool {
 	return outcome == "queued" || outcome == "running"
 }
 
-var dreamEndedReasons = map[string]string{
-	"policy_off":         "dreaming turned off",
-	"policy_paused":      "dreaming paused",
-	"connection_refused": "connection refused the call",
-	"cap_reached":        "cap reached",
-	"grant_closed":       "permission withdrawn or lapsed",
-}
-
-func (r *dreamHistoryRun) outcomeText() string {
-	outcome := r.outcome()
-	if outcome == "" {
-		return "-"
-	}
-
-	text := strings.ToUpper(outcome[:1]) + outcome[1:]
-	if reason, ok := dreamEndedReasons[r.EndedReason]; ok {
-		text += " (" + reason + ")"
-	} else if r.EndedReason != "" {
-		text += " (" + r.EndedReason + ")"
-	}
-
-	return terminalText(text)
-}
-
-func amountText(used, limit int64, capped bool) string {
-	if !capped {
-		return grouped(used)
-	}
-
-	return grouped(used) + " of " + grouped(limit)
-}
-
-func (r *dreamHistoryRun) usage() (calls, tokens string) {
-	used := dreamAmount{Calls: r.Result.Usage.Calls, OutputTokens: r.Result.Usage.OutputTokens}
-	if r.Used != nil {
-		used = *r.Used
-	}
-
-	var limit dreamAmount
-	if r.Cap != nil {
-		limit = *r.Cap
-	}
-
-	return amountText(used.Calls, limit.Calls, r.Cap != nil), amountText(used.OutputTokens, limit.OutputTokens,
-		r.Cap != nil)
-}
-
-// charge is the workspace charge. Unknown is never shown as zero.
-func (r *dreamHistoryRun) charge() string {
-	const unknown = "not yet known"
-
-	if len(r.WorkspaceCharge) == 0 {
-		if r.Result.Usage.ChargeMicros == nil {
-			return unknown
-		}
-
-		return usd(*r.Result.Usage.ChargeMicros)
-	}
-
-	var charge *struct {
-		AmountMicros int64  `json:"amount_micros"`
-		Currency     string `json:"currency"`
-	}
-	if sonic.Unmarshal(r.WorkspaceCharge, &charge) != nil || charge == nil || charge.Currency != "USD" {
-		return unknown
-	}
-
-	return usd(charge.AmountMicros)
-}
-
-func (r *dreamHistoryRun) initiator(subject string) string {
-	switch {
-	case r.Initiator == nil || r.Initiator.ID == "":
-		return "-"
-	case subject != "" && r.Initiator.ID == subject:
-		return "you"
-	default:
-		return terminalText(r.Initiator.ID)
-	}
-}
-
 func (r *dreamHistoryRun) connection() string {
 	if !r.personal() {
 		return "workspace model"
@@ -186,23 +81,6 @@ func (r *dreamHistoryRun) connection() string {
 	return terminalText(text)
 }
 
-func (r *dreamHistoryRun) result() string {
-	if r.inProgress() {
-		return "-"
-	}
-
-	text := strconv.Itoa(len(r.Result.Suggestions)) + " suggestion"
-	if len(r.Result.Suggestions) != 1 {
-		text += "s"
-	}
-
-	if len(r.Applied) == 0 {
-		return text + ", nothing published"
-	}
-
-	return text + ", " + strconv.Itoa(len(r.Applied)) + " applied"
-}
-
 func dreamStarted(at string) string {
 	started, err := time.Parse(time.RFC3339, at)
 	if err != nil {
@@ -210,63 +88,6 @@ func dreamStarted(at string) string {
 	}
 
 	return started.Local().Format("2006-01-02 15:04")
-}
-
-func printDreamHistory(cmd *cobra.Command, data []byte, subject string) error {
-	var page dreamHistoryPage
-	if sonic.Unmarshal(data, &page) != nil {
-		return brainclient.ErrResponse
-	}
-
-	out := cmd.OutOrStdout()
-
-	if len(page.Runs) == 0 {
-		_, err := fmt.Fprintln(out, "No runs yet. Runs appear here when Brain finds changed activity for this scope.")
-
-		return err
-	}
-
-	table := tabwriter.NewWriter(out, 0, 0, 2, ' ', 0)
-	fmt.Fprintln(table, "RUN ID\tSTARTED\tOUTCOME\tPAID BY\tSTARTED BY\tCONNECTION\tMODEL\tCALLS\tOUTPUT TOKENS\t"+
-		"WORKSPACE CHARGE\tRESULT")
-
-	personal := false
-
-	for i := range page.Runs {
-		run := &page.Runs[i]
-		personal = personal || run.personal()
-
-		paidBy := "workspace"
-		if run.personal() {
-			paidBy = "initiator"
-		}
-
-		model := "-"
-		if run.Model != "" {
-			model = terminalText(run.Model)
-		}
-
-		calls, tokens := run.usage()
-
-		fmt.Fprintf(table, "%s\t%s\t%s\t%s\t%s\t%s\t%s\t%s\t%s\t%s\t%s\n", terminalText(run.RunID),
-			dreamStarted(run.StartedAt), run.outcomeText(), paidBy, run.initiator(subject), run.connection(), model,
-			calls, tokens, run.charge(), run.result())
-	}
-
-	if err := table.Flush(); err != nil {
-		return err
-	}
-
-	if personal {
-		fmt.Fprintln(out, "Runs paid by their initiator are billed to that person's own provider account; hepos "+
-			"can't see that cost. Their workspace charge is only the hepos request fee.")
-	}
-
-	if page.Next != "" {
-		fmt.Fprintf(out, "Older runs: --before %s\n", terminalText(page.Next))
-	}
-
-	return nil
 }
 
 // dreamStop is `hep brain dream-stop`: the initiator withdraws the

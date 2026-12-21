@@ -334,19 +334,20 @@ hep brain dream-history --scope /projects/accounts --limit 10
 hep brain dream-history --scope /projects/accounts --limit 10 --before "$next"
 ```
 
-Choose a project or `/company` separately. History takes a `--limit` of 1–50
-and the previous page's `next` run UUID as `--before`. You can also pipe
-`scope`, optional `before` and `limit` to `dream-history --stdin`.
+Each command returns JSON. Choose a project or `/company` separately. History
+takes a `--limit` of 1–50 and the previous page's `next` run UUID as `--before`.
+You can also pipe `scope`, optional `before` and `limit` to `dream-history --stdin`.
+Check uncovered subjects, failed or stale runs, applied changes and recorded
+usage. An unknown cost is not zero.
 
-`dream-history` prints a table: a queued or running run first, then finished
-runs, each with its outcome (and why it ended), who paid (`workspace` credits on
-the workspace model, or the `initiator`'s own connection), who started it
-(`you` for your own runs, otherwise the person's user ID), the connection, the
-model, calls and output tokens
-used of the run's cap, the workspace charge and the result. A workspace charge
-Brain can't state is `not yet known`, never `$0`. Add `--json` for Brain's full
-answer, including uncovered subjects, suggestions, citations and usage. The
-other dreaming commands return JSON.
+History lists a queued or running run first. Each run has its `outcome`
+(`queued`, `running`, `complete`, `failed`, `stale`, `stopped`, `expired`) and
+`ended_reason`, `kind` (`workspace`, or `personal` for a run on its
+initiator's own connection), `initiator.id`, `provider`, `connection_label`,
+`model`, `cap` and `used` calls and output tokens, and `workspace_charge`
+(for a personal run only the hepos request fee; `null` when unknown). A
+personal run's provider cost is billed to its initiator; hepos can't see it.
+Older Brain answers may have only `status` and `result.usage`.
 
 Management needs a live sign-in without a scoped key. Owners and admins can opt in
 and configure a scope. A maintainer can pause or reduce limits. Use
