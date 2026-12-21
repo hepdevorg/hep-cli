@@ -86,6 +86,36 @@ func TestBrainSearchLabelsUntrustedText(t *testing.T) {
 	}
 }
 
+// A contested or provisional match must carry the server's warning and its open
+// objections into the text output, or a reader treats it as settled guidance.
+func TestBrainSearchShowsWarningAndObjections(t *testing.T) {
+	const objectionID = "00000000-0000-7000-8000-000000000009"
+
+	env := brainFixture(t, func(w http.ResponseWriter, _ *http.Request) {
+		w.Header().Set("Content-Type", "application/json")
+		fmt.Fprintf(w, `{"text":"Refunds","items":[{"id":%q,"revision":2,"state":"contested",
+			"untrusted":true,"effective":true,"score":{"rrf":0.1},
+			"warning":"Contested: \u001b[31mstale\u001b[0m",
+			"objections":[{"id":%q,"kind":"challenge","revision":2,"at":"2026-05-02T00:00:00Z"}]}]}`,
+			searchID, objectionID)
+	})
+
+	out, _ := brainExecute(t, env, "", exit.OK, "search", "refunds")
+
+	for _, want := range []string{
+		"Warning: Contested: ",
+		"objection " + objectionID + "  challenge  revision 2  2026-05-02T00:00:00Z",
+	} {
+		if !strings.Contains(out, want) {
+			t.Errorf("missing %q in %q", want, out)
+		}
+	}
+
+	if strings.Contains(out, "\x1b") {
+		t.Errorf("printed a terminal escape from the warning: %q", out)
+	}
+}
+
 func TestBrainSearchNoMatch(t *testing.T) {
 	env := brainFixture(t, func(w http.ResponseWriter, _ *http.Request) {
 		w.Header().Set("Content-Type", "application/json")

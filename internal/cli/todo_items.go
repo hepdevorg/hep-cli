@@ -72,15 +72,17 @@ func (t todoCommands) update() *cobra.Command {
 		rev            int64
 		priority       int
 		labels, skills []string
+		covers         []string
+		regate         string
 
 		title, body, acceptance, status, assignee, parent, deferUntil string
 	)
 
 	cmd := t.operation("update ID", "Update task fields (optionally require a matching revision)", 1, 1,
 		func(ctx context.Context, c *client.Client, args []string) (any, error) {
-			rev, err := c.Update(ctx, args[0], patch)
+			updated, err := c.UpdateGated(ctx, args[0], patch)
 
-			return todoUpdated{Rev: rev}, err
+			return todoUpdated{Rev: updated.Rev, Gate: updated.Gate}, err
 		})
 	flags := cmd.Flags()
 	flags.Int64Var(&rev, "if-rev", 0, "Only update the item at this revision")
@@ -91,6 +93,8 @@ func (t todoCommands) update() *cobra.Command {
 	flags.IntVar(&priority, "priority", 0, "Set the priority")
 	flags.StringSliceVar(&labels, "labels", nil, "Replace labels (empty clears)")
 	flags.StringSliceVar(&skills, "skills", nil, "Replace skills (empty clears)")
+	flags.StringSliceVar(&covers, "covers", nil, "Replace the criteria the task covers (AC-1,AC-2; empty clears)")
+	flags.StringVar(&regate, "regate", "", "JSON ask (one question) gating a change to a planned epic (file or -)")
 	flags.StringVar(&assignee, "assignee", "", "Set the assignee (empty unassigns)")
 	flags.StringVar(&parent, "parent", "", "Set the parent (empty clears)")
 	flags.StringVar(&deferUntil, "defer-until", "", "Defer until an RFC3339 timestamp")
@@ -111,6 +115,18 @@ func (t todoCommands) update() *cobra.Command {
 		patch.Priority = todoFlagValue(flags, "priority", &priority)
 		patch.Labels = todoFlagValue(flags, "labels", &labels)
 		patch.Skills = todoFlagValue(flags, "skills", &skills)
+		patch.Covers = todoFlagValue(flags, "covers", &covers)
+
+		if flags.Changed("regate") {
+			var gate client.Ask
+
+			if err := readTodoJSON(cmd, regate, &gate); err != nil {
+				return err
+			}
+
+			patch.Regate = &gate
+		}
+
 		patch.Assignee = todoFlagValue(flags, "assignee", &assignee)
 
 		patch.Parent = todoFlagValue(flags, "parent", &parent)
@@ -292,7 +308,8 @@ type todoCreated struct {
 }
 
 type todoUpdated struct {
-	Rev int64 `json:"rev"`
+	Rev  int64  `json:"rev"`
+	Gate string `json:"gate,omitempty"`
 }
 
 type todoCommented struct {

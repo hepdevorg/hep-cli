@@ -737,6 +737,7 @@ is present in that response, use its own `id` and `lease.token`.
 hep todo create --env qa batch.json --json
 hep todo update --env qa TODO-12 --if-rev 8 --defer-until 2026-12-02T15:00:00Z
 hep todo update --env qa TODO-12 --clear-defer
+hep todo update --env qa TODO-12 --covers AC-1,AC-2
 hep todo link --env qa TODO-12 blocks TODO-13
 hep todo link --env qa TODO-12 blocks TODO-13 --remove
 hep todo comment --env qa TODO-12 'The upstream change landed.'
@@ -769,6 +770,24 @@ reads a decision-set JSON object, for example:
   }]
 }
 ```
+
+A task under a planned epic names the epic's `AC-<n>` criteria it covers with
+`"covers":["AC-1"]` on a `create` or `done --discovered` item, or with
+`update --covers AC-1,AC-2` (`--covers=` clears it). A decision of `ask` becomes a plan
+gate with `"approves":{"epic":"TODO-10","revision":3}` and exactly one option keyed
+`approve`. `claim` and `show` print the task's `plan` (epic, approved revision and the
+criteria it covers) in `--json` and in the text output. `invalid_coverage`,
+`plan_approved`, `covered_criteria` and `missing_evidence` answers print the code and a
+fixed hint on stderr, never the server's detail; `plan_approved` exits `4` and the rest
+exit `2`.
+
+Changing the body or acceptance of an approved planned epic needs a gate:
+`update EPIC --acceptance … --regate gate.json` reads a one-question ask (the same JSON as
+`ask`, `approves` may be left out) and prints the `Gate` decision it asked or revised.
+`done EPIC --lease N --evidence evidence.json` completes a planned epic with a JSON array of
+`{"criterion":"AC-1","proof":"…"}`, one per criterion. `release ID --lease N --discovered
+FILE` gives the claim back and prints the IDs of the new items it filed. A completed epic's
+`show` lists each criterion's recorded `evidence`.
 
 Use `-` instead of a filename to read JSON from stdin. Use the returned
 decision IDs with `wait` and `show --full`; the `inbox` URL from `ask` or

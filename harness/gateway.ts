@@ -22,7 +22,7 @@ import { fileURLToPath } from "node:url";
 export type Harness = "omp" | "pi" | "opencode";
 
 /** profile.json, written by `hep install gateway` next to the entry. */
-export interface Profile {
+export type Profile = {
   readonly harness: Harness;
   readonly provider: string;
   readonly name: string;
@@ -30,7 +30,7 @@ export interface Profile {
   readonly issuer: string;
   readonly client_id: string;
   readonly status_file?: string;
-}
+};
 
 /**
  * Harness credentials: `expires` is when the access token expires, in epoch
@@ -44,7 +44,7 @@ export type Tokens = {
 };
 
 /** A started device authorization, shown to the person while it polls. */
-export interface DeviceLogin {
+export type DeviceLogin = {
   readonly userCode: string;
   readonly verificationUri: string;
   readonly verificationUriComplete?: string;
@@ -52,14 +52,14 @@ export interface DeviceLogin {
   readonly intervalSeconds: number;
   /** Polls the token endpoint until the person approves, denies or the code expires. */
   complete(signal?: AbortSignal): Promise<Tokens>;
-}
+};
 
 /**
  * A started browser sign-in: the person opens `url`, signs in and approves,
  * and the issuer redirects the browser to `redirectUri`, a callback this
  * module serves on 127.0.0.1 until the sign-in ends.
  */
-export interface BrowserLogin {
+export type BrowserLogin = {
   /** The authorization URL to open in the browser. */
   readonly url: string;
   /** The loopback callback, `http://127.0.0.1:<port>/callback`. */
@@ -74,10 +74,10 @@ export interface BrowserLogin {
    * the browser cannot reach the callback; it must carry this sign-in's state.
    */
   submit(redirectUrl: string): void;
-}
+};
 
 /** One harness model: a slug or a row in no slug (owner decision D6). */
-export interface GatewayModel {
+export type GatewayModel = {
   readonly id: string;
   readonly name: string;
   readonly contextLength?: number;
@@ -90,16 +90,16 @@ export interface GatewayModel {
   readonly wire: "anthropic-messages" | "openai-completions";
   /** Whether the model offers a reasoning level other than `none`. */
   readonly reasoning: boolean;
-}
+};
 
 /** Claims read from the access token for display only (never verified here). */
-export interface Claims {
+export type Claims = {
   readonly sub?: string;
   readonly wid?: string;
   readonly client_id?: string;
   readonly sid?: string;
   readonly exp?: number;
-}
+};
 
 export type GatewayErrorCode =
   | "config"
@@ -123,7 +123,7 @@ export class GatewayError extends Error {
   }
 }
 
-export interface GatewayOptions {
+export type GatewayOptions = {
   readonly fetch?: typeof fetch;
   readonly now?: () => number;
   readonly sleep?: (ms: number, signal?: AbortSignal) => Promise<void>;
@@ -133,9 +133,9 @@ export interface GatewayOptions {
   readonly platform?: string;
   /** How long a browser sign-in waits for its callback (default five minutes). */
   readonly browserTimeoutMs?: number;
-}
+};
 
-export interface Gateway {
+export type Gateway = {
   readonly profile: Profile;
   /** OpenAI base URL, `<gateway>/v1`. */
   readonly openaiBaseUrl: string;
@@ -158,7 +158,7 @@ export interface Gateway {
   statusWritten(): Promise<void>;
   /** hostTokens on this gateway's clock. */
   hostTokens(tokens: Tokens, hostSkewMs: number, pastExpiry?: boolean): Tokens;
-}
+};
 
 const deviceGrant = "urn:ietf:params:oauth:grant-type:device_code";
 const callbackPath = "/callback";
@@ -308,11 +308,7 @@ export function deviceName(name: string): string {
  * claude- or anthropic/); otherwise OpenAI Chat Completions. A Claude model
  * served only through an OpenAI wire (OpenRouter's ["openai"]) stays on Chat.
  */
-export function modelWire(
-  id: string,
-  endpointTypes: readonly string[],
-  ownedBy: string | undefined,
-): GatewayModel["wire"] {
+export function modelWire(id: string, endpointTypes: readonly string[], ownedBy: string | undefined): GatewayModel["wire"] {
   if (endpointTypes.includes("anthropic")) return "anthropic-messages";
 
   if (endpointTypes.length === 0 && (ownedBy === "anthropic" || id.startsWith("claude-") || id.startsWith("anthropic/"))) {
@@ -322,7 +318,7 @@ export function modelWire(
   return "openai-completions";
 }
 
-interface ListedModel {
+type ListedModel = {
   readonly id: string;
   readonly modelSlug: string | null;
   readonly name: string;
@@ -334,7 +330,7 @@ interface ListedModel {
   readonly defaultLevel: string;
   readonly ownedBy: string;
   readonly contextLength: number;
-}
+};
 
 function strings(value: unknown): string[] {
   return Array.isArray(value) ? value.filter((item): item is string => typeof item === "string") : [];
@@ -360,8 +356,7 @@ function listed(entry: Record<string, unknown>): ListedModel {
     reasoningLevels: strings(entry.supported_reasoning_levels),
     defaultLevel: text("default_reasoning_level"),
     ownedBy: text("owned_by") || text("maker"),
-    contextLength:
-      typeof contextLength === "number" && Number.isSafeInteger(contextLength) && contextLength > 0 ? contextLength : 0,
+    contextLength: typeof contextLength === "number" && Number.isSafeInteger(contextLength) && contextLength > 0 ? contextLength : 0,
   };
 }
 
@@ -399,12 +394,12 @@ export function harnessView(data: readonly unknown[]): { models: GatewayModel[];
       kept.push({
         id: entry.id,
         name: entry.displayName,
-        contextLength: row?.contextLength || undefined,
+        contextLength: row && row.contextLength > 0 ? row.contextLength : undefined,
         endpointTypes: row?.endpointTypes ?? [],
         reasoningLevels: row?.reasoningLevels ?? [],
-        defaultReasoningLevel: row?.defaultLevel || undefined,
+        defaultReasoningLevel: row && row.defaultLevel !== "" ? row.defaultLevel : undefined,
         // The maker is the member row's, else the slug's.
-        ownedBy: row?.ownedBy || entry.ownedBy || undefined,
+        ownedBy: (row && row.ownedBy !== "" ? row.ownedBy : entry.ownedBy) || undefined,
       });
     } else if (entry.modelSlug === null && chats(entry)) {
       kept.push({
@@ -444,10 +439,10 @@ export function harnessView(data: readonly unknown[]): { models: GatewayModel[];
 /** The issuer's discovery document; each flow checks only the endpoints it uses. */
 type Discovery = Readonly<Record<string, unknown>>;
 
-interface Reply {
+type Reply = {
   readonly status: number;
   readonly body: unknown;
-}
+};
 
 /** The hepos Gateway client for one installed profile. */
 export function createGateway(profile: Profile, options: GatewayOptions = {}): Gateway {
@@ -522,7 +517,7 @@ export function createGateway(profile: Profile, options: GatewayOptions = {}): G
       const body = reply.body;
 
       if (reply.status !== 200 || !isRecord(body)) {
-        throw new GatewayError("http", `hepos Gateway: issuer discovery at ${profile.issuer} failed (HTTP ${reply.status})`);
+        throw new GatewayError("http", `hepos Gateway: issuer discovery at ${profile.issuer} failed (HTTP ${String(reply.status)})`);
       }
 
       return body;
@@ -536,11 +531,15 @@ export function createGateway(profile: Profile, options: GatewayOptions = {}): G
     if (signal === undefined) return discovered;
 
     const { promise, reject } = Promise.withResolvers<never>();
-    const abort = () => reject(cancelled());
+    const abort = () => {
+      reject(cancelled());
+    };
 
     signal.addEventListener("abort", abort, { once: true });
 
-    return Promise.race([discovered, promise]).finally(() => signal.removeEventListener("abort", abort));
+    return Promise.race([discovered, promise]).finally(() => {
+      signal.removeEventListener("abort", abort);
+    });
   }
 
   // endpoint is the discovered endpoint key, checked only by the flow that
@@ -562,7 +561,8 @@ export function createGateway(profile: Profile, options: GatewayOptions = {}): G
     let url: URL;
 
     try {
-      url = new URL(String(value));
+      if (typeof value !== "string") throw new TypeError(key);
+      url = new URL(value);
     } catch {
       throw refuse(`the issuer's ${key} is invalid`);
     }
@@ -590,7 +590,7 @@ export function createGateway(profile: Profile, options: GatewayOptions = {}): G
 
   // issue reads a token answer; record tells hep status who signed in,
   // except for a browser sign-in until the caller takes it (published).
-  async function issue(reply: Reply, previousRefresh?: string, record = true): Promise<Tokens> {
+  function issue(reply: Reply, previousRefresh?: string, record = true): Tokens {
     const body = isRecord(reply.body) ? reply.body : {};
     const access = body.access_token;
     const refresh = body.refresh_token ?? previousRefresh;
@@ -601,7 +601,7 @@ export function createGateway(profile: Profile, options: GatewayOptions = {}): G
       access === "" ||
       typeof refresh !== "string" ||
       refresh === "" ||
-      (tokenType !== undefined && String(tokenType).toLowerCase() !== "bearer")
+      (tokenType !== undefined && (typeof tokenType !== "string" || tokenType.toLowerCase() !== "bearer"))
     ) {
       throw new GatewayError("protocol", "hepos Gateway: the issuer's token answer is invalid");
     }
@@ -632,7 +632,7 @@ export function createGateway(profile: Profile, options: GatewayOptions = {}): G
     const code = isRecord(reply.body) ? reply.body.error : undefined;
     const named = typeof code === "string" && oauthErrorCode.test(code) ? `: ${code}` : "";
 
-    return new GatewayError("http", `hepos Gateway: ${action} failed (HTTP ${reply.status}${named})`);
+    return new GatewayError("http", `hepos Gateway: ${action} failed (HTTP ${String(reply.status)}${named})`);
   }
 
   return {
@@ -655,7 +655,7 @@ export function createGateway(profile: Profile, options: GatewayOptions = {}): G
       const lifetime = AbortSignal.timeout(options.browserTimeoutMs ?? browserTimeoutMs);
       const stopped = signal ? AbortSignal.any([signal, lifetime]) : lifetime;
       const callback = await listenLoopback(profile.name, stopped);
-      const redirectUri = `http://127.0.0.1:${callback.port}${callbackPath}`;
+      const redirectUri = `http://127.0.0.1:${String(callback.port)}${callbackPath}`;
       const url = new URL(authorization);
 
       for (const [name, value] of Object.entries({
@@ -692,10 +692,13 @@ export function createGateway(profile: Profile, options: GatewayOptions = {}): G
         // Once started, the exchange runs to its own timeout: cut short, the
         // issuer could still mint a sign-in nobody holds. One the caller no
         // longer waits for is revoked (discard).
-        const reply = await post(
-          token,
-          { grant_type: "authorization_code", code, redirect_uri: redirectUri, code_verifier: verifier, resource },
-        );
+        const reply = await post(token, {
+          grant_type: "authorization_code",
+          code,
+          redirect_uri: redirectUri,
+          code_verifier: verifier,
+          resource,
+        });
 
         if (reply.status !== 200) throw oauthFailure(reply, "browser sign-in");
 
@@ -719,7 +722,9 @@ export function createGateway(profile: Profile, options: GatewayOptions = {}): G
       return {
         url: url.href,
         redirectUri,
-        submit: (redirectUrl) => callback.submit(redirectUrl, redirectUri),
+        submit: (redirectUrl) => {
+          callback.submit(redirectUrl, redirectUri);
+        },
         async complete(completeSignal) {
           if (completeSignal === undefined) return result;
 
@@ -733,7 +738,9 @@ export function createGateway(profile: Profile, options: GatewayOptions = {}): G
 
           completeSignal.addEventListener("abort", abort, { once: true });
 
-          return Promise.race([result, promise]).finally(() => completeSignal.removeEventListener("abort", abort));
+          return Promise.race([result, promise]).finally(() => {
+            completeSignal.removeEventListener("abort", abort);
+          });
         },
       };
     },
@@ -745,11 +752,7 @@ export function createGateway(profile: Profile, options: GatewayOptions = {}): G
         signal,
       );
       const token = await tokenEndpoint(signal);
-      const reply = await post(
-        device,
-        { scope, resource, hep_device_name: deviceName(host()) },
-        signal,
-      );
+      const reply = await post(device, { scope, resource, hep_device_name: deviceName(host()) }, signal);
       const body = isRecord(reply.body) ? reply.body : {};
 
       if (reply.status !== 200) throw oauthFailure(reply, "device sign-in");
@@ -758,9 +761,7 @@ export function createGateway(profile: Profile, options: GatewayOptions = {}): G
       const userCode = body.user_code;
       const verificationUri = verificationURL(body.verification_uri, profile.issuer);
       const complete =
-        body.verification_uri_complete === undefined
-          ? undefined
-          : verificationURL(body.verification_uri_complete, profile.issuer);
+        body.verification_uri_complete === undefined ? undefined : verificationURL(body.verification_uri_complete, profile.issuer);
       const expiresIn = body.expires_in;
 
       if (
@@ -841,11 +842,7 @@ export function createGateway(profile: Profile, options: GatewayOptions = {}): G
     },
 
     async refresh(refreshToken, signal) {
-      const reply = await post(
-        await tokenEndpoint(signal),
-        { grant_type: "refresh_token", refresh_token: refreshToken, resource },
-        signal,
-      );
+      const reply = await post(await tokenEndpoint(signal), { grant_type: "refresh_token", refresh_token: refreshToken, resource }, signal);
 
       if (reply.status === 200) return issue(reply, refreshToken);
 
@@ -900,9 +897,12 @@ export function createGateway(profile: Profile, options: GatewayOptions = {}): G
         let failure: GatewayError;
 
         if (reply.status === 401 || reply.status === 403) {
-          failure = new GatewayError("unauthorized", `hepos Gateway: ${profile.gateway} refused the sign-in (HTTP ${reply.status})`);
+          failure = new GatewayError(
+            "unauthorized",
+            `hepos Gateway: ${profile.gateway} refused the sign-in (HTTP ${String(reply.status)})`,
+          );
         } else if (reply.status !== 200) {
-          failure = new GatewayError("http", `hepos Gateway: listing models at ${profile.gateway} failed (HTTP ${reply.status})`);
+          failure = new GatewayError("http", `hepos Gateway: listing models at ${profile.gateway} failed (HTTP ${String(reply.status)})`);
         } else {
           failure = new GatewayError("protocol", `hepos Gateway: ${profile.gateway} answered an invalid model list`);
         }
@@ -921,7 +921,7 @@ export function createGateway(profile: Profile, options: GatewayOptions = {}): G
 }
 
 /** How a harness lets the person finish a browser sign-in by hand. */
-export interface BrowserFinish {
+export type BrowserFinish = {
   readonly signal?: AbortSignal;
   /**
    * Asks for the address the browser landed on, for a browser that cannot
@@ -930,7 +930,7 @@ export interface BrowserFinish {
   readonly manual?: (signal: AbortSignal) => Promise<string>;
   /** Tells the person why a pasted address was not taken. */
   readonly report?: (message: string) => void;
-}
+};
 
 /**
  * Runs a started browser sign-in to its end: the callback, or an address
@@ -953,7 +953,7 @@ export async function finishBrowserLogin(login: BrowserLogin, finish: BrowserFin
           return;
         }
 
-        if (stop.aborted) return;
+        if (aborted(stop)) return;
 
         try {
           login.submit(pasted);
@@ -990,21 +990,17 @@ export function browserSignIn(env: Readonly<Record<string, string | undefined>>,
 }
 
 /** The loopback callback of one browser sign-in. */
-interface LoopbackCallback {
+type LoopbackCallback = {
   readonly port: number;
   /**
    * Resolves with redeem's result for the first callback (or pasted URL)
    * carrying state, then closes; rejects when the sign-in is stopped. Tokens
    * redeemed after the caller stopped waiting go to discard instead.
    */
-  wait(
-    state: string,
-    redeem: (query: URLSearchParams) => Promise<Tokens>,
-    discard: (tokens: Tokens) => Promise<void>,
-  ): Promise<Tokens>;
+  wait(state: string, redeem: (query: URLSearchParams) => Promise<Tokens>, discard: (tokens: Tokens) => Promise<void>): Promise<Tokens>;
   submit(redirectUrl: string, redirectUri: string): void;
   cancel(): void;
-}
+};
 
 // listenLoopback serves GET /callback on 127.0.0.1 at a port the system
 // picks. It answers only requests whose Host is that address and port (no DNS
@@ -1017,10 +1013,12 @@ async function listenLoopback(name: string, stopped: AbortSignal): Promise<Loopb
   if (stopped.aborted) throw cancelled();
 
   const server: Server = createServer();
-  const { promise: listening, resolve: ready, reject: failed } = Promise.withResolvers<void>();
+  const { promise: listening, resolve: ready, reject: failed } = Promise.withResolvers<undefined>();
 
   server.once("error", failed);
-  server.listen({ host: "127.0.0.1", port: 0, exclusive: true }, () => ready());
+  server.listen({ host: "127.0.0.1", port: 0, exclusive: true }, () => {
+    ready(undefined);
+  });
 
   try {
     await listening;
@@ -1029,7 +1027,7 @@ async function listenLoopback(name: string, stopped: AbortSignal): Promise<Loopb
   }
 
   // Stopped while binding: the abort listener below would never hear it.
-  if (stopped.aborted) {
+  if (aborted(stopped)) {
     server.close();
     throw stoppedError(stopped);
   }
@@ -1067,7 +1065,9 @@ async function listenLoopback(name: string, stopped: AbortSignal): Promise<Loopb
     reject(error);
   };
 
-  const stop = () => abandon(stoppedError(stopped));
+  const stop = () => {
+    abandon(stoppedError(stopped));
+  };
 
   stopped.addEventListener("abort", stop, { once: true });
 
@@ -1093,8 +1093,7 @@ async function listenLoopback(name: string, stopped: AbortSignal): Promise<Loopb
           resolve(tokens);
         },
         (error: unknown) => {
-          const failure =
-            error instanceof GatewayError ? error : new GatewayError("protocol", "hepos Gateway: browser sign-in failed");
+          const failure = error instanceof GatewayError ? error : new GatewayError("protocol", "hepos Gateway: browser sign-in failed");
 
           answer?.(false, `${failure.message}. Return to your terminal and sign in again.`);
           reject(failure);
@@ -1107,27 +1106,42 @@ async function listenLoopback(name: string, stopped: AbortSignal): Promise<Loopb
   };
 
   server.on("request", (request: IncomingMessage, response: ServerResponse) => {
-    const reply = (status: number, ok: boolean, message: string) => page(response, status, ok, name, message);
+    const reply = (status: number, ok: boolean, message: string) => {
+      page(response, status, ok, name, message);
+    };
 
-    if (request.headers.host !== `127.0.0.1:${port}`) return reply(400, false, "This address does not serve the sign-in.");
+    if (request.headers.host !== `127.0.0.1:${String(port)}`) {
+      reply(400, false, "This address does not serve the sign-in.");
+      return;
+    }
 
     let target: URL;
 
     try {
-      target = new URL(request.url ?? "/", `http://127.0.0.1:${port}`);
+      target = new URL(request.url ?? "/", `http://127.0.0.1:${String(port)}`);
     } catch {
-      return reply(400, false, "This address does not serve the sign-in.");
+      reply(400, false, "This address does not serve the sign-in.");
+      return;
     }
 
-    if (request.method !== "GET" || target.pathname !== callbackPath) return reply(404, false, "Not found.");
-    if (taken || closed) return reply(410, false, "This sign-in has already finished.");
+    if (request.method !== "GET" || target.pathname !== callbackPath) {
+      reply(404, false, "Not found.");
+      return;
+    }
+    if (taken || closed) {
+      reply(410, false, "This sign-in has already finished.");
+      return;
+    }
 
     // Another state is not this sign-in's: refused, and the sign-in waits on.
     if (expected === undefined || target.searchParams.get("state") !== expected) {
-      return reply(400, false, "This sign-in link is not the one your terminal started.");
+      reply(400, false, "This sign-in link is not the one your terminal started.");
+      return;
     }
 
-    take(target.searchParams, (ok, message) => reply(ok ? 200 : 400, ok, message));
+    take(target.searchParams, (ok, message) => {
+      reply(ok ? 200 : 400, ok, message);
+    });
   });
 
   return {
@@ -1159,15 +1173,16 @@ async function listenLoopback(name: string, stopped: AbortSignal): Promise<Loopb
 
       take(target.searchParams);
     },
-    cancel: () => abandon(cancelled()),
+    cancel: () => {
+      abandon(cancelled());
+    },
   };
 }
 
 // page answers the browser with a small self-contained page: no script, no
 // external resource, nothing cached, nothing sent onward.
 function page(response: ServerResponse, status: number, ok: boolean, name: string, message: string): void {
-  const escape = (text: string) =>
-    displayText(text).replace(/[&<>"']/g, (c) => `&#${c.charCodeAt(0)};`);
+  const escape = (text: string) => displayText(text).replace(/[&<>"']/g, (c) => `&#${String(c.charCodeAt(0))};`);
   const title = ok ? `Signed in to ${name}` : `${name}: sign-in not completed`;
   const body =
     `<!doctype html><html lang="en"><head><meta charset="utf-8"><title>${escape(title)}</title>` +
@@ -1237,6 +1252,12 @@ function expired(): GatewayError {
   return new GatewayError("expired", "hepos Gateway: the sign-in code expired; sign in again");
 }
 
+// aborted reads a signal TypeScript has narrowed before an await: it keeps
+// that narrowing across the await, though the signal may abort meanwhile.
+function aborted(signal: AbortSignal): boolean {
+  return signal.aborted;
+}
+
 // stoppedError is why a browser sign-in's signal stopped it: its time limit or a cancellation.
 function stoppedError(stopped: AbortSignal): GatewayError {
   return stopped.reason instanceof DOMException && stopped.reason.name === "TimeoutError" ? timedOut() : cancelled();
@@ -1249,7 +1270,7 @@ function timedOut(): GatewayError {
 async function readLimited(response: Response, limit: number): Promise<string> {
   if (response.body === null) return "";
 
-  const reader = response.body.getReader();
+  const reader = (response.body as ReadableStream<Uint8Array>).getReader();
   const chunks: Uint8Array[] = [];
   let size = 0;
 
@@ -1271,7 +1292,7 @@ async function readLimited(response: Response, limit: number): Promise<string> {
 }
 
 /** status_file content: never a token (hep status reads it). */
-export interface Status {
+export type Status = {
   readonly version: 1;
   readonly signed_in: boolean;
   readonly subject: string | null;
@@ -1281,7 +1302,7 @@ export interface Status {
   readonly access_expires_at: string | null;
   readonly updated_at: string;
   readonly models: { readonly ok: boolean; readonly count: number; readonly checked_at: string; readonly error?: string } | null;
-}
+};
 
 // StatusFile writes profile.status_file (when set): directory mode 0700, file
 // mode 0600, replaced atomically. Writes are chained so each one merges the
@@ -1333,7 +1354,9 @@ class StatusFile {
     }));
   }
 
-  private update(change: (current: Status) => Omit<Status, "updated_at" | "version" | "client_id" | "session_expires_hint">): Promise<void> {
+  private update(
+    change: (current: Status) => Omit<Status, "updated_at" | "version" | "client_id" | "session_expires_hint">,
+  ): Promise<void> {
     const file = this.profile.status_file;
     if (file === undefined) return Promise.resolve();
 

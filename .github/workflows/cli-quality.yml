@@ -94,6 +94,25 @@ jobs:
         env:
           npm_config_offline: 'true'
 
+  javascript-lint:
+    name: JavaScript lint and format
+    runs-on: *runner
+    timeout-minutes: 15
+    steps:
+      - *checkout
+      - uses: actions/setup-node@a0853c24544627f65ddf259abe73b1d18a591444 # v5.0.0
+        with:
+          node-version: 24.14.0
+          cache: npm
+          cache-dependency-path: harness/package-lock.json
+      - run: make harness-deps
+      - run: make ts-lint
+        env:
+          npm_config_offline: 'true'
+      - run: make ts-fmt-check
+        env:
+          npm_config_offline: 'true'
+
   javascript-unit:
     name: JavaScript unit tests
     runs-on: *runner
@@ -111,7 +130,7 @@ jobs:
 
   go-race:
     name: Go race tests
-    needs: &fast-checks [go-lint, go-format, go-unit, javascript-typecheck, javascript-unit]
+    needs: &fast-checks [go-lint, go-format, go-unit, javascript-typecheck, javascript-lint, javascript-unit]
     runs-on: *runner
     timeout-minutes: 40
     steps:
