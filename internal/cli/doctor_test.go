@@ -395,10 +395,26 @@ func TestDoctorProbeNoEvidenceOnFailure(t *testing.T) {
 		}
 	}
 
+	// A Gateway without the identity route still answers for the catalog:
+	// only the workspace check is unsupported.
+	out, code := doctorProbe(t.Context(), f, "omp", func(req *http.Request) (*http.Response, error) {
+		if req.URL.Path == "/v1/models" {
+			return doctorResponse(200, modelList), nil
+		}
+
+		return doctorResponse(404, `{"error":"not found"}`), nil
+	})
+	if rows := doctorRows(t, out, "omp", "qa", "default"); code != 0 ||
+		rows["gateway.workspace"].Reason != "unsupported_by_service" ||
+		rows["gateway.catalog"].Reason != "models_listed" || rows["gateway.session"].Reason != "authenticated" ||
+		rows["gateway.comparison"].State != "unknown" {
+		t.Fatalf("a missing identity route hid the catalog: %d %+v", code, rows)
+	}
+
 	ctx, cancel := context.WithCancel(t.Context())
 	defer cancel()
 
-	out, code := doctorProbe(ctx, f, "omp", func(req *http.Request) (*http.Response, error) {
+	out, code = doctorProbe(ctx, f, "omp", func(req *http.Request) (*http.Response, error) {
 		cancel()
 
 		return nil, req.Context().Err()

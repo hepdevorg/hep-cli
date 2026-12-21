@@ -243,12 +243,18 @@ func probeFailure(ctx context.Context, status int, source string) doctorCheck {
 		return finding("failed", "permission_denied", source, "review_permissions")
 	case status == http.StatusOK:
 		return finding("unknown", "workspace_unconfirmed", source, "")
-	case status == http.StatusNotFound || status == http.StatusMethodNotAllowed || status == http.StatusNotImplemented:
+	case unsupportedRoute(status):
 		// The service predates this check: retrying cannot help.
 		return finding("unavailable", "unsupported_by_service", source, "")
 	default:
 		return finding("unavailable", "service_unreachable", source, "probe")
 	}
+}
+
+// unsupportedRoute is a service answer meaning it has no such route yet.
+func unsupportedRoute(status int) bool {
+	return status == http.StatusNotFound || status == http.StatusMethodNotAllowed ||
+		status == http.StatusNotImplemented
 }
 
 func doctorGateway(
@@ -299,14 +305,20 @@ func doctorGateway(
 		token = cached.Access.Token
 	}
 
+	authenticated := finding("ok", "authenticated", "gateway", "")
+
 	workspace, status, err := r.service.WorkspaceIdentity(ctx, r.profile, install.Auth, token)
-	if err != nil || status != http.StatusOK || workspace == uuid.Nil {
+	switch {
+	case err == nil && status == http.StatusOK && workspace != uuid.Nil:
+		checks.session = authenticated
+		checks.workspace = authenticated
+		checks.workspace.Workspace = workspace.String()
+	case ctx.Err() == nil && unsupportedRoute(status):
+		// A Gateway without the identity route still lists the catalog.
+		checks.workspace = probeFailure(ctx, status, "gateway")
+	default:
 		return sameChecks(probeFailure(ctx, status, "gateway"))
 	}
-
-	checks.session = finding("ok", "authenticated", "gateway", "")
-	checks.workspace = checks.session
-	checks.workspace.Workspace = workspace.String()
 
 	models, _, err := gateway.FetchModels(ctx, r.service.HTTP, r.profile, []byte(token), install.Harness)
 	switch {
@@ -316,8 +328,10 @@ func doctorGateway(
 		checks.catalog = probeFailure(ctx, 0, "gateway")
 	case len(models) == 0:
 		checks.catalog = finding("ok", "empty", "gateway", "")
+		checks.session = authenticated
 	default:
 		checks.catalog = finding("ok", "models_listed", "gateway", "")
+		checks.session = authenticated
 	}
 
 	if install.Auth == gateway.AuthKey {
