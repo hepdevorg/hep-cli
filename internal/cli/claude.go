@@ -588,7 +588,8 @@ func offerBrain(env *Env, cmd *cobra.Command, envName string) {
 		err = brain.syncCheckout(cmd, brainSyncOptions{})
 	}
 
-	if err != nil && exit.CodeOf(err) != exit.OK {
+	// An interrupted run is reported once, by Execute.
+	if err != nil && exit.CodeOf(err) != exit.OK && cmd.Context().Err() == nil {
 		fmt.Fprintf(w, "hep: hepos Brain: %s; run `hep brain init` and `hep brain sync --env %s` here later\n",
 			err, envName)
 	}
