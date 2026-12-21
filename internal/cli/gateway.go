@@ -1504,24 +1504,33 @@ func (r *gatewayRun) printStatus(report *statusReport) {
 
 // ---------------------------------------------------------------- token
 
+// These providers ship with their host plugin, not with hep install. They
+// can explicitly request a short-lived login token but never hep's stored key.
+func pluginProvider(harness string) bool {
+	return harness == "hermes" || harness == "openclaw"
+}
+
 func gatewayTokenCommand(env *Env) *cobra.Command {
 	var envName, harness, auth, realm string
 
 	command := &cobra.Command{
 		Use:   "token",
 		Short: "Print the gateway credential for a harness's key helper (never to a terminal)",
-		Long: "Harnesses run this as their credential helper; the configuration hep writes names the " +
-			"credential. With --auth login (Claude Code, Codex before 0.166) it prints a hepos access token from " +
+		Long: "Harnesses run this as their credential helper. With --auth login (Claude Code, " +
+			"Codex before 0.166, Hermes or OpenClaw) it prints a hepos access token from " +
 			"hep's sign-in (`hep login`), refreshing it when 11 minutes or less remain; with --auth key " +
 			"(the default, as configurations before login mode were written) the stored key. It writes to " +
 			"stdout only when stdout is a pipe, never to a terminal.",
 		RunE: func(cmd *cobra.Command, _ []string) error {
 			id, ok := gateway.LookupHarness(harness)
-			if !ok {
-				return exit.New(
-					exit.Usage,
-					"--harness must name the harness asking (omp, claude-code, codex, opencode, pi)",
-				)
+			plugin := pluginProvider(harness)
+
+			if !ok && !plugin {
+				return exit.New(exit.Usage, "--harness must name the harness asking; see `hep gateway token --help`")
+			}
+
+			if plugin && (auth != gateway.AuthLogin || realm == "" || !cmd.Flags().Changed("env")) {
+				return exit.New(exit.Usage, "the plugin must specify --auth login, --env and --realm")
 			}
 
 			if env.Terminal != nil && env.Terminal(env.Stdout) {
@@ -1542,6 +1551,10 @@ func gatewayTokenCommand(env *Env) *cobra.Command {
 			// An old helper still points at its old Gateway. It must not
 			// hand the new realm's credential to that configuration.
 			if first(realm, run.profile.Name) != run.profile.StoreName() {
+				if plugin {
+					return exit.New(exit.Blocked, "the Gateway hosts changed; update the hepos plugin")
+				}
+
 				return exit.New(exit.Blocked, "the Gateway hosts changed; run `hep install gateway --env "+
 					run.profile.Name+"` again to update the harness")
 			}
@@ -1549,9 +1562,8 @@ func gatewayTokenCommand(env *Env) *cobra.Command {
 			if auth == gateway.AuthLogin {
 				// Only harnesses that cannot sign in themselves get hep's
 				// sign-in; the others hold their own.
-				if id.ID != "claude-code" && id.ID != "codex" {
-					return exit.New(exit.Usage, id.Name+" signs in to hepos itself in login mode; "+
-						"hep gateway token --auth login serves only Claude Code and Codex before 0.166")
+				if !plugin && id.ID != "claude-code" && id.ID != "codex" {
+					return exit.New(exit.Usage, id.Name+" signs in to hepos itself in login mode")
 				}
 
 				return run.loginToken(cmd.Context())
@@ -1583,7 +1595,8 @@ func gatewayTokenCommand(env *Env) *cobra.Command {
 	}
 
 	command.Flags().StringVar(&envName, "env", gateway.DefaultEnv, "hepos environment: qa or prod")
-	command.Flags().StringVar(&harness, "harness", "", "The harness asking (omp, claude-code, codex, opencode, pi)")
+	command.Flags().StringVar(&harness, "harness", "",
+		"The harness asking (omp, claude-code, codex, opencode, pi; login only: hermes, openclaw)")
 	command.Flags().StringVar(&realm, "realm", "", "The Gateway credential realm recorded by hep install")
 	command.Flags().StringVar(&auth, "auth", gateway.AuthKey,
 		"The credential the harness's configuration asks for: key or login")

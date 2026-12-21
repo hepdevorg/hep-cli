@@ -99,10 +99,9 @@ func doctorCommand(env *Env) *cobra.Command {
 		Use:   "doctor --harness <id> --env <env>",
 		Short: "Diagnose one harness offline, without changing settings or signing in",
 		RunE: func(cmd *cobra.Command, _ []string) error {
-			if h, known := gateway.LookupHarness(
-				harness,
-			); (!known || h.ID != harness) && harness != "kiro" &&
-				harness != "antigravity" {
+			h, known := gateway.LookupHarness(harness)
+			if (!known || h.ID != harness) && harness != "kiro" && harness != "antigravity" &&
+				!pluginProvider(harness) {
 				return exit.New(exit.Usage, "choose a supported --harness; see `hep doctor --help`")
 			}
 
@@ -139,7 +138,8 @@ func doctorCommand(env *Env) *cobra.Command {
 		},
 	}
 	flags := cmd.Flags()
-	flags.StringVar(&harness, "harness", "", "One of claude-code, omp, pi, opencode, codex, kiro, antigravity")
+	flags.StringVar(&harness, "harness", "",
+		"One of claude-code, omp, pi, opencode, codex, kiro, antigravity, hermes, openclaw")
 	flags.StringVar(&environment, "env", "", "Environment: prod or qa")
 	addOMPProfileFlag(flags, &profiles, "One omp profile (defaults to the active profile)")
 	flags.BoolVar(
@@ -189,7 +189,13 @@ func (d *doctorReport) collect(r *gatewayRun, probe bool) {
 
 	var install *gateway.Install
 
-	if provider {
+	switch {
+	case pluginProvider(d.Harness):
+		d.add("plugin.registration", native)
+		d.add("gateway.config", native)
+		d.add("hepm.stdio", native)
+		d.add("registry.installs", unsupported)
+	case provider:
 		target := gateway.Target(d.Harness, d.Profile)
 
 		records, err := r.service.Inspect(r.profile, target)
@@ -214,7 +220,7 @@ func (d *doctorReport) collect(r *gatewayRun, probe bool) {
 				install = records.Gateway
 			}
 		}
-	} else {
+	default:
 		d.add("plugin.registration", native)
 		d.add("gateway.config", unsupported)
 		d.add("hepm.stdio", unsupported)

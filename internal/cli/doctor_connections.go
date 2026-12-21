@@ -112,6 +112,8 @@ func (d *doctorReport) connections(
 	switch {
 	case !provider:
 		checks = sameChecks(finding("not_applicable", "no_installer", "cli", ""))
+	case pluginProvider(d.Harness):
+		checks = sameChecks(finding("unavailable", "requires_running_harness", "harness", "inspect_in_harness"))
 	case install == nil:
 		checks = sameChecks(finding("skipped", "configuration_unconfirmed", "manifest", ""))
 	case install.Auth == gateway.AuthLogin && install.SignIn == gateway.SignInHarness:

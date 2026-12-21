@@ -60,7 +60,7 @@ func doctorRows(t *testing.T, out, harness, environment, profile string) map[str
 }
 
 func TestDoctorOfflineWithoutConfig(t *testing.T) {
-	for _, harness := range []string{"omp", "pi", "opencode", "claude-code", "codex", "kiro", "antigravity"} {
+	for _, harness := range []string{"omp", "pi", "opencode", "claude-code", "codex", "kiro", "antigravity", "hermes", "openclaw"} {
 		t.Run(harness, func(t *testing.T) {
 			var stdout, stderr bytes.Buffer
 
@@ -90,13 +90,23 @@ func TestDoctorOfflineWithoutConfig(t *testing.T) {
 				t.Fatal("offline evidence implied a workspace")
 			}
 
-			if harness == "kiro" || harness == "antigravity" {
+			switch harness {
+			case "hermes", "openclaw":
+				for _, id := range []string{"gateway.config", "gateway.session", "gateway.selection", "hepm.stdio"} {
+					if rows[id].Reason != "requires_running_harness" {
+						t.Fatalf("%s: cannot infer a plugin-owned connection from the CLI", id)
+					}
+				}
+			case "kiro", "antigravity":
 				if rows["gateway.config"].State != "not_applicable" ||
 					rows["registry.installs"].State != "not_applicable" {
 					t.Fatal("offered an unsupported installer")
 				}
-			} else if rows["gateway.config"].Reason != "not_installed" || rows["registry.installs"].Reason != "empty" || rows["registry.installs"].State != "ok" {
-				t.Fatal("expected missing configuration and a valid empty Registry selection")
+			default:
+				if rows["gateway.config"].Reason != "not_installed" || rows["registry.installs"].Reason != "empty" ||
+					rows["registry.installs"].State != "ok" {
+					t.Fatal("expected missing configuration and a valid empty Registry selection")
+				}
 			}
 
 			if files, err := os.ReadDir(home); err != nil || len(files) != 0 {

@@ -949,10 +949,17 @@ hep doctor --harness claude-code --env prod --probe
 ```
 
 Run this in a terminal even when the harness cannot start. Choose one of `omp`, `pi`,
-`claude-code`, `codex`, `opencode`, `kiro` or `antigravity`. For omp, omit `--omp-profile`
+`claude-code`, `codex`, `opencode`, `kiro`, `antigravity`, `hermes` or `openclaw`. For omp, omit `--omp-profile`
 to use the [active profile](#omp-profiles), or name one (including `default`, not `all`).
 Kiro and Antigravity need no Gateway or Registry installer. Doctor checks the installed
 environment, so unset service URL overrides first.
+
+Hermes and OpenClaw use their own hepos plugins. Inspect the provider, selected model and
+hepm server there, not in `hep install` receipts. A trusted local plugin can opt into using
+`hep login` for Gateway via the credential helper with an explicit environment and matching
+realm. The helper supplies a short-lived access token to the plugin, never hep's stored key.
+A workspace switch affects new CLI-backed requests; reconnect before relying on the new scope.
+Do not run the helper yourself or copy its output into a config file.
 
 The default check is local. It reads hep's credentials and installation records, checks
 managed settings for changes, and checks the current checkout's Brain configuration and
