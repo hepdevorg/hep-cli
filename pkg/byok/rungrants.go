@@ -133,20 +133,28 @@ func (c *Client) WorkspaceBYOKPlan(ctx context.Context) (BYOKPlan, error) {
 	return BYOKPlan{PlanName: *plan.PlanName, RequestFee: plan.RequestFee}, nil
 }
 
-// CreditsExhausted reports whether the workspace's credit balance refuses
-// every request that may be charged.
-func (c *Client) CreditsExhausted(ctx context.Context) (bool, error) {
+// Credits is what the workspace's credit balance admits. With UnknownCharges
+// above zero Gateway refuses every request, even a free one; Exhausted
+// refuses every request that may be charged.
+type Credits struct {
+	Exhausted      bool
+	UnknownCharges int64
+}
+
+// Credits reads the workspace's credit balance.
+func (c *Client) Credits(ctx context.Context) (Credits, error) {
 	var credits struct {
-		Exhausted *bool `json:"exhausted"`
+		Exhausted      *bool  `json:"exhausted"`
+		UnknownCharges *int64 `json:"unknown_charges"`
 	}
 
 	if err := c.request(ctx, http.MethodGet, "/credits", nil, &credits); err != nil {
-		return false, err
+		return Credits{}, err
 	}
 
-	if credits.Exhausted == nil {
-		return false, errInvalidResponse
+	if credits.Exhausted == nil || credits.UnknownCharges == nil || *credits.UnknownCharges < 0 {
+		return Credits{}, errInvalidResponse
 	}
 
-	return *credits.Exhausted, nil
+	return Credits{Exhausted: *credits.Exhausted, UnknownCharges: *credits.UnknownCharges}, nil
 }

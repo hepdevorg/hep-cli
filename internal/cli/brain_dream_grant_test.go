@@ -9,6 +9,7 @@ import (
 	"strings"
 	"sync/atomic"
 	"testing"
+	"time"
 
 	"github.com/bytedance/sonic"
 	"github.com/google/uuid"
@@ -37,6 +38,8 @@ const (
 		`{"slug":"anthropic/claude-sonnet-4.5","display_name":"Claude Sonnet 4.5"}]}`
 	dreamFee = `{"plan":{},"revision":1,"plan_name":"Standard BYOK",` +
 		`"request_fee":{"amount_micros":2000,"currency":"USD"}}`
+	dreamFreeFee = `{"plan":{},"revision":1,"plan_name":"Standard BYOK",` +
+		`"request_fee":{"amount_micros":0,"currency":"USD"}}`
 )
 
 func dreamConnection(id, provider, last4, reason string) string {
@@ -61,6 +64,13 @@ type dreamFixture struct {
 	// run and create answer dream-run and grant creation: "ok", "drop" (no
 	// answer), or a status and problem code such as "422 policy_paused".
 	start, create atomic.Pointer[string]
+	// listState, when set, is the state of the grant the listing answers,
+	// even after a lost creation.
+	listState atomic.Pointer[string]
+	// refuseBrain, once models are read, moves hep's and the issuer's clocks
+	// past every cached token and makes the issuer refuse Brain tokens.
+	refuseBrain atomic.Bool
+	later       atomic.Int64
 
 	brain, gateway, accounts                    atomic.Int64
 	runs, creates, lists, revokes               atomic.Int64
@@ -114,6 +124,7 @@ func newDreamFixture(t *testing.T) *dreamFixture {
 
 	d := &dreamFixture{fixture: newFixture(t)}
 	f := d.fixture
+	f.now = func() time.Time { return time.Now().Add(time.Duration(d.later.Load())) }
 	workspace, subject := acmeWorkspace, dreamPerson
 	f.issuer.workspace.Store(&workspace)
 	f.issuer.subject.Store(&subject)
@@ -121,7 +132,7 @@ func newDreamFixture(t *testing.T) *dreamFixture {
 
 	setString(&d.connections, dreamOneOpenRouter)
 	setString(&d.plan, dreamFee)
-	setString(&d.credits, `{"exhausted":false}`)
+	setString(&d.credits, `{"exhausted":false,"unknown_charges":0}`)
 	setString(&d.start, "ok")
 	setString(&d.create, "ok")
 
@@ -180,6 +191,12 @@ func newDreamFixture(t *testing.T) *dreamFixture {
 			fmt.Fprint(w, loadString(&d.connections))
 		case dreamWorkspace + "/provider-connections/" + dreamOpenKey + "/models",
 			dreamWorkspace + "/provider-connections/" + dreamOpenKey2 + "/models":
+			if d.refuseBrain.Load() {
+				d.later.Store(int64(20 * time.Minute))
+				f.issuer.offset.Store(int64(20 * time.Minute))
+				f.issuer.refuse(brainAudience)
+			}
+
 			fmt.Fprint(w, dreamModels)
 		case dreamWorkspace + "/byok-plan":
 			fmt.Fprint(w, loadString(&d.plan))
@@ -241,13 +258,20 @@ func newDreamFixture(t *testing.T) *dreamFixture {
 			operation := r.URL.Query().Get("operation")
 			setString(&d.listOperation, operation)
 
-			if d.creates.Load() > 0 && loadString(&d.create) == "drop" {
+			state := loadString(&d.listState)
+			if state == "" && d.creates.Load() > 0 && loadString(&d.create) == "drop" {
 				fmt.Fprint(w, `{"run_grants":[]}`)
 
 				return
 			}
 
-			fmt.Fprint(w, `{"run_grants":[`+dreamGrant(dreamGrantID, "open", operation)+`]}`)
+			grant := dreamGrant(dreamGrantID, "open", operation)
+			if state != "" {
+				// state is raw JSON string content, so a test can send escapes.
+				grant = strings.Replace(grant, `"state":"open"`, `"state":"`+state+`"`, 1)
+			}
+
+			fmt.Fprint(w, `{"run_grants":[`+grant+`]}`)
 		case r.Method == http.MethodPost && strings.HasPrefix(path, grants+"/") && strings.HasSuffix(path, "/revoke"):
 			d.revokes.Add(1)
 
@@ -335,9 +359,53 @@ func TestBrainDreamRunOnOwnConnectionGrantsThenStarts(t *testing.T) {
 		t.Fatalf("dream-run lost the grant or operation: %s", loadString(&d.runBody))
 	}
 
-	if d.revokes.Load() != 0 || !strings.Contains(out, "Run started on your OpenRouter connection") ||
-		!strings.Contains(out, "hep brain dream-stop "+operation) {
+	if d.revokes.Load() != 0 || !strings.Contains(out, "Run started on your OpenRouter connection") {
 		t.Fatalf("queued run was withdrawn or not reported: %s", out)
+	}
+
+	// Regression: the printed commands left out --env, so a QA run's stop went to prod.
+	for _, want := range []string{
+		"hep brain dream-stop " + operation + " --scope /projects/checkout --env qa",
+		"hep brain dream-history --scope /projects/checkout --env qa",
+	} {
+		if !strings.Contains(out, want) {
+			t.Errorf("success text lacks %q: %s", want, out)
+		}
+	}
+}
+
+func TestBrainDreamRunReportsTheOperationNotARunID(t *testing.T) {
+	t.Parallel()
+
+	d := newDreamFixture(t)
+
+	// Regression: the operation ID was reported as run_id, which history stops matching once claimed.
+	out, stderr, code := d.launch("1\n\n\nstart\n", "--json")
+
+	var answer map[string]any
+	if code != 0 || sonic.ConfigStd.UnmarshalFromString(out, &answer) != nil {
+		t.Fatalf("launch = %d: %s%s", code, out, stderr)
+	}
+
+	operation, isText := answer["operation_id"].(string)
+	if _, hasRunID := answer["run_id"]; hasRunID || !isText || operation == "" ||
+		!strings.Contains(loadString(&d.runBody), `"operation_id":"`+operation+`"`) {
+		t.Fatalf("dream-run --json = %s", out)
+	}
+}
+
+func TestBrainDreamRunMintsBrainTokenBeforeTheGrant(t *testing.T) {
+	t.Parallel()
+
+	d := newDreamFixture(t)
+	d.refuseBrain.Store(true)
+
+	// Regression: a Brain sign-in failure after the grant existed was reported
+	// as an unknown outcome and left an unused grant.
+	_, stderr, code := d.launch("1\n\n\nstart\n")
+	if code != int(exit.Auth) || d.creates.Load() != 0 || d.runs.Load() != 0 || d.lists.Load() != 0 {
+		t.Fatalf("refused Brain token = %d, creates %d, lists %d: %s", code, d.creates.Load(), d.lists.Load(),
+			stderr)
 	}
 }
 
@@ -347,17 +415,19 @@ func TestBrainDreamRunOnOwnConnectionRefusesBeforeAnyCall(t *testing.T) {
 	for _, tc := range []struct {
 		name     string
 		terminal bool
-		key      bool
+		key      string
 		args     []string
 		want     exit.Code
 	}{
 		// Regression: an agent without a terminal could approve spending.
-		{"no terminal", false, false, nil, exit.Blocked},
+		{"no terminal", false, "", nil, exit.Blocked},
 		// Regression: --yes would skip the per-run confirmation.
-		{"yes flag", true, false, []string{"--yes"}, exit.Usage},
-		// Regression: a scoped key could start a run on a person's connection.
-		{"scoped key", true, true, nil, exit.Auth},
-		{"workspace stdin mixed", true, false, []string{"--stdin"}, exit.Usage},
+		{"yes flag", true, "", []string{"--yes"}, exit.Usage},
+		// Regression: a scoped key, from the environment or stored with
+		// `hep key store brain`, could start a run on a person's connection.
+		{"environment key", true, "environment", nil, exit.Auth},
+		{"stored key", true, "stored", nil, exit.Auth},
+		{"workspace stdin mixed", true, "", []string{"--stdin"}, exit.Usage},
 	} {
 		t.Run(tc.name, func(t *testing.T) {
 			t.Parallel()
@@ -365,8 +435,13 @@ func TestBrainDreamRunOnOwnConnectionRefusesBeforeAnyCall(t *testing.T) {
 			d := newDreamFixture(t)
 			d.terminal = tc.terminal
 
-			if tc.key {
+			switch tc.key {
+			case "environment":
 				d.env["HEP_BRAIN_API_KEY"] = brainFixtureKey
+			case "stored":
+				d.terminal = false
+				d.mustRun(brainFixtureKey, "key", "store", "brain", "--key-stdin")
+				d.terminal = tc.terminal
 			}
 
 			if _, _, code := d.launch("start\n", tc.args...); code != int(tc.want) {
@@ -427,11 +502,23 @@ func TestBrainDreamRunBlocksOnUnknownFeeOrExhaustedCredits(t *testing.T) {
 	for _, tc := range []struct{ name, plan, credits, want string }{
 		// Regression: an unknown fee was shown as no fee.
 		{
-			"null fee", `{"plan":{},"revision":1,"plan_name":"Tiered","request_fee":null}`, `{"exhausted":false}`,
+			"null fee", `{"plan":{},"revision":1,"plan_name":"Tiered","request_fee":null}`,
+			`{"exhausted":false,"unknown_charges":0}`,
 			"until the fee is known",
 		},
-		{"older gateway", `{"plan":{},"revision":1}`, `{"exhausted":false}`, "until the fee is known"},
-		{"no credits", dreamFee, `{"exhausted":true}`, "Workspace credits can't cover the request fee"},
+		{
+			"older gateway", `{"plan":{},"revision":1}`, `{"exhausted":false,"unknown_charges":0}`,
+			"until the fee is known",
+		},
+		{
+			"no credits", dreamFee, `{"exhausted":true,"unknown_charges":0}`,
+			"Workspace credits can't cover the request fee",
+		},
+		// Regression: a $0 plan skipped credits, though Gateway refuses every call while charges are unknown.
+		{
+			"unknown charges at no fee", dreamFreeFee, `{"exhausted":true,"unknown_charges":1}`,
+			"charges hepos couldn't price",
+		},
 	} {
 		t.Run(tc.name, func(t *testing.T) {
 			t.Parallel()
@@ -445,6 +532,15 @@ func TestBrainDreamRunBlocksOnUnknownFeeOrExhaustedCredits(t *testing.T) {
 				t.Fatalf("launch = %d, created %d grants: %s", code, d.creates.Load(), stderr)
 			}
 		})
+	}
+
+	// A non-positive balance alone doesn't block a $0 fee: Gateway admits free calls.
+	d := newDreamFixture(t)
+	setString(&d.plan, dreamFreeFee)
+	setString(&d.credits, `{"exhausted":true,"unknown_charges":0}`)
+
+	if _, stderr, code := d.launch("2\n\n\nstart\n"); code != 0 || d.creates.Load() != 1 {
+		t.Fatalf("free run on exhausted credits = %d: %s", code, stderr)
 	}
 }
 
@@ -472,7 +568,7 @@ func TestBrainDreamRunKeepsTheGrantUnlessRefused(t *testing.T) {
 	}{
 		// Regression: a replayed operation (queued false) is a queued run; revoking stopped it.
 		{"replayed", "replayed", exit.OK, "Run started"},
-		// A 5xx is no 4xx refusal: the permission stays and lapses unused.
+		// pilot_stopped is refused before anything is queued: the permission lapses unused.
 		{"pilot stopped", "503 pilot_stopped", exit.Blocked, "lapses unused"},
 	} {
 		t.Run(tc.name, func(t *testing.T) {
@@ -520,8 +616,38 @@ func TestBrainDreamRunUnknownOutcomeLooksUpAndNeverResends(t *testing.T) {
 		if code != int(exit.Failure) || d.runs.Load() != 1 || d.revokes.Load() != 0 || d.lists.Load() != 1 ||
 			!strings.HasPrefix(operation, "brain.dream:"+dreamScopeID+":") ||
 			!strings.Contains(stderr, "We don't know whether the run started") ||
-			!strings.Contains(stderr, "Your permission is open and not used yet") {
+			!strings.Contains(stderr, "Your permission is open and not used yet") ||
+			!strings.Contains(stderr, "--scope /projects/checkout --env qa") {
 			t.Fatalf("unknown start = %d, runs %d, lists %d: %s", code, d.runs.Load(), d.lists.Load(), stderr)
+		}
+	})
+
+	t.Run("coded 5xx", func(t *testing.T) {
+		t.Parallel()
+
+		d := newDreamFixture(t)
+		setString(&d.start, "503 service_unavailable")
+
+		// Regression: a 503 after a commit that may have succeeded was reported as "Nothing was started".
+		_, stderr, code := d.launch("1\n\n\nstart\n")
+		if code != int(exit.Failure) || d.runs.Load() != 1 || d.revokes.Load() != 0 || d.lists.Load() != 1 ||
+			!strings.Contains(stderr, "We don't know whether the run started") ||
+			strings.Contains(stderr, "Nothing was started") {
+			t.Fatalf("coded 5xx = %d, runs %d, lists %d: %s", code, d.runs.Load(), d.lists.Load(), stderr)
+		}
+	})
+
+	t.Run("grant state escaped", func(t *testing.T) {
+		t.Parallel()
+
+		d := newDreamFixture(t)
+		setString(&d.create, "drop")
+		setString(&d.listState, `\u001b[2Jopen`)
+
+		// Regression: Accounts' state string reached the terminal unescaped.
+		_, stderr, code := d.launch("1\n\n\nstart\n")
+		if code != int(exit.Failure) || strings.ContainsRune(stderr, '\x1b') || !strings.Contains(stderr, "[2Jopen") {
+			t.Fatalf("state = %d: %q", code, stderr)
 		}
 	})
 
@@ -575,6 +701,24 @@ func TestBrainDreamStopWithdrawsOnlyTheInitiatorsGrant(t *testing.T) {
 	if _, _, code = d.run("", "brain", "dream-stop", dreamRunID2, "--scope", "/projects/checkout"); code !=
 		int(exit.Usage) {
 		t.Fatalf("unconfirmed stop = %d", code)
+	}
+}
+
+func TestBrainDreamStopFindsAFinishedRunByItsGrant(t *testing.T) {
+	t.Parallel()
+
+	d := newDreamFixture(t)
+	// A claimed run has its own run ID; this history has no operation_id on it.
+	finished := strings.Replace(dreamHistoryItem(dreamRunID2, dreamPerson, dreamGrantID, "complete"),
+		`"operation_id":"`+dreamRunID2+`",`, "", 1)
+	setString(&d.history, `{"runs":[`+finished+`]}`)
+
+	// Regression: stopping by the printed operation ID after the run finished said "no run".
+	out, stderr, code := d.run("", "brain", "dream-stop", dreamRunID, "--scope", "/projects/checkout", "--yes")
+	if code != 0 || d.revokes.Load() != 0 || !strings.Contains(out, "already ended") ||
+		loadString(&d.listOperation) != "brain.dream:"+dreamScopeID+":"+dreamRunID {
+		t.Fatalf("stop of a finished run = %d, revokes %d, listed %q: %s%s", code, d.revokes.Load(),
+			loadString(&d.listOperation), out, stderr)
 	}
 }
 

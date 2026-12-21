@@ -402,21 +402,28 @@ used it within 30 minutes and ends within 24 hours. Type `start` to allow it;
 anything else cancels. You are asked every time: there is no `--yes`, and the
 command refuses to run without an interactive terminal or with a scoped key.
 
-The run can't start while the hepos request fee is unknown, or when the fee is
-not zero and the workspace's credits are exhausted. Allowing spending needs a
-sign-in from the last 15 minutes: if hepos Accounts asks for a fresh one, run
-`hep login --env ENV --replace` and the command again; hep never retries on its
-own. If Brain refuses the run with a reason (such as dreaming paused, or a cap
-over the scope's limit), hep withdraws the permission it just created and says
-so; after any other refusal the unused permission lapses within 30 minutes. If
-hepos Accounts or Brain doesn't answer, hep checks your permission for this
-run, reports what it found and never sends the request again; check
-`hep brain dream-history` before trying again.
+The run can't start while the hepos request fee is unknown, while the
+workspace has charges hepos couldn't price (Gateway then refuses every call,
+even at a $0 fee), or when the fee is not zero and the workspace's credits are
+exhausted. Allowing spending needs a sign-in from the last 15 minutes: if
+hepos Accounts asks for a fresh one, run `hep login --env ENV --replace` and
+the command again; hep never retries on its own. If Brain refuses the run with
+a reason (such as dreaming paused, or a cap over the scope's limit), hep
+withdraws the permission it just created and says so; if Brain is stopped, the
+unused permission lapses within 30 minutes. Any other answer, or none, leaves
+the outcome unknown: hep checks your permission for this run, reports what it
+found and never sends the request again; check `hep brain dream-history`
+before trying again.
+
+A started run is reported by its operation ID (`operation_id` with `--json`),
+with the `dream-history` and `dream-stop` commands to use in the same
+environment; Brain gives the run its own `run_id` once it starts.
 
 `hep brain dream-stop RUN --scope SCOPE` withdraws the permission of a queued
-or running run you started (`RUN` is the run ID from `dream-history` or from
-`dream-run`). Brain then makes no further calls and publishes nothing from it;
-a call already in progress may still finish and be billed by your provider.
+or running run you started (`RUN` is the operation ID `dream-run` printed, or
+the `run_id` from `dream-history`). Brain then makes no further calls and
+publishes nothing from it; a call already in progress may still finish and be
+billed by your provider.
 Only the person who started a run can stop it, with their own sign-in; it asks
 for confirmation unless `--yes`. Pausing or turning off dreaming for the scope
 also stops a run from publishing.

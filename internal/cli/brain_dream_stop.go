@@ -139,49 +139,118 @@ func (c *brainCommands) dreamStop() *cobra.Command {
 }
 
 // findDreamRun pages through the scope's history for the run, by run or
-// operation ID.
-func findDreamRun(cmd *cobra.Command, run *brainRun, scope, id string) (*dreamHistoryRun, error) {
+// operation ID. Without a match it returns the personal runs by grant ID, for
+// a history whose finished runs lack operation_id.
+func findDreamRun(
+	cmd *cobra.Command, run *brainRun, scope, id string,
+) (*dreamHistoryRun, map[string]*dreamHistoryRun, error) {
 	seen := make(brainCursors)
 	query := brainDreamRead{Scope: scope}
+	byGrant := make(map[string]*dreamHistoryRun)
 
 	for {
 		body, err := sonic.Marshal(query)
 		if err != nil {
-			return nil, err
+			return nil, nil, err
 		}
 
 		data, err := run.postMemory(cmd, "dream-history", body)
 		if err != nil {
-			return nil, err
+			return nil, nil, err
 		}
 
 		var page dreamHistoryPage
 		if sonic.Unmarshal(data, &page) != nil || page.Runs == nil {
-			return nil, brainclient.ErrResponse
+			return nil, nil, brainclient.ErrResponse
 		}
 
 		for i := range page.Runs {
-			if strings.EqualFold(page.Runs[i].RunID, id) || strings.EqualFold(page.Runs[i].OperationID, id) {
-				return &page.Runs[i], nil
+			item := &page.Runs[i]
+			if strings.EqualFold(item.RunID, id) || strings.EqualFold(item.OperationID, id) {
+				return item, nil, nil
+			}
+
+			if item.personal() && item.GrantID != "" {
+				byGrant[strings.ToLower(item.GrantID)] = item
 			}
 		}
 
 		if page.Next == "" {
-			return nil, exit.New(exit.NotFound, "no run "+id+" in this scope's dream history")
+			return nil, byGrant, nil
 		}
 
 		if err := seen.record(page.Next); err != nil {
-			return nil, err
+			return nil, nil, err
 		}
 
 		query.Before = page.Next
 	}
 }
 
+// grantDreamRun finds the run by the person's own grant for operation id
+// (brain.dream:<scope>:<id>): its history row by grant_id, or, when history
+// has none, a stand-in run whose state the grant gives.
+func grantDreamRun(
+	cmd *cobra.Command, run *brainRun, scope, id string, byGrant map[string]*dreamHistoryRun,
+) (*dreamHistoryRun, error) {
+	notFound := exit.New(exit.NotFound, "no run "+id+" in this scope's dream history")
+
+	scopeID, err := dreamScopeID(cmd, run, scope)
+	if err != nil {
+		return nil, err
+	}
+
+	person, token, err := dreamPerson(cmd.Context(), run, run.session.Workspace)
+	if err != nil {
+		return nil, err
+	}
+
+	operation := "brain.dream:" + scopeID.String() + ":" + id
+
+	grants, err := person.ListRunGrants(cmd.Context(), token, uuid.MustParse(run.session.Workspace),
+		accountapi.RunGrantFilter{Operation: operation})
+	if err != nil {
+		return nil, exit.New(exit.Failure, "no run "+id+" in this scope's dream history, and hep couldn't "+
+			"check your permissions at hepos Accounts; try again")
+	}
+
+	for _, grant := range grants {
+		if grant.Operation != operation {
+			continue
+		}
+
+		if item, ok := byGrant[grant.ID.String()]; ok {
+			return item, nil
+		}
+
+		outcome := "complete"
+		if grant.State == accountapi.RunGrantOpen {
+			outcome = "queued"
+		}
+
+		item := &dreamHistoryRun{
+			OperationID: id, Outcome: outcome, Kind: "personal", GrantID: grant.ID.String(),
+			Initiator: &struct {
+				ID string `json:"id"`
+			}{grant.UserID.String()},
+		}
+
+		return item, nil
+	}
+
+	return nil, notFound
+}
+
 func (c *brainCommands) stopDream(cmd *cobra.Command, run *brainRun, scope, id string, yes bool) error {
-	item, err := findDreamRun(cmd, run, scope, id)
+	item, byGrant, err := findDreamRun(cmd, run, scope, id)
 	if err != nil {
 		return err
+	}
+
+	if item == nil {
+		if item, err = grantDreamRun(cmd, run, scope, id, byGrant); err != nil {
+			return err
+		}
 	}
 
 	if !item.personal() {
@@ -267,11 +336,12 @@ func (c *brainCommands) confirmStop(w io.Writer, scope string, item *dreamHistor
 func printDreamStop(cmd *cobra.Command, item *dreamHistoryRun, grant uuid.UUID, state, message string) error {
 	if jsonOutput(cmd) {
 		return printJSON(cmd, struct {
-			Stopped bool   `json:"stopped"`
-			RunID   string `json:"run_id"`
-			GrantID string `json:"grant_id"`
-			State   string `json:"state,omitempty"`
-		}{state == accountapi.RunGrantRevoked, item.RunID, grant.String(), state})
+			Stopped     bool   `json:"stopped"`
+			RunID       string `json:"run_id,omitempty"`
+			OperationID string `json:"operation_id,omitempty"`
+			GrantID     string `json:"grant_id"`
+			State       string `json:"state,omitempty"`
+		}{state == accountapi.RunGrantRevoked, item.RunID, item.OperationID, grant.String(), state})
 	}
 
 	_, err := fmt.Fprintln(cmd.OutOrStdout(), message)

@@ -319,28 +319,37 @@ func (l *dreamLaunch) readPolicy() error {
 var errDreamNotAdministrator = exit.New(exit.Auth,
 	"Only workspace owners and admins can start runs on their own connection.")
 
-func (l *dreamLaunch) readScopeID() error {
-	entries, err := brainPages(l.cmd, l.run, "/v1/scopes", "scopes")
+func (l *dreamLaunch) readScopeID() (err error) {
+	l.scopeID, err = dreamScopeID(l.cmd, l.run, l.options.scope)
+
+	return err
+}
+
+// dreamScopeID is the Brain ID of the scope at path, which run grant
+// operations name.
+func dreamScopeID(cmd *cobra.Command, run *brainRun, path string) (uuid.UUID, error) {
+	entries, err := brainPages(cmd, run, "/v1/scopes", "scopes")
 	if err != nil {
-		return err
+		return uuid.Nil, err
 	}
 
 	for _, entry := range entries {
 		var scope brainScope
 		if sonic.Unmarshal(entry, &scope) != nil {
-			return brainclient.ErrResponse
+			return uuid.Nil, brainclient.ErrResponse
 		}
 
-		if scope.Path == l.options.scope {
-			if l.scopeID, err = uuid.Parse(scope.ID); err != nil {
-				return brainclient.ErrResponse
+		if scope.Path == path {
+			id, err := uuid.Parse(scope.ID)
+			if err != nil {
+				return uuid.Nil, brainclient.ErrResponse
 			}
 
-			return nil
+			return id, nil
 		}
 	}
 
-	return exit.New(exit.NotFound, "Brain has no readable scope by that path")
+	return uuid.Nil, exit.New(exit.NotFound, "Brain has no readable scope by that path")
 }
 
 // gateway is Gateway's BYOK API for the pinned sign-in's workspace.
@@ -376,8 +385,9 @@ func (l *dreamLaunch) gatewayRead(err error, code exit.Code, message string) err
 	return exit.New(code, message)
 }
 
-// readFee blocks the launch while the hepos request fee is unknown, or when a
-// fee would be charged to exhausted credits.
+// readFee blocks the launch while the hepos request fee is unknown, when the
+// workspace has charges of unknown amount (Gateway then refuses every call,
+// even a free one), or when a fee would be charged to exhausted credits.
 func (l *dreamLaunch) readFee(api *byok.Client) error {
 	const unknown = "Couldn't read the hepos request fee. You can't start a run until the fee is known; " +
 		"try again later."
@@ -393,17 +403,17 @@ func (l *dreamLaunch) readFee(api *byok.Client) error {
 
 	l.plan = plan
 
-	if plan.RequestFee.AmountMicros == 0 {
-		return nil
-	}
-
-	exhausted, err := api.CreditsExhausted(l.ctx())
+	credits, err := api.Credits(l.ctx())
 	if err != nil {
-		return l.gatewayRead(err, exit.Blocked, "Couldn't read the workspace's credits, which pay the hepos "+
-			"request fee. Try again later.")
+		return l.gatewayRead(err, exit.Blocked, "Couldn't read the workspace's credits. You can't start a run "+
+			"until they are known; try again later.")
 	}
 
-	if exhausted {
+	switch {
+	case credits.UnknownCharges > 0:
+		return exit.New(exit.Blocked, "The workspace has charges hepos couldn't price, so hepos | Gateway "+
+			"refuses every call until they are settled. Try again later.")
+	case credits.Exhausted && plan.RequestFee.AmountMicros > 0:
 		return exit.New(exit.Blocked, "Workspace credits can't cover the request fee: every call would be "+
 			"refused. Add credits in hepos | Gateway, then try again.")
 	}
@@ -816,6 +826,12 @@ func (l *dreamLaunch) grantAndRun() error {
 
 	operation := "brain.dream:" + l.scopeID.String() + ":" + operationID.String()
 
+	// Mint the Brain token now: a sign-in failure after the grant exists would
+	// leave it unused and could not tell whether dream-run was sent.
+	if _, err = l.run.service.Mint(l.ctx(), l.run.profile, gateway.AudienceBrain, l.run.signIn, ""); err != nil {
+		return err
+	}
+
 	person, token, err := l.person()
 	if err != nil {
 		return err
@@ -913,7 +929,7 @@ func (l *dreamLaunch) unknownGrant(person *accountapi.Person, token, operation s
 	default:
 		return exit.New(exit.Failure, fmt.Sprintf("hepos Accounts didn't answer in time, but saved your "+
 			"permission for this run (grant %s, %s). Nothing was started and hep doesn't send it again: it "+
-			"lapses unused at %s. Run the command again for a new run.", grant.ID, grant.State,
+			"lapses unused at %s. Run the command again for a new run.", grant.ID, terminalText(grant.State),
 			grant.FirstExchangeBy.Local().Format(time.Kitchen)))
 	}
 }
@@ -951,7 +967,9 @@ func (l *dreamLaunch) startRun(
 		// and its grant must stay.
 	case refused && problem.Code != "" && problem.Status < http.StatusInternalServerError:
 		return l.withdraw(person, token, grant, dreamRunRefusal(problem))
-	case refused && problem.Code != "":
+	case refused && problem.Code == "pilot_stopped":
+		// Brain refuses before queueing anything. Any other 5xx may follow a
+		// commit, so it is an unknown outcome.
 		refusal := dreamRunRefusal(problem)
 
 		return exit.New(exit.CodeOf(refusal), fmt.Sprintf("%s Nothing was started; your permission lapses "+
@@ -960,25 +978,29 @@ func (l *dreamLaunch) startRun(
 		return l.unknownRun(person, token, operationID, operation)
 	}
 
-	run := operationID.String()
-
 	if jsonOutput(l.cmd) {
 		return printJSON(l.cmd, struct {
 			Queued          bool      `json:"queued"`
-			RunID           string    `json:"run_id"`
+			OperationID     string    `json:"operation_id"`
 			Scope           string    `json:"scope"`
 			GrantID         string    `json:"grant_id"`
 			FirstExchangeBy time.Time `json:"first_exchange_by"`
 			ExpiresAt       time.Time `json:"expires_at"`
-		}{true, run, l.options.scope, grant.ID.String(), grant.FirstExchangeBy, grant.ExpiresAt})
+		}{true, operationID.String(), l.options.scope, grant.ID.String(), grant.FirstExchangeBy, grant.ExpiresAt})
 	}
 
 	_, err = fmt.Fprintf(l.cmd.OutOrStdout(), "Run started on your %s connection. You can close this terminal; "+
-		"the run continues.\nRun: %s\nFollow it with `hep brain dream-history --scope %s`; stop it with "+
-		"`hep brain dream-stop %s --scope %s`.\n", grantProvider(l.conn.Provider), run, l.options.scope, run,
-		l.options.scope)
+		"the run continues.\nOperation: %s (dream-history shows it as operation_id)\n%s\n",
+		grantProvider(l.conn.Provider), operationID, l.followUp(operationID))
 
 	return err
+}
+
+// followUp names the commands that follow and stop the run, in this
+// command's environment.
+func (l *dreamLaunch) followUp(operationID uuid.UUID) string {
+	return fmt.Sprintf("Follow it with `hep brain dream-history --scope %[1]s --env %[2]s`; stop it with "+
+		"`hep brain dream-stop %[3]s --scope %[1]s --env %[2]s`.", l.options.scope, l.envName(), operationID)
 }
 
 func dreamRunRefusal(problem *brainclient.Problem) error {
@@ -1027,10 +1049,9 @@ func (l *dreamLaunch) withdraw(
 func (l *dreamLaunch) unknownRun(
 	person *accountapi.Person, token string, operationID uuid.UUID, operation string,
 ) error {
-	check := fmt.Sprintf("Check `hep brain dream-history --scope %s` before trying again; stop the run with "+
-		"`hep brain dream-stop %s --scope %s`.", l.options.scope, operationID, l.options.scope)
-	unknown := "We don't know whether the run started: hepos Brain didn't answer, and hep doesn't send the " +
-		"request again."
+	check := "Check the run before trying again. " + l.followUp(operationID)
+	unknown := "We don't know whether the run started: hepos Brain gave no clear answer, and hep doesn't send " +
+		"the request again."
 
 	grant, err := l.lookUp(person, token, operation)
 
@@ -1044,7 +1065,10 @@ func (l *dreamLaunch) unknownRun(
 		return exit.New(exit.Failure, fmt.Sprintf("%s Your permission is open and not used yet; it lapses "+
 			"unused at %s. %s", unknown, grant.FirstExchangeBy.Local().Format(time.Kitchen), check))
 	default:
-		return exit.New(exit.Failure, unknown+" Your permission is "+grant.State+", so the run can make no "+
-			"further calls. "+check)
+		return exit.New(
+			exit.Failure,
+			unknown+" Your permission is "+terminalText(grant.State)+", so the run can make no "+
+				"further calls. "+check,
+		)
 	}
 }

@@ -32,16 +32,19 @@ key to do it unnoticed.
    `start`; the fresh sign-in and the terminal requirement narrow it.
 
 3. **Unknown is never free.** The launch is blocked while Gateway's BYOK plan has no single request
-   fee, when a non-zero fee meets exhausted workspace credits, and for a connection Gateway does
-   not mark `run_grant_eligible` (a listing without the field is ineligible).
+   fee, while the workspace has charges of unknown amount (Gateway then refuses every call, even
+   at a $0 fee), when a non-zero fee meets exhausted workspace credits, and for a connection
+   Gateway does not mark `run_grant_eligible` (a listing without the field is ineligible).
 
 4. **hep never repeats a spending step.** The operation is `brain.dream:<scope id>:<operation
-   id>` with a fresh UUIDv7, the grant's first-use window is always 1800 seconds. A 428 from
-   Accounts tells the person to run `hep login --replace` and the command again. A refusal of
-   `dream-run` with a reason (a 4xx with a code) revokes the grant just created; `queued: false` is a
-   replayed operation whose run is queued, so its grant stays. Another refusal (a 5xx with a code)
-   leaves the unused grant to lapse. An unknown outcome of either request lists the person's own
-   grants for that exact operation and reports their state; neither request is sent again.
+   id>` with a fresh UUIDv7, the grant's first-use window is always 1800 seconds. The Brain token
+   is minted before the grant exists, so a sign-in failure leaves no grant. A 428 from Accounts
+   tells the person to run `hep login --replace` and the command again. A refusal of `dream-run`
+   with a reason (a 4xx with a code) revokes the grant just created; `queued: false` is a replayed
+   operation whose run is queued, so its grant stays. `pilot_stopped` is refused before anything
+   is queued, so its unused grant lapses. Every other answer, or none, is an unknown outcome (a
+   Brain 503 can follow a commit): hep lists the person's own grants for that exact operation and
+   reports their state; neither request is sent again and nothing is revoked.
 
 5. **Grants use Accounts' own audience.** Create, list and revoke send the sign-in's
    `hepaccount-api` token for the pinned workspace; a product token (such as `brains-api`) is
@@ -50,9 +53,14 @@ key to do it unnoticed.
    client may hold; it never holds `hepg-control`.
 
 6. **Stopping is revoking.** `hep brain dream-stop RUN --scope SCOPE` finds the run in the scope's
-   history, requires that it is a personal run started by the signed-in person, confirms (or
-   `--yes`) and revokes its grant. Keys cannot stop runs. Brain has no stop route, so `hep brain
-   api` gains no route for run grants.
+   history by `run_id` or `operation_id`, and otherwise by the `grant_id` of the person's own grant
+   for that operation, requires that it is a personal run started by the signed-in person, confirms
+   (or `--yes`) and revokes its grant; a run that already ended is reported as such. Keys cannot
+   stop runs. Brain has no stop route, so `hep brain api` gains no route for run grants.
+
+7. **A run is named by its operation ID until Brain starts it.** Brain gives a claimed run its own
+   `run_id`, so `dream-run` reports `operation_id`, and the commands it prints name the
+   environment (`--env`), so a QA run is never stopped against production.
 
 ## Consequences
 
