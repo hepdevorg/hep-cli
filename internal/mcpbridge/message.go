@@ -60,6 +60,8 @@ type message struct {
 	batch     bool
 	// accepted: the server answered this resources/subscribe with a result.
 	accepted bool
+	// subscribing: this resources/subscribe is counted in flight until it is settled.
+	subscribing bool
 }
 
 // request reports whether the message expects a response the harness waits for.

@@ -81,6 +81,16 @@ func (b *bridge) endSubscribe(accepted bool) {
 	}
 }
 
+// settleSubscribe ends msg's subscription in flight once: before the harness reads its
+// answer, which may still be followed by events on its stream, or when its request ends
+// unanswered. The harness's next request never finds an answered subscription in flight.
+func (b *bridge) settleSubscribe(msg *message) {
+	if msg.subscribing {
+		msg.subscribing = false
+		b.endSubscribe(msg.accepted)
+	}
+}
+
 // beginReopen counts a reopen running, unless a subscription is held or in flight.
 func (b *bridge) beginReopen() bool {
 	for {
