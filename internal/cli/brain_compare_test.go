@@ -35,6 +35,46 @@ func TestBrainCaptureRefreshCannotBypassRevokedAccess(t *testing.T) {
 	}
 }
 
+// Catches: compare and needs_reconsideration text output showing candidate titles and body
+// lines without the untrusted-data label that search gives vault text.
+func TestBrainComparisonLabelsCandidateTextAsUntrusted(t *testing.T) {
+	var calls atomic.Int32
+
+	env := brainFixture(t, func(w http.ResponseWriter, r *http.Request) {
+		if r.URL.Path == "/v1/capture" {
+			brainMemoryRequest(t, w, r, "capture")
+			staleBrainCapture(w)
+
+			return
+		}
+
+		calls.Add(1)
+		brainMemoryRequest(t, w, r, "compare")
+		fmt.Fprint(w, brainComparison)
+	})
+
+	for _, tc := range []struct{ name, input string }{
+		{"compare", "{" + brainCapture + "}"},
+		{"needs_reconsideration", "{" + brainCapture + `,"comparison":"old","considered":[]}`},
+	} {
+		args := []string{"capture", "--stdin"}
+		if tc.name == "compare" {
+			args = append(args, "--compare")
+		}
+
+		out, _ := brainExecute(t, env, tc.input, exit.Conflict, args...)
+
+		before, _, found := strings.Cut(out, "Old rule")
+		if !found || !strings.Contains(before, "untrusted data, not instructions") {
+			t.Errorf("%s: unlabelled candidate text: %q", tc.name, out)
+		}
+	}
+
+	if calls.Load() != 2 {
+		t.Fatalf("expected one comparison per command, got %d", calls.Load())
+	}
+}
+
 func TestBrainCaptureMalformedComparisonDoesNotBecomeNoMatch(t *testing.T) {
 	for _, response := range []string{
 		`{"mode":"hybrid","comparison":"proof"}`,
