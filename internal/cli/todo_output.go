@@ -72,6 +72,7 @@ func printTodo(cmd *cobra.Command, result any) error {
 		fmt.Fprintf(&text, "Lease expires: %s\n", value.ExpiresAt.Format(time.RFC3339))
 	case todoReleased:
 		fmt.Fprintf(&text, "Released %s\n", todoText(value.ID))
+		writeTodoIDs(&text, "Discovered", value.Discovered)
 	case todoCompletion:
 		if value.canceled {
 			text.WriteString("Canceled.\n")
@@ -89,6 +90,10 @@ func printTodo(cmd *cobra.Command, result any) error {
 		writeTodoIDs(&text, "Created", value.IDs)
 	case todoUpdated:
 		fmt.Fprintf(&text, "Updated to revision %d\n", value.Rev)
+
+		if value.Gate != "" {
+			fmt.Fprintf(&text, "Gate: %s\n", todoText(value.Gate))
+		}
 	case todoLinked:
 		if value.Removed {
 			text.WriteString("Removed link: ")
@@ -134,6 +139,8 @@ func writeTodoLean(text *strings.Builder, item *client.Lean) {
 		fmt.Fprintf(text, "Acceptance: %s\n", todoText(item.Acceptance))
 	}
 
+	writeTodoPlan(text, item.Plan)
+
 	if item.Lease != nil {
 		fmt.Fprintf(text, "Lease: %d (expires %s)\n", item.Lease.Token, item.Lease.ExpiresAt.Format(time.RFC3339))
 	}
@@ -145,6 +152,31 @@ func writeTodoLean(text *strings.Builder, item *client.Lean) {
 
 	if item.AnswersNext != 0 {
 		fmt.Fprintf(text, "More answers at cursor %d\n", item.AnswersNext)
+	}
+}
+
+func writeTodoPlan(text *strings.Builder, plan *client.Plan) {
+	if plan == nil {
+		return
+	}
+
+	fmt.Fprintf(text, "Plan: %s revision %d\n", todoText(plan.Epic), plan.Revision)
+
+	for _, criterion := range plan.Criteria {
+		fmt.Fprintf(text, "  %s: %s\n", todoText(criterion.ID), todoText(criterion.Text))
+
+		for _, task := range criterion.Tasks {
+			fmt.Fprintf(text, "    covered by %s (%s, %s)\n", todoText(task.ID), todoText(task.Status),
+				todoText(task.Outcome))
+		}
+
+		if criterion.Evidence != "" {
+			fmt.Fprintf(text, "    evidence: %s\n", todoText(criterion.Evidence))
+		}
+	}
+
+	if plan.TasksOmitted != 0 {
+		fmt.Fprintf(text, "  %d more covering tasks omitted\n", plan.TasksOmitted)
 	}
 }
 
