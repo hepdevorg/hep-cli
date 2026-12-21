@@ -52,7 +52,7 @@ func New(base, credential string, options ...ClientOption) *Client {
 
 // Error is an RFC 9457 problem answer. Code is the stable type: cycle,
 // lease_lost, not_ready, rate_limited, too_large, stale_decision,
-// stale_answer, not_found, invalid, invalid_coverage, …
+// stale_answer, not_found, invalid, invalid_coverage, missing_evidence, …
 type Error struct {
 	Status int    `json:"status"`
 	Code   string `json:"code"`
@@ -136,6 +136,10 @@ func filterQuery(f Filter) url.Values {
 		q.Set("project", f.Project)
 	}
 
+	if f.Under != "" {
+		q.Set("under", f.Under)
+	}
+
 	if len(f.Labels) != 0 {
 		q.Set("labels", strings.Join(f.Labels, ","))
 	}
@@ -171,18 +175,19 @@ func (c *Client) Ready(ctx context.Context, f Filter, after, limit int) (Leans, 
 // ClaimNext is POST /v1/claims with a filter: the top ready task with a lease,
 // or Claimed.None with the decisions blocking the most matching work.
 func (c *Client) ClaimNext(ctx context.Context, f Filter, o ClaimOptions) (Claimed, error) {
-	return c.claim(ctx, claimRequest{Filter: &f, LeaseSeconds: o.LeaseSeconds, Full: o.Full})
+	return c.claim(ctx, claimRequest{Filter: &f, LeaseSeconds: o.LeaseSeconds, Body: o.Body, Full: o.Full})
 }
 
 // Claim is POST /v1/claims with an ID: that task, if it is ready.
 func (c *Client) Claim(ctx context.Context, id string, o ClaimOptions) (Claimed, error) {
-	return c.claim(ctx, claimRequest{ID: id, LeaseSeconds: o.LeaseSeconds, Full: o.Full})
+	return c.claim(ctx, claimRequest{ID: id, LeaseSeconds: o.LeaseSeconds, Body: o.Body, Full: o.Full})
 }
 
 type claimRequest struct {
 	ID           string  `json:"id,omitempty"`
 	Filter       *Filter `json:"filter,omitempty"`
 	LeaseSeconds int     `json:"lease_seconds,omitempty"`
+	Body         bool    `json:"body,omitempty"`
 	Full         bool    `json:"full,omitempty"`
 }
 
@@ -217,20 +222,16 @@ func (c *Client) claim(ctx context.Context, request claimRequest) (Claimed, erro
 		return Claimed{}, err
 	}
 
-	return Claimed{Task: &item.Lean, Item: &item}, nil
+	return Claimed{Item: &item}, nil
 }
 
 // Heartbeat is POST /v1/claims/{id}/heartbeat: extends the lease.
-// A zero leaseSeconds keeps the API's default lease length.
-func (c *Client) Heartbeat(ctx context.Context, id string, lease int64, leaseSeconds int) (time.Time, error) {
+func (c *Client) Heartbeat(ctx context.Context, id string, request Heartbeat) (time.Time, error) {
 	var out struct {
 		ExpiresAt time.Time `json:"expires_at"`
 	}
 
-	err := c.do(ctx, http.MethodPost, "/v1/claims/"+url.PathEscape(id)+"/heartbeat", nil, struct {
-		Lease        int64 `json:"lease"`
-		LeaseSeconds int   `json:"lease_seconds,omitempty"`
-	}{lease, leaseSeconds}, &out)
+	err := c.do(ctx, http.MethodPost, "/v1/claims/"+url.PathEscape(id)+"/heartbeat", nil, request, &out)
 
 	return out.ExpiresAt, err
 }
@@ -261,6 +262,13 @@ func (c *Client) Show(ctx context.Context, id string) (Lean, error) {
 	var out Lean
 
 	return out, c.do(ctx, http.MethodGet, "/v1/items/"+url.PathEscape(id), nil, nil, &out)
+}
+
+// ShowBody is GET /v1/items/{id}?body=true: the lean shape with the body.
+func (c *Client) ShowBody(ctx context.Context, id string) (Lean, error) {
+	var out Lean
+
+	return out, c.do(ctx, http.MethodGet, "/v1/items/"+url.PathEscape(id), url.Values{"body": {"true"}}, nil, &out)
 }
 
 // ShowFull is GET /v1/items/{id}?full=true: everything about the item.
@@ -299,12 +307,10 @@ func (c *Client) Links(ctx context.Context, id string, after int) (Links, error)
 }
 
 // Create is POST /v1/items: a batch (≤ 500) with links, in one transaction.
-func (c *Client) Create(ctx context.Context, items []NewItem) ([]string, error) {
-	var out struct {
-		IDs []string `json:"ids"`
-	}
+func (c *Client) Create(ctx context.Context, items []NewItem) (Created, error) {
+	var out Created
 
-	return out.IDs, c.do(ctx, http.MethodPost, "/v1/items", nil, map[string]any{"items": items}, &out)
+	return out, c.do(ctx, http.MethodPost, "/v1/items", nil, map[string]any{"items": items}, &out)
 }
 
 // Update is PATCH /v1/items/{id}: answers the new revision.
@@ -321,12 +327,20 @@ func (c *Client) UpdateGated(ctx context.Context, id string, patch Patch) (Updat
 	return out, c.do(ctx, http.MethodPatch, "/v1/items/"+url.PathEscape(id), nil, patch, &out)
 }
 
-// Search is GET /v1/items: lean items matching query and f, the page after
-// the first after matches of at most 50 and about 1 MiB.
-func (c *Client) Search(ctx context.Context, query string, f Filter, after int) (Leans, error) {
-	q := filterQuery(f)
-	if query != "" {
-		q.Set("query", query)
+// Search is GET /v1/items: lean items matching s, the page after the first
+// after matches of at most 50 and about 1 MiB.
+func (c *Client) Search(ctx context.Context, s SearchQuery, after int) (Leans, error) {
+	q := filterQuery(s.Filter)
+	if s.Query != "" {
+		q.Set("query", s.Query)
+	}
+
+	if s.Kind != "" {
+		q.Set("kind", s.Kind)
+	}
+
+	if s.Status != "" {
+		q.Set("status", s.Status)
 	}
 
 	if after > 0 {
