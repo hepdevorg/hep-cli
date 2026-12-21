@@ -5,6 +5,7 @@ import (
 	"errors"
 	"fmt"
 	"net/http"
+	"strings"
 	"time"
 
 	"github.com/spf13/cobra"
@@ -39,7 +40,7 @@ func todoCommand(env *Env) *cobra.Command {
 
 	commands := todoCommands{env: env, envName: &envName}
 	group.AddCommand(
-		commands.ready(), commands.claim(), commands.heartbeat(), commands.done(), commands.release(),
+		commands.ready(), commands.list(), commands.claim(), commands.heartbeat(), commands.done(), commands.release(),
 		commands.show(), commands.create(), commands.update(), commands.link(), commands.comment(),
 		commands.ask(), commands.wait(), commands.search(),
 		commands.notifications(),
@@ -393,7 +394,16 @@ func todoError(err error, auth todoAuth) error {
 	case "product_inactive", "projection_pending":
 		return exit.New(exit.Blocked, "Todo: "+problem.Code)
 	case "invalid_coverage", "plan_approved", "covered_criteria", "missing_evidence":
-		return exit.New(code, "Todo: "+problem.Code+": "+todoPlanHints[problem.Code])
+		hint := todoPlanHints[problem.Code]
+
+		// One code covers a plan's proofs and a task's reference; only the server's sentence tells them apart. The rest
+		// of a plan's detail can name criteria the caller sent.
+		if problem.Code == "missing_evidence" && strings.Contains(problem.Detail, "is done only with a reference") {
+			hint = "the task has no reference and its project requires one to be done; " +
+				"run the command again with `--pr URL`, its pull request"
+		}
+
+		return exit.New(code, "Todo: "+problem.Code+": "+hint)
 	case "authentication_required", "access_denied", "read_only", "not_found", "invalid", "cycle",
 		"graph_too_large", "lease_lost", "not_ready", "revision_conflict", "stale_decision", "stale_answer",
 		"product_not_allowed", "suite_token_refused", "foreign_product", "rate_limited", "too_large":

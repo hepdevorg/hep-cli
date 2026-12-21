@@ -352,6 +352,49 @@ func (c *Client) Search(ctx context.Context, s SearchQuery, after int) (Leans, e
 	return out, c.do(ctx, http.MethodGet, "/v1/items", q, nil, &out)
 }
 
+// Rows is GET /v1/items?view=rows: the rows of plans, tasks and sub-tasks
+// matching q, the page after the first after, of at most 50.
+func (c *Client) Rows(ctx context.Context, q RowQuery, after int) (RowPage, error) {
+	v := filterQuery(q.Filter)
+	v.Set("view", "rows")
+
+	if q.Kind != "" {
+		v.Set("kind", q.Kind)
+	}
+
+	if q.Parent != "" {
+		v.Set("parent", q.Parent)
+	}
+
+	if q.Open {
+		v.Set("open", "true")
+	}
+
+	if !q.ClosedSince.IsZero() {
+		v.Set("closed_since", q.ClosedSince.Format(time.RFC3339Nano))
+	}
+
+	if q.Ready {
+		v.Set("ready", "true")
+	}
+
+	if q.Mine {
+		v.Set("claimed_by", "me")
+	}
+
+	if len(q.With) != 0 {
+		v.Set("with", strings.Join(q.With, ","))
+	}
+
+	if after > 0 {
+		v.Set("after", strconv.Itoa(after))
+	}
+
+	var out RowPage
+
+	return out, c.do(ctx, http.MethodGet, "/v1/items", v, nil, &out)
+}
+
 // Link is POST /v1/links (blocks, related, discovered-from, parent-child).
 func (c *Client) Link(ctx context.Context, from, to, kind string) error {
 	return c.do(ctx, http.MethodPost, "/v1/links", nil, map[string]string{"from": from, "to": to, "type": kind}, nil)

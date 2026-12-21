@@ -60,6 +60,18 @@ func printTodo(cmd *cobra.Command, result any) error {
 		if value.Next != 0 {
 			fmt.Fprintf(&text, "Next page: --after %d\n", value.Next)
 		}
+	case client.RowPage:
+		if len(value.Items) == 0 {
+			text.WriteString("No matching items.\n")
+		}
+
+		for i := range value.Items {
+			writeTodoRow(&text, &value.Items[i])
+		}
+
+		if value.Next != 0 {
+			fmt.Fprintf(&text, "Next page: --after %d\n", value.Next)
+		}
 	case client.Lean:
 		writeTodoLean(&text, &value)
 	case todoNoClaim:
@@ -146,6 +158,35 @@ func writeTodoIDs(text *strings.Builder, label string, ids []string) {
 	for _, id := range ids {
 		fmt.Fprintf(text, "%s: %s\n", label, todoText(id))
 	}
+}
+
+// writeTodoRow prints an item on one line.
+func writeTodoRow(text *strings.Builder, row *client.Row) {
+	fmt.Fprintf(text, "%s  %s  (%s, %s, %s)", todoText(row.ID), todoText(row.Title), todoText(row.Kind),
+		todoText(row.Status), todoPriorityName(row.Priority))
+
+	if row.ClaimedBy != "" {
+		fmt.Fprintf(text, "  Claimed by: %s", todoText(row.ClaimedBy))
+	}
+
+	if row.URL != "" {
+		fmt.Fprintf(text, "  %s", todoText(row.URL))
+	}
+
+	if row.Resolution != "" {
+		fmt.Fprintf(text, "  Resolution: %s", todoText(row.Resolution))
+	}
+
+	for i, ref := range row.Refs {
+		separator := ", "
+		if i == 0 {
+			separator = "  Refs: "
+		}
+
+		text.WriteString(separator + todoText(ref.URL))
+	}
+
+	text.WriteByte('\n')
 }
 
 func writeTodoLean(text *strings.Builder, item *client.Lean) {

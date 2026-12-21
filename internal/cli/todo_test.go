@@ -64,6 +64,10 @@ func TestTodoCommands(t *testing.T) {
 			`"at":"2026-12-21T11:00:00Z","reason":"capacity","handoff":{"text":"Tests pass","by":"key:2",` +
 			`"at":"2026-12-21T10:59:00Z"}}}`
 		summary = `{"kind":"task","rev":1,"url":"https://app.todo.hep.dev/items/TODO-24","id":"TODO-24"}`
+		row     = `{"id":"TODO-1","title":"Fix it","kind":"task","status":"Done","category":"closed","priority":1,` +
+			`"ready":false,"open_blockers":0,"children":{"total":0,"closed":0,"canceled":0,"blocked":0},` +
+			`"updated_at":"2026-12-21T10:00:00Z","url":"https://app.todo.hep.dev/items/TODO-1",` +
+			`"refs":[` + fullRef + `],"resolution":"Shipped"}`
 	)
 
 	markdownFile := todoTestFile(t, "body.md", markdown)
@@ -319,6 +323,34 @@ func TestTodoCommands(t *testing.T) {
 			response: `{"ids":["TODO-23"]}`,
 		},
 		{
+			name: "list a plan with refs and resolution", method: http.MethodGet,
+			target:   "/v1/items?under=TODO-9&view=rows&with=refs%2Cresolution",
+			args:     []string{"list", "--plan", "TODO-9", "--with", "refs,resolution"},
+			response: `{"items":[` + row + `],"next":50}`,
+		},
+		{
+			name: "list my open claims", method: http.MethodGet,
+			target: "/v1/items?after=50&assignee=any&claimed_by=me&kind=task&labels=go&open=true&project=TODO-10&" +
+				"skills=sql&view=rows",
+			args: []string{
+				"list", "--mine", "--open", "--kind", "task", "--project", "TODO-10", "--labels", "go", "--skills", "sql",
+				"--assignee", "any", "--after", "50",
+			},
+			response: `{"items":[]}`,
+		},
+		{
+			name: "list closed since", method: http.MethodGet,
+			target: "/v1/items?closed_since=2026-12-20T00%3A00%3A00Z&view=rows",
+			args:   []string{"list", "--closed-since", "2026-12-20T00:00:00Z"}, response: `{"items":[]}`,
+		},
+		{
+			name: "create with a status", method: http.MethodPost, target: "/v1/items",
+			args:     []string{"create", "-", "--status", "Needs triage"},
+			input:    `[{"title":"One"},{"title":"Two"}]`,
+			body:     `{"items":[{"title":"One","status":"Needs triage"},{"title":"Two","status":"Needs triage"}]}`,
+			response: `{"ids":["TODO-24","TODO-25"]}`,
+		},
+		{
 			name: "claim the packet of a plan", method: http.MethodPost, target: "/v1/claims",
 			args: []string{"claim", "--next", "--plan", "TODO-9", "--labels", "repo:R", "--body"},
 			body: `{"filter":{"under":"TODO-9","labels":["repo:R"]},"body":true}`, response: packet,
@@ -392,6 +424,10 @@ func TestTodoCommands(t *testing.T) {
 		{
 			name: "search", method: http.MethodGet, target: "/v1/items?after=8&labels=backend&query=Fix+it",
 			args: []string{"search", "Fix it", "--labels", "backend", "--after", "8"}, response: `{"items":[` + lean + `]}`,
+		},
+		{
+			name: "search by kind and status", method: http.MethodGet, target: "/v1/items?kind=decision&status=Needs+info",
+			args: []string{"search", "--kind", "decision", "--status", "Needs info"}, response: `{"items":[` + lean + `]}`,
 		},
 	} {
 		t.Run(test.name, func(t *testing.T) {
@@ -543,6 +579,17 @@ func TestTodoTextPacket(t *testing.T) {
 			[]string{"show", "TODO-4", "--full"},
 		},
 		{
+			"list", `{"items":[{"id":"TODO-1","title":"Fix\u001b[2J","kind":"task","status":"Done","priority":1,` +
+				`"url":"` + link + `","resolution":"Shipped\u001b[2J","refs":[{"url":"https://example.test/1"},` +
+				`{"url":"https://example.test/2"}]},{"id":"TODO-2","title":"Next","kind":"task","status":"Doing",` +
+				`"priority":2,"claimed_by":"key:2"}],"next":50}`,
+			"TODO-1  Fix\\x1b[2J  (task, Done, High)  " + link + "  Resolution: Shipped\\x1b[2J  " +
+				"Refs: https://example.test/1, https://example.test/2\n" +
+				"TODO-2  Next  (task, Doing, Medium)  Claimed by: key:2\nNext page: --after 50\n",
+			[]string{"list", "--with", "refs", "--with", "resolution"},
+		},
+		{"empty list", `{"items":[]}`, "No matching items.\n", []string{"list", "--mine"}},
+		{
 			"create", `{"ids":["TODO-1","TODO-2"],"items":[{"id":"TODO-1","url":"` + link + `"},{"id":"TODO-2"}]}`,
 			"Created: TODO-1  " + link + "\nCreated: TODO-2\n",
 			[]string{"create", "-"},
@@ -653,6 +700,33 @@ func TestTodoPlanProblemsPrintHintNotDetail(t *testing.T) {
 	}
 }
 
+func TestTodoDoneWithoutReferenceNamesIt(t *testing.T) {
+	t.Parallel()
+
+	stdout, stderr, code := runTodo(t, "", func(_ *http.Request) (*http.Response, error) {
+		return todoTestResponse(http.StatusUnprocessableEntity, `{"code":"missing_evidence","detail":"a task of this `+
+			`project is done only with a reference, such as its pull request: add it in refs private-marker"}`), nil
+	}, "todo", "done", "TODO-1", "--lease", "12")
+	if code != int(exit.Usage) || stdout != "" || !strings.Contains(stderr, "Todo: missing_evidence: ") ||
+		!strings.Contains(stderr, "no reference") || !strings.Contains(stderr, "--pr URL") ||
+		strings.Contains(stderr, "--evidence") || strings.Contains(stderr, "private-marker") {
+		t.Fatalf("exit=%d, stdout=%q, stderr=%q", code, stdout, stderr)
+	}
+}
+
+// A plan's refusal names what the caller sent, so a criterion called refs must not pick the task's hint.
+func TestTodoPlanWithoutProofsKeepsItsHint(t *testing.T) {
+	t.Parallel()
+
+	_, stderr, code := runTodo(t, "", func(_ *http.Request) (*http.Response, error) {
+		return todoTestResponse(http.StatusUnprocessableEntity,
+			`{"code":"missing_evidence","detail":"no proof for: AC-1; not criteria of the plan: refs"}`), nil
+	}, "todo", "done", "TODO-9", "--lease", "12")
+	if code != int(exit.Usage) || !strings.Contains(stderr, "--evidence FILE") || strings.Contains(stderr, "--pr") {
+		t.Fatalf("exit=%d, stderr=%q", code, stderr)
+	}
+}
+
 func TestTodoErrorExitsAndRedaction(t *testing.T) {
 	t.Parallel()
 
@@ -711,6 +785,12 @@ func TestTodoInvalidUsageDoesNotSendRequests(t *testing.T) {
 		{"release", "TODO-1", "--lease", "12", "--pr", "ftp://private-marker/pull/1"},
 		{"update", "TODO-1", "--defer-until", "private-marker"},
 		{"wait", "--timeout", "900ms"},
+		{"list", "--kind", "private-marker"},
+		{"list", "--with", "private-marker"},
+		{"list", "--closed-since", "private-marker"},
+		{"list", "--open", "--closed-since", "2026-12-20T00:00:00Z"},
+		{"list", "--after", "-1"},
+		{"search", "--kind", "private-marker"},
 		{"answer", "private-marker"},
 	} {
 		stdout, stderr, code := runTodo(t, "not JSON", func(_ *http.Request) (*http.Response, error) {
@@ -735,6 +815,7 @@ func TestTodoFileInputRefusalsDoNotSendRequests(t *testing.T) {
 	bare := todoTestFile(t, "bare.json", `[{"title":"One"}]`)
 	filled := todoTestFile(t, "filled.json", `[{"title":"One","body":"Inline","acceptance":"Inline"}]`)
 	batch := todoTestFile(t, "batch.json", `[{"title":"One"},{"title":"Two"}]`)
+	triage := todoTestFile(t, "triage.json", `[{"title":"One","status":"Needs triage"}]`)
 
 	for _, test := range []struct {
 		name, want string
@@ -759,6 +840,8 @@ func TestTodoFileInputRefusalsDoNotSendRequests(t *testing.T) {
 			[]string{"create", filled, "--acceptance-file", text},
 		},
 		{"create batch", "exactly one item", []string{"create", batch, "--body-file", text}},
+		{"create empty status", "--status must name a status", []string{"create", bare, "--status="}},
+		{"create status twice", "--status cannot be combined", []string{"create", triage, "--status", "Open"}},
 		{
 			"update body twice", "--body-file cannot be combined",
 			[]string{"update", "TODO-1", "--body=", "--body-file", text},
