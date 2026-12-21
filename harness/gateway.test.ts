@@ -1,7 +1,7 @@
 import assert from "node:assert/strict";
 import { execFileSync } from "node:child_process";
 import { request as httpRequest, Server } from "node:http";
-import { connect } from "node:net";
+import { connect, Server as NetServer } from "node:net";
 import { mkdir, mkdtemp, readFile, readdir, stat, writeFile } from "node:fs/promises";
 import { tmpdir } from "node:os";
 import { join } from "node:path";
@@ -20,8 +20,9 @@ import {
   hostTokens,
   loadProfile,
   refreshLeadMs,
+  type Status,
 } from "./gateway.ts";
-import { desktop, FakeService, fakeClock, gateway, issuer, jwt, testProfile } from "./testkit.ts";
+import { desktop, FakeService, fakeClock, gateway, issuer, jwt, readStatus, testProfile } from "./testkit.ts";
 
 const longHost = `  ${"h".repeat(70)}  `;
 
@@ -59,8 +60,8 @@ function assertNoSecret(fake: FakeService, text: string) {
   for (const secret of fake.secrets) assert.ok(!text.includes(secret), `leaked a token: ${text}`);
 }
 
-describe("device grant", () => {
-  test("signs in after authorization_pending and stores no token in the status file", async () => {
+void describe("device grant", () => {
+  void test("signs in after authorization_pending and stores no token in the status file", async () => {
     const dir = await statusDir();
     const statusFile = join(dir, "sessions", "omp-qa.json");
     const { fake, clock, client } = setup({ status_file: statusFile });
@@ -107,7 +108,7 @@ describe("device grant", () => {
     await client.statusWritten();
 
     const text = await readFile(statusFile, "utf8");
-    const status = JSON.parse(text);
+    const status = JSON.parse(text) as Status;
 
     assertNoSecret(fake, text);
     assert.deepEqual(status, {
@@ -126,7 +127,7 @@ describe("device grant", () => {
     assert.deepEqual(await readdir(join(dir, "sessions")), ["omp-qa.json"]);
   });
 
-  test("slow_down adds five seconds to every later poll", async () => {
+  void test("slow_down adds five seconds to every later poll", async () => {
     const { fake, clock, client } = setup();
 
     fake.polls = [
@@ -140,7 +141,7 @@ describe("device grant", () => {
     assert.deepEqual(clock.waits, [5000, 10000, 10000]);
   });
 
-  test("polls every five seconds when the issuer names no interval", async () => {
+  void test("polls every five seconds when the issuer names no interval", async () => {
     const { fake, clock, client } = setup();
 
     fake.device = { status: 200, body: { ...(fake.device.body as object), interval: undefined } };
@@ -151,7 +152,7 @@ describe("device grant", () => {
     assert.deepEqual(clock.waits, [5000]);
   });
 
-  test("access_denied fails the sign-in", async () => {
+  void test("access_denied fails the sign-in", async () => {
     const { fake, client } = setup();
 
     fake.polls = [{ status: 400, body: { error: "access_denied" } }];
@@ -159,7 +160,7 @@ describe("device grant", () => {
     await rejects((await client.startDeviceLogin()).complete(), "denied");
   });
 
-  test("expired_token fails the sign-in", async () => {
+  void test("expired_token fails the sign-in", async () => {
     const { fake, client } = setup();
 
     fake.polls = [{ status: 400, body: { error: "expired_token" } }];
@@ -167,7 +168,7 @@ describe("device grant", () => {
     await rejects((await client.startDeviceLogin()).complete(), "expired");
   });
 
-  test("stops polling once the code has expired", async () => {
+  void test("stops polling once the code has expired", async () => {
     const { fake, clock, client } = setup();
     const device = await client.startDeviceLogin();
 
@@ -176,7 +177,7 @@ describe("device grant", () => {
     assert.equal(fake.calls.filter((call) => call.url.pathname === "/oauth/token").length, 0);
   });
 
-  test("an aborted sign-in stops polling", async () => {
+  void test("an aborted sign-in stops polling", async () => {
     const { fake, client } = setup();
     const device = await client.startDeviceLogin();
     const controller = new AbortController();
@@ -187,10 +188,10 @@ describe("device grant", () => {
 
     const polls = fake.calls.filter((call) => call.url.pathname === "/oauth/token").length;
 
-    assert.ok(polls <= 1, `polled ${polls} times after abort`);
+    assert.ok(polls <= 1, `polled ${String(polls)} times after abort`);
   });
 
-  test("an unknown error fails without echoing the answer", async () => {
+  void test("an unknown error fails without echoing the answer", async () => {
     const { fake, client } = setup();
 
     fake.polls = [{ status: 400, body: { error: "invalid_client", error_description: "device-code-secret" } }];
@@ -201,7 +202,7 @@ describe("device grant", () => {
     assertNoSecret(fake, error.message);
   });
 
-  test("a device answer without a code is refused", async () => {
+  void test("a device answer without a code is refused", async () => {
     const { fake, client } = setup();
 
     fake.device = { status: 200, body: { verification_uri: `${issuer}/device`, expires_in: 600 } };
@@ -209,7 +210,7 @@ describe("device grant", () => {
     await rejects(client.startDeviceLogin(), "protocol");
   });
 
-  test("neither the wait nor the poll outlives the code", async () => {
+  void test("neither the wait nor the poll outlives the code", async () => {
     const { fake, clock, client } = setup();
 
     fake.device = { status: 200, body: { ...(fake.device.body as object), expires_in: 12 } };
@@ -227,7 +228,7 @@ describe("device grant", () => {
     assert.equal(fake.calls.filter((call) => call.url.pathname === "/oauth/token").length, 1);
   });
 
-  test("the polling interval is held to 1-60 s", async () => {
+  void test("the polling interval is held to 1-60 s", async () => {
     for (const [interval, wait] of [
       [0.01, 1000],
       [600, 60_000],
@@ -237,11 +238,11 @@ describe("device grant", () => {
       fake.device = { status: 200, body: { ...(fake.device.body as object), interval } };
       fake.approveAfter(0);
       await (await client.startDeviceLogin()).complete();
-      assert.deepEqual(clock.waits, [wait], `interval ${interval}`);
+      assert.deepEqual(clock.waits, [wait], `interval ${String(interval)}`);
     }
   });
 
-  test("verification URIs off the issuer and malformed user codes are refused", async () => {
+  void test("verification URIs off the issuer and malformed user codes are refused", async () => {
     const body = (fake: FakeService) => fake.device.body as object;
 
     for (const change of [
@@ -258,7 +259,7 @@ describe("device grant", () => {
     }
   });
 
-  test("the token lifetime is the shorter of expires_in and exp, at most an hour", async () => {
+  void test("the token lifetime is the shorter of expires_in and exp, at most an hour", async () => {
     const cases: [Record<string, unknown>, number][] = [
       [{ expires_in: 7200 }, 3_600_000],
       [{ expires_in: 900, exp: 1_700_000_000 + 10 + 300 }, 300_000],
@@ -282,7 +283,7 @@ describe("device grant", () => {
     }
   });
 
-  test("a FIFO at the status path does not stall sign-in", { timeout: 10_000 }, async () => {
+  void test("a FIFO at the status path does not stall sign-in", { timeout: 10_000 }, async () => {
     const dir = await statusDir();
     const statusFile = join(dir, "omp-qa.json");
 
@@ -296,10 +297,10 @@ describe("device grant", () => {
 
     assert.equal(tokens.refresh, "rt-secret-1");
     await client.statusWritten();
-    assert.equal(JSON.parse(await readFile(statusFile, "utf8")).signed_in, true);
+    assert.equal((await readStatus(statusFile)).signed_in, true);
   });
 
-  test("a status file that cannot be replaced leaves no temporary file", async () => {
+  void test("a status file that cannot be replaced leaves no temporary file", async () => {
     const dir = await statusDir();
     const statusFile = join(dir, "omp-qa.json");
 
@@ -313,7 +314,7 @@ describe("device grant", () => {
     assert.deepEqual(await readdir(dir), ["omp-qa.json"]);
   });
 
-  test("names and claims reach terminals and the status file without control characters", async () => {
+  void test("names and claims reach terminals and the status file without control characters", async () => {
     const dir = await statusDir();
     const statusFile = join(dir, "omp-qa.json");
     const { fake, client } = setup({ status_file: statusFile });
@@ -324,7 +325,7 @@ describe("device grant", () => {
     await (await client.startDeviceLogin()).complete();
     await client.statusWritten();
 
-    const status = JSON.parse(await readFile(statusFile, "utf8"));
+    const status = await readStatus(statusFile);
 
     assert.equal(status.subject, "user[31m01");
     assert.equal(status.workspace, "w".repeat(128));
@@ -335,7 +336,7 @@ describe("device grant", () => {
   });
 });
 
-test("hostTokens makes every harness refresh refreshLeadMs before the access token expires", () => {
+void test("hostTokens makes every harness refresh refreshLeadMs before the access token expires", () => {
   const now = 1_700_000_000_000;
   const tokens = { access: "a", refresh: "r", expires: now + 900_000 };
 
@@ -358,7 +359,7 @@ test("hostTokens makes every harness refresh refreshLeadMs before the access tok
   assert.ok(Number.isSafeInteger(hostTokens({ ...tokens, expires: now + 60_001 }, 300_000, now, true).expires));
 });
 
-test("a sign-in cancelled before it starts never starts issuer discovery", async () => {
+void test("a sign-in cancelled before it starts never starts issuer discovery", async () => {
   const { fake, client } = setup();
   const aborted = new AbortController();
 
@@ -367,9 +368,9 @@ test("a sign-in cancelled before it starts never starts issuer discovery", async
   assert.equal(fake.calls.length, 0);
 });
 
-test("a cancelled sign-in does not cancel another one sharing issuer discovery", async () => {
+void test("a cancelled sign-in does not cancel another one sharing issuer discovery", async () => {
   const { fake, client } = setup();
-  const release = Promise.withResolvers<void>();
+  const release = Promise.withResolvers<undefined>();
 
   fake.holdDiscovery = release.promise;
 
@@ -379,11 +380,11 @@ test("a cancelled sign-in does not cancel another one sharing issuer discovery",
 
   first.abort();
   await rejects(cancelledAttempt, "cancelled");
-  release.resolve();
+  release.resolve(undefined);
   assert.equal((await second).userCode, "ABCD-EFGH");
 });
 
-describe("browser grant", () => {
+void describe("browser grant", () => {
   function browser(browserTimeoutMs?: number) {
     const fake = new FakeService();
     const clock = fakeClock();
@@ -417,7 +418,7 @@ describe("browser grant", () => {
     }
   }
 
-  test("browserSignIn: a desktop browser, never over SSH, without a display or when the device grant is asked for", () => {
+  void test("browserSignIn: a desktop browser, never over SSH, without a display or when the device grant is asked for", () => {
     assert.equal(browserSignIn({}, "darwin"), true);
     assert.equal(browserSignIn({}, "win32"), true);
     assert.equal(browserSignIn({ DISPLAY: ":0" }, "linux"), true);
@@ -432,7 +433,7 @@ describe("browser grant", () => {
     assert.equal(browserSignIn({ HEPOS_GATEWAY_DEVICE_LOGIN: "0" }, "darwin"), true);
   });
 
-  test("signs in with PKCE S256 through a loopback callback on an ephemeral port, once", async () => {
+  void test("signs in with PKCE S256 through a loopback callback on an ephemeral port, once", async () => {
     const { fake, client } = browser();
     const login = await client.startBrowserLogin();
     const url = new URL(login.url);
@@ -467,19 +468,19 @@ describe("browser grant", () => {
 
     assert.ok(tokens.access.length > 0 && tokens.refresh === "rt-secret-1");
     assert.equal(redeemed?.form.get("redirect_uri"), login.redirectUri);
-    assert.equal(redeemed?.form.get("client_id"), "hepg-omp");
-    assert.equal(redeemed?.form.get("resource"), "hepg-data");
-    assert.equal(redeemed?.redirect, "error");
+    assert.equal(redeemed.form.get("client_id"), "hepg-omp");
+    assert.equal(redeemed.form.get("resource"), "hepg-data");
+    assert.equal(redeemed.redirect, "error");
     assert.ok(await closed(login), "the callback still listens after the sign-in");
 
     // The verifier went only to the token endpoint.
-    const verifier = redeemed?.form.get("code_verifier") ?? "";
+    const verifier = redeemed.form.get("code_verifier") ?? "";
 
     assert.match(verifier, /^[A-Za-z0-9_-]{43}$/);
     assert.ok(!login.url.includes(verifier));
   });
 
-  test("a callback with another state is refused and the sign-in waits on", async () => {
+  void test("a callback with another state is refused and the sign-in waits on", async () => {
     const { fake, client } = browser();
     const login = await client.startBrowserLogin();
     const approved = new URL(fake.approve(login.url));
@@ -491,14 +492,14 @@ describe("browser grant", () => {
 
     assert.equal(refused.status, 400);
     assert.match(refused.text, /not the one your terminal started/);
-    assert.equal((await visit(`${login.redirectUri.replace("/callback", "/other")}`)).status, 404);
+    assert.equal((await visit(login.redirectUri.replace("/callback", "/other"))).status, 404);
     assert.equal(fake.calls.filter((call) => call.form.get("grant_type") === "authorization_code").length, 0);
 
     assert.equal((await visit(approved.href)).status, 200);
     assert.equal((await login.complete()).refresh, "rt-secret-1");
   });
 
-  test("a callback for another Host is refused (no DNS rebinding)", async () => {
+  void test("a callback for another Host is refused (no DNS rebinding)", async () => {
     const { fake, client } = browser();
     const login = await client.startBrowserLogin();
     const approved = new URL(fake.approve(login.url));
@@ -520,17 +521,16 @@ describe("browser grant", () => {
     await login.complete();
   });
 
-  test("a sign-in stopped while its callback binds is refused and leaves nothing listening", async () => {
+  void test("a sign-in stopped while its callback binds is refused and leaves nothing listening", async () => {
     const { client } = browser();
     const started = new AbortController();
-    const listen = Server.prototype.listen;
-    let bound: Server | undefined;
+    const bound = new Set<Server>();
 
     // The abort lands after listen() and before the bind is reported.
     Server.prototype.listen = function (this: Server, ...args: Parameters<Server["listen"]>) {
-      bound = this;
+      bound.add(this);
 
-      const result = listen.apply(this, args);
+      const result = NetServer.prototype.listen.apply(this, args);
 
       started.abort();
 
@@ -540,15 +540,16 @@ describe("browser grant", () => {
     try {
       await rejects(client.startBrowserLogin(started.signal), "cancelled");
     } finally {
-      Server.prototype.listen = listen;
+      // http.Server inherits listen from net.Server: this restores it.
+      Reflect.deleteProperty(Server.prototype, "listen");
     }
 
-    assert.ok(bound !== undefined);
+    assert.equal(bound.size, 1);
     await new Promise((resolve) => setImmediate(resolve));
-    assert.equal(bound.listening, false);
+    for (const server of bound) assert.equal(server.listening, false);
   });
 
-  test("a malformed request target is answered 400, never thrown", async () => {
+  void test("a malformed request target is answered 400, never thrown", async () => {
     const { fake, client } = browser();
     const login = await client.startBrowserLogin();
     const { port } = new URL(login.redirectUri);
@@ -562,7 +563,9 @@ describe("browser grant", () => {
       socket.on("data", (chunk: string) => {
         text += chunk;
       });
-      socket.on("end", () => resolve(text));
+      socket.on("end", () => {
+        resolve(text);
+      });
       socket.on("error", reject);
     });
 
@@ -572,9 +575,9 @@ describe("browser grant", () => {
   });
 
   for (const how of ["the sign-in's signal", "complete's signal", "its time limit"] as const) {
-    test(`stopped by ${how} while the code is redeemed: the tokens are revoked, the browser told`, async () => {
+    void test(`stopped by ${how} while the code is redeemed: the tokens are revoked, the browser told`, async () => {
       const { fake, client } = browser(how === "its time limit" ? 300 : undefined);
-      const release = Promise.withResolvers<void>();
+      const release = Promise.withResolvers<undefined>();
       const started = new AbortController();
       const waiting = new AbortController();
 
@@ -595,7 +598,7 @@ describe("browser grant", () => {
       if (how === "complete's signal") waiting.abort();
 
       await rejects(done, how === "its time limit" ? "expired" : "cancelled");
-      release.resolve();
+      release.resolve(undefined);
 
       const page = await landed;
 
@@ -608,7 +611,7 @@ describe("browser grant", () => {
     });
   }
 
-  test("a dropped browser sign-in tells hep status nothing: an earlier sign-in stays signed in", async () => {
+  void test("a dropped browser sign-in tells hep status nothing: an earlier sign-in stays signed in", async () => {
     const statusFile = join(await statusDir(), "omp.json");
     const fake = new FakeService();
     const clock = fakeClock();
@@ -627,12 +630,12 @@ describe("browser grant", () => {
     await first.complete();
     await client.statusWritten();
 
-    const signedIn = JSON.parse(await readFile(statusFile, "utf8"));
+    const signedIn = await readStatus(statusFile);
 
     assert.equal(signedIn.signed_in, true);
 
     // A second /login, cancelled while its code is redeemed.
-    const release = Promise.withResolvers<void>();
+    const release = Promise.withResolvers<undefined>();
     const waiting = new AbortController();
 
     fake.holdCodes = release.promise;
@@ -650,16 +653,16 @@ describe("browser grant", () => {
 
     waiting.abort();
     await rejects(done, "cancelled");
-    release.resolve();
+    release.resolve(undefined);
     assert.equal((await landed).status, 400);
 
     while (fake.revocations === 0) await new Promise((resolve) => setImmediate(resolve));
 
     await client.statusWritten();
-    assert.deepEqual(JSON.parse(await readFile(statusFile, "utf8")), signedIn);
+    assert.deepEqual(await readStatus(statusFile), signedIn);
   });
 
-  test("a refused endpoint evicts the cached discovery: the next attempt asks the issuer again", async () => {
+  void test("a refused endpoint evicts the cached discovery: the next attempt asks the issuer again", async () => {
     const { fake, client } = browser();
     const discoveries = () => fake.calls.filter((call) => call.url.pathname === "/.well-known/openid-configuration").length;
 
@@ -681,7 +684,7 @@ describe("browser grant", () => {
     assert.equal(discoveries(), 2);
   });
 
-  test("a denied approval fails the sign-in and tells the browser", async () => {
+  void test("a denied approval fails the sign-in and tells the browser", async () => {
     const { fake, client } = browser();
     const login = await client.startBrowserLogin();
     const done = login.complete();
@@ -696,7 +699,7 @@ describe("browser grant", () => {
     assert.ok(await closed(login));
   });
 
-  test("a code the issuer refuses fails the sign-in without echoing the answer", async () => {
+  void test("a code the issuer refuses fails the sign-in without echoing the answer", async () => {
     const { fake, client } = browser();
     const login = await client.startBrowserLogin();
     const done = login.complete();
@@ -712,7 +715,7 @@ describe("browser grant", () => {
     assertNoSecret(fake, `${error.message} ${landed.text}`);
   });
 
-  test("a sign-in not finished in time expires and stops listening", async () => {
+  void test("a sign-in not finished in time expires and stops listening", async () => {
     const { client } = browser(50);
     const login = await client.startBrowserLogin();
 
@@ -720,7 +723,7 @@ describe("browser grant", () => {
     assert.ok(await closed(login));
   });
 
-  test("cancelling stops the sign-in and its callback", async () => {
+  void test("cancelling stops the sign-in and its callback", async () => {
     const { fake, client } = browser();
     const started = new AbortController();
     const login = await client.startBrowserLogin(started.signal);
@@ -742,16 +745,22 @@ describe("browser grant", () => {
     assert.equal(fake.calls.filter((call) => call.form.get("grant_type") === "authorization_code").length, 0);
   });
 
-  test("a pasted redirect address finishes the sign-in when the browser cannot reach the callback", async () => {
+  void test("a pasted redirect address finishes the sign-in when the browser cannot reach the callback", async () => {
     const { fake, client } = browser();
     const login = await client.startBrowserLogin();
     const approved = fake.approve(login.url);
     const forged = new URL(approved);
 
     forged.searchParams.set("state", "attacker");
-    assert.throws(() => login.submit("not a url"), GatewayError);
-    assert.throws(() => login.submit(forged.href), /not from the sign-in your terminal started/);
-    assert.throws(() => login.submit(approved.replace("/callback", "/elsewhere")), /not this sign-in's callback/);
+    assert.throws(() => {
+      login.submit("not a url");
+    }, GatewayError);
+    assert.throws(() => {
+      login.submit(forged.href);
+    }, /not from the sign-in your terminal started/);
+    assert.throws(() => {
+      login.submit(approved.replace("/callback", "/elsewhere"));
+    }, /not this sign-in's callback/);
 
     const reports: string[] = [];
     const pastes = ["garbage", ` ${approved} `];
@@ -763,10 +772,12 @@ describe("browser grant", () => {
     assert.equal(tokens.refresh, "rt-secret-1");
     assert.equal(reports.length, 1);
     assert.ok(await closed(login));
-    assert.throws(() => login.submit(approved), /already finished/);
+    assert.throws(() => {
+      login.submit(approved);
+    }, /already finished/);
   });
 
-  test("the manual prompt is stopped once the callback finishes the sign-in", async () => {
+  void test("the manual prompt is stopped once the callback finishes the sign-in", async () => {
     const { fake, client } = browser();
     const login = await client.startBrowserLogin();
     let stopped: AbortSignal | undefined;
@@ -774,7 +785,11 @@ describe("browser grant", () => {
       manual: (signal) => {
         stopped = signal;
 
-        return new Promise<string>((_, reject) => signal.addEventListener("abort", () => reject(signal.reason)));
+        return new Promise<string>((_, reject) => {
+          signal.addEventListener("abort", () => {
+            reject(new Error("the manual prompt was stopped", { cause: signal.reason }));
+          });
+        });
       },
     });
 
@@ -783,7 +798,7 @@ describe("browser grant", () => {
     assert.equal(stopped?.aborted, true);
   });
 
-  test("an issuer without a browser sign-in is refused; one without device sign-in still signs in through the browser", async () => {
+  void test("an issuer without a browser sign-in is refused; one without device sign-in still signs in through the browser", async () => {
     const { fake, client } = browser();
 
     delete fake.discovery.authorization_endpoint;
@@ -800,7 +815,7 @@ describe("browser grant", () => {
     assert.equal((await login.complete()).refresh, "rt-secret-1");
   });
 
-  test("an authorization endpoint off the issuer is refused, and breaks no other flow", async () => {
+  void test("an authorization endpoint off the issuer is refused, and breaks no other flow", async () => {
     const { fake, client } = browser();
 
     fake.discovery.authorization_endpoint = "https://evil.example/oauth/authorize";
@@ -816,7 +831,7 @@ describe("browser grant", () => {
     assert.equal(fake.revocations, 1);
   });
 
-  test("a device endpoint off the issuer breaks only the device grant", async () => {
+  void test("a device endpoint off the issuer breaks only the device grant", async () => {
     const { fake, client } = browser();
 
     fake.discovery.device_authorization_endpoint = "not a url";
@@ -829,8 +844,8 @@ describe("browser grant", () => {
   });
 });
 
-describe("refresh and revoke", () => {
-  test("refresh stores the rotated refresh token; the old one is refused", async () => {
+void describe("refresh and revoke", () => {
+  void test("refresh stores the rotated refresh token; the old one is refused", async () => {
     const dir = await statusDir();
     const statusFile = join(dir, "omp-qa.json");
     const { fake, client } = setup({ status_file: statusFile });
@@ -859,10 +874,10 @@ describe("refresh and revoke", () => {
     const text = await readFile(statusFile, "utf8");
 
     assertNoSecret(fake, text);
-    assert.equal(JSON.parse(text).signed_in, false);
+    assert.equal((JSON.parse(text) as Status).signed_in, false);
   });
 
-  test("an issuer that does not rotate keeps the presented refresh token", async () => {
+  void test("an issuer that does not rotate keeps the presented refresh token", async () => {
     const { fake, client } = setup();
     const access = jwt({ sub: "user_01", exp: 1_700_000_900 });
 
@@ -875,7 +890,7 @@ describe("refresh and revoke", () => {
     const fetchImpl = fake.fetch;
     const reuse = createGateway(testProfile(), {
       fetch: async (input, init) =>
-        String(input).endsWith("/oauth/token")
+        (input instanceof Request ? input.url : input.toString()).endsWith("/oauth/token")
           ? new Response(JSON.stringify({ access_token: access, token_type: "Bearer", expires_in: 900 }), { status: 200 })
           : fetchImpl(input, init),
     });
@@ -883,7 +898,7 @@ describe("refresh and revoke", () => {
     assert.equal((await reuse.refresh("rt-0")).refresh, "rt-0");
   });
 
-  test("revoke posts the refresh token and records the sign-out", async () => {
+  void test("revoke posts the refresh token and records the sign-out", async () => {
     const dir = await statusDir();
     const statusFile = join(dir, "omp-qa.json");
     const { fake, client } = setup({ status_file: statusFile });
@@ -902,13 +917,13 @@ describe("refresh and revoke", () => {
     assert.equal(call.form.get("token"), tokens.refresh);
     assert.equal(call.form.get("token_type_hint"), "refresh_token");
     assert.equal(fake.revocations, 1);
-    assert.equal(JSON.parse(await readFile(statusFile, "utf8")).signed_in, false);
+    assert.equal((await readStatus(statusFile)).signed_in, false);
     await rejects(client.refresh(tokens.refresh), "signed_out");
   });
 });
 
-describe("network policy", () => {
-  test("discovery endpoints on another origin are refused and never contacted", async () => {
+void describe("network policy", () => {
+  void test("discovery endpoints on another origin are refused and never contacted", async () => {
     for (const key of ["device_authorization_endpoint", "token_endpoint", "revocation_endpoint"]) {
       const { fake, client } = setup();
 
@@ -917,11 +932,14 @@ describe("network policy", () => {
       const attempt = key === "revocation_endpoint" ? client.revoke("rt") : client.startDeviceLogin();
 
       await rejects(attempt, "protocol");
-      assert.ok(fake.calls.every((call) => call.url.origin === issuer), key);
+      assert.ok(
+        fake.calls.every((call) => call.url.origin === issuer),
+        key,
+      );
     }
   });
 
-  test("http endpoints on a non-loopback issuer are refused", async () => {
+  void test("http endpoints on a non-loopback issuer are refused", async () => {
     const { fake, client } = setup();
 
     fake.discovery = { ...fake.discovery, token_endpoint: `${issuer.replace("https", "http")}/oauth/token` };
@@ -929,7 +947,7 @@ describe("network policy", () => {
     await rejects(client.startDeviceLogin(), "protocol");
   });
 
-  test("every request goes to the issuer or the gateway and refuses redirects", async () => {
+  void test("every request goes to the issuer or the gateway and refuses redirects", async () => {
     const { fake, client } = setup();
 
     fake.approveAfter(1);
@@ -948,11 +966,9 @@ describe("network policy", () => {
     }
   });
 
-  test("a failed request names the origin, not the token", async () => {
+  void test("a failed request names the origin, not the token", async () => {
     const client = createGateway(testProfile(), {
-      fetch: async () => {
-        throw new TypeError("fetch failed rt-secret-1");
-      },
+      fetch: () => Promise.reject(new TypeError("fetch failed rt-secret-1")),
     });
     const error = await rejects(client.refresh("rt-secret-1"), "network");
 
@@ -961,8 +977,8 @@ describe("network policy", () => {
   });
 });
 
-describe("models", () => {
-  test("asks for the harness view with the access token and the harness ID", async () => {
+void describe("models", () => {
+  void test("asks for the harness view with the access token and the harness ID", async () => {
     const dir = await statusDir();
     const statusFile = join(dir, "omp-qa.json");
     const { fake, clock, client } = setup({ status_file: statusFile, harness: "pi" });
@@ -981,12 +997,12 @@ describe("models", () => {
       ],
     );
 
-    const status = JSON.parse(await readFile(statusFile, "utf8"));
+    const status = await readStatus(statusFile);
 
     assert.deepEqual(status.models, { ok: true, count: 2, checked_at: new Date(clock.now()).toISOString() });
   });
 
-  test("a refused listing is recorded without the token", async () => {
+  void test("a refused listing is recorded without the token", async () => {
     const dir = await statusDir();
     const statusFile = join(dir, "omp-qa.json");
     const { fake, client } = setup({ status_file: statusFile });
@@ -998,14 +1014,15 @@ describe("models", () => {
 
     assert.ok(!error.message.includes("access-secret"));
     assert.ok(!text.includes("access-secret"));
-    assert.equal(JSON.parse(text).models.ok, false);
-    assert.match(JSON.parse(text).models.error, /HTTP 401/);
+    const { models } = JSON.parse(text) as Status;
+    assert.equal(models?.ok, false);
+    assert.match(models.error ?? "", /HTTP 401/);
   });
 });
 
 // The plain-list cases mirror internal/cli/gateway_test.go (modelList,
 // TestGatewayModelListIsChecked, TestGatewayPlainListingKeepsChatModels).
-describe("harnessView parity with Go", () => {
+void describe("harnessView parity with Go", () => {
   const view = (data: unknown[]) => {
     const { models, skipped } = harnessView(data);
 
@@ -1021,7 +1038,7 @@ describe("harnessView parity with Go", () => {
     };
   };
 
-  test("modelList: slugs take their first member's facts, rows in no slug stay", () => {
+  void test("modelList: slugs take their first member's facts, rows in no slug stay", () => {
     assert.deepEqual(
       view([
         { id: "claude-opus-5.5", display_name: "Claude Opus 5.5", members: ["anthropic/claude-opus-5.5"] },
@@ -1053,7 +1070,7 @@ describe("harnessView parity with Go", () => {
     );
   });
 
-  test("TestGatewayModelListIsChecked: IDs a configuration cannot hold are skipped", () => {
+  void test("TestGatewayModelListIsChecked: IDs a configuration cannot hold are skipped", () => {
     assert.deepEqual(
       view([
         { id: "gpt-5.5", display_name: "GPT {env:GITHUB_TOKEN}", members: ["openai/gpt-5.5"] },
@@ -1068,7 +1085,7 @@ describe("harnessView parity with Go", () => {
     );
   });
 
-  test("TestGatewayPlainListingKeepsChatModels: rerank and embedding rows are left out", () => {
+  void test("TestGatewayPlainListingKeepsChatModels: rerank and embedding rows are left out", () => {
     assert.deepEqual(
       view([
         { id: "openrouter/cohere/rerank-v3.5", model_slug: null, name: "Rerank", protocols: ["rerank"] },
@@ -1086,7 +1103,7 @@ describe("harnessView parity with Go", () => {
     );
   });
 
-  test("a slug whose first member serves no chat is left out; one without a known member is kept", () => {
+  void test("a slug whose first member serves no chat is left out; one without a known member is kept", () => {
     assert.deepEqual(
       view([
         { id: "embed", display_name: "Embed", members: ["openai/embed"] },
@@ -1107,7 +1124,7 @@ describe("harnessView parity with Go", () => {
     );
   });
 
-  test("the wire: native Anthropic first, then Anthropic's type-less models, else Chat Completions", () => {
+  void test("the wire: native Anthropic first, then Anthropic's type-less models, else Chat Completions", () => {
     const wires = view([
       { id: "both", model_slug: null, supported_endpoint_types: ["anthropic", "openai"] },
       { id: "native", model_slug: null, supported_endpoint_types: ["anthropic"] },
@@ -1138,14 +1155,19 @@ describe("harnessView parity with Go", () => {
     });
   });
 
-  test("the plain list from a gateway that ignores view=harness is reduced", async () => {
+  void test("the plain list from a gateway that ignores view=harness is reduced", async () => {
     const { fake, client } = setup();
 
     fake.models = {
       status: 200,
       body: {
         data: [
-          { id: "anthropic/claude-opus-5.5", model_slug: "claude-opus-5.5", protocols: ["messages", "chat"], supported_endpoint_types: ["anthropic"] },
+          {
+            id: "anthropic/claude-opus-5.5",
+            model_slug: "claude-opus-5.5",
+            protocols: ["messages", "chat"],
+            supported_endpoint_types: ["anthropic"],
+          },
           { id: "cohere/rerank-4", model_slug: null, protocols: ["rerank"] },
           { id: "claude-opus-5.5", members: ["anthropic/claude-opus-5.5"] },
         ],
@@ -1159,10 +1181,10 @@ describe("harnessView parity with Go", () => {
   });
 });
 
-describe("profile", () => {
+void describe("profile", () => {
   const valid = { ...testProfile(), status_file: "/home/u/.config/hep/gateway/sessions/omp-qa.json" };
 
-  test("loads profile.json beside the module", async () => {
+  void test("loads profile.json beside the module", async () => {
     const dir = await statusDir();
     const file = join(dir, "profile.json");
 
@@ -1171,15 +1193,18 @@ describe("profile", () => {
     assert.deepEqual(loadProfile(new URL(`file://${file}`)), valid);
   });
 
-  test("a missing profile.json is a configuration error", async () => {
+  void test("a missing profile.json is a configuration error", async () => {
     const dir = await statusDir();
 
-    assert.throws(() => loadProfile(new URL(`file://${join(dir, "profile.json")}`)), (error: unknown) => {
-      return error instanceof GatewayError && error.code === "config";
-    });
+    assert.throws(
+      () => loadProfile(new URL(`file://${join(dir, "profile.json")}`)),
+      (error: unknown) => {
+        return error instanceof GatewayError && error.code === "config";
+      },
+    );
   });
 
-  test("refuses origins that are not https or loopback http, and other bad fields", () => {
+  void test("refuses origins that are not https or loopback http, and other bad fields", () => {
     const bad: Record<string, unknown>[] = [
       { gateway: "http://gw.test.hep.dev" },
       { issuer: "https://id.test.hep.dev/tenant" },
@@ -1199,7 +1224,7 @@ describe("profile", () => {
   });
 });
 
-test("decodeClaims reads the payload for display and tolerates garbage", () => {
+void test("decodeClaims reads the payload for display and tolerates garbage", () => {
   assert.deepEqual(decodeClaims(jwt({ sub: "u", wid: "w", client_id: "c", sid: "s", exp: 5, extra: 1 })), {
     sub: "u",
     wid: "w",
@@ -1211,7 +1236,7 @@ test("decodeClaims reads the payload for display and tolerates garbage", () => {
   assert.deepEqual(decodeClaims("a.!!!.c"), {});
 });
 
-test("deviceName trims the hostname to 64 characters", () => {
+void test("deviceName trims the hostname to 64 characters", () => {
   assert.equal(deviceName("  box  "), "box");
   assert.equal(deviceName("é".repeat(70)), "é".repeat(64));
 });
