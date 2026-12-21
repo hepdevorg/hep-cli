@@ -2,7 +2,6 @@ package cli
 
 import (
 	"encoding/json"
-	"errors"
 	"fmt"
 	"io"
 	"net/http"
@@ -19,6 +18,16 @@ import (
 )
 
 func (r *brainRun) jsonRequest(cmd *cobra.Command, method, target string, body []byte) (brainclient.JSONResult, error) {
+	result, err := r.jsonExchange(cmd, method, target, body)
+
+	return result, brainError(err, r.profile.Name)
+}
+
+func (r *brainRun) jsonExchange(
+	cmd *cobra.Command,
+	method, target string,
+	body []byte,
+) (brainclient.JSONResult, error) {
 	endpoint, ok := brainclient.ParseEndpoint(method, target)
 	if !ok {
 		return brainclient.JSONResult{}, exit.New(exit.Usage, "provide a supported Brain API method and /v1 path")
@@ -26,17 +35,8 @@ func (r *brainRun) jsonRequest(cmd *cobra.Command, method, target string, body [
 
 	ctx := cmd.Context()
 
-	return brainRequest(ctx, r, func(token string) (brainclient.JSONResult, error) {
-		response, err := r.client.JSON(ctx, token, endpoint, body)
-		if err != nil && strings.HasSuffix(target, ":approve") {
-			var problem *brainclient.Problem
-			if errors.As(err, &problem) && problem.Status == http.StatusForbidden && problem.Code == "access_denied" {
-				return response, exit.New(exit.Auth, "Brain requires a maintainer for this scope. "+
-					"If this is your proposal, review it in the Brain console instead of the CLI.")
-			}
-		}
-
-		return response, err
+	return brainBearerRequest(ctx, r, func(token string) (brainclient.JSONResult, error) {
+		return r.client.JSON(ctx, token, endpoint, body)
 	})
 }
 

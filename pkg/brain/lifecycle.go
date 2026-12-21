@@ -5,6 +5,7 @@ import (
 	"net/http"
 	"regexp"
 	"strconv"
+	"strings"
 
 	"github.com/bytedance/sonic"
 )
@@ -13,10 +14,10 @@ var revisionETag = regexp.MustCompile(`^"[1-9][0-9]*"$`)
 
 // Revise applies an item lifecycle operation to exactly the quoted revision.
 // Retire addresses a vault path; the other operations address stable IDs.
+// A restore that needs approval returns a *ProposalReceipt error.
 func (c *Client) Revise(
 	ctx context.Context,
-	bearer, action, target, match, to string,
-	keepLocal bool,
+	bearer, action, target, match string,
 ) (Receipt, error) {
 	if !revisionETag.MatchString(match) {
 		return Receipt{}, ErrResponse
@@ -31,7 +32,7 @@ func (c *Client) Revise(
 
 	path := "/v1/items/" + target + ":" + action
 	if action == "retire" {
-		if !ValidPath(target) {
+		if !ValidPath(target) || (!strings.HasPrefix(target, "/me/") && !strings.HasPrefix(target, "/people/")) {
 			return Receipt{}, ErrResponse
 		}
 
@@ -42,39 +43,19 @@ func (c *Client) Revise(
 
 	headers := http.Header{"Accept": {jsonType}, "If-Match": {match}}
 
-	var (
-		body     []byte
-		statuses []int
-	)
+	expected := []int{http.StatusOK}
 
 	switch action {
-	case "retire", "restore":
-		statuses = []int{http.StatusOK, http.StatusAccepted}
+	case "retire":
+	case "restore":
+		expected = append(expected, http.StatusAccepted)
 	case "confirm":
-		statuses = []int{http.StatusNoContent}
-	case "promote":
-		if !ValidScope(to) {
-			return Receipt{}, ErrResponse
-		}
-
-		var err error
-
-		body, err = sonic.Marshal(struct {
-			To        string `json:"to"`
-			KeepLocal bool   `json:"keep_local,omitempty"`
-		}{to, keepLocal})
-		if err != nil {
-			return Receipt{}, err
-		}
-
-		headers.Set("Content-Type", jsonType)
-
-		statuses = []int{http.StatusAccepted}
+		expected = []int{http.StatusNoContent}
 	default:
 		return Receipt{}, ErrResponse
 	}
 
-	data, reply, status, err := c.exchange(ctx, method, path, bearer, body, headers, statuses...)
+	data, reply, status, err := c.exchange(ctx, method, path, bearer, nil, headers, expected...)
 	if err != nil {
 		return Receipt{}, err
 	}
@@ -84,15 +65,15 @@ func (c *Client) Revise(
 		return Receipt{ID: target, Revision: revision, State: "confirmed", ETag: match}, nil
 	case http.StatusAccepted:
 		return Receipt{}, proposalReceipt(data, reply)
-	default:
-		var receipt Receipt
-		if sonic.Unmarshal(data, &receipt) != nil || !ValidID(receipt.ID) || receipt.Revision < 1 ||
-			receipt.State == "" {
-			return Receipt{}, ErrResponse
-		}
-
-		receipt.ETag = reply.Get("ETag")
-
-		return receipt, nil
 	}
+
+	var receipt Receipt
+	if sonic.Unmarshal(data, &receipt) != nil || !ValidID(receipt.ID) || receipt.Revision < 1 ||
+		receipt.State == "" {
+		return Receipt{}, ErrResponse
+	}
+
+	receipt.ETag = reply.Get("ETag")
+
+	return receipt, nil
 }

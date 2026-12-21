@@ -1,6 +1,7 @@
 package cli_test
 
 import (
+	"bufio"
 	"io"
 	"net/http"
 	"net/http/httptest"
@@ -427,10 +428,7 @@ type hepmServer struct {
 	// later refresh for hepm is refused.
 	sessions, denyReopen atomic.Bool
 	initializes          atomic.Int64
-	// answered is closed once the first request is answered.
-	answered     chan struct{}
-	answeredOnce atomic.Bool
-	seen         atomic.Pointer[[]string]
+	seen                 atomic.Pointer[[]string]
 }
 
 // denyAccess answers 403 access_denied, an RFC 9457 problem with no
@@ -452,7 +450,7 @@ func denyAccess(t *testing.T, w http.ResponseWriter) {
 func newHepmServer(t *testing.T, issuer *fakeIssuer) *hepmServer {
 	t.Helper()
 
-	h := &hepmServer{issuer: issuer, answered: make(chan struct{})}
+	h := &hepmServer{issuer: issuer}
 	h.Server = httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
 		if r.Method != http.MethodPost {
 			w.WriteHeader(http.StatusMethodNotAllowed)
@@ -500,14 +498,6 @@ func newHepmServer(t *testing.T, issuer *fakeIssuer) *hepmServer {
 		if _, err := w.Write([]byte(`{"jsonrpc":"2.0","id":1,"result":{"protocolVersion":"2025-11-25",` +
 			`"capabilities":{},"serverInfo":{"name":"hepm","version":"1"}}}`)); err != nil {
 			t.Error(err)
-		}
-
-		if h.answeredOnce.CompareAndSwap(false, true) {
-			if flusher, ok := w.(http.Flusher); ok {
-				flusher.Flush()
-			}
-
-			close(h.answered)
 		}
 	}))
 	t.Cleanup(h.Close)
@@ -697,6 +687,25 @@ func TestHepmReopenDenied(t *testing.T) {
 	stdin, input := io.Pipe()
 	f.stdin = stdin
 
+	// hep's answers, read as a harness reads them. hep binds the session it opened before it
+	// answers initialize, so the next request is written only after that answer, not once
+	// hepm has sent it.
+	answers, output := io.Pipe()
+	f.stdout = output
+	first := make(chan string, 1)
+
+	go func() {
+		lines := bufio.NewReader(answers)
+		if line, err := lines.ReadString('\n'); err == nil {
+			first <- line
+		}
+
+		// The later answers are drained so hep's writes never block.
+		if _, err := io.Copy(io.Discard, lines); err != nil {
+			t.Error(err)
+		}
+	}()
+
 	type result struct {
 		stdout, stderr string
 		code           int
@@ -707,6 +716,10 @@ func TestHepmReopenDenied(t *testing.T) {
 	go func() {
 		stdout, stderr, code := f.run("", "mcp", "serve", "--server", "hepm", "--auth", "login")
 		done <- result{stdout, stderr, code}
+
+		if err := output.Close(); err != nil {
+			t.Error(err)
+		}
 	}()
 
 	if _, err := io.WriteString(input, initialize); err != nil {
@@ -714,7 +727,10 @@ func TestHepmReopenDenied(t *testing.T) {
 	}
 
 	select {
-	case <-hepm.answered:
+	case answer := <-first:
+		if !strings.Contains(answer, `"serverInfo":{"name":"hepm"`) {
+			t.Fatalf("initialize was answered with %q", answer)
+		}
 	case <-time.After(10 * time.Second):
 		t.Fatal("initialize was not answered")
 	}

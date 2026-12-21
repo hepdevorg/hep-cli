@@ -164,7 +164,9 @@ func (b *bridge) forward(ctx context.Context, msg *message) bool {
 			return false
 		}
 
-		defer func() { b.endSubscribe(msg.accepted) }()
+		msg.subscribing = true
+
+		defer b.settleSubscribe(msg)
 	}
 
 	// The harness's initialize opens the session; the bridge keeps it to open another one
@@ -317,9 +319,11 @@ func (b *bridge) fail(ctx context.Context, msg *message, code int, text string) 
 }
 
 // answer writes the final line for msg, retiring its request first so a cancellation that
-// arrives after it cancels nothing.
+// arrives after it cancels nothing, and settling its subscription so the harness's next
+// request sees whether the server accepted it.
 func (b *bridge) answer(ctx context.Context, msg *message, line []byte) {
 	b.retire(msg)
+	b.settleSubscribe(msg)
 	b.emit(ctx, line)
 }
 

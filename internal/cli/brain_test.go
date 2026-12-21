@@ -236,7 +236,7 @@ func TestBrainVaultUsesSharedSignIn(t *testing.T) {
 
 	f := newFixture(t)
 
-	var reads, votes atomic.Int32
+	var reads, withdrawals atomic.Int32
 
 	server := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
 		bearer := r.Header.Get("Authorization")
@@ -259,12 +259,12 @@ func TestBrainVaultUsesSharedSignIn(t *testing.T) {
 		case "GET /v1/scopes":
 			w.Header().Set("Content-Type", "application/json")
 			fmt.Fprint(w, `{"scopes":[{"id":"me","path":"/me"}]}`)
-		case "POST " + brainProposalRoute + ":approve":
-			if votes.Add(1) == 1 {
+		case "POST " + brainProposalRoute + ":withdraw":
+			if withdrawals.Add(1) == 1 {
 				w.Header().Set("Content-Type", "application/json")
 				fmt.Fprintf(
 					w,
-					`{"id":%q,"action":"update","state":"pending","approvals":1,"required":2}`,
+					`{"id":%q,"action":"update","state":"withdrawn"}`,
 					brainProposalID,
 				)
 
@@ -303,15 +303,15 @@ func TestBrainVaultUsesSharedSignIn(t *testing.T) {
 		t.Fatal("could not read Brain scopes on the shared sign-in")
 	}
 
-	out := f.mustRun("", "--qa", "brain", "proposals", "approve", brainProposalID)
-	if !strings.Contains(out, "1/2 approvals") || votes.Load() != 1 {
-		t.Fatalf("approval did not use the shared sign-in: %s", out)
+	out := f.mustRun("", "--qa", "brain", "proposals", "withdraw", brainProposalID)
+	if !strings.Contains(out, "withdrawn") || withdrawals.Load() != 1 {
+		t.Fatalf("withdrawal did not use the shared sign-in: %s", out)
 	}
 
-	out, stderr, code = f.run("", "--qa", "brain", "proposals", "approve", brainProposalID)
-	if code != int(exit.Auth) || out != "" || !strings.Contains(stderr, "Brain console") ||
-		strings.Contains(stderr, "hep login") || strings.Contains(stderr, "private detail") || votes.Load() != 2 {
-		t.Fatalf("permission denial sent the reviewer back to login: %d, %s", code, stderr)
+	out, stderr, code = f.run("", "--qa", "brain", "proposals", "withdraw", brainProposalID)
+	if code != int(exit.Auth) || out != "" || !strings.Contains(stderr, "refused access") ||
+		strings.Contains(stderr, "hep login") || strings.Contains(stderr, "private detail") || withdrawals.Load() != 2 {
+		t.Fatalf("permission denial sent the author back to login: %d, %s", code, stderr)
 	}
 
 	if got := listOf(
@@ -480,16 +480,16 @@ func TestBrainVaultDoesNotFollowRedirects(t *testing.T) {
 	brainExecute(t, env, "", exit.Failure, "cat", "/me/learnings/note.md")
 }
 
-func TestBrainVaultApprovalFloor(t *testing.T) {
+func TestBrainSharedWriteRequiresCapture(t *testing.T) {
 	env := brainFixture(t, func(w http.ResponseWriter, _ *http.Request) {
 		w.Header().Set("Content-Type", "application/problem+json")
 		w.WriteHeader(http.StatusConflict)
-		fmt.Fprint(w, `{"code":"approval_required","floor":"untrusted_origin","detail":"`+brainFixtureKey+`"}`)
+		fmt.Fprint(w, `{"code":"capture_required","detail":"`+brainFixtureKey+`"}`)
 	})
 
-	out, stderr := brainExecute(t, env, "---\ntitle: note\n---\n", exit.Waiting, "write", "/company/learnings/note.md")
-	if out != "" || !strings.Contains(stderr, "untrusted origin") {
-		t.Fatal("the refused write did not report its approval floor")
+	out, stderr := brainExecute(t, env, "---\ntitle: note\n---\n", exit.Conflict, "write", "/company/learnings/note.md")
+	if out != "" || !strings.Contains(stderr, "brain capture") {
+		t.Fatal("the refused shared write did not explain how to capture")
 	}
 }
 
