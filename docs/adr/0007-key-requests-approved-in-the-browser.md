@@ -4,7 +4,7 @@ Status: proposed (2026-12-21). Needs an Accounts ADR for the key request contrac
 ([planning#449](https://github.com/hepdevorg/planning/issues/449)) and builds on
 [planning#334](https://github.com/hepdevorg/planning/issues/334) (the approval page reuses its
 name, expiration and permission design). Extends [ADR 0005](0005-scoped-workspace-keys.md)
-decision 4 (keys came only from the Accounts console) and [ADR 0001](0001-hep-cli-architecture.md)
+(whose keys come only from the Accounts console) and [ADR 0001](0001-hep-cli-architecture.md)
 §4 (where secrets live).
 
 ## Context
@@ -40,8 +40,10 @@ to what it accepts from the device client `hep`, which today is reading the pers
 person of that sign-in can approve, and only the hep that asked can redeem.
 
 The request names its workspace: the one the sign-in selected, or another membership with
-`--workspace`. That applies to this request alone and never changes the selection, which every
-terminal and running `hep mcp serve` of the OS account shares.
+`--workspace`. It never changes the selection, which every terminal and running `hep mcp serve`
+of the OS account shares. The stored key does decide the workspace of its own product's
+commands, because a stored key comes before the sign-in (ADR 0005 decision 4). When that is not
+the selected workspace, hep says so as it stores the key.
 
 ```mermaid
 sequenceDiagram
@@ -51,7 +53,7 @@ sequenceDiagram
     participant ACC as hepos Accounts
     participant B as Browser
     A->>H: hep key request todo
-    H->>ACC: create request (sign-in token, grants, name, expiry, SHA-256 of redemption secret)
+    H->>ACC: create request (sign-in token, workspace, product, grants, name, expiry, SHA-256 of redemption secret)
     ACC-->>H: request ID, approval URL, display code, expires in 10 min
     H->>B: open the approval URL (and print it with the code)
     B->>ACC: fresh sign-in, review, narrow, approve or deny
@@ -59,14 +61,15 @@ sequenceDiagram
         H->>ACC: redeem (sign-in token, redemption secret)
         ACC-->>H: pending, denied, expired, or the key until acknowledged
     end
-    H->>S: store the key under the product
+    H->>S: store the key beside the request
     H->>ACC: acknowledge (request ID, redemption secret)
+    H->>S: put the key under the product
     H-->>A: key ID, name, granted permissions, expiry (never the key)
 ```
 
-- **Request.** hep sends the product, grants, name, expiry, and what is asking: hep's version,
-  OS, the device name hep already sends at sign-in, and an optional `--for <label>` such as the
-  agent's name. It also sends the SHA-256 of 32 random bytes it keeps: the redemption secret,
+- **Request.** hep sends the workspace, product, grants, name, expiry, and what is asking: its
+  version, OS, the device name it already sends at sign-in, and an optional `--for <label>`
+  such as the agent's name. It also sends the SHA-256 of 32 random bytes it keeps: the redemption secret,
   the same proof shape as accounts ADR 0020's runner cleanup proof. Grants default to the
   product's minimum (Gateway harnesses: `gateway.read`, `gateway.execute`; Registry:
   `registry.read`, `registry.install`, per ADR 0005 decision 3). `--grant` names others from
@@ -105,11 +108,17 @@ under `exit.Hold`, as storing a rotated refresh token does. If storing the key f
 revokes it with the redemption secret and exits `blocked`; if hep cannot reach Accounts either,
 the missing acknowledgement revokes it. An approved key is never left live and unknown.
 
+Acknowledging is idempotent. Until it succeeds hep keeps the new key beside the request, not
+under the product, so a key `--replace` would overwrite stays in use. If the acknowledgement
+does not get through, hep exits `failure` and names `--resume`, which acknowledges again and
+then puts the key in place, or reports that Accounts revoked it and drops it.
+
 Exit codes keep ADR 0001's meanings:
 
 | Outcome | Exit |
 |---|---|
 | Approved and stored | `ok` |
+| Stored, but the acknowledgement did not get through | `failure`; the message names `--resume` |
 | Denied | `rejected` |
 | The request expired undecided | `auth`, as an expired sign-in code; the message names `hep key request` |
 | hep stopped waiting (`--timeout`), or `--no-wait` | `waiting`; the message names `--resume` |
@@ -161,7 +170,7 @@ commands against a fake Accounts in fixture homes, as the issuer fixture does fo
    - This ADR accepted.
    - The Accounts ADR for key requests accepted: endpoints, the `hep` client's access, rate
      limits (pending requests and creations per sign-in), audit events for create, approve,
-     deny, redeem, expire and cancel.
+     deny, redeem, acknowledge, expire, cancel and revoke.
    - #334's design approved, since the page reuses it.
 1. **Accounts.**
    - Request, approval page, redemption, acknowledgement, cancel and revoke.
@@ -174,10 +183,10 @@ commands against a fake Accounts in fixture homes, as the issuer fixture does fo
    - The command, product presets, browser and display code, polling, storage, `--workspace`,
      `--replace` (stores the new key; the old one stays live until phase 5), `--timeout`,
      `--no-wait`, `--resume`, `--json`, docs and glossary.
-   - Tests cover: approved, narrowed, denied and expired requests; a lost redemption answer; an
-     approval URL off the Accounts origin (refused, not opened); Ctrl+C cancelling the request;
-     a failed store revoking the key; `--workspace` leaving the selection alone; and no key in
-     stdout, stderr or `--json`.
+   - Tests cover: approved, narrowed, denied and expired requests; a lost redemption answer; a
+     lost acknowledgement, with and without `--replace`; an approval URL off the Accounts
+     origin (refused, not opened); Ctrl+C cancelling the request; a failed store revoking the
+     key; `--workspace` leaving the selection alone; and no key in stdout, stderr or `--json`.
 3. **Installs request instead of prompting.** `hep install --auth key` and `hep key store`
    without a stored key offer the request in a terminal; `--key-stdin` and the no-echo paste
    stay for keys made elsewhere.
@@ -190,8 +199,9 @@ commands against a fake Accounts in fixture homes, as the issuer fixture does fo
    - Expiry warnings in `hep status`.
    - `hep key request --replace` stores the new key, then revokes the old one.
    - `hep key revoke`.
-   - Both revoke only keys hep got through a request. For a key made in the console, hep has no
-     metadata and names the Accounts page to revoke it on.
+   - Both revoke only keys hep got through a request, with the sign-in that requested them and
+     the request ID. For a key made in the console, hep has no metadata and names the Accounts
+     page to revoke it on.
 
 ## Consequences
 
