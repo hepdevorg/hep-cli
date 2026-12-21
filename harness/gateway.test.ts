@@ -1002,6 +1002,43 @@ void describe("models", () => {
     assert.deepEqual(status.models, { ok: true, count: 2, checked_at: new Date(clock.now()).toISOString() });
   });
 
+  void test("only a valid workspace from a successful catalog is retained, independently of display claims", async () => {
+    const file = join(await statusDir(), "pi-qa.json");
+    const id = "d6dbce16-13ae-4112-80ce-04089a7d22a4";
+    let header = id.toUpperCase();
+    const client = createGateway(testProfile({ status_file: file }), {
+      fetch: () => Promise.resolve(Response.json({ data: [] }, { headers: { "Hep-Workspace-ID": header } })),
+    });
+    const token = jwt({ sub: "one", wid: "display-only" });
+
+    await client.signedIn(token);
+    await client.models(token);
+    await client.signedIn(token);
+    assert.equal((await readStatus(file)).models?.workspace_id, id);
+    await client.signedIn(jwt({ sub: "two", wid: "display-only" }));
+    assert.equal((await readStatus(file)).models, null);
+
+    for (header of ["private-secret", `${id}, ${id}`, "00000000-0000-0000-0000-000000000000"]) {
+      await client.models("access");
+      assert.equal((await readStatus(file)).models?.workspace_id, undefined);
+      assert.ok(!(await readFile(file, "utf8")).includes(header));
+    }
+  });
+
+  void test("a catalog completing after a sign-out cannot restore workspace evidence", async () => {
+    const file = join(await statusDir(), "omp-qa.json");
+    const pending = Promise.withResolvers<Response>();
+    const client = createGateway(testProfile({ status_file: file }), { fetch: () => pending.promise });
+
+    await client.signedIn(jwt({ sub: "one", wid: "previous" }));
+    const listing = client.models("access");
+
+    await client.signedOut();
+    pending.resolve(Response.json({ data: [] }, { headers: { "Hep-Workspace-ID": "d6dbce16-13ae-4112-80ce-04089a7d22a4" } }));
+    await listing;
+    assert.equal((await readStatus(file)).models, null);
+  });
+
   void test("a refused listing is recorded without the token", async () => {
     const dir = await statusDir();
     const statusFile = join(dir, "omp-qa.json");

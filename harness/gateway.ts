@@ -442,6 +442,7 @@ type Discovery = Readonly<Record<string, unknown>>;
 
 type Reply = {
   readonly status: number;
+  readonly headers: Headers;
   readonly body: unknown;
 };
 
@@ -488,7 +489,7 @@ export function createGateway(profile: Profile, options: GatewayOptions = {}): G
       body = undefined;
     }
 
-    return { status: response.status, body };
+    return { status: response.status, headers: response.headers, body };
   }
 
   function post(url: URL, form: Record<string, string>, signal?: AbortSignal): Promise<Reply> {
@@ -871,6 +872,7 @@ export function createGateway(profile: Profile, options: GatewayOptions = {}): G
     hostTokens: (tokens, hostSkewMs, pastExpiry) => hostTokens(tokens, hostSkewMs, now(), pastExpiry),
 
     async models(accessToken, signal) {
+      const observation = status.beginListing();
       const url = new URL("/v1/models?view=harness", profile.gateway);
       let reply: Reply;
 
@@ -888,7 +890,7 @@ export function createGateway(profile: Profile, options: GatewayOptions = {}): G
           signal,
         );
       } catch (error) {
-        await status.models(undefined, error instanceof GatewayError ? error.message : "model list failed");
+        await status.models(observation, { error: error instanceof GatewayError ? error.message : "model list failed" });
         throw error;
       }
 
@@ -909,13 +911,13 @@ export function createGateway(profile: Profile, options: GatewayOptions = {}): G
           failure = new GatewayError("protocol", `hepos Gateway: ${profile.gateway} answered an invalid model list`);
         }
 
-        await status.models(undefined, failure.message);
+        await status.models(observation, { error: failure.message });
         throw failure;
       }
 
       const { models } = harnessView(data);
 
-      await status.models(models.length);
+      await status.models(observation, { count: models.length, workspace_id: workspaceID(reply.headers.get("Hep-Workspace-ID")) });
 
       return models;
     },
@@ -1303,8 +1305,23 @@ export type Status = {
   readonly session_expires_hint: null;
   readonly access_expires_at: string | null;
   readonly updated_at: string;
-  readonly models: { readonly ok: boolean; readonly count: number; readonly checked_at: string; readonly error?: string } | null;
+  readonly models: {
+    readonly ok: boolean;
+    readonly count: number;
+    readonly checked_at: string;
+    readonly error?: string;
+    /** The workspace the Gateway admitted for this listing, never the token's display hint. */
+    readonly workspace_id?: string;
+  } | null;
 };
+
+function workspaceID(value: unknown): string | undefined {
+  return typeof value === "string" &&
+    /^[0-9a-f]{8}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{12}$/i.test(value) &&
+    value !== "00000000-0000-0000-0000-000000000000"
+    ? value.toLowerCase()
+    : undefined;
+}
 
 // StatusFile writes profile.status_file (when set): directory mode 0700, file
 // mode 0600, replaced atomically. Writes are chained so each one merges the
@@ -1313,6 +1330,7 @@ class StatusFile {
   private readonly profile: Profile;
   private readonly now: () => number;
   private chain: Promise<void> = Promise.resolve();
+  private generation = 0;
 
   constructor(profile: Profile, now: () => number) {
     this.profile = profile;
@@ -1324,16 +1342,23 @@ class StatusFile {
   }
 
   signedIn(claims: Claims, accessExpiresAt: number | undefined): Promise<void> {
+    this.generation++;
+    const subject = claims.sub === undefined ? null : displayText(claims.sub);
+    const workspace = claims.wid === undefined ? null : displayText(claims.wid);
+
     return this.update((current) => ({
       ...current,
       signed_in: true,
-      subject: claims.sub === undefined ? null : displayText(claims.sub),
-      workspace: claims.wid === undefined ? null : displayText(claims.wid),
+      subject,
+      workspace,
+      models: subject && workspace && current.subject === subject && current.workspace === workspace ? current.models : null,
       access_expires_at: accessExpiresAt === undefined ? null : new Date(accessExpiresAt).toISOString(),
     }));
   }
 
   signedOut(): Promise<void> {
+    this.generation++;
+
     return this.update((current) => ({
       ...current,
       signed_in: false,
@@ -1344,15 +1369,23 @@ class StatusFile {
     }));
   }
 
-  models(count: number | undefined, error?: string): Promise<void> {
+  beginListing(): number {
+    this.generation++;
+
+    return this.generation;
+  }
+
+  models(observation: number, result: { count: number; workspace_id?: string } | { error: string }): Promise<void> {
+    // A sign-in, sign-out or newer request supersedes even a successful late response.
+    if (observation !== this.generation) return Promise.resolve();
     const checkedAt = new Date(this.now()).toISOString();
 
     return this.update((current) => ({
       ...current,
       models:
-        count === undefined
-          ? { ok: false, count: current.models?.count ?? 0, checked_at: checkedAt, error: (error ?? "failed").slice(0, 200) }
-          : { ok: true, count, checked_at: checkedAt },
+        "error" in result
+          ? { ok: false, count: current.models?.count ?? 0, checked_at: checkedAt, error: result.error.slice(0, 200) }
+          : { ok: true, ...result, checked_at: checkedAt },
     }));
   }
 
@@ -1419,6 +1452,7 @@ class StatusFile {
             ? null
             : {
                 ok: models.ok === true,
+                workspace_id: models.ok === true ? workspaceID(models.workspace_id) : undefined,
                 count: typeof models.count === "number" ? models.count : 0,
                 checked_at: typeof models.checked_at === "string" ? models.checked_at : empty.updated_at,
                 ...(typeof models.error === "string" ? { error: models.error } : {}),
