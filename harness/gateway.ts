@@ -872,7 +872,7 @@ export function createGateway(profile: Profile, options: GatewayOptions = {}): G
     hostTokens: (tokens, hostSkewMs, pastExpiry) => hostTokens(tokens, hostSkewMs, now(), pastExpiry),
 
     async models(accessToken, signal) {
-      const observation = status.beginListing();
+      const observation = status.beginListing(decodeClaims(accessToken));
       const url = new URL("/v1/models?view=harness", profile.gateway);
       let reply: Reply;
 
@@ -1323,6 +1323,13 @@ function workspaceID(value: unknown): string | undefined {
     : undefined;
 }
 
+/** One model listing: this process's request count when it started, and whose sign-in it ran on. */
+type Listing = {
+  readonly generation: number;
+  readonly subject: string | null;
+  readonly workspace: string | null;
+};
+
 // StatusFile writes profile.status_file (when set): directory mode 0700, file
 // mode 0600, replaced atomically. Writes are chained so each one merges the
 // previous; a failed write never fails sign-in, it only leaves status stale.
@@ -1369,36 +1376,49 @@ class StatusFile {
     }));
   }
 
-  beginListing(): number {
+  /** Starts a listing with the access token's claims, the sign-in its result belongs to. */
+  beginListing(claims: Claims): Listing {
     this.generation++;
 
-    return this.generation;
+    return {
+      generation: this.generation,
+      subject: claims.sub === undefined ? null : displayText(claims.sub),
+      workspace: claims.wid === undefined ? null : displayText(claims.wid),
+    };
   }
 
-  models(observation: number, result: { count: number; workspace_id?: string } | { error: string }): Promise<void> {
-    // A sign-in, sign-out or newer request supersedes even a successful late response.
-    if (observation !== this.generation) return Promise.resolve();
+  models(observation: Listing, result: { count: number; workspace_id?: string } | { error: string }): Promise<void> {
+    // A sign-in, sign-out or newer request in this process supersedes even a successful late response.
+    if (observation.generation !== this.generation) return Promise.resolve();
     const checkedAt = new Date(this.now()).toISOString();
 
-    return this.update((current) => ({
-      ...current,
-      models:
-        "error" in result
-          ? { ok: false, count: current.models?.count ?? 0, checked_at: checkedAt, error: result.error.slice(0, 200) }
-          : { ok: true, ...result, checked_at: checkedAt },
-    }));
+    return this.update((current) =>
+      // Another process sharing the status file may have signed in or out since: the result is not its.
+      current.subject !== observation.subject || current.workspace !== observation.workspace
+        ? null
+        : {
+            ...current,
+            models:
+              "error" in result
+                ? { ok: false, count: current.models?.count ?? 0, checked_at: checkedAt, error: result.error.slice(0, 200) }
+                : { ok: true, ...result, checked_at: checkedAt },
+          },
+    );
   }
 
   private update(
-    change: (current: Status) => Omit<Status, "updated_at" | "version" | "client_id" | "session_expires_hint">,
+    change: (current: Status) => Omit<Status, "updated_at" | "version" | "client_id" | "session_expires_hint"> | null,
   ): Promise<void> {
     const file = this.profile.status_file;
     if (file === undefined) return Promise.resolve();
 
     this.chain = this.chain.then(async () => {
       try {
+        const changed = change(await this.read(file));
+        if (changed === null) return;
+
         const next: Status = {
-          ...change(await this.read(file)),
+          ...changed,
           version: 1,
           client_id: this.profile.client_id,
           session_expires_hint: null,

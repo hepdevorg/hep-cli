@@ -1039,6 +1039,26 @@ void describe("models", () => {
     assert.equal((await readStatus(file)).models, null);
   });
 
+  void test("a listing completing after another process signed in records nothing", async () => {
+    const file = join(await statusDir(), "omp-qa.json");
+    const pending = Promise.withResolvers<Response>();
+    const first = createGateway(testProfile({ status_file: file }), { fetch: () => pending.promise });
+    const second = createGateway(testProfile({ status_file: file }));
+    const one = jwt({ sub: "one", wid: "first" });
+
+    await first.signedIn(one);
+    const listing = first.models(one);
+
+    await second.signedIn(jwt({ sub: "two", wid: "second" }));
+    pending.resolve(Response.json({ data: [] }, { headers: { "Hep-Workspace-ID": "d6dbce16-13ae-4112-80ce-04089a7d22a4" } }));
+    await listing;
+
+    const status = await readStatus(file);
+
+    assert.equal(status.subject, "two");
+    assert.equal(status.models, null);
+  });
+
   void test("a refused listing is recorded without the token", async () => {
     const dir = await statusDir();
     const statusFile = join(dir, "omp-qa.json");
