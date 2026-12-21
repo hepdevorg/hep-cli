@@ -15,8 +15,7 @@ import (
 )
 
 type brainLifecycle struct {
-	action, target, match, to string
-	keepLocal                 bool
+	action, target, match string
 }
 
 func (c *brainCommands) lifecycle(action, short string) *cobra.Command {
@@ -42,13 +41,12 @@ func (c *brainCommands) lifecycle(action, short string) *cobra.Command {
 	cmd.Flags().
 		StringVar(&options.match, "if-match", "", `Require this quoted ETag (for example '"3"'); defaults to the current revision`)
 
-	if action == "promote" {
-		cmd.Flags().StringVar(&options.to, "to", "", "Destination Brain scope root")
-		cmd.Flags().BoolVar(&options.keepLocal, "keep-local", false, "Keep the source after the promotion is approved")
-	}
-
-	if action == "restore" {
-		cmd.Long = "Restore a retired item by stable ID and revision. Retired paths are no longer readable; use the ID from the retire receipt or proposal."
+	switch action {
+	case "retire":
+		cmd.Long = short + ". Use the Brain console to withdraw or restore shared guidance."
+	case "restore":
+		cmd.Long = short + ". A restore that needs approval returns its proposal ID and exits 7. " +
+			"Use the Brain console to withdraw or restore shared guidance."
 	}
 
 	return cmd
@@ -59,8 +57,9 @@ func (c *brainCommands) runLifecycle(cmd *cobra.Command, request brainLifecycle)
 		return exit.New(exit.Usage, `--if-match must be a quoted Brain revision ETag, such as '"3"'`)
 	}
 
-	if request.action == "promote" && !brainclient.ValidScope(request.to) {
-		return exit.New(exit.Usage, "--to must name a Brain scope root, such as /teams/payments")
+	if request.action == "retire" && !strings.HasPrefix(request.target, "/me/") &&
+		!strings.HasPrefix(request.target, "/people/") {
+		return exit.New(exit.Usage, "retire takes a personal path; use the Brain console to withdraw shared guidance")
 	}
 
 	byID := brainclient.ValidID(request.target)
@@ -110,18 +109,10 @@ func (c *brainCommands) runLifecycle(cmd *cobra.Command, request brainLifecycle)
 	}
 
 	ctx := cmd.Context()
-	receipt, err := brainRequest(ctx, run, func(token string) (brainclient.Receipt, error) {
-		return run.client.Revise(
-			ctx,
-			token,
-			request.action,
-			request.target,
-			request.match,
-			request.to,
-			request.keepLocal,
-		)
-	})
 
+	receipt, err := brainRequest(ctx, run, func(token string) (brainclient.Receipt, error) {
+		return run.client.Revise(ctx, token, request.action, request.target, request.match)
+	})
 	if proposal, ok := errors.AsType[*brainclient.ProposalReceipt](err); ok {
 		return printBrainProposalReceipt(cmd, proposal)
 	}

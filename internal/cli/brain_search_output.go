@@ -3,7 +3,9 @@ package cli
 import (
 	"bufio"
 	"fmt"
+	"io"
 	"strings"
+	"time"
 
 	"github.com/spf13/cobra"
 
@@ -46,7 +48,8 @@ func printBrainSearch(cmd *cobra.Command, page *brainclient.SearchResponse) erro
 
 func writeSearchDetails(out *bufio.Writer, item *brainclient.SearchItem) {
 	fmt.Fprintf(out, "%s  %s  revision %d  %s  %s\n", item.ID, terminalText(item.Kind), item.Revision,
-		terminalText(item.Path), terminalText(item.State))
+		terminalText(item.Path), brainStateLabel(item.State))
+	writeBrainTitle(out, item.Title)
 	fmt.Fprintf(out, "  effective=%t  %s\n", *item.Effective, terminalText(item.Reason))
 
 	if !*item.Effective {
@@ -100,4 +103,50 @@ func writeSearchDetails(out *bufio.Writer, item *brainclient.SearchItem) {
 	}
 
 	fmt.Fprintln(out)
+}
+
+// brainStateLabel names an entry's state in words; a suspended entry carries the STOP warning.
+func brainStateLabel(state string) string {
+	switch state {
+	case "provisional":
+		return "Provisional: not yet accepted."
+	case "contested":
+		return "Contested: under dispute."
+	case "suspended":
+		return "Suspended. STOP: do not follow this entry."
+	default:
+		return brainStateWord(state)
+	}
+}
+
+// brainStateWord names a state in one word, for counts.
+func brainStateWord(state string) string {
+	switch state {
+	case "accepted":
+		return "Accepted"
+	case "provisional":
+		return "Provisional"
+	case "contested":
+		return "Contested"
+	case "suspended":
+		return "Suspended"
+	case "retired":
+		return "Retired"
+	case "superseded":
+		return "Superseded"
+	default:
+		return terminalText(state)
+	}
+}
+
+// writeBrainTitle prints an untrusted entry title as a labelled data line.
+func writeBrainTitle(out io.Writer, title string) {
+	if title != "" {
+		fmt.Fprintf(out, "  title: %s\n", terminalText(title))
+	}
+}
+
+// brainTime shows an instant as relative and exact UTC time, such as "2 h ago (2026-…Z)".
+func brainTime(t time.Time) string {
+	return ago(time.Now(), t) + " (" + t.UTC().Format(time.RFC3339) + ")"
 }
