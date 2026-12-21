@@ -53,6 +53,16 @@ func writeSearchDetails(out *bufio.Writer, item *brainclient.SearchItem) {
 		fmt.Fprintln(out, "  Alternative only. Not effective guidance.")
 	}
 
+	if item.Warning != "" {
+		fmt.Fprintf(out, "  Warning: %s\n", terminalText(item.Warning))
+	}
+
+	for i := range item.Objections {
+		objection := &item.Objections[i]
+		fmt.Fprintf(out, "  objection %s  %s  revision %d  %s\n", terminalText(objection.ID),
+			terminalText(objection.Kind), objection.Revision, terminalText(objection.At))
+	}
+
 	fmt.Fprintf(out, "  origin=%s", terminalText(item.Origin))
 
 	field := func(label, value string) {
