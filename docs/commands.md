@@ -11,6 +11,7 @@
 | `hep version --check [--json]` | Also look for a newer hep release and say how to upgrade; see [Update check](#update-check) |
 | `hep install [product]` | Set up hepos products in your harnesses: without a product, pick them (in a terminal; `--yes` takes every one but the Registry, which needs picks), then show what is installed. Products: `gateway` (omp, Claude Code, Codex, OpenCode and Pi), `hepm` and `registry`; `--auth login\|key`, login by default; `--omp-profile <name>\|all` (repeatable) picks [omp profiles](#omp-profiles) |
 | `hep status [--env]` | What hep installed, per product and harness (each omp profile apart): each harness's version, its sign-in or key, the Gateway's `/v1/models` check, drift, and for Claude Code its helper, mapped models and plugin (`--json`: one document keyed by product; see [Claude Code](#claude-code)) |
+| `hep doctor --harness ID --env prod\|qa [--omp-profile NAME] [--probe] [--json]` | [Diagnose one harness](#hep-doctor) without a working model. Offline by default. |
 | `hep uninstall <product>` | Remove a product and restore what was there before, from every omp profile unless `--omp-profile` names some (`--logout` also deletes the product's key, signs hep out once no remaining install uses its sign-in, and for the Gateway signs the harnesses out where possible) |
 | `hep login [--env]`, `hep logout [--env]` | Start or revoke the one human hepos sign-in for that environment |
 | `hep key store\|remove todo\|approvals\|publish\|brain [--env]` | Store or remove a local scoped workspace key without changing the human sign-in |
@@ -934,6 +935,64 @@ who is not the Creator, a workspace owner or admin, or an automation key with `p
 or a Document taken down. With `--json`, a refusal on stderr also names the API's `problem` code.
 
 Run the fixtures with `go test ./internal/cli -run '^TestPublish'`.
+
+### hep doctor
+
+```sh
+hep doctor --harness omp --env qa --omp-profile work
+hep doctor --harness pi --env prod --json
+hep doctor --harness claude-code --env prod --probe
+```
+
+Run this in a terminal even when the harness cannot start. Choose one of `omp`, `pi`,
+`claude-code`, `codex`, `opencode`, `kiro` or `antigravity`. For omp, omit `--omp-profile`
+to use the [active profile](#omp-profiles), or name one (including `default`, not `all`).
+Kiro and Antigravity need no Gateway or Registry installer. Doctor checks the installed
+environment, so unset service URL overrides first.
+
+The default check is local. It reads hep's credentials and installation records, checks
+managed settings for changes, and checks the current checkout's Brain configuration and
+managed instructions block. A block on disk does not prove the instructions are current
+or loaded. Use `hep brain sync --check` separately to compare with Brain.
+It never prompts, opens a browser, starts a harness, changes settings, refreshes credentials
+or sends a model turn. A configured provider need not be selected. Only the running harness
+can confirm its selection, plugin loading and trust, hepm connection, permissions and tool
+discovery, or which instructions actually loaded. `hepm.stdio` describes only a local server
+installed by hep, not the plugin's independent HTTP connection. An empty Registry selection
+is valid. A catalog listing does not verify inference.
+
+`--probe` allows up to three seconds total for read-only Accounts and Gateway requests.
+It uses only already cached, usable hep access tokens for the right audience, or the installed
+Gateway key. Accounts confirms the CLI workspace and product availability. For a provider
+using hep's login or key, Gateway confirms that credential's workspace and lists models.
+Doctor never reads the harness's own OAuth credentials. For omp, Pi and OpenCode in login
+mode, a saved extension report is historical, even if recent: inspect the running harness
+to confirm the current connection. Native Codex login and hepm OAuth also belong to the
+harness. An unavailable probe is not a reason to reset another connection. A service that does
+not offer a check yet answers `unavailable` with `unsupported_by_service` and no action:
+retrying cannot help until the service is updated.
+
+`--json` writes one object with `schema_version: 1`, `environment`, `harness`, `profile`
+(omp only), `observed_at` (UTC RFC 3339) and `checks`. Each check has `id`, `state`,
+`reason`, `source`, and where available `age_seconds`, `action` (a suggested action ID,
+never a command to execute), and `workspace_id`. States are `ok`, `failed`, `pending`,
+`skipped`, `not_applicable`, `unknown`, `unavailable` and `stale`. The scope and observation
+time apply to every check. Extension observations at least one hour old are `stale`;
+newer observations are still not live. Do not treat a historical ID as authorization.
+
+- `cli.session` reports a local credential, not service acceptance. `cli.workspace` and
+  `gateway.workspace` with state `ok` carry authenticated workspace IDs. A local pick,
+  a display name or an empty search never establishes identity.
+- `gateway.comparison` compares only those two live IDs in this report. On
+  `workspace_mismatch`, pause conflicting changes and review the Gateway credential
+  or explicitly switch the CLI. `hep workspaces use` affects **all CLI terminals** for
+  the environment. It does not switch independent grants. Check hepm separately in
+  the running harness and recheck after any switch or reconnect.
+- A report exits `0` even with failed checks; inspect each state. Invalid scope or flags
+  exit `2`, a command failure exits `1`, and interruption exits `130`. If an older hep
+  rejects `doctor`, use the harness's plugin manager and `hep status --env prod` (or `qa`)
+  for installation details. Status can contact services; it is not an offline check or
+  proof of a workspace match. If hep is missing, [install it](install.md) first.
 
 ### hep install
 

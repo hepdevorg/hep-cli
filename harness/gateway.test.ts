@@ -1002,6 +1002,63 @@ void describe("models", () => {
     assert.deepEqual(status.models, { ok: true, count: 2, checked_at: new Date(clock.now()).toISOString() });
   });
 
+  void test("only a valid workspace from a successful catalog is retained, independently of display claims", async () => {
+    const file = join(await statusDir(), "pi-qa.json");
+    const id = "d6dbce16-13ae-4112-80ce-04089a7d22a4";
+    let header = id.toUpperCase();
+    const client = createGateway(testProfile({ status_file: file }), {
+      fetch: () => Promise.resolve(Response.json({ data: [] }, { headers: { "Hep-Workspace-ID": header } })),
+    });
+    const token = jwt({ sub: "one", wid: "display-only" });
+
+    await client.signedIn(token);
+    await client.models(token);
+    await client.signedIn(token);
+    assert.equal((await readStatus(file)).models?.workspace_id, id);
+    await client.signedIn(jwt({ sub: "two", wid: "display-only" }));
+    assert.equal((await readStatus(file)).models, null);
+
+    for (header of ["private-secret", `${id}, ${id}`, "00000000-0000-0000-0000-000000000000"]) {
+      await client.models("access");
+      assert.equal((await readStatus(file)).models?.workspace_id, undefined);
+      assert.ok(!(await readFile(file, "utf8")).includes(header));
+    }
+  });
+
+  void test("a catalog completing after a sign-out cannot restore workspace evidence", async () => {
+    const file = join(await statusDir(), "omp-qa.json");
+    const pending = Promise.withResolvers<Response>();
+    const client = createGateway(testProfile({ status_file: file }), { fetch: () => pending.promise });
+
+    await client.signedIn(jwt({ sub: "one", wid: "previous" }));
+    const listing = client.models("access");
+
+    await client.signedOut();
+    pending.resolve(Response.json({ data: [] }, { headers: { "Hep-Workspace-ID": "d6dbce16-13ae-4112-80ce-04089a7d22a4" } }));
+    await listing;
+    assert.equal((await readStatus(file)).models, null);
+  });
+
+  void test("a listing completing after another process signed in records nothing", async () => {
+    const file = join(await statusDir(), "omp-qa.json");
+    const pending = Promise.withResolvers<Response>();
+    const first = createGateway(testProfile({ status_file: file }), { fetch: () => pending.promise });
+    const second = createGateway(testProfile({ status_file: file }));
+    const one = jwt({ sub: "one", wid: "first" });
+
+    await first.signedIn(one);
+    const listing = first.models(one);
+
+    await second.signedIn(jwt({ sub: "two", wid: "second" }));
+    pending.resolve(Response.json({ data: [] }, { headers: { "Hep-Workspace-ID": "d6dbce16-13ae-4112-80ce-04089a7d22a4" } }));
+    await listing;
+
+    const status = await readStatus(file);
+
+    assert.equal(status.subject, "two");
+    assert.equal(status.models, null);
+  });
+
   void test("a refused listing is recorded without the token", async () => {
     const dir = await statusDir();
     const statusFile = join(dir, "omp-qa.json");
