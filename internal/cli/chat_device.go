@@ -229,7 +229,10 @@ func (c *chatCommands) showChatDeviceApproval(
 	}
 
 	if chooser {
-		if !opened {
+		// Opened means the opener did not fail at once: always name the link.
+		if opened {
+			fmt.Fprintf(cmd.ErrOrStderr(), "hep opened this Accounts link in your browser:\n  %s\n", code.URL)
+		} else {
 			fmt.Fprintf(cmd.ErrOrStderr(), "Could not open the browser. Open this Accounts link:\n  %s\n", code.URL)
 		}
 
