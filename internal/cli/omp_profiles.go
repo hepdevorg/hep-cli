@@ -2,6 +2,7 @@ package cli
 
 import (
 	"context"
+	"fmt"
 	"maps"
 	"slices"
 	"strings"
@@ -107,10 +108,11 @@ func (r *gatewayRun) expandProductOMP(
 }
 
 // pickState is a harness picker's state of harness id from states keyed by
-// install target: an omp line lists each profile's.
-func pickState(states map[string]string, id string) string {
+// install target. Across several omp profiles it is a count, and profiles
+// lists each profile's state, one per line.
+func pickState(states map[string]string, id string) (state, profiles string) {
 	if state, ok := states[id]; ok {
-		return state
+		return state, ""
 	}
 
 	var parts []string
@@ -121,7 +123,14 @@ func pickState(states map[string]string, id string) string {
 		}
 	}
 
-	return strings.Join(parts, "; ")
+	switch len(parts) {
+	case 0:
+		return "", ""
+	case 1:
+		return parts[0], ""
+	}
+
+	return fmt.Sprintf("installed in %d profiles", len(parts)), strings.Join(parts, "\n")
 }
 
 // expandOMP replaces omp in selected with one entry per omp profile to

@@ -634,11 +634,11 @@ func pickHarnesses(
 	installed []*gateway.Install,
 	supported func(gateway.Detected) error,
 ) ([]gateway.Detected, error) {
-	state := map[string]string{}
+	states := map[string]string{}
 	for _, install := range installed {
-		state[install.Target()] = "installed"
+		states[install.Target()] = "installed"
 		if len(gateway.Drift(install)) > 0 {
-			state[install.Target()] = "installed, modified by you"
+			states[install.Target()] = "installed, modified by you"
 		}
 	}
 
@@ -653,7 +653,8 @@ func pickHarnesses(
 		if err := supported(d); err != nil {
 			s.choices[i] = choice{off: err.Error()}
 		} else {
-			s.choices[i] = choice{label: d.Name, state: pickState(state, d.ID), ticked: true}
+			state, profiles := pickState(states, d.ID)
+			s.choices[i] = choice{label: d.Name, state: state, note: profiles, ticked: true}
 		}
 	}
 

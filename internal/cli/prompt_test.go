@@ -231,6 +231,37 @@ func TestGatewayPickerKeys(t *testing.T) {
 	assertSame(t, before, f.snapshot(), "a cancelled pick")
 }
 
+// TestGatewayPickerOMPProfilesInNote: the omp row counts the profiles that
+// have the Gateway and lists each one's state in its note, one per line in
+// the terminal UI and joined in the numbered prompt.
+func TestGatewayPickerOMPProfilesInNote(t *testing.T) {
+	t.Parallel()
+
+	f := newFixture(t)
+	f.withOMPProfiles()
+	f.mustRun("", "install", "gateway", "--yes", "--harness", "omp", "--omp-profile", "all")
+
+	term := f.openTTY()
+	done := term.start(f, "install", "gateway")
+	term.expect("omp 19.1.1  installed in 3 profiles")
+	term.expect("profile default installed")
+	term.expect("profile home installed")
+	term.expect("profile work installed")
+	term.keys("q")
+
+	if code := term.exit(done); code != int(exit.Usage) {
+		t.Fatalf("q = %d:\n%s", code, ansi.Strip(term.seen))
+	}
+
+	f.tty = nil
+
+	_, stderr, _ := f.run("q\n", "install", "gateway")
+	if !strings.Contains(stderr, "[x] omp 19.1.1 (installed in 3 profiles): profile default installed; "+
+		"profile home installed; profile work installed; ") {
+		t.Fatalf("the numbered prompt's omp row:\n%s", stderr)
+	}
+}
+
 // TestGatewayConfirmKeys: the yes/no prompt answers no on Enter, and an
 // arrow moves the answer to yes.
 func TestGatewayConfirmKeys(t *testing.T) {

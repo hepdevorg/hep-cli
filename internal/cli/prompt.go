@@ -19,8 +19,9 @@ import (
 type choice struct {
 	// label names the row; state, when set, follows it ("installed").
 	label, state string
-	// note explains the row: after it in the numbered prompt, under it while
-	// it has the cursor in the terminal UI.
+	// note explains the row, a line per point: after it in the numbered
+	// prompt (lines joined by "; "), under it while it has the cursor in the
+	// terminal UI.
 	note string
 	// off, when set, replaces the row: why it cannot be picked.
 	off    string
@@ -224,7 +225,7 @@ func (c choice) line() string {
 	}
 
 	if c.note != "" {
-		line += ": " + c.note
+		line += ": " + strings.ReplaceAll(c.note, "\n", "; ")
 	}
 
 	return line

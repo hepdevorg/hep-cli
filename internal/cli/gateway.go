@@ -684,7 +684,7 @@ func (r *gatewayRun) pick(
 	installed []*gateway.Install,
 	flags installFlags,
 ) ([]gateway.Detected, error) {
-	state := map[string]string{}
+	states := map[string]string{}
 
 	for _, install := range installed {
 		label := "installed"
@@ -694,7 +694,7 @@ func (r *gatewayRun) pick(
 			label = "installed by hep " + install.HepVersion + ", outdated"
 		}
 
-		state[install.Target()] = label
+		states[install.Target()] = label
 	}
 
 	s := &multiSelect{
@@ -715,7 +715,7 @@ func (r *gatewayRun) pick(
 	}
 
 	for i, d := range detected {
-		s.choices[i] = r.pickChoice(d, pickState(state, d.ID), flags.auth)
+		s.choices[i] = r.pickChoice(d, states, flags.auth)
 		s.choices[i].ticked = s.refuse(i) == nil
 	}
 
@@ -727,8 +727,9 @@ func (r *gatewayRun) pick(
 	return pickedOf(detected, picked), nil
 }
 
-// pickChoice is d's row in the harness picker.
-func (r *gatewayRun) pickChoice(d gateway.Detected, state, auth string) choice {
+// pickChoice is d's row in the harness picker, with its state from states
+// keyed by install target.
+func (r *gatewayRun) pickChoice(d gateway.Detected, states map[string]string, auth string) choice {
 	switch {
 	case !d.Found:
 		return choice{off: d.Name + ": not found on PATH"}
@@ -738,7 +739,13 @@ func (r *gatewayRun) pickChoice(d gateway.Detected, state, auth string) choice {
 		return choice{off: fmt.Sprintf("%s %s: needs %s or later", d.Name, d.Version, d.Min(auth))}
 	}
 
+	state, profiles := pickState(states, d.ID)
+
 	notes := []string{}
+	if profiles != "" {
+		notes = append(notes, profiles)
+	}
+
 	if d.Note != "" {
 		notes = append(notes, d.Note)
 	}
@@ -751,7 +758,7 @@ func (r *gatewayRun) pickChoice(d gateway.Detected, state, auth string) choice {
 		notes = append(notes, r.signInHow(d))
 	}
 
-	return choice{label: d.Name + " " + d.Version.String(), state: state, note: strings.Join(notes, "; ")}
+	return choice{label: d.Name + " " + d.Version.String(), state: state, note: strings.Join(notes, "\n")}
 }
 
 func (r *gatewayRun) confirm(ctx context.Context, question string) (bool, error) {
