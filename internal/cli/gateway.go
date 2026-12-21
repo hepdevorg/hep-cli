@@ -483,7 +483,7 @@ func runInstall(ctx context.Context, env *Env, cmd *cobra.Command, flags install
 	if plan.Changed() && run.interactive() && !flags.yes {
 		run.printSummary(plan.Plans)
 
-		ok, err := run.confirm("Write these changes?")
+		ok, err := run.confirm(ctx, "Write these changes?")
 		if err != nil {
 			return err
 		}
@@ -754,17 +754,8 @@ func (r *gatewayRun) pickChoice(d gateway.Detected, state, auth string) choice {
 	return choice{label: d.Name + " " + d.Version.String(), state: state, note: strings.Join(notes, "; ")}
 }
 
-func (r *gatewayRun) confirm(question string) (bool, error) {
-	fmt.Fprint(r.errOut(), question+" [y/N] ")
-
-	line, err := r.env.readLine()
-	if err != nil && !errors.Is(err, io.EOF) {
-		return false, err
-	}
-
-	answer := strings.ToLower(strings.TrimSpace(line))
-
-	return answer == "y" || answer == "yes", nil
+func (r *gatewayRun) confirm(ctx context.Context, question string) (bool, error) {
+	return r.env.confirm(ctx, r.errOut(), question)
 }
 
 // gatewayKey returns the key to install with and whether it is already
@@ -1102,7 +1093,7 @@ func gatewayUninstallCommand(env *Env) *cobra.Command {
 			if plan.Changed() && run.interactive() && !yes {
 				run.printSummary(plan.Plans)
 
-				ok, err := run.confirm("Remove hepos Gateway from these files?")
+				ok, err := run.confirm(cmd.Context(), "Remove hepos Gateway from these files?")
 				if err != nil {
 					return err
 				}

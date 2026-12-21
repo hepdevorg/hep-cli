@@ -79,7 +79,7 @@ func (r *gatewayRun) installLogin(ctx context.Context, selected []gateway.Detect
 	if plan.Changed() && r.interactive() && !flags.yes {
 		r.printSummary(plan.Plans)
 
-		ok, err := r.confirm("Write these changes?")
+		ok, err := r.confirm(ctx, "Write these changes?")
 		if err != nil {
 			return err
 		}

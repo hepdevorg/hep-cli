@@ -2,7 +2,6 @@ package cli
 
 import (
 	"context"
-	"errors"
 	"fmt"
 	"io"
 	"slices"
@@ -574,11 +573,9 @@ func offerBrain(env *Env, cmd *cobra.Command, envName string) {
 	}
 
 	w := cmd.ErrOrStderr()
-	fmt.Fprintf(w, "\nInitialize hep brain in %s? [y/N] ", root)
+	fmt.Fprintln(w)
 
-	line, err := env.readLine()
-	if answer := strings.ToLower(strings.TrimSpace(line)); err != nil && !errors.Is(err, io.EOF) ||
-		answer != "y" && answer != "yes" {
+	if ok, err := env.confirm(cmd.Context(), w, "Initialize hep brain in "+root+"?"); err != nil || !ok {
 		return
 	}
 

@@ -232,8 +232,8 @@ func (c choice) line() string {
 
 // ---------------------------------------------------------------- terminal UI
 
-// errPickInterrupted is Ctrl+C in the terminal UI, which reads it as a key.
-var errPickInterrupted = exit.New(exit.Interrupted, "interrupted; nothing was changed")
+// errKeyInterrupt is Ctrl+C in the terminal UI, which reads it as a key.
+var errKeyInterrupt = exit.New(exit.Interrupted, "interrupted")
 
 // pickHelp lists the terminal UI's keys.
 const pickHelp = "↑/↓ move · space toggle · a all · enter confirm · q cancel"
@@ -246,11 +246,8 @@ var (
 	pickWarn   = lipgloss.NewStyle().Foreground(lipgloss.Yellow)
 )
 
-// pickUI is the terminal UI: arrows move, space toggles, Enter confirms. It
-// leaves a one-line summary of the answer behind.
-func (env *Env) pickUI(ctx context.Context, w io.Writer, s *multiSelect) ([]int, error) {
-	model := &pickModel{s: s}
-
+// runUI runs model on the terminal: stdin in raw mode, drawn on w.
+func (env *Env) runUI(ctx context.Context, w io.Writer, model tea.Model) error {
 	program := tea.NewProgram(model,
 		tea.WithContext(ctx),
 		tea.WithInput(env.Stdin),
@@ -260,9 +257,20 @@ func (env *Env) pickUI(ctx context.Context, w io.Writer, s *multiSelect) ([]int,
 	)
 	if _, err := program.Run(); err != nil {
 		if ctx.Err() != nil {
-			return nil, ctx.Err()
+			return ctx.Err()
 		}
 
+		return err
+	}
+
+	return nil
+}
+
+// pickUI is the terminal UI: arrows move, space toggles, Enter confirms. It
+// leaves a one-line summary of the answer behind.
+func (env *Env) pickUI(ctx context.Context, w io.Writer, s *multiSelect) ([]int, error) {
+	model := &pickModel{s: s}
+	if err := env.runUI(ctx, w, model); err != nil {
 		return nil, err
 	}
 
@@ -325,7 +333,7 @@ func (m *pickModel) key(key string) tea.Cmd {
 	case "q", "esc":
 		return m.finish(m.s.cancel())
 	case "ctrl+c":
-		return m.finish(errPickInterrupted)
+		return m.finish(errKeyInterrupt)
 	default:
 		if n, err := strconv.Atoi(key); err == nil && n >= 1 && n <= last+1 {
 			m.cursor = n - 1
@@ -505,4 +513,100 @@ func lines(text string) int {
 	}
 
 	return strings.Count(text, "\n") + 1
+}
+
+// ---------------------------------------------------------------- yes/no
+
+// confirm asks question on w and reports a yes; no is the default. In the
+// terminal UI y or n answers, arrows choose and Enter confirms; elsewhere it
+// reads a line ("[y/N]").
+func (env *Env) confirm(ctx context.Context, w io.Writer, question string) (bool, error) {
+	if env.canDraw(w) {
+		model := &confirmModel{question: question}
+		if err := env.runUI(ctx, w, model); err != nil {
+			return false, err
+		}
+
+		return model.yes, model.result
+	}
+
+	fmt.Fprint(w, question+" [y/N] ")
+
+	line, err := env.readLine()
+	if err != nil && !errors.Is(err, io.EOF) {
+		return false, err
+	}
+
+	answer := strings.ToLower(strings.TrimSpace(line))
+
+	return answer == "y" || answer == "yes", nil
+}
+
+// confirmHelp lists the yes/no prompt's keys.
+const confirmHelp = "y/n answer · ←/→ choose · enter confirm"
+
+// confirmModel is the yes/no prompt's state; Bubble Tea owns it while it
+// runs.
+type confirmModel struct {
+	// result is an interrupt; yes is false with it.
+	result   error
+	question string
+	width    int
+	yes      bool
+	done     bool
+}
+
+func (*confirmModel) Init() tea.Cmd { return nil }
+
+func (m *confirmModel) Update(msg tea.Msg) (tea.Model, tea.Cmd) {
+	switch msg := msg.(type) {
+	case tea.WindowSizeMsg:
+		m.width = msg.Width
+	case tea.KeyPressMsg:
+		switch msg.String() {
+		case "y", "Y":
+			m.yes, m.done = true, true
+		case "n", "N", "q", "esc":
+			m.yes, m.done = false, true
+		case "left", "right", "h", "l", "tab", "shift+tab":
+			m.yes = !m.yes
+		case "enter":
+			m.done = true
+		case "ctrl+c":
+			m.yes, m.result, m.done = false, errKeyInterrupt, true
+		}
+	}
+
+	if m.done {
+		return m, tea.Quit
+	}
+
+	return m, nil
+}
+
+func (m *confirmModel) View() tea.View {
+	if m.done {
+		mark, answer := pickFaint.Render("✗"), pickFaint.Render("No")
+		if m.yes {
+			mark, answer = pickOn.Render("✓"), pickAccent.Render("Yes")
+		}
+
+		return tea.NewView(m.wrap(mark+" "+pickBold.Render(m.question)+" "+answer) + "\n")
+	}
+
+	yes, no := pickFaint.Render("Yes"), pickAccent.Underline(true).Render("No")
+	if m.yes {
+		yes, no = pickAccent.Underline(true).Render("Yes"), pickFaint.Render("No")
+	}
+
+	return tea.NewView(m.wrap(pickBold.Render(m.question)+"  "+yes+pickFaint.Render(" / ")+no) + "\n" +
+		pickFaint.Render("  "+confirmHelp))
+}
+
+func (m *confirmModel) wrap(text string) string {
+	if m.width == 0 {
+		return text
+	}
+
+	return ansi.Wrap(text, m.width, "")
 }

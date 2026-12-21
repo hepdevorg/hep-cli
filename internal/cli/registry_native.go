@@ -84,7 +84,7 @@ func runNativeRegistry(env *Env, cmd *cobra.Command, options nativeRegistryOptio
 			return exit.New(exit.Blocked, "use --yes to install without an interactive terminal")
 		}
 
-		ok, err := run.confirm("Install this " + kind + " into the working directory?")
+		ok, err := run.confirm(cmd.Context(), "Install this "+kind+" into the working directory?")
 		if err != nil {
 			return err
 		}

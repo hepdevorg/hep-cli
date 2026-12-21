@@ -245,7 +245,7 @@ func registryInstall(ctx context.Context, env *Env, cmd *cobra.Command, flags in
 		run.printSummary(plan.Plans)
 		run.printActions(actions)
 
-		ok, err := run.confirm("Install these?")
+		ok, err := run.confirm(ctx, "Install these?")
 		if err != nil {
 			return err
 		}

@@ -696,8 +696,10 @@ prompt), one for each picked product in picker order except the Registry (withou
 The pickers (products, harnesses, omp profiles, Registry entries, Brain scopes) take keys:
 ↑/↓ or `j`/`k` move, space or a row's number toggles it, `a` ticks every row (or unticks them all),
 Enter confirms, `q` or Esc cancels and Ctrl+C interrupts. The row under the cursor shows its note,
-such as how to sign in. With stderr redirected or `TERM=dumb`, a picker lists numbered rows instead
-and reads the numbers to toggle as a line.
+such as how to sign in. Yes/no questions ("Write these changes?") answer to `y` or `n`, or ←/→
+then Enter; Enter alone answers no. With stderr redirected or `TERM=dumb`, a picker lists numbered
+rows instead and reads the numbers to toggle as a line, and a yes/no question reads `y` from a line
+(`[y/N]`).
 
 In a terminal (without `--yes` or `--dry-run`), once the products are installed, `hep install`
 also offers hepos Brain for the Git checkout you run it in when that has no `.brain.yaml`: it asks

@@ -1296,7 +1296,7 @@ func (r *gatewayRun) uninstallRegistry(ctx context.Context, names []string, dryR
 				removal.Kind, removal.Name)
 		}
 
-		ok, err := r.confirm("Remove these?")
+		ok, err := r.confirm(ctx, "Remove these?")
 		if err != nil {
 			return err
 		}

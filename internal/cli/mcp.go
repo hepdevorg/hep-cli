@@ -489,7 +489,7 @@ func (p mcpProduct) planAndConfirm(
 	if plan.Changed() && run.interactive() && !flags.yes {
 		run.printSummary(plan.Plans)
 
-		ok, err := run.confirm("Write these changes?")
+		ok, err := run.confirm(ctx, "Write these changes?")
 		if err != nil {
 			return nil, err
 		}
@@ -784,7 +784,7 @@ func (p mcpProduct) uninstallCommand(env *Env) *cobra.Command {
 			if plan.Changed() && run.interactive() && !yes {
 				run.printSummary(plan.Plans)
 
-				ok, err := run.confirm("Remove " + p.name + " from these files?")
+				ok, err := run.confirm(cmd.Context(), "Remove "+p.name+" from these files?")
 				if err != nil {
 					return err
 				}

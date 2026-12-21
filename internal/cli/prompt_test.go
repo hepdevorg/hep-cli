@@ -154,6 +154,7 @@ func (s *screen) exit(done <-chan int) int {
 
 const (
 	keyDown  = "\x1b[B"
+	keyRight = "\x1b[C"
 	keyEnter = "\r"
 )
 
@@ -177,8 +178,9 @@ func TestGatewayPicksOMPProfilesWithKeys(t *testing.T) {
 	term.expect("Already installed, updated too: default")
 	term.keys(keyDown + " " + keyEnter)
 	term.expect("✓ Install into these omp profiles work")
-	term.expect("Write these changes? [y/N]")
-	term.keys("y\n")
+	term.expect("Write these changes?")
+	term.keys("y")
+	term.expect("✓ Write these changes? Yes")
 
 	if code := term.exit(done); code != 0 {
 		t.Fatalf("install = %d:\n%s", code, ansi.Strip(term.seen))
@@ -227,4 +229,36 @@ func TestGatewayPickerKeys(t *testing.T) {
 	}
 
 	assertSame(t, before, f.snapshot(), "a cancelled pick")
+}
+
+// TestGatewayConfirmKeys: the yes/no prompt answers no on Enter, and an
+// arrow moves the answer to yes.
+func TestGatewayConfirmKeys(t *testing.T) {
+	t.Parallel()
+
+	f := newFixture(t)
+	before := f.snapshot()
+	term := f.openTTY()
+
+	done := term.start(f, "install", "gateway", "--harness", "omp")
+	term.expect("Write these changes?")
+	term.expect("y/n answer · ←/→ choose · enter confirm")
+	term.keys(keyEnter)
+	term.expect("✗ Write these changes? No")
+
+	if code := term.exit(done); code != 0 {
+		t.Fatalf("Enter = %d:\n%s", code, ansi.Strip(term.seen))
+	}
+
+	term.expect("hep: cancelled; nothing was changed")
+	assertSame(t, before, f.snapshot(), "a declined install")
+
+	done = term.start(f, "install", "gateway", "--harness", "omp")
+	term.expect("y/n answer · ←/→ choose · enter confirm")
+	term.keys(keyRight + keyEnter)
+	term.expect("✓ Write these changes? Yes")
+
+	if code := term.exit(done); code != 0 || !f.exists(".omp/agent/"+ompExtension) {
+		t.Fatalf("→ Enter = %d:\n%s", code, ansi.Strip(term.seen))
+	}
 }
