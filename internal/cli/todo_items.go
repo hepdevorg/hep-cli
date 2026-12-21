@@ -70,10 +70,11 @@ func (t todoCommands) update() *cobra.Command {
 	var (
 		patch          client.Patch
 		rev            int64
-		priority       int
+		priority       string
 		labels, skills []string
 		covers         []string
 		regate         string
+		prs, removePRs []string
 
 		title, body, acceptance, status, assignee, parent, deferUntil string
 	)
@@ -90,11 +91,14 @@ func (t todoCommands) update() *cobra.Command {
 	flags.StringVar(&body, "body", "", "Replace the body")
 	flags.StringVar(&acceptance, "acceptance", "", "Replace the acceptance criteria")
 	flags.StringVar(&status, "status", "", "Set the status")
-	flags.IntVar(&priority, "priority", 0, "Set the priority")
+	flags.StringVar(&priority, "priority", "",
+		"Set the priority: 0 to 4 or Urgent, High, Medium, Low, Backlog (0 is first in the queue)")
 	flags.StringSliceVar(&labels, "labels", nil, "Replace labels (empty clears)")
 	flags.StringSliceVar(&skills, "skills", nil, "Replace skills (empty clears)")
 	flags.StringSliceVar(&covers, "covers", nil, "Replace the criteria the task covers (AC-1,AC-2; empty clears)")
-	flags.StringVar(&regate, "regate", "", "JSON ask (one question) gating a change to a planned epic (file or -)")
+	flags.StringVar(&regate, "regate", "", "JSON ask (one question) gating a change to a plan (file or -)")
+	flags.StringArrayVar(&prs, "pr", nil, "Pull request URL to link to the item (https; repeatable)")
+	flags.StringArrayVar(&removePRs, "remove-pr", nil, "Pull request URL to unlink from the item (repeatable)")
 	flags.StringVar(&assignee, "assignee", "", "Set the assignee (empty unassigns)")
 	flags.StringVar(&parent, "parent", "", "Set the parent (empty clears)")
 	flags.StringVar(&deferUntil, "defer-until", "", "Defer until an RFC3339 timestamp")
@@ -112,7 +116,31 @@ func (t todoCommands) update() *cobra.Command {
 		patch.Body = todoFlagValue(flags, "body", &body)
 		patch.Acceptance = todoFlagValue(flags, "acceptance", &acceptance)
 		patch.Status = todoFlagValue(flags, "status", &status)
-		patch.Priority = todoFlagValue(flags, "priority", &priority)
+
+		if flags.Changed("priority") {
+			number, err := parseTodoPriority(priority)
+			if err != nil {
+				return err
+			}
+
+			patch.Priority = &number
+		}
+
+		refs, err := todoPullRequests("--pr", prs)
+		if err != nil {
+			return err
+		}
+
+		patch.AddRefs = refs
+
+		for _, raw := range removePRs {
+			if err := todoCheckHTTPS("--remove-pr", raw); err != nil {
+				return err
+			}
+		}
+
+		patch.RemoveRefs = removePRs
+
 		patch.Labels = todoFlagValue(flags, "labels", &labels)
 		patch.Skills = todoFlagValue(flags, "skills", &skills)
 		patch.Covers = todoFlagValue(flags, "covers", &covers)
@@ -297,6 +325,7 @@ type todoLinked struct {
 	Removed bool `json:"removed,omitempty"`
 }
 
+// todoDecision is a decision item with the console link where a person answers it.
 type todoDecision struct {
 	client.Item
 

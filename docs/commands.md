@@ -722,6 +722,7 @@ hep todo claim --env qa TODO-11 --full --json
 hep todo heartbeat --env qa TODO-11 --lease 12
 hep todo show --env qa TODO-11 --full
 hep todo done --env qa TODO-11 --lease 12 --discovered found.json --next --project TODO-10 --json
+hep todo done --env qa TODO-11 --lease 12 --pr https://github.com/hepdevorg/hep-cli/pull/151
 hep todo release --env qa TODO-13 --lease 24 --reason 'Returning to the queue'
 ```
 
@@ -738,6 +739,8 @@ hep todo create --env qa batch.json --json
 hep todo update --env qa TODO-12 --if-rev 8 --defer-until 2026-12-02T15:00:00Z
 hep todo update --env qa TODO-12 --clear-defer
 hep todo update --env qa TODO-12 --covers AC-1,AC-2
+hep todo update --env qa TODO-12 --priority high --pr https://github.com/hepdevorg/hep-cli/pull/151
+hep todo update --env qa TODO-12 --remove-pr https://github.com/hepdevorg/hep-cli/pull/151
 hep todo link --env qa TODO-12 blocks TODO-13
 hep todo link --env qa TODO-12 blocks TODO-13 --remove
 hep todo comment --env qa TODO-12 'The upstream change landed.'
@@ -771,23 +774,33 @@ reads a decision-set JSON object, for example:
 }
 ```
 
-A task under a planned epic names the epic's `AC-<n>` criteria it covers with
+A task under a plan names the plan's `AC-<n>` criteria it covers with
 `"covers":["AC-1"]` on a `create` or `done --discovered` item, or with
 `update --covers AC-1,AC-2` (`--covers=` clears it). A decision of `ask` becomes a plan
-gate with `"approves":{"epic":"TODO-10","revision":3}` and exactly one option keyed
-`approve`. `claim` and `show` print the task's `plan` (epic, approved revision and the
+gate with `"approves":{"plan":"TODO-10","revision":3}` and exactly one option keyed
+`approve`. `claim` and `show` print the task's `plan` (the plan's `id`, approved revision and the
 criteria it covers) in `--json` and in the text output. `invalid_coverage`,
 `plan_approved`, `covered_criteria` and `missing_evidence` answers print the code and a
 fixed hint on stderr, never the server's detail; `plan_approved` exits `4` and the rest
 exit `2`.
 
-Changing the body or acceptance of an approved planned epic needs a gate:
-`update EPIC --acceptance … --regate gate.json` reads a one-question ask (the same JSON as
+Changing the body or acceptance of an approved plan needs a gate:
+`update PLAN --acceptance … --regate gate.json` reads a one-question ask (the same JSON as
 `ask`, `approves` may be left out) and prints the `Gate` decision it asked or revised.
-`done EPIC --lease N --evidence evidence.json` completes a planned epic with a JSON array of
+`done PLAN --lease N --evidence evidence.json` completes a plan with a JSON array of
 `{"criterion":"AC-1","proof":"…"}`, one per criterion. `release ID --lease N --discovered
-FILE` gives the claim back and prints the IDs of the new items it filed. A completed epic's
+FILE` gives the claim back and prints the IDs of the new items it filed. A completed plan's
 `show` lists each criterion's recorded `evidence`.
+
+`update --priority` takes `0` to `4` or a name, case-insensitively: `0` Urgent (first in the
+queue), `1` High, `2` Medium, `3` Low, `4` Backlog. An unknown value is refused before any
+request. `show --full` prints the name; `--json` keeps the number.
+
+`--pr URL` links a pull request to the item (repeatable; an https URL, at most 2,048 bytes) on
+`update`, `done` and `release`; on `done` and `release` it is added to the claimed item in the
+same request. `update --remove-pr URL` unlinks one. A malformed URL is refused before any
+request. A batch item of `create` carries `"refs":[{"url":"…","title":"…"}]`. `show --full`
+prints each reference with who added it and when (`refs` in `--json`).
 
 Use `-` instead of a filename to read JSON from stdin. Use the returned
 decision IDs with `wait` and `show --full`; the `inbox` URL from `ask` or

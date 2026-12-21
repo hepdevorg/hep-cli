@@ -235,7 +235,7 @@ func (c *Client) Heartbeat(ctx context.Context, id string, lease int64, leaseSec
 	return out.ExpiresAt, err
 }
 
-// Release is POST /v1/claims/{id}/release: gives the task or epic back and
+// Release is POST /v1/claims/{id}/release: gives the task or plan back and
 // files the discovered work.
 func (c *Client) Release(ctx context.Context, id string, request Release) (Released, error) {
 	var out Released
@@ -245,8 +245,8 @@ func (c *Client) Release(ctx context.Context, id string, request Release) (Relea
 	return out, err
 }
 
-// Complete is POST /v1/claims/{id}/complete: closes the task or epic (a
-// planned epic needs Evidence), files the discovered work and, with ClaimNext,
+// Complete is POST /v1/claims/{id}/complete: closes the task or plan (a
+// plan needs Evidence), files the discovered work and, with ClaimNext,
 // claims the next task.
 func (c *Client) Complete(ctx context.Context, id string, request Complete) (Completion, error) {
 	var out Completion

@@ -190,6 +190,7 @@ func (t todoCommands) done() *cobra.Command {
 		next     bool
 		file     string
 		evidence string
+		prs      []string
 	)
 
 	cmd := t.operation("done ID", "Complete a claim and optionally file discovered work and claim again", 1, 1,
@@ -203,7 +204,8 @@ func (t todoCommands) done() *cobra.Command {
 	flags.StringVar(&complete.Outcome, "outcome", "", "Completion outcome (done or canceled; default done)")
 	flags.StringVar(&complete.Note, "note", "", "Completion note")
 	flags.StringVar(&file, "discovered", "", "JSON array of new items (file or - for stdin)")
-	flags.StringVar(&evidence, "evidence", "", "JSON array of {criterion, proof} for a planned epic (file or -)")
+	flags.StringVar(&evidence, "evidence", "", "JSON array of {criterion, proof} for a plan (file or -)")
+	flags.StringArrayVar(&prs, "pr", nil, "Pull request URL to link to the item (https; repeatable)")
 	flags.BoolVar(&next, "next", false, "Claim the next matching task in the same operation")
 	todoFilterFlags(flags, &filter)
 
@@ -219,6 +221,13 @@ func (t todoCommands) done() *cobra.Command {
 		if next {
 			complete.ClaimNext = &filter
 		}
+
+		refs, err := todoPullRequests("--pr", prs)
+		if err != nil {
+			return err
+		}
+
+		complete.Refs = refs
 
 		if cmd.Flags().Changed("evidence") {
 			if err := readTodoJSON(cmd, evidence, &complete.Evidence); err != nil {
@@ -240,6 +249,7 @@ func (t todoCommands) release() *cobra.Command {
 	var (
 		release    client.Release
 		discovered string
+		prs        []string
 	)
 
 	cmd := t.operation("release ID", "Give a claimed task back to the queue", 1, 1,
@@ -251,10 +261,18 @@ func (t todoCommands) release() *cobra.Command {
 	cmd.Flags().Int64Var(&release.Lease, "lease", 0, "Fencing token from claim (required)")
 	cmd.Flags().StringVar(&release.Reason, "reason", "", "Reason for giving back the claim")
 	cmd.Flags().StringVar(&discovered, "discovered", "", "JSON array of new items found meanwhile (file or -)")
+	cmd.Flags().StringArrayVar(&prs, "pr", nil, "Pull request URL to link to the item (https; repeatable)")
 	cmd.PreRunE = func(cmd *cobra.Command, _ []string) error {
 		if err := todoLeaseValid(release.Lease, 0, true); err != nil {
 			return err
 		}
+
+		refs, err := todoPullRequests("--pr", prs)
+		if err != nil {
+			return err
+		}
+
+		release.Refs = refs
 
 		if cmd.Flags().Changed("discovered") {
 			return readTodoJSON(cmd, discovered, &release.Discovered)
@@ -335,12 +353,12 @@ func todoError(err error, auth todoAuth) error {
 
 // todoPlanHints are the fixed, actionable hints of the plan problems.
 var todoPlanHints = map[string]string{
-	"invalid_coverage": "a covered criterion is not one of the parent epic's criteria",
+	"invalid_coverage": "a covered criterion is not one of the parent plan's criteria",
 	"plan_approved": "a person approved this plan; change its body or acceptance with " +
 		"`update --regate FILE` to ask for a new approval",
 	"covered_criteria": "the change drops a criterion an open task covers; " +
 		"move the task's coverage first with `update --covers`",
-	"missing_evidence": "complete the epic with `--evidence FILE`: one proof for every current criterion, " +
+	"missing_evidence": "complete the plan with `--evidence FILE`: one proof for every current criterion, " +
 		"each exactly once",
 }
 

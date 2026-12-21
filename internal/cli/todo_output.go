@@ -1,6 +1,7 @@
 package cli
 
 import (
+	"encoding/json"
 	"fmt"
 	"strconv"
 	"strings"
@@ -86,6 +87,11 @@ func printTodo(cmd *cobra.Command, result any) error {
 			text.WriteString("Next claim:\n")
 			writeTodoLean(&text, value.Next)
 		}
+	case client.Item:
+		writeTodoItem(&text, &value)
+	case todoDecision:
+		writeTodoItem(&text, &value.Item)
+		fmt.Fprintf(&text, "Answer in the console: %s\n", todoText(value.Inbox))
 	case todoCreated:
 		writeTodoIDs(&text, "Created", value.IDs)
 	case todoUpdated:
@@ -134,7 +140,10 @@ func writeTodoIDs(text *strings.Builder, label string, ids []string) {
 
 func writeTodoLean(text *strings.Builder, item *client.Lean) {
 	fmt.Fprintf(text, "%s  %s\n", todoText(item.ID), todoText(item.Title))
+	writeTodoLeanDetails(text, item)
+}
 
+func writeTodoLeanDetails(text *strings.Builder, item *client.Lean) {
 	if item.Acceptance != "" {
 		fmt.Fprintf(text, "Acceptance: %s\n", todoText(item.Acceptance))
 	}
@@ -155,12 +164,106 @@ func writeTodoLean(text *strings.Builder, item *client.Lean) {
 	}
 }
 
+// writeTodoItem prints the full read for a person: priority by name, the
+// references with who added them, and the nested parts as escaped JSON.
+func writeTodoItem(text *strings.Builder, item *client.Item) {
+	fmt.Fprintf(text, "%s  %s\n", todoText(item.ID), todoText(item.Title))
+	fmt.Fprintf(text, "Kind: %s  Status: %s  Priority: %s  Revision: %d\n", todoText(item.Kind), todoText(item.Status),
+		todoPriorityName(item.Priority), item.Rev)
+
+	for _, field := range [][2]string{
+		{"Project", item.Project},
+		{"Plan", item.PlanID},
+		{"Parent", item.Parent},
+		{"Assignee", item.Assignee},
+		{"Labels", strings.Join(item.Labels, ", ")},
+		{"Skills", strings.Join(item.Skills, ", ")},
+		{"Covers", strings.Join(item.Covers, ", ")},
+		{"Claimed by", item.ClaimedBy},
+		{"External state", item.ExternalState},
+		{"External URL", item.ExternalURL},
+	} {
+		if field[1] != "" {
+			fmt.Fprintf(text, "%s: %s\n", field[0], todoText(field[1]))
+		}
+	}
+
+	if item.DeferUntil != nil {
+		fmt.Fprintf(text, "Deferred until: %s\n", item.DeferUntil.Format(time.RFC3339))
+	}
+
+	if item.Body != "" {
+		fmt.Fprintf(text, "Body: %s\n", todoText(item.Body))
+	}
+
+	writeTodoLeanDetails(text, &item.Lean)
+
+	for _, ref := range item.Refs {
+		fmt.Fprintf(text, "Ref: %s", todoText(ref.URL))
+
+		if ref.Title != "" {
+			fmt.Fprintf(text, " (%s)", todoText(ref.Title))
+		}
+
+		fmt.Fprintf(text, " added by %s at %s\n", todoText(ref.AddedBy), ref.AddedAt.Format(time.RFC3339))
+	}
+
+	for _, link := range item.Links {
+		fmt.Fprintf(text, "Link: %s %s %s\n", todoText(link.From), todoText(link.Type), todoText(link.To))
+	}
+
+	if item.LinksNext != 0 {
+		fmt.Fprintf(text, "More links at offset %d\n", item.LinksNext)
+	}
+
+	for _, comment := range item.Comments {
+		fmt.Fprintf(text, "Comment %d by %s: %s\n", comment.ID, todoText(comment.Actor), todoText(comment.Body))
+	}
+
+	if item.CommentsNext != 0 {
+		fmt.Fprintf(text, "More comments at cursor %d\n", item.CommentsNext)
+	}
+
+	for _, event := range item.History {
+		fmt.Fprintf(text, "History %d %s by %s: %s\n", event.Seq, todoText(event.Type), todoText(event.Actor),
+			todoJSON(event.Data))
+	}
+
+	if item.PlanReview != nil {
+		fmt.Fprintf(text, "Plan review: %s\n", todoJSON(item.PlanReview))
+	}
+
+	if len(item.Decision) != 0 {
+		fmt.Fprintf(text, "Decision: %s\n", todoJSON(item.Decision))
+	}
+}
+
+// todoJSON prints nested data as one line of JSON; the encoder escapes
+// terminal control bytes.
+func todoJSON(value any) string {
+	if raw, ok := value.(json.RawMessage); ok {
+		var decoded any
+		if err := sonic.Unmarshal(raw, &decoded); err != nil {
+			return "(unreadable)"
+		}
+
+		value = decoded
+	}
+
+	out, err := sonic.ConfigStd.MarshalToString(value)
+	if err != nil {
+		return "(unreadable)"
+	}
+
+	return out
+}
+
 func writeTodoPlan(text *strings.Builder, plan *client.Plan) {
 	if plan == nil {
 		return
 	}
 
-	fmt.Fprintf(text, "Plan: %s revision %d\n", todoText(plan.Epic), plan.Revision)
+	fmt.Fprintf(text, "Plan: %s revision %d\n", todoText(plan.ID), plan.Revision)
 
 	for _, criterion := range plan.Criteria {
 		fmt.Fprintf(text, "  %s: %s\n", todoText(criterion.ID), todoText(criterion.Text))
