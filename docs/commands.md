@@ -949,9 +949,10 @@ hep doctor --harness claude-code --env prod --probe
 ```
 
 Run this in a terminal even when the harness cannot start. Choose one of `omp`, `pi`,
-`claude-code`, `codex`, `opencode`, `kiro`, `antigravity`, `hermes` or `openclaw`. For omp, omit `--omp-profile`
+`claude-code`, `codex`, `opencode`, `copilot`, `cursor`, `kiro`, `antigravity`, `hermes` or
+`openclaw`. For omp, omit `--omp-profile`
 to use the [active profile](#omp-profiles), or name one (including `default`, not `all`).
-Kiro and Antigravity need no Gateway or Registry installer. Doctor checks the installed
+Kiro and Antigravity need no Gateway or Registry installer, and Cursor CLI no Gateway one. Doctor checks the installed
 environment, so unset service URL overrides first.
 
 Hermes and OpenClaw use their own hepos plugins. Inspect the provider, selected model and
@@ -1147,6 +1148,53 @@ given. Every argument after hep's own (`--direct`, then an optional `--`), `--he
 goes to Claude Code; `claude` not on `PATH` exits 3. hep's `--json` and `--qa` mean nothing to
 a session and are refused (exit 2, the error as JSON with `--json`) whether they come before or
 after `claude`; put `--` before them to hand them to Claude Code.
+
+### GitHub Copilot CLI
+
+```sh
+hep install gateway --harness copilot                  # next to your own providers
+hep install gateway --harness copilot --models-only    # refresh the models only
+hep install registry --harness copilot                 # approved skills and agents
+copilot --model hep-messages/claude-opus-5.5           # or pick one with /model
+```
+
+`hep install gateway --harness copilot` adds two providers and their models to Copilot CLI's
+`providers.json` (`~/.copilot`, `$COPILOT_HOME`, or the file `$COPILOT_PROVIDERS_CONFIG` names):
+`hep-messages` for the models that serve Anthropic Messages and `hep` for all others
+(`hep-qa-infra-messages` and `hep-qa-infra` with `--env qa`). Your own providers and models stay as
+they are, byte for byte; an entry of yours with one of those names is replaced and comes back on
+uninstall. hep refuses (exit 6) a file whose `providers` or `models` is not an array or has comments
+between its entries.
+
+The file holds no credential: Copilot CLI runs `hep gateway token` before each request, for hep's
+sign-in or, with `--auth key`, the stored key. A Gateway model needs no GitHub sign-in. In login mode
+requests follow the workspace selected in hep; refresh the models after switching it.
+
+Copilot CLI reads the file only when it starts. hep does not change the selected model: until you
+choose one with `/model` (this session) or `/config model` (the default), Copilot CLI stays on its
+own, **which can be a model GitHub hosts and bills**. It ignores the file while
+`COPILOT_PROVIDER_BASE_URL` is set. Signed out, the install writes the providers without models and
+prints the refresh to run after `hep login`. The hepos plugin refreshes the models at most every 6
+hours, unless you changed them.
+
+`hep install registry` puts agents in Copilot CLI's `agents` directory and skills in
+`~/.agents/skills`, which it does not read while `COPILOT_HOME` is set: hep then refuses skills for
+it. hepos MCP Gateway comes from the
+[hepos plugin](https://github.com/hepdevorg/hep-plugin#github-copilot-cli), not `hep install hepm`.
+hep needs Copilot CLI 1.0.129 or later.
+
+### Cursor CLI
+
+```sh
+hep install registry --harness cursor                  # approved skills
+```
+
+Cursor CLI runs only its own models: it has no setting for another provider, so `hep install
+gateway --harness cursor` is refused (exit 6). `hep install registry` puts skills in
+`~/.agents/skills`, which it reads; it takes no Registry agents, because only Cursor's editor reads
+user agents. hepos MCP Gateway comes from the
+[hepos plugin](https://github.com/hepdevorg/hep-plugin#cursor-cli). hep looks for the
+`cursor-agent` command.
 
 ### omp profiles
 

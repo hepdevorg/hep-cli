@@ -334,8 +334,9 @@ func fakeAgnthub(home string, args []string) error {
 
 	artifact := func(harness, name string) string {
 		return map[string]string{
-			"claude": filepath.Join(home, ".claude", "agents", name+".md"),
-			"omp":    filepath.Join(ompAgent, "agents", name+".md"),
+			"claude":  filepath.Join(home, ".claude", "agents", name+".md"),
+			"copilot": filepath.Join(home, ".copilot", "agents", name+".agent.md"),
+			"omp":     filepath.Join(ompAgent, "agents", name+".md"),
 		}[harness]
 	}
 

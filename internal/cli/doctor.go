@@ -11,6 +11,7 @@ import (
 
 	"github.com/hepdevorg/hep-cli/internal/exit"
 	"github.com/hepdevorg/hep-cli/internal/gateway"
+	"github.com/hepdevorg/hep-cli/internal/registry"
 )
 
 // Only allowlisted codes enter a report. In particular, never put an error,
@@ -100,8 +101,7 @@ func doctorCommand(env *Env) *cobra.Command {
 		Short: "Diagnose one harness offline, without changing settings or signing in",
 		RunE: func(cmd *cobra.Command, _ []string) error {
 			h, known := gateway.LookupHarness(harness)
-			if (!known || h.ID != harness) && harness != "kiro" && harness != "antigravity" &&
-				!pluginProvider(harness) {
+			if (!known || h.ID != harness) && !ownModels(harness) && !pluginProvider(harness) {
 				return exit.New(exit.Usage, "choose a supported --harness; see `hep doctor --help`")
 			}
 
@@ -139,7 +139,7 @@ func doctorCommand(env *Env) *cobra.Command {
 	}
 	flags := cmd.Flags()
 	flags.StringVar(&harness, "harness", "",
-		"One of claude-code, omp, pi, opencode, codex, kiro, antigravity, hermes, openclaw")
+		"One of claude-code, omp, pi, opencode, codex, copilot, cursor, kiro, antigravity, hermes, openclaw")
 	flags.StringVar(&environment, "env", "", "Environment: prod or qa")
 	addOMPProfileFlag(flags, &profiles, "One omp profile (defaults to the active profile)")
 	flags.BoolVar(
@@ -185,7 +185,7 @@ func (d *doctorReport) collect(r *gatewayRun, probe bool) {
 	native := finding("unavailable", "requires_running_harness", "harness", "inspect_in_harness")
 	unsupported := finding("not_applicable", "no_installer", "cli", "")
 	selection := native
-	provider := d.Harness != "kiro" && d.Harness != "antigravity"
+	provider := !ownModels(d.Harness)
 
 	var install *gateway.Install
 
@@ -224,7 +224,7 @@ func (d *doctorReport) collect(r *gatewayRun, probe bool) {
 		d.add("plugin.registration", native)
 		d.add("gateway.config", unsupported)
 		d.add("hepm.stdio", unsupported)
-		d.add("registry.installs", unsupported)
+		d.add("registry.installs", doctorOwnRegistry(r, d.Harness, unsupported))
 	}
 
 	d.add("plugin.loaded", native)
@@ -244,12 +244,25 @@ func (d *doctorReport) collect(r *gatewayRun, probe bool) {
 		d.add("gateway.selection", selection)
 		d.add("gateway.turn", finding("skipped", "no_inference", "cli", ""))
 	} else {
-		for _, id := range []string{"registry.loaded", "gateway.provider", "gateway.selection", "gateway.turn"} {
+		loaded := unsupported
+		if registry.Supports(registry.KindSkill, d.Harness) {
+			loaded = native
+		}
+
+		d.add("registry.loaded", loaded)
+
+		for _, id := range []string{"gateway.provider", "gateway.selection", "gateway.turn"} {
 			d.add(id, unsupported)
 		}
 	}
 
 	d.connections(r, session, install, provider, probe)
+}
+
+// ownModels reports a harness that takes the hepos plugin but runs only its
+// own models, so hep has no Gateway install for it.
+func ownModels(harness string) bool {
+	return harness == "kiro" || harness == "antigravity" || harness == "cursor"
 }
 
 func doctorConfig(r *gatewayRun, i *gateway.Install, provider bool) (doctorCheck, bool) {
@@ -292,6 +305,20 @@ func doctorPlugin(r *gatewayRun, i *gateway.Install, native doctorCheck) doctorC
 	default:
 		return finding("ok", "enabled", "settings", "")
 	}
+}
+
+// doctorOwnRegistry is the Registry check of a harness with ownModels.
+func doctorOwnRegistry(r *gatewayRun, harness string, unsupported doctorCheck) doctorCheck {
+	if !registry.Supports(registry.KindSkill, harness) {
+		return unsupported
+	}
+
+	records, err := r.service.Inspect(r.profile, harness)
+	if err != nil {
+		return finding("unavailable", "manifest_unreadable", "manifest", "review_configuration")
+	}
+
+	return doctorRegistry(records.Registry, harness)
 }
 
 func doctorRegistry(i *gateway.Install, target string) doctorCheck {

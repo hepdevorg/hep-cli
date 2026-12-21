@@ -90,9 +90,10 @@ type Detected struct {
 	Known bool
 }
 
-// Supports reports whether the detected version supports auth.
+// Supports reports whether hepos Gateway installs into the detected version
+// with auth.
 func (d Detected) Supports(auth string) bool {
-	return d.Found && d.Known && !d.Version.Less(d.Min(auth))
+	return d.Plan != nil && d.Found && d.Known && !d.Version.Less(d.Min(auth))
 }
 
 // Target is the harness and, for omp, its profile: the last part of an

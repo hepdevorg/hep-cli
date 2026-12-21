@@ -60,7 +60,9 @@ func doctorRows(t *testing.T, out, harness, environment, profile string) map[str
 }
 
 func TestDoctorOfflineWithoutConfig(t *testing.T) {
-	for _, harness := range []string{"omp", "pi", "opencode", "claude-code", "codex", "kiro", "antigravity", "hermes", "openclaw"} {
+	for _, harness := range []string{
+		"omp", "pi", "opencode", "claude-code", "codex", "copilot", "cursor", "kiro", "antigravity", "hermes", "openclaw",
+	} {
 		t.Run(harness, func(t *testing.T) {
 			var stdout, stderr bytes.Buffer
 
@@ -96,6 +98,10 @@ func TestDoctorOfflineWithoutConfig(t *testing.T) {
 					if rows[id].Reason != "requires_running_harness" {
 						t.Fatalf("%s: cannot infer a plugin-owned connection from the CLI", id)
 					}
+				}
+			case "cursor":
+				if rows["gateway.config"].State != "not_applicable" || rows["registry.installs"].Reason != "empty" {
+					t.Fatal("Cursor CLI takes Registry skills but no Gateway install")
 				}
 			case "kiro", "antigravity":
 				if rows["gateway.config"].State != "not_applicable" ||

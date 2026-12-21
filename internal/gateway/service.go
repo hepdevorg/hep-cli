@@ -175,7 +175,7 @@ type InstallRequest struct {
 	// Code's model settings stay as the previous install left them.
 	ModelsUnlisted bool
 	// Only, when set, makes a Claude Code install change only the values it
-	// reports (ClaudeModelValue for a model refresh, ClaudeDirectValue for
+	// reports (ModelValue for a model refresh, ClaudeDirectValue for
 	// the direct-session settings); every other value stays as it is.
 	Only func(ValueRecord) bool
 }
@@ -312,10 +312,10 @@ func (s *Service) PlanInstall(ctx context.Context, request InstallRequest) (*Ins
 			return nil, err
 		}
 
-		keep := claudeKeep(request, detected)
+		keep := modelKeep(request, detected)
 		if request.Only != nil {
 			if keep == nil {
-				return nil, errors.New("install request: a partial refresh is for hepos Gateway in Claude Code only")
+				return nil, errors.New("install request: " + detected.Name + " has nothing to refresh on its own")
 			}
 
 			items = slices.DeleteFunc(items, func(it Item) bool { return !request.Only(it.record()) })
@@ -379,17 +379,33 @@ func (s *Service) PlanInstall(ctx context.Context, request InstallRequest) (*Ins
 	return plan, nil
 }
 
-// claudeKeep is what a Gateway install of Claude Code leaves as it is: every
-// value but the refreshed ones in a partial refresh, the model settings when
-// the listing could not be read.
-func claudeKeep(request InstallRequest, detected Detected) func(ValueRecord) bool {
+// ModelValue is what reports the values of a Gateway install of harness id
+// that hold the workspace's models, for a harness that does not list them
+// itself; nil for one that does.
+func ModelValue(id string) func(ValueRecord) bool {
+	switch id {
+	case "claude-code":
+		return ClaudeModelValue
+	case "copilot":
+		return copilotModelValue
+	default:
+		return nil
+	}
+}
+
+// modelKeep is what a Gateway install of a harness with ModelValue leaves as
+// it is: every value but the refreshed ones in a partial refresh, the models
+// when the listing could not be read.
+func modelKeep(request InstallRequest, detected Detected) func(ValueRecord) bool {
+	models := ModelValue(detected.ID)
+
 	switch {
-	case request.Product != ProductGateway || detected.ID != "claude-code":
+	case request.Product != ProductGateway || models == nil:
 		return nil
 	case request.Only != nil:
 		return func(v ValueRecord) bool { return !request.Only(v) }
 	case request.ModelsUnlisted:
-		return ClaudeModelValue
+		return models
 	default:
 		return nil
 	}

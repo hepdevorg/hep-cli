@@ -1249,7 +1249,7 @@ func TestRegistryPicker(t *testing.T) {
 	}
 
 	want := "skills add " + f.registryURL + "/git/github.com/acme/skills.git#" + skillCommit +
-		" --skill pdf --agent claude-code codex opencode pi --global --yes"
+		" --skill pdf --agent claude-code codex opencode pi github-copilot --global --yes"
 	if got := f.toolRuns(); len(got) != 1 || got[0] != want {
 		t.Fatalf("tools ran %q", got)
 	}

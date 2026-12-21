@@ -313,6 +313,7 @@ func TestHarnessCommandsRefuseOverriddenHosts(t *testing.T) {
 		{"install", "gateway", "--yes"},
 		{"install", "--yes"},
 		{"gateway", "token", "--harness", "omp"},
+		{"gateway", "token", "--harness", "copilot", "--env", "prod", "--auth", "login", "--realm", "prod"},
 		{"mcp", "serve", "--server", "hepm", "--auth", "key"},
 		{"uninstall", "gateway", "--yes", "--logout"},
 		{"uninstall", "hepm", "--yes", "--logout"},

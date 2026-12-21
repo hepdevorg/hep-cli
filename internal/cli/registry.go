@@ -9,6 +9,7 @@ import (
 
 	"github.com/spf13/cobra"
 
+	"github.com/hepdevorg/hep-cli/internal/config"
 	"github.com/hepdevorg/hep-cli/internal/credentials"
 	"github.com/hepdevorg/hep-cli/internal/exit"
 	"github.com/hepdevorg/hep-cli/internal/gateway"
@@ -89,7 +90,7 @@ func registryInstallCommand(env *Env) *cobra.Command {
 	f := command.Flags()
 	f.StringVar(&flags.envName, "env", gateway.DefaultEnv, "hepos environment: qa or prod")
 	f.StringSliceVar(&flags.harnesses, "harness", nil,
-		"Harnesses to install into (omp, claude-code, codex, opencode, pi); default: pick interactively")
+		"Harnesses to install into ("+gateway.HarnessIDs()+"); default: pick interactively")
 	addOMPProfileFlag(f, &flags.ompProfiles, "omp profile to install agents into (repeatable; \"default\" is "+
 		"the default profile, \"all\" every profile); default: pick in a terminal, else the active one (OMP_PROFILE)")
 	f.StringSliceVar(&flags.agents, "agent", nil,
@@ -373,7 +374,7 @@ func (r *gatewayRun) registryTokens(signIn string, dryRun bool) registry.Credent
 func checkRegistryFlags(flags installFlags) error {
 	for _, name := range flags.harnesses {
 		if _, ok := gateway.LookupHarness(strings.TrimSpace(name)); !ok {
-			return exit.New(exit.Usage, "unknown harness; choose from omp, claude-code, codex, opencode, pi")
+			return exit.New(exit.Usage, "unknown harness; choose from "+gateway.HarnessIDs())
 		}
 	}
 
@@ -495,10 +496,17 @@ func truncate(text string, n int) string {
 }
 
 // registrySupported is whether the picked kinds' tools install into d.
-func registrySupported(picked []registry.Entry) func(gateway.Detected) error {
+func registrySupported(source config.Source, picked []registry.Entry) func(gateway.Detected) error {
 	return func(d gateway.Detected) error {
 		if !d.Found {
 			return exit.New(exit.NotFound, d.Name+" ("+d.Binary+") is not on PATH")
+		}
+
+		if d.ID == copilot &&
+			slices.ContainsFunc(picked, func(e registry.Entry) bool { return e.Kind == registry.KindSkill }) {
+			if err := gateway.CopilotReadsSharedSkills(source); err != nil {
+				return err
+			}
 		}
 
 		for _, e := range picked {
@@ -522,7 +530,7 @@ func registrySelectHarnesses(
 	picked []registry.Entry,
 ) ([]gateway.Detected, error) {
 	detected := run.service.Detect(ctx)
-	supports := registrySupported(picked)
+	supports := registrySupported(run.env.Source, picked)
 
 	var selected []gateway.Detected
 

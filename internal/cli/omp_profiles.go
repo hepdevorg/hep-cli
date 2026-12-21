@@ -67,7 +67,7 @@ func uninstallTargets(harnesses, ompProfiles []string) ([]string, error) {
 	for _, name := range harnesses {
 		harness, ok := gateway.LookupHarness(strings.TrimSpace(name))
 		if !ok {
-			return nil, exit.New(exit.Usage, "unknown harness; choose from omp, claude-code, codex, opencode, pi")
+			return nil, exit.New(exit.Usage, "unknown harness; choose from "+gateway.HarnessIDs())
 		}
 
 		if harness.ID != ompHarness || len(ompProfiles) == 0 {

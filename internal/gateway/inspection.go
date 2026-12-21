@@ -79,6 +79,9 @@ func (s *Service) TargetsCurrentConfig(i *Install, profile Profile) bool {
 	case "claude-code":
 		file, err := claudeSettings(in)
 		return err == nil && i.Files[file] != nil
+	case "copilot":
+		file, err := copilotProviders(in)
+		return err == nil && i.Files[file] != nil
 	default:
 		return false
 	}

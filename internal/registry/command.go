@@ -18,11 +18,18 @@ const (
 	KindSkill = "skill"
 )
 
-// agentHarnesses are agnthub's --harness values by hep harness ID.
-var agentHarnesses = map[string]string{"omp": "omp", "claude-code": "claude", "codex": "codex", "opencode": "opencode"}
+// agentHarnesses are agnthub's --harness values by hep harness ID. Not
+// Cursor: its CLI does not read the user agents agnthub writes, only its
+// editor does.
+var agentHarnesses = map[string]string{
+	"omp": "omp", "claude-code": "claude", "codex": "codex", "opencode": "opencode", "copilot": "copilot",
+}
 
 // skillAgents are the skills CLI's --agent values by hep harness ID.
-var skillAgents = map[string]string{"claude-code": "claude-code", "codex": "codex", "opencode": "opencode", "pi": "pi"}
+var skillAgents = map[string]string{
+	"claude-code": "claude-code", "codex": "codex", "opencode": "opencode", "pi": "pi", "copilot": "github-copilot",
+	"cursor": "cursor",
+}
 
 func targets(kind string) map[string]string {
 	if kind == KindAgent {
