@@ -3,11 +3,13 @@ package cli_test
 import (
 	"fmt"
 	"net/http"
+	"net/http/httptest"
 	"strings"
 	"testing"
 
 	"github.com/bytedance/sonic"
 
+	"github.com/hepdevorg/hep-cli/internal/config"
 	"github.com/hepdevorg/hep-cli/internal/exit"
 )
 
@@ -159,4 +161,24 @@ func TestBrainMemoryRejectsUnsafeOrIncompleteInputBeforeDispatch(t *testing.T) {
 
 	env.Terminal = func(any) bool { return true }
 	brainExecute(t, env, "{"+brainCapture+"}", exit.Usage, "capture", "--stdin")
+}
+
+// Catches: a person sign-in sending a machine finding, which Brain only accepts from an
+// automation key, instead of refusing it locally.
+func TestBrainFindingsRefusePersonSignInBeforeRequest(t *testing.T) {
+	f := newFixture(t)
+
+	server := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, _ *http.Request) {
+		t.Error("a person's machine finding reached Brain")
+		w.WriteHeader(http.StatusForbidden)
+	}))
+	defer server.Close()
+
+	f.env = config.Source{"HEP_BRAIN_API_URL": server.URL}
+	f.mustRun("", "--qa", "login")
+
+	out, stderr, code := f.run("{"+brainUse+brainRef+"}", "--qa", "brain", "findings", "--stdin")
+	if code != int(exit.Auth) || out != "" || !strings.Contains(stderr, "automation key") {
+		t.Fatalf("exit %d, want %d: %q", code, exit.Auth, stderr)
+	}
 }

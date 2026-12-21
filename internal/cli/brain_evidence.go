@@ -121,6 +121,11 @@ func (c *brainCommands) submitEvidence(cmd *cobra.Command, body []byte) error {
 		return err
 	}
 
+	if cmd.Name() == "findings" && run.key == "" {
+		return exit.New(exit.Auth, "machine findings need an automation key with brain.write from `hep key store "+
+			"brain` or "+brainKeyVariable+"; a person sign-in cannot submit them")
+	}
+
 	data, err := run.postMemory(cmd, cmd.Name(), body)
 	if err != nil {
 		return err

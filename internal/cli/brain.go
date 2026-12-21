@@ -71,7 +71,7 @@ func brainCommand(env *Env) *cobra.Command {
 		c.memory("capture", "Record, link or isolate a shared Brain draft"),
 		c.memory("attest", "Report the verified outcome of using a Brain revision"),
 		c.memory("challenge", "Dispute a Brain revision or the evidence for an attestation"),
-		c.memory("findings", "Report a machine finding without casting a vote"),
+		c.memory("findings", "Report a machine finding with an automation key, without casting a vote"),
 		c.memory("resolve-objection", "Resolve a Brain objection with evidence"),
 		c.activity(),
 		c.revertPreview(),
