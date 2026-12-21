@@ -748,8 +748,9 @@ func fakeReceipts() error {
 }
 
 // fakeSkills adds a skill as the skills CLI does: one copy in
-// ~/.agents/skills, linked into Claude Code's skills (an existing entry
-// there stays), and its lock entry. It starts with fakeReceipts;
+// ~/.agents/skills, linked (with --copy: copied) into the skills of the
+// harnesses with a directory of their own (an existing link there stays),
+// and its lock entry. It starts with fakeReceipts;
 // FAKE_SKILLS_FAILS makes it fail before anything else,
 // FAKE_SKILLS_INTERRUPTED stop before the lock entry.
 func fakeSkills(home string, args []string) error {
@@ -775,19 +776,45 @@ func fakeSkills(home string, args []string) error {
 	ref, commit, _ := strings.Cut(args[1], "#")
 	name := flagValues(args, "--skill")[0]
 	canonical := filepath.Join(home, ".agents", "skills", name)
-	link := filepath.Join(home, ".claude", "skills", name)
 	agents := flagValues(args, "--agent")
+	body := name + " at " + commit + "\n"
 
-	// For Claude Code alone skills 1.9 copies straight into its directory.
-	if slices.Equal(agents, []string{"claude-code"}) {
-		canonical = link
+	var own []string
+
+	for _, agent := range agents {
+		if dir := map[string]string{
+			"claude-code": ".claude", "hermes-agent": ".hermes", "openclaw": ".openclaw",
+		}[agent]; dir != "" {
+			own = append(own, filepath.Join(home, dir, "skills", name))
+		}
 	}
 
-	if err := writeFakeFile(filepath.Join(canonical, "SKILL.md"), name+" at "+commit+"\n"); err != nil {
-		return err
+	// For one of those alone skills 1.9 copies straight into its directory,
+	// and with --copy it makes the shared copy only for another agent.
+	copies := slices.Contains(args, "--copy")
+	if len(agents) > 1 && (!copies || len(own) < len(agents)) || len(own) == 0 {
+		if err := writeFakeFile(filepath.Join(canonical, "SKILL.md"), body); err != nil {
+			return err
+		}
+	} else {
+		copies = true
 	}
 
-	if canonical != link && slices.Contains(agents, "claude-code") {
+	for _, link := range own {
+		if copies {
+			if info, err := os.Lstat(link); err == nil && info.Mode()&os.ModeSymlink != 0 {
+				if err = os.Remove(link); err != nil {
+					return err
+				}
+			}
+
+			if err := writeFakeFile(filepath.Join(link, "SKILL.md"), body); err != nil {
+				return err
+			}
+
+			continue
+		}
+
 		if err := os.MkdirAll(filepath.Dir(link), 0o700); err != nil {
 			return err
 		}

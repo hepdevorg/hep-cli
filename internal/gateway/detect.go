@@ -143,7 +143,8 @@ func (d Detected) WithProfile(profile string) Detected {
 	return d
 }
 
-// Detect looks for every harness on source's PATH and reads its version.
+// Detect looks for every harness on source's PATH and reads the version of
+// those hep configures: some others take seconds and write files to say it.
 func Detect(ctx context.Context, source config.Source, run Runner) []Detected {
 	harnesses := Harnesses()
 	found := make([]Detected, 0, len(harnesses))
@@ -154,8 +155,10 @@ func Detect(ctx context.Context, source config.Source, run Runner) []Detected {
 		if path, ok := LookPath(source, harness.Binary); ok {
 			detected.Path, detected.Found = path, true
 
-			if output, err := run(ctx, path, "--version"); err == nil {
-				detected.Version, detected.Known = ParseVersion(string(output))
+			if harness.Plan != nil {
+				if output, err := run(ctx, path, "--version"); err == nil {
+					detected.Version, detected.Known = ParseVersion(string(output))
+				}
 			}
 		}
 

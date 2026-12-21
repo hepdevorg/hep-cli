@@ -5,7 +5,6 @@ import (
 	"slices"
 
 	"github.com/hepdevorg/hep-cli/internal/config"
-	"github.com/hepdevorg/hep-cli/internal/exit"
 )
 
 type copilotProvider struct {
@@ -60,23 +59,6 @@ func copilotProviders(in PlanInput) (string, error) {
 	dir, err := copilotDir(in.Source, in.Home)
 
 	return filepath.Join(dir, "providers.json"), err
-}
-
-// CopilotReadsSharedSkills checks that Copilot CLI loads ~/.agents/skills,
-// where the skills CLI installs: not with a COPILOT_HOME of its own.
-func CopilotReadsSharedSkills(source config.Source) error {
-	home, err := source.Home()
-	if err != nil {
-		return err
-	}
-
-	dir, err := copilotDir(source, home)
-	if err != nil || dir == filepath.Join(home, ".copilot") {
-		return err
-	}
-
-	return exit.New(exit.Blocked, "GitHub Copilot CLI does not read ~/.agents/skills, where hep installs skills, "+
-		"while COPILOT_HOME is set; unset it to install skills for Copilot CLI")
 }
 
 // planCopilot adds hepos to the person's own providers: Copilot runs hep for

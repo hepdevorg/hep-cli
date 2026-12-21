@@ -378,8 +378,9 @@ func TestLocksAndSkillPaths(t *testing.T) {
 	}
 
 	source["CLAUDE_CONFIG_DIR"] = filepath.Join(home, "claude")
-	if got, err := registry.ClaudeSkill(
+	if got, err := registry.OwnSkill(
 		source,
+		"claude-code",
 		"pdf",
 	); err != nil ||
 		got != filepath.Join(home, "claude", "skills", "pdf") {

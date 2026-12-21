@@ -101,7 +101,7 @@ func doctorCommand(env *Env) *cobra.Command {
 		Short: "Diagnose one harness offline, without changing settings or signing in",
 		RunE: func(cmd *cobra.Command, _ []string) error {
 			h, known := gateway.LookupHarness(harness)
-			if (!known || h.ID != harness) && !ownModels(harness) && !pluginProvider(harness) {
+			if (!known || h.ID != harness) && !ownModels(harness) {
 				return exit.New(exit.Usage, "choose a supported --harness; see `hep doctor --help`")
 			}
 
@@ -194,7 +194,7 @@ func (d *doctorReport) collect(r *gatewayRun, probe bool) {
 		d.add("plugin.registration", native)
 		d.add("gateway.config", native)
 		d.add("hepm.stdio", native)
-		d.add("registry.installs", unsupported)
+		d.add("registry.installs", doctorOwnRegistry(r, d.Harness, unsupported))
 	case provider:
 		target := gateway.Target(d.Harness, d.Profile)
 
@@ -307,7 +307,8 @@ func doctorPlugin(r *gatewayRun, i *gateway.Install, native doctorCheck) doctorC
 	}
 }
 
-// doctorOwnRegistry is the Registry check of a harness with ownModels.
+// doctorOwnRegistry is the Registry check of a harness without a hep install
+// of the Gateway.
 func doctorOwnRegistry(r *gatewayRun, harness string, unsupported doctorCheck) doctorCheck {
 	if !registry.Supports(registry.KindSkill, harness) {
 		return unsupported

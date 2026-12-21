@@ -1196,6 +1196,27 @@ user agents. hepos MCP Gateway comes from the
 [hepos plugin](https://github.com/hepdevorg/hep-plugin#cursor-cli). hep looks for the
 `cursor-agent` command.
 
+### Hermes Agent and OpenClaw
+
+```sh
+hep install registry --harness hermes                  # approved skills
+hep install registry --harness openclaw
+```
+
+Skills go into the harness's own directory as real copies, never links: `skills` under
+`$HERMES_HOME` (default `~/.hermes`), and `~/.openclaw/skills`. **Every surface of that Hermes profile
+or OpenClaw installation can load them, chat channels included.** They take no Registry agents.
+
+hep refuses (exit 6), and says what to change, where the harness would not read the skills: when
+`hermes profile use` saved another profile and `HERMES_HOME` does not name a profile's directory, and
+while `OPENCLAW_STATE_DIR`, `OPENCLAW_CONFIG_PATH`, `OPENCLAW_HOME` or `OPENCLAW_PROFILE` moves
+OpenClaw's.
+
+The Gateway's models and hepos MCP Gateway come from the
+[hepos plugin](https://github.com/hepdevorg/hep-plugin#hermes-agent) and the harness's own commands, not
+`hep install gateway` or `hep install hepm`. For its Gateway sign-in the plugin runs `hep gateway token
+--auth login`, once its owner opted in.
+
 ### omp profiles
 
 ```sh
@@ -1373,8 +1394,8 @@ the approved commit and fetched from the Registry:
 
 | Kind | Tool | Harnesses | Runs |
 |---|---|---|---|
-| Agent | agnthub 0.11.0 | omp, Claude Code, Codex, OpenCode | `agnthub add <git origin>/github.com/<owner>/<repo>.git#<commit> --agent <name> --harness <h>… [--extra omp.profile=<profile>] --global --yes`, one run per [omp profile](#omp-profiles) |
-| Skill | skills 1.9.0 | Claude Code, Codex, OpenCode, Pi | `skills add <git origin>/github.com/<owner>/<repo>.git#<commit> --skill <name> --agent <h>… --global --yes` |
+| Agent | agnthub 0.11.0 | omp, Claude Code, Codex, OpenCode, Copilot CLI | `agnthub add <git origin>/github.com/<owner>/<repo>.git#<commit> --agent <name> --harness <h>… [--extra omp.profile=<profile>] --global --yes`, one run per [omp profile](#omp-profiles) |
+| Skill | skills 1.9.0 | Claude Code, Codex, OpenCode, Pi, Copilot CLI, Cursor CLI, [Hermes Agent, OpenClaw](#hermes-agent-and-openclaw) | `skills add <git origin>/github.com/<owner>/<repo>.git#<commit> --skill <name> --agent <h>… --global --yes` |
 
 hep installs both tools under `$XDG_DATA_HOME/hep/tools` (default `~/.local/share/hep/tools`);
 every directory from a tool up to `/`, and every file of the skills CLI, must be yours (or
@@ -1426,7 +1447,8 @@ removing reads nothing from the Registry.
 hep installs only where it can prove it owns what is there. Before anything changes it refuses a
 name the tools' locks (`~/.config/agnthub/global-lock.json`, the skills CLI's
 `.skill-lock.json`) have from another source or from an install outside hep, an existing skill
-copy (`~/.agents/skills/<name>`) or Claude Code skill hep did not place (or that changed since),
+copy (`~/.agents/skills/<name>`) or a skill in Claude Code's, Hermes's or OpenClaw's own directory hep
+did not place (or that changed since),
 two picks with one destination, whatever agnthub's own plan (`agnthub add --diff --json`)
 refuses or would change without hep's receipt, and an agent whose plan requires an agent or skill
 from anywhere but a URL at the Registry's git origin. For a skill that is the source agnthub
@@ -1439,7 +1461,8 @@ publisher must name its dependencies by their Registry URL. It records a receipt
 placement, with where the tool places it, as pending before its tool runs, and as installed only
 once the tool's lock names the
 Registry source and commit and the file is there with the digest agnthub recorded (an agent) or
-is the skill's copy, whose tree hash hep records, or Claude Code's link to it (for Claude Code
+is the skill's copy, whose tree hash hep records, Hermes's or OpenClaw's copy of it with the same
+hash, or Claude Code's link to it or copy of it (for Claude Code
 alone the skills CLI copies the skill straight into `~/.claude/skills/<name>`, whose tree hash
 hep records instead; with `~/.claude/skills` linked to `~/.agents/skills` that is the shared copy,
 which a harness added later takes over once hep verified the shared copy); the skill's copy has its
@@ -1477,8 +1500,8 @@ receipts, once per omp profile binding when there are several, each run naming o
 agnthub has in its harnesses and binding (agnthub keeps the ones it reused, another agent requires
 or you changed). Whatever was
 not removed keeps its receipt and is reported (exit 6); once nothing is left, hep restores
-agnthub's configuration. A skill hep installed for Claude Code alone has no shared copy; hep
-removes its lock entry with Claude Code's copy. A skill agnthub installed as a dependency keeps
+agnthub's configuration. A skill hep installed for Claude Code, Hermes or OpenClaw alone has no
+shared copy; hep removes its lock entry with that harness's copy. A skill agnthub installed as a dependency keeps
 its entry in the skills CLI's `.skill-lock.json` after `agnthub remove --clean-dependencies`
 removes its files: that file is the skills CLI's and hep leaves it, and a later install of the
 skill replaces the entry.

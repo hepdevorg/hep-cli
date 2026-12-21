@@ -28,7 +28,7 @@ var agentHarnesses = map[string]string{
 // skillAgents are the skills CLI's --agent values by hep harness ID.
 var skillAgents = map[string]string{
 	"claude-code": "claude-code", "codex": "codex", "opencode": "opencode", "pi": "pi", "copilot": "github-copilot",
-	"cursor": "cursor",
+	"cursor": "cursor", "hermes": "hermes-agent", "openclaw": "openclaw",
 }
 
 func targets(kind string) map[string]string {
@@ -119,8 +119,10 @@ func AgentRuns(harnesses []string) [][]string {
 // AddArgs are the tool arguments that install name from source at commit
 // into harnesses (hep's install targets; for an agent at most one omp
 // profile: AgentRuns), in user scope and without prompting. shared keeps a
-// skill's shared copy (~/.agents/skills) when Claude Code alone would
-// otherwise get a copy of its own.
+// skill's shared copy (~/.agents/skills) when only harnesses with their own
+// skills directory (HasOwnSkills) get it. Beside a shared copy Hermes and
+// OpenClaw, which warn about or refuse links out of their directory, get a
+// copy instead of a link; then every harness of the run does.
 func AddArgs(kind, source, commit, name string, harnesses []string, shared bool) []string {
 	ref := source + "#" + commit
 	if kind == KindAgent {
@@ -134,11 +136,17 @@ func AddArgs(kind, source, commit, name string, harnesses []string, shared bool)
 		args = append(args, skillAgents[h])
 	}
 
-	if shared && slices.Equal(harnesses, []string{"claude-code"}) {
+	if shared && !slices.ContainsFunc(harnesses, func(h string) bool { return !HasOwnSkills(h) }) {
 		args = append(args, "universal")
 	}
 
-	return append(args, "--global", "--yes")
+	args = append(args, "--global", "--yes")
+
+	if shared && (slices.Contains(harnesses, "hermes") || slices.Contains(harnesses, "openclaw")) {
+		args = append(args, "--copy")
+	}
+
+	return args
 }
 
 // PlanArgs are agnthub's arguments that plan an agent's install without

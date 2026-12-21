@@ -608,13 +608,19 @@ func mcpSupported(d gateway.Detected) error { return supported(d, gateway.AuthKe
 // pluginServed reports whether harness id gets the product from the hepos
 // plugin instead: Claude Code, Copilot CLI and Cursor CLI reach hepos MCP
 // Gateway over HTTP with their own sign-in. `hep install gateway` sets the
-// plugin up in Claude Code; the others install it themselves.
+// plugin up in Claude Code; the others install it themselves. The plugins of
+// Hermes and OpenClaw say how to add the server with the harness's own command.
 func (p mcpProduct) pluginServed(id string) bool {
-	return p.id == hepm.id && (id == claudeCode || id == copilot || id == "cursor")
+	return p.id == hepm.id && (id == claudeCode || id == copilot || id == "cursor" || pluginProvider(id))
 }
 
 func (p mcpProduct) pluginNote(h gateway.Harness) string {
-	how := "https://github.com/hepdevorg/hep-plugin#install"
+	if h.PluginModels {
+		return h.Name + " connects to " + p.name + " with its own command and sign-in (" + pluginInstall +
+			"), not with hep install " + p.id
+	}
+
+	how := pluginInstall
 	if h.ID == claudeCode {
 		how = "hep install gateway --harness claude-code"
 	}

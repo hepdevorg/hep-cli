@@ -522,27 +522,58 @@ func skillDir(name string) string {
 }
 
 // SkillCopy is the skills CLI 1.9.0's one copy of skill name in user scope,
-// ~/.agents/skills/<name>, which Codex, OpenCode and Pi read directly.
+// ~/.agents/skills/<name>, which the harnesses without a skills directory of
+// their own (HasOwnSkills) read directly.
 func SkillCopy(source config.Source, name string) (string, error) {
 	home, err := source.Home()
 
 	return filepath.Join(home, ".agents", "skills", skillDir(name)), err
 }
 
-// ClaudeSkill is where the skills CLI links skill name into Claude Code's
-// user skills: $CLAUDE_CONFIG_DIR/skills, else ~/.claude/skills.
-func ClaudeSkill(source config.Source, name string) (string, error) {
+// OwnSkillHarnesses are the harnesses for which the skills CLI places a skill
+// in a directory of their own (OwnSkill), besides or instead of SkillCopy.
+func OwnSkillHarnesses() []string { return []string{"claude-code", "hermes", "openclaw"} }
+
+// HasOwnSkills reports whether harness is one of OwnSkillHarnesses.
+func HasOwnSkills(harness string) bool { return slices.Contains(OwnSkillHarnesses(), harness) }
+
+// OwnSkill is where the skills CLI 1.9.0 places skill name for harness, one
+// of OwnSkillHarnesses: in skills under $CLAUDE_CONFIG_DIR or ~/.claude,
+// $HERMES_HOME or ~/.hermes, or OpenClaw's directory by its newest name.
+func OwnSkill(source config.Source, harness, name string) (string, error) {
 	home, err := source.Home()
 	if err != nil {
 		return "", err
 	}
 
-	dir := filepath.Join(home, ".claude", "skills")
-	if claude := source.Get("CLAUDE_CONFIG_DIR"); claude != "" {
-		dir = filepath.Join(claude, "skills")
+	var dir string
+
+	switch harness {
+	case "claude-code":
+		dir = source.Get("CLAUDE_CONFIG_DIR")
+		if dir == "" {
+			dir = filepath.Join(home, ".claude")
+		}
+	case "hermes":
+		dir = source.Get("HERMES_HOME")
+		if dir == "" {
+			dir = filepath.Join(home, ".hermes")
+		}
+	case "openclaw":
+		dir = filepath.Join(home, ".openclaw")
+
+		for _, old := range []string{".openclaw", ".clawdbot", ".moltbot"} {
+			if Exists(filepath.Join(home, old)) {
+				dir = filepath.Join(home, old)
+
+				break
+			}
+		}
+	default:
+		return "", errors.New(harness + " has no skills directory of its own")
 	}
 
-	return filepath.Join(dir, skillDir(name)), nil
+	return filepath.Join(dir, "skills", skillDir(name)), nil
 }
 
 // Exists reports whether path exists (a symlink counts, even dangling).

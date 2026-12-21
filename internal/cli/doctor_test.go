@@ -99,6 +99,10 @@ func TestDoctorOfflineWithoutConfig(t *testing.T) {
 						t.Fatalf("%s: cannot infer a plugin-owned connection from the CLI", id)
 					}
 				}
+
+				if rows["registry.installs"].Reason != "empty" {
+					t.Fatal("Registry skills install into it")
+				}
 			case "cursor":
 				if rows["gateway.config"].State != "not_applicable" || rows["registry.installs"].Reason != "empty" {
 					t.Fatal("Cursor CLI takes Registry skills but no Gateway install")

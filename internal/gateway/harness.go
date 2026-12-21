@@ -111,14 +111,17 @@ type PlanInput struct {
 
 // Harness is one coding harness hep can install into.
 type Harness struct {
-	// Plan is the hepos Gateway configuration; nil for a harness that runs
-	// only its own models, which hep installs Registry skills into.
+	// Plan is the hepos Gateway configuration; nil for a harness hep installs
+	// only Registry skills into (see PluginModels).
 	Plan func(in PlanInput) ([]Item, error)
 	// ID is the --harness value and the X-Harness-ID header.
 	ID      string
 	Name    string
 	Binary  string
 	Aliases []string
+	// PluginModels: the hepos plugin brings the Gateway's models itself.
+	// Without it and Plan, a harness runs only its own models.
+	PluginModels bool
 	// Note is shown next to the harness in the multi-select; KeyNote only
 	// in key mode.
 	Note    string
@@ -166,6 +169,8 @@ func Harnesses() []Harness {
 			Plan: planCopilot,
 		},
 		{ID: "cursor", Name: "Cursor CLI", Binary: "cursor-agent"},
+		{ID: "hermes", Name: "Hermes Agent", Binary: "hermes", PluginModels: true},
+		{ID: "openclaw", Name: "OpenClaw", Binary: "openclaw", PluginModels: true},
 	}
 }
 

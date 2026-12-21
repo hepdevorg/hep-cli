@@ -232,30 +232,40 @@ func TestRegistryCopilotAndCursor(t *testing.T) {
 	}
 }
 
-// TestPluginServedHarnesses: Copilot CLI and Cursor CLI get hepm from the
-// plugin, and Cursor CLI no Gateway install.
+// TestPluginServedHarnesses: these harnesses get hepm without hep's install,
+// and Cursor CLI, Hermes and OpenClaw no Gateway install.
 func TestPluginServedHarnesses(t *testing.T) {
 	t.Parallel()
 
 	f := newFixture(t)
-	writeExecutable(t, f.path("bin/cursor-agent"))
+	for _, name := range []string{"cursor-agent", "hermes", "openclaw"} {
+		writeExecutable(t, f.path("bin/"+name))
+	}
+
 	before := f.snapshot()
 
-	for _, id := range []string{"copilot", "cursor"} {
+	for id, note := range map[string]string{
+		"copilot": "from the hepos plugin", "cursor": "from the hepos plugin",
+		"hermes": "with its own command and sign-in", "openclaw": "with its own command and sign-in",
+	} {
 		_, stderr, code := f.run("", "install", "hepm", "--harness", id, "--yes")
-		if code != 0 || !strings.Contains(stderr, "from the hepos plugin") {
+		if code != 0 || !strings.Contains(stderr, note) {
 			t.Errorf("install hepm --harness %s = %d, %q", id, code, stderr)
 		}
 	}
 
-	_, stderr, code := f.run("", "install", "gateway", "--harness", "cursor", "--yes")
-	if code != int(exit.Blocked) || !strings.Contains(stderr, "only its own models") {
-		t.Errorf("install gateway --harness cursor = %d, %q", code, stderr)
+	for id, note := range map[string]string{
+		"cursor": "only its own models", "hermes": "from the hepos plugin", "openclaw": "from the hepos plugin",
+	} {
+		_, stderr, code := f.run("", "install", "gateway", "--harness", id, "--yes")
+		if code != int(exit.Blocked) || !strings.Contains(stderr, note) {
+			t.Errorf("install gateway --harness %s = %d, %q", id, code, stderr)
+		}
 	}
 
 	assertSame(t, before, f.snapshot(), "a refused install")
 
-	if !slices.Contains(strings.Fields(f.mustRun("", "install", "gateway", "--help")), "cursor);") {
+	if !slices.Contains(strings.Fields(f.mustRun("", "install", "gateway", "--help")), "openclaw);") {
 		t.Error("--help does not list the harnesses")
 	}
 }

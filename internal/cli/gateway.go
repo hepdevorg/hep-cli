@@ -668,8 +668,14 @@ func (flags installFlags) openCodeAllowed() bool {
 	return flags.auth == gateway.AuthLogin || flags.openCodeKeyFile
 }
 
+// pluginInstall is how to install the hepos plugin in each harness.
+const pluginInstall = "https://github.com/hepdevorg/hep-plugin#install"
+
 func supported(d gateway.Detected, auth string) error {
 	switch {
+	case d.PluginModels:
+		return exit.New(exit.Blocked, d.Name+" gets hepos Gateway from the hepos plugin ("+pluginInstall+
+			"), not from hep install gateway")
 	case d.Plan == nil:
 		return exit.New(exit.Blocked, d.Name+" runs only its own models, so hepos Gateway cannot be installed in it")
 	case !d.Found:
@@ -739,6 +745,8 @@ func (r *gatewayRun) pick(
 // keyed by install target.
 func (r *gatewayRun) pickChoice(d gateway.Detected, states map[string]string, auth string) choice {
 	switch {
+	case d.PluginModels:
+		return choice{off: d.Name + ": gets its models from the hepos plugin"}
 	case d.Plan == nil:
 		return choice{off: d.Name + ": runs only its own models"}
 	case !d.Found:
@@ -1514,7 +1522,9 @@ func (r *gatewayRun) printStatus(report *statusReport) {
 // These providers ship with their host plugin, not with hep install. They
 // can explicitly request a short-lived login token but never hep's stored key.
 func pluginProvider(harness string) bool {
-	return harness == "hermes" || harness == "openclaw"
+	h, ok := gateway.LookupHarness(harness)
+
+	return ok && h.PluginModels
 }
 
 func gatewayTokenCommand(env *Env) *cobra.Command {
@@ -1530,9 +1540,9 @@ func gatewayTokenCommand(env *Env) *cobra.Command {
 			"stdout only when stdout is a pipe, never to a terminal.",
 		RunE: func(cmd *cobra.Command, _ []string) error {
 			id, ok := gateway.LookupHarness(harness)
-			plugin := pluginProvider(harness)
+			plugin := id.PluginModels
 
-			if !ok && !plugin {
+			if !ok {
 				return exit.New(exit.Usage, "--harness must name the harness asking; see `hep gateway token --help`")
 			}
 

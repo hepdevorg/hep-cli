@@ -74,8 +74,12 @@ func registryInstallCommand(env *Env) *cobra.Command {
 		Long: "Lists the agents and skills your workspace approved in " + registryName + " and installs the ones " +
 			"you pick (or name with --agent and --skill; owner/repo:name where several sources have the name) " +
 			"into each picked harness, at the newest approved commit, from the Registry's git origin. Agents " +
-			"install through agnthub " + registry.Agnthub.Version + " (omp, Claude Code, Codex, OpenCode) and " +
-			"skills through the skills CLI " + registry.SkillsVersion + " (Claude Code, Codex, OpenCode, Pi): hep " +
+			"install through agnthub " + registry.Agnthub.Version + " (" +
+			strings.Join(
+				registry.SupportedHarnesses(registry.KindAgent),
+				", ",
+			) + ") and skills through the skills CLI " +
+			registry.SkillsVersion + " (" + strings.Join(registry.SupportedHarnesses(registry.KindSkill), ", ") + "): hep " +
 			"downloads both pinned and integrity-checked into its data directory (the skills CLI needs Node.js). " +
 			"The Registry's requests and the tools' git carry an access token minted from hep's sign-in (`hep " +
 			"login`; --auth login, the default) or your hep_ key (--auth key), only through the tools' " +
@@ -502,9 +506,8 @@ func registrySupported(source config.Source, picked []registry.Entry) func(gatew
 			return exit.New(exit.NotFound, d.Name+" ("+d.Binary+") is not on PATH")
 		}
 
-		if d.ID == copilot &&
-			slices.ContainsFunc(picked, func(e registry.Entry) bool { return e.Kind == registry.KindSkill }) {
-			if err := gateway.CopilotReadsSharedSkills(source); err != nil {
+		if slices.ContainsFunc(picked, func(e registry.Entry) bool { return e.Kind == registry.KindSkill }) {
+			if err := gateway.ReadsInstalledSkills(source, d.ID); err != nil {
 				return err
 			}
 		}
