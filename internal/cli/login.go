@@ -4,6 +4,7 @@ import (
 	"context"
 	"errors"
 	"fmt"
+	"runtime"
 	"slices"
 	"strings"
 	"time"
@@ -26,6 +27,39 @@ func heposName(profile gateway.Profile) string {
 	}
 
 	return "hepos (" + strings.ToUpper(profile.Name) + ")"
+}
+
+// showSignIn opens the approval page in the browser when this machine can
+// show one, and always names its address and code: the approval may happen
+// in a browser elsewhere.
+func (r *gatewayRun) showSignIn(ctx context.Context, code gateway.DeviceCode) {
+	if !r.noBrowser && r.env.OpenURL != nil && localBrowser(r.env) {
+		open, cancel := context.WithTimeout(ctx, 5*time.Second)
+		opened := r.env.OpenURL(open, code.URL) == nil
+
+		cancel()
+
+		if opened {
+			fmt.Fprintf(r.errOut(), "To sign hep in to %s, confirm the code %s in the browser hep opened, "+
+				"or open\n  %s\non another device. Waiting…\n", heposName(r.profile), code.UserCode, code.URL)
+
+			return
+		}
+	}
+
+	fmt.Fprintf(r.errOut(), "To sign hep in to %s, open\n  %s\nand confirm the code %s. Waiting…\n",
+		heposName(r.profile), code.URL, code.UserCode)
+}
+
+// localBrowser reports whether a browser opened here reaches the person: not
+// over SSH, where it would open on the remote machine's screen (or a text
+// browser in this terminal), and on Linux only with a graphical session.
+func localBrowser(env *Env) bool {
+	if env.Source.Get("SSH_CONNECTION") != "" || env.Source.Get("SSH_TTY") != "" {
+		return false
+	}
+
+	return runtime.GOOS != "linux" || env.Source.Get("DISPLAY") != "" || env.Source.Get("WAYLAND_DISPLAY") != ""
 }
 
 // ---------------------------------------------------------------- login
@@ -51,15 +85,17 @@ type loginReport struct {
 
 func loginCommand(env *Env) *cobra.Command {
 	var (
-		envName string
-		replace bool
+		envName   string
+		replace   bool
+		noBrowser bool
 	)
 
 	command := &cobra.Command{
 		Use:   "login",
 		Short: "Reuse your hepos sign-in or sign in with a device code",
-		Long: "All terminals for this OS account share one sign-in per environment. If needed, open the " +
-			"address shown, confirm the code and choose an initial workspace if available. Use " +
+		Long: "All terminals for this OS account share one sign-in per environment. If needed, hep opens " +
+			"the approval page in your browser (or shows its address, for a browser elsewhere): confirm the " +
+			"code and choose an initial workspace if available. Use " +
 			"`hep workspaces use <name-or-id>` to switch. Each product gets its own token based on current " +
 			"access. Use --replace to change accounts or satisfy a fresh sign-in requirement for all terminals.",
 		RunE: func(cmd *cobra.Command, _ []string) error {
@@ -67,6 +103,8 @@ func loginCommand(env *Env) *cobra.Command {
 			if err != nil {
 				return err
 			}
+
+			run.noBrowser = noBrowser
 
 			signedIn, err := run.signIn(cmd.Context(), replace)
 			if err != nil {
@@ -79,6 +117,7 @@ func loginCommand(env *Env) *cobra.Command {
 
 	command.Flags().StringVar(&envName, "env", gateway.DefaultEnv, "hepos environment: qa or prod")
 	command.Flags().BoolVar(&replace, "replace", false, "Replace the sign-in for all terminals in this environment")
+	command.Flags().BoolVar(&noBrowser, "no-browser", false, "Show the approval address without opening a browser")
 
 	return command
 }
@@ -99,8 +138,7 @@ func newSignInRun(env *Env, cmd *cobra.Command, envName string) (*gatewayRun, er
 
 func (r *gatewayRun) signIn(ctx context.Context, replace bool) (*gateway.SignedIn, error) {
 	signedIn, err := r.service.SignIn(ctx, r.profile, replace, func(code gateway.DeviceCode) {
-		fmt.Fprintf(r.errOut(), "To sign hep in to %s, open\n  %s\nand confirm the code %s. Waiting…\n",
-			heposName(r.profile), code.URL, code.UserCode)
+		r.showSignIn(ctx, code)
 	})
 	if err != nil {
 		return nil, err

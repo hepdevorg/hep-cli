@@ -629,7 +629,10 @@ hep logout    # revoke it at the issuer and delete it
 ```
 
 `hep` uses production unless you pass `--qa`. Run `hep --qa login` once. If you are not
-signed in, open the address shown, confirm the code and choose an initial workspace in hepos Accounts if you have one.
+signed in, hep opens the approval page in your browser: confirm the code and choose an
+initial workspace in hepos Accounts if you have one. hep also prints the
+address and code, for a browser on another device; it opens nothing over SSH, on Linux without
+a graphical session (`DISPLAY` or `WAYLAND_DISPLAY`), or with `--no-browser`.
 Login then names that workspace and its ID (the ID alone when hepos Accounts cannot be read).
 Use `--qa` on subsequent commands, in any terminal on the same OS account. Running login again
 reuses your identity without prompting. `hep --qa logout` signs out all those terminals on QA.

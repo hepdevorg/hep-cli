@@ -2,10 +2,13 @@ package cli_test
 
 import (
 	"bufio"
+	"context"
+	"errors"
 	"io"
 	"net/http"
 	"net/http/httptest"
 	"os"
+	"runtime"
 	"slices"
 	"strconv"
 	"strings"
@@ -16,6 +19,7 @@ import (
 
 	"github.com/bytedance/sonic"
 
+	"github.com/hepdevorg/hep-cli/internal/config"
 	"github.com/hepdevorg/hep-cli/internal/exit"
 )
 
@@ -103,6 +107,68 @@ func TestLoginDeviceGrant(t *testing.T) {
 		report.Products[7].ID != "chat" || report.Products[8].ID != "brain" ||
 		strings.Contains(stdout, "rt-") {
 		t.Fatalf("login --json = %d, %q", code, stdout)
+	}
+}
+
+// TestLoginOpensTheBrowser: hep login opens the approval page, with its code
+// filled in, and still shows the address and code for a browser elsewhere.
+// --no-browser, an SSH session, a Linux session without a display, or an
+// opener that fails leave the address to open by hand.
+func TestLoginOpensTheBrowser(t *testing.T) {
+	t.Parallel()
+
+	page := func(f *fixture) string { return f.gateway.URL + "/device?user_code=" + userCode }
+
+	type browserCase struct {
+		env      config.Source
+		name     string
+		args     []string
+		fail     bool
+		tried    bool
+		wantOpen bool
+	}
+
+	cases := []browserCase{
+		{name: "desktop", env: config.Source{"DISPLAY": ":0"}, tried: true, wantOpen: true},
+		{name: "wayland", env: config.Source{"WAYLAND_DISPLAY": "wayland-0"}, tried: true, wantOpen: true},
+		{name: "--no-browser", env: config.Source{"DISPLAY": ":0"}, args: []string{"--no-browser"}},
+		{name: "ssh", env: config.Source{"DISPLAY": ":0", "SSH_CONNECTION": "10.0.0.1 50000 10.0.0.2 22"}},
+		{name: "opener fails", env: config.Source{"DISPLAY": ":0"}, fail: true, tried: true},
+	}
+	if runtime.GOOS == "linux" {
+		cases = append(cases, browserCase{name: "no display", env: config.Source{}})
+	}
+
+	for _, tc := range cases {
+		t.Run(tc.name, func(t *testing.T) {
+			t.Parallel()
+
+			f := newFixture(t)
+			f.env = tc.env
+
+			var opened []string
+
+			f.openURL = func(_ context.Context, address string) error {
+				opened = append(opened, address)
+
+				if tc.fail {
+					return errors.New("no browser")
+				}
+
+				return nil
+			}
+
+			_, stderr := f.login(tc.args...)
+
+			if tc.tried != (len(opened) == 1) || (tc.tried && opened[0] != page(f)) {
+				t.Fatalf("opened %q", opened)
+			}
+
+			if !strings.Contains(stderr, page(f)) || !strings.Contains(stderr, userCode) ||
+				strings.Contains(stderr, "browser hep opened") != tc.wantOpen {
+				t.Fatalf("login showed:\n%s", stderr)
+			}
+		})
 	}
 }
 
