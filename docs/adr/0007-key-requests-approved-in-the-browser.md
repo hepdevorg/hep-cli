@@ -1,6 +1,7 @@
 # ADR 0007: workspace keys requested by hep and approved in the browser
 
-Status: proposed (2026-12-21). Needs an Accounts ADR for the key request contract and builds on
+Status: proposed (2026-12-21). Needs an Accounts ADR for the key request contract
+([planning#449](https://github.com/hepdevorg/planning/issues/449)) and builds on
 [planning#334](https://github.com/hepdevorg/planning/issues/334) (the approval page reuses its
 name, expiration and permission design). Extends [ADR 0005](0005-scoped-workspace-keys.md)
 decision 4 (keys came only from the Accounts console) and [ADR 0001](0001-hep-cli-architecture.md)
