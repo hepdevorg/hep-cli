@@ -201,6 +201,37 @@ func openURL(ctx context.Context, url string) error {
 		opener = "open"
 	}
 
+	return startOpener(ctx, opener, url, openerSettle)
+}
+
+// openerSettle is how long an opener may take to fail. One still running
+// after it became the browser itself, as xdg-open can.
+const openerSettle = 2 * time.Second
+
+// startOpener runs opener on url in a session of its own, so neither a
+// cancelled hep nor Ctrl+C in its terminal closes the browser it started.
+func startOpener(ctx context.Context, opener, url string, settle time.Duration) error {
 	//nolint:gosec // The destination is a validated URL or a private file.
-	return exec.CommandContext(ctx, opener, url).Run()
+	command := exec.CommandContext(context.WithoutCancel(ctx), opener, url)
+	command.SysProcAttr = &syscall.SysProcAttr{Setsid: true}
+
+	if err := command.Start(); err != nil {
+		return err
+	}
+
+	done := make(chan error, 1)
+
+	go func() { done <- command.Wait() }()
+
+	timer := time.NewTimer(settle)
+	defer timer.Stop()
+
+	select {
+	case err := <-done:
+		return err
+	case <-timer.C:
+		return nil
+	case <-ctx.Done():
+		return ctx.Err()
+	}
 }

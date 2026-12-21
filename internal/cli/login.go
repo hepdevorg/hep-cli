@@ -29,26 +29,16 @@ func heposName(profile gateway.Profile) string {
 	return "hepos (" + strings.ToUpper(profile.Name) + ")"
 }
 
-// showSignIn opens the approval page in the browser when this machine can
-// show one, and always names its address and code: the approval may happen
-// in a browser elsewhere.
+// showSignIn names the approval page's address and code, since the approval
+// may happen in a browser elsewhere, then opens the page when this machine
+// can show one.
 func (r *gatewayRun) showSignIn(ctx context.Context, code gateway.DeviceCode) {
-	if !r.noBrowser && r.env.OpenURL != nil && localBrowser(r.env) {
-		open, cancel := context.WithTimeout(ctx, 5*time.Second)
-		opened := r.env.OpenURL(open, code.URL) == nil
-
-		cancel()
-
-		if opened {
-			fmt.Fprintf(r.errOut(), "To sign hep in to %s, confirm the code %s in the browser hep opened, "+
-				"or open\n  %s\non another device. Waiting…\n", heposName(r.profile), code.UserCode, code.URL)
-
-			return
-		}
-	}
-
 	fmt.Fprintf(r.errOut(), "To sign hep in to %s, open\n  %s\nand confirm the code %s. Waiting…\n",
 		heposName(r.profile), code.URL, code.UserCode)
+
+	if !r.noBrowser && r.env.OpenURL != nil && localBrowser(r.env) && r.env.OpenURL(ctx, code.URL) == nil {
+		fmt.Fprintln(r.errOut(), "hep opened that page in your browser.")
+	}
 }
 
 // localBrowser reports whether a browser opened here reaches the person: not

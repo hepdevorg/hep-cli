@@ -5,6 +5,8 @@ import (
 	"errors"
 	"os"
 	"os/exec"
+	"path/filepath"
+	"strings"
 	"syscall"
 	"testing"
 	"time"
@@ -27,6 +29,83 @@ func TestMain(m *testing.M) {
 	}
 
 	os.Exit(m.Run())
+}
+
+// opener writes an executable shell script standing in for xdg-open or open.
+func opener(t *testing.T, script string) string {
+	t.Helper()
+
+	path := filepath.Join(t.TempDir(), "opener")
+	//nolint:gosec // The test's own script must be executable.
+	if err := os.WriteFile(path, []byte("#!/bin/sh\n"+script), 0o700); err != nil {
+		t.Fatal(err)
+	}
+
+	return path
+}
+
+// TestOpenerOutlivesHep: an opener that became the browser counts as opened
+// after a short wait, runs in a process group of its own (so Ctrl+C in hep's
+// terminal misses it) and survives hep being cancelled.
+func TestOpenerOutlivesHep(t *testing.T) {
+	dir := t.TempDir()
+	address := filepath.Join(dir, "page")
+
+	for _, name := range []string{address, address + ".out"} {
+		if err := syscall.Mkfifo(name, 0o600); err != nil {
+			t.Fatal(err)
+		}
+	}
+
+	// It stays open until the page is written, then reports its own IDs.
+	browser := opener(t, `cat "$1" >/dev/null; echo $$ $(ps -o pgid= -p $$) >"$1.out"`+"\n")
+
+	ctx, cancel := context.WithCancel(t.Context())
+	defer cancel()
+
+	if err := startOpener(ctx, browser, address, 50*time.Millisecond); err != nil {
+		t.Fatalf("a running browser was reported as not opened: %v", err)
+	}
+
+	cancel()
+
+	report := make(chan string, 1)
+
+	go func() {
+		if err := os.WriteFile(address, []byte("close"), 0o600); err != nil {
+			report <- err.Error()
+
+			return
+		}
+
+		body, err := os.ReadFile(address + ".out") //nolint:gosec // The test's own pipe.
+		if err != nil {
+			report <- err.Error()
+
+			return
+		}
+
+		report <- string(body)
+	}()
+
+	select {
+	case ids := <-report:
+		if fields := strings.Fields(ids); len(fields) != 2 || fields[0] != fields[1] {
+			t.Fatalf("the browser shares hep's process group: %q", ids)
+		}
+	case <-time.After(10 * time.Second):
+		t.Fatal("cancelling hep closed the browser")
+	}
+}
+
+func TestOpenerFailureIsReported(t *testing.T) {
+	if startOpener(t.Context(), opener(t, "exit 3\n"), "https://example.com", 10*time.Second) == nil {
+		t.Fatal("an opener that failed was reported as opened")
+	}
+
+	if startOpener(t.Context(), filepath.Join(t.TempDir(), "missing"), "https://example.com", time.Second) == nil {
+		t.Fatal("a missing opener was reported as opened")
+	}
 }
 
 // stuckProcess installs hep's signal handling, says so, and never returns.

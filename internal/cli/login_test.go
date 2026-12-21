@@ -165,10 +165,39 @@ func TestLoginOpensTheBrowser(t *testing.T) {
 			}
 
 			if !strings.Contains(stderr, page(f)) || !strings.Contains(stderr, userCode) ||
-				strings.Contains(stderr, "browser hep opened") != tc.wantOpen {
+				strings.Contains(stderr, "hep opened that page") != tc.wantOpen {
 				t.Fatalf("login showed:\n%s", stderr)
 			}
 		})
+	}
+}
+
+// TestLoginShowsTheCodeBeforeOpening: the address and code are on screen
+// while the opener is still at work, however long it takes.
+func TestLoginShowsTheCodeBeforeOpening(t *testing.T) {
+	t.Parallel()
+
+	f := newFixture(t)
+	f.env = config.Source{"DISPLAY": ":0"}
+
+	release := make(chan struct{})
+	f.openURL = func(ctx context.Context, _ string) error {
+		select {
+		case <-release:
+			return nil
+		case <-ctx.Done():
+			return ctx.Err()
+		}
+	}
+
+	term := f.openTTY()
+	done := term.start(f, "login")
+	term.expect("and confirm the code " + userCode)
+	close(release)
+	term.expect("hep opened that page in your browser.")
+
+	if code := term.exit(done); code != 0 {
+		t.Fatalf("login = %d", code)
 	}
 }
 
