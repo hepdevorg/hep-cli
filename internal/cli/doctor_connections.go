@@ -322,6 +322,10 @@ func doctorGateway(
 
 	models, _, err := gateway.FetchModels(ctx, r.service.HTTP, r.profile, []byte(token), install.Harness)
 	switch {
+	case gateway.IsCredentialRefused(err):
+		// The identity route may not have checked the credential: this did.
+		checks.session = probeFailure(ctx, http.StatusUnauthorized, "gateway")
+		checks.catalog = checks.session
 	case exit.CodeOf(err) == exit.Auth:
 		checks.catalog = finding("failed", "catalog_refused", "gateway", "review_permissions")
 	case err != nil:

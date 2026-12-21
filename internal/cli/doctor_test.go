@@ -411,6 +411,28 @@ func TestDoctorProbeNoEvidenceOnFailure(t *testing.T) {
 		t.Fatalf("a missing identity route hid the catalog: %d %+v", code, rows)
 	}
 
+	// Without the identity route, the catalog is the first to check the
+	// credential: a 401 refuses the credential, a 403 a grant.
+	for _, tc := range []struct {
+		status          int
+		session, reason string
+	}{
+		{401, "credential_refused", "credential_refused"},
+		{403, "key_present", "catalog_refused"},
+	} {
+		out, _ = doctorProbe(t.Context(), f, "omp", func(req *http.Request) (*http.Response, error) {
+			if req.URL.Path == "/v1/models" {
+				return doctorResponse(tc.status, `{"error":"refused"}`), nil
+			}
+
+			return doctorResponse(404, `{"error":"not found"}`), nil
+		})
+		if rows := doctorRows(t, out, "omp", "qa", "default"); rows["gateway.session"].Reason != tc.session ||
+			rows["gateway.catalog"].Reason != tc.reason {
+			t.Fatalf("catalog HTTP %d after a missing identity route: %+v", tc.status, rows)
+		}
+	}
+
 	ctx, cancel := context.WithCancel(t.Context())
 	defer cancel()
 
