@@ -111,7 +111,8 @@ the missing acknowledgement revokes it. An approved key is never left live and u
 Acknowledging is idempotent. Until it succeeds hep keeps the new key beside the request, not
 under the product, so a key `--replace` would overwrite stays in use. If the acknowledgement
 does not get through, hep exits `failure` and names `--resume`, which acknowledges again and
-then puts the key in place, or reports that Accounts revoked it and drops it.
+then puts the key in place, or reports that Accounts revoked it and drops it. With `--store
+1password` hep creates the item first, so only its reference is ever kept beside the request.
 
 Exit codes keep ADR 0001's meanings:
 
@@ -199,9 +200,9 @@ commands against a fake Accounts in fixture homes, as the issuer fixture does fo
    - Expiry warnings in `hep status`.
    - `hep key request --replace` stores the new key, then revokes the old one.
    - `hep key revoke`.
-   - Both revoke only keys hep got through a request, with the sign-in that requested them and
-     the request ID. For a key made in the console, hep has no metadata and names the Accounts
-     page to revoke it on.
+   - Both revoke only keys hep got through a request, with the request ID and any current sign-in
+     of the person who requested them: a key may outlive the sign-in it was requested on. For a
+     key made in the console, hep has no metadata and names the Accounts page to revoke it on.
 
 ## Consequences
 
