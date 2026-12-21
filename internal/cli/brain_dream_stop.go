@@ -209,6 +209,10 @@ func grantDreamRun(
 
 	grants, err := person.ListRunGrants(cmd.Context(), token, uuid.MustParse(run.session.Workspace),
 		accountapi.RunGrantFilter{Operation: operation})
+	if refusal, ok := errors.AsType[*accountapi.Error](err); ok && refusal.Status == http.StatusUnauthorized {
+		return nil, errDreamStopSignIn(run)
+	}
+
 	if err != nil {
 		return nil, exit.New(exit.Failure, "no run "+id+" in this scope's dream history, and hep couldn't "+
 			"check your permissions at hepos Accounts; try again")
@@ -292,8 +296,7 @@ func (c *brainCommands) stopDream(cmd *cobra.Command, run *brainRun, scope, id s
 	case refused && refusal.Status == http.StatusNotFound:
 		return errDreamStopOthers
 	case refused && refusal.Status == http.StatusUnauthorized:
-		return exit.New(exit.Auth, "hepos Accounts didn't accept your sign-in. Sign in again with `hep login --env "+
-			run.profile.Name+"`, then stop the run.")
+		return errDreamStopSignIn(run)
 	case errors.Is(err, accountapi.ErrNoAnswer) || refused:
 		return exit.New(exit.Failure, "Couldn't stop the run: hepos Accounts didn't answer. Try again; the run "+
 			"keeps going until it is stopped or reaches its cap.")
@@ -311,15 +314,26 @@ func (c *brainCommands) stopDream(cmd *cobra.Command, run *brainRun, scope, id s
 var errDreamStopOthers = exit.New(exit.Auth, "Only the person who started this run can stop it. Pausing or "+
 	"turning dreaming off for this scope prevents it from publishing.")
 
+func errDreamStopSignIn(run *brainRun) error {
+	return exit.New(exit.Auth, "hepos Accounts didn't accept your sign-in. Sign in again with `hep login --env "+
+		run.profile.Name+" --replace`, then stop the run.")
+}
+
 func (c *brainCommands) confirmStop(w io.Writer, scope string, item *dreamHistoryRun) (bool, error) {
 	provider := "your provider"
 	if item.Provider != "" {
 		provider = terminalText(item.Provider)
 	}
 
-	fmt.Fprintf(w, "Stop this run? %s · started %s on %s\nBrain makes no further model calls on your connection "+
+	// A run history doesn't list yet is known only by its operation ID.
+	about := "operation " + terminalText(item.OperationID)
+	if started := dreamStarted(item.StartedAt); started != "-" {
+		about = "started " + started + " on " + item.connection()
+	}
+
+	fmt.Fprintf(w, "Stop this run? %s · %s\nBrain makes no further model calls on your connection "+
 		"and publishes nothing from this run. A call already in progress may still finish, and %s may bill it. "+
-		"[y/N] ", scope, dreamStarted(item.StartedAt), item.connection(), provider)
+		"[y/N] ", scope, about, provider)
 
 	line, err := c.env.readLine()
 	if err != nil && !errors.Is(err, io.EOF) {

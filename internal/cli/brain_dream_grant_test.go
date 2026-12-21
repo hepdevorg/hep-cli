@@ -67,6 +67,8 @@ type dreamFixture struct {
 	// listState, when set, is the state of the grant the listing answers,
 	// even after a lost creation.
 	listState atomic.Pointer[string]
+	// list, when set to a status and problem code, answers the grant listing.
+	list atomic.Pointer[string]
 	// refuseBrain, once models are read, moves hep's and the issuer's clocks
 	// past every cached token and makes the issuer refuse Brain tokens.
 	refuseBrain atomic.Bool
@@ -257,6 +259,10 @@ func newDreamFixture(t *testing.T) *dreamFixture {
 
 			operation := r.URL.Query().Get("operation")
 			setString(&d.listOperation, operation)
+
+			if dreamProblem(w, loadString(&d.list)) {
+				return
+			}
 
 			state := loadString(&d.listState)
 			if state == "" && d.creates.Load() > 0 && loadString(&d.create) == "drop" {
@@ -720,6 +726,38 @@ func TestBrainDreamStopFindsAFinishedRunByItsGrant(t *testing.T) {
 		t.Fatalf("stop of a finished run = %d, revokes %d, listed %q: %s%s", code, d.revokes.Load(),
 			loadString(&d.listOperation), out, stderr)
 	}
+}
+
+func TestBrainDreamStopOfARunHistoryDoesNotListYet(t *testing.T) {
+	t.Parallel()
+
+	t.Run("confirmation", func(t *testing.T) {
+		t.Parallel()
+
+		d := newDreamFixture(t)
+		setString(&d.history, `{"runs":[]}`)
+
+		// Regression: the confirmation read "started - on -" for a run known only by its grant.
+		_, stderr, code := d.run("y\n", "brain", "dream-stop", dreamRunID, "--scope", "/projects/checkout")
+		if code != 0 || d.revokes.Load() != 1 || strings.Contains(stderr, "started -") ||
+			!strings.Contains(stderr, "Stop this run? /projects/checkout · operation "+dreamRunID) {
+			t.Fatalf("stop without a history row = %d, revokes %d: %s", code, d.revokes.Load(), stderr)
+		}
+	})
+
+	t.Run("sign-in refused", func(t *testing.T) {
+		t.Parallel()
+
+		d := newDreamFixture(t)
+		setString(&d.history, `{"runs":[]}`)
+		setString(&d.list, "401 invalid_token")
+
+		// Regression: an expired sign-in at the grant listing said "try again" instead of how to sign in.
+		_, stderr, code := d.run("y\n", "brain", "dream-stop", dreamRunID, "--scope", "/projects/checkout")
+		if code != int(exit.Auth) || !strings.Contains(stderr, "hep login --env qa --replace") {
+			t.Fatalf("stop with a refused sign-in = %d: %s", code, stderr)
+		}
+	})
 }
 
 func TestBrainDreamHistoryPassesNewFieldsAndOlderShapes(t *testing.T) {
