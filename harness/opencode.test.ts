@@ -564,6 +564,72 @@ void test("a failed listing keeps the previous inventory", async () => {
   stop();
 });
 
+/**
+ * A plugin with a controlled retry wait: each wait it asks for is recorded,
+ * and resolves when the test releases it (or at once with `immediate`).
+ */
+async function retrying(host: Host, fake: FakeService, options: { immediate?: boolean; statusFile?: string } = {}) {
+  const delays: number[] = [];
+  const logged: string[] = [];
+  const pending: (() => void)[] = [];
+  const logWaiters: { count: number; resolve: () => void }[] = [];
+  const clock = fakeClock();
+  const client = createGateway(testProfile({ harness: "opencode", client_id: "hepg-opencode", status_file: options.statusFile }), {
+    ...headless,
+    fetch: fake.fetch,
+    now: clock.now,
+    sleep: clock.sleep,
+  });
+  const stop = await setup(host.ctx as unknown as Plugin.Context, client, {
+    wait: () => Promise.resolve(),
+    retry: (ms) => {
+      delays.push(ms);
+
+      if (options.immediate === true) return Promise.resolve();
+
+      const { promise, resolve } = Promise.withResolvers<undefined>();
+
+      pending.push(() => {
+        resolve(undefined);
+      });
+
+      return promise;
+    },
+    log: (line) => {
+      logged.push(line);
+
+      for (const waiter of logWaiters.filter((candidate) => candidate.count <= logged.length)) {
+        logWaiters.splice(logWaiters.indexOf(waiter), 1);
+        waiter.resolve();
+      }
+    },
+  });
+  /** Resolves once the plugin has logged `count` lines in all. */
+  const loggedLines = (count: number) => {
+    const { promise, resolve } = Promise.withResolvers<undefined>();
+
+    if (logged.length >= count) resolve(undefined);
+    else
+      logWaiters.push({
+        count,
+        resolve: () => {
+          resolve(undefined);
+        },
+      });
+
+    return promise;
+  };
+  const release = () => {
+    const next = pending.shift();
+
+    assert.ok(next, "no retry is waiting");
+    next();
+  };
+  const listings = () => fake.calls.filter((call) => call.url.pathname === "/v1/models").length;
+
+  return { client, stop, delays, logged, loggedLines, release, listings };
+}
+
 // A plugin that loaded while the gateway restarted listed no models, and every
 // OpenCode session on one of them failed with "Model unavailable" until the
 // next credential event (QA, 2026-12-21).
@@ -571,30 +637,11 @@ void test("a failed listing is retried, backing off, until the models arrive", a
   const host = new Host();
   const fake = new FakeService();
   const listed = fake.models;
-  const delays: number[] = [];
-  let release: () => void = () => undefined;
-  const retry = (ms: number) => {
-    const { promise, resolve } = Promise.withResolvers<undefined>();
-
-    delays.push(ms);
-    release = () => {
-      resolve(undefined);
-    };
-
-    return promise;
-  };
 
   signIn(host, "cred_1", "user_a");
   fake.models = { status: 502, body: {} };
 
-  const clock = fakeClock();
-  const client = createGateway(testProfile({ harness: "opencode", client_id: "hepg-opencode" }), {
-    ...headless,
-    fetch: fake.fetch,
-    now: clock.now,
-    sleep: clock.sleep,
-  });
-  const stop = await setup(host.ctx as unknown as Plugin.Context, client, { wait: () => Promise.resolve(), retry });
+  const { stop, delays, release } = await retrying(host, fake);
 
   assert.equal(host.inventories.length, 0);
   assert.deepEqual(delays, [1000]);
@@ -616,34 +663,133 @@ void test("a failed listing is retried, backing off, until the models arrive", a
   stop();
 });
 
-void test("a refused sign-in is not retried: OpenCode's refresh sends a credential event", async () => {
+void test("the backoff doubles to a 1 min cap, and the next failure after a success starts again at 1 s", async () => {
   const host = new Host();
   const fake = new FakeService();
-  const delays: number[] = [];
+  const listed = fake.models;
+
+  signIn(host, "cred_1", "user_a");
+  fake.models = { status: 503, body: {} };
+
+  const { stop, delays, release } = await retrying(host, fake);
+
+  for (let retries = 1; retries < 9; retries += 1) {
+    release();
+    await until(() => delays.length === retries + 1);
+  }
+
+  assert.deepEqual(delays, [1000, 2000, 4000, 8000, 16000, 32000, 60000, 60000, 60000]);
+
+  fake.models = listed;
+  release();
+  await host.reloaded(1);
+
+  // The next failure starts again at 1 s.
+  fake.models = { status: 503, body: {} };
+  host.emit("credential.updated");
+  await until(() => delays.length === 10);
+  assert.equal(delays.at(-1), 1000);
+  stop();
+});
+
+// A success while a retry waits clears the reason to list; a failure after it
+// cannot schedule its own retry, so the waiting one must still list.
+void test("a failure while a retry waits, after a success, is still retried", async () => {
+  const host = new Host();
+  const fake = new FakeService();
+  const listed = fake.models;
+
+  signIn(host, "cred_1", "user_a");
+  fake.models = { status: 502, body: {} };
+
+  const { stop, delays, release, listings } = await retrying(host, fake);
+
+  assert.deepEqual(delays, [1000]);
+
+  fake.models = listed;
+  host.emit("credential.updated");
+  await host.reloaded(1);
+
+  fake.models = { status: 502, body: {} };
+  host.emit("credential.updated");
+  await until(() => listings() === 3);
+  assert.deepEqual(delays, [1000], "the waiting retry stands for the new failure");
+
+  fake.models = listed;
+  release();
+  await until(() => host.reloads === 2);
+  assert.equal(listings(), 4);
+  assert.equal(host.inventories[0].models.length, 2);
+  stop();
+});
+
+void test("stopping the plugin while a retry waits lists nothing more", async () => {
+  const host = new Host();
+  const fake = new FakeService();
+
+  signIn(host, "cred_1", "user_a");
+  fake.models = { status: 502, body: {} };
+
+  const { stop, delays, release, listings } = await retrying(host, fake);
+
+  assert.deepEqual(delays, [1000]);
+  stop();
+  release();
+  await until(() => false, 20);
+  assert.equal(listings(), 1);
+});
+
+void test("a refused sign-in (HTTP 401) is not retried: OpenCode's refresh sends a credential event", async () => {
+  const host = new Host();
+  const fake = new FakeService();
 
   signIn(host, "cred_1", "user_a");
   fake.models = { status: 401, body: {} };
 
-  const clock = fakeClock();
-  const client = createGateway(testProfile({ harness: "opencode", client_id: "hepg-opencode" }), {
-    ...headless,
-    fetch: fake.fetch,
-    now: clock.now,
-    sleep: clock.sleep,
-  });
-  const stop = await setup(host.ctx as unknown as Plugin.Context, client, {
-    wait: () => Promise.resolve(),
-    retry: (ms) => {
-      delays.push(ms);
-
-      return Promise.resolve();
-    },
-  });
+  const { stop, delays, listings } = await retrying(host, fake, { immediate: true });
 
   await until(() => false, 20);
   assert.deepEqual(delays, []);
+  assert.equal(listings(), 1);
   stop();
 });
+
+// A product activation or grant change lifts a 403 without a credential
+// event, so it is retried, but not forever.
+// The timeout only guards a hang: a plugin that never logs fails, not waits.
+void test(
+  "a denied listing (HTTP 403) is retried at most 10 times at the cap, then stops with one log line",
+  { timeout: 10_000 },
+  async () => {
+    const host = new Host();
+    const fake = new FakeService();
+    const statusFile = join(await mkdtemp(join(tmpdir(), "hepos-status-")), "opencode-qa.json");
+
+    signIn(host, "cred_1", "user_a");
+    fake.models = { status: 403, body: {} };
+
+    const { client, stop, delays, logged, loggedLines, listings } = await retrying(host, fake, { immediate: true, statusFile });
+    const bounded = [1000, 2000, 4000, 8000, 16000, 32000, ...Array.from({ length: 10 }, () => 60000)];
+
+    await loggedLines(1);
+    await until(() => false, 20);
+    assert.deepEqual(delays, bounded);
+    assert.equal(listings(), bounded.length + 1);
+    // Only the model list is ever repeated, never sign-in, refresh or inference.
+    assert.ok(fake.calls.every((call) => call.url.pathname === "/v1/models"));
+    assert.match(logged[0], /stopped listing models: the gateway denied the list \(HTTP 403\)/);
+    assert.match(logged[0], /Signing in again, switching accounts or restarting OpenCode/);
+    // A denial is not a sign-out.
+    await client.statusWritten();
+    assert.equal((await readStatus(statusFile)).signed_in, true);
+
+    // A credential event lists again and starts a new bounded run.
+    host.emit("credential.updated");
+    await loggedLines(2);
+    assert.equal(delays.length, bounded.length * 2);
+    stop();
+  },
+);
 
 void test("reasoning levels other than none become variants on each wire", async () => {
   const host = new Host();
