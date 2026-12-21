@@ -423,14 +423,14 @@ func (c *chatCommands) confirmFlow(
 		fmt.Fprintf(w, "  %s: %s\n", terminalText(field.label()), field.shown(input.values[field.name]))
 	}
 
-	fmt.Fprintf(w, "\nRun %s? [y/N] ", command.Slug)
+	fmt.Fprintln(w)
 
-	line, err := c.env.readLine()
-	if err != nil && !errors.Is(err, io.EOF) {
+	ok, err := c.env.confirm(cmd.Context(), w, "Run "+command.Slug+"?")
+	if err != nil {
 		return err
 	}
 
-	if answer := strings.ToLower(strings.TrimSpace(line)); answer != "y" && answer != "yes" {
+	if !ok {
 		if launch.maybeStarted {
 			return exit.New(exit.OK, "cancelled")
 		}

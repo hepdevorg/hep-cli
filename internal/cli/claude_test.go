@@ -18,6 +18,7 @@ import (
 	"time"
 
 	"github.com/bytedance/sonic"
+	"github.com/charmbracelet/x/ansi"
 	"gopkg.in/yaml.v3"
 
 	"github.com/hepdevorg/hep-cli/internal/credentials"
@@ -1006,6 +1007,26 @@ func TestClaudeInstallOffersBrain(t *testing.T) {
 		t.Fatal("a non-interactive install set up Brain")
 	}
 
+	// In the terminal UI, Ctrl+C at the scope picker interrupts the install,
+	// reported once and without setting up Brain.
+	term := f.openTTY()
+	done := term.start(f, "install", "gateway", "--auth", "key", "--harness", "claude-code")
+	term.expect("Initialize hep brain in")
+	term.keys("y")
+	term.expect("Include these Brain scopes")
+	term.keys("\x03")
+
+	if code := term.exit(done); code != int(exit.Interrupted) {
+		t.Fatalf("Ctrl+C at the scopes = %d:\n%s", code, ansi.Strip(term.seen))
+	}
+
+	term.expect("hep: interrupted")
+
+	if f.exists("repo/.brain.yaml") || strings.Contains(ansi.Strip(term.seen), "hepos Brain:") {
+		t.Fatalf("an interrupted Brain offer:\n%s", ansi.Strip(term.seen))
+	}
+
+	f.tty = nil
 	f.terminal = true
 
 	// Untick /people/self; the team stays ticked.

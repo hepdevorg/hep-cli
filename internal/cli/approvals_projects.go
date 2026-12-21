@@ -3,7 +3,6 @@ package cli
 import (
 	"errors"
 	"fmt"
-	"io"
 	"strings"
 	"text/tabwriter"
 
@@ -264,15 +263,13 @@ func approvalsProjectsDeleteCommand(env *Env, envName *string) *cobra.Command {
 					return exit.New(exit.Usage, "deleting a project needs confirmation: pass --yes")
 				}
 
-				fmt.Fprintf(cmd.ErrOrStderr(), "Delete project %s? Its slugs stay reserved. [y/N] ",
-					gateway.Clean(slug, maxProjectText))
-
-				line, err := env.readLine()
-				if err != nil && !errors.Is(err, io.EOF) {
+				ok, err := env.confirm(cmd.Context(), cmd.ErrOrStderr(), "Delete project "+
+					gateway.Clean(slug, maxProjectText)+"? Its slugs stay reserved.")
+				if err != nil {
 					return err
 				}
 
-				if answer := strings.ToLower(strings.TrimSpace(line)); answer != "y" && answer != "yes" {
+				if !ok {
 					return exit.New(exit.OK, "cancelled; nothing was deleted")
 				}
 			}

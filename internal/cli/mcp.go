@@ -6,10 +6,8 @@ import (
 	"encoding/hex"
 	"errors"
 	"fmt"
-	"io"
 	"net/http"
 	"slices"
-	"strconv"
 	"strings"
 	"sync/atomic"
 	"time"
@@ -491,7 +489,7 @@ func (p mcpProduct) planAndConfirm(
 	if plan.Changed() && run.interactive() && !flags.yes {
 		run.printSummary(plan.Plans)
 
-		ok, err := run.confirm("Write these changes?")
+		ok, err := run.confirm(ctx, "Write these changes?")
 		if err != nil {
 			return nil, err
 		}
@@ -516,7 +514,7 @@ func (p mcpProduct) selectHarnesses(
 		return nil, err
 	}
 
-	return run.expandProductOMP(p.id, selected, flags)
+	return run.expandProductOMP(ctx, p.id, selected, flags)
 }
 
 // selectDetected is selectHarnesses before omp's profiles are chosen.
@@ -572,7 +570,7 @@ func (p mcpProduct) selectDetected(
 			return nil, err
 		}
 
-		return pickHarnesses(run, "Add "+p.name+" to these harnesses:", detected, installed, p.offered)
+		return pickHarnesses(ctx, run, "Add "+p.name+" to these harnesses:", detected, installed, p.offered)
 	case !flags.yes:
 		return nil, exit.New(exit.Usage, "name the harnesses with --harness, use --yes for every supported one, "+
 			"or run in a terminal to pick them")
@@ -629,92 +627,43 @@ func (p mcpProduct) offered(d gateway.Detected) error {
 // pickHarnesses is the interactive multi-select of harnesses supported
 // reports usable; they start ticked.
 func pickHarnesses(
+	ctx context.Context,
 	run *gatewayRun,
 	title string,
 	detected []gateway.Detected,
 	installed []*gateway.Install,
 	supported func(gateway.Detected) error,
 ) ([]gateway.Detected, error) {
-	ticked := make([]bool, len(detected))
-	for i, d := range detected {
-		ticked[i] = supported(d) == nil
-	}
-
-	state := map[string]string{}
+	states := map[string]string{}
 	for _, install := range installed {
-		state[install.Target()] = "installed"
+		states[install.Target()] = "installed"
 		if len(gateway.Drift(install)) > 0 {
-			state[install.Target()] = "installed, modified by you"
+			states[install.Target()] = "installed, modified by you"
 		}
 	}
 
-	w := run.errOut()
+	s := &multiSelect{
+		title:   title,
+		noun:    "harness",
+		choices: make([]choice, len(detected)),
+		refuse:  func(i int) error { return supported(detected[i]) },
+	}
 
-	for {
-		fmt.Fprintln(w, title)
-
-		for i, d := range detected {
-			line := "[ ] " + d.Name
-			if ticked[i] {
-				line = "[x] " + d.Name
-			}
-
-			if err := supported(d); err != nil {
-				line = " -  " + err.Error()
-			} else if pickState(state, d.ID) != "" {
-				line += " (" + pickState(state, d.ID) + ")"
-			}
-
-			fmt.Fprintf(w, "  %d. %s\n", i+1, line)
-		}
-
-		fmt.Fprint(w, "Type numbers to toggle (e.g. \"2 4\"), Enter to continue, q to cancel: ")
-
-		line, err := run.env.readLine()
-		if err != nil && !errors.Is(err, io.EOF) {
-			return nil, err
-		}
-
-		answer := strings.TrimSpace(line)
-
-		switch {
-		case answer == "q" || (answer == "" && errors.Is(err, io.EOF) && line == ""):
-			return nil, exit.New(exit.Usage, "cancelled; nothing was changed")
-		case answer == "":
-			var selected []gateway.Detected
-
-			for i, d := range detected {
-				if ticked[i] {
-					selected = append(selected, d)
-				}
-			}
-
-			if len(selected) > 0 {
-				return selected, nil
-			}
-
-			fmt.Fprintln(w, "Tick at least one harness, or q to cancel.")
-
-			continue
-		}
-
-		for field := range strings.FieldsSeq(strings.ReplaceAll(answer, ",", " ")) {
-			n, convErr := strconv.Atoi(field)
-			if convErr != nil || n < 1 || n > len(detected) {
-				fmt.Fprintln(w, "Numbers between 1 and", len(detected), "only.")
-
-				continue
-			}
-
-			if err := supported(detected[n-1]); err != nil {
-				fmt.Fprintln(w, err)
-
-				continue
-			}
-
-			ticked[n-1] = !ticked[n-1]
+	for i, d := range detected {
+		if err := supported(d); err != nil {
+			s.choices[i] = choice{off: err.Error()}
+		} else {
+			state, profiles := pickState(states, d.ID)
+			s.choices[i] = choice{label: d.Name, state: state, note: profiles, ticked: true}
 		}
 	}
+
+	picked, err := run.env.pick(ctx, run.errOut(), s)
+	if err != nil {
+		return nil, err
+	}
+
+	return pickedOf(detected, picked), nil
 }
 
 type mcpInstallReport struct {
@@ -836,7 +785,7 @@ func (p mcpProduct) uninstallCommand(env *Env) *cobra.Command {
 			if plan.Changed() && run.interactive() && !yes {
 				run.printSummary(plan.Plans)
 
-				ok, err := run.confirm("Remove " + p.name + " from these files?")
+				ok, err := run.confirm(cmd.Context(), "Remove "+p.name+" from these files?")
 				if err != nil {
 					return err
 				}

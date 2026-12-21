@@ -2,11 +2,9 @@ package cli
 
 import (
 	"context"
-	"errors"
 	"fmt"
 	"io"
 	"slices"
-	"strconv"
 	"strings"
 	"time"
 
@@ -575,24 +573,23 @@ func offerBrain(env *Env, cmd *cobra.Command, envName string) {
 	}
 
 	w := cmd.ErrOrStderr()
-	fmt.Fprintf(w, "\nInitialize hep brain in %s? [y/N] ", root)
+	fmt.Fprintln(w)
 
-	line, err := env.readLine()
-	if answer := strings.ToLower(strings.TrimSpace(line)); err != nil && !errors.Is(err, io.EOF) ||
-		answer != "y" && answer != "yes" {
+	if ok, err := env.confirm(cmd.Context(), w, "Initialize hep brain in "+root+"?"); err != nil || !ok {
 		return
 	}
 
 	brain := &brainCommands{env: env, envName: envName}
 
 	err = brain.initCheckout(cmd, "", func(offered []string) ([]string, error) {
-		return pickBrainScopes(env, w, offered)
+		return pickBrainScopes(cmd.Context(), env, w, offered)
 	})
 	if err == nil {
 		err = brain.syncCheckout(cmd, brainSyncOptions{})
 	}
 
-	if err != nil && exit.CodeOf(err) != exit.OK {
+	// An interrupted run is reported once, by Execute.
+	if err != nil && exit.CodeOf(err) != exit.OK && cmd.Context().Err() == nil {
 		fmt.Fprintf(w, "hep: hepos Brain: %s; run `hep brain init` and `hep brain sync --env %s` here later\n",
 			err, envName)
 	}
@@ -600,69 +597,27 @@ func offerBrain(env *Env, cmd *cobra.Command, envName string) {
 
 // pickBrainScopes is the multi-select of the scopes Brain offers; every one
 // starts ticked.
-func pickBrainScopes(env *Env, w io.Writer, offered []string) ([]string, error) {
+func pickBrainScopes(ctx context.Context, env *Env, w io.Writer, offered []string) ([]string, error) {
 	if len(offered) == 0 {
 		return nil, exit.New(exit.NotFound, "Brain offers no scopes for this checkout")
 	}
 
-	ticked := make([]bool, len(offered))
-	for i := range ticked {
-		ticked[i] = true
+	s := &multiSelect{
+		title:     "Include these Brain scopes (personal ones only in your gitignored .brain.local.yaml):",
+		noun:      "scope",
+		choices:   make([]choice, len(offered)),
+		cancelled: exit.New(exit.OK, "cancelled; nothing was changed"),
+	}
+	for i, scope := range offered {
+		s.choices[i] = choice{label: scope, ticked: true}
 	}
 
-	for {
-		fmt.Fprintln(w, "Include these Brain scopes (personal ones only in your gitignored .brain.local.yaml):")
-
-		for i, scope := range offered {
-			box := "[ ]"
-			if ticked[i] {
-				box = "[x]"
-			}
-
-			fmt.Fprintf(w, "  %d. %s %s\n", i+1, box, scope)
-		}
-
-		fmt.Fprint(w, "Type numbers to toggle (e.g. \"2 4\"), Enter to continue, q to cancel: ")
-
-		line, err := env.readLine()
-		if err != nil && !errors.Is(err, io.EOF) {
-			return nil, err
-		}
-
-		answer := strings.TrimSpace(line)
-
-		switch {
-		case answer == "q" || (answer == "" && errors.Is(err, io.EOF) && line == ""):
-			return nil, exit.New(exit.OK, "cancelled; nothing was changed")
-		case answer == "":
-			var chosen []string
-
-			for i, scope := range offered {
-				if ticked[i] {
-					chosen = append(chosen, scope)
-				}
-			}
-
-			if len(chosen) > 0 {
-				return chosen, nil
-			}
-
-			fmt.Fprintln(w, "Tick at least one scope, or q to cancel.")
-
-			continue
-		}
-
-		for field := range strings.FieldsSeq(strings.ReplaceAll(answer, ",", " ")) {
-			n, convErr := strconv.Atoi(field)
-			if convErr != nil || n < 1 || n > len(offered) {
-				fmt.Fprintln(w, "Numbers between 1 and", len(offered), "only.")
-
-				continue
-			}
-
-			ticked[n-1] = !ticked[n-1]
-		}
+	picked, err := env.pick(ctx, w, s)
+	if err != nil {
+		return nil, err
 	}
+
+	return pickedOf(offered, picked), nil
 }
 
 // ---------------------------------------------------------------- status

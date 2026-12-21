@@ -12,7 +12,6 @@ import (
 	"os"
 	"path/filepath"
 	"slices"
-	"strconv"
 	"strings"
 	"time"
 
@@ -484,7 +483,7 @@ func runInstall(ctx context.Context, env *Env, cmd *cobra.Command, flags install
 	if plan.Changed() && run.interactive() && !flags.yes {
 		run.printSummary(plan.Plans)
 
-		ok, err := run.confirm("Write these changes?")
+		ok, err := run.confirm(ctx, "Write these changes?")
 		if err != nil {
 			return err
 		}
@@ -567,7 +566,7 @@ func (r *gatewayRun) selectHarnesses(
 			return nil, nil, err
 		}
 
-		if selected, err = r.pick(detected, installed, flags); err != nil {
+		if selected, err = r.pick(ctx, detected, installed, flags); err != nil {
 			return nil, nil, err
 		}
 	case !flags.yes:
@@ -585,7 +584,7 @@ func (r *gatewayRun) selectHarnesses(
 		}
 	}
 
-	if selected, err = r.expandProductOMP(gateway.ProductGateway, selected, flags); err != nil {
+	if selected, err = r.expandProductOMP(ctx, gateway.ProductGateway, selected, flags); err != nil {
 		return nil, nil, err
 	}
 
@@ -680,16 +679,12 @@ func supported(d gateway.Detected, auth string) error {
 // pick is the interactive multi-select. In key mode OpenCode starts
 // unticked, and cannot be ticked, without --opencode-key-file.
 func (r *gatewayRun) pick(
+	ctx context.Context,
 	detected []gateway.Detected,
 	installed []*gateway.Install,
 	flags installFlags,
 ) ([]gateway.Detected, error) {
-	ticked := make([]bool, len(detected))
-	for i, d := range detected {
-		ticked[i] = d.Supports(flags.auth) && (d.ID != openCode || flags.openCodeAllowed())
-	}
-
-	state := map[string]string{}
+	states := map[string]string{}
 
 	for _, install := range installed {
 		label := "installed"
@@ -699,94 +694,58 @@ func (r *gatewayRun) pick(
 			label = "installed by hep " + install.HepVersion + ", outdated"
 		}
 
-		state[install.Target()] = label
+		states[install.Target()] = label
 	}
 
-	w := r.errOut()
-
-	for {
-		fmt.Fprintf(w, "Connect these harnesses to %s (%s):\n", r.profile.Display, r.profile.Provider)
-
-		for i, d := range detected {
-			fmt.Fprintf(w, "  %d. %s\n", i+1, r.pickLine(d, ticked[i], pickState(state, d.ID), flags.auth))
-		}
-
-		fmt.Fprint(w, "Type numbers to toggle (e.g. \"2 4\"), Enter to continue, q to cancel: ")
-
-		line, err := r.env.readLine()
-		if err != nil && !errors.Is(err, io.EOF) {
-			return nil, err
-		}
-
-		answer := strings.TrimSpace(line)
-
-		switch {
-		case answer == "q" || (answer == "" && errors.Is(err, io.EOF) && line == ""):
-			return nil, exit.New(exit.Usage, "cancelled; nothing was changed")
-		case answer == "":
-			var selected []gateway.Detected
-
-			for i, d := range detected {
-				if ticked[i] {
-					selected = append(selected, d)
-				}
+	s := &multiSelect{
+		title:   fmt.Sprintf("Connect these harnesses to %s (%s):", r.profile.Display, r.profile.Provider),
+		noun:    "harness",
+		choices: make([]choice, len(detected)),
+		refuse: func(i int) error {
+			if err := supported(detected[i], flags.auth); err != nil {
+				return err
 			}
 
-			if len(selected) == 0 {
-				fmt.Fprintln(w, "Tick at least one harness, or q to cancel.")
-
-				continue
+			if detected[i].ID == openCode && !flags.openCodeAllowed() {
+				return errOpenCodeOptIn
 			}
 
-			return selected, nil
-		}
-
-		for field := range strings.FieldsSeq(strings.ReplaceAll(answer, ",", " ")) {
-			n, convErr := strconv.Atoi(field)
-			if convErr != nil || n < 1 || n > len(detected) {
-				fmt.Fprintln(w, "Numbers between 1 and", len(detected), "only.")
-
-				continue
-			}
-
-			if err := supported(detected[n-1], flags.auth); err != nil {
-				fmt.Fprintln(w, err)
-
-				continue
-			}
-
-			if !ticked[n-1] && detected[n-1].ID == openCode && !flags.openCodeAllowed() {
-				fmt.Fprintln(w, errOpenCodeOptIn)
-
-				continue
-			}
-
-			ticked[n-1] = !ticked[n-1]
-		}
+			return nil
+		},
 	}
+
+	for i, d := range detected {
+		s.choices[i] = r.pickChoice(d, states, flags.auth)
+		s.choices[i].ticked = s.refuse(i) == nil
+	}
+
+	picked, err := r.env.pick(ctx, r.errOut(), s)
+	if err != nil {
+		return nil, err
+	}
+
+	return pickedOf(detected, picked), nil
 }
 
-func (r *gatewayRun) pickLine(d gateway.Detected, ticked bool, state, auth string) string {
-	box := "[ ]"
-	if ticked {
-		box = "[x]"
-	}
-
+// pickChoice is d's row in the harness picker, with its state from states
+// keyed by install target.
+func (r *gatewayRun) pickChoice(d gateway.Detected, states map[string]string, auth string) choice {
 	switch {
 	case !d.Found:
-		return " -  " + d.Name + ": not found on PATH"
+		return choice{off: d.Name + ": not found on PATH"}
 	case !d.Known:
-		return " -  " + d.Name + ": version unknown"
+		return choice{off: d.Name + ": version unknown"}
 	case !d.Supports(auth):
-		return fmt.Sprintf(" -  %s %s: needs %s or later", d.Name, d.Version, d.Min(auth))
+		return choice{off: fmt.Sprintf("%s %s: needs %s or later", d.Name, d.Version, d.Min(auth))}
 	}
 
-	line := box + " " + d.Name + " " + d.Version.String()
-	if state != "" {
-		line += " (" + state + ")"
-	}
+	state, profiles := pickState(states, d.ID)
 
 	notes := []string{}
+	if profiles != "" {
+		notes = append(notes, profiles)
+	}
+
 	if d.Note != "" {
 		notes = append(notes, d.Note)
 	}
@@ -799,24 +758,11 @@ func (r *gatewayRun) pickLine(d gateway.Detected, ticked bool, state, auth strin
 		notes = append(notes, r.signInHow(d))
 	}
 
-	if len(notes) > 0 {
-		line += ": " + strings.Join(notes, "; ")
-	}
-
-	return line
+	return choice{label: d.Name + " " + d.Version.String(), state: state, note: strings.Join(notes, "\n")}
 }
 
-func (r *gatewayRun) confirm(question string) (bool, error) {
-	fmt.Fprint(r.errOut(), question+" [y/N] ")
-
-	line, err := r.env.readLine()
-	if err != nil && !errors.Is(err, io.EOF) {
-		return false, err
-	}
-
-	answer := strings.ToLower(strings.TrimSpace(line))
-
-	return answer == "y" || answer == "yes", nil
+func (r *gatewayRun) confirm(ctx context.Context, question string) (bool, error) {
+	return r.env.confirm(ctx, r.errOut(), question)
 }
 
 // gatewayKey returns the key to install with and whether it is already
@@ -1154,7 +1100,7 @@ func gatewayUninstallCommand(env *Env) *cobra.Command {
 			if plan.Changed() && run.interactive() && !yes {
 				run.printSummary(plan.Plans)
 
-				ok, err := run.confirm("Remove hepos Gateway from these files?")
+				ok, err := run.confirm(cmd.Context(), "Remove hepos Gateway from these files?")
 				if err != nil {
 					return err
 				}

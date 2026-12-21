@@ -69,6 +69,9 @@ type Env struct {
 	lines *bufio.Reader
 	// warned holds the warnings one run already showed.
 	warned *xsync.Map[string, struct{}]
+	// interrupt cancels the run's context, as SIGINT does: Ctrl+C read as a
+	// key by the terminal UI. Execute sets it.
+	interrupt context.CancelFunc
 }
 
 // accountHome is independent of HOME and XDG paths so commands sharing an
@@ -176,10 +179,14 @@ func (env *Env) fileNotice(what string) func(dir string) {
 
 // New builds the hep command tree for env. The tree works on its own copy
 // of env, so its stdin buffer never outlives one execution.
-func New(env *Env) *cobra.Command {
+func New(env *Env) *cobra.Command { return newTree(env, nil) }
+
+// newTree is New with the run's interrupt (Env.interrupt).
+func newTree(env *Env, interrupt context.CancelFunc) *cobra.Command {
 	own := *env
 	own.lines = nil
 	own.warned = xsync.NewMap[string, struct{}]()
+	own.interrupt = interrupt
 	env = &own
 
 	root := &cobra.Command{
@@ -269,7 +276,10 @@ func helpCommand() *cobra.Command {
 // error is printed once, to stderr: as text, or as a JSON object with
 // --json. A cancelled context always ends in exit interrupted.
 func Execute(ctx context.Context, env *Env, args []string) int {
-	root := New(env) //nolint:contextcheck // commands take ctx from ExecuteContext below, via cmd.Context().
+	ctx, interrupt := context.WithCancel(ctx)
+	defer interrupt()
+
+	root := newTree(env, interrupt) //nolint:contextcheck // commands take ctx from ExecuteContext below.
 	root.SetArgs(args)
 
 	var err error

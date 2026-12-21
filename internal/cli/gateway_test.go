@@ -87,6 +87,8 @@ type fixture struct {
 	// stdin replaces run's stdin, and terminal makes it interactive.
 	stdin    io.Reader
 	terminal bool
+	// tty, when set, is the pseudo-terminal run's stdin and stderr are.
+	tty *os.File
 	// stdout also receives what run writes to stdout, as it is written, the way a
 	// harness reads a server's answers.
 	stdout io.Writer
@@ -316,10 +318,15 @@ func (f *fixture) run(stdin string, args ...string) (stdout, stderr string, code
 	var (
 		out, errs bytes.Buffer
 		in        io.Reader = strings.NewReader(stdin)
+		errOut    io.Writer = &errs
 	)
 
 	if f.stdin != nil {
 		in = f.stdin
+	}
+
+	if f.tty != nil {
+		in, errOut = f.tty, f.tty
 	}
 
 	var written io.Writer = &out
@@ -343,7 +350,7 @@ func (f *fixture) run(stdin string, args ...string) (stdout, stderr string, code
 	env := &cli.Env{
 		Stdin:       in,
 		Stdout:      written,
-		Stderr:      &errs,
+		Stderr:      errOut,
 		Source:      f.source(),
 		Keyring:     ring,
 		AccountHome: f.home,
