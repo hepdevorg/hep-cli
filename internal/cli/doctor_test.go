@@ -8,6 +8,7 @@ import (
 	"maps"
 	"net/http"
 	"os"
+	"regexp"
 	"strings"
 	"testing"
 	"time"
@@ -360,7 +361,12 @@ func TestDoctorProbeNoEvidenceOnFailure(t *testing.T) {
 		status int
 		reason string
 	}{
-		{0, "service_unreachable"}, {200, "workspace_unconfirmed"}, {401, "credential_refused"}, {403, "permission_denied"},
+		{0, "service_unreachable"},
+		{200, "workspace_unconfirmed"},
+		{401, "credential_refused"},
+		{403, "permission_denied"},
+		{404, "unsupported_by_service"},
+		{405, "unsupported_by_service"},
 	} {
 		out, code := doctorProbe(t.Context(), f, "omp", func(req *http.Request) (*http.Response, error) {
 			if _, bounded := req.Context().Deadline(); !bounded {
@@ -381,6 +387,11 @@ func TestDoctorProbeNoEvidenceOnFailure(t *testing.T) {
 		if row := rows["gateway.workspace"]; row.Workspace != "" || row.Reason != tc.reason ||
 			rows["gateway.comparison"].State != "unknown" {
 			t.Fatalf("refusal treated as evidence: %+v", row)
+		}
+
+		// A Gateway without the identity route cannot answer on a retry.
+		if row := rows["gateway.workspace"]; tc.reason == "unsupported_by_service" && row.Action != "" {
+			t.Fatalf("a missing route suggested a retry: %+v", row)
 		}
 	}
 
@@ -414,6 +425,139 @@ func TestDoctorCodexAlternateSelectionIsNotBroken(t *testing.T) {
 		rows["gateway.selection"].State == "failed" ||
 		strings.Contains(out, "another-provider") {
 		t.Fatalf("provider configuration confused with active selection: %+v", rows)
+	}
+}
+
+// TestDoctorCodexKeyModeOtherProviderIsNotDamage: in key mode
+// --make-default also sets model and model_catalog_json. Pointing Codex at
+// another provider, or back to its built-in one, changes them together: a
+// selection, not damage. Changing the model alone, with hep's provider still
+// selected, stays a configuration change.
+func TestDoctorCodexKeyModeOtherProviderIsNotDamage(t *testing.T) {
+	const path = ".codex/config.toml"
+
+	line := func(key string) *regexp.Regexp { return regexp.MustCompile(`(?m)^` + key + ` = .*\n`) }
+
+	for _, tc := range []struct {
+		edit   func(string) string
+		name   string
+		reason string
+	}{
+		{
+			name: "another provider", reason: "another_provider_configured",
+			edit: func(c string) string {
+				c = line("model_provider").ReplaceAllString(c, "model_provider = \"openai\"\n")
+				c = line("model").ReplaceAllString(c, "model = \"gpt-5.5-codex\"\n")
+
+				return line("model_catalog_json").ReplaceAllString(c, "")
+			},
+		},
+		{
+			name: "built-in provider", reason: "another_provider_configured",
+			edit: func(c string) string {
+				return line("model_catalog_json").ReplaceAllString(line("model_provider").ReplaceAllString(c, ""), "")
+			},
+		},
+		{
+			name: "model alone", reason: "configuration_changed",
+			edit: func(c string) string { return line("model").ReplaceAllString(c, "model = \"gpt-5.5-codex\"\n") },
+		},
+	} {
+		t.Run(tc.name, func(t *testing.T) {
+			f := newFixture(t)
+			f.codexVersion = "codex-cli 0.172.0"
+			f.mustRun(testKey, "install", "gateway", "--harness", "codex", "--auth", "key", "--key-stdin", "--yes",
+				"--make-default")
+
+			before := f.read(path)
+			if after := tc.edit(before); after == before {
+				t.Fatalf("the edit changed nothing in:\n%s", before)
+			} else {
+				f.write(path, after)
+			}
+
+			rows := doctorRows(
+				t,
+				f.mustRun("", "doctor", "--harness", "codex", "--env", "qa", "--json"),
+				"codex",
+				"qa",
+				"",
+			)
+
+			switch tc.reason {
+			case "configuration_changed":
+				if rows["gateway.config"].Reason != tc.reason {
+					t.Fatalf(
+						"a changed model with hep's provider selected is not reported: %+v",
+						rows["gateway.config"],
+					)
+				}
+			default:
+				if rows["gateway.config"].Reason != "configured" || rows["gateway.selection"].Reason != tc.reason ||
+					rows["gateway.selection"].State == "failed" {
+					t.Fatalf("another provider reported as damage: %+v", rows)
+				}
+			}
+		})
+	}
+}
+
+// stdinTrap fails the test when a command reads stdin.
+type stdinTrap struct{ t *testing.T }
+
+func (s stdinTrap) Read([]byte) (int, error) {
+	s.t.Error("doctor read stdin")
+
+	return 0, io.EOF
+}
+
+// TestDoctorNeverPrompts: in a terminal, with or without --probe, doctor
+// neither reads stdin nor opens a browser, even signed out with nothing
+// installed.
+func TestDoctorNeverPrompts(t *testing.T) {
+	f := newFixture(t)
+	f.terminal, f.stdin = true, stdinTrap{t}
+	f.openURL = func(context.Context, string) error {
+		t.Error("doctor opened a browser")
+
+		return nil
+	}
+
+	for _, extra := range [][]string{nil, {"--json"}, {"--probe"}} {
+		args := append([]string{"doctor", "--harness", "codex", "--env", "qa"}, extra...)
+		if _, stderr, code := f.run("", args...); code != 0 {
+			t.Fatalf("%q = %d: %s", args, code, stderr)
+		}
+	}
+}
+
+// TestDoctorHumanAndJSONAgree: every check of the JSON report has one line
+// in the human report with the same state, reason, source, action and
+// workspace.
+func TestDoctorHumanAndJSONAgree(t *testing.T) {
+	f := newFixture(t)
+	f.login()
+	f.mustRun(testKey, "install", "gateway", "--harness", "omp", "--auth", "key", "--key-stdin", "--yes")
+
+	text := f.mustRun("", "doctor", "--harness", "omp", "--env", "qa")
+	rows := doctorRows(t, f.mustRun("", "doctor", "--harness", "omp", "--env", "qa", "--json"), "omp", "qa", "default")
+	spaced := func(s string) string { return strings.ReplaceAll(s, "_", " ") }
+
+	for id, row := range rows {
+		var found string
+
+		for line := range strings.Lines(text) {
+			if strings.HasPrefix(line, id+" ") {
+				found = line
+			}
+		}
+
+		if found == "" || !strings.Contains(found, " "+spaced(row.State)+" ") ||
+			!strings.Contains(found, spaced(row.Reason)+" ["+spaced(row.Source)) ||
+			row.Action != "" && !strings.Contains(found, "next: "+spaced(row.Action)) ||
+			row.Workspace != "" && !strings.Contains(found, row.Workspace) {
+			t.Fatalf("%s: JSON %+v, text %q", id, row, found)
+		}
 	}
 }
 

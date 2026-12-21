@@ -968,7 +968,9 @@ using hep's login or key, Gateway confirms that credential's workspace and lists
 Doctor never reads the harness's own OAuth credentials. For omp, Pi and OpenCode in login
 mode, a saved extension report is historical, even if recent: inspect the running harness
 to confirm the current connection. Native Codex login and hepm OAuth also belong to the
-harness. An unavailable probe is not a reason to reset another connection.
+harness. An unavailable probe is not a reason to reset another connection. A service that does
+not offer a check yet answers `unavailable` with `unsupported_by_service` and no action:
+retrying cannot help until the service is updated.
 
 `--json` writes one object with `schema_version: 1`, `environment`, `harness`, `profile`
 (omp only), `observed_at` (UTC RFC 3339) and `checks`. Each check has `id`, `state`,

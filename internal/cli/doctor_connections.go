@@ -243,6 +243,9 @@ func probeFailure(ctx context.Context, status int, source string) doctorCheck {
 		return finding("failed", "permission_denied", source, "review_permissions")
 	case status == http.StatusOK:
 		return finding("unknown", "workspace_unconfirmed", source, "")
+	case status == http.StatusNotFound || status == http.StatusMethodNotAllowed || status == http.StatusNotImplemented:
+		// The service predates this check: retrying cannot help.
+		return finding("unavailable", "unsupported_by_service", source, "")
 	default:
 		return finding("unavailable", "service_unreachable", source, "probe")
 	}
