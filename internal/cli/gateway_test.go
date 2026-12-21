@@ -87,6 +87,9 @@ type fixture struct {
 	// stdin replaces run's stdin, and terminal makes it interactive.
 	stdin    io.Reader
 	terminal bool
+	// stdout also receives what run writes to stdout, as it is written, the way a
+	// harness reads a server's answers.
+	stdout io.Writer
 	// onRingGet runs on every keyring read, with the secret's name.
 	onRingGet func(user string)
 	// readSecret is the terminal's no-echo prompt; nil has none.
@@ -319,6 +322,11 @@ func (f *fixture) run(stdin string, args ...string) (stdout, stderr string, code
 		in = f.stdin
 	}
 
+	var written io.Writer = &out
+	if f.stdout != nil {
+		written = io.MultiWriter(&out, f.stdout)
+	}
+
 	var ring credentials.Keyring = f.ring
 	if f.keyringDown {
 		ring = downRing{}
@@ -334,7 +342,7 @@ func (f *fixture) run(stdin string, args ...string) (stdout, stderr string, code
 
 	env := &cli.Env{
 		Stdin:       in,
-		Stdout:      &out,
+		Stdout:      written,
 		Stderr:      &errs,
 		Source:      f.source(),
 		Keyring:     ring,
