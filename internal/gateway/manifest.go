@@ -328,6 +328,21 @@ func ownedByMe(info fs.FileInfo) bool {
 // this version with an install not keyed "<product>/<env>/<target>" (an omp
 // install names a valid profile, no other one names any), is an error.
 func loadManifest(dir string) (*Manifest, error) {
+	manifest, err := readManifest(dir)
+	if err != nil {
+		return nil, err
+	}
+
+	if err = manifest.settle(); err != nil {
+		return nil, err
+	}
+
+	return manifest, nil
+}
+
+// readManifest leaves pending writes as recorded. Diagnostics must not
+// settle them, sync directories or treat an in-progress install as complete.
+func readManifest(dir string) (*Manifest, error) {
 	path := manifestPath(dir)
 
 	body, exists, _, err := readFile(path)
@@ -376,10 +391,6 @@ func loadManifest(dir string) (*Manifest, error) {
 			return nil, fmt.Errorf("%s is not a valid install manifest: the install %q is not keyed "+
 				"<product>/<env>/<target>", path, key)
 		}
-	}
-
-	if err = manifest.settle(); err != nil {
-		return nil, err
 	}
 
 	return manifest, nil

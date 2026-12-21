@@ -47,6 +47,20 @@ type listedModel struct {
 
 const maxModelList = 8 << 20
 
+// credentialRefused is a model listing the Gateway answered 401: the
+// credential itself, not a grant, was refused.
+type credentialRefused string
+
+func (e credentialRefused) Error() string { return string(e) }
+
+// IsCredentialRefused reports a FetchModels error for a refused credential
+// (401), as opposed to a missing grant or workspace access (403).
+func IsCredentialRefused(err error) bool {
+	_, refused := errors.AsType[credentialRefused](err)
+
+	return refused
+}
+
 // FetchModels reads the harness model listing with key. It asks for
 // view=harness (hepg#333); until the gateway serves that view it keeps the
 // same entries itself: slugs, plus rows that belong to no slug, leaving out
@@ -84,9 +98,9 @@ func FetchModels(
 
 	switch {
 	case response.StatusCode == http.StatusUnauthorized:
-		return nil, nil, exit.New(exit.Auth, fmt.Sprintf(
+		return nil, nil, exit.With(exit.Auth, credentialRefused(fmt.Sprintf(
 			"%s refused the gateway key (HTTP 401): it is unknown, expired or revoked; create a %s key in %s",
-			profile.Gateway, ScopedKeyPrefix, profile.KeysPage()))
+			profile.Gateway, ScopedKeyPrefix, profile.KeysPage())))
 	case response.StatusCode == http.StatusForbidden:
 		if grant := RequiredGrant(body); grant != "" {
 			return nil, nil, exit.New(exit.Auth, fmt.Sprintf(

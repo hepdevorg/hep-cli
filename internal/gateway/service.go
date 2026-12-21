@@ -688,7 +688,17 @@ func (s *Service) ClaudeUserInstall(settings string) (*Install, error) {
 // them, files that are gone, and credential files that are no longer
 // private.
 func Drift(install *Install) []string {
+	drift, _ := inspectDrift(install, false)
+
+	return drift
+}
+
+// inspectDrift can separate a changed Codex provider selection from
+// configuration damage. Status and installers still see all managed edits.
+func inspectDrift(install *Install, separateSelection bool) ([]string, bool) {
 	var drift []string
+
+	otherProvider := false
 
 	for _, path := range sortedFiles(install) {
 		record := install.Files[path]
@@ -700,6 +710,10 @@ func Drift(install *Install) []string {
 			continue
 		}
 
+		// Pointing Codex at another provider changes its selection keys
+		// together; that is a choice, not damage to hep's provider.
+		elsewhere := separateSelection && install.Harness == "codex" && codexSelectsElsewhere(record.Values, content)
+
 		if slices.ContainsFunc(record.Values, func(v ValueRecord) bool { return v.Secret }) &&
 			privateFileError(path) != nil {
 			drift = append(drift, path+" (not a private mode-0600 file)")
@@ -707,13 +721,46 @@ func Drift(install *Install) []string {
 
 		for _, value := range record.Values {
 			current, present, err := getValue(value, content)
-			if err != nil || !present || digest(current) != value.Hash {
-				drift = append(drift, describe(path, value))
+			if err == nil && present && digest(current) == value.Hash {
+				continue
 			}
+
+			if elsewhere && codexSelectionKey(value) {
+				otherProvider = true
+
+				continue
+			}
+
+			drift = append(drift, describe(path, value))
 		}
 	}
 
-	return drift
+	return drift, otherProvider
+}
+
+// codexSelectionKeys are the top-level config.toml keys hep sets to select
+// its provider (codexItems): model_provider, and the model and catalog that
+// go with it.
+var codexSelectionKeys = []string{"model_provider", "model", "model_catalog_json", "web_search"}
+
+func codexSelectionKey(value ValueRecord) bool {
+	return value.Kind == KindTOMLKey && len(value.Path) == 1 && slices.Contains(codexSelectionKeys, value.Path[0])
+}
+
+// codexSelectsElsewhere reports whether the file's model_provider, managed
+// by hep, now names another provider or is gone (Codex's built-in one).
+func codexSelectsElsewhere(values []ValueRecord, content []byte) bool {
+	for _, value := range values {
+		if value.Kind != KindTOMLKey || len(value.Path) != 1 || value.Path[0] != "model_provider" {
+			continue
+		}
+
+		current, present, err := getValue(value, content)
+
+		return err == nil && (!present || digest(current) != value.Hash && len(current) > 2 && current[0] == '"')
+	}
+
+	return false
 }
 
 // Detect finds the harnesses on PATH.
