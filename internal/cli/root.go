@@ -46,6 +46,7 @@ type Env struct {
 	Executable func() (string, error)
 	Getwd      func() (string, error)
 	// OpenURL opens a verified HTTPS URL or hep's private browser handoff in the person's browser.
+	// It returns once the browser has the address or could not be started, never waiting for it to close.
 	OpenURL func(ctx context.Context, url string) error
 	// EditBrain opens a private Markdown draft with the person's configured editor.
 	EditBrain func(ctx context.Context, editor, path string) error

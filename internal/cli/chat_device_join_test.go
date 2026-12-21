@@ -293,7 +293,12 @@ func TestChatDeviceChooserCanDisconnectAfterInterruptedConfirmationAndEndedGrant
 
 	f.calls, f.cancelSeatRead = nil, cancel
 
-	f.runContext(ctx, exit.Interrupted, "", "device", "join", "--omp-session", ompJoinOwner)
+	out := f.runContext(ctx, exit.Interrupted, "", "device", "join", "--omp-session", ompJoinOwner)
+	// The opener can still fail after hep took it as started.
+	if f.opened != chooserURL || !strings.Contains(out, chooserURL) {
+		t.Fatalf("an opened chooser did not show its link: %s", out)
+	}
+
 	f.run(exit.Auth, "", "device", "status")
 
 	if !slices.Equal(f.calls, []string{

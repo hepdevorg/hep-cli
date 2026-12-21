@@ -69,6 +69,9 @@ type gatewayRun struct {
 	profile gateway.Profile
 	// key is the product's own key: keys are per product.
 	key productKey
+	// noBrowser keeps a sign-in from opening the browser (hep login
+	// --no-browser).
+	noBrowser bool
 }
 
 // productKey names one product's scoped workspace key (hep_, accounts ADR
