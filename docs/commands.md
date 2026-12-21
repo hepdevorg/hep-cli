@@ -21,7 +21,7 @@
 | `hep brain proposals list [--action create\|update\|delete]`, `hep brain proposals show ID` | Inspect [mandatory proposals and review history](#brain-proposals) |
 | `hep brain write PATH`, `hep brain edit PATH` | Write personal memory or propose a [mandatory change](#brain-proposals) to an accepted learning |
 | `hep brain promote PATH_OR_ID --to SCOPE --stdin` | [Capture a wider candidate](#promote-a-brain-entry) from a readable source |
-| `hep brain dream-policy`, `hep brain dream-history`, `hep brain dream-run`, `hep brain dream-review` | [Inspect or manage Brain dreaming](#brain-dreaming) |
+| `hep brain dream-policy`, `hep brain dream-history`, `hep brain dream-run`, `hep brain dream-stop RUN`, `hep brain dream-review` | [Inspect or manage Brain dreaming](#brain-dreaming), including [runs on your own connection](#runs-on-your-own-connection) |
 | `hep brain init [--project SLUG]`, `hep brain sync [--dry-run\|--check]` | Select one project and render [Brain instructions](#brain-instructions) in a Git checkout |
 | `hep brain context\|recall [--project SLUG]` | Retrieve readable Brain memory, optionally for one project |
 | `hep brain search QUERY [--keyword] [--all-scopes]`, `hep brain related ID`, `hep brain related --stdin` | [Search Brain](#search-brain) for matches, alternatives and past revisions |
@@ -334,11 +334,19 @@ hep brain dream-history --scope /projects/accounts --limit 10
 hep brain dream-history --scope /projects/accounts --limit 10 --before "$next"
 ```
 
-Each command returns JSON. Choose a project or `/company` separately. History
-takes a `--limit` of 1–50 and the previous page's `next` run UUID as `--before`.
-You can also pipe `scope`, optional `before` and `limit` to `dream-history --stdin`.
-Check uncovered subjects, failed or stale runs, applied changes and recorded
-usage. An unknown cost is not zero.
+Choose a project or `/company` separately. History takes a `--limit` of 1–50
+and the previous page's `next` run UUID as `--before`. You can also pipe
+`scope`, optional `before` and `limit` to `dream-history --stdin`.
+
+`dream-history` prints a table: a queued or running run first, then finished
+runs, each with its outcome (and why it ended), who paid (`workspace` credits on
+the workspace model, or the `initiator`'s own connection), who started it
+(`you` for your own runs, otherwise the person's user ID), the connection, the
+model, calls and output tokens
+used of the run's cap, the workspace charge and the result. A workspace charge
+Brain can't state is `not yet known`, never `$0`. Add `--json` for Brain's full
+answer, including uncovered subjects, suggestions, citations and usage. The
+other dreaming commands return JSON.
 
 Management needs a live sign-in without a scoped key. Owners and admins can opt in
 and configure a scope. A maintainer can pause or reduce limits. Use
@@ -361,11 +369,56 @@ and the fields to change. For example, to pause a scope at version 3:
   enabling direct changes.
 
 Owners or admins can pipe `scope` and a stable `operation_id` UUID to
-`hep brain dream-run --stdin`. Check `queued`; queuing is not completion.
+`hep brain dream-run --stdin` to run on the scope's workspace model, paid by
+workspace credits. Check `queued`; queuing is not completion.
 For owner review, pipe `scope`, `run_id`, zero-based `suggestion`, `verdict`
 (`appropriate`, `inappropriate` or `unsafe`) and optional `rehearsed` to
 `hep brain dream-review --stdin`. Only report a rehearsal after actually
 verifying the revert.
+
+#### Runs on your own connection
+
+```sh
+hep brain dream-run --scope /projects/checkout
+hep brain dream-run --scope /company --connection ID --model openai/gpt-5.5 --max-calls 4 --max-output-tokens 16384
+hep brain dream-stop RUN --scope /projects/checkout
+```
+
+An owner or admin can run dreaming once on one of their own personal
+connections in hepos Gateway (`hep byok`). Your provider account pays for the
+model calls; hepos can't see that cost. The workspace pays only the hepos
+request fee of its BYOK plan, per call. The scope's policy must be on and not
+paused, and it still sets what the run reads and its limits.
+
+hep lists your connections (those that can't pay for a Brain run are shown with
+the reason and can't be chosen) and the chosen connection's models for anything
+you leave out, then asks for the cap: model calls up to the scope's limit, and
+output tokens in total up to that many calls times the per-call maximum. It
+then shows a summary: the scope and what it reads, the connection, model and
+cap, who bills what, the hepos fee per call and its most for this run, that the
+run makes suggestions only, and that your permission lapses if the run hasn't
+used it within 30 minutes and ends within 24 hours. Type `start` to allow it;
+anything else cancels. You are asked every time: there is no `--yes`, and the
+command refuses to run without an interactive terminal or with a scoped key.
+
+The run can't start while the hepos request fee is unknown, or when the fee is
+not zero and the workspace's credits are exhausted. Allowing spending needs a
+sign-in from the last 15 minutes: if hepos Accounts asks for a fresh one, run
+`hep login --env ENV --replace` and the command again; hep never retries on its
+own. If Brain refuses the run with a reason (such as dreaming paused, or a cap
+over the scope's limit), hep withdraws the permission it just created and says
+so; after any other refusal the unused permission lapses within 30 minutes. If
+hepos Accounts or Brain doesn't answer, hep checks your permission for this
+run, reports what it found and never sends the request again; check
+`hep brain dream-history` before trying again.
+
+`hep brain dream-stop RUN --scope SCOPE` withdraws the permission of a queued
+or running run you started (`RUN` is the run ID from `dream-history` or from
+`dream-run`). Brain then makes no further calls and publishes nothing from it;
+a call already in progress may still finish and be billed by your provider.
+Only the person who started a run can stop it, with their own sign-in; it asks
+for confirmation unless `--yes`. Pausing or turning off dreaming for the scope
+also stops a run from publishing.
 
 ### Brain categories
 

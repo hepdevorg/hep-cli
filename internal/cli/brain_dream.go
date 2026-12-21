@@ -71,10 +71,12 @@ func (c *brainCommands) dream(name, short string) *cobra.Command {
 		cmd.Long = short + ". Read with --scope. To change policy, pipe JSON with scope and expected_version " +
 			"(0 for a new policy) using --stdin. Use a live sign-in."
 	case "dream-history":
+		cmd.Long = short + ", newest first after any queued or running run. Shows who started each run, who " +
+			"paid (workspace model or the initiator's own connection), the model, cap and use, the workspace " +
+			"charge and the outcome. Use --json for the full answer, including suggestions and citations."
+
 		flags.StringVar(&input.Before, "before", "", "Continue from the previous page's next run UUID")
 		flags.IntVar(&limit, "limit", 0, "Maximum runs to return (1–50)")
-	case "dream-run":
-		cmd.Long = short + ". Sign in and pipe scope and a stable operation_id UUID as JSON using --stdin."
 	case "dream-review":
 		cmd.Long = short + ". As owner, pipe scope, run_id, zero-based suggestion, verdict and optional rehearsed " +
 			"as JSON using --stdin."
@@ -211,6 +213,10 @@ func (c *brainCommands) runDream(cmd *cobra.Command, body []byte) error {
 	case "dream-history":
 		if len(result.Runs) == 0 || result.Runs[0] != '[' {
 			return brainclient.ErrResponse
+		}
+
+		if !jsonOutput(cmd) {
+			return printDreamHistory(cmd, data, run.subject())
 		}
 	default:
 		if !validDreamScope(result.Scope) || result.Version == nil || *result.Version < 0 {

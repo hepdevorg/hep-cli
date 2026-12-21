@@ -1,0 +1,1050 @@
+package cli
+
+import (
+	"context"
+	"errors"
+	"fmt"
+	"io"
+	"net/http"
+	"strconv"
+	"strings"
+	"time"
+	"unicode/utf8"
+
+	"github.com/bytedance/sonic"
+	"github.com/google/uuid"
+	"github.com/spf13/cobra"
+	"github.com/spf13/pflag"
+
+	accountapi "github.com/hepdevorg/hep-cli/pkg/accounts"
+	brainclient "github.com/hepdevorg/hep-cli/pkg/brain"
+	"github.com/hepdevorg/hep-cli/pkg/byok"
+
+	"github.com/hepdevorg/hep-cli/internal/exit"
+	"github.com/hepdevorg/hep-cli/internal/gateway"
+)
+
+// Run grant bounds (hepaccount ADR 0024) and what hep asks for. The first
+// exchange window is fixed at 30 minutes for every client (UX contract B7).
+const (
+	dreamGrantProduct   = "brains"
+	dreamGrantActing    = "brains-acting"
+	dreamGrantFirstUse  = 30 * time.Minute
+	dreamGrantMaxCalls  = 200
+	dreamGrantMaxTokens = 2_000_000
+	dreamGrantMaxModel  = 200
+	dreamGrantMaxLabel  = 80
+	dreamModelsShown    = 20
+	dreamAccountsWait   = 20 * time.Second
+)
+
+var errDreamGrantKey = exit.New(exit.Auth, "runs on your own connection need your live sign-in: scoped keys "+
+	"(HEP_BRAIN_API_KEY or `hep key store brain`) can't start or stop them; unset the key and use `hep login`")
+
+var errDreamCancelled = exit.New(exit.OK, "cancelled; nothing was started")
+
+type dreamGrantOptions struct {
+	scope, connection, model string
+	maxCalls                 int
+	maxOutputTokens          int64
+}
+
+// dreamRun is `hep brain dream-run`: a workspace-model run from --stdin JSON,
+// or, with --scope and the run choices, a run on the caller's own connection.
+func (c *brainCommands) dreamRun() *cobra.Command {
+	var (
+		options dreamGrantOptions
+		stdin   bool
+		yes     bool
+	)
+
+	cmd := &cobra.Command{
+		Use:   "dream-run",
+		Short: "Request a manual dream run on the workspace model or your own connection",
+		Long: "Request a manual dream run.\n\n" +
+			"On the workspace model (workspace credits pay): pipe scope and a stable operation_id UUID as " +
+			"JSON using --stdin.\n\n" +
+			"On your own connection (your provider account pays; the workspace pays only the hepos request " +
+			"fee): use --scope, and optionally --connection, --model, --max-calls and --max-output-tokens. hep " +
+			"lists your connections and their models for anything you leave out, shows a summary, and asks you " +
+			"to type `start` every time. It needs an interactive terminal and your own sign-in from the last 15 " +
+			"minutes; scoped keys and --yes are refused. The run publishes suggestions only. Your permission " +
+			"lapses if the run hasn't used it within 30 minutes and ends within 24 hours; stop it with " +
+			"`hep brain dream-stop`.",
+		Example: "  hep brain dream-run --scope /projects/checkout\n" +
+			"  hep brain dream-run --scope /company --connection ID --model openai/gpt-5.5 --max-calls 4",
+		Args: noArgs,
+		RunE: func(cmd *cobra.Command, _ []string) error {
+			flags := cmd.Flags()
+			personal := flags.Changed("scope") || flags.Changed("connection") || flags.Changed("model") ||
+				flags.Changed("max-calls") || flags.Changed("max-output-tokens")
+
+			switch {
+			case yes:
+				return exit.New(exit.Usage, "--yes is not accepted: a run on your own connection needs your "+
+					"typed confirmation every time, in a terminal")
+			case stdin && personal:
+				return exit.New(exit.Usage, "use --stdin for a workspace-model run, or --scope and the run "+
+					"choices for a run on your own connection, not both")
+			case stdin:
+				body, err := c.memoryInput(stdin)
+				if err != nil {
+					return err
+				}
+
+				return c.runDream(cmd, body)
+			case !personal:
+				return exit.New(exit.Usage, "pipe a workspace-model run request using --stdin, or use --scope "+
+					"to run on your own connection")
+			}
+
+			if err := options.validate(flags); err != nil {
+				return err
+			}
+
+			run, err := c.run(cmd)
+			if err != nil {
+				return err
+			}
+
+			if run.key != "" {
+				return errDreamGrantKey
+			}
+
+			if !c.interactive() {
+				return exit.New(exit.Blocked, "a run on your own connection needs an interactive terminal: you "+
+					"review and confirm it each time")
+			}
+
+			launch := &dreamLaunch{c: c, cmd: cmd, run: run, out: cmd.ErrOrStderr(), options: options}
+
+			return launch.start()
+		},
+	}
+	flags := cmd.Flags()
+	flags.BoolVar(&stdin, "stdin", false, "Read a workspace-model run request as JSON from stdin")
+	flags.StringVar(&options.scope, "scope", "", "Run on your own connection for /company or a project scope")
+	flags.StringVar(&options.connection, "connection", "", "Your personal connection ID in hepos Gateway")
+	flags.StringVar(&options.model, "model", "", "Exact model slug the connection lists")
+	flags.IntVar(&options.maxCalls, "max-calls", 0, "Most model calls for this run (up to the scope's limit)")
+	flags.Int64Var(&options.maxOutputTokens, "max-output-tokens", 0, "Most output tokens in total for this run")
+	flags.BoolVar(&yes, "yes", false, "Not accepted: every run on your own connection needs typed confirmation")
+	flags.Lookup("yes").Hidden = true
+
+	return cmd
+}
+
+func (o *dreamGrantOptions) validate(flags *pflag.FlagSet) error {
+	if !validDreamScope(o.scope) {
+		return exit.New(exit.Usage, "provide --scope /company or a project scope, such as /projects/checkout")
+	}
+
+	if flags.Changed("connection") && uuid.Validate(o.connection) != nil {
+		return exit.New(exit.Usage, "--connection must be your connection's ID (a UUID); run without it to choose")
+	}
+
+	if flags.Changed("model") && !printableASCII(o.model, dreamGrantMaxModel) {
+		return exit.New(exit.Usage, "--model must be the exact model slug: 1 to 200 printable ASCII characters")
+	}
+
+	if flags.Changed("max-calls") && (o.maxCalls < 1 || o.maxCalls > dreamGrantMaxCalls) {
+		return exit.New(exit.Usage, "--max-calls must be a whole number from 1 to 200")
+	}
+
+	if flags.Changed("max-output-tokens") && (o.maxOutputTokens < 1 || o.maxOutputTokens > dreamGrantMaxTokens) {
+		return exit.New(exit.Usage, "--max-output-tokens must be a whole number from 1 to 2,000,000")
+	}
+
+	return nil
+}
+
+func printableASCII(value string, maximum int) bool {
+	if value == "" || len(value) > maximum {
+		return false
+	}
+
+	for i := range len(value) {
+		if value[i] < '!' || value[i] > '~' {
+			return false
+		}
+	}
+
+	return true
+}
+
+// interactive reports a person at a terminal: prompts go to stderr and
+// answers come from stdin.
+func (c *brainCommands) interactive() bool {
+	return c.env.Terminal != nil && c.env.Terminal(c.env.Stdin) && c.env.Terminal(c.env.Stderr)
+}
+
+type dreamPolicyView struct {
+	Version int64    `json:"version"`
+	Enabled bool     `json:"enabled"`
+	Paused  bool     `json:"paused"`
+	Roots   []string `json:"roots"`
+	Limits  struct {
+		Pages   int `json:"pages"`
+		Depth   int `json:"depth"`
+		Seconds int `json:"seconds"`
+		Calls   int `json:"calls"`
+	} `json:"limits"`
+	CallOutputTokens *int64 `json:"call_output_tokens"`
+}
+
+type dreamLaunch struct {
+	c       *brainCommands
+	cmd     *cobra.Command
+	run     *brainRun
+	out     io.Writer
+	options dreamGrantOptions
+
+	session   *gateway.Session
+	workspace uuid.UUID
+	scopeID   uuid.UUID
+	policy    dreamPolicyView
+	plan      byok.BYOKPlan
+	conn      byok.GrantConnection
+	model     string
+	calls     int
+	tokens    int64
+}
+
+func (l *dreamLaunch) ctx() context.Context { return l.cmd.Context() }
+
+func (l *dreamLaunch) envName() string { return l.run.profile.Name }
+
+func (l *dreamLaunch) start() error {
+	if err := l.signIn(); err != nil {
+		return err
+	}
+
+	if err := l.readPolicy(); err != nil {
+		return err
+	}
+
+	if err := l.readScopeID(); err != nil {
+		return err
+	}
+
+	api, err := l.gateway()
+	if err != nil {
+		return err
+	}
+
+	conns, err := api.GrantConnections(l.ctx())
+	if err != nil {
+		return l.gatewayRead(err, exit.Failure, "Couldn't read your connections from hepos | Gateway. Try again.")
+	}
+
+	if err = l.readFee(api); err != nil {
+		return err
+	}
+
+	if l.conn, err = l.chooseConnection(conns); err != nil {
+		return err
+	}
+
+	if l.model, err = l.chooseModel(api); err != nil {
+		return err
+	}
+
+	if err = l.chooseCap(); err != nil {
+		return err
+	}
+
+	l.summary()
+
+	if err = l.confirm(); err != nil {
+		return err
+	}
+
+	return l.grantAndRun()
+}
+
+// signIn pins the sign-in whose workspace every later call names.
+func (l *dreamLaunch) signIn() error {
+	minted, err := l.run.service.Mint(l.ctx(), l.run.profile, gateway.AudienceBrain, "", "")
+	if err != nil {
+		return err
+	}
+
+	l.run.signIn, l.run.session, l.session = minted.Session.ID, minted.Session, minted.Session
+
+	if l.workspace, err = uuid.Parse(minted.Session.Workspace); err != nil {
+		return exit.New(exit.Auth, "choose a workspace with `hep workspaces use --env "+l.envName()+"` first")
+	}
+
+	return nil
+}
+
+func (l *dreamLaunch) readPolicy() error {
+	body, err := sonic.Marshal(struct {
+		Scope string `json:"scope"`
+	}{l.options.scope})
+	if err != nil {
+		return err
+	}
+
+	res, err := l.run.jsonExchange(l.cmd, http.MethodPost, "/v1/dream-policy", body)
+	if problem, ok := errors.AsType[*brainclient.Problem](err); ok && problem.Status == http.StatusForbidden {
+		return errDreamNotAdministrator
+	}
+
+	if err != nil {
+		return brainError(err, l.envName())
+	}
+
+	if sonic.Unmarshal(res.Body, &l.policy) != nil {
+		return brainclient.ErrResponse
+	}
+
+	switch p := &l.policy; {
+	case p.Version == 0 || !p.Enabled:
+		return exit.New(exit.Blocked, "Dreaming is off for this scope. Turn it on and choose approved "+
+			"documentation (`hep brain dream-policy --stdin`) before running.")
+	case p.Paused:
+		return exit.New(exit.Blocked, "Dreaming is paused for this scope. Scheduled and manual runs wait "+
+			"until it is resumed.")
+	case p.Limits.Calls < 1:
+		return exit.New(exit.Blocked, "This scope allows no model calls. Raise its calls limit in the dream "+
+			"policy to run dreaming.")
+	case p.CallOutputTokens == nil || *p.CallOutputTokens < 1:
+		return exit.New(exit.Blocked, "this hepos Brain can't start runs on your own connection yet")
+	}
+
+	return nil
+}
+
+var errDreamNotAdministrator = exit.New(exit.Auth,
+	"Only workspace owners and admins can start runs on their own connection.")
+
+func (l *dreamLaunch) readScopeID() error {
+	entries, err := brainPages(l.cmd, l.run, "/v1/scopes", "scopes")
+	if err != nil {
+		return err
+	}
+
+	for _, entry := range entries {
+		var scope brainScope
+		if sonic.Unmarshal(entry, &scope) != nil {
+			return brainclient.ErrResponse
+		}
+
+		if scope.Path == l.options.scope {
+			if l.scopeID, err = uuid.Parse(scope.ID); err != nil {
+				return brainclient.ErrResponse
+			}
+
+			return nil
+		}
+	}
+
+	return exit.New(exit.NotFound, "Brain has no readable scope by that path")
+}
+
+// gateway is Gateway's BYOK API for the pinned sign-in's workspace.
+func (l *dreamLaunch) gateway() (*byok.Client, error) {
+	minted, err := l.run.service.Mint(l.ctx(), l.run.profile, gateway.AudienceBYOK, l.run.signIn, "")
+	if err != nil {
+		return nil, err
+	}
+
+	if minted.Session.Workspace != l.session.Workspace {
+		return nil, gateway.ErrSignInChanged
+	}
+
+	client := *l.run.service.HTTP
+	client.Timeout = byokCompleteTimeout
+
+	return byok.New(l.run.profile.GatewayControl, minted.Session.Workspace, minted.Access.Token, &client)
+}
+
+// gatewayRead keeps Gateway's sign-in and permission refusals, and states
+// any other failure in the launch's words.
+func (l *dreamLaunch) gatewayRead(err error, code exit.Code, message string) error {
+	var status *byok.HTTPError
+	if errors.As(err, &status) && status.Status != http.StatusNotFound &&
+		status.Status < http.StatusInternalServerError {
+		return byokError(l.run.profile, err)
+	}
+
+	if l.ctx().Err() != nil {
+		return l.ctx().Err()
+	}
+
+	return exit.New(code, message)
+}
+
+// readFee blocks the launch while the hepos request fee is unknown, or when a
+// fee would be charged to exhausted credits.
+func (l *dreamLaunch) readFee(api *byok.Client) error {
+	const unknown = "Couldn't read the hepos request fee. You can't start a run until the fee is known; " +
+		"try again later."
+
+	plan, err := api.WorkspaceBYOKPlan(l.ctx())
+	if err != nil {
+		return l.gatewayRead(err, exit.Blocked, unknown)
+	}
+
+	if plan.RequestFee == nil {
+		return exit.New(exit.Blocked, unknown)
+	}
+
+	l.plan = plan
+
+	if plan.RequestFee.AmountMicros == 0 {
+		return nil
+	}
+
+	exhausted, err := api.CreditsExhausted(l.ctx())
+	if err != nil {
+		return l.gatewayRead(err, exit.Blocked, "Couldn't read the workspace's credits, which pay the hepos "+
+			"request fee. Try again later.")
+	}
+
+	if exhausted {
+		return exit.New(exit.Blocked, "Workspace credits can't cover the request fee: every call would be "+
+			"refused. Add credits in hepos | Gateway, then try again.")
+	}
+
+	return nil
+}
+
+var grantProviderNames = map[string]string{
+	"openrouter":  "OpenRouter",
+	"huggingface": "Hugging Face",
+	"openai":      "ChatGPT subscription",
+	"anthropic":   "Claude subscription",
+}
+
+func grantProvider(provider string) string {
+	if name, ok := grantProviderNames[provider]; ok {
+		return name
+	}
+
+	return terminalText(strings.TrimPrefix(provider, "custom-"))
+}
+
+func grantConnectionLabel(conn byok.GrantConnection) string {
+	label := grantProvider(conn.Provider)
+	if conn.KeyHint != "" {
+		label += " · key " + terminalText(conn.KeyHint)
+	}
+
+	return label
+}
+
+var grantIneligibleReasons = map[string]string{
+	"subscription_not_allowed": "subscriptions can't pay for work hepos runs on its servers; use an API-key " +
+		"connection, such as OpenRouter",
+	"reauthorization_required": "needs reconnecting in hepos | Gateway (`hep byok`)",
+	"renewal_pending":          "being checked by its provider; try again in a few minutes",
+	"retired":                  "retired; connect again in hepos | Gateway",
+	"provider_disabled":        "this provider is turned off in hepos | Gateway",
+	"provider_not_allowed":     "this workspace doesn't allow this provider",
+}
+
+func grantIneligible(reason string) string {
+	if text, ok := grantIneligibleReasons[reason]; ok {
+		return text
+	}
+
+	return "Not available"
+}
+
+func (l *dreamLaunch) chooseConnection(conns []byok.GrantConnection) (byok.GrantConnection, error) {
+	if len(conns) == 0 {
+		return byok.GrantConnection{}, exit.New(exit.Blocked, "You haven't connected a provider account. "+
+			"Connect an OpenRouter, Hugging Face or custom provider key with `hep byok`, then try again.")
+	}
+
+	if l.options.connection != "" {
+		for _, conn := range conns {
+			if !strings.EqualFold(conn.ID, l.options.connection) {
+				continue
+			}
+
+			if !conn.Eligible {
+				return conn, exit.New(exit.Blocked, "That connection can't pay for a Brain run: "+
+					grantIneligible(conn.IneligibleReason)+".")
+			}
+
+			return conn, nil
+		}
+
+		return byok.GrantConnection{}, exit.New(exit.NotFound,
+			"--connection is not one of your personal connections in hepos | Gateway; run without it to choose")
+	}
+
+	eligible := make([]byok.GrantConnection, 0, len(conns))
+
+	fmt.Fprintln(l.out, "Your connections:")
+
+	for _, conn := range conns {
+		if conn.Eligible {
+			eligible = append(eligible, conn)
+			fmt.Fprintf(l.out, "  %d. %s\n", len(eligible), grantConnectionLabel(conn))
+
+			continue
+		}
+
+		fmt.Fprintf(l.out, "  -  %s (can't be chosen: %s)\n", grantConnectionLabel(conn),
+			grantIneligible(conn.IneligibleReason))
+	}
+
+	switch len(eligible) {
+	case 0:
+		return byok.GrantConnection{}, exit.New(exit.Blocked, "None of your connections can pay for a Brain "+
+			"run. Manage them in hepos | Gateway (`hep byok`), then try again.")
+	case 1:
+		fmt.Fprintf(l.out, "Using %s, your only connection that can pay for this run.\n",
+			grantConnectionLabel(eligible[0]))
+
+		return eligible[0], nil
+	}
+
+	for {
+		answer, err := l.ask(fmt.Sprintf("Choose a connection (1-%d), or q to cancel: ", len(eligible)))
+		if err != nil {
+			return byok.GrantConnection{}, err
+		}
+
+		if n, convErr := strconv.Atoi(answer); convErr == nil && n >= 1 && n <= len(eligible) {
+			return eligible[n-1], nil
+		}
+
+		fmt.Fprintf(l.out, "Enter a number from 1 to %d.\n", len(eligible))
+	}
+}
+
+// ask reads one trimmed answer; q, or the end of input, cancels the launch.
+func (l *dreamLaunch) ask(prompt string) (string, error) {
+	fmt.Fprint(l.out, prompt)
+
+	line, err := l.c.env.readLine()
+	if err != nil && !errors.Is(err, io.EOF) {
+		return "", err
+	}
+
+	answer := strings.TrimSpace(line)
+	if answer == "q" || (errors.Is(err, io.EOF) && answer == "") {
+		return "", errDreamCancelled
+	}
+
+	return answer, nil
+}
+
+func (l *dreamLaunch) chooseModel(api *byok.Client) (string, error) {
+	label := grantConnectionLabel(l.conn)
+
+	models, err := api.ConnectionModels(l.ctx(), l.conn.ID)
+	if err != nil {
+		return "", l.gatewayRead(err, exit.Failure, "Couldn't read models for "+label+". Try again.")
+	}
+
+	if len(models) == 0 {
+		return "", exit.New(exit.Blocked, label+" lists no models. Check the connection in hepos | Gateway.")
+	}
+
+	if l.options.model != "" {
+		for _, model := range models {
+			if model.Slug == l.options.model {
+				return model.Slug, nil
+			}
+		}
+
+		return "", exit.New(exit.NotFound, "the connection doesn't list the --model you gave; run without "+
+			"--model to choose one")
+	}
+
+	if len(models) == 1 {
+		fmt.Fprintf(l.out, "Using %s, the only model %s lists.\n", terminalText(models[0].Slug), label)
+
+		return models[0].Slug, nil
+	}
+
+	matches := models
+
+	for {
+		shown := matches[:min(len(matches), dreamModelsShown)]
+
+		fmt.Fprintf(l.out, "Models on %s:\n", label)
+
+		for i, model := range shown {
+			fmt.Fprintf(l.out, "  %d. %s", i+1, terminalText(model.Slug))
+
+			if model.DisplayName != "" && model.DisplayName != model.Slug {
+				fmt.Fprintf(l.out, " (%s)", terminalText(model.DisplayName))
+			}
+
+			fmt.Fprintln(l.out)
+		}
+
+		if more := len(matches) - len(shown); more > 0 {
+			fmt.Fprintf(l.out, "  … and %d more; type part of a name to narrow the list.\n", more)
+		}
+
+		answer, err := l.ask(fmt.Sprintf("Choose a model (1-%d), type part of a name to filter, or q to "+
+			"cancel: ", len(shown)))
+		if err != nil {
+			return "", err
+		}
+
+		if n, convErr := strconv.Atoi(answer); convErr == nil && n >= 1 && n <= len(shown) {
+			return shown[n-1].Slug, nil
+		}
+
+		matches = filterModels(models, answer)
+		if len(matches) == 0 {
+			fmt.Fprintln(l.out, "No models match; showing all of them.")
+
+			matches = models
+		}
+	}
+}
+
+func filterModels(models []byok.Model, text string) []byok.Model {
+	text = strings.ToLower(text)
+	if text == "" {
+		return models
+	}
+
+	out := make([]byok.Model, 0, len(models))
+
+	for _, model := range models {
+		if strings.Contains(strings.ToLower(model.Slug), text) ||
+			strings.Contains(strings.ToLower(model.DisplayName), text) {
+			out = append(out, model)
+		}
+	}
+
+	return out
+}
+
+func (l *dreamLaunch) chooseCap() error {
+	callLimit := min(l.policy.Limits.Calls, dreamGrantMaxCalls)
+	perCall := *l.policy.CallOutputTokens
+
+	l.calls = l.options.maxCalls
+	if l.calls == 0 {
+		calls, err := l.askNumber(fmt.Sprintf("Model calls for this run (1 to %d; this scope's limit) [%d]: ",
+			callLimit, callLimit), int64(callLimit), int64(callLimit))
+		if err != nil {
+			return err
+		}
+
+		l.calls = int(calls)
+	} else if l.calls > callLimit {
+		return exit.New(exit.Usage, fmt.Sprintf("--max-calls must be a whole number from 1 to %d, this scope's "+
+			"limit", callLimit))
+	}
+
+	tokenLimit := min(int64(l.calls)*perCall, dreamGrantMaxTokens)
+
+	l.tokens = l.options.maxOutputTokens
+	if l.tokens == 0 {
+		tokens, err := l.askNumber(fmt.Sprintf("Output tokens in total (1 to %s; up to %s per call) [%s]: ",
+			grouped(tokenLimit), grouped(perCall), grouped(tokenLimit)), tokenLimit, tokenLimit)
+		if err != nil {
+			return err
+		}
+
+		l.tokens = tokens
+	} else if l.tokens > tokenLimit {
+		return exit.New(exit.Usage, "--max-output-tokens must be a whole number from 1 to "+grouped(tokenLimit)+
+			" for this many calls")
+	}
+
+	return nil
+}
+
+func (l *dreamLaunch) askNumber(prompt string, maximum, preset int64) (int64, error) {
+	for {
+		answer, err := l.ask(prompt)
+		if err != nil {
+			return 0, err
+		}
+
+		if answer == "" {
+			return preset, nil
+		}
+
+		n, convErr := strconv.ParseInt(strings.ReplaceAll(answer, ",", ""), 10, 64)
+		if convErr == nil && n >= 1 && n <= maximum {
+			return n, nil
+		}
+
+		fmt.Fprintf(l.out, "Enter a whole number from 1 to %s.\n", grouped(maximum))
+	}
+}
+
+// grouped writes n with thousands separators, as people read counts.
+func grouped(n int64) string {
+	digits := strconv.FormatInt(n, 10)
+	if n < 0 || len(digits) <= 3 {
+		return digits
+	}
+
+	var b strings.Builder
+
+	for i, d := range digits {
+		if i > 0 && (len(digits)-i)%3 == 0 {
+			b.WriteByte(',')
+		}
+
+		b.WriteRune(d)
+	}
+
+	return b.String()
+}
+
+// usd writes exact microdollars as dollars, with at least two decimals and
+// no rounding: a fee of 2,000 micros is $0.002.
+func usd(micros int64) string {
+	fraction := fmt.Sprintf("%06d", micros%1_000_000)
+	fraction = strings.TrimRight(fraction, "0")
+
+	for len(fraction) < 2 {
+		fraction += "0"
+	}
+
+	return "$" + grouped(micros/1_000_000) + "." + fraction
+}
+
+func (l *dreamLaunch) summary() {
+	provider := grantProvider(l.conn.Provider)
+	fee := l.plan.RequestFee.AmountMicros
+	credits := "workspace credits"
+
+	if name := strings.TrimSpace(l.session.WorkspaceName); name != "" {
+		credits = gateway.Clean(name, maxWorkspaceText) + " credits"
+	}
+
+	sources := "approved documentation sources"
+	if len(l.policy.Roots) == 1 {
+		sources = "approved documentation source"
+	}
+
+	rows := [][2]string{
+		{"Scope", l.options.scope},
+		{"Reads", fmt.Sprintf("Changed guidance in this scope and %d %s.", len(l.policy.Roots), sources)},
+	}
+
+	for _, root := range l.policy.Roots {
+		rows = append(rows, [2]string{"", "  " + terminalText(root)})
+	}
+
+	rows = append(rows,
+		[2]string{"", fmt.Sprintf("Up to %d pages, link depth %d, %d seconds.", l.policy.Limits.Pages,
+			l.policy.Limits.Depth, l.policy.Limits.Seconds)},
+		[2]string{"Connection", grantConnectionLabel(l.conn) + " (yours)"},
+		[2]string{"Model", terminalText(l.model)},
+		[2]string{"Cap", fmt.Sprintf("Up to %s model calls and %s output tokens", grouped(int64(l.calls)),
+			grouped(l.tokens))},
+		[2]string{"Your provider bill", "Billed to your " + provider + " account. hepos can't see that cost."},
+	)
+
+	if fee == 0 {
+		rows = append(rows, [2]string{"hepos request fee", "None. " + terminalText(l.plan.PlanName) +
+			" charges $0 per call."})
+	} else {
+		rows = append(rows, [2]string{"hepos request fee", fmt.Sprintf("%s per call, charged to %s. Up to %s "+
+			"for this run.", usd(fee), credits, usd(fee*int64(l.calls)))})
+	}
+
+	rows = append(rows,
+		[2]string{"Result", "Suggestions only, for an owner to review. Nothing in shared memory changes, no " +
+			"votes are cast and the run doesn't repeat."},
+		[2]string{"Permission", "Ends when the run finishes or you stop it, and at the latest 24 hours after " +
+			"you start. If the run hasn't used it within 30 minutes, it lapses unused."},
+	)
+
+	fmt.Fprintln(l.out, "\nReview your run")
+
+	for _, row := range rows {
+		fmt.Fprintf(l.out, "  %-19s %s\n", row[0], row[1])
+	}
+
+	fmt.Fprintln(l.out, "\nStarting gives hepos Brain permission to make these calls on your connection. "+
+		"You'll be asked again for every run.")
+}
+
+func (l *dreamLaunch) confirm() error {
+	answer, err := l.ask(`Type "start" to allow and start this run; anything else cancels: `)
+	if err != nil {
+		return err
+	}
+
+	if answer != "start" {
+		return errDreamCancelled
+	}
+
+	return nil
+}
+
+// person is Accounts' person API with the pinned sign-in's own account API
+// token for the workspace: Accounts' run grant routes accept only its own
+// audience (hepaccount-api), never a product's.
+func (l *dreamLaunch) person() (*accountapi.Person, string, error) {
+	return dreamPerson(l.ctx(), l.run, l.session.Workspace)
+}
+
+func dreamPerson(ctx context.Context, run *brainRun, workspace string) (*accountapi.Person, string, error) {
+	minted, err := run.service.Mint(ctx, run.profile, gateway.AudienceAccounts, run.signIn, "")
+	if err != nil {
+		return nil, "", err
+	}
+
+	if minted.Session.Workspace != workspace {
+		return nil, "", gateway.ErrSignInChanged
+	}
+
+	client := *run.service.HTTP
+	client.Timeout = dreamAccountsWait
+
+	person, err := accountapi.NewPerson(accountapi.PersonConfig{BaseURL: run.profile.AccountsAPI, HTTPClient: &client})
+
+	return person, minted.Access.Token, err
+}
+
+func (l *dreamLaunch) grantAndRun() error {
+	operationID, err := uuid.NewV7()
+	if err != nil {
+		return err
+	}
+
+	operation := "brain.dream:" + l.scopeID.String() + ":" + operationID.String()
+
+	person, token, err := l.person()
+	if err != nil {
+		return err
+	}
+
+	fmt.Fprintln(l.out, "Allowing…")
+
+	grant, err := person.CreateRunGrant(l.ctx(), token, l.workspace, accountapi.NewRunGrant{
+		Product: dreamGrantProduct, ActingClient: dreamGrantActing, Operation: operation,
+		ConnectionID: uuid.MustParse(l.conn.ID), Model: l.model, MaxCalls: int32(l.calls), //nolint:gosec // ≤ 200.
+		MaxOutputTokens: l.tokens, ExpiresIn: int64(dreamGrantFirstUse / time.Second),
+	})
+	if err == nil && grant.ID == uuid.Nil {
+		err = accountapi.ErrNoAnswer
+	}
+
+	if errors.Is(err, accountapi.ErrNoAnswer) {
+		return l.unknownGrant(person, token, operation)
+	}
+
+	if err != nil {
+		return l.grantRefused(err)
+	}
+
+	fmt.Fprintln(l.out, "Starting run…")
+
+	return l.startRun(person, token, grant, operationID, operation)
+}
+
+func (l *dreamLaunch) grantRefused(err error) error {
+	refusal, ok := errors.AsType[*accountapi.Error](err)
+	if !ok {
+		return err
+	}
+
+	login := "`hep login --env " + l.envName() + " --replace`"
+
+	switch refusal.Status {
+	case http.StatusPreconditionRequired:
+		return exit.New(exit.Auth, "Allowing spending on your connection needs a sign-in from the last 15 "+
+			"minutes. Sign in again with "+login+", then run this command again. Nothing was started.")
+	case http.StatusUnauthorized:
+		return exit.New(exit.Auth, "hepos Accounts didn't accept your sign-in. Sign in again with "+login+
+			", then run this command again. Nothing was started.")
+	case http.StatusForbidden:
+		return exit.New(exit.Auth, "hepos Accounts didn't allow this: your membership or session changed. "+
+			"Sign in to the right workspace and try again. Nothing was started.")
+	case http.StatusNotFound:
+		return exit.New(exit.NotFound, "hepos Accounts doesn't list you as a member of this workspace. "+
+			"Nothing was started.")
+	case http.StatusConflict:
+		return exit.New(exit.Blocked, "This workspace is archived. Nothing was started.")
+	case http.StatusTooManyRequests:
+		return exit.New(exit.Failure, "hepos Accounts is limiting requests from this sign-in; wait a minute "+
+			"and try again. Nothing was started.")
+	case http.StatusBadRequest:
+		return exit.New(exit.Usage, "hepos Accounts refused this run's model or cap. Nothing was started.")
+	default:
+		return exit.New(exit.Failure, "hepos Accounts refused the permission. Nothing was started.")
+	}
+}
+
+// lookUp reads the person's grant for this run's operation, if any. It never
+// creates one.
+func (l *dreamLaunch) lookUp(person *accountapi.Person, token, operation string) (*accountapi.RunGrant, error) {
+	grants, err := person.ListRunGrants(l.ctx(), token, l.workspace, accountapi.RunGrantFilter{Operation: operation})
+	if err != nil {
+		return nil, err
+	}
+
+	for i := range grants {
+		if grants[i].Operation == operation {
+			return &grants[i], nil
+		}
+	}
+
+	return nil, nil //nolint:nilnil // No grant is an answer, not an error.
+}
+
+// unknownGrant reports what Accounts holds after a creation whose outcome is
+// unknown. hep never sends the creation again.
+func (l *dreamLaunch) unknownGrant(person *accountapi.Person, token, operation string) error {
+	fmt.Fprintln(l.out, "hepos Accounts didn't answer. Checking whether your permission was saved…")
+
+	grant, err := l.lookUp(person, token, operation)
+
+	switch {
+	case err != nil:
+		return exit.New(exit.Failure, "hepos Accounts didn't answer, and hep couldn't check whether your "+
+			"permission for this run was saved. Nothing was started; a saved permission lapses unused within "+
+			"30 minutes. Run the command again later.")
+	case grant == nil:
+		return exit.New(exit.Failure, "hepos Accounts didn't answer and saved no permission for this run. "+
+			"Nothing was started or charged; run the command again.")
+	default:
+		return exit.New(exit.Failure, fmt.Sprintf("hepos Accounts didn't answer in time, but saved your "+
+			"permission for this run (grant %s, %s). Nothing was started and hep doesn't send it again: it "+
+			"lapses unused at %s. Run the command again for a new run.", grant.ID, grant.State,
+			grant.FirstExchangeBy.Local().Format(time.Kitchen)))
+	}
+}
+
+func (l *dreamLaunch) startRun(
+	person *accountapi.Person, token string, grant accountapi.RunGrant, operationID uuid.UUID, operation string,
+) error {
+	label := grantConnectionLabel(l.conn)
+	if utf8.RuneCountInString(label) > dreamGrantMaxLabel {
+		label = string([]rune(label)[:dreamGrantMaxLabel])
+	}
+
+	body, err := sonic.Marshal(struct {
+		Scope           string `json:"scope"`
+		OperationID     string `json:"operation_id"`
+		Grant           string `json:"grant"`
+		Provider        string `json:"provider"`
+		ConnectionLabel string `json:"connection_label"`
+	}{l.options.scope, operationID.String(), grant.ID.String(), grantProvider(l.conn.Provider), label})
+	if err != nil {
+		return err
+	}
+
+	res, err := l.run.jsonExchange(l.cmd, http.MethodPost, "/v1/dream-run", body)
+
+	var answer struct {
+		Queued *bool `json:"queued"`
+	}
+
+	problem, refused := errors.AsType[*brainclient.Problem](err)
+
+	switch {
+	case err == nil && sonic.Unmarshal(res.Body, &answer) == nil && answer.Queued != nil:
+		// queued false is a replayed operation: the run is queued all the same,
+		// and its grant must stay.
+	case refused && problem.Code != "" && problem.Status < http.StatusInternalServerError:
+		return l.withdraw(person, token, grant, dreamRunRefusal(problem))
+	case refused && problem.Code != "":
+		refusal := dreamRunRefusal(problem)
+
+		return exit.New(exit.CodeOf(refusal), fmt.Sprintf("%s Nothing was started; your permission lapses "+
+			"unused at %s.", refusal.Error(), grant.FirstExchangeBy.Local().Format(time.Kitchen)))
+	default:
+		return l.unknownRun(person, token, operationID, operation)
+	}
+
+	run := operationID.String()
+
+	if jsonOutput(l.cmd) {
+		return printJSON(l.cmd, struct {
+			Queued          bool      `json:"queued"`
+			RunID           string    `json:"run_id"`
+			Scope           string    `json:"scope"`
+			GrantID         string    `json:"grant_id"`
+			FirstExchangeBy time.Time `json:"first_exchange_by"`
+			ExpiresAt       time.Time `json:"expires_at"`
+		}{true, run, l.options.scope, grant.ID.String(), grant.FirstExchangeBy, grant.ExpiresAt})
+	}
+
+	_, err = fmt.Fprintf(l.cmd.OutOrStdout(), "Run started on your %s connection. You can close this terminal; "+
+		"the run continues.\nRun: %s\nFollow it with `hep brain dream-history --scope %s`; stop it with "+
+		"`hep brain dream-stop %s --scope %s`.\n", grantProvider(l.conn.Provider), run, l.options.scope, run,
+		l.options.scope)
+
+	return err
+}
+
+func dreamRunRefusal(problem *brainclient.Problem) error {
+	switch {
+	case problem.Code == "policy_off":
+		return exit.New(exit.Blocked, "Dreaming is off for this scope: it changed after you chose.")
+	case problem.Code == "policy_paused":
+		return exit.New(exit.Blocked, "Dreaming is paused for this scope: it changed after you chose.")
+	case problem.Code == "cap_over_limit":
+		return exit.New(exit.Usage, "This scope now allows fewer model calls or output tokens. Lower the cap.")
+	case problem.Code == "not_administrator" || problem.Status == http.StatusForbidden:
+		return errDreamNotAdministrator
+	case problem.Code == "grant_closed":
+		return exit.New(exit.Failure, "Your permission closed before the run could start.")
+	case problem.Code == "grant_mismatch":
+		return exit.New(exit.Failure, "hepos Brain didn't accept the permission for this run.")
+	case problem.Code == "pilot_stopped":
+		return exit.New(exit.Blocked, "hepos Brain is stopped. Runs can't start until it is restarted.")
+	case problem.Status == http.StatusConflict:
+		return exit.New(exit.Conflict, "A run is already in progress for this scope; only one runs at a time.")
+	case problem.Status == http.StatusNotFound:
+		return exit.New(exit.NotFound, "Brain has no readable scope by that path.")
+	case problem.Status == http.StatusServiceUnavailable:
+		return exit.New(exit.Failure, "hepos Brain is unavailable. Try again later.")
+	default:
+		return exit.New(exit.Failure, "hepos Brain refused the run.")
+	}
+}
+
+// withdraw revokes the grant of a run Brain refused with a reason (a 4xx
+// with a code), and says so with the refusal.
+func (l *dreamLaunch) withdraw(
+	person *accountapi.Person, token string, grant accountapi.RunGrant, refusal error,
+) error {
+	suffix := " Your permission was withdrawn; nothing was charged."
+	if _, err := person.RevokeRunGrant(l.ctx(), token, l.workspace, grant.ID); err != nil {
+		suffix = fmt.Sprintf(" Your permission couldn't be withdrawn automatically; it lapses unused at %s.",
+			grant.FirstExchangeBy.Local().Format(time.Kitchen))
+	}
+
+	return exit.New(exit.CodeOf(refusal), refusal.Error()+suffix)
+}
+
+// unknownRun reports the run's grant after a start whose outcome is unknown.
+// hep never sends the start again.
+func (l *dreamLaunch) unknownRun(
+	person *accountapi.Person, token string, operationID uuid.UUID, operation string,
+) error {
+	check := fmt.Sprintf("Check `hep brain dream-history --scope %s` before trying again; stop the run with "+
+		"`hep brain dream-stop %s --scope %s`.", l.options.scope, operationID, l.options.scope)
+	unknown := "We don't know whether the run started: hepos Brain didn't answer, and hep doesn't send the " +
+		"request again."
+
+	grant, err := l.lookUp(person, token, operation)
+
+	switch {
+	case err != nil || grant == nil:
+		return exit.New(exit.Failure, unknown+" hep couldn't read your permission for it either. "+check)
+	case grant.FirstExchangedAt != nil && grant.State == accountapi.RunGrantOpen:
+		return exit.New(exit.Failure, unknown+" Your permission is open and Brain has used it, so the run "+
+			"started. "+check)
+	case grant.State == accountapi.RunGrantOpen:
+		return exit.New(exit.Failure, fmt.Sprintf("%s Your permission is open and not used yet; it lapses "+
+			"unused at %s. %s", unknown, grant.FirstExchangeBy.Local().Format(time.Kitchen), check))
+	default:
+		return exit.New(exit.Failure, unknown+" Your permission is "+grant.State+", so the run can make no "+
+			"further calls. "+check)
+	}
+}
