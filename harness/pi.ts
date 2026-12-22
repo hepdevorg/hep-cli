@@ -14,7 +14,8 @@ import {
   type Gateway,
   type GatewayModel,
   isRecord,
-  listSettled,
+  type ListUpdate,
+  listUpdate,
   loadProfile,
   type ModelFacts,
   modelFacts,
@@ -41,6 +42,8 @@ export default function heposGateway(pi: ExtensionAPI): void {
 /** Registers the profile's provider; the default export passes the installed profile. */
 export function register(pi: Pick<ExtensionAPI, "registerProvider" | "on" | "setModel">, gateway: Gateway): void {
   const provider = gateway.profile.provider;
+  // Ends a listing nobody waits for, but never the renewal before it, whose rotated tokens would be lost.
+  const listing = new AbortController();
   const config: ProviderConfig = {
     name: gateway.profile.name,
     baseUrl: gateway.openaiBaseUrl,
@@ -83,11 +86,11 @@ export function register(pi: Pick<ExtensionAPI, "registerProvider" | "on" | "set
       refreshToken: async (credentials, signal) => gateway.hostTokens(await gateway.refresh(credentials.refresh, signal), piRefreshSkewMs),
       getApiKey: (credentials) => credentials.access,
     },
-    refreshModels: (context) => refreshModels(gateway, provider, context),
+    refreshModels: (context) => refreshModels(gateway, provider, context, listing.signal),
   };
 
   pi.registerProvider(provider, config);
-  keepListCurrent(pi, gateway);
+  keepListCurrent(pi, gateway, listing);
 }
 
 /**
@@ -96,41 +99,54 @@ export function register(pi: Pick<ExtensionAPI, "registerProvider" | "on" | "set
  * prices, limits and image input. This fetches such a list once a session
  * starts, and holds the first prompt until its model has the new facts.
  */
-function keepListCurrent(pi: Pick<ExtensionAPI, "on" | "setModel">, gateway: Gateway): void {
+function keepListCurrent(pi: Pick<ExtensionAPI, "on" | "setModel">, gateway: Gateway, listing: AbortController): void {
   const { provider } = gateway.profile;
-  let updating: Promise<void> | undefined;
+  let updating: ListUpdate | undefined;
 
   const update = async ({ modelRegistry }: ExtensionContext) => {
-    if (!modelRegistry.getProviderAuthStatus(provider).configured || (await gateway.listCurrent(listReader))) return;
+    if (!modelRegistry.getProviderAuthStatus(provider).configured || !(await gateway.listDue(listReader))) return;
 
     // Pi renews an expired sign-in for this, and keeps the saved list when the gateway cannot be reached.
     await modelRegistry.refresh({ providers: [provider] });
   };
 
+  // Print mode exits once nothing runs any more, so a late listing would hold up the script.
+  const endListing = (ctx: ExtensionContext) => {
+    if (ctx.mode === "print" || ctx.mode === "json") listing.abort();
+  };
+
   pi.on("session_start", (_event, ctx) => {
     // The terminal interface refreshes every list itself, and a second refresh would cancel this one.
-    if (ctx.mode === "tui") return;
-
-    updating = update(ctx).catch(() => {
-      // The saved list stays in use; the next session tries again.
-    });
+    if (ctx.mode !== "tui") updating = listUpdate(update(ctx));
   });
 
   pi.on("before_agent_start", async (_event, ctx) => {
-    await listSettled(updating);
+    if (ctx.model?.provider !== provider) return;
 
-    const used = ctx.model;
-    const listed = used?.provider === provider ? ctx.modelRegistry.find(provider, used.id) : undefined;
+    await updating?.settled;
+    updating = undefined;
+    endListing(ctx);
 
     // The session holds its model as the saved list had it.
-    if (used && listed && !sameFacts(used, listed)) await pi.setModel(listed);
+    const listed = ctx.modelRegistry.find(provider, ctx.model.id);
+    if (listed && !sameFacts(ctx.model, listed)) await pi.setModel(listed);
+  });
+
+  // A prompt to another provider's model does not wait, and may end first.
+  pi.on("agent_end", (_event, ctx) => {
+    endListing(ctx);
   });
 }
 
 // refreshModels fetches the signed-in person's models and keeps them for
 // offline starts; offline, it serves the kept list. Signed out (Pi's /logout
 // leaves no credential) it lists nothing and tells hep status.
-async function refreshModels(gateway: Gateway, provider: string, context: RefreshContext): Promise<ProviderModelConfig[]> {
+async function refreshModels(
+  gateway: Gateway,
+  provider: string,
+  context: RefreshContext,
+  listing: AbortSignal,
+): Promise<ProviderModelConfig[]> {
   const credential = context.credential;
 
   if (credential === undefined) {
@@ -145,7 +161,7 @@ async function refreshModels(gateway: Gateway, provider: string, context: Refres
 
   await gateway.signedIn(credential.access);
 
-  const models = await gateway.models(credential.access, context.signal, listReader);
+  const models = await gateway.models(credential.access, AbortSignal.any([context.signal, listing]), listReader);
 
   await context.publish({
     persist: {

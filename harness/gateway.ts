@@ -166,13 +166,18 @@ export type Gateway = {
   startDeviceLogin(signal?: AbortSignal): Promise<DeviceLogin>;
   refresh(refreshToken: string, signal?: AbortSignal): Promise<Tokens>;
   revoke(refreshToken: string, signal?: AbortSignal): Promise<void>;
-  /** Lists the models; status_file then names reader, the harness version that keeps the list, for listCurrent. */
+  /** Lists the models; status_file then names reader, the harness version that keeps the list, for listDue. */
   models(accessToken: string, signal?: AbortSignal, reader?: string): Promise<GatewayModel[]>;
   /**
-   * Whether the list reader keeps is recent and was read with everything this
-   * module reads from a listing. A list an older hep saved is not.
+   * Whether reader's saved list is to be fetched again: it is old, or an older
+   * hep saved it, which read less from a listing. A listing that just failed
+   * is not repeated for a few minutes, unless retryFailed.
    */
-  listCurrent(reader: string): Promise<boolean>;
+  listDue(reader: string, retryFailed?: boolean): Promise<boolean>;
+  /** Records that reader's list could not be fetched, for a failure before the gateway was asked. */
+  listFailed(reader: string, message: string): Promise<void>;
+  /** Whether reader's saved list priced the model at zero, rather than not at all. */
+  listedFree(reader: string, id: string): Promise<boolean>;
   /** Records in status_file who the access token signs in (a harness switched accounts). */
   signedIn(accessToken: string): Promise<void>;
   /** Records in status_file that the harness holds no sign-in; nothing is revoked. */
@@ -195,6 +200,11 @@ const modelBodyLimit = 8 << 20;
 // list a harness saved through an older hep is fetched again after an upgrade.
 const listVersion = 1;
 const listMaxAgeMs = 7_200_000;
+const listRetryMs = 300_000;
+/** Why a list a harness stopped waiting for is not current. */
+export const listLate = "hepos Gateway: the model list did not arrive in time";
+// Free models the status file names at most.
+const maxListedFree = 200;
 const listWaitMs = 5_000;
 // The issuer's polling interval is held to [1 s, 60 s] and an access token's
 // lifetime to at most an hour.
@@ -540,12 +550,30 @@ export function harnessView(data: readonly unknown[]): { models: GatewayModel[];
   return { models, skipped };
 }
 
-/**
- * Waits for a model list a harness is updating, for at most five seconds: the
- * saved list serves until the new one arrives.
- */
-export async function listSettled(updating: Promise<void> | undefined): Promise<void> {
-  if (updating) await Promise.race([updating, new Promise((resolve) => setTimeout(resolve, listWaitMs).unref())]);
+/** A model list a harness is updating: when it is done, or the prompts stop waiting for it. */
+export type ListUpdate = { readonly done: Promise<void>; readonly settled: Promise<void>; finished(): boolean };
+
+/** Starts an update. Every prompt that waits for it shares one deadline, five seconds from now. */
+export function listUpdate(update: Promise<unknown>): ListUpdate {
+  // A failed update leaves the saved list in use.
+  let finished = false;
+  const finish = () => {
+    finished = true;
+  };
+  const done = update.then(finish, finish);
+
+  return {
+    done,
+    settled: Promise.race([done, new Promise<void>((resolve) => setTimeout(resolve, listWaitMs).unref())]),
+    finished: () => finished,
+  };
+}
+
+/** Whose models a token lists: its account and workspace. */
+export function listOwner(accessToken: string): string {
+  const { sub, wid } = decodeClaims(accessToken);
+
+  return JSON.stringify(sub === undefined ? [accessToken] : [sub, wid]);
 }
 
 /** The model of a session and the same model in the current list, compared by what a listing says about it. */
@@ -1014,10 +1042,15 @@ export function createGateway(profile: Profile, options: GatewayOptions = {}): G
 
     hostTokens: (tokens, hostSkewMs, pastExpiry) => hostTokens(tokens, hostSkewMs, now(), pastExpiry),
 
-    listCurrent: (reader) => status.listCurrent(listReader(reader)),
+    listDue: (reader, retryFailed) => status.listDue(listReader(reader), retryFailed),
+
+    listFailed: (reader, message) => status.listFailed(listReader(reader), message),
+
+    listedFree: (reader, id) => status.listedFree(listReader(reader), id),
 
     async models(accessToken, signal, reader) {
       const observation = status.beginListing(decodeClaims(accessToken));
+      const named = reader === undefined ? {} : { reader: listReader(reader) };
       const url = new URL("/v1/models?view=harness", profile.gateway);
       let reply: Reply;
 
@@ -1035,7 +1068,10 @@ export function createGateway(profile: Profile, options: GatewayOptions = {}): G
           signal,
         );
       } catch (error) {
-        await status.models(observation, { error: error instanceof GatewayError ? error.message : "model list failed" });
+        // The harness stopped waiting for the list; nobody cancelled a sign-in.
+        const message = signal?.aborted ? listLate : (error as Error).message;
+
+        await status.models(observation, { error: message, ...named });
         throw error;
       }
 
@@ -1056,7 +1092,7 @@ export function createGateway(profile: Profile, options: GatewayOptions = {}): G
           failure = new GatewayError("protocol", `hepos Gateway: ${profile.gateway} answered an invalid model list`);
         }
 
-        await status.models(observation, { error: failure.message });
+        await status.models(observation, { error: failure.message, ...named });
         throw failure;
       }
 
@@ -1065,7 +1101,10 @@ export function createGateway(profile: Profile, options: GatewayOptions = {}): G
       await status.models(observation, {
         count: models.length,
         workspace_id: workspaceID(reply.headers.get("Hep-Workspace-ID")),
-        ...(reader === undefined ? {} : { reader: listReader(reader) }),
+        ...named,
+        ...(reader === undefined
+          ? {}
+          : { free: models.flatMap(({ id, cost }) => (cost?.input === 0 && cost.output === 0 ? [id] : [])).slice(0, maxListedFree) }),
       });
 
       return models;
@@ -1463,6 +1502,8 @@ export type Status = {
     readonly workspace_id?: string;
     /** Who keeps this list and how it was read (see listReader). */
     readonly reader?: string;
+    /** The models listed at a price of zero; the harness's own list cannot tell them from unpriced ones. */
+    readonly free?: readonly string[];
   } | null;
 };
 
@@ -1501,14 +1542,35 @@ class StatusFile {
     return this.chain;
   }
 
-  async listCurrent(reader: string): Promise<boolean> {
+  // listed is reader's last result, and how long ago it was, when the file has one.
+  private async listed(reader: string) {
     const file = this.profile.status_file;
-    if (file === undefined) return false;
+    const models = file === undefined ? null : (await this.read(file)).models;
+    if (models?.reader !== reader) return undefined;
 
-    const { models } = await this.read(file);
-    const age = this.now() - Date.parse(models?.checked_at ?? "");
+    const age = this.now() - Date.parse(models.checked_at);
 
-    return models?.ok === true && models.reader === reader && age >= 0 && age < listMaxAgeMs;
+    return age >= 0 ? { ...models, age } : undefined;
+  }
+
+  async listDue(reader: string, retryFailed = false): Promise<boolean> {
+    const last = await this.listed(reader);
+    if (last === undefined) return true;
+
+    return last.ok ? last.age >= listMaxAgeMs : retryFailed || last.age >= listRetryMs;
+  }
+
+  async listedFree(reader: string, id: string): Promise<boolean> {
+    return (await this.listed(reader))?.free?.includes(id) ?? false;
+  }
+
+  listFailed(reader: string, message: string): Promise<void> {
+    const checkedAt = new Date(this.now()).toISOString();
+
+    return this.update((current) => ({
+      ...current,
+      models: { ok: false, count: current.models?.count ?? 0, checked_at: checkedAt, reader, error: message.slice(0, 200) },
+    }));
   }
 
   signedIn(claims: Claims, accessExpiresAt: number | undefined): Promise<void> {
@@ -1550,7 +1612,10 @@ class StatusFile {
     };
   }
 
-  models(observation: Listing, result: { count: number; workspace_id?: string; reader?: string } | { error: string }): Promise<void> {
+  models(
+    observation: Listing,
+    result: ({ count: number; workspace_id?: string; free?: string[] } | { error: string }) & { reader?: string },
+  ): Promise<void> {
     // A sign-in, sign-out or newer request in this process supersedes even a successful late response.
     if (observation.generation !== this.generation) return Promise.resolve();
     const checkedAt = new Date(this.now()).toISOString();
@@ -1563,7 +1628,13 @@ class StatusFile {
             ...current,
             models:
               "error" in result
-                ? { ok: false, count: current.models?.count ?? 0, checked_at: checkedAt, error: result.error.slice(0, 200) }
+                ? {
+                    ok: false,
+                    count: current.models?.count ?? 0,
+                    checked_at: checkedAt,
+                    reader: result.reader,
+                    error: result.error.slice(0, 200),
+                  }
                 : { ok: true, ...result, checked_at: checkedAt },
           },
     );
@@ -1640,6 +1711,7 @@ class StatusFile {
                 checked_at: typeof models.checked_at === "string" ? models.checked_at : empty.updated_at,
                 ...(typeof models.error === "string" ? { error: models.error } : {}),
                 ...(typeof models.reader === "string" ? { reader: displayText(models.reader) } : {}),
+                ...(Array.isArray(models.free) ? { free: strings(models.free).slice(0, maxListedFree) } : {}),
               },
       };
     } catch {

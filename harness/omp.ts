@@ -13,7 +13,10 @@ import {
   finishBrowserLogin,
   type Gateway,
   type GatewayModel,
-  listSettled,
+  listLate,
+  listOwner,
+  type ListUpdate,
+  listUpdate,
   loadProfile,
   outputLimit,
   sameFacts,
@@ -35,24 +38,7 @@ type Host = Pick<ExtensionAPI, "registerProvider" | "on" | "setModel"> & {
 export function register(pi: Host, gateway: Gateway): void {
   const { provider } = gateway.profile;
   const reader = `omp ${pi.pi.VERSION}`;
-  let listing: Promise<ProviderModelConfig[]> | undefined;
-
-  // omp passes no key both when signed out and when the access token expired:
-  // its discovery reads the key without refreshing it. Its own credential
-  // store renews an expired one and keeps the rotated tokens, as it does for
-  // a request.
-  const list = async (apiKey: string | undefined) => {
-    const key = apiKey === undefined || apiKey === "" ? await renewedKey(pi, provider) : apiKey;
-
-    if (key === undefined) {
-      // Not an empty list, which would replace the saved one.
-      throw new Error(`${gateway.profile.name}: no current sign-in, so the model list was not refreshed (signed out: /login ${provider})`);
-    }
-
-    await gateway.signedIn(key);
-
-    return (await gateway.models(key, undefined, reader)).map(ompModel);
-  };
+  const list = modelLister(pi, gateway, reader);
   const config: ProviderConfig = {
     baseUrl: gateway.openaiBaseUrl,
     api: "openai-completions",
@@ -94,91 +80,204 @@ export function register(pi: Host, gateway: Gateway): void {
         gateway.hostTokens(await gateway.refresh(credentials.refresh, signal), ompRefreshSkewMs),
       getApiKey: (credentials) => credentials.access,
     },
-    // omp's own startup pass and keepListCurrent may ask at the same time.
-    fetchDynamicModels: (apiKey) =>
-      (listing ??= list(apiKey).finally(() => {
-        listing = undefined;
-      })),
+    fetchDynamicModels: (apiKey) => list(apiKey === "" ? undefined : apiKey),
   };
 
   pi.registerProvider(provider, config);
   keepListCurrent(pi, gateway, reader);
 }
 
-async function renewedKey({ pi }: Host, provider: string): Promise<string | undefined> {
-  const storage = await pi.discoverAuthStorage();
+/**
+ * Lists the models for one key. omp's own startup pass and keepListCurrent may
+ * ask at the same time: they share one renewal, and one listing per account
+ * and workspace.
+ */
+function modelLister(pi: Host, gateway: Gateway, reader: string) {
+  const { provider, name } = gateway.profile;
+  const listings = new Map<string, Promise<ProviderModelConfig[]>>();
+  let renewing: Promise<string> | undefined;
+  let newest: string | undefined;
 
-  try {
-    return storage.credentials.hasOAuth(provider) ? await storage.keys.get(provider) : undefined;
-  } finally {
-    storage.close();
-  }
+  // omp passes no key both when signed out and when the access token expired:
+  // its discovery reads the key without refreshing it. Its own credential
+  // store renews an expired one and keeps the rotated tokens, as it does for
+  // a request.
+  const renewedKey = async () => {
+    const storage = await pi.pi.discoverAuthStorage();
+
+    try {
+      // Not an empty list, which would replace the saved one.
+      if (!storage.credentials.hasOAuth(provider)) {
+        throw new Error(`${name}: signed out, so the model list was not refreshed (sign in: /login ${provider})`);
+      }
+
+      const key = await storage.keys.get(provider).catch(() => undefined);
+      if (key !== undefined) return key;
+
+      const message = `${name}: the expired sign-in could not be renewed, so the model list was not refreshed`;
+
+      await gateway.listFailed(reader, message);
+      throw new Error(message);
+    } finally {
+      storage.close();
+    }
+  };
+
+  const listFor = async (owner: string, key: string) => {
+    await gateway.signedIn(key);
+
+    const models = await gateway.models(key, undefined, reader);
+    // Someone else signed in meanwhile: omp would keep this list as theirs.
+    if (newest !== owner) throw new Error(`${name}: the sign-in changed while its models were listed`);
+
+    return models.map(ompModel);
+  };
+
+  return async (apiKey: string | undefined) => {
+    const key =
+      apiKey ??
+      (await (renewing ??= renewedKey().finally(() => {
+        renewing = undefined;
+      })));
+    const owner = listOwner(key);
+    let listing = listings.get(owner);
+
+    newest = owner;
+
+    if (listing === undefined) {
+      listing = listFor(owner, key).finally(() => {
+        listings.delete(owner);
+      });
+      listings.set(owner, listing);
+    }
+
+    return listing;
+  };
 }
 
 /**
  * omp reuses a saved model list for two hours without asking the extension,
  * so after an upgrade the list lacks what the new hep reads: prices, limits
  * and reasoning levels. This fetches such a list once a session starts, and
- * holds the first prompt until its model has the new facts.
+ * holds the first prompt to a hep model until that model has the new facts.
  */
 function keepListCurrent(pi: Host, gateway: Gateway, reader: string): void {
   const { provider, name } = gateway.profile;
-  let updating: Promise<void> | undefined;
-  let warned = false;
+  let updating: ListUpdate | undefined;
+  const warned = new Set<string>();
 
   const update = async ({ modelRegistry }: ExtensionContext) => {
-    if (!modelRegistry.authStorage.credentials.hasOAuth(provider) || (await gateway.listCurrent(reader))) return;
+    if (!modelRegistry.authStorage.credentials.hasOAuth(provider)) return;
+    // A cost cap needs the prices, so it also retries a listing that just failed.
+    if (!(await gateway.listDue(reader, await costCapped(pi)))) return;
 
     // Keeps the saved list when the gateway cannot be reached.
     await modelRegistry.refreshDiscoverableProviders([provider], "online");
   };
 
-  // A cost cap needs the prices, so it waits for the gateway's answer or its time limit.
-  const ready = async () => {
-    await listSettled(updating);
-
-    if (updating && (await costCap(pi)) !== undefined) await updating;
-  };
-
   pi.on("session_start", (_event, ctx) => {
     // Subagents share the main session's list.
-    if (ctx.agent.kind !== "main") return;
-
-    updating = update(ctx).catch(() => {
-      // The saved list stays in use; the next session tries again.
-    });
+    if (ctx.agent.kind === "main") updating = listUpdate(update(ctx));
   });
 
-  // Before omp titles the session, which may use a hep model too.
-  pi.on("input", async (event) => {
-    if (!event.text.startsWith("/")) await ready();
-  });
-
+  // Never earlier, as in `input`: from here on Esc cancels the prompt.
   pi.on("before_agent_start", async (_event, ctx) => {
-    await ready();
+    if (ctx.model?.provider !== provider) return;
 
-    const used = ctx.model;
-    if (used?.provider !== provider) return;
+    const capped = await costCapped(pi);
+
+    // Another prompt may be done waiting first.
+    const pending = updating;
+
+    if (pending) {
+      if (await cancelledWhile(ctx, name, capped ? pending.done : pending.settled)) return;
+      // Print mode may exit before the listing fails, so it is recorded now; one that still arrives replaces this.
+      if (!pending.finished()) await gateway.listFailed(reader, listLate);
+      // Later prompts have nothing to wait for; a late list is used when it arrives.
+      updating = undefined;
+    }
 
     // The session holds its model as the saved list had it.
+    const used = ctx.model;
     const listed = ctx.modelRegistry.find(provider, used.id) ?? used;
     if (!sameFacts(used, listed)) await pi.setModel(listed);
 
-    if (warned || Object.values(listed.cost).some((rate) => rate !== 0) || (await costCap(pi)) === undefined) return;
+    if (!capped || warned.has(listed.id) || Object.values(listed.cost).some((rate) => rate !== 0)) return;
+    if (await gateway.listedFree(reader, listed.id)) return;
 
-    warned = true;
-    const message = `${name}: the price of ${listed.id} is unknown, so --max-cost cannot stop this session.`;
-
-    if (ctx.hasUI) ctx.ui.notify(message, "warning");
-    else process.stderr.write(`${message}\n`);
+    warned.add(listed.id);
+    tell(ctx, `${name}: no price is known for ${listed.id}, so --max-cost cannot count it.`);
   });
 }
 
-// The person's `--max-cost` or session.maxCost setting.
-async function costCap({ pi }: Host): Promise<unknown> {
-  const { lookup } = await import("@oh-my-pi/pi-coding-agent/config/registry");
+function tell(ctx: ExtensionContext, message: string): void {
+  if (ctx.hasUI) ctx.ui.notify(message, "warning");
+  else process.stderr.write(`${message}\n`);
+}
 
-  return lookup("session.maxCost")?.get(pi.settings);
+// Esc and Ctrl+C, as plain bytes or in the kitty keyboard protocol.
+const escape = ["\u001b", "\u001b[27u", "\u001b[27;1u", "\u001b[27;1:1u"];
+const interrupt = ["\u0003", "\u001b[99;5u", "\u001b[99;5:1u"];
+
+/**
+ * Waits for the list, says so, and reports whether the person cancelled the
+ * prompt instead: omp then drops it, but only once its handlers return.
+ */
+async function cancelledWhile(ctx: ExtensionContext, name: string, list: Promise<void>): Promise<boolean> {
+  const cancelled = Promise.withResolvers<boolean>();
+  const doing = "Updating hepos prices and limits…";
+  let ended = (): void => undefined;
+
+  if (ctx.mode === "tui") {
+    ctx.ui.setWorkingMessage(doing);
+
+    const stop = ctx.ui.onTerminalInput((data) => {
+      const interrupted = interrupt.includes(data);
+      if (!interrupted && !escape.includes(data)) return undefined;
+
+      // omp cancels the prompt on Esc itself; Ctrl+C would only clear the composer.
+      if (interrupted) ctx.abort();
+      cancelled.resolve(true);
+
+      return { consume: interrupted };
+    });
+
+    ended = () => {
+      stop();
+      ctx.ui.setWorkingMessage();
+    };
+  } else if (ctx.hasUI) {
+    ctx.ui.setStatus("hepos-list", doing);
+    ended = () => {
+      ctx.ui.setStatus("hepos-list", undefined);
+    };
+  } else {
+    const slow = setTimeout(() => {
+      process.stderr.write(`${name}: updating prices and limits before the first request…\n`);
+    }, 1000);
+
+    ended = () => {
+      clearTimeout(slow);
+    };
+  }
+
+  const result = await Promise.race([list.then(() => false), cancelled.promise]);
+
+  ended();
+
+  return result;
+}
+
+/** Whether the person set `--max-cost` or session.maxCost. */
+async function costCapped({ pi }: Host): Promise<boolean> {
+  try {
+    const { lookup } = await import("@oh-my-pi/pi-coding-agent/config/registry");
+
+    return lookup("session.maxCost")?.get(pi.settings) !== undefined;
+  } catch {
+    // An omp that moved its settings: the new prices still apply, only the longer wait and the notice are lost.
+    return false;
+  }
 }
 
 /**

@@ -401,3 +401,89 @@ void test("after an upgrade Pi's first prompt uses the listed price and limit, p
     }
   }
 });
+
+void test("Pi's print mode drops an unanswered listing with its last wait; other modes and models are left alone", async (t) => {
+  type Handler = (event: unknown, ctx: ExtensionContext) => unknown;
+
+  t.mock.timers.enable({ apis: ["setTimeout"] });
+
+  const { dir, beforeRemoval } = await scratch(t, "pi-late-");
+  const credential = { type: "oauth", access: jwt({ sub: "user_a", wid: "ws_a", exp: 2_000_000_000 }), refresh: "r", expires: 0 } as const;
+  const turns = async () => {
+    for (let i = 0; i < 30; i += 1) await new Promise((resolve) => setImmediate(resolve));
+  };
+
+  for (const [mode, provider, dropped] of [
+    ["print", "hep-qa", true],
+    ["json", "hep-qa", true],
+    ["rpc", "hep-qa", false],
+    ["print", "other", true], // Its prompt does not wait; the listing ends with the agent.
+  ] as const) {
+    const handlers = new Map<string, Handler>();
+    let config: ProviderConfig | undefined;
+    let signal: AbortSignal | null | undefined;
+    const asked = Promise.withResolvers<undefined>();
+    const client = createGateway(testProfile({ harness: "pi", client_id: "hepg-pi", status_file: join(dir, `${mode}-${provider}.json`) }), {
+      ...headless,
+      // A gateway that never answers.
+      fetch: (_url: unknown, init?: RequestInit) => {
+        signal = init?.signal;
+        asked.resolve(undefined);
+        return new Promise<Response>((_, reject) => {
+          signal?.addEventListener("abort", () => {
+            reject(new Error("aborted"));
+          });
+        });
+      },
+    });
+
+    beforeRemoval(() => client.statusWritten());
+    register(
+      {
+        registerProvider: (_name: string, value: ProviderConfig) => {
+          config = value;
+        },
+        on: (event: string, handler: Handler) => {
+          handlers.set(event, handler);
+        },
+      } as unknown as Parameters<typeof register>[0],
+      client,
+    );
+
+    let refreshed: Promise<unknown> = Promise.resolve();
+    const ctx = {
+      mode,
+      model: { provider, id: "m" },
+      modelRegistry: {
+        getProviderAuthStatus: () => ({ configured: true }),
+        find: () => undefined,
+        refresh: () => (refreshed = Promise.resolve(config?.refreshModels?.(context({ credential }).value)).catch(() => undefined)),
+      },
+    } as unknown as ExtensionContext;
+    const fire = async (event: string) => {
+      await defined(handlers.get(event))({ type: event }, ctx);
+    };
+    let released = false;
+
+    await fire("session_start");
+    await asked.promise;
+
+    const prompt = fire("before_agent_start").then(() => {
+      released = true;
+    });
+
+    await turns();
+    assert.equal(released, provider === "other", `${mode} ${provider}`);
+    assert.equal(signal?.aborted, false);
+    t.mock.timers.tick(5_000);
+    await prompt;
+    await fire("agent_end");
+    assert.equal(signal.aborted, dropped, `${mode} ${provider}`);
+
+    if (dropped) {
+      await refreshed;
+      // Remembered, so the script's next run does not wait again.
+      assert.equal(await client.listDue("pi"), false);
+    }
+  }
+});

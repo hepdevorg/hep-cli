@@ -1059,29 +1059,59 @@ void describe("models", () => {
     assert.equal(status.models, null);
   });
 
-  void test("a saved list is current only for the reader that fetched it, for two hours and the same sign-in", async () => {
+  void test("a saved list is due again for another reader, after two hours or for another sign-in", async () => {
     const statusFile = join(await statusDir(), "omp-qa.json");
     const { client, clock } = setup({ status_file: statusFile });
     const access = jwt({ sub: "user_a", wid: "ws_a", exp: 2_000_000_000 });
-    const current = () => client.listCurrent("omp 19.8.6");
+    const due = () => client.listDue("omp 19.8.6");
 
-    assert.equal(await current(), false);
+    assert.equal(await due(), true);
     await client.signedIn(access);
     // An older hep's listing names no reader.
     await client.models(access);
-    assert.equal(await current(), false);
+    assert.equal(await due(), true);
     await client.models(access, undefined, "omp 19.8.6");
-    assert.equal(await current(), true);
-    assert.equal(await client.listCurrent("omp 19.8.9"), false);
+    assert.equal(await due(), false);
+    assert.equal(await client.listDue("omp 19.8.9"), true);
     clock.advance(7_199_999);
-    assert.equal(await current(), true);
+    assert.equal(await due(), false);
     clock.advance(1);
-    assert.equal(await current(), false);
+    assert.equal(await due(), true);
 
     await client.models(access, undefined, "omp 19.8.6");
     await client.signedIn(jwt({ sub: "user_b", wid: "ws_b", exp: 2_000_000_000 }));
-    assert.equal(await current(), false);
-    assert.equal(await setup().client.listCurrent("omp 19.8.6"), false);
+    assert.equal(await due(), true);
+    assert.equal(await setup().client.listDue("omp 19.8.6"), true);
+  });
+
+  void test("a failed listing is not repeated for five minutes, unless the caller needs it", async () => {
+    const { client, clock, fake } = setup({ status_file: join(await statusDir(), "omp-qa.json") });
+    const access = jwt({ sub: "user_a", wid: "ws_a", exp: 2_000_000_000 });
+    const due = (retry?: boolean) => client.listDue("omp", retry);
+
+    await client.signedIn(access);
+    fake.models = { status: 503, body: {} };
+
+    for (const fail of [
+      () => client.models(access, undefined, "omp").catch(() => undefined),
+      () => client.listFailed("omp", "the sign-in could not be renewed"),
+    ]) {
+      await fail();
+      assert.deepEqual([await due(), await due(true)], [false, true]);
+      clock.advance(300_000);
+      assert.equal(await due(), true);
+    }
+  });
+
+  void test("a model listed at zero is told from one without a price", async () => {
+    const { client, fake } = setup({ status_file: join(await statusDir(), "omp-qa.json") });
+    const access = jwt({ sub: "user_a", wid: "ws_a", exp: 2_000_000_000 });
+    const free = { pricing: { currency: "USD", input_micros_per_million: 0, output_micros_per_million: 0 } };
+
+    fake.models = { status: 200, body: { data: [{ id: "free", ...free }, { id: "unpriced" }] } };
+    await client.signedIn(access);
+    await client.models(access, undefined, "omp");
+    assert.deepEqual([await client.listedFree("omp", "free"), await client.listedFree("omp", "unpriced")], [true, false]);
   });
 
   void test("a refused listing is recorded without the token", async () => {
