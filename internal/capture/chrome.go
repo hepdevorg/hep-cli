@@ -155,11 +155,12 @@ func browserFlags(proxy string) []chromedp.ExecAllocatorOption {
 			"NetworkTimeServiceQuerying,AimEnabled,OptimizationHints,SafeBrowsingHashPrefixRealTimeLookups,"+
 			"PreconnectToSearch"),
 		// No flag turns off the accounts list and the component updater, so
-		// they go to chromeBlackhole. Not to a loopback address: Chrome
-		// isolates the accounts origin, which would move loopback frames out
-		// of the tab's process.
+		// they go to chromeBlackhole, as does the autofill lookup of a page's
+		// text fields. Not to a loopback address: Chrome isolates the accounts
+		// origin, which would move loopback frames out of the tab's process.
 		chromedp.Flag("gaia-url", "http://"+chromeBlackhole),
 		chromedp.Flag("component-updater", "url-source=http://"+chromeBlackhole),
+		chromedp.Flag("autofill-server-url", "http://"+chromeBlackhole),
 		chromedp.Flag("disable-popup-blocking", false),
 		// The sandbox stays on, also as root.
 		chromedp.Flag("no-sandbox", false),
