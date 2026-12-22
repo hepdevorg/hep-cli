@@ -155,6 +155,22 @@ func filterQuery(f Filter) url.Values {
 	return q
 }
 
+// Brief is GET /v1/brief: where the caller's session stands.
+func (c *Client) Brief(ctx context.Context, q BriefQuery) (Brief, error) {
+	v := url.Values{}
+	if q.Cursor != nil {
+		v.Set("cursor", strconv.FormatInt(*q.Cursor, 10))
+	}
+
+	if q.Hook {
+		v.Set("hook", "true")
+	}
+
+	var out Brief
+
+	return out, c.do(ctx, http.MethodGet, "/v1/brief", v, nil, &out)
+}
+
 // Ready is GET /v1/ready: the ready queue for f, lean, the page after the
 // first after tasks of at most limit (≤ 50) and about 1 MiB.
 func (c *Client) Ready(ctx context.Context, f Filter, after, limit int) (Leans, error) {

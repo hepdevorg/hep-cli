@@ -68,6 +68,10 @@ func TestTodoCommands(t *testing.T) {
 			`"ready":false,"open_blockers":0,"children":{"total":0,"closed":0,"canceled":0,"blocked":0},` +
 			`"updated_at":"2026-12-21T10:00:00Z","url":"https://app.todo.hep.dev/items/TODO-1",` +
 			`"refs":[` + fullRef + `],"resolution":"Shipped"}`
+		brief = `{"workspace":{"id":"w","key":"TODO"},"actor":{"principal":"key:2","credential":"automation_key"},` +
+			`"claims":[{"id":"TODO-1","title":"Fix it","expires_at":"2026-12-21T16:00:00Z"}],"lost":[],"answered":[],` +
+			`"ready":[{"id":"TODO-3","title":"Next"}],"loop":"Work only what you hold.","omitted":{"claims":2},` +
+			`"more":true,"cursor":41}`
 	)
 
 	markdownFile := todoTestFile(t, "body.md", markdown)
@@ -321,6 +325,13 @@ func TestTodoCommands(t *testing.T) {
 			args: []string{"create", planFile, "--acceptance-file", "-"}, input: criteria,
 			body:     `{"items":[{"kind":"plan","title":"Plan","acceptance":` + criteriaJSON + `}]}`,
 			response: `{"ids":["TODO-23"]}`,
+		},
+		{
+			name: "prime", method: http.MethodGet, target: "/v1/brief", args: []string{"prime"}, response: brief,
+		},
+		{
+			name: "prime for a hook", method: http.MethodGet, target: "/v1/brief?hook=true",
+			args: []string{"prime", "--hook"}, response: brief,
 		},
 		{
 			name: "list a plan with refs and resolution", method: http.MethodGet,
@@ -937,14 +948,28 @@ func runTodo(
 ) (stdout, stderr string, code int) {
 	t.Helper()
 
+	return runTodoEnv(todoTestEnv(t, handler), input, args...)
+}
+
+func runTodoEnv(env *cli.Env, input string, args ...string) (stdout, stderr string, code int) {
 	var out, errs bytes.Buffer
 
-	key, home := "hep_"+strings.Repeat("a", 88), t.TempDir()
-	env := &cli.Env{
-		Stdin:       strings.NewReader(input),
-		Stdout:      &out,
-		Stderr:      &errs,
-		Source:      config.Source{"HOME": home, "HEP_TODO_API_KEY": key},
+	run := *env
+	run.Stdin, run.Stdout, run.Stderr = strings.NewReader(input), &out, &errs
+	code = cli.Execute(context.Background(), &run, qaTestArgs(args))
+
+	return out.String(), errs.String(), code
+}
+
+// todoTestEnv is a new home with a Todo key whose API is handler.
+func todoTestEnv(t *testing.T, handler todoRoundTripFunc) *cli.Env {
+	t.Helper()
+
+	home := t.TempDir()
+	source := config.Source{"HOME": home, "HEP_TODO_API_KEY": scopedKey("a")}
+
+	return &cli.Env{
+		Source:      source,
 		AccountHome: home,
 		Todo: &cli.TodoHooks{
 			APIURL: "https://todo.example.test",
@@ -957,7 +982,8 @@ func runTodo(
 					}()
 				}
 
-				if request.Header.Get("Authorization") != "Bearer "+key || request.URL.Host != "todo.example.test" {
+				if request.Header.Get("Authorization") != "Bearer "+source["HEP_TODO_API_KEY"] ||
+					request.URL.Host != "todo.example.test" {
 					t.Error("request did not use the injected host and Todo credential")
 				}
 
@@ -965,9 +991,6 @@ func runTodo(
 			})},
 		},
 	}
-	code = cli.Execute(context.Background(), env, qaTestArgs(args))
-
-	return out.String(), errs.String(), code
 }
 
 func todoTestFile(t *testing.T, name, content string) string {

@@ -36,6 +36,9 @@ type TodoHooks struct {
 	Now    func() time.Time
 	// Sleep replaces the wait before retrying a 503.
 	Sleep func(context.Context, time.Duration) error
+	// HookTimeout and HookLimit replace the bounds of `prime --hook` on its
+	// brief and on the whole command when set.
+	HookTimeout, HookLimit time.Duration
 }
 
 // todoAuth is how a Todo command authenticates, so its errors name the
@@ -43,6 +46,11 @@ type TodoHooks struct {
 type todoAuth struct {
 	// transport is the Todo API transport, which keeps a 403's grant.
 	transport *todoTransport
+	profile   gateway.Profile
+	// holder tells apart whose local state is whose: the key, which acts in
+	// one workspace, or the sign-in's workspace and person. It can be a
+	// secret, so only its hash leaves the process's memory.
+	holder string
 	// keys is where scoped workspace keys are made.
 	keys string
 	// key: the command sends a scoped workspace key, not a sign-in's token.
@@ -233,6 +241,7 @@ func todoClientWithPerson(
 	}
 
 	client, auth := todoClientWithCredential(env, profile, minted.Access.Token, false)
+	auth.holder = minted.Session.Workspace + "/" + minted.Session.Subject
 
 	return client, auth, nil
 }
@@ -243,5 +252,5 @@ func todoClientWithCredential(
 	httpClient, transport := todoHTTP(env, 90*time.Second)
 
 	return heptclient.New(profile.TodoAPI, credential, heptclient.WithHTTPClient(httpClient)),
-		todoAuth{transport: transport, keys: profile.KeysPage(), key: key}
+		todoAuth{transport: transport, profile: profile, holder: credential, keys: profile.KeysPage(), key: key}
 }
