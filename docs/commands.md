@@ -1922,8 +1922,9 @@ model without a price and does not count what a cancelled request was charged.
 
 In omp, `omp usage` and `/usage` show your hepos Gateway spending:
 
-- What your own requests cost this calendar month (UTC), or your own budgets with what you
-  spent of each. Requests on your harness sign-ins and personal keys count.
+- What hepos charged for your own requests this calendar month (UTC), or your own budgets with
+  what was charged against each. Requests on your harness sign-ins and personal keys count.
+  Bills from a provider for your own keys or subscriptions are not included.
 - How much is left of a budget you share with your workspace, rounded down to 5%. You never see
   its amount, its name or what anyone else spent.
 - Amounts are approximate: requests still running or settling are not counted.

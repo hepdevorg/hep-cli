@@ -10,6 +10,7 @@ import type { ExtensionAPI, ProviderConfig, ProviderModelConfig } from "@oh-my-p
 import {
   claudeThinking,
   createGateway,
+  decodeClaims,
   finishBrowserLogin,
   type Gateway,
   type GatewayModel,
@@ -18,6 +19,7 @@ import {
   type Spending,
   type SpendingBudget,
   type Spent,
+  type Tokens,
 } from "./gateway.ts";
 
 const defaultContextWindow = 128_000;
@@ -56,7 +58,7 @@ export function register(pi: Pick<ExtensionAPI, "registerProvider">, gateway: Ga
             report: (message) => callbacks.onProgress?.(message),
           });
 
-          return gateway.hostTokens(tokens, ompRefreshSkewMs);
+          return identified(gateway.hostTokens(tokens, ompRefreshSkewMs));
         }
 
         const device = await gateway.startDeviceLogin(callbacks.signal);
@@ -67,10 +69,10 @@ export function register(pi: Pick<ExtensionAPI, "registerProvider">, gateway: Ga
           instructions: `Enter code ${device.userCode} at ${device.verificationUri} to sign in to ${gateway.profile.name}`,
         });
 
-        return gateway.hostTokens(await device.complete(callbacks.signal), ompRefreshSkewMs);
+        return identified(gateway.hostTokens(await device.complete(callbacks.signal), ompRefreshSkewMs));
       },
       refreshToken: async (credentials, signal?: AbortSignal) =>
-        gateway.hostTokens(await gateway.refresh(credentials.refresh, signal), ompRefreshSkewMs),
+        identified(gateway.hostTokens(await gateway.refresh(credentials.refresh, signal), ompRefreshSkewMs)),
       getApiKey: (credentials) => credentials.access,
     },
     // omp passes no key both when signed out and when the access token
@@ -93,18 +95,34 @@ export function register(pi: Pick<ExtensionAPI, "registerProvider">, gateway: Ga
       id: gateway.profile.provider,
       minRefreshIntervalMs: spendingCacheMs,
       failureBackoffMs: spendingCacheMs,
+      // omp would otherwise show the last amounts for a day after a sign-in ends.
+      retainLastGoodOnFailure: false,
       // omp reads null or an error as "no usage data".
       async fetchUsage({ provider, credential, signal }) {
         if (credential.accessToken === undefined) return null;
 
         const spending = await gateway.spending(credential.accessToken, signal);
 
-        return spending && ompUsage(spending, provider, gateway.profile.name);
+        return spending && { ...ompUsage(spending, provider, gateway.profile.name), metadata: identity(credential.accessToken) };
       },
     },
   };
 
   pi.registerProvider(gateway.profile.provider, config);
+}
+
+/**
+ * Whose sign-in this is, in which workspace, as omp tells accounts apart.
+ * Never one without the other: omp would share amounts between workspaces.
+ */
+function identity(accessToken: string): { accountId?: string; orgId?: string } {
+  const { sub, wid } = decodeClaims(accessToken);
+
+  return sub && wid ? { accountId: sub, orgId: wid } : {};
+}
+
+function identified(tokens: Tokens) {
+  return { ...tokens, ...identity(tokens.access) };
 }
 
 /**
@@ -130,25 +148,30 @@ export function ompModel(model: GatewayModel): ProviderModelConfig {
 type UsageReport = NonNullable<Awaited<ReturnType<NonNullable<ProviderConfig["usage"]>["fetchUsage"]>>>;
 type UsageLimit = UsageReport["limits"][number];
 
-// omp's status line shows windows by these IDs: today's and this week's.
+const dayMs = 86_400_000;
+// omp's status line shows windows by these IDs: today's and this week's. By
+// the durations it knows that a used-up day does not use up the month.
 const windows = {
-  day: { id: "1d", label: "today" },
-  week: { id: "7d", label: "this week" },
-  month: { id: "monthly", label: "this month" },
+  day: { id: "1d", label: "today", durationMs: dayMs },
+  week: { id: "7d", label: "this week", durationMs: 7 * dayMs },
+  month: { id: "monthly", label: "this month", durationMs: 30 * dayMs },
   lifetime: { id: "lifetime", label: "all time" },
 };
 
 /** The person's spending as omp shows a provider's usage. */
 export function ompUsage(spending: Spending, provider: string, name: string): UsageReport {
-  const limits = spending.budgets.map((budget, index) => budgetLimit(budget, provider, index));
+  // omp's status line shows the first budget of a period: the most used one.
+  const limits = spending.budgets
+    .map((budget, index) => budgetLimit(budget, provider, index))
+    .sort((a, b) => (b.amount.usedFraction ?? 0) - (a.amount.usedFraction ?? 0));
 
   // An own monthly budget already says what the month cost.
   if (!spending.budgets.some((budget) => !budget.shared && budget.period === "month")) {
     limits.unshift({
       id: `${provider}:month`,
-      label: `Your spend ${windows.month.label}`,
+      label: `Charged by hepos ${windows.month.label}`,
       scope: { provider, windowId: windows.month.id },
-      window: { id: windows.month.id, label: windows.month.label, resetsAt: spending.resetsAt },
+      window: { ...windows.month, resetsAt: spending.resetsAt },
       amount: { unit: "usd", used: spending.spent.usd },
       status: "ok",
       notes: unknownCharges(spending.spent),
@@ -164,10 +187,11 @@ export function ompUsage(spending: Spending, provider: string, name: string): Us
 }
 
 function budgetLimit(budget: SpendingBudget, provider: string, index: number): UsageLimit {
-  const { id, label } = windows[budget.period];
+  const window = windows[budget.period];
+  const { id, label } = window;
   const base = {
     id: `${provider}:budget:${String(index)}`,
-    window: { id, label, ...(budget.resetsAt === undefined ? {} : { resetsAt: budget.resetsAt }) },
+    window: { ...window, ...(budget.resetsAt === undefined ? {} : { resetsAt: budget.resetsAt }) },
   };
 
   if (budget.shared) {
@@ -188,13 +212,21 @@ function budgetLimit(budget: SpendingBudget, provider: string, index: number): U
   // A zero budget admits nothing, so it is used up from the start.
   const used = budget.limitUSD === 0 ? 1 : budget.spent.usd / budget.limitUSD;
 
+  const switches = used >= 1 && budget.fallback;
+  const reached = switches
+    ? `Limit reached: requests move to another model${budget.resetsAt === undefined ? "" : ` until ${new Date(budget.resetsAt).toISOString().slice(0, 10)} (UTC)`}`
+    : "Limit reached: new requests may be refused until it resets";
+
   return {
     ...base,
+    // Requests go on, so omp must not call shorter budgets blocked until this
+    // one resets: it does so from a used-up budget's times.
+    ...(switches ? { window: { id, label } } : {}),
     label: `Your budget ${label}`,
     scope: { provider, windowId: id },
     amount: { unit: "usd", used: budget.spent.usd, limit: budget.limitUSD, usedFraction: used, remainingFraction: Math.max(0, 1 - used) },
-    status: used >= 1 ? "exhausted" : used >= 0.9 ? "warning" : "ok",
-    notes: [...(used >= 1 ? ["Limit reached: new requests may be refused until it resets"] : []), ...unknownCharges(budget.spent)],
+    status: used >= 1 && !switches ? "exhausted" : used >= 0.9 ? "warning" : "ok",
+    notes: [...(used >= 1 ? [reached] : []), ...unknownCharges(budget.spent)],
   };
 }
 

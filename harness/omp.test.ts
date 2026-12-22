@@ -7,7 +7,7 @@ import type { ExtensionAPI, ProviderConfig } from "@oh-my-pi/pi-coding-agent";
 
 import { createGateway, harnessView, refreshLeadMs } from "./gateway.ts";
 import { ompModel, register } from "./omp.ts";
-import { desktop, FakeService, fakeClock, gateway, headless, install, issuer, testProfile } from "./testkit.ts";
+import { desktop, FakeService, fakeClock, gateway, headless, install, issuer, jwt, testProfile } from "./testkit.ts";
 
 type OAuth = NonNullable<ProviderConfig["oauth"]>;
 type Callbacks = Parameters<OAuth["login"]>[0];
@@ -250,13 +250,23 @@ void test("Messages models use the thinking form their Claude version takes", ()
 const monthEnd = "2027-01-01T00:00:00Z";
 const settled = (usd: number, unknown = 0) => ({ micros: usd * 1_000_000, unknown });
 
+const own = (period: string, limit: number, usd: number, action = "hard") => ({
+  shared: false,
+  period,
+  resets_at: monthEnd,
+  action,
+  limit_micros: limit * 1_000_000,
+  spent: settled(usd),
+});
+
 function usage() {
-  const { fake, config } = setup();
+  const { fake, config, oauth } = setup();
   const provider = config.usage;
   assert.ok(provider);
 
   return {
     fake,
+    oauth,
     provider,
     read: () =>
       provider.fetchUsage(
@@ -269,7 +279,7 @@ function usage() {
   };
 }
 
-void test("omp shows the person's spend this month when no budget of their own covers it", async () => {
+void test("omp shows what hepos charged this month when no budget of their own covers it", async () => {
   const { fake, read, answer } = usage();
   answer(settled(12.5, 2), []);
 
@@ -279,9 +289,9 @@ void test("omp shows the person's spend this month when no budget of their own c
   assert.deepEqual(report.limits, [
     {
       id: "hep-qa:month",
-      label: "Your spend this month",
+      label: "Charged by hepos this month",
       scope: { provider: "hep-qa", windowId: "monthly" },
-      window: { id: "monthly", label: "this month", resetsAt: Date.parse(monthEnd) },
+      window: { id: "monthly", label: "this month", durationMs: 2_592_000_000, resetsAt: Date.parse(monthEnd) },
       amount: { unit: "usd", used: 12.5 },
       status: "ok",
       notes: ["2 requests without a known charge are not included"],
@@ -295,14 +305,7 @@ void test("omp shows the person's spend this month when no budget of their own c
 
 void test("own budgets show amounts and a reached limit; the month is not listed twice", async () => {
   const { read, answer } = usage();
-  const own = (period: string, limit: number, usd: number) => ({
-    shared: false,
-    period,
-    resets_at: monthEnd,
-    limit_micros: limit * 1_000_000,
-    spent: settled(usd),
-  });
-  answer(settled(52), [own("month", 50, 52), own("week", 20, 19), own("day", 5, 1), own("day", 0, 0)]);
+  answer(settled(52), [own("day", 5, 1), own("week", 20, 19), own("day", 0, 0), own("month", 50, 52)]);
 
   const shown = (await read())?.limits.map((limit) => [
     limit.label,
@@ -314,11 +317,65 @@ void test("own budgets show amounts and a reached limit; the month is not listed
 
   assert.deepEqual(shown, [
     ["Your budget this month", "monthly", 1.04, "exhausted", ["Limit reached: new requests may be refused until it resets"]],
-    // omp's status line finds these two by their window.
+    // omp's status line takes the first budget of today's and this week's window: the most used one.
+    ["Your budget today", "1d", 1, "exhausted", ["Limit reached: new requests may be refused until it resets"]],
     ["Your budget this week", "7d", 0.95, "warning", []],
     ["Your budget today", "1d", 0.2, "ok", []],
-    ["Your budget today", "1d", 1, "exhausted", ["Limit reached: new requests may be refused until it resets"]],
   ]);
+});
+
+void test("a used-up day that resets with the month does not use up the month", async () => {
+  const { read, answer } = usage();
+  answer(settled(20), [own("day", 5, 5), own("week", 50, 10), own("month", 100, 20)]);
+
+  // omp calls a budget blocked by a used-up one that resets no earlier, unless it knows that one is shorter.
+  assert.deepEqual(
+    (await read())?.limits.map(({ window }) => [window?.id, window?.durationMs, window?.resetsAt]),
+    [
+      ["1d", 86_400_000, Date.parse(monthEnd)],
+      ["7d", 604_800_000, Date.parse(monthEnd)],
+      ["monthly", 2_592_000_000, Date.parse(monthEnd)],
+    ],
+  );
+});
+
+void test("a reached fallback budget says requests move to another model, and blocks nothing", async () => {
+  const { read, answer } = usage();
+  answer(settled(12), [own("month", 10, 12, "fallback"), own("week", 50, 5, "fallback")]);
+
+  const limits = (await read())?.limits;
+
+  assert.deepEqual(
+    limits?.map(({ status, notes }) => [status, notes]),
+    [
+      ["warning", ["Limit reached: requests move to another model until 2027-01-01 (UTC)"]],
+      ["ok", []],
+    ],
+  );
+  // Without its times omp cannot call the week blocked until the month resets.
+  assert.deepEqual(limits[0].window, { id: "monthly", label: "this month" });
+});
+
+void test("each sign-in is told apart by person and workspace, never by one alone", async () => {
+  const { fake, oauth, provider, answer } = usage();
+  answer(settled(0), []);
+  fake.approveAfter(0);
+
+  const both = { accountId: "user_01", orgId: "ws_01" };
+  const ids = ({ accountId, orgId }: { accountId?: unknown; orgId?: unknown }) => ({ accountId, orgId });
+  const credentials = await oauth.login({ onAuth: () => undefined, onPrompt: () => assert.fail() } satisfies Callbacks);
+  assert.ok(typeof credentials === "object");
+  assert.deepEqual(ids(credentials), both);
+
+  const refreshed = await oauth.refreshToken?.(credentials);
+  assert.ok(refreshed);
+  assert.deepEqual(ids(refreshed), both);
+
+  const metadata = async (accessToken: string) =>
+    (await provider.fetchUsage({ provider: "hep-qa", credential: { type: "oauth", accessToken } }, { fetch: () => assert.fail() }))
+      ?.metadata;
+  assert.deepEqual(await metadata(refreshed.access), both);
+  assert.deepEqual(await metadata(jwt({ sub: "user_01" })), {});
 });
 
 void test("a shared budget shows only its share left, and never as used up", async () => {
@@ -334,20 +391,20 @@ void test("a shared budget shows only its share left, and never as used up", asy
     limits?.map(({ label, amount, status, notes }) => [label, amount, status, notes]),
     [
       [
-        "Shared budget this month",
-        { unit: "percent", usedFraction: 0.65, remainingFraction: 0.35 },
-        "ok",
-        ["Share left is rounded down to 5%"],
-      ],
-      [
         "Shared budget all time",
         { unit: "percent", usedFraction: 0.95, remainingFraction: 0.05 },
         "warning",
         ["Less than 5% left, or none"],
       ],
+      [
+        "Shared budget this month",
+        { unit: "percent", usedFraction: 0.65, remainingFraction: 0.35 },
+        "ok",
+        ["Share left is rounded down to 5%"],
+      ],
     ],
   );
-  assert.equal(limits[1].window?.resetsAt, undefined);
+  assert.equal(limits[0].window?.resetsAt, undefined);
 });
 
 void test("an older gateway has no usage; a refused, broken or slow one fails without the token", async (t) => {
@@ -357,6 +414,8 @@ void test("an older gateway has no usage; a refused, broken or slow one fails wi
   // omp keeps an answer, or its absence, for a minute.
   assert.equal(provider.minRefreshIntervalMs, 60_000);
   assert.equal(provider.failureBackoffMs, 60_000);
+  // A failed read never brings back amounts from before it, such as after a sign-in was revoked.
+  assert.equal(provider.retainLastGoodOnFailure, false);
 
   const fails = (pattern: RegExp) =>
     assert.rejects(read(), (error: Error) => pattern.test(error.message) && !error.message.includes("access-secret"));

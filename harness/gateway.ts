@@ -122,12 +122,14 @@ export type BudgetPeriod = "day" | "week" | "month" | "lifetime";
  * down to 5 points. `resetsAt` is in epoch milliseconds, absent for a budget
  * that never resets.
  */
-export type SpendingBudget = { readonly period: BudgetPeriod; readonly resetsAt?: number } & (
-  | { readonly shared: false; readonly limitUSD: number; readonly spent: Spent }
-  | { readonly shared: true; readonly remainingPercent: number }
-);
+export type SpendingBudget = { readonly period: BudgetPeriod; readonly resetsAt?: number } &
+  // Once reached, `fallback` moves requests to another model instead of refusing them.
+  (
+    | { readonly shared: false; readonly limitUSD: number; readonly spent: Spent; readonly fallback: boolean }
+    | { readonly shared: true; readonly remainingPercent: number }
+  );
 
-/** What the person's settled requests cost this calendar month (UTC), and their budgets. */
+/** What hepos charged for the person's settled requests this calendar month (UTC), and their budgets. */
 export type Spending = {
   readonly resetsAt: number;
   readonly spent: Spent;
@@ -1114,7 +1116,13 @@ function readSpending(body: unknown): Spending {
 
     return value.shared === true
       ? { ...window, shared: true, remainingPercent: Math.min(count(value.remaining_percent), 100) }
-      : { ...window, shared: false, limitUSD: count(value.limit_micros) / 1_000_000, spent: spent(value.spent) };
+      : {
+          ...window,
+          shared: false,
+          limitUSD: count(value.limit_micros) / 1_000_000,
+          spent: spent(value.spent),
+          fallback: value.action === "fallback",
+        };
   };
 
   if (!isRecord(body) || !Array.isArray(body.budgets)) throw invalid();
