@@ -131,6 +131,25 @@ func ParseEndpoint(method, target string) (Endpoint, bool) {
 // NeedsBody reports whether the operation requires a JSON body.
 func (e Endpoint) NeedsBody() bool { return e.route.body }
 
+// Workspace is GET /v1/workspace: the ID of the workspace the bearer is for.
+func (c *Client) Workspace(ctx context.Context, bearer string) (string, error) {
+	headers := http.Header{"Accept": {jsonType}}
+
+	body, _, err := c.request(ctx, http.MethodGet, "/v1/workspace", bearer, nil, headers)
+	if err != nil {
+		return "", err
+	}
+
+	var workspace struct {
+		ID string `json:"id"`
+	}
+	if sonic.Unmarshal(body, &workspace) != nil || !ValidID(workspace.ID) {
+		return "", ErrResponse
+	}
+
+	return strings.ToLower(workspace.ID), nil
+}
+
 // JSONResult is an authorized JSON response and optional revision validator.
 type JSONResult struct {
 	Body json.RawMessage

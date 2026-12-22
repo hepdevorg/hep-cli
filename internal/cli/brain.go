@@ -30,6 +30,8 @@ var brainRevision = regexp.MustCompile(`^"[1-9][0-9]*"$`)
 type brainCommands struct {
 	env     *Env
 	envName string
+	// workspace, when set, is the ID of the only workspace to work in.
+	workspace string
 }
 
 func brainGroup(use, short string) *cobra.Command {
@@ -54,6 +56,8 @@ func brainCommand(env *Env) *cobra.Command {
 		return nil
 	}
 	group.PersistentFlags().StringVar(&c.envName, "env", gateway.DefaultEnv, "hepos environment: qa or prod")
+	group.PersistentFlags().StringVar(&c.workspace, "workspace", "", "Only work in the workspace with this ID "+
+		"(see `hep workspaces list --json`); exit 10 when the credential is for another one")
 	group.AddCommand(
 		c.list(),
 		c.cat(),
@@ -123,9 +127,17 @@ type brainRun struct {
 	signIn string
 	// session is the pinned sign-in once a token was minted; nil with a key.
 	session *gateway.Session
+	// workspace is the only one requests may reach ("" for any), and confirmed
+	// the bearer Brain last said is for it.
+	workspace, confirmed string
 }
 
 func (c *brainCommands) run(cmd *cobra.Command) (*brainRun, error) {
+	workspace, err := c.expectedWorkspace(cmd)
+	if err != nil {
+		return nil, err
+	}
+
 	profile, err := lookupProfile(c.env, cmd, c.envName)
 	if err != nil {
 		return nil, err
@@ -136,7 +148,7 @@ func (c *brainCommands) run(cmd *cobra.Command) (*brainRun, error) {
 		return nil, err
 	}
 
-	run := &brainRun{client: brainclient.New(profile.BrainAPI), profile: profile}
+	run := &brainRun{client: brainclient.New(profile.BrainAPI), profile: profile, workspace: workspace}
 	if !found {
 		run.service, err = newHepService(c.env, cmd, "", "")
 		if err != nil {
@@ -154,15 +166,97 @@ func (c *brainCommands) run(cmd *cobra.Command) (*brainRun, error) {
 	return run, nil
 }
 
+// expectedWorkspace is --workspace, "" without it. An empty value is refused:
+// a caller that meant to name a workspace must not lose the check.
+func (c *brainCommands) expectedWorkspace(cmd *cobra.Command) (string, error) {
+	if !cmd.Flags().Changed("workspace") {
+		return "", nil
+	}
+
+	if !brainclient.ValidID(c.workspace) {
+		return "", exit.New(exit.Usage, "--workspace takes a workspace ID; see `hep workspaces list --json`")
+	}
+
+	return strings.ToLower(c.workspace), nil
+}
+
+// confirmWorkspace asks Brain which workspace bearer is for, once per bearer,
+// and refuses any but the expected one.
+func (r *brainRun) confirmWorkspace(ctx context.Context, bearer string) error {
+	if r.workspace == "" || r.confirmed == bearer {
+		return nil
+	}
+
+	actual, err := r.client.Workspace(ctx, bearer)
+
+	if problem, ok := errors.AsType[*brainclient.Problem](err); ok && problem.Status != http.StatusUnauthorized {
+		if problem.Status == http.StatusForbidden {
+			return exit.New(exit.Auth, "Brain does not tell this credential its workspace, so hep did not continue; "+
+				"a scoped key needs brain.read for --workspace")
+		}
+
+		return exit.New(exit.Failure, "Brain did not confirm the workspace, so hep did not continue")
+	}
+
+	if err != nil {
+		return err
+	}
+
+	if actual != r.workspace {
+		return r.wrongWorkspace(actual)
+	}
+
+	r.confirmed = bearer
+
+	return nil
+}
+
+func (r *brainRun) wrongWorkspace(actual string) error {
+	if r.key != "" {
+		return exit.New(exit.WrongWorkspace, "the Brain key is for workspace "+actual+", not "+r.workspace+
+			"; hep sent it nothing. Use a key of that workspace, or remove the key to use the sign-in")
+	}
+
+	return exit.New(exit.WrongWorkspace, "hep's sign-in is now for workspace "+actual+", not "+r.workspace+
+		"; hep sent it nothing. Run `hep workspaces use "+r.workspace+" --env "+r.profile.Name+"` to switch back")
+}
+
+// movedAway is err, or the refusal of another workspace when the sign-in left
+// the expected one: then it is why hep got no token.
+func (r *brainRun) movedAway(err error) error {
+	if r.workspace == "" {
+		return err
+	}
+
+	session, readErr := r.service.CurrentSession(r.profile)
+	if readErr != nil || session.Workspace == "" || strings.EqualFold(session.Workspace, r.workspace) {
+		return err
+	}
+
+	return r.wrongWorkspace(session.Workspace)
+}
+
 func brainRequest[T any](ctx context.Context, run *brainRun, op func(string) (T, error)) (T, error) {
 	answer, err := brainBearerRequest(ctx, run, op)
 
 	return answer, brainError(err, run.profile.Name)
 }
 
+// brainBearerRequest is the one way to Brain: op gets the run's key or an
+// access token of its sign-in, confirmed for the expected workspace first.
 func brainBearerRequest[T any](ctx context.Context, run *brainRun, op func(string) (T, error)) (T, error) {
+	send := func(bearer string) (T, error) {
+		if err := run.confirmWorkspace(ctx, bearer); err != nil {
+			var zero T
+
+			return zero, err
+		}
+
+		return op(bearer)
+	}
+
 	if run.key != "" {
-		return op(run.key)
+		return send(run.key)
 	}
 
 	var rejected string
@@ -171,12 +265,12 @@ func brainBearerRequest[T any](ctx context.Context, run *brainRun, op func(strin
 		if err != nil {
 			var zero T
 
-			return zero, err
+			return zero, run.movedAway(err)
 		}
 
 		run.signIn, run.session = minted.Session.ID, minted.Session
 		token := minted.Access.Token
-		answer, err := op(token)
+		answer, err := send(token)
 
 		var problem *brainclient.Problem
 		if rejected != "" || !errors.As(err, &problem) || problem.Status != http.StatusUnauthorized {
