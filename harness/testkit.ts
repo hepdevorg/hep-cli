@@ -9,7 +9,7 @@ import { copyFile, mkdir, mkdtemp, readFile, rm, writeFile } from "node:fs/promi
 import { tmpdir } from "node:os";
 import { join } from "node:path";
 import type { Server } from "node:http";
-import { afterEach, type TestContext } from "node:test";
+import { after, afterEach, type TestContext } from "node:test";
 
 import type { ExtensionAPI } from "@oh-my-pi/pi-coding-agent";
 import type { GatewayOptions, Profile, Status } from "./gateway.ts";
@@ -381,9 +381,22 @@ export async function readStatus(statusFile: string): Promise<Status> {
   return JSON.parse(await readFile(statusFile, "utf8")) as Status;
 }
 
+const tempDirs: string[] = [];
+
+after(() => Promise.all(tempDirs.map((dir) => rm(dir, { recursive: true, force: true }))));
+
+/** A new temporary directory, removed when the test file ends. */
+export async function tempDir(prefix: string): Promise<string> {
+  const dir = await mkdtemp(join(tmpdir(), prefix));
+
+  tempDirs.push(dir);
+
+  return dir;
+}
+
 /** Lays out <dir>/index.ts, gateway.ts and profile.json like hep install gateway. */
 export async function install(entry: string, profile: Profile): Promise<string> {
-  const dir = await mkdtemp(join(tmpdir(), "hepos-gateway-"));
+  const dir = await tempDir("hepos-gateway-");
   const here = new URL(".", import.meta.url);
 
   await mkdir(dir, { recursive: true });

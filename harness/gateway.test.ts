@@ -2,8 +2,7 @@ import assert from "node:assert/strict";
 import { execFileSync } from "node:child_process";
 import { request as httpRequest, Server } from "node:http";
 import { connect, Server as NetServer } from "node:net";
-import { mkdir, mkdtemp, readFile, readdir, stat, writeFile } from "node:fs/promises";
-import { tmpdir } from "node:os";
+import { mkdir, readFile, readdir, stat, writeFile } from "node:fs/promises";
 import { join } from "node:path";
 import { describe, test } from "node:test";
 
@@ -21,7 +20,7 @@ import {
   refreshLeadMs,
   type Status,
 } from "./gateway.ts";
-import { desktop, FakeService, fakeClock, gateway, issuer, jwt, listeners, readStatus, testProfile } from "./testkit.ts";
+import { desktop, FakeService, fakeClock, gateway, issuer, jwt, listeners, readStatus, tempDir, testProfile } from "./testkit.ts";
 
 const longHost = `  ${"h".repeat(70)}  `;
 
@@ -38,8 +37,8 @@ function setup(overrides: Parameters<typeof testProfile>[0] = {}) {
   return { fake, clock, client };
 }
 
-async function statusDir() {
-  return mkdtemp(join(tmpdir(), "hepos-status-"));
+function statusDir() {
+  return tempDir("hepos-status-");
 }
 
 async function rejects(promise: Promise<unknown>, code: string): Promise<GatewayError> {

@@ -1,6 +1,5 @@
 import assert from "node:assert/strict";
-import { mkdtemp, writeFile } from "node:fs/promises";
-import { tmpdir } from "node:os";
+import { writeFile } from "node:fs/promises";
 import { join } from "node:path";
 import { test } from "node:test";
 import { pathToFileURL } from "node:url";
@@ -9,7 +8,19 @@ import type { ExtensionAPI, ProviderConfig } from "@earendil-works/pi-coding-age
 
 import { createGateway, decodeClaims, harnessView, refreshLeadMs } from "./gateway.ts";
 import { type PiModel, piModel, register } from "./pi.ts";
-import { defined, desktop, FakeService, fakeClock, gateway, headless, install, issuer, readStatus, testProfile } from "./testkit.ts";
+import {
+  defined,
+  desktop,
+  FakeService,
+  fakeClock,
+  gateway,
+  headless,
+  install,
+  issuer,
+  readStatus,
+  tempDir,
+  testProfile,
+} from "./testkit.ts";
 
 type OAuth = NonNullable<ProviderConfig["oauth"]>;
 type Callbacks = Parameters<OAuth["login"]>[0];
@@ -293,7 +304,7 @@ void test("a kept model's base URL comes from the current profile, never the fil
 });
 
 void test("refreshModels lists nothing when signed out and records the sign-out", async () => {
-  const statusFile = join(await mkdtemp(join(tmpdir(), "hepos-status-")), "pi-qa.json");
+  const statusFile = join(await tempDir("hepos-status-"), "pi-qa.json");
 
   await writeFile(statusFile, JSON.stringify({ version: 1, signed_in: true, subject: "user_01" }));
 
