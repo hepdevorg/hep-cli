@@ -69,6 +69,7 @@ type PersonConfig struct {
 
 // Person reads the signed-in person's account data. It is safe for concurrent use.
 type Person struct {
+	base          string
 	workspacesURL string
 	httpClient    *http.Client
 }
@@ -88,10 +89,9 @@ func NewPerson(cfg PersonConfig) (*Person, error) {
 		}
 	}
 
-	return &Person{
-		workspacesURL: strings.TrimRight(base.String(), "/") + "/v1/me/workspaces",
-		httpClient:    cfg.HTTPClient,
-	}, nil
+	origin := strings.TrimRight(base.String(), "/")
+
+	return &Person{base: origin, workspacesURL: origin + "/v1/me/workspaces", httpClient: cfg.HTTPClient}, nil
 }
 
 // Workspaces lists the person's unarchived workspaces, personal first, then
