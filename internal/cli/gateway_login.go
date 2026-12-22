@@ -566,7 +566,7 @@ func (r *gatewayRun) printLogout(report *logoutReport) {
 
 	switch report.Session {
 	case "signed_out":
-		fmt.Fprintf(w, "Signed hep out of %s.\n", heposName(r.profile))
+		fmt.Fprintf(w, "Signed hep out of %s.\n", r.env.styleOf(w).Named(heposName(r.profile)))
 	case "kept":
 		fmt.Fprintf(w, "Kept hep's sign-in: %s still use it.\n", strings.Join(report.KeptFor, " and "))
 	case "revoke_failed":

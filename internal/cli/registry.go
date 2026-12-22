@@ -748,7 +748,7 @@ func (r *gatewayRun) printRegistryStatus(report *registryStatusReport) {
 		auth = ", auth: " + report.Auth
 	}
 
-	fmt.Fprintf(w, "%s (%s)%s, key: %s\n", registryName, report.API, auth, report.Key)
+	fmt.Fprintf(w, "%s (%s)%s, key: %s\n", r.env.styleOf(w).Named(registryName), report.API, auth, report.Key)
 
 	if report.SignIn != nil {
 		r.printProductSignIn(report.SignIn)

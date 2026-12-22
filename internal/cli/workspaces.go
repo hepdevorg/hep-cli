@@ -381,7 +381,7 @@ func workspacesCommand(env *Env) *cobra.Command {
 				cmd.OutOrStdout(),
 				"Using %s for all terminals in %s.\n",
 				terminalText(entry.Name),
-				heposName(d.profile),
+				env.styleOf(cmd.OutOrStdout()).Named(heposName(d.profile)),
 			)
 
 			return nil

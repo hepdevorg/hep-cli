@@ -450,7 +450,7 @@ func brainAccessStatus(_ context.Context, env *Env, cmd *cobra.Command, envName 
 			state = strings.Join(states, ", ")
 		}
 
-		fmt.Fprintf(run.out(), "%s\n  %-12s %s\n", brainAccessName, "Claude Code", state)
+		fmt.Fprintf(run.out(), "%s\n  %-12s %s\n", env.styleOf(run.out()).Named(brainAccessName), "Claude Code", state)
 	}, nil
 }
 

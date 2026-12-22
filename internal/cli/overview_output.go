@@ -35,7 +35,7 @@ func (env *Env) printOverview(cmd *cobra.Command, report *overviewReport) error 
 
 	var (
 		b  strings.Builder
-		st = style.For(env.Source, env.Terminal != nil && env.Terminal(env.Stdout))
+		st = env.styleOf(cmd.OutOrStdout())
 	)
 
 	signIn := "sign in: hep login --env " + report.Env
