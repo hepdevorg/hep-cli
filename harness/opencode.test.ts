@@ -1,6 +1,4 @@
 import assert from "node:assert/strict";
-import { mkdtemp } from "node:fs/promises";
-import { tmpdir } from "node:os";
 import { join } from "node:path";
 import { afterEach, test } from "node:test";
 import { pathToFileURL } from "node:url";
@@ -21,6 +19,7 @@ import {
   jwt,
   listeners,
   readStatus,
+  tempDir,
   testProfile,
 } from "./testkit.ts";
 
@@ -437,7 +436,7 @@ void test("a new /connect attempt ends the previous attempt's polling", async ()
 
 void test("the provider lists the active connection's models and follows credential changes", async () => {
   const host = new Host();
-  const statusFile = join(await mkdtemp(join(tmpdir(), "hepos-status-")), "opencode-qa.json");
+  const statusFile = join(await tempDir("hepos-status-"), "opencode-qa.json");
 
   signIn(host, "cred_1", "user_a");
 
@@ -791,7 +790,7 @@ void test(
   async () => {
     const host = new Host();
     const fake = new FakeService();
-    const statusFile = join(await mkdtemp(join(tmpdir(), "hepos-status-")), "opencode-qa.json");
+    const statusFile = join(await tempDir("hepos-status-"), "opencode-qa.json");
 
     signIn(host, "cred_1", "user_a");
     fake.models = { status: 403, body: {} };

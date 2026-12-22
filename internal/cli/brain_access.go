@@ -16,7 +16,8 @@ import (
 
 const brainAccessName = "hepos Brain reads"
 
-// brainAccessProduct pre-approves Brain's read tools in Claude Code. It widens a
+// brainAccessProduct pre-approves Brain's read tools and read command in Claude
+// Code. It widens a
 // permission, so products() leaves it out: a plain `hep install` never does it.
 func brainAccessProduct() product {
 	return product{
@@ -83,8 +84,9 @@ func brainAccessInstallCommand(env *Env) *cobra.Command {
 
 	command := &cobra.Command{
 		Long: "Adds one permission rule for each of the hepos plugin's four Brain read tools (brain_recall, " +
-			"brain_search, brain_related and brain_get) to permissions.allow in Claude Code's user settings, so " +
-			"Claude Code calls them without asking. Every other tool, including the ones that write to Brain, still asks. It " +
+			"brain_search, brain_related and brain_get), and one for the command `hep brain recall --env <env>`, " +
+			"which agents run without them, to permissions.allow in Claude Code's user settings, so Claude Code uses " +
+			"them without asking. Every other tool and command, including the ones that write to Brain, still asks. It " +
 			"shows the exact rules first. A rule you already have stays yours, and a deny or ask rule of yours " +
 			"wins. `hep uninstall brain` removes only what hep added.",
 		RunE: func(cmd *cobra.Command, _ []string) error { return installBrainAccess(cmd.Context(), env, cmd, flags) },
@@ -265,7 +267,7 @@ func (r *gatewayRun) brainAccess() (*brainAccessReport, error) {
 // printBrainAccessPlan shows the exact rules and what happens to each.
 func (r *gatewayRun) printBrainAccessPlan(report *brainAccessReport) {
 	w := r.errOut()
-	fmt.Fprintf(w, "Claude Code may call these tools without asking (permissions.allow in %s):\n", r.home(report.File))
+	fmt.Fprintf(w, "Claude Code may use these without asking (permissions.allow in %s):\n", r.home(report.File))
 
 	for _, tool := range report.Tools {
 		fmt.Fprintf(w, "  %s: %s\n", tool.Rule, planBrainTool(tool))
@@ -453,7 +455,7 @@ func brainAccessStatus(_ context.Context, env *Env, cmd *cobra.Command, envName 
 }
 
 // doctorBrainAccess is what Claude Code's user settings show of Brain's read
-// tools. Project and managed rules can still add to them.
+// tools and read command. Project and managed rules can still add to them.
 func doctorBrainAccess(r *gatewayRun, harness string) doctorCheck {
 	if harness != claudeCode {
 		return finding("not_applicable", "no_installer", "cli", "")

@@ -77,7 +77,8 @@ func brainCommand(env *Env) *cobra.Command {
 		c.revertPreview(),
 		c.dream("dream-policy", "Read or update the dream policy for a company or project"),
 		c.dream("dream-history", "Read a page of dream runs and their results"),
-		c.dream("dream-run", "Request a manual dream run"),
+		c.dreamRun(),
+		c.dreamStop(),
 		c.dream("dream-review", "Review one suggestion from a dream run"),
 		c.promote(),
 		c.lifecycle("retire", "Retire a personal item without erasing its history"),
@@ -120,6 +121,8 @@ type brainRun struct {
 	key     string
 	// Pin the sign-in throughout an edit or paginated read, even across token refresh.
 	signIn string
+	// session is the pinned sign-in once a token was minted; nil with a key.
+	session *gateway.Session
 }
 
 func (c *brainCommands) run(cmd *cobra.Command) (*brainRun, error) {
@@ -171,7 +174,7 @@ func brainBearerRequest[T any](ctx context.Context, run *brainRun, op func(strin
 			return zero, err
 		}
 
-		run.signIn = minted.Session.ID
+		run.signIn, run.session = minted.Session.ID, minted.Session
 		token := minted.Access.Token
 		answer, err := op(token)
 

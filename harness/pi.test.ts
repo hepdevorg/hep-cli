@@ -1,6 +1,5 @@
 import assert from "node:assert/strict";
-import { mkdtemp, writeFile } from "node:fs/promises";
-import { tmpdir } from "node:os";
+import { writeFile } from "node:fs/promises";
 import { join } from "node:path";
 import { test } from "node:test";
 import { pathToFileURL } from "node:url";
@@ -21,6 +20,7 @@ import {
   jwt,
   readStatus,
   scratch,
+  tempDir,
   testProfile,
 } from "./testkit.ts";
 
@@ -308,7 +308,7 @@ void test("a kept model's base URL comes from the current profile, never the fil
 });
 
 void test("refreshModels lists nothing when signed out and records the sign-out", async () => {
-  const statusFile = join(await mkdtemp(join(tmpdir(), "hepos-status-")), "pi-qa.json");
+  const statusFile = join(await tempDir("hepos-status-"), "pi-qa.json");
 
   await writeFile(statusFile, JSON.stringify({ version: 1, signed_in: true, subject: "user_01" }));
 

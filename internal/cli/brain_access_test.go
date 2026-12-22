@@ -6,15 +6,21 @@ import (
 	"testing"
 
 	"github.com/bytedance/sonic"
+	"github.com/spf13/pflag"
 
+	"github.com/hepdevorg/hep-cli/internal/cli"
 	"github.com/hepdevorg/hep-cli/internal/exit"
+	"github.com/hepdevorg/hep-cli/internal/gateway"
 )
 
-const brainRulePrefix = "mcp__plugin_hep-qa_hepm__"
+const (
+	brainRulePrefix  = "mcp__plugin_hep-qa_hepm__"
+	brainCommandRule = "Bash(hep brain recall --env qa *)"
+)
 
 var brainReadRules = []string{
 	brainRulePrefix + "brain_recall", brainRulePrefix + "brain_search", brainRulePrefix + "brain_related",
-	brainRulePrefix + "brain_get",
+	brainRulePrefix + "brain_get", brainCommandRule,
 }
 
 func (f *fixture) allowed(file string) []string {
@@ -39,8 +45,8 @@ func (f *fixture) brainAccessRow() doctorRow {
 		"claude-code", "qa", "")["brain.access"]
 }
 
-// TestBrainAccessInstall: the four read tools and nothing else are allowed, only
-// after the person saw them and agreed, in the settings CLAUDE_CONFIG_DIR
+// TestBrainAccessInstall: the four read tools, this environment's recall command
+// and nothing else are allowed, only after the person saw them and agreed, in the settings CLAUDE_CONFIG_DIR
 // selects; uninstall gives the file back byte for byte.
 func TestBrainAccessInstall(t *testing.T) {
 	t.Parallel()
@@ -99,7 +105,8 @@ func TestBrainAccessInstall(t *testing.T) {
 				t.Errorf("doctor = %+v", row)
 			}
 
-			if status := f.mustRun("", "status"); !strings.Contains(status, "brain_recall allowed") {
+			if status := f.mustRun("", "status"); !strings.Contains(status, "brain_recall allowed") ||
+				!strings.Contains(status, "hep brain recall allowed") {
 				t.Errorf("status:\n%s", status)
 			}
 
@@ -140,7 +147,7 @@ func TestBrainAccessKeepsThePersonsRules(t *testing.T) {
 		},
 		"own rule for the server": {
 			`{"permissions": {"allow": ["mcp__plugin_hep-qa_hepm__*"]}}`, "already allowed by your rule",
-			[]string{"mcp__plugin_hep-qa_hepm__*"},
+			[]string{"mcp__plugin_hep-qa_hepm__*", brainCommandRule},
 			[]string{"mcp__plugin_hep-qa_hepm__*"},
 			"preapproved",
 		},
@@ -152,11 +159,12 @@ func TestBrainAccessKeepsThePersonsRules(t *testing.T) {
 		},
 		"denied tool": {
 			`{"permissions": {"deny": ["` + brainReadRules[3] + `"]}}`, "your deny rule " + brainReadRules[3] + " wins",
-			brainReadRules[:3], nil, "restricted_by_rule",
+			append(slices.Clone(brainReadRules[:3]), brainCommandRule), nil, "restricted_by_rule",
 		},
 		"asked for by glob": {
 			`{"permissions": {"ask": ["mcp__*__brain_*"]}}`, "your ask rule mcp__*__brain_* wins",
-			nil, nil, "restricted_by_rule",
+			[]string{brainCommandRule},
+			nil, "restricted_by_rule",
 		},
 	} {
 		t.Run(name, func(t *testing.T) {
@@ -228,7 +236,7 @@ func TestBrainAccessDrift(t *testing.T) {
 
 	f.mustRun("", "install", "brain", "--harness", "claude-code", "--yes", "--force")
 
-	if got := f.allowed(claudeSettingsFile); len(got) != 4 || !slices.Contains(got, brainReadRules[0]) {
+	if got := f.allowed(claudeSettingsFile); len(got) != 5 || !slices.Contains(got, brainReadRules[0]) {
 		t.Errorf("--force = %q", got)
 	}
 
@@ -236,7 +244,7 @@ func TestBrainAccessDrift(t *testing.T) {
 		`"deny": ["`+brainReadRules[1]+`"], "allow"`, 1))
 	f.mustRun("", "install", "brain", "--harness", "claude-code", "--yes")
 
-	if got := f.allowed(claudeSettingsFile); len(got) != 3 || slices.Contains(got, brainReadRules[1]) {
+	if got := f.allowed(claudeSettingsFile); len(got) != 4 || slices.Contains(got, brainReadRules[1]) {
 		t.Errorf("with a deny rule = %q", got)
 	}
 
@@ -327,8 +335,8 @@ func TestBrainAccessLetsGo(t *testing.T) {
 	own := `{"permissions": {"allow": ["` + brainReadRules[0] + `"]}}`
 
 	for name, settings := range map[string]string{
-		"denied":          `{"permissions": {"deny": ["mcp__*"]}}`,
-		"allowed broadly": `{"permissions": {"allow": ["mcp__plugin_hep-qa_hepm__*"]}}`,
+		"denied":          `{"permissions": {"deny": ["mcp__*", "Bash(hep *)"]}}`,
+		"allowed broadly": `{"permissions": {"allow": ["mcp__plugin_hep-qa_hepm__*", "Bash(hep:*)"]}}`,
 	} {
 		t.Run(name, func(t *testing.T) {
 			t.Parallel()
@@ -359,7 +367,7 @@ func TestBrainAccessLetsGo(t *testing.T) {
 		})
 	}
 
-	// One rule moved to deny: hep keeps the other three.
+	// One rule moved to deny: hep keeps the others.
 	f := newFixture(t)
 	f.mustRun("", "install", "brain", "--harness", "claude-code", "--yes")
 	f.write(claudeSettingsFile, `{"permissions": {"deny": ["`+brainReadRules[0]+`"], "allow": ["`+
@@ -396,7 +404,7 @@ func TestBrainAccessMovesConfiguration(t *testing.T) {
 		t.Errorf("declined = %d, %q", code, stderr)
 	}
 
-	if len(f.allowed(claudeSettingsFile)) != 4 {
+	if len(f.allowed(claudeSettingsFile)) != 5 {
 		t.Error("declining changed the first configuration")
 	}
 
@@ -405,7 +413,7 @@ func TestBrainAccessMovesConfiguration(t *testing.T) {
 		t.Errorf("--json does not name the file: %s", stdout)
 	}
 
-	if f.exists(claudeSettingsFile) || len(f.allowed("work/settings.json")) != 4 {
+	if f.exists(claudeSettingsFile) || len(f.allowed("work/settings.json")) != 5 {
 		t.Error("the rules did not move")
 	}
 }
@@ -419,5 +427,143 @@ func TestBrainAccessHintNamesEnvironment(t *testing.T) {
 	if status := f.mustRun("", "status"); !strings.Contains(status,
 		"`hep install brain --harness claude-code --env qa`") {
 		t.Errorf("status:\n%s", status)
+	}
+}
+
+// TestBrainAccessCommandRule: which of the person's Bash rules stand in for the
+// command's, as Claude Code 2.1.353 reads them: any that covers it whatever its
+// arguments, and no narrower one.
+func TestBrainAccessCommandRule(t *testing.T) {
+	t.Parallel()
+
+	const (
+		add     = brainCommandRule + ": add"
+		allowed = brainCommandRule + ": already allowed by your rule "
+		denied  = brainCommandRule + ": not added; your deny rule "
+		asks    = brainCommandRule + ": not added; your ask rule "
+	)
+
+	for _, tt := range []struct{ list, rule, says string }{
+		{"allow", brainCommandRule, allowed},
+		{"allow", "Bash", allowed},
+		{"allow", "Bash(*)", allowed},
+		{"allow", "Bash(hep:*)", allowed},
+		{"allow", "Bash(hep brain recall *)", allowed},
+		{"allow", "Bash(hep brain recall --env qa:*)", allowed},
+		{"allow", "Bash(hep brain recall --env prod *)", add},
+		{"allow", "Bash(hep brain recall --env qa)", add},
+		{"allow", "Bash(hep brain recall --env qa --json *)", add},
+		{"allow", "Bash(hep * --env qa *)", add},
+		{"allow", "Bash(hep.brain *)", add},
+		{"allow", "Bash(hep * recall:*)", add},
+		{"allow", "Bash(hep *:*)", add},
+		{"allow", "Bash(hep brain recall *:*)", add},
+		{"allow", "Bash(hep brain rec:*)", add},
+		{"allow", "B*", add},
+		{"deny", "Bash", denied},
+		{"deny", "Bash(hep brain *)", denied},
+		{"deny", "*", denied},
+		{"deny", "Bash(hep brain capture *)", add},
+		{"deny", "Bash(hep brain recall --env qa --json *)", add},
+		{"ask", "Bash(hep *)", asks},
+		{"ask", "B*", asks},
+		{"ask", "Bash(git *)", add},
+		{"ask", "Bash(hep brain recall:*)", asks},
+		{"deny", "Bash(hep * recall:*)", add},
+	} {
+		t.Run(tt.list+" "+tt.rule, func(t *testing.T) {
+			t.Parallel()
+
+			f := newFixture(t)
+			f.write(claudeSettingsFile, `{"permissions": {"`+tt.list+`": ["`+tt.rule+`"]}}`)
+
+			_, stderr, code := f.run("", "install", "brain", "--harness", "claude-code", "--dry-run")
+			if code != 0 || !strings.Contains(stderr, tt.says) {
+				t.Errorf("--dry-run = %d, %q; want %q", code, stderr, tt.says)
+			}
+		})
+	}
+}
+
+// TestBrainAccessGainsCommandByName: an install from a hep without the command's
+// rule gets it only from another `hep install brain` the person agrees to.
+func TestBrainAccessGainsCommandByName(t *testing.T) {
+	t.Parallel()
+
+	f := newFixture(t)
+	f.mustRun("", "install", "brain", "--harness", "claude-code", "--yes")
+
+	older := strings.Replace(f.read(claudeSettingsFile), ",\n      \""+brainCommandRule+`"`, "", 1)
+	f.write(claudeSettingsFile, older)
+	f.editManifest(func(manifest *gateway.Manifest) {
+		record := manifest.Installs["brain/qa/claude-code"].Files[f.path(claudeSettingsFile)]
+		record.Written = sha(older)
+		record.Values = slices.DeleteFunc(record.Values, func(v gateway.ValueRecord) bool {
+			return slices.Contains(v.Path, brainCommandRule)
+		})
+	})
+
+	if got := f.allowed(claudeSettingsFile); !slices.Equal(got, brainReadRules[:4]) {
+		t.Fatalf("the older install allows %q", got)
+	}
+
+	if status := f.mustRun("", "status"); strings.Contains(status, "modified") {
+		t.Errorf("status:\n%s", status)
+	}
+
+	if row := f.brainAccessRow(); row.State != "skipped" || row.Reason != "approval_required" {
+		t.Errorf("doctor = %+v", row)
+	}
+
+	if _, stderr, code := f.run(testKey, "install", "gateway", "--auth", "key", "--key-stdin", "--yes",
+		"--harness", "claude-code"); code != 0 {
+		t.Fatalf("install gateway = %d, %q", code, stderr)
+	}
+
+	if _, stderr, code := f.run("", "install", "brain", "--harness", "claude-code"); code != int(exit.Usage) ||
+		!strings.Contains(stderr, brainCommandRule+": add") {
+		t.Errorf("without --yes = %d, %q", code, stderr)
+	}
+
+	if got := f.allowed(claudeSettingsFile); !slices.Equal(got, brainReadRules[:4]) {
+		t.Errorf("allowed without being asked for: %q", got)
+	}
+
+	f.mustRun("", "install", "brain", "--harness", "claude-code", "--yes")
+
+	if got := f.allowed(claudeSettingsFile); !slices.Equal(got, brainReadRules) {
+		t.Errorf("allowed = %q", got)
+	}
+
+	f.mustRun("", "uninstall", "gateway", "--yes")
+	f.mustRun("", "uninstall", "brain", "--yes")
+
+	if f.exists(claudeSettingsFile) {
+		t.Errorf("left:\n%s", f.read(claudeSettingsFile))
+	}
+}
+
+// TestBrainRecallStaysARead: `hep install brain` lets agents run recall with any
+// flag without asking, a hidden one included. Before you add a flag here, make
+// sure it cannot write a file, run a program, choose another server or change
+// Brain.
+func TestBrainRecallStaysARead(t *testing.T) {
+	t.Parallel()
+
+	recall, _, err := cli.New(&cli.Env{}).Find([]string{"brain", "recall"})
+	if err != nil {
+		t.Fatal(err)
+	}
+
+	var flags []string
+
+	add := func(flag *pflag.Flag) { flags = append(flags, flag.Name) }
+	recall.LocalFlags().VisitAll(add)
+	recall.InheritedFlags().VisitAll(add)
+	slices.Sort(flags)
+
+	want := []string{"as-of", "budget", "env", "json", "kind", "language", "path", "project", "qa"}
+	if !slices.Equal(flags, want) {
+		t.Errorf("recall takes %q, want %q", flags, want)
 	}
 }
