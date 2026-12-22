@@ -123,7 +123,7 @@ export type BudgetPeriod = "day" | "week" | "month" | "lifetime";
  * that never resets.
  */
 export type SpendingBudget = { readonly period: BudgetPeriod; readonly resetsAt?: number } &
-  // Once reached, `fallback` moves requests to another model instead of refusing them.
+  // Once reached, `fallback` moves requests to another allowed model, and refuses them only if none fits.
   (
     | { readonly shared: false; readonly limitUSD: number; readonly spent: Spent; readonly fallback: boolean }
     | { readonly shared: true; readonly remainingPercent: number }

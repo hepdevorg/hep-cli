@@ -214,7 +214,7 @@ function budgetLimit(budget: SpendingBudget, provider: string, index: number): U
 
   const switches = used >= 1 && budget.fallback;
   const reached = switches
-    ? `Limit reached: requests move to another model${budget.resetsAt === undefined ? "" : ` until ${new Date(budget.resetsAt).toISOString().slice(0, 10)} (UTC)`}`
+    ? `Limit reached: another allowed model, or refused if none fits${budget.resetsAt === undefined ? "" : `, until ${new Date(budget.resetsAt).toISOString().slice(0, 10)} (UTC)`}`
     : "Limit reached: new requests may be refused until it resets";
 
   return {

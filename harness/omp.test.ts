@@ -339,7 +339,7 @@ void test("a used-up day that resets with the month does not use up the month", 
   );
 });
 
-void test("a reached fallback budget says requests move to another model, and blocks nothing", async () => {
+void test("a reached fallback budget says another model or a refusal follows, and blocks no other budget", async () => {
   const { read, answer } = usage();
   answer(settled(12), [own("month", 10, 12, "fallback"), own("week", 50, 5, "fallback")]);
 
@@ -348,7 +348,7 @@ void test("a reached fallback budget says requests move to another model, and bl
   assert.deepEqual(
     limits?.map(({ status, notes }) => [status, notes]),
     [
-      ["warning", ["Limit reached: requests move to another model until 2027-01-01 (UTC)"]],
+      ["warning", ["Limit reached: another allowed model, or refused if none fits, until 2027-01-01 (UTC)"]],
       ["ok", []],
     ],
   );

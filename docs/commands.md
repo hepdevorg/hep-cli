@@ -1931,6 +1931,7 @@ In omp, `omp usage` and `/usage` show your hepos Gateway spending:
 
 omp asks the gateway at most once a minute and waits at most three seconds. If the gateway does
 not offer this yet or does not answer, omp says there is no usage data and works as before.
+After a failed read, omp waits about a minute before asking again, even if you sign in again.
 
 omp's status line shows only your daily and weekly budgets, and only when it includes omp's
 **Plan usage** item, which its default layout leaves out. omp does not show monthly budgets or
