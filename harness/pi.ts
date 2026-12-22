@@ -7,10 +7,20 @@
 
 import type { ExtensionAPI, ProviderConfig, ProviderModelConfig } from "@earendil-works/pi-coding-agent";
 
-import { createGateway, displayText, finishBrowserLogin, type Gateway, type GatewayModel, loadProfile, validModelID } from "./gateway.ts";
+import {
+  createGateway,
+  displayText,
+  finishBrowserLogin,
+  type Gateway,
+  type GatewayModel,
+  isRecord,
+  loadProfile,
+  type ModelFacts,
+  modelFacts,
+  outputLimit,
+  validModelID,
+} from "./gateway.ts";
 
-// The harness view lists no output limit; this is hep's OpenCode limit.
-const maxTokens = 16_384;
 const defaultContextWindow = 128_000;
 // Pi refreshes before inference once `expires` is less than 5 minutes away
 // (DEFAULT_OAUTH_MINIMUM_VALIDITY_MS), but before its model catalog only once
@@ -107,10 +117,29 @@ async function refreshModels(gateway: Gateway, provider: string, context: Refres
 // does not export the name).
 type StoredModel = NonNullable<RefreshContext["stored"]>["models"][number];
 
+// storedFacts checks a persisted model's facts as the gateway's listing is
+// checked: the file may be stale or edited.
+function storedFacts(model: StoredModel): ModelFacts {
+  const micros = (usd: unknown) => (typeof usd === "number" ? Math.round(usd * 1e6) : usd);
+  const cost: Record<string, unknown> = isRecord(model.cost) ? model.cost : {};
+
+  return modelFacts({
+    input_modalities: model.input,
+    max_output_tokens: "maxTokens" in model ? model.maxTokens : undefined,
+    pricing: {
+      currency: "USD",
+      input_micros_per_million: micros(cost.input),
+      output_micros_per_million: micros(cost.output),
+      cache_read_micros_per_million: micros(cost.cacheRead),
+      cache_write_micros_per_million: micros(cost.cacheWrite),
+    },
+  });
+}
+
 // storedModel reads back a model refreshModels persisted. Only its ID, name,
-// wire, reasoning and context come from the file; the base URL is always the
-// current profile's, so a stale or edited catalog cannot send the token
-// elsewhere.
+// wire, reasoning, context, image input, output limit and price come from the
+// file; the base URL is always the current profile's, so a stale or edited
+// catalog cannot send the token elsewhere.
 function storedModel(gateway: Gateway, provider: string, model: StoredModel): ProviderModelConfig[] {
   if (
     model.provider !== provider ||
@@ -136,6 +165,7 @@ function storedModel(gateway: Gateway, provider: string, model: StoredModel): Pr
       contextLength: model.contextWindow,
       endpointTypes: [],
       reasoningLevels: [],
+      ...storedFacts(model),
     }),
   ];
 }
@@ -163,9 +193,9 @@ export function piModel(gateway: Gateway, model: GatewayModel): PiModel {
     api: model.wire,
     baseUrl: model.wire === "anthropic-messages" ? gateway.anthropicBaseUrl : gateway.openaiBaseUrl,
     reasoning: model.reasoning,
-    input: ["text"],
-    cost: { input: 0, output: 0, cacheRead: 0, cacheWrite: 0 },
+    input: model.images ? ["text", "image"] : ["text"],
+    cost: model.cost ?? { input: 0, output: 0, cacheRead: 0, cacheWrite: 0 },
     contextWindow,
-    maxTokens: Math.min(maxTokens, contextWindow),
+    maxTokens: outputLimit(model, contextWindow),
   };
 }

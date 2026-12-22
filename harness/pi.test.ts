@@ -7,8 +7,8 @@ import { pathToFileURL } from "node:url";
 
 import type { ExtensionAPI, ProviderConfig } from "@earendil-works/pi-coding-agent";
 
-import { createGateway, decodeClaims, refreshLeadMs } from "./gateway.ts";
-import { register } from "./pi.ts";
+import { createGateway, decodeClaims, harnessView, refreshLeadMs } from "./gateway.ts";
+import { type PiModel, piModel, register } from "./pi.ts";
 import { defined, desktop, FakeService, fakeClock, gateway, headless, install, issuer, readStatus, testProfile } from "./testkit.ts";
 
 type OAuth = NonNullable<ProviderConfig["oauth"]>;
@@ -210,6 +210,52 @@ void test("refreshModels lists the signed-in person's models and keeps them for 
 
   assert.deepEqual(await refreshModels(offline.value), expectedModels);
   assert.equal(fake.calls.length, calls);
+});
+
+void test("images, output limit and price reach Pi and survive an offline start; an edited file's bad ones do not", async () => {
+  const { fake, refreshModels } = setup();
+  const credential = { type: "oauth", access: "access", refresh: "refresh", expires: 0 } as const;
+
+  fake.models = {
+    status: 200,
+    body: {
+      data: [
+        {
+          id: "m",
+          context_length: 200_000,
+          input_modalities: ["text", "image"],
+          max_output_tokens: 64_000,
+          pricing: { currency: "USD", input_micros_per_million: 550_000, output_micros_per_million: 2_190_000, estimated: false },
+        },
+      ],
+    },
+  };
+
+  const { value, published } = context({ credential });
+  const [model] = (await refreshModels(value)) as PiModel[];
+
+  assert.deepEqual(model.input, ["text", "image"]);
+  assert.deepEqual(model.cost, { input: 0.55, output: 2.19, cacheRead: 0.55, cacheWrite: 0.55 });
+  // The model writes 64,000, but a cancelled request can be charged its whole limit.
+  assert.equal(model.maxTokens, 32_000);
+
+  const client = createGateway(testProfile({ harness: "pi", client_id: "hepg-pi" }));
+  assert.deepEqual(piModel(client, harnessView([{ id: "gpt-5-vision", input_modalities: ["text", "file"] }]).models[0]).input, ["text"]);
+  assert.deepEqual(piModel(client, harnessView([{ id: "gpt-5-vision" }]).models[0]).input, ["text"]);
+  assert.equal(piModel(client, harnessView([{ id: "m", max_output_tokens: 8000 }]).models[0]).maxTokens, 8000);
+
+  const [{ persist }] = published as [{ persist: { models: Record<string, unknown>[] } }];
+  const offline = async (models: Record<string, unknown>[]) =>
+    refreshModels(
+      context({ allowNetwork: false, credential, stored: { models } as unknown as NonNullable<RefreshContext["stored"]> }).value,
+    );
+
+  assert.deepEqual(await offline(persist.models), [model]);
+
+  const [edited] = (await offline([{ ...persist.models[0], input: "image", maxTokens: -1, cost: { input: -1, output: 1 } }])) as PiModel[];
+  assert.deepEqual(edited.input, ["text"]);
+  assert.deepEqual(edited.cost, { input: 0, output: 0, cacheRead: 0, cacheWrite: 0 });
+  assert.equal(edited.maxTokens, 16_384);
 });
 
 void test("a kept model's base URL comes from the current profile, never the file", async () => {

@@ -536,7 +536,8 @@ projects.
 ### Join QA Chat
 
 Load the Chat extension from the same release as your installed `hep`, using
-omp 19.1.1. The extension is several modules (`omp-chat.ts` and the
+omp 19.2.0 or later (an older omp refuses to load it and says so; tested with
+19.8.6 and 19.8.9). The extension is several modules (`omp-chat.ts` and the
 `omp-chat-*.ts` files it imports); each release ships all of them, and
 `SHA256SUMS` lists every one. Keep them together in one directory, under
 their release names, since they import each other by relative path. Use a
@@ -555,10 +556,10 @@ Then start omp with the extension:
 
 ```sh
 HEP_CHAT_HELPER="$(/absolute/path/to/hep chat device helper-path)" &&
-  HEP_CHAT_HELPER="$HEP_CHAT_HELPER" npx --yes --package @oh-my-pi/pi-coding-agent@19.1.1 omp -e "$dir/omp-chat.ts"
+  HEP_CHAT_HELPER="$HEP_CHAT_HELPER" npx --yes --package @oh-my-pi/pi-coding-agent@19.8.9 omp -e "$dir/omp-chat.ts"
 ```
 
-If you already have omp 19.1.1, use `omp -e "$dir/omp-chat.ts"` in place of
+If you already have omp 19.2.0 or later, use `omp -e "$dir/omp-chat.ts"` in place of
 the `npx` command. To run the extension from this checkout instead, use
 `"$PWD/harness/omp-chat.ts"`. The extension runs only the configured,
 validated absolute path to `hep`, not a command found through `PATH`.
@@ -1847,7 +1848,27 @@ and the `profile.json` hep writes:
 | Pi | `<agent dir>/extensions/hepos-gateway-<provider>/` (`~/.pi/agent` by default) | `/login <provider>` (Pi 1.5.2's `pi auth login` does not load extensions) |
 | OpenCode | `${OPENCODE_CONFIG_DIR:-${XDG_CONFIG_HOME:-~/.config}/opencode}/plugins/hepos-gateway-<provider>/` | `opencode auth login <provider>` or `/connect` |
 
-They have no runtime dependencies and contact only the issuer and the gateway named in
+Each model comes with what the gateway lists for it; a fact it leaves out, or an impossible
+number, keeps hep's default:
+
+- **Images:** only when the gateway lists `image` for the model; otherwise text only.
+- **Reasoning levels (omp):** exactly the listed ones, with no test requests to find them.
+- **Output limit:** the listed one, at most 32,000 tokens (16,384 when none is listed). A
+  request you cancel can be charged for its whole limit, so a higher one is your choice. Raise
+  it for a model with:
+
+  | Harness | File | Setting |
+  |---|---|---|
+  | omp | `<agent dir>/models.yml` | `providers.<provider>.modelOverrides.<model>.maxTokens` |
+  | Pi | `<agent dir>/models.json` | `providers.<provider>.modelOverrides.<model>.maxTokens` |
+  | OpenCode | `opencode.json` | `providers.<provider>.models.<model>.limit.output` |
+- **Price:** what hepos credits charge; a request on your own connection or subscription may
+  cost something else. Without one the model counts as free.
+
+`omp --max-cost` stops a run from these prices, so treat it as approximate. It never stops a
+model without a price and does not count what a cancelled request was charged.
+
+The extensions have no runtime dependencies and contact only the issuer and the gateway named in
 `profile.json` (https, or http on a loopback host): the issuer's endpoints must be on its
 origin, redirects are refused, every request is bounded, and no token reaches an error, a log
 or the status file (`profile.json`'s `status_file`, mode 0600, read by `hep status`).

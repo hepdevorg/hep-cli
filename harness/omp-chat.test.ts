@@ -87,6 +87,26 @@ function fixture(enroll: Parameters<typeof registerChat>[1], executable = helper
   return { commands, join: defined(commands.get("join-hep-chat")), ctx, session, transitions, notices, widgets, connected, markers };
 }
 
+void test("an omp whose UI library cannot draw Chat's screens is refused by name", () => {
+  const load = (version: string) => {
+    registerChat(fakeToolHost(version).host as unknown as ExtensionAPI);
+  };
+  for (const version of ["18.9.0", "19.1.1"]) {
+    assert.throws(
+      () => {
+        load(version);
+      },
+      new RegExp(`needs omp 19\\.2\\.0 or later; this is omp ${version.replaceAll(".", "\\.")}`),
+    );
+  }
+  for (const version of ["19.2.0", "19.10.0", "20.0.0"]) {
+    // Past the check, this bare host has no commands to register.
+    assert.throws(() => {
+      load(version);
+    }, TypeError);
+  }
+});
+
 void test("join accepts no destination and pins the initiating session through focus changes", async () => {
   const pending = Promise.withResolvers<typeof success>();
   const calls: string[][] = [];

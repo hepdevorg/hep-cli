@@ -11,6 +11,16 @@ import { registerChatSubscriptions } from "./omp-chat-subscriptions.ts";
 
 const approvalWidget = "hepos-chat-device-approval";
 
+// omp 19.2.0 replaced the terminal UI library Chat's screens are drawn with.
+// An older omp loads this extension and fails only once a screen opens.
+const oldestOmp = [19, 2] as const;
+
+function checkOmpVersion(version: string): void {
+  const [major, minor] = version.split(".").map(Number);
+  if (major > oldestOmp[0] || (major === oldestOmp[0] && minor >= oldestOmp[1])) return;
+  throw new Error(`hepos Chat needs omp ${oldestOmp.join(".")}.0 or later; this is omp ${version}. Update omp, then start it again.`);
+}
+
 type ShowApproval = (url: string, code: string, opened: boolean) => void;
 type JoinResult = {
   code: number;
@@ -110,11 +120,12 @@ export default function registerChat(
     | "setActiveTools"
     | "getActiveTools"
     | "typebox"
-  >,
+  > & { pi: Pick<ExtensionAPI["pi"], "VERSION"> },
   enroll = enrollDevice,
   configuredHelper = process.env.HEP_CHAT_HELPER,
   feedOptions?: FeedOptions,
 ): void {
+  checkOmpVersion(pi.pi.VERSION);
   const helper = configuredHelper && isAbsolute(configuredHelper) && !configuredHelper.includes("\0") ? configuredHelper : undefined;
   let pendingJoin: { owner: string; cancel: () => boolean } | undefined;
 
@@ -126,10 +137,16 @@ export default function registerChat(
   const cancelSessionJoin = (_event: unknown, ctx: ExtensionContext) => {
     if (pendingJoin?.owner === ctx.sessionManager.getSessionId()) pendingJoin.cancel();
     dm.stop();
-    feed.stop();
+    return feed.stop();
   };
-  pi.on("session_before_switch", cancelSessionJoin);
-  pi.on("session_before_branch", cancelSessionJoin);
+  pi.on("session_before_switch", (event, ctx) => {
+    void cancelSessionJoin(event, ctx);
+  });
+  pi.on("session_before_branch", (event, ctx) => {
+    void cancelSessionJoin(event, ctx);
+  });
+  // omp waits for this before it exits, so a cursor or claim fence Chat has
+  // just confirmed is not lost half-written.
   pi.on("session_shutdown", cancelSessionJoin);
   // Only the exact enrolled session receives its feed, on startup, resume
   // and after joining; the CLI rejects every other session locally.

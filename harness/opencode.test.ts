@@ -2,14 +2,27 @@ import assert from "node:assert/strict";
 import { mkdtemp } from "node:fs/promises";
 import { tmpdir } from "node:os";
 import { join } from "node:path";
-import { test } from "node:test";
+import { afterEach, test } from "node:test";
 import { pathToFileURL } from "node:url";
 
 import type { Credential, Model, Plugin } from "@opencode/plugin";
 
 import { createGateway, type Gateway, type GatewayModel, refreshLeadMs } from "./gateway.ts";
 import type { SetupOptions } from "./opencode.ts";
-import { defined, desktop, FakeService, fakeClock, gateway, headless, install, issuer, jwt, readStatus, testProfile } from "./testkit.ts";
+import {
+  defined,
+  desktop,
+  FakeService,
+  fakeClock,
+  gateway,
+  headless,
+  install,
+  issuer,
+  jwt,
+  listeners,
+  readStatus,
+  testProfile,
+} from "./testkit.ts";
 
 // The plugin reads profile.json beside itself when it loads (its ID names the
 // provider), so the tests drive an installed copy, as OpenCode does.
@@ -184,6 +197,21 @@ async function until(condition: () => boolean, turns = 1000) {
   if (turns === 1000) assert.ok(condition(), "condition never held");
 }
 
+// A plugin a failed test never stopped would go on retrying its model list.
+const running: (() => void)[] = [];
+
+afterEach(() => {
+  for (const stop of running.splice(0)) stop();
+});
+
+async function plug(host: Host, client: Gateway, options: SetupOptions) {
+  const stop = await setup(host.ctx as unknown as Plugin.Context, client, options);
+
+  running.push(stop);
+
+  return stop;
+}
+
 async function start(
   host: Host,
   statusFile?: string,
@@ -200,7 +228,7 @@ async function start(
     sleep: clock.sleep,
     hostname: () => "box",
   });
-  const stop = await setup(host.ctx as unknown as Plugin.Context, client, { wait });
+  const stop = await plug(host, client, { wait });
 
   return { fake, client, stop };
 }
@@ -291,7 +319,7 @@ void test("the method signs in through the browser: OpenCode opens url, the loop
 
   assert.ok(first.mode === "auto" && second.mode === "auto");
   await assert.rejects(first.callback, /cancelled/);
-  await assert.rejects(fetch(new URL(first.url).searchParams.get("redirect_uri") ?? ""));
+  assert.equal(await listeners(), 1, "the first attempt's callback still listens");
   await fetch(fake.approve(second.url));
   assert.equal((await second.callback).refresh, "rt-secret-2");
   stop();
@@ -485,7 +513,7 @@ void test("logging out revokes the removed account's newest refresh token", asyn
     now: clock.now,
     sleep: clock.sleep,
   });
-  const stop = await setup(host.ctx as unknown as Plugin.Context, client, { wait: () => Promise.resolve() });
+  const stop = await plug(host, client, { wait: () => Promise.resolve() });
   const [method] = host.methods;
 
   assert.ok("authorize" in method && method.refresh);
@@ -580,7 +608,7 @@ async function retrying(host: Host, fake: FakeService, options: { immediate?: bo
     now: clock.now,
     sleep: clock.sleep,
   });
-  const stop = await setup(host.ctx as unknown as Plugin.Context, client, {
+  const stop = await plug(host, client, {
     wait: () => Promise.resolve(),
     retry: (ms) => {
       delays.push(ms);
@@ -826,6 +854,25 @@ void test("reasoning levels other than none become variants on each wire", async
     plain: [],
   });
   stop();
+});
+
+void test("a listed model's images, output limit and price reach OpenCode; unknown ones keep hep's defaults", () => {
+  const base = { id: "m", name: "m", contextLength: 200_000, endpointTypes: [], reasoningLevels: [], reasoning: false } as const;
+  const model = (facts: Partial<GatewayModel>) => openCodeModel(testGateway, { ...base, wire: "openai-completions", ...facts });
+  const known = model({ images: true, maxOutputTokens: 64_000, cost: { input: 3, output: 15, cacheRead: 0.3, cacheWrite: 3.75 } });
+
+  assert.deepEqual(known.capabilities.input, ["text", "image"]);
+  // The model writes 64,000, but a cancelled request can be charged its whole limit.
+  assert.deepEqual(known.limit, { context: 200_000, output: 32_000 });
+  assert.equal(model({ maxOutputTokens: 8000 }).limit.output, 8000);
+  assert.deepEqual(known.cost, [{ input: 3, output: 15, cache: { read: 0.3, write: 3.75 } }]);
+
+  assert.deepEqual(model({ images: false }).capabilities.input, ["text"]);
+
+  const unknown = model({});
+  assert.deepEqual(unknown.capabilities.input, ["text"]);
+  assert.deepEqual(unknown.limit, { context: 200_000, output: 16_384 });
+  assert.deepEqual(unknown.cost, []);
 });
 
 void test("Messages variants follow OpenCode 2.1.3's own per-model thinking rule", () => {
