@@ -2,6 +2,7 @@ package gateway
 
 import (
 	"context"
+	"encoding/json"
 	"errors"
 	"net/http"
 	"strconv"
@@ -67,6 +68,8 @@ type Spending struct {
 	// does not tell yet.
 	Today   *SpendingAmount  `json:"today"`
 	Budgets []SpendingBudget `json:"budgets"`
+	// Usage is nil from a Gateway that does not tell it.
+	Usage *Usage `json:"-"`
 }
 
 var errSpending = errors.New("invalid Gateway spending response")
@@ -90,9 +93,17 @@ func (s *Service) Spending(ctx context.Context, profile Profile, token string) (
 		return Spending{}, &SpendingRefused{Status: status}
 	}
 
-	var spending Spending
-	if sonic.Unmarshal(body, &spending) != nil || spending.Period != "month" || !spending.Spent.valid() ||
-		spending.Today != nil && !spending.Today.valid() || spending.Budgets == nil {
+	var (
+		spending Spending
+		extra    struct {
+			Usage json.RawMessage `json:"usage"`
+		}
+	)
+
+	if sonic.Unmarshal(body, &spending) != nil || sonic.Unmarshal(body, &extra) != nil || spending.Period != "month" ||
+		!spending.Spent.valid() ||
+		spending.Today != nil && !spending.Today.valid() ||
+		spending.Budgets == nil {
 		return Spending{}, errSpending
 	}
 
@@ -101,6 +112,8 @@ func (s *Service) Spending(ctx context.Context, profile Profile, token string) (
 			return Spending{}, errSpending
 		}
 	}
+
+	spending.Usage = readUsage(extra.Usage)
 
 	return spending, nil
 }

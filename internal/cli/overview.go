@@ -82,7 +82,9 @@ type overviewSpending struct {
 	Month         string           `json:"month_usd,omitempty"`
 	Unpriced      int64            `json:"unpriced_requests,omitempty"`
 	Budgets       []overviewBudget `json:"budgets,omitzero"`
-	URL           string           `json:"url,omitempty"`
+	// Usage is the Gateway's own answer, checked, with its model names cleaned.
+	Usage *gateway.Usage `json:"usage,omitempty"`
+	URL   string         `json:"url,omitempty"`
 }
 
 type overviewBudget struct {
@@ -306,7 +308,7 @@ func (o *overviewRun) gather(ctx context.Context, cmd *cobra.Command, report *ov
 
 	report.setSession(o)
 
-	return printOverview(cmd, report)
+	return o.env.printOverview(cmd, report)
 }
 
 // setSession names the sign-in's workspace, unless the sign-in is gone, and
@@ -479,6 +481,12 @@ func (o *overviewRun) spending(ctx context.Context) func(*overviewReport) {
 
 		for i := range read.Budgets {
 			out.Budgets[i] = overviewBudgetOf(&read.Budgets[i])
+		}
+
+		if out.Usage = read.Usage; out.Usage != nil {
+			for i := range out.Usage.Models {
+				out.Usage.Models[i].Model = overviewText(out.Usage.Models[i].Model)
+			}
 		}
 	}
 
