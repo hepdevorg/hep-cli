@@ -61,8 +61,11 @@ func (b *SpendingBudget) valid() bool {
 // Spending is what the Gateway charged for the person's own requests in this
 // calendar month (UTC), and the budgets that limit them.
 type Spending struct {
-	Period  string           `json:"period"`
-	Spent   *SpendingAmount  `json:"spent"`
+	Period string          `json:"period"`
+	Spent  *SpendingAmount `json:"spent"`
+	// Today is the part of Spent from this UTC day; nil from a Gateway that
+	// does not tell yet.
+	Today   *SpendingAmount  `json:"today"`
 	Budgets []SpendingBudget `json:"budgets"`
 }
 
@@ -89,7 +92,7 @@ func (s *Service) Spending(ctx context.Context, profile Profile, token string) (
 
 	var spending Spending
 	if sonic.Unmarshal(body, &spending) != nil || spending.Period != "month" || !spending.Spent.valid() ||
-		spending.Budgets == nil {
+		spending.Today != nil && !spending.Today.valid() || spending.Budgets == nil {
 		return Spending{}, errSpending
 	}
 

@@ -131,8 +131,12 @@ func (s *overviewSpending) text() []string {
 		}
 
 		if top != nil {
-			parts = append(parts, fmt.Sprintf("%d%% of %s %sbudget", *top.UsedPercent, kind.text,
-				overviewPeriods[top.Period]))
+			part := fmt.Sprintf("%d%% of %s %sbudget", *top.UsedPercent, kind.text, overviewPeriods[top.Period])
+			if top.Unpriced > 0 {
+				part = "at least " + part
+			}
+
+			parts = append(parts, part)
 		}
 	}
 

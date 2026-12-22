@@ -10,6 +10,7 @@ import (
 	"strconv"
 	"strings"
 	"sync"
+	"sync/atomic"
 	"time"
 	"unicode"
 
@@ -74,13 +75,14 @@ type overviewWorkspace struct {
 
 type overviewSpending struct {
 	State string `json:"state"`
-	// Today is known only from a daily budget of the person's own.
 	Today string `json:"today_usd,omitempty"`
-	Month string `json:"month_usd,omitempty"`
-	// Unpriced counts the month's requests without a known charge.
-	Unpriced int64            `json:"unpriced_requests,omitempty"`
-	Budgets  []overviewBudget `json:"budgets,omitzero"`
-	URL      string           `json:"url,omitempty"`
+	// TodayUnpriced and Unpriced count the requests without a known charge,
+	// which the amounts leave out.
+	TodayUnpriced int64            `json:"today_unpriced_requests,omitempty"`
+	Month         string           `json:"month_usd,omitempty"`
+	Unpriced      int64            `json:"unpriced_requests,omitempty"`
+	Budgets       []overviewBudget `json:"budgets,omitzero"`
+	URL           string           `json:"url,omitempty"`
 }
 
 type overviewBudget struct {
@@ -89,6 +91,7 @@ type overviewBudget struct {
 	Period      string     `json:"period,omitempty"`
 	UsedPercent *int64     `json:"used_percent,omitempty"`
 	Used        string     `json:"used_usd,omitempty"`
+	Unpriced    int64      `json:"unpriced_requests,omitempty"`
 	Limit       string     `json:"limit_usd,omitempty"`
 	ResetsAt    *time.Time `json:"resets_at,omitempty"`
 }
@@ -106,7 +109,7 @@ type overviewItem struct {
 	Title     string     `json:"title"`
 	Project   string     `json:"project,omitempty"`
 	UpdatedAt *time.Time `json:"updated_at,omitempty"`
-	URL       string     `json:"url"`
+	URL       string     `json:"url,omitempty"`
 }
 
 type overviewBrain struct {
@@ -187,6 +190,8 @@ type overviewRun struct {
 	profile gateway.Profile
 	project string
 	now     time.Time
+	// ended is set once a read found that the sign-in is gone.
+	ended atomic.Bool
 }
 
 func runOverview(ctx context.Context, env *Env, cmd *cobra.Command, envName, project string) error {
@@ -204,22 +209,6 @@ func runOverview(ctx context.Context, env *Env, cmd *cobra.Command, envName, pro
 		env: env, service: service, profile: profile, project: project, now: service.Now().UTC().Truncate(time.Second),
 	}
 	report := &overviewReport{Schema: overviewSchema, Env: profile.Name, CheckedAt: run.now}
-
-	// Without a sign-in there is nothing to ask any service.
-	run.session, err = service.CurrentSession(profile)
-	if err != nil {
-		report.setState(overviewState(err))
-		report.setLinks(profile, "")
-
-		return printOverview(cmd, report)
-	}
-
-	report.noWorkspace = run.session.Workspace == ""
-	if !report.noWorkspace {
-		report.Workspace = &overviewWorkspace{
-			ID: run.session.Workspace, Name: overviewText(run.session.WorkspaceName),
-		}
-	}
 
 	// What does not answer in time stays unavailable.
 	report.setState(overviewUnavailable)
@@ -243,10 +232,15 @@ func (r *overviewReport) setLinks(profile gateway.Profile, workspace string) {
 	r.Todo.URL = profile.TodoConsole + "/inbox"
 }
 
-// gather reads every section at once and prints the report when all have
-// answered or the time is up. It returns only after every read has stopped:
-// one that is renewing the sign-in must store the new token first, or the
-// person would be signed out.
+// overviewSignIn is hep's stored sign-in as read.
+type overviewSignIn struct {
+	session *gateway.Session
+	err     error
+}
+
+// gather reads the sign-in, then every section at once, and prints the report
+// when all have answered or the time is up. Nothing after that can hold the
+// report back; see settle for what gather still waits for.
 func (o *overviewRun) gather(ctx context.Context, cmd *cobra.Command, report *overviewReport) error {
 	limit := overviewLimit
 	if hooks := o.env.Overview; hooks != nil && hooks.Limit > 0 {
@@ -259,17 +253,40 @@ func (o *overviewRun) gather(ctx context.Context, cmd *cobra.Command, report *ov
 	reading, cancel := context.WithTimeout(ctx, limit)
 	defer cancel()
 
+	var readers sync.WaitGroup
+	defer settle(&readers, limit/8)
+
 	sections := [...]func(context.Context) func(*overviewReport){o.spending, o.approvals, o.brain, o.todo}
 	answers := make(chan func(*overviewReport), len(sections))
+	waiting := 0
 
-	var readers sync.WaitGroup
-	defer readers.Wait()
+	// The OS credential store can take any time, for example while it asks the
+	// person to unlock it.
+	signIns := make(chan overviewSignIn, 1)
 
-	for _, section := range sections {
-		readers.Go(func() { answers <- section(reading) })
+	readers.Go(func() {
+		session, err := o.service.CurrentSession(o.profile)
+		signIns <- overviewSignIn{session: session, err: err}
+	})
+
+	select {
+	case signIn := <-signIns:
+		if signIn.err != nil {
+			// Without a sign-in there is nothing to ask any service.
+			report.setState(overviewState(signIn.err))
+
+			break
+		}
+
+		o.session, waiting = signIn.session, len(sections)
+
+		for _, section := range sections {
+			readers.Go(func() { answers <- section(reading) })
+		}
+	case <-reading.Done():
 	}
 
-	for waiting := len(sections); waiting > 0; {
+	for waiting > 0 {
 		select {
 		case fill := <-answers:
 			fill(report)
@@ -278,23 +295,72 @@ func (o *overviewRun) gather(ctx context.Context, cmd *cobra.Command, report *ov
 		case <-late.C:
 			waiting = 0
 		case <-ctx.Done():
-			return ctx.Err()
+			waiting = 0
 		}
 	}
 
-	// An interrupted read answers unavailable: that is no report.
+	// What an interrupted run has read is no report.
 	if err := ctx.Err(); err != nil {
 		return err
 	}
 
-	report.setLinks(o.profile, o.session.Workspace)
-
-	// The issuer may have ended the sign-in meanwhile.
-	if _, err := o.service.CurrentSession(o.profile); err != nil {
-		report.Workspace, report.noWorkspace = nil, false
-	}
+	report.setSession(o)
 
 	return printOverview(cmd, report)
+}
+
+// setSession names the sign-in's workspace, unless the sign-in is gone, and
+// sets every section's link.
+func (r *overviewReport) setSession(o *overviewRun) {
+	if o.session == nil {
+		r.setLinks(o.profile, "")
+
+		return
+	}
+
+	r.setLinks(o.profile, o.session.Workspace)
+
+	if o.ended.Load() {
+		return
+	}
+
+	r.noWorkspace = o.session.Workspace == ""
+	if !r.noWorkspace {
+		r.Workspace = &overviewWorkspace{ID: o.session.Workspace, Name: overviewText(o.session.WorkspaceName)}
+	}
+}
+
+// settle waits for readers to stop. One that is renewing the sign-in must
+// store the new token before hep ends, or the person would be signed out. Any
+// other one that has not stopped after grace is stuck in the OS credential
+// store and has nothing to lose: the time is up, so it starts no renewal.
+func settle(readers *sync.WaitGroup, grace time.Duration) {
+	stopped := make(chan struct{})
+
+	go func() {
+		readers.Wait()
+		close(stopped)
+	}()
+
+	timer := time.NewTimer(grace)
+	defer timer.Stop()
+
+	select {
+	case <-stopped:
+		return
+	case <-timer.C:
+	}
+
+	poll := time.NewTicker(20 * time.Millisecond)
+	defer poll.Stop()
+
+	for exit.Held() {
+		select {
+		case <-stopped:
+			return
+		case <-poll.C:
+		}
+	}
 }
 
 // overviewRead calls read with an access token of the sign-in for audience,
@@ -309,10 +375,11 @@ func overviewRead[T any](
 		if err != nil {
 			var zero T
 
-			// Another section may have learned first that the sign-in ended.
-			if errors.Is(err, gateway.ErrSignInChanged) {
+			// This read or another one may have learned that the sign-in ended.
+			if exit.CodeOf(err) == exit.Auth {
 				if _, gone := o.service.CurrentSession(o.profile); gone != nil {
 					err = gone
+					o.ended.Store(overviewState(gone) == overviewSignedOut)
 				}
 			}
 
@@ -336,6 +403,11 @@ func (o *overviewRun) token(ctx context.Context, audience, rejected string) (*ga
 		if cached, err := o.service.Cached(o.profile, audience, o.session.ID); err != nil || cached != nil {
 			return cached, err
 		}
+	}
+
+	// A store that answered too late must not start a renewal.
+	if err := ctx.Err(); err != nil {
+		return nil, err
 	}
 
 	return o.service.Mint(ctx, o.profile, audience, o.session.ID, rejected)
@@ -393,19 +465,36 @@ func (o *overviewRun) spending(ctx context.Context) func(*overviewReport) {
 
 	if err == nil {
 		out.Month, out.Unpriced = overviewUSD(read.Spent), *read.Spent.Unknown
+
+		today := read.Today
+		if today == nil {
+			today = ownDailySpent(read.Budgets)
+		}
+
+		if today != nil {
+			out.Today, out.TodayUnpriced = overviewUSD(today), *today.Unknown
+		}
+
 		out.Budgets = make([]overviewBudget, len(read.Budgets))
 
 		for i := range read.Budgets {
-			budget := &read.Budgets[i]
-			out.Budgets[i] = overviewBudgetOf(budget)
-
-			if budget.Period == "day" && !*budget.Shared && out.Today == "" {
-				out.Today = out.Budgets[i].Used
-			}
+			out.Budgets[i] = overviewBudgetOf(&read.Budgets[i])
 		}
 	}
 
 	return func(report *overviewReport) { report.Spending = out }
+}
+
+// ownDailySpent is today's spending as a daily budget of the person's own
+// counts it, for a Gateway that does not tell it otherwise; nil without one.
+func ownDailySpent(budgets []gateway.SpendingBudget) *gateway.SpendingAmount {
+	for i := range budgets {
+		if budgets[i].Period == "day" && !*budgets[i].Shared {
+			return budgets[i].Spent
+		}
+	}
+
+	return nil
 }
 
 func overviewBudgetOf(budget *gateway.SpendingBudget) overviewBudget {
@@ -423,7 +512,7 @@ func overviewBudgetOf(budget *gateway.SpendingBudget) overviewBudget {
 	}
 
 	limit := *budget.LimitMicros
-	out.Limit, out.Used = overviewDollars(limit), overviewUSD(budget.Spent)
+	out.Limit, out.Used, out.Unpriced = overviewDollars(limit), overviewUSD(budget.Spent), *budget.Spent.Unknown
 
 	if used, known := budget.Spent.Known(); limit == 0 {
 		// A zero budget admits nothing, so it is used up from the start.
@@ -470,8 +559,8 @@ func (o *overviewRun) approvals(ctx context.Context) func(*overviewReport) {
 	if err == nil {
 		out.Waiting, out.More = &page.Total, new(false)
 
-		// The API lists the last changed first: only a whole list has the
-		// oldest.
+		// The API lists the last changed first: only a whole list has those
+		// changed longest ago.
 		if !page.More {
 			out.Items = o.waitingApprovals(page.Proposals)
 		}
@@ -548,7 +637,8 @@ func (o *overviewRun) brain(ctx context.Context) func(*overviewReport) {
 			return overviewBrain{}, err
 		}
 
-		// Each entry is in one row, and in one of these three states at most.
+		// Each entry is in one row. An item is in one of these three states at
+		// most; a quarantined one is no entry, and can be personal.
 		if health.Composition != nil {
 			out.Entries = new(int64)
 			for _, row := range health.Composition {
@@ -587,8 +677,9 @@ func brainJSON(
 	return nil
 }
 
-// brainChanges counts the entries changed in the last 7 days; more is whether
-// there may be others. Both are nil when Brain did not tell.
+// brainChanges counts the shared entries with an event in the last 7 days: an
+// edit, a challenge, a suspension or a retirement, for example. more is
+// whether there may be others. Both are nil when Brain did not tell.
 func (o *overviewRun) brainChanges(
 	ctx context.Context, client *brainclient.Client, token string,
 ) (changed *int, more *bool) {
@@ -676,10 +767,9 @@ func (o *overviewRun) openDecisions(decisions []heptclient.Lean) []overviewItem 
 			continue
 		}
 
-		items = append(items, overviewItem{
-			ID: id, Title: overviewText(decisions[i].Title),
-			URL: o.profile.TodoConsole + "/inbox?decision=" + url.QueryEscape(id),
-		})
+		// No link: for a decision somebody else must answer, the console says
+		// that it is no longer waiting.
+		items = append(items, overviewItem{ID: id, Title: overviewText(decisions[i].Title)})
 	}
 
 	return items

@@ -1158,18 +1158,26 @@ Shows what is yours to look at in the selected workspace, with a console link fo
 
 - **Spending**: what hepos Gateway charged for your own requests this calendar month (UTC), your
   own budgets, and how much of a budget shared with your workspace is used (rounded up to 5%).
-  You see today's amount only if you have a daily budget of your own.
+  Today's amount (UTC) is part of the month's. A Gateway that does not tell it yet shows it only
+  if you have a daily budget of your own.
 - **Approvals**: how many proposals you can decide now and have not.
-- **Brain**: how many current shared entries you can read, how many are suspended, contested or
-  quarantined, and how many changed in the last 7 days. `--project` also says whether you can read
-  that project; it defaults to the `project` in the checkout's `.brain.yaml`.
+- **Brain**: how many current shared entries you can read, how many items need attention, and how
+  many shared entries changed in the last 7 days. Suspended, contested and quarantined items need
+  attention; quarantined ones are not among the entries and can be your personal ones. A change is
+  an edit, but also a challenge, a suspension, a resolution or a retirement. `--project` also says
+  whether you can read that project; it defaults to the `project` in the checkout's `.brain.yaml`.
 - **Todo**: the open decisions of the whole workspace, including ones someone else must answer.
   Todo shows your own inbox only in its console.
 
 hep reads all four at the same time and gives each 4 seconds, so the report comes within 5
 seconds. It changes nothing, never starts a sign-in and uses only `hep login`, never a scoped key.
-If hep is still storing a renewed sign-in token after the report, it ends a little later. Do not
-kill it with `SIGKILL`: you might have to sign in again. `SIGTERM` and Ctrl+C are safe.
+What waits for an OS credential store that does not answer, for example a locked one, is
+`unavailable`.
+
+If hep is still storing a renewed sign-in token after the report, it ends a little later. To stop
+it, send `SIGTERM` or press Ctrl+C **once**, and hep stores the token first (for at most 20
+seconds). A second signal, closing the terminal (`SIGHUP`) or `SIGKILL` ends it at once, and you
+might have to sign in again.
 
 `--json` prints one line with `schema: "hep.overview/v1"`, `env`, `checked_at`, `workspace` and
 the sections `spending`, `approvals`, `brain` and `todo`. Each section has a `state`:
@@ -1183,14 +1191,16 @@ the sections `spending`, `approvals`, `brain` and `todo`. Each section has a `st
 
 - A section that is not `ok` has only its `state` and `url`. A field hep did not read is left out,
   never shown as zero.
-- `items` has at most 5 entries, those waiting longest first. It is left out when there are more
+- `items` has at most 5 entries, those changed longest ago first. It is left out when there are more
   than hep reads in one page (200 approvals, 50 decisions). `more: true` or `changed_7d_more: true`
   means the count is a lower bound.
 - `approvals` items carry `updated_at`, the proposal's last change.
-- `todo.scope: "workspace"` means the decisions are the workspace's, not only yours.
-- `spending` amounts are dollars as text, with 2 to 6 decimals. `unpriced_requests` counts this
-  month's requests without a known charge; `month_usd` leaves them out. In `budgets`, `kind` is
-  `own` or `shared` and `period` is `day`, `week`, `month` or `lifetime`.
+- `todo.scope: "workspace"` means the decisions are the workspace's, not only yours. Its items have
+  no `url`: Todo's console opens a decision only for someone who can answer it.
+- `spending` amounts are dollars as text, with 2 to 6 decimals. They leave out requests without a
+  known charge: `unpriced_requests` counts those of the month, `today_unpriced_requests` today's
+  and `unpriced_requests` in a budget of your own that budget's. In `budgets`, `kind` is `own` or
+  `shared` and `period` is `day`, `week`, `month` or `lifetime`.
 - Titles and names are untrusted text. hep shortens them and removes control characters.
 
 A printed report exits `0`, also when sections failed. Invalid flags exit `2`; an interruption
