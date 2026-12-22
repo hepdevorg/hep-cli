@@ -1175,8 +1175,8 @@ What waits for an OS credential store that does not answer, for example a locked
 `unavailable`.
 
 If hep is still storing a renewed sign-in token after the report, it ends a little later. To stop
-it, send `SIGTERM` or press Ctrl+C **once**, and hep stores the token first (for at most 20
-seconds). A second signal, closing the terminal (`SIGHUP`) or `SIGKILL` ends it at once, and you
+it, send `SIGTERM`, press Ctrl+C or close the terminal (`SIGHUP`), and hep stores the token first
+(for at most 20 seconds). A second `SIGTERM` or Ctrl+C, or `SIGKILL`, ends it at once, and you
 might have to sign in again.
 
 `--json` prints one line with `schema: "hep.overview/v1"`, `env`, `checked_at`, `workspace` and

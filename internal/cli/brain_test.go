@@ -205,9 +205,15 @@ func TestBrainVaultEditAndWrite(t *testing.T) {
 	}
 	brainExecute(t, env, "", exit.Conflict, "edit", path)
 	env.EditBrain = func(_ context.Context, _ string, path string) error {
+		editorPath = path
+
 		return errors.New(brainFixtureKey)
 	}
 	brainExecute(t, env, "", exit.Failure, "edit", path)
+
+	if _, err := os.Stat(editorPath); !os.IsNotExist(err) {
+		t.Fatalf("a failed editor left its temp: %v", err)
+	}
 
 	target := filepath.Join(t.TempDir(), "outside.md")
 	if err := os.WriteFile(target, []byte(changed), 0o600); err != nil {
@@ -228,6 +234,55 @@ func TestBrainVaultEditAndWrite(t *testing.T) {
 
 	if puts.Load() != 2 {
 		t.Fatal("edit or write missed PUT")
+	}
+}
+
+// TestBrainEditKeepsAnInterruptedDraft: a closed terminal ends the editor and
+// hep; what the person wrote stays where hep says.
+func TestBrainEditKeepsAnInterruptedDraft(t *testing.T) {
+	env := brainFixture(t, func(w http.ResponseWriter, r *http.Request) {
+		if r.Method != http.MethodGet {
+			t.Errorf("an interrupted edit sent %s", r.Method)
+		}
+
+		w.Header().Set("Content-Type", "text/markdown")
+		w.Header().Set("ETag", `"14"`)
+		fmt.Fprint(w, "original")
+	})
+
+	ctx, interrupt := context.WithCancel(t.Context())
+
+	var draft string
+
+	env.Source["EDITOR"] = "fixture-editor"
+	env.Terminal = func(any) bool { return true }
+	env.EditBrain = func(_ context.Context, _ string, path string) error {
+		draft = path
+
+		if err := os.WriteFile(path, []byte("written so far"), 0o600); err != nil {
+			t.Error(err)
+		}
+
+		interrupt()
+
+		return errors.New("signal: hangup")
+	}
+
+	var out, stderr bytes.Buffer
+
+	env.Stdin, env.Stdout, env.Stderr = strings.NewReader(""), &out, &stderr
+
+	code := cli.Execute(ctx, &env, []string{"brain", "--qa", "edit", "/me/learnings/note.md"})
+	if code != int(exit.Interrupted) || !strings.Contains(stderr.String(), "your draft is in "+filepath.Dir(draft)) {
+		t.Errorf("an interrupted edit = %d, %s", code, stderr.String())
+	}
+
+	if body, err := os.ReadFile(filepath.Clean(draft)); err != nil || string(body) != "written so far" {
+		t.Errorf("the draft = %q, %v", body, err)
+	}
+
+	if err := os.RemoveAll(filepath.Dir(draft)); err != nil {
+		t.Error(err)
 	}
 }
 

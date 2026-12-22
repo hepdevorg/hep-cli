@@ -31,8 +31,7 @@ const interruptGrace = 2 * time.Second
 var holdLimit = 20 * time.Second
 
 func main() {
-	ctx, stop := withSignals(context.Background(), os.Exit, interruptGrace)
-	env := &cli.Env{
+	os.Exit(run(&cli.Env{
 		Stdin:      os.Stdin,
 		Stdout:     os.Stdout,
 		Stderr:     os.Stderr,
@@ -45,12 +44,16 @@ func main() {
 		OpenURL:    openURL,
 		EditBrain:  editBrain,
 		Exec:       execProgram,
-	}
+	}, os.Args[1:]))
+}
 
-	code := cli.Execute(ctx, env, os.Args[1:])
+// run runs the command line args under the process's signal handling and
+// returns the exit code.
+func run(env *cli.Env, args []string) int {
+	ctx, stop := withSignals(context.Background(), os.Exit, interruptGrace)
+	defer stop()
 
-	stop()
-	os.Exit(code)
+	return cli.Execute(ctx, env, args)
 }
 
 // execProgram replaces hep with the program at path, in hep's environment.
@@ -60,6 +63,8 @@ func execProgram(path string, argv []string) error {
 
 // editBrain runs only the person's configured editor, never text from Brain.
 // Pass the temp path as a shell argument, not as part of the command text.
+// When hep is cancelled, the editor gets SIGHUP and a moment to keep the text:
+// editors save a recovery copy on it, as they do when their terminal closes.
 func editBrain(ctx context.Context, editor, path string) error {
 	//nolint:gosec // The user explicitly configures the local editor; the private draft path is a separate argument.
 	command := exec.CommandContext(
@@ -72,6 +77,8 @@ func editBrain(ctx context.Context, editor, path string) error {
 	)
 	command.Stdin, command.Stdout, command.Stderr = os.Stdin, os.Stderr, os.Stderr
 	command.Env = []string{}
+	command.Cancel = func() error { return command.Process.Signal(syscall.SIGHUP) }
+	command.WaitDelay = interruptGrace / 2
 
 	for _, item := range os.Environ() {
 		if !strings.HasPrefix(item, "HEP_BRAIN_API_KEY=") {
@@ -94,12 +101,16 @@ func readSecret(prompt string) ([]byte, error) {
 	return secret, err
 }
 
-// withSignals returns a context cancelled by the first SIGINT or SIGTERM.
-// If the command has not returned grace later, or on a second signal, it
-// calls exitProcess with the interrupted exit code. While a section holds
-// off the exit (exit.Hold: storing a refresh token the issuer already
-// rotated), it waits past grace for it, up to holdLimit after the signal;
-// a second signal still exits at once.
+// withSignals returns a context cancelled by the first SIGINT, SIGTERM or
+// SIGHUP. If the command has not returned grace later, or on a second SIGINT
+// or SIGTERM, it calls exitProcess with the interrupted exit code. While a
+// section holds off the exit (exit.Hold: storing a refresh token the issuer
+// already rotated), it waits past grace for it, up to holdLimit after the
+// signal; a second SIGINT or SIGTERM still exits at once.
+//
+// SIGHUP never counts as a second signal: nobody asks twice with it. A closing
+// terminal sends it more than once, and a program that ends its children can
+// send it together with SIGTERM. Under nohup it stays ignored.
 func withSignals(
 	parent context.Context,
 	exitProcess func(int),
@@ -111,9 +122,19 @@ func withSignals(
 
 	signal.Notify(signals, os.Interrupt, syscall.SIGTERM)
 
+	// Once cancelled, nothing reads hangups, so later ones are dropped.
+	hangups := make(chan os.Signal, 1)
+	if !signal.Ignored(syscall.SIGHUP) {
+		signal.Notify(hangups, syscall.SIGHUP)
+	}
+
 	go func() {
+		again := (<-chan os.Signal)(signals)
+
 		select {
 		case <-signals:
+		case <-hangups:
+			again = afterFirst(signals, done)
 		case <-done:
 			return
 		}
@@ -127,9 +148,9 @@ func withSignals(
 		defer timer.Stop()
 
 		select {
-		case <-signals:
+		case <-again:
 		case <-timer.C:
-			if finished := waitForHold(signals, done, limit.C); finished {
+			if finished := waitForHold(again, done, limit.C); finished {
 				return
 			}
 		case <-done:
@@ -149,9 +170,31 @@ func withSignals(
 		stopped = true
 
 		signal.Stop(signals)
+		signal.Stop(hangups)
 		close(done)
 		cancel()
 	}
+}
+
+// afterFirst is signals without the first one, until done.
+func afterFirst(signals <-chan os.Signal, done <-chan struct{}) <-chan os.Signal {
+	rest := make(chan os.Signal, 1)
+
+	go func() {
+		select {
+		case <-signals:
+		case <-done:
+			return
+		}
+
+		select {
+		case second := <-signals:
+			rest <- second
+		case <-done:
+		}
+	}()
+
+	return rest
 }
 
 // waitForHold waits for the protected operation, then lets the command report
