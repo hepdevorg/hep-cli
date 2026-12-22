@@ -147,8 +147,8 @@ func (c *Client) do(ctx context.Context, method, path string, query url.Values, 
 func filterQuery(f Filter) url.Values {
 	q := url.Values{}
 
-	if f.Project != "" {
-		q.Set("project", f.Project)
+	if f.Board != "" {
+		q.Set("board", f.Board)
 	}
 
 	if f.Under != "" {

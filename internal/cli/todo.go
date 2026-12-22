@@ -94,8 +94,13 @@ func (t todoCommands) operation(
 }
 
 func todoFilterFlags(flags *pflag.FlagSet, filter *client.Filter) {
-	flags.StringVar(&filter.Project, "project", "", "Limit work to this project's subtree")
-	flags.StringVar(&filter.Under, "plan", "", "Limit work to this plan (or project) and everything below it")
+	flags.StringVar(
+		&filter.Board,
+		"board",
+		"",
+		"Limit work to this board's tasks and their sub-tasks, whatever their plan",
+	)
+	flags.StringVar(&filter.Under, "plan", "", "Limit work to this plan (or board) and everything below it")
 	flags.StringSliceVar(&filter.Labels, "labels", nil, "Required labels (comma-separated or repeated)")
 	flags.StringSliceVar(&filter.Skills, "skills", nil, "Your available skills (comma-separated or repeated)")
 	flags.StringVar(&filter.Assignee, "assignee", "", "Assignee (any, user:ID or key:ID)")
@@ -158,7 +163,7 @@ func (t todoCommands) claim() *cobra.Command {
 }
 
 func todoHasFilter(flags *pflag.FlagSet) bool {
-	return flags.Changed("project") || flags.Changed("plan") || flags.Changed("labels") || flags.Changed("skills") ||
+	return flags.Changed("board") || flags.Changed("plan") || flags.Changed("labels") || flags.Changed("skills") ||
 		flags.Changed("assignee")
 }
 

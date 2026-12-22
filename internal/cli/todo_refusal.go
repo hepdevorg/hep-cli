@@ -58,7 +58,7 @@ var todoRefusals = map[string]todoRefusal{
 		"complete it with `--evidence FILE`",
 	},
 	"missing_evidence/reference": {
-		"the task has no reference and its project requires one to be done",
+		"the task has no reference and its board requires one to be done",
 		"run the command again with `--pr URL`, its pull request, or `refs` in a new item's JSON",
 	},
 	"cycle":                  {"an item would wait on itself", "leave out or reverse one of the links"},

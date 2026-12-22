@@ -29,7 +29,9 @@ func TestTodoCommands(t *testing.T) {
 			`"body":"Task body","status":"active","rev":8}`
 		batch      = `[{"title":"First"},{"title":"Second","links":[{"type":"blocks","target":"#0","incoming":true}]}]`
 		coverBatch = `[{"title":"Cover","parent":"TODO-9","covers":["AC-1","AC-2"]}]`
-		options    = `"options":[` +
+		boardBatch = `[{"kind":"board","title":"Team"},{"title":"Planned","parent":"TODO-9","board":"#0"},` +
+			`{"title":"Loose","board":"TODO-10"}]`
+		options = `"options":[` +
 			`{"key":"approve","label":"Approve","tradeoff":"Work starts now.","recommended":true,"reason":"Complete"},` +
 			`{"key":"revise","label":"Revise","tradeoff":"Delays the start."},` +
 			`{"key":"drop","label":"Drop","tradeoff":"Loses the plan."}]`
@@ -56,7 +58,7 @@ func TestTodoCommands(t *testing.T) {
 		criteria     = "- AC-1: It ships\n"
 		criteriaJSON = `"- AC-1: It ships\n"`
 		onePlan      = `[{"kind":"plan","title":"Plan"}]`
-		packet       = `{"kind":"task","project":"TODO-10","parent":"TODO-9","labels":["repo:R"],"priority":1,"rev":8,` +
+		packet       = `{"kind":"task","board":"TODO-10","parent":"TODO-9","labels":["repo:R"],"priority":1,"rev":8,` +
 			`"refs":[` + fullRef + `],"url":"https://app.todo.hep.dev/items/TODO-1","id":"TODO-1","title":"Fix it",` +
 			`"acceptance":"It works","body":"Task body","answers":[{"decision":"TODO-4","question":"Which?","answer":"a",` +
 			`"label":"Alpha","note":"Only in QA","by":"user:1","at":"2026-12-21T10:00:00Z"}],` +
@@ -65,7 +67,7 @@ func TestTodoCommands(t *testing.T) {
 			`"at":"2026-12-21T10:59:00Z"}}}`
 		summary = `{"kind":"task","rev":1,"url":"https://app.todo.hep.dev/items/TODO-24","id":"TODO-24"}`
 		row     = `{"id":"TODO-1","title":"Fix it","kind":"task","status":"Done","category":"closed","priority":1,` +
-			`"ready":false,"open_blockers":0,"children":{"total":0,"closed":0,"canceled":0,"blocked":0},` +
+			`"parent":"TODO-9","plan_id":"TODO-9","board":"TODO-10","ready":false,"open_blockers":0,"children":{"total":0,"closed":0,"canceled":0,"blocked":0},` +
 			`"updated_at":"2026-12-21T10:00:00Z","url":"https://app.todo.hep.dev/items/TODO-1",` +
 			`"refs":[` + fullRef + `],"resolution":"Shipped"}`
 		brief = `{"workspace":{"id":"w","key":"TODO"},"actor":{"principal":"key:2","credential":"automation_key"},` +
@@ -88,16 +90,16 @@ func TestTodoCommands(t *testing.T) {
 		{
 			name: "ready", method: http.MethodGet,
 			args: []string{
-				"ready", "--project", "TODO-9", "--labels", "backend,urgent", "--skills", "go",
+				"ready", "--board", "TODO-9", "--labels", "backend,urgent", "--skills", "go",
 				"--assignee", "any", "--limit", "3", "--after", "6",
 			},
-			target:   "/v1/ready?after=6&assignee=any&labels=backend%2Curgent&limit=3&project=TODO-9&skills=go",
+			target:   "/v1/ready?after=6&assignee=any&board=TODO-9&labels=backend%2Curgent&limit=3&skills=go",
 			response: `{"items":[` + lean + `],"next":9}`,
 		},
 		{
 			name: "claim next", method: http.MethodPost, target: "/v1/claims",
-			args: []string{"claim", "--next", "--project", "TODO-9", "--lease-seconds", "90"},
-			body: `{"filter":{"project":"TODO-9"},"lease_seconds":90}`, response: claim,
+			args: []string{"claim", "--next", "--board", "TODO-9", "--lease-seconds", "90"},
+			body: `{"filter":{"board":"TODO-9"},"lease_seconds":90}`, response: claim,
 		},
 		{
 			name: "claim by ID", method: http.MethodPost, target: "/v1/claims",
@@ -121,8 +123,8 @@ func TestTodoCommands(t *testing.T) {
 		},
 		{
 			name: "done discovers and claims in one request", method: http.MethodPost, target: "/v1/claims/TODO-1/complete",
-			args:  []string{"done", "TODO-1", "--lease", "12", "--discovered", "-", "--next", "--project", "TODO-9"},
-			input: batch, body: `{"lease":12,"discovered":` + batch + `,"claim_next":{"project":"TODO-9"}}`,
+			args:  []string{"done", "TODO-1", "--lease", "12", "--discovered", "-", "--next", "--board", "TODO-9"},
+			input: batch, body: `{"lease":12,"discovered":` + batch + `,"claim_next":{"board":"TODO-9"}}`,
 			response: `{"discovered":["TODO-5","TODO-6"],"next":` + claim + `}`,
 		},
 		{
@@ -263,6 +265,46 @@ func TestTodoCommands(t *testing.T) {
 			args: []string{"update", "TODO-1", "--parent="}, body: `{"parent":"-"}`, response: `{"rev":9}`,
 		},
 		{
+			name: "set or move the board", method: http.MethodPatch, target: "/v1/items/TODO-1",
+			args: []string{"update", "TODO-1", "--board", "TODO-10"}, body: `{"board":"TODO-10"}`, response: `{"rev":9}`,
+		},
+		{
+			name: "clear the board", method: http.MethodPatch, target: "/v1/items/TODO-1",
+			args: []string{"update", "TODO-1", "--board", "-"}, body: `{"board":"-"}`, response: `{"rev":9}`,
+		},
+		{
+			name: "an empty board clears it", method: http.MethodPatch, target: "/v1/items/TODO-1",
+			args: []string{"update", "TODO-1", "--board="}, body: `{"board":"-"}`, response: `{"rev":9}`,
+		},
+		{
+			name: "set the board and the plan", method: http.MethodPatch, target: "/v1/items/TODO-1",
+			args: []string{"update", "TODO-1", "--board", "TODO-10", "--parent", "TODO-9"},
+			body: `{"parent":"TODO-9","board":"TODO-10"}`, response: `{"rev":9}`,
+		},
+		{
+			name: "create on a board", method: http.MethodPost, target: "/v1/items",
+			args: []string{"create", "-"}, input: boardBatch, body: `{"items":` + boardBatch + `}`,
+			response: `{"ids":["TODO-10","TODO-11","TODO-12"]}`,
+		},
+		{
+			name: "release discovers work on a board", method: http.MethodPost, target: "/v1/claims/TODO-1/release",
+			args:  []string{"release", "TODO-1", "--lease", "12", "--discovered", "-"},
+			input: boardBatch, body: `{"lease":12,"discovered":` + boardBatch + `}`,
+			response: `{"released":true,"discovered":["TODO-5"]}`, want: `"discovered":["TODO-5"]`,
+		},
+		{
+			name: "list a plan on a board", method: http.MethodGet, target: "/v1/items?board=TODO-10&under=TODO-9&view=rows",
+			args: []string{"list", "--board", "TODO-10", "--plan", "TODO-9"}, response: `{"items":[` + row + `]}`,
+		},
+		{
+			name: "search a board", method: http.MethodGet, target: "/v1/items?board=TODO-10&query=Fix+it",
+			args: []string{"search", "Fix it", "--board", "TODO-10"}, response: `{"items":[` + lean + `]}`,
+		},
+		{
+			name: "search for boards", method: http.MethodGet, target: "/v1/items?kind=board",
+			args: []string{"search", "--kind", "board"}, response: `{"items":[` + lean + `]}`,
+		},
+		{
 			name: "unlink", method: http.MethodDelete, target: "/v1/links?from=TODO-1&to=TODO-2&type=blocks",
 			args: []string{"link", "TODO-1", "blocks", "TODO-2", "--remove"}, want: `"removed":true`,
 		},
@@ -341,10 +383,10 @@ func TestTodoCommands(t *testing.T) {
 		},
 		{
 			name: "list my open claims", method: http.MethodGet,
-			target: "/v1/items?after=50&assignee=any&claimed_by=me&kind=task&labels=go&open=true&project=TODO-10&" +
+			target: "/v1/items?after=50&assignee=any&board=TODO-10&claimed_by=me&kind=task&labels=go&open=true&" +
 				"skills=sql&view=rows",
 			args: []string{
-				"list", "--mine", "--open", "--kind", "task", "--project", "TODO-10", "--labels", "go", "--skills", "sql",
+				"list", "--mine", "--open", "--kind", "task", "--board", "TODO-10", "--labels", "go", "--skills", "sql",
 				"--assignee", "any", "--after", "50",
 			},
 			response: `{"items":[]}`,
@@ -547,14 +589,14 @@ func TestTodoTextPacket(t *testing.T) {
 
 	const (
 		link   = "https://app.todo.hep.dev/items/TODO-1"
-		packet = `{"kind":"task","project":"TODO-10","parent":"TODO-9","labels":["repo:R","go"],"priority":0,"rev":8,` +
+		packet = `{"kind":"task","board":"TODO-10","parent":"TODO-9","labels":["repo:R","go"],"priority":0,"rev":8,` +
 			`"refs":[{"url":"https://example.test/pull/1","added_by":"key:2","added_at":"2026-12-21T09:00:00Z"}],` +
 			`"url":"` + link + `","id":"TODO-1","title":"Fix it","acceptance":"It works","body":"Body\u001b[2J",` +
 			`"answers":[{"decision":"TODO-4","question":"Which?","answer":"other","label":"Use both\u001b[2J",` +
 			`"note":"Only QA\u001b[2J"}],` +
 			`"previous":{"outcome":"released","by":"key:2","at":"2026-12-21T11:00:00Z","reason":"capacity\u001b[2J",` +
 			`"handoff":{"text":"Tests\npass\u001b[2J","by":"key:3","at":"2026-12-21T10:59:00Z"}}}`
-		wantPacket = "TODO-1  Fix it\nKind: task  Priority: Urgent  Revision: 8\nProject: TODO-10\nParent: TODO-9\n" +
+		wantPacket = "TODO-1  Fix it\nKind: task  Priority: Urgent  Revision: 8\nBoard: TODO-10\nParent: TODO-9\n" +
 			"Labels: repo:R, go\nURL: " + link + "\n" +
 			"Ref: https://example.test/pull/1 added by key:2 at 2026-12-21T09:00:00Z\n" +
 			"Acceptance: It works\nBody: Body\\x1b[2J\nAnswer TODO-4: Which? — other (Use both\\x1b[2J)\n" +
@@ -591,10 +633,10 @@ func TestTodoTextPacket(t *testing.T) {
 		},
 		{
 			"list", `{"items":[{"id":"TODO-1","title":"Fix\u001b[2J","kind":"task","status":"Done","priority":1,` +
-				`"url":"` + link + `","resolution":"Shipped\u001b[2J","refs":[{"url":"https://example.test/1"},` +
+				`"board":"TODO-10\u001b[2J","plan_id":"TODO-9","url":"` + link + `","resolution":"Shipped\u001b[2J","refs":[{"url":"https://example.test/1"},` +
 				`{"url":"https://example.test/2"}]},{"id":"TODO-2","title":"Next","kind":"task","status":"Doing",` +
 				`"priority":2,"claimed_by":"key:2"}],"next":50}`,
-			"TODO-1  Fix\\x1b[2J  (task, Done, High)  " + link + "  Resolution: Shipped\\x1b[2J  " +
+			"TODO-1  Fix\\x1b[2J  (task, Done, High)  Board: TODO-10\\x1b[2J  " + link + "  Resolution: Shipped\\x1b[2J  " +
 				"Refs: https://example.test/1, https://example.test/2\n" +
 				"TODO-2  Next  (task, Doing, Medium)  Claimed by: key:2\nNext page: --after 50\n",
 			[]string{"list", "--with", "refs", "--with", "resolution"},
@@ -629,7 +671,7 @@ func TestTodoTextFullItem(t *testing.T) {
 	t.Parallel()
 
 	const body = `{"id":"TODO-1","title":"Fix it","acceptance":"","kind":"task","body":"","status":"active",` +
-		`"priority":1,"rev":8,"plan_id":"TODO-9","refs":[` +
+		`"priority":1,"rev":8,"board":"TODO-10","parent":"TODO-9","plan_id":"TODO-9","refs":[` +
 		`{"url":"https://github.com/hepdevorg/hep-cli/pull/151","title":"Plan kind\u001b[2J",` +
 		`"added_by":"user:1","added_at":"2026-12-21T10:00:00Z"},` +
 		`{"url":"https://example.test/doc","added_by":"key:2","added_at":"2026-12-21T11:00:00Z"}]}`
@@ -640,7 +682,7 @@ func TestTodoTextFullItem(t *testing.T) {
 
 	for _, want := range []string{
 		"Kind: task  Status: active  Priority: High  Revision: 8\n",
-		"Plan: TODO-9\n",
+		"Board: TODO-10\nPlan: TODO-9\nParent: TODO-9\n",
 		"Ref: https://github.com/hepdevorg/hep-cli/pull/151 (Plan kind\\x1b[2J) added by user:1 at 2026-12-21T10:00:00Z\n",
 		"Ref: https://example.test/doc added by key:2 at 2026-12-21T11:00:00Z\n",
 	} {
@@ -716,10 +758,10 @@ func TestTodoDoneWithoutReferenceNamesIt(t *testing.T) {
 
 	stdout, stderr, code := runTodo(t, "", func(_ *http.Request) (*http.Response, error) {
 		return todoTestResponse(http.StatusUnprocessableEntity, `{"code":"missing_evidence","detail":"a task of this `+
-			`project is done only with a reference, such as its pull request: add it in refs private-marker"}`), nil
+			`board is done only with a reference, such as its pull request: add it in refs private-marker"}`), nil
 	}, "todo", "done", "TODO-1", "--lease", "12")
 	if code != int(exit.Usage) || stdout != "" || !strings.Contains(stderr, "Todo: missing_evidence: ") ||
-		!strings.Contains(stderr, "no reference") || !strings.Contains(stderr, "--pr URL") ||
+		!strings.Contains(stderr, "its board requires one") || !strings.Contains(stderr, "--pr URL") ||
 		strings.Contains(stderr, "--evidence") || strings.Contains(stderr, "private-marker") {
 		t.Fatalf("exit=%d, stdout=%q, stderr=%q", code, stdout, stderr)
 	}
@@ -735,6 +777,32 @@ func TestTodoPlanWithoutProofsKeepsItsHint(t *testing.T) {
 	}, "todo", "done", "TODO-9", "--lease", "12")
 	if code != int(exit.Usage) || !strings.Contains(stderr, "--evidence FILE") || strings.Contains(stderr, "--pr") {
 		t.Fatalf("exit=%d, stderr=%q", code, stderr)
+	}
+}
+
+func TestTodoTakesNoProject(t *testing.T) {
+	t.Parallel()
+
+	for _, args := range [][]string{
+		{"claim"}, {"ready"}, {"list"}, {"search"}, {"done", "TODO-1", "--lease", "12", "--next"}, {"update", "TODO-1"},
+	} {
+		_, stderr, code := runTodo(t, "", func(_ *http.Request) (*http.Response, error) {
+			t.Error("an unknown flag sent a request")
+
+			return todoTestResponse(http.StatusOK, `{}`), nil
+		}, append([]string{"todo"}, append(args, "--project", "TODO-10")...)...)
+		if code != int(exit.Usage) || !strings.Contains(stderr, "unknown flag") {
+			t.Errorf("%v: exit=%d, stderr=%q", args, code, stderr)
+		}
+	}
+
+	_, stderr, code := runTodo(t, "", func(_ *http.Request) (*http.Response, error) {
+		t.Error("an unknown kind sent a request")
+
+		return todoTestResponse(http.StatusOK, `{}`), nil
+	}, "todo", "search", "--kind", "project")
+	if code != int(exit.Usage) || !strings.Contains(stderr, "--kind must be board") {
+		t.Errorf("exit=%d, stderr=%q", code, stderr)
 	}
 }
 
@@ -773,6 +841,8 @@ func TestTodoInvalidUsageDoesNotSendRequests(t *testing.T) {
 	for _, args := range [][]string{
 		{"claim", "TODO-1", "--next"},
 		{"claim", "TODO-1", "--plan", "TODO-9"},
+		{"claim", "TODO-1", "--board", "TODO-10"},
+		{"done", "TODO-1", "--lease", "12", "--board", "TODO-10"},
 		{"done", "TODO-1", "--lease", "12", "--plan", "TODO-9"},
 		{"heartbeat", "TODO-1", "--handoff", "private-marker"},
 		{"heartbeat", "TODO-1", "--lease", "12", "--handoff="},

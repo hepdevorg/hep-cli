@@ -124,7 +124,9 @@ func (t todoCommands) create() *cobra.Command {
 			return todoCreated(created), err
 		})
 	cmd.Long = "Create a batch from a JSON array of items. Use - to read the array from stdin. " +
-		"With one item in the array, --body-file and --acceptance-file give its long text."
+		"With one item in the array, --body-file and --acceptance-file give its long text. " +
+		"A task names its board in \"board\" and, apart from it, its plan in \"parent\"; a plan and a board take neither, " +
+		"and a sub-task only its task as \"parent\"."
 	cmd.Flags().StringVar(&bodyFile, "body-file", "", "Read the single item's body from a text file (- for stdin)")
 	cmd.Flags().StringVar(&acceptanceFile, "acceptance-file", "",
 		"Read the single item's acceptance criteria from a text file (- for stdin)")
@@ -190,7 +192,7 @@ func (t todoCommands) update() *cobra.Command {
 		regate         string
 		prs, removePRs []string
 
-		title, body, acceptance, status, assignee, parent, deferUntil string
+		title, body, acceptance, status, assignee, parent, board, deferUntil string
 
 		bodyFile, acceptanceFile string
 
@@ -219,7 +221,8 @@ func (t todoCommands) update() *cobra.Command {
 	flags.StringArrayVar(&prs, "pr", nil, "Pull request URL to link to the item (https; repeatable)")
 	flags.StringArrayVar(&removePRs, "remove-pr", nil, "Pull request URL to unlink from the item (repeatable)")
 	flags.StringVar(&assignee, "assignee", "", "Set the assignee (empty unassigns)")
-	flags.StringVar(&parent, "parent", "", "Set the parent (empty clears)")
+	flags.StringVar(&parent, "parent", "", "Move a task to this plan, or a sub-task to this task (- clears)")
+	flags.StringVar(&board, "board", "", "Move a task to this board, leaving its plan alone (- clears)")
 	flags.StringVar(&deferUntil, "defer-until", "", "Defer until an RFC3339 timestamp")
 	flags.BoolVar(&patch.ClearDefer, "clear-defer", false, "Clear the defer timestamp")
 	flags.Int64Var(&patch.Lease, "lease", 0, "Fencing token from claim (required with a handoff, and only then)")
@@ -301,10 +304,8 @@ func (t todoCommands) update() *cobra.Command {
 
 		patch.Assignee = todoFlagValue(flags, "assignee", &assignee)
 
-		patch.Parent = todoFlagValue(flags, "parent", &parent)
-		if patch.Parent != nil && *patch.Parent == "" {
-			parent = "-"
-		}
+		patch.Parent = todoFlagPlace(flags, "parent", &parent)
+		patch.Board = todoFlagPlace(flags, "board", &board)
 
 		if flags.Changed("defer-until") {
 			until, err := time.Parse(time.RFC3339, deferUntil)
@@ -328,6 +329,16 @@ func todoFlagValue[T any](flags *pflag.FlagSet, name string, value *T) *T {
 	}
 
 	return nil
+}
+
+// todoFlagPlace is todoFlagValue for a parent or a board: the API ignores an
+// empty one, so it clears like "-".
+func todoFlagPlace(flags *pflag.FlagSet, name string, value *string) *string {
+	if flags.Changed(name) && *value == "" {
+		*value = "-"
+	}
+
+	return todoFlagValue(flags, name, value)
 }
 
 func (t todoCommands) link() *cobra.Command {
@@ -438,7 +449,7 @@ func (t todoCommands) search() *cobra.Command {
 		})
 	todoFilterFlags(cmd.Flags(), &query.Filter)
 	cmd.Flags().StringVar(&query.Kind, "kind", "",
-		"Only this kind (project, plan, task, subtask, decision or external)")
+		"Only this kind (board, plan, task, subtask, decision or external)")
 	cmd.Flags().StringVar(&query.Status, "status", "",
 		"Only this status, by name or category (open, in_progress, blocked or closed)")
 	cmd.Flags().IntVar(&after, "after", 0, "Offset for the next page")
@@ -448,12 +459,12 @@ func (t todoCommands) search() *cobra.Command {
 		}
 
 		switch query.Kind {
-		case "", client.KindProject, client.KindPlan, client.KindTask, client.KindSubtask, client.KindDecision,
+		case "", client.KindBoard, client.KindPlan, client.KindTask, client.KindSubtask, client.KindDecision,
 			client.KindExternal:
 			return nil
 		}
 
-		return exit.New(exit.Usage, "--kind must be project, plan, task, subtask, decision or external")
+		return exit.New(exit.Usage, "--kind must be board, plan, task, subtask, decision or external")
 	}
 
 	return cmd

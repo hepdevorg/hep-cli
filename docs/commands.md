@@ -894,16 +894,16 @@ not know.
 
 ```sh
 hep todo prime --env qa
-hep todo ready --env qa --project TODO-10 --labels backend --json
+hep todo ready --env qa --board TODO-10 --labels backend --json
 hep todo list --env qa --plan TODO-12 --assignee any --with refs,resolution --json
 hep todo list --env qa --mine
-hep todo claim --env qa --next --project TODO-10 --skills go --json
+hep todo claim --env qa --next --board TODO-10 --skills go --json
 hep todo claim --env qa --next --plan TODO-12 --labels repo:hep-cli --body --json
 hep todo claim --env qa TODO-11 --full --json
 hep todo heartbeat --env qa TODO-11 --lease 12
 hep todo heartbeat --env qa TODO-11 --lease 12 --handoff-file handoff.md
 hep todo show --env qa TODO-11 --full
-hep todo done --env qa TODO-11 --lease 12 --discovered found.json --next --project TODO-10 --json
+hep todo done --env qa TODO-11 --lease 12 --discovered found.json --next --board TODO-10 --json
 hep todo done --env qa TODO-11 --lease 12 --pr https://github.com/hepdevorg/hep-cli/pull/151
 hep todo release --env qa TODO-13 --lease 24 --reason 'Returning to the queue'
 ```
@@ -926,6 +926,7 @@ and leaves the position alone, so the next brief may repeat its news.
 Without `--assignee` it leaves out items assigned to other people or keys; `--assignee any` lists
 them too. Besides the queue filters it takes `--kind plan|task|subtask`, `--mine` (every item you
 hold a live claim on), and `--open` or `--closed-since TIMESTAMP` (RFC3339; open items stay).
+Each row names its board, and `--json` its plan too (`plan_id`); `--board` and `--plan` combine.
 `--with refs,resolution` adds each item's references and, for a closed one, the first line of its
 completion note.
 
@@ -938,7 +939,7 @@ the completion, linked discovered work and next claim in one request. If `next`
 is present in that response, use its own `id` and `lease.token`.
 
 `claim`, `show`, `create`, `update` and `done` answer with each item's stable console link (`url`).
-`claim` and `show` also print where the item sits (kind, project, parent, labels, priority,
+`claim` and `show` also print where the item sits (kind, board, parent, labels, priority,
 revision and references), the notes people added to answers and, on a claim of an item held
 before, how that hold ended with its handoff (`previous`). `--body` adds the item's body.
 
@@ -951,6 +952,8 @@ hep todo create --env qa batch.json --json
 hep todo create --env qa plan.json --body-file spec.md --acceptance-file criteria.md --json
 hep todo update --env qa TODO-12 --if-rev 8 --defer-until 2026-12-02T15:00:00Z
 hep todo update --env qa TODO-12 --clear-defer
+hep todo update --env qa TODO-12 --board TODO-10
+hep todo update --env qa TODO-12 --board - --parent TODO-9
 hep todo update --env qa TODO-12 --body-file spec.md --acceptance-file criteria.md
 hep todo update --env qa TODO-12 --covers AC-1,AC-2
 hep todo update --env qa TODO-12 --priority high --pr https://github.com/hepdevorg/hep-cli/pull/151
@@ -959,7 +962,8 @@ hep todo link --env qa TODO-12 blocks TODO-13
 hep todo link --env qa TODO-12 blocks TODO-13 --remove
 hep todo comment --env qa TODO-12 'The upstream change landed.'
 hep todo comment --env qa TODO-12 --file review.md
-hep todo search --env qa 'upstream change' --project TODO-10 --json
+hep todo search --env qa 'upstream change' --board TODO-10 --json
+hep todo search --env qa 'team' --kind board --json
 hep todo search --env qa --kind task --status blocked --json
 hep todo ask --env qa question.json --json
 hep todo wait --env qa TODO-14 --timeout 30s --json
@@ -1000,6 +1004,15 @@ reads a decision-set JSON object, for example:
 }
 ```
 
+A board holds a team's tasks, and a plan lives outside it. A task names its board in `"board"` and,
+apart from it, its plan in `"parent"`; a sub-task has only its task as `"parent"`; a plan and a board
+have neither. For example, a task of the plan `TODO-9` on the board `TODO-10`:
+`[{"title":"Add coverage","parent":"TODO-9","board":"TODO-10"}]`. A discovered item without a
+`"parent"` goes under the claimed task's plan and on its board, unless it names another board; one with a
+`"parent"` names its board too. What releasing a plan files goes under the plan, on the board each item names.
+`update --board ID` sets a task's board or moves the task to another, and `--board -` clears it, each
+leaving the plan alone. `update --parent ID` and `--parent -` do the same for the plan and leave the board alone.
+
 A task under a plan names the plan's `AC-<n>` criteria it covers with
 `"covers":["AC-1"]` on a `create` or `done --discovered` item, or with
 `update --covers AC-1,AC-2` (`--covers=` clears it). A decision of `ask` becomes a plan
@@ -1036,8 +1049,9 @@ For a gate, `show --full` prints what each option does to the plan and who may a
 or pass the returned `cursor` to keep watching without missing events.
 `ready`, `list` and `search` use `--after` with the returned `next` for the next page.
 `search --kind` takes any kind and `--status` a status name or category.
-Queue filters are `--project`, `--plan`, `--labels`, `--skills` and `--assignee`. `--plan` takes a
-plan or a project and limits the work to it and everything below it.
+Queue filters are `--board`, `--plan`, `--labels`, `--skills` and `--assignee`. `--board` takes the
+board's tasks with their sub-tasks, whatever their plan; with `list --kind plan`, the plans with a task on it.
+`--plan` takes a plan or a board and limits the work to it and everything below it.
 
 Read or replace your own Todo email preferences in the signed-in workspace:
 
