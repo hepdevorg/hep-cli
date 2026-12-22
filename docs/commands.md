@@ -2150,7 +2150,8 @@ needs to start (no `HEP_*` variable). As the review studio:
   200 ms, and refuses a page that navigated away from its URL before the screenshot.
 
 Before and after rendering, each preview's server must answer `GET /api/build-proof` with
-`{"commit": "<40 hex>"}`. The before preview names a commit available in the local repository;
+`{"commit": "<full commit ID>"}`: 40 lowercase hex, or 64 in a SHA-256 repository.
+The before preview names a commit available in the local repository;
 the after preview must name `HEAD`. The server asserts which commit it built; hep cannot
 independently verify that claim. All proofs must stay unchanged during capture (exit 6).
 The covered paths (`--covered`: directories or files relative to the repository root; default `.`) must

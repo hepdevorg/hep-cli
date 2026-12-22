@@ -123,6 +123,14 @@ func sum(body []byte) string {
 func newApprovalsFixture(t *testing.T) *approvalsFixture {
 	t.Helper()
 
+	return newApprovalsFixtureIn(t, "sha1")
+}
+
+// newApprovalsFixtureIn is the fixture with a repository of Git's object
+// format: sha1 or sha256.
+func newApprovalsFixtureIn(t *testing.T, format string) *approvalsFixture {
+	t.Helper()
+
 	f := &approvalsFixture{
 		t: t, home: t.TempDir(), calls: make(chan apiCall, 256), key: approvalsKey,
 		answers: map[string]string{}, status: map[string]int{},
@@ -132,7 +140,7 @@ func newApprovalsFixture(t *testing.T) *approvalsFixture {
 	f.clock.Store(time.Date(2026, 11, 25, 12, 0, 0, 0, time.UTC).UnixNano())
 
 	f.mkdir(f.repo)
-	f.git("init", "-q", "-b", "main")
+	f.git("init", "-q", "-b", "main", "--object-format="+format)
 	f.git("remote", "add", "origin", "https://github.com/acme/site.git")
 	f.write(filepath.Join(f.repo, "web", "page.txt"), "first\n")
 	f.write(filepath.Join(f.repo, "README"), "site\n")
