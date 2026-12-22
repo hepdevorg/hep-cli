@@ -213,6 +213,13 @@ func claudeImports(body []byte) []string {
 		paragraph = paragraph[:0]
 	}
 
+	// interrupt ends a paragraph, but not HTML, which goes on to a blank line.
+	interrupt := func() {
+		if !slices.ContainsFunc(paragraph, func(line string) bool { return strings.Contains(line, "<") }) {
+			flush()
+		}
+	}
+
 	for n, line := range strings.Split(strings.ReplaceAll(string(body), "\r\n", "\n"), "\n") {
 		if skipUntil != nil {
 			if skipUntil(line) {
@@ -231,17 +238,17 @@ func claudeImports(body []byte) []string {
 			// Front matter.
 			skipUntil = func(next string) bool { return strings.TrimSpace(next) == "---" }
 		case codeFence.MatchString(text):
-			flush()
+			interrupt()
 
 			skipUntil = fenceEnd(line, codeFence.FindString(text))
 		case strings.Contains(line, "<!--"):
-			flush()
+			interrupt()
 
 			if !strings.Contains(line[strings.LastIndex(line, "<!--"):], "-->") {
 				skipUntil = func(next string) bool { return strings.Contains(next, "-->") }
 			}
 		case rawHTML.MatchString(line):
-			flush()
+			interrupt()
 
 			closing := "</" + strings.ToLower(rawHTML.FindStringSubmatch(line)[1])
 			if !strings.Contains(strings.ToLower(line), closing) {

@@ -260,22 +260,24 @@ func TestBrainSyncImportsPastWhatClaudeSkips(t *testing.T) {
 	env, root := personalBrain(t, &personal)
 
 	for text, skipped := range map[string]bool{
-		"<instructions>\n@AGENTS.md\n</instructions>\n":  true,
-		"<pre>\n\n@AGENTS.md\n</pre>\n":                  true,
-		"See ``@AGENTS.md`` for more\n":                  true,
-		"`a\n@AGENTS.md b`\n":                            true,
-		"<!-- never closed\n\n@AGENTS.md\n":              true,
-		"<!-- a --> <!-- b\n@AGENTS.md\n-->\n":           true,
-		"x*@AGENTS.md\n":                                 true,
-		"# Title\n    @AGENTS.md\n":                      true,
-		"> ```\n> @AGENTS.md\n> ```\n":                   true,
-		"- ```\n  @AGENTS.md\n  ```\n":                   true,
-		"---\nx: @AGENTS.md\n---\n":                      true,
-		"[a]: @AGENTS.md\n":                              true,
-		"<b>Read</b>\r\n\r\n@AGENTS.md\r\n":              false,
-		"<!-- note -->\n@AGENTS.md\n":                    false,
-		"`foo` and **@AGENTS.md**\n":                     false,
-		"```\ncode\n```\n- see @AGENTS.md, then @b.md\n": false,
+		"<instructions>\n@AGENTS.md\n</instructions>\n": true,
+		"<pre>\n\n@AGENTS.md\n</pre>\n":                 true,
+		"See ``@AGENTS.md`` for more\n":                 true,
+		"`a\n@AGENTS.md b`\n":                           true,
+		"<!-- never closed\n\n@AGENTS.md\n":             true,
+		"<!-- a --> <!-- b\n@AGENTS.md\n-->\n":          true,
+		"x*@AGENTS.md\n":                                true,
+		"# Title\n    @AGENTS.md\n":                     true,
+		"> ```\n> @AGENTS.md\n> ```\n":                  true,
+		"- ```\n  @AGENTS.md\n  ```\n":                  true,
+		"---\nx: @AGENTS.md\n---\n":                     true,
+		"[a]: @AGENTS.md\n":                             true,
+		"<instructions>\n<!-- shared rules -->\n@AGENTS.md\n\nMore.\n</instructions>\n": true,
+		"<div>\n```\n```\n@AGENTS.md\n</div>\n":                                         true,
+		"<b>Read</b>\r\n\r\n@AGENTS.md\r\n":                                             false,
+		"<!-- note -->\n@AGENTS.md\n":                                                   false,
+		"`foo` and **@AGENTS.md**\n":                                                    false,
+		"```\ncode\n```\n- see @AGENTS.md, then @b.md\n":                                false,
 	} {
 		brainFile(t, root, "CLAUDE.md", text)
 		brainExecute(t, env, "", exit.OK, "sync")
@@ -283,5 +285,57 @@ func TestBrainSyncImportsPastWhatClaudeSkips(t *testing.T) {
 		if got := strings.Contains(brainRead(t, root, "CLAUDE.local.md"), "@AGENTS.md"); got != skipped {
 			t.Errorf("CLAUDE.md %q: imported = %v, want %v", text, got, skipped)
 		}
+	}
+}
+
+// TestBrainSyncRemovesWithdrawnGuidance: guidance Brain no longer returns leaves
+// the person's file even once Git stops ignoring it.
+func TestBrainSyncRemovesWithdrawnGuidance(t *testing.T) {
+	personal := "Private guidance."
+	env, root := personalBrain(t, &personal)
+
+	brainFile(t, root, "CLAUDE.local.md", "mine\n")
+	brainExecute(t, env, "", exit.OK, "sync")
+
+	if got := brainRead(t, root, "CLAUDE.local.md"); !strings.Contains(got, personal) {
+		t.Fatalf("CLAUDE.local.md = %q", got)
+	}
+
+	withdrawn := personal
+	personal = ""
+
+	brainFile(t, root, ".gitignore", "")
+	brainExecute(t, env, "", exit.OK, "sync")
+
+	if got := brainRead(
+		t,
+		root,
+		"CLAUDE.local.md",
+	); strings.Contains(got, withdrawn) ||
+		!strings.HasPrefix(got, "mine\n") {
+		t.Errorf("CLAUDE.local.md = %q", got)
+	}
+}
+
+// TestBrainSyncLeavesUnignoredImport: once Git stops ignoring the person's file,
+// sync keeps the import hep put there, and has nothing to ask for.
+func TestBrainSyncLeavesUnignoredImport(t *testing.T) {
+	personal := ""
+	env, root := personalBrain(t, &personal)
+
+	brainFile(t, root, "CLAUDE.local.md", "mine\n")
+	brainExecute(t, env, "", exit.OK, "sync")
+
+	want := brainRead(t, root, "CLAUDE.local.md")
+	if !strings.Contains(want, "@AGENTS.md") {
+		t.Fatalf("CLAUDE.local.md = %q", want)
+	}
+
+	brainFile(t, root, ".gitignore", "")
+
+	out, stderr := brainExecute(t, env, "", exit.OK, "sync")
+	if got := brainRead(t, root, "CLAUDE.local.md"); got != want || !strings.Contains(out, "up to date") ||
+		strings.Contains(stderr, "add a line") {
+		t.Errorf("sync = %q, %q; CLAUDE.local.md = %q, want %q", out, stderr, got, want)
 	}
 }
