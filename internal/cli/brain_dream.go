@@ -73,8 +73,6 @@ func (c *brainCommands) dream(name, short string) *cobra.Command {
 	case "dream-history":
 		flags.StringVar(&input.Before, "before", "", "Continue from the previous page's next run UUID")
 		flags.IntVar(&limit, "limit", 0, "Maximum runs to return (1–50)")
-	case "dream-run":
-		cmd.Long = short + ". Sign in and pipe scope and a stable operation_id UUID as JSON using --stdin."
 	case "dream-review":
 		cmd.Long = short + ". As owner, pipe scope, run_id, zero-based suggestion, verdict and optional rehearsed " +
 			"as JSON using --stdin."
