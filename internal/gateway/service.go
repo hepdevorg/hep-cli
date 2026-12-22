@@ -301,8 +301,15 @@ func (s *Service) PlanInstall(ctx context.Context, request InstallRequest) (*Ins
 				return nil, err
 			}
 
-			if input.ClaudeContextSet, err = manifest.personalClaudeContext(settings); err != nil {
-				return nil, err
+			input.ClaudeContextSet = false
+
+			for _, file := range []string{settings, claudeSharedSettings(s.Cwd)} {
+				set, err := manifest.personalClaudeContext(file)
+				if err != nil {
+					return nil, err
+				}
+
+				input.ClaudeContextSet = input.ClaudeContextSet || set
 			}
 		}
 
@@ -529,6 +536,11 @@ func (s *Service) Apply(plan *InstallPlan) (err error) {
 		}
 
 		install.Files = harness.records
+
+		// An install that manages nothing any more is none.
+		if len(install.Files) == 0 && len(install.Packages) == 0 {
+			delete(manifest.Installs, key)
+		}
 
 		err := manifest.save(s.Dir)
 		harness.Kept, manifest.spared = append(harness.Kept, manifest.spared...), nil

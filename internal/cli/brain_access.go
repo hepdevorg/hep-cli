@@ -36,11 +36,14 @@ type brainAccessReport struct {
 	Error string   `json:"error,omitempty"`
 	Drift []string `json:"drift"`
 	// Kept are backups hep leaves for the person to compare and remove.
-	Kept      []gateway.KeptBackup `json:"kept,omitempty"`
-	Tools     []gateway.BrainTool  `json:"tools"`
-	Installed bool                 `json:"installed"`
-	Changed   bool                 `json:"changed,omitempty"`
-	DryRun    bool                 `json:"dry_run,omitempty"`
+	Kept []gateway.KeptBackup `json:"kept,omitempty"`
+	// RemovedFrom are the settings files of an earlier install in another
+	// configuration directory, which lose hep's rules.
+	RemovedFrom []string            `json:"removed_from,omitempty"`
+	Tools       []gateway.BrainTool `json:"tools"`
+	Installed   bool                `json:"installed"`
+	Changed     bool                `json:"changed,omitempty"`
+	DryRun      bool                `json:"dry_run,omitempty"`
 }
 
 type brainAccessFlags struct {
@@ -138,7 +141,10 @@ func installBrainAccess(ctx context.Context, env *Env, cmd *cobra.Command, flags
 		return err
 	}
 
-	if !jsonOutput(cmd) {
+	report.RemovedFrom = leftFiles(plan.Plans, report.File)
+	asks := !flags.dryRun && !flags.yes && plan.Changed() && run.interactive()
+
+	if asks || !jsonOutput(cmd) {
 		run.printBrainAccessPlan(report)
 	}
 
@@ -147,11 +153,24 @@ func installBrainAccess(ctx context.Context, env *Env, cmd *cobra.Command, flags
 	}
 
 	if !plan.Changed() {
+		// The person may have taken a rule over: hep's record follows.
+		if report.Installed {
+			if err = run.service.Apply(plan); err != nil {
+				return err
+			}
+
+			run.printKept(plan.Plans)
+
+			if report, err = run.brainAccess(); err != nil {
+				return err
+			}
+		}
+
 		return run.printBrainAccessDone(report, "Nothing to change.")
 	}
 
 	if !flags.yes {
-		if !run.interactive() {
+		if !asks {
 			return exit.New(exit.Usage, "this changes what Claude Code may do without asking; review the rules with "+
 				"--dry-run, then add --yes")
 		}
@@ -177,6 +196,7 @@ func installBrainAccess(ctx context.Context, env *Env, cmd *cobra.Command, flags
 	}
 
 	report.Changed, report.Kept = true, plan.Plans[0].Kept
+	report.RemovedFrom = leftFiles(plan.Plans, report.File)
 
 	home, err := run.service.Source.Home()
 	if err != nil {
@@ -194,6 +214,22 @@ func installBrainAccess(ctx context.Context, env *Env, cmd *cobra.Command, flags
 		report,
 		"Updated "+run.home(report.File)+". Start a new Claude Code session to use it.",
 	)
+}
+
+// leftFiles are the settings files other than file that the plans take hep's
+// rules out of: an earlier install's, in another configuration directory.
+func leftFiles(plans []gateway.HarnessPlan, file string) []string {
+	var files []string
+
+	for _, plan := range plans {
+		for _, change := range plan.Changes {
+			if change.Path != file {
+				files = append(files, change.Path)
+			}
+		}
+	}
+
+	return files
 }
 
 // brainAccessInstall is hep's record of the rules, or nil.
@@ -233,6 +269,11 @@ func (r *gatewayRun) printBrainAccessPlan(report *brainAccessReport) {
 
 	for _, tool := range report.Tools {
 		fmt.Fprintf(w, "  %s: %s\n", tool.Rule, planBrainTool(tool))
+	}
+
+	for _, file := range report.RemovedFrom {
+		fmt.Fprintf(w, "hep keeps these rules in one Claude Code configuration, so it removes its own from %s\n",
+			r.home(file))
 	}
 }
 
@@ -388,7 +429,8 @@ func brainAccessStatus(_ context.Context, env *Env, cmd *cobra.Command, envName 
 	}
 
 	return report, func() {
-		state := "not set up; `hep install brain --harness claude-code` lets it read Brain without asking"
+		state := "not set up; `hep install brain --harness claude-code --env " + report.Env +
+			"` lets it read Brain without asking"
 
 		switch {
 		case report.Error != "":

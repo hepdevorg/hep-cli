@@ -157,9 +157,131 @@ func TestBrainSyncImportFollowsCheckout(t *testing.T) {
 		t.Fatalf("CLAUDE.local.md = %q", got)
 	}
 
-	// Without personal guidance nothing hides AGENTS.md.
+	// Without personal guidance or text of the person's the file goes, and with
+	// it what hides AGENTS.md.
 	personal = ""
 
 	brainExecute(t, env, "", exit.OK, "sync")
 	brainMissing(t, root, "CLAUDE.local.md")
+}
+
+// TestBrainSyncImportBesideOwnText: the person's own CLAUDE.local.md hides
+// AGENTS.md too, so without personal guidance it gets a block with the import
+// alone, which goes once it is no longer needed.
+func TestBrainSyncImportBesideOwnText(t *testing.T) {
+	const importOnly = "<!-- hep-brain:begin etag=local -->\n@AGENTS.md\n<!-- hep-brain:end -->\n"
+
+	personal := ""
+	env, root := personalBrain(t, &personal)
+
+	sync := func(want string) {
+		t.Helper()
+
+		if out, _ := brainExecute(t, env, "", exit.OK, "sync", "--dry-run"); !strings.Contains(out, "would change") {
+			t.Errorf("--dry-run: %s", out)
+		}
+
+		brainExecute(t, env, "", exit.OK, "sync")
+
+		if got := brainRead(t, root, "CLAUDE.local.md"); got != want {
+			t.Fatalf("CLAUDE.local.md = %q, want %q", got, want)
+		}
+
+		if out, _ := brainExecute(t, env, "", exit.OK, "sync", "--dry-run"); !strings.Contains(out, "up to date") {
+			t.Errorf("a second sync would change something: %s", out)
+		}
+
+		brainExecute(t, env, "", exit.OK, "sync", "--check")
+	}
+
+	brainFile(t, root, "CLAUDE.local.md", "mine\n")
+	sync("mine\n\n" + importOnly)
+
+	personal = "only me"
+
+	sync("mine\n\n" + importedBlock)
+
+	personal = ""
+
+	sync("mine\n\n" + importOnly)
+
+	brainFile(t, root, "CLAUDE.md", "@AGENTS.md\n")
+	sync("mine\n\n")
+
+	if err := os.Remove(filepath.Join(root, "CLAUDE.md")); err != nil {
+		t.Fatal(err)
+	}
+
+	sync("mine\n\n" + importOnly)
+
+	// The person's text goes: the block does not keep the file.
+	brainFile(t, root, "CLAUDE.local.md", importOnly)
+	brainExecute(t, env, "", exit.OK, "sync")
+	brainMissing(t, root, "CLAUDE.local.md")
+
+	// Nor does hep touch a file Git does not ignore.
+	brainFile(t, root, ".gitignore", "")
+	brainFile(t, root, "CLAUDE.local.md", "mine\n")
+
+	if _, stderr := brainExecute(t, env, "", exit.OK, "sync"); !strings.Contains(stderr, "add a line with @AGENTS.md") {
+		t.Errorf("no word on what hides AGENTS.md: %q", stderr)
+	}
+
+	if got := brainRead(t, root, "CLAUDE.local.md"); got != "mine\n" {
+		t.Errorf("CLAUDE.local.md = %q", got)
+	}
+}
+
+// TestBrainSyncImportThroughNewLink: a CLAUDE.md linked to the AGENTS.md this
+// sync creates loads it, so the first sync already leaves the import out.
+func TestBrainSyncImportThroughNewLink(t *testing.T) {
+	personal := "only me"
+	env, root := personalBrain(t, &personal)
+
+	if err := os.Symlink("AGENTS.md", filepath.Join(root, "CLAUDE.md")); err != nil {
+		t.Fatal(err)
+	}
+
+	brainExecute(t, env, "", exit.OK, "sync")
+
+	if got := brainRead(t, root, "CLAUDE.local.md"); strings.Contains(got, "@AGENTS.md") {
+		t.Errorf("CLAUDE.local.md = %q", got)
+	}
+
+	if out, _ := brainExecute(t, env, "", exit.OK, "sync", "--dry-run"); !strings.Contains(out, "up to date") {
+		t.Errorf("a second sync would change something: %s", out)
+	}
+}
+
+// TestBrainSyncImportsPastWhatClaudeSkips: text that only looks like an import
+// to Claude Code 2.1.353, or may not be one, does not stand in for it.
+func TestBrainSyncImportsPastWhatClaudeSkips(t *testing.T) {
+	personal := "only me"
+	env, root := personalBrain(t, &personal)
+
+	for text, skipped := range map[string]bool{
+		"<instructions>\n@AGENTS.md\n</instructions>\n":  true,
+		"<pre>\n\n@AGENTS.md\n</pre>\n":                  true,
+		"See ``@AGENTS.md`` for more\n":                  true,
+		"`a\n@AGENTS.md b`\n":                            true,
+		"<!-- never closed\n\n@AGENTS.md\n":              true,
+		"<!-- a --> <!-- b\n@AGENTS.md\n-->\n":           true,
+		"x*@AGENTS.md\n":                                 true,
+		"# Title\n    @AGENTS.md\n":                      true,
+		"> ```\n> @AGENTS.md\n> ```\n":                   true,
+		"- ```\n  @AGENTS.md\n  ```\n":                   true,
+		"---\nx: @AGENTS.md\n---\n":                      true,
+		"[a]: @AGENTS.md\n":                              true,
+		"<b>Read</b>\r\n\r\n@AGENTS.md\r\n":              false,
+		"<!-- note -->\n@AGENTS.md\n":                    false,
+		"`foo` and **@AGENTS.md**\n":                     false,
+		"```\ncode\n```\n- see @AGENTS.md, then @b.md\n": false,
+	} {
+		brainFile(t, root, "CLAUDE.md", text)
+		brainExecute(t, env, "", exit.OK, "sync")
+
+		if got := strings.Contains(brainRead(t, root, "CLAUDE.local.md"), "@AGENTS.md"); got != skipped {
+			t.Errorf("CLAUDE.md %q: imported = %v, want %v", text, got, skipped)
+		}
+	}
 }

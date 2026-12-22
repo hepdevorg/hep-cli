@@ -296,3 +296,128 @@ func TestBrainAccessIsOnlyByName(t *testing.T) {
 		t.Errorf("left:\n%s", f.read(claudeSettingsFile))
 	}
 }
+
+// TestBrainAccessShowsRulesBeforeAsking: also with --json, whose document alone
+// is on stdout.
+func TestBrainAccessShowsRulesBeforeAsking(t *testing.T) {
+	t.Parallel()
+
+	f := newFixture(t)
+	f.terminal = true
+
+	stdout, stderr, code := f.run("y\n", "install", "brain", "--harness", "claude-code", "--json")
+	question := strings.Index(stderr, "Change these permissions?")
+
+	if code != 0 || question < 0 || !sonic.ConfigStd.Valid([]byte(stdout)) {
+		t.Fatalf("install --json = %d, %q, %q", code, stdout, stderr)
+	}
+
+	for _, rule := range brainReadRules {
+		if at := strings.Index(stderr, rule); at < 0 || at > question {
+			t.Errorf("asked before showing %s: %q", rule, stderr)
+		}
+	}
+}
+
+// TestBrainAccessLetsGo: once the person's own rules replace hep's, a re-install
+// forgets hep's, so nothing is reported and uninstall leaves theirs.
+func TestBrainAccessLetsGo(t *testing.T) {
+	t.Parallel()
+
+	own := `{"permissions": {"allow": ["` + brainReadRules[0] + `"]}}`
+
+	for name, settings := range map[string]string{
+		"denied":          `{"permissions": {"deny": ["mcp__*"]}}`,
+		"allowed broadly": `{"permissions": {"allow": ["mcp__plugin_hep-qa_hepm__*"]}}`,
+	} {
+		t.Run(name, func(t *testing.T) {
+			t.Parallel()
+
+			f := newFixture(t)
+			f.mustRun("", "install", "brain", "--harness", "claude-code", "--yes")
+			f.write(claudeSettingsFile, settings)
+			f.mustRun("", "install", "brain", "--harness", "claude-code", "--yes")
+
+			if f.read(claudeSettingsFile) != settings {
+				t.Errorf("settings:\n%s", f.read(claudeSettingsFile))
+			}
+
+			if status := f.mustRun("", "status"); strings.Contains(status, "modified") {
+				t.Errorf("status:\n%s", status)
+			}
+
+			if row := f.brainAccessRow(); row.State == "failed" || row.State == "unavailable" {
+				t.Errorf("doctor = %+v", row)
+			}
+
+			f.write(claudeSettingsFile, own)
+			f.mustRun("", "uninstall", "brain", "--yes")
+
+			if f.read(claudeSettingsFile) != own {
+				t.Errorf("uninstall took the person's rule:\n%s", f.read(claudeSettingsFile))
+			}
+		})
+	}
+
+	// One rule moved to deny: hep keeps the other three.
+	f := newFixture(t)
+	f.mustRun("", "install", "brain", "--harness", "claude-code", "--yes")
+	f.write(claudeSettingsFile, `{"permissions": {"deny": ["`+brainReadRules[0]+`"], "allow": ["`+
+		strings.Join(brainReadRules[1:], `", "`)+`"]}}`)
+	f.mustRun("", "install", "brain", "--harness", "claude-code", "--yes")
+
+	if status := f.mustRun("", "status"); strings.Contains(status, "modified") {
+		t.Errorf("status:\n%s", status)
+	}
+
+	f.mustRun("", "uninstall", "brain", "--yes")
+
+	if body := f.read(claudeSettingsFile); strings.Contains(body, brainReadRules[1]) ||
+		!strings.Contains(body, brainReadRules[0]) {
+		t.Errorf("after uninstall:\n%s", body)
+	}
+}
+
+// TestBrainAccessMovesConfiguration: installing for another CLAUDE_CONFIG_DIR
+// says, before it asks, which file loses hep's rules.
+func TestBrainAccessMovesConfiguration(t *testing.T) {
+	t.Parallel()
+
+	f := newFixture(t)
+	f.mustRun("", "install", "brain", "--harness", "claude-code", "--yes")
+
+	f.env = map[string]string{"CLAUDE_CONFIG_DIR": f.path("work")}
+	f.terminal = true
+
+	const leaves = "removes its own from ~/" + claudeSettingsFile
+
+	_, stderr, code := f.run("n\n", "install", "brain", "--harness", "claude-code")
+	if at := strings.Index(stderr, leaves); code != 0 || at < 0 || at > strings.Index(stderr, "Change these") {
+		t.Errorf("declined = %d, %q", code, stderr)
+	}
+
+	if len(f.allowed(claudeSettingsFile)) != 4 {
+		t.Error("declining changed the first configuration")
+	}
+
+	stdout := f.mustRun("", "install", "brain", "--harness", "claude-code", "--yes", "--json")
+	if !strings.Contains(stdout, `"removed_from"`) || !strings.Contains(stdout, f.path(claudeSettingsFile)) {
+		t.Errorf("--json does not name the file: %s", stdout)
+	}
+
+	if f.exists(claudeSettingsFile) || len(f.allowed("work/settings.json")) != 4 {
+		t.Error("the rules did not move")
+	}
+}
+
+// TestBrainAccessHintNamesEnvironment: following status's hint sets up the
+// environment status was about.
+func TestBrainAccessHintNamesEnvironment(t *testing.T) {
+	t.Parallel()
+
+	f := newFixture(t)
+	if status := f.mustRun("", "status"); !strings.Contains(status,
+		"`hep install brain --harness claude-code --env qa`") {
+		t.Errorf("status:\n%s", status)
+	}
+}

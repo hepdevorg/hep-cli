@@ -519,23 +519,53 @@ func (c *brainCommands) personalChange(
 		if err != nil {
 			return brainFileChange{}, err
 		}
+	}
 
-		imports, err := checkout.hiddenAgents(output, file, block, committed)
-		if err != nil {
-			return brainFileChange{}, err
-		}
-
-		if imports != "" {
-			block, err = brainBlock(personal.ETag, imports+"\n"+personal.Personal, "")
-			if err != nil {
-				return brainFileChange{}, err
-			}
-		}
+	if block, err = c.importAgents(cmd, checkout, personal, output, file, block, committed); err != nil {
+		return brainFileChange{}, err
 	}
 
 	c.warnBrainExcludes(cmd, personal.IgnoredExcludes, len(input.cfg.Exclude), localStart)
 
 	return planBrainBlock(output, file, block, "", false)
+}
+
+// importAgents is the personal block, block without imports, with the imports
+// that keep the shared instructions visible to Claude Code. Next to a person's
+// own text it can hold nothing else.
+func (c *brainCommands) importAgents(
+	cmd *cobra.Command,
+	checkout *brainCheckoutFS,
+	personal brainclient.Rendered,
+	output string,
+	file brainCheckoutFile,
+	block []byte,
+	committed []brainFileChange,
+) ([]byte, error) {
+	imports, err := checkout.hiddenAgents(output, file, block, committed)
+	if err != nil || imports == "" {
+		return block, err
+	}
+
+	if block != nil {
+		return brainBlock(personal.ETag, imports+"\n"+personal.Personal, "")
+	}
+
+	// The person's own file may be committed: hep then leaves it alone.
+	err = checkout.canWritePersonal(cmd.Context(), c.env, output)
+	if exit.CodeOf(err) == exit.Usage {
+		c.env.warnOnce(cmd.ErrOrStderr())("Claude Code ignores AGENTS.md because of " + output +
+			", which hep leaves alone unless Git ignores it; add a line with " +
+			strings.Join(strings.Fields(imports), " and ") + " to it yourself")
+
+		return nil, nil
+	}
+
+	if err != nil {
+		return nil, err
+	}
+
+	return brainBlock(personal.ETag, imports, "")
 }
 
 func (c *brainCommands) readGlobalBrainConfig() (brainCheckoutFile, error) {

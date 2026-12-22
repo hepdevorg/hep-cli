@@ -498,11 +498,14 @@ instructions go only into the managed block in the gitignored
 `CLAUDE.local.md`. If you set `outputs.local` to a different Markdown path in a
 personal configuration, ignore that path in Git before syncing.
 
-Claude Code ignores `AGENTS.md` in a checkout that has a `CLAUDE.local.md`. So when
-personal instructions are written there, the managed block also imports the shared
-file with `@AGENTS.md` (and `.claude/AGENTS.md`, if you have one), unless a
-`CLAUDE.md` or your own text already does. A later sync removes the import when it
-is no longer needed. The same applies when `outputs.local` is `CLAUDE.md` or
+Claude Code ignores `AGENTS.md` in a checkout that has a `CLAUDE.local.md` with text
+in it. So the managed block there also imports the shared file with `@AGENTS.md` (and
+`.claude/AGENTS.md`, if you have one), unless a `CLAUDE.md` or your own text clearly
+does. If you keep your own `CLAUDE.local.md` and have no personal instructions, the
+block holds only the import. Sync never creates the file just for that, and removes
+the import when it is no longer needed. If Git doesn't ignore the file, sync leaves it
+alone and tells you which line to add. When sync can't tell whether some text is an
+import, it adds its own: Claude Code reads a file only once. The same applies when `outputs.local` is `CLAUDE.md` or
 `.claude/CLAUDE.md`. If you start Claude Code in a subdirectory, the import is
 outside its working directory: Claude Code asks once whether to allow it, and
 `claude -p` skips it until you do.
@@ -1138,12 +1141,18 @@ little room to work in those, and a very small value would stop every other mode
 Claude models keep their own windows. Two cases differ:
 
 - With `DISABLE_COMPACT` on, Claude Code applies the setting to Claude models too. hep then leaves
-  it out and says so.
+  it out and says so. It looks in the environment and the settings it installs into, and for a
+  project install also in your user settings and the project's shared ones.
 - A Claude model newer than your Claude Code is one it does not recognise. Run `claude update`.
 
-A value you set yourself stays, whether you set it before or after the install, in the settings or
-in the environment, and even with `--force`. Remove yours from the settings to get hep's back at the
-next refresh.
+A value you put in the settings yourself stays, before or after the install, and even with `--force`.
+Remove it to get hep's back at the next refresh.
+
+Claude Code prefers its settings to your shell's environment. If you export the variable before the
+install, hep writes none. **If you export it later, hep's value still wins** until you run the refresh
+(`--models-only`) in that shell, outside Claude Code; hep then removes its own. The plugin's automatic
+refresh runs inside Claude Code, where your export can't be told from the settings, so it keeps hep's
+value. To be sure, set your value in the settings instead.
 
 #### Brain reads without asking
 
@@ -1168,7 +1177,9 @@ first; without a terminal it needs `--yes`. **`hep install` never does this for 
 
 A rule you already have stays yours, and uninstall leaves it. When a deny or ask rule of yours
 covers a tool, hep adds none for it and names your rule. If you remove a rule hep added, the next
-install exits 4; `--force` adds it back. Other harnesses are refused (exit 6). `hep status` lists
+install exits 4; `--force` adds it back. If you replace hep's rules with your own, the next install forgets hep's. hep
+keeps the rules in one Claude Code configuration: with another `CLAUDE_CONFIG_DIR` the install names
+the file it removes them from. Other harnesses are refused (exit 6). `hep status` lists
 the four tools (`brain` with `--json`: `file`, `installed`, `drift`, and `tools` with `state`
 `allowed`, `asks`, `denied` or `not_set`, and `managed` for hep's own rules).
 

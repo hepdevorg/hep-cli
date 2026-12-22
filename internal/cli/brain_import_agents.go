@@ -22,13 +22,9 @@ var (
 // claudeImportHops is how deep Claude Code follows imports.
 const claudeImportHops = 4
 
-var (
-	// claudeImport is an import: an @path that starts a word, whose spaces are
-	// escaped.
-	claudeImport = regexp.MustCompile(`(?:^|[\s*_])@((?:\\ |[^\s\\])+)`)
-	codeSpan     = regexp.MustCompile("`[^`]*`")
-	htmlComment  = regexp.MustCompile(`(?s)<!--.*?-->`)
-)
+// claudeImport is an import: an @path that starts a word, also an
+// emphasised one, whose spaces are escaped.
+var claudeImport = regexp.MustCompile(`(?:^|\s)[*_]*@((?:\\ |[^\s\\])+)`)
 
 // instructionView is the checkout's files as a sync leaves them: its planned
 // changes over what is there.
@@ -39,9 +35,10 @@ type instructionView struct {
 
 // hiddenAgents are the import lines the personal block in output needs so
 // Claude Code still reads the checkout's AGENTS.md files, which it ignores
-// next to its own instruction files; empty when it reads them anyway. current
-// is output's content, block the personal block without imports, and changes
-// the sync's other writes.
+// next to its own instruction files; empty when it reads them anyway, or when
+// output is left without any text. current is output's content, block the
+// personal block without imports (nil: none), and changes the sync's other
+// writes.
 func (c *brainCheckoutFS) hiddenAgents(
 	output string,
 	current brainCheckoutFile,
@@ -71,6 +68,15 @@ func (c *brainCheckoutFS) hiddenAgents(
 
 	if change.path == "" {
 		view.planned[output] = current.bytes
+	}
+
+	body, err := view.read(output)
+	if err != nil && !errors.Is(err, fs.ErrNotExist) {
+		return "", err
+	}
+
+	if len(bytes.TrimSpace(body)) == 0 {
+		return "", nil
 	}
 
 	loaded := map[string]int{}
@@ -131,8 +137,27 @@ func (v instructionView) identity(path string) string {
 	}
 
 	resolved, err := filepath.EvalSymlinks(filepath.Join(root, path))
-	if errors.Is(err, os.ErrNotExist) {
-		return path
+
+	// A link to a file the sync creates resolves only once it is there.
+	for range claudeImportHops {
+		if !errors.Is(err, os.ErrNotExist) {
+			break
+		}
+
+		target, linkErr := os.Readlink(filepath.Join(root, path))
+		if linkErr != nil {
+			return path
+		}
+
+		if !filepath.IsAbs(target) {
+			target = filepath.Join(root, filepath.Dir(path), target)
+		}
+
+		if path, linkErr = filepath.Rel(root, target); linkErr != nil || !filepath.IsLocal(path) {
+			return path
+		}
+
+		resolved, err = filepath.EvalSymlinks(target)
 	}
 
 	relative, relErr := filepath.Rel(root, resolved)
@@ -173,37 +198,163 @@ func (v instructionView) load(path string, hops int, loaded map[string]int) {
 	}
 }
 
-// claudeImports are the paths body imports. Claude Code skips HTML comments,
-// code spans and code blocks.
+// claudeImports are the paths body surely imports. Claude Code skips HTML, code
+// spans and code blocks; text this cannot tell apart from those counts as no
+// import, because Claude Code reads a file imported twice once.
 func claudeImports(body []byte) []string {
 	var (
-		paths []string
-		fence string
-		blank = true
+		paths     []string
+		paragraph []string
+		skipUntil func(line string) bool
 	)
 
-	for line := range strings.Lines(htmlComment.ReplaceAllString(string(body), "")) {
-		text := strings.TrimSpace(line)
-		indented := strings.HasPrefix(line, "    ") || strings.HasPrefix(line, "\t")
+	flush := func() {
+		paths = append(paths, paragraphImports(paragraph)...)
+		paragraph = paragraph[:0]
+	}
+
+	for n, line := range strings.Split(strings.ReplaceAll(string(body), "\r\n", "\n"), "\n") {
+		if skipUntil != nil {
+			if skipUntil(line) {
+				skipUntil = nil
+			}
+
+			continue
+		}
+
+		text := blockPrefix.ReplaceAllString(line, "")
 
 		switch {
-		case fence != "":
-			if strings.HasPrefix(text, fence) && strings.Trim(text, fence[:1]) == "" {
-				fence = ""
+		case strings.TrimSpace(text) == "":
+			flush()
+		case n == 0 && strings.TrimSpace(line) == "---":
+			// Front matter.
+			skipUntil = func(next string) bool { return strings.TrimSpace(next) == "---" }
+		case codeFence.MatchString(text):
+			flush()
+
+			skipUntil = fenceEnd(line, codeFence.FindString(text))
+		case strings.Contains(line, "<!--"):
+			flush()
+
+			if !strings.Contains(line[strings.LastIndex(line, "<!--"):], "-->") {
+				skipUntil = func(next string) bool { return strings.Contains(next, "-->") }
 			}
-		case strings.HasPrefix(text, "```"), strings.HasPrefix(text, "~~~"):
-			fence = text[:len(text)-len(strings.TrimLeft(text, text[:1]))]
-		case indented && blank:
-			// An indented code block continues until a line that is not indented.
-			continue
+		case rawHTML.MatchString(line):
+			flush()
+
+			closing := "</" + strings.ToLower(rawHTML.FindStringSubmatch(line)[1])
+			if !strings.Contains(strings.ToLower(line), closing) {
+				skipUntil = func(next string) bool { return strings.Contains(strings.ToLower(next), closing) }
+			}
 		default:
-			for _, match := range claudeImport.FindAllStringSubmatch(codeSpan.ReplaceAllString(text, " "), -1) {
-				path, _, _ := strings.Cut(strings.ReplaceAll(match[1], `\ `, " "), "#")
-				paths = append(paths, strings.TrimRight(path, ".,;:!?*_"))
+			paragraph = append(paragraph, line)
+		}
+	}
+
+	flush()
+
+	return paths
+}
+
+var (
+	// blockPrefix is the indentation, quote and list markers before a line's text.
+	blockPrefix = regexp.MustCompile(`^(?:\s|>|[-*+]\s|\d{1,9}[.)]\s)*`)
+	codeFence   = regexp.MustCompile("^(?:`{3,}|~{3,})")
+	// rawHTML starts HTML that a blank line does not end. A declaration has no
+	// name, so it hides the rest of the file.
+	rawHTML   = regexp.MustCompile(`(?i)<(pre|script|style|textarea|[?!])`)
+	backticks = regexp.MustCompile("`+")
+	// indentedCode can start a code block, also right below a heading.
+	indentedCode = regexp.MustCompile(`^(?: {4}| {0,3}\t)`)
+)
+
+// fenceEnd reports the line that closes the code block line opened with fence.
+func fenceEnd(line, fence string) func(string) bool {
+	before, _, _ := strings.Cut(line, fence)
+	quoted := strings.Contains(before, ">")
+
+	return func(next string) bool {
+		text := strings.TrimLeft(next, " \t")
+		if quoted {
+			text = strings.TrimLeft(next, "> \t")
+		}
+
+		return len(next)-len(text) <= len(before)+3 && strings.HasPrefix(text, fence) &&
+			strings.Trim(text, fence[:1]+" \t") == ""
+	}
+}
+
+// paragraphImports are the imports of the lines between two blank ones. One
+// counts only outside the code spans of both its line and the whole paragraph,
+// which a list can split.
+func paragraphImports(lines []string) []string {
+	paragraph := strings.Join(lines, "\n")
+	if strings.Contains(paragraph, "<") {
+		return nil
+	}
+
+	outside := importPaths(withoutCode(paragraph))
+
+	var paths []string
+
+	for _, line := range lines {
+		// A link definition is not text.
+		if strings.Contains(line, "]:") || indentedCode.MatchString(line) {
+			continue
+		}
+
+		for _, path := range importPaths(withoutCode(line)) {
+			if slices.Contains(outside, path) {
+				paths = append(paths, path)
+			}
+		}
+	}
+
+	return paths
+}
+
+// withoutCode is text without its code spans, up to a run of backticks that
+// closes nowhere.
+func withoutCode(text string) string {
+	var kept strings.Builder
+
+	for {
+		open := backticks.FindStringIndex(text)
+		if open == nil {
+			kept.WriteString(text)
+
+			return kept.String()
+		}
+
+		kept.WriteString(text[:open[0]] + "`")
+
+		run, rest := text[open[0]:open[1]], text[open[1]:]
+
+		end := -1
+
+		for _, at := range backticks.FindAllStringIndex(rest, -1) {
+			if rest[at[0]:at[1]] == run {
+				end = at[1]
+
+				break
 			}
 		}
 
-		blank = text == ""
+		if end < 0 {
+			return kept.String()
+		}
+
+		text = rest[end:]
+	}
+}
+
+func importPaths(text string) []string {
+	var paths []string
+
+	for _, match := range claudeImport.FindAllStringSubmatch(text, -1) {
+		path, _, _ := strings.Cut(strings.ReplaceAll(match[1], `\ `, " "), "#")
+		paths = append(paths, strings.TrimRight(path, ".,;:!?*_`"))
 	}
 
 	return paths

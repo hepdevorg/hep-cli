@@ -136,6 +136,29 @@ func TestClaudeContextKeepsThePersons(t *testing.T) {
 		f.wantContext("")
 	})
 
+	// Settings outrank the environment, so hep's value has to go; but inside
+	// Claude Code the environment is what its settings said at the start.
+	t.Run("exported after", func(t *testing.T) {
+		t.Parallel()
+
+		f := newFixture(t)
+		f.models = contextList
+		f.installClaudeKey()
+
+		f.models = strings.Replace(contextList, "262144", "131072", 1)
+		f.env = map[string]string{contextVariable: "262144", "CLAUDECODE": "1"}
+		f.refreshClaude()
+		f.wantContext("131072")
+
+		f.env = map[string]string{contextVariable: "131072"}
+		f.refreshClaude()
+		f.wantContext("131072")
+
+		f.env = map[string]string{contextVariable: "90000"}
+		f.refreshClaude()
+		f.wantContext("")
+	})
+
 	t.Run("project", func(t *testing.T) {
 		t.Parallel()
 
@@ -179,4 +202,43 @@ func TestClaudeContextWithoutCompaction(t *testing.T) {
 		`"DISABLE_COMPACT": "0"`, 1))
 	f.refreshClaude()
 	f.wantContext("262144")
+}
+
+// TestClaudeContextWithoutCompactionInProject: a project install heeds
+// DISABLE_COMPACT in every settings file Claude Code combines there, the nearest
+// one first.
+func TestClaudeContextWithoutCompactionInProject(t *testing.T) {
+	t.Parallel()
+
+	const (
+		off   = `{"env": {"DISABLE_COMPACT": "1"}}`
+		on    = `{"env": {"DISABLE_COMPACT": "0"}}`
+		local = "project/.claude/settings.local.json"
+	)
+
+	for name, tt := range map[string]struct {
+		files map[string]string
+		want  bool
+	}{
+		"user":          {map[string]string{claudeSettingsFile: off}, false},
+		"shared":        {map[string]string{"project/.claude/settings.json": off}, false},
+		"local decides": {map[string]string{claudeSettingsFile: off, local: on}, true},
+	} {
+		t.Run(name, func(t *testing.T) {
+			t.Parallel()
+
+			f := newFixture(t)
+			f.models = contextList
+
+			for file, body := range tt.files {
+				f.write(file, body)
+			}
+
+			_, stderr := f.installClaudeKey("--scope", "project")
+			if got := strings.Contains(f.read(local), contextVariable); got != tt.want ||
+				strings.Contains(stderr, "DISABLE_COMPACT") == tt.want {
+				t.Errorf("window set = %v, want %v; %q", got, tt.want, stderr)
+			}
+		})
+	}
 }

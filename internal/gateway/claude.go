@@ -458,13 +458,32 @@ func planClaudeContext(in PlanInput, file string) ([]Item, error) {
 		return nil, nil
 	}
 
-	compactOff, _, err := claudeEnv(file, "DISABLE_COMPACT")
-	if err != nil {
-		return nil, err
+	// The nearest settings file that has the switch decides, then the
+	// environment.
+	files := []string{file}
+
+	if in.Scope == ScopeProject {
+		user, err := ClaudeUserSettings(in.Source, in.Home)
+		if err != nil {
+			return nil, err
+		}
+
+		files = append(files, claudeSharedSettings(in.Cwd), user)
 	}
 
-	if compactOff == "" {
-		compactOff = in.Source.Get("DISABLE_COMPACT")
+	compactOff := in.Source.Get("DISABLE_COMPACT")
+
+	for _, settings := range files {
+		value, found, err := claudeEnv(settings, "DISABLE_COMPACT")
+		if err != nil {
+			return nil, err
+		}
+
+		if found {
+			compactOff = value
+
+			break
+		}
 	}
 
 	if slices.Contains([]string{"1", "true", "yes", "on"}, strings.ToLower(strings.TrimSpace(compactOff))) {
@@ -474,16 +493,27 @@ func planClaudeContext(in PlanInput, file string) ([]Item, error) {
 		return nil, nil
 	}
 
-	// Settings outrank the environment, so a value the person exports counts
-	// as theirs. Claude Code hands its settings to what it runs, hep included.
-	_, inFile, err := claudeEnv(file, claudeContextVariable)
-	if err != nil || !inFile && in.Source.Get(claudeContextVariable) != "" {
+	// Settings outrank the environment, so hep gives way to a value the person
+	// exports. Inside Claude Code (CLAUDECODE) the environment can instead hold
+	// what the settings said when the session started.
+	current, inFile, err := claudeEnv(file, claudeContextVariable)
+	if err != nil {
 		return nil, err
+	}
+
+	if exported := in.Source.Get(claudeContextVariable); exported != "" && exported != current &&
+		(!inFile || in.Source.Get("CLAUDECODE") == "") {
+		return nil, nil
 	}
 
 	value, err := item(file, KindJSON, strconv.FormatInt(model.ContextLength, 10), "env", claudeContextVariable)
 
 	return []Item{value}, err
+}
+
+// claudeSharedSettings is the settings file a project at root shares.
+func claudeSharedSettings(root string) string {
+	return filepath.Join(root, ".claude", "settings.json")
 }
 
 // claudeEnv is the env setting name in the Claude Code settings file.
@@ -510,8 +540,8 @@ func claudeEnv(file, name string) (value string, found bool, err error) {
 	return value, true, nil
 }
 
-// personalClaudeContext reports whether the user settings file holds a context
-// window no install of hep's manages.
+// personalClaudeContext reports whether the settings file holds a context window
+// no install of hep's manages.
 func (m *Manifest) personalClaudeContext(file string) (bool, error) {
 	_, found, err := claudeEnv(file, claudeContextVariable)
 	if err != nil || !found {

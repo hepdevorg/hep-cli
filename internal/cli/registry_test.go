@@ -9,8 +9,10 @@ import (
 	"net/http"
 	"net/http/httptest"
 	"os"
+	"os/exec"
 	"path/filepath"
 	"runtime"
+	"strconv"
 	"strings"
 	"sync/atomic"
 	"testing"
@@ -40,6 +42,10 @@ printf '{"version":"1.9.0"}' > node_modules/skills/package.json
 /bin/cp "$FAKE_SKILLS" node_modules/.bin/skills
 `
 
+// writeScript writes a program at path that the test runs. A child process
+// writes it: while the test process itself had it open, children other tests
+// fork would inherit the descriptor until they exec, and running the program
+// meanwhile fails with "text file busy".
 func writeScript(t *testing.T, path, body string) {
 	t.Helper()
 
@@ -47,9 +53,55 @@ func writeScript(t *testing.T, path, body string) {
 		t.Fatal(err)
 	}
 
-	//nolint:gosec // G306: a fake program.
-	if err := os.WriteFile(path, []byte(body), 0o700); err != nil {
-		t.Fatal(err)
+	//nolint:gosec // G204: a fixed command; the path is an argument.
+	command := exec.CommandContext(t.Context(), "/bin/sh", "-c", `/bin/cat > "$1" && /bin/chmod 700 "$1"`, "sh", path)
+	command.Stdin = strings.NewReader(body)
+
+	if out, err := command.CombinedOutput(); err != nil {
+		t.Fatalf("write %s: %v, %s", path, err, out)
+	}
+}
+
+// TestProgramsRunWhileOthersStart: a fake program runs as soon as it is written,
+// however many other processes the tests start meanwhile.
+func TestProgramsRunWhileOthersStart(t *testing.T) {
+	t.Parallel()
+
+	var (
+		stop    atomic.Bool
+		started = make(chan error, 8)
+		path    = filepath.Join(t.TempDir(), "program")
+	)
+
+	for range cap(started) {
+		go func() {
+			var err error
+			for err == nil && !stop.Load() {
+				err = exec.CommandContext(t.Context(), "/bin/sh", "-c", ":").Run()
+			}
+
+			started <- err
+		}()
+	}
+
+	for i := range 100 {
+		program := path + strconv.Itoa(i)
+		writeScript(t, program, "#!/bin/sh\n")
+
+		//nolint:gosec // G204: the program this test wrote.
+		if err := exec.CommandContext(t.Context(), program).Run(); err != nil {
+			t.Errorf("run %d: %v", i, err)
+
+			break
+		}
+	}
+
+	stop.Store(true)
+
+	for range cap(started) {
+		if err := <-started; err != nil {
+			t.Error(err)
+		}
 	}
 }
 
