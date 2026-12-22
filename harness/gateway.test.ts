@@ -20,7 +20,7 @@ import {
   refreshLeadMs,
   type Status,
 } from "./gateway.ts";
-import { desktop, FakeService, fakeClock, gateway, issuer, jwt, listeners, readStatus, tempDir, testProfile } from "./testkit.ts";
+import { desktop, FakeService, fakeClock, gateway, headless, issuer, jwt, listeners, readStatus, tempDir, testProfile } from "./testkit.ts";
 
 const longHost = `  ${"h".repeat(70)}  `;
 
@@ -844,6 +844,35 @@ void describe("browser grant", () => {
 });
 
 void describe("refresh and revoke", () => {
+  void test("a renewal that ends after another account signed in leaves that account in the status", async () => {
+    for (const renewed of [true, false]) {
+      const statusFile = join(await statusDir(), "omp-qa.json");
+      const fake = new FakeService();
+      const held = Promise.withResolvers<undefined>();
+      const client = createGateway(testProfile({ status_file: statusFile }), {
+        ...headless,
+        fetch: async (...args: Parameters<typeof fetch>) => {
+          const answer = await fake.fetch(...args);
+          if (fake.calls.at(-1)?.url.pathname === "/oauth/token") await held.promise;
+          return answer;
+        },
+      });
+      const subject = async () => {
+        await client.statusWritten();
+        return (JSON.parse(await readFile(statusFile, "utf8")) as { subject: string }).subject;
+      };
+
+      const { refresh_token: refresh } = fake.issue();
+      const renewal = client.refresh(renewed ? String(refresh) : "rt-ended");
+      const ended = renewed ? renewal : rejects(renewal, "signed_out");
+
+      await client.signedIn(jwt({ sub: "bob", wid: "ws_bob" }));
+      held.resolve(undefined);
+      await ended;
+      assert.equal(await subject(), "bob");
+    }
+  });
+
   void test("refresh stores the rotated refresh token; the old one is refused", async () => {
     const dir = await statusDir();
     const statusFile = join(dir, "omp-qa.json");

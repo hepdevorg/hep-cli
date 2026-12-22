@@ -96,13 +96,17 @@ function modelLister(pi: Host, gateway: Gateway, reader: string) {
   const { provider, name } = gateway.profile;
   const listings = new Map<string, Promise<ProviderModelConfig[]>>();
   let renewing: Promise<string> | undefined;
-  let newest: string | undefined;
+  let calls = 0;
+  // The latest call whose account is known. A call counts from its start: a
+  // renewal may end after someone else signed in.
+  let newest: { call: number; owner?: string } = { call: 0 };
+  const superseded = (owner: string) => newest.owner !== owner;
 
   // omp passes no key both when signed out and when the access token expired:
   // its discovery reads the key without refreshing it. Its own credential
   // store renews an expired one and keeps the rotated tokens, as it does for
   // a request.
-  const renewedKey = async () => {
+  const renewedKey = async (call: number) => {
     const storage = await pi.pi.discoverAuthStorage();
 
     try {
@@ -116,7 +120,7 @@ function modelLister(pi: Host, gateway: Gateway, reader: string) {
 
       const message = `${name}: the expired sign-in could not be renewed, so the model list was not refreshed`;
 
-      await gateway.listFailed(reader, message);
+      if (newest.call < call) await gateway.listFailed(reader, message);
       throw new Error(message);
     } finally {
       storage.close();
@@ -124,25 +128,32 @@ function modelLister(pi: Host, gateway: Gateway, reader: string) {
   };
 
   const listFor = async (owner: string, key: string) => {
+    // Someone else signed in meanwhile: omp would keep this list as theirs.
+    const current = () => {
+      if (superseded(owner)) throw new Error(`${name}: the sign-in changed while its models were listed`);
+    };
+
+    current();
     await gateway.signedIn(key);
 
     const models = await gateway.models(key, undefined, reader);
-    // Someone else signed in meanwhile: omp would keep this list as theirs.
-    if (newest !== owner) throw new Error(`${name}: the sign-in changed while its models were listed`);
+
+    current();
 
     return models.map(ompModel);
   };
 
   return async (apiKey: string | undefined) => {
+    const call = ++calls;
     const key =
       apiKey ??
-      (await (renewing ??= renewedKey().finally(() => {
+      (await (renewing ??= renewedKey(call).finally(() => {
         renewing = undefined;
       })));
     const owner = listOwner(key);
     let listing = listings.get(owner);
 
-    newest = owner;
+    if (call > newest.call) newest = { call, owner };
 
     if (listing === undefined) {
       listing = listFor(owner, key).finally(() => {
@@ -215,13 +226,14 @@ function tell(ctx: ExtensionContext, message: string): void {
   else process.stderr.write(`${message}\n`);
 }
 
-// Esc and Ctrl+C, as plain bytes or in the kitty keyboard protocol.
-const escape = ["\u001b", "\u001b[27u", "\u001b[27;1u", "\u001b[27;1:1u"];
+// Ctrl+C, as a plain byte or in the kitty keyboard protocol.
 const interrupt = ["\u0003", "\u001b[99;5u", "\u001b[99;5:1u"];
 
 /**
- * Waits for the list, says so, and reports whether the person cancelled the
- * prompt instead: omp then drops it, but only once its handlers return.
+ * Waits for the list, says so, and reports whether omp cancelled the prompt
+ * instead: omp then drops it, but only once its handlers return. A key does
+ * not tell, since omp may use the same Esc to close a suggestion. A cancelled
+ * session does: it is idle although its prompt is still being prepared.
  */
 async function cancelledWhile(ctx: ExtensionContext, name: string, list: Promise<void>): Promise<boolean> {
   const cancelled = Promise.withResolvers<boolean>();
@@ -232,14 +244,12 @@ async function cancelledWhile(ctx: ExtensionContext, name: string, list: Promise
     ctx.ui.setWorkingMessage(doing);
 
     const stop = ctx.ui.onTerminalInput((data) => {
-      const interrupted = interrupt.includes(data);
-      if (!interrupted && !escape.includes(data)) return undefined;
+      if (!interrupt.includes(data)) return undefined;
 
       // omp cancels the prompt on Esc itself; Ctrl+C would only clear the composer.
-      if (interrupted) ctx.abort();
-      cancelled.resolve(true);
+      ctx.abort();
 
-      return { consume: interrupted };
+      return { consume: true };
     });
 
     ended = () => {
@@ -261,8 +271,13 @@ async function cancelledWhile(ctx: ExtensionContext, name: string, list: Promise
     };
   }
 
+  const busy = !ctx.isIdle();
+  const watch = setInterval(() => {
+    if (busy && ctx.isIdle()) cancelled.resolve(true);
+  }, 50);
   const result = await Promise.race([list.then(() => false), cancelled.promise]);
 
+  clearInterval(watch);
   ended();
 
   return result;

@@ -569,11 +569,13 @@ export function listUpdate(update: Promise<unknown>): ListUpdate {
   };
 }
 
+const accountOf = ({ sub, wid }: Claims) => JSON.stringify([sub, wid]);
+
 /** Whose models a token lists: its account and workspace. */
 export function listOwner(accessToken: string): string {
-  const { sub, wid } = decodeClaims(accessToken);
+  const claims = decodeClaims(accessToken);
 
-  return JSON.stringify(sub === undefined ? [accessToken] : [sub, wid]);
+  return claims.sub === undefined ? accessToken : accountOf(claims);
 }
 
 /** The model of a session and the same model in the current list, compared by what a listing says about it. */
@@ -1015,12 +1017,20 @@ export function createGateway(profile: Profile, options: GatewayOptions = {}): G
     },
 
     async refresh(refreshToken, signal) {
+      // Whoever signs in while this renewal runs is the one hep status names.
+      const replaced = status.signInsSince();
       const reply = await post(await tokenEndpoint(signal), { grant_type: "refresh_token", refresh_token: refreshToken, resource }, signal);
 
-      if (reply.status === 200) return issue(reply, refreshToken);
+      if (reply.status === 200) {
+        const tokens = issue(reply, refreshToken, false);
+
+        if (!replaced(decodeClaims(tokens.access))) published(tokens);
+
+        return tokens;
+      }
 
       if (isRecord(reply.body) && reply.body.error === "invalid_grant") {
-        await status.signedOut();
+        if (!replaced()) await status.signedOut();
 
         throw new GatewayError("signed_out", "hepos Gateway: the sign-in has ended; sign in again");
       }
@@ -1532,6 +1542,8 @@ class StatusFile {
   private readonly now: () => number;
   private chain: Promise<void> = Promise.resolve();
   private generation = 0;
+  private signIns = 0;
+  private account: string | undefined;
 
   constructor(profile: Profile, now: () => number) {
     this.profile = profile;
@@ -1540,6 +1552,13 @@ class StatusFile {
 
   written(): Promise<void> {
     return this.chain;
+  }
+
+  /** Tells later whether another account than claims' has signed in through this process since now. */
+  signInsSince(): (claims?: Claims) => boolean {
+    const before = this.signIns;
+
+    return (claims) => this.signIns !== before && (claims === undefined || accountOf(claims) !== this.account);
   }
 
   // listed is reader's last result, and how long ago it was, when the file has one.
@@ -1575,6 +1594,8 @@ class StatusFile {
 
   signedIn(claims: Claims, accessExpiresAt: number | undefined): Promise<void> {
     this.generation++;
+    this.signIns++;
+    this.account = accountOf(claims);
     const subject = claims.sub === undefined ? null : displayText(claims.sub);
     const workspace = claims.wid === undefined ? null : displayText(claims.wid);
 

@@ -1,4 +1,5 @@
 import assert from "node:assert/strict";
+import { readFile } from "node:fs/promises";
 import { registerHooks } from "node:module";
 import { join } from "node:path";
 import { test, type TestContext } from "node:test";
@@ -293,7 +294,12 @@ async function session(t: TestContext, options: Options = {}) {
   const handlers = new Map<string, Handler>();
   const shown: string[] = [];
   const keys = new Set<(data: string) => { consume?: boolean } | undefined>();
-  const store = { opened: 0, closed: 0, renewed: 0, renews: true };
+  const store: { opened: number; closed: number; renewed: number; renews: boolean; renewal?: Promise<string> } = {
+    opened: 0,
+    closed: 0,
+    renewed: 0,
+    renews: true,
+  };
   const saved = new Map<string, Model>(
     ["m", "n"].map((id) => [
       id,
@@ -304,6 +310,8 @@ async function session(t: TestContext, options: Options = {}) {
   let key = signIn === "valid" ? token("user_a") : undefined;
   let used = defined(saved.get("m"));
   let aborts = 0;
+  // Like omp: busy from the moment a prompt is prepared, until it is aborted.
+  let idle = true;
   let refreshed: Promise<void> = Promise.resolve();
   /** Holds the gateway's answer until the test lets it go, or ends. */
   let hold: Promise<unknown> = Promise.resolve();
@@ -334,6 +342,7 @@ async function session(t: TestContext, options: Options = {}) {
             get: () => {
               store.renewed += 1;
               if (!store.renews) return Promise.resolve(undefined);
+              if (store.renewal) return store.renewal;
               key = token("user_a");
               return Promise.resolve(key);
             },
@@ -372,7 +381,9 @@ async function session(t: TestContext, options: Options = {}) {
     hasUI: mode === "tui" || mode === "rpc",
     abort: () => {
       aborts += 1;
+      idle = true;
     },
+    isIdle: () => idle,
     ui: {
       notify: show("notice"),
       setWorkingMessage: show("working"),
@@ -404,6 +415,7 @@ async function session(t: TestContext, options: Options = {}) {
   } as unknown as ExtensionContext;
   const start = () => defined(handlers.get("session_start"))({ type: "session_start" }, ctx);
   const prompt = async () => {
+    idle = false;
     await defined(handlers.get("before_agent_start"))({ type: "before_agent_start" }, ctx);
   };
 
@@ -421,6 +433,14 @@ async function session(t: TestContext, options: Options = {}) {
       used = { ...used, ...model };
     },
     aborts: () => aborts,
+    /** omp cancels the prompt itself, as it does on Esc. */
+    cancel: () => {
+      idle = true;
+    },
+    status: async () => {
+      await client.statusWritten();
+      return JSON.parse(await readFile(join(dir, "status.json"), "utf8")) as { subject: string; models: { count: number } };
+    },
     refreshed: () => refreshed,
     due: () => client.listDue("omp 19.8.6"),
     listings: () => fake.calls.filter((call) => call.url.pathname === "/v1/models").length,
@@ -538,6 +558,31 @@ void test("a listing is shared only within one account and workspace, and an old
   assert.equal(f.listings(), 2);
 });
 
+void test("a renewal that ends after someone else signed in changes neither their list nor the status", async (t) => {
+  const f = await session(t);
+  const list = defined(f.config.fetchDynamicModels);
+  const renewal = Promise.withResolvers<string>();
+
+  f.store.renewal = renewal.promise;
+  const alices = Promise.resolve(list(undefined));
+  const refused = assert.rejects(alices, /sign-in changed/);
+  await turns();
+
+  const answer = Promise.withResolvers<undefined>();
+  f.hold(answer.promise);
+  const bobs = list(token("bob"));
+  await turns();
+  renewal.resolve(token("alice"));
+  await turns();
+  answer.resolve(undefined);
+  await refused;
+
+  assert.equal((await bobs).length, 2);
+  assert.equal(f.listings(), 1);
+  const { subject, models } = await f.status();
+  assert.deepEqual([subject, models.count], ["bob", 2]);
+});
+
 void test("signed out, offline and in a subagent the saved list stays", async (t) => {
   const out = await session(t, { signIn: "none" });
 
@@ -633,7 +678,7 @@ void test("a prompt to another provider's model never waits for hepos", async (t
 });
 
 void test("in the terminal the wait is shown, and Esc or Ctrl+C ends it without sending the prompt on", async (t) => {
-  t.mock.timers.enable({ apis: ["setTimeout"] });
+  t.mock.timers.enable({ apis: ["setTimeout", "setInterval"] });
 
   for (const [key, aborts] of [
     ["\u001b", 0], // omp cancels the prompt on Esc itself.
@@ -649,6 +694,8 @@ void test("in the terminal the wait is shown, and Esc or Ctrl+C ends it without 
     await turns();
     assert.equal(first.released(), false);
     assert.equal(f.press(key), aborts === 1);
+    if (aborts === 0) f.cancel();
+    t.mock.timers.tick(50);
     await turns();
     assert.deepEqual([first.released(), f.aborts(), f.listening(), f.shown.at(-1)], [true, aborts, 0, "working: -"]);
 
@@ -662,6 +709,24 @@ void test("in the terminal the wait is shown, and Esc or Ctrl+C ends it without 
     await first.answer();
     await again;
     assert.equal(f.used().cost.input, 5);
+  }
+});
+
+void test("an Esc that omp uses for something else, such as closing suggestions, keeps the prompt waiting", async (t) => {
+  t.mock.timers.enable({ apis: ["setTimeout", "setInterval"] });
+
+  for (const priced of [true, false]) {
+    const f = await session(t, { mode: "tui", maxCost: 1 });
+    if (!priced) f.fake.models = { status: 200, body: { data: [entry("m"), entry("n")] } };
+    const first = await held(f);
+
+    assert.equal(f.press("\u001b"), false);
+    t.mock.timers.tick(1_000);
+    await turns();
+    assert.deepEqual([first.released(), f.aborts(), f.listening()], [false, 0, 1]);
+    await first.answer();
+    assert.equal(f.used().cost.input, priced ? 5 : 0);
+    assert.equal(f.shown.filter((line) => line.includes("no price is known for m")).length, priced ? 0 : 1);
   }
 });
 
