@@ -686,7 +686,7 @@ func TestTodoPlanProblemsPrintHintNotDetail(t *testing.T) {
 		want    exit.Code
 		hint    string
 	}{
-		{http.StatusUnprocessableEntity, "invalid_coverage", exit.Usage, "not one of the parent plan's criteria"},
+		{http.StatusUnprocessableEntity, "invalid_coverage", exit.Usage, "criteria its parent plan has"},
 		{http.StatusConflict, "plan_approved", exit.Conflict, "update --regate FILE"},
 		{http.StatusUnprocessableEntity, "covered_criteria", exit.Usage, "an open task covers"},
 		{http.StatusUnprocessableEntity, "missing_evidence", exit.Usage, "--evidence FILE"},

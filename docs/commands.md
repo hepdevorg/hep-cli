@@ -12,6 +12,7 @@
 | `hep install [product]` | Set up hepos products in your harnesses: without a product, pick them (in a terminal; `--yes` takes every one but the Registry, which needs picks), then show what is installed. Products: `gateway` (omp, Claude Code, Codex, OpenCode, Pi and Copilot CLI), `hepm` and `registry`, plus `brain` by name only ([Brain reads](#brain-reads-without-asking)); `--auth login\|key`, login by default; `--omp-profile <name>\|all` (repeatable) picks [omp profiles](#omp-profiles) |
 | `hep status [--env]` | What hep installed, per product and harness (each omp profile apart): each harness's version, its sign-in or key, the Gateway's `/v1/models` check, drift, and for Claude Code its helper, mapped models and plugin (`--json`: one document keyed by product; see [Claude Code](#claude-code)) |
 | `hep doctor --harness ID --env prod\|qa [--omp-profile NAME] [--probe] [--json]` | [Diagnose one harness](#hep-doctor) without a working model. Offline by default. |
+| `hep overview [--env qa\|prod] [--project SLUG] [--json]` | [Your spending, waiting approvals, Brain and Todo decisions](#hep-overview) at a glance, read only |
 | `hep uninstall <product>` | Remove a product and restore what was there before, from every omp profile unless `--omp-profile` names some (`--logout` also deletes the product's key, signs hep out once no remaining install uses its sign-in, and for the Gateway signs the harnesses out where possible) |
 | `hep login [--env]`, `hep logout [--env]` | Start or revoke the one human hepos sign-in for that environment |
 | `hep key store\|remove todo\|approvals\|publish\|brain [--env]` | Store or remove a local scoped workspace key without changing the human sign-in |
@@ -800,6 +801,13 @@ With a key, Todo's refusals say what to do: 401 means the key is unknown, expire
 (such as `todo.write_tasks`) when the catalog knows it; a read (GET) answered 503 with
 `Retry-After` of at most 5 seconds is retried twice, then reported (exit 1). Writes are not resent.
 
+A refusal prints Todo's `code`, why, and what to do next: `not_ready` names what the item waits on,
+`lease_lost` says whether to claim again or stop, and `invalid` names the field, such as
+`decisions[0].options[1].tradeoff`. With `--json` the error on stderr has the same as data: `problem` (the
+code), `reason`, `next`, `fields`, `items`, `until`, `current_rev` and `missing_criteria`, each only when it
+applies. Of the server's text `hep` prints only the rule of an invalid field, and no code or value it does
+not know.
+
 ```sh
 hep todo prime --env qa
 hep todo ready --env qa --project TODO-10 --labels backend --json
@@ -1143,6 +1151,65 @@ newer observations are still not live. Do not treat a historical ID as authoriza
   rejects `doctor`, use the harness's plugin manager and `hep status --env prod` (or `qa`)
   for installation details. Status can contact services; it is not an offline check or
   proof of a workspace match. If hep is missing, [install it](install.md) first.
+
+### hep overview
+
+```sh
+hep overview --env qa
+hep overview --env qa --project accounts --json
+```
+
+Shows what is yours to look at in the selected workspace, with a console link for each:
+
+- **Spending**: what hepos Gateway charged for your own requests this calendar month (UTC), your
+  own budgets, and how much of a budget shared with your workspace is used (rounded up to 5%).
+  Today's amount (UTC) is part of the month's. A Gateway that does not tell it yet shows it only
+  if you have a daily budget of your own.
+- **Approvals**: how many proposals you can decide now and have not.
+- **Brain**: how many current shared entries you can read, how many items need attention, and how
+  many shared entries changed in the last 7 days. Suspended, contested and quarantined items need
+  attention; quarantined ones are not among the entries and can be your personal ones. A change is
+  an edit, but also a challenge, a suspension, a resolution or a retirement. `--project` also says
+  whether you can read that project; it defaults to the `project` in the checkout's `.brain.yaml`.
+- **Todo**: the open decisions of the whole workspace, including ones someone else must answer.
+  Todo shows your own inbox only in its console.
+
+hep reads all four at the same time and gives each 4 seconds, so the report comes within 5
+seconds. It changes nothing, never starts a sign-in and uses only `hep login`, never a scoped key.
+What waits for an OS credential store that does not answer, for example a locked one, is
+`unavailable`.
+
+If hep is still storing a renewed sign-in token after the report, it ends a little later. To stop
+it, send `SIGTERM` or press Ctrl+C **once**, and hep stores the token first (for at most 20
+seconds). A second signal, closing the terminal (`SIGHUP`) or `SIGKILL` ends it at once, and you
+might have to sign in again.
+
+`--json` prints one line with `schema: "hep.overview/v1"`, `env`, `checked_at`, `workspace` and
+the sections `spending`, `approvals`, `brain` and `todo`. Each section has a `state`:
+
+| `state` | Meaning |
+|---|---|
+| `ok` | Read |
+| `signed_out` | The sign-in is missing, ended or does not include this product |
+| `unsupported` | The service does not offer this yet |
+| `unavailable` | No answer in time, or an error |
+
+- A section that is not `ok` has only its `state` and `url`. A field hep did not read is left out,
+  never shown as zero.
+- `items` has at most 5 entries, those changed longest ago first. It is left out when there are more
+  than hep reads in one page (200 approvals, 50 decisions). `more: true` or `changed_7d_more: true`
+  means the count is a lower bound.
+- `approvals` items carry `updated_at`, the proposal's last change.
+- `todo.scope: "workspace"` means the decisions are the workspace's, not only yours. Its items have
+  no `url`: Todo's console opens a decision only for someone who can answer it.
+- `spending` amounts are dollars as text, with 2 to 6 decimals. They leave out requests without a
+  known charge: `unpriced_requests` counts those of the month, `today_unpriced_requests` today's
+  and `unpriced_requests` in a budget of your own that budget's. In `budgets`, `kind` is `own` or
+  `shared` and `period` is `day`, `week`, `month` or `lifetime`.
+- Titles and names are untrusted text. hep shortens them and removes control characters.
+
+A printed report exits `0`, also when sections failed. Invalid flags exit `2`; an interruption
+exits `130`.
 
 ### hep install
 
@@ -1807,6 +1874,7 @@ hosts, set one variable per origin; each applies on top of the chosen `--env`:
 | `HEP_CHAT_API_URL` | hepos Chat API |
 | `HEP_CHAT_CONSOLE_URL` | hepos Chat console |
 | `HEP_BRAIN_API_URL` | hepos Brain API |
+| `HEP_BRAIN_CONSOLE_URL` | hepos Brain console (`hep overview` links) |
 
 QA uses `https://id.qa.hep.dev` and `https://api.brain.qa.hep.dev` without
 overrides. To use a different installation, set its trusted origins before signing
@@ -2006,8 +2074,17 @@ number, keeps hep's default:
 - **Price:** what hepos credits charge; a request on your own connection or subscription may
   cost something else. Without one the model counts as free.
 
+omp and Pi keep the list they last fetched. After an upgrade, or once that list is two hours old,
+the next session fetches it again, renewing an expired sign-in if needed, before it sends the
+first prompt to a hepos model. That prompt waits at most five seconds from the session's start;
+with `omp --max-cost`, which needs the prices, until the gateway answers or times out. omp shows
+"Updating hepos prices and limits…" meanwhile, and Esc or Ctrl+C cancels the prompt. Offline or
+signed out, the kept list stays in use, and a fetch that failed is not repeated for five minutes
+(except with `--max-cost`). OpenCode fetches the list every time it starts.
+
 `omp --max-cost` stops a run from these prices, so treat it as approximate. It never stops a
-model without a price and does not count what a cancelled request was charged.
+model without a price (for a hepos model the session says so once, on stderr with `-p`) and does
+not count what a cancelled request was charged.
 
 The extensions have no runtime dependencies and contact only the issuer and the gateway named in
 `profile.json` (https, or http on a loopback host): the issuer's endpoints must be on its

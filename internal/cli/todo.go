@@ -2,10 +2,6 @@ package cli
 
 import (
 	"context"
-	"errors"
-	"fmt"
-	"net/http"
-	"strings"
 	"time"
 
 	"github.com/spf13/cobra"
@@ -351,93 +347,6 @@ func (t todoCommands) release() *cobra.Command {
 	}
 
 	return cmd
-}
-
-// todoError maps a Todo answer to an exit code and a message. It never echoes
-// server detail or an unknown code: either could contain a credential or item
-// text. The plan problems print their stable code and a fixed hint instead of
-// the detail, which can echo what the caller sent. A key's refusals name what
-// to do in Accounts (accounts ADR 0015).
-func todoError(err error, auth todoAuth) error {
-	var problem *client.Error
-
-	if !errors.As(err, &problem) {
-		if errors.Is(err, context.Canceled) {
-			return context.Canceled
-		}
-
-		return exit.New(exit.Failure, "Todo request failed")
-	}
-
-	switch {
-	case problem.Status == http.StatusUnauthorized && auth.key:
-		return exit.New(exit.Auth, "Todo refused the key: it is unknown, expired or revoked; create one in "+
-			auth.keys)
-	case problem.Status == http.StatusForbidden && problem.Code == "grant_required" && auth.key:
-		if grant := auth.transport.requiredGrant(); grant != "" {
-			return exit.New(exit.Auth, "Todo: the key lacks the "+grant+" grant; create a key with it in "+auth.keys)
-		}
-
-		return exit.New(exit.Auth, "Todo: the key lacks a grant this command needs; check its grants in "+auth.keys)
-	case problem.Status == http.StatusForbidden && problem.Code == "grant_required":
-		if grant := auth.transport.requiredGrant(); grant != "" {
-			return exit.New(exit.Auth, "Todo: grant_required ("+grant+")")
-		}
-
-		return exit.New(exit.Auth, "Todo: grant_required")
-	}
-
-	var code exit.Code
-
-	switch problem.Status {
-	case http.StatusBadRequest, http.StatusRequestEntityTooLarge, http.StatusUnprocessableEntity:
-		code = exit.Usage
-	case http.StatusUnauthorized, http.StatusForbidden:
-		code = exit.Auth
-	case http.StatusNotFound:
-		code = exit.NotFound
-	case http.StatusConflict, http.StatusPreconditionFailed:
-		code = exit.Conflict
-	default:
-		code = exit.Failure
-	}
-
-	switch problem.Code {
-	case "product_inactive", "projection_pending":
-		return exit.New(exit.Blocked, "Todo: "+problem.Code)
-	case "invalid_coverage", "plan_approved", "covered_criteria", "missing_evidence":
-		hint := todoPlanHints[problem.Code]
-
-		// One code covers a plan's proofs and a task's reference; only the server's sentence tells them apart. The rest
-		// of a plan's detail can name criteria the caller sent.
-		if problem.Code == "missing_evidence" && strings.Contains(problem.Detail, "is done only with a reference") {
-			hint = "the task has no reference and its project requires one to be done; " +
-				"run the command again with `--pr URL`, its pull request"
-		}
-
-		return exit.New(code, "Todo: "+problem.Code+": "+hint)
-	case "authentication_required", "access_denied", "read_only", "not_found", "invalid", "cycle",
-		"graph_too_large", "lease_lost", "not_ready", "revision_conflict", "stale_decision", "stale_answer",
-		"product_not_allowed", "suite_token_refused", "foreign_product", "rate_limited", "too_large":
-		return exit.New(code, "Todo: "+problem.Code)
-	}
-
-	if problem.Status == http.StatusServiceUnavailable {
-		return exit.New(exit.Failure, "Todo is unavailable right now (HTTP 503); try again shortly")
-	}
-
-	return exit.New(code, fmt.Sprintf("Todo request failed (HTTP %d)", problem.Status))
-}
-
-// todoPlanHints are the fixed, actionable hints of the plan problems.
-var todoPlanHints = map[string]string{
-	"invalid_coverage": "a covered criterion is not one of the parent plan's criteria",
-	"plan_approved": "a person approved this plan; change its body or acceptance with " +
-		"`update --regate FILE` to ask for a new approval",
-	"covered_criteria": "the change drops a criterion an open task covers; " +
-		"move the task's coverage first with `update --covers`",
-	"missing_evidence": "complete the plan with `--evidence FILE`: one proof for every current criterion, " +
-		"each exactly once",
 }
 
 type todoHeartbeat struct {
