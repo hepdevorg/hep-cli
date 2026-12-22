@@ -803,9 +803,19 @@ func (f *overviewFixture) blockStore(asked func()) {
 func TestOverviewStoreThatDoesNotAnswer(t *testing.T) {
 	t.Parallel()
 
+	ctx, interrupt := context.WithCancel(context.Background())
+	defer interrupt()
+
+	// The first run leaves its reader in the store, so the store is set up once.
+	var interrupts atomic.Bool
+
 	// Nothing of the production sign-in is in a file, so hep asks the store.
 	f := newOverviewFixture(t)
-	f.blockStore(func() {})
+	f.blockStore(func() {
+		if interrupts.Load() {
+			interrupt()
+		}
+	})
 	f.overviewLimit = 200 * time.Millisecond
 
 	report := f.overview("--env", "prod")
@@ -813,9 +823,9 @@ func TestOverviewStoreThatDoesNotAnswer(t *testing.T) {
 		onlyState(t, name, report[name], "unavailable")
 	}
 
-	ctx, interrupt := context.WithCancel(context.Background())
 	f.ctx, f.overviewLimit = ctx, 8*time.Second
-	f.blockStore(interrupt)
+
+	interrupts.Store(true)
 
 	if stdout, _, code := f.run("", "overview", "--env", "prod"); code != int(exit.Interrupted) || stdout != "" {
 		t.Errorf("an interrupted overview = %d, %q", code, stdout)
