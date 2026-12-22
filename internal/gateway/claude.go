@@ -29,6 +29,16 @@ var ClaudeAliases = []ClaudeAlias{
 	{"default", "ANTHROPIC_DEFAULT_MODEL"},
 }
 
+// claudeContextVariable is the context window Claude Code assumes for models it
+// does not recognise. For the ones it does it applies only while DISABLE_COMPACT
+// is set (code.claude.com/docs/en/model-config, checked with 2.1.353).
+const claudeContextVariable = "CLAUDE_CODE_MAX_CONTEXT_TOKENS"
+
+// claudeMinContext is the smallest window hep takes from a listed model. In a
+// smaller one Claude Code's own prompt, tools and reply leave no room to work,
+// and the one setting would stop every other model too.
+const claudeMinContext = 64_000
+
 // claudeModelPicker is the user setting that lists extra /model rows
 // (Claude Code 2.1.242 and later; behavesAs 2.1.257). Claude Code ignores it
 // in project and local settings.
@@ -247,6 +257,7 @@ func (d claudeDirect) item(settings string) (Item, error) {
 		d.Env[alias.Variable] = ""
 	}
 
+	d.Env[claudeContextVariable] = ""
 	d.ModelPicker.Options = []ClaudeRow{}
 
 	body, err := sonic.ConfigStd.MarshalIndent(d, "", "  ")
@@ -258,7 +269,8 @@ func (d claudeDirect) item(settings string) (Item, error) {
 }
 
 // ClaudeModelValue reports whether a managed value of a Claude Code install
-// is one of its model settings: the picker rows or an alias mapping.
+// is one of its model settings: the picker rows, an alias mapping or the
+// context window.
 func ClaudeModelValue(value ValueRecord) bool {
 	if value.Kind != KindJSON {
 		return false
@@ -268,7 +280,7 @@ func ClaudeModelValue(value ValueRecord) bool {
 		return value.Path[0] == claudeModelPicker
 	}
 
-	return len(value.Path) == 2 && value.Path[0] == "env" &&
+	return value.yields() || len(value.Path) == 2 && value.Path[0] == "env" &&
 		slices.ContainsFunc(ClaudeAliases, func(a ClaudeAlias) bool { return a.Variable == value.Path[1] })
 }
 
@@ -418,6 +430,120 @@ func ClaudeSetup(models []Model, display string) ClaudeModels {
 	return setup
 }
 
+// ClaudeContext is the model whose context window Claude Code gets for every
+// model it does not recognise: the smallest listed one of at least
+// claudeMinContext that is not Claude; false without one.
+func ClaudeContext(models []Model) (Model, bool) {
+	var smallest Model
+
+	for _, model := range models {
+		if _, claude := parseClaude(model.ID); claude || model.ContextLength < claudeMinContext {
+			continue
+		}
+
+		if smallest.ID == "" || model.ContextLength < smallest.ContextLength {
+			smallest = model
+		}
+	}
+
+	return smallest, smallest.ID != ""
+}
+
+// planClaudeContext is the context window of the models Claude Code does not
+// recognise, unless the person set their own, or turned compaction off: then
+// it would also shrink the Claude models' window.
+func planClaudeContext(in PlanInput, file string) ([]Item, error) {
+	model, ok := ClaudeContext(in.Models)
+	if !ok || in.ClaudeContextSet {
+		return nil, nil
+	}
+
+	compactOff, _, err := claudeEnv(file, "DISABLE_COMPACT")
+	if err != nil {
+		return nil, err
+	}
+
+	if compactOff == "" {
+		compactOff = in.Source.Get("DISABLE_COMPACT")
+	}
+
+	if slices.Contains([]string{"1", "true", "yes", "on"}, strings.ToLower(strings.TrimSpace(compactOff))) {
+		in.warn("DISABLE_COMPACT is set, so " + claudeContextVariable + " would also shrink the context window of " +
+			"Claude models; hep left it out of Claude Code's settings")
+
+		return nil, nil
+	}
+
+	// Settings outrank the environment, so a value the person exports counts
+	// as theirs. Claude Code hands its settings to what it runs, hep included.
+	_, inFile, err := claudeEnv(file, claudeContextVariable)
+	if err != nil || !inFile && in.Source.Get(claudeContextVariable) != "" {
+		return nil, err
+	}
+
+	value, err := item(file, KindJSON, strconv.FormatInt(model.ContextLength, 10), "env", claudeContextVariable)
+
+	return []Item{value}, err
+}
+
+// claudeEnv is the env setting name in the Claude Code settings file.
+func claudeEnv(file, name string) (value string, found bool, err error) {
+	content, _, _, err := readFile(file)
+	if err != nil {
+		return "", false, err
+	}
+
+	raw, found, err := edit.JSONGet(content, "env", name)
+	if err != nil {
+		return "", false, layoutError(file, err)
+	}
+
+	if !found {
+		return "", false, nil
+	}
+
+	// A value that is not a string is still one the person set.
+	if sonic.ConfigStd.Unmarshal(raw, &value) != nil {
+		value = string(raw)
+	}
+
+	return value, true, nil
+}
+
+// personalClaudeContext reports whether the user settings file holds a context
+// window no install of hep's manages.
+func (m *Manifest) personalClaudeContext(file string) (bool, error) {
+	_, found, err := claudeEnv(file, claudeContextVariable)
+	if err != nil || !found {
+		return false, err
+	}
+
+	for _, install := range m.Installs {
+		record, _, err := previousRecord(install, file)
+		if err != nil {
+			return false, err
+		}
+
+		if record != nil && slices.ContainsFunc(record.Values, ValueRecord.yields) {
+			return false, nil
+		}
+	}
+
+	return true, nil
+}
+
+// ManagesClaudeContext reports whether hep sets Claude Code's context window
+// once the plan is applied.
+func (p *HarnessPlan) ManagesClaudeContext() bool {
+	for _, record := range p.records {
+		if slices.ContainsFunc(record.Values, ValueRecord.yields) {
+			return true
+		}
+	}
+
+	return false
+}
+
 // preferred reports whether a is preferred to b, two listings of one
 // release: the one served over Messages, then the shorter, then the lower ID.
 func preferred(a, b Model) bool {
@@ -433,10 +559,11 @@ func preferred(a, b Model) bool {
 }
 
 // planClaudeModels are the model settings of a Claude Code install into
-// file: the alias mappings and, in user settings, the picker rows.
+// file: the alias mappings, the context window and, in user settings, the
+// picker rows.
 func planClaudeModels(in PlanInput, file string) ([]Item, error) {
 	setup := ClaudeSetup(in.Models, in.Profile.Display)
-	items := make([]Item, 0, len(ClaudeAliases)+1)
+	items := make([]Item, 0, len(ClaudeAliases)+2)
 
 	for _, alias := range ClaudeAliases {
 		id, ok := setup.Mapped[alias.Variable]
@@ -451,6 +578,13 @@ func planClaudeModels(in PlanInput, file string) ([]Item, error) {
 
 		items = append(items, value)
 	}
+
+	window, err := planClaudeContext(in, file)
+	if err != nil {
+		return nil, err
+	}
+
+	items = append(items, window...)
 
 	if in.Scope == ScopeProject || len(setup.Rows) == 0 {
 		return items, nil

@@ -296,7 +296,7 @@ func TestRegistryInstallAndUninstall(t *testing.T) {
 		"agnthub add " + git + "/github.com/acme/agents.git#" + greeterCommit +
 			" --agent greeter --harness omp --harness claude --extra omp.profile=default --global --yes",
 		"skills add " + git + "/github.com/acme/skills.git#" + skillCommit +
-			" --skill pdf --agent claude-code pi --global --yes",
+			" --skill pdf --agent universal claude-code pi --global --yes",
 	}
 	if got := f.toolRuns(); strings.Join(got, "\n") != strings.Join(want, "\n") {
 		t.Fatalf("tools ran %q, want %q", got, want)
@@ -341,9 +341,9 @@ func TestRegistryInstallAndUninstall(t *testing.T) {
 	}
 
 	// Agents in two harnesses, two dependency placements, the skill's
-	// copy and its two harnesses.
+	// copy and its three harnesses.
 	packages := f.registryPackages()
-	if len(packages) != 9 {
+	if len(packages) != 10 {
 		t.Fatalf("recorded %+v", packages)
 	}
 
@@ -361,9 +361,9 @@ func TestRegistryInstallAndUninstall(t *testing.T) {
 		t.Fatalf("re-install = %d, %q, %q", code, stdout, stderr)
 	}
 
-	// Pi reads the copy, which stays for Claude Code.
+	// Pi reads the copy, which stays for omp and Claude Code.
 	if _, stderr, code = f.run("", "uninstall", "registry", "--yes", "--harness", "pi"); code != 0 ||
-		!f.exists(".agents/skills/pdf") || len(f.registryPackages()) != 8 {
+		!f.exists(".agents/skills/pdf") || len(f.registryPackages()) != 9 {
 		t.Fatalf("uninstall --harness pi = %d, %q", code, stderr)
 	}
 
@@ -1162,7 +1162,7 @@ func TestRegistryNames(t *testing.T) {
 }
 
 // TestRegistryNeedsPicks: without --agent or --skill and without a terminal
-// hep installs nothing (never the whole catalogue), nor a skill into omp.
+// hep installs nothing (never the whole catalogue).
 func TestRegistryNeedsPicks(t *testing.T) {
 	t.Parallel()
 
@@ -1171,12 +1171,6 @@ func TestRegistryNeedsPicks(t *testing.T) {
 	_, stderr, code := f.installRegistryKey(testKey, "--key-stdin", "--yes", "--harness", "omp")
 	if code != int(exit.Usage) || !strings.Contains(stderr, "--agent") || fake.requests.Load() != 0 {
 		t.Fatalf("--yes without picks = %d, %q (%d requests)", code, stderr, fake.requests.Load())
-	}
-
-	_, stderr, code = f.installRegistryKey(testKey, "--key-stdin", "--yes", "--harness", "omp",
-		"--skill", "pdf")
-	if code != int(exit.Blocked) || f.toolRuns() != nil {
-		t.Fatalf("a skill for omp = %d, %q", code, stderr)
 	}
 }
 
@@ -1249,7 +1243,7 @@ func TestRegistryPicker(t *testing.T) {
 	}
 
 	want := "skills add " + f.registryURL + "/git/github.com/acme/skills.git#" + skillCommit +
-		" --skill pdf --agent claude-code codex opencode pi github-copilot --global --yes"
+		" --skill pdf --agent universal claude-code codex opencode pi github-copilot --global --yes"
 	if got := f.toolRuns(); len(got) != 1 || got[0] != want {
 		t.Fatalf("tools ran %q", got)
 	}

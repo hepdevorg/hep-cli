@@ -5,12 +5,13 @@ import (
 	"path/filepath"
 )
 
-// Inspection is a read-only snapshot of the three managed installations
+// Inspection is a read-only snapshot of the managed installations
 // for one environment and target. Registry receipts share one tools record.
 type Inspection struct {
 	Gateway  *Install
 	Stdio    *Install
 	Registry *Install
+	Brain    *Install
 }
 
 // Inspect never locks, settles pending writes, runs a harness or emits a
@@ -29,6 +30,7 @@ func (s *Service) Inspect(profile Profile, target string) (Inspection, error) {
 		Gateway:  manifest.Installs[installKey(ProductGateway, profile.Name, target)],
 		Stdio:    manifest.Installs[installKey(AudienceHepm, profile.Name, target)],
 		Registry: manifest.Installs[installKey(ProductRegistry, profile.Name, RegistryTools.ID)],
+		Brain:    manifest.Installs[installKey(ProductBrain, profile.Name, target)],
 	}, nil
 }
 

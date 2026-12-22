@@ -107,6 +107,17 @@ type PlanInput struct {
 	// ModelsUnlisted: the gateway's model listing could not be read, so the
 	// models hep writes (ModelValue) stay as the previous install left them.
 	ModelsUnlisted bool
+	// ClaudeContextSet: the person's own user settings set Claude Code's
+	// context window, which a project install must not outrank.
+	ClaudeContextSet bool
+	// Warn receives what the person should know about the plan (nil: dropped).
+	Warn func(text string)
+}
+
+func (in PlanInput) warn(text string) {
+	if in.Warn != nil {
+		in.Warn(text)
+	}
 }
 
 // Harness is one coding harness hep can install into.

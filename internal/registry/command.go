@@ -25,11 +25,16 @@ var agentHarnesses = map[string]string{
 	"omp": "omp", "claude-code": "claude", "codex": "codex", "opencode": "opencode", "copilot": "copilot",
 }
 
-// skillAgents are the skills CLI's --agent values by hep harness ID.
+// skillAgents are the skills CLI's --agent values by hep harness ID. It does not
+// know omp, which reads the shared copy that "universal" makes.
 var skillAgents = map[string]string{
 	"claude-code": "claude-code", "codex": "codex", "opencode": "opencode", "pi": "pi", "copilot": "github-copilot",
-	"cursor": "cursor", "hermes": "hermes-agent", "openclaw": "openclaw",
+	"omp": universalAgent, "cursor": "cursor", "hermes": "hermes-agent", "openclaw": "openclaw",
 }
+
+// universalAgent is the skills CLI's agent for the shared copy alone
+// (~/.agents/skills).
+const universalAgent = "universal"
 
 func targets(kind string) map[string]string {
 	if kind == KindAgent {
@@ -132,12 +137,17 @@ func AddArgs(kind, source, commit, name string, harnesses []string, shared bool)
 	}
 
 	args := []string{"add", ref, "--skill", name, "--agent"}
+
+	// Every omp profile has the same agent.
 	for _, h := range harnesses {
-		args = append(args, skillAgents[h])
+		id, _ := gateway.ParseTarget(h)
+		if agent := skillAgents[id]; !slices.Contains(args[5:], agent) {
+			args = append(args, agent)
+		}
 	}
 
 	if shared && !slices.ContainsFunc(harnesses, func(h string) bool { return !HasOwnSkills(h) }) {
-		args = append(args, "universal")
+		args = append(args, universalAgent)
 	}
 
 	args = append(args, "--global", "--yes")

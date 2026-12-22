@@ -132,7 +132,12 @@ func flatten(dst []line, path string, value ValueRecord, content []byte) []line 
 	)
 
 	if value.Kind != KindFile {
-		for i, segment := range value.Path {
+		keys := value.Path
+		if value.Kind == KindJSONString {
+			keys = keys[:len(keys)-1]
+		}
+
+		for i, segment := range keys {
 			if i > 0 {
 				prefix = append(prefix, '.')
 			}

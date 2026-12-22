@@ -279,7 +279,7 @@ func (c *brainCommands) syncCheckout(cmd *cobra.Command, opts brainSyncOptions) 
 		return printBrainChange(cmd, false, "", "Brain instructions are up to date.")
 	}
 
-	local, err := c.personalChange(cmd, checkout, run, request, &input)
+	local, err := c.personalChange(cmd, checkout, run, request, &input, changes)
 	if err != nil {
 		return brainSyncServiceError(err, false)
 	}
@@ -455,6 +455,7 @@ func (c *brainCommands) personalChange(
 	run *brainRun,
 	request brainclient.RenderRequest,
 	input *brainSyncInput,
+	committed []brainFileChange,
 ) (brainFileChange, error) {
 	ctx := cmd.Context()
 	output := brainLocalFile
@@ -517,6 +518,18 @@ func (c *brainCommands) personalChange(
 		block, err = brainBlock(personal.ETag, personal.Personal, "")
 		if err != nil {
 			return brainFileChange{}, err
+		}
+
+		imports, err := checkout.hiddenAgents(output, file, block, committed)
+		if err != nil {
+			return brainFileChange{}, err
+		}
+
+		if imports != "" {
+			block, err = brainBlock(personal.ETag, imports+"\n"+personal.Personal, "")
+			if err != nil {
+				return brainFileChange{}, err
+			}
 		}
 	}
 

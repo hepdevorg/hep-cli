@@ -95,7 +95,7 @@ func registryInstallCommand(env *Env) *cobra.Command {
 	f.StringVar(&flags.envName, "env", gateway.DefaultEnv, "hepos environment: qa or prod")
 	f.StringSliceVar(&flags.harnesses, "harness", nil,
 		"Harnesses to install into ("+gateway.HarnessIDs()+"); default: pick interactively")
-	addOMPProfileFlag(f, &flags.ompProfiles, "omp profile to install agents into (repeatable; \"default\" is "+
+	addOMPProfileFlag(f, &flags.ompProfiles, "omp profile to install into (repeatable; \"default\" is "+
 		"the default profile, \"all\" every profile); default: pick in a terminal, else the active one (OMP_PROFILE)")
 	f.StringSliceVar(&flags.agents, "agent", nil,
 		"Approved agents to install, by name or owner/repo:name; default: pick interactively")
@@ -239,6 +239,8 @@ func registryInstall(ctx context.Context, env *Env, cmd *cobra.Command, flags in
 	if err = run.registryConflicts(actions); err != nil {
 		return err
 	}
+
+	run.printSharedSkills(actions)
 
 	if flags.dryRun {
 		return run.printRegistryInstall(plan, actions, box.Paths(), true)

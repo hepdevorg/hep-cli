@@ -1,0 +1,298 @@
+package cli_test
+
+import (
+	"slices"
+	"strings"
+	"testing"
+
+	"github.com/bytedance/sonic"
+
+	"github.com/hepdevorg/hep-cli/internal/exit"
+)
+
+const brainRulePrefix = "mcp__plugin_hep-qa_hepm__"
+
+var brainReadRules = []string{
+	brainRulePrefix + "brain_recall", brainRulePrefix + "brain_search", brainRulePrefix + "brain_related",
+	brainRulePrefix + "brain_get",
+}
+
+func (f *fixture) allowed(file string) []string {
+	f.t.Helper()
+
+	var settings struct {
+		Permissions struct {
+			Allow []string `json:"allow"`
+		} `json:"permissions"`
+	}
+	if err := sonic.ConfigStd.Unmarshal([]byte(f.read(file)), &settings); err != nil {
+		f.t.Fatal(err)
+	}
+
+	return settings.Permissions.Allow
+}
+
+func (f *fixture) brainAccessRow() doctorRow {
+	f.t.Helper()
+
+	return doctorRows(f.t, f.mustRun("", "doctor", "--harness", "claude-code", "--env", "qa", "--json"),
+		"claude-code", "qa", "")["brain.access"]
+}
+
+// TestBrainAccessInstall: the four read tools and nothing else are allowed, only
+// after the person saw them and agreed, in the settings CLAUDE_CONFIG_DIR
+// selects; uninstall gives the file back byte for byte.
+func TestBrainAccessInstall(t *testing.T) {
+	t.Parallel()
+
+	for name, dir := range map[string]string{"default": ".claude", "CLAUDE_CONFIG_DIR": "elsewhere"} {
+		t.Run(name, func(t *testing.T) {
+			t.Parallel()
+
+			f := newFixture(t)
+			file := dir + "/settings.json"
+			f.write(file, "{\n  \"permissions\": { \"allow\": [\"Bash(ls)\"] },\n  \"model\": \"opus\"\n}\n")
+
+			if dir != ".claude" {
+				f.env = map[string]string{"CLAUDE_CONFIG_DIR": f.path(dir)}
+			}
+
+			before := f.snapshot()
+
+			if row := f.brainAccessRow(); row.State != "skipped" || row.Reason != "approval_required" {
+				t.Errorf("doctor before = %+v", row)
+			}
+
+			stdout, stderr, code := f.run("", "install", "brain", "--harness", "claude-code", "--dry-run")
+			for _, rule := range brainReadRules {
+				if !strings.Contains(stderr, rule+": add") ||
+					!strings.Contains(stdout, "+permissions.allow = \""+rule+`"`) {
+					t.Errorf("--dry-run does not show %s: %d, %q, %q", rule, code, stdout, stderr)
+				}
+			}
+
+			// Without a terminal it needs --yes; in one, a yes.
+			if _, stderr, code = f.run("", "install", "brain", "--harness", "claude-code"); code != int(exit.Usage) ||
+				!strings.Contains(stderr, "--yes") {
+				t.Errorf("without --yes = %d, %q", code, stderr)
+			}
+
+			f.terminal = true
+			if _, stderr, code = f.run("n\n", "install", "brain", "--harness", "claude-code"); code != 0 ||
+				!strings.Contains(stderr, brainReadRules[0]) || !strings.Contains(stderr, "cancelled") {
+				t.Errorf("declined = %d, %q", code, stderr)
+			}
+
+			assertSame(t, before, withoutManifest(f.snapshot()), "nothing agreed to")
+
+			if _, stderr, code = f.run("y\n", "install", "brain", "--harness", "claude-code"); code != 0 {
+				t.Fatalf("install = %d, %q", code, stderr)
+			}
+
+			f.terminal = false
+
+			if got := f.allowed(file); !slices.Equal(got, append([]string{"Bash(ls)"}, brainReadRules...)) {
+				t.Errorf("allowed = %q", got)
+			}
+
+			if row := f.brainAccessRow(); row.State != "ok" || row.Reason != "preapproved" {
+				t.Errorf("doctor = %+v", row)
+			}
+
+			if status := f.mustRun("", "status"); !strings.Contains(status, "brain_recall allowed") {
+				t.Errorf("status:\n%s", status)
+			}
+
+			if out := f.mustRun(
+				"",
+				"install",
+				"brain",
+				"--harness",
+				"claude-code",
+			); !strings.Contains(
+				out,
+				"Nothing to change",
+			) {
+				t.Errorf("a second install: %s", out)
+			}
+
+			f.mustRun("", "uninstall", "brain", "--yes")
+			assertSame(t, before, withoutManifest(f.snapshot()), "uninstall brain")
+		})
+	}
+}
+
+// TestBrainAccessKeepsThePersonsRules: a rule the person has stays theirs, and
+// their deny or ask rule, however broad, wins and is named.
+func TestBrainAccessKeepsThePersonsRules(t *testing.T) {
+	t.Parallel()
+
+	for name, tt := range map[string]struct {
+		settings string
+		says     string
+		added    []string
+		left     []string
+		reason   string
+	}{
+		"own rule": {
+			`{"permissions": {"allow": ["` + brainReadRules[0] + `"]}}`, "already allowed by your rule",
+			brainReadRules, brainReadRules[:1], "preapproved",
+		},
+		"own rule for the server": {
+			`{"permissions": {"allow": ["mcp__plugin_hep-qa_hepm__*"]}}`, "already allowed by your rule",
+			[]string{"mcp__plugin_hep-qa_hepm__*"},
+			[]string{"mcp__plugin_hep-qa_hepm__*"},
+			"preapproved",
+		},
+		"ignored allow glob": {
+			`{"permissions": {"allow": ["mcp__*"]}}`, brainReadRules[0] + ": add",
+			append([]string{"mcp__*"}, brainReadRules...),
+			[]string{"mcp__*"},
+			"preapproved",
+		},
+		"denied tool": {
+			`{"permissions": {"deny": ["` + brainReadRules[3] + `"]}}`, "your deny rule " + brainReadRules[3] + " wins",
+			brainReadRules[:3], nil, "restricted_by_rule",
+		},
+		"asked for by glob": {
+			`{"permissions": {"ask": ["mcp__*__brain_*"]}}`, "your ask rule mcp__*__brain_* wins",
+			nil, nil, "restricted_by_rule",
+		},
+	} {
+		t.Run(name, func(t *testing.T) {
+			t.Parallel()
+
+			f := newFixture(t)
+			f.write(claudeSettingsFile, tt.settings)
+
+			_, stderr, code := f.run("", "install", "brain", "--harness", "claude-code", "--yes")
+			if code != 0 || !strings.Contains(stderr, tt.says) {
+				t.Fatalf("install = %d, %q; want %q", code, stderr, tt.says)
+			}
+
+			if got := f.allowed(claudeSettingsFile); !slices.Equal(got, tt.added) {
+				t.Errorf("allowed = %q, want %q", got, tt.added)
+			}
+
+			if row := f.brainAccessRow(); row.Reason != tt.reason {
+				t.Errorf("doctor = %+v, want %s", row, tt.reason)
+			}
+
+			// An edit since keeps uninstall from restoring the backup whole.
+			f.write(claudeSettingsFile, strings.Replace(f.read(claudeSettingsFile), "{", `{"mine": true, `, 1))
+			f.mustRun("", "uninstall", "brain", "--yes")
+
+			if got := f.allowed(claudeSettingsFile); !slices.Equal(got, tt.left) {
+				t.Errorf("allowed after uninstall = %q, want %q", got, tt.left)
+			}
+
+			if !strings.Contains(f.read(claudeSettingsFile), `"mine": true`) {
+				t.Error("uninstall lost the person's edit")
+			}
+		})
+	}
+}
+
+// TestBrainAccessDrift: a rule the person removed is reported and comes back
+// only with --force; one they since deny is withdrawn; uninstall takes the rest.
+func TestBrainAccessDrift(t *testing.T) {
+	t.Parallel()
+
+	f := newFixture(t)
+	f.mustRun("", "install", "brain", "--harness", "claude-code", "--yes")
+
+	installed := f.read(claudeSettingsFile)
+	f.write(claudeSettingsFile, strings.Replace(installed, `"`+brainReadRules[0]+`",`, "", 1))
+
+	if row := f.brainAccessRow(); row.State != "failed" || row.Reason != "configuration_changed" {
+		t.Errorf("doctor = %+v", row)
+	}
+
+	if status := f.mustRun("", "status"); !strings.Contains(status, "modified: ") {
+		t.Errorf("status:\n%s", status)
+	}
+
+	if _, stderr, code := f.run(
+		"",
+		"install",
+		"brain",
+		"--harness",
+		"claude-code",
+		"--yes",
+	); code != int(
+		exit.Conflict,
+	) ||
+		!strings.Contains(stderr, brainReadRules[0]) {
+		t.Errorf("re-install = %d, %q", code, stderr)
+	}
+
+	f.mustRun("", "install", "brain", "--harness", "claude-code", "--yes", "--force")
+
+	if got := f.allowed(claudeSettingsFile); len(got) != 4 || !slices.Contains(got, brainReadRules[0]) {
+		t.Errorf("--force = %q", got)
+	}
+
+	f.write(claudeSettingsFile, strings.Replace(f.read(claudeSettingsFile), `"allow"`,
+		`"deny": ["`+brainReadRules[1]+`"], "allow"`, 1))
+	f.mustRun("", "install", "brain", "--harness", "claude-code", "--yes")
+
+	if got := f.allowed(claudeSettingsFile); len(got) != 3 || slices.Contains(got, brainReadRules[1]) {
+		t.Errorf("with a deny rule = %q", got)
+	}
+
+	f.mustRun("", "uninstall", "brain", "--yes")
+
+	if body := f.read(claudeSettingsFile); strings.Contains(body, `"allow"`) || !strings.Contains(body, `"deny"`) {
+		t.Errorf("after uninstall:\n%s", body)
+	}
+}
+
+// TestBrainAccessIsOnlyByName: a plain install never widens a permission, and
+// other harnesses are refused.
+func TestBrainAccessIsOnlyByName(t *testing.T) {
+	t.Parallel()
+
+	f := newFixture(t)
+
+	if _, stderr, code := f.run(
+		"",
+		"install",
+		"brain",
+		"--harness",
+		"claude-code,codex",
+		"--yes",
+	); code != int(
+		exit.Blocked,
+	) ||
+		!strings.Contains(stderr, "only in Claude Code") {
+		t.Errorf("--harness codex = %d, %q", code, stderr)
+	}
+
+	if _, _, code := f.run("", "install", "brain", "--yes"); code != int(exit.Usage) {
+		t.Errorf("no --harness = %d", code)
+	}
+
+	if _, stderr, code := f.run(testKey, "install", "gateway", "--auth", "key", "--key-stdin", "--yes",
+		"--harness", "claude-code"); code != 0 {
+		t.Fatalf("install gateway = %d, %q", code, stderr)
+	}
+
+	gateway := f.read(claudeSettingsFile)
+	if strings.Contains(gateway, "permissions") {
+		t.Errorf("the Gateway install changed permissions:\n%s", gateway)
+	}
+
+	// Both installs share the file; each removes its own.
+	f.mustRun("", "install", "brain", "--harness", "claude-code", "--yes")
+	f.mustRun("", "uninstall", "gateway", "--yes")
+
+	if got := f.allowed(claudeSettingsFile); !slices.Equal(got, brainReadRules) {
+		t.Errorf("after the Gateway went = %q", got)
+	}
+
+	f.mustRun("", "uninstall", "brain", "--yes")
+
+	if f.exists(claudeSettingsFile) && strings.Contains(f.read(claudeSettingsFile), "mcp__") {
+		t.Errorf("left:\n%s", f.read(claudeSettingsFile))
+	}
+}

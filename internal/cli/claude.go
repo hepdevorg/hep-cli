@@ -390,6 +390,9 @@ type modelsReport struct {
 	// Skipped says why nothing was refreshed (the gateway did not answer).
 	Skipped string `json:"skipped,omitempty"`
 	Env     string `json:"env"`
+	// ContextTokens is the context window hep set for the models Claude Code
+	// does not recognise; absent when it set none.
+	ContextTokens int64 `json:"context_tokens,omitempty"`
 	// Rows is how many other models the picker lists.
 	Rows    int  `json:"rows"`
 	Changed bool `json:"changed"`
@@ -500,6 +503,10 @@ func runModelsOnly(ctx context.Context, env *Env, cmd *cobra.Command, flags inst
 		return err
 	}
 
+	for _, warning := range plan.Warnings {
+		fmt.Fprintln(run.errOut(), "hep: warning: "+warning)
+	}
+
 	if flags.dryRun {
 		return run.printInstallPlan(plan, true)
 	}
@@ -520,6 +527,10 @@ func runModelsOnly(ctx context.Context, env *Env, cmd *cobra.Command, flags inst
 
 		if install.Scope == gateway.ScopeProject {
 			report.Rows = 0
+		}
+
+		if model, ok := gateway.ClaudeContext(models); ok && plan.Plans[0].ManagesClaudeContext() {
+			report.ContextTokens = model.ContextLength
 		}
 	}
 
@@ -549,6 +560,18 @@ func (r *gatewayRun) warnNoClaudeModel(models []gateway.Model) {
 		"Opus, Sonnet and Haiku rows won't work until one is enabled\n", r.profile.Display)
 }
 
+// printClaudeContext says which context window an install set for the models
+// Claude Code does not recognise, and whose it is: the others compact at it too.
+func (r *gatewayRun) printClaudeContext(plan *gateway.InstallPlan) {
+	model, ok := gateway.ClaudeContext(plan.Request.Models)
+	if !ok || !slices.ContainsFunc(plan.Plans, func(p gateway.HarnessPlan) bool { return p.ManagesClaudeContext() }) {
+		return
+	}
+
+	fmt.Fprintf(r.out(), "  %-12s non-Claude models get a %d-token context window, the smallest among them (%s); to "+
+		"change it, edit CLAUDE_CODE_MAX_CONTEXT_TOKENS and hep keeps your value\n", "", model.ContextLength, model.Name)
+}
+
 // printModels prints a model refresh as one line.
 func (r *gatewayRun) printModels(harness gateway.Harness, report *modelsReport) error {
 	if jsonOutput(r.cmd) {
@@ -576,8 +599,13 @@ func (r *gatewayRun) printModels(harness gateway.Harness, report *modelsReport) 
 		}
 	}
 
-	_, err := fmt.Fprintf(r.out(), "Claude Code's models updated (%s; %d more in /model); restart Claude Code to "+
-		"use them.\n", strings.Join(mapped, ", "), report.Rows)
+	window := ""
+	if report.ContextTokens > 0 {
+		window = fmt.Sprintf("; %d-token context for non-Claude models", report.ContextTokens)
+	}
+
+	_, err := fmt.Fprintf(r.out(), "Claude Code's models updated (%s; %d more in /model%s); restart Claude Code to "+
+		"use them.\n", strings.Join(mapped, ", "), report.Rows, window)
 
 	return err
 }

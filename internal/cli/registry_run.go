@@ -1228,6 +1228,30 @@ func (r *gatewayRun) printActions(actions []registryAction) {
 	}
 }
 
+// printSharedSkills says, before anything is installed, who else sees a skill
+// picked for omp: the directory it goes into is no profile's own.
+func (r *gatewayRun) printSharedSkills(actions []registryAction) {
+	for _, a := range actions {
+		if a.Current || a.Kind != registry.KindSkill || !slices.ContainsFunc(a.Harnesses, readsForOMP) {
+			continue
+		}
+
+		fmt.Fprintf(r.errOut(), "hep: skill %s goes into ~/.agents/skills: every omp profile sees it, not only the "+
+			"ones you pick, and so do other harnesses that read that directory (%s)\n", a.Name,
+			strings.Join(harnessNames(sharedSkillReaders()), ", "))
+	}
+}
+
+func readsForOMP(target string) bool { return gateway.MatchesTarget(ompHarness, target) }
+
+// sharedSkillReaders are the harnesses besides omp that hep installs skills for
+// through the shared copy.
+func sharedSkillReaders() []string {
+	return slices.DeleteFunc(registry.SupportedHarnesses(registry.KindSkill), func(id string) bool {
+		return id == ompHarness || registry.HasOwnSkills(id)
+	})
+}
+
 // harnessNames are the labels of install targets.
 func harnessNames(targets []string) []string {
 	names := make([]string, 0, len(targets))
@@ -1459,6 +1483,9 @@ type registryUninstall struct {
 	// notFound are skills no longer where hep recorded them, nor in the
 	// directory this environment selects; hep no longer records them.
 	notFound []string
+	// shared are skills removed from a harness that can still read the shared
+	// copy, which other harnesses use.
+	shared []string
 	// leftDependencies are dependencies agnthub kept (reused, still
 	// required or changed) that hep no longer tracks.
 	leftDependencies []string
@@ -1607,6 +1634,7 @@ func (r *gatewayRun) uninstallRegistry(ctx context.Context, names []string, dryR
 	}
 
 	left = r.settleSkillCopies(left, result)
+	result.noteShared(left)
 
 	if len(dependencyNames(left)) > 0 {
 		if left, err = r.cleanDependencies(
@@ -1664,6 +1692,34 @@ func (r *gatewayRun) uninstallRegistry(ctx context.Context, names []string, dryR
 	}
 
 	return logoutErr
+}
+
+// noteShared notes the removed skills whose shared copy other harnesses of left
+// still use.
+func (result *registryUninstall) noteShared(left []gateway.Package) {
+	for _, entry := range result.removed {
+		readers := slices.DeleteFunc(slices.Clone(entry.Harnesses), registry.HasOwnSkills)
+		if entry.Kind != registry.KindSkill || len(readers) == 0 ||
+			!slices.ContainsFunc(left, func(p gateway.Package) bool {
+				return p.Kind == gateway.PackageSkillCopy && p.Name == entry.Name && p.Source == entry.Source
+			}) {
+			continue
+		}
+
+		var users []string
+
+		for _, p := range left {
+			if skillReceipt(p, entry.Name, entry.Source) && p.Harness != "" && !slices.Contains(users, p.Harness) {
+				users = append(users, p.Harness)
+			}
+		}
+
+		if len(users) > 0 {
+			result.shared = append(result.shared, fmt.Sprintf("skill %s stays in ~/.agents/skills for %s, so %s can "+
+				"still see it", entry.Name, strings.Join(harnessNames(users), ", "),
+				strings.Join(harnessNames(readers), ", ")))
+		}
+	}
 }
 
 // registryLogout is uninstall --logout of the Registry once removed went
@@ -2245,9 +2301,11 @@ type registryUninstallReport struct {
 	Removed    []registryEntryReport `json:"removed"`
 	// Kept stays installed and recorded; NotFound is no longer where hep
 	// recorded it, nor recorded now; Dependencies are what agnthub kept of
-	// the dependencies (reused, still required or changed).
+	// the dependencies (reused, still required or changed); Shared are skills
+	// removed from a harness that can still read the shared copy.
 	Kept         []string `json:"kept"`
 	NotFound     []string `json:"not_found,omitempty"`
+	Shared       []string `json:"shared,omitempty"`
 	Dependencies []string `json:"dependencies_kept"`
 	Restored     bool     `json:"restored"`
 	DryRun       bool     `json:"dry_run"`
@@ -2258,6 +2316,7 @@ func (r *gatewayRun) printRegistryUninstall(result *registryUninstall, notInstal
 		Env: r.profile.Name, Product: gateway.ProductRegistry, Removed: result.removed, Kept: result.kept,
 		Dependencies: result.leftDependencies, Restored: result.restored, DryRun: dryRun,
 		KeyDeleted: result.keyDeleted, Logout: result.logout, KeyKept: result.keyKept, NotFound: result.notFound,
+		Shared: result.shared,
 	}
 
 	if report.Removed == nil {
@@ -2283,6 +2342,10 @@ func (r *gatewayRun) printRegistryUninstall(result *registryUninstall, notInstal
 
 		fmt.Fprintf(w, "  %s %s removed from %s\n", entry.Kind, entry.Name,
 			strings.Join(harnessNames(entry.Harnesses), ", "))
+	}
+
+	for _, shared := range result.shared {
+		fmt.Fprintf(w, "  %s\n", shared)
 	}
 
 	for _, missing := range result.notFound {
