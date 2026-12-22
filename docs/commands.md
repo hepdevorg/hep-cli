@@ -642,7 +642,8 @@ hep login     # one production sign-in for every product
 hep logout    # revoke it at the issuer and delete it
 ```
 
-`hep` uses production unless you pass `--qa`. Run `hep --qa login` once. If you are not
+`hep` uses production unless you pass `--qa` or `--env qa`. A command that names two different
+environments (`--env qa --env prod`, `--qa --env prod`) is refused (exit 2). Run `hep --qa login` once. If you are not
 signed in, hep opens the approval page in your browser: confirm the code and choose an
 initial workspace in hepos Accounts if you have one. hep also prints the address and code, for
 a browser on another device. It opens the page for scripts and agents without a terminal too;
@@ -1231,7 +1232,8 @@ first; without a terminal it needs `--yes`. **`hep install` never does this for 
 `--yes`.
 
 A rule you already have stays yours, and uninstall leaves it. When a deny or ask rule of yours
-covers one of them, hep adds none for it and names your rule. If you remove a rule hep added, the next
+covers one of them, hep adds none for it and names your rule. For the command, only a Bash rule that covers
+every use of it counts. If you remove a rule hep added, the next
 install exits 4; `--force` adds it back. If you replace hep's rules with your own, the next install forgets hep's. hep
 keeps the rules in one Claude Code configuration: with another `CLAUDE_CONFIG_DIR` the install names
 the file it removes them from. Other harnesses are refused (exit 6). `hep status` lists
@@ -1246,8 +1248,6 @@ What the command rule allows, checked with Claude Code 2.1.353:
 - `hep brain recall --env prod` with any arguments, also piped into a command Claude Code already
   treats as read-only, such as `head`. `--env` must come first, and `hep` must be the command: a path
   such as `~/.local/bin/hep` still asks.
-- **A second `--env` later in the command selects that environment**, so the rule for one environment
-  can read the other, with your sign-in there.
 - The question can hold text from files Claude Code may already read. It goes to Brain, as with
   `brain_recall`.
 - Anything joined to it (`;`, `&&`, `|`, a new line, `$(…)`) is checked on its own, and a variable

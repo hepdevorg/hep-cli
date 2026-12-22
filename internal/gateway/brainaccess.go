@@ -23,8 +23,8 @@ var brainReadTools = []string{"brain_recall", "brain_search", "brain_related", "
 
 // brainReadCommand is the command that reads Brain where hepm is not signed in.
 // Its rule lets Claude Code (checked with 2.1.353) run it with any arguments,
-// a second --env included, but nothing joined to it, no variable set before it
-// and no other hep command: so no flag of it may ever write or run anything.
+// but nothing joined to it, no variable set before it and no other hep command:
+// so no flag of it may ever write or run anything. hep refuses a second --env.
 const brainReadCommand = "hep brain recall"
 
 // AccessState is what Claude Code's user settings say of a tool.
@@ -186,8 +186,8 @@ func coversTool(rule, server, tool string, allow bool) bool {
 }
 
 // coversCommand reports whether a permission rule covers command with any
-// arguments, or none: Bash itself, or a pattern of it, where * is any text and
-// a last ":*" is " *". A glob of the tool's name counts only to restrict.
+// arguments, or none: Bash itself, or a pattern of it, where * is any text. A last
+// ":*" makes the rest a plain prefix instead, where * is only itself. A glob of the tool's name counts only to restrict.
 func coversCommand(rule, command string, allow bool) bool {
 	pattern, ok := strings.CutPrefix(rule, "Bash(")
 	if !ok {
@@ -196,7 +196,7 @@ func coversCommand(rule, command string, allow bool) bool {
 
 	pattern = strings.TrimSpace(strings.TrimSuffix(pattern, ")"))
 	if prefix, ok := strings.CutSuffix(pattern, ":*"); ok {
-		pattern = prefix + " *"
+		return strings.HasPrefix(command+" ", prefix+" ")
 	}
 
 	// Only a rule's one wildcard also stands for no arguments.

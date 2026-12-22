@@ -6,7 +6,9 @@ import (
 	"testing"
 
 	"github.com/bytedance/sonic"
+	"github.com/spf13/pflag"
 
+	"github.com/hepdevorg/hep-cli/internal/cli"
 	"github.com/hepdevorg/hep-cli/internal/exit"
 	"github.com/hepdevorg/hep-cli/internal/gateway"
 )
@@ -453,6 +455,10 @@ func TestBrainAccessCommandRule(t *testing.T) {
 		{"allow", "Bash(hep brain recall --env qa --json *)", add},
 		{"allow", "Bash(hep * --env qa *)", add},
 		{"allow", "Bash(hep.brain *)", add},
+		{"allow", "Bash(hep * recall:*)", add},
+		{"allow", "Bash(hep *:*)", add},
+		{"allow", "Bash(hep brain recall *:*)", add},
+		{"allow", "Bash(hep brain rec:*)", add},
 		{"allow", "B*", add},
 		{"deny", "Bash", denied},
 		{"deny", "Bash(hep brain *)", denied},
@@ -462,6 +468,8 @@ func TestBrainAccessCommandRule(t *testing.T) {
 		{"ask", "Bash(hep *)", asks},
 		{"ask", "B*", asks},
 		{"ask", "Bash(git *)", add},
+		{"ask", "Bash(hep brain recall:*)", asks},
+		{"deny", "Bash(hep * recall:*)", add},
 	} {
 		t.Run(tt.list+" "+tt.rule, func(t *testing.T) {
 			t.Parallel()
@@ -536,24 +544,25 @@ func TestBrainAccessGainsCommandByName(t *testing.T) {
 }
 
 // TestBrainRecallStaysARead: `hep install brain` lets agents run recall with any
-// flag without asking. Before you add a flag here, make sure it cannot write a
-// file, run a program, choose another server or change Brain.
+// flag without asking, a hidden one included. Before you add a flag here, make
+// sure it cannot write a file, run a program, choose another server or change
+// Brain.
 func TestBrainRecallStaysARead(t *testing.T) {
 	t.Parallel()
 
-	f := newFixture(t)
+	recall, _, err := cli.New(&cli.Env{}).Find([]string{"brain", "recall"})
+	if err != nil {
+		t.Fatal(err)
+	}
 
 	var flags []string
 
-	for line := range strings.Lines(f.mustRun("", "brain", "recall", "--help")) {
-		if _, flag, ok := strings.Cut(line, "--"); ok && strings.HasPrefix(strings.TrimSpace(line), "-") {
-			flags = append(flags, strings.Fields(flag)[0])
-		}
-	}
-
+	add := func(flag *pflag.Flag) { flags = append(flags, flag.Name) }
+	recall.LocalFlags().VisitAll(add)
+	recall.InheritedFlags().VisitAll(add)
 	slices.Sort(flags)
 
-	want := []string{"as-of", "budget", "env", "help", "json", "kind", "language", "path", "project", "qa"}
+	want := []string{"as-of", "budget", "env", "json", "kind", "language", "path", "project", "qa"}
 	if !slices.Equal(flags, want) {
 		t.Errorf("recall takes %q, want %q", flags, want)
 	}
