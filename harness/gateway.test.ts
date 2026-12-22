@@ -1077,6 +1077,45 @@ void describe("models", () => {
   });
 });
 
+void describe("model facts", () => {
+  const facts = (entry: Record<string, unknown>) => {
+    const { images, maxOutputTokens, cost } = harnessView([{ id: "m", ...entry }]).models[0];
+
+    return { images, maxOutputTokens, cost };
+  };
+  const pricing = { currency: "USD", input_micros_per_million: 250_000, output_micros_per_million: 10_000_000 };
+  const unknown = { images: undefined, maxOutputTokens: undefined, cost: undefined };
+
+  void test("prices are converted from micros and a slug takes its first member's facts", () => {
+    const listed = {
+      input_modalities: ["text", "image"],
+      max_output_tokens: 32_000,
+      pricing: { ...pricing, cache_read_micros_per_million: 0, cache_write_micros_per_million: 312_500, estimated: true },
+    };
+    const expected = { images: true, maxOutputTokens: 32_000, cost: { input: 0.25, output: 10, cacheRead: 0, cacheWrite: 0.3125 } };
+
+    assert.deepEqual(facts(listed), expected);
+    const { images, maxOutputTokens, cost } = harnessView([
+      { id: "slug", members: ["row"] },
+      { id: "row", model_slug: "slug", ...listed },
+    ]).models[0];
+    assert.deepEqual({ images, maxOutputTokens, cost }, expected);
+    assert.deepEqual(facts({ input_modalities: ["text"] }), { ...unknown, images: false });
+  });
+
+  void test("missing, negative, non-finite, fractional and absurd numbers stay unknown", () => {
+    assert.deepEqual(facts({}), unknown);
+    for (const bad of [-1, 0.5, Number.NaN, Number.POSITIVE_INFINITY, 1e15, "5", null]) {
+      assert.deepEqual(facts({ max_output_tokens: bad }), unknown, String(bad));
+      assert.deepEqual(facts({ pricing: { ...pricing, output_micros_per_million: bad } }), unknown, String(bad));
+      if (bad !== null) assert.deepEqual(facts({ pricing: { ...pricing, cache_read_micros_per_million: bad } }), unknown, String(bad));
+    }
+    assert.deepEqual(facts({ max_output_tokens: 0 }), unknown);
+    assert.deepEqual(facts({ pricing: { ...pricing, currency: "BRL" } }), unknown);
+    assert.deepEqual(facts({ input_modalities: "image", pricing: [pricing] }), unknown);
+  });
+});
+
 // The plain-list cases mirror internal/cli/gateway_test.go (modelList,
 // TestGatewayModelListIsChecked, TestGatewayPlainListingKeepsChatModels).
 void describe("harnessView parity with Go", () => {

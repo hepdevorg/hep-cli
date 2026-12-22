@@ -12,9 +12,18 @@
 
 import type { Credential, Model, Plugin, Provider } from "@opencode/plugin";
 
-import { createGateway, type Gateway, type GatewayError, type GatewayModel, loadProfile, type Tokens } from "./gateway.ts";
+import {
+  claudeThinking,
+  createGateway,
+  type Gateway,
+  type GatewayError,
+  type GatewayModel,
+  loadProfile,
+  type ModelCost,
+  type Tokens,
+} from "./gateway.ts";
 
-// The harness view lists no output limit; this is hep's OpenCode limit.
+// The output limit of a model whose own the gateway does not list.
 const outputLimit = 16_384;
 // OpenCode's ANTHROPIC_OUTPUT_TOKEN_MAX (packages/core/src/variant.ts).
 const anthropicOutputTokenMax = 32_000;
@@ -416,7 +425,7 @@ export function openCodeProvider(gateway: Gateway): Provider.Info {
 export function openCodeModel(gateway: Gateway, model: GatewayModel): Model.Info {
   const id = model.id as Model.ID;
   const context = model.contextLength ?? defaultContext;
-  const output = Math.min(outputLimit, context);
+  const output = Math.min(model.maxOutputTokens ?? outputLimit, context);
   const messages = model.wire === "anthropic-messages";
 
   return {
@@ -425,15 +434,27 @@ export function openCodeModel(gateway: Gateway, model: GatewayModel): Model.Info
     providerID: gateway.profile.provider as Provider.ID,
     name: model.name,
     ...(messages ? { package: "@opencode/ai/providers/anthropic-compatible" } : {}),
-    capabilities: { tools: true, input: ["text"], output: ["text"] },
+    capabilities: { tools: true, input: model.images ? ["text", "image"] : ["text"], output: ["text"] },
     variants: messages
       ? messagesVariants(model, output)
       : model.reasoningLevels.filter((level) => level !== "none").map((level) => variant(level, { reasoningEffort: level })),
     time: { released: 0 },
-    cost: [],
+    cost: model.cost ? [openCodeCost(model.cost)] : [],
     status: "active",
     enabled: true,
     limit: { context, output },
+  };
+}
+
+type Cost = Model.Info["cost"][number];
+
+function openCodeCost(cost: ModelCost): Cost {
+  const usd = (value: number) => value as Cost["input"];
+
+  return {
+    input: usd(cost.input),
+    output: usd(cost.output),
+    cache: { read: usd(cost.cacheRead), write: usd(cost.cacheWrite) },
   };
 }
 
@@ -441,29 +462,6 @@ type Variant = Model.Info["variants"][number];
 
 function variant(id: string, settings: Record<string, unknown>): Variant {
   return { id: id as Variant["id"], settings };
-}
-
-// claudeInfo is OpenCode 2.1.3's (packages/core/src/variant.ts), on the
-// gateway's model ID: the family and version, whether the model needs manual
-// thinking (budget_tokens: 3.7 and 4.x before 4.6) and whether it always thinks.
-function claudeInfo(id: string) {
-  const familyFirst = /(?:claude-)?(opus|sonnet|haiku|fable|mythos)-(\d+)(?:[.-](\d+))?/i.exec(id);
-  const versionFirst = /claude-(\d+)(?:[.-](\d+))?-(opus|sonnet|haiku|fable|mythos)/i.exec(id);
-  const family = (familyFirst?.[1] ?? versionFirst?.[3])?.toLowerCase();
-  const major = Number(familyFirst?.[2] ?? versionFirst?.[1]);
-  const minor = Number(familyFirst?.[3] ?? versionFirst?.[2] ?? 0);
-
-  return {
-    opus45: family === "opus" && major === 4 && minor === 5,
-    manual: (major === 3 && minor === 7) || (major === 4 && minor < 6),
-    // Fable, Mythos and Opus/Sonnet 5.5 and later refuse disabled thinking
-    // (HTTP 400), so they get no `none` variant.
-    always:
-      family === "fable" ||
-      family === "mythos" ||
-      id.toLowerCase().includes("mythos-preview") ||
-      ((family === "opus" || family === "sonnet") && (major > 5 || (major === 5 && minor >= 5))),
-  };
 }
 
 /**
@@ -478,9 +476,9 @@ function claudeInfo(id: string) {
 function messagesVariants(model: GatewayModel, output: number): Variant[] {
   if (model.reasoningLevels.length === 0) return [];
 
-  const info = claudeInfo(model.id);
+  const claude = claudeThinking(model.id);
 
-  if (info.manual && !info.opus45) {
+  if (claude?.manual && !claude.opus45) {
     const maximum = Math.min(anthropicOutputTokenMax - 1, output - 1);
     if (maximum <= 0) return [];
 
@@ -494,11 +492,11 @@ function messagesVariants(model: GatewayModel, output: number): Variant[] {
 
   const budget = Math.min(16_000, output - 1);
 
-  if (info.opus45 && budget < 1024) return [];
+  if (claude?.opus45 && budget < 1024) return [];
 
-  const thinking = info.opus45 ? { type: "enabled", budgetTokens: budget } : { type: "adaptive", display: "summarized" };
+  const thinking = claude?.opus45 ? { type: "enabled", budgetTokens: budget } : { type: "adaptive", display: "summarized" };
 
   return model.reasoningLevels
-    .filter((level) => !info.always || level !== "none")
+    .filter((level) => !claude?.always || level !== "none")
     .map((level) => (level === "none" ? variant(level, { thinking: { type: "disabled" } }) : variant(level, { thinking, effort: level })));
 }

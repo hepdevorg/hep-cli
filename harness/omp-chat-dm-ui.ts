@@ -1,8 +1,56 @@
 import type { ExtensionCommandContext } from "@oh-my-pi/pi-coding-agent";
+import type { JSX, KeyEvent, TextEdit } from "@oh-my-pi/pi-tui";
 import type { DMMessage } from "./omp-chat-dm.ts";
 
-// Load Bun-only omp UI modules inside the TUI factory; Node can load the
-// extension and test its transport without booting omp's terminal runtime.
+type Screen = {
+  /** Rows at the terminal's width, given how many of them the list or text may take. */
+  render(width: number, rows: number): string[];
+  key(id: string): void;
+};
+type Paint = {
+  heading(text: string, width: number): string[];
+  hint(text: string, width: number): string[];
+  truncate(text: string, width: number): string;
+  wrap(text: string, width: number): string[];
+};
+
+// Shows one screen with keyboard focus until it calls done. Load Bun-only omp
+// UI modules inside the TUI factory; Node can load the extension and test its
+// transport without booting omp's terminal runtime.
+function showScreen<T>(
+  ctx: ExtensionCommandContext,
+  signal: AbortSignal,
+  build: (paint: Paint, done: (result: T) => void) => Screen,
+): Promise<T> {
+  return ctx.ui.custom<T>(
+    async (ui, theme, _keys, done) => {
+      const [{ jsx, signal: state }, { truncate, wrap }] = await Promise.all([
+        import("@oh-my-pi/pi-tui"),
+        import("@oh-my-pi/pi-tui/text/width"),
+      ]);
+      const colored = (color: "accent" | "muted") => (text: string, width: number) =>
+        wrap(text, Math.max(1, width)).map((row) => theme.fg(color, row));
+      const screen = build({ heading: colored("accent"), hint: colored("muted"), truncate, wrap }, done);
+      const pressed = state(0);
+      return jsx("canvas", {
+        paint: (width) => {
+          pressed(); // Read here, a key press paints the screen again.
+          return screen.render(width, Math.max(1, Math.min(14, ui.size().rows - 10)));
+        },
+        onKey: (key) => {
+          if (key.kind !== "release") {
+            screen.key(key.id);
+            pressed.set(pressed() + 1);
+          }
+          return true; // omp's own shortcuts stay out of a private screen.
+        },
+      } satisfies JSX.IntrinsicElements["canvas"]);
+    },
+    { signal },
+  );
+}
+
+const cancels = (id: string) => id === "escape" || id === "ctrl+c";
 
 // No Markdown, links, or terminal control sequences from remote text. Keep
 // the sender and timestamps separate from prefixed message lines.
@@ -33,140 +81,91 @@ export async function confirmDMAction(ctx: ExtensionCommandContext, action: Chat
   }[action];
   // Unlike shared selectors, this custom surface only accepts the host
   // terminal's key event. Never put message text in a confirmation prompt.
-  return await ctx.ui.custom<boolean>(
-    async (_tui, theme, _keys, done) => {
-      const { matchesKey, truncateToWidth } = await import("@oh-my-pi/pi-tui");
-      return {
-        render(width) {
-          return [
-            theme.fg("accent", truncateToWidth(title, width)),
-            theme.fg("muted", truncateToWidth("Ctrl+Q Confirm · Esc Cancel", width)),
-          ];
-        },
-        handleInput(data) {
-          if (matchesKey(data, "ctrl+q")) done(true);
-          else if (matchesKey(data, "escape") || matchesKey(data, "ctrl+c")) done(false);
-        },
-        invalidate() {
-          /* render caches nothing. */
-        },
-      };
-    },
-    { signal },
-  );
+  return await confirmChatChoice(ctx, title, signal);
 }
 
-export async function showDMPage(
+// A scrolling read-only text; up and down move it one row.
+function showText(ctx: ExtensionCommandContext, title: string, lines: readonly string[], hint: string, signal: AbortSignal): Promise<void> {
+  return showScreen<undefined>(ctx, signal, (paint, done) => {
+    let offset = 0,
+      widthUsed = 0,
+      wrapped: string[] = [],
+      max = 0;
+    return {
+      render(width, rows) {
+        if (widthUsed !== width) {
+          widthUsed = width;
+          wrapped = lines.flatMap((line) => paint.wrap(line, Math.max(1, width)));
+        }
+        max = Math.max(0, wrapped.length - rows);
+        offset = Math.min(offset, max);
+        return [...paint.heading(title, width), ...wrapped.slice(offset, offset + rows), ...paint.hint(hint, width)];
+      },
+      key(id) {
+        if (cancels(id) || id === "enter") done(undefined);
+        else if (id === "up") offset = Math.max(0, offset - 1);
+        else if (id === "down") offset = Math.min(max, offset + 1);
+      },
+    };
+  });
+}
+
+export function showDMPage(
   ctx: ExtensionCommandContext,
   messages: readonly DMMessage[],
   hasOlder: boolean,
   signal: AbortSignal,
 ): Promise<void> {
-  const lines = dmDisplayLines(messages);
-  await ctx.ui.custom<undefined>(
-    async (tui, theme, _keys, done) => {
-      const { matchesKey, truncateToWidth, wrapTextWithAnsi } = await import("@oh-my-pi/pi-tui");
-      let offset = 0,
-        widthUsed = 0,
-        wrapped: string[] = [],
-        max = 0;
-      return {
-        render(width) {
-          if (widthUsed !== width) {
-            widthUsed = width;
-            wrapped = lines.flatMap((line) => wrapTextWithAnsi(line, Math.max(1, width)));
-          }
-          const rows = Math.max(1, Math.min(14, tui.terminal.rows - 10));
-          max = Math.max(0, wrapped.length - rows);
-          offset = Math.max(0, Math.min(offset, max));
-          const keys = hasOlder ? "↑/↓ Scroll · Esc Close · /read-hep-chat older for the next page" : "↑/↓ Scroll · Esc Close";
-          return [
-            theme.fg("accent", truncateToWidth("Private Chat DM · Newest first", width)),
-            ...wrapped.slice(offset, offset + rows),
-            theme.fg("muted", truncateToWidth(keys, width)),
-          ];
-        },
-        handleInput(data) {
-          if (matchesKey(data, "escape") || matchesKey(data, "enter") || matchesKey(data, "ctrl+c")) done(undefined);
-          else if (matchesKey(data, "up") || matchesKey(data, "down")) {
-            offset = Math.max(0, Math.min(max, offset + (matchesKey(data, "up") ? -1 : 1)));
-            tui.requestRender();
-          }
-        },
-        invalidate() {
-          widthUsed = 0;
-        },
-      };
-    },
-    { signal },
-  );
+  const keys = hasOlder ? "↑/↓ Scroll · Esc Close · /read-hep-chat older for the next page" : "↑/↓ Scroll · Esc Close";
+  return showText(ctx, "Private Chat DM · Newest first", dmDisplayLines(messages), keys, signal);
 }
 
-// Pick one entry with the host terminal's keys. Labels are rendered
-// literally; remote names never carry terminal controls.
+const literal = (text: string) => text.replace(/[\p{Cc}\p{Cf}\p{Cs}\p{Zl}\p{Zp}]/gu, "?");
+
+// A list with the host terminal's keys. Labels are rendered literally; remote
+// names never carry terminal controls. A list longer than the screen scrolls
+// with the selection.
+function pickRow<T>(
+  ctx: ExtensionCommandContext,
+  title: string,
+  labels: readonly string[],
+  hint: string,
+  signal: AbortSignal,
+  actions: { mark?: (row: number) => string; toggle?: (row: number) => void; accept: (row: number) => T },
+): Promise<T | undefined> {
+  const lines = labels.map(literal);
+  return showScreen<T | undefined>(ctx, signal, (paint, done) => {
+    let selected = 0;
+    return {
+      render(width, rows) {
+        const first = Math.max(0, Math.min(selected - Math.floor(rows / 2), lines.length - rows));
+        return [
+          ...paint.heading(title, width),
+          ...lines
+            .slice(first, first + rows)
+            .map((line, i) => paint.truncate(`${first + i === selected ? "›" : " "} ${actions.mark?.(first + i) ?? ""}${line}`, width)),
+          ...paint.hint(hint, width),
+        ];
+      },
+      key(id) {
+        if (cancels(id)) done(undefined);
+        else if (id === "enter") done(actions.accept(selected));
+        else if (id === "space") actions.toggle?.(selected);
+        else if (id === "up") selected = (selected + lines.length - 1) % lines.length;
+        else if (id === "down") selected = (selected + 1) % lines.length;
+      },
+    };
+  });
+}
+
+// Pick one entry.
 export function pickChatTarget(
   ctx: ExtensionCommandContext,
   title: string,
   labels: readonly string[],
   signal: AbortSignal,
 ): Promise<number | undefined> {
-  const lines = labels.map((label) => label.replace(/[\p{Cc}\p{Cf}\p{Cs}\p{Zl}\p{Zp}]/gu, "?"));
-  return ctx.ui.custom<number | undefined>(
-    async (tui, theme, _keys, done) => {
-      const { matchesKey, truncateToWidth } = await import("@oh-my-pi/pi-tui");
-      let selected = 0;
-      return {
-        render(width) {
-          return [
-            theme.fg("accent", truncateToWidth(title, width)),
-            ...lines.map((line, i) => truncateToWidth(`${i === selected ? "›" : " "} ${line}`, width)),
-            theme.fg("muted", truncateToWidth("↑/↓ Move · Enter Choose · Esc Cancel", width)),
-          ];
-        },
-        handleInput(data) {
-          if (matchesKey(data, "escape") || matchesKey(data, "ctrl+c")) done(undefined);
-          else if (matchesKey(data, "enter")) done(selected);
-          else if (matchesKey(data, "up") || matchesKey(data, "down")) {
-            selected = (selected + (matchesKey(data, "up") ? lines.length - 1 : 1)) % lines.length;
-            tui.requestRender();
-          }
-        },
-        invalidate() {
-          /* render caches nothing. */
-        },
-      };
-    },
-    { signal },
-  );
-}
-
-const literal = (text: string) => text.replace(/[\p{Cc}\p{Cf}\p{Cs}\p{Zl}\p{Zp}]/gu, "?");
-
-// Confirm one choice with the host terminal's keys. The title names only
-// validated repository names and event labels, never remote free text.
-export function confirmChatChoice(ctx: ExtensionCommandContext, title: string, signal: AbortSignal): Promise<boolean> {
-  const line = literal(title);
-  return ctx.ui.custom<boolean>(
-    async (_tui, theme, _keys, done) => {
-      const { matchesKey, wrapTextWithAnsi, truncateToWidth } = await import("@oh-my-pi/pi-tui");
-      return {
-        render(width) {
-          return [
-            ...wrapTextWithAnsi(line, Math.max(1, width)).map((row) => theme.fg("accent", row)),
-            theme.fg("muted", truncateToWidth("Ctrl+Q Confirm · Esc Cancel", width)),
-          ];
-        },
-        handleInput(data) {
-          if (matchesKey(data, "ctrl+q")) done(true);
-          else if (matchesKey(data, "escape") || matchesKey(data, "ctrl+c")) done(false);
-        },
-        invalidate() {
-          /* render caches nothing. */
-        },
-      };
-    },
-    { signal },
-  );
+  return pickRow(ctx, title, labels, "↑/↓ Move · Enter Choose · Esc Cancel", signal, { accept: (row) => row });
 }
 
 // Pick any number of entries: Space toggles, Enter accepts the marked ones.
@@ -176,138 +175,114 @@ export function pickChatMany(
   labels: readonly string[],
   signal: AbortSignal,
 ): Promise<number[] | undefined> {
-  const lines = labels.map(literal);
-  return ctx.ui.custom<number[] | undefined>(
-    async (tui, theme, _keys, done) => {
-      const { matchesKey, truncateToWidth } = await import("@oh-my-pi/pi-tui");
-      const marked = new Set<number>();
-      let selected = 0;
-      return {
-        render(width) {
-          return [
-            theme.fg("accent", truncateToWidth(title, width)),
-            ...lines.map((line, i) => truncateToWidth(`${i === selected ? "›" : " "} [${marked.has(i) ? "x" : " "}] ${line}`, width)),
-            theme.fg("muted", truncateToWidth("↑/↓ Move · Space Mark · Enter Accept · Esc Cancel", width)),
-          ];
-        },
-        handleInput(data) {
-          if (matchesKey(data, "escape") || matchesKey(data, "ctrl+c")) done(undefined);
-          else if (matchesKey(data, "enter")) done([...marked].sort((a, b) => a - b));
-          else if (matchesKey(data, "space")) {
-            if (!marked.delete(selected)) marked.add(selected);
-            tui.requestRender();
-          } else if (matchesKey(data, "up") || matchesKey(data, "down")) {
-            selected = (selected + (matchesKey(data, "up") ? lines.length - 1 : 1)) % lines.length;
-            tui.requestRender();
-          }
-        },
-        invalidate() {
-          /* render caches nothing. */
-        },
-      };
+  const marked = new Set<number>();
+  return pickRow(ctx, title, labels, "↑/↓ Move · Space Mark · Enter Accept · Esc Cancel", signal, {
+    mark: (row) => `[${marked.has(row) ? "x" : " "}] `,
+    toggle: (row) => {
+      if (!marked.delete(row)) marked.add(row);
     },
-    { signal },
-  );
+    accept: () => [...marked].sort((a, b) => a - b),
+  });
+}
+
+// Confirm one choice with the host terminal's keys. The title names only
+// validated repository names and event labels, never remote free text.
+export function confirmChatChoice(ctx: ExtensionCommandContext, title: string, signal: AbortSignal): Promise<boolean> {
+  const line = literal(title);
+  return showScreen<boolean>(ctx, signal, (paint, done) => ({
+    render: (width) => [...paint.heading(line, width), ...paint.hint("Ctrl+Q Confirm · Esc Cancel", width)],
+    key(id) {
+      if (id === "ctrl+q") done(true);
+      else if (cancels(id)) done(false);
+    },
+  }));
 }
 
 // A read-only listing; its lines name validated identifiers and labels only.
-export async function showChatLines(
-  ctx: ExtensionCommandContext,
-  title: string,
-  rows: readonly string[],
-  signal: AbortSignal,
-): Promise<void> {
-  const lines = rows.map(literal);
-  await ctx.ui.custom<undefined>(
-    async (tui, theme, _keys, done) => {
-      const { matchesKey, truncateToWidth, wrapTextWithAnsi } = await import("@oh-my-pi/pi-tui");
-      let offset = 0,
-        widthUsed = 0,
-        wrapped: string[] = [],
-        max = 0;
-      return {
-        render(width) {
-          if (widthUsed !== width) {
-            widthUsed = width;
-            wrapped = lines.flatMap((line) => wrapTextWithAnsi(line, Math.max(1, width)));
-          }
-          const rows = Math.max(1, Math.min(14, tui.terminal.rows - 10));
-          max = Math.max(0, wrapped.length - rows);
-          offset = Math.max(0, Math.min(offset, max));
-          return [
-            theme.fg("accent", truncateToWidth(title, width)),
-            ...wrapped.slice(offset, offset + rows),
-            theme.fg("muted", truncateToWidth("↑/↓ Scroll · Esc Close", width)),
-          ];
-        },
-        handleInput(data) {
-          if (matchesKey(data, "escape") || matchesKey(data, "enter") || matchesKey(data, "ctrl+c")) done(undefined);
-          else if (matchesKey(data, "up") || matchesKey(data, "down")) {
-            offset = Math.max(0, Math.min(max, offset + (matchesKey(data, "up") ? -1 : 1)));
-            tui.requestRender();
-          }
-        },
-        invalidate() {
-          widthUsed = 0;
-        },
-      };
-    },
-    { signal },
-  );
+export function showChatLines(ctx: ExtensionCommandContext, title: string, rows: readonly string[], signal: AbortSignal): Promise<void> {
+  return showText(ctx, title, rows.map(literal), "↑/↓ Scroll · Esc Close", signal);
 }
 
-export function composeDM(
+type Draft = { readonly text: string; readonly cursor: number };
+
+/** Applies one edit; one made against an older draft is dropped. */
+export function editDraft(draft: Draft, edit: TextEdit): Draft {
+  if (edit.len !== draft.text.length) return draft;
+  return { text: draft.text.slice(0, edit.from) + edit.text + draft.text.slice(edit.to), cursor: edit.cursor };
+}
+
+/**
+ * Whether a key edits the draft: typed text, a new line, or a key the person's
+ * keymap gives an editor (with Shift it extends the selection).
+ */
+export function editsDraft(key: KeyEvent, editing: ReadonlySet<string>): boolean {
+  if (key.text && !/(?:^|\+)(?:ctrl|alt|super)\+/.test(key.id)) return true;
+  return key.id === "alt+enter" || key.id === "ctrl+enter" || editing.has(key.id) || editing.has(key.id.replace("shift+", ""));
+}
+
+const composerTitle = "hepos-chat-composer-title";
+const composerKeys = "hepos-chat-composer-keys";
+
+export async function composeDM(
   ctx: ExtensionCommandContext,
   signal: AbortSignal,
   title = "Send a private Chat DM",
 ): Promise<string | undefined> {
-  // Use the standalone editor: omp's shared editor dialog can delegate to
-  // an external editor with a temp file. This editor has no such route, no
-  // agent context, no autocomplete and no transcript/history integration.
-  return ctx.ui.custom<string | undefined>(
-    async (tui, theme, _keys, done) => {
-      const { Editor, matchesKey, truncateToWidth } = await import("@oh-my-pi/pi-tui");
-      const { getEditorTheme } = await import("@oh-my-pi/pi-tui/theme");
-      const editor = new Editor(getEditorTheme());
-      editor.disableSubmit = true;
-      // Keep even marker-sized pastes visible in the buffer; typed strings
-      // resembling paste markers are ordinary text, not references.
-      editor.onLargePaste = (text) => {
-        editor.insertText(text);
-        return true;
-      };
-      editor.setMaxHeight(Math.max(2, Math.min(10, tui.terminal.rows - 10)));
-      return {
-        get focused() {
-          return editor.focused;
-        },
-        set focused(value: boolean) {
-          editor.focused = value;
-        },
-        render(width) {
-          return [
-            theme.fg("accent", truncateToWidth(title, width)),
-            ...editor.render(width),
-            theme.fg("muted", truncateToWidth("Ctrl+Q Send · Enter New line · Esc Cancel", width)),
-          ];
-        },
-        handleInput(data) {
-          if (matchesKey(data, "escape") || matchesKey(data, "ctrl+c")) done(undefined);
-          else if (matchesKey(data, "ctrl+q")) done(editor.getText());
-          else editor.handleInput(matchesKey(data, "enter") ? "\n" : data);
-          tui.requestRender();
-        },
-        invalidate() {
-          editor.invalidate();
-        },
-        pasteText(text: string) {
-          editor.pasteText(text);
-        },
-        dispose() {
-          editor.setText("");
-        },
-      };
-    },
-    { signal },
-  );
+  // Use a bare editor node: omp's shared editor dialog can delegate to an
+  // external editor with a temp file. This one has no such route, no agent
+  // context, no autocomplete and no transcript/history integration. A custom
+  // view gives the keyboard to its root node only, so the editor is the whole
+  // view and its title and keys are widgets around it.
+  try {
+    return await ctx.ui.custom<string | undefined>(
+      async (ui, theme, keybindings, done) => {
+        const [{ jsx, signal: state }, { wrap }] = await Promise.all([import("@oh-my-pi/pi-tui"), import("@oh-my-pi/pi-tui/text/width")]);
+        const rows = (text: string, color: "accent" | "muted") => () => ({
+          render: (width: number) => wrap(text, Math.max(1, width)).map((row) => theme.fg(color, row)),
+        });
+        ctx.ui.setWidget(composerTitle, rows(title, "accent"));
+        ctx.ui.setWidget(composerKeys, rows("Ctrl+Q Send · Enter New line · Esc Cancel", "muted"), { placement: "belowEditor" });
+        const draft = state<Draft>({ text: "", cursor: 0 });
+        const earlier: Draft[] = [];
+        const edit = (change: TextEdit) => {
+          const before = draft();
+          const after = editDraft(before, change);
+          if (after.text !== before.text) earlier.push(before);
+          draft.set(after);
+        };
+        const editing = new Set(
+          Object.entries(keybindings.widgetKeymap()).flatMap(([action, keys]) => (action.startsWith("editor.") ? keys : [])),
+        );
+        // omp asks this first, then lets the editor take the key, then runs its
+        // own shortcuts. Those must not run here: Ctrl+G would open the agent's
+        // prompt, not this draft, in an external editor.
+        const onKey = (key: KeyEvent) => {
+          if (key.kind === "release") return true;
+          if (cancels(key.id)) done(undefined);
+          else if (key.id === "ctrl+q") done(draft().text);
+          else if (key.id === "enter") {
+            const { text, cursor } = draft();
+            edit({ from: cursor, to: cursor, text: "\n", cursor: cursor + 1, len: text.length });
+          } else return !editsDraft(key, editing);
+          return true;
+        };
+        return jsx("editor", {
+          text: () => draft().text,
+          cursor: () => draft().cursor,
+          prompt: "› ",
+          maxLines: () => Math.max(2, Math.min(10, ui.size().rows - 10)),
+          onEdit: edit,
+          onUndo: () => {
+            const before = earlier.pop();
+            if (before) draft.set(before);
+          },
+          onKey,
+        } satisfies JSX.IntrinsicElements["editor"]);
+      },
+      { signal },
+    );
+  } finally {
+    ctx.ui.setWidget(composerTitle, undefined);
+    ctx.ui.setWidget(composerKeys, undefined);
+  }
 }

@@ -828,6 +828,21 @@ void test("reasoning levels other than none become variants on each wire", async
   stop();
 });
 
+void test("a listed model's images, output limit and price reach OpenCode; unknown ones keep hep's defaults", () => {
+  const base = { id: "m", name: "m", contextLength: 200_000, endpointTypes: [], reasoningLevels: [], reasoning: false } as const;
+  const model = (facts: Partial<GatewayModel>) => openCodeModel(testGateway, { ...base, wire: "openai-completions", ...facts });
+  const known = model({ images: true, maxOutputTokens: 64_000, cost: { input: 3, output: 15, cacheRead: 0.3, cacheWrite: 3.75 } });
+
+  assert.deepEqual(known.capabilities.input, ["text", "image"]);
+  assert.deepEqual(known.limit, { context: 200_000, output: 64_000 });
+  assert.deepEqual(known.cost, [{ input: 3, output: 15, cache: { read: 0.3, write: 3.75 } }]);
+
+  const unknown = model({});
+  assert.deepEqual(unknown.capabilities.input, ["text"]);
+  assert.deepEqual(unknown.limit, { context: 200_000, output: 16_384 });
+  assert.deepEqual(unknown.cost, []);
+});
+
 void test("Messages variants follow OpenCode 2.1.3's own per-model thinking rule", () => {
   const variants = (id: string, levels: string[]) =>
     openCodeModel(testGateway, {

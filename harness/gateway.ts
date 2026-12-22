@@ -76,8 +76,24 @@ export type BrowserLogin = {
   submit(redirectUrl: string): void;
 };
 
+/** USD per million tokens, in the shape omp and Pi price a model. */
+export type ModelCost = {
+  readonly input: number;
+  readonly output: number;
+  readonly cacheRead: number;
+  readonly cacheWrite: number;
+};
+
+/** What the gateway says a model accepts and costs; an absent fact is unknown. */
+export type ModelFacts = {
+  /** Whether the model reads images. */
+  readonly images?: boolean;
+  readonly maxOutputTokens?: number;
+  readonly cost?: ModelCost;
+};
+
 /** One harness model: a slug or a row in no slug (owner decision D6). */
-export type GatewayModel = {
+export type GatewayModel = ModelFacts & {
   readonly id: string;
   readonly name: string;
   readonly contextLength?: number;
@@ -184,6 +200,9 @@ const harnesses: readonly Harness[] = ["omp", "pi", "opencode"];
 /** The model IDs a harness configuration can hold (hep's Go validModelID). */
 export const validModelID = /^[A-Za-z0-9._:/@+-]{1,128}$/;
 const oauthErrorCode = /^[a-z_]{1,64}$/;
+// Far above any real model: a larger number is a broken listing, not a fact.
+const maxOutputTokens = 100_000_000;
+const maxUSDPerMillion = 10_000;
 
 /** Reads and checks profile.json; `url` is normally `new URL("./profile.json", import.meta.url)`. */
 export function loadProfile(url: URL): Profile {
@@ -319,6 +338,36 @@ export function modelWire(id: string, endpointTypes: readonly string[], ownedBy:
   return "openai-completions";
 }
 
+/**
+ * How a Claude model thinks, by the family and version in its ID (undefined
+ * for any other model): opus45 takes a budget with an effort; the other
+ * manual models (3.7, 4.x before 4.6) take a budget only; `always` models
+ * refuse disabled thinking. The rule is OpenCode 2.1.3's
+ * (packages/core/src/variant.ts), on the gateway's model ID.
+ */
+export function claudeThinking(id: string): { major: number; opus45: boolean; manual: boolean; always: boolean } | undefined {
+  const familyFirst = /(?:claude-)?(opus|sonnet|haiku|fable|mythos)-(\d+)(?:[.-](\d+))?/i.exec(id);
+  const versionFirst = /claude-(\d+)(?:[.-](\d+))?-(opus|sonnet|haiku|fable|mythos)/i.exec(id);
+  const family = (familyFirst?.[1] ?? versionFirst?.[3])?.toLowerCase();
+  const preview = id.toLowerCase().includes("mythos-preview");
+
+  if (family === undefined && !preview) return undefined;
+
+  const major = Number(familyFirst?.[2] ?? versionFirst?.[1]);
+  const minor = Number(familyFirst?.[3] ?? versionFirst?.[2] ?? 0);
+
+  return {
+    major,
+    opus45: family === "opus" && major === 4 && minor === 5,
+    manual: (major === 3 && minor === 7) || (major === 4 && minor < 6),
+    always:
+      preview ||
+      family === "fable" ||
+      family === "mythos" ||
+      ((family === "opus" || family === "sonnet") && (major > 5 || (major === 5 && minor >= 5))),
+  };
+}
+
 type ListedModel = {
   readonly id: string;
   readonly modelSlug: string | null;
@@ -331,7 +380,47 @@ type ListedModel = {
   readonly defaultLevel: string;
   readonly ownedBy: string;
   readonly contextLength: number;
+  readonly facts: ModelFacts;
 };
+
+// usdPerMillion reads a price in micros of a dollar per million tokens.
+function usdPerMillion(micros: unknown): number | undefined {
+  return typeof micros === "number" && Number.isSafeInteger(micros) && micros >= 0 && micros <= maxUSDPerMillion * 1e6
+    ? micros / 1e6
+    : undefined;
+}
+
+/**
+ * The model's price, or undefined unless every listed rate is valid USD. A
+ * cache rate the gateway leaves out counts as plain input: a cost cap then
+ * stops a run early rather than never.
+ */
+function modelCost(pricing: unknown): ModelCost | undefined {
+  if (!isRecord(pricing) || pricing.currency !== "USD") return undefined;
+
+  const input = usdPerMillion(pricing.input_micros_per_million);
+  const output = usdPerMillion(pricing.output_micros_per_million);
+  const cacheRead = usdPerMillion(pricing.cache_read_micros_per_million ?? pricing.input_micros_per_million);
+  const cacheWrite = usdPerMillion(pricing.cache_write_micros_per_million ?? pricing.input_micros_per_million);
+
+  return input === undefined || output === undefined || cacheRead === undefined || cacheWrite === undefined
+    ? undefined
+    : { input, output, cacheRead, cacheWrite };
+}
+
+/** The facts of one listed model; one that is missing or absurd is left out. */
+export function modelFacts(entry: Record<string, unknown>): ModelFacts {
+  const output = entry.max_output_tokens;
+  const cost = modelCost(entry.pricing);
+
+  return {
+    ...(Array.isArray(entry.input_modalities) ? { images: entry.input_modalities.includes("image") } : {}),
+    ...(typeof output === "number" && Number.isSafeInteger(output) && output > 0 && output <= maxOutputTokens
+      ? { maxOutputTokens: output }
+      : {}),
+    ...(cost ? { cost } : {}),
+  };
+}
 
 function strings(value: unknown): string[] {
   return Array.isArray(value) ? value.filter((item): item is string => typeof item === "string") : [];
@@ -358,6 +447,7 @@ function listed(entry: Record<string, unknown>): ListedModel {
     defaultLevel: text("default_reasoning_level"),
     ownedBy: text("owned_by") || text("maker"),
     contextLength: typeof contextLength === "number" && Number.isSafeInteger(contextLength) && contextLength > 0 ? contextLength : 0,
+    facts: modelFacts(entry),
   };
 }
 
@@ -401,6 +491,7 @@ export function harnessView(data: readonly unknown[]): { models: GatewayModel[];
         defaultReasoningLevel: row && row.defaultLevel !== "" ? row.defaultLevel : undefined,
         // The maker is the member row's, else the slug's.
         ownedBy: (row && row.ownedBy !== "" ? row.ownedBy : entry.ownedBy) || undefined,
+        ...row?.facts,
       });
     } else if (entry.modelSlug === null && chats(entry)) {
       kept.push({
@@ -411,6 +502,7 @@ export function harnessView(data: readonly unknown[]): { models: GatewayModel[];
         reasoningLevels: entry.reasoningLevels,
         defaultReasoningLevel: entry.defaultLevel || undefined,
         ownedBy: entry.ownedBy || undefined,
+        ...entry.facts,
       });
     }
   }

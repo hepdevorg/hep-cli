@@ -246,10 +246,16 @@ export function registerChatFeed(
       }
     | undefined;
 
-  const stop = () => {
+  // Every watch started so far; a stopped one may still be saving its state.
+  let watches: Promise<unknown> = Promise.resolve();
+
+  // Stops at once; resolves when the feed and claim state being written is on disk.
+  const stop = async () => {
     watcher?.controller.abort();
     if (watcher?.binding) work.detach(watcher.binding);
     watcher = undefined;
+    await watches;
+    await work.settled();
   };
 
   async function watch(ctx: ExtensionContext, current: NonNullable<typeof watcher>, helper: string) {
@@ -412,7 +418,7 @@ export function registerChatFeed(
       file = ctx.sessionManager.getSessionFile();
     if (!helper || !validChatUUID(owner) || !file) return;
     if (watcher?.owner === owner && watcher.file === file && !watcher.controller.signal.aborted) return;
-    stop();
+    void stop();
     const current: NonNullable<typeof watcher> = {
       owner,
       file,
@@ -422,7 +428,7 @@ export function registerChatFeed(
       threads: new Map<string, RecentThread>(),
     };
     watcher = current;
-    void watch(ctx, current, helper)
+    const watching = watch(ctx, current, helper)
       .catch(() => {
         /* A local failure ends this watch; resume restarts it. */
       })
@@ -430,6 +436,8 @@ export function registerChatFeed(
         if (current.binding) work.detach(current.binding);
         if (watcher === current) watcher = undefined;
       });
+    const earlier = watches;
+    watches = watching.then(() => earlier);
   }
 
   function systemPrompt(event: { systemPrompt: string[] }, ctx: ExtensionContext) {

@@ -7,9 +7,9 @@
 
 import type { ExtensionAPI, ProviderConfig, ProviderModelConfig } from "@oh-my-pi/pi-coding-agent";
 
-import { createGateway, finishBrowserLogin, type Gateway, type GatewayModel, loadProfile } from "./gateway.ts";
+import { claudeThinking, createGateway, finishBrowserLogin, type Gateway, type GatewayModel, loadProfile } from "./gateway.ts";
 
-// The harness view lists no output limit; this is hep's OpenCode limit.
+// The output limit of a model whose own the gateway does not list.
 const maxTokens = 16_384;
 const defaultContextWindow = 128_000;
 // omp refreshes once `expires` is less than 60 s away (OAUTH_REFRESH_SKEW_MS).
@@ -89,15 +89,73 @@ export function register(pi: Pick<ExtensionAPI, "registerProvider">, gateway: Ga
  */
 export function ompModel(model: GatewayModel): ProviderModelConfig {
   const contextWindow = model.contextLength ?? defaultContextWindow;
+  // omp fits a Chat request's output into the context its prompt leaves, but
+  // asks Messages for the whole limit: one as large as the context never fits.
+  const fits = model.wire === "openai-completions" || (model.maxOutputTokens ?? 0) < contextWindow;
 
   return {
     id: model.id,
     name: model.name,
     api: model.wire,
     reasoning: model.reasoning,
-    input: ["text"],
-    cost: { input: 0, output: 0, cacheRead: 0, cacheWrite: 0 },
+    ...reasoningControls(model),
+    input: model.images ? ["text", "image"] : ["text"],
+    cost: model.cost ?? { input: 0, output: 0, cacheRead: 0, cacheWrite: 0 },
     contextWindow,
-    maxTokens: Math.min(maxTokens, contextWindow),
+    maxTokens: Math.min((fits ? model.maxOutputTokens : undefined) ?? maxTokens, contextWindow),
+  };
+}
+
+type Thinking = NonNullable<ProviderModelConfig["thinking"]>;
+type Effort = Thinking["efforts"][number];
+
+// omp's reasoning depths, lowest first.
+const ladder = ["minimal", "low", "medium", "high", "xhigh", "max"];
+
+/**
+ * The model's own reasoning levels and how the gateway takes them, so omp
+ * offers exactly those and sends no requests of its own to find out. Without
+ * a level omp knows, omp keeps finding out by itself.
+ *
+ * On Chat Completions the gateway takes `reasoning_effort` with a listed
+ * level and refuses any other, so omp's per-model rewrites are switched off.
+ * Turning thinking off sends `none` where it is listed. A Claude model before
+ * 5 thinks only when asked, so the field is left out; every other model gets
+ * its lowest level.
+ *
+ * On Anthropic Messages the gateway forwards Claude requests as they are, so
+ * the thinking form is the one the Claude version takes; it maps adaptive
+ * thinking with an effort onto any other model's nearest level. That wire has
+ * no `minimal`.
+ */
+function reasoningControls(model: GatewayModel): Pick<ProviderModelConfig, "thinking" | "compat"> {
+  const messages = model.wire === "anthropic-messages";
+  const efforts = ladder.filter((level): level is Effort => model.reasoningLevels.includes(level) && !(messages && level === "minimal"));
+
+  if (efforts.length === 0) return {};
+
+  const claude = claudeThinking(model.id);
+  const listsNone = model.reasoningLevels.includes("none");
+
+  if (messages) {
+    const mode = claude?.opus45 ? "anthropic-budget-effort" : claude?.manual ? "budget" : "anthropic-adaptive";
+
+    return {
+      thinking: { mode, efforts },
+      ...(listsNone && !claude?.always ? { compat: { disabledThinking: "disabled" } } : {}),
+    };
+  }
+
+  const stops = listsNone || (claude !== undefined && claude.major < 5);
+
+  return {
+    thinking: { mode: "effort", efforts, requiresEffort: !stops },
+    compat: {
+      thinkingFormat: "openai",
+      supportsReasoningEffort: true,
+      omitReasoningEffort: false,
+      reasoningEffortMap: Object.fromEntries(efforts.map((level) => [level, level])),
+      reasoningDisableMode: listsNone ? "none-effort" : stops ? "omit" : "lowest-effort",
+    },
   };
 }

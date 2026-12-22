@@ -70,6 +70,8 @@ export type ChatWork = {
   attach(binding: WorkBinding): Promise<void>;
   /** Stops renewing for this binding only; the stored claim stays for a resume. */
   detach(binding: WorkBinding): void;
+  /** Resolves once every claim operation started so far has saved its outcome. */
+  settled(): Promise<unknown>;
   /** Reads a claim_started item's backlog with the held fence, unless a claim tool already presented it. */
   backlogFor(attempt: string): Promise<HelperResult | "presented" | undefined>;
   /** Records an approval announced for the held claim's thread so its context can be read. */
@@ -631,6 +633,7 @@ export function registerChatWork(pi: ToolHost, stateDir: string, timings: WorkTi
         /* The session is detached either way; its tool list is the host's to restore. */
       });
     },
+    settled: () => queue,
     backlogFor(attempt) {
       if (presented.has(attempt)) return Promise.resolve("presented");
       const b = binding;

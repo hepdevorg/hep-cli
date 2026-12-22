@@ -524,7 +524,8 @@ projects.
 ### Join QA Chat
 
 Load the Chat extension from the same release as your installed `hep`, using
-omp 19.1.1. The extension is several modules (`omp-chat.ts` and the
+omp 19.2.0 or later (an older omp refuses to load it and says so; tested with
+19.8.6 and 19.8.9). The extension is several modules (`omp-chat.ts` and the
 `omp-chat-*.ts` files it imports); each release ships all of them, and
 `SHA256SUMS` lists every one. Keep them together in one directory, under
 their release names, since they import each other by relative path. Use a
@@ -543,10 +544,10 @@ Then start omp with the extension:
 
 ```sh
 HEP_CHAT_HELPER="$(/absolute/path/to/hep chat device helper-path)" &&
-  HEP_CHAT_HELPER="$HEP_CHAT_HELPER" npx --yes --package @oh-my-pi/pi-coding-agent@19.1.1 omp -e "$dir/omp-chat.ts"
+  HEP_CHAT_HELPER="$HEP_CHAT_HELPER" npx --yes --package @oh-my-pi/pi-coding-agent@19.8.9 omp -e "$dir/omp-chat.ts"
 ```
 
-If you already have omp 19.1.1, use `omp -e "$dir/omp-chat.ts"` in place of
+If you already have omp 19.2.0 or later, use `omp -e "$dir/omp-chat.ts"` in place of
 the `npx` command. To run the extension from this checkout instead, use
 `"$PWD/harness/omp-chat.ts"`. The extension runs only the configured,
 validated absolute path to `hep`, not a command found through `PATH`.
@@ -1758,7 +1759,13 @@ grant instead (the person approves a code in any browser). Where omp or Pi offer
 extension also takes the address the browser landed on, pasted, when the callback cannot be
 reached. Each lets the harness store
 and refresh the rotating tokens, and lists the person's gateway models from `/v1/models?view=harness`
-(reducing a plain listing the way hep does). `hep install gateway --auth login` will install them
+(reducing a plain listing the way hep does), with the image input, output limit and price the
+gateway lists for each. A fact the gateway leaves out, or an impossible number, keeps hep's
+default: text input, 16,384 output tokens and no price. omp then offers exactly the reasoning
+levels the gateway lists, sends no test requests to find them, and can stop a run at
+`omp --max-cost` (never for a model without a price, which counts as free). The price is what
+hepos credits charge; a request on your own connection or subscription may cost something else.
+`hep install gateway --auth login` will install them
 once [#11](https://github.com/hepdevorg/hep-cli/issues/11) (PR #29) lands; until then this is
 the layout it follows: a directory holding `index.ts` (the harness entry), `gateway.ts` (shared)
 and the `profile.json` hep writes:

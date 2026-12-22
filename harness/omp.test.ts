@@ -5,8 +5,8 @@ import { pathToFileURL } from "node:url";
 
 import type { ExtensionAPI, ProviderConfig } from "@oh-my-pi/pi-coding-agent";
 
-import { createGateway, refreshLeadMs } from "./gateway.ts";
-import { register } from "./omp.ts";
+import { createGateway, harnessView, refreshLeadMs } from "./gateway.ts";
+import { ompModel, register } from "./omp.ts";
 import { desktop, FakeService, fakeClock, gateway, headless, install, issuer, testProfile } from "./testkit.ts";
 
 type OAuth = NonNullable<ProviderConfig["oauth"]>;
@@ -141,6 +141,7 @@ void test("fetchDynamicModels maps each model to its wire", async () => {
       name: "Claude Opus 5.5",
       api: "anthropic-messages",
       reasoning: true,
+      thinking: { mode: "anthropic-adaptive", efforts: ["low", "medium", "high"] },
       input: ["text"],
       cost: { input: 0, output: 0, cacheRead: 0, cacheWrite: 0 },
       contextWindow: 200000,
@@ -158,4 +159,85 @@ void test("fetchDynamicModels maps each model to its wire", async () => {
     },
   ]);
   assert.equal(fake.calls.at(-1)?.headers.get("x-harness-id"), "omp");
+});
+
+function modelOf(entry: Record<string, unknown>) {
+  return ompModel(harnessView([{ context_length: 200_000, supported_endpoint_types: ["openai"], ...entry }]).models[0]);
+}
+
+void test("a listed model's images, output limit and price reach omp; unknown ones keep hep's defaults", () => {
+  const facts = {
+    input_modalities: ["text", "image"],
+    max_output_tokens: 64_000,
+    pricing: { currency: "USD", input_micros_per_million: 3_000_000, output_micros_per_million: 15_000_000, estimated: false },
+  };
+  const { input, cost, maxTokens } = modelOf({ id: "m", ...facts });
+
+  assert.deepEqual(
+    { input, cost, maxTokens },
+    {
+      input: ["text", "image"],
+      // No cache price: counted as plain input, so --max-cost stops early.
+      cost: { input: 3, output: 15, cacheRead: 3, cacheWrite: 3 },
+      maxTokens: 64_000,
+    },
+  );
+
+  const unknown = modelOf({ id: "m" });
+  assert.deepEqual(unknown.input, ["text"]);
+  assert.deepEqual(unknown.cost, { input: 0, output: 0, cacheRead: 0, cacheWrite: 0 });
+  assert.equal(unknown.maxTokens, 16_384);
+
+  // omp asks Messages for the whole limit, so a limit that fills the context leaves no room for a prompt.
+  const whole = { id: "m", max_output_tokens: 200_000 };
+  assert.equal(modelOf({ ...whole, supported_endpoint_types: ["anthropic"] }).maxTokens, 16_384);
+  assert.equal(modelOf(whole).maxTokens, 200_000);
+});
+
+void test("Chat models offer exactly their listed levels, with an off switch the gateway takes", () => {
+  const chat = (id: string, levels: string[]) => {
+    const { thinking, compat } = modelOf({ id, supported_reasoning_levels: levels });
+
+    return {
+      efforts: thinking?.efforts,
+      requiresEffort: thinking?.requiresEffort,
+      off: compat && "reasoningDisableMode" in compat ? compat.reasoningDisableMode : undefined,
+    };
+  };
+
+  assert.deepEqual(chat("gpt", ["none", "high", "low"]), { efforts: ["low", "high"], requiresEffort: false, off: "none-effort" });
+  // No listed off switch: the gateway would refuse `none`, so off runs at the lowest level.
+  assert.deepEqual(chat("gpt", ["low", "high"]), { efforts: ["low", "high"], requiresEffort: true, off: "lowest-effort" });
+  // Claude before 5 thinks only when asked; later ones think unless told otherwise.
+  assert.deepEqual(chat("claude-opus-4.7", ["low", "max"]), { efforts: ["low", "max"], requiresEffort: false, off: "omit" });
+  assert.deepEqual(chat("claude-opus-5.5", ["low", "max"]), { efforts: ["low", "max"], requiresEffort: true, off: "lowest-effort" });
+
+  // omp's own rules for a Grok or Kimi model rewrite or drop levels; the listed ones are sent as they are.
+  assert.deepEqual(modelOf({ id: "grok-4", supported_reasoning_levels: ["minimal", "xhigh"] }).compat, {
+    thinkingFormat: "openai",
+    supportsReasoningEffort: true,
+    omitReasoningEffort: false,
+    reasoningEffortMap: { minimal: "minimal", xhigh: "xhigh" },
+    reasoningDisableMode: "lowest-effort",
+  });
+
+  // Levels omp does not know, or none at all, leave omp to find out.
+  for (const levels of [["ultra"], ["none"], []]) {
+    const model = modelOf({ id: "m", supported_reasoning_levels: levels });
+    assert.ok(!("thinking" in model) && !("compat" in model));
+  }
+});
+
+void test("Messages models use the thinking form their Claude version takes", () => {
+  const messages = (id: string, levels = ["minimal", "low", "high"]) => {
+    const { thinking, compat } = modelOf({ id, supported_endpoint_types: ["anthropic"], supported_reasoning_levels: levels });
+
+    return [thinking?.mode, thinking?.efforts.join(), compat];
+  };
+
+  assert.deepEqual(messages("claude-sonnet-4.5"), ["budget", "low,high", undefined]);
+  assert.deepEqual(messages("claude-opus-4.5"), ["anthropic-budget-effort", "low,high", undefined]);
+  assert.deepEqual(messages("claude-opus-4.7"), ["anthropic-adaptive", "low,high", undefined]);
+  assert.deepEqual(messages("glm-6", ["none", "high"]), ["anthropic-adaptive", "high", { disabledThinking: "disabled" }]);
+  assert.deepEqual(messages("claude-opus-5.5", ["none", "high"]), ["anthropic-adaptive", "high", undefined]);
 });

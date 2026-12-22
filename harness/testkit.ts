@@ -4,9 +4,10 @@
 
 import assert from "node:assert/strict";
 import { createHash } from "node:crypto";
-import { copyFile, mkdir, mkdtemp, readFile, writeFile } from "node:fs/promises";
+import { copyFile, mkdir, mkdtemp, readFile, rm, writeFile } from "node:fs/promises";
 import { tmpdir } from "node:os";
 import { join } from "node:path";
+import type { TestContext } from "node:test";
 
 import type { ExtensionAPI } from "@oh-my-pi/pi-coding-agent";
 import type { GatewayOptions, Profile, Status } from "./gateway.ts";
@@ -322,6 +323,30 @@ export function defined<T>(value: T | null | undefined): T {
   return value;
 }
 
+export type Scratch = {
+  readonly dir: string;
+  /** Runs stop before the directory goes, for whatever may still be writing there. */
+  readonly beforeRemoval: (stop: () => unknown) => void;
+};
+
+/** A temporary directory for one test, removed once everything using it has stopped. */
+export async function scratch(t: TestContext, prefix: string): Promise<Scratch> {
+  const dir = await mkdtemp(join(tmpdir(), prefix));
+  const stops: (() => unknown)[] = [];
+
+  t.after(async () => {
+    await Promise.all(stops.map((stop) => stop()));
+    await rm(dir, { recursive: true, force: true });
+  });
+
+  return {
+    dir,
+    beforeRemoval: (stop) => {
+      stops.push(stop);
+    },
+  };
+}
+
 export async function readStatus(statusFile: string): Promise<Status> {
   return JSON.parse(await readFile(statusFile, "utf8")) as Status;
 }
@@ -339,11 +364,13 @@ export async function install(entry: string, profile: Profile): Promise<string> 
   return dir;
 }
 
-type ToolHost = Pick<ExtensionAPI, "registerTool" | "getActiveTools" | "setActiveTools" | "typebox">;
+type ToolHost = Pick<ExtensionAPI, "registerTool" | "getActiveTools" | "setActiveTools" | "typebox"> & {
+  pi: { VERSION: string };
+};
 type ToolDefinition = Parameters<ExtensionAPI["registerTool"]>[0];
 
-/** A stand-in for omp's tool registry: records registrations and the active set. */
-export function fakeToolHost() {
+/** A stand-in for omp and its tool registry: records registrations and the active set. */
+export function fakeToolHost(version = "19.8.9") {
   const tools = new Map<string, ToolDefinition>();
   let active = ["read"];
   const schema = (...args: unknown[]) => ({ schema: args });
@@ -357,6 +384,7 @@ export function fakeToolHost() {
       return Promise.resolve();
     },
     typebox: { Type: new Proxy({}, { get: () => schema }) },
+    pi: { VERSION: version },
   } as unknown as ToolHost;
   return { host, tools, active: () => active };
 }
