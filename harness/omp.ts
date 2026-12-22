@@ -7,10 +7,8 @@
 
 import type { ExtensionAPI, ProviderConfig, ProviderModelConfig } from "@oh-my-pi/pi-coding-agent";
 
-import { claudeThinking, createGateway, finishBrowserLogin, type Gateway, type GatewayModel, loadProfile } from "./gateway.ts";
+import { claudeThinking, createGateway, finishBrowserLogin, type Gateway, type GatewayModel, loadProfile, outputLimit } from "./gateway.ts";
 
-// The output limit of a model whose own the gateway does not list.
-const maxTokens = 16_384;
 const defaultContextWindow = 128_000;
 // omp refreshes once `expires` is less than 60 s away (OAUTH_REFRESH_SKEW_MS).
 const ompRefreshSkewMs = 60_000;
@@ -89,9 +87,6 @@ export function register(pi: Pick<ExtensionAPI, "registerProvider">, gateway: Ga
  */
 export function ompModel(model: GatewayModel): ProviderModelConfig {
   const contextWindow = model.contextLength ?? defaultContextWindow;
-  // omp fits a Chat request's output into the context its prompt leaves, but
-  // asks Messages for the whole limit: one as large as the context never fits.
-  const fits = model.wire === "openai-completions" || (model.maxOutputTokens ?? 0) < contextWindow;
 
   return {
     id: model.id,
@@ -102,7 +97,7 @@ export function ompModel(model: GatewayModel): ProviderModelConfig {
     input: model.images ? ["text", "image"] : ["text"],
     cost: model.cost ?? { input: 0, output: 0, cacheRead: 0, cacheWrite: 0 },
     contextWindow,
-    maxTokens: Math.min((fits ? model.maxOutputTokens : undefined) ?? maxTokens, contextWindow),
+    maxTokens: outputLimit(model, contextWindow),
   };
 }
 

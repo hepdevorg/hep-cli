@@ -1759,13 +1759,7 @@ grant instead (the person approves a code in any browser). Where omp or Pi offer
 extension also takes the address the browser landed on, pasted, when the callback cannot be
 reached. Each lets the harness store
 and refresh the rotating tokens, and lists the person's gateway models from `/v1/models?view=harness`
-(reducing a plain listing the way hep does), with the image input, output limit and price the
-gateway lists for each. A fact the gateway leaves out, or an impossible number, keeps hep's
-default: text input, 16,384 output tokens and no price. omp then offers exactly the reasoning
-levels the gateway lists, sends no test requests to find them, and can stop a run at
-`omp --max-cost` (never for a model without a price, which counts as free). The price is what
-hepos credits charge; a request on your own connection or subscription may cost something else.
-`hep install gateway --auth login` will install them
+(reducing a plain listing the way hep does). `hep install gateway --auth login` will install them
 once [#11](https://github.com/hepdevorg/hep-cli/issues/11) (PR #29) lands; until then this is
 the layout it follows: a directory holding `index.ts` (the harness entry), `gateway.ts` (shared)
 and the `profile.json` hep writes:
@@ -1776,7 +1770,29 @@ and the `profile.json` hep writes:
 | Pi | `<agent dir>/extensions/hepos-gateway-<provider>/` (`~/.pi/agent` by default) | `/login <provider>` (Pi 1.5.2's `pi auth login` does not load extensions) |
 | OpenCode | `${OPENCODE_CONFIG_DIR:-${XDG_CONFIG_HOME:-~/.config}/opencode}/plugins/hepos-gateway-<provider>/` | `opencode auth login <provider>` or `/connect` |
 
-They have no runtime dependencies and contact only the issuer and the gateway named in
+Each model comes with what the gateway lists for it; a fact it leaves out, or an impossible
+number, keeps hep's default:
+
+- **Images:** only when the gateway lists `image` for the model; otherwise text only.
+- **Reasoning levels (omp):** exactly the listed ones, with no test requests to find them.
+- **Output limit:** the listed one, at most 32,000 tokens (16,384 when none is listed). A
+  request you cancel can be charged for its whole limit, so a higher one is your choice. Raise
+  it for a model with:
+
+  | Harness | File | Setting |
+  |---|---|---|
+  | omp | `<agent dir>/models.yml` | `providers.<provider>.modelOverrides.<model>.maxTokens` |
+  | Pi | `<agent dir>/models.json` | `providers.<provider>.modelOverrides.<model>.maxTokens` |
+  | OpenCode | `opencode.json` | `providers.<provider>.models.<model>.limit.output` |
+- **Price:** what hepos credits charge; a request on your own connection or subscription may
+  cost something else. Without one the model counts as free.
+
+`omp --max-cost` stops a run from these prices, so treat it as approximate. It never stops a
+model without a price, does not count what a cancelled request was charged, and can stop late
+for Claude models over Chat Completions, where the gateway does not yet report prompt-cache
+writes apart from plain input.
+
+The extensions have no runtime dependencies and contact only the issuer and the gateway named in
 `profile.json` (https, or http on a loopback host): the issuer's endpoints must be on its
 origin, redirects are refused, every request is bounded, and no token reaches an error, a log
 or the status file (`profile.json`'s `status_file`, mode 0600, read by `hep status`).

@@ -179,19 +179,24 @@ void test("a listed model's images, output limit and price reach omp; unknown on
       input: ["text", "image"],
       // No cache price: counted as plain input, so --max-cost stops early.
       cost: { input: 3, output: 15, cacheRead: 3, cacheWrite: 3 },
-      maxTokens: 64_000,
+      // The model writes 64,000, but a cancelled request can be charged its whole limit.
+      maxTokens: 32_000,
     },
   );
 
-  const unknown = modelOf({ id: "m" });
+  assert.deepEqual(modelOf({ id: "gpt-5-vision", input_modalities: ["text", "file"] }).input, ["text"]);
+
+  const unknown = modelOf({ id: "gpt-5-vision" });
   assert.deepEqual(unknown.input, ["text"]);
   assert.deepEqual(unknown.cost, { input: 0, output: 0, cacheRead: 0, cacheWrite: 0 });
   assert.equal(unknown.maxTokens, 16_384);
 
-  // omp asks Messages for the whole limit, so a limit that fills the context leaves no room for a prompt.
-  const whole = { id: "m", max_output_tokens: 200_000 };
-  assert.equal(modelOf({ ...whole, supported_endpoint_types: ["anthropic"] }).maxTokens, 16_384);
-  assert.equal(modelOf(whole).maxTokens, 200_000);
+  // Both wires get the same limit; omp itself fits it into the context a prompt leaves.
+  for (const wire of ["openai", "anthropic"]) {
+    const limit = (tokens: number) => modelOf({ id: "m", supported_endpoint_types: [wire], max_output_tokens: tokens }).maxTokens;
+    assert.deepEqual([limit(8000), limit(200_000)], [8000, 32_000], wire);
+  }
+  assert.equal(modelOf({ id: "m", context_length: 20_000, max_output_tokens: 64_000 }).maxTokens, 20_000);
 });
 
 void test("Chat models offer exactly their listed levels, with an off switch the gateway takes", () => {

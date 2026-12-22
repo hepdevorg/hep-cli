@@ -7,8 +7,8 @@ import { pathToFileURL } from "node:url";
 
 import type { ExtensionAPI, ProviderConfig } from "@earendil-works/pi-coding-agent";
 
-import { createGateway, decodeClaims, refreshLeadMs } from "./gateway.ts";
-import { type PiModel, register } from "./pi.ts";
+import { createGateway, decodeClaims, harnessView, refreshLeadMs } from "./gateway.ts";
+import { type PiModel, piModel, register } from "./pi.ts";
 import { defined, desktop, FakeService, fakeClock, gateway, headless, install, issuer, readStatus, testProfile } from "./testkit.ts";
 
 type OAuth = NonNullable<ProviderConfig["oauth"]>;
@@ -236,7 +236,13 @@ void test("images, output limit and price reach Pi and survive an offline start;
 
   assert.deepEqual(model.input, ["text", "image"]);
   assert.deepEqual(model.cost, { input: 0.55, output: 2.19, cacheRead: 0.55, cacheWrite: 0.55 });
-  assert.equal(model.maxTokens, 64_000);
+  // The model writes 64,000, but a cancelled request can be charged its whole limit.
+  assert.equal(model.maxTokens, 32_000);
+
+  const client = createGateway(testProfile({ harness: "pi", client_id: "hepg-pi" }));
+  assert.deepEqual(piModel(client, harnessView([{ id: "gpt-5-vision", input_modalities: ["text", "file"] }]).models[0]).input, ["text"]);
+  assert.deepEqual(piModel(client, harnessView([{ id: "gpt-5-vision" }]).models[0]).input, ["text"]);
+  assert.equal(piModel(client, harnessView([{ id: "m", max_output_tokens: 8000 }]).models[0]).maxTokens, 8000);
 
   const [{ persist }] = published as [{ persist: { models: Record<string, unknown>[] } }];
   const offline = async (models: Record<string, unknown>[]) =>

@@ -529,6 +529,21 @@ export function harnessView(data: readonly unknown[]): { models: GatewayModel[];
   return { models, skipped };
 }
 
+// The output limit of a model whose own the gateway does not list.
+const unlistedOutputTokens = 16_384;
+/**
+ * The most output a harness asks for unless the person raises it there. A
+ * request's limit is also what it can cost: the gateway may charge a cancelled
+ * request its whole ceiling, and it sizes some Claude thinking budgets as a
+ * share of the limit. So a model's full 64,000 or 128,000 is not the default.
+ */
+const defaultOutputTokens = 32_000;
+
+/** The output limit an adapter gives its harness for model. */
+export function outputLimit(model: GatewayModel, contextWindow: number): number {
+  return Math.min(model.maxOutputTokens ?? unlistedOutputTokens, defaultOutputTokens, contextWindow);
+}
+
 /** The issuer's discovery document; each flow checks only the endpoints it uses. */
 type Discovery = Readonly<Record<string, unknown>>;
 

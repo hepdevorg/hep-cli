@@ -17,11 +17,10 @@ import {
   loadProfile,
   type ModelFacts,
   modelFacts,
+  outputLimit,
   validModelID,
 } from "./gateway.ts";
 
-// The output limit of a model whose own the gateway does not list.
-const maxTokens = 16_384;
 const defaultContextWindow = 128_000;
 // Pi refreshes before inference once `expires` is less than 5 minutes away
 // (DEFAULT_OAUTH_MINIMUM_VALIDITY_MS), but before its model catalog only once
@@ -197,6 +196,6 @@ export function piModel(gateway: Gateway, model: GatewayModel): PiModel {
     input: model.images ? ["text", "image"] : ["text"],
     cost: model.cost ?? { input: 0, output: 0, cacheRead: 0, cacheWrite: 0 },
     contextWindow,
-    maxTokens: Math.min(model.maxOutputTokens ?? maxTokens, contextWindow),
+    maxTokens: outputLimit(model, contextWindow),
   };
 }

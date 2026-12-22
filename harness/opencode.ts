@@ -20,11 +20,10 @@ import {
   type GatewayModel,
   loadProfile,
   type ModelCost,
+  outputLimit,
   type Tokens,
 } from "./gateway.ts";
 
-// The output limit of a model whose own the gateway does not list.
-const outputLimit = 16_384;
 // OpenCode's ANTHROPIC_OUTPUT_TOKEN_MAX (packages/core/src/variant.ts).
 const anthropicOutputTokenMax = 32_000;
 const defaultContext = 128_000;
@@ -425,7 +424,7 @@ export function openCodeProvider(gateway: Gateway): Provider.Info {
 export function openCodeModel(gateway: Gateway, model: GatewayModel): Model.Info {
   const id = model.id as Model.ID;
   const context = model.contextLength ?? defaultContext;
-  const output = Math.min(model.maxOutputTokens ?? outputLimit, context);
+  const output = outputLimit(model, context);
   const messages = model.wire === "anthropic-messages";
 
   return {

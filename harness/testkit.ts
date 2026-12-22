@@ -4,10 +4,12 @@
 
 import assert from "node:assert/strict";
 import { createHash } from "node:crypto";
+import { subscribe } from "node:diagnostics_channel";
 import { copyFile, mkdir, mkdtemp, readFile, rm, writeFile } from "node:fs/promises";
 import { tmpdir } from "node:os";
 import { join } from "node:path";
-import type { TestContext } from "node:test";
+import type { Server } from "node:http";
+import { afterEach, type TestContext } from "node:test";
 
 import type { ExtensionAPI } from "@oh-my-pi/pi-coding-agent";
 import type { GatewayOptions, Profile, Status } from "./gateway.ts";
@@ -321,6 +323,34 @@ export function fakeClock(start = 1_700_000_000_000): Required<Pick<GatewayOptio
 export function defined<T>(value: T | null | undefined): T {
   assert.ok(value !== undefined && value !== null, "an expected value is missing");
   return value;
+}
+
+// Every HTTP server the current test opened, wherever in this process.
+const servers = new Set<Server>();
+
+subscribe("tracing:net.server.listen:asyncStart", (message) => {
+  servers.add((message as { server: Server }).server);
+});
+
+// A test that failed halfway leaves its sign-in callback listening, which
+// would keep the process alive for the sign-in's five minutes.
+afterEach(() => {
+  for (const server of servers) {
+    server.close();
+    server.closeAllConnections();
+  }
+
+  servers.clear();
+});
+
+/**
+ * How many servers the current test still has listening. Connecting to a closed
+ * port instead would find whichever listener the system gave that port next.
+ */
+export async function listeners(): Promise<number> {
+  await new Promise((resolve) => setImmediate(resolve)); // A sign-in closes its callback just after it settles.
+
+  return [...servers].filter((server) => server.listening).length;
 }
 
 export type Scratch = {
