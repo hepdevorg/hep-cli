@@ -802,6 +802,14 @@ func (s *Service) mintLocked(
 	return &Minted{Session: session, Audience: audience, Access: *access}, nil
 }
 
+// CurrentSession is hep's stored sign-in, read only: no lock, no request. One
+// hep does not hold or cannot use is an error with exit.Auth.
+func (s *Service) CurrentSession(profile Profile) (*Session, error) {
+	session, _, err := s.usableSession(profile, profile.deviceAudience(), "")
+
+	return session, err
+}
+
 // usableSession is hep's stored sign-in when it can mint for audience.
 // signIn, when set, is the only sign-in that will do: any other stored one
 // (or none) is ErrSignInChanged.

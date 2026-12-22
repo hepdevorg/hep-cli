@@ -50,8 +50,8 @@ type Profile struct {
 	ApprovalsAPI, ApprovalsConsole string
 	// ChatAPI is the Chat API origin, ChatConsole its console's origin.
 	ChatAPI, ChatConsole string
-	// BrainAPI is the hepos Brain API origin.
-	BrainAPI string
+	// BrainAPI is the hepos Brain API origin, BrainConsole its console's origin.
+	BrainAPI, BrainConsole string
 	// AccountsConsole is the Accounts console origin, where scoped workspace
 	// keys (hep_) are made.
 	AccountsConsole string
@@ -92,6 +92,7 @@ var profiles = map[string]Profile{
 		ApprovalsConsole: "https://app.approvals." + qaDomain,
 		ChatAPI:          "https://api.chat." + qaDomain,
 		BrainAPI:         "https://api.brain." + qaDomain,
+		BrainConsole:     "https://app.brain." + qaDomain,
 		ChatConsole:      "https://app.chat." + qaDomain,
 		PublishAPI:       "https://api.hepf." + qaDomain,
 		FlowsAPI:         "https://api.flows." + qaDomain,
@@ -118,6 +119,7 @@ var profiles = map[string]Profile{
 		ApprovalsConsole: "https://app.approvals.hep.dev",
 		ChatAPI:          "https://api.chat.hep.dev",
 		BrainAPI:         "https://api.brain.hep.dev",
+		BrainConsole:     "https://app.brain.hep.dev",
 		ChatConsole:      "https://app.chat.hep.dev",
 		PublishAPI:       "https://api.hepf.hep.dev",
 		FlowsAPI:         "https://api.flows.hep.dev",

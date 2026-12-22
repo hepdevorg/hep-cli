@@ -19,9 +19,27 @@ func (s *Service) WorkspaceIdentity(ctx context.Context, profile Profile, auth, 
 		path = "/credentials/self"
 	}
 
+	body, status, err := s.dataRead(ctx, profile, path, token)
+	if err != nil || status != http.StatusOK {
+		return uuid.Nil, status, err
+	}
+
+	var identity struct {
+		Workspace uuid.UUID `json:"workspace_id"`
+	}
+	if sonic.Unmarshal(body, &identity) != nil {
+		return uuid.Nil, status, errors.New("invalid Gateway identity response")
+	}
+
+	return identity.Workspace, status, nil
+}
+
+// dataRead is one GET of the Gateway's data API. The body is nil unless the
+// status is 200. The caller bounds the context.
+func (s *Service) dataRead(ctx context.Context, profile Profile, path, token string) ([]byte, int, error) {
 	request, err := http.NewRequestWithContext(ctx, http.MethodGet, profile.API()+path, nil)
 	if err != nil {
-		return uuid.Nil, 0, err
+		return nil, 0, err
 	}
 
 	request.Header.Set("Authorization", "Bearer "+token)
@@ -30,26 +48,23 @@ func (s *Service) WorkspaceIdentity(ctx context.Context, profile Profile, auth, 
 
 	response, err := s.HTTP.Do(request)
 	if err != nil {
-		return uuid.Nil, 0, err
+		return nil, 0, err
 	}
 
 	if response.StatusCode != http.StatusOK {
-		return uuid.Nil, response.StatusCode, response.Body.Close()
+		return nil, response.StatusCode, response.Body.Close()
 	}
 
 	const limit = 64 << 10
 
 	body, readErr := io.ReadAll(io.LimitReader(response.Body, limit+1))
 	if err = errors.Join(readErr, response.Body.Close()); err != nil {
-		return uuid.Nil, 0, err
+		return nil, 0, err
 	}
 
-	var identity struct {
-		Workspace uuid.UUID `json:"workspace_id"`
-	}
-	if len(body) > limit || sonic.Unmarshal(body, &identity) != nil {
-		return uuid.Nil, response.StatusCode, errors.New("invalid Gateway identity response")
+	if len(body) > limit {
+		return nil, response.StatusCode, errors.New("the Gateway response is too large")
 	}
 
-	return identity.Workspace, response.StatusCode, nil
+	return body, response.StatusCode, nil
 }
