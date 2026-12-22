@@ -28,6 +28,8 @@ hep login
 
 Open the address `hep` prints in your browser, confirm the device code, and choose an initial workspace if you have one. Run `hep workspaces list` to see your memberships. An asterisk (`*`) marks the selected workspace. To switch, run `hep workspaces use "Team name"`.
 
+Then run `hep overview` to see your Gateway spending, the approvals waiting for you, Brain and open Todo decisions. [Overview](docs/commands.md#hep-overview)
+
 ## Products
 
 Product access depends on your current workspace membership, role, and which products are enabled. If your admin enables a product, retry the command. You don’t need to sign in again.

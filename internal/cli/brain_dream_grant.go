@@ -712,6 +712,11 @@ func grouped(n int64) string {
 // usd writes exact microdollars as dollars, with at least two decimals and
 // no rounding: a fee of 2,000 micros is $0.002.
 func usd(micros int64) string {
+	return "$" + grouped(micros/1_000_000) + "." + usdFraction(micros)
+}
+
+// usdFraction is the part of microdollars after the point: 2 to 6 decimals.
+func usdFraction(micros int64) string {
 	fraction := fmt.Sprintf("%06d", micros%1_000_000)
 	fraction = strings.TrimRight(fraction, "0")
 
@@ -719,7 +724,7 @@ func usd(micros int64) string {
 		fraction += "0"
 	}
 
-	return "$" + grouped(micros/1_000_000) + "." + fraction
+	return fraction
 }
 
 func (l *dreamLaunch) summary() {

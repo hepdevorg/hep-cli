@@ -63,6 +63,8 @@ type Env struct {
 	Publish *PublishHooks
 	// Chat overrides hepos Chat dependencies in tests; nil in hep.
 	Chat *ChatHooks
+	// Overview overrides `hep overview`'s limits in tests; nil in hep.
+	Overview *OverviewHooks
 	// Version overrides `hep version --check`'s dependencies in tests; nil in hep.
 	Version *VersionHooks
 	// lines reads Stdin by line for every prompt of one run, so no prompt's
@@ -218,7 +220,7 @@ func newTree(env *Env, interrupt context.CancelFunc) *cobra.Command {
 		uninstallCommand(env), statusCommand(env), gatewayCommand(env), mcpCommand(env), approvalsCommand(env),
 		registryCommand(env), nativeSkillCommand(env), nativeSubagentCommand(env), todoCommand(env), flowsCommand(env),
 		publishCommand(env), chatCommand(env), brainCommand(env), workspacesCommand(env), byokCommand(env),
-		claudeCommand(env), doctorCommand(env))
+		claudeCommand(env), doctorCommand(env), overviewCommand(env))
 	requireArgs(root)
 	oneEnvironment(root)
 
