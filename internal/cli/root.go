@@ -369,6 +369,7 @@ func Execute(ctx context.Context, env *Env, args []string) int {
 		if failure, ok := errors.AsType[*apiFailure](err); ok {
 			fields.Problem, fields.Next = failure.problem, failure.next
 			fields.RetryAfterSeconds, fields.Fields = failure.retryAfterSeconds, failure.fields
+			fields.problemFacts = failure.facts
 		}
 
 		body, marshalErr := sonic.Marshal(struct {

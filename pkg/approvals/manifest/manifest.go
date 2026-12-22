@@ -376,12 +376,17 @@ func (m *Manifest) validateSource(fail func(string, ...any)) {
 		fail("source.repository is required")
 	}
 
+	size := len(m.Source.Commit)
 	if !IsGitObject(m.Source.Commit) {
-		fail("source.commit must be 40 lowercase hex")
+		fail("source.commit must be 40 or 64 lowercase hex")
+
+		size = 0
 	}
 
-	if m.Source.Base != "" && !IsGitObject(m.Source.Base) {
-		fail("source.base must be 40 lowercase hex")
+	if m.Source.Base != "" {
+		if problem := gitObjectProblem(m.Source.Base, size); problem != "" {
+			fail("source.base %s", problem)
+		}
 	}
 
 	seen := make(map[string]struct{}, len(m.Source.Covered))
@@ -391,8 +396,8 @@ func (m *Manifest) validateSource(fail func(string, ...any)) {
 			fail("source.covered[%d].path must be a clean relative path", i)
 		}
 
-		if !IsGitObject(c.Tree) {
-			fail("source.covered[%d].tree must be 40 lowercase hex", i)
+		if problem := gitObjectProblem(c.Tree, size); problem != "" {
+			fail("source.covered[%d].tree %s", i, problem)
 		}
 
 		if _, dup := seen[c.Path]; dup {
@@ -400,6 +405,20 @@ func (m *Manifest) validateSource(fail func(string, ...any)) {
 		}
 
 		seen[c.Path] = struct{}{}
+	}
+}
+
+// gitObjectProblem is why id cannot stand beside a source.commit of size
+// digits (0 when that is invalid itself), "" when it can: a repository has one
+// object format, so its object IDs have one length.
+func gitObjectProblem(id string, size int) string {
+	switch {
+	case !IsGitObject(id):
+		return "must be 40 or 64 lowercase hex"
+	case size != 0 && len(id) != size:
+		return "must have the same length as source.commit"
+	default:
+		return ""
 	}
 }
 
@@ -570,8 +589,9 @@ func IsArtifact(ref string) bool {
 // IsSHA256 reports whether s is 64 lowercase hex digits.
 func IsSHA256(s string) bool { return len(s) == 64 && isLowerHex(s) }
 
-// IsGitObject reports whether s is a 40-hex-digit lowercase git object ID.
-func IsGitObject(s string) bool { return len(s) == 40 && isLowerHex(s) }
+// IsGitObject reports whether s is a full lowercase git object ID: 40 hex
+// digits in a SHA-1 repository, 64 in a SHA-256 one.
+func IsGitObject(s string) bool { return (len(s) == 40 || len(s) == 64) && isLowerHex(s) }
 
 // IsProposalID reports whether s matches [a-z0-9][a-z0-9-]{0,79}.
 func IsProposalID(s string) bool {

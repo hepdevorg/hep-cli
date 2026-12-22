@@ -796,6 +796,13 @@ With a key, Todo's refusals say what to do: 401 means the key is unknown, expire
 (such as `todo.write_tasks`) when the catalog knows it; a read (GET) answered 503 with
 `Retry-After` of at most 5 seconds is retried twice, then reported (exit 1). Writes are not resent.
 
+A refusal prints Todo's `code`, why, and what to do next: `not_ready` names what the item waits on,
+`lease_lost` says whether to claim again or stop, and `invalid` names the field, such as
+`decisions[0].options[1].tradeoff`. With `--json` the error on stderr has the same as data: `problem` (the
+code), `reason`, `next`, `fields`, `items`, `until`, `current_rev` and `missing_criteria`, each only when it
+applies. Of the server's text `hep` prints only the rule of an invalid field, and no code or value it does
+not know.
+
 ```sh
 hep todo prime --env qa
 hep todo ready --env qa --project TODO-10 --labels backend --json
@@ -2201,7 +2208,8 @@ needs to start (no `HEP_*` variable). As the review studio:
   200 ms, and refuses a page that navigated away from its URL before the screenshot.
 
 Before and after rendering, each preview's server must answer `GET /api/build-proof` with
-`{"commit": "<40 hex>"}`. The before preview names a commit available in the local repository;
+`{"commit": "<full commit ID>"}`: 40 lowercase hex, or 64 in a SHA-256 repository.
+The before preview names a commit available in the local repository;
 the after preview must name `HEAD`. The server asserts which commit it built; hep cannot
 independently verify that claim. All proofs must stay unchanged during capture (exit 6).
 The covered paths (`--covered`: directories or files relative to the repository root; default `.`) must
