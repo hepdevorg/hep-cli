@@ -266,7 +266,7 @@ func (l *dreamLaunch) start() error {
 func (l *dreamLaunch) signIn() error {
 	minted, err := l.run.service.Mint(l.ctx(), l.run.profile, gateway.AudienceBrain, "", "")
 	if err != nil {
-		return err
+		return l.run.movedAway(err)
 	}
 
 	l.run.signIn, l.run.session, l.session = minted.Session.ID, minted.Session, minted.Session
