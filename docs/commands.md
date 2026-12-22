@@ -1917,8 +1917,15 @@ number, keeps hep's default:
 - **Price:** what hepos credits charge; a request on your own connection or subscription may
   cost something else. Without one the model counts as free.
 
+omp and Pi keep the list they last fetched. After an upgrade, or once that list is two hours old,
+the next session fetches it again, renewing an expired sign-in if needed, before it sends the
+first prompt. It waits at most five seconds; with `omp --max-cost`, which needs the prices, until
+the gateway answers or times out. Offline or signed out, the kept list stays in use. OpenCode
+fetches the list every time it starts.
+
 `omp --max-cost` stops a run from these prices, so treat it as approximate. It never stops a
-model without a price and does not count what a cancelled request was charged.
+model without a price (the session says so once, on stderr with `-p`) and does not count what a
+cancelled request was charged.
 
 The extensions have no runtime dependencies and contact only the issuer and the gateway named in
 `profile.json` (https, or http on a loopback host): the issuer's endpoints must be on its

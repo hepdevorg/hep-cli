@@ -5,11 +5,24 @@ import { join } from "node:path";
 import { test } from "node:test";
 import { pathToFileURL } from "node:url";
 
-import type { ExtensionAPI, ProviderConfig } from "@earendil-works/pi-coding-agent";
+import type { ExtensionAPI, ExtensionContext, ProviderConfig } from "@earendil-works/pi-coding-agent";
 
 import { createGateway, decodeClaims, harnessView, refreshLeadMs } from "./gateway.ts";
 import { type PiModel, piModel, register } from "./pi.ts";
-import { defined, desktop, FakeService, fakeClock, gateway, headless, install, issuer, readStatus, testProfile } from "./testkit.ts";
+import {
+  defined,
+  desktop,
+  FakeService,
+  fakeClock,
+  gateway,
+  headless,
+  install,
+  issuer,
+  jwt,
+  readStatus,
+  scratch,
+  testProfile,
+} from "./testkit.ts";
 
 type OAuth = NonNullable<ProviderConfig["oauth"]>;
 type Callbacks = Parameters<OAuth["login"]>[0];
@@ -21,7 +34,9 @@ function capture() {
     registerProvider: (name: string, config: ProviderConfig) => {
       registered.push({ name, config });
     },
-  };
+    on: () => () => undefined,
+    setModel: () => Promise.resolve(true),
+  } as unknown as Parameters<typeof register>[0];
 
   return { pi, registered };
 }
@@ -32,7 +47,7 @@ function setup(statusFile?: string, environment: typeof headless | typeof deskto
   const { pi, registered } = capture();
 
   register(
-    pi as unknown as Pick<ExtensionAPI, "registerProvider">,
+    pi,
     createGateway(testProfile({ harness: "pi", client_id: "hepg-pi", status_file: statusFile }), {
       ...environment,
       fetch: fake.fetch,
@@ -104,7 +119,7 @@ void test("the installed extension registers the profile's provider", async () =
   };
   const { pi, registered } = capture();
 
-  extension(pi as unknown as ExtensionAPI);
+  extension(pi as ExtensionAPI);
 
   assert.equal(registered.length, 1);
 
@@ -302,4 +317,87 @@ void test("refreshModels lists nothing when signed out and records the sign-out"
   assert.deepEqual(await refreshModels(context({}).value), []);
   assert.equal(fake.calls.length, 0);
   assert.equal((await readStatus(statusFile)).signed_in, false);
+});
+
+void test("after an upgrade Pi's first prompt uses the listed price and limit, print mode included", async (t) => {
+  type Handler = (event: unknown, ctx: ExtensionContext) => unknown;
+  type Model = NonNullable<ExtensionContext["model"]>;
+
+  const { dir } = await scratch(t, "pi-list-");
+  const credential = { type: "oauth", access: jwt({ sub: "user_a", wid: "ws_a", exp: 2_000_000_000 }), refresh: "r", expires: 0 } as const;
+
+  for (const mode of ["print", "rpc", "tui"]) {
+    const fake = new FakeService();
+    const clock = fakeClock();
+    const client = createGateway(testProfile({ harness: "pi", client_id: "hepg-pi", status_file: join(dir, `${mode}.json`) }), {
+      ...headless,
+      fetch: fake.fetch,
+      now: clock.now,
+      sleep: clock.sleep,
+      hostname: () => "box",
+    });
+    const handlers = new Map<string, Handler>();
+    const entry = { id: "m", supported_endpoint_types: ["openai"] };
+    // The list an older hep saved: no price and no limit.
+    let saved = piModel(client, harnessView([entry]).models[0]) as unknown as Model;
+    let used = { ...saved, provider: "hep-qa" } as Model;
+    let registered: ProviderConfig | undefined;
+
+    fake.models = {
+      status: 200,
+      body: {
+        data: [
+          {
+            ...entry,
+            max_output_tokens: 8000,
+            pricing: { currency: "USD", input_micros_per_million: 5_000_000, output_micros_per_million: 25_000_000, estimated: false },
+          },
+        ],
+      },
+    };
+    register(
+      {
+        registerProvider: (_name: string, config: ProviderConfig) => {
+          registered = config;
+        },
+        on: (event: string, handler: Handler) => {
+          handlers.set(event, handler);
+        },
+        setModel: (model: Model) => {
+          used = model;
+          return Promise.resolve(true);
+        },
+      } as unknown as Parameters<typeof register>[0],
+      client,
+    );
+
+    const ctx = {
+      mode,
+      get model() {
+        return used;
+      },
+      modelRegistry: {
+        getProviderAuthStatus: () => ({ configured: true }),
+        find: () => saved,
+        refresh: async () => {
+          const [model] = defined(await registered?.refreshModels?.(context({ credential }).value));
+          saved = { ...model, provider: "hep-qa" } as unknown as Model;
+        },
+      },
+    } as unknown as ExtensionContext;
+    const start = async () => {
+      await defined(handlers.get("session_start"))({ type: "session_start" }, ctx);
+      // The terminal interface refreshes every list itself.
+      if (mode === "tui") await ctx.modelRegistry.refresh();
+      await defined(handlers.get("before_agent_start"))({ type: "before_agent_start" }, ctx);
+    };
+    const listings = () => fake.calls.filter((call) => call.url.pathname === "/v1/models").length;
+
+    await start();
+    assert.deepEqual([used.cost.input, used.cost.output, used.maxTokens, listings()], [5, 25, 8000, 1], mode);
+    if (mode !== "tui") {
+      await start();
+      assert.equal(listings(), 1, "a current list was fetched again");
+    }
+  }
 });

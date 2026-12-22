@@ -1059,6 +1059,31 @@ void describe("models", () => {
     assert.equal(status.models, null);
   });
 
+  void test("a saved list is current only for the reader that fetched it, for two hours and the same sign-in", async () => {
+    const statusFile = join(await statusDir(), "omp-qa.json");
+    const { client, clock } = setup({ status_file: statusFile });
+    const access = jwt({ sub: "user_a", wid: "ws_a", exp: 2_000_000_000 });
+    const current = () => client.listCurrent("omp 19.8.6");
+
+    assert.equal(await current(), false);
+    await client.signedIn(access);
+    // An older hep's listing names no reader.
+    await client.models(access);
+    assert.equal(await current(), false);
+    await client.models(access, undefined, "omp 19.8.6");
+    assert.equal(await current(), true);
+    assert.equal(await client.listCurrent("omp 19.8.9"), false);
+    clock.advance(7_199_999);
+    assert.equal(await current(), true);
+    clock.advance(1);
+    assert.equal(await current(), false);
+
+    await client.models(access, undefined, "omp 19.8.6");
+    await client.signedIn(jwt({ sub: "user_b", wid: "ws_b", exp: 2_000_000_000 }));
+    assert.equal(await current(), false);
+    assert.equal(await setup().client.listCurrent("omp 19.8.6"), false);
+  });
+
   void test("a refused listing is recorded without the token", async () => {
     const dir = await statusDir();
     const statusFile = join(dir, "omp-qa.json");

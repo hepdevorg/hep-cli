@@ -5,9 +5,19 @@
 // device grant over SSH or without a display; omp stores the rotating tokens
 // and refreshes them through refreshToken.
 
-import type { ExtensionAPI, ProviderConfig, ProviderModelConfig } from "@oh-my-pi/pi-coding-agent";
+import type { ExtensionAPI, ExtensionContext, ProviderConfig, ProviderModelConfig } from "@oh-my-pi/pi-coding-agent";
 
-import { claudeThinking, createGateway, finishBrowserLogin, type Gateway, type GatewayModel, loadProfile, outputLimit } from "./gateway.ts";
+import {
+  claudeThinking,
+  createGateway,
+  finishBrowserLogin,
+  type Gateway,
+  type GatewayModel,
+  listSettled,
+  loadProfile,
+  outputLimit,
+  sameFacts,
+} from "./gateway.ts";
 
 const defaultContextWindow = 128_000;
 // omp refreshes once `expires` is less than 60 s away (OAUTH_REFRESH_SKEW_MS).
@@ -17,8 +27,32 @@ export default function heposGateway(pi: ExtensionAPI): void {
   register(pi, createGateway(loadProfile(new URL("./profile.json", import.meta.url))));
 }
 
+type Host = Pick<ExtensionAPI, "registerProvider" | "on" | "setModel"> & {
+  pi: Pick<ExtensionAPI["pi"], "VERSION" | "settings" | "discoverAuthStorage">;
+};
+
 /** Registers the profile's provider; the default export passes the installed profile. */
-export function register(pi: Pick<ExtensionAPI, "registerProvider">, gateway: Gateway): void {
+export function register(pi: Host, gateway: Gateway): void {
+  const { provider } = gateway.profile;
+  const reader = `omp ${pi.pi.VERSION}`;
+  let listing: Promise<ProviderModelConfig[]> | undefined;
+
+  // omp passes no key both when signed out and when the access token expired:
+  // its discovery reads the key without refreshing it. Its own credential
+  // store renews an expired one and keeps the rotated tokens, as it does for
+  // a request.
+  const list = async (apiKey: string | undefined) => {
+    const key = apiKey === undefined || apiKey === "" ? await renewedKey(pi, provider) : apiKey;
+
+    if (key === undefined) {
+      // Not an empty list, which would replace the saved one.
+      throw new Error(`${gateway.profile.name}: no current sign-in, so the model list was not refreshed (signed out: /login ${provider})`);
+    }
+
+    await gateway.signedIn(key);
+
+    return (await gateway.models(key, undefined, reader)).map(ompModel);
+  };
   const config: ProviderConfig = {
     baseUrl: gateway.openaiBaseUrl,
     api: "openai-completions",
@@ -60,25 +94,91 @@ export function register(pi: Pick<ExtensionAPI, "registerProvider">, gateway: Ga
         gateway.hostTokens(await gateway.refresh(credentials.refresh, signal), ompRefreshSkewMs),
       getApiKey: (credentials) => credentials.access,
     },
-    // omp passes no key both when signed out and when the access token
-    // expired: its discovery of extension providers reads the key without
-    // refreshing it. An empty list would replace the cached catalog, and with
-    // no hep model left to pick nothing refreshes the token again, so the
-    // person would have to sign in anew. A failed discovery keeps the cached
-    // list; the next request refreshes the token.
-    async fetchDynamicModels(apiKey) {
-      if (apiKey === undefined || apiKey === "") {
-        throw new Error(
-          `${gateway.profile.name}: no current access token, so the model list was not refreshed; ` +
-            `the next request renews an expired sign-in (signed out: /login ${gateway.profile.provider})`,
-        );
-      }
-
-      return (await gateway.models(apiKey)).map(ompModel);
-    },
+    // omp's own startup pass and keepListCurrent may ask at the same time.
+    fetchDynamicModels: (apiKey) =>
+      (listing ??= list(apiKey).finally(() => {
+        listing = undefined;
+      })),
   };
 
-  pi.registerProvider(gateway.profile.provider, config);
+  pi.registerProvider(provider, config);
+  keepListCurrent(pi, gateway, reader);
+}
+
+async function renewedKey({ pi }: Host, provider: string): Promise<string | undefined> {
+  const storage = await pi.discoverAuthStorage();
+
+  try {
+    return storage.credentials.hasOAuth(provider) ? await storage.keys.get(provider) : undefined;
+  } finally {
+    storage.close();
+  }
+}
+
+/**
+ * omp reuses a saved model list for two hours without asking the extension,
+ * so after an upgrade the list lacks what the new hep reads: prices, limits
+ * and reasoning levels. This fetches such a list once a session starts, and
+ * holds the first prompt until its model has the new facts.
+ */
+function keepListCurrent(pi: Host, gateway: Gateway, reader: string): void {
+  const { provider, name } = gateway.profile;
+  let updating: Promise<void> | undefined;
+  let warned = false;
+
+  const update = async ({ modelRegistry }: ExtensionContext) => {
+    if (!modelRegistry.authStorage.credentials.hasOAuth(provider) || (await gateway.listCurrent(reader))) return;
+
+    // Keeps the saved list when the gateway cannot be reached.
+    await modelRegistry.refreshDiscoverableProviders([provider], "online");
+  };
+
+  // A cost cap needs the prices, so it waits for the gateway's answer or its time limit.
+  const ready = async () => {
+    await listSettled(updating);
+
+    if (updating && (await costCap(pi)) !== undefined) await updating;
+  };
+
+  pi.on("session_start", (_event, ctx) => {
+    // Subagents share the main session's list.
+    if (ctx.agent.kind !== "main") return;
+
+    updating = update(ctx).catch(() => {
+      // The saved list stays in use; the next session tries again.
+    });
+  });
+
+  // Before omp titles the session, which may use a hep model too.
+  pi.on("input", async (event) => {
+    if (!event.text.startsWith("/")) await ready();
+  });
+
+  pi.on("before_agent_start", async (_event, ctx) => {
+    await ready();
+
+    const used = ctx.model;
+    if (used?.provider !== provider) return;
+
+    // The session holds its model as the saved list had it.
+    const listed = ctx.modelRegistry.find(provider, used.id) ?? used;
+    if (!sameFacts(used, listed)) await pi.setModel(listed);
+
+    if (warned || Object.values(listed.cost).some((rate) => rate !== 0) || (await costCap(pi)) === undefined) return;
+
+    warned = true;
+    const message = `${name}: the price of ${listed.id} is unknown, so --max-cost cannot stop this session.`;
+
+    if (ctx.hasUI) ctx.ui.notify(message, "warning");
+    else process.stderr.write(`${message}\n`);
+  });
+}
+
+// The person's `--max-cost` or session.maxCost setting.
+async function costCap({ pi }: Host): Promise<unknown> {
+  const { lookup } = await import("@oh-my-pi/pi-coding-agent/config/registry");
+
+  return lookup("session.maxCost")?.get(pi.settings);
 }
 
 /**

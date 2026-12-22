@@ -5,7 +5,7 @@
 // or with the device grant over SSH or without a display (the standalone
 // `pi auth login` does not load extensions in 1.5.2).
 
-import type { ExtensionAPI, ProviderConfig, ProviderModelConfig } from "@earendil-works/pi-coding-agent";
+import type { ExtensionAPI, ExtensionContext, ProviderConfig, ProviderModelConfig } from "@earendil-works/pi-coding-agent";
 
 import {
   createGateway,
@@ -14,10 +14,12 @@ import {
   type Gateway,
   type GatewayModel,
   isRecord,
+  listSettled,
   loadProfile,
   type ModelFacts,
   modelFacts,
   outputLimit,
+  sameFacts,
   validModelID,
 } from "./gateway.ts";
 
@@ -27,6 +29,8 @@ const defaultContextWindow = 128_000;
 // `expires` has passed. So `expires` stays refreshLeadMs before the token's
 // own expiry, and inference refreshes 5 minutes earlier still.
 const piRefreshSkewMs = 0;
+// Names Pi's saved list in the status file.
+const listReader = "pi";
 
 type RefreshContext = Parameters<NonNullable<ProviderConfig["refreshModels"]>>[0];
 
@@ -35,7 +39,7 @@ export default function heposGateway(pi: ExtensionAPI): void {
 }
 
 /** Registers the profile's provider; the default export passes the installed profile. */
-export function register(pi: Pick<ExtensionAPI, "registerProvider">, gateway: Gateway): void {
+export function register(pi: Pick<ExtensionAPI, "registerProvider" | "on" | "setModel">, gateway: Gateway): void {
   const provider = gateway.profile.provider;
   const config: ProviderConfig = {
     name: gateway.profile.name,
@@ -83,6 +87,44 @@ export function register(pi: Pick<ExtensionAPI, "registerProvider">, gateway: Ga
   };
 
   pi.registerProvider(provider, config);
+  keepListCurrent(pi, gateway);
+}
+
+/**
+ * Pi's print mode only ever reads the saved model list, and its other modes
+ * may start on it. After an upgrade that list lacks what the new hep reads:
+ * prices, limits and image input. This fetches such a list once a session
+ * starts, and holds the first prompt until its model has the new facts.
+ */
+function keepListCurrent(pi: Pick<ExtensionAPI, "on" | "setModel">, gateway: Gateway): void {
+  const { provider } = gateway.profile;
+  let updating: Promise<void> | undefined;
+
+  const update = async ({ modelRegistry }: ExtensionContext) => {
+    if (!modelRegistry.getProviderAuthStatus(provider).configured || (await gateway.listCurrent(listReader))) return;
+
+    // Pi renews an expired sign-in for this, and keeps the saved list when the gateway cannot be reached.
+    await modelRegistry.refresh({ providers: [provider] });
+  };
+
+  pi.on("session_start", (_event, ctx) => {
+    // The terminal interface refreshes every list itself, and a second refresh would cancel this one.
+    if (ctx.mode === "tui") return;
+
+    updating = update(ctx).catch(() => {
+      // The saved list stays in use; the next session tries again.
+    });
+  });
+
+  pi.on("before_agent_start", async (_event, ctx) => {
+    await listSettled(updating);
+
+    const used = ctx.model;
+    const listed = used?.provider === provider ? ctx.modelRegistry.find(provider, used.id) : undefined;
+
+    // The session holds its model as the saved list had it.
+    if (used && listed && !sameFacts(used, listed)) await pi.setModel(listed);
+  });
 }
 
 // refreshModels fetches the signed-in person's models and keeps them for
@@ -101,7 +143,9 @@ async function refreshModels(gateway: Gateway, provider: string, context: Refres
     return (context.stored?.models ?? []).flatMap((model) => storedModel(gateway, provider, model));
   }
 
-  const models = await gateway.models(credential.access, context.signal);
+  await gateway.signedIn(credential.access);
+
+  const models = await gateway.models(credential.access, context.signal, listReader);
 
   await context.publish({
     persist: {
