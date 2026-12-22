@@ -85,6 +85,9 @@ type overviewSpending struct {
 	// Usage is the Gateway's own answer, checked, with its model names cleaned.
 	Usage *gateway.Usage `json:"usage,omitempty"`
 	URL   string         `json:"url,omitempty"`
+	// month is what Month and Unpriced say, and today what Today and
+	// TodayUnpriced do, when the section was read; for the text.
+	month, today *gateway.SpendingAmount
 }
 
 type overviewBudget struct {
@@ -472,6 +475,8 @@ func (o *overviewRun) spending(ctx context.Context) func(*overviewReport) {
 		if today == nil {
 			today = ownDailySpent(read.Budgets)
 		}
+
+		out.month, out.today = read.Spent, today
 
 		if today != nil {
 			out.Today, out.TodayUnpriced = overviewUSD(today), *today.Unknown

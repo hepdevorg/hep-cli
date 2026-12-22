@@ -125,53 +125,94 @@ func writeOverviewSection(b *strings.Builder, name string, lines [][]string, lin
 // never one sum.
 func (s *overviewSpending) text(now time.Time, st style.Style) [][]string {
 	var (
-		lines            [][]string
-		today, month     *gateway.UsageTotals
-		estimated, short bool
+		lines              [][]string
+		today, month       *gateway.UsageTotals
+		estimated, partial bool
 	)
+
+	if s.month == nil {
+		return nil
+	}
 
 	if s.Usage != nil {
 		today, month = s.Usage.Today, s.Usage.Month
 	}
 
-	line := func(when, charged string, unpriced int64, keys *gateway.UsageTotals) []string {
-		hepos := st.Warn(costNotKnown)
-		if charged != "" {
-			hepos = st.Amount(partly(shortUSD(charged), unpriced))
-		}
-
-		parts := []string{when + ": " + st.Hepos() + " " + hepos}
-		short = short || unpriced > 0
-
-		if byok, missing := byokEstimate(keys); byok != "" {
-			paint := st.Warn
-			if byok != costNotKnown {
-				paint, estimated = st.Amount, true
+	// cost is an amount as people read it: at least so much when some requests
+	// have no known one.
+	cost := func(mark string, micros, unknown int64, usage *gateway.UsageTotals) string {
+		if micros == 0 && unknown > 0 {
+			if usage != nil && unknown >= *usage.Requests {
+				return st.Warn("cost not known")
 			}
 
-			parts, short = append(parts, "BYOK "+paint(byok)), short || missing
+			// The others can be free, or paid for in another way.
+			return st.Warn("cost not known for " + counted(unknown, "request", "requests"))
+		}
+
+		amount := shortUSD(overviewDollars(micros))
+
+		if unknown > 0 {
+			partial = true
+
+			if micros < usdCent {
+				// "At least less than a cent" would say nothing.
+				amount = usd(micros)
+			}
+
+			amount += "+"
+		}
+
+		return st.Amount(mark + amount)
+	}
+
+	line := func(when string, charged, unpriced int64, usage *gateway.UsageTotals) []string {
+		parts := []string{when + ": " + st.Hepos() + " " + cost("", charged, unpriced, usage)}
+
+		if micros, unknown := byokEstimate(usage); micros > 0 || unknown > 0 {
+			estimated = estimated || micros > 0
+			parts = append(parts, "BYOK "+cost("~", micros, unknown, usage))
 		}
 
 		return parts
 	}
 
-	if s.Today != "" || s.TodayUnpriced > 0 {
-		lines = append(lines, line("today", s.Today, s.TodayUnpriced, today))
+	if s.today != nil {
+		lines = append(lines, line("today", *s.today.Micros, *s.today.Unknown, today))
 	}
 
-	parts := line("month", s.Month, s.Unpriced, month)
-	if len(parts) > 1 && s.Usage.Since.After(monthStart(now)) {
-		parts = append(parts, st.Note("since "+s.Usage.Since.UTC().Format("Jan 2")))
+	// The usage can start later than what hepos charged.
+	since := ""
+	if s.Usage != nil && s.Usage.Since.After(monthStart(now)) {
+		since = "since " + s.Usage.Since.UTC().Format("Jan 2")
+	}
+
+	parts := line("month", *s.month.Micros, *s.month.Unknown, month)
+	if len(parts) > 1 && since != "" {
+		parts, since = append(parts, st.Note(since)), ""
 	}
 
 	lines = append(lines, parts)
 
 	if month != nil && *month.Requests > 0 {
-		used := []string{
-			counted(*month.Requests, "request", "requests"),
-			partly(shortCount(*month.Input.Count+*month.Output.Count), *month.Input.Unknown+*month.Output.Unknown) +
-				" tokens",
+		used := []string{counted(*month.Requests, "request", "requests")}
+		if since != "" {
+			used = append(used, st.Note(since))
 		}
+
+		tokens, unknown := *month.Input.Count+*month.Output.Count, *month.Input.Unknown+*month.Output.Unknown
+
+		switch {
+		case tokens == 0 && unknown > 0:
+			used = append(used, "tokens not known")
+		case unknown > 0:
+			partial = true
+
+			used = append(used, shortCount(tokens)+"+ tokens")
+		default:
+			used = append(used, shortCount(tokens)+" tokens")
+		}
+
 		if len(s.Usage.Models) > 0 && s.Usage.Models[0].Model != "" {
 			used = append(used, "top "+s.Usage.Models[0].Model)
 		}
@@ -188,8 +229,8 @@ func (s *overviewSpending) text(now time.Time, st style.Style) [][]string {
 		marks = append(marks, st.Note("~ estimate at list price"))
 	}
 
-	if short {
-		marks = append(marks, st.Note("+ some costs not known"))
+	if partial {
+		marks = append(marks, st.Note("+ at least this much"))
 	}
 
 	if len(marks) > 0 {
@@ -199,36 +240,19 @@ func (s *overviewSpending) text(now time.Time, st style.Style) [][]string {
 	return lines
 }
 
-const costNotKnown = "cost not known"
+// usdCent is one cent in micros.
+const usdCent = 10_000
 
 // byokEstimate is the estimated cost of the requests on the person's own and
-// the workspace's keys, "" when there was none; missing is whether some have
-// no estimate.
-func byokEstimate(usage *gateway.UsageTotals) (text string, missing bool) {
+// the workspace's keys, and how many of them have no estimate.
+func byokEstimate(usage *gateway.UsageTotals) (micros, unknown int64) {
 	if usage == nil {
-		return "", false
+		return 0, 0
 	}
 
 	own, workspace := usage.OwnConnectionEstimate, usage.WorkspaceKeyEstimate
-	micros, unknown := *own.Micros+*workspace.Micros, *own.Unknown+*workspace.Unknown
 
-	switch {
-	case micros == 0 && unknown == 0:
-		return "", false
-	case micros == 0:
-		return costNotKnown, true
-	default:
-		return "~" + partly(shortUSD(overviewDollars(micros)), unknown), unknown > 0
-	}
-}
-
-// partly is text, with a + when it leaves out missing requests.
-func partly(text string, missing int64) string {
-	if missing > 0 {
-		return text + "+"
-	}
-
-	return text
+	return *own.Micros + *workspace.Micros, *own.Unknown + *workspace.Unknown
 }
 
 func monthStart(now time.Time) time.Time {

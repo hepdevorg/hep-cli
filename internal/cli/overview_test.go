@@ -723,7 +723,7 @@ Spending   today: hepos $2.50+
            month: hepos $45.60+
            at least 45% of your monthly budget
            60% of the shared weekly budget
-           + some costs not known
+           + at least this much
            https://app.llm.qa.hep.dev/?section=analytics&view=plans&workspace=` + acmeWorkspace + `
 Approvals  2 waiting for you
            https://app.approvals.qa.hep.dev/proposals?queue=mine

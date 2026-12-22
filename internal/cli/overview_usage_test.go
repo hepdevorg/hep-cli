@@ -20,6 +20,16 @@ func usageTotals(own, workspace string) string {
 		`"workspace_key_estimate":` + workspace
 }
 
+// allTokens and noTokens are totals with every token count known, and none.
+func allTokens(totals string) string {
+	return strings.NewReplacer(`"unknown":3`, `"unknown":0`, `"unknown":7`, `"unknown":0`).Replace(totals)
+}
+
+func noTokens(totals string) string {
+	return strings.NewReplacer(`91000000,"unknown":3`, `0,"unknown":1450`, `80000000,"unknown":7`, `0,"unknown":1450`,
+		`1240000,"unknown":3`, `0,"unknown":1450`).Replace(totals)
+}
+
 func amount(micros, unknown int64) string {
 	return fmt.Sprintf(`{"micros":%d,"unknown":%d}`, micros, unknown)
 }
@@ -94,30 +104,59 @@ func TestOverviewUsageText(t *testing.T) {
 			month: usageTotals(amount(48200000, 0), amount(700000, 0)),
 			want: "Spending   today: hepos $0.00 · BYOK ~$4.75\n" +
 				"           month: hepos $0.12 · BYOK ~$48.90\n" + used +
-				"           ~ estimate at list price\n",
+				"           ~ estimate at list price · + at least this much\n",
 		},
-		"some and none known": {
+		"some known": {
 			since: usageMonth,
 			today: usageTotals(amount(0, 5), usageNone),
 			month: usageTotals(amount(48200000, 1), amount(0, 2)),
-			want: "Spending   today: hepos $0.00 · BYOK cost not known\n" +
+			want: "Spending   today: hepos $0.00\n" +
+				"           BYOK cost not known for 5 requests\n" +
 				"           month: hepos $0.12 · BYOK ~$48.20+\n" + used +
-				"           ~ estimate at list price · + some costs not known\n",
+				"           ~ estimate at list price · + at least this much\n",
+		},
+		"none known": {
+			since: usageMonth,
+			today: usageTotals(usageNone, usageNone),
+			month: noTokens(usageTotals(amount(0, 1449), amount(0, 1))),
+			want: "Spending   today: hepos $0.00\n" +
+				"           month: hepos $0.12 · BYOK cost not known\n" +
+				"           1,450 requests · tokens not known\n" +
+				"           top claude-opus-5.5\n",
+		},
+		"under a cent and more": {
+			since: usageMonth,
+			today: usageTotals(usageNone, usageNone),
+			month: usageTotals(amount(3000, 4), usageNone),
+			want: "Spending   today: hepos $0.00\n" +
+				"           month: hepos $0.12 · BYOK ~$0.003+\n" + used +
+				"           ~ estimate at list price · + at least this much\n",
 		},
 		"no keys used": {
 			since: usageMonth,
 			today: usageTotals(usageNone, usageNone),
-			month: usageTotals(usageNone, usageNone),
+			month: allTokens(usageTotals(usageNone, usageNone)),
 			want: "Spending   today: hepos $0.00\n" +
-				"           month: hepos $0.12\n" + used,
+				"           month: hepos $0.12\n" +
+				"           1,450 requests · 92.2M tokens\n           top claude-opus-5.5\n",
 		},
 		"records that start later": {
 			since: `"2026-12-10T08:00:00Z"`,
 			today: usageTotals(usageNone, usageNone),
-			month: usageTotals(amount(3000, 0), usageNone),
+			month: allTokens(usageTotals(amount(3000, 0), usageNone)),
 			want: "Spending   today: hepos $0.00\n" +
-				"           month: hepos $0.12 · BYOK ~<$0.01 · since Dec 10\n" + used +
+				"           month: hepos $0.12 · BYOK ~<$0.01 · since Dec 10\n" +
+				"           1,450 requests · 92.2M tokens\n           top claude-opus-5.5\n" +
 				"           ~ estimate at list price\n",
+		},
+		"records that start later, no keys used": {
+			since: `"2026-12-20T08:00:00Z"`,
+			today: usageTotals(usageNone, usageNone),
+			month: allTokens(usageTotals(usageNone, usageNone)),
+			want: "Spending   today: hepos $0.00\n" +
+				"           month: hepos $0.12\n" +
+				"           1,450 requests · since Dec 20 · 92.2M tokens\n" +
+				"           top claude-opus-5.5\n",
 		},
 	} {
 		f.answers[spendingRead] = usageCharged + `,"usage":` +
@@ -126,6 +165,20 @@ func TestOverviewUsageText(t *testing.T) {
 		out := f.mustRun("", "overview")
 		if _, spending, _ := strings.Cut(out, "\n"); !strings.HasPrefix(spending, tc.want+link) {
 			t.Errorf("%s:\n%s\nwant\n%s", name, out, tc.want+link)
+		}
+	}
+
+	// The same rules for what hepos charged, also without a usage to compare.
+	for charged, want := range map[string]string{
+		amount(3000, 4): "month: hepos $0.003+\n", amount(3000, 0): "month: hepos <$0.01\n",
+		amount(0, 1): "month: hepos cost not known for 1 request\n",
+	} {
+		f.answers[spendingRead] = `{"period":"month","spent":` + charged + `,"budgets":[]}`
+
+		out := f.mustRun("", "overview")
+		if legend := strings.Contains(out, "+ at least this much"); !strings.Contains(out, want) ||
+			legend != strings.Contains(want, "+") {
+			t.Errorf("charged %s:\n%s\nwant %s", charged, out, want)
 		}
 	}
 

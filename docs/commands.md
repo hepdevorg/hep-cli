@@ -1217,8 +1217,8 @@ the sections `spending`, `approvals`, `brain` and `todo`. Each section has a `st
 ```text
 Spending   today: hepos $0.00 · BYOK ~$4.75
            month: hepos $0.12 · BYOK ~$48.20+
-           1,450 requests · 92.2M tokens · top gpt-5.4
-           ~ estimate at list price · + some costs not known
+           1,450 requests · 92.2M+ tokens · top gpt-5.4
+           ~ estimate at list price · + at least this much
 ```
 
 - **hepos** is what hepos charged you. In JSON: `today_usd`, `month_usd` and `usage.*.charged`.
@@ -1228,8 +1228,11 @@ Spending   today: hepos $0.00 · BYOK ~$4.75
 - `~` marks an estimate: the known cost where there is one, else the tokens at the model's list
   price. A subscription is not billed that way. In JSON an `_estimate` already includes the `_cost`
   beside it: never add them.
-- `+` means that some requests have no known cost, so it is at least that much. `cost not known`
-  means that none has one.
+- `+` means at least this much: some requests have no known cost, or no known number of tokens.
+  `cost not known` means that none has a known cost; `cost not known for 5 requests` that the
+  others cost nothing, or are paid for in another way.
+- `since Dec 10` means that the Gateway's records of what you used start then. What hepos charged
+  is still for the whole month.
 
 #### Colors
 
