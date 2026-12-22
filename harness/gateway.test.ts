@@ -20,7 +20,7 @@ import {
   refreshLeadMs,
   type Status,
 } from "./gateway.ts";
-import { desktop, FakeService, fakeClock, gateway, issuer, jwt, listeners, readStatus, tempDir, testProfile } from "./testkit.ts";
+import { desktop, FakeService, fakeClock, gateway, headless, issuer, jwt, listeners, readStatus, tempDir, testProfile } from "./testkit.ts";
 
 const longHost = `  ${"h".repeat(70)}  `;
 
@@ -844,6 +844,35 @@ void describe("browser grant", () => {
 });
 
 void describe("refresh and revoke", () => {
+  void test("a renewal that ends after another account signed in leaves that account in the status", async () => {
+    for (const renewed of [true, false]) {
+      const statusFile = join(await statusDir(), "omp-qa.json");
+      const fake = new FakeService();
+      const held = Promise.withResolvers<undefined>();
+      const client = createGateway(testProfile({ status_file: statusFile }), {
+        ...headless,
+        fetch: async (...args: Parameters<typeof fetch>) => {
+          const answer = await fake.fetch(...args);
+          if (fake.calls.at(-1)?.url.pathname === "/oauth/token") await held.promise;
+          return answer;
+        },
+      });
+      const subject = async () => {
+        await client.statusWritten();
+        return (JSON.parse(await readFile(statusFile, "utf8")) as { subject: string }).subject;
+      };
+
+      const { refresh_token: refresh } = fake.issue();
+      const renewal = client.refresh(renewed ? String(refresh) : "rt-ended");
+      const ended = renewed ? renewal : rejects(renewal, "signed_out");
+
+      await client.signedIn(jwt({ sub: "bob", wid: "ws_bob" }));
+      held.resolve(undefined);
+      await ended;
+      assert.equal(await subject(), "bob");
+    }
+  });
+
   void test("refresh stores the rotated refresh token; the old one is refused", async () => {
     const dir = await statusDir();
     const statusFile = join(dir, "omp-qa.json");
@@ -1056,6 +1085,61 @@ void describe("models", () => {
 
     assert.equal(status.subject, "two");
     assert.equal(status.models, null);
+  });
+
+  void test("a saved list is due again for another reader, after two hours or for another sign-in", async () => {
+    const statusFile = join(await statusDir(), "omp-qa.json");
+    const { client, clock } = setup({ status_file: statusFile });
+    const access = jwt({ sub: "user_a", wid: "ws_a", exp: 2_000_000_000 });
+    const due = () => client.listDue("omp 19.8.6");
+
+    assert.equal(await due(), true);
+    await client.signedIn(access);
+    // An older hep's listing names no reader.
+    await client.models(access);
+    assert.equal(await due(), true);
+    await client.models(access, undefined, "omp 19.8.6");
+    assert.equal(await due(), false);
+    assert.equal(await client.listDue("omp 19.8.9"), true);
+    clock.advance(7_199_999);
+    assert.equal(await due(), false);
+    clock.advance(1);
+    assert.equal(await due(), true);
+
+    await client.models(access, undefined, "omp 19.8.6");
+    await client.signedIn(jwt({ sub: "user_b", wid: "ws_b", exp: 2_000_000_000 }));
+    assert.equal(await due(), true);
+    assert.equal(await setup().client.listDue("omp 19.8.6"), true);
+  });
+
+  void test("a failed listing is not repeated for five minutes, unless the caller needs it", async () => {
+    const { client, clock, fake } = setup({ status_file: join(await statusDir(), "omp-qa.json") });
+    const access = jwt({ sub: "user_a", wid: "ws_a", exp: 2_000_000_000 });
+    const due = (retry?: boolean) => client.listDue("omp", retry);
+
+    await client.signedIn(access);
+    fake.models = { status: 503, body: {} };
+
+    for (const fail of [
+      () => client.models(access, undefined, "omp").catch(() => undefined),
+      () => client.listFailed("omp", "the sign-in could not be renewed"),
+    ]) {
+      await fail();
+      assert.deepEqual([await due(), await due(true)], [false, true]);
+      clock.advance(300_000);
+      assert.equal(await due(), true);
+    }
+  });
+
+  void test("a model listed at zero is told from one without a price", async () => {
+    const { client, fake } = setup({ status_file: join(await statusDir(), "omp-qa.json") });
+    const access = jwt({ sub: "user_a", wid: "ws_a", exp: 2_000_000_000 });
+    const free = { pricing: { currency: "USD", input_micros_per_million: 0, output_micros_per_million: 0 } };
+
+    fake.models = { status: 200, body: { data: [{ id: "free", ...free }, { id: "unpriced" }] } };
+    await client.signedIn(access);
+    await client.models(access, undefined, "omp");
+    assert.deepEqual([await client.listedFree("omp", "free"), await client.listedFree("omp", "unpriced")], [true, false]);
   });
 
   void test("a refused listing is recorded without the token", async () => {
