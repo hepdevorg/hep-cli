@@ -26,6 +26,16 @@ func FromEnviron() Source {
 	return source
 }
 
+// Environ is the snapshot as "KEY=value" entries, as os.Environ lists them.
+func (s Source) Environ() []string {
+	environ := make([]string, 0, len(s))
+	for key, value := range s {
+		environ = append(environ, key+"="+value)
+	}
+
+	return environ
+}
+
 // Get returns the trimmed value of name.
 func (s Source) Get(name string) string {
 	return strings.TrimSpace(s[name])

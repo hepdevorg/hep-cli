@@ -38,7 +38,7 @@ const (
 // Sign-in of a login-mode install: who holds the harness's hepos session.
 const (
 	// SignInHep: hep's sign-in (`hep login`), handed out by `hep gateway
-	// token` (Claude Code, Codex before 0.166) or `hep mcp serve`.
+	// token` (Claude Code, Copilot CLI, Codex before 0.166) or `hep mcp serve`.
 	SignInHep = "hep"
 	// SignInHarness: the harness signs in and stores its tokens itself (the
 	// omp/Pi extension, the OpenCode plugin, Codex gateway_oauth).
@@ -56,7 +56,7 @@ const codexRedirectPort = 43127
 // LoginSignIn is who signs harness id at version in to hepos in login mode.
 func LoginSignIn(id string, version Version) string {
 	switch {
-	case id == "claude-code", id == "codex" && version.Less(codexNativeSignIn):
+	case id == "claude-code", id == "copilot", id == "codex" && version.Less(codexNativeSignIn):
 		return SignInHep
 	default:
 		return SignInHarness
@@ -104,19 +104,35 @@ type PlanInput struct {
 	// CodexFileStore lets Codex keep its gateway sign-in in a mode-0600 file
 	// (there is no OS keyring).
 	CodexFileStore bool
-	// ModelsUnlisted: the gateway's model listing could not be read, so
-	// Claude Code's model settings stay as the previous install left them.
+	// ModelsUnlisted: the gateway's model listing could not be read, so the
+	// models hep writes (ModelValue) stay as the previous install left them.
 	ModelsUnlisted bool
+	// ClaudeContextSet: the person's user settings or the project's shared ones
+	// set Claude Code's context window, which a project install must not outrank.
+	ClaudeContextSet bool
+	// Warn receives what the person should know about the plan (nil: dropped).
+	Warn func(text string)
+}
+
+func (in PlanInput) warn(text string) {
+	if in.Warn != nil {
+		in.Warn(text)
+	}
 }
 
 // Harness is one coding harness hep can install into.
 type Harness struct {
+	// Plan is the hepos Gateway configuration; nil for a harness hep installs
+	// only Registry skills into (see PluginModels).
 	Plan func(in PlanInput) ([]Item, error)
 	// ID is the --harness value and the X-Harness-ID header.
 	ID      string
 	Name    string
 	Binary  string
 	Aliases []string
+	// PluginModels: the hepos plugin brings the Gateway's models itself.
+	// Without it and Plan, a harness runs only its own models.
+	PluginModels bool
 	// Note is shown next to the harness in the multi-select; KeyNote only
 	// in key mode.
 	Note    string
@@ -157,7 +173,28 @@ func Harnesses() []Harness {
 			MinKey: Version{1, 5, 2}, MinLogin: Version{1, 5, 2},
 			Plan: planPi,
 		},
+		{
+			ID: "copilot", Name: "GitHub Copilot CLI", Binary: "copilot",
+			// The oldest version checked to run apiKeyCommand from providers.json.
+			MinKey: Version{1, 0, 129}, MinLogin: Version{1, 0, 129},
+			Plan: planCopilot,
+		},
+		{ID: "cursor", Name: "Cursor CLI", Binary: "cursor-agent"},
+		{ID: "hermes", Name: "Hermes Agent", Binary: "hermes", PluginModels: true},
+		{ID: "openclaw", Name: "OpenClaw", Binary: "openclaw", PluginModels: true},
 	}
+}
+
+// HarnessIDs lists every harness's ID for help and error texts.
+func HarnessIDs() string {
+	harnesses := Harnesses()
+	ids := make([]string, len(harnesses))
+
+	for i := range harnesses {
+		ids[i] = harnesses[i].ID
+	}
+
+	return strings.Join(ids, ", ")
 }
 
 // LookupHarness finds a harness by ID or alias.
@@ -1000,9 +1037,9 @@ type openCodeModel struct {
 	Limit openCodeLimit `json:"limit"`
 }
 
-// openCodeOutput is the output limit OpenCode sends; hepg's Standard plan
-// refuses requests without one.
-const openCodeOutput = 16384
+// outputLimit is the output limit OpenCode and Copilot CLI send; hepg's
+// Standard plan refuses requests without one.
+const outputLimit = 16384
 
 var openCodeBraces = strings.NewReplacer("{", "(", "}", ")")
 
@@ -1061,7 +1098,7 @@ func planOpenCode(in PlanInput) ([]Item, error) {
 		// text, so a name from the gateway never carries a brace.
 		models[model.ID] = openCodeModel{
 			Name:  openCodeBraces.Replace(model.Name),
-			Limit: openCodeLimit{Context: model.ContextLength, Output: openCodeOutput},
+			Limit: openCodeLimit{Context: model.ContextLength, Output: outputLimit},
 		}
 	}
 

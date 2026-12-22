@@ -522,27 +522,57 @@ func skillDir(name string) string {
 }
 
 // SkillCopy is the skills CLI 1.9.0's one copy of skill name in user scope,
-// ~/.agents/skills/<name>, which Codex, OpenCode and Pi read directly.
+// ~/.agents/skills/<name>, which the harnesses without a skills directory of
+// their own (HasOwnSkills) read directly.
 func SkillCopy(source config.Source, name string) (string, error) {
 	home, err := source.Home()
 
 	return filepath.Join(home, ".agents", "skills", skillDir(name)), err
 }
 
-// ClaudeSkill is where the skills CLI links skill name into Claude Code's
-// user skills: $CLAUDE_CONFIG_DIR/skills, else ~/.claude/skills.
-func ClaudeSkill(source config.Source, name string) (string, error) {
-	home, err := source.Home()
+// HasOwnSkills reports whether the skills CLI places harness's skills in a
+// directory of its own (OwnSkill), besides or instead of SkillCopy.
+func HasOwnSkills(harness string) bool {
+	_, ok := gateway.LookupOwnSkills(harness)
+
+	return ok
+}
+
+// OwnSkill is where the skills CLI places skill name for harness, one that
+// HasOwnSkills, in the directory source selects.
+func OwnSkill(source config.Source, harness, name string) (string, error) {
+	own, ok := gateway.LookupOwnSkills(harness)
+	if !ok {
+		return "", errors.New(harness + " has no skills directory of its own")
+	}
+
+	dir, err := own.Dir(source)
 	if err != nil {
 		return "", err
 	}
 
-	dir := filepath.Join(home, ".claude", "skills")
-	if claude := source.Get("CLAUDE_CONFIG_DIR"); claude != "" {
-		dir = filepath.Join(claude, "skills")
+	return filepath.Join(dir, skillDir(name)), nil
+}
+
+// SamePlace reports whether a and b name one entry of one directory, also
+// when a link leads to that directory.
+func SamePlace(a, b string) bool {
+	if a == b {
+		return true
 	}
 
-	return filepath.Join(dir, skillDir(name)), nil
+	if filepath.Base(a) != filepath.Base(b) {
+		return false
+	}
+
+	dirA, err := filepath.EvalSymlinks(filepath.Dir(a))
+	if err != nil {
+		return false
+	}
+
+	dirB, err := filepath.EvalSymlinks(filepath.Dir(b))
+
+	return err == nil && dirA == dirB
 }
 
 // Exists reports whether path exists (a symlink counts, even dangling).

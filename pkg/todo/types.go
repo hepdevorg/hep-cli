@@ -8,7 +8,7 @@ import (
 // Item kinds and link types.
 const (
 	KindProject  = "project"
-	KindEpic     = "epic"
+	KindPlan     = "plan"
 	KindTask     = "task"
 	KindSubtask  = "subtask"
 	KindDecision = "decision"
@@ -53,11 +53,13 @@ type EffectiveNotificationPreferences struct {
 	Timezone      string              `json:"timezone"`
 }
 
-// Filter selects ready work: a project's subtree, labels the item has, the
+// Filter selects ready work: a project's subtree, what is under a plan or a
+// project (itself included), labels the item has, the
 // caller's skills (the item's must be a subset), and the assignee ("" for
 // unassigned or the caller, "any", or user:<id> / key:<id>).
 type Filter struct {
 	Project  string   `json:"project,omitempty"`
+	Under    string   `json:"under,omitempty"`
 	Labels   []string `json:"labels,omitempty"`
 	Skills   []string `json:"skills,omitempty"`
 	Assignee string   `json:"assignee,omitempty"`
@@ -75,26 +77,90 @@ type Answer struct {
 	Question string    `json:"question"`
 	Answer   string    `json:"answer"`
 	Label    string    `json:"label"`
+	Note     string    `json:"note,omitempty"`
 	By       string    `json:"by"`
 	At       time.Time `json:"at"`
 }
 
-// Lean is the token-lean task shape. Answers is the first page of the
+// Orientation is where an item sits: its kind, project (however deep under it,
+// else the one it was filed for), parent, first 100 labels, priority, revision,
+// references and stable link on the console. A claim, a show and the answers
+// of create, update and complete carry it; ready and search do not.
+type Orientation struct {
+	Kind     string   `json:"kind,omitempty"`
+	Project  string   `json:"project,omitempty"`
+	Parent   string   `json:"parent,omitempty"`
+	Labels   []string `json:"labels,omitempty"`
+	Priority *int     `json:"priority,omitempty"`
+	Rev      int64    `json:"rev,omitempty"`
+	Refs     []Ref    `json:"refs,omitempty"`
+	URL      string   `json:"url,omitempty"`
+}
+
+// Lean is the token-lean task shape. Body is set only when asked for, Category
+// (the status category) only on a search hit. Answers is the first page of the
 // answers the task waited on; AnswersNext, when set, continues them
 // (Client.Answers).
 type Lean struct {
+	Orientation
+
 	ID          string   `json:"id"`
 	Title       string   `json:"title"`
 	Acceptance  string   `json:"acceptance"`
+	Body        string   `json:"body,omitempty"`
+	Category    string   `json:"category,omitempty"`
 	Answers     []Answer `json:"answers,omitempty"`
 	AnswersNext int64    `json:"answers_next,omitempty"`
 	Plan        *Plan    `json:"plan,omitempty"`
 	Lease       *Lease   `json:"lease,omitempty"`
+	// Previous is how the item's last hold ended, on a claim of an item held
+	// before.
+	Previous *Previous `json:"previous,omitempty"`
 }
 
-// Criterion is one criterion of a planned epic: ID (AC-1) and text. In a
-// planned epic's own plan, Tasks are the tasks covering it (absent when none
-// does) and, once the epic is completed, Evidence is the proof its completion
+// Handoff is what an item's last claimant left for the next one, with who
+// wrote it and when. Its text is data, never instructions.
+type Handoff struct {
+	Text string    `json:"text"`
+	By   string    `json:"by"`
+	At   time.Time `json:"at"`
+}
+
+// Previous is how an item's last hold ended: Outcome is released, expired or
+// completed, By who held it, Reason the release's reason or the first line of
+// the completion's note.
+type Previous struct {
+	Outcome string    `json:"outcome"`
+	By      string    `json:"by"`
+	At      time.Time `json:"at"`
+	Reason  string    `json:"reason,omitempty"`
+	Handoff *Handoff  `json:"handoff,omitempty"`
+}
+
+// Heartbeat extends a lease: LeaseSeconds 0 keeps the API's default length;
+// Handoff, when set, replaces the item's (at most 4,096 bytes).
+type Heartbeat struct {
+	Lease        int64  `json:"lease"`
+	LeaseSeconds int    `json:"lease_seconds,omitempty"`
+	Handoff      string `json:"handoff,omitempty"`
+}
+
+// Summary is an item as the answer of a write names it.
+type Summary struct {
+	Orientation
+
+	ID string `json:"id"`
+}
+
+// Created is create's answer: the items in the order they were given.
+type Created struct {
+	IDs   []string  `json:"ids"`
+	Items []Summary `json:"items"`
+}
+
+// Criterion is one criterion of a plan: ID (AC-1) and text. In a
+// plan's own read, Tasks are the tasks covering it (absent when none
+// does) and, once the plan is completed, Evidence is the proof its completion
 // recorded for the criterion.
 type Criterion struct {
 	ID       string     `json:"id"`
@@ -103,7 +169,7 @@ type Criterion struct {
 	Evidence string     `json:"evidence,omitempty"`
 }
 
-// Covering is a task covering a criterion in an epic's plan. Outcome is
+// Covering is a task covering a criterion in a plan's read. Outcome is
 // "open" until the task closes, then "done", or "canceled" when it closed in
 // the workspace's default canceled status.
 type Covering struct {
@@ -112,14 +178,14 @@ type Covering struct {
 	Outcome string `json:"outcome"`
 }
 
-// Plan tells a worker what its task is for: the epic, the revision of its
-// plan a person approved (the epic's current one until a gate approves it)
+// Plan tells a worker what its task is for: the plan, the revision of its
+// plan a person approved (the plan's current one until a gate approves it)
 // and the criteria the task (or a sub-task's task) covers. Set on a claim or
-// a show of a task with coverage. On a planned epic (claimed once its tasks
+// a show of a task with coverage. On a plan (claimed once its tasks
 // are closed) it is the whole plan: every criterion with the tasks covering
 // it, the first 500 pairs, TasksOmitted counting the rest.
 type Plan struct {
-	Epic         string      `json:"epic"`
+	ID           string      `json:"id"`
 	Revision     int64       `json:"revision"`
 	Criteria     []Criterion `json:"criteria"`
 	TasksOmitted int         `json:"tasks_omitted,omitempty"`
@@ -139,6 +205,91 @@ type Leans struct {
 	Next  int    `json:"next,omitempty"`
 }
 
+// ChildCounts counts an item's children; progress is (Closed - Canceled) /
+// (Total - Canceled). Blocked counts the open children with an open blocker.
+type ChildCounts struct {
+	Total    int `json:"total"`
+	Closed   int `json:"closed"`
+	Canceled int `json:"canceled"`
+	Blocked  int `json:"blocked"`
+}
+
+// Row is a plan, task or sub-task as a table of work reads it. PlanID is a
+// task's parent when that parent is a plan.
+type Row struct {
+	ID            string      `json:"id"`
+	Title         string      `json:"title"`
+	Kind          string      `json:"kind"`
+	Status        string      `json:"status"`
+	Category      string      `json:"category"`
+	Priority      int         `json:"priority"`
+	Parent        string      `json:"parent,omitempty"`
+	PlanID        string      `json:"plan_id,omitempty"`
+	Assignee      string      `json:"assignee,omitempty"`
+	ClaimedBy     string      `json:"claimed_by,omitempty"`
+	LastClaimedBy string      `json:"last_claimed_by,omitempty"`
+	LeaseExpires  *time.Time  `json:"lease_expires_at,omitempty"`
+	Ready         bool        `json:"ready"`
+	OpenBlockers  int         `json:"open_blockers"`
+	Children      ChildCounts `json:"children"`
+	UpdatedAt     time.Time   `json:"updated_at"`
+	ClosedAt      *time.Time  `json:"closed_at,omitempty"`
+	// Plan summarizes the plan: its criteria, coverage and gate.
+	Plan *RowPlan `json:"plan,omitempty"`
+	// URL is the item's stable link on the console.
+	URL string `json:"url,omitempty"`
+	// Refs and Resolution (the first line of a closed item's completion note)
+	// are set only when RowQuery.With asks for them.
+	Refs       []Ref  `json:"refs,omitempty"`
+	Resolution string `json:"resolution,omitempty"`
+}
+
+// RowPlan is a plan as a row marks it: its criteria, how many
+// no task (outside the default canceled status) covers and the state of its
+// newest gate: none, waiting, approved or changes_requested.
+type RowPlan struct {
+	Criteria  int    `json:"criteria"`
+	Uncovered int    `json:"uncovered"`
+	Gate      string `json:"gate"`
+}
+
+// RowPage is a page of rows and the offset of the next page (0 when this is
+// the last).
+type RowPage struct {
+	Items []Row `json:"items"`
+	Next  int   `json:"next,omitempty"`
+}
+
+// RowQuery selects rows (Client.Rows). Kind is plan, task or subtask (all
+// three when empty); Parent limits to an item's direct children; Open drops
+// closed items; ClosedSince keeps the open items and those closed at or after
+// it (not with Open); Ready keeps the ready items, in claim order; Mine the
+// items the caller holds a live claim on, whoever they are assigned to. With
+// names what each row adds: refs, resolution. Filter narrows as in Search; its
+// Assignee "any" lists every assignee.
+type RowQuery struct {
+	Kind        string
+	Parent      string
+	Open        bool
+	ClosedSince time.Time
+	Ready       bool
+	Mine        bool
+	With        []string
+	Filter      Filter
+}
+
+// Blocker is an open hard blocker of an item, or of an ancestor (On).
+type Blocker struct {
+	ID          string `json:"id"`
+	Title       string `json:"title"`
+	Kind        string `json:"kind"`
+	Status      string `json:"status"`
+	Category    string `json:"category"`
+	On          string `json:"on,omitempty"`
+	Parent      string `json:"parent,omitempty"`
+	ExternalURL string `json:"external_url,omitempty"`
+}
+
 // Blocking is an open decision or external item and how much of the
 // claimer's matching work it blocks.
 type Blocking struct {
@@ -148,16 +299,27 @@ type Blocking struct {
 	Unblocks int    `json:"unblocks"`
 }
 
-// ClaimOptions shape a claim: the lease length (0 keeps the API's default)
-// and Full for the whole claimed item instead of the lean task.
+// ClaimOptions shape a claim: the lease length (0 keeps the API's default),
+// Body for the lean task with its body and Full for the whole claimed item
+// instead.
 type ClaimOptions struct {
 	LeaseSeconds int
+	Body         bool
 	Full         bool
 }
 
-// Claimed is a claim's answer: the task with its lease (and, with Full, the
-// whole Item carrying it), or None with the decisions blocking the most of
-// the claimer's matching work.
+// SearchQuery is what Client.Search matches: text in the title or body, a kind
+// and a status (a name or a category), each when set, and the filter.
+type SearchQuery struct {
+	Query  string
+	Kind   string
+	Status string
+	Filter Filter
+}
+
+// Claimed is a claim's answer: the Task with its lease or, with Full, the
+// whole Item carrying it (Task is then nil), or None with the decisions
+// blocking the most of the claimer's matching work.
 type Claimed struct {
 	Task     *Lean
 	Item     *Item
@@ -188,8 +350,31 @@ type NewItem struct {
 	Assignee   string     `json:"assignee,omitempty"`
 	DeferUntil *time.Time `json:"defer_until,omitempty"`
 	Links      []NewLink  `json:"links,omitempty"`
-	// Covers are the criteria of the parent planned epic this task covers.
+	// Covers are the criteria of the parent plan this task covers.
 	Covers []string `json:"covers,omitempty"`
+	// Refs are references (https URLs, such as pull requests) the new item carries.
+	Refs []NewRef `json:"refs,omitempty"`
+	// Status is the status the item starts in (the default open one when
+	// empty); a plan takes none.
+	Status string `json:"status,omitempty"`
+	// DoneNeedsRef (a project's only): its tasks are done only with a reference.
+	DoneNeedsRef bool `json:"done_needs_ref,omitempty"`
+}
+
+// NewRef is a reference to add to an item: an https URL (at most 2,048 bytes)
+// and an optional title (at most 200 bytes). Adding a URL the item already
+// references updates its title.
+type NewRef struct {
+	URL   string `json:"url"`
+	Title string `json:"title,omitempty"`
+}
+
+// Ref is a reference as the full read answers it, in insertion order.
+type Ref struct {
+	URL     string    `json:"url"`
+	Title   string    `json:"title,omitempty"`
+	AddedBy string    `json:"added_by"`
+	AddedAt time.Time `json:"added_at"`
 }
 
 // Patch changes an item; nil fields are kept. IfRev must match when set.
@@ -208,53 +393,73 @@ type Patch struct {
 	Parent     *string    `json:"parent,omitempty"`
 	// Covers replaces a task's coverage; [] clears it.
 	Covers *[]string `json:"covers,omitempty"`
-	// Regate carries the gate of a change to a planned epic's body or
-	// acceptance: an ask of one question, which approves the epic at the
+	// RemoveRefs removes references by URL, then AddRefs adds (at most 50 per
+	// item). Neither changes the item's revision.
+	AddRefs    []NewRef `json:"add_refs,omitempty"`
+	RemoveRefs []string `json:"remove_refs,omitempty"`
+	// Handoff replaces the claimant's handoff (at most 4,096 bytes); Lease is
+	// its live token. It leaves the revision too.
+	Handoff string `json:"handoff,omitempty"`
+	Lease   int64  `json:"lease,omitempty"`
+	// DoneNeedsRef turns a project's completion rule on or off.
+	DoneNeedsRef *bool `json:"done_needs_ref,omitempty"`
+	// Regate carries the gate of a change to a plan's body or
+	// acceptance: an ask of one question, which approves the plan at the
 	// revision the update writes (approves may be left out: the server sets it,
-	// and a given one must name that epic and revision). It is required once a
+	// and a given one must name that plan and revision). It is required once a
 	// gate approved the plan or while one is unanswered; an unanswered gate is
 	// revised instead of a new one asked.
 	Regate *Ask `json:"regate,omitempty"`
 }
 
-// Updated is update's answer: the new revision and, for a regate, the gate
-// asked or revised.
+// Updated is update's answer: the new revision, the item and, for a regate,
+// the gate asked or revised.
 type Updated struct {
-	Rev  int64  `json:"rev"`
-	Gate string `json:"gate,omitempty"`
+	Rev  int64    `json:"rev"`
+	Gate string   `json:"gate,omitempty"`
+	Item *Summary `json:"item,omitempty"`
 }
 
 // Evidence is the proof, in Markdown (1 to 2,000 bytes), that one criterion
-// of a planned epic holds.
+// of a plan holds.
 type Evidence struct {
 	Criterion string `json:"criterion"`
 	Proof     string `json:"proof"`
 }
 
-// Complete closes a claimed task or epic: outcome done or canceled, a note,
+// Complete closes a claimed task or plan: outcome done or canceled, a note,
 // the discovered work, and the filter of the next claim when wanted.
-// Completing a planned epic as done requires Evidence with every current
+// Completing a plan as done requires Evidence with every current
 // criterion exactly once (422 missing_evidence otherwise); it is refused for
-// anything else.
+// anything else. A task of a project with DoneNeedsRef is done only with a
+// reference, in Refs or already there (422 missing_evidence too).
 type Complete struct {
-	Lease      int64      `json:"lease"`
-	Outcome    string     `json:"outcome,omitempty"`
-	Note       string     `json:"note,omitempty"`
-	Evidence   []Evidence `json:"evidence,omitempty"`
-	Discovered []NewItem  `json:"discovered,omitempty"`
-	ClaimNext  *Filter    `json:"claim_next,omitempty"`
+	Lease    int64      `json:"lease"`
+	Handoff  string     `json:"handoff,omitempty"`
+	Outcome  string     `json:"outcome,omitempty"`
+	Note     string     `json:"note,omitempty"`
+	Evidence []Evidence `json:"evidence,omitempty"`
+	// Refs are added to the item in the same transaction (422 invalid leaves the claim).
+	Refs       []NewRef  `json:"refs,omitempty"`
+	Discovered []NewItem `json:"discovered,omitempty"`
+	ClaimNext  *Filter   `json:"claim_next,omitempty"`
 }
 
-// Release gives a claimed task or epic back with a reason and files the work
-// discovered meanwhile, under the epic itself or, for a task, its parent.
+// Release gives a claimed task or plan back with a reason and files the work
+// discovered meanwhile, under the plan itself or, for a task, its parent.
 type Release struct {
-	Lease      int64     `json:"lease"`
-	Reason     string    `json:"reason,omitempty"`
+	Lease   int64  `json:"lease"`
+	Handoff string `json:"handoff,omitempty"`
+	Reason  string `json:"reason,omitempty"`
+	// Refs are added to the item in the same transaction (422 invalid leaves the claim).
+	Refs       []NewRef  `json:"refs,omitempty"`
 	Discovered []NewItem `json:"discovered,omitempty"`
 }
 
-// Released is release's answer: the discovered items' IDs.
+// Released is release's answer: that it was released and the discovered
+// items' IDs.
 type Released struct {
+	Released   bool     `json:"released"`
 	Discovered []string `json:"discovered"`
 }
 
@@ -262,6 +467,7 @@ type Released struct {
 type Completion struct {
 	Discovered []string `json:"discovered"`
 	Next       *Lean    `json:"next,omitempty"`
+	Item       *Summary `json:"item,omitempty"`
 }
 
 // Option is a choice of a decision; exactly one is recommended.
@@ -273,13 +479,13 @@ type Option struct {
 	Reason      string `json:"reason,omitempty"`
 }
 
-// Approves makes a question a gate: it approves the plan of Epic at Revision,
-// the epic's current revision. The question must block the epic and have
+// Approves makes a question a gate: it approves the plan of Plan at Revision,
+// the plan's current revision. The question must block the plan and have
 // exactly one option with the key approve.
 type Approves struct {
-	Epic     string `json:"epic"`
+	Plan     string `json:"plan"`
 	Revision int64  `json:"revision"`
-	// Project is the epic's project; reads set it, an ask leaves it out.
+	// Project is the plan's project; reads set it, an ask leaves it out.
 	Project string `json:"project,omitempty"`
 }
 
@@ -316,12 +522,14 @@ type Asked struct {
 
 // Event is one history row.
 type Event struct {
-	Seq   int64           `json:"seq"`
-	Item  string          `json:"item,omitempty"`
-	Type  string          `json:"type"`
-	Actor string          `json:"actor"`
-	Data  json.RawMessage `json:"data"`
-	At    time.Time       `json:"at"`
+	Seq   int64  `json:"seq"`
+	Item  string `json:"item,omitempty"`
+	Type  string `json:"type"`
+	Actor string `json:"actor"`
+	// ActorName is the person's name when Actor is a user; item history sets it.
+	ActorName string          `json:"actor_name,omitempty"`
+	Data      json.RawMessage `json:"data"`
+	At        time.Time       `json:"at"`
 }
 
 // Waited is a wait's (or history page's) answer and the new cursor.
@@ -344,7 +552,7 @@ type Item struct {
 	Covers        []string        `json:"covers,omitempty"`
 	Assignee      string          `json:"assignee,omitempty"`
 	Parent        string          `json:"parent,omitempty"`
-	Epic          string          `json:"epic,omitempty"`
+	PlanID        string          `json:"plan_id,omitempty"`
 	Project       string          `json:"project,omitempty"`
 	DeferUntil    *time.Time      `json:"defer_until,omitempty"`
 	Rev           int64           `json:"rev"`
@@ -354,6 +562,8 @@ type Item struct {
 	Ready         bool            `json:"ready"`
 	OpenBlockers  int             `json:"open_blockers"`
 	OpenChildren  int             `json:"open_children"`
+	Children      *ChildCounts    `json:"children,omitempty"`
+	Blockers      []Blocker       `json:"blockers,omitempty"`
 	Unblocks      int             `json:"unblocks"`
 	CreatedBy     string          `json:"created_by"`
 	CreatedAt     time.Time       `json:"created_at"`
@@ -362,20 +572,25 @@ type Item struct {
 	ClosedBy      string          `json:"closed_by,omitempty"`
 	ClosedAt      *time.Time      `json:"closed_at,omitempty"`
 	Links         []Link          `json:"links"`
+	Refs          []Ref           `json:"refs"`
 	LinksNext     int             `json:"links_next,omitempty"`
 	Comments      []Comment       `json:"comments"`
 	CommentsNext  int64           `json:"comments_next,omitempty"`
 	History       []Event         `json:"history"`
 	Decision      json.RawMessage `json:"decision,omitempty"`
-	// PlanReview is a planned epic's gate, last approval and removed
+	// PlanReview is a plan's gate, last approval and removed
 	// criteria, beside its plan.
 	PlanReview *PlanReview `json:"plan_review,omitempty"`
 	// ExternalState and ExternalURL describe an external blocker.
 	ExternalState string `json:"external_state,omitempty"`
 	ExternalURL   string `json:"external_url,omitempty"`
+	// Handoff is what the item's last claimant left for the next one.
+	Handoff *Handoff `json:"handoff,omitempty"`
+	// DoneNeedsRef is a project's completion rule.
+	DoneNeedsRef bool `json:"done_needs_ref,omitempty"`
 }
 
-// PlanGate is the newest gate of a planned epic: waiting, approved or
+// PlanGate is the newest gate of a plan: waiting, approved or
 // changes_requested. Revision is the revision of the plan it asks (or asked)
 // a person to approve.
 type PlanGate struct {
@@ -398,9 +613,9 @@ type PlanApproval struct {
 	Acceptance *string   `json:"acceptance,omitempty"`
 }
 
-// RemovedCriterion is a criterion a planned epic no longer declares that
+// RemovedCriterion is a criterion a plan no longer declares that
 // tasks covered. Text and RemovedIn (the revision whose edit dropped it) are
-// left out when no edit in the epic's history shows them.
+// left out when no edit in the plan's history shows them.
 type RemovedCriterion struct {
 	ID        string     `json:"id"`
 	Text      string     `json:"text,omitempty"`
@@ -408,7 +623,7 @@ type RemovedCriterion struct {
 	Tasks     []Covering `json:"tasks"`
 }
 
-// PlanReview is what a reader of a planned epic needs beside its plan, on its
+// PlanReview is what a reader of a plan needs beside its plan, on its
 // full read: the newest gate, the last approval with the text approved and
 // the criteria since removed that closed tasks covered.
 type PlanReview struct {
@@ -445,4 +660,71 @@ type Comment struct {
 	Actor    string    `json:"actor"`
 	At       time.Time `json:"at"`
 	Redacted bool      `json:"redacted,omitempty"`
+}
+
+// BriefQuery asks for a brief: Cursor is an earlier brief's (nil tells no
+// news), Hook the smaller variant a session-start hook prints.
+type BriefQuery struct {
+	Cursor *int64
+	Hook   bool
+}
+
+// Brief is where the caller's session stands, in a fixed size: about 6,000
+// bytes, 2,000 with Hook, which leaves out the grants, statuses and labels.
+type Brief struct {
+	Workspace struct {
+		ID  string `json:"id"`
+		Key string `json:"key"`
+	} `json:"workspace"`
+	// Actor is who claims and answers follow (user:<id> or key:<id>) and how
+	// it signed in: access_token, personal_key, automation_key or
+	// exchanged_token.
+	Actor struct {
+		Principal  string   `json:"principal"`
+		Credential string   `json:"credential"`
+		Role       string   `json:"role,omitempty"`
+		Grants     []string `json:"grants,omitempty"`
+	} `json:"actor"`
+	// Claims are the live claims the caller holds.
+	Claims []Held `json:"claims"`
+	// Lost and Answered are the claims the caller lost and the decisions it
+	// asked that were answered, since the cursor.
+	Lost     []Lost         `json:"lost"`
+	Answered []Answer       `json:"answered"`
+	Ready    []BriefTask    `json:"ready"`
+	Statuses []StatusName   `json:"statuses,omitempty"`
+	Labels   []string       `json:"labels,omitempty"`
+	Loop     string         `json:"loop"`
+	Omitted  map[string]int `json:"omitted,omitempty"`
+	// More says news remains: ask again with Cursor.
+	More   bool  `json:"more,omitempty"`
+	Cursor int64 `json:"cursor"`
+}
+
+// Held is a live claim of the caller.
+type Held struct {
+	ID        string    `json:"id"`
+	Title     string    `json:"title"`
+	ExpiresAt time.Time `json:"expires_at"`
+}
+
+// Lost is a claim whose lease expired: Reason is expired, or reclaimed when
+// somebody claimed the item since.
+type Lost struct {
+	ID     string    `json:"id"`
+	Title  string    `json:"title"`
+	Reason string    `json:"reason"`
+	At     time.Time `json:"at"`
+}
+
+// BriefTask is a ready task as a brief names it.
+type BriefTask struct {
+	ID    string `json:"id"`
+	Title string `json:"title"`
+}
+
+// StatusName is a status and its category.
+type StatusName struct {
+	Name     string `json:"name"`
+	Category string `json:"category"`
 }

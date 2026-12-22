@@ -1,13 +1,12 @@
 import assert from "node:assert/strict";
-import { mkdtemp, readFile, rm, writeFile } from "node:fs/promises";
-import { tmpdir } from "node:os";
+import { readFile, writeFile } from "node:fs/promises";
 import { join as joinPath } from "node:path";
 import { setTimeout as sleep } from "node:timers/promises";
 import test, { type TestContext } from "node:test";
 import type { ExtensionAPI, ExtensionCommandContext, ExtensionContext } from "@oh-my-pi/pi-coding-agent";
 import registerChat from "./omp-chat.ts";
 import { feedContent, feedItem } from "./omp-chat-feed.ts";
-import { defined, fakeToolHost } from "./testkit.ts";
+import { defined, fakeToolHost, scratch } from "./testkit.ts";
 import type { HelperResult } from "./omp-chat-dm.ts";
 
 const workspace = "07238ca8-277c-49d8-aa66-24084e676514";
@@ -31,8 +30,7 @@ type Call = {
 // A real helper subprocess: it answers each device command from fixed data,
 // fails the way control.json says, and records every argument vector.
 async function fixture(t: TestContext, feedRun?: (args: string[], signal: AbortSignal) => Promise<HelperResult>) {
-  const dir = await mkdtemp(joinPath(tmpdir(), "omp-chat-subscriptions-"));
-  t.after(() => rm(dir, { recursive: true, force: true }));
+  const { dir, beforeRemoval } = await scratch(t, "omp-chat-subscriptions-");
   const binary = joinPath(dir, "hep"),
     trace = joinPath(dir, "trace"),
     control = joinPath(dir, "control.json");
@@ -93,6 +91,7 @@ else process.exitCode = 2;
     ui: {
       notify: (text: string) => notices.push(text),
       // Each host-terminal surface (picker, marker, confirmation, listing) answers in order.
+      setWidget: () => undefined,
       custom: () => Promise.resolve(answers.length ? answers.shift() : assert.fail("an unexpected terminal prompt opened")),
     },
   } as unknown as ExtensionCommandContext;
@@ -126,6 +125,8 @@ else process.exitCode = 2;
     (await calls()).map((call) => call.args.find((arg) => ["status", "channels", "event-types", "list", "add", "remove"].includes(arg)));
   const writes = async () => (await calls()).filter((call) => call.args.includes("add") || call.args.includes("remove"));
   const setControl = (value: Record<string, string>) => writeFile(control, JSON.stringify(value));
+  // The feed may still be saving its position there.
+  beforeRemoval(() => defined(handlers.get("session_shutdown"))({ type: "session_shutdown" }, ctx));
   return { commands, handlers, notices, answers, ctx, session, calls, verbs, writes, setControl };
 }
 

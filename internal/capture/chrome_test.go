@@ -121,6 +121,24 @@ func TestChromeShootsAViewportInATheme(t *testing.T) {
 	}
 }
 
+// TestChromeShootsAPageWithATextField: Chrome asks its autofill server about
+// a page's text fields, which must not count as a request of the page
+// (hep-cli#169).
+func TestChromeShootsAPageWithATextField(t *testing.T) {
+	t.Parallel()
+
+	chrome := launch(t)
+	target := serve(t, func(w http.ResponseWriter, _ *http.Request) {
+		html(t, w, `document.body.insertAdjacentHTML("beforeend", '<input name="q" aria-label="Search">');`)
+	})
+
+	for _, viewport := range capture.Viewports {
+		if _, err := chrome.Shoot(t.Context(), target, viewport, "light"); err != nil {
+			t.Errorf("%v: %v", viewport, err)
+		}
+	}
+}
+
 func TestChromeRefusesWhatTheRulesRefuse(t *testing.T) {
 	t.Parallel()
 

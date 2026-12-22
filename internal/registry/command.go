@@ -15,14 +15,26 @@ import (
 // Package kinds: agnthub installs agents, the skills CLI skills.
 const (
 	KindAgent = "agent"
-	KindSkill = "skill"
+	KindSkill = gateway.PackageSkill
 )
 
-// agentHarnesses are agnthub's --harness values by hep harness ID.
-var agentHarnesses = map[string]string{"omp": "omp", "claude-code": "claude", "codex": "codex", "opencode": "opencode"}
+// agentHarnesses are agnthub's --harness values by hep harness ID. Not
+// Cursor: its CLI does not read the user agents agnthub writes, only its
+// editor does.
+var agentHarnesses = map[string]string{
+	"omp": "omp", "claude-code": "claude", "codex": "codex", "opencode": "opencode", "copilot": "copilot",
+}
 
-// skillAgents are the skills CLI's --agent values by hep harness ID.
-var skillAgents = map[string]string{"claude-code": "claude-code", "codex": "codex", "opencode": "opencode", "pi": "pi"}
+// skillAgents are the skills CLI's --agent values by hep harness ID. It does not
+// know omp, which reads the shared copy that "universal" makes.
+var skillAgents = map[string]string{
+	"claude-code": "claude-code", "codex": "codex", "opencode": "opencode", "pi": "pi", "copilot": "github-copilot",
+	"omp": universalAgent, "cursor": "cursor", "hermes": "hermes-agent", "openclaw": "openclaw",
+}
+
+// universalAgent is the skills CLI's agent for the shared copy alone
+// (~/.agents/skills).
+const universalAgent = "universal"
 
 func targets(kind string) map[string]string {
 	if kind == KindAgent {
@@ -112,8 +124,10 @@ func AgentRuns(harnesses []string) [][]string {
 // AddArgs are the tool arguments that install name from source at commit
 // into harnesses (hep's install targets; for an agent at most one omp
 // profile: AgentRuns), in user scope and without prompting. shared keeps a
-// skill's shared copy (~/.agents/skills) when Claude Code alone would
-// otherwise get a copy of its own.
+// skill's shared copy (~/.agents/skills) when only harnesses with their own
+// skills directory (HasOwnSkills) get it. Beside a shared copy a harness that
+// takes no links (gateway.OwnSkills.Copies) gets a copy instead; then every
+// harness of the run does.
 func AddArgs(kind, source, commit, name string, harnesses []string, shared bool) []string {
 	ref := source + "#" + commit
 	if kind == KindAgent {
@@ -123,15 +137,30 @@ func AddArgs(kind, source, commit, name string, harnesses []string, shared bool)
 	}
 
 	args := []string{"add", ref, "--skill", name, "--agent"}
+
+	// Every omp profile has the same agent.
 	for _, h := range harnesses {
-		args = append(args, skillAgents[h])
+		id, _ := gateway.ParseTarget(h)
+		if agent := skillAgents[id]; !slices.Contains(args[5:], agent) {
+			args = append(args, agent)
+		}
 	}
 
-	if shared && slices.Equal(harnesses, []string{"claude-code"}) {
-		args = append(args, "universal")
+	if shared && !slices.ContainsFunc(harnesses, func(h string) bool { return !HasOwnSkills(h) }) {
+		args = append(args, universalAgent)
 	}
 
-	return append(args, "--global", "--yes")
+	args = append(args, "--global", "--yes")
+
+	if shared && slices.ContainsFunc(harnesses, func(h string) bool {
+		own, _ := gateway.LookupOwnSkills(h)
+
+		return own.Copies
+	}) {
+		args = append(args, "--copy")
+	}
+
+	return args
 }
 
 // PlanArgs are agnthub's arguments that plan an agent's install without

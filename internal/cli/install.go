@@ -5,7 +5,6 @@ import (
 	"errors"
 	"fmt"
 	"io"
-	"strconv"
 	"strings"
 
 	"github.com/spf13/cobra"
@@ -31,7 +30,8 @@ type product struct {
 	id, name, about string
 }
 
-// products lists what `hep install` offers, in picker order.
+// products lists what `hep install` offers, in picker order. brainAccessProduct
+// is only ever installed by name.
 func products() []product {
 	return []product{{
 		id:      "gateway",
@@ -75,7 +75,8 @@ func installCommand(env *Env) *cobra.Command {
 		Short: "Set up hepos products in your coding harnesses",
 		Long: "Without a product, asks which hepos products to set up (in a terminal; --yes sets up every one), " +
 			"installs each into the harnesses you pick, and shows what is installed. `hep install <product>` " +
-			"sets up one product with that product's flags. Products: " + productIDs() + ".",
+			"sets up one product with that product's flags. Products: " + productIDs() + ". `hep install brain` lets " +
+			"Claude Code read Brain without asking; hep never does that unless you run it.",
 		PersistentPreRunE: func(cmd *cobra.Command, _ []string) error {
 			return refuseOverrides(env, cmd, "hep install writes harness configuration that runs hep later without "+
 				"this environment, with the compiled --env hosts")
@@ -95,7 +96,7 @@ func installCommand(env *Env) *cobra.Command {
 
 	addInstallFlags(command, &flags)
 
-	for _, p := range products() {
+	for _, p := range append(products(), brainAccessProduct()) {
 		child := p.installCommand(env)
 		child.Use = p.id
 		child.Short = "Set up " + p.name + ": " + p.about
@@ -135,7 +136,7 @@ func runInstallProducts(ctx context.Context, env *Env, cmd *cobra.Command, flags
 	case flags.yes:
 		chosen = all
 	case env.Terminal != nil && env.Terminal(env.Stdin):
-		picked, err := pickProducts(env, cmd.ErrOrStderr(), all)
+		picked, err := pickProducts(ctx, env, cmd.ErrOrStderr(), all)
 		if err != nil {
 			return err
 		}
@@ -181,6 +182,10 @@ func runInstallProducts(ctx context.Context, env *Env, cmd *cobra.Command, flags
 		own.key = keys[i]
 
 		err := p.install(ctx, env, cmd, own)
+		if ctx.Err() != nil {
+			// Interrupted: the products after this one are not asked.
+			return err
+		}
 
 		switch {
 		case err == nil:
@@ -248,65 +253,18 @@ func showStatus(ctx context.Context, env *Env, cmd *cobra.Command, envName strin
 
 // pickProducts is the interactive product multi-select; every product starts
 // ticked.
-func pickProducts(env *Env, w io.Writer, all []product) ([]product, error) {
-	ticked := make([]bool, len(all))
-	for i := range ticked {
-		ticked[i] = true
+func pickProducts(ctx context.Context, env *Env, w io.Writer, all []product) ([]product, error) {
+	s := &multiSelect{title: "Set up these hepos products:", noun: "product", choices: make([]choice, len(all))}
+	for i, p := range all {
+		s.choices[i] = choice{label: p.name, note: p.about, ticked: true}
 	}
 
-	for {
-		fmt.Fprintln(w, "Set up these hepos products:")
-
-		for i, p := range all {
-			box := "[ ]"
-			if ticked[i] {
-				box = "[x]"
-			}
-
-			fmt.Fprintf(w, "  %d. %s %s: %s\n", i+1, box, p.name, p.about)
-		}
-
-		fmt.Fprint(w, "Type numbers to toggle (e.g. \"2 4\"), Enter to continue, q to cancel: ")
-
-		line, err := env.readLine()
-		if err != nil && !errors.Is(err, io.EOF) {
-			return nil, err
-		}
-
-		answer := strings.TrimSpace(line)
-
-		switch {
-		case answer == "q" || (answer == "" && errors.Is(err, io.EOF) && line == ""):
-			return nil, exit.New(exit.Usage, "cancelled; nothing was changed")
-		case answer == "":
-			var chosen []product
-
-			for i, p := range all {
-				if ticked[i] {
-					chosen = append(chosen, p)
-				}
-			}
-
-			if len(chosen) > 0 {
-				return chosen, nil
-			}
-
-			fmt.Fprintln(w, "Tick at least one product, or q to cancel.")
-
-			continue
-		}
-
-		for field := range strings.FieldsSeq(strings.ReplaceAll(answer, ",", " ")) {
-			n, convErr := strconv.Atoi(field)
-			if convErr != nil || n < 1 || n > len(all) {
-				fmt.Fprintln(w, "Numbers between 1 and", len(all), "only.")
-
-				continue
-			}
-
-			ticked[n-1] = !ticked[n-1]
-		}
+	picked, err := env.pick(ctx, w, s)
+	if err != nil {
+		return nil, err
 	}
+
+	return pickedOf(all, picked), nil
 }
 
 // ---------------------------------------------------------------- uninstall
@@ -315,7 +273,7 @@ func uninstallCommand(env *Env) *cobra.Command {
 	command := &cobra.Command{
 		Use:   "uninstall",
 		Short: "Remove a hepos product from your coding harnesses",
-		Long:  "Products: " + productIDs() + ".",
+		Long:  "Products: " + productIDs() + ", brain.",
 		PersistentPreRunE: func(cmd *cobra.Command, _ []string) error {
 			return refuseOverrides(env, cmd, "hep uninstall changes what hep installed for the compiled --env hosts, "+
 				"and --logout signs out sign-ins made for them")
@@ -323,7 +281,7 @@ func uninstallCommand(env *Env) *cobra.Command {
 		RunE: func(cmd *cobra.Command, _ []string) error { return cmd.Help() },
 	}
 
-	for _, p := range products() {
+	for _, p := range append(products(), brainAccessProduct()) {
 		child := p.uninstallCommand(env)
 		child.Use = p.id
 		child.Short = "Remove " + p.name + " and restore what was there before"
@@ -342,7 +300,7 @@ func statusCommand(env *Env) *cobra.Command {
 		Use:   "status",
 		Short: "Show every hepos product hep installed, per harness",
 		RunE: func(cmd *cobra.Command, _ []string) error {
-			return showStatus(cmd.Context(), env, cmd, envName, products())
+			return showStatus(cmd.Context(), env, cmd, envName, append(products(), brainAccessProduct()))
 		},
 	}
 

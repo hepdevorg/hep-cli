@@ -1,6 +1,5 @@
 import assert from "node:assert/strict";
-import { mkdtemp, readdir, readFile, rm, writeFile } from "node:fs/promises";
-import { tmpdir } from "node:os";
+import { readdir, readFile, writeFile } from "node:fs/promises";
 import { join as joinPath } from "node:path";
 import { setTimeout as sleep } from "node:timers/promises";
 import test, { type TestContext } from "node:test";
@@ -9,7 +8,7 @@ import registerChat from "./omp-chat.ts";
 import type { HelperResult } from "./omp-chat-dm.ts";
 import { type ChatFeedItem, chatSkill, feedMessageType } from "./omp-chat-feed.ts";
 import { type WorkTimings, workTools } from "./omp-chat-work.ts";
-import { defined, fakeToolHost } from "./testkit.ts";
+import { defined, fakeToolHost, type Scratch, scratch } from "./testkit.ts";
 
 const workspace = "07238ca8-277c-49d8-aa66-24084e676514";
 const seat = "50000000-0000-4000-8000-000000000001";
@@ -74,9 +73,9 @@ type WorkRoutes = {
   work?: (verb: string, args: string[], text: string | undefined) => HelperResult | Promise<HelperResult>;
 } & WorkTimings;
 
-async function feedFixture(t: TestContext, replies: Reply[], stateDir?: string, owner = crypto.randomUUID(), routes: WorkRoutes = {}) {
-  const dir = stateDir ?? (await mkdtemp(joinPath(tmpdir(), "omp-chat-feed-")));
-  if (!stateDir) t.after(() => rm(dir, { recursive: true, force: true }));
+async function feedFixture(t: TestContext, replies: Reply[], shared?: Scratch, owner = crypto.randomUUID(), routes: WorkRoutes = {}) {
+  const state = shared ?? (await scratch(t, "omp-chat-feed-"));
+  const { dir } = state;
   const handlers = new Map<string, Handler>();
   const calls: { args: string[]; signal: AbortSignal; text?: string }[] = [];
   const events: string[] = [];
@@ -130,7 +129,9 @@ async function feedFixture(t: TestContext, replies: Reply[], stateDir?: string, 
     },
   );
   const fire = (event: string, payload: Record<string, unknown> = {}) => defined(handlers.get(event))({ type: event, ...payload }, ctx);
-  const state = async () =>
+  // A renewal or an acknowledgement in flight still writes to the state directory.
+  state.beforeRemoval(() => fire("session_shutdown"));
+  const stored = async () =>
     JSON.parse(await readFile(joinPath(dir, `${session.owner}.json`), "utf8")) as Partial<
       Record<"device" | "workspace" | "cursor" | "acked", unknown>
     >;
@@ -159,6 +160,7 @@ async function feedFixture(t: TestContext, replies: Reply[], stateDir?: string, 
   const ourTools = () => tools.active().filter((name) => workTools.includes(name));
   return {
     dir,
+    scratch: state,
     ctx,
     session,
     calls,
@@ -167,7 +169,7 @@ async function feedFixture(t: TestContext, replies: Reply[], stateDir?: string, 
     idleAtSend,
     notices,
     fire,
-    state,
+    state: stored,
     feedArgs,
     tool,
     ourTools,
@@ -204,7 +206,7 @@ void test("items are handed over only when idle, acknowledged after delivery, an
   const resumed = await feedFixture(
     t,
     [() => status, () => ({ code: 4, problem: { problem: "live_cursor_reset" } }), () => page([], "cur-2")],
-    f.dir,
+    f.scratch,
     f.session.owner,
   );
   resumed.fire("session_start");
@@ -223,7 +225,7 @@ void test("an unacknowledged delivery is acknowledged on resume before reading a
   f.fire("session_shutdown");
   assert.deepEqual(await f.state(), { device: seat, workspace, cursor: "c1", acked: false });
 
-  const resumed = await feedFixture(t, [() => status, () => ({ code: 0 })], f.dir, f.session.owner);
+  const resumed = await feedFixture(t, [() => status, () => ({ code: 0 })], f.scratch, f.session.owner);
   resumed.fire("session_start");
   await until(() => resumed.calls.length === 3, "the resumed watch");
   assert.deepEqual(resumed.events, ["status", "ack c1", "watch"]);
@@ -453,18 +455,19 @@ const renewals = ({ fences }: { fences: { verb: string; revision: number }[] }) 
   fences.filter((fence) => fence.verb === "renew").map((fence) => fence.revision);
 
 void test("a resumed session keeps its stored fence and reads a claim start's backlog with the live revision", async (t) => {
-  const dir = await mkdtemp(joinPath(tmpdir(), "omp-chat-work-"));
-  t.after(() => rm(dir, { recursive: true, force: true }));
+  const shared = await scratch(t, "omp-chat-work-");
+  const { dir } = shared;
   const owner = crypto.randomUUID();
   await storeClaim(dir, owner, 5);
   const claim = fakeClaim(5);
-  const f = await feedFixture(t, [() => status, () => page([claimItem(1)], "c1"), () => ({ code: 0 })], dir, owner, {
+  const f = await feedFixture(t, [() => status, () => page([claimItem(1)], "c1"), () => ({ code: 0 })], shared, owner, {
     work: claim.route,
     renewEvery: 60_000,
   });
   f.fire("session_start");
-  await until(() => f.events.includes("ack c1"), "the ack");
-  f.fire("session_shutdown");
+  // The renewal and the feed run side by side: the ack alone does not mean the fence was renewed.
+  await until(() => f.events.includes("ack c1") && renewals(claim).length > 0, "the ack and the renewal");
+  await f.fire("session_shutdown");
 
   assert.equal(renewals(claim)[0], 5); // The stored fence, renewed at once on resume.
   const backlog = defined(claim.fences.find((fence) => fence.verb === "backlog"));
@@ -489,6 +492,31 @@ void test("a resumed session keeps its stored fence and reads a claim start's ba
   assert.equal(stored.fence.revision, 6);
 });
 
+void test("shutdown waits until the fence of a renewal Chat just confirmed is on disk", async (t) => {
+  const shared = await scratch(t, "omp-chat-work-");
+  const owner = crypto.randomUUID();
+  await storeClaim(shared.dir, owner, 5);
+  const claim = fakeClaim(5);
+  const renewed = Promise.withResolvers<undefined>();
+  const f = await feedFixture(t, [() => status], shared, owner, {
+    renewEvery: 60_000,
+    work: (verb, args, text) => {
+      // The renewal starts saving its new revision before this runs.
+      if (verb === "renew") {
+        setImmediate(() => {
+          renewed.resolve(undefined);
+        });
+      }
+      return claim.route(verb, args, text);
+    },
+  });
+  f.fire("session_start");
+  await renewed.promise;
+  await f.fire("session_shutdown");
+  const stored = JSON.parse(await readFile(joinPath(shared.dir, `${owner}.claim.json`), "utf8")) as StoredClaim;
+  assert.equal(stored.fence.revision, 6);
+});
+
 void test("a claim start this session does not hold is reported unavailable; a transient backlog failure re-reads first", async (t) => {
   const f = await feedFixture(t, [() => status, () => page([ownerDM(1), claimItem(2)], "c2"), () => ({ code: 0 })]);
   f.fire("session_start");
@@ -498,8 +526,8 @@ void test("a claim start this session does not hold is reported unavailable; a t
   assert.equal(f.sent[1].details.backlog_unavailable, true);
   assert.match(f.sent[1].content, /claim backlog was not available/);
 
-  const dir = await mkdtemp(joinPath(tmpdir(), "omp-chat-work-"));
-  t.after(() => rm(dir, { recursive: true, force: true }));
+  const shared = await scratch(t, "omp-chat-work-");
+  const { dir } = shared;
   const owner = crypto.randomUUID();
   await storeClaim(dir, owner, 1);
   const claim = fakeClaim(1);
@@ -507,7 +535,7 @@ void test("a claim start this session does not hold is reported unavailable; a t
   const flaky = await feedFixture(
     t,
     [() => status, () => page([ownerDM(1), claimItem(2)], "c2"), () => page([ownerDM(1), claimItem(2)], "c2"), () => ({ code: 0 })],
-    dir,
+    shared,
     owner,
     {
       renewEvery: 60_000,
@@ -749,12 +777,12 @@ void test("work tools are active only while this exact enrolled session's feed i
 });
 
 void test("a claim stored past its lease is reported lost on resume instead of renewed", async (t) => {
-  const dir = await mkdtemp(joinPath(tmpdir(), "omp-chat-work-"));
-  t.after(() => rm(dir, { recursive: true, force: true }));
+  const shared = await scratch(t, "omp-chat-work-");
+  const { dir } = shared;
   const owner = crypto.randomUUID();
   await storeClaim(dir, owner, 4, Date.now() - 61_000);
   const claim = fakeClaim(4);
-  const f = await feedFixture(t, [() => status], dir, owner, { work: claim.route });
+  const f = await feedFixture(t, [() => status], shared, owner, { work: claim.route });
   f.fire("session_start");
   await until(() => f.events.includes("claim_lost"), "the loss");
   assert.deepEqual(renewals(claim), []);

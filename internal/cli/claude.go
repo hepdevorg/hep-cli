@@ -2,11 +2,10 @@ package cli
 
 import (
 	"context"
-	"errors"
 	"fmt"
 	"io"
+	"maps"
 	"slices"
-	"strconv"
 	"strings"
 	"time"
 
@@ -59,22 +58,44 @@ func (r *gatewayRun) listModels(ctx context.Context, auth string) ([]gateway.Mod
 	return models, err
 }
 
-// claudeLoginModels lists the models for a login-mode install of Claude
-// Code with hep's sign-in, and reports whether they stay unlisted (also
-// when selected has no Claude Code). Unlisted, the install leaves Claude
-// Code's model settings as they are, and says so.
-func (r *gatewayRun) claudeLoginModels(
+// modelHarnesses are the harnesses of selected whose models hep writes and
+// refreshes, because they do not list the gateway's themselves.
+func modelHarnesses(selected []gateway.Detected) []gateway.Detected {
+	var listed []gateway.Detected
+
+	for _, d := range selected {
+		if gateway.ModelValue(d.ID) != nil {
+			listed = append(listed, d)
+		}
+	}
+
+	return listed
+}
+
+// refreshCommand is the model refresh of harness id.
+func (r *gatewayRun) refreshCommand(id string) string {
+	return "hep install gateway --harness " + id + " --env " + r.profile.Name + " --models-only"
+}
+
+// loginModels lists the models for a login-mode install of modelHarnesses
+// with hep's sign-in, and reports whether they stay unlisted (also when
+// selected has none of them). Unlisted, the install leaves the models it
+// would write as they are, and says so.
+func (r *gatewayRun) loginModels(
 	ctx context.Context,
 	selected []gateway.Detected,
 ) (models []gateway.Model, unlisted bool) {
-	if !containsDetected(selected, claudeCode) {
+	harnesses := modelHarnesses(selected)
+	if len(harnesses) == 0 {
 		return nil, true
 	}
 
 	models, err := r.listModels(ctx, gateway.AuthLogin)
 	if err != nil {
-		fmt.Fprintf(r.errOut(), "hep: warning: Claude Code's models were left as they were: %s; once signed in, "+
-			"run `hep install gateway --harness claude-code --env %s --models-only`\n", err, r.profile.Name)
+		for _, d := range harnesses {
+			fmt.Fprintf(r.errOut(), "hep: warning: %s's models were left as they were: %s; once signed in, "+
+				"run `%s`\n", d.Name, err, r.refreshCommand(d.ID))
+		}
 
 		return nil, true
 	}
@@ -364,23 +385,36 @@ func firstLine(text, fallback string) string {
 
 // modelsReport is the result of a model refresh.
 type modelsReport struct {
-	// Mapped is the gateway model of each alias, by its env setting.
+	// Mapped is the gateway model of each Claude Code alias, by its env setting.
 	Mapped map[string]string `json:"mapped"`
 	// Skipped says why nothing was refreshed (the gateway did not answer).
 	Skipped string `json:"skipped,omitempty"`
 	Env     string `json:"env"`
+	// ContextTokens is the context window hep set for the models Claude Code
+	// does not recognise; absent when it set none.
+	ContextTokens int64 `json:"context_tokens,omitempty"`
 	// Rows is how many other models the picker lists.
 	Rows    int  `json:"rows"`
 	Changed bool `json:"changed"`
 }
 
-// runModelsOnly rewrites only Claude Code's model settings from the
+// runModelsOnly rewrites only the models hep wrote for one harness from the
 // gateway's current listing, with the recorded install's credential and
 // scope. It is bounded by modelRefreshBudget; when the gateway cannot be
 // reached in time it changes nothing and succeeds.
 func runModelsOnly(ctx context.Context, env *Env, cmd *cobra.Command, flags installFlags) error {
-	if len(flags.harnesses) != 1 || !isClaudeCode(flags.harnesses[0]) {
-		return exit.New(exit.Usage, "--models-only refreshes Claude Code's models; use it with --harness claude-code")
+	var harness gateway.Harness
+	if len(flags.harnesses) == 1 {
+		harness, _ = gateway.LookupHarness(strings.TrimSpace(flags.harnesses[0]))
+	}
+
+	only := gateway.ModelValue(harness.ID)
+	if only == nil {
+		return exit.New(
+			exit.Usage,
+			"--models-only refreshes the models hep wrote for Claude Code or Copilot CLI; use it "+
+				"with --harness claude-code or --harness copilot",
+		)
 	}
 
 	for _, name := range []string{"auth", "scope", "key-stdin", "opencode-key-file", "make-default", "omp-profile"} {
@@ -399,10 +433,10 @@ func runModelsOnly(ctx context.Context, env *Env, cmd *cobra.Command, flags inst
 		return err
 	}
 
-	i := slices.IndexFunc(installs, func(install *gateway.Install) bool { return install.Harness == claudeCode })
+	i := slices.IndexFunc(installs, func(install *gateway.Install) bool { return install.Harness == harness.ID })
 	if i < 0 {
-		return exit.New(exit.NotFound, "hepos Gateway is not set up in Claude Code for --env "+run.profile.Name+
-			"; run `hep install gateway --harness claude-code --env "+run.profile.Name+"`")
+		return exit.New(exit.NotFound, "hepos Gateway is not set up in "+harness.Name+" for --env "+run.profile.Name+
+			"; run `hep install gateway --harness "+harness.ID+" --env "+run.profile.Name+"`")
 	}
 
 	install := installs[i]
@@ -413,6 +447,18 @@ func runModelsOnly(ctx context.Context, env *Env, cmd *cobra.Command, flags inst
 		if err = run.service.CheckProjectScope(); err != nil {
 			return err
 		}
+	}
+
+	// Models without the providers beside them stop a harness from starting.
+	if !run.service.TargetsCurrentConfig(install, run.profile) {
+		files := slices.Sorted(maps.Keys(install.Files))
+		for i := range files {
+			files[i] = run.home(files[i])
+		}
+
+		return exit.New(exit.Blocked, "hepos Gateway is set up in "+strings.Join(files, ", ")+", not in the "+
+			harness.Name+" configuration this environment selects, so its models were left as they were; run "+
+			"`hep install gateway --harness "+harness.ID+" --env "+run.profile.Name+"` to move it here")
 	}
 
 	ctx, cancel := context.WithTimeout(ctx, modelRefreshBudget)
@@ -426,9 +472,9 @@ func runModelsOnly(ctx context.Context, env *Env, cmd *cobra.Command, flags inst
 	case exit.CodeOf(err) == exit.Auth:
 		return err
 	case exit.CodeOf(err) == exit.Blocked:
-		return run.skipRefresh(report, err.Error())
+		return run.skipRefresh(harness, report, err.Error())
 	case err != nil:
-		return run.skipRefresh(report, "the gateway did not answer: "+err.Error())
+		return run.skipRefresh(harness, report, "the gateway did not answer: "+err.Error())
 	}
 
 	if !flags.dryRun {
@@ -436,7 +482,7 @@ func runModelsOnly(ctx context.Context, env *Env, cmd *cobra.Command, flags inst
 
 		unlock, err := run.service.LockWithin(time.Until(deadline))
 		if exit.CodeOf(err) == exit.Blocked {
-			return run.skipRefresh(report, err.Error())
+			return run.skipRefresh(harness, report, err.Error())
 		}
 
 		if err != nil {
@@ -446,16 +492,19 @@ func runModelsOnly(ctx context.Context, env *Env, cmd *cobra.Command, flags inst
 		defer unlock()
 	}
 
-	harness, _ := gateway.LookupHarness(claudeCode)
 	version, _ := gateway.ParseVersion(install.HarnessVersion)
 
 	plan, err := run.service.PlanInstall(ctx, gateway.InstallRequest{
 		Product: gateway.ProductGateway, Profile: run.profile, Auth: install.Auth, Scope: install.Scope,
 		Harnesses: []gateway.Detected{{Harness: harness, Version: version, Found: true, Known: true}},
-		Models:    models, Only: gateway.ClaudeModelValue, Force: flags.force,
+		Models:    models, Only: only, Force: flags.force,
 	})
 	if err != nil {
 		return err
+	}
+
+	for _, warning := range plan.Warnings {
+		fmt.Fprintln(run.errOut(), "hep: warning: "+warning)
 	}
 
 	if flags.dryRun {
@@ -468,33 +517,34 @@ func runModelsOnly(ctx context.Context, env *Env, cmd *cobra.Command, flags inst
 
 	run.printKept(plan.Plans)
 
-	run.warnNoClaudeModel(models)
+	report.Rows, report.Changed = len(models), plan.Changed()
 
-	setup := gateway.ClaudeSetup(models, run.profile.Display)
-	report.Mapped, report.Rows, report.Changed = setup.Mapped, len(setup.Rows), plan.Changed()
+	if harness.ID == claudeCode {
+		run.warnNoClaudeModel(models)
 
-	if install.Scope == gateway.ScopeProject {
-		report.Rows = 0
+		setup := gateway.ClaudeSetup(models, run.profile.Display)
+		report.Mapped, report.Rows = setup.Mapped, len(setup.Rows)
+
+		if install.Scope == gateway.ScopeProject {
+			report.Rows = 0
+		}
+
+		if model, ok := gateway.ClaudeContext(models); ok && plan.Plans[0].ManagesClaudeContext() {
+			report.ContextTokens = model.ContextLength
+		}
 	}
 
-	return run.printModels(report)
-}
-
-// isClaudeCode reports whether a --harness value names Claude Code.
-func isClaudeCode(name string) bool {
-	harness, ok := gateway.LookupHarness(strings.TrimSpace(name))
-
-	return ok && harness.ID == claudeCode
+	return run.printModels(harness, report)
 }
 
 // skipRefresh reports a model refresh that changed nothing because of why.
-func (r *gatewayRun) skipRefresh(report *modelsReport, why string) error {
+func (r *gatewayRun) skipRefresh(harness gateway.Harness, report *modelsReport, why string) error {
 	report.Skipped = why
 	if jsonOutput(r.cmd) {
 		return printJSON(r.cmd, report)
 	}
 
-	fmt.Fprintln(r.errOut(), "hep: Claude Code's models were left as they were; "+why)
+	fmt.Fprintln(r.errOut(), "hep: "+harness.Name+"'s models were left as they were; "+why)
 
 	return nil
 }
@@ -510,14 +560,33 @@ func (r *gatewayRun) warnNoClaudeModel(models []gateway.Model) {
 		"Opus, Sonnet and Haiku rows won't work until one is enabled\n", r.profile.Display)
 }
 
+// printClaudeContext says which context window an install set for the models
+// Claude Code does not recognise, and whose it is: the others compact at it too.
+func (r *gatewayRun) printClaudeContext(plan *gateway.InstallPlan) {
+	model, ok := gateway.ClaudeContext(plan.Request.Models)
+	if !ok || !slices.ContainsFunc(plan.Plans, func(p gateway.HarnessPlan) bool { return p.ManagesClaudeContext() }) {
+		return
+	}
+
+	fmt.Fprintf(r.out(), "  %-12s non-Claude models get a %d-token context window, the smallest among them (%s); to "+
+		"change it, edit CLAUDE_CODE_MAX_CONTEXT_TOKENS and hep keeps your value\n", "", model.ContextLength, model.Name)
+}
+
 // printModels prints a model refresh as one line.
-func (r *gatewayRun) printModels(report *modelsReport) error {
+func (r *gatewayRun) printModels(harness gateway.Harness, report *modelsReport) error {
 	if jsonOutput(r.cmd) {
 		return printJSON(r.cmd, report)
 	}
 
 	if !report.Changed {
-		_, err := fmt.Fprintln(r.out(), "Claude Code's models are up to date.")
+		_, err := fmt.Fprintln(r.out(), harness.Name+"'s models are up to date.")
+
+		return err
+	}
+
+	if harness.ID != claudeCode {
+		_, err := fmt.Fprintf(r.out(), "%s's models updated (%d in /model); restart it to use them.\n", harness.Name,
+			report.Rows)
 
 		return err
 	}
@@ -530,8 +599,13 @@ func (r *gatewayRun) printModels(report *modelsReport) error {
 		}
 	}
 
-	_, err := fmt.Fprintf(r.out(), "Claude Code's models updated (%s; %d more in /model); restart Claude Code to "+
-		"use them.\n", strings.Join(mapped, ", "), report.Rows)
+	window := ""
+	if report.ContextTokens > 0 {
+		window = fmt.Sprintf("; %d-token context for non-Claude models", report.ContextTokens)
+	}
+
+	_, err := fmt.Fprintf(r.out(), "Claude Code's models updated (%s; %d more in /model%s); restart Claude Code to "+
+		"use them.\n", strings.Join(mapped, ", "), report.Rows, window)
 
 	return err
 }
@@ -575,24 +649,23 @@ func offerBrain(env *Env, cmd *cobra.Command, envName string) {
 	}
 
 	w := cmd.ErrOrStderr()
-	fmt.Fprintf(w, "\nInitialize hep brain in %s? [y/N] ", root)
+	fmt.Fprintln(w)
 
-	line, err := env.readLine()
-	if answer := strings.ToLower(strings.TrimSpace(line)); err != nil && !errors.Is(err, io.EOF) ||
-		answer != "y" && answer != "yes" {
+	if ok, err := env.confirm(cmd.Context(), w, "Initialize hep brain in "+root+"?"); err != nil || !ok {
 		return
 	}
 
 	brain := &brainCommands{env: env, envName: envName}
 
 	err = brain.initCheckout(cmd, "", func(offered []string) ([]string, error) {
-		return pickBrainScopes(env, w, offered)
+		return pickBrainScopes(cmd.Context(), env, w, offered)
 	})
 	if err == nil {
 		err = brain.syncCheckout(cmd, brainSyncOptions{})
 	}
 
-	if err != nil && exit.CodeOf(err) != exit.OK {
+	// An interrupted run is reported once, by Execute.
+	if err != nil && exit.CodeOf(err) != exit.OK && cmd.Context().Err() == nil {
 		fmt.Fprintf(w, "hep: hepos Brain: %s; run `hep brain init` and `hep brain sync --env %s` here later\n",
 			err, envName)
 	}
@@ -600,69 +673,27 @@ func offerBrain(env *Env, cmd *cobra.Command, envName string) {
 
 // pickBrainScopes is the multi-select of the scopes Brain offers; every one
 // starts ticked.
-func pickBrainScopes(env *Env, w io.Writer, offered []string) ([]string, error) {
+func pickBrainScopes(ctx context.Context, env *Env, w io.Writer, offered []string) ([]string, error) {
 	if len(offered) == 0 {
 		return nil, exit.New(exit.NotFound, "Brain offers no scopes for this checkout")
 	}
 
-	ticked := make([]bool, len(offered))
-	for i := range ticked {
-		ticked[i] = true
+	s := &multiSelect{
+		title:     "Include these Brain scopes (personal ones only in your gitignored .brain.local.yaml):",
+		noun:      "scope",
+		choices:   make([]choice, len(offered)),
+		cancelled: exit.New(exit.OK, "cancelled; nothing was changed"),
+	}
+	for i, scope := range offered {
+		s.choices[i] = choice{label: scope, ticked: true}
 	}
 
-	for {
-		fmt.Fprintln(w, "Include these Brain scopes (personal ones only in your gitignored .brain.local.yaml):")
-
-		for i, scope := range offered {
-			box := "[ ]"
-			if ticked[i] {
-				box = "[x]"
-			}
-
-			fmt.Fprintf(w, "  %d. %s %s\n", i+1, box, scope)
-		}
-
-		fmt.Fprint(w, "Type numbers to toggle (e.g. \"2 4\"), Enter to continue, q to cancel: ")
-
-		line, err := env.readLine()
-		if err != nil && !errors.Is(err, io.EOF) {
-			return nil, err
-		}
-
-		answer := strings.TrimSpace(line)
-
-		switch {
-		case answer == "q" || (answer == "" && errors.Is(err, io.EOF) && line == ""):
-			return nil, exit.New(exit.OK, "cancelled; nothing was changed")
-		case answer == "":
-			var chosen []string
-
-			for i, scope := range offered {
-				if ticked[i] {
-					chosen = append(chosen, scope)
-				}
-			}
-
-			if len(chosen) > 0 {
-				return chosen, nil
-			}
-
-			fmt.Fprintln(w, "Tick at least one scope, or q to cancel.")
-
-			continue
-		}
-
-		for field := range strings.FieldsSeq(strings.ReplaceAll(answer, ",", " ")) {
-			n, convErr := strconv.Atoi(field)
-			if convErr != nil || n < 1 || n > len(offered) {
-				fmt.Fprintln(w, "Numbers between 1 and", len(offered), "only.")
-
-				continue
-			}
-
-			ticked[n-1] = !ticked[n-1]
-		}
+	picked, err := env.pick(ctx, w, s)
+	if err != nil {
+		return nil, err
 	}
+
+	return pickedOf(offered, picked), nil
 }
 
 // ---------------------------------------------------------------- status

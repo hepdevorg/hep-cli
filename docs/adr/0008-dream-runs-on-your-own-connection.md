@@ -1,4 +1,4 @@
-# ADR 0007: dream runs on your own connection
+# ADR 0008: dream runs on your own connection
 
 Status: proposed (2026-12-21). Sources: the run grants spec
 ([planning#425](https://github.com/hepdevorg/planning/issues/425), `products/org/run-grants/spec.md`

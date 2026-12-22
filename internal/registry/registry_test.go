@@ -103,6 +103,10 @@ func TestToolArgs(t *testing.T) {
 			"add " + source + "#" + commitA + " --skill pdf --agent claude-code --global --yes",
 		},
 		{
+			registry.AddArgs(registry.KindSkill, source, commitA, "pdf", []string{"omp:default", "omp:work"}, true),
+			"add " + source + "#" + commitA + " --skill pdf --agent universal --global --yes",
+		},
+		{
 			registry.RemoveAgentArgs(registry.AgentKey(source, "reviewer"), []string{"codex"}),
 			"remove --harness codex --global --yes -- git:git.registry.test/github.com/acme/agents.git::reviewer",
 		},
@@ -125,9 +129,9 @@ func TestToolArgs(t *testing.T) {
 		}
 	}
 
-	if registry.Supports(registry.KindAgent, "pi") || registry.Supports(registry.KindSkill, "omp") ||
+	if registry.Supports(registry.KindAgent, "pi") || registry.Supports(registry.KindAgent, "cursor") ||
 		!registry.Supports(registry.KindSkill, "pi") || !registry.Supports(registry.KindAgent, "omp") ||
-		!registry.Supports(registry.KindAgent, "omp:work") || registry.Supports(registry.KindSkill, "omp:work") {
+		!registry.Supports(registry.KindAgent, "omp:work") || !registry.Supports(registry.KindSkill, "omp:work") {
 		t.Fatal("harness support is wrong")
 	}
 
@@ -378,8 +382,9 @@ func TestLocksAndSkillPaths(t *testing.T) {
 	}
 
 	source["CLAUDE_CONFIG_DIR"] = filepath.Join(home, "claude")
-	if got, err := registry.ClaudeSkill(
+	if got, err := registry.OwnSkill(
 		source,
+		"claude-code",
 		"pdf",
 	); err != nil ||
 		got != filepath.Join(home, "claude", "skills", "pdf") {

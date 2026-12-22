@@ -19,11 +19,17 @@ import (
 	"github.com/hepdevorg/hep-cli/internal/exit"
 )
 
-// manifestVersion is the manifest's schema version. A manifest of an earlier
-// version is not read: hep starts from an empty one, and says so when it
-// held installs. A later version is refused: a newer hep wrote it. Version 4
-// keys omp installs per profile ("<product>/<env>/omp:<profile>").
-const manifestVersion = 4
+// manifestVersion is the manifest's schema version. A manifest of a version
+// before manifestBase is not read: hep starts from an empty one, and says so
+// when it held installs. A later version is refused: a newer hep wrote it.
+// Version 4 keys omp installs per profile ("<product>/<env>/omp:<profile>").
+// Version 5 has the same schema with Registry skill receipts a version 4 hep
+// forgets without removing the skill, or cannot update (Manifest.schema); a manifest without
+// any is still written as version 4, which an older hep reads.
+const (
+	manifestVersion = 5
+	manifestBase    = 4
+)
 
 // ProductGateway is hepos Gateway's product ID.
 const ProductGateway = "gateway"
@@ -217,9 +223,28 @@ func lockNamed(dir, name, what string, wait time.Duration) (*os.File, error) {
 		return nil, err
 	}
 
-	path := filepath.Join(manifestDir(dir), name)
+	return lockPath(filepath.Join(manifestDir(dir), name), what, wait)
+}
 
-	//nolint:gosec // G304: hep's own lock file under its private configuration directory.
+// LockFile takes the exclusive lock of the file path in a private directory of
+// hep's, which it creates, waiting up to wait for another hep process to
+// release it; what names the work the lock guards when the wait runs out. The
+// returned function releases it.
+func LockFile(path, what string, wait time.Duration) (func(), error) {
+	if err := privateDir(filepath.Dir(path)); err != nil {
+		return nil, err
+	}
+
+	file, err := lockPath(path, what, wait)
+	if err != nil {
+		return nil, err
+	}
+
+	return func() { unlock(file) }, nil
+}
+
+func lockPath(path, what string, wait time.Duration) (*os.File, error) {
+	//nolint:gosec // G304: hep's own lock file under one of its private directories.
 	file, err := os.OpenFile(path, os.O_RDWR|os.O_CREATE|unix.O_NOFOLLOW|unix.O_CLOEXEC, 0o600)
 	if err != nil {
 		return nil, err
@@ -328,6 +353,21 @@ func ownedByMe(info fs.FileInfo) bool {
 // this version with an install not keyed "<product>/<env>/<target>" (an omp
 // install names a valid profile, no other one names any), is an error.
 func loadManifest(dir string) (*Manifest, error) {
+	manifest, err := readManifest(dir)
+	if err != nil {
+		return nil, err
+	}
+
+	if err = manifest.settle(); err != nil {
+		return nil, err
+	}
+
+	return manifest, nil
+}
+
+// readManifest leaves pending writes as recorded. Diagnostics must not
+// settle them, sync directories or treat an in-progress install as complete.
+func readManifest(dir string) (*Manifest, error) {
 	path := manifestPath(dir)
 
 	body, exists, _, err := readFile(path)
@@ -353,7 +393,7 @@ func loadManifest(dir string) (*Manifest, error) {
 		return nil, exit.New(exit.Blocked, path+" was written by a newer hep; upgrade hep")
 	}
 
-	if header.Version != manifestVersion {
+	if header.Version < manifestBase {
 		empty.discarded = heldInstalls(header.Installs)
 
 		return empty, nil
@@ -376,10 +416,6 @@ func loadManifest(dir string) (*Manifest, error) {
 			return nil, fmt.Errorf("%s is not a valid install manifest: the install %q is not keyed "+
 				"<product>/<env>/<target>", path, key)
 		}
-	}
-
-	if err = manifest.settle(); err != nil {
-		return nil, err
 	}
 
 	return manifest, nil
@@ -601,6 +637,8 @@ func (m *Manifest) write(dir string) error {
 		return nil
 	}
 
+	m.Version = m.schema()
+
 	body, err := sonic.ConfigStd.MarshalIndent(m, "", "  ")
 	if err != nil {
 		return err
@@ -622,6 +660,41 @@ func (m *Manifest) write(dir string) error {
 	m.disk = body
 
 	return nil
+}
+
+// schema is the lowest version whose readers handle what the manifest holds:
+// a version 4 hep knows no skill in a directory of Hermes's or OpenClaw's
+// own, none for omp, and one receipt per skill and harness.
+func (m *Manifest) schema() int {
+	type placement struct{ name, source, harness string }
+
+	for _, install := range m.Installs {
+		seen := map[placement]bool{}
+
+		for _, p := range install.Packages {
+			if p.Kind != PackageSkill {
+				continue
+			}
+
+			if id, _ := ParseTarget(p.Harness); ompProfiled(id) {
+				return manifestVersion
+			}
+
+			own, ok := LookupOwnSkills(p.Harness)
+			if !ok {
+				continue
+			}
+
+			at := placement{p.Name, p.Source, p.Harness}
+			if own.Copies || seen[at] {
+				return manifestVersion
+			}
+
+			seen[at] = true
+		}
+	}
+
+	return manifestBase
 }
 
 // sortedKeys lists the install keys in order.

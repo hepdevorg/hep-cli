@@ -1,6 +1,7 @@
 package cli
 
 import (
+	"context"
 	"errors"
 	"fmt"
 	"io"
@@ -276,7 +277,7 @@ func (c *brainCommands) stopDream(cmd *cobra.Command, run *brainRun, scope, id s
 	}
 
 	if !yes {
-		stopped, err := c.confirmStop(cmd.ErrOrStderr(), scope, item)
+		stopped, err := c.confirmStop(cmd.Context(), cmd.ErrOrStderr(), scope, item)
 		if err != nil || !stopped {
 			return err
 		}
@@ -319,7 +320,9 @@ func errDreamStopSignIn(run *brainRun) error {
 		run.profile.Name+" --replace`, then stop the run.")
 }
 
-func (c *brainCommands) confirmStop(w io.Writer, scope string, item *dreamHistoryRun) (bool, error) {
+func (c *brainCommands) confirmStop(
+	ctx context.Context, w io.Writer, scope string, item *dreamHistoryRun,
+) (bool, error) {
 	provider := "your provider"
 	if item.Provider != "" {
 		provider = terminalText(item.Provider)
@@ -331,16 +334,15 @@ func (c *brainCommands) confirmStop(w io.Writer, scope string, item *dreamHistor
 		about = "started " + started + " on " + item.connection()
 	}
 
-	fmt.Fprintf(w, "Stop this run? %s · %s\nBrain makes no further model calls on your connection "+
-		"and publishes nothing from this run. A call already in progress may still finish, and %s may bill it. "+
-		"[y/N] ", scope, about, provider)
+	fmt.Fprintf(w, "Brain makes no further model calls on your connection and publishes nothing from this run. "+
+		"A call already in progress may still finish, and %s may bill it.\n", provider)
 
-	line, err := c.env.readLine()
-	if err != nil && !errors.Is(err, io.EOF) {
+	stop, err := c.env.confirm(ctx, w, "Stop this run? "+scope+" · "+about)
+	if err != nil {
 		return false, err
 	}
 
-	if answer := strings.ToLower(strings.TrimSpace(line)); answer != "y" && answer != "yes" {
+	if !stop {
 		return false, exit.New(exit.OK, "cancelled; the run keeps going")
 	}
 

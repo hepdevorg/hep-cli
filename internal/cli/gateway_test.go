@@ -87,6 +87,8 @@ type fixture struct {
 	// stdin replaces run's stdin, and terminal makes it interactive.
 	stdin    io.Reader
 	terminal bool
+	// tty, when set, is the pseudo-terminal run's stdin and stderr are.
+	tty *os.File
 	// stdout also receives what run writes to stdout, as it is written, the way a
 	// harness reads a server's answers.
 	stdout io.Writer
@@ -224,7 +226,7 @@ func newFixture(t *testing.T) *fixture {
 	f.issuer.base = f.gateway.URL
 	t.Cleanup(f.gateway.Close)
 
-	for _, name := range []string{"omp", "claude", "codex", "opencode", "pi"} {
+	for _, name := range []string{"omp", "claude", "codex", "opencode", "pi", "copilot"} {
 		writeExecutable(t, filepath.Join(f.home, "bin", name))
 	}
 
@@ -272,8 +274,8 @@ func privateDir(t *testing.T) string {
 	return dir
 }
 
-// writeExecutable writes a fake program at path, creating its directories
-// mode 0700.
+// writeExecutable writes a fake program that is only looked up, never run
+// (writeScript), at path, creating its directories mode 0700.
 func writeExecutable(t *testing.T, path string) {
 	t.Helper()
 
@@ -307,7 +309,8 @@ func qaTestArgs(args []string) []string {
 
 var versions = map[string]string{
 	"omp": "omp/19.1.1", "claude": "2.1.309 (Claude Code)", "codex": "codex-cli 0.164.0",
-	"opencode": "2.1.3", "pi": "1.5.2",
+	"opencode": "2.1.3", "pi": "1.5.2", "copilot": "GitHub Copilot CLI 1.0.129.",
+	"cursor-agent": "2026.12.15-99da7c2",
 }
 
 func (f *fixture) run(stdin string, args ...string) (stdout, stderr string, code int) {
@@ -316,10 +319,15 @@ func (f *fixture) run(stdin string, args ...string) (stdout, stderr string, code
 	var (
 		out, errs bytes.Buffer
 		in        io.Reader = strings.NewReader(stdin)
+		errOut    io.Writer = &errs
 	)
 
 	if f.stdin != nil {
 		in = f.stdin
+	}
+
+	if f.tty != nil {
+		in, errOut = f.tty, f.tty
 	}
 
 	var written io.Writer = &out
@@ -343,7 +351,7 @@ func (f *fixture) run(stdin string, args ...string) (stdout, stderr string, code
 	env := &cli.Env{
 		Stdin:       in,
 		Stdout:      written,
-		Stderr:      &errs,
+		Stderr:      errOut,
 		Source:      f.source(),
 		Keyring:     ring,
 		AccountHome: f.home,
@@ -673,6 +681,27 @@ var harnessCases = []harnessCase{
 		edited: ".pi/agent/models.json",
 		edit: func(body string) string {
 			return strings.Replace(body, `"X-Harness-ID": "pi"`, `"X-Harness-ID": "me"`, 1)
+		},
+	},
+	{
+		id: "copilot",
+		existing: map[string]string{
+			".copilot/providers.json": "{\n  \"providers\": [\n    {\"name\": \"ollama\", \"baseUrl\": \"http://127.0.0.1:11434/v1\", \"x\": 1}\n  ],\n" +
+				"  \"models\": [\n    {\"id\": \"qwen3\", \"provider\": \"ollama\"}\n  ],\n  \"mine\": true\n}\n",
+		},
+		want: map[string][]string{".copilot/providers.json": {
+			`{"name": "ollama", "baseUrl": "http://127.0.0.1:11434/v1", "x": 1}`,
+			`{"id": "qwen3", "provider": "ollama"}`,
+			`"mine": true`,
+			`"name": "hep-qa-infra"`,
+			`"name": "hep-qa-infra-messages"`,
+			`"apiKeyCommand": "{hep} gateway token --harness copilot --env qa --auth key --realm qa.hep.dev"`,
+			`"X-Harness-ID": "copilot"`,
+			`"maxOutputTokens": 8000`,
+		}},
+		edited: ".copilot/providers.json",
+		edit: func(body string) string {
+			return strings.Replace(body, `"maxOutputTokens": 8000`, `"maxOutputTokens": 1`, 1)
 		},
 	},
 }

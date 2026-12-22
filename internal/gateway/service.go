@@ -171,12 +171,14 @@ type InstallRequest struct {
 	// apart.
 	Product string
 	Items   func(in PlanInput, d Detected) ([]Item, error)
-	// ModelsUnlisted: the gateway's model listing could not be read; Claude
-	// Code's model settings stay as the previous install left them.
+	// ModelsUnlisted: the gateway's model listing could not be read; the
+	// models hep writes for a harness (ModelValue: Claude Code, Copilot CLI)
+	// stay as the previous install left them.
 	ModelsUnlisted bool
-	// Only, when set, makes a Claude Code install change only the values it
-	// reports (ClaudeModelValue for a model refresh, ClaudeDirectValue for
-	// the direct-session settings); every other value stays as it is.
+	// Only, when set, makes an install of a harness with ModelValue change
+	// only the values it reports (ModelValue for a model refresh,
+	// ClaudeDirectValue for Claude Code's direct-session settings); every
+	// other value stays as it is.
 	Only func(ValueRecord) bool
 }
 
@@ -208,7 +210,8 @@ type InstallPlan struct {
 	Profile  Profile
 	Request  InstallRequest
 	Plans    []HarnessPlan
-	// Warnings are about the hep executable the harnesses will run.
+	// Warnings are about the hep executable the harnesses will run, and
+	// settings hep left out.
 	Warnings []string
 }
 
@@ -264,8 +267,8 @@ func (s *Service) PlanInstall(ctx context.Context, request InstallRequest) (*Ins
 		case ProductGateway:
 			// A refresh of some values writes no command that runs hep.
 			return request.Only == nil && d.RunsHep(request.Auth)
-		case ProductRegistry:
-			// The Registry's configuration names its tools, never hep.
+		case ProductRegistry, ProductBrain:
+			// Their configuration names tools, never hep.
 			return false
 		default:
 			return true
@@ -287,9 +290,29 @@ func (s *Service) PlanInstall(ctx context.Context, request InstallRequest) (*Ins
 
 	plan := &InstallPlan{manifest: manifest, Profile: request.Profile, Request: request, Warnings: warnings}
 
+	input.Warn = func(text string) { plan.Warnings = append(plan.Warnings, text) }
+
 	var conflictErrs []error
 
 	for _, detected := range request.Harnesses {
+		if gatewayProduct && detected.ID == "claude-code" && request.Scope == ScopeProject {
+			settings, err := ClaudeUserSettings(s.Source, home)
+			if err != nil {
+				return nil, err
+			}
+
+			input.ClaudeContextSet = false
+
+			for _, file := range []string{settings, claudeSharedSettings(s.Cwd)} {
+				set, err := manifest.personalClaudeContext(file)
+				if err != nil {
+					return nil, err
+				}
+
+				input.ClaudeContextSet = input.ClaudeContextSet || set
+			}
+		}
+
 		if gatewayProduct && detected.ID == "codex" && request.Auth == AuthKey {
 			if input.CodexInstructions, err = CodexInstructions(ctx, s.Run, detected.Path); err != nil {
 				return nil, err
@@ -312,16 +335,23 @@ func (s *Service) PlanInstall(ctx context.Context, request InstallRequest) (*Ins
 			return nil, err
 		}
 
-		keep := claudeKeep(request, detected)
+		key := installKey(request.Product, request.Profile.Name, detected.Target())
+		previous := manifest.Installs[key]
+
+		keep := modelKeep(request, detected)
+		if request.ModelsUnlisted && previous != nil && !s.TargetsCurrentConfig(previous, request.Profile) {
+			// The install leaves its earlier file, where models kept without
+			// their provider would break the harness.
+			keep = nil
+		}
+
 		if request.Only != nil {
 			if keep == nil {
-				return nil, errors.New("install request: a partial refresh is for hepos Gateway in Claude Code only")
+				return nil, errors.New("install request: " + detected.Name + " has nothing to refresh on its own")
 			}
 
 			items = slices.DeleteFunc(items, func(it Item) bool { return !request.Only(it.record()) })
 		}
-
-		key := installKey(request.Product, request.Profile.Name, detected.Target())
 
 		taken, err := claimed(manifest, key, items)
 		if err != nil {
@@ -337,7 +367,7 @@ func (s *Service) PlanInstall(ctx context.Context, request InstallRequest) (*Ins
 			continue
 		}
 
-		out, err := planInstallKeeping(manifest.Installs[key], items, request.Force, keep)
+		out, err := planInstallKeeping(previous, items, request.Force, keep)
 		if err != nil {
 			if exit.CodeOf(err) == exit.Conflict {
 				conflictErrs = append(conflictErrs, err)
@@ -355,7 +385,7 @@ func (s *Service) PlanInstall(ctx context.Context, request InstallRequest) (*Ins
 		}
 
 		if gatewayProduct && detected.ID == "opencode" && request.Auth == AuthLogin && !request.Force {
-			if err = s.keepOpenCodeTarget(manifest.Installs[key], request.Profile, items); err != nil {
+			if err = s.keepOpenCodeTarget(previous, request.Profile, items); err != nil {
 				return nil, err
 			}
 		}
@@ -379,17 +409,33 @@ func (s *Service) PlanInstall(ctx context.Context, request InstallRequest) (*Ins
 	return plan, nil
 }
 
-// claudeKeep is what a Gateway install of Claude Code leaves as it is: every
-// value but the refreshed ones in a partial refresh, the model settings when
-// the listing could not be read.
-func claudeKeep(request InstallRequest, detected Detected) func(ValueRecord) bool {
+// ModelValue is what reports the values of a Gateway install of harness id
+// that hold the workspace's models, for a harness that does not list them
+// itself; nil for one that does.
+func ModelValue(id string) func(ValueRecord) bool {
+	switch id {
+	case "claude-code":
+		return ClaudeModelValue
+	case "copilot":
+		return copilotModelValue
+	default:
+		return nil
+	}
+}
+
+// modelKeep is what a Gateway install of a harness with ModelValue leaves as
+// it is: every value but the refreshed ones in a partial refresh, the models
+// when the listing could not be read.
+func modelKeep(request InstallRequest, detected Detected) func(ValueRecord) bool {
+	models := ModelValue(detected.ID)
+
 	switch {
-	case request.Product != ProductGateway || detected.ID != "claude-code":
+	case request.Product != ProductGateway || models == nil:
 		return nil
 	case request.Only != nil:
 		return func(v ValueRecord) bool { return !request.Only(v) }
 	case request.ModelsUnlisted:
-		return ClaudeModelValue
+		return models
 	default:
 		return nil
 	}
@@ -490,6 +536,11 @@ func (s *Service) Apply(plan *InstallPlan) (err error) {
 		}
 
 		install.Files = harness.records
+
+		// An install that manages nothing any more is none.
+		if len(install.Files) == 0 && len(install.Packages) == 0 {
+			delete(manifest.Installs, key)
+		}
 
 		err := manifest.save(s.Dir)
 		harness.Kept, manifest.spared = append(harness.Kept, manifest.spared...), nil
@@ -688,7 +739,17 @@ func (s *Service) ClaudeUserInstall(settings string) (*Install, error) {
 // them, files that are gone, and credential files that are no longer
 // private.
 func Drift(install *Install) []string {
+	drift, _ := inspectDrift(install, false)
+
+	return drift
+}
+
+// inspectDrift can separate a changed Codex provider selection from
+// configuration damage. Status and installers still see all managed edits.
+func inspectDrift(install *Install, separateSelection bool) ([]string, bool) {
 	var drift []string
+
+	otherProvider := false
 
 	for _, path := range sortedFiles(install) {
 		record := install.Files[path]
@@ -700,6 +761,10 @@ func Drift(install *Install) []string {
 			continue
 		}
 
+		// Pointing Codex at another provider changes its selection keys
+		// together; that is a choice, not damage to hep's provider.
+		elsewhere := separateSelection && install.Harness == "codex" && codexSelectsElsewhere(record.Values, content)
+
 		if slices.ContainsFunc(record.Values, func(v ValueRecord) bool { return v.Secret }) &&
 			privateFileError(path) != nil {
 			drift = append(drift, path+" (not a private mode-0600 file)")
@@ -707,13 +772,46 @@ func Drift(install *Install) []string {
 
 		for _, value := range record.Values {
 			current, present, err := getValue(value, content)
-			if err != nil || !present || digest(current) != value.Hash {
-				drift = append(drift, describe(path, value))
+			if err == nil && (present && digest(current) == value.Hash || value.yields()) {
+				continue
 			}
+
+			if elsewhere && codexSelectionKey(value) {
+				otherProvider = true
+
+				continue
+			}
+
+			drift = append(drift, describe(path, value))
 		}
 	}
 
-	return drift
+	return drift, otherProvider
+}
+
+// codexSelectionKeys are the top-level config.toml keys hep sets to select
+// its provider (codexItems): model_provider, and the model and catalog that
+// go with it.
+var codexSelectionKeys = []string{"model_provider", "model", "model_catalog_json", "web_search"}
+
+func codexSelectionKey(value ValueRecord) bool {
+	return value.Kind == KindTOMLKey && len(value.Path) == 1 && slices.Contains(codexSelectionKeys, value.Path[0])
+}
+
+// codexSelectsElsewhere reports whether the file's model_provider, managed
+// by hep, now names another provider or is gone (Codex's built-in one).
+func codexSelectsElsewhere(values []ValueRecord, content []byte) bool {
+	for _, value := range values {
+		if value.Kind != KindTOMLKey || len(value.Path) != 1 || value.Path[0] != "model_provider" {
+			continue
+		}
+
+		current, present, err := getValue(value, content)
+
+		return err == nil && (!present || digest(current) != value.Hash && len(current) > 2 && current[0] == '"')
+	}
+
+	return false
 }
 
 // Detect finds the harnesses on PATH.

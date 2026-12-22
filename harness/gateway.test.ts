@@ -8,7 +8,6 @@ import { join } from "node:path";
 import { describe, test } from "node:test";
 
 import {
-  type BrowserLogin,
   browserSignIn,
   checkProfile,
   createGateway,
@@ -22,7 +21,7 @@ import {
   refreshLeadMs,
   type Status,
 } from "./gateway.ts";
-import { desktop, FakeService, fakeClock, gateway, issuer, jwt, readStatus, testProfile } from "./testkit.ts";
+import { desktop, FakeService, fakeClock, gateway, issuer, jwt, listeners, readStatus, testProfile } from "./testkit.ts";
 
 const longHost = `  ${"h".repeat(70)}  `;
 
@@ -407,14 +406,19 @@ void describe("browser grant", () => {
     return { status: response.status, text: await response.text(), headers: response.headers };
   }
 
-  // closed reports whether nothing listens on login's callback any more.
-  async function closed(login: BrowserLogin): Promise<boolean> {
-    try {
-      await fetch(login.redirectUri);
+  // redeeming waits until the issuer has been sent count codes; a browser visit that ends first never sent its own.
+  async function redeeming(fake: FakeService, count: number, visit: Promise<unknown>): Promise<void> {
+    const codes = () => fake.calls.filter((call) => call.form.get("grant_type") === "authorization_code").length;
+    let ended = false;
+    const end = () => {
+      ended = true;
+    };
 
-      return false;
-    } catch {
-      return true;
+    visit.then(end, end);
+
+    while (codes() < count) {
+      assert.ok(!ended, "the browser's visit ended before its code was redeemed");
+      await new Promise((resolve) => setImmediate(resolve));
     }
   }
 
@@ -471,7 +475,7 @@ void describe("browser grant", () => {
     assert.equal(redeemed.form.get("client_id"), "hepg-omp");
     assert.equal(redeemed.form.get("resource"), "hepg-data");
     assert.equal(redeemed.redirect, "error");
-    assert.ok(await closed(login), "the callback still listens after the sign-in");
+    assert.equal(await listeners(), 0, "the callback still listens after the sign-in");
 
     // The verifier went only to the token endpoint.
     const verifier = redeemed.form.get("code_verifier") ?? "";
@@ -590,9 +594,7 @@ void describe("browser grant", () => {
 
       const landed = visit(fake.approve(login.url));
 
-      while (!fake.calls.some((call) => call.form.get("grant_type") === "authorization_code")) {
-        await new Promise((resolve) => setImmediate(resolve));
-      }
+      await redeeming(fake, 1, landed);
 
       if (how === "the sign-in's signal") started.abort();
       if (how === "complete's signal") waiting.abort();
@@ -607,7 +609,7 @@ void describe("browser grant", () => {
       assert.doesNotMatch(page.text, /You are signed in/);
       assert.equal(fake.revocations, 1);
       assert.equal(fake.calls.at(-1)?.form.get("token"), "rt-secret-1");
-      assert.ok(await closed(login));
+      assert.equal(await listeners(), 0);
     });
   }
 
@@ -647,17 +649,15 @@ void describe("browser grant", () => {
 
     const landed = visit(fake.approve(second.url));
 
-    while (fake.calls.filter((call) => call.form.get("grant_type") === "authorization_code").length < 2) {
-      await new Promise((resolve) => setImmediate(resolve));
-    }
+    await redeeming(fake, 2, landed);
 
     waiting.abort();
     await rejects(done, "cancelled");
     release.resolve(undefined);
     assert.equal((await landed).status, 400);
 
-    while (fake.revocations === 0) await new Promise((resolve) => setImmediate(resolve));
-
+    // The browser is answered only once the tokens are revoked.
+    assert.equal(fake.revocations, 1);
     await client.statusWritten();
     assert.deepEqual(await readStatus(statusFile), signedIn);
   });
@@ -696,7 +696,7 @@ void describe("browser grant", () => {
     assert.equal(landed.status, 400);
     assert.match(landed.text, /denied/);
     await rejects(done, "denied");
-    assert.ok(await closed(login));
+    assert.equal(await listeners(), 0);
   });
 
   void test("a code the issuer refuses fails the sign-in without echoing the answer", async () => {
@@ -720,7 +720,7 @@ void describe("browser grant", () => {
     const login = await client.startBrowserLogin();
 
     await rejects(login.complete(), "expired");
-    assert.ok(await closed(login));
+    assert.equal(await listeners(), 0);
   });
 
   void test("cancelling stops the sign-in and its callback", async () => {
@@ -732,7 +732,7 @@ void describe("browser grant", () => {
     done.catch(() => undefined);
     started.abort();
     await rejects(done, "cancelled");
-    assert.ok(await closed(login));
+    assert.equal(await listeners(), 0);
 
     const other = await client.startBrowserLogin();
     const waiting = new AbortController();
@@ -741,7 +741,7 @@ void describe("browser grant", () => {
     otherDone.catch(() => undefined);
     waiting.abort();
     await rejects(otherDone, "cancelled");
-    assert.ok(await closed(other));
+    assert.equal(await listeners(), 0);
     assert.equal(fake.calls.filter((call) => call.form.get("grant_type") === "authorization_code").length, 0);
   });
 
@@ -771,7 +771,7 @@ void describe("browser grant", () => {
 
     assert.equal(tokens.refresh, "rt-secret-1");
     assert.equal(reports.length, 1);
-    assert.ok(await closed(login));
+    assert.equal(await listeners(), 0);
     assert.throws(() => {
       login.submit(approved);
     }, /already finished/);
@@ -1002,6 +1002,63 @@ void describe("models", () => {
     assert.deepEqual(status.models, { ok: true, count: 2, checked_at: new Date(clock.now()).toISOString() });
   });
 
+  void test("only a valid workspace from a successful catalog is retained, independently of display claims", async () => {
+    const file = join(await statusDir(), "pi-qa.json");
+    const id = "d6dbce16-13ae-4112-80ce-04089a7d22a4";
+    let header = id.toUpperCase();
+    const client = createGateway(testProfile({ status_file: file }), {
+      fetch: () => Promise.resolve(Response.json({ data: [] }, { headers: { "Hep-Workspace-ID": header } })),
+    });
+    const token = jwt({ sub: "one", wid: "display-only" });
+
+    await client.signedIn(token);
+    await client.models(token);
+    await client.signedIn(token);
+    assert.equal((await readStatus(file)).models?.workspace_id, id);
+    await client.signedIn(jwt({ sub: "two", wid: "display-only" }));
+    assert.equal((await readStatus(file)).models, null);
+
+    for (header of ["private-secret", `${id}, ${id}`, "00000000-0000-0000-0000-000000000000"]) {
+      await client.models("access");
+      assert.equal((await readStatus(file)).models?.workspace_id, undefined);
+      assert.ok(!(await readFile(file, "utf8")).includes(header));
+    }
+  });
+
+  void test("a catalog completing after a sign-out cannot restore workspace evidence", async () => {
+    const file = join(await statusDir(), "omp-qa.json");
+    const pending = Promise.withResolvers<Response>();
+    const client = createGateway(testProfile({ status_file: file }), { fetch: () => pending.promise });
+
+    await client.signedIn(jwt({ sub: "one", wid: "previous" }));
+    const listing = client.models("access");
+
+    await client.signedOut();
+    pending.resolve(Response.json({ data: [] }, { headers: { "Hep-Workspace-ID": "d6dbce16-13ae-4112-80ce-04089a7d22a4" } }));
+    await listing;
+    assert.equal((await readStatus(file)).models, null);
+  });
+
+  void test("a listing completing after another process signed in records nothing", async () => {
+    const file = join(await statusDir(), "omp-qa.json");
+    const pending = Promise.withResolvers<Response>();
+    const first = createGateway(testProfile({ status_file: file }), { fetch: () => pending.promise });
+    const second = createGateway(testProfile({ status_file: file }));
+    const one = jwt({ sub: "one", wid: "first" });
+
+    await first.signedIn(one);
+    const listing = first.models(one);
+
+    await second.signedIn(jwt({ sub: "two", wid: "second" }));
+    pending.resolve(Response.json({ data: [] }, { headers: { "Hep-Workspace-ID": "d6dbce16-13ae-4112-80ce-04089a7d22a4" } }));
+    await listing;
+
+    const status = await readStatus(file);
+
+    assert.equal(status.subject, "two");
+    assert.equal(status.models, null);
+  });
+
   void test("a refused listing is recorded without the token", async () => {
     const dir = await statusDir();
     const statusFile = join(dir, "omp-qa.json");
@@ -1017,6 +1074,62 @@ void describe("models", () => {
     const { models } = JSON.parse(text) as Status;
     assert.equal(models?.ok, false);
     assert.match(models.error ?? "", /HTTP 401/);
+  });
+});
+
+void describe("model facts", () => {
+  const facts = (entry: Record<string, unknown>) => {
+    const { images, maxOutputTokens, cost } = harnessView([{ id: "m", ...entry }]).models[0];
+
+    return { images, maxOutputTokens, cost };
+  };
+  const pricing = { currency: "USD", input_micros_per_million: 250_000, output_micros_per_million: 10_000_000 };
+  const unknown = { images: undefined, maxOutputTokens: undefined, cost: undefined };
+
+  void test("prices are converted from micros and a slug takes its first member's facts", () => {
+    const listed = {
+      input_modalities: ["text", "image"],
+      max_output_tokens: 32_000,
+      pricing: { ...pricing, cache_read_micros_per_million: 0, cache_write_micros_per_million: 312_500, estimated: true },
+    };
+    const expected = { images: true, maxOutputTokens: 32_000, cost: { input: 0.25, output: 10, cacheRead: 0, cacheWrite: 0.3125 } };
+
+    assert.deepEqual(facts(listed), expected);
+    const { images, maxOutputTokens, cost } = harnessView([
+      { id: "slug", members: ["row"] },
+      { id: "row", model_slug: "slug", ...listed },
+    ]).models[0];
+    assert.deepEqual({ images, maxOutputTokens, cost }, expected);
+    assert.deepEqual(facts({ input_modalities: ["text"] }), { ...unknown, images: false });
+  });
+
+  void test("only a listed image modality enables images", () => {
+    assert.equal(facts({ input_modalities: ["text", "file", "audio"] }).images, false);
+    // What else a listing or a name may suggest never does: the gateway leaves image out where it refuses images.
+    const hints = {
+      id: "gpt-5-vision",
+      display_name: "GPT image",
+      description: "hepos credits",
+      vision: true,
+      capabilities: { input_modalities: ["text", "image"], vision: true },
+      metadata: { input_modalities: ["image"] },
+      architecture: { input_modalities: ["image"], modality: "text+image->text" },
+      output_modalities: ["image"],
+    };
+    assert.equal(facts(hints).images, undefined);
+    assert.equal(facts({ ...hints, input_modalities: ["text"] }).images, false);
+  });
+
+  void test("missing, negative, non-finite, fractional and absurd numbers stay unknown", () => {
+    assert.deepEqual(facts({}), unknown);
+    for (const bad of [-1, 0.5, Number.NaN, Number.POSITIVE_INFINITY, 1e15, "5", null]) {
+      assert.deepEqual(facts({ max_output_tokens: bad }), unknown, String(bad));
+      assert.deepEqual(facts({ pricing: { ...pricing, output_micros_per_million: bad } }), unknown, String(bad));
+      if (bad !== null) assert.deepEqual(facts({ pricing: { ...pricing, cache_read_micros_per_million: bad } }), unknown, String(bad));
+    }
+    assert.deepEqual(facts({ max_output_tokens: 0 }), unknown);
+    assert.deepEqual(facts({ pricing: { ...pricing, currency: "BRL" } }), unknown);
+    assert.deepEqual(facts({ input_modalities: "image", pricing: [pricing] }), unknown);
   });
 });
 

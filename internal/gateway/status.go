@@ -10,6 +10,7 @@ import (
 	"syscall"
 
 	"github.com/bytedance/sonic"
+	"github.com/google/uuid"
 
 	extension "github.com/hepdevorg/hep-cli/harness"
 )
@@ -34,10 +35,13 @@ type ExtensionStatus struct {
 
 // ExtensionModels is an extension's last /v1/models result.
 type ExtensionModels struct {
-	CheckedAt string `json:"checked_at"`
-	Error     string `json:"error"`
-	Count     int    `json:"count"`
-	OK        bool   `json:"ok"`
+	// WorkspaceID came from the authenticated catalog response, not the
+	// extension's unverified workspace display claim.
+	WorkspaceID string `json:"workspace_id,omitempty"`
+	CheckedAt   string `json:"checked_at"`
+	Error       string `json:"error"`
+	Count       int    `json:"count"`
+	OK          bool   `json:"ok"`
 }
 
 // InstalledExtensionDir is the extension directory install recorded (the
@@ -96,6 +100,14 @@ func ReadExtensionStatus(configDir string, profile Profile, install *Install) (*
 	}
 
 	if status.Models != nil {
+		id, err := uuid.Parse(status.Models.WorkspaceID)
+		if err != nil || id == uuid.Nil || len(status.Models.WorkspaceID) != 36 || !status.Models.OK ||
+			!status.SignedIn {
+			status.Models.WorkspaceID = ""
+		} else {
+			status.Models.WorkspaceID = id.String()
+		}
+
 		status.Models.CheckedAt, status.Models.Error = Clean(status.Models.CheckedAt, maxClaim),
 			Clean(status.Models.Error, maxStatusError)
 	}

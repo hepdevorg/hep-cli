@@ -81,7 +81,7 @@ func (c conflicts) err(action string) error {
 func layoutError(path string, err error) error {
 	if errors.Is(err, edit.ErrLayout) {
 		return exit.With(exit.Blocked, fmt.Errorf(
-			"%s defines the hepos provider in a layout hep cannot edit safely (%w); move or remove it by hand",
+			"%s has the settings hep changes in a layout it cannot edit safely (%w); move or remove them by hand",
 			path, err))
 	}
 
@@ -314,9 +314,14 @@ func planFile(
 			return nil, nil, layoutError(path, err)
 		}
 
-		if prior, ok := previous[value.key()]; ok {
+		prior, managed := previous[value.key()]
+		if value.yields() && present && (!managed || digest(current) != prior.Hash) {
+			continue
+		}
+
+		if managed {
 			value.Previous, value.Prune = prior.Previous, prior.Prune
-			if (!present || digest(current) != prior.Hash) && !force {
+			if (!present || digest(current) != prior.Hash) && !force && !value.yields() {
 				*found = append(*found, describe(path, value)+" (edited)")
 			}
 		} else {
@@ -389,6 +394,10 @@ func restoreValue(path string, value ValueRecord, content []byte, force bool, fo
 	current, present, err := getValue(value, content)
 	if err != nil {
 		return nil, layoutError(path, err)
+	}
+
+	if value.yields() && present && digest(current) != value.Hash {
+		return content, nil
 	}
 
 	if !present {

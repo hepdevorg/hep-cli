@@ -1,12 +1,11 @@
 import assert from "node:assert/strict";
-import { mkdtemp, readFile, rm, writeFile } from "node:fs/promises";
-import { tmpdir } from "node:os";
+import { readFile, writeFile } from "node:fs/promises";
 import { join as joinPath } from "node:path";
 import { setTimeout as sleep } from "node:timers/promises";
 import test, { type TestContext } from "node:test";
 import type { ExtensionAPI, ExtensionCommandContext, ExtensionContext } from "@oh-my-pi/pi-coding-agent";
 import registerChat from "./omp-chat.ts";
-import { defined, fakeToolHost } from "./testkit.ts";
+import { defined, fakeToolHost, scratch } from "./testkit.ts";
 import type { HelperResult } from "./omp-chat-dm.ts";
 
 const workspace = "07238ca8-277c-49d8-aa66-24084e676514";
@@ -30,8 +29,7 @@ type Call = {
 // A real helper subprocess, as the DM commands use: it answers each device
 // command from fixed data and records every argument vector and stdin body.
 async function agentsFixture(t: TestContext, feedRun?: (args: string[], signal: AbortSignal) => Promise<HelperResult>) {
-  const dir = await mkdtemp(joinPath(tmpdir(), "omp-chat-agents-"));
-  t.after(() => rm(dir, { recursive: true, force: true }));
+  const { dir, beforeRemoval } = await scratch(t, "omp-chat-agents-");
   const binary = joinPath(dir, "hep"),
     trace = joinPath(dir, "trace");
   await writeFile(
@@ -83,6 +81,7 @@ else process.exitCode = 2;
     ui: {
       notify: (text: string) => notices.push(text),
       // Each host-terminal surface (picker, composer, confirmation) answers in order.
+      setWidget: () => undefined,
       custom: () => Promise.resolve(answers.length ? answers.shift() : assert.fail("an unexpected terminal prompt opened")),
     },
   } as unknown as ExtensionCommandContext;
@@ -113,6 +112,8 @@ else process.exitCode = 2;
       .split("\n")
       .map((line) => JSON.parse(line) as Call);
   const writes = async (verb: string) => (await calls()).filter((call) => call.args.includes(verb));
+  // The feed may still be saving its position there.
+  beforeRemoval(() => defined(handlers.get("session_shutdown"))({ type: "session_shutdown" }, ctx));
   return { commands, handlers, notices, answers, ctx, session, calls, writes };
 }
 

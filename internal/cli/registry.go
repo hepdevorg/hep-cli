@@ -4,13 +4,12 @@ import (
 	"context"
 	"errors"
 	"fmt"
-	"io"
 	"slices"
-	"strconv"
 	"strings"
 
 	"github.com/spf13/cobra"
 
+	"github.com/hepdevorg/hep-cli/internal/config"
 	"github.com/hepdevorg/hep-cli/internal/credentials"
 	"github.com/hepdevorg/hep-cli/internal/exit"
 	"github.com/hepdevorg/hep-cli/internal/gateway"
@@ -75,8 +74,12 @@ func registryInstallCommand(env *Env) *cobra.Command {
 		Long: "Lists the agents and skills your workspace approved in " + registryName + " and installs the ones " +
 			"you pick (or name with --agent and --skill; owner/repo:name where several sources have the name) " +
 			"into each picked harness, at the newest approved commit, from the Registry's git origin. Agents " +
-			"install through agnthub " + registry.Agnthub.Version + " (omp, Claude Code, Codex, OpenCode) and " +
-			"skills through the skills CLI " + registry.SkillsVersion + " (Claude Code, Codex, OpenCode, Pi): hep " +
+			"install through agnthub " + registry.Agnthub.Version + " (" +
+			strings.Join(
+				registry.SupportedHarnesses(registry.KindAgent),
+				", ",
+			) + ") and skills through the skills CLI " +
+			registry.SkillsVersion + " (" + strings.Join(registry.SupportedHarnesses(registry.KindSkill), ", ") + "): hep " +
 			"downloads both pinned and integrity-checked into its data directory (the skills CLI needs Node.js). " +
 			"The Registry's requests and the tools' git carry an access token minted from hep's sign-in (`hep " +
 			"login`; --auth login, the default) or your hep_ key (--auth key), only through the tools' " +
@@ -91,8 +94,8 @@ func registryInstallCommand(env *Env) *cobra.Command {
 	f := command.Flags()
 	f.StringVar(&flags.envName, "env", gateway.DefaultEnv, "hepos environment: qa or prod")
 	f.StringSliceVar(&flags.harnesses, "harness", nil,
-		"Harnesses to install into (omp, claude-code, codex, opencode, pi); default: pick interactively")
-	addOMPProfileFlag(f, &flags.ompProfiles, "omp profile to install agents into (repeatable; \"default\" is "+
+		"Harnesses to install into ("+gateway.HarnessIDs()+"); default: pick interactively")
+	addOMPProfileFlag(f, &flags.ompProfiles, "omp profile to install into (repeatable; \"default\" is "+
 		"the default profile, \"all\" every profile); default: pick in a terminal, else the active one (OMP_PROFILE)")
 	f.StringSliceVar(&flags.agents, "agent", nil,
 		"Approved agents to install, by name or owner/repo:name; default: pick interactively")
@@ -237,6 +240,8 @@ func registryInstall(ctx context.Context, env *Env, cmd *cobra.Command, flags in
 		return err
 	}
 
+	run.printSharedSkills(actions)
+
 	if flags.dryRun {
 		return run.printRegistryInstall(plan, actions, box.Paths(), true)
 	}
@@ -247,7 +252,7 @@ func registryInstall(ctx context.Context, env *Env, cmd *cobra.Command, flags in
 		run.printSummary(plan.Plans)
 		run.printActions(actions)
 
-		ok, err := run.confirm("Install these?")
+		ok, err := run.confirm(ctx, "Install these?")
 		if err != nil {
 			return err
 		}
@@ -375,7 +380,7 @@ func (r *gatewayRun) registryTokens(signIn string, dryRun bool) registry.Credent
 func checkRegistryFlags(flags installFlags) error {
 	for _, name := range flags.harnesses {
 		if _, ok := gateway.LookupHarness(strings.TrimSpace(name)); !ok {
-			return exit.New(exit.Usage, "unknown harness; choose from omp, claude-code, codex, opencode, pi")
+			return exit.New(exit.Usage, "unknown harness; choose from "+gateway.HarnessIDs())
 		}
 	}
 
@@ -413,7 +418,7 @@ func pickEntries(ctx context.Context, run *gatewayRun, client *registry.Client, 
 				" yet; approve some in "+run.profile.RegistryConsole)
 		}
 
-		return pickCatalog(run, all)
+		return pickCatalog(ctx, run, all)
 	}
 
 	var picked []registry.Entry
@@ -469,68 +474,22 @@ func pickEntries(ctx context.Context, run *gatewayRun, client *registry.Client, 
 
 // pickCatalog is the interactive multi-select of the catalogue, each entry
 // with its source; nothing starts ticked.
-func pickCatalog(run *gatewayRun, all []registry.Entry) ([]registry.Entry, error) {
-	ticked := make([]bool, len(all))
-	w := run.errOut()
-
-	for {
-		fmt.Fprintln(w, "Install these approved agents and skills:")
-
-		for i, e := range all {
-			box := "[ ]"
-			if ticked[i] {
-				box = "[x]"
-			}
-
-			line := fmt.Sprintf("  %d. %s %s %s", i+1, box, e.Kind, e.Label())
-			if e.Description != "" {
-				line += ": " + truncate(e.Description, 72)
-			}
-
-			fmt.Fprintln(w, line)
-		}
-
-		fmt.Fprint(w, "Type numbers to toggle (e.g. \"2 4\"), Enter to continue, q to cancel: ")
-
-		line, err := run.env.readLine()
-		if err != nil && !errors.Is(err, io.EOF) {
-			return nil, err
-		}
-
-		answer := strings.TrimSpace(line)
-
-		switch {
-		case answer == "q" || (answer == "" && errors.Is(err, io.EOF) && line == ""):
-			return nil, exit.New(exit.Usage, "cancelled; nothing was changed")
-		case answer == "":
-			var chosen []registry.Entry
-
-			for i, e := range all {
-				if ticked[i] {
-					chosen = append(chosen, e)
-				}
-			}
-
-			if len(chosen) > 0 {
-				return chosen, nil
-			}
-
-			fmt.Fprintln(w, "Tick at least one agent or skill, or q to cancel.")
-
-			continue
-		}
-
-		for field := range strings.FieldsSeq(strings.ReplaceAll(answer, ",", " ")) {
-			n, convErr := strconv.Atoi(field)
-			if convErr != nil || n < 1 || n > len(all) {
-				fmt.Fprintln(w, "Numbers between 1 and", len(all), "only.")
-
-				continue
-			}
-
-			ticked[n-1] = !ticked[n-1]
-		}
+func pickCatalog(ctx context.Context, run *gatewayRun, all []registry.Entry) ([]registry.Entry, error) {
+	s := &multiSelect{
+		title:   "Install these approved agents and skills:",
+		noun:    "agent or skill",
+		choices: make([]choice, len(all)),
 	}
+	for i, e := range all {
+		s.choices[i] = choice{label: e.Kind + " " + e.Label(), note: truncate(e.Description, 72)}
+	}
+
+	picked, err := run.env.pick(ctx, run.errOut(), s)
+	if err != nil {
+		return nil, err
+	}
+
+	return pickedOf(all, picked), nil
 }
 
 func truncate(text string, n int) string {
@@ -543,10 +502,16 @@ func truncate(text string, n int) string {
 }
 
 // registrySupported is whether the picked kinds' tools install into d.
-func registrySupported(picked []registry.Entry) func(gateway.Detected) error {
+func registrySupported(source config.Source, picked []registry.Entry) func(gateway.Detected) error {
 	return func(d gateway.Detected) error {
 		if !d.Found {
 			return exit.New(exit.NotFound, d.Name+" ("+d.Binary+") is not on PATH")
+		}
+
+		if slices.ContainsFunc(picked, func(e registry.Entry) bool { return e.Kind == registry.KindSkill }) {
+			if err := gateway.ReadsInstalledSkills(source, d.ID); err != nil {
+				return err
+			}
 		}
 
 		for _, e := range picked {
@@ -570,7 +535,7 @@ func registrySelectHarnesses(
 	picked []registry.Entry,
 ) ([]gateway.Detected, error) {
 	detected := run.service.Detect(ctx)
-	supports := registrySupported(picked)
+	supports := registrySupported(run.env.Source, picked)
 
 	var selected []gateway.Detected
 
@@ -595,7 +560,7 @@ func registrySelectHarnesses(
 		}
 	case run.interactive() && !flags.yes:
 		var err error
-		if selected, err = pickHarnesses(run, "Install them into these harnesses:", detected, nil,
+		if selected, err = pickHarnesses(ctx, run, "Install them into these harnesses:", detected, nil,
 			supports); err != nil {
 			return nil, err
 		}
@@ -636,7 +601,7 @@ func registrySelectHarnesses(
 		}
 	}
 
-	return run.expandOMP(selected, installed, flags)
+	return run.expandOMP(ctx, selected, installed, flags)
 }
 
 // planRegistryTools plans agnthub's configuration: its skill installer is
@@ -797,6 +762,15 @@ func (r *gatewayRun) printRegistryStatus(report *registryStatusReport) {
 
 	describe := func(p gateway.Package) string {
 		text := p.Kind + " " + p.Name + " (" + shortCommit(p.Commit) + ")"
+
+		// A harness can have the skill in several directories of its own.
+		if slices.ContainsFunc(report.Packages, func(other gateway.Package) bool {
+			return other.Kind == p.Kind && other.Name == p.Name && other.Source == p.Source &&
+				other.Harness == p.Harness && other.Path != p.Path
+		}) {
+			text += " in " + r.home(p.Path)
+		}
+
 		if p.Pending {
 			text += " [not verified]"
 		}

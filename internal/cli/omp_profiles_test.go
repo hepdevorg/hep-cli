@@ -646,3 +646,131 @@ func TestRegistryUninstallUsesRecordedPath(t *testing.T) {
 		t.Fatalf("uninstall after PI_CONFIG_DIR changed = %d, %q", code, stderr)
 	}
 }
+
+// TestRegistrySkillPerOMPProfile: a skill for omp goes into the shared
+// directory, which the install says every profile and other harnesses read; each
+// profile has its receipt, and the copy stays until the last harness lets go.
+func TestRegistrySkillPerOMPProfile(t *testing.T) {
+	t.Parallel()
+
+	f, _ := newRegistryFixture(t)
+	f.withOMPProfiles()
+
+	install := func(args ...string) string {
+		t.Helper()
+
+		_, stderr, code := f.installRegistryKey(testKey, append([]string{
+			"--key-stdin", "--yes", "--skill", "pdf", "--harness", "omp",
+		}, args...)...)
+		if code != 0 {
+			t.Fatalf("install %v = %d, %q", args, code, stderr)
+		}
+
+		return stderr
+	}
+
+	receipts := func(want string) {
+		t.Helper()
+
+		var targets []string
+
+		for _, p := range f.registryPackages() {
+			if p.Pending {
+				t.Errorf("not verified: %+v", p)
+			}
+
+			if p.Harness != "" {
+				targets = append(targets, p.Harness)
+			}
+		}
+
+		if slices.Sort(targets); strings.Join(targets, " ") != want {
+			t.Errorf("receipts for %q, want %q", targets, want)
+		}
+	}
+
+	for _, args := range [][]string{{"--dry-run", "--omp-profile", "work"}, {"--omp-profile", "work"}} {
+		if stderr := install(args...); !strings.Contains(stderr, "every omp profile sees it") ||
+			!strings.Contains(stderr, "Codex") {
+			t.Errorf("install %v does not say who sees the skill: %q", args, stderr)
+		}
+	}
+
+	receipts("omp:work")
+
+	if want := " --skill pdf --agent universal --global --yes"; !strings.HasSuffix(f.toolRuns()[0], want) {
+		t.Errorf("ran %q, want %q", f.toolRuns(), want)
+	}
+
+	if !strings.Contains(f.read(".config/hep/gateway/install.json"), `"version": 5`) {
+		t.Error("an older hep, which cannot update the skill, would take the manifest")
+	}
+
+	install("--omp-profile", "home")
+
+	if _, stderr, code := f.installRegistryKey("", "--yes", "--skill", "pdf", "--harness", "pi"); code != 0 {
+		t.Fatalf("install for Pi = %d, %q", code, stderr)
+	}
+
+	receipts("omp:home omp:work pi")
+
+	if status := f.mustRun("", "status"); !strings.Contains(status, "omp (profile work) skill pdf") {
+		t.Errorf("status:\n%s", status)
+	}
+
+	for _, step := range []struct{ harness, profile, left, users string }{
+		{"omp", "work", "omp:home pi", "omp (profile home), Pi"},
+		{"pi", "", "omp:home", "omp (profile home)"},
+	} {
+		args := []string{"uninstall", "registry", "--yes", "--harness", step.harness}
+		if step.profile != "" {
+			args = append(args, "--omp-profile", step.profile)
+		}
+
+		if out := f.mustRun("", args...); !strings.Contains(out, "stays in ~/.agents/skills for "+step.users) {
+			t.Errorf("%v does not say the skill is still visible: %s", args, out)
+		}
+
+		receipts(step.left)
+
+		if !f.exists(sharedSkill) {
+			t.Fatalf("%v removed the copy others use", args)
+		}
+	}
+
+	f.mustRun("", "uninstall", "registry", "--yes", "--harness", "omp")
+
+	if f.exists(sharedSkill) || strings.Contains(f.read(".agents/.skill-lock.json"), `"pdf"`) {
+		t.Error("the last uninstall left the skill")
+	}
+}
+
+// TestRegistrySkillForOMPKeepsOthers: hep neither replaces a shared skill it did
+// not install nor removes one that changed since.
+func TestRegistrySkillForOMPKeepsOthers(t *testing.T) {
+	t.Parallel()
+
+	f, _ := newRegistryFixture(t)
+	f.write(sharedSkill+"/SKILL.md", "mine")
+
+	args := []string{"--key-stdin", "--yes", "--skill", "pdf", "--harness", "omp"}
+	if _, stderr, code := f.installRegistryKey(testKey, args...); code != int(exit.Conflict) ||
+		f.read(sharedSkill+"/SKILL.md") != "mine" {
+		t.Fatalf("install over a person's skill = %d, %q", code, stderr)
+	}
+
+	if err := os.RemoveAll(f.path(sharedSkill)); err != nil {
+		t.Fatal(err)
+	}
+
+	if _, stderr, code := f.installRegistryKey(testKey, args...); code != 0 {
+		t.Fatalf("install = %d, %q", code, stderr)
+	}
+
+	f.write(sharedSkill+"/SKILL.md", "edited")
+
+	if _, stderr, code := f.run("", "uninstall", "registry", "--yes"); code != int(exit.Blocked) ||
+		f.read(sharedSkill+"/SKILL.md") != "edited" {
+		t.Fatalf("uninstall of an edited skill = %d, %q", code, stderr)
+	}
+}

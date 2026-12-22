@@ -26,6 +26,7 @@ var claudeDirectWant = map[string]any{
 		"ANTHROPIC_CUSTOM_HEADERS":                   "",
 		"CLAUDE_CODE_ENABLE_GATEWAY_MODEL_DISCOVERY": "0",
 		"CLAUDE_CODE_API_KEY_HELPER_TTL_MS":          "",
+		"CLAUDE_CODE_MAX_CONTEXT_TOKENS":             "",
 		"ANTHROPIC_DEFAULT_OPUS_MODEL":               "",
 		"ANTHROPIC_DEFAULT_SONNET_MODEL":             "",
 		"ANTHROPIC_DEFAULT_HAIKU_MODEL":              "",
