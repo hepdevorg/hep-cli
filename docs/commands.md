@@ -754,20 +754,29 @@ is present in that response, use its own `id` and `lease.token`.
 
 ```sh
 hep todo create --env qa batch.json --json
+hep todo create --env qa plan.json --body-file spec.md --acceptance-file criteria.md --json
 hep todo update --env qa TODO-12 --if-rev 8 --defer-until 2026-12-02T15:00:00Z
 hep todo update --env qa TODO-12 --clear-defer
+hep todo update --env qa TODO-12 --body-file spec.md --acceptance-file criteria.md
 hep todo update --env qa TODO-12 --covers AC-1,AC-2
 hep todo update --env qa TODO-12 --priority high --pr https://github.com/hepdevorg/hep-cli/pull/151
 hep todo update --env qa TODO-12 --remove-pr https://github.com/hepdevorg/hep-cli/pull/151
 hep todo link --env qa TODO-12 blocks TODO-13
 hep todo link --env qa TODO-12 blocks TODO-13 --remove
 hep todo comment --env qa TODO-12 'The upstream change landed.'
+hep todo comment --env qa TODO-12 --file review.md
 hep todo search --env qa 'upstream change' --project TODO-10 --json
 hep todo ask --env qa question.json --json
 hep todo wait --env qa TODO-14 --timeout 30s --json
 hep todo wait --env qa TODO-14 --cursor 123 --timeout 30s --json
 hep todo show --env qa TODO-14 --full --json
 ```
+
+`--body-file` and `--acceptance-file` (on `create` and `update`) and `comment --file` send a
+UTF-8 file's exact text, so long Markdown needs no escaping. `-` reads standard input, for one
+input per command. On `create`, the JSON array must hold exactly one item, which gets the text.
+A file that cannot be read, or text also given inline (`--body`, `--acceptance`, the comment's
+`TEXT` or the item's own JSON field), exits `2` before any request.
 
 `create FILE` and `done --discovered FILE` read a JSON array of new items, for
 example `[{"title":"Add coverage"},{"title":"Run QA","parent":"#0"}]`; `#0`

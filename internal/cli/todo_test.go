@@ -50,7 +50,17 @@ func TestTodoCommands(t *testing.T) {
 		ask = `{"blocks":["TODO-1"],"decisions":[{"question":"Which queue?",` +
 			`"options":[{"key":"a","label":"Alpha","tradeoff":"Shared","recommended":true,"reason":"Cheaper"},` +
 			`{"key":"b","label":"Beta","tradeoff":"Dedicated"},{"key":"c","label":"Gamma","tradeoff":"Manual"}]}]}`
+		// Leading and trailing blanks must survive; the JSON form is what the request holds.
+		markdown     = "\n  # Spec\n\n\"Quoted\" <b> 'é' \\n\t\n\n"
+		markdownJSON = `"\n  # Spec\n\n\"Quoted\" <b> 'é' \\n\t\n\n"`
+		criteria     = "- AC-1: It ships\n"
+		criteriaJSON = `"- AC-1: It ships\n"`
+		onePlan      = `[{"kind":"plan","title":"Plan"}]`
 	)
+
+	markdownFile := todoTestFile(t, "body.md", markdown)
+	criteriaFile := todoTestFile(t, "acceptance.md", criteria)
+	planFile := todoTestFile(t, "plan.json", onePlan)
 
 	for _, test := range []struct {
 		name, method, target string
@@ -249,6 +259,56 @@ func TestTodoCommands(t *testing.T) {
 			name: "comment", method: http.MethodPost, target: "/v1/items/TODO-1/comments",
 			args: []string{"comment", "TODO-1", "I found more work"}, body: `{"body":"I found more work"}`,
 			response: `{"id":183}`,
+		},
+		{
+			name: "comment from a file", method: http.MethodPost, target: "/v1/items/TODO-1/comments",
+			args: []string{"comment", "TODO-1", "--file", markdownFile}, input: "ignored",
+			body: `{"body":` + markdownJSON + `}`, response: `{"id":184}`,
+		},
+		{
+			name: "comment from stdin", method: http.MethodPost, target: "/v1/items/TODO-1/comments",
+			args: []string{"comment", "TODO-1", "--file", "-"}, input: markdown,
+			body: `{"body":` + markdownJSON + `}`, response: `{"id":185}`,
+		},
+		{
+			name: "update body and acceptance from files", method: http.MethodPatch, target: "/v1/items/TODO-1",
+			args:  []string{"update", "TODO-1", "--body-file", markdownFile, "--acceptance-file", criteriaFile},
+			input: "ignored", body: `{"body":` + markdownJSON + `,"acceptance":` + criteriaJSON + `}`,
+			response: `{"rev":12}`,
+		},
+		{
+			name: "update body from stdin", method: http.MethodPatch, target: "/v1/items/TODO-1",
+			args: []string{"update", "TODO-1", "--body-file", "-", "--acceptance", "Inline"}, input: markdown,
+			body: `{"body":` + markdownJSON + `,"acceptance":"Inline"}`, response: `{"rev":13}`,
+		},
+		{
+			name: "update acceptance from stdin", method: http.MethodPatch, target: "/v1/items/TODO-1",
+			args: []string{"update", "TODO-1", "--acceptance-file", "-"}, input: criteria,
+			body: `{"acceptance":` + criteriaJSON + `}`, response: `{"rev":14}`,
+		},
+		{
+			name: "update clears the body from an empty stdin", method: http.MethodPatch, target: "/v1/items/TODO-1",
+			args: []string{"update", "TODO-1", "--body-file", "-"}, body: `{"body":""}`, response: `{"rev":15}`,
+		},
+		{
+			name: "create body and acceptance from files", method: http.MethodPost, target: "/v1/items",
+			args:  []string{"create", "-", "--body-file", markdownFile, "--acceptance-file", criteriaFile},
+			input: onePlan,
+			body: `{"items":[{"kind":"plan","title":"Plan","body":` + markdownJSON +
+				`,"acceptance":` + criteriaJSON + `}]}`,
+			response: `{"ids":["TODO-21"]}`,
+		},
+		{
+			name: "create body from stdin", method: http.MethodPost, target: "/v1/items",
+			args: []string{"create", planFile, "--body-file", "-"}, input: markdown,
+			body:     `{"items":[{"kind":"plan","title":"Plan","body":` + markdownJSON + `}]}`,
+			response: `{"ids":["TODO-22"]}`,
+		},
+		{
+			name: "create acceptance from stdin", method: http.MethodPost, target: "/v1/items",
+			args: []string{"create", planFile, "--acceptance-file", "-"}, input: criteria,
+			body:     `{"items":[{"kind":"plan","title":"Plan","acceptance":` + criteriaJSON + `}]}`,
+			response: `{"ids":["TODO-23"]}`,
 		},
 		{
 			name: "ask", method: http.MethodPost, target: "/v1/decisions",
@@ -516,6 +576,77 @@ func TestTodoInvalidUsageDoesNotSendRequests(t *testing.T) {
 	}
 }
 
+func TestTodoFileInputRefusalsDoNotSendRequests(t *testing.T) {
+	t.Parallel()
+
+	const stdinTwice = "only one input can read standard input"
+
+	missing := filepath.Join(t.TempDir(), "private-marker")
+	text := todoTestFile(t, "text.md", "Text")
+	binary := todoTestFile(t, "binary", "\xff\xfe")
+	bare := todoTestFile(t, "bare.json", `[{"title":"One"}]`)
+	filled := todoTestFile(t, "filled.json", `[{"title":"One","body":"Inline","acceptance":"Inline"}]`)
+	batch := todoTestFile(t, "batch.json", `[{"title":"One"},{"title":"Two"}]`)
+
+	for _, test := range []struct {
+		name, want string
+		args       []string
+	}{
+		{"create missing body", "cannot open --body-file", []string{"create", bare, "--body-file", missing}},
+		{
+			"create missing acceptance", "cannot open --acceptance-file",
+			[]string{"create", bare, "--acceptance-file", missing},
+		},
+		{"update missing body", "cannot open --body-file", []string{"update", "TODO-1", "--body-file", missing}},
+		{
+			"update missing acceptance", "cannot open --acceptance-file",
+			[]string{"update", "TODO-1", "--acceptance-file", missing},
+		},
+		{"comment missing file", "cannot open --file", []string{"comment", "TODO-1", "--file", missing}},
+		{"unreadable file", "cannot read --file", []string{"comment", "TODO-1", "--file", t.TempDir()}},
+		{"not text", "--file must be UTF-8 text", []string{"comment", "TODO-1", "--file", binary}},
+		{"create body twice", "--body-file cannot be combined", []string{"create", filled, "--body-file", text}},
+		{
+			"create acceptance twice", "--acceptance-file cannot be combined",
+			[]string{"create", filled, "--acceptance-file", text},
+		},
+		{"create batch", "exactly one item", []string{"create", batch, "--body-file", text}},
+		{
+			"update body twice", "--body-file cannot be combined",
+			[]string{"update", "TODO-1", "--body=", "--body-file", text},
+		},
+		{
+			"update acceptance twice", "--acceptance-file cannot be combined",
+			[]string{"update", "TODO-1", "--acceptance", "Inline", "--acceptance-file", text},
+		},
+		{"comment twice", "usage: hep todo comment", []string{"comment", "TODO-1", "Inline", "--file", text}},
+		{"comment without text", "usage: hep todo comment", []string{"comment", "TODO-1"}},
+		{"create stdin twice", stdinTwice, []string{"create", "-", "--body-file", "-"}},
+		{
+			"update stdin twice", stdinTwice,
+			[]string{"update", "TODO-1", "--body-file", "-", "--acceptance-file", "-"},
+		},
+		{
+			"update stdin twice with regate", stdinTwice,
+			[]string{"update", "TODO-1", "--acceptance-file", "-", "--regate", "-"},
+		},
+	} {
+		t.Run(test.name, func(t *testing.T) {
+			t.Parallel()
+
+			stdout, stderr, code := runTodo(t, "input", func(_ *http.Request) (*http.Response, error) {
+				t.Error("refused input sent a request")
+
+				return todoTestResponse(http.StatusOK, `{}`), nil
+			}, append([]string{"todo", "--json"}, test.args...)...)
+			if code != int(exit.Usage) || stdout != "" || !strings.Contains(stderr, test.want) ||
+				strings.Contains(stderr, "private-marker") {
+				t.Fatalf("exit=%d, stdout=%q, stderr=%q, want %q", code, stdout, stderr, test.want)
+			}
+		})
+	}
+}
+
 func TestTodoHelp(t *testing.T) {
 	t.Parallel()
 
@@ -586,6 +717,17 @@ func runTodo(
 	code = cli.Execute(context.Background(), env, qaTestArgs(args))
 
 	return out.String(), errs.String(), code
+}
+
+func todoTestFile(t *testing.T, name, content string) string {
+	t.Helper()
+
+	path := filepath.Join(t.TempDir(), name)
+	if err := os.WriteFile(path, []byte(content), 0o600); err != nil {
+		t.Fatal(err)
+	}
+
+	return path
 }
 
 func todoTestResponse(status int, body string) *http.Response {
