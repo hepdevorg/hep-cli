@@ -4,6 +4,7 @@ import (
 	"bytes"
 	"fmt"
 	"io/fs"
+	"slices"
 
 	"github.com/hepdevorg/hep-cli/internal/edit"
 )
@@ -18,6 +19,9 @@ const (
 	// KindJSONItems is the elements of a top-level JSON array that Path
 	// selects (edit.NewItemSelector); the value is an array of them.
 	KindJSONItems Kind = "json-items"
+	// KindJSONString is one string in a JSON array: Path holds the array's
+	// object keys from the root, then the string.
+	KindJSONString Kind = "json-string"
 	// KindYAML is the entry Path[1] of the top-level YAML mapping Path[0].
 	KindYAML Kind = "yaml"
 	// KindTOMLTable is a TOML table and its sub-tables; Path is the name.
@@ -45,6 +49,12 @@ func (it Item) record() ValueRecord {
 	return ValueRecord{Kind: it.Kind, Path: it.Path, Secret: it.Secret}
 }
 
+// yields reports whether a person's change of the value makes it theirs: hep
+// then neither overwrites, restores nor reports it.
+func (v ValueRecord) yields() bool {
+	return v.Kind == KindJSON && slices.Equal(v.Path, []string{"env", claudeContextVariable})
+}
+
 // getValue reads the canonical form of the value r names in src.
 func getValue(r ValueRecord, src []byte) ([]byte, bool, error) {
 	switch r.Kind {
@@ -57,6 +67,8 @@ func getValue(r ValueRecord, src []byte) ([]byte, bool, error) {
 		}
 
 		return edit.JSONItemsGet(src, selector)
+	case KindJSONString:
+		return edit.JSONStringGet(src, r.Path...)
 	case KindYAML:
 		if len(r.Path) != 2 {
 			return nil, false, fmt.Errorf("invalid YAML path %q", r.Path)
@@ -90,6 +102,8 @@ func setValue(r ValueRecord, src, value []byte) ([]byte, error) {
 		}
 
 		return edit.JSONItemsSet(src, value, selector)
+	case KindJSONString:
+		return edit.JSONStringAdd(src, r.Path...)
 	case KindYAML:
 		return edit.YAMLSet(src, r.Path[0], r.Path[1], value)
 	case KindTOMLTable:
@@ -119,6 +133,8 @@ func deleteValue(r ValueRecord, src []byte) ([]byte, error) {
 		}
 
 		return edit.JSONItemsDelete(src, r.Prune, selector)
+	case KindJSONString:
+		return edit.JSONStringRemove(src, r.Prune, r.Path...)
 	case KindYAML:
 		return edit.YAMLDelete(src, r.Path[0], r.Path[1])
 	case KindTOMLTable:
@@ -140,7 +156,7 @@ func parentMissing(r ValueRecord, src []byte) (bool, error) {
 	switch {
 	case r.Kind == KindJSONItems:
 		parent = r.Path[:1]
-	case r.Kind != KindJSON || len(parent) == 0:
+	case r.Kind != KindJSON && r.Kind != KindJSONString || len(parent) == 0:
 		return false, nil
 	}
 

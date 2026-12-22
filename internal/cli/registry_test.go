@@ -9,8 +9,10 @@ import (
 	"net/http"
 	"net/http/httptest"
 	"os"
+	"os/exec"
 	"path/filepath"
 	"runtime"
+	"strconv"
 	"strings"
 	"sync/atomic"
 	"testing"
@@ -40,6 +42,10 @@ printf '{"version":"1.9.0"}' > node_modules/skills/package.json
 /bin/cp "$FAKE_SKILLS" node_modules/.bin/skills
 `
 
+// writeScript writes a program at path that the test runs. A child process
+// writes it: while the test process itself had it open, children other tests
+// fork would inherit the descriptor until they exec, and running the program
+// meanwhile fails with "text file busy".
 func writeScript(t *testing.T, path, body string) {
 	t.Helper()
 
@@ -47,9 +53,55 @@ func writeScript(t *testing.T, path, body string) {
 		t.Fatal(err)
 	}
 
-	//nolint:gosec // G306: a fake program.
-	if err := os.WriteFile(path, []byte(body), 0o700); err != nil {
-		t.Fatal(err)
+	//nolint:gosec // G204: a fixed command; the path is an argument.
+	command := exec.CommandContext(t.Context(), "/bin/sh", "-c", `/bin/cat > "$1" && /bin/chmod 700 "$1"`, "sh", path)
+	command.Stdin = strings.NewReader(body)
+
+	if out, err := command.CombinedOutput(); err != nil {
+		t.Fatalf("write %s: %v, %s", path, err, out)
+	}
+}
+
+// TestProgramsRunWhileOthersStart: a fake program runs as soon as it is written,
+// however many other processes the tests start meanwhile.
+func TestProgramsRunWhileOthersStart(t *testing.T) {
+	t.Parallel()
+
+	var (
+		stop    atomic.Bool
+		started = make(chan error, 8)
+		path    = filepath.Join(t.TempDir(), "program")
+	)
+
+	for range cap(started) {
+		go func() {
+			var err error
+			for err == nil && !stop.Load() {
+				err = exec.CommandContext(t.Context(), "/bin/sh", "-c", ":").Run()
+			}
+
+			started <- err
+		}()
+	}
+
+	for i := range 100 {
+		program := path + strconv.Itoa(i)
+		writeScript(t, program, "#!/bin/sh\n")
+
+		//nolint:gosec // G204: the program this test wrote.
+		if err := exec.CommandContext(t.Context(), program).Run(); err != nil {
+			t.Errorf("run %d: %v", i, err)
+
+			break
+		}
+	}
+
+	stop.Store(true)
+
+	for range cap(started) {
+		if err := <-started; err != nil {
+			t.Error(err)
+		}
 	}
 }
 
@@ -296,7 +348,7 @@ func TestRegistryInstallAndUninstall(t *testing.T) {
 		"agnthub add " + git + "/github.com/acme/agents.git#" + greeterCommit +
 			" --agent greeter --harness omp --harness claude --extra omp.profile=default --global --yes",
 		"skills add " + git + "/github.com/acme/skills.git#" + skillCommit +
-			" --skill pdf --agent claude-code pi --global --yes",
+			" --skill pdf --agent universal claude-code pi --global --yes",
 	}
 	if got := f.toolRuns(); strings.Join(got, "\n") != strings.Join(want, "\n") {
 		t.Fatalf("tools ran %q, want %q", got, want)
@@ -341,9 +393,9 @@ func TestRegistryInstallAndUninstall(t *testing.T) {
 	}
 
 	// Agents in two harnesses, two dependency placements, the skill's
-	// copy and its two harnesses.
+	// copy and its three harnesses.
 	packages := f.registryPackages()
-	if len(packages) != 9 {
+	if len(packages) != 10 {
 		t.Fatalf("recorded %+v", packages)
 	}
 
@@ -361,9 +413,9 @@ func TestRegistryInstallAndUninstall(t *testing.T) {
 		t.Fatalf("re-install = %d, %q, %q", code, stdout, stderr)
 	}
 
-	// Pi reads the copy, which stays for Claude Code.
+	// Pi reads the copy, which stays for omp and Claude Code.
 	if _, stderr, code = f.run("", "uninstall", "registry", "--yes", "--harness", "pi"); code != 0 ||
-		!f.exists(".agents/skills/pdf") || len(f.registryPackages()) != 8 {
+		!f.exists(".agents/skills/pdf") || len(f.registryPackages()) != 9 {
 		t.Fatalf("uninstall --harness pi = %d, %q", code, stderr)
 	}
 
@@ -1162,7 +1214,7 @@ func TestRegistryNames(t *testing.T) {
 }
 
 // TestRegistryNeedsPicks: without --agent or --skill and without a terminal
-// hep installs nothing (never the whole catalogue), nor a skill into omp.
+// hep installs nothing (never the whole catalogue).
 func TestRegistryNeedsPicks(t *testing.T) {
 	t.Parallel()
 
@@ -1171,12 +1223,6 @@ func TestRegistryNeedsPicks(t *testing.T) {
 	_, stderr, code := f.installRegistryKey(testKey, "--key-stdin", "--yes", "--harness", "omp")
 	if code != int(exit.Usage) || !strings.Contains(stderr, "--agent") || fake.requests.Load() != 0 {
 		t.Fatalf("--yes without picks = %d, %q (%d requests)", code, stderr, fake.requests.Load())
-	}
-
-	_, stderr, code = f.installRegistryKey(testKey, "--key-stdin", "--yes", "--harness", "omp",
-		"--skill", "pdf")
-	if code != int(exit.Blocked) || f.toolRuns() != nil {
-		t.Fatalf("a skill for omp = %d, %q", code, stderr)
 	}
 }
 
@@ -1249,7 +1295,7 @@ func TestRegistryPicker(t *testing.T) {
 	}
 
 	want := "skills add " + f.registryURL + "/git/github.com/acme/skills.git#" + skillCommit +
-		" --skill pdf --agent claude-code codex opencode pi github-copilot --global --yes"
+		" --skill pdf --agent universal claude-code codex opencode pi github-copilot --global --yes"
 	if got := f.toolRuns(); len(got) != 1 || got[0] != want {
 		t.Fatalf("tools ran %q", got)
 	}

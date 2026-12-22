@@ -210,7 +210,8 @@ type InstallPlan struct {
 	Profile  Profile
 	Request  InstallRequest
 	Plans    []HarnessPlan
-	// Warnings are about the hep executable the harnesses will run.
+	// Warnings are about the hep executable the harnesses will run, and
+	// settings hep left out.
 	Warnings []string
 }
 
@@ -266,8 +267,8 @@ func (s *Service) PlanInstall(ctx context.Context, request InstallRequest) (*Ins
 		case ProductGateway:
 			// A refresh of some values writes no command that runs hep.
 			return request.Only == nil && d.RunsHep(request.Auth)
-		case ProductRegistry:
-			// The Registry's configuration names its tools, never hep.
+		case ProductRegistry, ProductBrain:
+			// Their configuration names tools, never hep.
 			return false
 		default:
 			return true
@@ -289,9 +290,29 @@ func (s *Service) PlanInstall(ctx context.Context, request InstallRequest) (*Ins
 
 	plan := &InstallPlan{manifest: manifest, Profile: request.Profile, Request: request, Warnings: warnings}
 
+	input.Warn = func(text string) { plan.Warnings = append(plan.Warnings, text) }
+
 	var conflictErrs []error
 
 	for _, detected := range request.Harnesses {
+		if gatewayProduct && detected.ID == "claude-code" && request.Scope == ScopeProject {
+			settings, err := ClaudeUserSettings(s.Source, home)
+			if err != nil {
+				return nil, err
+			}
+
+			input.ClaudeContextSet = false
+
+			for _, file := range []string{settings, claudeSharedSettings(s.Cwd)} {
+				set, err := manifest.personalClaudeContext(file)
+				if err != nil {
+					return nil, err
+				}
+
+				input.ClaudeContextSet = input.ClaudeContextSet || set
+			}
+		}
+
 		if gatewayProduct && detected.ID == "codex" && request.Auth == AuthKey {
 			if input.CodexInstructions, err = CodexInstructions(ctx, s.Run, detected.Path); err != nil {
 				return nil, err
@@ -515,6 +536,11 @@ func (s *Service) Apply(plan *InstallPlan) (err error) {
 		}
 
 		install.Files = harness.records
+
+		// An install that manages nothing any more is none.
+		if len(install.Files) == 0 && len(install.Packages) == 0 {
+			delete(manifest.Installs, key)
+		}
 
 		err := manifest.save(s.Dir)
 		harness.Kept, manifest.spared = append(harness.Kept, manifest.spared...), nil
@@ -746,7 +772,7 @@ func inspectDrift(install *Install, separateSelection bool) ([]string, bool) {
 
 		for _, value := range record.Values {
 			current, present, err := getValue(value, content)
-			if err == nil && present && digest(current) == value.Hash {
+			if err == nil && (present && digest(current) == value.Hash || value.yields()) {
 				continue
 			}
 

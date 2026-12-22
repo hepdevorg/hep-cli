@@ -24,7 +24,7 @@ import (
 // when it held installs. A later version is refused: a newer hep wrote it.
 // Version 4 keys omp installs per profile ("<product>/<env>/omp:<profile>").
 // Version 5 has the same schema with Registry skill receipts a version 4 hep
-// forgets without removing the skill (Manifest.schema); a manifest without
+// forgets without removing the skill, or cannot update (Manifest.schema); a manifest without
 // any is still written as version 4, which an older hep reads.
 const (
 	manifestVersion = 5
@@ -645,7 +645,7 @@ func (m *Manifest) write(dir string) error {
 
 // schema is the lowest version whose readers handle what the manifest holds:
 // a version 4 hep knows no skill in a directory of Hermes's or OpenClaw's
-// own, and one receipt per skill and harness.
+// own, none for omp, and one receipt per skill and harness.
 func (m *Manifest) schema() int {
 	type placement struct{ name, source, harness string }
 
@@ -653,8 +653,16 @@ func (m *Manifest) schema() int {
 		seen := map[placement]bool{}
 
 		for _, p := range install.Packages {
+			if p.Kind != PackageSkill {
+				continue
+			}
+
+			if id, _ := ParseTarget(p.Harness); ompProfiled(id) {
+				return manifestVersion
+			}
+
 			own, ok := LookupOwnSkills(p.Harness)
-			if !ok || p.Kind != PackageSkill {
+			if !ok {
 				continue
 			}
 

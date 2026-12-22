@@ -279,7 +279,7 @@ func (c *brainCommands) syncCheckout(cmd *cobra.Command, opts brainSyncOptions) 
 		return printBrainChange(cmd, false, "", "Brain instructions are up to date.")
 	}
 
-	local, err := c.personalChange(cmd, checkout, run, request, &input)
+	local, err := c.personalChange(cmd, checkout, run, request, &input, changes)
 	if err != nil {
 		return brainSyncServiceError(err, false)
 	}
@@ -455,6 +455,7 @@ func (c *brainCommands) personalChange(
 	run *brainRun,
 	request brainclient.RenderRequest,
 	input *brainSyncInput,
+	committed []brainFileChange,
 ) (brainFileChange, error) {
 	ctx := cmd.Context()
 	output := brainLocalFile
@@ -520,9 +521,74 @@ func (c *brainCommands) personalChange(
 		}
 	}
 
+	if block, err = c.importAgents(cmd, checkout, personal, output, file, block, committed); err != nil {
+		return brainFileChange{}, err
+	}
+
 	c.warnBrainExcludes(cmd, personal.IgnoredExcludes, len(input.cfg.Exclude), localStart)
 
 	return planBrainBlock(output, file, block, "", false)
+}
+
+// importAgents is the personal block, block without imports, with the imports
+// that keep the shared instructions visible to Claude Code. Next to a person's
+// own text it can hold nothing else.
+func (c *brainCommands) importAgents(
+	cmd *cobra.Command,
+	checkout *brainCheckoutFS,
+	personal brainclient.Rendered,
+	output string,
+	file brainCheckoutFile,
+	block []byte,
+	committed []brainFileChange,
+) ([]byte, error) {
+	imports, err := checkout.hiddenAgents(output, file, block, committed)
+	if err != nil || imports == "" {
+		return block, err
+	}
+
+	if block != nil {
+		return brainBlock(personal.ETag, imports+"\n"+personal.Personal, "")
+	}
+
+	// The person's own file may be committed: hep then leaves it, and imports it
+	// already has, alone. Personal guidance Brain no longer returns still goes.
+	err = checkout.canWritePersonal(cmd.Context(), c.env, output)
+	if exit.CodeOf(err) == exit.Usage {
+		var current []byte
+		if start, end, valid := brainBlockSpan(output, file.bytes, ""); valid && start >= 0 &&
+			importsOnly(file.bytes[start:end]) {
+			current = file.bytes[start:end]
+		}
+
+		if imports, err = checkout.hiddenAgents(output, file, current, committed); err != nil || imports == "" {
+			return current, err
+		}
+
+		c.env.warnOnce(cmd.ErrOrStderr())("Claude Code ignores AGENTS.md because of " + output +
+			", which hep leaves alone unless Git ignores it; add a line with " +
+			strings.Join(strings.Fields(imports), " and ") + " to it yourself")
+
+		return current, nil
+	}
+
+	if err != nil {
+		return nil, err
+	}
+
+	return brainBlock(personal.ETag, imports, "")
+}
+
+// importsOnly reports whether hep's block holds imports and no guidance.
+func importsOnly(block []byte) bool {
+	for line := range bytes.Lines(block) {
+		line = bytes.TrimSpace(line)
+		if len(line) > 0 && line[0] != '@' && !bytes.HasPrefix(line, []byte("<!--")) {
+			return false
+		}
+	}
+
+	return true
 }
 
 func (c *brainCommands) readGlobalBrainConfig() (brainCheckoutFile, error) {

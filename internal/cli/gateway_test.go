@@ -274,8 +274,8 @@ func privateDir(t *testing.T) string {
 	return dir
 }
 
-// writeExecutable writes a fake program at path, creating its directories
-// mode 0700.
+// writeExecutable writes a fake program that is only looked up, never run
+// (writeScript), at path, creating its directories mode 0700.
 func writeExecutable(t *testing.T, path string) {
 	t.Helper()
 

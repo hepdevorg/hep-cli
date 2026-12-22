@@ -126,7 +126,7 @@ func doctorCommand(env *Env) *cobra.Command {
 
 			d := doctorReport{
 				SchemaVersion: 1, Environment: run.profile.Name, Harness: harness, Profile: profile,
-				Observed: run.service.Now().UTC(), Checks: make([]doctorCheck, 0, 27),
+				Observed: run.service.Now().UTC(), Checks: make([]doctorCheck, 0, 28),
 			}
 			d.collect(run, probe)
 
@@ -236,6 +236,7 @@ func (d *doctorReport) collect(r *gatewayRun, probe bool) {
 	brain, render := doctorBrain(r.env)
 	d.add("brain.config", brain)
 	d.add("brain.render", render)
+	d.add("brain.access", doctorBrainAccess(r, d.Harness))
 	d.add("brain.loaded", native)
 
 	if provider {

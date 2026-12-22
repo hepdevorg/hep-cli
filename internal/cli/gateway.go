@@ -1020,6 +1020,10 @@ func (r *gatewayRun) printInstallPlan(plan *gateway.InstallPlan, dryRun bool) er
 		if login {
 			fmt.Fprintf(w, "  %-12s %s\n", "", r.signInHow(harness.Detected))
 		}
+
+		if harness.ID == claudeCode {
+			r.printClaudeContext(plan)
+		}
 	}
 
 	if containsHarness(plan.Plans, "claude-code") {

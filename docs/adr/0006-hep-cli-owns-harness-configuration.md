@@ -31,6 +31,9 @@ ever been signed in.
 
 ## Consequences
 
+A permission rule is configuration too, so hep writes it, but only by name (`hep install brain`), after
+showing it, and never over a person's own rule. A plain `hep install` widens no permission.
+
 Every Claude Code feature the plugins need ships as a `hep` release first. The plugins depend on
 `hep status --json` and `hep install` staying stable enough to call; when they change, the plugins
 change in the same rollout.

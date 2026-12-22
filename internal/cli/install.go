@@ -30,7 +30,8 @@ type product struct {
 	id, name, about string
 }
 
-// products lists what `hep install` offers, in picker order.
+// products lists what `hep install` offers, in picker order. brainAccessProduct
+// is only ever installed by name.
 func products() []product {
 	return []product{{
 		id:      "gateway",
@@ -74,7 +75,8 @@ func installCommand(env *Env) *cobra.Command {
 		Short: "Set up hepos products in your coding harnesses",
 		Long: "Without a product, asks which hepos products to set up (in a terminal; --yes sets up every one), " +
 			"installs each into the harnesses you pick, and shows what is installed. `hep install <product>` " +
-			"sets up one product with that product's flags. Products: " + productIDs() + ".",
+			"sets up one product with that product's flags. Products: " + productIDs() + ". `hep install brain` lets " +
+			"Claude Code read Brain without asking; hep never does that unless you run it.",
 		PersistentPreRunE: func(cmd *cobra.Command, _ []string) error {
 			return refuseOverrides(env, cmd, "hep install writes harness configuration that runs hep later without "+
 				"this environment, with the compiled --env hosts")
@@ -94,7 +96,7 @@ func installCommand(env *Env) *cobra.Command {
 
 	addInstallFlags(command, &flags)
 
-	for _, p := range products() {
+	for _, p := range append(products(), brainAccessProduct()) {
 		child := p.installCommand(env)
 		child.Use = p.id
 		child.Short = "Set up " + p.name + ": " + p.about
@@ -271,7 +273,7 @@ func uninstallCommand(env *Env) *cobra.Command {
 	command := &cobra.Command{
 		Use:   "uninstall",
 		Short: "Remove a hepos product from your coding harnesses",
-		Long:  "Products: " + productIDs() + ".",
+		Long:  "Products: " + productIDs() + ", brain.",
 		PersistentPreRunE: func(cmd *cobra.Command, _ []string) error {
 			return refuseOverrides(env, cmd, "hep uninstall changes what hep installed for the compiled --env hosts, "+
 				"and --logout signs out sign-ins made for them")
@@ -279,7 +281,7 @@ func uninstallCommand(env *Env) *cobra.Command {
 		RunE: func(cmd *cobra.Command, _ []string) error { return cmd.Help() },
 	}
 
-	for _, p := range products() {
+	for _, p := range append(products(), brainAccessProduct()) {
 		child := p.uninstallCommand(env)
 		child.Use = p.id
 		child.Short = "Remove " + p.name + " and restore what was there before"
@@ -298,7 +300,7 @@ func statusCommand(env *Env) *cobra.Command {
 		Use:   "status",
 		Short: "Show every hepos product hep installed, per harness",
 		RunE: func(cmd *cobra.Command, _ []string) error {
-			return showStatus(cmd.Context(), env, cmd, envName, products())
+			return showStatus(cmd.Context(), env, cmd, envName, append(products(), brainAccessProduct()))
 		},
 	}
 

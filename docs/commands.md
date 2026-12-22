@@ -9,7 +9,7 @@
 | `hep version [--json]`, `hep --version` | The version, commit and platform of this build |
 | `hep byok [PROVIDER [connect\|set-api-key]] [--workspace]` | List or connect [Gateway provider credentials](#provider-credentials-byok), personal by default |
 | `hep version --check [--json]` | Also look for a newer hep release and say how to upgrade; see [Update check](#update-check) |
-| `hep install [product]` | Set up hepos products in your harnesses: without a product, pick them (in a terminal; `--yes` takes every one but the Registry, which needs picks), then show what is installed. Products: `gateway` (omp, Claude Code, Codex, OpenCode, Pi and Copilot CLI), `hepm` and `registry`; `--auth login\|key`, login by default; `--omp-profile <name>\|all` (repeatable) picks [omp profiles](#omp-profiles) |
+| `hep install [product]` | Set up hepos products in your harnesses: without a product, pick them (in a terminal; `--yes` takes every one but the Registry, which needs picks), then show what is installed. Products: `gateway` (omp, Claude Code, Codex, OpenCode, Pi and Copilot CLI), `hepm` and `registry`, plus `brain` by name only ([Brain reads](#brain-reads-without-asking)); `--auth login\|key`, login by default; `--omp-profile <name>\|all` (repeatable) picks [omp profiles](#omp-profiles) |
 | `hep status [--env]` | What hep installed, per product and harness (each omp profile apart): each harness's version, its sign-in or key, the Gateway's `/v1/models` check, drift, and for Claude Code its helper, mapped models and plugin (`--json`: one document keyed by product; see [Claude Code](#claude-code)) |
 | `hep doctor --harness ID --env prod\|qa [--omp-profile NAME] [--probe] [--json]` | [Diagnose one harness](#hep-doctor) without a working model. Offline by default. |
 | `hep uninstall <product>` | Remove a product and restore what was there before, from every omp profile unless `--omp-profile` names some (`--logout` also deletes the product's key, signs hep out once no remaining install uses its sign-in, and for the Gateway signs the harnesses out where possible) |
@@ -497,6 +497,18 @@ For team and private additions, use `$XDG_CONFIG_HOME/hep/brain.yaml` (default
 instructions go only into the managed block in the gitignored
 `CLAUDE.local.md`. If you set `outputs.local` to a different Markdown path in a
 personal configuration, ignore that path in Git before syncing.
+
+Claude Code ignores `AGENTS.md` in a checkout that has a `CLAUDE.local.md` with text
+in it. So the managed block there also imports the shared file with `@AGENTS.md` (and
+`.claude/AGENTS.md`, if you have one), unless a `CLAUDE.md` or your own text clearly
+does. If you keep your own `CLAUDE.local.md` and have no personal instructions, the
+block holds only the import. Sync never creates the file just for that, and removes
+the import when it is no longer needed. If Git doesn't ignore the file, sync leaves it
+alone and tells you which line to add. When sync can't tell whether some text is an
+import, it adds its own: Claude Code reads a file only once. The same applies when `outputs.local` is `CLAUDE.md` or
+`.claude/CLAUDE.md`. If you start Claude Code in a subdirectory, the import is
+outside its working directory: Claude Code asks once whether to allow it, and
+`claude -p` skips it until you do.
 
 `hep brain sync --dry-run` reports whether anything would change without writing.
 `hep brain sync --check` compares the shared blocks, rules and reference files
@@ -1000,6 +1012,12 @@ newer observations are still not live. Do not treat a historical ID as authoriza
   or explicitly switch the CLI. `hep workspaces use` affects **all CLI terminals** for
   the environment. It does not switch independent grants. Check hepm separately in
   the running harness and recheck after any switch or reconnect.
+- `brain.access` (Claude Code) says whether your user settings let it call Brain's
+  read tools without asking: `ok` `preapproved`; `skipped` `approval_required`, when
+  [`hep install brain`](#brain-reads-without-asking) would; `skipped`
+  `restricted_by_rule`, when your own deny or ask rule covers one; or `failed`
+  `configuration_changed`, when rules hep added are gone. Project and managed settings can still
+  add rules. For other harnesses it is `not_applicable`.
 - A report exits `0` even with failed checks; inspect each state. Invalid scope or flags
   exit `2`, a command failure exits `1`, and interruption exits `130`. If an older hep
   rejects `doctor`, use the harness's plugin manager and `hep status --env prod` (or `qa`)
@@ -1058,6 +1076,7 @@ settings (`~/.claude/settings.json`, or `$CLAUDE_CONFIG_DIR/settings.json`) also
 | `env.ANTHROPIC_DEFAULT_OPUS_MODEL`, `…_SONNET_MODEL`, `…_HAIKU_MODEL` | The newest gateway model of each Claude family in your workspace's `GET /v1/models` (of one release, the one served over Anthropic Messages, then the shortest ID), so Claude Code's built-in Opus, Sonnet and Haiku rows, and the background tasks that run on Haiku, run through the Gateway. A family the workspace lacks maps to the nearest one it has: Sonnet to the newest Opus, then Haiku; Haiku to the newest Sonnet, then Opus; Opus to the newest Sonnet, then Haiku |
 | `env.ANTHROPIC_DEFAULT_MODEL` | The newest Sonnet, else the model Sonnet maps to (the Gateway's model listing names no workspace default) |
 | `modelPicker` | `replaceBuiltInOptions: false` (the built-in rows stay) and one row `{model, label, description}` for every other workspace model, Claude or not; a Claude model listed under another ID than Anthropic's (`anthropic/claude-sonnet-4.6`) gets `behavesAs` with Anthropic's (`claude-sonnet-4-6`). The mapped models get no row of their own |
+| `env.CLAUDE_CODE_MAX_CONTEXT_TOKENS` | The smallest context window among the workspace's non-Claude models, for which Claude Code otherwise assumes 1M tokens or another default. See [Context window](#context-window) |
 | `extraKnownMarketplaces.hepos` | `{"source": {"source": "github", "repo": "hepdevorg/hep-plugin"}, "autoUpdate": true}` |
 | `enabledPlugins["hep@hepos"]` | `true` (`hep-qa@hepos` with `--env qa`) |
 
@@ -1087,12 +1106,12 @@ added: hep records whether the marketplace (in `extraKnownMarketplaces` or
 marketplace remove hepos` for a marketplace it added while no other `*@hepos` plugin is installed
 or enabled (removing a marketplace uninstalls its plugins); without `claude` on `PATH` it names
 the `/plugin` commands. `--scope project` writes only the model
-mappings (Claude Code reads `modelPicker` only from user settings) and registers no plugin. The
+mappings and the context window (Claude Code reads `modelPicker` only from user settings) and registers no plugin. The
 picker needs Claude Code 2.1.242 and `behavesAs` 2.1.257, the minimum hep supports.
 
 In login mode the models come from the Gateway with hep's sign-in; without one (or when the
 Gateway does not answer) the install leaves Claude Code's model settings as they were and says
-so. `--models-only` rewrites only `modelPicker` and the four model variables from the current
+so. `--models-only` rewrites only `modelPicker`, the four model variables and the context window from the current
 listing, with the install's recorded `--auth` and `--scope` (a project install's own project,
 wherever it runs): it prints one line (exit 0), leaves
 everything else in the file alone even when you changed it, and changes nothing when the Gateway
@@ -1110,6 +1129,59 @@ runs it at most every 6 hours.
 could not be read); and, for a user-scope install, `plugin`
 (`{id, marketplace, registered, enabled}`). The environment is `gateway.env` and the
 credential mode the entry's `auth`.
+
+#### Context window
+
+Claude Code has one setting for the window of every model it does not recognise,
+`CLAUDE_CODE_MAX_CONTEXT_TOKENS`. hep sets it to the smallest `context_length` the Gateway lists
+for a non-Claude model, so **larger models compact at that size too**. The install names the model
+and the size. Models without a listed size, or under 64,000 tokens, are left out: Claude Code has
+little room to work in those, and a very small value would stop every other model.
+
+Claude models keep their own windows. Two cases differ:
+
+- With `DISABLE_COMPACT` on, Claude Code applies the setting to Claude models too. hep then leaves
+  it out and says so. It looks in the environment and the settings it installs into, and for a
+  project install also in your user settings and the project's shared ones.
+- A Claude model newer than your Claude Code is one it does not recognise. Run `claude update`.
+
+A value you put in the settings yourself stays, before or after the install, and even with `--force`.
+Remove it to get hep's back at the next refresh.
+
+Claude Code prefers its settings to your shell's environment. If you export the variable before the
+install, hep writes none. **If you export it later, hep's value still wins** until you run the refresh
+(`--models-only`) in that shell, outside Claude Code; hep then removes its own. The plugin's automatic
+refresh runs inside Claude Code, where your export can't be told from the settings, so it keeps hep's
+value. To be sure, set your value in the settings instead.
+
+#### Brain reads without asking
+
+```sh
+hep install brain --harness claude-code --env prod --dry-run   # show the rules
+hep install brain --harness claude-code --env prod
+hep uninstall brain --env prod
+```
+
+Claude Code asks before it calls a Brain tool, and `claude -p` refuses. `hep install brain` allows
+the four that only read, by adding these rules to `permissions.allow` in your user settings
+(`hep-qa` instead of `hep` with `--env qa`):
+
+- `mcp__plugin_hep_hepm__brain_recall`
+- `mcp__plugin_hep_hepm__brain_search`
+- `mcp__plugin_hep_hepm__brain_related`
+- `mcp__plugin_hep_hepm__brain_get`
+
+Every other tool still asks, including the ones that write to Brain. hep shows the rules and asks
+first; without a terminal it needs `--yes`. **`hep install` never does this for you**, not even with
+`--yes`.
+
+A rule you already have stays yours, and uninstall leaves it. When a deny or ask rule of yours
+covers a tool, hep adds none for it and names your rule. If you remove a rule hep added, the next
+install exits 4; `--force` adds it back. If you replace hep's rules with your own, the next install forgets hep's. hep
+keeps the rules in one Claude Code configuration: with another `CLAUDE_CONFIG_DIR` the install names
+the file it removes them from. Other harnesses are refused (exit 6). `hep status` lists
+the four tools (`brain` with `--json`: `file`, `installed`, `drift`, and `tools` with `state`
+`allowed`, `asks`, `denied` or `not_set`, and `managed` for hep's own rules).
 
 #### Direct sessions
 
@@ -1131,7 +1203,7 @@ settings key by key, so the file overrides every Gateway value hep wrote:
 | `apiKeyHelper` | `""`: no helper, so Claude Code uses your claude.ai login |
 | `env.ANTHROPIC_BASE_URL` | `https://api.anthropic.com` |
 | `env.CLAUDE_CODE_ENABLE_GATEWAY_MODEL_DISCOVERY` | `"0"` |
-| `env.ANTHROPIC_CUSTOM_HEADERS`, `env.CLAUDE_CODE_API_KEY_HELPER_TTL_MS`, `env.ANTHROPIC_DEFAULT_OPUS_MODEL`, `…_SONNET_MODEL`, `…_HAIKU_MODEL`, `env.ANTHROPIC_DEFAULT_MODEL` | `""` (unset): Opus, Sonnet, Haiku and the default are Anthropic's own |
+| `env.ANTHROPIC_CUSTOM_HEADERS`, `env.CLAUDE_CODE_API_KEY_HELPER_TTL_MS`, `env.CLAUDE_CODE_MAX_CONTEXT_TOKENS`, `env.ANTHROPIC_DEFAULT_OPUS_MODEL`, `…_SONNET_MODEL`, `…_HAIKU_MODEL`, `env.ANTHROPIC_DEFAULT_MODEL` | `""` (unset): Opus, Sonnet, Haiku and the default are Anthropic's own |
 | `modelPicker` | No extra rows; `/model` shows only Anthropic's built-in models |
 
 The plugin and its skills (`enabledPlugins`) stay, so they and hepos MCP Gateway work in both
@@ -1258,6 +1330,12 @@ run) and removes them the same way. Profiles whose agent directories are one (a
 no profiles (its configuration is one agent directory, `$PI_CODING_AGENT_DIR` or `~/.pi/agent`),
 so it keeps one install; a `PI_CODING_AGENT_DIR` that an omp running a named profile passed down
 is omp's, so Pi's files go to `~/.pi/agent`.
+
+Registry **skills** are not kept apart. omp reads them from `~/.agents/skills`, whatever the profile,
+and so do other harnesses. `hep install registry --harness omp --skill <name>` says so before it
+installs. hep records a receipt for each profile you pick, and removes the skill once no harness or
+profile has one; until then `hep uninstall` says who still sees it. A profile with
+`skills.enableAgentsUser` off does not read that directory.
 
 ### hepos MCP Gateway (hepm)
 
@@ -1408,7 +1486,7 @@ scope, pinned to the approved commit and fetched from the Registry:
 | Kind | Tool | Harnesses | Runs |
 |---|---|---|---|
 | Agent | agnthub 0.11.0 | omp, Claude Code, Codex, OpenCode, Copilot CLI | `agnthub add <git origin>/github.com/<owner>/<repo>.git#<commit> --agent <name> --harness <h>… [--extra omp.profile=<profile>] --global --yes`, one run per [omp profile](#omp-profiles) |
-| Skill | skills 1.9.0 | Claude Code, Codex, OpenCode, Pi, Copilot CLI, Cursor CLI, [Hermes Agent, OpenClaw](#hermes-agent-and-openclaw) | `skills add <git origin>/github.com/<owner>/<repo>.git#<commit> --skill <name> --agent <h>… --global --yes [--copy]`, with `--copy` when Hermes or OpenClaw gets a copy beside the shared one |
+| Skill | skills 1.9.0 | [omp](#omp-profiles) (`--agent universal`), Claude Code, Codex, OpenCode, Pi, Copilot CLI, Cursor CLI, [Hermes Agent, OpenClaw](#hermes-agent-and-openclaw) | `skills add <git origin>/github.com/<owner>/<repo>.git#<commit> --skill <name> --agent <h>… --global --yes [--copy]`, with `--copy` when Hermes or OpenClaw gets a copy beside the shared one |
 
 hep installs both tools under `$XDG_DATA_HOME/hep/tools` (default `~/.local/share/hep/tools`);
 every directory from a tool up to `/`, and every file of the skills CLI, must be yours (or
@@ -1509,7 +1587,7 @@ the lock names it at that run's commit and it links to the copy or, when hep kno
 run can have written the lock entry); what hep cannot prove it placed stays and is reported. A copy that
 moved with its harness's directory (`hermes profile rename`) is removed when this environment selects
 the new directory and the copy is unchanged; otherwise uninstall says it was not found where hep
-placed it, and stops recording it. Codex, OpenCode, Pi, Copilot CLI and Cursor CLI read the copy, which goes, with its lock entry, once
+placed it, and stops recording it. omp, Codex, OpenCode, Pi, Copilot CLI and Cursor CLI read the copy, which goes, with its lock entry, once
 none of hep's harnesses uses it, while it has the tree hash hep recorded (from a stopped run, what
 the run shows it placed), the skills CLI's lock has it from the Registry at that commit, and
 no harness's own directory links to it; its receipt stays until its lock entry is gone. It then runs
@@ -1524,7 +1602,7 @@ its entry in the skills CLI's `.skill-lock.json` after `agnthub remove --clean-d
 removes its files: that file is the skills CLI's and hep leaves it, and a later install of the
 skill replaces the entry.
 
-Before you go back to an older hep, uninstall what it does not know: Registry skills in Hermes or
+Before you go back to an older hep, uninstall what it does not know: Registry skills in omp, Hermes or
 OpenClaw, and a skill in several directories of one harness. While hep's manifest
 (`~/.config/hep/gateway/install.json`) records any, it has version 5, and a hep that reads only
 version 4 refuses it (exit 6, "was written by a newer hep; upgrade hep") rather than forgetting
