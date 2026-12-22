@@ -19,11 +19,17 @@ import (
 	"github.com/hepdevorg/hep-cli/internal/exit"
 )
 
-// manifestVersion is the manifest's schema version. A manifest of an earlier
-// version is not read: hep starts from an empty one, and says so when it
-// held installs. A later version is refused: a newer hep wrote it. Version 4
-// keys omp installs per profile ("<product>/<env>/omp:<profile>").
-const manifestVersion = 4
+// manifestVersion is the manifest's schema version. A manifest of a version
+// before manifestBase is not read: hep starts from an empty one, and says so
+// when it held installs. A later version is refused: a newer hep wrote it.
+// Version 4 keys omp installs per profile ("<product>/<env>/omp:<profile>").
+// Version 5 has the same schema with Registry skill receipts a version 4 hep
+// forgets without removing the skill (Manifest.schema); a manifest without
+// any is still written as version 4, which an older hep reads.
+const (
+	manifestVersion = 5
+	manifestBase    = 4
+)
 
 // ProductGateway is hepos Gateway's product ID.
 const ProductGateway = "gateway"
@@ -368,7 +374,7 @@ func readManifest(dir string) (*Manifest, error) {
 		return nil, exit.New(exit.Blocked, path+" was written by a newer hep; upgrade hep")
 	}
 
-	if header.Version != manifestVersion {
+	if header.Version < manifestBase {
 		empty.discarded = heldInstalls(header.Installs)
 
 		return empty, nil
@@ -612,6 +618,8 @@ func (m *Manifest) write(dir string) error {
 		return nil
 	}
 
+	m.Version = m.schema()
+
 	body, err := sonic.ConfigStd.MarshalIndent(m, "", "  ")
 	if err != nil {
 		return err
@@ -633,6 +641,33 @@ func (m *Manifest) write(dir string) error {
 	m.disk = body
 
 	return nil
+}
+
+// schema is the lowest version whose readers handle what the manifest holds:
+// a version 4 hep knows no skill in a directory of Hermes's or OpenClaw's
+// own, and one receipt per skill and harness.
+func (m *Manifest) schema() int {
+	type placement struct{ name, source, harness string }
+
+	for _, install := range m.Installs {
+		seen := map[placement]bool{}
+
+		for _, p := range install.Packages {
+			own, ok := LookupOwnSkills(p.Harness)
+			if !ok || p.Kind != PackageSkill {
+				continue
+			}
+
+			at := placement{p.Name, p.Source, p.Harness}
+			if own.Copies || seen[at] {
+				return manifestVersion
+			}
+
+			seen[at] = true
+		}
+	}
+
+	return manifestBase
 }
 
 // sortedKeys lists the install keys in order.

@@ -9,7 +9,7 @@
 | `hep version [--json]`, `hep --version` | The version, commit and platform of this build |
 | `hep byok [PROVIDER [connect\|set-api-key]] [--workspace]` | List or connect [Gateway provider credentials](#provider-credentials-byok), personal by default |
 | `hep version --check [--json]` | Also look for a newer hep release and say how to upgrade; see [Update check](#update-check) |
-| `hep install [product]` | Set up hepos products in your harnesses: without a product, pick them (in a terminal; `--yes` takes every one but the Registry, which needs picks), then show what is installed. Products: `gateway` (omp, Claude Code, Codex, OpenCode and Pi), `hepm` and `registry`; `--auth login\|key`, login by default; `--omp-profile <name>\|all` (repeatable) picks [omp profiles](#omp-profiles) |
+| `hep install [product]` | Set up hepos products in your harnesses: without a product, pick them (in a terminal; `--yes` takes every one but the Registry, which needs picks), then show what is installed. Products: `gateway` (omp, Claude Code, Codex, OpenCode, Pi and Copilot CLI), `hepm` and `registry`; `--auth login\|key`, login by default; `--omp-profile <name>\|all` (repeatable) picks [omp profiles](#omp-profiles) |
 | `hep status [--env]` | What hep installed, per product and harness (each omp profile apart): each harness's version, its sign-in or key, the Gateway's `/v1/models` check, drift, and for Claude Code its helper, mapped models and plugin (`--json`: one document keyed by product; see [Claude Code](#claude-code)) |
 | `hep doctor --harness ID --env prod\|qa [--omp-profile NAME] [--probe] [--json]` | [Diagnose one harness](#hep-doctor) without a working model. Offline by default. |
 | `hep uninstall <product>` | Remove a product and restore what was there before, from every omp profile unless `--omp-profile` names some (`--logout` also deletes the product's key, signs hep out once no remaining install uses its sign-in, and for the Gateway signs the harnesses out where possible) |
@@ -949,10 +949,18 @@ hep doctor --harness claude-code --env prod --probe
 ```
 
 Run this in a terminal even when the harness cannot start. Choose one of `omp`, `pi`,
-`claude-code`, `codex`, `opencode`, `kiro` or `antigravity`. For omp, omit `--omp-profile`
+`claude-code`, `codex`, `opencode`, `copilot`, `cursor`, `kiro`, `antigravity`, `hermes` or
+`openclaw`. For omp, omit `--omp-profile`
 to use the [active profile](#omp-profiles), or name one (including `default`, not `all`).
-Kiro and Antigravity need no Gateway or Registry installer. Doctor checks the installed
+Kiro and Antigravity need no Gateway or Registry installer, and Cursor CLI no Gateway one. Doctor checks the installed
 environment, so unset service URL overrides first.
+
+Hermes and OpenClaw use their own hepos plugins. Inspect the provider, selected model and
+hepm server there, not in `hep install` receipts. A trusted local plugin can opt into using
+`hep login` for Gateway via the credential helper with an explicit environment and matching
+realm. The helper supplies a short-lived access token to the plugin, never hep's stored key.
+A workspace switch affects new CLI-backed requests; reconnect before relying on the new scope.
+Do not run the helper yourself or copy its output into a config file.
 
 The default check is local. It reads hep's credentials and installation records, checks
 managed settings for changes, and checks the current checkout's Brain configuration and
@@ -1090,8 +1098,9 @@ wherever it runs): it prints one line (exit 0), leaves
 everything else in the file alone even when you changed it, and changes nothing when the Gateway
 does not answer within 3 seconds, or another hep command holds the sign-in or the install lock
 that long (exit 0, one line on stderr). It exits 5 when the sign-in or key
-is refused, 3 when the Gateway is not set up in Claude Code for that `--env`, and 4 when you
-changed a model setting hep wrote (`--force` overwrites it). The hepos plugin's session hook
+is refused, 3 when the Gateway is not set up in Claude Code for that `--env`, 6 when it is set up
+in another configuration than this environment selects (`CLAUDE_CONFIG_DIR` changed), and 4 when
+you changed a model setting hep wrote (`--force` overwrites it). The hepos plugin's session hook
 runs it at most every 6 hours.
 
 `hep status --json` adds, to the `gateway.installs` entry with `"harness": "claude-code"`:
@@ -1140,6 +1149,84 @@ given. Every argument after hep's own (`--direct`, then an optional `--`), `--he
 goes to Claude Code; `claude` not on `PATH` exits 3. hep's `--json` and `--qa` mean nothing to
 a session and are refused (exit 2, the error as JSON with `--json`) whether they come before or
 after `claude`; put `--` before them to hand them to Claude Code.
+
+### GitHub Copilot CLI
+
+```sh
+hep install gateway --harness copilot                  # next to your own providers
+hep install gateway --harness copilot --models-only    # refresh the models only
+hep install registry --harness copilot                 # approved skills and agents
+copilot --model hep-messages/claude-opus-5.5           # or pick one with /model
+```
+
+`hep install gateway --harness copilot` adds two providers and their models to Copilot CLI's
+`providers.json` (`~/.copilot`, `$COPILOT_HOME`, or the file `$COPILOT_PROVIDERS_CONFIG` names):
+`hep-messages` for the models that serve Anthropic Messages and `hep` for all others
+(`hep-qa-infra-messages` and `hep-qa-infra` with `--env qa`). Your own providers and models stay as
+they are, byte for byte; an entry of yours with one of those names is replaced and comes back on
+uninstall. hep refuses (exit 6) a file whose `providers` or `models` is not an array or has comments
+between its entries.
+
+The file holds no credential: Copilot CLI runs `hep gateway token` before each request, for hep's
+sign-in or, with `--auth key`, the stored key. A Gateway model needs no GitHub sign-in. In login mode
+requests follow the workspace selected in hep; refresh the models after switching it.
+
+Copilot CLI reads the file only when it starts. hep does not change the selected model: until you
+choose one with `/model` (this session) or `/config model` (the default), Copilot CLI stays on its
+own, **which can be a model GitHub hosts and bills**. It ignores the file while
+`COPILOT_PROVIDER_BASE_URL` is set. Signed out, the install writes the providers without models and
+prints the refresh to run after `hep login`. The hepos plugin refreshes the models at most every 6
+hours, unless you changed them. When `COPILOT_HOME` or `COPILOT_PROVIDERS_CONFIG` selects another
+file than the installed one, a refresh changes nothing and exits 6: models without their providers
+stop Copilot CLI from starting. `hep install gateway --harness copilot` moves the install there.
+
+`hep install registry` puts agents in Copilot CLI's `agents` directory and skills in
+`~/.agents/skills`, which it does not read while `COPILOT_HOME` is set: hep then refuses skills for
+it. hepos MCP Gateway comes from the
+[hepos plugin](https://github.com/hepdevorg/hep-plugin#github-copilot-cli), not `hep install hepm`.
+hep needs Copilot CLI 1.0.129 or later.
+
+### Cursor CLI
+
+```sh
+hep install registry --harness cursor                  # approved skills
+```
+
+Cursor CLI runs only its own models: it has no setting for another provider, so `hep install
+gateway --harness cursor` is refused (exit 6). `hep install registry` puts skills in
+`~/.agents/skills`, which it reads; it takes no Registry agents, because only Cursor's editor reads
+user agents. hepos MCP Gateway comes from the
+[hepos plugin](https://github.com/hepdevorg/hep-plugin#cursor-cli). hep looks for the
+`cursor-agent` command.
+
+### Hermes Agent and OpenClaw
+
+```sh
+hep install registry --harness hermes                  # approved skills
+hep install registry --harness openclaw
+```
+
+Skills go into the harness's own directory as real copies, never links: `skills` under
+`$HERMES_HOME` (default `~/.hermes`), and `~/.openclaw/skills` (`~/.clawdbot` or `~/.moltbot` while
+only that one exists). **Every surface of that Hermes profile
+or OpenClaw installation can load them, chat channels included.** They take no Registry agents.
+
+To install into another Hermes profile, run the install with `HERMES_HOME` set to the profile's
+directory (`~/.hermes/profiles/<name>`). hep records each directory's copy apart, so a skill can be in
+several profiles. An install changes only the directory its environment selects, and names a copy it
+leaves at an earlier commit elsewhere; `hep uninstall registry` removes every copy still where hep
+placed it, whatever `HERMES_HOME` is then. After `hermes profile rename`, set `HERMES_HOME` to the
+renamed profile's directory first.
+
+hep refuses (exit 6), and says what to change, where the harness would not read the skills: when
+`hermes profile use` saved another profile and `HERMES_HOME` does not name a profile's directory, and
+while `OPENCLAW_STATE_DIR`, `OPENCLAW_CONFIG_PATH`, `OPENCLAW_HOME` or `OPENCLAW_PROFILE` moves
+OpenClaw's.
+
+The Gateway's models and hepos MCP Gateway come from the
+[hepos plugin](https://github.com/hepdevorg/hep-plugin#hermes-agent) and the harness's own commands, not
+`hep install gateway` or `hep install hepm`. For its Gateway sign-in the plugin runs `hep gateway token
+--auth login`, once its owner opted in.
 
 ### omp profiles
 
@@ -1193,9 +1280,10 @@ hepm --auth login` (or `--auth key`) by hep's absolute path:
 | OpenCode | `opencode.json` `mcp.hepm-qa` (`"type": "local"`) |
 | Pi (1.5.2 and later) | `<agent dir>/mcp.json` (`~/.pi/agent`, or `$PI_CODING_AGENT_DIR`) `mcpServers.hepm-qa`, as `pi mcp add` writes it |
 
-Claude Code gets hepm from the hepos plugin instead (see [Claude Code](#claude-code)): `hep
-install hepm` skips it with a note, and `hep uninstall hepm --harness claude-code` still removes
-a server an earlier hep added.
+Claude Code, [Copilot CLI](#github-copilot-cli) and [Cursor CLI](#cursor-cli) get hepm from the hepos
+plugin instead, and [Hermes and OpenClaw](#hermes-agent-and-openclaw) add it with their own commands:
+`hep install hepm` skips them with a note, and `hep uninstall hepm --harness claude-code` still
+removes a server an earlier hep added.
 
 `hep mcp serve` bridges the harness's MCP messages (stdin and stdout) to hepm's Streamable HTTP
 endpoint and adds the credential its configuration names. In login mode (the default) that is a
@@ -1313,13 +1401,14 @@ name with `--agent` and `--skill`; a name several sources have must be qualified
 repository's exact path, `github.com/owner/repo:name` (or `owner/repo:name`). With `--yes` or
 without a terminal you must name them (hep never installs the whole catalogue, and `hep install
 --yes` skips the Registry). Each goes into the picked harnesses its tool supports, and every
-harness hep already installed it into (an upgrade moves them together), in user scope, pinned to
-the approved commit and fetched from the Registry:
+harness hep already installed it into (an upgrade moves them together, but leaves a skill in a
+directory of Claude Code's, Hermes's or OpenClaw's that this environment does not select), in user
+scope, pinned to the approved commit and fetched from the Registry:
 
 | Kind | Tool | Harnesses | Runs |
 |---|---|---|---|
-| Agent | agnthub 0.11.0 | omp, Claude Code, Codex, OpenCode | `agnthub add <git origin>/github.com/<owner>/<repo>.git#<commit> --agent <name> --harness <h>… [--extra omp.profile=<profile>] --global --yes`, one run per [omp profile](#omp-profiles) |
-| Skill | skills 1.9.0 | Claude Code, Codex, OpenCode, Pi | `skills add <git origin>/github.com/<owner>/<repo>.git#<commit> --skill <name> --agent <h>… --global --yes` |
+| Agent | agnthub 0.11.0 | omp, Claude Code, Codex, OpenCode, Copilot CLI | `agnthub add <git origin>/github.com/<owner>/<repo>.git#<commit> --agent <name> --harness <h>… [--extra omp.profile=<profile>] --global --yes`, one run per [omp profile](#omp-profiles) |
+| Skill | skills 1.9.0 | Claude Code, Codex, OpenCode, Pi, Copilot CLI, Cursor CLI, [Hermes Agent, OpenClaw](#hermes-agent-and-openclaw) | `skills add <git origin>/github.com/<owner>/<repo>.git#<commit> --skill <name> --agent <h>… --global --yes [--copy]`, with `--copy` when Hermes or OpenClaw gets a copy beside the shared one |
 
 hep installs both tools under `$XDG_DATA_HOME/hep/tools` (default `~/.local/share/hep/tools`);
 every directory from a tool up to `/`, and every file of the skills CLI, must be yours (or
@@ -1371,7 +1460,8 @@ removing reads nothing from the Registry.
 hep installs only where it can prove it owns what is there. Before anything changes it refuses a
 name the tools' locks (`~/.config/agnthub/global-lock.json`, the skills CLI's
 `.skill-lock.json`) have from another source or from an install outside hep, an existing skill
-copy (`~/.agents/skills/<name>`) or Claude Code skill hep did not place (or that changed since),
+copy (`~/.agents/skills/<name>`) or a skill in Claude Code's, Hermes's or OpenClaw's own directory hep
+did not place (or that changed since),
 two picks with one destination, whatever agnthub's own plan (`agnthub add --diff --json`)
 refuses or would change without hep's receipt, and an agent whose plan requires an agent or skill
 from anywhere but a URL at the Registry's git origin. For a skill that is the source agnthub
@@ -1384,13 +1474,16 @@ publisher must name its dependencies by their Registry URL. It records a receipt
 placement, with where the tool places it, as pending before its tool runs, and as installed only
 once the tool's lock names the
 Registry source and commit and the file is there with the digest agnthub recorded (an agent) or
-is the skill's copy, whose tree hash hep records, or Claude Code's link to it (for Claude Code
+is the skill's copy, whose tree hash hep records, Hermes's or OpenClaw's copy of it with the same
+hash, or Claude Code's link to it or copy of it (for Claude Code
 alone the skills CLI copies the skill straight into `~/.claude/skills/<name>`, whose tree hash
 hep records instead; with `~/.claude/skills` linked to `~/.agents/skills` that is the shared copy,
 which a harness added later takes over once hep verified the shared copy); the skill's copy has its
-own receipt. A placement already verified at the commit a run installs keeps its receipt while
-the run's tool runs; a pending receipt keeps the one verified at an earlier commit, which stands
-again while the tool's lock still has that commit (the run stopped before its tool changed it),
+own receipt, and so has each directory of Claude Code's, Hermes's or OpenClaw's own the skill is in.
+A placement already verified at the commit a run installs keeps its receipt while
+the run's tool runs (adding Hermes or OpenClaw turns Claude Code's link into a copy: one with the
+shared copy's hash is hep's even when the run stopped before recording it); a pending receipt
+keeps the one verified at an earlier commit, which stands again while the tool's lock still has that commit (the run stopped before its tool changed it),
 and one an upgrade did not verify keeps its receipt at the earlier commit. A pending skill
 records the tree hep had verified for the skill at that commit when the run began, if any. It
 records the agents and skills
@@ -1409,24 +1502,34 @@ recorded. agnthub removes every file of the agent its run selects: for an omp pr
 its ownership records (`$XDG_STATE_HOME/agnthub/installations.json`) bind to that profile, under
 any omp root; hep refuses while that is more than the file it recorded. It removes a skill
 itself, never through `skills remove`, while the skills CLI's lock has it at a commit hep
-recorded for it: Claude Code's link to the
-copy (or a copy with the tree hash hep recorded, or, from a run that stopped before hep verified
-it, what the run shows it placed: the lock names it at that run's commit and it links to the copy,
-has the tree its receipt records, or, when the run began with none, the lock entry is the run's
-own); Codex, OpenCode and Pi read the copy, which goes, with its lock entry, once
+recorded for it, in every directory it recorded: Claude Code's link to the
+copy (or a copy with the tree hash hep recorded, for it or the shared copy, or, from a run that
+stopped before hep verified it, what the run shows it placed: it has the tree its receipt records, or
+the lock names it at that run's commit and it links to the copy or, when hep knows no tree, no other
+run can have written the lock entry); what hep cannot prove it placed stays and is reported. A copy that
+moved with its harness's directory (`hermes profile rename`) is removed when this environment selects
+the new directory and the copy is unchanged; otherwise uninstall says it was not found where hep
+placed it, and stops recording it. Codex, OpenCode, Pi, Copilot CLI and Cursor CLI read the copy, which goes, with its lock entry, once
 none of hep's harnesses uses it, while it has the tree hash hep recorded (from a stopped run, what
 the run shows it placed), the skills CLI's lock has it from the Registry at that commit, and
-Claude Code does not link to it; its receipt stays until its lock entry is gone. It then runs
+no harness's own directory links to it; its receipt stays until its lock entry is gone. It then runs
 `agnthub remove --clean-dependencies -- <names>` for the outstanding dependency
 receipts, once per omp profile binding when there are several, each run naming only the ones
 agnthub has in its harnesses and binding (agnthub keeps the ones it reused, another agent requires
 or you changed). Whatever was
 not removed keeps its receipt and is reported (exit 6); once nothing is left, hep restores
-agnthub's configuration. A skill hep installed for Claude Code alone has no shared copy; hep
-removes its lock entry with Claude Code's copy. A skill agnthub installed as a dependency keeps
+agnthub's configuration. A skill hep installed for Claude Code, Hermes or OpenClaw alone has no
+shared copy; hep removes its lock entry with that harness's copy. A skill agnthub installed as a dependency keeps
 its entry in the skills CLI's `.skill-lock.json` after `agnthub remove --clean-dependencies`
 removes its files: that file is the skills CLI's and hep leaves it, and a later install of the
 skill replaces the entry.
+
+Before you go back to an older hep, uninstall what it does not know: Registry skills in Hermes or
+OpenClaw, and a skill in several directories of one harness. While hep's manifest
+(`~/.config/hep/gateway/install.json`) records any, it has version 5, and a hep that reads only
+version 4 refuses it (exit 6, "was written by a newer hep; upgrade hep") rather than forgetting
+those copies. Without them hep writes version 4, as before. Uninstall Registry agents in Copilot CLI
+first too: a hep older than this one cannot remove them (it keeps the record and exits 6).
 
 ### Exit codes
 
@@ -1564,7 +1667,7 @@ with `set-api-key` and supply any required non-secret settings with
 ```sh
 hep install gateway --env qa                       # pick harnesses
 hep install gateway --env qa --harness omp,pi,opencode,codex,claude-code --yes
-hep login --env qa                                 # hep's own sign-in (Claude Code, Codex < 0.166)
+hep login --env qa                                 # hep's own sign-in (Claude Code, Copilot CLI, Codex < 0.166)
 ```
 
 Each harness signs in to hepos itself; no key and no token is written to any configuration
@@ -1585,11 +1688,11 @@ file:
   refuses it. Without an OS credential store, Codex 0.167 and later keep their sign-in in
   `$CODEX_HOME/secrets/gateway_oauth.json` (mode 0600), which the install says on stderr; hep
   refuses Codex 0.166 there (upgrade it, or use `--auth key`).
-- Claude Code gets the same settings as in key mode; its helper `hep gateway token` prints a
-  short-lived access token from hep's sign-in, refreshed when 11 minutes or less remain (the
-  10 minutes Claude Code and Codex keep it, plus one).
+- Claude Code and [Copilot CLI](#github-copilot-cli) get the same settings as in key mode; their
+  helper `hep gateway token` prints a short-lived access token from hep's sign-in, refreshed when 11
+  minutes or less remain (the 10 minutes Claude Code and Codex keep it, plus one).
 
-Installing Claude Code (or Codex before 0.166) without hep's sign-in runs `hep login` in a
+Installing Claude Code or Copilot CLI (or Codex before 0.166) without hep's sign-in runs `hep login` in a
 terminal, and otherwise installs and says to run it (see [hep login](#hep-login)).
 `hep uninstall gateway --logout` also signs hep out once no remaining install of any product
 uses its sign-in; revokes Pi's hepos sign-in at the

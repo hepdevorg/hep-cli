@@ -257,6 +257,45 @@ func TestGatewayCodexFileStore(t *testing.T) {
 	}
 }
 
+func TestNativeProviderToken(t *testing.T) {
+	t.Parallel()
+
+	for _, id := range []string{"hermes", "openclaw"} {
+		t.Run(id, func(t *testing.T) {
+			f := newFixture(t)
+			f.login()
+
+			args := []string{"gateway", "token", "--env", "qa", "--harness", id, "--auth", "login"}
+
+			out, _, code := f.run("", append(args, "--realm=qa.hep.dev")...)
+			if code != 0 || !f.issuer.validAccess("Bearer "+out, gatewayAudience) {
+				t.Fatalf("expected a Gateway access token, exit %d", code)
+			}
+
+			for _, invalid := range [][]string{
+				args,
+				append(args, "--realm=prod"),
+				{"gateway", "token", "--harness", id, "--auth", "login", "--realm=prod"},
+				{"gateway", "token", "--env", "qa", "--harness", id, "--realm=qa.hep.dev"},
+				{"install", "gateway", "--env", "qa", "--harness", id, "--yes"},
+			} {
+				if out, _, code := f.run("", invalid...); code == 0 || out != "" {
+					t.Fatalf("unsafe helper or unsupported installer: %v, exit %d", invalid, code)
+				}
+			}
+
+			f.terminal = true
+
+			if out, _, code := f.run(
+				"",
+				append(args, "--realm=qa.hep.dev")...); code != int(exit.Blocked) ||
+				out != "" {
+				t.Fatal("did not refuse a terminal")
+			}
+		})
+	}
+}
+
 // TestGatewayTokenInLoginMode: the helper of a login-mode install prints an
 // access token, reusing it while more than 11 minutes remain and
 // refreshing it (rotating the stored refresh token first) otherwise.

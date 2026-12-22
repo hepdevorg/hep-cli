@@ -60,9 +60,20 @@ func (s *Service) TargetsCurrentConfig(i *Install, profile Profile) bool {
 	}
 
 	in := PlanInput{Source: s.Source, Home: home, Cwd: s.Cwd, Scope: i.Scope, HarnessProfile: i.HarnessProfile}
+
+	// Also through another path to the same file, as a re-install finds it.
+	manages := func(file string, err error) bool {
+		if err != nil {
+			return false
+		}
+
+		record, _, err := previousRecord(i, file)
+
+		return err == nil && record != nil
+	}
+
 	if i.Product == AudienceHepm && i.Harness == "claude-code" {
-		file, err := claudeState(in)
-		return err == nil && i.Files[file] != nil
+		return manages(claudeState(in))
 	}
 
 	var root string
@@ -77,8 +88,9 @@ func (s *Service) TargetsCurrentConfig(i *Install, profile Profile) bool {
 	case "codex":
 		root, err = codexHome(in)
 	case "claude-code":
-		file, err := claudeSettings(in)
-		return err == nil && i.Files[file] != nil
+		return manages(claudeSettings(in))
+	case "copilot":
+		return manages(copilotProviders(in))
 	default:
 		return false
 	}

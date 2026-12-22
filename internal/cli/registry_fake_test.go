@@ -334,8 +334,9 @@ func fakeAgnthub(home string, args []string) error {
 
 	artifact := func(harness, name string) string {
 		return map[string]string{
-			"claude": filepath.Join(home, ".claude", "agents", name+".md"),
-			"omp":    filepath.Join(ompAgent, "agents", name+".md"),
+			"claude":  filepath.Join(home, ".claude", "agents", name+".md"),
+			"copilot": filepath.Join(home, ".copilot", "agents", name+".agent.md"),
+			"omp":     filepath.Join(ompAgent, "agents", name+".md"),
 		}[harness]
 	}
 
@@ -746,11 +747,42 @@ func fakeReceipts() error {
 	return os.WriteFile(path, body, 0o600) //nolint:gosec // G703: a file the test names in its own home.
 }
 
+// fakeOwnSkills is the directory the skills CLI 1.9.0 takes for agent's own,
+// "" for one that reads the shared copy.
+func fakeOwnSkills(home, agent string) string {
+	dir := ""
+
+	switch agent {
+	case "claude-code":
+		dir = fakeEnv("CLAUDE_CONFIG_DIR")
+		if dir == "" {
+			dir = filepath.Join(home, ".claude")
+		}
+	case "hermes-agent":
+		dir = fakeEnv("HERMES_HOME")
+		if dir == "" {
+			dir = filepath.Join(home, ".hermes")
+		}
+	case "openclaw":
+		dir = filepath.Join(home, ".openclaw")
+
+		for _, name := range []string{".openclaw", ".clawdbot", ".moltbot"} {
+			if registry.Exists(filepath.Join(home, name)) {
+				return filepath.Join(home, name)
+			}
+		}
+	}
+
+	return dir
+}
+
 // fakeSkills adds a skill as the skills CLI does: one copy in
-// ~/.agents/skills, linked into Claude Code's skills (an existing entry
-// there stays), and its lock entry. It starts with fakeReceipts;
+// ~/.agents/skills, linked (with --copy: copied) into the skills of the
+// harnesses with a directory of their own (an existing link there stays),
+// and its lock entry. It starts with fakeReceipts;
 // FAKE_SKILLS_FAILS makes it fail before anything else,
-// FAKE_SKILLS_INTERRUPTED stop before the lock entry.
+// FAKE_SKILLS_INTERRUPTED stop before the lock entry ("partial": with the
+// skill half written).
 func fakeSkills(home string, args []string) error {
 	if args[0] != "add" {
 		return fmt.Errorf("hep ran skills %s", args[0])
@@ -774,19 +806,47 @@ func fakeSkills(home string, args []string) error {
 	ref, commit, _ := strings.Cut(args[1], "#")
 	name := flagValues(args, "--skill")[0]
 	canonical := filepath.Join(home, ".agents", "skills", name)
-	link := filepath.Join(home, ".claude", "skills", name)
 	agents := flagValues(args, "--agent")
+	body := name + " at " + commit + "\n"
 
-	// For Claude Code alone skills 1.9 copies straight into its directory.
-	if slices.Equal(agents, []string{"claude-code"}) {
-		canonical = link
+	if fakeEnv("FAKE_SKILLS_INTERRUPTED") == "partial" {
+		body = name
 	}
 
-	if err := writeFakeFile(filepath.Join(canonical, "SKILL.md"), name+" at "+commit+"\n"); err != nil {
-		return err
+	var own []string
+
+	for _, agent := range agents {
+		if dir := fakeOwnSkills(home, agent); dir != "" {
+			own = append(own, filepath.Join(dir, "skills", name))
+		}
 	}
 
-	if canonical != link && slices.Contains(agents, "claude-code") {
+	// For one of those alone skills 1.9 copies straight into its directory,
+	// and with --copy it makes the shared copy only for another agent.
+	copies := slices.Contains(args, "--copy")
+	if len(agents) > 1 && (!copies || len(own) < len(agents)) || len(own) == 0 {
+		if err := writeFakeFile(filepath.Join(canonical, "SKILL.md"), body); err != nil {
+			return err
+		}
+	} else {
+		copies = true
+	}
+
+	for _, link := range own {
+		if copies {
+			if info, err := os.Lstat(link); err == nil && info.Mode()&os.ModeSymlink != 0 {
+				if err = os.Remove(link); err != nil {
+					return err
+				}
+			}
+
+			if err := writeFakeFile(filepath.Join(link, "SKILL.md"), body); err != nil {
+				return err
+			}
+
+			continue
+		}
+
 		if err := os.MkdirAll(filepath.Dir(link), 0o700); err != nil {
 			return err
 		}
@@ -796,7 +856,7 @@ func fakeSkills(home string, args []string) error {
 		}
 	}
 
-	if fakeEnv("FAKE_SKILLS_INTERRUPTED") == "1" {
+	if fakeEnv("FAKE_SKILLS_INTERRUPTED") != "" {
 		return errors.New("interrupted")
 	}
 

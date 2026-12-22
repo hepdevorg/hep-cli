@@ -4,6 +4,7 @@ import (
 	"context"
 	"fmt"
 	"io"
+	"maps"
 	"slices"
 	"strings"
 	"time"
@@ -57,22 +58,44 @@ func (r *gatewayRun) listModels(ctx context.Context, auth string) ([]gateway.Mod
 	return models, err
 }
 
-// claudeLoginModels lists the models for a login-mode install of Claude
-// Code with hep's sign-in, and reports whether they stay unlisted (also
-// when selected has no Claude Code). Unlisted, the install leaves Claude
-// Code's model settings as they are, and says so.
-func (r *gatewayRun) claudeLoginModels(
+// modelHarnesses are the harnesses of selected whose models hep writes and
+// refreshes, because they do not list the gateway's themselves.
+func modelHarnesses(selected []gateway.Detected) []gateway.Detected {
+	var listed []gateway.Detected
+
+	for _, d := range selected {
+		if gateway.ModelValue(d.ID) != nil {
+			listed = append(listed, d)
+		}
+	}
+
+	return listed
+}
+
+// refreshCommand is the model refresh of harness id.
+func (r *gatewayRun) refreshCommand(id string) string {
+	return "hep install gateway --harness " + id + " --env " + r.profile.Name + " --models-only"
+}
+
+// loginModels lists the models for a login-mode install of modelHarnesses
+// with hep's sign-in, and reports whether they stay unlisted (also when
+// selected has none of them). Unlisted, the install leaves the models it
+// would write as they are, and says so.
+func (r *gatewayRun) loginModels(
 	ctx context.Context,
 	selected []gateway.Detected,
 ) (models []gateway.Model, unlisted bool) {
-	if !containsDetected(selected, claudeCode) {
+	harnesses := modelHarnesses(selected)
+	if len(harnesses) == 0 {
 		return nil, true
 	}
 
 	models, err := r.listModels(ctx, gateway.AuthLogin)
 	if err != nil {
-		fmt.Fprintf(r.errOut(), "hep: warning: Claude Code's models were left as they were: %s; once signed in, "+
-			"run `hep install gateway --harness claude-code --env %s --models-only`\n", err, r.profile.Name)
+		for _, d := range harnesses {
+			fmt.Fprintf(r.errOut(), "hep: warning: %s's models were left as they were: %s; once signed in, "+
+				"run `%s`\n", d.Name, err, r.refreshCommand(d.ID))
+		}
 
 		return nil, true
 	}
@@ -362,7 +385,7 @@ func firstLine(text, fallback string) string {
 
 // modelsReport is the result of a model refresh.
 type modelsReport struct {
-	// Mapped is the gateway model of each alias, by its env setting.
+	// Mapped is the gateway model of each Claude Code alias, by its env setting.
 	Mapped map[string]string `json:"mapped"`
 	// Skipped says why nothing was refreshed (the gateway did not answer).
 	Skipped string `json:"skipped,omitempty"`
@@ -372,13 +395,23 @@ type modelsReport struct {
 	Changed bool `json:"changed"`
 }
 
-// runModelsOnly rewrites only Claude Code's model settings from the
+// runModelsOnly rewrites only the models hep wrote for one harness from the
 // gateway's current listing, with the recorded install's credential and
 // scope. It is bounded by modelRefreshBudget; when the gateway cannot be
 // reached in time it changes nothing and succeeds.
 func runModelsOnly(ctx context.Context, env *Env, cmd *cobra.Command, flags installFlags) error {
-	if len(flags.harnesses) != 1 || !isClaudeCode(flags.harnesses[0]) {
-		return exit.New(exit.Usage, "--models-only refreshes Claude Code's models; use it with --harness claude-code")
+	var harness gateway.Harness
+	if len(flags.harnesses) == 1 {
+		harness, _ = gateway.LookupHarness(strings.TrimSpace(flags.harnesses[0]))
+	}
+
+	only := gateway.ModelValue(harness.ID)
+	if only == nil {
+		return exit.New(
+			exit.Usage,
+			"--models-only refreshes the models hep wrote for Claude Code or Copilot CLI; use it "+
+				"with --harness claude-code or --harness copilot",
+		)
 	}
 
 	for _, name := range []string{"auth", "scope", "key-stdin", "opencode-key-file", "make-default", "omp-profile"} {
@@ -397,10 +430,10 @@ func runModelsOnly(ctx context.Context, env *Env, cmd *cobra.Command, flags inst
 		return err
 	}
 
-	i := slices.IndexFunc(installs, func(install *gateway.Install) bool { return install.Harness == claudeCode })
+	i := slices.IndexFunc(installs, func(install *gateway.Install) bool { return install.Harness == harness.ID })
 	if i < 0 {
-		return exit.New(exit.NotFound, "hepos Gateway is not set up in Claude Code for --env "+run.profile.Name+
-			"; run `hep install gateway --harness claude-code --env "+run.profile.Name+"`")
+		return exit.New(exit.NotFound, "hepos Gateway is not set up in "+harness.Name+" for --env "+run.profile.Name+
+			"; run `hep install gateway --harness "+harness.ID+" --env "+run.profile.Name+"`")
 	}
 
 	install := installs[i]
@@ -411,6 +444,18 @@ func runModelsOnly(ctx context.Context, env *Env, cmd *cobra.Command, flags inst
 		if err = run.service.CheckProjectScope(); err != nil {
 			return err
 		}
+	}
+
+	// Models without the providers beside them stop a harness from starting.
+	if !run.service.TargetsCurrentConfig(install, run.profile) {
+		files := slices.Sorted(maps.Keys(install.Files))
+		for i := range files {
+			files[i] = run.home(files[i])
+		}
+
+		return exit.New(exit.Blocked, "hepos Gateway is set up in "+strings.Join(files, ", ")+", not in the "+
+			harness.Name+" configuration this environment selects, so its models were left as they were; run "+
+			"`hep install gateway --harness "+harness.ID+" --env "+run.profile.Name+"` to move it here")
 	}
 
 	ctx, cancel := context.WithTimeout(ctx, modelRefreshBudget)
@@ -424,9 +469,9 @@ func runModelsOnly(ctx context.Context, env *Env, cmd *cobra.Command, flags inst
 	case exit.CodeOf(err) == exit.Auth:
 		return err
 	case exit.CodeOf(err) == exit.Blocked:
-		return run.skipRefresh(report, err.Error())
+		return run.skipRefresh(harness, report, err.Error())
 	case err != nil:
-		return run.skipRefresh(report, "the gateway did not answer: "+err.Error())
+		return run.skipRefresh(harness, report, "the gateway did not answer: "+err.Error())
 	}
 
 	if !flags.dryRun {
@@ -434,7 +479,7 @@ func runModelsOnly(ctx context.Context, env *Env, cmd *cobra.Command, flags inst
 
 		unlock, err := run.service.LockWithin(time.Until(deadline))
 		if exit.CodeOf(err) == exit.Blocked {
-			return run.skipRefresh(report, err.Error())
+			return run.skipRefresh(harness, report, err.Error())
 		}
 
 		if err != nil {
@@ -444,13 +489,12 @@ func runModelsOnly(ctx context.Context, env *Env, cmd *cobra.Command, flags inst
 		defer unlock()
 	}
 
-	harness, _ := gateway.LookupHarness(claudeCode)
 	version, _ := gateway.ParseVersion(install.HarnessVersion)
 
 	plan, err := run.service.PlanInstall(ctx, gateway.InstallRequest{
 		Product: gateway.ProductGateway, Profile: run.profile, Auth: install.Auth, Scope: install.Scope,
 		Harnesses: []gateway.Detected{{Harness: harness, Version: version, Found: true, Known: true}},
-		Models:    models, Only: gateway.ClaudeModelValue, Force: flags.force,
+		Models:    models, Only: only, Force: flags.force,
 	})
 	if err != nil {
 		return err
@@ -466,33 +510,30 @@ func runModelsOnly(ctx context.Context, env *Env, cmd *cobra.Command, flags inst
 
 	run.printKept(plan.Plans)
 
-	run.warnNoClaudeModel(models)
+	report.Rows, report.Changed = len(models), plan.Changed()
 
-	setup := gateway.ClaudeSetup(models, run.profile.Display)
-	report.Mapped, report.Rows, report.Changed = setup.Mapped, len(setup.Rows), plan.Changed()
+	if harness.ID == claudeCode {
+		run.warnNoClaudeModel(models)
 
-	if install.Scope == gateway.ScopeProject {
-		report.Rows = 0
+		setup := gateway.ClaudeSetup(models, run.profile.Display)
+		report.Mapped, report.Rows = setup.Mapped, len(setup.Rows)
+
+		if install.Scope == gateway.ScopeProject {
+			report.Rows = 0
+		}
 	}
 
-	return run.printModels(report)
-}
-
-// isClaudeCode reports whether a --harness value names Claude Code.
-func isClaudeCode(name string) bool {
-	harness, ok := gateway.LookupHarness(strings.TrimSpace(name))
-
-	return ok && harness.ID == claudeCode
+	return run.printModels(harness, report)
 }
 
 // skipRefresh reports a model refresh that changed nothing because of why.
-func (r *gatewayRun) skipRefresh(report *modelsReport, why string) error {
+func (r *gatewayRun) skipRefresh(harness gateway.Harness, report *modelsReport, why string) error {
 	report.Skipped = why
 	if jsonOutput(r.cmd) {
 		return printJSON(r.cmd, report)
 	}
 
-	fmt.Fprintln(r.errOut(), "hep: Claude Code's models were left as they were; "+why)
+	fmt.Fprintln(r.errOut(), "hep: "+harness.Name+"'s models were left as they were; "+why)
 
 	return nil
 }
@@ -509,13 +550,20 @@ func (r *gatewayRun) warnNoClaudeModel(models []gateway.Model) {
 }
 
 // printModels prints a model refresh as one line.
-func (r *gatewayRun) printModels(report *modelsReport) error {
+func (r *gatewayRun) printModels(harness gateway.Harness, report *modelsReport) error {
 	if jsonOutput(r.cmd) {
 		return printJSON(r.cmd, report)
 	}
 
 	if !report.Changed {
-		_, err := fmt.Fprintln(r.out(), "Claude Code's models are up to date.")
+		_, err := fmt.Fprintln(r.out(), harness.Name+"'s models are up to date.")
+
+		return err
+	}
+
+	if harness.ID != claudeCode {
+		_, err := fmt.Fprintf(r.out(), "%s's models updated (%d in /model); restart it to use them.\n", harness.Name,
+			report.Rows)
 
 		return err
 	}

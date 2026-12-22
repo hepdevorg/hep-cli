@@ -15,8 +15,10 @@ const ProductRegistry = "registry"
 // One record keeps the shared configuration with a single owner.
 var RegistryTools = Detected{Harness: Harness{ID: "agnthub", Name: "agnthub"}, Found: true, Known: true}
 
-// Package kinds besides the Registry's agents and skills.
+// Package kinds besides the Registry's agents.
 const (
+	// PackageSkill is a skill in one harness.
+	PackageSkill = "skill"
 	// PackageDependency is an agent or skill agnthub installed for an agent
 	// hep installed; Name is what `agnthub remove --clean-dependencies`
 	// takes.
@@ -25,6 +27,10 @@ const (
 	// ~/.agents/skills, which hep tracks apart from the harnesses using it.
 	PackageSkillCopy = "skill-copy"
 )
+
+// UnprovenTree is the Hash of a pending skill whose run left no proof of what
+// it placed: no tree has it, so nothing at its path passes for hep's.
+const UnprovenTree = "unproven"
 
 // Package is a receipt of what a product installed through its tool: an
 // agent or a skill in one harness, a skill's copy, or an agent's
@@ -45,8 +51,9 @@ type Package struct {
 	Path string `json:"path,omitempty"`
 	// Hash is what hep verified there: an agent file's digest, a skill
 	// copy's tree hash; empty for a link to the copy. A pending skill's is
-	// the tree hep had verified for the skill at its commit when the run
-	// began, if any: what the run places.
+	// the tree hep verified for the skill at its commit, before or since, or
+	// UnprovenTree. It is empty only while the skills CLI's lock can name
+	// that commit through the receipt's own run alone.
 	Hash string `json:"hash,omitempty"`
 	// Pending is recorded before the tool runs and cleared once hep
 	// verified the result, so an interrupted install is still removed.

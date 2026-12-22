@@ -43,9 +43,9 @@ func (r *gatewayRun) installLogin(ctx context.Context, selected []gateway.Detect
 		MakeDefault: flags.makeDefault, Force: flags.force, CodexFileStore: noKeyring,
 	}
 
-	// Claude Code's models come from the gateway with hep's sign-in, when
-	// there is one already; else they are listed once it signs in below,
-	// and until then its model settings stay as they are.
+	// The models hep writes (gateway.ModelValue) come from the gateway with
+	// hep's sign-in, when there is one already; else they are listed once it
+	// signs in below, and until then they stay as they are.
 	before, err := r.currentSession()
 	if err != nil {
 		return err
@@ -53,7 +53,7 @@ func (r *gatewayRun) installLogin(ctx context.Context, selected []gateway.Detect
 
 	request.ModelsUnlisted = true
 	if before != nil {
-		request.Models, request.ModelsUnlisted = r.claudeLoginModels(ctx, selected)
+		request.Models, request.ModelsUnlisted = r.loginModels(ctx, selected)
 	}
 
 	// Validate and confirm first, without the lock: nothing is signed in
@@ -107,7 +107,7 @@ func (r *gatewayRun) installLogin(ctx context.Context, selected []gateway.Detect
 		}
 
 		if after != nil && (before == nil || after.ID != before.ID) {
-			request.Models, request.ModelsUnlisted = r.claudeLoginModels(ctx, selected)
+			request.Models, request.ModelsUnlisted = r.loginModels(ctx, selected)
 		}
 	}
 
@@ -151,9 +151,8 @@ func (r *gatewayRun) installLogin(ctx context.Context, selected []gateway.Detect
 		fmt.Fprintln(r.errOut(), "hep: "+strings.Join(r.hepSigned(selected), " and ")+
 			" sign in to hepos through hep; run `hep login --env "+r.profile.Name+"`")
 
-		if containsDetected(selected, claudeCode) {
-			fmt.Fprintln(r.errOut(), "hep: then `hep install gateway --harness claude-code --env "+r.profile.Name+
-				" --models-only` sets up Claude Code's models")
+		for _, d := range modelHarnesses(selected) {
+			fmt.Fprintln(r.errOut(), "hep: then `"+r.refreshCommand(d.ID)+"` sets up "+d.Name+"'s models")
 		}
 	}
 
@@ -177,6 +176,15 @@ func (r *gatewayRun) hepSigned(selected []gateway.Detected) []string {
 func (r *gatewayRun) signInHow(d gateway.Detected) string {
 	provider := r.profile.Provider
 
+	if gateway.LoginSignIn(d.ID, d.Version) == gateway.SignInHep {
+		if d.ID == "codex" {
+			return fmt.Sprintf("Codex %s signs in through hep (hep gateway token; Codex 0.166 and later sign in "+
+				"themselves): hep login --env %s", d.Version, r.profile.Name)
+		}
+
+		return "signs in through hep: hep login --env " + r.profile.Name
+	}
+
 	switch d.ID {
 	case "omp":
 		return "sign in inside " + ompCommand(d.Profile) + ": /login " + provider
@@ -184,13 +192,6 @@ func (r *gatewayRun) signInHow(d gateway.Detected) string {
 		return "sign in inside Pi: /login " + provider
 	case openCode:
 		return "sign in inside OpenCode: /connect, then " + r.profile.Display
-	case "claude-code":
-		return "signs in through hep: hep login --env " + r.profile.Name
-	}
-
-	if gateway.LoginSignIn(d.ID, d.Version) == gateway.SignInHep {
-		return fmt.Sprintf("Codex %s signs in through hep (hep gateway token; Codex 0.166 and later sign in "+
-			"themselves): hep login --env %s", d.Version, r.profile.Name)
 	}
 
 	return fmt.Sprintf("Codex %s signs in itself in the browser when it starts", d.Version)

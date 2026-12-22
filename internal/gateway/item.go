@@ -15,6 +15,9 @@ const (
 	// KindJSON is a member of a JSON (or JSONC) document; Path holds the
 	// object keys from the root.
 	KindJSON Kind = "json"
+	// KindJSONItems is the elements of a top-level JSON array that Path
+	// selects (edit.NewItemSelector); the value is an array of them.
+	KindJSONItems Kind = "json-items"
 	// KindYAML is the entry Path[1] of the top-level YAML mapping Path[0].
 	KindYAML Kind = "yaml"
 	// KindTOMLTable is a TOML table and its sub-tables; Path is the name.
@@ -47,6 +50,13 @@ func getValue(r ValueRecord, src []byte) ([]byte, bool, error) {
 	switch r.Kind {
 	case KindJSON:
 		return edit.JSONGet(src, r.Path...)
+	case KindJSONItems:
+		selector, err := edit.NewItemSelector(r.Path)
+		if err != nil {
+			return nil, false, err
+		}
+
+		return edit.JSONItemsGet(src, selector)
 	case KindYAML:
 		if len(r.Path) != 2 {
 			return nil, false, fmt.Errorf("invalid YAML path %q", r.Path)
@@ -73,6 +83,13 @@ func setValue(r ValueRecord, src, value []byte) ([]byte, error) {
 	switch r.Kind {
 	case KindJSON:
 		return edit.JSONSet(src, value, r.Path...)
+	case KindJSONItems:
+		selector, err := edit.NewItemSelector(r.Path)
+		if err != nil {
+			return nil, err
+		}
+
+		return edit.JSONItemsSet(src, value, selector)
 	case KindYAML:
 		return edit.YAMLSet(src, r.Path[0], r.Path[1], value)
 	case KindTOMLTable:
@@ -95,6 +112,13 @@ func deleteValue(r ValueRecord, src []byte) ([]byte, error) {
 		}
 
 		return edit.JSONDelete(src, r.Path...)
+	case KindJSONItems:
+		selector, err := edit.NewItemSelector(r.Path)
+		if err != nil {
+			return nil, err
+		}
+
+		return edit.JSONItemsDelete(src, r.Prune, selector)
 	case KindYAML:
 		return edit.YAMLDelete(src, r.Path[0], r.Path[1])
 	case KindTOMLTable:
@@ -108,14 +132,19 @@ func deleteValue(r ValueRecord, src []byte) ([]byte, error) {
 	}
 }
 
-// parentMissing reports whether a JSON value's parent object is absent, so
-// removing the value later also removes the parents hep created.
+// parentMissing reports whether a JSON value's parent object or array is
+// absent, so removing the value later also removes the parents hep created.
 func parentMissing(r ValueRecord, src []byte) (bool, error) {
-	if r.Kind != KindJSON || len(r.Path) < 2 {
+	parent := r.Path[:max(0, len(r.Path)-1)]
+
+	switch {
+	case r.Kind == KindJSONItems:
+		parent = r.Path[:1]
+	case r.Kind != KindJSON || len(parent) == 0:
 		return false, nil
 	}
 
-	_, found, err := edit.JSONGet(src, r.Path[:len(r.Path)-1]...)
+	_, found, err := edit.JSONGet(src, parent...)
 
 	return !found, err
 }

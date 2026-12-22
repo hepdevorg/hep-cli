@@ -283,7 +283,7 @@ func gatewayInstallCommand(env *Env) *cobra.Command {
 		Short: "Install hepos Gateway as a provider in the harnesses you pick",
 		Long: "Writes each picked harness's provider configuration for hepos Gateway. Login mode (the " +
 			"default) installs the hepos extension into omp and Pi and the plugin into OpenCode, which sign in " +
-			"with /login or /connect; Codex 0.166 and later sign in natively; Claude Code (and older Codex) use " +
+			"with /login or /connect; Codex 0.166 and later sign in natively; Claude Code, Copilot CLI (and older Codex) use " +
 			"`hep gateway token` with hep's own sign-in (`hep login`). Key mode stores your scoped workspace key " +
 			"(hep_, from Accounts → Workspace → API keys, with the gateway.read and gateway.execute grants) " +
 			"in the OS credential store; harnesses read it through `hep gateway token`, so no configuration file " +
@@ -291,8 +291,8 @@ func gatewayInstallCommand(env *Env) *cobra.Command {
 			"--opencode-key-file). " +
 			"Existing files are backed up before the first change; re-running changes only what differs. " +
 			"In Claude Code it also maps Opus, Sonnet and Haiku to the workspace's newest models, lists the " +
-			"other workspace models in /model, and sets up the hepos plugin; --models-only refreshes only " +
-			"the models.",
+			"other workspace models in /model, and sets up the hepos plugin. Copilot CLI gets the workspace's " +
+			"models next to its own and yours. --models-only refreshes only the models in either.",
 		RunE: func(cmd *cobra.Command, _ []string) error {
 			if flags.modelsOnly {
 				return runModelsOnly(cmd.Context(), env, cmd, flags)
@@ -312,8 +312,8 @@ func gatewayInstallCommand(env *Env) *cobra.Command {
 
 	addInstallFlags(command, &flags)
 	command.Flags().BoolVar(&flags.modelsOnly, "models-only", false,
-		"Claude Code: only refresh the mapped and listed models from the gateway (within 3 s; nothing changes "+
-			"when it does not answer)")
+		"Claude Code or Copilot CLI: only refresh the models hep wrote from the gateway (within 3 s; nothing "+
+			"changes when it does not answer)")
 
 	return command
 }
@@ -323,7 +323,7 @@ func addInstallFlags(command *cobra.Command, flags *installFlags) {
 	f := command.Flags()
 	f.StringVar(&flags.envName, "env", gateway.DefaultEnv, "hepos environment: qa or prod")
 	f.StringSliceVar(&flags.harnesses, "harness", nil,
-		"Harnesses to install (omp, claude-code, codex, opencode, pi); default: pick interactively")
+		"Harnesses to install ("+gateway.HarnessIDs()+"); default: pick interactively")
 	addOMPProfileFlag(f, &flags.ompProfiles, "omp profile to install into (repeatable; \"default\" is the "+
 		"default profile, \"all\" every profile); default: pick in a terminal, else the active one (OMP_PROFILE)")
 	f.StringVar(&flags.auth, "auth", gateway.AuthLogin,
@@ -371,7 +371,7 @@ func (flags installFlags) check() error {
 
 	for _, name := range flags.harnesses {
 		if _, ok := gateway.LookupHarness(strings.TrimSpace(name)); !ok {
-			return exit.New(exit.Usage, "unknown harness; choose from omp, claude-code, codex, opencode, pi")
+			return exit.New(exit.Usage, "unknown harness; choose from "+gateway.HarnessIDs())
 		}
 	}
 
@@ -547,7 +547,7 @@ func (r *gatewayRun) selectHarnesses(
 			if !ok {
 				return nil, nil, exit.New(
 					exit.Usage,
-					"unknown harness; choose from omp, claude-code, codex, opencode, pi",
+					"unknown harness; choose from "+gateway.HarnessIDs(),
 				)
 			}
 
@@ -598,8 +598,11 @@ func (r *gatewayRun) selectHarnesses(
 	return selected, detected, nil
 }
 
-// openCode is OpenCode's harness ID.
-const openCode = "opencode"
+// openCode and copilot are OpenCode's and GitHub Copilot CLI's harness IDs.
+const (
+	openCode = "opencode"
+	copilot  = "copilot"
+)
 
 func containsDetected(harnesses []gateway.Detected, id string) bool {
 	for _, d := range harnesses {
@@ -665,8 +668,16 @@ func (flags installFlags) openCodeAllowed() bool {
 	return flags.auth == gateway.AuthLogin || flags.openCodeKeyFile
 }
 
+// pluginInstall is how to install the hepos plugin in each harness.
+const pluginInstall = "https://github.com/hepdevorg/hep-plugin#install"
+
 func supported(d gateway.Detected, auth string) error {
 	switch {
+	case d.PluginModels:
+		return exit.New(exit.Blocked, d.Name+" gets hepos Gateway from the hepos plugin ("+pluginInstall+
+			"), not from hep install gateway")
+	case d.Plan == nil:
+		return exit.New(exit.Blocked, d.Name+" runs only its own models, so hepos Gateway cannot be installed in it")
 	case !d.Found:
 		return exit.New(exit.NotFound, d.Name+" ("+d.Binary+") is not on PATH")
 	case !d.Known:
@@ -734,6 +745,10 @@ func (r *gatewayRun) pick(
 // keyed by install target.
 func (r *gatewayRun) pickChoice(d gateway.Detected, states map[string]string, auth string) choice {
 	switch {
+	case d.PluginModels:
+		return choice{off: d.Name + ": gets its models from the hepos plugin"}
+	case d.Plan == nil:
+		return choice{off: d.Name + ": runs only its own models"}
 	case !d.Found:
 		return choice{off: d.Name + ": not found on PATH"}
 	case !d.Known:
@@ -1023,12 +1038,20 @@ func (r *gatewayRun) printInstallPlan(plan *gateway.InstallPlan, dryRun bool) er
 		return nil
 	}
 
-	models := plan.Request.Models
-	if len(models) > 0 {
-		fmt.Fprintf(w, "Pick a %s model in each harness, for example %s/%s", r.profile.Provider,
-			r.profile.Provider, models[0].ID)
-	} else {
-		fmt.Fprintf(w, "Pick a %s model in each harness", r.profile.Provider)
+	fmt.Fprintf(w, "Pick a %s model in each harness", r.profile.Provider)
+
+	if models := plan.Request.Models; len(models) > 0 {
+		example := r.profile.Provider + "/" + models[0].ID
+		inCopilot := gateway.CopilotProvider(r.profile, models[0]) + "/" + models[0].ID
+
+		switch {
+		case inCopilot == example || !containsHarness(plan.Plans, copilot):
+			fmt.Fprintf(w, ", for example %s", example)
+		case len(plan.Plans) == 1:
+			fmt.Fprintf(w, ", for example %s", inCopilot)
+		default:
+			fmt.Fprintf(w, ", for example %s (%s: %s)", example, harnessName(copilot), inCopilot)
+		}
 	}
 
 	if containsHarness(plan.Plans, "claude-code") {
@@ -1504,24 +1527,35 @@ func (r *gatewayRun) printStatus(report *statusReport) {
 
 // ---------------------------------------------------------------- token
 
+// These providers ship with their host plugin, not with hep install. They
+// can explicitly request a short-lived login token but never hep's stored key.
+func pluginProvider(harness string) bool {
+	h, ok := gateway.LookupHarness(harness)
+
+	return ok && h.PluginModels
+}
+
 func gatewayTokenCommand(env *Env) *cobra.Command {
 	var envName, harness, auth, realm string
 
 	command := &cobra.Command{
 		Use:   "token",
 		Short: "Print the gateway credential for a harness's key helper (never to a terminal)",
-		Long: "Harnesses run this as their credential helper; the configuration hep writes names the " +
-			"credential. With --auth login (Claude Code, Codex before 0.166) it prints a hepos access token from " +
+		Long: "Harnesses run this as their credential helper. With --auth login (Claude Code, " +
+			"Copilot CLI, Codex before 0.166, Hermes or OpenClaw) it prints a hepos access token from " +
 			"hep's sign-in (`hep login`), refreshing it when 11 minutes or less remain; with --auth key " +
 			"(the default, as configurations before login mode were written) the stored key. It writes to " +
 			"stdout only when stdout is a pipe, never to a terminal.",
 		RunE: func(cmd *cobra.Command, _ []string) error {
 			id, ok := gateway.LookupHarness(harness)
+			plugin := id.PluginModels
+
 			if !ok {
-				return exit.New(
-					exit.Usage,
-					"--harness must name the harness asking (omp, claude-code, codex, opencode, pi)",
-				)
+				return exit.New(exit.Usage, "--harness must name the harness asking; see `hep gateway token --help`")
+			}
+
+			if plugin && (auth != gateway.AuthLogin || realm == "" || !cmd.Flags().Changed("env")) {
+				return exit.New(exit.Usage, "the plugin must specify --auth login, --env and --realm")
 			}
 
 			if env.Terminal != nil && env.Terminal(env.Stdout) {
@@ -1542,16 +1576,20 @@ func gatewayTokenCommand(env *Env) *cobra.Command {
 			// An old helper still points at its old Gateway. It must not
 			// hand the new realm's credential to that configuration.
 			if first(realm, run.profile.Name) != run.profile.StoreName() {
+				if plugin {
+					return exit.New(exit.Blocked, "the Gateway hosts changed; update the hepos plugin")
+				}
+
 				return exit.New(exit.Blocked, "the Gateway hosts changed; run `hep install gateway --env "+
 					run.profile.Name+"` again to update the harness")
 			}
 
 			if auth == gateway.AuthLogin {
 				// Only harnesses that cannot sign in themselves get hep's
-				// sign-in; the others hold their own.
-				if id.ID != "claude-code" && id.ID != "codex" {
-					return exit.New(exit.Usage, id.Name+" signs in to hepos itself in login mode; "+
-						"hep gateway token --auth login serves only Claude Code and Codex before 0.166")
+				// sign-in; the others hold their own. The helper does not know
+				// its harness's version, so any that ever used it may.
+				if !plugin && gateway.LoginSignIn(id.ID, gateway.Version{}) != gateway.SignInHep {
+					return exit.New(exit.Usage, id.Name+" signs in to hepos itself in login mode")
 				}
 
 				return run.loginToken(cmd.Context())
@@ -1583,7 +1621,8 @@ func gatewayTokenCommand(env *Env) *cobra.Command {
 	}
 
 	command.Flags().StringVar(&envName, "env", gateway.DefaultEnv, "hepos environment: qa or prod")
-	command.Flags().StringVar(&harness, "harness", "", "The harness asking (omp, claude-code, codex, opencode, pi)")
+	command.Flags().StringVar(&harness, "harness", "",
+		"The harness asking (omp, claude-code, codex, opencode, pi, copilot; login only: hermes, openclaw)")
 	command.Flags().StringVar(&realm, "realm", "", "The Gateway credential realm recorded by hep install")
 	command.Flags().StringVar(&auth, "auth", gateway.AuthKey,
 		"The credential the harness's configuration asks for: key or login")
