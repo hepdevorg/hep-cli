@@ -49,6 +49,7 @@ var origins = [...]struct {
 	{"HEP_CHAT_API_URL", "hepos Chat API", func(p *Profile) *string { return &p.ChatAPI }},
 	{"HEP_CHAT_CONSOLE_URL", "hepos Chat console", func(p *Profile) *string { return &p.ChatConsole }},
 	{"HEP_BRAIN_API_URL", "hepos Brain API", func(p *Profile) *string { return &p.BrainAPI }},
+	{"HEP_BRAIN_CONSOLE_URL", "hepos Brain console", func(p *Profile) *string { return &p.BrainConsole }},
 }
 
 // Override replaces p's origins with the HEP_<SERVICE>_URL variables set in

@@ -75,7 +75,7 @@ func approvalsCaptureCommand(env *Env, envName *string) *cobra.Command {
 			strconv.Itoa(capture.MinChromeMajor) + " or later) and write a bundle that `hep approvals propose` " +
 			"submits. Use --after for one change, or --options instead for a design choice. " +
 			"Every preview must use a loopback URL whose server answers GET " + capture.BuildProofPath +
-			` with {"commit": "<40 hex>"}. The before preview names a commit in the local repository; ` +
+			` with {"commit": "<full commit ID, 40 or 64 hex>"}. The before preview names a commit in the local repository; ` +
 			"every after preview must name HEAD. Pages may load nothing but loopback URLs, without redirects. The covered " +
 			"paths (--covered, repository-relative directories or files; name each path of the repository's rule; " +
 			"default the whole repository) must have no " +

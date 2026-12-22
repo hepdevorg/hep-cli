@@ -115,7 +115,7 @@ func TestTodoNotificationsUseOnlyPersonOAuth(t *testing.T) {
 	refuse = true
 
 	code, output = runTodoAuthCLI(env, "todo", "notifications", "get")
-	if code != int(exit.Auth) || !strings.Contains(output, "grant_required (todo.read)") ||
+	if code != int(exit.Auth) || !strings.Contains(output, "grant_required: the todo.read grant is missing") ||
 		strings.Contains(output, "key") {
 		t.Fatalf("sign-in grant refusal: exit %d, %s", code, output)
 	}

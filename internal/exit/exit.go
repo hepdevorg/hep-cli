@@ -41,7 +41,7 @@ const (
 	// no longer has (a covered path changed since capture); capture and
 	// propose again.
 	StaleCapture Code = 9
-	// Interrupted: the command was cancelled (SIGINT or SIGTERM).
+	// Interrupted: the command was cancelled (SIGINT, SIGTERM or SIGHUP).
 	Interrupted Code = 130
 )
 

@@ -53,10 +53,25 @@ func New(base, credential string, options ...ClientOption) *Client {
 // Error is an RFC 9457 problem answer. Code is the stable type: cycle,
 // lease_lost, not_ready, rate_limited, too_large, stale_decision,
 // stale_answer, not_found, invalid, invalid_coverage, missing_evidence, …
+// Reason says why for not_ready and lease_lost; Items are the items it is about
+// and Until when the claim or the deferral ends. Violations name the fields of
+// an invalid request.
 type Error struct {
-	Status int    `json:"status"`
-	Code   string `json:"code"`
-	Detail string `json:"detail"`
+	Status          int         `json:"status"`
+	Code            string      `json:"code"`
+	Detail          string      `json:"detail"`
+	Reason          string      `json:"reason,omitempty"`
+	Items           []string    `json:"items,omitempty"`
+	Until           *time.Time  `json:"until,omitempty"`
+	Violations      []Violation `json:"violations,omitempty"`
+	CurrentRev      int64       `json:"current_rev,omitempty"`
+	MissingCriteria []string    `json:"missing_criteria,omitempty"`
+}
+
+// Violation is a field of the request, by path, and the rule it breaks.
+type Violation struct {
+	Path    string `json:"path"`
+	Message string `json:"message"`
 }
 
 func (e *Error) Error() string {

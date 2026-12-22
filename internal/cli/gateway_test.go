@@ -142,9 +142,11 @@ type fixture struct {
 	// chatURL replaces hepos Chat's API origin when set.
 	chatURL string
 	// brainURL replaces hepos Brain's API origin when set.
-	brainURL   string
-	agnthub    *registry.Pin
-	skillsTree string
+	brainURL string
+	// overviewLimit replaces how long each `hep overview` section may take.
+	overviewLimit time.Duration
+	agnthub       *registry.Pin
+	skillsTree    string
 	// execs records the programs hep replaced itself with: path, then argv.
 	execs [][]string
 }
@@ -412,6 +414,10 @@ func (f *fixture) run(stdin string, args ...string) (stdout, stderr string, code
 			},
 			Hostname: func() (string, error) { return "devbox", nil },
 		},
+	}
+
+	if f.overviewLimit != 0 {
+		env.Overview = &cli.OverviewHooks{Limit: f.overviewLimit}
 	}
 
 	if f.chatURL != "" {

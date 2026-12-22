@@ -11,6 +11,7 @@ import (
 	"os"
 	"os/exec"
 	"path/filepath"
+	"slices"
 	"strings"
 	"sync/atomic"
 	"testing"
@@ -270,6 +271,93 @@ func TestApprovalsCaptureBindsDistinctBeforeBuild(t *testing.T) {
 			t.Fatalf("capture: exit %d, %s; want an unknown before commit refused before rendering", code, stderr)
 		}
 	})
+}
+
+// TestApprovalsSHA256Repository: a repository with 64-hex object IDs can be
+// captured, submitted and checked, its IDs whole. A preview answering an
+// abbreviation, which git itself would resolve, proves nothing.
+func TestApprovalsSHA256Repository(t *testing.T) {
+	t.Parallel()
+
+	f := newApprovalsFixtureIn(t, "sha256")
+	base := f.commit
+	f.change()
+	f.commit, f.tree = f.git("rev-parse", "HEAD"), f.git("rev-parse", "HEAD:web")
+
+	if len(base) != 64 || len(f.commit) != 64 || len(f.tree) != 64 {
+		t.Fatalf("the fixture's IDs %s, %s and %s are not SHA-256", base, f.commit, f.tree)
+	}
+
+	args, after := f.captureArgs("--covered", ".,README,web")
+	before := &atomic.Pointer[string]{}
+	before.Store(&base)
+
+	args = append(args, "--before", f.preview(before))
+	out := filepath.Join(f.home, "capture")
+
+	refused := func(want string) {
+		t.Helper()
+
+		_, stderr, code := f.run(args...)
+		if code != int(exit.Blocked) || !strings.Contains(stderr, want) {
+			t.Errorf("capture: exit %d, %s; want a refusal naming %q", code, stderr, want)
+		}
+
+		if _, err := os.Stat(out); !errors.Is(err, os.ErrNotExist) {
+			t.Errorf("a refused capture left a bundle: %v", err)
+		}
+	}
+
+	shortBase, shortHead := base[:40], f.commit[:40]
+
+	before.Store(&shortBase)
+	refused("not in this repository")
+	before.Store(&base)
+
+	after.Store(&shortHead)
+	refused("not HEAD")
+	after.Store(&f.commit)
+
+	f.browser = &fakeBrowser{during: func() { before.Store(&f.commit) }}
+
+	refused("not the recorded before commit")
+	before.Store(&base)
+
+	f.browser = &fakeBrowser{}
+
+	if _, stderr, code := f.run(args...); code != 0 {
+		t.Fatalf("capture: exit %d, %s", code, stderr)
+	}
+
+	source := openCaptured(t, out).Manifest.Source
+	want := []manifest.Covered{
+		{Path: ".", Tree: f.git("rev-parse", "HEAD^{tree}")},
+		{Path: "README", Tree: f.git("rev-parse", "HEAD:README")},
+		{Path: "web", Tree: f.tree},
+	}
+
+	if source.Base != base || source.Commit != f.commit || !slices.Equal(source.Covered, want) {
+		t.Errorf("source %+v; want before %s, after %s and covered %+v", source, base, f.commit, want)
+	}
+
+	if _, stderr, code := f.run("approvals", "propose", out); code != 0 {
+		t.Errorf("propose the captured bundle: exit %d, %s", code, stderr)
+	}
+
+	f.answers["GET /v1/proposals/"+proposalID+"/gate"] = `{"proposals":[` +
+		f.gateEntry(proposalID, "approved", "intact") + `]}`
+
+	if stdout, stderr, code := f.run("approvals", "check", proposalID); code != 0 {
+		t.Errorf("check at the captured HEAD: exit %d\n%s\n%s", code, stdout, stderr)
+	}
+
+	f.write(filepath.Join(f.repo, "web", "page.txt"), "third\n")
+	f.git("commit", "-q", "-am", "third")
+
+	if stdout, stderr, code := f.run("approvals", "check", proposalID); code != int(exit.StaleCapture) ||
+		!strings.Contains(stdout, approvals.ReasonChanged) {
+		t.Errorf("check after web changed: exit %d; want %d\n%s\n%s", code, exit.StaleCapture, stdout, stderr)
+	}
 }
 
 func TestApprovalsCaptureCoversTheRepositoryByDefault(t *testing.T) {

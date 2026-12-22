@@ -431,8 +431,11 @@ func (c *brainCommands) editDraft(ctx context.Context, editor string, original [
 	if err != nil {
 		return nil, exit.New(exit.Failure, "could not create a private Brain edit directory")
 	}
+
+	keep := false
+
 	defer func() {
-		if os.RemoveAll(dir) != nil {
+		if !keep && os.RemoveAll(dir) != nil {
 			err = errors.Join(err, exit.New(exit.Failure, "could not remove the private Brain edit directory"))
 		}
 	}()
@@ -449,6 +452,14 @@ func (c *brainCommands) editDraft(ctx context.Context, editor string, original [
 	}
 
 	if err := c.env.EditBrain(ctx, editor, filepath.Join(dir, draft)); err != nil {
+		// The editor was cut off, for example by a closed terminal: what the
+		// person wrote is only there, in the draft or the editor's recovery copy.
+		if ctx.Err() != nil {
+			keep = true
+
+			return nil, exit.New(exit.Interrupted, "nothing was written to Brain; your draft is in "+dir)
+		}
+
 		return nil, exit.New(exit.Failure, "the Brain editor did not complete; nothing was written")
 	}
 

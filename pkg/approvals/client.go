@@ -119,6 +119,23 @@ type (
 		Version         int64             `json:"version"`
 	}
 
+	// Waiting is a proposal as the list names it.
+	Waiting struct {
+		UpdatedAt time.Time `json:"updated_at"`
+		ID        string    `json:"id"`
+		Title     string    `json:"title"`
+		Project   string    `json:"project"`
+	}
+
+	// WaitingPage is the first page of the proposals waiting for a person,
+	// last changed first, and how many wait in total.
+	WaitingPage struct {
+		Proposals []Waiting
+		Total     int
+		// More reports whether Proposals leaves some out.
+		More bool
+	}
+
 	// Decision is one person's decision on a revision (or the carry-over
 	// of earlier approvals).
 	Decision struct {
@@ -384,6 +401,34 @@ func (c *Client) Proposal(ctx context.Context, id string) (Proposal, error) {
 	err := c.call(ctx, requestTimeout, http.MethodGet, proposalPath(id), nil, nil, 0, "", &p)
 
 	return p, err
+}
+
+// maxList is the most proposals the API lists on one page.
+const maxList = 200
+
+// WaitingForMe is GET /v1/proposals?queue=mine: the proposals the person whose
+// credential it is can decide now and has not.
+func (c *Client) WaitingForMe(ctx context.Context) (WaitingPage, error) {
+	var answer struct {
+		Proposals []Waiting `json:"proposals"`
+		Counts    struct {
+			Mine *int `json:"mine"`
+		} `json:"counts"`
+		Next string `json:"next"`
+	}
+
+	if err := c.call(ctx, requestTimeout, http.MethodGet, "/proposals",
+		url.Values{"queue": {"mine"}, "limit": {strconv.Itoa(maxList)}}, nil, 0, "", &answer); err != nil {
+		return WaitingPage{}, err
+	}
+
+	if answer.Proposals == nil || answer.Counts.Mine == nil || *answer.Counts.Mine < 0 {
+		return WaitingPage{}, errors.New("hepos Approvals did not say how many proposals wait")
+	}
+
+	return WaitingPage{
+		Proposals: answer.Proposals, Total: *answer.Counts.Mine, More: answer.Next != "",
+	}, nil
 }
 
 // Revision is GET /v1/proposals/{id}/revisions/{revision}.

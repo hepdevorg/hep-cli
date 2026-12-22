@@ -26,6 +26,8 @@ func TestMain(m *testing.M) {
 		heldProcess()
 	case "release-and-report":
 		releaseAndReport()
+	case "renewal":
+		renewingProcess()
 	}
 
 	os.Exit(m.Run())
@@ -95,6 +97,44 @@ func TestOpenerOutlivesHep(t *testing.T) {
 		}
 	case <-time.After(10 * time.Second):
 		t.Fatal("cancelling hep closed the browser")
+	}
+}
+
+// TestCancelledEditorKeepsTheText: an editor cut off by a cancelled hep gets
+// the signal of a closed terminal, on which editors save a recovery copy.
+func TestCancelledEditorKeepsTheText(t *testing.T) {
+	dir := t.TempDir()
+	draft := filepath.Join(dir, "draft.md")
+
+	if err := syscall.Mkfifo(draft+".open", 0o600); err != nil {
+		t.Fatal(err)
+	}
+
+	editor := opener(t, `trap 'echo recovered >"$1.save"; kill $!; exit 1' HUP
+sleep 30 & echo open >"$1.open"; wait
+`)
+
+	ctx, cancel := context.WithCancel(t.Context())
+	defer cancel()
+
+	result := make(chan error, 1)
+
+	go func() { result <- editBrain(ctx, editor, draft) }()
+
+	// Opening the pipe waits for the editor to write to it.
+	if _, err := os.ReadFile(draft + ".open"); err != nil { //nolint:gosec // The test's own pipe.
+		t.Fatal(err)
+	}
+
+	cancel()
+
+	if err := <-result; err == nil {
+		t.Error("a cut-off editor was reported as finished")
+	}
+
+	body, err := os.ReadFile(draft + ".save") //nolint:gosec // The test's own file.
+	if err != nil || string(body) != "recovered\n" {
+		t.Errorf("the editor's recovery copy = %q, %v", body, err)
 	}
 }
 
