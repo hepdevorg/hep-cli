@@ -175,7 +175,7 @@ func runInstallProducts(ctx context.Context, env *Env, cmd *cobra.Command, flags
 
 	for i, p := range chosen {
 		if len(chosen) > 1 {
-			fmt.Fprintf(cmd.ErrOrStderr(), "\n== %s\n", p.name)
+			fmt.Fprintf(cmd.ErrOrStderr(), "\n== %s\n", env.styleOf(cmd.ErrOrStderr()).Named(p.name))
 		}
 
 		own := flags

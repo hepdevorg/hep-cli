@@ -998,7 +998,7 @@ func (r *gatewayRun) printInstallPlan(plan *gateway.InstallPlan, dryRun bool) er
 		return nil
 	}
 
-	fmt.Fprintf(w, "%s (%s):\n", r.profile.Display, r.profile.Provider)
+	fmt.Fprintf(w, "%s (%s):\n", r.env.styleOf(w).Named(r.profile.Display), r.profile.Provider)
 
 	for _, harness := range plan.Plans {
 		status := "up to date"
@@ -1461,7 +1461,7 @@ func (r *gatewayRun) collectStatus(ctx context.Context) (*statusReport, error) {
 // printStatus prints report as text.
 func (r *gatewayRun) printStatus(report *statusReport) {
 	w := r.out()
-	fmt.Fprintf(w, "%s (%s)", r.profile.Display, r.profile.Provider)
+	fmt.Fprintf(w, "%s (%s)", r.env.styleOf(w).Named(r.profile.Display), r.profile.Provider)
 
 	// The key matters once stored or while key-mode installs need it.
 	keyMode := slices.ContainsFunc(report.Installs, func(e statusEntry) bool { return e.Auth == gateway.AuthKey })

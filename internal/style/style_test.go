@@ -4,6 +4,8 @@ import (
 	"maps"
 	"testing"
 
+	"charm.land/lipgloss/v2"
+
 	"github.com/hepdevorg/hep-cli/internal/config"
 	"github.com/hepdevorg/hep-cli/internal/style"
 )
@@ -65,6 +67,33 @@ func TestHeposInTheBrandGreen(t *testing.T) {
 	} {
 		if got := style.For(tc.source, true).Hepos(); got != tc.want {
 			t.Errorf("%s: %q, want %q", name, got, tc.want)
+		}
+	}
+}
+
+func TestNamedInKeepsTheStyleAround(t *testing.T) {
+	t.Parallel()
+
+	const green = "\x1b[1;32mos\x1b[m"
+
+	bold := lipgloss.NewStyle().Bold(true)
+	colored := style.For(config.Source{"TERM": "xterm-256color", "LANG": "C.UTF-8"}, true)
+
+	for text, want := range map[string]string{
+		"hepos MCP Gateway":     "\x1b[1mhep\x1b[m" + green + "\x1b[1m MCP Gateway\x1b[m",
+		"Set up these: hepos":   "\x1b[1mSet up these: hep\x1b[m" + green,
+		"Install into profiles": "\x1b[1mInstall into profiles\x1b[m",
+	} {
+		if got := colored.NamedIn(bold, text); got != want {
+			t.Errorf("NamedIn(%q) = %q, want %q", text, got, want)
+		}
+
+		if got := (style.Style{}).NamedIn(bold, text); got != "\x1b[1m"+text+"\x1b[m" {
+			t.Errorf("plain NamedIn(%q) = %q", text, got)
+		}
+
+		if got := (style.Style{}).Named(text); got != text {
+			t.Errorf("plain Named(%q) = %q", text, got)
 		}
 	}
 }

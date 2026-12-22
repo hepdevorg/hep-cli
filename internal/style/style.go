@@ -82,6 +82,26 @@ func (s Style) render(style lipgloss.Style, text string) string {
 // Hepos is the product name, its "os" in the brand green.
 func (s Style) Hepos() string { return "hep" + s.render(s.os, "os") }
 
+// Named is text with its first "hepos" as Hepos writes it.
+func (s Style) Named(text string) string { return s.NamedIn(lipgloss.NewStyle(), text) }
+
+// NamedIn is Named for text in the style around, which plain output keeps as
+// it is: it belongs to who draws the rest.
+func (s Style) NamedIn(around lipgloss.Style, text string) string {
+	before, after, found := strings.Cut(text, "hepos")
+	if !s.on || !found {
+		return around.Render(text)
+	}
+
+	// Each part ends its own colors, so the name cannot end those around it.
+	named := around.Render(before+"hep") + around.Foreground(s.os.GetForeground()).Render("os")
+	if after != "" {
+		named += around.Render(after)
+	}
+
+	return named
+}
+
 // Amount is a figure to find first, such as a price.
 func (s Style) Amount(text string) string { return s.render(lipgloss.NewStyle().Bold(true), text) }
 
