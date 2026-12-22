@@ -55,10 +55,66 @@ func (t todoCommands) show() *cobra.Command {
 	return cmd
 }
 
+func (t todoCommands) list() *cobra.Command {
+	var (
+		query       client.RowQuery
+		closedSince string
+		after       int
+	)
+
+	cmd := t.operation("list", "List plans, tasks and sub-tasks whatever their status", 0, 0,
+		func(ctx context.Context, c *client.Client, _ []string) (any, error) {
+			return c.Rows(ctx, query, after)
+		})
+	cmd.Long = "List plans, tasks and sub-tasks whatever their status, one row each, last updated first. " +
+		"Without --assignee or --mine, only unassigned items and your own are listed; --assignee any lists everyone's."
+	flags := cmd.Flags()
+	todoFilterFlags(flags, &query.Filter)
+	flags.StringVar(&query.Kind, "kind", "", "Only this kind (plan, task or subtask)")
+	flags.BoolVar(&query.Mine, "mine", false, "Only the items you hold a live claim on")
+	flags.BoolVar(&query.Open, "open", false, "Leave out closed items")
+	flags.StringVar(&closedSince, "closed-since", "",
+		"Of the closed items, only those closed at or after an RFC3339 timestamp")
+	flags.StringSliceVar(&query.With, "with", nil, "What each row adds: refs, resolution (comma-separated or repeated)")
+	flags.IntVar(&after, "after", 0, "Offset for the next page")
+
+	cmd.PreRunE = func(cmd *cobra.Command, _ []string) (err error) {
+		if after < 0 {
+			return exit.New(exit.Usage, "--after must be nonnegative")
+		}
+
+		switch query.Kind {
+		case "", client.KindPlan, client.KindTask, client.KindSubtask:
+		default:
+			return exit.New(exit.Usage, "--kind must be plan, task or subtask")
+		}
+
+		for _, with := range query.With {
+			if with != "refs" && with != "resolution" {
+				return exit.New(exit.Usage, "--with takes refs and resolution")
+			}
+		}
+
+		if cmd.Flags().Changed("closed-since") {
+			if query.Open {
+				return exit.New(exit.Usage, "--open and --closed-since cannot be combined")
+			}
+
+			if query.ClosedSince, err = time.Parse(time.RFC3339, closedSince); err != nil {
+				return exit.New(exit.Usage, "--closed-since must be an RFC3339 timestamp")
+			}
+		}
+
+		return nil
+	}
+
+	return cmd
+}
+
 func (t todoCommands) create() *cobra.Command {
 	var (
-		items                    []client.NewItem
-		bodyFile, acceptanceFile string
+		items                            []client.NewItem
+		bodyFile, acceptanceFile, status string
 	)
 
 	cmd := t.operation("create FILE", "Create a batch of items and their links atomically", 1, 1,
@@ -72,6 +128,8 @@ func (t todoCommands) create() *cobra.Command {
 	cmd.Flags().StringVar(&bodyFile, "body-file", "", "Read the single item's body from a text file (- for stdin)")
 	cmd.Flags().StringVar(&acceptanceFile, "acceptance-file", "",
 		"Read the single item's acceptance criteria from a text file (- for stdin)")
+	cmd.Flags().StringVar(&status, "status", "",
+		"Start every item in this status (a blocked one keeps it out of the queue; plans take none)")
 	cmd.PreRunE = func(cmd *cobra.Command, args []string) error {
 		if err := todoOneStdin(args[0], bodyFile, acceptanceFile); err != nil {
 			return err
@@ -79,6 +137,12 @@ func (t todoCommands) create() *cobra.Command {
 
 		if err := readTodoJSON(cmd, args[0], &items); err != nil {
 			return err
+		}
+
+		if cmd.Flags().Changed("status") {
+			if err := todoStartIn(items, status); err != nil {
+				return err
+			}
 		}
 
 		if !cmd.Flags().Changed("body-file") && !cmd.Flags().Changed("acceptance-file") {
@@ -97,6 +161,23 @@ func (t todoCommands) create() *cobra.Command {
 	}
 
 	return cmd
+}
+
+// todoStartIn sets the status every new item starts in.
+func todoStartIn(items []client.NewItem, status string) error {
+	if status == "" {
+		return exit.New(exit.Usage, "--status must name a status")
+	}
+
+	for i := range items {
+		if items[i].Status != "" {
+			return exit.New(exit.Usage, "--status cannot be combined with a status in an item's JSON")
+		}
+
+		items[i].Status = status
+	}
+
+	return nil
 }
 
 func (t todoCommands) update() *cobra.Command {
@@ -343,27 +424,36 @@ func (t todoCommands) wait() *cobra.Command {
 
 func (t todoCommands) search() *cobra.Command {
 	var (
-		filter client.Filter
-		after  int
+		query client.SearchQuery
+		after int
 	)
 
 	cmd := t.operation("search [QUERY]", "Search Todo items", 0, 1,
 		func(ctx context.Context, c *client.Client, args []string) (any, error) {
-			var query string
 			if len(args) != 0 {
-				query = args[0]
+				query.Query = args[0]
 			}
 
-			return c.Search(ctx, client.SearchQuery{Query: query, Filter: filter}, after)
+			return c.Search(ctx, query, after)
 		})
-	todoFilterFlags(cmd.Flags(), &filter)
+	todoFilterFlags(cmd.Flags(), &query.Filter)
+	cmd.Flags().StringVar(&query.Kind, "kind", "",
+		"Only this kind (project, plan, task, subtask, decision or external)")
+	cmd.Flags().StringVar(&query.Status, "status", "",
+		"Only this status, by name or category (open, in_progress, blocked or closed)")
 	cmd.Flags().IntVar(&after, "after", 0, "Offset for the next page")
 	cmd.PreRunE = func(_ *cobra.Command, _ []string) error {
 		if after < 0 {
 			return exit.New(exit.Usage, "--after must be nonnegative")
 		}
 
-		return nil
+		switch query.Kind {
+		case "", client.KindProject, client.KindPlan, client.KindTask, client.KindSubtask, client.KindDecision,
+			client.KindExternal:
+			return nil
+		}
+
+		return exit.New(exit.Usage, "--kind must be project, plan, task, subtask, decision or external")
 	}
 
 	return cmd

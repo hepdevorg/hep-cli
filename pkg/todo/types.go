@@ -214,6 +214,70 @@ type ChildCounts struct {
 	Blocked  int `json:"blocked"`
 }
 
+// Row is a plan, task or sub-task as a table of work reads it. PlanID is a
+// task's parent when that parent is a plan.
+type Row struct {
+	ID            string      `json:"id"`
+	Title         string      `json:"title"`
+	Kind          string      `json:"kind"`
+	Status        string      `json:"status"`
+	Category      string      `json:"category"`
+	Priority      int         `json:"priority"`
+	Parent        string      `json:"parent,omitempty"`
+	PlanID        string      `json:"plan_id,omitempty"`
+	Assignee      string      `json:"assignee,omitempty"`
+	ClaimedBy     string      `json:"claimed_by,omitempty"`
+	LastClaimedBy string      `json:"last_claimed_by,omitempty"`
+	LeaseExpires  *time.Time  `json:"lease_expires_at,omitempty"`
+	Ready         bool        `json:"ready"`
+	OpenBlockers  int         `json:"open_blockers"`
+	Children      ChildCounts `json:"children"`
+	UpdatedAt     time.Time   `json:"updated_at"`
+	ClosedAt      *time.Time  `json:"closed_at,omitempty"`
+	// Plan summarizes the plan: its criteria, coverage and gate.
+	Plan *RowPlan `json:"plan,omitempty"`
+	// URL is the item's stable link on the console.
+	URL string `json:"url,omitempty"`
+	// Refs and Resolution (the first line of a closed item's completion note)
+	// are set only when RowQuery.With asks for them.
+	Refs       []Ref  `json:"refs,omitempty"`
+	Resolution string `json:"resolution,omitempty"`
+}
+
+// RowPlan is a plan as a row marks it: its criteria, how many
+// no task (outside the default canceled status) covers and the state of its
+// newest gate: none, waiting, approved or changes_requested.
+type RowPlan struct {
+	Criteria  int    `json:"criteria"`
+	Uncovered int    `json:"uncovered"`
+	Gate      string `json:"gate"`
+}
+
+// RowPage is a page of rows and the offset of the next page (0 when this is
+// the last).
+type RowPage struct {
+	Items []Row `json:"items"`
+	Next  int   `json:"next,omitempty"`
+}
+
+// RowQuery selects rows (Client.Rows). Kind is plan, task or subtask (all
+// three when empty); Parent limits to an item's direct children; Open drops
+// closed items; ClosedSince keeps the open items and those closed at or after
+// it (not with Open); Ready keeps the ready items, in claim order; Mine the
+// items the caller holds a live claim on, whoever they are assigned to. With
+// names what each row adds: refs, resolution. Filter narrows as in Search; its
+// Assignee "any" lists every assignee.
+type RowQuery struct {
+	Kind        string
+	Parent      string
+	Open        bool
+	ClosedSince time.Time
+	Ready       bool
+	Mine        bool
+	With        []string
+	Filter      Filter
+}
+
 // Blocker is an open hard blocker of an item, or of an ancestor (On).
 type Blocker struct {
 	ID          string `json:"id"`
@@ -290,6 +354,11 @@ type NewItem struct {
 	Covers []string `json:"covers,omitempty"`
 	// Refs are references (https URLs, such as pull requests) the new item carries.
 	Refs []NewRef `json:"refs,omitempty"`
+	// Status is the status the item starts in (the default open one when
+	// empty); a plan takes none.
+	Status string `json:"status,omitempty"`
+	// DoneNeedsRef (a project's only): its tasks are done only with a reference.
+	DoneNeedsRef bool `json:"done_needs_ref,omitempty"`
 }
 
 // NewRef is a reference to add to an item: an https URL (at most 2,048 bytes)
@@ -332,6 +401,8 @@ type Patch struct {
 	// its live token. It leaves the revision too.
 	Handoff string `json:"handoff,omitempty"`
 	Lease   int64  `json:"lease,omitempty"`
+	// DoneNeedsRef turns a project's completion rule on or off.
+	DoneNeedsRef *bool `json:"done_needs_ref,omitempty"`
 	// Regate carries the gate of a change to a plan's body or
 	// acceptance: an ask of one question, which approves the plan at the
 	// revision the update writes (approves may be left out: the server sets it,
@@ -360,7 +431,8 @@ type Evidence struct {
 // the discovered work, and the filter of the next claim when wanted.
 // Completing a plan as done requires Evidence with every current
 // criterion exactly once (422 missing_evidence otherwise); it is refused for
-// anything else.
+// anything else. A task of a project with DoneNeedsRef is done only with a
+// reference, in Refs or already there (422 missing_evidence too).
 type Complete struct {
 	Lease    int64      `json:"lease"`
 	Handoff  string     `json:"handoff,omitempty"`
@@ -514,6 +586,8 @@ type Item struct {
 	ExternalURL   string `json:"external_url,omitempty"`
 	// Handoff is what the item's last claimant left for the next one.
 	Handoff *Handoff `json:"handoff,omitempty"`
+	// DoneNeedsRef is a project's completion rule.
+	DoneNeedsRef bool `json:"done_needs_ref,omitempty"`
 }
 
 // PlanGate is the newest gate of a plan: waiting, approved or

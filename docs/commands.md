@@ -735,6 +735,8 @@ With a key, Todo's refusals say what to do: 401 means the key is unknown, expire
 
 ```sh
 hep todo ready --env qa --project TODO-10 --labels backend --json
+hep todo list --env qa --plan TODO-12 --assignee any --with refs,resolution --json
+hep todo list --env qa --mine
 hep todo claim --env qa --next --project TODO-10 --skills go --json
 hep todo claim --env qa --next --plan TODO-12 --labels repo:hep-cli --body --json
 hep todo claim --env qa TODO-11 --full --json
@@ -745,6 +747,13 @@ hep todo done --env qa TODO-11 --lease 12 --discovered found.json --next --proje
 hep todo done --env qa TODO-11 --lease 12 --pr https://github.com/hepdevorg/hep-cli/pull/151
 hep todo release --env qa TODO-13 --lease 24 --reason 'Returning to the queue'
 ```
+
+`list` prints plans, tasks and sub-tasks whatever their status, one row each, last updated first.
+Without `--assignee` it leaves out items assigned to other people or keys; `--assignee any` lists
+them too. Besides the queue filters it takes `--kind plan|task|subtask`, `--mine` (every item you
+hold a live claim on), and `--open` or `--closed-since TIMESTAMP` (RFC3339; open items stay).
+`--with refs,resolution` adds each item's references and, for a closed one, the first line of its
+completion note.
 
 Use the claim's `id` and `lease.token` for `heartbeat`, `done` and `release`.
 `claim` without an ID takes the next matching task; it returns the lean task
@@ -777,6 +786,7 @@ hep todo link --env qa TODO-12 blocks TODO-13 --remove
 hep todo comment --env qa TODO-12 'The upstream change landed.'
 hep todo comment --env qa TODO-12 --file review.md
 hep todo search --env qa 'upstream change' --project TODO-10 --json
+hep todo search --env qa --kind task --status blocked --json
 hep todo ask --env qa question.json --json
 hep todo wait --env qa TODO-14 --timeout 30s --json
 hep todo wait --env qa TODO-14 --cursor 123 --timeout 30s --json
@@ -788,6 +798,10 @@ UTF-8 file's exact text, so long Markdown needs no escaping. `-` reads standard 
 input per command. On `create`, the JSON array must hold exactly one item, which gets the text.
 A file that cannot be read, or text also given inline (`--body`, `--acceptance`, the comment's
 `TEXT` or the item's own JSON field), exits `2` before any request.
+
+`create --status NAME` starts every item of the batch in that status, so a blocked one (such as a
+triage status) keeps it out of the queue from the start. A single item takes `"status"` in its JSON
+instead. Plans take no status.
 
 `create FILE` and `done --discovered FILE` read a JSON array of new items, for
 example `[{"title":"Add coverage"},{"title":"Run QA","parent":"#0"}]`; `#0`
@@ -846,7 +860,8 @@ decision IDs with `wait` and `show --full`; the `inbox` URL from `ask` or
 For a gate, `show --full` prints what each option does to the plan and who may answer.
 `wait` is one long poll (up to 60 seconds). Omit `--cursor` to wait from now,
 or pass the returned `cursor` to keep watching without missing events.
-`ready` and `search` use `--after` with the returned `next` for the next page.
+`ready`, `list` and `search` use `--after` with the returned `next` for the next page.
+`search --kind` takes any kind and `--status` a status name or category.
 Queue filters are `--project`, `--plan`, `--labels`, `--skills` and `--assignee`. `--plan` takes a
 plan or a project and limits the work to it and everything below it.
 
