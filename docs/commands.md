@@ -388,15 +388,20 @@ hep brain dream-stop RUN --scope /projects/checkout
 
 An owner or admin can run dreaming once on one of their own personal
 connections in hepos Gateway (`hep byok`). Your provider account pays for the
-model calls; hepos can't see that cost. The workspace pays only the hepos
-request fee of its BYOK plan, per call. The scope's policy must be on and not
-paused, and it still sets what the run reads and its limits.
+model calls, or, on a ChatGPT plan or Claude subscription where Gateway allows
+it, the run uses the plan's allowance; hepos can't see that cost. The workspace
+pays only the hepos request fee of its BYOK plan, per call. The scope's policy
+must be on and not paused, and it still sets what the run reads and its limits.
 
 hep lists your connections (those that can't pay for a Brain run are shown with
-the reason and can't be chosen) and the chosen connection's models for anything
-you leave out, then asks for the cap: model calls up to the scope's limit, and
-output tokens in total up to that many calls times the per-call maximum. It
-then shows a summary: the scope and what it reads, the connection, model and
+the reason and can't be chosen) and the chosen connection's models that Gateway
+makes available to Brain runs for anything you leave out, then asks for the
+cap: model calls up to the scope's limit, and output tokens in total up to that
+many calls times the per-call maximum. Where Gateway says the provider doesn't
+receive an output limit (a ChatGPT plan), or doesn't say, the token total only
+stops Brain starting another call: one call can use more, and hep says so when
+you choose, in the summary and right before you confirm. The call cap stays a
+real limit. hep then shows a summary: the scope and what it reads, the connection, model and
 cap, who bills what, the hepos fee per call and its most for this run, that the
 run makes suggestions only, and that your permission lapses if the run hasn't
 used it within 30 minutes and ends within 24 hours. Type `start` to allow it;
@@ -1871,6 +1876,11 @@ for the same environment and workspace, then rerun the command.
 A workspace's custom provider may accept a personal key. Use its provider ID
 with `set-api-key` and supply any required non-secret settings with
 `--parameter NAME=VALUE`.
+
+With `--json`, personal connections also show Gateway's `run_grant_eligible`,
+`ineligible_reason` and `output_limit_enforced`, as Gateway sent them: whether
+a [run on your own connection](#runs-on-your-own-connection) can use the
+connection, why not, and whether the provider receives each call's output limit.
 
 ### hepos Gateway (login mode, the default)
 

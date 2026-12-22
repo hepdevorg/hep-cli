@@ -17,19 +17,23 @@ type GrantConnection struct {
 	Eligible bool
 	// IneligibleReason is Gateway's reason code, or "unknown" when it gave none.
 	IneligibleReason string
+	// OutputLimitEnforced is whether the provider receives each call's output
+	// limit; a listing without it is not known to, so false.
+	OutputLimitEnforced bool
 }
 
 // GrantConnections lists the caller's own personal connections with their
 // run grant eligibility. Revoked connections are left out.
 func (c *Client) GrantConnections(ctx context.Context) ([]GrantConnection, error) {
 	type row struct {
-		ID               string  `json:"id"`
-		Provider         string  `json:"provider"`
-		Revoked          bool    `json:"revoked"`
-		KeyLast4         string  `json:"key_last4"`
-		KeyHint          string  `json:"key_hint"`
-		RunGrantEligible *bool   `json:"run_grant_eligible"`
-		IneligibleReason *string `json:"ineligible_reason"`
+		ID                  string  `json:"id"`
+		Provider            string  `json:"provider"`
+		Revoked             bool    `json:"revoked"`
+		KeyLast4            string  `json:"key_last4"`
+		KeyHint             string  `json:"key_hint"`
+		RunGrantEligible    *bool   `json:"run_grant_eligible"`
+		IneligibleReason    *string `json:"ineligible_reason"`
+		OutputLimitEnforced bool    `json:"output_limit_enforced"`
 	}
 
 	rows, err := list[row](ctx, c, personalConnections)
@@ -48,7 +52,9 @@ func (c *Client) GrantConnections(ctx context.Context) ([]GrantConnection, error
 			return nil, errInvalidResponse
 		}
 
-		conn := GrantConnection{ID: r.ID, Provider: r.Provider, KeyHint: r.KeyHint}
+		conn := GrantConnection{
+			ID: r.ID, Provider: r.Provider, KeyHint: r.KeyHint, OutputLimitEnforced: r.OutputLimitEnforced,
+		}
 		if r.KeyLast4 != "" {
 			conn.KeyHint = "…" + r.KeyLast4
 		}
@@ -70,10 +76,12 @@ func (c *Client) GrantConnections(ctx context.Context) ([]GrantConnection, error
 	return out, nil
 }
 
-// Model is one model a personal connection lists.
+// Model is one model a personal connection lists. RunGrantAvailable is
+// whether a run grant may name it; a listing without it is not.
 type Model struct {
-	Slug        string `json:"slug"`
-	DisplayName string `json:"display_name"`
+	Slug              string `json:"slug"`
+	DisplayName       string `json:"display_name"`
+	RunGrantAvailable bool   `json:"run_grant_available"`
 }
 
 // ConnectionModels lists the models the caller's own connection serves.

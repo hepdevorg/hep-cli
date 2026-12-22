@@ -34,8 +34,10 @@ const (
 		`"roots":["https://docs.example.org/"],"schedule":{"frequency":"manual"},` +
 		`"limits":{"budget_micros":1,"pages":4,"depth":3,"seconds":60,"calls":4},"call_output_tokens":4096,"gates":{}}`
 	dreamScopes = `{"scopes":[{"id":"` + dreamScopeID + `","kind":"project","path":"/projects/checkout","revision":1}]}`
-	dreamModels = `{"data":[{"slug":"openai/gpt-5.5","display_name":"GPT-5.5"},` +
-		`{"slug":"anthropic/claude-sonnet-4.5","display_name":"Claude Sonnet 4.5"}]}`
+	dreamModels = `{"data":[{"slug":"openai/gpt-5.5","display_name":"GPT-5.5","run_grant_available":true},` +
+		`{"slug":"anthropic/claude-sonnet-4.5","display_name":"Claude Sonnet 4.5","run_grant_available":true}]}`
+	dreamNoLimit = "ChatGPT doesn't accept an output limit, so one call can use more than this. " +
+		"Brain won't start another call after it."
 	dreamFee = `{"plan":{},"revision":1,"plan_name":"Standard BYOK",` +
 		`"request_fee":{"amount_micros":2000,"currency":"USD"}}`
 	dreamFreeFee = `{"plan":{},"revision":1,"plan_name":"Standard BYOK",` +
@@ -48,8 +50,12 @@ func dreamConnection(id, provider, last4, reason string) string {
 		eligible, why = "false", `"`+reason+`"`
 	}
 
+	// A ChatGPT plan's backend accepts no output limit; every other provider receives it.
+	enforced := provider != "openai"
+
 	return fmt.Sprintf(`{"id":%q,"provider":%q,"status":"active","revoked":false,"retired":false,"key_last4":%q,`+
-		`"run_grant_eligible":%s,"ineligible_reason":%s}`, id, provider, last4, eligible, why)
+		`"run_grant_eligible":%s,"ineligible_reason":%s,"output_limit_enforced":%t}`, id, provider, last4,
+		eligible, why, enforced)
 }
 
 var dreamOneOpenRouter = `{"data":[` + dreamConnection(dreamChatGPT, "openai", "", "subscription_not_allowed") +
@@ -60,7 +66,7 @@ var dreamOneOpenRouter = `{"data":[` + dreamConnection(dreamChatGPT, "openai", "
 type dreamFixture struct {
 	*fixture
 
-	connections, plan, credits, history atomic.Pointer[string]
+	connections, plan, credits, history, models atomic.Pointer[string]
 	// run and create answer dream-run and grant creation: "ok", "drop" (no
 	// answer), or a status and problem code such as "422 policy_paused".
 	start, create atomic.Pointer[string]
@@ -199,7 +205,7 @@ func newDreamFixture(t *testing.T) *dreamFixture {
 				f.issuer.refuse(brainAudience)
 			}
 
-			fmt.Fprint(w, dreamModels)
+			fmt.Fprint(w, or(d.models.Load(), dreamModels))
 		case dreamWorkspace + "/byok-plan":
 			fmt.Fprint(w, loadString(&d.plan))
 		case dreamWorkspace + "/credits":
@@ -412,6 +418,96 @@ func TestBrainDreamRunMintsBrainTokenBeforeTheGrant(t *testing.T) {
 	if code != int(exit.Auth) || d.creates.Load() != 0 || d.runs.Load() != 0 || d.lists.Load() != 0 {
 		t.Fatalf("refused Brain token = %d, creates %d, lists %d: %s", code, d.creates.Load(), d.lists.Load(),
 			stderr)
+	}
+}
+
+func TestBrainDreamRunOffersOnlyModelsAvailableToRunGrants(t *testing.T) {
+	t.Parallel()
+
+	d := newDreamFixture(t)
+	setString(&d.models, `{"data":[{"slug":"openai/gpt-5.5","display_name":"GPT-5.5","run_grant_available":false},`+
+		`{"slug":"openai/o9","display_name":"o9"},`+
+		`{"slug":"anthropic/claude-sonnet-4.5","display_name":"Claude Sonnet 4.5","run_grant_available":true}]}`)
+
+	// Regression: a model Gateway can't resolve for a run grant was offered, and the run failed at its first call.
+	_, stderr, code := d.launch("\n\nstart\n")
+	if code != 0 || !strings.Contains(stderr, "Using anthropic/claude-sonnet-4.5, the only model") ||
+		!strings.Contains(loadString(&d.createBody), `"model":"anthropic/claude-sonnet-4.5"`) {
+		t.Fatalf("launch = %d, grant %s: %s", code, loadString(&d.createBody), stderr)
+	}
+
+	_, stderr, code = d.launch("", "--model", "openai/gpt-5.5")
+	if code != int(exit.Blocked) || d.creates.Load() != 1 || !strings.Contains(stderr, "isn't available") {
+		t.Fatalf("unavailable --model = %d, creates %d: %s", code, d.creates.Load(), stderr)
+	}
+}
+
+func TestBrainDreamRunOnAChatGPTPlanNeverCallsTheTokenCapALimit(t *testing.T) {
+	t.Parallel()
+
+	d := newDreamFixture(t)
+	setString(&d.connections, `{"data":[`+dreamConnection(dreamOpenKey, "openai", "", "")+`]}`)
+
+	// Regression: the token cap read as a limit on each call, though ChatGPT accepts none,
+	// and the payer copy spoke of provider credits instead of the plan's allowance.
+	_, stderr, code := d.launch("1\n\n\nstart\n")
+	if code != 0 {
+		t.Fatalf("launch = %d: %s", code, stderr)
+	}
+
+	// At the choice, on the review and right before the typed confirmation.
+	review, confirmation, _ := strings.Cut(stderr, "Review your run")
+	if strings.Count(review, dreamNoLimit) != 1 || strings.Count(confirmation, dreamNoLimit) != 2 ||
+		!strings.HasSuffix(strings.TrimSpace(strings.Split(confirmation, `Type "start"`)[0]), dreamNoLimit) {
+		t.Fatalf("the no-limit sentence is missing at the choice, review or confirmation:\n%s", stderr)
+	}
+
+	for _, wrong := range []string{"per call)", "model calls and", "Billed to your"} {
+		if strings.Contains(stderr, wrong) {
+			t.Errorf("subscription launch says %q:\n%s", wrong, stderr)
+		}
+	}
+
+	for _, want := range []string{
+		"Up to 4 model calls\n", "Brain starts no new call after 16,384 output tokens.",
+		"Uses your ChatGPT subscription's allowance, not provider credits.",
+	} {
+		if !strings.Contains(stderr, want) {
+			t.Errorf("subscription launch lacks %q:\n%s", want, stderr)
+		}
+	}
+
+	// An older Gateway that doesn't say whether the limit is enforced is treated as not enforcing it.
+	setString(&d.connections, `{"data":[{"id":"`+dreamOpenKey+`","provider":"openrouter","status":"active",`+
+		`"revoked":false,"retired":false,"key_last4":"a1b2","run_grant_eligible":true,"ineligible_reason":null}]}`)
+
+	_, stderr, code = d.launch("1\n\n\nq\n")
+	if code != 0 || !strings.Contains(stderr, "OpenRouter may not accept an output limit") ||
+		strings.Contains(stderr, "model calls and") || !strings.Contains(stderr, "Billed to your OpenRouter account") {
+		t.Fatalf("unknown enforcement = %d:\n%s", code, stderr)
+	}
+}
+
+func TestByokJSONPassesRunGrantFieldsThrough(t *testing.T) {
+	t.Parallel()
+
+	d := newDreamFixture(t)
+	setString(&d.connections, `{"data":[`+dreamConnection(dreamChatGPT, "openai", "", "")+","+
+		dreamConnection(dreamOpenKey, "openrouter", "a1b2", "renewal_pending")+`]}`)
+
+	// Regression: hep byok --json dropped run_grant_eligible, ineligible_reason and output_limit_enforced.
+	out, stderr, code := d.run("", "byok", "--json")
+	if code != 0 {
+		t.Fatalf("byok --json = %d: %s", code, stderr)
+	}
+
+	for _, want := range []string{
+		`"run_grant_eligible":true,"ineligible_reason":null,"output_limit_enforced":false`,
+		`"run_grant_eligible":false,"ineligible_reason":"renewal_pending","output_limit_enforced":true`,
+	} {
+		if !strings.Contains(out, want) {
+			t.Errorf("byok --json lacks %s: %s", want, out)
+		}
 	}
 }
 
