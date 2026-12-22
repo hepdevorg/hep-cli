@@ -110,10 +110,6 @@ func gatewayKeyFor(profile gateway.Profile) productKey {
 
 func resolveProfile(env *Env, cmd *cobra.Command, envName string) (gateway.Profile, []gateway.Override, error) {
 	if qa, err := cmd.Flags().GetBool("qa"); err == nil && qa {
-		if cmd.Flags().Changed("env") && envName != "qa" {
-			return gateway.Profile{}, nil, exit.New(exit.Usage, "--qa conflicts with --env; choose one environment")
-		}
-
 		envName = "qa"
 	}
 

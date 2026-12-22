@@ -220,6 +220,7 @@ func newTree(env *Env, interrupt context.CancelFunc) *cobra.Command {
 		publishCommand(env), chatCommand(env), brainCommand(env), workspacesCommand(env), byokCommand(env),
 		claudeCommand(env), doctorCommand(env))
 	requireArgs(root)
+	oneEnvironment(root)
 
 	return root
 }
@@ -234,6 +235,53 @@ func requireArgs(command *cobra.Command) {
 
 	for _, child := range command.Commands() {
 		requireArgs(child)
+	}
+}
+
+// errTwoEnvironments refuses a command line that names two environments: a
+// permission given for one must never reach the other through a later flag.
+var errTwoEnvironments = exit.New(exit.Usage, "--env names two environments; choose one environment")
+
+// environmentValue is an --env that takes no second, different value.
+type environmentValue struct {
+	pflag.Value
+	set bool
+}
+
+func (v *environmentValue) Set(name string) error {
+	if v.set && name != v.String() {
+		return errTwoEnvironments
+	}
+
+	v.set = true
+
+	return v.Value.Set(name)
+}
+
+// oneEnvironment makes command and its children refuse arguments that name two
+// environments, with --env, --qa or both, before they run.
+func oneEnvironment(command *cobra.Command) {
+	for _, flags := range []*pflag.FlagSet{command.Flags(), command.PersistentFlags()} {
+		if flag := flags.Lookup("env"); flag != nil {
+			if _, done := flag.Value.(*environmentValue); !done {
+				flag.Value = &environmentValue{Value: flag.Value}
+			}
+		}
+	}
+
+	args := command.Args
+	command.Args = func(cmd *cobra.Command, values []string) error {
+		qa, err := cmd.Flags().GetBool("qa")
+		if flag := cmd.Flags().Lookup("env"); err == nil && qa && flag != nil && flag.Changed &&
+			flag.Value.String() != "qa" {
+			return exit.New(exit.Usage, "--qa conflicts with --env; choose one environment")
+		}
+
+		return args(cmd, values)
+	}
+
+	for _, child := range command.Commands() {
+		oneEnvironment(child)
 	}
 }
 
@@ -377,6 +425,10 @@ func noArgs(cmd *cobra.Command, args []string) error {
 // flagError rewrites a flag parsing error so it names the flag but never
 // echoes a value, which may be a secret pasted in the wrong place.
 func flagError(err error) error {
+	if errors.Is(err, errTwoEnvironments) {
+		return errTwoEnvironments
+	}
+
 	if invalid, ok := errors.AsType[*pflag.InvalidValueError](err); ok {
 		return fmt.Errorf("invalid value for --%s", invalid.GetFlag().Name)
 	}
