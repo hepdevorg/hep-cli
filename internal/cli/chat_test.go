@@ -94,6 +94,7 @@ func (f *chatFixture) login() {
 	f.t.Helper()
 
 	f.execute(f.t.Context(), exit.OK, "", "login", "--json")
+	f.opened = "" // the sign-in opens the browser too, except on Linux without a display
 }
 
 func (f *chatFixture) execute(ctx context.Context, want exit.Code, stdin string, args ...string) string {
