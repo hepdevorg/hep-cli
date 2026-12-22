@@ -86,6 +86,7 @@ func (t todoCommands) operation(
 
 func todoFilterFlags(flags *pflag.FlagSet, filter *client.Filter) {
 	flags.StringVar(&filter.Project, "project", "", "Limit work to this project's subtree")
+	flags.StringVar(&filter.Under, "plan", "", "Limit work to this plan (or project) and everything below it")
 	flags.StringSliceVar(&filter.Labels, "labels", nil, "Required labels (comma-separated or repeated)")
 	flags.StringSliceVar(&filter.Skills, "skills", nil, "Your available skills (comma-separated or repeated)")
 	flags.StringVar(&filter.Assignee, "assignee", "", "Assignee (any, user:ID or key:ID)")
@@ -133,6 +134,7 @@ func (t todoCommands) claim() *cobra.Command {
 	todoFilterFlags(cmd.Flags(), &filter)
 	cmd.Flags().BoolVar(&next, "next", false, "Claim the next matching task (default without ID)")
 	cmd.Flags().BoolVar(&options.Full, "full", false, "Return the full item with the lease")
+	cmd.Flags().BoolVar(&options.Body, "body", false, "Return the item's body too")
 	cmd.Flags().
 		IntVar(&options.LeaseSeconds, "lease-seconds", 0, "Lease length in seconds (server default when omitted)")
 	cmd.PreRunE = func(cmd *cobra.Command, args []string) error {
@@ -147,7 +149,8 @@ func (t todoCommands) claim() *cobra.Command {
 }
 
 func todoHasFilter(flags *pflag.FlagSet) bool {
-	return flags.Changed("project") || flags.Changed("labels") || flags.Changed("skills") || flags.Changed("assignee")
+	return flags.Changed("project") || flags.Changed("plan") || flags.Changed("labels") || flags.Changed("skills") ||
+		flags.Changed("assignee")
 }
 
 func todoLeaseValid(lease int64, seconds int, required bool) error {
@@ -162,22 +165,55 @@ func todoLeaseValid(lease int64, seconds int, required bool) error {
 	return nil
 }
 
+// maxTodoHandoff is the most bytes of a handoff the API takes.
+const maxTodoHandoff = 4096
+
+// todoHandoff is the text --handoff or --handoff-file gives the item's next claimant.
+type todoHandoff struct{ text, file string }
+
+func (h *todoHandoff) flags(flags *pflag.FlagSet) {
+	flags.StringVar(&h.text, "handoff", "", "What the next claimant needs to continue (at most 4,096 bytes)")
+	flags.StringVar(&h.file, "handoff-file", "", "Read the handoff from a text file (- for stdin)")
+}
+
+// read sets out to the handoff given, if any. An empty one is refused: the API would keep the old text.
+func (h *todoHandoff) read(cmd *cobra.Command, out *string) error {
+	var text *string
+	if err := todoFlagText(cmd, "handoff", h.file, &h.text, &text); err != nil || text == nil {
+		return err
+	}
+
+	if *text == "" || len(*text) > maxTodoHandoff {
+		return exit.New(exit.Usage, "the handoff must be 1 to 4,096 bytes")
+	}
+
+	*out = *text
+
+	return nil
+}
+
 func (t todoCommands) heartbeat() *cobra.Command {
 	var (
-		lease   int64
-		seconds int
+		beat    client.Heartbeat
+		handoff todoHandoff
 	)
 
 	cmd := t.operation("heartbeat ID", "Extend a claim's lease", 1, 1,
 		func(ctx context.Context, c *client.Client, args []string) (any, error) {
-			expires, err := c.Heartbeat(ctx, args[0], lease, seconds)
+			expires, err := c.Heartbeat(ctx, args[0], beat)
 
 			return todoHeartbeat{ExpiresAt: expires}, err
 		})
-	cmd.Flags().Int64Var(&lease, "lease", 0, "Fencing token from claim (required)")
-	cmd.Flags().IntVar(&seconds, "lease-seconds", 0, "Lease length in seconds (server default when omitted)")
-	cmd.PreRunE = func(_ *cobra.Command, _ []string) error {
-		return todoLeaseValid(lease, seconds, true)
+	cmd.Flags().Int64Var(&beat.Lease, "lease", 0, "Fencing token from claim (required)")
+	cmd.Flags().
+		IntVar(&beat.LeaseSeconds, "lease-seconds", 0, "Lease length in seconds (server default when omitted)")
+	handoff.flags(cmd.Flags())
+	cmd.PreRunE = func(cmd *cobra.Command, _ []string) error {
+		if err := todoLeaseValid(beat.Lease, beat.LeaseSeconds, true); err != nil {
+			return err
+		}
+
+		return handoff.read(cmd, &beat.Handoff)
 	}
 
 	return cmd
@@ -191,6 +227,7 @@ func (t todoCommands) done() *cobra.Command {
 		file     string
 		evidence string
 		prs      []string
+		handoff  todoHandoff
 	)
 
 	cmd := t.operation("done ID", "Complete a claim and optionally file discovered work and claim again", 1, 1,
@@ -206,6 +243,7 @@ func (t todoCommands) done() *cobra.Command {
 	flags.StringVar(&file, "discovered", "", "JSON array of new items (file or - for stdin)")
 	flags.StringVar(&evidence, "evidence", "", "JSON array of {criterion, proof} for a plan (file or -)")
 	flags.StringArrayVar(&prs, "pr", nil, "Pull request URL to link to the item (https; repeatable)")
+	handoff.flags(flags)
 	flags.BoolVar(&next, "next", false, "Claim the next matching task in the same operation")
 	todoFilterFlags(flags, &filter)
 
@@ -220,6 +258,14 @@ func (t todoCommands) done() *cobra.Command {
 
 		if next {
 			complete.ClaimNext = &filter
+		}
+
+		if err := todoOneStdin(file, evidence, handoff.file); err != nil {
+			return err
+		}
+
+		if err := handoff.read(cmd, &complete.Handoff); err != nil {
+			return err
 		}
 
 		refs, err := todoPullRequests("--pr", prs)
@@ -250,6 +296,7 @@ func (t todoCommands) release() *cobra.Command {
 		release    client.Release
 		discovered string
 		prs        []string
+		handoff    todoHandoff
 	)
 
 	cmd := t.operation("release ID", "Give a claimed task back to the queue", 1, 1,
@@ -260,10 +307,19 @@ func (t todoCommands) release() *cobra.Command {
 		})
 	cmd.Flags().Int64Var(&release.Lease, "lease", 0, "Fencing token from claim (required)")
 	cmd.Flags().StringVar(&release.Reason, "reason", "", "Reason for giving back the claim")
+	handoff.flags(cmd.Flags())
 	cmd.Flags().StringVar(&discovered, "discovered", "", "JSON array of new items found meanwhile (file or -)")
 	cmd.Flags().StringArrayVar(&prs, "pr", nil, "Pull request URL to link to the item (https; repeatable)")
 	cmd.PreRunE = func(cmd *cobra.Command, _ []string) error {
 		if err := todoLeaseValid(release.Lease, 0, true); err != nil {
+			return err
+		}
+
+		if err := todoOneStdin(discovered, handoff.file); err != nil {
+			return err
+		}
+
+		if err := handoff.read(cmd, &release.Handoff); err != nil {
 			return err
 		}
 

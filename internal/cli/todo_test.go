@@ -56,6 +56,14 @@ func TestTodoCommands(t *testing.T) {
 		criteria     = "- AC-1: It ships\n"
 		criteriaJSON = `"- AC-1: It ships\n"`
 		onePlan      = `[{"kind":"plan","title":"Plan"}]`
+		packet       = `{"kind":"task","project":"TODO-10","parent":"TODO-9","labels":["repo:R"],"priority":1,"rev":8,` +
+			`"refs":[` + fullRef + `],"url":"https://app.todo.hep.dev/items/TODO-1","id":"TODO-1","title":"Fix it",` +
+			`"acceptance":"It works","body":"Task body","answers":[{"decision":"TODO-4","question":"Which?","answer":"a",` +
+			`"label":"Alpha","note":"Only in QA","by":"user:1","at":"2026-12-21T10:00:00Z"}],` +
+			`"lease":{"token":12,"expires_at":"2026-12-21T16:00:00Z"},"previous":{"outcome":"released","by":"key:2",` +
+			`"at":"2026-12-21T11:00:00Z","reason":"capacity","handoff":{"text":"Tests pass","by":"key:2",` +
+			`"at":"2026-12-21T10:59:00Z"}}}`
+		summary = `{"kind":"task","rev":1,"url":"https://app.todo.hep.dev/items/TODO-24","id":"TODO-24"}`
 	)
 
 	markdownFile := todoTestFile(t, "body.md", markdown)
@@ -311,6 +319,67 @@ func TestTodoCommands(t *testing.T) {
 			response: `{"ids":["TODO-23"]}`,
 		},
 		{
+			name: "claim the packet of a plan", method: http.MethodPost, target: "/v1/claims",
+			args: []string{"claim", "--next", "--plan", "TODO-9", "--labels", "repo:R", "--body"},
+			body: `{"filter":{"under":"TODO-9","labels":["repo:R"]},"body":true}`, response: packet,
+		},
+		{
+			name: "show body", method: http.MethodGet, target: "/v1/items/TODO-1?body=true",
+			args: []string{"show", "TODO-1", "--body"}, response: packet,
+		},
+		{
+			name: "ready under a plan", method: http.MethodGet, target: "/v1/ready?under=TODO-9",
+			args: []string{"ready", "--plan", "TODO-9"}, response: `{"items":[` + lean + `]}`,
+		},
+		{
+			name: "done claims next under a plan", method: http.MethodPost, target: "/v1/claims/TODO-1/complete",
+			args:     []string{"done", "TODO-1", "--lease", "12", "--next", "--plan", "TODO-9", "--handoff", "Shipped"},
+			body:     `{"lease":12,"handoff":"Shipped","claim_next":{"under":"TODO-9"}}`,
+			response: `{"discovered":[],"next":` + packet + `,"item":` + summary + `}`,
+		},
+		{
+			name: "done with a handoff file", method: http.MethodPost, target: "/v1/claims/TODO-1/complete",
+			args: []string{"done", "TODO-1", "--lease", "12", "--handoff-file", markdownFile},
+			body: `{"lease":12,"handoff":` + markdownJSON + `}`, response: `{"discovered":[]}`,
+		},
+		{
+			name: "heartbeat with a handoff", method: http.MethodPost, target: "/v1/claims/TODO-1/heartbeat",
+			args: []string{"heartbeat", "TODO-1", "--lease", "12", "--handoff", "Halfway"},
+			body: `{"lease":12,"handoff":"Halfway"}`, response: `{"expires_at":"2026-12-21T16:00:00Z"}`,
+		},
+		{
+			name: "heartbeat with a handoff from stdin", method: http.MethodPost, target: "/v1/claims/TODO-1/heartbeat",
+			args: []string{"heartbeat", "TODO-1", "--lease", "12", "--handoff-file", "-"}, input: markdown,
+			body: `{"lease":12,"handoff":` + markdownJSON + `}`, response: `{"expires_at":"2026-12-21T16:00:00Z"}`,
+		},
+		{
+			name: "release with a handoff", method: http.MethodPost, target: "/v1/claims/TODO-1/release",
+			args: []string{"release", "TODO-1", "--lease", "12", "--handoff", "Halfway"},
+			body: `{"lease":12,"handoff":"Halfway"}`, response: `{"released":true,"discovered":[]}`,
+			want: `"id":"TODO-1"`,
+		},
+		{
+			name: "release with a handoff file", method: http.MethodPost, target: "/v1/claims/TODO-1/release",
+			args: []string{"release", "TODO-1", "--lease", "12", "--handoff-file", markdownFile},
+			body: `{"lease":12,"handoff":` + markdownJSON + `}`, response: `{"released":true,"discovered":[]}`,
+			want: `"id":"TODO-1"`,
+		},
+		{
+			name: "update the handoff", method: http.MethodPatch, target: "/v1/items/TODO-1",
+			args: []string{"update", "TODO-1", "--lease", "12", "--handoff", "Halfway"},
+			body: `{"handoff":"Halfway","lease":12}`, response: `{"rev":8,"item":` + summary + `}`,
+		},
+		{
+			name: "update the handoff from stdin", method: http.MethodPatch, target: "/v1/items/TODO-1",
+			args: []string{"update", "TODO-1", "--lease", "12", "--handoff-file", "-"}, input: markdown,
+			body: `{"handoff":` + markdownJSON + `,"lease":12}`, response: `{"rev":8}`,
+		},
+		{
+			name: "create answers links", method: http.MethodPost, target: "/v1/items",
+			args: []string{"create", planFile}, body: `{"items":` + onePlan + `}`,
+			response: `{"ids":["TODO-24"],"items":[` + summary + `]}`,
+		},
+		{
 			name: "ask", method: http.MethodPost, target: "/v1/decisions",
 			args: []string{"ask", "-"}, input: ask, body: ask,
 			response: `{"decisions":["TODO-4"],"inbox":"https://app.todo.hep.dev/inbox?decision=TODO-4"}`,
@@ -423,6 +492,78 @@ func TestTodoTextPlan(t *testing.T) {
 		if code != 0 || stderr != "" || !strings.Contains(stdout, want) || strings.Contains(stdout, "\x1b") {
 			t.Fatalf("%v: exit=%d, stdout=%q, stderr=%q", args, code, stdout, stderr)
 		}
+	}
+}
+
+func TestTodoTextPacket(t *testing.T) {
+	t.Parallel()
+
+	const (
+		link   = "https://app.todo.hep.dev/items/TODO-1"
+		packet = `{"kind":"task","project":"TODO-10","parent":"TODO-9","labels":["repo:R","go"],"priority":0,"rev":8,` +
+			`"refs":[{"url":"https://example.test/pull/1","added_by":"key:2","added_at":"2026-12-21T09:00:00Z"}],` +
+			`"url":"` + link + `","id":"TODO-1","title":"Fix it","acceptance":"It works","body":"Body\u001b[2J",` +
+			`"answers":[{"decision":"TODO-4","question":"Which?","answer":"other","label":"Use both\u001b[2J",` +
+			`"note":"Only QA\u001b[2J"}],` +
+			`"previous":{"outcome":"released","by":"key:2","at":"2026-12-21T11:00:00Z","reason":"capacity\u001b[2J",` +
+			`"handoff":{"text":"Tests\npass\u001b[2J","by":"key:3","at":"2026-12-21T10:59:00Z"}}}`
+		wantPacket = "TODO-1  Fix it\nKind: task  Priority: Urgent  Revision: 8\nProject: TODO-10\nParent: TODO-9\n" +
+			"Labels: repo:R, go\nURL: " + link + "\n" +
+			"Ref: https://example.test/pull/1 added by key:2 at 2026-12-21T09:00:00Z\n" +
+			"Acceptance: It works\nBody: Body\\x1b[2J\nAnswer TODO-4: Which? — other (Use both\\x1b[2J)\n" +
+			"  Note: Only QA\\x1b[2J\n" +
+			"Previous: released, held by key:2, at 2026-12-21T11:00:00Z: capacity\\x1b[2J\n" +
+			"Handoff by key:3 at 2026-12-21T10:59:00Z: Tests\\npass\\x1b[2J\n"
+		gate = `{"id":"TODO-4","title":"Approve?","kind":"decision","status":"Open","url":"` + link + `",` +
+			`"decision":{"options":[{"key":"approve","label":"Go\u001b[2J","effect":"Approves plan TODO-9"},` +
+			`{"key":"drop","label":"Drop","effect":"Keeps the plan held"}],"other_effect":"Keeps it held too",` +
+			`"answerers":"people","people":[{"id":"1","name":"Ana\u001b[2J"},{"id":"2","name":""}]}}`
+	)
+
+	for _, test := range []struct {
+		name, response, want string
+		args                 []string
+	}{
+		{"claim", packet, wantPacket, []string{"claim", "--body"}},
+		{"show", packet, wantPacket, []string{"show", "TODO-1", "--body"}},
+		{
+			"done next", `{"discovered":[],"item":{"id":"TODO-2","url":"` + link + `"},"next":` + packet + `}`,
+			"Completed.\nURL: " + link + "\nNext claim:\n" + wantPacket,
+			[]string{"done", "TODO-2", "--lease", "1", "--next"},
+		},
+		{
+			"full item", `{"id":"TODO-1","title":"Fix it","kind":"task","url":"` + link + `",` +
+				`"handoff":{"text":"Halfway","by":"key:3","at":"2026-12-21T10:59:00Z"}}`,
+			"URL: " + link + "\nHandoff by key:3 at 2026-12-21T10:59:00Z: Halfway\n",
+			[]string{"show", "TODO-1", "--full"},
+		},
+		{
+			"gate", gate, "Option approve (Go\\x1b[2J): Approves plan TODO-9\nOption drop (Drop): Keeps the plan held\n" +
+				"Any other answer: Keeps it held too\nMay answer: people: Ana\\x1b[2J, 2\nDecision: {",
+			[]string{"show", "TODO-4", "--full"},
+		},
+		{
+			"create", `{"ids":["TODO-1","TODO-2"],"items":[{"id":"TODO-1","url":"` + link + `"},{"id":"TODO-2"}]}`,
+			"Created: TODO-1  " + link + "\nCreated: TODO-2\n",
+			[]string{"create", "-"},
+		},
+		{
+			"update", `{"rev":9,"item":{"id":"TODO-1","url":"` + link + `"}}`,
+			"Updated to revision 9\nURL: " + link + "\n",
+			[]string{"update", "TODO-1", "--title", "x"},
+		},
+	} {
+		t.Run(test.name, func(t *testing.T) {
+			t.Parallel()
+
+			stdout, stderr, code := runTodo(t, `[{"title":"One"},{"title":"Two"}]`,
+				func(_ *http.Request) (*http.Response, error) {
+					return todoTestResponse(http.StatusOK, test.response), nil
+				}, append([]string{"todo"}, test.args...)...)
+			if code != 0 || stderr != "" || !strings.Contains(stdout, test.want) || strings.Contains(stdout, "\x1b") {
+				t.Fatalf("exit=%d, stdout=%q, stderr=%q, want %q", code, stdout, stderr, test.want)
+			}
+		})
 	}
 }
 
@@ -546,6 +687,13 @@ func TestTodoInvalidUsageDoesNotSendRequests(t *testing.T) {
 
 	for _, args := range [][]string{
 		{"claim", "TODO-1", "--next"},
+		{"claim", "TODO-1", "--plan", "TODO-9"},
+		{"done", "TODO-1", "--lease", "12", "--plan", "TODO-9"},
+		{"heartbeat", "TODO-1", "--handoff", "private-marker"},
+		{"heartbeat", "TODO-1", "--lease", "12", "--handoff="},
+		{"release", "TODO-1", "--lease", "12", "--handoff", strings.Repeat("a", 4097)},
+		{"update", "TODO-1", "--handoff", "private-marker"},
+		{"update", "TODO-1", "--lease", "12", "--title", "private-marker"},
 		{"done", "TODO-1"},
 		{"create", "-"},
 		{"ask", "-"},
@@ -629,6 +777,26 @@ func TestTodoFileInputRefusalsDoNotSendRequests(t *testing.T) {
 		{
 			"update stdin twice with regate", stdinTwice,
 			[]string{"update", "TODO-1", "--acceptance-file", "-", "--regate", "-"},
+		},
+		{
+			"update stdin twice with handoff", stdinTwice,
+			[]string{"update", "TODO-1", "--body-file", "-", "--lease", "12", "--handoff-file", "-"},
+		},
+		{
+			"done stdin twice", stdinTwice,
+			[]string{"done", "TODO-1", "--lease", "12", "--discovered", "-", "--handoff-file", "-"},
+		},
+		{
+			"release stdin twice", stdinTwice,
+			[]string{"release", "TODO-1", "--lease", "12", "--discovered", "-", "--handoff-file", "-"},
+		},
+		{
+			"handoff twice", "--handoff-file cannot be combined",
+			[]string{"heartbeat", "TODO-1", "--lease", "12", "--handoff", "Inline", "--handoff-file", text},
+		},
+		{
+			"missing handoff", "cannot open --handoff-file",
+			[]string{"release", "TODO-1", "--lease", "12", "--handoff-file", missing},
 		},
 	} {
 		t.Run(test.name, func(t *testing.T) {

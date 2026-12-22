@@ -81,6 +81,7 @@ func printTodo(cmd *cobra.Command, result any) error {
 			text.WriteString("Completed.\n")
 		}
 
+		writeTodoURL(&text, value.Item)
 		writeTodoIDs(&text, "Discovered", value.Discovered)
 
 		if value.Next != nil {
@@ -93,9 +94,18 @@ func printTodo(cmd *cobra.Command, result any) error {
 		writeTodoItem(&text, &value.Item)
 		fmt.Fprintf(&text, "Answer in the console: %s\n", todoText(value.Inbox))
 	case todoCreated:
-		writeTodoIDs(&text, "Created", value.IDs)
-	case todoUpdated:
+		for i, id := range value.IDs {
+			fmt.Fprintf(&text, "Created: %s", todoText(id))
+
+			if i < len(value.Items) && value.Items[i].URL != "" {
+				fmt.Fprintf(&text, "  %s", todoText(value.Items[i].URL))
+			}
+
+			text.WriteByte('\n')
+		}
+	case client.Updated:
 		fmt.Fprintf(&text, "Updated to revision %d\n", value.Rev)
+		writeTodoURL(&text, value.Item)
 
 		if value.Gate != "" {
 			fmt.Fprintf(&text, "Gate: %s\n", todoText(value.Gate))
@@ -143,10 +153,80 @@ func writeTodoLean(text *strings.Builder, item *client.Lean) {
 	writeTodoLeanDetails(text, item)
 }
 
-func writeTodoLeanDetails(text *strings.Builder, item *client.Lean) {
-	if item.Acceptance != "" {
-		fmt.Fprintf(text, "Acceptance: %s\n", todoText(item.Acceptance))
+func writeTodoURL(text *strings.Builder, item *client.Summary) {
+	if item != nil && item.URL != "" {
+		fmt.Fprintf(text, "URL: %s\n", todoText(item.URL))
 	}
+}
+
+// writeTodoOrientation prints where an item sits. A full item's own fields shadow these but for the URL.
+func writeTodoOrientation(text *strings.Builder, at *client.Orientation) {
+	if at.Kind != "" {
+		fmt.Fprintf(text, "Kind: %s", todoText(at.Kind))
+
+		if at.Priority != nil {
+			fmt.Fprintf(text, "  Priority: %s", todoPriorityName(*at.Priority))
+		}
+
+		fmt.Fprintf(text, "  Revision: %d\n", at.Rev)
+	}
+
+	writeTodoFields(text, [][2]string{
+		{"Project", at.Project},
+		{"Parent", at.Parent},
+		{"Labels", strings.Join(at.Labels, ", ")},
+		{"URL", at.URL},
+	})
+	writeTodoRefs(text, at.Refs)
+}
+
+func writeTodoFields(text *strings.Builder, fields [][2]string) {
+	for _, field := range fields {
+		if field[1] != "" {
+			fmt.Fprintf(text, "%s: %s\n", field[0], todoText(field[1]))
+		}
+	}
+}
+
+func writeTodoRefs(text *strings.Builder, refs []client.Ref) {
+	for _, ref := range refs {
+		fmt.Fprintf(text, "Ref: %s", todoText(ref.URL))
+
+		if ref.Title != "" {
+			fmt.Fprintf(text, " (%s)", todoText(ref.Title))
+		}
+
+		fmt.Fprintf(text, " added by %s at %s\n", todoText(ref.AddedBy), ref.AddedAt.Format(time.RFC3339))
+	}
+}
+
+func writeTodoHandoff(text *strings.Builder, handoff *client.Handoff) {
+	if handoff != nil {
+		fmt.Fprintf(text, "Handoff by %s at %s: %s\n", todoText(handoff.By), handoff.At.Format(time.RFC3339),
+			todoText(handoff.Text))
+	}
+}
+
+// writeTodoAnswer prints the option chosen with its label; a free-text answer
+// is "other" with the text as its label.
+func writeTodoAnswer(text *strings.Builder, answer *client.Answer) {
+	fmt.Fprintf(text, "Answer %s: %s — %s", todoText(answer.Decision), todoText(answer.Question),
+		todoText(answer.Answer))
+
+	if answer.Label != "" {
+		fmt.Fprintf(text, " (%s)", todoText(answer.Label))
+	}
+
+	text.WriteByte('\n')
+
+	if answer.Note != "" {
+		fmt.Fprintf(text, "  Note: %s\n", todoText(answer.Note))
+	}
+}
+
+func writeTodoLeanDetails(text *strings.Builder, item *client.Lean) {
+	writeTodoOrientation(text, &item.Orientation)
+	writeTodoFields(text, [][2]string{{"Acceptance", item.Acceptance}, {"Body", item.Body}})
 
 	writeTodoPlan(text, item.Plan)
 
@@ -154,13 +234,24 @@ func writeTodoLeanDetails(text *strings.Builder, item *client.Lean) {
 		fmt.Fprintf(text, "Lease: %d (expires %s)\n", item.Lease.Token, item.Lease.ExpiresAt.Format(time.RFC3339))
 	}
 
-	for _, answer := range item.Answers {
-		fmt.Fprintf(text, "Answer %s: %s — %s\n", todoText(answer.Decision), todoText(answer.Question),
-			todoText(answer.Answer))
+	for i := range item.Answers {
+		writeTodoAnswer(text, &item.Answers[i])
 	}
 
 	if item.AnswersNext != 0 {
 		fmt.Fprintf(text, "More answers at cursor %d\n", item.AnswersNext)
+	}
+
+	if previous := item.Previous; previous != nil {
+		fmt.Fprintf(text, "Previous: %s, held by %s, at %s", todoText(previous.Outcome), todoText(previous.By),
+			previous.At.Format(time.RFC3339))
+
+		if previous.Reason != "" {
+			fmt.Fprintf(text, ": %s", todoText(previous.Reason))
+		}
+
+		text.WriteByte('\n')
+		writeTodoHandoff(text, previous.Handoff)
 	}
 }
 
@@ -171,7 +262,7 @@ func writeTodoItem(text *strings.Builder, item *client.Item) {
 	fmt.Fprintf(text, "Kind: %s  Status: %s  Priority: %s  Revision: %d\n", todoText(item.Kind), todoText(item.Status),
 		todoPriorityName(item.Priority), item.Rev)
 
-	for _, field := range [][2]string{
+	writeTodoFields(text, [][2]string{
 		{"Project", item.Project},
 		{"Plan", item.PlanID},
 		{"Parent", item.Parent},
@@ -182,11 +273,7 @@ func writeTodoItem(text *strings.Builder, item *client.Item) {
 		{"Claimed by", item.ClaimedBy},
 		{"External state", item.ExternalState},
 		{"External URL", item.ExternalURL},
-	} {
-		if field[1] != "" {
-			fmt.Fprintf(text, "%s: %s\n", field[0], todoText(field[1]))
-		}
-	}
+	})
 
 	if item.DeferUntil != nil {
 		fmt.Fprintf(text, "Deferred until: %s\n", item.DeferUntil.Format(time.RFC3339))
@@ -198,15 +285,12 @@ func writeTodoItem(text *strings.Builder, item *client.Item) {
 
 	writeTodoLeanDetails(text, &item.Lean)
 
-	for _, ref := range item.Refs {
-		fmt.Fprintf(text, "Ref: %s", todoText(ref.URL))
-
-		if ref.Title != "" {
-			fmt.Fprintf(text, " (%s)", todoText(ref.Title))
-		}
-
-		fmt.Fprintf(text, " added by %s at %s\n", todoText(ref.AddedBy), ref.AddedAt.Format(time.RFC3339))
+	// A claim's previous hold already carries the item's handoff.
+	if item.Previous == nil {
+		writeTodoHandoff(text, item.Handoff)
 	}
+
+	writeTodoRefs(text, item.Refs)
 
 	for _, link := range item.Links {
 		fmt.Fprintf(text, "Link: %s %s %s\n", todoText(link.From), todoText(link.Type), todoText(link.To))
@@ -234,8 +318,64 @@ func writeTodoItem(text *strings.Builder, item *client.Item) {
 	}
 
 	if len(item.Decision) != 0 {
+		writeTodoChoices(text, item.Decision)
 		fmt.Fprintf(text, "Decision: %s\n", todoJSON(item.Decision))
 	}
+}
+
+// writeTodoChoices prints what each answer of a gate does, in the server's
+// words, and who may answer a decision.
+func writeTodoChoices(text *strings.Builder, decision json.RawMessage) {
+	var view struct {
+		Options []struct {
+			Key    string `json:"key"`
+			Label  string `json:"label"`
+			Effect string `json:"effect"`
+		} `json:"options"`
+		OtherEffect string `json:"other_effect"`
+		Answerers   string `json:"answerers"`
+		People      []struct {
+			ID   string `json:"id"`
+			Name string `json:"name"`
+		} `json:"people"`
+	}
+
+	if sonic.Unmarshal(decision, &view) != nil {
+		return // the raw decision printed after says it is unreadable
+	}
+
+	for _, option := range view.Options {
+		if option.Effect != "" {
+			fmt.Fprintf(text, "Option %s (%s): %s\n", todoText(option.Key), todoText(option.Label),
+				todoText(option.Effect))
+		}
+	}
+
+	if view.OtherEffect != "" {
+		fmt.Fprintf(text, "Any other answer: %s\n", todoText(view.OtherEffect))
+	}
+
+	if view.Answerers == "" {
+		return
+	}
+
+	fmt.Fprintf(text, "May answer: %s", todoText(view.Answerers))
+
+	for i, person := range view.People {
+		separator := ", "
+		if i == 0 {
+			separator = ": "
+		}
+
+		name := person.Name
+		if name == "" {
+			name = person.ID
+		}
+
+		text.WriteString(separator + todoText(name))
+	}
+
+	text.WriteByte('\n')
 }
 
 // todoJSON prints nested data as one line of JSON; the encoder escapes

@@ -21,13 +21,17 @@ import (
 
 func (t todoCommands) show() *cobra.Command {
 	var (
-		full bool
-		cmd  *cobra.Command
+		body, full bool
+		cmd        *cobra.Command
 	)
 
 	cmd = t.operation("show ID", "Show a task (lean unless --full is set)", 1, 1,
 		func(ctx context.Context, c *client.Client, args []string) (any, error) {
 			if !full {
+				if body {
+					return c.ShowBody(ctx, args[0])
+				}
+
 				return c.Show(ctx, args[0])
 			}
 
@@ -45,6 +49,7 @@ func (t todoCommands) show() *cobra.Command {
 				Item: item, Inbox: profile.TodoConsole + "/inbox?decision=" + url.QueryEscape(item.ID),
 			}, nil
 		})
+	cmd.Flags().BoolVar(&body, "body", false, "Include the body")
 	cmd.Flags().BoolVar(&full, "full", false, "Include status, revision, links, comments and history")
 
 	return cmd
@@ -58,9 +63,9 @@ func (t todoCommands) create() *cobra.Command {
 
 	cmd := t.operation("create FILE", "Create a batch of items and their links atomically", 1, 1,
 		func(ctx context.Context, c *client.Client, _ []string) (any, error) {
-			ids, err := c.Create(ctx, items)
+			created, err := c.Create(ctx, items)
 
-			return todoCreated{IDs: ids}, err
+			return todoCreated(created), err
 		})
 	cmd.Long = "Create a batch from a JSON array of items. Use - to read the array from stdin. " +
 		"With one item in the array, --body-file and --acceptance-file give its long text."
@@ -107,13 +112,13 @@ func (t todoCommands) update() *cobra.Command {
 		title, body, acceptance, status, assignee, parent, deferUntil string
 
 		bodyFile, acceptanceFile string
+
+		handoff todoHandoff
 	)
 
 	cmd := t.operation("update ID", "Update task fields (optionally require a matching revision)", 1, 1,
 		func(ctx context.Context, c *client.Client, args []string) (any, error) {
-			updated, err := c.UpdateGated(ctx, args[0], patch)
-
-			return todoUpdated{Rev: updated.Rev, Gate: updated.Gate}, err
+			return c.UpdateGated(ctx, args[0], patch)
 		})
 	flags := cmd.Flags()
 	flags.Int64Var(&rev, "if-rev", 0, "Only update the item at this revision")
@@ -136,6 +141,8 @@ func (t todoCommands) update() *cobra.Command {
 	flags.StringVar(&parent, "parent", "", "Set the parent (empty clears)")
 	flags.StringVar(&deferUntil, "defer-until", "", "Defer until an RFC3339 timestamp")
 	flags.BoolVar(&patch.ClearDefer, "clear-defer", false, "Clear the defer timestamp")
+	flags.Int64Var(&patch.Lease, "lease", 0, "Fencing token from claim (required with a handoff, and only then)")
+	handoff.flags(flags)
 
 	cmd.PreRunE = func(cmd *cobra.Command, _ []string) error {
 		flags := cmd.Flags()
@@ -144,7 +151,20 @@ func (t todoCommands) update() *cobra.Command {
 			return exit.New(exit.Usage, "--defer-until and --clear-defer cannot be combined")
 		}
 
-		if err := todoOneStdin(bodyFile, acceptanceFile, regate); err != nil {
+		if err := todoOneStdin(bodyFile, acceptanceFile, regate, handoff.file); err != nil {
+			return err
+		}
+
+		handsOff := flags.Changed("handoff") || flags.Changed("handoff-file")
+		if flags.Changed("lease") && !handsOff {
+			return exit.New(exit.Usage, "--lease on update requires --handoff or --handoff-file")
+		}
+
+		if err := todoLeaseValid(patch.Lease, 0, handsOff); err != nil {
+			return err
+		}
+
+		if err := handoff.read(cmd, &patch.Handoff); err != nil {
 			return err
 		}
 
@@ -334,7 +354,7 @@ func (t todoCommands) search() *cobra.Command {
 				query = args[0]
 			}
 
-			return c.Search(ctx, query, filter, after)
+			return c.Search(ctx, client.SearchQuery{Query: query, Filter: filter}, after)
 		})
 	todoFilterFlags(cmd.Flags(), &filter)
 	cmd.Flags().IntVar(&after, "after", 0, "Offset for the next page")
@@ -472,12 +492,8 @@ type todoDecision struct {
 }
 
 type todoCreated struct {
-	IDs []string `json:"ids"`
-}
-
-type todoUpdated struct {
-	Rev  int64  `json:"rev"`
-	Gate string `json:"gate,omitempty"`
+	IDs   []string         `json:"ids"`
+	Items []client.Summary `json:"items,omitempty"`
 }
 
 type todoCommented struct {

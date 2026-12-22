@@ -736,8 +736,10 @@ With a key, Todo's refusals say what to do: 401 means the key is unknown, expire
 ```sh
 hep todo ready --env qa --project TODO-10 --labels backend --json
 hep todo claim --env qa --next --project TODO-10 --skills go --json
+hep todo claim --env qa --next --plan TODO-12 --labels repo:hep-cli --body --json
 hep todo claim --env qa TODO-11 --full --json
 hep todo heartbeat --env qa TODO-11 --lease 12
+hep todo heartbeat --env qa TODO-11 --lease 12 --handoff-file handoff.md
 hep todo show --env qa TODO-11 --full
 hep todo done --env qa TODO-11 --lease 12 --discovered found.json --next --project TODO-10 --json
 hep todo done --env qa TODO-11 --lease 12 --pr https://github.com/hepdevorg/hep-cli/pull/151
@@ -751,6 +753,15 @@ with acceptance criteria, answers and a lease. An empty queue is a successful
 Do not make up work from an empty queue. `done --discovered … --next` submits
 the completion, linked discovered work and next claim in one request. If `next`
 is present in that response, use its own `id` and `lease.token`.
+
+`claim`, `show`, `create`, `update` and `done` answer with each item's stable console link (`url`).
+`claim` and `show` also print where the item sits (kind, project, parent, labels, priority,
+revision and references), the notes people added to answers and, on a claim of an item held
+before, how that hold ended with its handoff (`previous`). `--body` adds the item's body.
+
+`--handoff TEXT` or `--handoff-file FILE` (`-` for stdin) on `heartbeat`, `release`, `done` and
+`update` leaves the next claimant what it needs to continue, at most 4,096 bytes. It replaces the
+item's last handoff. `update` needs the claim's `--lease` with it.
 
 ```sh
 hep todo create --env qa batch.json --json
@@ -832,10 +843,12 @@ prints each reference with who added it and when (`refs` in `--json`).
 Use `-` instead of a filename to read JSON from stdin. Use the returned
 decision IDs with `wait` and `show --full`; the `inbox` URL from `ask` or
 `show --full` is where a person answers. There is no CLI command to answer.
+For a gate, `show --full` prints what each option does to the plan and who may answer.
 `wait` is one long poll (up to 60 seconds). Omit `--cursor` to wait from now,
 or pass the returned `cursor` to keep watching without missing events.
 `ready` and `search` use `--after` with the returned `next` for the next page.
-Queue filters are `--project`, `--labels`, `--skills` and `--assignee`.
+Queue filters are `--project`, `--plan`, `--labels`, `--skills` and `--assignee`. `--plan` takes a
+plan or a project and limits the work to it and everything below it.
 
 Read or replace your own Todo email preferences in the signed-in workspace:
 
