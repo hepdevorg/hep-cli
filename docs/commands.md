@@ -1788,9 +1788,7 @@ number, keeps hep's default:
   cost something else. Without one the model counts as free.
 
 `omp --max-cost` stops a run from these prices, so treat it as approximate. It never stops a
-model without a price, does not count what a cancelled request was charged, and can stop late
-for Claude models over Chat Completions, where the gateway does not yet report prompt-cache
-writes apart from plain input.
+model without a price and does not count what a cancelled request was charged.
 
 The extensions have no runtime dependencies and contact only the issuer and the gateway named in
 `profile.json` (https, or http on a loopback host): the issuer's endpoints must be on its
