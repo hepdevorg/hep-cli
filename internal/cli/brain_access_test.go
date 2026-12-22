@@ -562,7 +562,7 @@ func TestBrainRecallStaysARead(t *testing.T) {
 	recall.InheritedFlags().VisitAll(add)
 	slices.Sort(flags)
 
-	want := []string{"as-of", "budget", "env", "json", "kind", "language", "path", "project", "qa"}
+	want := []string{"as-of", "budget", "env", "json", "kind", "language", "path", "project", "qa", "workspace"}
 	if !slices.Equal(flags, want) {
 		t.Errorf("recall takes %q, want %q", flags, want)
 	}

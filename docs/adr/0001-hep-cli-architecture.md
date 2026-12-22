@@ -46,6 +46,7 @@ it serves nothing and holds no shared state.
    | 7 | `waiting` | A person must decide; no hep command can make the decision |
    | 8 | `rejected` | A decision, or what replaced it, refuses the thing waited on (hepos Approvals: changes requested, superseded, withdrawn, evidence invalidated); change it and ask again |
    | 9 | `stale_capture` | An approval covers content the local repository no longer has (a covered path changed since capture); capture and propose again |
+   | 10 | `wrong_workspace` | The credential is for another workspace than the command was told to work in; nothing was sent or written there |
    | 130 | `interrupted` | Cancelled by SIGINT, SIGTERM or SIGHUP |
 
 4. **Credentials.** Secrets (product keys, refresh tokens, the Chat device seat) live in the

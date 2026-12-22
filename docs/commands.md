@@ -89,6 +89,22 @@ refused. A personal key acts for its owner within its grants. An automation key
 cannot attest. For actions requiring a live sign-in, unset `HEP_BRAIN_API_KEY` and remove any
 stored copy with `hep key remove brain` in the same environment.
 
+#### Naming the workspace
+
+`--workspace ID` on any `hep brain` command makes sure it works only in that workspace, for
+example when a program chose the workspace and another terminal could switch it meanwhile:
+
+```sh
+hep brain capture --stdin --compare --workspace 60000000-0000-4000-8000-000000000001
+```
+
+hep asks Brain which workspace the credential it is about to use (key or sign-in) is for, and asks
+again whenever it renews the token. For another workspace it stops with exit 10
+(`wrong_workspace`), sends no content there and writes no file. After a switch in the middle of a
+command, the requests before it went to the workspace you named. If Brain does not confirm the
+workspace, hep does not continue (exit 5 or 1); a scoped key needs `brain.read`. The option takes
+an ID, not a name: see `hep workspaces list --json`. It does not work with `HEP_BRAIN_RENDER_TOKEN`.
+
 ### Search Brain
 
 ```sh
@@ -1822,6 +1838,7 @@ first too: a hep older than this one cannot remove them (it keeps the record and
 | 7 | `waiting` | A person must decide; no hep command can |
 | 8 | `rejected` | Changes requested, superseded, withdrawn or evidence invalidated; change and ask again |
 | 9 | `stale_capture` | An approval covers content your `HEAD` no longer has; capture and propose again |
+| 10 | `wrong_workspace` | The credential is for another workspace than `--workspace` names; nothing was sent or written there |
 | 130 | `interrupted` | Cancelled |
 
 With `--json`, errors are printed to stderr as `{"error":{"code":"<name>","message":"…"}}`.

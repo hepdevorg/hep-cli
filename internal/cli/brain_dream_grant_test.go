@@ -72,7 +72,9 @@ type dreamFixture struct {
 	// refuseBrain, once models are read, moves hep's and the issuer's clocks
 	// past every cached token and makes the issuer refuse Brain tokens.
 	refuseBrain atomic.Bool
-	later       atomic.Int64
+	// before runs before the answer to a request.
+	before map[string]func()
+	later  atomic.Int64
 
 	brain, gateway, accounts                    atomic.Int64
 	runs, creates, lists, revokes               atomic.Int64
@@ -152,7 +154,13 @@ func newDreamFixture(t *testing.T) *dreamFixture {
 
 		w.Header().Set("Content-Type", "application/json")
 
+		if before := d.before[r.Method+" "+r.URL.Path]; before != nil {
+			before()
+		}
+
 		switch r.Method + " " + r.URL.Path {
+		case "GET /v1/workspace":
+			fmt.Fprint(w, `{"id":"`+acmeWorkspace+`"}`)
 		case "POST /v1/dream-policy":
 			fmt.Fprint(w, dreamPolicy)
 		case "GET /v1/scopes":
@@ -187,6 +195,10 @@ func newDreamFixture(t *testing.T) *dreamFixture {
 		}
 
 		w.Header().Set("Content-Type", "application/json")
+
+		if before := d.before[r.Method+" "+r.URL.Path]; before != nil {
+			before()
+		}
 
 		switch r.URL.Path {
 		case dreamWorkspace + "/provider-connections":
@@ -241,7 +253,13 @@ func newDreamFixture(t *testing.T) *dreamFixture {
 
 		w.Header().Set("Content-Type", "application/json")
 
+		if before := d.before[r.Method+" "+r.URL.Path]; before != nil {
+			before()
+		}
+
 		switch path := strings.TrimPrefix(r.URL.Path, "/v1"); {
+		case r.Method == http.MethodGet && path == "/me/workspaces":
+			fmt.Fprint(w, workspacesJSON)
 		case r.Method == http.MethodPost && path == grants:
 			d.creates.Add(1)
 			setString(&d.createBody, string(body))
@@ -293,6 +311,98 @@ func newDreamFixture(t *testing.T) *dreamFixture {
 	f.accountsURL = accounts.URL
 
 	return d
+}
+
+// switchAt makes another terminal switch the workspace during the first such
+// request; switched is how often it did.
+func (d *dreamFixture) switchAt(request string) (switched *atomic.Int64) {
+	switched = &atomic.Int64{}
+	d.before = map[string]func(){request: func() {
+		if switched.Add(1) > 1 {
+			return
+		}
+
+		if _, stderr, code := d.run("", "workspaces", "use", betaWorkspace); code != 0 {
+			d.t.Errorf("workspaces use = %d, %s", code, stderr)
+		}
+	}}
+
+	return switched
+}
+
+// TestBrainDreamNotStartedAfterAWorkspaceSwitch: wherever the switch falls
+// before the start request, hep says that nothing started, and why.
+func TestBrainDreamNotStartedAfterAWorkspaceSwitch(t *testing.T) {
+	t.Parallel()
+
+	const grants = "POST /v1" + dreamWorkspace + "/run-grants"
+
+	for name, tc := range map[string]struct {
+		at      string
+		revokes int64
+	}{
+		"before Gateway":        {at: "GET /v1/scopes"},
+		"before the permission": {at: "GET " + dreamWorkspace + "/provider-connections/" + dreamOpenKey + "/models"},
+		"before the start":      {at: grants, revokes: 1},
+	} {
+		for _, expected := range []bool{true, false} {
+			t.Run(fmt.Sprintf("%s expected=%t", name, expected), func(t *testing.T) {
+				t.Parallel()
+
+				d := newDreamFixture(t)
+				switched := d.switchAt(tc.at)
+
+				want, args := exit.Auth, []string(nil)
+				if expected {
+					want, args = exit.WrongWorkspace, []string{"--workspace", acmeWorkspace}
+				}
+
+				_, stderr, code := d.launch("2\n\n\nstart\n", args...)
+				if code != int(want) || strings.Contains(stderr, "don't know") {
+					t.Errorf("exit %d, want %d: %s", code, want, stderr)
+				}
+
+				if switched.Load() != 1 || d.runs.Load() != 0 || d.revokes.Load() != tc.revokes {
+					t.Errorf("sent %d starts, withdrew %d permissions", d.runs.Load(), d.revokes.Load())
+				}
+
+				if tc.revokes == 1 && (!strings.Contains(stderr, "The run was not started: ") ||
+					!strings.Contains(stderr, "Your permission was withdrawn; nothing was charged.")) {
+					t.Errorf("stderr = %s", stderr)
+				}
+			})
+		}
+	}
+}
+
+// TestBrainDreamRefusedTokenIsNotAStart: Brain refuses the start's token, and
+// the sign-in has left the workspace before hep can get another one.
+func TestBrainDreamRefusedTokenIsNotAStart(t *testing.T) {
+	t.Parallel()
+
+	d := newDreamFixture(t)
+	setString(&d.start, "401 invalid_token")
+	d.switchAt("POST /v1/dream-run")
+
+	_, stderr, code := d.launch("2\n\n\nstart\n", "--workspace", acmeWorkspace)
+	if code != int(exit.WrongWorkspace) || !strings.Contains(stderr, "The run was not started: ") ||
+		d.runs.Load() != 1 || d.revokes.Load() != 1 {
+		t.Errorf("exit %d after %d starts, %d withdrawals: %s", code, d.runs.Load(), d.revokes.Load(), stderr)
+	}
+}
+
+func TestBrainDreamStopAfterAWorkspaceSwitch(t *testing.T) {
+	t.Parallel()
+
+	d := newDreamFixture(t)
+	setString(&d.history, `{"runs":[`+dreamHistoryItem(dreamRunID, dreamPerson, dreamGrantID, "running")+`]}`)
+	d.switchAt("POST /v1/dream-history")
+
+	_, stderr, code := d.run("", "brain", "dream-stop", dreamRunID, "--scope", "/projects/checkout", "--yes",
+		"--workspace", acmeWorkspace)
+	if code != int(exit.WrongWorkspace) || d.revokes.Load() != 0 {
+		t.Errorf("exit %d, %d withdrawals: %s", code, d.revokes.Load(), stderr)
+	}
 }
 
 func dreamGrant(id, state, operation string) string {

@@ -2,6 +2,7 @@ package cli
 
 import (
 	"bytes"
+	"cmp"
 	"context"
 	"errors"
 	"fmt"
@@ -429,6 +430,11 @@ func (c *brainCheckoutFS) committedChanges(
 func (c *brainCommands) syncRun(cmd *cobra.Command, token string, renderOnly bool) (*brainRun, error) {
 	if !renderOnly {
 		return c.run(cmd)
+	}
+
+	if workspace, err := c.expectedWorkspace(cmd); err != nil || workspace != "" {
+		return nil, cmp.Or(err, exit.New(exit.Usage, "a render credential names no workspace to check; unset "+
+			brainRenderVariable+" or leave out --workspace"))
 	}
 
 	if token == "" || strings.ContainsFunc(token, func(r rune) bool { return r <= ' ' || r >= 0x7f }) {
