@@ -2177,3 +2177,59 @@ func TestGatewayInstallWarnsGroupWritableHep(t *testing.T) {
 		t.Fatalf("settings lack the helper:\n%s", body)
 	}
 }
+
+// TestGatewayInstallNamesHomebrewLink: an install made before hep named
+// Homebrew's link, whose helper the person then pointed at that link, is
+// taken over without --force and is no longer reported as modified
+// (hep-cli#177).
+func TestGatewayInstallNamesHomebrewLink(t *testing.T) {
+	t.Parallel()
+
+	f := newFixture(t)
+	prefix := privateDir(t)
+	link := filepath.Join(prefix, "bin", "hep")
+	f.self = filepath.Join(prefix, "Cellar", "hep", "0.1.11", "bin", "hep")
+	writeExecutable(t, f.self)
+
+	helper := func(path string) string { return `"apiKeyHelper": "` + path + " gateway token" }
+
+	f.installClaudeKey()
+
+	body := f.read(claudeSettings)
+	if !strings.Contains(body, helper(f.self)) {
+		t.Fatalf("settings lack the versioned helper:\n%s", body)
+	}
+
+	if err := os.Mkdir(filepath.Dir(link), 0o700); err != nil {
+		t.Fatal(err)
+	}
+
+	if err := os.Symlink("../Cellar/hep/0.1.11/bin/hep", link); err != nil {
+		t.Fatal(err)
+	}
+
+	f.write(claudeSettings, strings.Replace(body, helper(f.self), helper(link), 1))
+
+	if stdout, _, _ := f.run("", "status"); !strings.Contains(stdout, "modified: ") {
+		t.Fatalf("status before the install = %q; want the edit", stdout)
+	}
+
+	f.installClaudeKey()
+
+	if body = f.read(claudeSettings); !strings.Contains(body, helper(link)) {
+		t.Fatalf("settings lack the link:\n%s", body)
+	}
+
+	if stdout, _, _ := f.run("", "status"); strings.Contains(stdout, "modified: ") {
+		t.Fatalf("status after the install = %q; want no edit", stdout)
+	}
+
+	// Any other edit still needs --force.
+	f.write(claudeSettings, strings.Replace(f.read(claudeSettings), helper(link), helper("/elsewhere/hep"), 1))
+
+	_, stderr, code := f.run(testKey, "install", "gateway", "--auth", "key", "--key-stdin", "--yes", "--harness",
+		"claude-code")
+	if code == 0 || !strings.Contains(stderr, "apiKeyHelper (edited)") {
+		t.Fatalf("install over another edit = %d, %q; want it refused", code, stderr)
+	}
+}

@@ -322,7 +322,11 @@ func planFile(
 		if managed {
 			value.Previous, value.Prune = prior.Previous, prior.Prune
 			if (!present || digest(current) != prior.Hash) && !force && !value.yields() {
-				*found = append(*found, describe(path, value)+" (edited)")
+				// An edit to what hep writes now overwrites nothing.
+				desired, err := canonical(value, item.Value)
+				if !present || err != nil || !bytes.Equal(desired, current) {
+					*found = append(*found, describe(path, value)+" (edited)")
+				}
 			}
 		} else {
 			if present && item.Secret && !force {

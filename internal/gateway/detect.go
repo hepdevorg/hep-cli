@@ -8,6 +8,7 @@ import (
 	"os/user"
 	"path/filepath"
 	"regexp"
+	"slices"
 	"strconv"
 	"strings"
 	"syscall"
@@ -187,20 +188,97 @@ func LookPath(source config.Source, name string) (string, bool) {
 }
 
 // HepCommand is how a harness should run this hep: its absolute path, with
-// symlinks resolved (shell-quoted for helpers that run through a shell). It
-// is never the bare name "hep", whose PATH lookup hep cannot vouch for. It
-// refuses (exit Blocked) a program another local user could replace before a
-// harness next runs it, and warns about one a group could (see checkSelf).
+// symlinks resolved (shell-quoted for helpers that run through a shell), or
+// the link Homebrew keeps to it, since an upgrade deletes the version it
+// resolves to. It is never the bare name "hep", whose PATH lookup hep cannot
+// vouch for. It refuses (exit Blocked) a program another local user could
+// replace before a harness next runs it, and warns about one a group could
+// (see checkSelf).
 func HepCommand(source config.Source, self string) (shell, path string, warnings []string, err error) {
 	if resolved, err := filepath.EvalSymlinks(self); err == nil {
 		self = resolved
 	}
 
-	if warnings, err = checkSelf(source, self); err != nil {
+	groupWritable, err := checkSelf(source, self)
+	if err != nil {
 		return "", "", nil, err
 	}
 
+	if link, linkWritable := homebrewLink(self); link != "" {
+		self = link
+
+		for _, writable := range linkWritable {
+			if !slices.Contains(groupWritable, writable) {
+				groupWritable = append(groupWritable, writable)
+			}
+		}
+	}
+
+	for _, writable := range groupWritable {
+		warnings = append(warnings, writable+", whose members can replace the hep your harness settings run; "+
+			"install hep in a directory only you can write (for example ~/.local/bin) to avoid that")
+	}
+
 	return ShellQuote(self), self, warnings, nil
+}
+
+// homebrewLink is Homebrew's link in <prefix>/bin to self, a resolved
+// <prefix>/Cellar/<formula>/<version>/bin/<name>, and what CheckChain says a
+// group can write above it. It is "" for any other path, and when that link
+// does not lead straight to self or another local user could change it.
+func homebrewLink(self string) (link string, groupWritable []string) {
+	cellar, prefix := self, ""
+	for range 4 {
+		cellar = filepath.Dir(cellar)
+	}
+
+	if prefix = filepath.Dir(cellar); filepath.Base(cellar) != "Cellar" {
+		return "", nil
+	}
+
+	bin := filepath.Join(prefix, "bin")
+	if resolved, err := filepath.EvalSymlinks(bin); err != nil || resolved != bin {
+		return "", nil
+	}
+
+	link = filepath.Join(bin, filepath.Base(self))
+
+	target, err := os.Readlink(link)
+	if err != nil {
+		return "", nil
+	}
+
+	if !filepath.IsAbs(target) {
+		target = filepath.Join(bin, target)
+	}
+
+	if filepath.Clean(target) != self || !ownedByUserOrRoot(link) {
+		return "", nil
+	}
+
+	groupWritable, reason := CheckChain(bin)
+	if reason != "" {
+		return "", nil
+	}
+
+	return link, groupWritable
+}
+
+// ownedByUserOrRoot reports whether path itself, not what it links to,
+// belongs to you or root.
+func ownedByUserOrRoot(path string) bool {
+	info, err := os.Lstat(path)
+	if err != nil {
+		return false
+	}
+
+	stat, ok := info.Sys().(*syscall.Stat_t)
+
+	return ok && userOrRoot(stat)
+}
+
+func userOrRoot(stat *syscall.Stat_t) bool {
+	return int(stat.Uid) == os.Getuid() || stat.Uid == 0
 }
 
 // checkSelf refuses a hep executable (symlinks resolved) that another local
@@ -209,7 +287,7 @@ func HepCommand(source config.Source, self string) (shell, path string, warnings
 // others or below a directory that is (a shared temporary directory: once a
 // cleaner removes yours, anyone can recreate it); or one where the file or a
 // directory up to / is owned by another user than you or root. Where those
-// are group-writable instead it returns warnings naming the path and group
+// are group-writable instead it returns those, naming the path and group
 // (a Homebrew /usr/local/bin is admin-writable, and admins can sudo anyway).
 func checkSelf(source config.Source, self string) ([]string, error) {
 	refuse := func(reason string) error {
@@ -248,13 +326,7 @@ func checkSelf(source config.Source, self string) ([]string, error) {
 		return nil, refuse(reason)
 	}
 
-	var warnings []string
-	for _, writable := range groupWritable {
-		warnings = append(warnings, writable+", whose members can replace the hep your harness settings run; "+
-			"install hep in a directory only you can write (for example ~/.local/bin) to avoid that")
-	}
-
-	return warnings, nil
+	return groupWritable, nil
 }
 
 // CheckChain checks path and every directory above it up to / (no symlinks:
@@ -269,7 +341,7 @@ func CheckChain(path string) (groupWritable []string, reason string) {
 		}
 
 		stat, ok := info.Sys().(*syscall.Stat_t)
-		if !ok || (int(stat.Uid) != os.Getuid() && stat.Uid != 0) {
+		if !ok || !userOrRoot(stat) {
 			return nil, path + " is owned by another user"
 		}
 

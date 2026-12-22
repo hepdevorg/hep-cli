@@ -232,3 +232,131 @@ func TestHepCommandAcceptsPrivateExecutable(t *testing.T) {
 		}
 	}
 }
+
+// placeBrew places hep as Homebrew does: below its version in the Cellar,
+// with a relative link in the prefix's bin. It returns both paths.
+func placeBrew(t *testing.T, root, version string) (self, link string) {
+	t.Helper()
+
+	rel := filepath.Join("Cellar", "hep", version, "bin", "hep")
+	self = placeHep(t, root, rel)
+	link = filepath.Join(root, "bin", "hep")
+
+	if err := os.RemoveAll(link); err != nil {
+		t.Fatal(err)
+	}
+
+	symlink(t, filepath.Join("..", rel), link)
+
+	return self, link
+}
+
+// HepCommand names a Homebrew install by its link in bin, which still runs
+// hep after an upgrade deletes the version that wrote it (hep-cli#177).
+func TestHepCommandNamesHomebrewLink(t *testing.T) {
+	t.Parallel()
+
+	root := privateTestDir(t)
+	self, link := placeBrew(t, root, "0.1.11")
+
+	for _, run := range []string{self, link} {
+		shell, path, warnings, err := HepCommand(config.Source{"PATH": ""}, run)
+		if err != nil || shell != link || path != link || len(warnings) != 0 {
+			t.Fatalf("HepCommand(%s) = %q, %q, %q, %v; want %s", run, shell, path, warnings, err, link)
+		}
+	}
+
+	upgraded, _ := placeBrew(t, root, "0.1.16")
+	if err := os.RemoveAll(filepath.Join(root, "Cellar", "hep", "0.1.11")); err != nil {
+		t.Fatal(err)
+	}
+
+	if got, err := filepath.EvalSymlinks(link); err != nil || got != upgraded {
+		t.Fatalf("after an upgrade %s runs %q, %v; want %s", link, got, err, upgraded)
+	}
+}
+
+// HepCommand keeps the versioned path when Homebrew's link is missing, is
+// not this hep, or could be changed by another local user.
+func TestHepCommandIgnoresOtherLinks(t *testing.T) {
+	t.Parallel()
+
+	for name, change := range map[string]func(t *testing.T, root, link string){
+		"unlinked": func(*testing.T, string, string) {},
+		"another program": func(t *testing.T, root, _ string) {
+			t.Helper()
+			placeHep(t, root, "bin/hep")
+		},
+		"another version": func(t *testing.T, root, link string) {
+			t.Helper()
+			symlink(t, placeHep(t, root, "Cellar/hep/0.1.16/bin/hep"), link)
+		},
+		"through another link": func(t *testing.T, root, link string) {
+			t.Helper()
+			symlink(t, "../Cellar/hep/0.1.11/bin/hep", filepath.Join(root, "shared", "hep"))
+			chmod(t, filepath.Join(root, "shared"), 0o777)
+			symlink(t, "../shared/hep", link)
+		},
+		"bin is a link": func(t *testing.T, root, _ string) {
+			t.Helper()
+			symlink(t, "../Cellar/hep/0.1.11/bin/hep", filepath.Join(root, "elsewhere", "hep"))
+			symlink(t, "elsewhere", filepath.Join(root, "bin"))
+		},
+		"writable by others": func(t *testing.T, root, link string) {
+			t.Helper()
+			symlink(t, "../Cellar/hep/0.1.11/bin/hep", link)
+			chmod(t, filepath.Dir(link), 0o777)
+		},
+	} {
+		t.Run(name, func(t *testing.T) {
+			t.Parallel()
+
+			root := privateTestDir(t)
+			self, link := placeBrew(t, root, "0.1.11")
+
+			if err := os.RemoveAll(filepath.Dir(link)); err != nil {
+				t.Fatal(err)
+			}
+
+			change(t, root, link)
+
+			_, path, _, err := HepCommand(config.Source{"PATH": ""}, self)
+			if err != nil || path != self {
+				t.Fatalf("HepCommand(%s) = %q, %v; want the same path", self, path, err)
+			}
+		})
+	}
+}
+
+// HepCommand warns about each directory a group can write on the way to
+// Homebrew's link and to the program, naming a shared one once.
+func TestHepCommandWarnsForHomebrewLink(t *testing.T) {
+	t.Parallel()
+
+	root := privateTestDir(t)
+	self, link := placeBrew(t, root, "0.1.11")
+
+	writable := []string{root, filepath.Dir(link), filepath.Join(root, "Cellar")}
+	for _, dir := range writable {
+		chmod(t, dir, 0o770)
+	}
+
+	_, path, warnings, err := HepCommand(config.Source{"PATH": ""}, self)
+	if err != nil || path != link || len(warnings) != len(writable) {
+		t.Fatalf(
+			"HepCommand(%s) = %q, %q, %v; want %s with %d warnings",
+			self,
+			path,
+			warnings,
+			err,
+			link,
+			len(writable),
+		)
+	}
+
+	for _, dir := range writable {
+		if !strings.Contains(strings.Join(warnings, "\n"), dir+" is writable by group ") {
+			t.Errorf("warnings %q do not name %s", warnings, dir)
+		}
+	}
+}
