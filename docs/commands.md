@@ -1175,7 +1175,9 @@ Shows what is yours to look at in the selected workspace, with a console link fo
 - **Spending**: what hepos Gateway charged for your own requests this calendar month (UTC), your
   own budgets, and how much of a budget shared with your workspace is used (rounded up to 5%).
   Today's amount (UTC) is part of the month's. A Gateway that does not tell it yet shows it only
-  if you have a daily budget of your own.
+  if you have a daily budget of your own. BYOK is what your requests on your own connections and on
+  the workspace's key cost, as an estimate; hepos does not charge it. See
+  [what the amounts mean](#what-the-amounts-mean).
 - **Approvals**: how many proposals you can decide now and have not.
 - **Brain**: how many current shared entries you can read, how many items need attention, and how
   many shared entries changed in the last 7 days. Suspended, contested and quarantined items need
@@ -1217,7 +1219,42 @@ the sections `spending`, `approvals`, `brain` and `todo`. Each section has a `st
   known charge: `unpriced_requests` counts those of the month, `today_unpriced_requests` today's
   and `unpriced_requests` in a budget of your own that budget's. In `budgets`, `kind` is `own` or
   `shared` and `period` is `day`, `week`, `month` or `lifetime`.
+- `spending.usage` is the Gateway's own record of what you used, in its own names: `month`, `today`
+  (UTC), up to 5 `models` and the rest in `other_models`. Each has `requests`, tokens as
+  `{count, unknown}` and amounts as `{micros, unknown}` (1,000,000 micros is 1 dollar). `unknown` is
+  how many requests have no such number: `{0, 12}` is "not known for 12 requests", not zero.
+  `cached_input_tokens` is a part of `input_tokens`. A model that two payers paid for is there
+  twice, with another `paid_by`. `usage` is left out when the Gateway does not send it or hep
+  cannot read it.
 - Titles and names are untrusted text. hep shortens them and removes control characters.
+
+#### What the amounts mean
+
+```text
+Spending   today: hepos $0.00 · BYOK ~$4.75
+           month: hepos $0.12 · BYOK ~$48.20+
+           1,450 requests · 92.2M+ tokens · top gpt-5.4
+           ~ estimate at list price · + at least this much
+```
+
+- **hepos** is what hepos charged you. In JSON: `today_usd`, `month_usd` and `usage.*.charged`.
+- **BYOK** adds your own connections and the workspace's key. It is never part of the hepos amount,
+  and there is no BYOK part when no such request cost anything. JSON keeps the two apart:
+  `own_connection_*` and `workspace_key_*`.
+- `~` marks an estimate: the known cost where there is one, else the tokens at the model's list
+  price. A subscription is not billed that way. In JSON an `_estimate` already includes the `_cost`
+  beside it: never add them.
+- `+` means at least this much: some requests have no known cost, or no known number of tokens.
+  `cost not known` means that none has a known cost; `cost not known for 5 requests` that the
+  others cost nothing, or are paid for in another way.
+- `since Dec 10` means that the Gateway's records of what you used start then. What hepos charged
+  is still for the whole month.
+
+#### Colors
+
+On a terminal the text has colors and an emoji for each section. It is plain when the output goes
+elsewhere, `NO_COLOR` is set, `TERM` is `dumb` or the locale is not UTF-8. `--json` is never
+colored.
 
 A printed report exits `0`, also when sections failed. Invalid flags exit `2`; an interruption
 exits `130`.
