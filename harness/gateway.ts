@@ -108,6 +108,32 @@ export type GatewayModel = ModelFacts & {
   readonly reasoning: boolean;
 };
 
+/** USD settled in a period, and how many of its requests have no known charge. */
+export type Spent = {
+  readonly usd: number;
+  readonly unknown: number;
+};
+
+export type BudgetPeriod = "day" | "week" | "month" | "lifetime";
+
+/**
+ * A budget that limits the person's requests: their own, or one they share
+ * with the workspace, of which the gateway tells only the share left, rounded
+ * down to 5 points. `resetsAt` is in epoch milliseconds, absent for a budget
+ * that never resets.
+ */
+export type SpendingBudget = { readonly period: BudgetPeriod; readonly resetsAt?: number } & (
+  | { readonly shared: false; readonly limitUSD: number; readonly spent: Spent }
+  | { readonly shared: true; readonly remainingPercent: number }
+);
+
+/** What the person's settled requests cost this calendar month (UTC), and their budgets. */
+export type Spending = {
+  readonly resetsAt: number;
+  readonly spent: Spent;
+  readonly budgets: readonly SpendingBudget[];
+};
+
 /** Claims read from the access token for display only (never verified here). */
 export type Claims = {
   readonly sub?: string;
@@ -167,6 +193,8 @@ export type Gateway = {
   refresh(refreshToken: string, signal?: AbortSignal): Promise<Tokens>;
   revoke(refreshToken: string, signal?: AbortSignal): Promise<void>;
   models(accessToken: string, signal?: AbortSignal): Promise<GatewayModel[]>;
+  /** The person's own spending, or null from a gateway too old to tell. */
+  spending(accessToken: string, signal?: AbortSignal): Promise<Spending | null>;
   /** Records in status_file who the access token signs in (a harness switched accounts). */
   signedIn(accessToken: string): Promise<void>;
   /** Records in status_file that the harness holds no sign-in; nothing is revoked. */
@@ -183,6 +211,8 @@ const browserTimeoutMs = 300_000;
 const scope = "openid profile email";
 const resource = "hepg-data";
 const requestTimeoutMs = 15_000;
+/** Spending is a side note: the harness never waits long for it. */
+const spendingTimeoutMs = 3_000;
 const tokenBodyLimit = 64 << 10;
 const modelBodyLimit = 8 << 20;
 // The issuer's polling interval is held to [1 s, 60 s] and an access token's
@@ -199,6 +229,7 @@ const userCodePattern = /^[A-Z0-9-]{1,32}$/;
 const harnesses: readonly Harness[] = ["omp", "pi", "opencode"];
 /** The model IDs a harness configuration can hold (hep's Go validModelID). */
 export const validModelID = /^[A-Za-z0-9._:/@+-]{1,128}$/;
+const budgetPeriods: readonly BudgetPeriod[] = ["day", "week", "month", "lifetime"];
 const oauthErrorCode = /^[a-z_]{1,64}$/;
 // Far above any real model: a larger number is a broken listing, not a fact.
 const maxOutputTokens = 100_000_000;
@@ -1028,7 +1059,67 @@ export function createGateway(profile: Profile, options: GatewayOptions = {}): G
 
       return models;
     },
+
+    async spending(accessToken, signal) {
+      const timeout = AbortSignal.timeout(spendingTimeoutMs);
+      const reply = await call(
+        new URL("/v1/session/spending", profile.gateway),
+        {
+          headers: {
+            Accept: "application/json",
+            Authorization: `Bearer ${accessToken}`,
+            "X-Harness-ID": profile.harness,
+          },
+        },
+        tokenBodyLimit,
+        signal ? AbortSignal.any([signal, timeout]) : timeout,
+      );
+
+      if (reply.status === 404) return null;
+
+      if (reply.status !== 200) {
+        throw new GatewayError("http", `hepos Gateway: reading spending at ${profile.gateway} failed (HTTP ${String(reply.status)})`);
+      }
+
+      return readSpending(reply.body);
+    },
   };
+}
+
+function readSpending(body: unknown): Spending {
+  const invalid = () => new GatewayError("protocol", "hepos Gateway: the gateway answered invalid spending");
+  const count = (value: unknown): number => {
+    if (typeof value !== "number" || !Number.isSafeInteger(value) || value < 0) throw invalid();
+
+    return value;
+  };
+  const time = (value: unknown): number => {
+    const at = typeof value === "string" ? Date.parse(value) : NaN;
+    if (Number.isNaN(at)) throw invalid();
+
+    return at;
+  };
+  const spent = (value: unknown): Spent => {
+    if (!isRecord(value)) throw invalid();
+
+    return { usd: count(value.micros) / 1_000_000, unknown: count(value.unknown) };
+  };
+  const budget = (value: unknown): SpendingBudget => {
+    if (!isRecord(value)) throw invalid();
+
+    const period = budgetPeriods.find((known) => known === value.period);
+    if (period === undefined) throw invalid();
+
+    const window = { period, ...(value.resets_at === undefined ? {} : { resetsAt: time(value.resets_at) }) };
+
+    return value.shared === true
+      ? { ...window, shared: true, remainingPercent: Math.min(count(value.remaining_percent), 100) }
+      : { ...window, shared: false, limitUSD: count(value.limit_micros) / 1_000_000, spent: spent(value.spent) };
+  };
+
+  if (!isRecord(body) || !Array.isArray(body.budgets)) throw invalid();
+
+  return { resetsAt: time(body.resets_at), spent: spent(body.spent), budgets: body.budgets.map(budget) };
 }
 
 /** How a harness lets the person finish a browser sign-in by hand. */

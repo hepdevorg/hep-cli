@@ -1920,6 +1920,21 @@ number, keeps hep's default:
 `omp --max-cost` stops a run from these prices, so treat it as approximate. It never stops a
 model without a price and does not count what a cancelled request was charged.
 
+In omp, `omp usage` and `/usage` show your hepos Gateway spending:
+
+- What your own requests cost this calendar month (UTC), or your own budgets with what you
+  spent of each. Requests on your harness sign-ins and personal keys count.
+- How much is left of a budget you share with your workspace, rounded down to 5%. You never see
+  its amount, its name or what anyone else spent.
+- Amounts are approximate: requests still running or settling are not counted.
+
+omp asks the gateway at most once a minute and waits at most three seconds. If the gateway does
+not offer this yet or does not answer, omp says there is no usage data and works as before.
+
+omp's status line shows only your daily and weekly budgets, and only when it includes omp's
+**Plan usage** item, which its default layout leaves out. omp does not show monthly budgets or
+plain spending there. Pi and OpenCode have no place for a provider's usage.
+
 The extensions have no runtime dependencies and contact only the issuer and the gateway named in
 `profile.json` (https, or http on a loopback host): the issuer's endpoints must be on its
 origin, redirects are refused, every request is bounded, and no token reaches an error, a log

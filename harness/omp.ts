@@ -7,11 +7,24 @@
 
 import type { ExtensionAPI, ProviderConfig, ProviderModelConfig } from "@oh-my-pi/pi-coding-agent";
 
-import { claudeThinking, createGateway, finishBrowserLogin, type Gateway, type GatewayModel, loadProfile, outputLimit } from "./gateway.ts";
+import {
+  claudeThinking,
+  createGateway,
+  finishBrowserLogin,
+  type Gateway,
+  type GatewayModel,
+  loadProfile,
+  outputLimit,
+  type Spending,
+  type SpendingBudget,
+  type Spent,
+} from "./gateway.ts";
 
 const defaultContextWindow = 128_000;
 // omp refreshes once `expires` is less than 60 s away (OAUTH_REFRESH_SKEW_MS).
 const ompRefreshSkewMs = 60_000;
+/** omp asks the gateway for spending at most this often, however often the person does. */
+const spendingCacheMs = 60_000;
 
 export default function heposGateway(pi: ExtensionAPI): void {
   register(pi, createGateway(loadProfile(new URL("./profile.json", import.meta.url))));
@@ -76,6 +89,19 @@ export function register(pi: Pick<ExtensionAPI, "registerProvider">, gateway: Ga
 
       return (await gateway.models(apiKey)).map(ompModel);
     },
+    usage: {
+      id: gateway.profile.provider,
+      minRefreshIntervalMs: spendingCacheMs,
+      failureBackoffMs: spendingCacheMs,
+      // omp reads null or an error as "no usage data".
+      async fetchUsage({ provider, credential, signal }) {
+        if (credential.accessToken === undefined) return null;
+
+        const spending = await gateway.spending(credential.accessToken, signal);
+
+        return spending && ompUsage(spending, provider, gateway.profile.name);
+      },
+    },
   };
 
   pi.registerProvider(gateway.profile.provider, config);
@@ -99,6 +125,87 @@ export function ompModel(model: GatewayModel): ProviderModelConfig {
     contextWindow,
     maxTokens: outputLimit(model, contextWindow),
   };
+}
+
+type UsageReport = NonNullable<Awaited<ReturnType<NonNullable<ProviderConfig["usage"]>["fetchUsage"]>>>;
+type UsageLimit = UsageReport["limits"][number];
+
+// omp's status line shows windows by these IDs: today's and this week's.
+const windows = {
+  day: { id: "1d", label: "today" },
+  week: { id: "7d", label: "this week" },
+  month: { id: "monthly", label: "this month" },
+  lifetime: { id: "lifetime", label: "all time" },
+};
+
+/** The person's spending as omp shows a provider's usage. */
+export function ompUsage(spending: Spending, provider: string, name: string): UsageReport {
+  const limits = spending.budgets.map((budget, index) => budgetLimit(budget, provider, index));
+
+  // An own monthly budget already says what the month cost.
+  if (!spending.budgets.some((budget) => !budget.shared && budget.period === "month")) {
+    limits.unshift({
+      id: `${provider}:month`,
+      label: `Your spend ${windows.month.label}`,
+      scope: { provider, windowId: windows.month.id },
+      window: { id: windows.month.id, label: windows.month.label, resetsAt: spending.resetsAt },
+      amount: { unit: "usd", used: spending.spent.usd },
+      status: "ok",
+      notes: unknownCharges(spending.spent),
+    });
+  }
+
+  return {
+    provider,
+    fetchedAt: Date.now(),
+    limits,
+    notes: [name, "Approximate: running requests not counted"],
+  };
+}
+
+function budgetLimit(budget: SpendingBudget, provider: string, index: number): UsageLimit {
+  const { id, label } = windows[budget.period];
+  const base = {
+    id: `${provider}:budget:${String(index)}`,
+    window: { id, label, ...(budget.resetsAt === undefined ? {} : { resetsAt: budget.resetsAt }) },
+  };
+
+  if (budget.shared) {
+    // 0 means under 5% left. Told as none left, omp would call the person's
+    // shorter budgets blocked too.
+    const left = Math.max(budget.remainingPercent, 5);
+
+    return {
+      ...base,
+      label: `Shared budget ${label}`,
+      scope: { provider, windowId: id, shared: true },
+      amount: { unit: "percent", usedFraction: (100 - left) / 100, remainingFraction: left / 100 },
+      status: left <= 10 ? "warning" : "ok",
+      notes: [budget.remainingPercent === 0 ? "Less than 5% left, or none" : "Share left is rounded down to 5%"],
+    };
+  }
+
+  // A zero budget admits nothing, so it is used up from the start.
+  const used = budget.limitUSD === 0 ? 1 : budget.spent.usd / budget.limitUSD;
+
+  return {
+    ...base,
+    label: `Your budget ${label}`,
+    scope: { provider, windowId: id },
+    amount: { unit: "usd", used: budget.spent.usd, limit: budget.limitUSD, usedFraction: used, remainingFraction: Math.max(0, 1 - used) },
+    status: used >= 1 ? "exhausted" : used >= 0.9 ? "warning" : "ok",
+    notes: [...(used >= 1 ? ["Limit reached: new requests may be refused until it resets"] : []), ...unknownCharges(budget.spent)],
+  };
+}
+
+function unknownCharges(spent: Spent): string[] {
+  if (spent.unknown === 0) return [];
+
+  return [
+    spent.unknown === 1
+      ? "1 request without a known charge is not included"
+      : `${String(spent.unknown)} requests without a known charge are not included`,
+  ];
 }
 
 type Thinking = NonNullable<ProviderModelConfig["thinking"]>;

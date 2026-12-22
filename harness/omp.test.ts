@@ -246,3 +246,131 @@ void test("Messages models use the thinking form their Claude version takes", ()
   assert.deepEqual(messages("glm-6", ["none", "high"]), ["anthropic-adaptive", "high", { disabledThinking: "disabled" }]);
   assert.deepEqual(messages("claude-opus-5.5", ["none", "high"]), ["anthropic-adaptive", "high", undefined]);
 });
+
+const monthEnd = "2027-01-01T00:00:00Z";
+const settled = (usd: number, unknown = 0) => ({ micros: usd * 1_000_000, unknown });
+
+function usage() {
+  const { fake, config } = setup();
+  const provider = config.usage;
+  assert.ok(provider);
+
+  return {
+    fake,
+    provider,
+    read: () =>
+      provider.fetchUsage(
+        { provider: "hep-qa", credential: { type: "oauth", accessToken: "access-secret" } },
+        { fetch: () => assert.fail() },
+      ),
+    answer: (usd: { micros: number; unknown: number }, budgets: unknown[]) => {
+      fake.spending = { status: 200, body: { as_of: monthEnd, period: "month", resets_at: monthEnd, spent: usd, budgets } };
+    },
+  };
+}
+
+void test("omp shows the person's spend this month when no budget of their own covers it", async () => {
+  const { fake, read, answer } = usage();
+  answer(settled(12.5, 2), []);
+
+  const report = await read();
+
+  assert.deepEqual(report?.notes, ["hepos Gateway (QA)", "Approximate: running requests not counted"]);
+  assert.deepEqual(report.limits, [
+    {
+      id: "hep-qa:month",
+      label: "Your spend this month",
+      scope: { provider: "hep-qa", windowId: "monthly" },
+      window: { id: "monthly", label: "this month", resetsAt: Date.parse(monthEnd) },
+      amount: { unit: "usd", used: 12.5 },
+      status: "ok",
+      notes: ["2 requests without a known charge are not included"],
+    },
+  ]);
+
+  const call = fake.calls.at(-1);
+  assert.equal(call?.headers.get("authorization"), "Bearer access-secret");
+  assert.equal(call.redirect, "error");
+});
+
+void test("own budgets show amounts and a reached limit; the month is not listed twice", async () => {
+  const { read, answer } = usage();
+  const own = (period: string, limit: number, usd: number) => ({
+    shared: false,
+    period,
+    resets_at: monthEnd,
+    limit_micros: limit * 1_000_000,
+    spent: settled(usd),
+  });
+  answer(settled(52), [own("month", 50, 52), own("week", 20, 19), own("day", 5, 1), own("day", 0, 0)]);
+
+  const shown = (await read())?.limits.map((limit) => [
+    limit.label,
+    limit.scope.windowId,
+    limit.amount.usedFraction,
+    limit.status,
+    limit.notes,
+  ]);
+
+  assert.deepEqual(shown, [
+    ["Your budget this month", "monthly", 1.04, "exhausted", ["Limit reached: new requests may be refused until it resets"]],
+    // omp's status line finds these two by their window.
+    ["Your budget this week", "7d", 0.95, "warning", []],
+    ["Your budget today", "1d", 0.2, "ok", []],
+    ["Your budget today", "1d", 1, "exhausted", ["Limit reached: new requests may be refused until it resets"]],
+  ]);
+});
+
+void test("a shared budget shows only its share left, and never as used up", async () => {
+  const { read, answer } = usage();
+  answer(settled(12.5), [
+    { shared: true, period: "month", resets_at: monthEnd, remaining_percent: 35 },
+    { shared: true, period: "lifetime", remaining_percent: 0 },
+  ]);
+
+  const limits = (await read())?.limits.slice(1);
+
+  assert.deepEqual(
+    limits?.map(({ label, amount, status, notes }) => [label, amount, status, notes]),
+    [
+      [
+        "Shared budget this month",
+        { unit: "percent", usedFraction: 0.65, remainingFraction: 0.35 },
+        "ok",
+        ["Share left is rounded down to 5%"],
+      ],
+      [
+        "Shared budget all time",
+        { unit: "percent", usedFraction: 0.95, remainingFraction: 0.05 },
+        "warning",
+        ["Less than 5% left, or none"],
+      ],
+    ],
+  );
+  assert.equal(limits[1].window?.resetsAt, undefined);
+});
+
+void test("an older gateway has no usage; a refused, broken or slow one fails without the token", async (t) => {
+  const { fake, provider, read } = usage();
+
+  assert.equal(await read(), null);
+  // omp keeps an answer, or its absence, for a minute.
+  assert.equal(provider.minRefreshIntervalMs, 60_000);
+  assert.equal(provider.failureBackoffMs, 60_000);
+
+  const fails = (pattern: RegExp) =>
+    assert.rejects(read(), (error: Error) => pattern.test(error.message) && !error.message.includes("access-secret"));
+
+  fake.spending = { status: 401, body: { detail: "access-secret" } };
+  await fails(/HTTP 401/);
+
+  for (const body of [undefined, {}, { resets_at: monthEnd, spent: { micros: -1, unknown: 0 }, budgets: [] }]) {
+    fake.spending = { status: 200, body };
+    await fails(/invalid spending/);
+  }
+
+  // Every timeout of at most three seconds has passed: the read must be bounded by one.
+  const timeout = AbortSignal.timeout.bind(AbortSignal);
+  t.mock.method(AbortSignal, "timeout", (ms: number) => (ms <= 3_000 ? AbortSignal.abort() : timeout(ms)));
+  await fails(/cancelled/);
+});

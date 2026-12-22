@@ -100,6 +100,8 @@ export class FakeService {
   /** Device poll answers in order; the last one repeats. */
   polls: Answer[] = [{ status: 400, body: { error: "authorization_pending" } }];
   models: Answer = { status: 200, body: { object: "list", data: harnessRows } };
+  /** The person's spending; a gateway before it answered this has no such route. */
+  spending: Answer = { status: 404, body: { title: "Not Found", status: 404 } };
   revocations = 0;
   issued = 0;
   private readonly live = new Set<string>();
@@ -242,6 +244,8 @@ export class FakeService {
         return { status: 200, body: {} };
       case `${gateway}/v1/models`:
         return this.models;
+      case `${gateway}/v1/session/spending`:
+        return this.spending;
       default:
         return { status: 404, body: { error: "not_found" } };
     }
