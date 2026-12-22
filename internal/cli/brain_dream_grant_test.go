@@ -431,7 +431,9 @@ func TestBrainDreamRunOffersOnlyModelsAvailableToRunGrants(t *testing.T) {
 
 	// Regression: a model Gateway can't resolve for a run grant was offered, and the run failed at its first call.
 	_, stderr, code := d.launch("\n\nstart\n")
-	if code != 0 || !strings.Contains(stderr, "Using anthropic/claude-sonnet-4.5, the only model") ||
+	// Regression: it said "the only model <connection> lists", though the connection lists three.
+	if code != 0 || !strings.Contains(stderr, "Using anthropic/claude-sonnet-4.5, the only model on OpenRouter "+
+		"· key …a1b2 that Brain runs can use.") ||
 		!strings.Contains(loadString(&d.createBody), `"model":"anthropic/claude-sonnet-4.5"`) {
 		t.Fatalf("launch = %d, grant %s: %s", code, loadString(&d.createBody), stderr)
 	}
@@ -455,11 +457,36 @@ func TestBrainDreamRunOnAChatGPTPlanNeverCallsTheTokenCapALimit(t *testing.T) {
 		t.Fatalf("launch = %d: %s", code, stderr)
 	}
 
-	// At the choice, on the review and right before the typed confirmation.
+	// At the choice, on the review and right before the typed confirmation, each time after the
+	// token number its "more than this" refers to.
 	review, confirmation, _ := strings.Cut(stderr, "Review your run")
 	if strings.Count(review, dreamNoLimit) != 1 || strings.Count(confirmation, dreamNoLimit) != 2 ||
-		!strings.HasSuffix(strings.TrimSpace(strings.Split(confirmation, `Type "start"`)[0]), dreamNoLimit) {
+		!strings.Contains(review, "from 1 to 16,384.\n"+dreamNoLimit) ||
+		!strings.HasSuffix(strings.TrimSpace(strings.Split(confirmation, `Type "start"`)[0]),
+			"Brain starts no new call after 16,384 output tokens.\n"+dreamNoLimit) {
 		t.Fatalf("the no-limit sentence is missing at the choice, review or confirmation:\n%s", stderr)
+	}
+
+	// Regression: the provider sent with dream-run read "ChatGPT subscription"; the console
+	// decides who pays from it, so a subscription is exactly "ChatGPT" or "Claude".
+	if !strings.Contains(loadString(&d.runBody), `"provider":"ChatGPT","connection_label":"ChatGPT subscription"`) {
+		t.Fatalf("dream-run body: %s", loadString(&d.runBody))
+	}
+
+	// Regression: with --max-output-tokens the choice step said nothing.
+	_, flagged, flaggedCode := d.launch("1\nstart\n", "--max-calls", "1", "--max-output-tokens", "4096")
+
+	flaggedChoice, _, _ := strings.Cut(flagged, "Review your run")
+	if flaggedCode != 0 ||
+		!strings.Contains(flaggedChoice, "Brain starts no new call after 4,096 output tokens.\n"+dreamNoLimit) {
+		t.Fatalf("flag-given cap step = %d:\n%s", flaggedCode, flagged)
+	}
+
+	// Regression: the help called the token total a maximum and said only a provider account pays.
+	help, _, _ := d.run("", "brain", "dream-run", "--help")
+	if !strings.Contains(help, "Output tokens after which no new call starts; some providers don't limit a "+
+		"single call") || !strings.Contains(help, "ChatGPT plan or Claude subscription's allowance") {
+		t.Fatalf("dream-run help: %s", help)
 	}
 
 	for _, wrong := range []string{"per call)", "model calls and", "Billed to your"} {

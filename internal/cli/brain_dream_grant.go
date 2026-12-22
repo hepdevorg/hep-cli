@@ -64,8 +64,8 @@ func (c *brainCommands) dreamRun() *cobra.Command {
 		Long: "Request a manual dream run.\n\n" +
 			"On the workspace model (workspace credits pay): pipe scope and a stable operation_id UUID as " +
 			"JSON using --stdin.\n\n" +
-			"On your own connection (your provider account pays; the workspace pays only the hepos request " +
-			"fee): use --scope, and optionally --connection, --model, --max-calls and --max-output-tokens. hep " +
+			"On your own connection (your provider account pays, or a ChatGPT plan or Claude subscription's " +
+			"allowance is used; the workspace pays only the hepos request fee): use --scope, and optionally --connection, --model, --max-calls and --max-output-tokens. hep " +
 			"lists your connections and their models for anything you leave out, shows a summary, and asks you " +
 			"to type `start` every time. It needs an interactive terminal and your own sign-in from the last 15 " +
 			"minutes; scoped keys and --yes are refused. The run publishes suggestions only. Your permission " +
@@ -127,7 +127,8 @@ func (c *brainCommands) dreamRun() *cobra.Command {
 	flags.StringVar(&options.connection, "connection", "", "Your personal connection ID in hepos Gateway")
 	flags.StringVar(&options.model, "model", "", "Exact model slug the connection lists")
 	flags.IntVar(&options.maxCalls, "max-calls", 0, "Most model calls for this run (up to the scope's limit)")
-	flags.Int64Var(&options.maxOutputTokens, "max-output-tokens", 0, "Most output tokens in total for this run")
+	flags.Int64Var(&options.maxOutputTokens, "max-output-tokens", 0,
+		"Output tokens after which no new call starts; some providers don't limit a single call")
 	flags.BoolVar(&yes, "yes", false, "Not accepted: every run on your own connection needs typed confirmation")
 	flags.Lookup("yes").Hidden = true
 
@@ -436,6 +437,19 @@ func grantProvider(provider string) string {
 	return terminalText(strings.TrimPrefix(provider, "custom-"))
 }
 
+// grantProviderSent is the provider display name dream-run records: exactly
+// "ChatGPT" or "Claude" for a subscription, from which readers tell who pays.
+func grantProviderSent(provider string) string {
+	switch provider {
+	case "openai":
+		return "ChatGPT"
+	case "anthropic":
+		return "Claude"
+	default:
+		return grantProvider(provider)
+	}
+}
+
 func grantConnectionLabel(conn byok.GrantConnection) string {
 	label := grantProvider(conn.Provider)
 	if conn.KeyHint != "" {
@@ -585,7 +599,8 @@ func (l *dreamLaunch) chooseModel(api *byok.Client) (string, error) {
 	}
 
 	if len(models) == 1 {
-		fmt.Fprintf(l.out, "Using %s, the only model %s lists.\n", terminalText(models[0].Slug), label)
+		fmt.Fprintf(l.out, "Using %s, the only model on %s that Brain runs can use.\n",
+			terminalText(models[0].Slug), label)
 
 		return models[0].Slug, nil
 	}
@@ -669,13 +684,27 @@ func (l *dreamLaunch) chooseCap() error {
 	tokenLimit := min(int64(l.calls)*perCall, dreamGrantMaxTokens)
 
 	l.tokens = l.options.maxOutputTokens
+	if l.tokens > tokenLimit {
+		return exit.New(exit.Usage, "--max-output-tokens must be a whole number from 1 to "+grouped(tokenLimit)+
+			" for this many calls")
+	}
+
+	if !l.conn.OutputLimitEnforced {
+		// The sentence's "this" is the token total, so it follows the number.
+		if l.tokens == 0 {
+			fmt.Fprintf(l.out, "Output tokens: Brain starts no new call after the total you choose, from 1 to %s.\n",
+				grouped(tokenLimit))
+		} else {
+			fmt.Fprintln(l.out, l.tokenStop())
+		}
+
+		fmt.Fprintln(l.out, l.noOutputLimit())
+	}
+
 	if l.tokens == 0 {
 		prompt := fmt.Sprintf("Output tokens in total (1 to %s; up to %s per call) [%s]: ",
 			grouped(tokenLimit), grouped(perCall), grouped(tokenLimit))
-
 		if !l.conn.OutputLimitEnforced {
-			fmt.Fprintln(l.out, l.noOutputLimit())
-
 			prompt = fmt.Sprintf("Output tokens after which Brain starts no new call (1 to %s) [%s]: ",
 				grouped(tokenLimit), grouped(tokenLimit))
 		}
@@ -686,9 +715,6 @@ func (l *dreamLaunch) chooseCap() error {
 		}
 
 		l.tokens = tokens
-	} else if l.tokens > tokenLimit {
-		return exit.New(exit.Usage, "--max-output-tokens must be a whole number from 1 to "+grouped(tokenLimit)+
-			" for this many calls")
 	}
 
 	return nil
@@ -783,8 +809,7 @@ func (l *dreamLaunch) summary() {
 	} else {
 		rows = append(rows,
 			[2]string{"Cap", fmt.Sprintf("Up to %s model calls", grouped(int64(l.calls)))},
-			[2]string{"Output tokens", fmt.Sprintf("Brain starts no new call after %s output tokens.",
-				grouped(l.tokens))},
+			[2]string{"Output tokens", l.tokenStop()},
 			[2]string{"", l.noOutputLimit()},
 		)
 	}
@@ -838,8 +863,15 @@ func (l *dreamLaunch) noOutputLimit() string {
 		"call after it."
 }
 
+// tokenStop states what the token cap does when the provider may not limit
+// a single call.
+func (l *dreamLaunch) tokenStop() string {
+	return "Brain starts no new call after " + grouped(l.tokens) + " output tokens."
+}
+
 func (l *dreamLaunch) confirm() error {
 	if !l.conn.OutputLimitEnforced {
+		fmt.Fprintln(l.out, l.tokenStop())
 		fmt.Fprintln(l.out, l.noOutputLimit())
 	}
 
@@ -1010,7 +1042,7 @@ func (l *dreamLaunch) startRun(
 		Grant           string `json:"grant"`
 		Provider        string `json:"provider"`
 		ConnectionLabel string `json:"connection_label"`
-	}{l.options.scope, operationID.String(), grant.ID.String(), grantProvider(l.conn.Provider), label})
+	}{l.options.scope, operationID.String(), grant.ID.String(), grantProviderSent(l.conn.Provider), label})
 	if err != nil {
 		return err
 	}
