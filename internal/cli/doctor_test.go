@@ -243,6 +243,30 @@ func TestDoctorHarnessProbeDoesNotBorrowCLISession(t *testing.T) {
 	}
 }
 
+// TestDoctorProbeReportsTheRegistry: the workspace's Registry matters to a
+// harness that takes its skills, with or without a Gateway install.
+func TestDoctorProbeReportsTheRegistry(t *testing.T) {
+	f := newFixture(t)
+	f.login()
+
+	f.accounts.directory.Store(new(strings.Replace(workspacesJSON, meProducts(true),
+		`[{"product":"heps","active":false}]`, 1)))
+
+	for harness, takesSkills := range map[string]bool{"cursor": true, "hermes": true, "kiro": false} {
+		out := f.mustRun("", "doctor", "--harness", harness, "--env", "qa", "--probe", "--json")
+		rows := doctorRows(t, out, harness, "qa", "")
+
+		row, reported := rows["cli.product.registry"]
+		if reported != takesSkills || takesSkills && row.Reason != "product_disabled" {
+			t.Errorf("%s: Registry product %+v", harness, row)
+		}
+
+		if _, gateway := rows["cli.product.gateway"]; gateway != (harness == "hermes") {
+			t.Errorf("%s: Gateway product reported = %v", harness, gateway)
+		}
+	}
+}
+
 // Exercise the command against the issuer's real fixture credentials, with
 // a transport for the new Gateway identity routes and the fixture Accounts API.
 func doctorProbe(

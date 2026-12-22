@@ -7,9 +7,28 @@ import (
 	"github.com/tailscale/hujson"
 )
 
-// JSONItemsGet returns, as a canonical array, the elements of the top-level
-// array key that are objects whose string field is want. None is not found.
-func JSONItemsGet(src []byte, key, field, want string) (canonicalValue []byte, found bool, err error) {
+// ItemSelector selects the elements of the top-level JSON array Array that
+// are objects whose string field Field is Value.
+type ItemSelector struct{ Array, Field, Value string }
+
+// NewItemSelector reads a selector from path: its array, field and value.
+func NewItemSelector(path []string) (ItemSelector, error) {
+	if len(path) != 3 {
+		return ItemSelector{}, fmt.Errorf("invalid JSON array path %q", path)
+	}
+
+	return ItemSelector{Array: path[0], Field: path[1], Value: path[2]}, nil
+}
+
+func (s ItemSelector) matches(value any) bool {
+	object, ok := value.(map[string]any)
+
+	return ok && object[s.Field] == s.Value
+}
+
+// JSONItemsGet returns the elements s selects as a canonical array. None is
+// not found.
+func JSONItemsGet(src []byte, s ItemSelector) (canonicalValue []byte, found bool, err error) {
 	if isBlank(src) {
 		return nil, false, nil
 	}
@@ -19,7 +38,7 @@ func JSONItemsGet(src []byte, key, field, want string) (canonicalValue []byte, f
 		return nil, false, err
 	}
 
-	_, _, array, err := d.array(key)
+	_, _, array, err := d.array(s.Array)
 	if err != nil || array == nil {
 		return nil, false, err
 	}
@@ -27,7 +46,7 @@ func JSONItemsGet(src []byte, key, field, want string) (canonicalValue []byte, f
 	var items []any
 
 	for i := range array.Elements {
-		if value := fromHuJSON(array.Elements[i]); itemIs(value, field, want) {
+		if value := fromHuJSON(array.Elements[i]); s.matches(value) {
 			items = append(items, value)
 		}
 	}
@@ -39,11 +58,11 @@ func JSONItemsGet(src []byte, key, field, want string) (canonicalValue []byte, f
 	return canonical(items), true, nil
 }
 
-// JSONItemsSet replaces the elements JSONItemsGet reads with those of value
-// (a standard JSON array): in place of the first one, or at the end. Every
+// JSONItemsSet replaces the elements s selects with those of value (a
+// standard JSON array): in place of the first one, or at the end. Every
 // other element stays byte for byte. It creates a missing array. A key that
 // is not an array, or one with comments between its elements, is ErrLayout.
-func JSONItemsSet(src, value []byte, key, field, want string) ([]byte, error) {
+func JSONItemsSet(src, value []byte, s ItemSelector) ([]byte, error) {
 	parsed, err := parseValue(value)
 	if err != nil {
 		return nil, err
@@ -55,13 +74,13 @@ func JSONItemsSet(src, value []byte, key, field, want string) ([]byte, error) {
 	}
 
 	for i := range items.Elements {
-		if !itemIs(fromHuJSON(items.Elements[i]), field, want) {
-			return nil, fmt.Errorf("edit: an element of %s has another %s", key, field)
+		if !s.matches(fromHuJSON(items.Elements[i])) {
+			return nil, fmt.Errorf("edit: an element of %s has another %s", s.Array, s.Field)
 		}
 	}
 
 	if isBlank(src) {
-		return JSONSet(src, value, key)
+		return JSONSet(src, value, s.Array)
 	}
 
 	d, err := parseJSONC(src)
@@ -69,17 +88,17 @@ func JSONItemsSet(src, value []byte, key, field, want string) ([]byte, error) {
 		return nil, err
 	}
 
-	obj, idx, array, err := d.array(key)
+	obj, idx, array, err := d.array(s.Array)
 	if err != nil {
 		return nil, err
 	}
 
 	if array == nil {
-		return JSONSet(src, value, key)
+		return JSONSet(src, value, s.Array)
 	}
 
 	if !array.AfterExtra.IsStandard() {
-		return nil, fmt.Errorf("%w: comments in %q", ErrLayout, key)
+		return nil, fmt.Errorf("%w: comments in %q", ErrLayout, s.Array)
 	}
 
 	outer := string(indentOf(src, obj.obj.Members[idx].Name.StartOffset))
@@ -104,13 +123,13 @@ func JSONItemsSet(src, value []byte, key, field, want string) ([]byte, error) {
 	for i := range array.Elements {
 		element := &array.Elements[i]
 		if !element.BeforeExtra.IsStandard() || !element.AfterExtra.IsStandard() {
-			return nil, fmt.Errorf("%w: comments in %q", ErrLayout, key)
+			return nil, fmt.Errorf("%w: comments in %q", ErrLayout, s.Array)
 		}
 
 		decoded := fromHuJSON(*element)
 		current = append(current, decoded)
 
-		if !itemIs(decoded, field, want) {
+		if !s.matches(decoded) {
 			texts = append(texts, src[element.StartOffset:element.EndOffset])
 			wanted = append(wanted, decoded)
 		} else if !placed {
@@ -147,26 +166,26 @@ func JSONItemsSet(src, value []byte, key, field, want string) ([]byte, error) {
 		return nil, err
 	}
 
-	return out, verifyJSON(src, out, []string{key}, wanted, true)
+	return out, verifyJSON(src, out, []string{s.Array}, wanted, true)
 }
 
-// JSONItemsDelete removes the elements JSONItemsGet reads. With prune it
-// also removes an array left empty, as JSONDeletePrune does.
-func JSONItemsDelete(src []byte, prune bool, key, field, want string) ([]byte, error) {
-	if _, found, err := JSONItemsGet(src, key, field, want); err != nil || !found {
+// JSONItemsDelete removes the elements s selects. With prune it also removes
+// an array left empty, as JSONDeletePrune does.
+func JSONItemsDelete(src []byte, prune bool, s ItemSelector) ([]byte, error) {
+	if _, found, err := JSONItemsGet(src, s); err != nil || !found {
 		return src, err
 	}
 
-	out, err := JSONItemsSet(src, []byte("[]"), key, field, want)
+	out, err := JSONItemsSet(src, []byte("[]"), s)
 	if err != nil || !prune {
 		return out, err
 	}
 
-	if left, _, err := JSONGet(out, key); err != nil || string(left) != "[]" {
+	if left, _, err := JSONGet(out, s.Array); err != nil || string(left) != "[]" {
 		return out, err
 	}
 
-	return JSONDeletePrune(out, key)
+	return JSONDeletePrune(out, s.Array)
 }
 
 // array finds the top-level array key: nil when the key is absent.
@@ -186,10 +205,4 @@ func (d *jsonDoc) array(key string) (jsonObject, int, *hujson.Array, error) {
 	}
 
 	return obj, idx, array, nil
-}
-
-func itemIs(value any, field, want string) bool {
-	object, ok := value.(map[string]any)
-
-	return ok && object[field] == want
 }

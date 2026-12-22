@@ -260,9 +260,12 @@ func (d *doctorReport) collect(r *gatewayRun, probe bool) {
 }
 
 // ownModels reports a harness that takes the hepos plugin but runs only its
-// own models, so hep has no Gateway install for it.
+// own models, so hep has no Gateway install for it. Kiro and Antigravity are
+// not among the harnesses hep installs into.
 func ownModels(harness string) bool {
-	return harness == "kiro" || harness == "antigravity" || harness == "cursor"
+	h, ok := gateway.LookupHarness(harness)
+
+	return ok && h.Plan == nil && !h.PluginModels || harness == "kiro" || harness == "antigravity"
 }
 
 func doctorConfig(r *gatewayRun, i *gateway.Install, provider bool) (doctorCheck, bool) {

@@ -170,21 +170,146 @@ func TestCopilotReplacesSameName(t *testing.T) {
 	}
 }
 
-// TestCopilotRefusesUnsafeFile leaves a file hep cannot edit as it was.
+// TestCopilotRefusesUnsafeFile names a file hep cannot edit and leaves it as
+// it was.
 func TestCopilotRefusesUnsafeFile(t *testing.T) {
 	t.Parallel()
 
-	for _, body := range []string{
-		`{"providers": {}}`, `[]`, `{"providers": [`, "{\"providers\": [\n// mine\n{\"name\": \"a\"}]}",
+	for body, want := range map[string]exit.Code{
+		`{"providers": {}}`: exit.Blocked,
+		`{"models": {}}`:    exit.Blocked,
+		`[]`:                exit.Blocked,
+		"{\"providers\": [\n// mine\n{\"name\": \"a\"}]}": exit.Blocked,
+		// Not a file of an unsupported layout: it is broken.
+		`{"providers": [`: exit.Failure,
 	} {
 		f := newFixture(t)
 		f.write(copilotFile, body)
 		f.login()
 
-		if _, stderr, code := f.run("", "install", "gateway", "--harness", "copilot", "--yes"); code == 0 ||
-			f.read(copilotFile) != body {
-			t.Errorf("%s: install = %d, %q; left %s", body, code, stderr, f.read(copilotFile))
+		if _, stderr, code := f.run("", "install", "gateway", "--harness", "copilot", "--yes"); code != int(want) ||
+			!strings.Contains(stderr, copilotFile) || f.read(copilotFile) != body {
+			t.Errorf("%s: install = %d, want %d, %q; left %s", body, code, want, stderr, f.read(copilotFile))
 		}
+	}
+}
+
+// TestCopilotProvidersConfig: hep writes the file COPILOT_PROVIDERS_CONFIG
+// names, also with a COPILOT_HOME, and restores it.
+func TestCopilotProvidersConfig(t *testing.T) {
+	t.Parallel()
+
+	const file, existing = "config/copilot.json", `{"providers": [{"name": "b", "baseUrl": "https://b"}]}`
+
+	f := newFixture(t)
+	f.env = map[string]string{"COPILOT_HOME": f.path("cop"), "COPILOT_PROVIDERS_CONFIG": f.path(file)}
+	f.write(file, existing)
+	f.login()
+	f.mustRun("", "install", "gateway", "--harness", "copilot", "--yes")
+
+	if types, models := f.copilotConfig(file); len(types) != 3 || len(models) != 3 || f.exists(copilotFile) ||
+		f.exists("cop/providers.json") {
+		t.Errorf("providers = %v, models = %v", types, models)
+	}
+
+	f.mustRun("", "install", "gateway", "--harness", "copilot", "--models-only")
+	f.mustRun("", "uninstall", "gateway", "--harness", "copilot", "--yes")
+
+	if got := f.read(file); got != existing {
+		t.Errorf("uninstall left %s", got)
+	}
+}
+
+// TestRefreshInAnotherConfiguration: a refresh in an environment that selects
+// another configuration than the install's refuses and touches no file: its
+// models would go where their provider is not.
+func TestRefreshInAnotherConfiguration(t *testing.T) {
+	t.Parallel()
+
+	const theirs = `{"providers": [{"name": "b", "baseUrl": "https://b"}], "models": [{"id": "m", "provider": "b"}]}`
+
+	for _, tc := range []struct{ variable, value, harness, installed string }{
+		{"COPILOT_HOME", "other", "copilot", "~/" + copilotFile},
+		{"COPILOT_PROVIDERS_CONFIG", "other/providers.json", "copilot", "~/" + copilotFile},
+		{"CLAUDE_CONFIG_DIR", "other", "claude-code", "~/.claude/settings.json"},
+	} {
+		t.Run(tc.variable, func(t *testing.T) {
+			t.Parallel()
+
+			f := newFixture(t)
+			f.write("other/providers.json", theirs)
+			f.login()
+			f.mustRun("", "install", "gateway", "--harness", tc.harness, "--yes")
+			f.models = `{"data":[{"id":"new","model_slug":null,"supported_endpoint_types":["openai"]}]}`
+
+			before := f.snapshot()
+			refresh := []string{"install", "gateway", "--harness", tc.harness, "--models-only"}
+			f.env = map[string]string{tc.variable: f.path(tc.value)}
+
+			if _, stderr, code := f.run("", refresh...); code != int(exit.Blocked) ||
+				!strings.Contains(stderr, tc.installed) ||
+				!strings.Contains(stderr, "hep install gateway --harness "+tc.harness+" --env qa") {
+				t.Errorf("refresh = %d, %q", code, stderr)
+			}
+
+			assertSame(t, before, f.snapshot(), "a refused refresh")
+
+			f.env = nil
+			if out := f.mustRun("", refresh...); !strings.Contains(out, "models updated") {
+				t.Errorf("refresh of the installed configuration = %q", out)
+			}
+		})
+	}
+}
+
+// TestCopilotMovesSignedOut: an install into another file, signed out, leaves
+// neither file with models but no provider.
+func TestCopilotMovesSignedOut(t *testing.T) {
+	t.Parallel()
+
+	const theirs = `{"providers": [{"name": "b", "baseUrl": "https://b"}], "models": [{"id": "m", "provider": "b"}]}`
+
+	f := newFixture(t)
+	f.write(copilotFile, theirs)
+	f.login()
+	f.mustRun("", "install", "gateway", "--harness", "copilot", "--yes")
+	f.mustRun("", "logout")
+
+	f.env = map[string]string{"COPILOT_HOME": f.path("other")}
+	if _, stderr, code := f.run("", "install", "gateway", "--harness", "copilot", "--yes"); code != 0 {
+		t.Fatalf("install = %d, %q", code, stderr)
+	}
+
+	if got := f.read(copilotFile); got != theirs {
+		t.Errorf("the file hep left holds %s", got)
+	}
+
+	if types, models := f.copilotConfig("other/providers.json"); len(types) != 2 || len(models) != 0 {
+		t.Errorf("the new file: %v, %v", types, models)
+	}
+}
+
+// TestCopilotModelHint: the model a key-mode install suggests is one the
+// harness has, by the provider its file lists it under.
+func TestCopilotModelHint(t *testing.T) {
+	t.Parallel()
+
+	f := newFixture(t)
+	f.models = `{"data":[{"id":"claude-opus-5.5","model_slug":null,"supported_endpoint_types":["anthropic"]}]}`
+
+	for harnesses, want := range map[string]string{
+		"copilot":    "for example hep-qa-infra-messages/claude-opus-5.5",
+		"pi,copilot": "for example hep-qa-infra/claude-opus-5.5 (GitHub Copilot CLI: hep-qa-infra-messages/claude-opus-5.5)",
+		"pi":         "for example hep-qa-infra/claude-opus-5.5",
+	} {
+		out := f.mustRun(testKey, "install", "gateway", "--auth", "key", "--key-stdin", "--yes", "--harness", harnesses)
+		if !strings.Contains(out, want+".\n") {
+			t.Errorf("install into %s says %q, want %q", harnesses, out, want)
+		}
+	}
+
+	if _, models := f.copilotConfig(copilotFile); models["claude-opus-5.5"] != "hep-qa-infra-messages" {
+		t.Errorf("models = %v", models)
 	}
 }
 

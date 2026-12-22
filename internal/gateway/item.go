@@ -15,8 +15,8 @@ const (
 	// KindJSON is a member of a JSON (or JSONC) document; Path holds the
 	// object keys from the root.
 	KindJSON Kind = "json"
-	// KindJSONItems is the elements of the top-level JSON array Path[0] whose
-	// string field Path[1] is Path[2]; the value is an array of them.
+	// KindJSONItems is the elements of a top-level JSON array that Path
+	// selects (edit.NewItemSelector); the value is an array of them.
 	KindJSONItems Kind = "json-items"
 	// KindYAML is the entry Path[1] of the top-level YAML mapping Path[0].
 	KindYAML Kind = "yaml"
@@ -51,11 +51,12 @@ func getValue(r ValueRecord, src []byte) ([]byte, bool, error) {
 	case KindJSON:
 		return edit.JSONGet(src, r.Path...)
 	case KindJSONItems:
-		if len(r.Path) != 3 {
-			return nil, false, fmt.Errorf("invalid JSON array path %q", r.Path)
+		selector, err := edit.NewItemSelector(r.Path)
+		if err != nil {
+			return nil, false, err
 		}
 
-		return edit.JSONItemsGet(src, r.Path[0], r.Path[1], r.Path[2])
+		return edit.JSONItemsGet(src, selector)
 	case KindYAML:
 		if len(r.Path) != 2 {
 			return nil, false, fmt.Errorf("invalid YAML path %q", r.Path)
@@ -83,7 +84,12 @@ func setValue(r ValueRecord, src, value []byte) ([]byte, error) {
 	case KindJSON:
 		return edit.JSONSet(src, value, r.Path...)
 	case KindJSONItems:
-		return edit.JSONItemsSet(src, value, r.Path[0], r.Path[1], r.Path[2])
+		selector, err := edit.NewItemSelector(r.Path)
+		if err != nil {
+			return nil, err
+		}
+
+		return edit.JSONItemsSet(src, value, selector)
 	case KindYAML:
 		return edit.YAMLSet(src, r.Path[0], r.Path[1], value)
 	case KindTOMLTable:
@@ -107,7 +113,12 @@ func deleteValue(r ValueRecord, src []byte) ([]byte, error) {
 
 		return edit.JSONDelete(src, r.Path...)
 	case KindJSONItems:
-		return edit.JSONItemsDelete(src, r.Prune, r.Path[0], r.Path[1], r.Path[2])
+		selector, err := edit.NewItemSelector(r.Path)
+		if err != nil {
+			return nil, err
+		}
+
+		return edit.JSONItemsDelete(src, r.Prune, selector)
 	case KindYAML:
 		return edit.YAMLDelete(src, r.Path[0], r.Path[1])
 	case KindTOMLTable:

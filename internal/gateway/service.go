@@ -171,12 +171,14 @@ type InstallRequest struct {
 	// apart.
 	Product string
 	Items   func(in PlanInput, d Detected) ([]Item, error)
-	// ModelsUnlisted: the gateway's model listing could not be read; Claude
-	// Code's model settings stay as the previous install left them.
+	// ModelsUnlisted: the gateway's model listing could not be read; the
+	// models hep writes for a harness (ModelValue: Claude Code, Copilot CLI)
+	// stay as the previous install left them.
 	ModelsUnlisted bool
-	// Only, when set, makes a Claude Code install change only the values it
-	// reports (ModelValue for a model refresh, ClaudeDirectValue for
-	// the direct-session settings); every other value stays as it is.
+	// Only, when set, makes an install of a harness with ModelValue change
+	// only the values it reports (ModelValue for a model refresh,
+	// ClaudeDirectValue for Claude Code's direct-session settings); every
+	// other value stays as it is.
 	Only func(ValueRecord) bool
 }
 
@@ -312,7 +314,16 @@ func (s *Service) PlanInstall(ctx context.Context, request InstallRequest) (*Ins
 			return nil, err
 		}
 
+		key := installKey(request.Product, request.Profile.Name, detected.Target())
+		previous := manifest.Installs[key]
+
 		keep := modelKeep(request, detected)
+		if request.ModelsUnlisted && previous != nil && !s.TargetsCurrentConfig(previous, request.Profile) {
+			// The install leaves its earlier file, where models kept without
+			// their provider would break the harness.
+			keep = nil
+		}
+
 		if request.Only != nil {
 			if keep == nil {
 				return nil, errors.New("install request: " + detected.Name + " has nothing to refresh on its own")
@@ -320,8 +331,6 @@ func (s *Service) PlanInstall(ctx context.Context, request InstallRequest) (*Ins
 
 			items = slices.DeleteFunc(items, func(it Item) bool { return !request.Only(it.record()) })
 		}
-
-		key := installKey(request.Product, request.Profile.Name, detected.Target())
 
 		taken, err := claimed(manifest, key, items)
 		if err != nil {
@@ -337,7 +346,7 @@ func (s *Service) PlanInstall(ctx context.Context, request InstallRequest) (*Ins
 			continue
 		}
 
-		out, err := planInstallKeeping(manifest.Installs[key], items, request.Force, keep)
+		out, err := planInstallKeeping(previous, items, request.Force, keep)
 		if err != nil {
 			if exit.CodeOf(err) == exit.Conflict {
 				conflictErrs = append(conflictErrs, err)
@@ -355,7 +364,7 @@ func (s *Service) PlanInstall(ctx context.Context, request InstallRequest) (*Ins
 		}
 
 		if gatewayProduct && detected.ID == "opencode" && request.Auth == AuthLogin && !request.Force {
-			if err = s.keepOpenCodeTarget(manifest.Installs[key], request.Profile, items); err != nil {
+			if err = s.keepOpenCodeTarget(previous, request.Profile, items); err != nil {
 				return nil, err
 			}
 		}

@@ -14,6 +14,7 @@ import (
 	"github.com/hepdevorg/hep-cli/internal/credentials"
 	"github.com/hepdevorg/hep-cli/internal/exit"
 	"github.com/hepdevorg/hep-cli/internal/gateway"
+	"github.com/hepdevorg/hep-cli/internal/registry"
 )
 
 // A report from an extension never establishes a current connection, even
@@ -145,7 +146,8 @@ func (d *doctorReport) connections(
 	d.add("cli.workspace", cli)
 
 	for _, id := range []string{"gateway", "hepm", "registry", "brain"} {
-		if !provider && (id == "gateway" || id == "registry") {
+		if !provider && (id == "gateway" ||
+			id == "registry" && !registry.Supports(registry.KindSkill, d.Harness)) {
 			continue
 		}
 

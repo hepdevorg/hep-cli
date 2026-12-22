@@ -760,6 +760,15 @@ func (r *gatewayRun) printRegistryStatus(report *registryStatusReport) {
 
 	describe := func(p gateway.Package) string {
 		text := p.Kind + " " + p.Name + " (" + shortCommit(p.Commit) + ")"
+
+		// A harness can have the skill in several directories of its own.
+		if slices.ContainsFunc(report.Packages, func(other gateway.Package) bool {
+			return other.Kind == p.Kind && other.Name == p.Name && other.Source == p.Source &&
+				other.Harness == p.Harness && other.Path != p.Path
+		}) {
+			text += " in " + r.home(p.Path)
+		}
+
 		if p.Pending {
 			text += " [not verified]"
 		}

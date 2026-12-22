@@ -61,11 +61,23 @@ func copilotProviders(in PlanInput) (string, error) {
 	return filepath.Join(dir, "providers.json"), err
 }
 
+// CopilotProvider is the provider hep lists model under in Copilot CLI, where
+// a provider has one wire: Messages models have a provider of their own.
+func CopilotProvider(profile Profile, model Model) string {
+	if messagesWire(model) {
+		return copilotMessages(profile)
+	}
+
+	return profile.Provider
+}
+
+func copilotMessages(profile Profile) string { return profile.Provider + "-messages" }
+
 // planCopilot adds hepos to the person's own providers: Copilot runs hep for
-// a credential before each request, so its file holds none. A provider has
-// one wire, so Messages models get a provider of their own. A duplicate
+// a credential before each request, so its file holds none. A duplicate
 // provider or a model without its provider stops Copilot from starting,
-// hence both providers are always there and replace any of the same name.
+// hence both providers (CopilotProvider) are always there and replace any of
+// the same name.
 func planCopilot(in PlanInput) ([]Item, error) {
 	if len(in.Models) == 0 && !in.ModelsUnlisted {
 		return nil, errNoModels(in.Profile)
@@ -76,24 +88,19 @@ func planCopilot(in PlanInput) ([]Item, error) {
 		return nil, err
 	}
 
-	chat, messages := in.Profile.Provider, in.Profile.Provider+"-messages"
 	command := tokenCommand(in, "copilot")
 	models := map[string][]copilotModel{}
 
 	for _, model := range in.Models {
-		provider := chat
-		if messagesWire(model) {
-			provider = messages
-		}
-
+		provider := CopilotProvider(in.Profile, model)
 		models[provider] = append(models[provider], newCopilotModel(provider, model))
 	}
 
 	items := make([]Item, 0, 4)
 
 	for _, provider := range []copilotProvider{
-		{Name: chat, Type: "openai", WireAPI: "completions", BaseURL: in.Profile.API()},
-		{Name: messages, Type: "anthropic", BaseURL: in.Profile.Gateway},
+		{Name: in.Profile.Provider, Type: "openai", WireAPI: "completions", BaseURL: in.Profile.API()},
+		{Name: copilotMessages(in.Profile), Type: "anthropic", BaseURL: in.Profile.Gateway},
 	} {
 		provider.APIKeyCommand, provider.Headers = command, harnessHeaders("copilot")
 

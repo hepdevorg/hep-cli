@@ -176,6 +176,15 @@ func (r *gatewayRun) hepSigned(selected []gateway.Detected) []string {
 func (r *gatewayRun) signInHow(d gateway.Detected) string {
 	provider := r.profile.Provider
 
+	if gateway.LoginSignIn(d.ID, d.Version) == gateway.SignInHep {
+		if d.ID == "codex" {
+			return fmt.Sprintf("Codex %s signs in through hep (hep gateway token; Codex 0.166 and later sign in "+
+				"themselves): hep login --env %s", d.Version, r.profile.Name)
+		}
+
+		return "signs in through hep: hep login --env " + r.profile.Name
+	}
+
 	switch d.ID {
 	case "omp":
 		return "sign in inside " + ompCommand(d.Profile) + ": /login " + provider
@@ -183,13 +192,6 @@ func (r *gatewayRun) signInHow(d gateway.Detected) string {
 		return "sign in inside Pi: /login " + provider
 	case openCode:
 		return "sign in inside OpenCode: /connect, then " + r.profile.Display
-	case "claude-code", copilot:
-		return "signs in through hep: hep login --env " + r.profile.Name
-	}
-
-	if gateway.LoginSignIn(d.ID, d.Version) == gateway.SignInHep {
-		return fmt.Sprintf("Codex %s signs in through hep (hep gateway token; Codex 0.166 and later sign in "+
-			"themselves): hep login --env %s", d.Version, r.profile.Name)
 	}
 
 	return fmt.Sprintf("Codex %s signs in itself in the browser when it starts", d.Version)

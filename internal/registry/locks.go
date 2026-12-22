@@ -530,50 +530,49 @@ func SkillCopy(source config.Source, name string) (string, error) {
 	return filepath.Join(home, ".agents", "skills", skillDir(name)), err
 }
 
-// OwnSkillHarnesses are the harnesses for which the skills CLI places a skill
-// in a directory of their own (OwnSkill), besides or instead of SkillCopy.
-func OwnSkillHarnesses() []string { return []string{"claude-code", "hermes", "openclaw"} }
+// HasOwnSkills reports whether the skills CLI places harness's skills in a
+// directory of its own (OwnSkill), besides or instead of SkillCopy.
+func HasOwnSkills(harness string) bool {
+	_, ok := gateway.LookupOwnSkills(harness)
 
-// HasOwnSkills reports whether harness is one of OwnSkillHarnesses.
-func HasOwnSkills(harness string) bool { return slices.Contains(OwnSkillHarnesses(), harness) }
+	return ok
+}
 
-// OwnSkill is where the skills CLI 1.9.0 places skill name for harness, one
-// of OwnSkillHarnesses: in skills under $CLAUDE_CONFIG_DIR or ~/.claude,
-// $HERMES_HOME or ~/.hermes, or OpenClaw's directory by its newest name.
+// OwnSkill is where the skills CLI places skill name for harness, one that
+// HasOwnSkills, in the directory source selects.
 func OwnSkill(source config.Source, harness, name string) (string, error) {
-	home, err := source.Home()
+	own, ok := gateway.LookupOwnSkills(harness)
+	if !ok {
+		return "", errors.New(harness + " has no skills directory of its own")
+	}
+
+	dir, err := own.Dir(source)
 	if err != nil {
 		return "", err
 	}
 
-	var dir string
+	return filepath.Join(dir, skillDir(name)), nil
+}
 
-	switch harness {
-	case "claude-code":
-		dir = source.Get("CLAUDE_CONFIG_DIR")
-		if dir == "" {
-			dir = filepath.Join(home, ".claude")
-		}
-	case "hermes":
-		dir = source.Get("HERMES_HOME")
-		if dir == "" {
-			dir = filepath.Join(home, ".hermes")
-		}
-	case "openclaw":
-		dir = filepath.Join(home, ".openclaw")
-
-		for _, old := range []string{".openclaw", ".clawdbot", ".moltbot"} {
-			if Exists(filepath.Join(home, old)) {
-				dir = filepath.Join(home, old)
-
-				break
-			}
-		}
-	default:
-		return "", errors.New(harness + " has no skills directory of its own")
+// SamePlace reports whether a and b name one entry of one directory, also
+// when a link leads to that directory.
+func SamePlace(a, b string) bool {
+	if a == b {
+		return true
 	}
 
-	return filepath.Join(dir, "skills", skillDir(name)), nil
+	if filepath.Base(a) != filepath.Base(b) {
+		return false
+	}
+
+	dirA, err := filepath.EvalSymlinks(filepath.Dir(a))
+	if err != nil {
+		return false
+	}
+
+	dirB, err := filepath.EvalSymlinks(filepath.Dir(b))
+
+	return err == nil && dirA == dirB
 }
 
 // Exists reports whether path exists (a symlink counts, even dangling).

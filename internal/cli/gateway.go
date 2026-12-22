@@ -1038,12 +1038,20 @@ func (r *gatewayRun) printInstallPlan(plan *gateway.InstallPlan, dryRun bool) er
 		return nil
 	}
 
-	models := plan.Request.Models
-	if len(models) > 0 {
-		fmt.Fprintf(w, "Pick a %s model in each harness, for example %s/%s", r.profile.Provider,
-			r.profile.Provider, models[0].ID)
-	} else {
-		fmt.Fprintf(w, "Pick a %s model in each harness", r.profile.Provider)
+	fmt.Fprintf(w, "Pick a %s model in each harness", r.profile.Provider)
+
+	if models := plan.Request.Models; len(models) > 0 {
+		example := r.profile.Provider + "/" + models[0].ID
+		inCopilot := gateway.CopilotProvider(r.profile, models[0]) + "/" + models[0].ID
+
+		switch {
+		case inCopilot == example || !containsHarness(plan.Plans, copilot):
+			fmt.Fprintf(w, ", for example %s", example)
+		case len(plan.Plans) == 1:
+			fmt.Fprintf(w, ", for example %s", inCopilot)
+		default:
+			fmt.Fprintf(w, ", for example %s (%s: %s)", example, harnessName(copilot), inCopilot)
+		}
 	}
 
 	if containsHarness(plan.Plans, "claude-code") {
@@ -1578,8 +1586,9 @@ func gatewayTokenCommand(env *Env) *cobra.Command {
 
 			if auth == gateway.AuthLogin {
 				// Only harnesses that cannot sign in themselves get hep's
-				// sign-in; the others hold their own.
-				if !plugin && id.ID != "claude-code" && id.ID != copilot && id.ID != "codex" {
+				// sign-in; the others hold their own. The helper does not know
+				// its harness's version, so any that ever used it may.
+				if !plugin && gateway.LoginSignIn(id.ID, gateway.Version{}) != gateway.SignInHep {
 					return exit.New(exit.Usage, id.Name+" signs in to hepos itself in login mode")
 				}
 

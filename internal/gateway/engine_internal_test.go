@@ -567,6 +567,52 @@ func TestNewerManifestIsRefused(t *testing.T) {
 	}
 }
 
+// TestManifestVersionFollowsWhatItHolds: version 4, which an older hep reads,
+// unless the manifest has a skill receipt that hep would forget: Hermes's or
+// OpenClaw's, or one skill and harness in two directories. Both versions
+// load.
+func TestManifestVersionFollowsWhatItHolds(t *testing.T) {
+	t.Parallel()
+
+	skill := func(harness, path string) Package {
+		return Package{Kind: PackageSkill, Name: "pdf", Source: "s", Harness: harness, Path: path}
+	}
+
+	for _, tc := range []struct {
+		name     string
+		packages []Package
+		version  int
+	}{
+		{"nothing", nil, 4},
+		{"harnesses an older hep has", []Package{skill("claude-code", "/a"), skill("codex", "/c"), skill("cursor", "/c")}, 4},
+		{"two directories", []Package{skill("claude-code", "/a"), skill("claude-code", "/b")}, 5},
+		{"Hermes", []Package{skill("hermes", "/a")}, 5},
+		{"OpenClaw", []Package{skill("openclaw", "/a")}, 5},
+		{"nothing of it left", []Package{skill("claude-code", "/a")}, 4},
+	} {
+		dir := writeManifest(t, `{"version":4,"installs":{"registry/qa/agnthub":`+
+			strings.Replace(manifestRecord, `"harness":"omp","harness_profile":"default"`, `"harness":"agnthub"`, 1)+
+			`,"product":"registry"}}}`)
+
+		for range 2 {
+			manifest, err := loadManifest(dir)
+			if err != nil || len(manifest.Installs) != 1 || manifest.discarded {
+				t.Fatalf("%s: load = %v", tc.name, err)
+			}
+
+			manifest.Installs["registry/qa/agnthub"].Packages = tc.packages
+			if err = manifest.save(dir); err != nil {
+				t.Fatal(err)
+			}
+
+			body, err := os.ReadFile(manifestPath(dir))
+			if err != nil || !strings.Contains(string(body), `"version": `+strconv.Itoa(tc.version)) {
+				t.Errorf("%s: want version %d, %v:\n%s", tc.name, tc.version, err, body)
+			}
+		}
+	}
+}
+
 // TestMalformedManifestKeyIsAnError: a manifest of this version with an
 // install not keyed "<product>/<env>/<target>" (omp's naming its profile,
 // no other harness naming one) is refused, never emptied.

@@ -747,12 +747,42 @@ func fakeReceipts() error {
 	return os.WriteFile(path, body, 0o600) //nolint:gosec // G703: a file the test names in its own home.
 }
 
+// fakeOwnSkills is the directory the skills CLI 1.9.0 takes for agent's own,
+// "" for one that reads the shared copy.
+func fakeOwnSkills(home, agent string) string {
+	dir := ""
+
+	switch agent {
+	case "claude-code":
+		dir = fakeEnv("CLAUDE_CONFIG_DIR")
+		if dir == "" {
+			dir = filepath.Join(home, ".claude")
+		}
+	case "hermes-agent":
+		dir = fakeEnv("HERMES_HOME")
+		if dir == "" {
+			dir = filepath.Join(home, ".hermes")
+		}
+	case "openclaw":
+		dir = filepath.Join(home, ".openclaw")
+
+		for _, name := range []string{".openclaw", ".clawdbot", ".moltbot"} {
+			if registry.Exists(filepath.Join(home, name)) {
+				return filepath.Join(home, name)
+			}
+		}
+	}
+
+	return dir
+}
+
 // fakeSkills adds a skill as the skills CLI does: one copy in
 // ~/.agents/skills, linked (with --copy: copied) into the skills of the
 // harnesses with a directory of their own (an existing link there stays),
 // and its lock entry. It starts with fakeReceipts;
 // FAKE_SKILLS_FAILS makes it fail before anything else,
-// FAKE_SKILLS_INTERRUPTED stop before the lock entry.
+// FAKE_SKILLS_INTERRUPTED stop before the lock entry ("partial": with the
+// skill half written).
 func fakeSkills(home string, args []string) error {
 	if args[0] != "add" {
 		return fmt.Errorf("hep ran skills %s", args[0])
@@ -779,13 +809,15 @@ func fakeSkills(home string, args []string) error {
 	agents := flagValues(args, "--agent")
 	body := name + " at " + commit + "\n"
 
+	if fakeEnv("FAKE_SKILLS_INTERRUPTED") == "partial" {
+		body = name
+	}
+
 	var own []string
 
 	for _, agent := range agents {
-		if dir := map[string]string{
-			"claude-code": ".claude", "hermes-agent": ".hermes", "openclaw": ".openclaw",
-		}[agent]; dir != "" {
-			own = append(own, filepath.Join(home, dir, "skills", name))
+		if dir := fakeOwnSkills(home, agent); dir != "" {
+			own = append(own, filepath.Join(dir, "skills", name))
 		}
 	}
 
@@ -824,7 +856,7 @@ func fakeSkills(home string, args []string) error {
 		}
 	}
 
-	if fakeEnv("FAKE_SKILLS_INTERRUPTED") == "1" {
+	if fakeEnv("FAKE_SKILLS_INTERRUPTED") != "" {
 		return errors.New("interrupted")
 	}
 

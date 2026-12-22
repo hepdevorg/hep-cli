@@ -44,7 +44,7 @@ Use [`hep byok`](docs/commands.md#provider-credentials-byok) to check your own p
 
 ### hepos MCP Gateway
 
-Give your coding assistant access to your workspace's approved third-party MCP tools through one connection. Preview the setup with `hep install hepm --dry-run`. Claude Code gets it from the hepos plugin. [MCP Gateway setup](docs/commands.md#hepos-mcp-gateway-hepm)
+Give your coding assistant access to your workspace's approved third-party MCP tools through one connection. Preview the setup with `hep install hepm --dry-run`. Claude Code, GitHub Copilot CLI and Cursor CLI get it from the hepos plugin; Hermes and OpenClaw add it with their own commands. [MCP Gateway setup](docs/commands.md#hepos-mcp-gateway-hepm)
 
 ### hepos Registry
 

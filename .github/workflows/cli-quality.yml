@@ -127,6 +127,9 @@ jobs:
       - *install-vtc
       - run: make ts-test
         env: *offline-go
+      - name: Print the test log of a failed run
+        if: failure()
+        run: cat .vtc/runs/*/steps/ts-test.log
 
   go-race:
     name: Go race tests

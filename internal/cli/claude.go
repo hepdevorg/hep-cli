@@ -4,6 +4,7 @@ import (
 	"context"
 	"fmt"
 	"io"
+	"maps"
 	"slices"
 	"strings"
 	"time"
@@ -443,6 +444,18 @@ func runModelsOnly(ctx context.Context, env *Env, cmd *cobra.Command, flags inst
 		if err = run.service.CheckProjectScope(); err != nil {
 			return err
 		}
+	}
+
+	// Models without the providers beside them stop a harness from starting.
+	if !run.service.TargetsCurrentConfig(install, run.profile) {
+		files := slices.Sorted(maps.Keys(install.Files))
+		for i := range files {
+			files[i] = run.home(files[i])
+		}
+
+		return exit.New(exit.Blocked, "hepos Gateway is set up in "+strings.Join(files, ", ")+", not in the "+
+			harness.Name+" configuration this environment selects, so its models were left as they were; run "+
+			"`hep install gateway --harness "+harness.ID+" --env "+run.profile.Name+"` to move it here")
 	}
 
 	ctx, cancel := context.WithTimeout(ctx, modelRefreshBudget)
