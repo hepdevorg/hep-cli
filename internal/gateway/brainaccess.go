@@ -3,6 +3,7 @@ package gateway
 import (
 	"fmt"
 	"path"
+	"regexp"
 	"slices"
 	"strings"
 
@@ -12,12 +13,19 @@ import (
 )
 
 // ProductBrain is hepos Brain's product ID. Its install is only the permission
-// to call Brain's read tools without asking.
+// to read Brain without asking: its read tools, and one command for agents
+// without them.
 const ProductBrain = "brain"
 
 // brainReadTools are the hepm tools that only read Brain. A tool that writes
 // never joins them.
 var brainReadTools = []string{"brain_recall", "brain_search", "brain_related", "brain_get"}
+
+// brainReadCommand is the command that reads Brain where hepm is not signed in.
+// Its rule lets Claude Code (checked with 2.1.353) run it with any arguments,
+// a second --env included, but nothing joined to it, no variable set before it
+// and no other hep command: so no flag of it may ever write or run anything.
+const brainReadCommand = "hep brain recall"
 
 // AccessState is what Claude Code's user settings say of a tool.
 type AccessState string
@@ -33,7 +41,8 @@ const (
 	AccessUnset AccessState = "not_set"
 )
 
-// BrainTool is one of Brain's read tools in Claude Code's user settings.
+// BrainTool is one of Brain's read tools, or brainReadCommand, in Claude Code's
+// user settings.
 type BrainTool struct {
 	Tool string `json:"tool"`
 	// Rule is the permission rule that names it.
@@ -48,7 +57,8 @@ type BrainTool struct {
 }
 
 // BrainAccess reads what Claude Code's user settings say of the read tools of
-// profile's plugin, given hep's install of them (nil: none).
+// profile's plugin and of the read command, given hep's install of them (nil:
+// none).
 func (s *Service) BrainAccess(profile Profile, install *Install) (file string, tools []BrainTool, err error) {
 	home, err := s.Source.Home()
 	if err != nil {
@@ -81,15 +91,26 @@ func (s *Service) BrainAccess(profile Profile, install *Install) (file string, t
 	server := "mcp__plugin_" + plugin + "_hepm"
 
 	for _, name := range brainReadTools {
-		tool := BrainTool{Tool: name, Rule: server + "__" + name, State: AccessUnset}
+		tools = append(tools, BrainTool{Tool: name, Rule: server + "__" + name, State: AccessUnset})
+	}
+
+	command := brainReadCommand + " --env " + profile.Name
+	tools = append(tools, BrainTool{Tool: brainReadCommand, Rule: "Bash(" + command + " *)", State: AccessUnset})
+
+	for i := range tools {
+		tool := &tools[i]
 
 		// Claude Code's order: deny, ask, allow.
 		for _, state := range []AccessState{AccessDenied, AccessAsks, AccessAllowed} {
-			i := slices.IndexFunc(rules[state], func(rule string) bool {
+			by := slices.IndexFunc(rules[state], func(rule string) bool {
+				if tool.Tool == brainReadCommand {
+					return coversCommand(rule, command, state == AccessAllowed)
+				}
+
 				return coversTool(rule, server, tool.Rule, state == AccessAllowed)
 			})
-			if i >= 0 {
-				tool.State, tool.By = state, rules[state][i]
+			if by >= 0 {
+				tool.State, tool.By = state, rules[state][by]
 
 				break
 			}
@@ -99,7 +120,6 @@ func (s *Service) BrainAccess(profile Profile, install *Install) (file string, t
 		tool.Managed = record != nil && slices.ContainsFunc(record.Values, func(v ValueRecord) bool {
 			return v.key() == brainRule(tool.Rule).key()
 		})
-		tools = append(tools, tool)
 	}
 
 	return file, tools, nil
@@ -163,4 +183,34 @@ func coversTool(rule, server, tool string, allow bool) bool {
 	matched, err := path.Match(rule, tool)
 
 	return err == nil && matched
+}
+
+// coversCommand reports whether a permission rule covers command with any
+// arguments, or none: Bash itself, or a pattern of it, where * is any text and
+// a last ":*" is " *". A glob of the tool's name counts only to restrict.
+func coversCommand(rule, command string, allow bool) bool {
+	pattern, ok := strings.CutPrefix(rule, "Bash(")
+	if !ok {
+		return rule == "Bash" || !allow && matchesText(rule, "Bash")
+	}
+
+	pattern = strings.TrimSpace(strings.TrimSuffix(pattern, ")"))
+	if prefix, ok := strings.CutSuffix(pattern, ":*"); ok {
+		pattern = prefix + " *"
+	}
+
+	// Only a rule's one wildcard also stands for no arguments.
+	if allow && strings.Count(pattern, "*") > 1 && !matchesText(pattern, command) {
+		return false
+	}
+
+	// Only a wildcard matches the "*" that stands for any arguments.
+	return matchesText(pattern, command+" *")
+}
+
+// matchesText reports whether pattern, where * is any text, matches all of text.
+func matchesText(pattern, text string) bool {
+	expression := strings.ReplaceAll(regexp.QuoteMeta(pattern), `\*`, `(?s:.*)`)
+
+	return regexp.MustCompile("^" + expression + "$").MatchString(text)
 }
