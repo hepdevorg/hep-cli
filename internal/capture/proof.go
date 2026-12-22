@@ -12,10 +12,13 @@ import (
 	"time"
 
 	"github.com/bytedance/sonic"
+
+	"github.com/hepdevorg/hep-cli/pkg/approvals/manifest"
 )
 
 // BuildProofPath is where a preview server answers which commit it serves:
-// GET answers {"commit": "<40 lowercase hex>"} (hep's build-proof contract).
+// GET answers {"commit": "<40 or 64 lowercase hex>"}, the full ID in the
+// repository's object format (hep's build-proof contract).
 const BuildProofPath = "/api/build-proof"
 
 const (
@@ -67,7 +70,7 @@ func BuildProof(ctx context.Context, client *http.Client, target *url.URL) (stri
 	}
 
 	if err != nil || response.StatusCode != http.StatusOK || sonic.Unmarshal(body, &answer) != nil ||
-		!isCommit(answer.Commit) {
+		!manifest.IsGitObject(answer.Commit) {
 		return "", fmt.Errorf(`%w: the preview at %s answers no build proof: GET %s must answer {"commit": "<HEAD>"}`,
 			ErrRefused, target.Host, BuildProofPath)
 	}
@@ -100,18 +103,4 @@ func pinLocalhost(base http.RoundTripper) *http.Transport {
 	}
 
 	return pinned
-}
-
-func isCommit(s string) bool {
-	if len(s) != 40 {
-		return false
-	}
-
-	for i := range len(s) {
-		if (s[i] < '0' || s[i] > '9') && (s[i] < 'a' || s[i] > 'f') {
-			return false
-		}
-	}
-
-	return true
 }
