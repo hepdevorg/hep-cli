@@ -647,7 +647,12 @@ type claudePluginStatus struct {
 // claudeStatus adds a Claude Code install's settings to entry: its helper,
 // mapped models (checked against served when it is not nil) and plugin.
 func (r *gatewayRun) claudeStatus(entry *statusEntry, install *gateway.Install, served []gateway.Model) {
-	state, err := gateway.ReadClaudeState(install, r.profile)
+	home, err := r.service.Source.Home()
+	if err != nil {
+		return
+	}
+
+	state, err := gateway.ReadClaudeState(install, r.profile, home)
 	if err != nil {
 		return
 	}

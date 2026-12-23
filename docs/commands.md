@@ -2232,7 +2232,10 @@ credential store (a stored `hep-v1-` key is refused, never handed out: store a `
 `--key-stdin`; a 403 `grant_required` names the grant the key lacks); each harness config
 calls `hep gateway token` by hep's absolute path (symlinks resolved, except that a Homebrew
 install is named by its link, such as `/opt/homebrew/bin/hep`), so no harness file holds
-it. That hep must be one no other user can replace: `hep install gateway` refuses (exit 6) a
+it. Claude Code's settings can be shared between computers, so its `apiKeyHelper` instead looks for hep in
+Homebrew's locations on macOS and Linux, `/usr/local/bin` and `~/.local/bin`, and runs the first one
+that you own in a directory that you own. hep writes that command only when it finds this very hep;
+otherwise it names the path. That hep must be one no other user can replace: `hep install gateway` refuses (exit 6) a
 `go run` build, one under `TMPDIR` (default `/tmp`), or one where the file or any directory
 above it is writable by others or owned by someone other than you or root. Where one is
 group-writable instead (Homebrew's `/usr/local/bin` on Intel macOS), it installs and warns,

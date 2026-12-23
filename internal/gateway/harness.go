@@ -667,7 +667,7 @@ func planClaude(in PlanInput) ([]Item, error) {
 		value, direct string
 		path          []string
 	}{
-		{tokenCommand(in, "claude-code"), "", []string{"apiKeyHelper"}},
+		{claudeHelper(in, hepLocations), "", []string{"apiKeyHelper"}},
 		{in.Profile.Gateway, claudeAnthropicAPI, []string{"env", "ANTHROPIC_BASE_URL"}},
 		{"X-Harness-ID: claude-code", "", []string{"env", "ANTHROPIC_CUSTOM_HEADERS"}},
 		{"1", "0", []string{"env", "CLAUDE_CODE_ENABLE_GATEWAY_MODEL_DISCOVERY"}},
