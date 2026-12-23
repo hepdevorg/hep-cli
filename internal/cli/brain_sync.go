@@ -135,18 +135,32 @@ func (c *brainCommands) initCheckout(
 	}
 
 	scopes := []string{"/projects/" + project, "/company"}
+	shared := func(scope string) bool { return scope == "/projects/"+project || scope == "/company" }
 
 	if ask != nil {
-		// A personal file the sync would refuse is refused before writing.
-		if err = ask.checkPersonal(project); err != nil {
+		// Personal settings the sync would refuse are refused before writing.
+		output, err := ask.checkPersonal(checkout, project)
+		if err != nil {
 			return nil, err
 		}
 
+		// A kept personal file decides the personal scopes.
 		offered := slices.DeleteFunc(slices.Clone(chain), func(scope string) bool {
-			return !brainScopePath(scope, project, true)
+			return !brainScopePath(scope, project, true) || ask.personal.exists && !shared(scope)
 		})
 
 		if scopes, err = ask.scopes(offered); err != nil {
+			return nil, err
+		}
+
+		if err = ask.checkRendered(
+			run,
+			output,
+			project,
+			slices.DeleteFunc(slices.Clone(scopes), func(scope string) bool {
+				return !shared(scope)
+			}),
+		); err != nil {
 			return nil, err
 		}
 
@@ -165,12 +179,11 @@ func (c *brainCommands) initCheckout(
 			return nil, err
 		}
 
-		if personal.exists != ask.personal.exists {
+		if personal.exists != ask.personal.exists || !bytes.Equal(personal.bytes, ask.personal.bytes) {
 			return nil, errBrainChanged
 		}
 	}
 
-	shared := func(scope string) bool { return scope == "/projects/"+project || scope == "/company" }
 	committed := slices.DeleteFunc(slices.Clone(scopes), func(scope string) bool { return !shared(scope) })
 	personal := slices.DeleteFunc(slices.Clone(scopes), shared)
 
@@ -388,7 +401,7 @@ func (c *brainCommands) warnBrainExcludes(
 		case index >= localStart:
 			file, index = brainLocalConfig, index-localStart
 		case index >= globalStart:
-			file, index = "global brain.yaml", index-globalStart
+			file, index = brainGlobalConfig, index-globalStart
 		}
 
 		reason := "mandatory learning"
@@ -525,6 +538,66 @@ func renderBrain(ctx context.Context, run *brainRun, input brainclient.RenderReq
 	})
 }
 
+// brainPersonalOutput is where personal guidance goes, and the settings file
+// that says so ("" for the default).
+type brainPersonalOutput struct{ path, source string }
+
+// apart refuses an output that a document of the shared render would share.
+func (o brainPersonalOutput) apart(files []brainclient.Contribution) error {
+	for _, file := range files {
+		if brainPathsOverlap(o.path, file.Path) {
+			return brainConfigError(
+				first(o.source, "personal Brain config"),
+				"local output overlaps a rendered document",
+			)
+		}
+	}
+
+	return nil
+}
+
+// applyPersonal adds the person's own settings, the global ones and then the
+// checkout's, to request. localStart is the index of the checkout's first
+// exclude.
+func (c *brainCommands) applyPersonal(
+	checkout *brainCheckoutFS,
+	request *brainclient.RenderRequest,
+	outputs brainOutputs,
+) (output brainPersonalOutput, localStart int, err error) {
+	output.path = brainLocalFile
+
+	for _, settings := range []struct {
+		read func() (brainCheckoutFile, error)
+		name string
+	}{
+		{c.readGlobalBrainConfig, brainGlobalConfig},
+		{func() (brainCheckoutFile, error) { return checkout.read(brainLocalConfig) }, brainLocalConfig},
+	} {
+		localStart = len(request.Selection.Exclude)
+
+		file, err := settings.read()
+		if err != nil {
+			return output, 0, err
+		}
+
+		var path string
+		if err = applyBrainPersonal(file.bytes, settings.name, request, &path); err != nil {
+			return output, 0, err
+		}
+
+		if path != "" {
+			output = brainPersonalOutput{path, settings.name}
+		}
+	}
+
+	if brainPathsOverlap(output.path, outputs.Agents) || brainPathsOverlap(output.path, outputs.Rules) {
+		return output, 0, brainConfigError(first(output.source, "personal Brain config"),
+			"local output overlaps a committed output")
+	}
+
+	return output, localStart, nil
+}
+
 func (c *brainCommands) personalChange(
 	cmd *cobra.Command,
 	checkout *brainCheckoutFS,
@@ -534,45 +607,19 @@ func (c *brainCommands) personalChange(
 	committed []brainFileChange,
 ) (brainFileChange, error) {
 	ctx := cmd.Context()
-	output := brainLocalFile
 	request.Mode = "personal"
 	request.CommittedSelection = &input.cfg.Selection
 
-	global, err := c.readGlobalBrainConfig()
+	target, localStart, err := c.applyPersonal(checkout, &request, input.cfg.Outputs)
 	if err != nil {
 		return brainFileChange{}, err
 	}
 
-	if err := applyBrainPersonal(global.bytes, "personal Brain config", &request, &output); err != nil {
+	if err := target.apart(input.files); err != nil {
 		return brainFileChange{}, err
 	}
 
-	localStart := len(request.Selection.Exclude)
-
-	local, err := checkout.read(brainLocalConfig)
-	if err != nil {
-		return brainFileChange{}, err
-	}
-
-	if err := applyBrainPersonal(local.bytes, brainLocalConfig, &request, &output); err != nil {
-		return brainFileChange{}, err
-	}
-
-	if brainPathsOverlap(output, input.cfg.Outputs.Agents) || brainPathsOverlap(output, input.cfg.Outputs.Rules) {
-		return brainFileChange{}, brainConfigError(
-			"personal Brain config",
-			"local output overlaps a committed output",
-		)
-	}
-
-	for _, file := range input.files {
-		if brainPathsOverlap(output, file.Path) {
-			return brainFileChange{}, brainConfigError(
-				"personal Brain config",
-				"local output overlaps a rendered document",
-			)
-		}
-	}
+	output := target.path
 
 	file, err := checkout.read(output)
 	if err != nil {

@@ -487,7 +487,9 @@ cancel with `q` or choose to create a project, it writes nothing and still exits
 check for `.brain.yaml` before a next step that needs it.
 
 If the checkout already has a `.brain.local.yaml`, for example from a setup that was
-stopped, hep keeps it as it is and doesn't add the personal scopes you tick.
+stopped, hep keeps it as it is: your personal scopes come from it, and `init` offers only
+the project and `/company`. If that file or your global `brain.yaml` can't be used, for
+example because its local output is also a shared one, hep says so before it writes anything.
 
 A script that runs in a terminal gets the questions too, and waits for an answer. Pass
 `--project` there.

@@ -122,11 +122,57 @@ type brainQuestions struct {
 	offer    bool
 }
 
-// checkPersonal refuses a personal selection file no sync of project can use.
-func (q *brainQuestions) checkPersonal(project string) error {
-	var output string
+// checkPersonal refuses personal settings no sync of project can use, and
+// returns where they send personal guidance.
+func (q *brainQuestions) checkPersonal(checkout *brainCheckoutFS, project string) (brainPersonalOutput, error) {
+	request := brainclient.RenderRequest{Project: project}
+	output, _, err := q.c.applyPersonal(
+		checkout,
+		&request,
+		brainOutputs{Agents: brainAgentsFile, Rules: brainRulesPath},
+	)
 
-	return applyBrainPersonal(q.personal.bytes, brainLocalConfig, &brainclient.RenderRequest{Project: project}, &output)
+	return output, q.unusable(err)
+}
+
+// checkRendered refuses a personal output that a document Brain renders for
+// these shared scopes would share. Only a path of the person's own can.
+func (q *brainQuestions) checkRendered(
+	run *brainRun,
+	output brainPersonalOutput,
+	project string,
+	scopes []string,
+) error {
+	if output.source == "" {
+		return nil
+	}
+
+	request := brainclient.RenderRequest{Project: project, Mode: "committed"}
+	for _, scope := range scopes {
+		request.Selection.Include = append(request.Selection.Include, brainclient.Selector{Scope: scope})
+	}
+
+	rendered, err := renderBrain(q.cmd.Context(), run, request)
+	if err != nil {
+		return brainSyncServiceError(err, false)
+	}
+
+	return q.unusable(output.apart(rendered.Files))
+}
+
+// unusable adds to the refusal of a settings file what to do about it. The
+// install's offer says itself how to run the setup again.
+func (q *brainQuestions) unusable(err error) error {
+	if exit.CodeOf(err) != exit.Usage {
+		return err
+	}
+
+	next := "; edit or remove it"
+	if !q.offer {
+		next += ", then run `hep brain init --env " + q.c.environment(q.cmd) + "` again"
+	}
+
+	return exit.New(exit.Usage, err.Error()+next)
 }
 
 // project asks which of the projects the person can read the checkout at root
@@ -162,8 +208,7 @@ func (q *brainQuestions) project(run *brainRun, root string, names []brainSlug) 
 	}
 
 	if q.personal.exists {
-		fmt.Fprintln(q.w, "hep keeps your "+brainLocalConfig+" as it is, so personal scopes you tick here are not "+
-			"added to it.")
+		fmt.Fprintln(q.w, "hep keeps your "+brainLocalConfig+" as it is; your personal scopes come from it.")
 	}
 
 	if q.offer {
@@ -230,7 +275,7 @@ func (q *brainQuestions) scopes(offered []string) ([]string, error) {
 
 	title := "Include these Brain scopes (personal ones only in your gitignored .brain.local.yaml):"
 	if q.personal.exists {
-		title = "Include these Brain scopes (personal ones are not added to your .brain.local.yaml):"
+		title = "Include these Brain scopes (personal ones come from your .brain.local.yaml):"
 	}
 
 	s := &multiSelect{

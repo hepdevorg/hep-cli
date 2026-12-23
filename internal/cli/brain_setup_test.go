@@ -35,6 +35,8 @@ type brainSetupFixture struct {
 	// how it refuses one, and render how it refuses a sync.
 	hang           bool
 	scopes, render int
+	// files are the documents of a sync, as JSON.
+	files string
 	// onResolve, when set, runs before Brain answers a project's scopes.
 	onResolve func()
 	opened    atomic.Pointer[[]string]
@@ -145,7 +147,7 @@ func (f *brainSetupFixture) serve(w http.ResponseWriter, r *http.Request) {
 			return
 		}
 
-		fmt.Fprint(w, `{"resolution_etag":"c","agents_md":"shared","files":[],"rules":[]}`)
+		fmt.Fprint(w, `{"resolution_etag":"c","agents_md":"shared","files":[`+f.files+`],"rules":[]}`)
 	default:
 		f.t.Errorf("unexpected %s %s", r.Method, r.URL.Path)
 	}
@@ -650,7 +652,7 @@ func TestBrainInitKeepsThePersonalFile(t *testing.T) {
 		t.Run(name, func(t *testing.T) {
 			t.Parallel()
 
-			const keeps = "hep keeps your .brain.local.yaml as it is, so personal scopes you tick here are not added to it."
+			const keeps = "hep keeps your .brain.local.yaml as it is; your personal scopes come from it."
 
 			f := newBrainSetup(t, "hep-cli")
 			f.login()
@@ -685,6 +687,10 @@ func TestBrainInitKeepsThePersonalFile(t *testing.T) {
 				t.Errorf("what hep keeps, before the first question:\n%s", stderr)
 			}
 
+			if strings.Contains(stderr, "/teams/payments") != (c.personal == "") {
+				t.Errorf("only the file decides the personal scopes:\n%s", stderr)
+			}
+
 			if got := f.read("hep-cli/.brain.local.yaml"); c.personal != "" && got != c.personal {
 				t.Errorf(".brain.local.yaml = %q", got)
 			}
@@ -696,23 +702,54 @@ func TestBrainInitKeepsThePersonalFile(t *testing.T) {
 	}
 }
 
-// TestBrainInitUnusablePersonalFile: hep says so before it writes anything.
+// TestBrainInitUnusablePersonalFile: hep says so, and what to do, before it
+// writes anything.
 func TestBrainInitUnusablePersonalFile(t *testing.T) {
 	t.Parallel()
 
-	f := newBrainSetup(t, "hep-cli")
-	f.login()
-	f.write("hep-cli/.brain.local.yaml", "include: [{scope: /projects/other}]\n")
+	const (
+		local  = "hep-cli/.brain.local.yaml"
+		global = ".config/hep/brain.yaml"
+	)
 
-	f.terminal = true
+	for name, c := range map[string]struct{ file, body, why string }{
+		"another project": {
+			local, "include: [{scope: /projects/other}]\n",
+			"invalid .brain.local.yaml: expected valid personal selectors and local output",
+		},
+		"shared output": {
+			local, "outputs: {local: AGENTS.md}\n",
+			"invalid .brain.local.yaml: local output overlaps a committed output",
+		},
+		"rendered document": {
+			local, "outputs: {local: LEARNINGS.md}\n",
+			"invalid .brain.local.yaml: local output overlaps a rendered document",
+		},
+		"global": {
+			global, "outputs: {local: AGENTS.md}\n",
+			"invalid global brain.yaml: local output overlaps a committed output",
+		},
+	} {
+		t.Run(name, func(t *testing.T) {
+			t.Parallel()
 
-	_, stderr, code := f.run("\n\n", "brain", "init")
-	if code != int(exit.Usage) || !strings.Contains(stderr, "invalid .brain.local.yaml") {
-		t.Errorf("exit %d:\n%s", code, stderr)
-	}
+			f := newBrainSetup(t, "hep-cli")
+			f.files = `{"path":"LEARNINGS.md","content":"shared"}`
+			f.login()
+			f.write(c.file, c.body)
 
-	if f.exists("hep-cli/.gitignore") || f.exists("hep-cli/.brain.yaml") {
-		t.Error("hep wrote files the sync cannot use")
+			f.terminal = true
+
+			_, stderr, code := f.run("\n\n", "brain", "init")
+			if code != int(exit.Usage) || !strings.HasSuffix(stderr,
+				"hep: "+c.why+"; edit or remove it, then run `hep brain init --env qa` again\n") {
+				t.Errorf("exit %d:\n%s", code, stderr)
+			}
+
+			if f.exists("hep-cli/.gitignore") || f.exists("hep-cli/.brain.yaml") {
+				t.Error("hep wrote files the sync cannot use")
+			}
+		})
 	}
 }
 
