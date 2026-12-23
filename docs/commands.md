@@ -373,6 +373,24 @@ evidence and review history. Pipe a plain-text comment of at most 8192 UTF-8
 bytes to `hep brain proposals comment ID --stdin`. Authors can use
 `hep brain proposals withdraw ID` to withdraw their own proposal.
 
+#### Retire, confirm and replay writes
+
+```sh
+hep brain retire /me/learnings/note.md --if-match '"4"'
+hep brain confirm /me/learnings/note.md
+```
+
+`hep brain retire` takes a personal entry's path and removes it from your personal memory without
+erasing its history; `hep brain restore ID` brings it back. `hep brain confirm` takes a path or
+item ID and records that the revision is still true. Both take `--if-match` with the ETag from
+`hep brain show`. Without it, both stdin and stderr must be a terminal: hep shows the revision and
+the first 8 lines of its text and asks, and answering no changes nothing (exit 0).
+
+`hep brain write` sends a new request key on each run. To retry a write whose answer you lost
+without applying it twice, set your own with `--idempotency-key KEY` (1–255 printable ASCII
+characters, no spaces) and run the same write with the same key again. A key already used for a
+different request is refused (exit 4).
+
 ### Brain dreaming
 
 ```sh
@@ -492,6 +510,136 @@ You can reuse a name or add a new one in any item's Markdown frontmatter:
 `categories: ["Engineering", "Code review"]`. Categories are optional and
 separate from tags. Use up to 16 distinct, case-sensitive names, each 1–80
 UTF-8 bytes, without control characters or leading or trailing whitespace.
+
+### Read entries and scopes
+
+```sh
+hep brain ls /me/learnings
+hep brain cat /me/learnings/note.md
+hep brain show /me/learnings/note.md --revisions --backlinks
+hep brain show "$item_id" --revision 2
+hep brain scope tree
+```
+
+`hep brain cat` takes the absolute vault path of a `.md` entry (`hep brain ls` lists them) and
+prints its Markdown exactly as stored; `--json` returns `{"markdown": …}`. It doesn't print the
+ETag you need to replace the entry: use `hep brain show` for that.
+
+`hep brain show` takes an item ID or a `.md` path and prints the title, path, ID, state,
+revision, ETag and text. `--revision N` (1 or higher) shows that revision instead of the current
+one. `--revisions` adds the revision history and `--backlinks` the entries you can read that link
+to this one, both in full. `--json` prints the item with `etag`, plus `revisions` and `backlinks`
+when asked for.
+
+`hep brain scope tree` lists the scopes you can read, indented under their parents, each with how
+you have access to it. `--json` returns `{"scopes": […]}`.
+
+### Retrieve context and recall
+
+```sh
+hep brain context --project accounts --path internal/auth/session.go --language go
+hep brain recall "session expiry" --kind decision,learning --budget 4000
+```
+
+`hep brain context` and `hep brain recall` print the memory Brain assembles for you as text;
+`--json` prints the whole response. They differ only in how you give the query:
+`hep brain context` takes `--query TEXT`, `hep brain recall` takes it as an optional argument.
+Both accept:
+
+| Flag | Meaning |
+|---|---|
+| `--project SLUG` | Include one [project](#choose-the-project) |
+| `--path FILE` | A path relative to the checkout; repeat for up to 32 |
+| `--language NAME` | Filter by language; comma-separated or repeated, up to 16 |
+| `--kind KIND` | `decision`, `learning` or `preference`; comma-separated or repeated |
+| `--as-of WHEN` | Read as of a `YYYY-MM-DD` date (midnight UTC) or an RFC3339 instant |
+| `--budget N` | Estimated token budget, 0–8000 (default 2000) |
+
+A query takes up to 4096 bytes.
+
+### Export Brain entries
+
+```sh
+hep brain export --scope /projects/accounts > accounts.jsonl
+hep brain export --scope /me --format obsidian --output my-vault
+```
+
+`hep brain export` writes the entries you can read under one scope. `--scope` is required: `/me`,
+`/company`, `/divisions/NAME`, `/teams/NAME` or `/projects/NAME` (not `/people/…`). `--format` is:
+
+- `jsonl` (default): one JSON object per entry on stdout, with `path`, `id`, `kind`, `title`,
+  `state`, `revision`, `rendered_body` and, where set, `enforcement` and `number`. `--output` is
+  refused.
+- `obsidian`: one Markdown file per entry, with `title`, `status` and `kind` frontmatter.
+- `adr`: decisions only, each with its title as heading and a `Status:` line.
+
+Markdown files go to the `--output` directory (default `brain-export`), which must not exist yet.
+Each path exports the entry in force, or the newest provisional one when none is; proposed
+changes are left out and counted on stderr. A failed export leaves no output.
+
+### Import Markdown
+
+```sh
+hep brain import obsidian ~/vault --map brain-map.yaml
+hep brain import repo . --map brain-map.yaml
+hep brain import adr https://github.com/acme/accounts --dir docs/adr --scope /projects/accounts
+```
+
+`--map` names a YAML file that says which source directory goes to which scope:
+
+```yaml
+mappings:
+  - directory: docs/adr      # relative to the source; "." is all of it
+    scope: /projects/accounts
+    kind: decision           # optional: learning, decision or preference
+```
+
+Directories must be distinct, and `scope` can't be `/me`. `hep brain import obsidian` and
+`hep brain import repo` require `--map`. `hep brain import adr` takes `--map`, or `--dir` and
+`--scope` together (imported as decisions), not both.
+
+- `hep brain import obsidian` reads a local vault directory and skips names starting with `.`.
+- `hep brain import repo` and `hep brain import adr` need Git, and take the root of a local
+  checkout with a `github.com` origin or an `https://github.com/OWNER/REPO` URL. They read the
+  files committed at `HEAD`, not your uncommitted changes. A URL is cloned without your Git
+  credentials, so use a local checkout for a private repository.
+
+Only `.md` and `.markdown` files in mapped directories are sent, as UTF-8. A symlink (or, from
+Git, a submodule) in a mapped directory is refused. One import takes up to 256 files of at most
+256 KiB each, and the whole request must fit in 1 MiB; split a larger map into several imports.
+hep exits 3 when nothing matches. It prints how many entries were created, updated, proposed,
+duplicate, skipped and unresolved, and lists any withdrawn, replaced or expired entries whose
+paths were reused, so you can check them with `hep brain show ID`. `--json` prints the response.
+
+### Call the Brain API
+
+`hep brain api METHOD /v1/PATH` calls one Brain JSON operation with the same credential as the
+other commands and prints the JSON answer:
+
+```sh
+hep brain api GET '/v1/health?limit=10'
+echo '{"budget_tokens": 2000, "query": "session expiry"}' | hep brain api POST /v1/context:assemble --stdin
+```
+
+Operations that take a body need `--stdin` with one JSON object of at most 1 MiB; the others
+refuse it. The object must not name a workspace: the credential decides it. An operation that
+returns no content prints nothing, or `{"status":204}` with `--json`.
+
+Only these are accepted (`{scope}` is written like `teams/payments`, `{id}` is a UUID):
+
+- `GET`: `workspace`, `health`, `imports`, `resolve`, `proposals`, `proposals/{id}`,
+  `vault/{scope}/…`, `items/{id}`, `items/{id}/revisions`, `items/{id}/revisions/N`,
+  `items/{id}/backlinks`, `categories`, `scopes`
+- `POST`: `context:assemble`, `search`, `related`, `compare`, `capture`, `attest`, `challenge`,
+  `findings`, `resolve-objection`, `activity`, `revert-preview`, `imports`, `render`,
+  `dream-policy`, `dream-history`, `dream-review`, `dream-run`, `scopes`,
+  `proposals/{id}:comment`, `proposals/{id}:withdraw` (no body), `scopes/{scope}/links`,
+  `scopes/{scope}/grants`
+- `PUT`: `scopes/{scope}/members/{id}`
+- `DELETE` (no body): `scopes/{scope}/members/{id}`, `scopes/{scope}/links`,
+  `scopes/{scope}/grants`
+
+There is no way to retire, restore or confirm an entry, or to issue a render credential, this way.
 
 ### Brain instructions
 
@@ -1116,6 +1264,12 @@ Run the Cobra command and SDK transport fixtures with
 `go test ./internal/cli -run '^TestTodo'`. These use a fixture home and injected
 transport, not Todo credentials or a live environment.
 
+`hep todo ready --limit N` sets the page size, at most 50; omit it (or pass `0`) for the server's
+default. `--lease-seconds N` on `claim` and `heartbeat` asks for a lease of that length; omitted or
+`0`, the server's default applies. `hep todo update ID --title TEXT` replaces the title.
+`hep todo done` takes `--outcome done` (the default) or `--outcome canceled`, and `--note TEXT` as
+the completion note.
+
 ### hep flows
 
 `hep flows` uses hep's shared sign-in (`hep login --env qa`; the `hep` device client mints
@@ -1169,6 +1323,25 @@ role refused, `6` a precondition (no passing test, no previous version, credenti
 the `next` command.
 
 Run the fixtures with `go test ./internal/cli -run '^TestFlows'`.
+
+- `hep flows ls --state active|paused|archived` lists only workflows in that state.
+- `hep flows pull ID --file PATH` (`-f`) writes the draft to `PATH` instead of `<slug>.flow.yaml`.
+- `hep flows version ID --message TEXT` (`-m`) requires a message saying what changed.
+- `hep flows run ID --dedupe-key KEY` answers with the run that key started in the last 24 hours,
+  if there is one, instead of starting another.
+- `hep flows runs` also filters by `--kind test|production` and
+  `--trigger manual|schedule|webhook|test`. When there are more runs, it prints the `--cursor` value
+  for the next page.
+- `hep flows usage --from 2026-11-01 --to 2026-11-30` bounds the report by UTC day; `--from`
+  defaults to 30 days ago and `--to` to today.
+
+```sh
+hep flows triggers resume triage-inbox weekdayMorning   # resume a paused trigger; prints a schedule's next fire
+hep flows triggers fires triage-inbox weekdayMorning    # a schedule's last fires: time in its zone, outcome, run
+hep flows secrets set SLACK_TOKEN                       # no-echo prompt at a terminal
+hep flows secrets set SLACK_TOKEN < token.txt           # otherwise the first line of stdin
+hep flows secrets rm SLACK_TOKEN                        # delete the secret
+```
 
 ### hep publish
 
@@ -1789,6 +1962,12 @@ manifest, where `hep status` ignores it and it keeps nothing signed in, while ea
 configuration by hand (omp `mcp.json`, Claude Code `.claude.json`, Codex `config.toml`, OpenCode
 and Pi configuration).
 
+`hep install hepm --dry-run` and `hep uninstall hepm --dry-run` print the changes as a diff and
+write nothing. `hep uninstall hepm --force` restores the values hep manages even if you changed them
+since hep wrote them. `--omp-profile NAME` (repeatable; `default` is the default profile) removes
+hepm from only those omp profiles instead of every one; without `--harness` it touches only omp, and
+with `--harness` the list must include `omp`.
+
 ### hepos Registry (registry)
 
 #### Publish a workspace version
@@ -2015,6 +2194,12 @@ version 4 refuses it (exit 6, "was written by a newer hep; upgrade hep") rather 
 those copies. Without them hep writes version 4, as before. Uninstall Registry agents in Copilot CLI
 first too: a hep older than this one cannot remove them (it keeps the record and exits 6).
 
+`hep uninstall registry --dry-run` prints the changes and the tool commands, and changes nothing.
+`--force` restores configuration values hep manages even if you changed them since hep wrote them.
+`--omp-profile NAME` (repeatable; `default` is the default profile) removes from only those omp
+profiles instead of every one; without `--harness` it touches only omp, and with `--harness` the
+list must include `omp`.
+
 ### Exit codes
 
 | Code | Name | Meaning |
@@ -2152,6 +2337,11 @@ With `--json`, personal connections also show Gateway's `run_grant_eligible`,
 `ineligible_reason` and `output_limit_enforced`, as Gateway sent them: whether
 a [run on your own connection](#runs-on-your-own-connection) can use the
 connection, why not, and whether the provider receives each call's output limit.
+
+For a new OpenAI workspace connection,
+`hep byok openai set-api-key --workspace --organization ORG_ID --project PROJECT_ID` also records the
+OpenAI organization and project (either flag alone works). `--organization` and `--project` do not
+apply to personal keys or to a key replaced with `--connection`.
 
 ### hepos Gateway (login mode, the default)
 
@@ -2387,7 +2577,30 @@ or ID to `hep workspaces use` after confirming the switch affects all terminals.
 are separate (see [Join QA Chat](#join-qa-chat)): use `hep chat device join`, `hep chat device status`,
 and `hep chat device disconnect` for this terminal's enrollment.
 
-#### Flows commands
+```sh
+hep chat channels list --limit 50 --env qa         # channel IDs and names
+hep chat read CHANNEL --env qa                     # one page of posts: ID, author, time, quoted text
+hep chat read CHANNEL --cursor CURSOR --env qa     # the next page
+hep chat post CHANNEL 'Deploy is done' --env qa    # post plain text as you
+hep chat post CHANNEL --stdin --env qa < note.txt
+hep chat open CHANNEL --env qa                     # open the channel in your browser
+```
+
+`CHANNEL` is the ID from `hep chat channels list`. `hep chat channels list` and `hep chat read` take
+`--limit` (1–50, default 20) and `--cursor`, the value printed as `Next cursor` when there is more.
+
+A message is 1–10000 characters and not blank. `post` prints the post ID and a request ID. If it
+fails without a clear answer, it prints the request ID: retry the same message with
+`--request-id ID`. `open` fails with the channel's address when it cannot open a browser.
+
+`hep chat device join` with no `--name` opens Accounts in your browser, where you confirm the code
+and choose the workspace; `--workspace` is refused there. `--name LABEL` joins under that label
+(1–64 ASCII letters or digits, with inner spaces, `_` or `-`; no secrets or paths) and prints the
+link to open instead; it joins `--workspace`, or the workspace hep is signed in to.
+`--device-code-json` writes the approval request to stderr as one JSON event, `chat_device_code`,
+with `verification_uri`, `user_code` and, when hep opened the browser, `browser_opened`.
+
+#### Flows commands in Chat channels
 
 A repository channel offers the Flows workflows you may run from it as `/flow <slug>` commands.
 Name the channel by its ID from `hep chat channels list`, and the thread by its root post's ID
@@ -2585,3 +2798,7 @@ requested, superseded, withdrawn or evidence lost. `check` and `wait` need a git
 the revision's repository: its `origin`, or for `check --pr` the `--repository` given (a
 fork's checkout); otherwise exit 6. These codes follow ADR 0001,
 not the spec's 1/2/3 ([planning#138](https://github.com/hepdevorg/planning/issues/138)).
+
+`hep approvals projects list` (the same as `hep approvals projects`) shows each project's name,
+slug, aliases and repositories. `hep approvals capture --type` names the proposal type; `visual`,
+the default, is the only one.
