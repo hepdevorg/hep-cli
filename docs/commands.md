@@ -474,6 +474,14 @@ A slug has 1–63 lowercase letters, digits or hyphens and starts with a letter
 or digit. No remote is required. Brain must resolve both the project and
 `/company` before `init` writes `.brain.yaml`.
 
+**Public repositories are refused.** The instructions are your company's, in files you
+commit, so `init` and `sync` exit 6 and write nothing when anyone can read the checkout's
+`origin` on GitHub, and `hep install` doesn't offer Brain there. hep asks github.com
+without signing in, each time, because a repository can become public later. If GitHub
+doesn't answer, they exit 1 and write nothing. `sync --check` and `--dry-run` write no
+files and don't ask. hep can't check an `origin` on another host, or a checkout without
+one: keep Brain out of those yourself if they are public.
+
 In a terminal, `hep brain init` without `--project` reads the projects you can use
 and asks which one this repository is, naming the checkout's path, the workspace and
 the environment. A

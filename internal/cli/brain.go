@@ -35,6 +35,9 @@ type brainCommands struct {
 	// current is the command's run, once started: every step of one command
 	// works with the same credential.
 	current *brainRun
+	// private is whether this command already checked that its checkout is not
+	// a public repository.
+	private bool
 }
 
 func brainGroup(use, short string) *cobra.Command {

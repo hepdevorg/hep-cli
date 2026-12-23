@@ -75,6 +75,8 @@ func offerBrain(env *Env, cmd *cobra.Command, envName string) {
 
 	switch {
 	case err == nil, errors.Is(err, errBrainDeclined):
+	case errors.Is(err, errBrainPublic):
+		fmt.Fprintln(w, "hep: Brain is not offered here: this repository is public on GitHub")
 	case unsynced, exit.CodeOf(err) == exit.OK:
 		fmt.Fprintln(w, "hep:", err)
 	case cmd.Context().Err() != nil:

@@ -88,6 +88,10 @@ func (c *brainCommands) initCheckout(
 		return nil, err
 	}
 
+	if err = c.requirePrivate(cmd.Context(), checkout); err != nil {
+		return nil, err
+	}
+
 	if ask != nil {
 		// Before anything that can take a while.
 		fmt.Fprintln(ask.w, "Reading the Brain projects you can use…")
@@ -324,6 +328,13 @@ func (c *brainCommands) syncCheckout(cmd *cobra.Command, opts brainSyncOptions) 
 	input, err := checkout.syncInput()
 	if err != nil {
 		return err
+	}
+
+	// The repository may have become public since its setup.
+	if !opts.check && !opts.dryRun {
+		if err = c.requirePrivate(ctx, checkout); err != nil {
+			return err
+		}
 	}
 
 	run, err := c.syncRun(cmd, token, renderOnly)

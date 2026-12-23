@@ -97,6 +97,9 @@ type fixture struct {
 	// readSecret is the terminal's no-echo prompt; nil has none.
 	readSecret func(prompt string) ([]byte, error)
 	openURL    func(context.Context, string) error
+	// github, when set, answers the requests to github.com, which otherwise
+	// fail like any other that leaves the test servers.
+	github func(*http.Request) (*http.Response, error)
 	// cwd replaces the working directory (relative to home) when set; it
 	// defaults to "project".
 	cwd string
@@ -170,6 +173,25 @@ func loopbackClient(client *http.Client) *http.Client {
 	guarded.Transport = loopbackOnly{client.Transport}
 
 	return &guarded
+}
+
+// client reaches the loopback test servers and what stands in for GitHub.
+func (f *fixture) client() *http.Client {
+	client := loopbackClient(f.gateway.Client())
+	if f.github == nil {
+		return client
+	}
+
+	servers := client.Transport
+	client.Transport = todoRoundTripFunc(func(r *http.Request) (*http.Response, error) {
+		if r.URL.Host == "github.com" {
+			return f.github(r)
+		}
+
+		return servers.RoundTrip(r)
+	})
+
+	return client
 }
 
 type loopbackOnly struct{ base http.RoundTripper }
@@ -405,7 +427,7 @@ func (f *fixture) run(stdin string, args ...string) (stdout, stderr string, code
 			Run:        f.runHarness,
 			Agnthub:    f.agnthub,
 			SkillsTree: f.skillsTree,
-			HTTP:       loopbackClient(f.gateway.Client()),
+			HTTP:       f.client(),
 			Now:        f.now,
 			Sleep: func(ctx context.Context, _ time.Duration) error {
 				if f.beforePoll != nil {
