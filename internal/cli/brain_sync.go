@@ -88,6 +88,11 @@ func (c *brainCommands) initCheckout(
 		return nil, err
 	}
 
+	given := cmd.Flags().Changed("project")
+	if given && !brainclient.ValidProjectSlug(project) {
+		return nil, errBrainProject
+	}
+
 	if err = c.requirePrivate(cmd.Context(), checkout); err != nil {
 		return nil, err
 	}
@@ -102,13 +107,10 @@ func (c *brainCommands) initCheckout(
 	}
 
 	ctx := cmd.Context()
-	given := cmd.Flags().Changed("project")
 	names := []brainSlug{{slug: project}}
 
 	if !given {
 		names = checkout.names(ctx, c.env)
-	} else if !brainclient.ValidProjectSlug(project) {
-		return nil, errBrainProject
 	}
 
 	tracked, err := checkout.git(ctx, c.env, "ls-files", "--cached", "-z", "--", brainLocalConfig, brainLocalFile)

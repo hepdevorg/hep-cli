@@ -77,6 +77,13 @@ func offerBrain(env *Env, cmd *cobra.Command, envName string) {
 	case err == nil, errors.Is(err, errBrainDeclined):
 	case errors.Is(err, errBrainPublic):
 		fmt.Fprintln(w, "hep: Brain is not offered here: this repository is public on GitHub")
+	case errors.Is(err, errBrainVisibility):
+		fmt.Fprintf(
+			w,
+			"hep: Brain is not offered here: could not confirm that this repository is private. To try again, "+
+				"run `hep brain init --env %s` here\n",
+			brain.environment(cmd),
+		)
 	case unsynced, exit.CodeOf(err) == exit.OK:
 		fmt.Fprintln(w, "hep:", err)
 	case cmd.Context().Err() != nil:
