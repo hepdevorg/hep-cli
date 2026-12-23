@@ -2088,13 +2088,16 @@ file:
   and `hep status` name the model, where it is set and the workspace whose list hep compared it with.
   A `model_catalog_json` in `config.toml` or the profile would hide the list, so login mode refuses it.
 - Each install asks hepos for that list and for the device sign-in at the same time, for at most 5
-  seconds. Without an answer it goes on and leaves both settings as they are.
+  seconds. Without an answer it goes on and leaves both settings as they are. It can take up to about
+  20 seconds when hep must renew its own sign-in first: hep finishes that, since stopping halfway could
+  sign you out.
 - Codex can make hepos its default provider itself ("Use a custom provider or gateway" when it first
-  starts), without `web_search = "disabled"`. Models such as Claude then refuse its requests.
+  starts), without `web_search = "disabled"`. hepos then refuses its requests on some models and plans.
   `hep status` and `hep doctor` report it, and `hep install gateway --harness codex` adds the setting
-  after asking. `hep uninstall gateway` removes `model_provider` wherever it names hepos in
-  `config.toml` or a `<name>.config.toml` profile, because Codex does not start with a provider it
-  does not have; so does an install with another `CODEX_HOME`, in the one it leaves. Your own
+  after asking. If hep's profile (`hep.config.toml`) is a link to `config.toml`, the install makes
+  hepos the default for all of Codex, and says so. `hep uninstall gateway` removes `model_provider`
+  wherever it names hepos in `config.toml` or a `<name>.config.toml` profile, because Codex does not
+  start with a provider it does not have; so does an install with another `CODEX_HOME`, in the one it leaves. Your own
   `web_search` comes back then. If you move Codex's default back to OpenAI yourself, web search stays
   off until the next `hep install gateway --harness codex` or uninstall; `hep status` says so. With
   both QA and production installed, the setting belongs to the one that wrote it: after uninstalling

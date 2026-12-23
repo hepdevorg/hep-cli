@@ -219,6 +219,9 @@ type InstallPlan struct {
 	Warnings []string
 	// Notes are what the person should know that is no fault.
 	Notes []string
+	// CodexDefault is whether hepos becomes the default for all of Codex, not
+	// only for `codex --profile`.
+	CodexDefault bool
 }
 
 // Changed reports whether applying the plan writes anything.
@@ -415,6 +418,10 @@ func (s *Service) PlanInstall(ctx context.Context, request InstallRequest) (*Ins
 			}
 
 			plan.Notes = append(plan.Notes, notes...)
+
+			if home, err := codexHome(input); err == nil {
+				plan.CodexDefault = input.MakeDefault || codexProfileIsDefault(input, home)
+			}
 		}
 
 		if gatewayProduct && detected.ID == "opencode" && request.Auth == AuthLogin && !request.Force {
