@@ -2475,6 +2475,9 @@ hep approvals check --pr 12      # in the pull request's clone, at its head
 ```
 
 `--summary` is the required note about what changed in this revision (at most 8000 UTF-8 bytes).
+`capture` warns on standard error when the summary or rationale offers the reviewer several designs
+("I recommend A, or request changes for B"): an approval records only the one captured, so make each
+design an option with `--options`. The capture still completes.
 `--harness` identifies the submitting harness, such as `omp`: 2–40 lowercase ASCII letters,
 digits or dashes, starting and ending with a letter or digit. Approvals shows both in Activity.
 `propose` refuses older bundles missing either value; regenerate them with `capture` before submitting.

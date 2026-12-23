@@ -272,6 +272,12 @@ func runCapture(env *Env, cmd *cobra.Command, envName string, flags captureFlags
 		return err
 	}
 
+	if flags.options == "" {
+		if warning := choiceWarning(flags.summary + "\n" + flags.rationale); warning != "" {
+			env.warnOnce(cmd.ErrOrStderr())(warning)
+		}
+	}
+
 	run, err := newApprovalsRun(env, cmd, envName)
 	if err != nil {
 		return err
