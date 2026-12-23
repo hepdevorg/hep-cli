@@ -39,7 +39,7 @@ var (
 	// evidenceGitHub is a GitHub commit, pull request, issue, file or run,
 	// which has its own type and is never a link.
 	evidenceGitHub = regexp.MustCompile(
-		`(?i)^/[^/]+/[^/]+/(commit|commits|pull|issues|actions|runs|checks|blob|tree|raw)/`,
+		`(?i)^/[^/]+/[^/]+/(commit|commits|pull|pulls|issues|actions|runs|checks|blob|tree|raw)/`,
 	)
 	// evidenceRepo is a GitHub owner/name, as Brain keeps it.
 	evidenceRepo = regexp.MustCompile(`^[a-z0-9][a-z0-9-]*/[a-z0-9_.-]+$`)
