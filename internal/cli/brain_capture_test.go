@@ -52,7 +52,7 @@ func TestBrainCaptureRefusalsKeepTheirMeaning(t *testing.T) {
 		code, expect string
 		status       int
 	}{
-		{"stale_revision", "reopen the current revision", http.StatusConflict},
+		{"stale_revision", "changed since you read it", http.StatusConflict},
 		{"overlay_conflict", "conflicting vault change", http.StatusConflict},
 		{"idempotency_key_reused", "already used this idempotency key", http.StatusUnprocessableEntity},
 	} {

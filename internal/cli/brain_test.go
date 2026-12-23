@@ -203,16 +203,21 @@ func TestBrainVaultEditAndWrite(t *testing.T) {
 	env.EditBrain = func(_ context.Context, _ string, path string) error {
 		return os.WriteFile(path, []byte(changed), 0o600)
 	}
-	brainExecute(t, env, "", exit.Conflict, "edit", path)
+
+	// A refused edit keeps the draft where hep says.
+	_, stderr := brainExecute(t, env, "", exit.Conflict, "edit", path)
+	removeKeptDraft(t, stderr)
+
 	env.EditBrain = func(_ context.Context, _ string, path string) error {
 		editorPath = path
 
 		return errors.New(brainFixtureKey)
 	}
-	brainExecute(t, env, "", exit.Failure, "edit", path)
 
-	if _, err := os.Stat(editorPath); !os.IsNotExist(err) {
-		t.Fatalf("a failed editor left its temp: %v", err)
+	// A failed editor may have saved first: its draft is kept too.
+	_, stderr = brainExecute(t, env, "", exit.Failure, "edit", path)
+	if kept := removeKeptDraft(t, stderr); kept != editorPath {
+		t.Errorf("kept %q, the editor had %q", kept, editorPath)
 	}
 
 	target := filepath.Join(t.TempDir(), "outside.md")
@@ -227,7 +232,8 @@ func TestBrainVaultEditAndWrite(t *testing.T) {
 
 		return os.Symlink(target, path)
 	}
-	brainExecute(t, env, "", exit.Failure, "edit", path)
+	_, stderr = brainExecute(t, env, "", exit.Failure, "edit", path)
+	removeKeptDraft(t, stderr)
 
 	env.Terminal = nil
 	brainExecute(t, env, changed, exit.OK, "write", path, "--idempotency-key", "fixture-retry")

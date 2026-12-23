@@ -11,7 +11,6 @@ import (
 	"net/http"
 	"os"
 	"path/filepath"
-	"regexp"
 	"strings"
 	"syscall"
 
@@ -24,8 +23,6 @@ import (
 )
 
 const brainKeyVariable = "HEP_BRAIN_API_KEY"
-
-var brainRevision = regexp.MustCompile(`^"[1-9][0-9]*"$`)
 
 type brainCommands struct {
 	env     *Env
@@ -310,6 +307,12 @@ func brainError(err error, envName string) error {
 		return err
 	}
 
+	// A render answers 422, a write 409; `hep brain api` reaches either.
+	if problem.Code == "file_taken" {
+		return errBrainFileTaken(problem.Files, problem.FilesUnlisted,
+			problem.Status == http.StatusUnprocessableEntity)
+	}
+
 	switch problem.Status {
 	case http.StatusUnauthorized:
 		return exit.New(
@@ -345,13 +348,18 @@ func brainError(err error, envName string) error {
 		}
 
 		if problem.Code == "stale_revision" {
-			return exit.New(
-				exit.Conflict,
-				"the Brain revision changed; reopen the current revision and reapply your edits",
-			)
+			return exit.New(exit.Conflict, "the Brain entry changed since you read it, and nothing was saved; "+
+				"read it again before you try again")
 		}
 
 		return exit.New(exit.Conflict, "Brain refused a conflicting vault change")
+	case http.StatusPreconditionRequired:
+		if problem.Code != "revision_required" {
+			return exit.New(exit.Failure, "Brain could not complete the request")
+		}
+
+		return exit.New(exit.Conflict, "Brain needs to know which revision you read before changing that entry, "+
+			"and nothing was saved; read it again first")
 	case http.StatusUnprocessableEntity:
 		if problem.Code == "idempotency_key_reused" {
 			return exit.New(exit.Conflict, "Brain already used this idempotency key for a different request")
@@ -541,7 +549,7 @@ func (c *brainCommands) edit() *cobra.Command {
 				return err
 			}
 
-			if !brainRevision.MatchString(doc.ETag) {
+			if !brainclient.ValidETag(doc.ETag) {
 				return brainclient.ErrResponse
 			}
 
@@ -550,66 +558,97 @@ func (c *brainCommands) edit() *cobra.Command {
 				return err
 			}
 
-			if bytes.Equal(doc.Markdown, draft) {
-				return printBrainChange(cmd, false, "", "No changes.")
+			if bytes.Equal(doc.Markdown, draft.data) {
+				return errors.Join(printBrainChange(cmd, false, "", "No changes."), draft.discard())
 			}
 
-			return run.put(cmd, path, draft, "", doc.ETag)
+			// The edit names the revision it opened, sent back unchanged. Unless
+			// Brain took it, as a revision or a proposal, the draft is kept.
+			receipt, err := run.save(cmd, path, draft.data, "", doc.ETag)
+			if _, proposal := errors.AsType[*brainclient.ProposalReceipt](err); err != nil && !proposal {
+				return draft.kept(err)
+			}
+
+			return errors.Join(printBrainSaved(cmd, receipt, err), draft.discard())
 		},
 	}
 }
 
-func (c *brainCommands) editDraft(ctx context.Context, editor string, original []byte) (_ []byte, err error) {
-	dir, err := os.MkdirTemp("", "hep-brain-*")
-	if err != nil {
-		return nil, exit.New(exit.Failure, "could not create a private Brain edit directory")
+// editedDraft is a person's edit in its private directory, kept until Brain
+// has taken it or nothing changed.
+type editedDraft struct {
+	data []byte
+	dir  string
+}
+
+const brainDraftFile = "draft.md"
+
+// kept adds to failure where the draft is: hep never deletes a draft Brain
+// hasn't taken.
+func (d editedDraft) kept(failure error) error {
+	return exit.New(exit.CodeOf(failure), strings.TrimSuffix(failure.Error(), ".")+"; your draft is in "+
+		filepath.Join(d.dir, brainDraftFile))
+}
+
+func (d editedDraft) discard() error {
+	if os.RemoveAll(d.dir) != nil {
+		return exit.New(exit.Failure, "could not remove the private Brain edit directory")
 	}
 
-	keep := false
+	return nil
+}
 
-	defer func() {
-		if !keep && os.RemoveAll(dir) != nil {
-			err = errors.Join(err, exit.New(exit.Failure, "could not remove the private Brain edit directory"))
-		}
-	}()
+// editDraft opens original in the editor in a private directory. Once the
+// editor has run, every failure keeps the directory and says where it is.
+func (c *brainCommands) editDraft(ctx context.Context, editor string, original []byte) (editedDraft, error) {
+	dir, err := os.MkdirTemp("", "hep-brain-*")
+	if err != nil {
+		return editedDraft{}, exit.New(exit.Failure, "could not create a private Brain edit directory")
+	}
+
+	draft := editedDraft{dir: dir}
 
 	root, err := os.OpenRoot(dir)
 	if err != nil {
-		return nil, exit.New(exit.Failure, "could not open the private Brain edit directory")
+		return editedDraft{}, errors.Join(exit.New(exit.Failure, "could not open the private Brain edit directory"),
+			draft.discard())
 	}
 	defer root.Close() //nolint:errcheck // Closing the directory handle does not change the draft.
 
-	const draft = "draft.md"
-	if err := root.WriteFile(draft, original, 0o600); err != nil {
-		return nil, exit.New(exit.Failure, "could not write the private Brain draft")
+	if err := root.WriteFile(brainDraftFile, original, 0o600); err != nil {
+		return editedDraft{}, errors.Join(exit.New(exit.Failure, "could not write the private Brain draft"),
+			draft.discard())
 	}
 
-	if err := c.env.EditBrain(ctx, editor, filepath.Join(dir, draft)); err != nil {
-		// The editor was cut off, for example by a closed terminal: what the
-		// person wrote is only there, in the draft or the editor's recovery copy.
+	if err := c.env.EditBrain(ctx, editor, filepath.Join(dir, brainDraftFile)); err != nil {
+		// Cut off, for example by a closed terminal, or failed after saving:
+		// what the person wrote is only there, or in the editor's recovery copy.
 		if ctx.Err() != nil {
-			keep = true
-
-			return nil, exit.New(exit.Interrupted, "nothing was written to Brain; your draft is in "+dir)
+			return editedDraft{}, draft.kept(exit.New(exit.Interrupted, "nothing was written to Brain"))
 		}
 
-		return nil, exit.New(exit.Failure, "the Brain editor did not complete; nothing was written")
+		return editedDraft{}, draft.kept(exit.New(exit.Failure,
+			"the Brain editor did not complete, and nothing was written to Brain"))
 	}
 
 	// Editors may replace the file when saving. Never follow a symlink or
 	// block opening a special file in place of the draft.
-	file, err := root.OpenFile(draft, os.O_RDONLY|syscall.O_NOFOLLOW|syscall.O_NONBLOCK, 0)
+	file, err := root.OpenFile(brainDraftFile, os.O_RDONLY|syscall.O_NOFOLLOW|syscall.O_NONBLOCK, 0)
 	if err != nil {
-		return nil, exit.New(exit.Failure, "could not reopen the private Brain draft")
+		return editedDraft{}, draft.kept(exit.New(exit.Failure, "could not reopen the private Brain draft"))
 	}
 	defer file.Close() //nolint:errcheck // The read-only file's read errors are checked.
 
 	info, err := file.Stat()
 	if err != nil || !info.Mode().IsRegular() {
-		return nil, exit.New(exit.Failure, "the Brain editor did not leave a regular draft file")
+		return editedDraft{}, draft.kept(exit.New(exit.Failure, "the Brain editor did not leave a regular draft file"))
 	}
 
-	return readBrainMarkdown(file)
+	if draft.data, err = readBrainMarkdown(file); err != nil {
+		return editedDraft{}, draft.kept(err)
+	}
+
+	return draft, nil
 }
 
 func (c *brainCommands) write() *cobra.Command {
@@ -625,12 +664,17 @@ func (c *brainCommands) write() *cobra.Command {
 			if cmd.Flags().Changed("idempotency-key") && !validBrainKey(key) {
 				return exit.New(
 					exit.Usage,
-					"--idempotency-key must have 1 to 255 printable ASCII characters without surrounding spaces",
+					"--idempotency-key must have 1 to 255 printable ASCII characters and no spaces",
 				)
 			}
 
-			if cmd.Flags().Changed("if-match") && !brainRevision.MatchString(match) {
-				return exit.New(exit.Usage, `--if-match must be a quoted Brain revision ETag, such as '"3"'`)
+			if cmd.Flags().Changed("if-match") {
+				tag, ok := brainclient.QuotedETag(match)
+				if !ok {
+					return errBrainIfMatch
+				}
+
+				match = tag
 			}
 
 			if c.env.Terminal != nil && c.env.Terminal(c.env.Stdin) {
@@ -647,11 +691,14 @@ func (c *brainCommands) write() *cobra.Command {
 				return err
 			}
 
-			return run.put(cmd, args[0], doc, key, match)
+			receipt, err := run.save(cmd, args[0], doc, key, match)
+
+			return printBrainSaved(cmd, receipt, err)
 		},
 	}
 	cmd.Flags().StringVar(&key, "idempotency-key", "", "Reuse a request key to retry the same write (not a credential)")
-	cmd.Flags().StringVar(&match, "if-match", "", "Only update the revision with this quoted ETag")
+	cmd.Flags().StringVar(&match, "if-match", "", "Replace the entry only at the revision you read: its ETag or "+
+		"head from `hep brain show`. Without it, write only creates")
 
 	return cmd
 }
@@ -670,12 +717,13 @@ func readBrainMarkdown(in io.Reader) ([]byte, error) {
 }
 
 func validBrainKey(key string) bool {
-	if len(key) == 0 || len(key) > 255 || strings.TrimSpace(key) != key {
+	if len(key) == 0 || len(key) > 255 {
 		return false
 	}
 
+	// Brain takes printable ASCII without spaces.
 	for _, c := range key {
-		if c < 0x20 || c > 0x7e {
+		if c <= 0x20 || c > 0x7e {
 			return false
 		}
 	}
@@ -683,17 +731,30 @@ func validBrainKey(key string) bool {
 	return true
 }
 
-func (r *brainRun) put(cmd *cobra.Command, path string, doc []byte, key, match string) error {
+// save puts doc at path. A proposal comes back as its *ProposalReceipt error;
+// other refusals are explained.
+func (r *brainRun) save(cmd *cobra.Command, path string, doc []byte, key, match string) (brainclient.Receipt, error) {
 	if key == "" {
 		var random [16]byte
 		rand.Read(random[:]) // crypto/rand.Read fills the array or terminates the process.
 		key = hex.EncodeToString(random[:])
 	}
 
-	receipt, err := brainRequest(cmd.Context(), r, func(token string) (brainclient.Receipt, error) {
+	receipt, err := brainBearerRequest(cmd.Context(), r, func(token string) (brainclient.Receipt, error) {
 		return r.client.Put(cmd.Context(), token, path, doc, key, match)
 	})
+	if _, proposal := errors.AsType[*brainclient.ProposalReceipt](err); err == nil || proposal {
+		return receipt, err
+	}
 
+	return receipt, brainChangeError(
+		err,
+		r.profile.Name,
+		brainChange{action: "write", target: path, tagged: match != ""},
+	)
+}
+
+func printBrainSaved(cmd *cobra.Command, receipt brainclient.Receipt, err error) error {
 	if proposal, ok := errors.AsType[*brainclient.ProposalReceipt](err); ok {
 		return printBrainProposalReceipt(cmd, proposal)
 	}

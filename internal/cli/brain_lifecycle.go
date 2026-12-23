@@ -38,8 +38,8 @@ func (c *brainCommands) lifecycle(action, short string) *cobra.Command {
 			return c.runLifecycle(cmd, request)
 		},
 	}
-	cmd.Flags().
-		StringVar(&options.match, "if-match", "", `Require this quoted ETag (for example '"3"'); defaults to the current revision`)
+	cmd.Flags().StringVar(&options.match, "if-match", "", "The ETag or head of the revision you were shown "+
+		"(`hep brain show`); required without a terminal, where hep otherwise shows the revision and asks")
 
 	switch action {
 	case "retire":
@@ -53,8 +53,14 @@ func (c *brainCommands) lifecycle(action, short string) *cobra.Command {
 }
 
 func (c *brainCommands) runLifecycle(cmd *cobra.Command, request brainLifecycle) error {
-	if cmd.Flags().Changed("if-match") && !brainRevision.MatchString(request.match) {
-		return exit.New(exit.Usage, `--if-match must be a quoted Brain revision ETag, such as '"3"'`)
+	stated := cmd.Flags().Changed("if-match")
+	if stated {
+		tag, ok := brainclient.QuotedETag(request.match)
+		if !ok {
+			return errBrainIfMatch
+		}
+
+		request.match = tag
 	}
 
 	if request.action == "retire" && !strings.HasPrefix(request.target, "/me/") &&
@@ -73,44 +79,49 @@ func (c *brainCommands) runLifecycle(cmd *cobra.Command, request brainLifecycle)
 		}
 	}
 
+	// Never act on whatever is current: a script states the revision, and a
+	// person is shown it first.
+	if !stated && !c.interactive() {
+		return exit.New(exit.Usage, request.action+" changes exactly the revision you were shown; pass --if-match "+
+			"with the ETag from `hep brain show "+request.target+"`")
+	}
+
 	run, err := c.run(cmd)
 	if err != nil {
 		return err
 	}
 
-	if request.match == "" || (!byID && request.action != "retire") {
-		path := "/v1/vault" + request.target
-		if byID {
-			path = "/v1/items/" + request.target
-		}
+	shown := request.target
 
-		current, err := run.jsonRequest(cmd.Context(), http.MethodGet, path, nil)
+	if !stated || (!byID && request.action != "retire") {
+		current, err := run.readLifecycleTarget(cmd, request.target, byID)
 		if err != nil {
 			return err
 		}
 
-		var item struct {
-			ID string `json:"id"`
-		}
-		if sonic.Unmarshal(current.Body, &item) != nil || !brainclient.ValidID(item.ID) ||
-			!brainRevision.MatchString(current.ETag) || (byID && !strings.EqualFold(request.target, item.ID)) {
-			return brainclient.ErrResponse
-		}
+		switch {
+		case stated && current.etag != request.match:
+			return errBrainTagDiffers(request.target)
+		case request.action == "restore" && current.State != "retired" && current.State != "suspended":
+			// Brain restores only these; asking would only lead to a refusal.
+			return exit.New(exit.Conflict, request.target+" is "+terminalText(current.State)+": restore brings "+
+				"back a retired entry or a suspended rule. Nothing changed.")
+		case !stated:
+			if err := c.confirmLifecycle(cmd, request.action, current); err != nil {
+				return err
+			}
 
-		if request.match == "" {
-			request.match = current.ETag
-		} else if current.ETag != request.match {
-			return exit.New(exit.Conflict, "the Brain revision changed; reopen the current revision")
+			request.match = current.etag
 		}
 
 		if request.action != "retire" {
-			request.target = item.ID
+			request.target = current.ID
 		}
 	}
 
 	ctx := cmd.Context()
 
-	receipt, err := brainRequest(ctx, run, func(token string) (brainclient.Receipt, error) {
+	receipt, err := brainBearerRequest(ctx, run, func(token string) (brainclient.Receipt, error) {
 		return run.client.Revise(ctx, token, request.action, request.target, request.match)
 	})
 	if proposal, ok := errors.AsType[*brainclient.ProposalReceipt](err); ok {
@@ -118,7 +129,7 @@ func (c *brainCommands) runLifecycle(cmd *cobra.Command, request brainLifecycle)
 	}
 
 	if err != nil {
-		return err
+		return brainChangeError(err, run.profile.Name, brainChange{action: request.action, target: shown, tagged: true})
 	}
 
 	if jsonOutput(cmd) {
@@ -126,7 +137,8 @@ func (c *brainCommands) runLifecycle(cmd *cobra.Command, request brainLifecycle)
 	}
 
 	if request.action == "confirm" {
-		_, err = fmt.Fprintf(cmd.OutOrStdout(), "Confirmed Brain item %s at revision %s.\n", receipt.ID, receipt.ETag)
+		_, err = fmt.Fprintf(cmd.OutOrStdout(), "Confirmed Brain item %s at revision %s.\n", receipt.ID,
+			receipt.ETag)
 	} else {
 		_, err = fmt.Fprintf(
 			cmd.OutOrStdout(),
@@ -138,4 +150,100 @@ func (c *brainCommands) runLifecycle(cmd *cobra.Command, request brainLifecycle)
 	}
 
 	return err
+}
+
+// brainLifecycleTarget is the entry a lifecycle change was shown.
+type brainLifecycleTarget struct {
+	ID       string `json:"id"`
+	Title    string `json:"title"`
+	Path     string `json:"path"`
+	State    string `json:"state"`
+	Revision int64  `json:"revision"`
+	Head     string `json:"head"`
+	Body     string `json:"rendered_body"`
+	etag     string
+}
+
+// brainPromptLines is how much of an entry's text a lifecycle prompt shows.
+const brainPromptLines = 8
+
+func (r *brainRun) readLifecycleTarget(cmd *cobra.Command, target string, byID bool) (brainLifecycleTarget, error) {
+	var item brainLifecycleTarget
+
+	path := "/v1/vault" + target
+	if byID {
+		path = "/v1/items/" + target
+	}
+
+	current, err := r.jsonRequest(cmd.Context(), http.MethodGet, path, nil)
+	if err != nil {
+		return item, err
+	}
+
+	if sonic.Unmarshal(current.Body, &item) != nil || !brainclient.ValidID(item.ID) ||
+		!brainclient.SameETag(current.ETag, item.Head) || (byID && !strings.EqualFold(target, item.ID)) {
+		return item, brainclient.ErrResponse
+	}
+
+	item.etag = current.ETag
+
+	return item, nil
+}
+
+var brainLifecycleEffects = map[string]string{
+	"retire":  "Retiring takes it out of your personal memory; `hep brain restore` brings it back by ID.",
+	"confirm": "Confirming records that this revision is still true.",
+	"restore": "Restoring brings this retired item back; a restore that needs approval becomes a proposal.",
+}
+
+// brainRestoreSuspended is what restoring a suspended rule does.
+const brainRestoreSuspended = "Restoring asks a maintainer to put this suspended rule back in force; it " +
+	"becomes a proposal until they do."
+
+// confirmLifecycle shows the person the revision the change will name and
+// asks; no is the default.
+func (c *brainCommands) confirmLifecycle(cmd *cobra.Command, action string, item brainLifecycleTarget) error {
+	w := cmd.ErrOrStderr()
+
+	title := item.Title
+	if title == "" {
+		title = item.Path
+	}
+
+	revision := ""
+	if item.Revision > 0 {
+		revision = fmt.Sprintf(" · revision %d", item.Revision)
+	}
+
+	fmt.Fprintf(w, "%s\n  %s\n  ID %s · %s%s · ETag %s\n\n", terminalText(title), terminalText(item.Path), item.ID,
+		terminalText(item.State), revision, item.etag)
+
+	// The text the change is about: a confirmation records it is still true.
+	lines := strings.Split(strings.TrimSpace(item.Body), "\n")
+	for _, line := range lines[:min(len(lines), brainPromptLines)] {
+		fmt.Fprintf(w, "    %s\n", terminalText(line))
+	}
+
+	more := ""
+	if len(lines) > brainPromptLines {
+		more = fmt.Sprintf("%d more lines; ", len(lines)-brainPromptLines)
+	}
+
+	effect := brainLifecycleEffects[action]
+	if action == "restore" && item.State == "suspended" {
+		effect = brainRestoreSuspended
+	}
+
+	fmt.Fprintf(w, "\n  (%sfull text: hep brain show %s)\n%s\n", more, item.ID, effect)
+
+	yes, err := c.env.confirm(cmd.Context(), w, strings.ToUpper(action[:1])+action[1:]+" this revision?")
+	if err != nil {
+		return err
+	}
+
+	if !yes {
+		return exit.New(exit.OK, "cancelled; nothing changed")
+	}
+
+	return nil
 }
