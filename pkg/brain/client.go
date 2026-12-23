@@ -37,7 +37,21 @@ type Problem struct {
 	// Withdrawn is the entry a `withdrawn` refusal names, unvalidated; Brain's
 	// detail text is never kept.
 	Withdrawn *ProblemEntry `json:"-"`
+	// Files are the file names a `file_taken` refusal names, unvalidated.
+	Files []TakenFile `json:"-"`
 }
+
+// TakenFile is a file name another entry has, as Brain sent it. Entry is that
+// entry's path, absent when the caller can't read it; Planned means a pending
+// change to it adds the file.
+type TakenFile struct {
+	Path    string `json:"path"`
+	Entry   string `json:"entry"`
+	Planned bool   `json:"planned"`
+}
+
+// maxTakenFiles bounds how many taken files hep explains.
+const maxTakenFiles = 20
 
 // ProblemEntry is an entry a refusal names, as Brain sent it.
 type ProblemEntry struct {
@@ -318,12 +332,18 @@ func (c *Client) exchange(
 				problem.Code = ""
 			}
 
-			// Read apart, so an unexpected shape loses the entry, not the code.
+			// Read apart, so an unexpected shape loses the entries, not the code.
 			var named struct {
 				Changes []ProblemEntry `json:"changes"`
+				Files   []TakenFile    `json:"files"`
 			}
-			if problem.Code == "withdrawn" && sonic.Unmarshal(data, &named) == nil && len(named.Changes) > 0 {
+
+			switch {
+			case problem.Code != "withdrawn" && problem.Code != "file_taken", sonic.Unmarshal(data, &named) != nil:
+			case problem.Code == "withdrawn" && len(named.Changes) > 0:
 				problem.Withdrawn = &named.Changes[0]
+			case problem.Code == "file_taken":
+				problem.Files = named.Files[:min(len(named.Files), maxTakenFiles)]
 			}
 		}
 

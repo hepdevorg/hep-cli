@@ -796,6 +796,10 @@ func brainSyncServiceError(err error, renderOnly bool) error {
 		return err
 	}
 
+	if problem.Code == "file_taken" {
+		return errBrainFileTaken(problem.Files, true)
+	}
+
 	switch problem.Status {
 	case http.StatusUnauthorized, http.StatusForbidden:
 		if renderOnly {
