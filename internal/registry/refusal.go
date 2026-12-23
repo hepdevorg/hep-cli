@@ -158,7 +158,10 @@ func (r *Refusal) Unwrap() error {
 }
 
 func (r *Refusal) awaitsReview() bool {
-	return slices.ContainsFunc(r.Reasons, func(reason Reason) bool { return reason.Code == reviewRequired })
+	return slices.ContainsFunc(r.Reasons, func(reason Reason) bool {
+		return reason.Code == reviewRequired || reason.Code == "publisher_lookalike" ||
+			reason.Code == "repository_replaced"
+	})
 }
 
 // clauses are the reasons in words, each once.
@@ -270,6 +273,16 @@ var reasonWords = map[string]reasonWord{
 	"rejected":        {text: "a reviewer rejected it", next: askAdmin, hidePath: true},
 	"review_rejected": {text: "a reviewer rejected it", next: askAdmin, hidePath: true},
 	"revoked":         {text: "its approval was revoked", next: askAdmin, hidePath: true},
+	"publisher_lookalike": {
+		text: "its owner's name looks like a known publisher's, but it is not that publisher", hidePath: true,
+	},
+	"repository_replaced": {
+		text: "its address now leads to a different repository than the one approved before", hidePath: true,
+	},
+	"repository_unverified": {
+		text: "hepos Registry could not check its repository yet", hidePath: true,
+		next: "Run this command again in a few minutes.",
+	},
 	"scan_pending": {
 		text: "its security scan has not finished", hidePath: true,
 		next: "Run this command again when the scan has finished.",

@@ -1836,6 +1836,19 @@ policy. The client verifies the bundle before writing files and never runs Git, 
 npm, or the external installers. Run from the project directory. Use `--yes` (`-y`) to
 skip confirmation, or `--json` for a machine-readable receipt.
 
+Before it asks for confirmation, and also with `--yes`, the command says on stderr who published
+the skill or agent and what the Registry noticed about its source: an owner named like a known
+publisher, a different repository at an address you approved before, a repository created in the
+last 30 days, or a name your workspace already uses from another source.
+
+```text
+From github.com/getpaperclipai/paperclip
+Note: The owner is getpaperclipai. Paperclip (paperclip.ing) publishes as paperclipai.
+Note: The repository was created 9 days ago.
+```
+
+No note does not mean the skill is safe. The `--json` receipt has the same under `identity`.
+
 When the Registry has refused the skill or agent, or has not approved it yet, the command
 names it and says why, without changing anything:
 
