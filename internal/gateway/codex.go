@@ -260,7 +260,7 @@ func readCodex(previous *Install, in *PlanInput) error {
 	for _, file := range in.CodexSelecting {
 		if codexText(codexContent(file), codexWebSearchKey) != codexWebSearchOff {
 			in.warn("Codex itself made " + in.Profile.Display + " its provider in " + file + ", with its web " +
-				"search on, which models such as Claude refuse; hep turns that off there")
+				"search on, which hepos refuses on some models and plans; hep turns that off there")
 		}
 	}
 
@@ -292,7 +292,7 @@ func webSearchOffElsewhere(manifest *Manifest, key string, it Item) bool {
 
 // finishCodex completes out, an install over previous: a Codex home it leaves
 // keeps no selection of the provider it takes from there. It returns what to
-// say about the models Codex starts on.
+// say about hepos as Codex's default and the models Codex starts on.
 func finishCodex(in PlanInput, previous *Install, out *planned) ([]string, error) {
 	home, err := codexHome(in)
 	if err != nil {
@@ -305,7 +305,20 @@ func finishCodex(in PlanInput, previous *Install, out *planned) ([]string, error
 		}
 	}
 
-	return codexNotes(in, home, out), nil
+	var notes []string
+
+	if codexProfileIsDefault(in, home) {
+		notes = append(notes, filepath.Join(home, in.Profile.Provider+codexProfileSuffix)+" is a link to "+
+			filepath.Join(home, codexConfigFile)+", so this makes "+in.Profile.Display+" the default for all of Codex")
+	}
+
+	return append(notes, codexNotes(in, home, out)...), nil
+}
+
+// codexProfileIsDefault reports whether an install into hep's profile lands
+// in config.toml, which the profile is another name of.
+func codexProfileIsDefault(in PlanInput, home string) bool {
+	return !in.MakeDefault && codexProfileFile(home, in.Profile.Provider) == filepath.Join(home, codexConfigFile)
 }
 
 // codexNotes says which models Codex starts on once out is written, and what
@@ -430,8 +443,11 @@ func codexModels(install *Install, home, provider string, read func(path string)
 // CodexState is what Codex's configuration makes of a Gateway install.
 type CodexState struct {
 	// WebSearch are the files that select hepos without turning off Codex's
-	// web search, which the Gateway's translated models refuse.
+	// web search, which the Gateway refuses on some models and plans.
 	WebSearch []string
+	// MadeDefault is whether the install made hepos Codex's default
+	// (--make-default), which a repeat of it must ask for again.
+	MadeDefault bool
 	// WebSearchOff are the files where hep turned web search off that no
 	// longer select hepos: it stays off for the provider they select now.
 	WebSearchOff []string
@@ -465,6 +481,10 @@ func InspectCodex(install *Install, profile Profile) (CodexState, error) {
 		return CodexState{}, err
 	}
 
+	config := filepath.Join(home, codexConfigFile)
+	_, inConfig := codexRecorded(install, config, codexProviderKey)
+	state.MadeDefault = inConfig && codexProfileFile(home, profile.Provider) != config
+
 	for _, file := range files {
 		content := codexContent(file)
 		off := codexText(content, codexWebSearchKey) == codexWebSearchOff
@@ -472,8 +492,8 @@ func InspectCodex(install *Install, profile Profile) (CodexState, error) {
 		_, selected := codexRecorded(install, file, codexProviderKey)
 
 		switch {
-		case selected:
-			// hep wrote the selection too: a change is drift.
+		case selected && ours:
+			// hep wrote both: a change is drift.
 		case codexText(content, codexProviderKey) == profile.Provider && !off:
 			state.WebSearch = append(state.WebSearch, file)
 		case off && ours && !hepProvider(codexText(content, codexProviderKey)):

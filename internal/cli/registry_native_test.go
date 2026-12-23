@@ -251,6 +251,19 @@ func TestNativeRegistryProductionDefault(t *testing.T) {
 	}
 }
 
+// TestNativeRegistryHelpNamesItsKind: the two commands' help reads as English.
+func TestNativeRegistryHelpNamesItsKind(t *testing.T) {
+	f := newFixture(t)
+
+	for command, want := range map[string]string{
+		"subagent": "Install an agent from hepos Registry", "skills": "Install a skill from hepos Registry",
+	} {
+		if out := f.mustRun("", command, "--help"); !strings.Contains(out, want) {
+			t.Errorf("hep %s --help lacks %q:\n%s", command, want, out)
+		}
+	}
+}
+
 func TestNativeRegistryQAFlag(t *testing.T) {
 	f := nativeBundleFixture(t, nativeAgentBundle())
 	f.useDefaultEnvironment = true

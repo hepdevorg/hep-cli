@@ -12,6 +12,7 @@ import {
   displayText,
   finishBrowserLogin,
   type Gateway,
+  GatewayError,
   type GatewayModel,
   isRecord,
   type ListUpdate,
@@ -34,6 +35,7 @@ const piRefreshSkewMs = 0;
 const listReader = "pi";
 
 type RefreshContext = Parameters<NonNullable<ProviderConfig["refreshModels"]>>[0];
+type LoginCallbacks = Parameters<NonNullable<ProviderConfig["oauth"]>["login"]>[0];
 
 export default function heposGateway(pi: ExtensionAPI): void {
   register(pi, createGateway(loadProfile(new URL("./profile.json", import.meta.url))));
@@ -52,36 +54,16 @@ export function register(pi: Pick<ExtensionAPI, "registerProvider" | "on" | "set
     oauth: {
       name: gateway.profile.name,
       async login(callbacks) {
-        if (gateway.browserSignIn()) {
-          const login = await gateway.startBrowserLogin(callbacks.signal);
-          const manual = callbacks.onManualCodeInput?.bind(callbacks);
+        try {
+          return await signIn(gateway, callbacks);
+        } catch (error) {
+          // Pi says nothing about a sign-in the person cancelled only for exactly this message.
+          if (callbacks.signal?.aborted || (error instanceof GatewayError && error.code === "cancelled")) {
+            throw new Error("Login cancelled", { cause: error });
+          }
 
-          // Pi's login dialog opens the browser at url itself.
-          callbacks.onAuth({
-            url: login.url,
-            instructions: `Sign in to ${gateway.profile.name} in the browser window that opens`,
-          });
-          callbacks.onProgress?.("Waiting for the browser sign-in...");
-
-          const tokens = await finishBrowserLogin(login, {
-            signal: callbacks.signal,
-            manual,
-            report: (message) => callbacks.onProgress?.(message),
-          });
-
-          return gateway.hostTokens(tokens, piRefreshSkewMs);
+          throw error;
         }
-
-        const device = await gateway.startDeviceLogin(callbacks.signal);
-
-        callbacks.onDeviceCode({
-          userCode: device.userCode,
-          verificationUri: device.verificationUriComplete ?? device.verificationUri,
-          intervalSeconds: device.intervalSeconds,
-          expiresInSeconds: device.expiresInSeconds,
-        });
-
-        return gateway.hostTokens(await device.complete(callbacks.signal), piRefreshSkewMs);
       },
       refreshToken: async (credentials, signal) => gateway.hostTokens(await gateway.refresh(credentials.refresh, signal), piRefreshSkewMs),
       getApiKey: (credentials) => credentials.access,
@@ -91,6 +73,114 @@ export function register(pi: Pick<ExtensionAPI, "registerProvider" | "on" | "set
 
   pi.registerProvider(provider, config);
   keepListCurrent(pi, gateway, listing);
+
+  pi.on("message_end", ({ message }) => {
+    if (message.role !== "assistant" || message.provider !== provider || message.stopReason !== "error") return undefined;
+
+    const errorMessage = refusalText(gateway, message.errorMessage ?? "");
+
+    return errorMessage === undefined ? undefined : { message: { ...message, errorMessage } };
+  });
+}
+
+async function signIn(gateway: Gateway, callbacks: LoginCallbacks) {
+  if (gateway.browserSignIn()) {
+    const login = await gateway.startBrowserLogin(callbacks.signal);
+    const manual = callbacks.onManualCodeInput?.bind(callbacks);
+
+    // Pi's login dialog opens the browser at url itself.
+    callbacks.onAuth({
+      url: login.url,
+      instructions: `Sign in to ${gateway.profile.name} in the browser window that opens`,
+    });
+    callbacks.onProgress?.("Waiting for the browser sign-in...");
+
+    const tokens = await finishBrowserLogin(login, {
+      signal: callbacks.signal,
+      manual,
+      report: (message) => callbacks.onProgress?.(message),
+    });
+
+    return gateway.hostTokens(tokens, piRefreshSkewMs);
+  }
+
+  const device = await gateway.startDeviceLogin(callbacks.signal);
+
+  callbacks.onDeviceCode({
+    userCode: device.userCode,
+    verificationUri: device.verificationUriComplete ?? device.verificationUri,
+    intervalSeconds: device.intervalSeconds,
+    expiresInSeconds: device.expiresInSeconds,
+  });
+
+  return gateway.hostTokens(await device.complete(callbacks.signal), piRefreshSkewMs);
+}
+
+// The Gateway's own spending refusals: an older one sends only `detail`; a
+// newer one adds an `error` object, all that Pi keeps of it on Chat Completions.
+const outOfCredits = { detail: "workspace credit balance exhausted", code: "credit_balance_exhausted" };
+const overBudget = {
+  details: [
+    "workspace settled spending budget exceeded",
+    "user quota requires action before inference",
+    "creator quota exceeded; virtual models cannot substitute another candidate",
+  ],
+  code: "spend_limit_reached",
+};
+const maxRefusal = 600;
+
+/**
+ * What a person reads when the Gateway says their sign-in ended or their
+ * money ran out, in place of Pi's `<status> <JSON>`. Undefined for any other
+ * error, a model provider's own 401 or 429 included: those keep Pi's text,
+ * which also decides whether Pi tries again.
+ */
+export function refusalText(gateway: Gateway, text: string): string | undefined {
+  const match = /^(401|402|429):? (\{.*\})$/s.exec(text);
+  if (match === null) return undefined;
+
+  let body: unknown;
+
+  try {
+    body = JSON.parse(match[2]);
+  } catch {
+    return undefined;
+  }
+
+  if (!isRecord(body)) return undefined;
+
+  const error = isRecord(body.error) ? body.error : body;
+  const { detail } = body;
+  const spending = (fallback: string) => {
+    const message = typeof error.message === "string" ? error.message.replace(/[\p{Cc}\p{Cf}]/gu, "").slice(0, maxRefusal) : "";
+    const page = budgetPage(gateway.profile.gateway);
+
+    return `${message || fallback}${page === undefined ? "" : ` Plans & budgets: ${page}`}`;
+  };
+
+  switch (match[1]) {
+    case "401":
+      return typeof detail === "string" || (error.type === "authentication_error" && error.code === "invalid_api_key")
+        ? `Your hepos sign-in has ended. Run /login ${gateway.profile.provider}.`
+        : undefined;
+    case "402":
+      return detail === outOfCredits.detail || error.code === outOfCredits.code
+        ? spending("This workspace is out of credits. Ask a workspace owner or admin to add some.")
+        : undefined;
+    default:
+      return overBudget.details.some((known) => known === detail) || error.code === overBudget.code
+        ? spending("You are out of budget in this workspace. Wait until it resets, or ask a workspace owner or admin to raise it.")
+        : undefined;
+  }
+}
+
+// budgetPage is Plans & budgets in the console, which every hepos environment
+// serves at app. beside the Gateway's gw. (hep's profiles, checked there).
+function budgetPage(origin: string): string | undefined {
+  const url = new URL(origin);
+  if (!url.hostname.startsWith("gw.")) return undefined;
+
+  return `https://app.${url.hostname.slice("gw.".length)}/?section=analytics&view=plans`;
 }
 
 /**

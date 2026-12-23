@@ -199,6 +199,108 @@ void test("login shows the device code through onDeviceCode and refreshes with r
   assert.ok(refreshed.expires <= defined(decodeClaims(refreshed.access).exp) * 1000);
 });
 
+void test("a cancelled sign-in ends with exactly Pi's own words, which Pi keeps quiet about; a refused one keeps its reason", async () => {
+  for (const environment of [desktop, headless]) {
+    const { oauth } = setup(undefined, environment);
+    const person = new AbortController();
+    const cancel = () => {
+      person.abort();
+    };
+    const callbacks: Callbacks = {
+      signal: person.signal,
+      onAuth: cancel,
+      onDeviceCode: cancel,
+      onPrompt: () => assert.fail("no prompt"),
+      onSelect: () => assert.fail("no select"),
+    };
+
+    await assert.rejects(oauth.login(callbacks), (error: Error) => error.message === "Login cancelled");
+  }
+
+  const { fake, oauth } = setup();
+
+  fake.polls = [{ status: 400, body: { error: "access_denied" } }];
+  await assert.rejects(
+    oauth.login({
+      onAuth: () => assert.fail("device flow uses onDeviceCode"),
+      onDeviceCode: () => undefined,
+      onPrompt: () => assert.fail("no prompt"),
+      onSelect: () => assert.fail("no select"),
+    }),
+    (error: Error) => error.message !== "Login cancelled" && error.message.includes("denied"),
+  );
+});
+
+void test("an ended sign-in and spent money read as sentences, whichever body the Gateway sends", () => {
+  type Handler = (event: { type: "message_end"; message: Record<string, unknown> }) => { message: Record<string, unknown> } | undefined;
+
+  const handlers = new Map<string, Handler>();
+
+  register(
+    { registerProvider: () => undefined, on: (event: string, handler: Handler) => handlers.set(event, handler) } as unknown as Parameters<
+      typeof register
+    >[0],
+    createGateway(testProfile({ harness: "pi", client_id: "hepg-pi" })),
+  );
+
+  const failed = { role: "assistant", provider: "hep-qa", stopReason: "error", content: [], model: "m" };
+  const read = (errorMessage: string, change: Record<string, unknown> = {}) =>
+    defined(handlers.get("message_end"))({ type: "message_end", message: { ...failed, errorMessage, ...change } });
+  const problem = (status: number, detail: string) => ({ type: "about:blank", title: "T", status, detail, request_id: "r1" });
+  // Pi 1.5.2 and 1.10.0 word an error so: an SDK that finds no message prints the whole body; Chat
+  // Completions' takes the `error` object out of it, with a colon.
+  const older = (status: number, detail: string) => `${String(status)} ${JSON.stringify(problem(status, detail))}`;
+  const chat = (status: number, error: Record<string, string>) => `${String(status)}: ${JSON.stringify(error)}`;
+  const messages = (status: number, detail: string, error: Record<string, string>) =>
+    `${String(status)} ${JSON.stringify({ error, ...problem(status, detail) })}`;
+
+  const page = "Plans & budgets: https://app.test.hep.dev/?section=analytics&view=plans";
+  const ended = "Your hepos sign-in has ended. Run /login hep-qa.";
+  const credits = "This workspace is out of credits. Ask a workspace owner or admin to add credits in hepos Gateway.";
+  const budget = "This workspace is out of budget: it reached its spending limit.";
+
+  for (const [text, want] of [
+    [older(401, "credential is not authorized"), ended],
+    [chat(401, { message: "Sign in again.", type: "authentication_error", code: "invalid_api_key" }), ended],
+    [messages(401, "credential is not authorized", { message: "Sign in again.", type: "authentication_error" }), ended],
+    [
+      older(402, "workspace credit balance exhausted"),
+      `This workspace is out of credits. Ask a workspace owner or admin to add some. ${page}`,
+    ],
+    [chat(402, { message: credits, type: "insufficient_quota", code: "credit_balance_exhausted" }), `${credits} ${page}`],
+    [messages(402, "workspace credit balance exhausted", { message: credits, type: "billing_error" }), `${credits} ${page}`],
+    [
+      older(429, "workspace settled spending budget exceeded"),
+      `You are out of budget in this workspace. Wait until it resets, or ask a workspace owner or admin to raise it. ${page}`,
+    ],
+    [chat(429, { message: budget, type: "usage_limit_reached", code: "spend_limit_reached" }), `${budget} ${page}`],
+    [messages(429, "workspace settled spending budget exceeded", { message: budget, type: "rate_limit_error" }), `${budget} ${page}`],
+  ]) {
+    assert.deepEqual(read(text), { message: { ...failed, errorMessage: want } }, text);
+  }
+
+  const mine = older(401, "credential is not authorized");
+
+  // Another provider, an answer, and what a model's own provider refused keep Pi's text.
+  for (const [text, change] of [
+    [mine, { provider: "openai" }],
+    [mine, { stopReason: "aborted" }],
+    [mine, { role: "user" }],
+    [chat(401, { message: "Incorrect API key provided", type: "invalid_request_error", code: "invalid_api_key" }), {}],
+    [
+      `401 ${JSON.stringify({ type: "error", error: { type: "authentication_error", message: "invalid x-api-key" }, request_id: "r" })}`,
+      {},
+    ],
+    [chat(429, { message: "Rate limit reached", type: "requests", code: "rate_limit_exceeded" }), {}],
+    [older(429, "something new"), {}],
+    [older(503, "authorization is temporarily unavailable; retry shortly"), {}],
+    ["401 {not json}", {}],
+    ["Connection error.", {}],
+  ] as const) {
+    assert.equal(read(text, change), undefined, text);
+  }
+});
+
 void test("refreshModels lists the signed-in person's models and keeps them for offline starts", async () => {
   const { fake, refreshModels } = setup();
   const { value, published } = context({

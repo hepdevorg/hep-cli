@@ -1042,9 +1042,7 @@ func (r *gatewayRun) printInstallPlan(plan *gateway.InstallPlan, dryRun bool) er
 	if login {
 		fmt.Fprintf(w, "Each harness lists the %s models of your workspace once it is signed in", r.profile.Provider)
 
-		if containsHarness(plan.Plans, "codex") && !plan.Request.MakeDefault {
-			fmt.Fprintf(w, " (Codex: codex --profile %s)", r.profile.Provider)
-		}
+		fmt.Fprint(w, r.codexCommand(plan))
 
 		fmt.Fprintln(w, ".")
 
@@ -1071,13 +1069,22 @@ func (r *gatewayRun) printInstallPlan(plan *gateway.InstallPlan, dryRun bool) er
 		fmt.Fprint(w, " (Claude Code: /model, where Opus, Sonnet and Haiku run on the workspace's newest ones)")
 	}
 
-	if containsHarness(plan.Plans, "codex") && !plan.Request.MakeDefault {
-		fmt.Fprintf(w, " (Codex: codex --profile %s)", r.profile.Provider)
-	}
-
+	fmt.Fprint(w, r.codexCommand(plan))
 	fmt.Fprintln(w, ".")
 
 	return nil
+}
+
+// codexCommand is how Codex starts with hepos after plan, "" without Codex.
+func (r *gatewayRun) codexCommand(plan *gateway.InstallPlan) string {
+	switch {
+	case !containsHarness(plan.Plans, codex):
+		return ""
+	case plan.CodexDefault:
+		return " (Codex: codex, where hepos is now the default)"
+	default:
+		return " (Codex: codex --profile " + r.profile.Provider + ")"
+	}
 }
 
 // containsTarget reports whether plans hold target.
@@ -1497,9 +1504,14 @@ func (r *gatewayRun) codexStatus(
 
 	command := "run `hep install gateway --harness codex --env " + r.profile.Name + "`"
 
+	restore := command
+	if state.MadeDefault {
+		restore = strings.TrimSuffix(command, "`") + " --make-default`"
+	}
+
 	for _, file := range state.WebSearch {
 		entry.Problems = append(entry.Problems, "Codex uses hepos by default through "+file+" with its web search "+
-			"on, which models such as Claude refuse; "+command)
+			"on, which hepos refuses on some models and plans; "+restore)
 	}
 
 	for _, file := range state.WebSearchOff {
