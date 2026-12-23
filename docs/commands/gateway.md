@@ -151,3 +151,6 @@ For a new OpenAI workspace connection,
 `hep byok openai set-api-key --workspace --organization ORG_ID --project PROJECT_ID` also records the
 OpenAI organization and project (either flag alone works). `--organization` and `--project` do not
 apply to personal keys or to a key replaced with `--connection`.
+
+`--name NAME` names a new `--workspace` connection made by `connect` or `set-api-key`; the default
+is the provider ID. It is refused for personal connections and with `--connection`.

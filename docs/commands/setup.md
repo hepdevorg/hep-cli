@@ -130,7 +130,8 @@ hep install gateway --env qa --harness claude-code --models-only         # refre
 hep status --env qa --json
 ```
 
-`hep install gateway --harness claude-code` writes the Gateway settings (below), and in user
+`hep install gateway --harness claude-code` writes the Gateway settings
+([login mode](gateway.md#hepos-gateway-login-mode-the-default), [key mode](gateway.md#hepos-gateway-key-mode)), and in user
 settings (`~/.claude/settings.json`, or `$CLAUDE_CONFIG_DIR/settings.json`) also:
 
 | Setting | Value |

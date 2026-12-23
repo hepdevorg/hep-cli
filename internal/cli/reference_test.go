@@ -98,8 +98,9 @@ func commandReference(t *testing.T) []string {
 // `hep --qa brain ls`.
 var environmentFlags = regexp.MustCompile(` --(?:qa|env (?:qa\\?\|prod|qa|prod|<env>))`)
 
-// referenceSections splits the reference at its headings, outside code fences,
-// and drops the environment flags.
+// referenceSections splits the reference at its headings and command table
+// rows, outside code fences, and drops the environment flags. A row is its own
+// section so that one command's flag does not count for its neighbours.
 func referenceSections(body string) []string {
 	var (
 		sections []string
@@ -112,7 +113,7 @@ func referenceSections(body string) []string {
 			fenced = !fenced
 		}
 
-		if !fenced && strings.HasPrefix(line, "##") {
+		if !fenced && (strings.HasPrefix(line, "##") || strings.HasPrefix(line, "| `hep ")) {
 			sections = append(sections, section.String())
 			section.Reset()
 		}
