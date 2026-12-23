@@ -203,7 +203,17 @@ func TestBrainVaultEditAndWrite(t *testing.T) {
 	env.EditBrain = func(_ context.Context, _ string, path string) error {
 		return os.WriteFile(path, []byte(changed), 0o600)
 	}
-	brainExecute(t, env, "", exit.Conflict, "edit", path)
+
+	// A refused edit keeps the draft where hep says.
+	if _, stderr := brainExecute(t, env, "", exit.Conflict, "edit", path); strings.Contains(stderr, "draft is in ") {
+		_, kept, _ := strings.Cut(stderr, "draft is in ")
+		if err := os.Remove(strings.TrimSuffix(strings.TrimSpace(kept), ".")); err != nil {
+			t.Error(err)
+		}
+	} else {
+		t.Errorf("refused edit lost its draft: %s", stderr)
+	}
+
 	env.EditBrain = func(_ context.Context, _ string, path string) error {
 		editorPath = path
 

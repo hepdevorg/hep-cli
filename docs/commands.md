@@ -326,8 +326,27 @@ in the Brain console. The CLI cannot approve or execute a revert.
 
 Use `hep brain write PATH` with Markdown on stdin or `hep brain edit PATH` for
 personal items. `retire` and `restore` apply to personal memory; a `restore`
-that needs approval returns its proposal ID and exits 7. For ordinary
-shared changes, use [capture](#compare-and-capture), not `write`. For example,
+that needs approval returns its proposal ID and exits 7.
+
+Every change to an existing entry names the revision you read, so you never
+overwrite a change you haven't seen:
+
+- `hep brain show PATH-OR-ID` prints the entry's ETag (`--json` gives `etag`,
+  and `head` from newer Brain versions). The value is opaque, such as `"4"`
+  today; pass it back unchanged with `--if-match`, with or without its quotes.
+- `edit` sends the revision it opened. If Brain refuses, your edited draft is
+  kept in a file and hep prints where.
+- `write` without `--if-match` only creates; to replace an entry, pass the
+  ETag you read.
+- `retire`, `confirm` and `restore` act on the revision you name with
+  `--if-match`. In a terminal without it, hep shows the current revision and
+  asks; in scripts, `--if-match` is required.
+
+If the entry changed since you read it (exit 4), or Brain needs to know which
+revision you read, nothing was saved: look at it with `hep brain show`, then
+make your change again from its new ETag. hep never retries these on its own.
+
+For ordinary shared changes, use [capture](#compare-and-capture), not `write`. For example,
 complete the template from `hep brain decision new --scope /projects/accounts`,
 then include it in a capture with the person's shareable statement.
 

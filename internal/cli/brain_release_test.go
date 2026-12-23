@@ -126,26 +126,15 @@ func TestBrainReleaseLifecycle(t *testing.T) {
 		{"restore", id, http.MethodPost, "/v1/items/" + id + ":restore", `{"id":"` + id + `","state":"accepted","revision":4}`, "accepted at revision 4", http.StatusOK, exit.OK},
 		{"restore", id, http.MethodPost, "/v1/items/" + id + ":restore", `{"id":"` + proposalID + `","state":"pending"}`, "Brain proposal " + proposalID + " (pending)", http.StatusAccepted, exit.Waiting},
 		{"confirm", id, http.MethodPost, "/v1/items/" + id + ":confirm", "", `at revision "3"`, http.StatusNoContent, exit.OK},
-		{"retire", path, http.MethodDelete, "/v1/vault" + path, `{"code":"stale_revision"}`, "revision changed", http.StatusConflict, exit.Conflict},
+		{"retire", path, http.MethodDelete, "/v1/vault" + path, `{"code":"stale_revision"}`, "changed since you read it", http.StatusConflict, exit.Conflict},
 	} {
 		t.Run(tc.action+strconv.Itoa(tc.status), func(t *testing.T) {
 			env := brainFixture(t, func(w http.ResponseWriter, r *http.Request) {
 				w.Header().Set("Content-Type", "application/json")
 
+				// A stated revision is sent as it is, without reading what is current.
 				if r.Method == http.MethodGet {
-					lookup := "/v1/vault" + path
-					if tc.target == id {
-						lookup = "/v1/items/" + id
-					}
-
-					if r.URL.Path != lookup || tc.status == http.StatusConflict {
-						t.Errorf("unexpected lookup: %s", r.URL.Path)
-					}
-
-					w.Header().Set("ETag", `"3"`)
-					fmt.Fprintf(w, `{"id":%q}`, id)
-
-					return
+					t.Errorf("unexpected lookup: %s", r.URL.Path)
 				}
 
 				if r.Method != tc.method || r.URL.Path != tc.route || r.Header.Get("If-Match") != `"3"` {
@@ -163,11 +152,7 @@ func TestBrainReleaseLifecycle(t *testing.T) {
 				}
 			})
 
-			args := []string{tc.action, tc.target}
-
-			if tc.status == http.StatusConflict {
-				args = append(args, "--if-match", `"3"`)
-			}
+			args := []string{tc.action, tc.target, "--if-match", `"3"`}
 
 			out, stderr := brainExecute(t, env, "", tc.exitCode, args...)
 			if !strings.Contains(out+stderr, tc.expect) {
@@ -176,12 +161,12 @@ func TestBrainReleaseLifecycle(t *testing.T) {
 		})
 	}
 
-	t.Run("unquoted revision", func(t *testing.T) {
+	t.Run("invalid tag or shared path", func(t *testing.T) {
 		env := brainFixture(
 			t,
-			func(http.ResponseWriter, *http.Request) { t.Error("unquoted revision reached network") },
+			func(http.ResponseWriter, *http.Request) { t.Error("an invalid retire reached network") },
 		)
-		brainExecute(t, env, "", exit.Usage, "retire", path, "--if-match", "3")
+		brainExecute(t, env, "", exit.Usage, "retire", path, "--if-match", `"3" , "4"`)
 		brainExecute(t, env, "", exit.Usage, "retire", "/company/learnings/refunds.md", "--if-match", `"3"`)
 	})
 }

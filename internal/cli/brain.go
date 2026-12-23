@@ -11,7 +11,6 @@ import (
 	"net/http"
 	"os"
 	"path/filepath"
-	"regexp"
 	"strings"
 	"syscall"
 
@@ -24,8 +23,6 @@ import (
 )
 
 const brainKeyVariable = "HEP_BRAIN_API_KEY"
-
-var brainRevision = regexp.MustCompile(`^"[1-9][0-9]*"$`)
 
 type brainCommands struct {
 	env     *Env
@@ -345,13 +342,18 @@ func brainError(err error, envName string) error {
 		}
 
 		if problem.Code == "stale_revision" {
-			return exit.New(
-				exit.Conflict,
-				"the Brain revision changed; reopen the current revision and reapply your edits",
-			)
+			return exit.New(exit.Conflict, "the Brain entry changed since you read it, and nothing was saved; "+
+				"look at it with `hep brain show` and make your change again from its new ETag")
 		}
 
 		return exit.New(exit.Conflict, "Brain refused a conflicting vault change")
+	case http.StatusPreconditionRequired:
+		if problem.Code != "revision_required" {
+			return exit.New(exit.Failure, "Brain could not complete the request")
+		}
+
+		return exit.New(exit.Conflict, "Brain needs to know which revision you read before changing an entry, and "+
+			"nothing was saved; read it with `hep brain show` and pass its ETag with --if-match")
 	case http.StatusUnprocessableEntity:
 		if problem.Code == "idempotency_key_reused" {
 			return exit.New(exit.Conflict, "Brain already used this idempotency key for a different request")
@@ -541,7 +543,7 @@ func (c *brainCommands) edit() *cobra.Command {
 				return err
 			}
 
-			if !brainRevision.MatchString(doc.ETag) {
+			if !brainclient.ValidETag(doc.ETag) {
 				return brainclient.ErrResponse
 			}
 
@@ -554,7 +556,13 @@ func (c *brainCommands) edit() *cobra.Command {
 				return printBrainChange(cmd, false, "", "No changes.")
 			}
 
-			return run.put(cmd, path, draft, "", doc.ETag)
+			// The edit names the revision it opened, sent back unchanged.
+			err = run.put(cmd, path, draft, "", doc.ETag)
+			if exit.CodeOf(err) == exit.Conflict {
+				return keepBrainDraft(err, draft)
+			}
+
+			return err
 		},
 	}
 }
@@ -629,8 +637,13 @@ func (c *brainCommands) write() *cobra.Command {
 				)
 			}
 
-			if cmd.Flags().Changed("if-match") && !brainRevision.MatchString(match) {
-				return exit.New(exit.Usage, `--if-match must be a quoted Brain revision ETag, such as '"3"'`)
+			if cmd.Flags().Changed("if-match") {
+				tag, ok := brainclient.QuotedETag(match)
+				if !ok {
+					return errBrainIfMatch
+				}
+
+				match = tag
 			}
 
 			if c.env.Terminal != nil && c.env.Terminal(c.env.Stdin) {
@@ -651,7 +664,8 @@ func (c *brainCommands) write() *cobra.Command {
 		},
 	}
 	cmd.Flags().StringVar(&key, "idempotency-key", "", "Reuse a request key to retry the same write (not a credential)")
-	cmd.Flags().StringVar(&match, "if-match", "", "Only update the revision with this quoted ETag")
+	cmd.Flags().StringVar(&match, "if-match", "", "Replace the entry only at the revision you read: its ETag or "+
+		"head from `hep brain show`. Without it, write only creates")
 
 	return cmd
 }
@@ -690,7 +704,7 @@ func (r *brainRun) put(cmd *cobra.Command, path string, doc []byte, key, match s
 		key = hex.EncodeToString(random[:])
 	}
 
-	receipt, err := brainRequest(cmd.Context(), r, func(token string) (brainclient.Receipt, error) {
+	receipt, err := brainBearerRequest(cmd.Context(), r, func(token string) (brainclient.Receipt, error) {
 		return r.client.Put(cmd.Context(), token, path, doc, key, match)
 	})
 
@@ -699,7 +713,7 @@ func (r *brainRun) put(cmd *cobra.Command, path string, doc []byte, key, match s
 	}
 
 	if err != nil {
-		return err
+		return brainChangeError(err, r.profile.Name, path)
 	}
 
 	if jsonOutput(cmd) {

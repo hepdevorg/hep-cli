@@ -2,7 +2,6 @@ package cli
 
 import (
 	"net/http"
-	"strconv"
 	"strings"
 
 	"github.com/bytedance/sonic"
@@ -30,8 +29,13 @@ func (c *brainCommands) promote() *cobra.Command {
 				return exit.New(exit.Usage, "--to must name a shared Brain scope, such as /company")
 			}
 
-			if cmd.Flags().Changed("if-match") && !brainRevision.MatchString(match) {
-				return exit.New(exit.Usage, "--if-match must be a quoted Brain revision ETag")
+			if cmd.Flags().Changed("if-match") {
+				tag, ok := brainclient.QuotedETag(match)
+				if !ok {
+					return errBrainIfMatch
+				}
+
+				match = tag
 			}
 
 			body, err := c.memoryInput(stdin)
@@ -67,7 +71,7 @@ func (c *brainCommands) promote() *cobra.Command {
 	}
 	cmd.Flags().BoolVar(&stdin, "stdin", false, "Read the capture intent as JSON from stdin")
 	cmd.Flags().StringVar(&to, "to", "", "Wider destination scope root")
-	cmd.Flags().StringVar(&match, "if-match", "", "Require this quoted source revision ETag")
+	cmd.Flags().StringVar(&match, "if-match", "", "Require the source at the revision you read: its ETag or head")
 	cmd.Flags().BoolVar(&keepLocal, "keep-local", false, "Keep the local variant after the wider entry graduates")
 
 	return cmd
@@ -94,13 +98,14 @@ func (r *brainRun) promotionSource(cmd *cobra.Command, target, to, match string,
 		brainDraft
 		ID       string `json:"id"`
 		Revision int64  `json:"revision"`
+		Head     string `json:"head"`
 		Scope    struct {
 			Path string `json:"path"`
 		} `json:"scope"`
 	}
 	if sonic.Unmarshal(result.Body, &source) != nil || !brainclient.ValidID(source.ID) || source.Revision < 1 ||
 		!brainclient.ValidScope(source.Scope.Path) || (byID && !strings.EqualFold(target, source.ID)) ||
-		result.ETag != strconv.Quote(strconv.FormatInt(source.Revision, 10)) {
+		!brainclient.SameETag(result.ETag, source.Head) {
 		return brainclient.ErrResponse
 	}
 
@@ -112,7 +117,7 @@ func (r *brainRun) promotionSource(cmd *cobra.Command, target, to, match string,
 	}
 
 	if (match != "" && result.ETag != match) || (req.SourceRevision != 0 && req.SourceRevision != source.Revision) {
-		return exit.New(exit.Conflict, "the source revision changed; inspect it before starting a new promotion")
+		return errBrainMoved(target)
 	}
 
 	req.PromotedFrom, req.SourceRevision = source.ID, source.Revision

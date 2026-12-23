@@ -396,6 +396,7 @@ type brainItemView struct {
 	Path         string `json:"path"`
 	State        string `json:"state"`
 	Revision     int64  `json:"revision"`
+	Head         string `json:"head"`
 	RenderedBody string `json:"rendered_body"`
 }
 
@@ -407,7 +408,7 @@ func printBrainItem(
 	item brainItemView,
 	revisions, backlinks bool,
 ) error {
-	if item.Revision < 1 || result.ETag != strconv.Quote(strconv.FormatInt(item.Revision, 10)) {
+	if item.Revision < 1 || !brainclient.SameETag(result.ETag, item.Head) {
 		return brainclient.ErrResponse
 	}
 

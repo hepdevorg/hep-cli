@@ -10,7 +10,6 @@ import (
 	"net/http"
 	"net/url"
 	"slices"
-	"strconv"
 	"strings"
 	"time"
 
@@ -142,11 +141,15 @@ func (c *Client) Get(ctx context.Context, bearer, path string) (Document, error)
 
 // Receipt identifies the revision written without returning vault content.
 type Receipt struct {
-	ID             string `json:"id"`
-	Revision       int64  `json:"revision"`
-	State          string `json:"state"`
-	Replayed       bool   `json:"replayed,omitempty"`
-	ETag           string `json:"etag,omitempty"`
+	ID string `json:"id"`
+	// Revision is the revision number Brain answered; a confirmation has none.
+	Revision int64  `json:"revision,omitempty"`
+	State    string `json:"state"`
+	Replayed bool   `json:"replayed,omitempty"`
+	ETag     string `json:"etag,omitempty"`
+	// Head names the entry and its revision (Brain's newer token); send it
+	// back unchanged, or its ETag form, in --if-match.
+	Head           string `json:"head,omitempty"`
 	LinksRewritten int    `json:"links_rewritten,omitempty"`
 }
 
@@ -174,11 +177,15 @@ func proposalReceipt(data []byte, reply http.Header) error {
 	return &ProposalReceipt{proposal.ID, proposal.State, reply.Get("Idempotent-Replayed") == "true"}
 }
 
-// Put writes Markdown bytes under an idempotency key and optional If-Match.
+// Put writes Markdown bytes under an idempotency key. With match (the entry
+// tag its author read) it changes exactly that revision; without one it only
+// creates (If-None-Match: *), never replacing whatever is there.
 func (c *Client) Put(ctx context.Context, bearer, path string, body []byte, key, match string) (Receipt, error) {
 	headers := http.Header{"Accept": {jsonType}, "Content-Type": {markdown}, "Idempotency-Key": {key}}
 	if match != "" {
 		headers.Set("If-Match", match)
+	} else {
+		headers.Set("If-None-Match", "*")
 	}
 
 	if !ValidPath(path) {
@@ -207,8 +214,9 @@ func (c *Client) Put(ctx context.Context, bearer, path string, body []byte, key,
 
 	answer.Replayed = reply.Get("Idempotent-Replayed") == "true"
 
+	// Brain answers an ETag (today) or a head in the body (newer); never parse either.
 	answer.ETag = reply.Get("ETag")
-	if answer.ETag != "" && answer.ETag != strconv.Quote(strconv.FormatInt(answer.Revision, 10)) {
+	if answer.ETag != "" && !SameETag(answer.ETag, answer.Head) {
 		return Receipt{}, ErrResponse
 	}
 
