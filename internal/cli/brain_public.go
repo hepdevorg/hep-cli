@@ -2,7 +2,9 @@ package cli
 
 import (
 	"context"
+	"errors"
 	"net/http"
+	"os/exec"
 	"slices"
 	"strings"
 	"time"
@@ -10,14 +12,19 @@ import (
 	"github.com/hepdevorg/hep-cli/internal/exit"
 )
 
-// brainPublicTimeout bounds asking GitHub about one repository.
+// brainPublicTimeout bounds finding the repository, and asking GitHub about it.
 const brainPublicTimeout = 5 * time.Second
+
+// gitHubAlias is how GitHub's own guide names SSH host aliases for a second
+// account: github.com-<name>.
+const gitHubAlias = "github.com-"
 
 var (
 	errBrainPublic = exit.New(exit.Blocked, "this repository is public on GitHub, and Brain would put your company's "+
 		"instructions in files you commit; hep sets Brain up only in private repositories. Nothing was written")
 	errBrainVisibility = exit.New(exit.Failure, "could not confirm that this repository is private, so nothing was "+
-		"written. Check that `git remote get-url origin` names it and that github.com answers, then try again")
+		"written. Check that github.com answers, and that `git remote get-url origin` shows an address whose host, or "+
+		"SSH host alias, hep can look up here")
 )
 
 // requirePrivate refuses a checkout whose origin anyone can read on GitHub:
@@ -28,27 +35,9 @@ func (c *brainCommands) requirePrivate(ctx context.Context, checkout *brainCheck
 		return nil
 	}
 
-	remotes, err := checkout.originURLs(ctx, c.env)
+	repos, err := checkout.gitHubRepositories(ctx, c.env)
 
-	var repos []string
-
-	for i := 0; err == nil && i < len(remotes); i++ {
-		var repo string
-
-		repo, err = checkout.gitHubRepository(ctx, c.env, remotes[i])
-		if repo != "" {
-			repos = append(repos, repo)
-		}
-
-		// A wiki is as public as its repository, but has no page of its own.
-		if parent, ok := strings.CutSuffix(repo, ".wiki"); ok {
-			repos = append(repos, parent)
-		}
-	}
-
-	slices.Sort(repos)
-
-	for _, repo := range slices.Compact(repos) {
+	for _, repo := range repos {
 		if err == nil {
 			err = c.refusePublic(ctx, repo)
 		}
@@ -99,38 +88,86 @@ func (c *brainCommands) refusePublic(ctx context.Context, repo string) error {
 	}
 }
 
-// userEnviron is what Git and SSH need to read the person's own configuration.
+// userEnviron is the person's environment for programs that read their own
+// configuration, without hep's secrets or Git's pointers to another repository.
 func userEnviron(env *Env) []string {
 	environ := []string{"GIT_OPTIONAL_LOCKS=0"}
 
-	for _, name := range []string{
-		"HOME", "PATH", "USER", "LOGNAME", "XDG_CONFIG_HOME",
-		"GIT_CONFIG_GLOBAL", "GIT_CONFIG_SYSTEM", "GIT_CONFIG_NOSYSTEM",
-	} {
-		if value, ok := env.Source[name]; ok {
-			environ = append(environ, name+"="+value)
+	for name, value := range env.Source {
+		switch name {
+		case "GIT_DIR", "GIT_WORK_TREE", "GIT_COMMON_DIR", "GIT_INDEX_FILE", "GIT_NAMESPACE", "GIT_OPTIONAL_LOCKS":
+		default:
+			if !strings.HasPrefix(name, "HEP_") {
+				environ = append(environ, name+"="+value)
+			}
 		}
 	}
 
 	return environ
 }
 
-// originURLs are the addresses Git fetches origin from and pushes it to, after
-// the person's configuration (insteadOf, includes) has rewritten them; none
-// without an origin.
+// gitHubRepositories are the repositories on GitHub that Git fetches origin
+// from or pushes it to: none without an origin or for one elsewhere, and an
+// error when hep cannot tell.
+func (c *brainCheckoutFS) gitHubRepositories(ctx context.Context, env *Env) ([]string, error) {
+	ctx, cancel := context.WithTimeout(ctx, brainPublicTimeout)
+	defer cancel()
+
+	remotes, err := c.originURLs(ctx, env)
+	if err != nil {
+		return nil, err
+	}
+
+	var repos []string
+
+	for _, remote := range remotes {
+		repo, err := c.gitHubRepository(ctx, env, remote)
+		if err != nil {
+			return nil, err
+		}
+
+		if repo == "" {
+			continue
+		}
+
+		repos = append(repos, repo)
+
+		// A wiki is as public as its repository, but has no page of its own.
+		if parent, ok := strings.CutSuffix(repo, ".wiki"); ok {
+			repos = append(repos, parent)
+		}
+	}
+
+	slices.Sort(repos)
+
+	return slices.Compact(repos), nil
+}
+
+// originURLs are the addresses of origin after the person's configuration
+// (insteadOf, includes) rewrote them, and those that name GitHub before it
+// did, since a mirror does not make the repository private.
 func (c *brainCheckoutFS) originURLs(ctx context.Context, env *Env) ([]string, error) {
 	environ := userEnviron(env)
 
-	names, err := c.command(ctx, env, "git", environ, "remote")
+	raw, err := c.command(ctx, env, "git", environ,
+		"config", "-z", "--get-regexp", `^remote\.origin\.(url|pushurl)$`)
 	if err != nil {
+		// Git exits 1 when nothing matches: there is no origin.
+		if status, ok := errors.AsType[*exec.ExitError](err); ok && status.ExitCode() == 1 {
+			return nil, nil
+		}
+
 		return nil, errBrainVisibility
 	}
 
-	if !slices.Contains(strings.Fields(string(names)), "origin") {
-		return nil, nil
-	}
-
 	var urls []string
+
+	for entry := range strings.SplitSeq(string(raw), "\x00") {
+		_, remote, _ := strings.Cut(entry, "\n")
+		if _, host, _, _ := splitRemote(remote); isGitHub(host) {
+			urls = append(urls, remote)
+		}
+	}
 
 	for _, args := range [][]string{
 		{"remote", "get-url", "--all", "origin"}, {"remote", "get-url", "--push", "--all", "origin"},
@@ -143,23 +180,42 @@ func (c *brainCheckoutFS) originURLs(ctx context.Context, env *Env) ([]string, e
 		urls = append(urls, strings.FieldsFunc(string(out), func(r rune) bool { return r == '\n' })...)
 	}
 
-	return urls, nil
+	slices.Sort(urls)
+
+	return slices.Compact(urls), nil
 }
 
 // gitHubRepository is the owner/name that remote has on GitHub, "" when it is
 // somewhere else, and an error when hep cannot tell.
 func (c *brainCheckoutFS) gitHubRepository(ctx context.Context, env *Env, remote string) (string, error) {
-	// <helper>::<address> means what the helper makes of it.
+	// <helper>::<address> means what the helper makes of it; AWS's own is never GitHub.
 	if helper, _, ok := strings.Cut(remote, "::"); ok && brainName(helper, "-+") {
+		if helper == "codecommit" {
+			return "", nil
+		}
+
 		return "", errBrainVisibility
 	}
 
-	host, path, ssh := splitRemote(remote)
-	if ssh && !isGitHub(host) {
+	user, host, path, kind := splitRemote(remote)
+	if kind == localRemote {
+		return "", nil
+	}
+
+	if !brainName(host, "_.-:") || strings.HasPrefix(host, "-") {
+		return "", errBrainVisibility
+	}
+
+	if kind == sshRemote && !isGitHub(host) {
 		var err error
-		if host, err = c.sshHost(ctx, env, host); err != nil {
+		if host, err = c.sshHost(ctx, env, user, host); err != nil {
 			return "", err
 		}
+	}
+
+	// Anyone with its address can read a gist.
+	if strings.EqualFold(host, "gist.github.com") {
+		return "", errBrainVisibility
 	}
 
 	if !isGitHub(host) {
@@ -167,7 +223,8 @@ func (c *brainCheckoutFS) gitHubRepository(ctx context.Context, env *Env, remote
 	}
 
 	repo := strings.TrimSuffix(strings.Trim(path, "/"), ".git")
-	if !validBrainRepo(repo) {
+	// Accounts an enterprise manages have an underscore, as in jane_acme.
+	if owner, name, _ := strings.Cut(repo, "/"); !validBrainRepo(strings.ReplaceAll(owner, "_", "-") + "/" + name) {
 		return "", errBrainVisibility
 	}
 
@@ -176,26 +233,63 @@ func (c *brainCheckoutFS) gitHubRepository(ctx context.Context, env *Env, remote
 
 // sshHost is the host SSH connects to for host, which may be an alias in the
 // person's SSH configuration. It makes no connection.
-func (c *brainCheckoutFS) sshHost(ctx context.Context, env *Env, host string) (string, error) {
-	if !brainName(host, "_.-:") || strings.HasPrefix(host, "-") {
+func (c *brainCheckoutFS) sshHost(ctx context.Context, env *Env, user, host string) (string, error) {
+	target := host
+
+	if user != "" {
+		if !brainName(user, "_.-+") || strings.HasPrefix(user, "-") {
+			return "", errBrainVisibility
+		}
+
+		target = user + "@" + host
+	}
+
+	environ := userEnviron(env)
+	name := host
+
+	out, err := c.command(ctx, env, "ssh", environ, "-G", "--", target)
+	if _, failed := errors.AsType[*exec.ExitError](err); failed || ctx.Err() != nil {
 		return "", errBrainVisibility
 	}
 
-	out, err := c.command(ctx, env, "ssh", userEnviron(env), "-G", "--", host)
-	if err == nil {
-		for line := range strings.Lines(string(out)) {
-			if name, ok := strings.CutPrefix(line, "hostname "); ok {
-				return strings.TrimSpace(name), nil
-			}
+	for line := range strings.Lines(string(out)) {
+		if value, ok := strings.CutPrefix(line, "hostname "); ok {
+			name = strings.TrimSpace(value)
 		}
 	}
 
-	// Without SSH's word, only a full name that is not GitHub's is no alias.
-	if !strings.Contains(host, ".") || strings.Contains(strings.ToLower(host), "github") {
+	if !strings.EqualFold(name, host) {
+		return name, nil
+	}
+
+	// SSH repeats a name it has no alias for. That is a real host, unless it
+	// looks like an alias for GitHub, or is one that only the SSH command Git
+	// is told to use (or that is missing here) knows. hep never runs that
+	// command: the checkout can set it.
+	lower := strings.ToLower(host)
+	dotless := !strings.Contains(host, ".")
+
+	if strings.HasPrefix(lower, gitHubAlias) || dotless && strings.Contains(lower, "github") {
+		return "", errBrainVisibility
+	}
+
+	if dotless && (err != nil || c.ownSSH(ctx, env, environ)) {
 		return "", errBrainVisibility
 	}
 
 	return host, nil
+}
+
+// ownSSH is whether Git is told to use an SSH command of its own.
+func (c *brainCheckoutFS) ownSSH(ctx context.Context, env *Env, environ []string) bool {
+	if env.Source.Get("GIT_SSH_COMMAND") != "" || env.Source.Get("GIT_SSH") != "" {
+		return true
+	}
+
+	out, err := c.command(ctx, env, "git", environ, "config", "--get", "core.sshCommand")
+	status, exited := errors.AsType[*exec.ExitError](err)
+
+	return len(out) > 0 || err != nil && (!exited || status.ExitCode() != 1)
 }
 
 func isGitHub(host string) bool {
@@ -204,38 +298,63 @@ func isGitHub(host string) bool {
 	return host == "github.com" || host == "www.github.com" || host == "ssh.github.com"
 }
 
-// splitRemote is the host and path of a Git remote, and whether Git reaches it
-// over SSH; host is "" for a path on this machine. It reads what Git accepts,
-// which is more than net/url does (a password with "%" or "^").
-func splitRemote(remote string) (host, path string, ssh bool) {
+// remoteKind is how Git reaches a remote.
+type remoteKind int
+
+const (
+	localRemote remoteKind = iota // a path on this machine
+	webRemote
+	sshRemote
+)
+
+// splitRemote takes a Git remote apart. It reads what Git accepts, which is
+// more than net/url does (a password with "%" or "^").
+func splitRemote(remote string) (user, host, path string, kind remoteKind) {
 	scheme, rest, isURL := strings.Cut(remote, "://")
 	bracket := strings.Index(remote, "[")
 
 	switch {
 	case isURL && strings.EqualFold(scheme, "file"):
-		return "", rest, false
+		return "", "", rest, localRemote
 	case isURL:
 		host, path, _ = strings.Cut(rest, "/")
-		ssh = strings.Contains(strings.ToLower(scheme), "ssh")
-	case bracket == 0, bracket > 0 && remote[bracket-1] == '@':
+		kind = webRemote
+
+		if strings.Contains(strings.ToLower(scheme), "ssh") {
+			kind = sshRemote
+		}
+	case bracket == 0:
 		// [user@host:port]:path
+		host, path, _ = strings.Cut(remote[1:], "]")
+		path, kind = strings.TrimPrefix(path, ":"), sshRemote
+	case bracket > 0 && remote[bracket-1] == '@':
+		// user@[host:port]:path
 		host, path, _ = strings.Cut(remote[bracket+1:], "]")
-		path, ssh = strings.TrimPrefix(path, ":"), true
+		host = remote[:bracket] + host
+		path, kind = strings.TrimPrefix(path, ":"), sshRemote
 	default:
 		// [user@]host:path, unless a slash before the colon makes it a path.
-		host, path, ssh = strings.Cut(remote, ":")
-		if !ssh || strings.Contains(host, "/") {
-			return "", remote, false
+		var found bool
+		if host, path, found = strings.Cut(remote, ":"); !found || strings.Contains(host, "/") {
+			return "", "", remote, localRemote
 		}
+
+		kind = sshRemote
 	}
 
-	host = strings.Trim(host[strings.LastIndex(host, "@")+1:], "[]")
-	if name, _, ok := strings.Cut(host, ":"); ok && strings.Count(host, ":") == 1 {
+	if at := strings.LastIndex(host, "@"); at >= 0 {
+		user, host = host[:at], host[at+1:]
+		user, _, _ = strings.Cut(user, ":")
+	}
+
+	if address, ok := strings.CutPrefix(host, "["); ok {
+		host, _, _ = strings.Cut(address, "]")
+	} else if name, _, ok := strings.Cut(host, ":"); ok && strings.Count(host, ":") == 1 {
 		host = name
 	}
 
 	path, _, _ = strings.Cut(path, "?")
 	path, _, _ = strings.Cut(path, "#")
 
-	return host, path, ssh
+	return user, host, path, kind
 }

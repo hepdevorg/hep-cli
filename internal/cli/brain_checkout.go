@@ -12,6 +12,7 @@ import (
 	"path/filepath"
 	"strings"
 	"syscall"
+	"time"
 
 	brainclient "github.com/hepdevorg/hep-cli/pkg/brain"
 
@@ -335,6 +336,8 @@ func (c *brainCheckoutFS) command(
 		cmd := exec.CommandContext(ctx, program, args...)
 		cmd.Dir = cwd
 		cmd.Env = environ
+		// A program of the person's that outlives a cancelled one is not waited for.
+		cmd.WaitDelay = time.Second
 
 		return cmd.Output()
 	}

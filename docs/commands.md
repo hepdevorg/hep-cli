@@ -479,7 +479,8 @@ commit, so `init` and `sync` exit 6 and write nothing when anyone can read the c
 `origin` on GitHub, and `hep install` doesn't offer Brain there. hep finds `origin` as Git
 does, with your `insteadOf` rules and SSH host aliases, and asks github.com without
 signing in. It asks each time, because a repository can become public later. If it can't
-tell, or GitHub doesn't answer, they exit 1 and write nothing. `sync --check` and
+tell, or GitHub doesn't answer, they exit 1 and write nothing. That includes an alias only
+your `core.sshCommand` knows, because hep never runs that command. `sync --check` and
 `--dry-run` write no files and don't ask.
 
 hep checks only `origin`, and only on GitHub. Keep Brain out yourself of a repository that

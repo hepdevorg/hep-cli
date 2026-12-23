@@ -1,6 +1,7 @@
 package cli_test
 
 import (
+	"context"
 	"errors"
 	"net/http"
 	"slices"
@@ -55,12 +56,15 @@ func (f *brainSetupFixture) origin(config string) {
 	f.write("hep-cli/.git/config", "[remote \"origin\"]\n"+config)
 }
 
-// sshAliases installs an ssh that knows the alias work for github.com, and
-// connects to any other host by its own name.
+// sshAliases installs an ssh that knows the alias work, for the user git, as
+// github.com, and repeats any other name, as OpenSSH does. Like OpenSSH it
+// fails when a variable its configuration names is missing.
 func (f *brainSetupFixture) sshAliases() {
-	f.write("bin/ssh", "#!/bin/sh\n[ \"$1 $2\" = '-G --' ] || exit 255\n"+
-		"case $3 in work) echo hostname github.com;; *) echo \"hostname $3\";; esac\n")
-	f.chmod(f.path("bin/ssh"), 0o700)
+	f.env["AGENT_DIR"] = "/run/agent"
+	writeScript(f.t, f.path("bin/ssh"), `#!/bin/sh
+[ "$1 $2" = '-G --' ] && [ -n "$AGENT_DIR" ] && [ -z "$HEP_SECRET" ] || exit 255
+case $3 in git@work) echo hostname github.com;; *) echo "hostname ${3#*@}";; esac
+`)
 }
 
 // TestBrainInitRefusesPublicRepositories: whatever form the origin has, init
@@ -92,11 +96,15 @@ func TestBrainInitRefusesPublicRepositories(t *testing.T) {
 		},
 		"own insteadOf": {"\turl = mine:acme/site.git\n", public, http.StatusOK, exit.Blocked},
 		"include":       {"[include]\n\tpath = more\n", public, http.StatusOK, exit.Blocked},
-		"a token":       {"\turl = https://me:secret-token@GitHub.com/acme/site/\n", public, http.StatusOK, exit.Blocked},
-		"renamed":       {"\turl = https://github.com/acme/site\n", public, http.StatusMovedPermanently, exit.Blocked},
-		"push url":      {"\turl = /srv/mirror\n\tpushurl = git@github.com:acme/site.git\n", public, 200, exit.Blocked},
-		"limited":       {"\turl = https://github.com/acme/site\n", unknown, http.StatusTooManyRequests, exit.Failure},
-		"offline":       {"\turl = https://github.com/acme/site\n", unknown, 0, exit.Failure},
+		"mirror": {
+			"\turl = https://github.com/acme/site\n[url \"https://mirror.example/\"]\n\tinsteadOf = https://github.com/\n",
+			public, http.StatusOK, exit.Blocked,
+		},
+		"a token":  {"\turl = https://me:secret-token@GitHub.com/acme/site/\n", public, http.StatusOK, exit.Blocked},
+		"renamed":  {"\turl = https://github.com/acme/site\n", public, http.StatusMovedPermanently, exit.Blocked},
+		"push url": {"\turl = /srv/mirror\n\tpushurl = git@github.com:acme/site.git\n", public, 200, exit.Blocked},
+		"limited":  {"\turl = https://github.com/acme/site\n", unknown, http.StatusTooManyRequests, exit.Failure},
+		"offline":  {"\turl = https://github.com/acme/site\n", unknown, 0, exit.Failure},
 	} {
 		t.Run(name, func(t *testing.T) {
 			t.Parallel()
@@ -138,18 +146,32 @@ func TestBrainInitCannotTell(t *testing.T) {
 
 	gitHub := f.serveGitHub(http.StatusOK)
 
-	// Without ssh, an alias could be any host.
-	for _, origin := range []string{
-		"git@work:acme/site.git", "gcrypt::git@github.com:acme/site.git", "https://github.com/acme/site/tree/main",
-		"git@-oProxyCommand=x:acme/site.git",
-	} {
-		f.origin("\turl = " + origin + "\n")
+	refused := func(why string, origins ...string) {
+		t.Helper()
 
-		if _, stderr, code := f.run("", "brain", "init", "--project", "hep-cli"); code != int(exit.Failure) ||
-			!strings.Contains(stderr, "could not confirm") || strings.Contains(stderr, "acme") {
-			t.Errorf("%s: exit %d: %s", origin, code, stderr)
+		for _, origin := range origins {
+			f.origin("\turl = " + origin + "\n")
+
+			if _, stderr, code := f.run("", "brain", "init", "--project", "hep-cli"); code != int(exit.Failure) ||
+				!strings.Contains(stderr, "could not confirm") || strings.Contains(stderr, "acme") {
+				t.Errorf("%s, %s: exit %d: %s", why, origin, code, stderr)
+			}
 		}
 	}
+
+	refused("an address hep cannot place", "gcrypt::git@github.com:acme/site.git",
+		"https://github.com/acme/site/tree/main", "git@-oProxyCommand=x:acme/site.git", "https:///github.com/acme/site",
+		"https://github%2Ecom/acme/site", "https://gist.github.com/acme/0123abcd")
+	refused("no ssh to ask", "git@work:acme/site.git", "git@github.com-work:acme/site.git")
+
+	f.sshAliases()
+	refused("an alias ssh does not know", "git@github.com-work:acme/site.git", "git@github-work:acme/site.git")
+	refused("an SSH command of the checkout's own",
+		"git@other:acme/site.git\n[core]\n\tsshCommand = ssh -F elsewhere")
+
+	f.env["AGENT_DIR"] = ""
+
+	refused("a failing ssh", "git@forge.example:acme/site.git")
 
 	if _, stderr, code := f.run("", "brain", "init", "--project", "BAD SLUG"); code != int(exit.Usage) {
 		t.Errorf("a wrong --project: exit %d: %s", code, stderr)
@@ -169,7 +191,8 @@ func TestBrainAllowsOriginsElsewhere(t *testing.T) {
 
 	for _, origin := range []string{
 		"git@forge.example:acme/site.git", "git@gitserver:acme/site.git", "https://forge.example/github.com/site",
-		"/srv/git/github.com:site.git", "file:///srv/site.git", "../site",
+		"/srv/git/github.com:site.git", "file:///srv/site.git", "../site", "ssh://git@[::1]:2222/acme/site.git",
+		"git@github.acme.example:acme/site.git", "codecommit::us-east-1://site",
 	} {
 		t.Run(origin, func(t *testing.T) {
 			t.Parallel()
@@ -177,6 +200,7 @@ func TestBrainAllowsOriginsElsewhere(t *testing.T) {
 			f := newBrainSetup(t, "hep-cli")
 			f.origin("\turl = " + origin + "\n")
 			f.sshAliases()
+			f.env["HEP_SECRET"] = "for hep alone"
 			f.login()
 
 			gitHub := f.serveGitHub(http.StatusOK)
@@ -189,6 +213,44 @@ func TestBrainAllowsOriginsElsewhere(t *testing.T) {
 	}
 }
 
+// TestBrainNeedsNoOrigin: settings for origin in the person's own Git
+// configuration do not make one.
+func TestBrainNeedsNoOrigin(t *testing.T) {
+	t.Parallel()
+
+	f := newBrainSetup(t, "hep-cli")
+	f.write(".gitconfig", "[remote \"origin\"]\n\tprune = true\n")
+	f.login()
+	f.mustRun("", "brain", "init", "--project", "hep-cli")
+}
+
+// TestBrainInitInterrupted: Ctrl-C while GitHub or ssh is slow ends the
+// command as an interrupt.
+func TestBrainInitInterrupted(t *testing.T) {
+	t.Parallel()
+
+	f := newBrainSetup(t, "hep-cli")
+	f.origin("\turl = https://github.com/acme/site\n")
+	f.login()
+
+	ctx, cancel := context.WithCancel(t.Context())
+	defer cancel()
+
+	f.ctx = ctx
+	f.github = func(r *http.Request) (*http.Response, error) {
+		cancel()
+		<-r.Context().Done()
+
+		return nil, r.Context().Err()
+	}
+
+	if _, stderr, code := f.run("", "brain", "init", "--project", "hep-cli"); code != int(exit.Interrupted) {
+		t.Errorf("exit %d: %s", code, stderr)
+	}
+
+	f.untouched("an interrupted setup")
+}
+
 // TestBrainInitChecksEveryAddress: a private origin that is pushed to a
 // public repository, or a public wiki, is public.
 func TestBrainInitChecksEveryAddress(t *testing.T) {
@@ -198,6 +260,7 @@ func TestBrainInitChecksEveryAddress(t *testing.T) {
 		"\turl = https://github.com/acme/site\n\tpushurl = https://github.com/acme/open\n": "/acme/open",
 		"\turl = https://github.com/acme/site\n\turl = https://github.com/acme/open\n":     "/acme/open",
 		"\turl = https://github.com/acme/open.wiki.git\n":                                  "/acme/open",
+		"\turl = https://github.com/jane_acme/open\n":                                      "/jane_acme/open",
 	} {
 		f := newBrainSetup(t, "hep-cli")
 		f.origin(origin)
@@ -273,19 +336,24 @@ func TestBrainSetsUpPrivateRepositories(t *testing.T) {
 func TestInstallOffersNoBrainInPublicRepositories(t *testing.T) {
 	t.Parallel()
 
-	f := newBrainSetup(t, "hep-cli")
-	f.origin("\turl = https://github.com/acme/site.git\n")
-	f.login()
-	f.mustRun("", "install", "gateway", "--yes", "--harness", "claude-code")
-	f.serveGitHub(http.StatusOK)
+	for status, says := range map[int]string{
+		http.StatusOK: "this repository is public on GitHub",
+		0:             "could not confirm that this repository is private. To try again, run `hep brain init --env qa` here",
+	} {
+		f := newBrainSetup(t, "hep-cli")
+		f.origin("\turl = https://github.com/acme/site.git\n")
+		f.login()
+		f.mustRun("", "install", "gateway", "--yes", "--harness", "claude-code")
+		f.serveGitHub(status)
 
-	term := f.openTTY()
-	done := term.start(f.fixture, "install", "gateway", "--harness", "claude-code")
-	term.expect("hep: Brain is not offered here: this repository is public on GitHub")
+		term := f.openTTY()
+		done := term.start(f.fixture, "install", "gateway", "--harness", "claude-code")
+		term.expect("hep: Brain is not offered here: " + says)
 
-	if seen := term.end(done, exit.OK); strings.Contains(squash(seen), squash("Initialize hep brain in")) {
-		t.Errorf("hep offered Brain anyway:\n%s", ansi.Strip(seen))
+		if seen := term.end(done, exit.OK); strings.Contains(squash(seen), squash("Initialize hep brain in")) {
+			t.Errorf("hep offered Brain anyway:\n%s", ansi.Strip(seen))
+		}
+
+		f.untouched("an install in a public repository")
 	}
-
-	f.untouched("an install in a public repository")
 }
