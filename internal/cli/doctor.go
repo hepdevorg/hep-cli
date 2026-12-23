@@ -329,7 +329,12 @@ func doctorPlugin(r *gatewayRun, i *gateway.Install, native doctorCheck) doctorC
 		return native
 	}
 
-	plugin, err := gateway.ReadClaudeState(i, r.profile)
+	home, err := r.service.Source.Home()
+	if err != nil {
+		return finding("unavailable", "settings_unreadable", "settings", "review_configuration")
+	}
+
+	plugin, err := gateway.ReadClaudeState(i, r.profile, home)
 	switch {
 	case err != nil:
 		return finding("unavailable", "settings_unreadable", "settings", "review_configuration")

@@ -651,7 +651,8 @@ func planClaudePlugin(in PlanInput, file string) ([]Item, error) {
 type ClaudeState struct {
 	// Mapped is the gateway model each alias maps to, by Variable.
 	Mapped map[string]string
-	// APIKeyHelper is apiKeyHelper's executable ("" when unset).
+	// APIKeyHelper is the executable apiKeyHelper runs here ("" when unset,
+	// or when it finds none).
 	APIKeyHelper string
 	// Registered is whether the hepos marketplace is declared, Enabled
 	// whether plugin is turned on.
@@ -660,8 +661,9 @@ type ClaudeState struct {
 	Enabled    bool
 }
 
-// ReadClaudeState reads the settings file of a Claude Code install.
-func ReadClaudeState(install *Install, profile Profile) (ClaudeState, error) {
+// ReadClaudeState reads the settings file of a Claude Code install of the
+// person whose home directory is home.
+func ReadClaudeState(install *Install, profile Profile, home string) (ClaudeState, error) {
 	state := ClaudeState{Mapped: map[string]string{}, Plugin: ClaudePlugin(profile)}
 
 	if path := claudeSettingsPath(install); path != "" {
@@ -673,7 +675,7 @@ func ReadClaudeState(install *Install, profile Profile) (ClaudeState, error) {
 		var helper string
 		if raw, found, err := edit.JSONGet(content, "apiKeyHelper"); err == nil && found {
 			if err = sonic.ConfigStd.Unmarshal(raw, &helper); err == nil {
-				state.APIKeyHelper = helperPath(helper)
+				state.APIKeyHelper = helperTarget(helper, home)
 			}
 		}
 
