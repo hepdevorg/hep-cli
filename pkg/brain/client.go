@@ -215,8 +215,7 @@ func (c *Client) Put(ctx context.Context, bearer, path string, body []byte, key,
 	answer.Replayed = reply.Get("Idempotent-Replayed") == "true"
 
 	// Brain answers an ETag (today) or a head in the body (newer); never parse either.
-	answer.ETag = reply.Get("ETag")
-	if answer.ETag != "" && !SameETag(answer.ETag, answer.Head) {
+	if !answer.answerETag(reply.Get("ETag")) {
 		return Receipt{}, ErrResponse
 	}
 

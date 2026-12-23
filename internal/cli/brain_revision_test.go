@@ -1,15 +1,18 @@
 package cli_test
 
 import (
+	"bytes"
 	"context"
 	"fmt"
 	"io"
 	"net/http"
 	"os"
+	"slices"
 	"strings"
 	"sync/atomic"
 	"testing"
 
+	"github.com/hepdevorg/hep-cli/internal/cli"
 	"github.com/hepdevorg/hep-cli/internal/exit"
 )
 
@@ -218,10 +221,274 @@ func TestBrainWriteWithoutIfMatchOnlyCreates(t *testing.T) {
 		fmt.Fprint(w, `{"code":"exists","detail":"`+brainFixtureKey+`"}`)
 	})
 
+	// Brain says exists for a taken path and for a document whose id is
+	// another entry's (`cat A | write B`): the message names both.
 	_, stderr := brainExecute(t, env, "note", exit.Conflict, "write", revisionPath)
-	if puts.Load() != 1 || !strings.Contains(stderr, "already at "+revisionPath) ||
-		!strings.Contains(stderr, "nothing was saved") || !strings.Contains(stderr, "hep brain show "+revisionPath) {
+	if puts.Load() != 1 || !strings.Contains(stderr, "an entry is already there") ||
+		!strings.Contains(stderr, "id belongs to another entry") || !strings.Contains(stderr, "nothing was saved") ||
+		!strings.Contains(stderr, "hep brain show "+revisionPath) {
 		t.Fatalf("existing path = %q after %d writes", stderr, puts.Load())
+	}
+}
+
+// Review of hep-cli#202: promote without a stated revision read the source and
+// captured it at the wider scope in one run, so text its author never read
+// could go live. It now stops after the comparison with the revision it read.
+func TestBrainPromoteWithoutARevisionStopsAfterComparing(t *testing.T) {
+	t.Parallel()
+
+	var calls atomic.Int32
+
+	env := brainFixture(t, func(w http.ResponseWriter, r *http.Request) {
+		switch calls.Add(1) {
+		case 1:
+			w.Header().Set("Content-Type", "application/json")
+			w.Header().Set("ETag", `"4"`)
+			fmt.Fprintf(w, `{"id":%q,"path":%q,"scope":{"path":"/teams/payments"},"revision":4,`+
+				`"document":"---\ntitle: Amounts\n---\nUse minor units.\n"}`, brainItemID, brainItemPath)
+		case 2:
+			brainMemoryRequest(t, w, r, "compare")
+			fmt.Fprint(w, `{"mode":"hybrid","comparison":"empty","items":[]}`)
+		default:
+			t.Error("promote captured a source revision nobody stated")
+			brainMemoryRequest(t, w, r, "capture")
+			fmt.Fprint(w, brainRecorded)
+		}
+	})
+
+	out, stderr := brainExecute(t, env, brainPromote, exit.Conflict,
+		"promote", brainItemPath, "--to", "/company", "--stdin", "--json")
+	if calls.Load() != 2 || !strings.Contains(out, `"status":"needs_reconsideration"`) ||
+		!strings.Contains(out, `"source_revision":4`) || !strings.Contains(stderr, "nothing was saved") {
+		t.Fatalf("calls=%d out=%s stderr=%s", calls.Load(), out, stderr)
+	}
+}
+
+// Review of hep-cli#202: an edit kept its draft only when Brain answered 409;
+// any other failure, a dropped connection included, lost the work.
+func TestBrainEditKeepsTheDraftOnEveryFailure(t *testing.T) {
+	t.Parallel()
+
+	for _, tc := range []struct {
+		name   string
+		status int
+		code   string
+	}{
+		{"bad tag", http.StatusBadRequest, "invalid_request"},
+		{"refused document", http.StatusUnprocessableEntity, "invalid_document"},
+		{"unavailable", http.StatusServiceUnavailable, "unavailable"},
+		{"connection dropped", 0, ""},
+	} {
+		t.Run(tc.name, func(t *testing.T) {
+			t.Parallel()
+
+			env := brainFixture(t, func(w http.ResponseWriter, r *http.Request) {
+				if r.Method == http.MethodGet {
+					w.Header().Set("Content-Type", "text/markdown")
+					w.Header().Set("ETag", `"3"`)
+					fmt.Fprint(w, "---\ntitle: Refunds\n---\nold\n")
+
+					return
+				}
+
+				if tc.status == 0 {
+					conn, _, err := http.NewResponseController(w).Hijack()
+					if err == nil {
+						err = conn.Close()
+					}
+
+					if err != nil {
+						t.Error(err)
+					}
+
+					return
+				}
+
+				w.Header().Set("Content-Type", "application/problem+json")
+				w.WriteHeader(tc.status)
+				fmt.Fprintf(w, `{"code":%q}`, tc.code)
+			})
+			env.Source["EDITOR"] = "fixture-editor"
+			env.Terminal = func(any) bool { return true }
+			env.EditBrain = editBrainWriting("---\ntitle: Refunds\n---\nmy careful edit\n")
+
+			var out, stderr bytes.Buffer
+
+			env.Stdin, env.Stdout, env.Stderr = strings.NewReader(""), &out, &stderr
+			if code := cli.Execute(t.Context(), &env, []string{"brain", "--qa", "edit", revisionPath}); code == 0 {
+				t.Fatalf("a failed edit exited 0: %s", stderr.String())
+			}
+
+			requireKeptDraft(t, stderr.String())
+		})
+	}
+}
+
+// requireKeptDraft checks the draft hep says it kept, then removes it.
+func requireKeptDraft(t *testing.T, stderr string) {
+	t.Helper()
+
+	_, kept, found := strings.Cut(stderr, "Your edited draft is in ")
+	kept = strings.TrimSuffix(strings.TrimSpace(kept), ".")
+
+	data, err := os.ReadFile(kept) //nolint:gosec // the path hep printed.
+	if !found || err != nil || !strings.Contains(string(data), "my careful edit") {
+		t.Fatalf("draft not kept: %q (%v)", stderr, err)
+	}
+
+	if err := os.Remove(kept); err != nil {
+		t.Error(err)
+	}
+}
+
+// Review of hep-cli#202: refusals that hep explained untruly.
+func TestBrainRefusalsAreTrue(t *testing.T) {
+	t.Parallel()
+
+	for _, tc := range []struct {
+		name, code string
+		status     int
+		args, want []string
+	}{
+		{
+			"tagged write whose id is another entry's", "exists", http.StatusConflict,
+			[]string{"write", revisionPath, "--if-match", `"3"`},
+			[]string{"id belongs to another entry", "nothing was saved"},
+		},
+		{
+			"restore of an entry that isn't retired", "stale_revision", http.StatusConflict,
+			[]string{"restore", revisionID, "--if-match", `"3"`},
+			[]string{"couldn't be restored", "isn't retired", "Nothing was saved"},
+		},
+		{
+			"write over a withdrawn entry", "stale_revision", http.StatusConflict,
+			[]string{"write", revisionPath, "--if-match", `"3"`},
+			[]string{"withdrawn", "Nothing was saved"},
+		},
+		{
+			"old tag sent to the newer Brain", "invalid_request", http.StatusBadRequest,
+			[]string{"retire", revisionPath, "--if-match", `"3"`},
+			[]string{"isn't one this Brain gave", "hep brain show " + revisionPath, "Nothing was saved"},
+		},
+	} {
+		t.Run(tc.name, func(t *testing.T) {
+			t.Parallel()
+
+			env := brainFixture(t, func(w http.ResponseWriter, r *http.Request) {
+				if _, err := io.ReadAll(r.Body); err != nil {
+					t.Error(err)
+				}
+
+				w.Header().Set("Content-Type", "application/problem+json")
+				w.WriteHeader(tc.status)
+				fmt.Fprintf(w, `{"code":%q}`, tc.code)
+			})
+
+			_, stderr := brainExecute(t, env, "note", exit.Conflict, tc.args...)
+			for _, want := range tc.want {
+				if !strings.Contains(stderr, want) {
+					t.Errorf("stderr lacks %q: %s", want, stderr)
+				}
+			}
+
+			if strings.Contains(stderr, "already there") && slices.Contains(tc.args, "--if-match") {
+				t.Errorf("a tagged write was told it lacked --if-match: %s", stderr)
+			}
+		})
+	}
+
+	t.Run("conflicts of commands without --if-match don't mention an ETag", func(t *testing.T) {
+		t.Parallel()
+
+		env := brainFixture(t, func(w http.ResponseWriter, r *http.Request) {
+			brainMemoryRequest(t, w, r, "capture")
+			w.Header().Set("Content-Type", "application/problem+json")
+			w.WriteHeader(http.StatusConflict)
+			fmt.Fprint(w, `{"code":"stale_revision"}`)
+		})
+
+		input := "{" + brainCapture + `,"comparison":"old","considered":[` + brainJudgment + `]}`
+		if _, stderr := brainExecute(t, env, input, exit.Conflict, "capture", "--stdin"); strings.Contains(stderr,
+			"ETag") || strings.Contains(stderr, "--if-match") {
+			t.Errorf("capture conflict points at a tag it can't take: %s", stderr)
+		}
+	})
+}
+
+// Review of hep-cli#202: in a terminal, restore asked about an entry Brain
+// can't restore; the prompt showed no text or revision number.
+func TestBrainLifecyclePromptShowsTheText(t *testing.T) {
+	t.Parallel()
+
+	var posts atomic.Int64
+
+	state := atomic.Pointer[string]{}
+	accepted, retired := "accepted", "retired"
+	state.Store(&accepted)
+
+	env := brainFixture(t, func(w http.ResponseWriter, r *http.Request) {
+		if r.Method == http.MethodPost {
+			posts.Add(1)
+			w.WriteHeader(http.StatusNoContent)
+
+			return
+		}
+
+		w.Header().Set("Content-Type", "application/json")
+		w.Header().Set("ETag", `"3"`)
+		fmt.Fprint(w, strings.Replace(revisionItem(""), `"accepted"`, `"`+*state.Load()+`"`, 1))
+	})
+	env.Terminal = func(any) bool { return true }
+
+	_, stderr := brainExecute(t, env, "y\n", exit.Conflict, "restore", revisionID)
+	if posts.Load() != 0 || strings.Contains(stderr, "Restore this revision?") || !strings.Contains(stderr,
+		"is accepted") {
+		t.Fatalf("restore of an accepted entry asked or sent: %s", stderr)
+	}
+
+	_, stderr = brainExecute(t, env, "n\n", exit.OK, "confirm", revisionID)
+	if !strings.Contains(stderr, "Check expiry.") || !strings.Contains(stderr, "revision 3") ||
+		!strings.Contains(stderr, "hep brain show "+revisionID) {
+		t.Fatalf("confirm prompt lacks the text, revision or show command: %s", stderr)
+	}
+
+	state.Store(&retired)
+	brainExecute(t, env, "n\n", exit.OK, "restore", revisionID)
+}
+
+// Review of hep-cli#202: confirm --json lost the revision today's Brain
+// gives, and write --json against a newer Brain gave a head but no etag.
+func TestBrainJSONReceiptsKeepTheirFields(t *testing.T) {
+	t.Parallel()
+
+	env := brainFixture(t, func(w http.ResponseWriter, r *http.Request) {
+		if r.Method == http.MethodPost {
+			w.WriteHeader(http.StatusNoContent)
+
+			return
+		}
+
+		if _, err := io.ReadAll(r.Body); err != nil {
+			t.Error(err)
+		}
+
+		w.Header().Set("Content-Type", "application/json")
+		fmt.Fprintf(w, `{"id":%q,"revision":4,"state":"accepted","head":%q}`, revisionID, newerHead)
+	})
+
+	out, _ := brainExecute(t, env, "", exit.OK, "confirm", revisionID, "--if-match", `"3"`, "--json")
+	if !strings.Contains(out, `"revision":3`) {
+		t.Errorf("confirm --json with today's tag = %s", out)
+	}
+
+	out, _ = brainExecute(t, env, "", exit.OK, "confirm", revisionID, "--if-match", newerHead, "--json")
+	if strings.Contains(out, `"revision"`) || !strings.Contains(out, newerHead) {
+		t.Errorf("confirm --json with a head = %s", out)
+	}
+
+	out, _ = brainExecute(t, env, "note", exit.OK, "write", revisionPath, "--json")
+	if !strings.Contains(out, `"etag":"\"`+newerHead+`\""`) {
+		t.Errorf("write --json lacks etag from head: %s", out)
 	}
 }
 
@@ -320,16 +587,5 @@ func TestBrainEditKeepsARefusedDraft(t *testing.T) {
 	env.EditBrain = editBrainWriting("---\ntitle: Refunds\n---\nmy careful edit\n")
 
 	_, stderr := brainExecute(t, env, "", exit.Conflict, "edit", revisionPath)
-
-	_, kept, found := strings.Cut(stderr, "Your edited draft is in ")
-	kept = strings.TrimSuffix(strings.TrimSpace(kept), ".")
-
-	data, err := os.ReadFile(kept) //nolint:gosec // the path hep printed.
-	if !found || err != nil || !strings.Contains(string(data), "my careful edit") {
-		t.Fatalf("draft not kept: %q (%v)", stderr, err)
-	}
-
-	if err := os.Remove(kept); err != nil {
-		t.Error(err)
-	}
+	requireKeptDraft(t, stderr)
 }

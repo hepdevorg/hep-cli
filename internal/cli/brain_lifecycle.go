@@ -102,6 +102,10 @@ func (c *brainCommands) runLifecycle(cmd *cobra.Command, request brainLifecycle)
 		switch {
 		case stated && current.etag != request.match:
 			return errBrainMoved(request.target)
+		case request.action == "restore" && current.State != "retired" && current.State != "suspended":
+			// Brain restores only these; asking would only lead to a refusal.
+			return exit.New(exit.Conflict, request.target+" is "+terminalText(current.State)+": restore brings "+
+				"back a retired entry or a suspended rule. Nothing changed.")
 		case !stated:
 			if err := c.confirmLifecycle(cmd, request.action, current); err != nil {
 				return err
@@ -125,7 +129,7 @@ func (c *brainCommands) runLifecycle(cmd *cobra.Command, request brainLifecycle)
 	}
 
 	if err != nil {
-		return brainChangeError(err, run.profile.Name, shown)
+		return brainChangeError(err, run.profile.Name, brainChange{action: request.action, target: shown, tagged: true})
 	}
 
 	if jsonOutput(cmd) {
@@ -156,8 +160,12 @@ type brainLifecycleTarget struct {
 	State    string `json:"state"`
 	Revision int64  `json:"revision"`
 	Head     string `json:"head"`
+	Body     string `json:"rendered_body"`
 	etag     string
 }
+
+// brainPromptLines is how much of an entry's text a lifecycle prompt shows.
+const brainPromptLines = 8
 
 func (r *brainRun) readLifecycleTarget(cmd *cobra.Command, target string, byID bool) (brainLifecycleTarget, error) {
 	var item brainLifecycleTarget
@@ -198,8 +206,26 @@ func (c *brainCommands) confirmLifecycle(cmd *cobra.Command, action string, item
 		title = item.Path
 	}
 
-	fmt.Fprintf(w, "%s\n  %s\n  ID %s · %s · ETag %s\n%s\n", terminalText(title), terminalText(item.Path), item.ID,
-		terminalText(item.State), item.etag, brainLifecycleEffects[action])
+	revision := ""
+	if item.Revision > 0 {
+		revision = fmt.Sprintf(" · revision %d", item.Revision)
+	}
+
+	fmt.Fprintf(w, "%s\n  %s\n  ID %s · %s%s · ETag %s\n\n", terminalText(title), terminalText(item.Path), item.ID,
+		terminalText(item.State), revision, item.etag)
+
+	// The text the change is about: a confirmation records it is still true.
+	lines := strings.Split(strings.TrimSpace(item.Body), "\n")
+	for _, line := range lines[:min(len(lines), brainPromptLines)] {
+		fmt.Fprintf(w, "    %s\n", terminalText(line))
+	}
+
+	more := ""
+	if len(lines) > brainPromptLines {
+		more = fmt.Sprintf("%d more lines; ", len(lines)-brainPromptLines)
+	}
+
+	fmt.Fprintf(w, "\n  (%sfull text: hep brain show %s)\n%s\n", more, item.ID, brainLifecycleEffects[action])
 
 	yes, err := c.env.confirm(cmd.Context(), w, strings.ToUpper(action[:1])+action[1:]+" this revision?")
 	if err != nil {

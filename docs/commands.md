@@ -219,8 +219,11 @@ hep brain promote /teams/payments/learnings/amounts.md --to /company --stdin --j
 ```
 
 hep fetches the readable source, preserves the canonical Markdown and compares it
-at the wider scope. Pass `--if-match '"4"'` to pin the source revision in advance,
-and `--keep-local` to retain a local variant after graduation. If hep needs more
+at the wider scope. hep promotes only a source revision you state: pass
+`--if-match` with the ETag you read, or `source_revision` in the input. Without
+either, hep stops after the comparison (exit 4) and returns the `source_revision`
+it read; read that revision, then resubmit. Pass `--keep-local` to retain a
+local variant after graduation. If hep needs more
 classifications, repeat the command with the same flags, adding `source_revision`,
 `comparison` and the completed `considered` array to your original input. Inspect
 a changed source before starting another promotion.
@@ -334,13 +337,15 @@ overwrite a change you haven't seen:
 - `hep brain show PATH-OR-ID` prints the entry's ETag (`--json` gives `etag`,
   and `head` from newer Brain versions). The value is opaque, such as `"4"`
   today; pass it back unchanged with `--if-match`, with or without its quotes.
-- `edit` sends the revision it opened. If Brain refuses, your edited draft is
-  kept in a file and hep prints where.
+  `write --json` returns the new revision's `etag` too.
+- `edit` sends the revision it opened. If the save fails for any reason, your
+  edited draft is kept in a file and hep prints where.
 - `write` without `--if-match` only creates; to replace an entry, pass the
   ETag you read.
 - `retire`, `confirm` and `restore` act on the revision you name with
-  `--if-match`. In a terminal without it, hep shows the current revision and
-  asks; in scripts, `--if-match` is required.
+  `--if-match`. In a terminal without it, hep shows the entry's revision and
+  the start of its text, and asks; in scripts, `--if-match` is required.
+  `restore` works on a retired entry or a suspended rule.
 
 If the entry changed since you read it (exit 4), or Brain needs to know which
 revision you read, nothing was saved: look at it with `hep brain show`, then

@@ -343,7 +343,7 @@ func brainError(err error, envName string) error {
 
 		if problem.Code == "stale_revision" {
 			return exit.New(exit.Conflict, "the Brain entry changed since you read it, and nothing was saved; "+
-				"look at it with `hep brain show` and make your change again from its new ETag")
+				"read it again before you try again")
 		}
 
 		return exit.New(exit.Conflict, "Brain refused a conflicting vault change")
@@ -352,8 +352,8 @@ func brainError(err error, envName string) error {
 			return exit.New(exit.Failure, "Brain could not complete the request")
 		}
 
-		return exit.New(exit.Conflict, "Brain needs to know which revision you read before changing an entry, and "+
-			"nothing was saved; read it with `hep brain show` and pass its ETag with --if-match")
+		return exit.New(exit.Conflict, "Brain needs to know which revision you read before changing that entry, "+
+			"and nothing was saved; read it again first")
 	case http.StatusUnprocessableEntity:
 		if problem.Code == "idempotency_key_reused" {
 			return exit.New(exit.Conflict, "Brain already used this idempotency key for a different request")
@@ -556,13 +556,14 @@ func (c *brainCommands) edit() *cobra.Command {
 				return printBrainChange(cmd, false, "", "No changes.")
 			}
 
-			// The edit names the revision it opened, sent back unchanged.
-			err = run.put(cmd, path, draft, "", doc.ETag)
-			if exit.CodeOf(err) == exit.Conflict {
+			// The edit names the revision it opened, sent back unchanged. Unless
+			// Brain took it, as a revision or a proposal, the draft is kept.
+			receipt, err := run.save(cmd, path, draft, "", doc.ETag)
+			if _, proposal := errors.AsType[*brainclient.ProposalReceipt](err); err != nil && !proposal {
 				return keepBrainDraft(err, draft)
 			}
 
-			return err
+			return printBrainSaved(cmd, receipt, err)
 		},
 	}
 }
@@ -660,7 +661,9 @@ func (c *brainCommands) write() *cobra.Command {
 				return err
 			}
 
-			return run.put(cmd, args[0], doc, key, match)
+			receipt, err := run.save(cmd, args[0], doc, key, match)
+
+			return printBrainSaved(cmd, receipt, err)
 		},
 	}
 	cmd.Flags().StringVar(&key, "idempotency-key", "", "Reuse a request key to retry the same write (not a credential)")
@@ -697,7 +700,9 @@ func validBrainKey(key string) bool {
 	return true
 }
 
-func (r *brainRun) put(cmd *cobra.Command, path string, doc []byte, key, match string) error {
+// save puts doc at path. A proposal comes back as its *ProposalReceipt error;
+// other refusals are explained.
+func (r *brainRun) save(cmd *cobra.Command, path string, doc []byte, key, match string) (brainclient.Receipt, error) {
 	if key == "" {
 		var random [16]byte
 		rand.Read(random[:]) // crypto/rand.Read fills the array or terminates the process.
@@ -707,13 +712,24 @@ func (r *brainRun) put(cmd *cobra.Command, path string, doc []byte, key, match s
 	receipt, err := brainBearerRequest(cmd.Context(), r, func(token string) (brainclient.Receipt, error) {
 		return r.client.Put(cmd.Context(), token, path, doc, key, match)
 	})
+	if _, proposal := errors.AsType[*brainclient.ProposalReceipt](err); err == nil || proposal {
+		return receipt, err
+	}
 
+	return receipt, brainChangeError(
+		err,
+		r.profile.Name,
+		brainChange{action: "write", target: path, tagged: match != ""},
+	)
+}
+
+func printBrainSaved(cmd *cobra.Command, receipt brainclient.Receipt, err error) error {
 	if proposal, ok := errors.AsType[*brainclient.ProposalReceipt](err); ok {
 		return printBrainProposalReceipt(cmd, proposal)
 	}
 
 	if err != nil {
-		return brainChangeError(err, r.profile.Name, path)
+		return err
 	}
 
 	if jsonOutput(cmd) {

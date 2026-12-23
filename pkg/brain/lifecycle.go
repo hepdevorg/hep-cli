@@ -54,7 +54,7 @@ func (c *Client) Revise(
 
 	switch status {
 	case http.StatusNoContent:
-		return Receipt{ID: target, State: "confirmed", ETag: match}, nil
+		return Receipt{ID: target, State: "confirmed", Revision: numericRevision(match), ETag: match}, nil
 	case http.StatusAccepted:
 		return Receipt{}, proposalReceipt(data, reply)
 	}
@@ -65,7 +65,7 @@ func (c *Client) Revise(
 		return Receipt{}, ErrResponse
 	}
 
-	if receipt.ETag = reply.Get("ETag"); receipt.ETag != "" && !SameETag(receipt.ETag, receipt.Head) {
+	if !receipt.answerETag(reply.Get("ETag")) {
 		return Receipt{}, ErrResponse
 	}
 

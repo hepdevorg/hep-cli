@@ -15,49 +15,77 @@ import (
 var errBrainIfMatch = exit.New(exit.Usage, "--if-match takes the ETag or head `hep brain show` printed, "+
 	`such as '"3"'`)
 
-// errBrainMoved explains a change refused because the entry moved since its
-// author read it. hep never retries it.
-func errBrainMoved(target string) error {
-	return exit.New(exit.Conflict, target+" changed since you read it: someone saved a newer revision, or "+
-		"another entry is at that path now. Nothing was saved. Look at it with `hep brain show "+target+
-		" --revisions`, then make your change again from its new ETag.")
+// brainChange is a change to one entry, as Brain's refusals of it are
+// explained: the command, the path or ID it was given, and whether it sent
+// the tag of the revision its author read.
+type brainChange struct {
+	action, target string
+	tagged         bool
 }
 
-// brainChangeError explains Brain's refusals of a change to target in plain
-// words: which revision it needs, what changed and where to look, and that
-// nothing was saved. Other refusals keep brainError's words.
-func brainChangeError(err error, envName, target string) error {
+// errBrainMoved explains a change refused because the entry is no longer the
+// revision its author read. hep never retries it.
+func errBrainMoved(target string) error {
+	return exit.New(exit.Conflict, target+" changed since you read it: it has a newer revision, it was "+
+		"withdrawn, or another entry is at that path now. Nothing was saved. Look at it with `hep brain show "+
+		target+" --revisions` (if hep finds nothing, it was withdrawn), then make your change again from its "+
+		"new ETag.")
+}
+
+// brainChangeError explains Brain's refusals of a change in plain words: what
+// it needs or what changed, where to look, and that nothing was saved. Other
+// refusals keep brainError's words.
+func brainChangeError(err error, envName string, change brainChange) error {
 	problem, ok := errors.AsType[*brainclient.Problem](err)
+	if !ok {
+		return brainError(err, envName)
+	}
+
+	target := change.target
 
 	switch {
-	case !ok:
 	case problem.Code == "revision_required":
 		return exit.New(exit.Conflict, "Brain needs to know which revision of "+target+" you read before "+
 			"changing it, and nothing was saved. Read it with `hep brain show "+target+"`, then pass its ETag "+
 			"with --if-match.")
-	case problem.Code == "stale_revision":
+	case change.tagged && problem.Status == http.StatusBadRequest && problem.Code == "invalid_request":
+		// Brain refuses a tag it never gave, such as today's "3" once heads ship.
+		return exit.New(exit.Conflict, "Brain didn't recognise the revision tag sent for "+target+": it isn't "+
+			"one this Brain gave, perhaps from before an update. Nothing was saved. Read the entry again with "+
+			"`hep brain show "+target+"` and use the ETag it prints.")
+	case problem.Code == "stale_revision" && change.action == "restore":
+		return exit.New(exit.Conflict, target+" couldn't be restored: it isn't retired or a suspended rule, or "+
+			"it changed since you read it. Nothing was saved. Look at it with `hep brain show "+target+"`.")
+	case problem.Code == "stale_revision", problem.Status == http.StatusPreconditionFailed && change.tagged:
 		return errBrainMoved(target)
+	case (problem.Code == "exists" || problem.Status == http.StatusPreconditionFailed) && change.tagged:
+		return exit.New(exit.Conflict, "Brain refused to save "+target+", and nothing was saved: the document's "+
+			"id belongs to another entry. Keep the id `hep brain cat "+target+"` shows, or remove it to save a "+
+			"new entry.")
 	case problem.Code == "exists" || problem.Status == http.StatusPreconditionFailed:
-		return exit.New(exit.Conflict, "An entry is already at "+target+", and nothing was saved: without "+
-			"--if-match, write only creates. To replace it, read it with `hep brain show "+target+
-			"` and pass its ETag with --if-match.")
+		return exit.New(exit.Conflict, "Brain refused to create "+target+", and nothing was saved: an entry is "+
+			"already there, or the document's id belongs to another entry. Without --if-match, write only "+
+			"creates. To replace the entry at "+target+", read it with `hep brain show "+target+"` and pass its "+
+			"ETag with --if-match; to save a copy of another entry, remove the id from its frontmatter.")
 	}
 
 	return brainError(err, envName)
 }
 
-// keepBrainDraft saves an edit Brain refused, so the person's work survives
-// the refusal, and says where it is.
-func keepBrainDraft(refusal error, draft []byte) error {
+// keepBrainDraft saves an edit that didn't reach Brain, whatever stopped it,
+// so the person's work survives, and says where it is.
+func keepBrainDraft(failure error, draft []byte) error {
+	code := exit.CodeOf(failure)
+
 	file, err := os.CreateTemp("", "hep-brain-draft-*.md")
 	if err != nil {
-		return exit.New(exit.CodeOf(refusal), refusal.Error()+" hep couldn't keep your edited draft.")
+		return exit.New(code, failure.Error()+" hep couldn't keep your edited draft.")
 	}
 
 	_, writeErr := file.Write(draft)
 	if closeErr := file.Close(); writeErr != nil || closeErr != nil {
-		return exit.New(exit.CodeOf(refusal), refusal.Error()+" hep couldn't keep your edited draft.")
+		return exit.New(code, failure.Error()+" hep couldn't keep your edited draft.")
 	}
 
-	return exit.New(exit.CodeOf(refusal), refusal.Error()+" Your edited draft is in "+file.Name()+".")
+	return exit.New(code, failure.Error()+" Your edited draft is in "+file.Name()+".")
 }

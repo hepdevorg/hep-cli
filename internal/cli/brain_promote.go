@@ -1,6 +1,7 @@
 package cli
 
 import (
+	"fmt"
 	"net/http"
 	"strings"
 
@@ -21,8 +22,9 @@ func (c *brainCommands) promote() *cobra.Command {
 	cmd := &cobra.Command{
 		Use: "promote <path-or-id> --to <scope> --stdin", Short: "Capture a learning or decision at a wider scope",
 		Long: "Read a source and compare it at the destination. Pipe operation_id, session_id, harness, model " +
-			"and a shareable person_statement for decisions as JSON. On reconsideration, resubmit the same " +
-			"request with source_revision, comparison and completed considered entries.",
+			"and a shareable person_statement for decisions as JSON. Without --if-match or source_revision, hep " +
+			"stops after the comparison (exit 4) with the source_revision it read. On reconsideration, resubmit " +
+			"the same request with source_revision, comparison and completed considered entries.",
 		Args: brainArgs(1, 1),
 		RunE: func(cmd *cobra.Command, args []string) error {
 			if !brainclient.ValidScope(to) || to == "/me" || strings.HasPrefix(to, "/people/") {
@@ -58,12 +60,20 @@ func (c *brainCommands) promote() *cobra.Command {
 				return err
 			}
 
+			// Never promote text the author may not have read: without a stated
+			// revision, hep only names the one it read and compares it.
+			unstated := match == "" && request.SourceRevision == 0
+
 			if err := run.promotionSource(cmd, args[0], to, match, &request); err != nil {
 				return err
 			}
 
 			if err := request.validate(true); err != nil {
 				return err
+			}
+
+			if unstated {
+				return run.promotionUnread(cmd, args[0], &request)
 			}
 
 			return run.capture(cmd, &request, nil, true)
@@ -75,6 +85,23 @@ func (c *brainCommands) promote() *cobra.Command {
 	cmd.Flags().BoolVar(&keepLocal, "keep-local", false, "Keep the local variant after the wider entry graduates")
 
 	return cmd
+}
+
+// promotionUnread compares the source revision hep read and returns it as a
+// reconsideration: the author resubmits once they have read that revision.
+func (r *brainRun) promotionUnread(cmd *cobra.Command, target string, req *brainCapture) error {
+	page, err := r.compare(cmd, &req.brainDraft)
+	if err != nil {
+		return err
+	}
+
+	if err := page.print(cmd, req.Document, req); err != nil {
+		return err
+	}
+
+	return exit.New(exit.Conflict, fmt.Sprintf("nothing was saved: hep read %s at revision %d and compared it. "+
+		"Promote only text you have read: check it with `hep brain show %s`, then resubmit with source_revision "+
+		"%d, the comparison and your considered entries", target, req.SourceRevision, target, req.SourceRevision))
 }
 
 func (r *brainRun) promotionSource(cmd *cobra.Command, target, to, match string, req *brainCapture) error {
