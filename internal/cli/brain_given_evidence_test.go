@@ -144,7 +144,10 @@ func TestBrainCaptureEvidenceRepositories(t *testing.T) {
 		`"supports":"The owner asked for it."},{"type":"commit","repo":"hepdevorg/hep-cli",` +
 		`"ref":"https://github.com/hepdevorg/hep-cli/commit/1111111111111111111111111111111111111111",` +
 		`"supports":"The fix."},{"type":"check_run","repo":"hepdevorg/hep-cli",` +
-		`"ref":"https://github.com/hepdevorg/hep-cli/actions/runs/7/job/9","supports":"Green."}]`
+		`"ref":"https://github.com/hepdevorg/hep-cli/actions/runs/7/job/9","supports":"Green."},` +
+		// Brain tells statements of one session apart by their repo.
+		`{"type":"person_statement","repo":"hepdevorg/brains","ref":"session-1","supports":"The owner said so."},` +
+		`{"type":"person_statement","repo":"hepdevorg/hep-cli","ref":"session-1","supports":"And here."}]`
 	brainExecute(t, env, "{"+brainCapture+`,"comparison":"old","evidence":`+evidence+`}`, exit.OK, "capture", "--stdin")
 }
 

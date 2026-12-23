@@ -136,6 +136,49 @@ The receipt gives `status` (`recorded`, `linked` or `isolated`), `id`, `revision
 and `next_action`. A new provisional entry still needs verification. An isolated
 draft is not available for recall.
 
+### Evidence
+
+Back what you propose with `evidence`: one to eight pieces (seven on a
+`contests` judgment), each a checkable reference and one sentence in `supports`
+on how it backs the proposal. Put it at the top level for the draft, and on a
+`considered` entry with `contests` for the contest; other judgments take none.
+Promotions take it the same way.
+
+```json
+"evidence": [
+  {"type": "pr", "repo": "hepdevorg/brains", "ref": "90", "supports": "The PR makes owners decide."},
+  {"type": "entry", "ref": "1451ca17-a4da-4ad6-9da7-5720177b2d8e@3", "supports": "It extends this decision."}
+]
+```
+
+`type` is `commit` (the full hash in `ref`), `pr` or `issue` (its number),
+`file` (`path@commit`), `check_run` (the run's number, or its address ending in
+`/runs/<number>`), `command` (a run ID without spaces), `person_statement`
+(the session, and the person's words in `supports`), `link` (an `https` address
+in `url`, without a query or fragment; a GitHub commit, pull request, issue,
+file or run has its own type, and `api.github.com` and
+`raw.githubusercontent.com` aren't links) or `entry` (`id@revision` of a Brain
+entry).
+`commit`, `pr`, `issue`, `file` and `check_run` name their GitHub `repo`
+(`owner/name`, or its address or SSH remote); a `command` names any repository.
+A commit's, pr's, issue's or run's GitHub address also works as its `ref`. `at` (RFC 3339) says when it
+happened. hep checks the shape, refuses a reference given twice (a `pr` and an
+`issue` with one number are one, and so is one entry at any revision), and
+sends the evidence as you gave it. Brain
+shows it as given by the agent; it never counts as a use.
+
+hep never sends a capture without the evidence you gave. A Brain that can't
+record evidence yet refuses the field; hep then stops (exit 6) and nothing is
+saved. Capture once Brain takes evidence, or leave `evidence` out yourself to
+capture without it.
+
+When a person rejected an entry this draft would bring back (the same path, the
+same decision number or the same words), `compare` says who, when and why, and
+`capture` is refused (exit 4) unless the evidence is new since the rejection:
+dated after it in `at`, not cited for that entry before, and saying why it
+should come back. An owner or admin can also undo the rejection. `compare` also
+lists up to three rejected entries that read alike; they refuse nothing.
+
 ## Promote a Brain entry
 
 To share a learning or decision more widely, pipe `operation_id`, `session_id`,

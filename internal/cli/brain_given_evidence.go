@@ -290,7 +290,7 @@ func (e *brainGivenEvidence) key() string {
 	switch e.Type {
 	case "link":
 		repo, ref = "", first(e.URL, e.Ref)
-	case "entry", "person_statement":
+	case "entry":
 		repo = ""
 	}
 
