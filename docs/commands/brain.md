@@ -698,10 +698,12 @@ bytes. Don't put instruction files such as `agents.md` or `claude.md` under
 `docs/`. Keep relative Markdown links within the same item. Without markers, a
 decision defaults to `AGENTS.md` and a learning to `LEARNINGS.md`.
 
+Each file under `docs/` belongs to one entry: entries share folders, never
+files. Only `AGENTS.md` and `LEARNINGS.md` collect a statement from every entry.
 References under `docs/` can be:
 
-- Markdown (`.md`). Brain combines approved contributions to the same file.
-  `hep brain sync` updates one marked block, preserving text outside it.
+- Markdown (`.md`). Put one guide in each file. `hep brain sync` updates one
+  marked block, preserving text outside it.
 - Scripts (`.sh`, `.py`, `.js`, `.ts`, `.sql`). Put plain UTF-8 source in the
   section, without a code fence. Use LF line endings. Sync preserves indentation
   and adds a final newline if missing. It never runs the script.
@@ -709,10 +711,10 @@ References under `docs/` can be:
   data URL prefix. Sync writes the decoded image, not the base64 text. Keep
   the image within 512 KiB decoded, 4,096 pixels per side and 8 megapixels.
 
-Give each script or image its own path. They don't merge. Sync writes them as
-whole, non-executable files without Markdown markers. It records the SHA-256
-hash of each file in `docs/.brain-assets.json`. Commit that file together with
-the assets. Don't edit it by hand or use its path for another output.
+Sync writes scripts and images as whole, non-executable files without Markdown
+markers. It records the SHA-256 hash of each file in `docs/.brain-assets.json`.
+Commit that file together with the assets. Don't edit it by hand or use its
+path for another output.
 
 When Brain refuses a change because one of its file names is taken, hep names
 the file and, when Brain says which, the entry that has it, and exits 4.
