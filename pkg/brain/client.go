@@ -51,6 +51,7 @@ type Problem struct {
 // Rejection is a person's decision to turn an entry down, as Brain sent it.
 type Rejection struct {
 	ID     string `json:"id"`
+	Path   string `json:"path,omitempty"`
 	ByRole string `json:"by_role"`
 	At     string `json:"at"`
 	Reason string `json:"reason"`

@@ -26,14 +26,19 @@ type brainGivenEvidence struct {
 	Supports string `json:"supports"`
 }
 
-// maxGivenEvidence is how many pieces one proposal or judgment may carry.
+// maxGivenEvidence is how many pieces a proposal may carry; a contests
+// judgment carries one fewer.
 const maxGivenEvidence = 8
 
 var (
 	evidenceCommit = regexp.MustCompile(`^[0-9a-fA-F]{40}$`)
 	evidenceNumber = regexp.MustCompile(`^#?[1-9][0-9]{0,9}$`)
 	evidenceEntry  = regexp.MustCompile(`^[0-9a-fA-F]{8}(?:-[0-9a-fA-F]{4}){3}-[0-9a-fA-F]{12}@[1-9][0-9]{0,18}$`)
-	evidenceGitHub = regexp.MustCompile(`(?i)^/[^/]+/[^/]+/(commit|pull|issues)/`)
+	// evidenceGitHub is a GitHub commit, pull request, issue, file or run,
+	// which has its own type and is never a link.
+	evidenceGitHub = regexp.MustCompile(`(?i)^/[^/]+/[^/]+/(commit|pull|issues|blob|actions/runs)/`)
+	// evidenceRepo is a GitHub owner/name, as Brain keeps it.
+	evidenceRepo = regexp.MustCompile(`^[a-z0-9][a-z0-9-]*/[a-z0-9_.-]+$`)
 	// evidenceField is a field Brain names in an evidence refusal.
 	evidenceField = regexp.MustCompile(`^(?:considered\[[0-9]{1,2}\]\.)?evidence(?:\[[0-9]{1,2}\](?:\.[a-z]{1,10})?)?$`)
 )
@@ -75,7 +80,7 @@ func (e *brainGivenEvidence) problem() string {
 		return "url: use an https address without a query, a fragment or credentials"
 	}
 
-	repo := true
+	repo, github := true, true
 
 	switch e.Type {
 	case "commit":
@@ -93,6 +98,8 @@ func (e *brainGivenEvidence) problem() string {
 		}
 	case "check_run":
 	case "command":
+		github = false
+
 		if strings.ContainsAny(e.Ref, " \t") {
 			return "ref: use the identifier of the run, without spaces"
 		}
@@ -113,11 +120,20 @@ func (e *brainGivenEvidence) problem() string {
 	switch {
 	case repo && strings.TrimSpace(e.Repo) == "":
 		return "repo: name the repository (owner/name)"
+	case repo && github && !evidenceRepo.MatchString(e.repo()):
+		return "repo: name the GitHub repository as owner/name"
 	case strings.TrimSpace(e.Ref) == "":
 		return "ref: is required"
 	}
 
 	return ""
+}
+
+// repo is the repository as Brain keeps it: owner/name, lower case.
+func (e *brainGivenEvidence) repo() string {
+	repo := strings.ToLower(strings.Trim(strings.TrimSpace(e.Repo), "/"))
+
+	return strings.TrimSuffix(strings.TrimPrefix(strings.TrimPrefix(repo, "https://"), "github.com/"), ".git")
 }
 
 func (e *brainGivenEvidence) linkProblem() string {
@@ -130,7 +146,7 @@ func (e *brainGivenEvidence) linkProblem() string {
 
 	if strings.TrimPrefix(strings.ToLower(link.Hostname()), "www.") == "github.com" &&
 		evidenceGitHub.MatchString(link.Path) {
-		return "type: send a GitHub commit, pull request or issue as its own type"
+		return "type: send a GitHub commit, pull request, issue, file or run as its own type"
 	}
 
 	return ""
@@ -139,32 +155,38 @@ func (e *brainGivenEvidence) linkProblem() string {
 // key is the reference as Brain compares it, so one reference can't be given
 // twice in a different spelling.
 func (e *brainGivenEvidence) key() string {
-	repo := strings.ToLower(strings.Trim(strings.TrimSpace(e.Repo), "/"))
-	repo = strings.TrimSuffix(strings.TrimPrefix(strings.TrimPrefix(repo, "https://"), "github.com/"), ".git")
+	repo := e.repo()
 	ref := strings.ToLower(strings.TrimPrefix(strings.TrimSpace(e.Ref), "#"))
 
 	if e.Type == "link" {
 		repo, ref = "", strings.TrimSuffix(strings.ToLower(first(e.URL, e.Ref)), "/")
 	}
 
+	// A run is one reference however it ran; so are a pr and an issue with
+	// one number.
 	kind := e.Type
-	if kind == "command" {
+
+	switch kind {
+	case "command":
 		kind = "check_run"
+	case "issue":
+		kind = "pr"
 	}
 
 	return kind + "\x00" + repo + "\x00" + ref
 }
 
 // validateGivenEvidence checks the shape of the evidence at field: given
-// (non-nil) means one to eight distinct, well-formed pieces. Absent is
+// (non-nil) means one to limit distinct, well-formed pieces. Absent is
 // Brain's call.
-func validateGivenEvidence(field string, pieces []brainGivenEvidence) error {
+func validateGivenEvidence(field string, pieces []brainGivenEvidence, limit int) error {
 	if pieces == nil {
 		return nil
 	}
 
-	if len(pieces) == 0 || len(pieces) > maxGivenEvidence {
-		return exit.New(exit.Usage, field+": give one to eight pieces of evidence, or leave it out. "+brainEvidenceHelp)
+	if len(pieces) == 0 || len(pieces) > limit {
+		return exit.New(exit.Usage, fmt.Sprintf("%s: give one to %d pieces of evidence, or leave it out. %s", field,
+			limit, brainEvidenceHelp))
 	}
 
 	seen := make(map[string]int, len(pieces))
@@ -219,9 +241,13 @@ const brainRejectionNews = "Send it again only with evidence that is new since t
 // describeBrainRejection says who rejected an entry, when and why, from the
 // fields hep could check; Brain's reason is a person's words, escaped.
 func describeBrainRejection(rejected *brainclient.Rejection) string {
-	who, when, why, show := "a person", "", "", ""
+	what, who, when, why, show := "", "a person", "", "", ""
 
 	if rejected != nil {
+		if brainclient.ValidPath(rejected.Path) {
+			what = " " + rejected.Path
+		}
+
 		if rejected.ByRole == "owner" || rejected.ByRole == "admin" {
 			who = "a workspace " + rejected.ByRole
 		}
@@ -239,7 +265,7 @@ func describeBrainRejection(rejected *brainclient.Rejection) string {
 		}
 	}
 
-	return "Rejected by " + who + when + why + "." + show
+	return "Rejected" + what + " by " + who + when + why + "." + show
 }
 
 // errBrainRejected explains a capture refused because a person rejected an

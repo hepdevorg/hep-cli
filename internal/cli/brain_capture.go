@@ -137,7 +137,7 @@ func (req *brainCapture) validate(compare bool) error {
 		return exit.New(exit.Usage, "classify at most five comparison items")
 	}
 
-	if err := validateGivenEvidence("evidence", req.Evidence); err != nil {
+	if err := validateGivenEvidence("evidence", req.Evidence, maxGivenEvidence); err != nil {
 		return err
 	}
 
@@ -162,7 +162,12 @@ func (req *brainCapture) validate(compare bool) error {
 			return exit.New(exit.Usage, "classify each item as duplicate, refines, contests or unrelated")
 		}
 
-		if err := validateGivenEvidence(fmt.Sprintf("considered[%d].evidence", i), item.Evidence); err != nil {
+		limit := maxGivenEvidence
+		if item.Relationship == "contests" {
+			limit--
+		}
+
+		if err := validateGivenEvidence(fmt.Sprintf("considered[%d].evidence", i), item.Evidence, limit); err != nil {
 			return err
 		}
 	}
@@ -313,10 +318,13 @@ func (r *brainRun) refreshComparison(cmd *cobra.Command, req *brainCapture) ([]b
 type brainComparison struct {
 	Mode       string `json:"mode"`
 	Comparison string `json:"comparison"`
-	// Rejected is a person's rejection of an entry at this path: a capture
-	// there needs evidence new since then.
-	Rejected *brainclient.Rejection `json:"rejected,omitempty"`
-	Items    []struct {
+	// Rejected is a person's rejection of an entry this draft would bring
+	// back (same path, decision number or words): a capture needs evidence
+	// new since then. RejectedNearby are rejected entries that read alike;
+	// they refuse nothing.
+	Rejected       *brainclient.Rejection  `json:"rejected,omitempty"`
+	RejectedNearby []brainclient.Rejection `json:"rejected_nearby,omitempty"`
+	Items          []struct {
 		ID       string                  `json:"id"`
 		Revision int64                   `json:"revision"`
 		Path     string                  `json:"path"`
@@ -415,8 +423,13 @@ func (page *brainComparison) print(cmd *cobra.Command, document string, retry *b
 	}
 
 	if page.Rejected != nil {
-		fmt.Fprintln(out, "An entry at this path was turned down. "+describeBrainRejection(page.Rejected)+" "+
+		fmt.Fprintln(out, "A person turned this down before. "+describeBrainRejection(page.Rejected)+" "+
 			brainRejectionNews)
+	}
+
+	for i := range page.RejectedNearby[:min(len(page.RejectedNearby), 3)] {
+		fmt.Fprintln(out, "A rejected entry reads alike. "+describeBrainRejection(&page.RejectedNearby[i])+
+			" Check that yours answers why.")
 	}
 
 	draft := strings.TrimSpace(document)

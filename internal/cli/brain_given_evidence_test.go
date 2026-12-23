@@ -61,8 +61,15 @@ func TestBrainCaptureChecksEvidenceShape(t *testing.T) {
 	many := strings.TrimSuffix(strings.Repeat(givenRun+",", 9), ",")
 
 	for _, tc := range []struct{ name, evidence, want string }{
-		{"empty", `[]`, "give one to eight"},
-		{"too many", `[` + many + `]`, "give one to eight"},
+		{"empty", `[]`, "give one to 8"},
+		{"too many", `[` + many + `]`, "give one to 8"},
+		{"not a GitHub repository", `[` + piece(`"type":"pr","repo":"gitlab.com/a/b/c","ref":"3"`) + `]`, "GitHub repository"},
+		{"GitHub file as link", `[` + piece(`"type":"link","url":"https://github.com/a/b/blob/main/x.go"`) + `]`, "own type"},
+		{"GitHub run as link", `[` + piece(`"type":"link","url":"https://github.com/a/b/actions/runs/9"`) + `]`, "own type"},
+		{
+			"pr and issue with one number", `[` + piece(`"type":"pr","repo":"a/b","ref":"3"`) + `,` +
+				piece(`"type":"issue","repo":"a/b","ref":"#3"`) + `]`, "repeats evidence[0]",
+		},
 		{"short commit", `[` + piece(`"type":"commit","repo":"a/b","ref":"0123456"`) + `]`, "full 40-character"},
 		{"pr name", `[` + piece(`"type":"pr","repo":"a/b","ref":"main"`) + `]`, "use its number"},
 		{"file without commit", `[` + piece(`"type":"file","repo":"a/b","ref":"README.md"`) + `]`, "path@commit"},
@@ -87,13 +94,31 @@ func TestBrainCaptureChecksEvidenceShape(t *testing.T) {
 		}
 	}
 
-	// A judgment's evidence is checked too, and named by its place.
+	// A judgment's evidence is checked too, and named by its place: a
+	// contest takes at most seven pieces.
+	eight := strings.TrimSuffix(strings.Repeat(givenRun+",", 8), ",")
 	input := "{" + brainCapture + `,"comparison":"old","considered":[{"id":"` + searchID + `","revision":3,` +
-		`"relationship":"contests","counterexample":"run 4","evidence":[]}]}`
+		`"relationship":"contests","counterexample":"run 4","evidence":[` + eight + `]}]}`
+
 	if _, stderr := brainExecute(t, env, input, exit.Usage, "capture", "--stdin"); !strings.Contains(stderr,
-		"considered[0].evidence") {
+		"considered[0].evidence: give one to 7") {
 		t.Errorf("judgment evidence: %s", stderr)
 	}
+}
+
+// A command can name any repository; the GitHub kinds need owner/name.
+func TestBrainCaptureEvidenceRepositories(t *testing.T) {
+	t.Parallel()
+
+	env := brainFixture(t, func(w http.ResponseWriter, r *http.Request) {
+		brainMemoryRequest(t, w, r, "capture")
+		fmt.Fprint(w, brainRecorded)
+	})
+
+	evidence := `[{"type":"command","repo":"gitlab.example.com/team/tool","ref":"run-42","supports":"The run passed."},` +
+		`{"type":"commit","repo":"https://github.com/HepDevOrg/Brains.git","ref":"0123456789ABCDEF0123456789abcdef01234567",` +
+		`"supports":"It landed here."}]`
+	brainExecute(t, env, "{"+brainCapture+`,"comparison":"old","evidence":`+evidence+`}`, exit.OK, "capture", "--stdin")
 }
 
 // Today's Brain refuses a field it doesn't know. Capture must not fail for
@@ -232,19 +257,29 @@ func TestBrainCompareShowsARejection(t *testing.T) {
 	env := brainFixture(t, func(w http.ResponseWriter, r *http.Request) {
 		brainMemoryRequest(t, w, r, "compare")
 		fmt.Fprint(w, `{"mode":"hybrid","comparison":"c1","items":[],"rejected":{"id":"`+searchID+`",`+
-			`"by_role":"owner","at":"2026-12-21T09:00:00Z","reason":"Not how we work"}}`)
+			`"path":"/projects/accounts/learnings/expiry.md","by_role":"owner","at":"2026-12-21T09:00:00Z",`+
+			`"reason":"Not how we work"},"rejected_nearby":[{"id":"`+brainOperation+`",`+
+			`"path":"/company/learnings/expiry.md","by_role":"admin","at":"2026-12-19T09:00:00Z",`+
+			`"reason":"Too broad"}]}`)
 	})
 
 	draft := "{" + brainDraft + "}"
 
 	out, _ := brainExecute(t, env, draft, exit.OK, "compare", "--stdin")
-	if !strings.Contains(out, "Rejected by a workspace owner on 2026-12-21, saying: Not how we work") ||
-		!strings.Contains(out, "new since the rejection") {
-		t.Errorf("compare text: %s", out)
+	for _, want := range []string{
+		"Rejected /projects/accounts/learnings/expiry.md by a workspace owner on 2026-12-21, saying: Not how we work",
+		"new since the rejection",
+		"A rejected entry reads alike. Rejected /company/learnings/expiry.md by a workspace admin on 2026-12-19, " +
+			"saying: Too broad.",
+	} {
+		if !strings.Contains(out, want) {
+			t.Errorf("compare text lacks %q: %s", want, out)
+		}
 	}
 
 	out, _ = brainExecute(t, env, draft, exit.OK, "compare", "--stdin", "--json")
-	if !strings.Contains(out, `"rejected":{`) || !strings.Contains(out, `"by_role":"owner"`) {
+	if !strings.Contains(out, `"rejected":{`) || !strings.Contains(out, `"by_role":"owner"`) ||
+		!strings.Contains(out, `"rejected_nearby":[`) {
 		t.Errorf("compare --json: %s", out)
 	}
 }
