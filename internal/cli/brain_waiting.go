@@ -1,0 +1,202 @@
+package cli
+
+import (
+	"bufio"
+	"encoding/json"
+	"fmt"
+	"net/url"
+	"strings"
+
+	"github.com/bytedance/sonic"
+	"github.com/spf13/cobra"
+
+	brainclient "github.com/hepdevorg/hep-cli/pkg/brain"
+
+	"github.com/hepdevorg/hep-cli/internal/exit"
+)
+
+// brainWaitingItem is one shared entry or proposed change that waits for a
+// person: what it is, why it isn't accepted yet, and where to decide.
+type brainWaitingItem struct {
+	Type             string `json:"type"`
+	ID               string `json:"id"`
+	Title            string `json:"title"`
+	Path             string `json:"path"`
+	Kind             string `json:"kind"`
+	Action           string `json:"action"`
+	State            string `json:"state"`
+	Objections       int    `json:"objections"`
+	Evidence         int    `json:"evidence"`
+	RejectedBefore   bool   `json:"rejected_before"`
+	Why              string `json:"why"`
+	ConsoleURL       string `json:"console_url"`
+	Required         int    `json:"required"`
+	Approvals        int    `json:"approvals"`
+	ChangesRequested int    `json:"changes_requested"`
+}
+
+// brainWaitingWhy says, in people's words, why an entry still waits.
+var brainWaitingWhy = map[string]string{
+	"uses":              "agents haven't used it enough yet",
+	"objection":         "it has an open objection",
+	"older_version":     "it is based on an older version of the entry it replaces",
+	"replaces_decided":  "it would replace an entry a person decided",
+	"disputed_decision": "a person decided it, and somebody disputes it",
+	"approvals":         "it waits for approvals",
+	"changes_requested": "a reviewer requested changes",
+	"decided":           "a person already decided it",
+}
+
+// brainNeverDecides is said with every list: hep only shows what waits.
+const brainNeverDecides = "hep never decides. An owner or admin decides each one in the Brain console."
+
+func (c *brainCommands) waiting() *cobra.Command {
+	var action, kind string
+
+	cmd := &cobra.Command{
+		Use:   "waiting",
+		Short: "List what waits for a person to decide, why, and where to decide it",
+		Long: "List the shared entries and proposed changes that wait for a person, why each isn't accepted yet, " +
+			"and the console link to decide it. hep never decides: an owner or admin decides in the Brain console.",
+		Args: noArgs,
+		RunE: func(cmd *cobra.Command, _ []string) error {
+			query := url.Values{"pending": {"1"}}
+
+			switch action {
+			case "":
+			case "create", "update", "delete", "confirm":
+				query.Set("action", action)
+			default:
+				return exit.New(exit.Usage, "use --action create, update, delete or confirm")
+			}
+
+			switch kind {
+			case "":
+			case "decision", "learning":
+				query.Set("kind", kind)
+			default:
+				return exit.New(exit.Usage, "use --kind decision or learning")
+			}
+
+			run, err := c.run(cmd)
+			if err != nil {
+				return err
+			}
+
+			entries, err := brainPages(cmd.Context(), run, "/v1/waiting?"+query.Encode(), "items")
+			if exit.CodeOf(err) == exit.NotFound {
+				return exit.New(exit.NotFound, "this Brain doesn't list what waits yet; use `hep brain proposals "+
+					"list`, or the Brain console")
+			}
+
+			if err != nil {
+				return err
+			}
+
+			items := make([]brainWaitingItem, len(entries))
+			for i, entry := range entries {
+				if items[i], err = readBrainWaiting(entry); err != nil {
+					return err
+				}
+			}
+
+			if jsonOutput(cmd) {
+				return printJSON(cmd, map[string][]json.RawMessage{"items": entries})
+			}
+
+			return printBrainWaiting(cmd, items)
+		},
+	}
+	cmd.Flags().StringVar(&action, "action", "", "Only create, update, delete or confirm")
+	cmd.Flags().StringVar(&kind, "kind", "", "Only decisions or learnings")
+
+	return cmd
+}
+
+func readBrainWaiting(data json.RawMessage) (brainWaitingItem, error) {
+	var item brainWaitingItem
+	if sonic.Unmarshal(data, &item) != nil || !brainclient.ValidID(item.ID) || !brainclient.ValidPath(item.Path) ||
+		(item.Type != "entry" && item.Type != "proposal") || item.Objections < 0 || item.Evidence < 0 {
+		return item, brainclient.ErrResponse
+	}
+
+	switch item.Action {
+	case "create", "update", "delete", "confirm":
+	default:
+		return item, brainclient.ErrResponse
+	}
+
+	return item, nil
+}
+
+// brainConsoleLink is where a person decides, when Brain gave a plain https
+// address; never anything a terminal could take as a command.
+func brainConsoleLink(raw string) (string, bool) {
+	link, err := url.Parse(raw)
+	if err != nil || link.Scheme != "https" || link.Host == "" || link.User != nil || len(raw) > 2048 ||
+		strings.ContainsFunc(raw, func(r rune) bool { return r <= ' ' || r == 0x7f }) {
+		return "", false
+	}
+
+	return link.String(), true
+}
+
+func printBrainWaiting(cmd *cobra.Command, items []brainWaitingItem) error {
+	out := bufio.NewWriter(cmd.OutOrStdout())
+
+	if len(items) == 0 {
+		fmt.Fprintln(out, "Nothing waits for a person to decide.")
+
+		return out.Flush()
+	}
+
+	for i := range items {
+		item := &items[i]
+
+		what := "entry"
+		if item.Type == "proposal" {
+			what = "proposed change"
+		}
+
+		fmt.Fprintf(out, "%s  %s %s %s  %s (%s)\n", item.ID, item.Action, terminalText(item.Kind), what,
+			terminalText(first(strings.TrimSpace(item.Title), item.Path)), terminalText(item.State))
+
+		why, known := brainWaitingWhy[item.Why]
+		if !known {
+			why = "it waits for a person"
+		}
+
+		if item.Why == "approvals" && item.Required > 0 {
+			why += fmt.Sprintf(" (%d of %d)", item.Approvals, item.Required)
+		}
+
+		details := []string{"Waiting because " + why}
+		if item.Objections > 0 {
+			details = append(details, plural(item.Objections, "open objection"))
+		}
+
+		if item.ChangesRequested > 0 && item.Why != "changes_requested" {
+			details = append(details, plural(item.ChangesRequested, "change request"))
+		}
+
+		if item.Evidence > 0 {
+			details = append(details, plural(item.Evidence, "piece")+" of evidence given by agents")
+		}
+
+		if item.RejectedBefore {
+			details = append(details, "a person rejected it before")
+		}
+
+		fmt.Fprintf(out, "  %s.\n", strings.Join(details, "; "))
+
+		if link, ok := brainConsoleLink(item.ConsoleURL); ok {
+			fmt.Fprintf(out, "  Decide in the console: %s\n", link)
+		} else {
+			fmt.Fprintln(out, "  Decide in the Brain console (Brain gave no link).")
+		}
+	}
+
+	fmt.Fprintln(out, brainNeverDecides)
+
+	return out.Flush()
+}

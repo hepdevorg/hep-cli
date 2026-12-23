@@ -70,6 +70,7 @@ func brainCommand(env *Env) *cobra.Command {
 		c.category(),
 		c.show(),
 		c.proposals(),
+		c.waiting(),
 		c.retrieve("context", "Assemble effective Brain context"),
 		c.retrieve("recall", "Recall relevant Brain memory"),
 		c.search(),
