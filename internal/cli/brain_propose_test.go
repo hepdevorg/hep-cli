@@ -111,12 +111,22 @@ func TestBrainProposeRefusals(t *testing.T) {
 		want       []string
 	}{
 		{
-			"rejected", `{"code":"rejected","rejected":{"id":"` + proposeID + `","by_role":"owner",` +
-				`"at":"2026-12-22T08:00:00Z","reason":"Keep it advisory"}}`, http.StatusConflict, exit.Conflict,
+			"rejected", `{"code":"rejected","rejected":{"id":"` + proposeID + `","path":"/company/learnings/amounts.md",` +
+				`"by_role":"owner","at":"2026-12-22T08:00:00Z","reason":"Keep it advisory."}}`, http.StatusConflict,
+			exit.Conflict,
 			[]string{
-				"Rejected by a workspace owner on 2026-12-22, saying: Keep it advisory.",
-				"hep brain proposals show " + proposeID, "Nothing was saved", "new since the rejection",
+				"A change to /company/learnings/amounts.md was rejected by a workspace owner on 2026-12-22, " +
+					"saying: Keep it advisory. Read it with `hep brain proposals show " + proposeID + "`.",
+				"Nothing was saved", "new since the rejection", "Otherwise leave it.",
 			},
+		},
+		{
+			"not found", `{"code":"not_found"}`, http.StatusNotFound, exit.NotFound,
+			[]string{"no shared entry with that item_id", "nothing was saved", "hep brain show"},
+		},
+		{
+			"not in force", `{"code":"invalid_transition"}`, http.StatusConflict, exit.Conflict,
+			[]string{"isn't in force", "nothing was saved", "action restore"},
 		},
 		{
 			"invalid evidence", `{"code":"invalid_evidence","problems":[{"field":"evidence[0].repo"}]}`,
@@ -124,8 +134,8 @@ func TestBrainProposeRefusals(t *testing.T) {
 			[]string{"Brain refused the evidence (evidence[0].repo)", "nothing was saved"},
 		},
 		{
-			"older Brain", `{"code":"not_found"}`, http.StatusMethodNotAllowed, exit.Blocked,
-			[]string{"can't take proposals with evidence yet", "hep brain edit"},
+			"older Brain", `{"code":"method_not_allowed"}`, http.StatusMethodNotAllowed, exit.Blocked,
+			[]string{"can't take proposals with evidence yet", "nothing was saved", "hep brain edit"},
 		},
 	} {
 		t.Run(tc.name, func(t *testing.T) {
@@ -151,6 +161,37 @@ func TestBrainProposeRefusals(t *testing.T) {
 					t.Errorf("stderr lacks %q: %s", want, stderr)
 				}
 			}
+
+			if strings.Contains(stderr, "undo") || strings.Contains(stderr, "..") {
+				t.Errorf("stderr offers an undo or doubles a full stop: %s", stderr)
+			}
 		})
+	}
+}
+
+// Review of hep-cli#211: when the answer is lost, the proposal may have been
+// recorded; hep says so and gives the key that retries it safely.
+func TestBrainProposeWithALostAnswer(t *testing.T) {
+	t.Parallel()
+
+	env := brainFixture(t, func(w http.ResponseWriter, r *http.Request) {
+		brainMemoryRequest(t, w, r, "proposals")
+
+		conn, _, err := http.NewResponseController(w).Hijack()
+		if err == nil {
+			err = conn.Close()
+		}
+
+		if err != nil {
+			t.Error(err)
+		}
+	})
+
+	withKey := strings.TrimSuffix(proposeInput, "}") + `,"idempotency_key":"try-7"}`
+
+	_, stderr := brainExecute(t, env, withKey, exit.Failure, "propose", "--stdin")
+	if !strings.Contains(stderr, "couldn't tell whether Brain recorded the proposal") ||
+		!strings.Contains(stderr, `"idempotency_key": "try-7"`) {
+		t.Errorf("lost answer: %s", stderr)
 	}
 }

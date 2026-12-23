@@ -4,6 +4,7 @@ import (
 	"crypto/rand"
 	"encoding/hex"
 	"encoding/json"
+	"errors"
 	"fmt"
 	"strings"
 
@@ -17,7 +18,7 @@ import (
 
 // errBrainNoProposals is a Brain from before proposals with evidence.
 var errBrainNoProposals = exit.New(exit.Blocked, "this Brain can't take proposals with evidence yet, and nothing "+
-	"was sent; propose a change to an accepted learning with `hep brain edit` or `hep brain write --if-match`")
+	"was saved; propose a change to an accepted learning with `hep brain edit` or `hep brain write --if-match`")
 
 // brainProposal is a proposed change to mandatory guidance and the evidence
 // for it: change or withdraw a rule, restore one, or make a learning mandatory.
@@ -94,12 +95,19 @@ func (c *brainCommands) propose() *cobra.Command {
 				return err
 			}
 
+			// Without a readable answer, Brain may have recorded the proposal:
+			// only the same key tells, safely.
 			data, err := run.postMemory(cmd, "proposals", body)
-			if err != nil {
-				return err
+			if err == nil {
+				err = printBrainProposed(cmd, data)
 			}
 
-			return printBrainProposed(cmd, data)
+			if errors.Is(err, brainclient.ErrTransport) || errors.Is(err, brainclient.ErrResponse) {
+				return exit.New(exit.Failure, "hep couldn't tell whether Brain recorded the proposal. Send it again "+
+					"with \"idempotency_key\": \""+proposal.IdempotencyKey+"\" to find out without proposing twice")
+			}
+
+			return err
 		},
 	}
 	cmd.Flags().BoolVar(&stdin, "stdin", false, "Read one JSON proposal from a pipe or file (1 MiB maximum)")
