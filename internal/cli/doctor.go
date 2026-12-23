@@ -89,8 +89,8 @@ func (d *doctorReport) print(cmd *cobra.Command) error {
 			fmt.Fprintf(&text, "  Codex uses hepos by default with its web search on, which models such as Claude "+
 				"refuse. Run `hep install gateway --harness codex --env %s`.\n", d.Environment)
 		case "model_not_checked":
-			fmt.Fprintf(&text, "  Codex starts on the model set in its config.toml, which hepos may not have. "+
-				"`hep status --env %s` checks it while hep is signed in.\n", d.Environment)
+			fmt.Fprintf(&text, "  Codex starts on the model set in its config.toml. `hep status --env %s` compares "+
+				"it with the workspace hep is signed in to.\n", d.Environment)
 		}
 	}
 
@@ -306,7 +306,7 @@ func doctorConfig(r *gatewayRun, i *gateway.Install, provider bool) (doctorCheck
 }
 
 // doctorCodex checks what Codex's configuration selects with hepos: its web
-// search, and a model hep did not take from the workspace's list. Without
+// search, and a model hep did not take from a workspace's list. Without
 // either only a running Codex can tell (native).
 func doctorCodex(r *gatewayRun, i *gateway.Install, native doctorCheck) doctorCheck {
 	state, err := gateway.InspectCodex(i, r.profile)
@@ -316,7 +316,7 @@ func doctorCodex(r *gatewayRun, i *gateway.Install, native doctorCheck) doctorCh
 		return finding("unavailable", "settings_unreadable", "settings", "review_configuration")
 	case len(state.WebSearch) > 0:
 		return finding("failed", "default_without_settings", "settings", "review_gateway_setup")
-	case slices.ContainsFunc(state.Models, gateway.CodexModel.Outside):
+	case slices.ContainsFunc(state.Models, func(m gateway.CodexModel) bool { return !m.Written }):
 		return finding("unknown", "model_not_checked", "settings", "check_with_status")
 	default:
 		return native

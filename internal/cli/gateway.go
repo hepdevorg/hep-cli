@@ -41,6 +41,8 @@ type GatewayHooks struct {
 	Now      func() time.Time
 	Sleep    func(ctx context.Context, d time.Duration) error
 	Hostname func() (string, error)
+	// CodexChecks replaces codexCheckBudget.
+	CodexChecks time.Duration
 }
 
 // maxKey bounds a key read from stdin or the prompt.
@@ -471,9 +473,7 @@ func runInstall(ctx context.Context, env *Env, cmd *cobra.Command, flags install
 		return err
 	}
 
-	for _, warning := range plan.Warnings {
-		fmt.Fprintln(run.errOut(), "hep: warning: "+warning)
-	}
+	run.printWarnings(plan)
 
 	if flags.dryRun {
 		return run.printInstallPlan(plan, true)
@@ -922,6 +922,17 @@ func (r *gatewayRun) printSummary(plans []gateway.HarnessPlan) {
 	}
 }
 
+// printWarnings says what a plan leaves for the person to know.
+func (r *gatewayRun) printWarnings(plan *gateway.InstallPlan) {
+	for _, warning := range plan.Warnings {
+		fmt.Fprintln(r.errOut(), "hep: warning: "+warning)
+	}
+
+	for _, note := range plan.Notes {
+		fmt.Fprintln(r.errOut(), "hep: "+note)
+	}
+}
+
 type harnessReport struct {
 	ID   string `json:"id"`
 	Name string `json:"name"`
@@ -1349,8 +1360,10 @@ type statusEntry struct {
 	InstalledAt     string   `json:"installed_at"`
 	// SignIn is a login-mode install's hepos sign-in.
 	SignIn *signInStatus `json:"sign_in,omitempty"`
-	// Problems are what keeps Codex from working with hepos as configured.
+	// Problems (Codex) are settings to put right, and Notes what hep knows
+	// about the models it starts on.
 	Problems []string `json:"problems,omitempty"`
+	Notes    []string `json:"notes,omitempty"`
 	// Claude Code only: the settings scope, the executable apiKeyHelper runs,
 	// the models its aliases map to and the hepos plugin's registration
 	// (user scope only).
@@ -1448,7 +1461,7 @@ func (r *gatewayRun) collectStatus(ctx context.Context) (*statusReport, error) {
 
 	for i, install := range installs {
 		if install.Harness == codex {
-			report.Installs[i].Problems = r.codexProblems(ctx, install, report.Session, keyModels)
+			r.codexStatus(ctx, &report.Installs[i], install, report.Session, keyModels)
 		}
 
 		if install.Harness != claudeCode {
@@ -1466,48 +1479,52 @@ func (r *gatewayRun) collectStatus(ctx context.Context) (*statusReport, error) {
 	return report, nil
 }
 
-// codexProblems says what in Codex's configuration keeps install from
-// working. keyModels is the listing with the stored key, nil when not read.
-func (r *gatewayRun) codexProblems(
+// codexStatus adds to entry what Codex's configuration makes of install.
+// keyModels is the listing with the stored key, nil when not read.
+func (r *gatewayRun) codexStatus(
 	ctx context.Context,
+	entry *statusEntry,
 	install *gateway.Install,
 	session *sessionStatus,
 	keyModels []gateway.Model,
-) []string {
+) {
 	state, err := gateway.InspectCodex(install, r.profile)
 	if err != nil {
-		return []string{err.Error()}
+		entry.Problems = []string{err.Error()}
+
+		return
 	}
 
-	var problems []string
+	command := "run `hep install gateway --harness codex --env " + r.profile.Name + "`"
 
 	for _, file := range state.WebSearch {
-		problems = append(problems, "Codex uses hepos by default through "+file+" with its web search on, which "+
-			"models such as Claude refuse; run `hep install gateway --harness codex --env "+r.profile.Name+"`")
+		entry.Problems = append(entry.Problems, "Codex uses hepos by default through "+file+" with its web search "+
+			"on, which models such as Claude refuse; "+command)
+	}
+
+	for _, file := range state.WebSearchOff {
+		entry.Problems = append(entry.Problems, "Codex no longer uses hepos by default, but the web search hep "+
+			"turned off for it in "+file+" is still off; "+command+" to restore yours")
 	}
 
 	if len(state.Models) == 0 {
-		return problems
+		return
 	}
 
-	var listed []string
+	var catalog gateway.CodexCatalog
 
 	if install.Auth == gateway.AuthKey {
-		for i := range keyModels {
-			listed = append(listed, keyModels[i].ID)
-		}
+		catalog = gateway.CodexKeyCatalog(keyModels)
 	} else if session.SignedIn && !r.profile.Overridden() {
 		version, _ := gateway.ParseVersion(install.HarnessVersion)
-		listed = r.codexModels(ctx, []gateway.Detected{{Harness: gateway.Harness{ID: codex}, Version: version}})
+		catalog = r.codexCatalog(ctx, version)
 	}
 
 	for _, model := range state.Models {
-		if problem := model.Problem(r.profile, listed); problem != "" {
-			problems = append(problems, problem)
+		if note := model.Note(r.profile, catalog); note != "" {
+			entry.Notes = append(entry.Notes, note)
 		}
 	}
-
-	return problems
 }
 
 // printStatus prints report as text.
@@ -1577,6 +1594,10 @@ func (r *gatewayRun) printStatus(report *statusReport) {
 
 		for _, problem := range entry.Problems {
 			fmt.Fprintf(w, "  %-12s %-8s problem: %s\n", "", "", problem)
+		}
+
+		for _, note := range entry.Notes {
+			fmt.Fprintf(w, "  %-12s %-8s %s\n", "", "", note)
 		}
 	}
 }

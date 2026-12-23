@@ -107,11 +107,12 @@ type PlanInput struct {
 	// CodexDevice lets Codex sign in with a link and a code where it cannot
 	// open a browser (CodexDeviceGrant).
 	CodexDevice bool
-	// CodexModels are the models of Codex's catalog, in its order; empty when
-	// they could not be read.
-	CodexModels []string
-	// CodexSelecting are Codex's configuration files that select hepos though
-	// hep did not write it there (codexSelecting).
+	// CodexCatalog is the model list hep read for Codex.
+	CodexCatalog CodexCatalog
+	// CodexModel is the person's own model in Codex's config.toml, and
+	// CodexSelecting the configuration files that select hepos though hep did
+	// not write it there (readCodex).
+	CodexModel     string
 	CodexSelecting []string
 	// ModelsUnlisted: the gateway's model listing could not be read, so the
 	// models hep writes (ModelValue) stay as the previous install left them.
@@ -806,7 +807,7 @@ func planCodex(in PlanInput) ([]Item, error) {
 	// file that `codex --profile <provider>` selects. Codex itself writes
 	// settings into the profile it runs (its TUI state, /model), so hep
 	// manages only its own keys there, not the whole file.
-	file := filepath.Join(home, in.Profile.Provider+codexProfileSuffix)
+	file := codexProfileFile(home, in.Profile.Provider)
 	if in.MakeDefault {
 		file = config
 	}
@@ -820,10 +821,13 @@ func planCodex(in PlanInput) ([]Item, error) {
 		items = append(items, value)
 	}
 
-	// The profile inherits a `model` set in config.toml, which hepos may not
-	// have, so it names the one Codex would start on without any.
-	if in.Auth == AuthLogin && !in.MakeDefault && len(in.CodexModels) > 0 {
-		value, err := item(file, KindTOMLKey, in.CodexModels[0], codexModelKey)
+	// The profile inherits a `model` set in config.toml. Where hepos lacks
+	// that one, it names the one Codex would start on without any; otherwise
+	// Codex chooses from the live list of its own workspace.
+	models := in.CodexCatalog.Models
+	if in.Auth == AuthLogin && file != config && in.CodexModel != "" && len(models) > 0 &&
+		!slices.Contains(models, in.CodexModel) {
+		value, err := item(file, KindTOMLKey, models[0], codexModelKey)
 		if err != nil {
 			return nil, err
 		}

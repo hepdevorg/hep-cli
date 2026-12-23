@@ -10,7 +10,6 @@ import (
 	"path/filepath"
 	"slices"
 	"strings"
-	"time"
 
 	"github.com/bytedance/sonic"
 
@@ -42,9 +41,6 @@ func CodexHasDeviceSignIn(version Version) bool { return !version.Less(codexDevi
 // the issuer refuses, so it never starts a sign-in: only a client with the
 // grant gets as far as invalid_scope.
 func (s *Service) CodexDeviceGrant(ctx context.Context, profile Profile) (bool, error) {
-	ctx, cancel := context.WithTimeout(ctx, 5*time.Second)
-	defer cancel()
-
 	body, status, err := s.postForm(ctx, profile.Issuer+codexDevicePath, url.Values{
 		"client_id": {CodexClient}, "resource": {GatewayResource}, "scope": {"none"},
 	})
@@ -60,6 +56,17 @@ func (s *Service) CodexDeviceGrant(ctx context.Context, profile Profile) (bool, 
 	default:
 		return false, issuerError("check Codex's device sign-in", status, code)
 	}
+}
+
+// CodexCatalog is a list of the models Codex can use, and whose list it is.
+type CodexCatalog struct {
+	// Workspace names the workspace as a sentence does ("hep's workspace X").
+	Workspace string
+	// Models are in the gateway's order; empty when the list was not read.
+	Models []string
+	// Shared is whether Codex uses that workspace too. A Codex that signs in
+	// itself may be in another one, which hep cannot see.
+	Shared bool
 }
 
 // FetchCodexModels lists the model IDs of the catalog Codex at version reads
@@ -108,9 +115,11 @@ func codexModelValue(value ValueRecord) bool {
 	return value.Yields && value.Kind == KindTOMLKey && slices.Equal(value.Path, []string{codexModelKey})
 }
 
-// codexConfigs are the configuration files in Codex's home: config.toml, then
-// every profile (<name>.config.toml) by name.
-func codexConfigs(home string) ([]string, error) {
+// codexConfigs are the configuration files in Codex's home: config.toml,
+// provider's profile, then every other profile (<name>.config.toml) by name.
+// A file with several names (symlinks) is listed under the first only: two
+// plans for one file would undo each other.
+func codexConfigs(home, provider string) ([]string, error) {
 	entries, err := os.ReadDir(home)
 	if errors.Is(err, os.ErrNotExist) {
 		return nil, nil
@@ -120,15 +129,42 @@ func codexConfigs(home string) ([]string, error) {
 		return nil, err
 	}
 
-	files := []string{filepath.Join(home, codexConfigFile)}
+	names := []string{codexConfigFile, provider + codexProfileSuffix}
 
 	for _, entry := range entries {
 		if strings.HasSuffix(entry.Name(), codexProfileSuffix) {
-			files = append(files, filepath.Join(home, entry.Name()))
+			names = append(names, entry.Name())
 		}
 	}
 
+	files := make([]string, 0, len(names))
+	seen := make(map[string]bool, len(names))
+
+	for _, name := range names {
+		file := filepath.Join(home, name)
+
+		target, err := resolve(file)
+		if err != nil || seen[target] {
+			continue // A dangling symlink: Codex reads nothing there.
+		}
+
+		seen[target] = true
+
+		files = append(files, file)
+	}
+
 	return files, nil
+}
+
+// codexProfileFile is hep's profile in Codex's home, or config.toml when the
+// profile is another name of it.
+func codexProfileFile(home, provider string) string {
+	config, profile := filepath.Join(home, codexConfigFile), filepath.Join(home, provider+codexProfileSuffix)
+	if resolvedOrClean(profile) == resolvedOrClean(config) {
+		return config
+	}
+
+	return profile
 }
 
 // codexText is the top-level string key of a Codex configuration; "" also
@@ -158,87 +194,130 @@ func codexContent(path string) []byte {
 	return content
 }
 
-// codexSelecting lists the files in Codex's home that select provider though
-// hep did not write it there: Codex's own menus save it as the default, in
-// config.toml or in the profile it runs. A selection hep wrote (previous)
-// counts as what it replaced.
-func codexSelecting(previous *Install, home, provider string) ([]string, error) {
-	files, err := codexConfigs(home)
-	if err != nil {
-		return nil, err
+// codexRecorded is the value of the top-level key that an install's records
+// manage in file, if any.
+func codexRecorded(previous *Install, file, key string) (ValueRecord, bool) {
+	record, _, err := previousRecord(previous, file)
+	if err != nil || record == nil {
+		return ValueRecord{}, false
 	}
 
-	var selecting []string
-
-	for _, file := range files {
-		content := codexContent(file)
-
-		record, _, err := previousRecord(previous, file)
-		if err != nil {
-			continue // A dangling symlink: Codex reads nothing there.
-		}
-
-		if record != nil {
-			for _, value := range record.Values {
-				if value.Kind != KindTOMLKey || value.Path[0] != codexProviderKey {
-					continue
-				}
-
-				if content, err = restoreValue(file, value, content, false, &conflicts{}); err != nil {
-					return nil, err
-				}
-			}
-		}
-
-		if codexText(content, codexProviderKey) == provider {
-			selecting = append(selecting, file)
-		}
+	i := slices.IndexFunc(record.Values, func(v ValueRecord) bool {
+		return v.Kind == KindTOMLKey && v.Path[0] == key
+	})
+	if i < 0 {
+		return ValueRecord{}, false
 	}
 
-	return selecting, nil
+	return record.Values[i], true
 }
 
-// selectingCodex is codexSelecting for a plan, saying which files get the
-// settings they lack.
-func selectingCodex(previous *Install, in PlanInput) ([]string, error) {
-	home, err := codexHome(in)
+// codexPersonal is codexText of file without hep: a value the previous
+// install wrote counts as what it replaced.
+func codexPersonal(previous *Install, file, key string) string {
+	content := codexContent(file)
+
+	if value, ok := codexRecorded(previous, file, key); ok {
+		restored, err := restoreValue(file, value, content, false, &conflicts{})
+		if err != nil {
+			return ""
+		}
+
+		content = restored
+	}
+
+	return codexText(content, key)
+}
+
+// codexSelecting lists the files in Codex's home that select provider though
+// hep did not write it there: Codex's own menus save it as the default, in
+// config.toml or in the profile it runs.
+func codexSelecting(previous *Install, home, provider string) ([]string, error) {
+	files, err := codexConfigs(home, provider)
 	if err != nil {
 		return nil, err
 	}
 
-	files, err := codexSelecting(previous, home, in.Profile.Provider)
+	return slices.DeleteFunc(files, func(file string) bool {
+		return codexPersonal(previous, file, codexProviderKey) != provider
+	}), nil
+}
+
+// readCodex completes in with what Codex's configuration says without hep,
+// saying which files get the settings they lack.
+func readCodex(previous *Install, in *PlanInput) error {
+	home, err := codexHome(*in)
 	if err != nil {
-		return nil, err
+		return err
 	}
 
-	for _, file := range files {
+	in.CodexModel = codexPersonal(previous, filepath.Join(home, codexConfigFile), codexModelKey)
+
+	if in.CodexSelecting, err = codexSelecting(previous, home, in.Profile.Provider); err != nil {
+		return err
+	}
+
+	for _, file := range in.CodexSelecting {
 		if codexText(codexContent(file), codexWebSearchKey) != codexWebSearchOff {
 			in.warn("Codex itself made " + in.Profile.Display + " its provider in " + file + ", with its web " +
 				"search on, which models such as Claude refuse; hep turns that off there")
 		}
 	}
 
-	return files, nil
+	return nil
 }
 
-// warnCodexModels says which models Codex would start on, once changes are
-// written, that the workspace does not list or that hep could not check.
-func warnCodexModels(in PlanInput, changes []*Change) error {
-	home, err := codexHome(in)
-	if err != nil {
-		return err
+// webSearchOffElsewhere reports whether it turns off web search in a file
+// where another environment's install did: both need the same value there, so
+// neither has to go first. Uninstalling that one brings web search back, which
+// status then reports for this one.
+func webSearchOffElsewhere(manifest *Manifest, key string, it Item) bool {
+	if it.Kind != KindTOMLKey || it.Path[0] != codexWebSearchKey ||
+		codexText(codexContent(it.File), codexWebSearchKey) != codexWebSearchOff {
+		return false
 	}
 
-	listed := in.CodexModels
-	if in.Auth == AuthKey {
-		listed = make([]string, len(in.Models))
-		for i := range in.Models {
-			listed[i] = in.Models[i].ID
+	for other, install := range manifest.Installs {
+		if other == key || install.Product != ProductGateway || install.Harness != "codex" {
+			continue
+		}
+
+		if _, ok := codexRecorded(install, it.File, codexWebSearchKey); ok {
+			return true
 		}
 	}
 
-	models := codexModels(home, in.Profile.Provider, func(path string) []byte {
-		for _, change := range changes {
+	return false
+}
+
+// finishCodex completes out, an install over previous: a Codex home it leaves
+// keeps no selection of the provider it takes from there. It returns what to
+// say about the models Codex starts on.
+func finishCodex(in PlanInput, previous *Install, out *planned) ([]string, error) {
+	home, err := codexHome(in)
+	if err != nil {
+		return nil, err
+	}
+
+	if leavesCodexHome(previous, home, in.Profile.Provider) {
+		if err = releaseCodexProvider(previous, in.Profile.Provider, out); err != nil {
+			return nil, err
+		}
+	}
+
+	return codexNotes(in, home, out), nil
+}
+
+// codexNotes says which models Codex starts on once out is written, and what
+// hep knows about them.
+func codexNotes(in PlanInput, home string, out *planned) []string {
+	catalog := in.CodexCatalog
+	if in.Auth == AuthKey {
+		catalog = CodexKeyCatalog(in.Models)
+	}
+
+	models := codexModels(&Install{Files: out.records}, home, in.Profile.Provider, func(path string) []byte {
+		for _, change := range out.changes {
 			if change.Path == path {
 				return change.After
 			}
@@ -247,71 +326,105 @@ func warnCodexModels(in PlanInput, changes []*Change) error {
 		return codexContent(path)
 	})
 
+	var notes []string
+
 	for _, model := range models {
-		if problem := model.Problem(in.Profile, listed); problem != "" {
-			in.warn(problem)
+		if note := model.Note(in.Profile, catalog); note != "" {
+			notes = append(notes, note)
 		}
 	}
 
-	return nil
+	return notes
+}
+
+// CodexKeyCatalog is the catalog of an install with a key: its models.
+func CodexKeyCatalog(models []Model) CodexCatalog {
+	catalog := CodexCatalog{Workspace: "the key's workspace", Models: make([]string, len(models)), Shared: true}
+	for i := range models {
+		catalog.Models[i] = models[i].ID
+	}
+
+	return catalog
 }
 
 // CodexModel is a model Codex starts on with hepos that is set in File.
 type CodexModel struct {
 	ID   string
 	File string
-	// own is whether hep took it from the workspace's list, or the person
-	// picked it in Codex from that list in hep's own profile; inherited is
-	// whether that profile gets it from config.toml.
-	own, inherited bool
+	// Written is whether hep took it from a workspace's list; else it is the
+	// person's, in config.toml.
+	Written bool
+	// inherited is whether hep's profile gets it from config.toml.
+	inherited bool
 }
 
-// Problem says why Codex may start on a model hepos refuses, given the models
-// the workspace of profile lists (none: not read); "" when it is listed.
-func (m CodexModel) Problem(profile Profile, listed []string) string {
-	start := "Codex starts on " + Clean(m.ID, maxClaim) + ", set in " + m.File
+// Note says what hep knows about the model from catalog, never more: a Codex
+// that signs in itself may be in another workspace. "" is nothing to say.
+func (m CodexModel) Note(profile Profile, catalog CodexCatalog) string {
+	note := "Codex starts on " + Clean(m.ID, maxClaim) + ", set in " + m.File
+	listed := slices.Contains(catalog.Models, m.ID)
 
 	switch {
-	case slices.Contains(listed, m.ID) || len(listed) == 0 && m.own:
+	case len(catalog.Models) == 0 && m.Written, listed && catalog.Shared:
 		return ""
-	case len(listed) > 0:
-		return start + ", which your workspace does not list; pick another with /model in Codex"
+	case len(catalog.Models) == 0:
+		note += ". hep has not compared it with your workspace's models. If hepos refuses it, pick another with " +
+			"/model in Codex"
+		if m.inherited {
+			note += ", or run `" + profile.loginCommand() + "` and then `hep install gateway --harness codex --env " +
+				profile.Name + "`"
+		}
+
+		return note
+	case listed:
+		note += ", which " + catalog.Workspace + " lists"
+	default:
+		note += ", which " + catalog.Workspace + " does not list"
 	}
 
-	problem := start + "; hep could not check that your workspace lists it. If hepos refuses it, pick another " +
+	if catalog.Shared {
+		return note + "; pick another with /model in Codex"
+	}
+
+	return note + ". Codex picks its own workspace when it signs in; if that one refuses the model, pick another " +
 		"with /model in Codex"
-	if m.inherited {
-		problem += ", or run `" + profile.loginCommand() + "` and then `hep install gateway --harness codex --env " +
-			profile.Name + "` to start `codex --profile " + profile.Provider + "` on one it lists"
-	}
-
-	return problem
 }
 
-// Outside reports whether the model came from neither hep nor its profile.
-func (m CodexModel) Outside() bool { return !m.own }
-
 // codexModels are the models Codex starts on where it uses provider: in hep's
-// profile and, once it is the default, everywhere. read is a file's content.
-func codexModels(home, provider string, read func(path string) []byte) []CodexModel {
-	config, profile := filepath.Join(home, codexConfigFile), filepath.Join(home, provider+codexProfileSuffix)
-	base := CodexModel{ID: codexText(read(config), codexModelKey), File: config}
+// profile and, once it is the default, everywhere. read is a file's content
+// and install what hep wrote. A model the person picked in hep's profile came
+// from Codex's own list, so there is nothing to say about it.
+func codexModels(install *Install, home, provider string, read func(path string) []byte) []CodexModel {
+	config, profile := filepath.Join(home, codexConfigFile), codexProfileFile(home, provider)
 
-	var models []CodexModel
+	model := func(file string) CodexModel {
+		value, managed := codexRecorded(install, file, codexModelKey)
+		current, found, err := edit.TOMLGetKey(read(file), codexModelKey)
 
-	if content := read(profile); codexText(content, codexProviderKey) == provider {
-		if own := codexText(content, codexModelKey); own != "" {
-			models = append(models, CodexModel{ID: own, File: profile, own: true})
-		} else {
-			base.inherited = true
+		return CodexModel{
+			ID: codexText(read(file), codexModelKey), File: file,
+			Written: managed && err == nil && found && digest(current) == value.Hash,
 		}
 	}
 
-	if base.inherited || codexText(read(config), codexProviderKey) == provider {
+	var models []CodexModel
+
+	base := model(config)
+
+	if profile != config && codexText(read(profile), codexProviderKey) == provider {
+		own := model(profile)
+		if own.Written {
+			models = append(models, own)
+		}
+
+		base.inherited = own.ID == ""
+	}
+
+	if base.ID != "" && (base.inherited || codexText(read(config), codexProviderKey) == provider) {
 		models = append(models, base)
 	}
 
-	return slices.DeleteFunc(models, func(m CodexModel) bool { return m.ID == "" })
+	return models
 }
 
 // CodexState is what Codex's configuration makes of a Gateway install.
@@ -319,6 +432,9 @@ type CodexState struct {
 	// WebSearch are the files that select hepos without turning off Codex's
 	// web search, which the Gateway's translated models refuse.
 	WebSearch []string
+	// WebSearchOff are the files where hep turned web search off that no
+	// longer select hepos: it stays off for the provider they select now.
+	WebSearchOff []string
 	// Models are the models set where Codex starts with hepos.
 	Models []CodexModel
 	// Device is whether Codex can sign in with a link and a code.
@@ -332,16 +448,7 @@ func InspectCodex(install *Install, profile Profile) (CodexState, error) {
 		return CodexState{}, nil
 	}
 
-	state := CodexState{Models: codexModels(home, profile.Provider, codexContent)}
-
-	for i := range state.Models {
-		model := &state.Models[i]
-		if record := install.Files[model.File]; record != nil {
-			model.own = model.own || slices.ContainsFunc(record.Values, func(v ValueRecord) bool {
-				return v.Kind == KindTOMLKey && v.Path[0] == codexModelKey
-			})
-		}
-	}
+	state := CodexState{Models: codexModels(install, home, profile.Provider, codexContent)}
 
 	raw, found, err := edit.TOMLGetTable(codexContent(filepath.Join(home, codexConfigFile)),
 		"model_providers", profile.Provider, "gateway_oauth")
@@ -353,18 +460,39 @@ func InspectCodex(install *Install, profile Profile) (CodexState, error) {
 		state.Device = sonic.Unmarshal(raw, &oauth) == nil && oauth.Device != ""
 	}
 
-	files, err := codexSelecting(install, home, profile.Provider)
+	files, err := codexConfigs(home, profile.Provider)
 	if err != nil {
 		return CodexState{}, err
 	}
 
 	for _, file := range files {
-		if codexText(codexContent(file), codexWebSearchKey) != codexWebSearchOff {
+		content := codexContent(file)
+		off := codexText(content, codexWebSearchKey) == codexWebSearchOff
+		_, ours := codexRecorded(install, file, codexWebSearchKey)
+		_, selected := codexRecorded(install, file, codexProviderKey)
+
+		switch {
+		case selected:
+			// hep wrote the selection too: a change is drift.
+		case codexText(content, codexProviderKey) == profile.Provider && !off:
 			state.WebSearch = append(state.WebSearch, file)
+		case off && ours && !hepProvider(codexText(content, codexProviderKey)):
+			state.WebSearchOff = append(state.WebSearchOff, file)
 		}
 	}
 
 	return state, nil
+}
+
+// hepProvider reports whether id is hepos's provider in any environment.
+func hepProvider(id string) bool {
+	for _, profile := range profiles {
+		if profile.Provider == id {
+			return true
+		}
+	}
+
+	return false
 }
 
 // codexInstallHome is Codex's home as install recorded it: the directory of
@@ -381,24 +509,45 @@ func codexInstallHome(install *Install, provider string) string {
 	return ""
 }
 
-// releaseCodexProvider extends the uninstall out of a Codex install: provider
-// is deselected in every file that names it, whoever wrote that, because Codex
-// does not start while model_provider names a provider it does not have.
+// leavesCodexHome reports whether an install into home takes hep's provider
+// out of the config.toml of another one (CODEX_HOME changed).
+func leavesCodexHome(previous *Install, home, provider string) bool {
+	if previous == nil {
+		return false
+	}
+
+	old := codexInstallHome(previous, provider)
+
+	return old != "" && resolvedOrClean(filepath.Join(old, codexConfigFile)) !=
+		resolvedOrClean(filepath.Join(home, codexConfigFile))
+}
+
+// releaseCodexProvider extends out, which takes a Codex install out of its
+// home: provider is deselected in every file there that names it, whoever
+// wrote that, because Codex does not start while model_provider names a
+// provider it does not have. Files out keeps managing are left alone.
 func releaseCodexProvider(install *Install, provider string, out *planned) error {
 	home := codexInstallHome(install, provider)
 	if home == "" {
 		return nil
 	}
 
-	files, err := codexConfigs(home)
+	files, err := codexConfigs(home, provider)
 	if err != nil {
 		return err
 	}
 
 	seen := map[string]bool{}
+	for path := range out.records {
+		seen[resolvedOrClean(path)] = true
+	}
 
 	for _, change := range out.changes {
 		seen[change.id.target] = true
+
+		if !change.release {
+			continue
+		}
 
 		if err = deselectCodexProvider(change, provider, out); err != nil {
 			return err

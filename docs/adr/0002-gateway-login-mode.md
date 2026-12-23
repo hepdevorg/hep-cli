@@ -48,12 +48,15 @@ tokens, revocation (RFC 7009). People should sign in, not copy keys.
      `unauthorized_client` that it does not. No sign-in starts. Without an answer the setting stays
      as it is.
    - **Model.** Without a `model`, Codex starts on the catalog's first. It saves its own choices in
-     `config.toml`, which the profile inherits, so with hep's sign-in the profile names the first one
-     listed. Once Codex or the person changes it there, it is theirs. hep never writes the person's
-     `model` in `config.toml`; it says when that one is not listed or could not be checked.
+     `config.toml`, which the profile inherits. When the workspace hep is signed in to does not list
+     that model, the profile names the first one listed; otherwise it names none and Codex chooses.
+     Once Codex or the person changes it there, it is theirs. hep never writes the person's `model` in
+     `config.toml`. Codex may be signed in to another workspace, so hep names the one it compared with
+     and calls no model wrong.
    - **A default Codex saved.** Codex's menus write `model_provider` alone. hep adds
-     `web_search = "disabled"` to each file that selects its provider, and uninstall removes the
-     selection from every one of them, since Codex refuses to start on a missing provider.
+     `web_search = "disabled"` to each file that selects its provider. Uninstall, and an install that
+     leaves an old `CODEX_HOME`, remove the selection from every one of them, since Codex refuses to
+     start on a missing provider. A file with several names is planned once.
 
 4. **Refreshes take a separate session lock** (`session-<env>.lock`), not the install lock, so a
    harness helper never waits for an install's confirmation prompt. Under it, hep stores the

@@ -110,6 +110,10 @@ type fixture struct {
 	// codexVersion replaces Codex's version when set, and codexModels the
 	// gateway's Codex catalog.
 	codexVersion, codexModels string
+	// codexChecks replaces how long an install may ask about Codex, and
+	// onCodexCheck, when set, runs as each of those two requests arrives.
+	codexChecks  time.Duration
+	onCodexCheck func(r *http.Request)
 	// ran records the harness commands hep ran (beyond version checks), and
 	// onHarness, when set, acts out each one as the harness would.
 	ran       *[]string
@@ -199,6 +203,16 @@ func newFixture(t *testing.T) *fixture {
 	f.issuer = newFakeIssuer(t)
 	f.ran = &[]string{}
 	f.gateway = httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
+		if f.onCodexCheck != nil && (r.URL.Path == "/v1/codex/models" || r.URL.Path == "/oauth/device_authorization") {
+			// The server notices a client that gives up only once it read the
+			// request.
+			if err := r.ParseForm(); err != nil {
+				t.Error(err)
+			}
+
+			f.onCodexCheck(r)
+		}
+
 		if f.issuer.serve(w, r) {
 			return
 		}
@@ -432,7 +446,8 @@ func (f *fixture) run(stdin string, args ...string) (stdout, stderr string, code
 
 				return ctx.Err()
 			},
-			Hostname: func() (string, error) { return "devbox", nil },
+			Hostname:    func() (string, error) { return "devbox", nil },
+			CodexChecks: f.codexChecks,
 		},
 	}
 
