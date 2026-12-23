@@ -88,6 +88,15 @@ func (c *brainCommands) initCheckout(
 		return nil, err
 	}
 
+	given := cmd.Flags().Changed("project")
+	if given && !brainclient.ValidProjectSlug(project) {
+		return nil, errBrainProject
+	}
+
+	if err = c.requirePrivate(cmd.Context(), checkout); err != nil {
+		return nil, err
+	}
+
 	if ask != nil {
 		// Before anything that can take a while.
 		fmt.Fprintln(ask.w, "Reading the Brain projects you can use…")
@@ -98,13 +107,10 @@ func (c *brainCommands) initCheckout(
 	}
 
 	ctx := cmd.Context()
-	given := cmd.Flags().Changed("project")
 	names := []brainSlug{{slug: project}}
 
 	if !given {
 		names = checkout.names(ctx, c.env)
-	} else if !brainclient.ValidProjectSlug(project) {
-		return nil, errBrainProject
 	}
 
 	tracked, err := checkout.git(ctx, c.env, "ls-files", "--cached", "-z", "--", brainLocalConfig, brainLocalFile)
@@ -324,6 +330,13 @@ func (c *brainCommands) syncCheckout(cmd *cobra.Command, opts brainSyncOptions) 
 	input, err := checkout.syncInput()
 	if err != nil {
 		return err
+	}
+
+	// The repository may have become public since its setup.
+	if !opts.check && !opts.dryRun {
+		if err = c.requirePrivate(ctx, checkout); err != nil {
+			return err
+		}
 	}
 
 	run, err := c.syncRun(cmd, token, renderOnly)

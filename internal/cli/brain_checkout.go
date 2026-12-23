@@ -12,6 +12,7 @@ import (
 	"path/filepath"
 	"strings"
 	"syscall"
+	"time"
 
 	brainclient "github.com/hepdevorg/hep-cli/pkg/brain"
 
@@ -288,7 +289,22 @@ func (c *brainCheckoutFS) originName(ctx context.Context, env *Env) string {
 	return strings.TrimSuffix(filepath.Base(u.EscapedPath()), ".git")
 }
 
+// git runs Git without the person's or the system's configuration.
 func (c *brainCheckoutFS) git(ctx context.Context, env *Env, args ...string) ([]byte, error) {
+	return c.command(ctx, env, "git", []string{
+		"GIT_CONFIG_NOSYSTEM=1", "GIT_CONFIG_GLOBAL=/dev/null", "GIT_OPTIONAL_LOCKS=0", "GIT_NO_LAZY_FETCH=1",
+	}, append([]string{"-c", "core.fsmonitor=false", "-c", "core.hooksPath=/dev/null"}, args...)...)
+}
+
+// command runs the program name found on PATH outside the checkout, in the
+// checkout with only environ.
+func (c *brainCheckoutFS) command(
+	ctx context.Context,
+	env *Env,
+	name string,
+	environ []string,
+	args ...string,
+) ([]byte, error) {
 	cwd := c.root.Name()
 	path := env.Source.Get("PATH")
 
@@ -306,23 +322,22 @@ func (c *brainCheckoutFS) git(ctx context.Context, env *Env, args ...string) ([]
 			continue
 		}
 
-		git, err := filepath.EvalSymlinks(filepath.Join(dir, "git"))
-		if err != nil || strings.HasPrefix(git, realCWD+string(filepath.Separator)) {
+		program, err := filepath.EvalSymlinks(filepath.Join(dir, name))
+		if err != nil || strings.HasPrefix(program, realCWD+string(filepath.Separator)) {
 			continue
 		}
 
-		info, err := os.Stat(git)
+		info, err := os.Stat(program)
 		if err != nil || !info.Mode().IsRegular() || info.Mode().Perm()&0o111 == 0 {
 			continue
 		}
 
-		base := []string{"-c", "core.fsmonitor=false", "-c", "core.hooksPath=/dev/null"}
-		//nolint:gosec // The executable is absolute and outside the checkout; callers supply fixed Git operations and validated paths.
-		cmd := exec.CommandContext(ctx, git, append(base, args...)...)
+		//nolint:gosec // The executable is absolute and outside the checkout; callers supply fixed operations and validated arguments.
+		cmd := exec.CommandContext(ctx, program, args...)
 		cmd.Dir = cwd
-		cmd.Env = []string{
-			"GIT_CONFIG_NOSYSTEM=1", "GIT_CONFIG_GLOBAL=/dev/null", "GIT_OPTIONAL_LOCKS=0", "GIT_NO_LAZY_FETCH=1",
-		}
+		cmd.Env = environ
+		// A program of the person's that outlives a cancelled one is not waited for.
+		cmd.WaitDelay = time.Second
 
 		return cmd.Output()
 	}

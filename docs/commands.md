@@ -479,6 +479,21 @@ A slug has 1–63 lowercase letters, digits or hyphens and starts with a letter
 or digit. No remote is required. Brain must resolve both the project and
 `/company` before `init` writes `.brain.yaml`.
 
+**Public repositories are refused.** The instructions are your company's, in files you
+commit, so `init` and `sync` exit 6 and write nothing when anyone can read the checkout's
+`origin` on GitHub, and `hep install` doesn't offer Brain there. hep finds `origin` as Git
+does, with your `insteadOf` rules and SSH host aliases, and asks github.com without
+signing in. It asks each time, because a repository can become public later. If it can't
+tell, or GitHub doesn't answer, they exit 1 and write nothing. `sync --check` and
+`--dry-run` write no files and don't ask.
+
+If Git uses an SSH command of yours (`core.sshCommand`, `GIT_SSH_COMMAND` or `GIT_SSH`),
+hep doesn't run it. It refuses a host without a dot that plain `ssh` has no alias for, and
+takes one with a dot for a real host.
+
+hep checks only `origin`, and only on GitHub. Keep Brain out yourself of a repository that
+is public on another host, under another remote, or before you add an `origin`.
+
 In a terminal, `hep brain init` without `--project` reads the projects you can use
 and asks which one this repository is, naming the checkout's path, the workspace and
 the environment. A
@@ -1326,7 +1341,8 @@ Where you choose one row, as for the Brain project, ↑/↓ or a row's number (i
 confirms; the numbered list takes one number.
 
 In a terminal (without `--yes` or `--dry-run`), once the products are installed, `hep install`
-also offers hepos Brain for the Git checkout you run it in when that has no `.brain.yaml`. It reads the
+also offers hepos Brain for the Git checkout you run it in when that has no `.brain.yaml` and
+[isn't a public repository](#brain-instructions). It reads the
 projects you can use for up to 5 seconds, and if it can't, says why and what to do; the install still succeeds. Then it asks
 "Initialize hep brain in" the checkout (naming the workspace and the environment), then which
 [Brain project](#brain-instructions) the repository is, then lists the scopes Brain resolves for that project
