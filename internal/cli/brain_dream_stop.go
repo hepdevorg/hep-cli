@@ -346,7 +346,9 @@ func (c *brainCommands) endDream(
 	cmd *cobra.Command, run *brainRun, request dreamStopRequest, item *dreamHistoryRun, grantID uuid.UUID,
 ) error {
 	switch {
-	case item.standIn:
+	case item.standIn && !brainHasSeries(cmd, run, item.OperationID):
+		// A run of several calls is in history only once a call starts;
+		// dream-series knows it from the start.
 		return c.offerWithdraw(cmd, run, request, item, grantID, "Brain's history doesn't list this run, and "+
 			"Brain may never have received it, so hep can't ask Brain to stop it. Nothing was stopped.")
 	case !brainclient.ValidID(item.OperationID):
@@ -407,6 +409,25 @@ func (c *brainCommands) endDream(
 	}
 
 	return printDreamStop(cmd, item, grantID, answer.State, message)
+}
+
+// brainHasSeries reports whether Brain holds a run of several calls started
+// with operation id. Any failure, a Brain without dream-series included, is
+// no.
+func brainHasSeries(cmd *cobra.Command, run *brainRun, id string) bool {
+	body, err := sonic.Marshal(dreamSeriesQuery{OperationID: strings.ToLower(id)})
+	if err != nil {
+		return false
+	}
+
+	res, err := run.jsonExchange(cmd.Context(), http.MethodPost, "/v1/dream-series", body)
+	if err != nil {
+		return false
+	}
+
+	var page dreamSeriesPage
+
+	return sonic.Unmarshal(res.Body, &page) == nil && len(page.Series) == 1
 }
 
 // offerWithdraw says why the run wasn't stopped and offers withdrawing its

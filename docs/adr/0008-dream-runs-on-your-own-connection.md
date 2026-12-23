@@ -76,6 +76,14 @@ key to do it unnoticed.
    `run_id`, so `dream-run` reports `operation_id`, and the commands it prints name the
    environment (`--env`), so a QA run is never stopped against production.
 
+8. **A run with a level takes the estimate's cap through the same grant.** `dream-run --level`
+   (brains#86) reads `dream-estimate` for the chosen scope and model and `dream-queue`, shows the
+   plan's calls, tokens and what it doesn't compare in the summary, and asks Accounts for the
+   plan's `max_calls` (at most 32) and `max_output_tokens`; the flags can only lower them. It
+   starts nothing without the typed `start` and the grant, like any run on your own connection.
+   The reads (`dream-queue`, `dream-estimate`, `dream-series`) spend nothing and print what a
+   plan or run left uncompared in words; their `--json` is Brain's answer.
+
 ## Consequences
 
 - `pkg/accounts` gains the person run grant routes and `pkg/byok` the eligibility-aware connection

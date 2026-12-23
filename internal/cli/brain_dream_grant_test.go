@@ -73,6 +73,9 @@ type dreamFixture struct {
 	// stop answers dream-stop: a state (stopped, stopping, ended) or a status
 	// and problem code such as "404 not_found", as a Brain without it answers.
 	stop atomic.Pointer[string]
+	// queue, estimate and series answer dream-queue, dream-estimate and
+	// dream-series: JSON, or a status and problem code.
+	queue, estimate, series atomic.Pointer[string]
 	// listState, when set, is the state of the grant the listing answers,
 	// even after a lost creation.
 	listState atomic.Pointer[string]
@@ -88,6 +91,7 @@ type dreamFixture struct {
 	brain, gateway, accounts                              atomic.Int64
 	runs, creates, lists, revokes, stops                  atomic.Int64
 	runBody, createBody, listOperation, revoked, stopBody atomic.Pointer[string]
+	estimateBody, seriesBody                              atomic.Pointer[string]
 }
 
 func setString(p *atomic.Pointer[string], value string) { p.Store(&value) }
@@ -149,6 +153,9 @@ func newDreamFixture(t *testing.T) *dreamFixture {
 	setString(&d.start, "ok")
 	setString(&d.create, "ok")
 	setString(&d.stop, "stopping")
+	setString(&d.queue, dreamQueueAnswer)
+	setString(&d.estimate, dreamEstimateAnswer)
+	setString(&d.series, "404 not_found")
 
 	brain := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
 		d.brain.Add(1)
@@ -186,6 +193,8 @@ func newDreamFixture(t *testing.T) *dreamFixture {
 				drop(t, w)
 			case mode == "replayed":
 				fmt.Fprint(w, `{"queued":false}`)
+			case mode == "series":
+				fmt.Fprint(w, `{"queued":true,"series_id":"`+dreamSeriesID+`"}`)
 			case dreamProblem(w, mode):
 			default:
 				fmt.Fprint(w, `{"queued":true}`)
@@ -196,6 +205,22 @@ func newDreamFixture(t *testing.T) *dreamFixture {
 
 			if mode := loadString(&d.stop); !dreamProblem(w, mode) {
 				fmt.Fprintf(w, `{"state":%q}`, mode)
+			}
+		case "POST /v1/dream-queue", "POST /v1/dream-estimate", "POST /v1/dream-series":
+			answer := map[string]*atomic.Pointer[string]{
+				"/v1/dream-queue": &d.queue, "/v1/dream-estimate": &d.estimate, "/v1/dream-series": &d.series,
+			}[r.URL.Path]
+
+			if r.URL.Path == "/v1/dream-estimate" {
+				setString(&d.estimateBody, string(body))
+			}
+
+			if r.URL.Path == "/v1/dream-series" {
+				setString(&d.seriesBody, string(body))
+			}
+
+			if mode := loadString(answer); !dreamProblem(w, mode) {
+				fmt.Fprint(w, mode)
 			}
 		default:
 			t.Errorf("unexpected Brain request %s %s", r.Method, r.URL.Path)
