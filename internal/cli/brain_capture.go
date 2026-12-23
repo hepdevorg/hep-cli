@@ -4,6 +4,7 @@ import (
 	"bufio"
 	"errors"
 	"fmt"
+	"slices"
 	"strings"
 
 	"github.com/bytedance/sonic"
@@ -162,12 +163,14 @@ func (req *brainCapture) validate(compare bool) error {
 			return exit.New(exit.Usage, "classify each item as duplicate, refines, contests or unrelated")
 		}
 
-		limit := maxGivenEvidence
-		if item.Relationship == "contests" {
-			limit--
+		// Brain takes evidence on a contest only, one piece fewer than a capture.
+		if item.Evidence != nil && item.Relationship != "contests" {
+			return exit.New(exit.Usage, fmt.Sprintf("considered[%d].evidence: only a contests judgment takes "+
+				"evidence; put evidence for the draft at the top level", i))
 		}
 
-		if err := validateGivenEvidence(fmt.Sprintf("considered[%d].evidence", i), item.Evidence, limit); err != nil {
+		if err := validateGivenEvidence(fmt.Sprintf("considered[%d].evidence", i), item.Evidence,
+			maxGivenEvidence-1); err != nil {
 			return err
 		}
 	}
@@ -178,7 +181,8 @@ func (req *brainCapture) validate(compare bool) error {
 func (c *brainCommands) captureDraft(cmd *cobra.Command, body []byte, compare bool) error {
 	var request brainCapture
 	if brainStrictJSON.Unmarshal(body, &request) != nil {
-		return exit.New(exit.Usage, "provide the Brain capture as one JSON object")
+		return exit.New(exit.Usage, "provide the Brain capture as one JSON object with only the fields it takes; "+
+			"an evidence piece takes type, repo, ref, url, at and supports")
 	}
 
 	if err := request.validate(compare); err != nil {
@@ -209,21 +213,31 @@ func (r *brainRun) capture(cmd *cobra.Command, request *brainCapture, body []byt
 	data, err := r.postMemory(cmd, "capture", body)
 
 	// A Brain from before evidence refuses the unknown field. The capture goes
-	// once more without it, and hep says the evidence wasn't recorded.
+	// once more without it; only if Brain takes it then was evidence the
+	// cause, and hep says the evidence wasn't recorded. Otherwise the first
+	// refusal stands.
 	dropped := false
 
 	if errors.Is(err, errBrainCaptureFields) && request.hasEvidence() {
-		request.dropEvidence()
+		bare := *request
+		bare.Considered = slices.Clone(request.Considered)
+		bare.dropEvidence()
 
-		if body, err = sonic.Marshal(request); err != nil {
-			return err
+		retry, marshalErr := sonic.Marshal(&bare)
+		if marshalErr != nil {
+			return marshalErr
 		}
 
-		fmt.Fprintln(cmd.ErrOrStderr(), "This Brain doesn't take evidence yet, so hep sent the capture once more "+
-			"without it. The evidence was not recorded: keep it, and give it again when Brain asks for it.")
+		// Taken, or refused only because the comparison expired: the evidence
+		// was what Brain didn't know, and the capture goes on without it.
+		retried, retryErr := r.postMemory(cmd, "capture", retry)
+		if retryErr == nil || errors.Is(retryErr, errBrainComparison) {
+			fmt.Fprintln(cmd.ErrOrStderr(), "This Brain doesn't take evidence yet, so hep sends the capture "+
+				"without it. The evidence is not recorded. Once Brain takes evidence, attach it with a new "+
+				"capture (a new operation_id) that marks this entry as duplicate.")
 
-		dropped = true
-		data, err = r.postMemory(cmd, "capture", body)
+			*request, data, err, dropped = bare, retried, retryErr, true
+		}
 	}
 
 	// Never turn a write-only submission into a read. A compared write may

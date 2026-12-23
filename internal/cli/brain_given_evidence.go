@@ -76,8 +76,12 @@ func (e *brainGivenEvidence) problem() string {
 		return "ref: use printable text within the limits"
 	}
 
-	if e.URL != "" && !givenEvidenceLink(e.URL) {
-		return "url: use an https address without a query, a fragment or credentials"
+	// Brain builds the address of a GitHub reference itself and ignores url.
+	switch e.Type {
+	case "check_run", "command", "person_statement":
+		if e.URL != "" && !givenEvidenceLink(e.URL) {
+			return "url: use an https address without a query, a fragment or credentials"
+		}
 	}
 
 	repo, github := true, true

@@ -106,7 +106,8 @@ func TestBrainCaptureChecksEvidenceShape(t *testing.T) {
 	}
 }
 
-// A command can name any repository; the GitHub kinds need owner/name.
+// A command can name any repository; the GitHub kinds need owner/name, and
+// Brain builds their address itself, so a url with a fragment is fine.
 func TestBrainCaptureEvidenceRepositories(t *testing.T) {
 	t.Parallel()
 
@@ -117,8 +118,31 @@ func TestBrainCaptureEvidenceRepositories(t *testing.T) {
 
 	evidence := `[{"type":"command","repo":"gitlab.example.com/team/tool","ref":"run-42","supports":"The run passed."},` +
 		`{"type":"commit","repo":"https://github.com/HepDevOrg/Brains.git","ref":"0123456789ABCDEF0123456789abcdef01234567",` +
-		`"supports":"It landed here."}]`
+		`"supports":"It landed here."},{"type":"pr","repo":"hepdevorg/brains","ref":"90",` +
+		`"url":"https://github.com/hepdevorg/brains/pull/90#issuecomment-1","supports":"The owner agreed there."}]`
 	brainExecute(t, env, "{"+brainCapture+`,"comparison":"old","evidence":`+evidence+`}`, exit.OK, "capture", "--stdin")
+}
+
+// Brain takes evidence on a contests judgment only; an unknown key in a piece
+// is named.
+func TestBrainCaptureEvidencePlaces(t *testing.T) {
+	t.Parallel()
+
+	env := brainFixture(t, func(http.ResponseWriter, *http.Request) { t.Error("refused evidence reached Brain") })
+
+	input := "{" + brainCapture + `,"comparison":"old","considered":[{"id":"` + searchID + `","revision":3,` +
+		`"relationship":"refines","evidence":[` + givenRun + `]}]}`
+	if _, stderr := brainExecute(t, env, input, exit.Usage, "capture", "--stdin"); !strings.Contains(stderr,
+		"only a contests judgment takes evidence") {
+		t.Errorf("refines evidence: %s", stderr)
+	}
+
+	input = "{" + brainCapture + `,"comparison":"old","evidence":[{"type":"pr","repo":"a/b","ref":"3",` +
+		`"supports":"x","result":"passed"}]}`
+	if _, stderr := brainExecute(t, env, input, exit.Usage, "capture", "--stdin"); !strings.Contains(stderr,
+		"an evidence piece takes type, repo, ref, url, at and supports") {
+		t.Errorf("unknown key: %s", stderr)
+	}
 }
 
 // Today's Brain refuses a field it doesn't know. Capture must not fail for
@@ -154,6 +178,23 @@ func TestBrainCaptureOnABrainWithoutEvidence(t *testing.T) {
 	if calls.Load() != 11 || !strings.Contains(out, `"evidence_recorded":false`) ||
 		!strings.Contains(stderr, "doesn't take evidence yet") || !strings.Contains(stderr, "not recorded") {
 		t.Errorf("calls=%d out=%s stderr=%s", calls.Load(), out, stderr)
+	}
+
+	// A Brain that takes evidence and refuses the capture for something else
+	// (twice) gets no blame on the evidence: its first refusal stands.
+	calls.Store(0)
+
+	other := brainFixture(t, func(w http.ResponseWriter, r *http.Request) {
+		calls.Add(1)
+		brainMemoryRequest(t, w, r, "capture")
+		w.Header().Set("Content-Type", "application/problem+json")
+		w.WriteHeader(http.StatusBadRequest)
+		fmt.Fprint(w, `{"code":"invalid_request"}`)
+	})
+
+	_, stderr = brainExecute(t, other, evidenceCapture, exit.Usage, "capture", "--stdin")
+	if calls.Load() != 2 || strings.Contains(stderr, "evidence") {
+		t.Errorf("calls=%d stderr=%s", calls.Load(), stderr)
 	}
 
 	// Without evidence, a refused capture is never sent twice.
