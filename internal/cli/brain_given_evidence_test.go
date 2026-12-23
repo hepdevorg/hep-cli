@@ -1,0 +1,250 @@
+package cli_test
+
+import (
+	"fmt"
+	"net/http"
+	"strings"
+	"sync/atomic"
+	"testing"
+
+	"github.com/bytedance/sonic"
+
+	"github.com/hepdevorg/hep-cli/internal/exit"
+)
+
+const (
+	givenCommit = `{"type":"commit","repo":"hepdevorg/brains","ref":"0123456789abcdef0123456789abcdef01234567",` +
+		`"supports":"The fix landed in this commit."}`
+	givenLink = `{"type":"link","url":"https://go.dev/doc/go1.26","at":"2026-12-20T10:00:00Z",` +
+		`"supports":"The release notes say so."}`
+	givenRun = `{"type":"check_run","repo":"hepdevorg/hep-cli","ref":"51416899059","supports":"CI ran it green."}`
+	// evidenceCapture backs the capture and the judgment that contests a match.
+	evidenceCapture = "{" + brainCapture + `,"comparison":"old","evidence":[` + givenCommit + `,` + givenLink +
+		`],"considered":[{"id":"` + searchID + `","revision":3,"relationship":"contests","counterexample":"run 4",` +
+		`"evidence":[` + givenRun + `]}]}`
+)
+
+// The burden of evidence is with agents (brains#90): what an agent proposes
+// carries a checkable reference and a sentence on how it supports it. hep
+// sends the evidence exactly as given.
+func TestBrainCaptureSendsEvidenceAsGiven(t *testing.T) {
+	t.Parallel()
+
+	env := brainFixture(t, func(w http.ResponseWriter, r *http.Request) {
+		body := brainMemoryRequest(t, w, r, "capture")
+
+		var got, want map[string]any
+		if sonic.Unmarshal(body, &got) != nil || sonic.UnmarshalString(evidenceCapture, &want) != nil ||
+			fmt.Sprint(got["evidence"]) != fmt.Sprint(want["evidence"]) ||
+			fmt.Sprint(got["considered"]) != fmt.Sprint(want["considered"]) {
+			t.Errorf("evidence changed on the way: %s", body)
+		}
+
+		fmt.Fprint(w, brainRecorded)
+	})
+
+	out, stderr := brainExecute(t, env, evidenceCapture, exit.OK, "capture", "--stdin", "--json")
+	if !strings.Contains(out, `"status":"recorded"`) || strings.Contains(out, "evidence_recorded") ||
+		strings.Contains(stderr, "evidence") {
+		t.Errorf("out=%s stderr=%s", out, stderr)
+	}
+}
+
+// Evidence hep can tell is malformed never reaches Brain, and the refusal
+// names the piece and what counts.
+func TestBrainCaptureChecksEvidenceShape(t *testing.T) {
+	t.Parallel()
+
+	env := brainFixture(t, func(http.ResponseWriter, *http.Request) { t.Error("malformed evidence reached Brain") })
+
+	piece := func(fields string) string { return `{` + fields + `,"supports":"It shows this."}` }
+	many := strings.TrimSuffix(strings.Repeat(givenRun+",", 9), ",")
+
+	for _, tc := range []struct{ name, evidence, want string }{
+		{"empty", `[]`, "give one to eight"},
+		{"too many", `[` + many + `]`, "give one to eight"},
+		{"short commit", `[` + piece(`"type":"commit","repo":"a/b","ref":"0123456"`) + `]`, "full 40-character"},
+		{"pr name", `[` + piece(`"type":"pr","repo":"a/b","ref":"main"`) + `]`, "use its number"},
+		{"file without commit", `[` + piece(`"type":"file","repo":"a/b","ref":"README.md"`) + `]`, "path@commit"},
+		{"link with query", `[` + piece(`"type":"link","url":"https://example.com/a?token=1"`) + `]`, "without a query"},
+		{"GitHub pull as link", `[` + piece(`"type":"link","url":"https://github.com/a/b/pull/3"`) + `]`, "own type"},
+		{"entry without revision", `[` + piece(`"type":"entry","ref":"`+searchID+`"`) + `]`, "id@revision"},
+		{"no repository", `[` + piece(`"type":"check_run","ref":"7"`) + `]`, "name the repository"},
+		{"unknown type", `[` + piece(`"type":"rumor","ref":"x"`) + `]`, "use commit, pr"},
+		{"no sentence", `[{"type":"pr","repo":"a/b","ref":"3","supports":" "}]`, "one sentence"},
+		{"two lines", `[{"type":"pr","repo":"a/b","ref":"3","supports":"One.\nTwo."}]`, "one sentence"},
+		{"bad time", `[` + piece(`"type":"pr","repo":"a/b","ref":"3","at":"yesterday"`) + `]`, "RFC 3339"},
+		{
+			"repeated", `[` + piece(`"type":"pr","repo":"a/b","ref":"#3"`) + `,` +
+				piece(`"type":"pr","repo":"https://github.com/A/B","ref":"3"`) + `]`, "repeats evidence[0]",
+		},
+	} {
+		input := "{" + brainCapture + `,"comparison":"old","evidence":` + tc.evidence + `}`
+
+		_, stderr := brainExecute(t, env, input, exit.Usage, "capture", "--stdin")
+		if !strings.Contains(stderr, tc.want) || !strings.Contains(stderr, "evidence") {
+			t.Errorf("%s: stderr lacks %q: %s", tc.name, tc.want, stderr)
+		}
+	}
+
+	// A judgment's evidence is checked too, and named by its place.
+	input := "{" + brainCapture + `,"comparison":"old","considered":[{"id":"` + searchID + `","revision":3,` +
+		`"relationship":"contests","counterexample":"run 4","evidence":[]}]}`
+	if _, stderr := brainExecute(t, env, input, exit.Usage, "capture", "--stdin"); !strings.Contains(stderr,
+		"considered[0].evidence") {
+		t.Errorf("judgment evidence: %s", stderr)
+	}
+}
+
+// Today's Brain refuses a field it doesn't know. Capture must not fail for
+// that, and must not drop the evidence without saying so.
+func TestBrainCaptureOnABrainWithoutEvidence(t *testing.T) {
+	t.Parallel()
+
+	var calls atomic.Int32
+
+	env := brainFixture(t, func(w http.ResponseWriter, r *http.Request) {
+		body := brainMemoryRequest(t, w, r, "capture")
+
+		if strings.Contains(string(body), `"evidence"`) {
+			w.Header().Set("Content-Type", "application/problem+json")
+			w.WriteHeader(http.StatusBadRequest)
+			fmt.Fprint(w, `{"code":"invalid_request"}`)
+
+			calls.Add(1)
+
+			return
+		}
+
+		calls.Add(10)
+
+		if !strings.Contains(string(body), `"counterexample":"run 4"`) {
+			t.Error("the resend lost the judgment")
+		}
+
+		fmt.Fprint(w, brainRecorded)
+	})
+
+	out, stderr := brainExecute(t, env, evidenceCapture, exit.OK, "capture", "--stdin", "--json")
+	if calls.Load() != 11 || !strings.Contains(out, `"evidence_recorded":false`) ||
+		!strings.Contains(stderr, "doesn't take evidence yet") || !strings.Contains(stderr, "not recorded") {
+		t.Errorf("calls=%d out=%s stderr=%s", calls.Load(), out, stderr)
+	}
+
+	// Without evidence, a refused capture is never sent twice.
+	calls.Store(0)
+
+	failing := brainFixture(t, func(w http.ResponseWriter, r *http.Request) {
+		calls.Add(1)
+		brainMemoryRequest(t, w, r, "capture")
+		w.Header().Set("Content-Type", "application/problem+json")
+		w.WriteHeader(http.StatusBadRequest)
+		fmt.Fprint(w, `{"code":"invalid_request"}`)
+	})
+
+	brainExecute(t, failing, "{"+brainCapture+`,"comparison":"old"}`, exit.Usage, "capture", "--stdin")
+
+	if calls.Load() != 1 {
+		t.Errorf("a capture without evidence was sent %d times", calls.Load())
+	}
+}
+
+// Brain's refusals of evidence and of a rejected entry say what to do, name
+// only checked fields, and are never retried.
+func TestBrainEvidenceRefusalsSayWhatToDo(t *testing.T) {
+	t.Parallel()
+
+	const rejectedID = "00000000-0000-7000-8000-0000000000c3"
+
+	for _, tc := range []struct {
+		name, body string
+		status     int
+		code       exit.Code
+		want       []string
+		unwanted   []string
+	}{
+		{
+			"invalid evidence",
+			`{"code":"invalid_evidence","detail":"SERVER-DETAIL","problems":[{"field":"evidence[0].ref",` +
+				`"message":"SERVER-MESSAGE"},{"field":"evidence[1]\u001b[2J","message":"x"}]}`,
+			http.StatusUnprocessableEntity, exit.Usage,
+			[]string{"Brain refused the evidence (evidence[0].ref)", "nothing was saved", "checkable reference"},
+			[]string{"SERVER-", "\x1b"},
+		},
+		{
+			"evidence required",
+			`{"code":"evidence_required","problems":[{"field":"considered[0].evidence"}]}`,
+			http.StatusUnprocessableEntity, exit.Usage,
+			[]string{"Brain needs evidence for this proposal (considered[0].evidence)", "nothing was saved"},
+			nil,
+		},
+		{
+			"rejected",
+			`{"code":"rejected","detail":"SERVER-DETAIL","rejected":{"id":"` + rejectedID + `","by_role":"admin",` +
+				`"at":"2026-12-20T15:04:05Z","reason":"Superseded by ADR 12\u001b[31m"}}`,
+			http.StatusConflict, exit.Conflict,
+			[]string{
+				"Rejected by a workspace admin on 2026-12-20, saying: Superseded by ADR 12",
+				"hep brain show " + rejectedID, "Nothing was saved", "new since the rejection",
+				"ask an owner or admin to undo",
+			},
+			[]string{"SERVER-DETAIL", "\x1b"},
+		},
+	} {
+		t.Run(tc.name, func(t *testing.T) {
+			t.Parallel()
+
+			var calls atomic.Int32
+
+			env := brainFixture(t, func(w http.ResponseWriter, r *http.Request) {
+				calls.Add(1)
+				brainMemoryRequest(t, w, r, "capture")
+				w.Header().Set("Content-Type", "application/problem+json")
+				w.WriteHeader(tc.status)
+				fmt.Fprint(w, tc.body)
+			})
+
+			_, stderr := brainExecute(t, env, evidenceCapture, tc.code, "capture", "--stdin")
+			if calls.Load() != 1 {
+				t.Errorf("sent %d times", calls.Load())
+			}
+
+			for _, want := range tc.want {
+				if !strings.Contains(stderr, want) {
+					t.Errorf("stderr lacks %q: %s", want, stderr)
+				}
+			}
+
+			for _, unwanted := range tc.unwanted {
+				if strings.Contains(stderr, unwanted) {
+					t.Errorf("stderr has %q: %s", unwanted, stderr)
+				}
+			}
+		})
+	}
+}
+
+// A comparison tells an agent that a person rejected an entry at the path,
+// before it captures.
+func TestBrainCompareShowsARejection(t *testing.T) {
+	t.Parallel()
+
+	env := brainFixture(t, func(w http.ResponseWriter, r *http.Request) {
+		brainMemoryRequest(t, w, r, "compare")
+		fmt.Fprint(w, `{"mode":"hybrid","comparison":"c1","items":[],"rejected":{"id":"`+searchID+`",`+
+			`"by_role":"owner","at":"2026-12-21T09:00:00Z","reason":"Not how we work"}}`)
+	})
+
+	draft := "{" + brainDraft + "}"
+
+	out, _ := brainExecute(t, env, draft, exit.OK, "compare", "--stdin")
+	if !strings.Contains(out, "Rejected by a workspace owner on 2026-12-21, saying: Not how we work") ||
+		!strings.Contains(out, "new since the rejection") {
+		t.Errorf("compare text: %s", out)
+	}
+
+	out, _ = brainExecute(t, env, draft, exit.OK, "compare", "--stdin", "--json")
+	if !strings.Contains(out, `"rejected":{`) || !strings.Contains(out, `"by_role":"owner"`) {
+		t.Errorf("compare --json: %s", out)
+	}
+}

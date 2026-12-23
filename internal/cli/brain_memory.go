@@ -84,6 +84,10 @@ func (c *brainCommands) memoryInput(stdin bool) ([]byte, error) {
 
 var errBrainComparison = exit.New(exit.Conflict, "Brain refused the capture; compare again with the original draft")
 
+// errBrainCaptureFields is Brain refusing a capture's JSON as a whole, as a
+// Brain from before a field does.
+var errBrainCaptureFields = exit.New(exit.Usage, "Brain refused the capture request; check the request fields")
+
 func (r *brainRun) postMemory(cmd *cobra.Command, name string, body []byte) ([]byte, error) {
 	if len(body) > brainclient.MaxDocument {
 		return nil, exit.New(exit.Usage, "the complete Brain JSON request must fit in 1 MiB")
@@ -94,6 +98,12 @@ func (r *brainRun) postMemory(cmd *cobra.Command, name string, body []byte) ([]b
 		switch {
 		case problem.Status == http.StatusConflict && problem.Code == "stale_comparison" && name == "capture":
 			return nil, errBrainComparison
+		case problem.Code == "invalid_evidence" || problem.Code == "evidence_required":
+			return nil, errBrainEvidence(problem)
+		case problem.Code == "rejected":
+			return nil, errBrainRejected(problem.Rejected)
+		case problem.Status == http.StatusBadRequest && problem.Code == "invalid_request" && name == "capture":
+			return nil, errBrainCaptureFields
 		case problem.Status == http.StatusBadRequest ||
 			(problem.Status == http.StatusUnprocessableEntity && problem.Code != "idempotency_key_reused"):
 			return nil, exit.New(exit.Usage, "Brain refused the "+name+" request; check the request fields")
