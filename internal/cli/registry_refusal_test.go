@@ -131,6 +131,22 @@ func TestNativeRegistryRefusalFromResolve(t *testing.T) {
 			exit.Blocked,
 		},
 		{
+			"held back by one in its folder",
+			"pending",
+			[]reasonFixture{{"code": "contains_pending", "path": "pr/lint/SKILL.md", "detail": "skill lint"}},
+			"hep: The skill pr is not approved yet in hepos Registry: a skill or agent inside its folder is not approved " +
+				"(skill lint), in pr/lint/SKILL.md. Ask a workspace owner or admin about that one, then run this command again.",
+			exit.Blocked,
+		},
+		{
+			"refused one in its folder",
+			"pending",
+			[]reasonFixture{{"code": "contains_refused", "path": "pr/lint/SKILL.md", "detail": "skill lint"}},
+			"hep: The skill pr is not approved yet in hepos Registry: a skill or agent inside its folder was refused " +
+				"(skill lint), in pr/lint/SKILL.md. Ask a workspace owner or admin if you need it.",
+			exit.Blocked,
+		},
+		{
 			"many reasons", "rejected",
 			[]reasonFixture{
 				{"code": "frontmatter_missing"},
