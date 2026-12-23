@@ -143,7 +143,11 @@ func (r *brainRun) promotionSource(cmd *cobra.Command, target, to, match string,
 		return brainclient.ErrResponse
 	}
 
-	if (match != "" && result.ETag != match) || (req.SourceRevision != 0 && req.SourceRevision != source.Revision) {
+	if match != "" && result.ETag != match {
+		return errBrainTagDiffers(target)
+	}
+
+	if req.SourceRevision != 0 && req.SourceRevision != source.Revision {
 		return errBrainMoved(target)
 	}
 

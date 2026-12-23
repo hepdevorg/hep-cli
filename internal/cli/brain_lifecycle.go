@@ -101,7 +101,7 @@ func (c *brainCommands) runLifecycle(cmd *cobra.Command, request brainLifecycle)
 
 		switch {
 		case stated && current.etag != request.match:
-			return errBrainMoved(request.target)
+			return errBrainTagDiffers(request.target)
 		case request.action == "restore" && current.State != "retired" && current.State != "suspended":
 			// Brain restores only these; asking would only lead to a refusal.
 			return exit.New(exit.Conflict, request.target+" is "+terminalText(current.State)+": restore brings "+
@@ -196,6 +196,10 @@ var brainLifecycleEffects = map[string]string{
 	"restore": "Restoring brings this retired item back; a restore that needs approval becomes a proposal.",
 }
 
+// brainRestoreSuspended is what restoring a suspended rule does.
+const brainRestoreSuspended = "Restoring asks a maintainer to put this suspended rule back in force; it " +
+	"becomes a proposal until they do."
+
 // confirmLifecycle shows the person the revision the change will name and
 // asks; no is the default.
 func (c *brainCommands) confirmLifecycle(cmd *cobra.Command, action string, item brainLifecycleTarget) error {
@@ -225,7 +229,12 @@ func (c *brainCommands) confirmLifecycle(cmd *cobra.Command, action string, item
 		more = fmt.Sprintf("%d more lines; ", len(lines)-brainPromptLines)
 	}
 
-	fmt.Fprintf(w, "\n  (%sfull text: hep brain show %s)\n%s\n", more, item.ID, brainLifecycleEffects[action])
+	effect := brainLifecycleEffects[action]
+	if action == "restore" && item.State == "suspended" {
+		effect = brainRestoreSuspended
+	}
+
+	fmt.Fprintf(w, "\n  (%sfull text: hep brain show %s)\n%s\n", more, item.ID, effect)
 
 	yes, err := c.env.confirm(cmd.Context(), w, strings.ToUpper(action[:1])+action[1:]+" this revision?")
 	if err != nil {

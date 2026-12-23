@@ -3,10 +3,12 @@ package cli_test
 import (
 	"bytes"
 	"context"
+	"errors"
 	"fmt"
 	"io"
 	"net/http"
 	"os"
+	"path/filepath"
 	"slices"
 	"strings"
 	"sync/atomic"
@@ -324,21 +326,134 @@ func TestBrainEditKeepsTheDraftOnEveryFailure(t *testing.T) {
 	}
 }
 
+// removeKeptDraft finds the draft hep says it kept, removes its private
+// directory and returns the draft's path.
+func removeKeptDraft(t *testing.T, stderr string) string {
+	t.Helper()
+
+	_, kept, found := strings.Cut(stderr, "your draft is in ")
+	if kept = strings.TrimSpace(kept); !found || filepath.Base(kept) != "draft.md" {
+		t.Fatalf("draft not kept: %q", stderr)
+	}
+
+	if err := os.RemoveAll(filepath.Dir(kept)); err != nil {
+		t.Error(err)
+	}
+
+	return kept
+}
+
 // requireKeptDraft checks the draft hep says it kept, then removes it.
 func requireKeptDraft(t *testing.T, stderr string) {
 	t.Helper()
 
-	_, kept, found := strings.Cut(stderr, "Your edited draft is in ")
-	kept = strings.TrimSuffix(strings.TrimSpace(kept), ".")
+	_, kept, _ := strings.Cut(stderr, "your draft is in ")
 
-	data, err := os.ReadFile(kept) //nolint:gosec // the path hep printed.
-	if !found || err != nil || !strings.Contains(string(data), "my careful edit") {
+	data, err := os.ReadFile(strings.TrimSpace(kept))
+	if err != nil || !strings.Contains(string(data), "my careful edit") {
 		t.Fatalf("draft not kept: %q (%v)", stderr, err)
 	}
 
-	if err := os.Remove(kept); err != nil {
-		t.Error(err)
+	removeKeptDraft(t, stderr)
+}
+
+// Review of hep-cli#202: a draft was lost before the save started, when the
+// editor failed after saving or the draft was over Brain's limit.
+func TestBrainEditKeepsTheDraftBeforeSaving(t *testing.T) {
+	t.Parallel()
+
+	for _, tc := range []struct {
+		name   string
+		editor func(context.Context, string, string) error
+	}{
+		{"editor fails after saving", func(ctx context.Context, editor, path string) error {
+			if err := editBrainWriting("---\ntitle: Refunds\n---\nmy careful edit\n")(ctx, editor, path); err != nil {
+				return err
+			}
+
+			return errors.New("editor exited 1")
+		}},
+		{"draft over the limit", editBrainWriting("---\ntitle: Refunds\n---\nmy careful edit\n" +
+			strings.Repeat("x", 1<<20))},
+	} {
+		t.Run(tc.name, func(t *testing.T) {
+			t.Parallel()
+
+			env := brainFixture(t, func(w http.ResponseWriter, r *http.Request) {
+				if r.Method != http.MethodGet {
+					t.Error("a draft that never left the editor was sent")
+				}
+
+				w.Header().Set("Content-Type", "text/markdown")
+				w.Header().Set("ETag", `"3"`)
+				fmt.Fprint(w, "---\ntitle: Refunds\n---\nold\n")
+			})
+			env.Source["EDITOR"] = "fixture-editor"
+			env.Terminal = func(any) bool { return true }
+			env.EditBrain = tc.editor
+
+			var out, stderr bytes.Buffer
+
+			env.Stdin, env.Stdout, env.Stderr = strings.NewReader(""), &out, &stderr
+			if code := cli.Execute(t.Context(), &env, []string{"brain", "--qa", "edit", revisionPath}); code == 0 {
+				t.Fatalf("a failed edit exited 0: %s", stderr.String())
+			}
+
+			requireKeptDraft(t, stderr.String())
+		})
 	}
+}
+
+// Review of hep-cli#202: a tag hep compares itself, such as today's "3" after
+// heads ship, was called a change to the entry.
+func TestBrainLocalTagMismatchNamesBothReasons(t *testing.T) {
+	t.Parallel()
+
+	var changes atomic.Int64
+
+	env := brainFixture(t, func(w http.ResponseWriter, r *http.Request) {
+		if r.Method != http.MethodGet {
+			changes.Add(1)
+		}
+
+		w.Header().Set("Content-Type", "application/json")
+		w.Header().Set("ETag", newerETag)
+
+		if strings.HasPrefix(r.URL.Path, "/v1/vault/teams/") {
+			fmt.Fprintf(w, `{"id":%q,"path":%q,"scope":{"path":"/teams/payments"},"revision":4,"head":%q,`+
+				`"document":"---\ntitle: Amounts\n---\nUse minor units.\n"}`, brainItemID, brainItemPath, newerHead)
+
+			return
+		}
+
+		fmt.Fprint(w, revisionItem(newerHead))
+	})
+
+	for _, args := range [][]string{
+		{"confirm", revisionPath, "--if-match", `"3"`},
+		{"promote", brainItemPath, "--to", "/company", "--stdin", "--if-match", `"4"`},
+	} {
+		_, stderr := brainExecute(t, env, brainPromote, exit.Conflict, args...)
+		if !strings.Contains(stderr, "doesn't match the current one") ||
+			!strings.Contains(stderr, "from before a Brain update") || strings.Contains(stderr, "withdrawn") {
+			t.Errorf("%v: %s", args, stderr)
+		}
+	}
+
+	if changes.Load() != 0 {
+		t.Errorf("%d changes sent", changes.Load())
+	}
+}
+
+// Review of hep-cli#202: Brain refuses a key with a space, and hep blamed the
+// revision tag.
+func TestBrainWriteRefusesAKeyWithASpace(t *testing.T) {
+	t.Parallel()
+
+	env := brainFixture(t, func(http.ResponseWriter, *http.Request) { t.Error("a refused key reached Brain") })
+
+	brainExecute(t, env, "note", exit.Usage, "write", revisionPath, "--idempotency-key", "my key",
+		"--if-match", `"3"`)
 }
 
 // Review of hep-cli#202: refusals that hep explained untruly.
@@ -351,9 +466,14 @@ func TestBrainRefusalsAreTrue(t *testing.T) {
 		args, want []string
 	}{
 		{
-			"tagged write whose id is another entry's", "exists", http.StatusConflict,
+			"tagged write whose id is another entry's", "id_mismatch", http.StatusConflict,
 			[]string{"write", revisionPath, "--if-match", `"3"`},
 			[]string{"id belongs to another entry", "nothing was saved"},
+		},
+		{
+			"tagged write over a withdrawn entry keeping its id", "exists", http.StatusConflict,
+			[]string{"write", revisionPath, "--if-match", `"3"`},
+			[]string{"Remove the id", "same --if-match", "nothing was saved"},
 		},
 		{
 			"restore of an entry that isn't retired", "stale_revision", http.StatusConflict,
@@ -429,14 +549,15 @@ func TestBrainWriteOverAWithdrawnEntry(t *testing.T) {
 			"with the entry",
 			fmt.Sprintf(`[{"item_id":%q,"path":%q,"revision":5,"state":"withdrawn"}]`, revisionID, revisionPath),
 			[]string{
-				"was withdrawn", "ID " + revisionID, "revision 5", "hep brain show " + revisionID,
+				"withdrawn, replaced or has expired", "ID " + revisionID, "revision 5",
+				"hep brain show " + revisionID, "hep brain restore " + revisionID,
 				"hep brain write " + revisionPath + " --if-match", "no id",
 			},
 		},
 		{
 			"without a usable entry",
 			`[{"item_id":"not an id","path":"/etc/../x","revision":0,"state":"x"}]`,
-			[]string{"was withdrawn", "hep brain write " + revisionPath + " --if-match", "no id"},
+			[]string{"withdrawn, replaced or has expired", "hep brain write " + revisionPath + " --if-match", "no id"},
 		},
 	} {
 		t.Run(tc.name, func(t *testing.T) {
@@ -509,6 +630,14 @@ func TestBrainLifecyclePromptShowsTheText(t *testing.T) {
 
 	state.Store(&retired)
 	brainExecute(t, env, "n\n", exit.OK, "restore", revisionID)
+
+	suspended := "suspended"
+	state.Store(&suspended)
+
+	_, stderr = brainExecute(t, env, "n\n", exit.OK, "restore", revisionID)
+	if !strings.Contains(stderr, "suspended rule back in force") || strings.Contains(stderr, "retired item") {
+		t.Errorf("suspended restore prompt: %s", stderr)
+	}
 }
 
 // Review of hep-cli#202: confirm --json lost the revision today's Brain

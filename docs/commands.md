@@ -338,12 +338,14 @@ overwrite a change you haven't seen:
   and `head` from newer Brain versions). The value is opaque, such as `"4"`
   today; pass it back unchanged with `--if-match`, with or without its quotes.
   `write --json` returns the new revision's `etag` too.
-- `edit` sends the revision it opened. If the save fails for any reason, your
-  edited draft is kept in a file and hep prints where.
+- `edit` sends the revision it opened. If anything fails once the editor has
+  opened (the editor, the draft or the save), hep keeps your draft and prints
+  where; it deletes the draft only once Brain has it or nothing changed.
 - `write` without `--if-match` only creates; to replace an entry, pass the
-  ETag you read. Where a personal entry was withdrawn, Brain refuses to create
-  a new one: read the withdrawn entry with `hep brain show ID`, then write
-  with its ETag in `--if-match` and no `id` in the document.
+  ETag you read. Where a personal entry was withdrawn, replaced or expired,
+  Brain refuses to create a new one: read that entry with `hep brain show ID`.
+  If it still holds, `hep brain restore ID`; to write something new anyway,
+  write with its ETag in `--if-match` and no `id` in the document.
 - `retire`, `confirm` and `restore` act on the revision you name with
   `--if-match`. In a terminal without it, hep shows the entry's revision and
   the start of its text, and asks; in scripts, `--if-match` is required.

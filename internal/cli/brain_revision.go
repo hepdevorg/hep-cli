@@ -4,7 +4,6 @@ import (
 	"errors"
 	"fmt"
 	"net/http"
-	"os"
 
 	brainclient "github.com/hepdevorg/hep-cli/pkg/brain"
 
@@ -31,6 +30,15 @@ func errBrainMoved(target string) error {
 		"withdrawn, or another entry is at that path now. Nothing was saved. Look at it with `hep brain show "+
 		target+" --revisions` (if hep finds nothing, it was withdrawn), then make your change again from its "+
 		"new ETag.")
+}
+
+// errBrainTagDiffers explains a tag hep compared with the entry's current one
+// before sending anything: either the entry changed, or the tag predates a
+// Brain update that changed the tag's form.
+func errBrainTagDiffers(target string) error {
+	return exit.New(exit.Conflict, "The tag you passed doesn't match the current one for "+target+", and "+
+		"nothing changed: the entry changed since you read it, or your tag is from before a Brain update. "+
+		"Read it again with `hep brain show "+target+"` and use the ETag it prints.")
 }
 
 // brainChangeError explains Brain's refusals of a change in plain words: what
@@ -61,10 +69,15 @@ func brainChangeError(err error, envName string, change brainChange) error {
 			"it changed since you read it. Nothing was saved. Look at it with `hep brain show "+target+"`.")
 	case problem.Code == "stale_revision", problem.Status == http.StatusPreconditionFailed && change.tagged:
 		return errBrainMoved(target)
-	case (problem.Code == "exists" || problem.Status == http.StatusPreconditionFailed) && change.tagged:
+	case problem.Code == "id_mismatch":
 		return exit.New(exit.Conflict, "Brain refused to save "+target+", and nothing was saved: the document's "+
 			"id belongs to another entry. Keep the id `hep brain cat "+target+"` shows, or remove it to save a "+
 			"new entry.")
+	case (problem.Code == "exists" || problem.Status == http.StatusPreconditionFailed) && change.tagged:
+		// Writing where an entry was withdrawn, with that entry's id left in.
+		return exit.New(exit.Conflict, "Brain refused to save "+target+", and nothing was saved: the document "+
+			"still carries the id of the entry that was there. Remove the id from its frontmatter and write "+
+			"again with the same --if-match.")
 	case problem.Code == "exists" || problem.Status == http.StatusPreconditionFailed:
 		return exit.New(exit.Conflict, "Brain refused to create "+target+", and nothing was saved: an entry is "+
 			"already there, or the document's id belongs to another entry. Without --if-match, write only "+
@@ -78,33 +91,15 @@ func brainChangeError(err error, envName string, change brainChange) error {
 // errBrainWithdrawn explains a create refused because an entry at target was
 // withdrawn, and how to create there anyway. Only checked fields are shown.
 func errBrainWithdrawn(target string, entry *brainclient.ProblemEntry) error {
-	show := "it by ID with `hep brain show <id>`"
-	about := ""
+	id, about := "<id>", ""
 
 	if entry != nil && brainclient.ValidID(entry.ItemID) && brainclient.ValidPath(entry.Path) && entry.Revision > 0 {
-		show = "it with `hep brain show " + entry.ItemID + "`"
+		id = entry.ItemID
 		about = fmt.Sprintf(" (ID %s, revision %d, %s)", entry.ItemID, entry.Revision, terminalText(entry.State))
 	}
 
-	return exit.New(exit.Conflict, "An entry at "+target+" was withdrawn"+about+", so Brain didn't create a new "+
-		"one there. Nothing was saved. To create there anyway, read "+show+", then run `hep brain write "+target+
-		" --if-match <its ETag>` with no id in the document.")
-}
-
-// keepBrainDraft saves an edit that didn't reach Brain, whatever stopped it,
-// so the person's work survives, and says where it is.
-func keepBrainDraft(failure error, draft []byte) error {
-	code := exit.CodeOf(failure)
-
-	file, err := os.CreateTemp("", "hep-brain-draft-*.md")
-	if err != nil {
-		return exit.New(code, failure.Error()+" hep couldn't keep your edited draft.")
-	}
-
-	_, writeErr := file.Write(draft)
-	if closeErr := file.Close(); writeErr != nil || closeErr != nil {
-		return exit.New(code, failure.Error()+" hep couldn't keep your edited draft.")
-	}
-
-	return exit.New(code, failure.Error()+" Your edited draft is in "+file.Name()+".")
+	return exit.New(exit.Conflict, "An entry at "+target+" was withdrawn, replaced or has expired"+about+", so "+
+		"Brain didn't create a new one there. Nothing was saved. Read it with `hep brain show "+id+"`. If its "+
+		"advice still holds, restore it with `hep brain restore "+id+"`; to write something new there anyway, "+
+		"run `hep brain write "+target+" --if-match <its ETag>` with no id in the document.")
 }

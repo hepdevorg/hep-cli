@@ -552,73 +552,97 @@ func (c *brainCommands) edit() *cobra.Command {
 				return err
 			}
 
-			if bytes.Equal(doc.Markdown, draft) {
-				return printBrainChange(cmd, false, "", "No changes.")
+			if bytes.Equal(doc.Markdown, draft.data) {
+				return errors.Join(printBrainChange(cmd, false, "", "No changes."), draft.discard())
 			}
 
 			// The edit names the revision it opened, sent back unchanged. Unless
 			// Brain took it, as a revision or a proposal, the draft is kept.
-			receipt, err := run.save(cmd, path, draft, "", doc.ETag)
+			receipt, err := run.save(cmd, path, draft.data, "", doc.ETag)
 			if _, proposal := errors.AsType[*brainclient.ProposalReceipt](err); err != nil && !proposal {
-				return keepBrainDraft(err, draft)
+				return draft.kept(err)
 			}
 
-			return printBrainSaved(cmd, receipt, err)
+			return errors.Join(printBrainSaved(cmd, receipt, err), draft.discard())
 		},
 	}
 }
 
-func (c *brainCommands) editDraft(ctx context.Context, editor string, original []byte) (_ []byte, err error) {
-	dir, err := os.MkdirTemp("", "hep-brain-*")
-	if err != nil {
-		return nil, exit.New(exit.Failure, "could not create a private Brain edit directory")
+// editedDraft is a person's edit in its private directory, kept until Brain
+// has taken it or nothing changed.
+type editedDraft struct {
+	data []byte
+	dir  string
+}
+
+const brainDraftFile = "draft.md"
+
+// kept adds to failure where the draft is: hep never deletes a draft Brain
+// hasn't taken.
+func (d editedDraft) kept(failure error) error {
+	return exit.New(exit.CodeOf(failure), strings.TrimSuffix(failure.Error(), ".")+"; your draft is in "+
+		filepath.Join(d.dir, brainDraftFile))
+}
+
+func (d editedDraft) discard() error {
+	if os.RemoveAll(d.dir) != nil {
+		return exit.New(exit.Failure, "could not remove the private Brain edit directory")
 	}
 
-	keep := false
+	return nil
+}
 
-	defer func() {
-		if !keep && os.RemoveAll(dir) != nil {
-			err = errors.Join(err, exit.New(exit.Failure, "could not remove the private Brain edit directory"))
-		}
-	}()
+// editDraft opens original in the editor in a private directory. Once the
+// editor has run, every failure keeps the directory and says where it is.
+func (c *brainCommands) editDraft(ctx context.Context, editor string, original []byte) (editedDraft, error) {
+	dir, err := os.MkdirTemp("", "hep-brain-*")
+	if err != nil {
+		return editedDraft{}, exit.New(exit.Failure, "could not create a private Brain edit directory")
+	}
+
+	draft := editedDraft{dir: dir}
 
 	root, err := os.OpenRoot(dir)
 	if err != nil {
-		return nil, exit.New(exit.Failure, "could not open the private Brain edit directory")
+		return editedDraft{}, errors.Join(exit.New(exit.Failure, "could not open the private Brain edit directory"),
+			draft.discard())
 	}
 	defer root.Close() //nolint:errcheck // Closing the directory handle does not change the draft.
 
-	const draft = "draft.md"
-	if err := root.WriteFile(draft, original, 0o600); err != nil {
-		return nil, exit.New(exit.Failure, "could not write the private Brain draft")
+	if err := root.WriteFile(brainDraftFile, original, 0o600); err != nil {
+		return editedDraft{}, errors.Join(exit.New(exit.Failure, "could not write the private Brain draft"),
+			draft.discard())
 	}
 
-	if err := c.env.EditBrain(ctx, editor, filepath.Join(dir, draft)); err != nil {
-		// The editor was cut off, for example by a closed terminal: what the
-		// person wrote is only there, in the draft or the editor's recovery copy.
+	if err := c.env.EditBrain(ctx, editor, filepath.Join(dir, brainDraftFile)); err != nil {
+		// Cut off, for example by a closed terminal, or failed after saving:
+		// what the person wrote is only there, or in the editor's recovery copy.
 		if ctx.Err() != nil {
-			keep = true
-
-			return nil, exit.New(exit.Interrupted, "nothing was written to Brain; your draft is in "+dir)
+			return editedDraft{}, draft.kept(exit.New(exit.Interrupted, "nothing was written to Brain"))
 		}
 
-		return nil, exit.New(exit.Failure, "the Brain editor did not complete; nothing was written")
+		return editedDraft{}, draft.kept(exit.New(exit.Failure,
+			"the Brain editor did not complete, and nothing was written to Brain"))
 	}
 
 	// Editors may replace the file when saving. Never follow a symlink or
 	// block opening a special file in place of the draft.
-	file, err := root.OpenFile(draft, os.O_RDONLY|syscall.O_NOFOLLOW|syscall.O_NONBLOCK, 0)
+	file, err := root.OpenFile(brainDraftFile, os.O_RDONLY|syscall.O_NOFOLLOW|syscall.O_NONBLOCK, 0)
 	if err != nil {
-		return nil, exit.New(exit.Failure, "could not reopen the private Brain draft")
+		return editedDraft{}, draft.kept(exit.New(exit.Failure, "could not reopen the private Brain draft"))
 	}
 	defer file.Close() //nolint:errcheck // The read-only file's read errors are checked.
 
 	info, err := file.Stat()
 	if err != nil || !info.Mode().IsRegular() {
-		return nil, exit.New(exit.Failure, "the Brain editor did not leave a regular draft file")
+		return editedDraft{}, draft.kept(exit.New(exit.Failure, "the Brain editor did not leave a regular draft file"))
 	}
 
-	return readBrainMarkdown(file)
+	if draft.data, err = readBrainMarkdown(file); err != nil {
+		return editedDraft{}, draft.kept(err)
+	}
+
+	return draft, nil
 }
 
 func (c *brainCommands) write() *cobra.Command {
@@ -634,7 +658,7 @@ func (c *brainCommands) write() *cobra.Command {
 			if cmd.Flags().Changed("idempotency-key") && !validBrainKey(key) {
 				return exit.New(
 					exit.Usage,
-					"--idempotency-key must have 1 to 255 printable ASCII characters without surrounding spaces",
+					"--idempotency-key must have 1 to 255 printable ASCII characters and no spaces",
 				)
 			}
 
@@ -687,12 +711,13 @@ func readBrainMarkdown(in io.Reader) ([]byte, error) {
 }
 
 func validBrainKey(key string) bool {
-	if len(key) == 0 || len(key) > 255 || strings.TrimSpace(key) != key {
+	if len(key) == 0 || len(key) > 255 {
 		return false
 	}
 
+	// Brain takes printable ASCII without spaces.
 	for _, c := range key {
-		if c < 0x20 || c > 0x7e {
+		if c <= 0x20 || c > 0x7e {
 			return false
 		}
 	}
