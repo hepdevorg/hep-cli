@@ -21,7 +21,6 @@ import (
 )
 
 const (
-	brainAsks       = "Which Brain project is this repository? (workspace Acme QA, qa)"
 	brainAsksScopes = "Include these Brain scopes"
 	brainConsole    = "https://app.brain.qa.hep.dev/brain/org"
 	keyUp           = "\x1b[A"
@@ -152,6 +151,11 @@ func (f *brainSetupFixture) serve(w http.ResponseWriter, r *http.Request) {
 	}
 }
 
+// asks is the project question, which names the checkout.
+func (f *brainSetupFixture) asks() string {
+	return "Which Brain project is " + f.path("hep-cli") + "? (workspace Acme QA, qa)"
+}
+
 // end waits for the command to exit with want and returns what it showed.
 func (s *screen) end(done <-chan int, want exit.Code) string {
 	s.t.Helper()
@@ -215,14 +219,14 @@ func TestBrainInitPicksTheMatchingProject(t *testing.T) {
 			term := f.openTTY()
 			done := term.start(f.fixture, "brain", "init")
 			term.expect("Reading the Brain projects you can use…")
-			term.expect(brainAsks)
+			term.expect(f.asks())
 			term.expect(c.shows)
 			term.expect("○ accounts")
 			term.expect("Create a project in the console")
 			term.expect("Skip for now")
 			f.untouched("a question")
 			term.keys(c.keys)
-			term.expect("✓ " + brainAsks + " " + c.want)
+			term.expect("✓ " + f.asks() + " " + c.want)
 			term.expect(brainAsksScopes)
 			f.untouched("the scope question")
 			term.keys(keyEnter)
@@ -246,7 +250,7 @@ func TestBrainInitWithoutAMatchSuggestsNothing(t *testing.T) {
 
 	term := f.openTTY()
 	done := term.start(f.fixture, "brain", "init")
-	term.expect(brainAsks)
+	term.expect(f.asks())
 	term.expect("↑/↓ choose · enter confirm · q cancel")
 
 	if strings.Contains(term.seen, "◉") || strings.Contains(term.seen, "the name of") {
@@ -301,7 +305,7 @@ func TestBrainInitWithoutAPick(t *testing.T) {
 
 			term := f.openTTY()
 			done := term.start(f.fixture, "brain", "init")
-			term.expect(brainAsks)
+			term.expect(f.asks())
 			term.expect("enter confirm · q cancel")
 			term.keys(c.keys)
 
@@ -574,9 +578,9 @@ func TestInstallOffersBrainProjects(t *testing.T) {
 	}
 
 	install(exit.OK, offer, "n", "✗ "+offer)
-	install(exit.OK, "with workspace Acme QA, qa?", "y", brainAsks, "", "enter confirm", keyUp+keyEnter,
+	install(exit.OK, "with workspace Acme QA, qa?", "y", f.asks(), "", "enter confirm", keyUp+keyEnter,
 		"hep: skipped; to set up Brain here later, run `hep brain init --env qa`")
-	install(exit.OK, offer, "y", brainAsks, "", "enter confirm", "q", "hep: cancelled; Brain was not set up here")
+	install(exit.OK, offer, "y", f.asks(), "", "enter confirm", "q", "hep: cancelled; Brain was not set up here")
 	install(exit.Interrupted, offer, "\x03", "hep: interrupted")
 
 	f.scopes = http.StatusBadGateway
@@ -592,7 +596,7 @@ func TestInstallOffersBrainProjects(t *testing.T) {
 	done := term.start(f.fixture, "install", "gateway", "--harness", "claude-code")
 	term.expect(offer)
 	term.keys("y")
-	term.expect(brainAsks)
+	term.expect(f.asks())
 	term.expect("enter confirm")
 	term.keys("1" + keyEnter)
 	term.expect(brainAsksScopes)
@@ -627,4 +631,149 @@ func TestInstallOffersNoBrainSignedOut(t *testing.T) {
 	}
 
 	f.untouched("a signed-out install")
+}
+
+// TestBrainInitKeepsThePersonalFile: a .brain.local.yaml without .brain.yaml,
+// the person's own or from a setup that stopped between its writes, stays as it
+// is and the setup completes.
+func TestBrainInitKeepsThePersonalFile(t *testing.T) {
+	t.Parallel()
+
+	const ignored = "/.brain.local.yaml\n/CLAUDE.local.md\n"
+
+	for name, c := range map[string]struct{ ignore, personal string }{
+		"own":                {"", "# mine\ninclude: [{scope: /me}]\n"},
+		"stopped before it":  {ignored, ""},
+		"stopped after it":   {ignored, "include:\n    - scope: /teams/payments\nversion: 1\n"},
+		"empty and ignoring": {"secrets\n" + ignored, "\n"},
+	} {
+		t.Run(name, func(t *testing.T) {
+			t.Parallel()
+
+			const keeps = "hep keeps your .brain.local.yaml as it is, so personal scopes you tick here are not added to it."
+
+			f := newBrainSetup(t, "hep-cli")
+			f.login()
+
+			if c.ignore != "" {
+				f.write("hep-cli/.gitignore", c.ignore)
+			}
+
+			if c.personal != "" {
+				f.write("hep-cli/.brain.local.yaml", c.personal)
+			}
+
+			f.terminal = true
+
+			// A cancel at the last question leaves everything as it was.
+			before := f.snapshot()
+			if _, stderr, code := f.run("\nq\n", "brain", "init"); code != 0 {
+				t.Fatalf("cancel: exit %d:\n%s", code, stderr)
+			}
+
+			assertSame(t, before, f.snapshot(), "a cancelled setup")
+
+			_, stderr, code := f.run("\n\n", "brain", "init")
+			if code != 0 {
+				t.Fatalf("exit %d:\n%s", code, stderr)
+			}
+
+			f.selected("hep-cli")
+
+			said := strings.Index(stderr, keeps)
+			if (said >= 0) != (c.personal != "") || said > strings.Index(stderr, f.asks()) {
+				t.Errorf("what hep keeps, before the first question:\n%s", stderr)
+			}
+
+			if got := f.read("hep-cli/.brain.local.yaml"); c.personal != "" && got != c.personal {
+				t.Errorf(".brain.local.yaml = %q", got)
+			}
+
+			if got := f.read("hep-cli/.gitignore"); strings.Count(got, ignored) != 1 {
+				t.Errorf(".gitignore = %q", got)
+			}
+		})
+	}
+}
+
+// TestBrainInitUnusablePersonalFile: hep says so before it writes anything.
+func TestBrainInitUnusablePersonalFile(t *testing.T) {
+	t.Parallel()
+
+	f := newBrainSetup(t, "hep-cli")
+	f.login()
+	f.write("hep-cli/.brain.local.yaml", "include: [{scope: /projects/other}]\n")
+
+	f.terminal = true
+
+	_, stderr, code := f.run("\n\n", "brain", "init")
+	if code != int(exit.Usage) || !strings.Contains(stderr, "invalid .brain.local.yaml") {
+		t.Errorf("exit %d:\n%s", code, stderr)
+	}
+
+	if f.exists("hep-cli/.gitignore") || f.exists("hep-cli/.brain.yaml") {
+		t.Error("hep wrote files the sync cannot use")
+	}
+}
+
+// TestBrainInitIgnoresDigitsInLongLists: 12 is not row 1, then row 2.
+func TestBrainInitIgnoresDigitsInLongLists(t *testing.T) {
+	t.Parallel()
+
+	f := newBrainSetup(t)
+	for i := range 25 {
+		f.projects = append(f.projects, fmt.Sprintf("p%02d", i))
+	}
+
+	f.login()
+
+	term := f.openTTY()
+	done := term.start(f.fixture, "brain", "init")
+	term.expect(f.asks())
+	term.expect("enter confirm · q cancel")
+	term.keys("12" + keyEnter)
+	term.expect("Choose a project, or q to cancel.")
+	term.keys("q")
+	term.end(done, exit.OK)
+	f.untouched("a cancelled pick")
+}
+
+// TestBrainInitSaysItIsReading: before the credential store, which may be slow.
+func TestBrainInitSaysItIsReading(t *testing.T) {
+	t.Parallel()
+
+	f := newBrainSetup(t, "hep-cli")
+	f.login()
+
+	shown := make(chan struct{})
+	f.onRingGet = func(string) {
+		select {
+		case <-shown:
+		case <-time.After(15 * time.Second):
+		}
+	}
+
+	term := f.openTTY()
+	done := term.start(f.fixture, "brain", "init")
+	term.expect("Reading the Brain projects you can use…")
+	close(shown)
+	term.expect("enter confirm · q cancel")
+	term.keys("q")
+	term.end(done, exit.OK)
+}
+
+// TestInstallWaitsShortlyForBrain: an install ends soon when Brain hangs.
+func TestInstallWaitsShortlyForBrain(t *testing.T) {
+	t.Parallel()
+
+	f := newBrainSetup(t, "hep-cli")
+	f.login()
+	f.mustRun("", "install", "gateway", "--yes", "--harness", "claude-code")
+
+	f.hang = true
+	term := f.openTTY()
+	done := term.start(f.fixture, "install", "gateway", "--harness", "claude-code")
+	term.expect("Reading the Brain projects you can use…")
+	term.expect("Brain did not answer in time")
+	term.end(done, exit.OK)
 }

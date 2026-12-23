@@ -475,13 +475,22 @@ or digit. No remote is required. Brain must resolve both the project and
 `/company` before `init` writes `.brain.yaml`.
 
 In a terminal, `hep brain init` without `--project` reads the projects you can use
-and asks which one this repository is, naming the workspace and the environment. A
+and asks which one this repository is, naming the checkout's path, the workspace and
+the environment. A
 project named exactly like the checkout directory or its `origin` comes first, ticked,
 with the reason beside it. Otherwise nothing is ticked. You can also choose "Create a
 project in the console", which shows the page and opens it if hep has a browser here,
 or "Skip for now". Next, `init` asks which [scopes](#hep-install) to include, writes the
 files and syncs. It writes nothing before your last answer. If the sync fails, the
-error names the files it wrote and the command that finishes the job.
+error names the files it wrote and the command that finishes the job. If you skip,
+cancel with `q` or choose to create a project, it writes nothing and still exits 0, so
+check for `.brain.yaml` before a next step that needs it.
+
+If the checkout already has a `.brain.local.yaml`, for example from a setup that was
+stopped, hep keeps it as it is and doesn't add the personal scopes you tick.
+
+A script that runs in a terminal gets the questions too, and waits for an answer. Pass
+`--project` there.
 
 Without a terminal, or with `--json`, `init` asks nothing and doesn't sync. Without
 `--project` it takes the project named like the checkout directory, else the one
@@ -1295,19 +1304,19 @@ prompt), one for each picked product in picker order except the Registry (withou
 `hep install` skips it; use `hep install registry --agent ...`), all read and checked before any product runs.
 
 The pickers (products, harnesses, omp profiles, Registry entries, Brain scopes) take keys:
-↑/↓ or `j`/`k` move, space or a row's number (1–9) toggles it, `a` ticks every row (or unticks them
+↑/↓ or `j`/`k` move, space or a row's number (in a list of up to 9) toggles it, `a` ticks every row (or unticks them
 all), Enter confirms, `q` or Esc cancels and Ctrl+C interrupts the whole command (exit 130). The row
 under the cursor shows its note, such as how to sign in. Yes/no questions ("Write these changes?")
 answer to `y` or `n`, or ←/→ then Enter; Enter alone answers no. With stderr redirected or
 `TERM=dumb`, a picker lists numbered rows instead and reads the numbers to toggle as a line, and a
 yes/no question reads `y` from a line (`[y/N]`).
 
-Where you choose one row, as for the Brain project, ↑/↓ or a row's number (1–9) chooses it and Enter
+Where you choose one row, as for the Brain project, ↑/↓ or a row's number (in a list of up to 9) chooses it and Enter
 confirms; the numbered list takes one number.
 
 In a terminal (without `--yes` or `--dry-run`), once the products are installed, `hep install`
 also offers hepos Brain for the Git checkout you run it in when that has no `.brain.yaml`. It reads the
-projects you can use, and if it can't, says why and what to do; the install still succeeds. Then it asks
+projects you can use for up to 5 seconds, and if it can't, says why and what to do; the install still succeeds. Then it asks
 "Initialize hep brain in" the checkout (naming the workspace and the environment), then which
 [Brain project](#brain-instructions) the repository is, then lists the scopes Brain resolves for that project
 (company, division, team, project, person), all ticked. Of the ones you keep, the project and

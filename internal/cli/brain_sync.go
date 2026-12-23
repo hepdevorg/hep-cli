@@ -88,6 +88,15 @@ func (c *brainCommands) initCheckout(
 		return nil, err
 	}
 
+	if ask != nil {
+		// Before anything that can take a while.
+		fmt.Fprintln(ask.w, "Reading the Brain projects you can use…")
+
+		if ask.personal, err = checkout.read(brainLocalConfig); err != nil {
+			return nil, err
+		}
+	}
+
 	ctx := cmd.Context()
 	given := cmd.Flags().Changed("project")
 	names := []brainSlug{{slug: project}}
@@ -128,6 +137,11 @@ func (c *brainCommands) initCheckout(
 	scopes := []string{"/projects/" + project, "/company"}
 
 	if ask != nil {
+		// A personal file the sync would refuse is refused before writing.
+		if err = ask.checkPersonal(project); err != nil {
+			return nil, err
+		}
+
 		offered := slices.DeleteFunc(slices.Clone(chain), func(scope string) bool {
 			return !brainScopePath(scope, project, true)
 		})
@@ -144,6 +158,15 @@ func (c *brainCommands) initCheckout(
 
 		if err = checkout.unselected(); err != nil {
 			return nil, err
+		}
+
+		personal, err := checkout.read(brainLocalConfig)
+		if err != nil {
+			return nil, err
+		}
+
+		if personal.exists != ask.personal.exists {
+			return nil, errBrainChanged
 		}
 	}
 
@@ -166,7 +189,8 @@ func (c *brainCommands) initCheckout(
 		written = append(written, brainIgnoreFile)
 	}
 
-	if len(personal) > 0 {
+	// The person's own file, or one an unfinished setup left, stays as it is.
+	if len(personal) > 0 && !ask.personal.exists {
 		if err = writeBrainPersonal(checkout, personal); err != nil {
 			return nil, err
 		}

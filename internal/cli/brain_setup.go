@@ -21,13 +21,16 @@ import (
 
 // BrainHooks replaces the limits of a hepos Brain setup in tests.
 type BrainHooks struct {
-	// ProjectsWait replaces brainProjectsWait.
+	// ProjectsWait replaces brainProjectsWait and brainOfferWait.
 	ProjectsWait time.Duration
 }
 
 const (
 	// brainProjectsWait is how long reading the projects may take.
 	brainProjectsWait = 20 * time.Second
+	// brainOfferWait is brainProjectsWait at the end of an install, which the
+	// person did not run for Brain.
+	brainOfferWait = 5 * time.Second
 	// brainNamedProjects is how many projects an error message names.
 	brainNamedProjects = 20
 )
@@ -111,10 +114,19 @@ func (c *brainCommands) setUp(cmd *cobra.Command, offer bool) error {
 
 // brainQuestions are what a setup in a terminal asks, on w.
 type brainQuestions struct {
-	c     *brainCommands
-	cmd   *cobra.Command
-	w     io.Writer
-	offer bool
+	c   *brainCommands
+	cmd *cobra.Command
+	w   io.Writer
+	// personal is the checkout's personal selection file before the questions.
+	personal brainCheckoutFile
+	offer    bool
+}
+
+// checkPersonal refuses a personal selection file no sync of project can use.
+func (q *brainQuestions) checkPersonal(project string) error {
+	var output string
+
+	return applyBrainPersonal(q.personal.bytes, brainLocalConfig, &brainclient.RenderRequest{Project: project}, &output)
 }
 
 // project asks which of the projects the person can read the checkout at root
@@ -124,14 +136,21 @@ func (q *brainQuestions) project(run *brainRun, root string, names []brainSlug) 
 	console := run.profile.BrainConsole + "/brain/org"
 	initCommand := "`hep brain init --env " + run.profile.Name + "`"
 
-	fmt.Fprintln(q.w, "Reading the Brain projects you can use…")
+	wait := brainProjectsWait
+	if q.offer {
+		wait = brainOfferWait
+	}
 
-	projects, err := q.c.projects(ctx, run)
+	// Naming the workspace takes what is left of the wait.
+	reading, cancel := context.WithTimeout(ctx, wait)
+	defer cancel()
+
+	projects, err := q.c.projects(ctx, run, wait)
 	if err != nil {
 		return "", err
 	}
 
-	place := q.c.place(ctx, run)
+	place := q.c.place(reading, run)
 
 	if err = ctx.Err(); err != nil {
 		return "", err
@@ -140,6 +159,11 @@ func (q *brainQuestions) project(run *brainRun, root string, names []brainSlug) 
 	if len(projects) == 0 {
 		return "", exit.New(exit.NotFound, "you can read no Brain project in "+place+"; create one at "+console+
 			" or ask a workspace admin for access")
+	}
+
+	if q.personal.exists {
+		fmt.Fprintln(q.w, "hep keeps your "+brainLocalConfig+" as it is, so personal scopes you tick here are not "+
+			"added to it.")
 	}
 
 	if q.offer {
@@ -154,7 +178,7 @@ func (q *brainQuestions) project(run *brainRun, root string, names []brainSlug) 
 	}
 
 	s := &multiSelect{
-		title: "Which Brain project is this repository? (" + place + ")", noun: "project", one: true,
+		title: "Which Brain project is " + terminalText(root) + "? (" + place + ")", noun: "project", one: true,
 		cancelled: errBrainCancelled, choices: make([]choice, 0, len(projects)+2),
 	}
 
@@ -204,8 +228,13 @@ func (q *brainQuestions) scopes(offered []string) ([]string, error) {
 		return nil, exit.New(exit.NotFound, "Brain offers no scopes for this checkout")
 	}
 
+	title := "Include these Brain scopes (personal ones only in your gitignored .brain.local.yaml):"
+	if q.personal.exists {
+		title = "Include these Brain scopes (personal ones are not added to your .brain.local.yaml):"
+	}
+
 	s := &multiSelect{
-		title:     "Include these Brain scopes (personal ones only in your gitignored .brain.local.yaml):",
+		title:     title,
 		noun:      "scope",
 		choices:   make([]choice, len(offered)),
 		cancelled: errBrainCancelled,
@@ -253,9 +282,8 @@ func (c *brainCommands) place(ctx context.Context, run *brainRun) string {
 }
 
 // projects are the slugs of the Brain projects the credential of run can
-// read, sorted. What is not a slug is left out: no checkout can select it.
-func (c *brainCommands) projects(ctx context.Context, run *brainRun) ([]string, error) {
-	wait := brainProjectsWait
+// read, sorted, unless reading them takes longer than wait. What is not a slug is left out: no checkout can select it.
+func (c *brainCommands) projects(ctx context.Context, run *brainRun, wait time.Duration) ([]string, error) {
 	if hooks := c.env.Brain; hooks != nil && hooks.ProjectsWait > 0 {
 		wait = hooks.ProjectsWait
 	}
@@ -342,7 +370,7 @@ func (c *brainCommands) unknownProject(ctx context.Context, run *brainRun, names
 		failure.message = "Brain has no project " + strings.Join(slugs, " or ") + " you can read"
 	}
 
-	projects, err := c.projects(ctx, run)
+	projects, err := c.projects(ctx, run, brainProjectsWait)
 
 	switch {
 	case ctx.Err() != nil:

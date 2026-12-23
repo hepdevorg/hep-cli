@@ -414,7 +414,8 @@ func (m *pickModel) key(key string) tea.Cmd {
 
 		return m.finish(m.s.cancel())
 	default:
-		if n, err := strconv.Atoi(key); err == nil && n >= 1 && n <= last+1 {
+		// With more than 9 rows a digit may be the first of two.
+		if n, err := strconv.Atoi(key); err == nil && n >= 1 && n <= last+1 && last < 9 {
 			m.cursor = n - 1
 			if !m.s.one {
 				m.toggle(m.cursor)

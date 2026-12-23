@@ -1019,7 +1019,7 @@ func TestClaudeInstallOffersBrain(t *testing.T) {
 	done := term.start(f, "install", "gateway", "--auth", "key", "--harness", "claude-code")
 	term.expect("Initialize hep brain in")
 	term.keys("y")
-	term.expect("Which Brain project is this repository?")
+	term.expect("Which Brain project is")
 	term.keys(keyEnter)
 	term.expect("Include these Brain scopes")
 	term.keys("\x03")
