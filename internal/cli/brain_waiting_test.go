@@ -13,6 +13,7 @@ import (
 const (
 	waitingEntryID    = "00000000-0000-7000-8000-0000000000a1"
 	waitingProposalID = "00000000-0000-7000-8000-0000000000b2"
+	waitingLaterID    = "00000000-0000-7000-8000-0000000000d4"
 )
 
 // The last word belongs to people (brains#90): hep lists what waits for a
@@ -52,7 +53,13 @@ func TestBrainWaitingListsWhyAndWhereToDecide(t *testing.T) {
 		fmt.Fprintf(w, `{"items":[{"type":"proposal","id":%q,"path":"/company/learnings/oxlint.md","scope_id":%q,`+
 			`"kind":"learning","action":"create","state":"pending","created_at":"2026-12-23T11:00:00Z",`+
 			`"objections":0,"evidence":0,"rejected_before":false,"why":"approvals",`+
-			`"console_url":"javascript:alert(1)"}]}`, waitingProposalID, waitingEntryID)
+			`"console_url":"javascript:alert(1)"},`+
+			// A type and action newer than hep, and a link hiding terminal controls.
+			`{"type":"suggestion","id":%q,"path":"/company/learnings/later.md","scope_id":%q,"kind":"learning",`+
+			`"action":"rename","state":"waiting","created_at":"2026-12-23T12:00:00Z","objections":0,"evidence":0,`+
+			`"rejected_before":false,"why":"older_version",`+
+			`"console_url":"https://app.qa.hep.dev/brain/vault?review=1&id=\u009b31m\u202e"}]}`,
+			waitingProposalID, waitingEntryID, waitingLaterID, waitingEntryID)
 	})
 
 	out, _ := brainExecute(t, env, "", exit.OK, "waiting", "--kind", "decision", "--action", "create")
@@ -64,14 +71,18 @@ func TestBrainWaitingListsWhyAndWhereToDecide(t *testing.T) {
 		waitingProposalID + "  create learning proposed change  /company/learnings/oxlint.md (pending)",
 		"Waiting because it waits for approvals.",
 		"Decide in the Brain console (Brain gave no link).",
-		"hep never decides. An owner or admin decides each one in the Brain console.",
+		waitingLaterID + "  change learning item  /company/learnings/later.md (waiting)",
+		"Waiting because it hasn't been compared with the entry now in force.",
+		"hep never decides. People decide in the Brain console: a workspace owner or admin for any of these, " +
+			"and maintainers for proposed changes.",
 	} {
 		if !strings.Contains(out, want) {
 			t.Errorf("output lacks %q:\n%s", want, out)
 		}
 	}
 
-	if strings.Contains(out, "\x1b") || strings.Contains(out, "javascript:") {
+	if strings.Contains(out, "\x1b") || strings.Contains(out, "javascript:") || strings.Contains(out, "\u009b") ||
+		strings.Contains(out, "\u202e") || strings.Count(out, "Brain gave no link") != 2 {
 		t.Errorf("printed a control character or an unsafe link:\n%s", out)
 	}
 
@@ -104,6 +115,11 @@ func TestBrainWaitingEmptyUnknownAndInvalid(t *testing.T) {
 
 	if out, _ := brainExecute(t, env, "", exit.OK, "waiting"); !strings.Contains(out, "Nothing waits for a person") {
 		t.Errorf("empty list: %s", out)
+	}
+
+	if out, _ := brainExecute(t, env, "", exit.OK, "waiting", "--kind", "decision"); !strings.Contains(out,
+		"Nothing that matches these filters") {
+		t.Errorf("empty filtered list: %s", out)
 	}
 
 	// A Brain from before brains#90 has no list: say where to look instead.

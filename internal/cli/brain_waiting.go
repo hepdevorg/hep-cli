@@ -38,7 +38,7 @@ type brainWaitingItem struct {
 var brainWaitingWhy = map[string]string{
 	"uses":              "agents haven't used it enough yet",
 	"objection":         "it has an open objection",
-	"older_version":     "it is based on an older version of the entry it replaces",
+	"older_version":     "it hasn't been compared with the entry now in force",
 	"replaces_decided":  "it would replace an entry a person decided",
 	"disputed_decision": "a person decided it, and somebody disputes it",
 	"approvals":         "it waits for approvals",
@@ -48,7 +48,10 @@ var brainWaitingWhy = map[string]string{
 }
 
 // brainNeverDecides is said with every list: hep only shows what waits.
-const brainNeverDecides = "hep never decides. An owner or admin decides each one in the Brain console."
+// Owners and admins have the last word on all of it; maintainers also decide
+// proposed changes (ADR 0005).
+const brainNeverDecides = "hep never decides. People decide in the Brain console: a workspace owner or admin " +
+	"for any of these, and maintainers for proposed changes."
 
 func (c *brainCommands) waiting() *cobra.Command {
 	var action, kind string
@@ -57,7 +60,8 @@ func (c *brainCommands) waiting() *cobra.Command {
 		Use:   "waiting",
 		Short: "List what waits for a person to decide, why, and where to decide it",
 		Long: "List the shared entries and proposed changes that wait for a person, why each isn't accepted yet, " +
-			"and the console link to decide it. hep never decides: an owner or admin decides in the Brain console.",
+			"and the console link to decide it. hep never decides: people decide in the Brain console, a " +
+			"workspace owner or admin for any of these and maintainers for proposed changes.",
 		Args: noArgs,
 		RunE: func(cmd *cobra.Command, _ []string) error {
 			query := url.Values{"pending": {"1"}}
@@ -93,6 +97,10 @@ func (c *brainCommands) waiting() *cobra.Command {
 				return err
 			}
 
+			if jsonOutput(cmd) {
+				return printJSON(cmd, map[string][]json.RawMessage{"items": entries})
+			}
+
 			items := make([]brainWaitingItem, len(entries))
 			for i, entry := range entries {
 				if items[i], err = readBrainWaiting(entry); err != nil {
@@ -100,11 +108,7 @@ func (c *brainCommands) waiting() *cobra.Command {
 				}
 			}
 
-			if jsonOutput(cmd) {
-				return printJSON(cmd, map[string][]json.RawMessage{"items": entries})
-			}
-
-			return printBrainWaiting(cmd, items)
+			return printBrainWaiting(cmd, items, action != "" || kind != "")
 		},
 	}
 	cmd.Flags().StringVar(&action, "action", "", "Only create, update, delete or confirm")
@@ -116,13 +120,7 @@ func (c *brainCommands) waiting() *cobra.Command {
 func readBrainWaiting(data json.RawMessage) (brainWaitingItem, error) {
 	var item brainWaitingItem
 	if sonic.Unmarshal(data, &item) != nil || !brainclient.ValidID(item.ID) || !brainclient.ValidPath(item.Path) ||
-		(item.Type != "entry" && item.Type != "proposal") || item.Objections < 0 || item.Evidence < 0 {
-		return item, brainclient.ErrResponse
-	}
-
-	switch item.Action {
-	case "create", "update", "delete", "confirm":
-	default:
+		item.Objections < 0 || item.Evidence < 0 {
 		return item, brainclient.ErrResponse
 	}
 
@@ -134,17 +132,22 @@ func readBrainWaiting(data json.RawMessage) (brainWaitingItem, error) {
 func brainConsoleLink(raw string) (string, bool) {
 	link, err := url.Parse(raw)
 	if err != nil || link.Scheme != "https" || link.Host == "" || link.User != nil || len(raw) > 2048 ||
-		strings.ContainsFunc(raw, func(r rune) bool { return r <= ' ' || r == 0x7f }) {
+		strings.ContainsFunc(raw, func(r rune) bool { return r <= ' ' || r > '~' }) {
 		return "", false
 	}
 
 	return raw, true
 }
 
-func printBrainWaiting(cmd *cobra.Command, items []brainWaitingItem) error {
+func printBrainWaiting(cmd *cobra.Command, items []brainWaitingItem, filtered bool) error {
 	out := bufio.NewWriter(cmd.OutOrStdout())
 
-	if len(items) == 0 {
+	switch {
+	case len(items) == 0 && filtered:
+		fmt.Fprintln(out, "Nothing that matches these filters waits for a person to decide.")
+
+		return out.Flush()
+	case len(items) == 0:
 		fmt.Fprintln(out, "Nothing waits for a person to decide.")
 
 		return out.Flush()
@@ -153,12 +156,20 @@ func printBrainWaiting(cmd *cobra.Command, items []brainWaitingItem) error {
 	for i := range items {
 		item := &items[i]
 
-		what := "entry"
-		if item.Type == "proposal" {
-			what = "proposed change"
+		// A type or action newer than hep is still listed, in general words.
+		what := map[string]string{"entry": "entry", "proposal": "proposed change"}[item.Type]
+		if what == "" {
+			what = "item"
 		}
 
-		fmt.Fprintf(out, "%s  %s %s %s  %s (%s)\n", item.ID, item.Action, terminalText(item.Kind), what,
+		action := item.Action
+		switch action {
+		case "create", "update", "delete", "confirm":
+		default:
+			action = "change"
+		}
+
+		fmt.Fprintf(out, "%s  %s %s %s  %s (%s)\n", item.ID, action, terminalText(item.Kind), what,
 			terminalText(first(strings.TrimSpace(item.Title), item.Path)), terminalText(item.State))
 
 		why, known := brainWaitingWhy[item.Why]
