@@ -94,6 +94,13 @@ export function pluginID(provider: string): string {
   return `hepos.gateway.${provider}`;
 }
 
+const nothing = { type: "object", additionalProperties: false } as const;
+
+/** What other parts of OpenCode can ask this plugin: `list` lists the models again. hep-plugin calls it by these names. */
+export function listRpc(provider: string) {
+  return { id: pluginID(provider), methods: { list: { input: nothing, output: nothing } }, events: {} } as const;
+}
+
 const profile = loadProfile(new URL("./profile.json", import.meta.url));
 const plugin: Plugin.Plugin = {
   id: pluginID(profile.provider),
@@ -661,6 +668,19 @@ export async function setup(ctx: Plugin.Context, gateway: Gateway, options: Setu
 
     return running;
   };
+
+  // The panel of hep-plugin asks for a new list when it opens and on refresh: models added in the workspace show at
+  // once, without a new session. It answers when that listing has ended, also one that failed: status_file says how it
+  // went. Everything else works without this method.
+  await ctx.rpc
+    .register(listRpc(id), {
+      list: async () => {
+        await sync();
+
+        return {};
+      },
+    })
+    .catch(() => undefined);
 
   // Sign-ins of removed accounts being revoked, which stopping waits for.
   const removals = new Set<Promise<void>>();
