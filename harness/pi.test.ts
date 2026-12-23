@@ -255,26 +255,65 @@ void test("an ended sign-in and spent money read as sentences, whichever body th
     `${String(status)} ${JSON.stringify({ error, ...problem(status, detail) })}`;
 
   const page = "Plans & budgets: https://app.test.hep.dev/?section=analytics&view=plans";
-  const ended = "Your hepos sign-in has ended. Run /login hep-qa.";
+  const ended = "Your hepos sign-in has ended. Run /login hep-qa. (request r1)";
   const credits = "This workspace is out of credits. Ask a workspace owner or admin to add credits in hepos Gateway.";
   const budget = "This workspace is out of budget: it reached its spending limit.";
 
   for (const [text, want] of [
     [older(401, "credential is not authorized"), ended],
-    [chat(401, { message: "Sign in again.", type: "authentication_error", code: "invalid_api_key" }), ended],
-    [messages(401, "credential is not authorized", { message: "Sign in again.", type: "authentication_error" }), ended],
+    [older(401, "workspace API token required"), ended],
+    [older(401, "admission is no longer authorized"), ended],
+    [
+      chat(401, {
+        message: "Sign in again.",
+        type: "authentication_error",
+        code: "invalid_api_key",
+        hepos_code: "sign_in_ended",
+        request_id: "r1",
+      }),
+      ended,
+    ],
+    // Known by its marker, whatever words the Gateway comes to use beside it.
+    [
+      messages(401, "new words", {
+        message: "Sign in again.",
+        type: "authentication_error",
+        hepos_code: "sign_in_ended",
+        request_id: "r1",
+      }),
+      ended,
+    ],
     [
       older(402, "workspace credit balance exhausted"),
-      `This workspace is out of credits. Ask a workspace owner or admin to add some. ${page}`,
+      `This workspace is out of credits. Ask a workspace owner or admin to add some. ${page} (request r1)`,
     ],
-    [chat(402, { message: credits, type: "insufficient_quota", code: "credit_balance_exhausted" }), `${credits} ${page}`],
-    [messages(402, "workspace credit balance exhausted", { message: credits, type: "billing_error" }), `${credits} ${page}`],
+    [
+      chat(402, {
+        message: credits,
+        type: "insufficient_quota",
+        code: "credit_balance_exhausted",
+        hepos_code: "workspace_credits_exhausted",
+        request_id: "r1",
+      }),
+      `${credits} ${page} (request r1)`,
+    ],
+    [
+      messages(402, "new words", { message: credits, type: "billing_error", hepos_code: "workspace_credits_exhausted" }),
+      `${credits} ${page} (request r1)`,
+    ],
     [
       older(429, "workspace settled spending budget exceeded"),
-      `You are out of budget in this workspace. Wait until it resets, or ask a workspace owner or admin to raise it. ${page}`,
+      `You are out of budget in this workspace. Wait until it resets, or ask a workspace owner or admin to raise it. ${page} (request r1)`,
     ],
-    [chat(429, { message: budget, type: "usage_limit_reached", code: "spend_limit_reached" }), `${budget} ${page}`],
-    [messages(429, "workspace settled spending budget exceeded", { message: budget, type: "rate_limit_error" }), `${budget} ${page}`],
+    [
+      chat(429, { message: budget, type: "usage_limit_reached", code: "spend_limit_reached", hepos_code: "workspace_budget_reached" }),
+      `${budget} ${page}`,
+    ],
+    // A request ID is cleaned and bounded.
+    [
+      chat(429, { message: budget, hepos_code: "workspace_budget_reached", request_id: `\u001B[31m r) ${"x".repeat(100)}` }),
+      `${budget} ${page} (request 31mr${"x".repeat(60)})`,
+    ],
   ]) {
     assert.deepEqual(read(text), { message: { ...failed, errorMessage: want } }, text);
   }
@@ -286,6 +325,15 @@ void test("an ended sign-in and spent money read as sentences, whichever body th
     [mine, { provider: "openai" }],
     [mine, { stopReason: "aborted" }],
     [mine, { role: "user" }],
+    [`401 ${JSON.stringify({ detail: "Unauthorized" })}`, {}],
+    [`401 ${JSON.stringify({ status: 401, title: "Unauthorized", detail: "Authentication failed" })}`, {}],
+    [chat(401, { message: "bad key at your provider", type: "authentication_error", code: "invalid_api_key" }), {}],
+    [
+      `401 ${JSON.stringify({ error: { message: "bad key at your provider", type: "authentication_error", code: "invalid_api_key" } })}`,
+      {},
+    ],
+    [chat(402, { message: "Top up", type: "insufficient_quota", code: "credit_balance_exhausted" }), {}],
+    [chat(429, { message: "Slow down", type: "usage_limit_reached", code: "spend_limit_reached" }), {}],
     [chat(401, { message: "Incorrect API key provided", type: "invalid_request_error", code: "invalid_api_key" }), {}],
     [
       `401 ${JSON.stringify({ type: "error", error: { type: "authentication_error", message: "invalid x-api-key" }, request_id: "r" })}`,

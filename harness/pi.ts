@@ -116,24 +116,29 @@ async function signIn(gateway: Gateway, callbacks: LoginCallbacks) {
   return gateway.hostTokens(await device.complete(callbacks.signal), piRefreshSkewMs);
 }
 
-// The Gateway's own spending refusals: an older one sends only `detail`; a
-// newer one adds an `error` object, all that Pi keeps of it on Chat Completions.
-const outOfCredits = { detail: "workspace credit balance exhausted", code: "credit_balance_exhausted" };
-const overBudget = {
-  details: [
+// The Gateway's own refusals by status, in the exact words of its `detail`. A
+// provider's error, which the Gateway passes through, may have any other.
+const refusalDetails: Readonly<Record<string, readonly string[]>> = {
+  401: ["credential is not authorized", "workspace API token required", "admission is no longer authorized"],
+  402: ["workspace credit balance exhausted"],
+  429: [
     "workspace settled spending budget exceeded",
     "user quota requires action before inference",
     "creator quota exceeded; virtual models cannot substitute another candidate",
   ],
-  code: "spend_limit_reached",
 };
 const maxRefusal = 600;
+const maxRequestID = 64;
 
 /**
  * What a person reads when the Gateway says their sign-in ended or their
  * money ran out, in place of Pi's `<status> <JSON>`. Undefined for any other
- * error, a model provider's own 401 or 429 included: those keep Pi's text,
- * which also decides whether Pi tries again.
+ * error, a model provider's own 401, 402 or 429 included: those keep Pi's
+ * text, which also decides whether Pi tries again.
+ *
+ * A newer Gateway puts an `error` object first, all that Pi keeps of the body
+ * on Chat Completions, whose `hepos_code` no provider sends; an older one is
+ * known only by its `detail`.
  */
 export function refusalText(gateway: Gateway, text: string): string | undefined {
   const match = /^(401|402|429):? (\{.*\})$/s.exec(text);
@@ -149,29 +154,27 @@ export function refusalText(gateway: Gateway, text: string): string | undefined 
 
   if (!isRecord(body)) return undefined;
 
-  const error = isRecord(body.error) ? body.error : body;
+  const [, status] = match;
   const { detail } = body;
-  const spending = (fallback: string) => {
-    const message = typeof error.message === "string" ? error.message.replace(/[\p{Cc}\p{Cf}]/gu, "").slice(0, maxRefusal) : "";
-    const page = budgetPage(gateway.profile.gateway);
+  const error = isRecord(body.error) ? body.error : body;
+  const marked = typeof error.hepos_code === "string" && error.hepos_code !== "";
+  if (!marked && !refusalDetails[status].some((known) => known === detail)) return undefined;
 
-    return `${message || fallback}${page === undefined ? "" : ` Plans & budgets: ${page}`}`;
-  };
+  // Support needs the request's ID, and Pi keeps only this text.
+  const id = error.request_id ?? body.request_id;
+  const requestID = typeof id === "string" ? id.replace(/[^\w.:-]/g, "").slice(0, maxRequestID) : "";
+  const request = requestID === "" ? "" : ` (request ${requestID})`;
 
-  switch (match[1]) {
-    case "401":
-      return typeof detail === "string" || (error.type === "authentication_error" && error.code === "invalid_api_key")
-        ? `Your hepos sign-in has ended. Run /login ${gateway.profile.provider}.`
-        : undefined;
-    case "402":
-      return detail === outOfCredits.detail || error.code === outOfCredits.code
-        ? spending("This workspace is out of credits. Ask a workspace owner or admin to add some.")
-        : undefined;
-    default:
-      return overBudget.details.some((known) => known === detail) || error.code === overBudget.code
-        ? spending("You are out of budget in this workspace. Wait until it resets, or ask a workspace owner or admin to raise it.")
-        : undefined;
-  }
+  if (status === "401") return `Your hepos sign-in has ended. Run /login ${gateway.profile.provider}.${request}`;
+
+  const fallback =
+    status === "402"
+      ? "This workspace is out of credits. Ask a workspace owner or admin to add some."
+      : "You are out of budget in this workspace. Wait until it resets, or ask a workspace owner or admin to raise it.";
+  const message = typeof error.message === "string" ? error.message.replace(/[\p{Cc}\p{Cf}]/gu, "").slice(0, maxRefusal) : "";
+  const page = budgetPage(gateway.profile.gateway);
+
+  return `${message || fallback}${page === undefined ? "" : ` Plans & budgets: ${page}`}${request}`;
 }
 
 // budgetPage is Plans & budgets in the console, which every hepos environment
