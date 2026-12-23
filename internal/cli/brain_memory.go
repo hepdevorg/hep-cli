@@ -109,6 +109,9 @@ func (r *brainRun) postMemory(cmd *cobra.Command, name string, body []byte) ([]b
 		case name == "proposals" && problem.Status == http.StatusNotFound:
 			return nil, exit.New(exit.NotFound, "Brain has no shared entry with that item_id that you can read, and "+
 				"nothing was saved; check it with `hep brain show <item_id>`")
+		case name == "proposals" && problem.Status >= http.StatusInternalServerError:
+			// A server error, perhaps from a proxy, leaves the outcome unknown.
+			return nil, errBrainOutcomeUnknown
 		case name == "proposals" && problem.Code == "invalid_transition":
 			return nil, exit.New(exit.Conflict, "the entry isn't in force, so it can't be changed this way, and "+
 				"nothing was saved; a withdrawn or suspended rule needs action restore")

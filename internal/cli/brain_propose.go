@@ -16,6 +16,10 @@ import (
 	"github.com/hepdevorg/hep-cli/internal/exit"
 )
 
+// errBrainOutcomeUnknown is a proposal Brain may or may not have recorded: it
+// answered with a server error.
+var errBrainOutcomeUnknown = exit.New(exit.Failure, "Brain answered with a server error")
+
 // errBrainNoProposals is a Brain from before proposals with evidence.
 var errBrainNoProposals = exit.New(exit.Blocked, "this Brain can't take proposals with evidence yet, and nothing "+
 	"was saved; propose a change to an accepted learning with `hep brain edit` or `hep brain write --if-match`")
@@ -102,7 +106,8 @@ func (c *brainCommands) propose() *cobra.Command {
 				err = printBrainProposed(cmd, data)
 			}
 
-			if errors.Is(err, brainclient.ErrTransport) || errors.Is(err, brainclient.ErrResponse) {
+			if errors.Is(err, errBrainOutcomeUnknown) || errors.Is(err, brainclient.ErrTransport) ||
+				errors.Is(err, brainclient.ErrResponse) {
 				return exit.New(exit.Failure, "hep couldn't tell whether Brain recorded the proposal. Send it again "+
 					"with \"idempotency_key\": \""+proposal.IdempotencyKey+"\" to find out without proposing twice")
 			}

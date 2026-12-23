@@ -194,4 +194,16 @@ func TestBrainProposeWithALostAnswer(t *testing.T) {
 		!strings.Contains(stderr, `"idempotency_key": "try-7"`) {
 		t.Errorf("lost answer: %s", stderr)
 	}
+
+	// A proxy's 504 leaves the outcome as unknown.
+	gateway := brainFixture(t, func(w http.ResponseWriter, r *http.Request) {
+		brainMemoryRequest(t, w, r, "proposals")
+		w.WriteHeader(http.StatusGatewayTimeout)
+	})
+
+	_, stderr = brainExecute(t, gateway, withKey, exit.Failure, "propose", "--stdin")
+	if !strings.Contains(stderr, "couldn't tell whether Brain recorded the proposal") ||
+		!strings.Contains(stderr, `"idempotency_key": "try-7"`) {
+		t.Errorf("504: %s", stderr)
+	}
 }

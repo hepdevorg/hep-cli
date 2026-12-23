@@ -336,6 +336,40 @@ is not a live change; hep returns its ID and exits 7. Review the exact change
 in the Brain console. Use the console to suspend mandatory guidance or withdraw
 or restore shared guidance.
 
+### Propose a mandatory change
+
+To change or withdraw a mandatory rule, restore one that was suspended or
+withdrawn, or make an accepted learning mandatory, pipe the proposal as JSON:
+
+```json
+{
+  "item_id": "1451ca17-a4da-4ad6-9da7-5720177b2d8e",
+  "revision": 3,
+  "action": "update",
+  "document": "---\ntitle: Amounts\nenforcement: mandatory\n---\nUse minor units.\n",
+  "session_id": "a84b39e2-37d3-402c-90c9-a1fd72cebc77",
+  "harness": "omp",
+  "model": "gpt-5",
+  "evidence": [{"type": "pr", "repo": "hepdevorg/payments", "ref": "212", "supports": "Rounding broke twice without it."}]
+}
+```
+
+```sh
+hep brain propose --stdin < proposal.json
+```
+
+`revision` is the one you read. `action` is `update` (with the complete
+`document`), `delete` or `restore`. [Evidence](#evidence) is required. Add your
+own `idempotency_key` to retry safely; without one, hep uses a new key for the
+request, and prints it if the answer is lost so you can retry with it. The
+proposal waits for people to decide in the console, so hep exits 7 with its ID;
+`--json` prints Brain's answer. If a workspace owner or admin already turned
+down the same kind of change to that entry, Brain refuses it (exit 4) unless
+your evidence is new since then, and hep says who, when and why. An entry that
+doesn't exist or that you can't read exits 3; one that isn't in force exits 4
+(a withdrawn or suspended rule needs `restore`). A Brain without proposals
+exits 6; use `edit` or `write --if-match` there.
+
 `hep brain proposals list` follows all pages. Add `--action create`, `update`
 or `delete` to filter, or `--json` for the combined results.
 `hep brain proposals show ID` prints full JSON, including historical group
