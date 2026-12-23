@@ -656,6 +656,37 @@ void test("a credential event during the end of a sync is never lost", async () 
   }
 });
 
+void test("a new session lists the models again once the list is old, and not after a refused sign-in", async (t) => {
+  const host = new Host();
+
+  signIn(host, "cred_1", "user_a");
+
+  const { fake, stop } = await start(host);
+  const listings = () => fake.calls.filter((call) => call.url.pathname === "/v1/models").length;
+  const began = Date.now();
+  let minutes = 0;
+
+  t.mock.method(Date, "now", () => began + minutes * 60_000);
+
+  minutes = 29;
+  host.emit("session.created");
+  await until(() => false, 20);
+  assert.equal(listings(), 1);
+
+  minutes = 31;
+  fake.models = { status: 401, body: {} };
+  host.emit("session.created");
+  await until(() => listings() === 2);
+  await until(() => false, 20);
+
+  // Only signing in again helps now, which is an event of its own.
+  minutes = 90;
+  host.emit("session.created");
+  await until(() => false, 20);
+  assert.equal(listings(), 2);
+  stop();
+});
+
 void test("a failed listing keeps the previous inventory", async () => {
   const host = new Host();
 
