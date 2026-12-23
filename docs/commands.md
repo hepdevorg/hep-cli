@@ -2115,8 +2115,8 @@ terminal, and otherwise installs and says to run it (see [hep login](#hep-login)
 uses its sign-in; revokes Pi's hepos sign-in at the
 issuer and removes it with `pi auth logout <provider>` (a revoke the issuer does not confirm
 keeps Pi installed, to retry); removes every stored OpenCode account of the integration with
-`opencode auth logout` while the plugin is still installed (those tokens stay valid at
-hepaccount until they expire, or end them in the account console); and names what is left:
+`opencode auth logout` while the plugin is still installed (the plugin ends each sign-in at hepos
+too, unless hepos cannot be reached then; end it in the account console if so); and names what is left:
 `/logout hep-qa-infra` inside omp (`omp --profile <name>` for a named profile), and Codex's own store,
 which Codex has no command to clear.
 Re-installing in the other `--auth` mode removes the first mode's values.
@@ -2174,9 +2174,9 @@ answers only its own `Host`, takes exactly one callback carrying the sign-in's r
 and closes, and gives up after five minutes. Where no browser can reach that callback (over SSH:
 `SSH_CONNECTION`, `SSH_CLIENT` or `SSH_TTY` set; on Linux without `DISPLAY`,
 `WAYLAND_DISPLAY` or WSL; or with `HEPOS_GATEWAY_DEVICE_LOGIN=1`) it signs in with the device
-grant instead (the person approves a code in any browser). Where omp or Pi offer a paste field, the
-extension also takes the address the browser landed on, pasted, when the callback cannot be
-reached. Each lets the harness store
+grant instead (the person approves a code in any browser). Where the harness offers a paste field
+(omp, Pi, OpenCode 2.3 and later), the extension also takes the address the browser landed on,
+pasted, when the callback cannot be reached. Each lets the harness store
 and refresh the rotating tokens, and lists the person's gateway models from `/v1/models?view=harness`
 (reducing a plain listing the way hep does). `hep install gateway --auth login` will install them
 once [#11](https://github.com/hepdevorg/hep-cli/issues/11) (PR #29) lands; until then this is
@@ -2212,7 +2212,7 @@ first prompt to a hepos model. That prompt waits at most five seconds from the s
 with `omp --max-cost`, which needs the prices, until the gateway answers or times out. omp shows
 "Updating hepos prices and limits…" meanwhile, and Esc or Ctrl+C cancels the prompt. Offline or
 signed out, the kept list stays in use, and a fetch that failed is not repeated for five minutes
-(except with `--max-cost`). OpenCode fetches the list every time it starts.
+(except with `--max-cost`). OpenCode is [different](#opencode).
 
 `omp --max-cost` stops a run from these prices, so treat it as approximate. It never stops a
 model without a price (for a hepos model the session says so once, on stderr with `-p`) and does
@@ -2222,11 +2222,39 @@ The extensions have no runtime dependencies and contact only the issuer and the 
 `profile.json` (https, or http on a loopback host): the issuer's endpoints must be on its
 origin, redirects are refused, every request is bounded, and no token reaches an error, a log
 or the status file (`profile.json`'s `status_file`, mode 0600, read by `hep status`).
-None of the three harnesses gives an extension a logout hook. In omp and Pi, logging out deletes
-the stored tokens without revoking them. The OpenCode plugin revokes a sign-in once it sees the
-credential gone (two reads a second apart, its token stored nowhere else), so only while
-OpenCode with the plugin is running. Any sign-in left over ends after 7 days idle, or now from
-the account console, where each harness sign-in can be signed out.
+omp and Pi give an extension no logout hook: logging out there deletes the stored tokens without
+revoking them. Removing an account in OpenCode ends its sign-in at hepos. Any sign-in left over
+ends after 7 days idle, or now from the account console, where each harness sign-in can be signed
+out.
+
+#### OpenCode
+
+- **Models stay hepos models.** The plugin keeps the last model list of each account and
+  workspace in OpenCode's own storage (no tokens) and offers it as soon as OpenCode starts, then
+  fetches the current one in the background. When the gateway is slow, down or refuses, a prompt
+  to a hepos model fails with a hepos error instead of going to another provider's model.
+  - After you sign in to another account or remove the active one, the models you had stay until
+    the new account's list arrives; prompts already use the new account.
+  - A chosen model that is no longer in the list stays chosen, marked "(unavailable)", and a prompt
+    to it says so. `/models` no longer lists it.
+  - On the first start after installing or upgrading hep there is no list yet: OpenCode waits for
+    the gateway, at most five seconds, and then offers the hepos models your earlier sessions
+    used, by their IDs. With no such session there are no hepos models until the gateway answers.
+  - Removing your last hepos account, or the plugin, removes the models, and OpenCode then picks
+    another provider's: check the model name under the prompt.
+- **Accounts** are named `you@example.com, workspace …1a2b3c`: your email and the end of the
+  workspace's ID (`hep workspaces list --json` shows the IDs). Accounts added before keep their
+  name; rename or remove them in `/connect`.
+- **A sign-in that has ended** says so in the prompt's error, and its account shows "Sign in
+  required" in `/connect`, though sometimes only after you reopen OpenCode. Run `/connect`, choose
+  hepos Gateway and sign in again, then remove the old account.
+- **On another computer** (SSH, or a background service started on the desktop): open the link in
+  any browser and paste the address it ends on, even if that page does not load. OpenCode before
+  2.3 has no field for it; run `opencode auth login --standalone <provider>` in the SSH terminal
+  instead, which shows a code.
+- **Session titles** use the newest small model your workspace has, of those OpenCode looks for:
+  GPT Luna, Gemini Flash-Lite, Gemini Flash or Claude Haiku, in that order. Otherwise they use the
+  session's own model. Choose another with `agents.title.model` in `opencode.json`.
 
 ### hep chat
 
