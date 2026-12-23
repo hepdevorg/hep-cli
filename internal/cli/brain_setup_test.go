@@ -553,7 +553,10 @@ func TestBrainInitWithoutTerminal(t *testing.T) {
 func TestInstallOffersBrainProjects(t *testing.T) {
 	t.Parallel()
 
-	const offer = "Initialize hep brain in"
+	const (
+		offer = "Initialize hep brain in"
+		yes   = "1" + keyEnter
+	)
 
 	f := newBrainSetup(t, "todo", "registry")
 	f.login()
@@ -579,11 +582,34 @@ func TestInstallOffersBrainProjects(t *testing.T) {
 		f.untouched(steps[len(steps)-1])
 	}
 
-	install(exit.OK, offer, "n", "✗ "+offer)
-	install(exit.OK, "with workspace Acme QA, qa?", "y", f.asks(), "", "enter confirm", keyUp+keyEnter,
-		"hep: skipped; to set up Brain here later, run `hep brain init --env qa`")
-	install(exit.OK, offer, "y", f.asks(), "", "enter confirm", "q", "hep: cancelled; Brain was not set up here")
-	install(exit.Interrupted, offer, "\x03", "hep: interrupted")
+	// Enter alone, like q, is not now: the next install asks again.
+	install(exit.OK, offer, "", "◉ Not now", "", "Never in this repository", keyEnter, "Not now")
+	install(exit.OK, offer, "", "Never in this repository", "q", "✗ "+offer)
+	install(
+		exit.OK,
+		"with workspace Acme QA, qa?",
+		"",
+		"Never in this repository",
+		yes,
+		f.asks(),
+		"",
+		"enter confirm",
+		keyUp+keyEnter,
+		"hep: skipped; to set up Brain here later, run `hep brain init --env qa`",
+	)
+	install(
+		exit.OK,
+		offer,
+		"",
+		"Never in this repository",
+		yes,
+		f.asks(),
+		"",
+		"enter confirm",
+		"q",
+		"hep: cancelled; Brain was not set up here",
+	)
+	install(exit.Interrupted, offer, "", "Never in this repository", "\x03", "hep: interrupted")
 
 	f.scopes = http.StatusBadGateway
 
@@ -597,7 +623,8 @@ func TestInstallOffersBrainProjects(t *testing.T) {
 	f.projects, f.render = []string{"todo", "registry"}, http.StatusServiceUnavailable
 	done := term.start(f.fixture, "install", "gateway", "--harness", "claude-code")
 	term.expect(offer)
-	term.keys("y")
+	term.expect("Never in this repository")
+	term.keys(yes)
 	term.expect(f.asks())
 	term.expect("enter confirm")
 	term.keys("1" + keyEnter)

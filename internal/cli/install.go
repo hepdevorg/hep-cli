@@ -86,7 +86,7 @@ func installCommand(env *Env) *cobra.Command {
 				return err
 			}
 
-			if !flags.dryRun && !flags.yes {
+			if !flags.dryRun && !flags.yes && !flags.noBrain {
 				offerBrain(env, cmd, flags.envName)
 			}
 
@@ -95,6 +95,7 @@ func installCommand(env *Env) *cobra.Command {
 	}
 
 	addInstallFlags(command, &flags)
+	addNoBrainFlag(command, &flags)
 
 	for _, p := range append(products(), brainAccessProduct()) {
 		child := p.installCommand(env)

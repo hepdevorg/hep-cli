@@ -491,8 +491,33 @@ If Git uses an SSH command of yours (`core.sshCommand`, `GIT_SSH_COMMAND` or `GI
 hep doesn't run it. It refuses a host without a dot that plain `ssh` has no alias for, and
 takes one with a dot for a real host.
 
-hep checks only `origin`, and only on GitHub. Keep Brain out yourself of a repository that
-is public on another host, under another remote, or before you add an `origin`.
+hep checks only `origin`, and only on GitHub. [Turn Brain off](#turn-brain-off) yourself in
+a repository that is public on another host, under another remote, or before you add an
+`origin`.
+
+#### Turn Brain off
+
+To keep Brain out of a repository for everyone, commit this as `.brain.yaml`:
+
+```yaml
+version: 1
+enabled: false
+```
+
+hep then never offers Brain there, and `hep brain init` and `hep brain sync` (with
+`--check` and `--dry-run` too) exit 6 and write nothing. "Never in this repository" in
+`hep install` writes this file for you. You can also add `enabled: false` to a repository
+that uses Brain: its files stay as they are and stop syncing. Remove its `sync --check` from
+CI first, or that job fails. To turn Brain on, delete the file and run `hep brain init`, or
+remove the line if the file already selects a project.
+
+hep v0.1.20 and older don't know `enabled`. They don't offer Brain where the file exists and
+write nothing, but call it invalid.
+
+This only concerns files in the repository. Agents can still read Brain there through hepm
+or `hep brain`, so check what they put in public commits and pull requests.
+
+#### Choose the project
 
 In a terminal, `hep brain init` without `--project` reads the projects you can use
 and asks which one this repository is, naming the checkout's path, the workspace and
@@ -1341,16 +1366,18 @@ Where you choose one row, as for the Brain project, ↑/↓ or a row's number (i
 confirms; the numbered list takes one number.
 
 In a terminal (without `--yes` or `--dry-run`), once the products are installed, `hep install`
-also offers hepos Brain for the Git checkout you run it in when that has no `.brain.yaml` and
-[isn't a public repository](#brain-instructions). It reads the
+also offers hepos Brain for the Git checkout you run it in when that has no `.brain.yaml`. In a
+[public repository](#brain-instructions) it advises turning Brain off instead and, if you say yes,
+[does it for you](#turn-brain-off). In any other it reads the
 projects you can use for up to 5 seconds, and if it can't, says why and what to do; the install still succeeds. Then it asks
-"Initialize hep brain in" the checkout (naming the workspace and the environment), then which
+"Initialize hep brain in" the checkout (naming the workspace and the environment): "Yes", "Not now", or
+"Never in this repository", which [turns Brain off](#turn-brain-off) there. After a yes it asks which
 [Brain project](#brain-instructions) the repository is, then lists the scopes Brain resolves for that project
 (company, division, team, project, person), all ticked. Of the ones you keep, the project and
 `/company` go into the shared `.brain.yaml`; the others (division, team, person: they come from
 your own sign-in) into the gitignored `.brain.local.yaml`. Then it runs what
 `hep brain init` and `hep brain sync` run. `hep install gateway` asks the same once Claude Code is
-set up. Without a terminal it asks nothing.
+set up. Without a terminal it asks nothing. Pass `--no-brain` to leave the question out once.
 
 ### Claude Code
 

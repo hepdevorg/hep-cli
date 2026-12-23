@@ -268,6 +268,8 @@ type installFlags struct {
 	openCodeKeyFile bool
 	// modelsOnly refreshes only Claude Code's model settings.
 	modelsOnly bool
+	// noBrain leaves out the offer to set up Brain afterwards.
+	noBrain bool
 	// key is the product's key `hep install` read with --key-stdin before
 	// any product ran.
 	key []byte
@@ -300,7 +302,8 @@ func gatewayInstallCommand(env *Env) *cobra.Command {
 				return err
 			}
 
-			if !flags.dryRun && !flags.yes && !jsonOutput(cmd) && claudeSetUp(env, cmd, flags.envName) {
+			if !flags.dryRun && !flags.yes && !flags.noBrain && !jsonOutput(cmd) &&
+				claudeSetUp(env, cmd, flags.envName) {
 				offerBrain(env, cmd, flags.envName)
 			}
 
@@ -309,6 +312,7 @@ func gatewayInstallCommand(env *Env) *cobra.Command {
 	}
 
 	addInstallFlags(command, &flags)
+	addNoBrainFlag(command, &flags)
 	command.Flags().BoolVar(&flags.modelsOnly, "models-only", false,
 		"Claude Code or Copilot CLI: only refresh the models hep wrote from the gateway (within 3 s; nothing "+
 			"changes when it does not answer)")
@@ -342,6 +346,12 @@ func addInstallFlags(command *cobra.Command, flags *installFlags) {
 	f.BoolVar(&flags.openCodeKeyFile, "opencode-key-file", false,
 		"Let OpenCode, which cannot run a key helper, read the key from a plaintext mode-0600 file "+
 			"(required whenever hep writes that file)")
+}
+
+// addNoBrainFlag adds --no-brain to an install that offers Brain at its end.
+func addNoBrainFlag(command *cobra.Command, flags *installFlags) {
+	command.Flags().BoolVar(&flags.noBrain, "no-brain", false,
+		"Do not offer to set up hepos Brain in this repository (once; `enabled: false` in .brain.yaml does it for good)")
 }
 
 // checkAuth refuses an unknown --auth, and a key flag outside key mode.
