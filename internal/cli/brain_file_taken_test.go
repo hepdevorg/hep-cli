@@ -81,7 +81,7 @@ func TestBrainFileTakenNamesTheFileAndWhatToDo(t *testing.T) {
 			for _, want := range []string{
 				"docs/payments.md belongs to /company/learnings/payments.md",
 				"docs/refunds.md is planned by a pending change to /teams/payments/learnings/refunds.md",
-				"docs/hidden.md belongs to an entry you can't read",
+				"The file name docs/hidden.md is taken.", "1 more file name is taken.",
 				"Nothing was saved", "Revise the entry that has the file, or give yours another name",
 			} {
 				if !strings.Contains(stderr, want) {
@@ -90,15 +90,80 @@ func TestBrainFileTakenNamesTheFileAndWhatToDo(t *testing.T) {
 			}
 
 			if strings.Contains(stderr, "SERVER-DETAIL") || strings.Contains(stderr, "evil") ||
-				strings.Contains(stderr, "/x/../y") {
-				t.Errorf("printed server text or an unchecked name: %s", stderr)
+				strings.Contains(stderr, "/x/../y") || strings.Contains(stderr, "can't read") {
+				t.Errorf("printed server text, an unchecked name or a hidden owner: %s", stderr)
 			}
 		})
 	}
 }
 
+// Review of hep-cli#206: a file Brain names no entry for (a reserved export
+// name, or a pending change the caller can't read) is only taken; hep must
+// not point at an entry to revise. An entry names up to 32 files: none is
+// dropped without a word.
+func TestBrainFileTakenWithoutAnOwnerIsOnlyTaken(t *testing.T) {
+	t.Parallel()
+
+	files := []string{
+		`{"path":"docs/brain/0190b2f4-6c1d-7a3e-9b2f-0a1b2c3d4e5f.md"}`,
+		`{"path":"docs/x.md","planned":true}`,
+	}
+	for i := range 34 {
+		files = append(files, fmt.Sprintf(`{"path":"docs/more-%d.md"}`, i))
+	}
+
+	env := brainFixture(t, func(w http.ResponseWriter, r *http.Request) {
+		if _, err := io.ReadAll(r.Body); err != nil {
+			t.Error(err)
+		}
+
+		w.Header().Set("Content-Type", "application/problem+json")
+		w.WriteHeader(http.StatusConflict)
+		fmt.Fprintf(w, `{"code":"file_taken","files":[%s]}`, strings.Join(files, ","))
+	})
+
+	_, stderr := brainExecute(t, env, "note", exit.Conflict, "write", "/me/learnings/payments.md")
+	for _, want := range []string{
+		"The file name docs/brain/0190b2f4-6c1d-7a3e-9b2f-0a1b2c3d4e5f.md is taken.",
+		"The file name docs/x.md is taken.", "The file name docs/more-29.md is taken.", "4 more file names are taken.",
+		"Nothing was saved. Give yours another name.",
+	} {
+		if !strings.Contains(stderr, want) {
+			t.Errorf("stderr lacks %q: %s", want, stderr)
+		}
+	}
+
+	if strings.Contains(stderr, "Revise") || strings.Contains(stderr, "belongs to") {
+		t.Errorf("pointed at an entry Brain didn't name: %s", stderr)
+	}
+}
+
+// Review of hep-cli#206: `hep brain api POST /v1/render` read a refused
+// export as "check its frontmatter and path".
+func TestBrainAPIRenderFileTakenIsBlocked(t *testing.T) {
+	t.Parallel()
+
+	env := brainFixture(t, func(w http.ResponseWriter, r *http.Request) {
+		if _, err := io.ReadAll(r.Body); err != nil {
+			t.Error(err)
+		}
+
+		w.Header().Set("Content-Type", "application/problem+json")
+		w.WriteHeader(http.StatusUnprocessableEntity)
+		fmt.Fprint(w, `{"code":"file_taken","files":[{"path":"docs/a.md","entry":"/company/learnings/a.md"},`+
+			`{"path":"docs/a.md","entry":"/company/learnings/b.md"}]}`)
+	})
+
+	_, stderr := brainExecute(t, env, `{"project":"widgets"}`, exit.Blocked, "api", "POST", "/v1/render", "--stdin")
+	if !strings.Contains(stderr, "docs/a.md belongs to both /company/learnings/a.md and /company/learnings/b.md") ||
+		!strings.Contains(stderr, "Nothing was exported") || strings.Contains(stderr, "frontmatter") {
+		t.Errorf("api render: %s", stderr)
+	}
+}
+
 // brains#75: an export where two entries put the same file read "check the
-// project and filters", which is not what is wrong.
+// project and filters", which is not what is wrong. It is blocked (exit 6),
+// not out of date (exit 4): running sync would fail the same way.
 func TestBrainSyncFileTakenNamesBothEntries(t *testing.T) {
 	t.Parallel()
 
@@ -122,10 +187,10 @@ func TestBrainSyncFileTakenNamesBothEntries(t *testing.T) {
 	root := brainCheckout(t, &env)
 	brainFile(t, root, ".brain.yaml", brainSyncConfig)
 
-	_, stderr := brainExecute(t, env, "", exit.Conflict, "sync", "--check")
+	_, stderr := brainExecute(t, env, "", exit.Blocked, "sync", "--check")
 	for _, want := range []string{
 		"docs/payments.md belongs to both /company/learnings/a.md and /projects/widgets/learnings/b.md",
-		"Nothing was exported", "Revise one of them to use another name",
+		"Nothing was exported", "Revise one of the entries to use another name",
 	} {
 		if !strings.Contains(stderr, want) {
 			t.Errorf("stderr lacks %q: %s", want, stderr)

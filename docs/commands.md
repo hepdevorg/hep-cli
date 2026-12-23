@@ -638,12 +638,13 @@ whole, non-executable files without Markdown markers. It records the SHA-256
 hash of each file in `docs/.brain-assets.json`. Commit that file together with
 the assets. Don't edit it by hand or use its path for another output.
 
-When Brain refuses a change because another entry already has one of its file
-names, hep names the file and the entry that has it (when you can read that
-entry), and exits 4. Nothing is saved: revise the entry that has the file, or
-give yours another name. A company file reaches every project, so a project
-can't use its name. `hep brain sync` names both entries when two of them put
-the same file, and exports nothing.
+When Brain refuses a change because one of its file names is taken, hep names
+the file and, when Brain says which, the entry that has it, and exits 4.
+Nothing is saved: revise that entry, or give yours another name. When Brain
+names no entry (a reserved name, or an entry you can't read), give yours
+another name. A company file reaches every project, so a project can't use its
+name. When two entries put the same file, `hep brain sync` (and `sync --check`)
+names both, exports nothing and exits 6.
 
 Path-specific rules under `.claude/rules/brain/` are also managed as whole
 files. Commit `.brain.yaml`, the changes to `.gitignore`, the shared outputs
@@ -702,7 +703,9 @@ outside its working directory: Claude Code asks once whether to allow it, and
 in the checkout with the current render. It also checks asset ownership, stale
 assets and file permissions (scripts, images and their hash file use `0644`).
 It never reads personal configuration or writes files. It exits 4 on drift
-without printing the changed instructions or naming the stale files. Set
+without printing the changed instructions or naming the stale files. It exits
+6 when Brain refuses the export, for example because two entries put the same
+file; running `hep brain sync` would fail the same way, so fix the entries. Set
 `HEP_BRAIN_RENDER_TOKEN` for a project-bound check. With that variable set,
 the check never falls back to a workspace credential.
 

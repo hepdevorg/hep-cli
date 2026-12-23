@@ -797,7 +797,7 @@ func brainSyncServiceError(err error, renderOnly bool) error {
 	}
 
 	if problem.Code == "file_taken" {
-		return errBrainFileTaken(problem.Files, true)
+		return errBrainFileTaken(problem.Files, problem.FilesUnlisted, true)
 	}
 
 	switch problem.Status {
