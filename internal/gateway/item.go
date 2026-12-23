@@ -43,16 +43,18 @@ type Item struct {
 	Mode fs.FileMode
 	// Secret values are never shown in diffs or kept as previous values.
 	Secret bool
+	// Yields values are the person's once they change them (yields).
+	Yields bool
 }
 
 func (it Item) record() ValueRecord {
-	return ValueRecord{Kind: it.Kind, Path: it.Path, Secret: it.Secret}
+	return ValueRecord{Kind: it.Kind, Path: it.Path, Secret: it.Secret, Yields: it.Yields}
 }
 
 // yields reports whether a person's change of the value makes it theirs: hep
 // then neither overwrites, restores nor reports it.
 func (v ValueRecord) yields() bool {
-	return v.Kind == KindJSON && slices.Equal(v.Path, []string{"env", claudeContextVariable})
+	return v.Yields || v.Kind == KindJSON && slices.Equal(v.Path, []string{"env", claudeContextVariable})
 }
 
 // getValue reads the canonical form of the value r names in src.

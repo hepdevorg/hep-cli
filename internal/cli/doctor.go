@@ -4,6 +4,7 @@ import (
 	"errors"
 	"fmt"
 	"io/fs"
+	"slices"
 	"strings"
 	"time"
 
@@ -81,6 +82,15 @@ func (d *doctorReport) print(cmd *cobra.Command) error {
 		if c.Reason == "workspace_mismatch" {
 			text.WriteString("  Pause changes. Review the Gateway credential or switch the CLI explicitly. " +
 				"A CLI switch affects all terminals in this environment, not independent grants.\n")
+		}
+
+		switch c.Reason {
+		case "default_without_settings":
+			fmt.Fprintf(&text, "  Codex uses hepos by default with its web search on, which models such as Claude "+
+				"refuse. Run `hep install gateway --harness codex --env %s`.\n", d.Environment)
+		case "model_not_checked":
+			fmt.Fprintf(&text, "  Codex starts on the model set in its config.toml, which hepos may not have. "+
+				"`hep status --env %s` checks it while hep is signed in.\n", d.Environment)
 		}
 	}
 
@@ -207,8 +217,11 @@ func (d *doctorReport) collect(r *gatewayRun, probe bool) {
 			config, otherProvider := doctorConfig(r, records.Gateway, true)
 			stdio, _ := doctorConfig(r, records.Stdio, false)
 
-			if otherProvider {
+			switch {
+			case otherProvider:
 				selection = finding("unknown", "another_provider_configured", "settings", "inspect_in_harness")
+			case d.Harness == codex && config.State == "ok":
+				selection = doctorCodex(r, records.Gateway, native)
 			}
 
 			d.add("plugin.registration", doctorPlugin(r, records.Gateway, native))
@@ -289,6 +302,24 @@ func doctorConfig(r *gatewayRun, i *gateway.Install, provider bool) (doctorCheck
 		return finding("ok", "stdio_configured", "settings", "check_for_duplicate_server"), false
 	default:
 		return finding("ok", "configured", "settings", ""), otherProvider
+	}
+}
+
+// doctorCodex checks what Codex's configuration selects with hepos: its web
+// search, and a model hep did not take from the workspace's list. Without
+// either only a running Codex can tell (native).
+func doctorCodex(r *gatewayRun, i *gateway.Install, native doctorCheck) doctorCheck {
+	state, err := gateway.InspectCodex(i, r.profile)
+
+	switch {
+	case err != nil:
+		return finding("unavailable", "settings_unreadable", "settings", "review_configuration")
+	case len(state.WebSearch) > 0:
+		return finding("failed", "default_without_settings", "settings", "review_gateway_setup")
+	case slices.ContainsFunc(state.Models, gateway.CodexModel.Outside):
+		return finding("unknown", "model_not_checked", "settings", "check_with_status")
+	default:
+		return native
 	}
 }
 

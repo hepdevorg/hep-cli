@@ -54,6 +54,11 @@ func (r *gatewayRun) installLogin(ctx context.Context, selected []gateway.Detect
 	request.ModelsUnlisted = true
 	if before != nil {
 		request.Models, request.ModelsUnlisted = r.loginModels(ctx, selected)
+		request.CodexModels = r.codexModels(ctx, selected)
+	}
+
+	if codexNative {
+		request.CodexDevice = r.codexDevice(ctx, selected)
 	}
 
 	// Validate and confirm first, without the lock: nothing is signed in
@@ -108,6 +113,7 @@ func (r *gatewayRun) installLogin(ctx context.Context, selected []gateway.Detect
 
 		if after != nil && (before == nil || after.ID != before.ID) {
 			request.Models, request.ModelsUnlisted = r.loginModels(ctx, selected)
+			request.CodexModels = r.codexModels(ctx, selected)
 		}
 	}
 
@@ -172,8 +178,72 @@ func (r *gatewayRun) hepSigned(selected []gateway.Detected) []string {
 	return names
 }
 
-// signInHow says how harness d signs in to hepos in login mode.
-func (r *gatewayRun) signInHow(d gateway.Detected) string {
+// codexModels are the models of the workspace's Codex catalog, read with
+// hep's sign-in when selected has Codex; nil when they cannot be read.
+func (r *gatewayRun) codexModels(ctx context.Context, selected []gateway.Detected) []string {
+	i := slices.IndexFunc(selected, func(d gateway.Detected) bool { return d.ID == codex })
+	if i < 0 {
+		return nil
+	}
+
+	minted, err := r.service.Mint(ctx, r.profile, gateway.AudienceGateway, "", "")
+
+	var models []string
+	if err == nil {
+		models, err = gateway.FetchCodexModels(ctx, r.service.HTTP, r.profile, []byte(minted.Access.Token),
+			selected[i].Version)
+	}
+
+	if err != nil {
+		fmt.Fprintf(r.errOut(), "hep: warning: hep could not read the models Codex can use: %s\n", err)
+	}
+
+	return models
+}
+
+// codexDevice reports whether Codex may sign in with a link and a code. When
+// the issuer does not say, it stays as Codex is configured.
+func (r *gatewayRun) codexDevice(ctx context.Context, selected []gateway.Detected) bool {
+	if !slices.ContainsFunc(selected, func(d gateway.Detected) bool {
+		return d.ID == codex && gateway.CodexHasDeviceSignIn(d.Version)
+	}) {
+		return false
+	}
+
+	allowed, err := r.service.CodexDeviceGrant(ctx, r.profile)
+	if err == nil {
+		return allowed
+	}
+
+	installs, err := r.service.Installed(gateway.ProductGateway, r.profile)
+	if err != nil {
+		return false
+	}
+
+	i := slices.IndexFunc(installs, func(install *gateway.Install) bool { return install.Harness == codex })
+	if i < 0 {
+		return false
+	}
+
+	state, err := gateway.InspectCodex(installs[i], r.profile)
+
+	return err == nil && state.Device
+}
+
+// codexSignInHow is what Codex does to sign in itself, with a link and a code
+// too when device.
+func codexSignInHow(device bool) string {
+	how := "opens a browser tab to sign in when it starts"
+	if device {
+		how += ", or shows a link and a code over SSH or without a display"
+	}
+
+	return how
+}
+
+// signInHow says how harness d signs in to hepos in login mode; codexDevice is
+// whether Codex can sign in with a link and a code.
+func (r *gatewayRun) signInHow(d gateway.Detected, codexDevice bool) string {
 	provider := r.profile.Provider
 
 	if gateway.LoginSignIn(d.ID, d.Version) == gateway.SignInHep {
@@ -194,7 +264,7 @@ func (r *gatewayRun) signInHow(d gateway.Detected) string {
 		return "sign in inside OpenCode: /connect, then " + r.profile.Display
 	}
 
-	return fmt.Sprintf("Codex %s signs in itself in the browser when it starts", d.Version)
+	return fmt.Sprintf("Codex %s signs in itself: it %s", d.Version, codexSignInHow(codexDevice))
 }
 
 // workspaceSuffix names a sign-in's workspace: its name and ID once a
@@ -744,8 +814,10 @@ func (r *gatewayRun) signInOf(install *gateway.Install, session *sessionStatus) 
 		return status
 	}
 
-	if install.Harness == "codex" {
-		return &signInStatus{By: "codex", How: "Codex signs in itself in the browser when it starts"}
+	if install.Harness == codex {
+		state, err := gateway.InspectCodex(install, r.profile)
+
+		return &signInStatus{By: codex, How: "Codex " + codexSignInHow(err == nil && state.Device)}
 	}
 
 	status := &signInStatus{By: "extension"}

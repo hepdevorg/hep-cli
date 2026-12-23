@@ -165,6 +165,10 @@ type InstallRequest struct {
 	// CodexFileStore lets Codex's native sign-in keep its tokens in a
 	// mode-0600 file (no OS keyring).
 	CodexFileStore bool
+	// CodexDevice and CodexModels are what the issuer and the gateway answered
+	// for Codex (PlanInput).
+	CodexDevice bool
+	CodexModels []string
 	// Product is the hepos product installed (ProductGateway for hepos
 	// Gateway). Another product's values are planned by Items instead of
 	// each harness's Plan; each product's installs are recorded and listed
@@ -286,6 +290,7 @@ func (s *Service) PlanInstall(ctx context.Context, request InstallRequest) (*Ins
 		CredentialsDir: filepath.Join(s.Dir, "credentials"), Profile: request.Profile, Auth: request.Auth,
 		Scope: request.Scope, Models: request.Models, Key: request.Key, MakeDefault: request.MakeDefault,
 		CodexFileStore: request.CodexFileStore, ModelsUnlisted: request.ModelsUnlisted,
+		CodexDevice: request.CodexDevice, CodexModels: request.CodexModels,
 	}
 
 	plan := &InstallPlan{manifest: manifest, Profile: request.Profile, Request: request, Warnings: warnings}
@@ -325,6 +330,16 @@ func (s *Service) PlanInstall(ctx context.Context, request InstallRequest) (*Ins
 
 		input.Version, input.HarnessProfile = detected.Version, detected.Profile
 
+		key := installKey(request.Product, request.Profile.Name, detected.Target())
+		previous := manifest.Installs[key]
+		gatewayCodex := gatewayProduct && detected.ID == "codex"
+
+		if gatewayCodex {
+			if input.CodexSelecting, err = selectingCodex(previous, input); err != nil {
+				return nil, err
+			}
+		}
+
 		planItems := detected.Plan
 		if request.Items != nil {
 			planItems = func(in PlanInput) ([]Item, error) { return request.Items(in, detected) }
@@ -335,11 +350,9 @@ func (s *Service) PlanInstall(ctx context.Context, request InstallRequest) (*Ins
 			return nil, err
 		}
 
-		key := installKey(request.Product, request.Profile.Name, detected.Target())
-		previous := manifest.Installs[key]
-
 		keep := modelKeep(request, detected)
-		if request.ModelsUnlisted && previous != nil && !s.TargetsCurrentConfig(previous, request.Profile) {
+		if keep != nil && request.Only == nil && previous != nil &&
+			!s.TargetsCurrentConfig(previous, request.Profile) {
 			// The install leaves its earlier file, where models kept without
 			// their provider would break the harness.
 			keep = nil
@@ -378,8 +391,14 @@ func (s *Service) PlanInstall(ctx context.Context, request InstallRequest) (*Ins
 			return nil, err
 		}
 
-		if gatewayProduct && detected.ID == "codex" && request.Auth == AuthLogin {
+		if gatewayCodex && request.Auth == AuthLogin {
 			if err = codexEffectiveCatalog(out.changes, items); err != nil {
+				return nil, err
+			}
+		}
+
+		if gatewayCodex {
+			if err = warnCodexModels(input, out.changes); err != nil {
 				return nil, err
 			}
 		}
@@ -430,6 +449,9 @@ func modelKeep(request InstallRequest, detected Detected) func(ValueRecord) bool
 	models := ModelValue(detected.ID)
 
 	switch {
+	case request.Product == ProductGateway && detected.ID == "codex" && request.Auth == AuthLogin &&
+		!request.MakeDefault && len(request.CodexModels) == 0:
+		return codexModelValue
 	case request.Product != ProductGateway || models == nil:
 		return nil
 	case request.Only != nil:
@@ -613,6 +635,10 @@ func (s *Service) PlanUninstall(
 		}
 
 		out, err := planUninstall(install, force)
+		if err == nil && product == ProductGateway && install.Harness == "codex" {
+			err = releaseCodexProvider(install, profile.Provider, out)
+		}
+
 		if err != nil {
 			if exit.CodeOf(err) == exit.Conflict {
 				conflictErrs = append(conflictErrs, err)

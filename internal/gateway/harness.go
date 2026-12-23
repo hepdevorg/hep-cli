@@ -104,6 +104,15 @@ type PlanInput struct {
 	// CodexFileStore lets Codex keep its gateway sign-in in a mode-0600 file
 	// (there is no OS keyring).
 	CodexFileStore bool
+	// CodexDevice lets Codex sign in with a link and a code where it cannot
+	// open a browser (CodexDeviceGrant).
+	CodexDevice bool
+	// CodexModels are the models of Codex's catalog, in its order; empty when
+	// they could not be read.
+	CodexModels []string
+	// CodexSelecting are Codex's configuration files that select hepos though
+	// hep did not write it there (codexSelecting).
+	CodexSelecting []string
 	// ModelsUnlisted: the gateway's model listing could not be read, so the
 	// models hep writes (ModelValue) stay as the previous install left them.
 	ModelsUnlisted bool
@@ -760,8 +769,8 @@ func planCodex(in PlanInput) ([]Item, error) {
 	selection := []struct {
 		key, value string
 	}{
-		{"model_provider", in.Profile.Provider},
-		{"web_search", "disabled"},
+		{codexProviderKey, in.Profile.Provider},
+		{codexWebSearchKey, codexWebSearchOff},
 	}
 
 	var items []Item
@@ -781,7 +790,7 @@ func planCodex(in PlanInput) ([]Item, error) {
 
 		items = append(items, Item{File: catalog, Kind: KindFile, Value: catalogBody, Mode: 0o644})
 		selection = append(selection, []struct{ key, value string }{
-			{"model", defaultModel(in.Models)},
+			{codexModelKey, defaultModel(in.Models)},
 			{"model_catalog_json", catalog},
 		}...)
 	}
@@ -797,7 +806,7 @@ func planCodex(in PlanInput) ([]Item, error) {
 	// file that `codex --profile <provider>` selects. Codex itself writes
 	// settings into the profile it runs (its TUI state, /model), so hep
 	// manages only its own keys there, not the whole file.
-	file := filepath.Join(home, in.Profile.Provider+".config.toml")
+	file := filepath.Join(home, in.Profile.Provider+codexProfileSuffix)
 	if in.MakeDefault {
 		file = config
 	}
@@ -809,6 +818,39 @@ func planCodex(in PlanInput) ([]Item, error) {
 		}
 
 		items = append(items, value)
+	}
+
+	// The profile inherits a `model` set in config.toml, which hepos may not
+	// have, so it names the one Codex would start on without any.
+	if in.Auth == AuthLogin && !in.MakeDefault && len(in.CodexModels) > 0 {
+		value, err := item(file, KindTOMLKey, in.CodexModels[0], codexModelKey)
+		if err != nil {
+			return nil, err
+		}
+
+		value.Yields = true
+		items = append(items, value)
+	}
+
+	// Where Codex selected hepos itself, the settings that go with it are
+	// missing. The person's own model there stays.
+	for _, selecting := range in.CodexSelecting {
+		if selecting == file {
+			continue
+		}
+
+		for _, s := range selection {
+			if s.key == codexProviderKey || s.key == codexModelKey {
+				continue
+			}
+
+			value, err := item(selecting, KindTOMLKey, s.value, s.key)
+			if err != nil {
+				return nil, err
+			}
+
+			items = append(items, value)
+		}
 	}
 
 	return items, nil
@@ -833,7 +875,8 @@ const helperTimeout = 60 * time.Second
 // port), older ones through hep's session (auth.command). Either way Codex
 // reads the live model catalog from the gateway with that credential
 // (model_catalog_url, same origin as base_url) and, without a `model`,
-// starts on the catalog's first model.
+// starts on the catalog's first model. Over SSH or without a display, Codex
+// 0.169 and later sign in with a device code when they have its endpoint.
 func codexSignIn(in PlanInput, provider map[string]any) error {
 	provider["model_catalog_url"] = in.Profile.API() + "/codex/models"
 
@@ -851,6 +894,10 @@ func codexSignIn(in PlanInput, provider map[string]any) error {
 		// The issuer requires openid and refuses offline_access (accounts#93).
 		"scopes":        signInScopes,
 		"redirect_port": codexRedirectPort,
+	}
+
+	if in.CodexDevice && CodexHasDeviceSignIn(in.Version) {
+		oauth["device_authorization_url"] = in.Profile.Issuer + codexDevicePath
 	}
 
 	if in.CodexFileStore {

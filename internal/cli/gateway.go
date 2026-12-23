@@ -594,10 +594,12 @@ func (r *gatewayRun) selectHarnesses(
 	return selected, detected, nil
 }
 
-// openCode and copilot are OpenCode's and GitHub Copilot CLI's harness IDs.
+// openCode, copilot and codex are OpenCode's, GitHub Copilot CLI's and Codex's
+// harness IDs.
 const (
 	openCode = "opencode"
 	copilot  = "copilot"
+	codex    = "codex"
 )
 
 func containsDetected(harnesses []gateway.Detected, id string) bool {
@@ -769,7 +771,7 @@ func (r *gatewayRun) pickChoice(d gateway.Detected, states map[string]string, au
 	}
 
 	if auth == gateway.AuthLogin {
-		notes = append(notes, r.signInHow(d))
+		notes = append(notes, r.signInHow(d, false))
 	}
 
 	return choice{label: d.Name + " " + d.Version.String(), state: state, note: strings.Join(notes, "\n")}
@@ -972,7 +974,7 @@ func (r *gatewayRun) printInstallPlan(plan *gateway.InstallPlan, dryRun bool) er
 		}
 		if login {
 			entry.SignIn = gateway.LoginSignIn(harness.ID, harness.Version)
-			entry.SignInHow = r.signInHow(harness.Detected)
+			entry.SignInHow = r.signInHow(harness.Detected, plan.Request.CodexDevice)
 		}
 
 		report.Harnesses = append(report.Harnesses, entry)
@@ -1014,7 +1016,7 @@ func (r *gatewayRun) printInstallPlan(plan *gateway.InstallPlan, dryRun bool) er
 		fmt.Fprintf(w, "  %-12s %s: %s\n", harness.Label(), status, strings.Join(files, ", "))
 
 		if login {
-			fmt.Fprintf(w, "  %-12s %s\n", "", r.signInHow(harness.Detected))
+			fmt.Fprintf(w, "  %-12s %s\n", "", r.signInHow(harness.Detected, plan.Request.CodexDevice))
 		}
 
 		if harness.ID == claudeCode {
@@ -1347,6 +1349,8 @@ type statusEntry struct {
 	InstalledAt     string   `json:"installed_at"`
 	// SignIn is a login-mode install's hepos sign-in.
 	SignIn *signInStatus `json:"sign_in,omitempty"`
+	// Problems are what keeps Codex from working with hepos as configured.
+	Problems []string `json:"problems,omitempty"`
 	// Claude Code only: the settings scope, the executable apiKeyHelper runs,
 	// the models its aliases map to and the hepos plugin's registration
 	// (user scope only).
@@ -1443,6 +1447,10 @@ func (r *gatewayRun) collectStatus(ctx context.Context) (*statusReport, error) {
 	}
 
 	for i, install := range installs {
+		if install.Harness == codex {
+			report.Installs[i].Problems = r.codexProblems(ctx, install, report.Session, keyModels)
+		}
+
 		if install.Harness != claudeCode {
 			continue
 		}
@@ -1456,6 +1464,50 @@ func (r *gatewayRun) collectStatus(ctx context.Context) (*statusReport, error) {
 	}
 
 	return report, nil
+}
+
+// codexProblems says what in Codex's configuration keeps install from
+// working. keyModels is the listing with the stored key, nil when not read.
+func (r *gatewayRun) codexProblems(
+	ctx context.Context,
+	install *gateway.Install,
+	session *sessionStatus,
+	keyModels []gateway.Model,
+) []string {
+	state, err := gateway.InspectCodex(install, r.profile)
+	if err != nil {
+		return []string{err.Error()}
+	}
+
+	var problems []string
+
+	for _, file := range state.WebSearch {
+		problems = append(problems, "Codex uses hepos by default through "+file+" with its web search on, which "+
+			"models such as Claude refuse; run `hep install gateway --harness codex --env "+r.profile.Name+"`")
+	}
+
+	if len(state.Models) == 0 {
+		return problems
+	}
+
+	var listed []string
+
+	if install.Auth == gateway.AuthKey {
+		for i := range keyModels {
+			listed = append(listed, keyModels[i].ID)
+		}
+	} else if session.SignedIn && !r.profile.Overridden() {
+		version, _ := gateway.ParseVersion(install.HarnessVersion)
+		listed = r.codexModels(ctx, []gateway.Detected{{Harness: gateway.Harness{ID: codex}, Version: version}})
+	}
+
+	for _, model := range state.Models {
+		if problem := model.Problem(r.profile, listed); problem != "" {
+			problems = append(problems, problem)
+		}
+	}
+
+	return problems
 }
 
 // printStatus prints report as text.
@@ -1521,6 +1573,10 @@ func (r *gatewayRun) printStatus(report *statusReport) {
 
 		if entry.SignIn != nil {
 			fmt.Fprintf(w, "  %-12s %-8s sign-in: %s\n", "", "", describeSignIn(entry.SignIn))
+		}
+
+		for _, problem := range entry.Problems {
+			fmt.Fprintf(w, "  %-12s %-8s problem: %s\n", "", "", problem)
 		}
 	}
 }

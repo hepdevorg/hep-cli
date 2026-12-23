@@ -36,6 +36,9 @@ type Change struct {
 	// release ends hep's management of the file (its record goes once
 	// written).
 	release bool
+	// backup keeps a copy of a file hep never managed, which a release
+	// changes.
+	backup bool
 	// id is the file as planned: apply refuses one that changed since.
 	id fileID
 	// values are the managed values the change touches; a diff shows only
@@ -638,6 +641,15 @@ func (m *Manifest) applyChange(dir string, install *Install, change *Change, now
 		// Only a byte-for-byte restore makes the backup redundant; otherwise
 		// it stays (planRemoval reports it as kept).
 		pending.Removes = change.Restore
+
+		if change.backup {
+			backup, err := backupName(dir, change.Path, now)
+			if err != nil {
+				return err
+			}
+
+			pending.Creates = backup
+		}
 	} else {
 		// Only a person's file is backed up, once, and never a secret: a new
 		// file hep creates (O_EXCL), whose hash uninstall checks.
@@ -709,6 +721,10 @@ func (m *Manifest) applyChange(dir string, install *Install, change *Change, now
 	}
 
 	m.adopt(install, key, pending)
+
+	if change.backup {
+		m.spared = append(m.spared, KeptBackup{File: change.Path, Backup: pending.Creates})
+	}
 
 	if pending.Removes != "" {
 		m.orphans = append(m.orphans, orphan{

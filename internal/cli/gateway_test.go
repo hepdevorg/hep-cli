@@ -107,8 +107,9 @@ type fixture struct {
 	// now replaces the clock when set.
 	now        func() time.Time
 	beforePoll func()
-	// codexVersion replaces Codex's version when set.
-	codexVersion string
+	// codexVersion replaces Codex's version when set, and codexModels the
+	// gateway's Codex catalog.
+	codexVersion, codexModels string
 	// ran records the harness commands hep ran (beyond version checks), and
 	// onHarness, when set, acts out each one as the harness would.
 	ran       *[]string
@@ -162,6 +163,10 @@ const modelList = `{"data":[
   "supported_endpoint_types":["openai"],"supported_reasoning_levels":["low","medium","high"]},
  {"id":"local/qwen","model_slug":null,"name":"Qwen","context_length":32000,"supported_endpoint_types":["openai"]}
 ]}`
+
+// codexModelList is Codex's catalog of the same workspace, in the gateway's
+// order.
+const codexModelList = `{"models":[{"slug":"claude-opus-5.5"},{"slug":"gpt-5.5"},{"slug":"local/qwen"}]}`
 
 // loopbackClient is client refusing every host but the test servers', so a
 // test pointing at a real hepos origin never reaches the network.
@@ -221,6 +226,19 @@ func newFixture(t *testing.T) *fixture {
 		list := modelList
 		if f.models != "" {
 			list = f.models
+		}
+
+		if r.URL.Path == "/v1/codex/models" {
+			if r.URL.Query().Get("client_version") == "" {
+				w.WriteHeader(http.StatusBadRequest)
+
+				return
+			}
+
+			list = codexModelList
+			if f.codexModels != "" {
+				list = f.codexModels
+			}
 		}
 
 		if _, err := w.Write([]byte(list)); err != nil {
