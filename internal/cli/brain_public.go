@@ -95,7 +95,13 @@ func userEnviron(env *Env) []string {
 
 	for name, value := range env.Source {
 		switch name {
-		case "GIT_DIR", "GIT_WORK_TREE", "GIT_COMMON_DIR", "GIT_INDEX_FILE", "GIT_NAMESPACE", "GIT_OPTIONAL_LOCKS":
+		case "GIT_CONFIG",
+			"GIT_DIR",
+			"GIT_WORK_TREE",
+			"GIT_COMMON_DIR",
+			"GIT_INDEX_FILE",
+			"GIT_NAMESPACE",
+			"GIT_OPTIONAL_LOCKS":
 		default:
 			if !strings.HasPrefix(name, "HEP_") {
 				environ = append(environ, name+"="+value)
@@ -202,6 +208,11 @@ func (c *brainCheckoutFS) gitHubRepository(ctx context.Context, env *Env, remote
 		return "", nil
 	}
 
+	// A helper://address without a host is not one Git reaches over the web.
+	if host == "" && kind == otherRemote {
+		return "", nil
+	}
+
 	if !brainName(host, "_.-:") || strings.HasPrefix(host, "-") {
 		return "", errBrainVisibility
 	}
@@ -237,7 +248,7 @@ func (c *brainCheckoutFS) sshHost(ctx context.Context, env *Env, user, host stri
 	target := host
 
 	if user != "" {
-		if !brainName(user, "_.-+") || strings.HasPrefix(user, "-") {
+		if !brainName(user, "_.-+@") || strings.HasPrefix(user, "-") {
 			return "", errBrainVisibility
 		}
 
@@ -267,7 +278,7 @@ func (c *brainCheckoutFS) sshHost(ctx context.Context, env *Env, user, host stri
 	// is told to use (or that is missing here) knows. hep never runs that
 	// command: the checkout can set it.
 	lower := strings.ToLower(host)
-	dotless := !strings.Contains(host, ".")
+	dotless := !strings.ContainsAny(host, ".:") // An address is no alias.
 
 	if strings.HasPrefix(lower, gitHubAlias) || dotless && strings.Contains(lower, "github") {
 		return "", errBrainVisibility
@@ -304,6 +315,7 @@ type remoteKind int
 const (
 	localRemote remoteKind = iota // a path on this machine
 	webRemote
+	otherRemote // any other URL, for a remote helper or git://
 	sshRemote
 )
 
@@ -318,10 +330,13 @@ func splitRemote(remote string) (user, host, path string, kind remoteKind) {
 		return "", "", rest, localRemote
 	case isURL:
 		host, path, _ = strings.Cut(rest, "/")
-		kind = webRemote
+		kind = otherRemote
 
-		if strings.Contains(strings.ToLower(scheme), "ssh") {
+		switch scheme = strings.ToLower(scheme); {
+		case strings.Contains(scheme, "ssh"):
 			kind = sshRemote
+		case strings.HasPrefix(scheme, "http"):
+			kind = webRemote
 		}
 	case bracket == 0:
 		// [user@host:port]:path

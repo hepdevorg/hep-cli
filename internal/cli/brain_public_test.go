@@ -112,6 +112,7 @@ func TestBrainInitRefusesPublicRepositories(t *testing.T) {
 			f := newBrainSetup(t, "hep-cli")
 			f.origin(c.origin)
 			f.sshAliases()
+			f.env["GIT_CONFIG"] = f.path(".gitconfig") // Must not replace the checkout's.
 			f.write(".gitconfig", "[url \"git@github.com:\"]\n\tinsteadOf = mine:\n")
 			f.write("hep-cli/.git/more", "[remote \"origin\"]\n\turl = https://github.com/acme/site\n")
 			f.login()
@@ -192,7 +193,8 @@ func TestBrainAllowsOriginsElsewhere(t *testing.T) {
 	for _, origin := range []string{
 		"git@forge.example:acme/site.git", "git@gitserver:acme/site.git", "https://forge.example/github.com/site",
 		"/srv/git/github.com:site.git", "file:///srv/site.git", "../site", "ssh://git@[::1]:2222/acme/site.git",
-		"git@github.acme.example:acme/site.git", "codecommit::us-east-1://site",
+		"git@github.acme.example:acme/site.git", "codecommit::us-east-1://site", "dropbox:///site",
+		"ssh://me@acme.example@source.example:2022/site",
 	} {
 		t.Run(origin, func(t *testing.T) {
 			t.Parallel()
@@ -224,7 +226,7 @@ func TestBrainNeedsNoOrigin(t *testing.T) {
 	f.mustRun("", "brain", "init", "--project", "hep-cli")
 }
 
-// TestBrainInitInterrupted: Ctrl-C while GitHub or ssh is slow ends the
+// TestBrainInitInterrupted: Ctrl-C while GitHub is slow ends the
 // command as an interrupt.
 func TestBrainInitInterrupted(t *testing.T) {
 	t.Parallel()
