@@ -20,6 +20,7 @@ const (
 	brainLearningsFile = "LEARNINGS.md"
 	brainRulesPath     = ".claude/rules/brain"
 	brainLocalFile     = "CLAUDE.local.md"
+	brainIgnoreFile    = ".gitignore"
 )
 
 type brainConfig struct {

@@ -84,7 +84,7 @@ func (c *brainCommands) runLifecycle(cmd *cobra.Command, request brainLifecycle)
 			path = "/v1/items/" + request.target
 		}
 
-		current, err := run.jsonRequest(cmd, http.MethodGet, path, nil)
+		current, err := run.jsonRequest(cmd.Context(), http.MethodGet, path, nil)
 		if err != nil {
 			return err
 		}

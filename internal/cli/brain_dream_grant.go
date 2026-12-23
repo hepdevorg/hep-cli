@@ -286,7 +286,7 @@ func (l *dreamLaunch) readPolicy() error {
 		return err
 	}
 
-	res, err := l.run.jsonExchange(l.cmd, http.MethodPost, "/v1/dream-policy", body)
+	res, err := l.run.jsonExchange(l.ctx(), http.MethodPost, "/v1/dream-policy", body)
 	if problem, ok := errors.AsType[*brainclient.Problem](err); ok && problem.Status == http.StatusForbidden {
 		return errDreamNotAdministrator
 	}
@@ -328,7 +328,7 @@ func (l *dreamLaunch) readScopeID() (err error) {
 // dreamScopeID is the Brain ID of the scope at path, which run grant
 // operations name.
 func dreamScopeID(cmd *cobra.Command, run *brainRun, path string) (uuid.UUID, error) {
-	entries, err := brainPages(cmd, run, "/v1/scopes", "scopes")
+	entries, err := brainPages(cmd.Context(), run, "/v1/scopes", "scopes")
 	if err != nil {
 		return uuid.Nil, err
 	}

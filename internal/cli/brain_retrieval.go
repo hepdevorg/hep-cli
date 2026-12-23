@@ -119,7 +119,7 @@ func (c *brainCommands) postRetrieval(cmd *cobra.Command, endpoint string, input
 		return brainclient.JSONResult{}, err
 	}
 
-	return run.jsonRequest(cmd, http.MethodPost, endpoint, body)
+	return run.jsonRequest(cmd.Context(), http.MethodPost, endpoint, body)
 }
 
 var brainHealthFilters = []string{
@@ -164,7 +164,7 @@ func (c *brainCommands) health() *cobra.Command {
 				return err
 			}
 
-			result, err := run.jsonRequest(cmd, http.MethodGet, "/v1/health?"+query.Encode(), nil)
+			result, err := run.jsonRequest(cmd.Context(), http.MethodGet, "/v1/health?"+query.Encode(), nil)
 			if err != nil {
 				return err
 			}

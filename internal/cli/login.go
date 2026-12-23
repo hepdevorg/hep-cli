@@ -36,9 +36,15 @@ func (r *gatewayRun) showSignIn(ctx context.Context, code gateway.DeviceCode) {
 	fmt.Fprintf(r.errOut(), "To sign hep in to %s, open\n  %s\nand confirm the code %s. Waiting…\n",
 		r.env.styleOf(r.errOut()).Named(heposName(r.profile)), code.URL, code.UserCode)
 
-	if !r.noBrowser && r.env.OpenURL != nil && localBrowser(r.env) && r.env.OpenURL(ctx, code.URL) == nil {
+	if !r.noBrowser && r.env.openPage(ctx, code.URL) {
 		fmt.Fprintln(r.errOut(), "hep opened that page in your browser.")
 	}
+}
+
+// openPage opens url in the person's browser when this machine can show one,
+// and reports whether it did. The caller has shown url already.
+func (env *Env) openPage(ctx context.Context, url string) bool {
+	return env.OpenURL != nil && localBrowser(env) && env.OpenURL(ctx, url) == nil
 }
 
 // localBrowser reports whether a browser opened here reaches the person: not

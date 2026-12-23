@@ -29,11 +29,21 @@ func (c *brainCommands) init() *cobra.Command {
 		Use:   "init",
 		Short: "Select one Brain project and the company for this checkout and ignore personal outputs",
 		Args:  noArgs,
+		Long: "Select the Brain project this checkout is. In a terminal without --project, hep lists the projects you " +
+			"can read, asks which one this is and which scopes to include, then syncs. Elsewhere it takes the project " +
+			"named like the checkout or its origin, and writes only the selection.",
 		RunE: func(cmd *cobra.Command, _ []string) error {
-			return c.initCheckout(cmd, project, nil)
+			if !cmd.Flags().Changed("project") && c.interactive() && !jsonOutput(cmd) {
+				return c.setUp(cmd, false)
+			}
+
+			_, err := c.initCheckout(cmd, project, nil)
+
+			return err
 		},
 	}
-	cmd.Flags().StringVar(&project, "project", "", "Brain project slug (default: checkout name, then origin name)")
+	cmd.Flags().StringVar(&project, "project", "", "Brain project slug (default: ask in a terminal, else the checkout "+
+		"or origin name)")
 
 	return cmd
 }
@@ -60,73 +70,103 @@ func (c *brainCommands) sync() *cobra.Command {
 	return cmd
 }
 
-// brainPick chooses the scopes a checkout includes from those Brain offers
-// for its project. Only the project and the company are shared in
-// .brain.yaml; the others resolve from the person's own sign-in (their
-// division, team or self), so they go to the gitignored personal file.
-type brainPick func(offered []string) ([]string, error)
-
 // initCheckout writes .brain.yaml for project (inferred when the command
-// has no --project), including the project and the company, or what pick
-// chooses from the scopes Brain resolves for it.
-func (c *brainCommands) initCheckout(cmd *cobra.Command, project string, pick brainPick) error {
+// has no --project), including the project and the company, or for what the
+// person answers to ask. It returns the files it wrote.
+func (c *brainCommands) initCheckout(
+	cmd *cobra.Command,
+	project string,
+	ask *brainQuestions,
+) (written []string, err error) {
 	checkout, err := openBrainCheckout(c.env)
 	if err != nil {
-		return err
+		return nil, err
 	}
 	defer checkout.root.Close() //nolint:errcheck // The result of checkout writes is checked separately.
 
-	if _, err := checkout.root.Lstat(brainConfigName); err == nil {
-		return exit.New(exit.Conflict, "`.brain.yaml` already exists; keep or edit it before running `hep brain sync`")
-	} else if !errors.Is(err, fs.ErrNotExist) {
-		return errBrainRead
+	if err = checkout.unselected(); err != nil {
+		return nil, err
 	}
 
-	ignore, err := checkout.read(".gitignore")
-	if err != nil {
-		return err
+	if ask != nil {
+		// Before anything that can take a while.
+		fmt.Fprintln(ask.w, "Reading the Brain projects you can use…")
+
+		if ask.personal, err = checkout.read(brainLocalConfig); err != nil {
+			return nil, err
+		}
 	}
 
 	ctx := cmd.Context()
+	given := cmd.Flags().Changed("project")
+	names := []brainSlug{{slug: project}}
 
-	if !cmd.Flags().Changed("project") {
-		project = checkout.inferredProject(ctx, c.env)
-	}
-
-	if !brainclient.ValidProjectSlug(project) {
-		return errBrainProject
+	if !given {
+		names = checkout.names(ctx, c.env)
+	} else if !brainclient.ValidProjectSlug(project) {
+		return nil, errBrainProject
 	}
 
 	tracked, err := checkout.git(ctx, c.env, "ls-files", "--cached", "-z", "--", brainLocalConfig, brainLocalFile)
 	if err != nil {
-		return exit.New(exit.Failure, "could not check whether the Brain personal files are already tracked")
+		return nil, exit.New(exit.Failure, "could not check whether the Brain personal files are already tracked")
 	}
 
 	if len(tracked) != 0 {
-		return exit.New(exit.Usage, "untrack the Brain personal files before running `hep brain init`")
+		return nil, exit.New(exit.Usage, "untrack the Brain personal files before running `hep brain init`")
 	}
 
 	run, err := c.run(cmd)
 	if err != nil {
-		return err
+		return nil, err
 	}
 
-	chain, err := brainBearerRequest(ctx, run, func(token string) ([]string, error) {
-		return run.client.ResolveChain(ctx, token, project)
-	})
+	if ask != nil {
+		if project, err = ask.project(run, checkout.root.Name(), names); err != nil {
+			return nil, err
+		}
+
+		names = []brainSlug{{slug: project}}
+	}
+
+	project, chain, err := c.resolveProject(ctx, run, names, given)
 	if err != nil {
-		return brainSyncServiceError(err, false)
+		return nil, err
 	}
 
 	scopes := []string{"/projects/" + project, "/company"}
 
-	if pick != nil {
+	if ask != nil {
+		// A personal file the sync would refuse is refused before writing.
+		if err = ask.checkPersonal(project); err != nil {
+			return nil, err
+		}
+
 		offered := slices.DeleteFunc(slices.Clone(chain), func(scope string) bool {
 			return !brainScopePath(scope, project, true)
 		})
 
-		if scopes, err = pick(offered); err != nil {
-			return err
+		if scopes, err = ask.scopes(offered); err != nil {
+			return nil, err
+		}
+
+		// The questions stayed open for a while: the workspace or the checkout
+		// may have changed meanwhile.
+		if err = run.unmoved(ctx); err != nil {
+			return nil, err
+		}
+
+		if err = checkout.unselected(); err != nil {
+			return nil, err
+		}
+
+		personal, err := checkout.read(brainLocalConfig)
+		if err != nil {
+			return nil, err
+		}
+
+		if personal.exists != ask.personal.exists {
+			return nil, errBrainChanged
 		}
 	}
 
@@ -136,25 +176,52 @@ func (c *brainCommands) initCheckout(cmd *cobra.Command, project string, pick br
 
 	starter, err := brainStarter(project, chain, committed)
 	if err != nil {
-		return brainSyncServiceError(err, false)
+		return nil, brainSyncServiceError(err, false)
 	}
 
 	// Ignore private output before publishing the new selection files.
-	if err := addBrainIgnores(checkout, ignore); err != nil {
-		return err
+	ignored, err := addBrainIgnores(checkout)
+	if err != nil {
+		return nil, err
 	}
 
-	if len(personal) > 0 {
-		if err := writeBrainPersonal(checkout, personal); err != nil {
-			return err
+	if ignored {
+		written = append(written, brainIgnoreFile)
+	}
+
+	// The person's own file, or one an unfinished setup left, stays as it is.
+	if len(personal) > 0 && !ask.personal.exists {
+		if err = writeBrainPersonal(checkout, personal); err != nil {
+			return nil, err
 		}
+
+		written = append(written, brainLocalConfig)
 	}
 
-	if err := checkout.write(brainConfigName, starter, 0o644, true); err != nil {
-		return err
+	if err = checkout.write(brainConfigName, starter, 0o644, true); err != nil {
+		return nil, err
 	}
 
-	return printBrainChange(cmd, true, "Created .brain.yaml. Run `hep brain sync` to render instructions.", "")
+	message := "Created .brain.yaml. Run `hep brain sync` to render instructions."
+	if ask != nil {
+		message = "Created .brain.yaml for the Brain project " + project + "."
+	}
+
+	return append(written, brainConfigName), printBrainChange(cmd, true, message, "")
+}
+
+// unselected refuses a checkout that has a .brain.yaml.
+func (c *brainCheckoutFS) unselected() error {
+	_, err := c.root.Lstat(brainConfigName)
+
+	switch {
+	case err == nil:
+		return exit.New(exit.Conflict, "`.brain.yaml` already exists; keep or edit it before running `hep brain sync`")
+	case !errors.Is(err, fs.ErrNotExist):
+		return errBrainRead
+	default:
+		return nil
+	}
 }
 
 func brainStarter(project string, chain, scopes []string) ([]byte, error) {
@@ -192,11 +259,14 @@ func writeBrainPersonal(checkout *brainCheckoutFS, scopes []string) error {
 	return checkout.write(brainLocalConfig, body, 0o600, true)
 }
 
-func addBrainIgnores(checkout *brainCheckoutFS, current brainCheckoutFile) error {
+// addBrainIgnores makes Git ignore the personal files; changed is false when
+// it did already.
+func addBrainIgnores(checkout *brainCheckoutFS) (changed bool, err error) {
 	const rules = "/" + brainLocalConfig + "\n/" + brainLocalFile + "\n"
 
-	if bytes.HasSuffix(current.bytes, []byte(rules)) {
-		return nil
+	current, err := checkout.read(brainIgnoreFile)
+	if err != nil || bytes.HasSuffix(current.bytes, []byte(rules)) {
+		return false, err
 	}
 
 	mode := fs.FileMode(0o644)
@@ -211,7 +281,7 @@ func addBrainIgnores(checkout *brainCheckoutFS, current brainCheckoutFile) error
 
 	body = append(body, rules...)
 
-	return checkout.write(".gitignore", body, mode, false)
+	return true, checkout.write(brainIgnoreFile, body, mode, false)
 }
 
 type brainSyncOptions struct {

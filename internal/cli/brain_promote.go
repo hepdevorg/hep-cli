@@ -85,7 +85,7 @@ func (r *brainRun) promotionSource(cmd *cobra.Command, target, to, match string,
 		path = "/v1/vault" + target
 	}
 
-	result, err := r.jsonRequest(cmd, http.MethodGet, path, nil)
+	result, err := r.jsonRequest(cmd.Context(), http.MethodGet, path, nil)
 	if err != nil {
 		return err
 	}

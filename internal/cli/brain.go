@@ -32,6 +32,9 @@ type brainCommands struct {
 	envName string
 	// workspace, when set, is the ID of the only workspace to work in.
 	workspace string
+	// current is the command's run, once started: every step of one command
+	// works with the same credential.
+	current *brainRun
 }
 
 func brainGroup(use, short string) *cobra.Command {
@@ -133,6 +136,10 @@ type brainRun struct {
 }
 
 func (c *brainCommands) run(cmd *cobra.Command) (*brainRun, error) {
+	if c.current != nil {
+		return c.current, nil
+	}
+
 	workspace, err := c.expectedWorkspace(cmd)
 	if err != nil {
 		return nil, err
@@ -162,8 +169,21 @@ func (c *brainCommands) run(cmd *cobra.Command) (*brainRun, error) {
 	}
 
 	run.key = string(key)
+	c.current = run
 
 	return run, nil
+}
+
+// unmoved refuses to go on when the sign-in run used so far is not the current
+// one: the person signed in again or switched workspaces.
+func (r *brainRun) unmoved(ctx context.Context) error {
+	if r.key != "" {
+		return nil
+	}
+
+	_, err := r.service.Mint(ctx, r.profile, gateway.AudienceBrain, r.signIn, "")
+
+	return r.movedAway(err)
 }
 
 // expectedWorkspace is --workspace, "" without it. An empty value is refused:
@@ -224,7 +244,7 @@ func (r *brainRun) wrongWorkspace(actual string) error {
 // movedAway is err, or the refusal of another workspace when the sign-in left
 // the expected one: then it is why hep got no token.
 func (r *brainRun) movedAway(err error) error {
-	if r.workspace == "" {
+	if err == nil || r.workspace == "" {
 		return err
 	}
 

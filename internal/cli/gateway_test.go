@@ -145,8 +145,10 @@ type fixture struct {
 	brainURL string
 	// overviewLimit replaces how long each `hep overview` section may take.
 	overviewLimit time.Duration
-	agnthub       *registry.Pin
-	skillsTree    string
+	// projectsWait replaces how long reading the Brain projects may take.
+	projectsWait time.Duration
+	agnthub      *registry.Pin
+	skillsTree   string
 	// execs records the programs hep replaced itself with: path, then argv.
 	execs [][]string
 }
@@ -414,6 +416,10 @@ func (f *fixture) run(stdin string, args ...string) (stdout, stderr string, code
 			},
 			Hostname: func() (string, error) { return "devbox", nil },
 		},
+	}
+
+	if f.projectsWait != 0 {
+		env.Brain = &cli.BrainHooks{ProjectsWait: f.projectsWait}
 	}
 
 	if f.overviewLimit != 0 {

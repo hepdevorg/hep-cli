@@ -1,6 +1,7 @@
 package cli
 
 import (
+	"context"
 	"encoding/json"
 	"fmt"
 	"io"
@@ -17,14 +18,18 @@ import (
 	"github.com/hepdevorg/hep-cli/internal/exit"
 )
 
-func (r *brainRun) jsonRequest(cmd *cobra.Command, method, target string, body []byte) (brainclient.JSONResult, error) {
-	result, err := r.jsonExchange(cmd, method, target, body)
+func (r *brainRun) jsonRequest(
+	ctx context.Context,
+	method, target string,
+	body []byte,
+) (brainclient.JSONResult, error) {
+	result, err := r.jsonExchange(ctx, method, target, body)
 
 	return result, brainError(err, r.profile.Name)
 }
 
 func (r *brainRun) jsonExchange(
-	cmd *cobra.Command,
+	ctx context.Context,
 	method, target string,
 	body []byte,
 ) (brainclient.JSONResult, error) {
@@ -32,8 +37,6 @@ func (r *brainRun) jsonExchange(
 	if !ok {
 		return brainclient.JSONResult{}, exit.New(exit.Usage, "provide a supported Brain API method and /v1 path")
 	}
-
-	ctx := cmd.Context()
 
 	return brainBearerRequest(ctx, r, func(token string) (brainclient.JSONResult, error) {
 		return r.client.JSON(ctx, token, endpoint, body)
@@ -61,13 +64,13 @@ func (seen brainCursors) record(cursor string) error {
 	return nil
 }
 
-func brainPages(cmd *cobra.Command, run *brainRun, path, key string) ([]json.RawMessage, error) {
+func brainPages(ctx context.Context, run *brainRun, path, key string) ([]json.RawMessage, error) {
 	entries := make([]json.RawMessage, 0)
 	seen := make(brainCursors)
 	target := path
 
 	for {
-		res, err := run.jsonRequest(cmd, http.MethodGet, target, nil)
+		res, err := run.jsonRequest(ctx, http.MethodGet, target, nil)
 		if err != nil {
 			return nil, err
 		}
@@ -208,7 +211,7 @@ func (c *brainCommands) scopes(cmd *cobra.Command, path string) error {
 		return err
 	}
 
-	entries, err := brainPages(cmd, run, "/v1/scopes", "scopes")
+	entries, err := brainPages(cmd.Context(), run, "/v1/scopes", "scopes")
 	if err != nil {
 		return err
 	}
@@ -356,7 +359,7 @@ func (c *brainCommands) showItem(cmd *cobra.Command, id string, revision int64, 
 		target += "/revisions/" + strconv.FormatInt(revision, 10)
 	}
 
-	result, err := run.jsonRequest(cmd, http.MethodGet, target, nil)
+	result, err := run.jsonRequest(cmd.Context(), http.MethodGet, target, nil)
 	if err != nil {
 		return err
 	}
@@ -368,7 +371,12 @@ func (c *brainCommands) showItem(cmd *cobra.Command, id string, revision int64, 
 
 	base := "/v1/items/" + item.ID
 	if !byID && revision > 0 {
-		result, err = run.jsonRequest(cmd, http.MethodGet, base+"/revisions/"+strconv.FormatInt(revision, 10), nil)
+		result, err = run.jsonRequest(
+			cmd.Context(),
+			http.MethodGet,
+			base+"/revisions/"+strconv.FormatInt(revision, 10),
+			nil,
+		)
 		if err != nil {
 			return err
 		}
@@ -413,7 +421,7 @@ func printBrainItem(
 			continue
 		}
 
-		entries, err := brainPages(cmd, run, base+"/"+field.name, field.name)
+		entries, err := brainPages(cmd.Context(), run, base+"/"+field.name, field.name)
 		if err != nil {
 			return err
 		}
