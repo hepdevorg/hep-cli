@@ -34,7 +34,14 @@ key to do it unnoticed.
 3. **Unknown is never free.** The launch is blocked while Gateway's BYOK plan has no single request
    fee, while the workspace has charges of unknown amount (Gateway then refuses every call, even
    at a $0 fee), when a non-zero fee meets exhausted workspace credits, and for a connection
-   Gateway does not mark `run_grant_eligible` (a listing without the field is ineligible).
+   Gateway does not mark `run_grant_eligible` (a listing without the field is ineligible). Only
+   models Gateway marks `run_grant_available` are offered or accepted with `--model`.
+
+   Where a connection's `output_limit_enforced` is false or absent (a ChatGPT plan on QA, or an
+   older Gateway), the token cap is never presented as a limit on a call: hep says, at the choice,
+   in the summary and right before the typed confirmation, that one call can use more and Brain
+   starts no call after it. For a ChatGPT plan or Claude subscription the payer line names the
+   plan's allowance, not provider credits.
 
 4. **hep never repeats a spending step.** The operation is `brain.dream:<scope id>:<operation
    id>` with a fresh UUIDv7, the grant's first-use window is always 1800 seconds. The Brain token

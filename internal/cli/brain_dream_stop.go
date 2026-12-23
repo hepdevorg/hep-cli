@@ -19,6 +19,17 @@ import (
 	"github.com/hepdevorg/hep-cli/internal/exit"
 )
 
+// inExpectedWorkspace refuses a token of another workspace than --workspace
+// names, for calls that don't go through Brain's own check (Gateway and
+// Accounts).
+func (r *brainRun) inExpectedWorkspace(workspace string) error {
+	if r.workspace == "" || strings.EqualFold(workspace, r.workspace) {
+		return nil
+	}
+
+	return r.wrongWorkspace(workspace)
+}
+
 // subject is the signed-in person's user ID, or "" with a key.
 func (r *brainRun) subject() string {
 	if r.session == nil {

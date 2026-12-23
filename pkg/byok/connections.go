@@ -2,6 +2,7 @@ package byok
 
 import (
 	"context"
+	"encoding/json"
 	"errors"
 	"net/http"
 	"strings"
@@ -16,12 +17,17 @@ type Option struct {
 }
 
 // Connection contains displayable metadata, never a provider credential.
+// The run grant fields of a personal listing are passed through as Gateway
+// sent them (absent stays absent, null stays null).
 type Connection struct {
-	ID       string `json:"id"`
-	Provider string `json:"provider"`
-	Name     string `json:"name"`
-	Status   string `json:"status"`
-	Source   string `json:"source"`
+	ID                  string          `json:"id"`
+	Provider            string          `json:"provider"`
+	Name                string          `json:"name"`
+	Status              string          `json:"status"`
+	Source              string          `json:"source"`
+	RunGrantEligible    json.RawMessage `json:"run_grant_eligible,omitempty"`
+	IneligibleReason    json.RawMessage `json:"ineligible_reason,omitempty"`
+	OutputLimitEnforced json.RawMessage `json:"output_limit_enforced,omitempty"`
 }
 
 // Subscription is a personal provider sign-in and whether the caller can start it.
