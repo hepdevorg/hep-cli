@@ -106,8 +106,18 @@ func offerBrain(env *Env, cmd *cobra.Command, envName string) {
 // offerOptOut advises turning Brain off in a public repository and, on a yes,
 // does it.
 func (c *brainCommands) offerOptOut(ctx context.Context, w io.Writer) error {
-	yes, err := c.env.confirm(ctx, w, "This is a public repository, so the advice is to turn Brain off here. "+
-		"Do you want hep to do it for you, in "+brainConfigName+"?")
+	checkout, err := openBrainCheckout(c.env)
+	if err != nil {
+		return &brainStillOn{err.Error()}
+	}
+	defer checkout.root.Close() //nolint:errcheck // The write is checked separately.
+
+	yes, err := c.env.confirm(
+		ctx,
+		w,
+		terminalText(checkout.root.Name())+" is a public repository, so the advice is to "+
+			"turn Brain off there. Do you want hep to do it for you, in "+brainConfigName+"?",
+	)
 	if err != nil {
 		return err
 	}
@@ -115,12 +125,6 @@ func (c *brainCommands) offerOptOut(ctx context.Context, w io.Writer) error {
 	if !yes {
 		return errBrainDeclined
 	}
-
-	checkout, err := openBrainCheckout(c.env)
-	if err != nil {
-		return err
-	}
-	defer checkout.root.Close() //nolint:errcheck // The write is checked separately.
 
 	return checkout.optOut()
 }

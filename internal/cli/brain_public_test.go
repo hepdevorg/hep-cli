@@ -339,7 +339,7 @@ func TestBrainSetsUpPrivateRepositories(t *testing.T) {
 func TestInstallAdvisesTurningBrainOffInPublicRepositories(t *testing.T) {
 	t.Parallel()
 
-	const advice = "This is a public repository, so the advice is to turn Brain off here. " +
+	const advice = "hep-cli is a public repository, so the advice is to turn Brain off there. " +
 		"Do you want hep to do it for you, in .brain.yaml?"
 
 	f := newBrainSetup(t, "hep-cli")
