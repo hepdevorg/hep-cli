@@ -107,8 +107,13 @@ type fixture struct {
 	// now replaces the clock when set.
 	now        func() time.Time
 	beforePoll func()
-	// codexVersion replaces Codex's version when set.
-	codexVersion string
+	// codexVersion replaces Codex's version when set, and codexModels the
+	// gateway's Codex catalog.
+	codexVersion, codexModels string
+	// codexChecks replaces how long an install may ask about Codex, and
+	// onCodexCheck, when set, runs as each of those two requests arrives.
+	codexChecks  time.Duration
+	onCodexCheck func(r *http.Request)
 	// ran records the harness commands hep ran (beyond version checks), and
 	// onHarness, when set, acts out each one as the harness would.
 	ran       *[]string
@@ -163,6 +168,10 @@ const modelList = `{"data":[
  {"id":"local/qwen","model_slug":null,"name":"Qwen","context_length":32000,"supported_endpoint_types":["openai"]}
 ]}`
 
+// codexModelList is Codex's catalog of the same workspace, in the gateway's
+// order.
+const codexModelList = `{"models":[{"slug":"claude-opus-5.5"},{"slug":"gpt-5.5"},{"slug":"local/qwen"}]}`
+
 // loopbackClient is client refusing every host but the test servers', so a
 // test pointing at a real hepos origin never reaches the network.
 func loopbackClient(client *http.Client) *http.Client {
@@ -194,6 +203,16 @@ func newFixture(t *testing.T) *fixture {
 	f.issuer = newFakeIssuer(t)
 	f.ran = &[]string{}
 	f.gateway = httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
+		if f.onCodexCheck != nil && (r.URL.Path == "/v1/codex/models" || r.URL.Path == "/oauth/device_authorization") {
+			// The server notices a client that gives up only once it read the
+			// request.
+			if err := r.ParseForm(); err != nil {
+				t.Error(err)
+			}
+
+			f.onCodexCheck(r)
+		}
+
 		if f.issuer.serve(w, r) {
 			return
 		}
@@ -221,6 +240,19 @@ func newFixture(t *testing.T) *fixture {
 		list := modelList
 		if f.models != "" {
 			list = f.models
+		}
+
+		if r.URL.Path == "/v1/codex/models" {
+			if r.URL.Query().Get("client_version") == "" {
+				w.WriteHeader(http.StatusBadRequest)
+
+				return
+			}
+
+			list = codexModelList
+			if f.codexModels != "" {
+				list = f.codexModels
+			}
 		}
 
 		if _, err := w.Write([]byte(list)); err != nil {
@@ -414,7 +446,8 @@ func (f *fixture) run(stdin string, args ...string) (stdout, stderr string, code
 
 				return ctx.Err()
 			},
-			Hostname: func() (string, error) { return "devbox", nil },
+			Hostname:    func() (string, error) { return "devbox", nil },
+			CodexChecks: f.codexChecks,
 		},
 	}
 

@@ -41,7 +41,7 @@ func TestGatewayLoginIsTheDefault(t *testing.T) {
 
 		f.checkExtensions()
 		f.checkClaudeLogin()
-		f.checkCodexLogin(codex == "codex-cli 0.172.0", stdout)
+		f.checkCodexLogin(codex == "codex-cli 0.172.0", "model = \"claude-opus-5.5\"\n", stdout)
 
 		// Nothing of key mode: no key stored, no provider in the key-mode
 		// files, no key file, no Codex catalog.
@@ -156,9 +156,9 @@ func (f *fixture) checkClaudeLogin() {
 }
 
 // checkCodexLogin requires Codex's native sign-in (0.166 and later) or the
-// auth.command through hep, the live catalog, and no fixed model; the
-// install names the variant.
-func (f *fixture) checkCodexLogin(native bool, stdout string) {
+// auth.command through hep, the live catalog, and a profile that sets model,
+// when hep could read it; the install names the variant.
+func (f *fixture) checkCodexLogin(native bool, model, stdout string) {
 	t := f.t
 	t.Helper()
 
@@ -209,7 +209,7 @@ func (f *fixture) checkCodexLogin(native bool, stdout string) {
 
 	if profile := f.read(
 		".codex/hep-qa-infra.config.toml",
-	); profile != "model_provider = \"hep-qa-infra\"\nweb_search = \"disabled\"\n" {
+	); profile != "model_provider = \"hep-qa-infra\"\nweb_search = \"disabled\"\n"+model {
 		t.Fatalf("the Codex profile:\n%s", profile)
 	}
 }
@@ -501,7 +501,7 @@ func TestGatewaySwitchAuthModes(t *testing.T) {
 	f.mustRun("", append([]string{"install", "gateway"}, all...)...)
 
 	f.checkExtensions()
-	f.checkCodexLogin(true, "Codex 0.172.0 signs in itself")
+	f.checkCodexLogin(true, "", "Codex 0.172.0 signs in itself")
 
 	for _, rel := range []string{".omp/agent/models.yml", ".pi/agent/models.json", ".config/opencode/opencode.json"} {
 		if f.read(rel) != before[rel] {

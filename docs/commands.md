@@ -1184,6 +1184,10 @@ newer observations are still not live. Do not treat a historical ID as authoriza
   or explicitly switch the CLI. `hep workspaces use` affects **all CLI terminals** for
   the environment. It does not switch independent grants. Check hepm separately in
   the running harness and recheck after any switch or reconnect.
+- `gateway.selection` (Codex) is `failed` `default_without_settings` when Codex made hepos its
+  default without turning off its web search (re-run `hep install gateway --harness codex`), and
+  `unknown` `model_not_checked` when Codex starts on a `model` from `config.toml`; `hep status`
+  compares it with the workspace hep is signed in to.
 - `brain.access` (Claude Code) says whether your user settings let it call Brain's
   read tools, and run `hep brain recall`, without asking: `ok` `preapproved`; `skipped` `approval_required`, when
   [`hep install brain`](#brain-reads-without-asking) would; `skipped`
@@ -2069,12 +2073,33 @@ file:
   `/connect`. The extensions report their sign-in (no tokens) to
   `~/.config/hep/gateway/sessions/<harness>-<env>-<hash of the extension dir>.json`, which `hep status`
   shows as "last reported by the extension".
-- Codex 0.166 and later sign in natively (`gateway_oauth`, client `hepg-codex`, browser sign-in
-  on loopback port 43127). Codex 0.164–0.165 run `hep gateway token` (`auth.command`) on hep's
-  sign-in. The install output names the variant. Both read the model list from
-  `<gateway>/v1/codex/models` (`model_catalog_url`) and start on its first model; a
-  `model_catalog_json` in `config.toml` or the profile would hide that catalog, so login mode
-  refuses it. Without an OS credential store, Codex 0.167 and later keep their sign-in in
+- Codex 0.166 and later sign in natively (`gateway_oauth`, client `hepg-codex`): Codex opens a
+  browser tab when it starts (loopback port 43127). Over SSH or without a display, Codex 0.169 and
+  later show a link and a code instead (`device_authorization_url`). Codex would not start there if
+  the issuer refused that, so each install asks the issuer first and leaves the setting out when it
+  does. Codex 0.164–0.165 run `hep gateway token` (`auth.command`) on hep's sign-in. The install
+  output names the variant.
+- Codex reads the model list from `<gateway>/v1/codex/models` (`model_catalog_url`) and starts on
+  the first one, unless its configuration sets a `model`. Codex saves the last one you picked in
+  `config.toml`, often one hepos does not have, and hep's profile inherits it. When the workspace hep
+  is signed in to (`hep login`) does not list that model, the install sets the profile's `model` to
+  the first one it lists; one you pick there with `/model` stays. hep never changes the `model` in
+  `config.toml`. Codex picks its own workspace when it signs in, which hep cannot see, so the install
+  and `hep status` name the model, where it is set and the workspace whose list hep compared it with.
+  A `model_catalog_json` in `config.toml` or the profile would hide the list, so login mode refuses it.
+- Each install asks hepos for that list and for the device sign-in at the same time, for at most 5
+  seconds. Without an answer it goes on and leaves both settings as they are.
+- Codex can make hepos its default provider itself ("Use a custom provider or gateway" when it first
+  starts), without `web_search = "disabled"`. Models such as Claude then refuse its requests.
+  `hep status` and `hep doctor` report it, and `hep install gateway --harness codex` adds the setting
+  after asking. `hep uninstall gateway` removes `model_provider` wherever it names hepos in
+  `config.toml` or a `<name>.config.toml` profile, because Codex does not start with a provider it
+  does not have; so does an install with another `CODEX_HOME`, in the one it leaves. Your own
+  `web_search` comes back then. If you move Codex's default back to OpenAI yourself, web search stays
+  off until the next `hep install gateway --harness codex` or uninstall; `hep status` says so. With
+  both QA and production installed, the setting belongs to the one that wrote it: after uninstalling
+  that one, install the other again if `hep status` asks for it.
+- Without an OS credential store, Codex 0.167 and later keep their sign-in in
   `$CODEX_HOME/secrets/gateway_oauth.json` (mode 0600), which the install says on stderr; hep
   refuses Codex 0.166 there (upgrade it, or use `--auth key`).
 - Claude Code and [Copilot CLI](#github-copilot-cli) get the same settings as in key mode; their

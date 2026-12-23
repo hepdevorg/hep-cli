@@ -56,6 +56,10 @@ func (r *gatewayRun) installLogin(ctx context.Context, selected []gateway.Detect
 		request.Models, request.ModelsUnlisted = r.loginModels(ctx, selected)
 	}
 
+	if i := slices.IndexFunc(selected, isCodex); i >= 0 {
+		request.CodexCatalog, request.CodexDevice = r.checkCodex(ctx, selected[i], before != nil)
+	}
+
 	// Validate and confirm first, without the lock: nothing is signed in
 	// for a plan that fails or that the person declines.
 	plan, err := r.service.PlanInstall(ctx, request)
@@ -63,9 +67,7 @@ func (r *gatewayRun) installLogin(ctx context.Context, selected []gateway.Detect
 		return err
 	}
 
-	for _, warning := range plan.Warnings {
-		fmt.Fprintln(r.errOut(), "hep: warning: "+warning)
-	}
+	r.printWarnings(plan)
 
 	if noKeyring {
 		fmt.Fprintln(r.errOut(), "hep: the OS credential store is unavailable; Codex keeps its hepos sign-in in "+
@@ -108,6 +110,10 @@ func (r *gatewayRun) installLogin(ctx context.Context, selected []gateway.Detect
 
 		if after != nil && (before == nil || after.ID != before.ID) {
 			request.Models, request.ModelsUnlisted = r.loginModels(ctx, selected)
+
+			if i := slices.IndexFunc(selected, isCodex); i >= 0 {
+				request.CodexCatalog = r.codexCatalog(ctx, selected[i].Version)
+			}
 		}
 	}
 
@@ -172,8 +178,123 @@ func (r *gatewayRun) hepSigned(selected []gateway.Detected) []string {
 	return names
 }
 
-// signInHow says how harness d signs in to hepos in login mode.
-func (r *gatewayRun) signInHow(d gateway.Detected) string {
+// codexCheckBudget bounds what an install or a status asks about Codex.
+const codexCheckBudget = 5 * time.Second
+
+func (r *gatewayRun) codexBudget(ctx context.Context) (context.Context, context.CancelFunc) {
+	budget := codexCheckBudget
+	if hooks := r.env.Gateway; hooks != nil && hooks.CodexChecks > 0 {
+		budget = hooks.CodexChecks
+	}
+
+	return context.WithTimeout(ctx, budget)
+}
+
+func isCodex(d gateway.Detected) bool { return d.ID == codex }
+
+// checkCodex asks at once, within codexCheckBudget, for the models Codex can
+// use (when hep is signed in) and whether it may sign in with a link and a
+// code. An install goes on without either answer.
+func (r *gatewayRun) checkCodex(ctx context.Context, d gateway.Detected, signedIn bool) (
+	catalog gateway.CodexCatalog, device bool,
+) {
+	ctx, cancel := r.codexBudget(ctx)
+	defer cancel()
+
+	type grant struct {
+		err     error
+		allowed bool
+	}
+
+	var answer chan grant
+
+	if gateway.CodexHasDeviceSignIn(d.Version) {
+		answer = make(chan grant, 1)
+
+		go func() {
+			allowed, err := r.service.CodexDeviceGrant(ctx, r.profile)
+			answer <- grant{allowed: allowed, err: err}
+		}()
+	}
+
+	if signedIn {
+		catalog = r.codexCatalog(ctx, d.Version)
+	}
+
+	if answer == nil {
+		return catalog, false
+	}
+
+	got := <-answer
+	if got.err != nil {
+		return catalog, r.codexHasDevice()
+	}
+
+	return catalog, got.allowed
+}
+
+// codexCatalog is the list of models Codex at version can use in the
+// workspace hep is signed in to; without models when it cannot be read.
+func (r *gatewayRun) codexCatalog(ctx context.Context, version gateway.Version) gateway.CodexCatalog {
+	ctx, cancel := r.codexBudget(ctx)
+	defer cancel()
+
+	minted, err := r.service.Mint(ctx, r.profile, gateway.AudienceGateway, "", "")
+
+	var models []string
+	if err == nil {
+		models, err = gateway.FetchCodexModels(ctx, r.service.HTTP, r.profile, []byte(minted.Access.Token), version)
+	}
+
+	if err != nil {
+		fmt.Fprintf(r.errOut(), "hep: warning: hep could not read the models Codex can use: %s\n", err)
+
+		return gateway.CodexCatalog{}
+	}
+
+	workspace := minted.Session.Workspace
+	if name := minted.Session.WorkspaceName; name != "" {
+		workspace = terminalText(name) + " (" + workspace + ")"
+	}
+
+	return gateway.CodexCatalog{
+		Workspace: "hep's workspace " + workspace, Models: models,
+		Shared: gateway.LoginSignIn(codex, version) == gateway.SignInHep,
+	}
+}
+
+// codexHasDevice reports whether Codex is configured to sign in with a link
+// and a code, which stays so when the issuer does not answer.
+func (r *gatewayRun) codexHasDevice() bool {
+	installs, err := r.service.Installed(gateway.ProductGateway, r.profile)
+	if err != nil {
+		return false
+	}
+
+	i := slices.IndexFunc(installs, func(install *gateway.Install) bool { return install.Harness == codex })
+	if i < 0 {
+		return false
+	}
+
+	state, err := gateway.InspectCodex(installs[i], r.profile)
+
+	return err == nil && state.Device
+}
+
+// codexSignInHow is what Codex does to sign in itself, with a link and a code
+// too when device.
+func codexSignInHow(device bool) string {
+	how := "opens a browser tab to sign in when it starts"
+	if device {
+		how += ", or shows a link and a code over SSH or without a display"
+	}
+
+	return how
+}
+
+// signInHow says how harness d signs in to hepos in login mode; codexDevice is
+// whether Codex can sign in with a link and a code.
+func (r *gatewayRun) signInHow(d gateway.Detected, codexDevice bool) string {
 	provider := r.profile.Provider
 
 	if gateway.LoginSignIn(d.ID, d.Version) == gateway.SignInHep {
@@ -194,7 +315,7 @@ func (r *gatewayRun) signInHow(d gateway.Detected) string {
 		return "sign in inside OpenCode: /connect, then " + r.profile.Display
 	}
 
-	return fmt.Sprintf("Codex %s signs in itself in the browser when it starts", d.Version)
+	return fmt.Sprintf("Codex %s signs in itself: it %s", d.Version, codexSignInHow(codexDevice))
 }
 
 // workspaceSuffix names a sign-in's workspace: its name and ID once a
@@ -744,8 +865,10 @@ func (r *gatewayRun) signInOf(install *gateway.Install, session *sessionStatus) 
 		return status
 	}
 
-	if install.Harness == "codex" {
-		return &signInStatus{By: "codex", How: "Codex signs in itself in the browser when it starts"}
+	if install.Harness == codex {
+		state, err := gateway.InspectCodex(install, r.profile)
+
+		return &signInStatus{By: codex, How: "Codex " + codexSignInHow(err == nil && state.Device)}
 	}
 
 	status := &signInStatus{By: "extension"}

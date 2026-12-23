@@ -2,7 +2,8 @@
 
 Status: accepted (2026-11-25); decisions 2 and 4 amended by
 [ADR 0003](0003-one-sign-in-for-every-product.md) (one sign-in, client `hep`, for every product);
-Codex file storage without an opt-in since 2026-12-09 (ADR 0001 §4).
+Codex file storage without an opt-in since 2026-12-09 (ADR 0001 §4); decision 3 amended 2026-12-23
+(Codex's device sign-in, its model, and a default it saved itself).
 Sources: [hep-cli#11](https://github.com/hepdevorg/hep-cli/issues/11) (login mode),
 [hep-cli#10](https://github.com/hepdevorg/hep-cli/issues/10) (the extensions), the
 [connect-and-use spec](https://github.com/hepdevorg/planning/blob/main/products/hepg/connect-and-use/spec.md)
@@ -39,8 +40,23 @@ tokens, revocation (RFC 7009). People should sign in, not copy keys.
    Codex 0.164 and 0.165 forbid that header, so they get `auth.command` running
    `hep gateway token`, backed by hep's sign-in. Both read the live catalog from
    `model_catalog_url = <gateway>/v1/codex/models` (same origin, so Codex sends the credential
-   there) and set no `model`; Codex starts on the catalog's first model. hep manages only its own
-   keys in the `codex --profile` file, because Codex writes its own settings there.
+   there). hep manages only its own keys in the `codex --profile` file, because Codex writes its own
+   settings there.
+   - **Device sign-in.** Codex 0.169 and later get `device_authorization_url`, which they use over
+     SSH or without a display. They exit at startup when the issuer refuses it, so hep first asks the
+     issuer with a scope it always refuses: `invalid_scope` means `hepg-codex` has the device grant,
+     `unauthorized_client` that it does not. No sign-in starts. Without an answer the setting stays
+     as it is.
+   - **Model.** Without a `model`, Codex starts on the catalog's first. It saves its own choices in
+     `config.toml`, which the profile inherits. When the workspace hep is signed in to does not list
+     that model, the profile names the first one listed; otherwise it names none and Codex chooses.
+     Once Codex or the person changes it there, it is theirs. hep never writes the person's `model` in
+     `config.toml`. Codex may be signed in to another workspace, so hep names the one it compared with
+     and calls no model wrong.
+   - **A default Codex saved.** Codex's menus write `model_provider` alone. hep adds
+     `web_search = "disabled"` to each file that selects its provider. Uninstall, and an install that
+     leaves an old `CODEX_HOME`, remove the selection from every one of them, since Codex refuses to
+     start on a missing provider. A file with several names is planned once.
 
 4. **Refreshes take a separate session lock** (`session-<env>.lock`), not the install lock, so a
    harness helper never waits for an install's confirmation prompt. Under it, hep stores the

@@ -184,6 +184,8 @@ type ValueRecord struct {
 	// Prune removes parents left empty on removal (hep created them).
 	Prune  bool `json:"prune,omitempty"`
 	Secret bool `json:"secret,omitempty"`
+	// Yields: a value the person changed since is theirs (Item.Yields).
+	Yields bool `json:"yields,omitempty"`
 }
 
 // key names a value within its file.
