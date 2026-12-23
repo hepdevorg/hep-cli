@@ -410,6 +410,9 @@ func (c *brainCommands) list() *cobra.Command {
 
 			entries := []brainclient.Entry{}
 			seen := make(brainCursors)
+			// An entry and its proposed changes share a name; text shows it once.
+			shown := make(map[string]bool)
+			proposed := 0
 
 			for {
 				page, err := brainRequest(cmd.Context(), run, func(token string) (brainclient.Page, error) {
@@ -423,6 +426,14 @@ func (c *brainCommands) list() *cobra.Command {
 					entries = append(entries, page.Entries...)
 				} else {
 					for _, entry := range page.Entries {
+						if shown[entry.Name] {
+							proposed++
+
+							continue
+						}
+
+						shown[entry.Name] = true
+
 						name := terminalText(entry.Name)
 						if entry.Type == "directory" {
 							name += "/"
@@ -446,6 +457,11 @@ func (c *brainCommands) list() *cobra.Command {
 
 			if jsonOutput(cmd) {
 				return printJSON(cmd, brainclient.Page{Entries: entries})
+			}
+
+			if proposed != 0 {
+				fmt.Fprintf(cmd.ErrOrStderr(), "%d proposed change(s) share a name listed above; --json lists every "+
+					"entry.\n", proposed)
 			}
 
 			return nil
