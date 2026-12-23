@@ -415,6 +415,61 @@ func TestBrainRefusalsAreTrue(t *testing.T) {
 	})
 }
 
+// brains#83: creating a personal entry where one was withdrawn is refused
+// with the withdrawn entry; hep says how to create there anyway, never
+// resends, and never prints Brain's detail text.
+func TestBrainWriteOverAWithdrawnEntry(t *testing.T) {
+	t.Parallel()
+
+	for _, tc := range []struct {
+		name, changes string
+		want          []string
+	}{
+		{
+			"with the entry",
+			fmt.Sprintf(`[{"item_id":%q,"path":%q,"revision":5,"state":"withdrawn"}]`, revisionID, revisionPath),
+			[]string{
+				"was withdrawn", "ID " + revisionID, "revision 5", "hep brain show " + revisionID,
+				"hep brain write " + revisionPath + " --if-match", "no id",
+			},
+		},
+		{
+			"without a usable entry",
+			`[{"item_id":"not an id","path":"/etc/../x","revision":0,"state":"x"}]`,
+			[]string{"was withdrawn", "hep brain write " + revisionPath + " --if-match", "no id"},
+		},
+	} {
+		t.Run(tc.name, func(t *testing.T) {
+			t.Parallel()
+
+			var puts atomic.Int64
+
+			env := brainFixture(t, func(w http.ResponseWriter, r *http.Request) {
+				puts.Add(1)
+
+				if _, err := io.ReadAll(r.Body); err != nil {
+					t.Error(err)
+				}
+
+				w.Header().Set("Content-Type", "application/problem+json")
+				w.WriteHeader(http.StatusConflict)
+				fmt.Fprintf(w, `{"code":"withdrawn","detail":"SERVER-DETAIL","changes":%s}`, tc.changes)
+			})
+
+			_, stderr := brainExecute(t, env, "note", exit.Conflict, "write", revisionPath)
+			if puts.Load() != 1 || strings.Contains(stderr, "SERVER-DETAIL") || strings.Contains(stderr, "not an id") {
+				t.Errorf("%d writes, stderr %s", puts.Load(), stderr)
+			}
+
+			for _, want := range append(tc.want, "Nothing was saved") {
+				if !strings.Contains(stderr, want) {
+					t.Errorf("stderr lacks %q: %s", want, stderr)
+				}
+			}
+		})
+	}
+}
+
 // Review of hep-cli#202: in a terminal, restore asked about an entry Brain
 // can't restore; the prompt showed no text or revision number.
 func TestBrainLifecyclePromptShowsTheText(t *testing.T) {

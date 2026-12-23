@@ -34,6 +34,17 @@ var (
 type Problem struct {
 	Status int    `json:"-"`
 	Code   string `json:"code"`
+	// Withdrawn is the entry a `withdrawn` refusal names, unvalidated; Brain's
+	// detail text is never kept.
+	Withdrawn *ProblemEntry `json:"-"`
+}
+
+// ProblemEntry is an entry a refusal names, as Brain sent it.
+type ProblemEntry struct {
+	ItemID   string `json:"item_id"`
+	Path     string `json:"path"`
+	Revision int64  `json:"revision"`
+	State    string `json:"state"`
 }
 
 func (*Problem) Error() string { return "Brain refused the request" }
@@ -305,6 +316,14 @@ func (c *Client) exchange(
 			data, readErr := io.ReadAll(io.LimitReader(res.Body, 16<<10))
 			if readErr == nil && sonic.Unmarshal(data, problem) != nil {
 				problem.Code = ""
+			}
+
+			// Read apart, so an unexpected shape loses the entry, not the code.
+			var named struct {
+				Changes []ProblemEntry `json:"changes"`
+			}
+			if problem.Code == "withdrawn" && sonic.Unmarshal(data, &named) == nil && len(named.Changes) > 0 {
+				problem.Withdrawn = &named.Changes[0]
 			}
 		}
 

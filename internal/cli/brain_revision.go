@@ -2,6 +2,7 @@ package cli
 
 import (
 	"errors"
+	"fmt"
 	"net/http"
 	"os"
 
@@ -44,6 +45,8 @@ func brainChangeError(err error, envName string, change brainChange) error {
 	target := change.target
 
 	switch {
+	case problem.Code == "withdrawn":
+		return errBrainWithdrawn(target, problem.Withdrawn)
 	case problem.Code == "revision_required":
 		return exit.New(exit.Conflict, "Brain needs to know which revision of "+target+" you read before "+
 			"changing it, and nothing was saved. Read it with `hep brain show "+target+"`, then pass its ETag "+
@@ -70,6 +73,22 @@ func brainChangeError(err error, envName string, change brainChange) error {
 	}
 
 	return brainError(err, envName)
+}
+
+// errBrainWithdrawn explains a create refused because an entry at target was
+// withdrawn, and how to create there anyway. Only checked fields are shown.
+func errBrainWithdrawn(target string, entry *brainclient.ProblemEntry) error {
+	show := "it by ID with `hep brain show <id>`"
+	about := ""
+
+	if entry != nil && brainclient.ValidID(entry.ItemID) && brainclient.ValidPath(entry.Path) && entry.Revision > 0 {
+		show = "it with `hep brain show " + entry.ItemID + "`"
+		about = fmt.Sprintf(" (ID %s, revision %d, %s)", entry.ItemID, entry.Revision, terminalText(entry.State))
+	}
+
+	return exit.New(exit.Conflict, "An entry at "+target+" was withdrawn"+about+", so Brain didn't create a new "+
+		"one there. Nothing was saved. To create there anyway, read "+show+", then run `hep brain write "+target+
+		" --if-match <its ETag>` with no id in the document.")
 }
 
 // keepBrainDraft saves an edit that didn't reach Brain, whatever stopped it,

@@ -341,7 +341,9 @@ overwrite a change you haven't seen:
 - `edit` sends the revision it opened. If the save fails for any reason, your
   edited draft is kept in a file and hep prints where.
 - `write` without `--if-match` only creates; to replace an entry, pass the
-  ETag you read.
+  ETag you read. Where a personal entry was withdrawn, Brain refuses to create
+  a new one: read the withdrawn entry with `hep brain show ID`, then write
+  with its ETag in `--if-match` and no `id` in the document.
 - `retire`, `confirm` and `restore` act on the revision you name with
   `--if-match`. In a terminal without it, hep shows the entry's revision and
   the start of its text, and asks; in scripts, `--if-match` is required.
