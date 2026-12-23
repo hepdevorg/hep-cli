@@ -1,6 +1,7 @@
 package cli
 
 import (
+	"bufio"
 	"bytes"
 	"errors"
 	"fmt"
@@ -10,6 +11,7 @@ import (
 	"os"
 	"path"
 	"path/filepath"
+	"slices"
 	"strings"
 	"syscall"
 	"unicode"
@@ -350,13 +352,18 @@ func (c *brainCommands) runImport(cmd *cobra.Command, kind, source string, mappi
 		Duplicate  int    `json:"duplicate"`
 		Skipped    int    `json:"skipped"`
 		Unresolved int    `json:"unresolved"`
+		// Withdrawn are entries withdrawn, replaced or expired earlier at
+		// paths this import created new ones at.
+		Withdrawn []string `json:"withdrawn"`
 	}
 	if sonic.Unmarshal(res.Body, &receipt) != nil || !brainclient.ValidID(receipt.ID) {
 		return brainclient.ErrResponse
 	}
 
-	_, err = fmt.Fprintf(
-		cmd.OutOrStdout(),
+	out := bufio.NewWriter(cmd.OutOrStdout())
+
+	fmt.Fprintf(
+		out,
 		"Brain import %s: %d created, %d updated, %d proposed, %d duplicates, %d skipped, %d unresolved.\n",
 		receipt.ID,
 		receipt.Created,
@@ -367,5 +374,22 @@ func (c *brainCommands) runImport(cmd *cobra.Command, kind, source string, mappi
 		receipt.Unresolved,
 	)
 
-	return err
+	var shown []string
+
+	for _, id := range receipt.Withdrawn {
+		if brainclient.ValidID(id) && !slices.Contains(shown, id) {
+			shown = append(shown, id)
+		}
+	}
+
+	if len(shown) > 0 {
+		fmt.Fprintln(out, "Earlier entries at paths this import reused were withdrawn, replaced or had expired. "+
+			"Read each to check whether its advice should be back:")
+
+		for _, id := range shown {
+			fmt.Fprintf(out, "  hep brain show %s\n", id)
+		}
+	}
+
+	return out.Flush()
 }

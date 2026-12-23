@@ -541,23 +541,40 @@ func TestBrainRefusalsAreTrue(t *testing.T) {
 func TestBrainWriteOverAWithdrawnEntry(t *testing.T) {
 	t.Parallel()
 
+	entry := func(state string) string {
+		return fmt.Sprintf(`[{"item_id":%q,"path":%q,"revision":5,"state":%q}]`, revisionID, revisionPath, state)
+	}
+
+	// hep brain restore works only on a retired entry (or a suspended rule):
+	// it is suggested only for a retired one.
 	for _, tc := range []struct {
-		name, changes string
-		want          []string
+		name, changes  string
+		want, unwanted []string
 	}{
 		{
-			"with the entry",
-			fmt.Sprintf(`[{"item_id":%q,"path":%q,"revision":5,"state":"withdrawn"}]`, revisionID, revisionPath),
+			"retired", entry("retired"),
 			[]string{
 				"withdrawn, replaced or has expired", "ID " + revisionID, "revision 5",
 				"hep brain show " + revisionID, "hep brain restore " + revisionID,
 				"hep brain write " + revisionPath + " --if-match", "no id",
 			},
+			nil,
+		},
+		{
+			"expired, still accepted", entry("accepted"),
+			[]string{"hep brain show " + revisionID, "hep brain write " + revisionPath + " --if-match"},
+			[]string{"hep brain restore"},
+		},
+		{
+			"superseded", entry("superseded"),
+			[]string{"hep brain show " + revisionID},
+			[]string{"hep brain restore"},
 		},
 		{
 			"without a usable entry",
-			`[{"item_id":"not an id","path":"/etc/../x","revision":0,"state":"x"}]`,
+			`[{"item_id":"not an id","path":"/etc/../x","revision":0,"state":"retired"}]`,
 			[]string{"withdrawn, replaced or has expired", "hep brain write " + revisionPath + " --if-match", "no id"},
+			[]string{"hep brain restore"},
 		},
 	} {
 		t.Run(tc.name, func(t *testing.T) {
@@ -587,7 +604,70 @@ func TestBrainWriteOverAWithdrawnEntry(t *testing.T) {
 					t.Errorf("stderr lacks %q: %s", want, stderr)
 				}
 			}
+
+			for _, unwanted := range tc.unwanted {
+				if strings.Contains(stderr, unwanted) {
+					t.Errorf("stderr suggests %q: %s", unwanted, stderr)
+				}
+			}
 		})
+	}
+}
+
+// Review of hep-cli#202: removing the id from a tagged write still replaces
+// the entry at the path; the advice said it saved a new entry.
+func TestBrainIDMismatchSaysTheEntryIsReplaced(t *testing.T) {
+	t.Parallel()
+
+	env := brainFixture(t, func(w http.ResponseWriter, r *http.Request) {
+		if _, err := io.ReadAll(r.Body); err != nil {
+			t.Error(err)
+		}
+
+		w.Header().Set("Content-Type", "application/problem+json")
+		w.WriteHeader(http.StatusConflict)
+		fmt.Fprint(w, `{"code":"id_mismatch"}`)
+	})
+
+	_, stderr := brainExecute(t, env, "note", exit.Conflict, "write", revisionPath, "--if-match", `"3"`)
+	if !strings.Contains(stderr, "either way this replaces the entry at "+revisionPath) ||
+		strings.Contains(stderr, "save a new entry") {
+		t.Errorf("id_mismatch: %s", stderr)
+	}
+}
+
+// Review of hep-cli#202: an import that reused withdrawn entries' paths
+// listed them only in --json.
+func TestBrainImportNamesWithdrawnEntriesItReplaced(t *testing.T) {
+	t.Parallel()
+
+	const other = "00000000-0000-7000-8000-000000000002"
+
+	vault := t.TempDir()
+	writeBrainTransferFixture(t, vault, "note.md", "# Payments\n")
+	mapping := writeBrainTransferFixture(t, t.TempDir(), "map.yaml",
+		"mappings:\n- directory: .\n  scope: /teams/payments\n  kind: learning\n")
+
+	env := brainFixture(t, func(w http.ResponseWriter, r *http.Request) {
+		if _, err := io.ReadAll(r.Body); err != nil {
+			t.Error(err)
+		}
+
+		w.Header().Set("Content-Type", "application/json")
+		w.WriteHeader(http.StatusCreated)
+		fmt.Fprintf(w, `{"id":%q,"created":2,"updated":0,"proposed":0,"duplicate":0,"skipped":0,"unresolved":0,`+
+			`"created_at":"2026-12-23T19:00:00Z","withdrawn":[%q,%q,"not an id"]}`, revisionID, revisionID, other)
+	})
+
+	out, _ := brainExecute(t, env, "", exit.OK, "import", "obsidian", vault, "--map", mapping)
+	for _, want := range []string{"2 created", "hep brain show " + revisionID, "hep brain show " + other} {
+		if !strings.Contains(out, want) {
+			t.Errorf("output lacks %q: %s", want, out)
+		}
+	}
+
+	if strings.Contains(out, "not an id") {
+		t.Errorf("printed an unchecked ID: %s", out)
 	}
 }
 

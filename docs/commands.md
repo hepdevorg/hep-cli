@@ -344,8 +344,9 @@ overwrite a change you haven't seen:
 - `write` without `--if-match` only creates; to replace an entry, pass the
   ETag you read. Where a personal entry was withdrawn, replaced or expired,
   Brain refuses to create a new one: read that entry with `hep brain show ID`.
-  If it still holds, `hep brain restore ID`; to write something new anyway,
-  write with its ETag in `--if-match` and no `id` in the document.
+  If it was retired and still holds, `hep brain restore ID`; to write
+  something new anyway, write with its ETag in `--if-match` and no `id` in
+  the document.
 - `retire`, `confirm` and `restore` act on the revision you name with
   `--if-match`. In a terminal without it, hep shows the entry's revision and
   the start of its text, and asks; in scripts, `--if-match` is required.

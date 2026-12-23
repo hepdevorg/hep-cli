@@ -69,10 +69,13 @@ func brainChangeError(err error, envName string, change brainChange) error {
 			"it changed since you read it. Nothing was saved. Look at it with `hep brain show "+target+"`.")
 	case problem.Code == "stale_revision", problem.Status == http.StatusPreconditionFailed && change.tagged:
 		return errBrainMoved(target)
+	case problem.Code == "id_mismatch" && change.tagged:
+		return exit.New(exit.Conflict, "Brain refused to save "+target+", and nothing was saved: the document's "+
+			"id belongs to another entry. Keep the id `hep brain cat "+target+"` shows, or remove it; either way "+
+			"this replaces the entry at "+target+".")
 	case problem.Code == "id_mismatch":
 		return exit.New(exit.Conflict, "Brain refused to save "+target+", and nothing was saved: the document's "+
-			"id belongs to another entry. Keep the id `hep brain cat "+target+"` shows, or remove it to save a "+
-			"new entry.")
+			"id belongs to another entry. Remove the id from its frontmatter to create a new entry at "+target+".")
 	case (problem.Code == "exists" || problem.Status == http.StatusPreconditionFailed) && change.tagged:
 		// Writing where an entry was withdrawn, with that entry's id left in.
 		return exit.New(exit.Conflict, "Brain refused to save "+target+", and nothing was saved: the document "+
@@ -91,15 +94,20 @@ func brainChangeError(err error, envName string, change brainChange) error {
 // errBrainWithdrawn explains a create refused because an entry at target was
 // withdrawn, and how to create there anyway. Only checked fields are shown.
 func errBrainWithdrawn(target string, entry *brainclient.ProblemEntry) error {
-	id, about := "<id>", ""
+	id, about, restore := "<id>", "", ""
 
 	if entry != nil && brainclient.ValidID(entry.ItemID) && brainclient.ValidPath(entry.Path) && entry.Revision > 0 {
 		id = entry.ItemID
 		about = fmt.Sprintf(" (ID %s, revision %d, %s)", entry.ItemID, entry.Revision, terminalText(entry.State))
+
+		// Restore brings back only a retired entry, not an expired or replaced one.
+		if entry.State == "retired" {
+			restore = " If its advice still holds, restore it with `hep brain restore " + id + "`."
+		}
 	}
 
 	return exit.New(exit.Conflict, "An entry at "+target+" was withdrawn, replaced or has expired"+about+", so "+
-		"Brain didn't create a new one there. Nothing was saved. Read it with `hep brain show "+id+"`. If its "+
-		"advice still holds, restore it with `hep brain restore "+id+"`; to write something new there anyway, "+
-		"run `hep brain write "+target+" --if-match <its ETag>` with no id in the document.")
+		"Brain didn't create a new one there. Nothing was saved. Read it with `hep brain show "+id+"`."+restore+
+		" To write something new there anyway, run `hep brain write "+target+" --if-match <its ETag>` with no id "+
+		"in the document.")
 }
