@@ -118,6 +118,19 @@ func TestNativeRegistryRefusalFromResolve(t *testing.T) {
 			"hep: hepos Registry refused the skill pr and gave no reason.", exit.Blocked,
 		},
 		{
+			"revoked, no reasons", "revoked",
+			[]reasonFixture{},
+			"hep: hepos Registry refused the skill pr: its approval was revoked.", exit.Blocked,
+		},
+		{
+			"refused dependency",
+			"pending",
+			[]reasonFixture{{"code": "dependency_refused", "detail": "skill lint"}},
+			"hep: The skill pr is not approved yet in hepos Registry: something it depends on was refused (skill lint). " +
+				"Ask a workspace owner or admin if you need it.",
+			exit.Blocked,
+		},
+		{
 			"many reasons", "rejected",
 			[]reasonFixture{
 				{"code": "frontmatter_missing"},

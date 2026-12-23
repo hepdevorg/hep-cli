@@ -127,9 +127,12 @@ func (r *Refusal) Error() string {
 	}
 
 	if len(r.Reasons) == 0 {
-		if r.Detail != "" {
+		switch {
+		case r.Detail != "":
 			b.WriteString(". Its answer: " + strings.TrimRight(r.Detail, "."))
-		} else if r.State != statePending {
+		case r.State == stateRevoked:
+			b.WriteString(": its approval was revoked")
+		case r.State != statePending:
 			b.WriteString(" and gave no reason")
 		}
 	}
@@ -276,6 +279,7 @@ var reasonWords = map[string]reasonWord{
 	"dependency_revoked":   {text: "something it depends on was revoked", next: askAdmin, hidePath: true},
 	"dependencies_pending": {text: "something it depends on is not approved", next: askDependency},
 	"dependency_pending":   {text: "something it depends on is not approved", next: askDependency},
+	"dependency_refused":   {text: "something it depends on was refused", next: askAdmin},
 	"closure_unresolved":   {text: "hepos Registry has not checked what it depends on yet", hidePath: true},
 	"closure_invalid":      {text: "what it depends on cannot be installed"},
 }
