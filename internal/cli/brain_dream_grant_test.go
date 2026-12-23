@@ -801,6 +801,11 @@ func TestBrainDreamRunBlocksOnUnknownFeeOrExhaustedCredits(t *testing.T) {
 			"older gateway", `{"plan":{},"revision":1}`, `{"exhausted":false,"unknown_charges":0}`,
 			"until the fee is known",
 		},
+		// Review of hep-cli#216: a fee without its amount was shown as $0.
+		{
+			"fee without amount", `{"plan":{},"revision":1,"plan_name":"Tiered","request_fee":{"currency":"USD"}}`,
+			`{"exhausted":false,"unknown_charges":0}`, "until the fee is known",
+		},
 		{
 			"no credits", dreamFee, `{"exhausted":true,"unknown_charges":0}`,
 			"Workspace credits can't cover the request fee",
@@ -859,8 +864,6 @@ func TestBrainDreamRunKeepsTheGrantUnlessRefused(t *testing.T) {
 	}{
 		// Regression: a replayed operation (queued false) is a queued run; revoking stopped it.
 		{"replayed", "replayed", exit.OK, "Run started"},
-		// pilot_stopped is refused before anything is queued: the permission lapses unused.
-		{"pilot stopped", "503 pilot_stopped", exit.Blocked, "lapses unused"},
 	} {
 		t.Run(tc.name, func(t *testing.T) {
 			t.Parallel()
@@ -874,6 +877,32 @@ func TestBrainDreamRunKeepsTheGrantUnlessRefused(t *testing.T) {
 				t.Fatalf("start = %d, revokes %d: %s%s", code, d.revokes.Load(), out, stderr)
 			}
 		})
+	}
+}
+
+// Owner decision: Brain refuses with 503 pilot_stopped before it queues
+// anything, so the grant is withdrawn at once, for both kinds of run.
+func TestBrainDreamRunStoppedBrainWithdrawsTheGrant(t *testing.T) {
+	t.Parallel()
+
+	for _, args := range [][]string{nil, {"--level", "medium"}} {
+		d := newDreamFixture(t)
+		setString(&d.series, `{"series":[]}`)
+		setString(&d.start, "503 pilot_stopped")
+
+		stdin := "1\n\n\nstart\n"
+		if args != nil {
+			stdin = "1\nstart\n"
+		}
+
+		_, stderr, code := d.launch(stdin, args...)
+		if code != int(exit.Blocked) || d.revokes.Load() != 1 || loadString(&d.revoked) != dreamGrantID ||
+			!strings.Contains(
+				stderr,
+				"hepos Brain is stopped",
+			) || !strings.Contains(stderr, "permission was withdrawn") {
+			t.Fatalf("%v: stopped Brain = %d, %d revokes: %s", args, code, d.revokes.Load(), stderr)
+		}
 	}
 }
 

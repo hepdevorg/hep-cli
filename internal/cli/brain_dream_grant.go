@@ -236,9 +236,12 @@ type dreamLaunch struct {
 	tokens    int64
 
 	// levelPlan is what dream-estimate plans for --level, with the queue
-	// that says which entries no run can check.
-	levelPlan *dreamPlan
-	queue     *dreamQueue
+	// that says which entries no run can check; lowered is a cap below the
+	// plan's.
+	levelPlan   *dreamPlan
+	queue       *dreamQueue
+	notCompared []string
+	lowered     bool
 }
 
 func (l *dreamLaunch) ctx() context.Context { return l.cmd.Context() }
@@ -256,6 +259,12 @@ func (l *dreamLaunch) start() error {
 
 	if err := l.readScopeID(); err != nil {
 		return err
+	}
+
+	if l.options.level != "" {
+		if err := l.levelsAvailable(); err != nil {
+			return err
+		}
 	}
 
 	api, err := l.gateway()
@@ -785,14 +794,23 @@ func (l *dreamLaunch) planLevel() error {
 		return err
 	}
 
-	l.levelPlan = estimate.Levels[l.options.level]
-	if l.levelPlan.MaxCalls < 1 || len(l.levelPlan.Scopes) == 0 {
-		return exit.New(exit.OK, "At "+l.options.level+", this run has nothing to check: earlier calls "+
-			"already compared what waits. Nothing was started.")
+	plan := estimate.Levels[l.options.level]
+	if plan.Entries == 0 || plan.MaxCalls < 1 || len(plan.Scopes) == 0 {
+		return l.nothingToPlan(plan)
 	}
 
-	calls := min(l.levelPlan.MaxCalls, dreamLevelMaxCalls)
-	tokens := min(l.levelPlan.MaxOutputTokens, dreamGrantMaxTokens)
+	lines, known := dreamNotCompared(plan, l.queue, l.model)
+	if !known {
+		return exit.New(exit.Failure, "hepos Brain's queue doesn't list the scope this run would check, so hep "+
+			"can't say what it leaves out. Nothing was started; try again later.")
+	}
+
+	l.levelPlan, l.notCompared = plan, lines
+	calls := min(plan.MaxCalls, dreamLevelMaxCalls)
+	tokens := min(plan.MaxOutputTokens, dreamGrantMaxTokens)
+	// A call starts only when a full answer fits in what's left: the plan's
+	// tokens per call, and never less than the scope's.
+	perCall := max(*l.policy.CallOutputTokens, plan.MaxOutputTokens/plan.MaxCalls)
 
 	switch {
 	case int64(l.options.maxCalls) > calls:
@@ -801,6 +819,10 @@ func (l *dreamLaunch) planLevel() error {
 	case l.options.maxOutputTokens > tokens:
 		return exit.New(exit.Usage, "--max-output-tokens can only lower the cap: this level plans up to "+
 			grouped(tokens)+" output tokens")
+	case l.options.maxOutputTokens > 0 && l.options.maxOutputTokens < perCall:
+		// Brain makes no call unless a full answer fits in what's left.
+		return exit.New(exit.Usage, "--max-output-tokens must leave room for one full answer: at least "+
+			grouped(perCall)+" output tokens in this scope")
 	}
 
 	l.calls, l.tokens = int(calls), tokens
@@ -811,6 +833,42 @@ func (l *dreamLaunch) planLevel() error {
 
 	if l.options.maxOutputTokens > 0 {
 		l.tokens = l.options.maxOutputTokens
+	}
+
+	l.lowered = int64(l.calls) < calls || l.tokens < tokens
+
+	return nil
+}
+
+// nothingToPlan says why a level plans no entries: entries too long for the
+// chosen model are the usual reason, and another model may check them.
+func (l *dreamLaunch) nothingToPlan(plan *dreamPlan) error {
+	tooLong := 0
+	for _, left := range plan.LeftByScope {
+		tooLong += len(left.SetAside)
+	}
+
+	if tooLong > 0 {
+		return exit.New(exit.Blocked, fmt.Sprintf("At %s, this run has nothing it can check on %s: %s %s too "+
+			"long for that model. Choose another model, or see `hep brain dream-estimate --scope %s --model "+
+			"MODEL`. Nothing was started.", l.options.level, terminalText(l.model), dreamEntries(int64(tooLong)),
+			map[bool]string{true: "is", false: "are"}[tooLong == 1], l.options.scope))
+	}
+
+	return exit.New(exit.OK, "At "+l.options.level+", this run has nothing to check. Nothing was started.")
+}
+
+// levelsAvailable asks Brain for one run of several calls: a Brain without
+// them answers 404, before the person chooses anything.
+func (l *dreamLaunch) levelsAvailable() error {
+	_, err := l.run.jsonExchange(l.ctx(), http.MethodPost, "/v1/dream-series", []byte(`{"limit":1}`))
+	if problem, ok := errors.AsType[*brainclient.Problem](err); ok && problem.Status == http.StatusNotFound {
+		return exit.New(exit.Blocked, "This hepos Brain can't run a level yet. Run without --level, or try "+
+			"again once it can. Nothing was started.")
+	}
+
+	if err != nil {
+		return dreamReadError(err, l.run)
 	}
 
 	return nil
@@ -896,14 +954,24 @@ func (l *dreamLaunch) summary() {
 			checks = "checks again " + dreamEntries(plan.Entries) + " checked longest ago"
 		}
 
+		planned := fmt.Sprintf("%s calls, up to %s with the calls kept for a batch that must be split; about %s "+
+			"input tokens (an estimate)", grouped(plan.Calls), grouped(plan.MaxCalls), grouped(plan.InputTokens))
+		if plan.Calls == 0 {
+			planned = "No model call: earlier calls already compared these entries, so the run only records " +
+				"that everything was compared."
+		}
+
 		rows = append(rows,
 			[2]string{"Level", l.options.level + ": " + checks + ", one call at a time"},
-			[2]string{"Plan", fmt.Sprintf("%s calls, up to %s with the calls kept for a batch that must be "+
-				"split; about %s input tokens (an estimate)", grouped(plan.Calls), grouped(plan.MaxCalls),
-				grouped(plan.InputTokens))},
+			[2]string{"Plan", planned},
 		)
 
-		for i, line := range dreamNotCompared(plan, l.queue, l.model) {
+		if l.lowered {
+			rows = append(rows, [2]string{"Your cap", "Lower than the plan's, so the run may stop before it " +
+				"has checked everything planned; the rest waits for a later run."})
+		}
+
+		for i, line := range l.notCompared {
 			label := ""
 			if i == 0 {
 				label = "Not compared"
@@ -1222,12 +1290,10 @@ func (l *dreamLaunch) startRun(
 		return l.withdraw(person, token, grant,
 			exit.New(exit.CodeOf(err), "The run was not started: "+brainError(err, l.envName()).Error()+"."))
 	case refused && problem.Code == "pilot_stopped":
-		// Brain refuses before queueing anything. Any other 5xx may follow a
-		// commit, so it is an unknown outcome.
-		refusal := dreamRunRefusal(problem)
-
-		return exit.New(exit.CodeOf(refusal), fmt.Sprintf("%s Nothing was started; your permission lapses "+
-			"unused at %s.", refusal.Error(), grant.FirstExchangeBy.Local().Format(time.Kitchen)))
+		// Brain refuses before queueing anything, so it certainly hasn't
+		// started the run: the grant is withdrawn at once. Any other 5xx may
+		// follow a commit, so it is an unknown outcome.
+		return l.withdraw(person, token, grant, dreamRunRefusal(problem))
 	default:
 		return l.unknownRun(person, token, operationID, operation)
 	}

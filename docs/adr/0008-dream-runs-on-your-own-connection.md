@@ -48,10 +48,12 @@ key to do it unnoticed.
    is minted before the grant exists, so a sign-in failure leaves no grant. A 428 from Accounts
    tells the person to run `hep login --replace` and the command again. A refusal of `dream-run`
    with a reason (a 4xx with a code) revokes the grant just created; `queued: false` is a replayed
-   operation whose run is queued, so its grant stays. `pilot_stopped` is refused before anything
-   is queued, so its unused grant lapses. Every other answer, or none, is an unknown outcome (a
-   Brain 503 can follow a commit): hep lists the person's own grants for that exact operation and
-   reports their state; neither request is sent again and nothing is revoked.
+   operation whose run is queued, so its grant stays. `pilot_stopped` (a 503) is refused before
+   anything is queued, so the run certainly hasn't started and hep revokes its grant at once, for
+   both kinds of run (owner decision; at first the grant was left to lapse). Every other answer,
+   or none, is an unknown outcome (a Brain 503 can follow a commit): hep lists the person's own
+   grants for that exact operation and reports their state; neither request is sent again and
+   nothing is revoked.
 
 5. **Grants use Accounts' own audience.** Create, list and revoke send the sign-in's
    `hepaccount-api` token for the pinned workspace; a product token (such as `brains-api`) is

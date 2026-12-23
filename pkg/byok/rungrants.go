@@ -122,7 +122,10 @@ type BYOKPlan struct {
 func (c *Client) WorkspaceBYOKPlan(ctx context.Context) (BYOKPlan, error) {
 	var plan struct {
 		PlanName   *string `json:"plan_name"`
-		RequestFee *Fee    `json:"request_fee"`
+		RequestFee *struct {
+			AmountMicros *int64 `json:"amount_micros"`
+			Currency     string `json:"currency"`
+		} `json:"request_fee"`
 	}
 
 	if err := c.request(ctx, http.MethodGet, "/byok-plan", nil, &plan); err != nil {
@@ -134,11 +137,19 @@ func (c *Client) WorkspaceBYOKPlan(ctx context.Context) (BYOKPlan, error) {
 		return BYOKPlan{}, nil
 	}
 
-	if plan.RequestFee != nil && (plan.RequestFee.Currency != "USD" || plan.RequestFee.AmountMicros < 0) {
+	if plan.RequestFee == nil {
+		return BYOKPlan{PlanName: *plan.PlanName}, nil
+	}
+
+	// A fee without its amount is unknown, never $0.
+	if plan.RequestFee.Currency != "USD" || plan.RequestFee.AmountMicros == nil || *plan.RequestFee.AmountMicros < 0 {
 		return BYOKPlan{}, errInvalidResponse
 	}
 
-	return BYOKPlan{PlanName: *plan.PlanName, RequestFee: plan.RequestFee}, nil
+	return BYOKPlan{
+		PlanName:   *plan.PlanName,
+		RequestFee: &Fee{AmountMicros: *plan.RequestFee.AmountMicros, Currency: plan.RequestFee.Currency},
+	}, nil
 }
 
 // Credits is what the workspace's credit balance admits. With UnknownCharges

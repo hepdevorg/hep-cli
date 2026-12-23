@@ -130,8 +130,8 @@ func readDreamQueue(cmd *cobra.Command, run *brainRun) (json.RawMessage, *dreamQ
 	}
 
 	var queue dreamQueue
-	if sonic.Unmarshal(res.Body, &queue) != nil || queue.Scopes == nil || queue.Totals == nil {
-		return nil, nil, brainclient.ErrResponse
+	if sonic.Unmarshal(res.Body, &queue) != nil || !completeQueue(res.Body, &queue) {
+		return nil, nil, errDreamQueueIncomplete
 	}
 
 	return res.Body, &queue, nil
@@ -153,17 +153,131 @@ func readDreamEstimate(
 	}
 
 	var estimate dreamEstimate
-	if sonic.Unmarshal(res.Body, &estimate) != nil {
-		return nil, nil, brainclient.ErrResponse
-	}
-
-	for _, level := range dreamLevels {
-		if plan := estimate.Levels[level]; plan == nil || plan.Scopes == nil {
-			return nil, nil, brainclient.ErrResponse
-		}
+	if sonic.Unmarshal(res.Body, &estimate) != nil || !completeEstimate(res.Body, &estimate) {
+		return nil, nil, errDreamEstimateIncomplete
 	}
 
 	return res.Body, &estimate, nil
+}
+
+// errDreamEstimateIncomplete is an estimate missing a field Brain's contract
+// requires: an unknown plan is never shown or run as zero.
+var errDreamEstimateIncomplete = exit.New(exit.Failure, "hepos Brain's estimate is incomplete, so hep can't "+
+	"say what a run would check or cost. Nothing was started; try again later.")
+
+// errDreamQueueIncomplete is the same for the queue.
+var errDreamQueueIncomplete = exit.New(exit.Failure, "hepos Brain's queue is incomplete, so hep can't say what "+
+	"waits. Nothing was started; try again later.")
+
+// Required fields of brains#86's DreamPlan, its scopes and left_by_scope;
+// target and company_to_check may be null, the others may not.
+var (
+	dreamPlanKeys = []string{
+		"entries", "scopes", "calls", "allowance", "max_calls", "max_output_tokens",
+		"input_tokens", "left_queued", "left_by_scope", "covers_plan", "may_take_more", "plan_fingerprint",
+	}
+	dreamPlanScopeKeys = []string{
+		"scope", "scope_id", "entries", "strategy", "pairs", "pairs_too_large",
+		"context_entries", "calls", "input_tokens",
+	}
+	dreamLeftKeys       = []string{"scope", "scope_id", "left"}
+	dreamCountKeys      = []string{"eligible", "waiting", "breakdown", "kinds"}
+	dreamQueueScopeKeys = []string{"scope", "scope_id", "state", "personal_only", "blocked", "set_aside_models"}
+)
+
+// hasKeys reports an object with each key present and not null, and each
+// of nullable present.
+func hasKeys(raw json.RawMessage, keys []string, nullable ...string) bool {
+	var object map[string]json.RawMessage
+	if sonic.Unmarshal(raw, &object) != nil || object == nil {
+		return false
+	}
+
+	for _, key := range keys {
+		if value, ok := object[key]; !ok || string(value) == "null" {
+			return false
+		}
+	}
+
+	for _, key := range nullable {
+		if _, ok := object[key]; !ok {
+			return false
+		}
+	}
+
+	return true
+}
+
+// eachHasKeys applies hasKeys to every object in the array at field.
+func eachHasKeys(raw json.RawMessage, field string, keys []string, nullable ...string) bool {
+	var object map[string]json.RawMessage
+	if sonic.Unmarshal(raw, &object) != nil {
+		return false
+	}
+
+	var items []json.RawMessage
+	if sonic.Unmarshal(object[field], &items) != nil || items == nil {
+		return false
+	}
+
+	for _, item := range items {
+		if !hasKeys(item, keys, nullable...) {
+			return false
+		}
+	}
+
+	return true
+}
+
+func completeEstimate(body json.RawMessage, estimate *dreamEstimate) bool {
+	var raw struct {
+		Levels map[string]json.RawMessage `json:"levels"`
+	}
+	if sonic.Unmarshal(body, &raw) != nil {
+		return false
+	}
+
+	for _, level := range dreamLevels {
+		plan, levelRaw := estimate.Levels[level], raw.Levels[level]
+		if plan == nil || !hasKeys(levelRaw, dreamPlanKeys, "target", "company_to_check") ||
+			!eachHasKeys(levelRaw, "scopes", dreamPlanScopeKeys, "company_to_check") ||
+			!eachHasKeys(levelRaw, "left_by_scope", dreamLeftKeys) ||
+			plan.MaxCalls != plan.Calls+plan.Allowance || plan.MaxCalls > 0 && plan.MaxOutputTokens < plan.MaxCalls {
+			return false
+		}
+
+		for _, scope := range plan.Scopes {
+			if scope.Strategy != "all_pairs" && scope.Strategy != "neighbours" {
+				return false
+			}
+		}
+	}
+
+	return true
+}
+
+func completeQueue(body json.RawMessage, queue *dreamQueue) bool {
+	var raw struct {
+		Totals json.RawMessage `json:"totals"`
+	}
+
+	if queue.Scopes == nil || queue.Totals == nil || sonic.Unmarshal(body, &raw) != nil ||
+		!hasKeys(body, []string{"scopes", "totals"}, "running_series_id", "next_scope") ||
+		!hasKeys(raw.Totals, dreamCountKeys, "company_to_check") ||
+		!eachHasKeys(body, "scopes", append(dreamQueueScopeKeys, dreamCountKeys...), "company_to_check",
+			"last_checked_at") {
+		return false
+	}
+
+	for i := range queue.Scopes {
+		for _, blocked := range queue.Scopes[i].Blocked {
+			if blocked.Reason == "" || blocked.Count < 1 {
+				return false
+			}
+		}
+	}
+
+	return true
 }
 
 // errDreamNothingQueued is Brain's 409 nothing_queued: no run has anything
@@ -335,9 +449,10 @@ func dreamBlockedText(blocked dreamBlocked) string {
 
 // dreamNotCompared is what a plan leaves unchecked or compares only in
 // part, said plainly; queue adds the entries no run can check, for the
-// plan's scopes.
-func dreamNotCompared(plan *dreamPlan, queue *dreamQueue, model string) []string {
-	var lines []string
+// plan's scopes. known is false when the queue doesn't list a planned
+// scope, so hep can't tell which of its entries no run can check.
+func dreamNotCompared(plan *dreamPlan, queue *dreamQueue, model string) (lines []string, known bool) {
+	known = true
 
 	planned := make(map[string]bool, len(plan.Scopes))
 
@@ -346,7 +461,7 @@ func dreamNotCompared(plan *dreamPlan, queue *dreamQueue, model string) []string
 		name := terminalText(scope.Scope)
 
 		if scope.Strategy == "neighbours" {
-			lines = append(lines, name+": each entry is compared with its nearest entries only, not with "+
+			lines = append(lines, name+": some or all entries are compared with their nearest entries only, not with "+
 				"every other ("+grouped(scope.Pairs)+" pairs).")
 		}
 
@@ -367,17 +482,28 @@ func dreamNotCompared(plan *dreamPlan, queue *dreamQueue, model string) []string
 		}
 	}
 
-	if queue != nil {
-		for i := range queue.Scopes {
-			scope := &queue.Scopes[i]
-			if !planned[scope.ScopeID] {
-				continue
-			}
+	listed := make(map[string]bool, len(queue.Scopes))
 
-			for _, blocked := range scope.Blocked {
-				lines = append(lines, terminalText(scope.Scope)+": "+dreamBlockedText(blocked)+": no run "+
-					"checks them as they are.")
-			}
+	for i := range queue.Scopes {
+		scope := &queue.Scopes[i]
+		if !planned[scope.ScopeID] {
+			continue
+		}
+
+		listed[scope.ScopeID] = true
+
+		for _, blocked := range scope.Blocked {
+			lines = append(lines, terminalText(scope.Scope)+": "+dreamBlockedText(blocked)+": no run "+
+				"checks them as they are.")
+		}
+	}
+
+	for _, scope := range plan.Scopes {
+		if !listed[scope.ScopeID] {
+			known = false
+
+			lines = append(lines, terminalText(scope.Scope)+": not known which entries no run can check: "+
+				"Brain's queue doesn't list this scope.")
 		}
 	}
 
@@ -403,7 +529,7 @@ func dreamNotCompared(plan *dreamPlan, queue *dreamQueue, model string) []string
 		}
 	}
 
-	return lines
+	return lines, known
 }
 
 // dreamEstimateCommand is `hep brain dream-estimate`.
@@ -541,7 +667,7 @@ func printDreamEstimate(
 
 		printed[plan.PlanFingerprint] = level
 
-		lines := dreamNotCompared(plan, queue, request.Model)
+		lines, _ := dreamNotCompared(plan, queue, request.Model)
 		if len(lines) == 0 {
 			fmt.Fprintf(w, "\n%s compares every pair it plans.\n", level)
 

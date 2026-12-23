@@ -51,19 +51,37 @@ type dreamSeriesScope struct {
 	SetAside        []dreamSetAside `json:"set_aside"`
 	AddedSince      int64           `json:"added_since"`
 	Suggestions     []struct {
-		RunID  string `json:"run_id"`
-		Index  int64  `json:"index"`
-		Action string `json:"action"`
-		Target struct {
-			Title        string `json:"title"`
-			Readable     bool   `json:"readable"`
-			ChangedSince bool   `json:"changed_since"`
-		} `json:"target"`
+		RunID  string            `json:"run_id"`
+		Index  int64             `json:"index"`
+		Action string            `json:"action"`
+		Reason string            `json:"reason"`
+		Target dreamSeriesEntry  `json:"target"`
+		Other  *dreamSeriesEntry `json:"other"`
 	} `json:"suggestions"`
 	Notes []struct {
 		Code  string `json:"code"`
 		Calls int64  `json:"calls"`
 	} `json:"notes"`
+}
+
+// dreamSeriesEntry is an entry as a call read it.
+type dreamSeriesEntry struct {
+	Title        string `json:"title"`
+	Readable     bool   `json:"readable"`
+	ChangedSince bool   `json:"changed_since"`
+}
+
+func (e *dreamSeriesEntry) text() string {
+	text := "an entry you can no longer read"
+	if e.Readable {
+		text = terminalText(e.Title)
+	}
+
+	if e.ChangedSince {
+		text += " (changed since)"
+	}
+
+	return text
 }
 
 type dreamSeriesPage struct {
@@ -139,7 +157,7 @@ func (c *brainCommands) dreamSeriesCommand() *cobra.Command {
 
 			res, err := run.jsonExchange(cmd.Context(), http.MethodPost, "/v1/dream-series", body)
 			if problem, ok := errors.AsType[*brainclient.Problem](err); ok && problem.Status == http.StatusNotFound {
-				return exit.New(exit.NotFound, "Brain has no run of several calls by that ID that you can read.")
+				return dreamSeriesNotFound(one, query.Scope != "")
 			}
 
 			if err != nil {
@@ -155,7 +173,7 @@ func (c *brainCommands) dreamSeriesCommand() *cobra.Command {
 				return printJSON(cmd, res.Body)
 			}
 
-			return printDreamSeries(cmd.OutOrStdout(), &page, one, run.profile.Name)
+			return printDreamSeries(cmd.OutOrStdout(), &page, query, run.profile.Name)
 		},
 	}
 	flags := cmd.Flags()
@@ -167,7 +185,23 @@ func (c *brainCommands) dreamSeriesCommand() *cobra.Command {
 	return cmd
 }
 
-func printDreamSeries(w io.Writer, page *dreamSeriesPage, one bool, env string) error {
+// dreamSeriesNotFound reads a 404: for one run, no such run the caller can
+// read; for the list, a Brain without these runs, or an unreadable scope.
+func dreamSeriesNotFound(one, scope bool) error {
+	switch {
+	case one:
+		return exit.New(exit.NotFound, "Brain has no run of several calls by that ID that you can read.")
+	case scope:
+		return exit.New(exit.NotFound, "This hepos Brain doesn't have runs of several calls yet, or you can't "+
+			"read that scope.")
+	default:
+		return exit.New(exit.NotFound, "This hepos Brain doesn't have runs of several calls yet.")
+	}
+}
+
+func printDreamSeries(w io.Writer, page *dreamSeriesPage, query dreamSeriesQuery, env string) error {
+	one := query.SeriesID != "" || query.OperationID != ""
+
 	if len(page.Series) == 0 {
 		_, err := fmt.Fprintln(w, "No runs of several calls in the scopes you can read.")
 
@@ -183,7 +217,17 @@ func printDreamSeries(w io.Writer, page *dreamSeriesPage, one bool, env string) 
 	}
 
 	if page.Next != "" {
-		fmt.Fprintf(w, "\nMore: `hep brain dream-series --before %s --env %s`\n", terminalText(page.Next), env)
+		// The next page keeps the list's scope and size.
+		more := "hep brain dream-series --before " + terminalText(page.Next)
+		if query.Scope != "" {
+			more += " --scope " + query.Scope
+		}
+
+		if query.Limit > 0 {
+			more += fmt.Sprintf(" --limit %d", query.Limit)
+		}
+
+		fmt.Fprintf(w, "\nMore: `%s --env %s`\n", more, env)
 	}
 
 	if one {
@@ -237,7 +281,11 @@ func printDreamSeriesRun(w io.Writer, run *dreamSeriesRun, one bool) {
 		printDreamSeriesScope(w, &run.Scopes[i], one)
 	}
 
-	if run.LeftQueued > 0 {
+	switch {
+	case run.LeftQueued == 0:
+	case run.Outcome == "queued" || run.Outcome == "running":
+		fmt.Fprintf(w, "  %s that waited when it started still wait.\n", dreamEntries(run.LeftQueued))
+	default:
 		fmt.Fprintf(w, "  %s that waited when it started still waited when it ended.\n",
 			dreamEntries(run.LeftQueued))
 	}
@@ -263,7 +311,7 @@ func printDreamSeriesScope(w io.Writer, scope *dreamSeriesScope, one bool) {
 
 	compared := fmt.Sprintf("    Compared %s pairs of entries", grouped(scope.Pairs))
 	if scope.Strategy == "neighbours" {
-		compared += ", each entry with its nearest ones only, not with every other"
+		compared += ", some or all entries with their nearest ones only, not with every other"
 	}
 
 	fmt.Fprintln(w, compared+".")
@@ -283,17 +331,17 @@ func printDreamSeriesScope(w io.Writer, scope *dreamSeriesScope, one bool) {
 	}
 
 	for _, suggestion := range scope.Suggestions {
-		target := "an entry you can no longer read"
-		if suggestion.Target.Readable {
-			target = terminalText(suggestion.Target.Title)
-		}
-
-		if suggestion.Target.ChangedSince {
-			target += " (changed since)"
+		about := suggestion.Target.text()
+		if suggestion.Other != nil {
+			about += " with " + suggestion.Other.text()
 		}
 
 		fmt.Fprintf(w, "    Suggestion %s #%d: %s %s\n", terminalText(suggestion.RunID), suggestion.Index,
-			dreamWord(dreamActions, suggestion.Action, "change"), target)
+			dreamWord(dreamActions, suggestion.Action, "change"), about)
+
+		if suggestion.Reason != "" {
+			fmt.Fprintf(w, "      The model's reason: %s\n", terminalText(suggestion.Reason))
+		}
 	}
 }
 
@@ -327,10 +375,10 @@ var dreamScopeOutcomes = map[string]string{
 }
 
 var dreamSkipReasons = map[string]string{
-	"not_administrator": "its starter isn't an owner or admin there",
+	"not_administrator": "the person who turned dreaming on there is no longer an owner or admin",
 	"policy_off":        "dreaming is off there",
 	"policy_paused":     "dreaming is paused there",
-	"opt_in_invalid":    "its setting for runs on a person's own connection changed",
+	"opt_in_invalid":    "the person who allowed these runs there is no longer an owner or admin",
 }
 
 var dreamEndedReasons = map[string]string{
@@ -341,7 +389,7 @@ var dreamEndedReasons = map[string]string{
 	"cap_reached":             "it reached its cap",
 	"grant_closed":            "its permission was withdrawn or closed",
 	"grant_check_unavailable": "hepos Accounts couldn't confirm its permission",
-	"not_administrator":       "its starter is no longer an owner or admin",
+	"not_administrator":       "the person who turned dreaming on for the scope is no longer an owner or admin",
 	"pilot_stopped":           "hepos Brain was stopped",
 	"start_failed":            "it couldn't start",
 	"nothing_new":             "there was nothing new to check",
@@ -350,11 +398,12 @@ var dreamEndedReasons = map[string]string{
 	"answer_timed_out":        "an answer timed out",
 	"batch_too_large":         "a batch was too large for the model",
 	"model_refused":           "the model refused",
-	"only_set_aside":          "only entries too long for the model were left",
-	"starter_lost":            "its starter lost access",
-	"grant_expired":           "its permission ran out: 24 hours passed, or it went unused for 30 minutes",
-	"kept_changing":           "entries changed during or right before two calls in a row",
-	"stopped_by_starter":      "its starter stopped it and keeps what its calls published",
+	"only_set_aside": "only entries it set aside were left: too long for the model, changed during a call, " +
+		"or holding what Brain doesn't send",
+	"starter_lost":       "its starter lost access or is no longer an owner or admin",
+	"grant_expired":      "its permission ran out: 24 hours passed, or it went unused for 30 minutes",
+	"kept_changing":      "entries changed during or right before two calls in a row",
+	"stopped_by_starter": "its starter stopped it and keeps what its calls published",
 	"batch_failed_before": "Brain held back a call because one like it had failed on this model; nothing was " +
 		"paid for it",
 }

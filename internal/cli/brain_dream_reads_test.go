@@ -127,7 +127,8 @@ func TestBrainDreamEstimateSaysWhatIsntCompared(t *testing.T) {
 		"Not compared at minimum:", "15 entries stay queued for a later run.",
 		"/projects/checkout: 2 of them are too long to check on openai/gpt-5.5",
 		"Not compared at medium:",
-		"/projects/checkout: each entry is compared with its nearest entries only, not with every other (300 pairs).",
+		"/projects/checkout: some or all entries are compared with their nearest entries only, not with every " +
+			"other (300 pairs).",
 		"/projects/checkout: 2 pairs of new entries are never compared",
 		"/projects/checkout: 3 entries that need an entry this scope's runs can't read: no run checks them",
 		"/projects/checkout: 1 entry that needs more other entries than one call holds: no run checks them",
@@ -223,7 +224,9 @@ func dreamSeriesItem(outcome, ended string, stopping bool) string {
 		`","title":"Retry \u001b]8;;x\u0007policy","reason":"cannot_be_sent"}],"added_since":2,` +
 		`"suggestions":[{"run_id":"` + dreamRunID2 + `","index":0,"action":"merge","reason":"same",` +
 		`"target":{"item_id":"` + dreamRunID + `","title":"Retries","readable":true,"revision_checked":1,` +
-		`"changed_since":true,"context":false}}],"notes":[{"code":"answer_cut_off","calls":1}]}]}`
+		`"changed_since":true,"context":false},"other":{"item_id":"` + dreamRunID2 + `","title":"Backoff",` +
+		`"readable":true,"revision_checked":1,"changed_since":false,"context":false}}],` +
+		`"notes":[{"code":"answer_cut_off","calls":1}]}]}`
 }
 
 // A run of several calls says how it ended in words, including codes from a
@@ -248,8 +251,11 @@ func TestBrainDreamSeries(t *testing.T) {
 		"Used 3 of 7 calls; at least 9,000 output tokens",
 		"/projects/checkout  partly done: some calls published, not the whole plan: checked 20 of 40 planned " +
 			"entries in 3 calls, 1 suggestion",
+		// Review of hep-cli#216: a running run hasn't ended.
+		"4 entries that waited when it started still wait.",
 		"4 entries that waited when it started still waited when it ended.",
-		"hep brain dream-series --before " + dreamRunID2 + " --env qa",
+		// The next page keeps the scope.
+		"hep brain dream-series --before " + dreamRunID2 + " --scope /projects/checkout --env qa",
 	} {
 		if !strings.Contains(out, want) {
 			t.Errorf("dream-series lacks %q:\n%s", want, out)
@@ -268,12 +274,13 @@ func TestBrainDreamSeries(t *testing.T) {
 	}
 
 	for _, want := range []string{
-		"Compared 150 pairs of entries, each entry with its nearest ones only, not with every other.",
+		"Compared 150 pairs of entries, some or all entries with their nearest ones only, not with every other.",
 		"Not checked, still waiting: Retry ",
 		"(it holds text or evidence Brain doesn't send)",
 		"2 entries added while it ran wait for the next run.",
 		"1 call published nothing (answer cut off); the run went on.",
-		"Suggestion " + dreamRunID2 + " #0: merge Retries (changed since)",
+		"Suggestion " + dreamRunID2 + " #0: merge Retries (changed since) with Backoff",
+		"The model's reason: same",
 		"Suggestions are model output, not evidence.",
 	} {
 		if !strings.Contains(out, want) {
@@ -290,6 +297,13 @@ func TestBrainDreamSeries(t *testing.T) {
 	if _, stderr, code = d.run("", "brain", "dream-series", dreamSeriesID); code != int(exit.NotFound) ||
 		!strings.Contains(stderr, "no run of several calls by that ID") {
 		t.Fatalf("unknown run = %d: %s", code, stderr)
+	}
+
+	// Review of hep-cli#216: the list on a Brain without these runs.
+	if _, stderr, code = d.run("", "brain", "dream-series", "--scope", "/projects/checkout"); code !=
+		int(exit.NotFound) || !strings.Contains(stderr, "doesn't have runs of several calls yet, or you can't "+
+		"read that scope") {
+		t.Fatalf("list on an older Brain = %d: %s", code, stderr)
 	}
 
 	for _, args := range [][]string{
@@ -310,7 +324,7 @@ func TestBrainDreamSeries(t *testing.T) {
 func TestBrainDreamRunWithALevel(t *testing.T) {
 	t.Parallel()
 
-	d := newDreamFixture(t)
+	d := newLevelFixture(t)
 	setString(&d.start, "series")
 
 	// Model 2, then the typed confirmation: the level sets the cap.
@@ -373,28 +387,61 @@ func TestBrainDreamRunWithALevelNeedsTheGrant(t *testing.T) {
 	t.Parallel()
 
 	// Anything but start: nothing is allowed or started.
-	d := newDreamFixture(t)
+	d := newLevelFixture(t)
 	if _, _, code := d.launch("2\nyes\n", "--level", "low"); code != 0 || d.creates.Load()+d.runs.Load() != 0 {
 		t.Fatalf("declined = %d, %d grants, %d runs", code, d.creates.Load(), d.runs.Load())
 	}
 
 	// The flags only lower the cap.
-	d = newDreamFixture(t)
+	d = newLevelFixture(t)
 	if _, stderr, code := d.launch("2\n", "--level", "medium", "--max-calls", "9"); code != int(exit.Usage) ||
 		!strings.Contains(stderr, "can only lower the cap") || d.creates.Load() != 0 {
 		t.Fatalf("raised cap = %d: %s", code, stderr)
 	}
 
-	d = newDreamFixture(t)
+	d = newLevelFixture(t)
 	setString(&d.start, "series")
 
 	if _, stderr, code := d.launch("2\nstart\n", "--level", "medium", "--max-calls", "3"); code != 0 ||
-		!strings.Contains(loadString(&d.createBody), `"max_calls":3`) {
+		!strings.Contains(loadString(&d.createBody), `"max_calls":3`) ||
+		!strings.Contains(stderr, "the run may stop before it has checked everything planned") {
 		t.Fatalf("lowered cap = %d, grant %s: %s", code, loadString(&d.createBody), stderr)
 	}
 
-	// Nothing to check: nothing is allowed.
+	// Review of hep-cli#216: a token cap with no room for one full answer
+	// would take the permission and check nothing.
+	d = newLevelFixture(t)
+	if _, stderr, code := d.launch("2\n", "--level", "medium", "--max-output-tokens", "100"); code !=
+		int(exit.Usage) || !strings.Contains(stderr, "at least 4,096 output tokens") || d.creates.Load() != 0 {
+		t.Fatalf("tiny token cap = %d: %s", code, stderr)
+	}
+
+	// Every waiting entry too long for the model: hep says so, not that
+	// everything was compared.
+	d = newLevelFixture(t)
+	setString(&d.estimate, strings.Replace(dreamEstimateAnswer, `"low":`+dreamPlanFixture{
+		entries: 25, calls: 3, allowance: 1, maxCalls: 4, maxTokens: 16384, input: 50000, left: 15,
+		strategy: "all_pairs", fingerprint: "a", covers: true, setAside: true,
+	}.json(), `"low":`+dreamPlanFixture{
+		left: 2, strategy: "all_pairs", fingerprint: "z", covers: true, setAside: true,
+	}.json(), 1))
+
+	if _, stderr, code := d.launch("2\n", "--level", "low"); code != int(exit.Blocked) || d.creates.Load() != 0 ||
+		!strings.Contains(stderr, "2 entries are too long for that model. Choose another model") ||
+		strings.Contains(stderr, "already compared") {
+		t.Fatalf("all too long = %d: %s", code, stderr)
+	}
+
+	// A Brain without levels says so before anything is chosen.
 	d = newDreamFixture(t)
+	if _, stderr, code := d.launch("2\nstart\n", "--level", "low"); code != int(exit.Blocked) ||
+		!strings.Contains(stderr, "can't run a level yet") || strings.Contains(stderr, "Models on") ||
+		d.creates.Load() != 0 || d.gateway.Load() != 0 {
+		t.Fatalf("older Brain = %d: %s", code, stderr)
+	}
+
+	// Nothing to check: nothing is allowed.
+	d = newLevelFixture(t)
 	setString(&d.estimate, "409 nothing_queued")
 
 	if _, stderr, code := d.launch("2\n", "--level", "low"); code != 0 || d.creates.Load() != 0 ||
@@ -403,7 +450,7 @@ func TestBrainDreamRunWithALevelNeedsTheGrant(t *testing.T) {
 	}
 
 	// A Brain that refuses after the grant: the grant is withdrawn.
-	d = newDreamFixture(t)
+	d = newLevelFixture(t)
 	setString(&d.start, "409 nothing_queued")
 
 	if _, stderr, code := d.launch("2\nstart\n", "--level", "low"); d.revokes.Load() != 1 ||
@@ -411,7 +458,7 @@ func TestBrainDreamRunWithALevelNeedsTheGrant(t *testing.T) {
 		t.Fatalf("refused start = %d, %d revokes: %s", code, d.revokes.Load(), stderr)
 	}
 
-	d = newDreamFixture(t)
+	d = newLevelFixture(t)
 	for _, args := range [][]string{{"--level", "most"}, {"--recheck"}, {"--level", "low", "--max-calls", "33"}} {
 		if _, _, code := d.launch("", args...); code != int(exit.Usage) {
 			t.Errorf("%v = %d", args, code)
@@ -419,6 +466,86 @@ func TestBrainDreamRunWithALevelNeedsTheGrant(t *testing.T) {
 	}
 
 	d.noCalls()
+}
+
+// Review of hep-cli#216: an unknown plan or queue is never shown or run as
+// zero; hep stops before the summary, as for an unknown fee.
+func TestBrainDreamIncompleteEstimateStopsTheRun(t *testing.T) {
+	t.Parallel()
+
+	medium := dreamPlanFixture{
+		entries: 40, calls: 6, allowance: 1, maxCalls: 7, maxTokens: 28672, input: 120000,
+		strategy: "neighbours", fingerprint: "b", pairsTooLarge: 2, covers: true,
+	}.json()
+	onlyScopes := `{"scopes":[{"scope":"/projects/checkout","scope_id":"` + dreamScopeID + `"}],"max_calls":7,` +
+		`"plan_fingerprint":"b"}`
+
+	for _, tc := range []struct{ name, estimate, queue string }{
+		{"plan with only scopes", strings.ReplaceAll(dreamEstimateAnswer, medium, onlyScopes), ""},
+		{"no may_take_more", strings.ReplaceAll(dreamEstimateAnswer, `,"may_take_more":false`, ""), ""},
+		{"no pairs_too_large", strings.ReplaceAll(dreamEstimateAnswer, `"pairs_too_large":2,`, ""), ""},
+		{"unknown strategy", strings.ReplaceAll(dreamEstimateAnswer, `"neighbours"`, `"clusters"`), ""},
+		{"max_calls not calls and allowance", strings.ReplaceAll(dreamEstimateAnswer, `"max_calls":7`,
+			`"max_calls":9`), ""},
+		{"queue without blocked", "", strings.Replace(dreamQueueAnswer, `"blocked":[{"reason":"outside_scope",`+
+			`"count":3},{"reason":"too_many_dependencies","count":1}],`, "", 1)},
+	} {
+		t.Run(tc.name, func(t *testing.T) {
+			t.Parallel()
+
+			d := newLevelFixture(t)
+			setString(&d.start, "series")
+
+			if tc.estimate != "" {
+				setString(&d.estimate, tc.estimate)
+			}
+
+			if tc.queue != "" {
+				setString(&d.queue, tc.queue)
+			}
+
+			_, stderr, code := d.launch("2\nstart\n", "--level", "medium")
+			if code != int(exit.Failure) || !strings.Contains(stderr, "incomplete") ||
+				strings.Contains(stderr, "Review your run") || d.creates.Load()+d.runs.Load() != 0 {
+				t.Fatalf("launch = %d, %d grants: %s", code, d.creates.Load(), stderr)
+			}
+
+			args := []string{"brain", "dream-estimate"}
+			if tc.queue != "" {
+				args = []string{"brain", "dream-queue"}
+			}
+
+			if out, stderr, code := d.run("", args...); code != int(exit.Failure) || out != "" ||
+				!strings.Contains(stderr, "incomplete") {
+				t.Fatalf("%v = %d: %s%s", args, code, out, stderr)
+			}
+		})
+	}
+
+	// A queue that doesn't list the planned scope: what no run can check
+	// there isn't known. The estimate says so; a run doesn't start.
+	d := newLevelFixture(t)
+	setString(&d.queue, strings.ReplaceAll(dreamQueueAnswer, dreamScopeID, dreamOther))
+
+	out, _, code := d.run("", "brain", "dream-estimate", "--level", "medium")
+	if code != 0 || !strings.Contains(out, "/projects/checkout: not known which entries no run can check") {
+		t.Fatalf("estimate with an unlisted scope = %d:\n%s", code, out)
+	}
+
+	_, stderr, code := d.launch("2\nstart\n", "--level", "medium")
+	if code != int(exit.Failure) || strings.Contains(stderr, "Review your run") || d.creates.Load() != 0 {
+		t.Fatalf("run with an unlisted scope = %d: %s", code, stderr)
+	}
+}
+
+// newLevelFixture is a Brain that runs levels: dream-series answers.
+func newLevelFixture(t *testing.T) *dreamFixture {
+	t.Helper()
+
+	d := newDreamFixture(t)
+	setString(&d.series, `{"series":[]}`)
+
+	return d
 }
 
 // A run of several calls is in history only once a call starts; dream-stop
