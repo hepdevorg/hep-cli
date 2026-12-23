@@ -63,7 +63,7 @@ func TestBrainCaptureChecksEvidenceShape(t *testing.T) {
 	for _, tc := range []struct{ name, evidence, want string }{
 		{"empty", `[]`, "give one to 8"},
 		{"too many", `[` + many + `]`, "give one to 8"},
-		{"not a GitHub repository", `[` + piece(`"type":"pr","repo":"gitlab.com/a/b/c","ref":"3"`) + `]`, "GitHub repository"},
+		{"not a GitHub repository", `[` + piece(`"type":"pr","repo":"gitlab.com/a/b/c","ref":"3"`) + `]`, "repository on GitHub"},
 		{"GitHub file as link", `[` + piece(`"type":"link","url":"https://github.com/a/b/blob/main/x.go"`) + `]`, "own type"},
 		{"GitHub run as link", `[` + piece(`"type":"link","url":"https://github.com/a/b/actions/runs/9"`) + `]`, "own type"},
 		{"GitHub raw file as link", `[` + piece(`"type":"link","url":"https://www.github.com./a/b/raw/main/x"`) + `]`, "own type"},
@@ -77,7 +77,7 @@ func TestBrainCaptureChecksEvidenceShape(t *testing.T) {
 		{"link with query", `[` + piece(`"type":"link","url":"https://example.com/a?token=1"`) + `]`, "without a query"},
 		{"GitHub pull as link", `[` + piece(`"type":"link","url":"https://github.com/a/b/pull/3"`) + `]`, "own type"},
 		{"entry without revision", `[` + piece(`"type":"entry","ref":"`+searchID+`"`) + `]`, "id@revision"},
-		{"no repository", `[` + piece(`"type":"check_run","ref":"7"`) + `]`, "name the repository"},
+		{"no repository", `[` + piece(`"type":"check_run","ref":"7"`) + `]`, "repository on GitHub"},
 		{"run by name", `[` + piece(`"type":"check_run","repo":"a/b","ref":"build"`) + `]`, "run's number"},
 		{"GitHub API as link", `[` + piece(`"type":"link","url":"https://api.github.com/repos/a/b"`) + `]`, "own type"},
 		{"raw GitHub as link", `[` + piece(`"type":"link","url":"https://raw.githubusercontent.com/a/b/x"`) + `]`, "own type"},
@@ -90,6 +90,10 @@ func TestBrainCaptureChecksEvidenceShape(t *testing.T) {
 		{
 			"one entry at two revisions", `[` + piece(`"type":"entry","ref":"`+searchID+`@2"`) + `,` +
 				piece(`"type":"entry","ref":"`+searchID+`@3"`) + `]`, "repeats evidence[0]",
+		},
+		{
+			"one pr in two spellings", `[` + piece(`"type":"pr","repo":"git@github.com:A/B.git","ref":"#012"`) + `,` +
+				piece(`"type":"issue","repo":"a/b","ref":"https://github.com/a/b/pull/12"`) + `]`, "repeats evidence[0]",
 		},
 		{"unknown type", `[` + piece(`"type":"rumor","ref":"x"`) + `]`, "use commit, pr"},
 		{"no sentence", `[{"type":"pr","repo":"a/b","ref":"3","supports":" "}]`, "one sentence"},
@@ -130,10 +134,17 @@ func TestBrainCaptureEvidenceRepositories(t *testing.T) {
 		fmt.Fprint(w, brainRecorded)
 	})
 
+	// Spellings Brain reads: an SSH remote, a pr's or commit's address as its
+	// ref, a run's address with a job path.
 	evidence := `[{"type":"command","repo":"gitlab.example.com/team/tool","ref":"run-42","supports":"The run passed."},` +
 		`{"type":"commit","repo":"https://github.com/HepDevOrg/Brains.git","ref":"0123456789ABCDEF0123456789abcdef01234567",` +
 		`"supports":"It landed here."},{"type":"pr","repo":"hepdevorg/brains","ref":"90",` +
-		`"url":"https://github.com/hepdevorg/brains/pull/90#issuecomment-1","supports":"The owner agreed there."}]`
+		`"url":"https://github.com/hepdevorg/brains/pull/90#issuecomment-1","supports":"The owner agreed there."},` +
+		`{"type":"issue","repo":"git@github.com:hepdevorg/brains.git","ref":"https://github.com/hepdevorg/brains/issues/86",` +
+		`"supports":"The owner asked for it."},{"type":"commit","repo":"hepdevorg/hep-cli",` +
+		`"ref":"https://github.com/hepdevorg/hep-cli/commit/1111111111111111111111111111111111111111",` +
+		`"supports":"The fix."},{"type":"check_run","repo":"hepdevorg/hep-cli",` +
+		`"ref":"https://github.com/hepdevorg/hep-cli/actions/runs/7/job/9","supports":"Green."}]`
 	brainExecute(t, env, "{"+brainCapture+`,"comparison":"old","evidence":`+evidence+`}`, exit.OK, "capture", "--stdin")
 }
 

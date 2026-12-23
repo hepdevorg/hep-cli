@@ -3,6 +3,7 @@ package cli
 import (
 	"fmt"
 	"net/url"
+	"path"
 	"regexp"
 	"strings"
 	"time"
@@ -30,19 +31,25 @@ type brainGivenEvidence struct {
 // judgment carries one fewer.
 const maxGivenEvidence = 8
 
+// The patterns and normalization below follow Brain's (brains#90,
+// internal/api/reference.go and item_evidence.go), so hep refuses before
+// sending only what Brain would refuse, and counts a reference once however
+// it is spelled.
 var (
-	evidenceCommit = regexp.MustCompile(`^[0-9a-fA-F]{40}$`)
-	evidenceNumber = regexp.MustCompile(`^#?[1-9][0-9]{0,9}$`)
-	// evidenceRun is a check run's number, which outgrows an issue's.
-	evidenceRun   = regexp.MustCompile(`^[1-9][0-9]{0,18}$`)
-	evidenceEntry = regexp.MustCompile(`^[0-9a-fA-F]{8}(?:-[0-9a-fA-F]{4}){3}-[0-9a-fA-F]{12}@[1-9][0-9]{0,18}$`)
-	// evidenceGitHub is a GitHub commit, pull request, issue, file or run,
-	// which has its own type and is never a link.
-	evidenceGitHub = regexp.MustCompile(
-		`(?i)^/[^/]+/[^/]+/(commit|commits|pull|pulls|issues|actions|runs|checks|blob|tree|raw)/`,
+	evidenceCommit = regexp.MustCompile(`^[0-9a-f]{40}$`)
+	evidenceIssue  = regexp.MustCompile(`^[1-9][0-9]{0,9}$`)
+	evidenceEntry  = regexp.MustCompile(`^[0-9a-fA-F]{8}(?:-[0-9a-fA-F]{4}){3}-[0-9a-fA-F]{12}@[1-9][0-9]{0,18}$`)
+	// evidenceRun is a check run's number, alone or after /runs/ in its address.
+	evidenceRun = regexp.MustCompile(`(?:^|/runs/)([1-9][0-9]*)(?:/|$)`)
+	// evidenceGitHubName is a repository as Brain keeps a GitHub one.
+	evidenceGitHubName = regexp.MustCompile(`^[a-z0-9][a-z0-9-]*/[a-z0-9_.-]+$`)
+	evidenceScheme     = regexp.MustCompile(`^[a-z][a-z0-9+.-]*://`)
+	evidencePort       = regexp.MustCompile(`^[0-9]+(/|$)`)
+	// evidenceGitHubWork are the pages of a repository that have a type of
+	// their own and are never a link.
+	evidenceGitHubWork = regexp.MustCompile(
+		`^/[^/]+/[^/]+/(commit|commits|pull|pulls|issues|actions|runs|checks|blob|tree|raw)/`,
 	)
-	// evidenceRepo is a GitHub owner/name, as Brain keeps it.
-	evidenceRepo = regexp.MustCompile(`^[a-z0-9][a-z0-9-]*/[a-z0-9_.-]+$`)
 	// evidenceField is a field Brain names in an evidence refusal.
 	evidenceField = regexp.MustCompile(`^(?:considered\[[0-9]{1,2}\]\.)?evidence(?:\[[0-9]{1,2}\](?:\.[a-z]{1,10})?)?$`)
 )
@@ -62,6 +69,8 @@ func givenEvidenceText(text string, limit int) bool {
 		!strings.ContainsFunc(text, unicode.IsControl)
 }
 
+// givenEvidenceLink is a public https address: no query, fragment or
+// credentials.
 func givenEvidenceLink(address string) bool {
 	link, err := url.Parse(address)
 
@@ -70,8 +79,115 @@ func givenEvidenceLink(address string) bool {
 		!strings.HasSuffix(address, "#")
 }
 
+// evidenceHost is a host as Brain compares it.
+func evidenceHost(host string) string {
+	host = strings.TrimSuffix(strings.TrimPrefix(strings.ToLower(host), "www."), ".")
+	if host == "ssh.github.com" {
+		return "github.com"
+	}
+
+	return host
+}
+
+// evidenceAddress is a web address without what doesn't change where it leads.
+func evidenceAddress(address string) string {
+	link, err := url.Parse(strings.ToLower(address))
+	if err != nil {
+		return address
+	}
+
+	return strings.TrimSuffix(evidenceHost(link.Hostname())+path.Clean("/"+link.Path), "/")
+}
+
+// evidenceGitHubLink reports an address on GitHub that has a type of its own.
+func evidenceGitHubLink(address string) bool {
+	host, rest, _ := strings.Cut(evidenceAddress(address), "/")
+
+	switch host {
+	case "github.com":
+		return evidenceGitHubWork.MatchString("/" + rest + "/")
+	case "api.github.com", "raw.githubusercontent.com":
+		return true
+	}
+
+	return false
+}
+
+// evidenceKind is the type that tells one cited thing from another: a command
+// is also its check run, and GitHub numbers pull requests and issues in one
+// series.
+func evidenceKind(kind string) string {
+	switch kind {
+	case "command":
+		return "check_run"
+	case "issue":
+		return "pr"
+	}
+
+	return kind
+}
+
+// evidenceRepo is a repository written the one way Brain compares it:
+// owner/name on GitHub (from an address, an SSH remote or the API), host/path
+// elsewhere, a bare name as it is.
+func evidenceRepo(raw string) string {
+	repo := strings.ToLower(strings.TrimSpace(raw))
+	bare := evidenceScheme.ReplaceAllString(repo, "")
+
+	if before, after, found := strings.Cut(bare, "@"); found && !strings.Contains(before, "/") {
+		bare = after
+	}
+
+	bare = strings.TrimSuffix(strings.Trim(bare, "/"), ".git")
+
+	cut := strings.IndexAny(bare, ":/")
+	if cut < 0 || !strings.Contains(bare[:cut], ".") {
+		return bare
+	}
+
+	host, rest := evidenceHost(bare[:cut]), bare[cut+1:]
+	if bare[cut] == ':' {
+		rest = strings.TrimPrefix(evidencePort.ReplaceAllString(rest, ""), "/")
+	}
+
+	switch host {
+	case "github.com":
+		return rest
+	case "api.github.com":
+		return strings.TrimPrefix(rest, "repos/")
+	}
+
+	return host + "/" + rest
+}
+
+// evidenceRef is what a reference is compared by: a pr's number from its
+// address or "#12", a commit's hash from its address, a run's number, an
+// entry without its revision, an address without what doesn't change it.
+func evidenceRef(kind, raw string) string {
+	ref := strings.ToLower(strings.TrimSpace(raw))
+
+	switch evidenceKind(kind) {
+	case "pr":
+		ref = strings.TrimLeft(ref[strings.LastIndexByte(ref, '/')+1:], "#0")
+	case "commit":
+		ref = ref[strings.LastIndexByte(ref, '/')+1:]
+	case "check_run":
+		if found := evidenceRun.FindStringSubmatch(ref); found != nil {
+			ref = found[1]
+		}
+	case "entry":
+		ref, _, _ = strings.Cut(ref, "@")
+	case "link":
+		ref = evidenceAddress(ref)
+	}
+
+	return ref
+}
+
 // problem says what is wrong with the piece, in the words Brain would use.
 func (e *brainGivenEvidence) problem() string {
+	repo, ref := evidenceRepo(e.Repo), strings.TrimSpace(e.Ref)
+
 	if !givenEvidenceText(e.Supports, 512) {
 		return "supports: say in one sentence (at most 512 bytes) how this supports the proposal"
 	}
@@ -82,50 +198,38 @@ func (e *brainGivenEvidence) problem() string {
 		}
 	}
 
-	if e.Repo != "" && !givenEvidenceText(e.Repo, 160) || e.Ref != "" && !givenEvidenceText(e.Ref, 512) {
+	if repo != "" && !givenEvidenceText(repo, 128) || ref != "" && !givenEvidenceText(ref, 512) {
 		return "ref: use printable text within the limits"
 	}
 
-	// Brain builds the address of a GitHub reference itself and ignores url.
-	switch e.Type {
-	case "check_run", "command", "person_statement":
-		if e.URL != "" && !givenEvidenceLink(e.URL) {
-			return "url: use an https address without a query, a fragment or credentials"
-		}
-	}
-
-	repo, github := true, true
-
 	switch e.Type {
 	case "commit":
-		if !evidenceCommit.MatchString(e.Ref) {
+		if !evidenceCommit.MatchString(evidenceRef(e.Type, ref)) {
 			return "ref: use the full 40-character commit hash"
 		}
 	case "pr", "issue":
-		if !evidenceNumber.MatchString(e.Ref) {
+		if !evidenceIssue.MatchString(evidenceRef(e.Type, ref)) {
 			return "ref: use its number"
 		}
 	case "file":
-		file, commit, _ := strings.Cut(e.Ref, "@")
-		if file == "" || strings.HasPrefix(file, "/") || !evidenceCommit.MatchString(commit) {
+		file, commit, _ := strings.Cut(ref, "@")
+		if file == "" || strings.HasPrefix(file, "/") || !evidenceCommit.MatchString(strings.ToLower(commit)) {
 			return "ref: use path@commit with the full commit hash"
 		}
 	case "check_run":
-		if runNumber(e.Ref) == "" {
-			return "ref: use the run's number, or its https address ending in /runs/<number>"
+		if run := evidenceRef(e.Type, ref); !evidenceRun.MatchString(run) || strings.Contains(run, "/") {
+			return "ref: use the run's number, or its address ending in /runs/<number>"
 		}
 	case "command":
-		github = false
-
-		if strings.ContainsAny(e.Ref, " \t") {
+		if strings.ContainsAny(ref, " \t") {
 			return "ref: use the identifier of the run, without spaces"
 		}
 	case "person_statement":
-		repo = false
+		return e.restProblem(false, repo, ref)
 	case "link":
 		return e.linkProblem()
 	case "entry":
-		if !evidenceEntry.MatchString(e.Ref) {
+		if !evidenceEntry.MatchString(ref) {
 			return "ref: use id@revision of a Brain entry"
 		}
 
@@ -134,91 +238,63 @@ func (e *brainGivenEvidence) problem() string {
 		return "type: use commit, pr, issue, file, check_run, command, person_statement, link or entry"
 	}
 
+	if e.Type != "command" && !evidenceGitHubName.MatchString(repo) {
+		return "repo: use the owner/name of the repository on GitHub"
+	}
+
+	return e.restProblem(true, repo, ref)
+}
+
+func (e *brainGivenEvidence) restProblem(needsRepo bool, repo, ref string) string {
 	switch {
-	case repo && strings.TrimSpace(e.Repo) == "":
-		return "repo: name the repository (owner/name)"
-	case repo && github && !evidenceRepo.MatchString(e.repo()):
-		return "repo: name the GitHub repository as owner/name"
-	case strings.TrimSpace(e.Ref) == "":
+	case needsRepo && repo == "":
+		return "repo: name the repository"
+	case ref == "":
 		return "ref: is required"
+	case e.URL != "" && !givenEvidenceLink(strings.TrimSpace(e.URL)) && e.addressGiven():
+		return "url: use an https address without a query, a fragment or credentials"
 	}
 
 	return ""
 }
 
-// repo is the repository as Brain keeps it: owner/name, lower case.
-func (e *brainGivenEvidence) repo() string {
-	repo := strings.ToLower(strings.Trim(strings.TrimSpace(e.Repo), "/"))
+// addressGiven reports whether Brain keeps the url as given; for a GitHub
+// commit, pr, issue or file it builds its own and ignores it.
+func (e *brainGivenEvidence) addressGiven() bool {
+	switch e.Type {
+	case "commit", "pr", "issue", "file":
+		return false
+	}
 
-	return strings.TrimSuffix(strings.TrimPrefix(strings.TrimPrefix(repo, "https://"), "github.com/"), ".git")
+	return true
 }
 
 func (e *brainGivenEvidence) linkProblem() string {
-	address := first(e.URL, e.Ref)
-
-	link, err := url.Parse(address)
-	if err != nil || !givenEvidenceLink(address) {
+	address := strings.TrimSpace(first(e.URL, e.Ref))
+	if !givenEvidenceLink(address) {
 		return "url: use an https address without a query, a fragment or credentials"
 	}
 
-	host := strings.TrimSuffix(strings.TrimPrefix(strings.ToLower(link.Hostname()), "www."), ".")
-	if (host == "github.com" || host == "ssh.github.com") && evidenceGitHub.MatchString(link.Path) ||
-		host == "api.github.com" || host == "raw.githubusercontent.com" {
+	if evidenceGitHubLink(address) {
 		return "type: send a GitHub commit, pull request, issue, file or run as its own type"
 	}
 
 	return ""
 }
 
-// runNumber is a check run's number: the ref itself, or the end of its
-// https address (…/runs/<n>). Empty when it is neither.
-func runNumber(ref string) string {
-	ref = strings.TrimSpace(ref)
-	if link, err := url.Parse(ref); err == nil && link.Scheme == "https" {
-		// …/runs/42/job/99, as `gh pr checks` prints it, is run 42.
-		before, rest, found := strings.Cut(link.Path, "/runs/")
-		if !found || before == "" {
-			return ""
-		}
-
-		ref, _, _ = strings.Cut(rest, "/")
-	}
-
-	if !evidenceRun.MatchString(ref) {
-		return ""
-	}
-
-	return ref
-}
-
 // key is the reference as Brain compares it, so one reference can't be given
 // twice in a different spelling.
 func (e *brainGivenEvidence) key() string {
-	repo := e.repo()
-	ref := strings.ToLower(strings.TrimPrefix(strings.TrimSpace(e.Ref), "#"))
+	repo, ref := evidenceRepo(e.Repo), e.Ref
 
 	switch e.Type {
 	case "link":
-		repo, ref = "", strings.TrimSuffix(strings.ToLower(first(e.URL, e.Ref)), "/")
-	case "check_run":
-		ref = runNumber(e.Ref)
-	case "entry":
-		// One entry counts once, whatever the revision.
-		ref, _, _ = strings.Cut(ref, "@")
+		repo, ref = "", first(e.URL, e.Ref)
+	case "entry", "person_statement":
+		repo = ""
 	}
 
-	// A run is one reference however it ran; so are a pr and an issue with
-	// one number.
-	kind := e.Type
-
-	switch kind {
-	case "command":
-		kind = "check_run"
-	case "issue":
-		kind = "pr"
-	}
-
-	return kind + "\x00" + repo + "\x00" + ref
+	return evidenceKind(e.Type) + "\x00" + repo + "\x00" + evidenceRef(e.Type, ref)
 }
 
 // validateGivenEvidence checks the shape of the evidence at field: given
