@@ -56,10 +56,42 @@ type resolveVersion struct {
 	SkillPath string `json:"skill_path"`
 	Name      string `json:"name"`
 	Layout    string `json:"layout"`
-	Floor     struct {
-		Passed bool `json:"passed"`
+	State     string `json:"state"`
+	// Reasons is nil from a Registry that decides whole commits.
+	Reasons []Reason `json:"reasons"`
+	Floor   struct {
+		Passed  bool     `json:"passed"`
+		Reasons []Reason `json:"reasons"`
 	} `json:"floor"`
 	Dependencies []json.RawMessage `json:"dependencies"`
+}
+
+// refusal is why the Registry would not serve the version, or nil when it may
+// serve it or did not say why not.
+func (v *resolveVersion) refusal() *Refusal {
+	reasons := v.Reasons
+	if len(reasons) == 0 {
+		reasons = v.Floor.Reasons
+	}
+
+	switch {
+	case v.State == stateRejected, !v.Floor.Passed && len(reasons) != 0:
+		return newRefusal(stateRejected, reasons, "")
+	case v.Reasons != nil && unapproved(v.State):
+		return newRefusal(v.State, reasons, "")
+	default:
+		return nil
+	}
+}
+
+// selectName is the name the version is selected by. One refused for its
+// header can have none: then a skill goes by its folder.
+func (v *resolveVersion) selectName() string {
+	if v.Name == "" && !v.Floor.Passed && v.SkillPath != "" {
+		return path.Base(path.Dir(v.SkillPath))
+	}
+
+	return v.Name
 }
 
 type resolveResult struct {
@@ -166,25 +198,56 @@ func (c *Client) downloadResolvedBundle(
 		return nil, exit.New(exit.Blocked, "this preview cannot select from a truncated Registry resolve result")
 	}
 
-	var selected *resolveVersion
-
-	for i := range versions {
-		if versions[i].Name != name || !versions[i].Floor.Passed {
-			continue
-		}
-
-		if selected != nil {
-			return nil, exit.New(exit.Conflict, "multiple Registry artifacts matched the selected name")
-		}
-
-		selected = &versions[i]
-	}
-
-	if selected == nil {
-		return nil, exit.New(exit.NotFound, "the Registry did not resolve an eligible artifact with that name")
+	selected, err := selectVersion(versions, kind, name)
+	if err != nil {
+		return nil, err
 	}
 
 	return c.downloadBundle(ctx, result, selected, kind, name)
+}
+
+// selectVersion is the one version called name that the Registry may serve,
+// or else why it does not serve it: a pending version before a refused one,
+// as it can still be approved.
+func selectVersion(versions []resolveVersion, kind, name string) (*resolveVersion, error) {
+	var (
+		selected *resolveVersion
+		refused  *Refusal
+	)
+
+	for i := range versions {
+		version := &versions[i]
+		if version.selectName() != name {
+			continue
+		}
+
+		refusal := version.refusal()
+
+		switch {
+		case refusal != nil:
+			if refused == nil || refused.State != statePending && refusal.State == statePending {
+				refused = refusal
+			}
+		case !version.Floor.Passed:
+			// The Registry did not say why.
+		case selected != nil:
+			return nil, exit.New(exit.Conflict, "multiple Registry artifacts matched the selected name")
+		default:
+			selected = version
+		}
+	}
+
+	if selected != nil {
+		return selected, nil
+	}
+
+	if refused != nil {
+		refused.Kind, refused.Name = kind, name
+
+		return nil, refused
+	}
+
+	return nil, exit.New(exit.NotFound, "the Registry did not resolve an eligible artifact with that name")
 }
 
 func (c *Client) downloadBundle(
@@ -216,6 +279,10 @@ func (c *Client) downloadBundle(
 		return bundle.decode(body, expected)
 	})
 	if err != nil {
+		if refusal, ok := errors.AsType[*Refusal](err); ok {
+			refusal.Kind, refusal.Name = kind, name
+		}
+
 		return nil, err
 	}
 
@@ -245,6 +312,10 @@ func (c *Client) bundleStatus(status int, err error) error {
 			fmt.Sprintf("the hepos Registry refused this install (HTTP %d); %s", status, c.Remedy),
 		)
 	case http.StatusNotFound:
+		if refusal, ok := errors.AsType[*Refusal](err); ok {
+			return refusal
+		}
+
 		return exit.New(exit.NotFound, "the Registry could not serve that approved artifact version")
 	case http.StatusUnprocessableEntity:
 		return exit.New(exit.Blocked, "the Registry could not provide its content for this install")
@@ -284,6 +355,12 @@ func (c *Client) bundleAttempt(ctx context.Context, method, endpoint, media stri
 	defer resp.Body.Close() //nolint:errcheck // Read-only HTTP response body.
 
 	status := resp.StatusCode
+	if status == http.StatusNotFound && media == tarMediaType {
+		if refusal := readRefusal(resp.Body); refusal != nil {
+			return status, refusal
+		}
+	}
+
 	if status != http.StatusOK && (method != http.MethodPost || status != http.StatusCreated) {
 		return status, fmt.Errorf("install through hepos Registry: HTTP %d", status)
 	}

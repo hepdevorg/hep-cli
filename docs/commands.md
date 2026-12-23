@@ -1696,6 +1696,20 @@ policy. The client verifies the bundle before writing files and never runs Git, 
 npm, or the external installers. Run from the project directory. Use `--yes` (`-y`) to
 skip confirmation, or `--json` for a machine-readable receipt.
 
+When the Registry has refused the skill or agent, or has not approved it yet, the command
+names it and says why, without changing anything:
+
+```text
+hep: hepos Registry refused the skill pr: its header is not valid (metadata must be a mapping), in skills/engineering/pr/SKILL.md.
+hep: The skill deploy is waiting for review in hepos Registry. Ask a workspace owner or admin to review it there, then run this command again.
+```
+
+A refused one exits 6, and so does one waiting for a scan or a dependency; one a person must
+review exits 7; a name the Registry does not have exits 3. With `--json` the error also has
+the version's `state` (`pending` or `rejected`) and its `reasons`, each with a `code` and,
+where known, a `path` and a `detail`. A Registry that does not report reasons gets a general
+message.
+
 The skill install creates `.agents/skills/<name>`, preserves its file bytes and
 executable bits, links it into `.claude/skills`, and records it in `skills-lock.json`
 (v2). The subagent install accepts a standalone, dependency-free Claude Code file
