@@ -69,7 +69,7 @@ func TestInstallNeverOffersBrainAgain(t *testing.T) {
 	assertSame(t, before, f.snapshot(), "Brain commands in a repository that turned it off")
 
 	report := f.mustRun("", "doctor", "--harness", "omp", "--json")
-	if !strings.Contains(report, `{"id":"brain.config","state":"skipped","reason":"not_configured"`) {
+	if !strings.Contains(report, `{"id":"brain.config","state":"skipped","reason":"turned_off"`) {
 		t.Errorf("hep doctor = %s", report)
 	}
 }

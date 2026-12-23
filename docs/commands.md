@@ -509,7 +509,8 @@ hep then never offers Brain there, and `hep brain init` and `hep brain sync` (wi
 `hep install` writes this file for you. You can also add `enabled: false` to a repository
 that uses Brain: its files stay as they are and stop syncing. Remove its `sync --check` from
 CI first, or that job fails. To turn Brain on, delete the file and run `hep brain init`, or
-remove the line if the file already selects a project.
+remove the line if the file already selects a project. `hep doctor` reports `turned_off`
+for `brain.config`.
 
 hep v0.1.20 and older don't know `enabled`. They don't offer Brain where the file exists and
 write nothing, but call it invalid.
