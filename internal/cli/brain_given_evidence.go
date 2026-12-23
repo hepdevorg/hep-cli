@@ -175,12 +175,13 @@ func (e *brainGivenEvidence) linkProblem() string {
 func runNumber(ref string) string {
 	ref = strings.TrimSpace(ref)
 	if link, err := url.Parse(ref); err == nil && link.Scheme == "https" {
-		before, number, found := strings.Cut(strings.TrimSuffix(link.Path, "/"), "/runs/")
-		if !found || before == "" || strings.Contains(number, "/") {
+		// …/runs/42/job/99, as `gh pr checks` prints it, is run 42.
+		before, rest, found := strings.Cut(link.Path, "/runs/")
+		if !found || before == "" {
 			return ""
 		}
 
-		ref = number
+		ref, _, _ = strings.Cut(rest, "/")
 	}
 
 	if !evidenceRun.MatchString(ref) {

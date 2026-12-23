@@ -81,9 +81,10 @@ func TestBrainCaptureChecksEvidenceShape(t *testing.T) {
 		{"run by name", `[` + piece(`"type":"check_run","repo":"a/b","ref":"build"`) + `]`, "run's number"},
 		{"GitHub API as link", `[` + piece(`"type":"link","url":"https://api.github.com/repos/a/b"`) + `]`, "own type"},
 		{"raw GitHub as link", `[` + piece(`"type":"link","url":"https://raw.githubusercontent.com/a/b/x"`) + `]`, "own type"},
+		{"GitHub pulls as link", `[` + piece(`"type":"link","url":"https://github.com/a/b/pulls/3"`) + `]`, "own type"},
 		{
 			"run as number and address", `[` + piece(`"type":"check_run","repo":"a/b","ref":"42"`) + `,` +
-				piece(`"type":"check_run","repo":"a/b","ref":"https://github.com/a/b/actions/runs/42"`) + `]`,
+				piece(`"type":"check_run","repo":"a/b","ref":"https://github.com/a/b/actions/runs/42/job/99"`) + `]`,
 			"repeats evidence[0]",
 		},
 		{
