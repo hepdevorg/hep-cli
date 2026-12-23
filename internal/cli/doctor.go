@@ -86,8 +86,8 @@ func (d *doctorReport) print(cmd *cobra.Command) error {
 
 		switch c.Reason {
 		case "default_without_settings":
-			fmt.Fprintf(&text, "  Codex uses hepos by default with its web search on, which models such as Claude "+
-				"refuse. Run `hep install gateway --harness codex --env %s`.\n", d.Environment)
+			fmt.Fprintf(&text, "  Codex uses hepos by default with its web search on, which hepos refuses on some "+
+				"models and plans. `hep status --env %s` names the command that turns it off.\n", d.Environment)
 		case "model_not_checked":
 			fmt.Fprintf(&text, "  Codex starts on the model set in its config.toml. `hep status --env %s` compares "+
 				"it with the workspace hep is signed in to.\n", d.Environment)

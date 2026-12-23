@@ -680,3 +680,88 @@ func TestCodexStartsAfterUninstall(t *testing.T) {
 		})
 	}
 }
+
+// TestCodexMadeDefaultLosesWebSearchOff: QA turned web search off in
+// config.toml, so production's --make-default left the setting to it. Once
+// QA takes it back, production's status and doctor say that its default has
+// web search on, and the command they lead to keeps the default.
+func TestCodexMadeDefaultLosesWebSearchOff(t *testing.T) {
+	t.Parallel()
+
+	const live = "web_search = \"live\"\n"
+
+	prod := append(slices.Clone(installCodex), "--env", "prod", "--make-default")
+
+	f := newCodexFixture(t)
+	f.write(codexConfig, live)
+	f.mustRun("", installCodex...)
+	f.saveCodexDefault(codexConfig, "hep-qa-infra")
+	f.mustRun("", installCodex...)
+	f.write(codexConfig, strings.Replace(f.read(codexConfig), "model_provider = \"hep-qa-infra\"\n", "", 1))
+	f.mustRun("", prod...)
+
+	if status := f.mustRun("", "status", "--env", "prod"); strings.Contains(status, "problem:") {
+		t.Fatalf("production's fresh default has a problem:\n%s", status)
+	}
+
+	f.mustRun("", installCodex...)
+
+	if got := f.read(codexConfig); !strings.Contains(got, live) {
+		t.Fatalf("QA did not take its setting back:\n%s", got)
+	}
+
+	const fix = "`hep install gateway --harness codex --env prod --make-default`"
+
+	if status := f.mustRun("", "status", "--env", "prod"); !strings.Contains(status, "with its web search on") ||
+		!strings.Contains(status, fix) {
+		t.Fatalf("production's status does not offer %s:\n%s", fix, status)
+	}
+
+	doctor := f.mustRun("", "doctor", "--harness", "codex", "--env", "prod")
+	if !strings.Contains(doctor, "default without settings") || !strings.Contains(doctor, "`hep status --env prod`") {
+		t.Fatalf("doctor = %s", doctor)
+	}
+
+	f.mustRun("", prod...)
+
+	if got := f.read(codexConfig); !strings.Contains(got, "model_provider = \"hep\"\n") ||
+		!strings.Contains(got, "web_search = \"disabled\"\n") {
+		t.Fatalf("the offered command left:\n%s", got)
+	}
+
+	if status := f.mustRun("", "status", "--env", "prod"); strings.Contains(status, "problem:") {
+		t.Fatalf("the problem stays:\n%s", status)
+	}
+}
+
+// TestCodexLinkedProfileIsTheDefault: hep's profile is another name of
+// config.toml, so installing into it changes all of Codex, and the output
+// says so before and after instead of naming the profile.
+func TestCodexLinkedProfileIsTheDefault(t *testing.T) {
+	t.Parallel()
+
+	f := newCodexFixture(t)
+	f.write(codexConfig, "sandbox_mode = \"read-only\"\n")
+
+	out, stderr, _ := f.run("", installCodex...)
+	if !strings.Contains(out, "(Codex: codex --profile hep-qa-infra)") ||
+		strings.Contains(out+stderr, "default for all") {
+		t.Fatalf("a plain install says %q, %q", out, stderr)
+	}
+
+	f.mustRun("", "uninstall", "gateway", "--yes")
+
+	if err := os.Symlink("config.toml", f.path(codexProfile)); err != nil {
+		t.Fatal(err)
+	}
+
+	out, stderr, code := f.run("", installCodex...)
+	if code != 0 || !strings.Contains(stderr, f.path(codexProfile)+" is a link to "+f.path(codexConfig)+
+		", so this makes hepos Gateway (QA) the default for all of Codex") {
+		t.Fatalf("install = %d, %q", code, stderr)
+	}
+
+	if !strings.Contains(out, "hepos is now the default") || strings.Contains(out, "--profile") {
+		t.Fatalf("the output names the profile:\n%s", out)
+	}
+}
