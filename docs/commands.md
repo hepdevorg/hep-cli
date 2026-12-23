@@ -2205,11 +2205,15 @@ out.
   workspace in OpenCode's own storage (no tokens) and offers it as soon as OpenCode starts, then
   fetches the current one in the background. When the gateway is slow, down or refuses, a prompt
   to a hepos model fails with a hepos error instead of going to another provider's model.
-  On the first start after installing or upgrading hep there is no list yet: OpenCode waits for
-  the gateway, at most five seconds, and then offers the hepos models your earlier sessions used,
-  by their IDs. With no such session there are no hepos models until the gateway answers, so
-  check the model name under the prompt. Removing your last hepos account, or uninstalling the
-  plugin, also removes the models, and OpenCode then picks another one.
+  - After you sign in to another account or remove the active one, the models you had stay until
+    the new account's list arrives; prompts already use the new account.
+  - A chosen model that is no longer in the list stays chosen, marked "(unavailable)", and a prompt
+    to it says so. `/models` no longer lists it.
+  - On the first start after installing or upgrading hep there is no list yet: OpenCode waits for
+    the gateway, at most five seconds, and then offers the hepos models your earlier sessions
+    used, by their IDs. With no such session there are no hepos models until the gateway answers.
+  - Removing your last hepos account, or the plugin, removes the models, and OpenCode then picks
+    another provider's: check the model name under the prompt.
 - **Accounts** are named `you@example.com, workspace …1a2b3c`: your email and the end of the
   workspace's ID (`hep workspaces list --json` shows the IDs). Accounts added before keep their
   name; rename or remove them in `/connect`.

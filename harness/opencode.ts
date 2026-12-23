@@ -4,13 +4,14 @@
 // login` (or /connect) signs in through the browser (OpenCode opens the
 // issuer; the issuer redirects to a loopback callback), or with the device
 // grant over SSH or without a display; OpenCode stores the rotating tokens and
-// refreshes them through `refresh`. The provider's models are the signed-in
-// person's, bound to the connection that listed them.
+// refreshes them through `refresh`.
 //
 // OpenCode answers with another provider's model when the chosen one is not
 // registered. So the last list of each signed-in account is kept in OpenCode's
-// plugin storage and registered at start, before the gateway is asked: a turn
-// that cannot run then fails with an error instead of going elsewhere.
+// plugin storage and registered at start, before the gateway is asked. Another
+// account starts on the models of the one before it, and a model that leaves
+// the list stays usable where it is chosen (see offer). A turn that cannot run
+// then fails with a hepos error instead of going elsewhere.
 //
 // The default export is the plain object `Plugin.define` returns, so the
 // plugin imports nothing from @opencode/plugin at runtime.
@@ -58,10 +59,9 @@ const maxStopMs = 2500;
 // Sessions looked through for the hepos models in use, when no list is kept.
 const recentSessions = 200;
 
-// The connection a provider inventory is bound to (@opencode/plugin does not
-// export the client's ConnectionInfo name).
+// @opencode/plugin does not export the client's ConnectionInfo name.
 type Connection = NonNullable<Awaited<ReturnType<Plugin.Context["integration"]["connection"]["active"]>>>;
-type Inventory = { info: Provider.Info; models: Model.Info[]; sourceConnection: Connection };
+type Inventory = { info: Provider.Info; models: Model.Info[] };
 type ConnectionStatus = Parameters<Plugin.Context["integration"]["connection"]["status"]>[0]["status"];
 type IntegrationEditor = Parameters<Parameters<Plugin.Context["integration"]["transform"]>[0]>[0];
 type OAuthRegistration = Extract<Parameters<IntegrationEditor["method"]["update"]>[0], { authorize: unknown }>;
@@ -377,42 +377,55 @@ export async function setup(ctx: Plugin.Context, gateway: Gateway, options: Setu
   });
 
   const lists = savedLists(ctx.storage);
-  // OpenCode offers an inventory only while its connection is the active one.
-  const shown = (connection: Connection) =>
-    inventory !== undefined && connectionKey(inventory.sourceConnection) === connectionKey(connection);
+  // Whose list the inventory is; no one's while it stands in for one.
+  let listed: string | undefined;
+  const shown = (connection: Connection) => listed === connectionKey(connection);
+  // Every model offered since the start, and those of past sessions.
+  const seen = new Map<string, GatewayModel>();
 
-  const register = async (connection: Connection, models: readonly GatewayModel[]) => {
+  // offer registers models, the list of the account named by key. It is not
+  // bound to a connection: OpenCode hides a bound one the moment another
+  // account becomes active, and moves on to another provider's model. A turn
+  // always carries the active account's token. Models seen before that the
+  // list lacks stay as deprecated, which OpenCode leaves out of its model
+  // picker but still finds where one is chosen: the gateway then refuses the
+  // turn, and OpenCode does not choose for the person.
+  const offer = async (models: readonly GatewayModel[], key?: string) => {
     const families = smallModelFamilies(models);
+    const ids = new Set(models.map((model) => model.id));
+
+    for (const model of models) seen.set(model.id, model);
 
     inventory = {
       info: openCodeProvider(gateway),
-      models: models.map((model) => openCodeModel(gateway, model, families.get(model.id))),
-      sourceConnection: connection,
+      models: [
+        ...models.map((model) => openCodeModel(gateway, model, { family: families.get(model.id) })),
+        ...[...seen.values()].filter((model) => !ids.has(model.id)).map((model) => openCodeModel(gateway, model, { gone: true })),
+      ],
     };
+    listed = key;
     await ctx.provider.reload();
   };
 
-  // registerUsed stands in for a list there never was: the hepos models this
-  // OpenCode's sessions ran on, so that those sessions, and a new one that
-  // starts on the last model used, stay with hepos and say what is wrong.
-  const registerUsed = async (connection: Connection) => {
+  // noteUsed notes the hepos models this OpenCode's sessions ran on: a new
+  // session starts on the last one used, whether or not a list has it.
+  const noteUsed = async () => {
     const { data } = await ctx.session.list({ limit: recentSessions });
-    const used = new Set(data.flatMap(({ model }) => (model?.providerID === id && validModelID.test(model.id) ? [model.id] : [])));
 
-    if (used.size === 0 || shown(connection)) return;
+    for (const { model } of data) {
+      if (model?.providerID !== id || !validModelID.test(model.id) || seen.has(model.id)) continue;
 
-    await register(
-      connection,
-      [...used].map((model) => ({
-        id: model,
-        name: model,
+      seen.set(model.id, {
+        id: model.id,
+        name: model.id,
         endpointTypes: [],
         reasoningLevels: [],
-        wire: modelWire(model, [], undefined),
+        wire: modelWire(model.id, [], undefined),
         reasoning: false,
-      })),
-    );
+      });
+    }
   };
+  let used: Promise<void> | undefined;
 
   // The account whose models are being listed; stop ends the wait for them.
   let listing: { readonly connection: Connection; readonly stop: AbortController } | undefined;
@@ -436,7 +449,6 @@ export async function setup(ctx: Plugin.Context, gateway: Gateway, options: Setu
         if (await Promise.race([list(connection, signal), aborted(signal)])) return;
       } catch (error) {
         await signInEnded(connection, error);
-        if (!shown(connection)) await registerUsed(connection);
         throw error;
       } finally {
         listing = undefined;
@@ -448,28 +460,33 @@ export async function setup(ctx: Plugin.Context, gateway: Gateway, options: Setu
     // Signed out: tell hep status.
     await gateway.signedOut();
     inventory = undefined;
+    listed = undefined;
     await ctx.provider.reload();
   };
 
-  // list registers connection's models: the kept ones at once, then the
-  // gateway's. It reports false when the connection holds no hepos sign-in.
-  // Once signal fires, another account is active and nothing more is done.
+  // list offers connection's models: the kept ones at once, then the
+  // gateway's. With none kept, what the account before it was offered stays
+  // until then, or what past sessions used. It reports false when the
+  // connection holds no hepos sign-in. Once signal fires, another account is
+  // active and nothing more is done.
   const list = async (connection: Connection, signal: AbortSignal): Promise<boolean> => {
     const key = connectionKey(connection);
-    const registerSaved = async (saved: Promise<readonly GatewayModel[] | undefined>) => {
+    const offerSaved = async (saved: Promise<readonly GatewayModel[] | undefined>) => {
       const models = await saved.catch(() => undefined);
 
-      if (models !== undefined && !signal.aborted && !shown(connection)) await register(connection, models);
+      if (models !== undefined && !signal.aborted && !shown(connection)) await offer(models, key);
     };
 
-    if (!shown(connection)) await registerSaved(lists.of(key));
+    await (used ??= noteUsed().catch(() => undefined));
+    if (!shown(connection)) await offerSaved(lists.of(key));
+    if (inventory === undefined && seen.size > 0) await offer([...seen.values()]);
 
     const value = await read(connection, true);
 
     if (signal.aborted) return true;
     if (value?.type !== "oauth") return false;
     // The same account and workspace, signed in again.
-    if (!shown(connection)) await registerSaved(lists.read(value.access));
+    if (!shown(connection)) await offerSaved(lists.adopt(key, value.access));
     if (isAborted(signal)) return true;
 
     await gateway.signedIn(value.access);
@@ -481,15 +498,10 @@ export async function setup(ctx: Plugin.Context, gateway: Gateway, options: Setu
     await setStatus(connection, undefined);
     await learn();
 
-    // No models at all would hand the sessions on them to another provider.
-    if (models.length === 0 && shown(connection)) return true;
-
-    await register(connection, models);
+    await offer(models, key);
 
     // Only for the next start; without it that one waits for the gateway.
-    if (models.length > 0) {
-      await lists.save(key, value.access, models, async () => new Set((await connections()).map(connectionKey))).catch(() => undefined);
-    }
+    if (models.length > 0) await lists.save(key, value.access, models).catch(() => undefined);
 
     return true;
   };
@@ -603,6 +615,8 @@ export async function setup(ctx: Plugin.Context, gateway: Gateway, options: Setu
           // The previous inventory stays; status_file records the failure.
           failed = { error };
         }
+
+        await lists.prune(async () => new Set((await connections()).map(connectionKey))).catch(() => undefined);
       } while (loaded !== requested && !controller.signal.aborted);
     } finally {
       // Cleared in the same turn as the last check of `requested`, so a change
@@ -671,13 +685,7 @@ export async function setup(ctx: Plugin.Context, gateway: Gateway, options: Setu
 
   await listUpdate(Promise.race([first, activeRead]).then(() => learn())).settled;
 
-  if (inventory === undefined) {
-    await listUpdate(first).settled;
-
-    const active = await ctx.integration.connection.active(id);
-
-    if (active !== undefined && !shown(active)) await registerUsed(active);
-  }
+  if (listed === undefined) await listUpdate(first).settled;
 
   return async () => {
     controller.abort();
@@ -770,7 +778,10 @@ function savedLists(storage: Plugin.Context["storage"]) {
   const get = async (key: string): Promise<readonly GatewayModel[] | undefined> => {
     const value: unknown = await storage.get(key);
 
-    return isRecord(value) && value.version === 1 && Array.isArray(value.models) ? (value.models as GatewayModel[]) : undefined;
+    // A damaged one, or one a newer hep wrote, counts as none: the next list replaces it.
+    return isRecord(value) && value.version === 1 && Array.isArray(value.models) && value.models.every(isListedModel)
+      ? value.models
+      : undefined;
   };
   const listKey = (accessToken: string) => {
     const { sub, wid } = decodeClaims(accessToken);
@@ -785,31 +796,62 @@ function savedLists(storage: Plugin.Context["storage"]) {
 
       return typeof key === "string" ? get(key) : undefined;
     },
-    async read(accessToken: string) {
+    /** The list of an account signed in again, now connection's too. */
+    async adopt(connection: string, accessToken: string) {
       const key = listKey(accessToken);
+      const models = key === undefined ? undefined : await get(key);
 
-      return key === undefined ? undefined : get(key);
+      if (key !== undefined && models !== undefined) await storage.set(`connection:${connection}`, key);
+
+      return models;
     },
-    /** Keeps the list, and drops those of accounts that are gone. */
-    async save(connection: string, accessToken: string, models: readonly GatewayModel[], present: () => Promise<Set<string>>) {
+    async save(connection: string, accessToken: string, models: readonly GatewayModel[]) {
       const key = listKey(accessToken);
       const value = { version: 1, models };
 
       if (key === undefined || JSON.stringify(value).length > maxSavedList) return;
 
-      await storage.set(key, value);
+      // In this order, and prune reads in the other: a list it sees has its connection.
       await storage.set(`connection:${connection}`, key);
-
-      // The entries first: one another process adds meanwhile is not seen, so not dropped.
-      const { entries } = await storage.scan({ prefix: "connection:", limit: 1000 });
+      await storage.set(key, value);
+    },
+    /** Drops the lists of accounts that are gone; present reads which are not. */
+    async prune(present: () => Promise<Set<string>>) {
       const lists = await storage.scan({ prefix: "list:", limit: 1000 });
+      const { entries } = await storage.scan({ prefix: "connection:", limit: 1000 });
+      // Read last, so an account another process adds meanwhile is not taken for a gone one.
       const connected = await present();
-      const kept = new Set(entries.filter((entry) => connected.has(entry.key.slice("connection:".length))).map((entry) => entry.value));
+      const isKept = (entry: { readonly key: string }) => connected.has(entry.key.slice("connection:".length));
+      const kept = new Set(entries.filter(isKept).map((entry) => entry.value));
 
-      for (const entry of entries) if (!kept.has(entry.value)) await storage.remove(entry.key);
+      for (const entry of entries) if (!isKept(entry)) await storage.remove(entry.key);
       for (const entry of lists.entries) if (!kept.has(entry.key)) await storage.remove(entry.key);
     },
   };
+}
+
+/** Whether value, read from storage, is a model as the gateway's listing is read. */
+function isListedModel(value: unknown): value is GatewayModel {
+  if (!isRecord(value)) return false;
+
+  const { id, name, wire, reasoning, endpointTypes, reasoningLevels, contextLength, maxOutputTokens, images, cost } = value;
+  const strings = (list: unknown) => Array.isArray(list) && list.every((item) => typeof item === "string");
+  const count = (number: unknown) => number === undefined || (Number.isSafeInteger(number) && Number(number) > 0);
+  const price = (rate: unknown) => typeof rate === "number" && rate >= 0;
+
+  return (
+    typeof id === "string" &&
+    validModelID.test(id) &&
+    typeof name === "string" &&
+    (wire === "anthropic-messages" || wire === "openai-completions") &&
+    typeof reasoning === "boolean" &&
+    strings(endpointTypes) &&
+    strings(reasoningLevels) &&
+    count(contextLength) &&
+    count(maxOutputTokens) &&
+    (images === undefined || typeof images === "boolean") &&
+    (cost === undefined || (isRecord(cost) && [cost.input, cost.output, cost.cacheRead, cost.cacheWrite].every(price)))
+  );
 }
 
 /** What to do about a refusal, by HTTP status. */
@@ -855,9 +897,10 @@ export function openCodeProvider(gateway: Gateway): Provider.Info {
  * package, which appends /messages to the same `<gateway>/v1` base and sends
  * the access token as a bearer token. Reasoning levels become variants:
  * Chat Completions' reasoningEffort (levels other than `none`), Messages' per
- * messagesVariants. family marks a small model (see smallModelFamilies).
+ * messagesVariants. family marks a small model (see
+ * smallModelFamilies); gone, one the list no longer has (see offer in setup).
  */
-export function openCodeModel(gateway: Gateway, model: GatewayModel, family?: string): Model.Info {
+export function openCodeModel(gateway: Gateway, model: GatewayModel, { family, gone = false }: ModelMark = {}): Model.Info {
   const id = model.id as Model.ID;
   const context = model.contextLength ?? defaultContext;
   const output = outputLimit(model, context);
@@ -867,7 +910,7 @@ export function openCodeModel(gateway: Gateway, model: GatewayModel, family?: st
     id,
     modelID: id,
     providerID: gateway.profile.provider as Provider.ID,
-    name: model.name,
+    name: gone ? `${model.name} (unavailable)` : model.name,
     ...(family === undefined ? {} : { family: family as Model.Info["family"] }),
     ...(messages ? { package: "@opencode/ai/providers/anthropic-compatible" } : {}),
     capabilities: { tools: true, input: model.images ? ["text", "image"] : ["text"], output: ["text"] },
@@ -876,11 +919,13 @@ export function openCodeModel(gateway: Gateway, model: GatewayModel, family?: st
       : model.reasoningLevels.filter((level) => level !== "none").map((level) => variant(level, { reasoningEffort: level })),
     time: { released: 0 },
     cost: model.cost ? [openCodeCost(model.cost)] : [],
-    status: "active",
+    status: gone ? "deprecated" : "active",
     enabled: true,
     limit: { context, output },
   };
 }
+
+type ModelMark = { readonly family?: string; readonly gone?: boolean };
 
 // The models OpenCode 2.1 to 2.6 looks for to write session titles, by
 // `family`, first match first (Model.small, packages/core/src/model.ts).

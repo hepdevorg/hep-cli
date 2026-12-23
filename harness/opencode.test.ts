@@ -532,7 +532,6 @@ void test("the provider lists the active connection's models and follows credent
 
   const [inventory] = host.inventories;
 
-  assert.deepEqual(inventory.sourceConnection, host.connection("cred_1"));
   assert.deepEqual(inventory.info, {
     id: "hep-qa",
     integrationID: "hep-qa",
@@ -560,7 +559,6 @@ void test("the provider lists the active connection's models and follows credent
   host.emit("credential.switched");
   await host.reloaded(reloads + 1);
   await client.statusWritten();
-  assert.deepEqual(host.inventories[0]?.sourceConnection, host.connection("cred_2"));
   assert.equal((await readStatus(statusFile)).subject, "user_b");
   assert.equal((await readStatus(statusFile)).workspace, "ws_user_b");
 
@@ -924,7 +922,11 @@ void test("reasoning levels other than none become variants on each wire", async
   host.emit("credential.updated");
   await host.reloaded(2);
 
-  const variants = Object.fromEntries(host.inventories[0].models.map((model: Model.Info) => [model.id, model.variants]));
+  const variants = Object.fromEntries(
+    host.inventories[0].models
+      .filter((model: Model.Info) => model.status === "active")
+      .map((model: Model.Info) => [model.id, model.variants]),
+  );
 
   assert.deepEqual(variants, {
     claude: [
@@ -1008,11 +1010,21 @@ void test("Messages variants follow OpenCode 2.1.3's own per-model thinking rule
   ]);
 });
 
-/** The model IDs OpenCode would offer now: an inventory counts only while its account is the active one. */
-const offered = (host: Host) =>
-  host.inventories
-    .filter((added) => added.sourceConnection?.type === "credential" && added.sourceConnection.id === host.active)
-    .flatMap((added) => added.models.map((model: Model.Info) => model.id as string));
+/** The model IDs OpenCode lists in its picker now: none without an account, as it hides the provider then. */
+const offered = (host: Host) => {
+  const models = host.active === undefined ? [] : host.inventories.flatMap((added) => added.models);
+
+  // One bound to a connection would vanish when another account becomes active.
+  assert.ok(host.inventories.every((added) => added.sourceConnection === undefined));
+
+  return models.filter((model: Model.Info) => model.status === "active").map((model: Model.Info) => model.id as string);
+};
+
+/** What the composer says for a chosen model; undefined when OpenCode would choose another one, of any provider. */
+const composer = (host: Host, id: string) =>
+  host.active === undefined
+    ? undefined
+    : host.inventories.flatMap((added) => added.models).find((model: Model.Info) => model.id === id)?.name;
 
 const listAnswer = (...ids: string[]) => ({ status: 200, body: { data: ids.map((id) => ({ id })) } });
 
@@ -1115,17 +1127,109 @@ void test("a start with nothing kept waits for a gateway that hangs five seconds
   assert.deepEqual(offered(host), ["claude-opus-5.5"]);
 });
 
-void test("a new account whose models cannot be listed gets those of past sessions too", async () => {
+// OpenCode goes on to another provider's model the moment the chosen one is
+// not offered, so every step is checked, not only the end.
+void test("the chosen model is offered at every moment while accounts change, their lists arrive or do not", async () => {
+  const chosen = "claude-opus-5.5";
+  const host = new Host();
+  const fake = new FakeService();
+  const names = new Set<string | undefined>();
+
+  signIn(host, "cred_1", "user_a");
+  await plugOn(host, fake);
+  host.onReload = () => names.add(composer(host, chosen));
+
+  // Signed in to a new account in another terminal; its list takes a while.
+  const held = Promise.withResolvers<undefined>();
+
+  fake.holdModels = held.promise;
+  fake.models = listAnswer("only-b");
+  signIn(host, "cred_2", "user_b");
+  assert.equal(composer(host, chosen), "Claude Opus 5.5");
+  host.emit("credential.switched", { credentialID: "cred_2" });
+  await until(() => fake.calls.length === 2);
+  await until(() => false, 20);
+  assert.deepEqual(offered(host), ["claude-opus-5.5", "gpt-5.5"]);
+
+  // It arrives without the chosen model, which says so and is no longer listed.
+  held.resolve(undefined);
+  await until(() => offered(host).includes("only-b"));
+  assert.deepEqual(offered(host), ["only-b"]);
+  assert.equal(composer(host, chosen), "Claude Opus 5.5 (unavailable)");
+
+  // The next account's models cannot be listed at all, then the active account is removed.
+  fake.models = { status: 500, body: {} };
+  signIn(host, "cred_3", "user_c");
+  host.emit("credential.switched", { credentialID: "cred_3" });
+  await until(() => fake.calls.length === 3);
+  await until(() => false, 20);
+  assert.deepEqual(offered(host), ["only-b"]);
+  host.remove("cred_3");
+  await until(() => fake.calls.length >= 5);
+  await until(() => false, 20);
+  assert.ok(composer(host, chosen));
+  assert.deepEqual([...names], ["Claude Opus 5.5 (unavailable)"]);
+});
+
+void test("a model that left the list since a session used it stays with hepos after a restart", async () => {
+  const host = new Host();
+
+  signIn(host, "cred_1", "user_a");
+  host.sessions = ["hep-qa/gone", "hep-qa/gpt-5.5"];
+  await plugOn(host, new FakeService());
+  assert.deepEqual(offered(host), ["claude-opus-5.5", "gpt-5.5"]);
+  assert.equal(composer(host, "gone"), "gone (unavailable)");
+  assert.equal(composer(host, "gpt-5.5"), "GPT-5.5");
+});
+
+void test("signing in again after the last account was removed offers the models from before while the list is under way", async () => {
   const host = new Host();
   const fake = new FakeService();
 
   signIn(host, "cred_1", "user_a");
   await plugOn(host, fake);
-  host.sessions = ["hep-qa/claude-opus-5.5"];
-  fake.models = { status: 500, body: {} };
+  host.remove("cred_1");
+  await until(() => host.inventories.length === 0);
+  fake.holdModels = new Promise(() => undefined);
   signIn(host, "cred_2", "user_b");
-  host.emit("credential.switched");
-  await until(() => offered(host).length === 1);
+  host.emit("credential.switched", { credentialID: "cred_2" });
+  await until(() => offered(host).length === 2);
+});
+
+void test("a damaged kept list, or one from a newer hep, counts as none and is replaced", async () => {
+  const good = new Host();
+
+  signIn(good, "cred_1", "user_a");
+  await plugOn(good, new FakeService());
+
+  const [key, value] = defined([...good.storage].find(([name]) => name.startsWith("list:"))) as [string, { models: GatewayModel[] }];
+  const [model] = value.models;
+  const { reasoningLevels: _, ...short } = model;
+
+  for (const damaged of [
+    ...[null, {}, "x", short, { ...model, id: "bad id" }, { ...model, wire: "other" }, { ...model, contextLength: "1" }].map((entry) => ({
+      version: 1,
+      models: [model, entry],
+    })),
+    { version: 1, models: [{ ...model, cost: { input: 1 } }] },
+    { version: 2, models: [model] },
+    { version: 1, models: {} },
+    [],
+    "x",
+  ]) {
+    const host = new Host();
+    const fake = new FakeService();
+
+    host.storage = new Map(good.storage).set(key, damaged);
+    signIn(host, "cred_1", "user_a");
+    fake.models = listAnswer("new");
+    await plugOn(host, fake);
+    assert.deepEqual(offered(host), ["new"], JSON.stringify(damaged));
+    assert.deepEqual(
+      (host.storage.get(key) as { models: GatewayModel[] }).models.map(({ id }) => id),
+      ["new"],
+    );
+  }
 });
 
 void test("an account's late list is neither offered nor kept as the next account's", async () => {
@@ -1165,7 +1269,9 @@ void test("an account's late list is neither offered nor kept as the next accoun
   other.active = "cred_1";
   other.emit("credential.switched", { credentialID: "cred_1" });
   await until(() => false, 50);
-  assert.deepEqual(offered(other), []);
+  // They stand in for user_a's, and are not kept as such.
+  assert.deepEqual(offered(other), ["only-b"]);
+  assert.ok(![...other.storage.keys()].some((key) => key.includes("user_a")));
 });
 
 void test("signing in again to the same account and workspace starts on the kept list", { timeout: 10_000 }, async () => {
@@ -1178,6 +1284,8 @@ void test("signing in again to the same account and workspace starts on the kept
 
   for (const [id, sub, expected] of [
     ["cred_2", "user_a", 2],
+    // The first account is gone; the list is this one's by now.
+    ["cred_2", "user_a", 2],
     ["cred_3", "user_b", 0],
   ] as const) {
     const next = new Host();
@@ -1186,6 +1294,7 @@ void test("signing in again to the same account and workspace starts on the kept
     signIn(next, id, sub);
     await plugOn(next, fake);
     assert.equal(offered(next).length, expected, sub);
+    await until(() => false, 20);
   }
 });
 
@@ -1208,6 +1317,9 @@ void test("what is kept holds no token, no list of a removed account, and no lis
   host.remove("cred_1");
   await until(() => host.storage.size === 2);
   assert.ok(!JSON.stringify([...host.storage]).includes("user_a"));
+  // The last one, too.
+  host.remove("cred_2");
+  await until(() => host.storage.size === 0);
 
   const other = new Host();
 
@@ -1218,7 +1330,7 @@ void test("what is kept holds no token, no list of a removed account, and no lis
   assert.equal(other.storage.size, 0);
 });
 
-void test("an empty list does not take the models away from the sessions on them", async () => {
+void test("an empty list leaves a chosen model with hepos, marked", async () => {
   const host = new Host();
   const fake = new FakeService();
 
@@ -1226,9 +1338,10 @@ void test("an empty list does not take the models away from the sessions on them
   await plugOn(host, fake);
   fake.models = listAnswer();
   host.emit("credential.updated");
-  await until(() => fake.calls.length === 2);
-  await until(() => false, 20);
-  assert.equal(offered(host).length, 2);
+  await until(() => offered(host).length === 0);
+  assert.equal(composer(host, "claude-opus-5.5"), "Claude Opus 5.5 (unavailable)");
+  // An empty list is not worth starting on.
+  assert.ok(JSON.stringify([...host.storage]).includes("claude-opus-5.5"));
 });
 
 void test("an account is named after its person and workspace, and a second sign-in is told apart", async () => {
@@ -1335,7 +1448,7 @@ void test("stopping right after an account was removed still ends its sign-in, w
     const host = new Host();
     const fake = new FakeService();
 
-    host.storage = kept.storage;
+    host.storage = new Map(kept.storage);
     signIn(host, "cred_0", "user_b", "rt-0");
     signIn(host, "cred_1", "user_a", "rt-1");
     fake.holdModels = new Promise(() => undefined);
