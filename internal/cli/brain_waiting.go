@@ -16,7 +16,8 @@ import (
 )
 
 // brainWaitingItem is one shared entry or proposed change that waits for a
-// person: what it is, why it isn't accepted yet, and where to decide.
+// person: what it is, why it isn't accepted yet, and where to decide. Counts
+// Brain gives only in a console session (approvals, uses) aren't needed.
 type brainWaitingItem struct {
 	Type             string `json:"type"`
 	ID               string `json:"id"`
@@ -30,8 +31,6 @@ type brainWaitingItem struct {
 	RejectedBefore   bool   `json:"rejected_before"`
 	Why              string `json:"why"`
 	ConsoleURL       string `json:"console_url"`
-	Required         int    `json:"required"`
-	Approvals        int    `json:"approvals"`
 	ChangesRequested int    `json:"changes_requested"`
 }
 
@@ -45,6 +44,7 @@ var brainWaitingWhy = map[string]string{
 	"approvals":         "it waits for approvals",
 	"changes_requested": "a reviewer requested changes",
 	"decided":           "a person already decided it",
+	"rejected":          "a person rejected it before, and it came back",
 }
 
 // brainNeverDecides is said with every list: hep only shows what waits.
@@ -138,7 +138,7 @@ func brainConsoleLink(raw string) (string, bool) {
 		return "", false
 	}
 
-	return link.String(), true
+	return raw, true
 }
 
 func printBrainWaiting(cmd *cobra.Command, items []brainWaitingItem) error {
@@ -164,10 +164,6 @@ func printBrainWaiting(cmd *cobra.Command, items []brainWaitingItem) error {
 		why, known := brainWaitingWhy[item.Why]
 		if !known {
 			why = "it waits for a person"
-		}
-
-		if item.Why == "approvals" && item.Required > 0 {
-			why += fmt.Sprintf(" (%d of %d)", item.Approvals, item.Required)
 		}
 
 		details := []string{"Waiting because " + why}

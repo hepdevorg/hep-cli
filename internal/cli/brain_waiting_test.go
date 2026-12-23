@@ -39,7 +39,7 @@ func TestBrainWaitingListsWhyAndWhereToDecide(t *testing.T) {
 			fmt.Fprintf(w, `{"items":[{"type":"entry","id":%q,"title":"OJ websites\u001b[31m","path":`+
 				`"/company/decisions/0041-oj-websites.md","scope_id":%q,"kind":"decision","action":"create",`+
 				`"state":"provisional","created_at":"2026-12-23T10:00:00Z","objections":2,"evidence":1,`+
-				`"rejected_before":true,"why":"uses","console_url":"https://brain.qa.hep.dev/w/1/entries/%s"}],`+
+				`"rejected_before":true,"why":"uses","console_url":"https://app.qa.hep.dev/brain/vault?review=1&id=%s"}],`+
 				`"next_cursor":"page2"}`, waitingEntryID, waitingEntryID, waitingEntryID)
 
 			return
@@ -51,7 +51,7 @@ func TestBrainWaitingListsWhyAndWhereToDecide(t *testing.T) {
 
 		fmt.Fprintf(w, `{"items":[{"type":"proposal","id":%q,"path":"/company/learnings/oxlint.md","scope_id":%q,`+
 			`"kind":"learning","action":"create","state":"pending","created_at":"2026-12-23T11:00:00Z",`+
-			`"objections":0,"evidence":0,"rejected_before":false,"why":"approvals","required":2,"approvals":1,`+
+			`"objections":0,"evidence":0,"rejected_before":false,"why":"approvals",`+
 			`"console_url":"javascript:alert(1)"}]}`, waitingProposalID, waitingEntryID)
 	})
 
@@ -60,9 +60,9 @@ func TestBrainWaitingListsWhyAndWhereToDecide(t *testing.T) {
 		waitingEntryID + "  create decision entry  OJ websites",
 		"Waiting because agents haven't used it enough yet; 2 open objections; 1 piece of evidence given by " +
 			"agents; a person rejected it before.",
-		"Decide in the console: https://brain.qa.hep.dev/w/1/entries/" + waitingEntryID,
+		"Decide in the console: https://app.qa.hep.dev/brain/vault?review=1&id=" + waitingEntryID,
 		waitingProposalID + "  create learning proposed change  /company/learnings/oxlint.md (pending)",
-		"Waiting because it waits for approvals (1 of 2).",
+		"Waiting because it waits for approvals.",
 		"Decide in the Brain console (Brain gave no link).",
 		"hep never decides. An owner or admin decides each one in the Brain console.",
 	} {
