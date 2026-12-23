@@ -145,9 +145,8 @@ func TestOverviewUsageText(t *testing.T) {
 			today: usageTotals(usageNone, usageNone),
 			month: allTokens(usageTotals(amount(3000, 0), usageNone)),
 			want: "Spending   today: hepos $0.00\n" +
-				"           month: hepos $0.12 · BYOK ~<$0.01 · since Dec 10\n" +
-				"           1,450 requests · 92.2M tokens\n           top claude-opus-5.5\n" +
-				"           ~ estimate at list price\n",
+				"           month: hepos $0.12 · BYOK <$0.01 · since Dec 10\n" +
+				"           1,450 requests · 92.2M tokens\n           top claude-opus-5.5\n",
 		},
 		"records that start later, no keys used": {
 			since: `"2026-12-20T08:00:00Z"`,
