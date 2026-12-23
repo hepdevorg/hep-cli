@@ -93,7 +93,7 @@ func planCopilot(in PlanInput) ([]Item, error) {
 
 	for _, model := range in.Models {
 		provider := CopilotProvider(in.Profile, model)
-		models[provider] = append(models[provider], newCopilotModel(provider, model))
+		models[provider] = append(models[provider], newCopilotModel(in.Profile, model))
 	}
 
 	items := make([]Item, 0, 4)
@@ -134,8 +134,13 @@ func copilotModelValue(value ValueRecord) bool {
 	return value.Kind == KindJSONItems && value.Path[0] == copilotModels
 }
 
-func newCopilotModel(provider string, model Model) copilotModel {
-	entry := copilotModel{ID: model.ID, Provider: provider, Name: model.Name, MaxOutput: outputLimit}
+// newCopilotModel says in the name whose the model is: Copilot CLI's picker
+// shows nothing else, and the same model from GitHub is billed there.
+func newCopilotModel(profile Profile, model Model) copilotModel {
+	entry := copilotModel{
+		ID: model.ID, Provider: CopilotProvider(profile, model),
+		Name: model.Name + " · " + profile.Display, MaxOutput: outputLimit,
+	}
 
 	if model.ContextLength > 0 {
 		entry.MaxOutput = max(1, min(outputLimit, model.ContextLength/4))

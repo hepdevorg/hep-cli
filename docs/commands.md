@@ -1580,7 +1580,8 @@ The file holds no credential: Copilot CLI runs `hep gateway token` before each r
 sign-in or, with `--auth key`, the stored key. A Gateway model needs no GitHub sign-in. In login mode
 requests follow the workspace selected in hep; refresh the models after switching it.
 
-Copilot CLI reads the file only when it starts. hep does not change the selected model: until you
+`/model` lists hepos's models with "hepos Gateway" after their name. Copilot CLI reads the file only
+when it starts. hep does not change the selected model: until you
 choose one with `/model` (this session) or `/config model` (the default), Copilot CLI stays on its
 own, **which can be a model GitHub hosts and bills**. It ignores the file while
 `COPILOT_PROVIDER_BASE_URL` is set. Signed out, the install writes the providers without models and
