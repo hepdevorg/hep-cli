@@ -4,7 +4,6 @@ import (
 	"bufio"
 	"errors"
 	"fmt"
-	"slices"
 	"strings"
 
 	"github.com/bytedance/sonic"
@@ -76,14 +75,6 @@ func (intent *brainCaptureIntent) hasEvidence() bool {
 	}
 
 	return false
-}
-
-// dropEvidence removes the evidence, for a Brain that doesn't take it yet.
-func (intent *brainCaptureIntent) dropEvidence() {
-	intent.Evidence = nil
-	for i := range intent.Considered {
-		intent.Considered[i].Evidence = nil
-	}
 }
 
 type brainCapture struct {
@@ -212,32 +203,12 @@ func (r *brainRun) capture(cmd *cobra.Command, request *brainCapture, body []byt
 
 	data, err := r.postMemory(cmd, "capture", body)
 
-	// A Brain from before evidence refuses the unknown field. The capture goes
-	// once more without it; only if Brain takes it then was evidence the
-	// cause, and hep says the evidence wasn't recorded. Otherwise the first
-	// refusal stands.
-	dropped := false
-
+	// Agents back what they propose: hep never sends a capture without the
+	// evidence it was given. A Brain from before evidence refuses the unknown
+	// field, and the capture stops there; leaving evidence out is the caller's
+	// explicit choice.
 	if errors.Is(err, errBrainCaptureFields) && request.hasEvidence() {
-		bare := *request
-		bare.Considered = slices.Clone(request.Considered)
-		bare.dropEvidence()
-
-		retry, marshalErr := sonic.Marshal(&bare)
-		if marshalErr != nil {
-			return marshalErr
-		}
-
-		// Taken, or refused only because the comparison expired: the evidence
-		// was what Brain didn't know, and the capture goes on without it.
-		retried, retryErr := r.postMemory(cmd, "capture", retry)
-		if retryErr == nil || errors.Is(retryErr, errBrainComparison) {
-			fmt.Fprintln(cmd.ErrOrStderr(), "This Brain doesn't take evidence yet, so hep sends the capture "+
-				"without it. The evidence is not recorded. Once Brain takes evidence, attach it with a new "+
-				"capture (a new operation_id) that marks this entry as duplicate.")
-
-			*request, data, err, dropped = bare, retried, retryErr, true
-		}
+		return errBrainNoEvidence
 	}
 
 	// Never turn a write-only submission into a read. A compared write may
@@ -264,18 +235,11 @@ func (r *brainRun) capture(cmd *cobra.Command, request *brainCapture, body []byt
 		ID         string `json:"id"`
 		Revision   int64  `json:"revision"`
 		NextAction string `json:"next_action"`
-		// EvidenceRecorded is false when a Brain without evidence took the
-		// capture without it.
-		EvidenceRecorded *bool `json:"evidence_recorded,omitempty"`
 	}
 	if sonic.Unmarshal(data, &receipt) != nil || !brainclient.ValidID(receipt.ID) || receipt.Revision < 1 ||
 		receipt.NextAction == "" ||
 		(receipt.Status != "recorded" && receipt.Status != "linked" && receipt.Status != "isolated") {
 		return brainclient.ErrResponse
-	}
-
-	if dropped {
-		receipt.EvidenceRecorded = new(bool)
 	}
 
 	if jsonOutput(cmd) {

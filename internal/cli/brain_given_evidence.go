@@ -36,12 +36,20 @@ var (
 	evidenceEntry  = regexp.MustCompile(`^[0-9a-fA-F]{8}(?:-[0-9a-fA-F]{4}){3}-[0-9a-fA-F]{12}@[1-9][0-9]{0,18}$`)
 	// evidenceGitHub is a GitHub commit, pull request, issue, file or run,
 	// which has its own type and is never a link.
-	evidenceGitHub = regexp.MustCompile(`(?i)^/[^/]+/[^/]+/(commit|pull|issues|blob|actions/runs)/`)
+	evidenceGitHub = regexp.MustCompile(
+		`(?i)^/[^/]+/[^/]+/(commit|commits|pull|issues|actions|runs|checks|blob|tree|raw)/`,
+	)
 	// evidenceRepo is a GitHub owner/name, as Brain keeps it.
 	evidenceRepo = regexp.MustCompile(`^[a-z0-9][a-z0-9-]*/[a-z0-9_.-]+$`)
 	// evidenceField is a field Brain names in an evidence refusal.
 	evidenceField = regexp.MustCompile(`^(?:considered\[[0-9]{1,2}\]\.)?evidence(?:\[[0-9]{1,2}\](?:\.[a-z]{1,10})?)?$`)
 )
+
+// errBrainNoEvidence stops a capture whose evidence Brain can't take: Brain
+// refused the request whole, as a Brain from before evidence does.
+var errBrainNoEvidence = exit.New(exit.Blocked, "Brain refused this capture as a request it doesn't take, and "+
+	"nothing was saved. Most likely this Brain can't record evidence yet: hep never sends a capture without the "+
+	"evidence you gave. Capture once Brain takes evidence, or leave evidence out yourself to capture without it.")
 
 // brainEvidenceHelp is what counts as evidence, for every refusal.
 const brainEvidenceHelp = "Each piece is a checkable reference (commit, pr, issue, file, check_run, command, " +
@@ -148,8 +156,8 @@ func (e *brainGivenEvidence) linkProblem() string {
 		return "url: use an https address without a query, a fragment or credentials"
 	}
 
-	if strings.TrimPrefix(strings.ToLower(link.Hostname()), "www.") == "github.com" &&
-		evidenceGitHub.MatchString(link.Path) {
+	host := strings.TrimSuffix(strings.TrimPrefix(strings.ToLower(link.Hostname()), "www."), ".")
+	if (host == "github.com" || host == "ssh.github.com") && evidenceGitHub.MatchString(link.Path) {
 		return "type: send a GitHub commit, pull request, issue, file or run as its own type"
 	}
 

@@ -66,6 +66,7 @@ func TestBrainCaptureChecksEvidenceShape(t *testing.T) {
 		{"not a GitHub repository", `[` + piece(`"type":"pr","repo":"gitlab.com/a/b/c","ref":"3"`) + `]`, "GitHub repository"},
 		{"GitHub file as link", `[` + piece(`"type":"link","url":"https://github.com/a/b/blob/main/x.go"`) + `]`, "own type"},
 		{"GitHub run as link", `[` + piece(`"type":"link","url":"https://github.com/a/b/actions/runs/9"`) + `]`, "own type"},
+		{"GitHub raw file as link", `[` + piece(`"type":"link","url":"https://www.github.com./a/b/raw/main/x"`) + `]`, "own type"},
 		{
 			"pr and issue with one number", `[` + piece(`"type":"pr","repo":"a/b","ref":"3"`) + `,` +
 				piece(`"type":"issue","repo":"a/b","ref":"#3"`) + `]`, "repeats evidence[0]",
@@ -145,59 +146,35 @@ func TestBrainCaptureEvidencePlaces(t *testing.T) {
 	}
 }
 
-// Today's Brain refuses a field it doesn't know. Capture must not fail for
-// that, and must not drop the evidence without saying so.
-func TestBrainCaptureOnABrainWithoutEvidence(t *testing.T) {
+// Agents back what they propose: today's Brain refuses the unknown evidence
+// field, and hep then stops, saying nothing was saved. It never resends the
+// capture without its evidence.
+func TestBrainCaptureNeverDropsItsEvidence(t *testing.T) {
 	t.Parallel()
 
 	var calls atomic.Int32
 
+	// Today's Brain: strict JSON, so any unknown field is a 400.
 	env := brainFixture(t, func(w http.ResponseWriter, r *http.Request) {
-		body := brainMemoryRequest(t, w, r, "capture")
-
-		if strings.Contains(string(body), `"evidence"`) {
-			w.Header().Set("Content-Type", "application/problem+json")
-			w.WriteHeader(http.StatusBadRequest)
-			fmt.Fprint(w, `{"code":"invalid_request"}`)
-
-			calls.Add(1)
-
-			return
-		}
-
-		calls.Add(10)
-
-		if !strings.Contains(string(body), `"counterexample":"run 4"`) {
-			t.Error("the resend lost the judgment")
-		}
-
-		fmt.Fprint(w, brainRecorded)
-	})
-
-	out, stderr := brainExecute(t, env, evidenceCapture, exit.OK, "capture", "--stdin", "--json")
-	if calls.Load() != 11 || !strings.Contains(out, `"evidence_recorded":false`) ||
-		!strings.Contains(stderr, "doesn't take evidence yet") || !strings.Contains(stderr, "not recorded") {
-		t.Errorf("calls=%d out=%s stderr=%s", calls.Load(), out, stderr)
-	}
-
-	// A Brain that takes evidence and refuses the capture for something else
-	// (twice) gets no blame on the evidence: its first refusal stands.
-	calls.Store(0)
-
-	other := brainFixture(t, func(w http.ResponseWriter, r *http.Request) {
 		calls.Add(1)
-		brainMemoryRequest(t, w, r, "capture")
+
+		if body := brainMemoryRequest(t, w, r, "capture"); !strings.Contains(string(body), `"evidence"`) {
+			t.Error("the capture was sent without its evidence")
+		}
+
 		w.Header().Set("Content-Type", "application/problem+json")
 		w.WriteHeader(http.StatusBadRequest)
 		fmt.Fprint(w, `{"code":"invalid_request"}`)
 	})
 
-	_, stderr = brainExecute(t, other, evidenceCapture, exit.Usage, "capture", "--stdin")
-	if calls.Load() != 2 || strings.Contains(stderr, "evidence") {
-		t.Errorf("calls=%d stderr=%s", calls.Load(), stderr)
+	out, stderr := brainExecute(t, env, evidenceCapture, exit.Blocked, "capture", "--stdin", "--json")
+	if calls.Load() != 1 || out != "" || !strings.Contains(stderr, "can't record evidence yet") ||
+		!strings.Contains(stderr, "nothing was saved") || !strings.Contains(stderr, "leave evidence out yourself") {
+		t.Errorf("calls=%d out=%q stderr=%s", calls.Load(), out, stderr)
 	}
 
-	// Without evidence, a refused capture is never sent twice.
+	// Left out by the caller, a capture goes as before, and a refused one is
+	// never sent twice.
 	calls.Store(0)
 
 	failing := brainFixture(t, func(w http.ResponseWriter, r *http.Request) {
@@ -208,10 +185,9 @@ func TestBrainCaptureOnABrainWithoutEvidence(t *testing.T) {
 		fmt.Fprint(w, `{"code":"invalid_request"}`)
 	})
 
-	brainExecute(t, failing, "{"+brainCapture+`,"comparison":"old"}`, exit.Usage, "capture", "--stdin")
-
-	if calls.Load() != 1 {
-		t.Errorf("a capture without evidence was sent %d times", calls.Load())
+	_, stderr = brainExecute(t, failing, "{"+brainCapture+`,"comparison":"old"}`, exit.Usage, "capture", "--stdin")
+	if calls.Load() != 1 || strings.Contains(stderr, "evidence") {
+		t.Errorf("a capture without evidence: %d sends, %s", calls.Load(), stderr)
 	}
 }
 
