@@ -1,11 +1,10 @@
 package cli_test
 
 import (
+	"maps"
 	"strings"
 	"testing"
 )
-
-const paperclipLookalike = "Note: The owner is acme. Paperclip (paperclip.ing) publishes as paperclipai.\n"
 
 // identified is an approved skill bundle whose version carries identity.
 func identified(identity map[string]any) nativeFixtureBundle {
@@ -16,7 +15,13 @@ func identified(identity map[string]any) nativeFixtureBundle {
 }
 
 func TestNativeRegistryShowsWhoPublishedIt(t *testing.T) {
-	paperclip := map[string]any{"name": "Paperclip", "domain": "paperclip.ing", "owner": "paperclipai"}
+	check := func(code, flag string, more map[string]any) map[string]any {
+		out := map[string]any{"code": code, "flag": flag}
+		maps.Copy(out, more)
+
+		return out
+	}
+	days := func(n int) map[string]any { return map[string]any{"age_days": n} }
 
 	cases := []struct {
 		name     string
@@ -24,28 +29,60 @@ func TestNativeRegistryShowsWhoPublishedIt(t *testing.T) {
 		want     string
 	}{
 		{
-			"a known publisher",
-			map[string]any{"publisher": map[string]any{"name": "Vercel", "domain": "vercel.com"}, "checks": []any{}},
-			"Published by Vercel (vercel.com), from github.com/acme/approved\n",
+			"a verified author",
+			map[string]any{
+				"author": map[string]any{
+					"name":   "Vercel",
+					"domain": "vercel.com",
+					"status": "verified",
+				},
+				"flag":   "none",
+				"checks": []any{},
+			},
+			"✓ Verified author: Vercel (vercel.com), from github.com/acme/approved\n",
 		},
 		{
-			"an unknown one is no warning",
-			map[string]any{"publisher": nil, "checks": []any{}},
-			"From github.com/acme/approved\n",
+			"one not verified is no flag, whatever name it gives itself",
+			map[string]any{
+				"author": map[string]any{
+					"name":   "Vercel",
+					"domain": "vercel.com",
+					"status": "unverified",
+				},
+				"flag":   "none",
+				"checks": []any{},
+			},
+			"Author not verified, from github.com/acme/approved\n",
 		},
 		{
-			"everything the Registry noticed, and codes newer than hep",
-			map[string]any{"publisher": nil, "checks": []any{
-				map[string]any{"code": "lookalike_publisher", "publisher": paperclip},
-				map[string]any{"code": "repository_replaced"},
-				map[string]any{"code": "new_repository", "age_days": 1},
-				map[string]any{"code": "name_in_use", "source_url": "https://github.com/mattpocock/skills"},
-				map[string]any{"code": "moon_phase\x1b[2J"},
+			"every check, and codes newer than hep",
+			map[string]any{"author": nil, "flag": "red", "checks": []any{
+				check("lookalike_publisher", "red", map[string]any{
+					"publisher": map[string]any{"name": "Paperclip", "domain": "paperclip.ing", "owner": "paperclipai"},
+				}),
+				check("repository_replaced", "red", nil),
+				check("disposable_source", "red", map[string]any{"host": "surge.sh"}),
+				check("disposable_link", "red", map[string]any{"hosts": []string{"surge.sh"}}),
+				check("new_repository", "red", days(1)),
+				check("new_committers", "red", days(12)),
+				check("new_owner", "yellow", days(90)),
+				check("name_in_use", "yellow", map[string]any{"source_url": "https://github.com/mattpocock/skills"}),
+				check("unusual_source", "yellow", map[string]any{"host": "git.example.org"}),
+				check("site_link", "yellow", map[string]any{"hosts": []string{"a.app", "b.app", "c.app", "d.app"}}),
+				check("moon_phase\x1b[2J", "notice", nil),
 			}},
-			"From github.com/acme/approved\n" + paperclipLookalike +
-				"Note: This address now leads to a different repository than the one your workspace approved before.\n" +
-				"Note: The repository was created yesterday.\n" +
-				"Note: Your workspace already uses the skill binary-skill from github.com/mattpocock/skills.\n",
+			"From github.com/acme/approved\n" +
+				"RED FLAG: the owner is acme, but Paperclip (paperclip.ing) publishes as paperclipai.\n" +
+				"RED FLAG: this address now leads to a different repository than the one your workspace approved before.\n" +
+				"RED FLAG: it is published on surge.sh, where anyone gets an address within minutes.\n" +
+				"RED FLAG: its files link to surge.sh, where anyone gets an address within minutes.\n" +
+				"RED FLAG: the repository was created yesterday.\n" +
+				"RED FLAG: every account known to have changed it is new; the oldest was created 12 days ago.\n" +
+				"Yellow flag: the owner's account was created 90 days ago.\n" +
+				"Yellow flag: your workspace already uses the skill binary-skill from github.com/mattpocock/skills.\n" +
+				"Yellow flag: it comes from git.example.org, not from a code host like GitHub or GitLab.\n" +
+				"Yellow flag: its files link to a.app, b.app, c.app and others, where anyone can publish a site.\n" +
+				"Note: hepos Registry noticed moon_phase",
 		},
 	}
 	for _, c := range cases {
@@ -68,8 +105,8 @@ func TestNativeRegistryShowsWhoPublishedIt(t *testing.T) {
 // The question comes after what the Registry noticed: asked before, a person
 // would agree to something they were not told.
 func TestNativeRegistryAsksAfterShowingThePublisher(t *testing.T) {
-	f := nativeBundleFixture(t, identified(map[string]any{"publisher": nil, "checks": []any{
-		map[string]any{"code": "new_repository", "age_days": 2},
+	f := nativeBundleFixture(t, identified(map[string]any{"author": nil, "checks": []any{
+		map[string]any{"code": "new_repository", "flag": "red", "age_days": 2},
 	}}))
 	f.stdin, f.terminal = strings.NewReader("n\n"), true
 
@@ -84,7 +121,7 @@ func TestNativeRegistryAsksAfterShowingThePublisher(t *testing.T) {
 		"claude-code",
 	)
 
-	note := strings.Index(stderr, "Note: The repository was created 2 days ago.")
+	note := strings.Index(stderr, "RED FLAG: the repository was created 2 days ago.")
 	question := strings.Index(stderr, "Install this skill into the working directory?")
 
 	if note < 0 || question < note {
@@ -103,8 +140,8 @@ func TestNativeRegistryHeldForItsPublisher(t *testing.T) {
 	}{
 		{
 			"publisher_lookalike", "Paperclip, paperclip.ing",
-			"hep: The skill pr is waiting for review in hepos Registry; its owner's name looks like a known " +
-				"publisher's, but it is not that publisher (Paperclip, paperclip.ing). Ask a workspace owner or admin to " +
+			"hep: The skill pr is waiting for review in hepos Registry; its owner's name looks like a " +
+				"verified author's, but it is not that author (Paperclip, paperclip.ing). Ask a workspace owner or admin to " +
 				"review it there, then run this command again.\n",
 			7,
 		},
@@ -113,6 +150,12 @@ func TestNativeRegistryHeldForItsPublisher(t *testing.T) {
 			"hep: The skill pr is waiting for review in hepos Registry; its address now leads to a different " +
 				"repository than the one approved before. Ask a workspace owner or admin to review it there, then run this " +
 				"command again.\n",
+			7,
+		},
+		{
+			"disposable_source", "surge.sh",
+			"hep: The skill pr is waiting for review in hepos Registry; it is published where anyone gets an address " +
+				"within minutes (surge.sh). Ask a workspace owner or admin to review it there, then run this command again.\n",
 			7,
 		},
 		{

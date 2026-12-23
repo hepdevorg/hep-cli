@@ -167,7 +167,7 @@ func showIdentity(w io.Writer, identity *registry.Identity, repo, kind, name str
 	}
 
 	lines := append([]string{identity.PublishedBy(repo)}, identity.Notices(repo, kind, name)...)
-	_, err := fmt.Fprintln(w, strings.Join(lines, "\nNote: "))
+	_, err := fmt.Fprintln(w, strings.Join(lines, "\n"))
 
 	return err
 }
