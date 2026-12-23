@@ -163,6 +163,13 @@ func (s *overviewSpending) text(now time.Time, st style.Style) [][]string {
 			amount += "+"
 		}
 
+		// "About less than a cent" would say nothing.
+		if strings.HasPrefix(amount, "<") {
+			mark = ""
+		}
+
+		estimated = estimated || mark != ""
+
 		return st.Amount(mark + amount)
 	}
 
@@ -170,7 +177,6 @@ func (s *overviewSpending) text(now time.Time, st style.Style) [][]string {
 		parts := []string{when + ": " + st.Hepos() + " " + cost("", charged, unpriced, usage)}
 
 		if micros, unknown := byokEstimate(usage); micros > 0 || unknown > 0 {
-			estimated = estimated || micros > 0
 			parts = append(parts, "BYOK "+cost("~", micros, unknown, usage))
 		}
 

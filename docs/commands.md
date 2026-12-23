@@ -24,7 +24,7 @@
 | `hep brain write PATH`, `hep brain edit PATH` | Write personal memory or propose a [mandatory change](#brain-proposals) to an accepted learning |
 | `hep brain promote PATH_OR_ID --to SCOPE --stdin` | [Capture a wider candidate](#promote-a-brain-entry) from a readable source |
 | `hep brain dream-policy`, `hep brain dream-history`, `hep brain dream-run`, `hep brain dream-stop RUN`, `hep brain dream-review` | [Inspect or manage Brain dreaming](#brain-dreaming), including [runs on your own connection](#runs-on-your-own-connection) |
-| `hep brain init [--project SLUG]`, `hep brain sync [--dry-run\|--check]` | Select one project and render [Brain instructions](#brain-instructions) in a Git checkout |
+| `hep brain init [--project SLUG]`, `hep brain sync [--dry-run\|--check]` | Select one project (asks which in a terminal) and render [Brain instructions](#brain-instructions) in a Git checkout |
 | `hep brain context\|recall [--project SLUG]` | Retrieve readable Brain memory, optionally for one project |
 | `hep brain search QUERY [--keyword] [--all-scopes]`, `hep brain related ID`, `hep brain related --stdin` | [Search Brain](#search-brain) for matches, alternatives and past revisions |
 | `hep brain health [--filter CATEGORY] [--cursor CURSOR] [--limit N]` | [Read vault health](#brain-health) counts, composition and items you can read |
@@ -476,10 +476,38 @@ hep brain sync
 ```
 
 A slug has 1–63 lowercase letters, digits or hyphens and starts with a letter
-or digit. Without `--project`, `init` tries the checkout directory name, then
-the name from `origin` if the directory name isn't a valid slug. No remote is
-required. Brain must resolve both the project and `/company` before `init`
-writes `.brain.yaml`. It doesn't add your team memberships or personal scopes:
+or digit. No remote is required. Brain must resolve both the project and
+`/company` before `init` writes `.brain.yaml`.
+
+In a terminal, `hep brain init` without `--project` reads the projects you can use
+and asks which one this repository is, naming the checkout's path, the workspace and
+the environment. A
+project named exactly like the checkout directory or its `origin` comes first, ticked,
+with the reason beside it. Otherwise nothing is ticked. You can also choose "Create a
+project in the console", which shows the page and opens it if hep has a browser here,
+or "Skip for now". Next, `init` asks which [scopes](#hep-install) to include, writes the
+files and syncs. It writes nothing before your last answer. If the sync fails, the
+error names the files it wrote and the command that finishes the job. If you skip,
+cancel with `q` or choose to create a project, it writes nothing and still exits 0, so
+check for `.brain.yaml` before a next step that needs it.
+
+If the checkout already has a `.brain.local.yaml`, for example from a setup that was
+stopped, hep keeps it as it is: your personal scopes come from it, and `init` offers only
+the project and `/company`. If that file or your global `brain.yaml` can't be used, for
+example because its local output is also a shared one, hep says so before it writes anything.
+
+A script that runs in a terminal gets the questions too, and waits for an answer. Pass
+`--project` there.
+
+Without a terminal, or with `--json`, `init` asks nothing and doesn't sync. Without
+`--project` it takes the project named like the checkout directory, else the one
+named like `origin`. If Brain has none of them, or you pass a `--project` you can't
+read, it exits 3 with up to 20 projects you can read and the command to run. If
+neither name can be a slug, it exits 2 with the same list. With `--json`, the error's
+`problem` is `project_not_found` or `project_required`, and `items` lists every project.
+
+With `--project`, or without a terminal, `init` doesn't add your team memberships or
+personal scopes:
 
 ```yaml
 version: 1
@@ -1283,16 +1311,21 @@ prompt), one for each picked product in picker order except the Registry (withou
 `hep install` skips it; use `hep install registry --agent ...`), all read and checked before any product runs.
 
 The pickers (products, harnesses, omp profiles, Registry entries, Brain scopes) take keys:
-↑/↓ or `j`/`k` move, space or a row's number (1–9) toggles it, `a` ticks every row (or unticks them
+↑/↓ or `j`/`k` move, space or a row's number (in a list of up to 9) toggles it, `a` ticks every row (or unticks them
 all), Enter confirms, `q` or Esc cancels and Ctrl+C interrupts the whole command (exit 130). The row
 under the cursor shows its note, such as how to sign in. Yes/no questions ("Write these changes?")
 answer to `y` or `n`, or ←/→ then Enter; Enter alone answers no. With stderr redirected or
 `TERM=dumb`, a picker lists numbered rows instead and reads the numbers to toggle as a line, and a
 yes/no question reads `y` from a line (`[y/N]`).
 
+Where you choose one row, as for the Brain project, ↑/↓ or a row's number (in a list of up to 9) chooses it and Enter
+confirms; the numbered list takes one number.
+
 In a terminal (without `--yes` or `--dry-run`), once the products are installed, `hep install`
-also offers hepos Brain for the Git checkout you run it in when that has no `.brain.yaml`: it asks
-"Initialize hep brain here?", then lists the scopes Brain resolves for the checkout's project
+also offers hepos Brain for the Git checkout you run it in when that has no `.brain.yaml`. It reads the
+projects you can use for up to 5 seconds, and if it can't, says why and what to do; the install still succeeds. Then it asks
+"Initialize hep brain in" the checkout (naming the workspace and the environment), then which
+[Brain project](#brain-instructions) the repository is, then lists the scopes Brain resolves for that project
 (company, division, team, project, person), all ticked. Of the ones you keep, the project and
 `/company` go into the shared `.brain.yaml`; the others (division, team, person: they come from
 your own sign-in) into the gitignored `.brain.local.yaml`. Then it runs what
@@ -1700,6 +1733,20 @@ GitHub `owner/repo` and serves the exact approved version subject to workspace i
 policy. The client verifies the bundle before writing files and never runs Git, Node,
 npm, or the external installers. Run from the project directory. Use `--yes` (`-y`) to
 skip confirmation, or `--json` for a machine-readable receipt.
+
+When the Registry has refused the skill or agent, or has not approved it yet, the command
+names it and says why, without changing anything:
+
+```text
+hep: hepos Registry refused the skill pr: its header is not valid (metadata must be a mapping), in skills/engineering/pr/SKILL.md.
+hep: The skill deploy is waiting for review in hepos Registry. Ask a workspace owner or admin to review it there, then run this command again.
+```
+
+A refused one exits 6, and so does one waiting for a scan or a dependency; one a person must
+review exits 7; a name the Registry does not have exits 3. With `--json` the error also has
+the version's `state` (`pending` or `rejected`) and its `reasons`, each with a `code` and,
+where known, a `path` and a `detail`. A Registry that does not report reasons gets a general
+message.
 
 The skill install creates `.agents/skills/<name>`, preserves its file bytes and
 executable bits, links it into `.claude/skills`, and records it in `skills-lock.json`

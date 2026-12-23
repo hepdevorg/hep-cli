@@ -25,6 +25,7 @@ import (
 	"github.com/hepdevorg/hep-cli/internal/credentials"
 	"github.com/hepdevorg/hep-cli/internal/exit"
 	"github.com/hepdevorg/hep-cli/internal/gateway"
+	"github.com/hepdevorg/hep-cli/internal/registry"
 	"github.com/hepdevorg/hep-cli/internal/style"
 )
 
@@ -64,6 +65,8 @@ type Env struct {
 	Publish *PublishHooks
 	// Chat overrides hepos Chat dependencies in tests; nil in hep.
 	Chat *ChatHooks
+	// Brain overrides a hepos Brain setup's limits in tests; nil in hep.
+	Brain *BrainHooks
 	// Overview overrides `hep overview`'s limits in tests; nil in hep.
 	Overview *OverviewHooks
 	// Version overrides `hep version --check`'s dependencies in tests; nil in hep.
@@ -376,6 +379,8 @@ func Execute(ctx context.Context, env *Env, args []string) int {
 			fields.Problem, fields.Next = failure.problem, failure.next
 			fields.RetryAfterSeconds, fields.Fields = failure.retryAfterSeconds, failure.fields
 			fields.problemFacts = failure.facts
+		} else if refusal, ok := errors.AsType[*registry.Refusal](err); ok {
+			fields.State, fields.Reasons = refusal.State, refusal.Reasons
 		}
 
 		body, marshalErr := sonic.Marshal(struct {

@@ -333,7 +333,7 @@ func (c *brainCommands) runImport(cmd *cobra.Command, kind, source string, mappi
 		return err
 	}
 
-	res, err := run.jsonRequest(cmd, http.MethodPost, "/v1/imports", body)
+	res, err := run.jsonRequest(cmd.Context(), http.MethodPost, "/v1/imports", body)
 	if err != nil {
 		return err
 	}

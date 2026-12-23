@@ -3,7 +3,6 @@ package cli
 import (
 	"context"
 	"fmt"
-	"io"
 	"maps"
 	"slices"
 	"strings"
@@ -623,77 +622,6 @@ func claudeSetUp(env *Env, cmd *cobra.Command, envName string) bool {
 	installs, err := run.service.Installed(gateway.ProductGateway, run.profile)
 
 	return err == nil && slices.ContainsFunc(installs, func(i *gateway.Install) bool { return i.Harness == claudeCode })
-}
-
-// offerBrain asks, in a terminal and inside a Git checkout without
-// .brain.yaml, whether to set up hepos Brain there; then which of the
-// scopes Brain offers for the checkout to include, and runs `hep brain init`
-// and `hep brain sync`. Elsewhere it does nothing. A Brain failure is
-// reported, not returned: the install itself is done.
-func offerBrain(env *Env, cmd *cobra.Command, envName string) {
-	if env.Terminal == nil || !env.Terminal(env.Stdin) {
-		return
-	}
-
-	checkout, err := openBrainCheckout(env)
-	if err != nil {
-		return
-	}
-
-	root := checkout.root.Name()
-	_, statErr := checkout.root.Lstat(brainConfigName)
-	checkout.root.Close() //nolint:errcheck,gosec // Only read.
-
-	if statErr == nil {
-		return
-	}
-
-	w := cmd.ErrOrStderr()
-	fmt.Fprintln(w)
-
-	if ok, err := env.confirm(cmd.Context(), w, "Initialize hep brain in "+root+"?"); err != nil || !ok {
-		return
-	}
-
-	brain := &brainCommands{env: env, envName: envName}
-
-	err = brain.initCheckout(cmd, "", func(offered []string) ([]string, error) {
-		return pickBrainScopes(cmd.Context(), env, w, offered)
-	})
-	if err == nil {
-		err = brain.syncCheckout(cmd, brainSyncOptions{})
-	}
-
-	// An interrupted run is reported once, by Execute.
-	if err != nil && exit.CodeOf(err) != exit.OK && cmd.Context().Err() == nil {
-		fmt.Fprintf(w, "hep: hepos Brain: %s; run `hep brain init` and `hep brain sync --env %s` here later\n",
-			err, envName)
-	}
-}
-
-// pickBrainScopes is the multi-select of the scopes Brain offers; every one
-// starts ticked.
-func pickBrainScopes(ctx context.Context, env *Env, w io.Writer, offered []string) ([]string, error) {
-	if len(offered) == 0 {
-		return nil, exit.New(exit.NotFound, "Brain offers no scopes for this checkout")
-	}
-
-	s := &multiSelect{
-		title:     "Include these Brain scopes (personal ones only in your gitignored .brain.local.yaml):",
-		noun:      "scope",
-		choices:   make([]choice, len(offered)),
-		cancelled: exit.New(exit.OK, "cancelled; nothing was changed"),
-	}
-	for i, scope := range offered {
-		s.choices[i] = choice{label: scope, ticked: true}
-	}
-
-	picked, err := env.pick(ctx, w, s)
-	if err != nil {
-		return nil, err
-	}
-
-	return pickedOf(offered, picked), nil
 }
 
 // ---------------------------------------------------------------- status

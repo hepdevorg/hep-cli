@@ -9,6 +9,7 @@ import (
 	"unicode"
 
 	"github.com/hepdevorg/hep-cli/internal/exit"
+	"github.com/hepdevorg/hep-cli/internal/registry"
 )
 
 // apiFailure is a product API's refusal of a command:
@@ -45,15 +46,17 @@ type problemField struct {
 }
 
 // jsonError is a --json error document's error object, its members always
-// in this order; product problem, next command, retry delay, refused fields
-// and facts are optional.
+// in this order; product problem, next command, retry delay, refused fields,
+// a Registry version's state and reasons, and facts are optional.
 type jsonError struct {
-	Code              string         `json:"code"`
-	Message           string         `json:"message"`
-	Problem           string         `json:"problem,omitempty"`
-	Next              string         `json:"next,omitempty"`
-	RetryAfterSeconds int            `json:"retry_after_seconds,omitempty"`
-	Fields            []problemField `json:"fields,omitempty"`
+	Code              string            `json:"code"`
+	Message           string            `json:"message"`
+	Problem           string            `json:"problem,omitempty"`
+	Next              string            `json:"next,omitempty"`
+	RetryAfterSeconds int               `json:"retry_after_seconds,omitempty"`
+	Fields            []problemField    `json:"fields,omitempty"`
+	State             string            `json:"state,omitempty"`
+	Reasons           []registry.Reason `json:"reasons,omitempty"`
 	problemFacts
 }
 

@@ -16,10 +16,12 @@ import (
 const (
 	brainConfigName    = ".brain.yaml"
 	brainLocalConfig   = ".brain.local.yaml"
+	brainGlobalConfig  = "global brain.yaml"
 	brainAgentsFile    = "AGENTS.md"
 	brainLearningsFile = "LEARNINGS.md"
 	brainRulesPath     = ".claude/rules/brain"
 	brainLocalFile     = "CLAUDE.local.md"
+	brainIgnoreFile    = ".gitignore"
 )
 
 type brainConfig struct {

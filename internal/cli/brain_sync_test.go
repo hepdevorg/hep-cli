@@ -586,16 +586,28 @@ func TestBrainInitInfersProjectWithoutRemote(t *testing.T) {
 
 func TestBrainInitUsesOriginNameForNonSlugCheckout(t *testing.T) {
 	env := brainFixture(t, func(w http.ResponseWriter, r *http.Request) {
+		w.Header().Set("Content-Type", "application/json")
+
+		if r.URL.RequestURI() == "/v1/scopes" {
+			fmt.Fprint(w, `{"scopes":[{"id":"1","path":"/projects/billing"}]}`)
+
+			return
+		}
+
 		if r.URL.RequestURI() != "/v1/resolve?project=billing" {
 			t.Error("init did not resolve only the project name from origin")
 		}
 
-		w.Header().Set("Content-Type", "application/json")
 		fmt.Fprint(w, `{"chain":["/company","/projects/billing"],"resolution_etag":"abc"}`)
 	})
 
 	root := brainInitCheckout(t, &env, "dev.copy")
-	brainExecute(t, env, "", exit.Usage, "init")
+
+	if _, stderr := brainExecute(t, env, "", exit.Usage, "init"); !strings.Contains(stderr,
+		"cannot tell which Brain project this repository is; you can read billing; run `hep brain init --project") {
+		t.Errorf("no name to use: %s", stderr)
+	}
+
 	brainFile(t, root, ".git/config", "[remote \"origin\"]\n\turl = git@forge.example:finance/billing.git\n")
 	brainExecute(t, env, "", exit.OK, "init")
 

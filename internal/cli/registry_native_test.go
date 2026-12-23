@@ -38,6 +38,10 @@ type nativeFixtureBundle struct {
 	kind, name, path string
 	files            []nativeFixtureFile
 	mutate           func(map[string]any)
+	// version changes the resolved version, and content answers the content
+	// request instead of the archive.
+	version func(map[string]any)
+	content http.HandlerFunc
 }
 
 func nativeSkillBundle() nativeFixtureBundle {
@@ -87,6 +91,12 @@ func nativeBundleFixture(t *testing.T, bundle nativeFixtureBundle) *fixture {
 				t.Errorf("unpinned archive request: %s %s", r.Method, r.URL.RequestURI())
 			}
 
+			if bundle.content != nil {
+				bundle.content(w, r)
+
+				return
+			}
+
 			w.Header().Set("Content-Type", "application/x-tar")
 
 			if _, err := w.Write(archive); err != nil {
@@ -127,6 +137,10 @@ func nativeResolveFixture(t *testing.T, w http.ResponseWriter, r *http.Request, 
 		version["path"], version["layout"], version["source_id"] = bundle.path, "native_layout", nativeSourceID
 	} else {
 		version["skill_path"] = bundle.path
+	}
+
+	if bundle.version != nil {
+		bundle.version(version)
 	}
 
 	w.Header().Set("Content-Type", "application/json")

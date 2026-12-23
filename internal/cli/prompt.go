@@ -5,6 +5,7 @@ import (
 	"errors"
 	"fmt"
 	"io"
+	"slices"
 	"strconv"
 	"strings"
 
@@ -44,6 +45,9 @@ type multiSelect struct {
 	choices []choice
 	// allowNone accepts a pick of nothing.
 	allowNone bool
+	// one takes exactly one choice: ticking a row unticks the others, and in
+	// the terminal UI the ticked row is the one under the cursor.
+	one bool
 }
 
 // pick asks s on w and returns the indices of the ticked choices: in the
@@ -91,6 +95,18 @@ func (s *multiSelect) why(i int) error {
 }
 
 func (s *multiSelect) toggle(i int) error {
+	if s.one {
+		if err := s.why(i); err != nil {
+			return err
+		}
+
+		for j := range s.choices {
+			s.choices[j].ticked = j == i
+		}
+
+		return nil
+	}
+
 	if !s.choices[i].ticked {
 		if err := s.why(i); err != nil {
 			return err
@@ -140,6 +156,10 @@ func (s *multiSelect) unfinished() string {
 		return ""
 	}
 
+	if s.one {
+		return "Choose a " + s.noun + ", or q to cancel."
+	}
+
 	return "Tick at least one " + s.noun + ", or q to cancel."
 }
 
@@ -177,7 +197,14 @@ func (env *Env) pickLines(w io.Writer, s *multiSelect) ([]int, error) {
 			fmt.Fprintln(w, "  "+s.footer)
 		}
 
-		fmt.Fprintf(w, "Type numbers to toggle (e.g. %s), Enter to continue, q to cancel: ", example)
+		switch {
+		case !s.one:
+			fmt.Fprintf(w, "Type numbers to toggle (e.g. %s), Enter to continue, q to cancel: ", example)
+		case len(s.picked()) > 0:
+			fmt.Fprint(w, "Type a number to choose, Enter for the ticked one, q to cancel: ")
+		default:
+			fmt.Fprint(w, "Type a number to choose, q to cancel: ")
+		}
 
 		line, err := env.readLine()
 		if err != nil && !errors.Is(err, io.EOF) {
@@ -197,6 +224,19 @@ func (env *Env) pickLines(w io.Writer, s *multiSelect) ([]int, error) {
 			}
 
 			return s.picked(), nil
+		}
+
+		if s.one {
+			// A single answer, so nothing is left to confirm.
+			if n, convErr := strconv.Atoi(answer); convErr != nil || n < 1 || n > len(s.choices) {
+				fmt.Fprintln(w, "One number between 1 and", len(s.choices), "only.")
+			} else if err := s.toggle(n - 1); err != nil {
+				fmt.Fprintln(w, err)
+			} else {
+				return s.picked(), nil
+			}
+
+			continue
 		}
 
 		for field := range strings.FieldsSeq(strings.ReplaceAll(answer, ",", " ")) {
@@ -256,6 +296,9 @@ func (env *Env) interrupted(ctx context.Context) error {
 // pickHelp lists the terminal UI's keys.
 const pickHelp = "↑/↓ move · space toggle · a all · enter confirm · q cancel"
 
+// pickOneHelp is pickHelp where one row is chosen.
+const pickOneHelp = "↑/↓ choose · enter confirm · q cancel"
+
 var (
 	pickBold   = lipgloss.NewStyle().Bold(true)
 	pickAccent = lipgloss.NewStyle().Foreground(lipgloss.Cyan)
@@ -288,6 +331,10 @@ func (env *Env) runUI(ctx context.Context, w io.Writer, model tea.Model) error {
 // leaves a one-line summary of the answer behind.
 func (env *Env) pickUI(ctx context.Context, w io.Writer, s *multiSelect) ([]int, error) {
 	model := &pickModel{s: s, style: env.styleOf(w)}
+	if s.one {
+		model.cursor = slices.IndexFunc(s.choices, func(c choice) bool { return c.ticked })
+	}
+
 	if err := env.runUI(ctx, w, model); err != nil {
 		return nil, err
 	}
@@ -312,7 +359,8 @@ type pickModel struct {
 	// status explains the last refused key.
 	status string
 	// cursor is the focused row, top the first row shown; width and height
-	// are the terminal's, 0 until known.
+	// are the terminal's, 0 until known. The cursor is -1 while nothing is
+	// chosen yet in a pick of one.
 	cursor, top, width, height int
 	done, interrupted          bool
 }
@@ -336,7 +384,9 @@ func (m *pickModel) key(key string) tea.Cmd {
 
 	switch key {
 	case "up", "k", "shift+tab":
-		m.cursor = (m.cursor + last) % (last + 1)
+		if m.cursor--; m.cursor < 0 {
+			m.cursor = last
+		}
 	case "down", "j", "tab":
 		m.cursor = (m.cursor + 1) % (last + 1)
 	case "home", "g":
@@ -344,9 +394,13 @@ func (m *pickModel) key(key string) tea.Cmd {
 	case "end", "G":
 		m.cursor = last
 	case "space", "x":
-		m.toggle(m.cursor)
+		if !m.s.one {
+			m.toggle(m.cursor)
+		}
 	case "a":
-		m.s.toggleAll()
+		if !m.s.one {
+			m.s.toggleAll()
+		}
 	case "enter":
 		if m.status = m.s.unfinished(); m.status != "" {
 			return nil
@@ -360,10 +414,17 @@ func (m *pickModel) key(key string) tea.Cmd {
 
 		return m.finish(m.s.cancel())
 	default:
-		if n, err := strconv.Atoi(key); err == nil && n >= 1 && n <= last+1 {
+		// With more than 9 rows a digit may be the first of two.
+		if n, err := strconv.Atoi(key); err == nil && n >= 1 && n <= last+1 && last < 9 {
 			m.cursor = n - 1
-			m.toggle(m.cursor)
+			if !m.s.one {
+				m.toggle(m.cursor)
+			}
 		}
+	}
+
+	if m.s.one && m.cursor >= 0 {
+		m.toggle(m.cursor)
 	}
 
 	return nil
@@ -391,8 +452,10 @@ func (m *pickModel) View() tea.View {
 	b.WriteString(m.wrap(m.style.NamedIn(pickBold, m.s.title)))
 
 	note := ""
-	if c := m.s.choices[m.cursor]; c.off == "" && c.note != "" {
-		note = m.wrapIndented(pickFaint.Render(c.note), "      ")
+	if m.cursor >= 0 {
+		if c := m.s.choices[m.cursor]; c.off == "" && c.note != "" {
+			note = m.wrapIndented(pickFaint.Render(c.note), "      ")
+		}
 	}
 
 	status := ""
@@ -429,7 +492,12 @@ func (m *pickModel) View() tea.View {
 		}
 	}
 
-	b.WriteString("\n" + m.truncate(pickFaint.Render("  "+pickHelp)))
+	help := pickHelp
+	if m.s.one {
+		help = pickOneHelp
+	}
+
+	b.WriteString("\n" + m.truncate(pickFaint.Render("  "+help)))
 
 	return tea.NewView(b.String())
 }
@@ -444,12 +512,13 @@ func (m *pickModel) window(used int) (first, end int) {
 
 	// Two lines tell how many rows are hidden above and below.
 	room := max(m.height-used-2, 1)
+	cursor := max(m.cursor, 0)
 
 	switch {
-	case m.cursor < m.top:
-		m.top = m.cursor
-	case m.cursor >= m.top+room:
-		m.top = m.cursor - room + 1
+	case cursor < m.top:
+		m.top = cursor
+	case cursor >= m.top+room:
+		m.top = cursor - room + 1
 	}
 
 	m.top = min(m.top, n-room)

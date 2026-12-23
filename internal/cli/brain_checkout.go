@@ -244,11 +244,29 @@ func writeBrainCheckoutFile(parent *os.Root, name string, body []byte, mode fs.F
 	return nil
 }
 
-func (c *brainCheckoutFS) inferredProject(ctx context.Context, env *Env) string {
-	if name := filepath.Base(c.root.Name()); brainclient.ValidProjectSlug(name) {
-		return name
+// brainSlug is a name a project of this checkout may have, and whose it is.
+type brainSlug struct{ slug, source string }
+
+// names are the names of the checkout and of its origin that a Brain project
+// can have, which are always lowercase.
+func (c *brainCheckoutFS) names(ctx context.Context, env *Env) []brainSlug {
+	var names []brainSlug
+
+	for _, name := range []brainSlug{
+		{filepath.Base(c.root.Name()), "the name of this checkout"},
+		{c.originName(ctx, env), "the name of its origin"},
+	} {
+		name.slug = strings.ToLower(name.slug)
+		if brainclient.ValidProjectSlug(name.slug) && (len(names) == 0 || names[0].slug != name.slug) {
+			names = append(names, name)
+		}
 	}
 
+	return names
+}
+
+// originName is the repository name in the URL of origin, "" without one.
+func (c *brainCheckoutFS) originName(ctx context.Context, env *Env) string {
 	out, err := c.git(ctx, env, "config", "--local", "--no-includes", "--get", "remote.origin.url")
 	if err != nil {
 		return ""
