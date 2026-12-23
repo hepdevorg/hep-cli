@@ -33,7 +33,9 @@ const maxGivenEvidence = 8
 var (
 	evidenceCommit = regexp.MustCompile(`^[0-9a-fA-F]{40}$`)
 	evidenceNumber = regexp.MustCompile(`^#?[1-9][0-9]{0,9}$`)
-	evidenceEntry  = regexp.MustCompile(`^[0-9a-fA-F]{8}(?:-[0-9a-fA-F]{4}){3}-[0-9a-fA-F]{12}@[1-9][0-9]{0,18}$`)
+	// evidenceRun is a check run's number, which outgrows an issue's.
+	evidenceRun   = regexp.MustCompile(`^[1-9][0-9]{0,18}$`)
+	evidenceEntry = regexp.MustCompile(`^[0-9a-fA-F]{8}(?:-[0-9a-fA-F]{4}){3}-[0-9a-fA-F]{12}@[1-9][0-9]{0,18}$`)
 	// evidenceGitHub is a GitHub commit, pull request, issue, file or run,
 	// which has its own type and is never a link.
 	evidenceGitHub = regexp.MustCompile(
@@ -109,6 +111,9 @@ func (e *brainGivenEvidence) problem() string {
 			return "ref: use path@commit with the full commit hash"
 		}
 	case "check_run":
+		if runNumber(e.Ref) == "" {
+			return "ref: use the run's number, or its https address ending in /runs/<number>"
+		}
 	case "command":
 		github = false
 
@@ -157,11 +162,32 @@ func (e *brainGivenEvidence) linkProblem() string {
 	}
 
 	host := strings.TrimSuffix(strings.TrimPrefix(strings.ToLower(link.Hostname()), "www."), ".")
-	if (host == "github.com" || host == "ssh.github.com") && evidenceGitHub.MatchString(link.Path) {
+	if (host == "github.com" || host == "ssh.github.com") && evidenceGitHub.MatchString(link.Path) ||
+		host == "api.github.com" || host == "raw.githubusercontent.com" {
 		return "type: send a GitHub commit, pull request, issue, file or run as its own type"
 	}
 
 	return ""
+}
+
+// runNumber is a check run's number: the ref itself, or the end of its
+// https address (…/runs/<n>). Empty when it is neither.
+func runNumber(ref string) string {
+	ref = strings.TrimSpace(ref)
+	if link, err := url.Parse(ref); err == nil && link.Scheme == "https" {
+		before, number, found := strings.Cut(strings.TrimSuffix(link.Path, "/"), "/runs/")
+		if !found || before == "" || strings.Contains(number, "/") {
+			return ""
+		}
+
+		ref = number
+	}
+
+	if !evidenceRun.MatchString(ref) {
+		return ""
+	}
+
+	return ref
 }
 
 // key is the reference as Brain compares it, so one reference can't be given
@@ -170,8 +196,14 @@ func (e *brainGivenEvidence) key() string {
 	repo := e.repo()
 	ref := strings.ToLower(strings.TrimPrefix(strings.TrimSpace(e.Ref), "#"))
 
-	if e.Type == "link" {
+	switch e.Type {
+	case "link":
 		repo, ref = "", strings.TrimSuffix(strings.ToLower(first(e.URL, e.Ref)), "/")
+	case "check_run":
+		ref = runNumber(e.Ref)
+	case "entry":
+		// One entry counts once, whatever the revision.
+		ref, _, _ = strings.Cut(ref, "@")
 	}
 
 	// A run is one reference however it ran; so are a pr and an issue with
@@ -268,8 +300,9 @@ func describeBrainRejection(rejected *brainclient.Rejection) string {
 			when = " on " + at.UTC().Format(time.DateOnly)
 		}
 
+		// The reason is a sentence of its own; its full stop ends ours.
 		if reason := strings.TrimSpace(rejected.Reason); reason != "" && utf8.ValidString(reason) {
-			why = ", saying: " + terminalText(truncateUTF8(reason, 2048))
+			why = ", saying: " + strings.TrimRight(terminalText(truncateUTF8(reason, 2048)), ".")
 		}
 
 		if brainclient.ValidID(rejected.ID) {

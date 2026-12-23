@@ -78,6 +78,18 @@ func TestBrainCaptureChecksEvidenceShape(t *testing.T) {
 		{"GitHub pull as link", `[` + piece(`"type":"link","url":"https://github.com/a/b/pull/3"`) + `]`, "own type"},
 		{"entry without revision", `[` + piece(`"type":"entry","ref":"`+searchID+`"`) + `]`, "id@revision"},
 		{"no repository", `[` + piece(`"type":"check_run","ref":"7"`) + `]`, "name the repository"},
+		{"run by name", `[` + piece(`"type":"check_run","repo":"a/b","ref":"build"`) + `]`, "run's number"},
+		{"GitHub API as link", `[` + piece(`"type":"link","url":"https://api.github.com/repos/a/b"`) + `]`, "own type"},
+		{"raw GitHub as link", `[` + piece(`"type":"link","url":"https://raw.githubusercontent.com/a/b/x"`) + `]`, "own type"},
+		{
+			"run as number and address", `[` + piece(`"type":"check_run","repo":"a/b","ref":"42"`) + `,` +
+				piece(`"type":"check_run","repo":"a/b","ref":"https://github.com/a/b/actions/runs/42"`) + `]`,
+			"repeats evidence[0]",
+		},
+		{
+			"one entry at two revisions", `[` + piece(`"type":"entry","ref":"`+searchID+`@2"`) + `,` +
+				piece(`"type":"entry","ref":"`+searchID+`@3"`) + `]`, "repeats evidence[0]",
+		},
 		{"unknown type", `[` + piece(`"type":"rumor","ref":"x"`) + `]`, "use commit, pr"},
 		{"no sentence", `[{"type":"pr","repo":"a/b","ref":"3","supports":" "}]`, "one sentence"},
 		{"two lines", `[{"type":"pr","repo":"a/b","ref":"3","supports":"One.\nTwo."}]`, "one sentence"},
@@ -275,7 +287,7 @@ func TestBrainCompareShowsARejection(t *testing.T) {
 		brainMemoryRequest(t, w, r, "compare")
 		fmt.Fprint(w, `{"mode":"hybrid","comparison":"c1","items":[],"rejected":{"id":"`+searchID+`",`+
 			`"path":"/projects/accounts/learnings/expiry.md","by_role":"owner","at":"2026-12-21T09:00:00Z",`+
-			`"reason":"Not how we work"},"rejected_nearby":[{"id":"`+brainOperation+`",`+
+			`"reason":"Not how we work."},"rejected_nearby":[{"id":"`+brainOperation+`",`+
 			`"path":"/company/learnings/expiry.md","by_role":"admin","at":"2026-12-19T09:00:00Z",`+
 			`"reason":"Too broad"}]}`)
 	})
@@ -284,7 +296,7 @@ func TestBrainCompareShowsARejection(t *testing.T) {
 
 	out, _ := brainExecute(t, env, draft, exit.OK, "compare", "--stdin")
 	for _, want := range []string{
-		"Rejected /projects/accounts/learnings/expiry.md by a workspace owner on 2026-12-21, saying: Not how we work",
+		"Rejected /projects/accounts/learnings/expiry.md by a workspace owner on 2026-12-21, saying: Not how we work. ",
 		"new since the rejection",
 		"A rejected entry reads alike. Rejected /company/learnings/expiry.md by a workspace admin on 2026-12-19, " +
 			"saying: Too broad.",
