@@ -35,7 +35,11 @@ func TestBrainProposeSendsTheProposalAndWaits(t *testing.T) {
 			t.Errorf("proposal changed on the way: %s", body)
 		}
 
-		key, _ := got["idempotency_key"].(string)
+		key, ok := got["idempotency_key"].(string)
+		if !ok {
+			t.Error("the proposal had no idempotency_key")
+		}
+
 		keys = append(keys, key)
 
 		w.WriteHeader(http.StatusAccepted)
