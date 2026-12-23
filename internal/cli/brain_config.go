@@ -24,7 +24,20 @@ const (
 	brainIgnoreFile    = ".gitignore"
 )
 
+// errBrainOff is a checkout whose .brain.yaml opts out of Brain.
+var errBrainOff = exit.New(exit.Blocked, "Brain is off in this repository: "+brainConfigName+" has `enabled: false`. "+
+	"Nothing was written; to use Brain here, change that file first")
+
+// brainOptOut is the .brain.yaml that keeps Brain out of a repository.
+const brainOptOut = `# hepos Brain is off in this repository, so hep does not offer it or write here.
+# To use it, delete this file and run: hep brain init
+version: 1
+enabled: false
+`
+
 type brainConfig struct {
+	// Enabled is false in a repository that opted out; without it Brain is on.
+	Enabled               *bool  `yaml:"enabled,omitempty"`
 	Version               int    `yaml:"version"`
 	Project               string `yaml:"project"`
 	brainclient.Selection `             yaml:",inline"`
@@ -101,6 +114,10 @@ func brainYAMLTypes(node *yaml.Node, key string) bool {
 				strings.Trim(node.Value, "0123456789") == "" && node.Value[0] != '0'
 		}
 
+		if key == "enabled" {
+			return node.Tag == "!!bool"
+		}
+
 		return node.Tag == "!!str" && strings.TrimSpace(node.Value) != ""
 	default:
 		return false
@@ -151,6 +168,10 @@ func brainCommittedConfig(root *brainCheckoutFS) (brainConfig, error) {
 
 	if !decodeBrainConfig(body.bytes, &cfg, false) || cfg.Version != 1 {
 		return cfg, brainConfigError(brainConfigName, "expected version 1 and valid project, selectors and outputs")
+	}
+
+	if cfg.Enabled != nil && !*cfg.Enabled {
+		return cfg, errBrainOff
 	}
 
 	if cfg.BudgetTokens > 64000 {

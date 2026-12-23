@@ -395,6 +395,10 @@ func doctorBrain(env *Env) (config, render doctorCheck) {
 	}
 
 	cfg, err := brainCommittedConfig(root)
+	if errors.Is(err, errBrainOff) {
+		return finding("skipped", "not_configured", "checkout", ""), skipped
+	}
+
 	if err != nil {
 		return finding("failed", "invalid_configuration", "checkout", "review_brain_config"), skipped
 	}

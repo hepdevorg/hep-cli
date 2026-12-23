@@ -1018,7 +1018,8 @@ func TestClaudeInstallOffersBrain(t *testing.T) {
 	term := f.openTTY()
 	done := term.start(f, "install", "gateway", "--auth", "key", "--harness", "claude-code")
 	term.expect("Initialize hep brain in")
-	term.keys("y")
+	term.expect("Never in this repository")
+	term.keys("1" + keyEnter)
 	term.expect("Which Brain project is")
 	term.keys(keyEnter)
 	term.expect("Include these Brain scopes")
@@ -1038,7 +1039,7 @@ func TestClaudeInstallOffersBrain(t *testing.T) {
 	f.terminal = true
 
 	// Take the matching project; untick /people/self; the team stays ticked.
-	_, stderr, code := f.run("y\n\n4\n\n", "install", "gateway", "--auth", "key", "--harness", "claude-code")
+	_, stderr, code := f.run("1\n\n4\n\n", "install", "gateway", "--auth", "key", "--harness", "claude-code")
 	if code != 0 || !strings.Contains(stderr, "Initialize hep brain in") {
 		t.Fatalf("interactive install = %d, %q", code, stderr)
 	}

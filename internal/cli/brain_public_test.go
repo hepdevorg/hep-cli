@@ -333,29 +333,66 @@ func TestBrainSetsUpPrivateRepositories(t *testing.T) {
 	assertSame(t, before, f.snapshot(), "syncs in a public repository")
 }
 
-// TestInstallOffersNoBrainInPublicRepositories: hep install says why it does
-// not offer Brain, asks nothing and still succeeds.
-func TestInstallOffersNoBrainInPublicRepositories(t *testing.T) {
+// TestInstallAdvisesTurningBrainOffInPublicRepositories: in a public
+// repository hep install offers to turn Brain off instead of on. A no writes
+// nothing; after a yes nothing asks again.
+func TestInstallAdvisesTurningBrainOffInPublicRepositories(t *testing.T) {
 	t.Parallel()
 
-	for status, says := range map[int]string{
-		http.StatusOK: "this repository is public on GitHub",
-		0:             "could not confirm that this repository is private. To try again, run `hep brain init --env qa` here",
-	} {
-		f := newBrainSetup(t, "hep-cli")
-		f.origin("\turl = https://github.com/acme/site.git\n")
-		f.login()
-		f.mustRun("", "install", "gateway", "--yes", "--harness", "claude-code")
-		f.serveGitHub(status)
+	const advice = "This is a public repository, so the advice is to turn Brain off here. " +
+		"Do you want hep to do it for you?"
 
-		term := f.openTTY()
-		done := term.start(f.fixture, "install", "gateway", "--harness", "claude-code")
-		term.expect("hep: Brain is not offered here: " + says)
+	f := newBrainSetup(t, "hep-cli")
+	f.origin("\turl = https://github.com/acme/site.git\n")
+	f.login()
+	f.mustRun("", "install", "gateway", "--yes", "--harness", "claude-code")
 
-		if seen := term.end(done, exit.OK); strings.Contains(squash(seen), squash("Initialize hep brain in")) {
-			t.Errorf("hep offered Brain anyway:\n%s", ansi.Strip(seen))
-		}
+	gitHub := f.serveGitHub(http.StatusOK)
+	term := f.openTTY()
 
-		f.untouched("an install in a public repository")
+	done := term.start(f.fixture, "install", "gateway", "--harness", "claude-code")
+	term.expect(advice)
+	term.expect("y/n answer")
+	term.keys(keyEnter)
+	term.end(done, exit.OK)
+	f.untouched("a no")
+
+	done = term.start(f.fixture, "install", "gateway", "--harness", "claude-code")
+	term.expect(advice)
+	term.expect("y/n answer")
+	term.keys("y")
+	term.expect("hep: wrote .brain.yaml with `enabled: false`; hep will not offer Brain in this repository again")
+	term.end(done, exit.OK)
+	f.turnedOff()
+
+	asked := len(listOf(&gitHub.asked))
+	done = term.start(f.fixture, "install", "gateway", "--harness", "claude-code")
+
+	if seen := term.end(done, exit.OK); strings.Count(squash(seen), squash("Do you want hep to do it")) !=
+		strings.Count(squash(term.seen), squash("Do you want hep to do it")) || len(listOf(&gitHub.asked)) != asked {
+		t.Error("hep asked again after turning Brain off")
 	}
+}
+
+// TestInstallCannotConfirmPrivate: hep install says that it could not check
+// the repository, asks nothing and still succeeds.
+func TestInstallCannotConfirmPrivate(t *testing.T) {
+	t.Parallel()
+
+	f := newBrainSetup(t, "hep-cli")
+	f.origin("\turl = https://github.com/acme/site.git\n")
+	f.login()
+	f.mustRun("", "install", "gateway", "--yes", "--harness", "claude-code")
+	f.serveGitHub(0)
+
+	term := f.openTTY()
+	done := term.start(f.fixture, "install", "gateway", "--harness", "claude-code")
+	term.expect("hep: Brain is not offered here: could not confirm that this repository is private. To try again, " +
+		"run `hep brain init --env qa` here")
+
+	if seen := term.end(done, exit.OK); strings.Contains(squash(seen), squash("Initialize hep brain in")) {
+		t.Errorf("hep offered Brain anyway:\n%s", ansi.Strip(seen))
+	}
+
+	f.untouched("an install in a repository GitHub did not place")
 }

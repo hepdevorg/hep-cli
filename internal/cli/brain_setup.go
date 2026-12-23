@@ -39,6 +39,8 @@ var (
 	errBrainCancelled = exit.New(exit.OK, "cancelled; Brain was not set up here")
 	// errBrainDeclined is a no to the offer, which needs no more words.
 	errBrainDeclined = exit.New(exit.OK, "Brain was not set up here")
+	// errBrainNever is a no to this and every later offer in the repository.
+	errBrainNever = exit.New(exit.OK, "Brain is not wanted here")
 )
 
 // brainUnsynced is a setup that wrote its files but could not sync.
@@ -73,10 +75,13 @@ func offerBrain(env *Env, cmd *cobra.Command, envName string) {
 	err = brain.setUp(cmd, true)
 	_, unsynced := errors.AsType[*brainUnsynced](err)
 
+	public := errors.Is(err, errBrainPublic)
+	if public {
+		err = brain.offerOptOut(cmd.Context(), w)
+	}
+
 	switch {
 	case err == nil, errors.Is(err, errBrainDeclined):
-	case errors.Is(err, errBrainPublic):
-		fmt.Fprintln(w, "hep: Brain is not offered here: this repository is public on GitHub")
 	case errors.Is(err, errBrainVisibility):
 		fmt.Fprintf(
 			w,
@@ -88,10 +93,34 @@ func offerBrain(env *Env, cmd *cobra.Command, envName string) {
 		fmt.Fprintln(w, "hep:", err)
 	case cmd.Context().Err() != nil:
 		// An interrupted run is reported once, by Execute.
+	case public:
+		fmt.Fprintln(w, "hep: Brain was not turned off here:", err)
 	default:
 		fmt.Fprintf(w, "hep: Brain was not set up: %s. Then run `hep brain init --env %s` here\n", err,
 			brain.environment(cmd))
 	}
+}
+
+// offerOptOut advises turning Brain off in a public repository and, on a yes,
+// does it.
+func (c *brainCommands) offerOptOut(ctx context.Context, w io.Writer) error {
+	yes, err := c.env.confirm(ctx, w, "This is a public repository, so the advice is to turn Brain off here. "+
+		"Do you want hep to do it for you?")
+	if err != nil {
+		return err
+	}
+
+	if !yes {
+		return errBrainDeclined
+	}
+
+	checkout, err := openBrainCheckout(c.env)
+	if err != nil {
+		return err
+	}
+	defer checkout.root.Close() //nolint:errcheck // The write is checked separately.
+
+	return checkout.optOut()
 }
 
 // environment is the name of the environment cmd works in.
@@ -184,6 +213,27 @@ func (q *brainQuestions) unusable(err error) error {
 	return exit.New(exit.Usage, err.Error()+next)
 }
 
+// accept asks whether to set Brain up at all: not now, unless the person says
+// yes or never.
+func (q *brainQuestions) accept(title string) error {
+	picked, err := q.c.env.pick(q.cmd.Context(), q.w, &multiSelect{
+		title: title, noun: "answer", one: true, cancelled: errBrainDeclined,
+		choices: []choice{
+			{label: "Yes"},
+			{label: "Not now", ticked: true},
+			{
+				label: "Never in this repository",
+				note:  "Writes " + brainConfigName + " with `enabled: false`, to commit",
+			},
+		},
+	})
+	if err != nil {
+		return err
+	}
+
+	return []error{nil, errBrainDeclined, errBrainNever}[picked[0]]
+}
+
 // project asks which of the projects the person can read the checkout at root
 // is. names are the checkout's own names: a project with one is preselected.
 func (q *brainQuestions) project(run *brainRun, root string, names []brainSlug) (string, error) {
@@ -221,13 +271,8 @@ func (q *brainQuestions) project(run *brainRun, root string, names []brainSlug) 
 	}
 
 	if q.offer {
-		yes, err := q.c.env.confirm(ctx, q.w, "Initialize hep brain in "+terminalText(root)+" with "+place+"?")
-		if err != nil {
+		if err = q.accept("Initialize hep brain in " + terminalText(root) + " with " + place + "?"); err != nil {
 			return "", err
-		}
-
-		if !yes {
-			return "", errBrainDeclined
 		}
 	}
 
