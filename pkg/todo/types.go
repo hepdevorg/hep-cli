@@ -7,7 +7,7 @@ import (
 
 // Item kinds and link types.
 const (
-	KindProject  = "project"
+	KindBoard    = "board"
 	KindPlan     = "plan"
 	KindTask     = "task"
 	KindSubtask  = "subtask"
@@ -53,12 +53,13 @@ type EffectiveNotificationPreferences struct {
 	Timezone      string              `json:"timezone"`
 }
 
-// Filter selects ready work: a project's subtree, what is under a plan or a
-// project (itself included), labels the item has, the
-// caller's skills (the item's must be a subset), and the assignee ("" for
-// unassigned or the caller, "any", or user:<id> / key:<id>).
+// Filter selects ready work: a board's tasks with their sub-tasks (listing
+// plans, those with a task in it), what is under a plan or a board (itself
+// included), labels the item has, the caller's skills (the item's must be a
+// subset), and the assignee ("" for unassigned or the caller, "any", or
+// user:<id> / key:<id>).
 type Filter struct {
-	Project  string   `json:"project,omitempty"`
+	Board    string   `json:"board,omitempty"`
 	Under    string   `json:"under,omitempty"`
 	Labels   []string `json:"labels,omitempty"`
 	Skills   []string `json:"skills,omitempty"`
@@ -82,13 +83,14 @@ type Answer struct {
 	At       time.Time `json:"at"`
 }
 
-// Orientation is where an item sits: its kind, project (however deep under it,
-// else the one it was filed for), parent, first 100 labels, priority, revision,
-// references and stable link on the console. A claim, a show and the answers
-// of create, update and complete carry it; ready and search do not.
+// Orientation is where an item sits: its kind, board (its task's, for a
+// sub-task; the one it was filed for, for a decision), parent, first 100
+// labels, priority, revision, references and stable link on the console. A
+// claim, a show and the answers of create, update and complete carry it; ready
+// and search do not.
 type Orientation struct {
 	Kind     string   `json:"kind,omitempty"`
-	Project  string   `json:"project,omitempty"`
+	Board    string   `json:"board,omitempty"`
 	Parent   string   `json:"parent,omitempty"`
 	Labels   []string `json:"labels,omitempty"`
 	Priority *int     `json:"priority,omitempty"`
@@ -215,7 +217,8 @@ type ChildCounts struct {
 }
 
 // Row is a plan, task or sub-task as a table of work reads it. PlanID is a
-// task's parent when that parent is a plan.
+// task's parent when that parent is a plan; Board is the board a task (or
+// a sub-task's task) is in.
 type Row struct {
 	ID            string      `json:"id"`
 	Title         string      `json:"title"`
@@ -225,6 +228,7 @@ type Row struct {
 	Priority      int         `json:"priority"`
 	Parent        string      `json:"parent,omitempty"`
 	PlanID        string      `json:"plan_id,omitempty"`
+	Board         string      `json:"board,omitempty"`
 	Assignee      string      `json:"assignee,omitempty"`
 	ClaimedBy     string      `json:"claimed_by,omitempty"`
 	LastClaimedBy string      `json:"last_claimed_by,omitempty"`
@@ -260,13 +264,17 @@ type RowPage struct {
 	Next  int   `json:"next,omitempty"`
 }
 
+// NoParent as a RowQuery's Parent keeps the tasks of no plan.
+const NoParent = "none"
+
 // RowQuery selects rows (Client.Rows). Kind is plan, task or subtask (all
-// three when empty); Parent limits to an item's direct children; Open drops
-// closed items; ClosedSince keeps the open items and those closed at or after
-// it (not with Open); Ready keeps the ready items, in claim order; Mine the
-// items the caller holds a live claim on, whoever they are assigned to. With
-// names what each row adds: refs, resolution. Filter narrows as in Search; its
-// Assignee "any" lists every assignee.
+// three when empty); Parent limits to an item's direct children, or to the
+// tasks of no plan (NoParent); Open drops closed items; ClosedSince keeps the
+// open items and those closed at or after it (not with Open); Ready keeps the
+// ready items, in claim order; Mine the items the caller holds a live claim
+// on, whoever they are assigned to. With names what each row adds: refs,
+// resolution. Filter narrows as in Search; its Assignee "any" lists every
+// assignee.
 type RowQuery struct {
 	Kind        string
 	Parent      string
@@ -335,12 +343,14 @@ type NewLink struct {
 	Incoming bool   `json:"incoming,omitempty"`
 }
 
-// NewItem is an item to create; Parent and link targets may name earlier
-// items of the batch as "#0", "#1", …
+// NewItem is an item to create; Parent, Board and link targets may name
+// earlier items of the batch as "#0", "#1", … A task's Parent is its plan and
+// Board, apart from it, the board it is on; a sub-task has only a Parent,
+// its task, and a plan and a board have neither.
 type NewItem struct {
 	Kind       string     `json:"kind,omitempty"`
 	Parent     string     `json:"parent,omitempty"`
-	Project    string     `json:"project,omitempty"`
+	Board      string     `json:"board,omitempty"`
 	Title      string     `json:"title"`
 	Body       string     `json:"body,omitempty"`
 	Acceptance string     `json:"acceptance,omitempty"`
@@ -357,7 +367,7 @@ type NewItem struct {
 	// Status is the status the item starts in (the default open one when
 	// empty); a plan takes none.
 	Status string `json:"status,omitempty"`
-	// DoneNeedsRef (a project's only): its tasks are done only with a reference.
+	// DoneNeedsRef (a board's only): its tasks are done only with a reference.
 	DoneNeedsRef bool `json:"done_needs_ref,omitempty"`
 }
 
@@ -390,7 +400,10 @@ type Patch struct {
 	Assignee   *string    `json:"assignee,omitempty"`
 	DeferUntil *time.Time `json:"defer_until,omitempty"`
 	ClearDefer bool       `json:"clear_defer,omitempty"`
-	Parent     *string    `json:"parent,omitempty"`
+	// Parent moves a task to a plan (a sub-task to a task) and Board a task
+	// to a board, each leaving the other alone; "-" clears it.
+	Parent *string `json:"parent,omitempty"`
+	Board  *string `json:"board,omitempty"`
 	// Covers replaces a task's coverage; [] clears it.
 	Covers *[]string `json:"covers,omitempty"`
 	// RemoveRefs removes references by URL, then AddRefs adds (at most 50 per
@@ -401,7 +414,7 @@ type Patch struct {
 	// its live token. It leaves the revision too.
 	Handoff string `json:"handoff,omitempty"`
 	Lease   int64  `json:"lease,omitempty"`
-	// DoneNeedsRef turns a project's completion rule on or off.
+	// DoneNeedsRef turns a board's completion rule on or off.
 	DoneNeedsRef *bool `json:"done_needs_ref,omitempty"`
 	// Regate carries the gate of a change to a plan's body or
 	// acceptance: an ask of one question, which approves the plan at the
@@ -431,7 +444,7 @@ type Evidence struct {
 // the discovered work, and the filter of the next claim when wanted.
 // Completing a plan as done requires Evidence with every current
 // criterion exactly once (422 missing_evidence otherwise); it is refused for
-// anything else. A task of a project with DoneNeedsRef is done only with a
+// anything else. A task of a board with DoneNeedsRef is done only with a
 // reference, in Refs or already there (422 missing_evidence too).
 type Complete struct {
 	Lease    int64      `json:"lease"`
@@ -446,7 +459,8 @@ type Complete struct {
 }
 
 // Release gives a claimed task or plan back with a reason and files the work
-// discovered meanwhile, under the plan itself or, for a task, its parent.
+// discovered meanwhile, under the plan itself or, for a task, under its parent
+// and on its board. An item that names a parent names its board too.
 type Release struct {
 	Lease   int64  `json:"lease"`
 	Handoff string `json:"handoff,omitempty"`
@@ -485,8 +499,6 @@ type Option struct {
 type Approves struct {
 	Plan     string `json:"plan"`
 	Revision int64  `json:"revision"`
-	// Project is the plan's project; reads set it, an ask leaves it out.
-	Project string `json:"project,omitempty"`
 }
 
 // Question is one decision of a set; After names earlier questions (indexes).
@@ -506,7 +518,7 @@ type Question struct {
 type Ask struct {
 	Title     string     `json:"title,omitempty"`
 	Context   string     `json:"context,omitempty"`
-	Project   string     `json:"project,omitempty"`
+	Board     string     `json:"board,omitempty"`
 	Decisions []Question `json:"decisions"`
 	Blocks    []string   `json:"blocks,omitempty"`
 	Deadline  *time.Time `json:"deadline,omitempty"`
@@ -553,7 +565,7 @@ type Item struct {
 	Assignee      string          `json:"assignee,omitempty"`
 	Parent        string          `json:"parent,omitempty"`
 	PlanID        string          `json:"plan_id,omitempty"`
-	Project       string          `json:"project,omitempty"`
+	Board         string          `json:"board,omitempty"`
 	DeferUntil    *time.Time      `json:"defer_until,omitempty"`
 	Rev           int64           `json:"rev"`
 	ClaimedBy     string          `json:"claimed_by,omitempty"`
@@ -586,7 +598,7 @@ type Item struct {
 	ExternalURL   string `json:"external_url,omitempty"`
 	// Handoff is what the item's last claimant left for the next one.
 	Handoff *Handoff `json:"handoff,omitempty"`
-	// DoneNeedsRef is a project's completion rule.
+	// DoneNeedsRef is a board's completion rule.
 	DoneNeedsRef bool `json:"done_needs_ref,omitempty"`
 }
 

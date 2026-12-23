@@ -216,6 +216,10 @@ func writeTodoRow(text *strings.Builder, row *client.Row) {
 	fmt.Fprintf(text, "%s  %s  (%s, %s, %s)", todoText(row.ID), todoText(row.Title), todoText(row.Kind),
 		todoText(row.Status), todoPriorityName(row.Priority))
 
+	if row.Board != "" {
+		fmt.Fprintf(text, "  Board: %s", todoText(row.Board))
+	}
+
 	if row.ClaimedBy != "" {
 		fmt.Fprintf(text, "  Claimed by: %s", todoText(row.ClaimedBy))
 	}
@@ -264,7 +268,7 @@ func writeTodoOrientation(text *strings.Builder, at *client.Orientation) {
 	}
 
 	writeTodoFields(text, [][2]string{
-		{"Project", at.Project},
+		{"Board", at.Board},
 		{"Parent", at.Parent},
 		{"Labels", strings.Join(at.Labels, ", ")},
 		{"URL", at.URL},
@@ -355,7 +359,7 @@ func writeTodoItem(text *strings.Builder, item *client.Item) {
 		todoPriorityName(item.Priority), item.Rev)
 
 	writeTodoFields(text, [][2]string{
-		{"Project", item.Project},
+		{"Board", item.Board},
 		{"Plan", item.PlanID},
 		{"Parent", item.Parent},
 		{"Assignee", item.Assignee},
