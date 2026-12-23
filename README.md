@@ -28,7 +28,7 @@ hep login
 
 Open the address `hep` prints in your browser, confirm the device code, and choose an initial workspace if you have one. Run `hep workspaces list` to see your memberships. An asterisk (`*`) marks the selected workspace. To switch, run `hep workspaces use "Team name"`.
 
-Then run `hep overview` to see your Gateway spending, the approvals waiting for you, Brain and open Todo decisions. [Overview](docs/commands.md#hep-overview)
+Then run `hep overview` to see your Gateway spending, the approvals waiting for you, Brain and open Todo decisions. [Overview](docs/commands/account.md#hep-overview)
 
 ## Products
 
@@ -36,45 +36,45 @@ Product access depends on your current workspace membership, role, and which pro
 
 ### hepos Accounts
 
-hepos Accounts manages sign-in and workspace membership. [`hep login`](docs/commands.md#hep-login) signs you in once for all terminals on your OS account. QA and production are separate. Use `hep workspaces use <name-or-id>` to change the workspace for all terminals in that environment, including to a workspace you joined after signing in.
+hepos Accounts manages sign-in and workspace membership. [`hep login`](docs/commands/account.md#hep-login) signs you in once for all terminals on your OS account. QA and production are separate. Use `hep workspaces use <name-or-id>` to change the workspace for all terminals in that environment, including to a workspace you joined after signing in.
 
 ### hepos Gateway
 
-Give your coding assistant access to the AI models your team makes available. Run `hep install gateway --dry-run` to preview the setup, or follow the [Gateway setup and sign-in guide](docs/commands.md#hepos-gateway-login-mode-the-default) for Claude Code, Codex, OpenCode, Pi, omp, or [GitHub Copilot CLI](docs/commands.md#github-copilot-cli). In Claude Code, `hep install --harness claude-code` also maps Opus, Sonnet and Haiku to your workspace's models, lists the others in `/model`, and sets up the hepos plugin, which brings MCP Gateway and Brain. [Claude Code setup](docs/commands.md#claude-code)
+Give your coding assistant access to the AI models your team makes available. Run `hep install gateway --dry-run` to preview the setup, or follow the [Gateway setup and sign-in guide](docs/commands/gateway.md#hepos-gateway-login-mode-the-default) for Claude Code, Codex, OpenCode, Pi, omp, or [GitHub Copilot CLI](docs/commands/setup.md#github-copilot-cli). In Claude Code, `hep install --harness claude-code` also maps Opus, Sonnet and Haiku to your workspace's models, lists the others in `/model`, and sets up the hepos plugin, which brings MCP Gateway and Brain. [Claude Code setup](docs/commands/setup.md#claude-code)
 
-Use [`hep byok`](docs/commands.md#provider-credentials-byok) to check your own provider connections, connect eligible accounts in your browser, or set a workspace API key without putting it on the command line.
+Use [`hep byok`](docs/commands/gateway.md#provider-credentials-byok) to check your own provider connections, connect eligible accounts in your browser, or set a workspace API key without putting it on the command line.
 
 ### hepos MCP Gateway
 
-Give your coding assistant access to your workspace's approved third-party MCP tools through one connection. Preview the setup with `hep install hepm --dry-run`. Claude Code, GitHub Copilot CLI and Cursor CLI get it from the hepos plugin; Hermes and OpenClaw add it with their own commands. [MCP Gateway setup](docs/commands.md#hepos-mcp-gateway-hepm)
+Give your coding assistant access to your workspace's approved third-party MCP tools through one connection. Preview the setup with `hep install hepm --dry-run`. Claude Code, GitHub Copilot CLI and Cursor CLI get it from the hepos plugin; Hermes and OpenClaw add it with their own commands. [MCP Gateway setup](docs/commands/mcp.md#hepos-mcp-gateway-hepm)
 
 ### hepos Registry
 
-Install agents and skills your workspace has approved for your coding assistant. See `hep install registry --help` for options, or follow the [Registry setup guide](docs/commands.md#hepos-registry-registry).
+Install agents and skills your workspace has approved for your coding assistant. See `hep install registry --help` for options, or follow the [Registry setup guide](docs/commands/registry.md#hepos-registry-registry).
 
 ### hepos Todo
 
-Find work that's ready for you or an agent to pick up. Run `hep todo ready` to list ready tasks without claiming anything. [Todo commands](docs/commands.md#hep-todo)
+Find work that's ready for you or an agent to pick up. Run `hep todo ready` to list ready tasks without claiming anything. [Todo commands](docs/commands/todo.md#hep-todo)
 
 ### hepos Approvals
 
-Ask a reviewer to approve a proposed change, with before-and-after captures tied to the revision. Run `hep approvals --help` to see how to capture, submit, or check a proposal. [Approvals walkthrough](docs/commands.md#hepos-approvals)
+Ask a reviewer to approve a proposed change, with before-and-after captures tied to the revision. Run `hep approvals --help` to see how to capture, submit, or check a proposal. [Approvals walkthrough](docs/commands/approvals.md#hepos-approvals)
 
 ### hepos Flows
 
-Build and run repeatable workflows for your team. Run `hep flows ls` to see your workspace's workflows and their state. [Flows commands](docs/commands.md#hep-flows)
+Build and run repeatable workflows for your team. Run `hep flows ls` to see your workspace's workflows and their state. [Flows commands](docs/commands/flows.md#hep-flows)
 
 ### hepos Chat
 
-Find conversations in your team's repository channels and read or reply from the terminal. Run `hep chat channels list` to see channels you can access. [Chat commands](docs/commands.md#hep-chat)
+Find conversations in your team's repository channels and read or reply from the terminal. Run `hep chat channels list` to see channels you can access. [Chat commands](docs/commands/chat.md#hep-chat)
 
 ### hepos Brain
 
-Keep shared decisions and instructions where your team and agents can find them. Use `hep workspaces use <name-or-id>` to select a workspace with hepos Brain enabled, then [select a Brain project for your Git checkout](docs/commands.md#brain-instructions).
+Keep shared decisions and instructions where your team and agents can find them. Use `hep workspaces use <name-or-id>` to select a workspace with hepos Brain enabled, then [select a Brain project for your Git checkout](docs/commands/brain.md#brain-instructions).
 
 ### hepos Publish
 
-Share Markdown, HTML, or a folder of files as a document your team can open in a browser. Run `hep publish ls` to see what's already published in your workspace. [Publish commands](docs/commands.md#hep-publish)
+Share Markdown, HTML, or a folder of files as a document your team can open in a browser. Run `hep publish ls` to see what's already published in your workspace. [Publish commands](docs/commands/publish.md#hep-publish)
 
 ## Other hepos products
 

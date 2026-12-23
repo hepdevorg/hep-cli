@@ -2,6 +2,7 @@ package cli_test
 
 import (
 	"os"
+	"path/filepath"
 	"regexp"
 	"slices"
 	"strings"
@@ -13,16 +14,12 @@ import (
 	"github.com/hepdevorg/hep-cli/internal/cli"
 )
 
-// TestCommandReference holds docs/commands.md to the command tree: every
-// command is written in full (`hep <path>`), and every flag of a command is
-// named in a section that writes that command.
+// TestCommandReference holds the command reference (docs/commands.md and its
+// pages in docs/commands/) to the command tree: every command is written in
+// full (`hep <path>`), and every flag of a command is named in a section that
+// writes that command.
 func TestCommandReference(t *testing.T) {
-	body, err := os.ReadFile("../../docs/commands.md")
-	if err != nil {
-		t.Fatal(err)
-	}
-
-	sections := referenceSections(string(body))
+	sections := commandReference(t)
 
 	var check func(command *cobra.Command)
 
@@ -50,7 +47,7 @@ func TestCommandReference(t *testing.T) {
 		if len(mine) == 0 {
 			// A group is covered by its subcommands.
 			if children == 0 {
-				t.Errorf("docs/commands.md never writes `%s`", path)
+				t.Errorf("the command reference never writes `%s`", path)
 			}
 
 			return
@@ -64,12 +61,35 @@ func TestCommandReference(t *testing.T) {
 
 			named := regexp.MustCompile("--" + regexp.QuoteMeta(flag.Name) + `(?:[^\w-]|$)`)
 			if !flag.Hidden && !slices.ContainsFunc(mine, named.MatchString) {
-				t.Errorf("docs/commands.md: no section on `%s` names --%s", path, flag.Name)
+				t.Errorf("the command reference: no section on `%s` names --%s", path, flag.Name)
 			}
 		})
 	}
 
 	check(cli.New(&cli.Env{}))
+}
+
+// commandReference reads the index and every page, as sections.
+func commandReference(t *testing.T) []string {
+	t.Helper()
+
+	pages, err := filepath.Glob("../../docs/commands/*.md")
+	if err != nil {
+		t.Fatal(err)
+	}
+
+	var sections []string
+
+	for _, page := range append(pages, "../../docs/commands.md") {
+		body, err := os.ReadFile(page)
+		if err != nil {
+			t.Fatal(err)
+		}
+
+		sections = append(sections, referenceSections(string(body))...)
+	}
+
+	return sections
 }
 
 // environmentFlags are written between the words of a command, as in

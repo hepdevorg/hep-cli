@@ -18,6 +18,10 @@ Import reusable Go clients from `github.com/hepdevorg/hep-cli/pkg/<product>`:
 credential storage and terminal output in `internal/`. Clients take credentials from
 the caller and must build using only public dependencies.
 
+The command reference is [`commands.md`](commands.md), an index, plus one page per product
+in [`commands/`](commands). Document a command on its product's page: `make test` fails when
+a command or flag is missing.
+
 ### Local checks
 
 Requirements: Go (see `go.mod`), Node 22.18 or later and npm (the harness extension checks).
