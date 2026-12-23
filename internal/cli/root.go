@@ -65,6 +65,8 @@ type Env struct {
 	Publish *PublishHooks
 	// Chat overrides hepos Chat dependencies in tests; nil in hep.
 	Chat *ChatHooks
+	// Brain overrides a hepos Brain setup's limits in tests; nil in hep.
+	Brain *BrainHooks
 	// Overview overrides `hep overview`'s limits in tests; nil in hep.
 	Overview *OverviewHooks
 	// Version overrides `hep version --check`'s dependencies in tests; nil in hep.

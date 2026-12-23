@@ -39,7 +39,7 @@ func (c *brainCommands) proposals() *cobra.Command {
 				return err
 			}
 
-			entries, err := brainPages(cmd, run, path, "proposals")
+			entries, err := brainPages(cmd.Context(), run, path, "proposals")
 			if err != nil {
 				return err
 			}
@@ -138,7 +138,7 @@ func (c *brainCommands) proposal(cmd *cobra.Command, operation, id string, stdin
 		method, path = http.MethodPost, path+":"+operation
 	}
 
-	response, err := run.jsonRequest(cmd, method, path, body)
+	response, err := run.jsonRequest(cmd.Context(), method, path, body)
 	if err != nil {
 		return err
 	}

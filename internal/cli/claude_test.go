@@ -975,6 +975,12 @@ func TestClaudeInstallOffersBrain(t *testing.T) {
 
 		w.Header().Set("Content-Type", "application/json")
 
+		if r.URL.Path == "/v1/scopes" {
+			fmt.Fprint(w, `{"scopes":[{"id":"1","path":"/company"},{"id":"2","path":"/projects/repo"}]}`)
+
+			return
+		}
+
 		if r.URL.Path == "/v1/resolve" {
 			fmt.Fprint(w, `{"chain":["/company","/teams/payments","/projects/repo","/people/self"],`+
 				`"resolution_etag":"abc"}`)
@@ -1013,6 +1019,8 @@ func TestClaudeInstallOffersBrain(t *testing.T) {
 	done := term.start(f, "install", "gateway", "--auth", "key", "--harness", "claude-code")
 	term.expect("Initialize hep brain in")
 	term.keys("y")
+	term.expect("Which Brain project is this repository?")
+	term.keys(keyEnter)
 	term.expect("Include these Brain scopes")
 	term.keys("\x03")
 
@@ -1022,15 +1030,15 @@ func TestClaudeInstallOffersBrain(t *testing.T) {
 
 	term.expect("hep: interrupted")
 
-	if f.exists("repo/.brain.yaml") || strings.Contains(ansi.Strip(term.seen), "hepos Brain:") {
+	if f.exists("repo/.brain.yaml") || strings.Contains(ansi.Strip(term.seen), "Brain was not set up") {
 		t.Fatalf("an interrupted Brain offer:\n%s", ansi.Strip(term.seen))
 	}
 
 	f.tty = nil
 	f.terminal = true
 
-	// Untick /people/self; the team stays ticked.
-	_, stderr, code := f.run("y\n4\n\n", "install", "gateway", "--auth", "key", "--harness", "claude-code")
+	// Take the matching project; untick /people/self; the team stays ticked.
+	_, stderr, code := f.run("y\n\n4\n\n", "install", "gateway", "--auth", "key", "--harness", "claude-code")
 	if code != 0 || !strings.Contains(stderr, "Initialize hep brain in") {
 		t.Fatalf("interactive install = %d, %q", code, stderr)
 	}

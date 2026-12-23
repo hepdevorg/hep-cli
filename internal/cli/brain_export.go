@@ -171,7 +171,7 @@ func walkBrainExport(cmd *cobra.Command, run *brainRun, scope string, emit func(
 
 					dirs = append(dirs, vaultPath+"/")
 				case "item":
-					result, err := run.jsonRequest(cmd, http.MethodGet, "/v1/vault"+vaultPath, nil)
+					result, err := run.jsonRequest(cmd.Context(), http.MethodGet, "/v1/vault"+vaultPath, nil)
 					if err != nil {
 						return err
 					}

@@ -89,7 +89,7 @@ func (r *brainRun) postMemory(cmd *cobra.Command, name string, body []byte) ([]b
 		return nil, exit.New(exit.Usage, "the complete Brain JSON request must fit in 1 MiB")
 	}
 
-	result, err := r.jsonExchange(cmd, http.MethodPost, "/v1/"+name, body)
+	result, err := r.jsonExchange(cmd.Context(), http.MethodPost, "/v1/"+name, body)
 	if problem, ok := errors.AsType[*brainclient.Problem](err); ok {
 		switch {
 		case problem.Status == http.StatusConflict && problem.Code == "stale_comparison" && name == "capture":
