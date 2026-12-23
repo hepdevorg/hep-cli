@@ -64,6 +64,10 @@ class Host {
   /** The models of past sessions, as provider/model. */
   sessions: string[] = [];
   responseHook: ((event: { request: Request; response: Response }) => Promise<void> | void) | undefined;
+  /** What the plugin answers to others, as id/method. */
+  readonly rpc = new Map<string, () => Promise<unknown>>();
+  /** An OpenCode that refuses to register such methods. */
+  rpcRefused = false;
   private providerTransform: ((editor: ProviderEditor) => void) | undefined;
   private readonly reloadWaiters: { count: number; resolve: () => void }[] = [];
   private readonly events: { type: string; data: object }[] = [];
@@ -217,6 +221,15 @@ class Host {
         this.settleWaiters();
 
         return Promise.resolve();
+      },
+    },
+    rpc: {
+      register: ({ id }: { id: string }, handlers: Record<string, () => Promise<unknown>>) => {
+        if (this.rpcRefused) return Promise.reject(new Error("no rpc"));
+
+        for (const [name, handler] of Object.entries(handlers)) this.rpc.set(`${id}/${name}`, handler);
+
+        return Promise.resolve({ dispose: () => Promise.resolve() });
       },
     },
     event: {
@@ -684,6 +697,44 @@ void test("a new session lists the models again once the list is old, and not af
   host.emit("session.created");
   await until(() => false, 20);
   assert.equal(listings(), 2);
+  stop();
+});
+
+void test("the panel gets a new list when it asks, once for all who ask meanwhile, and an answer also when that fails", async () => {
+  const host = new Host();
+
+  signIn(host, "cred_1", "user_a");
+
+  const { fake, stop } = await start(host);
+  const listings = () => fake.calls.filter((call) => call.url.pathname === "/v1/models").length;
+  const ask = defined(host.rpc.get("hepos.gateway.hep-qa/list"));
+
+  fake.models = listAnswer("claude-opus-5.5", "added-today");
+  assert.deepEqual(await ask(), {});
+  // It answers when the models are there, not before.
+  assert.deepEqual(offered(host).toSorted(), ["added-today", "claude-opus-5.5"]);
+  assert.equal(listings(), 2);
+
+  await Promise.all([ask(), ask(), ask()]);
+  assert.equal(listings(), 4, "the one under way and one more");
+
+  fake.models = { status: 500, body: {} };
+  assert.deepEqual(await ask(), {});
+  assert.ok(offered(host).includes("added-today"));
+  assert.equal(host.credentials.size, 1);
+  assert.equal(revoked(fake).length, 0);
+  stop();
+});
+
+void test("an OpenCode without such methods still signs in and lists the models", async () => {
+  const host = new Host();
+
+  host.rpcRefused = true;
+  signIn(host, "cred_1", "user_a");
+
+  const { stop } = await start(host);
+
+  assert.equal(host.inventories.length, 1);
   stop();
 });
 
