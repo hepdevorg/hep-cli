@@ -1,8 +1,8 @@
 package cli_test
 
 import (
+	"io/fs"
 	"os"
-	"path/filepath"
 	"regexp"
 	"slices"
 	"strings"
@@ -73,15 +73,17 @@ func TestCommandReference(t *testing.T) {
 func commandReference(t *testing.T) []string {
 	t.Helper()
 
-	pages, err := filepath.Glob("../../docs/commands/*.md")
+	docs := os.DirFS("../../docs")
+
+	pages, err := fs.Glob(docs, "commands/*.md")
 	if err != nil {
 		t.Fatal(err)
 	}
 
 	var sections []string
 
-	for _, page := range append(pages, "../../docs/commands.md") {
-		body, err := os.ReadFile(page)
+	for _, page := range append(pages, "commands.md") {
+		body, err := fs.ReadFile(docs, page)
 		if err != nil {
 			t.Fatal(err)
 		}
