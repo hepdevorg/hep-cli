@@ -53,6 +53,12 @@ type dreamHistoryRun struct {
 	Provider        string `json:"provider"`
 	ConnectionLabel string `json:"connection_label"`
 	GrantID         string `json:"grant_id"`
+	// SeriesID names the run of several calls this call belongs to; the
+	// run goes on after one of its calls ends.
+	SeriesID string `json:"series_id"`
+	// standIn is a run known only by the person's grant: Brain's history
+	// doesn't list it, and Brain may never have received it.
+	standIn bool
 }
 
 type dreamHistoryPage struct {
@@ -116,7 +122,8 @@ func (c *brainCommands) dreamStop() *cobra.Command {
 		Use:   "dream-stop RUN --scope SCOPE",
 		Short: "Stop a dream run on your own connection",
 		Long: "Stop a run you started on your own connection. Brain makes no further model calls; a call already " +
-			"sent is paid for, so it finishes and its suggestions are published. With --withdraw, hep withdraws " +
+			"sent is paid for, so it finishes, and its suggestions are published unless something changed " +
+			"meanwhile, such as the entries or the scope's settings. With --withdraw, hep withdraws " +
 			"your permission for the run at hepos Accounts instead: Brain publishes nothing more from it, though a " +
 			"call in progress may still finish and your provider may bill it. Only the person who started the run " +
 			"can stop it, with their own sign-in (no scoped key). Asks for confirmation unless --yes. To stop a " +
@@ -254,6 +261,7 @@ func grantDreamRun(
 			Initiator: &struct {
 				ID string `json:"id"`
 			}{grant.UserID.String()},
+			standIn: true,
 		}
 
 		return item, nil
@@ -296,7 +304,9 @@ func (c *brainCommands) stopDream(cmd *cobra.Command, run *brainRun, request dre
 		return brainclient.ErrResponse
 	}
 
-	if !item.inProgress() {
+	// A call of a run of several calls may have ended while the run goes
+	// on: Brain answers for the run.
+	if !item.inProgress() && item.SeriesID == "" {
 		return printDreamStop(cmd, item, grantID, "", "This run had already ended. Nothing else to stop.")
 	}
 
@@ -316,7 +326,8 @@ func (c *brainCommands) stopDream(cmd *cobra.Command, run *brainRun, request dre
 
 // dreamStopEffect is what stopping does; withdrawEffect what withdrawing does.
 const dreamStopEffect = "Brain makes no further model calls on your connection. A call already sent is paid " +
-	"for: it finishes, and its suggestions are published."
+	"for: it finishes, and its suggestions are published unless something changed meanwhile, such as the " +
+	"entries or the scope's settings."
 
 func withdrawEffect(item *dreamHistoryRun) string {
 	provider := "your provider"
@@ -334,16 +345,20 @@ func withdrawEffect(item *dreamHistoryRun) string {
 func (c *brainCommands) endDream(
 	cmd *cobra.Command, run *brainRun, request dreamStopRequest, item *dreamHistoryRun, grantID uuid.UUID,
 ) error {
+	switch {
+	case item.standIn:
+		return c.offerWithdraw(cmd, run, request, item, grantID, "Brain's history doesn't list this run, and "+
+			"Brain may never have received it, so hep can't ask Brain to stop it. Nothing was stopped.")
+	case !brainclient.ValidID(item.OperationID):
+		return c.offerWithdraw(cmd, run, request, item, grantID, "Brain didn't name this run's operation, so "+
+			"hep can't ask it to stop the run. Nothing was stopped.")
+	}
+
 	if !request.yes {
 		stopped, err := c.confirmStop(cmd.Context(), cmd.ErrOrStderr(), request.scope, item, dreamStopEffect)
 		if err != nil || !stopped {
 			return err
 		}
-	}
-
-	if !brainclient.ValidID(item.OperationID) {
-		return c.offerWithdraw(cmd, run, request, item, grantID, "Brain didn't name this run's operation, so "+
-			"hep can't ask it to stop the run.")
 	}
 
 	body, err := sonic.Marshal(struct {
@@ -364,8 +379,11 @@ func (c *brainCommands) endDream(
 		// dream-stop answers its state; a 404 is a Brain from before it.
 		return c.offerWithdraw(cmd, run, request, item, grantID, "This Brain can't stop a run and keep what was "+
 			"already paid for yet, and nothing was stopped.")
-	case refused && problem.Status == http.StatusForbidden:
+	case refused && problem.Code == "person_token_required":
 		return errDreamGrantKey
+	case refused && problem.Code == "pilot_stopped":
+		return c.offerWithdraw(cmd, run, request, item, grantID, "hepos Brain is stopped, so it can't stop the "+
+			"run, and nothing was stopped.")
 	default:
 		return brainError(err, run.profile.Name)
 	}
@@ -380,25 +398,15 @@ func (c *brainCommands) endDream(
 	message := map[string]string{
 		"stopped": "Run stopped. Brain makes no further calls; what its calls published stays.",
 		"stopping": "Stopping. Brain makes no further calls; the call in flight is already paid for, and its " +
-			"suggestions are published when it finishes.",
+			"suggestions are published when it finishes, unless something changed meanwhile, such as the " +
+			"entries or the scope's settings.",
 		"ended": "This run had already ended. Nothing else to stop.",
 	}[answer.State]
 	if message == "" {
 		return brainclient.ErrResponse
 	}
 
-	if jsonOutput(cmd) {
-		return printJSON(cmd, struct {
-			Stopped     bool   `json:"stopped"`
-			RunID       string `json:"run_id,omitempty"`
-			OperationID string `json:"operation_id"`
-			State       string `json:"state"`
-		}{answer.State != "ended", item.RunID, item.OperationID, answer.State})
-	}
-
-	_, err = fmt.Fprintln(cmd.OutOrStdout(), message)
-
-	return err
+	return printDreamStop(cmd, item, grantID, answer.State, message)
 }
 
 // offerWithdraw says why the run wasn't stopped and offers withdrawing its
@@ -507,7 +515,10 @@ func printDreamStop(cmd *cobra.Command, item *dreamHistoryRun, grant uuid.UUID, 
 			OperationID string `json:"operation_id,omitempty"`
 			GrantID     string `json:"grant_id"`
 			State       string `json:"state,omitempty"`
-		}{state == accountapi.RunGrantRevoked, item.RunID, item.OperationID, grant.String(), state})
+		}{
+			state == accountapi.RunGrantRevoked || state == "stopped", item.RunID, item.OperationID, grant.String(),
+			state,
+		})
 	}
 
 	_, err := fmt.Fprintln(cmd.OutOrStdout(), message)

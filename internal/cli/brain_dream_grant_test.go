@@ -1004,9 +1004,50 @@ func TestBrainDreamStopKeepsWhatWasPaidFor(t *testing.T) {
 	d := newDreamFixture(t)
 	setString(&d.history, `{"runs":[`+dreamHistoryItem(dreamRunID, dreamPerson, dreamGrantID, "running")+`]}`)
 
+	// Review of hep-cli#215: scripts kept grant_id, and stopping isn't stopped yet.
 	out, _, code := d.run("", "brain", "dream-stop", dreamRunID, "--scope", "/projects/checkout", "--yes", "--json")
-	if code != 0 || !strings.Contains(out, `"stopped":true`) || !strings.Contains(out, `"state":"stopping"`) {
+	if code != 0 || !strings.Contains(out, `"stopped":false`) || !strings.Contains(out, `"state":"stopping"`) ||
+		!strings.Contains(out, `"grant_id":"`+dreamGrantID+`"`) {
 		t.Fatalf("--json = %d: %s", code, out)
+	}
+
+	// A call of a run of several calls ended; the run goes on, so Brain is asked.
+	d = newDreamFixture(t)
+	setString(&d.history, `{"runs":[`+strings.Replace(dreamHistoryItem(dreamRunID, dreamPerson, dreamGrantID,
+		"complete"), `"kind"`, `"series_id":"`+dreamRunID2+`","kind"`, 1)+`]}`)
+
+	out, stderr, code := d.run("", "brain", "dream-stop", dreamRunID, "--scope", "/projects/checkout", "--yes")
+	if code != 0 || d.stops.Load() != 1 || strings.Contains(out, "already ended") || !strings.Contains(out,
+		"Stopping.") {
+		t.Fatalf("series call = %d, %d stops: %s%s", code, d.stops.Load(), out, stderr)
+	}
+}
+
+func TestBrainDreamStopRefusals(t *testing.T) {
+	t.Parallel()
+
+	for _, tc := range []struct {
+		name, answer, want string
+		code               exit.Code
+	}{
+		{"person token", "403 person_token_required", "can't start or stop them", exit.Auth},
+		{"other refusal", "403 forbidden", "Brain refused access", exit.Auth},
+		{"pilot stopped", "503 pilot_stopped", "hepos Brain is stopped", exit.Blocked},
+	} {
+		t.Run(tc.name, func(t *testing.T) {
+			t.Parallel()
+
+			d := newDreamFixture(t)
+			d.terminal = false
+			setString(&d.history, `{"runs":[`+dreamHistoryItem(dreamRunID, dreamPerson, dreamGrantID, "running")+`]}`)
+			setString(&d.stop, tc.answer)
+
+			_, stderr, code := d.run("", "brain", "dream-stop", dreamRunID, "--scope", "/projects/checkout", "--yes")
+			if code != int(tc.code) || d.revokes.Load() != 0 || !strings.Contains(stderr, tc.want) ||
+				(tc.code == exit.Blocked) != strings.Contains(stderr, "--withdraw") {
+				t.Fatalf("%s = %d, %d revokes: %s", tc.answer, code, d.revokes.Load(), stderr)
+			}
+		})
 	}
 }
 
@@ -1082,6 +1123,24 @@ func TestBrainDreamStopOfARunHistoryDoesNotListYet(t *testing.T) {
 		if code != 0 || d.revokes.Load() != 1 || strings.Contains(stderr, "started -") ||
 			!strings.Contains(stderr, "Stop this run? /projects/checkout · operation "+dreamRunID) {
 			t.Fatalf("stop without a history row = %d, revokes %d: %s", code, d.revokes.Load(), stderr)
+		}
+	})
+
+	// Review of hep-cli#215: a run Brain may never have received answers 404
+	// from a Brain that can stop runs; that is no older Brain.
+	t.Run("stop", func(t *testing.T) {
+		t.Parallel()
+
+		d := newDreamFixture(t)
+		setString(&d.history, `{"runs":[]}`)
+
+		out, stderr, code := d.run("y\n", "brain", "dream-stop", dreamRunID, "--scope", "/projects/checkout")
+		if code != 0 || d.stops.Load() != 0 || d.revokes.Load() != 1 || strings.Contains(stderr, "can't stop a run") ||
+			!strings.Contains(stderr, "may never have received it") ||
+			!strings.Contains(stderr, "Withdraw your permission for this run instead?") ||
+			!strings.Contains(out, "permission for it is withdrawn") {
+			t.Fatalf("stop without a history row = %d, %d stops, %d revokes: %s%s", code, d.stops.Load(),
+				d.revokes.Load(), out, stderr)
 		}
 	})
 
