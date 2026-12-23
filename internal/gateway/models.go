@@ -74,45 +74,9 @@ func FetchModels(
 	key []byte,
 	harness string,
 ) (models []Model, skipped []string, err error) {
-	ctx, cancel := context.WithTimeout(ctx, 20*time.Second)
-	defer cancel()
-
-	request, err := http.NewRequestWithContext(ctx, http.MethodGet, profile.API()+"/models?view=harness", nil)
+	body, err := fetchListing(ctx, client, profile, key, harness, "/models?view=harness")
 	if err != nil {
 		return nil, nil, err
-	}
-
-	request.Header.Set("Authorization", "Bearer "+string(key))
-	request.Header.Set("Accept", "application/json")
-	request.Header.Set("X-Harness-ID", harness)
-
-	response, err := client.Do(request)
-	if err != nil {
-		return nil, nil, fmt.Errorf("list models at %s: %w", profile.Gateway, err)
-	}
-
-	body, readErr := io.ReadAll(io.LimitReader(response.Body, maxModelList))
-	if err = errors.Join(readErr, response.Body.Close()); err != nil {
-		return nil, nil, fmt.Errorf("list models at %s: %w", profile.Gateway, err)
-	}
-
-	switch {
-	case response.StatusCode == http.StatusUnauthorized:
-		return nil, nil, exit.With(exit.Auth, credentialRefused(fmt.Sprintf(
-			"%s refused the gateway key (HTTP 401): it is unknown, expired or revoked; create a %s key in %s",
-			profile.Gateway, ScopedKeyPrefix, profile.KeysPage())))
-	case response.StatusCode == http.StatusForbidden:
-		if grant := RequiredGrant(body); grant != "" {
-			return nil, nil, exit.New(exit.Auth, fmt.Sprintf(
-				"%s refused the gateway key (HTTP 403): it lacks the %s grant; create a key with it in %s",
-				profile.Gateway, grant, profile.KeysPage()))
-		}
-
-		return nil, nil, exit.New(exit.Auth, fmt.Sprintf(
-			"%s refused the gateway key (HTTP 403): it lacks a grant or workspace access; check it in %s",
-			profile.Gateway, profile.KeysPage()))
-	case response.StatusCode != http.StatusOK:
-		return nil, nil, fmt.Errorf("list models at %s: HTTP %d", profile.Gateway, response.StatusCode)
 	}
 
 	var list struct {
@@ -126,6 +90,59 @@ func FetchModels(
 	models, skipped = harnessView(list.Data)
 
 	return models, skipped, nil
+}
+
+// fetchListing reads one of the gateway's model listings, at path below its
+// API, with key.
+func fetchListing(
+	ctx context.Context,
+	client *http.Client,
+	profile Profile,
+	key []byte,
+	harness, path string,
+) ([]byte, error) {
+	ctx, cancel := context.WithTimeout(ctx, 20*time.Second)
+	defer cancel()
+
+	request, err := http.NewRequestWithContext(ctx, http.MethodGet, profile.API()+path, nil)
+	if err != nil {
+		return nil, err
+	}
+
+	request.Header.Set("Authorization", "Bearer "+string(key))
+	request.Header.Set("Accept", "application/json")
+	request.Header.Set("X-Harness-ID", harness)
+
+	response, err := client.Do(request)
+	if err != nil {
+		return nil, fmt.Errorf("list models at %s: %w", profile.Gateway, err)
+	}
+
+	body, readErr := io.ReadAll(io.LimitReader(response.Body, maxModelList))
+	if err = errors.Join(readErr, response.Body.Close()); err != nil {
+		return nil, fmt.Errorf("list models at %s: %w", profile.Gateway, err)
+	}
+
+	switch {
+	case response.StatusCode == http.StatusUnauthorized:
+		return nil, exit.With(exit.Auth, credentialRefused(fmt.Sprintf(
+			"%s refused the gateway key (HTTP 401): it is unknown, expired or revoked; create a %s key in %s",
+			profile.Gateway, ScopedKeyPrefix, profile.KeysPage())))
+	case response.StatusCode == http.StatusForbidden:
+		if grant := RequiredGrant(body); grant != "" {
+			return nil, exit.New(exit.Auth, fmt.Sprintf(
+				"%s refused the gateway key (HTTP 403): it lacks the %s grant; create a key with it in %s",
+				profile.Gateway, grant, profile.KeysPage()))
+		}
+
+		return nil, exit.New(exit.Auth, fmt.Sprintf(
+			"%s refused the gateway key (HTTP 403): it lacks a grant or workspace access; check it in %s",
+			profile.Gateway, profile.KeysPage()))
+	case response.StatusCode != http.StatusOK:
+		return nil, fmt.Errorf("list models at %s: HTTP %d", profile.Gateway, response.StatusCode)
+	}
+
+	return body, nil
 }
 
 // chats reports whether a listed row serves a protocol a harness chats

@@ -90,6 +90,11 @@ type fakeIssuer struct {
 	onRefresh atomic.Pointer[func()]
 	// revokeHangs makes revocation answer only when the client gives up.
 	revokeHangs atomic.Bool
+	// codexDevice is how the issuer answers Codex's client on the device grant:
+	// allowed (empty), "refused" as an issuer without the grant, or "down".
+	codexDevice atomic.Pointer[string]
+	// codexDeviceStarts counts the device sign-ins started for Codex.
+	codexDeviceStarts atomic.Int64
 	// revokeStatusOf, when set, decides each revocation's answer instead of
 	// revokeStatus (0: confirmed).
 	revokeStatusOf atomic.Pointer[func() int64]
@@ -168,6 +173,12 @@ func (i *fakeIssuer) serve(w http.ResponseWriter, r *http.Request) bool {
 		})
 	case "/oauth/device_authorization":
 		form := i.form(r)
+		if form.Get("client_id") == gateway.CodexClient {
+			i.codexDeviceGrant(w, form)
+
+			return true
+		}
+
 		i.deviceForm.Store(&form)
 
 		if form.Get("client_id") == gateway.HepClient && form.Get("resource") != accountsAudience {
@@ -484,6 +495,26 @@ func (f *fixture) ranMatching(fragments ...string) bool {
 
 		return true
 	})
+}
+
+// codexDeviceGrant answers Codex's client as accounts does: the grant is
+// checked before the scope, and only a valid scope starts a sign-in.
+func (i *fakeIssuer) codexDeviceGrant(w http.ResponseWriter, form url.Values) {
+	switch or(i.codexDevice.Load(), "") {
+	case "down":
+		w.WriteHeader(http.StatusServiceUnavailable)
+	case "refused":
+		i.json(w, http.StatusBadRequest, map[string]any{"error": "unauthorized_client"})
+	default:
+		if !slices.Contains(strings.Fields(form.Get("scope")), "openid") {
+			i.json(w, http.StatusBadRequest, map[string]any{"error": "invalid_scope"})
+
+			return
+		}
+
+		i.codexDeviceStarts.Add(1)
+		w.WriteHeader(http.StatusOK)
+	}
 }
 
 // login runs `hep login` and requires it to succeed.
