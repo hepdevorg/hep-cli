@@ -68,6 +68,7 @@ var apiRoutes = []apiRoute{
 	route(http.MethodGet, `waiting`, http.StatusOK, false, "action", "kind", "scope_ids", "pending", "sort", "after_id",
 		"facets", "limit", "cursor"),
 	route(http.MethodGet, `waiting/count`, http.StatusOK, false),
+	route(http.MethodPost, `proposals`, http.StatusAccepted, true),
 	route(http.MethodPost, `proposals/`+idPattern+`:comment`, http.StatusOK, true),
 	route(http.MethodGet, `proposals/`+idPattern, http.StatusOK, false),
 	route(http.MethodPost, `proposals/`+idPattern+`:withdraw`, http.StatusOK, false),

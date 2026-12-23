@@ -401,12 +401,16 @@ func (page *brainComparison) print(cmd *cobra.Command, document string, retry *b
 	}
 
 	if page.Rejected != nil {
-		fmt.Fprintln(out, "A person turned this down before. "+describeBrainRejection(page.Rejected)+" "+
-			brainRejectionNews)
+		fmt.Fprintln(
+			out,
+			"A person turned this down before. "+describeBrainRejection(page.Rejected, brainReadEntry)+" "+
+				brainRejectionNews,
+		)
 	}
 
 	for i := range page.RejectedNearby[:min(len(page.RejectedNearby), 3)] {
-		fmt.Fprintln(out, "A rejected entry reads alike. "+describeBrainRejection(&page.RejectedNearby[i])+
+		fmt.Fprintln(out, "A rejected entry reads alike. "+describeBrainRejection(&page.RejectedNearby[i],
+			brainReadEntry)+
 			" Check that yours answers why.")
 	}
 

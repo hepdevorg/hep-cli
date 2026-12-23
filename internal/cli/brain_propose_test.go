@@ -1,0 +1,152 @@
+package cli_test
+
+import (
+	"fmt"
+	"net/http"
+	"strings"
+	"sync/atomic"
+	"testing"
+
+	"github.com/bytedance/sonic"
+
+	"github.com/hepdevorg/hep-cli/internal/exit"
+)
+
+const (
+	proposeID    = "00000000-0000-7000-8000-0000000000e5"
+	proposeInput = `{"item_id":"` + searchID + `","revision":3,"action":"update",` +
+		`"document":"---\ntitle: Amounts\nenforcement: mandatory\n---\nUse minor units.\n",` + brainSession +
+		`,"evidence":[` + givenCommit + `]}`
+)
+
+// brains#91: an agent proposes a change to mandatory guidance with the
+// evidence for it; people decide it in the console.
+func TestBrainProposeSendsTheProposalAndWaits(t *testing.T) {
+	t.Parallel()
+
+	var keys []string
+
+	env := brainFixture(t, func(w http.ResponseWriter, r *http.Request) {
+		body := brainMemoryRequest(t, w, r, "proposals")
+
+		var got map[string]any
+		if sonic.Unmarshal(body, &got) != nil || got["item_id"] != searchID || got["revision"] != 3.0 ||
+			got["action"] != "update" || !strings.Contains(fmt.Sprint(got["evidence"]), "The fix landed") {
+			t.Errorf("proposal changed on the way: %s", body)
+		}
+
+		key, _ := got["idempotency_key"].(string)
+		keys = append(keys, key)
+
+		w.WriteHeader(http.StatusAccepted)
+		fmt.Fprintf(w, `{"id":%q,"state":"pending","required":2,"floors":[]}`, proposeID)
+	})
+
+	out, _ := brainExecute(t, env, proposeInput, exit.Waiting, "propose", "--stdin")
+	if !strings.Contains(out, "Brain proposal "+proposeID+" (pending)") ||
+		!strings.Contains(out, "hep never decides") ||
+		!strings.Contains(out, "hep brain proposals show "+proposeID) {
+		t.Errorf("out=%s", out)
+	}
+
+	withKey := strings.TrimSuffix(proposeInput, "}") + `,"idempotency_key":"retry-1"}`
+
+	out, _ = brainExecute(t, env, withKey, exit.Waiting, "propose", "--stdin", "--json")
+	if !strings.Contains(out, `"id":"`+proposeID+`"`) {
+		t.Errorf("--json: %s", out)
+	}
+
+	if len(keys) != 2 || keys[0] == "" || keys[1] != "retry-1" {
+		t.Errorf("idempotency keys sent: %q", keys)
+	}
+}
+
+// A proposal hep can tell is incomplete never reaches Brain.
+func TestBrainProposeChecksItsShape(t *testing.T) {
+	t.Parallel()
+
+	env := brainFixture(t, func(http.ResponseWriter, *http.Request) { t.Error("an invalid proposal reached Brain") })
+
+	base := `"item_id":"` + searchID + `","revision":3,` + brainSession
+	for _, tc := range []struct{ name, input, want string }{
+		{"no evidence", `{` + base + `,"action":"delete"}`, "a proposal needs evidence"},
+		{"empty evidence", `{` + base + `,"action":"delete","evidence":[]}`, "give one to 8"},
+		{"update without document", `{` + base + `,"action":"update","evidence":[` + givenCommit + `]}`, "complete document"},
+		{
+			"delete with document", `{` + base + `,"action":"delete","document":"x","evidence":[` + givenCommit + `]}`,
+			"only an update takes a document",
+		},
+		{"unknown action", `{` + base + `,"action":"suspend","evidence":[` + givenCommit + `]}`, "update, delete or restore"},
+		{"no revision", `{"item_id":"` + searchID + `",` + brainSession + `,"action":"delete","evidence":[` +
+			givenCommit + `]}`, "the revision you read"},
+		{"short commit", `{` + base + `,"action":"delete","evidence":[{"type":"commit","repo":"a/b","ref":"abc",` +
+			`"supports":"x"}]}`, "full 40-character"},
+		{"key with a space", `{` + base + `,"action":"delete","idempotency_key":"my key","evidence":[` +
+			givenCommit + `]}`, "idempotency_key"},
+		{
+			"unknown field", `{` + base + `,"action":"delete","reason":"x","evidence":[` + givenCommit + `]}`,
+			"only the fields it takes",
+		},
+	} {
+		if _, stderr := brainExecute(t, env, tc.input, exit.Usage, "propose", "--stdin"); !strings.Contains(stderr,
+			tc.want) {
+			t.Errorf("%s: stderr lacks %q: %s", tc.name, tc.want, stderr)
+		}
+	}
+}
+
+// Brain's refusals say what to do and are never retried: a change people
+// already turned down, bad evidence, and a Brain without proposals.
+func TestBrainProposeRefusals(t *testing.T) {
+	t.Parallel()
+
+	for _, tc := range []struct {
+		name, body string
+		status     int
+		code       exit.Code
+		want       []string
+	}{
+		{
+			"rejected", `{"code":"rejected","rejected":{"id":"` + proposeID + `","by_role":"owner",` +
+				`"at":"2026-12-22T08:00:00Z","reason":"Keep it advisory"}}`, http.StatusConflict, exit.Conflict,
+			[]string{
+				"Rejected by a workspace owner on 2026-12-22, saying: Keep it advisory.",
+				"hep brain proposals show " + proposeID, "Nothing was saved", "new since the rejection",
+			},
+		},
+		{
+			"invalid evidence", `{"code":"invalid_evidence","problems":[{"field":"evidence[0].repo"}]}`,
+			http.StatusUnprocessableEntity, exit.Usage,
+			[]string{"Brain refused the evidence (evidence[0].repo)", "nothing was saved"},
+		},
+		{
+			"older Brain", `{"code":"not_found"}`, http.StatusMethodNotAllowed, exit.Blocked,
+			[]string{"can't take proposals with evidence yet", "hep brain edit"},
+		},
+	} {
+		t.Run(tc.name, func(t *testing.T) {
+			t.Parallel()
+
+			var calls atomic.Int32
+
+			env := brainFixture(t, func(w http.ResponseWriter, r *http.Request) {
+				calls.Add(1)
+				brainMemoryRequest(t, w, r, "proposals")
+				w.Header().Set("Content-Type", "application/problem+json")
+				w.WriteHeader(tc.status)
+				fmt.Fprint(w, tc.body)
+			})
+
+			_, stderr := brainExecute(t, env, proposeInput, tc.code, "propose", "--stdin")
+			if calls.Load() != 1 {
+				t.Errorf("sent %d times", calls.Load())
+			}
+
+			for _, want := range tc.want {
+				if !strings.Contains(stderr, want) {
+					t.Errorf("stderr lacks %q: %s", want, stderr)
+				}
+			}
+		})
+	}
+}

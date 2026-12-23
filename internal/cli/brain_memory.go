@@ -101,7 +101,15 @@ func (r *brainRun) postMemory(cmd *cobra.Command, name string, body []byte) ([]b
 		case problem.Code == "invalid_evidence" || problem.Code == "evidence_required":
 			return nil, errBrainEvidence(problem)
 		case problem.Code == "rejected":
-			return nil, errBrainRejected(problem.Rejected)
+			// A rejected proposal is read as a proposal; a capture's, as an entry.
+			if name == "proposals" {
+				return nil, errBrainRejected(problem.Rejected, brainReadProposal)
+			}
+
+			return nil, errBrainRejected(problem.Rejected, brainReadEntry)
+		case name == "proposals" && (problem.Status == http.StatusNotFound ||
+			problem.Status == http.StatusMethodNotAllowed):
+			return nil, errBrainNoProposals
 		case problem.Status == http.StatusBadRequest && problem.Code == "invalid_request" && name == "capture":
 			return nil, errBrainCaptureFields
 		case problem.Status == http.StatusBadRequest ||

@@ -92,6 +92,7 @@ func brainCommand(env *Env) *cobra.Command {
 		c.dreamStop(),
 		c.dream("dream-review", "Review one suggestion from a dream run"),
 		c.promote(),
+		c.propose(),
 		c.lifecycle("retire", "Retire a personal item without erasing its history"),
 		c.lifecycle("restore", "Restore a retired personal item by stable ID"),
 		c.lifecycle("confirm", "Confirm that an item is still true"),

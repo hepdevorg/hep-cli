@@ -360,8 +360,9 @@ const brainRejectionNews = "Send it again only with evidence that is new since t
 	"or admin to undo the rejection."
 
 // describeBrainRejection says who rejected an entry, when and why, from the
-// fields hep could check; Brain's reason is a person's words, escaped.
-func describeBrainRejection(rejected *brainclient.Rejection) string {
+// fields hep could check; Brain's reason is a person's words, escaped. read
+// is the command that shows what was rejected: an entry, or a proposal.
+func describeBrainRejection(rejected *brainclient.Rejection, read string) string {
 	what, who, when, why, show := "", "a person", "", "", ""
 
 	if rejected != nil {
@@ -383,18 +384,24 @@ func describeBrainRejection(rejected *brainclient.Rejection) string {
 		}
 
 		if brainclient.ValidID(rejected.ID) {
-			show = " Read it with `hep brain show " + rejected.ID + "`."
+			show = " Read it with `" + read + " " + rejected.ID + "`."
 		}
 	}
 
 	return "Rejected" + what + " by " + who + when + why + "." + show
 }
 
-// errBrainRejected explains a capture refused because a person rejected an
-// entry at its path: who, when, why, and what would let it come back.
-func errBrainRejected(rejected *brainclient.Rejection) error {
-	return exit.New(exit.Conflict, describeBrainRejection(rejected)+" Nothing was saved. "+brainRejectionNews)
+// errBrainRejected explains a capture or proposal refused because a person
+// rejected the same before: who, when, why, and what would let it come back.
+func errBrainRejected(rejected *brainclient.Rejection, read string) error {
+	return exit.New(exit.Conflict, describeBrainRejection(rejected, read)+" Nothing was saved. "+brainRejectionNews)
 }
+
+// brainReadEntry and brainReadProposal show what a rejection names.
+const (
+	brainReadEntry    = "hep brain show"
+	brainReadProposal = "hep brain proposals show"
+)
 
 func truncateUTF8(text string, limit int) string {
 	if len(text) <= limit {
