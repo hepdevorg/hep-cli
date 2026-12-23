@@ -63,7 +63,7 @@ var apiRoutes = []apiRoute{
 	route(http.MethodGet, `imports`, http.StatusOK, false, "limit", "cursor"),
 	route(http.MethodGet, `resolve`, http.StatusOK, false, "project", "path", "language", "as_of"),
 	route(http.MethodPost, `render`, http.StatusOK, true),
-	route(http.MethodPost, `dream-(?:policy|history|review|run)`, http.StatusOK, true),
+	route(http.MethodPost, `dream-(?:policy|history|review|run|stop)`, http.StatusOK, true),
 	route(http.MethodGet, `proposals`, http.StatusOK, false, "limit", "cursor", "action"),
 	route(http.MethodPost, `proposals/`+idPattern+`:comment`, http.StatusOK, true),
 	route(http.MethodGet, `proposals/`+idPattern, http.StatusOK, false),

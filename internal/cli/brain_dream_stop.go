@@ -102,22 +102,25 @@ func dreamStarted(at string) string {
 	return started.Local().Format("2006-01-02 15:04")
 }
 
-// dreamStop is `hep brain dream-stop`: the initiator withdraws the
-// permission of their own run, which stops its calls and publication.
+// dreamStop is `hep brain dream-stop`: the initiator stops their own run.
+// Brain makes no further call and keeps what the calls already sent were paid
+// for; --withdraw instead withdraws the run's permission, which publishes
+// nothing more.
 func (c *brainCommands) dreamStop() *cobra.Command {
 	var (
-		scope string
-		yes   bool
+		scope         string
+		yes, withdraw bool
 	)
 
 	cmd := &cobra.Command{
 		Use:   "dream-stop RUN --scope SCOPE",
-		Short: "Stop a dream run on your own connection by withdrawing its permission",
-		Long: "Stop a run you started on your own connection. Brain makes no further model calls on your " +
-			"connection and publishes nothing from the run; a call already in progress may still finish, and your " +
-			"provider may bill it. Only the person who started the run can stop it, with their own sign-in (no " +
-			"scoped key). Asks for confirmation unless --yes. To stop a workspace-model run, pause or turn off " +
-			"dreaming for the scope.",
+		Short: "Stop a dream run on your own connection",
+		Long: "Stop a run you started on your own connection. Brain makes no further model calls; a call already " +
+			"sent is paid for, so it finishes and its suggestions are published. With --withdraw, hep withdraws " +
+			"your permission for the run at hepos Accounts instead: Brain publishes nothing more from it, though a " +
+			"call in progress may still finish and your provider may bill it. Only the person who started the run " +
+			"can stop it, with their own sign-in (no scoped key). Asks for confirmation unless --yes. To stop a " +
+			"workspace-model run, pause or turn off dreaming for the scope.",
 		Args: brainArgs(1, 1),
 		RunE: func(cmd *cobra.Command, args []string) error {
 			if !brainclient.ValidID(args[0]) {
@@ -141,11 +144,13 @@ func (c *brainCommands) dreamStop() *cobra.Command {
 				return exit.New(exit.Usage, "stopping a run needs confirmation: run it in a terminal or pass --yes")
 			}
 
-			return c.stopDream(cmd, run, scope, strings.ToLower(args[0]), yes)
+			return c.stopDream(cmd, run, dreamStopRequest{scope, strings.ToLower(args[0]), yes, withdraw})
 		},
 	}
 	cmd.Flags().StringVar(&scope, "scope", "", "The run's company or project scope, such as /projects/checkout")
 	cmd.Flags().BoolVar(&yes, "yes", false, "Stop without asking for confirmation")
+	cmd.Flags().BoolVar(&withdraw, "withdraw", false, "Withdraw your permission for the run instead: Brain "+
+		"publishes nothing more from it")
 
 	return cmd
 }
@@ -257,7 +262,15 @@ func grantDreamRun(
 	return nil, notFound
 }
 
-func (c *brainCommands) stopDream(cmd *cobra.Command, run *brainRun, scope, id string, yes bool) error {
+// dreamStopRequest is what `hep brain dream-stop` was asked to do.
+type dreamStopRequest struct {
+	scope, id     string
+	yes, withdraw bool
+}
+
+func (c *brainCommands) stopDream(cmd *cobra.Command, run *brainRun, request dreamStopRequest) error {
+	scope, id := request.scope, request.id
+
 	item, byGrant, err := findDreamRun(cmd, run, scope, id)
 	if err != nil {
 		return err
@@ -287,13 +300,145 @@ func (c *brainCommands) stopDream(cmd *cobra.Command, run *brainRun, scope, id s
 		return printDreamStop(cmd, item, grantID, "", "This run had already ended. Nothing else to stop.")
 	}
 
-	if !yes {
-		stopped, err := c.confirmStop(cmd.Context(), cmd.ErrOrStderr(), scope, item)
+	if !request.withdraw {
+		return c.endDream(cmd, run, request, item, grantID)
+	}
+
+	if !request.yes {
+		stopped, err := c.confirmStop(cmd.Context(), cmd.ErrOrStderr(), scope, item, withdrawEffect(item))
 		if err != nil || !stopped {
 			return err
 		}
 	}
 
+	return c.withdrawDream(cmd, run, item, grantID)
+}
+
+// dreamStopEffect is what stopping does; withdrawEffect what withdrawing does.
+const dreamStopEffect = "Brain makes no further model calls on your connection. A call already sent is paid " +
+	"for: it finishes, and its suggestions are published."
+
+func withdrawEffect(item *dreamHistoryRun) string {
+	provider := "your provider"
+	if item.Provider != "" {
+		provider = terminalText(item.Provider)
+	}
+
+	return "Brain makes no further model calls on your connection and publishes nothing more from this run. A " +
+		"call already in progress may still finish, and " + provider + " may bill it."
+}
+
+// endDream asks Brain to make no further call in the run, keeping what its
+// calls already sent were paid for. A Brain without that is said so, and
+// withdrawing is offered, never done unasked.
+func (c *brainCommands) endDream(
+	cmd *cobra.Command, run *brainRun, request dreamStopRequest, item *dreamHistoryRun, grantID uuid.UUID,
+) error {
+	if !request.yes {
+		stopped, err := c.confirmStop(cmd.Context(), cmd.ErrOrStderr(), request.scope, item, dreamStopEffect)
+		if err != nil || !stopped {
+			return err
+		}
+	}
+
+	if !brainclient.ValidID(item.OperationID) {
+		return c.offerWithdraw(cmd, run, request, item, grantID, "Brain didn't name this run's operation, so "+
+			"hep can't ask it to stop the run.")
+	}
+
+	body, err := sonic.Marshal(struct {
+		OperationID string `json:"operation_id"`
+	}{strings.ToLower(item.OperationID)})
+	if err != nil {
+		return err
+	}
+
+	result, err := run.jsonExchange(cmd.Context(), http.MethodPost, "/v1/dream-stop", body)
+
+	problem, refused := errors.AsType[*brainclient.Problem](err)
+
+	switch {
+	case err == nil:
+	case refused && problem.Status == http.StatusNotFound:
+		// The run is the caller's and in progress, so a Brain that knows
+		// dream-stop answers its state; a 404 is a Brain from before it.
+		return c.offerWithdraw(cmd, run, request, item, grantID, "This Brain can't stop a run and keep what was "+
+			"already paid for yet, and nothing was stopped.")
+	case refused && problem.Status == http.StatusForbidden:
+		return errDreamGrantKey
+	default:
+		return brainError(err, run.profile.Name)
+	}
+
+	var answer struct {
+		State string `json:"state"`
+	}
+	if sonic.Unmarshal(result.Body, &answer) != nil {
+		return brainclient.ErrResponse
+	}
+
+	message := map[string]string{
+		"stopped": "Run stopped. Brain makes no further calls; what its calls published stays.",
+		"stopping": "Stopping. Brain makes no further calls; the call in flight is already paid for, and its " +
+			"suggestions are published when it finishes.",
+		"ended": "This run had already ended. Nothing else to stop.",
+	}[answer.State]
+	if message == "" {
+		return brainclient.ErrResponse
+	}
+
+	if jsonOutput(cmd) {
+		return printJSON(cmd, struct {
+			Stopped     bool   `json:"stopped"`
+			RunID       string `json:"run_id,omitempty"`
+			OperationID string `json:"operation_id"`
+			State       string `json:"state"`
+		}{answer.State != "ended", item.RunID, item.OperationID, answer.State})
+	}
+
+	_, err = fmt.Fprintln(cmd.OutOrStdout(), message)
+
+	return err
+}
+
+// offerWithdraw says why the run wasn't stopped and offers withdrawing its
+// permission instead: in a terminal it asks, otherwise it names the command.
+func (c *brainCommands) offerWithdraw(
+	cmd *cobra.Command, run *brainRun, request dreamStopRequest, item *dreamHistoryRun, grantID uuid.UUID,
+	why string,
+) error {
+	command := "hep brain dream-stop " + request.id + " --scope " + request.scope + " --withdraw --env " +
+		run.profile.Name
+
+	if !c.interactive() {
+		return exit.New(exit.Blocked, why+" To stop it anyway, withdraw your permission for it: "+
+			withdrawEffect(item)+" Run `"+command+"`.")
+	}
+
+	w := cmd.ErrOrStderr()
+	fmt.Fprintln(w, why)
+	fmt.Fprintln(w, withdrawEffect(item))
+
+	withdraw, err := c.env.confirm(cmd.Context(), w, "Withdraw your permission for this run instead?")
+	if err != nil {
+		return err
+	}
+
+	if !withdraw {
+		return exit.New(exit.OK, "cancelled; the run keeps going")
+	}
+
+	return c.withdrawDream(cmd, run, item, grantID)
+}
+
+// withdrawDream withdraws the run's permission at hepos Accounts: no further
+// call, and nothing more published.
+func (c *brainCommands) withdrawDream(
+	cmd *cobra.Command,
+	run *brainRun,
+	item *dreamHistoryRun,
+	grantID uuid.UUID,
+) error {
 	person, token, err := dreamPerson(cmd.Context(), run, run.session.Workspace)
 	if err != nil {
 		return err
@@ -332,21 +477,15 @@ func errDreamStopSignIn(run *brainRun) error {
 }
 
 func (c *brainCommands) confirmStop(
-	ctx context.Context, w io.Writer, scope string, item *dreamHistoryRun,
+	ctx context.Context, w io.Writer, scope string, item *dreamHistoryRun, effect string,
 ) (bool, error) {
-	provider := "your provider"
-	if item.Provider != "" {
-		provider = terminalText(item.Provider)
-	}
-
 	// A run history doesn't list yet is known only by its operation ID.
 	about := "operation " + terminalText(item.OperationID)
 	if started := dreamStarted(item.StartedAt); started != "-" {
 		about = "started " + started + " on " + item.connection()
 	}
 
-	fmt.Fprintf(w, "Brain makes no further model calls on your connection and publishes nothing from this run. "+
-		"A call already in progress may still finish, and %s may bill it.\n", provider)
+	fmt.Fprintln(w, effect)
 
 	stop, err := c.env.confirm(ctx, w, "Stop this run? "+scope+" · "+about)
 	if err != nil {
