@@ -63,7 +63,7 @@ class Host {
   readonly statuses = new Map<string, string>();
   /** The models of past sessions, as provider/model. */
   sessions: string[] = [];
-  responseHook: ((event: { response: Response }) => Promise<void> | void) | undefined;
+  responseHook: ((event: { request: Request; response: Response }) => Promise<void> | void) | undefined;
   private providerTransform: ((editor: ProviderEditor) => void) | undefined;
   private readonly reloadWaiters: { count: number; resolve: () => void }[] = [];
   private readonly events: { type: string; data: object }[] = [];
@@ -152,7 +152,7 @@ class Host {
             return { model: { providerID, id } };
           }),
         }),
-      hook: (_name: string, callback: (event: { response: Response }) => Promise<void> | void) => {
+      hook: (_name: string, callback: (event: { request: Request; response: Response }) => Promise<void> | void) => {
         this.responseHook = callback;
 
         return Promise.resolve({ dispose: () => Promise.resolve() });
@@ -1171,6 +1171,49 @@ void test("the chosen model is offered at every moment while accounts change, th
   assert.deepEqual([...names], ["Claude Opus 5.5 (unavailable)"]);
 });
 
+void test("a turn on another account or workspace than the list's asks for that one's list, once", async () => {
+  const host = new Host();
+  const fake = new FakeService();
+  const listings = () => fake.calls.filter((call) => call.url.pathname === "/v1/models").length;
+  // What the active account's turn sends, answered by the gateway.
+  const turn = async () => {
+    const value = host.credentials.get(defined(host.active));
+
+    assert.ok(value?.type === "oauth");
+    await host.responseHook?.({
+      request: new Request(`${gateway}/v1/messages`, { headers: { Authorization: `Bearer ${value.access}` } }),
+      response: Response.json({}),
+    });
+    await until(() => false, 20);
+  };
+
+  signIn(host, "cred_1", "user_a");
+  await plugOn(host, fake);
+  await turn();
+  assert.equal(listings(), 1);
+
+  // Another process made a new account the active one: no event here.
+  fake.models = listAnswer("only-b");
+  signIn(host, "cred_2", "user_b");
+  await turn();
+  assert.deepEqual(offered(host), ["only-b"]);
+
+  // The same sign-in, its renewed token for another workspace.
+  fake.models = listAnswer("elsewhere");
+  host.credentials.set("cred_2", oauth(jwt({ sub: "user_b", wid: "ws_2", exp: 2_000_000_000 }), "rt-cred_2"));
+  await turn();
+  assert.deepEqual(offered(host), ["elsewhere"]);
+  await turn();
+  assert.equal(listings(), 3);
+
+  // A list that cannot be fetched is the retry's business, not every turn's.
+  fake.models = { status: 500, body: {} };
+  signIn(host, "cred_3", "user_c");
+  await turn();
+  await turn();
+  assert.equal(listings(), 4);
+});
+
 void test("a model that left the list since a session used it stays with hepos after a restart", async () => {
   const host = new Host();
 
@@ -1562,7 +1605,7 @@ void test("a refused turn says it is hepos' and what to do; other answers pass u
   await plugOn(host, new FakeService());
 
   const answer = async (status: number, body: object) => {
-    const event = { response: Response.json(body, { status }) };
+    const event = { request: new Request(`${gateway}/v1/messages`), response: Response.json(body, { status }) };
 
     await host.responseHook?.(event);
     assert.equal(event.response.status, status);

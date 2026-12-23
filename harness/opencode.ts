@@ -364,8 +364,14 @@ export async function setup(ctx: Plugin.Context, gateway: Gateway, options: Setu
     "http.response",
     async (event) => {
       event.response = await explained(event.response, name);
-      // Lists the models, which tells whether the sign-in itself has ended.
-      if (event.response.status === 401) void sync();
+
+      // The turn's own token tells what no event does: another OpenCode process
+      // changed the active account, or hepos moved the sign-in to another workspace.
+      const owner = accountOwner(event.request.headers.get("authorization")?.replace(/^Bearer /i, "") ?? "");
+      const moved = owner !== undefined && owner !== listedFor;
+
+      // After a refusal the list tells whether the sign-in itself has ended.
+      if (moved || event.response.status === 401) void sync();
     },
     { providerID: id },
   );
@@ -379,6 +385,8 @@ export async function setup(ctx: Plugin.Context, gateway: Gateway, options: Setu
   const lists = savedLists(ctx.storage);
   // Whose list the inventory is; no one's while it stands in for one.
   let listed: string | undefined;
+  // The account and workspace the gateway was last asked to list models for.
+  let listedFor: string | undefined;
   const shown = (connection: Connection) => listed === connectionKey(connection);
   // Every model offered since the start, and those of past sessions.
   const seen = new Map<string, GatewayModel>();
@@ -489,6 +497,7 @@ export async function setup(ctx: Plugin.Context, gateway: Gateway, options: Setu
     if (!shown(connection)) await offerSaved(lists.adopt(key, value.access));
     if (isAborted(signal)) return true;
 
+    listedFor = accountOwner(value.access);
     await gateway.signedIn(value.access);
 
     const models = await gateway.models(value.access, signal);
@@ -755,6 +764,13 @@ function takesPaste(version: string): boolean {
   return !/^2\.[0-2]\./.test(version);
 }
 
+/** Whose token it is, account and workspace; undefined when it does not say, as listOwner then answers the token itself. */
+function accountOwner(accessToken: string): string | undefined {
+  const { sub, wid } = decodeClaims(accessToken);
+
+  return sub === undefined || wid === undefined ? undefined : listOwner(accessToken);
+}
+
 /**
  * An account's name in OpenCode: who, and in which workspace. A token carries
  * the workspace's ID but not its name; its end tells two apart, since IDs made
@@ -784,10 +800,9 @@ function savedLists(storage: Plugin.Context["storage"]) {
       : undefined;
   };
   const listKey = (accessToken: string) => {
-    const { sub, wid } = decodeClaims(accessToken);
+    const owner = accountOwner(accessToken);
 
-    // listOwner falls back to the token itself.
-    return sub === undefined || wid === undefined ? undefined : `list:${listOwner(accessToken)}`;
+    return owner === undefined ? undefined : `list:${owner}`;
   };
 
   return {
