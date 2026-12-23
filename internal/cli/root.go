@@ -25,6 +25,7 @@ import (
 	"github.com/hepdevorg/hep-cli/internal/credentials"
 	"github.com/hepdevorg/hep-cli/internal/exit"
 	"github.com/hepdevorg/hep-cli/internal/gateway"
+	"github.com/hepdevorg/hep-cli/internal/registry"
 	"github.com/hepdevorg/hep-cli/internal/style"
 )
 
@@ -376,6 +377,8 @@ func Execute(ctx context.Context, env *Env, args []string) int {
 			fields.Problem, fields.Next = failure.problem, failure.next
 			fields.RetryAfterSeconds, fields.Fields = failure.retryAfterSeconds, failure.fields
 			fields.problemFacts = failure.facts
+		} else if refusal, ok := errors.AsType[*registry.Refusal](err); ok {
+			fields.State, fields.Reasons = refusal.State, refusal.Reasons
 		}
 
 		body, marshalErr := sonic.Marshal(struct {
