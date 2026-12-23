@@ -49,6 +49,8 @@ const openCodeRefreshSkewMs = 300_000;
 // A failed model listing is retried after 1 s, doubling to at most 1 min.
 const listRetryFirstMs = 1000;
 const listRetryMaxMs = 60_000;
+// A new session lists the models again when the last list is this old.
+const relistMs = 30 * 60_000;
 // A denied listing (HTTP 403) stops after this many retries at the 1 min cap.
 const forbiddenRetriesAtCap = 10;
 
@@ -569,6 +571,8 @@ export async function setup(ctx: Plugin.Context, gateway: Gateway, options: Setu
   let forbiddenAtCap = 0;
   let retrying = false;
   let failing = false;
+  // When the gateway last gave the models; 0 while the newest listing is a failed one.
+  let listedAt = 0;
 
   // retryLater lists the models again after a failed listing; it only ever
   // repeats GET /v1/models, never an inference request. OpenCode finds the
@@ -636,9 +640,11 @@ export async function setup(ctx: Plugin.Context, gateway: Gateway, options: Setu
     failing = failed !== undefined;
 
     if (failed === undefined) {
+      listedAt = Date.now();
       failures = 0;
       forbiddenAtCap = 0;
     } else {
+      listedAt = 0;
       retryLater(failed.error);
     }
   };
@@ -662,6 +668,11 @@ export async function setup(ctx: Plugin.Context, gateway: Gateway, options: Setu
   void (async () => {
     try {
       for await (const event of ctx.event.subscribe({ signal: controller.signal })) {
+        // OpenCode's server runs for days. A new session gets a fresh list, and hep status and the panel of
+        // hep-plugin learn whether hepos still accepts the sign-in. A listing that failed has its own rules.
+        if (event.type === "session.created" && listedAt > 0 && Date.now() - listedAt >= relistMs) {
+          void sync();
+        }
         if (event.type === "credential.updated" || event.type === "credential.switched") {
           // Before 2.2.7 the event does not say which.
           const named = "data" in event && "credentialID" in event.data ? event.data.credentialID : undefined;
