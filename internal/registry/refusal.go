@@ -280,6 +280,13 @@ var reasonWords = map[string]reasonWord{
 	"dependencies_pending": {text: "something it depends on is not approved", next: askDependency},
 	"dependency_pending":   {text: "something it depends on is not approved", next: askDependency},
 	"dependency_refused":   {text: "something it depends on was refused", next: askAdmin},
-	"closure_unresolved":   {text: "hepos Registry has not checked what it depends on yet", hidePath: true},
-	"closure_invalid":      {text: "what it depends on cannot be installed"},
+	"contains_pending": {
+		text: "a skill or agent inside its folder is not approved",
+		next: "Ask a workspace owner or admin about that one, then run this command again.",
+	},
+	"contains_refused": {
+		text: "a skill or agent inside its folder was refused", next: askAdmin,
+	},
+	"closure_unresolved": {text: "hepos Registry has not checked what it depends on yet", hidePath: true},
+	"closure_invalid":    {text: "what it depends on cannot be installed"},
 }
