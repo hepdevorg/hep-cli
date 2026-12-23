@@ -267,6 +267,10 @@ func (l *dreamLaunch) start() error {
 func (l *dreamLaunch) signIn() error {
 	minted, err := l.run.service.Mint(l.ctx(), l.run.profile, gateway.AudienceBrain, "", "")
 	if err != nil {
+		return l.run.movedAway(err)
+	}
+
+	if err = l.run.inExpectedWorkspace(minted.Session.Workspace); err != nil {
 		return err
 	}
 
@@ -357,6 +361,10 @@ func dreamScopeID(cmd *cobra.Command, run *brainRun, path string) (uuid.UUID, er
 func (l *dreamLaunch) gateway() (*byok.Client, error) {
 	minted, err := l.run.service.Mint(l.ctx(), l.run.profile, gateway.AudienceBYOK, l.run.signIn, "")
 	if err != nil {
+		return nil, l.run.movedAway(err)
+	}
+
+	if err = l.run.inExpectedWorkspace(minted.Session.Workspace); err != nil {
 		return nil, err
 	}
 
@@ -902,6 +910,11 @@ func (l *dreamLaunch) person() (*accountapi.Person, string, error) {
 func dreamPerson(ctx context.Context, run *brainRun, workspace string) (*accountapi.Person, string, error) {
 	minted, err := run.service.Mint(ctx, run.profile, gateway.AudienceAccounts, run.signIn, "")
 	if err != nil {
+		return nil, "", run.movedAway(err)
+	}
+
+	// A grant is created or revoked only in the workspace --workspace names.
+	if err = run.inExpectedWorkspace(minted.Session.Workspace); err != nil {
 		return nil, "", err
 	}
 
@@ -928,7 +941,7 @@ func (l *dreamLaunch) grantAndRun() error {
 	// Mint the Brain token now: a sign-in failure after the grant exists would
 	// leave it unused and could not tell whether dream-run was sent.
 	if _, err = l.run.service.Mint(l.ctx(), l.run.profile, gateway.AudienceBrain, l.run.signIn, ""); err != nil {
-		return err
+		return l.run.movedAway(err)
 	}
 
 	person, token, err := l.person()
@@ -1052,7 +1065,19 @@ func (l *dreamLaunch) startRun(
 		return err
 	}
 
-	res, err := l.run.jsonExchange(l.cmd, http.MethodPost, "/v1/dream-run", body)
+	endpoint, _ := brainclient.ParseEndpoint(http.MethodPost, "/v1/dream-run")
+
+	// sent is whether Brain may have the request. One refused for its token
+	// was not accepted, and hep can still fail before it sends another.
+	sent := false
+
+	res, err := brainBearerRequest(l.ctx(), l.run, func(token string) (brainclient.JSONResult, error) {
+		res, err := l.run.client.JSON(l.ctx(), token, endpoint, body)
+		problem, refused := errors.AsType[*brainclient.Problem](err)
+		sent = !refused || problem.Status != http.StatusUnauthorized
+
+		return res, err
+	})
 
 	var answer struct {
 		Queued *bool `json:"queued"`
@@ -1066,6 +1091,9 @@ func (l *dreamLaunch) startRun(
 		// and its grant must stay.
 	case refused && problem.Code != "" && problem.Status < http.StatusInternalServerError:
 		return l.withdraw(person, token, grant, dreamRunRefusal(problem))
+	case err != nil && !sent:
+		return l.withdraw(person, token, grant,
+			exit.New(exit.CodeOf(err), "The run was not started: "+brainError(err, l.envName()).Error()+"."))
 	case refused && problem.Code == "pilot_stopped":
 		// Brain refuses before queueing anything. Any other 5xx may follow a
 		// commit, so it is an unknown outcome.

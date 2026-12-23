@@ -1353,7 +1353,7 @@ func (r *gatewayRun) printRegistryInstall(
 		return nil
 	}
 
-	fmt.Fprintf(w, "%s:\n", registryName)
+	fmt.Fprintf(w, "%s:\n", r.env.styleOf(w).Named(registryName))
 
 	for _, a := range actions {
 		status := "up to date"

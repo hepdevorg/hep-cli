@@ -726,7 +726,7 @@ func (p mcpProduct) printPlan(run *gatewayRun, plan *gateway.InstallPlan, server
 		return nil
 	}
 
-	fmt.Fprintf(w, "%s (MCP server %s):\n", p.name, server.Name)
+	fmt.Fprintf(w, "%s (MCP server %s):\n", run.env.styleOf(w).Named(p.name), server.Name)
 
 	for _, harness := range plan.Plans {
 		status := "up to date"
@@ -1034,7 +1034,14 @@ func (r *gatewayRun) printProductSignIn(signIn *productSignIn) {
 func (p mcpProduct) printStatus(run *gatewayRun, report *mcpStatusReport) {
 	w := run.out()
 
-	fmt.Fprintf(w, "%s (MCP server %s, %s), key: %s\n", p.name, report.Server, report.Endpoint, report.Key)
+	fmt.Fprintf(
+		w,
+		"%s (MCP server %s, %s), key: %s\n",
+		run.env.styleOf(w).Named(p.name),
+		report.Server,
+		report.Endpoint,
+		report.Key,
+	)
 
 	if report.SignIn != nil {
 		run.printProductSignIn(report.SignIn)

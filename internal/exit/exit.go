@@ -41,7 +41,10 @@ const (
 	// no longer has (a covered path changed since capture); capture and
 	// propose again.
 	StaleCapture Code = 9
-	// Interrupted: the command was cancelled (SIGINT or SIGTERM).
+	// WrongWorkspace: the credential is for another workspace than the one the
+	// command was told to work in; nothing was sent or written there.
+	WrongWorkspace Code = 10
+	// Interrupted: the command was cancelled (SIGINT, SIGTERM or SIGHUP).
 	Interrupted Code = 130
 )
 
@@ -66,6 +69,8 @@ func (c Code) Name() string {
 		return "rejected"
 	case StaleCapture:
 		return "stale_capture"
+	case WrongWorkspace:
+		return "wrong_workspace"
 	case Interrupted:
 		return "interrupted"
 	default:

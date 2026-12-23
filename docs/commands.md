@@ -89,6 +89,22 @@ refused. A personal key acts for its owner within its grants. An automation key
 cannot attest. For actions requiring a live sign-in, unset `HEP_BRAIN_API_KEY` and remove any
 stored copy with `hep key remove brain` in the same environment.
 
+#### Naming the workspace
+
+`--workspace ID` on any `hep brain` command makes sure it works only in that workspace, for
+example when a program chose the workspace and another terminal could switch it meanwhile:
+
+```sh
+hep brain capture --stdin --compare --workspace 60000000-0000-4000-8000-000000000001
+```
+
+hep asks Brain which workspace the credential it is about to use (key or sign-in) is for, and asks
+again whenever it renews the token. For another workspace it stops with exit 10
+(`wrong_workspace`), sends no content there and writes no file. After a switch in the middle of a
+command, the requests before it went to the workspace you named. If Brain does not confirm the
+workspace, hep does not continue (exit 5 or 1); a scoped key needs `brain.read`. The option takes
+an ID, not a name: see `hep workspaces list --json`. It does not work with `HEP_BRAIN_RENDER_TOKEN`.
+
 ### Search Brain
 
 ```sh
@@ -1164,7 +1180,9 @@ Shows what is yours to look at in the selected workspace, with a console link fo
 - **Spending**: what hepos Gateway charged for your own requests this calendar month (UTC), your
   own budgets, and how much of a budget shared with your workspace is used (rounded up to 5%).
   Today's amount (UTC) is part of the month's. A Gateway that does not tell it yet shows it only
-  if you have a daily budget of your own.
+  if you have a daily budget of your own. BYOK is what your requests on your own connections and on
+  the workspace's key cost, as an estimate; hepos does not charge it. See
+  [what the amounts mean](#what-the-amounts-mean).
 - **Approvals**: how many proposals you can decide now and have not.
 - **Brain**: how many current shared entries you can read, how many items need attention, and how
   many shared entries changed in the last 7 days. Suspended, contested and quarantined items need
@@ -1180,8 +1198,8 @@ What waits for an OS credential store that does not answer, for example a locked
 `unavailable`.
 
 If hep is still storing a renewed sign-in token after the report, it ends a little later. To stop
-it, send `SIGTERM` or press Ctrl+C **once**, and hep stores the token first (for at most 20
-seconds). A second signal, closing the terminal (`SIGHUP`) or `SIGKILL` ends it at once, and you
+it, send `SIGTERM`, press Ctrl+C or close the terminal (`SIGHUP`), and hep stores the token first
+(for at most 20 seconds). A second `SIGTERM` or Ctrl+C, or `SIGKILL`, ends it at once, and you
 might have to sign in again.
 
 `--json` prints one line with `schema: "hep.overview/v1"`, `env`, `checked_at`, `workspace` and
@@ -1206,7 +1224,42 @@ the sections `spending`, `approvals`, `brain` and `todo`. Each section has a `st
   known charge: `unpriced_requests` counts those of the month, `today_unpriced_requests` today's
   and `unpriced_requests` in a budget of your own that budget's. In `budgets`, `kind` is `own` or
   `shared` and `period` is `day`, `week`, `month` or `lifetime`.
+- `spending.usage` is the Gateway's own record of what you used, in its own names: `month`, `today`
+  (UTC), up to 5 `models` and the rest in `other_models`. Each has `requests`, tokens as
+  `{count, unknown}` and amounts as `{micros, unknown}` (1,000,000 micros is 1 dollar). `unknown` is
+  how many requests have no such number: `{0, 12}` is "not known for 12 requests", not zero.
+  `cached_input_tokens` is a part of `input_tokens`. A model that two payers paid for is there
+  twice, with another `paid_by`. `usage` is left out when the Gateway does not send it or hep
+  cannot read it.
 - Titles and names are untrusted text. hep shortens them and removes control characters.
+
+#### What the amounts mean
+
+```text
+Spending   today: hepos $0.00 · BYOK ~$4.75
+           month: hepos $0.12 · BYOK ~$48.20+
+           1,450 requests · 92.2M+ tokens · top gpt-5.4
+           ~ estimate at list price · + at least this much
+```
+
+- **hepos** is what hepos charged you. In JSON: `today_usd`, `month_usd` and `usage.*.charged`.
+- **BYOK** adds your own connections and the workspace's key. It is never part of the hepos amount,
+  and there is no BYOK part when no such request cost anything. JSON keeps the two apart:
+  `own_connection_*` and `workspace_key_*`.
+- `~` marks an estimate: the known cost where there is one, else the tokens at the model's list
+  price. A subscription is not billed that way. In JSON an `_estimate` already includes the `_cost`
+  beside it: never add them.
+- `+` means at least this much: some requests have no known cost, or no known number of tokens.
+  `cost not known` means that none has a known cost; `cost not known for 5 requests` that the
+  others cost nothing, or are paid for in another way.
+- `since Dec 10` means that the Gateway's records of what you used start then. What hepos charged
+  is still for the whole month.
+
+#### Colors
+
+On a terminal the text has colors and an emoji for each section. It is plain when the output goes
+elsewhere, `NO_COLOR` is set, `TERM` is `dumb` or the locale is not UTF-8. `--json` is never
+colored.
 
 A printed report exits `0`, also when sections failed. Invalid flags exit `2`; an interruption
 exits `130`.
@@ -1827,6 +1880,7 @@ first too: a hep older than this one cannot remove them (it keeps the record and
 | 7 | `waiting` | A person must decide; no hep command can |
 | 8 | `rejected` | Changes requested, superseded, withdrawn or evidence invalidated; change and ask again |
 | 9 | `stale_capture` | An approval covers content your `HEAD` no longer has; capture and propose again |
+| 10 | `wrong_workspace` | The credential is for another workspace than `--workspace` names; nothing was sent or written there |
 | 130 | `interrupted` | Cancelled |
 
 With `--json`, errors are printed to stderr as `{"error":{"code":"<name>","message":"…"}}`.
@@ -2003,14 +2057,17 @@ The key (`hep_…`, a scoped workspace key from Accounts → Workspace → API k
 `gateway.read` grant, for the model listing, and `gateway.execute`, for inference) goes into the
 credential store (a stored `hep-v1-` key is refused, never handed out: store a `hep_` key with
 `--key-stdin`; a 403 `grant_required` names the grant the key lacks); each harness config
-calls `hep gateway token` by hep's absolute path (symlinks resolved), so no harness file holds
+calls `hep gateway token` by hep's absolute path (symlinks resolved, except that a Homebrew
+install is named by its link, such as `/opt/homebrew/bin/hep`), so no harness file holds
 it. That hep must be one no other user can replace: `hep install gateway` refuses (exit 6) a
 `go run` build, one under `TMPDIR` (default `/tmp`), or one where the file or any directory
 above it is writable by others or owned by someone other than you or root. Where one is
 group-writable instead (Homebrew's `/usr/local/bin` on Intel macOS), it installs and warns,
 naming the path and the group. Install hep in a directory only you can write, such as
-`~/.local/bin`. After moving or upgrading hep (a Homebrew upgrade moves its Cellar path),
-re-run `hep install gateway` so the configs name the new path.
+`~/.local/bin`. After moving hep, re-run `hep install gateway` so the configs name the new
+path. A Homebrew upgrade needs no re-run, unless the configs still name a `Cellar` path: hep
+v0.1.16 and earlier wrote those, and hep still does when Homebrew's link is missing or another
+user could change it.
 OpenCode cannot run a helper, so installing it, or changing the key while it is installed,
 needs `--opencode-key-file` (a mode-0600 key file; `hep status` reports when it is out
 of date). Existing files are backed up before the first change into

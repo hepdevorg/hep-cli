@@ -25,6 +25,7 @@ import (
 	"github.com/hepdevorg/hep-cli/internal/credentials"
 	"github.com/hepdevorg/hep-cli/internal/exit"
 	"github.com/hepdevorg/hep-cli/internal/gateway"
+	"github.com/hepdevorg/hep-cli/internal/style"
 )
 
 // Env is everything a command may touch outside its own arguments.
@@ -140,6 +141,11 @@ func (env *Env) input() *bufio.Reader {
 // readLine reads one answer from Stdin.
 func (env *Env) readLine() (string, error) {
 	return env.input().ReadString('\n')
+}
+
+// styleOf is how to write on the stream w: in colors where a person sees them.
+func (env *Env) styleOf(w io.Writer) style.Style {
+	return style.For(env.Source, env.Terminal != nil && env.Terminal(w))
 }
 
 // path resolves a file name the person gave against the working directory.

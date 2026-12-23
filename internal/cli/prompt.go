@@ -13,6 +13,7 @@ import (
 	"github.com/charmbracelet/x/ansi"
 
 	"github.com/hepdevorg/hep-cli/internal/exit"
+	"github.com/hepdevorg/hep-cli/internal/style"
 )
 
 // choice is one row of a multi-select.
@@ -161,10 +162,14 @@ func (env *Env) pickLines(w io.Writer, s *multiSelect) ([]int, error) {
 		example = `"1 2"`
 	}
 
+	st := env.styleOf(w)
+
 	for {
-		fmt.Fprintln(w, s.title)
+		fmt.Fprintln(w, st.Named(s.title))
 
 		for i, c := range s.choices {
+			c.label = st.Named(c.label)
+
 			fmt.Fprintf(w, "  %d. %s\n", i+1, c.line())
 		}
 
@@ -282,7 +287,7 @@ func (env *Env) runUI(ctx context.Context, w io.Writer, model tea.Model) error {
 // pickUI is the terminal UI: arrows move, space toggles, Enter confirms. It
 // leaves a one-line summary of the answer behind.
 func (env *Env) pickUI(ctx context.Context, w io.Writer, s *multiSelect) ([]int, error) {
-	model := &pickModel{s: s}
+	model := &pickModel{s: s, style: env.styleOf(w)}
 	if err := env.runUI(ctx, w, model); err != nil {
 		return nil, err
 	}
@@ -300,7 +305,8 @@ func (env *Env) pickUI(ctx context.Context, w io.Writer, s *multiSelect) ([]int,
 
 // pickModel is the terminal UI's state; Bubble Tea owns it while it runs.
 type pickModel struct {
-	s *multiSelect
+	s     *multiSelect
+	style style.Style
 	// result is the error a cancel ends the pick with.
 	result error
 	// status explains the last refused key.
@@ -382,7 +388,7 @@ func (m *pickModel) View() tea.View {
 
 	var b strings.Builder
 
-	b.WriteString(m.wrap(pickBold.Render(m.s.title)))
+	b.WriteString(m.wrap(m.style.NamedIn(pickBold, m.s.title)))
 
 	note := ""
 	if c := m.s.choices[m.cursor]; c.off == "" && c.note != "" {
@@ -469,7 +475,9 @@ func (m *pickModel) row(i int) string {
 	}
 
 	if i == m.cursor {
-		label = pickAccent.Render(label)
+		label = m.style.NamedIn(pickAccent, label)
+	} else {
+		label = m.style.Named(label)
 	}
 
 	line := "  " + pointer + box + " " + label
@@ -497,7 +505,7 @@ func (m *pickModel) summary() string {
 		answer = pickAccent.Render(strings.Join(labels, ", "))
 	}
 
-	return m.wrap(pickOn.Render("✓")+" "+pickBold.Render(title)+" "+answer) + "\n"
+	return m.wrap(pickOn.Render("✓")+" "+m.style.NamedIn(pickBold, title)+" "+answer) + "\n"
 }
 
 func (m *pickModel) truncate(line string) string {

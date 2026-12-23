@@ -36,8 +36,18 @@ func TestContractValues(t *testing.T) {
 	t.Parallel()
 
 	want := map[exit.Code]string{
-		0: "ok", 1: "failure", 2: "usage", 3: "not_found", 4: "conflict",
-		5: "auth", 6: "blocked", 7: "waiting", 8: "rejected", 9: "stale_capture", 130: "interrupted",
+		0:   "ok",
+		1:   "failure",
+		2:   "usage",
+		3:   "not_found",
+		4:   "conflict",
+		5:   "auth",
+		6:   "blocked",
+		7:   "waiting",
+		8:   "rejected",
+		9:   "stale_capture",
+		10:  "wrong_workspace",
+		130: "interrupted",
 	}
 	for code, name := range want {
 		if got := code.Name(); got != name {
@@ -47,7 +57,7 @@ func TestContractValues(t *testing.T) {
 
 	if exit.OK != 0 || exit.Failure != 1 || exit.Usage != 2 || exit.NotFound != 3 || exit.Conflict != 4 ||
 		exit.Auth != 5 || exit.Blocked != 6 || exit.Waiting != 7 || exit.Rejected != 8 || exit.StaleCapture != 9 ||
-		exit.Interrupted != 130 {
+		exit.WrongWorkspace != 10 || exit.Interrupted != 130 {
 		t.Fatal("exit code values changed")
 	}
 }

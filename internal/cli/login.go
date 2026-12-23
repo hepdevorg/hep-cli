@@ -34,7 +34,7 @@ func heposName(profile gateway.Profile) string {
 // can show one.
 func (r *gatewayRun) showSignIn(ctx context.Context, code gateway.DeviceCode) {
 	fmt.Fprintf(r.errOut(), "To sign hep in to %s, open\n  %s\nand confirm the code %s. Waiting…\n",
-		heposName(r.profile), code.URL, code.UserCode)
+		r.env.styleOf(r.errOut()).Named(heposName(r.profile)), code.URL, code.UserCode)
 
 	if !r.noBrowser && r.env.OpenURL != nil && localBrowser(r.env) && r.env.OpenURL(ctx, code.URL) == nil {
 		fmt.Fprintln(r.errOut(), "hep opened that page in your browser.")
@@ -169,7 +169,7 @@ func (r *gatewayRun) printLogin(signedIn *gateway.SignedIn) error {
 	}
 
 	w := r.out()
-	fmt.Fprintf(w, "Signed in to %s as %s%s.\n", heposName(r.profile), session.Who(),
+	fmt.Fprintf(w, "Signed in to %s as %s%s.\n", r.env.styleOf(w).Named(heposName(r.profile)), session.Who(),
 		workspaceSuffix(session.Workspace, session.WorkspaceName))
 
 	if session.Workspace == "" {
@@ -337,13 +337,15 @@ func logoutCommand(env *Env) *cobra.Command {
 				})
 			}
 
+			name := env.styleOf(run.out()).Named(heposName(run.profile))
+
 			if !signedIn {
-				fmt.Fprintf(run.out(), "hep was not signed in to %s.\n", heposName(run.profile))
+				fmt.Fprintf(run.out(), "hep was not signed in to %s.\n", name)
 
 				return nil
 			}
 
-			fmt.Fprintf(run.out(), "Signed hep out of %s.\n", heposName(run.profile))
+			fmt.Fprintf(run.out(), "Signed hep out of %s.\n", name)
 
 			if len(users) > 0 {
 				fmt.Fprintf(run.out(), "%s will ask for a sign-in until you run `hep login --env %s`.\n",

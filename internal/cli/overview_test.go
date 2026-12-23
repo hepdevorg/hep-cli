@@ -719,10 +719,11 @@ func TestOverviewText(t *testing.T) {
 	f.status[todoRead] = http.StatusNotFound
 
 	const want = `Acme QA · qa
-Spending   $2.50 today · $45.60 this month
-           2 requests without a known charge
+Spending   today: hepos $2.50+
+           month: hepos $45.60+
            at least 45% of your monthly budget
            60% of the shared weekly budget
+           + at least this much
            https://app.llm.qa.hep.dev/?section=analytics&view=plans&workspace=` + acmeWorkspace + `
 Approvals  2 waiting for you
            https://app.approvals.qa.hep.dev/proposals?queue=mine
