@@ -41,7 +41,7 @@ var brainWaitingWhy = map[string]string{
 	"older_version":     "it hasn't been compared with the entry now in force",
 	"replaces_decided":  "it would replace an entry a person decided",
 	"displaces_decided": "it would displace an entry a person decided",
-	"names_waiting":     "it replaces an entry nobody has decided on yet",
+	"names_waiting":     "it replaces or overrides an entry that isn't in force but could still come back",
 	"disputed_decision": "a person decided it, and somebody disputes it",
 	"approvals":         "it waits for approvals",
 	"changes_requested": "a reviewer requested changes",
