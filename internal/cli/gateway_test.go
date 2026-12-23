@@ -762,6 +762,7 @@ var harnessCases = []harnessCase{
 			`"mine": true`,
 			`"name": "hep-qa-infra"`,
 			`"name": "hep-qa-infra-messages"`,
+			`"name": "GPT-5.5 · hepos Gateway (QA)"`,
 			`"apiKeyCommand": "{hep} gateway token --harness copilot --env qa --auth key --realm qa.hep.dev"`,
 			`"X-Harness-ID": "copilot"`,
 			`"maxOutputTokens": 8000`,
