@@ -169,12 +169,16 @@ func (r *brainRun) capture(cmd *cobra.Command, request *brainCapture, body []byt
 
 	data, err := r.postMemory(cmd, "capture", body)
 	// Never turn a write-only submission into a read. A compared write may
-	// refresh once, through the separately authorized read, on the same sign-in.
+	// refresh once, through the separately authorized read, on the same sign-in,
+	// and resubmits only when every judgment still names a current match.
 	if errors.Is(err, errBrainComparison) && request.Comparison != "" {
 		body, err = r.refreshComparison(cmd, request)
 		if err != nil {
 			return err
 		}
+
+		fmt.Fprintln(cmd.ErrOrStderr(), "Brain's comparison had expired; the matches and your judgments are "+
+			"unchanged, so hep sent the capture once more.")
 
 		data, err = r.postMemory(cmd, "capture", body)
 	}
@@ -212,7 +216,7 @@ func (r *brainRun) refreshComparison(cmd *cobra.Command, req *brainCapture) ([]b
 	}
 
 	// Keep only judgments of the exact same revision, independent of rank.
-	kept := req.Considered[:0]
+	kept := make([]brainConsidered, 0, len(req.Considered))
 	for _, decision := range req.Considered {
 		for i := range page.Items {
 			item := &page.Items[i]
@@ -224,13 +228,21 @@ func (r *brainRun) refreshComparison(cmd *cobra.Command, req *brainCapture) ([]b
 		}
 	}
 
-	if len(kept) != len(page.Items) {
+	// A judgment of a revision that is no longer a match, or a match without
+	// a judgment, is the person's to redo: never drop one and resubmit.
+	if dropped := len(req.Considered) - len(kept); dropped != 0 || len(kept) != len(page.Items) {
 		req.Considered = kept
 		if err := page.print(cmd, req.Document, req); err != nil {
 			return nil, err
 		}
 
-		return nil, exit.New(exit.Conflict, "classify remaining matches; resubmit the same draft and operation ID")
+		why := "classify remaining matches"
+		if dropped != 0 {
+			why = fmt.Sprintf("%d of your judgments name revisions that are no longer the matches, and nothing "+
+				"was saved; classify the matches again", dropped)
+		}
+
+		return nil, exit.New(exit.Conflict, why+"; resubmit the same draft and operation ID")
 	}
 
 	req.Considered, req.Comparison = kept, page.Comparison

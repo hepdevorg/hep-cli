@@ -219,8 +219,11 @@ hep brain promote /teams/payments/learnings/amounts.md --to /company --stdin --j
 ```
 
 hep fetches the readable source, preserves the canonical Markdown and compares it
-at the wider scope. Pass `--if-match '"4"'` to pin the source revision in advance,
-and `--keep-local` to retain a local variant after graduation. If hep needs more
+at the wider scope. hep promotes only a source revision you state: pass
+`--if-match` with the ETag you read, or `source_revision` in the input. Without
+either, hep stops after the comparison (exit 4) and returns the `source_revision`
+it read; read that revision, then resubmit. Pass `--keep-local` to retain a
+local variant after graduation. If hep needs more
 classifications, repeat the command with the same flags, adding `source_revision`,
 `comparison` and the completed `considered` array to your original input. Inspect
 a changed source before starting another promotion.
@@ -326,8 +329,33 @@ in the Brain console. The CLI cannot approve or execute a revert.
 
 Use `hep brain write PATH` with Markdown on stdin or `hep brain edit PATH` for
 personal items. `retire` and `restore` apply to personal memory; a `restore`
-that needs approval returns its proposal ID and exits 7. For ordinary
-shared changes, use [capture](#compare-and-capture), not `write`. For example,
+that needs approval returns its proposal ID and exits 7.
+
+Every change to an existing entry names the revision you read, so you never
+overwrite a change you haven't seen:
+
+- `hep brain show PATH-OR-ID` prints the entry's ETag (`--json` gives `etag`,
+  and `head` from newer Brain versions). The value is opaque, such as `"4"`
+  today; pass it back unchanged with `--if-match`, with or without its quotes.
+  `write --json` returns the new revision's `etag` too.
+- `edit` sends the revision it opened. If anything fails once the editor has
+  opened (the editor, the draft or the save), hep keeps your draft and prints
+  where; it deletes the draft only once Brain has it or nothing changed.
+- `write` without `--if-match` only creates; to replace an entry, pass the
+  ETag you read. Where a personal entry was withdrawn, replaced or expired,
+  Brain refuses to create a new one: read that entry with `hep brain show ID`.
+  If it still holds, `hep brain restore ID`; to write something new anyway,
+  write with its ETag in `--if-match` and no `id` in the document.
+- `retire`, `confirm` and `restore` act on the revision you name with
+  `--if-match`. In a terminal without it, hep shows the entry's revision and
+  the start of its text, and asks; in scripts, `--if-match` is required.
+  `restore` works on a retired entry or a suspended rule.
+
+If the entry changed since you read it (exit 4), or Brain needs to know which
+revision you read, nothing was saved: look at it with `hep brain show`, then
+make your change again from its new ETag. hep never retries these on its own.
+
+For ordinary shared changes, use [capture](#compare-and-capture), not `write`. For example,
 complete the template from `hep brain decision new --scope /projects/accounts`,
 then include it in a capture with the person's shareable statement.
 
