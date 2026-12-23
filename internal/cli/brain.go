@@ -307,6 +307,12 @@ func brainError(err error, envName string) error {
 		return err
 	}
 
+	// A render answers 422, a write 409; `hep brain api` reaches either.
+	if problem.Code == "file_taken" {
+		return errBrainFileTaken(problem.Files, problem.FilesUnlisted,
+			problem.Status == http.StatusUnprocessableEntity)
+	}
+
 	switch problem.Status {
 	case http.StatusUnauthorized:
 		return exit.New(

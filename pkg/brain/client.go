@@ -37,7 +37,24 @@ type Problem struct {
 	// Withdrawn is the entry a `withdrawn` refusal names, unvalidated; Brain's
 	// detail text is never kept.
 	Withdrawn *ProblemEntry `json:"-"`
+	// Files are the file names a `file_taken` refusal names, unvalidated;
+	// FilesUnlisted counts those past maxTakenFiles.
+	Files         []TakenFile `json:"-"`
+	FilesUnlisted int         `json:"-"`
 }
+
+// TakenFile is a file name another entry has, as Brain sent it. Entry is that
+// entry's path, absent when the caller can't read it; Planned means a pending
+// change to it adds the file.
+type TakenFile struct {
+	Path    string `json:"path"`
+	Entry   string `json:"entry"`
+	Planned bool   `json:"planned"`
+}
+
+// maxTakenFiles bounds how many taken files hep names: an entry names at most
+// 32 files.
+const maxTakenFiles = 32
 
 // ProblemEntry is an entry a refusal names, as Brain sent it.
 type ProblemEntry struct {
@@ -313,17 +330,24 @@ func (c *Client) exchange(
 	if !slices.Contains(statuses, res.StatusCode) {
 		problem := &Problem{Status: res.StatusCode}
 		if mediaErr == nil && media == "application/problem+json" {
-			data, readErr := io.ReadAll(io.LimitReader(res.Body, 16<<10))
+			data, readErr := io.ReadAll(io.LimitReader(res.Body, 64<<10))
 			if readErr == nil && sonic.Unmarshal(data, problem) != nil {
 				problem.Code = ""
 			}
 
-			// Read apart, so an unexpected shape loses the entry, not the code.
+			// Read apart, so an unexpected shape loses the entries, not the code.
 			var named struct {
 				Changes []ProblemEntry `json:"changes"`
+				Files   []TakenFile    `json:"files"`
 			}
-			if problem.Code == "withdrawn" && sonic.Unmarshal(data, &named) == nil && len(named.Changes) > 0 {
+
+			switch {
+			case problem.Code != "withdrawn" && problem.Code != "file_taken", sonic.Unmarshal(data, &named) != nil:
+			case problem.Code == "withdrawn" && len(named.Changes) > 0:
 				problem.Withdrawn = &named.Changes[0]
+			case problem.Code == "file_taken":
+				problem.Files = named.Files[:min(len(named.Files), maxTakenFiles)]
+				problem.FilesUnlisted = len(named.Files) - len(problem.Files)
 			}
 		}
 
