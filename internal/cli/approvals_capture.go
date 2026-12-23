@@ -40,6 +40,12 @@ type captureFlags struct {
 	id, title, kind, before, after, summary, rationale, harness string
 	mockupBefore, mockupAfter, options, out                     string
 	covered                                                     []string
+	designs                                                     designFlags
+}
+
+// choice reports whether the capture offers several designs.
+func (flags *captureFlags) choice() bool {
+	return flags.options != "" || len(flags.designs.designs) != 0
 }
 
 // Each preview supplies four captures and optionally one interactive mockup.
@@ -73,7 +79,8 @@ func approvalsCaptureCommand(env *Env, envName *string) *cobra.Command {
 		Long: "Render the before and after previews (desktop 1440x1000 and mobile 390x844, light and dark) in " +
 			"your installed Chrome or Chromium (" + chromeVariable + " names another; Chrome " +
 			strconv.Itoa(capture.MinChromeMajor) + " or later) and write a bundle that `hep approvals propose` " +
-			"submits. Use --after for one change, or --options instead for a design choice. " +
+			"submits. Use --after for one change. For a design choice, give each design with --option A --label … " +
+			"--after …, --option B …, or all of them in a file with --options. " +
 			"Every preview must use a loopback URL whose server answers GET " + capture.BuildProofPath +
 			` with {"commit": "<full commit ID, 40 or 64 hex>"}. The before preview names a commit in the local repository; ` +
 			"every after preview must name HEAD. Pages may load nothing but loopback URLs, without redirects. The covered " +
@@ -100,9 +107,9 @@ func approvalsCaptureCommand(env *Env, envName *string) *cobra.Command {
 	f.StringVar(&flags.title, "title", "", "The proposal's title")
 	f.StringVar(&flags.kind, "type", manifest.TypeVisual, "The proposal type: visual")
 	f.StringVar(&flags.before, "before", "", "The loopback URL of the preview before the change")
-	f.StringVar(&flags.after, "after", "", "The loopback URL of the preview after the change")
-	f.StringVar(&flags.options, "options", "", "JSON file: 2–6 ordered options with id, label, after (loopback URL), "+
-		"optional description and mockup_after (directory relative to the file); replaces --after and --mockup-after")
+	flags.designs.register(f, &flags.after, &flags.mockupAfter)
+	f.StringVar(&flags.options, "options", "", "JSON file, in place of --option: 2–6 ordered options with id, label, "+
+		"after (loopback URL), optional description and mockup_after (directory relative to the file)")
 	f.StringVar(&flags.summary, "summary", "", "What the reviewer will see and what to check, in plain language "+
 		"(required, at most 8000 UTF-8 bytes); leave out revision IDs, commit SHAs, ADR numbers, file paths and "+
 		"test results")
@@ -115,12 +122,6 @@ func approvalsCaptureCommand(env *Env, envName *string) *cobra.Command {
 		"",
 		"A static mockup of the before side (a directory with index.html)",
 	)
-	f.StringVar(
-		&flags.mockupAfter,
-		"mockup-after",
-		"",
-		"A static mockup of the after side (a directory with index.html)",
-	)
 	f.StringSliceVar(&flags.covered, "covered", nil,
 		"Repository paths the approval is bound to: each path of the repository's rule (default: the whole repository)")
 	f.StringVar(&flags.out, "out", "", "A new bundle directory (default: under ~/.cache/hep/approvals)")
@@ -131,6 +132,8 @@ func approvalsCaptureCommand(env *Env, envName *string) *cobra.Command {
 // validate checks the flags before anything is read; values are not echoed.
 func (flags *captureFlags) validate(cmd *cobra.Command) error {
 	switch {
+	case flags.designs.err != nil:
+		return flags.designs.err
 	case !manifest.IsProposalID(flags.id):
 		return exit.New(exit.Usage, "--id is a proposal id: lowercase letters, digits and dashes (at most 80)")
 	case flags.kind != manifest.TypeVisual:
@@ -141,8 +144,12 @@ func (flags *captureFlags) validate(cmd *cobra.Command) error {
 		return exit.New(exit.Usage, fmt.Sprintf("--rationale is required (at most %d bytes)", maxProse))
 	case cmd.Flags().Changed("options") && flags.options == "":
 		return exit.New(exit.Usage, "--options requires a JSON file")
+	case flags.options != "" && len(flags.designs.designs) != 0:
+		return exit.New(exit.Usage, "--options and --option both name the designs; use one of them")
 	case flags.options != "" && (cmd.Flags().Changed("after") || cmd.Flags().Changed("mockup-after")):
 		return exit.New(exit.Usage, "--options replaces --after and --mockup-after")
+	case len(flags.designs.designs) != 0 && (flags.after != "" || flags.mockupAfter != ""):
+		return exit.New(exit.Usage, "--after and --mockup-after go after the --option they belong to")
 	}
 
 	submission := manifest.Manifest{Summary: flags.summary, Harness: flags.harness}
@@ -187,7 +194,7 @@ func (flags *captureFlags) plan(env *Env) (capturePlan, error) {
 
 	shared := capturePreview{url: before, side: manifest.SideBefore, mockup: flags.mockupBefore}
 
-	if flags.options == "" {
+	if !flags.choice() {
 		after, err := previewURL(flags.after, "--after")
 		if err != nil {
 			return plan, err
@@ -198,12 +205,7 @@ func (flags *captureFlags) plan(env *Env) (capturePlan, error) {
 		return plan, nil
 	}
 
-	name, err := env.path(flags.options)
-	if err != nil {
-		return plan, exit.New(exit.Usage, "cannot resolve the --options file")
-	}
-
-	choices, err := readOptionPreviews(name)
+	choices, err := flags.choices(env)
 	if err != nil {
 		return plan, err
 	}
@@ -214,29 +216,58 @@ func (flags *captureFlags) plan(env *Env) (capturePlan, error) {
 	}
 
 	if err := manifest.ValidateOptions(plan.options); err != nil {
-		return plan, exit.With(exit.Usage, fmt.Errorf("--options: %w", err))
+		return plan, exit.With(exit.Usage, fmt.Errorf("%s: %w", flags.source(), err))
 	}
 
 	plan.previews = make([]capturePreview, 1, 1+len(choices))
 	plan.previews[0] = shared
 
 	for _, choice := range choices {
-		after, err := previewURL(choice.After, "--options: after for "+choice.ID)
+		after, err := previewURL(choice.After, flags.source()+": after for "+choice.ID)
 		if err != nil {
 			return plan, err
 		}
 
-		dir := choice.MockupAfter
-		if dir != "" && !filepath.IsAbs(dir) {
-			dir = filepath.Join(filepath.Dir(name), dir)
-		}
-
 		plan.previews = append(plan.previews, capturePreview{
-			url: after, side: manifest.SideAfter, optionID: choice.ID, mockup: dir,
+			url: after, side: manifest.SideAfter, optionID: choice.ID, mockup: choice.MockupAfter,
 		})
 	}
 
 	return plan, nil
+}
+
+// source is the flag that named the designs.
+func (flags *captureFlags) source() string {
+	if flags.options != "" {
+		return "--options"
+	}
+
+	return "--option"
+}
+
+// choices are the designs to choose from, their mockups' paths resolved.
+func (flags *captureFlags) choices(env *Env) ([]hepa.OptionPreview, error) {
+	if flags.options == "" {
+		return flags.designs.designs, nil
+	}
+
+	name, err := env.path(flags.options)
+	if err != nil {
+		return nil, exit.New(exit.Usage, "cannot resolve the --options file")
+	}
+
+	choices, err := readOptionPreviews(name)
+	if err != nil {
+		return nil, err
+	}
+
+	for i, choice := range choices {
+		if dir := choice.MockupAfter; dir != "" && !filepath.IsAbs(dir) {
+			choices[i].MockupAfter = filepath.Join(filepath.Dir(name), dir)
+		}
+	}
+
+	return choices, nil
 }
 
 func readOptionPreviews(name string) ([]hepa.OptionPreview, error) {
@@ -272,7 +303,7 @@ func runCapture(env *Env, cmd *cobra.Command, envName string, flags captureFlags
 		return err
 	}
 
-	if flags.options == "" {
+	if !flags.choice() {
 		if warning := choiceWarning(flags.summary + "\n" + flags.rationale); warning != "" {
 			env.warnOnce(cmd.ErrOrStderr())(warning)
 		}

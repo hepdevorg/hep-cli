@@ -229,7 +229,7 @@ func TestApprovalsCaptureWarnsAboutAChoiceInProse(t *testing.T) {
 
 		stdout, stderr, code := f.run(args...)
 		if code != 0 || strings.Contains(stderr, "hep: warning: ") != want ||
-			strings.Contains(stderr, "--options") != want {
+			strings.Contains(stderr, "--option A") != want {
 			t.Errorf("%q: exit %d, stderr %q; want a warning: %t", summary, code, stderr, want)
 		}
 

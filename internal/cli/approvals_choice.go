@@ -26,6 +26,6 @@ func choiceWarning(text string) string {
 	}
 
 	return `the summary or rationale seems to ask the reviewer to choose between designs ("` + found +
-		`"). An approval records only the design captured here. Make each design its own option with --options, ` +
-		`or describe only this one`
+		`"). An approval records only the design captured here. Give each design its own --option A --label … ` +
+		`--after …, --option B …, or describe only this one`
 }
