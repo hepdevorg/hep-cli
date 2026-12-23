@@ -340,7 +340,7 @@ func TestInstallAdvisesTurningBrainOffInPublicRepositories(t *testing.T) {
 	t.Parallel()
 
 	const advice = "This is a public repository, so the advice is to turn Brain off here. " +
-		"Do you want hep to do it for you?"
+		"Do you want hep to do it for you, in .brain.yaml?"
 
 	f := newBrainSetup(t, "hep-cli")
 	f.origin("\turl = https://github.com/acme/site.git\n")
@@ -361,15 +361,16 @@ func TestInstallAdvisesTurningBrainOffInPublicRepositories(t *testing.T) {
 	term.expect(advice)
 	term.expect("y/n answer")
 	term.keys("y")
-	term.expect("hep: wrote .brain.yaml with `enabled: false`; hep will not offer Brain in this repository again")
+	term.expect("hep: wrote .brain.yaml with `enabled: false`, which turns Brain off here")
 	term.end(done, exit.OK)
 	f.turnedOff()
 
-	asked := len(listOf(&gitHub.asked))
+	asked, shown := len(listOf(&gitHub.asked)), len(term.seen)
 	done = term.start(f.fixture, "install", "gateway", "--harness", "claude-code")
 
-	if seen := term.end(done, exit.OK); strings.Count(squash(seen), squash("Do you want hep to do it")) !=
-		strings.Count(squash(term.seen), squash("Do you want hep to do it")) || len(listOf(&gitHub.asked)) != asked {
+	term.end(done, exit.OK)
+
+	if strings.Contains(squash(term.seen[shown:]), "Brain") || len(listOf(&gitHub.asked)) != asked {
 		t.Error("hep asked again after turning Brain off")
 	}
 }

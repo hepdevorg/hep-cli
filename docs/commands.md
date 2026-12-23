@@ -507,8 +507,12 @@ enabled: false
 hep then never offers Brain there, and `hep brain init` and `hep brain sync` (with
 `--check` and `--dry-run` too) exit 6 and write nothing. "Never in this repository" in
 `hep install` writes this file for you. You can also add `enabled: false` to a repository
-that uses Brain: its files stay as they are and stop syncing. To turn Brain on, delete the
-file and run `hep brain init`, or remove the line if the file already selects a project.
+that uses Brain: its files stay as they are and stop syncing. Remove its `sync --check` from
+CI first, or that job fails. To turn Brain on, delete the file and run `hep brain init`, or
+remove the line if the file already selects a project.
+
+hep v0.1.20 and older don't know `enabled`. They don't offer Brain where the file exists and
+write nothing, but call it invalid.
 
 This only concerns files in the repository. Agents can still read Brain there through hepm
 or `hep brain`, so check what they put in public commits and pull requests.
@@ -1364,7 +1368,7 @@ confirms; the numbered list takes one number.
 In a terminal (without `--yes` or `--dry-run`), once the products are installed, `hep install`
 also offers hepos Brain for the Git checkout you run it in when that has no `.brain.yaml`. In a
 [public repository](#brain-instructions) it advises turning Brain off instead and, if you say yes,
-[does it for you](#turn-brain-off). Pass `--no-brain` to skip the question once. Otherwise it reads the
+[does it for you](#turn-brain-off). In any other it reads the
 projects you can use for up to 5 seconds, and if it can't, says why and what to do; the install still succeeds. Then it asks
 "Initialize hep brain in" the checkout (naming the workspace and the environment): "Yes", "Not now", or
 "Never in this repository", which [turns Brain off](#turn-brain-off) there. After a yes it asks which
@@ -1373,7 +1377,7 @@ projects you can use for up to 5 seconds, and if it can't, says why and what to 
 `/company` go into the shared `.brain.yaml`; the others (division, team, person: they come from
 your own sign-in) into the gitignored `.brain.local.yaml`. Then it runs what
 `hep brain init` and `hep brain sync` run. `hep install gateway` asks the same once Claude Code is
-set up. Without a terminal it asks nothing.
+set up. Without a terminal it asks nothing. Pass `--no-brain` to leave the question out once.
 
 ### Claude Code
 

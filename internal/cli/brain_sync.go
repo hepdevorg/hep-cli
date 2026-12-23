@@ -234,18 +234,34 @@ func (c *brainCommands) initCheckout(
 	return append(written, brainConfigName), printBrainChange(cmd, true, message, "")
 }
 
+// brainStillOn is an opt-out that could not be written.
+type brainStillOn struct{ reason string }
+
+func (e *brainStillOn) Error() string {
+	return e.reason + ". To turn Brain off here yourself, commit a " + brainConfigName + " with the lines `version: 1` " +
+		"and `enabled: false`"
+}
+
 // optOut writes the .brain.yaml that turns Brain off and says so.
 func (c *brainCheckoutFS) optOut() error {
-	if err := c.unselected(); err != nil {
-		return err
+	err := c.unselected()
+	if errors.Is(err, errBrainOff) {
+		return exit.New(exit.OK, "Brain is already off in this repository")
 	}
 
-	if err := c.write(brainConfigName, []byte(brainOptOut), 0o644, true); err != nil {
-		return err
+	if err == nil {
+		err = c.write(brainConfigName, []byte(brainOptOut), 0o644, true)
 	}
 
-	return exit.New(exit.OK, "wrote "+brainConfigName+" with `enabled: false`; hep will not offer Brain in this "+
-		"repository again. Commit it so that nobody else is asked")
+	if err != nil {
+		return exit.With(exit.CodeOf(err), &brainStillOn{err.Error()})
+	}
+
+	return exit.New(
+		exit.OK,
+		"wrote "+brainConfigName+" with `enabled: false`, which turns Brain off here. Commit it to "+
+			"keep Brain off in other branches and clones too",
+	)
 }
 
 // unselected refuses a checkout that has a .brain.yaml.

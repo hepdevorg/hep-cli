@@ -75,10 +75,11 @@ func offerBrain(env *Env, cmd *cobra.Command, envName string) {
 	err = brain.setUp(cmd, true)
 	_, unsynced := errors.AsType[*brainUnsynced](err)
 
-	public := errors.Is(err, errBrainPublic)
-	if public {
+	if errors.Is(err, errBrainPublic) {
 		err = brain.offerOptOut(cmd.Context(), w)
 	}
+
+	_, stillOn := errors.AsType[*brainStillOn](err)
 
 	switch {
 	case err == nil, errors.Is(err, errBrainDeclined):
@@ -93,10 +94,11 @@ func offerBrain(env *Env, cmd *cobra.Command, envName string) {
 		fmt.Fprintln(w, "hep:", err)
 	case cmd.Context().Err() != nil:
 		// An interrupted run is reported once, by Execute.
-	case public:
+	case stillOn:
 		fmt.Fprintln(w, "hep: Brain was not turned off here:", err)
 	default:
-		fmt.Fprintf(w, "hep: Brain was not set up: %s. Then run `hep brain init --env %s` here\n", err,
+		fmt.Fprintf(w, "hep: Brain was not set up: %s. Then run `hep brain init --env %s` here, or leave "+
+			"Brain out with --no-brain\n", err,
 			brain.environment(cmd))
 	}
 }
@@ -105,7 +107,7 @@ func offerBrain(env *Env, cmd *cobra.Command, envName string) {
 // does it.
 func (c *brainCommands) offerOptOut(ctx context.Context, w io.Writer) error {
 	yes, err := c.env.confirm(ctx, w, "This is a public repository, so the advice is to turn Brain off here. "+
-		"Do you want hep to do it for you?")
+		"Do you want hep to do it for you, in "+brainConfigName+"?")
 	if err != nil {
 		return err
 	}

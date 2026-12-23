@@ -41,8 +41,10 @@ func TestInstallNeverOffersBrainAgain(t *testing.T) {
 	term.expect("Initialize hep brain in")
 	term.expect("Never in this repository")
 	term.keys("3" + keyEnter)
-	term.expect("hep: wrote .brain.yaml with `enabled: false`; hep will not offer Brain in this repository again. " +
-		"Commit it so that nobody else is asked")
+	term.expect(
+		"hep: wrote .brain.yaml with `enabled: false`, which turns Brain off here. Commit it to keep Brain off " +
+			"in other branches and clones too",
+	)
 	term.end(done, exit.OK)
 	f.turnedOff()
 
@@ -70,6 +72,42 @@ func TestInstallNeverOffersBrainAgain(t *testing.T) {
 	if !strings.Contains(report, `{"id":"brain.config","state":"skipped","reason":"not_configured"`) {
 		t.Errorf("hep doctor = %s", report)
 	}
+}
+
+// TestInstallCannotTurnBrainOff: a "never" that cannot be written says how to
+// do it by hand, not how to set Brain up; one that somebody else wrote
+// meanwhile is as good.
+func TestInstallCannotTurnBrainOff(t *testing.T) {
+	t.Parallel()
+
+	f := newBrainSetup(t, "hep-cli")
+	f.login()
+	f.mustRun("", "install", "gateway", "--yes", "--harness", "claude-code")
+
+	never := func(meanwhile func(), says string) {
+		t.Helper()
+
+		term := f.openTTY()
+		done := term.start(f.fixture, "install", "gateway", "--harness", "claude-code")
+		term.expect("Never in this repository")
+		meanwhile()
+		term.keys("3" + keyEnter)
+		term.expect(says)
+
+		if seen := term.end(done, exit.OK); strings.Contains(squash(seen), squash("run `hep brain init")) {
+			t.Errorf("hep advised to set Brain up after a never:\n%s", seen)
+		}
+	}
+
+	never(func() { f.chmod(f.path("hep-cli"), 0o500) }, "hep: Brain was not turned off here: could not write Brain "+
+		"checkout files. To turn Brain off here yourself, commit a .brain.yaml with the lines `version: 1` and "+
+		"`enabled: false`")
+	f.chmod(f.path("hep-cli"), 0o700)
+	f.untouched("a never that could not be written")
+
+	never(func() { f.write("hep-cli/.brain.yaml", "version: 1\nenabled: false\n") },
+		"hep: Brain is already off in this repository")
+	f.turnedOff()
 }
 
 // TestBrainEnabled: only the boolean false turns Brain off, whatever else the
