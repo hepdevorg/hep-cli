@@ -105,6 +105,8 @@ export class FakeService {
   private readonly live = new Set<string>();
   /** While set, discovery answers only once it resolves (or the request is aborted). */
   holdDiscovery: Promise<void> | undefined;
+  /** While set, the model list answers only once it resolves, with what `models` was when asked. */
+  holdModels: Promise<void> | undefined;
   private poll = 0;
 
   /** Tokens the fake has issued, to assert they never leak. */
@@ -176,6 +178,7 @@ export class FakeService {
     const access = jwt({
       sub: "user_01",
       wid: "ws_01",
+      email: "ana@acme.test",
       client_id: "hepg-omp",
       sid: "hs_01",
       aud: "hepg-data",
@@ -220,6 +223,8 @@ export class FakeService {
     }
 
     const answer = this.route(url, form);
+
+    if (url.pathname === "/v1/models") await this.holdModels;
 
     return new Response(answer.body === undefined ? null : JSON.stringify(answer.body), {
       status: answer.status,

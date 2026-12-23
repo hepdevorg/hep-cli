@@ -114,6 +114,7 @@ export type Claims = {
   readonly wid?: string;
   readonly client_id?: string;
   readonly sid?: string;
+  readonly email?: string;
   readonly exp?: number;
 };
 
@@ -165,7 +166,8 @@ export type Gateway = {
   startBrowserLogin(signal?: AbortSignal): Promise<BrowserLogin>;
   startDeviceLogin(signal?: AbortSignal): Promise<DeviceLogin>;
   refresh(refreshToken: string, signal?: AbortSignal): Promise<Tokens>;
-  revoke(refreshToken: string, signal?: AbortSignal): Promise<void>;
+  /** Ends the sign-in at the issuer, and records in status_file that the harness holds none, unless record is false. */
+  revoke(refreshToken: string, signal?: AbortSignal, record?: boolean): Promise<void>;
   /** Lists the models; status_file then names reader, the harness version that keeps the list, for listDue. */
   models(accessToken: string, signal?: AbortSignal, reader?: string): Promise<GatewayModel[]>;
   /**
@@ -330,6 +332,7 @@ export function decodeClaims(token: string): Claims {
       wid: text("wid"),
       client_id: text("client_id"),
       sid: text("sid"),
+      email: text("email"),
       exp: typeof payload.exp === "number" && Number.isFinite(payload.exp) ? payload.exp : undefined,
     };
   } catch {

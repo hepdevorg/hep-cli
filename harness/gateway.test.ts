@@ -1421,11 +1421,12 @@ void describe("profile", () => {
 });
 
 void test("decodeClaims reads the payload for display and tolerates garbage", () => {
-  assert.deepEqual(decodeClaims(jwt({ sub: "u", wid: "w", client_id: "c", sid: "s", exp: 5, extra: 1 })), {
+  assert.deepEqual(decodeClaims(jwt({ sub: "u", wid: "w", client_id: "c", sid: "s", email: "e", exp: 5, extra: 1 })), {
     sub: "u",
     wid: "w",
     client_id: "c",
     sid: "s",
+    email: "e",
     exp: 5,
   });
   assert.deepEqual(decodeClaims("not-a-jwt"), {});

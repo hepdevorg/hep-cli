@@ -267,7 +267,7 @@ type harnessLogout struct {
 
 // Results of a harness logout.
 const (
-	// logoutDone: revoked at hepaccount and removed from the harness.
+	// logoutDone: revoked at hepos and removed from the harness.
 	logoutDone = "signed_out"
 	// logoutLocal: removed from the harness only.
 	logoutLocal   = "removed_locally"
@@ -276,7 +276,7 @@ const (
 )
 
 // stillValid is what a sign-in removed only inside a harness still is.
-const stillValid = "it stays valid at hepaccount until it expires or you sign it out in the account console"
+const stillValid = "it stays valid at hepos until it expires or you sign it out in the account console"
 
 // signOutHarnesses ends the harnesses' own sign-ins of removed (installs
 // about to be uninstalled) where hep can, while their extensions are still
@@ -492,8 +492,8 @@ type openCodeAccount struct {
 // signOutOpenCode removes every stored account of the integration from
 // the OpenCode configuration the install used (its plugin must still be
 // installed: OpenCode resolves the integration through it). OpenCode
-// 2.1.3 labels repeat sign-ins "<name> 2", ..., so they go by ID. The
-// tokens stay valid at hepaccount until they expire.
+// labels are not unique, so they go by ID. The plugin ends each sign-in at
+// hepos as OpenCode stops, but nothing tells hep whether hepos confirmed it.
 func (r *gatewayRun) signOutOpenCode(ctx context.Context, install *gateway.Install, entry harnessLogout) harnessLogout {
 	provider := r.profile.Provider
 	entry.Command = "opencode auth logout --standalone " + provider
@@ -554,7 +554,8 @@ func (r *gatewayRun) signOutOpenCode(ctx context.Context, install *gateway.Insta
 	case removed == 0:
 		entry.Result = logoutNothing
 	default:
-		entry.Result, entry.Note = logoutLocal, stillValid
+		entry.Result = logoutLocal
+		entry.Note = "the plugin asks hepos to end the sign-in too; if that failed, " + stillValid
 	}
 
 	return entry
@@ -589,7 +590,7 @@ func (r *gatewayRun) printLogout(report *logoutReport) {
 	for _, entry := range report.Harnesses {
 		switch entry.Result {
 		case logoutDone:
-			fmt.Fprintf(w, "  %-12s signed out at hepaccount and in the harness (%s)\n", entry.Name, entry.Command)
+			fmt.Fprintf(w, "  %-12s signed out at hepos and in the harness (%s)\n", entry.Name, entry.Command)
 		case logoutLocal:
 			fmt.Fprintf(w, "  %-12s local sign-in removed in the harness (%s); %s\n", entry.Name, entry.Command,
 				entry.Note)
