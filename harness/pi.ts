@@ -127,6 +127,8 @@ const refusalDetails: Readonly<Record<string, readonly string[]>> = {
     "creator quota exceeded; virtual models cannot substitute another candidate",
   ],
 };
+// The `hepos_code`s of a 401 that signing in again puts right.
+const signInCodes: readonly unknown[] = ["sign_in_ended", "sign_in_required"];
 const maxRefusal = 600;
 const maxRequestID = 64;
 
@@ -165,13 +167,21 @@ export function refusalText(gateway: Gateway, text: string): string | undefined 
   const requestID = typeof id === "string" ? id.replace(/[^\w.:-]/g, "").slice(0, maxRequestID) : "";
   const request = requestID === "" ? "" : ` (request ${requestID})`;
 
-  if (status === "401") return `Your hepos sign-in has ended. Run /login ${gateway.profile.provider}.${request}`;
+  const message = typeof error.message === "string" ? error.message.replace(/[\p{Cc}\p{Cf}]/gu, "").slice(0, maxRefusal) : "";
+
+  if (status === "401") {
+    if (!marked || signInCodes.includes(error.hepos_code)) {
+      return `Your hepos sign-in has ended. Run /login ${gateway.profile.provider}.${request}`;
+    }
+
+    // Another reason, such as two different credentials: the Gateway says what to do.
+    return message === "" ? undefined : `${message}${request}`;
+  }
 
   const fallback =
     status === "402"
       ? "This workspace is out of credits. Ask a workspace owner or admin to add some."
       : "You are out of budget in this workspace. Wait until it resets, or ask a workspace owner or admin to raise it.";
-  const message = typeof error.message === "string" ? error.message.replace(/[\p{Cc}\p{Cf}]/gu, "").slice(0, maxRefusal) : "";
   const page = budgetPage(gateway.profile.gateway);
 
   return `${message || fallback}${page === undefined ? "" : ` Plans & budgets: ${page}`}${request}`;

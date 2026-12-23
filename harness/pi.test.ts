@@ -309,6 +309,12 @@ void test("an ended sign-in and spent money read as sentences, whichever body th
       chat(429, { message: budget, type: "usage_limit_reached", code: "spend_limit_reached", hepos_code: "workspace_budget_reached" }),
       `${budget} ${page}`,
     ],
+    // Signing in again would not help: the Gateway's own words stay.
+    [
+      chat(401, { message: "Send one credential, not two.", hepos_code: "credentials_conflict", request_id: "r1" }),
+      "Send one credential, not two. (request r1)",
+    ],
+    [chat(401, { message: "This request has no sign-in.", hepos_code: "sign_in_required", request_id: "r1" }), ended],
     // A request ID is cleaned and bounded.
     [
       chat(429, { message: budget, hepos_code: "workspace_budget_reached", request_id: `\u001B[31m r) ${"x".repeat(100)}` }),
