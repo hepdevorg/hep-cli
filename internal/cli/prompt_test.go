@@ -1,8 +1,9 @@
 package cli_test
 
 import (
-	"errors"
+	"bytes"
 	"os"
+	"runtime"
 	"strings"
 	"testing"
 	"time"
@@ -91,6 +92,36 @@ func (s *screen) start(f *fixture, args ...string) <-chan int {
 	return done
 }
 
+// ptyWait is how long a terminal test waits for the command to draw or end
+// before it calls the command hung. A command draws within about a second,
+// even with the machine's CPUs saturated; each prompt adds half a second
+// while it waits for the terminal to answer a query the test's terminal
+// never answers. The test machines also stall every process for seconds
+// under memory or disk pressure (Linux PSI "full" stalls), and 10 seconds
+// failed a few times there with nothing drawn at all. 30 seconds still
+// fails a hung command long before go test's own timeout.
+const ptyWait = 30 * time.Second
+
+// hung fails the test with what the terminal showed and the stacks of the
+// commands still running in a terminal, which say where one hangs.
+func (s *screen) hung(format string, args ...any) {
+	s.t.Helper()
+
+	stacks := make([]byte, 1<<20)
+	stacks = stacks[:runtime.Stack(stacks, true)]
+
+	var commands []string
+
+	for _, stack := range bytes.Split(stacks, []byte("\n\n")) {
+		if bytes.Contains(stack, []byte("(*screen).start")) {
+			commands = append(commands, string(stack))
+		}
+	}
+
+	s.t.Fatalf(format+"\n%s\ncommands still running:\n%s", append(args, ansi.Strip(s.seen),
+		strings.Join(commands, "\n\n"))...)
+}
+
 // squash is drawn text without escape sequences or white space, which a
 // renderer may replace with cursor moves.
 func squash(text string) string { return strings.Join(strings.Fields(ansi.Strip(text)), "") }
@@ -101,7 +132,7 @@ func (s *screen) expect(text string) {
 	s.t.Helper()
 
 	want := squash(text)
-	timeout := time.After(10 * time.Second)
+	timeout := time.After(ptyWait)
 
 	for {
 		if at := strings.Index(squash(s.seen)[s.mark:], want); at >= 0 {
@@ -118,7 +149,7 @@ func (s *screen) expect(text string) {
 
 			s.seen += string(chunk)
 		case <-timeout:
-			s.t.Fatalf("the terminal never showed %q:\n%s", text, ansi.Strip(s.seen))
+			s.hung("the terminal never showed %q:", text)
 		}
 	}
 }
@@ -136,7 +167,7 @@ func (s *screen) keys(keys string) {
 func (s *screen) exit(done <-chan int) int {
 	s.t.Helper()
 
-	timeout := time.After(10 * time.Second)
+	timeout := time.After(ptyWait)
 
 	for {
 		select {
@@ -147,7 +178,7 @@ func (s *screen) exit(done <-chan int) int {
 				s.seen += string(chunk)
 			}
 		case <-timeout:
-			s.t.Fatal(errors.New("the command never ended"), ansi.Strip(s.seen))
+			s.hung("the command never ended:")
 		}
 	}
 }
