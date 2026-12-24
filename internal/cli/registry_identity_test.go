@@ -67,6 +67,7 @@ func TestNativeRegistryShowsWhoPublishedIt(t *testing.T) {
 				}),
 				check("repository_replaced", "red", nil),
 				check("rejected_author", "red", nil),
+				check("unmerged_source", "red", map[string]any{"ref": "refs/pull/7/head"}),
 				check("disposable_source", "red", map[string]any{"host": "surge.sh"}),
 				check("disposable_link", "red", map[string]any{"hosts": []string{"surge.sh"}}),
 				check("new_repository", "red", days(1)),
@@ -81,6 +82,8 @@ func TestNativeRegistryShowsWhoPublishedIt(t *testing.T) {
 				"RED FLAG: the owner is acme, but Paperclip (paperclip.ing) publishes as paperclipai.\n" +
 				"RED FLAG: this address now leads to a different repository than the one your workspace approved before.\n" +
 				"RED FLAG: according to hepos's administrators, the owner's account isn't who it says.\n" +
+				"RED FLAG: it comes from a pull request, not from a branch of the repository: its owner may never have " +
+				"accepted it.\n" +
 				"RED FLAG: it is published on surge.sh, where anyone gets an address within minutes.\n" +
 				"RED FLAG: its files link to surge.sh, where anyone gets an address within minutes.\n" +
 				"RED FLAG: the repository was created yesterday.\n" +
@@ -170,6 +173,14 @@ func TestNativeRegistryHeldForItsPublisher(t *testing.T) {
 			"",
 			"hep: The skill pr is waiting for review in hepos Registry; hepos's administrators found that its owner's " +
 				"account isn't who it says. Ask a workspace owner or admin to review it there, then run this command again.\n",
+			7,
+		},
+		{
+			"unmerged_source",
+			"refs/pull/7/head",
+			"hep: The skill pr is waiting for review in hepos Registry; it comes from a pull request, not from a branch " +
+				"of the repository (refs/pull/7/head). Ask a workspace owner or admin to review it there, then run this " +
+				"command again.\n",
 			7,
 		},
 		{
