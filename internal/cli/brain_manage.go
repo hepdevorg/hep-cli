@@ -533,5 +533,5 @@ func printBrainItemExtra(out io.Writer, extra brainItemExtra) error {
 
 // errBrainVaultPath is a path outside every scope, which no Brain entry has.
 var errBrainVaultPath = exit.New(exit.Usage, "a Brain path starts with its scope: /me, /company, or "+
-	"/divisions, /teams, /projects or /people and a name, such as /me/learnings/note.md or "+
+	"/divisions, /teams, /projects or /people and a name in lower case, such as /me/learnings/note.md or "+
 	"/projects/checkout/decisions/0001-retries.md")
