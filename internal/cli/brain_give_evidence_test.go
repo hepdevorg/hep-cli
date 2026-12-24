@@ -33,7 +33,8 @@ func TestBrainGiveEvidenceSendsItAsGiven(t *testing.T) {
 	})
 
 	out, _ := brainExecute(t, env, giveEvidenceInput, exit.OK, "give-evidence", "--stdin")
-	if !strings.Contains(out, "Brain recorded your evidence for "+searchID+" (revision 3); it now has 2 pieces.") ||
+	if !strings.Contains(out, "Brain recorded your evidence for "+searchID+" (revision 3); its current text now "+
+		"has 2 pieces.") ||
 		!strings.Contains(out, "hep never decides") {
 		t.Errorf("out=%s", out)
 	}
@@ -77,7 +78,10 @@ func TestBrainGiveEvidenceRefusals(t *testing.T) {
 			"no shared entry with that item_id that you can read, or this Brain can't take evidence",
 		},
 		{"older Brain 405", `{"status":405,"code":"not_found"}`, http.StatusMethodNotAllowed, exit.Blocked, "can't take evidence for a waiting entry yet"},
-		{"no longer waits", `{"code":"invalid_transition"}`, http.StatusConflict, exit.Conflict, "would take it past 32"},
+		{
+			"no longer waits", `{"code":"invalid_transition","detail":"You gave 16 of 16."}`, http.StatusConflict,
+			exit.Conflict, "16 from one person for one text of an entry, 32 in all",
+		},
 		{"moved", `{"code":"stale_revision"}`, http.StatusConflict, exit.Conflict, "changed since you read it"},
 		{
 			"cites itself", `{"code":"invalid_evidence","problems":[{"field":"evidence[0].ref","message":"x"}]}`,

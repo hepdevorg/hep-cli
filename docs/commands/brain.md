@@ -191,11 +191,12 @@ lists up to three rejected entries that read alike; they refuse nothing.
 Uses accept a shared entry only once somebody gave evidence for it. To back an
 entry that waits, pipe `item_id`, the `revision` you read, `session_id`,
 `harness`, `model` and one to eight pieces of `evidence` to
-`hep brain give-evidence --stdin`. hep says how many pieces the entry has now
-(at most 32); `--json` prints Brain's answer. Evidence is no use and no vote:
-people decide in the Brain console. Brain refuses a piece the entry already
-has or one that cites the entry itself (exit 2), an entry that no longer waits
-or that these pieces would take past 32 (exit 4), and something unsafe in the
+`hep brain give-evidence --stdin`. hep says how many pieces the entry's
+current text has now; `--json` prints Brain's answer. Evidence is no use and no
+vote: people decide in the Brain console. Brain refuses a piece the entry
+already has or one that cites the entry itself (exit 2), an entry that no
+longer waits, more than 16 pieces from one person for one text of an entry or
+more than 32 in all (exit 4), and something unsafe in the
 evidence, harness or model (exit 2). An entry that's personal or that you
 can't read exits 3; so does a Brain that can't take evidence yet, since Brain
 answers both alike. A stopped Brain exits 6. When the answer is lost, give the

@@ -98,9 +98,10 @@ func (c *brainCommands) giveEvidence() *cobra.Command {
 				pieces = "1 piece"
 			}
 
-			_, err = fmt.Fprintf(cmd.OutOrStdout(), "Brain recorded your evidence for %s (revision %d); it now has "+
-				"%s. People decide in the Brain console; hep never decides.\n", answer.ItemID, answer.Revision,
-				pieces)
+			// brains#103: the count covers the entry's current text only.
+			_, err = fmt.Fprintf(cmd.OutOrStdout(), "Brain recorded your evidence for %s (revision %d); its current "+
+				"text now has %s. People decide in the Brain console; hep never decides.\n", answer.ItemID,
+				answer.Revision, pieces)
 
 			return err
 		},
@@ -138,8 +139,10 @@ func giveEvidenceRefusal(err error, env string) error {
 		return exit.New(exit.Usage, "Brain found something unsafe in the evidence, harness or model, and nothing "+
 			"was saved; remove it and give the evidence again")
 	case problem.Code == "invalid_transition":
-		return exit.New(exit.Conflict, "the entry doesn't wait any more, or these pieces would take it past 32 "+
-			"pieces of evidence, and nothing was saved")
+		// brains#103: one person gives at most 16 pieces for one text of an
+		// entry, and an entry takes 32 in all.
+		return exit.New(exit.Conflict, "the entry doesn't wait any more, or these pieces would pass what Brain "+
+			"takes (16 from one person for one text of an entry, 32 in all), and nothing was saved")
 	case problem.Code == "invalid_evidence":
 		refused := errBrainEvidence(problem)
 
