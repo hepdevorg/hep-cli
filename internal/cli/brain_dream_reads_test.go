@@ -556,10 +556,9 @@ func TestBrainDreamIncompleteEstimateStopsTheRun(t *testing.T) {
 }
 
 // brains#100: after failed calls a plan supposes the worst, so its entries
-// are a floor and can be 0 while its calls only find the cause. Such a run
-// still starts; a run can also check more than it planned. Review of
-// hep-cli#221: a plan is a careful guess, neither floor nor ceiling, and a
-// plan of only company entries is no failure and runs.
+// can be 0 while its calls only find the cause; such a run still starts. A
+// plan is a careful guess, neither floor nor ceiling (a run can check more
+// or fewer), and a plan of only company entries is no failure and runs.
 func TestBrainDreamPlansAreACarefulGuess(t *testing.T) {
 	t.Parallel()
 
