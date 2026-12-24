@@ -49,7 +49,11 @@ type brainImportRequest struct {
 	Revision string               `json:"revision,omitempty"`
 	Mappings []brainImportMapping `json:"mappings"`
 	Files    []brainImportFile    `json:"files"`
-	bytes    int
+	// Seen are the heads of the entries this import may replace.
+	Seen  []string `json:"seen,omitempty"`
+	bytes int
+	// folder is where a local vault is; Brain only gets its name.
+	folder string
 }
 
 var errBrainImportLimit = exit.New(
@@ -61,7 +65,10 @@ func (c *brainCommands) imports() *cobra.Command {
 	group := brainGroup("import", "Import Markdown with explicit Brain scope mapping")
 
 	for _, kind := range []string{"obsidian", "repo", "adr"} {
-		var mapFile, dir, scope string
+		var (
+			mapFile, dir, scope string
+			matches             []string
+		)
 
 		cmd := &cobra.Command{
 			Use: kind + " <source>", Args: brainArgs(1, 1),
@@ -82,10 +89,18 @@ func (c *brainCommands) imports() *cobra.Command {
 					return exit.New(exit.Usage, "provide --map; ADR imports can instead use --dir and --scope together")
 				}
 
-				return c.runImport(cmd, kind, args[0], mapping)
+				stated, err := brainImportStated(matches)
+				if err != nil {
+					return err
+				}
+
+				return c.runImport(cmd, kind, args[0], mapping, stated)
 			},
 		}
 		cmd.Flags().StringVar(&mapFile, "map", "", "YAML mappings from source directories to Brain scopes")
+
+		cmd.Flags().StringArrayVar(&matches, "if-match", nil, "Replace an entry at the revision you read: its ETag or "+
+			"head from `hep brain show`. Repeat it for each entry")
 
 		if kind == "adr" {
 			cmd.Flags().StringVar(&dir, "dir", "", "Repository directory containing decisions")
@@ -230,7 +245,7 @@ func (req *brainImportRequest) obsidian(source string) error {
 		return errBrainPath
 	}
 
-	req.Source = filepath.Base(abs)
+	req.Source, req.folder = filepath.Base(abs), abs
 	if !validBrainImportPath(req.Source) || req.Source == "." || len(req.Source) > 100 {
 		return exit.New(exit.Usage, "provide a local Obsidian directory with a valid vault name")
 	}
@@ -284,7 +299,9 @@ func (req *brainImportRequest) obsidian(source string) error {
 	})
 }
 
-func (c *brainCommands) runImport(cmd *cobra.Command, kind, source string, mappings []brainImportMapping) error {
+func (c *brainCommands) runImport(
+	cmd *cobra.Command, kind, source string, mappings []brainImportMapping, stated []string,
+) error {
 	if len(mappings) == 0 || len(mappings) > brainImportFiles {
 		return exit.New(exit.Usage, "provide between 1 and 256 explicit Brain import mappings")
 	}
@@ -321,6 +338,16 @@ func (c *brainCommands) runImport(cmd *cobra.Command, kind, source string, mappi
 		return exit.New(exit.NotFound, "no Markdown matched the Brain import map")
 	}
 
+	run, err := c.run(cmd)
+	if err != nil {
+		return err
+	}
+
+	// An import replaces what this machine imported last, or what its author read.
+	headsPath := run.importHeadsPath(c.env, &request)
+	heads := readBrainImportHeads(headsPath)
+	request.Seen = heads.seen(request.Files, stated)
+
 	body, err := sonic.Marshal(request)
 	if err != nil {
 		return err
@@ -330,18 +357,9 @@ func (c *brainCommands) runImport(cmd *cobra.Command, kind, source string, mappi
 		return errBrainImportLimit
 	}
 
-	run, err := c.run(cmd)
+	res, err := run.jsonExchange(cmd.Context(), http.MethodPost, "/v1/imports", body)
 	if err != nil {
-		return err
-	}
-
-	res, err := run.jsonRequest(cmd.Context(), http.MethodPost, "/v1/imports", body)
-	if err != nil {
-		return err
-	}
-
-	if jsonOutput(cmd) {
-		return printJSON(cmd, res.Body)
+		return brainImportError(err, run.profile.Name)
 	}
 
 	var receipt struct {
@@ -354,10 +372,24 @@ func (c *brainCommands) runImport(cmd *cobra.Command, kind, source string, mappi
 		Unresolved int    `json:"unresolved"`
 		// Withdrawn are entries withdrawn, replaced or expired earlier at
 		// paths this import created new ones at.
-		Withdrawn []string `json:"withdrawn"`
+		Withdrawn []string        `json:"withdrawn"`
+		Entries   []brainImported `json:"entries"`
 	}
 	if sonic.Unmarshal(res.Body, &receipt) != nil || !brainclient.ValidID(receipt.ID) {
 		return brainclient.ErrResponse
+	}
+
+	// The import is done: what follows can only cost the next one a question.
+	if len(receipt.Entries) > 0 && (!heads.record(request.Files, receipt.Entries) || heads.save(headsPath) != nil) {
+		fmt.Fprintln(
+			cmd.ErrOrStderr(),
+			"hep couldn't note which versions this import wrote. The next import of a changed "+
+				"file will ask you to read its entry first.",
+		)
+	}
+
+	if jsonOutput(cmd) {
+		return printJSON(cmd, res.Body)
 	}
 
 	out := bufio.NewWriter(cmd.OutOrStdout())

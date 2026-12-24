@@ -37,6 +37,10 @@ type Problem struct {
 	// Withdrawn is the entry a `withdrawn` refusal names, unvalidated; Brain's
 	// detail text is never kept.
 	Withdrawn *ProblemEntry `json:"-"`
+	// Entries are the entries a `revision_required` or `stale_revision` refusal
+	// names, unvalidated; EntriesUnlisted counts those past maxProblemEntries.
+	Entries         []ProblemEntry `json:"-"`
+	EntriesUnlisted int            `json:"-"`
 	// Files are the file names a `file_taken` refusal names, unvalidated;
 	// FilesUnlisted counts those past maxTakenFiles.
 	Files         []TakenFile `json:"-"`
@@ -72,6 +76,9 @@ type TakenFile struct {
 // maxTakenFiles bounds how many taken files hep names: an entry names at most
 // 32 files.
 const maxTakenFiles = 32
+
+// maxProblemEntries bounds how many entries of a refused import hep names.
+const maxProblemEntries = 50
 
 // ProblemEntry is an entry a refusal names, as Brain sent it.
 type ProblemEntry struct {
@@ -363,7 +370,8 @@ func (c *Client) exchange(
 			}
 
 			switch problem.Code {
-			case "withdrawn", "file_taken", "invalid_evidence", "evidence_required", "rejected":
+			case "withdrawn", "file_taken", "invalid_evidence", "evidence_required", "rejected",
+				"revision_required", "stale_revision":
 				if sonic.Unmarshal(data, &named) != nil {
 					break
 				}
@@ -372,6 +380,8 @@ func (c *Client) exchange(
 					problem.Withdrawn = &named.Changes[0]
 				}
 
+				problem.Entries = named.Changes[:min(len(named.Changes), maxProblemEntries)]
+				problem.EntriesUnlisted = len(named.Changes) - len(problem.Entries)
 				problem.Files = named.Files[:min(len(named.Files), maxTakenFiles)]
 				problem.FilesUnlisted = len(named.Files) - len(problem.Files)
 				problem.Rejected = named.Rejected
