@@ -108,6 +108,9 @@ type dreamPlan struct {
 		SetAside []dreamSetAside `json:"set_aside"`
 	} `json:"left_by_scope"`
 	CoversPlan bool `json:"covers_plan"`
+	// ProbeCalls are calls that only find out which entry earlier failed
+	// calls are about (brains#100); a Brain without them plans none.
+	ProbeCalls int64 `json:"probe_calls"`
 	// MayTakeMore is nil only from a Brain that doesn't tell, which only
 	// the estimate's reading accepts.
 	MayTakeMore     *bool  `json:"may_take_more"`
@@ -115,7 +118,25 @@ type dreamPlan struct {
 }
 
 type dreamEstimate struct {
-	Levels map[string]*dreamPlan `json:"levels"`
+	Levels          map[string]*dreamPlan `json:"levels"`
+	CompanyWithheld *dreamWithheld        `json:"company_withheld"`
+}
+
+// dreamWithheld is brains#98's company guidance left out of a project's
+// comparison, because dreaming is off or paused for the company. reason is
+// given to owners and admins only.
+type dreamWithheld struct {
+	Reason string `json:"reason"`
+}
+
+func (w *dreamWithheld) text() string {
+	why := map[string]string{"off": "dreaming is off for the company", "paused": "dreaming is paused for the " +
+		"company"}[w.Reason]
+	if why == "" {
+		why = "dreaming isn't on for the company"
+	}
+
+	return "Not compared with company decisions and learnings: " + why + "."
 }
 
 // dreamEstimateRequest is what dream-estimate asks Brain.
@@ -481,8 +502,14 @@ func dreamNotCompared(plan *dreamPlan, queue *dreamQueue, model string) (lines [
 		}
 	}
 
+	if plan.ProbeCalls > 0 {
+		lines = append(lines, fmt.Sprintf("After failed calls Brain plans carefully: %s only find out which "+
+			"entry they were about, and the plan supposes the model takes no larger batches. The run may check "+
+			"more.", dreamCalls(plan.ProbeCalls)))
+	}
+
 	if plan.LeftQueued > 0 {
-		lines = append(lines, dreamEntries(plan.LeftQueued)+" stay queued for a later run.")
+		lines = append(lines, "At most "+dreamEntries(plan.LeftQueued)+" stay queued for a later run.")
 	}
 
 	for _, left := range plan.LeftByScope {
@@ -647,13 +674,18 @@ func printDreamEstimate(
 
 	fmt.Fprintln(w, what)
 
+	if estimate.CompanyWithheld != nil {
+		fmt.Fprintln(w, estimate.CompanyWithheld.text())
+	}
+
 	levels := dreamLevels
 	if only != "" {
 		levels = []string{only}
 	}
 
 	table := tabwriter.NewWriter(w, 0, 0, 2, ' ', tabwriter.AlignRight)
-	fmt.Fprintln(table, "Level\tEntries\tCalls\tUp to calls\tOutput tokens\tInput tokens (estimate)\tLeft queued\t")
+	fmt.Fprintln(table, "Level\tEntries (at least)\tCalls\tUp to calls\tOutput tokens\tInput tokens (estimate)\t"+
+		"Left queued (at most)\t")
 
 	for _, level := range levels {
 		plan := estimate.Levels[level]

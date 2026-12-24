@@ -50,7 +50,16 @@ type dreamSeriesScope struct {
 	SuggestionCount int64           `json:"suggestion_count"`
 	SetAside        []dreamSetAside `json:"set_aside"`
 	AddedSince      int64           `json:"added_since"`
-	Suggestions     []struct {
+	// CompanyWithheld, NotRelated and SuggestionsLeftOut are brains#98's
+	// account of company guidance and suggestions a run left out.
+	CompanyWithheld *dreamWithheld `json:"company_withheld"`
+	NotRelated      *struct {
+		CompanyEntries int64   `json:"company_entries"`
+		EmbeddingModel string  `json:"embedding_model"`
+		Distance       float64 `json:"distance"`
+	} `json:"not_related"`
+	SuggestionsLeftOut int64 `json:"suggestions_left_out"`
+	Suggestions        []struct {
 		RunID  string            `json:"run_id"`
 		Index  int64             `json:"index"`
 		Action string            `json:"action"`
@@ -302,8 +311,10 @@ func printDreamSeriesScope(w io.Writer, scope *dreamSeriesScope, one bool) {
 		suggestions = "1 suggestion"
 	}
 
-	fmt.Fprintf(w, "  %s  %s: checked %s of %s planned entries in %s, %s\n", terminalText(scope.Scope), outcome,
-		grouped(scope.Entries), grouped(scope.Planned), dreamCalls(scope.Calls), suggestions)
+	// A level's last call may hold more than its target, so a run can check
+	// more than it planned: planned is a floor, never a ceiling.
+	fmt.Fprintf(w, "  %s  %s: checked %s (it set out to check at least %s) in %s, %s\n", terminalText(scope.Scope),
+		outcome, dreamEntries(scope.Entries), grouped(scope.Planned), dreamCalls(scope.Calls), suggestions)
 
 	if !one {
 		return
@@ -319,6 +330,24 @@ func printDreamSeriesScope(w io.Writer, scope *dreamSeriesScope, one bool) {
 	for _, left := range scope.SetAside {
 		fmt.Fprintf(w, "    Not checked, still waiting: %s (%s)\n", terminalText(left.Title),
 			dreamWord(dreamSetAsideReasons, left.Reason, "left out"))
+	}
+
+	if scope.CompanyWithheld != nil {
+		fmt.Fprintln(w, "    "+scope.CompanyWithheld.text())
+	}
+
+	if related := scope.NotRelated; related != nil && related.CompanyEntries > 0 {
+		fmt.Fprintf(w, "    %s not compared with the project: their %s embeddings are at least %g from every "+
+			"entry of it.\n", dreamCompanyEntries(related.CompanyEntries), terminalText(related.EmbeddingModel),
+			related.Distance)
+	}
+
+	switch {
+	case scope.SuggestionsLeftOut == 1:
+		fmt.Fprintln(w, "    Brain left out 1 suggestion: it quoted nothing its entries say.")
+	case scope.SuggestionsLeftOut > 1:
+		fmt.Fprintf(w, "    Brain left out %s suggestions: they quoted nothing their entries say.\n",
+			grouped(scope.SuggestionsLeftOut))
 	}
 
 	if scope.AddedSince > 0 {
@@ -343,6 +372,14 @@ func printDreamSeriesScope(w io.Writer, scope *dreamSeriesScope, one bool) {
 			fmt.Fprintf(w, "      The model's reason: %s\n", terminalText(suggestion.Reason))
 		}
 	}
+}
+
+func dreamCompanyEntries(n int64) string {
+	if n == 1 {
+		return "1 company entry"
+	}
+
+	return grouped(n) + " company entries"
 }
 
 func dreamCalls(n int64) string {

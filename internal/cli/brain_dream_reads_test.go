@@ -27,7 +27,7 @@ var dreamQueueAnswer = `{"queue_revision":"r1","can_administer":true,"running_se
 type dreamPlanFixture struct {
 	entries, calls, allowance, maxCalls, maxTokens, input, left int
 	strategy, fingerprint                                       string
-	pairsTooLarge                                               int
+	pairsTooLarge, probes                                       int
 	covers, mayTakeMore, setAside                               bool
 }
 
@@ -43,9 +43,9 @@ func (p dreamPlanFixture) json() string {
 		`"scope_id":%q,"entries":%d,"company_to_check":null,"strategy":%q,"pairs":300,"pairs_too_large":%d,`+
 		`"context_entries":0,"calls":%d,"input_tokens":%d}],"calls":%d,"allowance":%d,"max_calls":%d,`+
 		`"max_output_tokens":%d,"input_tokens":%d,"left_queued":%d,"left_by_scope":%s,"covers_plan":%t,`+
-		`"may_take_more":%t,"plan_fingerprint":%q}`, p.entries, dreamScopeID, p.entries, p.strategy,
-		p.pairsTooLarge, p.calls, p.input, p.calls, p.allowance, p.maxCalls, p.maxTokens, p.input, p.left, left,
-		p.covers, p.mayTakeMore, p.fingerprint)
+		`"may_take_more":%t,"probe_calls":%d,"plan_fingerprint":%q}`, p.entries, dreamScopeID, p.entries,
+		p.strategy, p.pairsTooLarge, p.calls, p.input, p.calls, p.allowance, p.maxCalls, p.maxTokens, p.input,
+		p.left, left, p.covers, p.mayTakeMore, p.probes, p.fingerprint)
 }
 
 var dreamEstimateAnswer = func() string {
@@ -249,8 +249,8 @@ func TestBrainDreamSeries(t *testing.T) {
 		"Why it ended: Brain held back a call because one like it had failed on this model; nothing was paid for it",
 		"Why it ended: it ended before it was complete",
 		"Used 3 of 7 calls; at least 9,000 output tokens",
-		"/projects/checkout  partly done: some calls published, not the whole plan: checked 20 of 40 planned " +
-			"entries in 3 calls, 1 suggestion",
+		"/projects/checkout  partly done: some calls published, not the whole plan: checked 20 entries (it set " +
+			"out to check at least 40) in 3 calls, 1 suggestion",
 		// Review of hep-cli#216: a running run hasn't ended.
 		"4 entries that waited when it started still wait.",
 		"4 entries that waited when it started still waited when it ended.",
@@ -340,7 +340,7 @@ func TestBrainDreamRunWithALevel(t *testing.T) {
 
 	summary := stderr[strings.Index(stderr, "Review your run"):strings.Index(stderr, `Type "start"`)]
 	for _, want := range []string{
-		"medium: checks 40 entries that wait, one call at a time",
+		"medium: checks at least 40 entries that wait, one call at a time",
 		"6 calls, up to 7 with the calls kept for a batch that must be split; about 120,000 input tokens",
 		"Not compared", "nearest entries only", "2 pairs of new entries are never compared",
 		"1 entry that needs more other entries than one call holds",
@@ -552,6 +552,85 @@ func TestBrainDreamIncompleteEstimateStopsTheRun(t *testing.T) {
 	_, stderr, code = d.launch("2\nstart\n", "--level", "medium")
 	if code != int(exit.Failure) || strings.Contains(stderr, "Review your run") || d.creates.Load() != 0 {
 		t.Fatalf("run with an unlisted scope = %d: %s", code, stderr)
+	}
+}
+
+// brains#100: after failed calls a plan supposes the worst, so its entries
+// are a floor and can be 0 while its calls only find the cause. Such a run
+// still starts; a run can also check more than it planned.
+func TestBrainDreamPlansAreAFloor(t *testing.T) {
+	t.Parallel()
+
+	probing := dreamPlanFixture{
+		calls: 3, allowance: 1, maxCalls: 4, maxTokens: 16384, input: 9000, left: 40,
+		strategy: "all_pairs", fingerprint: "p", covers: true, mayTakeMore: true, probes: 3,
+	}.json()
+	estimate := `{"queue_revision":"r1","levels":{"minimum":` + probing + `,"low":` + probing + `,"medium":` +
+		probing + `,"high":` + probing + `,"maximum":` + probing + `}}`
+
+	d := newLevelFixture(t)
+	setString(&d.estimate, estimate)
+	setString(&d.start, "series")
+
+	out, _, code := d.run("", "brain", "dream-estimate", "--level", "low")
+	if code != 0 || !strings.Contains(out, "Entries (at least)") || !strings.Contains(out,
+		"After failed calls Brain plans carefully: 3 calls only find out which entry they were about") ||
+		!strings.Contains(out, "The run may check more.") {
+		t.Fatalf("estimate with probe calls = %d:\n%s", code, out)
+	}
+
+	_, stderr, code := d.launch("2\nstart\n", "--level", "low")
+	if code != 0 || d.creates.Load() != 1 || d.runs.Load() != 1 ||
+		!strings.Contains(stderr, "low: checks at least 0 entries that wait") ||
+		strings.Contains(stderr, "nothing to check") {
+		t.Fatalf("run of probe calls = %d, %d grants: %s", code, d.creates.Load(), stderr)
+	}
+
+	// Planned 25, checked 37: never "37 of 25".
+	setString(&d.series, `{"series":[`+strings.Replace(dreamSeriesItem("complete", "", false),
+		`"planned":40,"entries":20`, `"planned":25,"entries":37`, 1)+`]}`)
+
+	out, _, code = d.run("", "brain", "dream-series")
+	if code != 0 || !strings.Contains(out, "checked 37 entries (it set out to check at least 25)") {
+		t.Fatalf("series that checked more than planned = %d:\n%s", code, out)
+	}
+}
+
+// brains#98: company guidance a project wasn't compared with, and
+// suggestions Brain left out, are said, not dropped.
+func TestBrainDreamSaysWhatCompanyGuidanceWasLeftOut(t *testing.T) {
+	t.Parallel()
+
+	d := newLevelFixture(t)
+	setString(&d.estimate, strings.Replace(dreamEstimateAnswer, `"levels":`,
+		`"company_withheld":{"reason":"paused"},"levels":`, 1))
+	setString(&d.start, "series")
+
+	out, _, code := d.run("", "brain", "dream-estimate")
+	if code != 0 || !strings.Contains(out, "Not compared with company decisions and learnings: dreaming is "+
+		"paused for the company.") {
+		t.Fatalf("estimate = %d:\n%s", code, out)
+	}
+
+	if _, stderr, code := d.launch("2\nstart\n", "--level", "medium"); code != 0 ||
+		!strings.Contains(stderr, "Not compared        Not compared with company decisions and learnings") {
+		t.Fatalf("run summary = %d: %s", code, stderr)
+	}
+
+	setString(&d.series, `{"series":[`+strings.Replace(dreamSeriesItem("complete", "", false),
+		`"added_since":2,`, `"added_since":2,"company_withheld":{},"not_related":{"company_entries":12,`+
+			`"embedding_model":"text-embedding-3-small","distance":0.55},"suggestions_left_out":3,`, 1)+`]}`)
+
+	out, _, code = d.run("", "brain", "dream-series", dreamSeriesID)
+	for _, want := range []string{
+		"Not compared with company decisions and learnings: dreaming isn't on for the company.",
+		"12 company entries not compared with the project: their text-embedding-3-small embeddings are at " +
+			"least 0.55 from every entry of it.",
+		"Brain left out 3 suggestions: they quoted nothing their entries say.",
+	} {
+		if code != 0 || !strings.Contains(out, want) {
+			t.Errorf("series lacks %q (%d):\n%s", want, code, out)
+		}
 	}
 }
 

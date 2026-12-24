@@ -795,7 +795,8 @@ func (l *dreamLaunch) planLevel() error {
 	}
 
 	plan := estimate.Levels[l.options.level]
-	if plan.Entries == 0 || plan.MaxCalls < 1 || len(plan.Scopes) == 0 {
+	// A plan of only probe calls checks at least 0 entries: it still runs.
+	if plan.Entries == 0 && plan.ProbeCalls == 0 || plan.MaxCalls < 1 || len(plan.Scopes) == 0 {
 		return l.nothingToPlan(plan)
 	}
 
@@ -803,6 +804,10 @@ func (l *dreamLaunch) planLevel() error {
 	if !known {
 		return exit.New(exit.Failure, "hepos Brain's queue doesn't list the scope this run would check, so hep "+
 			"can't say what it leaves out. Nothing was started; try again later.")
+	}
+
+	if estimate.CompanyWithheld != nil {
+		lines = append([]string{estimate.CompanyWithheld.text()}, lines...)
 	}
 
 	l.levelPlan, l.notCompared = plan, lines
@@ -949,9 +954,9 @@ func (l *dreamLaunch) summary() {
 	rows := [][2]string{{"Scope", l.options.scope}}
 
 	if plan := l.levelPlan; plan != nil {
-		checks := "checks " + dreamEntries(plan.Entries) + " that wait"
+		checks := "checks at least " + dreamEntries(plan.Entries) + " that wait"
 		if l.options.recheck {
-			checks = "checks again " + dreamEntries(plan.Entries) + " checked longest ago"
+			checks = "checks again at least " + dreamEntries(plan.Entries) + " checked longest ago"
 		}
 
 		planned := fmt.Sprintf("%s calls, up to %s with the calls kept for a batch that must be split; about %s "+

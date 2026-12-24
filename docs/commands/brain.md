@@ -390,10 +390,15 @@ more other entries than one call holds), and which are too long for a model.
 Any workspace member can read it.
 
 `hep brain dream-estimate` shows, for each coverage level (`minimum`, `low`,
-`medium`, `high`, `maximum`), how many queued entries a run would check, its
-calls (and the most it may make, with the calls kept for splitting a batch),
-output tokens, an estimate of input tokens, and what stays queued. Below the
-table, hep says what each level doesn't compare: entries compared only with
+`medium`, `high`, `maximum`), at least how many queued entries a run would
+check, its calls (and the most it may make, with the calls kept for splitting a
+batch), output tokens, an estimate of input tokens, and at most what stays
+queued. The entries are a floor: a level's last call may hold more, and after
+failed calls Brain plans carefully, so a plan can show few entries, or none,
+while some of its calls only find out which entry the failures were about; the
+run then checks as many as it can within its cap. Below the table, hep says
+what each level doesn't compare: company decisions and learnings left out
+because dreaming is off or paused for the company, entries compared only with
 their nearest ones, pairs of new entries never compared, entries too long for
 the `--model` you name, entries no run can check, a level that needs more calls
 than one run may make, and a plan that may take more calls than it shows (a
@@ -405,10 +410,13 @@ and admins can read it.
 `hep brain dream-series` lists runs of several calls in the scopes you can read
 (those in progress first; `--scope`, `--limit` and `--before` as for history),
 with each run's outcome, why it ended, its calls and output tokens, and what
-each scope checked. Give a series ID, or `--operation` with the operation ID
+each scope checked, next to at least how many it set out to check (it can
+check more). Give a series ID, or `--operation` with the operation ID
 `dream-run` printed, to read one run whole: the pairs it compared, the entries
-it left out and why, entries added while it ran, calls that published nothing,
-and its suggestions. Suggestions are model output, not evidence.
+it left out and why, company entries it didn't compare with the project (and
+why), entries added while it ran, calls that published nothing, suggestions
+Brain didn't keep because they quoted nothing their entries say, and its
+suggestions. Suggestions are model output, not evidence.
 
 ### Runs on your own connection
 
