@@ -77,6 +77,10 @@ func (c *brainCommands) runLifecycle(cmd *cobra.Command, request brainLifecycle)
 		if !brainclient.ValidPath(request.target) {
 			return exit.New(exit.Usage, "provide an absolute Brain vault path")
 		}
+
+		if !brainclient.ValidVaultPath(request.target) {
+			return errBrainVaultPath
+		}
 	}
 
 	// Never act on whatever is current: a script states the revision, and a

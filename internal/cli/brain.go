@@ -429,6 +429,10 @@ func brainPathArgs(cmd *cobra.Command, args []string) error {
 		return exit.New(exit.Usage, "provide one absolute Brain vault path, such as /me/learnings/note.md")
 	}
 
+	if !brainclient.ValidVaultPath(args[0]) {
+		return errBrainVaultPath
+	}
+
 	return nil
 }
 

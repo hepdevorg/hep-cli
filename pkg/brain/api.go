@@ -22,7 +22,12 @@ var (
 	idRE          = regexp.MustCompile(`^` + idPattern + `$`)
 	projectSlugRE = regexp.MustCompile(`^` + projectSlugPattern + `$`)
 	scopeRE       = regexp.MustCompile(`^/` + scopePattern + `$`)
+	vaultRE       = regexp.MustCompile(`^/` + scopePattern + `(?:/|$)`)
 )
+
+// ValidVaultPath reports whether path is a vault path Brain can have: a
+// ValidPath under a scope, such as /me/learnings/note.md.
+func ValidVaultPath(path string) bool { return ValidPath(path) && vaultRE.MatchString(path) }
 
 // ValidID reports whether id is a canonical UUID path segment.
 func ValidID(id string) bool { return idRE.MatchString(id) }
