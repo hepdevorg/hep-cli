@@ -689,7 +689,7 @@ hep brain export --scope /me --format obsidian --output my-vault
 - `adr`: decisions only, each with its title as heading and a `Status:` line.
 
 Markdown files go to the `--output` directory (default `brain-export`), which must not exist yet.
-Each path exports the entry in force, or the newest provisional one when none is; proposed
+Each path exports the entry in force, or the current provisional one when none is; proposed
 changes are left out and counted on stderr. A failed export leaves no output.
 
 ## Import Markdown
@@ -725,6 +725,19 @@ Git, a submodule) in a mapped directory is refused. One import takes up to 256 f
 hep exits 3 when nothing matches. It prints how many entries were created, updated, proposed,
 duplicate, skipped and unresolved, and lists any withdrawn, replaced or expired entries whose
 paths were reused, so you can check them with `hep brain show ID`. `--json` prints the response.
+
+An import never replaces an entry you haven't seen. Every entry it writes over, it names at the version
+you know, and Brain refuses the whole import if one of them changed:
+
+- hep remembers, on this machine, the versions its last import of a source wrote, in
+  `~/.local/state/hep/brain/imports`. It keeps file names, entry IDs and version tags, no text. So
+  importing a changed file again replaces what you imported before.
+- If someone edited or withdrew the entry since, another machine imported the same note, or hep has no
+  notes of it, hep exits 4, imports nothing and lists up to 50 entries. Read each with `hep brain show`,
+  then import again with `--if-match` and the ETag it prints. Repeat `--if-match` for each entry.
+
+An older hep doesn't state versions. Brain takes its imports of new entries, but refuses to replace any:
+"Brain needs to know which revision you read". Update hep to go on.
 
 ## Call the Brain API
 
