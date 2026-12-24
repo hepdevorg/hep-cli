@@ -67,6 +67,9 @@ type dreamQueueScope struct {
 	Blocked        []dreamBlocked    `json:"blocked"`
 	LastCheckedAt  *string           `json:"last_checked_at"`
 	SetAsideModels []dreamModelCount `json:"set_aside_models"`
+	// RunningSeriesID is the run of several calls in progress there
+	// (brains#101).
+	RunningSeriesID *string `json:"running_series_id"`
 }
 
 // dreamQueue is Brain's answer to dream-queue: what waits in the scopes the
@@ -79,7 +82,15 @@ type dreamQueue struct {
 }
 
 type dreamPlanScope struct {
-	Scope         string `json:"scope"`
+	Scope   string `json:"scope"`
+	Entries int64  `json:"entries"`
+	// CompanyToCheck is the company entries to compare with this project;
+	// nil from a Brain that doesn't say.
+	CompanyToCheck *int64 `json:"company_to_check"`
+	// Calls is 0 when earlier calls already compared what waits (entries
+	// then counts them), or when no call is left for the scope: a run then
+	// reaches it only if calls are left after every planned one.
+	Calls         int64  `json:"calls"`
 	Strategy      string `json:"strategy"`
 	Pairs         int64  `json:"pairs"`
 	PairsTooLarge int64  `json:"pairs_too_large"`
@@ -88,6 +99,9 @@ type dreamPlanScope struct {
 	// send to the model as guidance, as the company is now (brains#98); nil
 	// from a Brain without it.
 	ContextEntriesAtMost *int64 `json:"context_entries_at_most"`
+	// ModelLimit: the requested model takes this scope only in many small
+	// calls (brains#104).
+	ModelLimit *dreamModelSize `json:"model_limit"`
 }
 
 // companyText says what company decisions and learnings may go to the model
@@ -147,6 +161,8 @@ type dreamPlan struct {
 		Scope    string          `json:"scope"`
 		Left     int64           `json:"left"`
 		SetAside []dreamSetAside `json:"set_aside"`
+		// ModelTooSmall: no run on the requested model takes this scope.
+		ModelTooSmall *dreamModelSize `json:"model_too_small"`
 	} `json:"left_by_scope"`
 	CoversPlan bool `json:"covers_plan"`
 	// ProbeCalls are calls that only find out which entry earlier failed
@@ -161,6 +177,67 @@ type dreamPlan struct {
 type dreamEstimate struct {
 	Levels          map[string]*dreamPlan `json:"levels"`
 	CompanyWithheld *dreamWithheld        `json:"company_withheld"`
+	// PassedOver is nil from a Brain before runs over several scopes
+	// (brains#101).
+	PassedOver *dreamPassedOver `json:"passed_over"`
+}
+
+// dreamPassedOver are scopes every level leaves out, because a run is in
+// progress there.
+type dreamPassedOver []struct {
+	Scope  string `json:"scope"`
+	Reason string `json:"reason"`
+}
+
+func (p *dreamPassedOver) lines() []string {
+	if p == nil {
+		return nil
+	}
+
+	lines := make([]string, 0, len(*p))
+
+	for _, passed := range *p {
+		why := "Brain left it out"
+		if passed.Reason == "in_progress" {
+			why = "a run is in progress there"
+		}
+
+		lines = append(lines, terminalText(passed.Scope)+": "+why+".")
+	}
+
+	return lines
+}
+
+// dreamModelSize is how a model fared with a scope (brains#104): the most
+// entries it answered in one call, not an exact limit.
+type dreamModelSize struct {
+	EntriesAtOnce int64  `json:"entries_at_once"`
+	CallsAtLeast  *int64 `json:"calls_at_least"`
+}
+
+func (s *dreamModelSize) text(model string) string {
+	calls := "it can't take two entries at once"
+	if s.CallsAtLeast != nil {
+		calls = "finishing it takes at least " + dreamCalls(*s.CallsAtLeast) + ", over as many runs as that needs"
+	}
+
+	return terminalText(model) + " answered at most " + dreamEntries(s.EntriesAtOnce) + " at once; " + calls
+}
+
+// modelLimits are the scopes the model takes only in many small calls, by
+// a run of at most calls; starting the run with them shown is the
+// permission to make them.
+func (p *dreamPlan) modelLimits(model string, calls int64) []string {
+	var lines []string
+
+	for _, scope := range p.Scopes {
+		if scope.ModelLimit != nil {
+			lines = append(lines, fmt.Sprintf("%s: many small calls: %s. The run makes at most %s; "+
+				"starting it allows them.", terminalText(scope.Scope), scope.ModelLimit.text(model), dreamCalls(calls)))
+		}
+	}
+
+	return lines
 }
 
 // dreamWithheld is brains#98's company guidance left out of a project's
@@ -185,6 +262,10 @@ type dreamEstimateRequest struct {
 	Scope   string `json:"scope,omitempty"`
 	Recheck bool   `json:"recheck,omitempty"`
 	Model   string `json:"model,omitempty"`
+	// ModelMaxOutputTokens goes with Model when hep knows the limit, the
+	// value dream-run sends: without it the estimate misses failures of a
+	// model whose own limit is low.
+	ModelMaxOutputTokens *int64 `json:"model_max_output_tokens,omitempty"`
 }
 
 // readDreamQueue reads dream-queue; reading it stores and starts nothing.
@@ -215,6 +296,17 @@ func readDreamEstimate(
 	}
 
 	res, err := run.jsonExchange(cmd.Context(), http.MethodPost, "/v1/dream-estimate", body)
+
+	// A Brain from before model_max_output_tokens refuses the whole body as
+	// invalid_request; hep sends the field only in range, so it is the
+	// field it doesn't take. That Brain plans without the limit anyway.
+	if problem, ok := errors.AsType[*brainclient.Problem](err); ok && request.ModelMaxOutputTokens != nil &&
+		problem.Status == http.StatusBadRequest && problem.Code == "invalid_request" {
+		request.ModelMaxOutputTokens = nil
+
+		return readDreamEstimate(cmd, run, request, strict)
+	}
+
 	if err != nil {
 		return nil, nil, dreamEstimateError(err, run, request)
 	}
@@ -472,6 +564,10 @@ func printDreamQueue(w io.Writer, queue *dreamQueue) error {
 		}
 
 		fmt.Fprintf(w, "  Last checked: %s\n", last)
+
+		if id := scope.RunningSeriesID; id != nil && brainclient.ValidID(*id) {
+			fmt.Fprintf(w, "  A run is in progress here: `hep brain dream-series %s`\n", *id)
+		}
 	}
 
 	if len(queue.Scopes) > 1 {
@@ -514,7 +610,18 @@ func (p *dreamPlan) companyToCheck() int64 {
 func (p *dreamPlan) planned() string {
 	text := "plans to check " + dreamEntries(p.Entries)
 	if company := p.companyToCheck(); company > 0 {
+		projects := 0
+
+		for _, scope := range p.Scopes {
+			if scope.Scope != "/company" {
+				projects++
+			}
+		}
+
 		text += " and compare " + dreamCompanyEntries(company) + " with the project"
+		if projects > 1 {
+			text += "s"
+		}
 	}
 
 	return text + "; it may check more or fewer"
@@ -588,6 +695,11 @@ func dreamNotCompared(plan *dreamPlan, queue *dreamQueue, model string) (lines [
 		if len(left.SetAside) > 0 {
 			lines = append(lines, fmt.Sprintf("%s: %s of them are too long to check on %s; another model can "+
 				"check them.", terminalText(left.Scope), grouped(int64(len(left.SetAside))), terminalText(model)))
+		}
+
+		if left.ModelTooSmall != nil {
+			lines = append(lines, terminalText(left.Scope)+": no run on this model takes it: "+
+				left.ModelTooSmall.text(model)+". Another model may.")
 		}
 	}
 
@@ -750,6 +862,10 @@ func printDreamEstimate(
 		fmt.Fprintln(w, estimate.CompanyWithheld.text())
 	}
 
+	for _, line := range estimate.PassedOver.lines() {
+		fmt.Fprintln(w, "Left out of every level: "+line)
+	}
+
 	levels := dreamLevels
 	if only != "" {
 		levels = []string{only}
@@ -795,6 +911,10 @@ func printDreamEstimate(
 			fmt.Fprintf(w, "\nCompany text at %s: %s\n", level, text)
 		}
 
+		for _, line := range plan.modelLimits(request.Model, min(plan.MaxCalls, dreamLevelMaxCalls)) {
+			fmt.Fprintf(w, "\nSmall calls at %s: %s\n", level, line)
+		}
+
 		lines, _ := dreamNotCompared(plan, queue, request.Model)
 		if len(lines) == 0 {
 			fmt.Fprintf(w, "\n%s compares every pair it plans.\n", level)
@@ -809,18 +929,20 @@ func printDreamEstimate(
 		}
 	}
 
-	scope := "SCOPE"
-	if request.Scope != "" {
-		scope = request.Scope
-	}
-
 	level := "LEVEL"
 	if only != "" {
 		level = only
 	}
 
+	// Without --scope the estimate planned every scope, as dream-run
+	// without --scope does.
+	start := "hep brain dream-run --level " + level
+	if request.Scope != "" {
+		start = "hep brain dream-run --scope " + request.Scope + " --level " + level
+	}
+
 	_, err := fmt.Fprintf(w, "\nReading the estimate spends nothing. To start a run on your own connection: "+
-		"`hep brain dream-run --scope %s --level %s`.\n", scope, level)
+		"`%s`.\n", start)
 
 	return err
 }

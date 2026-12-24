@@ -75,7 +75,7 @@ type dreamFixture struct {
 	stop atomic.Pointer[string]
 	// queue, estimate and series answer dream-queue, dream-estimate and
 	// dream-series: JSON, or a status and problem code.
-	queue, estimate, series atomic.Pointer[string]
+	queue, estimate, series, defaults atomic.Pointer[string]
 	// listState, when set, is the state of the grant the listing answers,
 	// even after a lost creation.
 	listState atomic.Pointer[string]
@@ -91,7 +91,14 @@ type dreamFixture struct {
 	brain, gateway, accounts                              atomic.Int64
 	runs, creates, lists, revokes, stops                  atomic.Int64
 	runBody, createBody, listOperation, revoked, stopBody atomic.Pointer[string]
-	estimateBody, seriesBody                              atomic.Pointer[string]
+	estimateBody, seriesBody, defaultsBody                atomic.Pointer[string]
+	// grantOperation is the operation of the grant a listing without an
+	// operation filter answers.
+	grantOperation atomic.Pointer[string]
+	// estimateWithoutLimit is a Brain whose dream-estimate doesn't take
+	// model_max_output_tokens; estimates counts its estimate requests.
+	estimateWithoutLimit atomic.Bool
+	estimates            atomic.Int64
 }
 
 func setString(p *atomic.Pointer[string], value string) { p.Store(&value) }
@@ -206,13 +213,26 @@ func newDreamFixture(t *testing.T) *dreamFixture {
 			if mode := loadString(&d.stop); !dreamProblem(w, mode) {
 				fmt.Fprintf(w, `{"state":%q}`, mode)
 			}
-		case "POST /v1/dream-queue", "POST /v1/dream-estimate", "POST /v1/dream-series":
+		case "POST /v1/dream-queue", "POST /v1/dream-estimate", "POST /v1/dream-series", "POST /v1/dream-defaults":
 			answer := map[string]*atomic.Pointer[string]{
 				"/v1/dream-queue": &d.queue, "/v1/dream-estimate": &d.estimate, "/v1/dream-series": &d.series,
+				"/v1/dream-defaults": &d.defaults,
 			}[r.URL.Path]
+
+			if r.URL.Path == "/v1/dream-defaults" {
+				setString(&d.defaultsBody, string(body))
+			}
 
 			if r.URL.Path == "/v1/dream-estimate" {
 				setString(&d.estimateBody, string(body))
+				d.estimates.Add(1)
+
+				// A Brain from before the field refuses the whole body.
+				if d.estimateWithoutLimit.Load() && strings.Contains(string(body), "model_max_output_tokens") {
+					dreamProblem(w, "400 invalid_request")
+
+					return
+				}
 			}
 
 			if r.URL.Path == "/v1/dream-series" {
@@ -319,6 +339,10 @@ func newDreamFixture(t *testing.T) *dreamFixture {
 
 			operation := r.URL.Query().Get("operation")
 			setString(&d.listOperation, operation)
+
+			if operation == "" {
+				operation = loadString(&d.grantOperation)
+			}
 
 			if dreamProblem(w, loadString(&d.list)) {
 				return

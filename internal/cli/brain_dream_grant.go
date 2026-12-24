@@ -78,10 +78,13 @@ func (c *brainCommands) dreamRun() *cobra.Command {
 			"With --level (minimum, low, medium, high or maximum), the run checks what `hep brain " +
 			"dream-estimate` plans for that level, a call at a time, up to 32 calls. hep shows the plan's calls, " +
 			"tokens and what it doesn't compare before you type `start`; --max-calls and --max-output-tokens " +
-			"can only lower its cap. --recheck checks again what was checked longest ago, when nothing waits.",
+			"can only lower its cap. --recheck checks again what was checked longest ago, when nothing waits. " +
+			"Leave out --scope to run over every scope the estimate plans at that level, taking turns on one " +
+			"cap; stop such a run with `hep brain dream-stop OPERATION_ID`.",
 		Example: "  hep brain dream-run --scope /projects/checkout\n" +
 			"  hep brain dream-run --scope /company --connection ID --model openai/gpt-5.5 --max-calls 4\n" +
-			"  hep brain dream-run --scope /projects/checkout --level medium",
+			"  hep brain dream-run --scope /projects/checkout --level medium\n" +
+			"  hep brain dream-run --level medium",
 		Args: noArgs,
 		RunE: func(cmd *cobra.Command, _ []string) error {
 			flags := cmd.Flags()
@@ -149,8 +152,11 @@ func (c *brainCommands) dreamRun() *cobra.Command {
 }
 
 func (o *dreamGrantOptions) validate(flags *pflag.FlagSet) error {
-	if !validDreamScope(o.scope) {
-		return exit.New(exit.Usage, "provide --scope /company or a project scope, such as /projects/checkout")
+	// A run with a level may leave out --scope: it checks every scope its
+	// estimate plans (brains#101).
+	if (o.scope != "" || o.level == "") && !validDreamScope(o.scope) {
+		return exit.New(exit.Usage, "provide --scope /company or a project scope, such as /projects/checkout, or "+
+			"--level alone for every scope its estimate plans")
 	}
 
 	if flags.Changed("connection") && uuid.Validate(o.connection) != nil {
@@ -242,6 +248,69 @@ type dreamLaunch struct {
 	queue       *dreamQueue
 	notCompared []string
 	lowered     bool
+	passedOver  *dreamPassedOver
+	// policies are the planned scopes' settings, in plan order, for a run
+	// without --scope.
+	policies []dreamPolicyView
+	// modelOutput is the chosen model's output limit to send Brain; nil
+	// when Gateway doesn't list one.
+	modelOutput *int64
+}
+
+// where names what the run would check, for messages.
+func (l *dreamLaunch) where() string {
+	if l.options.scope != "" {
+		return l.options.scope
+	}
+
+	return "the scopes you can read"
+}
+
+// scopeRows say what the run plans in each scope, in their turn: each gets
+// its planned calls before any gets more, and one without calls planned is
+// reached only if calls are left after every planned one.
+func (l *dreamLaunch) scopeRows() [][2]string {
+	rows := [][2]string{{"Scopes", "Taking turns, one call at a time, on one cap; each gets its planned calls " +
+		"before any gets more."}}
+
+	var later []string
+
+	for _, scope := range l.levelPlan.Scopes {
+		what := dreamEntries(scope.Entries)
+		if scope.CompanyToCheck != nil && *scope.CompanyToCheck > 0 {
+			what += " and " + dreamCompanyEntries(*scope.CompanyToCheck)
+		}
+
+		switch {
+		case scope.Calls > 0:
+			rows = append(rows, [2]string{"", fmt.Sprintf("  %s: %s, %s", terminalText(scope.Scope), what,
+				dreamCalls(scope.Calls))})
+		case scope.Entries > 0 || scope.CompanyToCheck != nil && *scope.CompanyToCheck > 0:
+			rows = append(rows, [2]string{"", fmt.Sprintf("  %s: %s already compared by earlier calls; no call",
+				terminalText(scope.Scope), what)})
+		default:
+			later = append(later, terminalText(scope.Scope))
+		}
+	}
+
+	if len(later) > 0 {
+		rows = append(rows, [2]string{"If calls are left", strings.Join(later, ", ")})
+	}
+
+	return rows
+}
+
+// grantScope is the scope part of the grant's operation: the scope's ID for
+// one scope, workspace for several (brains#101).
+func (l *dreamLaunch) grantScope() string {
+	switch {
+	case l.levelPlan != nil && len(l.levelPlan.Scopes) > 1:
+		return "workspace"
+	case l.options.scope == "" && l.levelPlan != nil:
+		return l.levelPlan.Scopes[0].ScopeID
+	default:
+		return l.scopeID.String()
+	}
 }
 
 func (l *dreamLaunch) ctx() context.Context { return l.cmd.Context() }
@@ -253,12 +322,16 @@ func (l *dreamLaunch) start() error {
 		return err
 	}
 
-	if err := l.readPolicy(); err != nil {
-		return err
-	}
+	// A run over every scope its estimate plans has no one policy to read:
+	// Brain checks each scope's, and refuses one that is off or paused.
+	if l.options.scope != "" {
+		if err := l.readPolicy(); err != nil {
+			return err
+		}
 
-	if err := l.readScopeID(); err != nil {
-		return err
+		if err := l.readScopeID(); err != nil {
+			return err
+		}
 	}
 
 	if l.options.level != "" {
@@ -285,9 +358,12 @@ func (l *dreamLaunch) start() error {
 		return err
 	}
 
-	if l.model, err = l.chooseModel(api); err != nil {
+	chosen, err := l.chooseModel(api)
+	if err != nil {
 		return err
 	}
+
+	l.model, l.modelOutput = chosen.Slug, dreamModelOutput(chosen.MaxOutputTokens)
 
 	if l.options.level != "" {
 		err = l.planLevel()
@@ -362,6 +438,42 @@ func (l *dreamLaunch) readPolicy() error {
 			"policy to run dreaming.")
 	case p.CallOutputTokens == nil || *p.CallOutputTokens < 1:
 		return exit.New(exit.Blocked, "this hepos Brain can't start runs on your own connection yet")
+	}
+
+	return nil
+}
+
+// readPolicies reads what each scope the run plans reads, for the summary:
+// starting the run allows it.
+func (l *dreamLaunch) readPolicies() error {
+	l.policies = make([]dreamPolicyView, len(l.levelPlan.Scopes))
+
+	for i, scope := range l.levelPlan.Scopes {
+		body, err := sonic.Marshal(struct {
+			Scope string `json:"scope"`
+		}{scope.Scope})
+		if err != nil {
+			return err
+		}
+
+		res, err := l.run.jsonExchange(l.ctx(), http.MethodPost, "/v1/dream-policy", body)
+		if problem, ok := errors.AsType[*brainclient.Problem](err); ok && problem.Status == http.StatusForbidden {
+			return errDreamNotAdministrator
+		}
+
+		if err != nil {
+			return brainError(err, l.envName())
+		}
+
+		policy := &l.policies[i]
+		if sonic.Unmarshal(res.Body, policy) != nil {
+			return brainclient.ErrResponse
+		}
+
+		if policy.Version == 0 || !policy.Enabled || policy.Paused {
+			return exit.New(exit.Blocked, "Dreaming was turned off or paused in "+terminalText(scope.Scope)+
+				" after the estimate. Nothing was started; run the command again: a new estimate leaves it out.")
+		}
 	}
 
 	return nil
@@ -613,12 +725,12 @@ func (l *dreamLaunch) ask(prompt string) (string, error) {
 	return answer, nil
 }
 
-func (l *dreamLaunch) chooseModel(api *byok.Client) (string, error) {
+func (l *dreamLaunch) chooseModel(api *byok.Client) (byok.Model, error) {
 	label := grantConnectionLabel(l.conn)
 
 	listed, err := api.ConnectionModels(l.ctx(), l.conn.ID)
 	if err != nil {
-		return "", l.gatewayRead(err, exit.Failure, "Couldn't read models for "+label+". Try again.")
+		return byok.Model{}, l.gatewayRead(err, exit.Failure, "Couldn't read models for "+label+". Try again.")
 	}
 
 	// Only models Gateway marks run_grant_available can serve a run grant.
@@ -636,27 +748,33 @@ func (l *dreamLaunch) chooseModel(api *byok.Client) (string, error) {
 			}
 
 			if !model.RunGrantAvailable {
-				return "", exit.New(exit.Blocked, "the --model you gave isn't available for Brain runs on this "+
-					"connection; run without --model to choose one")
+				return byok.Model{}, exit.New(
+					exit.Blocked,
+					"the --model you gave isn't available for Brain runs on this "+
+						"connection; run without --model to choose one",
+				)
 			}
 
-			return model.Slug, nil
+			return model, nil
 		}
 
-		return "", exit.New(exit.NotFound, "the connection doesn't list the --model you gave; run without "+
+		return byok.Model{}, exit.New(exit.NotFound, "the connection doesn't list the --model you gave; run without "+
 			"--model to choose one")
 	}
 
 	if len(models) == 0 {
-		return "", exit.New(exit.Blocked, label+" lists no models Brain runs can use. Check the connection and "+
-			"the workspace's models in hepos | Gateway.")
+		return byok.Model{}, exit.New(
+			exit.Blocked,
+			label+" lists no models Brain runs can use. Check the connection and "+
+				"the workspace's models in hepos | Gateway.",
+		)
 	}
 
 	if len(models) == 1 {
 		fmt.Fprintf(l.out, "Using %s, the only model on %s that Brain runs can use.\n",
 			terminalText(models[0].Slug), label)
 
-		return models[0].Slug, nil
+		return models[0], nil
 	}
 
 	matches := models
@@ -683,11 +801,11 @@ func (l *dreamLaunch) chooseModel(api *byok.Client) (string, error) {
 		answer, err := l.ask(fmt.Sprintf("Choose a model (1-%d), type part of a name to filter, or q to "+
 			"cancel: ", len(shown)))
 		if err != nil {
-			return "", err
+			return byok.Model{}, err
 		}
 
 		if n, convErr := strconv.Atoi(answer); convErr == nil && n >= 1 && n <= len(shown) {
-			return shown[n-1].Slug, nil
+			return shown[n-1], nil
 		}
 
 		matches = filterModels(models, answer)
@@ -780,10 +898,10 @@ func (l *dreamLaunch) planLevel() error {
 	fmt.Fprintln(l.out, "Reading what this run would check…")
 
 	_, estimate, err := readDreamEstimate(l.cmd, l.run, dreamEstimateRequest{
-		Scope: l.options.scope, Recheck: l.options.recheck, Model: l.model,
+		Scope: l.options.scope, Recheck: l.options.recheck, Model: l.model, ModelMaxOutputTokens: l.modelOutput,
 	}, true)
 	if errors.Is(err, errDreamNothingQueued) {
-		return exit.New(exit.OK, "Nothing waits to be checked in "+l.options.scope+". Nothing was started.")
+		return exit.New(exit.OK, "Nothing waits to be checked in "+l.where()+". Nothing was started.")
 	}
 
 	if err != nil {
@@ -795,6 +913,15 @@ func (l *dreamLaunch) planLevel() error {
 	}
 
 	plan := estimate.Levels[l.options.level]
+
+	// A Brain from before runs over several scopes (brains#101) sends no
+	// passed_over and refuses more than one scope after the grant exists.
+	if len(plan.Scopes) > 1 && estimate.PassedOver == nil {
+		return exit.New(exit.Blocked, "This hepos Brain runs one scope at a time. Add --scope with one of them. "+
+			"Nothing was started.")
+	}
+
+	l.passedOver = estimate.PassedOver
 	// A plan of only company entries, or a careful one of 0 entries with
 	// calls, still runs: only no entries, no company entries and no calls is
 	// nothing to do.
@@ -817,8 +944,23 @@ func (l *dreamLaunch) planLevel() error {
 	calls := min(plan.MaxCalls, dreamLevelMaxCalls)
 	tokens := min(plan.MaxOutputTokens, dreamGrantMaxTokens)
 	// A call starts only when a full answer fits in what's left: the plan's
-	// tokens per call, and never less than the scope's.
-	perCall := max(*l.policy.CallOutputTokens, plan.MaxOutputTokens/plan.MaxCalls)
+	// tokens per call, and never less than the scope's when there is one.
+	perCall := plan.MaxOutputTokens / plan.MaxCalls
+	if l.policy.CallOutputTokens != nil {
+		perCall = max(perCall, *l.policy.CallOutputTokens)
+	}
+
+	if l.options.scope == "" {
+		if err := l.readPolicies(); err != nil {
+			return err
+		}
+
+		for i := range l.policies {
+			if tokens := l.policies[i].CallOutputTokens; tokens != nil {
+				perCall = max(perCall, *tokens)
+			}
+		}
+	}
 
 	switch {
 	case int64(l.options.maxCalls) > calls:
@@ -852,15 +994,39 @@ func (l *dreamLaunch) planLevel() error {
 // chosen model are the usual reason, and another model may check them.
 func (l *dreamLaunch) nothingToPlan(plan *dreamPlan) error {
 	tooLong := 0
+
+	var tooSmall []string
+
 	for _, left := range plan.LeftByScope {
 		tooLong += len(left.SetAside)
+
+		if left.ModelTooSmall != nil {
+			tooSmall = append(tooSmall, terminalText(left.Scope)+" ("+left.ModelTooSmall.text(l.model)+")")
+		}
 	}
 
-	if tooLong > 0 {
-		return exit.New(exit.Blocked, fmt.Sprintf("At %s, this run has nothing it can check on %s: %s %s too "+
-			"long for that model. Choose another model, or see `hep brain dream-estimate --scope %s --model "+
-			"MODEL`. Nothing was started.", l.options.level, terminalText(l.model), dreamEntries(int64(tooLong)),
-			map[bool]string{true: "is", false: "are"}[tooLong == 1], l.options.scope))
+	estimate := "hep brain dream-estimate --model MODEL"
+	if l.options.scope != "" {
+		estimate = "hep brain dream-estimate --scope " + l.options.scope + " --model MODEL"
+	}
+
+	switch {
+	case len(tooSmall) > 0:
+		return exit.New(exit.Blocked, fmt.Sprintf("At %s, no run on %s takes what waits: %s. Choose another "+
+			"model, or see `%s`. Nothing was started.", l.options.level, terminalText(l.model),
+			strings.Join(tooSmall, "; "), estimate))
+	case tooLong > 0:
+		return exit.New(exit.Blocked, fmt.Sprintf(
+			"At %s, this run has nothing it can check on %s: %s %s too "+
+				"long for that model. Choose another model, or see `%s`. Nothing was started.",
+			l.options.level,
+			terminalText(
+				l.model,
+			),
+			dreamEntries(int64(tooLong)),
+			map[bool]string{true: "is", false: "are"}[tooLong == 1],
+			estimate,
+		))
 	}
 
 	return exit.New(exit.OK, "At "+l.options.level+", this run has nothing to check. Nothing was started.")
@@ -955,6 +1121,9 @@ func (l *dreamLaunch) summary() {
 	}
 
 	rows := [][2]string{{"Scope", l.options.scope}}
+	if l.options.scope == "" && l.levelPlan != nil {
+		rows = l.scopeRows()
+	}
 
 	if plan := l.levelPlan; plan != nil {
 		checks := plan.planned()
@@ -973,6 +1142,14 @@ func (l *dreamLaunch) summary() {
 			[2]string{"Level", l.options.level + ", one call at a time: " + checks},
 			[2]string{"Plan", planned},
 		)
+
+		for _, line := range plan.modelLimits(l.model, int64(l.calls)) {
+			rows = append(rows, [2]string{"Small calls", line})
+		}
+
+		for _, passed := range l.passedOver.lines() {
+			rows = append(rows, [2]string{"Left out", passed})
+		}
 
 		if l.lowered {
 			rows = append(rows, [2]string{"Your cap", "Lower than the plan's, so the run may stop before it " +
@@ -995,16 +1172,33 @@ func (l *dreamLaunch) summary() {
 		}
 	}
 
-	rows = append(rows,
-		[2]string{"Reads", fmt.Sprintf("Changed guidance in this scope and %d %s.", len(l.policy.Roots), sources)})
+	if l.options.scope == "" {
+		rows = append(rows, [2]string{"Reads", "Changed guidance in these scopes, and the approved documentation " +
+			"each one's settings name:"})
 
-	for _, root := range l.policy.Roots {
-		rows = append(rows, [2]string{"", "  " + terminalText(root)})
+		for i, scope := range l.levelPlan.Scopes {
+			policy := &l.policies[i]
+			rows = append(rows, [2]string{"", fmt.Sprintf("  %s: up to %d pages, link depth %d, %d seconds",
+				terminalText(scope.Scope), policy.Limits.Pages, policy.Limits.Depth, policy.Limits.Seconds)})
+
+			for _, root := range policy.Roots {
+				rows = append(rows, [2]string{"", "    " + terminalText(root)})
+			}
+		}
+	} else {
+		rows = append(rows,
+			[2]string{"Reads", fmt.Sprintf("Changed guidance in this scope and %d %s.", len(l.policy.Roots),
+				sources)})
+
+		for _, root := range l.policy.Roots {
+			rows = append(rows, [2]string{"", "  " + terminalText(root)})
+		}
+
+		rows = append(rows, [2]string{"", fmt.Sprintf("Up to %d pages, link depth %d, %d seconds.",
+			l.policy.Limits.Pages, l.policy.Limits.Depth, l.policy.Limits.Seconds)})
 	}
 
 	rows = append(rows,
-		[2]string{"", fmt.Sprintf("Up to %d pages, link depth %d, %d seconds.", l.policy.Limits.Pages,
-			l.policy.Limits.Depth, l.policy.Limits.Seconds)},
 		[2]string{"Connection", grantConnectionLabel(l.conn) + " (yours)"},
 		[2]string{"Model", terminalText(l.model)},
 	)
@@ -1134,7 +1328,7 @@ func (l *dreamLaunch) grantAndRun() error {
 		return err
 	}
 
-	operation := "brain.dream:" + l.scopeID.String() + ":" + operationID.String()
+	operation := "brain.dream:" + l.grantScope() + ":" + operationID.String()
 
 	// Mint the Brain token now: a sign-in failure after the grant exists would
 	// leave it unused and could not tell whether dream-run was sent.
@@ -1254,7 +1448,7 @@ func (l *dreamLaunch) startRun(
 
 	request := dreamStartRequest{
 		Scope: l.options.scope, OperationID: operationID.String(), Grant: grant.ID.String(),
-		Provider: grantProviderSent(l.conn.Provider), ConnectionLabel: label,
+		Provider: grantProviderSent(l.conn.Provider), ConnectionLabel: label, ModelMaxOutputTokens: l.modelOutput,
 	}
 
 	if plan := l.levelPlan; plan != nil {
@@ -1299,7 +1493,7 @@ func (l *dreamLaunch) startRun(
 		// queued false is a replayed operation: the run is queued all the same,
 		// and its grant must stay.
 	case refused && problem.Code != "" && problem.Status < http.StatusInternalServerError:
-		return l.withdraw(person, token, grant, dreamRunRefusal(problem))
+		return l.withdraw(person, token, grant, l.refusal(problem))
 	case err != nil && !sent:
 		return l.withdraw(person, token, grant,
 			exit.New(exit.CodeOf(err), "The run was not started: "+brainError(err, l.envName()).Error()+"."))
@@ -1307,24 +1501,33 @@ func (l *dreamLaunch) startRun(
 		// Brain refuses before queueing anything, so it certainly hasn't
 		// started the run: the grant is withdrawn at once. Any other 5xx may
 		// follow a commit, so it is an unknown outcome.
-		return l.withdraw(person, token, grant, dreamRunRefusal(problem))
+		return l.withdraw(person, token, grant, l.refusal(problem))
 	default:
 		return l.unknownRun(person, token, operationID, operation)
 	}
 
 	if jsonOutput(l.cmd) {
+		var scopes []string
+
+		if l.levelPlan != nil {
+			for _, scope := range l.levelPlan.Scopes {
+				scopes = append(scopes, scope.Scope)
+			}
+		}
+
 		return printJSON(l.cmd, struct {
 			Queued          bool      `json:"queued"`
 			OperationID     string    `json:"operation_id"`
 			SeriesID        string    `json:"series_id,omitempty"`
-			Scope           string    `json:"scope"`
+			Scope           string    `json:"scope,omitempty"`
+			Scopes          []string  `json:"scopes,omitempty"`
 			Level           string    `json:"level,omitempty"`
 			GrantID         string    `json:"grant_id"`
 			FirstExchangeBy time.Time `json:"first_exchange_by"`
 			ExpiresAt       time.Time `json:"expires_at"`
 		}{
-			true, operationID.String(), answer.SeriesID, l.options.scope, l.options.level, grant.ID.String(),
-			grant.FirstExchangeBy, grant.ExpiresAt,
+			true, operationID.String(), answer.SeriesID, l.options.scope, scopes, l.options.level,
+			grant.ID.String(), grant.FirstExchangeBy, grant.ExpiresAt,
 		})
 	}
 
@@ -1351,6 +1554,20 @@ type dreamStartRequest struct {
 	Grant           string   `json:"grant"`
 	Provider        string   `json:"provider"`
 	ConnectionLabel string   `json:"connection_label"`
+	// ModelMaxOutputTokens is the model's own output limit, as Gateway
+	// lists it: Brain asks no call for more.
+	ModelMaxOutputTokens *int64 `json:"model_max_output_tokens,omitempty"`
+}
+
+// dreamModelOutput is the model output limit Gateway lists, as Brain takes
+// it (256 to 1,000,000): above that is no limit Brain reaches, and below
+// it, or unknown, is not sent.
+func dreamModelOutput(limit *int64) *int64 {
+	if limit == nil || *limit < 256 {
+		return nil
+	}
+
+	return new(min(*limit, 1_000_000))
 }
 
 // followUp names the commands that follow and stop the run, in this
@@ -1365,8 +1582,37 @@ func (l *dreamLaunch) followUp(operationID uuid.UUID, seriesID string) string {
 		follow = "hep brain dream-series --operation " + operationID.String() + " --env " + l.envName()
 	}
 
-	return fmt.Sprintf("Follow it with `%s`; stop it with `hep brain dream-stop %s --scope %s --env %s`.", follow,
-		operationID, l.options.scope, l.envName())
+	stop := fmt.Sprintf("hep brain dream-stop %s --scope %s --env %s", operationID, l.options.scope, l.envName())
+	if l.options.scope == "" {
+		// Without --scope, dream-stop finds the run by its operation ID.
+		stop = fmt.Sprintf("hep brain dream-stop %s --env %s", operationID, l.envName())
+	}
+
+	return fmt.Sprintf("Follow it with `%s`; stop it with `%s`.", follow, stop)
+}
+
+// refusal states Brain's refusal of the start. Without --scope hep can't
+// name the scope that changed after the estimate, since it keeps no server
+// text; a new estimate leaves that scope out.
+func (l *dreamLaunch) refusal(problem *brainclient.Problem) error {
+	if l.options.scope != "" {
+		return dreamRunRefusal(problem)
+	}
+
+	again := " Run the command again: a new estimate leaves that scope out."
+
+	switch {
+	case problem.Code == "policy_off" || problem.Code == "policy_paused":
+		return exit.New(exit.Blocked, "Dreaming was turned off or paused in a scope this run covers, after you "+
+			"chose."+again)
+	case problem.Code == "dream_conflict":
+		return exit.New(exit.Conflict, "A run started meanwhile in a scope this run covers; only one runs at a "+
+			"time in each."+again)
+	case problem.Status == http.StatusNotFound:
+		return exit.New(exit.NotFound, "You can no longer read a scope this run covers."+again)
+	default:
+		return dreamRunRefusal(problem)
+	}
 }
 
 func dreamRunRefusal(problem *brainclient.Problem) error {
@@ -1392,6 +1638,9 @@ func dreamRunRefusal(problem *brainclient.Problem) error {
 			"after you chose. Run without --recheck.")
 	case problem.Code == "one_scope":
 		return exit.New(exit.Failure, "hepos Brain runs one scope at a time with a level.")
+	case problem.Code == "model_too_small":
+		return exit.New(exit.Blocked, "Every scope that waits is too large for this model: it answers so few "+
+			"entries at once that each would take more than three full runs. Choose another model.")
 	case problem.Status == http.StatusConflict:
 		return exit.New(exit.Conflict, "A run is already in progress for this scope; only one runs at a time.")
 	case problem.Status == http.StatusNotFound:
