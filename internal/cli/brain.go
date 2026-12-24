@@ -374,9 +374,9 @@ func brainError(err error, envName string) error {
 			return exit.New(exit.Usage, "Brain takes changes to mandatory guidance from outside the Brain console "+
 				"only as a proposal with evidence, and nothing was saved; use `hep brain propose --stdin`, or "+
 				"change it in the Brain console")
-		case problem.Code == "evidence_required":
-			// Evidence missing from a field, such as a capture sent through
-			// `hep brain api`.
+		case problem.Code == "evidence_required" || problem.Code == "invalid_evidence":
+			// Evidence missing or refused in a field, such as a capture or a
+			// proposal sent through `hep brain api`.
 			return errBrainEvidence(problem)
 		}
 

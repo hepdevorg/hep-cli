@@ -232,6 +232,28 @@ func TestBrainAPIEvidenceRequiredNamesTheField(t *testing.T) {
 	}
 }
 
+// QA check of hep-cli#211 against brains#91: a proposal without evidence sent
+// through `hep brain api` is refused with invalid_evidence; hep said "the
+// Markdown document".
+func TestBrainAPIInvalidEvidenceIsNotTheDocument(t *testing.T) {
+	t.Parallel()
+
+	env := brainFixture(t, func(w http.ResponseWriter, r *http.Request) {
+		if _, err := io.ReadAll(r.Body); err != nil {
+			t.Error(err)
+		}
+
+		w.Header().Set("Content-Type", "application/problem+json")
+		w.WriteHeader(http.StatusUnprocessableEntity)
+		fmt.Fprint(w, `{"status":422,"code":"invalid_evidence","detail":"Give at least one piece of evidence."}`)
+	})
+
+	_, stderr := brainExecute(t, env, `{}`, exit.Usage, "api", "POST", "/v1/proposals", "--stdin")
+	if !strings.Contains(stderr, "Brain refused the evidence") || strings.Contains(stderr, "Markdown") {
+		t.Errorf("stderr: %s", stderr)
+	}
+}
+
 // Review of hep-cli#211: when the answer is lost, the proposal may have been
 // recorded; hep says so and gives the key that retries it safely.
 func TestBrainProposeWithALostAnswer(t *testing.T) {
