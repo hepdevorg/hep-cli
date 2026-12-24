@@ -347,6 +347,10 @@ func (c *brainCommands) showItem(cmd *cobra.Command, id string, revision int64, 
 			return exit.New(exit.Usage, "provide a Brain item UUID or an absolute Markdown vault path")
 		}
 
+		if !brainclient.ValidVaultPath(id) {
+			return errBrainVaultPath
+		}
+
 		target = "/v1/vault" + id
 	}
 
@@ -526,3 +530,8 @@ func printBrainItemExtra(out io.Writer, extra brainItemExtra) error {
 
 	return nil
 }
+
+// errBrainVaultPath is a path outside every scope, which no Brain entry has.
+var errBrainVaultPath = exit.New(exit.Usage, "a Brain path starts with its scope: /me, /company, or "+
+	"/divisions, /teams, /projects or /people and a name in lower case, such as /me/learnings/note.md or "+
+	"/projects/checkout/decisions/0001-retries.md")

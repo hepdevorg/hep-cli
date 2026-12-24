@@ -459,3 +459,24 @@ func TestBrainManagementProposalsPolicyAndAPI(t *testing.T) {
 	brainExecute(t, env, "{}", exit.Usage, "api", "POST", "/v1/projects/accounts/render-credentials", "--stdin")
 	brainExecute(t, env, "", exit.Usage, "api", "GET", "/v1/resolve?repository=123")
 }
+
+// Main's QA check: a path outside every scope, which no entry has, said
+// "provide a supported Brain API method and /v1 path" from show and a vague
+// refusal from cat. It is refused before Brain, saying how a path starts.
+func TestBrainPathOutsideEveryScope(t *testing.T) {
+	t.Parallel()
+
+	env := brainFixture(
+		t,
+		func(http.ResponseWriter, *http.Request) { t.Error("a path outside every scope reached Brain") },
+	)
+
+	for _, args := range [][]string{
+		{"show", "/nope.md"}, {"cat", "/nope.md"}, {"ls", "/nope/"}, {"write", "/nope.md"},
+	} {
+		if _, stderr := brainExecute(t, env, "x", exit.Usage, args...); !strings.Contains(stderr,
+			"a Brain path starts with its scope") {
+			t.Errorf("%v = %s", args, stderr)
+		}
+	}
+}

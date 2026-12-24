@@ -113,6 +113,10 @@ func (r *brainRun) promotionSource(cmd *cobra.Command, target, to, match string,
 			return exit.New(exit.Usage, "provide the source UUID or Markdown vault path")
 		}
 
+		if !brainclient.ValidVaultPath(target) {
+			return errBrainVaultPath
+		}
+
 		path = "/v1/vault" + target
 	}
 
