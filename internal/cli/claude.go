@@ -212,10 +212,10 @@ func (r *gatewayRun) registerClaudePlugin(ctx context.Context, plan *gateway.Ins
 
 		done.ran = true
 
-		if out, err := r.service.Run(ctx, claude.Path, step.args...); err != nil {
+		if failed := r.runSlow(ctx, claude.Path, step.args...); failed != "" {
 			fmt.Fprintf(r.errOut(), "hep: `claude %s` failed (%s); once it works, run `claude plugin install "+
 				"%s --scope user`, or `/plugin marketplace add %s` in Claude Code\n", strings.Join(step.args, " "),
-				shorten(firstLine(string(out), err.Error())), plugin, gateway.ClaudeMarketplaceRepo)
+				failed, plugin, gateway.ClaudeMarketplaceRepo)
 
 			break
 		}
@@ -229,14 +229,14 @@ func (r *gatewayRun) registerClaudePlugin(ctx context.Context, plan *gateway.Ins
 	return done, nil
 }
 
-// claudeMoveLimit bounds each command of a move: Claude Code clones the
+// claudePluginLimit bounds each plugin command: Claude Code clones the
 // marketplace, for which it allows itself two minutes.
-const claudeMoveLimit = 3 * time.Minute
+const claudePluginLimit = 3 * time.Minute
 
-// runSlow runs Claude Code with claudeMoveLimit and returns the first line of
+// runSlow runs Claude Code with claudePluginLimit and returns the first line of
 // why it failed ("" when it did not).
 func (r *gatewayRun) runSlow(ctx context.Context, claude string, args ...string) string {
-	ctx, cancel := context.WithTimeout(ctx, claudeMoveLimit)
+	ctx, cancel := context.WithTimeout(ctx, claudePluginLimit)
 	defer cancel()
 
 	out, err := r.service.Run(ctx, claude, args...)
@@ -332,17 +332,10 @@ func (r *gatewayRun) recordClaudePlugin(done claudeRegistration) error {
 func (r *gatewayRun) unregisterClaudePlugin(ctx context.Context, removed []*gateway.Install) error {
 	var added []gateway.Package
 
-	home, err := r.service.Source.Home()
-	if err != nil {
-		return err
-	}
-
 	for _, install := range removed {
-		if install.Harness != claudeCode {
-			continue
+		if install.Harness == claudeCode {
+			added = append(added, install.Packages...)
 		}
-
-		added = append(added, install.Packages...)
 	}
 
 	marketplace := slices.ContainsFunc(added, func(p gateway.Package) bool {
@@ -388,6 +381,11 @@ func (r *gatewayRun) unregisterClaudePlugin(ctx context.Context, removed []*gate
 
 	if !marketplace {
 		return nil
+	}
+
+	home, err := r.service.Source.Home()
+	if err != nil {
+		return err
 	}
 
 	// Removing a marketplace uninstalls every plugin from it.

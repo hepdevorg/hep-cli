@@ -2,6 +2,7 @@ package gateway
 
 import (
 	"bytes"
+	"errors"
 	"fmt"
 	"os"
 	"path/filepath"
@@ -18,9 +19,9 @@ import (
 // ClaudeMarketplaceRepo. Claude Code cannot update a marketplace from it.
 const claudeFormerRepo = "hepdevorg/hep-plugin"
 
-// formerMarketplace reports whether source, as Claude Code's settings and
-// records hold it, is the former repository, by name or by address.
-func formerMarketplace(source map[string]any) bool {
+// marketplaceRepo is the GitHub repository that source names, as Claude
+// Code's settings and records hold it: by name or by address ("" for none).
+func marketplaceRepo(source map[string]any) string {
 	for _, key := range []string{"repo", "url"} {
 		address, ok := source[key].(string)
 		if !ok {
@@ -32,13 +33,19 @@ func formerMarketplace(source map[string]any) bool {
 			address = strings.TrimPrefix(address, host)
 		}
 
-		if address == claudeFormerRepo {
-			return true
-		}
+		return address
 	}
 
-	return false
+	return ""
 }
+
+// formerMarketplace reports whether source is the former repository.
+func formerMarketplace(source map[string]any) bool {
+	return marketplaceRepo(source) == claudeFormerRepo
+}
+
+// currentRepo reports whether source is ClaudeMarketplaceRepo.
+func currentRepo(source map[string]any) bool { return marketplaceRepo(source) == ClaudeMarketplaceRepo }
 
 // marketplaceSource is the source of a marketplace's entry (nil without one).
 func marketplaceSource(entry any) map[string]any {
@@ -94,18 +101,33 @@ func marketplaceIn(content []byte, path ...string) (source map[string]any, auto 
 	return marketplaceSource(entry), auto, nil
 }
 
-// movedMarketplace reports whether value is the hepos marketplace's entry and
-// differs from what hep wrote only because the marketplace is being moved, by
-// hep or by hand: it is gone while Claude Code still has the marketplace, or
-// it is the one Claude Code wrote for the new repository. A person's own
-// change of it stays a conflict.
+// claudeMarketplaceValue is the marketplace's entry as hep writes it.
+func claudeMarketplaceValue(source map[string]any) map[string]any {
+	return map[string]any{"source": source, "autoUpdate": true}
+}
+
+// movedMarketplace reports whether value, as hep recorded it, is the hepos
+// marketplace's entry from before a move, and content differs from it only
+// because of the move, which was cut short or made by hand: the entry is
+// gone while Claude Code still has the marketplace, or it is the one Claude
+// Code wrote for ClaudeMarketplaceRepo. Any other change is a person's.
 func movedMarketplace(settings string, value ValueRecord, content []byte) bool {
 	if value.Kind != KindJSON || !slices.Equal(value.Path, claudeMarketplacePath) {
 		return false
 	}
 
+	wrote, err := sonic.ConfigStd.Marshal(claudeMarketplaceValue(
+		map[string]any{"source": "github", "repo": ClaudeMarketplaceRepo}))
+	if err != nil {
+		return false
+	}
+
+	if wrote, err = canonical(value, wrote); err != nil || digest(wrote) == value.Hash {
+		return false
+	}
+
 	known, err := knownMarketplace(settings)
-	if err != nil || known == nil {
+	if err != nil || (!currentRepo(known) && !formerMarketplace(known)) {
 		return false
 	}
 
@@ -115,7 +137,7 @@ func movedMarketplace(settings string, value ValueRecord, content []byte) bool {
 
 	declared, auto, err := marketplaceIn(content, claudeMarketplacePath...)
 
-	return err == nil && !auto && !formerMarketplace(known) && reflect.DeepEqual(declared, known)
+	return err == nil && !auto && currentRepo(known) && reflect.DeepEqual(declared, known)
 }
 
 // currentMarketplace is content, settings hep is about to restore, with the
@@ -193,13 +215,17 @@ func (s *Service) BeginClaudeMarketplaceMove(home string) (*ClaudeMarketplaceMov
 
 	move.before, move.after, move.entry = content, after, entry
 
-	return move, editSettings(path, func(now []byte) ([]byte, error) {
+	if err = editSettings(path, func(now []byte) ([]byte, error) {
 		if !bytes.Equal(now, content) {
 			return nil, errStale
 		}
 
 		return after, nil
-	})
+	}); err != nil {
+		return nil, errors.Join(err, os.Remove(move.backup))
+	}
+
+	return move, nil
 }
 
 // Undo puts the entry back: the very file from before while nobody changed
@@ -215,9 +241,30 @@ func (m *ClaudeMarketplaceMove) Undo() error {
 }
 
 // Finish sets autoUpdate as it was in the entry Claude Code wrote, which
-// leaves it out.
+// leaves it out, and writes that entry when Claude Code was stopped before.
 func (m *ClaudeMarketplaceMove) Finish() error {
 	return m.end(func(now []byte) ([]byte, error) {
+		if declared, _, err := marketplaceIn(now, claudeMarketplacePath...); err != nil {
+			return nil, err
+		} else if declared == nil {
+			known, err := knownMarketplace(m.path)
+			if err != nil {
+				return nil, err
+			}
+
+			source, err := sonic.ConfigStd.Marshal(known)
+			if err != nil {
+				return nil, err
+			}
+
+			if now, err = edit.JSONSet(
+				now,
+				source,
+				append(slices.Clone(claudeMarketplacePath), "source")...); err != nil {
+				return nil, err
+			}
+		}
+
 		auto, found, err := edit.JSONGet(m.entry, "autoUpdate")
 		if err != nil || !found {
 			return now, err
@@ -235,7 +282,7 @@ func (m *ClaudeMarketplaceMove) end(change func([]byte) ([]byte, error)) error {
 	}
 
 	if err := editSettings(m.path, change); err != nil {
-		return err
+		return fmt.Errorf("%w; the settings from before are in %s", err, m.backup)
 	}
 
 	return os.Remove(m.backup)

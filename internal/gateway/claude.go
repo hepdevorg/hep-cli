@@ -74,9 +74,9 @@ type ClaudeRegistration struct {
 	Marketplace bool
 }
 
-// Moved reports whether Claude Code has the hepos marketplace from another
-// source than its former repository.
-func (r ClaudeRegistration) Moved() bool { return r.known != nil && !formerMarketplace(r.known) }
+// Moved reports whether Claude Code has the hepos marketplace from
+// ClaudeMarketplaceRepo.
+func (r ClaudeRegistration) Moved() bool { return currentRepo(r.known) }
 
 // Former reports whether the hepos marketplace is still declared or added
 // from its former repository.
@@ -670,10 +670,7 @@ func planClaudePlugin(in PlanInput, file string) ([]Item, error) {
 		}
 	}
 
-	marketplace, err := item(file, KindJSON, map[string]any{
-		"source":     source,
-		"autoUpdate": true,
-	}, "extraKnownMarketplaces", ClaudeMarketplace)
+	marketplace, err := item(file, KindJSON, claudeMarketplaceValue(source), claudeMarketplacePath...)
 	if err != nil {
 		return nil, err
 	}

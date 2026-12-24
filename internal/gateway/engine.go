@@ -325,7 +325,7 @@ func planFile(
 		if managed {
 			value.Previous, value.Prune = prior.Previous, prior.Prune
 			if (!present || digest(current) != prior.Hash) && !force && !value.yields() &&
-				!movedMarketplace(path, value, after) {
+				!movedMarketplace(path, prior, after) {
 				// An edit to what hep writes now overwrites nothing.
 				desired, err := canonical(value, item.Value)
 				if !present || err != nil || !bytes.Equal(desired, current) {

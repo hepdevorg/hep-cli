@@ -24,6 +24,8 @@ const (
 	claudeOffline
 	// claudeLate adds it, and then reports a failure.
 	claudeLate
+	// claudeHalf is stopped before it writes the settings entry.
+	claudeHalf
 )
 
 const (
@@ -63,6 +65,10 @@ func (f *fixture) movingClaude(fails *claudeFailure) {
 
 		entry := `{"source":{"source":"github","repo":"` + repo + `"}}`
 		f.write(claudeKnownFile, `{"hepos":`+entry+"}\n")
+
+		if *fails == claudeHalf {
+			return errors.New("signal: killed")
+		}
 
 		if settings, err = edit.JSONSet(settings, []byte(entry), "extraKnownMarketplaces", "hepos"); err != nil {
 			return err
@@ -266,13 +272,47 @@ func TestClaudeMoveCutShort(t *testing.T) {
 			}
 		})
 	}
+}
 
-	f, _, install := formerClaude(t, installedQA)
-	f.write(claudeKnownFile, `{"hepos":`+movedEntry+"}\n")
-	f.declare(`{"autoUpdate":false,"source":{"repo":"hepdevorg/hep-plugins","source":"github"}}`)
+// TestClaudeMarketplaceStaysThePersons: what a person changed in the entry
+// is refused as any other edit, before a move and after it.
+func TestClaudeMarketplaceStaysThePersons(t *testing.T) {
+	t.Parallel()
 
-	if _, stderr, code := f.run(testKey, install...); code != int(exit.Conflict) {
-		t.Errorf("a person's autoUpdate: exit %d: %s", code, stderr)
+	const fork = `{"source":{"repo":"me/hep-plugins","source":"github"}}`
+
+	for name, state := range map[string]struct {
+		known, entry string
+		moved        bool
+	}{
+		"autoUpdate off":           {movedEntry, strings.Replace(movedAuto, "true", "false", 1), false},
+		"a fork":                   {fork, fork, false},
+		"a fork after the move":    {fork, fork, true},
+		"no autoUpdate afterwards": {movedEntry, movedEntry, true},
+		"no entry afterwards":      {movedEntry, "", true},
+	} {
+		t.Run(name, func(t *testing.T) {
+			t.Parallel()
+
+			f, _, install := formerClaude(t, installedQA)
+
+			if state.moved {
+				if _, stderr, code := f.run(testKey, install...); code != 0 {
+					t.Fatalf("move: exit %d: %s", code, stderr)
+				}
+			}
+
+			f.write(claudeKnownFile, `{"hepos":`+state.known+"}\n")
+			f.declare(state.entry)
+
+			before := f.snapshot()
+
+			if _, stderr, code := f.run(testKey, install...); code != int(exit.Conflict) {
+				t.Errorf("install: exit %d: %s", code, stderr)
+			}
+
+			assertSame(t, before, f.snapshot(), "a refused install")
+		})
 	}
 }
 
@@ -377,15 +417,17 @@ func TestClaudeMoveInstallsThePlugin(t *testing.T) {
 func TestClaudeMoveLandsLate(t *testing.T) {
 	t.Parallel()
 
-	f, fails, install := formerClaude(t, installedQA)
-	*fails = claudeLate
+	for _, failure := range []claudeFailure{claudeLate, claudeHalf} {
+		f, fails, install := formerClaude(t, installedQA)
+		*fails = failure
 
-	if _, stderr, code := f.run(testKey, install...); code != 0 || strings.Contains(stderr, "failed") {
-		t.Fatalf("install: exit %d: %s", code, stderr)
-	}
+		if _, stderr, code := f.run(testKey, install...); code != 0 || strings.Contains(stderr, "failed") {
+			t.Fatalf("%d: install: exit %d: %s", failure, code, stderr)
+		}
 
-	if got := f.marketplace(); got != movedAuto {
-		t.Errorf("the entry = %s, want %s", got, movedAuto)
+		if got := f.marketplace(); got != movedAuto {
+			t.Errorf("%d: the entry = %s, want %s", failure, got, movedAuto)
+		}
 	}
 }
 
