@@ -100,7 +100,7 @@ func (c *brainCommands) imports() *cobra.Command {
 		cmd.Flags().StringVar(&mapFile, "map", "", "YAML mappings from source directories to Brain scopes")
 
 		cmd.Flags().StringArrayVar(&matches, "if-match", nil, "Replace an entry at the revision you read: its ETag or "+
-			"head from `hep brain show`. Repeat it for each entry")
+			"head from hep brain show. Repeat it for each entry")
 
 		if kind == "adr" {
 			cmd.Flags().StringVar(&dir, "dir", "", "Repository directory containing decisions")
