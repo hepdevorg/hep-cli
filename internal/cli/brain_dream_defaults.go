@@ -105,6 +105,9 @@ func postDreamDefaults(cmd *cobra.Command, run *brainRun, body []byte) ([]byte, 
 	case err == nil:
 	case refused && problem.Status == http.StatusNotFound:
 		return nil, nil, exit.New(exit.Blocked, "This hepos Brain has no usual coverage level yet.")
+	case refused && problem.Code == "pilot_stopped":
+		return nil, nil, exit.New(exit.Blocked, "hepos Brain is stopped, so it can't read or change the usual "+
+			"coverage level now. Try again later.")
 	case refused && problem.Code == "dream_conflict":
 		return nil, nil, exit.New(exit.Conflict, "Someone changed the usual coverage level meanwhile, and "+
 			"nothing was changed. Read it again with `hep brain dream-defaults`.")

@@ -78,10 +78,13 @@ func (c *brainCommands) dreamRun() *cobra.Command {
 			"With --level (minimum, low, medium, high or maximum), the run checks what `hep brain " +
 			"dream-estimate` plans for that level, a call at a time, up to 32 calls. hep shows the plan's calls, " +
 			"tokens and what it doesn't compare before you type `start`; --max-calls and --max-output-tokens " +
-			"can only lower its cap. --recheck checks again what was checked longest ago, when nothing waits.",
+			"can only lower its cap. --recheck checks again what was checked longest ago, when nothing waits. " +
+			"Leave out --scope to run over every scope the estimate plans at that level, taking turns on one " +
+			"cap; stop such a run with `hep brain dream-stop OPERATION_ID`.",
 		Example: "  hep brain dream-run --scope /projects/checkout\n" +
 			"  hep brain dream-run --scope /company --connection ID --model openai/gpt-5.5 --max-calls 4\n" +
-			"  hep brain dream-run --scope /projects/checkout --level medium",
+			"  hep brain dream-run --scope /projects/checkout --level medium\n" +
+			"  hep brain dream-run --level medium",
 		Args: noArgs,
 		RunE: func(cmd *cobra.Command, _ []string) error {
 			flags := cmd.Flags()
@@ -246,6 +249,9 @@ type dreamLaunch struct {
 	notCompared []string
 	lowered     bool
 	passedOver  *dreamPassedOver
+	// policies are the planned scopes' settings, in plan order, for a run
+	// without --scope.
+	policies []dreamPolicyView
 }
 
 // where names what the run would check, for messages.
@@ -257,14 +263,33 @@ func (l *dreamLaunch) where() string {
 	return "the scopes you can read"
 }
 
-// scopeList names the scopes the plan checks, in their turn.
-func (l *dreamLaunch) scopeList() string {
-	names := make([]string, 0, len(l.levelPlan.Scopes))
+// scopeRows say what the run plans in each scope, in their turn: each gets
+// its planned calls before any gets more, and one without calls planned is
+// reached only if calls are left after every planned one.
+func (l *dreamLaunch) scopeRows() [][2]string {
+	rows := [][2]string{{"Scopes", "Taking turns, one call at a time, on one cap; each gets its planned calls " +
+		"before any gets more."}}
+
+	var later []string
+
 	for _, scope := range l.levelPlan.Scopes {
-		names = append(names, terminalText(scope.Scope))
+		switch {
+		case scope.Calls > 0:
+			rows = append(rows, [2]string{"", fmt.Sprintf("  %s: %s, %s", terminalText(scope.Scope),
+				dreamEntries(scope.Entries), dreamCalls(scope.Calls))})
+		case scope.Entries > 0:
+			rows = append(rows, [2]string{"", fmt.Sprintf("  %s: %s already compared by earlier calls; no call",
+				terminalText(scope.Scope), dreamEntries(scope.Entries))})
+		default:
+			later = append(later, terminalText(scope.Scope))
+		}
 	}
 
-	return strings.Join(names, ", ")
+	if len(later) > 0 {
+		rows = append(rows, [2]string{"If calls are left", strings.Join(later, ", ")})
+	}
+
+	return rows
 }
 
 // grantScope is the scope part of the grant's operation: the scope's ID for
@@ -402,6 +427,42 @@ func (l *dreamLaunch) readPolicy() error {
 			"policy to run dreaming.")
 	case p.CallOutputTokens == nil || *p.CallOutputTokens < 1:
 		return exit.New(exit.Blocked, "this hepos Brain can't start runs on your own connection yet")
+	}
+
+	return nil
+}
+
+// readPolicies reads what each scope the run plans reads, for the summary:
+// starting the run allows it.
+func (l *dreamLaunch) readPolicies() error {
+	l.policies = make([]dreamPolicyView, len(l.levelPlan.Scopes))
+
+	for i, scope := range l.levelPlan.Scopes {
+		body, err := sonic.Marshal(struct {
+			Scope string `json:"scope"`
+		}{scope.Scope})
+		if err != nil {
+			return err
+		}
+
+		res, err := l.run.jsonExchange(l.ctx(), http.MethodPost, "/v1/dream-policy", body)
+		if problem, ok := errors.AsType[*brainclient.Problem](err); ok && problem.Status == http.StatusForbidden {
+			return errDreamNotAdministrator
+		}
+
+		if err != nil {
+			return brainError(err, l.envName())
+		}
+
+		policy := &l.policies[i]
+		if sonic.Unmarshal(res.Body, policy) != nil {
+			return brainclient.ErrResponse
+		}
+
+		if policy.Version == 0 || !policy.Enabled || policy.Paused {
+			return exit.New(exit.Blocked, "Dreaming was turned off or paused in "+terminalText(scope.Scope)+
+				" after the estimate. Nothing was started; run the command again: a new estimate leaves it out.")
+		}
 	}
 
 	return nil
@@ -872,6 +933,18 @@ func (l *dreamLaunch) planLevel() error {
 		perCall = max(perCall, *l.policy.CallOutputTokens)
 	}
 
+	if l.options.scope == "" {
+		if err := l.readPolicies(); err != nil {
+			return err
+		}
+
+		for i := range l.policies {
+			if tokens := l.policies[i].CallOutputTokens; tokens != nil {
+				perCall = max(perCall, *tokens)
+			}
+		}
+	}
+
 	switch {
 	case int64(l.options.maxCalls) > calls:
 		return exit.New(exit.Usage, fmt.Sprintf("--max-calls can only lower the cap: this level plans up to %d "+
@@ -1032,7 +1105,7 @@ func (l *dreamLaunch) summary() {
 
 	rows := [][2]string{{"Scope", l.options.scope}}
 	if l.options.scope == "" && l.levelPlan != nil {
-		rows = [][2]string{{"Scopes", l.scopeList() + ", taking turns, one call at a time, on one cap"}}
+		rows = l.scopeRows()
 	}
 
 	if plan := l.levelPlan; plan != nil {
@@ -1053,7 +1126,7 @@ func (l *dreamLaunch) summary() {
 			[2]string{"Plan", planned},
 		)
 
-		for _, line := range plan.modelLimits(l.model) {
+		for _, line := range plan.modelLimits(l.model, int64(l.calls)) {
 			rows = append(rows, [2]string{"Small calls", line})
 		}
 
@@ -1083,8 +1156,18 @@ func (l *dreamLaunch) summary() {
 	}
 
 	if l.options.scope == "" {
-		rows = append(rows, [2]string{"Reads", "Changed guidance in these scopes, and each one's approved " +
-			"documentation."})
+		rows = append(rows, [2]string{"Reads", "Changed guidance in these scopes, and the approved documentation " +
+			"each one's settings name:"})
+
+		for i, scope := range l.levelPlan.Scopes {
+			policy := &l.policies[i]
+			rows = append(rows, [2]string{"", fmt.Sprintf("  %s: up to %d pages, link depth %d, %d seconds",
+				terminalText(scope.Scope), policy.Limits.Pages, policy.Limits.Depth, policy.Limits.Seconds)})
+
+			for _, root := range policy.Roots {
+				rows = append(rows, [2]string{"", "    " + terminalText(root)})
+			}
+		}
 	} else {
 		rows = append(rows,
 			[2]string{"Reads", fmt.Sprintf("Changed guidance in this scope and %d %s.", len(l.policy.Roots),
@@ -1477,16 +1560,28 @@ func (l *dreamLaunch) followUp(operationID uuid.UUID, seriesID string) string {
 	return fmt.Sprintf("Follow it with `%s`; stop it with `%s`.", follow, stop)
 }
 
-// refusal states Brain's refusal of the start; a run over several scopes
-// can't name the scope, since hep keeps no server text. Brain skips one
-// turned off or paused meanwhile instead of refusing.
+// refusal states Brain's refusal of the start. Without --scope hep can't
+// name the scope that changed after the estimate, since it keeps no server
+// text; a new estimate leaves that scope out.
 func (l *dreamLaunch) refusal(problem *brainclient.Problem) error {
-	if problem.Code == "dream_conflict" && l.levelPlan != nil && len(l.levelPlan.Scopes) > 1 {
-		return exit.New(exit.Conflict, "A run is now in progress in one of these scopes; only one runs at a time "+
-			"in each. Run `hep brain dream-queue` to see which.")
+	if l.options.scope != "" {
+		return dreamRunRefusal(problem)
 	}
 
-	return dreamRunRefusal(problem)
+	again := " Run the command again: a new estimate leaves that scope out."
+
+	switch {
+	case problem.Code == "policy_off" || problem.Code == "policy_paused":
+		return exit.New(exit.Blocked, "Dreaming was turned off or paused in a scope this run covers, after you "+
+			"chose."+again)
+	case problem.Code == "dream_conflict":
+		return exit.New(exit.Conflict, "A run started meanwhile in a scope this run covers; only one runs at a "+
+			"time in each."+again)
+	case problem.Status == http.StatusNotFound:
+		return exit.New(exit.NotFound, "You can no longer read a scope this run covers."+again)
+	default:
+		return dreamRunRefusal(problem)
+	}
 }
 
 func dreamRunRefusal(problem *brainclient.Problem) error {

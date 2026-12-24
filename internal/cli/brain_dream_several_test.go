@@ -54,9 +54,12 @@ func TestBrainDreamRunOverSeveralScopes(t *testing.T) {
 
 	summary := stderr[strings.Index(stderr, "Review your run"):strings.Index(stderr, `Type "start"`)]
 	for _, want := range []string{
-		"Scopes              /projects/checkout, /projects/billing, taking turns, one call at a time, on one cap",
+		"Scopes              Taking turns, one call at a time, on one cap; each gets its planned calls before " +
+			"any gets more.",
+		"  /projects/billing: 10 entries, 2 calls",
 		"Left out            /projects/live: a run is in progress there.",
-		"Changed guidance in these scopes, and each one's approved documentation.",
+		"Changed guidance in these scopes, and the approved documentation each one's settings name:",
+		"  /projects/billing: up to ",
 	} {
 		if !strings.Contains(summary, want) {
 			t.Errorf("summary lacks %q:\n%s", want, summary)
@@ -93,16 +96,37 @@ func TestBrainDreamRunOverSeveralScopes(t *testing.T) {
 		t.Fatalf("one scope = %d, grant %s: %s", code, loadString(&d.createBody), stderr)
 	}
 
-	// A run started meanwhile in one scope: hep can't name it, and says
-	// where to look.
-	d = newLevelFixture(t)
-	setString(&d.estimate, dreamSeveralScopes(true))
-	setString(&d.queue, dreamSeveralQueue)
-	setString(&d.start, "409 dream_conflict")
+	// A scope that changed between the estimate and the start: hep can't
+	// name it, withdraws the permission and says a new estimate leaves it
+	// out.
+	for problem, want := range map[string]string{
+		"409 dream_conflict": "A run started meanwhile in a scope this run covers",
+		"422 policy_paused":  "Dreaming was turned off or paused in a scope this run covers",
+		"404 not_found":      "You can no longer read a scope this run covers",
+	} {
+		d = newLevelFixture(t)
+		setString(&d.estimate, dreamSeveralScopes(true))
+		setString(&d.queue, dreamSeveralQueue)
+		setString(&d.start, problem)
 
-	if _, stderr, code = d.run("2\nstart\n", "brain", "dream-run", "--level", "medium"); code != int(exit.Conflict) ||
-		!strings.Contains(stderr, "in progress in one of these scopes") || d.revokes.Load() != 1 {
-		t.Fatalf("run in progress = %d, %d revokes: %s", code, d.revokes.Load(), stderr)
+		_, stderr, code = d.run("2\nstart\n", "brain", "dream-run", "--level", "medium")
+		if code == 0 || !strings.Contains(stderr, want) || !strings.Contains(stderr, "a new estimate leaves "+
+			"that scope out") || d.revokes.Load() != 1 {
+			t.Fatalf("%s = %d, %d revokes: %s", problem, code, d.revokes.Load(), stderr)
+		}
+	}
+
+	// A scope with no calls planned is reached only if calls are left.
+	d = newLevelFixture(t)
+	setString(&d.estimate, strings.ReplaceAll(dreamSeveralScopes(true), `"entries":10,`, `"entries":0,`))
+	setString(&d.estimate, strings.ReplaceAll(loadString(&d.estimate), `"calls":2,"input_tokens":1000}`,
+		`"calls":0,"input_tokens":0}`))
+	setString(&d.queue, dreamSeveralQueue)
+
+	_, stderr, _ = d.run("2\nn\n", "brain", "dream-run", "--level", "medium")
+	if !strings.Contains(stderr, "If calls are left   /projects/billing") ||
+		strings.Contains(stderr, "/projects/billing: 0 entries") {
+		t.Fatalf("scope without calls:\n%s", stderr)
 	}
 
 	// No --scope and no --level is still refused before anything is read.
@@ -137,10 +161,33 @@ func TestBrainDreamStopARunOverSeveralScopes(t *testing.T) {
 		t.Fatalf("withdraw = %d, %d revokes: %s%s", code, d.revokes.Load(), out, stderr)
 	}
 
+	// dream-series doesn't list a run to a starter who can't read its
+	// scopes now: their grant finds it, and Brain stops it.
 	setString(&d.series, "404 not_found")
+	setString(&d.grantOperation, "brain.dream:workspace:"+dreamRunID)
+
+	stops := d.stops.Load()
+	if out, stderr, code = d.run("y\n", "brain", "dream-stop", dreamRunID); code != 0 ||
+		d.stops.Load() != stops+1 || loadString(&d.listOperation) != "" || !strings.Contains(out, "Stopping.") {
+		t.Fatalf("access lost = %d: %s%s", code, out, stderr)
+	}
+
+	// A lost start of one planned scope: Brain doesn't know the run, so hep
+	// offers to withdraw the permission, and does.
+	setString(&d.grantOperation, "brain.dream:"+dreamScopeID+":"+dreamRunID)
+	setString(&d.stop, "404 not_found")
+
+	revokes := d.revokes.Load()
+	if out, stderr, code = d.run("y\ny\n", "brain", "dream-stop", dreamRunID); code != 0 ||
+		d.revokes.Load() != revokes+1 || !strings.Contains(stderr, "Brain doesn't know this run") {
+		t.Fatalf("lost start = %d, %d revokes: %s%s", code, d.revokes.Load(), out, stderr)
+	}
+
+	// Neither Brain nor Accounts knows it.
+	setString(&d.grantOperation, "brain.dream:workspace:"+dreamBillingID)
 
 	if _, stderr, code = d.run("y\n", "brain", "dream-stop", dreamRunID); code != int(exit.NotFound) ||
-		!strings.Contains(stderr, "for a run in one scope, add --scope") {
+		!strings.Contains(stderr, "neither Brain nor your permissions") {
 		t.Fatalf("unknown = %d: %s", code, stderr)
 	}
 }
@@ -176,9 +223,11 @@ func TestBrainDreamSaysWhatEachScopeDid(t *testing.T) {
 	for _, want := range []string{
 		"Left out of every level: /projects/live: a run is in progress there.",
 		"Small calls at medium: /projects/billing: many small calls: tiny/model answered at most 4 entries at " +
-			"once; finishing it takes at least 40 calls. Starting the run allows them.",
+			"once; finishing it takes at least 40 calls, over as many runs as that needs. The run makes at most " +
+			"7 calls; starting it allows them.",
 		"/projects/billing: no run on this model takes it: tiny/model answered at most 1 entry at once; it can't " +
-			"take two entries at once. Another model can.",
+			"take two entries at once. Another model may.",
+		"`hep brain dream-run --level LEVEL`",
 	} {
 		if code != 0 || !strings.Contains(out, want) {
 			t.Errorf("estimate lacks %q (%d):\n%s", want, code, out)
@@ -229,6 +278,13 @@ func TestBrainDreamDefaults(t *testing.T) {
 		!strings.Contains(stderr, "Only workspace owners and admins") ||
 		loadString(&d.defaultsBody) != `{}` {
 		t.Fatalf("member = %d: %s", code, stderr)
+	}
+
+	setString(&d.defaults, "503 pilot_stopped")
+
+	if _, stderr, code := d.run("", "brain", "dream-defaults"); code != int(exit.Blocked) ||
+		!strings.Contains(stderr, "hepos Brain is stopped") {
+		t.Fatalf("stopped Brain = %d: %s", code, stderr)
 	}
 
 	setString(&d.defaults, "404 not_found")

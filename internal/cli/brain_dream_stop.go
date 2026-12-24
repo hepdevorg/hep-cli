@@ -59,6 +59,10 @@ type dreamHistoryRun struct {
 	// standIn is a run known only by the person's grant: Brain's history
 	// doesn't list it, and Brain may never have received it.
 	standIn bool
+	// unlisted is a stand-in dream-series doesn't list to its starter:
+	// Brain never received it, or the starter can't read its scopes now,
+	// which doesn't keep them from stopping it.
+	unlisted bool
 }
 
 type dreamHistoryPage struct {
@@ -361,7 +365,7 @@ func (c *brainCommands) endDream(
 	cmd *cobra.Command, run *brainRun, request dreamStopRequest, item *dreamHistoryRun, grantID uuid.UUID,
 ) error {
 	switch {
-	case item.standIn && !brainHasSeries(cmd, run, item.OperationID):
+	case item.standIn && !item.unlisted && !brainHasSeries(cmd, run, item.OperationID):
 		// A run of several calls is in history only once a call starts;
 		// dream-series knows it from the start.
 		return c.offerWithdraw(cmd, run, request, item, grantID, "Brain's history doesn't list this run, and "+
@@ -391,6 +395,11 @@ func (c *brainCommands) endDream(
 
 	switch {
 	case err == nil:
+	case refused && problem.Status == http.StatusNotFound && item.unlisted:
+		// dream-series exists, so dream-stop does: Brain doesn't know the
+		// run.
+		return c.offerWithdraw(cmd, run, request, item, grantID, "Brain doesn't know this run and may never "+
+			"have received it, so nothing was stopped.")
 	case refused && problem.Status == http.StatusNotFound:
 		// The run is the caller's and in progress, so a Brain that knows
 		// dream-stop answers its state; a 404 is a Brain from before it.
@@ -437,8 +446,10 @@ func seriesDreamRun(cmd *cobra.Command, run *brainRun, id string) (*dreamHistory
 
 	res, err := run.jsonExchange(cmd.Context(), http.MethodPost, "/v1/dream-series", body)
 	if problem, ok := errors.AsType[*brainclient.Problem](err); ok && problem.Status == http.StatusNotFound {
-		return nil, exit.New(exit.NotFound, "Brain has no run of several calls that you started with operation "+
-			id+"; for a run in one scope, add --scope")
+		// Brain may never have received the run, or lists it no longer
+		// because the starter can't read its scopes: their grant still
+		// finds it.
+		return unlistedDreamRun(cmd, run, id)
 	}
 
 	if err != nil {
@@ -460,6 +471,51 @@ func seriesDreamRun(cmd *cobra.Command, run *brainRun, id string) (*dreamHistory
 		Provider: series.Provider, ConnectionLabel: series.ConnectionLabel, GrantID: series.GrantID,
 		SeriesID: series.SeriesID,
 	}, nil
+}
+
+// unlistedDreamRun finds the run by the person's grant for operation id,
+// over one scope (brain.dream:<scope id>:id) or several
+// (brain.dream:workspace:id), among their newest 100.
+func unlistedDreamRun(cmd *cobra.Command, run *brainRun, id string) (*dreamHistoryRun, error) {
+	person, token, err := dreamPerson(cmd.Context(), run, run.session.Workspace)
+	if err != nil {
+		return nil, err
+	}
+
+	grants, err := person.ListRunGrants(cmd.Context(), token, uuid.MustParse(run.session.Workspace),
+		accountapi.RunGrantFilter{})
+	if refusal, ok := errors.AsType[*accountapi.Error](err); ok && refusal.Status == http.StatusUnauthorized {
+		return nil, errDreamStopSignIn(run)
+	}
+
+	if err != nil {
+		return nil, exit.New(exit.Failure, "Brain doesn't list run "+id+" for you, and hep couldn't check your "+
+			"permissions at hepos Accounts; try again")
+	}
+
+	suffix := ":" + strings.ToLower(id)
+
+	for _, grant := range grants {
+		if !strings.HasPrefix(grant.Operation, "brain.dream:") || !strings.HasSuffix(grant.Operation, suffix) {
+			continue
+		}
+
+		outcome := "complete"
+		if grant.State == accountapi.RunGrantOpen {
+			outcome = "queued"
+		}
+
+		return &dreamHistoryRun{
+			OperationID: id, Outcome: outcome, Kind: "personal", GrantID: grant.ID.String(),
+			Initiator: &struct {
+				ID string `json:"id"`
+			}{grant.UserID.String()},
+			standIn: true, unlisted: true,
+		}, nil
+	}
+
+	return nil, exit.New(exit.NotFound, "no run "+id+" that you started: neither Brain nor your permissions at "+
+		"hepos Accounts know it")
 }
 
 // brainHasSeries reports whether Brain holds a run of several calls started

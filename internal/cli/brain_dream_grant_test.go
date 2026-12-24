@@ -92,6 +92,9 @@ type dreamFixture struct {
 	runs, creates, lists, revokes, stops                  atomic.Int64
 	runBody, createBody, listOperation, revoked, stopBody atomic.Pointer[string]
 	estimateBody, seriesBody, defaultsBody                atomic.Pointer[string]
+	// grantOperation is the operation of the grant a listing without an
+	// operation filter answers.
+	grantOperation atomic.Pointer[string]
 }
 
 func setString(p *atomic.Pointer[string], value string) { p.Store(&value) }
@@ -324,6 +327,10 @@ func newDreamFixture(t *testing.T) *dreamFixture {
 
 			operation := r.URL.Query().Get("operation")
 			setString(&d.listOperation, operation)
+
+			if operation == "" {
+				operation = loadString(&d.grantOperation)
+			}
 
 			if dreamProblem(w, loadString(&d.list)) {
 				return

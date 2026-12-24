@@ -414,9 +414,10 @@ Brain that doesn't tell this gets a line saying so; `dream-run --level` then
 doesn't start). Without `--scope`, a level plans every scope you can read,
 each getting its planned calls before any gets more; hep names the scopes left
 out because a run is in progress there. For a scope the `--model` answers only
-a few entries at a time, hep says how many it answered at once and the calls
-finishing the scope takes at least (starting a run with that shown allows those
-small calls), or that no run on that model takes the scope at all. `--scope`
+a few entries at a time, hep says how many it answered at once, the fewest
+calls that finish the scope over as many runs as that takes, and the most one
+run makes (starting a run with that shown allows those small calls), or that no
+run on that model takes the scope at all. `--scope`
 plans one scope, `--level` shows one level, and `--recheck` plans the entries
 checked longest ago, when nothing waits. Owners and admins can read it.
 
@@ -491,13 +492,18 @@ ID, and `hep brain dream-series` to follow it.
 
 `hep brain dream-run --level LEVEL` without `--scope` runs over every scope the
 estimate plans at that level, on one permission and one cap: the scopes take
-turns, one call at a time. The summary lists them, the scopes left out because
-a run is in progress there, and any scope the model takes only in many small
-calls; each scope's own policy still sets what it reads, and a scope turned off
-or paused meanwhile is skipped while the run goes on. A Brain from before runs over
-several scopes runs one scope at a time: hep then asks for `--scope` before
-anything is created. If every waiting scope is too large for the model, Brain
-refuses the run and hep asks you to choose another model.
+turns, one call at a time, and each gets its planned calls before any gets
+more. The summary lists each scope's entries and calls, the scopes reached only
+if calls are left, those left out because a run is in progress there, what each
+scope's settings let the run read, and any scope the model takes only in many
+small calls. If a scope is turned off, paused, no longer readable or gets a run
+of its own between the estimate and the start, Brain refuses the run and hep
+withdraws the permission; run the command again and a new estimate leaves that
+scope out. Once the run has started, such a scope is skipped and the run goes
+on. A Brain from before runs over several scopes runs one scope at a time: hep
+then asks for `--scope` before anything is created. If every waiting scope is
+too large for the model, Brain refuses the run and hep asks you to choose
+another model.
 
 The run can't start while the hepos request fee is unknown, while the
 workspace has charges hepos couldn't price (Gateway then refuses every call,
@@ -518,8 +524,11 @@ environment; Brain gives the run its own `run_id` once it starts.
 
 `hep brain dream-stop RUN --scope SCOPE` stops a queued or running run you
 started (`RUN` is the operation ID `dream-run` printed, or the `run_id` from
-`dream-history`). For a run over several scopes, leave out `--scope`: `RUN` is
-then the operation ID `dream-run` printed. Brain makes no further calls; a call already sent is paid
+`dream-history`). For a run started without `--scope`, leave it out here too:
+`RUN` is then the operation ID `dream-run` printed, and hep finds the run in
+`dream-series`, or by your permission when Brain doesn't list it to you (Brain
+may never have received it, or you can no longer read its scopes, which doesn't
+keep you from stopping it). Brain makes no further calls; a call already sent is paid
 for, so it finishes, and its suggestions are published unless something changed
 meanwhile, such as the entries or the scope's settings. hep says whether the run
 stopped, is stopping (a call in flight finishes first) or had already ended.

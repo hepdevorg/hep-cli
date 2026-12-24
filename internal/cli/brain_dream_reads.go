@@ -82,7 +82,12 @@ type dreamQueue struct {
 }
 
 type dreamPlanScope struct {
-	Scope         string `json:"scope"`
+	Scope   string `json:"scope"`
+	Entries int64  `json:"entries"`
+	// Calls is 0 when earlier calls already compared what waits (entries
+	// then counts them), or when no call is left for the scope: a run then
+	// reaches it only if calls are left after every planned one.
+	Calls         int64  `json:"calls"`
 	Strategy      string `json:"strategy"`
 	Pairs         int64  `json:"pairs"`
 	PairsTooLarge int64  `json:"pairs_too_large"`
@@ -210,21 +215,22 @@ type dreamModelSize struct {
 func (s *dreamModelSize) text(model string) string {
 	calls := "it can't take two entries at once"
 	if s.CallsAtLeast != nil {
-		calls = "finishing it takes at least " + dreamCalls(*s.CallsAtLeast)
+		calls = "finishing it takes at least " + dreamCalls(*s.CallsAtLeast) + ", over as many runs as that needs"
 	}
 
 	return terminalText(model) + " answered at most " + dreamEntries(s.EntriesAtOnce) + " at once; " + calls
 }
 
-// modelLimits are the scopes the model takes only in many small calls;
-// starting the run with them shown is the permission to make them.
-func (p *dreamPlan) modelLimits(model string) []string {
+// modelLimits are the scopes the model takes only in many small calls, by
+// a run of at most calls; starting the run with them shown is the
+// permission to make them.
+func (p *dreamPlan) modelLimits(model string, calls int64) []string {
 	var lines []string
 
 	for _, scope := range p.Scopes {
 		if scope.ModelLimit != nil {
-			lines = append(lines, terminalText(scope.Scope)+": many small calls: "+scope.ModelLimit.text(model)+
-				". Starting the run allows them.")
+			lines = append(lines, fmt.Sprintf("%s: many small calls: %s. The run makes at most %s; "+
+				"starting it allows them.", terminalText(scope.Scope), scope.ModelLimit.text(model), dreamCalls(calls)))
 		}
 	}
 
@@ -586,7 +592,18 @@ func (p *dreamPlan) companyToCheck() int64 {
 func (p *dreamPlan) planned() string {
 	text := "plans to check " + dreamEntries(p.Entries)
 	if company := p.companyToCheck(); company > 0 {
+		projects := 0
+
+		for _, scope := range p.Scopes {
+			if scope.Scope != "/company" {
+				projects++
+			}
+		}
+
 		text += " and compare " + dreamCompanyEntries(company) + " with the project"
+		if projects > 1 {
+			text += "s"
+		}
 	}
 
 	return text + "; it may check more or fewer"
@@ -664,7 +681,7 @@ func dreamNotCompared(plan *dreamPlan, queue *dreamQueue, model string) (lines [
 
 		if left.ModelTooSmall != nil {
 			lines = append(lines, terminalText(left.Scope)+": no run on this model takes it: "+
-				left.ModelTooSmall.text(model)+". Another model can.")
+				left.ModelTooSmall.text(model)+". Another model may.")
 		}
 	}
 
@@ -876,7 +893,7 @@ func printDreamEstimate(
 			fmt.Fprintf(w, "\nCompany text at %s: %s\n", level, text)
 		}
 
-		for _, line := range plan.modelLimits(request.Model) {
+		for _, line := range plan.modelLimits(request.Model, min(plan.MaxCalls, dreamLevelMaxCalls)) {
 			fmt.Fprintf(w, "\nSmall calls at %s: %s\n", level, line)
 		}
 
@@ -894,18 +911,20 @@ func printDreamEstimate(
 		}
 	}
 
-	scope := "SCOPE"
-	if request.Scope != "" {
-		scope = request.Scope
-	}
-
 	level := "LEVEL"
 	if only != "" {
 		level = only
 	}
 
+	// Without --scope the estimate planned every scope, as dream-run
+	// without --scope does.
+	start := "hep brain dream-run --level " + level
+	if request.Scope != "" {
+		start = "hep brain dream-run --scope " + request.Scope + " --level " + level
+	}
+
 	_, err := fmt.Fprintf(w, "\nReading the estimate spends nothing. To start a run on your own connection: "+
-		"`hep brain dream-run --scope %s --level %s`.\n", scope, level)
+		"`%s`.\n", start)
 
 	return err
 }
