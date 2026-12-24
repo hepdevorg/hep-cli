@@ -274,7 +274,7 @@ func TestOverviewColors(t *testing.T) {
 		"💰 Spending   today: hep\x1b[38;2;134;212;137mos\x1b[m \x1b[1m$0.00\x1b[m · BYOK \x1b[1m~$4.75\x1b[m\n",
 		"\n              month: hep", "\x1b[2m~ estimate at list price\x1b[m", "\n✅ Approvals  2 waiting",
 		"\n🧠 Brain      128 entries · \x1b[33m4 need attention\x1b[m",
-		"\n📋 Todo       \x1b[33mno answer; try again later\x1b[m\n",
+		"\n📋 Todo       \x1b[33mno answer; try again later\x1b[m\n", "\n🧩 Registry   2 skills and",
 	} {
 		if !strings.Contains(out, want) {
 			t.Errorf("no %q in\n%q", want, out)
@@ -293,7 +293,7 @@ func TestOverviewColors(t *testing.T) {
 
 	f.env["NO_COLOR"] = "1"
 
-	if got := f.mustRun("", "overview"); got != plain || strings.ContainsAny(got, "\x1b💰✅🧠📋") {
+	if got := f.mustRun("", "overview"); got != plain || strings.ContainsAny(got, "\x1b💰✅🧠📋🧩") {
 		t.Errorf("without colors:\n%q\nwant\n%q", got, plain)
 	}
 }
