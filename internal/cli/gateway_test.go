@@ -115,7 +115,9 @@ type fixture struct {
 	codexVersion, codexModels string
 	// codexChecks replaces how long an install may ask about Codex, and
 	// onCodexCheck, when set, runs as each of those two requests arrives.
-	codexChecks  time.Duration
+	codexChecks time.Duration
+	// pluginLimit replaces how long a tool's plugin command may take.
+	pluginLimit  time.Duration
 	onCodexCheck func(r *http.Request)
 	// ran records the harness commands hep ran (beyond version checks), and
 	// onHarness, when set, acts out each one as the harness would.
@@ -469,7 +471,7 @@ func (f *fixture) run(stdin string, args ...string) (stdout, stderr string, code
 				return ctx.Err()
 			},
 			Hostname:    func() (string, error) { return "devbox", nil },
-			CodexChecks: f.codexChecks,
+			CodexChecks: f.codexChecks, PluginLimit: f.pluginLimit,
 		},
 	}
 

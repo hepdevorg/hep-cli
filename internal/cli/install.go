@@ -418,8 +418,9 @@ func (s *setup) candidates(ctx context.Context) (tools []*tool, notes []string, 
 	return tools, notes, nil
 }
 
-// skipLeftOut is tools without the ones the person left out before, and those
-// where hep would replace what the person may miss. It names them.
+// skipLeftOut is tools without the ones the person left out before. Where hep
+// would replace what the person may miss, the plugin stays as it is and the tool
+// gets its models alone, if it takes any. It names both.
 func (s *setup) skipLeftOut(tools []*tool, notes []string) ([]*tool, error) {
 	for _, note := range notes {
 		fmt.Fprintln(s.errOut(), "hep: "+note)
@@ -438,14 +439,16 @@ func (s *setup) skipLeftOut(tools []*tool, notes []string) ([]*tool, error) {
 		switch {
 		case slices.Contains(out, t.Target()):
 			skipped = append(skipped, name)
+			return true
 		case what != "":
-			fmt.Fprintf(s.errOut(), "hep: %s skipped: hep would replace %s; to do that, run `%s`\n", name, what,
+			fmt.Fprintf(s.errOut(), "hep: %s: plugin skipped: hep would replace %s; to do that, run `%s`\n", name, what,
 				s.setUpCommand(t.ID, t.Profile))
-		default:
-			return false
+			t.leavePlugin()
+
+			return t.Plan == nil
 		}
 
-		return true
+		return false
 	})
 
 	if len(skipped) > 0 {
@@ -460,7 +463,8 @@ func (s *setup) skipLeftOut(tools []*tool, notes []string) ([]*tool, error) {
 	return tools, nil
 }
 
-// pick asks which tools to set up; left are the targets the person left out.
+// pick asks which tools to set up; left are the targets the person unticked, not
+// those hep listed unticked.
 func (s *setup) pick(ctx context.Context, tools []*tool, notes []string) (chosen []*tool, left []string, err error) {
 	out, err := s.service.LeftOut(s.profile)
 	if err != nil {
@@ -495,6 +499,8 @@ func (s *setup) pick(ctx context.Context, tools []*tool, notes []string) (chosen
 		}
 	}
 
+	offered := slices.Clone(choices.choices)
+
 	picked, err := s.env.pick(ctx, s.errOut(), choices)
 	if err != nil {
 		return nil, nil, err
@@ -504,7 +510,7 @@ func (s *setup) pick(ctx context.Context, tools []*tool, notes []string) (chosen
 		switch {
 		case slices.Contains(picked, i):
 			chosen = append(chosen, t)
-		case t.err == nil:
+		case offered[i].ticked:
 			left = append(left, t.Target())
 		}
 	}

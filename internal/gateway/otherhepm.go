@@ -32,9 +32,13 @@ func (s *Service) OtherHepm(profile Profile, d Detected, receipt *Install) (file
 	}
 
 	var raw []byte
-	if d.ID == "codex" {
+
+	switch d.ID {
+	case "codex":
 		raw, _, err = edit.TOMLGetTable(content, "mcp_servers")
-	} else {
+	case "opencode":
+		raw, _, err = edit.JSONGet(content, "mcp")
+	default:
 		raw, _, err = edit.JSONGet(content, "mcpServers")
 	}
 
@@ -56,8 +60,8 @@ func (s *Service) OtherHepm(profile Profile, d Detected, receipt *Install) (file
 	return file, names, nil
 }
 
-// mcpFile is where harness id keeps the MCP servers a person adds; "" for one
-// hep does not look into.
+// mcpFile is where harness id keeps the MCP servers a person adds; "" for a
+// harness hep installs no plugin into.
 func mcpFile(in PlanInput, id string) (string, error) {
 	var (
 		dir string
@@ -71,6 +75,16 @@ func mcpFile(in PlanInput, id string) (string, error) {
 		dir, err = ompAgentDir(in)
 
 		return filepath.Join(dir, "mcp.json"), err
+	case "pi":
+		dir, err = piAgentDir(in)
+
+		return filepath.Join(dir, "mcp.json"), err
+	case "opencode":
+		return openCodeConfig(in)
+	case "copilot":
+		dir, err = copilotDir(in.Source, in.Home)
+
+		return filepath.Join(dir, "mcp-config.json"), err
 	case "codex":
 		dir, err = codexHome(in)
 
@@ -97,15 +111,20 @@ func reachesHepm(server map[string]any, profile Profile) bool {
 		}
 	}
 
-	command, _ := server["command"].(string) //nolint:errcheck // Another type is no command of hep's.
-	list, _ := server["args"].([]any)        //nolint:errcheck // Nor are these its arguments.
-	args := make([]string, 0, len(list))
-
-	for _, arg := range list {
-		args = append(args, fmt.Sprint(arg))
+	// OpenCode has the program and its arguments in one list.
+	line, inOne := server["command"].([]any)
+	if !inOne {
+		rest, _ := server["args"].([]any) //nolint:errcheck // Another type is no list of arguments.
+		line = append([]any{server["command"]}, rest...)
 	}
 
-	if filepath.Base(command) != "hep" || !slices.Contains(args, "mcp") || !slices.Contains(args, "serve") {
+	args := make([]string, len(line))
+	for i, arg := range line {
+		args[i] = fmt.Sprint(arg)
+	}
+
+	if len(args) == 0 || filepath.Base(args[0]) != "hep" || !slices.Contains(args, "mcp") ||
+		!slices.Contains(args, "serve") {
 		return false
 	}
 

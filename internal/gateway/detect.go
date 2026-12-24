@@ -64,16 +64,20 @@ type Runner func(ctx context.Context, path string, args ...string) ([]byte, erro
 // runLimit bounds a program that the caller sets no deadline for.
 const runLimit = 15 * time.Second
 
-// lingerLimit is how long ExecRunner waits for the output of children that
-// outlive their program. It is shorter than the time an interrupted hep has to
-// clean up.
-const lingerLimit = time.Second
+// stopLimit is how long ExecRunner lets a program and its children clean up
+// before it kills them, and lingerLimit how long it waits for the output of
+// children that outlive their program. Together they are shorter than the two
+// seconds an interrupted hep has to end.
+const (
+	stopLimit   = time.Second
+	lingerLimit = 500 * time.Millisecond
+)
 
 // ExecRunner runs programs with the environment of source, but for hep's own
 // keys, and in the home directory: what they set up is the person's, and the
 // current directory may hold a repository's settings for them. Each gets a
 // session of its own, without a terminal to ask on; when ctx ends, everything
-// in it is killed.
+// in it is told to stop, and killed after stopLimit.
 func ExecRunner(source config.Source) Runner {
 	home, homeErr := source.Home()
 
@@ -104,14 +108,7 @@ func ExecRunner(source config.Source) Runner {
 		command.Env, command.Dir = env, home
 		command.SysProcAttr = &syscall.SysProcAttr{Setsid: true}
 		command.WaitDelay = lingerLimit
-		command.Cancel = func() error {
-			err := syscall.Kill(-command.Process.Pid, syscall.SIGKILL)
-			if errors.Is(err, syscall.ESRCH) {
-				return os.ErrProcessDone
-			}
-
-			return err
-		}
+		command.Cancel = func() error { return stopGroup(command.Process.Pid) }
 
 		output, err := command.CombinedOutput()
 		if errors.Is(err, exec.ErrWaitDelay) {
@@ -121,6 +118,32 @@ func ExecRunner(source config.Source) Runner {
 
 		return output, err
 	}
+}
+
+// stopGroup ends the process group: git, for one, removes a half-made clone when
+// told to stop, and cannot when killed.
+func stopGroup(group int) error {
+	if err := syscall.Kill(-group, syscall.SIGTERM); errors.Is(err, syscall.ESRCH) {
+		return os.ErrProcessDone
+	} else if err != nil {
+		return err
+	}
+
+	limit := time.NewTimer(stopLimit)
+	defer limit.Stop()
+
+	poll := time.NewTicker(10 * time.Millisecond)
+	defer poll.Stop()
+
+	for syscall.Kill(-group, 0) == nil {
+		select {
+		case <-poll.C:
+		case <-limit.C:
+			return syscall.Kill(-group, syscall.SIGKILL)
+		}
+	}
+
+	return nil
 }
 
 // Detected is a harness found (or not) on PATH.

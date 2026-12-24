@@ -85,10 +85,18 @@ func pluginFor(t *testing.T, source config.Source, home, env, target string) *ga
 // removing is plugin's Remove without what it kept.
 func removing(plugin *gateway.Plugin) func(func(gateway.PluginCommand) error) error {
 	return func(run func(gateway.PluginCommand) error) error {
-		_, err := plugin.Remove(run)
+		_, err := plugin.Remove(run, true)
 
 		return err
 	}
+}
+
+// withoutMarketplace is status but for the tool's marketplace, which not every
+// tool has.
+func withoutMarketplace(status gateway.PluginStatus) gateway.PluginStatus {
+	status.Marketplace = false
+
+	return status
 }
 
 // lines are commands as "NAME= program args".
@@ -312,12 +320,12 @@ func TestPluginStates(t *testing.T) {
 					t.Helper()
 
 					plugin := pluginFor(t, nil, pluginHome(t, files), env, target)
-					if got := plugin.Status(); got != want {
+					if got := withoutMarketplace(plugin.Status()); got != want {
 						t.Errorf("%s: status %+v, want %+v", state, got, want)
 					}
 
 					equalLines(t, state+" install", plugin.InstallCommands(), named(install))
-					equalLines(t, state+" remove", plugin.RemoveCommands(), named(remove))
+					equalLines(t, state+" remove", plugin.RemoveCommands(true), named(remove))
 				}
 
 				former, current := tool.files(name, "0.11.0", formerRepo), tool.files(name, "0.11.3", currentRepo)
@@ -325,7 +333,7 @@ func TestPluginStates(t *testing.T) {
 				check("absent", nil, env, gateway.PluginStatus{Known: true}, tool.absent, nil)
 
 				formerPlugin := pluginFor(t, nil, pluginHome(t, former), env, target)
-				if got, want := formerPlugin.Status(),
+				if got, want := withoutMarketplace(formerPlugin.Status()),
 					(gateway.PluginStatus{Known: true, Installed: true, Version: tool.version, Replaces: tool.replaces}); got != want {
 					t.Errorf("former: status %+v, want %+v", got, want)
 				}
@@ -411,7 +419,7 @@ func TestPluginSharedMarketplace(t *testing.T) {
 	config := pluginTools("prod")["codex"].files("hep", "0.11.3", currentRepo)
 	config[".codex/config.toml"] += "[plugins.\"hep-qa@hepos\"]\nenabled = true\n"
 	plugin = pluginFor(t, nil, pluginHome(t, config), "prod", "codex")
-	equalLines(t, "remove", plugin.RemoveCommands(), []string{"codex plugin remove hep@hepos"})
+	equalLines(t, "remove", plugin.RemoveCommands(true), []string{"codex plugin remove hep@hepos"})
 	plugin = pluginFor(t, nil, pluginHome(t, config), "qa", "codex")
 	equalLines(t, "install beside", plugin.InstallCommands(), []string{
 		"codex plugin marketplace upgrade hepos", "codex plugin add hep-qa@hepos",
@@ -688,11 +696,11 @@ func TestPluginOwnSource(t *testing.T) {
 			t.Errorf("%s: %v", name, err)
 		}
 
-		equalLines(t, name+" remove", plugin.RemoveCommands(), nil)
+		equalLines(t, name+" remove", plugin.RemoveCommands(true), nil)
 
 		if kept, err := plugin.Remove(func(c gateway.PluginCommand) error {
 			return errors.New("ran " + strings.Join(c.Args, " "))
-		}); !kept || err != nil {
+		}, true); !kept || err != nil {
 			t.Errorf("%s: kept %v, %v", name, kept, err)
 		}
 
@@ -720,7 +728,7 @@ func TestPluginRemovesOnlyItsOwn(t *testing.T) {
 
 	home := pluginHome(t, list(own, openCodeTarget("hep", currentRepo)))
 	plugin := pluginFor(t, nil, home, "prod", "opencode")
-	equalLines(t, "remove", plugin.RemoveCommands(), []string{
+	equalLines(t, "remove", plugin.RemoveCommands(true), []string{
 		"opencode plugin remove " + openCodeTarget("hep", currentRepo),
 	})
 
@@ -730,7 +738,7 @@ func TestPluginRemovesOnlyItsOwn(t *testing.T) {
 		}
 
 		return nil
-	})
+	}, true)
 	if !kept || err != nil {
 		t.Errorf("kept %v, %v", kept, err)
 	}
@@ -747,6 +755,154 @@ func TestPluginReplacesInPi(t *testing.T) {
 		home := pluginHome(t, pluginTools(c.has)["pi"].files("", "0.11.3", currentRepo))
 		if got := pluginFor(t, nil, home, c.installs, "pi").Status(); got.Replaces != c.replaces || !got.Known {
 			t.Errorf("%s over %s: %+v", c.installs, c.has, got)
+		}
+	}
+}
+
+// Catches a marketplace that hep added and could not remove staying for good,
+// and one the person added going with hep's plugin.
+func TestPluginRemovesMarketplaceLater(t *testing.T) {
+	t.Parallel()
+
+	for target, tool := range pluginTools("prod") {
+		last := len(tool.removed) - 1
+		if last < 0 || !strings.HasSuffix(tool.removed[last], "marketplace remove hepos") {
+			continue
+		}
+
+		files := tool.files("hep", "0.11.3", currentRepo)
+
+		plugin := pluginFor(t, nil, pluginHome(t, files), "prod", target)
+		if got := lines(plugin.RemoveCommands(false)); len(got) != last {
+			t.Errorf("%s: the person's marketplace: %q", target, got)
+		}
+
+		// The plugin is gone; its marketplace is not.
+		files[tool.record] = map[string]string{
+			".omp/plugins/installed_plugins.json": `{"version":2,"plugins":{}}`,
+			".copilot/config.json":                `{"installedPlugins":[]}`,
+		}[tool.record]
+		if target == "omp:work" {
+			files = ompFiles(".omp/profiles/work")("hep", "", currentRepo)
+			files[".omp/profiles/work/plugins/installed_plugins.json"] = `{"version":2,"plugins":{}}`
+		}
+
+		if target == "codex" {
+			files[".codex/config.toml"] = "[marketplaces.hepos]\nsource = \"" + currentRepo + "\"\n"
+		}
+
+		plugin = pluginFor(t, nil, pluginHome(t, files), "prod", target)
+		if got := plugin.Status(); got.Installed || !got.Marketplace {
+			t.Fatalf("%s: status %+v", target, got)
+		}
+
+		equalLines(
+			t,
+			target+" again",
+			plugin.RemoveCommands(true),
+			[]string{strings.ReplaceAll(tool.removed[last], "$N", "hep")},
+		)
+		equalLines(t, target+" not hep's", plugin.RemoveCommands(false), nil)
+
+		if _, err := plugin.Remove(
+			func(gateway.PluginCommand) error { return nil },
+			true,
+		); exit.CodeOf(
+			err,
+		) != exit.Failure ||
+			!strings.Contains(err.Error(), "marketplace") {
+			t.Errorf("%s: %v", target, err)
+		}
+	}
+}
+
+// Catches a plugin loaded twice going unsaid, and credentials of an address
+// being shown.
+func TestPluginTwice(t *testing.T) {
+	t.Parallel()
+
+	copilot := pluginTools("prod")["copilot"].files("hep", "0.11.3", currentRepo)
+	copilot[".copilot/config.json"] = `{"installedPlugins":[{"name":"hep","marketplace":"hepos"},` +
+		`{"name":"hep","marketplace":""}]}`
+
+	for target, twice := range map[string]struct {
+		files map[string]string
+		want  string
+	}{
+		"copilot": {copilot, "hep@hepos and a plugin hep installed without a marketplace"},
+		"opencode": {
+			map[string]string{".config/opencode/opencode.json": `{"plugins":["$HOME/src/opencode/hep","` +
+				openCodeTarget("hep", currentRepo) + `","` + openCodeTarget("hep", formerRepo) + `"]}`},
+			"~/src/opencode/hep and " + openCodeTarget("hep", currentRepo),
+		},
+		"pi": {map[string]string{
+			".pi/agent/settings.json": `{"packages":["https://user:secret@git.example/x/fork","git:github.com/` +
+				currentRepo + `"]}`,
+			".pi/agent/git/git.example/x/fork/package.json": `{"name":"@hepos/hep-pi"}`,
+		}, "https://git.example/x/fork and git:github.com/" + currentRepo},
+	} {
+		if got := pluginFor(t, nil, pluginHome(t, twice.files), "prod", target).Status(); got.Twice != twice.want {
+			t.Errorf("%s: %q, want %q", target, got.Twice, twice.want)
+		}
+	}
+}
+
+const piClone = ".pi/agent/git/github.com/" + currentRepo
+
+// Catches Pi installing on top of a clone that git was killed in, and hep
+// deleting anything else.
+func TestPluginClearsCutPiClone(t *testing.T) {
+	t.Parallel()
+
+	failure := errors.New("exit status 1")
+
+	for name, c := range map[string]struct {
+		files map[string]string
+		link  string
+		// gone is whether hep removes what is there; names whether an error
+		// tells the person the folder.
+		gone, names, blocked bool
+	}{
+		"cut while fetching": {files: map[string]string{piClone + "/.git/HEAD": ""}, gone: true},
+		"cut while checking out": {files: map[string]string{
+			piClone + "/.git/refs/remotes/origin/HEAD": "", piClone + "/.git/index.lock": "", piClone + "/README.md": "",
+		}, gone: true},
+		"finished": {files: map[string]string{piClone + "/.git/index": ""}, names: true},
+		"no clone": {files: map[string]string{piClone + "/mine": ""}, names: true},
+		"in use": {files: map[string]string{
+			piClone + "/.git/HEAD": "", ".pi/agent/settings.json": `{"packages":["git:github.com/` + currentRepo + `@pi-qa"]}`,
+		}},
+		"linked": {
+			files: map[string]string{"src/hep-plugins/.git/HEAD": "", ".pi/agent/git/github.com/x": ""},
+			link:  "src", names: true, blocked: true,
+		},
+	} {
+		home := pluginHome(t, c.files)
+		if c.link != "" {
+			if err := os.Symlink(filepath.Join(home, c.link), filepath.Join(home, filepath.Dir(piClone))); err != nil {
+				t.Fatal(err)
+			}
+		}
+
+		ran := false
+		err := pluginFor(t, nil, home, "prod", "pi").Install(func(gateway.PluginCommand) error {
+			ran = true
+
+			if _, err := os.Stat(filepath.Join(home, piClone)); c.gone != os.IsNotExist(err) {
+				t.Errorf("%s: before pi install: %v", name, err)
+			}
+
+			return failure
+		})
+
+		if ran == c.blocked || c.blocked != (exit.CodeOf(err) == exit.Blocked) ||
+			!c.blocked && !errors.Is(err, failure) ||
+			c.names != strings.Contains(err.Error(), filepath.Join(home, piClone)) {
+			t.Errorf("%s: ran %v, %v", name, ran, err)
+		}
+
+		if _, err := os.Stat(filepath.Join(home, piClone)); c.gone != os.IsNotExist(err) {
+			t.Errorf("%s: afterwards: %v", name, err)
 		}
 	}
 }

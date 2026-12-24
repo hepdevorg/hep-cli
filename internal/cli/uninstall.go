@@ -62,8 +62,8 @@ type removal struct {
 	stays []string
 	// plans are the file changes, by product.
 	plans []productRemoval
-	// plugin is the hepos plugin, when hep installed it. packages are what hep
-	// added to Claude Code for it.
+	// plugin is the hepos plugin, when hep added any of it, and packages are
+	// what hep added.
 	plugin   *gateway.Plugin
 	packages []gateway.Package
 	kept     []gateway.KeptBackup
@@ -325,8 +325,13 @@ func (u *uninstallation) plan(t *removal) error {
 		if t.packages, err = u.claudePackages(); err != nil || len(t.packages) == 0 {
 			return err
 		}
-	} else if install, err := u.record(gateway.ProductPlugin, t.Target()); err != nil || install == nil {
-		return err
+	} else {
+		install, err := u.record(gateway.ProductPlugin, t.Target())
+		if err != nil || install == nil {
+			return err
+		}
+
+		t.packages = install.Packages
 	}
 
 	home, err := u.service.Source.Home()
@@ -422,7 +427,7 @@ func (u *uninstallation) removeFiles(t *removal) error {
 	defer unlock()
 
 	// An earlier hep's record of them goes with the Gateway's.
-	if len(t.packages) > 0 {
+	if t.ID == claudeCode && len(t.packages) > 0 {
 		if err = u.service.SetPlugin(u.profile, t.Detected, t.packages); err != nil {
 			return err
 		}
@@ -467,8 +472,13 @@ func (u *uninstallation) removePlugin(ctx context.Context, t *removal) error {
 		return nil
 	}
 
-	if t.Found {
-		kept, err := t.plugin.Remove(u.runPlugin(ctx))
+	switch {
+	case !hasPackage(t.packages, gateway.PackagePlugin) && t.plugin.Status().Installed:
+		// hep's own install failed; the person has made one since.
+		fmt.Fprintf(u.errOut(), "hep: kept the hepos plugin in %s: hep did not install it\n",
+			u.label(t.Harness, t.Profile))
+	case t.Found:
+		kept, err := t.plugin.Remove(u.runPlugin(ctx), hasPackage(t.packages, gateway.PackagePluginMarketplace))
 		if err != nil {
 			return err
 		}
@@ -478,7 +488,7 @@ func (u *uninstallation) removePlugin(ctx context.Context, t *removal) error {
 		} else {
 			t.removed = append(t.removed, pluginPart)
 		}
-	} else {
+	default:
 		fmt.Fprintf(u.errOut(), "hep: %s is not on PATH; if you still use it, remove its hepos plugin %s there\n",
 			t.Binary, t.plugin.ID())
 	}
@@ -855,7 +865,7 @@ func (u *uninstallation) pluginDryRun(t *removal) ([]string, error) {
 	}
 
 	var lines []string
-	for _, command := range t.plugin.RemoveCommands() {
+	for _, command := range t.plugin.RemoveCommands(hasPackage(t.packages, gateway.PackagePluginMarketplace)) {
 		lines = append(lines, "would run: "+strings.Join(command.Args, " "))
 	}
 

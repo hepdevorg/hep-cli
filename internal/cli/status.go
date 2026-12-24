@@ -103,6 +103,8 @@ type pluginStatusEntry struct {
 	Installed bool `json:"installed"`
 	// Current is whether it comes from the plugin's present repository.
 	Current bool `json:"current"`
+	// Twice names a second copy of the plugin.
+	Twice string `json:"twice,omitempty"`
 }
 
 type pluginStatusReport struct {
@@ -161,7 +163,7 @@ func pluginStatus(ctx context.Context, env *Env, cmd *cobra.Command, envName str
 
 			report.Plugins = append(report.Plugins, pluginStatusEntry{
 				Harness: d.ID, Name: d.Name, Profile: d.Profile, Version: shorten(status.Version),
-				Known: status.Known, Installed: status.Installed, Current: status.Current,
+				Known: status.Known, Installed: status.Installed, Current: status.Current, Twice: shorten(status.Twice),
 			})
 		}
 	}
@@ -183,8 +185,11 @@ func (r *gatewayRun) printPluginStatus(report *pluginStatusReport) {
 			state = "not installed; run `hep install`"
 		case !entry.Current:
 			state = "from its former repository; run `hep install`"
+		case entry.Twice != "":
+			state = "there twice: " + entry.Twice + "; remove one of them"
 		}
 
-		fmt.Fprintf(w, "  %-12s %-8s %s\n", gateway.Label(entry.Name, entry.Profile), entry.Version, state)
+		fmt.Fprintf(w, "  %-12s %-8s %s\n", gateway.Label(entry.Name, entry.Profile), entry.Version,
+			commandHints(r.cmd, state))
 	}
 }

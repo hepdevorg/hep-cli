@@ -60,8 +60,7 @@ func TestRunnerEndsStalledChildren(t *testing.T) {
 	git := writeProgram(t, home, "git", `exec 3>"$HOME/alive"
 for clone; do :; done
 echo partial >"$clone/partial"
-sleep 60 &
-echo "$clone" >&3
+/bin/sh -c 'trap "" TERM; echo "$1" >&3; sleep 60 & wait; sleep 60' child "$clone" &
 wait
 `)
 
@@ -174,5 +173,56 @@ echo "$HEP_BRAIN_API_URL"
 	})(t.Context(), program)
 	if want := home + "\n" + home + "\n0\nhttps://brain.example\n"; err != nil || string(out) != want {
 		t.Errorf("%v\n%s\nwant\n%s", err, out, want)
+	}
+}
+
+// Catches hep killing a tool that could clean up after itself, as git does with
+// a half-made clone, and taking its clean exit for success.
+func TestRunnerLetsProgramsCleanUp(t *testing.T) {
+	t.Parallel()
+
+	home := t.TempDir()
+
+	started := filepath.Join(home, "started")
+	if err := syscall.Mkfifo(started, 0o600); err != nil {
+		t.Fatal(err)
+	}
+
+	program := writeProgram(t, home, "tool", `trap 'echo cleaned >"$HOME/cleaned"; exit 0' TERM
+sleep 60 &
+echo >"$HOME/started"
+wait
+`)
+
+	ctx, cancel := context.WithCancel(t.Context())
+	defer cancel()
+
+	go func() {
+		if _, err := os.ReadFile(started); err != nil { //nolint:gosec // G304: the test's own pipe.
+			t.Error(err)
+		}
+
+		cancel()
+	}()
+
+	done := make(chan error, 1)
+
+	go func() {
+		if _, err := gateway.ExecRunner(
+			config.Source{"HOME": home, "PATH": "/usr/bin:/bin"},
+		)(
+			ctx,
+			program,
+		); err == nil {
+			t.Error("the stopped program succeeded")
+		}
+
+		done <- nil
+	}()
+
+	within(t, "the tool", done)
+
+	if got := readHome(t, home, "cleaned"); got != "cleaned\n" {
+		t.Errorf("cleaned %q", got)
 	}
 }

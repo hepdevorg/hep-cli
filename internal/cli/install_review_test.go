@@ -3,9 +3,11 @@ package cli_test
 import (
 	"errors"
 	"os"
+	"regexp"
 	"slices"
 	"strings"
 	"testing"
+	"time"
 
 	"github.com/hepdevorg/hep-cli/internal/exit"
 )
@@ -165,13 +167,17 @@ func TestInstallNamesASecondHepm(t *testing.T) {
 	f.withOMPProfiles()
 
 	files := map[string]string{
-		".codex/config.toml":                    "[mcp_servers.mine]\nurl = " + address + "\n",
-		".kiro/settings/mcp.json":               `{"mcpServers":{"mine":{"url":` + address + `}}}`,
-		".gemini/config/mcp_config.json":        `{"mcpServers":{"mine":{"serverUrl":` + address + `}}}`,
-		".claude.json":                          `{"mcpServers":{"mine":` + serve + `,` + prod + `}}`,
-		".omp/agent/mcp.json":                   `{"mcpServers":{"mine":` + serve + `}}`,
-		".omp/profiles/work/agent/mcp.json":     `{"mcpServers":{"mine":` + serve + `,"other":{"command":"x"}}}`,
-		".config/opencode/unrelated-notes.json": `{}`,
+		".codex/config.toml":                "[mcp_servers.mine]\nurl = " + address + "\n",
+		".kiro/settings/mcp.json":           `{"mcpServers":{"mine":{"url":` + address + `}}}`,
+		".gemini/config/mcp_config.json":    `{"mcpServers":{"mine":{"serverUrl":` + address + `}}}`,
+		".claude.json":                      `{"mcpServers":{"mine":` + serve + `,` + prod + `}}`,
+		".omp/agent/mcp.json":               `{"mcpServers":{"mine":` + serve + `}}`,
+		".omp/profiles/work/agent/mcp.json": `{"mcpServers":{"mine":` + serve + `,"other":{"command":"x"}}}`,
+		".config/opencode/opencode.json": `{"mcp":{"mine":{"type":"local","command":["hep","mcp","serve","--env","qa"]},` +
+			`"prod":{"type":"local","command":["hep","mcp","serve"]}}}`,
+		".pi/agent/mcp.json":        `{"mcpServers":{"mine":` + serve + `}}`,
+		".copilot/mcp-config.json":  `{"mcpServers":{"mine":{"type":"http","url":` + address + `}}}`,
+		".config/opencode/notes.md": "",
 	}
 	for rel, body := range files {
 		f.write(rel, body)
@@ -179,13 +185,13 @@ func TestInstallNamesASecondHepm(t *testing.T) {
 
 	for range 2 {
 		_, stderr, code := f.run("", "install", "--yes", "--omp-profile", "all")
-		if code != 0 || strings.Count(stderr, "hepos MCP Gateway is also in ") != 6 {
+		if code != 0 || strings.Count(stderr, "hepos MCP Gateway is also in ") != 9 {
 			t.Fatalf("install = %d, %q", code, stderr)
 		}
 
 		for rel := range files {
 			line := "hep: hepos MCP Gateway is also in ~/" + rel + " as mine, not from hep; remove one of them\n"
-			if !strings.Contains(rel, "unrelated") && !strings.Contains(stderr, line) {
+			if !strings.Contains(rel, "notes") && !strings.Contains(stderr, line) {
 				t.Errorf("no %q in %q", line, stderr)
 			}
 		}
@@ -254,29 +260,35 @@ func TestUninstallDropsAnEqualBackup(t *testing.T) {
 	}
 }
 
-// TestInstallYesKeepsTheOtherPiPlugin: Pi holds one hepos plugin, so --yes does
-// not swap another environment's; naming Pi does, and says so.
+// TestInstallYesKeepsTheOtherPiPlugin: Pi holds one hepos plugin, so --yes sets
+// up its models and leaves another environment's plugin; naming Pi swaps it, and
+// says so. The list has it unticked, which is no choice of the person's.
 func TestInstallYesKeepsTheOtherPiPlugin(t *testing.T) {
 	t.Parallel()
 
 	const settings = `{"packages":["git:github.com/` + pluginRepo + `"]}`
 
 	f := newFixture(t)
-	f.onlyTools("omp", "pi")
+	f.onlyTools("pi")
 	f.write(".pi/agent/settings.json", settings)
 
-	stdout, stderr, code := f.run("", "install", "--yes")
-	if code != 0 || strings.Contains(stdout, "Pi") || f.read(".pi/agent/settings.json") != settings ||
-		!strings.Contains(stderr, "hep: Pi skipped: hep would replace its hepos plugin for prod; to do that, "+
-			"run `hep install --harness pi --env qa`\n") {
-		t.Fatalf("--yes = %d, %q, %q", code, stdout, stderr)
+	for _, want := range []string{"+ Pi", "= Pi"} {
+		stdout, stderr, code := f.run("", "install", "--yes")
+		if code != 0 || !strings.Contains(stdout, want) || f.read(".pi/agent/settings.json") != settings ||
+			!f.exists(".pi/agent/extensions") ||
+			!strings.Contains(stderr, "hep: Pi: plugin skipped: hep would replace its hepos plugin for prod; to do "+
+				"that, run `hep install --harness pi --env qa`\n") {
+			t.Fatalf("--yes = %d, %q, %q", code, stdout, stderr)
+		}
 	}
+
+	writeExecutable(t, f.path("bin/omp"))
 
 	f.terminal = true
 
-	if _, stderr, _ = f.run("q\n", "install"); !strings.Contains(stderr, "[ ] ^ Pi") &&
-		!strings.Contains(stderr, "[ ] + Pi") {
-		t.Errorf("the list: %q", stderr)
+	_, stderr, code := f.run("\ny\n", "install", "--no-brain")
+	if code != 0 || !strings.Contains(stderr, "[ ] ^ Pi") || f.exists(choicesFile) {
+		t.Errorf("the list = %d, %q; choices kept: %v", code, stderr, f.exists(choicesFile))
 	}
 
 	f.terminal = false
@@ -285,6 +297,197 @@ func TestInstallYesKeepsTheOtherPiPlugin(t *testing.T) {
 		!strings.Contains(stderr, "hep: Pi: replaces its hepos plugin for prod\n") ||
 		!strings.Contains(f.read(".pi/agent/settings.json"), "@pi-qa") {
 		t.Errorf("--harness pi = %d, %q", code, stderr)
+	}
+}
+
+// TestPluginFailureSaysWhy: a tool prints its progress first, so the reason is
+// its last line, or hep's limit.
+func TestPluginFailureSaysWhy(t *testing.T) {
+	t.Parallel()
+
+	f := newFixture(t)
+	f.onHarness = func(string, []string) error {
+		return errors.New("Cloning the plugin…\nResolving\nfatal: no network")
+	}
+
+	for _, harness := range []string{"pi", "claude-code"} {
+		if stdout, _, code := f.run("", "install", "--harness", harness); code != int(exit.Failure) ||
+			!strings.Contains(stdout, "fatal: no network") || strings.Contains(stdout, "Cloning") {
+			t.Errorf("%s = %d, %q", harness, code, stdout)
+		}
+	}
+
+	f.pluginLimit = time.Millisecond
+	f.onHarness = func(string, []string) error {
+		<-time.After(20 * time.Millisecond)
+
+		return errors.New("Cloning the plugin…")
+	}
+
+	if stdout, _, _ := f.run("", "install", "--harness", "pi"); !strings.Contains(stdout, "took longer than ") ||
+		strings.Contains(stdout, "Cloning") {
+		t.Errorf("at the limit: %q", stdout)
+	}
+}
+
+// TestUninstallAfterARefresh: hep changed the models after it added the Brain
+// rules, and the file still comes back as it was: no warning, no backup.
+func TestUninstallAfterARefresh(t *testing.T) {
+	t.Parallel()
+
+	const settings = "{\n  \"theme\": \"dark\",\n  \"permissions\": {\n    \"allow\": [\n      \"WebSearch\"\n    ]\n  }\n}\n"
+
+	f := newFixture(t)
+	f.models = claudeModelList
+	f.login()
+	f.write(claudeSettingsFile, settings)
+	f.mustRun("", "install", "--harness", "claude-code")
+	f.mustRun("", "brain", "reads", "allow", "--harness", "claude-code", "--env", "qa", "--yes")
+
+	f.models = strings.Replace(claudeModelList, "claude-opus", "claude-opus-new", 1)
+	f.mustRun("", "gateway", "refresh", "--harness", "claude-code")
+
+	_, stderr, code := f.run("", "uninstall", "--harness", "claude-code")
+	if code != 0 || f.read(claudeSettingsFile) != settings {
+		t.Fatalf("uninstall = %d, %q left:\n%s", code, stderr, f.read(claudeSettingsFile))
+	}
+
+	left, err := os.ReadDir(f.path(backupsDir))
+	if err != nil && !os.IsNotExist(err) || len(left) != 0 || strings.Contains(stderr, "byte for byte") {
+		t.Errorf("backups %v (%v), %q", left, err, stderr)
+	}
+}
+
+// TestStatusHintsNameTheEnvironment: a command copied from QA's status runs
+// against QA.
+func TestStatusHintsNameTheEnvironment(t *testing.T) {
+	t.Parallel()
+
+	f := newFixture(t)
+	f.withOMPProfiles()
+	f.mustRun("", "install", "--harness", "pi,codex,copilot,claude-code", "--no-plugin")
+	f.mustRun("", "install", "--harness", "codex")
+	f.write(".codex/config.toml", strings.Replace(f.read(".codex/config.toml"), pluginRepo, formerRepo, 1))
+
+	for _, flag := range []string{"--qa", "--env=qa"} {
+		status := f.mustRun("", "status", flag)
+		if !strings.Contains(status, "not installed; run") || !strings.Contains(status, "former repository; run") {
+			t.Fatalf("status %s misses a state:\n%s", flag, status)
+		}
+
+		for _, command := range regexp.MustCompile("`hep [^`]+`").FindAllString(status, -1) {
+			if !strings.Contains(command, "--env qa") && !strings.Contains(command, "--qa") {
+				t.Errorf("status %s says %s", flag, command)
+			}
+		}
+	}
+}
+
+// TestInstallListHasNoTabs: some terminals copy the tabs of a list as tabs, so
+// its columns are made of spaces.
+func TestInstallListHasNoTabs(t *testing.T) {
+	t.Parallel()
+
+	f := newFixture(t)
+	// The longest name puts the states at a tab stop, where the renderer would
+	// move with a tab.
+	f.write(".omp/profiles/projects/agent/config.yml", "")
+
+	term := f.openTTY()
+	f.env["LANG"] = "C.UTF-8"
+
+	done := term.start(f, "install", "--no-brain")
+	term.expect("Set up hepos QA in:")
+	term.expect("omp · projects")
+	term.expect("↑/↓ move · space choose · enter continue")
+	term.keys("j" + "j" + "q")
+
+	if code := term.exit(done); code != int(exit.Usage) {
+		t.Fatalf("install = %d", code)
+	}
+
+	if strings.Contains(term.seen, "\t") || strings.Contains(term.seen, "\x1b[I") {
+		t.Errorf("tabs in %q", term.seen)
+	}
+}
+
+// TestUninstallTakesTheMarketplaceAlong: hep's marketplace goes with the last of
+// its plugins, also when that failed the first time or only the marketplace got
+// there.
+func TestUninstallTakesTheMarketplaceAlong(t *testing.T) {
+	t.Parallel()
+
+	const removal = "marketplace remove hepos"
+
+	for _, harness := range []string{"omp", "codex", "copilot"} {
+		t.Run(harness, func(t *testing.T) {
+			t.Parallel()
+
+			f := newFixture(t)
+			uninstall := []string{"uninstall", "--harness", harness}
+
+			f.mustRun("", "install", "--harness", harness)
+			f.mustRun("", "install", "--harness", harness, "--env", "prod")
+			f.mustRun("", uninstall...)
+
+			if f.ranMatching(removal) {
+				t.Fatalf("removed under prod's plugin: %q", *f.ran)
+			}
+
+			f.failsOn("marketplace remove", false)
+
+			prod := append(slices.Clone(uninstall), "--env", "prod")
+			if _, _, code := f.run("", prod...); code != int(exit.Failure) {
+				t.Fatalf("a failed removal = %d", code)
+			}
+
+			f.onHarness, *f.ran = nil, nil
+			f.mustRun("", prod...)
+
+			if !f.ranMatching(removal) {
+				t.Errorf("the retry ran %q", *f.ran)
+			}
+
+			// The marketplace is there by then.
+			f.failsOn(map[string]string{
+				"omp": "plugin install", "codex": "plugin add", "copilot": "plugin install",
+			}[harness], false)
+
+			if _, _, code := f.run("", "install", "--harness", harness); code != int(exit.Failure) {
+				t.Fatalf("a failed install = %d", code)
+			}
+
+			f.onHarness, *f.ran = nil, nil
+			f.mustRun("", uninstall...)
+
+			if !f.ranMatching(removal) {
+				t.Errorf("after a failed install uninstall ran %q", *f.ran)
+			}
+		})
+	}
+}
+
+// TestInstallNamesADoubledPlugin: the person's own copy beside the published one
+// is named, by the install and in status.
+func TestInstallNamesADoubledPlugin(t *testing.T) {
+	t.Parallel()
+
+	const config = ".config/opencode/opencode.json"
+
+	f := newFixture(t)
+	f.mustRun("", "install", "--harness", "opencode")
+
+	checkout := f.path("src/hep-plugins/opencode/hep-qa")
+	f.write("src/hep-plugins/opencode/hep-qa/package.json", `{"name":"@hepos/hep-qa-opencode","version":"0.1.0"}`)
+	f.write(config, strings.Replace(f.read(config), "\"github:", "\""+checkout+"\", \"github:", 1))
+
+	if _, stderr, _ := f.run("", "install", "--harness", "opencode"); !strings.Contains(stderr,
+		"hep: OpenCode has the hepos plugin twice: ") {
+		t.Errorf("install: %q", stderr)
+	}
+
+	if status := f.mustRun("", "status"); !strings.Contains(status, "there twice: ") {
+		t.Errorf("status: %s", status)
 	}
 }
 

@@ -462,6 +462,12 @@ func (t *tool) replaces() string {
 	return t.had.Replaces
 }
 
+// leavePlugin has this run set up the tool's models alone.
+func (t *tool) leavePlugin() {
+	t.plugin, t.stdio, t.skills, t.edits = nil, nil, nil, nil
+	t.judge()
+}
+
 // pending is whether setting the tool up changes anything.
 func (t *tool) pending() bool {
 	return t.err == nil && (t.plan != nil && t.plan.Changed() || t.needsPlugin() || t.stdio != nil ||
@@ -731,27 +737,14 @@ func envArgs(changes map[string]string) []string {
 // finish records the plugin hep installed, removes the hepm server it replaces
 // and, with rules, lets Claude Code read Brain.
 func (s *setup) finish(ctx context.Context, t *tool, rules bool) error {
-	if !t.plugin.Status().Installed {
-		return nil
-	}
-
 	unlock, err := s.service.Lock()
 	if err != nil {
 		return err
 	}
 	defer unlock()
 
-	if t.ID != claudeCode && t.gotPlugin() {
-		if err = s.service.SetPlugin(s.profile, t.Detected, []gateway.Package{
-			{
-				Kind:    gateway.PackagePlugin,
-				Name:    t.plugin.ID(),
-				Harness: t.Target(),
-				Source:  gateway.ClaudeMarketplaceRepo,
-			},
-		}); err != nil {
-			return err
-		}
+	if err = s.recordPlugin(t); err != nil || !t.plugin.Status().Installed {
+		return err
 	}
 
 	if err = s.dropStdio(t); err != nil {
@@ -765,9 +758,66 @@ func (s *setup) finish(ctx context.Context, t *tool, rules bool) error {
 	return s.allowBrainReads(ctx, t)
 }
 
+// recordPlugin records the plugin and the marketplace this run brought into the
+// tool, also when it failed after that. A marketplace hep added for another
+// environment is this one's too, so the last one out removes it. Claude Code's
+// are recorded with registerClaudePlugin. The caller holds the gateway lock.
+func (s *setup) recordPlugin(t *tool) error {
+	now := t.plugin.Status()
+	if t.ID == claudeCode || !t.had.Known || t.had.Installed {
+		return nil
+	}
+
+	var packages []gateway.Package
+
+	add := func(kind, name string) {
+		packages = append(packages, gateway.Package{
+			Kind: kind, Name: name, Harness: t.Target(), Source: gateway.ClaudeMarketplaceRepo,
+		})
+	}
+
+	if now.Installed {
+		add(gateway.PackagePlugin, t.plugin.ID())
+	}
+
+	if now.Marketplace {
+		ours := !t.had.Marketplace
+
+		for _, name := range gateway.EnvNames() {
+			other, err := gateway.LookupProfile(name)
+			if err != nil {
+				return err
+			}
+
+			installs, err := s.service.Installed(gateway.ProductPlugin, other)
+			if err != nil {
+				return err
+			}
+
+			ours = ours || slices.ContainsFunc(installs, func(i *gateway.Install) bool {
+				return i.Target() == t.Target() && hasPackage(i.Packages, gateway.PackagePluginMarketplace)
+			})
+		}
+
+		if ours {
+			add(gateway.PackagePluginMarketplace, gateway.ClaudeMarketplace)
+		}
+	}
+
+	if len(packages) == 0 {
+		return nil
+	}
+
+	return s.service.SetPlugin(s.profile, t.Detected, packages)
+}
+
+func hasPackage(packages []gateway.Package, kind string) bool {
+	return slices.ContainsFunc(packages, func(p gateway.Package) bool { return p.Kind == kind })
+}
+
 // replaceSkills removes hepos's own skills an earlier hep installed into the
 // tools that have the plugin now: at once, as several tools can share a copy. It
-// names a second hepos MCP Gateway hep did not add.
+// names a second hepos MCP Gateway or plugin hep did not add.
 func (s *setup) replaceSkills(ctx context.Context, tools []*tool) {
 	var (
 		targets []string
@@ -809,6 +859,11 @@ func (s *setup) replaceSkills(ctx context.Context, tools []*tool) {
 		}
 
 		s.noteOtherHepm(t)
+
+		if twice := t.plugin.Status().Twice; twice != "" {
+			s.env.noteOnce("hep: " + s.label(t.Harness, t.Profile) + " has the hepos plugin twice: " + shorten(twice) +
+				"; remove one of them")
+		}
 	}
 }
 

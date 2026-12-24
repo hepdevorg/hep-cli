@@ -12,6 +12,8 @@ import (
 	tea "charm.land/bubbletea/v2"
 	"charm.land/lipgloss/v2"
 	"github.com/charmbracelet/x/ansi"
+	"github.com/charmbracelet/x/term"
+	"golang.org/x/sys/unix"
 
 	"github.com/hepdevorg/hep-cli/internal/exit"
 	"github.com/hepdevorg/hep-cli/internal/style"
@@ -303,8 +305,34 @@ var (
 	pickWarn   = lipgloss.NewStyle().Foreground(lipgloss.Yellow)
 )
 
+// padWithSpaces has stdin's terminal expand tabs. The renderer moves over blank
+// columns with tabs otherwise, and some terminals copy those as tabs.
+func padWithSpaces(stdin io.Reader) (restore func() error, err error) {
+	file, ok := stdin.(interface{ Fd() uintptr })
+	if !ok {
+		return func() error { return nil }, nil
+	}
+
+	before, err := term.GetState(file.Fd())
+	if err != nil {
+		return nil, err
+	}
+
+	expands := *before
+	expands.Oflag = expands.Oflag&^unix.TABDLY | unix.TAB3
+
+	return func() error { return term.SetState(file.Fd(), before) }, term.SetState(file.Fd(), &expands)
+}
+
 // runUI runs model on the terminal: stdin in raw mode, drawn on w.
-func (env *Env) runUI(ctx context.Context, w io.Writer, model tea.Model) error {
+func (env *Env) runUI(ctx context.Context, w io.Writer, model tea.Model) (resultErr error) {
+	restore, err := padWithSpaces(env.Stdin)
+	if err != nil {
+		return err
+	}
+
+	defer func() { resultErr = errors.Join(resultErr, restore()) }()
+
 	program := tea.NewProgram(model,
 		tea.WithContext(ctx),
 		tea.WithInput(env.Stdin),

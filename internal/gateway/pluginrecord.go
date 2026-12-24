@@ -10,6 +10,10 @@ const ProductPlugin = "plugin"
 // PackagePlugin is a hepos plugin (Name is Plugin.ID).
 const PackagePlugin = "plugin"
 
+// PackagePluginMarketplace is the hepos marketplace that came with it (Name
+// ClaudeMarketplace).
+const PackagePluginMarketplace = "plugin-marketplace"
+
 // SetPlugin records packages as all that hep installed into d with d's own
 // commands, so uninstall removes just those; without any it drops the record.
 // The caller holds Lock.

@@ -497,28 +497,32 @@ func planRemoval(path string, record *FileRecord, force bool, found *conflicts, 
 	return nil
 }
 
-// handOver gives the backup of record, whose install is gone, to the install
-// that changed the same file next: it shows the file before both, where that
-// install's own shows it with the values just removed. It reports whether there
-// is one.
+// handOver settles the backup of record, whose install is gone, while another
+// install still manages the file: the oldest backup, which shows the file before
+// all of them, stays with one of those, and the other, which holds hep's own
+// values, goes. It reports whether there is such an install.
 func (m *Manifest) handOver(path string, record FileRecord) bool {
-	var next *FileRecord
+	var other *FileRecord
 
 	for _, install := range m.Installs {
-		other := install.Files[path]
 		// A backup's name ends in when hep took it.
-		if other != nil && other.Backup > record.Backup && (next == nil || other.Backup < next.Backup) {
-			next = other
+		if file := install.Files[path]; file != nil && file.Backup != "" &&
+			(other == nil || file.Backup < other.Backup) {
+			other = file
 		}
 	}
 
-	if next == nil {
+	if other == nil {
 		return false
 	}
 
-	m.orphans = append(m.orphans, orphan{file: path, path: next.Backup, hash: next.BackupHash})
-	// What the person changed in between is in the file alone.
-	next.Backup, next.BackupHash, next.Pristine = record.Backup, record.BackupHash, false
+	if other.Backup > record.Backup {
+		// What the person changed in between is in the file alone.
+		record.Backup, other.Backup = other.Backup, record.Backup
+		record.BackupHash, other.BackupHash, other.Pristine = other.BackupHash, record.BackupHash, false
+	}
+
+	m.orphans = append(m.orphans, orphan{file: path, path: record.Backup, hash: record.BackupHash})
 
 	return true
 }

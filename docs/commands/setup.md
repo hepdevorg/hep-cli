@@ -43,11 +43,12 @@ run, and exits with the first failure's code. The last lines say what is left, s
 
 Where the plugin is installed, hep also removes what an earlier hep put there and the plugin now brings: its own
 `hepm` server ([hep mcp serve](mcp.md)) and hepos's own skills, by its records. A copy of such a skill hep
-did not install stays, and hep names it. It also names a second hepm it did not add in the tool's own configuration
-(omp, Claude Code, Codex, Antigravity and Kiro).
+did not install stays, and hep names it. It also names a second hepm it did not add in the tool's own
+configuration, and a plugin the tool loads from two places.
 
-Pi holds one hepos plugin, so installing QA's replaces prod's. hep says so; `--yes` skips Pi then, unless
-`--harness pi` names it. The same goes for an Antigravity or Kiro plugin that may be a changed copy of yours.
+Pi holds one hepos plugin, so installing QA's replaces prod's. hep says so; `--yes` leaves the plugin and sets up Pi's
+models alone, unless `--harness pi` names it. An Antigravity or Kiro plugin that may be a changed copy of yours stays
+the same way.
 
 Without a terminal, name the tools with `--harness` or pass `--yes`. `hep install` and `hep uninstall` take no
 other words: `hep install gateway` and the like exit 2 and change nothing.

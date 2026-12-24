@@ -41,7 +41,8 @@ the tool itself, so hep's own stdio server and its copies of those skills were s
 
 7. **Installs are recorded apart, as before.** The plugin hep installed is a record of its own
    (`plugin/<env>/<target>`), without files; an earlier hep recorded Claude Code's with its Gateway install. It is recorded
-   once it is there, also when the tool's command failed, and forgotten once it is gone. So
+   once it is there, also when the tool's command failed, and forgotten once it is gone. The record
+   also says whether hep added the hepos marketplace; the last environment out removes that. So
    hep never removes a plugin it did not install, and `hep status --json` keeps its keys.
 
 8. **Refreshing the models is `hep gateway refresh`.** It never installs anything.

@@ -190,18 +190,27 @@ func claudeHas(source config.Source, home string, p gateway.Package) bool {
 	return err == nil && slices.Contains(registered.Installed, p.Name)
 }
 
-// runSlow runs a tool with pluginLimit and returns the first line of why it
-// failed ("" when it did not).
+// runSlow runs a tool with pluginLimit and returns why it failed in one line (""
+// when it did not): the last one it printed, as the first ones are progress.
 func (r *gatewayRun) runSlow(ctx context.Context, path string, args ...string) string {
-	ctx, cancel := context.WithTimeout(ctx, pluginLimit)
-	defer cancel()
-
-	out, err := r.service.Run(ctx, path, args...)
-	if err == nil {
-		return ""
+	limit := pluginLimit
+	if hooks := r.env.Gateway; hooks != nil && hooks.PluginLimit > 0 {
+		limit = hooks.PluginLimit
 	}
 
-	return firstLine(string(out), shorten(err.Error()))
+	limited, cancel := context.WithTimeout(ctx, limit)
+	defer cancel()
+
+	out, err := r.service.Run(limited, path, args...)
+
+	switch {
+	case err == nil:
+		return ""
+	case ctx.Err() == nil && limited.Err() != nil:
+		return fmt.Sprintf("took longer than %g minutes", limit.Minutes())
+	}
+
+	return lastLine(string(out), shorten(err.Error()))
 }
 
 // moveClaudeMarketplace makes Claude Code take the hepos marketplace from
@@ -423,15 +432,17 @@ func (r *gatewayRun) noteOwnPlugin(t *removal) {
 		r.label(t.Harness, t.Profile))
 }
 
-// firstLine is the first line of text that shows something, else fallback.
-func firstLine(text, fallback string) string {
+// lastLine is the last line of text that shows something, else fallback.
+func lastLine(text, fallback string) string {
+	last := fallback
+
 	for line := range strings.Lines(text) {
 		if line = shorten(line); line != "" {
-			return line
+			last = line
 		}
 	}
 
-	return fallback
+	return last
 }
 
 // ---------------------------------------------------------------- hep gateway refresh
