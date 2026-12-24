@@ -47,6 +47,7 @@ var brainWaitingWhy = map[string]string{
 	"changes_requested": "a reviewer requested changes",
 	"decided":           "a person already decided it",
 	"rejected":          "a person rejected it before, and it came back",
+	"no_evidence":       "it has no evidence: uses alone won't accept it until somebody gives evidence for it",
 }
 
 // brainNeverDecides is said with every list: hep only shows what waits.
