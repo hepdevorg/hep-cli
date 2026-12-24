@@ -92,6 +92,7 @@ func brainCommand(env *Env) *cobra.Command {
 		c.dreamStop(),
 		c.dream("dream-review", "Review one suggestion from a dream run"),
 		c.promote(),
+		c.propose(),
 		c.lifecycle("retire", "Retire a personal item without erasing its history"),
 		c.lifecycle("restore", "Restore a retired personal item by stable ID"),
 		c.lifecycle("confirm", "Confirm that an item is still true"),
@@ -365,6 +366,20 @@ func brainError(err error, envName string) error {
 		return exit.New(exit.Conflict, "Brain needs to know which revision you read before changing that entry, "+
 			"and nothing was saved; read it again first")
 	case http.StatusUnprocessableEntity:
+		switch {
+		case problem.Code == "evidence_required" && len(problem.Fields) == 0:
+			// Mandatory guidance changed directly from outside the Brain
+			// console, with any sign-in (brains#103): Brain takes that only as
+			// a proposal with evidence, and names no field.
+			return exit.New(exit.Usage, "Brain takes changes to mandatory guidance from outside the Brain console "+
+				"only as a proposal with evidence, and nothing was saved; use `hep brain propose --stdin`, or "+
+				"change it in the Brain console")
+		case problem.Code == "evidence_required" || problem.Code == "invalid_evidence":
+			// Evidence missing or refused in a field, such as a capture or a
+			// proposal sent through `hep brain api`.
+			return errBrainEvidence(problem)
+		}
+
 		if problem.Code == "idempotency_key_reused" {
 			return exit.New(exit.Conflict, "Brain already used this idempotency key for a different request")
 		}

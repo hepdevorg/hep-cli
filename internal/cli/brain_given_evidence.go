@@ -306,7 +306,7 @@ func validateGivenEvidence(field string, pieces []brainGivenEvidence, limit int)
 	}
 
 	if len(pieces) == 0 || len(pieces) > limit {
-		return exit.New(exit.Usage, fmt.Sprintf("%s: give one to %d pieces of evidence, or leave it out. %s", field,
+		return exit.New(exit.Usage, fmt.Sprintf("%s: give one to %d pieces of evidence. %s", field,
 			limit, brainEvidenceHelp))
 	}
 
@@ -354,19 +354,34 @@ func errBrainEvidence(problem *brainclient.Problem) error {
 		brainEvidenceHelp+" A cited entry must be one everyone who reads this can open.")
 }
 
-// brainRejectionNews is what lets a rejected entry come back.
-const brainRejectionNews = "Send it again only with evidence that is new since the rejection: dated after it " +
-	"in at, not cited for it before, and saying why it should come back. Otherwise leave it, or ask an owner " +
-	"or admin to undo the rejection."
+// brainRejectionNews is what lets a rejected entry come back; an owner or
+// admin can also undo the rejection of an entry, never of a proposed change.
+const (
+	brainRejectionNews = "Send it again only with evidence that is new since the rejection: dated after it " +
+		"in at, not cited for it before, and saying why it should come back."
+	// brainProposalRejectionNews is stricter (brains#91 bc47eb0): the evidence
+	// must be new to the entry and to every rejected request like it.
+	brainProposalRejectionNews = "Ask again only with evidence that is new since the rejection: dated after it in " +
+		"at, not cited for the entry or for any rejected request like this one, and not the entry itself."
+	brainRejectionUndo  = " Otherwise leave it, or ask an owner or admin to undo the rejection."
+	brainRejectionLeave = " Otherwise leave it."
+)
 
-// describeBrainRejection says who rejected an entry, when and why, from the
-// fields hep could check; Brain's reason is a person's words, escaped.
-func describeBrainRejection(rejected *brainclient.Rejection) string {
-	what, who, when, why, show := "", "a person", "", "", ""
+// describeBrainRejection says who rejected an entry, or a proposed change to
+// one, when and why, from the fields hep could check; Brain's reason is a
+// person's words, escaped.
+func describeBrainRejection(rejected *brainclient.Rejection, proposal bool) string {
+	subject, who, when, why, show := "Rejected", "a person", "", "", ""
+	if proposal {
+		subject = "A proposed change was rejected"
+	}
 
 	if rejected != nil {
 		if brainclient.ValidPath(rejected.Path) {
-			what = " " + rejected.Path
+			subject += " " + rejected.Path
+			if proposal {
+				subject = "A change to " + rejected.Path + " was rejected"
+			}
 		}
 
 		if rejected.ByRole == "owner" || rejected.ByRole == "admin" {
@@ -383,17 +398,32 @@ func describeBrainRejection(rejected *brainclient.Rejection) string {
 		}
 
 		if brainclient.ValidID(rejected.ID) {
-			show = " Read it with `hep brain show " + rejected.ID + "`."
+			read := "hep brain show"
+			if proposal {
+				read = "hep brain proposals show"
+			}
+
+			show = " Read it with `" + read + " " + rejected.ID + "`."
 		}
 	}
 
-	return "Rejected" + what + " by " + who + when + why + "." + show
+	return subject + " by " + who + when + why + "." + show
 }
 
-// errBrainRejected explains a capture refused because a person rejected an
-// entry at its path: who, when, why, and what would let it come back.
-func errBrainRejected(rejected *brainclient.Rejection) error {
-	return exit.New(exit.Conflict, describeBrainRejection(rejected)+" Nothing was saved. "+brainRejectionNews)
+// errBrainRejected explains a capture or proposal refused because a person
+// rejected the same before: who, when, why, and what would let it come back.
+func errBrainRejected(rejected *brainclient.Rejection, proposal bool) error {
+	next := brainRejectionUndo
+	if proposal {
+		next = brainRejectionLeave
+	}
+
+	news := brainRejectionNews
+	if proposal {
+		news = brainProposalRejectionNews
+	}
+
+	return exit.New(exit.Conflict, describeBrainRejection(rejected, proposal)+" Nothing was saved. "+news+next)
 }
 
 func truncateUTF8(text string, limit int) string {

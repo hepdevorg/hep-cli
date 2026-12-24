@@ -40,6 +40,7 @@
 | `hep brain proposals list [--action create\|update\|delete]`, `hep brain proposals show ID` | Inspect [mandatory proposals and review history](commands/brain.md#brain-proposals) |
 | `hep brain waiting [--action create\|update\|delete\|confirm] [--kind decision\|learning] [--json]` | List [what waits for a person](commands/brain.md#what-waits-for-a-person), why, and the console link to decide it |
 | `hep brain write PATH`, `hep brain edit PATH` | Write personal memory or propose a [mandatory change](commands/brain.md#brain-proposals) to an accepted learning |
+| `hep brain propose --stdin` | [Propose a change to mandatory guidance](commands/brain.md#propose-a-mandatory-change) with the evidence for it |
 | `hep brain promote PATH_OR_ID --to SCOPE --stdin` | [Capture a wider candidate](commands/brain.md#promote-a-brain-entry) from a readable source |
 | `hep brain dream-policy`, `hep brain dream-history`, `hep brain dream-queue`, `hep brain dream-estimate`, `hep brain dream-run`, `hep brain dream-series`, `hep brain dream-stop RUN`, `hep brain dream-review` | [Inspect or manage Brain dreaming](commands/brain.md#brain-dreaming), including [what waits and what a run would check](commands/brain.md#what-waits-and-what-a-run-would-check) and [runs on your own connection](commands/brain.md#runs-on-your-own-connection) |
 | `hep brain init [--project SLUG]`, `hep brain sync [--dry-run\|--check]` | Select one project (asks which in a terminal) and render [Brain instructions](commands/brain.md#brain-instructions) in a Git checkout |
