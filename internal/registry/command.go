@@ -26,10 +26,10 @@ var agentHarnesses = map[string]string{
 }
 
 // skillAgents are the skills CLI's --agent values by hep harness ID. It does not
-// know omp, which reads the shared copy that "universal" makes.
+// know omp and Grok Build, which read the shared copy that "universal" makes.
 var skillAgents = map[string]string{
 	"claude-code": "claude-code", "codex": "codex", "opencode": "opencode", "pi": "pi", "copilot": "github-copilot",
-	"omp": UniversalAgent, "cursor": "cursor", "hermes": "hermes-agent", "openclaw": "openclaw",
+	"omp": UniversalAgent, "grok": UniversalAgent, "cursor": "cursor", "hermes": "hermes-agent", "openclaw": "openclaw",
 }
 
 // UniversalAgent is the skills CLI's agent for the shared copy alone

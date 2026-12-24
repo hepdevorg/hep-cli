@@ -152,7 +152,7 @@ func doctorCommand(env *Env) *cobra.Command {
 	}
 	flags := cmd.Flags()
 	flags.StringVar(&harness, "harness", "",
-		"One of claude-code, omp, pi, opencode, codex, copilot, cursor, kiro, antigravity, hermes, openclaw")
+		"One of claude-code, omp, pi, opencode, codex, copilot, grok, cursor, kiro, antigravity, hermes, openclaw")
 	flags.StringVar(&environment, "env", "", "Environment: prod or qa")
 	addOMPProfileFlag(flags, &profiles, "One omp profile (defaults to the active profile)")
 	flags.BoolVar(

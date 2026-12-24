@@ -244,11 +244,13 @@ func TestRefreshInAnotherConfiguration(t *testing.T) {
 		{"COPILOT_HOME", "other", "copilot", "~/" + copilotFile},
 		{"COPILOT_PROVIDERS_CONFIG", "other/providers.json", "copilot", "~/" + copilotFile},
 		{"CLAUDE_CONFIG_DIR", "other", "claude-code", "~/.claude/settings.json"},
+		{"GROK_HOME", "other", "grok", "~/" + grokFile},
 	} {
 		t.Run(tc.variable, func(t *testing.T) {
 			t.Parallel()
 
 			f := newFixture(t)
+			writeExecutable(t, f.path("bin/grok"))
 			f.write("other/providers.json", theirs)
 			f.login()
 			f.mustRun("", "install", "--harness", tc.harness, "--yes")

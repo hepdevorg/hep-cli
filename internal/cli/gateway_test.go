@@ -368,7 +368,7 @@ func qaTestArgs(args []string) []string {
 var versions = map[string]string{
 	"omp": "omp/19.1.1", "claude": "2.1.309 (Claude Code)", "codex": "codex-cli 0.164.0",
 	"opencode": "2.1.3", "pi": "1.5.2", "copilot": "GitHub Copilot CLI 1.0.129.",
-	"cursor-agent": "2026.12.15-99da7c2",
+	"cursor-agent": "2026.12.15-99da7c2", "grok": "grok 2.0.25 (d45bc0d81417, public 1.0.116) [unified]",
 }
 
 func (f *fixture) run(stdin string, args ...string) (stdout, stderr string, code int) {

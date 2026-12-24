@@ -8,13 +8,14 @@ import (
 	"github.com/hepdevorg/hep-cli/internal/gateway"
 )
 
-// TestUserSkillDirsOfPluginOnlyTools: hep looks for second copies of hepos's
-// skills where Kiro and Antigravity read them.
-func TestUserSkillDirsOfPluginOnlyTools(t *testing.T) {
+// TestUserSkillDirsOfPluginTools: hep looks for second copies of hepos's
+// skills where Kiro, Antigravity and Grok Build read them.
+func TestUserSkillDirsOfPluginTools(t *testing.T) {
 	t.Parallel()
 
 	for id, want := range map[string][]string{
 		"kiro": {"/h/.kiro/skills"},
+		"grok": {"/h/.grok/skills", "/h/.claude/skills", "/h/.cursor/skills"},
 		"antigravity": {
 			"/h/.gemini/config/skills", "/h/.gemini/skills", "/h/.gemini/antigravity-cli/skills",
 		},

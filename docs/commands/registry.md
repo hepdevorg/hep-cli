@@ -154,7 +154,7 @@ changed stays, and each run names it.
 ### One copy
 
 A skill for several tools is one copy in `~/.agents/skills`, which omp, Codex, OpenCode, Pi, Copilot
-CLI, Cursor CLI and OpenClaw read. Claude Code does not read it, so it gets a link in
+CLI, Grok Build, Cursor CLI and OpenClaw read. Claude Code does not read it, so it gets a link in
 `~/.claude/skills`; a skill for Claude Code alone is placed there directly, and becomes that link when
 another tool gets it. Hermes Agent wants no links, so it gets a copy in its own directory, unless its
 `config.yaml` has `~/.agents/skills` in `skills.external_dirs`.
@@ -188,7 +188,7 @@ approved); its git origin (`https://git.registry.qa.hep.dev`) serves their sourc
 | Kind | Tool | Harnesses | Runs |
 |---|---|---|---|
 | Agent | agnthub 0.11.0 | omp, Claude Code, Codex, OpenCode, Copilot CLI | `agnthub add <git origin>/github.com/<owner>/<repo>.git#<commit> --agent <name> --harness <h>… [--extra omp.profile=<profile>] --global --yes`, one run per [omp profile](setup.md#omp-profiles) |
-| Skill | skills 1.9.0 | [omp](setup.md#omp-profiles) and OpenClaw (`--agent universal`), Claude Code, Codex, OpenCode, Pi, Copilot CLI, Cursor CLI, [Hermes Agent](setup.md#hermes-agent-and-openclaw) | `skills add <git origin>/github.com/<owner>/<repo>.git#<commit> --skill <name> --agent <h>… --global --yes`, with a run of its own for Hermes's copy |
+| Skill | skills 1.9.0 | [omp](setup.md#omp-profiles), [Grok Build](setup.md#grok-build) and OpenClaw (`--agent universal`), Claude Code, Codex, OpenCode, Pi, Copilot CLI, Cursor CLI, [Hermes Agent](setup.md#hermes-agent-and-openclaw) | `skills add <git origin>/github.com/<owner>/<repo>.git#<commit> --skill <name> --agent <h>… --global --yes`, with a run of its own for Hermes's copy |
 
 hep installs both tools under `$XDG_DATA_HOME/hep/tools` (default `~/.local/share/hep/tools`);
 every directory from a tool up to `/`, and every file of the skills CLI, must be yours (or
@@ -286,7 +286,7 @@ the lock names it at that run's commit and it links to the copy or, when hep kno
 run can have written the lock entry); what hep cannot prove it placed stays and is reported. A copy that
 moved with its harness's directory (`hermes profile rename`) is removed when this environment selects
 the new directory and the copy is unchanged; otherwise uninstall says it was not found where hep
-placed it, and stops recording it. omp, Codex, OpenCode, Pi, Copilot CLI, Cursor CLI and OpenClaw read the copy, which goes, with its lock entry, once
+placed it, and stops recording it. omp, Codex, OpenCode, Pi, Copilot CLI, Grok Build, Cursor CLI and OpenClaw read the copy, which goes, with its lock entry, once
 none of hep's harnesses uses it, while it has the tree hash hep recorded (from a stopped run, what
 the run shows it placed), the skills CLI's lock has it from the Registry at that commit, and
 no harness's own directory links to it; its receipt stays until its lock entry is gone. When an agent went, or nothing hep installed is left, it then runs

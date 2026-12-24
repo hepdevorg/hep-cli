@@ -38,7 +38,8 @@ const (
 // Sign-in of a login-mode install: who holds the harness's hepos session.
 const (
 	// SignInHep: hep's sign-in (`hep login`), handed out by `hep gateway
-	// token` (Claude Code, Copilot CLI, Codex before 0.166) or `hep mcp serve`.
+	// token` (Claude Code, Copilot CLI, Grok Build, Codex before 0.166) or `hep
+	// mcp serve`.
 	SignInHep = "hep"
 	// SignInHarness: the harness signs in and stores its tokens itself (the
 	// omp/Pi extension, the OpenCode plugin, Codex gateway_oauth).
@@ -56,7 +57,7 @@ const codexRedirectPort = 43127
 // LoginSignIn is who signs harness id at version in to hepos in login mode.
 func LoginSignIn(id string, version Version) string {
 	switch {
-	case id == "claude-code", id == "copilot", id == "codex" && version.Less(codexNativeSignIn):
+	case id == "claude-code", id == "copilot", id == "grok", id == "codex" && version.Less(codexNativeSignIn):
 		return SignInHep
 	default:
 		return SignInHarness
@@ -187,6 +188,12 @@ func Harnesses() []Harness {
 			// The oldest version checked to run apiKeyCommand from providers.json.
 			MinKey: Version{1, 0, 129}, MinLogin: Version{1, 0, 129},
 			Plan: planCopilot,
+		},
+		{
+			ID: "grok", Name: "Grok Build", Binary: "grok",
+			// The version checked to run auth_provider's command; 1.x is an earlier CLI.
+			MinKey: Version{2, 0, 25}, MinLogin: Version{2, 0, 25},
+			Plan: planGrok,
 		},
 		{ID: "antigravity", Name: "Antigravity", Binary: "agy", PluginOnly: true},
 		{ID: "kiro", Name: "Kiro", Binary: "kiro-cli", PluginOnly: true},

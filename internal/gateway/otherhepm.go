@@ -32,7 +32,7 @@ func (s *Service) OtherHepm(profile Profile, d Detected, receipt *Install) (file
 	}
 
 	var raw []byte
-	if d.ID == "codex" {
+	if d.ID == "codex" || d.ID == "grok" {
 		raw, _, err = edit.TOMLGetTable(content, "mcp_servers")
 	} else {
 		raw, _, err = edit.JSONGet(content, "mcpServers")
@@ -75,6 +75,8 @@ func mcpFile(in PlanInput, id string) (string, error) {
 		dir, err = codexHome(in)
 
 		return filepath.Join(dir, codexConfigFile), err
+	case "grok":
+		return grokConfig(in)
 	case "kiro":
 		if dir, err = dirVar(in.Source, "KIRO_HOME"); dir == "" {
 			dir = filepath.Join(in.Home, ".kiro")

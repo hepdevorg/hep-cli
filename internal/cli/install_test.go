@@ -36,7 +36,7 @@ func (f *fixture) withEveryTool() {
 		f.t.Fatal(err)
 	}
 
-	for _, name := range []string{"agy", "kiro-cli", "git"} {
+	for _, name := range []string{"agy", "kiro-cli", "git", "grok"} {
 		writeExecutable(f.t, f.path("bin/"+name))
 	}
 }
@@ -176,7 +176,7 @@ func TestInstallSetsUpEveryTool(t *testing.T) {
 	stdout := f.mustRun("", "install", "--yes")
 
 	for _, name := range []string{
-		"omp", "Claude Code", "Codex", "OpenCode", "Pi", "Copilot CLI", "Antigravity", "Kiro",
+		"omp", "Claude Code", "Codex", "OpenCode", "Pi", "Copilot CLI", "Grok Build", "Antigravity", "Kiro",
 	} {
 		if !strings.Contains(squash(stdout), squash("+ "+name+" installed")) {
 			t.Errorf("no line for %s in:\n%s", name, stdout)
@@ -197,7 +197,7 @@ func TestInstallSetsUpEveryTool(t *testing.T) {
 		"omp plugin install hep-qa@hepos", "claude plugin install hep-qa@hepos", "codex plugin add hep-qa@hepos",
 		"opencode plugin add github:hepdevorg/hep-plugins", "pi install git:github.com/hepdevorg/hep-plugins@pi-qa",
 		"copilot plugin install hep-qa@hepos", "agy plugin install https://github.com/hepdevorg/hep-plugins",
-		"kiro-cli powers install",
+		"kiro-cli powers install", "grok plugin install hepdevorg/hep-plugins#grok/hep-qa --trust",
 	} {
 		if !f.ranMatching(want) {
 			t.Errorf("never ran %q: %q", want, *f.ran)
@@ -212,16 +212,23 @@ func TestInstallSetsUpEveryTool(t *testing.T) {
 	*f.ran = nil
 
 	stdout = f.mustRun("", "install", "--yes")
-	if strings.Count(stdout, "already up to date") != 8 || strings.Contains(stdout, "Restart") || len(*f.ran) != 0 {
+	if strings.Count(stdout, "already up to date") != 9 || strings.Contains(stdout, "Restart") || len(*f.ran) != 0 {
 		t.Errorf("a second install ran %q and says:\n%s", *f.ran, stdout)
 	}
 
 	assertSame(t, installed, f.snapshot(), "a second install")
 
 	report := setupJSON(t, f.mustRun("", "uninstall", "--yes", "--json"))
-	if len(report.Harnesses) != 8 {
+	if len(report.Harnesses) != 9 {
 		t.Errorf("uninstall reports %+v", report.Harnesses)
 	}
+
+	// Grok itself leaves the name of a plugin it removed.
+	if got := strings.TrimSpace(f.read(grokFile)); got != "[plugins]\nenabled = ['hep-qa']" {
+		t.Errorf("left in Grok's configuration: %q", got)
+	}
+
+	f.remove(".grok")
 
 	assertSame(t, before, withoutManifest(f.snapshot()), "uninstall")
 }

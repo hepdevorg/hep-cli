@@ -3,10 +3,12 @@ package cli_test
 import (
 	"os"
 	"path/filepath"
+	"regexp"
 	"slices"
 	"strings"
 
 	"github.com/bytedance/sonic"
+	"github.com/pelletier/go-toml/v2"
 
 	"github.com/hepdevorg/hep-cli/internal/edit"
 )
@@ -60,6 +62,8 @@ func (f *fixture) actPlugin(name string, args []string) {
 		}
 
 		f.actListPlugin(filepath.Join(dir, "settings.json"), "packages", args, "install", "remove")
+	case "grok":
+		f.actGrokPlugin(args)
 	case "git", "kiro-cli", "agy":
 		f.actCopiedPlugin(name, args)
 	}
@@ -324,5 +328,51 @@ func (f *fixture) actCopiedPlugin(name string, args []string) {
 		f.write(filepath.Join(".gemini/config/plugins", plugin, "plugin.json"), fakeManifest)
 	case name == "agy":
 		f.remove(filepath.Join(".gemini/config/plugins", plugin))
+	}
+}
+
+// actGrokPlugin is Grok Build, which writes the whole of its configuration anew
+// for a plugin it enables, without the comments and in its own layout, and
+// leaves the plugin's name there when it removes one.
+func (f *fixture) actGrokPlugin(args []string) {
+	f.t.Helper()
+
+	home := f.toolDir("GROK_HOME", ".grok")
+	registry := filepath.Join(home, "installed-plugins", "registry.json")
+
+	if args[0] != "plugin" {
+		return
+	}
+
+	switch args[1] {
+	case "uninstall":
+		f.editJSON(registry, nil, "repos", args[2]+"-c4c275f4")
+	case "install":
+		repo, subdir, _ := strings.Cut(args[2], "#")
+		name := filepath.Base(subdir)
+
+		f.editJSON(registry, map[string]any{
+			"kind":    map[string]any{"type": "Git", "url": "https://github.com/" + repo, "subdir": subdir},
+			"plugins": map[string]any{name: map[string]any{"subdir": subdir, "version": fakeVersion}},
+		}, "repos", name+"-c4c275f4")
+
+		file, config := filepath.Join(home, "config.toml"), map[string]any{}
+		if f.exists(file) {
+			if err := toml.Unmarshal([]byte(f.read(file)), &config); err != nil {
+				f.t.Fatal(err)
+			}
+		}
+
+		config["plugins"] = map[string]any{"enabled": []string{name}}
+
+		body, err := toml.Marshal(config)
+		if err != nil {
+			f.t.Fatal(err)
+		}
+
+		// Unlike this package, Grok writes no header for a table with tables alone.
+		f.write(file, regexp.MustCompile(`(?m)^\[\w+\]\n+(\[)`).ReplaceAllString(string(body), "$1"))
+	default:
+		f.t.Fatalf("grok %q", args)
 	}
 }

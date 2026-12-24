@@ -201,6 +201,38 @@ func TestTOMLDeleteTable(t *testing.T) {
 	}
 }
 
+// TestTOMLDeleteTableKey: one key goes with its line alone, and its table once
+// nothing else is in it.
+func TestTOMLDeleteTableKey(t *testing.T) {
+	t.Parallel()
+
+	for _, tt := range []struct{ name, src, want string }{
+		{"absent key", "[models]\nother = 1\n", "[models]\nother = 1\n"},
+		{"absent table", "x = 1\n", "x = 1\n"},
+		{
+			"beside others", "# a\n[models]\n# b\ndefault = \"m\" # c\nother = 1\n\n[b]\ndefault = 2\n",
+			"# a\n[models]\n# b\nother = 1\n\n[b]\ndefault = 2\n",
+		},
+		{"alone", "[a]\nx = 1\n\n[models]\ndefault = \"m\"\n\n[b]\ny = 2\n", "[a]\nx = 1\n\n[b]\ny = 2\n"},
+		{"above a sub-table", "[models]\ndefault = 1\n\n[models.x]\ny = 2\n", "[models]\n\n[models.x]\ny = 2\n"},
+	} {
+		if got, err := edit.TOMLDeleteTableKey(
+			[]byte(tt.src),
+			"default",
+			"models",
+		); err != nil ||
+			string(got) != tt.want {
+			t.Errorf("%s:\n got %q, %v\nwant %q", tt.name, got, err, tt.want)
+		}
+	}
+
+	for _, src := range []string{"models.default = 1\n", "models = { default = 1 }\n"} {
+		if _, err := edit.TOMLDeleteTableKey([]byte(src), "default", "models"); !errors.Is(err, edit.ErrLayout) {
+			t.Errorf("%q: %v, want ErrLayout", src, err)
+		}
+	}
+}
+
 func TestTOMLTableLayoutErrors(t *testing.T) {
 	t.Parallel()
 
