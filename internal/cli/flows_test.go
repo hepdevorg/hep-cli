@@ -444,7 +444,7 @@ func TestFlowsEditTestPromote(t *testing.T) {
 
 	if code != int(exit.Blocked) || sonic.Unmarshal([]byte(stderr), &refusal) != nil ||
 		refusal.Error["code"] != "blocked" || refusal.Error["problem"] != "test_required" ||
-		refusal.Error["next"] != "hep flows test triage-inbox v6" {
+		refusal.Error["next"] != "hep flows test triage-inbox v6 --env qa" {
 		t.Fatalf("promote untested = %d, %q", code, stderr)
 	}
 
@@ -657,8 +657,8 @@ func TestFlowsJSONErrorOrder(t *testing.T) {
 	f.env = map[string]string{"HEP_FLOWS_API_KEY": flowsKey}
 
 	const want = `{"error":{"code":"blocked","message":"v6 has no passing test run. Test it first: ` +
-		`hep flows test triage-inbox v6\n(Owners and admins can promote without one: --override-reason \"…\")",` +
-		`"problem":"test_required","next":"hep flows test triage-inbox v6"}}` + "\n"
+		"`hep flows test triage-inbox v6 --env qa`" + `\n(Owners and admins can promote without one: --override-reason \"…\")",` +
+		`"problem":"test_required","next":"hep flows test triage-inbox v6 --env qa"}}` + "\n"
 
 	for range 20 {
 		_, stderr, code := f.run("", "flows", "promote", "triage-inbox", "v6", "--json")

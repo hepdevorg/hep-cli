@@ -379,7 +379,8 @@ func (c *Client) exchange(
 			// Any refusal may name the fields it is about; hep keeps their
 			// names, never Brain's words.
 			for _, refused := range named.Problems {
-				if len(problem.Fields) < maxProblemFields && problemField.MatchString(refused.Field) {
+				if len(problem.Fields) < maxProblemFields && problemField.MatchString(refused.Field) &&
+					!slices.Contains(problem.Fields, refused.Field) {
 					problem.Fields = append(problem.Fields, refused.Field)
 				}
 			}

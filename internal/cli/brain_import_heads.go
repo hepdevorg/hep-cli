@@ -7,7 +7,7 @@ import (
 	"io/fs"
 	"os"
 	"path/filepath"
-	"slices"
+	"regexp"
 	"strconv"
 	"strings"
 
@@ -33,7 +33,9 @@ type brainImportHeads map[string]map[string]string
 
 // importHeadsPath is where hep keeps the heads of a source, apart by Brain,
 // workspace and source. Two vaults can have one name, so a folder counts too.
-func (r *brainRun) importHeadsPath(env *Env, request *brainImportRequest) string {
+// Under XDG_STATE_HOME, earlier is where hep v0.1.30 kept them, read until
+// the first import writes the new place.
+func (r *brainRun) importHeadsPath(env *Env, request *brainImportRequest) (string, string) {
 	workspace := r.workspace
 	if workspace == "" && r.key == "" {
 		if session, err := r.service.CurrentSession(r.profile); err == nil {
@@ -47,19 +49,25 @@ func (r *brainRun) importHeadsPath(env *Env, request *brainImportRequest) string
 		}, "\x00")),
 	)
 
+	name := filepath.Join("brain", "imports", hex.EncodeToString(sum[:])+".json")
+	account := filepath.Join(accountStateDir(env.accountHome()), name)
+
 	// XDG_STATE_HOME keeps them elsewhere, such as one place per machine.
-	state := accountStateDir(env.accountHome())
 	if dir := env.Source.Get("XDG_STATE_HOME"); filepath.IsAbs(dir) {
-		state = filepath.Join(filepath.Clean(dir), "hep")
+		return filepath.Join(filepath.Clean(dir), "hep", name), account
 	}
 
-	return filepath.Join(state, "brain", "imports", hex.EncodeToString(sum[:])+".json")
+	return account, ""
 }
 
 // readBrainImportHeads answers no heads when there are none hep can use: Brain
 // then asks for those it needs.
-func readBrainImportHeads(path string) brainImportHeads {
+func readBrainImportHeads(path, earlier string) brainImportHeads {
 	heads := make(brainImportHeads)
+
+	if _, err := os.Lstat(path); errors.Is(err, os.ErrNotExist) && earlier != "" {
+		path = earlier
+	}
 
 	root, err := os.OpenRoot(filepath.Dir(path))
 	if err != nil {
@@ -164,26 +172,28 @@ func brainImportStated(values []string) ([]string, error) {
 	return heads, nil
 }
 
-// personalImportScope writes /me in mappings as the person's own scope,
-// which Brain's imports name by its path.
+// personalImportScope writes /me in mappings as the person's own scope, for
+// a Brain whose imports name it only by its path: /people/<their user ID>,
+// which that Brain creates if need be, or else the one /v1/scopes lists.
 func (r *brainRun) personalImportScope(cmd *cobra.Command, mappings []brainImportMapping) error {
-	if !slices.ContainsFunc(mappings, func(m brainImportMapping) bool { return m.Scope == "/me" }) {
-		return nil
-	}
-
-	entries, err := brainPages(cmd.Context(), r, "/v1/scopes", "scopes")
-	if err != nil {
-		return err
-	}
-
 	personal := ""
+	if subject := strings.ToLower(r.subject()); brainclient.ValidID(subject) {
+		personal = "/people/" + subject
+	}
 
-	for _, entry := range entries {
-		var scope brainScope
-		if sonic.Unmarshal(entry, &scope) == nil && scope.Kind == "person" && brainclient.ValidScope(scope.Path) {
-			personal = scope.Path
+	if personal == "" {
+		entries, err := brainPages(cmd.Context(), r, "/v1/scopes", "scopes")
+		if err != nil {
+			return err
+		}
 
-			break
+		for _, entry := range entries {
+			var scope brainScope
+			if sonic.Unmarshal(entry, &scope) == nil && scope.Kind == "person" && brainclient.ValidScope(scope.Path) {
+				personal = scope.Path
+
+				break
+			}
 		}
 	}
 
@@ -201,10 +211,36 @@ func (r *brainRun) personalImportScope(cmd *cobra.Command, mappings []brainImpor
 	return nil
 }
 
+// brainImportFileField is a refused field of one file of the import.
+var brainImportFileField = regexp.MustCompile(`^files\[([0-9]{1,3})\]`)
+
+// brainImportFields are the fields Brain named, each file's with its own
+// path, since Brain's words never repeat what was sent.
+func brainImportFields(fields []string, request *brainImportRequest) []string {
+	named := make([]string, 0, len(fields))
+
+	for _, field := range fields {
+		if at := brainImportFileField.FindStringSubmatch(field); at != nil {
+			if i, err := strconv.Atoi(at[1]); err == nil && i < len(request.Files) {
+				field += " (" + terminalText(request.Files[i].Path) + ")"
+			}
+		}
+
+		named = append(named, field)
+	}
+
+	return named
+}
+
 // brainImportError explains why Brain refused to replace entries: it names
 // them, and says how to state that they were read. Only checked fields are shown.
-func brainImportError(err error, envName string) error {
+func brainImportError(cmd *cobra.Command, err error, envName string, request *brainImportRequest) error {
 	problem, ok := errors.AsType[*brainclient.Problem](err)
+	if ok && (problem.Code == "invalid_import" || problem.Code == "invalid_request") && len(problem.Fields) > 0 {
+		return exit.New(exit.Usage, "Brain refused the import, and nothing was imported; Brain names "+
+			strings.Join(brainImportFields(problem.Fields, request), ", "))
+	}
+
 	if !ok || problem.Code != "revision_required" && problem.Code != "stale_revision" {
 		return brainError(err, envName)
 	}
@@ -234,7 +270,7 @@ func brainImportError(err error, envName string) error {
 			target = entry.ItemID
 		}
 
-		message.WriteString("\n  `hep brain show " + target + "`")
+		message.WriteString("\n  " + commandHint(cmd, "hep brain show "+target))
 	}
 
 	if unlisted > 0 {

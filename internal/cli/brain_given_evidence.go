@@ -409,7 +409,7 @@ func describeBrainRejection(rejected *brainclient.Rejection, proposal bool) stri
 
 		// The reason is a sentence of its own; its full stop ends ours.
 		if reason := strings.TrimSpace(rejected.Reason); reason != "" && utf8.ValidString(reason) {
-			why = ", saying: " + strings.TrimRight(terminalText(truncateUTF8(reason, 2048)), ".")
+			why = ", saying: " + quotedText(strings.TrimRight(truncateUTF8(reason, 2048), "."))
 		}
 
 		if brainclient.ValidID(rejected.ID) {

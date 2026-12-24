@@ -144,18 +144,17 @@ func brainConsoleLink(raw string) (string, bool) {
 }
 
 func printBrainWaiting(cmd *cobra.Command, items []brainWaitingItem, filtered bool) error {
-	buffered := bufio.NewWriter(cmd.OutOrStdout())
-	out := hintedOut(cmd, buffered)
+	out := bufio.NewWriter(cmd.OutOrStdout())
 
 	switch {
 	case len(items) == 0 && filtered:
 		fmt.Fprintln(out, "Nothing that matches these filters waits for a person to decide.")
 
-		return buffered.Flush()
+		return out.Flush()
 	case len(items) == 0:
 		fmt.Fprintln(out, "Nothing waits for a person to decide.")
 
-		return buffered.Flush()
+		return out.Flush()
 	}
 
 	for i := range items {
@@ -211,7 +210,7 @@ func printBrainWaiting(cmd *cobra.Command, items []brainWaitingItem, filtered bo
 		// Brain keeps the counts from agents but says what is needed:
 		// uses, hours, people and projects.
 		if item.Why == "uses" && item.Type == "entry" {
-			fmt.Fprintf(out, "  `hep brain show %s` says what agents' uses still need.\n", item.ID)
+			fmt.Fprintf(out, "  `%s` says what agents' uses still need.\n", commandHint(cmd, "hep brain show "+item.ID))
 		}
 
 		if link, ok := brainConsoleLink(item.ConsoleURL); ok {
@@ -223,5 +222,5 @@ func printBrainWaiting(cmd *cobra.Command, items []brainWaitingItem, filtered bo
 
 	fmt.Fprintln(out, brainNeverDecides)
 
-	return buffered.Flush()
+	return out.Flush()
 }

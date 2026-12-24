@@ -22,7 +22,7 @@ var errBrainOutcomeUnknown = exit.New(exit.Failure, "Brain answered with a serve
 
 // errBrainNoProposals is a Brain from before proposals with evidence.
 var errBrainNoProposals = exit.New(exit.Blocked, "this Brain can't take proposals with evidence yet, and nothing "+
-	"was saved; propose a change to an accepted learning with `hep brain edit` or `hep brain write --if-match`")
+	"was saved; propose a change to an accepted learning with `hep brain edit` or `hep brain write --if-match ETAG`")
 
 // brainProposal is a proposed change to mandatory guidance and the evidence
 // for it: change or withdraw a rule, restore one, or make a learning mandatory.
@@ -134,9 +134,9 @@ func printBrainProposed(cmd *cobra.Command, data []byte) error {
 		if err := printJSON(cmd, json.RawMessage(data)); err != nil {
 			return err
 		}
-	} else if _, err := fmt.Fprintf(hintedOut(cmd, cmd.OutOrStdout()), "Brain proposal %s (%s). People decide it in the Brain "+
-		"console; hep never decides. Follow it with `hep brain proposals show %s`.\n", proposal.ID,
-		terminalText(proposal.State), proposal.ID); err != nil {
+	} else if _, err := fmt.Fprintf(cmd.OutOrStdout(), "Brain proposal %s (%s). People decide it in the Brain "+
+		"console; hep never decides. Follow it with `%s`.\n", proposal.ID, terminalText(proposal.State),
+		commandHint(cmd, "hep brain proposals show "+proposal.ID)); err != nil {
 		return err
 	}
 

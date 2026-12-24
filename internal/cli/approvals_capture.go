@@ -630,8 +630,8 @@ func (r *approvalsRun) printCapture(report captureReport) error {
 	}
 
 	_, err := fmt.Fprintf(r.out(), "Captured %s at %s: %d captures, %d mockups\nRevision: %s\nBundle: %s\n"+
-		"Next: hep approvals propose %s\n", report.ProposalID, report.Commit, report.Captures, report.Mockups,
-		report.Revision, report.Bundle, gateway.ShellQuote(report.Bundle))
+		"Next: %s\n", report.ProposalID, report.Commit, report.Captures, report.Mockups,
+		report.Revision, report.Bundle, commandHint(r.cmd, "hep approvals propose "+gateway.ShellQuote(report.Bundle)))
 
 	return err
 }

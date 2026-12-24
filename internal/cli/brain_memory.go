@@ -146,7 +146,8 @@ func (r *brainRun) postMemory(cmd *cobra.Command, name string, body []byte) ([]b
 			return nil, errBrainCaptureFields
 		case problem.Status == http.StatusBadRequest ||
 			(problem.Status == http.StatusUnprocessableEntity && problem.Code != "idempotency_key_reused"):
-			return nil, exit.New(exit.Usage, "Brain refused the "+name+" request; check the request fields")
+			return nil, exit.New(exit.Usage, "Brain refused the "+name+" request; check the request fields"+
+				brainNamedFields(problem))
 		}
 	}
 

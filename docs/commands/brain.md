@@ -782,9 +782,11 @@ mappings:
     kind: decision           # optional: learning, decision or preference
 ```
 
-Directories must be distinct. `scope: /me` imports into your personal memory; hep names it by
-the path Brain gives it, so Brain needs one note of yours there first (`hep brain write
-/me/learnings/NAME.md`). `hep brain import obsidian` and
+Directories must be distinct. `scope: /me` imports into your personal memory. A Brain from
+before it took `/me` in imports gets your personal scope by its path instead; with a scoped key
+rather than your sign-in, hep finds it only once you have one personal note there (`hep brain
+write /me/learnings/NAME.md`). A refused import names the field, with each file's own path.
+`hep brain import obsidian` and
 `hep brain import repo` require `--map`. `hep brain import adr` takes `--map`, or `--dir` and
 `--scope` together (imported as decisions), not both.
 

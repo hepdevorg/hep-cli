@@ -115,6 +115,21 @@ func (c *brainCommands) imports() *cobra.Command {
 	return group
 }
 
+func (r *brainRun) sendImport(cmd *cobra.Command, request *brainImportRequest) (brainclient.JSONResult, error) {
+	body, err := sonic.Marshal(request)
+	if err != nil {
+		return brainclient.JSONResult{}, err
+	}
+
+	if len(body) > brainclient.MaxDocument {
+		return brainclient.JSONResult{}, errBrainImportLimit
+	}
+
+	return r.jsonExchange(cmd.Context(), http.MethodPost, "/v1/imports", body)
+}
+
+func brainImportsIntoMe(mapping brainImportMapping) bool { return mapping.Scope == "/me" }
+
 var brainImportShort = map[string]string{
 	"obsidian": "Import a local Obsidian vault's Markdown into the Brain scopes --map names",
 	"repo":     "Import a GitHub repository's committed Markdown into the Brain scopes --map names",
@@ -375,27 +390,26 @@ func (c *brainCommands) runImport(
 		return err
 	}
 
-	if err = run.personalImportScope(cmd, request.Mappings); err != nil {
-		return err
-	}
-
 	// An import replaces what this machine imported last, or what its author read.
-	headsPath := run.importHeadsPath(c.env, &request)
-	heads := readBrainImportHeads(headsPath)
+	headsPath, earlierHeads := run.importHeadsPath(c.env, &request)
+	heads := readBrainImportHeads(headsPath, earlierHeads)
 	request.Seen = heads.seen(request.Files, stated)
 
-	body, err := sonic.Marshal(request)
-	if err != nil {
-		return err
+	res, err := run.sendImport(cmd, &request)
+
+	// A Brain from before brains#125 refuses /me with no field named, and
+	// writes nothing: it takes the person's own scope by its path.
+	if problem, ok := errors.AsType[*brainclient.Problem](err); ok && problem.Code == "invalid_import" &&
+		len(problem.Fields) == 0 && slices.ContainsFunc(request.Mappings, brainImportsIntoMe) {
+		if err = run.personalImportScope(cmd, request.Mappings); err != nil {
+			return err
+		}
+
+		res, err = run.sendImport(cmd, &request)
 	}
 
-	if len(body) > brainclient.MaxDocument {
-		return errBrainImportLimit
-	}
-
-	res, err := run.jsonExchange(cmd.Context(), http.MethodPost, "/v1/imports", body)
 	if err != nil {
-		return brainImportError(err, run.profile.Name)
+		return brainImportError(cmd, err, run.profile.Name, &request)
 	}
 
 	var receipt struct {
@@ -428,8 +442,7 @@ func (c *brainCommands) runImport(
 		return printJSON(cmd, res.Body)
 	}
 
-	buffered := bufio.NewWriter(cmd.OutOrStdout())
-	out := hintedOut(cmd, buffered)
+	out := bufio.NewWriter(cmd.OutOrStdout())
 
 	duplicates := plural(receipt.Duplicate, "duplicate")
 
@@ -458,9 +471,9 @@ func (c *brainCommands) runImport(
 			"Read each to check whether its advice should be back:")
 
 		for _, id := range shown {
-			fmt.Fprintf(out, "  `hep brain show %s`\n", id)
+			fmt.Fprintln(out, "  "+commandHint(cmd, "hep brain show "+id))
 		}
 	}
 
-	return buffered.Flush()
+	return out.Flush()
 }

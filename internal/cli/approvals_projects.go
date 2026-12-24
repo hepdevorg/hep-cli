@@ -20,7 +20,7 @@ const maxProjectText = 256
 // projectWriters says who can change projects.
 const projectWriters = "Changing projects needs a personal key of a workspace owner or admin holding " +
 	"approvals.write_projects (" + approvalsKeyVariable + " or one stored with `hep key store approvals`), or " +
-	"the console; a `hep login` session cannot change projects."
+	"the console; a session from hep login cannot change projects."
 
 // projectFlags names the flag behind each field a project_invalid refusal names.
 var projectFlags = map[string]string{"name": "--name", "slug": "--slug", "repositories": "--repo"}

@@ -381,7 +381,7 @@ func Execute(ctx context.Context, env *Env, args []string) int {
 		fields := jsonError{Code: code.Name(), Message: message}
 		// Product API refusals can carry allowlisted retry or recovery details.
 		if failure, ok := errors.AsType[*apiFailure](err); ok {
-			fields.Problem, fields.Next = failure.problem, commandHints(ran, failure.next)
+			fields.Problem, fields.Next = failure.problem, commandHint(ran, failure.next)
 			fields.RetryAfterSeconds, fields.Fields = failure.retryAfterSeconds, failure.fields
 			fields.problemFacts = failure.facts
 		} else if refusal, ok := errors.AsType[*registry.Refusal](err); ok {

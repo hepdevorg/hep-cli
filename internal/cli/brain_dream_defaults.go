@@ -3,7 +3,6 @@ package cli
 import (
 	"errors"
 	"fmt"
-	"io"
 	"net/http"
 
 	"github.com/bytedance/sonic"
@@ -59,7 +58,7 @@ func (c *brainCommands) dreamDefaultsCommand() *cobra.Command {
 					return printJSON(cmd, raw)
 				}
 
-				return printDreamDefaults(hintedOut(cmd, cmd.OutOrStdout()), now)
+				return printDreamDefaults(cmd, now)
 			}
 
 			if !now.CanChange {
@@ -127,7 +126,8 @@ func postDreamDefaults(cmd *cobra.Command, run *brainRun, body []byte) ([]byte, 
 	return res.Body, &defaults, nil
 }
 
-func printDreamDefaults(w io.Writer, defaults *dreamDefaults) error {
+func printDreamDefaults(cmd *cobra.Command, defaults *dreamDefaults) error {
+	w := cmd.OutOrStdout()
 	chosen := "nobody has chosen one yet"
 	if *defaults.Version > 0 {
 		chosen = fmt.Sprintf("version %d", *defaults.Version)
@@ -137,7 +137,7 @@ func printDreamDefaults(w io.Writer, defaults *dreamDefaults) error {
 		terminalText(defaults.Level), chosen)
 
 	if defaults.CanChange {
-		fmt.Fprintln(w, "You can change it with `hep brain dream-defaults --level LEVEL`.")
+		fmt.Fprintln(w, "You can change it with `"+commandHint(cmd, "hep brain dream-defaults --level LEVEL")+"`.")
 	} else {
 		fmt.Fprintln(w, "Workspace owners and admins can change it.")
 	}

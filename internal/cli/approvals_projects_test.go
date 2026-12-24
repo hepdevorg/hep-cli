@@ -259,7 +259,7 @@ func TestApprovalsProjectsExplainRefusals(t *testing.T) {
 		},
 		"stale sign-in": {
 			status: http.StatusForbidden, body: `{"code":"recent_sign_in_required","detail":"sign in again"}`,
-			code: exit.Auth, want: "a `hep login --env qa` session cannot change projects",
+			code: exit.Auth, want: "a session from hep login cannot change projects",
 		},
 		"role": {
 			status: http.StatusForbidden, body: `{"code":"role_required"}`, code: exit.Auth,

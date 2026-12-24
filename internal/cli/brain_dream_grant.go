@@ -1537,12 +1537,12 @@ func (l *dreamLaunch) startRun(
 	}
 
 	_, err = fmt.Fprintf(
-		hintedOut(l.cmd, l.cmd.OutOrStdout()),
+		l.cmd.OutOrStdout(),
 		"Run started on your %s connection. You can close this terminal; "+
 			"the run continues.\n%s\n%s\n",
 		grantProvider(l.conn.Provider),
 		started,
-		l.followUp(operationID, answer.SeriesID),
+		commandHints(l.cmd, l.followUp(operationID, answer.SeriesID)),
 	)
 
 	return err

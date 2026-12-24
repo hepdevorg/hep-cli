@@ -184,18 +184,24 @@ func TestBrainImportsOfTwoVaultsWithOneNameStayApart(t *testing.T) {
 }
 
 // XDG_STATE_HOME keeps the notes of what was imported elsewhere, so two
-// places on one account count as two machines.
+// places on one account count as two machines. Notes kept before it was set
+// still count, so setting it asks nothing again.
 func TestBrainImportNotesFollowXDGStateHome(t *testing.T) {
 	brain := &importingBrain{t: t, state: "accepted"}
 	here := brainFixture(t, brain.ServeHTTP)
-	elsewhere := here
-	state := t.TempDir()
-	elsewhere.Source = config.Source{"XDG_STATE_HOME": state}
 
-	for name, value := range here.Source {
-		elsewhere.Source[name] = value
+	withState := func(dir string) cli.Env {
+		env := here
+		env.Source = config.Source{"XDG_STATE_HOME": dir}
+
+		for name, value := range here.Source {
+			env.Source[name] = value
+		}
+
+		return env
 	}
 
+	state := t.TempDir()
 	root := t.TempDir()
 	mapping := writeBrainTransferFixture(
 		t,
@@ -203,37 +209,43 @@ func TestBrainImportNotesFollowXDGStateHome(t *testing.T) {
 		"map.yaml",
 		"mappings:\n- directory: .\n  scope: /teams/payments\n",
 	)
+	importVersion := func(env cli.Env, version int, want exit.Code) string {
+		t.Helper()
 
-	writeBrainTransferFixture(t, root, "note.md", "# Note\n\nVersion 1.\n")
-	brainExecute(t, here, "", exit.OK, "import", "obsidian", root, "--map", mapping)
+		writeBrainTransferFixture(t, root, "note.md", fmt.Sprintf("# Note\n\nVersion %d.\n", version))
+		out, stderr := brainExecute(t, env, "", want, "import", "obsidian", root, "--map", mapping)
 
-	writeBrainTransferFixture(t, root, "note.md", "# Note\n\nVersion 2.\n")
-	brainExecute(t, elsewhere, "", exit.Conflict, "import", "obsidian", root, "--map", mapping)
-
-	if _, err := os.Stat(filepath.Join(state, "hep", "brain", "imports")); !os.IsNotExist(err) {
-		t.Fatalf("notes under XDG_STATE_HOME after a refused import: %v", err)
+		return out + stderr
 	}
 
-	out, _ := brainExecute(t, elsewhere, "", exit.OK, "import", "obsidian", root, "--map", mapping,
-		"--if-match", brain.head())
-	if notes, err := os.ReadDir(filepath.Join(state, "hep", "brain", "imports")); err != nil || len(notes) != 1 ||
-		!strings.Contains(out, "0 duplicates") {
-		t.Fatalf("notes under XDG_STATE_HOME: %v %v\n%s", notes, err, out)
+	importVersion(here, 1, exit.OK)
+
+	// Setting XDG_STATE_HOME reads the notes from before, and writes there.
+	if out := importVersion(withState(state), 2, exit.OK); !strings.Contains(out, "1 created") {
+		t.Fatalf("first import with XDG_STATE_HOME: %s", out)
 	}
+
+	if notes, err := os.ReadDir(filepath.Join(state, "hep", "brain", "imports")); err != nil || len(notes) != 1 {
+		t.Fatalf("notes under XDG_STATE_HOME: %v %v", notes, err)
+	}
+
+	// Another place still has only the notes from before, now out of date.
+	importVersion(withState(t.TempDir()), 3, exit.Conflict)
+	importVersion(withState(state), 3, exit.OK)
 }
 
-// Main's QA check: --map takes /me, which hep writes as the person's own
-// scope, the path Brain's imports name it by.
+// Main's QA check: --map takes /me. hep sends it as it is (brains#125); a
+// Brain before that refuses it naming no field, and hep sends the person's
+// own scope by its path instead.
 func TestBrainImportIntoMe(t *testing.T) {
 	t.Parallel()
 
 	const personal = "/people/01a1be7a-600e-7ca1-8ad5-988e8706fe94"
 
-	var person atomic.Bool
+	var older, person atomic.Bool
 
+	sent := make(chan string, 4)
 	env := brainFixture(t, func(w http.ResponseWriter, r *http.Request) {
-		w.Header().Set("Content-Type", "application/json")
-
 		switch r.URL.Path {
 		case "/v1/scopes":
 			scopes := `{"id":"a","path":"/company","kind":"company","revision":1,"via":"company"}`
@@ -241,6 +253,7 @@ func TestBrainImportIntoMe(t *testing.T) {
 				scopes += `,{"id":"b","path":"` + personal + `","kind":"person","revision":1,"via":"person"}`
 			}
 
+			w.Header().Set("Content-Type", "application/json")
 			fmt.Fprint(w, `{"scopes":[`+scopes+`]}`)
 		case "/v1/imports":
 			var payload struct {
@@ -248,11 +261,21 @@ func TestBrainImportIntoMe(t *testing.T) {
 					Scope string `json:"scope"`
 				} `json:"mappings"`
 			}
-			if sonic.ConfigDefault.NewDecoder(r.Body).Decode(&payload) != nil || len(payload.Mappings) != 1 ||
-				payload.Mappings[0].Scope != personal {
-				t.Errorf("mappings sent: %+v", payload.Mappings)
+			if sonic.ConfigDefault.NewDecoder(r.Body).Decode(&payload) != nil || len(payload.Mappings) != 1 {
+				t.Error("unreadable import")
 			}
 
+			sent <- payload.Mappings[0].Scope
+
+			if older.Load() && payload.Mappings[0].Scope == "/me" {
+				w.Header().Set("Content-Type", "application/problem+json")
+				w.WriteHeader(http.StatusBadRequest)
+				fmt.Fprint(w, `{"code":"invalid_import","detail":"Provide valid Markdown inputs."}`)
+
+				return
+			}
+
+			w.Header().Set("Content-Type", "application/json")
 			w.WriteHeader(http.StatusCreated)
 			fmt.Fprintf(w, `{"id":"00000000-0000-7000-8000-000000000001","duplicate":1,"entries":[{"file":0,"id":%q,`+
 				`"head":"aGVhZA"}]}`, importedID)
@@ -265,16 +288,50 @@ func TestBrainImportIntoMe(t *testing.T) {
 	mapping := writeBrainTransferFixture(t, t.TempDir(), "map.yaml", "mappings:\n- directory: .\n  scope: /me\n")
 	writeBrainTransferFixture(t, root, "note.md", "# Note\n")
 
-	// Brain makes the personal scope with the first note in it.
+	out, _ := brainExecute(t, env, "", exit.OK, "import", "obsidian", root, "--map", mapping)
+	if scope := <-sent; scope != "/me" || !strings.Contains(out, " 1 duplicate,") {
+		t.Errorf("brains#125 got %q: %s", scope, out)
+	}
+
+	// An older Brain, and a key that names no person: the scope Brain lists.
+	older.Store(true)
+
 	_, stderr := brainExecute(t, env, "", exit.NotFound, "import", "obsidian", root, "--map", mapping)
-	if !strings.Contains(stderr, "hep brain write /me/learnings/NAME.md") {
+	if <-sent != "/me" || !strings.Contains(stderr, "hep brain write /me/learnings/NAME.md") {
 		t.Errorf("no personal scope = %s", stderr)
 	}
 
 	person.Store(true)
+	brainExecute(t, env, "", exit.OK, "import", "obsidian", root, "--map", mapping)
 
-	out, _ := brainExecute(t, env, "", exit.OK, "import", "obsidian", root, "--map", mapping)
-	if !strings.Contains(out, " 1 duplicate,") {
-		t.Errorf("import = %s", out)
+	if first, second := <-sent, <-sent; first != "/me" || second != personal {
+		t.Errorf("older Brain got %q, then %q", first, second)
+	}
+}
+
+// brains#125: a refused import names the field, and for a file its own path.
+func TestBrainImportNamesTheRefusedFile(t *testing.T) {
+	t.Parallel()
+
+	env := brainFixture(t, func(w http.ResponseWriter, _ *http.Request) {
+		w.Header().Set("Content-Type", "application/problem+json")
+		w.WriteHeader(http.StatusBadRequest)
+		fmt.Fprint(w, `{"code":"invalid_import","detail":"…","problems":[{"field":"files[0].markdown",`+
+			`"message":"the frontmatter isn't YAML that Brain takes"}]}`)
+	})
+
+	root := t.TempDir()
+	mapping := writeBrainTransferFixture(
+		t,
+		t.TempDir(),
+		"map.yaml",
+		"mappings:\n- directory: .\n  scope: /teams/payments\n",
+	)
+	writeBrainTransferFixture(t, root, "broken.md", "---\n: :\n---\n")
+
+	_, stderr := brainExecute(t, env, "", exit.Usage, "import", "obsidian", root, "--map", mapping)
+	if !strings.Contains(stderr, "nothing was imported; Brain names files[0].markdown (broken.md)") ||
+		strings.Contains(stderr, "YAML") {
+		t.Errorf("refusal = %s", stderr)
 	}
 }

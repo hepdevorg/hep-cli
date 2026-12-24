@@ -1,7 +1,6 @@
 package cli
 
 import (
-	"io"
 	"regexp"
 	"strings"
 
@@ -18,50 +17,60 @@ var (
 	hintShell = regexp.MustCompile(` [<>|] `)
 )
 
-// commandHints gives each `hep …` command in text the environment and
-// workspace cmd ran with, where that command takes them and doesn't name
+// Someone else's words in hep's text sit between quoteStart and quoteEnd,
+// so commandHints leaves the commands they quote as they are. terminalText
+// escapes control characters, so only quotedText writes these two.
+const (
+	quoteStart = "\x0e"
+	quoteEnd   = "\x0f"
+)
+
+// quotedText is someone else's words, such as a person's reason, made safe
+// for a terminal and kept apart from hep's own suggestions. It goes only in
+// text that commandHints prints.
+func quotedText(text string) string { return quoteStart + terminalText(text) + quoteEnd }
+
+// commandHints gives each `hep …` command in hep's own text the environment
+// and workspace cmd ran with, where that command takes them and doesn't name
 // them already, so a hint copied from QA output runs against QA. The
-// default environment needs no flag.
+// default environment needs no flag. Quoted words stay as they are.
 func commandHints(cmd *cobra.Command, text string) string {
-	if cmd == nil {
-		return text
+	env, workspace := gateway.DefaultEnv, ""
+	if cmd != nil {
+		env, workspace = hintContext(cmd)
 	}
 
-	env, workspace := hintContext(cmd)
-	if env == gateway.DefaultEnv && workspace == "" {
-		return text
+	var out strings.Builder
+
+	for text != "" {
+		own, rest, quoted := strings.Cut(text, quoteStart)
+		if env != gateway.DefaultEnv || workspace != "" {
+			own = hintCommand.ReplaceAllStringFunc(own, func(command string) string {
+				return "`" + withHintFlags(cmd.Root(), command[1:len(command)-1], env, workspace) + "`"
+			})
+		}
+
+		out.WriteString(own)
+
+		if !quoted {
+			break
+		}
+
+		words, after, _ := strings.Cut(rest, quoteEnd)
+		out.WriteString(words)
+		text = after
 	}
 
-	return hintCommand.ReplaceAllStringFunc(text, func(quoted string) string {
-		return "`" + withHintFlags(cmd.Root(), quoted[1:len(quoted)-1], env, workspace) + "`"
-	})
+	return out.String()
 }
 
-// hintedOut is w with commandHints applied to every write: for text output
-// that suggests commands, never for JSON or text printed verbatim.
-func hintedOut(cmd *cobra.Command, w io.Writer) io.Writer {
-	if env, workspace := hintContext(cmd); env == gateway.DefaultEnv && workspace == "" {
-		return w
-	}
-
-	return hintedWriter{cmd: cmd, w: w}
-}
-
-type hintedWriter struct {
-	cmd *cobra.Command
-	w   io.Writer
-}
-
-func (h hintedWriter) Write(p []byte) (int, error) {
-	if _, err := io.WriteString(h.w, commandHints(h.cmd, string(p))); err != nil {
-		return 0, err
-	}
-
-	return len(p), nil
-}
-
-// commandHint is commandHints for one command written without backquotes.
+// commandHint is commandHints for one command written without backquotes,
+// such as a line to copy or a JSON next.
 func commandHint(cmd *cobra.Command, line string) string {
+	if line == "" {
+		return line
+	}
+
 	quoted := commandHints(cmd, "`"+line+"`")
 
 	return quoted[1 : len(quoted)-1]
