@@ -7,6 +7,7 @@ import (
 	"io"
 	"net/http"
 	"slices"
+	"strings"
 	"text/tabwriter"
 
 	"github.com/bytedance/sonic"
@@ -84,25 +85,45 @@ type dreamPlanScope struct {
 	PairsTooLarge int64  `json:"pairs_too_large"`
 	ScopeID       string `json:"scope_id"`
 	// ContextEntriesAtMost is how many company entries the run's calls may
-	// send to the model as guidance, as the company is now (brains#98).
-	ContextEntriesAtMost int64 `json:"context_entries_at_most"`
+	// send to the model as guidance, as the company is now (brains#98); nil
+	// from a Brain without it.
+	ContextEntriesAtMost *int64 `json:"context_entries_at_most"`
 }
 
-// companyText says that company decisions and learnings may go to the model
-// with the calls, which starting the run allows; "" when none may.
+// companyText says what company decisions and learnings may go to the model
+// with a project's calls, which starting the run allows: the count covers the
+// company as it is now, and each call reads it again. "" for the company
+// itself and for a Brain that doesn't say.
 func (p *dreamPlan) companyText() string {
-	var most int64
+	var (
+		parts []string
+		some  bool
+	)
+
 	for _, scope := range p.Scopes {
-		most += scope.ContextEntriesAtMost
+		if scope.Scope == "/company" || scope.ContextEntriesAtMost == nil {
+			continue
+		}
+
+		most := *scope.ContextEntriesAtMost
+		some = some || most > 0
+		// Each project gets the company's guidance on its own: per project,
+		// never summed.
+		parts = append(parts, dreamCompanyEntries(most)+" for "+terminalText(scope.Scope))
 	}
 
-	if most == 0 {
+	const later = "entries accepted meanwhile, or dreaming turned on for the company, "
+
+	switch {
+	case len(parts) == 0:
 		return ""
+	case !some:
+		return "None as the company is now; " + later + "can be sent to the model as guidance. Starting the run " +
+			"allows it."
+	default:
+		return "The calls may send up to " + strings.Join(parts, ", ") + " to the model as guidance, as the " +
+			"company is now; " + later + "can add to them. Starting the run allows it."
 	}
-
-	return "The calls may send up to " + dreamCompanyEntries(most) + " to the model as guidance, as the company " +
-		"is now; entries accepted meanwhile, or dreaming turned on for the company, can add to them. Starting the " +
-		"run allows it."
 }
 
 type dreamSetAside struct {

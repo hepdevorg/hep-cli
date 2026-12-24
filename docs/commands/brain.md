@@ -397,9 +397,11 @@ tokens, an estimate of input tokens, and about how many stay queued. A plan is
 a careful guess, not a promise: a level's last call may hold more, a lower cap
 or failed calls may check fewer, and after failed calls Brain plans carefully,
 so a plan can show few entries, or none, while some of its calls only find out
-which entry the failures were about. For each level hep says how many company
-decisions and learnings the calls may send to the model as guidance, as the
-company is now; starting a run allows that, even where its plan sends none.
+which entry the failures were about. For each level hep says, for each
+project, how many company decisions and learnings the calls may send to the
+model as guidance, as the company is now; starting a run allows that, even
+where its plan sends none. When none would now, hep still says that entries
+accepted meanwhile, or dreaming turned on for the company, can be sent.
 Below the table, hep says
 what each level doesn't compare: company decisions and learnings left out
 because dreaming is off or paused for the company, entries compared only with

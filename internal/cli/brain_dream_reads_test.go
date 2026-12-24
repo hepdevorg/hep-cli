@@ -718,7 +718,7 @@ func TestBrainDreamSaysCompanyTextMayGoAlong(t *testing.T) {
 
 	out, _, code := d.run("", "brain", "dream-estimate", "--level", "medium")
 	if code != 0 || !strings.Contains(out, "Company text at medium: The calls may send up to 5 company entries "+
-		"to the model as guidance, as the company is now") {
+		"for /projects/checkout to the model as guidance, as the company is now") {
 		t.Fatalf("estimate = %d:\n%s", code, out)
 	}
 
@@ -728,6 +728,33 @@ func TestBrainDreamSaysCompanyTextMayGoAlong(t *testing.T) {
 	if code != 0 || !strings.Contains(summary, "Company text        The calls may send up to 5 company entries") ||
 		!strings.Contains(summary, "Starting the run allows it.") {
 		t.Fatalf("summary = %d:\n%s", code, summary)
+	}
+
+	// Review of hep-cli#221: none now, with dreaming off for the company, is
+	// still said: each call reads the company again, and turning it on
+	// meanwhile sends company text.
+	d = newLevelFixture(t)
+	setString(&d.estimate, strings.Replace(strings.ReplaceAll(dreamEstimateAnswer, `"context_entries":0,`,
+		`"context_entries":0,"context_entries_at_most":0,`), `"levels":`, `"company_withheld":{"reason":"off"},`+
+		`"levels":`, 1))
+	setString(&d.start, "series")
+
+	_, stderr, code = d.launch("2\nstart\n", "--level", "medium")
+	summary = stderr[strings.Index(stderr, "Review your run"):strings.Index(stderr, `Type "start"`)]
+
+	if code != 0 || !strings.Contains(summary, "Company text        None as the company is now; entries accepted "+
+		"meanwhile, or dreaming turned on for the company, can be sent to the model as guidance.") {
+		t.Fatalf("summary with none now = %d:\n%s", code, summary)
+	}
+
+	// The company itself gets no company text.
+	d = newLevelFixture(t)
+	setString(&d.estimate, strings.ReplaceAll(strings.ReplaceAll(dreamEstimateAnswer, `"context_entries":0,`,
+		`"context_entries":0,"context_entries_at_most":0,`), `"scope":"/projects/checkout"`, `"scope":"/company"`))
+
+	if out, _, code = d.run("", "brain", "dream-estimate", "--level", "medium"); code != 0 ||
+		strings.Contains(out, "Company text") {
+		t.Fatalf("company estimate = %d:\n%s", code, out)
 	}
 
 	// Not the starter: no level, no cap.
