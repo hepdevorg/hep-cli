@@ -1,0 +1,185 @@
+# Sign-in and overview
+
+[Command reference](../commands.md)
+
+## hep login
+
+```sh
+hep login     # one production sign-in for every product
+hep logout    # revoke it at the issuer and delete it
+```
+
+`hep` uses production unless you pass `--qa` or `--env qa`. A command that names two different
+environments (`--env qa --env prod`, `--qa --env prod`) is refused (exit 2). Run `hep --qa login` once. If you are not
+signed in, hep opens the approval page in your browser: confirm the code and choose an
+initial workspace in hepos Accounts if you have one. hep also prints the address and code, for
+a browser on another device. It opens the page for scripts and agents without a terminal too;
+it opens nothing over SSH, on Linux without a graphical session (`DISPLAY` or
+`WAYLAND_DISPLAY`), or with `--no-browser`.
+Login then names that workspace and its ID (the ID alone when hepos Accounts cannot be read).
+Use `--qa` on subsequent commands, in any terminal on the same OS account. Running login again
+reuses your identity without prompting. `hep --qa logout` signs out all those terminals on QA.
+
+One approval covers all current and future workspaces. The sign-in lasts up to 30 days, or
+seven days idle, whichever comes first. You can sign in even before joining a workspace or
+enabling a product. Older workspace-only credentials require one new approval; they are not
+expanded automatically.
+
+```sh
+hep workspaces list
+hep workspaces use "Design Team"
+hep --qa workspaces list --json
+```
+
+Names match exactly, ignoring case. If several workspaces share a name, use the ID shown for
+the one you want. Unknown or ambiguous names leave the selection unchanged. Switching affects
+all terminals in that environment. It does not move scoped keys, harnesses with their own
+sign-ins, or hepos Chat device enrollments. Commands tied to the old selection may need to be
+restarted; they never retry in your new workspace. If you lose membership, choose another
+workspace explicitly. There is no automatic fallback.
+
+- Each product gets a separate short-lived token. hepos Accounts checks current membership,
+  role and product activation when issuing one. Login and offline status report the
+  identity, not product permissions.
+- A product denial does not sign you out. Check access with your workspace administrator,
+  then retry. Only use `hep login --replace` (`hep --qa login --replace` on QA) to change
+  accounts or satisfy a fresh sign-in requirement.
+- Token refresh, workspace changes, login and logout share an exclusive lock for the OS account and
+  environment, even when `HOME` or `XDG_CONFIG_HOME` differs. This keeps two commands from
+  refreshing or replacing the same sign-in at once. If two terminals are waiting for
+  approval, approve one code. The other terminal picks up the sign-in on its next poll.
+- Replacing a sign-in revokes the previous one at the issuer. If the issuer does not confirm
+  revocation, hep keeps that sign-in to retry on the next token refresh, login, or logout. Unlock
+  the OS credential store before replacing a sign-in or a revocation list it may still hold.
+- hep keeps the sign-in and its cached tokens in the OS credential store. If that store is not
+  available, hep keeps them in private mode-0600 files in `~/.local/state/hep/session/credentials`
+  (under the OS account's home, whatever `$HOME` or `$XDG_*` say), shared by every config
+  directory, and says so on stderr. Once stored in files, that sign-in and its tokens stay
+  there across refreshes, even in a terminal with a working keyring.
+- **Upgrading QA to `qa.hep.dev`:** The old QA credentials are not reused, even with
+  partial URL overrides. Revoke old QA sign-ins and unused keys in Accounts. Remove any
+  temporary QA URL overrides you no longer need, run `hep --qa login` and store fresh QA
+  keys if needed. Re-run `hep --qa install gateway` with your usual options for each
+  installed harness and restart it. The QA provider is now `hep-qa-infra`; sign in again
+  in harnesses that manage their own credentials. Rejoin QA Chat devices separately with
+  `hep --qa chat device join`. Production is unchanged.
+- **Upgrading from per-directory file storage:** Before switching versions, revoke sign-ins
+  from any other previously used config directories in Accounts. `hep login` and `hep logout`
+  retire older file-backed grants in the current config directory only; hep does not look in
+  other directories. Until you run one of those commands here, ordinary commands refuse
+  to switch to the shared sign-in. Old product-specific sign-ins are not used; run
+  `hep login` for the environment and workspace you want.
+- **Upgrading to account state under `~/.local/state/hep`:** hep no longer looks in
+  `~/.hep-session` or `~/.hep-chat-device` (no migration). Before upgrading, with the old
+  version, run `hep logout --env <env>` for each environment and `hep chat --env <env> device
+  disconnect`, or revoke those sign-ins in Accounts; then remove
+  `~/.hep-session` and `~/.hep-chat-device`, upgrade, and run `hep login` (and join Chat
+  devices) again. Skipping the sign-out leaves old sign-ins behind: keyring entries keep their
+  names, but the old markers, locks and file-backed sign-ins do not carry over, so with a
+  locked keyring or no keyring an old sign-in stays at the issuer unrevoked.
+- The hepos account API refuses these tokens: key mode (`--auth key`) still needs a scoped
+  workspace key (`hep_…`, [accounts ADR 0015](https://github.com/hepdevorg/accounts/blob/main/docs/adr/0015-scoped-workspace-api-keys.md))
+  made in Accounts → Workspace → API keys (https://app.accounts.qa.hep.dev on QA). Give each
+  key only the grants its product needs; hep stores a copy per product. `hep-v1-` keys are
+  retired: no product takes them, and hep refuses one before sending it.
+
+`hep key store todo|approvals|publish|brain` reads a scoped workspace key at a no-echo prompt or from
+piped stdin with `--key-stdin`. The key is used by that product's commands that accept a key,
+unless their API key environment variable is set. `hep key remove` deletes only the local copy.
+To invalidate the key itself, revoke it in Accounts. Human login and logout do not change keys.
+
+## hep overview
+
+```sh
+hep overview --env qa
+hep overview --env qa --project accounts --json
+```
+
+Shows what is yours to look at in the selected workspace, with a console link for each:
+
+- **Spending**: what hepos Gateway charged for your own requests this calendar month (UTC), your
+  own budgets, and how much of a budget shared with your workspace is used (rounded up to 5%).
+  Today's amount (UTC) is part of the month's. A Gateway that does not tell it yet shows it only
+  if you have a daily budget of your own. BYOK is what your requests on your own connections and on
+  the workspace's key cost, as an estimate; hepos does not charge it. See
+  [what the amounts mean](#what-the-amounts-mean).
+- **Approvals**: how many proposals you can decide now and have not.
+- **Brain**: how many current shared entries you can read, how many items need attention, and how
+  many shared entries changed in the last 7 days. Suspended, contested and quarantined items need
+  attention; quarantined ones are not among the entries and can be your personal ones. A change is
+  an edit, but also a challenge, a suspension, a resolution or a retirement. `--project` also says
+  whether you can read that project; it defaults to the `project` in the checkout's `.brain.yaml`.
+- **Todo**: the open decisions of the whole workspace, including ones someone else must answer.
+  Todo shows your own inbox only in its console.
+
+hep reads all four at the same time and gives each 4 seconds, so the report comes within 5
+seconds. It changes nothing, never starts a sign-in and uses only `hep login`, never a scoped key.
+What waits for an OS credential store that does not answer, for example a locked one, is
+`unavailable`.
+
+If hep is still storing a renewed sign-in token after the report, it ends a little later. To stop
+it, send `SIGTERM`, press Ctrl+C or close the terminal (`SIGHUP`), and hep stores the token first
+(for at most 20 seconds). A second `SIGTERM` or Ctrl+C, or `SIGKILL`, ends it at once, and you
+might have to sign in again.
+
+`--json` prints one line with `schema: "hep.overview/v1"`, `env`, `checked_at`, `workspace` and
+the sections `spending`, `approvals`, `brain` and `todo`. Each section has a `state`:
+
+| `state` | Meaning |
+|---|---|
+| `ok` | Read |
+| `signed_out` | The sign-in is missing, ended or does not include this product |
+| `unsupported` | The service does not offer this yet |
+| `unavailable` | No answer in time, or an error |
+
+- A section that is not `ok` has only its `state` and `url`. A field hep did not read is left out,
+  never shown as zero.
+- `items` has at most 5 entries, those changed longest ago first. It is left out when there are more
+  than hep reads in one page (200 approvals, 50 decisions). `more: true` or `changed_7d_more: true`
+  means the count is a lower bound.
+- `approvals` items carry `updated_at`, the proposal's last change.
+- `todo.scope: "workspace"` means the decisions are the workspace's, not only yours. Its items have
+  no `url`: Todo's console opens a decision only for someone who can answer it.
+- `spending` amounts are dollars as text, with 2 to 6 decimals. They leave out requests without a
+  known charge: `unpriced_requests` counts those of the month, `today_unpriced_requests` today's
+  and `unpriced_requests` in a budget of your own that budget's. In `budgets`, `kind` is `own` or
+  `shared` and `period` is `day`, `week`, `month` or `lifetime`.
+- `spending.usage` is the Gateway's own record of what you used, in its own names: `month`, `today`
+  (UTC), up to 5 `models` and the rest in `other_models`. Each has `requests`, tokens as
+  `{count, unknown}` and amounts as `{micros, unknown}` (1,000,000 micros is 1 dollar). `unknown` is
+  how many requests have no such number: `{0, 12}` is "not known for 12 requests", not zero.
+  `cached_input_tokens` is a part of `input_tokens`. A model that two payers paid for is there
+  twice, with another `paid_by`. `usage` is left out when the Gateway does not send it or hep
+  cannot read it.
+- Titles and names are untrusted text. hep shortens them and removes control characters.
+
+### What the amounts mean
+
+```text
+Spending   today: hepos $0.00 · BYOK ~$4.75
+           month: hepos $0.12 · BYOK ~$48.20+
+           1,450 requests · 92.2M+ tokens · top gpt-5.4
+           ~ estimate at list price · + at least this much
+```
+
+- **hepos** is what hepos charged you. In JSON: `today_usd`, `month_usd` and `usage.*.charged`.
+- **BYOK** adds your own connections and the workspace's key. It is never part of the hepos amount,
+  and there is no BYOK part when no such request cost anything. JSON keeps the two apart:
+  `own_connection_*` and `workspace_key_*`.
+- `~` marks an estimate: the known cost where there is one, else the tokens at the model's list
+  price. A subscription is not billed that way. In JSON an `_estimate` already includes the `_cost`
+  beside it: never add them.
+- `+` means at least this much: some requests have no known cost, or no known number of tokens.
+  `cost not known` means that none has a known cost; `cost not known for 5 requests` that the
+  others cost nothing, or are paid for in another way.
+- `since Dec 10` means that the Gateway's records of what you used start then. What hepos charged
+  is still for the whole month.
+
+### Colors
+
+On a terminal the text has colors and an emoji for each section. It is plain when the output goes
+elsewhere, `NO_COLOR` is set, `TERM` is `dumb` or the locale is not UTF-8. `--json` is never
+colored.
+
+A printed report exits `0`, also when sections failed. Invalid flags exit `2`; an interruption
+exits `130`.

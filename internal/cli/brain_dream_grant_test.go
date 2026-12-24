@@ -70,6 +70,12 @@ type dreamFixture struct {
 	// run and create answer dream-run and grant creation: "ok", "drop" (no
 	// answer), or a status and problem code such as "422 policy_paused".
 	start, create atomic.Pointer[string]
+	// stop answers dream-stop: a state (stopped, stopping, ended) or a status
+	// and problem code such as "404 not_found", as a Brain without it answers.
+	stop atomic.Pointer[string]
+	// queue, estimate and series answer dream-queue, dream-estimate and
+	// dream-series: JSON, or a status and problem code.
+	queue, estimate, series atomic.Pointer[string]
 	// listState, when set, is the state of the grant the listing answers,
 	// even after a lost creation.
 	listState atomic.Pointer[string]
@@ -82,9 +88,10 @@ type dreamFixture struct {
 	before map[string]func()
 	later  atomic.Int64
 
-	brain, gateway, accounts                    atomic.Int64
-	runs, creates, lists, revokes               atomic.Int64
-	runBody, createBody, listOperation, revoked atomic.Pointer[string]
+	brain, gateway, accounts                              atomic.Int64
+	runs, creates, lists, revokes, stops                  atomic.Int64
+	runBody, createBody, listOperation, revoked, stopBody atomic.Pointer[string]
+	estimateBody, seriesBody                              atomic.Pointer[string]
 }
 
 func setString(p *atomic.Pointer[string], value string) { p.Store(&value) }
@@ -145,6 +152,10 @@ func newDreamFixture(t *testing.T) *dreamFixture {
 	setString(&d.credits, `{"exhausted":false,"unknown_charges":0}`)
 	setString(&d.start, "ok")
 	setString(&d.create, "ok")
+	setString(&d.stop, "stopping")
+	setString(&d.queue, dreamQueueAnswer)
+	setString(&d.estimate, dreamEstimateAnswer)
+	setString(&d.series, "404 not_found")
 
 	brain := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
 		d.brain.Add(1)
@@ -182,9 +193,34 @@ func newDreamFixture(t *testing.T) *dreamFixture {
 				drop(t, w)
 			case mode == "replayed":
 				fmt.Fprint(w, `{"queued":false}`)
+			case mode == "series":
+				fmt.Fprint(w, `{"queued":true,"series_id":"`+dreamSeriesID+`"}`)
 			case dreamProblem(w, mode):
 			default:
 				fmt.Fprint(w, `{"queued":true}`)
+			}
+		case "POST /v1/dream-stop":
+			d.stops.Add(1)
+			setString(&d.stopBody, string(body))
+
+			if mode := loadString(&d.stop); !dreamProblem(w, mode) {
+				fmt.Fprintf(w, `{"state":%q}`, mode)
+			}
+		case "POST /v1/dream-queue", "POST /v1/dream-estimate", "POST /v1/dream-series":
+			answer := map[string]*atomic.Pointer[string]{
+				"/v1/dream-queue": &d.queue, "/v1/dream-estimate": &d.estimate, "/v1/dream-series": &d.series,
+			}[r.URL.Path]
+
+			if r.URL.Path == "/v1/dream-estimate" {
+				setString(&d.estimateBody, string(body))
+			}
+
+			if r.URL.Path == "/v1/dream-series" {
+				setString(&d.seriesBody, string(body))
+			}
+
+			if mode := loadString(answer); !dreamProblem(w, mode) {
+				fmt.Fprint(w, mode)
 			}
 		default:
 			t.Errorf("unexpected Brain request %s %s", r.Method, r.URL.Path)
@@ -765,6 +801,11 @@ func TestBrainDreamRunBlocksOnUnknownFeeOrExhaustedCredits(t *testing.T) {
 			"older gateway", `{"plan":{},"revision":1}`, `{"exhausted":false,"unknown_charges":0}`,
 			"until the fee is known",
 		},
+		// Review of hep-cli#216: a fee without its amount was shown as $0.
+		{
+			"fee without amount", `{"plan":{},"revision":1,"plan_name":"Tiered","request_fee":{"currency":"USD"}}`,
+			`{"exhausted":false,"unknown_charges":0}`, "until the fee is known",
+		},
 		{
 			"no credits", dreamFee, `{"exhausted":true,"unknown_charges":0}`,
 			"Workspace credits can't cover the request fee",
@@ -823,8 +864,6 @@ func TestBrainDreamRunKeepsTheGrantUnlessRefused(t *testing.T) {
 	}{
 		// Regression: a replayed operation (queued false) is a queued run; revoking stopped it.
 		{"replayed", "replayed", exit.OK, "Run started"},
-		// pilot_stopped is refused before anything is queued: the permission lapses unused.
-		{"pilot stopped", "503 pilot_stopped", exit.Blocked, "lapses unused"},
 	} {
 		t.Run(tc.name, func(t *testing.T) {
 			t.Parallel()
@@ -838,6 +877,32 @@ func TestBrainDreamRunKeepsTheGrantUnlessRefused(t *testing.T) {
 				t.Fatalf("start = %d, revokes %d: %s%s", code, d.revokes.Load(), out, stderr)
 			}
 		})
+	}
+}
+
+// Owner decision: Brain refuses with 503 pilot_stopped before it queues
+// anything, so the grant is withdrawn at once, for both kinds of run.
+func TestBrainDreamRunStoppedBrainWithdrawsTheGrant(t *testing.T) {
+	t.Parallel()
+
+	for _, args := range [][]string{nil, {"--level", "medium"}} {
+		d := newDreamFixture(t)
+		setString(&d.series, `{"series":[]}`)
+		setString(&d.start, "503 pilot_stopped")
+
+		stdin := "1\n\n\nstart\n"
+		if args != nil {
+			stdin = "1\nstart\n"
+		}
+
+		_, stderr, code := d.launch(stdin, args...)
+		if code != int(exit.Blocked) || d.revokes.Load() != 1 || loadString(&d.revoked) != dreamGrantID ||
+			!strings.Contains(
+				stderr,
+				"hepos Brain is stopped",
+			) || !strings.Contains(stderr, "permission was withdrawn") {
+			t.Fatalf("%v: stopped Brain = %d, %d revokes: %s", args, code, d.revokes.Load(), stderr)
+		}
 	}
 }
 
@@ -939,14 +1004,17 @@ func TestBrainDreamStopWithdrawsOnlyTheInitiatorsGrant(t *testing.T) {
 		dreamHistoryItem(dreamRunID2, dreamPerson, dreamGrantID2, "running")+`]}`)
 
 	// Regression: stop revoked another admin's grant, or a different run's.
-	_, stderr, code := d.run("y\n", "brain", "dream-stop", dreamRunID, "--scope", "/projects/checkout")
+	_, stderr, code := d.run("y\n", "brain", "dream-stop", dreamRunID, "--scope", "/projects/checkout",
+		"--withdraw")
 	if code != int(exit.Auth) || d.revokes.Load() != 0 || !strings.Contains(stderr, "Only the person who started") {
 		t.Fatalf("stop of another's run = %d: %s", code, stderr)
 	}
 
-	out, stderr, code := d.run("y\n", "brain", "dream-stop", dreamRunID2, "--scope", "/projects/checkout")
-	if code != 0 || d.revokes.Load() != 1 || loadString(&d.revoked) != dreamGrantID2 ||
-		!strings.Contains(stderr, "Stop this run?") || !strings.Contains(out, "Run stopped") {
+	out, stderr, code := d.run("y\n", "brain", "dream-stop", dreamRunID2, "--scope", "/projects/checkout",
+		"--withdraw")
+	if code != 0 || d.revokes.Load() != 1 || loadString(&d.revoked) != dreamGrantID2 || d.stops.Load() != 0 ||
+		!strings.Contains(stderr, "Stop this run?") || !strings.Contains(stderr, "publishes nothing more") ||
+		!strings.Contains(out, "Run stopped") {
 		t.Fatalf("stop = %d, revoked %q: %s%s", code, loadString(&d.revoked), out, stderr)
 	}
 
@@ -956,6 +1024,123 @@ func TestBrainDreamStopWithdrawsOnlyTheInitiatorsGrant(t *testing.T) {
 	if _, _, code = d.run("", "brain", "dream-stop", dreamRunID2, "--scope", "/projects/checkout"); code !=
 		int(exit.Usage) {
 		t.Fatalf("unconfirmed stop = %d", code)
+	}
+}
+
+// brains#86: stopping a run makes no further call and keeps what the calls
+// already sent were paid for (the owner's decision); it no longer withdraws
+// the permission, which would publish nothing.
+func TestBrainDreamStopKeepsWhatWasPaidFor(t *testing.T) {
+	t.Parallel()
+
+	for _, tc := range []struct{ state, want string }{
+		{"stopping", "the call in flight is already paid for"},
+		{"stopped", "Run stopped. Brain makes no further calls; what its calls published stays."},
+		{"ended", "already ended"},
+	} {
+		t.Run(tc.state, func(t *testing.T) {
+			t.Parallel()
+
+			d := newDreamFixture(t)
+			setString(&d.history, `{"runs":[`+dreamHistoryItem(dreamRunID, dreamPerson, dreamGrantID, "running")+`]}`)
+			setString(&d.stop, tc.state)
+
+			out, stderr, code := d.run("y\n", "brain", "dream-stop", dreamRunID, "--scope", "/projects/checkout")
+			if code != 0 || d.stops.Load() != 1 || d.revokes.Load() != 0 ||
+				loadString(&d.stopBody) != `{"operation_id":"`+dreamRunID+`"}` ||
+				!strings.Contains(stderr, "A call already sent is paid for") || !strings.Contains(out, tc.want) {
+				t.Fatalf("stop = %d, %d stops, %d revokes, body %s: %s%s", code, d.stops.Load(), d.revokes.Load(),
+					loadString(&d.stopBody), out, stderr)
+			}
+		})
+	}
+
+	d := newDreamFixture(t)
+	setString(&d.history, `{"runs":[`+dreamHistoryItem(dreamRunID, dreamPerson, dreamGrantID, "running")+`]}`)
+
+	// Review of hep-cli#215: scripts kept grant_id, and stopping isn't stopped yet.
+	out, _, code := d.run("", "brain", "dream-stop", dreamRunID, "--scope", "/projects/checkout", "--yes", "--json")
+	if code != 0 || !strings.Contains(out, `"stopped":false`) || !strings.Contains(out, `"state":"stopping"`) ||
+		!strings.Contains(out, `"grant_id":"`+dreamGrantID+`"`) {
+		t.Fatalf("--json = %d: %s", code, out)
+	}
+
+	// A call of a run of several calls ended; the run goes on, so Brain is asked.
+	d = newDreamFixture(t)
+	setString(&d.history, `{"runs":[`+strings.Replace(dreamHistoryItem(dreamRunID, dreamPerson, dreamGrantID,
+		"complete"), `"kind"`, `"series_id":"`+dreamRunID2+`","kind"`, 1)+`]}`)
+
+	out, stderr, code := d.run("", "brain", "dream-stop", dreamRunID, "--scope", "/projects/checkout", "--yes")
+	if code != 0 || d.stops.Load() != 1 || strings.Contains(out, "already ended") || !strings.Contains(out,
+		"Stopping.") {
+		t.Fatalf("series call = %d, %d stops: %s%s", code, d.stops.Load(), out, stderr)
+	}
+}
+
+func TestBrainDreamStopRefusals(t *testing.T) {
+	t.Parallel()
+
+	for _, tc := range []struct {
+		name, answer, want string
+		code               exit.Code
+	}{
+		{"person token", "403 person_token_required", "can't start or stop them", exit.Auth},
+		{"other refusal", "403 forbidden", "Brain refused access", exit.Auth},
+		{"pilot stopped", "503 pilot_stopped", "hepos Brain is stopped", exit.Blocked},
+	} {
+		t.Run(tc.name, func(t *testing.T) {
+			t.Parallel()
+
+			d := newDreamFixture(t)
+			d.terminal = false
+			setString(&d.history, `{"runs":[`+dreamHistoryItem(dreamRunID, dreamPerson, dreamGrantID, "running")+`]}`)
+			setString(&d.stop, tc.answer)
+
+			_, stderr, code := d.run("", "brain", "dream-stop", dreamRunID, "--scope", "/projects/checkout", "--yes")
+			if code != int(tc.code) || d.revokes.Load() != 0 || !strings.Contains(stderr, tc.want) ||
+				(tc.code == exit.Blocked) != strings.Contains(stderr, "--withdraw") {
+				t.Fatalf("%s = %d, %d revokes: %s", tc.answer, code, d.revokes.Load(), stderr)
+			}
+		})
+	}
+}
+
+// A Brain without dream-stop: hep says so and offers withdrawing, never
+// withdrawing unasked.
+func TestBrainDreamStopOnABrainWithoutIt(t *testing.T) {
+	t.Parallel()
+
+	newStop := func() *dreamFixture {
+		d := newDreamFixture(t)
+		setString(&d.history, `{"runs":[`+dreamHistoryItem(dreamRunID, dreamPerson, dreamGrantID, "running")+`]}`)
+		setString(&d.stop, "404 not_found")
+
+		return d
+	}
+
+	// A script: --yes agrees to stopping, not to withdrawing.
+	d := newStop()
+	d.terminal = false
+
+	_, stderr, code := d.run("", "brain", "dream-stop", dreamRunID, "--scope", "/projects/checkout", "--yes")
+	if code != int(exit.Blocked) || d.revokes.Load() != 0 || !strings.Contains(stderr, "can't stop a run") ||
+		!strings.Contains(stderr, "--withdraw") || !strings.Contains(stderr, "nothing was stopped") {
+		t.Fatalf("script = %d, %d revokes: %s", code, d.revokes.Load(), stderr)
+	}
+
+	// A person declines, then accepts.
+	d = newStop()
+
+	if _, stderr, code = d.run("y\nn\n", "brain", "dream-stop", dreamRunID, "--scope",
+		"/projects/checkout"); code != 0 || d.revokes.Load() != 0 || !strings.Contains(stderr,
+		"Withdraw your permission for this run instead?") {
+		t.Fatalf("declined = %d, %d revokes: %s", code, d.revokes.Load(), stderr)
+	}
+
+	out, stderr, code := d.run("y\ny\n", "brain", "dream-stop", dreamRunID, "--scope", "/projects/checkout")
+	if code != 0 || d.revokes.Load() != 1 || loadString(&d.revoked) != dreamGrantID ||
+		!strings.Contains(out, "permission for it is withdrawn") {
+		t.Fatalf("accepted = %d, %d revokes: %s%s", code, d.revokes.Load(), out, stderr)
 	}
 }
 
@@ -987,10 +1172,29 @@ func TestBrainDreamStopOfARunHistoryDoesNotListYet(t *testing.T) {
 		setString(&d.history, `{"runs":[]}`)
 
 		// Regression: the confirmation read "started - on -" for a run known only by its grant.
-		_, stderr, code := d.run("y\n", "brain", "dream-stop", dreamRunID, "--scope", "/projects/checkout")
+		_, stderr, code := d.run("y\n", "brain", "dream-stop", dreamRunID, "--scope", "/projects/checkout",
+			"--withdraw")
 		if code != 0 || d.revokes.Load() != 1 || strings.Contains(stderr, "started -") ||
 			!strings.Contains(stderr, "Stop this run? /projects/checkout · operation "+dreamRunID) {
 			t.Fatalf("stop without a history row = %d, revokes %d: %s", code, d.revokes.Load(), stderr)
+		}
+	})
+
+	// Review of hep-cli#215: a run Brain may never have received answers 404
+	// from a Brain that can stop runs; that is no older Brain.
+	t.Run("stop", func(t *testing.T) {
+		t.Parallel()
+
+		d := newDreamFixture(t)
+		setString(&d.history, `{"runs":[]}`)
+
+		out, stderr, code := d.run("y\n", "brain", "dream-stop", dreamRunID, "--scope", "/projects/checkout")
+		if code != 0 || d.stops.Load() != 0 || d.revokes.Load() != 1 || strings.Contains(stderr, "can't stop a run") ||
+			!strings.Contains(stderr, "may never have received it") ||
+			!strings.Contains(stderr, "Withdraw your permission for this run instead?") ||
+			!strings.Contains(out, "permission for it is withdrawn") {
+			t.Fatalf("stop without a history row = %d, %d stops, %d revokes: %s%s", code, d.stops.Load(),
+				d.revokes.Load(), out, stderr)
 		}
 	})
 
