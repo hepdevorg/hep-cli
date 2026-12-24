@@ -30,8 +30,8 @@ const (
 type brainImportHeads map[string]map[string]string
 
 // importHeadsPath is where hep keeps the heads of a source, apart by Brain,
-// workspace and source.
-func (r *brainRun) importHeadsPath(env *Env, kind, source string) string {
+// workspace and source. Two vaults can have one name, so a folder counts too.
+func (r *brainRun) importHeadsPath(env *Env, request *brainImportRequest) string {
 	workspace := r.workspace
 	if workspace == "" && r.key == "" {
 		if session, err := r.service.CurrentSession(r.profile); err == nil {
@@ -40,7 +40,9 @@ func (r *brainRun) importHeadsPath(env *Env, kind, source string) string {
 	}
 
 	sum := sha256.Sum256(
-		[]byte(strings.Join([]string{r.profile.BrainAPI, workspace, kind, strings.ToLower(source)}, "\x00")),
+		[]byte(strings.Join([]string{
+			r.profile.BrainAPI, workspace, request.Kind, strings.ToLower(request.Source), request.folder,
+		}, "\x00")),
 	)
 
 	return filepath.Join(accountStateDir(env.accountHome()), "brain", "imports", hex.EncodeToString(sum[:])+".json")

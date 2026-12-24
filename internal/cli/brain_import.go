@@ -52,6 +52,8 @@ type brainImportRequest struct {
 	// Seen are the heads of the entries this import may replace.
 	Seen  []string `json:"seen,omitempty"`
 	bytes int
+	// folder is where a local vault is; Brain only gets its name.
+	folder string
 }
 
 var errBrainImportLimit = exit.New(
@@ -243,7 +245,7 @@ func (req *brainImportRequest) obsidian(source string) error {
 		return errBrainPath
 	}
 
-	req.Source = filepath.Base(abs)
+	req.Source, req.folder = filepath.Base(abs), abs
 	if !validBrainImportPath(req.Source) || req.Source == "." || len(req.Source) > 100 {
 		return exit.New(exit.Usage, "provide a local Obsidian directory with a valid vault name")
 	}
@@ -342,7 +344,7 @@ func (c *brainCommands) runImport(
 	}
 
 	// An import replaces what this machine imported last, or what its author read.
-	headsPath := run.importHeadsPath(c.env, kind, request.Source)
+	headsPath := run.importHeadsPath(c.env, &request)
 	heads := readBrainImportHeads(headsPath)
 	request.Seen = heads.seen(request.Files, stated)
 

@@ -157,3 +157,26 @@ func TestBrainImportGoesOnWhenItCannotNoteItsVersions(t *testing.T) {
 		t.Fatalf("%s\n%s", out, stderr)
 	}
 }
+
+// Regression: two vaults with one name shared their notes, so either replaced
+// what the other had imported without asking.
+func TestBrainImportsOfTwoVaultsWithOneNameStayApart(t *testing.T) {
+	brain := &importingBrain{t: t, state: "accepted"}
+	env := brainFixture(t, brain.ServeHTTP)
+	mapping := writeBrainTransferFixture(
+		t,
+		t.TempDir(),
+		"map.yaml",
+		"mappings:\n- directory: .\n  scope: /teams/payments\n",
+	)
+
+	for at, want := range []exit.Code{exit.OK, exit.Conflict} {
+		vault := filepath.Join(t.TempDir(), "notes")
+		if err := os.Mkdir(vault, 0o700); err != nil {
+			t.Fatal(err)
+		}
+
+		writeBrainTransferFixture(t, vault, "note.md", fmt.Sprintf("# Note\n\nVault %d.\n", at))
+		brainExecute(t, env, "", want, "import", "obsidian", vault, "--map", mapping)
+	}
+}
