@@ -62,8 +62,9 @@ var errBrainNoEvidence = exit.New(exit.Blocked, "Brain refused this capture as a
 
 // brainEvidenceFields is what each piece of evidence takes, for --help.
 const brainEvidenceFields = "Each piece of evidence takes type, ref and supports (one sentence, at most 512 " +
-	"bytes, on how it backs this), and optionally repo, url and at (when it happened, an RFC 3339 time such " +
-	"as 2026-12-23T10:00:00Z). By type, ref is:\n" +
+	"bytes, on how it backs this), repo for commit, pr, issue, file, check_run and command (person_statement, " +
+	"link and entry take none), and optionally url and at (when it happened, an RFC 3339 time such as " +
+	"2026-12-23T10:00:00Z). By type, ref is:\n" +
 	"  commit            the full 40-character hash; repo is owner/name on GitHub\n" +
 	"  pr, issue         its number; repo is owner/name on GitHub\n" +
 	"  file              path@commit with the full hash; repo is owner/name on GitHub\n" +

@@ -38,8 +38,8 @@ func TestBrainShowSaysWhatItNeedsAndItsEvidence(t *testing.T) {
 
 	out, _ := brainExecute(t, env, "", exit.OK, "show", brainItemID)
 	for _, want := range []string{
-		"Agents' uses get it accepted once it has:\n  at least 3 uses by agents\n" +
-			"  at least 24 hours since agents began using its current text\n  uses for at least 2 people\n" +
+		"Before agents' uses can get it accepted, it still needs:\n  at least 3 uses by agents\n" +
+			"  at least 24 hours since its current text was written\n  uses for at least 2 people\n" +
 			"  uses in at least 1 project\n",
 		"It waits because it has an open objection.",
 		"Evidence (3):\n  - pr acme/checkout 412: The fix landed\\x1b[31m.\n    given by an agent (omp, gpt-5.5) on ",
@@ -73,7 +73,7 @@ func TestBrainEvidenceHelpAndExamples(t *testing.T) {
 	})
 
 	help, _ := brainExecute(t, env, "", exit.OK, "give-evidence", "--help")
-	for _, want := range []string{"type, ref and supports", "repo, url and at", "person_statement", "id@revision"} {
+	for _, want := range []string{"type, ref and supports", "repo for commit, pr, issue, file, check_run and command", "optionally url and at", "id@revision"} {
 		if !strings.Contains(help, want) {
 			t.Errorf("give-evidence --help lacks %q", want)
 		}

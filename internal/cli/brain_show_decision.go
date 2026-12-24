@@ -44,7 +44,7 @@ type brainEvidenceView struct {
 var brainUsesNeeded = map[string]func(need int) string{
 	"uses": func(need int) string { return "at least " + plural(need, "use") + " by agents" },
 	"hours": func(need int) string {
-		return fmt.Sprintf("at least %d hours since agents began using its current text", need)
+		return fmt.Sprintf("at least %d hours since its current text was written", need)
 	},
 	"people": func(need int) string {
 		if need == 1 {
@@ -58,8 +58,8 @@ var brainUsesNeeded = map[string]func(need int) string{
 
 // brainWaitsWords are the other reasons agents can't get it accepted.
 var brainWaitsWords = map[string]string{
-	"finding": "Brain's checks found something in it",
-	"flagged": "it is flagged",
+	"finding": "automation reported a problem with it that is still open",
+	"flagged": "Brain's check of its text hasn't cleared it",
 }
 
 func printBrainDecision(out io.Writer, decision *brainDecisionView) {
@@ -92,7 +92,7 @@ func printBrainDecision(out io.Writer, decision *brainDecisionView) {
 	}
 
 	if len(needs) > 0 {
-		fmt.Fprintln(out, "\nAgents' uses get it accepted once it has:")
+		fmt.Fprintln(out, "\nBefore agents' uses can get it accepted, it still needs:")
 
 		for _, need := range needs {
 			fmt.Fprintln(out, "  "+need)
