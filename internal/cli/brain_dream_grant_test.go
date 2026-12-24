@@ -73,6 +73,9 @@ type dreamFixture struct {
 	// stop answers dream-stop: a state (stopped, stopping, ended) or a status
 	// and problem code such as "404 not_found", as a Brain without it answers.
 	stop atomic.Pointer[string]
+	// queue, estimate and series answer dream-queue, dream-estimate and
+	// dream-series: JSON, or a status and problem code.
+	queue, estimate, series atomic.Pointer[string]
 	// listState, when set, is the state of the grant the listing answers,
 	// even after a lost creation.
 	listState atomic.Pointer[string]
@@ -88,6 +91,7 @@ type dreamFixture struct {
 	brain, gateway, accounts                              atomic.Int64
 	runs, creates, lists, revokes, stops                  atomic.Int64
 	runBody, createBody, listOperation, revoked, stopBody atomic.Pointer[string]
+	estimateBody, seriesBody                              atomic.Pointer[string]
 }
 
 func setString(p *atomic.Pointer[string], value string) { p.Store(&value) }
@@ -149,6 +153,9 @@ func newDreamFixture(t *testing.T) *dreamFixture {
 	setString(&d.start, "ok")
 	setString(&d.create, "ok")
 	setString(&d.stop, "stopping")
+	setString(&d.queue, dreamQueueAnswer)
+	setString(&d.estimate, dreamEstimateAnswer)
+	setString(&d.series, "404 not_found")
 
 	brain := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
 		d.brain.Add(1)
@@ -186,6 +193,8 @@ func newDreamFixture(t *testing.T) *dreamFixture {
 				drop(t, w)
 			case mode == "replayed":
 				fmt.Fprint(w, `{"queued":false}`)
+			case mode == "series":
+				fmt.Fprint(w, `{"queued":true,"series_id":"`+dreamSeriesID+`"}`)
 			case dreamProblem(w, mode):
 			default:
 				fmt.Fprint(w, `{"queued":true}`)
@@ -196,6 +205,22 @@ func newDreamFixture(t *testing.T) *dreamFixture {
 
 			if mode := loadString(&d.stop); !dreamProblem(w, mode) {
 				fmt.Fprintf(w, `{"state":%q}`, mode)
+			}
+		case "POST /v1/dream-queue", "POST /v1/dream-estimate", "POST /v1/dream-series":
+			answer := map[string]*atomic.Pointer[string]{
+				"/v1/dream-queue": &d.queue, "/v1/dream-estimate": &d.estimate, "/v1/dream-series": &d.series,
+			}[r.URL.Path]
+
+			if r.URL.Path == "/v1/dream-estimate" {
+				setString(&d.estimateBody, string(body))
+			}
+
+			if r.URL.Path == "/v1/dream-series" {
+				setString(&d.seriesBody, string(body))
+			}
+
+			if mode := loadString(answer); !dreamProblem(w, mode) {
+				fmt.Fprint(w, mode)
 			}
 		default:
 			t.Errorf("unexpected Brain request %s %s", r.Method, r.URL.Path)
@@ -776,6 +801,11 @@ func TestBrainDreamRunBlocksOnUnknownFeeOrExhaustedCredits(t *testing.T) {
 			"older gateway", `{"plan":{},"revision":1}`, `{"exhausted":false,"unknown_charges":0}`,
 			"until the fee is known",
 		},
+		// Review of hep-cli#216: a fee without its amount was shown as $0.
+		{
+			"fee without amount", `{"plan":{},"revision":1,"plan_name":"Tiered","request_fee":{"currency":"USD"}}`,
+			`{"exhausted":false,"unknown_charges":0}`, "until the fee is known",
+		},
 		{
 			"no credits", dreamFee, `{"exhausted":true,"unknown_charges":0}`,
 			"Workspace credits can't cover the request fee",
@@ -834,8 +864,6 @@ func TestBrainDreamRunKeepsTheGrantUnlessRefused(t *testing.T) {
 	}{
 		// Regression: a replayed operation (queued false) is a queued run; revoking stopped it.
 		{"replayed", "replayed", exit.OK, "Run started"},
-		// pilot_stopped is refused before anything is queued: the permission lapses unused.
-		{"pilot stopped", "503 pilot_stopped", exit.Blocked, "lapses unused"},
 	} {
 		t.Run(tc.name, func(t *testing.T) {
 			t.Parallel()
@@ -849,6 +877,32 @@ func TestBrainDreamRunKeepsTheGrantUnlessRefused(t *testing.T) {
 				t.Fatalf("start = %d, revokes %d: %s%s", code, d.revokes.Load(), out, stderr)
 			}
 		})
+	}
+}
+
+// Owner decision: Brain refuses with 503 pilot_stopped before it queues
+// anything, so the grant is withdrawn at once, for both kinds of run.
+func TestBrainDreamRunStoppedBrainWithdrawsTheGrant(t *testing.T) {
+	t.Parallel()
+
+	for _, args := range [][]string{nil, {"--level", "medium"}} {
+		d := newDreamFixture(t)
+		setString(&d.series, `{"series":[]}`)
+		setString(&d.start, "503 pilot_stopped")
+
+		stdin := "1\n\n\nstart\n"
+		if args != nil {
+			stdin = "1\nstart\n"
+		}
+
+		_, stderr, code := d.launch(stdin, args...)
+		if code != int(exit.Blocked) || d.revokes.Load() != 1 || loadString(&d.revoked) != dreamGrantID ||
+			!strings.Contains(
+				stderr,
+				"hepos Brain is stopped",
+			) || !strings.Contains(stderr, "permission was withdrawn") {
+			t.Fatalf("%v: stopped Brain = %d, %d revokes: %s", args, code, d.revokes.Load(), stderr)
+		}
 	}
 }
 

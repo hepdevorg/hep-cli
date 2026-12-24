@@ -48,10 +48,12 @@ key to do it unnoticed.
    is minted before the grant exists, so a sign-in failure leaves no grant. A 428 from Accounts
    tells the person to run `hep login --replace` and the command again. A refusal of `dream-run`
    with a reason (a 4xx with a code) revokes the grant just created; `queued: false` is a replayed
-   operation whose run is queued, so its grant stays. `pilot_stopped` is refused before anything
-   is queued, so its unused grant lapses. Every other answer, or none, is an unknown outcome (a
-   Brain 503 can follow a commit): hep lists the person's own grants for that exact operation and
-   reports their state; neither request is sent again and nothing is revoked.
+   operation whose run is queued, so its grant stays. `pilot_stopped` (a 503) is refused before
+   anything is queued, so the run certainly hasn't started and hep revokes its grant at once, for
+   both kinds of run (owner decision; at first the grant was left to lapse). Every other answer,
+   or none, is an unknown outcome (a Brain 503 can follow a commit): hep lists the person's own
+   grants for that exact operation and reports their state; neither request is sent again and
+   nothing is revoked.
 
 5. **Grants use Accounts' own audience.** Create, list and revoke send the sign-in's
    `hepaccount-api` token for the pinned workspace; a product token (such as `brains-api`) is
@@ -75,6 +77,14 @@ key to do it unnoticed.
 7. **A run is named by its operation ID until Brain starts it.** Brain gives a claimed run its own
    `run_id`, so `dream-run` reports `operation_id`, and the commands it prints name the
    environment (`--env`), so a QA run is never stopped against production.
+
+8. **A run with a level takes the estimate's cap through the same grant.** `dream-run --level`
+   (brains#86) reads `dream-estimate` for the chosen scope and model and `dream-queue`, shows the
+   plan's calls, tokens and what it doesn't compare in the summary, and asks Accounts for the
+   plan's `max_calls` (at most 32) and `max_output_tokens`; the flags can only lower them. It
+   starts nothing without the typed `start` and the grant, like any run on your own connection.
+   The reads (`dream-queue`, `dream-estimate`, `dream-series`) spend nothing and print what a
+   plan or run left uncompared in words; their `--json` is Brain's answer.
 
 ## Consequences
 

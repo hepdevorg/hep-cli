@@ -369,11 +369,53 @@ For owner review, pipe `scope`, `run_id`, zero-based `suggestion`, `verdict`
 `hep brain dream-review --stdin`. Only report a rehearsal after actually
 verifying the revert.
 
+### What waits and what a run would check
+
+```sh
+hep brain dream-queue
+hep brain dream-estimate --scope /projects/checkout --model openai/gpt-5.5
+hep brain dream-series
+hep brain dream-series SERIES_ID
+```
+
+Reading these stores nothing, starts nothing and spends nothing. Each needs your
+own sign-in; `--json` prints Brain's answer as it is.
+
+`hep brain dream-queue` counts, for each company and project scope you can read
+with dreaming on or paused, the shared entries waiting for a run: contested,
+changed since their last check, or never checked. It names where the next run
+would start, and says which entries aren't counted as waiting because no run
+can check them as they are (they need an entry the scope's runs can't read, or
+more other entries than one call holds), and which are too long for a model.
+Any workspace member can read it.
+
+`hep brain dream-estimate` shows, for each coverage level (`minimum`, `low`,
+`medium`, `high`, `maximum`), how many queued entries a run would check, its
+calls (and the most it may make, with the calls kept for splitting a batch),
+output tokens, an estimate of input tokens, and what stays queued. Below the
+table, hep says what each level doesn't compare: entries compared only with
+their nearest ones, pairs of new entries never compared, entries too long for
+the `--model` you name, entries no run can check, a level that needs more calls
+than one run may make, and a plan that may take more calls than it shows (a
+Brain that doesn't tell this gets a line saying so; `dream-run --level` then
+doesn't start). `--scope` plans one scope, `--level` shows one level, and
+`--recheck` plans the entries checked longest ago, when nothing waits. Owners
+and admins can read it.
+
+`hep brain dream-series` lists runs of several calls in the scopes you can read
+(those in progress first; `--scope`, `--limit` and `--before` as for history),
+with each run's outcome, why it ended, its calls and output tokens, and what
+each scope checked. Give a series ID, or `--operation` with the operation ID
+`dream-run` printed, to read one run whole: the pairs it compared, the entries
+it left out and why, entries added while it ran, calls that published nothing,
+and its suggestions. Suggestions are model output, not evidence.
+
 ### Runs on your own connection
 
 ```sh
 hep brain dream-run --scope /projects/checkout
 hep brain dream-run --scope /company --connection ID --model openai/gpt-5.5 --max-calls 4 --max-output-tokens 16384
+hep brain dream-run --scope /projects/checkout --level medium
 hep brain dream-stop RUN --scope /projects/checkout
 ```
 
@@ -399,6 +441,17 @@ used it within 30 minutes and ends within 24 hours. Type `start` to allow it;
 anything else cancels. You are asked every time: there is no `--yes`, and the
 command refuses to run without an interactive terminal or with a scoped key.
 
+With `hep brain dream-run --level`, the run checks what `hep brain
+dream-estimate` plans for that level on the chosen model, a call at a time, up
+to 32 calls; the scope's own calls limit doesn't apply. hep reads the estimate
+after you choose the model and takes its cap: `--max-calls` and
+`--max-output-tokens` can only lower it. The summary adds the level, the
+entries it checks, its calls and estimated input tokens, and what it doesn't
+compare, before you type `start`. Each call publishes on its own, so what was
+checked stays checked however the run ends. `--recheck` checks again what was
+checked longest ago, when nothing waits. A started run also prints its series
+ID, and `hep brain dream-series` to follow it.
+
 The run can't start while the hepos request fee is unknown, while the
 workspace has charges hepos couldn't price (Gateway then refuses every call,
 even at a $0 fee), or when the fee is not zero and the workspace's credits are
@@ -406,8 +459,8 @@ exhausted. Allowing spending needs a sign-in from the last 15 minutes: if
 hepos Accounts asks for a fresh one, run `hep login --env ENV --replace` and
 the command again; hep never retries on its own. If Brain refuses the run with
 a reason (such as dreaming paused, or a cap over the scope's limit), hep
-withdraws the permission it just created and says so; if Brain is stopped, the
-unused permission lapses within 30 minutes. Any other answer, or none, leaves
+withdraws the permission it just created and says so, also when Brain is
+stopped (it then queues nothing). Any other answer, or none, leaves
 the outcome unknown: hep checks your permission for this run, reports what it
 found and never sends the request again; check `hep brain dream-history`
 before trying again.
