@@ -60,8 +60,8 @@ func TestBrainGiveEvidenceChecksItsShape(t *testing.T) {
 	}
 }
 
-// Each refusal says what happened and that nothing was saved; a Brain
-// without the route is told from an entry Brain doesn't have.
+// Each refusal says what happened and that nothing was saved; a 404, which
+// Brain sends alike for a missing entry and a missing route, names both.
 func TestBrainGiveEvidenceRefusals(t *testing.T) {
 	t.Parallel()
 
