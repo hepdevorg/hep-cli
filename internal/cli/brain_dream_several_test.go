@@ -318,3 +318,49 @@ func TestBrainDreamDefaults(t *testing.T) {
 		t.Fatalf("bad level = %d", code)
 	}
 }
+
+// brains e3ff8f6: the model's own output limit, as Gateway lists it, goes
+// with the estimate and the run, so the estimate counts what failed on a
+// model with a low limit; a Brain whose estimate doesn't take it is asked
+// again without it.
+func TestBrainDreamSendsTheModelOutputLimit(t *testing.T) {
+	t.Parallel()
+
+	models := func(limit string) string {
+		return strings.Replace(dreamModels, `"display_name":"Claude Sonnet 4.5","run_grant_available":true`,
+			`"display_name":"Claude Sonnet 4.5","run_grant_available":true,"max_output_tokens":`+limit, 1)
+	}
+
+	for limit, want := range map[string]string{
+		"4096": `"model_max_output_tokens":4096`, "2000000": `"model_max_output_tokens":1000000`, "100": "", "null": "",
+	} {
+		d := newLevelFixture(t)
+		setString(&d.models, models(limit))
+		setString(&d.start, "series")
+
+		if _, stderr, code := d.launch("2\nstart\n", "--level", "medium"); code != 0 {
+			t.Fatalf("limit %s = %d: %s", limit, code, stderr)
+		}
+
+		for name, body := range map[string]string{
+			"estimate": loadString(&d.estimateBody), "run": loadString(&d.runBody),
+		} {
+			if want == "" && strings.Contains(body, "model_max_output_tokens") ||
+				want != "" && !strings.Contains(body, want) {
+				t.Errorf("limit %s: %s sent %s", limit, name, body)
+			}
+		}
+	}
+
+	d := newLevelFixture(t)
+	setString(&d.models, models("4096"))
+	setString(&d.start, "series")
+	d.estimateWithoutLimit.Store(true)
+
+	if _, stderr, code := d.launch("2\nstart\n", "--level", "medium"); code != 0 || d.estimates.Load() != 2 ||
+		strings.Contains(loadString(&d.estimateBody), "model_max_output_tokens") ||
+		!strings.Contains(loadString(&d.runBody), `"model_max_output_tokens":4096`) {
+		t.Fatalf("older estimate = %d, %d estimates, run %s: %s", code, d.estimates.Load(),
+			loadString(&d.runBody), stderr)
+	}
+}

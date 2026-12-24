@@ -252,6 +252,9 @@ type dreamLaunch struct {
 	// policies are the planned scopes' settings, in plan order, for a run
 	// without --scope.
 	policies []dreamPolicyView
+	// modelOutput is the chosen model's output limit to send Brain; nil
+	// when Gateway doesn't list one.
+	modelOutput *int64
 }
 
 // where names what the run would check, for messages.
@@ -355,9 +358,12 @@ func (l *dreamLaunch) start() error {
 		return err
 	}
 
-	if l.model, err = l.chooseModel(api); err != nil {
+	chosen, err := l.chooseModel(api)
+	if err != nil {
 		return err
 	}
+
+	l.model, l.modelOutput = chosen.Slug, dreamModelOutput(chosen.MaxOutputTokens)
 
 	if l.options.level != "" {
 		err = l.planLevel()
@@ -719,12 +725,12 @@ func (l *dreamLaunch) ask(prompt string) (string, error) {
 	return answer, nil
 }
 
-func (l *dreamLaunch) chooseModel(api *byok.Client) (string, error) {
+func (l *dreamLaunch) chooseModel(api *byok.Client) (byok.Model, error) {
 	label := grantConnectionLabel(l.conn)
 
 	listed, err := api.ConnectionModels(l.ctx(), l.conn.ID)
 	if err != nil {
-		return "", l.gatewayRead(err, exit.Failure, "Couldn't read models for "+label+". Try again.")
+		return byok.Model{}, l.gatewayRead(err, exit.Failure, "Couldn't read models for "+label+". Try again.")
 	}
 
 	// Only models Gateway marks run_grant_available can serve a run grant.
@@ -742,27 +748,33 @@ func (l *dreamLaunch) chooseModel(api *byok.Client) (string, error) {
 			}
 
 			if !model.RunGrantAvailable {
-				return "", exit.New(exit.Blocked, "the --model you gave isn't available for Brain runs on this "+
-					"connection; run without --model to choose one")
+				return byok.Model{}, exit.New(
+					exit.Blocked,
+					"the --model you gave isn't available for Brain runs on this "+
+						"connection; run without --model to choose one",
+				)
 			}
 
-			return model.Slug, nil
+			return model, nil
 		}
 
-		return "", exit.New(exit.NotFound, "the connection doesn't list the --model you gave; run without "+
+		return byok.Model{}, exit.New(exit.NotFound, "the connection doesn't list the --model you gave; run without "+
 			"--model to choose one")
 	}
 
 	if len(models) == 0 {
-		return "", exit.New(exit.Blocked, label+" lists no models Brain runs can use. Check the connection and "+
-			"the workspace's models in hepos | Gateway.")
+		return byok.Model{}, exit.New(
+			exit.Blocked,
+			label+" lists no models Brain runs can use. Check the connection and "+
+				"the workspace's models in hepos | Gateway.",
+		)
 	}
 
 	if len(models) == 1 {
 		fmt.Fprintf(l.out, "Using %s, the only model on %s that Brain runs can use.\n",
 			terminalText(models[0].Slug), label)
 
-		return models[0].Slug, nil
+		return models[0], nil
 	}
 
 	matches := models
@@ -789,11 +801,11 @@ func (l *dreamLaunch) chooseModel(api *byok.Client) (string, error) {
 		answer, err := l.ask(fmt.Sprintf("Choose a model (1-%d), type part of a name to filter, or q to "+
 			"cancel: ", len(shown)))
 		if err != nil {
-			return "", err
+			return byok.Model{}, err
 		}
 
 		if n, convErr := strconv.Atoi(answer); convErr == nil && n >= 1 && n <= len(shown) {
-			return shown[n-1].Slug, nil
+			return shown[n-1], nil
 		}
 
 		matches = filterModels(models, answer)
@@ -886,7 +898,7 @@ func (l *dreamLaunch) planLevel() error {
 	fmt.Fprintln(l.out, "Reading what this run would check…")
 
 	_, estimate, err := readDreamEstimate(l.cmd, l.run, dreamEstimateRequest{
-		Scope: l.options.scope, Recheck: l.options.recheck, Model: l.model,
+		Scope: l.options.scope, Recheck: l.options.recheck, Model: l.model, ModelMaxOutputTokens: l.modelOutput,
 	}, true)
 	if errors.Is(err, errDreamNothingQueued) {
 		return exit.New(exit.OK, "Nothing waits to be checked in "+l.where()+". Nothing was started.")
@@ -1436,7 +1448,7 @@ func (l *dreamLaunch) startRun(
 
 	request := dreamStartRequest{
 		Scope: l.options.scope, OperationID: operationID.String(), Grant: grant.ID.String(),
-		Provider: grantProviderSent(l.conn.Provider), ConnectionLabel: label,
+		Provider: grantProviderSent(l.conn.Provider), ConnectionLabel: label, ModelMaxOutputTokens: l.modelOutput,
 	}
 
 	if plan := l.levelPlan; plan != nil {
@@ -1542,6 +1554,20 @@ type dreamStartRequest struct {
 	Grant           string   `json:"grant"`
 	Provider        string   `json:"provider"`
 	ConnectionLabel string   `json:"connection_label"`
+	// ModelMaxOutputTokens is the model's own output limit, as Gateway
+	// lists it: Brain asks no call for more.
+	ModelMaxOutputTokens *int64 `json:"model_max_output_tokens,omitempty"`
+}
+
+// dreamModelOutput is the model output limit Gateway lists, as Brain takes
+// it (256 to 1,000,000): above that is no limit Brain reaches, and below
+// it, or unknown, is not sent.
+func dreamModelOutput(limit *int64) *int64 {
+	if limit == nil || *limit < 256 {
+		return nil
+	}
+
+	return new(min(*limit, 1_000_000))
 }
 
 // followUp names the commands that follow and stop the run, in this

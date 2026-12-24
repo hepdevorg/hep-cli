@@ -95,6 +95,10 @@ type dreamFixture struct {
 	// grantOperation is the operation of the grant a listing without an
 	// operation filter answers.
 	grantOperation atomic.Pointer[string]
+	// estimateWithoutLimit is a Brain whose dream-estimate doesn't take
+	// model_max_output_tokens; estimates counts its estimate requests.
+	estimateWithoutLimit atomic.Bool
+	estimates            atomic.Int64
 }
 
 func setString(p *atomic.Pointer[string], value string) { p.Store(&value) }
@@ -221,6 +225,14 @@ func newDreamFixture(t *testing.T) *dreamFixture {
 
 			if r.URL.Path == "/v1/dream-estimate" {
 				setString(&d.estimateBody, string(body))
+				d.estimates.Add(1)
+
+				// A Brain from before the field refuses the whole body.
+				if d.estimateWithoutLimit.Load() && strings.Contains(string(body), "model_max_output_tokens") {
+					dreamProblem(w, "400 invalid_request")
+
+					return
+				}
 			}
 
 			if r.URL.Path == "/v1/dream-series" {

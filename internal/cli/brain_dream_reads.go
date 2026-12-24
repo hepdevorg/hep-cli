@@ -262,6 +262,10 @@ type dreamEstimateRequest struct {
 	Scope   string `json:"scope,omitempty"`
 	Recheck bool   `json:"recheck,omitempty"`
 	Model   string `json:"model,omitempty"`
+	// ModelMaxOutputTokens goes with Model when hep knows the limit, the
+	// value dream-run sends: without it the estimate misses failures of a
+	// model whose own limit is low.
+	ModelMaxOutputTokens *int64 `json:"model_max_output_tokens,omitempty"`
 }
 
 // readDreamQueue reads dream-queue; reading it stores and starts nothing.
@@ -292,6 +296,17 @@ func readDreamEstimate(
 	}
 
 	res, err := run.jsonExchange(cmd.Context(), http.MethodPost, "/v1/dream-estimate", body)
+
+	// A Brain from before model_max_output_tokens refuses the whole body as
+	// invalid_request; hep sends the field only in range, so it is the
+	// field it doesn't take. That Brain plans without the limit anyway.
+	if problem, ok := errors.AsType[*brainclient.Problem](err); ok && request.ModelMaxOutputTokens != nil &&
+		problem.Status == http.StatusBadRequest && problem.Code == "invalid_request" {
+		request.ModelMaxOutputTokens = nil
+
+		return readDreamEstimate(cmd, run, request, strict)
+	}
+
 	if err != nil {
 		return nil, nil, dreamEstimateError(err, run, request)
 	}
