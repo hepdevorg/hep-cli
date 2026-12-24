@@ -73,6 +73,7 @@ func (env *Env) printOverview(cmd *cobra.Command, report *overviewReport) error 
 	section(st.Label("✅", "Approvals"), report.Approvals.State, report.Approvals.URL, report.Approvals.text())
 	section(st.Label("🧠", "Brain"), report.Brain.State, report.Brain.URL, report.Brain.text(st))
 	section(st.Label("📋", "Todo"), report.Todo.State, report.Todo.URL, report.Todo.text())
+	section(st.Label("🧩", "Registry"), report.Registry.State, report.Registry.URL, report.Registry.text())
 
 	_, err := io.WriteString(cmd.OutOrStdout(), b.String())
 
@@ -366,6 +367,24 @@ func (t *overviewTodo) text() []string {
 	default:
 		return []string{atLeast(*t.Decisions, t.More) + " open decisions in the workspace"}
 	}
+}
+
+func (r *overviewRegistry) text() []string {
+	if r.Skills == nil || r.Subagents == nil {
+		return nil
+	}
+
+	if *r.Skills == 0 && *r.Subagents == 0 && !*r.More {
+		return []string{"no approved skills or subagents"}
+	}
+
+	text := counted(int64(*r.Skills), "skill", "skills") + " and " +
+		counted(int64(*r.Subagents), "subagent", "subagents") + " approved"
+	if *r.More {
+		text = "at least " + text
+	}
+
+	return []string{text}
 }
 
 // counted is count with the noun that fits it.
