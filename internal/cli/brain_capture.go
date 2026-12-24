@@ -241,6 +241,8 @@ func (r *brainRun) capture(cmd *cobra.Command, request *brainCapture, body []byt
 		ID         string `json:"id"`
 		Revision   int64  `json:"revision"`
 		NextAction string `json:"next_action"`
+		// ConsoleURL is where people decide the entry, while it waits for them.
+		ConsoleURL string `json:"console_url,omitempty"`
 	}
 	if sonic.Unmarshal(data, &receipt) != nil || !brainclient.ValidID(receipt.ID) || receipt.Revision < 1 ||
 		receipt.NextAction == "" ||
@@ -248,12 +250,19 @@ func (r *brainRun) capture(cmd *cobra.Command, request *brainCapture, body []byt
 		return brainclient.ErrResponse
 	}
 
+	receipt.ConsoleURL, _ = brainConsoleLink(receipt.ConsoleURL)
+
 	if jsonOutput(cmd) {
 		return printJSON(cmd, receipt)
 	}
 
-	_, err = fmt.Fprintf(cmd.OutOrStdout(), "%s  %s  revision %d\nNext: %s\n", receipt.Status, receipt.ID,
-		receipt.Revision, terminalText(receipt.NextAction))
+	var decide string
+	if receipt.ConsoleURL != "" {
+		decide = "People decide it in the console: " + receipt.ConsoleURL + "\n"
+	}
+
+	_, err = fmt.Fprintf(cmd.OutOrStdout(), "%s  %s  revision %d\nNext: %s\n%s", receipt.Status, receipt.ID,
+		receipt.Revision, terminalText(receipt.NextAction), decide)
 
 	return err
 }

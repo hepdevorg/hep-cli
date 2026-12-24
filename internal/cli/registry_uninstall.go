@@ -1215,14 +1215,11 @@ func (r *gatewayRun) dryRemoval(match func(gateway.Package) bool, force bool) (
 	return config, lines, nil
 }
 
-// pluginSkills is the repository of hepos's own skills. They come with the
-// hepos plugin, so hep neither lists nor installs them.
-const pluginSkills = "github.com/hepdevorg/skills"
-
 // fromPlugin reports whether p is one of hepos's own skills an earlier hep
 // installed.
 func fromPlugin(p gateway.Package) bool {
-	return p.Kind == registry.KindSkill && strings.HasSuffix(strings.ToLower(p.Source), "/"+pluginSkills+".git")
+	return p.Kind == registry.KindSkill &&
+		strings.HasSuffix(strings.ToLower(p.Source), "/"+registry.PluginSkills+".git")
 }
 
 // ownSkillsOf are hepos's own skills hep installed from the Registry into

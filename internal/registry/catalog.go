@@ -17,6 +17,10 @@ import (
 	"github.com/hepdevorg/hep-cli/internal/exit"
 )
 
+// PluginSkills is the repository of hepos's own skills, which come with the
+// hepos plugin: hep neither lists nor installs them.
+const PluginSkills = "github.com/hepdevorg/skills"
+
 // Entry is one agent or skill at its newest approved commit.
 type Entry struct {
 	// Refusal is why the Registry serves no version of it, which leaves Commit

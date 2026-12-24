@@ -398,7 +398,7 @@ func (s *artifactRun) approved(ctx context.Context) ([]registry.Entry, error) {
 }
 
 func comesWithPlugin(e registry.Entry) bool {
-	return e.Kind == registry.KindSkill && strings.EqualFold(e.Repo, pluginSkills)
+	return e.Kind == registry.KindSkill && strings.EqualFold(e.Repo, registry.PluginSkills)
 }
 
 // receipts are hep's of the run's kind, hepos's own skills left out.

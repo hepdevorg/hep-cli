@@ -25,6 +25,8 @@ const (
 func TestBrainProposeSendsTheProposalAndWaits(t *testing.T) {
 	t.Parallel()
 
+	const link = "https://app.qa.hep.dev/brain/proposals/" + proposeID
+
 	var keys []string
 
 	env := brainFixture(t, func(w http.ResponseWriter, r *http.Request) {
@@ -44,20 +46,21 @@ func TestBrainProposeSendsTheProposalAndWaits(t *testing.T) {
 		keys = append(keys, key)
 
 		w.WriteHeader(http.StatusAccepted)
-		fmt.Fprintf(w, `{"id":%q,"state":"pending","required":2,"floors":[]}`, proposeID)
+		fmt.Fprintf(w, `{"id":%q,"state":"pending","required":2,"floors":[],"console_url":%q}`, proposeID, link)
 	})
 
 	out, _ := brainExecute(t, env, proposeInput, exit.Waiting, "propose", "--stdin")
 	if !strings.Contains(out, "Brain proposal "+proposeID+" (pending)") ||
 		!strings.Contains(out, "hep never decides") ||
-		!strings.Contains(out, "hep brain proposals show "+proposeID) {
+		!strings.Contains(out, "hep brain proposals show "+proposeID) ||
+		!strings.Contains(out, "Decide in the console: "+link+"\n") {
 		t.Errorf("out=%s", out)
 	}
 
 	withKey := strings.TrimSuffix(proposeInput, "}") + `,"idempotency_key":"retry-1"}`
 
 	out, _ = brainExecute(t, env, withKey, exit.Waiting, "propose", "--stdin", "--json")
-	if !strings.Contains(out, `"id":"`+proposeID+`"`) {
+	if !strings.Contains(out, `"id":"`+proposeID+`"`) || !strings.Contains(out, `"console_url":"`+link+`"`) {
 		t.Errorf("--json: %s", out)
 	}
 

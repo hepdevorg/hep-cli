@@ -111,8 +111,10 @@ Shows what is yours to look at in the selected workspace, with a console link fo
   whether you can read that project; it defaults to the `project` in the checkout's `.brain.yaml`.
 - **Todo**: the open decisions of the whole workspace, including ones someone else must answer.
   Todo shows your own inbox only in its console.
+- **Registry**: how many skills and subagents of your workspace have an approved version you can
+  install now. One whose latest version waits for review counts if an earlier one is approved.
 
-hep reads all four at the same time and gives each 4 seconds, so the report comes within 5
+hep reads all five at the same time and gives each 4 seconds, so the report comes within 5
 seconds. It changes nothing, never starts a sign-in and uses only `hep login`, never a scoped key.
 What waits for an OS credential store that does not answer, for example a locked one, is
 `unavailable`.
@@ -123,7 +125,7 @@ it, send `SIGTERM`, press Ctrl+C or close the terminal (`SIGHUP`), and hep store
 might have to sign in again.
 
 `--json` prints one line with `schema: "hep.overview/v1"`, `env`, `checked_at`, `workspace` and
-the sections `spending`, `approvals`, `brain` and `todo`. Each section has a `state`:
+the sections `spending`, `approvals`, `brain`, `todo` and `registry`. Each section has a `state`:
 
 | `state` | Meaning |
 |---|---|
@@ -140,6 +142,8 @@ the sections `spending`, `approvals`, `brain` and `todo`. Each section has a `st
 - `approvals` items carry `updated_at`, the proposal's last change.
 - `todo.scope: "workspace"` means the decisions are the workspace's, not only yours. Its items have
   no `url`: Todo's console opens a decision only for someone who can answer it.
+- `registry` has `skills` and `subagents`. `more: true` means that both counts are lower bounds: hep
+  reads at most 1,000 of each, and asks for at most 10 of each whether an earlier version is approved.
 - `spending` amounts are dollars as text, with 2 to 6 decimals. They leave out requests without a
   known charge: `unpriced_requests` counts those of the month, `today_unpriced_requests` today's
   and `unpriced_requests` in a budget of your own that budget's. In `budgets`, `kind` is `own` or
