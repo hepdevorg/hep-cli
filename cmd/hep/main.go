@@ -3,6 +3,7 @@ package main
 
 import (
 	"context"
+	"errors"
 	"fmt"
 	"os"
 	"os/exec"
@@ -31,17 +32,19 @@ const interruptGrace = 2 * time.Second
 var holdLimit = 20 * time.Second
 
 func main() {
+	source := config.FromEnviron()
+
 	os.Exit(run(&cli.Env{
 		Stdin:      os.Stdin,
 		Stdout:     os.Stdout,
 		Stderr:     os.Stderr,
-		Source:     config.FromEnviron(),
+		Source:     source,
 		Keyring:    credentials.OS(),
 		Terminal:   isTerminal,
 		ReadSecret: readSecret,
 		Executable: os.Executable,
 		Getwd:      os.Getwd,
-		OpenURL:    openURL,
+		OpenURL:    openURL(source),
 		EditBrain:  editBrain,
 		Exec:       execProgram,
 	}, os.Args[1:]))
@@ -236,15 +239,56 @@ func isTerminal(stream any) bool {
 	return ok && term.IsTerminal(int(file.Fd()))
 }
 
-// openURL opens url in the default browser: open on macOS, xdg-open on
-// Linux (the platforms hep is released for).
-func openURL(ctx context.Context, url string) error {
-	opener := "xdg-open"
-	if runtime.GOOS == "darwin" {
-		opener = "open"
+// openURL opens url in the default browser, with the first opener that works.
+func openURL(source config.Source) func(ctx context.Context, url string) error {
+	wsl := source["WSL_DISTRO_NAME"] != "" || source["WSL_INTEROP"] != ""
+
+	return func(ctx context.Context, url string) error {
+		return openWith(ctx, openers(runtime.GOOS, wsl), url, openerSettle)
+	}
+}
+
+// openers are the commands that open a page on goos, in the order to try
+// them (the platforms hep is released for). WSL rarely has xdg-open, and its
+// browser is the one of Windows. explorer.exe opens a folder for a long
+// address, and cmd.exe splits one at "&": rundll32.exe does neither.
+func openers(goos string, wsl bool) [][]string {
+	if goos == "darwin" {
+		return [][]string{{"open"}}
 	}
 
-	return startOpener(ctx, opener, url, openerSettle)
+	if !wsl {
+		return [][]string{{"xdg-open"}, {"gio", "open"}}
+	}
+
+	const handler = "url.dll,FileProtocolHandler"
+
+	return [][]string{
+		{"xdg-open"},
+		{"wslview"},
+		{"rundll32.exe", handler},
+		// Where Windows programs are not on PATH.
+		{"/mnt/c/Windows/System32/rundll32.exe", handler},
+	}
+}
+
+func openWith(ctx context.Context, openers [][]string, url string, settle time.Duration) error {
+	var errs []error
+
+	for _, opener := range openers {
+		err := startOpener(ctx, opener, url, settle)
+		if err == nil {
+			return nil
+		}
+
+		errs = append(errs, err)
+
+		if ctx.Err() != nil {
+			break
+		}
+	}
+
+	return errors.Join(errs...)
 }
 
 // openerSettle is how long an opener may take to fail. One still running
@@ -253,9 +297,12 @@ const openerSettle = 2 * time.Second
 
 // startOpener runs opener on url in a session of its own, so neither a
 // cancelled hep nor Ctrl+C in its terminal closes the browser it started.
-func startOpener(ctx context.Context, opener, url string, settle time.Duration) error {
+func startOpener(ctx context.Context, opener []string, url string, settle time.Duration) error {
 	//nolint:gosec // The destination is a validated URL or a private file.
-	command := exec.CommandContext(context.WithoutCancel(ctx), opener, url)
+	command := exec.CommandContext(
+		context.WithoutCancel(ctx),
+		opener[0],
+		append(opener[1:len(opener):len(opener)], url)...)
 	command.SysProcAttr = &syscall.SysProcAttr{Setsid: true}
 
 	if err := command.Start(); err != nil {

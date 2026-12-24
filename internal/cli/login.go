@@ -49,13 +49,15 @@ func (env *Env) openPage(ctx context.Context, url string) bool {
 
 // localBrowser reports whether a browser opened here reaches the person: not
 // over SSH, where it would open on the remote machine's screen (or a text
-// browser in this terminal), and on Linux only with a graphical session.
+// browser in this terminal), and on Linux only with a graphical session or in
+// WSL, where Windows has the browser.
 func localBrowser(env *Env) bool {
 	if env.Source.Get("SSH_CONNECTION") != "" || env.Source.Get("SSH_TTY") != "" {
 		return false
 	}
 
-	return runtime.GOOS != "linux" || env.Source.Get("DISPLAY") != "" || env.Source.Get("WAYLAND_DISPLAY") != ""
+	return runtime.GOOS != "linux" || env.Source.Get("DISPLAY") != "" || env.Source.Get("WAYLAND_DISPLAY") != "" ||
+		env.Source.Get("WSL_DISTRO_NAME") != "" || env.Source.Get("WSL_INTEROP") != ""
 }
 
 // ---------------------------------------------------------------- login
