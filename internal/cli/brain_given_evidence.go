@@ -306,7 +306,7 @@ func validateGivenEvidence(field string, pieces []brainGivenEvidence, limit int)
 	}
 
 	if len(pieces) == 0 || len(pieces) > limit {
-		return exit.New(exit.Usage, fmt.Sprintf("%s: give one to %d pieces of evidence, or leave it out. %s", field,
+		return exit.New(exit.Usage, fmt.Sprintf("%s: give one to %d pieces of evidence. %s", field,
 			limit, brainEvidenceHelp))
 	}
 

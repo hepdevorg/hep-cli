@@ -167,9 +167,9 @@ happened. hep checks the shape, refuses a reference given twice (a `pr` and an
 sends the evidence as you gave it. Brain
 shows it as given by the agent; it never counts as a use.
 
-Brain asks for evidence on every capture and proposal made outside the Brain
-console, also with your own sign-in, since agents use it too; personal memory
-needs none. A correction (`revision_of`) that changes the text needs evidence
+Newer Brains ask for evidence on every capture and proposal made outside the
+Brain console, also with your own sign-in, since agents use it too; personal
+memory needs none. A correction (`revision_of`) that changes the text needs evidence
 again, and may cite the same references; one that only adds tags, citations or
 links needs none. A refusal for missing evidence names the field (exit 2), and
 nothing is saved.
