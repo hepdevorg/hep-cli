@@ -84,6 +84,10 @@ func (c *brainCommands) memoryInput(stdin bool) ([]byte, error) {
 
 var errBrainComparison = exit.New(exit.Conflict, "Brain refused the capture; compare again with the original draft")
 
+// errBrainCaptureFields is Brain refusing a capture's JSON as a whole, as a
+// Brain from before a field does.
+var errBrainCaptureFields = exit.New(exit.Usage, "Brain refused the capture request; check the request fields")
+
 func (r *brainRun) postMemory(cmd *cobra.Command, name string, body []byte) ([]byte, error) {
 	if len(body) > brainclient.MaxDocument {
 		return nil, exit.New(exit.Usage, "the complete Brain JSON request must fit in 1 MiB")
@@ -94,6 +98,28 @@ func (r *brainRun) postMemory(cmd *cobra.Command, name string, body []byte) ([]b
 		switch {
 		case problem.Status == http.StatusConflict && problem.Code == "stale_comparison" && name == "capture":
 			return nil, errBrainComparison
+		case problem.Code == "invalid_evidence" || problem.Code == "evidence_required":
+			return nil, errBrainEvidence(problem)
+		case problem.Code == "rejected":
+			// A proposal's rejection names the rejected proposal; a capture's,
+			// the entry.
+			return nil, errBrainRejected(problem.Rejected, name == "proposals")
+		case name == "proposals" && problem.Status == http.StatusMethodNotAllowed:
+			return nil, errBrainNoProposals
+		case name == "proposals" && problem.Status == http.StatusNotFound:
+			return nil, exit.New(exit.NotFound, "Brain has no shared entry with that item_id that you can read, and "+
+				"nothing was saved; check it with `hep brain show <item_id>`")
+		case name == "proposals" && problem.Status >= http.StatusInternalServerError:
+			// A server error, perhaps from a proxy, leaves the outcome unknown.
+			return nil, errBrainOutcomeUnknown
+		case name == "proposals" && problem.Code == "exists":
+			return nil, exit.New(exit.Conflict, "you already asked for such a change to this version of the entry, "+
+				"and it still waits, so nothing new was saved; find it with `hep brain proposals list`")
+		case name == "proposals" && problem.Code == "invalid_transition":
+			return nil, exit.New(exit.Conflict, "the entry isn't in force, so it can't be changed this way, and "+
+				"nothing was saved; a withdrawn or suspended rule needs action restore")
+		case problem.Status == http.StatusBadRequest && problem.Code == "invalid_request" && name == "capture":
+			return nil, errBrainCaptureFields
 		case problem.Status == http.StatusBadRequest ||
 			(problem.Status == http.StatusUnprocessableEntity && problem.Code != "idempotency_key_reused"):
 			return nil, exit.New(exit.Usage, "Brain refused the "+name+" request; check the request fields")

@@ -215,6 +215,36 @@ func TestApprovalsCaptureWritesABundleProposeSubmits(t *testing.T) {
 	}
 }
 
+// Catches capture staying silent, or failing, when the summary offers a
+// choice, and the warning reaching what --json prints.
+func TestApprovalsCaptureWarnsAboutAChoiceInProse(t *testing.T) {
+	t.Parallel()
+
+	for summary, want := range map[string]bool{
+		"I recommend A. For B or C, request changes and name it.": true,
+		"The pay button is larger.":                               false,
+	} {
+		f := newApprovalsFixture(t)
+		args, _ := f.captureArgs("--covered", "web", "--json", "--summary", summary)
+
+		stdout, stderr, code := f.run(args...)
+		if code != 0 || strings.Contains(stderr, "hep: warning: ") != want ||
+			strings.Contains(stderr, "--option A") != want {
+			t.Errorf("%q: exit %d, stderr %q; want a warning: %t", summary, code, stderr, want)
+		}
+
+		var report struct {
+			Revision string `json:"revision"`
+		}
+
+		decodeInto(t, stdout, &report)
+
+		if report.Revision == "" {
+			t.Errorf("%q: no revision in %s", summary, stdout)
+		}
+	}
+}
+
 func TestApprovalsCaptureBindsDistinctBeforeBuild(t *testing.T) {
 	t.Parallel()
 

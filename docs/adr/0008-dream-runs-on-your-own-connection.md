@@ -48,10 +48,12 @@ key to do it unnoticed.
    is minted before the grant exists, so a sign-in failure leaves no grant. A 428 from Accounts
    tells the person to run `hep login --replace` and the command again. A refusal of `dream-run`
    with a reason (a 4xx with a code) revokes the grant just created; `queued: false` is a replayed
-   operation whose run is queued, so its grant stays. `pilot_stopped` is refused before anything
-   is queued, so its unused grant lapses. Every other answer, or none, is an unknown outcome (a
-   Brain 503 can follow a commit): hep lists the person's own grants for that exact operation and
-   reports their state; neither request is sent again and nothing is revoked.
+   operation whose run is queued, so its grant stays. `pilot_stopped` (a 503) is refused before
+   anything is queued, so the run certainly hasn't started and hep revokes its grant at once, for
+   both kinds of run (owner decision; at first the grant was left to lapse). Every other answer,
+   or none, is an unknown outcome (a Brain 503 can follow a commit): hep lists the person's own
+   grants for that exact operation and reports their state; neither request is sent again and
+   nothing is revoked.
 
 5. **Grants use Accounts' own audience.** Create, list and revoke send the sign-in's
    `hepaccount-api` token for the pinned workspace; a product token (such as `brains-api`) is
@@ -59,15 +61,30 @@ key to do it unnoticed.
    Gateway reads (connections, models, BYOK plan, credits) use the `hepg-byok` token, which hep's
    client may hold; it never holds `hepg-control`.
 
-6. **Stopping is revoking.** `hep brain dream-stop RUN --scope SCOPE` finds the run in the scope's
-   history by `run_id` or `operation_id`, and otherwise by the `grant_id` of the person's own grant
-   for that operation, requires that it is a personal run started by the signed-in person, confirms
-   (or `--yes`) and revokes its grant; a run that already ended is reported as such. Keys cannot
-   stop runs. Brain has no stop route, so `hep brain api` gains no route for run grants.
+6. **Stopping keeps what was paid for; withdrawing is its own choice.** `hep brain dream-stop RUN
+   --scope SCOPE` finds the run in the scope's history by `run_id` or `operation_id`, and otherwise
+   by the `grant_id` of the person's own grant for that operation, and requires that it is a
+   personal run started by the signed-in person. It confirms (or `--yes`) and sends Brain's
+   `POST /v1/dream-stop` (brains#86): no further call, and a call already sent finishes and
+   publishes unless something changed meanwhile. `--withdraw` revokes the run's grant instead, so
+   Brain publishes nothing more. hep never withdraws unasked: when Brain can't stop the run (a Brain
+   from before `dream-stop`, a stopped Brain, or a run only the grant knows), hep says nothing was
+   stopped and offers withdrawing in a terminal, or exits 6 naming `--withdraw` in a script. A run
+   that already ended is reported as such. Keys cannot stop runs. `hep brain api` allows
+   `POST /v1/dream-stop` and no run grant route. (Amended for brains#86; at first, stopping was
+   revoking.)
 
 7. **A run is named by its operation ID until Brain starts it.** Brain gives a claimed run its own
    `run_id`, so `dream-run` reports `operation_id`, and the commands it prints name the
    environment (`--env`), so a QA run is never stopped against production.
+
+8. **A run with a level takes the estimate's cap through the same grant.** `dream-run --level`
+   (brains#86) reads `dream-estimate` for the chosen scope and model and `dream-queue`, shows the
+   plan's calls, tokens and what it doesn't compare in the summary, and asks Accounts for the
+   plan's `max_calls` (at most 32) and `max_output_tokens`; the flags can only lower them. It
+   starts nothing without the typed `start` and the grant, like any run on your own connection.
+   The reads (`dream-queue`, `dream-estimate`, `dream-series`) spend nothing and print what a
+   plan or run left uncompared in words; their `--json` is Brain's answer.
 
 ## Consequences
 

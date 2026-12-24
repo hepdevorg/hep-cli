@@ -49,6 +49,8 @@ const openCodeRefreshSkewMs = 300_000;
 // A failed model listing is retried after 1 s, doubling to at most 1 min.
 const listRetryFirstMs = 1000;
 const listRetryMaxMs = 60_000;
+// A new session lists the models again when the last list is this old.
+const relistMs = 30 * 60_000;
 // A denied listing (HTTP 403) stops after this many retries at the 1 min cap.
 const forbiddenRetriesAtCap = 10;
 
@@ -90,6 +92,13 @@ export type SetupOptions = {
 /** The plugin ID: one per installed provider, so QA and production installs load side by side. */
 export function pluginID(provider: string): string {
   return `hepos.gateway.${provider}`;
+}
+
+const nothing = { type: "object", additionalProperties: false } as const;
+
+/** What other parts of OpenCode can ask this plugin: `list` lists the models again. hep-plugin calls it by these names. */
+export function listRpc(provider: string) {
+  return { id: pluginID(provider), methods: { list: { input: nothing, output: nothing } }, events: {} } as const;
 }
 
 const profile = loadProfile(new URL("./profile.json", import.meta.url));
@@ -569,6 +578,8 @@ export async function setup(ctx: Plugin.Context, gateway: Gateway, options: Setu
   let forbiddenAtCap = 0;
   let retrying = false;
   let failing = false;
+  // When the gateway last gave the models; 0 while the newest listing is a failed one.
+  let listedAt = 0;
 
   // retryLater lists the models again after a failed listing; it only ever
   // repeats GET /v1/models, never an inference request. OpenCode finds the
@@ -636,9 +647,11 @@ export async function setup(ctx: Plugin.Context, gateway: Gateway, options: Setu
     failing = failed !== undefined;
 
     if (failed === undefined) {
+      listedAt = Date.now();
       failures = 0;
       forbiddenAtCap = 0;
     } else {
+      listedAt = 0;
       retryLater(failed.error);
     }
   };
@@ -656,12 +669,30 @@ export async function setup(ctx: Plugin.Context, gateway: Gateway, options: Setu
     return running;
   };
 
+  // The panel of hep-plugin asks for a new list when it opens and on refresh: models added in the workspace show at
+  // once, without a new session. It answers when that listing has ended, also one that failed: status_file says how it
+  // went. Everything else works without this method.
+  await ctx.rpc
+    .register(listRpc(id), {
+      list: async () => {
+        await sync();
+
+        return {};
+      },
+    })
+    .catch(() => undefined);
+
   // Sign-ins of removed accounts being revoked, which stopping waits for.
   const removals = new Set<Promise<void>>();
 
   void (async () => {
     try {
       for await (const event of ctx.event.subscribe({ signal: controller.signal })) {
+        // OpenCode's server runs for days. A new session gets a fresh list, and hep status and the panel of
+        // hep-plugin learn whether hepos still accepts the sign-in. A listing that failed has its own rules.
+        if (event.type === "session.created" && listedAt > 0 && Date.now() - listedAt >= relistMs) {
+          void sync();
+        }
         if (event.type === "credential.updated" || event.type === "credential.switched") {
           // Before 2.2.7 the event does not say which.
           const named = "data" in event && "credentialID" in event.data ? event.data.credentialID : undefined;

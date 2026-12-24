@@ -2,6 +2,7 @@ package cli
 
 import (
 	"context"
+	"errors"
 	"fmt"
 	"maps"
 	"slices"
@@ -119,6 +120,8 @@ func claudeUserPlan(plan *gateway.InstallPlan) (*gateway.HarnessPlan, bool) {
 type claudeRegistration struct {
 	added []gateway.Package
 	ran   bool
+	// kept: the marketplace is still added from its former repository.
+	kept bool
 }
 
 // registerClaudePlugin adds the hepos marketplace and installs the
@@ -142,27 +145,6 @@ func (r *gatewayRun) registerClaudePlugin(ctx context.Context, plan *gateway.Ins
 		return done, err
 	}
 
-	installs, err := r.service.Installed(gateway.ProductGateway, r.profile)
-	if err != nil {
-		return done, err
-	}
-
-	if slices.ContainsFunc(installs, func(i *gateway.Install) bool {
-		return i.Harness == claudeCode && gateway.ClaudeMarketplaceManaged(i)
-	}) {
-		return done, nil
-	}
-
-	plugin := gateway.ClaudePlugin(r.profile)
-
-	if claude.Path == "" {
-		fmt.Fprintf(r.errOut(), "hep: claude is not on PATH; hep declares the %s marketplace and enables %s in "+
-			"Claude Code's settings; if Claude Code does not list the plugin, run `/plugin marketplace add %s` "+
-			"in Claude Code\n", gateway.ClaudeMarketplace, plugin, gateway.ClaudeMarketplaceRepo)
-
-		return done, nil
-	}
-
 	home, err := r.service.Source.Home()
 	if err != nil {
 		return done, err
@@ -171,6 +153,41 @@ func (r *gatewayRun) registerClaudePlugin(ctx context.Context, plan *gateway.Ins
 	before, err := gateway.ReadClaudeRegistration(r.service.Source, home)
 	if err != nil {
 		return done, err
+	}
+
+	moved := false
+
+	if before.Former() && claude.Path != "" {
+		done.ran = true
+
+		if moved, err = r.moveClaudeMarketplace(ctx, claude.Path, home, before); err != nil || !moved {
+			done.kept = true
+
+			return done, err
+		}
+	}
+
+	installs, err := r.service.Installed(gateway.ProductGateway, r.profile)
+	if err != nil {
+		return done, err
+	}
+
+	plugin := gateway.ClaudePlugin(r.profile)
+	managed := slices.ContainsFunc(installs, func(i *gateway.Install) bool {
+		return i.Harness == claudeCode && gateway.ClaudeMarketplaceManaged(i)
+	})
+
+	// An install whose move failed enabled the plugin without installing it.
+	if managed && (!moved || slices.Contains(before.Installed, plugin)) {
+		return done, nil
+	}
+
+	if claude.Path == "" {
+		fmt.Fprintf(r.errOut(), "hep: claude is not on PATH; hep declares the %s marketplace and enables %s in "+
+			"Claude Code's settings; if Claude Code does not list the plugin, run `/plugin marketplace add %s` "+
+			"in Claude Code\n", gateway.ClaudeMarketplace, plugin, gateway.ClaudeMarketplaceRepo)
+
+		return done, nil
 	}
 
 	for _, step := range []struct {
@@ -186,15 +203,19 @@ func (r *gatewayRun) registerClaudePlugin(ctx context.Context, plan *gateway.Ins
 		{
 			gateway.Package{Kind: gateway.PackageClaudePlugin, Name: plugin},
 			[]string{"plugin", "install", plugin, "--scope", "user"},
-			slices.Contains(before.Plugins, plugin),
+			slices.Contains(before.Installed, plugin) || (!managed && slices.Contains(before.Plugins, plugin)),
 		},
 	} {
+		if moved && step.pkg.Kind == gateway.PackageClaudeMarketplace {
+			continue
+		}
+
 		done.ran = true
 
-		if out, err := r.service.Run(ctx, claude.Path, step.args...); err != nil {
+		if failed := r.runSlow(ctx, claude.Path, step.args...); failed != "" {
 			fmt.Fprintf(r.errOut(), "hep: `claude %s` failed (%s); once it works, run `claude plugin install "+
 				"%s --scope user`, or `/plugin marketplace add %s` in Claude Code\n", strings.Join(step.args, " "),
-				shorten(firstLine(string(out), err.Error())), plugin, gateway.ClaudeMarketplaceRepo)
+				failed, plugin, gateway.ClaudeMarketplaceRepo)
 
 			break
 		}
@@ -206,6 +227,70 @@ func (r *gatewayRun) registerClaudePlugin(ctx context.Context, plan *gateway.Ins
 	}
 
 	return done, nil
+}
+
+// claudePluginLimit bounds each plugin command: Claude Code clones the
+// marketplace, for which it allows itself two minutes.
+const claudePluginLimit = 3 * time.Minute
+
+// runSlow runs Claude Code with claudePluginLimit and returns the first line of
+// why it failed ("" when it did not).
+func (r *gatewayRun) runSlow(ctx context.Context, claude string, args ...string) string {
+	ctx, cancel := context.WithTimeout(ctx, claudePluginLimit)
+	defer cancel()
+
+	out, err := r.service.Run(ctx, claude, args...)
+	if err == nil {
+		return ""
+	}
+
+	return shorten(firstLine(string(out), err.Error()))
+}
+
+// moveClaudeMarketplace makes Claude Code take the hepos marketplace from
+// ClaudeMarketplaceRepo instead of its former repository, with its own
+// commands, and updates the plugins installed from it. They stay installed,
+// with their data and sign-ins: removing the marketplace would delete them.
+// It reports false, and leaves everything as it was, when Claude Code cannot
+// add the new one.
+func (r *gatewayRun) moveClaudeMarketplace(
+	ctx context.Context, claude, home string, before gateway.ClaudeRegistration,
+) (bool, error) {
+	fmt.Fprintf(r.errOut(), "hep: the hepos plugin is now in %s; moving Claude Code to it…\n",
+		gateway.ClaudeMarketplaceRepo)
+
+	move, err := r.service.BeginClaudeMarketplaceMove(home)
+	if err != nil {
+		return false, err
+	}
+
+	add := []string{"plugin", "marketplace", "add", gateway.ClaudeMarketplaceRepo}
+	if failed := r.runSlow(ctx, claude, add...); failed != "" {
+		// Claude Code can fail, or be stopped, after it added it.
+		after, err := gateway.ReadClaudeRegistration(r.service.Source, home)
+		if err != nil || !after.Moved() {
+			fmt.Fprintf(r.errOut(), "hep: `claude %s` failed (%s); Claude Code keeps the plugin it has, without new "+
+				"versions. To try again, run `hep install gateway --harness %s --env %s`\n",
+				strings.Join(add, " "), failed, claudeCode, r.profile.Name)
+
+			return false, errors.Join(err, move.Undo())
+		}
+	}
+
+	if err := move.Finish(); err != nil {
+		return true, err
+	}
+
+	for _, plugin := range before.Installed {
+		if failed := r.runSlow(ctx, claude, "plugin", "update", plugin); failed != "" {
+			fmt.Fprintf(r.errOut(), "hep: `claude plugin update %s` failed (%s); Claude Code updates it by itself "+
+				"later\n", plugin, failed)
+		}
+	}
+
+	fmt.Fprintln(r.errOut(), "hep: moved; restart Claude Code to use the current plugin")
+
+	return true, nil
 }
 
 // recordClaudePlugin adds to the Claude Code install's record what
