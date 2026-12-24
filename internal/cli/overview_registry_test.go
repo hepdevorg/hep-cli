@@ -56,7 +56,7 @@ func TestOverviewRegistryCountsWhatInstallLists(t *testing.T) {
 		strings.Replace(registryRowAt(6, "elsewhere", "approved", 1), "https://", "file://", 1),
 		strings.Replace(
 			registryRowAt(7, "hepos-brain", "approved", 1),
-			"github.com/acme/agents",
+			"github.com/acme/tools",
 			"github.com/hepdevorg/skills",
 			1,
 		),

@@ -11,6 +11,8 @@ import (
 	"path/filepath"
 	"slices"
 	"strings"
+	"syscall"
+	"time"
 
 	"github.com/bytedance/sonic"
 
@@ -1331,21 +1333,35 @@ func (r *gatewayRun) toolCommand(ctx context.Context, tool string, args, env []s
 		return nil, err
 	}
 
-	var stdout bytes.Buffer
+	// hep may have written the tool just now: a program started meanwhile can
+	// hold the file open until it executes, and running it fails until then.
+	for wait := time.Millisecond; ; wait *= 2 {
+		var stdout bytes.Buffer
 
-	command := exec.CommandContext(ctx, tool, args...) //nolint:gosec // G204: a pinned tool with checked arguments.
-	command.Env = env
-	command.Dir = home
-	command.Stdout, command.Stderr = r.errOut(), r.errOut()
+		command := exec.CommandContext(ctx, tool, args...) //nolint:gosec // G204: a pinned tool with checked arguments.
+		command.Env = env
+		command.Dir = home
+		command.Stdout, command.Stderr = r.errOut(), r.errOut()
 
-	if capture {
-		command.Stdout = &stdout
+		if capture {
+			command.Stdout = &stdout
+		}
+
+		err = command.Run()
+		if !errors.Is(err, syscall.ETXTBSY) || wait > toolBusyLimit {
+			return stdout.Bytes(), err
+		}
+
+		select {
+		case <-ctx.Done():
+			return nil, ctx.Err()
+		case <-time.After(wait):
+		}
 	}
-
-	err = command.Run()
-
-	return stdout.Bytes(), err
 }
+
+// toolBusyLimit is the longest pause between two tries to run a tool.
+const toolBusyLimit = 200 * time.Millisecond
 
 // printSharedSkills says, before anything is installed, who else sees a skill
 // picked for omp: the directory it goes into is no profile's own.
