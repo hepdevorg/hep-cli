@@ -245,3 +245,41 @@ func TestBrainIsolatedCaptureNeverProbesNeighbors(t *testing.T) {
 		t.Fatal("isolation performed a read or exposed neighbor metadata")
 	}
 }
+
+func TestBrainCaptureSaysWherePeopleDecide(t *testing.T) {
+	t.Parallel()
+
+	const link = "https://app.qa.hep.dev/brain/vault?review=1&id=" + brainOperation
+
+	for _, tc := range []struct{ name, status, url, text, json string }{
+		{"waits", "recorded", link, "People decide it in the console: " + link + "\n", `"console_url":"` + link + `"`},
+		{
+			"links an entry that waits", "linked", link, "People decide it in the console: " + link + "\n",
+			`"console_url":"` + link + `"`,
+		},
+		{"no link", "recorded", "", "", ""},
+		{"unsafe link", "recorded", "javascript:alert(1)", "", ""},
+		{"escape codes", "recorded", link + "\\u001b[2J", "", ""},
+	} {
+		t.Run(tc.name, func(t *testing.T) {
+			t.Parallel()
+
+			env := brainFixture(t, func(w http.ResponseWriter, r *http.Request) {
+				brainMemoryRequest(t, w, r, "capture")
+				fmt.Fprintf(w, `{"status":%q,"id":%q,"revision":1,"next_action":"verify","console_url":"%s"}`,
+					tc.status, brainOperation, tc.url)
+			})
+			input := "{" + brainCapture + `,"comparison":"proof"}`
+
+			out, _ := brainExecute(t, env, input, exit.OK, "capture", "--stdin")
+			if want := tc.status + "  " + brainOperation + "  revision 1\nNext: verify\n" + tc.text; out != want {
+				t.Errorf("text %q, want %q", out, want)
+			}
+
+			out, _ = brainExecute(t, env, input, exit.OK, "capture", "--stdin", "--json")
+			if tc.json == "" && strings.Contains(out, "console_url") || !strings.Contains(out, tc.json) {
+				t.Errorf("JSON %s, want %s", out, tc.json)
+			}
+		})
+	}
+}
