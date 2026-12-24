@@ -6,7 +6,6 @@ import (
 	"os"
 	"path/filepath"
 	"slices"
-	"strings"
 
 	"github.com/hepdevorg/hep-cli/internal/gateway"
 	"github.com/hepdevorg/hep-cli/internal/registry"
@@ -46,7 +45,7 @@ func (r *gatewayRun) dependencyPairs(packages []gateway.Package) []dependencyPai
 		shared := slices.IndexFunc(packages, func(other gateway.Package) bool {
 			return (other.Kind == gateway.PackageDependency || other.Kind == gateway.PackageSkillCopy) &&
 				!other.Pending && other.Name == p.Name && other.Path == copyPath &&
-				strings.TrimPrefix(other.Source, "https://") == strings.TrimPrefix(p.Source, "https://")
+				registry.SameRepo(r.requiredRepo(other.Source), r.requiredRepo(p.Source))
 		})
 		if shared >= 0 {
 			pairs = append(pairs, dependencyPair{own: i, shared: shared})

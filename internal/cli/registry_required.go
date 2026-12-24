@@ -82,7 +82,7 @@ func (s *artifactRun) planRequired(ctx context.Context, actions []registryAction
 
 			entries, ok := listed[needs.Kind]
 			if !ok {
-				if entries, err = s.client.List(ctx, needs.Kind); err != nil {
+				if entries, err = s.listing(ctx, needs.Kind); err != nil {
 					return errors.Join(planErr, err)
 				}
 
@@ -90,7 +90,7 @@ func (s *artifactRun) planRequired(ctx context.Context, actions []registryAction
 			}
 
 			if at := slices.IndexFunc(entries, func(e registry.Entry) bool {
-				return e.Name == needs.Name && e.Repo == needs.Source
+				return e.Name == needs.Name && registry.SameRepo(e.Repo, needs.Source)
 			}); at >= 0 {
 				needs.Identity = entries[at].Identity
 			}

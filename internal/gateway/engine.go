@@ -83,6 +83,18 @@ func (e *ChangedError) What() string {
 	return e.action + " would overwrite changes made since hep wrote them:\n  " + strings.Join(e.values, "\n  ")
 }
 
+// ClaimedError is a plan refused because Env's install manages the settings.
+type ClaimedError struct {
+	Env   string
+	label string
+	found []string
+}
+
+func (e *ClaimedError) Error() string {
+	return e.label + " would take over settings another install manages:\n  " + strings.Join(e.found, "\n  ") +
+		"\nuninstall that one first (--force does not override this)"
+}
+
 // conflicts collects managed values a person changed.
 type conflicts []string
 
@@ -950,9 +962,7 @@ func (p *HarnessPlan) Unchanged() error {
 // already manages: taking them over would leave two installs restoring the
 // same setting. Files compare by their resolved targets, so paths that alias
 // one file through symlinks are one file.
-func claimed(manifest *Manifest, key string, items []Item) ([]string, error) {
-	var found []string
-
+func claimed(manifest *Manifest, key string, items []Item) (found []string, env string, err error) {
 	targets := make(map[string]string, len(items))
 
 	for _, it := range items {
@@ -962,7 +972,7 @@ func claimed(manifest *Manifest, key string, items []Item) ([]string, error) {
 
 		target, err := resolve(it.File)
 		if err != nil {
-			return nil, err
+			return nil, "", err
 		}
 
 		targets[it.File] = target
@@ -991,6 +1001,7 @@ func claimed(manifest *Manifest, key string, items []Item) ([]string, error) {
 
 				for _, value := range record.Values {
 					if value.key() == want {
+						env = install.Env
 						found = append(found, fmt.Sprintf("%s (installed by `hep install --env %s %s`)",
 							describe(it.File, value), install.Env,
 							TargetArgs(install.Harness, install.HarnessProfile)))
@@ -1000,7 +1011,7 @@ func claimed(manifest *Manifest, key string, items []Item) ([]string, error) {
 		}
 	}
 
-	return found, nil
+	return found, env, nil
 }
 
 // TargetArgs are the flags that name harness id in profile (empty: none).

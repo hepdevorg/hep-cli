@@ -9,6 +9,7 @@ import (
 	"net/http"
 	"net/url"
 	"regexp"
+	"slices"
 	"strings"
 	"unicode"
 
@@ -43,6 +44,24 @@ type Entry struct {
 	Description string
 }
 
+// SameRepo reports whether a and b (host/owner/repo) are one repository: GitHub
+// takes an owner and a repository in any case.
+func SameRepo(a, b string) bool { return repoKey(a) == repoKey(b) }
+
+func repoKey(repo string) string {
+	if lower := strings.ToLower(repo); strings.HasPrefix(lower, "github.com/") {
+		return lower
+	}
+
+	return repo
+}
+
+// Same reports whether e and other are one agent or skill, whatever their
+// versions and the spelling of their repository.
+func (e Entry) Same(other Entry) bool {
+	return e.Kind == other.Kind && e.Name == other.Name && SameRepo(e.Repo, other.Repo)
+}
+
 // Label is the entry's source-qualified name, host/owner/repo:name.
 func (e Entry) Label() string { return e.Repo + ":" + e.Name }
 
@@ -55,9 +74,9 @@ func (e Entry) Matches(want string) bool {
 		return want == e.Name
 	}
 
-	_, path, _ := strings.Cut(e.Repo, "/")
+	host, _, _ := strings.Cut(e.Repo, "/")
 
-	return name == e.Name && (repo == e.Repo || repo == path)
+	return name == e.Name && (SameRepo(repo, e.Repo) || SameRepo(host+"/"+repo, e.Repo))
 }
 
 // maxPage bounds one listing page, and maxPages the pages of one listing.
@@ -147,11 +166,24 @@ type Client struct {
 // current one; one without says why (Refusal). Entries hep cannot install
 // safely (a name that is not a plain name, a commit that is not a full commit
 // ID, a source hep cannot fetch through the Registry) are left out.
-func (c *Client) List(ctx context.Context, kind string) ([]Entry, error) {
+//
+// The Registry has an entry for each spelling of a repository's address. Of those
+// that are one agent or skill (Entry.Same) List has the one installed reports as
+// nearest to what hep installed (the highest; 0 for no relation), else an approved
+// one before one that is not, else the first, which the Registry added last.
+func (c *Client) List(ctx context.Context, kind string, installed func(Entry) int) ([]Entry, error) {
 	var (
 		entries []Entry
 		before  string
 	)
+
+	better := func(a, b Entry) bool {
+		if near, other := installed(a), installed(b); near != other {
+			return near > other
+		}
+
+		return a.Refusal == nil && b.Refusal != nil
+	}
 
 	for range maxPages {
 		var page pageJSON
@@ -176,8 +208,14 @@ func (c *Client) List(ctx context.Context, kind string) ([]Entry, error) {
 				return nil, err
 			}
 
-			if ok {
+			if !ok {
+				continue
+			}
+
+			if i := slices.IndexFunc(entries, entry.Same); i < 0 {
 				entries = append(entries, entry)
+			} else if better(entry, entries[i]) {
+				entries[i] = entry
 			}
 		}
 

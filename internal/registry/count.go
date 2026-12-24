@@ -30,6 +30,8 @@ func (e *CountRefused) Error() string {
 func (c *Client) Count(ctx context.Context, kind string) (count int, more bool, err error) {
 	query := url.Values{"limit": {strconv.Itoa(countPage)}}
 	details := 0
+	// List has one entry for each.
+	counted := map[string]bool{}
 
 	for range countPages {
 		var page struct {
@@ -79,18 +81,18 @@ func (c *Client) Count(ctx context.Context, kind string) (count int, more bool, 
 			}
 
 			if ok && entry.Refusal == nil && (kind != KindSkill || !OwnSkills(entry.Repo)) {
-				count++
+				counted[repoKey(entry.Repo)+":"+entry.Name] = true
 			}
 		}
 
 		if page.Next == nil || *page.Next == "" || *page.Next == query.Get("before") {
-			return count, more, nil
+			return len(counted), more, nil
 		}
 
 		query.Set("before", *page.Next)
 	}
 
-	return count, true, nil
+	return len(counted), true, nil
 }
 
 type countEntry struct {

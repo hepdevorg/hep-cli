@@ -103,6 +103,9 @@ func runFakeTool(tool string, args []string) int {
 	home := fakeEnv("HOME")
 	logLine(filepath.Join(home, "tools.log"), tool+" "+strings.Join(args, " "))
 
+	//nolint:forbidigo // the fake tool's own stderr: the real ones greet too.
+	fmt.Fprintln(os.Stderr, "\x1b[1mfake "+tool+" banner\x1b[0m")
+
 	var gitConfig []string
 
 	for i := range 16 {

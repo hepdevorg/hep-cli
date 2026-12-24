@@ -1355,17 +1355,7 @@ func (r *gatewayRun) ownSkillsOf(target string) ([]gateway.Package, error) {
 // read, and, when that is ~/.agents/skills, every other tool's of that skill, as
 // the shared copy stays while one uses it.
 func (r *gatewayRun) replacedSkills(packages []gateway.Package, targets []string) func(gateway.Package) bool {
-	var dirs []string
-	for _, target := range targets {
-		dirs = append(dirs, r.skillDirs(target)...)
-	}
-
-	read := func(path string) bool {
-		return path != "" && slices.ContainsFunc(dirs, func(dir string) bool {
-			return registry.SamePlace(filepath.Join(dir, filepath.Base(path)), path)
-		})
-	}
-	named := inTargets(targets)
+	read, named := r.readBy(targets), inTargets(targets)
 
 	return func(p gateway.Package) bool {
 		return p.Kind == registry.KindSkill && fromPlugin(p) && len(targets) > 0 &&
@@ -1373,6 +1363,20 @@ func (r *gatewayRun) replacedSkills(packages []gateway.Package, targets []string
 				return shared.Kind == gateway.PackageSkillCopy && shared.Name == p.Name && shared.Source == p.Source &&
 					read(shared.Path)
 			}))
+	}
+}
+
+// readBy reports whether one of targets reads the skill at a path.
+func (r *gatewayRun) readBy(targets []string) func(path string) bool {
+	var dirs []string
+	for _, target := range targets {
+		dirs = append(dirs, r.skillDirs(target)...)
+	}
+
+	return func(path string) bool {
+		return path != "" && slices.ContainsFunc(dirs, func(dir string) bool {
+			return registry.SamePlace(filepath.Join(dir, filepath.Base(path)), path)
+		})
 	}
 }
 
@@ -1390,41 +1394,82 @@ func (r *gatewayRun) removeOwnSkills(ctx context.Context, targets []string) (rem
 		return nil, nil, err
 	}
 
-	if match := r.replacedSkills(packages, targets); slices.ContainsFunc(packages, match) {
-		result, err := r.removeReceipts(ctx, match, false)
-		if err != nil {
+	var (
+		match  = r.replacedSkills(packages, targets)
+		result = &registryUninstall{}
+	)
+
+	if slices.ContainsFunc(packages, match) {
+		if result, err = r.removeReceipts(ctx, match, false); err != nil {
 			return nil, nil, err
 		}
-
-		for _, entry := range result.removed {
-			if !slices.Contains(removed, entry.Name) {
-				removed = append(removed, entry.Name)
-			}
-
-			others := slices.DeleteFunc(slices.Clone(entry.Harnesses), func(harness string) bool {
-				return slices.Contains(targets, harness)
-			})
-			if len(others) > 0 {
-				notes = append(notes, "hepos's own skill "+entry.Name+" is out of "+
-					strings.Join(harnessNames(others), ", ")+" too: tools with the hepos plugin read the same copy")
-			}
-		}
-
-		notes = slices.Concat(notes, result.kept, result.shared)
 
 		if packages, err = r.registryPackages(); err != nil {
 			return nil, nil, err
 		}
 	}
 
-	return removed, append(notes, r.pluginSkillsElsewhere(targets, packages, notes)...), nil
+	stay, notes, err := r.pluginSkillsLeft(targets, packages, match)
+	if err != nil {
+		return nil, nil, err
+	}
+
+	for _, entry := range result.removed {
+		if !slices.Contains(removed, entry.Name) {
+			removed = append(removed, entry.Name)
+		}
+
+		others := slices.DeleteFunc(slices.Clone(entry.Harnesses), func(harness string) bool {
+			return slices.Contains(targets, harness)
+		})
+		if len(others) > 0 && !slices.Contains(stay, entry.Name) {
+			notes = append(notes, "hepos's own skill "+entry.Name+" is out of "+
+				strings.Join(harnessNames(others), ", ")+" too: tools with the hepos plugin read the same copy")
+		}
+	}
+
+	// A copy that stays has its one note.
+	for _, why := range slices.Concat(result.kept, result.shared) {
+		if !slices.ContainsFunc(stay, func(name string) bool {
+			return strings.HasPrefix(why, "skill "+name+" ") || strings.HasPrefix(why, "skill "+name+"'s ")
+		}) {
+			notes = append(notes, why)
+		}
+	}
+
+	return removed, notes, nil
 }
 
-// pluginSkillsElsewhere names the copies of hepos's own skills the targets still
-// read: the ones hep has no receipt for (hepos-…), and those it had to leave and
-// said nothing about (said).
-func (r *gatewayRun) pluginSkillsElsewhere(targets []string, packages []gateway.Package, said []string) []string {
-	var notes, seen []string
+// pluginSkillsLeft names each copy of hepos's own skills that is still there
+// beside the plugin's: the ones hep has a receipt for (stay has their names), with
+// why hep left it and how to remove it, and the ones the targets read that hep has
+// none for (hepos-…).
+func (r *gatewayRun) pluginSkillsLeft(
+	targets []string, packages []gateway.Package, match func(gateway.Package) bool,
+) (stay, notes []string, err error) {
+	var (
+		seen []string
+		read = r.readBy(targets)
+	)
+
+	for _, p := range packages {
+		if !fromPlugin(p) || !read(p.Path) && !match(p) {
+			continue
+		}
+
+		resolved, err := filepath.EvalSymlinks(p.Path)
+		if err != nil || slices.Contains(seen, resolved) {
+			continue
+		}
+
+		why, err := r.whyLeft(p, packages)
+		if err != nil {
+			return nil, nil, err
+		}
+
+		stay, seen = append(stay, p.Name), append(seen, resolved)
+		notes = append(notes, "hepos's own skill "+p.Name+" stays in "+r.home(p.Path)+" beside the plugin's: "+why)
+	}
 
 	for _, target := range targets {
 		for _, dir := range r.skillDirs(target) {
@@ -1435,35 +1480,53 @@ func (r *gatewayRun) pluginSkillsElsewhere(targets []string, packages []gateway.
 				path := filepath.Join(dir, entry.Name())
 
 				resolved, err := filepath.EvalSymlinks(path)
-				if err != nil || slices.Contains(seen, resolved) || !registry.Exists(filepath.Join(path, "SKILL.md")) {
+				if err != nil || !strings.HasPrefix(entry.Name(), "hepos-") || slices.Contains(seen, resolved) ||
+					!registry.Exists(filepath.Join(path, "SKILL.md")) || recordedAt(packages, path) ||
+					recordedAt(packages, resolved) {
 					continue
-				}
-
-				receipt := findPackage(
-					packages,
-					func(p gateway.Package) bool { return p.Path == path || p.Path == resolved },
-				)
-
-				switch {
-				case receipt == nil && strings.HasPrefix(entry.Name(), "hepos-"):
-					notes = append(notes, r.alsoThere(entry.Name(), path))
-				case receipt == nil || !fromPlugin(*receipt) || slices.ContainsFunc(said, func(note string) bool {
-					return strings.Contains(note, receipt.Path)
-				}):
-					continue
-				case receipt.Kind == gateway.PackageDependency:
-					notes = append(notes, entry.Name()+" is also in "+r.home(path)+", for an agent that requires it")
-				default:
-					notes = append(notes, entry.Name()+" is also in "+r.home(path)+", which is not what hep installed "+
-						"there any more; remove it")
 				}
 
 				seen = append(seen, resolved)
+				notes = append(notes, r.alsoThere(entry.Name(), path))
 			}
 		}
 	}
 
-	return notes
+	return stay, notes, nil
+}
+
+// whyLeft says why hep left the skill of receipt p where it is, and how to remove
+// it.
+func (r *gatewayRun) whyLeft(p gateway.Package, packages []gateway.Package) (string, error) {
+	if p.Kind == gateway.PackageDependency {
+		return "an agent requires it", nil
+	}
+
+	proof, err := r.skillProof(p.Name, p.Source, packages)
+	if err != nil {
+		return "", err
+	}
+
+	why := "hep could not remove it"
+
+	switch {
+	case proof.foreign != "":
+		why = proof.foreign
+	case p.Pending:
+		why = "hep's install of it did not finish"
+	case p.Kind == gateway.PackageSkillCopy && copyStays(p, proof.skills) != "",
+		p.Kind == registry.KindSkill && proof.stays(p) != "":
+		why = "it changed since hep installed it"
+	}
+
+	path := r.home(p.Path)
+	if rest, ok := strings.CutPrefix(path, "~/"); ok {
+		path = "~/" + shellWord(rest)
+	} else {
+		path = shellWord(path)
+	}
+
+	return why + "; remove it with `rm -r " + path + "`", nil
 }
 
 // skillDirs are the directories target reads user skills from.

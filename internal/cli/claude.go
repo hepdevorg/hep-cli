@@ -137,6 +137,14 @@ func (r *gatewayRun) registerClaudePlugin(ctx context.Context, t *tool) (claudeR
 
 			return done, err
 		}
+
+		// hep declared it in an earlier run, whose own command did not add it.
+		if managed && !before.Added() && gateway.ClaudeMarketplaceDeclared(t.models) {
+			done.added = append(done.added, gateway.Package{
+				Kind: gateway.PackageClaudeMarketplace, Name: gateway.ClaudeMarketplace, Harness: claudeCode,
+				Source: gateway.ClaudeMarketplaceRepo,
+			})
+		}
 	}
 
 	if managed && slices.Contains(before.Installed, plugin) {
@@ -394,8 +402,6 @@ func (r *gatewayRun) removeClaudePackage(ctx context.Context, t *removal, p gate
 	}
 
 	if p.Kind == gateway.PackageClaudePlugin && t.plugin.Status().Own {
-		r.noteOwnPlugin(t)
-
 		return nil
 	}
 
@@ -424,12 +430,6 @@ func (r *gatewayRun) removeClaudePackage(ctx context.Context, t *removal, p gate
 	}
 
 	return nil
-}
-
-// noteOwnPlugin says that a plugin hep did not install stays.
-func (r *gatewayRun) noteOwnPlugin(t *removal) {
-	fmt.Fprintf(r.errOut(), "hep: kept the hepos plugin in %s: it is from a source of your own\n",
-		r.label(t.Harness, t.Profile))
 }
 
 // lastLine is the last line of text that shows something, else fallback.

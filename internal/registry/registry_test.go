@@ -237,7 +237,7 @@ func TestListNewestApproved(t *testing.T) {
 		Credential: func(context.Context, []byte) ([]byte, error) { return credential, nil },
 	}
 
-	entries, err := client.List(t.Context(), registry.KindAgent)
+	entries, err := client.List(t.Context(), registry.KindAgent, notInstalled)
 	if err != nil {
 		t.Fatal(err)
 	}
@@ -265,7 +265,7 @@ func TestListNewestApproved(t *testing.T) {
 	credential = []byte("hep-v1-other")
 	before := requests.Load()
 
-	if _, err = client.List(t.Context(), registry.KindAgent); exit.CodeOf(err) != exit.Auth ||
+	if _, err = client.List(t.Context(), registry.KindAgent, notInstalled); exit.CodeOf(err) != exit.Auth ||
 		strings.Contains(err.Error(), "hep-v1-") || requests.Load() != before+1 ||
 		!strings.Contains(err.Error(), "refused the key (HTTP 401); make one") {
 		t.Fatalf("a refused key = %v, sent %d times", err, requests.Load()-before)
@@ -284,7 +284,7 @@ func TestListNewestApproved(t *testing.T) {
 		return []byte(key), nil
 	}
 
-	if entries, err = client.List(t.Context(), registry.KindAgent); err != nil || len(entries) != 4 ||
+	if entries, err = client.List(t.Context(), registry.KindAgent, notInstalled); err != nil || len(entries) != 4 ||
 		len(rejected) == 0 || slices.ContainsFunc(rejected, func(r string) bool { return r != "expired-token" }) {
 		t.Fatalf("a refused token = %v, %d entries, rejected %q", err, len(entries), rejected)
 	}
@@ -444,3 +444,5 @@ func TestRemoveSkillLockEntryKeepsALinkedLock(t *testing.T) {
 		t.Fatalf("lock after removal: %+v %v %v", skills, err, statErr)
 	}
 }
+
+func notInstalled(registry.Entry) int { return 0 }

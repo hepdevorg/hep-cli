@@ -17,7 +17,6 @@ import (
 const (
 	formerRepo  = "hepdevorg/hep-plugin"
 	currentRepo = "hepdevorg/hep-plugins"
-	maybeOwn    = "a plugin that names " + formerRepo + ", which may be a changed copy of yours"
 )
 
 // pluginHome is a throwaway home with files, by path in it.
@@ -129,7 +128,6 @@ func equalLines(t *testing.T, what string, got []gateway.PluginCommand, want []s
 type pluginTool struct {
 	files                   func(name, version, repo string) map[string]string
 	record, version         string
-	replaces                string
 	absent, former, removed []string
 }
 
@@ -251,7 +249,7 @@ func pluginTools(env string) map[string]pluginTool {
 			files: func(name, version, repo string) map[string]string {
 				return map[string]string{".gemini/config/plugins/" + name + "/plugin.json": manifest(version, repo)}
 			},
-			record: ".gemini/config/plugins/$N/plugin.json", version: "0.11.0", replaces: maybeOwn,
+			record: ".gemini/config/plugins/$N/plugin.json", version: "0.11.0",
 			absent: []string{
 				"agy plugin install https://github.com/" + currentRepo + "/tree/main/antigravity/$N",
 			},
@@ -267,7 +265,7 @@ func pluginTools(env string) map[string]pluginTool {
 					".kiro/powers/installed/" + name + "/plugin.json": manifest(version, repo),
 				}
 			},
-			record: ".kiro/powers/installed.json", version: "0.11.0", replaces: maybeOwn,
+			record: ".kiro/powers/installed.json", version: "0.11.0",
 			absent: []string{
 				"GIT_TERMINAL_PROMPT=0 git clone --quiet --depth 1 https://github.com/" + currentRepo + " <temporary directory>",
 				"kiro-cli powers install <temporary directory>/kiro/$N",
@@ -334,7 +332,7 @@ func TestPluginStates(t *testing.T) {
 
 				formerPlugin := pluginFor(t, nil, pluginHome(t, former), env, target)
 				if got, want := withoutMarketplace(formerPlugin.Status()),
-					(gateway.PluginStatus{Known: true, Installed: true, Version: tool.version, Replaces: tool.replaces}); got != want {
+					(gateway.PluginStatus{Known: true, Installed: true, Version: tool.version}); got != want {
 					t.Errorf("former: status %+v, want %+v", got, want)
 				}
 

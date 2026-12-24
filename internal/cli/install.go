@@ -420,7 +420,8 @@ func (s *setup) candidates(ctx context.Context) (tools []*tool, notes []string, 
 
 // skipLeftOut is tools without the ones the person left out before. Where hep
 // would replace what the person may miss, the plugin stays as it is and the tool
-// gets its models alone, if it takes any. It names both.
+// gets its models alone; one that another environment has is left to it. It names
+// them all.
 func (s *setup) skipLeftOut(tools []*tool, notes []string) ([]*tool, error) {
 	for _, note := range notes {
 		fmt.Fprintln(s.errOut(), "hep: "+note)
@@ -431,7 +432,10 @@ func (s *setup) skipLeftOut(tools []*tool, notes []string) ([]*tool, error) {
 		return nil, err
 	}
 
-	var skipped []string
+	var (
+		skipped []string
+		taken   bool
+	)
 
 	tools = slices.DeleteFunc(tools, func(t *tool) bool {
 		name, what := s.label(t.Harness, t.Profile), t.replaces()
@@ -439,13 +443,18 @@ func (s *setup) skipLeftOut(tools []*tool, notes []string) ([]*tool, error) {
 		switch {
 		case slices.Contains(out, t.Target()):
 			skipped = append(skipped, name)
+
+			return true
+		case t.taken:
+			taken = true
+
+			fmt.Fprintln(s.errOut(), "hep: "+name+" skipped: "+t.err.Error())
+
 			return true
 		case what != "":
 			fmt.Fprintf(s.errOut(), "hep: %s: plugin skipped: hep would replace %s; to do that, run `%s`\n", name, what,
 				s.setUpCommand(t.ID, t.Profile))
 			t.leavePlugin()
-
-			return t.Plan == nil
 		}
 
 		return false
@@ -456,7 +465,7 @@ func (s *setup) skipLeftOut(tools []*tool, notes []string) ([]*tool, error) {
 			"; name one with --harness to set it up")
 	}
 
-	if len(tools) == 0 {
+	if len(tools) == 0 && !taken {
 		return nil, exit.New(exit.NotFound, "no tool left to set up")
 	}
 
@@ -550,7 +559,7 @@ func (s *setup) confirmSetUp(ctx context.Context, tools []*tool, named, rules bo
 
 	// The list shows them, unless --harness named the tools.
 	if named {
-		s.printRows(w, tools, (*tool).word)
+		s.printRows(w, tools, false, (*tool).word)
 	}
 
 	var own []string

@@ -62,8 +62,8 @@ type removal struct {
 	stays []string
 	// plans are the file changes, by product.
 	plans []productRemoval
-	// plugin is the hepos plugin, when hep added any of it, and packages are
-	// what hep added.
+	// plugin is the tool's hepos plugin, nil for a tool hep installs none
+	// into, and packages are what hep added of it.
 	plugin   *gateway.Plugin
 	packages []gateway.Package
 	kept     []gateway.KeptBackup
@@ -71,6 +71,54 @@ type removal struct {
 	removed []string
 	// skills: hep installed skills or agents from hepos Registry there.
 	skills bool
+	// foreign: hep added nothing there, but the person installed the plugin.
+	foreign bool
+}
+
+// pluginStays reports whether the tool has the hepos plugin after an uninstall,
+// because hep did not install it.
+func (t *removal) pluginStays() bool {
+	if t.plugin == nil || !t.Found || t.err != nil {
+		return false
+	}
+
+	status := t.plugin.Status()
+	ours := hasPackage(t.packages, gateway.PackagePlugin) || hasPackage(t.packages, gateway.PackageClaudePlugin)
+
+	return status.Installed && (status.Own || !ours)
+}
+
+// pluginCommands are the tool's own commands that remove the plugin; none for
+// one from a source of the person's own.
+func (u *uninstallation) pluginCommands(t *removal) []string {
+	if t.plugin.Status().Own {
+		return nil
+	}
+
+	if t.ID == claudeCode {
+		return []string{"claude " + strings.Join(claudeRemoveArgs(gateway.Package{
+			Kind: gateway.PackageClaudePlugin, Name: t.plugin.ID(),
+		}), " ")}
+	}
+
+	var lines []string
+	for _, command := range t.plugin.RemoveCommands(false) {
+		lines = append(lines, strings.Join(command.Args, " "))
+	}
+
+	return lines
+}
+
+// keeping says that the plugin stays and how to remove it.
+func (u *uninstallation) keeping(t *removal) string {
+	if commands := u.pluginCommands(t); len(commands) > 0 {
+		return "the hepos plugin stays, as you installed it; to remove it, run `" + strings.Join(
+			commands,
+			"`, then `",
+		) + "`"
+	}
+
+	return "the hepos plugin stays, as it is from a source of your own; remove it in " + t.Name
 }
 
 // The parts of an uninstall's report.
@@ -171,7 +219,7 @@ func runUninstall(ctx context.Context, env *Env, cmd *cobra.Command, flags unins
 		return u.printDryRun(chosen)
 	}
 
-	if asks && slices.ContainsFunc(chosen, func(t *removal) bool { return t.err == nil }) {
+	if asks && slices.ContainsFunc(chosen, func(t *removal) bool { return t.err == nil && !t.foreign }) {
 		if err = u.confirmRemoval(ctx, chosen); err != nil {
 			return err
 		}
@@ -249,11 +297,32 @@ func (u *uninstallation) installed(ctx context.Context) ([]*removal, error) {
 		}
 	}
 
+	detected := u.service.Detect(ctx)
+
+	home, err := u.service.Source.Home()
+	if err != nil {
+		return nil, err
+	}
+
+	for _, d := range detected {
+		all, err := u.everyTarget(d)
+		if err != nil {
+			return nil, err
+		}
+
+		for _, d := range all {
+			plugin, ok := gateway.PluginFor(u.service.Source, home, u.profile, d)
+			if ok && found[d.Target()] == nil && plugin.Status().Installed {
+				at(d.Target()).foreign = true
+			}
+		}
+	}
+
 	slices.Sort(targets)
 
 	var all []*removal
 
-	for _, d := range u.service.Detect(ctx) {
+	for _, d := range detected {
 		for _, target := range targets {
 			id, profile := gateway.ParseTarget(target)
 			if id != d.ID {
@@ -262,6 +331,7 @@ func (u *uninstallation) installed(ctx context.Context) ([]*removal, error) {
 
 			t := found[target]
 			t.Detected = d.WithProfile(profile)
+			t.plugin, _ = gateway.PluginFor(u.service.Source, home, u.profile, t.Detected)
 			all = append(all, t)
 		}
 	}
@@ -269,6 +339,31 @@ func (u *uninstallation) installed(ctx context.Context) ([]*removal, error) {
 	return all, nil
 }
 
+// everyTarget is d, or each of its omp profiles; none when it is not there.
+func (u *uninstallation) everyTarget(d gateway.Detected) ([]gateway.Detected, error) {
+	switch {
+	case !d.Found:
+		return nil, nil
+	case d.ID != ompHarness:
+		return []gateway.Detected{d}, nil
+	}
+
+	profiles, _, err := u.ompProfiles(nil)
+	if err != nil {
+		return nil, err
+	}
+
+	all := make([]gateway.Detected, len(profiles))
+	for i, profile := range profiles {
+		all[i] = d.WithProfile(profile)
+	}
+
+	return all, nil
+}
+
+// choose is what the person or the flags pick. A tool with a plugin of the
+// person's alone is no row to pick, but goes along when every one does, so hep
+// says that it stays.
 func (u *uninstallation) choose(ctx context.Context, all []*removal, named []string, asks bool) ([]*removal, error) {
 	for _, name := range named {
 		if !slices.ContainsFunc(all, func(t *removal) bool { return gateway.MatchesTarget(name, t.Target()) }) {
@@ -285,20 +380,24 @@ func (u *uninstallation) choose(ctx context.Context, all []*removal, named []str
 		}), nil
 	}
 
-	if !asks || len(all) == 0 {
+	rows := slices.DeleteFunc(slices.Clone(all), func(t *removal) bool { return t.foreign })
+	if !asks || len(rows) == 0 {
 		return all, nil
 	}
 
 	s := &multiSelect{
-		title: "Take " + heposPlace(u.profile) + " out of:", noun: "tool", choices: make([]choice, len(all)),
+		title: "Take " + heposPlace(u.profile) + " out of:", noun: "tool", choices: make([]choice, len(rows)),
 	}
-	for i, t := range all {
+	for i, t := range rows {
 		s.choices[i] = choice{label: u.label(t.Harness, t.Profile), ticked: true}
 	}
 
 	picked, err := u.env.pick(ctx, u.errOut(), s)
+	if err == nil && len(picked) == len(rows) {
+		return all, nil
+	}
 
-	return pickedOf(all, picked), err
+	return pickedOf(rows, picked), err
 }
 
 // plan reads what goes and plans the file changes.
@@ -322,26 +421,18 @@ func (u *uninstallation) plan(t *removal) error {
 
 	if t.ID == claudeCode {
 		var err error
-		if t.packages, err = u.claudePackages(); err != nil || len(t.packages) == 0 {
-			return err
-		}
-	} else {
-		install, err := u.record(gateway.ProductPlugin, t.Target())
-		if err != nil || install == nil {
-			return err
-		}
 
-		t.packages = install.Packages
-	}
+		t.packages, err = u.claudePackages()
 
-	home, err := u.service.Source.Home()
-	if err != nil {
 		return err
 	}
 
-	t.plugin, _ = gateway.PluginFor(u.service.Source, home, u.profile, t.Detected)
+	install, err := u.record(gateway.ProductPlugin, t.Target())
+	if install != nil {
+		t.packages = install.Packages
+	}
 
-	return nil
+	return err
 }
 
 // planProduct plans the removal of product from the tool; nil when it has none.
@@ -361,7 +452,9 @@ func (u *uninstallation) confirmRemoval(ctx context.Context, chosen []*removal) 
 	fmt.Fprintln(w, "hep takes your hepos models, its plugin and its skills out of:")
 
 	for _, t := range chosen {
-		fmt.Fprintln(w, "  "+u.label(t.Harness, t.Profile))
+		if !t.foreign {
+			fmt.Fprintln(w, "  "+u.label(t.Harness, t.Profile))
+		}
 	}
 
 	fmt.Fprint(w, "\nWhat was there before comes back.\n\n")
@@ -468,24 +561,20 @@ func (u *uninstallation) removeFiles(t *removal) error {
 // removePlugin removes the plugin hep installed. A tool that is gone took its
 // plugin's commands with it, so hep only forgets it.
 func (u *uninstallation) removePlugin(ctx context.Context, t *removal) error {
-	if t.plugin == nil {
+	if len(t.packages) == 0 {
 		return nil
 	}
 
 	switch {
 	case !hasPackage(t.packages, gateway.PackagePlugin) && t.plugin.Status().Installed:
-		// hep's own install failed; the person has made one since.
-		fmt.Fprintf(u.errOut(), "hep: kept the hepos plugin in %s: hep did not install it\n",
-			u.label(t.Harness, t.Profile))
+		// hep's own install failed, and the person has made one since.
 	case t.Found:
 		kept, err := t.plugin.Remove(u.runPlugin(ctx), hasPackage(t.packages, gateway.PackagePluginMarketplace))
 		if err != nil {
 			return err
 		}
 
-		if kept {
-			u.noteOwnPlugin(t)
-		} else {
+		if !kept {
 			t.removed = append(t.removed, pluginPart)
 		}
 	default:
@@ -730,6 +819,10 @@ func (u *uninstallation) report(chosen []*removal) uninstallReport {
 			entry.Error = t.staying()
 		}
 
+		if t.pluginStays() {
+			entry.Plugin = &pluginReport{Installed: true, RemoveWith: u.pluginCommands(t)}
+		}
+
 		report.Harnesses = append(report.Harnesses, entry)
 	}
 
@@ -771,6 +864,14 @@ func (u *uninstallation) print(chosen []*removal, shared []error) error {
 			}
 		case len(t.stays) > 0:
 			icon, text = failedMark, "removed, but "+t.staying()
+		}
+
+		if t.pluginStays() {
+			icon = keptMark
+
+			if text += ", but " + u.keeping(t); t.foreign {
+				text = u.keeping(t)
+			}
 		}
 
 		fmt.Fprintf(w, "%s %-12s  %s\n", icon.in(utf8), u.label(t.Harness, t.Profile), text)
@@ -822,6 +923,10 @@ func (u *uninstallation) printDryRun(chosen []*removal) error {
 		if t.skills {
 			t.removed = append(t.removed, skillsPart)
 		}
+
+		if t.pluginStays() {
+			lines = append(lines, u.label(t.Harness, t.Profile)+": "+u.keeping(t))
+		}
 	}
 
 	config, actions, err := u.registryDryRun(u.names, u.flags.force)
@@ -858,7 +963,7 @@ func (u *uninstallation) printDryRun(chosen []*removal) error {
 // pluginDryRun is what removing the plugin would run.
 func (u *uninstallation) pluginDryRun(t *removal) ([]string, error) {
 	switch {
-	case t.plugin == nil:
+	case len(t.packages) == 0:
 		return nil, nil
 	case t.ID == claudeCode:
 		return u.claudeDryRun(t)

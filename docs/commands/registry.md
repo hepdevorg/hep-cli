@@ -128,13 +128,16 @@ pinned tools and changes nothing else. Without a terminal it prints the list.
 NAME is a name, or `owner/repo:name` (or `github.com/owner/repo:name`) where several sources have
 it; without the source that exits 2 and names them. One the Registry refused, or that waits for a
 review, says why and exits 6 or 7 as in the preview; one nobody approved exits 3. Adding twice
-changes nothing. A tool that has it already moves to the new version with the others. `update`
+changes nothing. The Registry has an entry for each spelling of a repository's address, such as
+`Acme/Skills` and `acme/skills`; hep shows one, the newest, or the one it installed from. A tool that has it
+already moves to the new version with the others. `update`
 leaves one your workspace no longer approves as it is and says so. `--omp-profile` alone names omp;
 `all` is every profile.
 
 `add`, `update` and `remove` ask once before they change anything. Where nobody can be asked (without a
 terminal, or with `--json`) they exit 2 and change nothing unless `--yes` (`-y`) says the person agreed.
-`list` and `--dry-run` need no `--yes`.
+`list` and `--dry-run` need no `--yes`. The list uses your sign-in; without one, the Registry key hep has
+stored, if any. What agnthub, the skills CLI and npm print shows only when they fail.
 
 `--json` prints one document. `list` has `entries` with `name`, `source`, `approved_version`,
 `installed_version`, `tools` and `state` (`new`, `update`, `up_to_date` or `not_approved`). `add`

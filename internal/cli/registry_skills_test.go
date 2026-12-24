@@ -706,20 +706,156 @@ func TestInstallRemovesHeposSkillsItReadsElsewhere(t *testing.T) {
 }
 
 // TestInstallNamesAnEditedHeposSkill: a hepos skill the person changed stays; the
-// tool is up to date all the same, and every run names the copy.
+// tool is up to date all the same. Every run, the first too, has one message for
+// the copy: that it stays, why and how to remove it.
 func TestInstallNamesAnEditedHeposSkill(t *testing.T) {
 	t.Parallel()
 
+	const note = "hep: hepos's own skill pdf stays in ~/.agents/skills/pdf beside the plugin's: it changed since hep " +
+		"installed it; remove it with `rm -r ~/.agents/skills/pdf`\n"
+
 	f, _ := moreSkillsFixture(t)
-	f.mustRun("", "skills", "add", "--yes", "pdf", "--harness", "codex")
+	f.mustRun("", "skills", "add", "--yes", "pdf", "--harness", "codex,pi,claude-code")
 	f.heposSkill()
 	f.write(sharedSkill+"/SKILL.md", "mine")
-	f.mustRun("", "install", "--harness", "codex", "--yes")
 
-	out, stderr, code := f.run("", "install", "--harness", "codex", "--yes")
-	if code != 0 || !strings.Contains(out, "already up to date") || f.read(sharedSkill+"/SKILL.md") != "mine" ||
-		!strings.Contains(stderr, "pdf is also in ~/.agents/skills/pdf") {
-		t.Errorf("again = %d, %q, %q", code, out, stderr)
+	for _, when := range []string{"first", "again"} {
+		out, stderr, code := f.run("", "install", "--harness", "codex", "--yes")
+		if code != 0 || strings.Count(stderr, "pdf") != 3 || !strings.Contains(stderr, note) ||
+			f.read(sharedSkill+"/SKILL.md") != "mine" {
+			t.Errorf("%s = %d, %q, %q", when, code, out, stderr)
+		}
+
+		if when == "again" && !strings.Contains(out, "already up to date") {
+			t.Errorf("again: %s", out)
+		}
+	}
+}
+
+// TestSkillsUnderTwoSpellings: the Registry has an entry for each spelling of a
+// repository's address, and hep one skill: the newest entry, or the one it
+// installed from. The same name from another repository stays another skill.
+func TestSkillsUnderTwoSpellings(t *testing.T) {
+	t.Parallel()
+
+	f, fake := moreSkillsFixture(t)
+	// Newest first, as the Registry lists them.
+	rows := skillRow("guide", "Acme/Skills", newerCommit, `"state":"approved"`) +
+		skillRow("guide", "acme/skills.git", lintCommit, `"state":"approved"`) +
+		skillRow("lint", "acme/tools", lintCommit, `"state":"approved"`) +
+		skillRow("lint", "other/tools", lintCommit, `"state":"approved"`)
+	fake.moreSkills.Store(&rows)
+
+	listed := func() (guides []string, lints int) {
+		t.Helper()
+
+		for _, e := range f.shelf("skills", "list").Entries {
+			switch e.Name {
+			case "guide":
+				guides = append(guides, e.Source+" "+e.State)
+			case "lint":
+				lints++
+			}
+		}
+
+		return guides, lints
+	}
+
+	if guides, lints := listed(); !slices.Equal(guides, []string{"github.com/Acme/Skills new"}) || lints != 2 {
+		t.Errorf("listed %q and lint %d times", guides, lints)
+	}
+
+	f.mustRun("", "skills", "add", "acme/skills:guide", "--harness", "codex", "--yes")
+	f.skillNamed("guide", newerCommit)
+
+	// Another spelling the Registry adds later does not take it over.
+	rows = skillRow("guide", "ACME/skills", strings.Repeat("7", 40), `"state":"approved"`) + rows
+	fake.moreSkills.Store(&rows)
+
+	if guides, _ := listed(); !slices.Equal(guides, []string{"github.com/Acme/Skills up_to_date"}) {
+		t.Errorf("installed, listed %q", guides)
+	}
+
+	f.mustRun("", "skills", "update", "guide", "--yes")
+	f.mustRun("", "skills", "add", "guide", "--harness", "pi", "--yes")
+	f.skillNamed("guide", newerCommit)
+
+	if got := f.toolsWith("guide"); got != "codex pi" {
+		t.Errorf("guide is in %q", got)
+	}
+
+	f.mustRun("", "skills", "remove", "acme/skills:guide", "--yes")
+
+	if got := f.toolsWith("guide"); got != "" {
+		t.Errorf("guide stays in %q", got)
+	}
+}
+
+// skillNamed fails unless the shared copy of skill name is at commit.
+func (f *fixture) skillNamed(name, commit string) {
+	f.t.Helper()
+
+	if got := f.read(".agents/skills/" + name + "/SKILL.md"); got != name+" at "+commit+"\n" {
+		f.t.Errorf("the shared copy is %q, want %s", got, commit)
+	}
+}
+
+// TestSkillsListWithAStoredKey: without a sign-in the list uses the Registry key
+// an install stored; a sign-in goes first.
+func TestSkillsListWithAStoredKey(t *testing.T) {
+	t.Parallel()
+
+	f, fake := newRegistryFixture(t)
+
+	if _, _, code := f.run("", "skills", "list"); code != int(exit.Auth) {
+		t.Errorf("with neither = %d", code)
+	}
+
+	if _, stderr, code := f.installRegistryKey(testKey, "--key-stdin", "--yes", "--skill", "pdf", "--harness",
+		"codex"); code != 0 {
+		t.Fatalf("install = %d, %q", code, stderr)
+	}
+
+	if out := f.mustRun("", "skills", "list"); !strings.Contains(out, "up to date in Codex") {
+		t.Errorf("list: %s", out)
+	}
+
+	f.login()
+
+	before := len(listOf(&fake.seen))
+
+	f.mustRun("", "skills", "list")
+
+	for _, auth := range listOf(&fake.seen)[before:] {
+		if !f.issuer.validAccess(auth, registryAudience) {
+			t.Error("signed in, the list used the key")
+		}
+	}
+}
+
+// TestToolOutputOnlyWhenTheyFail: what the pinned tools write, their banner too,
+// shows only when one fails, without its escape sequences.
+func TestToolOutputOnlyWhenTheyFail(t *testing.T) {
+	t.Parallel()
+
+	f, _ := newRegistryFixture(t)
+	f.login()
+
+	for _, args := range [][]string{
+		{"skills", "add", "pdf", "--harness", "codex", "--yes"},
+		{"subagent", "add", "reviewer", "--harness", "claude-code", "--yes"},
+		{"uninstall", "--yes"},
+	} {
+		if out, stderr, code := f.run("", args...); code != 0 || strings.Contains(out+stderr, "banner") {
+			t.Errorf("%q = %d, %q, %q", args, code, out, stderr)
+		}
+	}
+
+	f.env["FAKE_SKILLS_FAILS"] = "1"
+
+	if _, stderr, code := f.run("", "skills", "add", "pdf", "--harness", "codex", "--yes"); code == 0 ||
+		!strings.Contains(stderr, "\n  fake skills banner\n") || !strings.Contains(stderr, "\n  error: ") {
+		t.Errorf("a failed one = %d, %q", code, stderr)
 	}
 }
 

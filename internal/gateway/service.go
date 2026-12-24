@@ -3,7 +3,6 @@ package gateway
 import (
 	"context"
 	"errors"
-	"fmt"
 	"maps"
 	"net/http"
 	"os"
@@ -390,16 +389,14 @@ func (s *Service) PlanInstall(ctx context.Context, request InstallRequest) (*Ins
 			items = slices.DeleteFunc(items, func(it Item) bool { return claudePluginValue(it.record()) })
 		}
 
-		taken, err := claimed(manifest, key, items)
+		taken, env, err := claimed(manifest, key, items)
 		if err != nil {
 			return nil, err
 		}
 
 		if len(taken) > 0 {
-			conflictErrs = append(conflictErrs, exit.New(exit.Conflict, fmt.Sprintf(
-				"%s would take over settings another install manages:\n  %s\n"+
-					"uninstall that one first (--force does not override this)",
-				detected.Label(), strings.Join(taken, "\n  "))))
+			conflictErrs = append(conflictErrs, exit.With(exit.Conflict,
+				&ClaimedError{Env: env, label: detected.Label(), found: taken}))
 
 			continue
 		}

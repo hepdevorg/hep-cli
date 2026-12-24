@@ -47,8 +47,8 @@ did not install stays, and hep names it. It also names a second hepm it did not 
 configuration, and a plugin the tool loads from two places.
 
 Pi holds one hepos plugin, so installing QA's replaces prod's. hep says so; `--yes` leaves the plugin and sets up Pi's
-models alone, unless `--harness pi` names it. An Antigravity or Kiro plugin that may be a changed copy of yours stays
-the same way.
+models alone, unless `--harness pi` names it. Claude Code takes one environment at a time: while the other one is set
+up there, `--yes` skips it and `--harness claude-code` exits 4, both with the commands to switch.
 
 Without a terminal, name the tools with `--harness` or pass `--yes`. `hep install` and `hep uninstall` take no
 other words: `hep install gateway` and the like exit 2 and change nothing.
@@ -113,7 +113,8 @@ plugin if hep installed it (one you installed yourself stays), an earlier `hepm`
 the tools with `--harness` or pass `--yes` for every one. `--dry-run` shows the changes and commands. Settings you
 changed since stop it for that tool (exit 4); `--force` restores them anyway. `--json` prints the same document as
 `hep install`, with `removed` for each tool; a tool that failed has `error` beside what did go, and the same command
-tries the rest again. A plugin you replaced with one from another source stays, and hep says so.
+tries the rest again. A plugin hep did not install stays, and hep says so, with the tool's
+own command to remove it (`plugin.remove_with` in `--json`).
 
 `--logout` also deletes the stored keys (refused while a tool that stays uses one), signs hep out once no remaining
 tool uses its sign-in, and signs the tools out where they have a command for it

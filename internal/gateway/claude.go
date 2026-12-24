@@ -74,6 +74,10 @@ type ClaudeRegistration struct {
 	Marketplace bool
 }
 
+// Added reports whether Claude Code has added the hepos marketplace, from
+// wherever: settings can declare one it never added.
+func (r ClaudeRegistration) Added() bool { return r.known != nil }
+
 // Moved reports whether Claude Code has the hepos marketplace from
 // ClaudeMarketplaceRepo.
 func (r ClaudeRegistration) Moved() bool { return currentRepo(r.known) }
@@ -194,9 +198,20 @@ func ClaudeProjectRoot(install *Install) (string, bool) {
 // ClaudeMarketplaceManaged reports whether install manages the hepos
 // marketplace's entry in Claude Code's settings.
 func ClaudeMarketplaceManaged(install *Install) bool {
+	return managesMarketplace(install, func(ValueRecord) bool { return true })
+}
+
+// ClaudeMarketplaceDeclared reports whether that entry is hep's alone: the
+// settings had none before.
+func ClaudeMarketplaceDeclared(install *Install) bool {
+	return managesMarketplace(install, func(v ValueRecord) bool { return v.Previous == nil })
+}
+
+func managesMarketplace(install *Install, match func(ValueRecord) bool) bool {
 	for _, record := range install.Files {
 		if slices.ContainsFunc(record.Values, func(v ValueRecord) bool {
-			return v.Kind == KindJSON && slices.Equal(v.Path, []string{"extraKnownMarketplaces", ClaudeMarketplace})
+			return v.Kind == KindJSON && slices.Equal(v.Path, []string{"extraKnownMarketplaces", ClaudeMarketplace}) &&
+				match(v)
 		}) {
 			return true
 		}

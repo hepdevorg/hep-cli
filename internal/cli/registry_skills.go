@@ -11,6 +11,7 @@ import (
 	"github.com/spf13/cobra"
 	"github.com/spf13/pflag"
 
+	"github.com/hepdevorg/hep-cli/internal/credentials"
 	"github.com/hepdevorg/hep-cli/internal/exit"
 	"github.com/hepdevorg/hep-cli/internal/gateway"
 	"github.com/hepdevorg/hep-cli/internal/registry"
@@ -347,6 +348,27 @@ func (s *artifactRun) connect(ctx context.Context) error {
 	return nil
 }
 
+// useStoredKey lets the list use the Registry key hep has where it has no
+// sign-in and nobody chose between them.
+func (s *artifactRun) useStoredKey() error {
+	if s.cmd.Flags().Changed("auth") {
+		return nil
+	}
+
+	// One hep has but cannot use says so itself (connect).
+	session, _, err := s.service.LoadSession(s.profile)
+	if session != nil || err != nil && !errors.Is(err, credentials.ErrUnavailable) {
+		return nil
+	}
+
+	_, found, err := s.storedKey()
+	if found {
+		s.flags.auth = gateway.AuthKey
+	}
+
+	return err
+}
+
 // ---------------------------------------------------------------- listing
 
 // stateUnapproved is an installed artifact the workspace no longer approves.
@@ -389,10 +411,40 @@ func (s *artifactRun) repoOf(source string) string {
 	return strings.TrimSuffix(strings.TrimPrefix(source, s.profile.RegistryGit+"/"), ".git")
 }
 
+// listing is what the Registry lists of kind; of one agent or skill it has under
+// several spellings of its repository, the one hep installed from.
+func (s *artifactRun) listing(ctx context.Context, kind string) ([]registry.Entry, error) {
+	packages, err := s.registryPackages()
+	if err != nil {
+		return nil, err
+	}
+
+	return s.client.List(ctx, kind, func(e registry.Entry) int {
+		near := 0
+
+		for _, p := range packages {
+			if p.Kind != kind || p.Name != e.Name || s.repoOf(p.Source) != e.Repo {
+				continue
+			}
+
+			if near = max(near, 1); p.Commit == e.Commit {
+				near = 2
+			}
+		}
+
+		return near
+	})
+}
+
+// entryOf is the entry receipt p is of, without a version.
+func (s *artifactRun) entryOf(p gateway.Package) registry.Entry {
+	return registry.Entry{Kind: p.Kind, Name: p.Name, Repo: s.repoOf(p.Source)}
+}
+
 // approved lists what the workspace approved, and what the Registry refuses
 // with the reason. hepos's own skills come with the hepos plugin instead.
 func (s *artifactRun) approved(ctx context.Context) ([]registry.Entry, error) {
-	entries, err := s.client.List(ctx, s.kind)
+	entries, err := s.listing(ctx, s.kind)
 
 	return slices.DeleteFunc(entries, comesWithPlugin), err
 }
@@ -441,13 +493,11 @@ func (s *artifactRun) rows(entries []registry.Entry) ([]artifactRow, error) {
 	}
 
 	for _, p := range receipts {
-		repo := s.repoOf(p.Source)
+		entry := s.entryOf(p)
 
-		i := slices.IndexFunc(rows, func(row artifactRow) bool { return row.Name == p.Name && row.Repo == repo })
+		i := slices.IndexFunc(rows, func(row artifactRow) bool { return row.Same(entry) })
 		if i < 0 {
-			rows = append(rows, artifactRow{
-				Entry: registry.Entry{Kind: s.kind, Name: p.Name, Repo: repo}, state: stateUnapproved,
-			})
+			rows = append(rows, artifactRow{Entry: entry, state: stateUnapproved})
 			i = len(rows) - 1
 		}
 
@@ -490,6 +540,10 @@ type artifactListReport struct {
 }
 
 func (s *artifactRun) list(ctx context.Context) error {
+	if err := s.useStoredKey(); err != nil {
+		return err
+	}
+
 	if err := s.connect(ctx); err != nil {
 		return err
 	}
@@ -589,7 +643,7 @@ func (s *artifactRun) add(ctx context.Context, names []string) error {
 		return err
 	}
 
-	entries, err := s.client.List(ctx, s.kind)
+	entries, err := s.listing(ctx, s.kind)
 	if err != nil {
 		return err
 	}
@@ -602,7 +656,7 @@ func (s *artifactRun) add(ctx context.Context, names []string) error {
 			return err
 		}
 
-		if !slices.ContainsFunc(picked, func(e registry.Entry) bool { return e.Label() == entry.Label() }) {
+		if !slices.ContainsFunc(picked, entry.Same) {
 			picked = append(picked, entry)
 		}
 	}
@@ -699,7 +753,7 @@ func (s *artifactRun) update(ctx context.Context, names []string) error {
 	var picks []artifactPick
 
 	for _, item := range wanted {
-		i := slices.IndexFunc(entries, func(e registry.Entry) bool { return e.Label() == item.Label() })
+		i := slices.IndexFunc(entries, item.Same)
 
 		switch {
 		case i >= 0 && entries[i].Refusal == nil:
@@ -724,8 +778,8 @@ func (s *artifactRun) installedNamed(receipts []gateway.Package, names []string)
 	var installed []registry.Entry
 
 	for _, p := range receipts {
-		entry := registry.Entry{Kind: p.Kind, Name: p.Name, Repo: s.repoOf(p.Source)}
-		if !slices.Contains(installed, entry) {
+		entry := s.entryOf(p)
+		if !slices.ContainsFunc(installed, entry.Same) {
 			installed = append(installed, entry)
 		}
 	}
@@ -752,7 +806,7 @@ func (s *artifactRun) installedNamed(receipts []gateway.Package, names []string)
 		case len(matches) > 1:
 			return nil, exit.New(exit.Usage, "several sources have the "+s.kind+" "+name+"; name one: "+
 				matches[0].Label()+", "+matches[1].Label())
-		case !slices.Contains(wanted, matches[0]):
+		case !slices.ContainsFunc(wanted, matches[0].Same):
 			wanted = append(wanted, matches[0])
 		}
 	}
@@ -797,7 +851,7 @@ func (s *artifactRun) remove(ctx context.Context, names []string) error {
 
 // isEntry reports whether p is a receipt of e in a tool.
 func (s *artifactRun) isEntry(p gateway.Package, e registry.Entry) bool {
-	return p.Kind == s.kind && p.Name == e.Name && s.repoOf(p.Source) == e.Repo
+	return p.Kind == s.kind && e.Same(s.entryOf(p))
 }
 
 // browse is the list a person changes: ticking adds, unticking removes, and

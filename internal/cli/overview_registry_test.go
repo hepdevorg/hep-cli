@@ -49,6 +49,8 @@ func TestOverviewRegistryCountsWhatInstallLists(t *testing.T) {
 	f := newOverviewFixture(t)
 	f.answers[skillsRead] = `{"skills":[` + strings.Join([]string{
 		registryRowAt(1, "ready", "approved", 2),
+		// The same one, from another spelling of the address.
+		strings.Replace(registryRowAt(8, "ready", "approved", 1), "acme/tools", "Acme/Tools.git", 1),
 		registryRowAt(2, "updating", "pending", 2),
 		registryRowAt(3, "refused-twice", "rejected", 2),
 		registryRowAt(4, "new", "pending", 1),
@@ -99,7 +101,13 @@ func TestOverviewRegistryPagesAndBounds(t *testing.T) {
 			request = "GET /v1/skills?before=p" + strconv.Itoa(page) + "&limit=200"
 		}
 
-		answer := `{"skills":[` + registryRow("a", "approved", 1) + `],"next":"p` + strconv.Itoa(page+1) + `"}`
+		answer := `{"skills":[` + registryRow(
+			"a"+strconv.Itoa(page),
+			"approved",
+			1,
+		) + `],"next":"p` + strconv.Itoa(
+			page+1,
+		) + `"}`
 		if page < 5 {
 			f.allow(request, answer)
 		}

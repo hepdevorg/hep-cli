@@ -68,6 +68,8 @@ type setupReport struct {
 		Plugin  *struct {
 			Installed bool `json:"installed"`
 			Changed   bool `json:"changed"`
+			// RemoveWith is an uninstall's, for a plugin that stays.
+			RemoveWith []string `json:"remove_with"`
 		} `json:"plugin"`
 		Changed bool `json:"changed"`
 	} `json:"harnesses"`

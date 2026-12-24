@@ -117,17 +117,21 @@ func TestUninstallKeepsThePersonsPlugin(t *testing.T) {
 	*f.ran = nil
 
 	stdout, stderr, code := f.run("", "uninstall", "--yes", "--json")
-	if code != 0 || strings.Count(stderr, "it is from a source of your own") != 2 ||
-		f.ranMatching("plugin uninstall") ||
+	if code != 0 || f.ranMatching("plugin uninstall") ||
 		f.ranMatching("plugin remove") ||
 		f.ranMatching("marketplace remove") {
 		t.Fatalf("uninstall = %d, %q; ran %q", code, stderr, *f.ran)
 	}
 
 	for _, h := range setupJSON(t, stdout).Harnesses {
-		if slices.Contains(h.Removed, "plugin") {
-			t.Errorf("%s: removed %q", h.ID, h.Removed)
+		if slices.Contains(h.Removed, "plugin") || h.Plugin == nil || !h.Plugin.Installed ||
+			len(h.Plugin.RemoveWith) != 0 {
+			t.Errorf("%s: %+v", h.ID, h)
 		}
+	}
+
+	if out := f.mustRun("", "uninstall", "--yes"); strings.Count(out, "it is from a source of your own") != 2 {
+		t.Errorf("again: %s", out)
 	}
 }
 
@@ -464,6 +468,27 @@ func TestUninstallTakesTheMarketplaceAlong(t *testing.T) {
 				t.Errorf("after a failed install uninstall ran %q", *f.ran)
 			}
 		})
+	}
+}
+
+// TestInstallRecordsAMarketplaceAddedLater: the first run could not add Claude
+// Code's marketplace and the second did, so it is hep's to remove.
+func TestInstallRecordsAMarketplaceAddedLater(t *testing.T) {
+	t.Parallel()
+
+	f := newFixture(t)
+	f.failsOn("plugin marketplace add", false)
+
+	if _, stderr, code := f.run("", "install", "--harness", "claude-code"); code != int(exit.Failure) {
+		t.Fatalf("a failed install = %d, %q", code, stderr)
+	}
+
+	f.onHarness = nil
+	f.mustRun("", "install", "--harness", "claude-code")
+	f.mustRun("", "uninstall", "--harness", "claude-code")
+
+	if !f.ranMatching("claude plugin marketplace remove hepos") {
+		t.Errorf("uninstall left the marketplace; ran %q", *f.ran)
 	}
 }
 

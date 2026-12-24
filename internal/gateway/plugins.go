@@ -23,8 +23,8 @@ import (
 type PluginStatus struct {
 	// Version is the installed plugin's ("" where it has or tells none).
 	Version string
-	// Replaces is what installing would replace though the person may miss it,
-	// as a noun phrase; "" for nothing but the published former plugin.
+	// Replaces is another environment's plugin that installing would replace, as
+	// a noun phrase: Pi holds one hepos plugin. "" otherwise.
 	Replaces string
 	// Twice names the copies, as a noun phrase, when the tool loads the plugin
 	// from more than one source; "" normally.
@@ -457,15 +457,10 @@ func (state *pluginState) settle() {
 }
 
 // copied is a plugin that the tool has a copy of and no other record: its own
-// manifest alone tells where it is from, and a person's changed copy can still
-// name the former repository.
+// manifest alone tells where it is from.
 func (state *pluginState) copied() {
 	state.installed = true
 	state.own = state.current && !fromRepo(state.repo, ClaudeMarketplaceRepo)
-
-	if fromRepo(state.repo, claudeFormerRepo) {
-		state.replaces = "a plugin that names " + claudeFormerRepo + ", which may be a changed copy of yours"
-	}
 }
 
 // marketplaceID reports whether id is another plugin of the hepos

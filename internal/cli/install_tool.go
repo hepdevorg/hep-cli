@@ -31,6 +31,7 @@ type mark struct{ icon, ascii string }
 var (
 	stateMarks = map[string]mark{stateNew: {"+", "+"}, stateUpdate: {"↑", "^"}, stateCurrent: {"✓", "="}}
 	failedMark = mark{"✗", "x"}
+	keptMark   = mark{"!", "!"}
 )
 
 func (m mark) in(utf8 bool) string {
@@ -70,6 +71,8 @@ type tool struct {
 	had gateway.PluginStatus
 	// edited: the person changed what hep wrote.
 	edited bool
+	// taken: another environment is set up there, and the tool takes one.
+	taken bool
 	// changed is whether this run changed anything, pluginChanged the plugin.
 	changed, pluginChanged bool
 	makeDefault            bool
@@ -262,6 +265,13 @@ func (s *setup) prepare(ctx context.Context, tools []*tool) ([]*tool, error) {
 	for _, t := range tools {
 		if t.err == nil && t.Plan != nil {
 			t.plan, t.err = s.planModels(ctx, t, false)
+
+			other, claimed := errors.AsType[*gateway.ClaimedError](t.err)
+			if t.taken = claimed && t.ID == claudeCode; t.taken {
+				t.err = exit.New(exit.Conflict, "it is set up for --env "+other.Env+" and takes one environment at a "+
+					"time; to switch, run `hep uninstall --harness "+t.ID+" --env "+other.Env+"`, then `"+
+					s.setUpCommand(t.ID, t.Profile)+"`")
+			}
 		}
 
 		t.judge()
@@ -649,10 +659,17 @@ func (s *setup) setUpModels(ctx context.Context, t *tool) error {
 	return registered.failed
 }
 
-// keep records and names the backups an applied plan left in place.
+// keep records the backups an applied plan left in place.
 func (s *setup) keep(t *tool, plans []gateway.HarnessPlan) {
 	for _, plan := range plans {
 		t.kept = append(t.kept, plan.Kept...)
+	}
+
+	// In an install only a backup that changed is news; --json names them all.
+	for i := range plans {
+		plans[i].Kept = slices.DeleteFunc(slices.Clone(plans[i].Kept), func(k gateway.KeptBackup) bool {
+			return !k.Changed
+		})
 	}
 
 	s.printKept(plans)
@@ -924,6 +941,9 @@ func (s *setup) dropStdio(t *tool) error {
 type pluginReport struct {
 	Installed bool `json:"installed"`
 	Changed   bool `json:"changed"`
+	// RemoveWith are the tool's own commands that remove a plugin an uninstall
+	// leaves, as hep did not install it.
+	RemoveWith []string `json:"remove_with,omitempty"`
 }
 
 type harnessReport struct {
@@ -1104,9 +1124,15 @@ func (s *setup) printChanges(tools []*tool) {
 		}
 	}
 
+	var removed []string
+
 	for _, t := range tools {
+		// Several tools can read one copy.
 		for _, skill := range t.replaced() {
-			fmt.Fprintln(w, "would remove: "+skill.Path)
+			if !slices.Contains(removed, skill.Path) {
+				removed = append(removed, skill.Path)
+				fmt.Fprintln(w, "would remove: "+skill.Path)
+			}
 		}
 
 		if t.err != nil || !t.needsPlugin() {
@@ -1128,7 +1154,7 @@ func (s *setup) printChanges(tools []*tool) {
 func (s *setup) printSetUp(tools []*tool) {
 	w := s.out()
 
-	s.printRows(w, tools, func(t *tool) string {
+	s.printRows(w, tools, true, func(t *tool) string {
 		switch {
 		case t.err != nil:
 			return oneLine(t.err)
@@ -1252,8 +1278,9 @@ func (s *setup) noteSignIn(tools []*tool) {
 	}
 }
 
-// printRows prints a line per tool: its state's icon, its name and text.
-func (s *setup) printRows(w io.Writer, tools []*tool, text func(*tool) string) {
+// printRows prints a line per tool: its icon, its name and text. The icon is
+// what the run did once done, else the tool's state.
+func (s *setup) printRows(w io.Writer, tools []*tool, done bool, text func(*tool) string) {
 	width := 0
 	for _, t := range tools {
 		width = max(width, ansi.StringWidth(s.label(t.Harness, t.Profile)))
@@ -1261,8 +1288,14 @@ func (s *setup) printRows(w io.Writer, tools []*tool, text func(*tool) string) {
 
 	for _, t := range tools {
 		icon := stateMarks[t.state]
-		if t.err != nil {
+
+		switch {
+		case t.err != nil:
 			icon = failedMark
+		case done && !t.changed:
+			icon = stateMarks[stateCurrent]
+		case done && t.state != stateNew:
+			icon = stateMarks[stateUpdate]
 		}
 
 		name := s.label(t.Harness, t.Profile)

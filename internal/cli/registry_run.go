@@ -15,6 +15,7 @@ import (
 	"time"
 
 	"github.com/bytedance/sonic"
+	"github.com/charmbracelet/x/ansi"
 
 	"github.com/hepdevorg/hep-cli/internal/exit"
 	"github.com/hepdevorg/hep-cli/internal/gateway"
@@ -1348,8 +1349,8 @@ func (r *gatewayRun) removeForeign(
 	})
 }
 
-// toolCommand runs a pinned tool; with capture its stdout is returned
-// instead of shown.
+// toolCommand runs a pinned tool, and shows what it wrote only when it fails;
+// with capture its stdout is returned, never shown.
 func (r *gatewayRun) toolCommand(ctx context.Context, tool string, args, env []string, capture bool) (
 	[]byte, error,
 ) {
@@ -1361,12 +1362,12 @@ func (r *gatewayRun) toolCommand(ctx context.Context, tool string, args, env []s
 	// hep may have written the tool just now: a program started meanwhile can
 	// hold the file open until it executes, and running it fails until then.
 	for wait := time.Millisecond; ; wait *= 2 {
-		var stdout bytes.Buffer
+		var stdout, output bytes.Buffer
 
 		command := exec.CommandContext(ctx, tool, args...) //nolint:gosec // G204: a pinned tool with checked arguments.
 		command.Env = env
 		command.Dir = home
-		command.Stdout, command.Stderr = r.errOut(), r.errOut()
+		command.Stdout, command.Stderr = &output, &output
 
 		if capture {
 			command.Stdout = &stdout
@@ -1374,6 +1375,10 @@ func (r *gatewayRun) toolCommand(ctx context.Context, tool string, args, env []s
 
 		err = command.Run()
 		if !errors.Is(err, syscall.ETXTBSY) || wait > toolBusyLimit {
+			if err != nil {
+				r.showOutput(output.String())
+			}
+
 			return stdout.Bytes(), err
 		}
 
@@ -1381,6 +1386,15 @@ func (r *gatewayRun) toolCommand(ctx context.Context, tool string, args, env []s
 		case <-ctx.Done():
 			return nil, ctx.Err()
 		case <-time.After(wait):
+		}
+	}
+}
+
+// showOutput prints what a tool that failed wrote, made safe for a terminal.
+func (r *gatewayRun) showOutput(text string) {
+	for line := range strings.Lines(ansi.Strip(text)) {
+		if line = strings.TrimSpace(registry.Printable(line)); line != "" {
+			fmt.Fprintln(r.errOut(), "  "+line)
 		}
 	}
 }
