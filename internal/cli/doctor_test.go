@@ -716,3 +716,23 @@ func TestDoctorRefusedOrExpiredAccessNeverRefreshes(t *testing.T) {
 		t.Fatal("doctor retried a refused request, refreshed or changed credentials")
 	}
 }
+
+// TestDoctorWithoutKeyring: without an OS credential store nobody has signed
+// in; a sign-in hep kept in one that is locked now is there but unreadable.
+func TestDoctorWithoutKeyring(t *testing.T) {
+	t.Parallel()
+
+	for reason, signIn := range map[string]bool{"signed_out": false, "credential_unreadable": true} {
+		f := newFixture(t)
+		if signIn {
+			f.login()
+		}
+
+		f.keyringDown = true
+
+		out := f.mustRun("", "doctor", "--harness", "claude-code", "--env", "qa", "--json")
+		if row := doctorRows(t, out, "claude-code", "qa", "")["cli.session"]; row.Reason != reason {
+			t.Errorf("signed in before: %v: cli.session = %+v, want %s", signIn, row, reason)
+		}
+	}
+}

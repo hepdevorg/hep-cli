@@ -186,7 +186,7 @@ func (d *doctorReport) collect(r *gatewayRun, probe bool) {
 	cli := finding("ok", "credential_present", "credential_store", "")
 
 	switch {
-	case err != nil:
+	case err != nil && !r.service.NoSignIn(r.profile, err):
 		cli = finding("unavailable", "credential_unreadable", "credential_store", "check_credentials")
 	case session == nil || session.Issuer != r.profile.Issuer:
 		session = nil
