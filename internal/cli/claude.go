@@ -467,7 +467,7 @@ func gatewayRefreshCommand(env *Env) *cobra.Command {
 
 	command := &cobra.Command{
 		Use:   "refresh",
-		Short: "Rewrite the models hep wrote for Claude Code or Copilot CLI from the gateway",
+		Short: "Rewrite the models hep wrote for Claude Code, Copilot CLI or Grok Build from the gateway",
 		Long: "Rewrites only the models hep wrote for one tool that does not list the Gateway's itself, from " +
 			"the gateway's current listing, with that install's credential and scope. It takes at most 3 seconds; " +
 			"when the gateway does not answer, nothing changes and it succeeds.",
@@ -481,7 +481,7 @@ func gatewayRefreshCommand(env *Env) *cobra.Command {
 	}
 
 	command.Flags().StringVar(&envName, "env", gateway.DefaultEnv, "hepos environment: qa or prod")
-	command.Flags().StringVar(&id, "harness", "", "The tool: claude-code or copilot")
+	command.Flags().StringVar(&id, "harness", "", "The tool: claude-code, copilot or grok")
 
 	return command
 }
@@ -495,8 +495,8 @@ func refreshModels(ctx context.Context, env *Env, cmd *cobra.Command, id, envNam
 
 	only := gateway.ModelValue(harness.ID)
 	if only == nil {
-		return exit.New(exit.Usage, "hep refreshes the models it wrote for Claude Code or Copilot CLI; name one with "+
-			"--harness claude-code or --harness copilot")
+		return exit.New(exit.Usage, "hep refreshes the models it wrote for Claude Code, Copilot CLI or Grok Build; "+
+			"name one with --harness claude-code, copilot or grok")
 	}
 
 	run, err := newGatewayRun(env, cmd, envName)

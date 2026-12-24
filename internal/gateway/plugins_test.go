@@ -6,6 +6,7 @@ import (
 	"os"
 	"path/filepath"
 	"slices"
+	"strconv"
 	"strings"
 	"testing"
 
@@ -153,6 +154,27 @@ func openCodeTarget(name, repo string) string {
 	return "github:" + repo + "#main::path:opencode/" + name
 }
 
+// grokRecord is an entry of Grok's registry.json: of a repository, or of a
+// directory without an address.
+func grokRecord(name, version, address, subdir string) string {
+	kind := `{"type":"Git","url":"` + address + `","commit":"b704bb1","subdir":"` + subdir + `"}`
+	if address == "" {
+		kind = `{"type":"Local","source_path":"/src/grok/` + name + `"}`
+	}
+
+	return `{"kind":` + kind + `,"plugins":{"` + name + `":{"version":"` + version + `"}}}`
+}
+
+func grokRegistry(records ...string) map[string]string {
+	for i := range records {
+		records[i] = `"r` + strconv.Itoa(i) + `":` + records[i]
+	}
+
+	return map[string]string{
+		".grok/installed-plugins/registry.json": `{"version":1,"repos":{` + strings.Join(records, ",") + `}}`,
+	}
+}
+
 func pluginTools(env string) map[string]pluginTool {
 	pi, piRef := "git:github.com/", ""
 	if env == "qa" {
@@ -275,6 +297,17 @@ func pluginTools(env string) map[string]pluginTool {
 				"kiro-cli powers install <temporary directory>/kiro/$N",
 			},
 			removed: []string{"kiro-cli powers uninstall $N"},
+		},
+		"grok": {
+			files: func(name, version, repo string) map[string]string {
+				return grokRegistry(grokRecord(name, version, "https://github.com/"+repo, "grok/"+name))
+			},
+			record: ".grok/installed-plugins/registry.json", version: "0.11.0",
+			absent: []string{"grok plugin install " + currentRepo + "#grok/$N --trust"},
+			former: []string{
+				"grok plugin uninstall $N --confirm", "grok plugin install " + currentRepo + "#grok/$N --trust",
+			},
+			removed: []string{"grok plugin uninstall $N --confirm"},
 		},
 		"claude-code": {
 			files: func(name, version, repo string) map[string]string {
@@ -461,6 +494,7 @@ func TestPluginDirectories(t *testing.T) {
 		"pi":          {"PI_CODING_AGENT_DIR", "alt", ".pi/agent/", "alt/"},
 		"copilot":     {"COPILOT_HOME", "alt", ".copilot/", "alt/"},
 		"kiro":        {"KIRO_HOME", "alt", ".kiro/", "alt/"},
+		"grok":        {"GROK_HOME", "alt", ".grok/", "alt/"},
 		"claude-code": {"CLAUDE_CONFIG_DIR", "alt", ".claude/", "alt/"},
 	} {
 		files := map[string]string{}
@@ -677,6 +711,11 @@ func TestPluginOwnSource(t *testing.T) {
 		},
 		"kiro": {
 			pluginTools("qa")["kiro"].files("hep-qa", "1.0.0", fork), "kiro",
+		},
+		"grok": {pluginTools("qa")["grok"].files("hep-qa", "1.0.0", fork), "grok"},
+		"grok path beside hepos's": {
+			grokRegistry(grokRecord("hep-qa", "1.0.0", "", ""),
+				grokRecord("hep-qa", "0.11.3", "https://github.com/"+currentRepo, "grok/hep-qa")), "grok",
 		},
 	} {
 		home := pluginHome(t, own.files)
@@ -901,6 +940,51 @@ func TestPluginClearsCutPiClone(t *testing.T) {
 
 		if _, err := os.Stat(filepath.Join(home, piClone)); c.gone != os.IsNotExist(err) {
 			t.Errorf("%s: afterwards: %v", name, err)
+		}
+	}
+}
+
+// Catches hep taking Claude Code's plugin, or the repository itself, for the
+// one of Grok Build, and commands that reach the marketplace Grok shares with
+// Claude Code: removing it there breaks the plugin in Claude Code.
+func TestPluginOfGrok(t *testing.T) {
+	t.Parallel()
+
+	const (
+		install = "grok plugin install " + currentRepo + "#grok/hep --trust"
+		remove  = "grok plugin uninstall hep --confirm"
+	)
+
+	market := func(subdir string) string {
+		return `{"kind":{"type":"Local","source_path":"/h/.grok/marketplace-cache/df25/` + subdir + `"},` +
+			`"plugins":{"hep":{"version":"0.11.3"}},"marketplace":{"source_url_or_path":"https://github.com/` + currentRepo +
+			`.git","source_display_name":"hepos","plugin_subdir":"` + subdir + `"}}`
+	}
+	address := "https://github.com/" + currentRepo
+
+	for name, c := range map[string]struct {
+		files           map[string]string
+		install, remove []string
+	}{
+		"the marketplace's": {grokRegistry(market("grok/hep")), nil, []string{remove}},
+		"the repository":    {grokRegistry(grokRecord("hep", "0.11.3", address, "")), nil, []string{remove}},
+		"Claude Code's":     {grokRegistry(market("plugins/hep")), []string{remove, install}, []string{remove}},
+		"Copilot CLI's":     {grokRegistry(grokRecord("hep", "0.11.3", address, "copilot/hep")), []string{remove, install}, []string{remove}},
+		"twice":             {grokRegistry(market("grok/hep"), grokRecord("hep", "0.11.3", address, "grok/hep")), nil, []string{remove, remove}},
+		"none, but disabled": {
+			map[string]string{".grok/config.toml": "[plugins]\ndisabled = [\"hep\"]\n"},
+			[]string{install, "grok plugin enable hep"},
+			nil,
+		},
+	} {
+		plugin := pluginFor(t, nil, pluginHome(t, c.files), "prod", "grok")
+		equalLines(t, name+" install", plugin.InstallCommands(), c.install)
+		equalLines(t, name+" remove", plugin.RemoveCommands(true), c.remove)
+
+		for _, line := range slices.Concat(lines(plugin.InstallCommands()), lines(plugin.RemoveCommands(true))) {
+			if strings.Contains(line, "marketplace") {
+				t.Errorf("%s: %s", name, line)
+			}
 		}
 	}
 }

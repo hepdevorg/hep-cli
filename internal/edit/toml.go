@@ -435,6 +435,49 @@ func TOMLDeleteKey(src []byte, key string) ([]byte, error) {
 	return d.finish([]splice{{start: from, end: to}}, []string{key}, nil, false)
 }
 
+// TOMLDeleteTableKey removes the line(s) of key in table name, and the table when nothing else
+// is in it. An absent key leaves src unchanged. One defined any other way than below the
+// table's own header is ErrLayout.
+func TOMLDeleteTableKey(src []byte, key string, name ...string) ([]byte, error) {
+	path := slices.Concat(name, []string{key})
+
+	if _, found, err := tomlGet(src, path); err != nil || !found {
+		return src, err
+	}
+
+	d, err := parseTOML(src)
+	if err != nil {
+		return nil, err
+	}
+
+	for _, b := range d.blocks {
+		if b.header.kind != unstable.Table || !slices.Equal(b.header.key, name) {
+			continue
+		}
+
+		for _, kv := range b.kvs {
+			if !slices.Equal(kv.key, []string{key}) {
+				continue
+			}
+
+			from, to := removeLines(src, kv.start, nextLine(src, kv.end), false)
+
+			out, err := d.finish([]splice{{start: from, end: to}}, path, nil, false)
+			if err != nil {
+				return nil, err
+			}
+
+			if left, _, err := tomlGet(out, name); err != nil || string(left) != "{}" {
+				return out, err
+			}
+
+			return TOMLDeleteTable(out, name...)
+		}
+	}
+
+	return nil, fmt.Errorf("%w: %q is not below its table's header", ErrLayout, key)
+}
+
 // finish applies splices and verifies the result.
 func (d *tomlDoc) finish(splices []splice, path []string, want any, set bool) ([]byte, error) {
 	before, err := tomlSemantic(d.src)

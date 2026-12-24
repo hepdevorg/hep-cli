@@ -175,8 +175,8 @@ type InstallRequest struct {
 	Product string
 	Items   func(in PlanInput, d Detected) ([]Item, error)
 	// ModelsUnlisted: the gateway's model listing could not be read; the
-	// models hep writes for a harness (ModelValue: Claude Code, Copilot CLI)
-	// stay as the previous install left them.
+	// models hep writes for a harness (ModelValue: Claude Code, Copilot CLI,
+	// Grok Build) stay as the previous install left them.
 	ModelsUnlisted bool
 	// KeepClaudeMarketplace: Claude Code did not move the hepos marketplace
 	// (PlanInput).
@@ -412,6 +412,12 @@ func (s *Service) PlanInstall(ctx context.Context, request InstallRequest) (*Ins
 			return nil, err
 		}
 
+		if gatewayProduct && detected.ID == "grok" {
+			if err = releaseGrokDefault(request.Profile.Provider, out); err != nil {
+				return nil, err
+			}
+		}
+
 		if gatewayCodex && request.Auth == AuthLogin {
 			if err = codexEffectiveCatalog(out.changes, items); err != nil {
 				return nil, err
@@ -465,6 +471,8 @@ func ModelValue(id string) func(ValueRecord) bool {
 		return ClaudeModelValue
 	case "copilot":
 		return copilotModelValue
+	case "grok":
+		return grokModelValue
 	default:
 		return nil
 	}
@@ -665,6 +673,10 @@ func (s *Service) PlanUninstall(
 		out, err := planUninstall(install, force)
 		if err == nil && product == ProductGateway && install.Harness == "codex" {
 			err = releaseCodexProvider(install, profile.Provider, out)
+		}
+
+		if err == nil && product == ProductGateway && install.Harness == "grok" {
+			err = releaseGrokDefault(profile.Provider, out)
 		}
 
 		if err != nil {

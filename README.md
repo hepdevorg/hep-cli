@@ -40,7 +40,7 @@ hepos Accounts manages sign-in and workspace membership. [`hep login`](docs/comm
 
 ### hepos Gateway
 
-Give your coding assistant access to the AI models your team makes available. Run `hep install` to pick your tools and set them up, or follow the [Gateway setup and sign-in guide](docs/commands/gateway.md#hepos-gateway-login-mode-the-default) for Claude Code, Codex, OpenCode, Pi, omp, or [GitHub Copilot CLI](docs/commands/setup.md#github-copilot-cli). In Claude Code, `hep install --harness claude-code` also maps Opus, Sonnet and Haiku to your workspace's models, lists the others in `/model`, and sets up the hepos plugin, which brings MCP Gateway and Brain. [Claude Code setup](docs/commands/setup.md#claude-code)
+Give your coding assistant access to the AI models your team makes available. Run `hep install` to pick your tools and set them up, or follow the [Gateway setup and sign-in guide](docs/commands/gateway.md#hepos-gateway-login-mode-the-default) for Claude Code, Codex, OpenCode, Pi, omp, [GitHub Copilot CLI](docs/commands/setup.md#github-copilot-cli) or [Grok Build](docs/commands/setup.md#grok-build). In Claude Code, `hep install --harness claude-code` also maps Opus, Sonnet and Haiku to your workspace's models, lists the others in `/model`, and sets up the hepos plugin, which brings MCP Gateway and Brain. [Claude Code setup](docs/commands/setup.md#claude-code)
 
 Use [`hep byok`](docs/commands/gateway.md#provider-credentials-byok) to check your own provider connections, connect eligible accounts in your browser, or set a workspace API key without putting it on the command line.
 

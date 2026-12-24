@@ -61,7 +61,8 @@ func doctorRows(t *testing.T, out, harness, environment, profile string) map[str
 
 func TestDoctorOfflineWithoutConfig(t *testing.T) {
 	for _, harness := range []string{
-		"omp", "pi", "opencode", "claude-code", "codex", "copilot", "cursor", "kiro", "antigravity", "hermes", "openclaw",
+		"omp", "pi", "opencode", "claude-code", "codex", "copilot", "grok", "cursor", "kiro", "antigravity",
+		"hermes", "openclaw",
 	} {
 		t.Run(harness, func(t *testing.T) {
 			var stdout, stderr bytes.Buffer

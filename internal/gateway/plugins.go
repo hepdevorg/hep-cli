@@ -5,6 +5,7 @@ import (
 	"errors"
 	"fmt"
 	"io/fs"
+	"maps"
 	"net/url"
 	"os"
 	"path/filepath"
@@ -94,6 +95,9 @@ type pluginState struct {
 	// own is whether the plugin, or the hepos marketplace, is from a source of
 	// the person's own.
 	own bool
+	// disabled is whether Grok Build's configuration turns the plugin off, which
+	// it does not take back when the plugin goes or comes.
+	disabled bool
 	// marketplace is whether the tool has a hepos marketplace, moved whether
 	// it is not the former repository, and shared whether another plugin of it
 	// is installed.
@@ -111,6 +115,7 @@ var pluginTools = map[string]pluginTool{
 	"copilot":     {readCopilotPlugin, installCopilotPlugin, removeCopilotPlugin, leaveMarketplace("copilot")},
 	"antigravity": {readAntigravityPlugin, installAntigravityPlugin, removeAntigravityPlugin, nil},
 	"kiro":        {readKiroPlugin, installKiroPlugin, removeKiroPlugin, nil},
+	"grok":        {readGrokPlugin, installGrokPlugin, removeGrokPlugin, nil},
 }
 
 // pluginRepoURL is ClaudeMarketplaceRepo's address.
@@ -1429,4 +1434,116 @@ func installKiroPlugin(p *Plugin, _ pluginState, clone string) []PluginCommand {
 
 func removeKiroPlugin(p *Plugin, _ pluginState) []PluginCommand {
 	return []PluginCommand{command("kiro-cli", "powers", "uninstall", p.name)}
+}
+
+// ---------------------------------------------------------------- Grok Build
+
+// grokInstall is an entry of Grok's registry.json: a repository, a directory, or
+// a plugin of a marketplace, which Grok copies from its own clone.
+type grokInstall struct {
+	Kind struct {
+		URL    string `json:"url"`
+		Subdir string `json:"subdir"`
+	} `json:"kind"`
+	Marketplace *struct {
+		Source string `json:"source_url_or_path"`
+		Subdir string `json:"plugin_subdir"`
+	} `json:"marketplace"`
+	Plugins map[string]struct {
+		Version string `json:"version"`
+	} `json:"plugins"`
+}
+
+func readGrokPlugin(p *Plugin) (pluginState, error) {
+	var state pluginState
+
+	dir, err := grokHome(p.source, p.home)
+	if err != nil {
+		return state, err
+	}
+
+	var installs map[string]grokInstall
+	if err = readRecords(filepath.Join(dir, "installed-plugins", "registry.json"), &installs, "repos"); err != nil {
+		return state, err
+	}
+
+	for _, key := range slices.Sorted(maps.Keys(installs)) {
+		install := installs[key]
+
+		plugin, ok := install.Plugins[p.name]
+		if !ok {
+			continue
+		}
+
+		address, subdir := install.Kind.URL, install.Kind.Subdir
+		if install.Marketplace != nil {
+			address, subdir = install.Marketplace.Source, install.Marketplace.Subdir
+		}
+
+		state.installed, state.version = true, plugin.Version
+
+		// The repository itself is hep's plugin for Grok too. Any other directory
+		// has another tool's.
+		switch {
+		case fromRepo(address, claudeFormerRepo),
+			fromRepo(address, ClaudeMarketplaceRepo) && subdir != "" && subdir != "grok/"+p.name:
+			state.former = append(state.former, p.name)
+		case fromRepo(address, ClaudeMarketplaceRepo):
+			state.entries = append(state.entries, p.name)
+		default:
+			state.own = true
+		}
+	}
+
+	// Grok takes plugins by name alone, so none goes while one is the person's.
+	if state.own {
+		state.former, state.entries = nil, nil
+	}
+
+	state.current = state.installed && len(state.former) == 0
+
+	path := filepath.Join(dir, "config.toml")
+
+	content, _, _, err := readFile(path)
+	if err != nil {
+		return state, err
+	}
+
+	var off []string
+
+	raw, found, err := edit.TOMLGetTable(content, "plugins", "disabled")
+	if err != nil || found && sonic.ConfigStd.Unmarshal(raw, &off) != nil {
+		return state, errPluginFormat(path)
+	}
+
+	state.disabled = slices.Contains(off, p.name)
+
+	return state, nil
+}
+
+// installGrokPlugin installs from the repository, not from a marketplace:
+// Grok shares Claude Code's marketplaces, and its `plugin marketplace remove`
+// takes hepos out of Claude Code, which then loads the plugin no more. So hep
+// never runs that.
+func installGrokPlugin(p *Plugin, state pluginState, _ string) []PluginCommand {
+	commands := removeGrokPlugin(p, state)
+
+	commands = append(commands, command("grok", "plugin", "install", ClaudeMarketplaceRepo+"#grok/"+p.name, "--trust"))
+	if state.disabled && !state.installed {
+		commands = append(commands, command("grok", "plugin", "enable", p.name))
+	}
+
+	return commands
+}
+
+// removeGrokPlugin removes one of the plugin's installs per command.
+func removeGrokPlugin(_ *Plugin, state pluginState) []PluginCommand {
+	names := slices.Concat(state.entries, state.former)
+	commands := make([]PluginCommand, len(names))
+
+	for i, name := range names {
+		commands[i] = command("grok", "plugin", "uninstall", name, "--confirm")
+	}
+
+	return commands
 }

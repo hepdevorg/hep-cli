@@ -52,7 +52,7 @@ func gatewayCommand(env *Env) *cobra.Command {
 		Use:   "gateway",
 		Short: "Hand hepos Gateway credentials and models to harnesses",
 		Long: "Print the credential harnesses read (token): an access token from hep's sign-in (`hep login`) or " +
-			"the stored key. refresh rewrites the models hep wrote for Claude Code or Copilot CLI. `hep install` " +
+			"the stored key. refresh rewrites the models hep wrote for Claude Code, Copilot CLI or Grok Build. `hep install` " +
 			"sets the harnesses up, `hep uninstall` puts them back, and `hep status` shows them.",
 		RunE: func(cmd *cobra.Command, _ []string) error { return cmd.Help() },
 	}
@@ -740,7 +740,7 @@ func gatewayTokenCommand(env *Env) *cobra.Command {
 		Use:   "token",
 		Short: "Print the gateway credential for a harness's key helper (never to a terminal)",
 		Long: "Harnesses run this as their credential helper. With --auth login (Claude Code, " +
-			"Copilot CLI, Codex before 0.166, Hermes or OpenClaw) it prints a hepos access token from " +
+			"Copilot CLI, Grok Build, Codex before 0.166, Hermes or OpenClaw) it prints a hepos access token from " +
 			"hep's sign-in (`hep login`), refreshing it when 11 minutes or less remain; with --auth key " +
 			"(the default, as configurations before login mode were written) the stored key. It writes to " +
 			"stdout only when stdout is a pipe, never to a terminal.",
@@ -822,7 +822,7 @@ func gatewayTokenCommand(env *Env) *cobra.Command {
 
 	command.Flags().StringVar(&envName, "env", gateway.DefaultEnv, "hepos environment: qa or prod")
 	command.Flags().StringVar(&harness, "harness", "",
-		"The harness asking (omp, claude-code, codex, opencode, pi, copilot; login only: hermes, openclaw)")
+		"The harness asking (omp, claude-code, codex, opencode, pi, copilot, grok; login only: hermes, openclaw)")
 	command.Flags().StringVar(&realm, "realm", "", "The Gateway credential realm recorded by hep install")
 	command.Flags().StringVar(&auth, "auth", gateway.AuthKey,
 		"The credential the harness's configuration asks for: key or login")

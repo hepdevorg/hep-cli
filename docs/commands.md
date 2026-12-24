@@ -6,7 +6,7 @@
 
 | Page | What it covers |
 |---|---|
-| [Set up coding assistants](commands/setup.md) | `hep install`, per-harness behavior and diagnosis. [hep install](commands/setup.md#hep-install), [hep uninstall](commands/setup.md#hep-uninstall), [hep doctor](commands/setup.md#hep-doctor), [Claude Code](commands/setup.md#claude-code), [GitHub Copilot CLI](commands/setup.md#github-copilot-cli), [Cursor CLI](commands/setup.md#cursor-cli), [Hermes Agent and OpenClaw](commands/setup.md#hermes-agent-and-openclaw), [omp profiles](commands/setup.md#omp-profiles), [Harness extensions](commands/setup.md#harness-extensions) |
+| [Set up coding assistants](commands/setup.md) | `hep install`, per-harness behavior and diagnosis. [hep install](commands/setup.md#hep-install), [hep uninstall](commands/setup.md#hep-uninstall), [hep doctor](commands/setup.md#hep-doctor), [Claude Code](commands/setup.md#claude-code), [GitHub Copilot CLI](commands/setup.md#github-copilot-cli), [Grok Build](commands/setup.md#grok-build), [Cursor CLI](commands/setup.md#cursor-cli), [Hermes Agent and OpenClaw](commands/setup.md#hermes-agent-and-openclaw), [omp profiles](commands/setup.md#omp-profiles), [Harness extensions](commands/setup.md#harness-extensions) |
 | [hepos Gateway](commands/gateway.md) | Sign-in modes and your own provider keys. [hepos Gateway (login mode, the default)](commands/gateway.md#hepos-gateway-login-mode-the-default), [hepos Gateway (key mode)](commands/gateway.md#hepos-gateway-key-mode), [Provider credentials (BYOK)](commands/gateway.md#provider-credentials-byok) |
 | [hepos MCP Gateway (hepm)](commands/mcp.md) | The workspace’s MCP tools through one connection. [Find MCP servers](commands/mcp.md#find-mcp-servers) |
 | [hepos Registry (registry)](commands/registry.md) | Approved agents and skills. |
@@ -37,7 +37,7 @@
 | `hep login [--env]`, `hep logout [--env]` | Start or revoke the one human hepos sign-in for that environment |
 | `hep key store\|remove todo\|approvals\|publish\|brain\|hepm [--env]` | Store or remove a local scoped workspace key without changing the human sign-in |
 | `hep gateway token --harness <id> --auth login\|key [--realm <domain>]` | Print a hepos Gateway access token from hep's sign-in (login) or the key (key) for a harness's helper; `hep install` supplies the required QA realm (refuses a terminal) |
-| `hep gateway refresh --harness claude-code\|copilot` | Rewrite only the models hep wrote there, within 3 seconds ([Refresh the models](commands/gateway.md#refresh-the-models)) |
+| `hep gateway refresh --harness claude-code\|copilot\|grok` | Rewrite only the models hep wrote there, within 3 seconds ([Refresh the models](commands/gateway.md#refresh-the-models)) |
 | `hep todo <command> [--env qa\|prod]` | Work the hepos Todo queue; see [Todo commands](commands/todo.md#hep-todo) |
 | `hep flows <command> [--env qa\|prod]` | Build, test, promote and run hepos Flows workflows; see [Flows commands](commands/flows.md#hep-flows) |
 | `hep brain category list [--env qa\|prod] [--json]` | List every distinct [Brain category](commands/brain.md#brain-categories) you can read |

@@ -14,7 +14,7 @@ hep install --dry-run --yes               # show the changes and commands, chang
 `hep install` gives each of your coding tools everything it can take from hepos:
 
 1. **Models** of your workspace, through [hepos Gateway](gateway.md): omp, Claude Code, Codex, OpenCode,
-   Pi and GitHub Copilot CLI. Antigravity and Kiro keep their own models.
+   Pi, GitHub Copilot CLI and Grok Build. Antigravity and Kiro keep their own models.
 2. **The hepos plugin**, installed with the tool's own commands from
    [hepdevorg/hep-plugins](https://github.com/hepdevorg/hep-plugins). It brings hepos MCP Gateway
    (hepm), which the tool signs in to itself, and hepos's own skills.
@@ -129,7 +129,7 @@ hep doctor --harness claude-code --env prod --probe
 ```
 
 Run this in a terminal even when the harness cannot start. Choose one of `omp`, `pi`,
-`claude-code`, `codex`, `opencode`, `copilot`, `cursor`, `kiro`, `antigravity`, `hermes` or
+`claude-code`, `codex`, `opencode`, `copilot`, `grok`, `cursor`, `kiro`, `antigravity`, `hermes` or
 `openclaw`. For omp, omit `--omp-profile`
 to use the [active profile](#omp-profiles), or name one (including `default`, not `all`).
 Kiro, Antigravity and Cursor CLI have no Gateway settings of hep's. Doctor checks the installed
@@ -406,6 +406,41 @@ stop Copilot CLI from starting. `hep install --harness copilot` moves the instal
 [hepos Registry](registry.md) puts agents in Copilot CLI's `agents` directory and skills in
 `~/.agents/skills`, which it does not read while `COPILOT_HOME` is set: hep then refuses skills for
 it. hep needs Copilot CLI 1.0.129 or later.
+
+## Grok Build
+
+```sh
+hep install --harness grok                             # next to your own models
+hep gateway refresh --harness grok                     # refresh the models only
+grok --model hep/claude-opus-5.5                       # or pick one with /model
+```
+
+hep needs Grok Build 2.0.25 or later: `grok --version` starts with `2.`. The Grok CLI before that, and `cursor-agent`
+when its version starts with a year, are other programs.
+
+`hep install --harness grok` adds these tables to `~/.grok/config.toml` (or `$GROK_HOME/config.toml`), and leaves your
+own as they are:
+
+- `[auth_provider.hep]`: the command that Grok runs for a credential, `hep gateway token`. The file holds none.
+- `[model_providers.hep]`: the address of hepos Gateway.
+- `[model."hep/<model>"]`: one for each model of your workspace. Models that serve Anthropic Messages use it, all
+  others Chat Completions.
+
+With `--env qa` they are named `hep-qa-infra`. `/model` shows hepos's models with "hepos Gateway" after their name. They
+need no Grok sign-in. Grok reads the file when it starts, so new models are there in the next session. A Gateway request
+follows the workspace selected in hep; refresh the models after switching it. The hepos plugin refreshes them at most
+every 6 hours, unless you changed them.
+
+**Grok writes that file anew** when it installs a plugin or saves your choice of `/model`: it drops your comments and
+changes the layout, not the values. hep keeps a backup from before its first change, and compares only values.
+
+`/model` also saves your choice as the default. `hep uninstall` takes that out when it is a hepos model, and leaves any
+other. Grok itself leaves the plugin's name under `[plugins]` when hep removes the plugin; that does nothing.
+
+hep installs the plugin from the repository, not from a marketplace. **Never run `grok plugin marketplace remove hepos` if
+you also use Claude Code:** Grok shares Claude Code's marketplaces, and the plugin then no longer loads in Claude Code.
+
+[hepos Registry](registry.md) puts approved skills in `~/.agents/skills`, which Grok reads. It has no agents for Grok.
 
 ## Cursor CLI
 
