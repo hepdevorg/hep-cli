@@ -1478,22 +1478,15 @@ func (l *dreamLaunch) followUp(operationID uuid.UUID, seriesID string) string {
 }
 
 // refusal states Brain's refusal of the start; a run over several scopes
-// can't name the one that changed, since hep keeps no server text.
+// can't name the scope, since hep keeps no server text. Brain skips one
+// turned off or paused meanwhile instead of refusing.
 func (l *dreamLaunch) refusal(problem *brainclient.Problem) error {
-	if l.options.scope != "" || l.levelPlan == nil || len(l.levelPlan.Scopes) < 2 {
-		return dreamRunRefusal(problem)
-	}
-
-	switch problem.Code {
-	case "policy_off", "policy_paused":
-		return exit.New(exit.Blocked, "Dreaming is off or paused for one of these scopes: it changed after you "+
-			"chose. Run `hep brain dream-queue` to see which.")
-	case "dream_conflict":
+	if problem.Code == "dream_conflict" && l.levelPlan != nil && len(l.levelPlan.Scopes) > 1 {
 		return exit.New(exit.Conflict, "A run is now in progress in one of these scopes; only one runs at a time "+
 			"in each. Run `hep brain dream-queue` to see which.")
-	default:
-		return dreamRunRefusal(problem)
 	}
+
+	return dreamRunRefusal(problem)
 }
 
 func dreamRunRefusal(problem *brainclient.Problem) error {

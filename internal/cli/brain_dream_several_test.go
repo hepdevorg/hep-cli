@@ -93,15 +93,16 @@ func TestBrainDreamRunOverSeveralScopes(t *testing.T) {
 		t.Fatalf("one scope = %d, grant %s: %s", code, loadString(&d.createBody), stderr)
 	}
 
-	// A scope turned off meanwhile: hep can't name it, and says where to look.
+	// A run started meanwhile in one scope: hep can't name it, and says
+	// where to look.
 	d = newLevelFixture(t)
 	setString(&d.estimate, dreamSeveralScopes(true))
 	setString(&d.queue, dreamSeveralQueue)
-	setString(&d.start, "422 policy_off")
+	setString(&d.start, "409 dream_conflict")
 
-	if _, stderr, code = d.run("2\nstart\n", "brain", "dream-run", "--level", "medium"); code != int(exit.Blocked) ||
-		!strings.Contains(stderr, "off or paused for one of these scopes") || d.revokes.Load() != 1 {
-		t.Fatalf("scope turned off = %d, %d revokes: %s", code, d.revokes.Load(), stderr)
+	if _, stderr, code = d.run("2\nstart\n", "brain", "dream-run", "--level", "medium"); code != int(exit.Conflict) ||
+		!strings.Contains(stderr, "in progress in one of these scopes") || d.revokes.Load() != 1 {
+		t.Fatalf("run in progress = %d, %d revokes: %s", code, d.revokes.Load(), stderr)
 	}
 
 	// No --scope and no --level is still refused before anything is read.

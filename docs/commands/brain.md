@@ -493,8 +493,8 @@ ID, and `hep brain dream-series` to follow it.
 estimate plans at that level, on one permission and one cap: the scopes take
 turns, one call at a time. The summary lists them, the scopes left out because
 a run is in progress there, and any scope the model takes only in many small
-calls; each scope's own policy still sets what it reads, and Brain refuses the
-run if one was turned off or paused meanwhile. A Brain from before runs over
+calls; each scope's own policy still sets what it reads, and a scope turned off
+or paused meanwhile is skipped while the run goes on. A Brain from before runs over
 several scopes runs one scope at a time: hep then asks for `--scope` before
 anything is created. If every waiting scope is too large for the model, Brain
 refuses the run and hep asks you to choose another model.
