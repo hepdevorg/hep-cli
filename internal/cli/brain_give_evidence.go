@@ -139,10 +139,10 @@ func giveEvidenceRefusal(err error, env string) error {
 		return exit.New(exit.Usage, "Brain found something unsafe in the evidence, harness or model, and nothing "+
 			"was saved; remove it and give the evidence again")
 	case problem.Code == "invalid_transition":
-		// brains#103: one person gives at most 16 pieces for one text of an
-		// entry, and an entry takes 32 in all.
+		// brains#103: for one text of an entry, one person gives at most 16
+		// pieces, and all together at most 32.
 		return exit.New(exit.Conflict, "the entry doesn't wait any more, or these pieces would pass what Brain "+
-			"takes (16 from one person for one text of an entry, 32 in all), and nothing was saved")
+			"takes (16 from one person and 32 in all, for one text of an entry), and nothing was saved")
 	case problem.Code == "invalid_evidence":
 		refused := errBrainEvidence(problem)
 

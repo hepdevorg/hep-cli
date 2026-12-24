@@ -195,8 +195,8 @@ entry that waits, pipe `item_id`, the `revision` you read, `session_id`,
 current text has now; `--json` prints Brain's answer. Evidence is no use and no
 vote: people decide in the Brain console. Brain refuses a piece the entry
 already has or one that cites the entry itself (exit 2), an entry that no
-longer waits, more than 16 pieces from one person for one text of an entry or
-more than 32 in all (exit 4), and something unsafe in the
+longer waits, and more than 16 pieces from one person or 32 in all for one text
+of an entry (exit 4), and something unsafe in the
 evidence, harness or model (exit 2). An entry that's personal or that you
 can't read exits 3; so does a Brain that can't take evidence yet, since Brain
 answers both alike. A stopped Brain exits 6. When the answer is lost, give the

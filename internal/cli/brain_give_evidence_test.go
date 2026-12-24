@@ -80,7 +80,7 @@ func TestBrainGiveEvidenceRefusals(t *testing.T) {
 		{"older Brain 405", `{"status":405,"code":"not_found"}`, http.StatusMethodNotAllowed, exit.Blocked, "can't take evidence for a waiting entry yet"},
 		{
 			"no longer waits", `{"code":"invalid_transition","detail":"You gave 16 of 16."}`, http.StatusConflict,
-			exit.Conflict, "16 from one person for one text of an entry, 32 in all",
+			exit.Conflict, "16 from one person and 32 in all, for one text of an entry",
 		},
 		{"moved", `{"code":"stale_revision"}`, http.StatusConflict, exit.Conflict, "changed since you read it"},
 		{
