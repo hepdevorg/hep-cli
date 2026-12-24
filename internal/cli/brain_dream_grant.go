@@ -795,9 +795,11 @@ func (l *dreamLaunch) planLevel() error {
 	}
 
 	plan := estimate.Levels[l.options.level]
-	// A careful plan can check at least 0 entries with calls: it still runs.
-	// Only no entries and no calls is nothing to do.
-	if plan.Entries == 0 && plan.Calls == 0 || plan.MaxCalls < 1 || len(plan.Scopes) == 0 {
+	// A plan of only company entries, or a careful one of 0 entries with
+	// calls, still runs: only no entries, no company entries and no calls is
+	// nothing to do.
+	if plan.Entries == 0 && plan.companyToCheck() == 0 && plan.Calls == 0 || plan.MaxCalls < 1 ||
+		len(plan.Scopes) == 0 {
 		return l.nothingToPlan(plan)
 	}
 
@@ -955,9 +957,9 @@ func (l *dreamLaunch) summary() {
 	rows := [][2]string{{"Scope", l.options.scope}}
 
 	if plan := l.levelPlan; plan != nil {
-		checks := "checks at least " + dreamEntries(plan.Entries) + " that wait"
+		checks := plan.planned()
 		if l.options.recheck {
-			checks = "checks again at least " + dreamEntries(plan.Entries) + " checked longest ago"
+			checks = "checks again what was checked longest ago: " + checks
 		}
 
 		planned := fmt.Sprintf("%s calls, up to %s with the calls kept for a batch that must be split; about %s "+
@@ -968,7 +970,7 @@ func (l *dreamLaunch) summary() {
 		}
 
 		rows = append(rows,
-			[2]string{"Level", l.options.level + ": " + checks + ", one call at a time"},
+			[2]string{"Level", l.options.level + ", one call at a time: " + checks},
 			[2]string{"Plan", planned},
 		)
 

@@ -414,7 +414,7 @@ func printDreamQueue(w io.Writer, queue *dreamQueue) error {
 		}
 
 		fmt.Fprintf(w, "\n%s (%s)\n", terminalText(scope.Scope), state)
-		printDreamCounts(w, &scope.dreamCounts)
+		printDreamCounts(w, &scope.dreamCounts, scope.Scope != "/company")
 
 		for _, blocked := range scope.Blocked {
 			fmt.Fprintf(w, "  Not counted as waiting: %s\n", dreamBlockedText(blocked))
@@ -435,23 +435,48 @@ func printDreamQueue(w io.Writer, queue *dreamQueue) error {
 
 	if len(queue.Scopes) > 1 {
 		fmt.Fprintln(w, "\nIn all scopes that are on")
-		printDreamCounts(w, queue.Totals)
+		printDreamCounts(w, queue.Totals, false)
 	}
 
 	return nil
 }
 
-func printDreamCounts(w io.Writer, counts *dreamCounts) {
+// printDreamCounts writes a scope's or the totals' counts. A project's null
+// company count is one Brain doesn't track yet; the company itself, and the
+// totals, have none to compare (brains#98).
+func printDreamCounts(w io.Writer, counts *dreamCounts, project bool) {
 	fmt.Fprintf(w, "  Waiting: %s of %s shared entries (%s contested, %s changed, %s never checked; %s "+
 		"decisions, %s learnings)\n", grouped(counts.Waiting), grouped(counts.Eligible),
 		grouped(counts.Breakdown.Contested), grouped(counts.Breakdown.Changed),
 		grouped(counts.Breakdown.NeverChecked), grouped(counts.Kinds.Decisions), grouped(counts.Kinds.Learnings))
 
-	if counts.CompanyToCheck == nil {
-		fmt.Fprintln(w, "  Company entries to compare with the project: Brain doesn't track these yet")
-	} else {
+	switch {
+	case counts.CompanyToCheck != nil:
 		fmt.Fprintf(w, "  Company entries to compare with the project: %s\n", grouped(*counts.CompanyToCheck))
+	case project:
+		fmt.Fprintln(w, "  Company entries to compare with the project: Brain doesn't track these yet")
 	}
+}
+
+// companyToCheck is a plan's company entries to compare, 0 when Brain
+// doesn't say.
+func (p *dreamPlan) companyToCheck() int64 {
+	if p.CompanyToCheck == nil {
+		return 0
+	}
+
+	return *p.CompanyToCheck
+}
+
+// planned says what a plan sets out to check. A plan is a careful guess,
+// not a floor or a ceiling: a run may check more or fewer.
+func (p *dreamPlan) planned() string {
+	text := "plans to check " + dreamEntries(p.Entries)
+	if company := p.companyToCheck(); company > 0 {
+		text += " and compare " + dreamCompanyEntries(company) + " with the project"
+	}
+
+	return text + "; it may check more or fewer"
 }
 
 func dreamEntries(n int64) string {
@@ -507,7 +532,7 @@ func dreamNotCompared(plan *dreamPlan, queue *dreamQueue, model string) (lines [
 		lines = append(lines, fmt.Sprintf("After failed calls Brain plans carefully: %s only find out which "+
 			"entry they were about, and the plan supposes the model takes no larger batches. The run may check "+
 			"more.", dreamCalls(plan.ProbeCalls)))
-	case plan.Entries == 0 && plan.Calls > 0:
+	case plan.Entries == 0 && plan.companyToCheck() == 0 && plan.Calls > 0:
 		// After a failure whose cause is known: many small calls, none of
 		// them probes.
 		lines = append(lines, "After failed calls Brain plans carefully: the plan supposes the model takes no "+
@@ -515,7 +540,7 @@ func dreamNotCompared(plan *dreamPlan, queue *dreamQueue, model string) (lines [
 	}
 
 	if plan.LeftQueued > 0 {
-		lines = append(lines, "At most "+dreamEntries(plan.LeftQueued)+" stay queued for a later run.")
+		lines = append(lines, "About "+dreamEntries(plan.LeftQueued)+" stay queued for a later run.")
 	}
 
 	for _, left := range plan.LeftByScope {
@@ -690,13 +715,19 @@ func printDreamEstimate(
 	}
 
 	table := tabwriter.NewWriter(w, 0, 0, 2, ' ', tabwriter.AlignRight)
-	fmt.Fprintln(table, "Level\tEntries (at least)\tCalls\tUp to calls\tOutput tokens\tInput tokens (estimate)\t"+
-		"Left queued (at most)\t")
+	fmt.Fprintln(table, "Level\tEntries (planned)\tCompany entries\tCalls\tUp to calls\tOutput tokens\t"+
+		"Input tokens (estimate)\tLeft queued (about)\t")
 
 	for _, level := range levels {
 		plan := estimate.Levels[level]
-		fmt.Fprintf(table, "%s\t%s\t%s\t%s\t%s\t%s\t%s\t\n", level, grouped(plan.Entries), grouped(plan.Calls),
-			grouped(plan.MaxCalls), grouped(plan.MaxOutputTokens), grouped(plan.InputTokens),
+
+		company := "-"
+		if plan.CompanyToCheck != nil {
+			company = grouped(*plan.CompanyToCheck)
+		}
+
+		fmt.Fprintf(table, "%s\t%s\t%s\t%s\t%s\t%s\t%s\t%s\t\n", level, grouped(plan.Entries), company,
+			grouped(plan.Calls), grouped(plan.MaxCalls), grouped(plan.MaxOutputTokens), grouped(plan.InputTokens),
 			grouped(plan.LeftQueued))
 	}
 

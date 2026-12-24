@@ -72,6 +72,14 @@ type dreamSeriesScope struct {
 		Reason string            `json:"reason"`
 		Target dreamSeriesEntry  `json:"target"`
 		Other  *dreamSeriesEntry `json:"other"`
+		// Evidence is the passages it rests on (brains#98): Brain checked
+		// that the words are in the entry, not that they support it.
+		Evidence []struct {
+			Title    string `json:"title"`
+			Passage  string `json:"passage"`
+			Supports string `json:"supports"`
+			Hidden   bool   `json:"hidden"`
+		} `json:"evidence"`
 	} `json:"suggestions"`
 	Notes []struct {
 		Code  string `json:"code"`
@@ -318,8 +326,8 @@ func printDreamSeriesScope(w io.Writer, scope *dreamSeriesScope, one bool) {
 	}
 
 	// A level's last call may hold more than its target, so a run can check
-	// more than it planned: planned is a floor, never a ceiling.
-	fmt.Fprintf(w, "  %s  %s: checked %s (it set out to check at least %s) in %s, %s\n", terminalText(scope.Scope),
+	// more than it planned, or fewer: planned is neither floor nor ceiling.
+	fmt.Fprintf(w, "  %s  %s: checked %s (it set out to check %s) in %s, %s\n", terminalText(scope.Scope),
 		outcome, dreamEntries(scope.Entries), grouped(scope.Planned), dreamCalls(scope.Calls), suggestions)
 
 	if !one {
@@ -398,6 +406,25 @@ func printDreamSeriesScope(w io.Writer, scope *dreamSeriesScope, one bool) {
 
 		if suggestion.Reason != "" {
 			fmt.Fprintf(w, "      The model's reason: %s\n", terminalText(suggestion.Reason))
+		}
+
+		for _, piece := range suggestion.Evidence {
+			if piece.Hidden {
+				fmt.Fprintln(w, "      Quotes a passage you can't read.")
+
+				continue
+			}
+
+			fmt.Fprintf(w, "      Quotes %s: \"%s\"\n", terminalText(piece.Title), terminalText(piece.Passage))
+
+			if piece.Supports != "" {
+				fmt.Fprintf(w, "        The model's reading: %s\n", terminalText(piece.Supports))
+			}
+		}
+
+		if len(suggestion.Evidence) > 0 {
+			fmt.Fprintln(w, "      Brain checked that the quoted words are in the entry, not that they support "+
+				"the suggestion.")
 		}
 	}
 }

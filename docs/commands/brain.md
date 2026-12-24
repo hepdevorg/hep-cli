@@ -390,13 +390,14 @@ more other entries than one call holds), and which are too long for a model.
 Any workspace member can read it.
 
 `hep brain dream-estimate` shows, for each coverage level (`minimum`, `low`,
-`medium`, `high`, `maximum`), at least how many queued entries a run would
-check, its calls (and the most it may make, with the calls kept for splitting a
-batch), output tokens, an estimate of input tokens, and at most what stays
-queued. The entries are a floor: a level's last call may hold more, and after
-failed calls Brain plans carefully, so a plan can show few entries, or none,
-while some of its calls only find out which entry the failures were about; the
-run then checks as many as it can within its cap. Below the table, hep says
+`medium`, `high`, `maximum`), how many queued entries a run plans to check and
+how many company entries it plans to compare with the project, its calls (and
+the most it may make, with the calls kept for splitting a batch), output
+tokens, an estimate of input tokens, and about how many stay queued. A plan is
+a careful guess, not a promise: a level's last call may hold more, a lower cap
+or failed calls may check fewer, and after failed calls Brain plans carefully,
+so a plan can show few entries, or none, while some of its calls only find out
+which entry the failures were about. Below the table, hep says
 what each level doesn't compare: company decisions and learnings left out
 because dreaming is off or paused for the company, entries compared only with
 their nearest ones, pairs of new entries never compared, entries too long for
@@ -410,15 +411,16 @@ and admins can read it.
 `hep brain dream-series` lists runs of several calls in the scopes you can read
 (those in progress first; `--scope`, `--limit` and `--before` as for history),
 with each run's outcome, why it ended, its calls and output tokens, and what
-each scope checked, next to at least how many it set out to check (it can
-check more). Give a series ID, or `--operation` with the operation ID
+each scope checked, next to how many it set out to check (it can check more or
+fewer). Give a series ID, or `--operation` with the operation ID
 `dream-run` printed, to read one run whole: the pairs it compared, the entries
 it left out and why, the company entries it compared, those it didn't compare
 with the project (and why) and those that still wait, entries added while it
 ran, calls that published nothing, suggestions Brain didn't keep (because they
 quoted nothing their entries say, or questioned company guidance, which a
-project's run only compares with), and its suggestions. Suggestions are model
-output, not evidence.
+project's run only compares with), and its suggestions with the passages each
+quotes. Suggestions are model output, not evidence: Brain checked that the
+quoted words are in the entry, not that they support the suggestion.
 
 ### Runs on your own connection
 

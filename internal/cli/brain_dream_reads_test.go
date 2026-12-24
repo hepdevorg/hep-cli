@@ -250,7 +250,7 @@ func TestBrainDreamSeries(t *testing.T) {
 		"Why it ended: it ended before it was complete",
 		"Used 3 of 7 calls; at least 9,000 output tokens",
 		"/projects/checkout  partly done: some calls published, not the whole plan: checked 20 entries (it set " +
-			"out to check at least 40) in 3 calls, 1 suggestion",
+			"out to check 40) in 3 calls, 1 suggestion",
 		// Review of hep-cli#216: a running run hasn't ended.
 		"4 entries that waited when it started still wait.",
 		"4 entries that waited when it started still waited when it ended.",
@@ -340,7 +340,7 @@ func TestBrainDreamRunWithALevel(t *testing.T) {
 
 	summary := stderr[strings.Index(stderr, "Review your run"):strings.Index(stderr, `Type "start"`)]
 	for _, want := range []string{
-		"medium: checks at least 40 entries that wait, one call at a time",
+		"medium, one call at a time: plans to check 40 entries; it may check more or fewer",
 		"6 calls, up to 7 with the calls kept for a batch that must be split; about 120,000 input tokens",
 		"Not compared", "nearest entries only", "2 pairs of new entries are never compared",
 		"1 entry that needs more other entries than one call holds",
@@ -557,8 +557,10 @@ func TestBrainDreamIncompleteEstimateStopsTheRun(t *testing.T) {
 
 // brains#100: after failed calls a plan supposes the worst, so its entries
 // are a floor and can be 0 while its calls only find the cause. Such a run
-// still starts; a run can also check more than it planned.
-func TestBrainDreamPlansAreAFloor(t *testing.T) {
+// still starts; a run can also check more than it planned. Review of
+// hep-cli#221: a plan is a careful guess, neither floor nor ceiling, and a
+// plan of only company entries is no failure and runs.
+func TestBrainDreamPlansAreACarefulGuess(t *testing.T) {
 	t.Parallel()
 
 	probing := dreamPlanFixture{
@@ -573,17 +575,41 @@ func TestBrainDreamPlansAreAFloor(t *testing.T) {
 	setString(&d.start, "series")
 
 	out, _, code := d.run("", "brain", "dream-estimate", "--level", "low")
-	if code != 0 || !strings.Contains(out, "Entries (at least)") || !strings.Contains(out,
-		"After failed calls Brain plans carefully: 3 calls only find out which entry they were about") ||
-		!strings.Contains(out, "The run may check more.") {
+	if code != 0 || !strings.Contains(out, "Entries (planned)") || !strings.Contains(out, "Left queued (about)") ||
+		!strings.Contains(out, "After failed calls Brain plans carefully: 3 calls only find out which entry they "+
+			"were about") || !strings.Contains(out, "About 40 entries stay queued") || strings.Contains(out, "at least") {
 		t.Fatalf("estimate with probe calls = %d:\n%s", code, out)
 	}
 
 	_, stderr, code := d.launch("2\nstart\n", "--level", "low")
 	if code != 0 || d.creates.Load() != 1 || d.runs.Load() != 1 ||
-		!strings.Contains(stderr, "low: checks at least 0 entries that wait") ||
+		!strings.Contains(stderr, "low, one call at a time: plans to check 0 entries; it may check more or fewer") ||
 		strings.Contains(stderr, "nothing to check") {
 		t.Fatalf("run of probe calls = %d, %d grants: %s", code, d.creates.Load(), stderr)
+	}
+
+	// Only company entries to compare, no failure: no careful-plan line, and
+	// the company entries are what the calls are for.
+	company := strings.ReplaceAll(strings.ReplaceAll(estimate, `"probe_calls":3`, `"probe_calls":0`),
+		`"target":null,"entries":0,"company_to_check":null`, `"target":null,"entries":0,"company_to_check":12`)
+	d = newLevelFixture(t)
+	setString(&d.estimate, company)
+	setString(&d.start, "series")
+
+	_, stderr, code = d.launch("2\nstart\n", "--level", "low")
+	if code != 0 || d.runs.Load() != 1 || strings.Contains(stderr, "plans carefully") ||
+		!strings.Contains(stderr, "plans to check 0 entries and compare 12 company entries with the project") {
+		t.Fatalf("company-only run = %d, %d runs: %s", code, d.runs.Load(), stderr)
+	}
+
+	// With no calls either, a plan of company entries still runs.
+	d = newLevelFixture(t)
+	setString(&d.estimate, strings.NewReplacer(`"calls":3,"allowance":1`, `"calls":0,"allowance":1`,
+		`"max_calls":4`, `"max_calls":1`).Replace(company))
+	setString(&d.start, "series")
+
+	if _, stderr, code = d.launch("2\nstart\n", "--level", "low"); code != 0 || d.runs.Load() != 1 {
+		t.Fatalf("company-only run without calls = %d: %s", code, stderr)
 	}
 
 	// After a failure whose cause is known: 0 entries, small calls, no
@@ -607,8 +633,22 @@ func TestBrainDreamPlansAreAFloor(t *testing.T) {
 		`"planned":40,"entries":20`, `"planned":25,"entries":37`, 1)+`]}`)
 
 	out, _, code = d.run("", "brain", "dream-series")
-	if code != 0 || !strings.Contains(out, "checked 37 entries (it set out to check at least 25)") {
+	if code != 0 || !strings.Contains(out, "checked 37 entries (it set out to check 25)") {
 		t.Fatalf("series that checked more than planned = %d:\n%s", code, out)
+	}
+}
+
+// Review of hep-cli#221: the company scope has no company entries to
+// compare; a project without a count is one Brain doesn't track yet.
+func TestBrainDreamQueueCompanyScope(t *testing.T) {
+	t.Parallel()
+
+	d := newDreamFixture(t)
+	setString(&d.queue, strings.Replace(dreamQueueAnswer, `"scope":"/projects/checkout"`, `"scope":"/company"`, 1))
+
+	out, _, code := d.run("", "brain", "dream-queue")
+	if code != 0 || strings.Contains(out, "Company entries to compare") {
+		t.Fatalf("company scope = %d:\n%s", code, out)
 	}
 }
 
@@ -633,10 +673,13 @@ func TestBrainDreamSaysWhatCompanyGuidanceWasLeftOut(t *testing.T) {
 		t.Fatalf("run summary = %d: %s", code, stderr)
 	}
 
-	setString(&d.series, `{"series":[`+strings.Replace(dreamSeriesItem("complete", "", false),
+	setString(&d.series, `{"series":[`+strings.Replace(strings.Replace(dreamSeriesItem("complete", "", false),
 		`"added_since":2,`, `"added_since":2,"company_withheld":{},"not_related":{"company_entries":12,`+
 			`"embedding_model":"text-embedding-3-small","distance":0.55},"suggestions_left_out":3,`+
-			`"suggestions_about_guidance":1,"company_checked":30,"company_left":4,`, 1)+`]}`)
+			`"suggestions_about_guidance":1,"company_checked":30,"company_left":4,`, 1),
+		`"changed_since":false,"context":false}}]`, `"changed_since":false,"context":false},"evidence":[`+
+			`{"type":"entry","ref":"`+dreamRunID+`@1","title":"Retries","passage":"Retry three times \u001b[31m",`+
+			`"supports":"Both say retry."},{"hidden":true}]}]`, 1)+`]}`)
 
 	out, _, code = d.run("", "brain", "dream-series", dreamSeriesID)
 	for _, want := range []string{
@@ -648,10 +691,17 @@ func TestBrainDreamSaysWhatCompanyGuidanceWasLeftOut(t *testing.T) {
 		"Compared with 30 company entries.",
 		// The scope is partly done, not still running.
 		"4 company entries that waited when it started still waited when it ended.",
+		// What a suggestion rests on is shown where people review it.
+		`Quotes Retries: "Retry three times `, "The model's reading: Both say retry.",
+		"Quotes a passage you can't read.", "not that they support the suggestion",
 	} {
 		if code != 0 || !strings.Contains(out, want) {
 			t.Errorf("series lacks %q (%d):\n%s", want, code, out)
 		}
+	}
+
+	if strings.Contains(out, "\x1b") {
+		t.Errorf("a quoted passage reached the terminal unescaped: %q", out)
 	}
 }
 
