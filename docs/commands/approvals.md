@@ -33,6 +33,9 @@ hep approvals check --pr 12      # in the pull request's clone, at its head
 ```
 
 `--summary` is the required note about what changed in this revision (at most 8000 UTF-8 bytes).
+`capture` warns on standard error when the summary or rationale offers the reviewer several designs
+("I recommend A, or request changes for B"): an approval records only the one captured, so make each
+design an `--option`. The capture still completes.
 `--harness` identifies the submitting harness, such as `omp`: 2–40 lowercase ASCII letters,
 digits or dashes, starting and ending with a letter or digit. Approvals shows both in Activity.
 `propose` refuses older bundles missing either value; regenerate them with `capture` before submitting.
@@ -75,8 +78,23 @@ removes it. Mockups (`--mockup-before`, `--mockup-after`) are static directories
 `index.html` as their only HTML file, lowercase `html js mjs css woff2 png webp jpg svg json`
 files at paths of letters, digits, `.`, `_` and `-`, within the api's size caps.
 
-To ask reviewers to **choose a design**, replace `--after` and `--mockup-after` with
-`--options FILE`. Keep `--before` and optionally `--mockup-before` for the common starting point.
+To ask reviewers to **choose a design**, start each one with `--option` and its letter. The flags after
+it describe it: `--label` and `--after`, and optionally `--description` and `--mockup-after`. Keep
+`--before` and optionally `--mockup-before` for the common starting point:
+
+```sh
+hep approvals capture --id checkout-layout --title "Choose a checkout layout" \
+  --summary "Compare the space for each item" --harness omp --rationale "Reduce scrolling" \
+  --before http://127.0.0.1:4317/checkout --covered web --out ./layout-bundle \
+  --option A --label "Wide layout" --after http://127.0.0.1:4318/wide \
+  --option B --label "Compact layout" --after http://127.0.0.1:4318/compact \
+    --description "Recommended: one row per item" --mockup-after ./compact
+```
+
+The letters are the ones the console shows, so they go in order from A, up to F. In JSON the same
+options have the IDs `a` and `b`.
+
+To choose the IDs, name the designs in a file instead, with `--options FILE` in place of `--option`.
 For example, save this ordered JSON array as `checkout-options.json`:
 
 ```json
