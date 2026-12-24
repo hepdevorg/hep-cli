@@ -324,7 +324,8 @@ func planFile(
 
 		if managed {
 			value.Previous, value.Prune = prior.Previous, prior.Prune
-			if (!present || digest(current) != prior.Hash) && !force && !value.yields() {
+			if (!present || digest(current) != prior.Hash) && !force && !value.yields() &&
+				!movedMarketplace(path, value, after) {
 				// An edit to what hep writes now overwrites nothing.
 				desired, err := canonical(value, item.Value)
 				if !present || err != nil || !bytes.Equal(desired, current) {
@@ -414,19 +415,21 @@ func restoreValue(path string, value ValueRecord, content []byte, force bool, fo
 			return content, nil
 		}
 
-		if !force {
+		if !force && !movedMarketplace(path, value, content) {
 			*found = append(*found, describe(path, value)+" (removed)")
 
 			return content, nil
 		}
-	} else if digest(current) != value.Hash && !force {
+	} else if digest(current) != value.Hash && !force && !movedMarketplace(path, value, content) {
 		*found = append(*found, describe(path, value)+" (edited)")
 
 		return content, nil
 	}
 
 	if value.Previous != nil {
-		content, err = setValue(value, content, []byte(*value.Previous))
+		if content, err = setValue(value, content, []byte(*value.Previous)); err == nil {
+			content, err = currentMarketplace(path, content)
+		}
 	} else {
 		content, err = deleteValue(value, content)
 	}
@@ -539,6 +542,10 @@ func removal(path string, record *FileRecord, force bool, found *conflicts) (*Ch
 		if err != nil {
 			return nil, err
 		}
+	}
+
+	if backup, err = currentMarketplace(path, backup); err != nil {
+		return nil, err
 	}
 
 	hasBackup := backupInfo != nil

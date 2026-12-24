@@ -208,7 +208,7 @@ func TestClaudeInstallSetsUpModelsAndPlugin(t *testing.T) {
 	}
 
 	wantMarketplace := map[string]any{
-		"source": map[string]any{"source": "github", "repo": "hepdevorg/hep-plugin"}, "autoUpdate": true,
+		"source": map[string]any{"source": "github", "repo": "hepdevorg/hep-plugins"}, "autoUpdate": true,
 	}
 	if !reflect.DeepEqual(settings.Marketplaces["hepos"], wantMarketplace) {
 		t.Errorf("extraKnownMarketplaces.hepos = %v, want %v", settings.Marketplaces["hepos"], wantMarketplace)
@@ -258,9 +258,9 @@ func (f *fixture) actAsClaude(added bool) {
 		}
 
 		switch command := strings.Join(args, " "); {
-		case command == "plugin marketplace add hepdevorg/hep-plugin":
+		case command == "plugin marketplace add hepdevorg/hep-plugins":
 			added = true
-			body, err = edit.JSONSet(body, []byte(`{"source":{"source":"github","repo":"hepdevorg/hep-plugin"}}`),
+			body, err = edit.JSONSet(body, []byte(`{"source":{"source":"github","repo":"hepdevorg/hep-plugins"}}`),
 				"extraKnownMarketplaces", "hepos")
 		case command == "plugin marketplace remove hepos":
 			added = false
@@ -308,7 +308,7 @@ func TestClaudePluginRegisteredBeforeSettings(t *testing.T) {
 	}
 
 	want := []string{
-		"claude plugin marketplace add hepdevorg/hep-plugin", "claude plugin install hep-qa@hepos --scope user",
+		"claude plugin marketplace add hepdevorg/hep-plugins", "claude plugin install hep-qa@hepos --scope user",
 	}
 	if !reflect.DeepEqual(*f.ran, want) {
 		t.Fatalf("claude ran %q, want %q", *f.ran, want)
@@ -356,7 +356,7 @@ func TestClaudeUninstallKeepsPluginHepDidNotAdd(t *testing.T) {
 	f.models = claudeModelList
 	f.actAsClaude(true)
 	f.write(claudeSettingsFile, `{"extraKnownMarketplaces": {"hepos": {"source": {"source": "github", "repo": `+
-		`"hepdevorg/hep-plugin"}}}, "enabledPlugins": {"hep-qa@hepos": true}}`+"\n")
+		`"hepdevorg/hep-plugins"}}}, "enabledPlugins": {"hep-qa@hepos": true}}`+"\n")
 
 	if _, stderr, code := f.run(testKey, "install", "gateway", "--auth", "key", "--key-stdin", "--yes",
 		"--harness", "claude-code"); code != 0 {
@@ -420,7 +420,7 @@ func TestClaudeUninstallKeepsKnownMarketplace(t *testing.T) {
 	f.models = claudeModelList
 	f.actAsClaude(true)
 	f.write(".claude/plugins/known_marketplaces.json", `{"hepos": {"source": {"source": "github", "repo": `+
-		`"hepdevorg/hep-plugin"}, "installLocation": "/x"}}`+"\n")
+		`"hepdevorg/hep-plugins"}, "installLocation": "/x"}}`+"\n")
 
 	if _, stderr, code := f.run(testKey, "install", "gateway", "--auth", "key", "--key-stdin", "--yes",
 		"--harness", "claude-code"); code != 0 {
