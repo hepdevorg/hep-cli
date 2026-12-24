@@ -32,8 +32,9 @@ type Profile struct {
 	// Console is the Gateway console origin.
 	Console string
 	// Hepm is hepos MCP Gateway's data origin (third-party MCP servers),
-	// whose MCP endpoint is its root.
-	Hepm string
+	// whose MCP endpoint is its root, and HepmConsole its console's origin,
+	// where people connect servers and ask for them.
+	Hepm, HepmConsole string
 	// Registry is hepos Registry's API origin (approved agents and skills).
 	Registry string
 	// RegistryGit is the Registry's git origin, which serves approved
@@ -100,6 +101,7 @@ var profiles = map[string]Profile{
 		FlowsHooks:       "https://gw.flows." + qaDomain,
 		Console:          "https://app.llm." + qaDomain,
 		Hepm:             "https://gw.mcp." + qaDomain,
+		HepmConsole:      "https://app.mcp." + qaDomain,
 		Registry:         "https://api.registry." + qaDomain,
 		RegistryGit:      "https://git.registry." + qaDomain,
 		RegistryConsole:  "https://app.registry." + qaDomain,
@@ -127,6 +129,7 @@ var profiles = map[string]Profile{
 		FlowsHooks:       "https://gw.flows.hep.dev",
 		Console:          "https://app.llm.hep.dev",
 		Hepm:             "https://gw.mcp.hep.dev",
+		HepmConsole:      "https://app.mcp.hep.dev",
 		Registry:         "https://api.registry.hep.dev",
 		RegistryGit:      "https://git.registry.hep.dev",
 		RegistryConsole:  "https://app.registry.hep.dev",

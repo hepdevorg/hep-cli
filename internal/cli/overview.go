@@ -66,6 +66,7 @@ type overviewReport struct {
 	Brain     overviewBrain      `json:"brain"`
 	Todo      overviewTodo       `json:"todo"`
 	Registry  overviewRegistry   `json:"registry"`
+	MCP       overviewMCP        `json:"mcp"`
 	// noWorkspace is a sign-in without a workspace, which no product serves.
 	noWorkspace bool
 }
@@ -154,14 +155,26 @@ type overviewRegistry struct {
 	URL  string `json:"url,omitempty"`
 }
 
+// overviewMCP counts the MCP servers the workspace offers that work for the
+// person, and those that wait for them.
+type overviewMCP struct {
+	State     string `json:"state"`
+	Connected *int   `json:"connected,omitempty"`
+	NeedsYou  *int   `json:"needs_you,omitempty"`
+	// More is whether there may be more of either.
+	More *bool  `json:"more,omitempty"`
+	URL  string `json:"url,omitempty"`
+}
+
 func overviewCommand(env *Env) *cobra.Command {
 	var envName, project string
 
 	command := &cobra.Command{
 		Use:   "overview",
-		Short: "Show your spending, waiting approvals, Brain, Todo decisions and Registry at a glance",
+		Short: "Show your spending, waiting approvals, Brain, Todo decisions, Registry and MCP at a glance",
 		Long: "Show your own hepos Gateway spending, the approvals waiting for you, Brain, the open Todo " +
-			"decisions of your workspace, and how many skills and subagents it approved. hep reads them at the same time and gives each 4 seconds; one that is " +
+			"decisions of your workspace, how many skills and subagents it approved, and which MCP servers wait " +
+			"for you. hep reads them at the same time and gives each 4 seconds; one that is " +
 			"slow, signed out or missing says so and does not hold back the others. It changes nothing and never " +
 			"starts a sign-in. It uses hep's sign-in (`hep login`) only, never a scoped key. " +
 			"--project defaults to the project of the checkout's .brain.yaml.",
@@ -234,8 +247,8 @@ func runOverview(ctx context.Context, env *Env, cmd *cobra.Command, envName, pro
 }
 
 func (r *overviewReport) setState(state string) {
-	r.Spending.State, r.Approvals.State, r.Brain.State, r.Todo.State, r.Registry.State =
-		state, state, state, state, state
+	r.Spending.State, r.Approvals.State, r.Brain.State, r.Todo.State, r.Registry.State, r.MCP.State =
+		state, state, state, state, state, state
 }
 
 func (r *overviewReport) setLinks(profile gateway.Profile, workspace string) {
@@ -249,6 +262,7 @@ func (r *overviewReport) setLinks(profile gateway.Profile, workspace string) {
 	r.Brain.URL = profile.BrainConsole + "/brain"
 	r.Todo.URL = profile.TodoConsole + "/inbox"
 	r.Registry.URL = profile.RegistryConsole + "/skills?state=approved"
+	r.MCP.URL = mcpConsolePage(profile, workspace)
 }
 
 // overviewSignIn is hep's stored sign-in as read.
@@ -276,7 +290,7 @@ func (o *overviewRun) gather(ctx context.Context, cmd *cobra.Command, report *ov
 	defer settle(&readers, limit/8)
 
 	sections := [...]func(context.Context) func(*overviewReport){
-		o.spending, o.approvals, o.brain, o.todo, o.registry,
+		o.spending, o.approvals, o.brain, o.todo, o.registry, o.mcp,
 	}
 	answers := make(chan func(*overviewReport), len(sections))
 	waiting := 0
@@ -453,6 +467,10 @@ func overviewStatus(err error) int {
 	}
 
 	if refused, ok := errors.AsType[*registry.CountRefused](err); ok {
+		return refused.Status
+	}
+
+	if refused, ok := errors.AsType[*gateway.ServersRefused](err); ok {
 		return refused.Status
 	}
 
@@ -843,8 +861,39 @@ func (o *overviewRun) registry(ctx context.Context) func(*overviewReport) {
 	return func(report *overviewReport) { report.Registry = out }
 }
 
+// mcp counts the servers the workspace offers, in one read.
+func (o *overviewRun) mcp(ctx context.Context) func(*overviewReport) {
+	out, err := overviewRead(ctx, o, gateway.AudienceHepm, func(token string) (overviewMCP, error) {
+		page, err := o.service.Servers(ctx, o.profile, o.session, token, gateway.ServerSearch{
+			Limit: mcpListMax, Workspace: true,
+		})
+		if err != nil {
+			return overviewMCP{}, err
+		}
+
+		connected, needsYou := 0, 0
+
+		for i := range page.Servers {
+			switch server := &page.Servers[i]; {
+			case server.State == mcpConnected:
+				connected++
+			case mcpNeedsYou(server):
+				needsYou++
+			}
+		}
+
+		return overviewMCP{Connected: &connected, NeedsYou: &needsYou, More: new(page.NextCursor != "")}, nil
+	})
+	out.State = overviewState(err)
+
+	return func(report *overviewReport) { report.MCP = out }
+}
+
 // overviewText makes a name or title somebody else wrote one short line.
-func overviewText(text string) string {
+func overviewText(text string) string { return clippedLine(text, overviewTitle) }
+
+// clippedLine makes text somebody else wrote one line of at most limit bytes.
+func clippedLine(text string, limit int) string {
 	text = strings.Map(func(r rune) rune {
 		switch {
 		case unicode.IsSpace(r):
@@ -856,5 +905,5 @@ func overviewText(text string) string {
 		}
 	}, text)
 
-	return strings.TrimSpace(gateway.Clean(text, overviewTitle))
+	return strings.TrimSpace(gateway.Clean(text, limit))
 }
