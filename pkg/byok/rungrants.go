@@ -82,6 +82,9 @@ type Model struct {
 	Slug              string `json:"slug"`
 	DisplayName       string `json:"display_name"`
 	RunGrantAvailable bool   `json:"run_grant_available"`
+	// MaxOutputTokens is the most output tokens a run grant call for this
+	// model can ask for; nil when unknown.
+	MaxOutputTokens *int64 `json:"max_output_tokens"`
 }
 
 // ConnectionModels lists the models the caller's own connection serves.
