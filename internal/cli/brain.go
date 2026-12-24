@@ -366,6 +366,13 @@ func brainError(err error, envName string) error {
 		return exit.New(exit.Conflict, "Brain needs to know which revision you read before changing that entry, "+
 			"and nothing was saved; read it again first")
 	case http.StatusUnprocessableEntity:
+		if problem.Code == "evidence_required" {
+			// A key or an agent changing mandatory guidance directly: Brain
+			// takes that only as a proposal with evidence.
+			return exit.New(exit.Usage, "Brain takes changes to mandatory guidance from a key or an agent only "+
+				"as a proposal with evidence, and nothing was saved; use `hep brain propose --stdin`")
+		}
+
 		if problem.Code == "idempotency_key_reused" {
 			return exit.New(exit.Conflict, "Brain already used this idempotency key for a different request")
 		}

@@ -2,6 +2,7 @@ package cli_test
 
 import (
 	"fmt"
+	"io"
 	"net/http"
 	"strings"
 	"sync/atomic"
@@ -117,8 +118,21 @@ func TestBrainProposeRefusals(t *testing.T) {
 			[]string{
 				"A change to /company/learnings/amounts.md was rejected by a workspace owner on 2026-12-22, " +
 					"saying: Keep it advisory. Read it with `hep brain proposals show " + proposeID + "`.",
-				"Nothing was saved", "new since the rejection", "Otherwise leave it.",
+				"Nothing was saved", "new since the rejection",
+				// brains#91 bc47eb0: new to the entry and to every rejected request like it.
+				"not cited for the entry or for any rejected request like this one, and not the entry itself",
+				"Otherwise leave it.",
 			},
+		},
+		{
+			// brains#91 bc47eb0: the same author's request for this version still waits.
+			"already asked", `{"code":"exists"}`, http.StatusConflict, exit.Conflict,
+			[]string{"you already asked for such a change", "nothing new was saved", "hep brain proposals list"},
+		},
+		{
+			"evidence required", `{"code":"evidence_required","problems":[{"field":"evidence"}]}`,
+			http.StatusUnprocessableEntity, exit.Usage,
+			[]string{"Brain needs evidence for this proposal (evidence)", "nothing was saved"},
 		},
 		{
 			"not found", `{"code":"not_found"}`, http.StatusNotFound, exit.NotFound,
@@ -166,6 +180,31 @@ func TestBrainProposeRefusals(t *testing.T) {
 				t.Errorf("stderr offers an undo or doubles a full stop: %s", stderr)
 			}
 		})
+	}
+}
+
+// Brain's evidence-required change: a key or an agent writing mandatory
+// guidance directly is refused with evidence_required and no problems; hep
+// points at propose instead of blaming the Markdown.
+func TestBrainWriteOfMandatoryGuidanceNeedsAProposal(t *testing.T) {
+	t.Parallel()
+
+	env := brainFixture(t, func(w http.ResponseWriter, r *http.Request) {
+		if _, err := io.ReadAll(r.Body); err != nil {
+			t.Error(err)
+		}
+
+		w.Header().Set("Content-Type", "application/problem+json")
+		w.WriteHeader(http.StatusUnprocessableEntity)
+		fmt.Fprint(w, `{"code":"evidence_required","detail":"Use POST /v1/proposals."}`)
+	})
+
+	_, stderr := brainExecute(t, env, "rule", exit.Usage, "write", "/company/learnings/amounts.md", "--if-match",
+		`"4"`)
+	if !strings.Contains(stderr, "only as a proposal with evidence") || !strings.Contains(stderr,
+		"hep brain propose --stdin") || strings.Contains(stderr, "frontmatter") ||
+		strings.Contains(stderr, "POST /v1/proposals") {
+		t.Errorf("stderr: %s", stderr)
 	}
 }
 

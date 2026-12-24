@@ -359,6 +359,10 @@ func errBrainEvidence(problem *brainclient.Problem) error {
 const (
 	brainRejectionNews = "Send it again only with evidence that is new since the rejection: dated after it " +
 		"in at, not cited for it before, and saying why it should come back."
+	// brainProposalRejectionNews is stricter (brains#91 bc47eb0): the evidence
+	// must be new to the entry and to every rejected request like it.
+	brainProposalRejectionNews = "Ask again only with evidence that is new since the rejection: dated after it in " +
+		"at, not cited for the entry or for any rejected request like this one, and not the entry itself."
 	brainRejectionUndo  = " Otherwise leave it, or ask an owner or admin to undo the rejection."
 	brainRejectionLeave = " Otherwise leave it."
 )
@@ -414,8 +418,12 @@ func errBrainRejected(rejected *brainclient.Rejection, proposal bool) error {
 		next = brainRejectionLeave
 	}
 
-	return exit.New(exit.Conflict, describeBrainRejection(rejected, proposal)+" Nothing was saved. "+
-		brainRejectionNews+next)
+	news := brainRejectionNews
+	if proposal {
+		news = brainProposalRejectionNews
+	}
+
+	return exit.New(exit.Conflict, describeBrainRejection(rejected, proposal)+" Nothing was saved. "+news+next)
 }
 
 func truncateUTF8(text string, limit int) string {

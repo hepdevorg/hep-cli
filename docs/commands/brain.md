@@ -365,7 +365,12 @@ request, and prints it if the answer is lost so you can retry with it. The
 proposal waits for people to decide in the console, so hep exits 7 with its ID;
 `--json` prints Brain's answer. If a workspace owner or admin already turned
 down the same kind of change to that entry, Brain refuses it (exit 4) unless
-your evidence is new since then, and hep says who, when and why. An entry that
+your evidence is new to the entry and to every rejected request like it (the
+entry itself doesn't count), and hep says who, when and why. If you already
+asked for the same change to this version of the entry and it still waits,
+Brain refuses it too (exit 4); find it with `hep brain proposals list`. A key
+or an agent that changes mandatory guidance with `write`, `edit` or a delete
+is told to propose it instead (exit 2). An entry that
 doesn't exist or that you can't read exits 3; one that isn't in force exits 4
 (a withdrawn or suspended rule needs `restore`). A Brain without proposals
 exits 6; use `edit` or `write --if-match` there.
