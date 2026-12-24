@@ -376,6 +376,7 @@ hep brain dream-queue
 hep brain dream-estimate --scope /projects/checkout --model openai/gpt-5.5
 hep brain dream-series
 hep brain dream-series SERIES_ID
+hep brain dream-defaults
 ```
 
 Reading these stores nothing, starts nothing and spends nothing. Each needs your
@@ -387,7 +388,8 @@ changed since their last check, or never checked. It names where the next run
 would start, and says which entries aren't counted as waiting because no run
 can check them as they are (they need an entry the scope's runs can't read, or
 more other entries than one call holds), and which are too long for a model.
-Any workspace member can read it.
+Where a run is in progress, it names the run's `hep brain dream-series`
+command. Any workspace member can read it.
 
 `hep brain dream-estimate` shows, for each coverage level (`minimum`, `low`,
 `medium`, `high`, `maximum`), how many queued entries a run plans to check and
@@ -409,9 +411,14 @@ their nearest ones, pairs of new entries never compared, entries too long for
 the `--model` you name, entries no run can check, a level that needs more calls
 than one run may make, and a plan that may take more calls than it shows (a
 Brain that doesn't tell this gets a line saying so; `dream-run --level` then
-doesn't start). `--scope` plans one scope, `--level` shows one level, and
-`--recheck` plans the entries checked longest ago, when nothing waits. Owners
-and admins can read it.
+doesn't start). Without `--scope`, a level plans every scope you can read,
+each getting its planned calls before any gets more; hep names the scopes left
+out because a run is in progress there. For a scope the `--model` answers only
+a few entries at a time, hep says how many it answered at once and the calls
+finishing the scope takes at least (starting a run with that shown allows those
+small calls), or that no run on that model takes the scope at all. `--scope`
+plans one scope, `--level` shows one level, and `--recheck` plans the entries
+checked longest ago, when nothing waits. Owners and admins can read it.
 
 `hep brain dream-series` lists runs of several calls in the scopes you can read
 (those in progress first; `--scope`, `--limit` and `--before` as for history),
@@ -425,7 +432,17 @@ ran, calls that published nothing, suggestions Brain didn't keep (because they
 quoted nothing their entries say, or questioned company guidance, which a
 project's run only compares with), and its suggestions with the passages each
 quotes. Suggestions are model output, not evidence: Brain checked that the
-quoted words are in the entry, not that they support the suggestion.
+quoted words are in the entry, not that they support the suggestion. In a run
+over several scopes, each scope says why it ended when it ended before the
+others, such as its starter no longer being able to read it, or a model that
+answers so few entries at once that the scope would take more than three full
+runs.
+
+`hep brain dream-defaults` shows the workspace's usual coverage level and the
+model you last used on each of your connections; owners and admins change the
+level with `hep brain dream-defaults --level LEVEL`. It only preselects a level
+in the Brain console and starts nothing. If someone changed it after hep read
+it, nothing changes and hep says so.
 
 ### Runs on your own connection
 
@@ -433,7 +450,9 @@ quoted words are in the entry, not that they support the suggestion.
 hep brain dream-run --scope /projects/checkout
 hep brain dream-run --scope /company --connection ID --model openai/gpt-5.5 --max-calls 4 --max-output-tokens 16384
 hep brain dream-run --scope /projects/checkout --level medium
+hep brain dream-run --level medium
 hep brain dream-stop RUN --scope /projects/checkout
+hep brain dream-stop RUN
 ```
 
 An owner or admin can run dreaming once on one of their own personal
@@ -470,6 +489,16 @@ checked stays checked however the run ends. `--recheck` checks again what was
 checked longest ago, when nothing waits. A started run also prints its series
 ID, and `hep brain dream-series` to follow it.
 
+`hep brain dream-run --level LEVEL` without `--scope` runs over every scope the
+estimate plans at that level, on one permission and one cap: the scopes take
+turns, one call at a time. The summary lists them, the scopes left out because
+a run is in progress there, and any scope the model takes only in many small
+calls; each scope's own policy still sets what it reads, and Brain refuses the
+run if one was turned off or paused meanwhile. A Brain from before runs over
+several scopes runs one scope at a time: hep then asks for `--scope` before
+anything is created. If every waiting scope is too large for the model, Brain
+refuses the run and hep asks you to choose another model.
+
 The run can't start while the hepos request fee is unknown, while the
 workspace has charges hepos couldn't price (Gateway then refuses every call,
 even at a $0 fee), or when the fee is not zero and the workspace's credits are
@@ -489,7 +518,8 @@ environment; Brain gives the run its own `run_id` once it starts.
 
 `hep brain dream-stop RUN --scope SCOPE` stops a queued or running run you
 started (`RUN` is the operation ID `dream-run` printed, or the `run_id` from
-`dream-history`). Brain makes no further calls; a call already sent is paid
+`dream-history`). For a run over several scopes, leave out `--scope`: `RUN` is
+then the operation ID `dream-run` printed. Brain makes no further calls; a call already sent is paid
 for, so it finishes, and its suggestions are published unless something changed
 meanwhile, such as the entries or the scope's settings. hep says whether the run
 stopped, is stopping (a call in flight finishes first) or had already ended.

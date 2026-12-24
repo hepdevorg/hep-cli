@@ -18,14 +18,22 @@ import (
 // dreamSeriesRun is a run of several calls as dream-series lists it.
 type dreamSeriesRun struct {
 	SeriesID    string `json:"series_id"`
-	Level       string `json:"level"`
-	Recheck     bool   `json:"recheck"`
-	StartedAt   string `json:"started_at"`
-	Outcome     string `json:"outcome"`
-	Stopping    bool   `json:"stopping"`
-	EndedReason string `json:"ended_reason"`
-	Model       string `json:"model"`
-	Cap         *struct {
+	OperationID string `json:"operation_id"`
+	Kind        string `json:"kind"`
+	Initiator   struct {
+		ID string `json:"id"`
+	} `json:"initiator"`
+	Provider        string `json:"provider"`
+	ConnectionLabel string `json:"connection_label"`
+	GrantID         string `json:"grant_id"`
+	Level           string `json:"level"`
+	Recheck         bool   `json:"recheck"`
+	StartedAt       string `json:"started_at"`
+	Outcome         string `json:"outcome"`
+	Stopping        bool   `json:"stopping"`
+	EndedReason     string `json:"ended_reason"`
+	Model           string `json:"model"`
+	Cap             *struct {
 		Calls        int64 `json:"calls"`
 		OutputTokens int64 `json:"output_tokens"`
 	} `json:"cap"`
@@ -39,9 +47,14 @@ type dreamSeriesRun struct {
 }
 
 type dreamSeriesScope struct {
-	Scope           string          `json:"scope"`
-	Outcome         string          `json:"outcome"`
-	SkipReason      string          `json:"skip_reason"`
+	Scope      string `json:"scope"`
+	Outcome    string `json:"outcome"`
+	SkipReason string `json:"skip_reason"`
+	// EndedReason is why this scope ended before it was done, in a run over
+	// several scopes that went on in the others (brains#101); EntriesAtOnce
+	// goes with model_too_small (brains#104).
+	EndedReason     string          `json:"ended_reason"`
+	EntriesAtOnce   *int64          `json:"entries_at_once"`
 	Planned         int64           `json:"planned"`
 	Entries         int64           `json:"entries"`
 	Strategy        string          `json:"strategy"`
@@ -326,8 +339,15 @@ func printDreamSeriesRun(w io.Writer, run *dreamSeriesRun, one bool) {
 
 func printDreamSeriesScope(w io.Writer, scope *dreamSeriesScope, one bool) {
 	outcome := dreamWord(dreamScopeOutcomes, scope.Outcome, "unknown outcome")
-	if scope.Outcome == "skipped" && scope.SkipReason != "" {
+
+	switch {
+	case scope.Outcome == "skipped" && scope.SkipReason != "":
 		outcome += ": " + dreamWord(dreamSkipReasons, scope.SkipReason, "Brain passed over it")
+	case scope.EndedReason == "model_too_small" && scope.EntriesAtOnce != nil:
+		outcome += ": the model answered at most " + dreamEntries(*scope.EntriesAtOnce) + " at once, so this " +
+			"scope would take more than three full runs"
+	case scope.EndedReason != "":
+		outcome += ": " + dreamWord(dreamEndedReasons, scope.EndedReason, "it ended before it was done")
 	}
 
 	suggestions := grouped(scope.SuggestionCount) + " suggestions"
@@ -483,6 +503,7 @@ var dreamSkipReasons = map[string]string{
 	"policy_off":        "dreaming is off there",
 	"policy_paused":     "dreaming is paused there",
 	"opt_in_invalid":    "the person who allowed these runs there is no longer an owner or admin",
+	"access_lost":       "its starter can no longer read it",
 }
 
 var dreamEndedReasons = map[string]string{
@@ -497,11 +518,14 @@ var dreamEndedReasons = map[string]string{
 	"pilot_stopped":           "hepos Brain was stopped",
 	"start_failed":            "it couldn't start",
 	"nothing_new":             "there was nothing new to check",
-	"worker_lost":             "Brain lost track of a call",
-	"answer_cut_off":          "an answer was cut off",
-	"answer_timed_out":        "an answer timed out",
-	"batch_too_large":         "a batch was too large for the model",
-	"model_refused":           "the model refused",
+	"worker_lost":             "Brain lost track of a call, or couldn't record its answer",
+	"access_lost":             "its starter can no longer read the scope",
+	"model_too_small": "the model answers so few entries at once that the scope would take more than three full " +
+		"runs",
+	"answer_cut_off":   "an answer was cut off",
+	"answer_timed_out": "an answer timed out",
+	"batch_too_large":  "a batch was too large for the model",
+	"model_refused":    "the model refused",
 	"only_set_aside": "only entries it set aside were left: too long for the model, changed during a call, " +
 		"or holding what Brain doesn't send",
 	"starter_lost":       "its starter lost access or is no longer an owner or admin",

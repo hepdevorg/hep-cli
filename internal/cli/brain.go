@@ -88,6 +88,7 @@ func brainCommand(env *Env) *cobra.Command {
 		c.dreamEstimateCommand(),
 		c.dreamRun(),
 		c.dreamSeriesCommand(),
+		c.dreamDefaultsCommand(),
 		c.dreamStop(),
 		c.dream("dream-review", "Review one suggestion from a dream run"),
 		c.promote(),

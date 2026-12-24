@@ -67,6 +67,9 @@ type dreamQueueScope struct {
 	Blocked        []dreamBlocked    `json:"blocked"`
 	LastCheckedAt  *string           `json:"last_checked_at"`
 	SetAsideModels []dreamModelCount `json:"set_aside_models"`
+	// RunningSeriesID is the run of several calls in progress there
+	// (brains#101).
+	RunningSeriesID *string `json:"running_series_id"`
 }
 
 // dreamQueue is Brain's answer to dream-queue: what waits in the scopes the
@@ -88,6 +91,9 @@ type dreamPlanScope struct {
 	// send to the model as guidance, as the company is now (brains#98); nil
 	// from a Brain without it.
 	ContextEntriesAtMost *int64 `json:"context_entries_at_most"`
+	// ModelLimit: the requested model takes this scope only in many small
+	// calls (brains#104).
+	ModelLimit *dreamModelSize `json:"model_limit"`
 }
 
 // companyText says what company decisions and learnings may go to the model
@@ -147,6 +153,8 @@ type dreamPlan struct {
 		Scope    string          `json:"scope"`
 		Left     int64           `json:"left"`
 		SetAside []dreamSetAside `json:"set_aside"`
+		// ModelTooSmall: no run on the requested model takes this scope.
+		ModelTooSmall *dreamModelSize `json:"model_too_small"`
 	} `json:"left_by_scope"`
 	CoversPlan bool `json:"covers_plan"`
 	// ProbeCalls are calls that only find out which entry earlier failed
@@ -161,6 +169,66 @@ type dreamPlan struct {
 type dreamEstimate struct {
 	Levels          map[string]*dreamPlan `json:"levels"`
 	CompanyWithheld *dreamWithheld        `json:"company_withheld"`
+	// PassedOver is nil from a Brain before runs over several scopes
+	// (brains#101).
+	PassedOver *dreamPassedOver `json:"passed_over"`
+}
+
+// dreamPassedOver are scopes every level leaves out, because a run is in
+// progress there.
+type dreamPassedOver []struct {
+	Scope  string `json:"scope"`
+	Reason string `json:"reason"`
+}
+
+func (p *dreamPassedOver) lines() []string {
+	if p == nil {
+		return nil
+	}
+
+	lines := make([]string, 0, len(*p))
+
+	for _, passed := range *p {
+		why := "Brain left it out"
+		if passed.Reason == "in_progress" {
+			why = "a run is in progress there"
+		}
+
+		lines = append(lines, terminalText(passed.Scope)+": "+why+".")
+	}
+
+	return lines
+}
+
+// dreamModelSize is how a model fared with a scope (brains#104): the most
+// entries it answered in one call, not an exact limit.
+type dreamModelSize struct {
+	EntriesAtOnce int64  `json:"entries_at_once"`
+	CallsAtLeast  *int64 `json:"calls_at_least"`
+}
+
+func (s *dreamModelSize) text(model string) string {
+	calls := "it can't take two entries at once"
+	if s.CallsAtLeast != nil {
+		calls = "finishing it takes at least " + dreamCalls(*s.CallsAtLeast)
+	}
+
+	return terminalText(model) + " answered at most " + dreamEntries(s.EntriesAtOnce) + " at once; " + calls
+}
+
+// modelLimits are the scopes the model takes only in many small calls;
+// starting the run with them shown is the permission to make them.
+func (p *dreamPlan) modelLimits(model string) []string {
+	var lines []string
+
+	for _, scope := range p.Scopes {
+		if scope.ModelLimit != nil {
+			lines = append(lines, terminalText(scope.Scope)+": many small calls: "+scope.ModelLimit.text(model)+
+				". Starting the run allows them.")
+		}
+	}
+
+	return lines
 }
 
 // dreamWithheld is brains#98's company guidance left out of a project's
@@ -472,6 +540,10 @@ func printDreamQueue(w io.Writer, queue *dreamQueue) error {
 		}
 
 		fmt.Fprintf(w, "  Last checked: %s\n", last)
+
+		if id := scope.RunningSeriesID; id != nil && brainclient.ValidID(*id) {
+			fmt.Fprintf(w, "  A run is in progress here: `hep brain dream-series %s`\n", *id)
+		}
 	}
 
 	if len(queue.Scopes) > 1 {
@@ -588,6 +660,11 @@ func dreamNotCompared(plan *dreamPlan, queue *dreamQueue, model string) (lines [
 		if len(left.SetAside) > 0 {
 			lines = append(lines, fmt.Sprintf("%s: %s of them are too long to check on %s; another model can "+
 				"check them.", terminalText(left.Scope), grouped(int64(len(left.SetAside))), terminalText(model)))
+		}
+
+		if left.ModelTooSmall != nil {
+			lines = append(lines, terminalText(left.Scope)+": no run on this model takes it: "+
+				left.ModelTooSmall.text(model)+". Another model can.")
 		}
 	}
 
@@ -750,6 +827,10 @@ func printDreamEstimate(
 		fmt.Fprintln(w, estimate.CompanyWithheld.text())
 	}
 
+	for _, line := range estimate.PassedOver.lines() {
+		fmt.Fprintln(w, "Left out of every level: "+line)
+	}
+
 	levels := dreamLevels
 	if only != "" {
 		levels = []string{only}
@@ -793,6 +874,10 @@ func printDreamEstimate(
 
 		if text := plan.companyText(); text != "" {
 			fmt.Fprintf(w, "\nCompany text at %s: %s\n", level, text)
+		}
+
+		for _, line := range plan.modelLimits(request.Model) {
+			fmt.Fprintf(w, "\nSmall calls at %s: %s\n", level, line)
 		}
 
 		lines, _ := dreamNotCompared(plan, queue, request.Model)

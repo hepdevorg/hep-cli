@@ -119,7 +119,7 @@ func (c *brainCommands) dreamStop() *cobra.Command {
 	)
 
 	cmd := &cobra.Command{
-		Use:   "dream-stop RUN --scope SCOPE",
+		Use:   "dream-stop RUN [--scope SCOPE]",
 		Short: "Stop a dream run on your own connection",
 		Long: "Stop a run you started on your own connection. Brain makes no further model calls; a call already " +
 			"sent is paid for, so it finishes, and its suggestions are published unless something changed " +
@@ -127,15 +127,17 @@ func (c *brainCommands) dreamStop() *cobra.Command {
 			"your permission for the run at hepos Accounts instead: Brain publishes nothing more from it, though a " +
 			"call in progress may still finish and your provider may bill it. Only the person who started the run " +
 			"can stop it, with their own sign-in (no scoped key). Asks for confirmation unless --yes. To stop a " +
-			"workspace-model run, pause or turn off dreaming for the scope.",
+			"workspace-model run, pause or turn off dreaming for the scope. Leave out --scope for a run over " +
+			"several scopes: RUN is then the operation ID dream-run printed.",
 		Args: brainArgs(1, 1),
 		RunE: func(cmd *cobra.Command, args []string) error {
 			if !brainclient.ValidID(args[0]) {
 				return exit.New(exit.Usage, "provide the run's UUID, as `hep brain dream-history` shows it")
 			}
 
-			if !validDreamScope(scope) {
-				return exit.New(exit.Usage, "provide --scope /company or a project scope, such as /projects/checkout")
+			if scope != "" && !validDreamScope(scope) {
+				return exit.New(exit.Usage, "provide --scope /company or a project scope, such as /projects/checkout, "+
+					"or leave it out for a run over several scopes")
 			}
 
 			run, err := c.run(cmd)
@@ -154,7 +156,8 @@ func (c *brainCommands) dreamStop() *cobra.Command {
 			return c.stopDream(cmd, run, dreamStopRequest{scope, strings.ToLower(args[0]), yes, withdraw})
 		},
 	}
-	cmd.Flags().StringVar(&scope, "scope", "", "The run's company or project scope, such as /projects/checkout")
+	cmd.Flags().StringVar(&scope, "scope", "", "The run's company or project scope, such as /projects/checkout; "+
+		"leave it out for a run over several scopes")
 	cmd.Flags().BoolVar(&yes, "yes", false, "Stop without asking for confirmation")
 	cmd.Flags().BoolVar(&withdraw, "withdraw", false, "Withdraw your permission for the run instead: Brain "+
 		"publishes nothing more from it")
@@ -279,14 +282,26 @@ type dreamStopRequest struct {
 func (c *brainCommands) stopDream(cmd *cobra.Command, run *brainRun, request dreamStopRequest) error {
 	scope, id := request.scope, request.id
 
-	item, byGrant, err := findDreamRun(cmd, run, scope, id)
-	if err != nil {
-		return err
-	}
+	var (
+		item *dreamHistoryRun
+		err  error
+	)
 
-	if item == nil {
-		if item, err = grantDreamRun(cmd, run, scope, id, byGrant); err != nil {
+	if scope == "" {
+		// A run over several scopes, found by its starter's operation ID.
+		if item, err = seriesDreamRun(cmd, run, id); err != nil {
 			return err
+		}
+	} else {
+		var byGrant map[string]*dreamHistoryRun
+		if item, byGrant, err = findDreamRun(cmd, run, scope, id); err != nil {
+			return err
+		}
+
+		if item == nil {
+			if item, err = grantDreamRun(cmd, run, scope, id, byGrant); err != nil {
+				return err
+			}
 		}
 	}
 
@@ -411,6 +426,42 @@ func (c *brainCommands) endDream(
 	return printDreamStop(cmd, item, grantID, answer.State, message)
 }
 
+// seriesDreamRun reads the run of several calls its starter began with
+// operation id: dream-series answers it to the starter only, so a 404 is a
+// run that isn't theirs, or none.
+func seriesDreamRun(cmd *cobra.Command, run *brainRun, id string) (*dreamHistoryRun, error) {
+	body, err := sonic.Marshal(dreamSeriesQuery{OperationID: id})
+	if err != nil {
+		return nil, err
+	}
+
+	res, err := run.jsonExchange(cmd.Context(), http.MethodPost, "/v1/dream-series", body)
+	if problem, ok := errors.AsType[*brainclient.Problem](err); ok && problem.Status == http.StatusNotFound {
+		return nil, exit.New(exit.NotFound, "Brain has no run of several calls that you started with operation "+
+			id+"; for a run in one scope, add --scope")
+	}
+
+	if err != nil {
+		return nil, dreamReadError(err, run)
+	}
+
+	var page dreamSeriesPage
+	if sonic.Unmarshal(res.Body, &page) != nil || len(page.Series) != 1 {
+		return nil, brainclient.ErrResponse
+	}
+
+	series := &page.Series[0]
+
+	return &dreamHistoryRun{
+		OperationID: id, StartedAt: series.StartedAt, Outcome: series.Outcome, Kind: series.Kind,
+		Initiator: &struct {
+			ID string `json:"id"`
+		}{series.Initiator.ID},
+		Provider: series.Provider, ConnectionLabel: series.ConnectionLabel, GrantID: series.GrantID,
+		SeriesID: series.SeriesID,
+	}, nil
+}
+
 // brainHasSeries reports whether Brain holds a run of several calls started
 // with operation id. Any failure, a Brain without dream-series included, is
 // no.
@@ -436,8 +487,11 @@ func (c *brainCommands) offerWithdraw(
 	cmd *cobra.Command, run *brainRun, request dreamStopRequest, item *dreamHistoryRun, grantID uuid.UUID,
 	why string,
 ) error {
-	command := "hep brain dream-stop " + request.id + " --scope " + request.scope + " --withdraw --env " +
-		run.profile.Name
+	command := "hep brain dream-stop " + request.id + " --withdraw --env " + run.profile.Name
+	if request.scope != "" {
+		command = "hep brain dream-stop " + request.id + " --scope " + request.scope + " --withdraw --env " +
+			run.profile.Name
+	}
 
 	if !c.interactive() {
 		return exit.New(exit.Blocked, why+" To stop it anyway, withdraw your permission for it: "+
@@ -515,6 +569,10 @@ func (c *brainCommands) confirmStop(
 	}
 
 	fmt.Fprintln(w, effect)
+
+	if scope == "" {
+		scope = "all its scopes"
+	}
 
 	stop, err := c.env.confirm(ctx, w, "Stop this run? "+scope+" · "+about)
 	if err != nil {
