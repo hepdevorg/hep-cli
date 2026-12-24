@@ -361,6 +361,25 @@ without applying it twice, set your own with `--idempotency-key KEY` (1–255 pr
 characters, no spaces) and run the same write with the same key again. A key already used for a
 different request is refused (exit 4).
 
+## What waits for a person
+
+`hep brain waiting` lists the shared entries and proposed changes that wait for
+a person to decide. For each one it shows its title and path (the path starts
+with the scope, so entries with the same title in different projects differ)
+and says why it isn't accepted yet (not used
+enough, an open objection, waiting for approvals, a reviewer's change request,
+and so on), how many objections and pieces of evidence it has, whether a person
+rejected it before, and the console link where it is decided. It follows all
+pages; `--action` and `--kind` filter, and `--json` prints the items Brain
+returned.
+
+hep never decides. People decide in the Brain console, in their own session: a
+workspace owner or admin can accept or reject any of these, over any waiting
+time, objection or change request, and maintainers also approve or reject
+proposed changes. No command, key or agent can do it for them. A Brain that
+doesn't list what waits yet exits 3; use `hep brain proposals list` or the
+console.
+
 ## Brain dreaming
 
 ```sh
