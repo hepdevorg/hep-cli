@@ -112,11 +112,11 @@ func (p mcpProduct) product() product {
 func mcpCommand(env *Env) *cobra.Command {
 	command := &cobra.Command{
 		Use:   "mcp",
-		Short: "Run hepos MCP servers for coding harnesses",
+		Short: "Find your workspace's MCP servers, and serve them to coding harnesses",
 		RunE:  func(cmd *cobra.Command, _ []string) error { return cmd.Help() },
 	}
 
-	command.AddCommand(mcpServeCommand(env))
+	command.AddCommand(mcpListCommand(env), mcpServeCommand(env))
 
 	return command
 }

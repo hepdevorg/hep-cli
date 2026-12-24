@@ -74,6 +74,7 @@ func (env *Env) printOverview(cmd *cobra.Command, report *overviewReport) error 
 	section(st.Label("🧠", "Brain"), report.Brain.State, report.Brain.URL, report.Brain.text(st))
 	section(st.Label("📋", "Todo"), report.Todo.State, report.Todo.URL, report.Todo.text())
 	section(st.Label("🧩", "Registry"), report.Registry.State, report.Registry.URL, report.Registry.text())
+	section(st.Label("🔌", "MCP"), report.MCP.State, report.MCP.URL, report.MCP.text(st))
 
 	_, err := io.WriteString(cmd.OutOrStdout(), b.String())
 
@@ -385,6 +386,19 @@ func (r *overviewRegistry) text() []string {
 	}
 
 	return []string{text}
+}
+
+func (m *overviewMCP) text(st style.Style) []string {
+	if m.Connected == nil || m.NeedsYou == nil {
+		return nil
+	}
+
+	parts := []string{atLeast(*m.Connected, m.More) + " connected"}
+	if *m.NeedsYou > 0 {
+		parts = append(parts, st.Warn(atLeast(*m.NeedsYou, m.More)+" waiting for you"))
+	}
+
+	return parts
 }
 
 // counted is count with the noun that fits it.

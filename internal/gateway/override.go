@@ -43,6 +43,7 @@ var origins = [...]struct {
 	{"HEP_FLOWS_CONSOLE_URL", "hepos Flows console", func(p *Profile) *string { return &p.FlowsConsole }},
 	{"HEP_FLOWS_HOOKS_URL", "hepos Flows webhooks", func(p *Profile) *string { return &p.FlowsHooks }},
 	{"HEP_MCP_URL", "hepos MCP Gateway", func(p *Profile) *string { return &p.Hepm }},
+	{"HEP_MCP_CONSOLE_URL", "hepos MCP console", func(p *Profile) *string { return &p.HepmConsole }},
 	{"HEP_REGISTRY_API_URL", "hepos Registry API", func(p *Profile) *string { return &p.Registry }},
 	{"HEP_REGISTRY_GIT_URL", "hepos Registry git", func(p *Profile) *string { return &p.RegistryGit }},
 	{"HEP_REGISTRY_CONSOLE_URL", "hepos Registry console", func(p *Profile) *string { return &p.RegistryConsole }},

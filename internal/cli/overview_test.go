@@ -32,6 +32,7 @@ const (
 	todoRead      = "GET /v1/items?assignee=any&kind=decision&status=open"
 	skillsRead    = "GET /v1/skills?limit=200"
 	agentsRead    = "GET /v1/agents?limit=200"
+	serversRead   = "GET /v1/servers?limit=50&scope=workspace"
 )
 
 // overviewAudiences are the only requests `hep overview` may send to a
@@ -39,13 +40,13 @@ const (
 var overviewAudiences = map[string]string{
 	spendingRead: gatewayAudience, approvalsRead: approvalsAudience, healthRead: brainAudience,
 	activityRead: brainAudience, projectRead: brainAudience, todoRead: todoAudience,
-	skillsRead: registryAudience, agentsRead: registryAudience,
+	skillsRead: registryAudience, agentsRead: registryAudience, serversRead: hepmAudience,
 }
 
 // overviewSections names the read that decides each section's state.
 var overviewSections = map[string]string{
 	"spending": spendingRead, "approvals": approvalsRead, "brain": healthRead, "todo": todoRead,
-	"registry": skillsRead,
+	"registry": skillsRead, "mcp": serversRead,
 }
 
 type overviewFixture struct {
@@ -125,6 +126,13 @@ func newOverviewFixture(t *testing.T) *overviewFixture {
 			`{"id":"HEP-3","title":"First","category":"open"}]}`,
 		skillsRead: `{"skills":[` + registryRow("pdf", "approved", 1) + "," + registryRow("xlsx", "approved", 3) + `]}`,
 		agentsRead: `{"agents":[` + registryRow("reviewer", "approved", 1) + `]}`,
+		serversRead: mcpPage(
+			"",
+			mcpServer("linear", "connected", "none", "12"),
+			mcpServer("notion", "needs_connecting", "connect", "null"),
+			mcpServer("wiki", "needs_setup", "set_up", "null"),
+			mcpServer("docs", "needs_setup", "ask", "null"),
+		),
 	}
 
 	products := httptest.NewServer(http.HandlerFunc(f.serve))
@@ -133,7 +141,7 @@ func newOverviewFixture(t *testing.T) *overviewFixture {
 	f.env = config.Source{
 		"HEP_GATEWAY_URL": products.URL, "HEP_APPROVALS_API_URL": products.URL,
 		"HEP_BRAIN_API_URL": products.URL, "HEP_TODO_API_URL": products.URL,
-		"HEP_REGISTRY_API_URL": products.URL,
+		"HEP_REGISTRY_API_URL": products.URL, "HEP_MCP_URL": products.URL,
 	}
 	f.login()
 
@@ -293,7 +301,9 @@ func TestOverviewReport(t *testing.T) {
 		`{"id":"HEP-3","title":"First"},{"id":"HEP-12","title":"Second"}],` +
 		`"url":"https://app.todo.qa.hep.dev/inbox"},` +
 		`"registry":{"state":"ok","skills":2,"subagents":1,"more":false,` +
-		`"url":"https://app.registry.qa.hep.dev/skills?state=approved"}}` + "\n"
+		`"url":"https://app.registry.qa.hep.dev/skills?state=approved"},` +
+		`"mcp":{"state":"ok","connected":1,"needs_you":2,"more":false,` +
+		`"url":"https://app.mcp.qa.hep.dev/connections?workspace=` + acmeWorkspace + `"}}` + "\n"
 
 	if stdout != want {
 		t.Errorf("overview --json =\n%s\nwant\n%s", stdout, want)
@@ -364,6 +374,7 @@ func TestOverviewNeverShowsAnUnreadZero(t *testing.T) {
 	}
 
 	onlyState(t, "registry", report["registry"], "unavailable")
+	onlyState(t, "mcp", report["mcp"], "unavailable")
 
 	// Requests without a known charge are not free ones.
 	f.answers[spendingRead] = `{"period":"month","spent":{"micros":0,"unknown":3},` +
@@ -398,6 +409,7 @@ func TestOverviewNeverShowsAnUnreadZero(t *testing.T) {
 		todoRead:      `{"items":[]}`,
 		skillsRead:    `{"skills":[]}`,
 		agentsRead:    `{"agents":[]}`,
+		serversRead:   mcpPage(""),
 	}
 
 	report = f.overview()
@@ -417,6 +429,8 @@ func TestOverviewNeverShowsAnUnreadZero(t *testing.T) {
 		{report["todo"]["items"], `[]`},
 		{report["registry"]["skills"], `0`},
 		{report["registry"]["subagents"], `0`},
+		{report["mcp"]["connected"], `0`},
+		{report["mcp"]["needs_you"], `0`},
 	} {
 		if got, err := sonic.MarshalString(read.got); err != nil || got != read.want {
 			t.Errorf("a zero the service gave reads %s, want %s", got, read.want)
@@ -482,6 +496,7 @@ func TestOverviewSlowServicesDoNotHoldBackTheOthers(t *testing.T) {
 
 	f.hangs = map[string]bool{
 		spendingRead: true, approvalsRead: true, healthRead: true, todoRead: true, agentsRead: true,
+		serversRead: true,
 	}
 	report := f.overview()
 
@@ -531,7 +546,7 @@ func TestOverviewSignedOut(t *testing.T) {
 		t.Errorf("an ended sign-in names a workspace: %v", report)
 	}
 
-	if out := f.mustRun("", "overview"); strings.Count(out, "sign in: hep login --env qa") != 5 {
+	if out := f.mustRun("", "overview"); strings.Count(out, "sign in: hep login --env qa") != len(overviewSections) {
 		t.Errorf("text without a sign-in:\n%s", out)
 	}
 
@@ -758,7 +773,8 @@ Todo       not offered by the service yet
            https://app.todo.qa.hep.dev/inbox
 Registry   2 skills and 1 subagent approved
            https://app.registry.qa.hep.dev/skills?state=approved
-`
+MCP        1 connected · 2 waiting for you
+           https://app.mcp.qa.hep.dev/connections?workspace=` + acmeWorkspace + "\n"
 
 	out := f.mustRun("", "overview", "--project", "hep-plugin")
 	if out != want {

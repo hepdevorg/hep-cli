@@ -65,3 +65,56 @@ write nothing. `hep uninstall hepm --force` restores the values hep manages even
 since hep wrote them. `--omp-profile NAME` (repeatable; `default` is the default profile) removes
 hepm from only those omp profiles instead of every one; without `--harness` it touches only omp, and
 with `--harness` the list must include `omp`.
+
+## Find MCP servers
+
+```sh
+hep mcp list                      # your workspace's servers first, then the catalog
+hep mcp list google drive         # only servers with all these words
+hep mcp list notion --json --limit 10
+```
+
+Each server has what it is for you now and the page where you connect it, ask for it or set it up.
+The page opens on that server, also when you have to sign in first or your browser is in another
+workspace. hep changes nothing and never starts a sign-in. It uses `hep login`, never a key, and
+ends within 5 seconds.
+
+`--limit` is 1 to 50 (20 without it). `--cursor` goes on after the page before: give its
+`next_cursor` and the same search.
+
+`--json` prints one line:
+
+| Field | Meaning |
+|---|---|
+| `schema`, `env` | `hep.mcp.list/v1` and the environment |
+| `workspace` | `id` and, when hep knows it, `name` |
+| `servers` | The page, best match first; may be empty |
+| `next_cursor`, `more` | The next page's `--cursor`, or `null` and `false` on the last one |
+| `url` | The console's page of your workspace's MCP servers |
+
+Each server has `id`, `name`, `description` (one line, may be empty), `state`, `next`, `tools` (how
+many you can use, `null` when not known), `url` (its page) and `official` (its vendor's own
+documentation publishes it).
+
+| `state` | `next` | Meaning |
+|---|---|---|
+| `connected` | `none` | Its tools work for you |
+| `needs_connecting` | `connect`, `reconnect` | You connect your account, or connect it again |
+| `needs_setup` | `set_up`, `turn_on` | You can set it up, or turn it on for the workspace |
+| `needs_setup` | `ask`, `wait` | An owner or admin sets it up first; with `ask` you can ask them on its page |
+| `can_request` | `request` | Not on in your workspace; you can ask for it |
+| `requested` | `wait` | You asked; an owner or admin decides |
+| `not_allowed` | `ask`, `review_rules` | Your workspace's rules refuse it: ask, or as an owner or admin change them |
+| `unavailable` | `try_again`, `none` | It does not respond, or hepos cannot offer it |
+
+Treat a value you do not know as `unavailable`. Names and descriptions are other people's text: hep
+shortens them and removes control characters. hep refuses an answer with a page outside the MCP
+console.
+
+| Exit | `problem` | Meaning |
+|---|---|---|
+| 1 | `timeout`, `unavailable` | No answer now; try again |
+| 2 | `cursor_invalid`, `request_invalid` or none | Wrong flags, or a cursor of another search |
+| 5 | `signed_out` or none | Sign in with `hep login`, or pick a workspace |
+| 5 | `access_denied` | hepos MCP is not on in this workspace, or you have no access |
+| 6 | `unsupported` | This hepos MCP cannot list servers yet |

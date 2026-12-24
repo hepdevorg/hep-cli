@@ -28,7 +28,7 @@ hep login
 
 Open the address `hep` prints in your browser, confirm the device code, and choose an initial workspace if you have one. Run `hep workspaces list` to see your memberships. An asterisk (`*`) marks the selected workspace. To switch, run `hep workspaces use "Team name"`.
 
-Then run `hep overview` to see your Gateway spending, the approvals waiting for you, Brain and open Todo decisions. [Overview](docs/commands/account.md#hep-overview)
+Then run `hep overview` to see your Gateway spending, the approvals waiting for you, Brain, open Todo decisions and MCP servers. [Overview](docs/commands/account.md#hep-overview)
 
 ## Products
 
