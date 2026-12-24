@@ -123,3 +123,27 @@ func referenceSections(body string) []string {
 
 	return append(sections, section.String())
 }
+
+// TestFlagPlaceholders: help writes a flag's first `backquoted` words as its
+// value, so `--workspace hep workspaces list --json` read like a command.
+// Every value placeholder is one word.
+func TestFlagPlaceholders(t *testing.T) {
+	var check func(command *cobra.Command)
+
+	check = func(command *cobra.Command) {
+		for _, child := range command.Commands() {
+			check(child)
+		}
+
+		visit := func(flag *pflag.Flag) {
+			if name, _ := pflag.UnquoteUsage(flag); strings.ContainsAny(name, " \t") {
+				t.Errorf("%s --%s shows its value as %q", command.CommandPath(), flag.Name, name)
+			}
+		}
+
+		command.LocalFlags().VisitAll(visit)
+		command.PersistentFlags().VisitAll(visit)
+	}
+
+	check(cli.New(&cli.Env{}))
+}

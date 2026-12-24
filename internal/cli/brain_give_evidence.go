@@ -28,11 +28,13 @@ type brainEvidenceFor struct {
 
 func (e *brainEvidenceFor) validate() error {
 	if !e.valid() || !brainclient.ValidID(e.ItemID) || e.Revision < 1 {
-		return exit.New(exit.Usage, "provide item_id and session_id UUIDs, the revision you read, harness and model")
+		return exit.New(exit.Usage, "provide item_id and session_id UUIDs, the revision you read, harness, model "+
+			"and evidence (one to eight pieces); `hep brain give-evidence --help` lists the fields and has an example")
 	}
 
 	if e.Evidence == nil {
-		return exit.New(exit.Usage, "give evidence: "+brainEvidenceHelp)
+		return exit.New(exit.Usage, "give evidence: "+brainEvidenceHelp+" `hep brain give-evidence --help` lists "+
+			"the fields and has an example")
 	}
 
 	return validateGivenEvidence("evidence", e.Evidence, maxGivenEvidence)
@@ -45,9 +47,21 @@ func (c *brainCommands) giveEvidence() *cobra.Command {
 	cmd := &cobra.Command{
 		Use:   "give-evidence --stdin",
 		Short: "Give evidence for a shared entry that waits",
-		Long: "Pipe item_id, the revision you read, session_id, harness, model and one to eight pieces of evidence " +
-			"as JSON. The evidence backs an entry that waits: uses accept an entry only once somebody gave " +
-			"evidence for it. It is no use and no vote, and hep never decides: people decide in the Brain console.",
+		Long: "Pipe item_id, the revision you read (from hep brain show), session_id, harness, model and one to " +
+			"eight pieces of evidence as JSON. The evidence backs an entry that waits: uses accept an entry only " +
+			"once somebody gave evidence for it. It is no use and no vote, and hep never decides: people decide " +
+			"in the Brain console. Use short references, not secrets or raw logs.\n\n" + brainEvidenceFields,
+		Example: `  hep brain give-evidence --stdin < evidence.json
+
+  evidence.json:
+  {"item_id": "0f9d3c2a-6b1e-4c8d-9a7f-2e5b1c4d8a90", "revision": 2,
+   "session_id": "5a1b2c3d-4e5f-4a6b-8c7d-9e0f1a2b3c4d", "harness": "omp", "model": "gpt-5.5",
+   "evidence": [
+     {"type": "pr", "repo": "acme/checkout", "ref": "412",
+      "supports": "This pull request moved payment retries to the queue, as the entry says."},
+     {"type": "file", "repo": "acme/checkout",
+      "ref": "internal/retry/queue.go@3f2a9c1e5b7d4a6c8e0f2b4d6a8c0e2f4b6d8a0c",
+      "at": "2026-12-23T10:00:00Z", "supports": "The queue retries each payment at most three times."}]}`,
 		Args: noArgs,
 		RunE: func(cmd *cobra.Command, _ []string) error {
 			body, err := c.memoryInput(stdin)

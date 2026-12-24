@@ -39,7 +39,7 @@ func (c *brainCommands) lifecycle(action, short string) *cobra.Command {
 		},
 	}
 	cmd.Flags().StringVar(&options.match, "if-match", "", "The ETag or head of the revision you were shown "+
-		"(`hep brain show`); required without a terminal, where hep otherwise shows the revision and asks")
+		"(from hep brain show); required without a terminal, where hep otherwise shows the revision and asks")
 
 	switch action {
 	case "retire":

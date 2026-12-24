@@ -398,6 +398,9 @@ type brainItemView struct {
 	Revision     int64  `json:"revision"`
 	Head         string `json:"head"`
 	RenderedBody string `json:"rendered_body"`
+	// Decision is what keeps agents from getting it accepted and the
+	// evidence given for it; absent where Brain doesn't send it.
+	Decision *brainDecisionView `json:"decision"`
 }
 
 func printBrainItem(
@@ -455,6 +458,8 @@ func printBrainItem(
 			return err
 		}
 	}
+
+	printBrainDecision(out, item.Decision)
 
 	for _, extra := range extras {
 		if err := printBrainItemExtra(out, extra); err != nil {

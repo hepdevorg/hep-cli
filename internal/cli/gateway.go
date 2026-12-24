@@ -333,7 +333,7 @@ func addInstallFlags(command *cobra.Command, flags *installFlags) {
 	f.StringVar(&flags.scope, "scope", gateway.ScopeUser,
 		"Claude Code settings scope: user (~/.claude) or project (.claude/settings.local.json here)")
 	f.BoolVar(&flags.makeDefault, "make-default", false,
-		"Codex: make hepos the default provider instead of a `codex --profile` profile")
+		"Codex: make hepos the default provider instead of a codex --profile profile")
 	f.BoolVar(&flags.dryRun, "dry-run", false, "Print the changes as a diff and write nothing")
 	f.BoolVar(
 		&flags.yes,
@@ -351,7 +351,7 @@ func addInstallFlags(command *cobra.Command, flags *installFlags) {
 // addNoBrainFlag adds --no-brain to an install that offers Brain at its end.
 func addNoBrainFlag(command *cobra.Command, flags *installFlags) {
 	command.Flags().BoolVar(&flags.noBrain, "no-brain", false,
-		"Do not offer to set up hepos Brain in this repository (once; `enabled: false` in .brain.yaml does it for good)")
+		"Do not offer to set up hepos Brain in this repository (once; enabled: false in .brain.yaml does it for good)")
 }
 
 // checkAuth refuses an unknown --auth, and a key flag outside key mode.

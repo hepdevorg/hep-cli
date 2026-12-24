@@ -100,7 +100,7 @@ func (c *chatCommands) deviceThread(device *string) *cobra.Command {
 			}{thread, channel, id})
 		},
 	}
-	open.Flags().StringVar(&channel, "channel-id", "", "Channel UUID from `device channels`")
+	open.Flags().StringVar(&channel, "channel-id", "", "Channel UUID from device channels")
 	open.Flags().StringVar(&requestID, "request-id", "", "Reuse this UUID only for retries of the same text")
 
 	group := &cobra.Command{

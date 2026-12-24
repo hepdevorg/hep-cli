@@ -59,8 +59,8 @@ func brainCommand(env *Env) *cobra.Command {
 		return nil
 	}
 	group.PersistentFlags().StringVar(&c.envName, "env", gateway.DefaultEnv, "hepos environment: qa or prod")
-	group.PersistentFlags().StringVar(&c.workspace, "workspace", "", "Only work in the workspace with this ID "+
-		"(see `hep workspaces list --json`); exit 10 when the credential is for another one")
+	group.PersistentFlags().StringVar(&c.workspace, "workspace", "", "Only work in the workspace with this `ID` "+
+		"(see hep workspaces list --json); exit 10 when the credential is for another one")
 	group.AddCommand(
 		c.list(),
 		c.cat(),
@@ -719,7 +719,7 @@ func (c *brainCommands) write() *cobra.Command {
 	}
 	cmd.Flags().StringVar(&key, "idempotency-key", "", "Reuse a request key to retry the same write (not a credential)")
 	cmd.Flags().StringVar(&match, "if-match", "", "Replace the entry only at the revision you read: its ETag or "+
-		"head from `hep brain show`. Without it, write only creates")
+		"head from hep brain show. Without it, write only creates")
 
 	return cmd
 }

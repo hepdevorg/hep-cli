@@ -60,6 +60,21 @@ var errBrainNoEvidence = exit.New(exit.Blocked, "Brain refused this capture as a
 	"nothing was saved. Most likely this Brain can't record evidence yet: hep never sends a capture without the "+
 	"evidence you gave. Capture once Brain takes evidence, or leave evidence out yourself to capture without it.")
 
+// brainEvidenceFields is what each piece of evidence takes, for --help.
+const brainEvidenceFields = "Each piece of evidence takes type, ref and supports (one sentence, at most 512 " +
+	"bytes, on how it backs this), repo for commit, pr, issue, file, check_run and command (person_statement, " +
+	"link and entry take none), and optionally url and at (when it happened, an RFC 3339 time such as " +
+	"2026-12-23T10:00:00Z). By type, ref is:\n" +
+	"  commit            the full 40-character hash; repo is owner/name on GitHub\n" +
+	"  pr, issue         its number; repo is owner/name on GitHub\n" +
+	"  file              path@commit with the full hash; repo is owner/name on GitHub\n" +
+	"  check_run         the run's number, or its address ending in /runs/<number>; repo is owner/name on GitHub\n" +
+	"  command           the identifier of the run, without spaces; repo names any repository\n" +
+	"  person_statement  the session of the person's statement\n" +
+	"  link              an https address without a query or fragment, in url or ref; not a GitHub page " +
+	"that has a type of its own\n" +
+	"  entry             id@revision of a Brain entry"
+
 // brainEvidenceHelp is what counts as evidence, for every refusal.
 const brainEvidenceHelp = "Each piece is a checkable reference (commit, pr, issue, file, check_run, command, " +
 	"person_statement, link or entry) and one sentence in supports on how it backs the proposal."

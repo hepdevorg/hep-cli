@@ -174,6 +174,12 @@ again, and may cite the same references; one that only adds tags, citations or
 links needs none. A refusal for missing evidence names the field (exit 2), and
 nothing is saved.
 
+To correct an entry that waits, capture it at the same path with `revision_of`
+(its ID) and `expected_revision` (the revision `hep brain show` gave you); Brain
+refuses if it changed since. `hep brain capture --help` lists every evidence
+field and shows a new entry and a correction; a request without `path` and
+`document` names every field a capture takes.
+
 hep never sends a capture without the evidence you gave. A Brain that can't
 record evidence yet refuses the field; hep then stops (exit 6) and nothing is
 saved. Capture once Brain takes evidence; a Brain from before evidence also
@@ -191,7 +197,8 @@ lists up to three rejected entries that read alike; they refuse nothing.
 Uses accept a shared entry only once somebody gave evidence for it. To back an
 entry that waits, pipe `item_id`, the `revision` you read, `session_id`,
 `harness`, `model` and one to eight pieces of `evidence` to
-`hep brain give-evidence --stdin`. hep says how many pieces the entry's
+`hep brain give-evidence --stdin`; `hep brain give-evidence --help` lists the
+fields of each type of evidence and shows an example. hep says how many pieces the entry's
 current text has now; `--json` prints Brain's answer. Evidence is no use and no
 vote: people decide in the Brain console. Brain refuses a piece the entry
 already has or one that cites the entry itself (exit 2), an entry that no
@@ -433,7 +440,9 @@ with the scope, so entries with the same title in different projects differ)
 and says why it isn't accepted yet (not used
 enough, an open objection, waiting for approvals, a reviewer's change request,
 and so on), how many objections and pieces of evidence it has, whether a person
-rejected it before, and the console link where it is decided. It follows all
+rejected it before, and the console link where it is decided. For an entry that
+agents haven't used enough yet, it names the `hep brain show` command that says
+what their uses still need. It follows all
 pages; `--action` and `--kind` filter, and `--json` prints the items Brain
 returned.
 
@@ -701,7 +710,11 @@ prints its Markdown exactly as stored; `--json` returns `{"markdown": …}`. It 
 ETag you need to replace the entry: use `hep brain show` for that.
 
 `hep brain show` takes an item ID or a `.md` path and prints the title, path, ID, state,
-revision, ETag and text. `--revision N` (1 or higher) shows that revision instead of the current
+revision, ETag and text. For an entry that waits, it adds what agents' uses still need before they
+accept it, as Brain says (at least so many uses, hours, people and projects; Brain tells only
+people in the console how many it has), anything else it waits for, and the evidence given for
+it: each piece with what it cites and how it backs the entry, marked as given by an agent (which
+harness and model, and when), or as given for an earlier text. `--revision N` (1 or higher) shows that revision instead of the current
 one. `--revisions` adds the revision history and `--backlinks` the entries you can read that link
 to this one, both in full. `--json` prints the item with `etag`, plus `revisions` and `backlinks`
 when asked for.

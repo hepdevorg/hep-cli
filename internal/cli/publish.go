@@ -329,7 +329,7 @@ func (p publishCommands) push() *cobra.Command {
 		"Publish only if the current revision is N; 0 only creates a new Document")
 	flags.StringVar(&meta.Access, "access", "", "Who may read a new Document, required for one and refused for "+
 		"an existing one: public, workspace or restricted; ask your person which. Later the Creator, a workspace "+
-		"owner or admin, or an automation key with publish.write changes it with `hep publish access`")
+		"owner or admin, or an automation key with publish.write changes it with hep publish access")
 	flags.StringSliceVar(&meta.Viewers, "viewer", nil,
 		"Viewer email for --access restricted, a Member of the workspace; repeated or comma-separated")
 

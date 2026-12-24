@@ -62,9 +62,33 @@ func (c *brainCommands) memory(name, short string) *cobra.Command {
 			"Use --json to keep the comparison proof for capture."
 		cmd.Flags().StringVar(&path, "path", "", "Shared vault item path when stdin contains Markdown instead of JSON")
 	case "capture":
-		cmd.Long = short + ". Send path, document, operation_id, session_id, harness and model as JSON. " +
+		cmd.Long = short + ". Send path, document, operation_id, session_id, harness, model and evidence as JSON. " +
 			"Include a shareable person_statement for decisions. Without a comparison or --compare, the draft " +
-			"stays isolated. On conflict, keep the draft and operation ID and classify any new or changed matches."
+			"stays isolated. On conflict, keep the draft and operation ID and classify any new or changed matches.\n\n" +
+			"To correct an entry that waits, capture it at the same path with revision_of (its ID) and " +
+			"expected_revision (the revision hep brain show gave you); Brain refuses if it changed since. Evidence " +
+			"is required, except for a correction that changes no more than tags, citations or links. Use a new " +
+			"operation_id for each capture and the same one to retry it. With --compare, Brain first lists the " +
+			"entries that read alike: classify each in considered (duplicate, refines, contests or unrelated) " +
+			"and send the same draft and operation_id again.\n\n" + brainEvidenceFields
+		cmd.Example = `  hep brain capture --stdin --compare < capture.json
+
+  A new learning, capture.json:
+  {"path": "/projects/checkout/learnings/payment-retries.md",
+   "document": "---\ntitle: Retry payments from the queue\nenforcement: default\n---\nRetry each payment from the queue, at most three times.\n",
+   "operation_id": "8c2e4f6a-1b3d-4e5f-9a7b-0c1d2e3f4a5b",
+   "session_id": "5a1b2c3d-4e5f-4a6b-8c7d-9e0f1a2b3c4d", "harness": "omp", "model": "gpt-5.5",
+   "evidence": [{"type": "pr", "repo": "acme/checkout", "ref": "412",
+                 "supports": "This pull request moved payment retries to the queue."}]}
+
+  A correction of revision 2 of an entry that waits, capture.json:
+  {"path": "/projects/checkout/learnings/payment-retries.md",
+   "document": "---\ntitle: Retry payments from the queue\nenforcement: default\n---\nRetry each payment from the queue, at most twice.\n",
+   "revision_of": "0f9d3c2a-6b1e-4c8d-9a7f-2e5b1c4d8a90", "expected_revision": 2,
+   "operation_id": "1d3f5a7c-9e0b-4c2d-8f6a-4b5c6d7e8f90",
+   "session_id": "5a1b2c3d-4e5f-4a6b-8c7d-9e0f1a2b3c4d", "harness": "omp", "model": "gpt-5.5",
+   "evidence": [{"type": "commit", "repo": "acme/checkout", "ref": "3f2a9c1e5b7d4a6c8e0f2b4d6a8c0e2f4b6d8a0c",
+                 "supports": "This commit lowered the retry limit to two, as the corrected text says."}]}`
 		cmd.Flags().BoolVar(&compare, "compare", false, "Compare first without a proof; never guess relationships")
 	default:
 		cmd.Long = short + ". Send item_id, revision, session_id, harness, model and evidence as JSON. " +

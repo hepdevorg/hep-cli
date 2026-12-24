@@ -226,7 +226,7 @@ func (c *chatCommands) deviceAgentMessage(device *string) *cobra.Command {
 			}{message, id})
 		},
 	}
-	send.Flags().StringVar(&recipient, "recipient-device-id", "", "Sibling device UUID from `device siblings`")
+	send.Flags().StringVar(&recipient, "recipient-device-id", "", "Sibling device UUID from device siblings")
 	send.Flags().StringVar(&parent, "parent-id", "", "A message this device received from the recipient")
 	send.Flags().StringVar(&requestID, "request-id", "", "Reuse this UUID only for retries of the same message")
 

@@ -303,7 +303,7 @@ func (c *chatCommands) claimWork(device *string) *cobra.Command {
 		},
 	}
 	thread.flags(cmd)
-	cmd.Flags().Int64Var(&generation, "generation", 0, "Generation observed in `device work list`")
+	cmd.Flags().Int64Var(&generation, "generation", 0, "Generation observed in device work list")
 	cmd.Flags().StringVar(&requestID, "request-id", "", "Reuse this UUID only to replay the same claim decision")
 
 	return cmd
