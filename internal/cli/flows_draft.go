@@ -173,8 +173,8 @@ func (r *flowsRun) pullInto(file, name string, w client.Workflow, draft client.D
 			return &apiFailure{
 				code: exit.Conflict, problem: "local_changes",
 				next: "hep flows pull " + terminalText(w.Slug) + " --merge",
-				message: name + " has changes that are not pushed. Merge the draft into it: hep flows pull " +
-					terminalText(w.Slug) + " --merge, or overwrite it: --force",
+				message: name + " has changes that are not pushed. Merge the draft into it: `hep flows pull " +
+					terminalText(w.Slug) + " --merge`, or overwrite it: --force",
 			}
 		}
 
@@ -300,7 +300,7 @@ func (f flowsCommands) push() *cobra.Command {
 					code: exit.Conflict, problem: "revision_conflict",
 					next: "hep flows pull " + terminalText(w.Slug) + " --merge",
 					message: fmt.Sprintf("The draft changed since you pulled it: %s (you have %d).\n"+
-						"Pull and merge, or replace it with: hep flows push %s --force", current, revision, args[0]),
+						"Pull and merge, or replace it with: `hep flows push %s --force`", current, revision, args[0]),
 				}
 			}
 

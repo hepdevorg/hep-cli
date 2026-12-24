@@ -421,7 +421,8 @@ func TestFlowsEditTestPromote(t *testing.T) {
 	stdout, stderr, code = f.run("", "flows", "push", "triage-inbox.flow.yaml")
 	if code != int(exit.Conflict) || !strings.Contains(stderr,
 		"The draft changed since you pulled it: revision 24 (you have 23).") ||
-		!strings.Contains(stderr, "hep flows push triage-inbox.flow.yaml --force") || stdout != "" {
+		// On QA, replacing the draft stays on QA.
+		!strings.Contains(stderr, "`hep flows push triage-inbox.flow.yaml --force --env qa`") || stdout != "" {
 		t.Fatalf("stale push = %d, %q, %q", code, stdout, stderr)
 	}
 
