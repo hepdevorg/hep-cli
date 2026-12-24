@@ -368,10 +368,12 @@ func brainError(err error, envName string) error {
 	case http.StatusUnprocessableEntity:
 		switch {
 		case problem.Code == "evidence_required" && len(problem.Fields) == 0:
-			// A key or an agent changing mandatory guidance directly: Brain
-			// takes that only as a proposal with evidence, and names no field.
-			return exit.New(exit.Usage, "Brain takes changes to mandatory guidance from a key or an agent only "+
-				"as a proposal with evidence, and nothing was saved; use `hep brain propose --stdin`")
+			// Mandatory guidance changed directly from outside the Brain
+			// console, with any sign-in (brains#103): Brain takes that only as
+			// a proposal with evidence, and names no field.
+			return exit.New(exit.Usage, "Brain takes changes to mandatory guidance from outside the Brain console "+
+				"only as a proposal with evidence, and nothing was saved; use `hep brain propose --stdin`, or "+
+				"change it in the Brain console")
 		case problem.Code == "evidence_required":
 			// Evidence missing from a field, such as a capture sent through
 			// `hep brain api`.

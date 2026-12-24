@@ -183,9 +183,9 @@ func TestBrainProposeRefusals(t *testing.T) {
 	}
 }
 
-// Brain's evidence-required change: a key or an agent writing mandatory
-// guidance directly is refused with evidence_required and no problems; hep
-// points at propose instead of blaming the Markdown.
+// brains#103: mandatory guidance written directly from outside the console,
+// with any sign-in, is refused with evidence_required and no problems; hep
+// points at propose or the console instead of blaming the Markdown.
 func TestBrainWriteOfMandatoryGuidanceNeedsAProposal(t *testing.T) {
 	t.Parallel()
 
@@ -201,7 +201,8 @@ func TestBrainWriteOfMandatoryGuidanceNeedsAProposal(t *testing.T) {
 
 	_, stderr := brainExecute(t, env, "rule", exit.Usage, "write", "/company/learnings/amounts.md", "--if-match",
 		`"4"`)
-	if !strings.Contains(stderr, "only as a proposal with evidence") || !strings.Contains(stderr,
+	if !strings.Contains(stderr, "from outside the Brain console only as a proposal with evidence") ||
+		!strings.Contains(stderr, "or change it in the Brain console") || !strings.Contains(stderr,
 		"hep brain propose --stdin") || strings.Contains(stderr, "frontmatter") ||
 		strings.Contains(stderr, "POST /v1/proposals") {
 		t.Errorf("stderr: %s", stderr)
