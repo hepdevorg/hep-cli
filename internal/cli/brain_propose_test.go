@@ -208,6 +208,29 @@ func TestBrainWriteOfMandatoryGuidanceNeedsAProposal(t *testing.T) {
 	}
 }
 
+// Review of hep-cli#211: evidence missing from a field (a capture sent
+// through `hep brain api`) names the field; only a refusal without problems
+// points at propose.
+func TestBrainAPIEvidenceRequiredNamesTheField(t *testing.T) {
+	t.Parallel()
+
+	env := brainFixture(t, func(w http.ResponseWriter, r *http.Request) {
+		if _, err := io.ReadAll(r.Body); err != nil {
+			t.Error(err)
+		}
+
+		w.Header().Set("Content-Type", "application/problem+json")
+		w.WriteHeader(http.StatusUnprocessableEntity)
+		fmt.Fprint(w, `{"code":"evidence_required","problems":[{"field":"considered[2].evidence","message":"x"}]}`)
+	})
+
+	_, stderr := brainExecute(t, env, `{}`, exit.Usage, "api", "POST", "/v1/capture", "--stdin")
+	if !strings.Contains(stderr, "Brain needs evidence for this proposal (considered[2].evidence)") ||
+		strings.Contains(stderr, "hep brain propose") {
+		t.Errorf("stderr: %s", stderr)
+	}
+}
+
 // Review of hep-cli#211: when the answer is lost, the proposal may have been
 // recorded; hep says so and gives the key that retries it safely.
 func TestBrainProposeWithALostAnswer(t *testing.T) {

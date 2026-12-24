@@ -366,11 +366,16 @@ func brainError(err error, envName string) error {
 		return exit.New(exit.Conflict, "Brain needs to know which revision you read before changing that entry, "+
 			"and nothing was saved; read it again first")
 	case http.StatusUnprocessableEntity:
-		if problem.Code == "evidence_required" {
+		switch {
+		case problem.Code == "evidence_required" && len(problem.Fields) == 0:
 			// A key or an agent changing mandatory guidance directly: Brain
-			// takes that only as a proposal with evidence.
+			// takes that only as a proposal with evidence, and names no field.
 			return exit.New(exit.Usage, "Brain takes changes to mandatory guidance from a key or an agent only "+
 				"as a proposal with evidence, and nothing was saved; use `hep brain propose --stdin`")
+		case problem.Code == "evidence_required":
+			// Evidence missing from a field, such as a capture sent through
+			// `hep brain api`.
+			return errBrainEvidence(problem)
 		}
 
 		if problem.Code == "idempotency_key_reused" {
