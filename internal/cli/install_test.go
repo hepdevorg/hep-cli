@@ -123,8 +123,8 @@ func TestOldSpellingsChangeNothing(t *testing.T) {
 	before := f.snapshot()
 
 	for verb, now := range map[string]string{
-		"install":   "hep install sets up everything now; run `hep install`",
-		"uninstall": "hep uninstall takes everything out now; run `hep uninstall`",
+		"install":   "hep install sets up everything now; run `hep install --env qa`",
+		"uninstall": "hep uninstall takes everything out now; run `hep uninstall --env qa`",
 	} {
 		for _, word := range []string{"gateway", "hepm", "registry", "brain", "hep_pastedsecret"} {
 			_, stderr, code := f.run("", verb, word, "--yes")
@@ -290,7 +290,7 @@ func TestInstallStateIgnoresHepsVersion(t *testing.T) {
 		t.Errorf("a dry run with new models = %+v", report)
 	}
 
-	if stdout := f.mustRun("", "status"); !strings.Contains(stdout, "update available; run `hep install`") {
+	if stdout := f.mustRun("", "status"); !strings.Contains(stdout, "update available; run `hep install --env qa`") {
 		t.Errorf("status:\n%s", stdout)
 	}
 }

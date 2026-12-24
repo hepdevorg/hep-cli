@@ -467,8 +467,8 @@ func TestSkillsNames(t *testing.T) {
 		"pdf":         {"github.com/acme/skills:pdf, github.com/other/skills:pdf", exit.Usage},
 		"deploy":      {"refused the skill deploy: a reviewer rejected it", exit.Blocked},
 		"review":      {"The skill review is waiting for review", exit.Waiting},
-		"hepos-brain": {"come with the hepos plugin; run `hep install`", exit.Blocked},
-		"hepos-todo":  {"come with the hepos plugin; run `hep install`", exit.Blocked},
+		"hepos-brain": {"come with the hepos plugin; run `hep install --env qa`", exit.Blocked},
+		"hepos-todo":  {"come with the hepos plugin; run `hep install --env qa`", exit.Blocked},
 		"acme/skills": {"give each skill by its name, or as owner/repo:name", exit.Usage},
 	} {
 		if _, stderr, code := f.run("", "skills", "add", "--yes", name, "--harness", "codex"); code != int(want.code) ||

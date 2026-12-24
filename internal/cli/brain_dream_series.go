@@ -209,7 +209,7 @@ func (c *brainCommands) dreamSeriesCommand() *cobra.Command {
 				return printJSON(cmd, res.Body)
 			}
 
-			return printDreamSeries(cmd.OutOrStdout(), &page, query, run.profile.Name)
+			return printDreamSeries(cmd, &page, query, run.profile.Name)
 		},
 	}
 	flags := cmd.Flags()
@@ -235,7 +235,8 @@ func dreamSeriesNotFound(one, scope bool) error {
 	}
 }
 
-func printDreamSeries(w io.Writer, page *dreamSeriesPage, query dreamSeriesQuery, env string) error {
+func printDreamSeries(cmd *cobra.Command, page *dreamSeriesPage, query dreamSeriesQuery, env string) error {
+	w := cmd.OutOrStdout()
 	one := query.SeriesID != "" || query.OperationID != ""
 
 	if len(page.Series) == 0 {
@@ -263,12 +264,12 @@ func printDreamSeries(w io.Writer, page *dreamSeriesPage, query dreamSeriesQuery
 			more += fmt.Sprintf(" --limit %d", query.Limit)
 		}
 
-		fmt.Fprintf(w, "\nMore: `%s --env %s`\n", more, env)
+		fmt.Fprintf(w, "\nMore: `%s`\n", commandHint(cmd, more+" --env "+env))
 	}
 
 	if one {
-		_, err := fmt.Fprintln(w, "\nSuggestions are model output, not evidence. Review one with `hep brain "+
-			"dream-review --stdin`.")
+		_, err := fmt.Fprintln(w, "\nSuggestions are model output, not evidence. Review one with `"+
+			commandHint(cmd, "hep brain dream-review --stdin")+"`.")
 
 		return err
 	}

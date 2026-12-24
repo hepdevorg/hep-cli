@@ -9,6 +9,7 @@ import (
 	"mime"
 	"net/http"
 	"net/url"
+	"regexp"
 	"slices"
 	"strings"
 	"time"
@@ -45,8 +46,8 @@ type Problem struct {
 	// FilesUnlisted counts those past maxTakenFiles.
 	Files         []TakenFile `json:"-"`
 	FilesUnlisted int         `json:"-"`
-	// Fields are the request fields an evidence refusal names, such as
-	// "evidence[0].ref", unvalidated; Brain's messages are never kept.
+	// Fields are the fields a refusal names, such as "enforcement" or
+	// "evidence[0].ref", plain names only; Brain's messages are never kept.
 	Fields []string `json:"-"`
 	// Rejected is the decision a `rejected` refusal names, unvalidated.
 	Rejected *Rejection `json:"-"`
@@ -63,6 +64,10 @@ type Rejection struct {
 
 // maxProblemFields bounds how many refused fields hep names.
 const maxProblemFields = 16
+
+// problemField is a field name hep can show: a frontmatter key or a request
+// field such as evidence[0].ref.
+var problemField = regexp.MustCompile(`^[A-Za-z_][A-Za-z0-9_.\[\]-]{0,79}$`)
 
 // TakenFile is a file name another entry has, as Brain sent it. Entry is that
 // entry's path, absent when the caller can't read it; Planned means a pending
@@ -369,10 +374,21 @@ func (c *Client) exchange(
 				Rejected *Rejection `json:"rejected"`
 			}
 
+			decoded := sonic.Unmarshal(data, &named) == nil
+
+			// Any refusal may name the fields it is about; hep keeps their
+			// names, never Brain's words.
+			for _, refused := range named.Problems {
+				if len(problem.Fields) < maxProblemFields && problemField.MatchString(refused.Field) &&
+					!slices.Contains(problem.Fields, refused.Field) {
+					problem.Fields = append(problem.Fields, refused.Field)
+				}
+			}
+
 			switch problem.Code {
 			case "withdrawn", "file_taken", "invalid_evidence", "evidence_required", "rejected",
 				"revision_required", "stale_revision":
-				if sonic.Unmarshal(data, &named) != nil {
+				if !decoded {
 					break
 				}
 
@@ -385,10 +401,6 @@ func (c *Client) exchange(
 				problem.Files = named.Files[:min(len(named.Files), maxTakenFiles)]
 				problem.FilesUnlisted = len(named.Files) - len(problem.Files)
 				problem.Rejected = named.Rejected
-
-				for _, refused := range named.Problems[:min(len(named.Problems), maxProblemFields)] {
-					problem.Fields = append(problem.Fields, refused.Field)
-				}
 			}
 		}
 

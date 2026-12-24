@@ -528,7 +528,13 @@ func TestRegistryInstallAndUninstall(t *testing.T) {
 		t.Fatalf("the skills CLI's lock keeps pdf:\n%s", lock)
 	}
 
-	if stdout, _, _ = f.run("", "status"); !strings.Contains(stdout, "`hep skills` and `hep subagent` add") {
+	if stdout, _, _ = f.run(
+		"",
+		"status",
+	); !strings.Contains(
+		stdout,
+		"`hep skills --env qa` and `hep subagent --env qa` add",
+	) {
 		t.Fatalf("status after uninstall:\n%s", stdout)
 	}
 }

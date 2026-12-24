@@ -1099,7 +1099,7 @@ func (r *approvalsRun) checkEntry(
 	case gate.HasOptions:
 		entry.Outcome, entry.Reason = outcomeRejected, "design choice: "+strings.ReplaceAll(gate.Verdict, "_", " ")
 		if gate.Verdict == hepa.ImplementationRequired {
-			entry.Reason = "design approved: use hep approvals capture --id " + gate.ProposalID +
+			entry.Reason = "design approved: use " + commandHint(r.cmd, "hep approvals capture --id "+gate.ProposalID) +
 				" without --options and propose the implementation as a new revision"
 		}
 	case gate.Verdict == hepa.Pending:

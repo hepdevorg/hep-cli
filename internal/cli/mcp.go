@@ -456,6 +456,12 @@ func (p mcpProduct) printStatus(run *gatewayRun, report *mcpStatusReport) {
 			name = entry.Harness
 		}
 
-		fmt.Fprintf(w, "  %-12s %-5s %s\n", gateway.Label(name, entry.Profile), entry.Auth, state)
+		fmt.Fprintf(
+			w,
+			"  %-12s %-5s %s\n",
+			gateway.Label(name, entry.Profile),
+			entry.Auth,
+			commandHints(run.cmd, state),
+		)
 	}
 }
