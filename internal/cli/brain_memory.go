@@ -75,7 +75,7 @@ func (c *brainCommands) memory(name, short string) *cobra.Command {
 
   A new learning, capture.json:
   {"path": "/projects/checkout/learnings/payment-retries.md",
-   "document": "---\ntitle: Retry payments from the queue\n---\nRetry each payment from the queue, at most three times.\n",
+   "document": "---\ntitle: Retry payments from the queue\nenforcement: default\n---\nRetry each payment from the queue, at most three times.\n",
    "operation_id": "8c2e4f6a-1b3d-4e5f-9a7b-0c1d2e3f4a5b",
    "session_id": "5a1b2c3d-4e5f-4a6b-8c7d-9e0f1a2b3c4d", "harness": "omp", "model": "gpt-5.5",
    "evidence": [{"type": "pr", "repo": "acme/checkout", "ref": "412",
@@ -83,12 +83,12 @@ func (c *brainCommands) memory(name, short string) *cobra.Command {
 
   A correction of revision 2 of an entry that waits, capture.json:
   {"path": "/projects/checkout/learnings/payment-retries.md",
-   "document": "---\ntitle: Retry payments from the queue\n---\nRetry each payment from the queue, at most twice.\n",
+   "document": "---\ntitle: Retry payments from the queue\nenforcement: default\n---\nRetry each payment from the queue, at most twice.\n",
    "revision_of": "0f9d3c2a-6b1e-4c8d-9a7f-2e5b1c4d8a90", "expected_revision": 2,
    "operation_id": "1d3f5a7c-9e0b-4c2d-8f6a-4b5c6d7e8f90",
    "session_id": "5a1b2c3d-4e5f-4a6b-8c7d-9e0f1a2b3c4d", "harness": "omp", "model": "gpt-5.5",
    "evidence": [{"type": "commit", "repo": "acme/checkout", "ref": "3f2a9c1e5b7d4a6c8e0f2b4d6a8c0e2f4b6d8a0c",
-                 "supports": "This commit lowered the retry limit to three, as the corrected text says."}]}`
+                 "supports": "This commit lowered the retry limit to two, as the corrected text says."}]}`
 		cmd.Flags().BoolVar(&compare, "compare", false, "Compare first without a proof; never guess relationships")
 	default:
 		cmd.Long = short + ". Send item_id, revision, session_id, harness, model and evidence as JSON. " +
