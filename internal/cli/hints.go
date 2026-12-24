@@ -58,6 +58,7 @@ func commandHints(cmd *cobra.Command, text string) string {
 
 		words, after, _ := strings.Cut(rest, quoteEnd)
 		out.WriteString(words)
+
 		text = after
 	}
 

@@ -128,6 +128,7 @@ func postDreamDefaults(cmd *cobra.Command, run *brainRun, body []byte) ([]byte, 
 
 func printDreamDefaults(cmd *cobra.Command, defaults *dreamDefaults) error {
 	w := cmd.OutOrStdout()
+
 	chosen := "nobody has chosen one yet"
 	if *defaults.Version > 0 {
 		chosen = fmt.Sprintf("version %d", *defaults.Version)

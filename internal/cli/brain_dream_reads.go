@@ -522,6 +522,7 @@ func (c *brainCommands) dreamQueueCommand() *cobra.Command {
 
 func printDreamQueue(cmd *cobra.Command, queue *dreamQueue) error {
 	w := cmd.OutOrStdout()
+
 	switch {
 	case len(queue.Scopes) == 0:
 		fmt.Fprintln(w, "No scope you can read has dreaming on.")
@@ -846,6 +847,7 @@ func printDreamEstimate(
 	cmd *cobra.Command, estimate *dreamEstimate, queue *dreamQueue, request dreamEstimateRequest, only string,
 ) error {
 	w := cmd.OutOrStdout()
+
 	what := "What a run would check in the scopes you can read"
 	if request.Scope != "" {
 		what = "What a run would check in " + request.Scope

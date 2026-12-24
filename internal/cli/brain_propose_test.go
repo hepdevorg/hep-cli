@@ -116,11 +116,15 @@ func TestBrainProposeRefusals(t *testing.T) {
 	}{
 		{
 			"rejected", `{"code":"rejected","rejected":{"id":"` + proposeID + `","path":"/company/learnings/amounts.md",` +
-				`"by_role":"owner","at":"2026-12-22T08:00:00Z","reason":"Keep it advisory."}}`, http.StatusConflict,
+				`"by_role":"owner","at":"2026-12-22T08:00:00Z","reason":"Keep it advisory; use ` + "`hep publish push`" +
+				`."}}`, http.StatusConflict,
 			exit.Conflict,
 			[]string{
+				// The person's words stay as they wrote them; hep's own command
+				// runs where this one ran.
 				"A change to /company/learnings/amounts.md was rejected by a workspace owner on 2026-12-22, " +
-					"saying: Keep it advisory. Read it with `hep brain proposals show " + proposeID + " --env qa`.",
+					"saying: Keep it advisory; use `hep publish push`. Read it with `hep brain proposals show " +
+					proposeID + " --env qa`.",
 				"Nothing was saved", "new since the rejection",
 				// brains#91 bc47eb0: new to the entry and to every rejected request like it.
 				"not cited for the entry or for any rejected request like this one, and not the entry itself",
