@@ -123,17 +123,29 @@ func giveEvidenceRefusal(err error, env string) error {
 		return errBrainEvidenceUnknown
 	case !ok:
 		return err
-	case problem.Status == http.StatusNotFound && problem.Code == "not_found":
-		return exit.New(exit.NotFound, "Brain has no shared entry with that item_id that you can read, and nothing "+
-			"was saved; personal entries take no evidence")
-	case problem.Status == http.StatusNotFound || problem.Status == http.StatusMethodNotAllowed:
-		// Brain's own 404 says not_found; any other is a Brain without the
-		// route.
+	case problem.Status == http.StatusNotFound:
+		// Brain answers an unknown route with not_found too, so a 404 can't
+		// tell a missing entry from a Brain without the route.
+		return exit.New(exit.NotFound, "Brain has no shared entry with that item_id that you can read, or this "+
+			"Brain can't take evidence for a waiting entry yet, and nothing was saved. Check the entry with `hep "+
+			"brain show <item_id>`: personal entries take no evidence")
+	case problem.Status == http.StatusMethodNotAllowed:
 		return errBrainNoGiveEvidence
+	case problem.Code == "pilot_stopped":
+		return exit.New(exit.Blocked, "hepos Brain is stopped, and nothing was saved; give the evidence once it "+
+			"runs again")
+	case problem.Code == "quarantined":
+		return exit.New(exit.Usage, "Brain found something unsafe in the evidence, harness or model, and nothing "+
+			"was saved; remove it and give the evidence again")
 	case problem.Code == "invalid_transition":
-		return exit.New(exit.Conflict, "the entry doesn't wait any more, or already has 32 pieces of evidence, and "+
-			"nothing was saved")
-	case problem.Code == "invalid_evidence" || problem.Code == "evidence_required":
+		return exit.New(exit.Conflict, "the entry doesn't wait any more, or these pieces would take it past 32 "+
+			"pieces of evidence, and nothing was saved")
+	case problem.Code == "invalid_evidence":
+		refused := errBrainEvidence(problem)
+
+		return exit.New(exit.CodeOf(refused), refused.Error()+" If you're giving it again after a lost answer, "+
+			"the entry may already have that piece.")
+	case problem.Code == "evidence_required":
 		return errBrainEvidence(problem)
 	case problem.Status == http.StatusBadRequest:
 		return exit.New(exit.Usage, "Brain refused the request; check item_id, revision, harness and model")

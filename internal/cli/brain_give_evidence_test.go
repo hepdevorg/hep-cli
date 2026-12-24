@@ -71,16 +71,21 @@ func TestBrainGiveEvidenceRefusals(t *testing.T) {
 		code       exit.Code
 		want       string
 	}{
-		{"no such entry", `{"code":"not_found"}`, http.StatusNotFound, exit.NotFound, "no shared entry with that item_id"},
-		{"older Brain", `{"code":"route_not_found"}`, http.StatusNotFound, exit.Blocked, "can't take evidence for a waiting entry yet"},
-		{"older Brain 405", `{}`, http.StatusMethodNotAllowed, exit.Blocked, "can't take evidence for a waiting entry yet"},
-		{"no longer waits", `{"code":"invalid_transition"}`, http.StatusConflict, exit.Conflict, "doesn't wait any more"},
+		// Brain answers a missing entry and an unknown route alike (its ErrorHandler): hep names both causes.
+		{
+			"no such entry or older Brain", `{"status":404,"code":"not_found"}`, http.StatusNotFound, exit.NotFound,
+			"no shared entry with that item_id that you can read, or this Brain can't take evidence",
+		},
+		{"older Brain 405", `{"status":405,"code":"not_found"}`, http.StatusMethodNotAllowed, exit.Blocked, "can't take evidence for a waiting entry yet"},
+		{"no longer waits", `{"code":"invalid_transition"}`, http.StatusConflict, exit.Conflict, "would take it past 32"},
 		{"moved", `{"code":"stale_revision"}`, http.StatusConflict, exit.Conflict, "changed since you read it"},
 		{
 			"cites itself", `{"code":"invalid_evidence","problems":[{"field":"evidence[0].ref","message":"x"}]}`,
-			http.StatusUnprocessableEntity, exit.Usage, "Brain refused the evidence (evidence[0].ref)",
+			http.StatusUnprocessableEntity, exit.Usage, "the entry may already have that piece",
 		},
-		{"server error", `{"code":"internal"}`, http.StatusInternalServerError, exit.Failure, "Give it again"},
+		{"unsafe", `{"code":"quarantined"}`, http.StatusUnprocessableEntity, exit.Usage, "something unsafe in the evidence"},
+		{"stopped Brain", `{"code":"pilot_stopped"}`, http.StatusServiceUnavailable, exit.Blocked, "hepos Brain is stopped"},
+		{"server error", `{"code":"internal_error"}`, http.StatusInternalServerError, exit.Failure, "Give it again"},
 	} {
 		t.Run(tc.name, func(t *testing.T) {
 			t.Parallel()
