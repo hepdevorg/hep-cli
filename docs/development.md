@@ -14,9 +14,13 @@ go install ./cmd/hep
 Add your `GOBIN`, or `$(go env GOPATH)/bin` if unset, to `PATH`.
 
 Import reusable Go clients from `github.com/hepdevorg/hep-cli/pkg/<product>`:
-`accounts`, `approvals`, `brain`, `flows`, `publish` or `todo`. Keep command parsing,
+`accounts`, `approvals`, `brain`, `byok`, `flows`, `publish` or `todo`. Keep command parsing,
 credential storage and terminal output in `internal/`. Clients take credentials from
 the caller and must build using only public dependencies.
+
+The command reference is [`commands.md`](commands.md), an index, plus one page per product
+in [`commands/`](commands). Document a command on its product's page: `make test` fails when
+a command or flag is missing.
 
 ### Local checks
 
