@@ -129,6 +129,26 @@ func TestBrainDreamRunOverSeveralScopes(t *testing.T) {
 		t.Fatalf("scope without calls:\n%s", stderr)
 	}
 
+	// A project with only company entries to compare is planned, with calls
+	// or already compared.
+	company := strings.ReplaceAll(dreamSeveralScopes(true), `"entries":10,"company_to_check":null`,
+		`"entries":0,"company_to_check":12`)
+
+	for calls, want := range map[string]string{
+		`"calls":2,`: "/projects/billing: 0 entries and 12 company entries, 2 calls",
+		`"calls":0,`: "/projects/billing: 0 entries and 12 company entries already compared by earlier calls; no call",
+	} {
+		d = newLevelFixture(t)
+		setString(&d.estimate, strings.ReplaceAll(company, `"calls":2,"input_tokens":1000}`,
+			calls+`"input_tokens":1000}`))
+		setString(&d.queue, dreamSeveralQueue)
+
+		_, stderr, _ = d.run("2\nn\n", "brain", "dream-run", "--level", "medium")
+		if !strings.Contains(stderr, want) || strings.Contains(stderr, "If calls are left") {
+			t.Fatalf("company only, %s:\n%s", calls, stderr)
+		}
+	}
+
 	// No --scope and no --level is still refused before anything is read.
 	d = newLevelFixture(t)
 	if _, _, code = d.run("", "brain", "dream-run", "--model", "x"); code != int(exit.Usage) {
@@ -187,7 +207,7 @@ func TestBrainDreamStopARunOverSeveralScopes(t *testing.T) {
 	setString(&d.grantOperation, "brain.dream:workspace:"+dreamBillingID)
 
 	if _, stderr, code = d.run("y\n", "brain", "dream-stop", dreamRunID); code != int(exit.NotFound) ||
-		!strings.Contains(stderr, "neither Brain nor your permissions") {
+		!strings.Contains(stderr, "none of your latest permissions") {
 		t.Fatalf("unknown = %d: %s", code, stderr)
 	}
 }

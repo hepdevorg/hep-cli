@@ -273,13 +273,18 @@ func (l *dreamLaunch) scopeRows() [][2]string {
 	var later []string
 
 	for _, scope := range l.levelPlan.Scopes {
+		what := dreamEntries(scope.Entries)
+		if scope.CompanyToCheck != nil && *scope.CompanyToCheck > 0 {
+			what += " and " + dreamCompanyEntries(*scope.CompanyToCheck)
+		}
+
 		switch {
 		case scope.Calls > 0:
-			rows = append(rows, [2]string{"", fmt.Sprintf("  %s: %s, %s", terminalText(scope.Scope),
-				dreamEntries(scope.Entries), dreamCalls(scope.Calls))})
-		case scope.Entries > 0:
+			rows = append(rows, [2]string{"", fmt.Sprintf("  %s: %s, %s", terminalText(scope.Scope), what,
+				dreamCalls(scope.Calls))})
+		case scope.Entries > 0 || scope.CompanyToCheck != nil && *scope.CompanyToCheck > 0:
 			rows = append(rows, [2]string{"", fmt.Sprintf("  %s: %s already compared by earlier calls; no call",
-				terminalText(scope.Scope), dreamEntries(scope.Entries))})
+				terminalText(scope.Scope), what)})
 		default:
 			later = append(later, terminalText(scope.Scope))
 		}

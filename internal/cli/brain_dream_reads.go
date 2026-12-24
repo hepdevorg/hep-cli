@@ -84,6 +84,9 @@ type dreamQueue struct {
 type dreamPlanScope struct {
 	Scope   string `json:"scope"`
 	Entries int64  `json:"entries"`
+	// CompanyToCheck is the company entries to compare with this project;
+	// nil from a Brain that doesn't say.
+	CompanyToCheck *int64 `json:"company_to_check"`
 	// Calls is 0 when earlier calls already compared what waits (entries
 	// then counts them), or when no call is left for the scope: a run then
 	// reaches it only if calls are left after every planned one.

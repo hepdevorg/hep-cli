@@ -514,8 +514,8 @@ func unlistedDreamRun(cmd *cobra.Command, run *brainRun, id string) (*dreamHisto
 		}, nil
 	}
 
-	return nil, exit.New(exit.NotFound, "no run "+id+" that you started: neither Brain nor your permissions at "+
-		"hepos Accounts know it")
+	return nil, exit.New(exit.NotFound, "no run "+id+" that you started: Brain doesn't list it to you, and "+
+		"none of your latest permissions at hepos Accounts is for it")
 }
 
 // brainHasSeries reports whether Brain holds a run of several calls started
