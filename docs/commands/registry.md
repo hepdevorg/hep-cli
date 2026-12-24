@@ -47,6 +47,21 @@ policy. The client verifies the bundle before writing files and never runs Git, 
 npm, or the external installers. Run from the project directory. Use `--yes` (`-y`) to
 skip confirmation, or `--json` for a machine-readable receipt.
 
+Before it asks for confirmation, and also with `--yes`, the command says on stderr who published
+the skill or agent and what the Registry noticed. A check mark means hepos confirmed whose account
+it is; it says nothing about what the skill does. A red flag is rare on honest skills: an owner
+named like a verified author, a different repository at an address you approved before, a repository
+created in the last 30 days, or a link to a throwaway host such as surge.sh. A yellow flag is worth
+a look.
+
+```text
+Author not verified, from github.com/getpaperclipai/paperclip
+RED FLAG: the owner is getpaperclipai, but Paperclip (paperclip.ing) publishes as paperclipai.
+RED FLAG: the repository was created 9 days ago.
+```
+
+No flag does not mean the skill is safe. The `--json` receipt has the same under `identity`.
+
 When the Registry has refused the skill or agent, or has not approved it yet, the command
 names it and says why, without changing anything:
 

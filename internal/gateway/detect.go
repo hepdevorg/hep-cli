@@ -60,6 +60,9 @@ func (v Version) String() string { return fmt.Sprintf("%d.%d.%d", v[0], v[1], v[
 // Runner runs a program and returns its combined output.
 type Runner func(ctx context.Context, path string, args ...string) ([]byte, error)
 
+// runLimit bounds a program that the caller sets no deadline for.
+const runLimit = 15 * time.Second
+
 // ExecRunner runs programs with the environment of source.
 func ExecRunner(source config.Source) Runner {
 	env := make([]string, 0, len(source))
@@ -68,8 +71,12 @@ func ExecRunner(source config.Source) Runner {
 	}
 
 	return func(ctx context.Context, path string, args ...string) ([]byte, error) {
-		ctx, cancel := context.WithTimeout(ctx, 15*time.Second)
-		defer cancel()
+		if _, ok := ctx.Deadline(); !ok {
+			limited, cancel := context.WithTimeout(ctx, runLimit)
+			defer cancel()
+
+			ctx = limited
+		}
 
 		command := exec.CommandContext(ctx, path, args...) //nolint:gosec // G204: a harness binary found on PATH.
 		command.Env = env

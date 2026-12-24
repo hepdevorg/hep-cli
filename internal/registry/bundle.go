@@ -64,6 +64,8 @@ type resolveVersion struct {
 		Reasons []Reason `json:"reasons"`
 	} `json:"floor"`
 	Dependencies []json.RawMessage `json:"dependencies"`
+	// Identity is nil from a Registry that does not check publishers.
+	Identity *Identity `json:"identity"`
 }
 
 // refusal is why the Registry would not serve the version, or nil when it may
@@ -131,7 +133,11 @@ type bundleManifest struct {
 // Bundle is the verified content of one exact artifact version from the Registry.
 type Bundle struct {
 	manifest bundleManifest
+	identity *Identity
 }
+
+// Identity is who published the version; nil when the Registry does not say.
+func (b *Bundle) Identity() *Identity { return b.identity }
 
 // Commit returns the exact commit selected by the Registry.
 func (b *Bundle) Commit() string { return b.manifest.Version.Commit }
@@ -203,7 +209,14 @@ func (c *Client) downloadResolvedBundle(
 		return nil, err
 	}
 
-	return c.downloadBundle(ctx, result, selected, kind, name)
+	bundle, err := c.downloadBundle(ctx, result, selected, kind, name)
+	if err != nil {
+		return nil, err
+	}
+
+	bundle.identity = selected.Identity
+
+	return bundle, nil
 }
 
 // selectVersion is the one version called name that the Registry may serve,

@@ -514,6 +514,8 @@ func runInstall(ctx context.Context, env *Env, cmd *cobra.Command, flags install
 		return err
 	}
 
+	request.KeepClaudeMarketplace = registered.kept
+
 	if registered.ran {
 		if plan, err = run.service.PlanInstall(ctx, request); err != nil {
 			return err
@@ -677,7 +679,7 @@ func (flags installFlags) openCodeAllowed() bool {
 }
 
 // pluginInstall is how to install the hepos plugin in each harness.
-const pluginInstall = "https://github.com/hepdevorg/hep-plugin#install"
+const pluginInstall = "https://github.com/hepdevorg/hep-plugins#install"
 
 func supported(d gateway.Detected, auth string) error {
 	switch {

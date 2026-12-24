@@ -2,6 +2,8 @@ package cli
 
 import (
 	"fmt"
+	"io"
+	"strings"
 
 	"github.com/spf13/cobra"
 
@@ -84,19 +86,8 @@ func runNativeRegistry(env *Env, cmd *cobra.Command, options nativeRegistryOptio
 		return err
 	}
 
-	if !options.yes {
-		if !run.interactive() {
-			return exit.New(exit.Blocked, "use --yes to install without an interactive terminal")
-		}
-
-		ok, err := run.confirm(cmd.Context(), "Install this "+kind+" into the working directory?")
-		if err != nil {
-			return err
-		}
-
-		if !ok {
-			return exit.New(exit.OK, "cancelled; nothing was changed")
-		}
+	if !options.yes && !run.interactive() {
+		return exit.New(exit.Blocked, "use --yes to install without an interactive terminal")
 	}
 
 	ctx := cmd.Context()
@@ -119,6 +110,21 @@ func runNativeRegistry(env *Env, cmd *cobra.Command, options nativeRegistryOptio
 		return err
 	}
 
+	if err = showIdentity(run.errOut(), bundle.Identity(), repo, kind, options.name); err != nil {
+		return err
+	}
+
+	if !options.yes {
+		ok, confirmErr := run.confirm(ctx, "Install this "+kind+" into the working directory?")
+		if confirmErr != nil {
+			return confirmErr
+		}
+
+		if !ok {
+			return exit.New(exit.OK, "cancelled; nothing was changed")
+		}
+	}
+
 	unlock, err := run.service.Lock()
 	if err != nil {
 		return err
@@ -138,6 +144,7 @@ func runNativeRegistry(env *Env, cmd *cobra.Command, options nativeRegistryOptio
 	if jsonOutput(cmd) {
 		return printJSON(cmd, nativeRegistryResult{
 			Kind: kind, Name: options.name, Commit: bundle.Commit(), Path: path, Changed: changed,
+			Identity: bundle.Identity(),
 		})
 	}
 
@@ -151,10 +158,25 @@ func runNativeRegistry(env *Env, cmd *cobra.Command, options nativeRegistryOptio
 	return err
 }
 
+// showIdentity says who published the artifact and what the Registry noticed
+// about its source, on stderr, before anything is installed: also with --yes,
+// where it is all a person or an agent gets to see.
+func showIdentity(w io.Writer, identity *registry.Identity, repo, kind, name string) error {
+	if identity == nil {
+		return nil
+	}
+
+	lines := append([]string{identity.PublishedBy(repo)}, identity.Notices(repo, kind, name)...)
+	_, err := fmt.Fprintln(w, strings.Join(lines, "\n"))
+
+	return err
+}
+
 type nativeRegistryResult struct {
-	Kind    string `json:"kind"`
-	Name    string `json:"name"`
-	Commit  string `json:"commit"`
-	Path    string `json:"path"`
-	Changed bool   `json:"changed"`
+	Kind     string             `json:"kind"`
+	Name     string             `json:"name"`
+	Commit   string             `json:"commit"`
+	Path     string             `json:"path"`
+	Changed  bool               `json:"changed"`
+	Identity *registry.Identity `json:"identity,omitempty"`
 }
