@@ -88,7 +88,10 @@ func listProjects(env *Env, cmd *cobra.Command, envName string) error {
 	}
 
 	if len(projects) == 0 {
-		_, err = fmt.Fprintln(run.out(), "No projects. Create one with `hep approvals projects create --name NAME`.")
+		_, err = fmt.Fprintln(
+			run.out(),
+			commandHints(cmd, "No projects. Create one with `hep approvals projects create --name NAME`."),
+		)
 
 		return err
 	}

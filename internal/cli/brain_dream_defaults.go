@@ -59,7 +59,7 @@ func (c *brainCommands) dreamDefaultsCommand() *cobra.Command {
 					return printJSON(cmd, raw)
 				}
 
-				return printDreamDefaults(cmd.OutOrStdout(), now)
+				return printDreamDefaults(hintedOut(cmd, cmd.OutOrStdout()), now)
 			}
 
 			if !now.CanChange {

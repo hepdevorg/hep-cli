@@ -71,7 +71,9 @@ func (c *brainCommands) imports() *cobra.Command {
 		)
 
 		cmd := &cobra.Command{
-			Use: kind + " <source>", Args: brainArgs(1, 1),
+			Use: kind + " <source>", Short: brainImportShort[kind], Long: brainImportShort[kind] + ".\n\n" +
+				brainImportSources[kind] + "\n\n" + brainImportMapHelp + "\n\n" + brainImportRemembers,
+			Args: brainArgs(1, 1),
 			RunE: func(cmd *cobra.Command, args []string) error {
 				var mapping []brainImportMapping
 
@@ -112,6 +114,37 @@ func (c *brainCommands) imports() *cobra.Command {
 
 	return group
 }
+
+var brainImportShort = map[string]string{
+	"obsidian": "Import a local Obsidian vault's Markdown into the Brain scopes --map names",
+	"repo":     "Import a GitHub repository's committed Markdown into the Brain scopes --map names",
+	"adr":      "Import a GitHub repository's architecture decision records as Brain decisions",
+}
+
+var brainImportSources = map[string]string{
+	"obsidian": "<source> is a local vault directory; names starting with . are skipped.",
+	"repo": "<source> is the root of a local checkout with a github.com origin, or an https://github.com/OWNER/REPO " +
+		"URL, cloned without your Git credentials. hep reads the files committed at HEAD, not uncommitted changes.",
+	"adr": "<source> is a local checkout or an https://github.com/OWNER/REPO URL, as for repo. Give --map, or " +
+		"--dir and --scope together to import one directory as decisions.",
+}
+
+// brainImportMapHelp is the --map format, for each import's help.
+const brainImportMapHelp = "--map names a YAML file that says which source directory goes to which scope:\n\n" +
+	"  mappings:\n" +
+	"    - directory: notes            # relative to the source; \".\" is all of it\n" +
+	"      scope: /projects/accounts   # a scope you can read, or /me for your personal memory\n" +
+	"      kind: learning              # optional: learning, decision or preference\n\n" +
+	"Directories must be distinct. Only .md and .markdown files in mapped directories are sent: up to 256 " +
+	"files of at most 256 KiB, 1 MiB in all."
+
+// brainImportRemembers says what hep keeps between imports, and where.
+const brainImportRemembers = "hep remembers, on this machine, which version of each entry its last import of " +
+	"this source wrote, so importing a changed file again replaces it; it keeps file names, entry IDs and version " +
+	"tags, no text, in ~/.local/state/hep/brain/imports, or in $XDG_STATE_HOME/hep/brain/imports when " +
+	"XDG_STATE_HOME is set. If an entry changed since, by an edit in Brain or an import elsewhere, or hep has no " +
+	"note of it, nothing is imported and hep names the entries to read: read each with hep brain show, then " +
+	"import again with --if-match and its ETag."
 
 func readBrainImportMap(file string) ([]brainImportMapping, error) {
 	dir, name := filepath.Split(file)
@@ -309,7 +342,6 @@ func (c *brainCommands) runImport(
 	seen := make(map[string]bool, len(mappings))
 	for _, mapping := range mappings {
 		if !validBrainImportPath(mapping.Directory) || !brainclient.ValidScope(mapping.Scope) ||
-			mapping.Scope == "/me" ||
 			seen[mapping.Directory] ||
 			(mapping.Kind != "" && mapping.Kind != "learning" && mapping.Kind != "decision" && mapping.Kind != "preference") {
 			return exit.New(
@@ -340,6 +372,10 @@ func (c *brainCommands) runImport(
 
 	run, err := c.run(cmd)
 	if err != nil {
+		return err
+	}
+
+	if err = run.personalImportScope(cmd, request.Mappings); err != nil {
 		return err
 	}
 
@@ -392,16 +428,19 @@ func (c *brainCommands) runImport(
 		return printJSON(cmd, res.Body)
 	}
 
-	out := bufio.NewWriter(cmd.OutOrStdout())
+	buffered := bufio.NewWriter(cmd.OutOrStdout())
+	out := hintedOut(cmd, buffered)
+
+	duplicates := plural(receipt.Duplicate, "duplicate")
 
 	fmt.Fprintf(
 		out,
-		"Brain import %s: %d created, %d updated, %d proposed, %d duplicates, %d skipped, %d unresolved.\n",
+		"Brain import %s: %d created, %d updated, %d proposed, %s, %d skipped, %d unresolved.\n",
 		receipt.ID,
 		receipt.Created,
 		receipt.Updated,
 		receipt.Proposed,
-		receipt.Duplicate,
+		duplicates,
 		receipt.Skipped,
 		receipt.Unresolved,
 	)
@@ -419,9 +458,9 @@ func (c *brainCommands) runImport(
 			"Read each to check whether its advice should be back:")
 
 		for _, id := range shown {
-			fmt.Fprintf(out, "  hep brain show %s\n", id)
+			fmt.Fprintf(out, "  `hep brain show %s`\n", id)
 		}
 	}
 
-	return out.Flush()
+	return buffered.Flush()
 }

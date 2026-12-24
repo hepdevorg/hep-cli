@@ -782,7 +782,9 @@ mappings:
     kind: decision           # optional: learning, decision or preference
 ```
 
-Directories must be distinct, and `scope` can't be `/me`. `hep brain import obsidian` and
+Directories must be distinct. `scope: /me` imports into your personal memory; hep names it by
+the path Brain gives it, so Brain needs one note of yours there first (`hep brain write
+/me/learnings/NAME.md`). `hep brain import obsidian` and
 `hep brain import repo` require `--map`. `hep brain import adr` takes `--map`, or `--dir` and
 `--scope` together (imported as decisions), not both.
 
@@ -803,7 +805,8 @@ An import never replaces an entry you haven't seen. Every entry it writes over, 
 you know, and Brain refuses the whole import if one of them changed:
 
 - hep remembers, on this machine, the versions its last import of a source wrote, in
-  `~/.local/state/hep/brain/imports`. It keeps file names, entry IDs and version tags, no text. So
+  `~/.local/state/hep/brain/imports`, or in `$XDG_STATE_HOME/hep/brain/imports` when
+  `XDG_STATE_HOME` is set (an absolute path), for example to keep them per machine on a shared home. It keeps file names, entry IDs and version tags, no text. So
   importing a changed file again replaces what you imported before.
 - If someone edited or withdrew the entry since, another machine imported the same note, or hep has no
   notes of it, hep exits 4, imports nothing and lists up to 50 entries. Read each with `hep brain show`,

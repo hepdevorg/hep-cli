@@ -234,7 +234,7 @@ func (c *brainCommands) confirmLifecycle(cmd *cobra.Command, action string, item
 		effect = brainRestoreSuspended
 	}
 
-	fmt.Fprintf(w, "\n  (%sfull text: hep brain show %s)\n%s\n", more, item.ID, effect)
+	fmt.Fprintf(w, "\n  (%sfull text: %s)\n%s\n", more, commandHint(cmd, "hep brain show "+item.ID), effect)
 
 	yes, err := c.env.confirm(cmd.Context(), w, strings.ToUpper(action[:1])+action[1:]+" this revision?")
 	if err != nil {

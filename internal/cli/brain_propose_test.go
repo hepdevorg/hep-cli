@@ -117,7 +117,7 @@ func TestBrainProposeRefusals(t *testing.T) {
 			exit.Conflict,
 			[]string{
 				"A change to /company/learnings/amounts.md was rejected by a workspace owner on 2026-12-22, " +
-					"saying: Keep it advisory. Read it with `hep brain proposals show " + proposeID + "`.",
+					"saying: Keep it advisory. Read it with `hep brain proposals show " + proposeID + " --env qa`.",
 				"Nothing was saved", "new since the rejection",
 				// brains#91 bc47eb0: new to the entry and to every rejected request like it.
 				"not cited for the entry or for any rejected request like this one, and not the entry itself",

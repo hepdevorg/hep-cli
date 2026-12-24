@@ -1585,7 +1585,7 @@ func (r *gatewayRun) printStatus(report *statusReport) {
 	}
 
 	if len(report.Installs) == 0 {
-		fmt.Fprintln(w, "Nothing installed. Run `hep install gateway`.")
+		fmt.Fprintln(w, commandHints(r.cmd, "Nothing installed. Run `hep install gateway`."))
 
 		return
 	}
@@ -1610,7 +1610,8 @@ func (r *gatewayRun) printStatus(report *statusReport) {
 			name = entry.Harness
 		}
 
-		fmt.Fprintf(w, "  %-12s %-8s %s %s\n", gateway.Label(name, entry.Profile), entry.Version, entry.Auth, state)
+		fmt.Fprintf(w, "  %-12s %-8s %s %s\n", gateway.Label(name, entry.Profile), entry.Version, entry.Auth,
+			commandHints(r.cmd, state))
 
 		if entry.SignIn != nil {
 			fmt.Fprintf(w, "  %-12s %-8s sign-in: %s\n", "", "", describeSignIn(entry.SignIn))

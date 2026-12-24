@@ -755,7 +755,7 @@ func (r *gatewayRun) printRegistryStatus(report *registryStatusReport) {
 	}
 
 	if len(report.Packages) == 0 && len(report.Config) == 0 {
-		fmt.Fprintf(w, "Nothing installed. Run `hep install %s`.\n", gateway.ProductRegistry)
+		fmt.Fprintln(w, commandHints(r.cmd, "Nothing installed. Run `hep install "+gateway.ProductRegistry+"`."))
 
 		return
 	}

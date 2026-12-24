@@ -112,7 +112,7 @@ func (c *brainCommands) waiting() *cobra.Command {
 				}
 			}
 
-			return printBrainWaiting(cmd, items, action != "" || kind != "", run.profile.Name)
+			return printBrainWaiting(cmd, items, action != "" || kind != "")
 		},
 	}
 	cmd.Flags().StringVar(&action, "action", "", "Only create, update, delete or confirm")
@@ -143,18 +143,19 @@ func brainConsoleLink(raw string) (string, bool) {
 	return raw, true
 }
 
-func printBrainWaiting(cmd *cobra.Command, items []brainWaitingItem, filtered bool, env string) error {
-	out := bufio.NewWriter(cmd.OutOrStdout())
+func printBrainWaiting(cmd *cobra.Command, items []brainWaitingItem, filtered bool) error {
+	buffered := bufio.NewWriter(cmd.OutOrStdout())
+	out := hintedOut(cmd, buffered)
 
 	switch {
 	case len(items) == 0 && filtered:
 		fmt.Fprintln(out, "Nothing that matches these filters waits for a person to decide.")
 
-		return out.Flush()
+		return buffered.Flush()
 	case len(items) == 0:
 		fmt.Fprintln(out, "Nothing waits for a person to decide.")
 
-		return out.Flush()
+		return buffered.Flush()
 	}
 
 	for i := range items {
@@ -210,7 +211,7 @@ func printBrainWaiting(cmd *cobra.Command, items []brainWaitingItem, filtered bo
 		// Brain keeps the counts from agents but says what is needed:
 		// uses, hours, people and projects.
 		if item.Why == "uses" && item.Type == "entry" {
-			fmt.Fprintf(out, "  `hep brain show %s --env %s` says what agents' uses still need.\n", item.ID, env)
+			fmt.Fprintf(out, "  `hep brain show %s` says what agents' uses still need.\n", item.ID)
 		}
 
 		if link, ok := brainConsoleLink(item.ConsoleURL); ok {
@@ -222,5 +223,5 @@ func printBrainWaiting(cmd *cobra.Command, items []brainWaitingItem, filtered bo
 
 	fmt.Fprintln(out, brainNeverDecides)
 
-	return out.Flush()
+	return buffered.Flush()
 }

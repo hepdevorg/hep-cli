@@ -134,7 +134,7 @@ func printBrainProposed(cmd *cobra.Command, data []byte) error {
 		if err := printJSON(cmd, json.RawMessage(data)); err != nil {
 			return err
 		}
-	} else if _, err := fmt.Fprintf(cmd.OutOrStdout(), "Brain proposal %s (%s). People decide it in the Brain "+
+	} else if _, err := fmt.Fprintf(hintedOut(cmd, cmd.OutOrStdout()), "Brain proposal %s (%s). People decide it in the Brain "+
 		"console; hep never decides. Follow it with `hep brain proposals show %s`.\n", proposal.ID,
 		terminalText(proposal.State), proposal.ID); err != nil {
 		return err

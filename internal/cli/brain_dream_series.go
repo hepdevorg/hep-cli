@@ -209,7 +209,7 @@ func (c *brainCommands) dreamSeriesCommand() *cobra.Command {
 				return printJSON(cmd, res.Body)
 			}
 
-			return printDreamSeries(cmd.OutOrStdout(), &page, query, run.profile.Name)
+			return printDreamSeries(hintedOut(cmd, cmd.OutOrStdout()), &page, query, run.profile.Name)
 		},
 	}
 	flags := cmd.Flags()

@@ -515,7 +515,7 @@ func (c *brainCommands) dreamQueueCommand() *cobra.Command {
 				return printJSON(cmd, raw)
 			}
 
-			return printDreamQueue(cmd.OutOrStdout(), queue)
+			return printDreamQueue(hintedOut(cmd, cmd.OutOrStdout()), queue)
 		},
 	}
 }
@@ -811,7 +811,7 @@ func (c *brainCommands) dreamEstimateCommand() *cobra.Command {
 				return err
 			}
 
-			return printDreamEstimate(cmd.OutOrStdout(), estimate, queue, request, level)
+			return printDreamEstimate(hintedOut(cmd, cmd.OutOrStdout()), estimate, queue, request, level)
 		},
 	}
 	flags := cmd.Flags()

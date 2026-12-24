@@ -342,14 +342,17 @@ func Execute(ctx context.Context, env *Env, args []string) int {
 	root := newTree(env, interrupt) //nolint:contextcheck // commands take ctx from ExecuteContext below.
 	root.SetArgs(args)
 
-	var err error
+	var (
+		err error
+		ran *cobra.Command
+	)
 
 	if refusesCompletion(args) {
 		// cobra's hidden completion handlers would parse and print outside
 		// hep's redaction; never dispatch to them.
 		err = exit.New(exit.Usage, "shell completion is not supported")
 	} else if err = ctx.Err(); err == nil {
-		err = root.ExecuteContext(ctx)
+		ran, err = root.ExecuteContextC(ctx)
 	}
 
 	if ctx.Err() != nil {
@@ -371,12 +374,14 @@ func Execute(ctx context.Context, env *Env, args []string) int {
 	}
 
 	code := exit.CodeOf(err)
+	// A command the message suggests runs where this one ran.
+	message := commandHints(ran, err.Error())
 
 	if jsonRequested(args) {
-		fields := jsonError{Code: code.Name(), Message: err.Error()}
+		fields := jsonError{Code: code.Name(), Message: message}
 		// Product API refusals can carry allowlisted retry or recovery details.
 		if failure, ok := errors.AsType[*apiFailure](err); ok {
-			fields.Problem, fields.Next = failure.problem, failure.next
+			fields.Problem, fields.Next = failure.problem, commandHints(ran, failure.next)
 			fields.RetryAfterSeconds, fields.Fields = failure.retryAfterSeconds, failure.fields
 			fields.problemFacts = failure.facts
 		} else if refusal, ok := errors.AsType[*registry.Refusal](err); ok {
@@ -393,7 +398,7 @@ func Execute(ctx context.Context, env *Env, args []string) int {
 		}
 	}
 
-	fmt.Fprintln(env.Stderr, "hep:", err)
+	fmt.Fprintln(env.Stderr, "hep:", message)
 
 	return int(code)
 }

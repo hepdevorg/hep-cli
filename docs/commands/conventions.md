@@ -21,6 +21,12 @@
 
 With `--json`, errors are printed to stderr as `{"error":{"code":"<name>","message":"…"}}`.
 
+## Suggested commands
+
+When hep suggests a command, in an error or in its output, the command carries the environment
+(`--env qa`) and the `--workspace` the current one ran with, where that command takes them, so
+copying it from QA output runs it against QA. The default environment, `prod`, needs no flag.
+
 ## Credentials
 
 hep keeps secrets in the OS credential store (macOS Keychain, the Linux Secret Service) under

@@ -453,7 +453,7 @@ func TestRegistryInstallAndUninstall(t *testing.T) {
 		t.Fatalf("the skills CLI's lock keeps pdf:\n%s", lock)
 	}
 
-	if stdout, _, _ = f.run("", "status"); !strings.Contains(stdout, "Run `hep install registry`") {
+	if stdout, _, _ = f.run("", "status"); !strings.Contains(stdout, "Run `hep install registry --env qa`") {
 		t.Fatalf("status after uninstall:\n%s", stdout)
 	}
 }

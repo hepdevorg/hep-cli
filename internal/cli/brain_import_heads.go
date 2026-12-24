@@ -7,10 +7,12 @@ import (
 	"io/fs"
 	"os"
 	"path/filepath"
+	"slices"
 	"strconv"
 	"strings"
 
 	"github.com/bytedance/sonic"
+	"github.com/spf13/cobra"
 
 	brainclient "github.com/hepdevorg/hep-cli/pkg/brain"
 
@@ -45,7 +47,13 @@ func (r *brainRun) importHeadsPath(env *Env, request *brainImportRequest) string
 		}, "\x00")),
 	)
 
-	return filepath.Join(accountStateDir(env.accountHome()), "brain", "imports", hex.EncodeToString(sum[:])+".json")
+	// XDG_STATE_HOME keeps them elsewhere, such as one place per machine.
+	state := accountStateDir(env.accountHome())
+	if dir := env.Source.Get("XDG_STATE_HOME"); filepath.IsAbs(dir) {
+		state = filepath.Join(filepath.Clean(dir), "hep")
+	}
+
+	return filepath.Join(state, "brain", "imports", hex.EncodeToString(sum[:])+".json")
 }
 
 // readBrainImportHeads answers no heads when there are none hep can use: Brain
@@ -156,6 +164,43 @@ func brainImportStated(values []string) ([]string, error) {
 	return heads, nil
 }
 
+// personalImportScope writes /me in mappings as the person's own scope,
+// which Brain's imports name by its path.
+func (r *brainRun) personalImportScope(cmd *cobra.Command, mappings []brainImportMapping) error {
+	if !slices.ContainsFunc(mappings, func(m brainImportMapping) bool { return m.Scope == "/me" }) {
+		return nil
+	}
+
+	entries, err := brainPages(cmd.Context(), r, "/v1/scopes", "scopes")
+	if err != nil {
+		return err
+	}
+
+	personal := ""
+
+	for _, entry := range entries {
+		var scope brainScope
+		if sonic.Unmarshal(entry, &scope) == nil && scope.Kind == "person" && brainclient.ValidScope(scope.Path) {
+			personal = scope.Path
+
+			break
+		}
+	}
+
+	if personal == "" {
+		return exit.New(exit.NotFound, "Brain has no personal memory of yours yet to import into. Write one note "+
+			"with `hep brain write /me/learnings/NAME.md`, then import again.")
+	}
+
+	for i := range mappings {
+		if mappings[i].Scope == "/me" {
+			mappings[i].Scope = personal
+		}
+	}
+
+	return nil
+}
+
 // brainImportError explains why Brain refused to replace entries: it names
 // them, and says how to state that they were read. Only checked fields are shown.
 func brainImportError(err error, envName string) error {
@@ -189,7 +234,7 @@ func brainImportError(err error, envName string) error {
 			target = entry.ItemID
 		}
 
-		message.WriteString("\n  hep brain show " + target)
+		message.WriteString("\n  `hep brain show " + target + "`")
 	}
 
 	if unlisted > 0 {
