@@ -502,10 +502,16 @@ func dreamNotCompared(plan *dreamPlan, queue *dreamQueue, model string) (lines [
 		}
 	}
 
-	if plan.ProbeCalls > 0 {
+	switch {
+	case plan.ProbeCalls > 0:
 		lines = append(lines, fmt.Sprintf("After failed calls Brain plans carefully: %s only find out which "+
 			"entry they were about, and the plan supposes the model takes no larger batches. The run may check "+
 			"more.", dreamCalls(plan.ProbeCalls)))
+	case plan.Entries == 0 && plan.Calls > 0:
+		// After a failure whose cause is known: many small calls, none of
+		// them probes.
+		lines = append(lines, "After failed calls Brain plans carefully: the plan supposes the model takes no "+
+			"larger batches than it has shown. The run may check more.")
 	}
 
 	if plan.LeftQueued > 0 {

@@ -59,7 +59,13 @@ type dreamSeriesScope struct {
 		Distance       float64 `json:"distance"`
 	} `json:"not_related"`
 	SuggestionsLeftOut int64 `json:"suggestions_left_out"`
-	Suggestions        []struct {
+	// SuggestionsAboutGuidance questioned or would change company guidance,
+	// which a project's run only compares with; CompanyChecked and
+	// CompanyLeft are the company entries it compared and left waiting.
+	SuggestionsAboutGuidance int64  `json:"suggestions_about_guidance"`
+	CompanyChecked           *int64 `json:"company_checked"`
+	CompanyLeft              *int64 `json:"company_left"`
+	Suggestions              []struct {
 		RunID  string            `json:"run_id"`
 		Index  int64             `json:"index"`
 		Action string            `json:"action"`
@@ -348,6 +354,28 @@ func printDreamSeriesScope(w io.Writer, scope *dreamSeriesScope, one bool) {
 	case scope.SuggestionsLeftOut > 1:
 		fmt.Fprintf(w, "    Brain left out %s suggestions: they quoted nothing their entries say.\n",
 			grouped(scope.SuggestionsLeftOut))
+	}
+
+	switch {
+	case scope.SuggestionsAboutGuidance == 1:
+		fmt.Fprintln(w, "    Brain left out 1 suggestion: it questioned company guidance, which a project's run only "+
+			"compares with.")
+	case scope.SuggestionsAboutGuidance > 1:
+		fmt.Fprintf(w, "    Brain left out %s suggestions: they questioned company guidance, which a project's "+
+			"run only compares with.\n", grouped(scope.SuggestionsAboutGuidance))
+	}
+
+	if scope.CompanyChecked != nil {
+		fmt.Fprintf(w, "    Compared with %s.\n", dreamCompanyEntries(*scope.CompanyChecked))
+	}
+
+	switch {
+	case scope.CompanyLeft == nil || *scope.CompanyLeft == 0:
+	case scope.Outcome == "waiting" || scope.Outcome == "running":
+		fmt.Fprintf(w, "    %s that waited when it started still wait.\n", dreamCompanyEntries(*scope.CompanyLeft))
+	default:
+		fmt.Fprintf(w, "    %s that waited when it started still waited when it ended.\n",
+			dreamCompanyEntries(*scope.CompanyLeft))
 	}
 
 	if scope.AddedSince > 0 {

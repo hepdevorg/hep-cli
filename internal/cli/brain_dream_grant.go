@@ -795,8 +795,9 @@ func (l *dreamLaunch) planLevel() error {
 	}
 
 	plan := estimate.Levels[l.options.level]
-	// A plan of only probe calls checks at least 0 entries: it still runs.
-	if plan.Entries == 0 && plan.ProbeCalls == 0 || plan.MaxCalls < 1 || len(plan.Scopes) == 0 {
+	// A careful plan can check at least 0 entries with calls: it still runs.
+	// Only no entries and no calls is nothing to do.
+	if plan.Entries == 0 && plan.Calls == 0 || plan.MaxCalls < 1 || len(plan.Scopes) == 0 {
 		return l.nothingToPlan(plan)
 	}
 

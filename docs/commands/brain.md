@@ -413,10 +413,12 @@ with each run's outcome, why it ended, its calls and output tokens, and what
 each scope checked, next to at least how many it set out to check (it can
 check more). Give a series ID, or `--operation` with the operation ID
 `dream-run` printed, to read one run whole: the pairs it compared, the entries
-it left out and why, company entries it didn't compare with the project (and
-why), entries added while it ran, calls that published nothing, suggestions
-Brain didn't keep because they quoted nothing their entries say, and its
-suggestions. Suggestions are model output, not evidence.
+it left out and why, the company entries it compared, those it didn't compare
+with the project (and why) and those that still wait, entries added while it
+ran, calls that published nothing, suggestions Brain didn't keep (because they
+quoted nothing their entries say, or questioned company guidance, which a
+project's run only compares with), and its suggestions. Suggestions are model
+output, not evidence.
 
 ### Runs on your own connection
 

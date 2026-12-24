@@ -586,6 +586,22 @@ func TestBrainDreamPlansAreAFloor(t *testing.T) {
 		t.Fatalf("run of probe calls = %d, %d grants: %s", code, d.creates.Load(), stderr)
 	}
 
+	// After a failure whose cause is known: 0 entries, small calls, no
+	// probes. It still starts, and says Brain plans carefully.
+	careful := dreamPlanFixture{
+		calls: 5, allowance: 1, maxCalls: 6, maxTokens: 24576, input: 9000, left: 40,
+		strategy: "all_pairs", fingerprint: "c", covers: true,
+	}.json()
+	d = newLevelFixture(t)
+	setString(&d.estimate, strings.ReplaceAll(estimate, probing, careful))
+	setString(&d.start, "series")
+
+	_, stderr, code = d.launch("2\nstart\n", "--level", "low")
+	if code != 0 || d.runs.Load() != 1 || !strings.Contains(stderr, "the plan supposes the model takes no larger "+
+		"batches than it has shown. The run may check more.") {
+		t.Fatalf("careful run = %d, %d runs: %s", code, d.runs.Load(), stderr)
+	}
+
 	// Planned 25, checked 37: never "37 of 25".
 	setString(&d.series, `{"series":[`+strings.Replace(dreamSeriesItem("complete", "", false),
 		`"planned":40,"entries":20`, `"planned":25,"entries":37`, 1)+`]}`)
@@ -619,7 +635,8 @@ func TestBrainDreamSaysWhatCompanyGuidanceWasLeftOut(t *testing.T) {
 
 	setString(&d.series, `{"series":[`+strings.Replace(dreamSeriesItem("complete", "", false),
 		`"added_since":2,`, `"added_since":2,"company_withheld":{},"not_related":{"company_entries":12,`+
-			`"embedding_model":"text-embedding-3-small","distance":0.55},"suggestions_left_out":3,`, 1)+`]}`)
+			`"embedding_model":"text-embedding-3-small","distance":0.55},"suggestions_left_out":3,`+
+			`"suggestions_about_guidance":1,"company_checked":30,"company_left":4,`, 1)+`]}`)
 
 	out, _, code = d.run("", "brain", "dream-series", dreamSeriesID)
 	for _, want := range []string{
@@ -627,6 +644,10 @@ func TestBrainDreamSaysWhatCompanyGuidanceWasLeftOut(t *testing.T) {
 		"12 company entries not compared with the project: their text-embedding-3-small embeddings are at " +
 			"least 0.55 from every entry of it.",
 		"Brain left out 3 suggestions: they quoted nothing their entries say.",
+		"Brain left out 1 suggestion: it questioned company guidance, which a project's run only compares with.",
+		"Compared with 30 company entries.",
+		// The scope is partly done, not still running.
+		"4 company entries that waited when it started still waited when it ended.",
 	} {
 		if code != 0 || !strings.Contains(out, want) {
 			t.Errorf("series lacks %q (%d):\n%s", want, code, out)
