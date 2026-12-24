@@ -55,12 +55,18 @@ func TestNativeRegistryShowsWhoPublishedIt(t *testing.T) {
 			"Author not verified, from github.com/acme/approved\n",
 		},
 		{
+			"checks not finished are not passed off as none",
+			map[string]any{"author": nil, "checks": []any{}},
+			"From github.com/acme/approved\nNote: hepos Registry has not finished checking it.\n",
+		},
+		{
 			"every check, and codes newer than hep",
 			map[string]any{"author": nil, "flag": "red", "checks": []any{
 				check("lookalike_publisher", "red", map[string]any{
 					"publisher": map[string]any{"name": "Paperclip", "domain": "paperclip.ing", "owner": "paperclipai"},
 				}),
 				check("repository_replaced", "red", nil),
+				check("rejected_author", "red", nil),
 				check("disposable_source", "red", map[string]any{"host": "surge.sh"}),
 				check("disposable_link", "red", map[string]any{"hosts": []string{"surge.sh"}}),
 				check("new_repository", "red", days(1)),
@@ -74,6 +80,7 @@ func TestNativeRegistryShowsWhoPublishedIt(t *testing.T) {
 			"From github.com/acme/approved\n" +
 				"RED FLAG: the owner is acme, but Paperclip (paperclip.ing) publishes as paperclipai.\n" +
 				"RED FLAG: this address now leads to a different repository than the one your workspace approved before.\n" +
+				"RED FLAG: according to hepos's administrators, the owner's account isn't who it says.\n" +
 				"RED FLAG: it is published on surge.sh, where anyone gets an address within minutes.\n" +
 				"RED FLAG: its files link to surge.sh, where anyone gets an address within minutes.\n" +
 				"RED FLAG: the repository was created yesterday.\n" +
@@ -156,6 +163,20 @@ func TestNativeRegistryHeldForItsPublisher(t *testing.T) {
 			"disposable_source", "surge.sh",
 			"hep: The skill pr is waiting for review in hepos Registry; it is published where anyone gets an address " +
 				"within minutes (surge.sh). Ask a workspace owner or admin to review it there, then run this command again.\n",
+			7,
+		},
+		{
+			"rejected_author",
+			"",
+			"hep: The skill pr is waiting for review in hepos Registry; hepos's administrators found that its owner's " +
+				"account isn't who it says. Ask a workspace owner or admin to review it there, then run this command again.\n",
+			7,
+		},
+		{
+			"repository_unreadable",
+			"",
+			"hep: The skill pr is waiting for review in hepos Registry; GitHub could not say whose repository it is. Ask " +
+				"a workspace owner or admin to review it there, then run this command again.\n",
 			7,
 		},
 		{

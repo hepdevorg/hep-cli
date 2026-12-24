@@ -160,7 +160,8 @@ func (r *Refusal) Unwrap() error {
 func (r *Refusal) awaitsReview() bool {
 	return slices.ContainsFunc(r.Reasons, func(reason Reason) bool {
 		return reason.Code == reviewRequired || reason.Code == "publisher_lookalike" ||
-			reason.Code == "repository_replaced" || reason.Code == "disposable_source"
+			reason.Code == "repository_replaced" || reason.Code == "disposable_source" ||
+			reason.Code == "rejected_author" || reason.Code == "repository_unreadable"
 	})
 }
 
@@ -281,6 +282,12 @@ var reasonWords = map[string]reasonWord{
 	},
 	"disposable_source": {
 		text: "it is published where anyone gets an address within minutes", hidePath: true,
+	},
+	"rejected_author": {
+		text: "hepos's administrators found that its owner's account isn't who it says", hidePath: true,
+	},
+	"repository_unreadable": {
+		text: "GitHub could not say whose repository it is", hidePath: true,
 	},
 	"repository_unverified": {
 		text: "hepos Registry could not check its repository yet", hidePath: true,

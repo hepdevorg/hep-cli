@@ -10,7 +10,8 @@ import (
 type Identity struct {
 	// Author is nil on a host whose accounts the Registry does not know.
 	Author *Author `json:"author"`
-	// Flag is the strongest of Checks: red, yellow or none.
+	// Flag is the strongest of Checks: red, yellow or none; empty when the
+	// Registry could not make every check yet.
 	Flag   string          `json:"flag"`
 	Checks []IdentityCheck `json:"checks"`
 }
@@ -70,9 +71,9 @@ func (i *Identity) PublishedBy(repo string) string {
 // Notices are the checks in words, one line each, with how much it counts. A
 // code this hep does not know is named, not dropped.
 func (i *Identity) Notices(repo, kind, name string) []string {
-	notices := make([]string, len(i.Checks))
+	notices := make([]string, 0, len(i.Checks)+1)
 
-	for n, c := range i.Checks {
+	for _, c := range i.Checks {
 		level := "Note: "
 
 		switch c.Flag {
@@ -82,7 +83,11 @@ func (i *Identity) Notices(repo, kind, name string) []string {
 			level = "Yellow flag: "
 		}
 
-		notices[n] = level + c.sentence(repo, kind, name)
+		notices = append(notices, level+c.sentence(repo, kind, name))
+	}
+
+	if i.Flag == "" {
+		notices = append(notices, "Note: hepos Registry has not finished checking it.")
 	}
 
 	return notices
@@ -95,6 +100,8 @@ func (c IdentityCheck) sentence(repo, kind, name string) string {
 	case c.Code == "lookalike_publisher" && c.Publisher != nil:
 		return "the owner is " + owner + ", but " + label(c.Publisher.Name, c.Publisher.Domain) + " publishes as " +
 			reasonText(c.Publisher.Owner) + "."
+	case c.Code == "rejected_author":
+		return "according to hepos's administrators, the owner's account isn't who it says."
 	case c.Code == "repository_replaced":
 		return "this address now leads to a different repository than the one your workspace approved before."
 	case c.Code == "disposable_source" && c.Host != "":
