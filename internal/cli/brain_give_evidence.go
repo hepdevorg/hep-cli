@@ -1,0 +1,145 @@
+package cli
+
+import (
+	"errors"
+	"fmt"
+	"net/http"
+
+	"github.com/bytedance/sonic"
+	"github.com/spf13/cobra"
+
+	brainclient "github.com/hepdevorg/hep-cli/pkg/brain"
+
+	"github.com/hepdevorg/hep-cli/internal/exit"
+)
+
+// errBrainNoGiveEvidence is a Brain from before evidence for waiting entries.
+var errBrainNoGiveEvidence = exit.New(exit.Blocked, "this Brain can't take evidence for a waiting entry yet, and "+
+	"nothing was saved")
+
+// brainEvidenceFor is evidence for an entry that waits: it backs the entry
+// and is no use and no vote.
+type brainEvidenceFor struct {
+	brainSession
+	ItemID   string               `json:"item_id"`
+	Revision int64                `json:"revision"`
+	Evidence []brainGivenEvidence `json:"evidence"`
+}
+
+func (e *brainEvidenceFor) validate() error {
+	if !e.valid() || !brainclient.ValidID(e.ItemID) || e.Revision < 1 {
+		return exit.New(exit.Usage, "provide item_id and session_id UUIDs, the revision you read, harness and model")
+	}
+
+	if e.Evidence == nil {
+		return exit.New(exit.Usage, "give evidence: "+brainEvidenceHelp)
+	}
+
+	return validateGivenEvidence("evidence", e.Evidence, maxGivenEvidence)
+}
+
+// giveEvidence is `hep brain give-evidence`: POST /v1/evidence.
+func (c *brainCommands) giveEvidence() *cobra.Command {
+	var stdin bool
+
+	cmd := &cobra.Command{
+		Use:   "give-evidence --stdin",
+		Short: "Give evidence for a shared entry that waits",
+		Long: "Pipe item_id, the revision you read, session_id, harness, model and one to eight pieces of evidence " +
+			"as JSON. The evidence backs an entry that waits: uses accept an entry only once somebody gave " +
+			"evidence for it. It is no use and no vote, and hep never decides: people decide in the Brain console.",
+		Args: noArgs,
+		RunE: func(cmd *cobra.Command, _ []string) error {
+			body, err := c.memoryInput(stdin)
+			if err != nil {
+				return err
+			}
+
+			var given brainEvidenceFor
+			if brainStrictJSON.Unmarshal(body, &given) != nil {
+				return exit.New(exit.Usage, "provide the evidence as one JSON object with only the fields it takes; "+
+					"an evidence piece takes type, repo, ref, url, at and supports")
+			}
+
+			if err := given.validate(); err != nil {
+				return err
+			}
+
+			if body, err = sonic.Marshal(&given); err != nil {
+				return err
+			}
+
+			run, err := c.run(cmd)
+			if err != nil {
+				return err
+			}
+
+			res, err := run.jsonExchange(cmd.Context(), http.MethodPost, "/v1/evidence", body)
+			if err != nil {
+				return giveEvidenceRefusal(err, run.profile.Name)
+			}
+
+			var answer struct {
+				ItemID   string `json:"item_id"`
+				Revision int64  `json:"revision"`
+				Evidence int64  `json:"evidence"`
+			}
+			if sonic.Unmarshal(res.Body, &answer) != nil || !brainclient.ValidID(answer.ItemID) ||
+				answer.Revision < 1 || answer.Evidence < 1 {
+				return errBrainEvidenceUnknown
+			}
+
+			if jsonOutput(cmd) {
+				return printJSON(cmd, res.Body)
+			}
+
+			pieces := grouped(answer.Evidence) + " pieces"
+			if answer.Evidence == 1 {
+				pieces = "1 piece"
+			}
+
+			_, err = fmt.Fprintf(cmd.OutOrStdout(), "Brain recorded your evidence for %s (revision %d); it now has "+
+				"%s. People decide in the Brain console; hep never decides.\n", answer.ItemID, answer.Revision,
+				pieces)
+
+			return err
+		},
+	}
+	cmd.Flags().BoolVar(&stdin, "stdin", false, "Read one JSON request from a pipe or file (1 MiB maximum)")
+
+	return cmd
+}
+
+// errBrainEvidenceUnknown is an answer hep can't read: giving the same
+// evidence again is safe, since Brain refuses pieces the entry already has.
+var errBrainEvidenceUnknown = exit.New(exit.Failure, "hep couldn't tell whether Brain recorded the evidence. "+
+	"Give it again: Brain refuses pieces the entry already has, so nothing is recorded twice")
+
+func giveEvidenceRefusal(err error, env string) error {
+	problem, ok := errors.AsType[*brainclient.Problem](err)
+
+	switch {
+	case !ok && (errors.Is(err, brainclient.ErrTransport) || errors.Is(err, brainclient.ErrResponse)):
+		return errBrainEvidenceUnknown
+	case !ok:
+		return err
+	case problem.Status == http.StatusNotFound && problem.Code == "not_found":
+		return exit.New(exit.NotFound, "Brain has no shared entry with that item_id that you can read, and nothing "+
+			"was saved; personal entries take no evidence")
+	case problem.Status == http.StatusNotFound || problem.Status == http.StatusMethodNotAllowed:
+		// Brain's own 404 says not_found; any other is a Brain without the
+		// route.
+		return errBrainNoGiveEvidence
+	case problem.Code == "invalid_transition":
+		return exit.New(exit.Conflict, "the entry doesn't wait any more, or already has 32 pieces of evidence, and "+
+			"nothing was saved")
+	case problem.Code == "invalid_evidence" || problem.Code == "evidence_required":
+		return errBrainEvidence(problem)
+	case problem.Status == http.StatusBadRequest:
+		return exit.New(exit.Usage, "Brain refused the request; check item_id, revision, harness and model")
+	case problem.Status >= http.StatusInternalServerError:
+		return errBrainEvidenceUnknown
+	default:
+		return brainError(err, env)
+	}
+}
