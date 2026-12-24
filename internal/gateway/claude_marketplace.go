@@ -110,7 +110,7 @@ func claudeMarketplaceValue(source map[string]any) map[string]any {
 // marketplace's entry from before a move, and content differs from it only
 // because of the move, which was cut short or made by hand: the entry is
 // gone while Claude Code still has the marketplace, or it is the one Claude
-// Code wrote for ClaudeMarketplaceRepo. Any other change is a person's.
+// Code or hep writes for ClaudeMarketplaceRepo. Any other change is a person's.
 func movedMarketplace(settings string, value ValueRecord, content []byte) bool {
 	if value.Kind != KindJSON || !slices.Equal(value.Path, claudeMarketplacePath) {
 		return false
@@ -131,7 +131,8 @@ func movedMarketplace(settings string, value ValueRecord, content []byte) bool {
 		return false
 	}
 
-	if _, found, err := edit.JSONGet(content, claudeMarketplacePath...); err != nil || !found {
+	current, found, err := getValue(value, content)
+	if err != nil || !found || bytes.Equal(current, wrote) {
 		return err == nil
 	}
 

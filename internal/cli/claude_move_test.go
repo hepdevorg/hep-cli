@@ -244,10 +244,11 @@ func TestClaudeMoveCutShort(t *testing.T) {
 	t.Parallel()
 
 	for name, state := range map[string]struct{ known, entry, after string }{
-		"entry taken out":   {formerEntry, "", formerEntry},
-		"marketplace added": {movedEntry, movedEntry, movedEntry},
-		"added, no entry":   {movedEntry, "", movedEntry},
-		"former entry back": {movedEntry, strings.Replace(movedAuto, "plugins", "plugin", 1), movedEntry},
+		"entry taken out":     {formerEntry, "", formerEntry},
+		"marketplace added":   {movedEntry, movedEntry, movedEntry},
+		"plugins not updated": {movedEntry, movedAuto, movedEntry},
+		"added, no entry":     {movedEntry, "", movedEntry},
+		"former entry back":   {movedEntry, strings.Replace(movedAuto, "plugins", "plugin", 1), movedEntry},
 	} {
 		t.Run(name, func(t *testing.T) {
 			t.Parallel()
