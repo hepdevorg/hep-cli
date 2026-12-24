@@ -4,7 +4,7 @@ The terms of the hep command. Code, flags and documents use these names.
 
 | Term | Meaning |
 |---|---|
-| **Exit code** | The process status a command ends with, from the fixed contract in ADR 0001 (`ok`, `failure`, `usage`, `not_found`, `conflict`, `auth`, `blocked`, `waiting`, `rejected`, `stale_capture`, `interrupted`). |
+| **Exit code** | The process status a command ends with, from the fixed contract in ADR 0001 (`ok`, `failure`, `usage`, `not_found`, `conflict`, `auth`, `blocked`, `waiting`, `rejected`, `stale_capture`, `wrong_workspace`, `interrupted`). |
 | **Credential store** | Where hep keeps secrets: the OS credential store (service `hep`), or, when that is unavailable, private mode-0600 files in `~/.config/hep/credentials` (keys) and `~/.local/state/hep/session/credentials` and `~/.local/state/hep/chat-device/credentials` (the sign-in and the Chat device seat). |
 | **Environment** (`--env`) | A compiled-in profile of hepos hosts: `qa` or `prod`. |
 | **QA build** | An internal pre-release build of `hep` (`v0.x.y-qa.N`) handed to founders before the first public release. |

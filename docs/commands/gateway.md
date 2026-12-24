@@ -1,0 +1,156 @@
+# hepos Gateway
+
+[Command reference](../commands.md)
+
+## hepos Gateway (login mode, the default)
+
+```sh
+hep install gateway --env qa                       # pick harnesses
+hep install gateway --env qa --harness omp,pi,opencode,codex,claude-code --yes
+hep login --env qa                                 # hep's own sign-in (Claude Code, Copilot CLI, Codex < 0.166)
+```
+
+Each harness signs in to hepos itself; no key and no token is written to any configuration
+file:
+
+- omp and Pi get the hepos extension in `<agent dir>/extensions/hepos-gateway-<provider>/`
+  (`index.ts`, `gateway.ts`, `profile.json`); sign in inside the harness with
+  `/login hep-qa-infra`. OpenCode gets the plugin in
+  `${OPENCODE_CONFIG_DIR:-~/.config/opencode}/plugins/hepos-gateway-<provider>/`; sign in with
+  `/connect`. The extensions report their sign-in (no tokens) to
+  `~/.config/hep/gateway/sessions/<harness>-<env>-<hash of the extension dir>.json`, which `hep status`
+  shows as "last reported by the extension".
+- Codex 0.166 and later sign in natively (`gateway_oauth`, client `hepg-codex`): Codex opens a
+  browser tab when it starts (loopback port 43127). Over SSH or without a display, Codex 0.169 and
+  later show a link and a code instead (`device_authorization_url`). Codex would not start there if
+  the issuer refused that, so each install asks the issuer first and leaves the setting out when it
+  does. Codex 0.164–0.165 run `hep gateway token` (`auth.command`) on hep's sign-in. The install
+  output names the variant.
+- Codex reads the model list from `<gateway>/v1/codex/models` (`model_catalog_url`) and starts on
+  the first one, unless its configuration sets a `model`. Codex saves the last one you picked in
+  `config.toml`, often one hepos does not have, and hep's profile inherits it. When the workspace hep
+  is signed in to (`hep login`) does not list that model, the install sets the profile's `model` to
+  the first one it lists; one you pick there with `/model` stays. hep never changes the `model` in
+  `config.toml`. Codex picks its own workspace when it signs in, which hep cannot see, so the install
+  and `hep status` name the model, where it is set and the workspace whose list hep compared it with.
+  A `model_catalog_json` in `config.toml` or the profile would hide the list, so login mode refuses it.
+- Each install asks hepos for that list and for the device sign-in at the same time, for at most 5
+  seconds. Without an answer it goes on and leaves both settings as they are. It can take up to about
+  20 seconds when hep must renew its own sign-in first: hep finishes that, since stopping halfway could
+  sign you out.
+- Codex can make hepos its default provider itself ("Use a custom provider or gateway" when it first
+  starts), without `web_search = "disabled"`. hepos then refuses its requests on some models and plans.
+  `hep status` and `hep doctor` report it, and `hep install gateway --harness codex` adds the setting
+  after asking. If hep's profile (`hep.config.toml`) is a link to `config.toml`, the install makes
+  hepos the default for all of Codex, and says so. `hep uninstall gateway` removes `model_provider`
+  wherever it names hepos in `config.toml` or a `<name>.config.toml` profile, because Codex does not
+  start with a provider it does not have; so does an install with another `CODEX_HOME`, in the one it leaves. Your own
+  `web_search` comes back then. If you move Codex's default back to OpenAI yourself, web search stays
+  off until the next `hep install gateway --harness codex` or uninstall; `hep status` says so. With
+  both QA and production installed, the setting belongs to the one that wrote it: after uninstalling
+  that one, install the other again if `hep status` asks for it.
+- Without an OS credential store, Codex 0.167 and later keep their sign-in in
+  `$CODEX_HOME/secrets/gateway_oauth.json` (mode 0600), which the install says on stderr; hep
+  refuses Codex 0.166 there (upgrade it, or use `--auth key`).
+- Claude Code and [Copilot CLI](setup.md#github-copilot-cli) get the same settings as in key mode; their
+  helper `hep gateway token` prints a short-lived access token from hep's sign-in, refreshed when 11
+  minutes or less remain (the 10 minutes Claude Code and Codex keep it, plus one).
+
+Installing Claude Code or Copilot CLI (or Codex before 0.166) without hep's sign-in runs `hep login` in a
+terminal, and otherwise installs and says to run it (see [hep login](account.md#hep-login)).
+`hep uninstall gateway --logout` also signs hep out once no remaining install of any product
+uses its sign-in; revokes Pi's hepos sign-in at the
+issuer and removes it with `pi auth logout <provider>` (a revoke the issuer does not confirm
+keeps Pi installed, to retry); removes every stored OpenCode account of the integration with
+`opencode auth logout` while the plugin is still installed (the plugin ends each sign-in at hepos
+too, unless hepos cannot be reached then; end it in the account console if so); and names what is left:
+`/logout hep-qa-infra` inside omp (`omp --profile <name>` for a named profile), and Codex's own store,
+which Codex has no command to clear.
+Re-installing in the other `--auth` mode removes the first mode's values.
+
+## hepos Gateway (key mode)
+
+```sh
+hep install gateway --env qa --auth key        # pick harnesses; prompts for the key without echo
+hep install gateway --env qa --auth key --harness omp,claude-code,codex,pi --yes --key-stdin < key.txt
+```
+
+The key (`hep_…`, a scoped workspace key from Accounts → Workspace → API keys with the
+`gateway.read` grant, for the model listing, and `gateway.execute`, for inference) goes into the
+credential store (a stored `hep-v1-` key is refused, never handed out: store a `hep_` key with
+`--key-stdin`; a 403 `grant_required` names the grant the key lacks); each harness config
+calls `hep gateway token` by hep's absolute path (symlinks resolved, except that a Homebrew
+install is named by its link, such as `/opt/homebrew/bin/hep`), so no harness file holds
+it. Claude Code's settings can be shared between computers, so its `apiKeyHelper` instead looks for hep in
+Homebrew's locations on macOS and Linux, `/usr/local/bin` and `~/.local/bin`, and runs the first one
+that you own in a directory that you own. hep writes that command only when it finds this very hep;
+otherwise it names the path. That hep must be one no other user can replace: `hep install gateway` refuses (exit 6) a
+`go run` build, one under `TMPDIR` (default `/tmp`), or one where the file or any directory
+above it is writable by others or owned by someone other than you or root. Where one is
+group-writable instead (Homebrew's `/usr/local/bin` on Intel macOS), it installs and warns,
+naming the path and the group. Install hep in a directory only you can write, such as
+`~/.local/bin`. After moving hep, re-run `hep install gateway` so the configs name the new
+path. A Homebrew upgrade needs no re-run, unless the configs still name a `Cellar` path: hep
+v0.1.16 and earlier wrote those, and hep still does when Homebrew's link is missing or another
+user could change it.
+OpenCode cannot run a helper, so installing it, or changing the key while it is installed,
+needs `--opencode-key-file` (a mode-0600 key file; `hep status` reports when it is out
+of date). Existing files are backed up before the first change into
+`~/.config/hep/gateway/backups` (mode 0700, never next to the file), `--dry-run` prints a
+redacted diff, and `hep uninstall gateway` restores them byte for byte (a backup it could not
+restore exactly is kept and named). `--scope project` (Claude Code) writes only
+`.claude/settings.local.json` in the project and refuses when it or `.claude` is a symlink, or
+when hep's configuration directory (`XDG_CONFIG_HOME/hep`) resolves inside the project's Git
+worktree. Then pick a gateway model: `hep-qa-infra/<model>` in omp, OpenCode and Pi, `/model` in
+Claude Code (see [Claude Code](setup.md#claude-code)), and `codex --profile hep-qa-infra` in Codex
+unless installed with `--make-default`. omp and Pi talk to Claude models over Anthropic
+Messages (`/v1/messages`: a model the gateway lists with an Anthropic endpoint, or, listed
+without endpoint types, one by Anthropic or named `claude-*`) and to every other model over
+Chat Completions. hep fixes each model's wire from the listing at install time (for omp,
+`modelOverrides`, needed until the gateway lists endpoint types for slugs, hepg#333); re-run
+`hep install gateway` after the workspace's models change. Minimum versions: omp 19,
+Claude Code 2.1.257, Codex 0.164, OpenCode 2.1, Pi 1.5.2.
+
+## Provider credentials (BYOK)
+
+After `hep login`, check your personal connections with `hep byok`, or name one
+provider with `hep byok openrouter`. Use `--workspace` to show shared connections
+instead. This reports connection metadata, never a provider credential.
+
+```sh
+hep byok openrouter connect                 # your own OpenRouter account
+hep byok huggingface connect --workspace   # shared billing; owner or admin
+hep byok claude set-api-key --workspace     # Anthropic API key; hidden prompt
+hep byok vercel set-api-key --workspace --key-stdin < "$HOME/.config/vercel-api-key"
+```
+
+Browser sign-in requires a browser on the same machine as `hep`. The browser
+returns automatically; there's no address or code to paste. OpenRouter and
+Hugging Face use browser sign-in rather than pasted keys. Other sign-in methods
+depend on what Gateway allows for your workspace. `claude` is an alias for
+`anthropic`.
+
+Gateway owns provider credentials. `set-api-key` never takes a key as an
+argument or writes it to a local configuration. Built-in pasted keys belong
+to the workspace and require `--workspace`, owner or admin access, and a
+fresh sign-in. To replace a key, get its ID with `hep byok PROVIDER` (add
+`--workspace` for a shared key), then pass `--connection ID` to `set-api-key`
+in the same scope. If hepos Gateway asks for a fresh sign-in, run `hep login --replace`
+for the same environment and workspace, then rerun the command.
+
+A workspace's custom provider may accept a personal key. Use its provider ID
+with `set-api-key` and supply any required non-secret settings with
+`--parameter NAME=VALUE`.
+
+With `--json`, personal connections also show Gateway's `run_grant_eligible`,
+`ineligible_reason` and `output_limit_enforced`, as Gateway sent them: whether
+a [run on your own connection](brain.md#runs-on-your-own-connection) can use the
+connection, why not, and whether the provider receives each call's output limit.
+
+For a new OpenAI workspace connection,
+`hep byok openai set-api-key --workspace --organization ORG_ID --project PROJECT_ID` also records the
+OpenAI organization and project (either flag alone works). `--organization` and `--project` do not
+apply to personal keys or to a key replaced with `--connection`.
+
+`--name NAME` names a new `--workspace` connection made by `connect` or `set-api-key`; the default
+is the provider ID. It is refused for personal connections and with `--connection`.

@@ -1,0 +1,149 @@
+# hepos Approvals
+
+[Command reference](../commands.md)
+
+`hep approvals` submits visual changes to hepos Approvals and tells an agent whether the
+approval still covers its code. Sign in with `hep login --env qa` (use `prod` for production).
+Use the same `--env` throughout a workflow.
+
+The CLI uses the public [Approvals Go client](../../pkg/approvals)
+and [Todo Go client](../../pkg/todo).
+[Planning #91](https://github.com/hepdevorg/planning/issues/91) owns Approvals
+CLI/MCP qualification; [Planning #100](https://github.com/hepdevorg/planning/issues/100)
+owns the Todo API/MCP/CLI contract and hosted qualification.
+
+An explicitly set `HEP_APPROVALS_API_KEY` takes precedence over a key stored with
+`hep key store approvals --env qa [--key-stdin]`, which takes precedence over the human
+sign-in. Use a scoped workspace key (`hep_…`) from Accounts → Workspace → API keys; hep does not
+fall back to sign-in if the key is invalid or refused. The API receives the key or access token
+only in the `Authorization` header, and hep does not follow redirects. Reviewers make decisions
+in the console, not through this CLI.
+Attestations and offline `hep approvals verify` ([#7](https://github.com/hepdevorg/hep-cli/issues/7))
+are not in this build.
+
+```sh
+hep login --env qa
+hep approvals capture --id checkout-redesign --title "Checkout redesign" \
+  --summary "Larger pay button" --harness omp --rationale "People missed it" \
+  --before http://127.0.0.1:4317/?story=checkout --after http://127.0.0.1:4318/?story=checkout \
+  --covered web --out ./bundle
+hep approvals propose ./bundle --pr 12 --blocks HEP-482
+hep approvals wait checkout-redesign --revision <revision> --timeout 30m
+hep approvals check --pr 12      # in the pull request's clone, at its head
+```
+
+`--summary` is the required note about what changed in this revision (at most 8000 UTF-8 bytes).
+`--harness` identifies the submitting harness, such as `omp`: 2–40 lowercase ASCII letters,
+digits or dashes, starting and ending with a letter or digit. Approvals shows both in Activity.
+`propose` refuses older bundles missing either value; regenerate them with `capture` before submitting.
+
+`capture` renders before and after at desktop 1440×1000 and mobile 390×844, light and dark (the
+page loads with `?theme=light|dark` and `prefers-color-scheme` set), in your installed Chrome or
+Chromium: hep looks for `google-chrome`, `chromium` and the platform's usual paths, or runs
+`HEP_CHROME`. It needs Chrome 132 or later and is tested with Chrome 153. Chrome runs headless
+with its sandbox (hep refuses to capture as root), a fresh profile and only the environment it
+needs to start (no `HEP_*` variable). As the review studio:
+
+- pages load only `http`/`https` URLs of `127.0.0.1`, `localhost` or `[::1]`: every other
+  request, in every frame, worker and popup, goes to hep's own proxy, which refuses it, and
+  any such request during a page's load fails the capture; in the captured tab any other
+  request or any redirect fails the capture; WebSockets, workers, service workers, WebRTC and
+  `window.open` are off; `localhost` keeps its host for HTTP and TLS and is reached at
+  `127.0.0.1`, for Chrome and for the build proof;
+- a frame without an HTML document fails the capture;
+- it emulates reduced motion, waits for no request for 500 ms, fonts, images and two animation
+  frames, finishes finite animations and cancels infinite ones, hides the caret, settles
+  200 ms, and refuses a page that navigated away from its URL before the screenshot.
+
+Before and after rendering, each preview's server must answer `GET /api/build-proof` with
+`{"commit": "<full commit ID>"}`: 40 lowercase hex, or 64 in a SHA-256 repository.
+The before preview names a commit available in the local repository;
+the after preview must name `HEAD`. The server asserts which commit it built; hep cannot
+independently verify that claim. All proofs must stay unchanged during capture (exit 6).
+The covered paths (`--covered`: directories or files relative to the repository root; default `.`) must
+have no modified, staged or untracked files, submodules included (exit 6). The manifest records
+the before commit as `source.base`, the after commit as `source.commit`, and each covered path's
+git object at `HEAD`. The gate compares covered paths by name, so name
+each path of the repository's rule with `--covered` (the console shows the rule; the gate's
+`required`): `.` does not stand for them, and a capture that misses one makes `check` and
+`wait` exit 9. Reading the rule from the API would let hep default to it
+([hepos-approvals#90](https://github.com/hepdevorg/hepos-approvals/issues/90)). A commit, an
+edit under a covered path or a rebuilt preview during the capture refuses it (exit 4 or 6). The
+workspace comes from `GET /v1/workspace` using your Approvals credential; nothing is uploaded.
+The bundle goes to `--out`, which must not exist, or `~/.cache/hep/approvals/<id>-<time>`; a refused capture
+removes it. Mockups (`--mockup-before`, `--mockup-after`) are static directories with
+`index.html` as their only HTML file, lowercase `html js mjs css woff2 png webp jpg svg json`
+files at paths of letters, digits, `.`, `_` and `-`, within the api's size caps.
+
+To ask reviewers to **choose a design**, replace `--after` and `--mockup-after` with
+`--options FILE`. Keep `--before` and optionally `--mockup-before` for the common starting point.
+For example, save this ordered JSON array as `checkout-options.json`:
+
+```json
+[
+  {"id":"wide","label":"Wide layout","after":"http://127.0.0.1:4318/wide","mockup_after":"wide"},
+  {"id":"compact","label":"Compact layout","description":"One row per item","after":"http://127.0.0.1:4318/compact"}
+]
+```
+
+```sh
+hep approvals capture --id checkout-layout --title "Choose a checkout layout" \
+  --summary "Compare the space for each item" --harness omp --rationale "Reduce scrolling" \
+  --before http://127.0.0.1:4317/checkout --options checkout-options.json \
+  --covered web --out ./layout-bundle
+hep approvals propose ./layout-bundle
+hep approvals status checkout-layout --json
+hep approvals wait checkout-layout --revision <revision> --json
+```
+
+Use 2–6 options with distinct IDs (`[a-z][a-z0-9-]{0,31}`) and distinct labels (case-insensitive,
+no surrounding whitespace, 1–80 UTF-8 bytes). `description` (up to 512 UTF-8 bytes) and
+`mockup_after` (a directory relative to the JSON file or an absolute path) are optional.
+Each `after` is a loopback preview built at `HEAD`, checked before and after rendering. hep
+captures the shared before once and each option at both sizes and themes. The order, names,
+descriptions and evidence belong to this revision. The local URLs and directories aren't submitted.
+
+`status` and `wait` show the winning ID (`winning_option_id` in JSON) and each approval's
+`option_id`. Only an explicit decision in the console can choose a design. A split vote or
+competing quorums give no winner. For a current approved choice with intact evidence, `wait`
+exits 0 without checking local code. **This does not approve a merge.** `check` rejects a
+design study (exit 8), including when linked to a pull request. After the design wins,
+capture the implementation with the **same ID** (`hep approvals capture --id checkout-layout`
+in this example), using `--after` instead of `--options`. Propose that new revision for
+approval. A different proposal leaves the linked design blocking the pull request.
+
+`propose` reads a capture bundle (`manifest.json` and `artifacts/sha256/<hex>`), checks every
+artifact against its address, uploads the ones the api lacks and submits the revision.
+`--policy` binds the manifest to a policy, which rewrites `manifest.json` (a new revision).
+`--project` assigns the proposal to an existing project of the workspace, named by its name, slug
+or alias exactly as given (hepos Approvals resolves it); without it the assignment is kept, and
+`--project ''` clears it, so the proposal follows its repository's project again. A value that
+names no project is refused (exit 2) with the workspace's projects listed.
+
+`projects` lists and manages the workspace's projects. A project has a display name, one slug and
+any number of alias slugs; commands name a project by its slug or any alias. A repository
+(`github.com/<owner>/<name>`) belongs to at most one project, and its proposals follow that project
+unless they name another. `update --slug` keeps the old slug as an alias, `--repo` replaces the
+project's repositories (`--no-repos` removes them all); `merge` moves the proposals, repositories and
+slugs of one project into another; `delete` asks for confirmation at a terminal (`--yes` skips it and
+is required without one), and slugs stay reserved after a delete. Changing projects needs a
+personal key of a workspace owner or admin holding `approvals.write_projects` (`HEP_APPROVALS_API_KEY`
+or one stored with `hep key store approvals`), or the console; a `hep login` session cannot change
+projects (hepos Approvals refuses it with `recent_sign_in_required`).
+
+For ordinary changes, `check` and `wait` exit 0 only for an approved current revision with
+intact evidence whose covered paths are unchanged at the local `HEAD`: each path's tree entry
+(mode and object) at
+`HEAD` must be the one at the capture commit, and that one the tree the manifest recorded, as
+Approvals' GitHub check binds an approval to content, and the capture must name every path the
+repository's rule covers (the gate's `missing`). A changed or deleted covered path, a rule path
+the capture misses, a revision that covers nothing, or a capture commit the clone does not hold
+(fetch it) exits 9 (`stale_capture`) and names the paths. Exit 7 is still pending, 8 changes
+requested, superseded, withdrawn or evidence lost. `check` and `wait` need a git work tree of
+the revision's repository: its `origin`, or for `check --pr` the `--repository` given (a
+fork's checkout); otherwise exit 6. These codes follow ADR 0001,
+not the spec's 1/2/3 ([planning#138](https://github.com/hepdevorg/planning/issues/138)).
+
+`hep approvals projects list` (the same as `hep approvals projects`) shows each project's name,
+slug, aliases and repositories. `hep approvals capture --type` names the proposal type; `visual`,
+the default, is the only one.
