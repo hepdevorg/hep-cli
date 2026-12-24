@@ -31,7 +31,7 @@ type Style struct {
 func For(source config.Source, terminal bool) Style {
 	profile := colorprofile.Env(source.Environ())
 	if !terminal || source.Get("TERM") == "" || source["NO_COLOR"] != "" || profile < colorprofile.ANSI ||
-		!utf8Locale(source) {
+		!UTF8(source) {
 		return Style{}
 	}
 
@@ -49,9 +49,9 @@ func For(source config.Source, terminal bool) Style {
 	return Style{os: green, on: true}
 }
 
-// utf8Locale reports whether the locale's characters are UTF-8, by the first
+// UTF8 reports whether the locale's characters are UTF-8, by the first
 // variable that is set, as setlocale reads them.
-func utf8Locale(source config.Source) bool {
+func UTF8(source config.Source) bool {
 	for _, name := range [...]string{"LC_ALL", "LC_CTYPE", "LANG"} {
 		if locale := strings.ToLower(source.Get(name)); locale != "" {
 			return strings.Contains(locale, "utf-8") || strings.Contains(locale, "utf8")

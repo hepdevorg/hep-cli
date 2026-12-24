@@ -12,6 +12,7 @@ import (
 	"os/exec"
 	"path/filepath"
 	"runtime"
+	"slices"
 	"strconv"
 	"strings"
 	"sync/atomic"
@@ -123,10 +124,13 @@ func toolScript(t *testing.T, tool string) string {
 // are the Authorization headers it got, refuseOnce answers the next
 // request 401, and onRequest runs once, as the next request arrives.
 type fakeRegistry struct {
-	requests   atomic.Int64
-	reviewer   atomic.Pointer[string]
-	skill      atomic.Pointer[string]
-	seen       atomic.Pointer[[]string]
+	requests atomic.Int64
+	reviewer atomic.Pointer[string]
+	skill    atomic.Pointer[string]
+	seen     atomic.Pointer[[]string]
+	// moreSkills are rows of the skill listing after pdf's, each with a comma
+	// before it.
+	moreSkills atomic.Pointer[string]
 	onRequest  atomic.Pointer[func()]
 	refuseOnce atomic.Bool
 }
@@ -194,7 +198,12 @@ func newRegistryFixture(t *testing.T) (*fixture, *fakeRegistry) {
 			return
 		}
 
-		body, ok := registryCatalog(r, *fake.reviewer.Load(), *fake.skill.Load())
+		more := ""
+		if rows := fake.moreSkills.Load(); rows != nil {
+			more = *rows
+		}
+
+		body, ok := registryCatalog(r, *fake.reviewer.Load(), *fake.skill.Load(), more)
 		if !ok {
 			w.WriteHeader(http.StatusNotFound)
 
@@ -221,8 +230,8 @@ func newRegistryFixture(t *testing.T) (*fixture, *fakeRegistry) {
 
 // registryCatalog answers the fake Registry: two pages of agents (planner
 // in two sources; greeter's latest pending, its newest approved version in
-// its detail; draft's current not approved) and one skill.
-func registryCatalog(r *http.Request, reviewer, skill string) (string, bool) {
+// its detail; draft's current not approved), one skill and moreSkills.
+func registryCatalog(r *http.Request, reviewer, skill, moreSkills string) (string, bool) {
 	switch {
 	case r.URL.Path == "/v1/agents" && r.URL.Query().Get("before") == "":
 		return `{"agents":[` + catalogEntry("", "reviewer", "approved", "acme/agents", reviewer) + `,` +
@@ -237,7 +246,8 @@ func registryCatalog(r *http.Request, reviewer, skill string) (string, bool) {
 	case r.URL.Path == "/v1/agents/01a213e2-968d-70e8-9e6b-000000000000":
 		return `{"current":{"commit":"` + agentCommit + `","state":"pending"}}`, true
 	case r.URL.Path == "/v1/skills":
-		return `{"skills":[` + catalogEntry("", "pdf", "approved", "acme/skills", skill) + `],"next":null}`, true
+		return `{"skills":[` + catalogEntry("", "pdf", "approved", "acme/skills", skill) + moreSkills +
+			`],"next":null}`, true
 	default:
 		return "", false
 	}
@@ -277,9 +287,55 @@ func tarGz(t *testing.T, name, body string) []byte {
 	return buf.Bytes()
 }
 
-// installRegistryKey runs `hep install registry --auth key` with args.
+// addArtifacts runs `hep subagent add` with the --agent names in args and `hep
+// skills add` with the --skill ones, each with the other args, until one fails.
+func (f *fixture) addArtifacts(stdin string, args ...string) (stdout, stderr string, code int) {
+	f.t.Helper()
+
+	var agents, skills, flags []string
+
+	into := &flags
+
+	for _, arg := range args {
+		switch arg {
+		case "--agent":
+			into = &agents
+		case "--skill":
+			into = &skills
+		default:
+			*into = append(*into, arg)
+			into = &flags
+		}
+	}
+
+	for _, add := range []struct {
+		group string
+		names []string
+	}{{"subagent", agents}, {"skills", skills}} {
+		if len(add.names) == 0 || code != 0 {
+			continue
+		}
+
+		var out, errs string
+
+		out, errs, code = f.run(stdin, slices.Concat([]string{add.group, "add"}, add.names, flags)...)
+		stdout, stderr = stdout+out, stderr+errs
+	}
+
+	return stdout, stderr, code
+}
+
+func (f *fixture) mustAdd(stdin string, args ...string) {
+	f.t.Helper()
+
+	if stdout, stderr, code := f.addArtifacts(stdin, args...); code != 0 {
+		f.t.Fatalf("add %q = %d, %q, %q", args, code, stdout, stderr)
+	}
+}
+
+// installRegistryKey is addArtifacts with --auth key.
 func (f *fixture) installRegistryKey(stdin string, args ...string) (string, string, int) {
-	return f.run(stdin, append([]string{"install", "registry", "--auth", "key"}, args...)...)
+	return f.addArtifacts(stdin, append([]string{"--auth", "key"}, args...)...)
 }
 
 // toolRuns is what the fake tools ran, one command per line, without
@@ -334,10 +390,19 @@ func TestRegistryInstallAndUninstall(t *testing.T) {
 	f.write(".config/agnthub/config.yaml", "apiKey: mine\n")
 	before := f.snapshot()
 
-	stdout, stderr, code := f.installRegistryKey(testKey, "--key-stdin", "--yes", "--agent", "reviewer",
-		"--agent", "greeter", "--skill", "pdf", "--harness", "omp,claude-code,pi")
+	agents := []string{
+		"--yes", "--agent", "github.com/acme/agents:reviewer", "--agent", "greeter", "--harness", "omp,claude-code",
+	}
+	skill := []string{"--yes", "--skill", "pdf", "--harness", "omp,claude-code,pi"}
+
+	stdout, stderr, code := f.installRegistryKey(testKey, append([]string{"--key-stdin"}, agents...)...)
 	if code != 0 {
-		t.Fatalf("install registry = %d, %q, %q", code, stdout, stderr)
+		t.Fatalf("add agents = %d, %q, %q", code, stdout, stderr)
+	}
+
+	out, errs, code := f.installRegistryKey("", skill...)
+	if stdout, stderr = stdout+out, stderr+errs; code != 0 {
+		t.Fatalf("add pdf = %d, %q, %q", code, stdout, stderr)
 	}
 
 	git := f.registryURL + "/git"
@@ -407,19 +472,30 @@ func TestRegistryInstallAndUninstall(t *testing.T) {
 	}
 
 	// A re-run finds everything installed at the approved commits.
-	stdout, stderr, code = f.installRegistryKey("", "--yes", "--agent", "github.com/acme/agents:reviewer",
-		"--agent", "greeter", "--skill", "pdf", "--harness", "omp,claude-code,pi")
-	if code != 0 || strings.Count(stdout, "up to date") != 3 || len(f.toolRuns()) != 3 {
-		t.Fatalf("re-install = %d, %q, %q", code, stdout, stderr)
+	state := func() string {
+		return f.read("tools.log") + f.read(".config/hep/gateway/install.json") + f.read(".agents/.skill-lock.json") +
+			f.read(".config/agnthub/global-lock.json") + f.read(".config/agnthub/config.yaml")
+	}
+	installed := state()
+
+	for _, again := range [][]string{agents, skill} {
+		stdout, stderr, code = f.installRegistryKey("", again...)
+		if code != 0 || strings.Count(stdout, "already up to date") != (len(again)-3)/2 {
+			t.Fatalf("add %q again = %d, %q, %q", again, code, stdout, stderr)
+		}
+	}
+
+	if state() != installed {
+		t.Fatal("adding twice changed something")
 	}
 
 	// Pi reads the copy, which stays for omp and Claude Code.
-	if _, stderr, code = f.run("", "uninstall", "registry", "--yes", "--harness", "pi"); code != 0 ||
+	if _, stderr, code = f.run("", "uninstall", "--yes", "--harness", "pi"); code != 0 ||
 		!f.exists(".agents/skills/pdf") || len(f.registryPackages()) != 9 {
 		t.Fatalf("uninstall --harness pi = %d, %q", code, stderr)
 	}
 
-	if _, stderr, code = f.run("", "uninstall", "registry", "--yes"); code != 0 {
+	if _, stderr, code = f.run("", "uninstall", "--yes"); code != 0 {
 		t.Fatalf("uninstall = %d, %q", code, stderr)
 	}
 
@@ -431,9 +507,8 @@ func TestRegistryInstallAndUninstall(t *testing.T) {
 			"/github.com/acme/agents.git::greeter",
 		"agnthub remove --clean-dependencies --global --yes -- fixture-greeter",
 	}
-	// After the install's three runs, `--harness pi` settled the outstanding
-	// dependency (agnthub kept it: greeter requires it).
-	if got := runs[4:]; runs[3] != wantRemoval[2] || strings.Join(got, "\n") != strings.Join(wantRemoval, "\n") {
+	// Taking the skill out of Pi ran no tool: no agent went.
+	if got := runs[3:]; strings.Join(got, "\n") != strings.Join(wantRemoval, "\n") {
 		t.Fatalf("uninstall ran %q, want %q", got, wantRemoval)
 	}
 
@@ -447,13 +522,13 @@ func TestRegistryInstallAndUninstall(t *testing.T) {
 		}
 	}
 
-	assertSame(t, before, after, "uninstall registry")
+	assertSame(t, before, after, "uninstall")
 
 	if lock := f.read(".agents/.skill-lock.json"); strings.Contains(lock, "pdf") {
 		t.Fatalf("the skills CLI's lock keeps pdf:\n%s", lock)
 	}
 
-	if stdout, _, _ = f.run("", "status"); !strings.Contains(stdout, "Run `hep install registry`") {
+	if stdout, _, _ = f.run("", "status"); !strings.Contains(stdout, "`hep skills` and `hep subagent` add") {
 		t.Fatalf("status after uninstall:\n%s", stdout)
 	}
 }
@@ -570,7 +645,7 @@ func TestRegistryRefusesWhatItDoesNotOwn(t *testing.T) {
 	original := f.read(".agents/.skill-lock.json")
 	f.write(".agents/.skill-lock.json", strings.Replace(original, skillCommit, strings.Repeat("2", 40), 1))
 
-	_, stderr, code := f.run("", "uninstall", "registry", "--yes")
+	_, stderr, code := f.run("", "uninstall", "--yes")
 	if code != int(exit.Blocked) || !strings.Contains(stderr, "not what hep installed") ||
 		len(f.registryPackages()) != 1 || !f.exists(".claude/skills/pdf") || f.exists(".agents/skills/pdf") {
 		t.Fatalf("uninstall of a changed skill = %d, %q", code, stderr)
@@ -583,7 +658,7 @@ func TestRegistryRefusesWhatItDoesNotOwn(t *testing.T) {
 		t.Fatal(err)
 	}
 
-	if _, stderr, code = f.run("", "uninstall", "registry", "--yes"); code != int(exit.Blocked) ||
+	if _, stderr, code = f.run("", "uninstall", "--yes"); code != int(exit.Blocked) ||
 		f.exists(".claude/skills/pdf") || len(f.registryPackages()) != 1 {
 		t.Fatalf("uninstall with a read-only lock = %d, %q", code, stderr)
 	}
@@ -592,7 +667,7 @@ func TestRegistryRefusesWhatItDoesNotOwn(t *testing.T) {
 		t.Fatal(err)
 	}
 
-	if _, stderr, code = f.run("", "uninstall", "registry", "--yes"); code != 0 || len(f.registryPackages()) != 0 ||
+	if _, stderr, code = f.run("", "uninstall", "--yes"); code != 0 || len(f.registryPackages()) != 0 ||
 		strings.Contains(f.read(".agents/.skill-lock.json"), `"pdf"`) {
 		t.Fatalf("uninstall = %d, %q", code, stderr)
 	}
@@ -616,7 +691,7 @@ func TestRegistryRecordsOnlyWhatToolsPlaced(t *testing.T) {
 		t.Fatalf("recorded %+v", packages)
 	}
 
-	if _, stderr, code = f.run("", "uninstall", "registry", "--yes"); code != 0 ||
+	if _, stderr, code = f.run("", "uninstall", "--yes"); code != 0 ||
 		f.exists(".config/agnthub/config.yaml") {
 		t.Fatalf("uninstall = %d, %q", code, stderr)
 	}
@@ -642,7 +717,7 @@ func TestRegistryCleansUpAfterAFailedRun(t *testing.T) {
 
 	delete(f.env, "FAKE_AGNTHUB_FAILS")
 
-	if _, stderr, code := f.run("", "uninstall", "registry", "--yes"); code != 0 ||
+	if _, stderr, code := f.run("", "uninstall", "--yes"); code != 0 ||
 		f.exists(".agents/skills/fixture-greeter") || f.exists(".omp/agent/agents/greeter.md") {
 		t.Fatalf("uninstall = %d, %q", code, stderr)
 	}
@@ -748,17 +823,19 @@ func TestRegistryUninstallsAPartialUpgrade(t *testing.T) {
 	newer := strings.Repeat("4", 40)
 	fake.skill.Store(&newer)
 
+	f.env["FAKE_SKILLS_KEEPS_COPIES"] = "1"
+
 	_, stderr, code := f.installRegistryKey("", "--yes", "--skill", "pdf", "--harness", "codex")
 	if code != int(exit.Failure) || !strings.Contains(stderr, "did not place it for Claude Code") {
 		t.Fatalf("upgrade = %d, %q", code, stderr)
 	}
 
-	if _, stderr, code = f.run("", "uninstall", "registry", "--yes", "--harness", "claude-code"); code != 0 ||
+	if _, stderr, code = f.run("", "uninstall", "--yes", "--harness", "claude-code"); code != 0 ||
 		f.exists(".claude/skills/pdf") || !f.exists(".agents/skills/pdf") {
 		t.Fatalf("uninstall --harness claude-code = %d, %q", code, stderr)
 	}
 
-	if _, stderr, code = f.run("", "uninstall", "registry", "--yes"); code != 0 || f.exists(".agents/skills/pdf") ||
+	if _, stderr, code = f.run("", "uninstall", "--yes"); code != 0 || f.exists(".agents/skills/pdf") ||
 		len(f.registryPackages()) != 0 || strings.Contains(f.read(".agents/.skill-lock.json"), `"pdf"`) {
 		t.Fatalf("uninstall = %d, %q", code, stderr)
 	}
@@ -795,12 +872,12 @@ func TestRegistryOwnsASkillThroughLinkedClaudeSkills(t *testing.T) {
 		t.Fatalf("adding Codex = %d, %q", code, stderr)
 	}
 
-	if _, stderr, code := f.run("", "uninstall", "registry", "--yes", "--harness", "claude-code"); code != 0 ||
+	if _, stderr, code := f.run("", "uninstall", "--yes", "--harness", "claude-code"); code != 0 ||
 		!f.exists(".agents/skills/pdf/SKILL.md") {
 		t.Fatalf("uninstall --harness claude-code = %d, %q", code, stderr)
 	}
 
-	if _, stderr, code := f.run("", "uninstall", "registry", "--yes"); code != 0 || f.exists(".agents/skills/pdf") ||
+	if _, stderr, code := f.run("", "uninstall", "--yes"); code != 0 || f.exists(".agents/skills/pdf") ||
 		len(f.registryPackages()) != 0 || strings.Contains(f.read(".agents/.skill-lock.json"), `"pdf"`) {
 		t.Fatalf("uninstall = %d, %q", code, stderr)
 	}
@@ -831,7 +908,7 @@ func TestRegistryKeepsAPendingPathItCannotProve(t *testing.T) {
 
 	f.write(".claude/skills/pdf/SKILL.md", "mine\n")
 
-	_, stderr, code := f.run("", "uninstall", "registry", "--yes")
+	_, stderr, code := f.run("", "uninstall", "--yes")
 	if code != int(exit.Blocked) || !f.exists(".claude/skills/pdf/SKILL.md") ||
 		f.read(".claude/skills/pdf/SKILL.md") != "mine\n" {
 		t.Fatalf("uninstall = %d, %q", code, stderr)
@@ -876,7 +953,7 @@ func TestRegistryUninstallsAFailedUpgradeThroughLinkedClaudeSkills(t *testing.T)
 
 	delete(f.env, "FAKE_SKILLS_FAILS")
 
-	if _, stderr, code := f.run("", "uninstall", "registry", "--yes"); code != 0 || f.exists(".agents/skills/pdf") ||
+	if _, stderr, code := f.run("", "uninstall", "--yes"); code != 0 || f.exists(".agents/skills/pdf") ||
 		len(f.registryPackages()) != 0 || strings.Contains(f.read(".agents/.skill-lock.json"), `"pdf"`) {
 		t.Fatalf("uninstall = %d, %q, %+v", code, stderr, f.registryPackages())
 	}
@@ -900,7 +977,7 @@ func TestRegistryKeepsACopyReceiptUntilItsLockEntryGoes(t *testing.T) {
 		t.Fatal(err)
 	}
 
-	_, stderr, code := f.run("", "uninstall", "registry", "--yes")
+	_, stderr, code := f.run("", "uninstall", "--yes")
 	if code != int(exit.Blocked) || f.exists(".agents/skills/pdf") || len(f.registryPackages()) != 1 {
 		t.Fatalf("uninstall with a read-only lock = %d, %q, %+v", code, stderr, f.registryPackages())
 	}
@@ -909,7 +986,7 @@ func TestRegistryKeepsACopyReceiptUntilItsLockEntryGoes(t *testing.T) {
 		t.Fatal(err)
 	}
 
-	if _, stderr, code = f.run("", "uninstall", "registry", "--yes"); code != 0 || len(f.registryPackages()) != 0 ||
+	if _, stderr, code = f.run("", "uninstall", "--yes"); code != 0 || len(f.registryPackages()) != 0 ||
 		strings.Contains(f.read(".agents/.skill-lock.json"), `"pdf"`) {
 		t.Fatalf("uninstall = %d, %q", code, stderr)
 	}
@@ -954,7 +1031,7 @@ func TestRegistryPendingCopyNeedsItsOwnEvidence(t *testing.T) {
 	f.write(".agents/skills/pdf/SKILL.md", "mine\n")
 
 	for range 2 {
-		_, stderr, code := f.run("", "uninstall", "registry", "--yes")
+		_, stderr, code := f.run("", "uninstall", "--yes")
 		if code != int(exit.Blocked) || f.read(".agents/skills/pdf/SKILL.md") != "mine\n" {
 			t.Fatalf("uninstall = %d, %q", code, stderr)
 		}
@@ -982,7 +1059,7 @@ func TestRegistryUninstallsAnUpgradeStoppedBeforeItsTool(t *testing.T) {
 	fake.skill.Store(&newer)
 	stopAsToolRuns(t, f, true, "--skill", "pdf", "--harness", "pi")
 
-	if _, stderr, code := f.run("", "uninstall", "registry", "--yes"); code != 0 || f.exists(".agents/skills/pdf") ||
+	if _, stderr, code := f.run("", "uninstall", "--yes"); code != 0 || f.exists(".agents/skills/pdf") ||
 		len(f.registryPackages()) != 0 || strings.Contains(f.read(".agents/.skill-lock.json"), `"pdf"`) {
 		t.Fatalf("uninstall = %d, %q, %+v", code, stderr, f.registryPackages())
 	}
@@ -1090,7 +1167,7 @@ func TestRegistryNeverTakesALinkAtTheCopy(t *testing.T) {
 			t.Fatalf("install over your link = %d, %q", code, stderr)
 		}
 
-		_, stderr, code = f.run("", "uninstall", "registry", "--yes")
+		_, stderr, code = f.run("", "uninstall", "--yes")
 		if code != int(exit.Blocked) || !registry.LinksTo(f.path(".agents/skills/pdf"), f.path("work/pdf")) ||
 			f.read("work/pdf/SKILL.md") != "mine\n" {
 			t.Fatalf("uninstall with your link = %d, %q", code, stderr)
@@ -1139,7 +1216,7 @@ func TestRegistryUninstallKeepsAnInterruptedSkill(t *testing.T) {
 
 	delete(f.env, "FAKE_SKILLS_INTERRUPTED")
 
-	_, stderr, code := f.run("", "uninstall", "registry", "--yes")
+	_, stderr, code := f.run("", "uninstall", "--yes")
 	if code != int(exit.Blocked) || strings.Contains(stderr, "removed") || !f.exists(".agents/skills/pdf") ||
 		!f.exists(".claude/skills/pdf") || len(f.registryPackages()) != 2 {
 		t.Fatalf("uninstall without the lock entry = %d, %q, %+v", code, stderr, f.registryPackages())
@@ -1149,7 +1226,7 @@ func TestRegistryUninstallKeepsAnInterruptedSkill(t *testing.T) {
 	f.write(".agents/.skill-lock.json", `{"version":3,"skills":{"pdf":{"source":"`+git+`","sourceUrl":"`+git+
 		`","sourceType":"git","commit":"`+skillCommit+`"}}}`)
 
-	if _, stderr, code = f.run("", "uninstall", "registry", "--yes"); code != 0 || f.exists(".agents/skills/pdf") ||
+	if _, stderr, code = f.run("", "uninstall", "--yes"); code != 0 || f.exists(".agents/skills/pdf") ||
 		registry.Exists(f.path(".claude/skills/pdf")) || len(f.registryPackages()) != 0 ||
 		strings.Contains(f.read(".agents/.skill-lock.json"), `"pdf"`) {
 		t.Fatalf("uninstall = %d, %q", code, stderr)
@@ -1200,29 +1277,24 @@ func TestRegistryNames(t *testing.T) {
 		t.Fatalf("qualified = %d, %q, %q", code, stdout, stderr)
 	}
 
-	for _, selector := range []string{"x/other/agents:planner", "hep_pastedbymistake", "draft"} {
+	_, stderr, code = f.installRegistryKey(testKey, "--key-stdin", "--yes", "--harness", "omp", "--agent", "draft")
+	if code != int(exit.Blocked) || !strings.Contains(stderr, "The agent draft is not approved yet") ||
+		f.toolRuns() != nil {
+		t.Fatalf("a version waiting for approval = %d, %q", code, stderr)
+	}
+
+	for selector, want := range map[string]exit.Code{
+		"x/other/agents:planner": exit.NotFound, "nosuchagent": exit.NotFound, "hep_pastedbymistake": exit.Usage,
+	} {
 		_, stderr, code = f.installRegistryKey(testKey, "--key-stdin", "--yes", "--harness", "omp",
 			"--agent", selector)
-		if code != int(exit.NotFound) || strings.Contains(stderr, "pastedbymistake") || f.toolRuns() != nil {
+		if code != int(want) || strings.Contains(stderr, selector) || f.toolRuns() != nil {
 			t.Fatalf("%s = %d, %q", selector, code, stderr)
 		}
 	}
 
 	if fake.requests.Load() == 0 {
 		t.Fatal("no Registry request")
-	}
-}
-
-// TestRegistryNeedsPicks: without --agent or --skill and without a terminal
-// hep installs nothing (never the whole catalogue).
-func TestRegistryNeedsPicks(t *testing.T) {
-	t.Parallel()
-
-	f, fake := newRegistryFixture(t)
-
-	_, stderr, code := f.installRegistryKey(testKey, "--key-stdin", "--yes", "--harness", "omp")
-	if code != int(exit.Usage) || !strings.Contains(stderr, "--agent") || fake.requests.Load() != 0 {
-		t.Fatalf("--yes without picks = %d, %q (%d requests)", code, stderr, fake.requests.Load())
 	}
 }
 
@@ -1271,38 +1343,5 @@ func TestRegistryRefusesAnotherTool(t *testing.T) {
 		"--harness", "claude-code")
 	if code != int(exit.Blocked) || !strings.Contains(stderr, "exactly the files hep pins") || f.toolRuns() != nil {
 		t.Fatalf("another skills CLI = %d, %q", code, stderr)
-	}
-}
-
-// TestRegistryPicker: in a terminal the person picks from the approved
-// catalogue, each entry with its source (nothing ticked), and from the
-// harnesses that take it; on hep's sign-in, the default.
-func TestRegistryPicker(t *testing.T) {
-	t.Parallel()
-
-	f, fake := newRegistryFixture(t)
-	f.login()
-	f.terminal = true
-	// Catalogue: 1 reviewer, 2 greeter, 3 planner, 4 planner (other), 5
-	// pdf; Enter with nothing ticked asks again. Then every harness that
-	// takes skills, and yes.
-	f.stdin = strings.NewReader("\n5\n\n\ny\n")
-
-	stdout, stderr, code := f.run("", "install", "registry")
-	if code != 0 || !strings.Contains(stderr, "Tick at least one") ||
-		!strings.Contains(stderr, "4. [ ] agent github.com/other/agents:planner") {
-		t.Fatalf("install = %d, %q, %q", code, stdout, stderr)
-	}
-
-	want := "skills add " + f.registryURL + "/git/github.com/acme/skills.git#" + skillCommit +
-		" --skill pdf --agent universal claude-code codex opencode pi github-copilot --global --yes"
-	if got := f.toolRuns(); len(got) != 1 || got[0] != want {
-		t.Fatalf("tools ran %q", got)
-	}
-
-	for _, auth := range listOf(&fake.seen) {
-		if !f.issuer.validAccess(auth, registryAudience) {
-			t.Fatal("the picker listed the catalogue without a heps-api token")
-		}
 	}
 }

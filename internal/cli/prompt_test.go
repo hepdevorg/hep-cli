@@ -12,7 +12,6 @@ import (
 	"github.com/creack/pty"
 
 	"github.com/hepdevorg/hep-cli/internal/config"
-	"github.com/hepdevorg/hep-cli/internal/exit"
 )
 
 // screen is the person's side of the pseudo-terminal a command runs in:
@@ -189,138 +188,6 @@ const (
 	keyEnter = "\r"
 )
 
-// TestGatewayPicksOMPProfilesWithKeys: in a terminal the profile picker is
-// driven with keys, keeps the profiles that have the Gateway up to date and
-// leaves a summary of the pick.
-func TestGatewayPicksOMPProfilesWithKeys(t *testing.T) {
-	t.Parallel()
-
-	f := newFixture(t)
-	f.withOMPProfiles()
-	f.mustRun("", "install", "gateway", "--yes", "--harness", "omp")
-
-	term := f.openTTY()
-	done := term.start(f, "install", "gateway", "--harness", "omp")
-
-	// The offer is home and work (default has it): tick work alone.
-	term.expect("Install into these omp profiles:")
-	term.expect("home")
-	term.expect("work")
-	term.expect("Already installed, updated too: default")
-	term.keys(keyDown + " " + keyEnter)
-	term.expect("✓ Install into these omp profiles work")
-	term.expect("Write these changes?")
-	term.keys("y")
-	term.expect("✓ Write these changes? Yes")
-
-	if code := term.exit(done); code != 0 {
-		t.Fatalf("install = %d:\n%s", code, ansi.Strip(term.seen))
-	}
-
-	if f.exists(".omp/profiles/home/agent/"+ompExtension) || !f.exists(".omp/profiles/work/agent/"+ompExtension) ||
-		!f.exists(".omp/agent/"+ompExtension) {
-		t.Fatal("the picked profile was not installed alone")
-	}
-}
-
-// TestGatewayPickerKeys: the harness picker refuses OpenCode without
-// --opencode-key-file, needs a harness to continue, and q or Ctrl+C leave
-// everything as it was.
-func TestGatewayPickerKeys(t *testing.T) {
-	t.Parallel()
-
-	f := newFixture(t)
-	f.mustRun(testKey, "install", "gateway", "--auth", "key", "--yes", "--key-stdin", "--harness", "omp")
-
-	before := f.snapshot()
-	term := f.openTTY()
-
-	// OpenCode is the fourth harness; a unticks every other one.
-	done := term.start(f, "install", "gateway", "--auth", "key")
-	term.expect("Connect these harnesses to")
-	term.keys("4")
-	term.expect("--opencode-key-file")
-	term.keys("a" + keyEnter)
-	term.expect("Tick at least one harness, or q to cancel.")
-	term.keys("q")
-
-	if code := term.exit(done); code != int(exit.Usage) {
-		t.Fatalf("q = %d:\n%s", code, ansi.Strip(term.seen))
-	}
-
-	// Past the first run's last frame, the help line is the live picker's.
-	term.expect("hep: cancelled; nothing was changed")
-
-	done = term.start(f, "install", "gateway", "--auth", "key")
-	term.expect("enter confirm · q cancel")
-	term.keys("\x03")
-
-	if code := term.exit(done); code != int(exit.Interrupted) {
-		t.Fatalf("Ctrl+C = %d:\n%s", code, ansi.Strip(term.seen))
-	}
-
-	assertSame(t, before, f.snapshot(), "a cancelled pick")
-}
-
-// TestGatewayPickerOMPProfilesInNote: the omp row counts the profiles that
-// have the Gateway and lists each one's state in its note, one per line in
-// the terminal UI and joined in the numbered prompt.
-func TestGatewayPickerOMPProfilesInNote(t *testing.T) {
-	t.Parallel()
-
-	f := newFixture(t)
-	f.withOMPProfiles()
-	f.mustRun("", "install", "gateway", "--yes", "--harness", "omp", "--omp-profile", "all")
-
-	term := f.openTTY()
-	done := term.start(f, "install", "gateway")
-	term.expect("omp 19.1.1  installed in 3 profiles")
-	term.expect("profile default installed")
-	term.expect("profile home installed")
-	term.expect("profile work installed")
-	term.keys("q")
-
-	if code := term.exit(done); code != int(exit.Usage) {
-		t.Fatalf("q = %d:\n%s", code, ansi.Strip(term.seen))
-	}
-
-	f.tty = nil
-
-	_, stderr, _ := f.run("q\n", "install", "gateway")
-	if !strings.Contains(stderr, "[x] omp 19.1.1 (installed in 3 profiles): profile default installed; "+
-		"profile home installed; profile work installed; ") {
-		t.Fatalf("the numbered prompt's omp row:\n%s", stderr)
-	}
-}
-
-// TestInstallCtrlCStopsEveryProduct: Ctrl+C, which the terminal UI reads as
-// a key, interrupts hep install as SIGINT would: exit 130, nothing written,
-// and the products after the current one are never asked.
-func TestInstallCtrlCStopsEveryProduct(t *testing.T) {
-	t.Parallel()
-
-	f := newFixture(t)
-	before := f.snapshot()
-	term := f.openTTY()
-
-	done := term.start(f, "install", "--harness", "omp")
-	term.expect("Set up these hepos products:")
-	term.keys(keyEnter)
-	term.expect("Write these changes?")
-	term.expect("y/n answer · ←/→ choose · enter confirm")
-	term.keys("\x03")
-
-	if code := term.exit(done); code != int(exit.Interrupted) {
-		t.Fatalf("Ctrl+C = %d:\n%s", code, ansi.Strip(term.seen))
-	}
-
-	if strings.Contains(squash(term.seen), squash("== hepos MCP Gateway")) {
-		t.Fatalf("hep install went on to the next product:\n%s", ansi.Strip(term.seen))
-	}
-
-	assertSame(t, before, f.snapshot(), "an interrupted install")
-}
-
 // TestGatewayConfirmKeys: the yes/no prompt answers no on Enter, and an
 // arrow moves the answer to yes.
 func TestGatewayConfirmKeys(t *testing.T) {
@@ -330,11 +197,11 @@ func TestGatewayConfirmKeys(t *testing.T) {
 	before := f.snapshot()
 	term := f.openTTY()
 
-	done := term.start(f, "install", "gateway", "--harness", "omp")
-	term.expect("Write these changes?")
+	done := term.start(f, "install", "--harness", "omp")
+	term.expect("Continue?")
 	term.expect("y/n answer · ←/→ choose · enter confirm")
 	term.keys(keyEnter)
-	term.expect("✗ Write these changes? No")
+	term.expect("✗ Continue? No")
 
 	if code := term.exit(done); code != 0 {
 		t.Fatalf("Enter = %d:\n%s", code, ansi.Strip(term.seen))
@@ -343,10 +210,10 @@ func TestGatewayConfirmKeys(t *testing.T) {
 	term.expect("hep: cancelled; nothing was changed")
 	assertSame(t, before, f.snapshot(), "a declined install")
 
-	done = term.start(f, "install", "gateway", "--harness", "omp")
+	done = term.start(f, "install", "--harness", "omp")
 	term.expect("y/n answer · ←/→ choose · enter confirm")
 	term.keys(keyRight + keyEnter)
-	term.expect("✓ Write these changes? Yes")
+	term.expect("✓ Continue? Yes")
 
 	if code := term.exit(done); code != 0 || !f.exists(".omp/agent/"+ompExtension) {
 		t.Fatalf("→ Enter = %d:\n%s", code, ansi.Strip(term.seen))

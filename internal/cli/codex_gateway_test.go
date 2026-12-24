@@ -21,7 +21,7 @@ const (
 	codexDevice  = "device_authorization_url"
 )
 
-var installCodex = []string{"install", "gateway", "--yes", "--harness", "codex"}
+var installCodex = []string{"install", "--yes", "--harness", "codex"}
 
 func newCodexFixture(t *testing.T) *fixture {
 	t.Helper()
@@ -94,7 +94,7 @@ func TestCodexDeviceSignIn(t *testing.T) {
 	check := func(when string, want bool) {
 		t.Helper()
 
-		out := f.mustRun("", installCodex...)
+		out := f.mustRun("", append(slices.Clone(installCodex), "--json")...)
 		if !strings.Contains(out, "opens a browser tab") {
 			t.Fatalf("%s: the install does not say a browser tab opens:\n%s", when, out)
 		}
@@ -204,7 +204,7 @@ func TestCodexProfileStartsOnListedModel(t *testing.T) {
 		t.Fatalf("status comments on a model picked from Codex's own list:\n%s", status)
 	}
 
-	f.mustRun("", "uninstall", "gateway", "--yes")
+	f.mustRun("", "uninstall", "--yes")
 
 	if got := f.read(codexProfile); got != "model = \"local/qwen\"\n" {
 		t.Fatalf("uninstall left the profile as %q", got)
@@ -336,7 +336,7 @@ func TestCodexOwnDefaultIsRepaired(t *testing.T) {
 	f.saveCodexDefault(codexConfig, "hep-qa-infra")
 
 	if problems := f.codexProblems(); len(problems) != 1 || !strings.Contains(problems[0], f.path(codexConfig)) ||
-		!strings.Contains(problems[0], "`hep install gateway --harness codex --env qa`") {
+		!strings.Contains(problems[0], "`hep install --harness codex --env qa`") {
 		t.Fatalf("status = %q", problems)
 	}
 
@@ -348,9 +348,9 @@ func TestCodexOwnDefaultIsRepaired(t *testing.T) {
 
 	broken := f.read(codexConfig)
 
-	_, stderr, _ := f.run("n\n", "install", "gateway", "--harness", "codex")
+	_, stderr, _ := f.run("n\n", "install", "--harness", "codex")
 	if !strings.Contains(stderr, "Codex itself made hepos Gateway (QA) its provider in "+f.path(codexConfig)) ||
-		!strings.Contains(stderr, "Write these changes?") || f.read(codexConfig) != broken {
+		!strings.Contains(stderr, "Continue?") || f.read(codexConfig) != broken {
 		t.Fatalf("a declined repair said %q and left:\n%s", stderr, f.read(codexConfig))
 	}
 
@@ -375,7 +375,7 @@ func TestCodexOwnDefaultIsRepaired(t *testing.T) {
 	f.write(codexConfig, strings.Replace(f.read(codexConfig), "hep-qa-infra", "openai", 1))
 
 	if problems := f.codexProblems(); len(problems) != 1 || !strings.Contains(problems[0], "is still off") ||
-		!strings.Contains(problems[0], "`hep install gateway --harness codex --env qa` to restore yours") {
+		!strings.Contains(problems[0], "`hep install --harness codex --env qa` to restore yours") {
 		t.Fatalf("status with web search left off = %q", problems)
 	}
 
@@ -391,7 +391,7 @@ func TestCodexOwnDefaultIsRepaired(t *testing.T) {
 
 	f.write(codexConfig, strings.Replace(f.read(codexConfig), "\"openai\"", "\"hep-qa-infra\"", 1))
 	f.mustRun("", installCodex...)
-	f.mustRun("", "uninstall", "gateway", "--yes")
+	f.mustRun("", "uninstall", "--yes")
 
 	if got := f.read(codexConfig); got != live {
 		t.Fatalf("uninstall left %q", got)
@@ -403,7 +403,7 @@ func TestCodexOwnDefaultIsRepaired(t *testing.T) {
 func TestCodexOwnDefaultInKeyMode(t *testing.T) {
 	t.Parallel()
 
-	install := []string{"install", "gateway", "--yes", "--auth", "key", "--harness", "codex"}
+	install := []string{"install", "--yes", "--auth", "key", "--harness", "codex"}
 
 	f := newCodexFixture(t)
 	f.write(codexConfig, "model = \"gpt-5.5\"\n")
@@ -423,13 +423,13 @@ func TestCodexOwnDefaultInKeyMode(t *testing.T) {
 }
 
 // TestCodexLeavingMakeDefault: the default hep itself wrote is not Codex's
-// own, so an install without --make-default takes all of it back.
+// own, so --make-default=false takes all of it back.
 func TestCodexLeavingMakeDefault(t *testing.T) {
 	t.Parallel()
 
 	f := newCodexFixture(t)
 	f.mustRun("", append(slices.Clone(installCodex), "--make-default")...)
-	f.mustRun("", installCodex...)
+	f.mustRun("", append(slices.Clone(installCodex), "--make-default=false")...)
 
 	if got := f.read(codexConfig); strings.Contains(got, "model_provider =") || strings.Contains(got, "web_search") {
 		t.Fatalf("hep left its default:\n%s", got)
@@ -465,7 +465,7 @@ func TestCodexConfigWithTwoNames(t *testing.T) {
 				}
 			}
 
-			f.mustRun("", "uninstall", "gateway", "--yes")
+			f.mustRun("", "uninstall", "--yes")
 
 			if got := f.read(codexConfig); got != original {
 				t.Fatalf("uninstall left %q", got)
@@ -487,7 +487,9 @@ func TestCodexLeavesItsOldHome(t *testing.T) {
 
 	f := newCodexFixture(t)
 	f.write(codexConfig, "sandbox_mode = \"read-only\"\n")
-	f.mustRun("", installCodex...)
+	// The plugin of the old home is Codex's: only the models move.
+	install := append(slices.Clone(installCodex), "--no-plugin")
+	f.mustRun("", install...)
 	f.saveCodexDefault(codexConfig, "hep-qa-infra")
 	f.write(work, "model_provider = \"hep-qa-infra\"\nmodel = \"gpt-5.5\"\n")
 
@@ -495,7 +497,7 @@ func TestCodexLeavesItsOldHome(t *testing.T) {
 
 	f.write(elsewhere, "model_provider = \"hep-qa-infra\"\n")
 	f.env = config.Source{"CODEX_HOME": f.path("elsewhere")}
-	f.mustRun("", installCodex...)
+	f.mustRun("", install...)
 
 	if got := f.read(codexConfig); got != "sandbox_mode = \"read-only\"\n" {
 		t.Fatalf("the old config.toml is %q", got)
@@ -532,14 +534,14 @@ func TestCodexDefaultMovesBetweenEnvironments(t *testing.T) {
 		t.Fatalf("QA's status asks to bring back a web search production needs off: %q", problems)
 	}
 
-	f.mustRun("", "uninstall", "gateway", "--yes", "--env", "qa")
+	f.mustRun("", "uninstall", "--yes", "--env", "qa")
 	f.mustRun("", prod...)
 
 	if got := f.read(codexConfig); !strings.Contains(got, "web_search = \"disabled\"") {
 		t.Fatalf("production's default has web search on:\n%s", got)
 	}
 
-	f.mustRun("", "uninstall", "gateway", "--yes", "--env", "prod")
+	f.mustRun("", "uninstall", "--yes", "--env", "prod")
 
 	if got := f.read(codexConfig); got != "web_search = \"live\"\n" {
 		t.Fatalf("uninstalling both left %q", got)
@@ -650,12 +652,12 @@ func TestCodexStartsAfterUninstall(t *testing.T) {
 			f.write(other, "model_provider = \"openai\"\n")
 			f.write(".codex/broken.config.toml", "not toml\n")
 
-			diff := f.mustRun("", "uninstall", "gateway", "--dry-run")
+			diff := f.mustRun("", "uninstall", "--yes", "--dry-run")
 			if strings.Count(diff, "-model_provider = \"hep-qa-infra\"") < 2 {
 				t.Fatalf("the dry run does not show every deselection:\n%s", diff)
 			}
 
-			_, stderr, code := f.run("", "uninstall", "gateway", "--yes")
+			_, stderr, code := f.run("", "uninstall", "--yes")
 			if code != int(exit.OK) || !strings.Contains(stderr, "kept the backup") {
 				t.Fatalf("uninstall = %d, %q", code, stderr)
 			}
@@ -674,7 +676,7 @@ func TestCodexStartsAfterUninstall(t *testing.T) {
 				t.Fatal("uninstall left hep's profile")
 			}
 
-			if again := f.mustRun("", "uninstall", "gateway", "--yes"); !strings.Contains(again, "Nothing installed") {
+			if again := f.mustRun("", "uninstall", "--yes"); !strings.Contains(again, "Nothing installed") {
 				t.Fatalf("a second uninstall = %q", again)
 			}
 		})
@@ -710,7 +712,7 @@ func TestCodexMadeDefaultLosesWebSearchOff(t *testing.T) {
 		t.Fatalf("QA did not take its setting back:\n%s", got)
 	}
 
-	const fix = "`hep install gateway --harness codex --env prod --make-default`"
+	const fix = "`hep install --harness codex --env prod`"
 
 	if status := f.mustRun("", "status", "--env", "prod"); !strings.Contains(status, "with its web search on") ||
 		!strings.Contains(status, fix) {
@@ -722,7 +724,7 @@ func TestCodexMadeDefaultLosesWebSearchOff(t *testing.T) {
 		t.Fatalf("doctor = %s", doctor)
 	}
 
-	f.mustRun("", prod...)
+	f.mustRun("", append(slices.Clone(installCodex), "--env", "prod")...)
 
 	if got := f.read(codexConfig); !strings.Contains(got, "model_provider = \"hep\"\n") ||
 		!strings.Contains(got, "web_search = \"disabled\"\n") {
@@ -744,12 +746,12 @@ func TestCodexLinkedProfileIsTheDefault(t *testing.T) {
 	f.write(codexConfig, "sandbox_mode = \"read-only\"\n")
 
 	out, stderr, _ := f.run("", installCodex...)
-	if !strings.Contains(out, "(Codex: codex --profile hep-qa-infra)") ||
+	if !strings.Contains(out, "`codex --profile hep-qa-infra`") ||
 		strings.Contains(out+stderr, "default for all") {
 		t.Fatalf("a plain install says %q, %q", out, stderr)
 	}
 
-	f.mustRun("", "uninstall", "gateway", "--yes")
+	f.mustRun("", "uninstall", "--yes")
 
 	if err := os.Symlink("config.toml", f.path(codexProfile)); err != nil {
 		t.Fatal(err)
@@ -761,7 +763,7 @@ func TestCodexLinkedProfileIsTheDefault(t *testing.T) {
 		t.Fatalf("install = %d, %q", code, stderr)
 	}
 
-	if !strings.Contains(out, "hepos is now the default") || strings.Contains(out, "--profile") {
+	if !strings.Contains(out, "Codex uses hepos by default") || strings.Contains(out, "--profile") {
 		t.Fatalf("the output names the profile:\n%s", out)
 	}
 }

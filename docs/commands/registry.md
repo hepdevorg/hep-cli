@@ -85,40 +85,98 @@ upstream agnthub's machine-local ownership receipts. Existing compatible lock en
 are backed up and preserved; existing artifacts are never overwritten. Repeating
 the same install succeeds only while the lock, bytes, and file modes still match.
 
-This is not full `skills` or `agnthub` parity. Only single-artifact `add` is available:
-no global scope, other harnesses, arbitrary source types or refs, dependency installs,
+This is not full `skills` or `agnthub` parity. Only single-artifact `add` is available for a
+project: no other harnesses, arbitrary source types or refs, dependency installs,
 portable-agent conversion, plugins, upgrades, or removal. Sources with a truncated
-resolve listing and locks with unsupported schema versions are refused. Existing
-`hep install registry` and `hep uninstall registry` still use their original tools and
-user-scope behavior described below.
+resolve listing and locks with unsupported schema versions are refused. Flags of the install
+for your user (below), such as `--dry-run`, are refused here.
 
-## Install approved agents and skills
+## Approved skills and agents
 
 ```sh
-hep install registry --env qa --agent trend-analyst --harness claude-code,omp --yes   # on hep's sign-in
-hep install registry --env qa --auth key --skill xlsx --harness claude-code,pi --yes --key-stdin < key.txt
-hep install registry --env qa             # in a terminal: pick agents, skills and harnesses
-hep uninstall registry --env qa [--harness pi]
-hep uninstall registry --env qa --logout  # also deletes the key and signs hep out once nothing uses its sign-in
+hep skills                                       # in a terminal: one list to add, update and remove
+hep skills list --json
+hep skills add xlsx --harness claude-code,pi
+hep skills add acme/skills:pdf                   # the source, where several have the name
+hep skills update --yes                          # without a terminal
+hep skills remove xlsx --harness pi
+hep subagent add trend-analyst --harness omp --omp-profile work
 ```
 
-The Registry (`https://api.registry.qa.hep.dev` on QA) lists the agents and skills your
-workspace approved; its git origin (`https://git.registry.qa.hep.dev`) serves their sources at
-the approved commits. `hep install registry` lists them (`GET /v1/agents` and `/v1/skills`, every
-page, each at its newest approved version: the latest, else the detail's `current` when that is
-approved) and installs the ones you pick (the picker shows each as `host/owner/repo:name`), or
-name with `--agent` and `--skill`; a name several sources have must be qualified by its
-repository's exact path, `github.com/owner/repo:name` (or `owner/repo:name`). With `--yes` or
-without a terminal you must name them (hep never installs the whole catalogue, and `hep install
---yes` skips the Registry). Each goes into the picked harnesses its tool supports, and every
-harness hep already installed it into (an upgrade moves them together, but leaves a skill in a
-directory of Claude Code's, Hermes's or OpenClaw's that this environment does not select), in user
-scope, pinned to the approved commit and fetched from the Registry:
+`hep skills` manages the skills your workspace approved in hepos Registry, and `hep subagent` the
+agents, with the same commands. They install for your user, not for one project, and use your
+production `hep login`; add `--qa` for QA. `hep install` installs none of them. Agents also
+find approved skills and agents on demand through hepm.
+
+`hep skills` in a terminal shows one list: `+` new, `↑` update (your workspace approved a newer
+version), `✓` up to date, `!` no longer approved, and the tools that have each. Tick one to add it,
+untick one to remove it; what stays ticked is updated. For what you add, hep then asks which tools
+(each omp profile has its own row; those that have hepos start ticked) unless there is only one.
+Before the one question at the end it lists every change and, for each new version, who published
+it and what the Registry noticed, as in the preview above. Without a terminal it prints the list.
+
+| Command | What it does |
+|---|---|
+| `hep skills list [--json]`, `hep subagent list [--json]` | The approved and the installed ones: name, source, versions (commits), state and tools |
+| `hep skills add NAME... [--harness ID,…] [--omp-profile NAME] [--yes] [--dry-run]`, the same for `hep subagent add` | Install them, or update them where they are. Without `--harness` a terminal asks; else the tools that have hepos get them. `--skill` and `--agent` select the [project preview](#native-project-install-preview) |
+| `hep skills update [NAME...] [--yes] [--dry-run]`, the same for `hep subagent update` | Bring the named ones, or every installed one, to the newest approved version in each tool that has them |
+| `hep skills remove NAME... [--harness ID,…] [--omp-profile NAME] [--yes] [--dry-run]`, the same for `hep subagent remove` | Remove them from every tool hep installed them in, or only the named tools |
+
+NAME is a name, or `owner/repo:name` (or `github.com/owner/repo:name`) where several sources have
+it; without the source that exits 2 and names them. One the Registry refused, or that waits for a
+review, says why and exits 6 or 7 as in the preview; one nobody approved exits 3. Adding twice
+changes nothing. A tool that has it already moves to the new version with the others. `update`
+leaves one your workspace no longer approves as it is and says so. `--omp-profile` alone names omp;
+`all` is every profile.
+
+`add`, `update` and `remove` ask once before they change anything. Where nobody can be asked (without a
+terminal, or with `--json`) they exit 2 and change nothing unless `--yes` (`-y`) says the person agreed.
+`list` and `--dry-run` need no `--yes`.
+
+`--json` prints one document. `list` has `entries` with `name`, `source`, `approved_version`,
+`installed_version`, `tools` and `state` (`new`, `update`, `up_to_date` or `not_approved`). `add`
+and `update` have `entries` with `harnesses`, `changed`, `state`, the `commands` they run,
+`identity` and, for one that failed, `error`; `remove` has `removal`. With `--json` hep never asks.
+
+**hepos's own skills are not listed.** They come with the hepos plugin, which `hep install` sets up.
+Ones an earlier hep installed from the Registry are removed by `hep install`, or by name with
+`hep skills remove`.
+
+`hep uninstall` removes every skill and agent hep installed, with the rest of hepos.
+
+### One copy
+
+A skill for several tools is one copy in `~/.agents/skills`, which omp, Codex, OpenCode, Pi, Copilot
+CLI, Cursor CLI and OpenClaw read. Claude Code does not read it, so it gets a link in
+`~/.claude/skills`; a skill for Claude Code alone is placed there directly, and becomes that link when
+another tool gets it. Hermes Agent wants no links, so it gets a copy in its own directory, unless its
+`config.yaml` has `~/.agents/skills` in `skills.external_dirs`.
+
+An earlier hep also placed a copy in OpenClaw's own directory. The list then shows an update, and
+`hep skills update` removes that copy while it is still what hep placed. When a tool has a skill of the
+same name in its own directory that is not from hep, hep leaves it and names it: "pdf is also in
+~/.codex/skills/pdf, not from hep; remove one of them".
+
+The skills an agent requires follow the same rule. agnthub installs them, one copy for Claude Code and one in
+`~/.agents/skills`, and never replaces a version it has. hep then leaves one copy in `~/.agents/skills`, of the
+version installed last (or the one you installed by name), and makes Claude Code's a link to it, once agnthub
+says that the agent still installs with it. While `agnthub remove --clean-dependencies` runs, hep takes these
+copies and links away (into a hidden `.hep-…` directory beside them) and puts back what an agent still
+requires. A copy you changed stays as it is, and hep names both.
+
+### How they install
+
+Each goes into the picked tools and every tool hep already installed it into (an upgrade moves
+them together, but leaves a skill in a directory of Claude Code's or Hermes's that this environment
+does not select), pinned to the newest approved commit and fetched from the Registry. The Registry
+(`https://api.registry.qa.hep.dev` on QA) lists them (`GET /v1/agents` and `/v1/skills`, every page,
+each at its newest approved version: the latest, else the detail's `current` when that is
+approved); its git origin (`https://git.registry.qa.hep.dev`) serves their sources at those commits.
 
 | Kind | Tool | Harnesses | Runs |
 |---|---|---|---|
 | Agent | agnthub 0.11.0 | omp, Claude Code, Codex, OpenCode, Copilot CLI | `agnthub add <git origin>/github.com/<owner>/<repo>.git#<commit> --agent <name> --harness <h>… [--extra omp.profile=<profile>] --global --yes`, one run per [omp profile](setup.md#omp-profiles) |
-| Skill | skills 1.9.0 | [omp](setup.md#omp-profiles) (`--agent universal`), Claude Code, Codex, OpenCode, Pi, Copilot CLI, Cursor CLI, [Hermes Agent, OpenClaw](setup.md#hermes-agent-and-openclaw) | `skills add <git origin>/github.com/<owner>/<repo>.git#<commit> --skill <name> --agent <h>… --global --yes [--copy]`, with `--copy` when Hermes or OpenClaw gets a copy beside the shared one |
+| Skill | skills 1.9.0 | [omp](setup.md#omp-profiles) and OpenClaw (`--agent universal`), Claude Code, Codex, OpenCode, Pi, Copilot CLI, Cursor CLI, [Hermes Agent](setup.md#hermes-agent-and-openclaw) | `skills add <git origin>/github.com/<owner>/<repo>.git#<commit> --skill <name> --agent <h>… --global --yes`, with a run of its own for Hermes's copy |
 
 hep installs both tools under `$XDG_DATA_HOME/hep/tools` (default `~/.local/share/hep/tools`);
 every directory from a tool up to `/`, and every file of the skills CLI, must be yours (or
@@ -144,11 +202,9 @@ at least 11 minutes) as git's `http.<git origin>/.extraHeader`. The Registry pic
 from the token, so every token of one install comes from the sign-in it began on: when another
 terminal switches workspaces or changes the account, nothing more is sent and the
 install stops (exit 5); run it again. If hepos Registry access is denied, check product
-activation and your role in the selected workspace before retrying. A dry run changes
-nothing: it only uses a cached Registry access token and never refreshes, stores or deletes the
-sign-in. To obtain a token without installing anything, run `hep install registry` in a terminal
-for the same environment and press `q` when the catalogue loads. Then run the dry run again.
-The Registry writes nothing that reaches it after the install (agents and skills are files), so
+activation and your role in the selected workspace before retrying. A dry run gets
+its access token from the sign-in as `hep skills list` does and changes nothing else; it never starts a
+sign-in. The Registry writes nothing that reaches it after the install (agents and skills are files), so
 no token outlives the run and no path needs a key; hep never takes the key from the Registry's
 `GET /v1/client-env`, which answers a token with a placeholder. In key mode (`--auth key`) it is
 a Registry-only scoped workspace key (`hep_…` with only `registry.read` and `registry.install`: the
@@ -162,7 +218,7 @@ Registry (`url.<git origin>/.insteadOf`, with the Registry's own URLs kept), wit
 (`GIT_SSH_COMMAND=false`), no active submodule, credential helper, askpass, prompt or redirect;
 `SKILLS_DOWNLOAD_URL=<git origin>/skills-sh`, `DO_NOT_TRACK=1` and `DISABLE_TELEMETRY=1`. The
 credential is never an argument or in a file. `hep status` shows the install's auth mode and,
-in login mode, hep's sign-in. `hep uninstall registry --logout` deletes the Registry's key
+in login mode, hep's sign-in. `hep uninstall --logout` deletes the Registry's key
 (refused while a harness left keeps a key-mode install, and kept while what the tools could not
 remove still records one) and signs hep out once no install of any product uses its sign-in;
 removing reads nothing from the Registry.
@@ -170,7 +226,7 @@ removing reads nothing from the Registry.
 hep installs only where it can prove it owns what is there. Before anything changes it refuses a
 name the tools' locks (`~/.config/agnthub/global-lock.json`, the skills CLI's
 `.skill-lock.json`) have from another source or from an install outside hep, an existing skill
-copy (`~/.agents/skills/<name>`) or a skill in Claude Code's, Hermes's or OpenClaw's own directory hep
+copy (`~/.agents/skills/<name>`) or a skill in Claude Code's or Hermes's own directory hep
 did not place (or that changed since),
 two picks with one destination, whatever agnthub's own plan (`agnthub add --diff --json`)
 refuses or would change without hep's receipt, and an agent whose plan requires an agent or skill
@@ -184,20 +240,19 @@ publisher must name its dependencies by their Registry URL. It records a receipt
 placement, with where the tool places it, as pending before its tool runs, and as installed only
 once the tool's lock names the
 Registry source and commit and the file is there with the digest agnthub recorded (an agent) or
-is the skill's copy, whose tree hash hep records, Hermes's or OpenClaw's copy of it with the same
+is the skill's copy, whose tree hash hep records, Hermes's copy of it with the same
 hash, or Claude Code's link to it or copy of it (for Claude Code
 alone the skills CLI copies the skill straight into `~/.claude/skills/<name>`, whose tree hash
 hep records instead; with `~/.claude/skills` linked to `~/.agents/skills` that is the shared copy,
 which a harness added later takes over once hep verified the shared copy); the skill's copy has its
-own receipt, and so has each directory of Claude Code's, Hermes's or OpenClaw's own the skill is in.
+own receipt, and so has each directory of Claude Code's or Hermes's own the skill is in.
 A placement already verified at the commit a run installs keeps its receipt while
-the run's tool runs (adding Hermes or OpenClaw turns Claude Code's link into a copy: one with the
-shared copy's hash is hep's even when the run stopped before recording it); a pending receipt
+the run's tool runs, and before Hermes's own run each pending receipt gets the shared copy's tree
+hash, which then proves Hermes's copy; a pending receipt
 keeps the one verified at an earlier commit, which stands again while the tool's lock still has that commit (the run stopped before its tool changed it),
 and one an upgrade did not verify keeps its receipt at the earlier commit. A pending skill
 records the tree hep had verified for the skill at that commit when the run began, if any. It
-records the agents and skills
-agnthub newly installed for an agent as dependencies, also after a failed run. Anything new in
+records the agents and skills agnthub newly installed for an agent as dependencies, also after a failed run. Anything new in
 the tools' locks that did not come from the Registry fails the install and is removed.
 `hep status` lists the receipts. Running the install again takes up a run hep stopped: what a
 pending receipt's run shows it placed (the tool's lock records the entry at that commit with
@@ -206,11 +261,11 @@ still has its commit. What the skills CLI left before its lock named it hep cann
 yours: install and uninstall report the path, which you remove (if you did not put it there)
 before running the install again.
 
-`hep uninstall registry` removes an agent with `agnthub remove … -- <key>` (its source and name),
+`hep subagent remove`, `hep skills remove` and `hep uninstall` remove an agent with `agnthub remove … -- <key>` (its source and name),
 while agnthub's lock still has it at the commit hep installed and each file has the digest hep
 recorded. agnthub removes every file of the agent its run selects: for an omp profile, each one
 its ownership records (`$XDG_STATE_HOME/agnthub/installations.json`) bind to that profile, under
-any omp root; hep refuses while that is more than the file it recorded. It removes a skill
+any omp root; hep refuses while that is more than the file it recorded. hep removes a skill
 itself, never through `skills remove`, while the skills CLI's lock has it at a commit hep
 recorded for it, in every directory it recorded: Claude Code's link to the
 copy (or a copy with the tree hash hep recorded, for it or the shared copy, or, from a run that
@@ -219,16 +274,16 @@ the lock names it at that run's commit and it links to the copy or, when hep kno
 run can have written the lock entry); what hep cannot prove it placed stays and is reported. A copy that
 moved with its harness's directory (`hermes profile rename`) is removed when this environment selects
 the new directory and the copy is unchanged; otherwise uninstall says it was not found where hep
-placed it, and stops recording it. omp, Codex, OpenCode, Pi, Copilot CLI and Cursor CLI read the copy, which goes, with its lock entry, once
+placed it, and stops recording it. omp, Codex, OpenCode, Pi, Copilot CLI, Cursor CLI and OpenClaw read the copy, which goes, with its lock entry, once
 none of hep's harnesses uses it, while it has the tree hash hep recorded (from a stopped run, what
 the run shows it placed), the skills CLI's lock has it from the Registry at that commit, and
-no harness's own directory links to it; its receipt stays until its lock entry is gone. It then runs
+no harness's own directory links to it; its receipt stays until its lock entry is gone. When an agent went, or nothing hep installed is left, it then runs
 `agnthub remove --clean-dependencies -- <names>` for the outstanding dependency
 receipts, once per omp profile binding when there are several, each run naming only the ones
 agnthub has in its harnesses and binding (agnthub keeps the ones it reused, another agent requires
 or you changed). Whatever was
 not removed keeps its receipt and is reported (exit 6); once nothing is left, hep restores
-agnthub's configuration. A skill hep installed for Claude Code, Hermes or OpenClaw alone has no
+agnthub's configuration. A skill hep installed for Claude Code or Hermes alone has no
 shared copy; hep removes its lock entry with that harness's copy. A skill agnthub installed as a dependency keeps
 its entry in the skills CLI's `.skill-lock.json` after `agnthub remove --clean-dependencies`
 removes its files: that file is the skills CLI's and hep leaves it, and a later install of the
@@ -241,8 +296,4 @@ version 4 refuses it (exit 6, "was written by a newer hep; upgrade hep") rather 
 those copies. Without them hep writes version 4, as before. Uninstall Registry agents in Copilot CLI
 first too: a hep older than this one cannot remove them (it keeps the record and exits 6).
 
-`hep uninstall registry --dry-run` prints the changes and the tool commands, and changes nothing.
-`--force` restores configuration values hep manages even if you changed them since hep wrote them.
-`--omp-profile NAME` (repeatable; `default` is the default profile) removes from only those omp
-profiles instead of every one; without `--harness` it touches only omp, and with `--harness` the
-list must include `omp`.
+`--dry-run` prints the changes and the tool commands, and changes nothing.

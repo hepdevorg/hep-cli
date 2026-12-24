@@ -402,7 +402,7 @@ func TestTodoScopedKeyRefusedLocally(t *testing.T) {
 	}
 }
 
-// TestGatewayScopedKey: `hep install gateway --auth key --key-stdin` stores a
+// TestGatewayScopedKey: `hep install --auth key --key-stdin` stores a
 // hep_ key, the Gateway refusal names the missing grant, `hep gateway token`
 // hands the stored key to a harness unchanged, and a stored hep-v1- key is
 // refused rather than handed out.
@@ -412,7 +412,7 @@ func TestGatewayScopedKey(t *testing.T) {
 	f := newFixture(t)
 	f.refusal = `{"status":403,"code":"grant_required","grant":"gateway.execute","detail":"` + testKey + `"}`
 
-	stdout, stderr, code := f.run(testKey, "install", "gateway", "--auth", "key", "--yes", "--key-stdin",
+	stdout, stderr, code := f.run(testKey, "install", "--auth", "key", "--yes", "--key-stdin",
 		"--harness", "omp")
 	if code != int(exit.Auth) || !strings.Contains(stderr, "lacks the gateway.execute grant") ||
 		strings.Contains(stdout+stderr, testKey) || f.keyStored() {
@@ -421,7 +421,7 @@ func TestGatewayScopedKey(t *testing.T) {
 
 	f.refusal = ""
 
-	stdout, stderr, code = f.run(testKey, "install", "gateway", "--auth", "key", "--yes", "--key-stdin",
+	stdout, stderr, code = f.run(testKey, "install", "--auth", "key", "--yes", "--key-stdin",
 		"--harness", "omp")
 	if code != int(exit.OK) || f.ring.secrets[credentials.Service+"/gateway-qa.hep.dev"] != testKey ||
 		strings.Contains(stdout+stderr, testKey) {
@@ -446,11 +446,11 @@ func TestGatewayScopedKey(t *testing.T) {
 
 	token, stderr, code := f.run("", "gateway", "token", "--realm=qa.hep.dev", "--harness", "omp")
 	if code != int(exit.Auth) || token != "" || strings.Contains(stderr, retired) ||
-		!strings.Contains(stderr, "--auth key --key-stdin") {
+		!strings.Contains(stderr, "--harness omp --key-stdin") {
 		t.Fatalf("retired key token: exit %d, %q, %s", code, token, stderr)
 	}
 
-	stdout, stderr, code = f.run("", "install", "gateway", "--auth", "key", "--yes", "--harness", "omp")
+	stdout, stderr, code = f.run("", "install", "--auth", "key", "--yes", "--harness", "omp")
 	if code != int(exit.Auth) || strings.Contains(stdout+stderr, retired) {
 		t.Fatalf("install over a retired key: exit %d, %s", code, stderr)
 	}
@@ -520,17 +520,16 @@ func TestRetiredKeysAreNeverSent(t *testing.T) {
 
 	stdout, stderr, code := f.run("", "mcp", "serve", "--server", "hepm", "--auth", "key")
 	if code != int(exit.Auth) || strings.Contains(stdout+stderr, retired) || f.requests.Load() != 0 ||
-		!strings.Contains(stderr, "hep install hepm --auth key --key-stdin") {
+		!strings.Contains(stderr, "hep install --env qa") {
 		t.Errorf("hepm serve with a retired key = %d, %s", code, stderr)
 	}
 
 	r, fake := newRegistryFixture(t)
 	r.ring.secrets[credentials.Service+"/registry-qa.hep.dev"] = retired
 
-	stdout, stderr, code = r.run("", "install", "registry", "--auth", "key", "--yes", "--agent", "reviewer",
-		"--harness", "omp")
+	stdout, stderr, code = r.run("", "subagent", "add", "reviewer", "--auth", "key", "--yes", "--harness", "omp")
 	if code != int(exit.Auth) || strings.Contains(stdout+stderr, retired) || r.toolRuns() != nil ||
-		fake.requests.Load() != 0 || !strings.Contains(stderr, "hep install registry --auth key --key-stdin") {
+		fake.requests.Load() != 0 || !strings.Contains(stderr, "hep-v1- keys are retired") {
 		t.Errorf("registry install with a retired key = %d, %s", code, stderr)
 	}
 }

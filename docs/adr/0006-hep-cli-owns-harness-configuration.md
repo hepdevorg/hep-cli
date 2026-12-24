@@ -17,8 +17,8 @@ Claude Code's gateway settings and MCP servers, with a manifest, backups, symlin
 
 hep is the only writer of harness configuration. The Claude Code plugins never edit Claude Code's
 settings or `.claude.json`. They install `hep` with `install.sh` when it is missing and call
-`hep install --harness claude-code` (and `hep install gateway --harness claude-code --models-only`
-for a model refresh). Model setup, plugin registration (`extraKnownMarketplaces`, `enabledPlugins`) and
+`hep install --harness claude-code` (and `hep gateway refresh --harness claude-code` for a model
+refresh, [ADR 0009](0009-one-install.md)). Model setup, plugin registration (`extraKnownMarketplaces`, `enabledPlugins`) and
 the Brain prompt are features of `hep install`, so a CLI-first setup works before Claude Code has
 ever been signed in.
 
@@ -31,8 +31,8 @@ ever been signed in.
 
 ## Consequences
 
-A permission rule is configuration too, so hep writes it, but only by name (`hep install brain`), after
-showing it, and never over a person's own rule. A plain `hep install` widens no permission.
+A permission rule is configuration too, so hep writes it, but only after a person's yes in a terminal, and never
+over a person's own rule ([ADR 0009](0009-one-install.md)).
 
 Every Claude Code feature the plugins need ships as a `hep` release first. The plugins depend on
 `hep status --json` and `hep install` staying stable enough to call; when they change, the plugins

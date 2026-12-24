@@ -1,6 +1,6 @@
 // Package harness holds the hepos Gateway extension for omp and Pi and the
 // plugin for OpenCode (hep-cli#10). They are compiled into the hep binary, so
-// `hep install gateway` installs exactly the version released with it.
+// `hep install` installs exactly the version released with it.
 package harness
 
 import (

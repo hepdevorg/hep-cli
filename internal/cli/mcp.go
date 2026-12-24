@@ -26,21 +26,27 @@ type mcpProduct struct {
 	// endpoint is the server's MCP endpoint for a profile.
 	endpoint func(profile gateway.Profile) string
 	// id is the product and `hep mcp serve --server` value; audience is the
-	// audience of hep's sign-in its tokens are minted for in login mode;
-	// about is the picker's line.
-	id, name, audience, about string
+	// audience of hep's sign-in its tokens are minted for in login mode.
+	id, name, audience string
 }
 
 // hepm is hepos MCP Gateway: the workspace's third-party MCP servers.
 var hepm = mcpProduct{
 	id: "hepm", name: "hepos MCP Gateway", audience: gateway.AudienceHepm,
-	about:    "your workspace's third-party MCP servers, as one MCP server in every harness",
 	endpoint: func(profile gateway.Profile) string { return profile.Hepm + "/" },
 }
 
 // newRun is a run that stores and reads this product's own key.
 func (p mcpProduct) newRun(env *Env, cmd *cobra.Command, envName string) (*gatewayRun, error) {
-	return newProductRun(env, cmd, envName, p.id, p.name)
+	run, err := newProductRun(env, cmd, envName, p.id, p.name)
+	if err != nil {
+		return nil, err
+	}
+
+	run.key.remedy = "store one with `hep key store " + p.id + " --env " + run.profile.Name + "`, or run `hep install " +
+		"--env " + run.profile.Name + "`: the hepos plugin serves " + p.name + " with the tool's own sign-in"
+
+	return run, nil
 }
 
 // newProductRun is a run that stores and reads product id's own copy of a
@@ -53,7 +59,6 @@ func newProductRun(env *Env, cmd *cobra.Command, envName, id, name string) (*gat
 
 	run.key = productKey{
 		credential: id + "-" + run.profile.StoreName(), label: name, where: run.profile.KeysPage(),
-		install: "hep install " + id,
 	}
 
 	return run, nil
@@ -91,20 +96,6 @@ func lookupMCP(id string) (mcpProduct, error) {
 	}
 
 	return mcpProduct{}, exit.New(exit.Usage, "unknown --server; choose hepm")
-}
-
-func (p mcpProduct) product() product {
-	pr := product{
-		id:               p.id,
-		name:             p.name,
-		about:            p.about,
-		install:          p.install,
-		status:           p.status,
-		installCommand:   p.installCommand,
-		uninstallCommand: p.uninstallCommand,
-	}
-
-	return pr
 }
 
 // ---------------------------------------------------------------- serve
@@ -268,7 +259,7 @@ func (p mcpProduct) serve(ctx context.Context, run *gatewayRun, auth string) err
 		if err != nil {
 			if errors.Is(err, credentials.ErrNotFound) {
 				return mcpbridge.Credential{}, exit.New(exit.Auth, "no hep_ key stored for --env "+
-					run.profile.Name+"; run `hep install "+p.id+" --auth key --env "+run.profile.Name+"`")
+					run.profile.Name+"; "+run.key.remedy)
 			}
 
 			return mcpbridge.Credential{}, err
@@ -302,612 +293,6 @@ func (p mcpProduct) serve(ctx context.Context, run *gatewayRun, auth string) err
 	}
 
 	return err
-}
-
-// ---------------------------------------------------------------- install
-
-func (p mcpProduct) installCommand(env *Env) *cobra.Command {
-	var flags installFlags
-
-	command := &cobra.Command{
-		Use:   p.id,
-		Short: "Add " + p.name + " to the harnesses you pick",
-		Long: "Adds " + p.name + " as one MCP server to each picked harness (omp, Codex, OpenCode, Pi; Claude " +
-			"Code gets it from the hepos plugin, which `hep install gateway --harness claude-code` sets up). The " +
-			"harness starts `hep mcp serve`, which adds an access token from hep's sign-in (`hep login`; " +
-			"--auth login, the default) or your hep_ key from the OS credential store (--auth key), so no " +
-			"configuration file holds either. Existing files are backed up before the first change; re-running " +
-			"changes only what differs.",
-		RunE: func(cmd *cobra.Command, _ []string) error { return p.install(cmd.Context(), env, cmd, flags) },
-	}
-
-	f := command.Flags()
-	f.StringVar(&flags.envName, "env", gateway.DefaultEnv, "hepos environment: qa or prod")
-	f.StringSliceVar(&flags.harnesses, "harness", nil,
-		"Harnesses to install ("+gateway.HarnessIDs()+"); default: pick interactively")
-	addOMPProfileFlag(f, &flags.ompProfiles, "omp profile to install into (repeatable; \"default\" is the "+
-		"default profile, \"all\" every profile); default: pick in a terminal, else the active one (OMP_PROFILE)")
-	f.StringVar(&flags.auth, "auth", gateway.AuthLogin,
-		"How the server authenticates: login (hep's sign-in) or key (a hep_ key)")
-	f.BoolVar(&flags.dryRun, "dry-run", false, "Print the changes as a diff and write nothing")
-	f.BoolVar(&flags.yes, "yes", false,
-		"Do not ask for confirmation; without --harness, install every supported harness")
-	f.BoolVar(&flags.force, "force", false, "Overwrite managed values you changed since hep wrote them")
-	f.BoolVar(&flags.keyStdin, "key-stdin", false, "Read the hep_ key from stdin")
-
-	return command
-}
-
-func (p mcpProduct) install(ctx context.Context, env *Env, cmd *cobra.Command, flags installFlags) error {
-	if err := flags.checkAuth(); err != nil {
-		return err
-	}
-
-	if err := checkOMPProfiles(flags.ompProfiles); err != nil {
-		return err
-	}
-
-	if err := flags.checkKeyStdin(env); err != nil {
-		return err
-	}
-
-	run, err := p.newRun(env, cmd, flags.envName)
-	if err != nil {
-		return err
-	}
-
-	selected, err := p.selectHarnesses(ctx, run, flags)
-	if err != nil {
-		return err
-	}
-
-	server := gateway.ServerFor(run.profile, p.id)
-	request := gateway.InstallRequest{
-		Profile: run.profile, Auth: flags.auth, Harnesses: selected, Force: flags.force, Product: p.id,
-		Items: func(in gateway.PlanInput, d gateway.Detected) ([]gateway.Item, error) {
-			return gateway.PlanMCPServer(in, d.ID, server)
-		},
-	}
-
-	if flags.auth == gateway.AuthLogin {
-		return p.installLogin(ctx, run, request, server, flags)
-	}
-
-	// A pasted key is read before the lock, as for the Gateway.
-	key, stored, err := run.gatewayKey(flags)
-	if err != nil {
-		return err
-	}
-
-	if !flags.dryRun {
-		unlock, err := run.service.Lock()
-		if err != nil {
-			return err
-		}
-
-		defer unlock()
-
-		if !flags.keyStdin {
-			if err = run.keyUnchanged(key, stored); err != nil {
-				return err
-			}
-		}
-	}
-
-	plan, err := p.planAndConfirm(ctx, run, request, server, flags)
-	if err != nil || plan == nil {
-		return err
-	}
-
-	if !stored {
-		if _, err := run.saveKey(key); err != nil {
-			return err
-		}
-	}
-
-	if err = run.service.Apply(plan); err != nil {
-		return err
-	}
-
-	run.printKept(plan.Plans)
-
-	return p.printPlan(run, plan, server, false)
-}
-
-// installLogin installs request in login mode: the harnesses' servers run
-// on hep's sign-in, signed in (in a terminal) after the person confirms the
-// plan and outside the lock, as for the Gateway.
-func (p mcpProduct) installLogin(
-	ctx context.Context,
-	run *gatewayRun,
-	request gateway.InstallRequest,
-	server gateway.MCPServer,
-	flags installFlags,
-) error {
-	plan, err := p.planAndConfirm(ctx, run, request, server, flags)
-	if err != nil || plan == nil || flags.dryRun {
-		return err
-	}
-
-	signedIn, err := run.ensureSignedIn(ctx, p.audience)
-	if err != nil {
-		return err
-	}
-
-	unlock, err := run.service.Lock()
-	if err != nil {
-		return err
-	}
-	defer unlock()
-
-	// Plan again under the lock: the files may have changed meanwhile.
-	if plan, err = run.service.PlanInstall(ctx, request); err != nil {
-		return err
-	}
-
-	if err = run.service.Apply(plan); err != nil {
-		return err
-	}
-
-	run.printKept(plan.Plans)
-
-	if err = p.printPlan(run, plan, server, false); err != nil {
-		return err
-	}
-
-	if !signedIn {
-		fmt.Fprintln(run.errOut(), "hep: "+p.name+" runs on hep's sign-in; run `hep login --env "+
-			run.profile.Name+"`")
-	}
-
-	return nil
-}
-
-// planAndConfirm plans request, prints its warnings, and asks the person to
-// confirm the changes in a terminal. A dry run prints the plan instead; it
-// and a declined plan return none.
-func (p mcpProduct) planAndConfirm(
-	ctx context.Context,
-	run *gatewayRun,
-	request gateway.InstallRequest,
-	server gateway.MCPServer,
-	flags installFlags,
-) (*gateway.InstallPlan, error) {
-	plan, err := run.service.PlanInstall(ctx, request)
-	if err != nil {
-		return nil, err
-	}
-
-	for _, warning := range plan.Warnings {
-		fmt.Fprintln(run.errOut(), "hep: warning: "+warning)
-	}
-
-	if flags.dryRun {
-		return nil, p.printPlan(run, plan, server, true)
-	}
-
-	if plan.Changed() && run.interactive() && !flags.yes {
-		run.printSummary(plan.Plans)
-
-		ok, err := run.confirm(ctx, "Write these changes?")
-		if err != nil {
-			return nil, err
-		}
-
-		if !ok {
-			return nil, exit.New(exit.OK, "cancelled; nothing was changed")
-		}
-	}
-
-	return plan, nil
-}
-
-// selectHarnesses resolves --harness, or asks, or (with --yes) takes every
-// harness on PATH with an MCP client.
-func (p mcpProduct) selectHarnesses(
-	ctx context.Context,
-	run *gatewayRun,
-	flags installFlags,
-) ([]gateway.Detected, error) {
-	selected, err := p.selectDetected(ctx, run, flags)
-	if err != nil {
-		return nil, err
-	}
-
-	return run.expandProductOMP(ctx, p.id, selected, flags)
-}
-
-// selectDetected is selectHarnesses before omp's profiles are chosen.
-func (p mcpProduct) selectDetected(
-	ctx context.Context,
-	run *gatewayRun,
-	flags installFlags,
-) ([]gateway.Detected, error) {
-	detected := run.service.Detect(ctx)
-
-	switch {
-	case len(flags.harnesses) > 0:
-		var (
-			selected []gateway.Detected
-			skipped  bool
-		)
-
-		for _, name := range flags.harnesses {
-			harness, ok := gateway.LookupHarness(strings.TrimSpace(name))
-			if !ok {
-				return nil, exit.New(exit.Usage, "unknown harness; choose from "+gateway.HarnessIDs())
-			}
-
-			if p.pluginServed(harness.ID) {
-				fmt.Fprintln(run.errOut(), "hep: "+p.pluginNote(harness))
-
-				skipped = true
-
-				continue
-			}
-
-			for _, d := range detected {
-				if d.ID != harness.ID {
-					continue
-				}
-
-				if err := mcpSupported(d); err != nil {
-					return nil, err
-				}
-
-				selected = append(selected, d)
-			}
-		}
-
-		if skipped && len(selected) == 0 {
-			return nil, exit.New(exit.OK, "skipped: no harness left to add "+p.name+" to")
-		}
-
-		return selected, nil
-	case run.interactive() && !flags.yes:
-		installed, err := run.service.Installed(p.id, run.profile)
-		if err != nil {
-			return nil, err
-		}
-
-		return pickHarnesses(ctx, run, "Add "+p.name+" to these harnesses:", detected, installed, p.offered)
-	case !flags.yes:
-		return nil, exit.New(exit.Usage, "name the harnesses with --harness, use --yes for every supported one, "+
-			"or run in a terminal to pick them")
-	}
-
-	var (
-		selected []gateway.Detected
-		skipped  []string
-	)
-
-	for _, d := range detected {
-		switch {
-		case p.offered(d) == nil:
-			selected = append(selected, d)
-		case d.Found && p.pluginServed(d.ID):
-			skipped = append(skipped, p.pluginNote(d.Harness))
-		}
-	}
-
-	if len(skipped) > 0 && len(selected) == 0 {
-		return nil, exit.New(exit.OK, "skipped: "+strings.Join(skipped, "; "))
-	}
-
-	if len(selected) == 0 {
-		return nil, exit.New(exit.NotFound, "no supported harness found on PATH")
-	}
-
-	return selected, nil
-}
-
-// mcpSupported: every harness hep supports has an MCP client at the
-// versions hep supports (Pi from 1.5.2).
-func mcpSupported(d gateway.Detected) error { return supported(d, gateway.AuthKey) }
-
-// pluginServed reports whether harness id gets the product from the hepos
-// plugin instead: Claude Code, Copilot CLI and Cursor CLI reach hepos MCP
-// Gateway over HTTP with their own sign-in. `hep install gateway` sets the
-// plugin up in Claude Code; the others install it themselves. The plugins of
-// Hermes and OpenClaw say how to add the server with the harness's own command.
-func (p mcpProduct) pluginServed(id string) bool {
-	return p.id == hepm.id && (id == claudeCode || id == copilot || id == "cursor" || pluginProvider(id))
-}
-
-func (p mcpProduct) pluginNote(h gateway.Harness) string {
-	if h.PluginModels {
-		return h.Name + " connects to " + p.name + " with its own command and sign-in (" + pluginInstall +
-			"), not with hep install " + p.id
-	}
-
-	how := pluginInstall
-	if h.ID == claudeCode {
-		how = "hep install gateway --harness claude-code"
-	}
-
-	return h.Name + " gets " + p.name + " from the hepos plugin (" + how + "), not from hep install " + p.id
-}
-
-// offered is mcpSupported for the harnesses hep adds the product to.
-func (p mcpProduct) offered(d gateway.Detected) error {
-	if p.pluginServed(d.ID) {
-		return exit.New(exit.Blocked, d.Name+": "+p.pluginNote(d.Harness))
-	}
-
-	return mcpSupported(d)
-}
-
-// pickHarnesses is the interactive multi-select of harnesses supported
-// reports usable; they start ticked.
-func pickHarnesses(
-	ctx context.Context,
-	run *gatewayRun,
-	title string,
-	detected []gateway.Detected,
-	installed []*gateway.Install,
-	supported func(gateway.Detected) error,
-) ([]gateway.Detected, error) {
-	states := map[string]string{}
-	for _, install := range installed {
-		states[install.Target()] = "installed"
-		if len(gateway.Drift(install)) > 0 {
-			states[install.Target()] = "installed, modified by you"
-		}
-	}
-
-	s := &multiSelect{
-		title:   title,
-		noun:    "harness",
-		choices: make([]choice, len(detected)),
-		refuse:  func(i int) error { return supported(detected[i]) },
-	}
-
-	for i, d := range detected {
-		if err := supported(d); err != nil {
-			s.choices[i] = choice{off: err.Error()}
-		} else {
-			state, profiles := pickState(states, d.ID)
-			s.choices[i] = choice{label: d.Name, state: state, note: profiles, ticked: true}
-		}
-	}
-
-	picked, err := run.env.pick(ctx, run.errOut(), s)
-	if err != nil {
-		return nil, err
-	}
-
-	return pickedOf(detected, picked), nil
-}
-
-type mcpInstallReport struct {
-	// KeyDeleted is set by uninstall --logout: whether a stored key was
-	// deleted.
-	KeyDeleted *bool `json:"key_deleted,omitempty"`
-	// Logout is what uninstall --logout did to hep's sign-in.
-	Logout    *logoutReport   `json:"logout,omitempty"`
-	Env       string          `json:"env"`
-	Product   string          `json:"product"`
-	Server    string          `json:"server"`
-	Harnesses []harnessReport `json:"harnesses"`
-	DryRun    bool            `json:"dry_run"`
-}
-
-func (p mcpProduct) printPlan(run *gatewayRun, plan *gateway.InstallPlan, server gateway.MCPServer, dryRun bool) error {
-	report := mcpInstallReport{
-		Env: run.profile.Name, Product: p.id, Server: server.Name, DryRun: dryRun,
-		Harnesses: []harnessReport{},
-	}
-
-	for _, harness := range plan.Plans {
-		report.Harnesses = append(report.Harnesses, harnessReport{
-			ID: harness.ID, Name: harness.Name, Profile: harness.Profile, Files: harness.Files,
-			Changed: len(harness.Changes) > 0,
-			Kept:    harness.Kept,
-		})
-	}
-
-	if jsonOutput(run.cmd) {
-		return printJSON(run.cmd, report)
-	}
-
-	w := run.out()
-
-	if dryRun {
-		for _, harness := range plan.Plans {
-			for _, change := range harness.Changes {
-				fmt.Fprint(w, gateway.Diff(change))
-			}
-		}
-
-		if !plan.Changed() {
-			fmt.Fprintln(w, "Nothing to change.")
-		}
-
-		return nil
-	}
-
-	fmt.Fprintf(w, "%s (MCP server %s):\n", run.env.styleOf(w).Named(p.name), server.Name)
-
-	for _, harness := range plan.Plans {
-		status := "up to date"
-		if len(harness.Changes) > 0 {
-			status = "configured"
-		}
-
-		files := make([]string, 0, len(harness.Files))
-		for _, file := range harness.Files {
-			files = append(files, run.home(file))
-		}
-
-		fmt.Fprintf(w, "  %-12s %s: %s\n", harness.Label(), status, strings.Join(files, ", "))
-	}
-
-	fmt.Fprintf(w, "Start a new session in each harness; its tools are listed under the server %s.\n", server.Name)
-
-	return nil
-}
-
-// ---------------------------------------------------------------- uninstall
-
-func (p mcpProduct) uninstallCommand(env *Env) *cobra.Command {
-	var (
-		envName                    string
-		harnesses, ompProfiles     []string
-		dryRun, yes, force, logout bool
-	)
-
-	command := &cobra.Command{
-		Use:   p.id,
-		Short: "Remove " + p.name + " from harnesses and restore what was there before",
-		RunE: func(cmd *cobra.Command, _ []string) error {
-			run, err := p.newRun(env, cmd, envName)
-			if err != nil {
-				return err
-			}
-
-			names, err := uninstallTargets(harnesses, ompProfiles)
-			if err != nil {
-				return err
-			}
-
-			if !dryRun {
-				unlock, err := run.service.Lock()
-				if err != nil {
-					return err
-				}
-
-				defer unlock()
-			}
-
-			plan, err := run.service.PlanUninstall(p.id, run.profile, names, force)
-			if err != nil {
-				return err
-			}
-
-			// The key is the product's, shared by every harness it is in.
-			if logout && len(names) > 0 {
-				if err = run.refuseLogoutWhileInstalled(p.id, names); err != nil {
-					return err
-				}
-			}
-
-			if dryRun {
-				return p.printUninstall(run, plan, true, nil, nil)
-			}
-
-			if plan.Changed() && run.interactive() && !yes {
-				run.printSummary(plan.Plans)
-
-				ok, err := run.confirm(cmd.Context(), "Remove "+p.name+" from these files?")
-				if err != nil {
-					return err
-				}
-
-				if !ok {
-					return exit.New(exit.OK, "cancelled; nothing was changed")
-				}
-			}
-
-			removed, err := run.removedInstalls(p.id, plan)
-			if err != nil {
-				return err
-			}
-
-			if err = run.service.ApplyUninstall(plan); err != nil {
-				return err
-			}
-
-			run.printKept(plan.Plans)
-
-			if !logout {
-				return p.printUninstall(run, plan, false, nil, nil)
-			}
-
-			deleted, report, err := run.logoutProduct(cmd.Context(), removed, false)
-
-			return errors.Join(err, p.printUninstall(run, plan, false, &deleted, report))
-		},
-	}
-
-	f := command.Flags()
-	f.StringVar(&envName, "env", gateway.DefaultEnv, "hepos environment: qa or prod")
-	f.StringSliceVar(&harnesses, "harness", nil, "Harnesses to remove it from (default: every installed one)")
-	addOMPProfileFlag(f, &ompProfiles, "omp profile to remove it from (repeatable; \"default\" is the default "+
-		"profile); default: every profile")
-	f.BoolVar(&dryRun, "dry-run", false, "Print the changes as a diff and write nothing")
-	f.BoolVar(&yes, "yes", false, "Do not ask for confirmation")
-	f.BoolVar(&force, "force", false, "Restore managed values even if you changed them since hep wrote them")
-
-	f.BoolVar(
-		&logout,
-		"logout",
-		false,
-		"Also delete the stored "+p.name+" key (refused while other harnesses still use it) and "+
-			"sign hep out once no remaining install uses its sign-in",
-	)
-
-	return command
-}
-
-// printUninstall reports what uninstall removed; keyDeleted and logout are
-// set by --logout.
-func (p mcpProduct) printUninstall(
-	run *gatewayRun,
-	plan *gateway.UninstallPlan,
-	dryRun bool,
-	keyDeleted *bool,
-	logout *logoutReport,
-) error {
-	report := mcpInstallReport{
-		Env: run.profile.Name, Product: p.id, Server: gateway.ServerFor(run.profile, p.id).Name, DryRun: dryRun,
-		Harnesses: []harnessReport{}, KeyDeleted: keyDeleted, Logout: logout,
-	}
-
-	for _, harness := range plan.Plans {
-		report.Harnesses = append(report.Harnesses, harnessReport{
-			ID: harness.ID, Name: harness.Name, Profile: harness.Profile, Files: harness.Files,
-			Changed: len(harness.Changes) > 0,
-			Kept:    harness.Kept,
-		})
-	}
-
-	if jsonOutput(run.cmd) {
-		return printJSON(run.cmd, report)
-	}
-
-	w := run.out()
-
-	if dryRun {
-		for _, harness := range plan.Plans {
-			for _, change := range harness.Changes {
-				fmt.Fprint(w, gateway.Diff(change))
-			}
-		}
-	}
-
-	if len(plan.Plans) == 0 {
-		fmt.Fprintln(w, p.name+" is not installed for --env "+run.profile.Name+".")
-	}
-
-	if !dryRun {
-		for _, harness := range plan.Plans {
-			fmt.Fprintf(w, "  %-12s removed\n", harness.Label())
-		}
-	}
-
-	switch {
-	case keyDeleted == nil:
-	case *keyDeleted:
-		fmt.Fprintln(w, "Deleted the stored "+p.name+" key for --env "+run.profile.Name+".")
-	default:
-		fmt.Fprintln(w, "No "+p.name+" key was stored for --env "+run.profile.Name+".")
-	}
-
-	if logout != nil {
-		run.printLogout(logout)
-	}
-
-	return nil
 }
 
 // ---------------------------------------------------------------- status
@@ -977,7 +362,8 @@ func (p mcpProduct) status(ctx context.Context, env *Env, cmd *cobra.Command, en
 			Harness: install.Harness, Name: d.Name, Profile: install.HarnessProfile, Auth: install.Auth,
 			HepVersion: install.HepVersion,
 			Files:      []string{}, Drift: gateway.Drift(install), Found: d.Found,
-			Outdated:    install.HepVersion != versionString(),
+			// hep install replaces the server by the hepos plugin.
+			Outdated:    true,
 			InstalledAt: install.InstalledAt.UTC().Format("2006-01-02T15:04:05Z"),
 		}
 
@@ -1048,7 +434,7 @@ func (p mcpProduct) printStatus(run *gatewayRun, report *mcpStatusReport) {
 	}
 
 	if len(report.Installs) == 0 {
-		fmt.Fprintf(w, "Nothing installed. Run `hep install %s`.\n", p.id)
+		fmt.Fprintln(w, "hep runs no server of its own; the hepos plugin brings it.")
 
 		return
 	}
@@ -1062,7 +448,7 @@ func (p mcpProduct) printStatus(run *gatewayRun, report *mcpStatusReport) {
 		case len(entry.Drift) > 0:
 			state = "modified: " + strings.Join(entry.Drift, "; ")
 		case entry.Outdated:
-			state = "installed by hep " + entry.HepVersion + "; re-run `hep install " + p.id + "`"
+			state = "`hep install` replaces it by the hepos plugin"
 		}
 
 		name := entry.Name

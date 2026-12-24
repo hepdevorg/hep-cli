@@ -391,7 +391,7 @@ func TestRevokeListOutlivesTheSessionMarker(t *testing.T) {
 	replaced := replaceTwice(f)
 
 	// The issuer ends the active sign-in: it is deleted, the list stays in the keychain.
-	f.mustRun("", "install", "gateway", "--yes", "--harness", "claude-code")
+	f.mustRun("", "install", "--yes", "--harness", "claude-code")
 	f.issuer.ended.Store(true)
 	f.shift(14 * time.Minute)
 
@@ -483,7 +483,7 @@ func TestUninstallLogoutLeavesPendingRevokes(t *testing.T) {
 
 	f := newFixture(t)
 	replaceTwice(f)
-	f.mustRun("", "install", "gateway", "--yes", "--harness", "claude-code")
+	f.mustRun("", "install", "--yes", "--harness", "claude-code")
 
 	var calls atomic.Int64
 
@@ -496,7 +496,7 @@ func TestUninstallLogoutLeavesPendingRevokes(t *testing.T) {
 	}
 	f.issuer.revokeStatusOf.Store(&status)
 
-	stdout, stderr, code := f.run("", "uninstall", "gateway", "--yes", "--logout")
+	stdout, stderr, code := f.run("", "uninstall", "--yes", "--logout")
 	if code != 0 || f.session() != "" || !strings.Contains(stdout, "Signed hep out") ||
 		!strings.Contains(stdout, "tries again") {
 		t.Fatalf("uninstall --logout leaving replaced sign-ins = %d, %q, %q", code, stdout, stderr)

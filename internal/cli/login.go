@@ -5,7 +5,6 @@ import (
 	"errors"
 	"fmt"
 	"runtime"
-	"slices"
 	"strings"
 	"time"
 
@@ -278,9 +277,9 @@ func (r *gatewayRun) currentSession() (*gateway.Session, error) {
 }
 
 // signInUsers names the installs of the environment that run on hep's
-// sign-in, outside leaving (the install targets about to go, by product). Installs
-// are made for the compiled hosts: none uses a sign-in for overridden ones.
-func (r *gatewayRun) signInUsers(leaving map[string][]string) ([]string, error) {
+// sign-in. Installs are made for the compiled hosts: none uses a sign-in for
+// overridden ones.
+func (r *gatewayRun) signInUsers() ([]string, error) {
 	var users []string
 
 	if r.profile.Overridden() {
@@ -294,7 +293,7 @@ func (r *gatewayRun) signInUsers(leaving map[string][]string) ([]string, error) 
 		}
 
 		for _, install := range installs {
-			if install.SignIn == gateway.SignInHep && !slices.Contains(leaving[p.id], install.Target()) {
+			if install.SignIn == gateway.SignInHep {
 				users = append(users, gateway.Label(harnessName(install.Harness), install.HarnessProfile)+
 					" ("+p.name+")")
 			}
@@ -332,7 +331,7 @@ func logoutCommand(env *Env) *cobra.Command {
 				return err
 			}
 
-			users, err := run.signInUsers(nil)
+			users, err := run.signInUsers()
 			if err != nil {
 				return err
 			}

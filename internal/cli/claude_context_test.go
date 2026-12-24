@@ -21,7 +21,7 @@ func (f *fixture) installClaudeKey(args ...string) (stdout, stderr string) {
 	f.t.Helper()
 
 	stdout, stderr, code := f.run(testKey, append([]string{
-		"install", "gateway", "--auth", "key", "--key-stdin", "--yes", "--harness", "claude-code",
+		"install", "--auth", "key", "--key-stdin", "--yes", "--harness", "claude-code",
 	}, args...)...)
 	if code != 0 {
 		f.t.Fatalf("install = %d, %q", code, stderr)
@@ -33,9 +33,9 @@ func (f *fixture) installClaudeKey(args ...string) (stdout, stderr string) {
 func (f *fixture) refreshClaude() (stdout, stderr string) {
 	f.t.Helper()
 
-	stdout, stderr, code := f.run("", "install", "gateway", "--harness", "claude-code", "--models-only")
+	stdout, stderr, code := f.run("", "gateway", "refresh", "--harness", "claude-code")
 	if code != 0 {
-		f.t.Fatalf("--models-only = %d, %q", code, stderr)
+		f.t.Fatalf("hep gateway refresh = %d, %q", code, stderr)
 	}
 
 	return stdout, stderr
@@ -59,16 +59,16 @@ func TestClaudeContext(t *testing.T) {
 	f.models = contextList
 	before := f.snapshot()
 
-	if stdout, _ := f.installClaudeKey(); !strings.Contains(stdout, "262144-token context window") ||
-		!strings.Contains(stdout, "Kimi") {
-		t.Errorf("the install does not name the window: %s", stdout)
+	if _, stderr := f.installClaudeKey(); !strings.Contains(stderr, "262144-token context window") ||
+		!strings.Contains(stderr, "Kimi") {
+		t.Errorf("the install does not name the window: %s", stderr)
 	}
 
 	f.wantContext("262144")
 
 	f.models = strings.Replace(contextList, "262144", "131072", 1)
 	if stdout, _ := f.refreshClaude(); !strings.Contains(stdout, "131072-token context") {
-		t.Errorf("--models-only: %s", stdout)
+		t.Errorf("hep gateway refresh: %s", stdout)
 	}
 
 	f.wantContext("131072")
@@ -82,7 +82,7 @@ func TestClaudeContext(t *testing.T) {
 	f.refreshClaude()
 	f.wantContext("262144")
 
-	f.mustRun("", "uninstall", "gateway", "--yes", "--logout")
+	f.mustRun("", "uninstall", "--yes", "--logout")
 	assertSame(t, before, withoutManifest(f.snapshot()), "uninstall")
 }
 
@@ -103,7 +103,7 @@ func TestClaudeContextKeepsThePersons(t *testing.T) {
 		f.wantContext("90000")
 		f.refreshClaude()
 		f.wantContext("90000")
-		f.mustRun("", "uninstall", "gateway", "--yes")
+		f.mustRun("", "uninstall", "--yes")
 		f.wantContext("90000")
 	})
 
@@ -122,7 +122,7 @@ func TestClaudeContextKeepsThePersons(t *testing.T) {
 		f.models = strings.Replace(contextList, "GPT-5.5", "GPT 5.5", 1)
 		f.refreshClaude()
 		f.wantContext("90000")
-		f.mustRun("", "uninstall", "gateway", "--yes")
+		f.mustRun("", "uninstall", "--yes")
 		f.wantContext("90000")
 	})
 
@@ -193,7 +193,7 @@ func TestClaudeContextWithoutCompaction(t *testing.T) {
 	f.write(claudeSettingsFile, strings.Replace(settings, `"env": {`, `"env": {"DISABLE_COMPACT": "1",`, 1))
 
 	if _, stderr := f.refreshClaude(); !strings.Contains(stderr, "DISABLE_COMPACT") {
-		t.Errorf("--models-only did not say why: %q", stderr)
+		t.Errorf("hep gateway refresh did not say why: %q", stderr)
 	}
 
 	f.wantContext("")

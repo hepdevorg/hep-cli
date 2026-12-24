@@ -19,8 +19,14 @@ import (
 
 // Entry is one agent or skill at its newest approved commit.
 type Entry struct {
-	Kind string
-	Name string
+	// Refusal is why the Registry serves no version of it, which leaves Commit
+	// empty; nil when one is approved.
+	Refusal *Refusal
+	// Identity is who published the version; nil when the Registry does not
+	// say.
+	Identity *Identity
+	Kind     string
+	Name     string
 	// Source is the upstream repository's https URL, and Repo its host and
 	// path (github.com/acme/agents), which tells entries of the same name
 	// apart.
@@ -73,9 +79,29 @@ func ValidSelector(want string) bool {
 }
 
 type versionJSON struct {
-	Commit      string `json:"commit"`
 	Description string `json:"description"`
-	State       string `json:"state"`
+	resolveVersion
+}
+
+// approved reports whether the Registry serves v to the workspace.
+func (v *versionJSON) approved() bool { return v.State == "approved" }
+
+// unserved is why the Registry does not serve v, one that is not approved.
+func (v *versionJSON) unserved(kind, name string) *Refusal {
+	refusal := v.refusal()
+	if refusal == nil {
+		// A Registry that does not say why.
+		state := v.State
+		if !unapproved(state) {
+			state = statePending
+		}
+
+		refusal = newRefusal(state, nil, "")
+	}
+
+	refusal.Kind, refusal.Name = kind, name
+
+	return refusal
 }
 
 type entryJSON struct {
@@ -109,9 +135,9 @@ type Client struct {
 	UserAgent           string
 }
 
-// List is every entry of kind (KindAgent or KindSkill) with an approved
-// version, following the listing's pages, at its newest approved version:
-// the latest, or else the detail's current one. Entries hep cannot install
+// List is every entry of kind (KindAgent or KindSkill), following the listing's
+// pages, at its newest approved version: the latest, or else the detail's
+// current one; one without says why (Refusal). Entries hep cannot install
 // safely (a name that is not a plain name, a commit that is not a full commit
 // ID, a source hep cannot fetch through the Registry) are left out.
 func (c *Client) List(ctx context.Context, kind string) ([]Entry, error) {
@@ -158,8 +184,8 @@ func (c *Client) List(ctx context.Context, kind string) ([]Entry, error) {
 	return nil, errors.New("the hepos Registry's " + kind + " listing has too many pages")
 }
 
-// entry is e at its newest approved version, and whether it has one hep
-// can install.
+// entry is e at its newest approved version, or refused, and whether hep could
+// install it.
 func (c *Client) entry(ctx context.Context, kind string, e entryJSON) (Entry, bool, error) {
 	repo, ok := repoPath(e.Source.URL)
 	if !ok || !ValidName(e.Name) {
@@ -167,9 +193,12 @@ func (c *Client) entry(ctx context.Context, kind string, e entryJSON) (Entry, bo
 	}
 
 	version := e.Latest
-	if version.State != "approved" {
+	if !version.approved() {
+		refused := Entry{Kind: kind, Name: e.Name, Source: e.Source.URL, Repo: repo}
+		refused.Refusal = version.unserved(kind, e.Name)
+
 		if !entryID.MatchString(e.ID) {
-			return Entry{}, false, nil
+			return refused, true, nil
 		}
 
 		var detail struct {
@@ -180,8 +209,8 @@ func (c *Client) entry(ctx context.Context, kind string, e entryJSON) (Entry, bo
 			return Entry{}, false, err
 		}
 
-		if detail.Current == nil || detail.Current.State != "approved" {
-			return Entry{}, false, nil
+		if detail.Current == nil || !detail.Current.approved() {
+			return refused, true, nil
 		}
 
 		version = *detail.Current
@@ -193,7 +222,7 @@ func (c *Client) entry(ctx context.Context, kind string, e entryJSON) (Entry, bo
 
 	return Entry{
 		Kind: kind, Name: e.Name, Source: e.Source.URL, Repo: repo, Commit: version.Commit,
-		Description: Printable(version.Description),
+		Description: Printable(version.Description), Identity: version.Identity,
 	}, true, nil
 }
 

@@ -26,7 +26,7 @@ func TestRegistryLoginMode(t *testing.T) {
 	f.login()
 	fake.refuseOnce.Store(true)
 
-	stdout, stderr, code := f.run("", "install", "registry", "--yes", "--agent", "reviewer", "--skill", "pdf",
+	stdout, stderr, code := f.addArtifacts("", "--yes", "--agent", "reviewer", "--skill", "pdf",
 		"--harness", "omp,claude-code")
 	if code != 0 || strings.Contains(stderr, "key") {
 		t.Fatalf("install registry = %d, %q, %q", code, stdout, stderr)
@@ -93,7 +93,7 @@ func TestRegistryNotGranted(t *testing.T) {
 	f.issuer.refuse(registryAudience)
 	f.login()
 
-	_, stderr, code := f.run("", "install", "registry", "--yes", "--agent", "reviewer", "--harness", "omp")
+	_, stderr, code := f.addArtifacts("", "--yes", "--agent", "reviewer", "--harness", "omp")
 	if code != int(exit.Auth) || !strings.Contains(stderr, "hepos Registry is unavailable") ||
 		!strings.Contains(stderr, "hep workspaces use") || strings.Contains(stderr, "--replace") ||
 		fake.requests.Load() != 0 || f.exists("tools.log") {
@@ -108,58 +108,44 @@ func TestRegistryLoginNeedsASignIn(t *testing.T) {
 
 	f, fake := newRegistryFixture(t)
 
-	_, stderr, code := f.run("", "install", "registry", "--yes", "--agent", "reviewer", "--harness", "omp")
+	_, stderr, code := f.addArtifacts("", "--yes", "--agent", "reviewer", "--harness", "omp")
 	if code != int(exit.Auth) || !strings.Contains(stderr, "run `hep login --env qa`") ||
 		fake.requests.Load() != 0 || f.exists("tools.log") {
 		t.Fatalf("install registry signed out = %d, %q", code, stderr)
 	}
 }
 
-// TestRegistryUninstallLogout: uninstall registry --logout deletes the
-// Registry's key (refused while a harness left still uses it) and signs hep
-// out once no install of any product uses its sign-in, as for hepm.
+// TestRegistryUninstallLogout: uninstall --logout signs hep out once nothing uses
+// its sign-in, and deletes the Registry's key, refused while a tool left still
+// uses it.
 func TestRegistryUninstallLogout(t *testing.T) {
 	t.Parallel()
 
 	f, _ := newRegistryFixture(t)
 	f.login()
-	f.mustRun("", "install", "registry", "--yes", "--agent", "reviewer", "--harness", "omp")
-	f.mustRun("", "install", "hepm", "--yes", "--harness", "omp")
+	f.mustAdd("", "--yes", "--agent", "reviewer", "--harness", "omp")
 
-	stdout := f.mustRun("", "uninstall", "registry", "--yes", "--logout")
-	if f.session() == "" || f.issuer.revokes.Load() != 0 ||
-		!strings.Contains(stdout, "Kept hep's sign-in: omp (hepos MCP Gateway) still use it") {
-		t.Fatalf("the Registry's --logout with hepm on hep's sign-in = %q", stdout)
-	}
-
-	f.mustRun("", "install", "registry", "--yes", "--agent", "reviewer", "--harness", "omp")
-
-	stdout = f.mustRun("", "uninstall", "hepm", "--yes", "--logout")
-	if f.session() == "" || !strings.Contains(stdout, "Kept hep's sign-in: agnthub (hepos Registry) still use it") {
-		t.Fatalf("hepm's --logout with the Registry on hep's sign-in = %q", stdout)
-	}
-
-	stdout = f.mustRun("", "uninstall", "registry", "--yes", "--logout")
+	stdout := f.mustRun("", "uninstall", "--yes", "--logout")
 	if f.session() != "" || f.issuer.revokes.Load() != 1 || !strings.Contains(stdout, "Signed hep out") {
-		t.Fatalf("the last --logout = %q", stdout)
+		t.Fatalf("--logout = %q", stdout)
 	}
 
 	// Key mode: the key goes with the last harness using it.
-	if _, stderr, code := f.run(testKey, "install", "registry", "--auth", "key", "--key-stdin", "--yes", "--agent",
+	if _, stderr, code := f.addArtifacts(testKey, "--auth", "key", "--key-stdin", "--yes", "--agent",
 		"reviewer", "--harness", "omp,claude-code"); code != 0 {
 		t.Fatalf("install registry --auth key = %d, %q", code, stderr)
 	}
 
-	_, stderr, code := f.run("", "uninstall", "registry", "--yes", "--harness", "omp", "--logout")
+	_, stderr, code := f.run("", "uninstall", "--yes", "--harness", "omp", "--logout")
 	if code != int(exit.Usage) || !strings.Contains(stderr, "--logout deletes the key Claude Code still use;") ||
 		f.ring.secrets[credentials.Service+"/registry-qa.hep.dev"] != testKey {
 		t.Fatalf("a partial --logout = %d, %q", code, stderr)
 	}
 
-	stdout = f.mustRun("", "uninstall", "registry", "--yes", "--logout")
-	if f.ring.secrets[credentials.Service+"/registry-qa.hep.dev"] != "" ||
-		!strings.Contains(stdout, "Deleted the stored hepos Registry key for --env qa") {
-		t.Fatalf("the key-mode --logout = %q", stdout)
+	f.mustRun("", "uninstall", "--yes", "--logout")
+
+	if f.ring.secrets[credentials.Service+"/registry-qa.hep.dev"] != "" {
+		t.Fatal("the key-mode --logout kept the key")
 	}
 }
 
@@ -199,7 +185,7 @@ func TestRegistryInstallStaysOnItsSignIn(t *testing.T) {
 	}
 	fake.onRequest.Store(&relogin)
 
-	_, stderr, code := f.run("", "install", "registry", "--yes", "--agent", "reviewer",
+	_, stderr, code := f.addArtifacts("", "--yes", "--agent", "reviewer",
 		"--harness", "omp")
 	if code != int(exit.Auth) || !strings.Contains(stderr, "sign-in changed during the install") ||
 		f.exists("tools.log") {
@@ -232,7 +218,7 @@ func TestRegistryInstallStopsOnWorkspaceSwitch(t *testing.T) {
 	}
 	fake.onRequest.Store(&switchWorkspace)
 
-	_, stderr, code := f.run("", "install", "registry", "--yes", "--agent", "reviewer", "--harness", "omp")
+	_, stderr, code := f.addArtifacts("", "--yes", "--agent", "reviewer", "--harness", "omp")
 	if code != int(exit.Auth) || !strings.Contains(stderr, "sign-in changed during the install") ||
 		f.exists("tools.log") || !switched.Load() || f.issuer.redemptions.Load() != 1 || f.issuer.revokes.Load() != 0 {
 		t.Fatalf("install crossed workspaces: %d %s", code, stderr)
@@ -273,7 +259,7 @@ func TestRegistryInstallKeepsItsOwnSignIn(t *testing.T) {
 		refreshes.Store(f.issuer.refreshes.Load())
 	}
 
-	_, stderr, code := f.run("", "install", "registry", "--yes", "--agent", "reviewer", "--harness", "omp")
+	_, stderr, code := f.addArtifacts("", "--yes", "--agent", "reviewer", "--harness", "omp")
 	if code != int(exit.Auth) || !strings.Contains(stderr, "sign-in changed during the install") ||
 		phase.Load() != 1 || fake.requests.Load() != 0 || f.exists("tools.log") ||
 		f.issuer.refreshes.Load() != refreshes.Load() {
@@ -291,7 +277,7 @@ func TestRegistryFirstSignInToAFile(t *testing.T) {
 	f.keyringDown = true
 	f.terminal = true
 
-	_, stderr, code := f.run("", "install", "registry", "--yes", "--agent", "reviewer",
+	_, stderr, code := f.addArtifacts("", "--yes", "--agent", "reviewer",
 		"--harness", "omp")
 	if code != 0 || !strings.Contains(stderr, "To sign hep in") || f.issuer.redemptions.Load() != 1 {
 		t.Fatalf("install signing in to a file = %d, %q", code, stderr)
@@ -304,54 +290,37 @@ func TestRegistryFirstSignInToAFile(t *testing.T) {
 	}
 }
 
-// TestRegistryDryRunReadsOnly: a dry run sends only the token hep cached,
-// and with none usable says how to get one; it never refreshes, stores or
-// deletes anything of the sign-in.
-func TestRegistryDryRunReadsOnly(t *testing.T) {
+// TestRegistryDryRunMintsItsToken: a dry run gets an access token from hep's
+// sign-in as the list does, and changes nothing else; it signs nobody in.
+func TestRegistryDryRunMintsItsToken(t *testing.T) {
 	t.Parallel()
 
 	f, fake := newRegistryFixture(t)
-	f.login()
-
-	session := f.session()
-
-	_, stderr, code := f.run("", "install", "registry", "--dry-run", "--agent", "reviewer", "--harness", "omp")
-	if code != int(exit.Auth) || !strings.Contains(stderr, "hep install registry --env qa") ||
-		f.issuer.refreshes.Load() != 0 || fake.requests.Load() != 0 || f.session() != session {
-		t.Fatalf("dry run without its first token = %d, %q", code, stderr)
-	}
-
 	f.terminal = true
 
-	_, stderr, code = f.run("q\n", "install", "registry")
-	if code != int(exit.Usage) || !strings.Contains(stderr, "cancelled; nothing was changed") {
-		t.Fatalf("opening the catalogue without installing = %d, %q", code, stderr)
+	args := []string{"--dry-run", "--agent", "reviewer", "--harness", "omp"}
+
+	if _, stderr, code := f.addArtifacts("", args...); code != int(exit.Auth) || f.session() != "" ||
+		f.issuer.deviceForm.Load() != nil || fake.requests.Load() != 0 {
+		t.Fatalf("dry run signed out = %d, %q", code, stderr)
 	}
 
 	f.terminal = false
+	f.login()
 
-	refreshes, session, token := f.issuer.refreshes.Load(), f.session(), f.cachedToken("registry")
-	requests := fake.requests.Load()
+	before := f.snapshot()
 
-	stdout, stderr, code := f.run("", "install", "registry", "--dry-run", "--agent", "reviewer", "--harness", "omp")
-	if code != 0 || !strings.Contains(stdout+stderr, "agnthub") || fake.requests.Load() <= requests {
-		t.Fatalf("dry run = %d, %q, %q", code, stdout, stderr)
+	for range 2 {
+		stdout, stderr, code := f.addArtifacts("", args...)
+		if code != 0 || !strings.Contains(stdout, "agnthub add ") || f.cachedToken("registry") == "" {
+			t.Fatalf("dry run = %d, %q, %q", code, stdout, stderr)
+		}
+
+		// The next one needs a new token.
+		f.shift(15 * time.Minute)
 	}
 
-	// The cached token runs out.
-	f.shift(15 * time.Minute)
-
-	requests = fake.requests.Load()
-
-	_, stderr, code = f.run("", "install", "registry", "--dry-run", "--agent", "reviewer", "--harness", "omp")
-	if code != int(exit.Auth) || !strings.Contains(stderr, "a dry run changes nothing") ||
-		!strings.Contains(stderr, "hep install registry --env qa") || fake.requests.Load() != requests {
-		t.Fatalf("dry run without a usable token = %d, %q", code, stderr)
-	}
-
-	if f.issuer.refreshes.Load() != refreshes || f.session() != session || f.cachedToken("registry") != token {
-		t.Fatal("a dry run changed hep's sign-in")
-	}
+	assertSame(t, before, f.snapshot(), "a dry run")
 }
 
 func TestOrdinaryCommandsBlockOnLegacyWorkspace(t *testing.T) {
@@ -359,14 +328,7 @@ func TestOrdinaryCommandsBlockOnLegacyWorkspace(t *testing.T) {
 
 	f, fake := newRegistryFixture(t)
 	f.login()
-	f.terminal = true
-
-	if _, stderr, code := f.run("q\n", "install", "registry"); code != int(exit.Usage) ||
-		!strings.Contains(stderr, "cancelled; nothing was changed") {
-		t.Fatalf("populating the Registry cache = %d, %q", code, stderr)
-	}
-
-	f.terminal = false
+	f.mustRun("", "skills", "list")
 
 	const path = "old-config/hep/credentials/session-qa.hep.dev.secret"
 
@@ -380,7 +342,7 @@ func TestOrdinaryCommandsBlockOnLegacyWorkspace(t *testing.T) {
 	requests, approval := fake.requests.Load(), f.issuer.deviceForm.Load()
 
 	mint := []string{"gateway", "token", "--realm=qa.hep.dev", "--harness", "claude-code", "--auth", "login"}
-	cached := []string{"install", "registry", "--dry-run", "--agent", "reviewer", "--harness", "omp"}
+	cached := []string{"subagent", "add", "reviewer", "--dry-run", "--harness", "omp"}
 
 	for _, args := range [][]string{mint, cached, mint} {
 		out, stderr, code := f.run("", args...)
@@ -390,7 +352,7 @@ func TestOrdinaryCommandsBlockOnLegacyWorkspace(t *testing.T) {
 		}
 
 		// Exercise both fast cached paths first, then force a token refresh.
-		if args[0] == "install" {
+		if args[0] == "subagent" {
 			f.shift(14 * time.Minute)
 		}
 	}
@@ -406,7 +368,7 @@ func TestOrdinaryCommandsBlockOnLegacyWorkspace(t *testing.T) {
 	delete(f.ring.secrets, credentials.Service+"/session-qa.hep.dev")
 	f.terminal = true
 
-	_, stderr, code := f.run("", "install", "gateway", "--yes", "--harness", "claude-code")
+	_, stderr, code := f.run("", "install", "--yes", "--harness", "claude-code")
 	if code != int(exit.Blocked) || !strings.Contains(stderr, "hep login --env qa") ||
 		f.issuer.deviceForm.Load() != approval || f.issuer.revokes.Load() != revokes || f.read(path) != body {
 		t.Fatalf("interactive install with only a legacy sign-in = %d, %q", code, stderr)
@@ -428,9 +390,9 @@ func TestRegistryLogoutKeepsAKeyStillInUse(t *testing.T) {
 
 	f.write(".omp/agent/agents/reviewer.md", "mine\n")
 
-	stdout, stderr, code := f.run("", "uninstall", "registry", "--yes", "--logout")
+	stdout, stderr, code := f.run("", "uninstall", "--yes", "--logout")
 	if code != int(exit.Blocked) || f.ring.secrets[credentials.Service+"/registry-qa.hep.dev"] != testKey ||
-		!strings.Contains(stdout, "Kept the stored hepos Registry key") || len(f.registryPackages()) == 0 {
+		len(f.registryPackages()) == 0 {
 		t.Fatalf("--logout with a kept placement = %d, %q, %q", code, stdout, stderr)
 	}
 }

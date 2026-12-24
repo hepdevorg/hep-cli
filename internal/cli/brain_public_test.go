@@ -345,19 +345,19 @@ func TestInstallAdvisesTurningBrainOffInPublicRepositories(t *testing.T) {
 	f := newBrainSetup(t, "hep-cli")
 	f.origin("\turl = https://github.com/acme/site.git\n")
 	f.login()
-	f.mustRun("", "install", "gateway", "--yes", "--harness", "claude-code")
+	f.mustRun("", "install", "--yes", "--harness", "omp")
 
 	gitHub := f.serveGitHub(http.StatusOK)
 	term := f.openTTY()
 
-	done := term.start(f.fixture, "install", "gateway", "--harness", "claude-code")
+	done := term.start(f.fixture, "install", "--harness", "omp")
 	term.expect(advice)
 	term.expect("y/n answer")
 	term.keys(keyEnter)
 	term.end(done, exit.OK)
 	f.untouched("a no")
 
-	done = term.start(f.fixture, "install", "gateway", "--harness", "claude-code")
+	done = term.start(f.fixture, "install", "--harness", "omp")
 	term.expect(advice)
 	term.expect("y/n answer")
 	term.keys("y")
@@ -366,7 +366,7 @@ func TestInstallAdvisesTurningBrainOffInPublicRepositories(t *testing.T) {
 	f.turnedOff()
 
 	asked, shown := len(listOf(&gitHub.asked)), len(term.seen)
-	done = term.start(f.fixture, "install", "gateway", "--harness", "claude-code")
+	done = term.start(f.fixture, "install", "--harness", "omp")
 
 	term.end(done, exit.OK)
 
@@ -383,11 +383,11 @@ func TestInstallCannotConfirmPrivate(t *testing.T) {
 	f := newBrainSetup(t, "hep-cli")
 	f.origin("\turl = https://github.com/acme/site.git\n")
 	f.login()
-	f.mustRun("", "install", "gateway", "--yes", "--harness", "claude-code")
+	f.mustRun("", "install", "--yes", "--harness", "omp")
 	f.serveGitHub(0)
 
 	term := f.openTTY()
-	done := term.start(f.fixture, "install", "gateway", "--harness", "claude-code")
+	done := term.start(f.fixture, "install", "--harness", "omp")
 	term.expect("hep: Brain is not offered here: could not confirm that this repository is private. To try again, " +
 		"run `hep brain init --env qa` here")
 

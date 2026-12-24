@@ -68,6 +68,21 @@ func (p *planned) add(change *Change) {
 	}
 }
 
+// ChangedError is a plan refused because a person changed what hep wrote.
+type ChangedError struct {
+	action string
+	values []string
+}
+
+func (e *ChangedError) Error() string {
+	return e.What() + "\nre-run with --force to " + e.action + " anyway"
+}
+
+// What names what was changed, for a command without --force.
+func (e *ChangedError) What() string {
+	return e.action + " would overwrite changes made since hep wrote them:\n  " + strings.Join(e.values, "\n  ")
+}
+
 // conflicts collects managed values a person changed.
 type conflicts []string
 
@@ -76,9 +91,7 @@ func (c conflicts) err(action string) error {
 		return nil
 	}
 
-	return exit.New(exit.Conflict, fmt.Sprintf(
-		"%s would overwrite changes made since hep wrote them:\n  %s\nre-run with --force to %s anyway",
-		action, strings.Join(c, "\n  "), action))
+	return exit.With(exit.Conflict, &ChangedError{action: action, values: c})
 }
 
 func layoutError(path string, err error) error {
@@ -936,8 +949,8 @@ func claimed(manifest *Manifest, key string, items []Item) ([]string, error) {
 
 				for _, value := range record.Values {
 					if value.key() == want {
-						found = append(found, fmt.Sprintf("%s (installed by `hep %s --env %s %s`)",
-							describe(it.File, value), installCommand(install.Product), install.Env,
+						found = append(found, fmt.Sprintf("%s (installed by `hep install --env %s %s`)",
+							describe(it.File, value), install.Env,
 							TargetArgs(install.Harness, install.HarnessProfile)))
 					}
 				}
@@ -947,9 +960,6 @@ func claimed(manifest *Manifest, key string, items []Item) ([]string, error) {
 
 	return found, nil
 }
-
-// installCommand is the command that installs product.
-func installCommand(product string) string { return "install " + product }
 
 // TargetArgs are the flags that name harness id in profile (empty: none).
 func TargetArgs(id, profile string) string {

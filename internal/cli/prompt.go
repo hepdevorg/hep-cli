@@ -19,8 +19,10 @@ import (
 
 // choice is one row of a multi-select.
 type choice struct {
-	// label names the row; state, when set, follows it ("installed").
+	// label names the row; state, when set, follows it ("up to date"), and
+	// mark, its icon, comes before it.
 	label, state string
+	mark         mark
 	// note explains the row, a line per point: after it in the numbered
 	// prompt (lines joined by "; "), under it while it has the cursor in the
 	// terminal UI.
@@ -194,7 +196,7 @@ func (env *Env) pickLines(w io.Writer, s *multiSelect) ([]int, error) {
 		}
 
 		if s.footer != "" {
-			fmt.Fprintln(w, "  "+s.footer)
+			fmt.Fprintln(w, "  "+strings.ReplaceAll(s.footer, "\n", "\n  "))
 		}
 
 		switch {
@@ -260,10 +262,16 @@ func (c choice) line() string {
 		return " -  " + c.off
 	}
 
-	line := "[ ] " + c.label
+	box := "[ ] "
 	if c.ticked {
-		line = "[x] " + c.label
+		box = "[x] "
 	}
+
+	if c.mark.ascii != "" {
+		box += c.mark.ascii + " "
+	}
+
+	line := box + c.label
 
 	if c.state != "" {
 		line += " (" + c.state + ")"
@@ -294,7 +302,7 @@ func (env *Env) interrupted(ctx context.Context) error {
 }
 
 // pickHelp lists the terminal UI's keys.
-const pickHelp = "↑/↓ move · space toggle · a all · enter confirm · q cancel"
+const pickHelp = "↑/↓ move · space choose · enter continue"
 
 // pickOneHelp is pickHelp where one row is chosen.
 const pickOneHelp = "↑/↓ choose · enter confirm · q cancel"
@@ -330,7 +338,7 @@ func (env *Env) runUI(ctx context.Context, w io.Writer, model tea.Model) error {
 // pickUI is the terminal UI: arrows move, space toggles, Enter confirms. It
 // leaves a one-line summary of the answer behind.
 func (env *Env) pickUI(ctx context.Context, w io.Writer, s *multiSelect) ([]int, error) {
-	model := &pickModel{s: s, style: env.styleOf(w)}
+	model := &pickModel{s: s, style: env.styleOf(w), utf8: style.UTF8(env.Source)}
 	if s.one {
 		model.cursor = slices.IndexFunc(s.choices, func(c choice) bool { return c.ticked })
 	}
@@ -363,6 +371,8 @@ type pickModel struct {
 	// chosen yet in a pick of one.
 	cursor, top, width, height int
 	done, interrupted          bool
+	// utf8 is whether the terminal shows the marks' icons.
+	utf8 bool
 }
 
 func (*pickModel) Init() tea.Cmd { return nil }
@@ -549,9 +559,19 @@ func (m *pickModel) row(i int) string {
 		label = m.style.Named(label)
 	}
 
+	if c.mark.icon != "" {
+		box += " " + c.mark.in(m.utf8)
+	}
+
 	line := "  " + pointer + box + " " + label
+
 	if c.state != "" {
-		line += "  " + pickFaint.Render(c.state)
+		width := 0
+		for _, other := range m.s.choices {
+			width = max(width, ansi.StringWidth(other.label))
+		}
+
+		line += strings.Repeat(" ", width-ansi.StringWidth(c.label)+2) + pickFaint.Render(c.state)
 	}
 
 	return m.truncate(line)

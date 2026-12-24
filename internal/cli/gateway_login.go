@@ -16,170 +16,6 @@ import (
 	"github.com/hepdevorg/hep-cli/internal/gateway"
 )
 
-// ---------------------------------------------------------------- install
-
-// installLogin installs selected in login mode: no key, the extensions and
-// plugin, Codex's own sign-in or hep's, and Claude Code on hep's.
-func (r *gatewayRun) installLogin(ctx context.Context, selected []gateway.Detected, flags installFlags) error {
-	usesHep := slices.ContainsFunc(selected, func(d gateway.Detected) bool { return d.RunsHep(gateway.AuthLogin) })
-
-	codexNative := slices.ContainsFunc(selected, func(d gateway.Detected) bool {
-		return d.ID == "codex" && gateway.LoginSignIn(d.ID, d.Version) == gateway.SignInHarness
-	})
-	noKeyring := codexNative && !r.service.Store.KeyringAvailable()
-
-	// Codex keeps its own sign-in in the OS keyring, or (0.167 and later)
-	// a file: refuse an older one without a keyring before anything else.
-	for _, d := range selected {
-		if noKeyring && d.ID == "codex" && !gateway.CodexCanStoreInFile(d.Version) {
-			return exit.New(exit.Blocked, "Codex "+d.Version.String()+" keeps its hepos sign-in only in the OS "+
-				"credential store, which is unavailable; upgrade Codex to 0.167 or later, or install it with --auth key")
-		}
-	}
-
-	request := gateway.InstallRequest{
-		Product: gateway.ProductGateway, Profile: r.profile, Auth: gateway.AuthLogin, Scope: flags.scope,
-		Harnesses:   selected,
-		MakeDefault: flags.makeDefault, Force: flags.force, CodexFileStore: noKeyring,
-	}
-
-	// The models hep writes (gateway.ModelValue) come from the gateway with
-	// hep's sign-in, when there is one already; else they are listed once it
-	// signs in below, and until then they stay as they are.
-	before, err := r.currentSession()
-	if err != nil {
-		return err
-	}
-
-	request.ModelsUnlisted = true
-	if before != nil {
-		request.Models, request.ModelsUnlisted = r.loginModels(ctx, selected)
-	}
-
-	if i := slices.IndexFunc(selected, isCodex); i >= 0 {
-		request.CodexCatalog, request.CodexDevice = r.checkCodex(ctx, selected[i], before != nil)
-	}
-
-	// Validate and confirm first, without the lock: nothing is signed in
-	// for a plan that fails or that the person declines.
-	plan, err := r.service.PlanInstall(ctx, request)
-	if err != nil {
-		return err
-	}
-
-	r.printWarnings(plan)
-
-	if noKeyring {
-		fmt.Fprintln(r.errOut(), "hep: the OS credential store is unavailable; Codex keeps its hepos sign-in in "+
-			"$CODEX_HOME/secrets/gateway_oauth.json (mode 0600)")
-	}
-
-	if flags.dryRun {
-		return r.printInstallPlan(plan, true)
-	}
-
-	if plan.Changed() && r.interactive() && !flags.yes {
-		r.printSummary(plan.Plans)
-
-		ok, err := r.confirm(ctx, "Write these changes?")
-		if err != nil {
-			return err
-		}
-
-		if !ok {
-			return exit.New(exit.OK, "cancelled; nothing was changed")
-		}
-	}
-
-	signedIn := false
-	if usesHep {
-		// Sign in outside the lock, like a pasted key: a person approving
-		// the device code must not hold up other hep commands.
-		if signedIn, err = r.ensureSignedIn(ctx, gateway.AudienceGateway); err != nil {
-			return err
-		}
-	}
-
-	// Listed again only under a sign-in made just now (also one renewing a
-	// refused one): the same sign-in would fail the same way.
-	if request.ModelsUnlisted && signedIn {
-		after, err := r.currentSession()
-		if err != nil {
-			return err
-		}
-
-		if after != nil && (before == nil || after.ID != before.ID) {
-			request.Models, request.ModelsUnlisted = r.loginModels(ctx, selected)
-
-			if i := slices.IndexFunc(selected, isCodex); i >= 0 {
-				request.CodexCatalog = r.codexCatalog(ctx, selected[i].Version)
-			}
-		}
-	}
-
-	// Claude Code's own commands change its settings, before hep plans them
-	// under the lock.
-	registered, err := r.registerClaudePlugin(ctx, plan)
-	if err != nil {
-		return err
-	}
-
-	request.KeepClaudeMarketplace = registered.kept
-
-	unlock, err := r.service.Lock()
-	if err != nil {
-		return err
-	}
-	defer unlock()
-
-	// Plan again under the lock: the files may have changed meanwhile.
-	if plan, err = r.service.PlanInstall(ctx, request); err != nil {
-		return err
-	}
-
-	if err = r.service.Apply(plan); err != nil {
-		return err
-	}
-
-	if err = r.recordClaudePlugin(registered); err != nil {
-		return err
-	}
-
-	r.printKept(plan.Plans)
-
-	if err = r.printInstallPlan(plan, false); err != nil {
-		return err
-	}
-
-	if err = r.finishClaude(plan); err != nil {
-		return err
-	}
-
-	if usesHep && !signedIn {
-		fmt.Fprintln(r.errOut(), "hep: "+strings.Join(r.hepSigned(selected), " and ")+
-			" sign in to hepos through hep; run `hep login --env "+r.profile.Name+"`")
-
-		for _, d := range modelHarnesses(selected) {
-			fmt.Fprintln(r.errOut(), "hep: then `"+r.refreshCommand(d.ID)+"` sets up "+d.Name+"'s models")
-		}
-	}
-
-	return nil
-}
-
-// hepSigned names the harnesses of selected that hep's session signs in.
-func (r *gatewayRun) hepSigned(selected []gateway.Detected) []string {
-	var names []string
-
-	for _, d := range selected {
-		if d.RunsHep(gateway.AuthLogin) {
-			names = append(names, d.Name)
-		}
-	}
-
-	return names
-}
-
 // codexCheckBudget bounds what an install or a status asks about Codex.
 const codexCheckBudget = 5 * time.Second
 
@@ -191,8 +27,6 @@ func (r *gatewayRun) codexBudget(ctx context.Context) (context.Context, context.
 
 	return context.WithTimeout(ctx, budget)
 }
-
-func isCodex(d gateway.Detected) bool { return d.ID == codex }
 
 // checkCodex asks at once, within codexCheckBudget, for the models Codex can
 // use (when hep is signed in) and whether it may sign in with a link and a
@@ -368,8 +202,7 @@ type logoutReport struct {
 	Session   string          `json:"session"`
 	KeptFor   []string        `json:"kept_for,omitempty"`
 	Harnesses []harnessLogout `json:"harnesses,omitempty"`
-	// KeyDeleted is whether the Gateway's key was deleted; the other
-	// products report their key beside this report.
+	// KeyDeleted is whether a stored key was deleted.
 	KeyDeleted *bool `json:"key_deleted,omitempty"`
 	// PendingRevoke: earlier, replaced sign-ins the issuer did not confirm
 	// revoking; hep keeps them and tries again.
@@ -401,45 +234,24 @@ const (
 // stillValid is what a sign-in removed only inside a harness still is.
 const stillValid = "it stays valid at hepos until it expires or you sign it out in the account console"
 
-// signOutHarnesses ends the harnesses' own sign-ins of removed (installs
-// about to be uninstalled) where hep can, while their extensions are still
-// installed (OpenCode signs out only through its loaded plugin), and lists
-// the rest with the way out. keep names the harnesses to leave installed so
-// the same command can retry their sign-out.
-func (r *gatewayRun) signOutHarnesses(
-	ctx context.Context,
-	removed []*gateway.Install,
-	report *logoutReport,
-) (keep []string, _ error) {
-	var errs []error
-
-	for _, install := range removed {
-		if install.Auth != gateway.AuthLogin || install.SignIn != gateway.SignInHarness {
-			continue
-		}
-
-		entry, err := r.signOutHarness(ctx, install)
-		report.Harnesses = append(report.Harnesses, entry)
-
-		if err != nil {
-			keep = append(keep, install.Target())
-			errs = append(errs, err)
-		}
+// signOutInstall ends the harness's own sign-in of install, which is about to
+// be uninstalled, where hep can and while its extension is still installed
+// (OpenCode signs out only through its loaded plugin), or says how in logout.
+func (u *uninstallation) signOutInstall(ctx context.Context, install *gateway.Install) error {
+	if install.Auth != gateway.AuthLogin || install.SignIn != gateway.SignInHarness {
+		return nil
 	}
 
-	return keep, errors.Join(errs...)
+	entry, err := u.signOutHarness(ctx, install)
+	u.logout.Harnesses = append(u.logout.Harnesses, entry)
+
+	return err
 }
 
-// signOutHep signs hep's own sign-in out once no install of any product
-// outside removed uses it. When the issuer does not confirm, the sign-in
-// stays for `hep logout`.
-func (r *gatewayRun) signOutHep(ctx context.Context, removed []*gateway.Install, report *logoutReport) error {
-	leaving := make(map[string][]string, 1)
-	for _, install := range removed {
-		leaving[install.Product] = append(leaving[install.Product], install.Target())
-	}
-
-	users, err := r.signInUsers(leaving)
+// signOutHep signs hep's own sign-in out once no install uses it. When the
+// issuer does not confirm, the sign-in stays for `hep logout`.
+func (r *gatewayRun) signOutHep(ctx context.Context, report *logoutReport) error {
+	users, err := r.signInUsers()
 	if err != nil {
 		return err
 	}
@@ -475,37 +287,6 @@ func (r *gatewayRun) signOutHep(ctx context.Context, removed []*gateway.Install,
 	}
 
 	return nil
-}
-
-// logoutProduct is uninstall --logout of a product hep reaches with its own
-// key or hep's sign-in (hepm, the Registry), once removed
-// went: the key is deleted when there is one, or when a key-mode install
-// went (its key may sit in an unreachable keyring), unless keepKey (a
-// key-mode install of the product is still recorded: then the store is not
-// touched), and whether it was is returned. Its
-// failure does not keep hep's sign-in, which goes once no remaining install
-// of any product uses it.
-func (r *gatewayRun) logoutProduct(ctx context.Context, removed []*gateway.Install, keepKey bool) (
-	bool, *logoutReport, error,
-) {
-	var keyErr error
-
-	deleted := false
-
-	if !keepKey {
-		_, _, loadErr := r.loadKey()
-		keyInstall := slices.ContainsFunc(removed, func(i *gateway.Install) bool { return i.Auth == gateway.AuthKey })
-
-		if loadErr == nil || keyInstall {
-			keyErr = r.deleteKey()
-			deleted = loadErr == nil && keyErr == nil
-		}
-	}
-
-	report := &logoutReport{Session: "none"}
-	signOutErr := r.signOutHep(ctx, removed, report)
-
-	return deleted, report, errors.Join(keyErr, signOutErr)
 }
 
 // signOutHarness signs install's harness out of its own store, or says how.
@@ -599,7 +380,7 @@ func (r *gatewayRun) signOutPi(
 
 // retryPi is the way out when Pi's sign-out failed: hep keeps Pi installed.
 func (r *gatewayRun) retryPi() string {
-	return "Pi stays installed with its sign-in; retry with `hep uninstall gateway --logout --harness pi --env " +
+	return "Pi stays installed with its sign-in; retry with `hep uninstall --logout --harness pi --env " +
 		r.profile.Name + "`, or end the sign-in in the account console"
 }
 

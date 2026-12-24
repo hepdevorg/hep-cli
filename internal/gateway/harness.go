@@ -135,8 +135,8 @@ func (in PlanInput) warn(text string) {
 
 // Harness is one coding harness hep can install into.
 type Harness struct {
-	// Plan is the hepos Gateway configuration; nil for a harness hep installs
-	// only Registry skills into (see PluginModels).
+	// Plan is the hepos Gateway configuration; nil for a harness that takes no
+	// hepos models from hep (see PluginModels and PluginOnly).
 	Plan func(in PlanInput) ([]Item, error)
 	// ID is the --harness value and the X-Harness-ID header.
 	ID      string
@@ -146,10 +146,8 @@ type Harness struct {
 	// PluginModels: the hepos plugin brings the Gateway's models itself.
 	// Without it and Plan, a harness runs only its own models.
 	PluginModels bool
-	// Note is shown next to the harness in the multi-select; KeyNote only
-	// in key mode.
-	Note    string
-	KeyNote string
+	// PluginOnly: hep installs the hepos plugin there and nothing else.
+	PluginOnly bool
 	// MinKey and MinLogin are the lowest versions that support each mode.
 	MinKey   Version
 	MinLogin Version
@@ -165,7 +163,6 @@ func Harnesses() []Harness {
 		},
 		{
 			ID: "claude-code", Name: "Claude Code", Binary: "claude", Aliases: []string{"claude"},
-			Note:   "hepos replaces your claude.ai login for every session in this scope",
 			MinKey: Version{2, 1, 257}, MinLogin: Version{2, 1, 257},
 			Plan: planClaude,
 		},
@@ -177,8 +174,7 @@ func Harnesses() []Harness {
 		},
 		{
 			ID: "opencode", Name: "OpenCode", Binary: "opencode",
-			KeyNote: "keeps the key in a plaintext mode-0600 file; needs --opencode-key-file",
-			MinKey:  Version{2, 1, 0}, MinLogin: Version{2, 1, 0},
+			MinKey: Version{2, 1, 0}, MinLogin: Version{2, 1, 0},
 			Plan: planOpenCode,
 		},
 		{
@@ -192,6 +188,8 @@ func Harnesses() []Harness {
 			MinKey: Version{1, 0, 129}, MinLogin: Version{1, 0, 129},
 			Plan: planCopilot,
 		},
+		{ID: "antigravity", Name: "Antigravity", Binary: "agy", PluginOnly: true},
+		{ID: "kiro", Name: "Kiro", Binary: "kiro-cli", PluginOnly: true},
 		{ID: "cursor", Name: "Cursor CLI", Binary: "cursor-agent"},
 		{ID: "hermes", Name: "Hermes Agent", Binary: "hermes", PluginModels: true},
 		{ID: "openclaw", Name: "OpenClaw", Binary: "openclaw", PluginModels: true},
@@ -455,7 +453,7 @@ func ompModelsFile(dir string) (string, error) {
 		}
 
 		return "", exit.New(exit.Blocked, filepath.Join(dir, "models.json")+
-			" has not been migrated to models.yml yet; run omp once so it migrates, then run hep install gateway again")
+			" has not been migrated to models.yml yet; run omp once so it migrates, then run hep install again")
 	}
 
 	return yml, nil

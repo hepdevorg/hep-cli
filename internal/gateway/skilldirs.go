@@ -7,6 +7,8 @@ import (
 	"slices"
 	"strings"
 
+	"gopkg.in/yaml.v3"
+
 	"github.com/hepdevorg/hep-cli/internal/config"
 	"github.com/hepdevorg/hep-cli/internal/exit"
 )
@@ -15,7 +17,10 @@ import (
 // harness's own, besides or instead of the shared ~/.agents/skills.
 type OwnSkills struct {
 	// home is the harness's directory that holds its skills directory.
-	home    func(source config.Source) (string, error)
+	home func(source config.Source) (string, error)
+	// shared reports whether the harness reads ~/.agents/skills too; nil when
+	// it never does. A copy in its own directory would then be a second one.
+	shared  func(source config.Source) bool
 	Harness string
 	// Variable is the environment variable that selects the directory; empty
 	// when none does.
@@ -28,8 +33,8 @@ type OwnSkills struct {
 // ownSkills is every such harness.
 var ownSkills = []OwnSkills{
 	{Harness: "claude-code", Variable: "CLAUDE_CONFIG_DIR", home: claudeHome},
-	{Harness: "hermes", Variable: "HERMES_HOME", home: hermesHome, Copies: true},
-	{Harness: "openclaw", home: openClawHome, Copies: true},
+	{Harness: "hermes", Variable: "HERMES_HOME", home: hermesHome, shared: hermesReadsShared, Copies: true},
+	{Harness: "openclaw", home: openClawHome, shared: func(config.Source) bool { return true }, Copies: true},
 }
 
 // Dir is the skills directory source selects: where the skills CLI (1.9.0)
@@ -41,6 +46,59 @@ func (o OwnSkills) Dir(source config.Source) (string, error) {
 	}
 
 	return filepath.Join(home, "skills"), nil
+}
+
+// ReadsShared reports whether the harness, as source configures it, reads the
+// shared ~/.agents/skills besides its own directory.
+func (o OwnSkills) ReadsShared(source config.Source) bool { return o.shared != nil && o.shared(source) }
+
+// SharedSkills is the directory of the one copy several harnesses read.
+func SharedSkills(source config.Source) (string, error) {
+	home, err := source.Home()
+
+	return filepath.Join(home, ".agents", "skills"), err
+}
+
+// UserSkillDirs are the directories besides SharedSkills harness id (in omp's
+// profile) reads user skills from. One hep cannot tell is left out.
+func UserSkillDirs(source config.Source, id, profile string) []string {
+	home, err := source.Home()
+	if err != nil {
+		return nil
+	}
+
+	in := PlanInput{Source: source, Home: home, HarnessProfile: profile}
+	claude := func() (string, error) { return claudeConfigDir(source, home) }
+	codex := func() (string, error) {
+		dir, err := dirVar(source, "CODEX_HOME")
+		if err != nil || dir != "" {
+			return dir, err
+		}
+
+		return filepath.Join(home, ".codex"), nil
+	}
+
+	homes := map[string][]func() (string, error){
+		"omp":         {func() (string, error) { return ompAgentDir(in) }},
+		"claude-code": {claude},
+		"codex":       {codex},
+		"opencode":    {func() (string, error) { return openCodeConfigDir(in) }, claude},
+		"pi":          {func() (string, error) { return piAgentDir(in) }},
+		"copilot":     {func() (string, error) { return copilotDir(source, home) }},
+		"cursor":      {func() (string, error) { return filepath.Join(home, ".cursor"), nil }, claude, codex},
+		"hermes":      {func() (string, error) { return hermesHome(source) }},
+		"openclaw":    {func() (string, error) { return openClawHome(source) }},
+	}[id]
+
+	dirs := make([]string, 0, len(homes))
+
+	for _, find := range homes {
+		if dir, err := find(); err == nil {
+			dirs = append(dirs, filepath.Join(dir, "skills"))
+		}
+	}
+
+	return dirs
 }
 
 // OwnSkillHarnesses lists the harnesses with a skills directory of their own.
@@ -76,6 +134,53 @@ func hermesHome(source config.Source) (string, error) {
 	home, err := source.Home()
 
 	return filepath.Join(home, ".hermes"), err
+}
+
+// hermesReadsShared: Hermes reads the directories its configuration adds
+// (skills.external_dirs). One hep cannot read counts as adding none.
+func hermesReadsShared(source config.Source) bool {
+	root, err := hermesHome(source)
+	if err != nil {
+		return false
+	}
+
+	shared, err := SharedSkills(source)
+	if err != nil {
+		return false
+	}
+
+	body, _, _, err := readFile(filepath.Join(root, "config.yaml"))
+	if err != nil {
+		return false
+	}
+
+	var file struct {
+		Skills struct {
+			// A path, or a list of them.
+			External yaml.Node `yaml:"external_dirs"`
+		} `yaml:"skills"`
+	}
+
+	if yaml.Unmarshal(body, &file) != nil {
+		return false
+	}
+
+	for _, node := range append([]*yaml.Node{&file.Skills.External}, file.Skills.External.Content...) {
+		if node.Kind != yaml.ScalarNode {
+			continue
+		}
+
+		dir := os.Expand(node.Value, source.Get)
+		if rest, ok := strings.CutPrefix(dir, "~/"); ok {
+			dir = filepath.Join(filepath.Dir(filepath.Dir(shared)), rest)
+		}
+
+		if filepath.Clean(dir) == shared {
+			return true
+		}
+	}
+
+	return false
 }
 
 // openClawHome is ~/.openclaw, or the directory of an earlier name OpenClaw
@@ -161,9 +266,9 @@ func hermesReadsSkills(source config.Source) error {
 		"that profile's directory (under %s) to install skills there", profile, root, filepath.Join(root, "profiles")))
 }
 
-// openClawReadsSkills: the skills CLI installs into openClawHome whatever
-// state directory OpenClaw uses, which each of these moves (the
-// configuration file's directory becomes it).
+// openClawReadsSkills: OpenClaw reads ~/.agents/skills only with its usual
+// state directory, which each of these moves (the configuration file's
+// directory becomes it).
 func openClawReadsSkills(source config.Source) error {
 	home, err := source.Home()
 	if err != nil {
@@ -197,8 +302,8 @@ func openClawReadsSkills(source config.Source) error {
 		if setting.value != "" && setting.value != setting.usual {
 			return exit.New(
 				exit.Blocked,
-				"OpenClaw does not read "+filepath.Join(dir, "skills")+", where hep installs "+
-					"skills, while "+setting.name+" is set; unset it to install skills for OpenClaw's usual profile",
+				"OpenClaw does not read ~/.agents/skills, where hep installs skills, while "+setting.name+
+					" is set; unset it to install skills for OpenClaw's usual profile",
 			)
 		}
 	}

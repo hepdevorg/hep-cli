@@ -512,7 +512,7 @@ func (m *Manifest) settle() error {
 			}
 		}
 
-		if len(install.Files) == 0 {
+		if len(install.Files) == 0 && len(install.Packages) == 0 {
 			delete(m.Installs, key)
 		}
 	}

@@ -384,7 +384,7 @@ func (m CodexModel) Note(profile Profile, catalog CodexCatalog) string {
 		note += ". hep has not compared it with your workspace's models. If hepos refuses it, pick another with " +
 			"/model in Codex"
 		if m.inherited {
-			note += ", or run `" + profile.loginCommand() + "` and then `hep install gateway --harness codex --env " +
+			note += ", or run `" + profile.loginCommand() + "` and then `hep install --harness codex --env " +
 				profile.Name + "`"
 		}
 
@@ -446,7 +446,7 @@ type CodexState struct {
 	// web search, which the Gateway refuses on some models and plans.
 	WebSearch []string
 	// MadeDefault is whether the install made hepos Codex's default
-	// (--make-default), which a repeat of it must ask for again.
+	// (--make-default).
 	MadeDefault bool
 	// WebSearchOff are the files where hep turned web search off that no
 	// longer select hepos: it stays off for the provider they select now.

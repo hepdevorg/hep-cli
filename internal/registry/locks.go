@@ -275,6 +275,14 @@ func (l *AgnthubLock) HasSkill(name, path string) bool {
 	return false
 }
 
+// SkillHarness reports whether the lock records skill name at path for agnthub's
+// harness.
+func (l *AgnthubLock) SkillHarness(name, path, harness string) bool {
+	return slices.ContainsFunc(l.Skills, func(skill LockedSkill) bool {
+		return skill.Skill == name && skill.Path == path && slices.Contains(skill.Harnesses, harness)
+	})
+}
+
 // ReadAgnthubLock reads agnthub's user-scope lock,
 // <config home>/agnthub/global-lock.json; an absent lock is empty.
 func ReadAgnthubLock(source config.Source) (*AgnthubLock, error) {
@@ -517,7 +525,8 @@ func readJSON(path string, into any) error {
 
 var unsafeSkillChars = regexp.MustCompile(`[^a-z0-9._]+`)
 
-func skillDir(name string) string {
+// SkillDir is the name of skill name's directory, as the skills CLI makes it.
+func SkillDir(name string) string {
 	return strings.Trim(unsafeSkillChars.ReplaceAllString(strings.ToLower(name), "-"), ".-")
 }
 
@@ -525,21 +534,21 @@ func skillDir(name string) string {
 // ~/.agents/skills/<name>, which the harnesses without a skills directory of
 // their own (HasOwnSkills) read directly.
 func SkillCopy(source config.Source, name string) (string, error) {
-	home, err := source.Home()
+	dir, err := gateway.SharedSkills(source)
 
-	return filepath.Join(home, ".agents", "skills", skillDir(name)), err
+	return filepath.Join(dir, SkillDir(name)), err
 }
 
-// HasOwnSkills reports whether the skills CLI places harness's skills in a
-// directory of its own (OwnSkill), besides or instead of SkillCopy.
-func HasOwnSkills(harness string) bool {
-	_, ok := gateway.LookupOwnSkills(harness)
+// HasOwnSkills reports whether harness, as source configures it, needs its
+// skills in a directory of its own (OwnSkill), besides or instead of SkillCopy.
+func HasOwnSkills(source config.Source, harness string) bool {
+	own, ok := gateway.LookupOwnSkills(harness)
 
-	return ok
+	return ok && !own.ReadsShared(source)
 }
 
-// OwnSkill is where the skills CLI places skill name for harness, one that
-// HasOwnSkills, in the directory source selects.
+// OwnSkill is where the skills CLI places skill name for harness, one with a
+// skills directory of its own, in the directory source selects.
 func OwnSkill(source config.Source, harness, name string) (string, error) {
 	own, ok := gateway.LookupOwnSkills(harness)
 	if !ok {
@@ -551,7 +560,7 @@ func OwnSkill(source config.Source, harness, name string) (string, error) {
 		return "", err
 	}
 
-	return filepath.Join(dir, skillDir(name)), nil
+	return filepath.Join(dir, SkillDir(name)), nil
 }
 
 // SamePlace reports whether a and b name one entry of one directory, also

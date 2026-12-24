@@ -683,6 +683,13 @@ func planClaudePlugin(in PlanInput, file string) ([]Item, error) {
 	return []Item{marketplace, enabled}, nil
 }
 
+// claudePluginValue reports whether a managed value of a Claude Code install
+// registers the hepos plugin (planClaudePlugin).
+func claudePluginValue(value ValueRecord) bool {
+	return value.Kind == KindJSON && len(value.Path) == 2 &&
+		(slices.Equal(value.Path, claudeMarketplacePath) || value.Path[0] == "enabledPlugins")
+}
+
 // ClaudeState is what a Claude Code install's settings file holds now.
 type ClaudeState struct {
 	// Mapped is the gateway model each alias maps to, by Variable.

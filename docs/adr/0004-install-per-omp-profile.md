@@ -35,7 +35,8 @@ legacy name for `OMP_PROFILE`, and Pi reads one agent directory.
    (`OMP_PROFILE`, else `PI_PROFILE`, else the default), so scripts keep installing where omp
    runs; else, in a terminal, every profile that already has the product (re-planned, so it stays
    current) and the ones the person ticks among those that do not. Each product asks on its own,
-   as its harness picker does.
+   as its harness picker does. ([ADR 0009](0009-one-install.md) replaces this: one list has a row per
+   profile, and without it hep takes every profile that has hepos, else the one omp runs with.)
 
 4. **Status and uninstall handle each profile.** `hep status` lists each omp profile's install as
    its own row (`omp (profile work)`; the default profile is plain `omp`), and `hep uninstall`
@@ -61,4 +62,3 @@ legacy name for `OMP_PROFILE`, and Pi reads one agent directory.
   profile's agent file on its own (a profile whose agnthub run failed keeps its earlier receipt),
   cleans up dependencies once per profile binding when agents are in several, and removes each
   file from the path it recorded.
-- `hep install` asks for omp profiles once per product that installs into omp.

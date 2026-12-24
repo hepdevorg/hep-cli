@@ -5,33 +5,81 @@
 ## hep install
 
 ```sh
-hep install --env qa                      # pick the products, then each product's harnesses
-hep install gateway --env qa --harness omp,claude-code --yes   # one product, its own flags
-hep status --env qa
+hep install                               # pick your tools; everything else is set up for you
+hep install --harness omp,claude-code     # only these
+hep install --yes                         # every tool you did not leave out, without questions
+hep install --dry-run --yes               # show the changes and commands, change nothing
 ```
 
-`hep install` takes the products' shared flags (`--env`, `--harness`, `--omp-profile`, `--auth`,
-`--yes`, `--dry-run`, `--force`, `--key-stdin`, and the Gateway's
-`--scope`, `--make-default`, `--opencode-key-file`) and runs each picked product's installer in
-turn; a product whose changes you decline is skipped and the others go on. With `--json`, name one
-product. In key mode (`--auth key`) each product keeps its own copy of a scoped workspace key
-(`hep_…`, each with only that product's grants); `--key-stdin` reads one key per
-line from a pipe (never a terminal: there, leave it out and paste each key at the no-echo
-prompt), one for each picked product in picker order except the Registry (without a terminal
-`hep install` skips it; use `hep install registry --agent ...`), all read and checked before any product runs.
+`hep install` gives each of your coding tools everything it can take from hepos:
 
-The pickers (products, harnesses, omp profiles, Registry entries, Brain scopes) take keys:
-↑/↓ or `j`/`k` move, space or a row's number (in a list of up to 9) toggles it, `a` ticks every row (or unticks them
-all), Enter confirms, `q` or Esc cancels and Ctrl+C interrupts the whole command (exit 130). The row
-under the cursor shows its note, such as how to sign in. Yes/no questions ("Write these changes?")
-answer to `y` or `n`, or ←/→ then Enter; Enter alone answers no. With stderr redirected or
-`TERM=dumb`, a picker lists numbered rows instead and reads the numbers to toggle as a line, and a
+1. **Models** of your workspace, through [hepos Gateway](gateway.md): omp, Claude Code, Codex, OpenCode,
+   Pi and GitHub Copilot CLI. Antigravity and Kiro keep their own models.
+2. **The hepos plugin**, installed with the tool's own commands from
+   [hepdevorg/hep-plugins](https://github.com/hepdevorg/hep-plugins). It brings hepos MCP Gateway
+   (hepm), which the tool signs in to itself, and hepos's own skills.
+
+Cursor CLI, Hermes Agent and OpenClaw [install the plugin themselves](https://github.com/hepdevorg/hep-plugins#install);
+`--harness` with one of them exits 6. Skills and agents your workspace approved are installed by
+name: see [hepos Registry](registry.md).
+
+In a terminal it lists the tools it finds, a row per [omp profile](#omp-profiles), with what a run would do:
+
+| | Row | Meaning |
+|---|---|---|
+| `+` | new | Neither hep's models nor the plugin are there |
+| `↑` | update | A run would change something |
+| `✓` | up to date | hep would write the same models, and the plugin is there |
+
+A tool whose hep settings you changed says "changed by you" and starts unticked. hep leaves it alone (exit 4,
+naming what you changed) unless you pass `--force`, which overwrites your changes. **A tool you untick stays out of later
+runs**, for that environment, until you tick it or name it with `--harness`; unticking never uninstalls. `--yes`
+without `--harness` skips those tools and names them.
+
+One question follows. After a yes hep signs in if a tool needs [its sign-in](account.md#hep-login), then
+sets up one tool after another. A tool that fails does not stop the others: hep names what failed and the command to
+run, and exits with the first failure's code. The last lines say what is left, such as `/login` inside Pi and omp or
+`/connect` in OpenCode.
+
+Where the plugin is installed, hep also removes what an earlier hep put there and the plugin now brings: its own
+`hepm` server ([hep mcp serve](mcp.md)) and hepos's own skills, by its records. A copy of such a skill hep
+did not install stays, and hep names it.
+
+Without a terminal, name the tools with `--harness` or pass `--yes`. `hep install` and `hep uninstall` take no
+other words: `hep install gateway` and the like exit 2 and change nothing.
+
+`--json` prints one document: `env`, `provider`, `auth` (left out when the tools differ), `dry_run` and `harnesses`,
+each with `id`, `name`, `profile` (omp), `auth`, `state` (`new`, `update` or `up_to_date`), `changed`, `files`, `kept` (backups), `sign_in`,
+`sign_in_how`, `plugin` (`installed`, `changed`) and `error`. In a dry run `files` names every file hep would
+create, change or remove. It never prompts or opens a browser. When a tool failed, the document is still on stdout, with
+the error on stderr. A failure before anything was planned prints only the error.
+
+These flags are left out of `--help`:
+
+| Flag | Use |
+|---|---|
+| `--auth key` | Use a scoped workspace key instead of signing in ([key mode](gateway.md#hepos-gateway-key-mode)); `--key-stdin` reads it from a pipe (never a terminal: there, leave it out and paste the key at the no-echo prompt) |
+| `--opencode-key-file` | In key mode, let OpenCode read the key from a private file |
+| `--make-default` | Codex: make hepos the default provider; `=false` takes it back |
+| `--scope project` | Claude Code: write this project's settings, without the plugin |
+| `--force` | Overwrite what you changed in the tools of this run |
+| `--no-plugin` | Only the models of the tools `--harness` names: no plugin, permissions or question about Brain |
+
+A run keeps what each tool already has: the key, Codex's default provider, Claude Code's project. Only a flag changes
+it, also back: `--auth login`, `--make-default=false`, `--scope user`. A new tool gets the defaults, so one run
+can have tools that sign in and tools with a key. A tool whose key is no longer stored fails with the command that
+stores a new one (`--key-stdin` alone replaces the key of the tools that use one), and the others go on.
+
+The lists take keys: ↑/↓ or `j`/`k` move, space or a row's number (in a list of up to 9) ticks it, `a` ticks every
+row (or unticks them all), Enter continues, `q` or Esc cancels and Ctrl+C interrupts the whole command (exit 130).
+Yes/no questions answer to `y` or `n`, or ←/→ then Enter; Enter alone answers no. With stderr redirected or
+`TERM=dumb`, a list has numbered rows instead and reads the numbers to toggle as a line, and a
 yes/no question reads `y` from a line (`[y/N]`).
 
 Where you choose one row, as for the Brain project, ↑/↓ or a row's number (in a list of up to 9) chooses it and Enter
 confirms; the numbered list takes one number.
 
-In a terminal (without `--yes` or `--dry-run`), once the products are installed, `hep install`
+In a terminal (without `--yes` or `--dry-run`), once your tools are set up, `hep install`
 also offers hepos Brain for the Git checkout you run it in when that has no `.brain.yaml`. In a
 [public repository](brain.md#brain-instructions) it advises turning Brain off instead and, if you say yes,
 [does it for you](brain.md#turn-brain-off). In any other it reads the
@@ -42,8 +90,28 @@ projects you can use for up to 5 seconds, and if it can't, says why and what to 
 (company, division, team, project, person), all ticked. Of the ones you keep, the project and
 `/company` go into the shared `.brain.yaml`; the others (division, team, person: they come from
 your own sign-in) into the gitignored `.brain.local.yaml`. Then it runs what
-`hep brain init` and `hep brain sync` run. `hep install gateway` asks the same once Claude Code is
-set up. Without a terminal it asks nothing. Pass `--no-brain` to leave the question out once.
+`hep brain init` and `hep brain sync` run. Without a terminal it asks nothing. Pass `--no-brain` to leave the question out once.
+
+## hep uninstall
+
+```sh
+hep uninstall                             # pick the tools
+hep uninstall --harness pi
+hep uninstall --yes --logout              # every tool, and sign out
+hep uninstall --omp-profile work          # that omp profile alone
+```
+
+Takes everything hep added out of the tools you pick, and restores what was there before: your hepos models, the
+plugin if hep installed it (one you installed yourself stays), an earlier `hepm` server, the
+[Brain permissions](#brain-reads-without-asking) in Claude Code, and the skills and agents hep installed from
+[hepos Registry](registry.md), also in Cursor CLI, Hermes Agent and OpenClaw. It asks once. Without a terminal, name
+the tools with `--harness` or pass `--yes` for every one. `--dry-run` shows the changes and commands. Settings you
+changed since stop it for that tool (exit 4); `--force` restores them anyway. `--json` prints the same document as
+`hep install`, with `removed` for each tool.
+
+`--logout` also deletes the stored keys (refused while a tool that stays uses one), signs hep out once no remaining
+tool uses its sign-in, and signs the tools out where they have a command for it
+([details](gateway.md#hepos-gateway-login-mode-the-default)).
 
 ## hep doctor
 
@@ -57,7 +125,7 @@ Run this in a terminal even when the harness cannot start. Choose one of `omp`, 
 `claude-code`, `codex`, `opencode`, `copilot`, `cursor`, `kiro`, `antigravity`, `hermes` or
 `openclaw`. For omp, omit `--omp-profile`
 to use the [active profile](#omp-profiles), or name one (including `default`, not `all`).
-Kiro and Antigravity need no Gateway or Registry installer, and Cursor CLI no Gateway one. Doctor checks the installed
+Kiro, Antigravity and Cursor CLI have no Gateway settings of hep's. Doctor checks the installed
 environment, so unset service URL overrides first.
 
 Hermes and OpenClaw use their own hepos plugins. Inspect the provider, selected model and
@@ -106,12 +174,13 @@ newer observations are still not live. Do not treat a historical ID as authoriza
   the environment. It does not switch independent grants. Check hepm separately in
   the running harness and recheck after any switch or reconnect.
 - `gateway.selection` (Codex) is `failed` `default_without_settings` when Codex made hepos its
-  default without turning off its web search (re-run `hep install gateway --harness codex`), and
+  default without turning off its web search (re-run `hep install --harness codex`), and
   `unknown` `model_not_checked` when Codex starts on a `model` from `config.toml`; `hep status`
   compares it with the workspace hep is signed in to.
+- `registry.installs` also has `installed`: how many approved skills and agents hep installed there.
 - `brain.access` (Claude Code) says whether your user settings let it call Brain's
   read tools, and run `hep brain recall`, without asking: `ok` `preapproved`; `skipped` `approval_required`, when
-  [`hep install brain`](#brain-reads-without-asking) would; `skipped`
+  [hep](#brain-reads-without-asking) could add them; `skipped`
   `restricted_by_rule`, when your own deny or ask rule covers one; or `failed`
   `configuration_changed`, when rules hep added are gone. Project and managed settings can still
   add rules. For other harnesses it is `not_applicable`.
@@ -124,13 +193,12 @@ newer observations are still not live. Do not treat a historical ID as authoriza
 ## Claude Code
 
 ```sh
-hep install --env qa --harness claude-code                               # gateway, Registry, plugin, Brain prompt
-hep install gateway --env qa --harness claude-code --yes
-hep install gateway --env qa --harness claude-code --models-only         # refresh the models only
+hep install --env qa --harness claude-code
+hep gateway refresh --env qa --harness claude-code         # refresh the models only
 hep status --env qa --json
 ```
 
-`hep install gateway --harness claude-code` writes the Gateway settings
+`hep install --harness claude-code` writes the Gateway settings
 ([login mode](gateway.md#hepos-gateway-login-mode-the-default), [key mode](gateway.md#hepos-gateway-key-mode)), and in user
 settings (`~/.claude/settings.json`, or `$CLAUDE_CONFIG_DIR/settings.json`) also:
 
@@ -154,21 +222,18 @@ one in settings is not enough), and adding one rewrites its settings entry witho
 So the first time, after you confirm, hep runs `claude plugin marketplace add
 hepdevorg/hep-plugins` and `claude plugin install hep@hepos --scope user` (`hep-qa@hepos` for
 QA), then plans and writes its own settings on top (refusing, exit 4, when the file changed
-while you confirmed). A failure is reported with the commands to run later; without `claude` on
-`PATH` hep only declares the marketplace and enables the plugin, and you may need
-`/plugin marketplace add hepdevorg/hep-plugins` in Claude Code. The plugin was in
+while you confirmed). When a command fails, the models are still set up, and hep names the command to run
+again (exit 1). The plugin was in
 `hepdevorg/hep-plugin` before, from where Claude Code can no longer update it. When Claude Code
 still has the marketplace from there, hep moves it and updates the installed hepos plugins; their
 data and sign-ins stay. It takes the marketplace's entry out of the settings, runs `claude plugin
 marketplace add hepdevorg/hep-plugins` and `claude plugin update` for each, and writes the entry
 again. When that fails, the settings go back to what they were, the plugin keeps working in the
-version it has, and the next `hep install gateway --harness claude-code` tries again. An uninstall
+version it has, and the next `hep install --harness claude-code` tries again. An uninstall
 restores your own entry with the new repository in it. The plugin brings hepos MCP
-Gateway as a remote server that Claude Code signs in to itself (`/mcp`), so `hep install hepm`
-no longer adds hepm to Claude Code, and `hep install gateway --harness claude-code` removes the
-`hepm` server an earlier hep added there. Every value is in hep's manifest: a re-install
+Gateway as a remote server that Claude Code signs in to itself (`/mcp`). Every value is in hep's manifest: a re-install
 changes only what differs (and runs no `claude` command, except to move the marketplace), and
-`hep uninstall gateway --harness claude-code` restores the settings and removes only what hep
+`hep uninstall --harness claude-code` restores the settings and removes only what hep
 added: hep records whether the marketplace (in `extraKnownMarketplaces` or
 `plugins/known_marketplaces.json`) and the plugin (in `enabledPlugins` or
 `plugins/installed_plugins.json`) were there before its first `claude` command. It runs
@@ -181,7 +246,7 @@ picker needs Claude Code 2.1.242 and `behavesAs` 2.1.257, the minimum hep suppor
 
 In login mode the models come from the Gateway with hep's sign-in; without one (or when the
 Gateway does not answer) the install leaves Claude Code's model settings as they were and says
-so. `--models-only` rewrites only `modelPicker`, the four model variables and the context window from the current
+so. `hep gateway refresh` rewrites only `modelPicker`, the four model variables and the context window from the current
 listing, with the install's recorded `--auth` and `--scope` (a project install's own project,
 wherever it runs): it prints one line (exit 0), leaves
 everything else in the file alone even when you changed it, and changes nothing when the Gateway
@@ -189,7 +254,7 @@ does not answer within 3 seconds, or another hep command holds the sign-in or th
 that long (exit 0, one line on stderr). It exits 5 when the sign-in or key
 is refused, 3 when the Gateway is not set up in Claude Code for that `--env`, 6 when it is set up
 in another configuration than this environment selects (`CLAUDE_CONFIG_DIR` changed), and 4 when
-you changed a model setting hep wrote (`--force` overwrites it). The hepos plugin's session hook
+you changed a model setting hep wrote (`hep install --harness claude-code --force` overwrites it). The hepos plugin's session hook
 runs it at most every 6 hours.
 
 `hep status --json` adds, to the `gateway.installs` entry with `"harness": "claude-code"`:
@@ -220,22 +285,16 @@ Remove it to get hep's back at the next refresh.
 
 Claude Code prefers its settings to your shell's environment. If you export the variable before the
 install, hep writes none. **If you export it later, hep's value still wins** until you run the refresh
-(`--models-only`) in that shell, outside Claude Code; hep then removes its own. The plugin's automatic
+(`hep gateway refresh`) in that shell, outside Claude Code; hep then removes its own. The plugin's automatic
 refresh runs inside Claude Code, where your export can't be told from the settings, so it keeps hep's
 value. To be sure, set your value in the settings instead.
 
 ### Brain reads without asking
 
-```sh
-hep install brain --harness claude-code --env prod --dry-run   # show the rules
-hep install brain --harness claude-code --env prod
-hep uninstall brain --env prod
-```
-
-Claude Code asks before it calls a Brain tool, and `claude -p` refuses. `hep install brain` allows
-the four that only read, and the command agents run when hepos MCP Gateway is not signed in, by
-adding these rules to `permissions.allow` in your user settings (with `--env qa`, `hep-qa` instead of
-`hep` in the tools and `--env qa` in the command):
+Claude Code asks before it calls a Brain tool, and `claude -p` refuses. When you run `hep install` in a
+terminal and answer yes, hep allows the four tools that only read, and the command agents run when hepos MCP Gateway
+is not signed in, by adding these rules to `permissions.allow` in your user settings (with `--env qa`, `hep-qa`
+instead of `hep` in the tools and `--env qa` in the command):
 
 - `mcp__plugin_hep_hepm__brain_recall`
 - `mcp__plugin_hep_hepm__brain_search`
@@ -243,21 +302,16 @@ adding these rules to `permissions.allow` in your user settings (with `--env qa`
 - `mcp__plugin_hep_hepm__brain_get`
 - `Bash(hep brain recall --env prod *)`
 
-Every other tool and command still asks, including the ones that write to Brain. hep shows the rules and asks
-first; without a terminal it needs `--yes`. **`hep install` never does this for you**, not even with
-`--yes`.
+Every other tool and command still asks, including the ones that write to Brain. The question names this before you
+answer. **Nothing else turns it on**: with `--yes`, `--json` or without a terminal, hep leaves your permissions
+as they are and says so. `hep uninstall` takes hep's rules out.
 
 A rule you already have stays yours, and uninstall leaves it. When a deny or ask rule of yours
 covers one of them, hep adds none for it and names your rule. For the command, only a Bash rule that covers
-every use of it counts. If you remove a rule hep added, the next
-install exits 4; `--force` adds it back. If you replace hep's rules with your own, the next install forgets hep's. hep
-keeps the rules in one Claude Code configuration: with another `CLAUDE_CONFIG_DIR` the install names
-the file it removes them from. Other harnesses are refused (exit 6). `hep status` lists
+every use of it counts. If you remove a rule hep added, `hep install` does not bring it back. hep
+keeps the rules in one Claude Code configuration: with another `CLAUDE_CONFIG_DIR` it moves them. `hep status` lists
 the tools and the command (`brain` with `--json`: `file`, `installed`, `drift`, and `tools` with
 `state` `allowed`, `asks`, `denied` or `not_set`, and `managed` for hep's own rules).
-
-If you ran `hep install brain` with a hep that did not have the command rule yet, nothing changes until
-you run it again. Until then Doctor says `approval_required`.
 
 What the command rule allows, checked with Claude Code 2.1.353:
 
@@ -298,10 +352,10 @@ sessions. Claude Code 2.1.309 was checked to honour each override
 ([hepdevorg/planning#359](https://github.com/hepdevorg/planning/issues/359)).
 
 The file belongs to the user-scope Gateway install of Claude Code, of any `--env`: `hep install
-gateway --harness claude-code` writes it, `--models-only` keeps it, and `hep uninstall gateway
+--harness claude-code` writes it, `hep gateway refresh` keeps it, and `hep uninstall
 --harness claude-code` removes it. `hep claude --direct` brings it up to date first, recreating
 it when it is gone (one line on stderr), and exits 4 without starting Claude Code when you
-changed it (`hep install gateway --harness claude-code --force` restores it), and 3 when no
+changed it (`hep install --harness claude-code --force` restores it), and 3 when no
 user-scope Gateway install manages those user settings (by path, or through a symlink to the
 same directory). Without `--direct`, `hep claude` starts `claude` with exactly the arguments
 given. Every argument after hep's own (`--direct`, then an optional `--`), `--help` included,
@@ -312,13 +366,12 @@ after `claude`; put `--` before them to hand them to Claude Code.
 ## GitHub Copilot CLI
 
 ```sh
-hep install gateway --harness copilot                  # next to your own providers
-hep install gateway --harness copilot --models-only    # refresh the models only
-hep install registry --harness copilot                 # approved skills and agents
+hep install --harness copilot                          # next to your own providers
+hep gateway refresh --harness copilot                  # refresh the models only
 copilot --model hep-messages/claude-opus-5.5           # or pick one with /model
 ```
 
-`hep install gateway --harness copilot` adds two providers and their models to Copilot CLI's
+`hep install --harness copilot` adds two providers and their models to Copilot CLI's
 `providers.json` (`~/.copilot`, `$COPILOT_HOME`, or the file `$COPILOT_PROVIDERS_CONFIG` names):
 `hep-messages` for the models that serve Anthropic Messages and `hep` for all others
 (`hep-qa-infra-messages` and `hep-qa-infra` with `--env qa`). Your own providers and models stay as
@@ -338,22 +391,16 @@ own, **which can be a model GitHub hosts and bills**. It ignores the file while
 prints the refresh to run after `hep login`. The hepos plugin refreshes the models at most every 6
 hours, unless you changed them. When `COPILOT_HOME` or `COPILOT_PROVIDERS_CONFIG` selects another
 file than the installed one, a refresh changes nothing and exits 6: models without their providers
-stop Copilot CLI from starting. `hep install gateway --harness copilot` moves the install there.
+stop Copilot CLI from starting. `hep install --harness copilot` moves the install there.
 
-`hep install registry` puts agents in Copilot CLI's `agents` directory and skills in
+[hepos Registry](registry.md) puts agents in Copilot CLI's `agents` directory and skills in
 `~/.agents/skills`, which it does not read while `COPILOT_HOME` is set: hep then refuses skills for
-it. hepos MCP Gateway comes from the
-[hepos plugin](https://github.com/hepdevorg/hep-plugins#github-copilot-cli), not `hep install hepm`.
-hep needs Copilot CLI 1.0.129 or later.
+it. hep needs Copilot CLI 1.0.129 or later.
 
 ## Cursor CLI
 
-```sh
-hep install registry --harness cursor                  # approved skills
-```
-
-Cursor CLI runs only its own models: it has no setting for another provider, so `hep install
-gateway --harness cursor` is refused (exit 6). `hep install registry` puts skills in
+Cursor CLI runs only its own models: it has no setting for another provider, and it installs the hepos plugin
+itself, so `hep install --harness cursor` is refused (exit 6). [hepos Registry](registry.md) puts approved skills in
 `~/.agents/skills`, which it reads; it takes no Registry agents, because only Cursor's editor reads
 user agents. hepos MCP Gateway comes from the
 [hepos plugin](https://github.com/hepdevorg/hep-plugins#cursor-cli). hep looks for the
@@ -361,20 +408,15 @@ user agents. hepos MCP Gateway comes from the
 
 ## Hermes Agent and OpenClaw
 
-```sh
-hep install registry --harness hermes                  # approved skills
-hep install registry --harness openclaw
-```
-
-Skills go into the harness's own directory as real copies, never links: `skills` under
-`$HERMES_HOME` (default `~/.hermes`), and `~/.openclaw/skills` (`~/.clawdbot` or `~/.moltbot` while
-only that one exists). **Every surface of that Hermes profile
-or OpenClaw installation can load them, chat channels included.** They take no Registry agents.
+Approved skills from [hepos Registry](registry.md) go into Hermes's own directory as real copies, never links: `skills`
+under `$HERMES_HOME` (default `~/.hermes`), unless its `config.yaml` lists `~/.agents/skills` in
+`skills.external_dirs`. OpenClaw reads the shared `~/.agents/skills`. **Every surface of that Hermes profile or
+OpenClaw installation can load them, chat channels included.** They take no Registry agents.
 
 To install into another Hermes profile, run the install with `HERMES_HOME` set to the profile's
 directory (`~/.hermes/profiles/<name>`). hep records each directory's copy apart, so a skill can be in
 several profiles. An install changes only the directory its environment selects, and names a copy it
-leaves at an earlier commit elsewhere; `hep uninstall registry` removes every copy still where hep
+leaves at an earlier commit elsewhere; `hep uninstall` removes every copy still where hep
 placed it, whatever `HERMES_HOME` is then. After `hermes profile rename`, set `HERMES_HOME` to the
 renamed profile's directory first.
 
@@ -384,33 +426,33 @@ while `OPENCLAW_STATE_DIR`, `OPENCLAW_CONFIG_PATH`, `OPENCLAW_HOME` or `OPENCLAW
 OpenClaw's.
 
 The Gateway's models and hepos MCP Gateway come from the
-[hepos plugin](https://github.com/hepdevorg/hep-plugins#hermes-agent) and the harness's own commands, not
-`hep install gateway` or `hep install hepm`. For its Gateway sign-in the plugin runs `hep gateway token
+[hepos plugin](https://github.com/hepdevorg/hep-plugins#hermes-agent) and the harness's own commands; `hep install`
+refuses them (exit 6). For its Gateway sign-in the plugin runs `hep gateway token
 --auth login`, once its owner opted in.
 
 ## omp profiles
 
 ```sh
-hep install gateway --env qa --harness omp --omp-profile default --omp-profile work --yes
-hep install hepm --env qa --harness omp --omp-profile all --yes
-hep uninstall gateway --env qa --omp-profile work      # that profile alone; without it, every one
+hep install --env qa --harness omp --omp-profile default --omp-profile work
+hep install --env qa --harness omp --omp-profile all
+hep uninstall --env qa --omp-profile work      # that profile alone; without it, every one
 ```
 
 omp keeps each profile's configuration apart: the default profile in `~/.omp/agent` (or
 `$PI_CODING_AGENT_DIR`), each named one in `~/.omp/profiles/<name>/agent` (`.omp` is
 `$PI_CONFIG_DIR` when set), and `omp --profile <name>` (or `OMP_PROFILE`) runs one. hep installs
-each product into each omp profile apart and records one install per profile
+into each omp profile apart and records one install per profile
 (`<product>/<env>/omp:<profile>` in its manifest; a manifest from an earlier hep, keyed without
 the profile, is set aside), so `hep status` lists each profile and `hep uninstall` removes from
 every profile unless `--omp-profile` names some. hep sees the default profile and every
 `~/.omp/profiles/<name>/agent` whose name omp accepts; a profile `--omp-profile` names must be one
 of them (run `omp --profile <name>` once to create it).
 
-Which profiles an install goes into: `--omp-profile <name>` (repeatable; `default` is the default
-profile) or `--omp-profile all`; else, with `--yes` or without a terminal, the profile omp runs
-with (`OMP_PROFILE`, else `PI_PROFILE`, else the default); else, in a terminal, every profile
-that already has the product (kept up to date) and those you tick in a list of the ones that do
-not. A `PI_CODING_AGENT_DIR` that omp passed down from a named profile (with `PI_PROFILE`) is
+The list of `hep install` has a row per profile. While one has hepos, the others start unticked; while none has,
+the profile omp runs with (`OMP_PROFILE`, else `PI_PROFILE`, else the default) is ticked alone. Without the list,
+`--omp-profile <name>` (repeatable; `default` is the default profile) or `--omp-profile all` names them;
+else hep takes every profile that has hepos, or the one omp runs with when none has.
+A `PI_CODING_AGENT_DIR` that omp passed down from a named profile (with `PI_PROFILE`) is
 that profile's, not the default one's. The Registry installs agents into each omp profile with one
 `agnthub add … --harness omp --extra omp.profile=<name>` run per profile (agnthub binds one per
 run) and removes them the same way. Profiles whose agent directories are one (a
@@ -420,7 +462,7 @@ so it keeps one install; a `PI_CODING_AGENT_DIR` that an omp running a named pro
 is omp's, so Pi's files go to `~/.pi/agent`.
 
 Registry **skills** are not kept apart. omp reads them from `~/.agents/skills`, whatever the profile,
-and so do other harnesses. `hep install registry --harness omp --skill <name>` says so before it
+and so do other harnesses. `hep skills add <name> --harness omp` says so before it
 installs. hep records a receipt for each profile you pick, and removes the skill once no harness or
 profile has one; until then `hep uninstall` says who still sees it. A profile with
 `skills.enableAgentsUser` off does not read that directory.
@@ -442,9 +484,7 @@ grant instead (the person approves a code in any browser). Where the harness off
 (omp, Pi, OpenCode 2.3 and later), the extension also takes the address the browser landed on,
 pasted, when the callback cannot be reached. Each lets the harness store
 and refresh the rotating tokens, and lists the person's gateway models from `/v1/models?view=harness`
-(reducing a plain listing the way hep does). `hep install gateway --auth login` will install them
-once [#11](https://github.com/hepdevorg/hep-cli/issues/11) (PR #29) lands; until then this is
-the layout it follows: a directory holding `index.ts` (the harness entry), `gateway.ts` (shared)
+(reducing a plain listing the way hep does). `hep install` writes each as a directory holding `index.ts` (the harness entry), `gateway.ts` (shared)
 and the `profile.json` hep writes:
 
 | Harness | Directory | Sign in |

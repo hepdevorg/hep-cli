@@ -44,7 +44,7 @@ func (f *fixture) movingClaude(fails *claudeFailure) {
 
 	f.onHarness = func(name string, args []string) error {
 		repo, adds := strings.CutPrefix(strings.Join(args, " "), "plugin marketplace add ")
-		if name != "claude" || !adds {
+		if name != "claude" || !adds || f.env["CLAUDE_CONFIG_DIR"] != "" {
 			return nil
 		}
 
@@ -120,7 +120,7 @@ func TestClaudeMarketplaceMoves(t *testing.T) {
 				f.write(claudeSettingsFile, `{"extraKnownMarketplaces":{"hepos":`+known+
 					`},"enabledPlugins":{"hep-qa@hepos":true}}`+"\n")
 
-				args, stdin := []string{"install", "gateway", "--yes", "--harness", "claude-code", "--auth", auth}, ""
+				args, stdin := []string{"install", "--yes", "--harness", "claude-code", "--auth", auth}, ""
 				if auth == "login" {
 					f.login()
 				} else {
@@ -128,7 +128,7 @@ func TestClaudeMarketplaceMoves(t *testing.T) {
 				}
 
 				_, stderr, code := f.run(stdin, args...)
-				if code != 0 || !strings.Contains(stderr, "Claude Code keeps the plugin it has") {
+				if code != int(exit.Failure) || !strings.Contains(stderr, "Claude Code keeps the plugin it has") {
 					t.Fatalf("offline: exit %d: %s", code, stderr)
 				}
 
@@ -139,7 +139,7 @@ func TestClaudeMarketplaceMoves(t *testing.T) {
 				fails, *f.ran = claudeWorks, nil
 
 				if _, stderr, code = f.run(stdin, args...); code != 0 ||
-					!strings.Contains(stderr, "hep: moved; restart Claude Code") {
+					!strings.Contains(stderr, "moving Claude Code to it") {
 					t.Fatalf("install: exit %d: %s", code, stderr)
 				}
 
@@ -169,7 +169,6 @@ func TestClaudeMarketplaceMoves(t *testing.T) {
 				if _, stderr, code := f.run(
 					"",
 					"uninstall",
-					"gateway",
 					"--harness",
 					"claude-code",
 					"--yes",
@@ -204,10 +203,10 @@ func formerClaude(t *testing.T, plugins string) (f *fixture, fails *claudeFailur
 	f.write(claudeSettingsFile, `{"extraKnownMarketplaces": {"hepos": `+formerEntry+`}, "theme": "dark"}`+"\n")
 
 	install = []string{
-		"install", "gateway", "--yes", "--harness", "claude-code", "--auth", "key", "--key-stdin",
+		"install", "--yes", "--harness", "claude-code", "--auth", "key", "--key-stdin",
 	}
 
-	if _, stderr, code := f.run(testKey, install...); code != 0 {
+	if _, stderr, code := f.run(testKey, install...); code != int(exit.Failure) {
 		t.Fatalf("offline install: exit %d: %s", code, stderr)
 	}
 
@@ -260,7 +259,7 @@ func TestClaudeMoveCutShort(t *testing.T) {
 
 				args, want := install, movedAuto
 				if uninstall {
-					args, want = []string{"uninstall", "gateway", "--harness", "claude-code", "--yes"}, state.after
+					args, want = []string{"uninstall", "--harness", "claude-code", "--yes"}, state.after
 				}
 
 				if _, stderr, code := f.run(testKey, args...); code != 0 {
@@ -334,7 +333,7 @@ func TestClaudeMoveIsKept(t *testing.T) {
 		"uninstall for another configuration": func(f *fixture, _ []string) []string {
 			f.env = map[string]string{"CLAUDE_CONFIG_DIR": f.path("other-claude")}
 
-			return []string{"uninstall", "gateway", "--harness", "claude-code", "--yes"}
+			return []string{"uninstall", "--harness", "claude-code", "--yes"}
 		},
 	} {
 		t.Run(name, func(t *testing.T) {
@@ -366,13 +365,13 @@ func TestClaudeMoveFailureRestoresTheFile(t *testing.T) {
 	*fails = claudeOffline
 	before := f.snapshot()
 
-	if _, stderr, code := f.run(testKey, install...); code != 0 {
+	if _, stderr, code := f.run(testKey, install...); code != int(exit.Failure) {
 		t.Fatalf("install: exit %d: %s", code, stderr)
 	}
 
 	assertSame(t, before, f.snapshot(), "a second failed move")
 
-	if _, stderr, code := f.run("", "uninstall", "gateway", "--harness", "claude-code", "--yes"); code != 0 ||
+	if _, stderr, code := f.run("", "uninstall", "--harness", "claude-code", "--yes"); code != 0 ||
 		strings.Contains(stderr, "byte for byte") {
 		t.Fatalf("uninstall: exit %d: %s", code, stderr)
 	}
@@ -400,7 +399,7 @@ func TestClaudeMoveInstallsThePlugin(t *testing.T) {
 		t.Fatalf("re-install: exit %d: %s", code, stderr)
 	}
 
-	if _, stderr, code := f.run("", "uninstall", "gateway", "--harness", "claude-code", "--yes"); code != 0 {
+	if _, stderr, code := f.run("", "uninstall", "--harness", "claude-code", "--yes"); code != 0 {
 		t.Fatalf("uninstall: exit %d: %s", code, stderr)
 	}
 
