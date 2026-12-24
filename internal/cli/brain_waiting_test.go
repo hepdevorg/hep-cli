@@ -69,6 +69,7 @@ func TestBrainWaitingListsWhyAndWhereToDecide(t *testing.T) {
 			"(provisional)",
 		"Waiting because agents haven't used it enough yet; 2 open objections; 1 piece of evidence given by " +
 			"agents; a person rejected it before.",
+		"`hep brain show " + waitingEntryID + "` says what agents' uses still need.",
 		"Decide in the console: https://app.qa.hep.dev/brain/vault?review=1&id=" + waitingEntryID,
 		waitingProposalID + "  create learning proposed change  /company/learnings/oxlint.md (pending)",
 		"Waiting because it waits for approvals.",

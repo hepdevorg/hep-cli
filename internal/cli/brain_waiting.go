@@ -207,6 +207,12 @@ func printBrainWaiting(cmd *cobra.Command, items []brainWaitingItem, filtered bo
 
 		fmt.Fprintf(out, "  %s.\n", strings.Join(details, "; "))
 
+		// Brain keeps the counts from agents but says what is needed:
+		// uses, hours, people and projects.
+		if item.Why == "uses" && item.Type == "entry" {
+			fmt.Fprintf(out, "  `hep brain show %s` says what agents' uses still need.\n", item.ID)
+		}
+
 		if link, ok := brainConsoleLink(item.ConsoleURL); ok {
 			fmt.Fprintf(out, "  Decide in the console: %s\n", link)
 		} else {

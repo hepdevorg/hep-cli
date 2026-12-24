@@ -152,7 +152,7 @@ func (c *chatCommands) addSubscription(device *string) *cobra.Command {
 			return printJSON(cmd, created)
 		},
 	}
-	cmd.Flags().StringVar(&channel, "channel-id", "", "Channel UUID from `device channels`")
+	cmd.Flags().StringVar(&channel, "channel-id", "", "Channel UUID from device channels")
 	cmd.Flags().StringVar(&root, "root-id", "", "Thread root UUID; subscribes to that thread only")
 	cmd.Flags().StringSliceVar(&events, "event-type", nil, "Only this channel event type (repeatable)")
 
@@ -193,7 +193,7 @@ func (c *chatCommands) removeSubscription(device *string) *cobra.Command {
 		},
 	}
 	cmd.Flags().
-		StringVar(&id, "subscription-id", "", "ID of a subscription with origin device from `subscriptions list`")
+		StringVar(&id, "subscription-id", "", "ID of a subscription with origin device from subscriptions list")
 
 	return cmd
 }

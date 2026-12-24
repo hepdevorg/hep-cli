@@ -88,6 +88,12 @@ type brainCapture struct {
 }
 
 func (req *brainCapture) validate(compare bool) error {
+	if req.Path == "" && req.Document == "" {
+		return exit.New(exit.Usage, "provide path (a shared Markdown vault path), document (the full Markdown "+
+			"document), operation_id, session_id, harness, model and evidence; to correct an entry that waits, "+
+			"also revision_of and expected_revision. `hep brain capture --help` has examples")
+	}
+
 	kind, err := req.brainDraft.validate()
 	if err != nil {
 		return err
