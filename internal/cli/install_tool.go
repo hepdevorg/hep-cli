@@ -1268,7 +1268,12 @@ func (s *setup) noteSignIn(tools []*tool) {
 		return
 	}
 
-	fmt.Fprintln(s.errOut(), "hep: "+strings.Join(names, " and ")+" sign in to hepos through hep; run `hep login "+
+	verb := " sign in"
+	if len(names) == 1 {
+		verb = " signs in"
+	}
+
+	fmt.Fprintln(s.errOut(), "hep: "+strings.Join(names, " and ")+verb+" to hepos through hep; run `hep login "+
 		"--env "+s.profile.Name+"`")
 
 	for _, t := range tools {
