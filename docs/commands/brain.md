@@ -364,7 +364,9 @@ different request is refused (exit 4).
 ## What waits for a person
 
 `hep brain waiting` lists the shared entries and proposed changes that wait for
-a person to decide. For each one it says why it isn't accepted yet (not used
+a person to decide. For each one it shows its title and path (the path starts
+with the scope, so entries with the same title in different projects differ)
+and says why it isn't accepted yet (not used
 enough, an open objection, waiting for approvals, a reviewer's change request,
 and so on), how many objections and pieces of evidence it has, whether a person
 rejected it before, and the console link where it is decided. It follows all

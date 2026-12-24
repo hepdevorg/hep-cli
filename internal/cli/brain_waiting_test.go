@@ -64,7 +64,9 @@ func TestBrainWaitingListsWhyAndWhereToDecide(t *testing.T) {
 
 	out, _ := brainExecute(t, env, "", exit.OK, "waiting", "--kind", "decision", "--action", "create")
 	for _, want := range []string{
-		waitingEntryID + "  create decision entry  OJ websites",
+		// Main's QA run: titles repeat across projects, so the path follows.
+		waitingEntryID + "  create decision entry  OJ websites\\x1b[31m · /company/decisions/0041-oj-websites.md " +
+			"(provisional)",
 		"Waiting because agents haven't used it enough yet; 2 open objections; 1 piece of evidence given by " +
 			"agents; a person rejected it before.",
 		"Decide in the console: https://app.qa.hep.dev/brain/vault?review=1&id=" + waitingEntryID,

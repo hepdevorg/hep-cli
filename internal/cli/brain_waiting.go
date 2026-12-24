@@ -172,8 +172,15 @@ func printBrainWaiting(cmd *cobra.Command, items []brainWaitingItem, filtered bo
 			action = "change"
 		}
 
-		fmt.Fprintf(out, "%s  %s %s %s  %s (%s)\n", item.ID, action, terminalText(item.Kind), what,
-			terminalText(first(strings.TrimSpace(item.Title), item.Path)), terminalText(item.State))
+		// Entries in different projects can share a title: the path, which
+		// starts with the scope, tells them apart.
+		name := item.Path
+		if title := strings.TrimSpace(item.Title); title != "" {
+			name = terminalText(title) + " · " + item.Path
+		}
+
+		fmt.Fprintf(out, "%s  %s %s %s  %s (%s)\n", item.ID, action, terminalText(item.Kind), what, name,
+			terminalText(item.State))
 
 		why, known := brainWaitingWhy[item.Why]
 		if !known {
