@@ -319,7 +319,7 @@ func TestBrainDreamDefaults(t *testing.T) {
 	}
 }
 
-// brains e3ff8f6: the model's own output limit, as Gateway lists it, goes
+// brains 0ef8b07: the model's own output limit, as Gateway lists it, goes
 // with the estimate and the run, so the estimate counts what failed on a
 // model with a low limit; a Brain whose estimate doesn't take it is asked
 // again without it.

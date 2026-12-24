@@ -420,6 +420,9 @@ run makes (starting a run with that shown allows those small calls), or that no
 run on that model takes the scope at all. `--scope`
 plans one scope, `--level` shows one level, and `--recheck` plans the entries
 checked longest ago, when nothing waits. Owners and admins can read it.
+`dream-estimate` doesn't know your connection, so it can't tell Brain the
+model's own output limit; `dream-run` does, so for a model with a low limit
+the plan it shows before you type `start` can differ.
 
 `hep brain dream-series` lists runs of several calls in the scopes you can read
 (those in progress first; `--scope`, `--limit` and `--before` as for history),
