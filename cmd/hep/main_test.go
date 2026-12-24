@@ -65,7 +65,7 @@ func TestOpenerOutlivesHep(t *testing.T) {
 	ctx, cancel := context.WithCancel(t.Context())
 	defer cancel()
 
-	if err := startOpener(ctx, browser, address, 50*time.Millisecond); err != nil {
+	if err := startOpener(ctx, []string{browser}, address, 50*time.Millisecond); err != nil {
 		t.Fatalf("a running browser was reported as not opened: %v", err)
 	}
 
@@ -139,12 +139,54 @@ sleep 30 & echo open >"$1.open"; wait
 }
 
 func TestOpenerFailureIsReported(t *testing.T) {
-	if startOpener(t.Context(), opener(t, "exit 3\n"), "https://example.com", 10*time.Second) == nil {
+	if startOpener(t.Context(), []string{opener(t, "exit 3\n")}, "https://example.com", 10*time.Second) == nil {
 		t.Fatal("an opener that failed was reported as opened")
 	}
 
-	if startOpener(t.Context(), filepath.Join(t.TempDir(), "missing"), "https://example.com", time.Second) == nil {
+	if startOpener(
+		t.Context(),
+		[]string{filepath.Join(t.TempDir(), "missing")},
+		"https://example.com",
+		time.Second,
+	) == nil {
 		t.Fatal("a missing opener was reported as opened")
+	}
+}
+
+// TestOpenerOnWSL: without xdg-open the page opens in the browser of Windows,
+// whole and once, and only there are the programs of Windows tried.
+func TestOpenerOnWSL(t *testing.T) {
+	const address = "https://example.com/authorize?client=a&state=b c"
+
+	bin := t.TempDir()
+	log := filepath.Join(bin, "log")
+
+	for name, script := range map[string]string{
+		"wslview":      "echo refused >>" + log + "\nexit 1\n",
+		"rundll32.exe": `echo "$#:$1 $2" >>` + log + "\n",
+	} {
+		if err := os.Rename(opener(t, script), filepath.Join(bin, name)); err != nil {
+			t.Fatal(err)
+		}
+	}
+
+	t.Setenv("PATH", bin)
+
+	if err := openWith(t.Context(), openers("linux", true), address, 10*time.Second); err != nil {
+		t.Fatal(err)
+	}
+
+	got, err := os.ReadFile(log) //nolint:gosec // The test's own file.
+	if err != nil {
+		t.Fatal(err)
+	}
+
+	if want := "refused\n2:url.dll,FileProtocolHandler " + address + "\n"; string(got) != want {
+		t.Errorf("opened with %q, want %q", got, want)
+	}
+
+	if openWith(t.Context(), openers("linux", false), address, 10*time.Second) == nil {
+		t.Error("a program of Windows was tried outside WSL")
 	}
 }
 

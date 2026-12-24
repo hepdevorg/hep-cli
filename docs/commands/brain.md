@@ -133,7 +133,9 @@ The session, harness and model identify the work, not your authority.
   `operation_id`, and `--compare` or a completed comparison.
 
 The receipt gives `status` (`recorded`, `linked` or `isolated`), `id`, `revision`
-and `next_action`. A new provisional entry still needs verification. An isolated
+and `next_action`. While the entry waits for people, `console_url` is where they can read,
+accept or reject it: give it to the person you work for. An older Brain sends no link;
+`hep brain waiting` has it. A new provisional entry still needs verification. An isolated
 draft is not available for recall.
 
 ### Evidence

@@ -131,6 +131,8 @@ func TestLoginOpensTheBrowser(t *testing.T) {
 	cases := []browserCase{
 		{name: "desktop", env: config.Source{"DISPLAY": ":0"}, tried: true, wantOpen: true},
 		{name: "wayland", env: config.Source{"WAYLAND_DISPLAY": "wayland-0"}, tried: true, wantOpen: true},
+		{name: "wsl without a display", env: config.Source{"WSL_DISTRO_NAME": "Ubuntu"}, tried: true, wantOpen: true},
+		{name: "wsl over ssh", env: config.Source{"WSL_DISTRO_NAME": "Ubuntu", "SSH_TTY": "/dev/pts/1"}},
 		{name: "--no-browser", env: config.Source{"DISPLAY": ":0"}, args: []string{"--no-browser"}},
 		{name: "ssh", env: config.Source{"DISPLAY": ":0", "SSH_CONNECTION": "10.0.0.1 50000 10.0.0.2 22"}},
 		{name: "opener fails", env: config.Source{"DISPLAY": ":0"}, fail: true, tried: true},

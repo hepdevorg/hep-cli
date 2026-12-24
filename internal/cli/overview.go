@@ -24,6 +24,7 @@ import (
 
 	"github.com/hepdevorg/hep-cli/internal/exit"
 	"github.com/hepdevorg/hep-cli/internal/gateway"
+	"github.com/hepdevorg/hep-cli/internal/registry"
 )
 
 // OverviewHooks replaces `hep overview`'s limits in tests.
@@ -64,6 +65,7 @@ type overviewReport struct {
 	Approvals overviewApprovals  `json:"approvals"`
 	Brain     overviewBrain      `json:"brain"`
 	Todo      overviewTodo       `json:"todo"`
+	Registry  overviewRegistry   `json:"registry"`
 	// noWorkspace is a sign-in without a workspace, which no product serves.
 	noWorkspace bool
 }
@@ -142,14 +144,24 @@ type overviewTodo struct {
 	URL       string         `json:"url,omitempty"`
 }
 
+// overviewRegistry counts the skills and subagents with an approved version.
+type overviewRegistry struct {
+	State     string `json:"state"`
+	Skills    *int   `json:"skills,omitempty"`
+	Subagents *int   `json:"subagents,omitempty"`
+	// More is whether there may be more of either.
+	More *bool  `json:"more,omitempty"`
+	URL  string `json:"url,omitempty"`
+}
+
 func overviewCommand(env *Env) *cobra.Command {
 	var envName, project string
 
 	command := &cobra.Command{
 		Use:   "overview",
-		Short: "Show your spending, waiting approvals, Brain and Todo decisions at a glance",
-		Long: "Show your own hepos Gateway spending, the approvals waiting for you, Brain and the open Todo " +
-			"decisions of your workspace. hep reads them at the same time and gives each 4 seconds; one that is " +
+		Short: "Show your spending, waiting approvals, Brain, Todo decisions and Registry at a glance",
+		Long: "Show your own hepos Gateway spending, the approvals waiting for you, Brain, the open Todo " +
+			"decisions of your workspace, and how many skills and subagents it approved. hep reads them at the same time and gives each 4 seconds; one that is " +
 			"slow, signed out or missing says so and does not hold back the others. It changes nothing and never " +
 			"starts a sign-in. It uses hep's sign-in (`hep login`) only, never a scoped key. " +
 			"--project defaults to the project of the checkout's .brain.yaml.",
@@ -222,7 +234,8 @@ func runOverview(ctx context.Context, env *Env, cmd *cobra.Command, envName, pro
 }
 
 func (r *overviewReport) setState(state string) {
-	r.Spending.State, r.Approvals.State, r.Brain.State, r.Todo.State = state, state, state, state
+	r.Spending.State, r.Approvals.State, r.Brain.State, r.Todo.State, r.Registry.State =
+		state, state, state, state, state
 }
 
 func (r *overviewReport) setLinks(profile gateway.Profile, workspace string) {
@@ -235,6 +248,7 @@ func (r *overviewReport) setLinks(profile gateway.Profile, workspace string) {
 	r.Approvals.URL = profile.ApprovalsConsole + "/proposals?queue=mine"
 	r.Brain.URL = profile.BrainConsole + "/brain"
 	r.Todo.URL = profile.TodoConsole + "/inbox"
+	r.Registry.URL = profile.RegistryConsole + "/skills?state=approved"
 }
 
 // overviewSignIn is hep's stored sign-in as read.
@@ -261,7 +275,9 @@ func (o *overviewRun) gather(ctx context.Context, cmd *cobra.Command, report *ov
 	var readers sync.WaitGroup
 	defer settle(&readers, limit/8)
 
-	sections := [...]func(context.Context) func(*overviewReport){o.spending, o.approvals, o.brain, o.todo}
+	sections := [...]func(context.Context) func(*overviewReport){
+		o.spending, o.approvals, o.brain, o.todo, o.registry,
+	}
 	answers := make(chan func(*overviewReport), len(sections))
 	waiting := 0
 
@@ -434,6 +450,10 @@ func overviewStatus(err error) int {
 
 	if problem, ok := errors.AsType[*heptclient.Error](err); ok {
 		return problem.Status
+	}
+
+	if refused, ok := errors.AsType[*registry.CountRefused](err); ok {
+		return refused.Status
 	}
 
 	return 0
@@ -786,6 +806,41 @@ func (o *overviewRun) openDecisions(decisions []heptclient.Lean) []overviewItem 
 	}
 
 	return items
+}
+
+// registry counts what the workspace approved, as registry.Client.List lists it
+// for an install: a skill or subagent whose latest version waits for review still counts
+// by an earlier approved one.
+func (o *overviewRun) registry(ctx context.Context) func(*overviewReport) {
+	out, err := overviewRead(ctx, o, gateway.AudienceRegistry, func(token string) (overviewRegistry, error) {
+		client := &registry.Client{
+			HTTP: o.service.HTTP, API: o.profile.Registry, UserAgent: "hep/" + versionString(),
+			Holder: "hep's sign-in's access token", Remedy: "check `hep workspaces list`",
+			Credential: func(context.Context, []byte) ([]byte, error) { return []byte(token), nil },
+		}
+
+		var (
+			subagents    int
+			moreAgents   bool
+			subagentsErr error
+			reader       sync.WaitGroup
+		)
+
+		reader.Go(func() { subagents, moreAgents, subagentsErr = client.Count(ctx, registry.KindAgent) })
+
+		skills, more, err := client.Count(ctx, registry.KindSkill)
+
+		reader.Wait()
+
+		if err = cmp.Or(err, subagentsErr); err != nil {
+			return overviewRegistry{}, err
+		}
+
+		return overviewRegistry{Skills: &skills, Subagents: &subagents, More: new(more || moreAgents)}, nil
+	})
+	out.State = overviewState(err)
+
+	return func(report *overviewReport) { report.Registry = out }
 }
 
 // overviewText makes a name or title somebody else wrote one short line.

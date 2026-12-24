@@ -123,8 +123,9 @@ func (c *brainCommands) propose() *cobra.Command {
 // printBrainProposed reports the proposal that now waits for people.
 func printBrainProposed(cmd *cobra.Command, data []byte) error {
 	var proposal struct {
-		ID    string `json:"id"`
-		State string `json:"state"`
+		ID         string `json:"id"`
+		State      string `json:"state"`
+		ConsoleURL string `json:"console_url"`
 	}
 	if sonic.Unmarshal(data, &proposal) != nil || !brainclient.ValidID(proposal.ID) || proposal.State == "" {
 		return brainclient.ErrResponse
@@ -134,10 +135,25 @@ func printBrainProposed(cmd *cobra.Command, data []byte) error {
 		if err := printJSON(cmd, json.RawMessage(data)); err != nil {
 			return err
 		}
-	} else if _, err := fmt.Fprintf(cmd.OutOrStdout(), "Brain proposal %s (%s). People decide it in the Brain "+
-		"console; hep never decides. Follow it with `%s`.\n", proposal.ID, terminalText(proposal.State),
-		commandHint(cmd, "hep brain proposals show "+proposal.ID)); err != nil {
-		return err
+	} else {
+		var where string
+		if link, ok := brainConsoleLink(proposal.ConsoleURL); ok {
+			where = "Decide in the console: " + link + "\n"
+		}
+
+		if _, err := fmt.Fprintf(
+			cmd.OutOrStdout(),
+			"Brain proposal %s (%s). People decide it in the Brain "+
+				"console; hep never decides. Follow it with `%s`.\n%s",
+			proposal.ID,
+			terminalText(
+				proposal.State,
+			),
+			commandHint(cmd, "hep brain proposals show "+proposal.ID),
+			where,
+		); err != nil {
+			return err
+		}
 	}
 
 	switch proposal.State {

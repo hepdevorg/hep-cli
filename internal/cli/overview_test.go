@@ -30,6 +30,8 @@ const (
 	activityRead  = "POST /v1/activity"
 	projectRead   = "GET /v1/vault/projects/hep-plugin/?limit=1"
 	todoRead      = "GET /v1/items?assignee=any&kind=decision&status=open"
+	skillsRead    = "GET /v1/skills?limit=200"
+	agentsRead    = "GET /v1/agents?limit=200"
 )
 
 // overviewAudiences are the only requests `hep overview` may send to a
@@ -37,11 +39,13 @@ const (
 var overviewAudiences = map[string]string{
 	spendingRead: gatewayAudience, approvalsRead: approvalsAudience, healthRead: brainAudience,
 	activityRead: brainAudience, projectRead: brainAudience, todoRead: todoAudience,
+	skillsRead: registryAudience, agentsRead: registryAudience,
 }
 
 // overviewSections names the read that decides each section's state.
 var overviewSections = map[string]string{
 	"spending": spendingRead, "approvals": approvalsRead, "brain": healthRead, "todo": todoRead,
+	"registry": skillsRead,
 }
 
 type overviewFixture struct {
@@ -62,6 +66,8 @@ type overviewAnswers struct {
 	// gives up.
 	status map[string]int
 	hangs  map[string]bool
+	// extra are reads a test allows beside overviewAudiences.
+	extra map[string]string
 	// onRequest runs before a request is answered.
 	onRequest map[string]func()
 }
@@ -71,7 +77,7 @@ func (f *overviewFixture) run(stdin string, args ...string) (stdout, stderr stri
 
 	f.served.Store(&overviewAnswers{
 		answers: maps.Clone(f.answers), status: maps.Clone(f.status), hangs: maps.Clone(f.hangs),
-		onRequest: maps.Clone(f.onRequest),
+		onRequest: maps.Clone(f.onRequest), extra: maps.Clone(f.extra),
 	})
 
 	return f.fixture.run(stdin, args...)
@@ -93,7 +99,7 @@ func newOverviewFixture(t *testing.T) *overviewFixture {
 	t.Helper()
 
 	f := &overviewFixture{fixture: newFixture(t)}
-	f.status, f.hangs = map[string]int{}, map[string]bool{}
+	f.status, f.hangs, f.extra = map[string]int{}, map[string]bool{}, map[string]string{}
 	// The in-memory keyring is not safe for reads at the same time.
 	f.keyringDown = true
 	f.overviewLimit = 20 * time.Second
@@ -117,6 +123,8 @@ func newOverviewFixture(t *testing.T) *overviewFixture {
 		projectRead:  `{"entries":[]}`,
 		todoRead: `{"items":[{"id":"HEP-12","title":"Second","category":"open"},` +
 			`{"id":"HEP-3","title":"First","category":"open"}]}`,
+		skillsRead: `{"skills":[` + registryRow("pdf", "approved", 1) + "," + registryRow("xlsx", "approved", 3) + `]}`,
+		agentsRead: `{"agents":[` + registryRow("reviewer", "approved", 1) + `]}`,
 	}
 
 	products := httptest.NewServer(http.HandlerFunc(f.serve))
@@ -125,6 +133,7 @@ func newOverviewFixture(t *testing.T) *overviewFixture {
 	f.env = config.Source{
 		"HEP_GATEWAY_URL": products.URL, "HEP_APPROVALS_API_URL": products.URL,
 		"HEP_BRAIN_API_URL": products.URL, "HEP_TODO_API_URL": products.URL,
+		"HEP_REGISTRY_API_URL": products.URL,
 	}
 	f.login()
 
@@ -135,7 +144,13 @@ func (f *overviewFixture) serve(w http.ResponseWriter, r *http.Request) {
 	request := r.Method + " " + r.URL.RequestURI()
 	appendTo(&f.received, request)
 
+	served := f.served.Load()
+
 	audience, allowed := overviewAudiences[request]
+	if !allowed {
+		audience, allowed = served.extra[request]
+	}
+
 	if !allowed {
 		f.t.Errorf("overview sent %s, which is not one of its reads", request)
 	}
@@ -144,7 +159,6 @@ func (f *overviewFixture) serve(w http.ResponseWriter, r *http.Request) {
 		f.t.Errorf("%s was not sent with the sign-in's token for %s", request, audience)
 	}
 
-	served := f.served.Load()
 	if hook := served.onRequest[request]; hook != nil {
 		hook()
 	}
@@ -277,7 +291,9 @@ func TestOverviewReport(t *testing.T) {
 		`"project":{"slug":"hep-plugin","exists":true},"url":"https://app.brain.qa.hep.dev/brain"},` +
 		`"todo":{"state":"ok","scope":"workspace","decisions":2,"more":false,"items":[` +
 		`{"id":"HEP-3","title":"First"},{"id":"HEP-12","title":"Second"}],` +
-		`"url":"https://app.todo.qa.hep.dev/inbox"}}` + "\n"
+		`"url":"https://app.todo.qa.hep.dev/inbox"},` +
+		`"registry":{"state":"ok","skills":2,"subagents":1,"more":false,` +
+		`"url":"https://app.registry.qa.hep.dev/skills?state=approved"}}` + "\n"
 
 	if stdout != want {
 		t.Errorf("overview --json =\n%s\nwant\n%s", stdout, want)
@@ -347,6 +363,8 @@ func TestOverviewNeverShowsAnUnreadZero(t *testing.T) {
 		onlyState(t, name, report[name], "unavailable")
 	}
 
+	onlyState(t, "registry", report["registry"], "unavailable")
+
 	// Requests without a known charge are not free ones.
 	f.answers[spendingRead] = `{"period":"month","spent":{"micros":0,"unknown":3},` +
 		`"today":{"micros":0,"unknown":2},"budgets":[` +
@@ -378,6 +396,8 @@ func TestOverviewNeverShowsAnUnreadZero(t *testing.T) {
 		healthRead:    `{"counts":{"quarantined":0,"suspended":0,"contested":0},"composition":[],"items":[]}`,
 		activityRead:  `{"items":[]}`,
 		todoRead:      `{"items":[]}`,
+		skillsRead:    `{"skills":[]}`,
+		agentsRead:    `{"agents":[]}`,
 	}
 
 	report = f.overview()
@@ -395,6 +415,8 @@ func TestOverviewNeverShowsAnUnreadZero(t *testing.T) {
 		{report["brain"]["changed_7d"], `0`},
 		{report["todo"]["decisions"], `0`},
 		{report["todo"]["items"], `[]`},
+		{report["registry"]["skills"], `0`},
+		{report["registry"]["subagents"], `0`},
 	} {
 		if got, err := sonic.MarshalString(read.got); err != nil || got != read.want {
 			t.Errorf("a zero the service gave reads %s, want %s", got, read.want)
@@ -458,7 +480,9 @@ func TestOverviewSlowServicesDoNotHoldBackTheOthers(t *testing.T) {
 		t.Errorf("brain with slow extras = %v", brain)
 	}
 
-	f.hangs = map[string]bool{spendingRead: true, approvalsRead: true, healthRead: true, todoRead: true}
+	f.hangs = map[string]bool{
+		spendingRead: true, approvalsRead: true, healthRead: true, todoRead: true, agentsRead: true,
+	}
 	report := f.overview()
 
 	for name := range overviewSections {
@@ -507,7 +531,7 @@ func TestOverviewSignedOut(t *testing.T) {
 		t.Errorf("an ended sign-in names a workspace: %v", report)
 	}
 
-	if out := f.mustRun("", "overview"); strings.Count(out, "sign in: hep login --env qa") != 4 {
+	if out := f.mustRun("", "overview"); strings.Count(out, "sign in: hep login --env qa") != 5 {
 		t.Errorf("text without a sign-in:\n%s", out)
 	}
 
@@ -732,6 +756,8 @@ Brain      128 entries · 4 need attention · 2 changed in 7d
            https://app.brain.qa.hep.dev/brain
 Todo       not offered by the service yet
            https://app.todo.qa.hep.dev/inbox
+Registry   2 skills and 1 subagent approved
+           https://app.registry.qa.hep.dev/skills?state=approved
 `
 
 	out := f.mustRun("", "overview", "--project", "hep-plugin")
@@ -954,6 +980,7 @@ func TestOverviewLeavesNoReaderBehind(t *testing.T) {
 	f.overviewLimit = 200 * time.Millisecond
 	f.hangs = map[string]bool{
 		spendingRead: true, approvalsRead: true, healthRead: true, activityRead: true, todoRead: true,
+		skillsRead: true, agentsRead: true,
 	}
 	f.overview()
 
