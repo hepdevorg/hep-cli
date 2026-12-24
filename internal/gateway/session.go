@@ -810,6 +810,13 @@ func (s *Service) CurrentSession(profile Profile) (*Session, error) {
 	return session, err
 }
 
+// NoSignIn reports whether err, from LoadSession, only means that nobody has
+// signed in: there is no OS credential store, and hep never kept a sign-in in
+// one.
+func (s *Service) NoSignIn(profile Profile, err error) bool {
+	return errors.Is(err, credentials.ErrUnavailable) && !s.sessionCredentials().marked(profile.SessionName())
+}
+
 // usableSession is hep's stored sign-in when it can mint for audience.
 // signIn, when set, is the only sign-in that will do: any other stored one
 // (or none) is ErrSignInChanged.
@@ -819,7 +826,7 @@ func (s *Service) usableSession(profile Profile, audience Audience, signIn strin
 	session, location, err := s.LoadSession(profile)
 
 	switch {
-	case errors.Is(err, credentials.ErrUnavailable) && !s.sessionCredentials().marked(profile.SessionName()):
+	case s.NoSignIn(profile, err):
 		return nil, "", errNotSignedIn(profile, audience)
 	case err != nil:
 		return nil, "", err
