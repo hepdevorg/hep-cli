@@ -228,6 +228,7 @@ Last 365 days
   and not `used up`.
 - `at most` means that some of your charges are not known yet. `under 5%` is a workspace budget, which
   the Gateway rounds down to 5 points.
+- Less than 10% left is shown as a warning, here, in the overview and in the hepos panel.
 - Reset times are on your clock. The days of the year are UTC, and each mark below them is a week:
   blank before the Gateway's records start, a dot without requests.
 - **hepos** and **BYOK** mean the same as [in the overview](#what-the-amounts-mean), and are never added.

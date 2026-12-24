@@ -39,7 +39,7 @@ const claudeContextVariable = "CLAUDE_CODE_MAX_CONTEXT_TOKENS"
 // and the one setting would stop every other model too.
 const claudeMinContext = 64_000
 
-// claudeModelPicker is the user setting that lists extra /model rows
+// claudeModelPicker is the user setting that lists /model's rows
 // (Claude Code 2.1.242 and later; behavesAs 2.1.257). Claude Code ignores it
 // in project and local settings.
 const claudeModelPicker = "modelPicker"
@@ -338,7 +338,9 @@ type claudePicker struct {
 
 // ClaudeModels is Claude Code's model setup from a gateway listing: the
 // gateway ID each alias maps to (by Variable; absent when the gateway lists
-// no Claude model) and the picker rows for every other model.
+// no Claude model) and one picker row for every model. The rows take the place
+// of Claude Code's own for the aliases, which show a model twice when two
+// aliases share it, and one the gateway may not have (Fable).
 type ClaudeModels struct {
 	Mapped map[string]string
 	Rows   []ClaudeRow
@@ -414,8 +416,8 @@ var claudeFallback = map[string][]string{
 
 // ClaudeSetup maps each alias to the newest gateway model of its family (of
 // one release, the one served over Messages, then the shortest ID), or of
-// the nearest family the gateway has (claudeFallback), and lists every other model as a picker row
-// labelled for the gateway.
+// the nearest family the gateway has (claudeFallback), and lists every model
+// as a picker row labelled for the gateway.
 func ClaudeSetup(models []Model, display string) ClaudeModels {
 	setup := ClaudeModels{Mapped: map[string]string{}}
 	best := map[string]claudeID{}
@@ -448,16 +450,7 @@ func ClaudeSetup(models []Model, display string) ClaudeModels {
 		}
 	}
 
-	mapped := make(map[string]bool, len(setup.Mapped))
-	for _, id := range setup.Mapped {
-		mapped[id] = true
-	}
-
 	for _, model := range models {
-		if mapped[model.ID] {
-			continue
-		}
-
 		row := ClaudeRow{Model: model.ID, Label: model.Name, Description: display}
 		if _, ok := parseClaude(model.ID); ok && anthropicID(model.ID) != model.ID {
 			row.BehavesAs = anthropicID(model.ID)
@@ -659,7 +652,12 @@ func planClaudeModels(in PlanInput, file string) ([]Item, error) {
 		return items, nil
 	}
 
-	value, err := item(file, KindJSON, claudePicker{Options: setup.Rows}, claudeModelPicker)
+	value, err := item(
+		file,
+		KindJSON,
+		claudePicker{Options: setup.Rows, ReplaceBuiltInOptions: true},
+		claudeModelPicker,
+	)
 	if err != nil {
 		return nil, err
 	}

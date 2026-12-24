@@ -157,7 +157,7 @@ func runMCPList(ctx context.Context, env *Env, cmd *cobra.Command, envName strin
 			answer.err = context.DeadlineExceeded
 		}
 
-		return mcpListFailure(answer.err)
+		return mcpListFailure(cmd, &answer)
 	}
 
 	report := newMCPListReport(profile, answer.session, &answer.page)
@@ -206,31 +206,36 @@ func newMCPListReport(profile gateway.Profile, session *gateway.Session, page *g
 
 // mcpListFailure says what a person can do about a failed list. Its problem is
 // what a program can tell apart.
-func mcpListFailure(err error) error {
-	refused, ok := errors.AsType[*gateway.ServersRefused](err)
+func mcpListFailure(cmd *cobra.Command, answer *mcpListAnswer) error {
+	refused, ok := errors.AsType[*gateway.ServersRefused](answer.err)
 
 	switch {
-	case errors.Is(err, context.DeadlineExceeded):
+	case errors.Is(answer.err, context.DeadlineExceeded):
 		return &apiFailure{
 			code: exit.Failure, problem: "timeout", message: "hepos MCP did not answer in 5 seconds; try again",
 		}
-	case !ok:
-		return err
+	case errors.Is(answer.err, gateway.ErrSignInChanged):
+		return exit.New(exit.Auth, "hep's sign-in or workspace changed in another terminal; try again")
+	case !ok && exit.CodeOf(answer.err) != exit.Auth:
+		return answer.err
+	case !ok && answer.session != nil && answer.session.Workspace == "":
+		return mcpListRefusal(cmd, "no_workspace", "no hepos workspace is selected", "hep workspaces list")
+	case !ok && !gateway.IsNotGranted(answer.err):
+		return mcpListRefusal(cmd, "signed_out", "hep is not signed in to hepos", "hep login")
+	case !ok || refused.Status == http.StatusForbidden:
+		return mcpListRefusal(
+			cmd,
+			"access_denied",
+			"you cannot use hepos MCP in this workspace: ask an owner or admin "+
+				"to turn it on, or pick another workspace",
+			"hep workspaces list",
+		)
 	case unsupportedRoute(refused.Status):
 		return &apiFailure{
 			code: exit.Blocked, problem: "unsupported", message: "this hepos MCP cannot list servers for hep yet",
 		}
 	case refused.Status == http.StatusUnauthorized:
-		return &apiFailure{
-			code: exit.Auth, problem: "signed_out", next: "hep login",
-			message: "hepos MCP did not accept hep's sign-in; run `hep login`",
-		}
-	case refused.Status == http.StatusForbidden:
-		return &apiFailure{
-			code: exit.Auth, problem: "access_denied", next: "hep workspaces list",
-			message: "you cannot use hepos MCP in this workspace: ask an owner or admin to turn it on, or pick " +
-				"another workspace with `hep workspaces list`",
-		}
+		return mcpListRefusal(cmd, "signed_out", "hepos MCP did not accept hep's sign-in", "hep login")
 	case refused.Code == "cursor_invalid":
 		return &apiFailure{
 			code: exit.Usage, problem: "cursor_invalid",
@@ -243,6 +248,16 @@ func mcpListFailure(err error) error {
 			code: exit.Failure, problem: "unavailable", message: "hepos MCP cannot answer now; try again later",
 		}
 	}
+}
+
+// mcpListRefusal is a list that needs next first. A program gets that command
+// beside the sentence, not in it: it shows the sentence where nobody can type.
+func mcpListRefusal(cmd *cobra.Command, problem, message, next string) error {
+	if !jsonOutput(cmd) {
+		message += "; run `" + next + "`"
+	}
+
+	return &apiFailure{code: exit.Auth, problem: problem, message: message, next: next}
 }
 
 // mcpWords say what a server is for the person and what they can do, by its

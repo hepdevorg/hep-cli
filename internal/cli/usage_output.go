@@ -16,8 +16,9 @@ import (
 )
 
 const (
-	// usageLow is the share left, in percent, from which a limit is low.
-	usageLow = 20
+	// usageLow is the share left, in percent, under which a limit is low, as in
+	// the hepos panel and for a budget (overviewNearLimit).
+	usageLow = 10
 	// usageRounded is the step, in percent, of a rounded share.
 	usageRounded = 5
 	usageBar     = 10
@@ -134,7 +135,7 @@ func toneOf(limit *gateway.Limit) tone {
 		return toneUsed
 	case limit.Reading != gateway.LimitRead || limit.LeftPercent == nil:
 		return toneUnknown
-	case *limit.LeftPercent <= usageLow:
+	case *limit.LeftPercent < usageLow:
 		return toneLow
 	default:
 		return toneOK

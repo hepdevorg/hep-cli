@@ -154,7 +154,8 @@ func TestMCPListFailures(t *testing.T) {
 			t.Fatalf("%s: %v in %q", tc.name, err, stderr)
 		}
 
-		if code != int(tc.code) || stdout != "" || failure.Error.Problem != tc.problem || failure.Error.Message == "" {
+		if code != int(tc.code) || stdout != "" || failure.Error.Problem != tc.problem || failure.Error.Message == "" ||
+			strings.ContainsAny(failure.Error.Message, "`") {
 			t.Errorf("%s = %d, %q, %q; want %d %s", tc.name, code, stdout, stderr, tc.code, tc.problem)
 		}
 	}
@@ -232,4 +233,52 @@ func TestOverviewMCPOfAnotherWorkspace(t *testing.T) {
 	)
 
 	onlyState(t, "mcp", f.overview()["mcp"], "unavailable")
+}
+
+// TestMCPListSaysWhyItCannotRead: a program can tell a missing sign-in, a missing
+// workspace and a missing right apart, and gets the command to run apart from the
+// sentence; a person gets both in one.
+func TestMCPListSaysWhyItCannotRead(t *testing.T) {
+	t.Parallel()
+
+	for _, tc := range []struct {
+		name, problem, next string
+		before              func(f *overviewFixture)
+	}{
+		{"signed out", "signed_out", "hep login --env qa", func(f *overviewFixture) { f.mustRun("", "logout") }},
+		{"sign-in ended", "signed_out", "hep login --env qa", func(f *overviewFixture) { f.issuer.ended.Store(true) }},
+		{"no workspace", "no_workspace", "hep workspaces list --env qa", func(f *overviewFixture) {
+			none := ""
+			f.issuer.workspace.Store(&none)
+			f.login("--replace")
+		}},
+		{"MCP not granted", "access_denied", "hep workspaces list --env qa", func(f *overviewFixture) {
+			f.issuer.refuse(hepmAudience)
+		}},
+	} {
+		f := newOverviewFixture(t)
+		tc.before(f)
+
+		var failure struct {
+			Error struct{ Code, Message, Problem, Next string } `json:"error"`
+		}
+
+		stdout, stderr, code := f.run("", "mcp", "list", "--json")
+		line := stderr[strings.LastIndex(strings.TrimSpace(stderr), "\n")+1:]
+
+		if err := sonic.Unmarshal([]byte(line), &failure); err != nil {
+			t.Fatalf("%s: %v in %q", tc.name, err, stderr)
+		}
+
+		got := failure.Error
+		if code != int(exit.Auth) || stdout != "" || got.Problem != tc.problem || got.Next != tc.next ||
+			got.Message == "" || strings.Contains(got.Message, "--env") || strings.Contains(got.Message, "`") {
+			t.Errorf("%s = %d, %+v", tc.name, code, got)
+		}
+
+		if _, stderr, code = f.run("", "mcp", "list"); code != int(exit.Auth) ||
+			!strings.Contains(stderr, "`"+tc.next+"`") {
+			t.Errorf("%s in a terminal = %d, %q", tc.name, code, stderr)
+		}
+	}
 }

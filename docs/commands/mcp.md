@@ -112,6 +112,10 @@ console.
 |---|---|---|
 | 1 | `timeout`, `unavailable` | No answer now; try again |
 | 2 | `cursor_invalid`, `request_invalid` or none | Wrong flags, or a cursor of another search |
-| 5 | `signed_out` or none | Sign in with `hep login`, or pick a workspace |
+| 5 | `signed_out` | hep is not signed in, or its sign-in ended |
+| 5 | `no_workspace` | No workspace is selected |
+| 5 | none | The sign-in or the workspace changed in another terminal: ask again |
 | 5 | `access_denied` | hepos MCP is not on in this workspace, or you have no access |
 | 6 | `unsupported` | This hepos MCP cannot list servers yet |
+
+`message` is a sentence without commands. Where a command helps, `next` has it.

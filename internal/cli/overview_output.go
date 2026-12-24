@@ -18,9 +18,9 @@ const (
 	// is longer.
 	overviewWidth  = 60
 	overviewIndent = "           "
-	// overviewNearLimit is the used share of a budget, in percent, from which
+	// overviewNearLimit is the used share of a budget, in percent, above which
 	// it is worth a warning.
-	overviewNearLimit = 90
+	overviewNearLimit = 100 - usageLow
 )
 
 // overviewPeriods are the Gateway's budget periods, as text says them.
@@ -346,7 +346,7 @@ func (s *overviewSpending) budgetText(st style.Style) []string {
 				part = "at least " + part
 			}
 
-			if *top.UsedPercent >= overviewNearLimit {
+			if *top.UsedPercent > overviewNearLimit {
 				part = st.Warn(part)
 			}
 

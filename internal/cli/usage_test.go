@@ -4,6 +4,7 @@ import (
 	"maps"
 	"net/http"
 	"slices"
+	"strconv"
 	"strings"
 	"testing"
 	"time"
@@ -450,5 +451,41 @@ func TestUsageStates(t *testing.T) {
 
 	if _, _, code := f.run("", "usage", "--env", "staging"); code != int(exit.Usage) {
 		t.Errorf("usage of an unknown environment = %d", code)
+	}
+}
+
+// TestLowIsUnderTenPercent: one number everywhere, the hepos panel's too: 10%
+// left is no warning, 9% is, for a limit and for a budget.
+func TestLowIsUnderTenPercent(t *testing.T) {
+	t.Parallel()
+
+	f := newLimitsFixture(t)
+	f.terminal = true
+	f.env["TERM"], f.env["COLORTERM"], f.env["LANG"] = "xterm-256color", "truecolor", "en_US.UTF-8"
+
+	const warned = "\x1b[33m"
+
+	for left, low := range map[int]bool{10: false, 9: true} {
+		sources := []map[string]any{wireSource("anthropic", "active", "",
+			wireLimit(map[string]any{"window_seconds": 18_000, "models": "all", "left_percent": left}))}
+		share := warned + strconv.Itoa(left) + "%"
+
+		f.answers[usageRead] = usageAnswer(t, sources, "2026-10-01", usageDays)
+		if out := f.mustRun("", "usage"); strings.Contains(out, share) != low {
+			t.Errorf("hep usage with %d%% left:\n%q", left, out)
+		}
+
+		f.answers[spendingRead] = `{"period":"month","spent":{"micros":1,"unknown":0},"budgets":[{"shared":false,` +
+			`"period":"day","action":"hard","limit_micros":100,"spent":{"micros":` + strconv.Itoa(100-left) +
+			`,"unknown":0}}],"limits":` + toJSON(t, sources) + `}`
+
+		out := f.mustRun("", "overview")
+		if strings.Contains(out, share) != low {
+			t.Errorf("hep overview with %d%% left:\n%q", left, out)
+		}
+
+		if strings.Contains(out, warned+strconv.Itoa(100-left)+"% of your daily budget") != low {
+			t.Errorf("hep overview with %d%% of a budget used:\n%q", 100-left, out)
+		}
 	}
 }

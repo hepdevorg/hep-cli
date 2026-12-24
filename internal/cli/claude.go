@@ -457,7 +457,7 @@ type modelsReport struct {
 	// ContextTokens is the context window hep set for the models Claude Code
 	// does not recognise; absent when it set none.
 	ContextTokens int64 `json:"context_tokens,omitempty"`
-	// Rows is how many other models the picker lists.
+	// Rows is how many models the picker lists.
 	Rows    int  `json:"rows"`
 	Changed bool `json:"changed"`
 }
@@ -628,15 +628,15 @@ func (r *gatewayRun) skipRefresh(harness gateway.Harness, report *modelsReport, 
 	return nil
 }
 
-// warnNoClaudeModel says Claude Code's built-in rows will not work when the
-// gateway listed models but no Claude one, so no alias could be mapped.
+// warnNoClaudeModel says Claude Code's own names for models will not work when
+// the gateway listed models but no Claude one, so no alias could be mapped.
 func (r *gatewayRun) warnNoClaudeModel(models []gateway.Model) {
 	if len(models) == 0 || len(gateway.ClaudeSetup(models, "").Mapped) > 0 {
 		return
 	}
 
-	fmt.Fprintf(r.errOut(), "hep: warning: your %s workspace has no Claude model, so Claude Code's built-in "+
-		"Opus, Sonnet and Haiku rows won't work until one is enabled\n", r.profile.Display)
+	fmt.Fprintf(r.errOut(), "hep: warning: your %s workspace has no Claude model, so Claude Code's opus, sonnet "+
+		"and haiku won't work until one is enabled\n", r.profile.Display)
 }
 
 // noteClaudeContext says which context window an install set for the models
@@ -684,7 +684,7 @@ func (r *gatewayRun) printModels(harness gateway.Harness, report *modelsReport) 
 		window = fmt.Sprintf("; %d-token context for non-Claude models", report.ContextTokens)
 	}
 
-	_, err := fmt.Fprintf(r.out(), "Claude Code's models updated (%s; %d more in /model%s); restart Claude Code to "+
+	_, err := fmt.Fprintf(r.out(), "Claude Code's models updated (%s; %d in /model%s); restart Claude Code to "+
 		"use them.\n", strings.Join(mapped, ", "), report.Rows, window)
 
 	return err
