@@ -262,3 +262,49 @@ func TestSkillsReachGrokOnce(t *testing.T) {
 		t.Errorf("an agent for Grok Build = %d, %q", code, stderr)
 	}
 }
+
+// TestGrokSecondHepm: Grok Build loads Claude Code's servers beside its own. One
+// that has the plugin's name takes its place, so it is no second one, and
+// neither are Claude Code's once the person turned those off in Grok.
+func TestGrokSecondHepm(t *testing.T) {
+	t.Parallel()
+
+	const (
+		address = `https://gw.mcp.qa.hep.dev/`
+		claude  = `{"mcpServers":{"theirs":{"url":"` + address + `"},"hepm-qa":{"url":"` + address + `"}}}`
+		own     = "[mcp_servers.mine]\nurl = \"" + address + "\"\n\n[mcp_servers.hepm-qa]\nurl = \"" + address + "\"\n"
+		also    = "hep: hepos MCP Gateway is also in ~/"
+	)
+
+	for name, c := range map[string]struct {
+		config string
+		want   []string
+	}{
+		"both read":         {own, []string{grokFile + " as mine,", ".claude.json as theirs,"}},
+		"Claude Code's off": {own + "\n[compat.claude]\nmcps = false\n", []string{grokFile + " as mine,"}},
+		"Claude Code's own": {"", []string{".claude.json as theirs,"}},
+	} {
+		f := newFixture(t)
+		writeExecutable(t, f.path("bin/grok"))
+		f.write(".claude.json", claude)
+
+		if c.config != "" {
+			f.write(grokFile, c.config)
+		}
+
+		_, stderr, code := f.run("", "install", "--harness", "grok", "--yes")
+		if code != 0 || strings.Count(stderr, also) != len(c.want) {
+			t.Errorf("%s: install = %d, %q", name, code, stderr)
+		}
+
+		for _, want := range c.want {
+			if !strings.Contains(stderr, also+want) {
+				t.Errorf("%s: no %q in %q", name, want, stderr)
+			}
+		}
+
+		if f.read(".claude.json") != claude {
+			t.Errorf("%s: hep changed Claude Code's servers", name)
+		}
+	}
+}

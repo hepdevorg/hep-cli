@@ -892,14 +892,14 @@ func (s *setup) noteOtherHepm(t *tool) {
 		return
 	}
 
-	file, names, err := s.service.OtherHepm(s.profile, t.Detected, receipt)
+	others, err := s.service.OtherHepm(s.profile, t.Detected, receipt)
 	if err != nil {
 		s.env.noteOnce("hep: could not look for a second hepos MCP Gateway in " + s.label(t.Harness, t.Profile) + ": " +
 			shorten(err.Error()))
 	}
 
-	for _, name := range names {
-		s.env.noteOnce("hep: hepos MCP Gateway is also in " + s.home(file) + " as " + shorten(name) +
+	for _, other := range others {
+		s.env.noteOnce("hep: hepos MCP Gateway is also in " + s.home(other.File) + " as " + shorten(other.Name) +
 			", not from hep; remove one of them")
 	}
 }

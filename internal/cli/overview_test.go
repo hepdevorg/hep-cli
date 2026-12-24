@@ -1005,3 +1005,49 @@ func TestOverviewLeavesNoReaderBehind(t *testing.T) {
 		t.Errorf("overview left a reader behind:\n%s", left)
 	}
 }
+
+// TestOverviewEverySection: the limits and the MCP servers are in one report,
+// each from its own answer, in a fixed order and within 60 columns; and with
+// every service hanging the report still comes in time.
+func TestOverviewEverySection(t *testing.T) {
+	t.Parallel()
+
+	f := newLimitsFixture(t)
+	f.answers[spendingRead] = usageCharged + `,"limits":` + toJSON(t, usageLimits()) + `}`
+
+	out := f.mustRun("", "overview")
+	from := 0
+
+	for _, name := range []string{"Spending ", "Left ", "Approvals ", "Brain ", "Todo ", "Registry ", "MCP "} {
+		at := strings.Index(out[from:], "\n"+name)
+		if at < 0 {
+			t.Fatalf("no %q after the sections before it:\n%s", name, out)
+		}
+
+		from += at + 1
+	}
+
+	for line := range strings.Lines(out) {
+		if !strings.Contains(line, "https://") && utf8.RuneCountInString(strings.TrimSuffix(line, "\n")) > 60 {
+			t.Errorf("%q is wider than 60 columns", line)
+		}
+	}
+
+	// The one that hangs costs its own section only.
+	f.overviewLimit = 300 * time.Millisecond
+	f.hangs[serversRead] = true
+	report := f.overview()
+	onlyState(t, "mcp", report["mcp"], "unavailable")
+
+	if len(list(report["spending"]["limits"])) != 3 {
+		t.Errorf("a slow MCP cost the limits: %v", report["spending"])
+	}
+
+	f.hangs = map[string]bool{serversRead: false, spendingRead: true}
+	report = f.overview()
+	onlyState(t, "spending", report["spending"], "unavailable")
+
+	if report["mcp"]["connected"] != 1.0 {
+		t.Errorf("a slow Gateway cost MCP: %v", report["mcp"])
+	}
+}

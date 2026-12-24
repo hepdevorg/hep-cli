@@ -44,7 +44,8 @@ run, and exits with the first failure's code. The last lines say what is left, s
 Where the plugin is installed, hep also removes what an earlier hep put there and the plugin now brings: its own
 `hepm` server ([hep mcp serve](mcp.md)) and hepos's own skills, by its records. A copy of such a skill hep
 did not install stays, and hep names it. It also names a second hepm it did not add in the tool's own
-configuration, and a plugin the tool loads from two places.
+configuration, and a plugin the tool loads from two places. Grok Build loads Claude Code's servers too, so hep looks
+there as well.
 
 Pi holds one hepos plugin, so installing QA's replaces prod's. hep says so; `--yes` leaves the plugin and sets up Pi's
 models alone, unless `--harness pi` names it. Claude Code takes one environment at a time: while the other one is set

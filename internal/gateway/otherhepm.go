@@ -12,28 +12,58 @@ import (
 	"github.com/hepdevorg/hep-cli/internal/edit"
 )
 
-// OtherHepm finds the MCP servers in d's own configuration that reach hepos MCP
-// Gateway for profile, besides the one the hepos plugin brings and the one of
-// receipt (hep's record of its own; nil for none). file is that configuration.
-func (s *Service) OtherHepm(profile Profile, d Detected, receipt *Install) (file string, names []string, err error) {
+// OtherServer is an MCP server of a tool's configuration.
+type OtherServer struct{ File, Name string }
+
+// OtherHepm finds the MCP servers in the configuration d reads that reach hepos
+// MCP Gateway for profile, besides the one the hepos plugin brings and the one
+// of receipt (hep's record of its own; nil for none).
+func (s *Service) OtherHepm(profile Profile, d Detected, receipt *Install) ([]OtherServer, error) {
 	home, err := s.Source.Home()
 	if err != nil {
-		return "", nil, err
+		return nil, err
 	}
 
-	file, err = mcpFile(PlanInput{Source: s.Source, Home: home, HarnessProfile: d.Profile}, d.ID)
+	in := PlanInput{Source: s.Source, Home: home, HarnessProfile: d.Profile}
+
+	file, err := mcpFile(in, d.ID)
 	if err != nil || file == "" {
-		return "", nil, err
+		return nil, err
 	}
 
+	others, err := otherHepmIn(file, d.ID, profile, receipt)
+	if err != nil || d.ID != "grok" {
+		return others, err
+	}
+
+	// Grok Build reads Claude Code's too, unless the person turned that off.
+	loads, err := grokLoadsClaudeServers(file)
+	if err == nil && loads {
+		var claude []OtherServer
+
+		if file, err = claudeState(in); err == nil {
+			claude, err = otherHepmIn(file, "claude-code", profile, receipt)
+			others = append(others, claude...)
+		}
+	}
+
+	// A server with the plugin's name takes its place there: it is no second one.
+	return slices.DeleteFunc(others, func(o OtherServer) bool {
+		return o.Name == ServerFor(profile, AudienceHepm).Name
+	}), err
+}
+
+// otherHepmIn is OtherHepm for one file, which has the servers as harness id
+// writes them.
+func otherHepmIn(file, id string, profile Profile, receipt *Install) ([]OtherServer, error) {
 	content, exists, _, err := readFile(file)
 	if err != nil || !exists {
-		return file, nil, err
+		return nil, err
 	}
 
 	var raw []byte
 
-	switch d.ID {
+	switch id {
 	case "codex", "grok":
 		raw, _, err = edit.TOMLGetTable(content, "mcp_servers")
 	case "opencode":
@@ -43,21 +73,23 @@ func (s *Service) OtherHepm(profile Profile, d Detected, receipt *Install) (file
 	}
 
 	if err != nil || len(raw) == 0 {
-		return file, nil, err
+		return nil, err
 	}
 
 	var servers map[string]map[string]any
 	if err = sonic.Unmarshal(raw, &servers); err != nil {
-		return file, nil, fmt.Errorf("%s: %w", file, err)
+		return nil, fmt.Errorf("%s: %w", file, err)
 	}
+
+	var others []OtherServer
 
 	for _, name := range slices.Sorted(maps.Keys(servers)) {
 		if reachesHepm(servers[name], profile) && !recordsServer(receipt, name) {
-			names = append(names, name)
+			others = append(others, OtherServer{File: file, Name: name})
 		}
 	}
 
-	return file, names, nil
+	return others, nil
 }
 
 // mcpFile is where harness id keeps the MCP servers a person adds; "" for a

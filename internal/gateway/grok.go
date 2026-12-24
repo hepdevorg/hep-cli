@@ -37,6 +37,20 @@ func grokConfig(in PlanInput) (string, error) {
 	return filepath.Join(dir, "config.toml"), err
 }
 
+// grokLoadsClaudeServers reports whether Grok Build with this configuration
+// loads the MCP servers of Claude Code's state file, as it does unless told not
+// to.
+func grokLoadsClaudeServers(file string) (bool, error) {
+	content, _, _, err := readFile(file)
+	if err != nil {
+		return false, err
+	}
+
+	raw, found, err := edit.TOMLGetTable(content, "compat", "claude", "mcps")
+
+	return !found || string(raw) != "false", err
+}
+
 type grokModel struct {
 	Model            string       `json:"model"`
 	Provider         string       `json:"model_provider"`
