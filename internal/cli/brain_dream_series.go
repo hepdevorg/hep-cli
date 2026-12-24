@@ -50,13 +50,36 @@ type dreamSeriesScope struct {
 	SuggestionCount int64           `json:"suggestion_count"`
 	SetAside        []dreamSetAside `json:"set_aside"`
 	AddedSince      int64           `json:"added_since"`
-	Suggestions     []struct {
+	// CompanyWithheld, NotRelated and SuggestionsLeftOut are brains#98's
+	// account of company guidance and suggestions a run left out.
+	CompanyWithheld *dreamWithheld `json:"company_withheld"`
+	NotRelated      *struct {
+		CompanyEntries int64   `json:"company_entries"`
+		EmbeddingModel string  `json:"embedding_model"`
+		Distance       float64 `json:"distance"`
+	} `json:"not_related"`
+	SuggestionsLeftOut int64 `json:"suggestions_left_out"`
+	// SuggestionsAboutGuidance questioned or would change company guidance,
+	// which a project's run only compares with; CompanyChecked and
+	// CompanyLeft are the company entries it compared and left waiting.
+	SuggestionsAboutGuidance int64  `json:"suggestions_about_guidance"`
+	CompanyChecked           *int64 `json:"company_checked"`
+	CompanyLeft              *int64 `json:"company_left"`
+	Suggestions              []struct {
 		RunID  string            `json:"run_id"`
 		Index  int64             `json:"index"`
 		Action string            `json:"action"`
 		Reason string            `json:"reason"`
 		Target dreamSeriesEntry  `json:"target"`
 		Other  *dreamSeriesEntry `json:"other"`
+		// Evidence is the passages it rests on (brains#98): Brain checked
+		// that the words are in the entry, not that they support it.
+		Evidence []struct {
+			Title    string `json:"title"`
+			Passage  string `json:"passage"`
+			Supports string `json:"supports"`
+			Hidden   bool   `json:"hidden"`
+		} `json:"evidence"`
 	} `json:"suggestions"`
 	Notes []struct {
 		Code  string `json:"code"`
@@ -246,12 +269,22 @@ func printDreamSeriesRun(w io.Writer, run *dreamSeriesRun, one bool) {
 		outcome += ", stopping: it ends when the call in flight is published"
 	}
 
-	level := terminalText(run.Level)
-	if run.Recheck {
-		level += " recheck"
+	// level is only there for the run's starter (brains#101).
+	var label []string
+	if run.Level != "" {
+		label = append(label, terminalText(run.Level))
 	}
 
-	fmt.Fprintf(w, "%s  %s  %s  started %s  %s\n", terminalText(run.SeriesID), level, outcome,
+	if run.Recheck {
+		label = append(label, "recheck")
+	}
+
+	level := ""
+	if len(label) > 0 {
+		level = strings.Join(label, " ") + "  "
+	}
+
+	fmt.Fprintf(w, "%s  %s%s  started %s  %s\n", terminalText(run.SeriesID), level, outcome,
 		dreamStarted(run.StartedAt), terminalText(run.Model))
 
 	if run.EndedReason != "" {
@@ -302,8 +335,10 @@ func printDreamSeriesScope(w io.Writer, scope *dreamSeriesScope, one bool) {
 		suggestions = "1 suggestion"
 	}
 
-	fmt.Fprintf(w, "  %s  %s: checked %s of %s planned entries in %s, %s\n", terminalText(scope.Scope), outcome,
-		grouped(scope.Entries), grouped(scope.Planned), dreamCalls(scope.Calls), suggestions)
+	// A level's last call may hold more than its target, so a run can check
+	// more than it planned, or fewer: planned is neither floor nor ceiling.
+	fmt.Fprintf(w, "  %s  %s: checked %s (it set out to check %s) in %s, %s\n", terminalText(scope.Scope),
+		outcome, dreamEntries(scope.Entries), grouped(scope.Planned), dreamCalls(scope.Calls), suggestions)
 
 	if !one {
 		return
@@ -319,6 +354,48 @@ func printDreamSeriesScope(w io.Writer, scope *dreamSeriesScope, one bool) {
 	for _, left := range scope.SetAside {
 		fmt.Fprintf(w, "    Not checked, still waiting: %s (%s)\n", terminalText(left.Title),
 			dreamWord(dreamSetAsideReasons, left.Reason, "left out"))
+	}
+
+	if scope.CompanyWithheld != nil {
+		fmt.Fprintln(w, "    "+scope.CompanyWithheld.text())
+	}
+
+	if related := scope.NotRelated; related != nil && related.CompanyEntries > 0 {
+		fmt.Fprintf(w, "    %s not compared with the project: their %s embeddings are at least %g from every "+
+			"entry of it.\n", dreamCompanyEntries(related.CompanyEntries), terminalText(related.EmbeddingModel),
+			related.Distance)
+	}
+
+	switch {
+	case scope.SuggestionsLeftOut == 1:
+		fmt.Fprintln(w, "    Brain left out 1 suggestion: it quoted nothing its entries say.")
+	case scope.SuggestionsLeftOut > 1:
+		fmt.Fprintf(w, "    Brain left out %s suggestions: they quoted nothing their entries say.\n",
+			grouped(scope.SuggestionsLeftOut))
+	}
+
+	switch {
+	case scope.SuggestionsAboutGuidance == 1:
+		fmt.Fprintln(w, "    Brain left out 1 suggestion: it questioned company guidance, which a project's run only "+
+			"compares with, or would change an entry no run may change (mandatory, accepted by a person, or tied "+
+			"to others).")
+	case scope.SuggestionsAboutGuidance > 1:
+		fmt.Fprintf(w, "    Brain left out %s suggestions: they questioned company guidance, which a project's "+
+			"run only compares with, or would change an entry no run may change (mandatory, accepted by a person, "+
+			"or tied to others).\n", grouped(scope.SuggestionsAboutGuidance))
+	}
+
+	if scope.CompanyChecked != nil {
+		fmt.Fprintf(w, "    Compared with %s.\n", dreamCompanyEntries(*scope.CompanyChecked))
+	}
+
+	switch {
+	case scope.CompanyLeft == nil || *scope.CompanyLeft == 0:
+	case scope.Outcome == "waiting" || scope.Outcome == "running":
+		fmt.Fprintf(w, "    %s that waited when it started still wait.\n", dreamCompanyEntries(*scope.CompanyLeft))
+	default:
+		fmt.Fprintf(w, "    %s that waited when it started still waited when it ended.\n",
+			dreamCompanyEntries(*scope.CompanyLeft))
 	}
 
 	if scope.AddedSince > 0 {
@@ -342,7 +419,34 @@ func printDreamSeriesScope(w io.Writer, scope *dreamSeriesScope, one bool) {
 		if suggestion.Reason != "" {
 			fmt.Fprintf(w, "      The model's reason: %s\n", terminalText(suggestion.Reason))
 		}
+
+		for _, piece := range suggestion.Evidence {
+			if piece.Hidden {
+				fmt.Fprintln(w, "      Quotes a passage you can't read.")
+
+				continue
+			}
+
+			fmt.Fprintf(w, "      Quotes %s: \"%s\"\n", terminalText(piece.Title), terminalText(piece.Passage))
+
+			if piece.Supports != "" {
+				fmt.Fprintf(w, "        The model's reading: %s\n", terminalText(piece.Supports))
+			}
+		}
+
+		if len(suggestion.Evidence) > 0 {
+			fmt.Fprintln(w, "      Brain checked that the quoted words are in the entry, not that they support "+
+				"the suggestion.")
+		}
 	}
+}
+
+func dreamCompanyEntries(n int64) string {
+	if n == 1 {
+		return "1 company entry"
+	}
+
+	return grouped(n) + " company entries"
 }
 
 func dreamCalls(n int64) string {

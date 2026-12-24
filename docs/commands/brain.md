@@ -516,10 +516,21 @@ more other entries than one call holds), and which are too long for a model.
 Any workspace member can read it.
 
 `hep brain dream-estimate` shows, for each coverage level (`minimum`, `low`,
-`medium`, `high`, `maximum`), how many queued entries a run would check, its
-calls (and the most it may make, with the calls kept for splitting a batch),
-output tokens, an estimate of input tokens, and what stays queued. Below the
-table, hep says what each level doesn't compare: entries compared only with
+`medium`, `high`, `maximum`), how many queued entries a run plans to check and
+how many company entries it plans to compare with the project, its calls (and
+the most it may make, with the calls kept for splitting a batch), output
+tokens, an estimate of input tokens, and about how many stay queued. A plan is
+a careful guess, not a promise: a level's last call may hold more, a lower cap
+or failed calls may check fewer, and after failed calls Brain plans carefully,
+so a plan can show few entries, or none, while some of its calls only find out
+which entry the failures were about. For each level hep says, for each
+project, how many company decisions and learnings the calls may send to the
+model as guidance, as the company is now; starting a run allows that, even
+where its plan sends none. When none would now, hep still says that entries
+accepted meanwhile, or dreaming turned on for the company, can be sent.
+Below the table, hep says
+what each level doesn't compare: company decisions and learnings left out
+because dreaming is off or paused for the company, entries compared only with
 their nearest ones, pairs of new entries never compared, entries too long for
 the `--model` you name, entries no run can check, a level that needs more calls
 than one run may make, and a plan that may take more calls than it shows (a
@@ -531,10 +542,16 @@ and admins can read it.
 `hep brain dream-series` lists runs of several calls in the scopes you can read
 (those in progress first; `--scope`, `--limit` and `--before` as for history),
 with each run's outcome, why it ended, its calls and output tokens, and what
-each scope checked. Give a series ID, or `--operation` with the operation ID
+each scope checked, next to how many it set out to check (it can check more or
+fewer). Give a series ID, or `--operation` with the operation ID
 `dream-run` printed, to read one run whole: the pairs it compared, the entries
-it left out and why, entries added while it ran, calls that published nothing,
-and its suggestions. Suggestions are model output, not evidence.
+it left out and why, the company entries it compared, those it didn't compare
+with the project (and why) and those that still wait, entries added while it
+ran, calls that published nothing, suggestions Brain didn't keep (because they
+quoted nothing their entries say, or questioned company guidance, which a
+project's run only compares with), and its suggestions with the passages each
+quotes. Suggestions are model output, not evidence: Brain checked that the
+quoted words are in the entry, not that they support the suggestion.
 
 ### Runs on your own connection
 
@@ -572,8 +589,9 @@ dream-estimate` plans for that level on the chosen model, a call at a time, up
 to 32 calls; the scope's own calls limit doesn't apply. hep reads the estimate
 after you choose the model and takes its cap: `--max-calls` and
 `--max-output-tokens` can only lower it. The summary adds the level, the
-entries it checks, its calls and estimated input tokens, and what it doesn't
-compare, before you type `start`. Each call publishes on its own, so what was
+entries it checks, its calls and estimated input tokens, what it doesn't
+compare, and how much company text its calls may send to the model, before you
+type `start`. Each call publishes on its own, so what was
 checked stays checked however the run ends. `--recheck` checks again what was
 checked longest ago, when nothing waits. A started run also prints its series
 ID, and `hep brain dream-series` to follow it.

@@ -7,6 +7,7 @@ import (
 	"io"
 	"net/http"
 	"slices"
+	"strings"
 	"text/tabwriter"
 
 	"github.com/bytedance/sonic"
@@ -83,6 +84,46 @@ type dreamPlanScope struct {
 	Pairs         int64  `json:"pairs"`
 	PairsTooLarge int64  `json:"pairs_too_large"`
 	ScopeID       string `json:"scope_id"`
+	// ContextEntriesAtMost is how many company entries the run's calls may
+	// send to the model as guidance, as the company is now (brains#98); nil
+	// from a Brain without it.
+	ContextEntriesAtMost *int64 `json:"context_entries_at_most"`
+}
+
+// companyText says what company decisions and learnings may go to the model
+// with a project's calls, which starting the run allows: the count covers the
+// company as it is now, and each call reads it again. "" for the company
+// itself and for a Brain that doesn't say.
+func (p *dreamPlan) companyText() string {
+	var (
+		parts []string
+		some  bool
+	)
+
+	for _, scope := range p.Scopes {
+		if scope.Scope == "/company" || scope.ContextEntriesAtMost == nil {
+			continue
+		}
+
+		most := *scope.ContextEntriesAtMost
+		some = some || most > 0
+		// Each project gets the company's guidance on its own: per project,
+		// never summed.
+		parts = append(parts, dreamCompanyEntries(most)+" for "+terminalText(scope.Scope))
+	}
+
+	const later = "entries accepted meanwhile, or dreaming turned on for the company, "
+
+	switch {
+	case len(parts) == 0:
+		return ""
+	case !some:
+		return "None as the company is now; " + later + "can be sent to the model as guidance. Starting the run " +
+			"allows it."
+	default:
+		return "The calls may send up to " + strings.Join(parts, ", ") + " to the model as guidance, as the " +
+			"company is now; " + later + "can add to them. Starting the run allows it."
+	}
 }
 
 type dreamSetAside struct {
@@ -108,6 +149,9 @@ type dreamPlan struct {
 		SetAside []dreamSetAside `json:"set_aside"`
 	} `json:"left_by_scope"`
 	CoversPlan bool `json:"covers_plan"`
+	// ProbeCalls are calls that only find out which entry earlier failed
+	// calls are about (brains#100); a Brain without them plans none.
+	ProbeCalls int64 `json:"probe_calls"`
 	// MayTakeMore is nil only from a Brain that doesn't tell, which only
 	// the estimate's reading accepts.
 	MayTakeMore     *bool  `json:"may_take_more"`
@@ -115,7 +159,25 @@ type dreamPlan struct {
 }
 
 type dreamEstimate struct {
-	Levels map[string]*dreamPlan `json:"levels"`
+	Levels          map[string]*dreamPlan `json:"levels"`
+	CompanyWithheld *dreamWithheld        `json:"company_withheld"`
+}
+
+// dreamWithheld is brains#98's company guidance left out of a project's
+// comparison, because dreaming is off or paused for the company. reason is
+// given to owners and admins only.
+type dreamWithheld struct {
+	Reason string `json:"reason"`
+}
+
+func (w *dreamWithheld) text() string {
+	why := map[string]string{"off": "dreaming is off for the company", "paused": "dreaming is paused for the " +
+		"company"}[w.Reason]
+	if why == "" {
+		why = "dreaming isn't on for the company"
+	}
+
+	return "Not compared with company decisions and learnings: " + why + "."
 }
 
 // dreamEstimateRequest is what dream-estimate asks Brain.
@@ -393,7 +455,7 @@ func printDreamQueue(w io.Writer, queue *dreamQueue) error {
 		}
 
 		fmt.Fprintf(w, "\n%s (%s)\n", terminalText(scope.Scope), state)
-		printDreamCounts(w, &scope.dreamCounts)
+		printDreamCounts(w, &scope.dreamCounts, scope.Scope != "/company")
 
 		for _, blocked := range scope.Blocked {
 			fmt.Fprintf(w, "  Not counted as waiting: %s\n", dreamBlockedText(blocked))
@@ -414,23 +476,48 @@ func printDreamQueue(w io.Writer, queue *dreamQueue) error {
 
 	if len(queue.Scopes) > 1 {
 		fmt.Fprintln(w, "\nIn all scopes that are on")
-		printDreamCounts(w, queue.Totals)
+		printDreamCounts(w, queue.Totals, false)
 	}
 
 	return nil
 }
 
-func printDreamCounts(w io.Writer, counts *dreamCounts) {
+// printDreamCounts writes a scope's or the totals' counts. A project's null
+// company count is one Brain doesn't track yet; the company itself, and the
+// totals, have none to compare (brains#98).
+func printDreamCounts(w io.Writer, counts *dreamCounts, project bool) {
 	fmt.Fprintf(w, "  Waiting: %s of %s shared entries (%s contested, %s changed, %s never checked; %s "+
 		"decisions, %s learnings)\n", grouped(counts.Waiting), grouped(counts.Eligible),
 		grouped(counts.Breakdown.Contested), grouped(counts.Breakdown.Changed),
 		grouped(counts.Breakdown.NeverChecked), grouped(counts.Kinds.Decisions), grouped(counts.Kinds.Learnings))
 
-	if counts.CompanyToCheck == nil {
-		fmt.Fprintln(w, "  Company entries to compare with the project: Brain doesn't track these yet")
-	} else {
+	switch {
+	case counts.CompanyToCheck != nil:
 		fmt.Fprintf(w, "  Company entries to compare with the project: %s\n", grouped(*counts.CompanyToCheck))
+	case project:
+		fmt.Fprintln(w, "  Company entries to compare with the project: Brain doesn't track these yet")
 	}
+}
+
+// companyToCheck is a plan's company entries to compare, 0 when Brain
+// doesn't say.
+func (p *dreamPlan) companyToCheck() int64 {
+	if p.CompanyToCheck == nil {
+		return 0
+	}
+
+	return *p.CompanyToCheck
+}
+
+// planned says what a plan sets out to check. A plan is a careful guess,
+// not a floor or a ceiling: a run may check more or fewer.
+func (p *dreamPlan) planned() string {
+	text := "plans to check " + dreamEntries(p.Entries)
+	if company := p.companyToCheck(); company > 0 {
+		text += " and compare " + dreamCompanyEntries(company) + " with the project"
+	}
+
+	return text + "; it may check more or fewer"
 }
 
 func dreamEntries(n int64) string {
@@ -481,8 +568,20 @@ func dreamNotCompared(plan *dreamPlan, queue *dreamQueue, model string) (lines [
 		}
 	}
 
+	switch {
+	case plan.ProbeCalls > 0:
+		lines = append(lines, fmt.Sprintf("After failed calls Brain plans carefully: %s only find out which "+
+			"entry they were about, and the plan supposes the model takes no larger batches. The run may check "+
+			"more.", dreamCalls(plan.ProbeCalls)))
+	case plan.Entries == 0 && plan.companyToCheck() == 0 && plan.Calls > 0:
+		// After a failure whose cause is known: many small calls, none of
+		// them probes.
+		lines = append(lines, "After failed calls Brain plans carefully: the plan supposes the model takes no "+
+			"larger batches than it has shown. The run may check more.")
+	}
+
 	if plan.LeftQueued > 0 {
-		lines = append(lines, dreamEntries(plan.LeftQueued)+" stay queued for a later run.")
+		lines = append(lines, "About "+dreamEntries(plan.LeftQueued)+" stay queued for a later run.")
 	}
 
 	for _, left := range plan.LeftByScope {
@@ -647,18 +746,29 @@ func printDreamEstimate(
 
 	fmt.Fprintln(w, what)
 
+	if estimate.CompanyWithheld != nil {
+		fmt.Fprintln(w, estimate.CompanyWithheld.text())
+	}
+
 	levels := dreamLevels
 	if only != "" {
 		levels = []string{only}
 	}
 
 	table := tabwriter.NewWriter(w, 0, 0, 2, ' ', tabwriter.AlignRight)
-	fmt.Fprintln(table, "Level\tEntries\tCalls\tUp to calls\tOutput tokens\tInput tokens (estimate)\tLeft queued\t")
+	fmt.Fprintln(table, "Level\tEntries (planned)\tCompany entries\tCalls\tUp to calls\tOutput tokens\t"+
+		"Input tokens (estimate)\tLeft queued (about)\t")
 
 	for _, level := range levels {
 		plan := estimate.Levels[level]
-		fmt.Fprintf(table, "%s\t%s\t%s\t%s\t%s\t%s\t%s\t\n", level, grouped(plan.Entries), grouped(plan.Calls),
-			grouped(plan.MaxCalls), grouped(plan.MaxOutputTokens), grouped(plan.InputTokens),
+
+		company := "-"
+		if plan.CompanyToCheck != nil {
+			company = grouped(*plan.CompanyToCheck)
+		}
+
+		fmt.Fprintf(table, "%s\t%s\t%s\t%s\t%s\t%s\t%s\t%s\t\n", level, grouped(plan.Entries), company,
+			grouped(plan.Calls), grouped(plan.MaxCalls), grouped(plan.MaxOutputTokens), grouped(plan.InputTokens),
 			grouped(plan.LeftQueued))
 	}
 
@@ -680,6 +790,10 @@ func printDreamEstimate(
 		}
 
 		printed[plan.PlanFingerprint] = level
+
+		if text := plan.companyText(); text != "" {
+			fmt.Fprintf(w, "\nCompany text at %s: %s\n", level, text)
+		}
 
 		lines, _ := dreamNotCompared(plan, queue, request.Model)
 		if len(lines) == 0 {
