@@ -179,6 +179,9 @@ type InstallRequest struct {
 	// models hep writes for a harness (ModelValue: Claude Code, Copilot CLI)
 	// stay as the previous install left them.
 	ModelsUnlisted bool
+	// KeepClaudeMarketplace: Claude Code did not move the hepos marketplace
+	// (PlanInput).
+	KeepClaudeMarketplace bool
 	// Only, when set, makes an install of a harness with ModelValue change
 	// only the values it reports (ModelValue for a model refresh,
 	// ClaudeDirectValue for Claude Code's direct-session settings); every
@@ -334,6 +337,8 @@ func (s *Service) PlanInstall(ctx context.Context, request InstallRequest) (*Ins
 		}
 
 		input.Version, input.HarnessProfile = detected.Version, detected.Profile
+		// Only Claude Code's own command moves the marketplace.
+		input.KeepClaudeMarketplace = request.Only == nil && (request.KeepClaudeMarketplace || detected.Path == "")
 
 		key := installKey(request.Product, request.Profile.Name, detected.Target())
 		previous := manifest.Installs[key]

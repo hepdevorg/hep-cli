@@ -111,6 +111,100 @@ func TestApprovalsCaptureOptionsAndPropose(t *testing.T) {
 	}
 }
 
+// Catches a flag landing on the wrong design, and letters that differ from
+// the ones the console shows.
+func TestApprovalsCaptureLetteredOptions(t *testing.T) {
+	t.Parallel()
+
+	f := newApprovalsFixture(t)
+	args, head := f.captureArgs("--mockup-before", filepath.Join(f.home, "original"))
+	i := slices.Index(args, "--after")
+	args = slices.Delete(args, i, i+2)
+	wide, compact := f.preview(head), f.preview(head)
+
+	for _, name := range []string{"original", "compact"} {
+		f.write(filepath.Join(f.home, name, "index.html"), "<p>"+name+"</p>")
+	}
+
+	args = append(args,
+		"--option", "A", "--label", "Wide layout", "--after", wide,
+		"--option", "b", "--after", compact, "--mockup-after", filepath.Join(f.home, "compact"),
+		"--label", "Compact", "--description", "Recommended: one row per item")
+
+	if _, stderr, code := f.run(args...); code != 0 {
+		t.Fatalf("capture lettered options: exit %d, %s", code, stderr)
+	}
+
+	m := openCaptured(t, filepath.Join(f.home, "capture")).Manifest
+	if want := []manifest.Option{
+		{ID: "a", Label: "Wide layout"}, {ID: "b", Label: "Compact", Description: "Recommended: one row per item"},
+	}; !slices.Equal(m.Options, want) {
+		t.Fatalf("options %+v, want %+v", m.Options, want)
+	}
+
+	hosts := map[string]string{
+		"": f.browser.hosts()[0], "a": strings.TrimPrefix(wide, "http://"), "b": strings.TrimPrefix(compact, "http://"),
+	}
+	for _, c := range m.Captures {
+		want := pngBytes(c.Width, c.Height, hosts[c.OptionID]+" "+c.Viewport+" "+c.Theme)
+		if c.Artifact != manifest.ArtifactPrefix+sum(want) {
+			t.Errorf("capture bound to the wrong design: %+v", c)
+		}
+	}
+
+	if len(m.Captures) != 12 || len(m.Mockups) != 2 || m.Mockups[1].OptionID != "b" {
+		t.Errorf("%d captures and mockups %+v; want 12, and one for B", len(m.Captures), m.Mockups)
+	}
+}
+
+// Catches a design going missing or a flag being ignored without a word,
+// and a refusal that prints a URL.
+func TestApprovalsCaptureLetteredOptionsRefuses(t *testing.T) {
+	t.Parallel()
+
+	const a, b = "http://localhost:1", "http://localhost:2"
+
+	one := []string{"--option", "A", "--label", "First", "--after", a}
+	two := append(slices.Clone(one), "--option", "B", "--label", "Second", "--after", b)
+
+	for name, tc := range map[string]struct {
+		flags []string
+		want  string
+	}{
+		"one design":           {one, "2 to 6"},
+		"a letter is skipped":  {append(slices.Clone(one), "--option", "C", "--label", "Third", "--after", b), "next one is B"},
+		"a letter is repeated": {append(slices.Clone(one), "--option", "A", "--label", "Again", "--after", b), "next one is B"},
+		"a word for a letter":  {[]string{"--option", "wide"}, "next one is A"},
+		"a seventh design": {[]string{
+			"--option", "A", "--option", "B", "--option", "C", "--option", "D", "--option", "E", "--option", "F", "--option", "G",
+		}, "at most 6"},
+		"no label":                  {append(slices.Clone(one), "--option", "B", "--after", b), "--option"},
+		"no preview":                {append(slices.Clone(one), "--option", "B", "--label", "Second"), "after for b"},
+		"a label before any option": {append([]string{"--label", "First"}, two...), "describes the --option before it"},
+		"a preview before any":      {append([]string{"--after", "http://secret@localhost"}, two...), "go after the --option"},
+		"two previews for a design": {append(slices.Clone(two), "--after", "http://secret@localhost"), "twice for option B"},
+		"a file as well":            {append(slices.Clone(two), "--options", "options.json"), "use one of them"},
+		"the same name":             {append(slices.Clone(one), "--option", "B", "--label", "first", "--after", b), "--option"},
+	} {
+		t.Run(name, func(t *testing.T) {
+			t.Parallel()
+
+			f := newApprovalsFixture(t)
+			args, _ := f.captureArgs()
+			i := slices.Index(args, "--after")
+
+			_, stderr, code := f.run(append(slices.Delete(args, i, i+2), tc.flags...)...)
+			if code != int(exit.Usage) || !strings.Contains(stderr, tc.want) || strings.Contains(stderr, "secret") {
+				t.Errorf("exit %d, %s; want a usage error with %q and no URL", code, stderr, tc.want)
+			}
+
+			if len(f.received()) != 0 {
+				t.Error("invalid designs reached the API")
+			}
+		})
+	}
+}
+
 func TestApprovalsOptionsEvidenceDigestBindsArtifactsToChoices(t *testing.T) {
 	t.Parallel()
 

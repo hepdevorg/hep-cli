@@ -136,6 +136,73 @@ The receipt gives `status` (`recorded`, `linked` or `isolated`), `id`, `revision
 and `next_action`. A new provisional entry still needs verification. An isolated
 draft is not available for recall.
 
+### Evidence
+
+Back what you propose with `evidence`: one to eight pieces (seven on a
+`contests` judgment), each a checkable reference and one sentence in `supports`
+on how it backs the proposal. Put it at the top level for the draft, and on a
+`considered` entry with `contests` for the contest; other judgments take none.
+Promotions take it the same way.
+
+```json
+"evidence": [
+  {"type": "pr", "repo": "hepdevorg/brains", "ref": "90", "supports": "The PR makes owners decide."},
+  {"type": "entry", "ref": "1451ca17-a4da-4ad6-9da7-5720177b2d8e@3", "supports": "It extends this decision."}
+]
+```
+
+`type` is `commit` (the full hash in `ref`), `pr` or `issue` (its number),
+`file` (`path@commit`), `check_run` (the run's number, or its address ending in
+`/runs/<number>`), `command` (a run ID without spaces), `person_statement`
+(the session, and the person's words in `supports`), `link` (an `https` address
+in `url`, without a query or fragment; a GitHub commit, pull request, issue,
+file or run has its own type, and `api.github.com` and
+`raw.githubusercontent.com` aren't links) or `entry` (`id@revision` of a Brain
+entry).
+`commit`, `pr`, `issue`, `file` and `check_run` name their GitHub `repo`
+(`owner/name`, or its address or SSH remote); a `command` names any repository.
+A commit's, pr's, issue's or run's GitHub address also works as its `ref`. `at` (RFC 3339) says when it
+happened. hep checks the shape, refuses a reference given twice (a `pr` and an
+`issue` with one number are one, and so is one entry at any revision), and
+sends the evidence as you gave it. Brain
+shows it as given by the agent; it never counts as a use.
+
+Newer Brains ask for evidence on every capture and proposal made outside the
+Brain console, also with your own sign-in, since agents use it too; personal
+memory needs none. A correction (`revision_of`) that changes the text needs evidence
+again, and may cite the same references; one that only adds tags, citations or
+links needs none. A refusal for missing evidence names the field (exit 2), and
+nothing is saved.
+
+hep never sends a capture without the evidence you gave. A Brain that can't
+record evidence yet refuses the field; hep then stops (exit 6) and nothing is
+saved. Capture once Brain takes evidence; a Brain from before evidence also
+takes a capture without it.
+
+When a person rejected an entry this draft would bring back (the same path, the
+same decision number or the same words), `compare` says who, when and why, and
+`capture` is refused (exit 4) unless the evidence is new since the rejection:
+dated after it in `at`, not cited for that entry before, and saying why it
+should come back. An owner or admin can also undo the rejection. `compare` also
+lists up to three rejected entries that read alike; they refuse nothing.
+
+#### Give evidence for an entry that waits
+
+Uses accept a shared entry only once somebody gave evidence for it. To back an
+entry that waits, pipe `item_id`, the `revision` you read, `session_id`,
+`harness`, `model` and one to eight pieces of `evidence` to
+`hep brain give-evidence --stdin`. hep says how many pieces the entry's
+current text has now; `--json` prints Brain's answer. Evidence is no use and no
+vote: people decide in the Brain console. Brain refuses a piece the entry
+already has or one that cites the entry itself (exit 2), an entry that no
+longer waits or more than 16 pieces from one person or 32 in all for one text
+of an entry (exit 4), and something unsafe in the evidence, harness or model
+(exit 2). An entry that's personal or that you
+can't read exits 3; so does a Brain that can't take evidence yet, since Brain
+answers both alike. A stopped Brain exits 6. When the answer is lost, give the
+same evidence again: Brain refuses what it already has, so nothing counts
+twice.
+
 ## Promote a Brain entry
 
 To share a learning or decision more widely, pipe `operation_id`, `session_id`,
@@ -293,6 +360,46 @@ is not a live change; hep returns its ID and exits 7. Review the exact change
 in the Brain console. Use the console to suspend mandatory guidance or withdraw
 or restore shared guidance.
 
+### Propose a mandatory change
+
+To change or withdraw a mandatory rule, restore one that was suspended or
+withdrawn, or make an accepted learning mandatory, pipe the proposal as JSON:
+
+```json
+{
+  "item_id": "1451ca17-a4da-4ad6-9da7-5720177b2d8e",
+  "revision": 3,
+  "action": "update",
+  "document": "---\ntitle: Amounts\nenforcement: mandatory\n---\nUse minor units.\n",
+  "session_id": "a84b39e2-37d3-402c-90c9-a1fd72cebc77",
+  "harness": "omp",
+  "model": "gpt-5",
+  "evidence": [{"type": "pr", "repo": "hepdevorg/payments", "ref": "212", "supports": "Rounding broke twice without it."}]
+}
+```
+
+```sh
+hep brain propose --stdin < proposal.json
+```
+
+`revision` is the one you read. `action` is `update` (with the complete
+`document`), `delete` or `restore`. [Evidence](#evidence) is required. Add your
+own `idempotency_key` to retry safely; without one, hep uses a new key for the
+request, and prints it if the answer is lost so you can retry with it. The
+proposal waits for people to decide in the console, so hep exits 7 with its ID;
+`--json` prints Brain's answer. If a workspace owner or admin already turned
+down the same kind of change to that entry, Brain refuses it (exit 4) unless
+your evidence is new to the entry and to every rejected request like it (the
+entry itself doesn't count), and hep says who, when and why. If you already
+asked for the same change to this version of the entry and it still waits,
+Brain refuses it too (exit 4); find it with `hep brain proposals list`. A change
+to mandatory guidance with `write`, `edit` or a delete, from outside the Brain
+console and with any sign-in, is told to be proposed instead, or made in the
+console (exit 2). An entry that
+doesn't exist or that you can't read exits 3; one that isn't in force exits 4
+(a withdrawn or suspended rule needs `restore`). A Brain without proposals
+exits 6; use `edit` or `write --if-match` there.
+
 `hep brain proposals list` follows all pages. Add `--action create`, `update`
 or `delete` to filter, or `--json` for the combined results.
 `hep brain proposals show ID` prints full JSON, including historical group
@@ -317,6 +424,25 @@ the first 8 lines of its text and asks, and answering no changes nothing (exit 0
 without applying it twice, set your own with `--idempotency-key KEY` (1–255 printable ASCII
 characters, no spaces) and run the same write with the same key again. A key already used for a
 different request is refused (exit 4).
+
+## What waits for a person
+
+`hep brain waiting` lists the shared entries and proposed changes that wait for
+a person to decide. For each one it shows its title and path (the path starts
+with the scope, so entries with the same title in different projects differ)
+and says why it isn't accepted yet (not used
+enough, an open objection, waiting for approvals, a reviewer's change request,
+and so on), how many objections and pieces of evidence it has, whether a person
+rejected it before, and the console link where it is decided. It follows all
+pages; `--action` and `--kind` filter, and `--json` prints the items Brain
+returned.
+
+hep never decides. People decide in the Brain console, in their own session: a
+workspace owner or admin can accept or reject any of these, over any waiting
+time, objection or change request, and maintainers also approve or reject
+proposed changes. No command, key or agent can do it for them. A Brain that
+doesn't list what waits yet exits 3; use `hep brain proposals list` or the
+console.
 
 ## Brain dreaming
 

@@ -114,6 +114,9 @@ type PlanInput struct {
 	// not write it there (readCodex).
 	CodexModel     string
 	CodexSelecting []string
+	// KeepClaudeMarketplace leaves the hepos marketplace where Claude Code
+	// has it from: hep could not move it to ClaudeMarketplaceRepo.
+	KeepClaudeMarketplace bool
 	// ModelsUnlisted: the gateway's model listing could not be read, so the
 	// models hep writes (ModelValue) stay as the previous install left them.
 	ModelsUnlisted bool

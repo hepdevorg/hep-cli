@@ -140,7 +140,7 @@ settings (`~/.claude/settings.json`, or `$CLAUDE_CONFIG_DIR/settings.json`) also
 | `env.ANTHROPIC_DEFAULT_MODEL` | The newest Sonnet, else the model Sonnet maps to (the Gateway's model listing names no workspace default) |
 | `modelPicker` | `replaceBuiltInOptions: false` (the built-in rows stay) and one row `{model, label, description}` for every other workspace model, Claude or not; a Claude model listed under another ID than Anthropic's (`anthropic/claude-sonnet-4.6`) gets `behavesAs` with Anthropic's (`claude-sonnet-4-6`). The mapped models get no row of their own |
 | `env.CLAUDE_CODE_MAX_CONTEXT_TOKENS` | The smallest context window among the workspace's non-Claude models, for which Claude Code otherwise assumes 1M tokens or another default. See [Context window](#context-window) |
-| `extraKnownMarketplaces.hepos` | `{"source": {"source": "github", "repo": "hepdevorg/hep-plugin"}, "autoUpdate": true}` |
+| `extraKnownMarketplaces.hepos` | `{"source": {"source": "github", "repo": "hepdevorg/hep-plugins"}, "autoUpdate": true}` |
 | `enabledPlugins["hep@hepos"]` | `true` (`hep-qa@hepos` with `--env qa`) |
 
 and the [direct-session settings](#direct-sessions) next to them (`hep-direct.settings.json`).
@@ -152,15 +152,22 @@ hep never writes `CLAUDE_CODE_DISABLE_NONESSENTIAL_TRAFFIC`, which turns the plu
 auto-update off. Claude Code installs a plugin only from a marketplace it has added (declaring
 one in settings is not enough), and adding one rewrites its settings entry without `autoUpdate`.
 So the first time, after you confirm, hep runs `claude plugin marketplace add
-hepdevorg/hep-plugin` and `claude plugin install hep@hepos --scope user` (`hep-qa@hepos` for
+hepdevorg/hep-plugins` and `claude plugin install hep@hepos --scope user` (`hep-qa@hepos` for
 QA), then plans and writes its own settings on top (refusing, exit 4, when the file changed
 while you confirmed). A failure is reported with the commands to run later; without `claude` on
 `PATH` hep only declares the marketplace and enables the plugin, and you may need
-`/plugin marketplace add hepdevorg/hep-plugin` in Claude Code. The plugin brings hepos MCP
+`/plugin marketplace add hepdevorg/hep-plugins` in Claude Code. The plugin was in
+`hepdevorg/hep-plugin` before, from where Claude Code can no longer update it. When Claude Code
+still has the marketplace from there, hep moves it and updates the installed hepos plugins; their
+data and sign-ins stay. It takes the marketplace's entry out of the settings, runs `claude plugin
+marketplace add hepdevorg/hep-plugins` and `claude plugin update` for each, and writes the entry
+again. When that fails, the settings go back to what they were, the plugin keeps working in the
+version it has, and the next `hep install gateway --harness claude-code` tries again. An uninstall
+restores your own entry with the new repository in it. The plugin brings hepos MCP
 Gateway as a remote server that Claude Code signs in to itself (`/mcp`), so `hep install hepm`
 no longer adds hepm to Claude Code, and `hep install gateway --harness claude-code` removes the
 `hepm` server an earlier hep added there. Every value is in hep's manifest: a re-install
-changes only what differs (and runs no `claude` command), and
+changes only what differs (and runs no `claude` command, except to move the marketplace), and
 `hep uninstall gateway --harness claude-code` restores the settings and removes only what hep
 added: hep records whether the marketplace (in `extraKnownMarketplaces` or
 `plugins/known_marketplaces.json`) and the plugin (in `enabledPlugins` or
@@ -336,7 +343,7 @@ stop Copilot CLI from starting. `hep install gateway --harness copilot` moves th
 `hep install registry` puts agents in Copilot CLI's `agents` directory and skills in
 `~/.agents/skills`, which it does not read while `COPILOT_HOME` is set: hep then refuses skills for
 it. hepos MCP Gateway comes from the
-[hepos plugin](https://github.com/hepdevorg/hep-plugin#github-copilot-cli), not `hep install hepm`.
+[hepos plugin](https://github.com/hepdevorg/hep-plugins#github-copilot-cli), not `hep install hepm`.
 hep needs Copilot CLI 1.0.129 or later.
 
 ## Cursor CLI
@@ -349,7 +356,7 @@ Cursor CLI runs only its own models: it has no setting for another provider, so 
 gateway --harness cursor` is refused (exit 6). `hep install registry` puts skills in
 `~/.agents/skills`, which it reads; it takes no Registry agents, because only Cursor's editor reads
 user agents. hepos MCP Gateway comes from the
-[hepos plugin](https://github.com/hepdevorg/hep-plugin#cursor-cli). hep looks for the
+[hepos plugin](https://github.com/hepdevorg/hep-plugins#cursor-cli). hep looks for the
 `cursor-agent` command.
 
 ## Hermes Agent and OpenClaw
@@ -377,7 +384,7 @@ while `OPENCLAW_STATE_DIR`, `OPENCLAW_CONFIG_PATH`, `OPENCLAW_HOME` or `OPENCLAW
 OpenClaw's.
 
 The Gateway's models and hepos MCP Gateway come from the
-[hepos plugin](https://github.com/hepdevorg/hep-plugin#hermes-agent) and the harness's own commands, not
+[hepos plugin](https://github.com/hepdevorg/hep-plugins#hermes-agent) and the harness's own commands, not
 `hep install gateway` or `hep install hepm`. For its Gateway sign-in the plugin runs `hep gateway token
 --auth login`, once its owner opted in.
 

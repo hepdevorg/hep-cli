@@ -48,7 +48,7 @@ const claudeModelPicker = "modelPicker"
 // ClaudeMarketplaceRepo the GitHub repository it is added from.
 const (
 	ClaudeMarketplace     = "hepos"
-	ClaudeMarketplaceRepo = "hepdevorg/hep-plugin"
+	ClaudeMarketplaceRepo = "hepdevorg/hep-plugins"
 )
 
 // Package kinds of what a Claude Code install added through Claude Code's
@@ -63,10 +63,25 @@ const (
 // ClaudeRegistration is what Claude Code knows of the hepos marketplace and
 // its plugins, in its user settings and its plugin records.
 type ClaudeRegistration struct {
+	// declared and known are the marketplace's source in the user settings,
+	// and where Claude Code added it from (nil without one).
+	declared, known map[string]any
 	// Plugins are the *@hepos plugins installed or enabled.
 	Plugins []string
+	// Installed are those of Plugins that are installed.
+	Installed []string
 	// Marketplace is whether the hepos marketplace is declared or added.
 	Marketplace bool
+}
+
+// Moved reports whether Claude Code has the hepos marketplace from
+// ClaudeMarketplaceRepo.
+func (r ClaudeRegistration) Moved() bool { return currentRepo(r.known) }
+
+// Former reports whether the hepos marketplace is still declared or added
+// from its former repository.
+func (r ClaudeRegistration) Former() bool {
+	return formerMarketplace(r.declared) || formerMarketplace(r.known)
 }
 
 // ReadClaudeRegistration reads Claude Code's user settings and its records
@@ -122,8 +137,10 @@ func ReadClaudeRegistration(source config.Source, home string) (ClaudeRegistrati
 		return registration, err
 	}
 
-	_, declared := marketplaces[ClaudeMarketplace]
+	entry, declared := marketplaces[ClaudeMarketplace]
 	registration.Marketplace = declared || known != nil
+	registration.declared = marketplaceSource(entry)
+	registration.known = marketplaceSource(known)
 
 	for id, on := range enabled {
 		if on == true && strings.HasSuffix(id, "@"+ClaudeMarketplace) {
@@ -132,12 +149,19 @@ func ReadClaudeRegistration(source config.Source, home string) (ClaudeRegistrati
 	}
 
 	for id := range installed {
-		if strings.HasSuffix(id, "@"+ClaudeMarketplace) && !slices.Contains(registration.Plugins, id) {
+		if !strings.HasSuffix(id, "@"+ClaudeMarketplace) {
+			continue
+		}
+
+		registration.Installed = append(registration.Installed, id)
+
+		if !slices.Contains(registration.Plugins, id) {
 			registration.Plugins = append(registration.Plugins, id)
 		}
 	}
 
 	slices.Sort(registration.Plugins)
+	slices.Sort(registration.Installed)
 
 	return registration, nil
 }
@@ -629,12 +653,24 @@ func planClaudeModels(in PlanInput, file string) ([]Item, error) {
 }
 
 // planClaudePlugin registers the hepos marketplace (updated automatically)
-// and enables the environment's plugin in Claude Code's user settings.
+// and enables the environment's plugin in Claude Code's user settings. While
+// Claude Code still has the marketplace from its former repository, the
+// entry has to name that one, or Claude Code stops loading the plugin.
 func planClaudePlugin(in PlanInput, file string) ([]Item, error) {
-	marketplace, err := item(file, KindJSON, map[string]any{
-		"source":     map[string]any{"source": "github", "repo": ClaudeMarketplaceRepo},
-		"autoUpdate": true,
-	}, "extraKnownMarketplaces", ClaudeMarketplace)
+	source := map[string]any{"source": "github", "repo": ClaudeMarketplaceRepo}
+
+	if in.KeepClaudeMarketplace {
+		known, err := knownMarketplace(file)
+		if err != nil {
+			return nil, err
+		}
+
+		if formerMarketplace(known) {
+			source = known
+		}
+	}
+
+	marketplace, err := item(file, KindJSON, claudeMarketplaceValue(source), claudeMarketplacePath...)
 	if err != nil {
 		return nil, err
 	}

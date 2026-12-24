@@ -2,7 +2,7 @@
 
 Status: accepted (2026-12-14). Sources: the
 [hepos for Claude Code spec](https://github.com/hepdevorg/planning/blob/main/products/hep-plugin/spec.md),
-[hepdevorg/hep-plugin](https://github.com/hepdevorg/hep-plugin).
+[hepdevorg/hep-plugins](https://github.com/hepdevorg/hep-plugins).
 
 ## Context
 
