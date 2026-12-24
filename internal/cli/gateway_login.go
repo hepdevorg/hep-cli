@@ -124,6 +124,8 @@ func (r *gatewayRun) installLogin(ctx context.Context, selected []gateway.Detect
 		return err
 	}
 
+	request.KeepClaudeMarketplace = registered.kept
+
 	unlock, err := r.service.Lock()
 	if err != nil {
 		return err
