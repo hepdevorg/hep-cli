@@ -55,7 +55,8 @@ func (s *Service) dataRead(ctx context.Context, profile Profile, path, token str
 		return nil, response.StatusCode, response.Body.Close()
 	}
 
-	const limit = 64 << 10
+	// A year of days is about 60 KB.
+	const limit = 512 << 10
 
 	body, readErr := io.ReadAll(io.LimitReader(response.Body, limit+1))
 	if err = errors.Join(readErr, response.Body.Close()); err != nil {
