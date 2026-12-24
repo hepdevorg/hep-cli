@@ -269,12 +269,22 @@ func printDreamSeriesRun(w io.Writer, run *dreamSeriesRun, one bool) {
 		outcome += ", stopping: it ends when the call in flight is published"
 	}
 
-	level := terminalText(run.Level)
-	if run.Recheck {
-		level += " recheck"
+	// level is only there for the run's starter (brains#101).
+	var label []string
+	if run.Level != "" {
+		label = append(label, terminalText(run.Level))
 	}
 
-	fmt.Fprintf(w, "%s  %s  %s  started %s  %s\n", terminalText(run.SeriesID), level, outcome,
+	if run.Recheck {
+		label = append(label, "recheck")
+	}
+
+	level := ""
+	if len(label) > 0 {
+		level = strings.Join(label, " ") + "  "
+	}
+
+	fmt.Fprintf(w, "%s  %s%s  started %s  %s\n", terminalText(run.SeriesID), level, outcome,
 		dreamStarted(run.StartedAt), terminalText(run.Model))
 
 	if run.EndedReason != "" {
@@ -367,10 +377,12 @@ func printDreamSeriesScope(w io.Writer, scope *dreamSeriesScope, one bool) {
 	switch {
 	case scope.SuggestionsAboutGuidance == 1:
 		fmt.Fprintln(w, "    Brain left out 1 suggestion: it questioned company guidance, which a project's run only "+
-			"compares with.")
+			"compares with, or would change an entry no run may change (mandatory, accepted by a person, or tied "+
+			"to others).")
 	case scope.SuggestionsAboutGuidance > 1:
 		fmt.Fprintf(w, "    Brain left out %s suggestions: they questioned company guidance, which a project's "+
-			"run only compares with.\n", grouped(scope.SuggestionsAboutGuidance))
+			"run only compares with, or would change an entry no run may change (mandatory, accepted by a person, "+
+			"or tied to others).\n", grouped(scope.SuggestionsAboutGuidance))
 	}
 
 	if scope.CompanyChecked != nil {

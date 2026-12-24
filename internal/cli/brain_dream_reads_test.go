@@ -686,7 +686,8 @@ func TestBrainDreamSaysWhatCompanyGuidanceWasLeftOut(t *testing.T) {
 		"12 company entries not compared with the project: their text-embedding-3-small embeddings are at " +
 			"least 0.55 from every entry of it.",
 		"Brain left out 3 suggestions: they quoted nothing their entries say.",
-		"Brain left out 1 suggestion: it questioned company guidance, which a project's run only compares with.",
+		"Brain left out 1 suggestion: it questioned company guidance, which a project's run only compares with, " +
+			"or would change an entry no run may change (mandatory, accepted by a person, or tied to others).",
 		"Compared with 30 company entries.",
 		// The scope is partly done, not still running.
 		"4 company entries that waited when it started still waited when it ended.",
@@ -701,6 +702,43 @@ func TestBrainDreamSaysWhatCompanyGuidanceWasLeftOut(t *testing.T) {
 
 	if strings.Contains(out, "\x1b") {
 		t.Errorf("a quoted passage reached the terminal unescaped: %q", out)
+	}
+}
+
+// brains#98 bfdc471: company text may go to the model even where the plan
+// sends none; the person learns it before starting, since starting allows it.
+// brains#101: a run's level and cap are only there for its starter.
+func TestBrainDreamSaysCompanyTextMayGoAlong(t *testing.T) {
+	t.Parallel()
+
+	d := newLevelFixture(t)
+	setString(&d.estimate, strings.ReplaceAll(dreamEstimateAnswer, `"context_entries":0,`,
+		`"context_entries":0,"context_entries_at_most":5,`))
+	setString(&d.start, "series")
+
+	out, _, code := d.run("", "brain", "dream-estimate", "--level", "medium")
+	if code != 0 || !strings.Contains(out, "Company text at medium: The calls may send up to 5 company entries "+
+		"to the model as guidance, as the company is now") {
+		t.Fatalf("estimate = %d:\n%s", code, out)
+	}
+
+	_, stderr, code := d.launch("2\nstart\n", "--level", "medium")
+	summary := stderr[strings.Index(stderr, "Review your run"):strings.Index(stderr, `Type "start"`)]
+
+	if code != 0 || !strings.Contains(summary, "Company text        The calls may send up to 5 company entries") ||
+		!strings.Contains(summary, "Starting the run allows it.") {
+		t.Fatalf("summary = %d:\n%s", code, summary)
+	}
+
+	// Not the starter: no level, no cap.
+	other := strings.NewReplacer(`"level":"medium",`, "", `"cap":{"calls":7,"output_tokens":28672},`, "").Replace(
+		dreamSeriesItem("running", "", false))
+	setString(&d.series, `{"series":[`+other+`]}`)
+
+	out, _, code = d.run("", "brain", "dream-series")
+	if code != 0 || !strings.Contains(out, dreamSeriesID+"  running  started") ||
+		!strings.Contains(out, "Used 3 calls;") || strings.Contains(out, " of 7 calls") {
+		t.Fatalf("someone else's run = %d:\n%s", code, out)
 	}
 }
 

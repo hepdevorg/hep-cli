@@ -987,6 +987,12 @@ func (l *dreamLaunch) summary() {
 
 			rows = append(rows, [2]string{label, line})
 		}
+
+		// Consent: company text may go to the model even where the plan
+		// sends none.
+		if text := plan.companyText(); text != "" {
+			rows = append(rows, [2]string{"Company text", text})
+		}
 	}
 
 	rows = append(rows,

@@ -397,7 +397,10 @@ tokens, an estimate of input tokens, and about how many stay queued. A plan is
 a careful guess, not a promise: a level's last call may hold more, a lower cap
 or failed calls may check fewer, and after failed calls Brain plans carefully,
 so a plan can show few entries, or none, while some of its calls only find out
-which entry the failures were about. Below the table, hep says
+which entry the failures were about. For each level hep says how many company
+decisions and learnings the calls may send to the model as guidance, as the
+company is now; starting a run allows that, even where its plan sends none.
+Below the table, hep says
 what each level doesn't compare: company decisions and learnings left out
 because dreaming is off or paused for the company, entries compared only with
 their nearest ones, pairs of new entries never compared, entries too long for
@@ -458,8 +461,9 @@ dream-estimate` plans for that level on the chosen model, a call at a time, up
 to 32 calls; the scope's own calls limit doesn't apply. hep reads the estimate
 after you choose the model and takes its cap: `--max-calls` and
 `--max-output-tokens` can only lower it. The summary adds the level, the
-entries it checks, its calls and estimated input tokens, and what it doesn't
-compare, before you type `start`. Each call publishes on its own, so what was
+entries it checks, its calls and estimated input tokens, what it doesn't
+compare, and how much company text its calls may send to the model, before you
+type `start`. Each call publishes on its own, so what was
 checked stays checked however the run ends. `--recheck` checks again what was
 checked longest ago, when nothing waits. A started run also prints its series
 ID, and `hep brain dream-series` to follow it.

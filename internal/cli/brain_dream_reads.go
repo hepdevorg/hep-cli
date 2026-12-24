@@ -83,6 +83,26 @@ type dreamPlanScope struct {
 	Pairs         int64  `json:"pairs"`
 	PairsTooLarge int64  `json:"pairs_too_large"`
 	ScopeID       string `json:"scope_id"`
+	// ContextEntriesAtMost is how many company entries the run's calls may
+	// send to the model as guidance, as the company is now (brains#98).
+	ContextEntriesAtMost int64 `json:"context_entries_at_most"`
+}
+
+// companyText says that company decisions and learnings may go to the model
+// with the calls, which starting the run allows; "" when none may.
+func (p *dreamPlan) companyText() string {
+	var most int64
+	for _, scope := range p.Scopes {
+		most += scope.ContextEntriesAtMost
+	}
+
+	if most == 0 {
+		return ""
+	}
+
+	return "The calls may send up to " + dreamCompanyEntries(most) + " to the model as guidance, as the company " +
+		"is now; entries accepted meanwhile, or dreaming turned on for the company, can add to them. Starting the " +
+		"run allows it."
 }
 
 type dreamSetAside struct {
@@ -749,6 +769,10 @@ func printDreamEstimate(
 		}
 
 		printed[plan.PlanFingerprint] = level
+
+		if text := plan.companyText(); text != "" {
+			fmt.Fprintf(w, "\nCompany text at %s: %s\n", level, text)
+		}
 
 		lines, _ := dreamNotCompared(plan, queue, request.Model)
 		if len(lines) == 0 {
