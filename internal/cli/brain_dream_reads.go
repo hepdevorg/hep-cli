@@ -6,6 +6,7 @@ import (
 	"fmt"
 	"io"
 	"net/http"
+	"slices"
 	"text/tabwriter"
 
 	"github.com/bytedance/sonic"
@@ -106,8 +107,10 @@ type dreamPlan struct {
 		Left     int64           `json:"left"`
 		SetAside []dreamSetAside `json:"set_aside"`
 	} `json:"left_by_scope"`
-	CoversPlan      bool   `json:"covers_plan"`
-	MayTakeMore     bool   `json:"may_take_more"`
+	CoversPlan bool `json:"covers_plan"`
+	// MayTakeMore is nil only from a Brain that doesn't tell, which only
+	// the estimate's reading accepts.
+	MayTakeMore     *bool  `json:"may_take_more"`
 	PlanFingerprint string `json:"plan_fingerprint"`
 }
 
@@ -138,9 +141,11 @@ func readDreamQueue(cmd *cobra.Command, run *brainRun) (json.RawMessage, *dreamQ
 }
 
 // readDreamEstimate reads dream-estimate with every level present; reading
-// it stores and starts nothing.
+// it stores and starts nothing. strict refuses a plan without
+// may_take_more, as a run must; a plain reading shows the plan and says it
+// isn't told.
 func readDreamEstimate(
-	cmd *cobra.Command, run *brainRun, request dreamEstimateRequest,
+	cmd *cobra.Command, run *brainRun, request dreamEstimateRequest, strict bool,
 ) (json.RawMessage, *dreamEstimate, error) {
 	body, err := sonic.Marshal(request)
 	if err != nil {
@@ -153,7 +158,7 @@ func readDreamEstimate(
 	}
 
 	var estimate dreamEstimate
-	if sonic.Unmarshal(res.Body, &estimate) != nil || !completeEstimate(res.Body, &estimate) {
+	if sonic.Unmarshal(res.Body, &estimate) != nil || !completeEstimate(res.Body, &estimate, strict) {
 		return nil, nil, errDreamEstimateIncomplete
 	}
 
@@ -174,7 +179,7 @@ var errDreamQueueIncomplete = exit.New(exit.Failure, "hepos Brain's queue is inc
 var (
 	dreamPlanKeys = []string{
 		"entries", "scopes", "calls", "allowance", "max_calls", "max_output_tokens",
-		"input_tokens", "left_queued", "left_by_scope", "covers_plan", "may_take_more", "plan_fingerprint",
+		"input_tokens", "left_queued", "left_by_scope", "covers_plan", "plan_fingerprint",
 	}
 	dreamPlanScopeKeys = []string{
 		"scope", "scope_id", "entries", "strategy", "pairs", "pairs_too_large",
@@ -229,7 +234,12 @@ func eachHasKeys(raw json.RawMessage, field string, keys []string, nullable ...s
 	return true
 }
 
-func completeEstimate(body json.RawMessage, estimate *dreamEstimate) bool {
+func completeEstimate(body json.RawMessage, estimate *dreamEstimate, strict bool) bool {
+	keys := dreamPlanKeys
+	if strict {
+		keys = append(slices.Clip(keys), "may_take_more")
+	}
+
 	var raw struct {
 		Levels map[string]json.RawMessage `json:"levels"`
 	}
@@ -239,7 +249,7 @@ func completeEstimate(body json.RawMessage, estimate *dreamEstimate) bool {
 
 	for _, level := range dreamLevels {
 		plan, levelRaw := estimate.Levels[level], raw.Levels[level]
-		if plan == nil || !hasKeys(levelRaw, dreamPlanKeys, "target", "company_to_check") ||
+		if plan == nil || !hasKeys(levelRaw, keys, "target", "company_to_check") ||
 			!eachHasKeys(levelRaw, "scopes", dreamPlanScopeKeys, "company_to_check") ||
 			!eachHasKeys(levelRaw, "left_by_scope", dreamLeftKeys) ||
 			plan.MaxCalls != plan.Calls+plan.Allowance || plan.MaxCalls > 0 && plan.MaxOutputTokens < plan.MaxCalls {
@@ -512,7 +522,11 @@ func dreamNotCompared(plan *dreamPlan, queue *dreamQueue, model string) (lines [
 			"a later run goes on.")
 	}
 
-	if plan.MayTakeMore {
+	switch {
+	case plan.MayTakeMore == nil:
+		lines = append(lines, "This hepos Brain doesn't tell whether finding an entry too long for the model "+
+			"could take more calls than planned.")
+	case *plan.MayTakeMore:
 		lines = append(lines, "A batch of these entries was cut off, timed out or was too large on this model, "+
 			"and it isn't known yet which entry is to blame. The plan includes the calls that split it; finding "+
 			"a long entry can take more, and the run then stops at its cap.")
@@ -568,7 +582,7 @@ func (c *brainCommands) dreamEstimateCommand() *cobra.Command {
 				return err
 			}
 
-			raw, estimate, err := readDreamEstimate(cmd, run, request)
+			raw, estimate, err := readDreamEstimate(cmd, run, request, false)
 			if errors.Is(err, errDreamNothingQueued) {
 				return printNothingQueued(cmd, request.Scope)
 			}

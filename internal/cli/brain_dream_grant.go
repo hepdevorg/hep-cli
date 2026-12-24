@@ -781,7 +781,7 @@ func (l *dreamLaunch) planLevel() error {
 
 	_, estimate, err := readDreamEstimate(l.cmd, l.run, dreamEstimateRequest{
 		Scope: l.options.scope, Recheck: l.options.recheck, Model: l.model,
-	})
+	}, true)
 	if errors.Is(err, errDreamNothingQueued) {
 		return exit.New(exit.OK, "Nothing waits to be checked in "+l.options.scope+". Nothing was started.")
 	}

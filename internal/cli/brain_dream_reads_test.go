@@ -482,7 +482,6 @@ func TestBrainDreamIncompleteEstimateStopsTheRun(t *testing.T) {
 
 	for _, tc := range []struct{ name, estimate, queue string }{
 		{"plan with only scopes", strings.ReplaceAll(dreamEstimateAnswer, medium, onlyScopes), ""},
-		{"no may_take_more", strings.ReplaceAll(dreamEstimateAnswer, `,"may_take_more":false`, ""), ""},
 		{"no pairs_too_large", strings.ReplaceAll(dreamEstimateAnswer, `"pairs_too_large":2,`, ""), ""},
 		{"unknown strategy", strings.ReplaceAll(dreamEstimateAnswer, `"neighbours"`, `"clusters"`), ""},
 		{"max_calls not calls and allowance", strings.ReplaceAll(dreamEstimateAnswer, `"max_calls":7`,
@@ -522,17 +521,35 @@ func TestBrainDreamIncompleteEstimateStopsTheRun(t *testing.T) {
 		})
 	}
 
+	// Main's decision: a Brain from before may_take_more still answers the
+	// estimate, which says what it doesn't tell; a run stays strict.
+	older := strings.NewReplacer(`,"may_take_more":false`, "", `,"may_take_more":true`, "").Replace(
+		dreamEstimateAnswer)
+	d := newLevelFixture(t)
+	setString(&d.estimate, older)
+
+	out, stderr, code := d.run("", "brain", "dream-estimate", "--level", "medium")
+	if code != 0 || !strings.Contains(out, "This hepos Brain doesn't tell whether finding an entry too long") ||
+		!strings.Contains(out, "28,672") {
+		t.Fatalf("estimate without may_take_more = %d: %s%s", code, out, stderr)
+	}
+
+	_, stderr, code = d.launch("2\nstart\n", "--level", "medium")
+	if code != int(exit.Failure) || !strings.Contains(stderr, "incomplete") || d.creates.Load() != 0 {
+		t.Fatalf("run without may_take_more = %d: %s", code, stderr)
+	}
+
 	// A queue that doesn't list the planned scope: what no run can check
 	// there isn't known. The estimate says so; a run doesn't start.
-	d := newLevelFixture(t)
+	d = newLevelFixture(t)
 	setString(&d.queue, strings.ReplaceAll(dreamQueueAnswer, dreamScopeID, dreamOther))
 
-	out, _, code := d.run("", "brain", "dream-estimate", "--level", "medium")
+	out, _, code = d.run("", "brain", "dream-estimate", "--level", "medium")
 	if code != 0 || !strings.Contains(out, "/projects/checkout: not known which entries no run can check") {
 		t.Fatalf("estimate with an unlisted scope = %d:\n%s", code, out)
 	}
 
-	_, stderr, code := d.launch("2\nstart\n", "--level", "medium")
+	_, stderr, code = d.launch("2\nstart\n", "--level", "medium")
 	if code != int(exit.Failure) || strings.Contains(stderr, "Review your run") || d.creates.Load() != 0 {
 		t.Fatalf("run with an unlisted scope = %d: %s", code, stderr)
 	}
