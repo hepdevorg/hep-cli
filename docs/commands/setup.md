@@ -43,7 +43,11 @@ run, and exits with the first failure's code. The last lines say what is left, s
 
 Where the plugin is installed, hep also removes what an earlier hep put there and the plugin now brings: its own
 `hepm` server ([hep mcp serve](mcp.md)) and hepos's own skills, by its records. A copy of such a skill hep
-did not install stays, and hep names it.
+did not install stays, and hep names it. It also names a second hepm it did not add in the tool's own configuration
+(omp, Claude Code, Codex, Antigravity and Kiro).
+
+Pi holds one hepos plugin, so installing QA's replaces prod's. hep says so; `--yes` skips Pi then, unless
+`--harness pi` names it. The same goes for an Antigravity or Kiro plugin that may be a changed copy of yours.
 
 Without a terminal, name the tools with `--harness` or pass `--yes`. `hep install` and `hep uninstall` take no
 other words: `hep install gateway` and the like exit 2 and change nothing.
@@ -107,7 +111,8 @@ plugin if hep installed it (one you installed yourself stays), an earlier `hepm`
 [hepos Registry](registry.md), also in Cursor CLI, Hermes Agent and OpenClaw. It asks once. Without a terminal, name
 the tools with `--harness` or pass `--yes` for every one. `--dry-run` shows the changes and commands. Settings you
 changed since stop it for that tool (exit 4); `--force` restores them anyway. `--json` prints the same document as
-`hep install`, with `removed` for each tool.
+`hep install`, with `removed` for each tool; a tool that failed has `error` beside what did go, and the same command
+tries the rest again. A plugin you replaced with one from another source stays, and hep says so.
 
 `--logout` also deletes the stored keys (refused while a tool that stays uses one), signs hep out once no remaining
 tool uses its sign-in, and signs the tools out where they have a command for it
@@ -303,8 +308,11 @@ instead of `hep` in the tools and `--env qa` in the command):
 - `Bash(hep brain recall --env prod *)`
 
 Every other tool and command still asks, including the ones that write to Brain. The question names this before you
-answer. **Nothing else turns it on**: with `--yes`, `--json` or without a terminal, hep leaves your permissions
-as they are and says so. `hep uninstall` takes hep's rules out.
+answer. **`hep install` never turns it on by itself**: with `--yes`, `--json` or without a terminal, hep leaves your
+permissions as they are and says so. `hep uninstall` takes hep's rules out.
+
+The hepos panel in Claude Code changes the rules alone, with `hep brain reads allow` and `hep brain reads ask`, after
+you agreed there. After `ask`, `hep install` does not offer the rules again until `allow`.
 
 A rule you already have stays yours, and uninstall leaves it. When a deny or ask rule of yours
 covers one of them, hep adds none for it and names your rule. For the command, only a Bash rule that covers

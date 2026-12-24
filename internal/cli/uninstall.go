@@ -62,11 +62,33 @@ type removal struct {
 	stays []string
 	// plans are the file changes, by product.
 	plans []productRemoval
-	// plugin is the plugin's removal, when hep installed it.
-	plugin *gateway.Plugin
-	kept   []gateway.KeptBackup
+	// plugin is the hepos plugin, when hep installed it. packages are what hep
+	// added to Claude Code for it.
+	plugin   *gateway.Plugin
+	packages []gateway.Package
+	kept     []gateway.KeptBackup
+	// removed are the parts that went; in a dry run, those that would.
+	removed []string
 	// skills: hep installed skills or agents from hepos Registry there.
 	skills bool
+}
+
+// The parts of an uninstall's report.
+const (
+	pluginPart = "plugin"
+	skillsPart = "skills"
+)
+
+// productPart names a file product in the report.
+func productPart(product string) string {
+	switch product {
+	case gateway.ProductGateway:
+		return "models"
+	case gateway.ProductBrain:
+		return "brain"
+	}
+
+	return product
 }
 
 type productRemoval struct {
@@ -172,7 +194,11 @@ func runUninstall(ctx context.Context, env *Env, cmd *cobra.Command, flags unins
 	var sharedErrs []error
 
 	if err = u.removeSkills(ctx, chosen); err != nil {
-		sharedErrs = append(sharedErrs, err, u.findStaying(chosen))
+		sharedErrs = append(sharedErrs, err)
+	}
+
+	if err = u.settleSkills(chosen); err != nil {
+		sharedErrs = append(sharedErrs, err)
 	}
 
 	if flags.logout {
@@ -294,8 +320,12 @@ func (u *uninstallation) plan(t *removal) error {
 		return b.install.InstalledAt.Compare(a.install.InstalledAt)
 	})
 
-	install, err := u.record(gateway.ProductPlugin, t.Target())
-	if err != nil || install == nil {
+	if t.ID == claudeCode {
+		var err error
+		if t.packages, err = u.claudePackages(); err != nil || len(t.packages) == 0 {
+			return err
+		}
+	} else if install, err := u.record(gateway.ProductPlugin, t.Target()); err != nil || install == nil {
 		return err
 	}
 
@@ -369,18 +399,34 @@ func (u *uninstallation) remove(ctx context.Context, t *removal) error {
 		}
 	}
 
-	return errors.Join(u.removePlugin(ctx, t), u.removeFiles(ctx, t))
+	if t.ID != claudeCode {
+		return errors.Join(u.removePlugin(ctx, t), u.removeFiles(t))
+	}
+
+	// Claude Code's own command must find its settings as they were before hep.
+	if err := u.removeFiles(t); err != nil {
+		return err
+	}
+
+	return u.unregisterClaudePlugin(ctx, t)
 }
 
 // removeFiles restores the files of each product under the lock. It plans each
 // one again right before: the files may have changed meanwhile, also through the
 // product before it.
-func (u *uninstallation) removeFiles(ctx context.Context, t *removal) error {
+func (u *uninstallation) removeFiles(t *removal) error {
 	unlock, err := u.service.Lock()
 	if err != nil {
 		return err
 	}
 	defer unlock()
+
+	// An earlier hep's record of them goes with the Gateway's.
+	if len(t.packages) > 0 {
+		if err = u.service.SetPlugin(u.profile, t.Detected, t.packages); err != nil {
+			return err
+		}
+	}
 
 	for i := range t.plans {
 		p, err := u.planProduct(t, t.plans[i].Product)
@@ -393,6 +439,7 @@ func (u *uninstallation) removeFiles(ctx context.Context, t *removal) error {
 		}
 
 		t.plans[i] = *p
+		t.removed = append(t.removed, productPart(p.Product))
 
 		for _, plan := range p.Plans {
 			t.kept = append(t.kept, plan.Kept...)
@@ -402,10 +449,6 @@ func (u *uninstallation) removeFiles(ctx context.Context, t *removal) error {
 
 		if p.Product != gateway.ProductGateway {
 			continue
-		}
-
-		if err = u.unregisterClaudePlugin(ctx, t, p.install); err != nil {
-			return err
 		}
 
 		// The extension is gone; so is what it reported.
@@ -425,21 +468,22 @@ func (u *uninstallation) removePlugin(ctx context.Context, t *removal) error {
 	}
 
 	if t.Found {
-		if err := t.plugin.Remove(u.runPlugin(ctx)); err != nil {
+		kept, err := t.plugin.Remove(u.runPlugin(ctx))
+		if err != nil {
 			return err
+		}
+
+		if kept {
+			u.noteOwnPlugin(t)
+		} else {
+			t.removed = append(t.removed, pluginPart)
 		}
 	} else {
 		fmt.Fprintf(u.errOut(), "hep: %s is not on PATH; if you still use it, remove its hepos plugin %s there\n",
 			t.Binary, t.plugin.ID())
 	}
 
-	unlock, err := u.service.Lock()
-	if err != nil {
-		return err
-	}
-	defer unlock()
-
-	return u.service.ForgetPlugin(u.profile, t.Target())
+	return u.setPlugin(t.Detected, nil)
 }
 
 // removeSkills removes what earlier runs installed from hepos Registry.
@@ -480,19 +524,27 @@ func (u *uninstallation) removeSkills(ctx context.Context, chosen []*removal) er
 	return err
 }
 
-// findStaying notes the skills and agents each tool still has after a removal
-// that failed.
-func (u *uninstallation) findStaying(chosen []*removal) error {
+// settleSkills notes which skills and agents each tool still has after
+// removeSkills, or that they went.
+func (u *uninstallation) settleSkills(chosen []*removal) error {
 	packages, err := u.registryPackages()
 	if err != nil {
 		return err
 	}
 
 	for _, t := range chosen {
+		if !t.skills || t.err != nil {
+			continue
+		}
+
 		for _, p := range packages {
-			if t.err == nil && p.Harness == t.Target() {
+			if p.Harness == t.Target() {
 				t.stays = append(t.stays, p.Kind+" "+p.Name)
 			}
+		}
+
+		if len(t.stays) == 0 {
+			t.removed = append(t.removed, skillsPart)
 		}
 	}
 
@@ -650,32 +702,22 @@ func (u *uninstallation) report(chosen []*removal) uninstallReport {
 	}
 
 	for _, t := range chosen {
-		entry := harnessReport{ID: t.ID, Name: t.Name, Profile: t.Profile, Files: []string{}, Kept: t.kept}
+		entry := harnessReport{
+			ID: t.ID, Name: t.Name, Profile: t.Profile, Files: []string{}, Kept: t.kept, Removed: t.removed,
+			Changed: len(t.removed) > 0,
+		}
 
 		for _, p := range t.plans {
-			entry.Removed = append(entry.Removed, map[string]string{
-				gateway.ProductGateway: "models", hepm.id: "hepm", gateway.ProductBrain: "brain",
-			}[p.Product])
-
 			for _, plan := range p.Plans {
 				entry.Files = append(entry.Files, plan.Files...)
 			}
 		}
 
-		if t.plugin != nil {
-			entry.Removed = append(entry.Removed, "plugin")
-		}
-
-		if len(t.stays) > 0 {
+		switch {
+		case t.err != nil:
+			entry.Error = t.err.Error()
+		case len(t.stays) > 0:
 			entry.Error = t.staying()
-		} else if t.skills {
-			entry.Removed = append(entry.Removed, "skills")
-		}
-
-		entry.Changed = len(entry.Removed) > 0
-
-		if t.err != nil {
-			entry.Error, entry.Changed, entry.Removed = t.err.Error(), false, nil
 		}
 
 		report.Harnesses = append(report.Harnesses, entry)
@@ -714,6 +756,9 @@ func (u *uninstallation) print(chosen []*removal, shared []error) error {
 		switch {
 		case t.err != nil:
 			icon, text = failedMark, oneLine(t.err)
+			if len(t.removed) > 0 {
+				text += "; removed: " + strings.Join(t.removed, ", ")
+			}
 		case len(t.stays) > 0:
 			icon, text = failedMark, "removed, but "+t.staying()
 		}
@@ -752,22 +797,20 @@ func (u *uninstallation) printDryRun(chosen []*removal) error {
 				changes = append(changes, plan.Changes...)
 			}
 
-			if p.Product == gateway.ProductGateway {
-				commands, err := u.claudeDryRun(p.install)
-				if err != nil {
-					errs = append(errs, err)
-				}
-
-				for _, command := range commands {
-					lines = append(lines, "would run: claude "+strings.Join(command, " "))
-				}
-			}
+			t.removed = append(t.removed, productPart(p.Product))
 		}
 
-		if t.plugin != nil {
-			for _, command := range t.plugin.RemoveCommands() {
-				lines = append(lines, "would run: "+strings.Join(command.Args, " "))
-			}
+		commands, err := u.pluginDryRun(t)
+		if err != nil {
+			errs = append(errs, err)
+		}
+
+		if len(commands) > 0 {
+			t.removed, lines = append(t.removed, pluginPart), append(lines, commands...)
+		}
+
+		if t.skills {
+			t.removed = append(t.removed, skillsPart)
 		}
 	}
 
@@ -802,5 +845,22 @@ func (u *uninstallation) printDryRun(chosen []*removal) error {
 	return errors.Join(errs...)
 }
 
+// pluginDryRun is what removing the plugin would run.
+func (u *uninstallation) pluginDryRun(t *removal) ([]string, error) {
+	switch {
+	case t.plugin == nil:
+		return nil, nil
+	case t.ID == claudeCode:
+		return u.claudeDryRun(t)
+	}
+
+	var lines []string
+	for _, command := range t.plugin.RemoveCommands() {
+		lines = append(lines, "would run: "+strings.Join(command.Args, " "))
+	}
+
+	return lines, nil
+}
+
 // oneLine is err for a summary, which Execute repeats in full.
-func oneLine(err error) string { return shorten(strings.Join(strings.Fields(err.Error()), " ")) }
+func oneLine(err error) string { return shorten(err.Error()) }

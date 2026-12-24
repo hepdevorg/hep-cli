@@ -1,6 +1,7 @@
 package cli
 
 import (
+	"cmp"
 	"context"
 	"errors"
 	"fmt"
@@ -11,6 +12,7 @@ import (
 
 	"github.com/spf13/cobra"
 
+	"github.com/hepdevorg/hep-cli/internal/config"
 	"github.com/hepdevorg/hep-cli/internal/exit"
 	"github.com/hepdevorg/hep-cli/internal/gateway"
 )
@@ -157,21 +159,35 @@ func (r *gatewayRun) registerClaudePlugin(ctx context.Context, t *tool) (claudeR
 
 		done.ran = true
 
-		if failed := r.runSlow(ctx, t.Path, command.Args[1:]...); failed != "" {
+		failed := r.runSlow(ctx, t.Path, command.Args[1:]...)
+		if failed != "" {
 			done.failed = exit.New(exit.Failure, "the hepos plugin was not installed: `"+
 				strings.Join(command.Args, " ")+"` failed ("+failed+"); run `"+r.setUpCommand(claudeCode, "")+
 				"` again")
-
-			break
 		}
 
-		if !had[i] {
+		// A command can do its work and fail afterwards.
+		if !had[i] && (failed == "" || claudeHas(r.service.Source, home, added[i])) {
 			added[i].Harness, added[i].Source = claudeCode, gateway.ClaudeMarketplaceRepo
 			done.added = append(done.added, added[i])
+		}
+
+		if failed != "" {
+			break
 		}
 	}
 
 	return done, nil
+}
+
+// claudeHas reports whether Claude Code has the plugin or marketplace p.
+func claudeHas(source config.Source, home string, p gateway.Package) bool {
+	registered, err := gateway.ReadClaudeRegistration(source, home)
+	if p.Kind == gateway.PackageClaudeMarketplace {
+		return err == nil && registered.Marketplace
+	}
+
+	return err == nil && slices.Contains(registered.Installed, p.Name)
 }
 
 // runSlow runs a tool with pluginLimit and returns the first line of why it
@@ -185,7 +201,7 @@ func (r *gatewayRun) runSlow(ctx context.Context, path string, args ...string) s
 		return ""
 	}
 
-	return shorten(firstLine(string(out), err.Error()))
+	return firstLine(string(out), shorten(err.Error()))
 }
 
 // moveClaudeMarketplace makes Claude Code take the hepos marketplace from
@@ -232,26 +248,30 @@ func (r *gatewayRun) moveClaudeMarketplace(
 	return true, nil, nil
 }
 
-// recordClaudePlugin adds to the Claude Code install's record what
-// registerClaudePlugin added, keeping what an earlier registration
-// recorded. The caller holds the gateway lock and has applied the install.
-func (r *gatewayRun) recordClaudePlugin(done claudeRegistration) error {
-	if len(done.added) == 0 {
-		return nil
-	}
-
-	installs, err := r.service.Installed(gateway.ProductGateway, r.profile)
-	if err != nil {
-		return err
-	}
-
+// claudePackages are the plugin and the marketplace hep added to Claude Code, the
+// plugin first; an earlier hep recorded them with its Gateway install.
+func (r *gatewayRun) claudePackages() ([]gateway.Package, error) {
 	var packages []gateway.Package
 
-	if i := slices.IndexFunc(installs, func(i *gateway.Install) bool { return i.Harness == claudeCode }); i >= 0 {
-		packages = slices.Clone(installs[i].Packages)
+	for _, product := range []string{gateway.ProductPlugin, gateway.ProductGateway} {
+		install, err := r.record(product, claudeCode)
+		if err != nil {
+			return nil, err
+		}
+
+		if install != nil {
+			packages = addPackages(packages, install.Packages)
+		}
 	}
 
-	for _, p := range done.added {
+	slices.SortStableFunc(packages, func(a, b gateway.Package) int { return -cmp.Compare(a.Kind, b.Kind) })
+
+	return packages, nil
+}
+
+// addPackages is packages with those of more it lacks.
+func addPackages(packages, more []gateway.Package) []gateway.Package {
+	for _, p := range more {
 		if !slices.ContainsFunc(
 			packages,
 			func(q gateway.Package) bool { return q.Kind == p.Kind && q.Name == p.Name },
@@ -260,41 +280,36 @@ func (r *gatewayRun) recordClaudePlugin(done claudeRegistration) error {
 		}
 	}
 
-	return r.service.SetPackages(gateway.ProductGateway, r.profile, claudeCode, packages)
+	return packages
 }
 
-// claudeRemoveCommands are the arguments of Claude Code's own commands that
-// uninstall the plugin and remove the marketplace hep added with install.
-func claudeRemoveCommands(install *gateway.Install) [][]string {
-	var commands [][]string
-
-	if install.Harness != claudeCode {
+// recordClaudePlugin records what registerClaudePlugin added. The caller holds
+// the gateway lock.
+func (r *gatewayRun) recordClaudePlugin(d gateway.Detected, done claudeRegistration) error {
+	if len(done.added) == 0 {
 		return nil
 	}
 
-	for _, p := range install.Packages {
-		if p.Kind == gateway.PackageClaudePlugin {
-			commands = append(commands, []string{"plugin", "uninstall", p.Name, "--scope", "user"})
-		}
+	packages, err := r.claudePackages()
+	if err != nil {
+		return err
 	}
 
-	if slices.ContainsFunc(install.Packages, func(p gateway.Package) bool {
-		return p.Kind == gateway.PackageClaudeMarketplace
-	}) {
-		commands = append(commands, []string{"plugin", "marketplace", "remove", gateway.ClaudeMarketplace})
-	}
-
-	return commands
+	return r.service.SetPlugin(r.profile, d, addPackages(packages, done.added))
 }
 
-// claudeDryRun is claudeRemoveCommands without the removal of a marketplace
-// that a plugin which stays uses.
-func (r *gatewayRun) claudeDryRun(install *gateway.Install) ([][]string, error) {
-	commands := claudeRemoveCommands(install)
-	if len(commands) == 0 {
-		return nil, nil
+// claudeRemoveArgs are the arguments of Claude Code's own command that removes
+// p.
+func claudeRemoveArgs(p gateway.Package) []string {
+	if p.Kind == gateway.PackageClaudePlugin {
+		return []string{"plugin", "uninstall", p.Name, "--scope", "user"}
 	}
 
+	return []string{"plugin", "marketplace", "remove", p.Name}
+}
+
+// claudeDryRun is what unregisterClaudePlugin would run for t.
+func (r *gatewayRun) claudeDryRun(t *removal) ([]string, error) {
 	home, err := r.service.Source.Home()
 	if err != nil {
 		return nil, err
@@ -305,58 +320,113 @@ func (r *gatewayRun) claudeDryRun(install *gateway.Install) ([][]string, error) 
 		return nil, err
 	}
 
-	stays := slices.ContainsFunc(registered.Plugins, func(plugin string) bool {
-		return !slices.ContainsFunc(commands, func(args []string) bool { return slices.Contains(args, plugin) })
-	})
+	var lines []string
 
-	return slices.DeleteFunc(commands, func(args []string) bool { return stays && args[1] == "marketplace" }), nil
-}
+	for _, p := range t.packages {
+		if p.Kind == gateway.PackageClaudePlugin {
+			if t.plugin.Status().Own {
+				continue
+			}
 
-// unregisterClaudePlugin undoes registerClaudePlugin for a removed install of
-// Claude Code, once hep restored its settings: it uninstalls the plugin hep
-// installed, and removes the marketplace hep added while no other hepos plugin
-// uses it, with Claude Code's own commands. What was there before hep stays.
-func (r *gatewayRun) unregisterClaudePlugin(ctx context.Context, t *removal, install *gateway.Install) error {
-	for _, args := range claudeRemoveCommands(install) {
-		if !t.Found {
-			fmt.Fprintf(r.errOut(), "hep: claude is not on PATH; if you still use it, run `claude %s`\n",
-				strings.Join(args, " "))
-
+			registered.Plugins = slices.DeleteFunc(registered.Plugins, func(name string) bool { return name == p.Name })
+		} else if len(registered.Plugins) > 0 {
 			continue
 		}
 
-		if args[1] == "marketplace" {
-			home, err := r.service.Source.Home()
-			if err != nil {
-				return err
-			}
+		lines = append(lines, "would run: claude "+strings.Join(claudeRemoveArgs(p), " "))
+	}
 
-			// Removing a marketplace uninstalls every plugin from it.
-			left, err := gateway.ReadClaudeRegistration(r.service.Source, home)
-			if err != nil {
-				return err
-			}
+	return lines, nil
+}
 
-			if len(left.Plugins) > 0 {
-				fmt.Fprintf(r.errOut(), "hep: kept the %s marketplace, which %s still use\n", gateway.ClaudeMarketplace,
-					strings.Join(left.Plugins, " and "))
-
-				continue
-			}
+// unregisterClaudePlugin undoes registerClaudePlugin once hep restored Claude
+// Code's settings: it uninstalls the plugin hep installed, and removes the
+// marketplace hep added while no other hepos plugin uses it, with Claude Code's
+// own commands. What was there before hep stays. hep's record keeps what could
+// not be removed, so the same command tries it again.
+func (r *gatewayRun) unregisterClaudePlugin(ctx context.Context, t *removal) error {
+	for i, p := range t.packages {
+		if err := r.removeClaudePackage(ctx, t, p); err != nil {
+			return err
 		}
 
-		if failed := r.runSlow(ctx, t.Path, args...); failed != "" {
-			fmt.Fprintf(r.errOut(), "hep: `claude %s` failed (%s)\n", strings.Join(args, " "), failed)
+		if err := r.setPlugin(t.Detected, t.packages[i+1:]); err != nil {
+			return err
 		}
 	}
 
 	return nil
 }
 
-// firstLine is the first non-empty line of text, else fallback.
+// setPlugin is gateway.Service.SetPlugin under the lock.
+func (r *gatewayRun) setPlugin(d gateway.Detected, packages []gateway.Package) error {
+	unlock, err := r.service.Lock()
+	if err != nil {
+		return err
+	}
+	defer unlock()
+
+	return r.service.SetPlugin(r.profile, d, packages)
+}
+
+func (r *gatewayRun) removeClaudePackage(ctx context.Context, t *removal, p gateway.Package) error {
+	args := claudeRemoveArgs(p)
+	command := "claude " + strings.Join(args, " ")
+
+	if !t.Found {
+		fmt.Fprintf(r.errOut(), "hep: claude is not on PATH; if you still use it, run `%s`\n", command)
+
+		return nil
+	}
+
+	home, err := r.service.Source.Home()
+	if err != nil {
+		return err
+	}
+
+	if p.Kind == gateway.PackageClaudePlugin && t.plugin.Status().Own {
+		r.noteOwnPlugin(t)
+
+		return nil
+	}
+
+	if p.Kind == gateway.PackageClaudeMarketplace {
+		// Removing a marketplace uninstalls every plugin from it.
+		left, err := gateway.ReadClaudeRegistration(r.service.Source, home)
+		if err != nil {
+			return err
+		}
+
+		if len(left.Plugins) > 0 {
+			fmt.Fprintf(r.errOut(), "hep: kept the %s marketplace, which %s still use\n", gateway.ClaudeMarketplace,
+				strings.Join(left.Plugins, " and "))
+
+			return nil
+		}
+	}
+
+	if failed := r.runSlow(ctx, t.Path, args...); failed != "" && claudeHas(r.service.Source, home, p) {
+		return exit.New(exit.Failure, "`"+command+"` failed ("+failed+"); run `hep uninstall --harness "+claudeCode+
+			" --env "+r.profile.Name+"` again")
+	}
+
+	if p.Kind == gateway.PackageClaudePlugin {
+		t.removed = append(t.removed, pluginPart)
+	}
+
+	return nil
+}
+
+// noteOwnPlugin says that a plugin hep did not install stays.
+func (r *gatewayRun) noteOwnPlugin(t *removal) {
+	fmt.Fprintf(r.errOut(), "hep: kept the hepos plugin in %s: it is from a source of your own\n",
+		r.label(t.Harness, t.Profile))
+}
+
+// firstLine is the first line of text that shows something, else fallback.
 func firstLine(text, fallback string) string {
 	for line := range strings.Lines(text) {
-		if line = strings.TrimSpace(line); line != "" {
+		if line = shorten(line); line != "" {
 			return line
 		}
 	}

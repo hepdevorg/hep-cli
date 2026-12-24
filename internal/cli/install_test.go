@@ -792,7 +792,7 @@ func TestInstallKeepsTheProject(t *testing.T) {
 }
 
 // TestInstallSaysWhatItReplaces: the question names the claude.ai login Claude
-// Code stops using, once, and Pi's one hepos plugin.
+// Code stops using, once.
 func TestInstallSaysWhatItReplaces(t *testing.T) {
 	t.Parallel()
 
@@ -814,13 +814,6 @@ func TestInstallSaysWhatItReplaces(t *testing.T) {
 	if _, stderr, _ := f.run("n\n", "install", "--harness", "claude-code"); !strings.Contains(stderr, "Continue?") ||
 		strings.Contains(stderr, "claude.ai") {
 		t.Errorf("an update: %q", stderr)
-	}
-
-	f.write(".pi/agent/settings.json", `{"packages":["git:github.com/`+pluginRepo+`"]}`)
-
-	if _, stderr, _ := f.run("n\n", "install", "--harness", "pi"); !strings.Contains(stderr,
-		"Pi holds one hepos plugin: this one replaces prod's.") {
-		t.Errorf("with prod's plugin: %q", stderr)
 	}
 }
 

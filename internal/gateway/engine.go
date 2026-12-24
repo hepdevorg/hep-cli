@@ -497,6 +497,32 @@ func planRemoval(path string, record *FileRecord, force bool, found *conflicts, 
 	return nil
 }
 
+// handOver gives the backup of record, whose install is gone, to the install
+// that changed the same file next: it shows the file before both, where that
+// install's own shows it with the values just removed. It reports whether there
+// is one.
+func (m *Manifest) handOver(path string, record FileRecord) bool {
+	var next *FileRecord
+
+	for _, install := range m.Installs {
+		other := install.Files[path]
+		// A backup's name ends in when hep took it.
+		if other != nil && other.Backup > record.Backup && (next == nil || other.Backup < next.Backup) {
+			next = other
+		}
+	}
+
+	if next == nil {
+		return false
+	}
+
+	m.orphans = append(m.orphans, orphan{file: path, path: next.Backup, hash: next.BackupHash})
+	// What the person changed in between is in the file alone.
+	next.Backup, next.BackupHash, next.Pristine = record.Backup, record.BackupHash, false
+
+	return true
+}
+
 // movedTarget refuses a path that now names another file than the one hep
 // changed: changing either, or binding the other's backup to it, could lose
 // someone's configuration. --force does not override it.
@@ -607,11 +633,23 @@ func removal(path string, record *FileRecord, force bool, found *conflicts) (*Ch
 		return change, nil
 	}
 
+	change.After = after
+
+	// Restored value by value, the file can still be all it was before hep.
+	if record.Backup != "" {
+		backup, info, err := readBackup(record.Backup, record.BackupHash)
+		if err == nil && info != nil {
+			if backup, err = currentMarketplace(path, backup); err == nil && bytes.Equal(after, backup) {
+				change.Restore, change.backupInfo = record.Backup, info
+
+				return change, nil
+			}
+		}
+	}
+
 	if bytes.Equal(after, content) {
 		return nil, nil
 	}
-
-	change.After = after
 
 	return change, nil
 }

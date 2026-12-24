@@ -78,6 +78,10 @@ func UserSkillDirs(source config.Source, id, profile string) []string {
 		return filepath.Join(home, ".codex"), nil
 	}
 
+	under := func(dir ...string) func() (string, error) {
+		return func() (string, error) { return filepath.Join(append([]string{home}, dir...)...), nil }
+	}
+
 	homes := map[string][]func() (string, error){
 		"omp":         {func() (string, error) { return ompAgentDir(in) }},
 		"claude-code": {claude},
@@ -85,9 +89,18 @@ func UserSkillDirs(source config.Source, id, profile string) []string {
 		"opencode":    {func() (string, error) { return openCodeConfigDir(in) }, claude},
 		"pi":          {func() (string, error) { return piAgentDir(in) }},
 		"copilot":     {func() (string, error) { return copilotDir(source, home) }},
-		"cursor":      {func() (string, error) { return filepath.Join(home, ".cursor"), nil }, claude, codex},
+		"cursor":      {under(".cursor"), claude, codex},
 		"hermes":      {func() (string, error) { return hermesHome(source) }},
 		"openclaw":    {func() (string, error) { return openClawHome(source) }},
+		"kiro": {func() (string, error) {
+			dir, err := dirVar(source, "KIRO_HOME")
+			if err != nil || dir != "" {
+				return dir, err
+			}
+
+			return filepath.Join(home, ".kiro"), nil
+		}},
+		"antigravity": {under(".gemini", "config"), under(".gemini"), under(".gemini", "antigravity-cli")},
 	}[id]
 
 	dirs := make([]string, 0, len(homes))
@@ -99,6 +112,20 @@ func UserSkillDirs(source config.Source, id, profile string) []string {
 	}
 
 	return dirs
+}
+
+// ProjectSkillDirs are the directories coding tools started in cwd read a
+// project's skills from: those of each directory up to the Git worktree's root.
+func ProjectSkillDirs(cwd string) []string {
+	var dirs []string
+
+	for root, dir := worktreeRoot(cwd), cwd; ; dir = filepath.Dir(dir) {
+		dirs = append(dirs, filepath.Join(dir, ".agents", "skills"), filepath.Join(dir, ".claude", "skills"))
+
+		if dir == root {
+			return dirs
+		}
+	}
 }
 
 // OwnSkillHarnesses lists the harnesses with a skills directory of their own.

@@ -26,9 +26,7 @@ type choice struct {
 	// note explains the row, a line per point: after it in the numbered
 	// prompt (lines joined by "; "), under it while it has the cursor in the
 	// terminal UI.
-	note string
-	// off, when set, replaces the row: why it cannot be picked.
-	off    string
+	note   string
 	ticked bool
 }
 
@@ -84,13 +82,7 @@ func (s *multiSelect) cancel() error {
 // why is why choices[i] cannot be ticked; nil when it can.
 func (s *multiSelect) why(i int) error {
 	if s.refuse != nil {
-		if err := s.refuse(i); err != nil {
-			return err
-		}
-	}
-
-	if s.choices[i].off != "" {
-		return errors.New(s.choices[i].off)
+		return s.refuse(i)
 	}
 
 	return nil
@@ -258,10 +250,6 @@ func (env *Env) pickLines(w io.Writer, s *multiSelect) ([]int, error) {
 
 // line is c in the numbered prompt.
 func (c choice) line() string {
-	if c.off != "" {
-		return " -  " + c.off
-	}
-
 	box := "[ ] "
 	if c.ticked {
 		box = "[x] "
@@ -463,7 +451,7 @@ func (m *pickModel) View() tea.View {
 
 	note := ""
 	if m.cursor >= 0 {
-		if c := m.s.choices[m.cursor]; c.off == "" && c.note != "" {
+		if c := m.s.choices[m.cursor]; c.note != "" {
 			note = m.wrapIndented(pickFaint.Render(c.note), "      ")
 		}
 	}
@@ -542,10 +530,6 @@ func (m *pickModel) row(i int) string {
 	pointer := "  "
 	if i == m.cursor {
 		pointer = pickAccent.Render("❯ ")
-	}
-
-	if c.off != "" {
-		return m.truncate("  " + pointer + pickFaint.Render("–  "+c.off))
 	}
 
 	box, label := pickFaint.Render("○"), c.label

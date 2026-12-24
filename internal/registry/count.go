@@ -78,7 +78,7 @@ func (c *Client) Count(ctx context.Context, kind string) (count int, more bool, 
 				return 0, false, err
 			}
 
-			if ok && entry.Refusal == nil && entry.Repo != PluginSkills {
+			if ok && entry.Refusal == nil && (kind != KindSkill || !OwnSkills(entry.Repo)) {
 				count++
 			}
 		}

@@ -21,8 +21,14 @@ import (
 type PluginStatus struct {
 	// Version is the installed plugin's ("" where it has or tells none).
 	Version string
+	// Replaces is what installing would replace though the person may miss it,
+	// as a noun phrase; "" for nothing but the published former plugin.
+	Replaces string
 	// Installed is whether the environment's plugin is installed.
 	Installed bool
+	// Own is whether it is from a source of the person's own, so that Remove
+	// leaves it.
+	Own bool
 	// Current is whether hep has nothing to do for it: all of it is from
 	// ClaudeMarketplaceRepo and updates from there, or it is from a source of
 	// the person's own (a fork, a local checkout), which hep never replaces.
@@ -45,8 +51,9 @@ type Plugin struct {
 	source config.Source
 	tool   pluginTool
 	home   string
-	// name is the plugin's own name (hep, hep-qa), and pi its git ref in Pi.
+	// name is the plugin's own name (hep, hep-qa), and ref its git ref in Pi.
 	name, ref string
+	env       string
 	detected  Detected
 }
 
@@ -61,9 +68,13 @@ type pluginTool struct {
 // pluginState is what a tool's files say.
 type pluginState struct {
 	version string
+	// repo is the repository that the installed plugin's manifest names.
+	repo string
+	// replaces is PluginStatus's, which a current plugin has none of.
+	replaces string
 	// former and entries are the plugin's packages in OpenCode's and Pi's
 	// configuration, as their remove commands take them: from the former
-	// repository, and from any other source.
+	// repository, and from ClaudeMarketplaceRepo.
 	former, entries []string
 	installed       bool
 	current         bool
@@ -101,7 +112,7 @@ func PluginFor(source config.Source, home string, profile Profile, d Detected) (
 	}
 
 	name, _, _ := strings.Cut(ClaudePlugin(profile), "@")
-	p := &Plugin{source: source, tool: tool, home: home, name: name, detected: d}
+	p := &Plugin{source: source, tool: tool, home: home, name: name, env: profile.Name, detected: d}
 
 	if profile.Name != DefaultEnv {
 		p.ref = "pi-" + profile.Name
@@ -120,7 +131,15 @@ func (p *Plugin) Status() PluginStatus {
 		return PluginStatus{}
 	}
 
-	return PluginStatus{Version: state.version, Installed: state.installed, Current: state.current, Known: true}
+	status := PluginStatus{
+		Version: state.version, Installed: state.installed, Current: state.current, Own: state.installed && state.own,
+		Known: true,
+	}
+	if !state.current {
+		status.Replaces = state.replaces
+	}
+
+	return status
 }
 
 // InstallCommands are the commands Install runs in the present state: none
@@ -135,10 +154,40 @@ func (p *Plugin) InstallCommands() []PluginCommand {
 	return p.tool.install(p, state, "<temporary directory>")
 }
 
+// InstallChanges are the edits of the tool's files that Install makes itself
+// in the present state, besides those of the tool's commands. They are for
+// showing.
+func (p *Plugin) InstallChanges() ([]*Change, error) {
+	state, err := p.tool.read(p)
+	if err != nil {
+		return nil, p.unreadable(err)
+	}
+
+	if !p.movesCopilot(state) {
+		return nil, nil
+	}
+
+	change, err := p.copilotMove()
+	if err != nil {
+		return nil, err
+	}
+
+	return []*Change{change}, nil
+}
+
 // RemoveCommands are the commands Remove runs in the present state.
 func (p *Plugin) RemoveCommands() []PluginCommand {
 	state, err := p.tool.read(p)
-	if err != nil || !state.installed || p.tool.remove == nil {
+	if err != nil {
+		return nil
+	}
+
+	return p.removal(state)
+}
+
+// removal are the commands that remove what is not the person's own.
+func (p *Plugin) removal(state pluginState) []PluginCommand {
+	if !state.installed || p.tool.remove == nil || state.own && len(state.entries)+len(state.former) == 0 {
 		return nil
 	}
 
@@ -177,7 +226,7 @@ func (p *Plugin) install(state pluginState, run func(PluginCommand) error) (resu
 
 	switch p.detected.ID {
 	case "copilot":
-		if state.marketplace && !state.moved {
+		if p.movesCopilot(state) {
 			if err := p.moveCopilotMarketplace(); err != nil {
 				return err
 			}
@@ -198,27 +247,28 @@ func (p *Plugin) install(state pluginState, run func(PluginCommand) error) (resu
 
 // Remove removes the plugin, by calling run for each of RemoveCommands until
 // one fails, and fails when the plugin is still there afterwards. The
-// marketplace goes too unless another plugin of it is installed.
-func (p *Plugin) Remove(run func(PluginCommand) error) error {
+// marketplace goes too unless another plugin of it is installed. A plugin
+// from a source of the person's own stays; kept reports that one is there.
+func (p *Plugin) Remove(run func(PluginCommand) error) (kept bool, err error) {
 	state, err := p.tool.read(p)
 	if err != nil {
-		return p.unreadable(err)
+		return false, p.unreadable(err)
 	}
 
-	if !state.installed {
-		return nil
+	if err = p.run(p.removal(state), run); err != nil {
+		return false, err
 	}
 
-	if err = p.run(p.tool.remove(p, state), run); err != nil {
-		return err
+	if state, err = p.tool.read(p); err != nil {
+		return false, p.unreadable(err)
 	}
 
-	if after := p.Status(); !after.Known || after.Installed {
-		return exit.New(exit.Failure, p.detected.Name+" did not remove "+p.name+"; remove it in "+
+	if len(p.removal(state)) > 0 {
+		return false, exit.New(exit.Failure, p.detected.Name+" did not remove "+p.name+"; remove it in "+
 			p.detected.Name+" yourself")
 	}
 
-	return nil
+	return state.installed, nil
 }
 
 func (p *Plugin) unreadable(err error) error {
@@ -352,7 +402,7 @@ func (state *pluginState) readManifest(path string) error {
 		return errPluginFormat(path)
 	}
 
-	state.version = manifest.Version
+	state.version, state.repo = manifest.Version, manifest.Repository
 	state.current = !fromRepo(manifest.Repository, claudeFormerRepo)
 
 	return nil
@@ -370,6 +420,18 @@ func (state *pluginState) settle() {
 	state.current = state.installed && (state.own || state.current && state.moved)
 }
 
+// copied is a plugin that the tool has a copy of and no other record: its own
+// manifest alone tells where it is from, and a person's changed copy can still
+// name the former repository.
+func (state *pluginState) copied() {
+	state.installed = true
+	state.own = state.current && !fromRepo(state.repo, ClaudeMarketplaceRepo)
+
+	if fromRepo(state.repo, claudeFormerRepo) {
+		state.replaces = "a plugin that names " + claudeFormerRepo + ", which may be a changed copy of yours"
+	}
+}
+
 // marketplaceID reports whether id is another plugin of the hepos
 // marketplace than p.
 func (p *Plugin) marketplaceID(id string) bool {
@@ -384,8 +446,8 @@ type pluginRecord struct {
 }
 
 // removable is whether the marketplace goes with the plugin: no other plugin
-// needs it, and it is not the person's own.
-func (state *pluginState) removable() bool { return state.marketplace && !state.shared && !state.own }
+// needs it.
+func (state *pluginState) removable() bool { return state.marketplace && !state.shared }
 
 // ---------------------------------------------------------------- Claude Code
 
@@ -401,6 +463,7 @@ func readClaudePlugin(p *Plugin) (pluginState, error) {
 	}
 
 	state.current = registration.Marketplace && !registration.Former()
+	state.own = state.current && !registration.Moved() && !currentRepo(registration.declared)
 
 	dir, err := claudeConfigDir(p.source, p.home)
 	if err != nil {
@@ -516,7 +579,6 @@ func readOMPPlugin(p *Plugin) (pluginState, error) {
 	}
 
 	if _, err = os.Stat(manifest); err == nil {
-		state.entries = []string{p.ompPackage()}
 		state.version, state.installed, state.current, state.own = link.version, true, true, true
 	}
 
@@ -563,10 +625,6 @@ func installOMPPlugin(p *Plugin, state pluginState, _ string) []PluginCommand {
 }
 
 func removeOMPPlugin(p *Plugin, state pluginState) []PluginCommand {
-	if len(state.entries) > 0 {
-		return []PluginCommand{p.omp("uninstall", state.entries[0])}
-	}
-
 	commands := []PluginCommand{p.omp("uninstall", p.ID())}
 	if state.removable() {
 		commands = append(commands, p.omp("marketplace", "remove", ClaudeMarketplace))
@@ -716,6 +774,8 @@ func readCopilotPlugin(p *Plugin) (pluginState, error) {
 		return state, err
 	}
 
+	direct := false
+
 	for _, plugin := range plugins {
 		id := plugin.Name + "@" + plugin.Marketplace
 		state.shared = state.shared || p.marketplaceID(id)
@@ -723,7 +783,7 @@ func readCopilotPlugin(p *Plugin) (pluginState, error) {
 
 		// Installed by address or path, from no marketplace.
 		if plugin.Marketplace == "" && plugin.Name == p.name {
-			state.entries, state.version = []string{p.name}, plugin.Version
+			direct, state.version = true, plugin.Version
 		}
 	}
 
@@ -741,7 +801,7 @@ func readCopilotPlugin(p *Plugin) (pluginState, error) {
 		}
 	}
 
-	if !state.installed && len(state.entries) > 0 {
+	if !state.installed && direct {
 		state.installed, state.current, state.own = true, true, true
 
 		return state, nil
@@ -757,28 +817,57 @@ func readCopilotPlugin(p *Plugin) (pluginState, error) {
 	return state, err
 }
 
-// moveCopilotMarketplace changes the marketplace's address in Copilot CLI's
+// movesCopilot is whether Install changes the marketplace's address in Copilot
+// CLI's settings.
+func (p *Plugin) movesCopilot(state pluginState) bool {
+	return p.detected.ID == "copilot" && state.marketplace && !state.moved
+}
+
+// copilotMove changes the marketplace's address in Copilot CLI's
 // settings. Its own commands add no second hepos marketplace, and remove the
 // first one only together with its plugins.
-func (p *Plugin) moveCopilotMarketplace() error {
+func (p *Plugin) copilotMove() (*Change, error) {
 	dir, err := copilotDir(p.source, p.home)
 	if err != nil {
-		return err
+		return nil, err
 	}
 
 	path := filepath.Join(dir, "settings.json")
 
+	before, _, mode, err := readFile(path)
+	if err != nil {
+		return nil, err
+	}
+
 	source, err := marshal(map[string]any{"source": "github", "repo": ClaudeMarketplaceRepo})
+	if err != nil {
+		return nil, err
+	}
+
+	value := ValueRecord{Kind: KindJSON, Path: append(slices.Clone(claudeMarketplacePath), "source")}
+
+	after, err := edit.JSONSet(before, source, value.Path...)
+	if err != nil {
+		return nil, err
+	}
+
+	return &Change{
+		Path: path, Before: before, After: after, Mode: mode, Existed: true, values: []ValueRecord{value},
+	}, nil
+}
+
+func (p *Plugin) moveCopilotMarketplace() error {
+	change, err := p.copilotMove()
 	if err != nil {
 		return err
 	}
 
-	return editSettings(path, func(now []byte) ([]byte, error) {
-		if err := p.backUp(path, now); err != nil {
-			return nil, err
+	return editSettings(change.Path, func(now []byte) ([]byte, error) {
+		if !bytes.Equal(now, change.Before) {
+			return nil, errStale
 		}
 
-		return edit.JSONSet(now, source, append(slices.Clone(claudeMarketplacePath), "source")...)
+		return change.After, p.backUp(change.Path, now)
 	})
 }
 
@@ -797,10 +886,6 @@ func installCopilotPlugin(p *Plugin, state pluginState, _ string) []PluginComman
 }
 
 func removeCopilotPlugin(p *Plugin, state pluginState) []PluginCommand {
-	if len(state.entries) > 0 {
-		return []PluginCommand{command("copilot", "plugin", "uninstall", state.entries[0])}
-	}
-
 	commands := []PluginCommand{command("copilot", "plugin", "uninstall", p.ID())}
 	if state.removable() {
 		commands = append(commands, command("copilot", "plugin", "marketplace", "remove", ClaudeMarketplace))
@@ -872,10 +957,13 @@ func packageEntries(path, key, field string) ([]string, error) {
 
 // addEntry adds the plugin's package entry, configured from repo, to state.
 func (state *pluginState) addEntry(repo, entry string) {
-	if fromRepo(repo, claudeFormerRepo) {
+	switch {
+	case fromRepo(repo, claudeFormerRepo):
 		state.former = append(state.former, entry)
-	} else {
+	case fromRepo(repo, ClaudeMarketplaceRepo):
 		state.entries = append(state.entries, entry)
+	default:
+		state.own = true
 	}
 
 	state.installed = true
@@ -885,7 +973,7 @@ func (state *pluginState) addEntry(repo, entry string) {
 func installOpenCodePlugin(p *Plugin, state pluginState, _ string) []PluginCommand {
 	var commands []PluginCommand
 
-	if len(state.entries) == 0 {
+	if len(state.entries) == 0 && !state.own {
 		commands = append(commands, command("opencode", "plugin", "add",
 			"github:"+ClaudeMarketplaceRepo+"#main::path:opencode/"+p.name))
 	}
@@ -987,12 +1075,16 @@ func readPiPlugin(p *Plugin) (pluginState, error) {
 
 		// A repository of hepos is one package in Pi, so its ref tells the
 		// environment: prod's is any but another environment's branch.
-		ours := ref == p.ref || p.ref == "" && !strings.HasPrefix(ref, "pi-")
+		ours := piEnv(ref) == p.env
 		if !fromRepo(repo, ClaudeMarketplaceRepo) && !fromRepo(repo, claudeFormerRepo) {
 			ours = p.piCopy(copied)
 		}
 
 		if !ours {
+			if fromRepo(repo, ClaudeMarketplaceRepo) {
+				state.replaces = "its hepos plugin for " + piEnv(ref)
+			}
+
 			continue
 		}
 
@@ -1007,6 +1099,16 @@ func readPiPlugin(p *Plugin) (pluginState, error) {
 	}
 
 	return state, nil
+}
+
+// piEnv is the environment whose plugin Pi has from a repository of hepos at
+// ref.
+func piEnv(ref string) string {
+	if env, ok := strings.CutPrefix(ref, "pi-"); ok {
+		return env
+	}
+
+	return DefaultEnv
 }
 
 // piPackage splits a package in the settings in Pi's directory dir into what
@@ -1075,7 +1177,7 @@ const piGit = "git:github.com/"
 func installPiPlugin(p *Plugin, state pluginState, _ string) []PluginCommand {
 	var commands []PluginCommand
 
-	if len(state.entries) == 0 {
+	if len(state.entries) == 0 && !state.own {
 		address := piGit + ClaudeMarketplaceRepo
 		if p.ref != "" {
 			address += "@" + p.ref
@@ -1112,9 +1214,8 @@ func readAntigravityPlugin(p *Plugin) (pluginState, error) {
 		return state, nil
 	}
 
-	state.installed = true
-
 	err := state.readManifest(path)
+	state.copied()
 
 	return state, err
 }
@@ -1160,6 +1261,7 @@ func readKiroPlugin(p *Plugin) (pluginState, error) {
 	}
 
 	err = state.readManifest(filepath.Join(dir, "installed", p.name, "plugin.json"))
+	state.copied()
 
 	return state, err
 }
@@ -1168,7 +1270,10 @@ func readKiroPlugin(p *Plugin) (pluginState, error) {
 // copies the power, so the clone can go.
 func installKiroPlugin(p *Plugin, _ pluginState, clone string) []PluginCommand {
 	return []PluginCommand{
-		command("git", "clone", "--depth", "1", pluginRepoURL, clone),
+		{
+			Args: []string{"git", "clone", "--quiet", "--depth", "1", pluginRepoURL, clone},
+			Env:  map[string]string{"GIT_TERMINAL_PROMPT": "0"},
+		},
 		command("kiro-cli", "powers", "install", filepath.Join(clone, "kiro", p.name)),
 	}
 }

@@ -1786,7 +1786,7 @@ func TestGatewayOpenCodeRotationNeedsOptIn(t *testing.T) {
 		"--harness",
 		"omp")
 	if code != int(exit.Usage) || !strings.Contains(stderr, "OpenCode's key file needs the new key; re-run with "+
-		"--opencode-key-file or uninstall OpenCode (hep uninstall --harness opencode --env qa)") {
+		"--auth key --opencode-key-file or uninstall OpenCode (hep uninstall --harness opencode --env qa)") {
 		t.Fatalf("a new key without the opt-in = %d, %q", code, stderr)
 	}
 

@@ -42,6 +42,9 @@ type registryAction struct {
 	// doubles are the skill's copies hep placed in the own directory of a
 	// harness that reads the shared copy too: they go once that is there.
 	doubles []gateway.Package
+	// requires are the agents and skills agnthub installs, or reuses, with an
+	// agent.
+	requires []requirement
 	// err is why the run did not install it; done, that it did.
 	err  error
 	done bool
@@ -479,8 +482,8 @@ type agnthubPlan struct {
 	Skills []registry.SkillDependency `json:"skills"`
 }
 
-// planAgents asks agnthub what each pending agent install would write and
-// refuses, before anything changes, a plan agnthub refuses, one that
+// planAgents asks agnthub what each pending agent install would write, notes in
+// the action what the agent requires, and refuses, before anything changes, a plan agnthub refuses, one that
 // changes a file hep did not place (or that changed since), or a skill it
 // would install where something already is.
 func (r *gatewayRun) planAgents(
@@ -507,18 +510,22 @@ func (r *gatewayRun) planAgents(
 
 	var conflicts []string
 
-	for _, a := range actions {
+	for i := range actions {
+		a := &actions[i]
 		if a.Current || a.Kind != registry.KindAgent {
 			continue
 		}
 
+		a.requires = nil
+
 		for _, run := range registry.AgentRuns(a.Harnesses) {
-			found, err := r.planAgentRun(ctx, tools, credential, a, run, recorded, installer, lock)
+			found, requires, err := r.planAgentRun(ctx, tools, credential, *a, run, recorded, installer, lock)
 			if err != nil {
 				return err
 			}
 
 			conflicts = append(conflicts, found...)
+			a.requires = appendRequired(a.requires, requires)
 		}
 	}
 
@@ -533,7 +540,8 @@ func (r *gatewayRun) planAgents(
 	return nil
 }
 
-// planAgentRun is planAgents's check of one agnthub run of a (harnesses).
+// planAgentRun is planAgents's check of one agnthub run of a (harnesses), and
+// what a requires there.
 func (r *gatewayRun) planAgentRun(
 	ctx context.Context,
 	tools registry.Tools,
@@ -543,10 +551,10 @@ func (r *gatewayRun) planAgentRun(
 	recorded []gateway.Package,
 	installer gateway.SkillInstaller,
 	lock *registry.AgnthubLock,
-) ([]string, error) {
+) (conflicts []string, requires []requirement, err error) {
 	env, err := r.registryEnv(ctx, credential)
 	if err != nil {
-		return nil, err
+		return nil, nil, err
 	}
 
 	output, runErr := r.toolCommand(ctx, tools.Agnthub, registry.PlanArgs(a.Source, a.Commit, a.Name, harnesses),
@@ -554,10 +562,8 @@ func (r *gatewayRun) planAgentRun(
 
 	var plan agnthubPlan
 	if err = sonic.Unmarshal(output, &plan); err != nil {
-		return nil, fmt.Errorf("agnthub could not plan agent %s: %w", a.Name, errors.Join(runErr, err))
+		return nil, nil, fmt.Errorf("agnthub could not plan agent %s: %w", a.Name, errors.Join(runErr, err))
 	}
-
-	var conflicts []string
 
 	for _, item := range plan.Items {
 		path := registry.Printable(item.Path)
@@ -574,13 +580,32 @@ func (r *gatewayRun) planAgentRun(
 	}
 
 	for _, item := range plan.Items {
-		if item.Origin != "direct" && !item.Source.FromRegistry(r.profile.RegistryGit) {
+		if item.Origin == "direct" {
+			continue
+		}
+
+		requires = append(requires, requirement{
+			Kind: registry.KindAgent, Name: registry.Printable(item.Agent), Source: r.requiredRepo(item.Source.Locator),
+		})
+
+		if !item.Source.FromRegistry(r.profile.RegistryGit) {
 			conflicts = append(conflicts, "agent "+a.Name+" requires agent "+registry.Printable(item.Agent)+
 				" from "+registry.Printable(item.Source.Locator)+", not a Registry URL")
 		}
 	}
 
 	for _, skill := range plan.Skills {
+		needs := requirement{
+			Kind: registry.KindSkill, Name: registry.Printable(skill.Skill), Source: r.requiredRepo(skill.Source),
+			installs: skill.Decision == "install",
+		}
+		requires = append(requires, needs)
+
+		if needs.installs && registry.OwnSkills(needs.Source) {
+			conflicts = append(conflicts, "agent "+a.Name+" requires "+needs.Name+", one of hepos's own skills, which "+
+				"come with the hepos plugin")
+		}
+
 		if !skill.FromRegistry(installer, r.profile.RegistryGit) {
 			conflicts = append(conflicts, "agent "+a.Name+" requires skill "+registry.Printable(skill.Skill)+
 				" from "+registry.Printable(skill.Source)+", not a Registry URL")
@@ -595,7 +620,7 @@ func (r *gatewayRun) planAgentRun(
 		conflicts = append(conflicts, "agnthub refuses to install agent "+a.Name)
 	}
 
-	return conflicts, nil
+	return conflicts, requires, nil
 }
 
 // ownsAgentFile reports whether the agent file at path is what a receipt of
@@ -957,7 +982,7 @@ func (r *gatewayRun) stillPlans(
 	}
 
 	for _, run := range action.runs() {
-		conflicts, err := r.planAgentRun(ctx, tools, credential, action, run, recorded, installer, lock)
+		conflicts, _, err := r.planAgentRun(ctx, tools, credential, action, run, recorded, installer, lock)
 		if err != nil || len(conflicts) > 0 {
 			return false
 		}

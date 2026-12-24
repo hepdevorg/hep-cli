@@ -265,6 +265,12 @@ func runInstall(ctx context.Context, env *Env, cmd *cobra.Command, flags install
 
 	s.printWarnings(tools)
 
+	for _, t := range tools {
+		if what := t.replaces(); what != "" {
+			fmt.Fprintln(s.errOut(), "hep: "+s.label(t.Harness, t.Profile)+": replaces "+what)
+		}
+	}
+
 	rules, err := s.missingBrainRules(tools)
 	if err != nil {
 		return false, err
@@ -412,8 +418,8 @@ func (s *setup) candidates(ctx context.Context) (tools []*tool, notes []string, 
 	return tools, notes, nil
 }
 
-// skipLeftOut is tools without the ones the person left out before, which it
-// names once.
+// skipLeftOut is tools without the ones the person left out before, and those
+// where hep would replace what the person may miss. It names them.
 func (s *setup) skipLeftOut(tools []*tool, notes []string) ([]*tool, error) {
 	for _, note := range notes {
 		fmt.Fprintln(s.errOut(), "hep: "+note)
@@ -427,12 +433,19 @@ func (s *setup) skipLeftOut(tools []*tool, notes []string) ([]*tool, error) {
 	var skipped []string
 
 	tools = slices.DeleteFunc(tools, func(t *tool) bool {
-		leave := slices.Contains(out, t.Target())
-		if leave {
-			skipped = append(skipped, s.label(t.Harness, t.Profile))
+		name, what := s.label(t.Harness, t.Profile), t.replaces()
+
+		switch {
+		case slices.Contains(out, t.Target()):
+			skipped = append(skipped, name)
+		case what != "":
+			fmt.Fprintf(s.errOut(), "hep: %s skipped: hep would replace %s; to do that, run `%s`\n", name, what,
+				s.setUpCommand(t.ID, t.Profile))
+		default:
+			return false
 		}
 
-		return leave
+		return true
 	})
 
 	if len(skipped) > 0 {
@@ -470,7 +483,7 @@ func (s *setup) pick(ctx context.Context, tools []*tool, notes []string) (chosen
 	}
 
 	for i, t := range tools {
-		wanted := !slices.Contains(out, t.Target()) && !t.edited && t.err == nil
+		wanted := !slices.Contains(out, t.Target()) && !t.edited && t.err == nil && t.replaces() == ""
 
 		if t.ID == ompHarness && t.state == stateNew && (inOMP || t.Profile != active) &&
 			len(s.flags.ompProfiles) == 0 {
@@ -562,8 +575,13 @@ func (s *setup) confirmSetUp(ctx context.Context, tools []*tool, named, rules bo
 	}
 
 	for _, t := range tools {
-		if text := s.replaces(t); text != "" {
-			fmt.Fprintln(w, text)
+		if t.ID == claudeCode && t.models == nil {
+			where := "in every session"
+			if t.scope == gateway.ScopeProject {
+				where = "in this project"
+			}
+
+			fmt.Fprintln(w, "Claude Code will use hepos instead of your claude.ai login, "+where+".")
 		}
 	}
 
@@ -579,55 +597,6 @@ func (s *setup) confirmSetUp(ctx context.Context, tools []*tool, named, rules bo
 	}
 
 	return nil
-}
-
-// replaces says what setting the tool up takes from the person's use of it; ""
-// for nothing.
-func (s *setup) replaces(t *tool) string {
-	if t.ID == claudeCode && t.models == nil {
-		where := "in every session"
-		if t.scope == gateway.ScopeProject {
-			where = "in this project"
-		}
-
-		return "Claude Code will use hepos instead of your claude.ai login, " + where + "."
-	}
-
-	if t.ID == "pi" && t.needsPlugin() {
-		if other := s.otherPiPlugin(t); other != "" {
-			return "Pi holds one hepos plugin: this one replaces " + other + "'s."
-		}
-	}
-
-	return ""
-}
-
-// otherPiPlugin is another environment whose hepos plugin Pi has, which this
-// environment's replaces: Pi has one package per repository.
-func (s *setup) otherPiPlugin(t *tool) string {
-	home, err := s.service.Source.Home()
-	if err != nil {
-		return ""
-	}
-
-	for _, name := range gateway.EnvNames() {
-		profile, err := gateway.LookupProfile(name)
-		if err != nil || name == s.profile.Name {
-			continue
-		}
-
-		if plugin, ok := gateway.PluginFor(
-			s.service.Source,
-			home,
-			profile,
-			t.Detected,
-		); ok &&
-			plugin.Status().Installed {
-			return name
-		}
-	}
-
-	return ""
 }
 
 func (s *setup) sharedOMPDir(tools []*tool) error {

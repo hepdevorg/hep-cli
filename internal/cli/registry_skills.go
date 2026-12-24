@@ -398,7 +398,12 @@ func (s *artifactRun) approved(ctx context.Context) ([]registry.Entry, error) {
 }
 
 func comesWithPlugin(e registry.Entry) bool {
-	return e.Kind == registry.KindSkill && strings.EqualFold(e.Repo, registry.PluginSkills)
+	return e.Kind == registry.KindSkill && registry.OwnSkills(e.Repo)
+}
+
+func errOwnSkill(name string) error {
+	return exit.New(exit.Blocked, name+" is one of hepos's own skills, which come with the hepos plugin; run "+
+		"`hep install`")
 }
 
 // receipts are hep's of the run's kind, hepos's own skills left out.
@@ -645,8 +650,7 @@ func (s *artifactRun) named(entries []registry.Entry, name string, i, n int) (re
 	case refusal != nil:
 		return registry.Entry{}, refusal
 	case plugin:
-		return registry.Entry{}, exit.New(exit.Blocked, name+" is one of hepos's own skills, which come with the "+
-			"hepos plugin; run `hep install`")
+		return registry.Entry{}, errOwnSkill(name)
 	default:
 		return registry.Entry{}, exit.New(exit.NotFound, nth(i, n)+" is no "+s.kind+" your workspace approved; `hep "+
 			s.group+" list --env "+s.profile.Name+"` shows them")
@@ -1270,12 +1274,33 @@ func (s *artifactRun) apply(ctx context.Context, change artifactChange) error {
 		}
 	}
 
+	// What an agent brings along is known before the question, and in a dry run:
+	// only agnthub's own plan tells. With removals, conflicts can go with them.
+	if err = s.planRequired(ctx, actions); err != nil &&
+		(change.remove == nil || exit.CodeOf(err) != exit.Conflict) {
+		return err
+	}
+
+	twice, err := s.inProject(actions)
+	if err != nil {
+		return err
+	}
+
+	asks := s.interactive() && !s.flags.yes
+	if len(twice) > 0 && !asks && !s.flags.dryRun {
+		return errTwice(twice)
+	}
+
 	pending := slices.ContainsFunc(actions, registryAction.pending)
 
 	if pending || len(removals) > 0 {
 		if err = s.announce(actions, removals); err != nil {
 			return err
 		}
+	}
+
+	for _, double := range twice {
+		fmt.Fprintln(s.errOut(), "hep: "+double)
 	}
 
 	if s.flags.dryRun {
@@ -1291,7 +1316,7 @@ func (s *artifactRun) apply(ctx context.Context, change artifactChange) error {
 		return s.report(plan, actions, nil)
 	}
 
-	if s.interactive() && !s.flags.yes {
+	if asks {
 		ok, err := s.confirm(ctx, "Continue?")
 		if err != nil {
 			return err
@@ -1346,12 +1371,10 @@ func (s *artifactRun) change(
 		if *plan, *actions, err = s.plan(ctx, change, true); err != nil {
 			return result, err
 		}
-	}
 
-	// agnthub's own plan, before anything is written: refuse what would
-	// change files hep did not place.
-	if err = s.planAgents(ctx, tools, s.client.Credential, *actions); err != nil {
-		return result, err
+		if err = s.planRequired(ctx, *actions); err != nil {
+			return result, err
+		}
 	}
 
 	if err = s.service.Apply(*plan); err != nil {
@@ -1386,6 +1409,10 @@ func (s *artifactRun) announce(actions []registryAction, removals []registryRemo
 		}
 
 		if err := showIdentity(indented{w}, a.Identity, a.Repo, a.Kind, a.Name); err != nil {
+			return err
+		}
+
+		if err := s.announceRequired(a); err != nil {
 			return err
 		}
 	}
@@ -1483,7 +1510,7 @@ func (s *artifactRun) document(plan *gateway.InstallPlan, actions []registryActi
 	for _, a := range actions {
 		entry := registryEntryReport{
 			Kind: a.Kind, Name: a.Name, Source: a.Source, Commit: a.Commit, Harnesses: a.Harnesses, State: a.state(),
-			Changed: a.done || s.flags.dryRun && a.pending(), Identity: a.Identity,
+			Changed: a.done || s.flags.dryRun && a.pending(), Identity: a.Identity, Requires: a.requires,
 		}
 
 		if a.err != nil {

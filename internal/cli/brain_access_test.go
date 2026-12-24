@@ -132,7 +132,10 @@ func TestBrainAccessInstall(t *testing.T) {
 			}
 
 			f.mustRun("", "brain", "reads", "ask", "--yes")
-			assertSame(t, before, withoutManifest(f.snapshot()), "hep brain reads ask")
+
+			after := withoutManifest(f.snapshot())
+			delete(after, choicesFile)
+			assertSame(t, before, after, "hep brain reads ask")
 		})
 	}
 }

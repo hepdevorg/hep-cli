@@ -160,7 +160,7 @@ func pluginStatus(ctx context.Context, env *Env, cmd *cobra.Command, envName str
 			}
 
 			report.Plugins = append(report.Plugins, pluginStatusEntry{
-				Harness: d.ID, Name: d.Name, Profile: d.Profile, Version: status.Version,
+				Harness: d.ID, Name: d.Name, Profile: d.Profile, Version: shorten(status.Version),
 				Known: status.Known, Installed: status.Installed, Current: status.Current,
 			})
 		}

@@ -440,8 +440,8 @@ func TestRegistryInstallAndUninstall(t *testing.T) {
 	}
 
 	// Two pages of agents, two details (greeter's latest is pending, draft
-	// was never approved), one page of skills.
-	if strings.Contains(f.read("tools.log")+stdout+stderr, testKey) || fake.requests.Load() != 5 {
+	// was never approved), and the page of skills twice: for greeter's too.
+	if strings.Contains(f.read("tools.log")+stdout+stderr, testKey) || fake.requests.Load() != 6 {
 		t.Fatalf("key on an argument or output, or %d Registry requests", fake.requests.Load())
 	}
 

@@ -162,6 +162,8 @@ type registryEntryReport struct {
 	State string `json:"state,omitempty"`
 	// Identity is who published the version, when the Registry says.
 	Identity *registry.Identity `json:"identity,omitempty"`
+	// Requires are the agents and skills an agent brings along.
+	Requires []requirement `json:"requires,omitempty"`
 	// Error is why the run did not install it.
 	Error string `json:"error,omitempty"`
 }
@@ -486,6 +488,12 @@ func (r *gatewayRun) registryRemovals(match func(gateway.Package) bool) (*gatewa
 		return nil, nil, err
 	}
 
+	// Another hep can have removed it while this one asked.
+	if install == nil {
+		return nil, nil, exit.New(exit.NotFound, "hep has nothing from hepos Registry installed any more; nothing was "+
+			"changed")
+	}
+
 	if install.Packages, err = r.stoppedRuns(install.Packages); err != nil {
 		return nil, nil, err
 	}
@@ -701,32 +709,16 @@ func (r *gatewayRun) removeSkill(removal registryRemoval, left []gateway.Package
 	label := "skill " + removal.Name + " in "
 	everywhere := label + strings.Join(harnessNames(receiptHarnesses(removal.Receipts)), ", ")
 
-	copyPath, err := registry.SkillCopy(r.env.Source, removal.Name)
+	proof, err := r.skillProof(removal.Name, removal.Source, left)
 	if err != nil {
 		return nil, nil, []string{everywhere + ": " + err.Error()}
 	}
 
-	skills, err := registry.ReadSkillLock(r.env.Source)
-	if err != nil {
-		return nil, nil, []string{everywhere + ": " + err.Error()}
+	if proof.foreign != "" {
+		return nil, nil, []string{everywhere + ": " + proof.foreign}
 	}
 
-	// The lock is hep's while it has the skill at a commit hep recorded for
-	// it: an upgrade that failed in one harness leaves two.
-	entry, locked := skills[removal.Name]
-	if locked && (entry.SourceURL != removal.Source || !slices.ContainsFunc(left, func(p gateway.Package) bool {
-		return skillReceipt(p, removal.Name, removal.Source) && p.Commit == entry.Commit
-	})) {
-		return nil, nil, []string{everywhere + ": the skills CLI's lock has it from " +
-			registry.Printable(entry.SourceURL) + " at " + registry.Printable(shortCommit(entry.Commit)) +
-			", not what hep installed"}
-	}
-
-	copyReceipt := findPackage(left, func(p gateway.Package) bool {
-		return p.Kind == gateway.PackageSkillCopy && p.Name == removal.Name && p.Source == removal.Source
-	})
-	verifiedCopy := copyReceipt != nil && !copyReceipt.Pending
-	copyHash := verifiedCopyHash(left, removal.Name, removal.Source)
+	copyPath := proof.copyPath
 
 	for _, receipt := range removal.Receipts {
 		harness := receipt.Harness
@@ -744,19 +736,15 @@ func (r *gatewayRun) removeSkill(removal registryRemoval, left []gateway.Package
 			continue
 		}
 
-		switch {
-		case !r.ownPlaced(receipt):
+		if !r.ownPlaced(receipt) || proof.throughCopy(receipt) {
 			gone = append(gone, receipt)
-		case verifiedCopy && registry.Aliases(receipt.Path, copyPath):
-			// It reads the shared copy hep verified through its linked
-			// skills directory; the copy settles with the others'.
-			gone = append(gone, receipt)
-		case receipt.Pending && !previousSkillStands(receipt, copyPath) &&
-			!pendingSkillPlaced(receipt, copyPath, skills):
-			kept = append(kept, label+harnessName(harness)+": hep's install did not finish, and nothing shows "+
-				receipt.Path+" is what it placed")
-		case !receipt.Pending && !ownsSkillPlacement(receipt.Path, copyPath, receipt.Hash, copyHash):
-			kept = append(kept, label+harnessName(harness)+": "+receipt.Path+" is no longer what hep installed")
+
+			continue
+		}
+
+		switch why := proof.stays(receipt); {
+		case why != "":
+			kept = append(kept, label+harnessName(harness)+": "+why)
 		case os.RemoveAll(receipt.Path) != nil || registry.Exists(receipt.Path):
 			kept = append(kept, label+harnessName(harness)+": hep could not remove "+receipt.Path)
 		default:
@@ -770,13 +758,15 @@ func (r *gatewayRun) removeSkill(removal registryRemoval, left []gateway.Package
 	// uninstall retries it. A copy left at an earlier commit, in another
 	// directory, does not hold it: hep could then no longer match the two.
 	used := slices.ContainsFunc(left, func(p gateway.Package) bool {
-		return r.ownPlaced(p) && removal.item(p) && p.Commit == entry.Commit &&
+		return r.ownPlaced(p) && removal.item(p) && p.Commit == proof.entry.Commit &&
 			!slices.Contains(gone, p) && !slices.Contains(notFound, p)
 	})
 
-	if locked && (len(notFound) > 0 || slices.ContainsFunc(gone, r.ownPlaced)) && !used && !verifiedCopy &&
-		(copyReceipt == nil || !registry.Exists(copyPath)) {
-		if err = registry.RemoveSkillLockEntry(r.env.Source, removal.Name, removal.Source, entry.Commit); err != nil {
+	if proof.locked && (len(notFound) > 0 || slices.ContainsFunc(gone, r.ownPlaced)) && !used && !proof.verified &&
+		(proof.copy == nil || !registry.Exists(copyPath)) {
+		if err = registry.RemoveSkillLockEntry(
+			r.env.Source, removal.Name, removal.Source, proof.entry.Commit,
+		); err != nil {
 			retried := notFound
 			notFound = nil
 
@@ -794,6 +784,91 @@ func (r *gatewayRun) removeSkill(removal registryRemoval, left []gateway.Package
 	}
 
 	return gone, notFound, kept
+}
+
+// skillProof is what shows which of a skill's files hep placed.
+type skillProof struct {
+	skills map[string]registry.SkillLockEntry
+	// copy is the shared copy's receipt, and verified whether hep finished it.
+	copy     *gateway.Package
+	copyPath string
+	copyHash string
+	// foreign says why the skills CLI's lock is not hep's.
+	foreign  string
+	entry    registry.SkillLockEntry
+	locked   bool
+	verified bool
+}
+
+func (r *gatewayRun) skillProof(name, source string, packages []gateway.Package) (proof skillProof, err error) {
+	if proof.copyPath, err = registry.SkillCopy(r.env.Source, name); err != nil {
+		return proof, err
+	}
+
+	if proof.skills, err = registry.ReadSkillLock(r.env.Source); err != nil {
+		return proof, err
+	}
+
+	// The lock is hep's while it has the skill at a commit hep recorded for
+	// it: an upgrade that failed in one harness leaves two.
+	proof.entry, proof.locked = proof.skills[name]
+	if proof.locked && (proof.entry.SourceURL != source || !slices.ContainsFunc(packages, func(p gateway.Package) bool {
+		return skillReceipt(p, name, source) && p.Commit == proof.entry.Commit
+	})) {
+		proof.foreign = "the skills CLI's lock has it from " + registry.Printable(proof.entry.SourceURL) + " at " +
+			registry.Printable(shortCommit(proof.entry.Commit)) + ", not what hep installed"
+	}
+
+	proof.copy = findPackage(packages, func(p gateway.Package) bool {
+		return p.Kind == gateway.PackageSkillCopy && p.Name == name && p.Source == source
+	})
+	proof.verified = proof.copy != nil && !proof.copy.Pending
+	proof.copyHash = verifiedCopyHash(packages, name, source)
+
+	return proof, nil
+}
+
+// throughCopy reports whether receipt's harness reads the shared copy hep
+// verified through its linked skills directory: it settles with the others'.
+func (proof skillProof) throughCopy(receipt gateway.Package) bool {
+	return proof.verified && registry.Aliases(receipt.Path, proof.copyPath)
+}
+
+// stays is why hep leaves the skill in receipt's own directory; "" when what is
+// there is what hep placed.
+func (proof skillProof) stays(receipt gateway.Package) string {
+	switch {
+	case receipt.Pending && !previousSkillStands(receipt, proof.copyPath) &&
+		!pendingSkillPlaced(receipt, proof.copyPath, proof.skills):
+		return "hep's install did not finish, and nothing shows " + receipt.Path + " is what it placed"
+	case !receipt.Pending && !ownsSkillPlacement(receipt.Path, proof.copyPath, receipt.Hash, proof.copyHash):
+		return receipt.Path + " is no longer what hep installed"
+	default:
+		return ""
+	}
+}
+
+// copyStays is why hep leaves the shared copy of receipt p; "" when it is what
+// hep placed.
+func copyStays(p gateway.Package, skills map[string]registry.SkillLockEntry) string {
+	entry, locked := skills[p.Name]
+	if locked && (entry.SourceURL != p.Source || entry.Commit != p.Commit) {
+		return "the skills CLI's lock has it from " + registry.Printable(entry.SourceURL) + ", not what hep installed"
+	}
+
+	if p.Pending {
+		if pendingSkillPlaced(p, "", skills) {
+			return ""
+		}
+
+		return "hep's install did not finish, and nothing shows it is what it placed"
+	}
+
+	if hash, err := registry.TreeHash(p.Path); err != nil || hash != p.Hash {
+		return "it changed since hep installed it"
+	}
+
+	return ""
 }
 
 // movedSkill is where the own skill of receipt, gone from where hep placed
@@ -874,71 +949,81 @@ func (r *gatewayRun) settleSkillCopies(left []gateway.Package, result *registryU
 		return left
 	}
 
-	return slices.DeleteFunc(left, func(p gateway.Package) bool {
-		if p.Kind != gateway.PackageSkillCopy || slices.ContainsFunc(left, func(other gateway.Package) bool {
-			return other.Kind == registry.KindSkill && other.Name == p.Name && other.Source == p.Source
-		}) {
-			return false
-		}
+	used := func(p gateway.Package) bool {
+		proof, err := r.skillProof(p.Name, p.Source, left)
 
-		label := "skill " + p.Name + "'s copy " + p.Path + ": "
-		entry, locked := skills[p.Name]
-		named := locked && entry.SourceURL == p.Source && entry.Commit == p.Commit
-
-		if !registry.Exists(p.Path) {
-			if named {
-				if err := registry.RemoveSkillLockEntry(r.env.Source, p.Name, p.Source, p.Commit); err != nil {
-					result.kept = append(result.kept, label+"gone, but still in the skills CLI's lock: "+err.Error())
-
-					return false
-				}
-			}
-
-			return true
-		}
-
-		ownSkills := gateway.OwnSkillHarnesses()
-		linked := slices.IndexFunc(ownSkills, func(o gateway.OwnSkills) bool {
-			own, err := registry.OwnSkill(r.env.Source, o.Harness, p.Name)
-
-			return err == nil && registry.LinksTo(own, p.Path)
+		return err != nil || slices.ContainsFunc(left, func(other gateway.Package) bool {
+			return other.Kind == registry.KindSkill && other.Name == p.Name && other.Source == p.Source &&
+				// One the person changed in a tool's own directory needs no copy.
+				(!r.ownPlaced(other) || proof.throughCopy(other) || proof.stays(other) == "")
 		})
-		hash, hashErr := registry.TreeHash(p.Path)
+	}
+	kept := make([]gateway.Package, 0, len(left))
 
-		switch {
-		case locked && !named:
-			result.kept = append(result.kept, label+"the skills CLI's lock has it from "+
-				registry.Printable(entry.SourceURL)+", not what hep installed")
-		case linked >= 0:
-			result.kept = append(result.kept, label+harnessName(ownSkills[linked].Harness)+" links to it")
-		case p.Pending && !pendingSkillPlaced(p, "", skills):
-			result.kept = append(result.kept, label+"hep's install did not finish, and nothing shows it is what it "+
-				"placed")
-		case !p.Pending && (hashErr != nil || hash != p.Hash):
-			result.kept = append(result.kept, label+"it changed since hep installed it")
-		case os.RemoveAll(p.Path) != nil:
-			result.kept = append(result.kept, label+"hep could not remove it")
-		default:
-			// Gone, but in the lock: the receipt stays so a later uninstall
-			// retries the entry.
-			if locked {
-				if err := registry.RemoveSkillLockEntry(r.env.Source, p.Name, p.Source, p.Commit); err != nil {
-					result.kept = append(result.kept, label+"removed, but not from the skills CLI's lock: "+err.Error())
+	for _, p := range left {
+		if p.Kind != gateway.PackageSkillCopy || used(p) || !r.settleSkillCopy(p, skills, result) {
+			kept = append(kept, p)
+		}
+	}
 
-					return false
-				}
+	return kept
+}
+
+// settleSkillCopy is settleSkillCopies for the copy of receipt p, which no
+// harness uses; it reports whether it is gone.
+func (r *gatewayRun) settleSkillCopy(
+	p gateway.Package, skills map[string]registry.SkillLockEntry, result *registryUninstall,
+) bool {
+	label := "skill " + p.Name + "'s copy " + p.Path + ": "
+	entry, locked := skills[p.Name]
+	named := locked && entry.SourceURL == p.Source && entry.Commit == p.Commit
+
+	if !registry.Exists(p.Path) {
+		if named {
+			if err := registry.RemoveSkillLockEntry(r.env.Source, p.Name, p.Source, p.Commit); err != nil {
+				result.kept = append(result.kept, label+"gone, but still in the skills CLI's lock: "+err.Error())
+
+				return false
 			}
-
-			result.removed = append(result.removed, registryEntryReport{
-				Kind: registry.KindSkill, Name: p.Name, Source: p.Source, Commit: p.Commit, Changed: true,
-				Harnesses: []string{},
-			})
-
-			return true
 		}
 
-		return false
+		return true
+	}
+
+	ownSkills := gateway.OwnSkillHarnesses()
+	linked := slices.IndexFunc(ownSkills, func(o gateway.OwnSkills) bool {
+		own, err := registry.OwnSkill(r.env.Source, o.Harness, p.Name)
+
+		return err == nil && registry.LinksTo(own, p.Path)
 	})
+
+	switch why := copyStays(p, skills); {
+	case why != "":
+		result.kept = append(result.kept, label+why)
+	case linked >= 0:
+		result.kept = append(result.kept, label+harnessName(ownSkills[linked].Harness)+" links to it")
+	case os.RemoveAll(p.Path) != nil:
+		result.kept = append(result.kept, label+"hep could not remove it")
+	default:
+		// Gone, but in the lock: the receipt stays so a later uninstall
+		// retries the entry.
+		if locked {
+			if err := registry.RemoveSkillLockEntry(r.env.Source, p.Name, p.Source, p.Commit); err != nil {
+				result.kept = append(result.kept, label+"removed, but not from the skills CLI's lock: "+err.Error())
+
+				return false
+			}
+		}
+
+		result.removed = append(result.removed, registryEntryReport{
+			Kind: registry.KindSkill, Name: p.Name, Source: p.Source, Commit: p.Commit, Changed: true,
+			Harnesses: []string{},
+		})
+
+		return true
+	}
+
+	return false
 }
 
 // cleanDependencies asks agnthub to remove the outstanding dependencies
@@ -1215,27 +1300,86 @@ func (r *gatewayRun) dryRemoval(match func(gateway.Package) bool, force bool) (
 	return config, lines, nil
 }
 
-// fromPlugin reports whether p is one of hepos's own skills an earlier hep
-// installed.
+// fromPlugin reports whether p comes from a repository of hepos's own skills,
+// which an earlier hep installed.
 func fromPlugin(p gateway.Package) bool {
-	return p.Kind == registry.KindSkill &&
-		strings.HasSuffix(strings.ToLower(p.Source), "/"+registry.PluginSkills+".git")
+	_, path, ok := strings.Cut(strings.TrimSuffix(p.Source, ".git"), "/github.com/")
+
+	return ok && p.Kind != registry.KindAgent && registry.OwnSkills("github.com/"+path)
 }
 
-// ownSkillsOf are hepos's own skills hep installed from the Registry into
-// target.
+// ownSkillsOf are the receipts, one for each place, of hepos's own skills that
+// removeOwnSkills would take away for target.
 func (r *gatewayRun) ownSkillsOf(target string) ([]gateway.Package, error) {
 	packages, err := r.registryPackages()
+	if err != nil {
+		return nil, err
+	}
 
-	return slices.DeleteFunc(slices.Clone(packages), func(p gateway.Package) bool {
-		return p.Harness != target || !fromPlugin(p)
-	}), err
+	if packages, err = r.stoppedRuns(packages); err != nil {
+		return nil, err
+	}
+
+	var (
+		found   []gateway.Package
+		replace = r.replacedSkills(packages, []string{target})
+	)
+
+	for _, p := range packages {
+		if !replace(p) || !registry.Exists(p.Path) || recordedAt(found, p.Path) {
+			continue
+		}
+
+		proof, err := r.skillProof(p.Name, p.Source, packages)
+		if err != nil {
+			return nil, err
+		}
+
+		if r.ownPlaced(p) && !proof.throughCopy(p) {
+			if proof.foreign == "" && proof.stays(p) == "" {
+				found = append(found, p)
+			}
+		} else if proof.copy != nil && copyStays(*proof.copy, proof.skills) == "" && !slices.ContainsFunc(packages,
+			func(other gateway.Package) bool {
+				return skillReceipt(other, p.Name, p.Source) && other.Kind == registry.KindSkill && !replace(other)
+			}) {
+			found = append(found, p)
+		}
+	}
+
+	return found, nil
+}
+
+// replacedSkills matches the receipts of hepos's own skills that would be a
+// second copy beside the plugin of targets: theirs, those in a directory they
+// read, and, when that is ~/.agents/skills, every other tool's of that skill, as
+// the shared copy stays while one uses it.
+func (r *gatewayRun) replacedSkills(packages []gateway.Package, targets []string) func(gateway.Package) bool {
+	var dirs []string
+	for _, target := range targets {
+		dirs = append(dirs, r.skillDirs(target)...)
+	}
+
+	read := func(path string) bool {
+		return path != "" && slices.ContainsFunc(dirs, func(dir string) bool {
+			return registry.SamePlace(filepath.Join(dir, filepath.Base(path)), path)
+		})
+	}
+	named := inTargets(targets)
+
+	return func(p gateway.Package) bool {
+		return p.Kind == registry.KindSkill && fromPlugin(p) && len(targets) > 0 &&
+			(named(p) || read(p.Path) || slices.ContainsFunc(packages, func(shared gateway.Package) bool {
+				return shared.Kind == gateway.PackageSkillCopy && shared.Name == p.Name && shared.Source == p.Source &&
+					read(shared.Path)
+			}))
+	}
 }
 
 // removeOwnSkills removes, by hep's receipts, hepos's own skills an earlier hep
-// installed into targets: the hepos plugin brings them there. removed names
-// them; notes are the copies that stay and why. The caller holds the gateway
-// lock.
+// installed where targets read them: the hepos plugin brings them there. removed
+// names them; notes are the other tools that lose one with that, and the copies
+// that stay and why. The caller holds the gateway lock.
 func (r *gatewayRun) removeOwnSkills(ctx context.Context, targets []string) (removed, notes []string, err error) {
 	if len(targets) == 0 {
 		return nil, nil, nil
@@ -1246,10 +1390,7 @@ func (r *gatewayRun) removeOwnSkills(ctx context.Context, targets []string) (rem
 		return nil, nil, err
 	}
 
-	named := inTargets(targets)
-	match := func(p gateway.Package) bool { return fromPlugin(p) && named(p) }
-
-	if slices.ContainsFunc(packages, match) {
+	if match := r.replacedSkills(packages, targets); slices.ContainsFunc(packages, match) {
 		result, err := r.removeReceipts(ctx, match, false)
 		if err != nil {
 			return nil, nil, err
@@ -1259,21 +1400,30 @@ func (r *gatewayRun) removeOwnSkills(ctx context.Context, targets []string) (rem
 			if !slices.Contains(removed, entry.Name) {
 				removed = append(removed, entry.Name)
 			}
+
+			others := slices.DeleteFunc(slices.Clone(entry.Harnesses), func(harness string) bool {
+				return slices.Contains(targets, harness)
+			})
+			if len(others) > 0 {
+				notes = append(notes, "hepos's own skill "+entry.Name+" is out of "+
+					strings.Join(harnessNames(others), ", ")+" too: tools with the hepos plugin read the same copy")
+			}
 		}
 
-		notes = slices.Concat(result.kept, result.shared)
+		notes = slices.Concat(notes, result.kept, result.shared)
 
 		if packages, err = r.registryPackages(); err != nil {
 			return nil, nil, err
 		}
 	}
 
-	return removed, append(notes, r.pluginSkillsElsewhere(targets, packages)...), nil
+	return removed, append(notes, r.pluginSkillsElsewhere(targets, packages, notes)...), nil
 }
 
-// pluginSkillsElsewhere names the copies of hepos's own skills (hepos-…) the
-// targets read that hep has no receipt for.
-func (r *gatewayRun) pluginSkillsElsewhere(targets []string, packages []gateway.Package) []string {
+// pluginSkillsElsewhere names the copies of hepos's own skills the targets still
+// read: the ones hep has no receipt for (hepos-…), and those it had to leave and
+// said nothing about (said).
+func (r *gatewayRun) pluginSkillsElsewhere(targets []string, packages []gateway.Package, said []string) []string {
 	var notes, seen []string
 
 	for _, target := range targets {
@@ -1283,18 +1433,32 @@ func (r *gatewayRun) pluginSkillsElsewhere(targets []string, packages []gateway.
 
 			for _, entry := range entries {
 				path := filepath.Join(dir, entry.Name())
-				if !strings.HasPrefix(entry.Name(), "hepos-") || !registry.Exists(filepath.Join(path, "SKILL.md")) {
+
+				resolved, err := filepath.EvalSymlinks(path)
+				if err != nil || slices.Contains(seen, resolved) || !registry.Exists(filepath.Join(path, "SKILL.md")) {
 					continue
 				}
 
-				resolved, err := filepath.EvalSymlinks(path)
-				if err != nil || slices.Contains(seen, resolved) || recordedAt(packages, path) ||
-					recordedAt(packages, resolved) {
+				receipt := findPackage(
+					packages,
+					func(p gateway.Package) bool { return p.Path == path || p.Path == resolved },
+				)
+
+				switch {
+				case receipt == nil && strings.HasPrefix(entry.Name(), "hepos-"):
+					notes = append(notes, r.alsoThere(entry.Name(), path))
+				case receipt == nil || !fromPlugin(*receipt) || slices.ContainsFunc(said, func(note string) bool {
+					return strings.Contains(note, receipt.Path)
+				}):
 					continue
+				case receipt.Kind == gateway.PackageDependency:
+					notes = append(notes, entry.Name()+" is also in "+r.home(path)+", for an agent that requires it")
+				default:
+					notes = append(notes, entry.Name()+" is also in "+r.home(path)+", which is not what hep installed "+
+						"there any more; remove it")
 				}
 
 				seen = append(seen, resolved)
-				notes = append(notes, r.alsoThere(entry.Name(), path))
 			}
 		}
 	}

@@ -11,9 +11,12 @@ import (
 
 	"github.com/bytedance/sonic"
 
+	"github.com/charmbracelet/x/ansi"
+
 	"github.com/hepdevorg/hep-cli/internal/credentials"
 	"github.com/hepdevorg/hep-cli/internal/exit"
 	"github.com/hepdevorg/hep-cli/internal/gateway"
+	"github.com/hepdevorg/hep-cli/internal/registry"
 )
 
 // codexCheckBudget bounds what an install or a status asks about Codex.
@@ -694,9 +697,12 @@ func (r *gatewayRun) signInOf(install *gateway.Install, session *sessionStatus) 
 	return status
 }
 
-// shorten bounds text another program wrote before hep prints it.
+// shorten makes text another program wrote safe to print: one line without
+// escape sequences, control or bidirectional characters, and bounded.
 func shorten(text string) string {
 	const limit = 200
+
+	text = registry.Printable(ansi.Strip(text))
 
 	if len(text) <= limit {
 		return text

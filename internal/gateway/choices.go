@@ -11,10 +11,12 @@ import (
 	"github.com/bytedance/sonic"
 )
 
-// choices is what the person decided in `hep install`'s list.
+// choices is what the person decided about `hep install`.
 type choices struct {
-	// LeftOut are the install targets left unticked, by environment.
-	LeftOut map[string][]string `json:"left_out"`
+	// LeftOut are the install targets left unticked in its list, by environment.
+	LeftOut map[string][]string `json:"left_out,omitempty"`
+	// BrainAsks are the environments whose Brain Claude Code is to ask about.
+	BrainAsks []string `json:"brain_asks,omitempty"`
 }
 
 // choicesPath is ~/.config/hep/gateway/choices.json, next to the manifest.
@@ -78,8 +80,44 @@ func (s *Service) SetLeftOut(profile Profile, chosen, left []string) error {
 		delete(stored.LeftOut, profile.Name)
 	}
 
-	if len(stored.LeftOut) == 0 {
-		if err = os.Remove(choicesPath(s.Dir)); errors.Is(err, fs.ErrNotExist) {
+	return s.writeChoices(stored)
+}
+
+// BrainAsks reports whether the person had Claude Code ask before it reads
+// profile's Brain.
+func (s *Service) BrainAsks(profile Profile) (bool, error) {
+	stored, err := readChoices(s.Dir)
+
+	return slices.Contains(stored.BrainAsks, profile.Name), err
+}
+
+// SetBrainAsks remembers, or forgets, that Claude Code is to ask before it reads
+// profile's Brain. The caller holds Lock.
+func (s *Service) SetBrainAsks(profile Profile, asks bool) error {
+	if !s.locked.Load() {
+		return errUnlocked
+	}
+
+	stored, err := readChoices(s.Dir)
+	if err != nil || slices.Contains(stored.BrainAsks, profile.Name) == asks {
+		return err
+	}
+
+	if asks {
+		stored.BrainAsks = append(stored.BrainAsks, profile.Name)
+	} else {
+		stored.BrainAsks = slices.DeleteFunc(stored.BrainAsks, func(env string) bool { return env == profile.Name })
+	}
+
+	return s.writeChoices(stored)
+}
+
+// writeChoices stores what the person decided, or removes the file once that is
+// nothing.
+func (s *Service) writeChoices(stored choices) error {
+	if len(stored.LeftOut) == 0 && len(stored.BrainAsks) == 0 {
+		err := os.Remove(choicesPath(s.Dir))
+		if errors.Is(err, fs.ErrNotExist) {
 			return nil
 		}
 

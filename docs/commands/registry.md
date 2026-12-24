@@ -113,7 +113,10 @@ version), `✓` up to date, `!` no longer approved, and the tools that have each
 untick one to remove it; what stays ticked is updated. For what you add, hep then asks which tools
 (each omp profile has its own row; those that have hepos start ticked) unless there is only one.
 Before the one question at the end it lists every change and, for each new version, who published
-it and what the Registry noticed, as in the preview above. Without a terminal it prints the list.
+it and what the Registry noticed, as in the preview above. An agent can bring other agents and skills
+along: hep names each, with the same about its publisher where the Registry lists it. Only agnthub's own
+plan tells which, so hep asks for that before the question and in a dry run too, which can download the
+pinned tools and changes nothing else. Without a terminal it prints the list.
 
 | Command | What it does |
 |---|---|
@@ -136,11 +139,15 @@ terminal, or with `--json`) they exit 2 and change nothing unless `--yes` (`-y`)
 `--json` prints one document. `list` has `entries` with `name`, `source`, `approved_version`,
 `installed_version`, `tools` and `state` (`new`, `update`, `up_to_date` or `not_approved`). `add`
 and `update` have `entries` with `harnesses`, `changed`, `state`, the `commands` they run,
-`identity` and, for one that failed, `error`; `remove` has `removal`. With `--json` hep never asks.
+`identity`, for an agent `requires` (what it brings along: `kind`, `name`, `source`, `identity`) and, for
+one that failed, `error`; `remove` has `removal`. With `--json` hep never asks.
 
-**hepos's own skills are not listed.** They come with the hepos plugin, which `hep install` sets up.
-Ones an earlier hep installed from the Registry are removed by `hep install`, or by name with
-`hep skills remove`.
+**hepos's own skills are not listed.** They come with the hepos plugin, which `hep install` sets up. hep
+refuses them everywhere (from `hepdevorg/skills` and `hepdevorg/hep-plugins`): by name, for a project, and
+as a skill an agent brings along. Ones an earlier hep installed from the Registry are removed by
+`hep install`, or by name with `hep skills remove`. As soon as one tool that reads `~/.agents/skills` has the
+plugin, `hep install` removes them there for every tool, and says which others that takes them from. One you
+changed stays, and each run names it.
 
 `hep uninstall` removes every skill and agent hep installed, with the rest of hepos.
 
@@ -163,6 +170,11 @@ version installed last (or the one you installed by name), and makes Claude Code
 says that the agent still installs with it. While `agnthub remove --clean-dependencies` runs, hep takes these
 copies and links away (into a hidden `.hep-…` directory beside them) and puts back what an agent still
 requires. A copy you changed stays as it is, and hep names both.
+
+A skill of yours that the project also has would be there twice too (Codex lists both). When you are about to
+add a skill for yourself that this project has in `.agents/skills` or `.claude/skills` (up to the Git
+worktree's root), or to add one that you have to a project, hep says so before its question. With `--yes`
+nobody is asked, so it exits 6 and changes nothing. That goes for a skill an agent brings along as well.
 
 ### How they install
 

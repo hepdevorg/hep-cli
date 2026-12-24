@@ -17,9 +17,12 @@ import (
 	"github.com/hepdevorg/hep-cli/internal/exit"
 )
 
-// PluginSkills is the repository of hepos's own skills, which come with the
-// hepos plugin: hep neither lists nor installs them.
-const PluginSkills = "github.com/hepdevorg/skills"
+// OwnSkills reports whether repo (host/owner/repo) has hepos's own skills, which
+// come with the hepos plugin: hep neither lists nor installs them.
+func OwnSkills(repo string) bool {
+	return strings.EqualFold(repo, "github.com/hepdevorg/skills") ||
+		strings.EqualFold(repo, "github.com/hepdevorg/hep-plugins")
+}
 
 // Entry is one agent or skill at its newest approved commit.
 type Entry struct {

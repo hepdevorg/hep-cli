@@ -456,7 +456,8 @@ func TestSkillsNames(t *testing.T) {
 	t.Parallel()
 
 	f, fake := moreSkillsFixture(t)
-	rows := *fake.moreSkills.Load() + skillRow("pdf", "other/skills", lintCommit, `"state":"approved"`)
+	rows := *fake.moreSkills.Load() + skillRow("pdf", "other/skills", lintCommit, `"state":"approved"`) +
+		skillRow("hepos-todo", "hepdevorg/hep-plugins", lintCommit, `"state":"approved"`)
 	fake.moreSkills.Store(&rows)
 
 	for name, want := range map[string]struct {
@@ -467,6 +468,7 @@ func TestSkillsNames(t *testing.T) {
 		"deploy":      {"refused the skill deploy: a reviewer rejected it", exit.Blocked},
 		"review":      {"The skill review is waiting for review", exit.Waiting},
 		"hepos-brain": {"come with the hepos plugin; run `hep install`", exit.Blocked},
+		"hepos-todo":  {"come with the hepos plugin; run `hep install`", exit.Blocked},
 		"acme/skills": {"give each skill by its name, or as owner/repo:name", exit.Usage},
 	} {
 		if _, stderr, code := f.run("", "skills", "add", "--yes", name, "--harness", "codex"); code != int(want.code) ||
@@ -630,35 +632,94 @@ func TestHeposSkillsAreNotManaged(t *testing.T) {
 }
 
 // TestInstallRemovesHeposSkills: `hep install` takes out, by hep's receipts,
-// hepos's own skills an earlier hep installed, as the plugin brings them, only
-// from the tools it sets up; another approved skill stays, and so does a copy
-// hep has no receipt for, which it names.
+// hepos's own skills an earlier hep installed, as the plugin brings them. While a
+// tool it sets up reads the shared copy, that goes for every tool, also those
+// without a plugin, and hep says so. Another approved skill stays, and so does a
+// copy hep has no receipt for, which it names.
 func TestInstallRemovesHeposSkills(t *testing.T) {
 	t.Parallel()
 
-	f, _ := moreSkillsFixture(t)
-	f.mustRun("", "skills", "add", "--yes", "pdf", "--harness", "codex,claude-code,pi")
+	f := ownSkillsFixture(t)
+	writeExecutable(t, f.path("bin/cursor-agent"))
+	f.login()
+	f.mustRun("", "skills", "add", "--yes", "pdf", "--harness", "codex,claude-code,pi,cursor,hermes,openclaw")
 	f.heposSkill()
-	f.mustRun("", "skills", "add", "--yes", "lint", "--harness", "codex")
 	f.write(".codex/skills/hepos-gateway/SKILL.md", "copied by hand")
 
 	runs := len(f.toolRuns())
 
-	_, stderr, code := f.run("", "install", "--harness", "codex,claude-code", "--yes")
+	// Claude Code does not read the shared copy: only its link goes.
+	f.mustRun("", "install", "--harness", "claude-code", "--yes")
+
+	if got := f.toolsWith("pdf"); got != "codex cursor hermes openclaw pi" || registry.Exists(f.path(claudeSkill)) ||
+		!f.exists(sharedSkill) {
+		t.Errorf("after Claude Code hepos's skill is in %q", got)
+	}
+
+	_, stderr, code := f.run("", "install", "--harness", "codex", "--yes")
 	if code != 0 || !strings.Contains(stderr,
-		"hepos-gateway is also in ~/.codex/skills/hepos-gateway, not from hep; remove one of them") {
+		"hepos-gateway is also in ~/.codex/skills/hepos-gateway, not from hep; remove one of them") ||
+		!strings.Contains(stderr, "hepos's own skill pdf is out of Pi, Cursor CLI, Hermes Agent, OpenClaw too") {
 		t.Fatalf("install = %d, %q", code, stderr)
 	}
 
-	if got := f.toolsWith("pdf"); got != "pi" || registry.Exists(f.path(claudeSkill)) || !f.exists(sharedSkill) {
-		t.Errorf("hepos's skill stays in %q", got)
-	}
-
-	f.mustRun("", "install", "--harness", "pi", "--yes")
-
-	if f.toolsWith("pdf") != "" || f.exists(sharedSkill) || f.toolsWith("lint") != "codex" ||
+	if len(f.registryPackages()) != 0 || f.exists(sharedSkill) || f.exists(hermesSkill) ||
 		!f.exists(".codex/skills/hepos-gateway/SKILL.md") || len(f.toolRuns()) != runs {
 		t.Errorf("left %+v", f.registryPackages())
+	}
+}
+
+// TestInstallRemovesHeposSkillsPastAnEditedOne: Hermes's copy that the person
+// changed stays, and keeps no second one in the way of the plugin.
+func TestInstallRemovesHeposSkillsPastAnEditedOne(t *testing.T) {
+	t.Parallel()
+
+	f := ownSkillsFixture(t)
+	f.login()
+	f.mustRun("", "skills", "add", "--yes", "pdf", "--harness", "codex,hermes")
+	f.heposSkill()
+	f.write(hermesSkill+"/SKILL.md", "mine")
+	f.mustRun("", "install", "--harness", "codex", "--yes")
+
+	if f.exists(sharedSkill) || f.read(hermesSkill+"/SKILL.md") != "mine" {
+		t.Errorf("left %+v", f.registryPackages())
+	}
+
+	if out := f.mustRun("", "install", "--harness", "codex", "--yes"); !strings.Contains(out, "already up to date") {
+		t.Errorf("again: %s", out)
+	}
+}
+
+// TestInstallRemovesHeposSkillsItReadsElsewhere: OpenCode reads Claude Code's
+// skills, so with the plugin in OpenCode the skill there goes too.
+func TestInstallRemovesHeposSkillsItReadsElsewhere(t *testing.T) {
+	t.Parallel()
+
+	f, _ := moreSkillsFixture(t)
+	f.mustRun("", "skills", "add", "--yes", "pdf", "--harness", "claude-code")
+	f.heposSkill()
+	f.mustRun("", "install", "--harness", "opencode", "--yes")
+
+	if registry.Exists(f.path(claudeSkill)) || len(f.registryPackages()) != 0 {
+		t.Errorf("left %+v", f.registryPackages())
+	}
+}
+
+// TestInstallNamesAnEditedHeposSkill: a hepos skill the person changed stays; the
+// tool is up to date all the same, and every run names the copy.
+func TestInstallNamesAnEditedHeposSkill(t *testing.T) {
+	t.Parallel()
+
+	f, _ := moreSkillsFixture(t)
+	f.mustRun("", "skills", "add", "--yes", "pdf", "--harness", "codex")
+	f.heposSkill()
+	f.write(sharedSkill+"/SKILL.md", "mine")
+	f.mustRun("", "install", "--harness", "codex", "--yes")
+
+	out, stderr, code := f.run("", "install", "--harness", "codex", "--yes")
+	if code != 0 || !strings.Contains(out, "already up to date") || f.read(sharedSkill+"/SKILL.md") != "mine" ||
+		!strings.Contains(stderr, "pdf is also in ~/.agents/skills/pdf") {
+		t.Errorf("again = %d, %q, %q", code, out, stderr)
 	}
 }
 
@@ -787,7 +848,7 @@ func TestSkillsAskFirst(t *testing.T) {
 	f.mustRun("", "skills", "add", "pdf", "--harness", "codex", "--yes")
 	f.mustRun("", "subagent", "add", "reviewer", "--harness", "claude-code", "--yes")
 
-	before := f.read(".config/hep/gateway/install.json") + f.read("tools.log")
+	before := f.read(".config/hep/gateway/install.json") + strings.Join(f.toolRuns(), "\n")
 
 	for group, name := range map[string]string{"skills": "pdf", "subagent": "reviewer"} {
 		for _, args := range [][]string{
@@ -811,7 +872,7 @@ func TestSkillsAskFirst(t *testing.T) {
 		f.mustRun("", group, "list")
 	}
 
-	if f.read(".config/hep/gateway/install.json")+f.read("tools.log") != before {
+	if f.read(".config/hep/gateway/install.json")+strings.Join(f.toolRuns(), "\n") != before {
 		t.Error("a refused command changed something")
 	}
 }

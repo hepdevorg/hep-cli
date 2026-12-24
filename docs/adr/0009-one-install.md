@@ -36,10 +36,12 @@ the tool itself, so hep's own stdio server and its copies of those skills were s
    stdout and the error on stderr.
 
 6. **Only a person widens permissions.** Claude Code gets the rules to read Brain without asking after a yes in a terminal.
-   No flag of `hep install` turns them on. The hepos panel has a narrow hidden command, `hep brain reads allow|ask`.
+   No flag of `hep install` turns them on. The hepos panel has a narrow hidden command, `hep brain reads allow|ask`. An
+   `ask` is remembered in `choices.json`, so `hep install` does not offer the rules again until `allow`.
 
 7. **Installs are recorded apart, as before.** The plugin hep installed is a record of its own
-   (`plugin/<env>/<target>`), without files; Claude Code's stays with its Gateway install, whose settings enable it. So
+   (`plugin/<env>/<target>`), without files; an earlier hep recorded Claude Code's with its Gateway install. It is recorded
+   once it is there, also when the tool's command failed, and forgotten once it is gone. So
    hep never removes a plugin it did not install, and `hep status --json` keeps its keys.
 
 8. **Refreshing the models is `hep gateway refresh`.** It never installs anything.

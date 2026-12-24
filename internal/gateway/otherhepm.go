@@ -1,0 +1,140 @@
+package gateway
+
+import (
+	"fmt"
+	"maps"
+	"path/filepath"
+	"slices"
+	"strings"
+
+	"github.com/bytedance/sonic"
+
+	"github.com/hepdevorg/hep-cli/internal/edit"
+)
+
+// OtherHepm finds the MCP servers in d's own configuration that reach hepos MCP
+// Gateway for profile, besides the one the hepos plugin brings and the one of
+// receipt (hep's record of its own; nil for none). file is that configuration.
+func (s *Service) OtherHepm(profile Profile, d Detected, receipt *Install) (file string, names []string, err error) {
+	home, err := s.Source.Home()
+	if err != nil {
+		return "", nil, err
+	}
+
+	file, err = mcpFile(PlanInput{Source: s.Source, Home: home, HarnessProfile: d.Profile}, d.ID)
+	if err != nil || file == "" {
+		return "", nil, err
+	}
+
+	content, exists, _, err := readFile(file)
+	if err != nil || !exists {
+		return file, nil, err
+	}
+
+	var raw []byte
+	if d.ID == "codex" {
+		raw, _, err = edit.TOMLGetTable(content, "mcp_servers")
+	} else {
+		raw, _, err = edit.JSONGet(content, "mcpServers")
+	}
+
+	if err != nil || len(raw) == 0 {
+		return file, nil, err
+	}
+
+	var servers map[string]map[string]any
+	if err = sonic.Unmarshal(raw, &servers); err != nil {
+		return file, nil, fmt.Errorf("%s: %w", file, err)
+	}
+
+	for _, name := range slices.Sorted(maps.Keys(servers)) {
+		if reachesHepm(servers[name], profile) && !recordsServer(receipt, name) {
+			names = append(names, name)
+		}
+	}
+
+	return file, names, nil
+}
+
+// mcpFile is where harness id keeps the MCP servers a person adds; "" for one
+// hep does not look into.
+func mcpFile(in PlanInput, id string) (string, error) {
+	var (
+		dir string
+		err error
+	)
+
+	switch id {
+	case "claude-code":
+		return claudeState(in)
+	case "omp":
+		dir, err = ompAgentDir(in)
+
+		return filepath.Join(dir, "mcp.json"), err
+	case "codex":
+		dir, err = codexHome(in)
+
+		return filepath.Join(dir, codexConfigFile), err
+	case "kiro":
+		if dir, err = dirVar(in.Source, "KIRO_HOME"); dir == "" {
+			dir = filepath.Join(in.Home, ".kiro")
+		}
+
+		return filepath.Join(dir, "settings", "mcp.json"), err
+	case "antigravity":
+		return filepath.Join(in.Home, ".gemini", "config", "mcp_config.json"), nil
+	}
+
+	return "", nil
+}
+
+// reachesHepm reports whether server is hepos MCP Gateway for profile: its
+// address, or a `hep mcp serve` for that environment.
+func reachesHepm(server map[string]any, profile Profile) bool {
+	for _, key := range []string{"url", "serverUrl", "httpUrl"} {
+		if url, ok := server[key].(string); ok && strings.TrimRight(url, "/") == strings.TrimRight(profile.Hepm, "/") {
+			return true
+		}
+	}
+
+	command, _ := server["command"].(string) //nolint:errcheck // Another type is no command of hep's.
+	list, _ := server["args"].([]any)        //nolint:errcheck // Nor are these its arguments.
+	args := make([]string, 0, len(list))
+
+	for _, arg := range list {
+		args = append(args, fmt.Sprint(arg))
+	}
+
+	if filepath.Base(command) != "hep" || !slices.Contains(args, "mcp") || !slices.Contains(args, "serve") {
+		return false
+	}
+
+	env := DefaultEnv
+
+	for i, arg := range args {
+		if value, ok := strings.CutPrefix(arg, "--env="); ok {
+			env = value
+		} else if arg == "--env" && i+1 < len(args) {
+			env = args[i+1]
+		} else if arg == "--qa" {
+			env = "qa"
+		}
+	}
+
+	return env == profile.Name
+}
+
+// recordsServer reports whether install is hep's record of the server name.
+func recordsServer(install *Install, name string) bool {
+	if install == nil {
+		return false
+	}
+
+	for _, record := range install.Files {
+		if slices.ContainsFunc(record.Values, func(v ValueRecord) bool { return slices.Contains(v.Path, name) }) {
+			return true
+		}
+	}
+
+	return false
+}

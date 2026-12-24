@@ -53,6 +53,9 @@ type tool struct {
 	// stdio is the removal of the hepm server hep added before the plugin
 	// brought it; nil for none.
 	stdio *gateway.UninstallPlan
+	// edits are the changes to the tool's files hep makes itself to install
+	// the plugin.
+	edits []*gateway.Change
 	// skills are hepos's own skills hep installed there before the plugin
 	// brought them.
 	skills []gateway.Package
@@ -134,6 +137,12 @@ func (s *setup) tool(d gateway.Detected) (*tool, error) {
 	}
 
 	t.plugin, t.had = plugin, plugin.Status()
+
+	if t.had.Known {
+		if t.edits, err = plugin.InstallChanges(); err != nil {
+			return nil, err
+		}
+	}
 
 	if t.skills, err = s.ownSkillsOf(d.Target()); err != nil {
 		return nil, err
@@ -341,8 +350,11 @@ func (s *setup) staleOpenCode(ctx context.Context, tools []*tool) ([]*tool, erro
 	}
 
 	if !s.flags.openCodeKeyFile {
-		return nil, exit.New(exit.Usage, "OpenCode's key file needs the new key; re-run with --opencode-key-file "+
-			"or uninstall OpenCode (hep uninstall --harness opencode --env "+s.profile.Name+")")
+		return nil, exit.New(
+			exit.Usage,
+			"OpenCode's key file needs the new key; re-run with --auth key --opencode-key-file "+
+				"or uninstall OpenCode (hep uninstall --harness opencode --env "+s.profile.Name+")",
+		)
 	}
 
 	t, err := s.tool(d)
@@ -439,6 +451,16 @@ func (t *tool) judge() {
 
 // needsPlugin: the plugin is missing, or from the former repository.
 func (t *tool) needsPlugin() bool { return t.plugin != nil && (!t.had.Installed || !t.had.Current) }
+
+// replaces is what installing the plugin replaces that the person may miss; ""
+// for nothing.
+func (t *tool) replaces() string {
+	if !t.needsPlugin() {
+		return ""
+	}
+
+	return t.had.Replaces
+}
 
 // pending is whether setting the tool up changes anything.
 func (t *tool) pending() bool {
@@ -578,7 +600,7 @@ func (s *setup) setUpModels(ctx context.Context, t *tool) error {
 			return err
 		}
 
-		t.pluginChanged = registered.ran && registered.failed == nil
+		t.pluginChanged = registered.ran && (registered.failed == nil || t.gotPlugin())
 		t.changed = t.changed || registered.ran
 	}
 
@@ -587,6 +609,10 @@ func (s *setup) setUpModels(ctx context.Context, t *tool) error {
 		return err
 	}
 	defer unlock()
+
+	if err = s.recordClaudePlugin(t.Detected, registered); err != nil {
+		return err
+	}
 
 	if t.auth == gateway.AuthKey && (s.keyStored || !s.flags.keyStdin) {
 		if err = s.keyUnchanged(s.key, s.keyStored); err != nil {
@@ -614,7 +640,7 @@ func (s *setup) setUpModels(ctx context.Context, t *tool) error {
 	t.changed = t.changed || t.plan.Changed()
 	s.keep(t, t.plan.Plans)
 
-	return errors.Join(s.recordClaudePlugin(registered), registered.failed)
+	return registered.failed
 }
 
 // keep records and names the backups an applied plan left in place.
@@ -636,13 +662,26 @@ func (s *setup) setUpPlugin(ctx context.Context, t *tool) error {
 	fmt.Fprintf(s.errOut(), "hep: installing the hepos plugin in %s…\n", s.label(t.Harness, t.Profile))
 
 	if err := t.plugin.Install(s.runPlugin(ctx)); err != nil {
-		return exit.With(exit.CodeOf(err), fmt.Errorf("the hepos plugin was not installed: %w; run `%s` again", err,
+		what := "the hepos plugin was not installed"
+
+		// A command can do its work and fail afterwards.
+		if t.gotPlugin() {
+			t.changed, t.pluginChanged = true, true
+			what = "the hepos plugin is there, but its installation failed"
+		}
+
+		return exit.With(exit.CodeOf(err), fmt.Errorf("%s: %w; run `%s` again", what, err,
 			s.setUpCommand(t.ID, t.Profile)))
 	}
 
 	t.changed, t.pluginChanged = true, true
 
 	return nil
+}
+
+// gotPlugin: the plugin is there now, and was not before this run.
+func (t *tool) gotPlugin() bool {
+	return t.had.Known && !t.had.Installed && t.plugin.Status().Installed
 }
 
 // setUpCommand sets up one tool.
@@ -702,8 +741,15 @@ func (s *setup) finish(ctx context.Context, t *tool, rules bool) error {
 	}
 	defer unlock()
 
-	if t.pluginChanged && t.ID != claudeCode && !t.had.Installed {
-		if err = s.service.RecordPlugin(s.profile, t.Detected, t.plugin.ID()); err != nil {
+	if t.ID != claudeCode && t.gotPlugin() {
+		if err = s.service.SetPlugin(s.profile, t.Detected, []gateway.Package{
+			{
+				Kind:    gateway.PackagePlugin,
+				Name:    t.plugin.ID(),
+				Harness: t.Target(),
+				Source:  gateway.ClaudeMarketplaceRepo,
+			},
+		}); err != nil {
 			return err
 		}
 	}
@@ -720,7 +766,8 @@ func (s *setup) finish(ctx context.Context, t *tool, rules bool) error {
 }
 
 // replaceSkills removes hepos's own skills an earlier hep installed into the
-// tools that have the plugin now: at once, as several tools can share a copy.
+// tools that have the plugin now: at once, as several tools can share a copy. It
+// names a second hepos MCP Gateway hep did not add.
 func (s *setup) replaceSkills(ctx context.Context, tools []*tool) {
 	var (
 		targets []string
@@ -760,6 +807,28 @@ func (s *setup) replaceSkills(ctx context.Context, tools []*tool) {
 		if len(t.skills) > 0 {
 			t.err = err
 		}
+
+		s.noteOtherHepm(t)
+	}
+}
+
+// noteOtherHepm names the servers in the tool's own configuration that reach
+// hepos MCP Gateway besides the plugin's.
+func (s *setup) noteOtherHepm(t *tool) {
+	receipt, err := s.record(hepm.id, t.Target())
+	if err != nil {
+		return
+	}
+
+	file, names, err := s.service.OtherHepm(s.profile, t.Detected, receipt)
+	if err != nil {
+		s.env.noteOnce("hep: could not look for a second hepos MCP Gateway in " + s.label(t.Harness, t.Profile) + ": " +
+			shorten(err.Error()))
+	}
+
+	for _, name := range names {
+		s.env.noteOnce("hep: hepos MCP Gateway is also in " + s.home(file) + " as " + shorten(name) +
+			", not from hep; remove one of them")
 	}
 }
 
@@ -954,7 +1023,7 @@ func (t *tool) changes() []*gateway.Change {
 		}
 	}
 
-	return changes
+	return append(changes, t.edits...)
 }
 
 // replaced are the skills the plugin replaces that have a place of their own.

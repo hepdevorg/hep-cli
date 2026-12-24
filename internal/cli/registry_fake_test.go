@@ -1,6 +1,7 @@
 package cli_test
 
 import (
+	"cmp"
 	"context"
 	"errors"
 	"fmt"
@@ -748,7 +749,8 @@ func fakeAgnthubAdd(
 }
 
 // fakeSkillDep is greeter's skill dependency: at the Registry's git origin
-// of ref, or as a GitHub shorthand with FAKE_AGNTHUB_SHORTHAND_DEP.
+// of ref (FAKE_AGNTHUB_DEP_REPO, else acme/skills), or as a GitHub shorthand with
+// FAKE_AGNTHUB_SHORTHAND_DEP.
 func fakeSkillDep(ref string) string {
 	if fakeEnv("FAKE_AGNTHUB_SHORTHAND_DEP") == "1" {
 		return "acme/skills"
@@ -756,7 +758,7 @@ func fakeSkillDep(ref string) string {
 
 	origin, _, _ := strings.Cut(ref, "/github.com/")
 
-	return origin + "/github.com/acme/skills.git"
+	return origin + "/github.com/" + cmp.Or(fakeEnv("FAKE_AGNTHUB_DEP_REPO"), "acme/skills") + ".git"
 }
 
 type fakeSkillLock struct {

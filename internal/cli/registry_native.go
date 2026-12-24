@@ -44,6 +44,10 @@ func (a artifacts) addToProject(
 		}
 	}
 
+	if a.kind == registry.KindSkill && registry.OwnSkills("github.com/"+args[0]) {
+		return errOwnSkill(project.names[0])
+	}
+
 	return runNativeRegistry(env, cmd, nativeRegistryOptions{
 		name: project.names[0], env: flags.envName, yes: flags.yes,
 	}, args[0], a.kind)
@@ -68,6 +72,17 @@ func runNativeRegistry(env *Env, cmd *cobra.Command, options nativeRegistryOptio
 		return exit.New(exit.Blocked, "use --yes to install without an interactive terminal")
 	}
 
+	twice := ""
+	if kind == registry.KindSkill {
+		if twice, err = run.forPerson(options.name); err != nil {
+			return err
+		}
+	}
+
+	if twice != "" && options.yes {
+		return errTwice([]string{twice})
+	}
+
 	ctx := cmd.Context()
 
 	signIn, err := run.registrySignIn(ctx, true)
@@ -90,6 +105,10 @@ func runNativeRegistry(env *Env, cmd *cobra.Command, options nativeRegistryOptio
 
 	if err = showIdentity(run.errOut(), bundle.Identity(), "github.com/"+repo, kind, options.name); err != nil {
 		return err
+	}
+
+	if twice != "" {
+		fmt.Fprintln(run.errOut(), "hep: "+twice)
 	}
 
 	if !options.yes {

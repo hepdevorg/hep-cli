@@ -231,8 +231,9 @@ func (f *fixture) actCodexPlugin(line string) {
 		f.write(filepath.Join(home, "plugins/cache/hepos", strings.TrimSuffix(id, "@hepos"), fakeVersion,
 			".codex-plugin/plugin.json"), fakeManifest)
 	case strings.HasPrefix(line, "plugin remove "):
-		drop("plugins", strings.TrimPrefix(line, "plugin remove "))
-		f.remove(filepath.Join(home, "plugins"))
+		id := strings.TrimPrefix(line, "plugin remove ")
+		drop("plugins", id)
+		f.remove(filepath.Join(home, "plugins/cache/hepos", strings.TrimSuffix(id, "@hepos")))
 	default:
 		return
 	}

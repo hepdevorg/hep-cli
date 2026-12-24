@@ -2,6 +2,7 @@ package gateway
 
 import (
 	"context"
+	"errors"
 	"fmt"
 	"os"
 	"os/exec"
@@ -63,14 +64,35 @@ type Runner func(ctx context.Context, path string, args ...string) ([]byte, erro
 // runLimit bounds a program that the caller sets no deadline for.
 const runLimit = 15 * time.Second
 
-// ExecRunner runs programs with the environment of source.
+// lingerLimit is how long ExecRunner waits for the output of children that
+// outlive their program. It is shorter than the time an interrupted hep has to
+// clean up.
+const lingerLimit = time.Second
+
+// ExecRunner runs programs with the environment of source, but for hep's own
+// keys, and in the home directory: what they set up is the person's, and the
+// current directory may hold a repository's settings for them. Each gets a
+// session of its own, without a terminal to ask on; when ctx ends, everything
+// in it is killed.
 func ExecRunner(source config.Source) Runner {
-	env := make([]string, 0, len(source))
+	home, homeErr := source.Home()
+
+	env := make([]string, 0, len(source)+1)
+
 	for key, value := range source {
-		env = append(env, key+"="+value)
+		hepKey := strings.HasPrefix(key, "HEP_") && strings.HasSuffix(key, "_API_KEY")
+		if key != "PWD" && !hepKey {
+			env = append(env, key+"="+value)
+		}
 	}
 
+	env = append(env, "PWD="+home)
+
 	return func(ctx context.Context, path string, args ...string) ([]byte, error) {
+		if homeErr != nil {
+			return nil, homeErr
+		}
+
 		if _, ok := ctx.Deadline(); !ok {
 			limited, cancel := context.WithTimeout(ctx, runLimit)
 			defer cancel()
@@ -79,9 +101,25 @@ func ExecRunner(source config.Source) Runner {
 		}
 
 		command := exec.CommandContext(ctx, path, args...) //nolint:gosec // G204: a harness binary found on PATH.
-		command.Env = env
+		command.Env, command.Dir = env, home
+		command.SysProcAttr = &syscall.SysProcAttr{Setsid: true}
+		command.WaitDelay = lingerLimit
+		command.Cancel = func() error {
+			err := syscall.Kill(-command.Process.Pid, syscall.SIGKILL)
+			if errors.Is(err, syscall.ESRCH) {
+				return os.ErrProcessDone
+			}
 
-		return command.CombinedOutput()
+			return err
+		}
+
+		output, err := command.CombinedOutput()
+		if errors.Is(err, exec.ErrWaitDelay) {
+			// The program succeeded and left a service behind.
+			err = ctx.Err()
+		}
+
+		return output, err
 	}
 }
 

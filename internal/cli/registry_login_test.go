@@ -320,7 +320,15 @@ func TestRegistryDryRunMintsItsToken(t *testing.T) {
 		f.shift(15 * time.Minute)
 	}
 
-	assertSame(t, before, f.snapshot(), "a dry run")
+	if runs := f.toolRuns(); len(runs) != 0 {
+		t.Errorf("a dry run ran %q", runs)
+	}
+
+	// The fake agnthub's own logs of being asked for its plan.
+	after := f.snapshot()
+	delete(after, "tools.log")
+	delete(after, "tools.env")
+	assertSame(t, before, after, "a dry run")
 }
 
 func TestOrdinaryCommandsBlockOnLegacyWorkspace(t *testing.T) {

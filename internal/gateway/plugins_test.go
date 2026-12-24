@@ -17,6 +17,7 @@ import (
 const (
 	formerRepo  = "hepdevorg/hep-plugin"
 	currentRepo = "hepdevorg/hep-plugins"
+	maybeOwn    = "a plugin that names " + formerRepo + ", which may be a changed copy of yours"
 )
 
 // pluginHome is a throwaway home with files, by path in it.
@@ -81,6 +82,15 @@ func pluginFor(t *testing.T, source config.Source, home, env, target string) *ga
 	return plugin
 }
 
+// removing is plugin's Remove without what it kept.
+func removing(plugin *gateway.Plugin) func(func(gateway.PluginCommand) error) error {
+	return func(run func(gateway.PluginCommand) error) error {
+		_, err := plugin.Remove(run)
+
+		return err
+	}
+}
+
 // lines are commands as "NAME= program args".
 func lines(commands []gateway.PluginCommand) []string {
 	out := make([]string, len(commands))
@@ -111,6 +121,7 @@ func equalLines(t *testing.T, what string, got []gateway.PluginCommand, want []s
 type pluginTool struct {
 	files                   func(name, version, repo string) map[string]string
 	record, version         string
+	replaces                string
 	absent, former, removed []string
 }
 
@@ -232,7 +243,7 @@ func pluginTools(env string) map[string]pluginTool {
 			files: func(name, version, repo string) map[string]string {
 				return map[string]string{".gemini/config/plugins/" + name + "/plugin.json": manifest(version, repo)}
 			},
-			record: ".gemini/config/plugins/$N/plugin.json", version: "0.11.0",
+			record: ".gemini/config/plugins/$N/plugin.json", version: "0.11.0", replaces: maybeOwn,
 			absent: []string{
 				"agy plugin install https://github.com/" + currentRepo + "/tree/main/antigravity/$N",
 			},
@@ -248,13 +259,13 @@ func pluginTools(env string) map[string]pluginTool {
 					".kiro/powers/installed/" + name + "/plugin.json": manifest(version, repo),
 				}
 			},
-			record: ".kiro/powers/installed.json", version: "0.11.0",
+			record: ".kiro/powers/installed.json", version: "0.11.0", replaces: maybeOwn,
 			absent: []string{
-				"git clone --depth 1 https://github.com/" + currentRepo + " <temporary directory>",
+				"GIT_TERMINAL_PROMPT=0 git clone --quiet --depth 1 https://github.com/" + currentRepo + " <temporary directory>",
 				"kiro-cli powers install <temporary directory>/kiro/$N",
 			},
 			former: []string{
-				"git clone --depth 1 https://github.com/" + currentRepo + " <temporary directory>",
+				"GIT_TERMINAL_PROMPT=0 git clone --quiet --depth 1 https://github.com/" + currentRepo + " <temporary directory>",
 				"kiro-cli powers install <temporary directory>/kiro/$N",
 			},
 			removed: []string{"kiro-cli powers uninstall $N"},
@@ -315,7 +326,7 @@ func TestPluginStates(t *testing.T) {
 
 				formerPlugin := pluginFor(t, nil, pluginHome(t, former), env, target)
 				if got, want := formerPlugin.Status(),
-					(gateway.PluginStatus{Known: true, Installed: true, Version: tool.version}); got != want {
+					(gateway.PluginStatus{Known: true, Installed: true, Version: tool.version, Replaces: tool.replaces}); got != want {
 					t.Errorf("former: status %+v, want %+v", got, want)
 				}
 
@@ -356,7 +367,7 @@ func TestPluginStates(t *testing.T) {
 
 				unreadable := pluginFor(t, nil, pluginHome(t, current), env, target)
 				for what, do := range map[string]func(func(gateway.PluginCommand) error) error{
-					"install": unreadable.Install, "remove": unreadable.Remove,
+					"install": unreadable.Install, "remove": removing(unreadable),
 				} {
 					err := do(func(c gateway.PluginCommand) error {
 						t.Errorf("%s ran %v", what, c.Args)
@@ -521,6 +532,16 @@ func TestPluginMovesCopilotMarketplace(t *testing.T) {
 	home := pluginHome(t, files)
 	plugin := pluginFor(t, nil, home, "prod", "copilot")
 
+	changes, err := plugin.InstallChanges()
+	if err != nil || len(changes) != 1 {
+		t.Fatalf("%d changes, %v", len(changes), err)
+	}
+
+	if diff := gateway.Diff(changes[0]); !strings.Contains(diff, "settings.json") ||
+		!strings.Contains(diff, currentRepo) || strings.Contains(diff, "dark") {
+		t.Errorf("the diff is\n%s", diff)
+	}
+
 	if err := plugin.Install(func(gateway.PluginCommand) error {
 		settings := readHome(t, home, ".copilot/settings.json")
 		for _, want := range []string{"// mine", `"dark"`, `"` + currentRepo + `"`, `"autoUpdate": true`} {
@@ -538,6 +559,14 @@ func TestPluginMovesCopilotMarketplace(t *testing.T) {
 
 	if !plugin.Status().Current {
 		t.Error("not current")
+	}
+
+	if settings := readHome(t, home, ".copilot/settings.json"); settings != string(changes[0].After) {
+		t.Errorf("shown was not what hep wrote:\n%s", settings)
+	}
+
+	if changes, err = plugin.InstallChanges(); err != nil || len(changes) != 0 {
+		t.Errorf("%d changes left, %v", len(changes), err)
 	}
 }
 
@@ -570,14 +599,14 @@ func TestPluginChecksTheResult(t *testing.T) {
 	}
 
 	files := pluginTools("prod")["antigravity"].files("hep", "0.11.3", currentRepo)
-	if err := pluginFor(t, nil, pluginHome(t, files), "prod", "antigravity").Remove(
+	if err := removing(pluginFor(t, nil, pluginHome(t, files), "prod", "antigravity"))(
 		func(gateway.PluginCommand) error { return nil }); exit.CodeOf(err) != exit.Failure {
 		t.Errorf("remove: %v", err)
 	}
 }
 
 // Catches hep replacing a plugin the person has from a fork or a local
-// checkout, and a removal that takes their marketplace along.
+// checkout, or removing it.
 func TestPluginOwnSource(t *testing.T) {
 	t.Parallel()
 
@@ -597,38 +626,31 @@ func TestPluginOwnSource(t *testing.T) {
 	for name, own := range map[string]struct {
 		files  map[string]string
 		target string
-		remove []string
 	}{
-		"omp": {marketplace("omp:default"), "omp:default", []string{"omp plugin uninstall hep-qa@hepos"}},
+		"omp": {marketplace("omp:default"), "omp:default"},
 		"omp work": {
-			marketplace("omp:work"), "omp:work", []string{"omp --profile work plugin uninstall hep-qa@hepos"},
+			marketplace("omp:work"), "omp:work",
 		},
 		"omp link": {
 			map[string]string{".omp/plugins/node_modules/@hepos/hep-qa-omp/package.json": manifest("1.0.0", fork)},
 			"omp:default",
-			[]string{"omp plugin uninstall @hepos/hep-qa-omp"},
 		},
-		"codex":       {marketplace("codex"), "codex", []string{"codex plugin remove hep-qa@hepos"}},
-		"claude-code": {marketplace("claude-code"), "claude-code", nil},
-		"copilot":     {marketplace("copilot"), "copilot", []string{"copilot plugin uninstall hep-qa@hepos"}},
+		"codex":       {marketplace("codex"), "codex"},
+		"claude-code": {marketplace("claude-code"), "claude-code"},
+		"copilot":     {marketplace("copilot"), "copilot"},
 		"copilot directory": {
 			map[string]string{".copilot/settings.json": `{"extraKnownMarketplaces":{"hepos":{"source":{"source":"directory",` +
 				`"path":"/src"}}},"enabledPlugins":{"hep-qa@hepos":true,"hep@hepos":false}}`},
 			"copilot",
-			[]string{"copilot plugin uninstall hep-qa@hepos"},
 		},
 		"copilot path": {
 			map[string]string{".copilot/config.json": `{"installedPlugins":[{"name":"hep-qa","marketplace":""}]}`},
 			"copilot",
-			[]string{"copilot plugin uninstall hep-qa"},
 		},
-		"opencode": {marketplace("opencode"), "opencode", []string{
-			"opencode plugin remove " + openCodeTarget("hep-qa", fork),
-		}},
+		"opencode": {marketplace("opencode"), "opencode"},
 		"opencode path": {
 			map[string]string{".config/opencode/opencode.json": `{"plugins":["/src/opencode/hep-qa"]}`},
 			"opencode",
-			[]string{"opencode plugin remove /src/opencode/hep-qa"},
 		},
 		"pi": {
 			map[string]string{
@@ -636,7 +658,6 @@ func TestPluginOwnSource(t *testing.T) {
 				".pi/agent/git/github.com/" + fork + "/package.json": `{"name":"@hepos/hep-qa-pi"}`,
 			},
 			"pi",
-			[]string{"pi remove git:github.com/" + fork},
 		},
 		"pi path": {
 			map[string]string{
@@ -644,21 +665,18 @@ func TestPluginOwnSource(t *testing.T) {
 				"src/pi/hep-qa/package.json": `{"name":"@hepos/hep-qa-pi"}`,
 			},
 			"pi",
-			[]string{"pi remove $HOME/src/pi/hep-qa"},
 		},
 		"antigravity": {
 			pluginTools("qa")["antigravity"].files("hep-qa", "1.0.0", fork), "antigravity",
-			[]string{"agy plugin uninstall hep-qa"},
 		},
 		"kiro": {
 			pluginTools("qa")["kiro"].files("hep-qa", "1.0.0", fork), "kiro",
-			[]string{"kiro-cli powers uninstall hep-qa"},
 		},
 	} {
 		home := pluginHome(t, own.files)
 
 		plugin := pluginFor(t, nil, home, "qa", own.target)
-		if got := plugin.Status(); !got.Known || !got.Installed || !got.Current {
+		if got := plugin.Status(); !got.Known || !got.Installed || !got.Current || !got.Own {
 			t.Errorf("%s: status %+v", name, got)
 		}
 
@@ -670,11 +688,13 @@ func TestPluginOwnSource(t *testing.T) {
 			t.Errorf("%s: %v", name, err)
 		}
 
-		for i := range own.remove {
-			own.remove[i] = strings.ReplaceAll(own.remove[i], "$HOME", home)
-		}
+		equalLines(t, name+" remove", plugin.RemoveCommands(), nil)
 
-		equalLines(t, name+" remove", plugin.RemoveCommands(), own.remove)
+		if kept, err := plugin.Remove(func(c gateway.PluginCommand) error {
+			return errors.New("ran " + strings.Join(c.Args, " "))
+		}); !kept || err != nil {
+			t.Errorf("%s: kept %v, %v", name, kept, err)
+		}
 
 		if got := pluginFor(t, nil, home, "prod", own.target).Status(); got.Installed || !got.Known {
 			t.Errorf("%s: the other environment's status %+v", name, got)
@@ -684,4 +704,49 @@ func TestPluginOwnSource(t *testing.T) {
 	// The person's marketplace also serves the environment's plugin that is missing.
 	plugin := pluginFor(t, nil, pluginHome(t, marketplace("codex")), "prod", "codex")
 	equalLines(t, "from their marketplace", plugin.InstallCommands(), []string{"codex plugin add hep@hepos"})
+}
+
+// Catches a removal that leaves hepos's package because the person has one of
+// their own beside it, or takes theirs too.
+func TestPluginRemovesOnlyItsOwn(t *testing.T) {
+	t.Parallel()
+
+	own := openCodeTarget("hep", "someone/hep-plugins")
+	list := func(targets ...string) map[string]string {
+		return map[string]string{
+			".config/opencode/opencode.json": `{"plugins":["` + strings.Join(targets, `","`) + `"]}`,
+		}
+	}
+
+	home := pluginHome(t, list(own, openCodeTarget("hep", currentRepo)))
+	plugin := pluginFor(t, nil, home, "prod", "opencode")
+	equalLines(t, "remove", plugin.RemoveCommands(), []string{
+		"opencode plugin remove " + openCodeTarget("hep", currentRepo),
+	})
+
+	kept, err := plugin.Remove(func(gateway.PluginCommand) error {
+		for path, content := range list(own) {
+			writeHome(t, home, path, content)
+		}
+
+		return nil
+	})
+	if !kept || err != nil {
+		t.Errorf("kept %v, %v", kept, err)
+	}
+}
+
+// Catches hep taking another environment's plugin out of Pi, which has one per
+// repository, without saying so.
+func TestPluginReplacesInPi(t *testing.T) {
+	t.Parallel()
+
+	for _, c := range []struct{ has, installs, replaces string }{
+		{"prod", "qa", "its hepos plugin for prod"}, {"qa", "prod", "its hepos plugin for qa"}, {"qa", "qa", ""},
+	} {
+		home := pluginHome(t, pluginTools(c.has)["pi"].files("", "0.11.3", currentRepo))
+		if got := pluginFor(t, nil, home, c.installs, "pi").Status(); got.Replaces != c.replaces || !got.Known {
+			t.Errorf("%s over %s: %+v", c.installs, c.has, got)
+		}
+	}
 }

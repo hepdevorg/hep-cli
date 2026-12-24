@@ -177,13 +177,17 @@ func (c *brainCommands) installAccess(cmd *cobra.Command, flags brainAccessFlags
 			}
 		}
 
+		if err = run.service.SetBrainAsks(run.profile, false); err != nil {
+			return err
+		}
+
 		return run.printBrainAccessDone(report, "Nothing to change.")
 	}
 
 	if !flags.yes {
 		if !asks {
 			return exit.New(exit.Usage, "this changes what Claude Code may do without asking; review the rules with "+
-				"--dry-run, then add --yes")
+				"--dry-run, and add --yes after the person agreed")
 		}
 
 		ok, err := run.confirm(ctx, "Change these permissions?")
@@ -197,6 +201,10 @@ func (c *brainCommands) installAccess(cmd *cobra.Command, flags brainAccessFlags
 	}
 
 	if err = run.service.Apply(plan); err != nil {
+		return err
+	}
+
+	if err = run.service.SetBrainAsks(run.profile, false); err != nil {
 		return err
 	}
 
@@ -384,6 +392,10 @@ func (r *gatewayRun) uninstallBrainAccess(ctx context.Context, flags brainAccess
 	}
 
 	if len(plan.Plans) == 0 {
+		if err = r.service.SetBrainAsks(r.profile, true); err != nil {
+			return err
+		}
+
 		return r.printBrainAccessDone(report, "hep added no Brain permissions for --env "+r.profile.Name+".")
 	}
 
@@ -404,6 +416,10 @@ func (r *gatewayRun) uninstallBrainAccess(ctx context.Context, flags brainAccess
 		return err
 	}
 
+	if err = r.service.SetBrainAsks(r.profile, true); err != nil {
+		return err
+	}
+
 	r.printKept(plan.Plans)
 
 	if report, err = r.brainAccess(); err != nil {
@@ -419,12 +435,17 @@ func (r *gatewayRun) uninstallBrainAccess(ctx context.Context, flags brainAccess
 
 // missingBrainRules reports whether Claude Code is among tools, gets the plugin
 // and asks before it uses one of Brain's read tools. Rules the person decided on
-// (a deny or ask rule, or one of hep's they removed) are not missing.
+// (a deny or ask rule, one of hep's they removed, `hep brain reads ask`) are not
+// missing.
 func (s *setup) missingBrainRules(tools []*tool) (bool, error) {
 	if !slices.ContainsFunc(tools, func(t *tool) bool {
 		return t.ID == claudeCode && t.plugin != nil && t.err == nil
 	}) {
 		return false, nil
+	}
+
+	if asks, err := s.service.BrainAsks(s.profile); err != nil || asks {
+		return false, err
 	}
 
 	report, err := s.brainAccess()
@@ -503,9 +524,18 @@ func brainAccessStatus(_ context.Context, env *Env, cmd *cobra.Command, envName 
 		report.Error = err.Error()
 	}
 
+	asks, asksErr := run.service.BrainAsks(run.profile)
+	if asksErr != nil {
+		return nil, nil, asksErr
+	}
+
 	return report, func() {
 		state := "asks before it reads Brain; `hep install --env " + report.Env + "` in a terminal lets it read " +
 			"without asking"
+		if asks {
+			state = "asks before it reads Brain, as you chose; `hep brain reads allow --harness " + claudeCode + " --env " +
+				report.Env + "` lets it read without asking"
+		}
 
 		switch {
 		case report.Error != "":

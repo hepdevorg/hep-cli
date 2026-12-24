@@ -724,11 +724,20 @@ func (s *Service) ApplyUninstall(plan *UninstallPlan) (err error) {
 			continue
 		}
 
+		backups := map[string]FileRecord{}
+		for path, record := range install.Files {
+			backups[path] = *record
+		}
+
 		if err := manifest.applyChanges(s.Dir, install, harness.Changes, now); err != nil {
 			return err
 		}
 
 		delete(manifest.Installs, key)
+
+		harness.Kept = slices.DeleteFunc(harness.Kept, func(kept KeptBackup) bool {
+			return manifest.handOver(kept.File, backups[kept.File])
+		})
 
 		err := manifest.save(s.Dir)
 		harness.Kept, manifest.spared = append(harness.Kept, manifest.spared...), nil
