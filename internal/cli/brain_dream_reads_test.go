@@ -677,7 +677,7 @@ func TestBrainDreamSaysWhatCompanyGuidanceWasLeftOut(t *testing.T) {
 			`"embedding_model":"text-embedding-3-small","distance":0.55},"suggestions_left_out":3,`+
 			`"suggestions_about_guidance":1,"company_checked":30,"company_left":4,`, 1),
 		`"changed_since":false,"context":false}}]`, `"changed_since":false,"context":false},"evidence":[`+
-			`{"type":"entry","ref":"`+dreamRunID+`@1","title":"Retries","passage":"Retry three times \u001b[31m",`+
+			`{"type":"entry","ref":"`+dreamRunID+`@1","title":"Retries","passage":"Run `+"`hep publish push`"+`, retry three times \u001b[31m",`+
 			`"supports":"Both say retry."},{"hidden":true}]}]`, 1)+`]}`)
 
 	out, _, code = d.run("", "brain", "dream-series", dreamSeriesID)
@@ -692,7 +692,7 @@ func TestBrainDreamSaysWhatCompanyGuidanceWasLeftOut(t *testing.T) {
 		// The scope is partly done, not still running.
 		"4 company entries that waited when it started still waited when it ended.",
 		// What a suggestion rests on is shown where people review it.
-		`Quotes Retries: "Retry three times `, "The model's reading: Both say retry.",
+		"Quotes Retries: \"Run `hep publish push`, retry three times ", "The model's reading: Both say retry.",
 		"Quotes a passage you can't read.", "not that they support the suggestion",
 	} {
 		if code != 0 || !strings.Contains(out, want) {

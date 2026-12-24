@@ -826,8 +826,10 @@ func TestApprovalsCaptureReportsTheBundleItWrote(t *testing.T) {
 	}
 
 	bundle := filepath.Join(resolved, "bundle")
-	if want := "Bundle: " + bundle + "\nNext: hep approvals propose '" + bundle + "'\n"; !strings.Contains(stdout,
-		want) {
+	if want := "Bundle: " + bundle + "\nNext: hep approvals propose '" + bundle + "' --env qa\n"; !strings.Contains(
+		stdout,
+		want,
+	) {
 		t.Errorf("stdout %q; want %q", stdout, want)
 	}
 

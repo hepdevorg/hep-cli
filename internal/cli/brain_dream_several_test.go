@@ -247,7 +247,7 @@ func TestBrainDreamSaysWhatEachScopeDid(t *testing.T) {
 			"7 calls; starting it allows them.",
 		"/projects/billing: no run on this model takes it: tiny/model answered at most 1 entry at once; it can't " +
 			"take two entries at once. Another model may.",
-		"`hep brain dream-run --level LEVEL`",
+		"`hep brain dream-run --level LEVEL --env qa`",
 	} {
 		if code != 0 || !strings.Contains(out, want) {
 			t.Errorf("estimate lacks %q (%d):\n%s", want, code, out)
@@ -256,7 +256,8 @@ func TestBrainDreamSaysWhatEachScopeDid(t *testing.T) {
 
 	// The queue says where a run is in progress.
 	out, _, code = d.run("", "brain", "dream-queue")
-	if code != 0 || !strings.Contains(out, "A run is in progress here: `hep brain dream-series "+dreamSeriesID+"`") {
+	if code != 0 ||
+		!strings.Contains(out, "A run is in progress here: `hep brain dream-series "+dreamSeriesID+" --env qa`") {
 		t.Fatalf("queue = %d:\n%s", code, out)
 	}
 

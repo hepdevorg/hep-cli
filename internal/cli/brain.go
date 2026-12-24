@@ -123,7 +123,7 @@ func printBrainChange(cmd *cobra.Command, changed bool, yes, no string) error {
 		message = yes
 	}
 
-	_, err := fmt.Fprintln(cmd.OutOrStdout(), message)
+	_, err := fmt.Fprintln(cmd.OutOrStdout(), commandHints(cmd, message))
 
 	return err
 }
@@ -308,6 +308,16 @@ func brainBearerRequest[T any](ctx context.Context, run *brainRun, op func(strin
 	}
 }
 
+// brainNamedFields names the fields Brain's refusal is about, such as a
+// frontmatter key that is missing or wrong.
+func brainNamedFields(problem *brainclient.Problem) string {
+	if len(problem.Fields) == 0 {
+		return ""
+	}
+
+	return "; Brain names " + strings.Join(problem.Fields, ", ")
+}
+
 func brainError(err error, envName string) error {
 	var problem *brainclient.Problem
 	if !errors.As(err, &problem) {
@@ -386,9 +396,11 @@ func brainError(err error, envName string) error {
 			return exit.New(exit.Conflict, "Brain already used this idempotency key for a different request")
 		}
 
-		return exit.New(exit.Usage, "Brain refused the Markdown document; check its frontmatter and path")
+		return exit.New(exit.Usage, "Brain refused the Markdown document; check its frontmatter and path"+
+			brainNamedFields(problem))
 	case http.StatusBadRequest, http.StatusUnsupportedMediaType:
-		return exit.New(exit.Usage, "Brain refused the vault path or Markdown document; check the path and frontmatter")
+		return exit.New(exit.Usage, "Brain refused the vault path or Markdown document; check the path and "+
+			"frontmatter"+brainNamedFields(problem))
 	case http.StatusRequestEntityTooLarge:
 		return exit.New(exit.Usage, "Brain Markdown exceeds the 1 MiB request limit")
 	default:

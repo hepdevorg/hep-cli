@@ -515,12 +515,14 @@ func (c *brainCommands) dreamQueueCommand() *cobra.Command {
 				return printJSON(cmd, raw)
 			}
 
-			return printDreamQueue(cmd.OutOrStdout(), queue)
+			return printDreamQueue(cmd, queue)
 		},
 	}
 }
 
-func printDreamQueue(w io.Writer, queue *dreamQueue) error {
+func printDreamQueue(cmd *cobra.Command, queue *dreamQueue) error {
+	w := cmd.OutOrStdout()
+
 	switch {
 	case len(queue.Scopes) == 0:
 		fmt.Fprintln(w, "No scope you can read has dreaming on.")
@@ -531,7 +533,8 @@ func printDreamQueue(w io.Writer, queue *dreamQueue) error {
 	}
 
 	if queue.RunningSeriesID != nil {
-		fmt.Fprintf(w, "A run is in progress: `hep brain dream-series %s`.\n", terminalText(*queue.RunningSeriesID))
+		fmt.Fprintf(w, "A run is in progress: `%s`.\n",
+			commandHint(cmd, "hep brain dream-series "+terminalText(*queue.RunningSeriesID)))
 	}
 
 	for i := range queue.Scopes {
@@ -566,7 +569,7 @@ func printDreamQueue(w io.Writer, queue *dreamQueue) error {
 		fmt.Fprintf(w, "  Last checked: %s\n", last)
 
 		if id := scope.RunningSeriesID; id != nil && brainclient.ValidID(*id) {
-			fmt.Fprintf(w, "  A run is in progress here: `hep brain dream-series %s`\n", *id)
+			fmt.Fprintf(w, "  A run is in progress here: `%s`\n", commandHint(cmd, "hep brain dream-series "+*id))
 		}
 	}
 
@@ -811,7 +814,7 @@ func (c *brainCommands) dreamEstimateCommand() *cobra.Command {
 				return err
 			}
 
-			return printDreamEstimate(cmd.OutOrStdout(), estimate, queue, request, level)
+			return printDreamEstimate(cmd, estimate, queue, request, level)
 		},
 	}
 	flags := cmd.Flags()
@@ -841,8 +844,10 @@ func printNothingQueued(cmd *cobra.Command, scope string) error {
 }
 
 func printDreamEstimate(
-	w io.Writer, estimate *dreamEstimate, queue *dreamQueue, request dreamEstimateRequest, only string,
+	cmd *cobra.Command, estimate *dreamEstimate, queue *dreamQueue, request dreamEstimateRequest, only string,
 ) error {
+	w := cmd.OutOrStdout()
+
 	what := "What a run would check in the scopes you can read"
 	if request.Scope != "" {
 		what = "What a run would check in " + request.Scope
@@ -941,8 +946,8 @@ func printDreamEstimate(
 		start = "hep brain dream-run --scope " + request.Scope + " --level " + level
 	}
 
-	_, err := fmt.Fprintf(w, "\nReading the estimate spends nothing. To start a run on your own connection: "+
-		"`%s`.\n", start)
+	_, err := fmt.Fprintln(w, "\nReading the estimate spends nothing. To start a run on your own connection: "+
+		commandHints(cmd, "`"+start+"`")+".")
 
 	return err
 }

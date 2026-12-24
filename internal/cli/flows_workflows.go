@@ -254,7 +254,7 @@ func (f flowsCommands) promote() *cobra.Command {
 
 				return &apiFailure{
 					code: exit.Blocked, problem: "test_required", next: test,
-					message: "v" + strconv.Itoa(number) + " has no passing test run. Test it first: " + test +
+					message: "v" + strconv.Itoa(number) + " has no passing test run. Test it first: `" + test + "`" +
 						"\n(Owners and admins can promote without one: --override-reason \"…\")",
 				}
 			}
