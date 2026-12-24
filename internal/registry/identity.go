@@ -102,6 +102,8 @@ func (c IdentityCheck) sentence(repo, kind, name string) string {
 			reasonText(c.Publisher.Owner) + "."
 	case c.Code == "rejected_author":
 		return "according to hepos's administrators, the owner's account isn't who it says."
+	case c.Code == "unmerged_source":
+		return "it comes from a pull request, not from a branch of the repository: its owner may never have accepted it."
 	case c.Code == "repository_replaced":
 		return "this address now leads to a different repository than the one your workspace approved before."
 	case c.Code == "disposable_source" && c.Host != "":

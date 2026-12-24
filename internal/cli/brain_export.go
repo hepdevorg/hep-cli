@@ -38,7 +38,7 @@ func (c *brainCommands) exports() *cobra.Command {
 	cmd := &cobra.Command{
 		Use: "export", Short: "Export readable vault notes without exposing restricted links", Args: noArgs,
 		Long: "Export readable vault notes without exposing restricted links. Each path exports the entry in " +
-			"force, or the newest provisional entry when none is; proposed changes are left out and counted on " +
+			"force, or the current provisional entry when none is; proposed changes are left out and counted on " +
 			"stderr. JSONL reaches stdout only once the export is complete, and Markdown directories are removed " +
 			"when it fails, so a failed export leaves no output.",
 		RunE: func(cmd *cobra.Command, _ []string) error {
@@ -192,7 +192,7 @@ func noteBrainProposals(cmd *cobra.Command, proposed int) {
 	}
 
 	fmt.Fprintf(cmd.ErrOrStderr(), "Left out %d proposed %s: each path exports the entry in force, or the "+
-		"newest provisional entry when none is.\n", proposed, noun)
+		"current provisional entry when none is.\n", proposed, noun)
 }
 
 // errBrainExport names why Brain's answer can't be exported.
@@ -203,7 +203,7 @@ func errBrainExport(why string) error {
 // walkBrainExport emits each readable path's entry once and returns how many
 // other entries (proposed changes) shared a path. An entry and its proposed
 // changes share a name in a folder listing; the path itself answers with the
-// entry that governs it: the one in force, or the newest provisional one.
+// entry that governs it: the one in force, or the current provisional one.
 func walkBrainExport(
 	cmd *cobra.Command, run *brainRun, scope string, emit func(brainExportItem) error,
 ) (int, error) {

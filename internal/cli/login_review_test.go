@@ -71,11 +71,13 @@ func TestHepmConcurrentRefusalsRenewOnce(t *testing.T) {
 	f.mustRun("", "install", "hepm", "--yes", "--harness", "omp")
 
 	var (
-		first   atomic.Pointer[string]
-		refused atomic.Int64
+		first            atomic.Pointer[string]
+		arrived, refused atomic.Int64
 	)
 
-	replaced := make(chan struct{})
+	// both closes when the second request arrives with the first token, replaced when the
+	// replacement token does.
+	both, replaced := make(chan struct{}), make(chan struct{})
 
 	var closed atomic.Bool
 
@@ -90,14 +92,26 @@ func TestHepmConcurrentRefusalsRenewOnce(t *testing.T) {
 			return false
 		}
 
-		// The second refusal of the first token waits until the replacement was sent.
-		if refused.Add(1) == 2 {
+		// Requests run concurrently. The first refusal waits until the second request also
+		// sent the first token, so the first can't renew before the second starts; the
+		// second refusal waits until the replacement was sent.
+		wait := func(ready <-chan struct{}, what string) {
 			select {
-			case <-replaced:
+			case <-ready:
 			case <-time.After(5 * time.Second):
-				t.Error("the replacement token never arrived")
+				t.Error(what)
 			}
 		}
+
+		switch arrived.Add(1) {
+		case 1:
+			wait(both, "the second request never sent the first token")
+		case 2:
+			close(both)
+			wait(replaced, "the replacement token never arrived")
+		}
+
+		refused.Add(1)
 
 		return true
 	}).URL
