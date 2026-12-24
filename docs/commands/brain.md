@@ -416,11 +416,20 @@ A started run is reported by its operation ID (`operation_id` with `--json`),
 with the `dream-history` and `dream-stop` commands to use in the same
 environment; Brain gives the run its own `run_id` once it starts.
 
-`hep brain dream-stop RUN --scope SCOPE` withdraws the permission of a queued
-or running run you started (`RUN` is the operation ID `dream-run` printed, or
-the `run_id` from `dream-history`). Brain then makes no further calls and
-publishes nothing from it; a call already in progress may still finish and be
-billed by your provider.
+`hep brain dream-stop RUN --scope SCOPE` stops a queued or running run you
+started (`RUN` is the operation ID `dream-run` printed, or the `run_id` from
+`dream-history`). Brain makes no further calls; a call already sent is paid
+for, so it finishes, and its suggestions are published unless something changed
+meanwhile, such as the entries or the scope's settings. hep says whether the run
+stopped, is stopping (a call in flight finishes first) or had already ended.
+
+`hep brain dream-stop RUN --scope SCOPE --withdraw` withdraws your permission
+for the run at hepos Accounts instead: Brain publishes nothing more from it,
+though a call already in progress may still finish and be billed by your
+provider. When Brain can't stop the run (a Brain from before stopping, a stopped
+Brain, or a run Brain's history doesn't list and Brain may never have
+received), nothing is stopped: in a terminal hep offers withdrawing instead, and
+in a script it exits 6 with the `--withdraw` command.
 Only the person who started a run can stop it, with their own sign-in; it asks
 for confirmation unless `--yes`. Pausing or turning off dreaming for the scope
 also stops a run from publishing.

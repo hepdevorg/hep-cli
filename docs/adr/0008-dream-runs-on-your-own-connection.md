@@ -59,11 +59,18 @@ key to do it unnoticed.
    Gateway reads (connections, models, BYOK plan, credits) use the `hepg-byok` token, which hep's
    client may hold; it never holds `hepg-control`.
 
-6. **Stopping is revoking.** `hep brain dream-stop RUN --scope SCOPE` finds the run in the scope's
-   history by `run_id` or `operation_id`, and otherwise by the `grant_id` of the person's own grant
-   for that operation, requires that it is a personal run started by the signed-in person, confirms
-   (or `--yes`) and revokes its grant; a run that already ended is reported as such. Keys cannot
-   stop runs. Brain has no stop route, so `hep brain api` gains no route for run grants.
+6. **Stopping keeps what was paid for; withdrawing is its own choice.** `hep brain dream-stop RUN
+   --scope SCOPE` finds the run in the scope's history by `run_id` or `operation_id`, and otherwise
+   by the `grant_id` of the person's own grant for that operation, and requires that it is a
+   personal run started by the signed-in person. It confirms (or `--yes`) and sends Brain's
+   `POST /v1/dream-stop` (brains#86): no further call, and a call already sent finishes and
+   publishes unless something changed meanwhile. `--withdraw` revokes the run's grant instead, so
+   Brain publishes nothing more. hep never withdraws unasked: when Brain can't stop the run (a Brain
+   from before `dream-stop`, a stopped Brain, or a run only the grant knows), hep says nothing was
+   stopped and offers withdrawing in a terminal, or exits 6 naming `--withdraw` in a script. A run
+   that already ended is reported as such. Keys cannot stop runs. `hep brain api` allows
+   `POST /v1/dream-stop` and no run grant route. (Amended for brains#86; at first, stopping was
+   revoking.)
 
 7. **A run is named by its operation ID until Brain starts it.** Brain gives a claimed run its own
    `run_id`, so `dream-run` reports `operation_id`, and the commands it prints name the
