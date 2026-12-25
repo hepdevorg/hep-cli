@@ -13,11 +13,13 @@ import (
 	"net/url"
 	"os"
 	"path/filepath"
+	"reflect"
 	"slices"
 	"strings"
 	"time"
 
 	"github.com/bytedance/sonic"
+	"github.com/pelletier/go-toml/v2"
 	"golang.org/x/mod/semver"
 
 	"github.com/hepdevorg/hep-cli/internal/config"
@@ -458,7 +460,39 @@ func (p *Plugin) Remove(run func(PluginCommand) error, marketplace bool) (kept b
 			p.detected.Name+" yourself")
 	}
 
-	return state.installed, nil
+	if p.detected.ID == "grok" && !state.installed {
+		err = p.forgetGrok()
+	}
+
+	return state.installed, err
+}
+
+// RemoveChanges are the edits of the tool's files that Remove makes itself in the
+// present state, besides those of the tool's commands. They are for showing.
+func (p *Plugin) RemoveChanges() ([]*Change, error) {
+	state, err := p.read()
+	if err != nil {
+		return nil, p.unreadable(err)
+	}
+
+	if p.detected.ID != "grok" || state.own {
+		return nil, nil
+	}
+
+	path, before, mode, err := p.grokFile()
+	if err != nil {
+		return nil, err
+	}
+
+	after := p.withoutGrokName(before)
+	if bytes.Equal(after, before) {
+		return nil, nil
+	}
+
+	return []*Change{{
+		Path: path, Before: before, After: after, Mode: mode, Existed: true,
+		values: []ValueRecord{{Kind: KindTOMLTable, Path: []string{grokPlugins, grokEnabled}}},
+	}}, nil
 }
 
 func (p *Plugin) unreadable(err error) error {
@@ -466,8 +500,17 @@ func (p *Plugin) unreadable(err error) error {
 }
 
 // run calls run for each command until one fails, and keeps the links to
-// OpenCode's configuration files.
+// OpenCode's configuration files and the person's text in Grok Build's.
 func (p *Plugin) run(commands []PluginCommand, run func(PluginCommand) error) (resultErr error) {
+	if p.detected.ID == "grok" && len(commands) > 0 {
+		restore, err := p.keepGrokText()
+		if err != nil {
+			return err
+		}
+
+		defer func() { resultErr = errors.Join(resultErr, restore()) }()
+	}
+
 	if p.detected.ID == "opencode" {
 		files, err := p.openCodeFiles()
 		if err != nil {
@@ -1833,7 +1876,7 @@ func readGrokPlugin(p *Plugin) (pluginState, error) {
 
 	var off []string
 
-	raw, found, err := edit.TOMLGetTable(content, "plugins", "disabled")
+	raw, found, err := edit.TOMLGetTable(content, grokPlugins, grokDisabled)
 	if err != nil || found && sonic.ConfigStd.Unmarshal(raw, &off) != nil {
 		return state, errPluginFormat(path)
 	}
@@ -1872,4 +1915,154 @@ func removeGrokPlugin(_ *Plugin, state pluginState) []PluginCommand {
 	}
 
 	return commands
+}
+
+// The lists of plugins in Grok's config.toml: `plugin install` adds to the
+// enabled ones, and `plugin enable` moves one there from the disabled ones.
+const (
+	grokPlugins  = "plugins"
+	grokEnabled  = "enabled"
+	grokDisabled = "disabled"
+)
+
+// grokFile reads Grok's config.toml.
+func (p *Plugin) grokFile() (path string, content []byte, mode fs.FileMode, err error) {
+	dir, err := grokHome(p.source, p.home)
+	if err != nil {
+		return "", nil, 0, err
+	}
+
+	path = filepath.Join(dir, "config.toml")
+	content, _, mode, err = readFile(path)
+
+	return path, content, mode, err
+}
+
+// keepGrokText returns what puts the person's text back into config.toml: Grok
+// writes the whole file anew to change its lists of plugins, and drops the
+// comments. Where hep cannot make the same change to the text, what Grok wrote
+// stays.
+func (p *Plugin) keepGrokText() (restore func() error, err error) {
+	path, before, _, err := p.grokFile()
+	if err != nil {
+		return nil, err
+	}
+
+	return func() error {
+		return editSettings(path, func(now []byte) ([]byte, error) {
+			if kept, ok := withGrokLists(before, now); ok {
+				return kept, nil
+			}
+
+			return now, nil
+		})
+	}, nil
+}
+
+// withGrokLists is text with the lists of plugins of now; false when that is not
+// all that differs.
+func withGrokLists(text, now []byte) ([]byte, bool) {
+	if len(bytes.TrimSpace(text)) == 0 {
+		return nil, false
+	}
+
+	for _, key := range []string{grokEnabled, grokDisabled} {
+		had, err := grokList(text, key)
+		if err != nil {
+			return nil, false
+		}
+
+		has, err := grokList(now, key)
+		if err != nil {
+			return nil, false
+		}
+
+		for _, name := range has {
+			if text, err = edit.TOMLStringAdd(text, name, key, grokPlugins); err != nil {
+				return nil, false
+			}
+		}
+
+		for _, name := range had {
+			if slices.Contains(has, name) {
+				continue
+			}
+
+			if text, err = edit.TOMLStringRemove(text, name, key, grokPlugins); err != nil {
+				return nil, false
+			}
+		}
+	}
+
+	return text, sameGrokConfig(text, now)
+}
+
+func grokList(content []byte, key string) ([]string, error) {
+	var names []string
+
+	raw, found, err := edit.TOMLGetTable(content, grokPlugins, key)
+	if err == nil && found {
+		err = sonic.ConfigStd.Unmarshal(raw, &names)
+	}
+
+	return names, err
+}
+
+// sameGrokConfig reports whether a and b say the same to Grok, to which an empty
+// list of plugins is none.
+func sameGrokConfig(a, b []byte) bool {
+	var configs [2]map[string]any
+
+	for i, content := range [][]byte{a, b} {
+		if toml.Unmarshal(content, &configs[i]) != nil {
+			return false
+		}
+
+		plugins, ok := configs[i][grokPlugins].(map[string]any)
+		if !ok {
+			continue
+		}
+
+		maps.DeleteFunc(plugins, func(key string, value any) bool {
+			names, ok := value.([]any)
+
+			return ok && len(names) == 0 && (key == grokEnabled || key == grokDisabled)
+		})
+
+		if len(plugins) == 0 {
+			delete(configs[i], grokPlugins)
+		}
+	}
+
+	return reflect.DeepEqual(configs[0], configs[1])
+}
+
+// forgetGrok takes the plugin's name out of the enabled ones, where Grok leaves
+// it, and the file with it when that was all.
+func (p *Plugin) forgetGrok() error {
+	path, before, _, err := p.grokFile()
+	if err != nil {
+		return err
+	}
+
+	after := p.withoutGrokName(before)
+	if bytes.Equal(after, before) {
+		return nil
+	}
+
+	if info, err := os.Lstat(path); err == nil && info.Mode().IsRegular() && len(bytes.TrimSpace(after)) == 0 {
+		return removeFile(path)
+	}
+
+	return editSettings(path, func(now []byte) ([]byte, error) { return p.withoutGrokName(now), nil })
+}
+
+// withoutGrokName is content as it is where hep cannot edit it: the name of a
+// plugin that is gone does nothing.
+func (p *Plugin) withoutGrokName(content []byte) []byte {
+	if after, err := edit.TOMLStringRemove(content, p.name, grokEnabled, grokPlugins); err == nil {
+		return after
+	}
+
+	return content
 }

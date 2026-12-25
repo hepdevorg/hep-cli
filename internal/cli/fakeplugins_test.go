@@ -419,28 +419,50 @@ func (f *fixture) actGrokPlugin(args []string) {
 		f.putPackage(filepath.Join(copied(name), subdir), "plugin.json")
 
 		f.editJSON(registry, map[string]any{
-			"kind":    map[string]any{"type": "Git", "url": "https://github.com/" + repo, "subdir": subdir},
-			"path":    f.path(copied(name)),
-			"plugins": map[string]any{name: map[string]any{"subdir": subdir, "version": cmp.Or(f.pluginVersion, fakeVersion)}},
+			"kind": map[string]any{"type": "Git", "url": "https://github.com/" + repo, "subdir": subdir},
+			"path": f.path(copied(name)),
+			"plugins": map[string]any{
+				name: map[string]any{"subdir": subdir, "version": cmp.Or(f.pluginVersion, fakeVersion)},
+			},
 		}, "repos", name+"-c4c275f4")
 
-		file, config := filepath.Join(home, "config.toml"), map[string]any{}
-		if f.exists(file) {
-			if err := toml.Unmarshal([]byte(f.read(file)), &config); err != nil {
-				f.t.Fatal(err)
+		f.grokWrites(func(config map[string]any) {
+			lists, _ := config["plugins"].(map[string]any) //nolint:errcheck // Without one there are none.
+			if lists == nil {
+				lists = map[string]any{}
 			}
-		}
 
-		config["plugins"] = map[string]any{"enabled": []string{name}}
+			enabled, _ := lists["enabled"].([]any) //nolint:errcheck // Without one there are none.
+			if !slices.Contains(enabled, any(name)) {
+				lists["enabled"] = append(enabled, name)
+			}
 
-		body, err := toml.Marshal(config)
-		if err != nil {
-			f.t.Fatal(err)
-		}
-
-		// Unlike this package, Grok writes no header for a table with tables alone.
-		f.write(file, regexp.MustCompile(`(?m)^\[\w+\]\n+(\[)`).ReplaceAllString(string(body), "$1"))
+			config["plugins"] = lists
+		})
 	default:
 		f.t.Fatalf("grok %q", args)
 	}
+}
+
+// grokWrites is Grok changing its configuration: it writes the whole file anew,
+// without the comments and in its own layout.
+func (f *fixture) grokWrites(change func(config map[string]any)) {
+	f.t.Helper()
+
+	file, config := filepath.Join(f.toolDir("GROK_HOME", ".grok"), "config.toml"), map[string]any{}
+	if f.exists(file) {
+		if err := toml.Unmarshal([]byte(f.read(file)), &config); err != nil {
+			f.t.Fatal(err)
+		}
+	}
+
+	change(config)
+
+	body, err := toml.Marshal(config)
+	if err != nil {
+		f.t.Fatal(err)
+	}
+
+	// Unlike this package, Grok writes no header for a table with tables alone.
+	f.write(file, regexp.MustCompile(`(?m)^\[\w+\]\n+(\[)`).ReplaceAllString(string(body), "$1"))
 }

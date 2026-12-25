@@ -233,6 +233,68 @@ func TestTOMLDeleteTableKey(t *testing.T) {
 	}
 }
 
+// TestTOMLStrings: a string comes into an array and goes out of it again, and every
+// other byte stays.
+func TestTOMLStrings(t *testing.T) {
+	t.Parallel()
+
+	for _, tt := range []struct{ name, src, want string }{
+		{"empty file", "", "[plugins]\nenabled = [\"hep\"]\n"},
+		{"no table", "# mine\nx = 1 # keep\n", "# mine\nx = 1 # keep\n\n[plugins]\nenabled = [\"hep\"]\n"},
+		{"no final newline", "x = 1", "x = 1\n\n[plugins]\nenabled = [\"hep\"]"},
+		{
+			"no array", "[plugins] # a\npaths = [\"p\"] # b\n\n[ui]\nx = 1\n",
+			"[plugins] # a\npaths = [\"p\"] # b\nenabled = [\"hep\"]\n\n[ui]\nx = 1\n",
+		},
+		{"beside others", "[plugins]\nenabled = ['a', \"b\\\"#\"] # mine\n", "[plugins]\nenabled = ['a', \"b\\\"#\", \"hep\"] # mine\n"},
+		{
+			"on lines", "[plugins]\nenabled = [\n  \"a\", # one\n  \"b\", # two\n]\n",
+			"[plugins]\nenabled = [\n  \"a\", # one\n  \"b\", \"hep\", # two\n]\n",
+		},
+		{"crlf", "[plugins]\r\nenabled = [\"a\"]\r\n", "[plugins]\r\nenabled = [\"a\", \"hep\"]\r\n"},
+	} {
+		out, err := edit.TOMLStringAdd([]byte(tt.src), "hep", "enabled", "plugins")
+		if err != nil || string(out) != tt.want {
+			t.Errorf("%s: add = %v\n got %q\nwant %q", tt.name, err, out, tt.want)
+
+			continue
+		}
+
+		if again, err := edit.TOMLStringAdd(out, "hep", "enabled", "plugins"); err != nil || string(again) != tt.want {
+			t.Errorf("%s: added twice: %q, %v", tt.name, again, err)
+		}
+
+		if back, err := edit.TOMLStringRemove(out, "hep", "enabled", "plugins"); err != nil || string(back) != tt.src {
+			t.Errorf("%s: remove = %v\n got %q\nwant %q", tt.name, err, back, tt.src)
+		}
+	}
+
+	for src, want := range map[string]string{
+		"[plugins]\nenabled = []\n":                      "[plugins]\nenabled = []\n",
+		"[plugins]\nenabled = [\"hep\", \"a\"]\n":        "[plugins]\nenabled = [\"a\"]\n",
+		"[plugins]\nenabled = [\"a\", \"hep\", \"b\"]\n": "[plugins]\nenabled = [\"a\", \"b\"]\n",
+	} {
+		if got, err := edit.TOMLStringRemove(
+			[]byte(src),
+			"hep",
+			"enabled",
+			"plugins",
+		); err != nil ||
+			string(got) != want {
+			t.Errorf("%q: remove = %q, %v", src, got, err)
+		}
+	}
+
+	for _, src := range []string{
+		"plugins.enabled = [\"hep\"]\n", "plugins = { enabled = [\"hep\"] }\n", "[plugins]\nenabled = [\"hep\", 1]\n",
+		"[plugins]\nenabled = [\"a\", # mine\n\"hep\"]\n",
+	} {
+		if _, err := edit.TOMLStringRemove([]byte(src), "hep", "enabled", "plugins"); !errors.Is(err, edit.ErrLayout) {
+			t.Errorf("%q: %v, want ErrLayout", src, err)
+		}
+	}
+}
+
 func TestTOMLTableLayoutErrors(t *testing.T) {
 	t.Parallel()
 

@@ -459,10 +459,11 @@ follows the workspace selected in hep; refresh the models after switching it. Th
 every 6 hours, unless you changed them.
 
 **Grok writes that file anew** when it installs a plugin or saves your choice of `/model`: it drops your comments and
-changes the layout, not the values. hep keeps a backup from before its first change, and compares only values.
+changes the layout, not the values. When hep installs the plugin it puts your text back, with what Grok added; after a
+`/model` it can't. hep keeps a backup from before its first change, and compares only values.
 
 `/model` also saves your choice as the default. `hep uninstall` takes that out when it is a hepos model, and leaves any
-other. Grok itself leaves the plugin's name under `[plugins]` when hep removes the plugin; that does nothing.
+other. It also takes out the plugin's name, which Grok leaves under `[plugins]`.
 
 hep installs the plugin from the repository, not from a marketplace. **Never run `grok plugin marketplace remove hepos` if
 you also use Claude Code:** Grok shares Claude Code's marketplaces, and the plugin then no longer loads in Claude Code.

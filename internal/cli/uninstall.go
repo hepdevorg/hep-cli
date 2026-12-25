@@ -915,10 +915,12 @@ func (u *uninstallation) printDryRun(chosen []*removal) error {
 			t.removed = append(t.removed, productPart(p.Product))
 		}
 
-		commands, err := u.pluginDryRun(t)
+		commands, edits, err := u.pluginDryRun(t)
 		if err != nil {
 			errs = append(errs, err)
 		}
+
+		changes = append(changes, edits...)
 
 		if len(commands) > 0 {
 			t.removed, lines = append(t.removed, pluginPart), append(lines, commands...)
@@ -964,21 +966,24 @@ func (u *uninstallation) printDryRun(chosen []*removal) error {
 	return errors.Join(errs...)
 }
 
-// pluginDryRun is what removing the plugin would run.
-func (u *uninstallation) pluginDryRun(t *removal) ([]string, error) {
+// pluginDryRun is what removing the plugin would run and what hep would edit.
+func (u *uninstallation) pluginDryRun(t *removal) (lines []string, edits []*gateway.Change, err error) {
 	switch {
 	case len(t.packages) == 0:
-		return nil, nil
+		return nil, nil, nil
 	case t.ID == claudeCode:
-		return u.claudeDryRun(t)
+		lines, err = u.claudeDryRun(t)
+
+		return lines, nil, err
 	}
 
-	var lines []string
 	for _, command := range t.plugin.RemoveCommands(hasPackage(t.packages, gateway.PackagePluginMarketplace)) {
 		lines = append(lines, "would run: "+strings.Join(command.Args, " "))
 	}
 
-	return lines, nil
+	edits, err = t.plugin.RemoveChanges()
+
+	return lines, edits, err
 }
 
 // oneLine is err for a summary, which Execute repeats in full.

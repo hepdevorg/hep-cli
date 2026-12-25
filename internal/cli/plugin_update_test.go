@@ -18,6 +18,7 @@ var everyUpdate = []string{
 	"opencode plugin update github:hepdevorg/hep-plugins#main::path:opencode/hep-qa",
 	"pi update git:github.com/hepdevorg/hep-plugins",
 	"copilot plugin update hep-qa@hepos",
+	"grok plugin update hep-qa",
 	"agy plugin install https://github.com/hepdevorg/hep-plugins/tree/main/antigravity/hep-qa",
 	"kiro-cli powers install ",
 }
@@ -37,7 +38,7 @@ func TestInstallUpdatesThePlugin(t *testing.T) {
 		before := f.snapshot()
 
 		install := []string{"install", "--yes", "--env", env, "--omp-profile", "all"}
-		install = append(install, "--harness", "omp,claude-code,codex,opencode,pi,copilot,antigravity,kiro")
+		install = append(install, "--harness", "omp,claude-code,codex,opencode,pi,copilot,grok,antigravity,kiro")
 		f.mustRun("", install...)
 
 		settings := f.snapshot()
@@ -50,12 +51,12 @@ func TestInstallUpdatesThePlugin(t *testing.T) {
 			}
 		}
 
-		if len(report.Harnesses) != 9 || len(*f.ran) != 0 {
+		if len(report.Harnesses) != 10 || len(*f.ran) != 0 {
 			t.Errorf("%s: a dry run reports %d tools and ran %q", env, len(report.Harnesses), *f.ran)
 		}
 
 		stdout := f.mustRun("", install...)
-		if strings.Count(stdout, "updated") != 9 {
+		if strings.Count(stdout, "updated") != 10 {
 			t.Errorf("%s: the update says:\n%s", env, stdout)
 		}
 
@@ -74,7 +75,7 @@ func TestInstallUpdatesThePlugin(t *testing.T) {
 		}
 
 		*f.ran = nil
-		if stdout = f.mustRun("", install...); strings.Count(stdout, "already up to date") != 9 || len(*f.ran) != 0 {
+		if stdout = f.mustRun("", install...); strings.Count(stdout, "already up to date") != 10 || len(*f.ran) != 0 {
 			t.Errorf("%s: once updated, hep ran %q and says:\n%s", env, *f.ran, stdout)
 		}
 

@@ -56,7 +56,7 @@ func (f *fixture) grokConfig(rel string) grokConfig {
 
 // TestGrokLogin: a login install puts each model on its own wire next to the
 // person's, with hep's sign-in handed out by a command and no credential in the
-// file. Grok then writes the file anew, for the plugin: hep still finds its own
+// file. Grok then writes the file anew, to save a choice of /model: hep still finds its own
 // values, refreshes only the models, and takes all of it back.
 func TestGrokLogin(t *testing.T) {
 	t.Parallel()
@@ -73,6 +73,8 @@ func TestGrokLogin(t *testing.T) {
 	if out := f.mustRun("", "install", "--harness", "grok", "--yes"); !strings.Contains(out, "Grok Build  installed") {
 		t.Errorf("install = %q", out)
 	}
+
+	f.grokWrites(func(config map[string]any) { config["models"] = map[string]any{"default": "mine"} })
 
 	body := f.read(grokFile)
 	if !strings.Contains(body, "[[model.'hep-qa-infra/claude-opus-5.5'.reasoning_efforts]]") {
@@ -176,6 +178,68 @@ func TestGrokKeepsTheFile(t *testing.T) {
 
 	if got := f.read(grokFile); got != theirs {
 		t.Errorf("uninstall left %s", got)
+	}
+}
+
+// TestGrokFileComesBack: Grok's own plugin command writes the whole file anew and
+// leaves the plugin's name there afterwards. The person's text stays through the
+// install, and the file is as it was found after the uninstall.
+func TestGrokFileComesBack(t *testing.T) {
+	t.Parallel()
+
+	for name, theirs := range map[string]string{
+		"none":          "",
+		"with comments": "# mine\n[models]\ndefault = \"mine\" # yes\n\n[model.mine]\nmodel = \"m\"\n",
+		"with plugins":  "# mine\n[plugins]\nenabled = [\n  \"other\", # keep\n]\npaths = [\"~/p\"]\n",
+		"in braces":     "plugins = { enabled = [\"other\"] }\n",
+	} {
+		for _, models := range []bool{false, true} {
+			f := newFixture(t)
+			writeExecutable(t, f.path("bin/grok"))
+
+			if theirs != "" {
+				f.write(grokFile, theirs)
+			}
+
+			if models {
+				f.login()
+			}
+
+			before := f.snapshot()
+			install := []string{"install", "--harness", "grok", "--yes"}
+			f.mustRun("", install...)
+
+			installed := f.read(grokFile)
+			if !strings.Contains(installed, "hep-qa") ||
+				name != "in braces" && strings.Count(installed, "#") != strings.Count(theirs, "#") {
+				t.Errorf("%s: install left %s", name, installed)
+			}
+
+			if out := f.mustRun(
+				"",
+				install...); !strings.Contains(out, "already up to date") ||
+				f.read(grokFile) != installed {
+				t.Errorf("%s: second install = %q, %s", name, out, f.read(grokFile))
+			}
+
+			if name == "in braces" {
+				// Grok's own layout, where hep cannot edit the person's.
+				f.mustRun("", "uninstall", "--yes")
+
+				if got := f.read(grokFile); strings.Contains(got, "hep") || !strings.Contains(got, "other") {
+					t.Errorf("%s: uninstall left %s", name, got)
+				}
+
+				continue
+			}
+
+			if diff := f.mustRun("", "uninstall", "--yes", "--dry-run"); !strings.Contains(diff, `"hep-qa"`) {
+				t.Errorf("%s: a dry run does not show the name:\n%s", name, diff)
+			}
+
+			f.mustRun("", "uninstall", "--yes")
+			assertSame(t, before, withoutManifest(f.snapshot()), name+": uninstall")
+		}
 	}
 }
 
