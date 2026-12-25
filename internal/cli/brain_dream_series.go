@@ -75,29 +75,79 @@ type dreamSeriesScope struct {
 	// SuggestionsAboutGuidance questioned or would change company guidance,
 	// which a project's run only compares with; CompanyChecked and
 	// CompanyLeft are the company entries it compared and left waiting.
-	SuggestionsAboutGuidance int64  `json:"suggestions_about_guidance"`
-	CompanyChecked           *int64 `json:"company_checked"`
-	CompanyLeft              *int64 `json:"company_left"`
-	Suggestions              []struct {
-		RunID  string            `json:"run_id"`
-		Index  int64             `json:"index"`
-		Action string            `json:"action"`
-		Reason string            `json:"reason"`
-		Target dreamSeriesEntry  `json:"target"`
-		Other  *dreamSeriesEntry `json:"other"`
-		// Evidence is the passages it rests on (brains#98): Brain checked
-		// that the words are in the entry, not that they support it.
-		Evidence []struct {
-			Title    string `json:"title"`
-			Passage  string `json:"passage"`
-			Supports string `json:"supports"`
-			Hidden   bool   `json:"hidden"`
-		} `json:"evidence"`
-	} `json:"suggestions"`
-	Notes []struct {
+	SuggestionsAboutGuidance int64                   `json:"suggestions_about_guidance"`
+	CompanyChecked           *int64                  `json:"company_checked"`
+	CompanyLeft              *int64                  `json:"company_left"`
+	Suggestions              []dreamSeriesSuggestion `json:"suggestions"`
+	// AlreadyRaised are findings an earlier run had raised about the same
+	// two entries (brains#130): not suggestions again, nor in the count.
+	AlreadyRaised []dreamSeriesSuggestion `json:"already_raised"`
+	Notes         []struct {
 		Code  string `json:"code"`
 		Calls int64  `json:"calls"`
 	} `json:"notes"`
+}
+
+// dreamSeriesSuggestion is a suggestion of a run, or one an earlier run
+// raised (with SeriesID when that run was one of several calls).
+type dreamSeriesSuggestion struct {
+	RunID    string            `json:"run_id"`
+	Index    int64             `json:"index"`
+	SeriesID string            `json:"series_id"`
+	Action   string            `json:"action"`
+	Reason   string            `json:"reason"`
+	Target   dreamSeriesEntry  `json:"target"`
+	Other    *dreamSeriesEntry `json:"other"`
+	// Also are other ways the model put the same finding (brains#130).
+	Also []string `json:"also"`
+	// Evidence is the passages it rests on (brains#98): Brain checked
+	// that the words are in the entry, not that they support it.
+	Evidence []struct {
+		Title    string `json:"title"`
+		Passage  string `json:"passage"`
+		Supports string `json:"supports"`
+		Hidden   bool   `json:"hidden"`
+	} `json:"evidence"`
+}
+
+func (s *dreamSeriesSuggestion) about() string {
+	about := s.Target.text()
+	if s.Other != nil {
+		about += " with " + s.Other.text()
+	}
+
+	return dreamWord(dreamActions, s.Action, "change") + " " + about
+}
+
+// printReasons prints the model's reason, the other ways it put the same
+// finding, and the passages it quotes.
+func (s *dreamSeriesSuggestion) printReasons(w io.Writer) {
+	if s.Reason != "" {
+		fmt.Fprintf(w, "      The model's reason: %s\n", terminalText(s.Reason))
+	}
+
+	for _, also := range s.Also {
+		fmt.Fprintf(w, "      Also put as: %s\n", terminalText(also))
+	}
+
+	for _, piece := range s.Evidence {
+		if piece.Hidden {
+			fmt.Fprintln(w, "      Quotes a passage you can't read.")
+
+			continue
+		}
+
+		fmt.Fprintf(w, "      Quotes %s: \"%s\"\n", terminalText(piece.Title), terminalText(piece.Passage))
+
+		if piece.Supports != "" {
+			fmt.Fprintf(w, "        The model's reading: %s\n", terminalText(piece.Supports))
+		}
+	}
+
+	if len(s.Evidence) > 0 {
+		fmt.Fprintln(w, "      Brain checked that the quoted words are in the entry, not that they support "+
+			"the suggestion.")
+	}
 }
 
 // dreamSeriesEntry is an entry as a call read it.
@@ -356,6 +406,15 @@ func printDreamSeriesScope(w io.Writer, scope *dreamSeriesScope, one bool) {
 		suggestions = "1 suggestion"
 	}
 
+	// Findings raised before aren't suggestions again, so a run that found
+	// only those doesn't look as if it found nothing.
+	switch raised := len(scope.AlreadyRaised); {
+	case raised == 1:
+		suggestions += " and 1 finding raised before"
+	case raised > 1:
+		suggestions += fmt.Sprintf(" and %d findings raised before", raised)
+	}
+
 	// A level's last call may hold more than its target, so a run can check
 	// more than it planned, or fewer: planned is neither floor nor ceiling.
 	fmt.Fprintf(w, "  %s  %s: checked %s (it set out to check %s) in %s, %s\n", terminalText(scope.Scope),
@@ -428,37 +487,26 @@ func printDreamSeriesScope(w io.Writer, scope *dreamSeriesScope, one bool) {
 			dreamWord(dreamNoteCodes, note.Code, "no answer Brain could use"))
 	}
 
-	for _, suggestion := range scope.Suggestions {
-		about := suggestion.Target.text()
-		if suggestion.Other != nil {
-			about += " with " + suggestion.Other.text()
+	for i := range scope.Suggestions {
+		suggestion := &scope.Suggestions[i]
+
+		fmt.Fprintf(w, "    Suggestion %s #%d: %s\n", terminalText(suggestion.RunID), suggestion.Index,
+			suggestion.about())
+		suggestion.printReasons(w)
+	}
+
+	for i := range scope.AlreadyRaised {
+		raised := &scope.AlreadyRaised[i]
+
+		run := ""
+		if brainclient.ValidID(raised.SeriesID) {
+			run = " (run " + raised.SeriesID + ")"
 		}
 
-		fmt.Fprintf(w, "    Suggestion %s #%d: %s %s\n", terminalText(suggestion.RunID), suggestion.Index,
-			dreamWord(dreamActions, suggestion.Action, "change"), about)
-
-		if suggestion.Reason != "" {
-			fmt.Fprintf(w, "      The model's reason: %s\n", terminalText(suggestion.Reason))
-		}
-
-		for _, piece := range suggestion.Evidence {
-			if piece.Hidden {
-				fmt.Fprintln(w, "      Quotes a passage you can't read.")
-
-				continue
-			}
-
-			fmt.Fprintf(w, "      Quotes %s: \"%s\"\n", terminalText(piece.Title), terminalText(piece.Passage))
-
-			if piece.Supports != "" {
-				fmt.Fprintf(w, "        The model's reading: %s\n", terminalText(piece.Supports))
-			}
-		}
-
-		if len(suggestion.Evidence) > 0 {
-			fmt.Fprintln(w, "      Brain checked that the quoted words are in the entry, not that they support "+
-				"the suggestion.")
-		}
+		// The earlier suggestion is the one to review; this run made none.
+		fmt.Fprintf(w, "    Raised before in %s #%d%s, review that one: %s\n", terminalText(raised.RunID),
+			raised.Index, run, raised.about())
+		raised.printReasons(w)
 	}
 }
 
