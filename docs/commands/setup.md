@@ -41,11 +41,17 @@ sets up one tool after another. A tool that fails does not stop the others: hep 
 run, and exits with the first failure's code. The last lines say what is left, such as `/login` inside Pi and omp or
 `/connect` in OpenCode.
 
-**A plugin older than its newest release is an update**: hep runs the tool's own update command and checks that the
-version went up. When it did not, that tool fails, and the line names the command to run yourself. hep looks the newest
-release up as [`hep version --check`](conventions.md#update-check) does: at most once a day, for up to 3 seconds. When it
-can't, it updates a plugin older than the oldest one this hep works with. Your data and sign-ins stay, and hep
-never touches a plugin you installed from a fork or a local checkout. `--dry-run` names the commands:
+**A plugin older than its newest release is an update**: hep runs the tool's own update command, then reads which version is
+installed. One run ends at the newest release, also when a tool first installs from an older copy of the marketplace. When a
+tool still has an older one, that tool fails, and the line names the command to run yourself. Your data and sign-ins stay.
+
+hep looks the newest release up at every install, for [up to 3 seconds](conventions.md#update-check). When it can't, it
+says so and goes by the newest one it knows of and the oldest one this hep works with. When the one this hep needs is not
+published yet, it says that and sets up everything else.
+
+hep never touches a plugin you installed from a fork or a local checkout, nor one you keep at a tag or a commit
+(`@<tag>` in Pi, `#<tag>` in OpenCode, a marketplace added at one in Claude Code, Codex and Copilot CLI): it names the tag and goes on.
+`--dry-run` names the commands:
 
 | Tool | Update of `hep@hepos` (`hep-qa@hepos` on QA) |
 |---|---|

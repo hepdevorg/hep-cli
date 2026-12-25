@@ -48,9 +48,12 @@ type PluginStatus struct {
 	// from a source of the person's own (a fork, a local checkout), which hep
 	// never replaces.
 	Current bool
-	// Outdated is whether it is from ClaudeMarketplaceRepo and older than the
-	// release Want names.
+	// Outdated is whether it is from ClaudeMarketplaceRepo and an update can bring
+	// a newer one (Want).
 	Outdated bool
+	// Pin is the tag or commit the person keeps an Own plugin of
+	// ClaudeMarketplaceRepo at; "" for none.
+	Pin string
 	// Known is false when the tool's files could not be read or have a format
 	// hep does not know. That never means the plugin is absent.
 	Known bool
@@ -64,6 +67,16 @@ type PluginCommand struct {
 	Args []string
 }
 
+// CommandError is a PluginCommand that failed, with all it printed.
+type CommandError struct {
+	Err    error
+	Output string
+}
+
+func (e *CommandError) Error() string { return e.Err.Error() }
+
+func (e *CommandError) Unwrap() error { return e.Err }
+
 // Plugin is how one tool installs an environment's hepos plugin.
 type Plugin struct {
 	source config.Source
@@ -72,8 +85,10 @@ type Plugin struct {
 	// name is the plugin's own name (hep, hep-qa), and ref its git ref in Pi.
 	name, ref string
 	env       string
-	// newest is the release (vX.Y.Z) an older plugin is outdated by.
+	// newest is the newest published release hep knows of (vX.Y.Z; "" for none),
+	// and checked whether it was looked up just now.
 	newest   string
+	checked  bool
 	detected Detected
 }
 
@@ -87,9 +102,9 @@ type pluginTool struct {
 	leave func(p *Plugin) PluginCommand
 }
 
-// minPlugin is the oldest hepos plugin this hep works with. It is also the first
+// MinPlugin is the oldest hepos plugin this hep works with. It is also the first
 // whose packages tell their release in a file (pluginVersion).
-const minPlugin = "v0.12.1"
+const MinPlugin = "v0.12.1"
 
 // pluginState is what a tool's files say.
 type pluginState struct {
@@ -110,8 +125,9 @@ type pluginState struct {
 	// whether that one has a newer release.
 	current, outdated bool
 	// own is whether the plugin, or the hepos marketplace, is from a source of
-	// the person's own.
+	// the person's own, or kept at pin.
 	own bool
+	pin string
 	// marketplace is whether the tool has a hepos marketplace, moved whether
 	// it is not the former repository, and shared whether another plugin of it
 	// is installed.
@@ -143,7 +159,7 @@ func PluginFor(source config.Source, home string, profile Profile, d Detected) (
 	}
 
 	name, _, _ := strings.Cut(ClaudePlugin(profile), "@")
-	p := &Plugin{source: source, tool: tool, home: home, name: name, env: profile.Name, newest: minPlugin, detected: d}
+	p := &Plugin{source: source, tool: tool, home: home, name: name, env: profile.Name, detected: d}
 
 	if profile.Name != DefaultEnv {
 		p.ref = "pi-" + profile.Name
@@ -155,22 +171,40 @@ func PluginFor(source config.Source, home string, profile Profile, d Detected) (
 // ID is the plugin's ID in the hepos marketplace (hep@hepos, hep-qa@hepos).
 func (p *Plugin) ID() string { return p.name + "@" + ClaudeMarketplace }
 
-// Want makes a plugin older than release (vX.Y.Z; "" for unknown) outdated, and
-// any older than the oldest one this hep works with.
-func (p *Plugin) Want(release string) {
-	if semver.Compare(release, p.newest) > 0 {
-		p.newest = release
-	}
-}
+// Want makes a plugin older than release, the newest published one hep knows of
+// (vX.Y.Z; "" for none), outdated. Unless hep looked it up just now (checked),
+// there can be a newer one, so any plugin older than MinPlugin is outdated too.
+func (p *Plugin) Want(release string, checked bool) { p.newest, p.checked = release, checked }
 
-// read is the tool's state. A plugin that tells no version is older than the
-// first that does.
+// read is the tool's state. A plugin that tells no version is older than
+// MinPlugin, and can be older than the newest one.
 func (p *Plugin) read() (pluginState, error) {
 	state, err := p.tool.read(p)
-	state.outdated = state.installed && state.current && !state.own &&
-		(state.version == "" || semver.Compare("v"+state.version, p.newest) < 0)
+	state.outdated = state.installed && state.current && !state.own && (state.version == "" || p.behind(state) != "")
 
 	return state, err
+}
+
+// behind is why the installed plugin is not the newest, to follow the tool's
+// name; "" when it is, or when hep cannot know.
+func (p *Plugin) behind(state pluginState) string {
+	has, installed := state.version, "v"+state.version
+	if has == "" {
+		// Older than MinPlugin, by how much it does not tell.
+		has, installed = "one from before "+strings.TrimPrefix(MinPlugin, "v"), MinPlugin+"-0"
+	}
+
+	switch {
+	case state.version == "" && p.checked && semver.Compare(p.newest, MinPlugin) < 0:
+		return ""
+	case semver.Compare(installed, p.newest) < 0:
+		return " still has " + has + ", and " + strings.TrimPrefix(p.newest, "v") + " is out"
+	case !p.checked && semver.Compare(installed, MinPlugin) < 0:
+		return " still has " + has + "; this hep needs " + strings.TrimPrefix(MinPlugin, "v") +
+			", and could not look up whether that is out"
+	}
+
+	return ""
 }
 
 // Status reads the tool's files; it starts no program.
@@ -183,6 +217,7 @@ func (p *Plugin) Status() PluginStatus {
 	status := PluginStatus{
 		Version: state.version, Installed: state.installed, Current: state.current && !state.outdated,
 		Outdated: state.outdated, Own: state.installed && state.own, Known: true, Marketplace: state.marketplace,
+		Pin: state.pin,
 	}
 	if len(state.copies) > 1 {
 		status.Twice = strings.Join(state.copies, " and ")
@@ -301,9 +336,10 @@ func (p *Plugin) removal(state pluginState, marketplace bool) []PluginCommand {
 // Install installs the plugin, updates it, or moves it from the former
 // repository, by calling run for each of InstallCommands until one fails. It
 // does what the tools' commands leave undone (a link to opencode.json, the
-// address of Copilot CLI's marketplace, Kiro's clone), and fails when
-// the plugin is not from ClaudeMarketplaceRepo afterwards, or not newer than an
-// outdated one: some tools do nothing and exit 0.
+// address of Copilot CLI's marketplace, Kiro's clone). A tool can install from
+// an older copy of the marketplace, so hep then updates. What is installed
+// afterwards decides, not what a command said: Install fails when it is not from
+// ClaudeMarketplaceRepo or not the newest hep knows of.
 func (p *Plugin) Install(ctx context.Context, run func(PluginCommand) error) error {
 	state, err := p.read()
 	if err != nil {
@@ -314,28 +350,40 @@ func (p *Plugin) Install(ctx context.Context, run func(PluginCommand) error) err
 		return nil
 	}
 
-	if err = p.install(ctx, state, run); err != nil {
-		return err
-	}
-
-	after, err := p.read()
-
-	switch {
-	case err != nil:
-		return p.unreadable(err)
-	case state.outdated && !after.newer(state):
-		had := state.version
-		if had == "" {
-			had = "one from before " + strings.TrimPrefix(minPlugin, "v")
+	if !state.outdated {
+		if err = p.install(ctx, state, run); err != nil {
+			return err
 		}
 
-		return exit.New(exit.Failure, p.detected.Name+" still has "+had)
-	case !after.current:
+		if state, err = p.read(); err != nil {
+			return p.unreadable(err)
+		}
+	}
+
+	if !state.current {
 		return exit.New(exit.Failure, p.detected.Name+" did not install "+p.name+" from "+ClaudeMarketplaceRepo+
 			"; install it yourself: "+pluginRepoURL+"#install")
 	}
 
-	return nil
+	if !state.outdated {
+		return nil
+	}
+
+	failed := p.install(ctx, state, run)
+
+	if state, err = p.read(); err != nil {
+		return errors.Join(failed, p.unreadable(err))
+	}
+
+	if state.current && !state.outdated {
+		return nil
+	}
+
+	if behind := p.behind(state); failed == nil && behind != "" {
+		return exit.New(exit.Failure, p.detected.Name+behind)
+	}
+
+	return failed
 }
 
 // newer is whether the plugin is a later release than before.
@@ -369,7 +417,7 @@ func (p *Plugin) install(
 		return p.installPi(state, run)
 	case "opencode":
 		if state.outdated {
-			return p.updateOpenCode(ctx, state, run)
+			return p.updateOpenCode(ctx, run)
 		}
 	}
 
@@ -563,12 +611,20 @@ func pluginVersion(dir, elsewhere string) string {
 	return ""
 }
 
-// addMarketplace records the tool's hepos marketplace, added from address.
-func (state *pluginState) addMarketplace(address string) {
+// addMarketplace records the tool's hepos marketplace, added from address at ref.
+func (state *pluginState) addMarketplace(address, ref string) {
 	state.marketplace = true
 	state.moved = !fromRepo(address, claudeFormerRepo)
 	state.own = state.moved && !fromRepo(address, ClaudeMarketplaceRepo)
+
+	if state.moved && !state.own && pinned(ref) {
+		state.own, state.pin = true, ref
+	}
 }
+
+// pinned is whether ref keeps the plugin at a tag or a commit, which is the
+// person's choice, and is not a branch the plugin is published on.
+func pinned(ref string) bool { return ref != "" && ref != "main" && !strings.HasPrefix(ref, "pi-") }
 
 // settle makes an installed plugin current by its marketplace as well.
 func (state *pluginState) settle() {
@@ -635,6 +691,12 @@ func readClaudePlugin(p *Plugin) (pluginState, error) {
 
 	state.current = registration.Marketplace && !registration.Former()
 	state.own = state.current && !registration.Moved() && !currentRepo(registration.declared)
+
+	for _, source := range []map[string]any{registration.known, registration.declared} {
+		if ref, ok := source["ref"].(string); ok && pinned(ref) && state.current {
+			state.own, state.pin = true, ref
+		}
+	}
 
 	dir, err := claudeConfigDir(p.source, p.home)
 	if err != nil {
@@ -720,7 +782,7 @@ func readOMPPlugin(p *Plugin) (pluginState, error) {
 
 	for _, marketplace := range marketplaces {
 		if marketplace.Name == ClaudeMarketplace {
-			state.addMarketplace(marketplace.Source)
+			state.addMarketplace(marketplace.Source, "")
 		}
 	}
 
@@ -842,6 +904,7 @@ func readCodexPlugin(p *Plugin) (pluginState, error) {
 
 	var marketplace struct {
 		Source string `json:"source"`
+		Ref    string `json:"ref"`
 	}
 
 	raw, found, err := edit.TOMLGetTable(content, "marketplaces", ClaudeMarketplace)
@@ -850,7 +913,7 @@ func readCodexPlugin(p *Plugin) (pluginState, error) {
 	}
 
 	if found {
-		state.addMarketplace(marketplace.Source)
+		state.addMarketplace(marketplace.Source, marketplace.Ref)
 	}
 
 	var plugins map[string]any
@@ -948,7 +1011,9 @@ func readCopilotPlugin(p *Plugin) (pluginState, error) {
 	}
 
 	if found {
-		state.addMarketplace(marketplaceRepo(marketplaceSource(marketplace)))
+		source := marketplaceSource(marketplace)
+		ref, _ := source["ref"].(string) //nolint:errcheck // Without one it is "".
+		state.addMarketplace(marketplaceRepo(source), ref)
 	}
 
 	// Copilot CLI has no such member before the first plugin.
@@ -1111,7 +1176,12 @@ func readOpenCodePlugin(p *Plugin) (pluginState, error) {
 			}
 
 			if strings.HasSuffix(strings.ReplaceAll(path, ":", "/"), "/opencode/"+p.name) {
-				p.addEntry(&state, repo, target)
+				ref, _, _ := strings.Cut(path, "::")
+				if !strings.Contains(target, "#") {
+					ref = ""
+				}
+
+				p.addEntry(&state, repo, ref, target)
 			}
 		}
 	}
@@ -1158,24 +1228,33 @@ func (p *Plugin) openCodeVersion(target string) (string, error) {
 }
 
 // openCodeTries is how often hep asks OpenCode to update the plugin, a second
-// apart.
-const openCodeTries = 10
+// apart, and openCodeNotLoaded what it says before it has loaded the plugin.
+const (
+	openCodeTries     = 10
+	openCodeNotLoaded = "Plugin is not configured"
+)
 
-// updateOpenCode asks OpenCode until it knows the plugin. Its background service
-// does the update, and says that the plugin is not configured until it has
-// loaded it, which it does after it starts for the first command.
-func (p *Plugin) updateOpenCode(ctx context.Context, state pluginState, run func(PluginCommand) error) error {
+// updateOpenCode asks OpenCode until the update is there. Its background service
+// does it, and does not know the plugin until it has loaded it, some time after it
+// started for the first command. It then also updates by itself, and says that
+// there is nothing to update while that runs.
+func (p *Plugin) updateOpenCode(ctx context.Context, run func(PluginCommand) error) error {
 	again := time.NewTicker(time.Second)
 	defer again.Stop()
 
 	for try := 1; ; try++ {
-		err := p.run(installOpenCodePlugin(p, state, ""), run)
-		if err == nil || try == openCodeTries {
+		state, err := p.read()
+		if err != nil {
 			return err
 		}
 
-		// It also updates its plugins by itself when it starts.
-		if after, readErr := p.read(); readErr == nil && after.newer(state) {
+		err = p.run(installOpenCodePlugin(p, state, ""), run)
+		if failed, ok := errors.AsType[*CommandError](err); try == openCodeTries ||
+			err != nil && (!ok || !strings.Contains(failed.Output, openCodeNotLoaded)) {
+			return err
+		}
+
+		if state, readErr := p.read(); err == nil && (readErr != nil || p.behind(state) == "") {
 			return nil
 		}
 
@@ -1210,11 +1289,13 @@ func packageEntries(path, key, field string) ([]string, error) {
 	return packages, nil
 }
 
-// addEntry adds the plugin's package entry, configured from repo, to state.
-func (p *Plugin) addEntry(state *pluginState, repo, entry string) {
+// addEntry adds the plugin's package entry, configured from repo at ref, to state.
+func (p *Plugin) addEntry(state *pluginState, repo, ref, entry string) {
 	switch {
 	case fromRepo(repo, claudeFormerRepo):
 		state.former = append(state.former, entry)
+	case fromRepo(repo, ClaudeMarketplaceRepo) && pinned(ref):
+		state.own, state.pin = true, ref
 	case fromRepo(repo, ClaudeMarketplaceRepo):
 		state.entries = append(state.entries, entry)
 	default:
@@ -1339,21 +1420,23 @@ func readPiPlugin(p *Plugin) (pluginState, error) {
 		repo, ref, copied := piPackage(p.home, dir, entry)
 
 		// A repository of hepos is one package in Pi, so its ref tells the
-		// environment: prod's is any but another environment's branch.
-		ours := piEnv(ref) == p.env
+		// environment: a branch, or a pin on it.
+		env := p.piEnv(ref, copied)
+
+		ours := env == p.env
 		if !fromRepo(repo, ClaudeMarketplaceRepo) && !fromRepo(repo, claudeFormerRepo) {
 			ours = p.piCopy(copied)
 		}
 
 		if !ours {
 			if fromRepo(repo, ClaudeMarketplaceRepo) {
-				state.replaces = "its hepos plugin for " + piEnv(ref)
+				state.replaces = "its hepos plugin for " + env
 			}
 
 			continue
 		}
 
-		p.addEntry(&state, repo, repo)
+		p.addEntry(&state, repo, ref, repo)
 
 		manifest := pluginState{}
 		if err = manifest.readManifest(filepath.Join(copied, "package.json")); err != nil {
@@ -1368,10 +1451,15 @@ func readPiPlugin(p *Plugin) (pluginState, error) {
 }
 
 // piEnv is the environment whose plugin Pi has from a repository of hepos at
-// ref.
-func piEnv(ref string) string {
+// ref, copied to a directory.
+func (p *Plugin) piEnv(ref, copied string) string {
 	if env, ok := strings.CutPrefix(ref, "pi-"); ok {
 		return env
+	}
+
+	// Prod's until the package of a pin says otherwise.
+	if pinned(ref) && p.env != DefaultEnv && p.piCopy(copied) {
+		return p.env
 	}
 
 	return DefaultEnv

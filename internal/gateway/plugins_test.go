@@ -971,7 +971,7 @@ func TestPluginOutdated(t *testing.T) {
 
 			for release, outdated := range map[string]bool{"": false, "v0.12.0": false, "v0.12.1": false, "v0.13.0": true} {
 				plugin := pluginFor(t, nil, home, env, target)
-				plugin.Want(release)
+				plugin.Want(release, release != "")
 
 				if got := plugin.Status(); got.Outdated != outdated || got.Current == outdated {
 					t.Errorf("%s %s with %q out: %+v", env, target, release, got)
@@ -1040,7 +1040,7 @@ func TestPluginUpdateIsChecked(t *testing.T) {
 	plugin := pluginFor(t, nil, home, "prod", "codex")
 
 	err := plugin.Install(t.Context(), func(gateway.PluginCommand) error { return nil })
-	if exit.CodeOf(err) != exit.Failure || !strings.Contains(err.Error(), "0.11.3") {
+	if exit.CodeOf(err) != exit.Failure || !strings.Contains(err.Error(), "still has 0.11.3") {
 		t.Errorf("unchanged: %v", err)
 	}
 
@@ -1050,7 +1050,9 @@ func TestPluginUpdateIsChecked(t *testing.T) {
 
 	if err = plugin.Install(t.Context(), func(gateway.PluginCommand) error {
 		if tries++; tries == 1 {
-			return errors.New("Plugin is not configured")
+			return &gateway.CommandError{
+				Err: errors.New("failed"), Output: "Error: Plugin is not configured: x\n    at cli.plugin.update\n",
+			}
 		}
 
 		writeHome(t, home, openCodeCopy("hep", "1798232961993")+"package.json", manifest("0.12.1", currentRepo))
@@ -1079,5 +1081,177 @@ func TestPluginByHand(t *testing.T) {
 		if got := pluginFor(t, inside, home, "prod", target).ByHand(); got != want {
 			t.Errorf("%s:\n got %s\nwant %s", target, got, want)
 		}
+	}
+}
+
+// Catches OpenCode being asked for minutes when it cannot answer.
+func TestPluginOpenCodeFailsAtOnce(t *testing.T) {
+	t.Parallel()
+
+	home := pluginHome(t, pluginTools("prod")["opencode"].files("hep", "0.11.3", currentRepo))
+	failure := &gateway.CommandError{
+		Err:    errors.New("failed"),
+		Output: "Error: Failed to start server. Is port 1 in use?",
+	}
+	tries := 0
+
+	if err := pluginFor(t, nil, home, "prod", "opencode").Install(t.Context(), func(gateway.PluginCommand) error {
+		tries++
+
+		return failure
+	}); !errors.Is(err, failure) || tries != 1 {
+		t.Errorf("after %d tries: %v", tries, err)
+	}
+}
+
+// Catches a new install that ends on the version of an old marketplace copy, and
+// a command's exit code deciding over what is installed.
+func TestPluginEndsAtTheNewest(t *testing.T) {
+	t.Parallel()
+
+	tool := pluginTools("prod")["copilot"]
+	home := pluginHome(t, map[string]string{
+		".copilot/settings.json": tool.files("hep", "", currentRepo)[".copilot/settings.json"],
+	})
+	plugin := pluginFor(t, nil, home, "prod", "copilot")
+	plugin.Want("v0.13.0", true)
+
+	put := func(version string) {
+		for path, content := range tool.files("hep", version, currentRepo) {
+			writeHome(t, home, path, content)
+		}
+	}
+
+	var ran []gateway.PluginCommand
+
+	if err := plugin.Install(t.Context(), func(c gateway.PluginCommand) error {
+		if ran = append(ran, c); c.Args[2] == "install" {
+			put("0.12.1")
+
+			return nil
+		}
+
+		put("0.13.0")
+
+		return errors.New("exit status 1")
+	}); err != nil || !plugin.Status().Current {
+		t.Errorf("%v, %+v", err, plugin.Status())
+	}
+
+	equalLines(t, "commands", ran, []string{"copilot plugin install hep@hepos", "copilot plugin update hep@hepos"})
+
+	put("0.12.1")
+
+	if err := plugin.Install(
+		t.Context(),
+		func(gateway.PluginCommand) error { return nil },
+	); exit.CodeOf(
+		err,
+	) != exit.Failure ||
+		!strings.Contains(err.Error(), "still has 0.12.1, and 0.13.0 is out") {
+		t.Errorf("unchanged: %v", err)
+	}
+}
+
+// Catches a tool being blamed for a release that is not out.
+func TestPluginNotPublishedYet(t *testing.T) {
+	t.Parallel()
+
+	for has, current := range map[string]bool{"0.12.0": true, "0.11.3": false, "": false} {
+		home := pluginHome(t, pluginTools("qa")["codex"].files("hep-qa", has, currentRepo))
+		plugin := pluginFor(t, nil, home, "qa", "codex")
+		plugin.Want("v0.12.0", true)
+
+		if got := plugin.Status(); got.Current != current {
+			t.Errorf("%q: %+v", has, got)
+		}
+
+		ran := false
+		err := plugin.Install(t.Context(), func(gateway.PluginCommand) error {
+			ran = true
+
+			return nil
+		})
+
+		// It cannot tell what a package without a version is, but it can update it.
+		if ran == current || (err != nil) != (has == "0.11.3") {
+			t.Errorf("%q: ran %v, %v", has, ran, err)
+		}
+	}
+
+	// Nobody knows what is out: the minimum decides, and the message says so.
+	home := pluginHome(t, pluginTools("prod")["codex"].files("hep", "0.12.0", currentRepo))
+	plugin := pluginFor(t, nil, home, "prod", "codex")
+	plugin.Want("v0.12.0", false)
+
+	if err := plugin.Install(t.Context(), func(gateway.PluginCommand) error { return nil }); err == nil ||
+		!strings.Contains(err.Error(), "could not look up") {
+		t.Errorf("without a lookup: %v", err)
+	}
+}
+
+// Catches hep moving a plugin that the person keeps at a tag or a commit, or
+// failing over it.
+func TestPluginPinned(t *testing.T) {
+	t.Parallel()
+
+	const pin = "hep--v0.11.3"
+
+	pi := func(ref, name string) map[string]string {
+		return map[string]string{
+			".pi/agent/settings.json": `{"packages":["git:github.com/` + currentRepo + "@" + ref + `"]}`,
+			piClone + "/package.json": `{"name":"` + name + `","version":"0.11.3"}`,
+		}
+	}
+	replace := func(target, old, with string) map[string]string {
+		files := pluginTools("prod")[target].files("hep", "0.11.3", currentRepo)
+		for path, content := range files {
+			files[path] = strings.ReplaceAll(content, old, with)
+		}
+
+		return files
+	}
+
+	for name, c := range map[string]struct {
+		files       map[string]string
+		env, target string
+		pin         string
+	}{
+		"Pi":           {pi(pin, "@hepos/hep-pi"), "prod", "pi", pin},
+		"Pi QA":        {pi("0123456789abcdef", "@hepos/hep-qa-pi"), "qa", "pi", "0123456789abcdef"},
+		"Pi's branch":  {pi("main", "@hepos/hep-pi"), "prod", "pi", ""},
+		"Pi QA branch": {pi("pi-qa", "@hepos/hep-qa-pi"), "qa", "pi", ""},
+		"OpenCode":     {replace("opencode", "#main", "#"+pin), "prod", "opencode", pin},
+		"Codex": {
+			replace("codex", "source_type = \"git\"\n", "source_type = \"git\"\nref = \""+pin+"\"\n"), "prod", "codex", pin,
+		},
+		"Claude Code": {
+			replace("claude-code", `"repo":"`+currentRepo+`"`, `"repo":"`+currentRepo+`","ref":"`+pin+`"`), "prod",
+			"claude-code", pin,
+		},
+		"Copilot CLI": {
+			replace("copilot", `"repo":"`+currentRepo+`"`, `"repo":"`+currentRepo+`","ref":"`+pin+`"`), "prod", "copilot", pin,
+		},
+	} {
+		plugin := pluginFor(t, nil, pluginHome(t, c.files), c.env, c.target)
+
+		got := plugin.Status()
+		if !got.Installed || got.Pin != c.pin || got.Current != (c.pin != "") || got.Outdated != (c.pin == "") {
+			t.Errorf("%s: %+v", name, got)
+		}
+
+		if left := len(plugin.InstallCommands()) + len(plugin.RemoveCommands(true)); c.pin != "" && left != 0 {
+			t.Errorf(
+				"%s: hep would run %q, %q",
+				name,
+				lines(plugin.InstallCommands()),
+				lines(plugin.RemoveCommands(true)),
+			)
+		}
+	}
+
+	// It is not the other environment's either.
+	if got := pluginFor(t, nil, pluginHome(t, pi(pin, "@hepos/hep-pi")), "qa", "pi").Status(); got.Installed {
+		t.Errorf("QA: %+v", got)
 	}
 }

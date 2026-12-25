@@ -59,7 +59,7 @@ func TestInstallUpdatesThePlugin(t *testing.T) {
 			t.Errorf("%s: the update says:\n%s", env, stdout)
 		}
 
-		if asked := f.plugins.asked.Load(); asked != 1 {
+		if asked := f.plugins.asked.Load(); asked != 2 {
 			t.Errorf("%s: %d lookups in two runs", env, asked)
 		}
 
@@ -100,6 +100,7 @@ func TestInstallChecksTheUpdate(t *testing.T) {
 		"claude": "claude plugin marketplace update hepos && claude plugin update hep-qa@hepos",
 	} {
 		f := newFixture(t)
+		f.plugins = newFakeReleases("v0.11.3")
 		f.login()
 		f.pluginVersion = "0.11.3"
 
@@ -107,7 +108,7 @@ func TestInstallChecksTheUpdate(t *testing.T) {
 		install := []string{"install", "--yes", "--harness", "pi," + harness}
 		f.mustRun("", install...)
 
-		f.pluginVersion, f.stuck = "0.12.1", tool
+		f.plugins, f.pluginVersion, f.stuck = nil, "0.12.1", tool
 
 		stdout, _, code := f.run("", install...)
 		if code != int(exit.Failure) || !strings.Contains(stdout, "still has 0.11.3") ||
@@ -132,50 +133,136 @@ func TestInstallChecksTheUpdate(t *testing.T) {
 	}
 }
 
-// TestInstallWithoutTheRelease: when the newest release cannot be looked up, the
-// oldest plugin this hep works with decides.
-func TestInstallWithoutTheRelease(t *testing.T) {
+// TestInstallAsksEachTime: a release that came out since the last run is not
+// missed, and a lookup that fails forgets nothing and is said.
+func TestInstallAsksEachTime(t *testing.T) {
 	t.Parallel()
 
-	for version, says := range map[string]string{"0.12.0": "Pi updated", "0.12.1": "Pi already up to date"} {
-		f := newFixture(t)
-		f.pluginVersion = version
-		f.mustRun("", "install", "--yes", "--harness", "pi")
-		f.pluginVersion = ""
+	const could = "hep: could not look up the newest hepos plugin; the newest hep knows of is 0.13.0"
 
-		if stdout := f.mustRun(
-			"",
-			"install",
-			"--yes",
-			"--harness",
-			"pi",
-		); !strings.Contains(
-			squash(stdout),
-			squash(says),
-		) {
-			t.Errorf("with %s:\n%s", version, stdout)
+	f := newFixture(t)
+	install := []string{"install", "--yes", "--harness", "pi,codex"}
+	f.mustRun("", install...)
+
+	f.plugins, f.pluginVersion = newFakeReleases("v0.13.0"), "0.13.0"
+	if stdout := f.mustRun("", install...); strings.Count(stdout, "updated") != 2 {
+		t.Errorf("a new release:\n%s", stdout)
+	}
+
+	f.plugins.err = errors.New("no network")
+
+	stdout, stderr, code := f.run("", install...)
+	if code != 0 || strings.Count(stdout, "already up to date") != 2 || strings.Count(stderr, could) != 1 {
+		t.Errorf("offline = %d, %q:\n%s", code, stderr, stdout)
+	}
+
+	// What hep knew still counts.
+	f.putPackage(".codex/plugins/cache/hepos/hep-qa/local", ".codex-plugin/plugin.json")
+	f.write(".codex/plugins/cache/hepos/hep-qa/local/version", "0.12.1\n")
+
+	if status := f.mustRun("", "status"); strings.Count(status, "outdated") != 1 {
+		t.Errorf("status forgot the release:\n%s", status)
+	}
+
+	if stdout = f.mustRun("", install...); !strings.Contains(squash(stdout), squash("Codex updated")) {
+		t.Errorf("offline, with an old plugin:\n%s", stdout)
+	}
+}
+
+// TestInstallEndsAtTheNewest: Claude Code installs from the copy of the
+// marketplace it has, so hep updates right away.
+func TestInstallEndsAtTheNewest(t *testing.T) {
+	t.Parallel()
+
+	f := newFixture(t)
+	f.login()
+	f.write(claudeKnownFile, `{"hepos":{"source":{"source":"github","repo":"`+pluginRepo+`"}}}`+"\n")
+	f.plugins, f.pluginVersion = newFakeReleases("v0.13.0"), "0.12.1"
+	f.onHarness = func(_ string, args []string) error {
+		if strings.Join(args, " ") == "plugin marketplace update hepos" {
+			f.pluginVersion = "0.13.0"
+		}
+
+		return nil
+	}
+
+	install := []string{"install", "--yes", "--harness", "claude-code"}
+	if stdout := f.mustRun("", install...); !strings.Contains(stdout, "installed") ||
+		!f.ranMatching("claude plugin update "+qaPlugin) {
+		t.Errorf("hep ran %q and says:\n%s", *f.ran, stdout)
+	}
+
+	*f.ran = nil
+	if stdout := f.mustRun("", install...); !strings.Contains(stdout, "already up to date") || len(*f.ran) != 0 {
+		t.Errorf("hep ran %q again and says:\n%s", *f.ran, stdout)
+	}
+}
+
+// TestInstallBeforeThePluginIsOut: a hep released before the plugin it needs says
+// so, and blames no tool.
+func TestInstallBeforeThePluginIsOut(t *testing.T) {
+	t.Parallel()
+
+	f := newFixture(t)
+	f.withEveryTool()
+	f.login()
+	f.plugins, f.pluginVersion = newFakeReleases("v0.12.0"), "0.12.0"
+
+	for _, says := range []string{"installed", "already up to date"} {
+		stdout, stderr, code := f.run("", "install", "--yes")
+		if code != 0 || strings.Count(stdout, says) != 8 ||
+			strings.Count(stderr, "the hepos plugin 0.12.1 this hep needs is not published yet") != 1 {
+			t.Errorf("%s = %d, %q:\n%s", says, code, stderr, stdout)
 		}
 	}
 }
 
-// TestPluginReleaseLookups: only an install that sets up the plugin looks the
-// newest release up; the status uses what the last one found.
+// TestInstallLeavesAPin: a plugin the person keeps at a tag stays, in one line.
+func TestInstallLeavesAPin(t *testing.T) {
+	t.Parallel()
+
+	for tool, file := range map[string]string{"pi": ".pi/agent/settings.json", "opencode": ".config/opencode/opencode.json"} {
+		f := newFixture(t)
+		content := map[string]string{
+			"pi":       `{"packages":["git:github.com/` + pluginRepo + `@hep--v0.11.3"]}`,
+			"opencode": `{"plugins":["github:` + pluginRepo + `#hep--v0.11.3::path:opencode/hep"]}`,
+		}[tool]
+		f.write(file, content)
+		f.write(".pi/agent/git/github.com/"+pluginRepo+"/package.json", `{"name":"@hepos/hep-pi","version":"0.11.3"}`)
+
+		for range 2 {
+			stdout := f.mustRun("", "install", "--yes", "--env", "prod", "--harness", tool)
+			if !strings.Contains(stdout, "its hepos plugin stays at hep--v0.11.3, as you set it") || len(*f.ran) != 0 ||
+				f.read(file) != content {
+				t.Errorf("%s ran %q, has %s and says:\n%s", tool, *f.ran, f.read(file), stdout)
+			}
+		}
+
+		if stdout := f.mustRun("", "uninstall", "--yes", "--env", "prod", "--harness", tool); !strings.Contains(stdout,
+			"as you keep it at hep--v0.11.3") || f.read(file) != content {
+			t.Errorf("uninstall:\n%s", stdout)
+		}
+
+		if status := f.mustRun("", "status", "--env", "prod"); !strings.Contains(status, "stays at hep--v0.11.3") {
+			t.Errorf("status:\n%s", status)
+		}
+	}
+}
+
+// TestPluginReleaseLookups: the status and a run without the plugin look nothing
+// up; the status uses what the last install found.
 func TestPluginReleaseLookups(t *testing.T) {
 	t.Parallel()
 
 	f := newFixture(t)
-	f.plugins = newFakeReleases("v0.13.0")
 	f.mustRun("", "install", "--yes", "--harness", "pi")
 
-	if status := f.mustRun("", "status"); strings.Contains(status, "outdated") {
-		t.Errorf("status knows a release nobody looked up:\n%s", status)
-	}
-
+	f.plugins = newFakeReleases("v0.13.0")
 	f.mustRun("", "install", "--yes", "--harness", "pi", "--no-plugin")
 	f.mustRun("", "uninstall", "--dry-run", "--yes")
 
-	if asked := f.plugins.asked.Load(); asked != 0 {
-		t.Fatalf("%d lookups", asked)
+	if status := f.mustRun("", "status"); strings.Contains(status, "outdated") || f.plugins.asked.Load() != 0 {
+		t.Errorf("%d lookups, and status says:\n%s", f.plugins.asked.Load(), status)
 	}
 
 	f.mustRun("", "install", "--dry-run", "--yes", "--harness", "pi")

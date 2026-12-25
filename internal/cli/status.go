@@ -105,6 +105,8 @@ type pluginStatusEntry struct {
 	// whether it would update it.
 	Current  bool `json:"current"`
 	Outdated bool `json:"outdated,omitempty"`
+	// Pin is the tag or commit the person keeps it at.
+	Pin string `json:"pin,omitempty"`
 	// Twice names a second copy of the plugin.
 	Twice string `json:"twice,omitempty"`
 }
@@ -159,7 +161,8 @@ func pluginStatus(ctx context.Context, env *Env, cmd *cobra.Command, envName str
 			}
 
 			// Status looks nothing up; an earlier install may have.
-			plugin.Want(knownPlugin(run.env))
+			known := knownPlugin(run.env)
+			plugin.Want(known, known != "")
 
 			status := plugin.Status()
 			if !status.Installed && models == nil {
@@ -174,8 +177,8 @@ func pluginStatus(ctx context.Context, env *Env, cmd *cobra.Command, envName str
 				Known:     status.Known,
 				Installed: status.Installed,
 				Current:   status.Current,
-				Outdated:  status.Outdated,
-				Twice:     shorten(status.Twice),
+				Outdated:  status.Outdated, Pin: shorten(status.Pin),
+				Twice: shorten(status.Twice),
 			})
 		}
 	}
@@ -199,6 +202,8 @@ func (r *gatewayRun) printPluginStatus(report *pluginStatusReport) {
 			state = "outdated; run `hep install`"
 		case !entry.Current:
 			state = "from its former repository; run `hep install`"
+		case entry.Pin != "":
+			state = "stays at " + entry.Pin + ", as you set it"
 		case entry.Twice != "":
 			state = "there twice: " + entry.Twice + "; remove one of them"
 		}

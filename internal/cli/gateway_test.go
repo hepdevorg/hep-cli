@@ -493,8 +493,7 @@ func (f *fixture) run(stdin string, args ...string) (stdout, stderr string, code
 	}
 
 	if f.plugins == nil {
-		f.plugins = newFakeReleases("")
-		f.plugins.err = errors.New("no network in this test")
+		f.plugins = newFakeReleases("v" + fakeVersion)
 	}
 
 	env.Version = &cli.VersionHooks{Plugins: f.plugins}

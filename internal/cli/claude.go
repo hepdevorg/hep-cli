@@ -147,15 +147,21 @@ func (r *gatewayRun) registerClaudePlugin(ctx context.Context, t *tool) (claudeR
 		}
 	}
 
-	if t.plugin.Status().Outdated {
-		done.ran = true
-
-		if done.failed = r.updatePlugin(ctx, t); done.failed != nil {
-			return done, nil //nolint:nilerr // done carries it: the models are still set up.
+	update := func() bool {
+		if !t.plugin.Status().Outdated {
+			return true
 		}
+
+		var changed bool
+
+		changed, done.failed = r.updatePlugin(ctx, t)
+		done.ran = done.ran || changed || done.failed != nil
+
+		return done.failed == nil
 	}
 
-	if managed && slices.Contains(before.Installed, plugin) {
+	installed := slices.Contains(before.Installed, plugin)
+	if !update() || managed && installed {
 		return done, nil
 	}
 
@@ -165,7 +171,7 @@ func (r *gatewayRun) registerClaudePlugin(ctx context.Context, t *tool) (claudeR
 	}
 	had := []bool{
 		before.Marketplace,
-		slices.Contains(before.Installed, plugin) || (!managed && slices.Contains(before.Plugins, plugin)),
+		installed || (!managed && slices.Contains(before.Plugins, plugin)),
 	}
 
 	for i, command := range claudePluginCommands(r.profile) {
@@ -189,8 +195,13 @@ func (r *gatewayRun) registerClaudePlugin(ctx context.Context, t *tool) (claudeR
 		}
 
 		if failed != "" {
-			break
+			return done, nil
 		}
+	}
+
+	// Claude Code installs from the copy of the marketplace it has.
+	if !installed {
+		update()
 	}
 
 	return done, nil
@@ -209,6 +220,13 @@ func claudeHas(source config.Source, home string, p gateway.Package) bool {
 // runSlow runs a tool with pluginLimit and returns why it failed in one line (""
 // when it did not): the last one it printed, as the first ones are progress.
 func (r *gatewayRun) runSlow(ctx context.Context, path string, args ...string) string {
+	failed, _ := r.runOutput(ctx, path, args...)
+
+	return failed
+}
+
+// runOutput is runSlow with all that the tool printed.
+func (r *gatewayRun) runOutput(ctx context.Context, path string, args ...string) (failed, output string) {
 	limit := pluginLimit
 	if hooks := r.env.Gateway; hooks != nil && hooks.PluginLimit > 0 {
 		limit = hooks.PluginLimit
@@ -221,12 +239,12 @@ func (r *gatewayRun) runSlow(ctx context.Context, path string, args ...string) s
 
 	switch {
 	case err == nil:
-		return ""
+		return "", string(out)
 	case ctx.Err() == nil && limited.Err() != nil:
-		return fmt.Sprintf("took longer than %g minutes", limit.Minutes())
+		return fmt.Sprintf("took longer than %g minutes", limit.Minutes()), string(out)
 	}
 
-	return lastLine(string(out), shorten(err.Error()))
+	return lastLine(string(out), shorten(err.Error())), string(out)
 }
 
 // moveClaudeMarketplace makes Claude Code take the hepos marketplace from
