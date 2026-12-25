@@ -156,15 +156,26 @@ func deleteValue(r ValueRecord, src []byte) ([]byte, error) {
 	}
 }
 
+// parent is the JSON object or array that holds the value; nil for the document
+// itself and in other formats, whose editors remove what is left empty.
+func (v ValueRecord) parent() []string {
+	switch v.Kind {
+	case KindJSONItems:
+		return v.Path[:1]
+	case KindJSON, KindJSONString:
+		if len(v.Path) > 1 {
+			return v.Path[:len(v.Path)-1]
+		}
+	}
+
+	return nil
+}
+
 // parentMissing reports whether a JSON value's parent object or array is
 // absent, so removing the value later also removes the parents hep created.
 func parentMissing(r ValueRecord, src []byte) (bool, error) {
-	parent := r.Path[:max(0, len(r.Path)-1)]
-
-	switch {
-	case r.Kind == KindJSONItems:
-		parent = r.Path[:1]
-	case r.Kind != KindJSON && r.Kind != KindJSONString || len(parent) == 0:
+	parent := r.parent()
+	if parent == nil {
 		return false, nil
 	}
 

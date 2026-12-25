@@ -39,9 +39,11 @@ type GatewayHooks struct {
 	Now      func() time.Time
 	Sleep    func(ctx context.Context, d time.Duration) error
 	Hostname func() (string, error)
-	// CodexChecks replaces codexCheckBudget, and PluginLimit pluginLimit.
+	// CodexChecks replaces codexCheckBudget, PluginLimit pluginLimit, and
+	// KeyLimit keyLimit.
 	CodexChecks time.Duration
 	PluginLimit time.Duration
+	KeyLimit    time.Duration
 }
 
 // maxKey bounds a key read from stdin or the prompt.

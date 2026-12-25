@@ -130,6 +130,10 @@ type fixture struct {
 	onHarness func(name string, args []string) error
 	// keyringDown makes the OS credential store unreachable.
 	keyringDown bool
+	// silentRing, when set, makes it answer no read, and counts them.
+	silentRing *atomic.Int64
+	// keyLimit replaces how long an uninstall may ask it for a key.
+	keyLimit time.Duration
 	// openCodeAuth is what `opencode auth list --format json` prints.
 	openCodeAuth string
 	// deleteFails makes the OS credential store refuse deletions.
@@ -409,6 +413,10 @@ func (f *fixture) run(stdin string, args ...string) (stdout, stderr string, code
 		ring = failDeleteRing{f.ring}
 	}
 
+	if f.silentRing != nil {
+		ring = silentRing{f.ring, f.silentRing}
+	}
+
 	if f.unreadable != "" || f.unwritable != "" {
 		ring = flakyRing{memRing: f.ring, unreadable: f.unreadable, unwritable: f.unwritable}
 	}
@@ -476,7 +484,7 @@ func (f *fixture) run(stdin string, args ...string) (stdout, stderr string, code
 				return ctx.Err()
 			},
 			Hostname:    func() (string, error) { return "devbox", nil },
-			CodexChecks: f.codexChecks, PluginLimit: f.pluginLimit,
+			CodexChecks: f.codexChecks, PluginLimit: f.pluginLimit, KeyLimit: f.keyLimit,
 		},
 	}
 
@@ -554,6 +562,19 @@ var errNoSecretService = errors.New("no secret service")
 func (downRing) Get(string, string) (string, error) { return "", errNoSecretService }
 func (downRing) Set(string, string, string) error   { return errNoSecretService }
 func (downRing) Delete(string, string) error        { return errNoSecretService }
+
+// silentRing is an OS credential store that never answers a read, as a locked one
+// that waits for a person elsewhere; asked counts the reads.
+type silentRing struct {
+	memRing
+	asked *atomic.Int64
+}
+
+func (r silentRing) Get(string, string) (string, error) {
+	r.asked.Add(1)
+
+	select {}
+}
 
 // failDeleteRing reads and writes, but cannot delete.
 type failDeleteRing struct{ memRing }

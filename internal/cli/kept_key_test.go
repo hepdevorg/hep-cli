@@ -2,7 +2,9 @@ package cli_test
 
 import (
 	"strings"
+	"sync/atomic"
 	"testing"
+	"time"
 
 	"github.com/bytedance/sonic"
 
@@ -142,5 +144,53 @@ func TestUninstallRegistryKeyStays(t *testing.T) {
 
 	if f.keyStored() {
 		t.Error("--logout kept the Registry's key")
+	}
+}
+
+// TestUninstallAsksNoSilentStore: an OS credential store that never answers is not
+// asked at all where the tools used the sign-in, and only for a while, once, where
+// they used a key. The uninstall goes on either way.
+func TestUninstallAsksNoSilentStore(t *testing.T) {
+	t.Parallel()
+
+	const unchecked = "hep could not check whether it still keeps your workspace key for hepos Gateway: the credential store " +
+		"did not answer; `hep uninstall --logout --env qa` deletes it and signs hep out.\n"
+
+	for _, keyed := range []bool{false, true} {
+		f := newFixture(t)
+		f.keyLimit = 50 * time.Millisecond
+
+		if keyed {
+			f.mustRun(testKey, "install", "--auth", "key", "--key-stdin", "--yes", "--harness", "omp,pi")
+		} else {
+			f.mustRun("", "install", "--yes", "--harness", "omp,pi")
+		}
+
+		f.silentRing = &atomic.Int64{}
+
+		want := map[bool]int{true: 1}[keyed]
+
+		dry := f.mustRun("", "uninstall", "--yes", "--dry-run")
+		if strings.Count(dry, unchecked) != want {
+			t.Errorf("keyed=%v: dry run:\n%s", keyed, dry)
+		}
+
+		f.confirmAfter(func() {})
+
+		stdout, stderr, code := f.run("", "uninstall", "--harness", "omp,pi")
+		before, _, asked := strings.Cut(stderr, "Continue?")
+
+		if code != 0 || !asked || strings.Count(before, unchecked) != want ||
+			strings.Count(stdout, unchecked) != want ||
+			f.exists(".omp/agent/models.yml") ||
+			f.exists(".omp/agent/extensions") ||
+			f.exists(".pi/agent/extensions") {
+			t.Errorf("keyed=%v: uninstall = %d, %q:\n%s", keyed, code, stderr, stdout)
+		}
+
+		// One question in each of the two runs.
+		if got := f.silentRing.Load(); got != int64(2*want) {
+			t.Errorf("keyed=%v: the store was asked %d times", keyed, got)
+		}
 	}
 }

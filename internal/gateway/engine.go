@@ -554,22 +554,49 @@ func (m *Manifest) handOver(path string, record FileRecord) bool {
 	return true
 }
 
-// passOn records that hep created the file at path with the installs that still
-// manage it, now that the install that created it is gone: the last one removes
-// the file once it is empty. Their backups hold hep's own values and go.
-func (m *Manifest) passOn(path string) {
+// passOn gives what hep created in the file at path, for an install that no
+// longer has it (gone, by its old record), to the installs that still manage
+// the file: the last one removes the objects and arrays, and the file, once
+// they are empty. left is the install's present record; nil for none.
+func (m *Manifest) passOn(path string, gone FileRecord, left *FileRecord) {
+	created := func(v ValueRecord) bool {
+		return v.Prune &&
+			(left == nil || !slices.ContainsFunc(left.Values, func(o ValueRecord) bool { return o.key() == v.key() }))
+	}
+
 	for _, install := range m.Installs {
 		file := install.Files[path]
-		if file == nil || !file.Existed {
+		if file == nil || file == left {
 			continue
 		}
 
+		for i, value := range file.Values {
+			file.Values[i].Prune = value.Prune || slices.ContainsFunc(gone.Values, func(v ValueRecord) bool {
+				return created(v) && slices.Equal(v.parent(), value.parent())
+			})
+		}
+
+		if gone.Existed || left != nil || !file.Existed {
+			continue
+		}
+
+		// A backup that was taken since holds hep's own values.
 		if file.Backup != "" {
 			m.orphans = append(m.orphans, orphan{file: path, path: file.Backup, hash: file.BackupHash})
 		}
 
 		file.Existed, file.Pristine, file.Backup, file.BackupHash = false, false, "", ""
 	}
+}
+
+// records copies install's file records, which applying changes replaces.
+func (i *Install) records() map[string]FileRecord {
+	copied := make(map[string]FileRecord, len(i.Files))
+	for path, record := range i.Files {
+		copied[path] = *record
+	}
+
+	return copied
 }
 
 // movedTarget refuses a path that now names another file than the one hep

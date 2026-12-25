@@ -604,12 +604,17 @@ func (s *Service) Apply(plan *InstallPlan) (err error) {
 		}
 
 		manifest.Installs[key] = install
+		before := install.records()
 
 		if err := manifest.applyChanges(s.Dir, install, harness.Changes, now); err != nil {
 			return err
 		}
 
 		install.Files = harness.records
+
+		for path, record := range before {
+			manifest.passOn(path, record, install.Files[path])
+		}
 
 		// An install that manages nothing any more is none.
 		if len(install.Files) == 0 && len(install.Packages) == 0 {
@@ -749,10 +754,7 @@ func (s *Service) ApplyUninstall(plan *UninstallPlan) (err error) {
 			continue
 		}
 
-		backups := map[string]FileRecord{}
-		for path, record := range install.Files {
-			backups[path] = *record
-		}
+		backups := install.records()
 
 		if err := manifest.applyChanges(s.Dir, install, harness.Changes, now); err != nil {
 			return err
@@ -765,9 +767,7 @@ func (s *Service) ApplyUninstall(plan *UninstallPlan) (err error) {
 		})
 
 		for path, record := range backups {
-			if !record.Existed {
-				manifest.passOn(path)
-			}
+			manifest.passOn(path, record, nil)
 		}
 
 		err := manifest.save(s.Dir)

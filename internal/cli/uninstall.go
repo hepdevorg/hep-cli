@@ -8,6 +8,7 @@ import (
 	"os"
 	"slices"
 	"strings"
+	"time"
 
 	"github.com/spf13/cobra"
 
@@ -160,8 +161,10 @@ type uninstallation struct {
 	// keyed are the products that had key-mode installs: their keys go even when
 	// the credential store does not answer whether it has them.
 	keyed []string
-	// keysKept are the keys that stay though no tool uses them any more.
+	// keysKept are the keys that stay though no tool uses them any more, and
+	// stored what the credential store said of each product's, asked once.
 	keysKept []keptKey
+	stored   map[string]keyState
 	flags    uninstallFlags
 }
 
@@ -767,6 +770,69 @@ func (u *uninstallation) signOut(ctx context.Context) error {
 type keptKey struct {
 	Product    string `json:"product"`
 	RemoveWith string `json:"remove_with"`
+	// Unchecked: the credential store did not say whether it is still there.
+	Unchecked bool `json:"unchecked,omitempty"`
+}
+
+// keyState is what the credential store says of a key.
+type keyState int
+
+const (
+	keyGone keyState = iota
+	keyThere
+	keyUnchecked
+)
+
+// keyLimit is how long the credential store may take to say it: a locked one can
+// wait for a person who sees no prompt.
+const keyLimit = 3 * time.Second
+
+// storedKeyState asks the credential store for product's key, once in a run. After
+// one question without an answer it asks no more.
+func (u *uninstallation) storedKeyState(product string) keyState {
+	if state, asked := u.stored[product]; asked {
+		return state
+	}
+
+	if u.stored == nil {
+		u.stored = map[string]keyState{}
+	}
+
+	for _, state := range u.stored {
+		if state == keyUnchecked {
+			u.stored[product] = keyUnchecked
+
+			return keyUnchecked
+		}
+	}
+
+	limit := keyLimit
+	if hooks := u.env.Gateway; hooks != nil && hooks.KeyLimit > 0 {
+		limit = hooks.KeyLimit
+	}
+
+	answer := make(chan error, 1)
+
+	go func() {
+		_, _, err := u.service.Store.Load(product + "-" + u.profile.StoreName())
+		answer <- err
+	}()
+
+	state := keyUnchecked
+
+	select {
+	case err := <-answer:
+		if err == nil {
+			state = keyThere
+		} else if errors.Is(err, credentials.ErrNotFound) {
+			state = keyGone
+		}
+	case <-time.After(limit):
+	}
+
+	u.stored[product] = state
+
+	return state
 }
 
 // keysLeft are the keys that stay unused once hepos is out of the tools of going.
@@ -804,18 +870,16 @@ func (u *uninstallation) keysLeft(going []*removal) ([]keptKey, error) {
 			left, used = left || here, used || here && install.Auth == gateway.AuthKey
 		}
 
-		// One from `hep key store` is not the tools' alone.
-		if used || !slices.Contains(keyProducts, product) || product == hepm.id && !slices.Contains(u.keyed, product) {
+		// Without a key the tools used, nothing is asked: a store can take any time.
+		if used || !slices.Contains(u.keyed, product) {
 			continue
 		}
 
-		// Where the store does not answer, what the tools used is still there.
-		_, _, err = u.service.Store.Load(product + "-" + u.profile.StoreName())
-		if err == nil || !errors.Is(err, credentials.ErrNotFound) && slices.Contains(u.keyed, product) {
-			kept = append(
-				kept,
-				keptKey{Product: product, RemoveWith: "hep key remove " + product + " --env " + u.profile.Name},
-			)
+		if state := u.storedKeyState(product); state != keyGone {
+			kept = append(kept, keptKey{
+				Product: product, RemoveWith: "hep key remove " + product + " --env " + u.profile.Name,
+				Unchecked: state == keyUnchecked,
+			})
 		}
 	}
 
@@ -838,19 +902,29 @@ func (u *uninstallation) keptKeyLines(kept []keptKey) []string {
 	var lines []string
 
 	for i, key := range kept {
-		if slices.ContainsFunc(kept[:i], func(other keptKey) bool { return other.RemoveWith == key.RemoveWith }) {
+		same := func(other keptKey) bool {
+			return other.RemoveWith == key.RemoveWith && other.Unchecked == key.Unchecked
+		}
+
+		if slices.ContainsFunc(kept[:i], same) {
 			continue
 		}
 
 		var names []string
 
 		for _, other := range kept[i:] {
-			if other.RemoveWith == key.RemoveWith {
+			if same(other) {
 				names = append(names, keyNames[other.Product])
 			}
 		}
 
-		line := "hep still keeps your workspace key for " + andList(names) + "; `" + key.RemoveWith + "` deletes it"
+		line := "hep still keeps your workspace key for " + andList(names)
+		if key.Unchecked {
+			line = "hep could not check whether it still keeps your workspace key for " + andList(names) +
+				": the credential store did not answer"
+		}
+
+		line += "; `" + key.RemoveWith + "` deletes it"
 		if strings.Contains(key.RemoveWith, "--logout") {
 			line += " and signs hep out"
 		}
