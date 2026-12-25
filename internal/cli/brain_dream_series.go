@@ -123,8 +123,9 @@ func (s *dreamSeriesSuggestion) about() string {
 }
 
 // printReasons prints the model's reason, the other ways it put the same
-// finding, and the passages it quotes.
-func (s *dreamSeriesSuggestion) printReasons(w io.Writer) {
+// finding, and the passages it quotes that shown doesn't hold yet; it
+// reports whether the suggestion quotes any.
+func (s *dreamSeriesSuggestion) printReasons(w io.Writer, shown map[string]bool) bool {
 	if s.Reason != "" {
 		fmt.Fprintf(w, "      The model's reason: %s\n", terminalText(s.Reason))
 	}
@@ -134,6 +135,13 @@ func (s *dreamSeriesSuggestion) printReasons(w io.Writer) {
 	}
 
 	for _, piece := range s.Evidence {
+		key := fmt.Sprintf("%t\x00%s\x00%s\x00%s", piece.Hidden, piece.Title, piece.Passage, piece.Supports)
+		if shown[key] {
+			continue
+		}
+
+		shown[key] = true
+
 		if piece.Hidden {
 			fmt.Fprintln(w, "      Quotes a passage you can't read.")
 
@@ -147,11 +155,12 @@ func (s *dreamSeriesSuggestion) printReasons(w io.Writer) {
 		}
 	}
 
-	if len(s.Evidence) > 0 {
-		fmt.Fprintln(w, "      Brain checked that the quoted words are in the entry, not that they support "+
-			"the suggestion.")
-	}
+	return len(s.Evidence) > 0
 }
+
+// dreamQuotesChecked follows a suggestion's quotes, once.
+const dreamQuotesChecked = "      Brain checked that the quoted words are in the entry, not that they support the " +
+	"suggestion."
 
 // dreamSeriesEntry is an entry as a call read it.
 type dreamSeriesEntry struct {
@@ -499,7 +508,10 @@ func printDreamSeriesScope(w io.Writer, scope *dreamSeriesScope, one bool) {
 
 		fmt.Fprintf(w, "    Suggestion %s #%d: %s\n", terminalText(suggestion.RunID), suggestion.Index,
 			suggestion.about())
-		suggestion.printReasons(w)
+
+		if suggestion.printReasons(w, map[string]bool{}) {
+			fmt.Fprintln(w, dreamQuotesChecked)
+		}
 	}
 
 	for _, found := range raisedBefore {
@@ -515,8 +527,14 @@ func printDreamSeriesScope(w io.Writer, scope *dreamSeriesScope, one bool) {
 		fmt.Fprintf(w, "    Found again: %s. An earlier run raised it as %s #%d%s; if nobody has reviewed it "+
 			"yet, review it there.\n", first.about(), terminalText(first.RunID), first.Index, run)
 
+		// Calls that found it again often quote the same words.
+		shown, quotes := map[string]bool{}, false
 		for _, again := range found {
-			again.printReasons(w)
+			quotes = again.printReasons(w, shown) || quotes
+		}
+
+		if quotes {
+			fmt.Fprintln(w, dreamQuotesChecked)
 		}
 	}
 }

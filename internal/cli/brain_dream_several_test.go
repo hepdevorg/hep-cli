@@ -419,7 +419,9 @@ func TestBrainDreamSeriesSaysWhatWasFoundAgain(t *testing.T) {
 		}
 	}
 
-	if strings.Count(out, "Found again:") != 2 || strings.Contains(out, "\x1b") {
-		t.Errorf("found again twice, escaped:\n%q", out)
+	// Repeats quoting the same words show them once, with one note on what Brain checked.
+	if strings.Count(out, "Found again:") != 2 || strings.Count(out, "Quotes Retries: \"three tries\"") != 2 ||
+		strings.Count(out, "Brain checked that the quoted words") != 2 || strings.Contains(out, "\x1b") {
+		t.Errorf("found again twice, quotes once per block, escaped:\n%q", out)
 	}
 }
