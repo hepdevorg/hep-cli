@@ -22,11 +22,11 @@ func TestGatewayOpenCodeRelativeDatabase(t *testing.T) {
 
 	f := newFixture(t)
 	f.env = config.Source{"XDG_DATA_HOME": f.path("data-a"), "OPENCODE_DB": "rel/oc.db"}
-	f.mustRun("", "install", "gateway", "--yes", "--harness", "opencode")
+	f.mustRun("", "install", "--yes", "--harness", "opencode")
 
 	f.openCodeAuth = openCodeOneAccount
 	f.env = nil
-	f.mustRun("", "uninstall", "gateway", "--yes", "--logout")
+	f.mustRun("", "uninstall", "--yes", "--logout")
 
 	if !f.ranMatching("OPENCODE_DB="+f.path("data-a/opencode/rel/oc.db")+" ", "auth list") {
 		t.Fatalf("OpenCode's relative database was not resolved like OpenCode does: %q", *f.ran)
@@ -39,11 +39,11 @@ func TestGatewayOpenCodeUnsetDatabase(t *testing.T) {
 	t.Parallel()
 
 	f := newFixture(t)
-	f.mustRun("", "install", "gateway", "--yes", "--harness", "opencode")
+	f.mustRun("", "install", "--yes", "--harness", "opencode")
 
 	f.openCodeAuth = openCodeOneAccount
 	f.env = config.Source{"OPENCODE_DB": f.path("later.db")}
-	f.mustRun("", "uninstall", "gateway", "--yes", "--logout")
+	f.mustRun("", "uninstall", "--yes", "--logout")
 
 	if !f.ranMatching("-u OPENCODE_DB ", "auth list") || f.ranMatching("later.db") {
 		t.Fatalf("OpenCode's sign-out did not unset OPENCODE_DB: %q", *f.ran)
@@ -58,11 +58,11 @@ func TestGatewayOpenCodeStoreTargetChange(t *testing.T) {
 
 	f := newFixture(t)
 	f.env = config.Source{"XDG_DATA_HOME": f.path("data-a")}
-	f.mustRun("", "install", "gateway", "--yes", "--harness", "opencode")
+	f.mustRun("", "install", "--yes", "--harness", "opencode")
 
 	f.env = config.Source{"XDG_DATA_HOME": f.path("data-b")}
 
-	_, stderr, code := f.run("", "install", "gateway", "--yes", "--harness", "opencode")
+	_, stderr, code := f.run("", "install", "--yes", "--harness", "opencode")
 	if code != int(exit.Blocked) || !strings.Contains(stderr, "XDG_DATA_HOME") {
 		t.Fatalf("re-install with another OpenCode database = %d, %q", code, stderr)
 	}
@@ -73,7 +73,7 @@ func TestGatewayOpenCodeStoreTargetChange(t *testing.T) {
 		}
 	})
 
-	f.mustRun("", "install", "gateway", "--yes", "--force", "--harness", "opencode")
+	f.mustRun("", "install", "--yes", "--force", "--harness", "opencode")
 	f.editManifest(func(manifest *gateway.Manifest) {
 		if got := manifest.Installs["gateway/qa/opencode"].StoreEnv["XDG_DATA_HOME"]; got != f.path("data-b") {
 			t.Fatalf("--force kept %q", got)
@@ -87,7 +87,7 @@ func TestGatewayStoreEnvAllowlist(t *testing.T) {
 	t.Parallel()
 
 	f := newFixture(t)
-	f.mustRun("", "install", "gateway", "--yes", "--harness", "opencode")
+	f.mustRun("", "install", "--yes", "--harness", "opencode")
 	f.editManifest(func(manifest *gateway.Manifest) {
 		env := manifest.Installs["gateway/qa/opencode"].StoreEnv
 		env["NODE_OPTIONS"] = "--require /tmp/evil.js"
@@ -95,7 +95,7 @@ func TestGatewayStoreEnvAllowlist(t *testing.T) {
 	})
 
 	f.openCodeAuth = openCodeOneAccount
-	f.mustRun("", "uninstall", "gateway", "--yes", "--logout")
+	f.mustRun("", "uninstall", "--yes", "--logout")
 
 	if f.ranMatching("NODE_OPTIONS") || f.ranMatching("XDG_DATA_HOME=relative") || !f.ranMatching("auth list") {
 		t.Fatalf("a tampered store_env reached OpenCode: %q", *f.ran)
@@ -111,7 +111,7 @@ func TestGatewayOpenCodeTargetThroughSymlink(t *testing.T) {
 
 	f := newFixture(t)
 	f.env = config.Source{"OPENCODE_CONFIG_DIR": f.path("oc"), "XDG_DATA_HOME": f.path("data-a")}
-	f.mustRun("", "install", "gateway", "--yes", "--harness", "opencode")
+	f.mustRun("", "install", "--yes", "--harness", "opencode")
 
 	if err := os.Symlink(f.path("oc"), f.path("oc-link")); err != nil {
 		t.Fatal(err)
@@ -119,7 +119,7 @@ func TestGatewayOpenCodeTargetThroughSymlink(t *testing.T) {
 
 	f.env = config.Source{"OPENCODE_CONFIG_DIR": f.path("oc-link"), "XDG_DATA_HOME": f.path("data-b")}
 
-	if _, stderr, code := f.run("", "install", "gateway", "--yes", "--harness", "opencode"); code != int(exit.Blocked) {
+	if _, stderr, code := f.run("", "install", "--yes", "--harness", "opencode"); code != int(exit.Blocked) {
 		t.Fatalf("re-install through a symlink with another database = %d, %q", code, stderr)
 	}
 }
@@ -131,8 +131,8 @@ func TestGatewayOpenCodeSameDatabaseOtherDataHome(t *testing.T) {
 
 	f := newFixture(t)
 	f.env = config.Source{"OPENCODE_DB": f.path("oc.db"), "XDG_DATA_HOME": f.path("data-a")}
-	f.mustRun("", "install", "gateway", "--yes", "--harness", "opencode")
+	f.mustRun("", "install", "--yes", "--harness", "opencode")
 
 	f.env = config.Source{"OPENCODE_DB": f.path("oc.db"), "XDG_DATA_HOME": f.path("data-b")}
-	f.mustRun("", "install", "gateway", "--yes", "--harness", "opencode")
+	f.mustRun("", "install", "--yes", "--harness", "opencode")
 }

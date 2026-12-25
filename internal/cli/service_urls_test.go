@@ -238,7 +238,8 @@ func TestQARealmDoesNotReuseEarlierCredentials(t *testing.T) {
 		{"gateway", "token", "--harness", "claude-code", "--auth", "login", "--realm=other.example"},
 	} {
 		out, stderr, code := f.run("", args...)
-		if code != int(exit.Blocked) || out != "" || !strings.Contains(stderr, "hep install gateway --env qa") {
+		if code != int(exit.Blocked) || out != "" ||
+			!strings.Contains(stderr, "hep install --harness claude-code --env qa") {
 			t.Fatal("the old Gateway helper could access the new sign-in or got no reinstall instruction")
 		}
 	}
@@ -310,14 +311,13 @@ func TestHarnessCommandsRefuseOverriddenHosts(t *testing.T) {
 	t.Parallel()
 
 	for _, args := range [][]string{
-		{"install", "gateway", "--yes"},
 		{"install", "--yes"},
+		{"gateway", "refresh", "--harness", "claude-code"},
+		{"brain", "reads", "allow", "--harness", "claude-code", "--yes"},
 		{"gateway", "token", "--harness", "omp"},
 		{"gateway", "token", "--harness", "copilot", "--env", "prod", "--auth", "login", "--realm", "prod"},
 		{"mcp", "serve", "--server", "hepm", "--auth", "key"},
-		{"uninstall", "gateway", "--yes", "--logout"},
-		{"uninstall", "hepm", "--yes", "--logout"},
-		{"uninstall", "registry", "--yes", "--logout"},
+		{"uninstall", "--yes", "--logout"},
 	} {
 		var out, errs bytes.Buffer
 
@@ -433,7 +433,7 @@ func TestUninstallLogoutKeepsCompiledSignInsFromOverriddenHosts(t *testing.T) {
 
 	f := newFixture(t)
 	f.login()
-	f.mustRun("", "install", "gateway", "--yes", "--harness", "pi")
+	f.mustRun("", "install", "--yes", "--harness", "pi")
 	f.write(".pi/agent/auth.json", `{"hep-qa-infra":{"type":"oauth","access":"a","refresh":"rt-pi","expires":1}}`)
 
 	other := newFakeIssuer(t)
@@ -444,7 +444,7 @@ func TestUninstallLogoutKeepsCompiledSignInsFromOverriddenHosts(t *testing.T) {
 	other.base = otherServer.URL
 	f.env = config.Source{"HEP_ISSUER_URL": otherServer.URL}
 
-	_, stderr, code := f.run("", "uninstall", "gateway", "--yes", "--logout")
+	_, stderr, code := f.run("", "uninstall", "--yes", "--logout")
 	if code != int(exit.Usage) || !strings.Contains(stderr, "HEP_ISSUER_URL") || other.revokes.Load() != 0 ||
 		f.issuer.revokes.Load() != 0 || strings.Contains(stderr, "signed out") {
 		t.Errorf("uninstall --logout with an overridden issuer = %d, %q", code, stderr)
@@ -543,7 +543,7 @@ func TestOverriddenSignInIsNotTheInstalls(t *testing.T) {
 
 	f := newFixture(t)
 	f.login()
-	f.mustRun("", "install", "gateway", "--yes", "--harness", "claude-code")
+	f.mustRun("", "install", "--yes", "--harness", "claude-code")
 
 	statusSignIn := func() (bool, string) {
 		t.Helper()

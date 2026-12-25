@@ -80,8 +80,7 @@ func TestToolArgs(t *testing.T) {
 		want string
 	}{
 		{
-			registry.AddArgs(registry.KindAgent, source, commitA, "reviewer", []string{"omp:default", "claude-code"},
-				false),
+			registry.AddAgentArgs(source, commitA, "reviewer", []string{"omp:default", "claude-code"}),
 			"add " + source + "#" + commitA + " --agent reviewer --harness omp --harness claude " +
 				"--extra omp.profile=default --global --yes",
 		},
@@ -91,20 +90,8 @@ func TestToolArgs(t *testing.T) {
 				"--global --diff --json",
 		},
 		{
-			registry.AddArgs(registry.KindSkill, source, commitA, "pdf", []string{"claude-code", "pi"}, true),
-			"add " + source + "#" + commitA + " --skill pdf --agent claude-code pi --global --yes",
-		},
-		{
-			registry.AddArgs(registry.KindSkill, source, commitA, "pdf", []string{"claude-code"}, true),
+			registry.AddSkillArgs(source, commitA, "pdf", []string{"claude-code", registry.UniversalAgent}),
 			"add " + source + "#" + commitA + " --skill pdf --agent claude-code universal --global --yes",
-		},
-		{
-			registry.AddArgs(registry.KindSkill, source, commitA, "pdf", []string{"claude-code"}, false),
-			"add " + source + "#" + commitA + " --skill pdf --agent claude-code --global --yes",
-		},
-		{
-			registry.AddArgs(registry.KindSkill, source, commitA, "pdf", []string{"omp:default", "omp:work"}, true),
-			"add " + source + "#" + commitA + " --skill pdf --agent universal --global --yes",
 		},
 		{
 			registry.RemoveAgentArgs(registry.AgentKey(source, "reviewer"), []string{"codex"}),
@@ -133,6 +120,24 @@ func TestToolArgs(t *testing.T) {
 		!registry.Supports(registry.KindSkill, "pi") || !registry.Supports(registry.KindAgent, "omp") ||
 		!registry.Supports(registry.KindAgent, "omp:work") || !registry.Supports(registry.KindSkill, "omp:work") {
 		t.Fatal("harness support is wrong")
+	}
+
+	// OpenClaw reads the shared copy; Hermes only when it is configured to.
+	for _, c := range []struct {
+		harness string
+		own     bool
+		want    string
+	}{
+		{"claude-code", true, "claude-code"},
+		{"omp:work", false, "universal"},
+		{"copilot", false, "github-copilot"},
+		{"openclaw", false, "universal"},
+		{"hermes", true, "hermes-agent"},
+		{"hermes", false, "universal"},
+	} {
+		if got := registry.SkillAgent(c.harness, c.own); got != c.want {
+			t.Fatalf("SkillAgent(%q, %v) = %q, want %q", c.harness, c.own, got, c.want)
+		}
 	}
 
 	// agnthub binds one omp profile per run.
@@ -232,12 +237,20 @@ func TestListNewestApproved(t *testing.T) {
 		Credential: func(context.Context, []byte) ([]byte, error) { return credential, nil },
 	}
 
-	entries, err := client.List(t.Context(), registry.KindAgent)
+	entries, err := client.List(t.Context(), registry.KindAgent, notInstalled)
 	if err != nil {
 		t.Fatal(err)
 	}
 
-	if len(entries) != 3 || entries[0].Name != "reviewer" || entries[1].Name != "greeter" ||
+	// draft has no approved version, and says why.
+	if len(entries) != 4 || entries[2].Name != "draft" || entries[2].Commit != "" || entries[2].Refusal == nil ||
+		exit.CodeOf(entries[2].Refusal) != exit.Blocked {
+		t.Fatalf("entries = %+v", entries)
+	}
+
+	entries = slices.Delete(entries, 2, 3)
+
+	if entries[0].Name != "reviewer" || entries[1].Name != "greeter" ||
 		entries[1].Commit != commitB || entries[2].Label() != "github.com/other/agents:planner" ||
 		entries[0].Description != "Reviews code [31m" || entries[0].Repo != "github.com/acme/agents" {
 		t.Fatalf("entries = %+v", entries)
@@ -252,7 +265,7 @@ func TestListNewestApproved(t *testing.T) {
 	credential = []byte("hep-v1-other")
 	before := requests.Load()
 
-	if _, err = client.List(t.Context(), registry.KindAgent); exit.CodeOf(err) != exit.Auth ||
+	if _, err = client.List(t.Context(), registry.KindAgent, notInstalled); exit.CodeOf(err) != exit.Auth ||
 		strings.Contains(err.Error(), "hep-v1-") || requests.Load() != before+1 ||
 		!strings.Contains(err.Error(), "refused the key (HTTP 401); make one") {
 		t.Fatalf("a refused key = %v, sent %d times", err, requests.Load()-before)
@@ -271,7 +284,7 @@ func TestListNewestApproved(t *testing.T) {
 		return []byte(key), nil
 	}
 
-	if entries, err = client.List(t.Context(), registry.KindAgent); err != nil || len(entries) != 3 ||
+	if entries, err = client.List(t.Context(), registry.KindAgent, notInstalled); err != nil || len(entries) != 4 ||
 		len(rejected) == 0 || slices.ContainsFunc(rejected, func(r string) bool { return r != "expired-token" }) {
 		t.Fatalf("a refused token = %v, %d entries, rejected %q", err, len(entries), rejected)
 	}
@@ -431,3 +444,5 @@ func TestRemoveSkillLockEntryKeepsALinkedLock(t *testing.T) {
 		t.Fatalf("lock after removal: %+v %v %v", skills, err, statErr)
 	}
 }
+
+func notInstalled(registry.Entry) int { return 0 }

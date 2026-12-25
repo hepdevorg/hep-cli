@@ -5,8 +5,8 @@
 ## hepos Gateway (login mode, the default)
 
 ```sh
-hep install gateway --env qa                       # pick harnesses
-hep install gateway --env qa --harness omp,pi,opencode,codex,claude-code --yes
+hep install --env qa                               # pick your tools
+hep install --env qa --harness omp,pi,opencode,codex,claude-code
 hep login --env qa                                 # hep's own sign-in (Claude Code, Copilot CLI, Codex < 0.166)
 ```
 
@@ -40,13 +40,13 @@ file:
   sign you out.
 - Codex can make hepos its default provider itself ("Use a custom provider or gateway" when it first
   starts), without `web_search = "disabled"`. hepos then refuses its requests on some models and plans.
-  `hep status` and `hep doctor` report it, and `hep install gateway --harness codex` adds the setting
+  `hep status` and `hep doctor` report it, and `hep install --harness codex` adds the setting
   after asking. If hep's profile (`hep.config.toml`) is a link to `config.toml`, the install makes
-  hepos the default for all of Codex, and says so. `hep uninstall gateway` removes `model_provider`
+  hepos the default for all of Codex, and says so. `hep uninstall` removes `model_provider`
   wherever it names hepos in `config.toml` or a `<name>.config.toml` profile, because Codex does not
   start with a provider it does not have; so does an install with another `CODEX_HOME`, in the one it leaves. Your own
   `web_search` comes back then. If you move Codex's default back to OpenAI yourself, web search stays
-  off until the next `hep install gateway --harness codex` or uninstall; `hep status` says so. With
+  off until the next `hep install --harness codex` or uninstall; `hep status` says so. With
   both QA and production installed, the setting belongs to the one that wrote it: after uninstalling
   that one, install the other again if `hep status` asks for it.
 - Without an OS credential store, Codex 0.167 and later keep their sign-in in
@@ -58,7 +58,7 @@ file:
 
 Installing Claude Code or Copilot CLI (or Codex before 0.166) without hep's sign-in runs `hep login` in a
 terminal, and otherwise installs and says to run it (see [hep login](account.md#hep-login)).
-`hep uninstall gateway --logout` also signs hep out once no remaining install of any product
+`hep uninstall --logout` also signs hep out once no remaining tool
 uses its sign-in; revokes Pi's hepos sign-in at the
 issuer and removes it with `pi auth logout <provider>` (a revoke the issuer does not confirm
 keeps Pi installed, to retry); removes every stored OpenCode account of the integration with
@@ -68,11 +68,24 @@ too, unless hepos cannot be reached then; end it in the account console if so); 
 which Codex has no command to clear.
 Re-installing in the other `--auth` mode removes the first mode's values.
 
+### Refresh the models
+
+```sh
+hep gateway refresh --harness claude-code --env qa
+hep gateway refresh --harness copilot --env qa --json
+```
+
+Claude Code and Copilot CLI do not list the Gateway's models themselves, so hep writes them. `hep gateway refresh`
+rewrites only those models from the current listing, with the install's own credential and scope. It takes at most 3
+seconds and never installs anything. When the Gateway does not answer, it changes nothing and exits 0. It exits
+3 when hepos is not set up in that tool, 4 when you changed a model hep wrote, 5 when the sign-in or key is refused, and
+6 when the environment selects another configuration than the one set up. The hepos plugin runs it for you.
+
 ## hepos Gateway (key mode)
 
 ```sh
-hep install gateway --env qa --auth key        # pick harnesses; prompts for the key without echo
-hep install gateway --env qa --auth key --harness omp,claude-code,codex,pi --yes --key-stdin < key.txt
+hep install --env qa --auth key        # pick your tools; prompts for the key without echo
+hep install --env qa --auth key --harness omp,claude-code,codex,pi --key-stdin < key.txt
 ```
 
 The key (`hep_…`, a scoped workspace key from Accounts → Workspace → API keys with the
@@ -84,12 +97,12 @@ install is named by its link, such as `/opt/homebrew/bin/hep`), so no harness fi
 it. Claude Code's settings can be shared between computers, so its `apiKeyHelper` instead looks for hep in
 Homebrew's locations on macOS and Linux, `/usr/local/bin` and `~/.local/bin`, and runs the first one
 that you own in a directory that you own. hep writes that command only when it finds this very hep;
-otherwise it names the path. That hep must be one no other user can replace: `hep install gateway` refuses (exit 6) a
+otherwise it names the path. That hep must be one no other user can replace: `hep install` refuses (exit 6) a
 `go run` build, one under `TMPDIR` (default `/tmp`), or one where the file or any directory
 above it is writable by others or owned by someone other than you or root. Where one is
 group-writable instead (Homebrew's `/usr/local/bin` on Intel macOS), it installs and warns,
 naming the path and the group. Install hep in a directory only you can write, such as
-`~/.local/bin`. After moving hep, re-run `hep install gateway` so the configs name the new
+`~/.local/bin`. After moving hep, re-run `hep install` so the configs name the new
 path. A Homebrew upgrade needs no re-run, unless the configs still name a `Cellar` path: hep
 v0.1.16 and earlier wrote those, and hep still does when Homebrew's link is missing or another
 user could change it.
@@ -97,7 +110,7 @@ OpenCode cannot run a helper, so installing it, or changing the key while it is 
 needs `--opencode-key-file` (a mode-0600 key file; `hep status` reports when it is out
 of date). Existing files are backed up before the first change into
 `~/.config/hep/gateway/backups` (mode 0700, never next to the file), `--dry-run` prints a
-redacted diff, and `hep uninstall gateway` restores them byte for byte (a backup it could not
+redacted diff, and `hep uninstall` restores them byte for byte (a backup it could not
 restore exactly is kept and named). `--scope project` (Claude Code) writes only
 `.claude/settings.local.json` in the project and refuses when it or `.claude` is a symlink, or
 when hep's configuration directory (`XDG_CONFIG_HOME/hep`) resolves inside the project's Git
@@ -108,7 +121,7 @@ Messages (`/v1/messages`: a model the gateway lists with an Anthropic endpoint, 
 without endpoint types, one by Anthropic or named `claude-*`) and to every other model over
 Chat Completions. hep fixes each model's wire from the listing at install time (for omp,
 `modelOverrides`, needed until the gateway lists endpoint types for slugs, hepg#333); re-run
-`hep install gateway` after the workspace's models change. Minimum versions: omp 19,
+`hep install` after the workspace's models change. Minimum versions: omp 19,
 Claude Code 2.1.257, Codex 0.164, OpenCode 2.1, Pi 1.5.2.
 
 ## Provider credentials (BYOK)

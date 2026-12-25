@@ -1,9 +1,6 @@
 package cli
 
 import (
-	"context"
-	"fmt"
-	"maps"
 	"slices"
 	"strings"
 
@@ -92,182 +89,41 @@ func uninstallTargets(harnesses, ompProfiles []string) ([]string, error) {
 	return targets, nil
 }
 
-// expandProductOMP is expandOMP for product's installs in the environment.
-func (r *gatewayRun) expandProductOMP(
-	ctx context.Context,
-	product string,
-	selected []gateway.Detected,
-	flags installFlags,
-) ([]gateway.Detected, error) {
-	installs, err := r.service.Installed(product, r.profile)
-	if err != nil {
-		return nil, err
-	}
-
-	return r.expandOMP(ctx, selected, installedTargets(installs), flags)
-}
-
-// pickState is a harness picker's state of harness id from states keyed by
-// install target. Across several omp profiles it is a count, and profiles
-// lists each profile's state, one per line.
-func pickState(states map[string]string, id string) (state, profiles string) {
-	if state, ok := states[id]; ok {
-		return state, ""
-	}
-
-	var parts []string
-
-	for _, target := range slices.Sorted(maps.Keys(states)) {
-		if profile, ok := strings.CutPrefix(target, id+":"); ok {
-			parts = append(parts, "profile "+profile+" "+states[target])
-		}
-	}
-
-	switch len(parts) {
-	case 0:
-		return "", ""
-	case 1:
-		return parts[0], ""
-	}
-
-	return fmt.Sprintf("installed in %d profiles", len(parts)), strings.Join(parts, "\n")
-}
-
-// expandOMP replaces omp in selected with one entry per omp profile to
-// install into: the --omp-profile ones; with --yes or without a terminal the
-// active profile (OMP_PROFILE); in a terminal every profile already holding
-// the product (installed, its targets) and those picked from the rest.
-func (r *gatewayRun) expandOMP(
-	ctx context.Context,
-	selected []gateway.Detected,
-	installed []string,
-	flags installFlags,
-) ([]gateway.Detected, error) {
-	at := slices.IndexFunc(selected, func(d gateway.Detected) bool { return d.ID == ompHarness })
-	if at < 0 {
-		if len(flags.ompProfiles) > 0 && len(flags.harnesses) > 0 {
-			return nil, exit.New(exit.Usage, "--omp-profile names omp profiles; add omp to --harness")
-		}
-
-		return selected, nil
-	}
-
-	profiles, err := r.ompProfiles(ctx, installed, flags)
-	if err != nil {
-		return nil, err
-	}
-
-	expanded := make([]gateway.Detected, 0, len(selected)+len(profiles)-1)
-	expanded = append(expanded, selected[:at]...)
-
-	for _, profile := range profiles {
-		expanded = append(expanded, selected[at].WithProfile(profile))
-	}
-
-	return append(expanded, selected[at+1:]...), nil
-}
-
-// ompProfiles are the omp profiles expandOMP installs into.
-func (r *gatewayRun) ompProfiles(ctx context.Context, installed []string, flags installFlags) ([]string, error) {
+// ompProfiles are omp's profiles, or the named ones, and the active one, which
+// is always among all of them.
+func (r *gatewayRun) ompProfiles(named []string) (profiles []string, active string, err error) {
 	home, err := r.env.Source.Home()
 	if err != nil {
-		return nil, err
+		return nil, "", err
 	}
 
 	all, err := gateway.OMPProfiles(r.env.Source, home)
 	if err != nil {
-		return nil, err
+		return nil, "", err
 	}
 
-	if len(flags.ompProfiles) > 0 {
-		if flags.ompProfiles[0] == allOMPProfiles {
-			return all, nil
-		}
-
-		var chosen []string
-
-		for _, name := range flags.ompProfiles {
+	if len(named) > 0 && named[0] != allOMPProfiles {
+		for _, name := range named {
 			if !slices.Contains(all, name) {
-				return nil, exit.New(exit.NotFound, "--omp-profile names a profile omp does not have; run `omp "+
+				return nil, "", exit.New(exit.NotFound, "--omp-profile names a profile omp does not have; run `omp "+
 					"--profile <name>` once to create it, or pick from: "+strings.Join(all, ", "))
 			}
-
-			if !slices.Contains(chosen, name) {
-				chosen = append(chosen, name)
-			}
 		}
 
-		return chosen, nil
+		return named, "", nil
 	}
 
-	active, err := gateway.ActiveOMPProfile(r.env.Source)
-	if err != nil {
-		return nil, err
+	if len(named) > 0 {
+		return all, "", nil
 	}
 
-	if flags.yes || !r.interactive() {
-		return []string{active}, nil
+	if active, err = gateway.ActiveOMPProfile(r.env.Source); err != nil {
+		return nil, "", err
 	}
 
 	if !slices.Contains(all, active) {
 		all = append(all, active)
 	}
 
-	var have, offer []string
-
-	for _, profile := range all {
-		if slices.Contains(installed, gateway.Target(ompHarness, profile)) {
-			have = append(have, profile)
-		} else {
-			offer = append(offer, profile)
-		}
-	}
-
-	if len(offer) == 0 || (len(all) == 1 && len(have) == 0) {
-		return all, nil
-	}
-
-	picked, err := r.pickOMPProfiles(ctx, offer, have, active)
-	if err != nil {
-		return nil, err
-	}
-
-	return append(have, picked...), nil
-}
-
-// pickOMPProfiles is the multi-select of the omp profiles without the
-// product (offer); the active one starts ticked. Profiles that have it
-// (have) are updated too, so the pick may be empty only when there are some.
-func (r *gatewayRun) pickOMPProfiles(ctx context.Context, offer, have []string, active string) ([]string, error) {
-	s := &multiSelect{
-		title:     "Install into these omp profiles:",
-		noun:      "profile",
-		choices:   make([]choice, len(offer)),
-		allowNone: len(have) > 0,
-	}
-
-	for i, profile := range offer {
-		s.choices[i] = choice{label: profile, ticked: profile == active}
-	}
-
-	if len(have) > 0 {
-		s.footer = "Already installed, updated too: " + strings.Join(have, ", ")
-	}
-
-	picked, err := r.env.pick(ctx, r.errOut(), s)
-	if err != nil {
-		return nil, err
-	}
-
-	return pickedOf(offer, picked), nil
-}
-
-// installedTargets are the targets of installs.
-func installedTargets(installs []*gateway.Install) []string {
-	targets := make([]string, 0, len(installs))
-	for _, install := range installs {
-		targets = append(targets, install.Target())
-	}
-
-	return targets
+	return all, active, nil
 }

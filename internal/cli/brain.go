@@ -66,6 +66,7 @@ func brainCommand(env *Env) *cobra.Command {
 		c.cat(),
 		c.edit(),
 		c.write(),
+		c.reads(),
 		c.scope(),
 		c.category(),
 		c.show(),

@@ -9,6 +9,7 @@ import (
 	"net/http"
 	"net/url"
 	"regexp"
+	"slices"
 	"strings"
 	"unicode"
 
@@ -17,10 +18,23 @@ import (
 	"github.com/hepdevorg/hep-cli/internal/exit"
 )
 
+// OwnSkills reports whether repo (host/owner/repo) has hepos's own skills, which
+// come with the hepos plugin: hep neither lists nor installs them.
+func OwnSkills(repo string) bool {
+	return strings.EqualFold(repo, "github.com/hepdevorg/skills") ||
+		strings.EqualFold(repo, "github.com/hepdevorg/hep-plugins")
+}
+
 // Entry is one agent or skill at its newest approved commit.
 type Entry struct {
-	Kind string
-	Name string
+	// Refusal is why the Registry serves no version of it, which leaves Commit
+	// empty; nil when one is approved.
+	Refusal *Refusal
+	// Identity is who published the version; nil when the Registry does not
+	// say.
+	Identity *Identity
+	Kind     string
+	Name     string
 	// Source is the upstream repository's https URL, and Repo its host and
 	// path (github.com/acme/agents), which tells entries of the same name
 	// apart.
@@ -28,6 +42,24 @@ type Entry struct {
 	Repo        string
 	Commit      string
 	Description string
+}
+
+// SameRepo reports whether a and b (host/owner/repo) are one repository: GitHub
+// takes an owner and a repository in any case.
+func SameRepo(a, b string) bool { return repoKey(a) == repoKey(b) }
+
+func repoKey(repo string) string {
+	if lower := strings.ToLower(repo); strings.HasPrefix(lower, "github.com/") {
+		return lower
+	}
+
+	return repo
+}
+
+// Same reports whether e and other are one agent or skill, whatever their
+// versions and the spelling of their repository.
+func (e Entry) Same(other Entry) bool {
+	return e.Kind == other.Kind && e.Name == other.Name && SameRepo(e.Repo, other.Repo)
 }
 
 // Label is the entry's source-qualified name, host/owner/repo:name.
@@ -42,9 +74,9 @@ func (e Entry) Matches(want string) bool {
 		return want == e.Name
 	}
 
-	_, path, _ := strings.Cut(e.Repo, "/")
+	host, _, _ := strings.Cut(e.Repo, "/")
 
-	return name == e.Name && (repo == e.Repo || repo == path)
+	return name == e.Name && (SameRepo(repo, e.Repo) || SameRepo(host+"/"+repo, e.Repo))
 }
 
 // maxPage bounds one listing page, and maxPages the pages of one listing.
@@ -73,9 +105,29 @@ func ValidSelector(want string) bool {
 }
 
 type versionJSON struct {
-	Commit      string `json:"commit"`
 	Description string `json:"description"`
-	State       string `json:"state"`
+	resolveVersion
+}
+
+// approved reports whether the Registry serves v to the workspace.
+func (v *versionJSON) approved() bool { return v.State == "approved" }
+
+// unserved is why the Registry does not serve v, one that is not approved.
+func (v *versionJSON) unserved(kind, name string) *Refusal {
+	refusal := v.refusal()
+	if refusal == nil {
+		// A Registry that does not say why.
+		state := v.State
+		if !unapproved(state) {
+			state = statePending
+		}
+
+		refusal = newRefusal(state, nil, "")
+	}
+
+	refusal.Kind, refusal.Name = kind, name
+
+	return refusal
 }
 
 type entryJSON struct {
@@ -109,16 +161,29 @@ type Client struct {
 	UserAgent           string
 }
 
-// List is every entry of kind (KindAgent or KindSkill) with an approved
-// version, following the listing's pages, at its newest approved version:
-// the latest, or else the detail's current one. Entries hep cannot install
+// List is every entry of kind (KindAgent or KindSkill), following the listing's
+// pages, at its newest approved version: the latest, or else the detail's
+// current one; one without says why (Refusal). Entries hep cannot install
 // safely (a name that is not a plain name, a commit that is not a full commit
 // ID, a source hep cannot fetch through the Registry) are left out.
-func (c *Client) List(ctx context.Context, kind string) ([]Entry, error) {
+//
+// The Registry has an entry for each spelling of a repository's address. Of those
+// that are one agent or skill (Entry.Same) List has the one installed reports as
+// nearest to what hep installed (the highest; 0 for no relation), else an approved
+// one before one that is not, else the first, which the Registry added last.
+func (c *Client) List(ctx context.Context, kind string, installed func(Entry) int) ([]Entry, error) {
 	var (
 		entries []Entry
 		before  string
 	)
+
+	better := func(a, b Entry) bool {
+		if near, other := installed(a), installed(b); near != other {
+			return near > other
+		}
+
+		return a.Refusal == nil && b.Refusal != nil
+	}
 
 	for range maxPages {
 		var page pageJSON
@@ -143,8 +208,14 @@ func (c *Client) List(ctx context.Context, kind string) ([]Entry, error) {
 				return nil, err
 			}
 
-			if ok {
+			if !ok {
+				continue
+			}
+
+			if i := slices.IndexFunc(entries, entry.Same); i < 0 {
 				entries = append(entries, entry)
+			} else if better(entry, entries[i]) {
+				entries[i] = entry
 			}
 		}
 
@@ -158,8 +229,8 @@ func (c *Client) List(ctx context.Context, kind string) ([]Entry, error) {
 	return nil, errors.New("the hepos Registry's " + kind + " listing has too many pages")
 }
 
-// entry is e at its newest approved version, and whether it has one hep
-// can install.
+// entry is e at its newest approved version, or refused, and whether hep could
+// install it.
 func (c *Client) entry(ctx context.Context, kind string, e entryJSON) (Entry, bool, error) {
 	repo, ok := repoPath(e.Source.URL)
 	if !ok || !ValidName(e.Name) {
@@ -167,9 +238,12 @@ func (c *Client) entry(ctx context.Context, kind string, e entryJSON) (Entry, bo
 	}
 
 	version := e.Latest
-	if version.State != "approved" {
+	if !version.approved() {
+		refused := Entry{Kind: kind, Name: e.Name, Source: e.Source.URL, Repo: repo}
+		refused.Refusal = version.unserved(kind, e.Name)
+
 		if !entryID.MatchString(e.ID) {
-			return Entry{}, false, nil
+			return refused, true, nil
 		}
 
 		var detail struct {
@@ -180,8 +254,8 @@ func (c *Client) entry(ctx context.Context, kind string, e entryJSON) (Entry, bo
 			return Entry{}, false, err
 		}
 
-		if detail.Current == nil || detail.Current.State != "approved" {
-			return Entry{}, false, nil
+		if detail.Current == nil || !detail.Current.approved() {
+			return refused, true, nil
 		}
 
 		version = *detail.Current
@@ -193,7 +267,7 @@ func (c *Client) entry(ctx context.Context, kind string, e entryJSON) (Entry, bo
 
 	return Entry{
 		Kind: kind, Name: e.Name, Source: e.Source.URL, Repo: repo, Commit: version.Commit,
-		Description: Printable(version.Description),
+		Description: Printable(version.Description), Identity: version.Identity,
 	}, true, nil
 }
 

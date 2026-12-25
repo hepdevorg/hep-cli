@@ -21,7 +21,7 @@ import { fileURLToPath } from "node:url";
 
 export type Harness = "omp" | "pi" | "opencode";
 
-/** profile.json, written by `hep install gateway` next to the entry. */
+/** profile.json, written by `hep install` next to the entry. */
 export type Profile = {
   readonly harness: Harness;
   readonly provider: string;
@@ -234,7 +234,7 @@ export function loadProfile(url: URL): Profile {
   try {
     raw = JSON.parse(readFileSync(fileURLToPath(url), "utf8"));
   } catch {
-    throw new GatewayError("config", "hepos Gateway: profile.json is missing or invalid; run hep install gateway again");
+    throw new GatewayError("config", "hepos Gateway: profile.json is missing or invalid; run hep install again");
   }
 
   return checkProfile(raw);
@@ -243,7 +243,7 @@ export function loadProfile(url: URL): Profile {
 /** Checks a parsed profile.json. */
 export function checkProfile(raw: unknown): Profile {
   const invalid = (field: string) =>
-    new GatewayError("config", `hepos Gateway: profile.json has an invalid ${field}; run hep install gateway again`);
+    new GatewayError("config", `hepos Gateway: profile.json has an invalid ${field}; run hep install again`);
 
   if (!isRecord(raw)) throw invalid("document");
 

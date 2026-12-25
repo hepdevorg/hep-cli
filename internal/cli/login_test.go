@@ -312,7 +312,7 @@ func TestMintInvalidTargetKeepsTheSignIn(t *testing.T) {
 
 	f := newFixture(t)
 	f.login()
-	f.mustRun("", "install", "gateway", "--yes", "--harness", "claude-code")
+	f.mustRun("", "install", "--yes", "--harness", "claude-code")
 	f.issuer.refuse(gatewayAudience)
 	f.shift(14 * time.Minute)
 
@@ -356,7 +356,7 @@ func TestMintSerializedByTheSessionLock(t *testing.T) {
 	// process reads and writes on its own.
 	f.keyringDown = true
 	f.login()
-	f.mustRun("", "install", "gateway", "--yes", "--harness", "claude-code")
+	f.mustRun("", "install", "--yes", "--harness", "claude-code")
 	f.shift(14 * time.Minute)
 
 	refreshes := f.issuer.refreshes.Load()
@@ -429,7 +429,7 @@ func TestLoginWithoutKeyringKeepsTokensInFiles(t *testing.T) {
 	}
 
 	// The helper refreshes it in the file.
-	f.mustRun("", "install", "gateway", "--yes", "--harness", "claude-code")
+	f.mustRun("", "install", "--yes", "--harness", "claude-code")
 	f.shift(14 * time.Minute)
 
 	if token, _, code := f.run(
@@ -482,7 +482,7 @@ func TestLogoutRevokes(t *testing.T) {
 
 	f := newFixture(t)
 	f.login()
-	f.mustRun("", "install", "gateway", "--yes", "--harness", "claude-code")
+	f.mustRun("", "install", "--yes", "--harness", "claude-code")
 
 	token := f.issuer.refreshToken()
 
@@ -604,8 +604,7 @@ func newHepmServer(t *testing.T, issuer *fakeIssuer) *hepmServer {
 
 const initialize = `{"jsonrpc":"2.0","id":1,"method":"initialize","params":{}}` + "\n"
 
-// TestHepmLoginMode: hepm installs on hep's sign-in by default; its stdio
-// server sends a hepm-data token (never another audience's) minted from
+// TestHepmLoginMode: the stdio server of a login-mode install sends a hepm-data token (never another audience's) minted from
 // that sign-in, and after a 401 one it has not sent before.
 func TestHepmLoginMode(t *testing.T) {
 	t.Parallel()
@@ -615,17 +614,9 @@ func TestHepmLoginMode(t *testing.T) {
 	f.hepm = hepm.URL
 	f.login()
 
-	stdout, stderr, code := f.run("", "install", "hepm", "--yes", "--harness", "codex")
-	if code != 0 || strings.Contains(stderr, "key") {
-		t.Fatalf("install hepm = %d, %q, %q", code, stdout, stderr)
-	}
+	f.hadHepm("login", "codex")
 
-	if config := f.read(".codex/config.toml"); !strings.Contains(config,
-		`args = ["mcp", "serve", "--env", "qa", "--server", "hepm", "--auth", "login"]`) {
-		t.Fatalf("Codex's hepm server does not run on hep's sign-in:\n%s", config)
-	}
-
-	stdout, stderr, code = f.run(initialize, "mcp", "serve", "--server", "hepm", "--auth", "login")
+	stdout, stderr, code := f.run(initialize, "mcp", "serve", "--server", "hepm", "--auth", "login")
 	if code != 0 || !strings.Contains(stdout, `"serverInfo":{"name":"hepm"`) || hepm.authorized.Load() != 1 {
 		t.Fatalf("serve = %d, %q, %q", code, stdout, stderr)
 	}
@@ -683,7 +674,7 @@ func TestHepmNotGranted(t *testing.T) {
 		t.Fatalf("serve without hepm = %d, %q", code, stderr)
 	}
 
-	f.mustRun("", "install", "gateway", "--yes", "--harness", "claude-code")
+	f.mustRun("", "install", "--yes", "--harness", "claude-code")
 
 	if token, _, code := f.run(
 		"",
@@ -698,12 +689,6 @@ func TestHepmNotGranted(t *testing.T) {
 		!f.issuer.validAccess("Bearer "+token, gatewayAudience) {
 		t.Fatalf("the Gateway's token = %d", code)
 	}
-
-	// Installing hepm says so.
-	_, stderr, code = f.run("", "install", "hepm", "--yes", "--harness", "omp")
-	if code != 0 || !strings.Contains(stderr, "hepos MCP Gateway is unavailable") {
-		t.Fatalf("install hepm without hepm = %d, %q", code, stderr)
-	}
 }
 
 // TestHepmUninstallLogoutSignsOut: hep's sign-in is signed out by the last
@@ -714,23 +699,23 @@ func TestHepmUninstallLogoutSignsOut(t *testing.T) {
 
 	f := newFixture(t)
 	f.login()
-	f.mustRun("", "install", "hepm", "--yes", "--harness", "omp")
-	f.mustRun("", "install", "gateway", "--yes", "--harness", "claude-code")
+	f.mustRun("", "install", "--yes", "--harness", "claude-code")
+	f.hadHepm("login", "omp")
 
-	stdout := f.mustRun("", "uninstall", "hepm", "--yes", "--logout")
+	stdout := f.mustRun("", "uninstall", "--harness", "omp", "--yes", "--logout")
 	if f.session() == "" || f.issuer.revokes.Load() != 0 ||
 		!strings.Contains(stdout, "Kept hep's sign-in: Claude Code (hepos Gateway) still use it") {
-		t.Fatalf("hepm's --logout with the Gateway on hep's sign-in = %q", stdout)
+		t.Fatalf("--logout of hepm with the Gateway on hep's sign-in = %q", stdout)
 	}
 
-	f.mustRun("", "install", "hepm", "--yes", "--harness", "omp")
+	f.hadHepm("login", "omp")
 
-	stdout = f.mustRun("", "uninstall", "gateway", "--yes", "--logout")
+	stdout = f.mustRun("", "uninstall", "--harness", "claude-code", "--yes", "--logout")
 	if f.session() == "" || !strings.Contains(stdout, "Kept hep's sign-in: omp (hepos MCP Gateway) still use it") {
-		t.Fatalf("the Gateway's --logout with hepm on hep's sign-in = %q", stdout)
+		t.Fatalf("--logout of the Gateway with hepm on hep's sign-in = %q", stdout)
 	}
 
-	stdout = f.mustRun("", "uninstall", "hepm", "--yes", "--logout")
+	stdout = f.mustRun("", "uninstall", "--yes", "--logout")
 	if f.session() != "" || f.issuer.revokes.Load() != 1 || !strings.Contains(stdout, "Signed hep out") {
 		t.Fatalf("the last --logout = %q", stdout)
 	}
@@ -746,7 +731,7 @@ func TestHepmAccessDeniedRenews(t *testing.T) {
 	hepm := newHepmServer(t, f.issuer)
 	f.hepm = hepm.URL
 	f.login()
-	f.mustRun("", "install", "hepm", "--yes", "--harness", "omp")
+	f.serveOnce()
 	hepm.denyOnce.Store(true)
 
 	refreshes := f.issuer.refreshes.Load()

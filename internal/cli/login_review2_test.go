@@ -195,7 +195,7 @@ func TestPendingRevokesOutliveAnEndedSignIn(t *testing.T) {
 	f := newFixture(t)
 	replaced := replaceTwice(f)
 
-	f.mustRun("", "install", "gateway", "--yes", "--harness", "claude-code")
+	f.mustRun("", "install", "--yes", "--harness", "claude-code")
 	f.issuer.ended.Store(true)
 	f.shift(14 * time.Minute)
 
@@ -241,7 +241,7 @@ func TestMintRevokeBudget(t *testing.T) {
 	f := newFixture(t)
 	replaced := replaceTwice(f)
 
-	f.mustRun("", "install", "gateway", "--yes", "--harness", "claude-code")
+	f.mustRun("", "install", "--yes", "--harness", "claude-code")
 	f.issuer.revokeStatus.Store(0)
 	f.issuer.revokeHangs.Store(true)
 	f.shift(14 * time.Minute)

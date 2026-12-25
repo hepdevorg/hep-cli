@@ -16,18 +16,24 @@ import (
 
 const brainAccessName = "hepos Brain reads"
 
-// brainAccessProduct pre-approves Brain's read tools and read command in Claude
-// Code. It widens a
-// permission, so products() leaves it out: a plain `hep install` never does it.
-func brainAccessProduct() product {
-	return product{
-		id:               gateway.ProductBrain,
-		name:             brainAccessName,
-		about:            "let Claude Code read Brain without asking each time",
-		status:           brainAccessStatus,
-		installCommand:   brainAccessInstallCommand,
-		uninstallCommand: brainAccessUninstallCommand,
+// reads is `hep brain reads`, which lets Claude Code use Brain's read tools and
+// read command without asking, or takes that back. The hepos panel runs it; a
+// person has `hep install` and `hep uninstall`. It widens a permission, so it
+// is a command of its own that nothing else runs.
+func (c *brainCommands) reads() *cobra.Command {
+	command := &cobra.Command{
+		Use:    "reads",
+		Short:  "Let Claude Code read Brain without asking, or make it ask again",
+		Hidden: true,
+		PersistentPreRunE: func(cmd *cobra.Command, _ []string) error {
+			return refuseOverrides(c.env, cmd, "hep brain reads writes permissions for the compiled --env hosts")
+		},
+		RunE: func(cmd *cobra.Command, _ []string) error { return cmd.Help() },
 	}
+
+	command.AddCommand(c.allowReads(), c.askReads())
+
+	return command
 }
 
 type brainAccessReport struct {
@@ -48,18 +54,17 @@ type brainAccessReport struct {
 }
 
 type brainAccessFlags struct {
-	envName            string
 	harnesses          []string
 	dryRun, yes, force bool
 }
 
 func (flags *brainAccessFlags) add(command *cobra.Command, harness, force string) {
 	f := command.Flags()
-	f.StringVar(&flags.envName, "env", gateway.DefaultEnv, "hepos environment: qa or prod")
 	f.StringSliceVar(&flags.harnesses, "harness", nil, harness)
 	f.BoolVar(&flags.dryRun, "dry-run", false, "Print the changes as a diff and write nothing")
 	f.BoolVar(&flags.yes, "yes", false, "Do not ask for confirmation")
 	f.BoolVar(&flags.force, "force", false, force)
+	hide(f, "force")
 }
 
 // checkHarnesses refuses every harness but Claude Code.
@@ -79,17 +84,19 @@ func (flags *brainAccessFlags) checkHarnesses() error {
 	return nil
 }
 
-func brainAccessInstallCommand(env *Env) *cobra.Command {
+func (c *brainCommands) allowReads() *cobra.Command {
 	var flags brainAccessFlags
 
 	command := &cobra.Command{
+		Use:   "allow",
+		Short: "Let Claude Code read Brain without asking",
 		Long: "Adds one permission rule for each of the hepos plugin's four Brain read tools (brain_recall, " +
 			"brain_search, brain_related and brain_get), and one for the command `hep brain recall --env <env>`, " +
 			"which agents run without them, to permissions.allow in Claude Code's user settings, so Claude Code uses " +
 			"them without asking. Every other tool and command, including the ones that write to Brain, still asks. It " +
 			"shows the exact rules first. A rule you already have stays yours, and a deny or ask rule of yours " +
-			"wins. `hep uninstall brain` removes only what hep added.",
-		RunE: func(cmd *cobra.Command, _ []string) error { return installBrainAccess(cmd.Context(), env, cmd, flags) },
+			"wins. `hep brain reads ask` removes only what hep added.",
+		RunE: func(cmd *cobra.Command, _ []string) error { return c.installAccess(cmd, flags) },
 	}
 
 	flags.add(command, "The harness: claude-code (required)", "Add back rules you removed since hep wrote them")
@@ -97,16 +104,18 @@ func brainAccessInstallCommand(env *Env) *cobra.Command {
 	return command
 }
 
-func installBrainAccess(ctx context.Context, env *Env, cmd *cobra.Command, flags brainAccessFlags) error {
+func (c *brainCommands) installAccess(cmd *cobra.Command, flags brainAccessFlags) error {
+	ctx := cmd.Context()
+
 	if err := flags.checkHarnesses(); err != nil {
 		return err
 	}
 
 	if len(flags.harnesses) == 0 {
-		return exit.New(exit.Usage, "name the harness: hep install brain --harness claude-code")
+		return exit.New(exit.Usage, "name the harness: hep brain reads allow --harness claude-code")
 	}
 
-	run, err := newGatewayRun(env, cmd, flags.envName)
+	run, err := newGatewayRun(c.env, cmd, c.envName)
 	if err != nil {
 		return err
 	}
@@ -114,7 +123,7 @@ func installBrainAccess(ctx context.Context, env *Env, cmd *cobra.Command, flags
 	detected := run.service.Detect(ctx)
 	claude := detected[slices.IndexFunc(detected, func(d gateway.Detected) bool { return d.ID == claudeCode })]
 
-	if err = supported(claude, gateway.AuthKey); err != nil {
+	if err = installable(claude, gateway.AuthKey); err != nil {
 		return err
 	}
 
@@ -168,13 +177,17 @@ func installBrainAccess(ctx context.Context, env *Env, cmd *cobra.Command, flags
 			}
 		}
 
+		if err = run.service.SetBrainAsks(run.profile, false); err != nil {
+			return err
+		}
+
 		return run.printBrainAccessDone(report, "Nothing to change.")
 	}
 
 	if !flags.yes {
 		if !asks {
 			return exit.New(exit.Usage, "this changes what Claude Code may do without asking; review the rules with "+
-				"--dry-run, then add --yes")
+				"--dry-run, and add --yes after the person agreed")
 		}
 
 		ok, err := run.confirm(ctx, "Change these permissions?")
@@ -188,6 +201,10 @@ func installBrainAccess(ctx context.Context, env *Env, cmd *cobra.Command, flags
 	}
 
 	if err = run.service.Apply(plan); err != nil {
+		return err
+	}
+
+	if err = run.service.SetBrainAsks(run.profile, false); err != nil {
 		return err
 	}
 
@@ -209,7 +226,7 @@ func installBrainAccess(ctx context.Context, env *Env, cmd *cobra.Command, flags
 	if registration, err := gateway.ReadClaudeRegistration(run.service.Source, home); err == nil &&
 		!slices.Contains(registration.Plugins, plugin) {
 		fmt.Fprintln(run.errOut(), "hep: Claude Code does not have the "+plugin+" plugin yet, which brings these "+
-			"tools; run `hep install gateway --harness claude-code --env "+run.profile.Name+"`")
+			"tools; run `"+run.setUpCommand(claudeCode, "")+"`")
 	}
 
 	return run.printBrainAccessDone(
@@ -234,18 +251,8 @@ func leftFiles(plans []gateway.HarnessPlan, file string) []string {
 	return files
 }
 
-// brainAccessInstall is hep's record of the rules, or nil.
-func (r *gatewayRun) brainAccessInstall() (*gateway.Install, error) {
-	installs, err := r.service.Installed(gateway.ProductBrain, r.profile)
-	if err != nil || len(installs) == 0 {
-		return nil, err
-	}
-
-	return installs[0], nil
-}
-
 func (r *gatewayRun) brainAccess() (*brainAccessReport, error) {
-	install, err := r.brainAccessInstall()
+	install, err := r.record(gateway.ProductBrain, claudeCode)
 	if err != nil {
 		return nil, err
 	}
@@ -333,18 +340,20 @@ func (r *gatewayRun) printBrainAccessDone(report *brainAccessReport, text string
 	return err
 }
 
-func brainAccessUninstallCommand(env *Env) *cobra.Command {
+func (c *brainCommands) askReads() *cobra.Command {
 	var flags brainAccessFlags
 
 	command := &cobra.Command{
-		Long: "Removes the permission rules `hep install brain` added to Claude Code's user settings, so Claude Code " +
+		Use:   "ask",
+		Short: "Make Claude Code ask again before it reads Brain",
+		Long: "Removes the permission rules hep added to Claude Code's user settings, so Claude Code " +
 			"asks again before it reads Brain. Rules of your own stay.",
 		RunE: func(cmd *cobra.Command, _ []string) error {
 			if err := flags.checkHarnesses(); err != nil {
 				return err
 			}
 
-			run, err := newGatewayRun(env, cmd, flags.envName)
+			run, err := newGatewayRun(c.env, cmd, c.envName)
 			if err != nil {
 				return err
 			}
@@ -383,6 +392,10 @@ func (r *gatewayRun) uninstallBrainAccess(ctx context.Context, flags brainAccess
 	}
 
 	if len(plan.Plans) == 0 {
+		if err = r.service.SetBrainAsks(r.profile, true); err != nil {
+			return err
+		}
+
 		return r.printBrainAccessDone(report, "hep added no Brain permissions for --env "+r.profile.Name+".")
 	}
 
@@ -403,6 +416,10 @@ func (r *gatewayRun) uninstallBrainAccess(ctx context.Context, flags brainAccess
 		return err
 	}
 
+	if err = r.service.SetBrainAsks(r.profile, true); err != nil {
+		return err
+	}
+
 	r.printKept(plan.Plans)
 
 	if report, err = r.brainAccess(); err != nil {
@@ -412,6 +429,83 @@ func (r *gatewayRun) uninstallBrainAccess(ctx context.Context, flags brainAccess
 	report.Changed, report.Kept = plan.Changed(), plan.Plans[0].Kept
 
 	return r.printBrainAccessDone(report, "Removed hep's Brain permissions from Claude Code.")
+}
+
+// ---------------------------------------------------------------- hep install
+
+// missingBrainRules reports whether Claude Code is among tools, gets the plugin
+// and asks before it uses one of Brain's read tools. Rules the person decided on
+// (a deny or ask rule, one of hep's they removed, `hep brain reads ask`) are not
+// missing.
+func (s *setup) missingBrainRules(tools []*tool) (bool, error) {
+	if !slices.ContainsFunc(tools, func(t *tool) bool {
+		return t.ID == claudeCode && t.plugin != nil && t.err == nil
+	}) {
+		return false, nil
+	}
+
+	if asks, err := s.service.BrainAsks(s.profile); err != nil || asks {
+		return false, err
+	}
+
+	report, err := s.brainAccess()
+	if err != nil {
+		return false, err
+	}
+
+	missing := false
+
+	for _, rule := range report.Tools {
+		if rule.State != gateway.AccessUnset {
+			continue
+		}
+
+		if rule.Managed {
+			return false, nil
+		}
+
+		missing = true
+	}
+
+	return missing, nil
+}
+
+// noteBrainRules says that Claude Code keeps asking: only a person's yes in a
+// terminal changes what it may do.
+func (s *setup) noteBrainRules(missing bool) {
+	if missing {
+		fmt.Fprintf(s.errOut(), "hep: Claude Code asks before it reads Brain; to change that, run `hep install --env "+
+			"%s` in a terminal\n", s.profile.Name)
+	}
+}
+
+// allowBrainReads lets Claude Code use Brain's read tools and read command
+// without asking. The caller holds the gateway lock and has the person's yes.
+func (s *setup) allowBrainReads(ctx context.Context, t *tool) error {
+	report, err := s.brainAccess()
+	if err != nil {
+		return err
+	}
+
+	plan, err := s.service.PlanInstall(ctx, gateway.InstallRequest{
+		Product: gateway.ProductBrain, Profile: s.profile, Scope: gateway.ScopeUser,
+		Harnesses: []gateway.Detected{t.Detected},
+		Items: func(gateway.PlanInput, gateway.Detected) ([]gateway.Item, error) {
+			return gateway.PlanBrainAccess(report.File, report.Tools), nil
+		},
+	})
+	if err != nil {
+		return err
+	}
+
+	if err = s.service.Apply(plan); err != nil {
+		return err
+	}
+
+	t.changed = t.changed || plan.Changed()
+	s.keep(t, plan.Plans)
+
+	return nil
 }
 
 func brainAccessStatus(_ context.Context, env *Env, cmd *cobra.Command, envName string) (any, func(), error) {
@@ -430,9 +524,18 @@ func brainAccessStatus(_ context.Context, env *Env, cmd *cobra.Command, envName 
 		report.Error = err.Error()
 	}
 
+	asks, asksErr := run.service.BrainAsks(run.profile)
+	if asksErr != nil {
+		return nil, nil, asksErr
+	}
+
 	return report, func() {
-		state := "not set up; `hep install brain --harness claude-code --env " + report.Env +
-			"` lets it read Brain without asking"
+		state := "asks before it reads Brain; `hep install --env " + report.Env + "` in a terminal lets it read " +
+			"without asking"
+		if asks {
+			state = "asks before it reads Brain, as you chose; `hep brain reads allow --harness " + claudeCode + " --env " +
+				report.Env + "` lets it read without asking"
+		}
 
 		switch {
 		case report.Error != "":

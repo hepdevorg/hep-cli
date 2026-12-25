@@ -58,7 +58,7 @@ func TestClaudeDirectSession(t *testing.T) {
 	f.models = claudeModelList
 	before := f.snapshot()
 
-	if _, stderr, code := f.run(testKey, "install", "gateway", "--auth", "key", "--key-stdin", "--yes",
+	if _, stderr, code := f.run(testKey, "install", "--auth", "key", "--key-stdin", "--yes",
 		"--harness", "claude-code"); code != 0 {
 		t.Fatalf("install: exit %d: %s", code, stderr)
 	}
@@ -129,17 +129,17 @@ func TestClaudeDirectSession(t *testing.T) {
 
 	f.useDefaultEnvironment = false
 
-	reinstall := []string{"install", "gateway", "--auth", "key", "--harness", "claude-code", "--yes", "--force"}
+	reinstall := []string{"install", "--auth", "key", "--harness", "claude-code", "--yes", "--force"}
 	if _, stderr, code := f.run("", reinstall...); code != 0 {
 		t.Fatalf("install --force: exit %d: %s", code, stderr)
 	}
 
-	if _, stderr, code := f.run("", "install", "gateway", "--harness", "claude-code", "--models-only"); code != 0 ||
+	if _, stderr, code := f.run("", "gateway", "refresh", "--harness", "claude-code"); code != 0 ||
 		!reflect.DeepEqual(f.claudeDirect(), claudeDirectWant) {
-		t.Fatalf("--models-only = %d, %q; direct settings %v", code, stderr, f.claudeDirect())
+		t.Fatalf("hep gateway refresh = %d, %q; direct settings %v", code, stderr, f.claudeDirect())
 	}
 
-	if _, stderr, code := f.run("", "uninstall", "gateway", "--harness", "claude-code", "--yes",
+	if _, stderr, code := f.run("", "uninstall", "--harness", "claude-code", "--yes",
 		"--logout"); code != 0 {
 		t.Fatalf("uninstall: exit %d: %s", code, stderr)
 	}
@@ -157,7 +157,7 @@ func TestClaudeDirectAfterUpgrade(t *testing.T) {
 	f.models = claudeModelList
 	before := f.snapshot()
 
-	if _, stderr, code := f.run(testKey, "install", "gateway", "--auth", "key", "--key-stdin", "--yes",
+	if _, stderr, code := f.run(testKey, "install", "--auth", "key", "--key-stdin", "--yes",
 		"--harness", "claude-code"); code != 0 {
 		t.Fatalf("install: exit %d: %s", code, stderr)
 	}
@@ -178,7 +178,7 @@ func TestClaudeDirectAfterUpgrade(t *testing.T) {
 		t.Fatalf("hep claude --direct after an upgrade = %d, %q, ran %q", code, stderr, f.execs)
 	}
 
-	if _, stderr, code := f.run("", "--qa", "uninstall", "gateway", "--harness", "claude-code", "--yes",
+	if _, stderr, code := f.run("", "--qa", "uninstall", "--harness", "claude-code", "--yes",
 		"--logout"); code != 0 {
 		t.Fatalf("uninstall: exit %d: %s", code, stderr)
 	}
@@ -196,7 +196,7 @@ func TestClaudeDirectConfigDir(t *testing.T) {
 	f.models = claudeModelList
 	f.env = map[string]string{"CLAUDE_CONFIG_DIR": f.path("config/claude")}
 
-	if _, stderr, code := f.run(testKey, "install", "gateway", "--auth", "key", "--key-stdin", "--yes",
+	if _, stderr, code := f.run(testKey, "install", "--auth", "key", "--key-stdin", "--yes",
 		"--harness", "claude-code"); code != 0 {
 		t.Fatalf("install: exit %d: %s", code, stderr)
 	}

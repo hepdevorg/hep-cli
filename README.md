@@ -40,17 +40,17 @@ hepos Accounts manages sign-in and workspace membership. [`hep login`](docs/comm
 
 ### hepos Gateway
 
-Give your coding assistant access to the AI models your team makes available. Run `hep install gateway --dry-run` to preview the setup, or follow the [Gateway setup and sign-in guide](docs/commands/gateway.md#hepos-gateway-login-mode-the-default) for Claude Code, Codex, OpenCode, Pi, omp, or [GitHub Copilot CLI](docs/commands/setup.md#github-copilot-cli). In Claude Code, `hep install --harness claude-code` also maps Opus, Sonnet and Haiku to your workspace's models, lists the others in `/model`, and sets up the hepos plugin, which brings MCP Gateway and Brain. [Claude Code setup](docs/commands/setup.md#claude-code)
+Give your coding assistant access to the AI models your team makes available. Run `hep install` to pick your tools and set them up, or follow the [Gateway setup and sign-in guide](docs/commands/gateway.md#hepos-gateway-login-mode-the-default) for Claude Code, Codex, OpenCode, Pi, omp, or [GitHub Copilot CLI](docs/commands/setup.md#github-copilot-cli). In Claude Code, `hep install --harness claude-code` also maps Opus, Sonnet and Haiku to your workspace's models, lists the others in `/model`, and sets up the hepos plugin, which brings MCP Gateway and Brain. [Claude Code setup](docs/commands/setup.md#claude-code)
 
 Use [`hep byok`](docs/commands/gateway.md#provider-credentials-byok) to check your own provider connections, connect eligible accounts in your browser, or set a workspace API key without putting it on the command line.
 
 ### hepos MCP Gateway
 
-Give your coding assistant access to your workspace's approved third-party MCP tools through one connection. Preview the setup with `hep install hepm --dry-run`. Claude Code, GitHub Copilot CLI and Cursor CLI get it from the hepos plugin; Hermes and OpenClaw add it with their own commands. [MCP Gateway setup](docs/commands/mcp.md#hepos-mcp-gateway-hepm)
+Give your coding assistant access to your workspace's approved third-party MCP tools through one connection. `hep install` brings it with the hepos plugin; Cursor CLI, Hermes and OpenClaw install the plugin themselves. [MCP Gateway setup](docs/commands/mcp.md#hepos-mcp-gateway-hepm)
 
 ### hepos Registry
 
-Install agents and skills your workspace has approved for your coding assistant. See `hep install registry --help` for options, or follow the [Registry setup guide](docs/commands/registry.md#hepos-registry-registry).
+Install agents and skills your workspace has approved for your coding assistant. See `hep skills --help` and `hep subagent --help`, or follow the [Registry setup guide](docs/commands/registry.md#hepos-registry-registry).
 
 ### hepos Todo
 

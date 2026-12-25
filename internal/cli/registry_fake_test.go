@@ -1,6 +1,7 @@
 package cli_test
 
 import (
+	"cmp"
 	"context"
 	"errors"
 	"fmt"
@@ -101,6 +102,9 @@ func fakeEnv(name string) string {
 func runFakeTool(tool string, args []string) int {
 	home := fakeEnv("HOME")
 	logLine(filepath.Join(home, "tools.log"), tool+" "+strings.Join(args, " "))
+
+	//nolint:forbidigo // the fake tool's own stderr: the real ones greet too.
+	fmt.Fprintln(os.Stderr, "\x1b[1mfake "+tool+" banner\x1b[0m")
 
 	var gitConfig []string
 
@@ -396,7 +400,8 @@ func fakeAgnthubRemove(lock *fakeAgnthubLock, owned *fakeOwnership, binding fake
 // fakeAgnthubClean removes, as agnthub 0.11.0's --clean-dependencies, the
 // named dependencies its binding selects: a name it does not have, or has
 // only outside the run's harness filter, is an error (one outside the
-// explicit binding is left); fixture-greeter stays while greeter does.
+// explicit binding is left); fixture-greeter stays in a harness while greeter
+// does.
 func fakeAgnthubClean(lock *fakeAgnthubLock, owned *fakeOwnership, binding fakeBinding, names []string) error {
 	for _, name := range names {
 		agent := slices.IndexFunc(lock.Agents, func(a registry.LockedAgent) bool { return a.Key() == name })
@@ -424,21 +429,28 @@ func fakeAgnthubClean(lock *fakeAgnthubLock, owned *fakeOwnership, binding fakeB
 		}
 	}
 
-	required := slices.ContainsFunc(lock.Agents, func(a registry.LockedAgent) bool { return a.Agent == "greeter" })
+	required := func(harness string) bool {
+		return slices.ContainsFunc(lock.Agents, func(a registry.LockedAgent) bool {
+			return a.Agent == "greeter" && slices.ContainsFunc(a.Artifacts, func(f registry.LockedArtifact) bool {
+				return f.Harness == harness
+			})
+		})
+	}
 
 	for i := range lock.Skills {
 		s := &lock.Skills[i]
-		if !slices.Contains(names, s.Skill) || required {
+		if !slices.Contains(names, s.Skill) {
 			continue
 		}
 
 		s.Harnesses = slices.DeleteFunc(s.Harnesses, func(h string) bool {
-			return binding.selects(owned, h, s.Path, s.Skill) && binding.unbind(owned, h, s.Path, s.Skill)
+			return !required(h) && binding.selects(owned, h, s.Path, s.Skill) &&
+				binding.unbind(owned, h, s.Path, s.Skill)
 		})
 	}
 
 	lock.Skills = slices.DeleteFunc(lock.Skills, func(s registry.LockedSkill) bool {
-		return slices.Contains(names, s.Skill) && !required && len(s.Harnesses) == 0 && os.RemoveAll(s.Path) == nil
+		return slices.Contains(names, s.Skill) && len(s.Harnesses) == 0 && os.RemoveAll(s.Path) == nil
 	})
 
 	for _, name := range names {
@@ -500,10 +512,27 @@ func fakeAgnthubPlan(
 			return err
 		}
 
-		plan["skills"] = []map[string]any{{
-			"skill": "fixture-greeter", "path": filepath.Join(home, ".agents", "skills", "fixture-greeter"),
-			"decision": "install", "source": display + "#v1", "target": "universal", "command": command,
-		}}
+		path, decision := filepath.Join(home, ".agents", "skills", "fixture-greeter"), "install"
+		if slices.Equal(flagValues(args, "--harness"), []string{"claude"}) {
+			path = filepath.Join(home, ".claude", "skills", "fixture-greeter")
+		}
+
+		if registry.Exists(path) && slices.ContainsFunc(lock.Skills, func(s registry.LockedSkill) bool {
+			return s.Skill == "fixture-greeter"
+		}) {
+			decision = "reuse"
+		}
+
+		plan["skills"] = []map[string]any{
+			{
+				"skill":    "fixture-greeter",
+				"path":     path,
+				"decision": decision,
+				"source":   display + "#v1",
+				"target":   "universal",
+				"command":  command,
+			},
+		}
 	}
 
 	body, err := sonic.Marshal(plan)
@@ -661,8 +690,16 @@ func fakeAgnthubAdd(
 			skill = filepath.Join(home, ".claude", "skills", "fixture-greeter")
 		}
 
-		if err = writeFakeFile(filepath.Join(skill, "SKILL.md"), "fixture-greeter\n"); err != nil {
-			return err
+		// As agnthub, it never replaces a copy that is there, and owns only its own.
+		mode := "installed"
+
+		if !registry.Exists(skill) {
+			body := "fixture-greeter" + fakeEnv("FAKE_DEPENDENCY_VERSION") + "\n"
+			if err = writeFakeFile(filepath.Join(skill, "SKILL.md"), body); err != nil {
+				return err
+			}
+		} else if !slices.ContainsFunc(lock.Skills, func(s registry.LockedSkill) bool { return s.Path == skill }) {
+			mode = "reused"
 		}
 
 		// As agnthub, one entry per skill directory, with the harnesses
@@ -671,7 +708,7 @@ func fakeAgnthubAdd(
 			Source: registry.LockedSource{
 				Kind: "git", Locator: strings.TrimPrefix(fakeSkillDep(ref), "https://"), Revision: skillCommit,
 			},
-			Skill: "fixture-greeter", Path: skill, Mode: "installed", Harnesses: []string{harness},
+			Skill: "fixture-greeter", Path: skill, Mode: mode, Harnesses: []string{harness},
 		}
 
 		if i := slices.IndexFunc(lock.Skills, func(s registry.LockedSkill) bool {
@@ -715,7 +752,8 @@ func fakeAgnthubAdd(
 }
 
 // fakeSkillDep is greeter's skill dependency: at the Registry's git origin
-// of ref, or as a GitHub shorthand with FAKE_AGNTHUB_SHORTHAND_DEP.
+// of ref (FAKE_AGNTHUB_DEP_REPO, else acme/skills), or as a GitHub shorthand with
+// FAKE_AGNTHUB_SHORTHAND_DEP.
 func fakeSkillDep(ref string) string {
 	if fakeEnv("FAKE_AGNTHUB_SHORTHAND_DEP") == "1" {
 		return "acme/skills"
@@ -723,7 +761,7 @@ func fakeSkillDep(ref string) string {
 
 	origin, _, _ := strings.Cut(ref, "/github.com/")
 
-	return origin + "/github.com/acme/skills.git"
+	return origin + "/github.com/" + cmp.Or(fakeEnv("FAKE_AGNTHUB_DEP_REPO"), "acme/skills") + ".git"
 }
 
 type fakeSkillLock struct {
@@ -776,10 +814,32 @@ func fakeOwnSkills(home, agent string) string {
 	return dir
 }
 
+// fakeLink links link to the shared copy canonical as the skills CLI does: over
+// what is there, unless that is the copy itself, through a linked directory.
+// FAKE_SKILLS_KEEPS_COPIES leaves a copy there.
+func fakeLink(canonical, link string) error {
+	if registry.Exists(link) && registry.Aliases(link, canonical) {
+		return nil
+	}
+
+	if fakeEnv("FAKE_SKILLS_KEEPS_COPIES") == "1" && registry.Exists(link) {
+		return nil
+	}
+
+	if err := os.RemoveAll(link); err != nil {
+		return err
+	}
+
+	if err := os.MkdirAll(filepath.Dir(link), 0o700); err != nil {
+		return err
+	}
+
+	return os.Symlink(canonical, link)
+}
+
 // fakeSkills adds a skill as the skills CLI does: one copy in
 // ~/.agents/skills, linked (with --copy: copied) into the skills of the
-// harnesses with a directory of their own (an existing link there stays),
-// and its lock entry. It starts with fakeReceipts;
+// harnesses with a directory of their own, and its lock entry. It starts with fakeReceipts;
 // FAKE_SKILLS_FAILS makes it fail before anything else,
 // FAKE_SKILLS_INTERRUPTED stop before the lock entry ("partial": with the
 // skill half written).
@@ -847,11 +907,7 @@ func fakeSkills(home string, args []string) error {
 			continue
 		}
 
-		if err := os.MkdirAll(filepath.Dir(link), 0o700); err != nil {
-			return err
-		}
-
-		if err := os.Symlink(canonical, link); err != nil && !os.IsExist(err) {
+		if err := fakeLink(canonical, link); err != nil {
 			return err
 		}
 	}

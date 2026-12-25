@@ -23,13 +23,15 @@ func (e *CountRefused) Error() string {
 	return "the hepos Registry answered HTTP " + strconv.Itoa(e.Status) + " to a listing"
 }
 
-// Count is how many entries List has for kind. Unlike List it stays cheap: more
+// Count is how many approved entries List has for kind, without hepos's own. Unlike List it stays cheap: more
 // is whether there may be others past its bounds. The Registry has no total,
 // so Count reads its listing, and asks about an entry by itself only when its
 // latest version is not approved but an earlier one can be.
 func (c *Client) Count(ctx context.Context, kind string) (count int, more bool, err error) {
 	query := url.Values{"limit": {strconv.Itoa(countPage)}}
 	details := 0
+	// List has one entry for each.
+	counted := map[string]bool{}
 
 	for range countPages {
 		var page struct {
@@ -73,24 +75,24 @@ func (c *Client) Count(ctx context.Context, kind string) (count int, more bool, 
 				details++
 			}
 
-			_, ok, err := c.entry(ctx, kind, e.entryJSON)
+			entry, ok, err := c.entry(ctx, kind, e.entryJSON)
 			if err != nil {
 				return 0, false, err
 			}
 
-			if ok {
-				count++
+			if ok && entry.Refusal == nil && (kind != KindSkill || !OwnSkills(entry.Repo)) {
+				counted[repoKey(entry.Repo)+":"+entry.Name] = true
 			}
 		}
 
 		if page.Next == nil || *page.Next == "" || *page.Next == query.Get("before") {
-			return count, more, nil
+			return len(counted), more, nil
 		}
 
 		query.Set("before", *page.Next)
 	}
 
-	return count, true, nil
+	return len(counted), true, nil
 }
 
 type countEntry struct {

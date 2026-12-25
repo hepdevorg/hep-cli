@@ -58,6 +58,9 @@ type Package struct {
 	// Pending is recorded before the tool runs and cleared once hep
 	// verified the result, so an interrupted install is still removed.
 	Pending bool `json:"pending,omitempty"`
+	// Joined marks an agent's skill hep made one copy of where agnthub had two,
+	// with Hash its tree: agnthub's own digest may not be its.
+	Joined bool `json:"joined,omitempty"`
 	// Previous is, while Pending, the receipt hep verified there at an
 	// earlier commit: it stands while the tool's lock still has that commit
 	// (the run stopped before its tool changed it).

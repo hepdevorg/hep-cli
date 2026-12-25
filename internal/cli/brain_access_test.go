@@ -69,7 +69,7 @@ func TestBrainAccessInstall(t *testing.T) {
 				t.Errorf("doctor before = %+v", row)
 			}
 
-			stdout, stderr, code := f.run("", "install", "brain", "--harness", "claude-code", "--dry-run")
+			stdout, stderr, code := f.run("", "brain", "reads", "allow", "--harness", "claude-code", "--dry-run")
 			for _, rule := range brainReadRules {
 				if !strings.Contains(stderr, rule+": add") ||
 					!strings.Contains(stdout, "+permissions.allow = \""+rule+`"`) {
@@ -78,20 +78,29 @@ func TestBrainAccessInstall(t *testing.T) {
 			}
 
 			// Without a terminal it needs --yes; in one, a yes.
-			if _, stderr, code = f.run("", "install", "brain", "--harness", "claude-code"); code != int(exit.Usage) ||
+			if _, stderr, code = f.run(
+				"",
+				"brain",
+				"reads",
+				"allow",
+				"--harness",
+				"claude-code",
+			); code != int(
+				exit.Usage,
+			) ||
 				!strings.Contains(stderr, "--yes") {
 				t.Errorf("without --yes = %d, %q", code, stderr)
 			}
 
 			f.terminal = true
-			if _, stderr, code = f.run("n\n", "install", "brain", "--harness", "claude-code"); code != 0 ||
+			if _, stderr, code = f.run("n\n", "brain", "reads", "allow", "--harness", "claude-code"); code != 0 ||
 				!strings.Contains(stderr, brainReadRules[0]) || !strings.Contains(stderr, "cancelled") {
 				t.Errorf("declined = %d, %q", code, stderr)
 			}
 
 			assertSame(t, before, withoutManifest(f.snapshot()), "nothing agreed to")
 
-			if _, stderr, code = f.run("y\n", "install", "brain", "--harness", "claude-code"); code != 0 {
+			if _, stderr, code = f.run("y\n", "brain", "reads", "allow", "--harness", "claude-code"); code != 0 {
 				t.Fatalf("install = %d, %q", code, stderr)
 			}
 
@@ -112,8 +121,7 @@ func TestBrainAccessInstall(t *testing.T) {
 
 			if out := f.mustRun(
 				"",
-				"install",
-				"brain",
+				"brain", "reads", "allow",
 				"--harness",
 				"claude-code",
 			); !strings.Contains(
@@ -123,8 +131,11 @@ func TestBrainAccessInstall(t *testing.T) {
 				t.Errorf("a second install: %s", out)
 			}
 
-			f.mustRun("", "uninstall", "brain", "--yes")
-			assertSame(t, before, withoutManifest(f.snapshot()), "uninstall brain")
+			f.mustRun("", "brain", "reads", "ask", "--yes")
+
+			after := withoutManifest(f.snapshot())
+			delete(after, choicesFile)
+			assertSame(t, before, after, "hep brain reads ask")
 		})
 	}
 }
@@ -173,7 +184,7 @@ func TestBrainAccessKeepsThePersonsRules(t *testing.T) {
 			f := newFixture(t)
 			f.write(claudeSettingsFile, tt.settings)
 
-			_, stderr, code := f.run("", "install", "brain", "--harness", "claude-code", "--yes")
+			_, stderr, code := f.run("", "brain", "reads", "allow", "--harness", "claude-code", "--yes")
 			if code != 0 || !strings.Contains(stderr, tt.says) {
 				t.Fatalf("install = %d, %q; want %q", code, stderr, tt.says)
 			}
@@ -188,7 +199,7 @@ func TestBrainAccessKeepsThePersonsRules(t *testing.T) {
 
 			// An edit since keeps uninstall from restoring the backup whole.
 			f.write(claudeSettingsFile, strings.Replace(f.read(claudeSettingsFile), "{", `{"mine": true, `, 1))
-			f.mustRun("", "uninstall", "brain", "--yes")
+			f.mustRun("", "brain", "reads", "ask", "--yes")
 
 			if got := f.allowed(claudeSettingsFile); !slices.Equal(got, tt.left) {
 				t.Errorf("allowed after uninstall = %q, want %q", got, tt.left)
@@ -207,7 +218,7 @@ func TestBrainAccessDrift(t *testing.T) {
 	t.Parallel()
 
 	f := newFixture(t)
-	f.mustRun("", "install", "brain", "--harness", "claude-code", "--yes")
+	f.mustRun("", "brain", "reads", "allow", "--harness", "claude-code", "--yes")
 
 	installed := f.read(claudeSettingsFile)
 	f.write(claudeSettingsFile, strings.Replace(installed, `"`+brainReadRules[0]+`",`, "", 1))
@@ -222,8 +233,7 @@ func TestBrainAccessDrift(t *testing.T) {
 
 	if _, stderr, code := f.run(
 		"",
-		"install",
-		"brain",
+		"brain", "reads", "allow",
 		"--harness",
 		"claude-code",
 		"--yes",
@@ -234,7 +244,7 @@ func TestBrainAccessDrift(t *testing.T) {
 		t.Errorf("re-install = %d, %q", code, stderr)
 	}
 
-	f.mustRun("", "install", "brain", "--harness", "claude-code", "--yes", "--force")
+	f.mustRun("", "brain", "reads", "allow", "--harness", "claude-code", "--yes", "--force")
 
 	if got := f.allowed(claudeSettingsFile); len(got) != 5 || !slices.Contains(got, brainReadRules[0]) {
 		t.Errorf("--force = %q", got)
@@ -242,13 +252,13 @@ func TestBrainAccessDrift(t *testing.T) {
 
 	f.write(claudeSettingsFile, strings.Replace(f.read(claudeSettingsFile), `"allow"`,
 		`"deny": ["`+brainReadRules[1]+`"], "allow"`, 1))
-	f.mustRun("", "install", "brain", "--harness", "claude-code", "--yes")
+	f.mustRun("", "brain", "reads", "allow", "--harness", "claude-code", "--yes")
 
 	if got := f.allowed(claudeSettingsFile); len(got) != 4 || slices.Contains(got, brainReadRules[1]) {
 		t.Errorf("with a deny rule = %q", got)
 	}
 
-	f.mustRun("", "uninstall", "brain", "--yes")
+	f.mustRun("", "brain", "reads", "ask", "--yes")
 
 	if body := f.read(claudeSettingsFile); strings.Contains(body, `"allow"`) || !strings.Contains(body, `"deny"`) {
 		t.Errorf("after uninstall:\n%s", body)
@@ -264,8 +274,7 @@ func TestBrainAccessIsOnlyByName(t *testing.T) {
 
 	if _, stderr, code := f.run(
 		"",
-		"install",
-		"brain",
+		"brain", "reads", "allow",
 		"--harness",
 		"claude-code,codex",
 		"--yes",
@@ -276,13 +285,13 @@ func TestBrainAccessIsOnlyByName(t *testing.T) {
 		t.Errorf("--harness codex = %d, %q", code, stderr)
 	}
 
-	if _, _, code := f.run("", "install", "brain", "--yes"); code != int(exit.Usage) {
+	if _, _, code := f.run("", "brain", "reads", "allow", "--yes"); code != int(exit.Usage) {
 		t.Errorf("no --harness = %d", code)
 	}
 
-	if _, stderr, code := f.run(testKey, "install", "gateway", "--auth", "key", "--key-stdin", "--yes",
+	if _, stderr, code := f.run(testKey, "install", "--auth", "key", "--key-stdin", "--yes",
 		"--harness", "claude-code"); code != 0 {
-		t.Fatalf("install gateway = %d, %q", code, stderr)
+		t.Fatalf("install = %d, %q", code, stderr)
 	}
 
 	gateway := f.read(claudeSettingsFile)
@@ -290,17 +299,11 @@ func TestBrainAccessIsOnlyByName(t *testing.T) {
 		t.Errorf("the Gateway install changed permissions:\n%s", gateway)
 	}
 
-	// Both installs share the file; each removes its own.
-	f.mustRun("", "install", "brain", "--harness", "claude-code", "--yes")
-	f.mustRun("", "uninstall", "gateway", "--yes")
+	// Both installs share the file; an uninstall takes both back.
+	f.mustRun("", "brain", "reads", "allow", "--harness", "claude-code", "--yes")
+	f.mustRun("", "uninstall", "--yes")
 
-	if got := f.allowed(claudeSettingsFile); !slices.Equal(got, brainReadRules) {
-		t.Errorf("after the Gateway went = %q", got)
-	}
-
-	f.mustRun("", "uninstall", "brain", "--yes")
-
-	if f.exists(claudeSettingsFile) && strings.Contains(f.read(claudeSettingsFile), "mcp__") {
+	if f.exists(claudeSettingsFile) {
 		t.Errorf("left:\n%s", f.read(claudeSettingsFile))
 	}
 }
@@ -313,7 +316,7 @@ func TestBrainAccessShowsRulesBeforeAsking(t *testing.T) {
 	f := newFixture(t)
 	f.terminal = true
 
-	stdout, stderr, code := f.run("y\n", "install", "brain", "--harness", "claude-code", "--json")
+	stdout, stderr, code := f.run("y\n", "brain", "reads", "allow", "--harness", "claude-code", "--json")
 	question := strings.Index(stderr, "Change these permissions?")
 
 	if code != 0 || question < 0 || !sonic.ConfigStd.Valid([]byte(stdout)) {
@@ -342,9 +345,9 @@ func TestBrainAccessLetsGo(t *testing.T) {
 			t.Parallel()
 
 			f := newFixture(t)
-			f.mustRun("", "install", "brain", "--harness", "claude-code", "--yes")
+			f.mustRun("", "brain", "reads", "allow", "--harness", "claude-code", "--yes")
 			f.write(claudeSettingsFile, settings)
-			f.mustRun("", "install", "brain", "--harness", "claude-code", "--yes")
+			f.mustRun("", "brain", "reads", "allow", "--harness", "claude-code", "--yes")
 
 			if f.read(claudeSettingsFile) != settings {
 				t.Errorf("settings:\n%s", f.read(claudeSettingsFile))
@@ -359,7 +362,7 @@ func TestBrainAccessLetsGo(t *testing.T) {
 			}
 
 			f.write(claudeSettingsFile, own)
-			f.mustRun("", "uninstall", "brain", "--yes")
+			f.mustRun("", "brain", "reads", "ask", "--yes")
 
 			if f.read(claudeSettingsFile) != own {
 				t.Errorf("uninstall took the person's rule:\n%s", f.read(claudeSettingsFile))
@@ -369,16 +372,16 @@ func TestBrainAccessLetsGo(t *testing.T) {
 
 	// One rule moved to deny: hep keeps the others.
 	f := newFixture(t)
-	f.mustRun("", "install", "brain", "--harness", "claude-code", "--yes")
+	f.mustRun("", "brain", "reads", "allow", "--harness", "claude-code", "--yes")
 	f.write(claudeSettingsFile, `{"permissions": {"deny": ["`+brainReadRules[0]+`"], "allow": ["`+
 		strings.Join(brainReadRules[1:], `", "`)+`"]}}`)
-	f.mustRun("", "install", "brain", "--harness", "claude-code", "--yes")
+	f.mustRun("", "brain", "reads", "allow", "--harness", "claude-code", "--yes")
 
 	if status := f.mustRun("", "status"); strings.Contains(status, "modified") {
 		t.Errorf("status:\n%s", status)
 	}
 
-	f.mustRun("", "uninstall", "brain", "--yes")
+	f.mustRun("", "brain", "reads", "ask", "--yes")
 
 	if body := f.read(claudeSettingsFile); strings.Contains(body, brainReadRules[1]) ||
 		!strings.Contains(body, brainReadRules[0]) {
@@ -392,14 +395,14 @@ func TestBrainAccessMovesConfiguration(t *testing.T) {
 	t.Parallel()
 
 	f := newFixture(t)
-	f.mustRun("", "install", "brain", "--harness", "claude-code", "--yes")
+	f.mustRun("", "brain", "reads", "allow", "--harness", "claude-code", "--yes")
 
 	f.env = map[string]string{"CLAUDE_CONFIG_DIR": f.path("work")}
 	f.terminal = true
 
 	const leaves = "removes its own from ~/" + claudeSettingsFile
 
-	_, stderr, code := f.run("n\n", "install", "brain", "--harness", "claude-code")
+	_, stderr, code := f.run("n\n", "brain", "reads", "allow", "--harness", "claude-code")
 	if at := strings.Index(stderr, leaves); code != 0 || at < 0 || at > strings.Index(stderr, "Change these") {
 		t.Errorf("declined = %d, %q", code, stderr)
 	}
@@ -408,7 +411,7 @@ func TestBrainAccessMovesConfiguration(t *testing.T) {
 		t.Error("declining changed the first configuration")
 	}
 
-	stdout := f.mustRun("", "install", "brain", "--harness", "claude-code", "--yes", "--json")
+	stdout := f.mustRun("", "brain", "reads", "allow", "--harness", "claude-code", "--yes", "--json")
 	if !strings.Contains(stdout, `"removed_from"`) || !strings.Contains(stdout, f.path(claudeSettingsFile)) {
 		t.Errorf("--json does not name the file: %s", stdout)
 	}
@@ -425,7 +428,7 @@ func TestBrainAccessHintNamesEnvironment(t *testing.T) {
 
 	f := newFixture(t)
 	if status := f.mustRun("", "status"); !strings.Contains(status,
-		"`hep install brain --harness claude-code --env qa`") {
+		"`hep install --env qa`") {
 		t.Errorf("status:\n%s", status)
 	}
 }
@@ -477,7 +480,7 @@ func TestBrainAccessCommandRule(t *testing.T) {
 			f := newFixture(t)
 			f.write(claudeSettingsFile, `{"permissions": {"`+tt.list+`": ["`+tt.rule+`"]}}`)
 
-			_, stderr, code := f.run("", "install", "brain", "--harness", "claude-code", "--dry-run")
+			_, stderr, code := f.run("", "brain", "reads", "allow", "--harness", "claude-code", "--dry-run")
 			if code != 0 || !strings.Contains(stderr, tt.says) {
 				t.Errorf("--dry-run = %d, %q; want %q", code, stderr, tt.says)
 			}
@@ -486,12 +489,12 @@ func TestBrainAccessCommandRule(t *testing.T) {
 }
 
 // TestBrainAccessGainsCommandByName: an install from a hep without the command's
-// rule gets it only from another `hep install brain` the person agrees to.
+// rule gets it only from another run the person agrees to.
 func TestBrainAccessGainsCommandByName(t *testing.T) {
 	t.Parallel()
 
 	f := newFixture(t)
-	f.mustRun("", "install", "brain", "--harness", "claude-code", "--yes")
+	f.mustRun("", "brain", "reads", "allow", "--harness", "claude-code", "--yes")
 
 	older := strings.Replace(f.read(claudeSettingsFile), ",\n      \""+brainCommandRule+`"`, "", 1)
 	f.write(claudeSettingsFile, older)
@@ -515,12 +518,12 @@ func TestBrainAccessGainsCommandByName(t *testing.T) {
 		t.Errorf("doctor = %+v", row)
 	}
 
-	if _, stderr, code := f.run(testKey, "install", "gateway", "--auth", "key", "--key-stdin", "--yes",
+	if _, stderr, code := f.run(testKey, "install", "--auth", "key", "--key-stdin", "--yes",
 		"--harness", "claude-code"); code != 0 {
-		t.Fatalf("install gateway = %d, %q", code, stderr)
+		t.Fatalf("install = %d, %q", code, stderr)
 	}
 
-	if _, stderr, code := f.run("", "install", "brain", "--harness", "claude-code"); code != int(exit.Usage) ||
+	if _, stderr, code := f.run("", "brain", "reads", "allow", "--harness", "claude-code"); code != int(exit.Usage) ||
 		!strings.Contains(stderr, brainCommandRule+": add") {
 		t.Errorf("without --yes = %d, %q", code, stderr)
 	}
@@ -529,21 +532,20 @@ func TestBrainAccessGainsCommandByName(t *testing.T) {
 		t.Errorf("allowed without being asked for: %q", got)
 	}
 
-	f.mustRun("", "install", "brain", "--harness", "claude-code", "--yes")
+	f.mustRun("", "brain", "reads", "allow", "--harness", "claude-code", "--yes")
 
 	if got := f.allowed(claudeSettingsFile); !slices.Equal(got, brainReadRules) {
 		t.Errorf("allowed = %q", got)
 	}
 
-	f.mustRun("", "uninstall", "gateway", "--yes")
-	f.mustRun("", "uninstall", "brain", "--yes")
+	f.mustRun("", "uninstall", "--yes")
 
 	if f.exists(claudeSettingsFile) {
 		t.Errorf("left:\n%s", f.read(claudeSettingsFile))
 	}
 }
 
-// TestBrainRecallStaysARead: `hep install brain` lets agents run recall with any
+// TestBrainRecallStaysARead: `hep brain reads allow` lets agents run recall with any
 // flag without asking, a hidden one included. Before you add a flag here, make
 // sure it cannot write a file, run a program, choose another server or change
 // Brain.

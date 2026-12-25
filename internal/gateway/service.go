@@ -3,7 +3,6 @@ package gateway
 import (
 	"context"
 	"errors"
-	"fmt"
 	"maps"
 	"net/http"
 	"os"
@@ -152,7 +151,7 @@ func worktreeRoot(dir string) string {
 	}
 }
 
-// InstallRequest is one product's `hep install`.
+// InstallRequest is one product's part of `hep install`.
 type InstallRequest struct {
 	Profile     Profile
 	Auth        string
@@ -182,6 +181,9 @@ type InstallRequest struct {
 	// KeepClaudeMarketplace: Claude Code did not move the hepos marketplace
 	// (PlanInput).
 	KeepClaudeMarketplace bool
+	// NoPlugin leaves the hepos plugin's settings (Claude Code's marketplace
+	// entry and enabled plugin) as they are.
+	NoPlugin bool
 	// Only, when set, makes an install of a harness with ModelValue change
 	// only the values it reports (ModelValue for a model refresh,
 	// ClaudeDirectValue for Claude Code's direct-session settings); every
@@ -259,10 +261,6 @@ func (s *Service) PlanInstall(ctx context.Context, request InstallRequest) (*Ins
 
 	home, err := s.Source.Home()
 	if err != nil {
-		return nil, err
-	}
-
-	if err = sharedOMPDir(s.Source, home, request.Harnesses); err != nil {
 		return nil, err
 	}
 
@@ -385,16 +383,20 @@ func (s *Service) PlanInstall(ctx context.Context, request InstallRequest) (*Ins
 			items = slices.DeleteFunc(items, func(it Item) bool { return !request.Only(it.record()) })
 		}
 
-		taken, err := claimed(manifest, key, items)
+		if request.NoPlugin {
+			models := keep
+			keep = func(v ValueRecord) bool { return claudePluginValue(v) || models != nil && models(v) }
+			items = slices.DeleteFunc(items, func(it Item) bool { return claudePluginValue(it.record()) })
+		}
+
+		taken, env, err := claimed(manifest, key, items)
 		if err != nil {
 			return nil, err
 		}
 
 		if len(taken) > 0 {
-			conflictErrs = append(conflictErrs, exit.New(exit.Conflict, fmt.Sprintf(
-				"%s would take over settings another install manages:\n  %s\n"+
-					"uninstall that one first (--force does not override this)",
-				detected.Label(), strings.Join(taken, "\n  "))))
+			conflictErrs = append(conflictErrs, exit.With(exit.Conflict,
+				&ClaimedError{Env: env, label: detected.Label(), found: taken}))
 
 			continue
 		}
@@ -489,10 +491,10 @@ func modelKeep(request InstallRequest, detected Detected) func(ValueRecord) bool
 	}
 }
 
-// sharedOMPDir refuses omp profiles whose agent directories are one (a
+// SharedOMPDir refuses omp profiles whose agent directories are one (a
 // PI_CODING_AGENT_DIR pointing into a named profile): their installs would
 // write the same files, and the second would fail after the first landed.
-func sharedOMPDir(source config.Source, home string, harnesses []Detected) error {
+func SharedOMPDir(source config.Source, home string, harnesses []Detected) error {
 	seen := map[string]string{}
 
 	for _, d := range harnesses {
@@ -719,11 +721,20 @@ func (s *Service) ApplyUninstall(plan *UninstallPlan) (err error) {
 			continue
 		}
 
+		backups := map[string]FileRecord{}
+		for path, record := range install.Files {
+			backups[path] = *record
+		}
+
 		if err := manifest.applyChanges(s.Dir, install, harness.Changes, now); err != nil {
 			return err
 		}
 
 		delete(manifest.Installs, key)
+
+		harness.Kept = slices.DeleteFunc(harness.Kept, func(kept KeptBackup) bool {
+			return manifest.handOver(kept.File, backups[kept.File])
+		})
 
 		err := manifest.save(s.Dir)
 		harness.Kept, manifest.spared = append(harness.Kept, manifest.spared...), nil
@@ -892,7 +903,7 @@ func (s *Service) keepOpenCodeTarget(previous *Install, profile Profile, items [
 	if changed := s.openCodeTargetChange(previous); changed != "" {
 		return exit.New(exit.Blocked, "OpenCode would now use another credential database than its sign-ins are "+
 			"in: "+changed+"; run with the environment it was installed with, sign it out first "+
-			"(hep uninstall gateway --logout --harness opencode), or pass --force")
+			"(hep uninstall --logout --harness opencode), or pass --force")
 	}
 
 	return nil

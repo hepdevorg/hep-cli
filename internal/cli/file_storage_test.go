@@ -83,7 +83,7 @@ func TestStorageWithoutKeyringIsAPrivateFile(t *testing.T) {
 		t.Error("the key file does not hold the key")
 	}
 
-	f.mustRun("", "install", "gateway", "--yes", "--harness", "claude-code")
+	f.mustRun("", "install", "--yes", "--harness", "claude-code")
 
 	token, _, code := f.run(
 		"",

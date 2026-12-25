@@ -53,18 +53,16 @@ const (
 // maxShownHosts bounds the hosts a notice names.
 const maxShownHosts = 3
 
-// PublishedBy says who made repo's artifact. The check mark says whose account
-// it is, not what the artifact does.
+// PublishedBy says who made the artifact of repo (host/owner/repo). The check
+// mark says whose account it is, not what the artifact does.
 func (i *Identity) PublishedBy(repo string) string {
-	from := "github.com/" + repo
-
 	switch {
 	case i.Author == nil:
-		return "From " + from
+		return "From " + repo
 	case i.Author.Status == "verified":
-		return "✓ Verified author: " + label(i.Author.Name, i.Author.Domain) + ", from " + from
+		return "✓ Verified author: " + label(i.Author.Name, i.Author.Domain) + ", from " + repo
 	default:
-		return "Author not verified, from " + from
+		return "Author not verified, from " + repo
 	}
 }
 
@@ -94,7 +92,8 @@ func (i *Identity) Notices(repo, kind, name string) []string {
 }
 
 func (c IdentityCheck) sentence(repo, kind, name string) string {
-	owner, _, _ := strings.Cut(repo, "/")
+	_, path, _ := strings.Cut(repo, "/")
+	owner, _, _ := strings.Cut(path, "/")
 
 	switch {
 	case c.Code == "lookalike_publisher" && c.Publisher != nil:

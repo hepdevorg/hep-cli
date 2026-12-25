@@ -19,7 +19,7 @@ func keyCommand(env *Env) *cobra.Command {
 
 	group := &cobra.Command{
 		Use:   "key",
-		Short: "Manage local scoped workspace keys for Todo, Approvals, Publish and Brain",
+		Short: "Manage local scoped workspace keys for Todo, Approvals, Publish, Brain and hepos MCP Gateway",
 		RunE:  func(cmd *cobra.Command, _ []string) error { return cmd.Help() },
 	}
 	group.PersistentFlags().StringVar(&envName, "env", gateway.DefaultEnv, "hepos environment: qa or prod")
@@ -29,7 +29,7 @@ func keyCommand(env *Env) *cobra.Command {
 			Use: use + " PRODUCT", Short: short,
 			Args: func(cmd *cobra.Command, args []string) error {
 				if len(args) != 1 {
-					return exit.New(exit.Usage, "usage: "+cmd.CommandPath()+" todo|approvals|publish|brain")
+					return exit.New(exit.Usage, "usage: "+cmd.CommandPath()+" todo|approvals|publish|brain|hepm")
 				}
 
 				return nil
@@ -76,8 +76,13 @@ func newProductKeyStore(env *Env, cmd *cobra.Command, envName, product string) (
 		name = "Publish"
 	case gateway.AudienceBrain:
 		name = "Brain"
+	case hepm.id:
+		name = "MCP Gateway"
 	default:
-		return productKeyStore{}, exit.New(exit.Usage, "unknown product; choose todo, approvals, publish or brain")
+		return productKeyStore{}, exit.New(
+			exit.Usage,
+			"unknown product; choose todo, approvals, publish, brain or hepm",
+		)
 	}
 
 	profile, err := lookupProfile(env, cmd, envName)
@@ -173,6 +178,13 @@ func (a productKeyStore) store(env *Env, cmd *cobra.Command, keyStdin bool) erro
 			Auth    string               `json:"auth"`
 			Storage credentials.Location `json:"storage"`
 		}{Env: a.profile.Name, Product: a.id, Auth: gateway.AuthKey, Storage: location})
+	}
+
+	if a.id == hepm.id {
+		fmt.Fprintf(cmd.OutOrStdout(), "Stored the %s key (%s); `hep mcp serve --env %s --server hepm --auth key` "+
+			"uses it.\n", a.name, a.profile.Name, a.profile.Name)
+
+		return nil
 	}
 
 	fmt.Fprintf(cmd.OutOrStdout(), "Stored the %s key (%s); `hep %s` commands that take a key use it instead of "+

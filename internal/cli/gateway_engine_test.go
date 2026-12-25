@@ -7,6 +7,7 @@ import (
 	"os"
 	"regexp"
 	"strings"
+	"sync/atomic"
 	"syscall"
 	"testing"
 	"time"
@@ -72,20 +73,26 @@ func (f *fixture) chmod(path string, mode os.FileMode) {
 }
 
 // TestGatewayLockSerializesInstalls: a second install waits for the one
-// holding the lock (here at its confirmation), and neither loses the other's
-// manifest record.
+// holding the lock (here where it reads the key again under it), and neither
+// loses the other's manifest record.
 func TestGatewayLockSerializesInstalls(t *testing.T) {
 	t.Parallel()
 
 	f := newFixture(t)
-	f.mustRun(testKey, "install", "gateway", "--auth", "key", "--yes", "--key-stdin", "--harness", "omp")
+	f.mustRun(testKey, "install", "--auth", "key", "--yes", "--key-stdin", "--harness", "omp")
 
 	done := make(chan int, 1)
 	finishedEarly := false
 
-	f.confirmAfter(func() {
+	var reads atomic.Int64
+
+	f.onRingGet = func(string) {
+		if reads.Add(1) != 2 {
+			return
+		}
+
 		go func() {
-			_, _, code := f.run("", "install", "gateway", "--auth", "key", "--yes", "--harness", "pi")
+			_, _, code := f.run("", "install", "--auth", "key", "--no-plugin", "--harness", "pi")
 			done <- code
 		}()
 
@@ -94,8 +101,8 @@ func TestGatewayLockSerializesInstalls(t *testing.T) {
 			finishedEarly = true
 		case <-time.After(300 * time.Millisecond):
 		}
-	})
-	f.mustRun("", "install", "gateway", "--auth", "key", "--harness", "claude-code")
+	}
+	f.mustRun("", "install", "--auth", "key", "--no-plugin", "--harness", "claude-code")
 
 	if finishedEarly {
 		t.Fatal("a second install ran while the first held the lock")
@@ -120,13 +127,13 @@ func TestGatewayStalePlanAborts(t *testing.T) {
 
 	f := newFixture(t)
 	f.write(claudeSettings, "{\n  \"theme\": \"dark\"\n}\n")
-	f.mustRun(testKey, "install", "gateway", "--auth", "key", "--yes", "--key-stdin", "--harness", "omp")
+	f.mustRun(testKey, "install", "--auth", "key", "--yes", "--key-stdin", "--harness", "omp")
 
 	mine := "{\n  \"theme\": \"light\"\n}\n"
 
 	f.confirmAfter(func() { f.write(claudeSettings, mine) })
 
-	_, stderr, code := f.run("", "install", "gateway", "--auth", "key", "--harness", "claude-code")
+	_, stderr, code := f.run("", "install", "--auth", "key", "--harness", "claude-code")
 	if code != int(exit.Conflict) || !strings.Contains(stderr, "Re-run") {
 		t.Fatalf("install over a newer file = %d, %q", code, stderr)
 	}
@@ -140,14 +147,14 @@ func TestGatewayStalePlanAborts(t *testing.T) {
 	}
 
 	f.noTerminal()
-	f.mustRun("", "install", "gateway", "--auth", "key", "--yes", "--harness", "claude-code")
+	f.mustRun("", "install", "--auth", "key", "--yes", "--harness", "claude-code")
 
 	installed := f.read(claudeSettings)
 	edited := strings.Replace(installed, `"light"`, `"solarized"`, 1)
 
 	f.confirmAfter(func() { f.write(claudeSettings, edited) })
 
-	_, stderr, code = f.run("", "uninstall", "gateway", "--harness", "claude-code")
+	_, stderr, code = f.run("", "uninstall", "--harness", "claude-code")
 	if code != int(exit.Conflict) || !strings.Contains(stderr, "Re-run") {
 		t.Fatalf("uninstall over a newer file = %d, %q", code, stderr)
 	}
@@ -167,7 +174,7 @@ func TestGatewayManifestSaveFailureRecovers(t *testing.T) {
 	f.write(claudeSettings, "{\n  // mine\n  \"theme\": \"dark\"\n}\n")
 	before := f.snapshot()
 
-	f.mustRun(testKey, "install", "gateway", "--auth", "key", "--yes", "--key-stdin", "--harness", "omp")
+	f.mustRun(testKey, "install", "--auth", "key", "--yes", "--key-stdin", "--harness", "omp")
 
 	gatewayDir := f.path(".config/hep/gateway")
 
@@ -175,7 +182,7 @@ func TestGatewayManifestSaveFailureRecovers(t *testing.T) {
 		f.chmod(gatewayDir, 0o500)
 	})
 
-	if _, _, code := f.run("", "install", "gateway", "--auth", "key", "--harness", "claude-code"); code == 0 {
+	if _, _, code := f.run("", "install", "--auth", "key", "--no-plugin", "--harness", "claude-code"); code == 0 {
 		t.Fatal("install succeeded without a writable manifest")
 	}
 
@@ -186,8 +193,8 @@ func TestGatewayManifestSaveFailureRecovers(t *testing.T) {
 	}
 
 	f.noTerminal()
-	f.mustRun("", "install", "gateway", "--auth", "key", "--yes", "--harness", "claude-code")
-	f.mustRun("", "uninstall", "gateway", "--yes")
+	f.mustRun("", "install", "--auth", "key", "--no-plugin", "--harness", "claude-code")
+	f.mustRun("", "uninstall", "--yes")
 
 	assertSame(t, before, withoutManifest(f.snapshot()), "uninstall after a failed manifest save")
 }
@@ -202,7 +209,7 @@ func TestGatewayMidHarnessFailureRecovers(t *testing.T) {
 	f.write(".config/opencode/opencode.json", "{\n  \"theme\": \"tokyonight\"\n}\n")
 	before := f.snapshot()
 
-	f.mustRun(testKey, "install", "gateway", "--auth", "key", "--yes", "--key-stdin", "--harness", "omp")
+	f.mustRun(testKey, "install", "--auth", "key", "--yes", "--key-stdin", "--harness", "omp")
 
 	credentialsDir := f.path(".config/hep/credentials")
 
@@ -215,7 +222,7 @@ func TestGatewayMidHarnessFailureRecovers(t *testing.T) {
 		f.chmod(credentialsDir, 0o500)
 	})
 
-	if _, _, code := f.run("", "install", "gateway", "--auth",
+	if _, _, code := f.run("", "install", "--auth",
 		"key",
 		"--opencode-key-file",
 		"--harness",
@@ -226,8 +233,8 @@ func TestGatewayMidHarnessFailureRecovers(t *testing.T) {
 	f.chmod(credentialsDir, 0o700)
 
 	f.noTerminal()
-	f.mustRun("", "install", "gateway", "--auth", "key", "--yes", "--opencode-key-file", "--harness", "opencode")
-	f.mustRun("", "uninstall", "gateway", "--yes")
+	f.mustRun("", "install", "--auth", "key", "--yes", "--opencode-key-file", "--harness", "opencode")
+	f.mustRun("", "uninstall", "--yes")
 
 	assertSame(t, before, withoutManifest(f.snapshot()), "uninstall after a failed write")
 }
@@ -241,7 +248,7 @@ func TestGatewayKeyChangeLeavesNoCopies(t *testing.T) {
 	f.write(".config/opencode/opencode.json", "{\n  \"theme\": \"tokyonight\"\n}\n")
 
 	install := []string{
-		"install", "gateway", "--auth",
+		"install", "--auth",
 		"key",
 		"--yes",
 		"--key-stdin",
@@ -251,7 +258,7 @@ func TestGatewayKeyChangeLeavesNoCopies(t *testing.T) {
 	}
 	f.mustRun(testKey, install...)
 	f.mustRun(testKey2, install...)
-	f.mustRun("", "uninstall", "gateway", "--yes", "--logout")
+	f.mustRun("", "uninstall", "--yes", "--logout")
 
 	for rel, body := range f.snapshot() {
 		if strings.Contains(body, testKey) || strings.Contains(body, testKey2) {
@@ -274,12 +281,12 @@ func TestGatewayEnvironmentsDoNotShareSettings(t *testing.T) {
 	f.write(claudeSettings, "{\n  \"theme\": \"dark\"\n}\n")
 	before := f.snapshot()
 
-	f.mustRun(testKey, "install", "gateway", "--auth", "key", "--yes", "--key-stdin", "--harness", "claude-code")
+	f.mustRun(testKey, "install", "--auth", "key", "--yes", "--key-stdin", "--harness", "claude-code")
 	qa := f.read(claudeSettings)
 
 	for _, force := range []bool{false, true} {
 		args := []string{
-			"install", "gateway", "--auth",
+			"install", "--auth",
 			"key",
 			"--env",
 			"prod",
@@ -302,14 +309,14 @@ func TestGatewayEnvironmentsDoNotShareSettings(t *testing.T) {
 		}
 	}
 
-	f.mustRun("", "uninstall", "gateway", "--env", "prod", "--yes")
+	f.mustRun("", "uninstall", "--env", "prod", "--yes")
 	assertSame(t, map[string]string{claudeSettings: qa}, map[string]string{claudeSettings: f.read(claudeSettings)},
 		"prod's uninstall")
 
-	f.mustRun("", "uninstall", "gateway", "--yes")
+	f.mustRun("", "uninstall", "--yes")
 	assertSame(t, before, withoutManifest(f.snapshot()), "qa's uninstall")
 
-	f.mustRun(testKey, "install", "gateway", "--auth",
+	f.mustRun(testKey, "install", "--auth",
 		"key",
 		"--env",
 		"prod",
@@ -317,7 +324,7 @@ func TestGatewayEnvironmentsDoNotShareSettings(t *testing.T) {
 		"--key-stdin",
 		"--harness",
 		"claude-code")
-	f.mustRun("", "uninstall", "gateway", "--env", "prod", "--yes")
+	f.mustRun("", "uninstall", "--env", "prod", "--yes")
 	assertSame(t, before, withoutManifest(f.snapshot()), "prod's uninstall")
 }
 
@@ -334,10 +341,10 @@ func TestGatewayDiffsRedactCredentials(t *testing.T) {
 		"  hep-qa-infra:\n    baseUrl: https://old.example/v1\n    apiKey: "+previous+"\n"+
 		"    headers:\n      Authorization: Bearer abcdefghijklmnop\n")
 
-	stdout := f.mustRun(testKey, "install", "gateway", "--auth", "key", "--dry-run", "--key-stdin", "--harness", "omp")
+	stdout := f.mustRun(testKey, "install", "--auth", "key", "--dry-run", "--key-stdin", "--harness", "omp")
 
-	f.mustRun(testKey, "install", "gateway", "--auth", "key", "--yes", "--key-stdin", "--harness", "omp")
-	uninstall := f.mustRun("", "uninstall", "gateway", "--dry-run")
+	f.mustRun(testKey, "install", "--auth", "key", "--yes", "--key-stdin", "--harness", "omp")
+	uninstall := f.mustRun("", "uninstall", "--yes", "--dry-run")
 
 	for _, out := range []string{stdout, uninstall} {
 		for _, secret := range []string{local, previous, "abcdefghijklmnop", "gateway token"} {
@@ -359,14 +366,14 @@ func TestGatewayManifestIsPrivate(t *testing.T) {
 	t.Parallel()
 
 	f := newFixture(t)
-	f.mustRun(testKey, "install", "gateway", "--auth", "key", "--yes", "--key-stdin", "--harness", "omp")
+	f.mustRun(testKey, "install", "--auth", "key", "--yes", "--key-stdin", "--harness", "omp")
 
 	dir, manifest := f.path(".config/hep/gateway"), f.path(".config/hep/gateway/install.json")
 
 	f.chmod(dir, 0o755)
 	f.chmod(manifest, 0o644)
 
-	f.mustRun("", "install", "gateway", "--auth", "key", "--yes", "--harness", "omp")
+	f.mustRun("", "install", "--auth", "key", "--yes", "--harness", "omp")
 
 	for path, want := range map[string]os.FileMode{dir: 0o700, manifest: 0o600} {
 		info, err := os.Stat(path)
@@ -384,7 +391,7 @@ func TestGatewayUninstallRestoresDeletedValue(t *testing.T) {
 
 	f := newFixture(t)
 	f.write(".codex/config.toml", "# codex\nmodel = \"gpt-5\"\n\n[mcp_servers.docs]\ncommand = \"docs\"\n")
-	f.mustRun(testKey, "install", "gateway", "--auth",
+	f.mustRun(testKey, "install", "--auth",
 		"key",
 		"--yes",
 		"--key-stdin",
@@ -401,12 +408,12 @@ func TestGatewayUninstallRestoresDeletedValue(t *testing.T) {
 
 	f.write(".codex/config.toml", deleted)
 
-	_, stderr, code := f.run("", "uninstall", "gateway", "--yes")
+	_, stderr, code := f.run("", "uninstall", "--yes")
 	if code != int(exit.Conflict) || !strings.Contains(stderr, "model (removed)") {
 		t.Fatalf("uninstall over a deleted value = %d, %q", code, stderr)
 	}
 
-	f.mustRun("", "uninstall", "gateway", "--yes", "--force")
+	f.mustRun("", "uninstall", "--yes", "--force")
 
 	if !strings.Contains(f.read(".codex/config.toml"), `model = "gpt-5"`) {
 		t.Fatalf("uninstall --force did not restore the model:\n%s", f.read(".codex/config.toml"))
@@ -419,7 +426,7 @@ func TestGatewayIdenticalRerunKeepsManifest(t *testing.T) {
 	t.Parallel()
 
 	f := newFixture(t)
-	f.mustRun(testKey, "install", "gateway", "--auth", "key", "--yes", "--key-stdin", "--harness", "omp")
+	f.mustRun(testKey, "install", "--auth", "key", "--yes", "--key-stdin", "--harness", "omp")
 
 	manifest := f.path(".config/hep/gateway/install.json")
 
@@ -439,7 +446,7 @@ func TestGatewayIdenticalRerunKeepsManifest(t *testing.T) {
 
 	inode, modified := stat()
 
-	if stdout := f.mustRun("", "install", "gateway", "--auth", "key", "--yes",
+	if stdout := f.mustRun("", "install", "--auth", "key", "--yes",
 		"--harness",
 		"omp"); !strings.Contains(
 		stdout,
@@ -478,18 +485,18 @@ func TestGatewayDiffsRedactCompactLayouts(t *testing.T) {
 	f.write(".codex/config.toml", "model = \"gpt-5\"\n\n[mcp_servers.docs]\ncommand = \"docs\"\n"+
 		"args = [\"--api-key\", \"arrayopaquevalue\"]\nnote = \"\"\"\n--opaque multiopaquevalue\n\"\"\"\n")
 
-	stdout := f.mustRun(testKey, "install", "gateway", "--auth", "key", "--dry-run", "--key-stdin", "--make-default",
+	stdout := f.mustRun(testKey, "install", "--auth", "key", "--dry-run", "--key-stdin", "--make-default",
 		"--harness", "omp,claude-code,codex")
 	if !strings.Contains(stdout, "+++ ") {
 		t.Fatalf("dry-run shows no diff:\n%s", stdout)
 	}
 
-	f.mustRun(testKey, "install", "gateway", "--auth", "key", "--yes",
+	f.mustRun(testKey, "install", "--auth", "key", "--yes",
 		"--key-stdin",
 		"--make-default",
 		"--harness",
 		"omp,claude-code,codex")
-	uninstall := f.mustRun("", "uninstall", "gateway", "--dry-run")
+	uninstall := f.mustRun("", "uninstall", "--yes", "--dry-run")
 
 	for _, out := range []string{stdout, uninstall} {
 		for _, secret := range secrets {
@@ -508,7 +515,7 @@ const openCodeKey = ".config/hep/credentials/opencode-hep-qa-infra.key"
 func TestGatewayUnchangedKeyFileIsChecked(t *testing.T) {
 	t.Parallel()
 
-	install := []string{"install", "gateway", "--auth", "key", "--yes", "--opencode-key-file", "--harness", "opencode"}
+	install := []string{"install", "--auth", "key", "--yes", "--opencode-key-file", "--harness", "opencode"}
 
 	for _, unsafe := range []string{"mode", "symlink"} {
 		f := newFixture(t)
@@ -554,12 +561,12 @@ func TestGatewayAliasedFilesAreOneFile(t *testing.T) {
 	}
 
 	f.env = map[string]string{"CLAUDE_CONFIG_DIR": f.path(".claude")}
-	f.mustRun(testKey, "install", "gateway", "--auth", "key", "--yes", "--key-stdin", "--harness", "claude-code")
+	f.mustRun(testKey, "install", "--auth", "key", "--yes", "--key-stdin", "--harness", "claude-code")
 	qa := f.read(claudeSettings)
 
 	f.env = map[string]string{"CLAUDE_CONFIG_DIR": f.path("alias")}
 
-	_, stderr, code := f.run(testKey, "install", "gateway", "--auth", "key", "--env",
+	_, stderr, code := f.run(testKey, "install", "--auth", "key", "--env",
 		"prod",
 		"--yes",
 		"--key-stdin",
@@ -571,7 +578,7 @@ func TestGatewayAliasedFilesAreOneFile(t *testing.T) {
 
 	// A symlinked settings file retargeted to identical bytes after planning.
 	g := newFixture(t)
-	g.mustRun(testKey, "install", "gateway", "--auth", "key", "--yes", "--key-stdin", "--harness", "omp")
+	g.mustRun(testKey, "install", "--auth", "key", "--yes", "--key-stdin", "--harness", "omp")
 
 	body := "{\n  \"theme\": \"dark\"\n}\n"
 	g.write(".claude/a.json", body)
@@ -591,7 +598,7 @@ func TestGatewayAliasedFilesAreOneFile(t *testing.T) {
 		}
 	})
 
-	_, stderr, code = g.run("", "install", "gateway", "--auth", "key", "--harness", "claude-code")
+	_, stderr, code = g.run("", "install", "--auth", "key", "--harness", "claude-code")
 	if code != int(exit.Conflict) || !strings.Contains(stderr, "Re-run") ||
 		g.read(".claude/a.json") != body || g.read(".claude/b.json") != body {
 		t.Fatalf("install through a retargeted symlink = %d, %q", code, stderr)
@@ -600,10 +607,10 @@ func TestGatewayAliasedFilesAreOneFile(t *testing.T) {
 	// A mode changed after planning.
 	h := newFixture(t)
 	h.write(claudeSettings, body)
-	h.mustRun(testKey, "install", "gateway", "--auth", "key", "--yes", "--key-stdin", "--harness", "omp")
+	h.mustRun(testKey, "install", "--auth", "key", "--yes", "--key-stdin", "--harness", "omp")
 	h.confirmAfter(func() { h.chmod(h.path(claudeSettings), 0o640) })
 
-	_, stderr, code = h.run("", "install", "gateway", "--auth", "key", "--harness", "claude-code")
+	_, stderr, code = h.run("", "install", "--auth", "key", "--harness", "claude-code")
 	if code != int(exit.Conflict) || !strings.Contains(stderr, "Re-run") || h.read(claudeSettings) != body {
 		t.Fatalf("install over a changed mode = %d, %q", code, stderr)
 	}
@@ -638,18 +645,18 @@ func TestGatewayMissingFileIsDrift(t *testing.T) {
 	f := newFixture(t)
 	original := "{\n  // mine\n  \"theme\": \"dark\"\n}\n"
 	f.write(claudeSettings, original)
-	f.mustRun(testKey, "install", "gateway", "--auth", "key", "--yes", "--key-stdin", "--harness", "claude-code")
+	f.mustRun(testKey, "install", "--auth", "key", "--yes", "--key-stdin", "--harness", "claude-code")
 
 	if err := os.Remove(f.path(claudeSettings)); err != nil {
 		t.Fatal(err)
 	}
 
-	_, stderr, code := f.run("", "uninstall", "gateway", "--yes")
+	_, stderr, code := f.run("", "uninstall", "--yes")
 	if code != int(exit.Conflict) || !strings.Contains(stderr, "settings.json") || len(f.backups(claudeSettings)) != 1 {
 		t.Fatalf("uninstall with the file gone = %d, %q", code, stderr)
 	}
 
-	f.mustRun("", "uninstall", "gateway", "--yes", "--force")
+	f.mustRun("", "uninstall", "--yes", "--force")
 
 	if f.read(claudeSettings) != original || len(f.backups(claudeSettings)) != 0 {
 		t.Fatal("uninstall --force did not recreate the file from its backup")
@@ -663,10 +670,10 @@ func TestGatewayInexactRestoreKeepsBackup(t *testing.T) {
 
 	f := newFixture(t)
 	f.write(claudeSettings, "{\n  // mine\n  \"theme\": \"dark\"\n}\n")
-	f.mustRun(testKey, "install", "gateway", "--auth", "key", "--yes", "--key-stdin", "--harness", "claude-code")
+	f.mustRun(testKey, "install", "--auth", "key", "--yes", "--key-stdin", "--harness", "claude-code")
 	f.write(claudeSettings, strings.Replace(f.read(claudeSettings), `"dark"`, `"light"`, 1))
 
-	stdout, stderr, code := f.run("", "uninstall", "gateway", "--yes")
+	stdout, stderr, code := f.run("", "uninstall", "--yes")
 	if code != 0 {
 		t.Fatalf("uninstall = %d, %q", code, stderr)
 	}
@@ -689,15 +696,15 @@ func TestGatewayPendingWriteRecovers(t *testing.T) {
 		f.write(claudeSettings, original)
 		before := f.snapshot()
 
-		f.mustRun(testKey, "install", "gateway", "--auth", "key", "--yes", "--key-stdin", "--harness", "claude-code")
+		f.mustRun(testKey, "install", "--auth", "key", "--yes", "--key-stdin", "--harness", "claude-code")
 		f.crashBeforeRecording(claudeSettings, original)
 
 		if !landed {
 			f.write(claudeSettings, original)
 		}
 
-		f.mustRun("", "install", "gateway", "--auth", "key", "--yes", "--harness", "claude-code")
-		f.mustRun("", "uninstall", "gateway", "--yes")
+		f.mustRun("", "install", "--auth", "key", "--yes", "--harness", "claude-code")
+		f.mustRun("", "uninstall", "--yes")
 		assertSame(t, before, withoutManifest(f.snapshot()), "uninstall after a pending write")
 	}
 }
@@ -751,17 +758,17 @@ func TestGatewayReinstallThroughAlias(t *testing.T) {
 	}
 
 	f.env = map[string]string{"CLAUDE_CONFIG_DIR": f.path(".claude")}
-	f.mustRun(testKey, "install", "gateway", "--auth", "key", "--yes", "--key-stdin", "--harness", "claude-code")
+	f.mustRun(testKey, "install", "--auth", "key", "--yes", "--key-stdin", "--harness", "claude-code")
 	installed := f.read(claudeSettings)
 
 	f.env = map[string]string{"CLAUDE_CONFIG_DIR": f.path("alias")}
-	f.mustRun("", "install", "gateway", "--auth", "key", "--yes", "--harness", "claude-code")
+	f.mustRun("", "install", "--auth", "key", "--yes", "--harness", "claude-code")
 
 	if f.read(claudeSettings) != installed {
 		t.Fatalf("a re-run through an alias changed the file:\n%s", f.read(claudeSettings))
 	}
 
-	f.mustRun("", "uninstall", "gateway", "--yes")
+	f.mustRun("", "uninstall", "--yes")
 
 	// The snapshot reads files; the directory alias is not one.
 	if err := os.Remove(f.path("alias")); err != nil {
@@ -786,7 +793,7 @@ func TestGatewayUninstallChecksTarget(t *testing.T) {
 		t.Fatal(err)
 	}
 
-	f.mustRun(testKey, "install", "gateway", "--auth", "key", "--yes", "--key-stdin", "--harness", "claude-code")
+	f.mustRun(testKey, "install", "--auth", "key", "--yes", "--key-stdin", "--harness", "claude-code")
 
 	installed := f.read(".claude/a.json")
 	f.write(".claude/b.json", installed)
@@ -799,7 +806,7 @@ func TestGatewayUninstallChecksTarget(t *testing.T) {
 		t.Fatal(err)
 	}
 
-	_, stderr, code := f.run("", "uninstall", "gateway", "--yes", "--force")
+	_, stderr, code := f.run("", "uninstall", "--yes", "--force")
 	if code != int(exit.Conflict) || !strings.Contains(stderr, "a.json") {
 		t.Fatalf("uninstall through a retargeted symlink = %d, %q", code, stderr)
 	}
@@ -822,7 +829,7 @@ func TestGatewayDiffsRedactURLQuery(t *testing.T) {
 			"    docs: https://old.example/cb#access_token=fragopaquevalue\n",
 	)
 
-	stdout := f.mustRun(testKey, "install", "gateway", "--auth", "key", "--dry-run", "--key-stdin", "--harness", "omp")
+	stdout := f.mustRun(testKey, "install", "--auth", "key", "--dry-run", "--key-stdin", "--harness", "omp")
 	for _, secret := range []string{"queryopaquevalue", "fragopaquevalue"} {
 		if strings.Contains(stdout, secret) {
 			t.Fatalf("a diff shows a URL credential:\n%s", stdout)
@@ -836,7 +843,7 @@ func TestGatewayDiffShowsChangedSecret(t *testing.T) {
 	t.Parallel()
 
 	f := newFixture(t)
-	f.mustRun(testKey, "install", "gateway", "--auth", "key", "--yes", "--key-stdin", "--harness", "claude-code")
+	f.mustRun(testKey, "install", "--auth", "key", "--yes", "--key-stdin", "--harness", "claude-code")
 
 	settings := f.read(claudeSettings)
 	edited := regexp.MustCompile(`"apiKeyHelper": "[^"]*"`).ReplaceAllString(settings, `"apiKeyHelper": "echo mine"`)
@@ -847,7 +854,7 @@ func TestGatewayDiffShowsChangedSecret(t *testing.T) {
 
 	f.write(claudeSettings, edited)
 
-	stdout := f.mustRun("", "install", "gateway", "--auth", "key", "--dry-run", "--force", "--harness", "claude-code")
+	stdout := f.mustRun("", "install", "--auth", "key", "--dry-run", "--force", "--harness", "claude-code")
 	if !strings.Contains(stdout, "-apiKeyHelper = <redacted>") ||
 		!strings.Contains(stdout, "+apiKeyHelper = <redacted>") ||
 		strings.Contains(stdout, "echo mine") {
@@ -864,7 +871,7 @@ func TestGatewayTamperedBackupIsRefused(t *testing.T) {
 	for _, tamper := range []string{"content", "symlink", "unhashed"} {
 		f := newFixture(t)
 		f.write(claudeSettings, "{\n  \"theme\": \"dark\"\n}\n")
-		f.mustRun(testKey, "install", "gateway", "--auth", "key", "--yes", "--key-stdin", "--harness", "claude-code")
+		f.mustRun(testKey, "install", "--auth", "key", "--yes", "--key-stdin", "--harness", "claude-code")
 
 		backups := f.backups(claudeSettings)
 		if len(backups) != 1 {
@@ -895,7 +902,7 @@ func TestGatewayTamperedBackupIsRefused(t *testing.T) {
 		installed := f.read(claudeSettings)
 
 		for _, force := range []string{"--yes", "--force"} {
-			_, stderr, code := f.run("", "uninstall", "gateway", "--yes", force)
+			_, stderr, code := f.run("", "uninstall", "--yes", force)
 			if code != int(exit.Conflict) || !strings.Contains(stderr, f.path(backups[0])) {
 				t.Fatalf("%s: uninstall %s over a tampered backup = %d, %q", tamper, force, code, stderr)
 			}
@@ -954,7 +961,7 @@ func TestGatewayPrunedDirectoryRecovers(t *testing.T) {
 	t.Parallel()
 
 	f := newFixture(t)
-	f.mustRun(testKey, "install", "gateway", "--auth", "key", "--yes", "--key-stdin", "--harness", "claude-code")
+	f.mustRun(testKey, "install", "--auth", "key", "--yes", "--key-stdin", "--harness", "claude-code")
 
 	settings := f.path(claudeSettings)
 	installed := f.read(claudeSettings)
@@ -973,13 +980,13 @@ func TestGatewayPrunedDirectoryRecovers(t *testing.T) {
 		t.Fatal(err)
 	}
 
-	f.mustRun("", "install", "gateway", "--auth", "key", "--yes", "--harness", "claude-code")
+	f.mustRun("", "install", "--auth", "key", "--no-plugin", "--harness", "claude-code")
 
 	if !strings.Contains(f.read(claudeSettings), "apiKeyHelper") {
 		t.Fatal("the install after recovery did not configure Claude Code")
 	}
 
-	f.mustRun("", "uninstall", "gateway", "--yes")
+	f.mustRun("", "uninstall", "--yes")
 
 	if f.exists(".claude") {
 		t.Fatal("uninstall left the directory hep created")
@@ -992,7 +999,7 @@ func TestGatewayStatusShowsRecovery(t *testing.T) {
 	t.Parallel()
 
 	f := newFixture(t)
-	f.mustRun(testKey, "install", "gateway", "--auth", "key", "--yes", "--key-stdin", "--harness", "claude-code")
+	f.mustRun(testKey, "install", "--auth", "key", "--yes", "--key-stdin", "--harness", "claude-code")
 
 	installed := f.read(claudeSettings)
 
@@ -1005,7 +1012,7 @@ func TestGatewayStatusShowsRecovery(t *testing.T) {
 	})
 
 	stdout, _, _ := f.run("", "status")
-	if !strings.Contains(stdout, "recovery pending") || strings.Contains(stdout, " ok") {
+	if !strings.Contains(stdout, "recovery pending") || strings.Contains(stdout, "key ok") {
 		t.Fatalf("status hides a pending recovery:\n%s", stdout)
 	}
 
@@ -1028,7 +1035,7 @@ func TestGatewayReinstallChecksTarget(t *testing.T) {
 		t.Fatal(err)
 	}
 
-	f.mustRun(testKey, "install", "gateway", "--auth", "key", "--yes", "--key-stdin", "--harness", "claude-code")
+	f.mustRun(testKey, "install", "--auth", "key", "--yes", "--key-stdin", "--harness", "claude-code")
 
 	installed := f.read(".claude/a.json")
 	f.write(".claude/b.json", installed)
@@ -1044,7 +1051,7 @@ func TestGatewayReinstallChecksTarget(t *testing.T) {
 	manifest := f.read(".config/hep/gateway/install.json")
 
 	for _, force := range []string{"--yes", "--force"} {
-		_, stderr, code := f.run("", "install", "gateway", "--auth", "key", "--yes", force, "--harness", "claude-code")
+		_, stderr, code := f.run("", "install", "--auth", "key", "--yes", force, "--harness", "claude-code")
 		if code != int(exit.Conflict) || !strings.Contains(stderr, "a.json") {
 			t.Fatalf("re-run %s through a retargeted symlink = %d, %q", force, code, stderr)
 		}
@@ -1056,14 +1063,14 @@ func TestGatewayReinstallChecksTarget(t *testing.T) {
 }
 
 // TestGatewayBackupChangedAtPromptIsKept: a backup changed while uninstall
-// waits for confirmation is not deleted after the restore, and is named.
+// waits for confirmation is neither restored nor deleted, and is named.
 func TestGatewayBackupChangedAtPromptIsKept(t *testing.T) {
 	t.Parallel()
 
 	f := newFixture(t)
 	original := "{\n  \"theme\": \"dark\"\n}\n"
 	f.write(claudeSettings, original)
-	f.mustRun(testKey, "install", "gateway", "--auth", "key", "--yes", "--key-stdin", "--harness", "claude-code")
+	f.mustRun(testKey, "install", "--auth", "key", "--yes", "--key-stdin", "--harness", "claude-code")
 
 	backups := f.backups(claudeSettings)
 	if len(backups) != 1 {
@@ -1074,12 +1081,14 @@ func TestGatewayBackupChangedAtPromptIsKept(t *testing.T) {
 
 	f.confirmAfter(func() { f.write(backups[0], mine) })
 
-	stdout, stderr, code := f.run("", "uninstall", "gateway", "--harness", "claude-code")
-	if code != 0 {
+	installed := f.read(claudeSettings)
+
+	stdout, stderr, code := f.run("", "uninstall", "--harness", "claude-code")
+	if code != int(exit.Conflict) {
 		t.Fatalf("uninstall = %d, %q", code, stderr)
 	}
 
-	if f.read(claudeSettings) != original || f.read(backups[0]) != mine ||
+	if f.read(claudeSettings) != installed || f.read(backups[0]) != mine ||
 		!strings.Contains(stdout+stderr, backups[0]) {
 		t.Fatalf("uninstall deleted or did not name a backup changed at the prompt: %q", stdout+stderr)
 	}

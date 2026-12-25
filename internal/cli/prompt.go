@@ -12,6 +12,8 @@ import (
 	tea "charm.land/bubbletea/v2"
 	"charm.land/lipgloss/v2"
 	"github.com/charmbracelet/x/ansi"
+	"github.com/charmbracelet/x/term"
+	"golang.org/x/sys/unix"
 
 	"github.com/hepdevorg/hep-cli/internal/exit"
 	"github.com/hepdevorg/hep-cli/internal/style"
@@ -19,14 +21,14 @@ import (
 
 // choice is one row of a multi-select.
 type choice struct {
-	// label names the row; state, when set, follows it ("installed").
+	// label names the row; state, when set, follows it ("up to date"), and
+	// mark, its icon, comes before it.
 	label, state string
+	mark         mark
 	// note explains the row, a line per point: after it in the numbered
 	// prompt (lines joined by "; "), under it while it has the cursor in the
 	// terminal UI.
-	note string
-	// off, when set, replaces the row: why it cannot be picked.
-	off    string
+	note   string
 	ticked bool
 }
 
@@ -82,13 +84,7 @@ func (s *multiSelect) cancel() error {
 // why is why choices[i] cannot be ticked; nil when it can.
 func (s *multiSelect) why(i int) error {
 	if s.refuse != nil {
-		if err := s.refuse(i); err != nil {
-			return err
-		}
-	}
-
-	if s.choices[i].off != "" {
-		return errors.New(s.choices[i].off)
+		return s.refuse(i)
 	}
 
 	return nil
@@ -194,7 +190,7 @@ func (env *Env) pickLines(w io.Writer, s *multiSelect) ([]int, error) {
 		}
 
 		if s.footer != "" {
-			fmt.Fprintln(w, "  "+s.footer)
+			fmt.Fprintln(w, "  "+strings.ReplaceAll(s.footer, "\n", "\n  "))
 		}
 
 		switch {
@@ -256,14 +252,16 @@ func (env *Env) pickLines(w io.Writer, s *multiSelect) ([]int, error) {
 
 // line is c in the numbered prompt.
 func (c choice) line() string {
-	if c.off != "" {
-		return " -  " + c.off
+	box := "[ ] "
+	if c.ticked {
+		box = "[x] "
 	}
 
-	line := "[ ] " + c.label
-	if c.ticked {
-		line = "[x] " + c.label
+	if c.mark.ascii != "" {
+		box += c.mark.ascii + " "
 	}
+
+	line := box + c.label
 
 	if c.state != "" {
 		line += " (" + c.state + ")"
@@ -294,7 +292,7 @@ func (env *Env) interrupted(ctx context.Context) error {
 }
 
 // pickHelp lists the terminal UI's keys.
-const pickHelp = "↑/↓ move · space toggle · a all · enter confirm · q cancel"
+const pickHelp = "↑/↓ move · space choose · enter continue"
 
 // pickOneHelp is pickHelp where one row is chosen.
 const pickOneHelp = "↑/↓ choose · enter confirm · q cancel"
@@ -307,8 +305,34 @@ var (
 	pickWarn   = lipgloss.NewStyle().Foreground(lipgloss.Yellow)
 )
 
+// padWithSpaces has stdin's terminal expand tabs. The renderer moves over blank
+// columns with tabs otherwise, and some terminals copy those as tabs.
+func padWithSpaces(stdin io.Reader) (restore func() error, err error) {
+	file, ok := stdin.(interface{ Fd() uintptr })
+	if !ok {
+		return func() error { return nil }, nil
+	}
+
+	before, err := term.GetState(file.Fd())
+	if err != nil {
+		return nil, err
+	}
+
+	expands := *before
+	expands.Oflag = expands.Oflag&^unix.TABDLY | unix.TAB3
+
+	return func() error { return term.SetState(file.Fd(), before) }, term.SetState(file.Fd(), &expands)
+}
+
 // runUI runs model on the terminal: stdin in raw mode, drawn on w.
-func (env *Env) runUI(ctx context.Context, w io.Writer, model tea.Model) error {
+func (env *Env) runUI(ctx context.Context, w io.Writer, model tea.Model) (resultErr error) {
+	restore, err := padWithSpaces(env.Stdin)
+	if err != nil {
+		return err
+	}
+
+	defer func() { resultErr = errors.Join(resultErr, restore()) }()
+
 	program := tea.NewProgram(model,
 		tea.WithContext(ctx),
 		tea.WithInput(env.Stdin),
@@ -330,7 +354,7 @@ func (env *Env) runUI(ctx context.Context, w io.Writer, model tea.Model) error {
 // pickUI is the terminal UI: arrows move, space toggles, Enter confirms. It
 // leaves a one-line summary of the answer behind.
 func (env *Env) pickUI(ctx context.Context, w io.Writer, s *multiSelect) ([]int, error) {
-	model := &pickModel{s: s, style: env.styleOf(w)}
+	model := &pickModel{s: s, style: env.styleOf(w), utf8: style.UTF8(env.Source)}
 	if s.one {
 		model.cursor = slices.IndexFunc(s.choices, func(c choice) bool { return c.ticked })
 	}
@@ -363,6 +387,8 @@ type pickModel struct {
 	// chosen yet in a pick of one.
 	cursor, top, width, height int
 	done, interrupted          bool
+	// utf8 is whether the terminal shows the marks' icons.
+	utf8 bool
 }
 
 func (*pickModel) Init() tea.Cmd { return nil }
@@ -453,7 +479,7 @@ func (m *pickModel) View() tea.View {
 
 	note := ""
 	if m.cursor >= 0 {
-		if c := m.s.choices[m.cursor]; c.off == "" && c.note != "" {
+		if c := m.s.choices[m.cursor]; c.note != "" {
 			note = m.wrapIndented(pickFaint.Render(c.note), "      ")
 		}
 	}
@@ -534,10 +560,6 @@ func (m *pickModel) row(i int) string {
 		pointer = pickAccent.Render("❯ ")
 	}
 
-	if c.off != "" {
-		return m.truncate("  " + pointer + pickFaint.Render("–  "+c.off))
-	}
-
 	box, label := pickFaint.Render("○"), c.label
 	if c.ticked {
 		box = pickOn.Render("◉")
@@ -549,9 +571,19 @@ func (m *pickModel) row(i int) string {
 		label = m.style.Named(label)
 	}
 
+	if c.mark.icon != "" {
+		box += " " + c.mark.in(m.utf8)
+	}
+
 	line := "  " + pointer + box + " " + label
+
 	if c.state != "" {
-		line += "  " + pickFaint.Render(c.state)
+		width := 0
+		for _, other := range m.s.choices {
+			width = max(width, ansi.StringWidth(other.label))
+		}
+
+		line += strings.Repeat(" ", width-ansi.StringWidth(c.label)+2) + pickFaint.Render(c.state)
 	}
 
 	return m.truncate(line)

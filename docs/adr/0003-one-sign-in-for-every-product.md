@@ -4,6 +4,8 @@ Status: proposed (2026-11-25). Amends [ADR 0002](0002-gateway-login-mode.md) dec
 File storage needs no opt-in since 2026-12-09 (ADR 0001 §4).
 Amended 2026-12-14: the Suite MCP is removed (hepdevorg/planning#370); hepos MCP Gateway replaces
 it. The Suite audience and `hep install suite` described below no longer exist.
+Amended 2026-12-24 by [ADR 0009](0009-one-install.md): the install and uninstall commands per product named below are
+one `hep install` and one `hep uninstall`; the Registry's are `hep skills` and `hep subagent`.
 Sources: accounts ADR 0014 (one device sign-in for several products) and its "The `hep` CLI's
 obligations", accounts ADR 0013 (harness sign-in sessions).
 
@@ -68,14 +70,14 @@ session, one rotating refresh token, and one access token per audience, minted w
 7. **Products choose the credential with `--auth`.** `hep gateway token --auth login` serves the
    Gateway's `hepg-data` tokens; `hep install hepm` defaults to `--auth login`, and its harness
    configurations run `hep mcp serve --auth login`, which mints `hepm-data` tokens (with `mcp`)
-   and mints a token it has not sent after a 401. `hep install registry` defaults to
-   `--auth login` too: its catalogue requests (`GET /v1/agents`, `/v1/skills`) and the pinned
+   and mints a token it has not sent after a 401. `hep skills` and `hep subagent` default to
+   `--auth login` too: their catalogue requests (`GET /v1/agents`, `/v1/skills`) and the pinned
    tools' git (`http.<git origin>/.extraHeader`, only in their environment) carry `heps-api`
    tokens, one minted before each tool runs, and a catalogue request the Registry refuses (401)
    is sent once more with a token not sent before. Every token of one install comes from the
    sign-in it began on (the Registry picks the workspace from the bearer): once the stored
-   sign-in changes, nothing more is sent and the install stops. A dry run is read-only: it
-   sends only a cached token and never refreshes, stores or deletes the sign-in. The Registry
+   sign-in changes, nothing more is sent and the install stops. A dry run mints its token from
+   the stored sign-in too (which may refresh it), starts no sign-in and changes nothing else. The Registry
    writes no harness configuration that reaches it later (agents and skills are files), so
    nothing outlives the install with a token in it, and no path needs a key; hep never reads
    the key from heps' `GET /v1/client-env`, which answers a token-authenticated request with a

@@ -1,7 +1,6 @@
 package cli_test
 
 import (
-	"slices"
 	"strings"
 	"testing"
 
@@ -69,7 +68,7 @@ func TestCopilotLogin(t *testing.T) {
 		` "models": [{"id": "qwen3", "provider": "ollama"}]}`
 	f.write(copilotFile, existing)
 	f.login()
-	f.mustRun("", "install", "gateway", "--harness", "copilot", "--yes")
+	f.mustRun("", "install", "--harness", "copilot", "--yes")
 
 	types, models := f.copilotConfig(copilotFile)
 	if types["hep-qa-infra"] != "openai" || types["hep-qa-infra-messages"] != "anthropic" || len(types) != 3 {
@@ -95,7 +94,7 @@ func TestCopilotLogin(t *testing.T) {
 	// Every Messages model gone: its list goes, its provider stays.
 	f.models = `{"data":[{"id":"new","model_slug":null,"supported_endpoint_types":["openai"]}]}`
 
-	refresh := []string{"install", "gateway", "--harness", "copilot", "--models-only"}
+	refresh := []string{"gateway", "refresh", "--harness", "copilot"}
 	if out := f.mustRun("", refresh...); !strings.Contains(out, "GitHub Copilot CLI's models updated (1 in /model)") {
 		t.Errorf("refresh = %q", out)
 	}
@@ -109,7 +108,17 @@ func TestCopilotLogin(t *testing.T) {
 		t.Errorf("second refresh = %q", out)
 	}
 
-	f.mustRun("", "uninstall", "gateway", "--harness", "copilot", "--yes")
+	refreshed := f.read(copilotFile)
+	f.write(copilotFile, strings.Replace(refreshed, `"new"`, `"mine"`, 1))
+
+	if _, stderr, code := f.run("", refresh...); code != int(exit.Conflict) || strings.Contains(stderr, "re-run") ||
+		!strings.Contains(stderr, "run `hep install --harness copilot --env qa --force` to overwrite them") {
+		t.Errorf("a refresh over a change = %d, %q", code, stderr)
+	}
+
+	f.write(copilotFile, refreshed)
+
+	f.mustRun("", "uninstall", "--harness", "copilot", "--yes")
 
 	if got := f.read(copilotFile); got != existing {
 		t.Errorf("uninstall left %s", got)
@@ -123,9 +132,12 @@ func TestCopilotSignedOut(t *testing.T) {
 
 	f := newFixture(t)
 
-	_, stderr, code := f.run("", "install", "gateway", "--harness", "copilot", "--yes")
+	_, stderr, code := f.run("", "install", "--harness", "copilot", "--yes")
 	if code != 0 ||
-		!strings.Contains(stderr, "--harness copilot --env qa --models-only` sets up GitHub Copilot CLI's models") {
+		!strings.Contains(
+			stderr,
+			"hep gateway refresh --harness copilot --env qa` sets up GitHub Copilot CLI's models",
+		) {
 		t.Fatalf("install = %d, %q", code, stderr)
 	}
 
@@ -134,9 +146,9 @@ func TestCopilotSignedOut(t *testing.T) {
 	}
 
 	f.login()
-	f.mustRun("", "install", "gateway", "--harness", "copilot", "--models-only")
+	f.mustRun("", "gateway", "refresh", "--harness", "copilot")
 	f.mustRun("", "logout")
-	f.run("", "install", "gateway", "--harness", "copilot", "--yes")
+	f.run("", "install", "--harness", "copilot", "--yes")
 
 	if _, models := f.copilotConfig(copilotFile); len(models) != 3 {
 		t.Errorf("signed out again: %v", models)
@@ -154,7 +166,7 @@ func TestCopilotReplacesSameName(t *testing.T) {
 		` "models": [{"id": "gpt-5.5", "provider": "hep-qa-infra"}]}`
 	f.write("cop/providers.json", existing)
 	f.login()
-	f.mustRun("", "install", "gateway", "--harness", "copilot", "--yes")
+	f.mustRun("", "install", "--harness", "copilot", "--yes")
 
 	if types, models := f.copilotConfig(
 		"cop/providers.json",
@@ -163,7 +175,7 @@ func TestCopilotReplacesSameName(t *testing.T) {
 		t.Errorf("providers = %v, models = %v", types, models)
 	}
 
-	f.mustRun("", "uninstall", "gateway", "--harness", "copilot", "--yes")
+	f.mustRun("", "uninstall", "--harness", "copilot", "--yes")
 
 	if got := f.read("cop/providers.json"); got != existing {
 		t.Errorf("uninstall left %s", got)
@@ -187,7 +199,7 @@ func TestCopilotRefusesUnsafeFile(t *testing.T) {
 		f.write(copilotFile, body)
 		f.login()
 
-		if _, stderr, code := f.run("", "install", "gateway", "--harness", "copilot", "--yes"); code != int(want) ||
+		if _, stderr, code := f.run("", "install", "--harness", "copilot", "--yes"); code != int(want) ||
 			!strings.Contains(stderr, copilotFile) || f.read(copilotFile) != body {
 			t.Errorf("%s: install = %d, want %d, %q; left %s", body, code, want, stderr, f.read(copilotFile))
 		}
@@ -205,15 +217,15 @@ func TestCopilotProvidersConfig(t *testing.T) {
 	f.env = map[string]string{"COPILOT_HOME": f.path("cop"), "COPILOT_PROVIDERS_CONFIG": f.path(file)}
 	f.write(file, existing)
 	f.login()
-	f.mustRun("", "install", "gateway", "--harness", "copilot", "--yes")
+	f.mustRun("", "install", "--harness", "copilot", "--yes")
 
 	if types, models := f.copilotConfig(file); len(types) != 3 || len(models) != 3 || f.exists(copilotFile) ||
 		f.exists("cop/providers.json") {
 		t.Errorf("providers = %v, models = %v", types, models)
 	}
 
-	f.mustRun("", "install", "gateway", "--harness", "copilot", "--models-only")
-	f.mustRun("", "uninstall", "gateway", "--harness", "copilot", "--yes")
+	f.mustRun("", "gateway", "refresh", "--harness", "copilot")
+	f.mustRun("", "uninstall", "--harness", "copilot", "--yes")
 
 	if got := f.read(file); got != existing {
 		t.Errorf("uninstall left %s", got)
@@ -239,16 +251,16 @@ func TestRefreshInAnotherConfiguration(t *testing.T) {
 			f := newFixture(t)
 			f.write("other/providers.json", theirs)
 			f.login()
-			f.mustRun("", "install", "gateway", "--harness", tc.harness, "--yes")
+			f.mustRun("", "install", "--harness", tc.harness, "--yes")
 			f.models = `{"data":[{"id":"new","model_slug":null,"supported_endpoint_types":["openai"]}]}`
 
 			before := f.snapshot()
-			refresh := []string{"install", "gateway", "--harness", tc.harness, "--models-only"}
+			refresh := []string{"gateway", "refresh", "--harness", tc.harness}
 			f.env = map[string]string{tc.variable: f.path(tc.value)}
 
 			if _, stderr, code := f.run("", refresh...); code != int(exit.Blocked) ||
 				!strings.Contains(stderr, tc.installed) ||
-				!strings.Contains(stderr, "hep install gateway --harness "+tc.harness+" --env qa") {
+				!strings.Contains(stderr, "hep install --harness "+tc.harness+" --env qa") {
 				t.Errorf("refresh = %d, %q", code, stderr)
 			}
 
@@ -272,11 +284,11 @@ func TestCopilotMovesSignedOut(t *testing.T) {
 	f := newFixture(t)
 	f.write(copilotFile, theirs)
 	f.login()
-	f.mustRun("", "install", "gateway", "--harness", "copilot", "--yes")
+	f.mustRun("", "install", "--harness", "copilot", "--yes")
 	f.mustRun("", "logout")
 
 	f.env = map[string]string{"COPILOT_HOME": f.path("other")}
-	if _, stderr, code := f.run("", "install", "gateway", "--harness", "copilot", "--yes"); code != 0 {
+	if _, stderr, code := f.run("", "install", "--harness", "copilot", "--yes"); code != 0 {
 		t.Fatalf("install = %d, %q", code, stderr)
 	}
 
@@ -289,30 +301,6 @@ func TestCopilotMovesSignedOut(t *testing.T) {
 	}
 }
 
-// TestCopilotModelHint: the model a key-mode install suggests is one the
-// harness has, by the provider its file lists it under.
-func TestCopilotModelHint(t *testing.T) {
-	t.Parallel()
-
-	f := newFixture(t)
-	f.models = `{"data":[{"id":"claude-opus-5.5","model_slug":null,"supported_endpoint_types":["anthropic"]}]}`
-
-	for harnesses, want := range map[string]string{
-		"copilot":    "for example hep-qa-infra-messages/claude-opus-5.5",
-		"pi,copilot": "for example hep-qa-infra/claude-opus-5.5 (GitHub Copilot CLI: hep-qa-infra-messages/claude-opus-5.5)",
-		"pi":         "for example hep-qa-infra/claude-opus-5.5",
-	} {
-		out := f.mustRun(testKey, "install", "gateway", "--auth", "key", "--key-stdin", "--yes", "--harness", harnesses)
-		if !strings.Contains(out, want+".\n") {
-			t.Errorf("install into %s says %q, want %q", harnesses, out, want)
-		}
-	}
-
-	if _, models := f.copilotConfig(copilotFile); models["claude-opus-5.5"] != "hep-qa-infra-messages" {
-		t.Errorf("models = %v", models)
-	}
-}
-
 // TestRegistryCopilotAndCursor: Copilot CLI takes agents and skills, Cursor
 // CLI skills only; Copilot CLI no skills where it would not read them.
 func TestRegistryCopilotAndCursor(t *testing.T) {
@@ -321,10 +309,8 @@ func TestRegistryCopilotAndCursor(t *testing.T) {
 	f, _ := newRegistryFixture(t)
 	writeExecutable(t, f.path("bin/cursor-agent"))
 
-	if _, stderr, code := f.installRegistryKey(testKey, "--key-stdin", "--yes", "--agent", "greeter", "--skill", "pdf",
-		"--harness", "copilot,cursor"); code != 0 {
-		t.Fatalf("install = %d, %q", code, stderr)
-	}
+	f.mustAdd(testKey, "--auth", "key", "--key-stdin", "--yes", "--agent", "greeter", "--harness", "copilot")
+	f.mustAdd("", "--auth", "key", "--yes", "--skill", "pdf", "--harness", "copilot,cursor")
 
 	if !f.exists(".copilot/agents/greeter.agent.md") || !f.exists(".agents/skills/pdf") {
 		t.Errorf("tools ran %q", f.toolRuns())
@@ -339,7 +325,7 @@ func TestRegistryCopilotAndCursor(t *testing.T) {
 		t.Errorf("recorded %v", installed)
 	}
 
-	if _, stderr, code := f.run("", "uninstall", "registry", "--yes"); code != 0 ||
+	if _, stderr, code := f.run("", "uninstall", "--yes"); code != 0 ||
 		f.exists(".copilot/agents/greeter.agent.md") || f.exists(".agents/skills/pdf") {
 		t.Fatalf("uninstall = %d, %q", code, stderr)
 	}
@@ -357,40 +343,23 @@ func TestRegistryCopilotAndCursor(t *testing.T) {
 	}
 }
 
-// TestPluginServedHarnesses: these harnesses get hepm without hep's install,
-// and Cursor CLI, Hermes and OpenClaw no Gateway install.
-func TestPluginServedHarnesses(t *testing.T) {
+// TestInstallRefusesWhatInstallsItself: Cursor CLI, Hermes and OpenClaw install
+// the plugin themselves, whether they are here or not.
+func TestInstallRefusesWhatInstallsItself(t *testing.T) {
 	t.Parallel()
 
 	f := newFixture(t)
-	for _, name := range []string{"cursor-agent", "hermes", "openclaw"} {
-		writeExecutable(t, f.path("bin/"+name))
-	}
+	writeExecutable(t, f.path("bin/cursor-agent"))
 
 	before := f.snapshot()
 
-	for id, note := range map[string]string{
-		"copilot": "from the hepos plugin", "cursor": "from the hepos plugin",
-		"hermes": "with its own command and sign-in", "openclaw": "with its own command and sign-in",
-	} {
-		_, stderr, code := f.run("", "install", "hepm", "--harness", id, "--yes")
-		if code != 0 || !strings.Contains(stderr, note) {
-			t.Errorf("install hepm --harness %s = %d, %q", id, code, stderr)
-		}
-	}
-
-	for id, note := range map[string]string{
-		"cursor": "only its own models", "hermes": "from the hepos plugin", "openclaw": "from the hepos plugin",
-	} {
-		_, stderr, code := f.run("", "install", "gateway", "--harness", id, "--yes")
-		if code != int(exit.Blocked) || !strings.Contains(stderr, note) {
-			t.Errorf("install gateway --harness %s = %d, %q", id, code, stderr)
+	for id, name := range map[string]string{"cursor": "Cursor CLI", "hermes": "Hermes Agent", "openclaw": "OpenClaw"} {
+		stdout, stderr, code := f.run("", "install", "--harness", id, "--yes")
+		if code != int(exit.Blocked) || stdout != "" || !strings.Contains(stderr,
+			name+": install the hepos plugin yourself: https://github.com/hepdevorg/hep-plugins#install") {
+			t.Errorf("install --harness %s = %d, %q, %q", id, code, stdout, stderr)
 		}
 	}
 
 	assertSame(t, before, f.snapshot(), "a refused install")
-
-	if !slices.Contains(strings.Fields(f.mustRun("", "install", "gateway", "--help")), "openclaw);") {
-		t.Error("--help does not list the harnesses")
-	}
 }

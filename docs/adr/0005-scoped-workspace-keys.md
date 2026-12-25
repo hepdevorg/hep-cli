@@ -31,7 +31,7 @@ verifiers: after the cutover no product takes a `hep-v1-` key.
    grants; the Registry's reaches the pinned tools' environment, so it carries only
    `registry.read` and `registry.install`.
 
-4. **Human sign-in is separate from local key storage.** `hep key store todo|approvals|publish|brain`
+4. **Human sign-in is separate from local key storage.** `hep key store todo|approvals|publish|brain|hepm`
    stores the key for the chosen product; `hep key remove` deletes the local copy
    without revoking it in Accounts. Commands that accept a key use the environment override,
    else the stored key, else the human sign-in. Human login and logout never change keys.

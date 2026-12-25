@@ -1,7 +1,6 @@
 package cli_test
 
 import (
-	"context"
 	"errors"
 	"fmt"
 	"io/fs"
@@ -184,7 +183,7 @@ func TestClaudeInstallSetsUpModelsAndPlugin(t *testing.T) {
 	f.write(claudeSettingsFile, "{\n  \"theme\": \"dark\",\n  \"enabledPlugins\": {\"mine@other\": true}\n}\n")
 	before := f.snapshot()
 
-	if _, stderr, code := f.run(testKey, "install", "gateway", "--auth", "key", "--key-stdin", "--yes",
+	if _, stderr, code := f.run(testKey, "install", "--auth", "key", "--key-stdin", "--yes",
 		"--harness", "claude-code"); code != 0 {
 		t.Fatalf("install: exit %d: %s", code, stderr)
 	}
@@ -224,14 +223,14 @@ func TestClaudeInstallSetsUpModelsAndPlugin(t *testing.T) {
 
 	// Idempotent.
 	snapshot := f.snapshot()
-	if stdout, stderr, code := f.run("", "install", "gateway", "--auth", "key", "--yes", "--harness",
+	if stdout, stderr, code := f.run("", "install", "--auth", "key", "--yes", "--harness",
 		"claude-code"); code != 0 || !strings.Contains(stdout, "up to date") {
 		t.Fatalf("re-install = %d, %q, %q", code, stdout, stderr)
 	}
 
 	assertSame(t, snapshot, f.snapshot(), "re-install")
 
-	if _, stderr, code := f.run("", "uninstall", "gateway", "--harness", "claude-code", "--yes",
+	if _, stderr, code := f.run("", "uninstall", "--harness", "claude-code", "--yes",
 		"--logout"); code != 0 {
 		t.Fatalf("uninstall: exit %d: %s", code, stderr)
 	}
@@ -302,7 +301,7 @@ func TestClaudePluginRegisteredBeforeSettings(t *testing.T) {
 	f.actAsClaude(false)
 	f.write(claudeSettingsFile, "{\n  \"theme\": \"dark\",\n  \"enabledPlugins\": {\"mine@other\": true}\n}\n")
 
-	if _, stderr, code := f.run(testKey, "install", "gateway", "--auth", "key", "--key-stdin", "--yes",
+	if _, stderr, code := f.run(testKey, "install", "--auth", "key", "--key-stdin", "--yes",
 		"--harness", "claude-code"); code != 0 || strings.Contains(stderr, "failed") {
 		t.Fatalf("install: exit %d: %s", code, stderr)
 	}
@@ -322,14 +321,14 @@ func TestClaudePluginRegisteredBeforeSettings(t *testing.T) {
 
 	snapshot := f.snapshot()
 
-	if stdout, stderr, code := f.run("", "install", "gateway", "--auth", "key", "--yes", "--harness",
+	if stdout, stderr, code := f.run("", "install", "--auth", "key", "--yes", "--harness",
 		"claude-code"); code != 0 || !strings.Contains(stdout, "up to date") || len(*f.ran) != len(want) {
 		t.Fatalf("re-install = %d, %q, %q; claude ran %q", code, stdout, stderr, *f.ran)
 	}
 
 	assertSame(t, snapshot, f.snapshot(), "re-install")
 
-	if _, stderr, code := f.run("", "uninstall", "gateway", "--harness", "claude-code", "--yes"); code != 0 ||
+	if _, stderr, code := f.run("", "uninstall", "--harness", "claude-code", "--yes"); code != 0 ||
 		strings.Contains(stderr, "failed") {
 		t.Fatalf("uninstall: exit %d: %s", code, stderr)
 	}
@@ -358,14 +357,14 @@ func TestClaudeUninstallKeepsPluginHepDidNotAdd(t *testing.T) {
 	f.write(claudeSettingsFile, `{"extraKnownMarketplaces": {"hepos": {"source": {"source": "github", "repo": `+
 		`"hepdevorg/hep-plugins"}}}, "enabledPlugins": {"hep-qa@hepos": true}}`+"\n")
 
-	if _, stderr, code := f.run(testKey, "install", "gateway", "--auth", "key", "--key-stdin", "--yes",
+	if _, stderr, code := f.run(testKey, "install", "--auth", "key", "--key-stdin", "--yes",
 		"--harness", "claude-code"); code != 0 {
 		t.Fatalf("install: exit %d: %s", code, stderr)
 	}
 
 	ran := len(*f.ran)
 
-	if _, stderr, code := f.run("", "uninstall", "gateway", "--harness", "claude-code", "--yes"); code != 0 {
+	if _, stderr, code := f.run("", "uninstall", "--harness", "claude-code", "--yes"); code != 0 {
 		t.Fatalf("uninstall: exit %d: %s", code, stderr)
 	}
 
@@ -392,14 +391,14 @@ func TestClaudeUninstallKeepsMarketplaceInUse(t *testing.T) {
 	f.write(".claude/plugins/installed_plugins.json",
 		`{"version": 2, "plugins": {"hep@hepos": [{"scope": "user"}]}}`+"\n")
 
-	if _, stderr, code := f.run(testKey, "install", "gateway", "--auth", "key", "--key-stdin", "--yes",
+	if _, stderr, code := f.run(testKey, "install", "--auth", "key", "--key-stdin", "--yes",
 		"--harness", "claude-code"); code != 0 {
 		t.Fatalf("install: exit %d: %s", code, stderr)
 	}
 
 	ran := len(*f.ran)
 
-	_, stderr, code := f.run("", "uninstall", "gateway", "--harness", "claude-code", "--yes")
+	_, stderr, code := f.run("", "uninstall", "--harness", "claude-code", "--yes")
 	if code != 0 || !strings.Contains(stderr, "kept the hepos marketplace") {
 		t.Fatalf("uninstall: exit %d: %s", code, stderr)
 	}
@@ -422,14 +421,14 @@ func TestClaudeUninstallKeepsKnownMarketplace(t *testing.T) {
 	f.write(".claude/plugins/known_marketplaces.json", `{"hepos": {"source": {"source": "github", "repo": `+
 		`"hepdevorg/hep-plugins"}, "installLocation": "/x"}}`+"\n")
 
-	if _, stderr, code := f.run(testKey, "install", "gateway", "--auth", "key", "--key-stdin", "--yes",
+	if _, stderr, code := f.run(testKey, "install", "--auth", "key", "--key-stdin", "--yes",
 		"--harness", "claude-code"); code != 0 {
 		t.Fatalf("install: exit %d: %s", code, stderr)
 	}
 
 	ran := len(*f.ran)
 
-	if _, stderr, code := f.run("", "uninstall", "gateway", "--harness", "claude-code", "--yes"); code != 0 {
+	if _, stderr, code := f.run("", "uninstall", "--harness", "claude-code", "--yes"); code != 0 {
 		t.Fatalf("uninstall: exit %d: %s", code, stderr)
 	}
 
@@ -451,8 +450,8 @@ func TestClaudeReRegistrationKeepsRecord(t *testing.T) {
 	f.actAsClaude(false)
 
 	for _, args := range [][]string{
-		{"install", "gateway", "--auth", "key", "--key-stdin", "--yes", "--harness", "claude-code"},
-		{"install", "gateway", "--auth", "key", "--yes", "--harness", "claude-code", "--scope", "project"},
+		{"install", "--auth", "key", "--key-stdin", "--yes", "--harness", "claude-code"},
+		{"install", "--auth", "key", "--yes", "--harness", "claude-code", "--scope", "project"},
 	} {
 		if _, stderr, code := f.run(testKey, args...); code != 0 {
 			t.Fatalf("%v: exit %d: %s", args, code, stderr)
@@ -464,8 +463,8 @@ func TestClaudeReRegistrationKeepsRecord(t *testing.T) {
 	}
 
 	for _, args := range [][]string{
-		{"install", "gateway", "--auth", "key", "--yes", "--harness", "claude-code"},
-		{"uninstall", "gateway", "--harness", "claude-code", "--yes"},
+		{"install", "--yes", "--harness", "claude-code", "--scope", "user"},
+		{"uninstall", "--harness", "claude-code", "--yes"},
 	} {
 		if _, stderr, code := f.run("", args...); code != 0 {
 			t.Fatalf("%v: exit %d: %s", args, code, stderr)
@@ -485,7 +484,7 @@ func TestClaudeModelsOnlyFollowsProject(t *testing.T) {
 	f := newFixture(t)
 	f.models = claudeModelList
 
-	if _, stderr, code := f.run(testKey, "install", "gateway", "--auth", "key", "--key-stdin", "--yes",
+	if _, stderr, code := f.run(testKey, "install", "--auth", "key", "--key-stdin", "--yes",
 		"--harness", "claude-code", "--scope", "project"); code != 0 {
 		t.Fatalf("install: exit %d: %s", code, stderr)
 	}
@@ -495,9 +494,8 @@ func TestClaudeModelsOnlyFollowsProject(t *testing.T) {
 	f.cwd = "elsewhere"
 	f.write("elsewhere/README", "another checkout\n")
 
-	if stdout, stderr, code := f.run("", "install", "gateway", "--harness", "claude-code",
-		"--models-only"); code != 0 {
-		t.Fatalf("--models-only = %d, %q, %q", code, stdout, stderr)
+	if stdout, stderr, code := f.run("", "gateway", "refresh", "--harness", "claude-code"); code != 0 {
+		t.Fatalf("hep gateway refresh = %d, %q, %q", code, stdout, stderr)
 	}
 
 	if body := f.read("project/.claude/settings.local.json"); !strings.Contains(body,
@@ -506,7 +504,7 @@ func TestClaudeModelsOnlyFollowsProject(t *testing.T) {
 	}
 
 	if f.exists("elsewhere/.claude") {
-		t.Errorf("--models-only wrote into the directory it ran in: %s",
+		t.Errorf("hep gateway refresh wrote into the directory it ran in: %s",
 			f.read("elsewhere/.claude/settings.local.json"))
 	}
 }
@@ -521,7 +519,7 @@ func TestClaudeModelsOnlyBoundedBySignInLock(t *testing.T) {
 	f.models = claudeModelList
 	f.login()
 
-	if _, stderr, code := f.run("", "install", "gateway", "--yes", "--harness", "claude-code"); code != 0 {
+	if _, stderr, code := f.run("", "install", "--yes", "--harness", "claude-code"); code != 0 {
 		t.Fatalf("install: exit %d: %s", code, stderr)
 	}
 
@@ -552,35 +550,16 @@ func TestClaudeModelsOnlyBoundedBySignInLock(t *testing.T) {
 	snapshot := f.snapshot()
 	start := time.Now()
 
-	stdout, stderr, code := f.run("", "install", "gateway", "--harness", "claude-code", "--models-only")
+	stdout, stderr, code := f.run("", "gateway", "refresh", "--harness", "claude-code")
 	if elapsed := time.Since(start); code != 0 || elapsed > 10*time.Second ||
 		!strings.Contains(stderr, "left as they were") {
-		t.Fatalf("--models-only while the sign-in is locked = %d after %s, %q, %q", code, elapsed, stdout, stderr)
+		t.Fatalf("hep gateway refresh while the sign-in is locked = %d after %s, %q, %q", code, elapsed, stdout, stderr)
 	}
 
-	assertSame(t, snapshot, f.snapshot(), "--models-only while the sign-in is locked")
+	assertSame(t, snapshot, f.snapshot(), "hep gateway refresh while the sign-in is locked")
 }
 
-// TestHepmYesSkipsClaudeOnly: `hep install hepm --yes` on a machine whose
-// only harness is Claude Code skips, as naming it does.
-func TestHepmYesSkipsClaudeOnly(t *testing.T) {
-	t.Parallel()
-
-	f := newFixture(t)
-
-	for _, name := range []string{"omp", "codex", "opencode", "pi"} {
-		if err := os.Remove(f.path("bin/" + name)); err != nil {
-			t.Fatal(err)
-		}
-	}
-
-	if _, stderr, code := f.run("", "install", "hepm", "--yes"); code != 0 || !strings.Contains(stderr,
-		"skipped") {
-		t.Fatalf("install hepm --yes = %d, %q", code, stderr)
-	}
-}
-
-// TestClaudeModelsOnlyChangesOnlyModels: --models-only follows the gateway's
+// TestClaudeModelsOnlyChangesOnlyModels: hep gateway refresh follows the gateway's
 // new listing in the model settings and leaves every other value, even one
 // the person changed, as it is; with no gateway it changes nothing and
 // succeeds.
@@ -590,7 +569,7 @@ func TestClaudeModelsOnlyChangesOnlyModels(t *testing.T) {
 	f := newFixture(t)
 	f.models = claudeModelList
 
-	if _, stderr, code := f.run(testKey, "install", "gateway", "--auth", "key", "--key-stdin", "--yes",
+	if _, stderr, code := f.run(testKey, "install", "--auth", "key", "--key-stdin", "--yes",
 		"--harness", "claude-code"); code != 0 {
 		t.Fatalf("install: exit %d: %s", code, stderr)
 	}
@@ -618,9 +597,9 @@ func TestClaudeModelsOnlyChangesOnlyModels(t *testing.T) {
 
 	ran := len(*f.ran)
 
-	stdout, stderr, code := f.run("", "install", "gateway", "--harness", "claude-code", "--models-only")
+	stdout, stderr, code := f.run("", "gateway", "refresh", "--harness", "claude-code")
 	if code != 0 || !strings.Contains(stdout, "opus claude-opus-6") {
-		t.Fatalf("--models-only = %d, %q, %q", code, stdout, stderr)
+		t.Fatalf("hep gateway refresh = %d, %q, %q", code, stdout, stderr)
 	}
 
 	want := map[string]string{}
@@ -633,11 +612,11 @@ func TestClaudeModelsOnlyChangesOnlyModels(t *testing.T) {
 
 	settings := f.claudeUserSettings()
 	if settings.Env["ANTHROPIC_CUSTOM_HEADERS"] != "X-Mine: 1" || settings.Enabled["hep-qa@hepos"] {
-		t.Errorf("--models-only changed a value that is not a model setting:\n%s", f.read(claudeSettingsFile))
+		t.Errorf("hep gateway refresh changed a value that is not a model setting:\n%s", f.read(claudeSettingsFile))
 	}
 
 	if len(*f.ran) != ran {
-		t.Errorf("--models-only ran a harness command: %q", (*f.ran)[ran:])
+		t.Errorf("hep gateway refresh ran a harness command: %q", (*f.ran)[ran:])
 	}
 
 	// The gateway is gone: nothing changes, and the refresh still succeeds.
@@ -645,12 +624,12 @@ func TestClaudeModelsOnlyChangesOnlyModels(t *testing.T) {
 
 	f.gateway.Close()
 
-	if stdout, stderr, code = f.run("", "install", "gateway", "--harness", "claude-code", "--models-only"); code != 0 ||
+	if stdout, stderr, code = f.run("", "gateway", "refresh", "--harness", "claude-code"); code != 0 ||
 		stdout != "" || !strings.Contains(stderr, "left as they were") {
-		t.Fatalf("--models-only without a gateway = %d, %q, %q", code, stdout, stderr)
+		t.Fatalf("hep gateway refresh without a gateway = %d, %q, %q", code, stdout, stderr)
 	}
 
-	assertSame(t, snapshot, f.snapshot(), "--models-only without a gateway")
+	assertSame(t, snapshot, f.snapshot(), "hep gateway refresh without a gateway")
 }
 
 // TestClaudeLoginModels: in login mode the models come with hep's sign-in;
@@ -662,8 +641,8 @@ func TestClaudeLoginModels(t *testing.T) {
 	f := newFixture(t)
 	f.models = claudeModelList
 
-	_, stderr, code := f.run("", "install", "gateway", "--yes", "--harness", "claude-code")
-	if code != 0 || !strings.Contains(stderr, "--models-only") {
+	_, stderr, code := f.run("", "install", "--yes", "--harness", "claude-code")
+	if code != 0 || !strings.Contains(stderr, "hep gateway refresh --harness claude-code --env qa") {
 		t.Fatalf("install before signing in = %d, %q", code, stderr)
 	}
 
@@ -673,9 +652,15 @@ func TestClaudeLoginModels(t *testing.T) {
 
 	f.login()
 
-	if stdout, stderr, code := f.run("", "install", "gateway", "--harness", "claude-code",
-		"--models-only"); code != 0 || !strings.Contains(stdout, "updated") {
-		t.Fatalf("--models-only after login = %d, %q, %q", code, stdout, stderr)
+	if stdout, stderr, code := f.run(
+		"",
+		"gateway",
+		"refresh",
+		"--harness",
+		"claude-code",
+	); code != 0 ||
+		!strings.Contains(stdout, "updated") {
+		t.Fatalf("hep gateway refresh after login = %d, %q, %q", code, stdout, stderr)
 	}
 
 	f.checkClaudeModels(claudeWant)
@@ -683,7 +668,7 @@ func TestClaudeLoginModels(t *testing.T) {
 	// A full re-install with the sign-in keeps them.
 	snapshot := f.snapshot()
 
-	if _, stderr, code = f.run("", "install", "gateway", "--yes", "--harness", "claude-code"); code != 0 {
+	if _, stderr, code = f.run("", "install", "--yes", "--harness", "claude-code"); code != 0 {
 		t.Fatalf("re-install = %d, %q", code, stderr)
 	}
 
@@ -706,7 +691,7 @@ func TestClaudeLoginModelsListedOnce(t *testing.T) {
 	f.shift(time.Hour)
 	f.terminal = true
 
-	_, stderr, code := f.run("", "install", "gateway", "--yes", "--harness", "claude-code")
+	_, stderr, code := f.run("", "install", "--yes", "--harness", "claude-code")
 	if code != 0 || strings.Count(stderr, warning) != 1 || !strings.Contains(stderr, userCode) {
 		t.Fatalf("install over a refused sign-in = %d, %q", code, stderr)
 	}
@@ -717,14 +702,14 @@ func TestClaudeLoginModelsListedOnce(t *testing.T) {
 	g.models = "not a model listing"
 	g.login()
 
-	_, stderr, code = g.run("", "install", "gateway", "--yes", "--harness", "claude-code")
+	_, stderr, code = g.run("", "install", "--yes", "--harness", "claude-code")
 	if code != 0 || strings.Count(stderr, warning) != 1 {
 		t.Fatalf("install with a failing listing = %d, %q", code, stderr)
 	}
 }
 
-// TestClaudeModelsOnlyNeedsClaudeInstall: a refresh names only Claude Code,
-// keeps the install's own flags, and needs the install.
+// TestClaudeModelsOnlyNeedsClaudeInstall: a refresh names a tool
+// whose models hep writes, takes no install flags, and needs the install.
 func TestClaudeModelsOnlyNeedsClaudeInstall(t *testing.T) {
 	t.Parallel()
 
@@ -734,11 +719,12 @@ func TestClaudeModelsOnlyNeedsClaudeInstall(t *testing.T) {
 		args []string
 		code exit.Code
 	}{
-		{[]string{"--harness", "omp", "--models-only"}, exit.Usage},
-		{[]string{"--harness", "claude-code", "--models-only", "--auth", "key"}, exit.Usage},
-		{[]string{"--harness", "claude-code", "--models-only"}, exit.NotFound},
+		{[]string{"--harness", "omp"}, exit.Usage},
+		{[]string{}, exit.Usage},
+		{[]string{"--harness", "claude-code", "--auth", "key"}, exit.Usage},
+		{[]string{"--harness", "claude-code"}, exit.NotFound},
 	} {
-		if _, stderr, code := f.run("", append([]string{"install", "gateway"}, tc.args...)...); code != int(tc.code) {
+		if _, stderr, code := f.run("", append([]string{"gateway", "refresh"}, tc.args...)...); code != int(tc.code) {
 			t.Errorf("%v = %d, want %d: %s", tc.args, code, tc.code, stderr)
 		}
 	}
@@ -753,59 +739,13 @@ func TestClaudeInstallDropsHepm(t *testing.T) {
 	f := newFixture(t)
 	f.write(".claude.json", "{\n  \"numStartups\": 7\n}\n")
 
-	// What an earlier hep installed: hepm in Claude Code and omp.
-	service, err := gateway.NewService(f.source(), f.ring, f.self, f.home)
-	if err != nil {
-		t.Fatal(err)
-	}
-
-	service.Run = f.runHarness
-
-	profile, err := gateway.LookupProfile("qa")
-	if err != nil {
-		t.Fatal(err)
-	}
-
-	var harnesses []gateway.Detected
-
-	for _, d := range service.Detect(context.Background()) {
-		switch d.ID {
-		case "claude-code":
-			harnesses = append(harnesses, d)
-		case "omp":
-			d.Profile = gateway.DefaultOMPProfile
-			harnesses = append(harnesses, d)
-		}
-	}
-
-	unlock, err := service.Lock()
-	if err != nil {
-		t.Fatal(err)
-	}
-
-	server := gateway.ServerFor(profile, "hepm")
-
-	plan, err := service.PlanInstall(context.Background(), gateway.InstallRequest{
-		Product: "hepm", Profile: profile, Auth: gateway.AuthKey, Harnesses: harnesses,
-		Items: func(in gateway.PlanInput, d gateway.Detected) ([]gateway.Item, error) {
-			return gateway.PlanMCPServer(in, d.ID, server)
-		},
-	})
-	if err == nil {
-		err = service.Apply(plan)
-	}
-
-	unlock()
-
-	if err != nil {
-		t.Fatal(err)
-	}
+	f.hadHepm("key", "claude-code", "omp")
 
 	if !strings.Contains(f.read(".claude.json"), `"hepm-qa"`) {
 		t.Fatal("the earlier hepm install is missing")
 	}
 
-	_, stderr, code := f.run(testKey, "install", "gateway", "--auth", "key", "--key-stdin", "--yes",
+	_, stderr, code := f.run(testKey, "install", "--auth", "key", "--key-stdin", "--yes",
 		"--harness", "claude-code")
 	if code != 0 {
 		t.Fatalf("install: exit %d: %s", code, stderr)
@@ -848,7 +788,7 @@ func TestClaudeStatusReportsSetup(t *testing.T) {
 	f := newFixture(t)
 	f.models = claudeModelList
 
-	if _, stderr, code := f.run(testKey, "install", "gateway", "--auth", "key", "--key-stdin", "--yes",
+	if _, stderr, code := f.run(testKey, "install", "--auth", "key", "--key-stdin", "--yes",
 		"--harness", "claude-code"); code != 0 {
 		t.Fatalf("install: exit %d: %s", code, stderr)
 	}
@@ -931,7 +871,7 @@ func TestClaudeProjectScopeKeepsPersonSettings(t *testing.T) {
 	f := newFixture(t)
 	f.models = claudeModelList
 
-	if _, stderr, code := f.run(testKey, "install", "gateway", "--auth", "key", "--key-stdin", "--yes",
+	if _, stderr, code := f.run(testKey, "install", "--auth", "key", "--key-stdin", "--yes",
 		"--harness", "claude-code", "--scope", "project"); code != 0 {
 		t.Fatalf("install: exit %d: %s", code, stderr)
 	}
@@ -1004,7 +944,7 @@ func TestClaudeInstallOffersBrain(t *testing.T) {
 		}
 	}
 
-	if _, stderr, code := f.run(testKey, "install", "gateway", "--auth", "key", "--key-stdin",
+	if _, stderr, code := f.run(testKey, "install", "--auth", "key", "--key-stdin",
 		"--harness", "claude-code"); code != 0 {
 		t.Fatalf("install: exit %d: %s", code, stderr)
 	}
@@ -1016,7 +956,9 @@ func TestClaudeInstallOffersBrain(t *testing.T) {
 	// In the terminal UI, Ctrl+C at the scope picker interrupts the install,
 	// reported once and without setting up Brain.
 	term := f.openTTY()
-	done := term.start(f, "install", "gateway", "--auth", "key", "--harness", "claude-code")
+	done := term.start(f, "install", "--auth", "key", "--harness", "claude-code")
+	term.expect("Continue?")
+	term.keys("y")
 	term.expect("Initialize hep brain in")
 	term.expect("Never in this repository")
 	term.keys("1" + keyEnter)
@@ -1039,7 +981,7 @@ func TestClaudeInstallOffersBrain(t *testing.T) {
 	f.terminal = true
 
 	// Take the matching project; untick /people/self; the team stays ticked.
-	_, stderr, code := f.run("1\n\n4\n\n", "install", "gateway", "--auth", "key", "--harness", "claude-code")
+	_, stderr, code := f.run("1\n\n4\n\n", "install", "--auth", "key", "--harness", "claude-code")
 	if code != 0 || !strings.Contains(stderr, "Initialize hep brain in") {
 		t.Fatalf("interactive install = %d, %q", code, stderr)
 	}
@@ -1108,7 +1050,7 @@ func claudeFallbackList(keep string) string {
 // TestClaudeMissingFamiliesFallBack: a workspace serving one Claude family
 // maps every alias to its newest model, so Claude Code's built-in Sonnet and
 // Haiku rows and its background tasks still reach a served model, for an
-// install and for --models-only.
+// install and for a refresh.
 func TestClaudeMissingFamiliesFallBack(t *testing.T) {
 	t.Parallel()
 
@@ -1119,7 +1061,7 @@ func TestClaudeMissingFamiliesFallBack(t *testing.T) {
 			f := newFixture(t)
 			f.models = claudeFallbackList(family)
 
-			_, stderr, code := f.run(testKey, "install", "gateway", "--auth", "key", "--key-stdin", "--yes",
+			_, stderr, code := f.run(testKey, "install", "--auth", "key", "--key-stdin", "--yes",
 				"--harness", "claude-code")
 			if code != 0 {
 				t.Fatalf("install: exit %d: %s", code, stderr)
@@ -1136,16 +1078,16 @@ func TestClaudeMissingFamiliesFallBack(t *testing.T) {
 
 			f.checkClaudeModels(want)
 
-			f.write(claudeSettingsFile, "{}\n")
+			// The workspace had both families before the refresh.
+			f.models = claudeModelList
+			f.mustRun("", "gateway", "refresh", "--harness", "claude-code")
 
-			if stdout, stderr, code := f.run("", "install", "gateway", "--harness", "claude-code", "--models-only",
-				"--force"); code != 0 {
-				t.Fatalf("--models-only = %d, %q, %q", code, stdout, stderr)
-			}
+			f.models = claudeFallbackList(family)
+			f.mustRun("", "gateway", "refresh", "--harness", "claude-code")
 
 			for _, alias := range gateway.ClaudeAliases {
 				if got := f.claudeUserSettings().Env[alias.Variable]; got != newest {
-					t.Errorf("--models-only: %s = %q, want %q", alias.Variable, got, newest)
+					t.Errorf("hep gateway refresh: %s = %q, want %q", alias.Variable, got, newest)
 				}
 			}
 		})
@@ -1161,7 +1103,7 @@ func TestClaudeNoClaudeModelLeavesAliasesUnset(t *testing.T) {
 	f := newFixture(t)
 	f.models = claudeFallbackList("")
 
-	_, stderr, code := f.run(testKey, "install", "gateway", "--auth", "key", "--key-stdin", "--yes",
+	_, stderr, code := f.run(testKey, "install", "--auth", "key", "--key-stdin", "--yes",
 		"--harness", "claude-code")
 	if code != 0 {
 		t.Fatalf("install: exit %d: %s", code, stderr)

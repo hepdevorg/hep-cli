@@ -21,7 +21,7 @@ func claudeCommand(env *Env) *cobra.Command {
 			"claude.ai login and Anthropic's models instead of hepos Gateway: hep passes Claude Code its " +
 			"direct-session settings (hep-direct.settings.json next to Claude Code's user settings) with " +
 			"--settings, refreshing them first. --direct needs hepos Gateway installed in Claude Code's user " +
-			"settings (`hep install gateway --harness claude-code`). hep's --json and --qa are refused (exit " +
+			"settings (`hep install --harness claude-code`). hep's --json and --qa are refused (exit " +
 			"2), before or after `claude`. Every other argument, --help included, goes to Claude Code; put " +
 			"`--` before arguments hep would read.",
 		Args:               cobra.ArbitraryArgs,
@@ -121,7 +121,7 @@ func claudeDirectSettings(cmd *cobra.Command, env *Env) (string, error) {
 
 	if install == nil {
 		return "", exit.New(exit.NotFound, "no user-scope hepos Gateway install of Claude Code was found for "+
-			settings+"; --direct overrides that install's settings (`hep install gateway --harness claude-code`)")
+			settings+"; --direct overrides that install's settings (`hep install --harness claude-code`)")
 	}
 
 	profile, err := lookupProfile(env, cmd, install.Env)
@@ -150,7 +150,7 @@ func claudeDirectSettings(cmd *cobra.Command, env *Env) (string, error) {
 	switch {
 	case exit.CodeOf(err) == exit.Conflict:
 		return "", exit.New(exit.Conflict, file+" changed since hep wrote it; restore it with `hep install "+
-			"gateway --harness claude-code --env "+install.Env+" --force`")
+			"--harness claude-code --env "+install.Env+" --force`")
 	case err != nil:
 		return "", err
 	case !plan.Changed():

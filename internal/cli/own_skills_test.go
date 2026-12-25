@@ -7,9 +7,11 @@ import (
 
 	"github.com/hepdevorg/hep-cli/internal/exit"
 	"github.com/hepdevorg/hep-cli/internal/gateway"
+	"github.com/hepdevorg/hep-cli/internal/registry"
 )
 
 const (
+	claudeSkill   = ".claude/skills/pdf"
 	hermesSkill   = ".hermes/skills/pdf"
 	openClawSkill = ".openclaw/skills/pdf"
 	sharedSkill   = ".agents/skills/pdf"
@@ -33,8 +35,8 @@ func (f *fixture) installSkill(harness string) (stderr string, code int) {
 	return stderr, code
 }
 
-// realDirectory fails unless rel is a directory, not a link: OpenClaw and
-// Hermes do not want links out of their own skills.
+// realDirectory fails unless rel is a directory, not a link: Hermes does not
+// want links out of its own skills.
 func (f *fixture) realDirectory(rel string) {
 	f.t.Helper()
 
@@ -43,12 +45,16 @@ func (f *fixture) realDirectory(rel string) {
 	}
 }
 
-// TestOwnSkillsAlone: for Hermes or OpenClaw alone the skill goes straight
-// into its directory, and uninstall removes it with its lock entry.
+// TestOwnSkillsAlone: for Hermes alone the skill goes straight into its
+// directory, for OpenClaw into the shared one it reads; uninstall removes it
+// with its lock entry.
 func TestOwnSkillsAlone(t *testing.T) {
 	t.Parallel()
 
-	for harness, path := range map[string]string{"hermes": hermesSkill, "openclaw": openClawSkill} {
+	for harness, c := range map[string]struct {
+		path, not string
+		receipts  int
+	}{"hermes": {hermesSkill, sharedSkill, 1}, "openclaw": {sharedSkill, openClawSkill, 2}} {
 		t.Run(harness, func(t *testing.T) {
 			t.Parallel()
 
@@ -57,14 +63,15 @@ func TestOwnSkillsAlone(t *testing.T) {
 				t.Fatalf("install = %d, %q", code, stderr)
 			}
 
-			f.realDirectory(path)
+			f.realDirectory(c.path)
 
-			if packages := f.registryPackages(); f.exists(sharedSkill) || len(packages) != 1 ||
-				packages[0].Harness != harness || packages[0].Pending {
+			packages := f.registryPackages()
+			if last := packages[len(packages)-1]; f.exists(c.not) || len(packages) != c.receipts ||
+				last.Harness != harness || last.Pending {
 				t.Errorf("recorded %+v", packages)
 			}
 
-			if _, stderr, code := f.run("", "uninstall", "registry", "--yes"); code != 0 || f.exists(path) ||
+			if _, stderr, code := f.run("", "uninstall", "--yes"); code != 0 || f.exists(c.path) ||
 				strings.Contains(f.read(".agents/.skill-lock.json"), `"pdf"`) {
 				t.Errorf("uninstall = %d, %q", code, stderr)
 			}
@@ -72,14 +79,21 @@ func TestOwnSkillsAlone(t *testing.T) {
 	}
 }
 
-// TestOwnSkillsTogether: beside other harnesses each gets a copy of the
-// shared one; adding a harness later turns nothing into a link; uninstall
-// removes them all.
+// TestOwnSkillsTogether: the tools that read ~/.agents/skills, OpenClaw too,
+// have one copy there and none of their own; Claude Code links to it, also
+// beside Hermes, which gets a copy because it wants no link; uninstall removes
+// them all.
 func TestOwnSkillsTogether(t *testing.T) {
 	t.Parallel()
 
 	for _, harnesses := range [][]string{
-		{"hermes,openclaw"}, {"hermes,openclaw,claude-code,codex"}, {"claude-code", "openclaw"}, {"openclaw", "codex"},
+		{"hermes,openclaw"},
+		{"hermes,openclaw,claude-code,codex"},
+		{"claude-code", "openclaw"},
+		{"openclaw", "codex"},
+		{"claude-code", "codex"},
+		{"claude-code,codex", "hermes"},
+		{"claude-code,hermes", "codex"},
 	} {
 		t.Run(strings.Join(harnesses, "+"), func(t *testing.T) {
 			t.Parallel()
@@ -93,11 +107,18 @@ func TestOwnSkillsTogether(t *testing.T) {
 			}
 
 			f.realDirectory(sharedSkill)
-			f.realDirectory(openClawSkill)
 
 			all := strings.Join(harnesses, ",")
 			if strings.Contains(all, "hermes") {
 				f.realDirectory(hermesSkill)
+			}
+
+			if strings.Contains(all, "claude-code") && !registry.LinksTo(f.path(claudeSkill), f.path(sharedSkill)) {
+				t.Error("Claude Code has a second copy, which OpenCode and Cursor CLI read too")
+			}
+
+			if f.exists(openClawSkill) {
+				t.Error("OpenClaw, which reads the shared copy, has a second one")
 			}
 
 			packages := f.registryPackages()
@@ -111,11 +132,96 @@ func TestOwnSkillsTogether(t *testing.T) {
 				t.Errorf("recorded %d packages, want %d: %+v", len(packages), want, packages)
 			}
 
-			if _, stderr, code := f.run("", "uninstall", "registry", "--yes"); code != 0 || f.exists(sharedSkill) ||
-				f.exists(openClawSkill) || f.exists(hermesSkill) || f.exists(".claude/skills/pdf") {
+			if _, stderr, code := f.run("", "uninstall", "--yes"); code != 0 || f.exists(sharedSkill) ||
+				f.exists(hermesSkill) || registry.Exists(f.path(claudeSkill)) {
 				t.Errorf("uninstall = %d, %q", code, stderr)
 			}
 		})
+	}
+}
+
+// TestOwnSkillsHermesReadsTheSharedCopy: a Hermes configured to read
+// ~/.agents/skills gets no copy of its own, and the one hep placed before goes.
+func TestOwnSkillsHermesReadsTheSharedCopy(t *testing.T) {
+	t.Parallel()
+
+	f := ownSkillsFixture(t)
+	f.mustInstallSkill("hermes")
+	f.realDirectory(hermesSkill)
+	f.write(".hermes/config.yaml", "skills:\n  external_dirs:\n    - ~/.agents/skills\n")
+	f.mustRun("", "skills", "update", "--yes", "--auth", "key")
+	f.realDirectory(sharedSkill)
+
+	if f.exists(hermesSkill) {
+		t.Error("Hermes keeps a second copy")
+	}
+
+	f.mustRemoveSkills(sharedSkill)
+}
+
+// TestOwnSkillsMoveOutOfOpenClaw: a copy an earlier hep placed in OpenClaw's
+// own directory is a second one beside the shared copy: the list says so and
+// an update leaves one. A copy the person changed stays, and hep names it.
+func TestOwnSkillsMoveOutOfOpenClaw(t *testing.T) {
+	t.Parallel()
+
+	earlier := func(t *testing.T) *fixture {
+		t.Helper()
+
+		f := ownSkillsFixture(t)
+		f.mustInstallSkill("openclaw,codex")
+		f.write(openClawSkill+"/SKILL.md", "pdf at "+skillCommit+"\n")
+
+		f.editManifest(func(manifest *gateway.Manifest) {
+			packages := manifest.Installs["registry/qa/agnthub"].Packages
+			for i := range packages {
+				if packages[i].Harness == "openclaw" {
+					packages[i].Path, packages[i].Hash = f.path(openClawSkill), packages[0].Hash
+				}
+			}
+		})
+
+		return f
+	}
+
+	f := earlier(t)
+
+	if out := f.mustRun("", "skills", "list", "--auth", "key"); !strings.Contains(out, "update in Codex, OpenClaw") {
+		t.Errorf("the list hides the second copy: %s", out)
+	}
+
+	f.mustRun("", "skills", "update", "--yes", "--auth", "key")
+	f.skillAt(sharedSkill, skillCommit)
+
+	if f.exists(openClawSkill) {
+		t.Error("the update left the second copy")
+	}
+
+	runs := len(f.toolRuns())
+
+	if out := f.mustRun(
+		"",
+		"skills",
+		"update",
+		"--yes",
+		"--auth",
+		"key",
+	); !strings.Contains(
+		out,
+		"already up to date",
+	) ||
+		len(f.toolRuns()) != runs {
+		t.Errorf("a second update changed something: %s", out)
+	}
+
+	f.mustRemoveSkills(sharedSkill)
+
+	f = earlier(t)
+	f.write(openClawSkill+"/SKILL.md", "edited")
+
+	if _, stderr, code := f.run("", "skills", "update", "--yes", "--auth", "key"); code != 0 ||
+		f.read(openClawSkill+"/SKILL.md") != "edited" {
+		t.Errorf("update beside an edited copy = %d, %q", code, stderr)
 	}
 }
 
@@ -128,17 +234,18 @@ func TestOwnSkillsKeepOthers(t *testing.T) {
 	f.write(hermesSkill+"/SKILL.md", "mine")
 
 	if stderr, code := f.installSkill("hermes,openclaw"); code != int(exit.Conflict) ||
-		!strings.Contains(stderr, hermesSkill) || f.exists(openClawSkill) || f.read(hermesSkill+"/SKILL.md") != "mine" {
+		!strings.Contains(stderr, hermesSkill) || f.exists(sharedSkill) || f.read(hermesSkill+"/SKILL.md") != "mine" {
 		t.Fatalf("install over a skill of the person's = %d, %q", code, stderr)
 	}
 
-	if stderr, code := f.installSkill("openclaw"); code != 0 {
-		t.Fatalf("install = %d, %q", code, stderr)
+	if err := os.RemoveAll(f.path(hermesSkill)); err != nil {
+		t.Fatal(err)
 	}
 
-	f.write(openClawSkill+"/SKILL.md", "edited")
+	f.mustInstallSkill("hermes")
+	f.write(hermesSkill+"/SKILL.md", "edited")
 
-	if _, stderr, _ := f.run("", "uninstall", "registry", "--yes"); f.read(openClawSkill+"/SKILL.md") != "edited" ||
+	if _, stderr, _ := f.run("", "uninstall", "--yes"); f.read(hermesSkill+"/SKILL.md") != "edited" ||
 		!strings.Contains(stderr, "no longer what hep installed") {
 		t.Errorf("uninstall of an edited skill: %q", stderr)
 	}
@@ -235,7 +342,7 @@ func (f *fixture) skillAt(rel, commit string) {
 func (f *fixture) mustRemoveSkills(paths ...string) {
 	f.t.Helper()
 
-	if _, stderr, code := f.run("", "uninstall", "registry", "--yes"); code != 0 {
+	if _, stderr, code := f.run("", "uninstall", "--yes"); code != 0 {
 		f.t.Fatalf("uninstall = %d, %q", code, stderr)
 	}
 
@@ -353,7 +460,7 @@ func TestOwnSkillsUninstallNamesWhatIsLeft(t *testing.T) {
 	f.skillAt(workSkill, newer)
 	f.write(hermesSkill+"/SKILL.md", "edited")
 
-	_, stderr, code := f.run("", "uninstall", "registry", "--yes")
+	_, stderr, code := f.run("", "uninstall", "--yes")
 	if code != int(exit.Blocked) || !strings.Contains(stderr, f.path(hermesSkill)+" is no longer what hep installed") ||
 		f.exists(workSkill) || f.read(hermesSkill+"/SKILL.md") != "edited" {
 		t.Fatalf("uninstall = %d, %q", code, stderr)
@@ -393,26 +500,20 @@ func TestOwnSkillsStoppedUpgradeBesideAnotherDirectory(t *testing.T) {
 	}
 }
 
-// TestOwnSkillsStoppedAsALinkBecameACopy: adding Hermes has the skills CLI
-// turn Claude Code's link into a copy. When hep stops before it records that,
-// the copy is still hep's to install over and to remove; an edited one is not.
-func TestOwnSkillsStoppedAsALinkBecameACopy(t *testing.T) {
+// TestOwnSkillsStoppedAsHermesGetsItsCopy: Hermes gets its copy in a run after
+// the shared copy's. When hep stops there, that copy is still hep's to install
+// over and to remove; a skill the person put there since is not.
+func TestOwnSkillsStoppedAsHermesGetsItsCopy(t *testing.T) {
 	t.Parallel()
-
-	const claudeSkill = ".claude/skills/pdf"
 
 	stopped := func(t *testing.T) *fixture {
 		t.Helper()
 
 		f := ownSkillsFixture(t)
-		f.mustInstallSkill("claude-code,codex")
-
-		if info, err := os.Lstat(f.path(claudeSkill)); err != nil || info.Mode()&os.ModeSymlink == 0 {
-			t.Fatalf("Claude Code's skill is %v, %v; want a link", info, err)
-		}
-
-		stopAsToolRuns(t, f, false, "--skill", "pdf", "--harness", "hermes")
-		f.realDirectory(claudeSkill)
+		// An install record for the receipts of the stopped run.
+		f.mustAdd(testKey, "--auth", "key", "--key-stdin", "--yes", "--agent", "reviewer", "--harness", "omp")
+		stopAsToolRuns(t, f, false, "--skill", "pdf", "--harness", "claude-code,codex,hermes")
+		f.realDirectory(hermesSkill)
 
 		return f
 	}
@@ -432,11 +533,11 @@ func TestOwnSkillsStoppedAsALinkBecameACopy(t *testing.T) {
 	f.mustRemoveSkills(claudeSkill, hermesSkill, sharedSkill)
 
 	f = stopped(t)
-	f.write(claudeSkill+"/SKILL.md", "edited")
+	f.write(hermesSkill+"/SKILL.md", "mine")
 
-	if _, stderr, code := f.run("", "uninstall", "registry", "--yes"); code != int(exit.Blocked) ||
-		f.read(claudeSkill+"/SKILL.md") != "edited" || !strings.Contains(stderr, f.path(claudeSkill)) {
-		t.Errorf("uninstall of an edited copy = %d, %q", code, stderr)
+	if _, stderr, code := f.run("", "uninstall", "--yes"); code != int(exit.Blocked) ||
+		f.read(hermesSkill+"/SKILL.md") != "mine" || !strings.Contains(stderr, f.path(hermesSkill)) {
+		t.Errorf("uninstall with a skill of the person's = %d, %q", code, stderr)
 	}
 }
 
@@ -467,20 +568,17 @@ func TestOwnSkillsLinkedFromTwoClaudeDirectories(t *testing.T) {
 	f.mustRemoveSkills(".claude/skills/pdf", "claude/skills/pdf", sharedSkill)
 }
 
-// TestOwnSkillsOpenClawDirectory: hep installs into the directory of an
-// earlier name OpenClaw still uses, also when a variable names that one, and
-// still knows its copy once OpenClaw renamed the directory.
+// TestOwnSkillsOpenClawDirectory: OpenClaw reads ~/.agents/skills with its usual
+// state directory, one of an earlier name too, and not with another.
 func TestOwnSkillsOpenClawDirectory(t *testing.T) {
 	t.Parallel()
-
-	const legacySkill = ".clawdbot/skills/pdf"
 
 	f := ownSkillsFixture(t)
 	f.write(".clawdbot/clawdbot.json", "{}")
 	f.env["OPENCLAW_STATE_DIR"] = f.path(".clawdbot")
 	f.env["OPENCLAW_CONFIG_PATH"] = f.path(".clawdbot/clawdbot.json")
 	f.mustInstallSkill("openclaw")
-	f.realDirectory(legacySkill)
+	f.realDirectory(sharedSkill)
 
 	if err := os.Rename(f.path(".clawdbot"), f.path(".openclaw")); err != nil {
 		t.Fatal(err)
@@ -493,11 +591,6 @@ func TestOwnSkillsOpenClawDirectory(t *testing.T) {
 			t.Fatalf("a moved state directory: %v", err)
 		}
 	}
-
-	delete(f.env, "OPENCLAW_STATE_DIR")
-	delete(f.env, "OPENCLAW_CONFIG_PATH")
-	f.mustInstallSkill("openclaw")
-	f.mustRemoveSkills(openClawSkill)
 }
 
 // failSkill has the skills CLI stop before its lock entry as it installs pdf
@@ -523,7 +616,7 @@ func (f *fixture) failSkill(harness, rel string) {
 func (f *fixture) keepsMine(rel string) {
 	f.t.Helper()
 
-	_, stderr, code := f.run("", "uninstall", "registry", "--yes")
+	_, stderr, code := f.run("", "uninstall", "--yes")
 	if !f.exists(rel) || f.read(rel+"/SKILL.md") != "mine" {
 		f.t.Fatalf("uninstall deleted the person's %s: %d, %q", rel, code, stderr)
 	}
@@ -742,7 +835,7 @@ func TestOwnSkillsMovedDirectory(t *testing.T) {
 
 		f.useHermes(tc.home)
 
-		stdout, stderr, code := f.run("", "uninstall", "registry", "--yes")
+		stdout, stderr, code := f.run("", "uninstall", "--yes")
 		if code != 0 || f.exists(moved) == tc.removed ||
 			strings.Contains(stdout, "removed from Hermes") != tc.removed ||
 			strings.Contains(stdout, "not found at ~/"+workSkill) == tc.removed ||
@@ -773,7 +866,7 @@ func TestOwnSkillsMovedOntoTheSharedCopy(t *testing.T) {
 		t.Fatal(err)
 	}
 
-	if _, stderr, code := f.run("", "uninstall", "registry", "--yes", "--harness", "claude-code"); code != 0 ||
+	if _, stderr, code := f.run("", "uninstall", "--yes", "--harness", "claude-code"); code != 0 ||
 		!f.exists(sharedSkill) {
 		t.Fatalf("uninstall --harness claude-code = %d, %q", code, stderr)
 	}
@@ -847,6 +940,6 @@ func TestOwnSkillsManifestVersion(t *testing.T) {
 	version("4")
 	f.mustInstallSkill("hermes")
 	version("5")
-	f.mustRun("", "uninstall", "registry", "--yes", "--harness", "hermes")
+	f.mustRun("", "uninstall", "--yes", "--harness", "hermes")
 	version("4")
 }

@@ -68,6 +68,33 @@ func (p *planned) add(change *Change) {
 	}
 }
 
+// ChangedError is a plan refused because a person changed what hep wrote.
+type ChangedError struct {
+	action string
+	values []string
+}
+
+func (e *ChangedError) Error() string {
+	return e.What() + "\nre-run with --force to " + e.action + " anyway"
+}
+
+// What names what was changed, for a command without --force.
+func (e *ChangedError) What() string {
+	return e.action + " would overwrite changes made since hep wrote them:\n  " + strings.Join(e.values, "\n  ")
+}
+
+// ClaimedError is a plan refused because Env's install manages the settings.
+type ClaimedError struct {
+	Env   string
+	label string
+	found []string
+}
+
+func (e *ClaimedError) Error() string {
+	return e.label + " would take over settings another install manages:\n  " + strings.Join(e.found, "\n  ") +
+		"\nuninstall that one first (--force does not override this)"
+}
+
 // conflicts collects managed values a person changed.
 type conflicts []string
 
@@ -76,9 +103,7 @@ func (c conflicts) err(action string) error {
 		return nil
 	}
 
-	return exit.New(exit.Conflict, fmt.Sprintf(
-		"%s would overwrite changes made since hep wrote them:\n  %s\nre-run with --force to %s anyway",
-		action, strings.Join(c, "\n  "), action))
+	return exit.With(exit.Conflict, &ChangedError{action: action, values: c})
 }
 
 func layoutError(path string, err error) error {
@@ -484,6 +509,36 @@ func planRemoval(path string, record *FileRecord, force bool, found *conflicts, 
 	return nil
 }
 
+// handOver settles the backup of record, whose install is gone, while another
+// install still manages the file: the oldest backup, which shows the file before
+// all of them, stays with one of those, and the other, which holds hep's own
+// values, goes. It reports whether there is such an install.
+func (m *Manifest) handOver(path string, record FileRecord) bool {
+	var other *FileRecord
+
+	for _, install := range m.Installs {
+		// A backup's name ends in when hep took it.
+		if file := install.Files[path]; file != nil && file.Backup != "" &&
+			(other == nil || file.Backup < other.Backup) {
+			other = file
+		}
+	}
+
+	if other == nil {
+		return false
+	}
+
+	if other.Backup > record.Backup {
+		// What the person changed in between is in the file alone.
+		record.Backup, other.Backup = other.Backup, record.Backup
+		record.BackupHash, other.BackupHash, other.Pristine = other.BackupHash, record.BackupHash, false
+	}
+
+	m.orphans = append(m.orphans, orphan{file: path, path: record.Backup, hash: record.BackupHash})
+
+	return true
+}
+
 // movedTarget refuses a path that now names another file than the one hep
 // changed: changing either, or binding the other's backup to it, could lose
 // someone's configuration. --force does not override it.
@@ -594,11 +649,23 @@ func removal(path string, record *FileRecord, force bool, found *conflicts) (*Ch
 		return change, nil
 	}
 
+	change.After = after
+
+	// Restored value by value, the file can still be all it was before hep.
+	if record.Backup != "" {
+		backup, info, err := readBackup(record.Backup, record.BackupHash)
+		if err == nil && info != nil {
+			if backup, err = currentMarketplace(path, backup); err == nil && bytes.Equal(after, backup) {
+				change.Restore, change.backupInfo = record.Backup, info
+
+				return change, nil
+			}
+		}
+	}
+
 	if bytes.Equal(after, content) {
 		return nil, nil
 	}
-
-	change.After = after
 
 	return change, nil
 }
@@ -895,9 +962,7 @@ func (p *HarnessPlan) Unchanged() error {
 // already manages: taking them over would leave two installs restoring the
 // same setting. Files compare by their resolved targets, so paths that alias
 // one file through symlinks are one file.
-func claimed(manifest *Manifest, key string, items []Item) ([]string, error) {
-	var found []string
-
+func claimed(manifest *Manifest, key string, items []Item) (found []string, env string, err error) {
 	targets := make(map[string]string, len(items))
 
 	for _, it := range items {
@@ -907,7 +972,7 @@ func claimed(manifest *Manifest, key string, items []Item) ([]string, error) {
 
 		target, err := resolve(it.File)
 		if err != nil {
-			return nil, err
+			return nil, "", err
 		}
 
 		targets[it.File] = target
@@ -936,8 +1001,9 @@ func claimed(manifest *Manifest, key string, items []Item) ([]string, error) {
 
 				for _, value := range record.Values {
 					if value.key() == want {
-						found = append(found, fmt.Sprintf("%s (installed by `hep %s --env %s %s`)",
-							describe(it.File, value), installCommand(install.Product), install.Env,
+						env = install.Env
+						found = append(found, fmt.Sprintf("%s (installed by `hep install --env %s %s`)",
+							describe(it.File, value), install.Env,
 							TargetArgs(install.Harness, install.HarnessProfile)))
 					}
 				}
@@ -945,11 +1011,8 @@ func claimed(manifest *Manifest, key string, items []Item) ([]string, error) {
 		}
 	}
 
-	return found, nil
+	return found, env, nil
 }
-
-// installCommand is the command that installs product.
-func installCommand(product string) string { return "install " + product }
 
 // TargetArgs are the flags that name harness id in profile (empty: none).
 func TargetArgs(id, profile string) string {

@@ -2,6 +2,7 @@ package gateway
 
 import (
 	"context"
+	"errors"
 	"fmt"
 	"os"
 	"os/exec"
@@ -63,14 +64,39 @@ type Runner func(ctx context.Context, path string, args ...string) ([]byte, erro
 // runLimit bounds a program that the caller sets no deadline for.
 const runLimit = 15 * time.Second
 
-// ExecRunner runs programs with the environment of source.
+// stopLimit is how long ExecRunner lets a program and its children clean up
+// before it kills them, and lingerLimit how long it waits for the output of
+// children that outlive their program. Together they are shorter than the two
+// seconds an interrupted hep has to end.
+const (
+	stopLimit   = time.Second
+	lingerLimit = 500 * time.Millisecond
+)
+
+// ExecRunner runs programs with the environment of source, but for hep's own
+// keys, and in the home directory: what they set up is the person's, and the
+// current directory may hold a repository's settings for them. Each gets a
+// session of its own, without a terminal to ask on; when ctx ends, everything
+// in it is told to stop, and killed after stopLimit.
 func ExecRunner(source config.Source) Runner {
-	env := make([]string, 0, len(source))
+	home, homeErr := source.Home()
+
+	env := make([]string, 0, len(source)+1)
+
 	for key, value := range source {
-		env = append(env, key+"="+value)
+		hepKey := strings.HasPrefix(key, "HEP_") && strings.HasSuffix(key, "_API_KEY")
+		if key != "PWD" && !hepKey {
+			env = append(env, key+"="+value)
+		}
 	}
 
+	env = append(env, "PWD="+home)
+
 	return func(ctx context.Context, path string, args ...string) ([]byte, error) {
+		if homeErr != nil {
+			return nil, homeErr
+		}
+
 		if _, ok := ctx.Deadline(); !ok {
 			limited, cancel := context.WithTimeout(ctx, runLimit)
 			defer cancel()
@@ -79,10 +105,45 @@ func ExecRunner(source config.Source) Runner {
 		}
 
 		command := exec.CommandContext(ctx, path, args...) //nolint:gosec // G204: a harness binary found on PATH.
-		command.Env = env
+		command.Env, command.Dir = env, home
+		command.SysProcAttr = &syscall.SysProcAttr{Setsid: true}
+		command.WaitDelay = lingerLimit
+		command.Cancel = func() error { return stopGroup(command.Process.Pid) }
 
-		return command.CombinedOutput()
+		output, err := command.CombinedOutput()
+		if errors.Is(err, exec.ErrWaitDelay) {
+			// The program succeeded and left a service behind.
+			err = ctx.Err()
+		}
+
+		return output, err
 	}
+}
+
+// stopGroup ends the process group: git, for one, removes a half-made clone when
+// told to stop, and cannot when killed.
+func stopGroup(group int) error {
+	if err := syscall.Kill(-group, syscall.SIGTERM); errors.Is(err, syscall.ESRCH) {
+		return os.ErrProcessDone
+	} else if err != nil {
+		return err
+	}
+
+	limit := time.NewTimer(stopLimit)
+	defer limit.Stop()
+
+	poll := time.NewTicker(10 * time.Millisecond)
+	defer poll.Stop()
+
+	for syscall.Kill(-group, 0) == nil {
+		select {
+		case <-poll.C:
+		case <-limit.C:
+			return syscall.Kill(-group, syscall.SIGKILL)
+		}
+	}
+
+	return nil
 }
 
 // Detected is a harness found (or not) on PATH.

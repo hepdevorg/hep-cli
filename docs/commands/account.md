@@ -59,7 +59,7 @@ workspace explicitly. There is no automatic fallback.
 - **Upgrading QA to `qa.hep.dev`:** The old QA credentials are not reused, even with
   partial URL overrides. Revoke old QA sign-ins and unused keys in Accounts. Remove any
   temporary QA URL overrides you no longer need, run `hep --qa login` and store fresh QA
-  keys if needed. Re-run `hep --qa install gateway` with your usual options for each
+  keys if needed. Re-run `hep --qa install` with your usual options for each
   installed harness and restart it. The QA provider is now `hep-qa-infra`; sign in again
   in harnesses that manage their own credentials. Rejoin QA Chat devices separately with
   `hep --qa chat device join`. Production is unchanged.
@@ -83,9 +83,9 @@ workspace explicitly. There is no automatic fallback.
   key only the grants its product needs; hep stores a copy per product. `hep-v1-` keys are
   retired: no product takes them, and hep refuses one before sending it.
 
-`hep key store todo|approvals|publish|brain` reads a scoped workspace key at a no-echo prompt or from
+`hep key store todo|approvals|publish|brain|hepm` reads a scoped workspace key at a no-echo prompt or from
 piped stdin with `--key-stdin`. The key is used by that product's commands that accept a key,
-unless their API key environment variable is set. `hep key remove` deletes only the local copy.
+unless their API key environment variable is set; `hepm` is for [`hep mcp serve --auth key`](mcp.md). `hep key remove` deletes only the local copy.
 To invalidate the key itself, revoke it in Accounts. Human login and logout do not change keys.
 
 ## hep overview

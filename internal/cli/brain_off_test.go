@@ -34,10 +34,10 @@ func TestInstallNeverOffersBrainAgain(t *testing.T) {
 
 	f := newBrainSetup(t, "hep-cli")
 	f.login()
-	f.mustRun("", "install", "gateway", "--yes", "--harness", "claude-code")
+	f.mustRun("", "install", "--yes", "--harness", "omp")
 
 	term := f.openTTY()
-	done := term.start(f.fixture, "install", "gateway", "--harness", "claude-code")
+	done := term.start(f.fixture, "install", "--harness", "omp")
 	term.expect("Initialize hep brain in")
 	term.expect("Never in this repository")
 	term.keys("3" + keyEnter)
@@ -50,7 +50,7 @@ func TestInstallNeverOffersBrainAgain(t *testing.T) {
 
 	f.tty, f.terminal = nil, true
 
-	if _, stderr, code := f.run("", "install", "gateway", "--harness", "claude-code"); code != 0 ||
+	if _, stderr, code := f.run("", "install", "--harness", "omp"); code != 0 ||
 		strings.Contains(stderr, "Brain") {
 		t.Errorf("a later install: exit %d: %s", code, stderr)
 	}
@@ -82,13 +82,13 @@ func TestInstallCannotTurnBrainOff(t *testing.T) {
 
 	f := newBrainSetup(t, "hep-cli")
 	f.login()
-	f.mustRun("", "install", "gateway", "--yes", "--harness", "claude-code")
+	f.mustRun("", "install", "--yes", "--harness", "omp")
 
 	never := func(meanwhile func(), says string) {
 		t.Helper()
 
 		term := f.openTTY()
-		done := term.start(f.fixture, "install", "gateway", "--harness", "claude-code")
+		done := term.start(f.fixture, "install", "--harness", "omp")
 		term.expect("Never in this repository")
 		meanwhile()
 		term.keys("3" + keyEnter)
@@ -148,14 +148,14 @@ func TestInstallWithoutBrain(t *testing.T) {
 	f := newBrainSetup(t, "hep-cli")
 	f.origin("\turl = https://github.com/acme/site.git\n")
 	f.login()
-	f.mustRun("", "install", "gateway", "--yes", "--harness", "claude-code")
+	f.mustRun("", "install", "--yes", "--harness", "omp")
 
 	gitHub := f.serveGitHub(http.StatusOK)
 	f.terminal = true
 
 	for _, args := range [][]string{
-		{"install", "gateway", "--harness", "claude-code", "--no-brain"},
 		{"install", "--harness", "claude-code", "--no-brain"},
+		{"install", "--harness", "omp", "--no-brain"},
 	} {
 		// "2 3" and Enter leave only the Gateway of the products to pick.
 		_, stderr, code := f.run("2 3\n\n", args...)

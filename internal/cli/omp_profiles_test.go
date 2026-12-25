@@ -37,7 +37,7 @@ func TestGatewayInstallPerOMPProfile(t *testing.T) {
 	f := newFixture(t)
 	f.withOMPProfiles()
 
-	f.mustRun("", "install", "gateway", "--yes", "--harness", "omp", "--omp-profile", "default",
+	f.mustRun("", "install", "--yes", "--harness", "omp", "--omp-profile", "default",
 		"--omp-profile", "work")
 
 	for file, want := range map[string]bool{
@@ -68,13 +68,13 @@ func TestGatewayInstallPerOMPProfile(t *testing.T) {
 		t.Fatalf("status --json does not name the profile:\n%s", out)
 	}
 
-	f.mustRun("", "uninstall", "gateway", "--yes", "--omp-profile", "work")
+	f.mustRun("", "uninstall", "--yes", "--omp-profile", "work")
 
 	if f.exists(".omp/profiles/work/agent/"+ompExtension) || !f.exists(".omp/agent/"+ompExtension) {
 		t.Fatal("uninstall --omp-profile work did not remove that profile alone")
 	}
 
-	f.mustRun("", "uninstall", "gateway", "--yes")
+	f.mustRun("", "uninstall", "--yes")
 
 	if f.exists(".omp/agent/" + ompExtension) {
 		t.Fatal("uninstall did not remove the default profile")
@@ -90,7 +90,7 @@ func TestGatewayInstallEveryOMPProfile(t *testing.T) {
 	f := newFixture(t)
 	f.withOMPProfiles()
 
-	f.mustRun(testKey, "install", "gateway", "--auth", "key", "--key-stdin", "--yes", "--harness", "omp",
+	f.mustRun(testKey, "install", "--auth", "key", "--key-stdin", "--yes", "--harness", "omp",
 		"--omp-profile", "all")
 
 	for _, dir := range []string{".omp/agent", ".omp/profiles/work/agent", ".omp/profiles/home/agent"} {
@@ -103,7 +103,7 @@ func TestGatewayInstallEveryOMPProfile(t *testing.T) {
 		t.Fatal("installed into a directory omp does not use as a profile")
 	}
 
-	f.mustRun("", "uninstall", "gateway", "--yes", "--harness", "omp")
+	f.mustRun("", "uninstall", "--yes", "--harness", "omp")
 
 	for _, dir := range []string{".omp/agent", ".omp/profiles/work/agent", ".omp/profiles/home/agent"} {
 		if f.exists(dir + "/models.yml") {
@@ -121,7 +121,7 @@ func TestGatewayInstallOMPActiveProfile(t *testing.T) {
 	f.withOMPProfiles()
 	f.env = config.Source{"OMP_PROFILE": "home"}
 
-	f.mustRun("", "install", "gateway", "--yes", "--harness", "omp")
+	f.mustRun("", "install", "--yes", "--harness", "omp")
 
 	if !f.exists(".omp/profiles/home/agent/"+ompExtension) || f.exists(".omp/agent/"+ompExtension) ||
 		f.exists(".omp/profiles/work/agent/"+ompExtension) {
@@ -138,16 +138,16 @@ func TestGatewayOMPProfileRefusals(t *testing.T) {
 		code exit.Code
 		args []string
 	}{
-		{exit.NotFound, []string{"install", "gateway", "--yes", "--harness", "omp", "--omp-profile", "nope"}},
-		{exit.Usage, []string{"install", "gateway", "--yes", "--harness", "omp", "--omp-profile", "../x"}},
+		{exit.NotFound, []string{"install", "--yes", "--harness", "omp", "--omp-profile", "nope"}},
+		{exit.Usage, []string{"install", "--yes", "--harness", "omp", "--omp-profile", "../x"}},
 		{exit.Usage, []string{
-			"install", "gateway", "--yes", "--harness", "omp", "--omp-profile", "all",
+			"install", "--yes", "--harness", "omp", "--omp-profile", "all",
 			"--omp-profile", "work",
 		}},
-		{exit.Usage, []string{"install", "gateway", "--yes", "--harness", "codex", "--omp-profile", "work"}},
-		{exit.Usage, []string{"install", "hepm", "--yes", "--harness", "omp", "--omp-profile", "Work"}},
-		{exit.Usage, []string{"uninstall", "gateway", "--yes", "--harness", "codex", "--omp-profile", "work"}},
-		{exit.Usage, []string{"uninstall", "hepm", "--yes", "--omp-profile", "a/b"}},
+		{exit.Usage, []string{"install", "--yes", "--harness", "codex", "--omp-profile", "work"}},
+		{exit.Usage, []string{"install", "--yes", "--omp-profile", "Work"}},
+		{exit.Usage, []string{"uninstall", "--yes", "--harness", "codex", "--omp-profile", "work"}},
+		{exit.Usage, []string{"uninstall", "--yes", "--omp-profile", "a/b"}},
 	} {
 		f := newFixture(t)
 		f.withOMPProfiles()
@@ -162,70 +162,28 @@ func TestGatewayOMPProfileRefusals(t *testing.T) {
 	}
 }
 
-// TestGatewayPicksOMPProfiles: in a terminal hep asks which profiles without
-// the Gateway to install into, and keeps those that have it up to date.
-func TestGatewayPicksOMPProfiles(t *testing.T) {
-	t.Parallel()
-
-	f := newFixture(t)
-	f.withOMPProfiles()
-	f.mustRun("", "install", "gateway", "--yes", "--harness", "omp")
-
-	f.terminal = true
-
-	// The offer is home and work (default has it); 1 ticks home.
-	_, stderr, code := f.run("1\n\ny\n", "install", "gateway", "--harness", "omp")
-	if code != 0 {
-		t.Fatalf("install = %d, %q", code, stderr)
-	}
-
-	if !strings.Contains(stderr, "1. [ ] home") || !strings.Contains(stderr, "2. [ ] work") ||
-		!strings.Contains(
-			stderr,
-			"Already installed, updated too: default",
-		) || strings.Contains(stderr, "[ ] default") {
-		t.Fatalf("the profile picker:\n%s", stderr)
-	}
-
-	if !f.exists(".omp/profiles/home/agent/"+ompExtension) || f.exists(".omp/profiles/work/agent/"+ompExtension) ||
-		!f.exists(".omp/agent/"+ompExtension) {
-		t.Fatal("the picked profiles were not installed alone")
-	}
-
-	// Every profile has it but work; q cancels.
-	if _, stderr, code = f.run("q\n", "install", "gateway", "--harness", "omp"); code != int(exit.Usage) ||
-		!strings.Contains(stderr, "1. [ ] work") || !strings.Contains(stderr, "default, home") {
-		t.Fatalf("the second pick = %d:\n%s", code, stderr)
-	}
-}
-
-// TestHepmInstallPerOMPProfile: an MCP product installs into each omp
-// profile and removes one profile's alone.
-func TestHepmInstallPerOMPProfile(t *testing.T) {
+// TestHepmUninstallPerOMPProfile: uninstall takes hep's server out of the named
+// omp profile alone.
+func TestHepmUninstallPerOMPProfile(t *testing.T) {
 	t.Parallel()
 
 	f := newFixture(t)
 	f.withOMPProfiles()
 
-	f.mustRun("", "install", "hepm", "--yes", "--harness", "omp", "--omp-profile", "work", "--omp-profile", "home")
-
-	if f.exists(".omp/agent/mcp.json") || !strings.Contains(f.read(".omp/profiles/work/agent/mcp.json"), "hepm-qa") ||
-		!strings.Contains(f.read(".omp/profiles/home/agent/mcp.json"), "hepm-qa") {
-		t.Fatal("hepm was not installed into the named profiles alone")
-	}
+	f.hadHepm("login", "omp:work", "omp:home")
 
 	if status := f.mustRun("", "status"); !strings.Contains(status, "omp (profile home)") ||
 		!strings.Contains(status, "omp (profile work)") {
 		t.Fatalf("status:\n%s", status)
 	}
 
-	f.mustRun("", "uninstall", "hepm", "--yes", "--omp-profile", "home")
+	f.mustRun("", "uninstall", "--yes", "--omp-profile", "home")
 
 	if f.exists(".omp/profiles/home/agent/mcp.json") || !f.exists(".omp/profiles/work/agent/mcp.json") {
 		t.Fatal("uninstall --omp-profile home did not remove that profile alone")
 	}
 
-	if _, stderr, code := f.run("", "uninstall", "hepm", "--yes", "--omp-profile", "home"); code != int(exit.NotFound) {
+	if _, stderr, code := f.run("", "uninstall", "--yes", "--omp-profile", "home"); code != int(exit.NotFound) {
 		t.Fatalf("uninstall of a profile without hepm = %d, %q", code, stderr)
 	}
 }
@@ -276,7 +234,7 @@ func TestRegistryInstallPerOMPProfile(t *testing.T) {
 		t.Fatalf("status:\n%s", status)
 	}
 
-	f.mustRun("", "uninstall", "registry", "--yes", "--omp-profile", "work")
+	f.mustRun("", "uninstall", "--yes", "--omp-profile", "work")
 
 	runs := f.toolRuns()
 	if last := runs[len(runs)-1]; !strings.HasPrefix(last,
@@ -290,7 +248,7 @@ func TestRegistryInstallPerOMPProfile(t *testing.T) {
 		t.Fatal("uninstall --omp-profile work did not remove that profile's agent alone")
 	}
 
-	f.mustRun("", "uninstall", "registry", "--yes")
+	f.mustRun("", "uninstall", "--yes")
 
 	if f.exists(".omp/agent/agents/reviewer.md") || f.exists(".claude/agents/reviewer.md") {
 		t.Fatal("uninstall left the agent")
@@ -308,7 +266,7 @@ func TestGatewayRefusesAliasedOMPProfiles(t *testing.T) {
 	f.env = config.Source{"PI_CODING_AGENT_DIR": f.path(".omp/profiles/work/agent")}
 	before := f.snapshot()
 
-	_, stderr, code := f.run("", "install", "gateway", "--yes", "--harness", "omp", "--omp-profile", "default",
+	_, stderr, code := f.run("", "install", "--yes", "--harness", "omp", "--omp-profile", "default",
 		"--omp-profile", "work")
 	if code != int(exit.Conflict) || !strings.Contains(stderr, "use one agent directory") {
 		t.Fatalf("install into aliased profiles = %d, %q", code, stderr)
@@ -326,13 +284,13 @@ func TestOMPProfileErrorsDoNotEcho(t *testing.T) {
 	f.withOMPProfiles()
 
 	for _, value := range []string{"nope-xyz", "Bad\x1b]0;x"} {
-		_, stderr, code := f.run("", "install", "gateway", "--yes", "--harness", "omp", "--omp-profile", value)
+		_, stderr, code := f.run("", "install", "--yes", "--harness", "omp", "--omp-profile", value)
 		if code == 0 || strings.Contains(stderr, value) {
 			t.Fatalf("--omp-profile %q = %d, %q", value, code, stderr)
 		}
 	}
 
-	if _, stderr, _ := f.run("", "install", "gateway", "--yes", "--harness", "omp", "--omp-profile",
+	if _, stderr, _ := f.run("", "install", "--yes", "--harness", "omp", "--omp-profile",
 		"nope-xyz"); !strings.Contains(stderr, "default, home, work") {
 		t.Fatalf("the choices are missing: %q", stderr)
 	}
@@ -349,7 +307,7 @@ func TestPiIgnoresOMPProfileDir(t *testing.T) {
 		"OMP_PROFILE": "work", "PI_PROFILE": "work", "PI_CODING_AGENT_DIR": f.path(".omp/profiles/work/agent"),
 	}
 
-	f.mustRun("", "install", "gateway", "--yes", "--harness", "pi")
+	f.mustRun("", "install", "--yes", "--harness", "pi")
 
 	if !f.exists(".pi/agent/extensions/hepos-gateway-hep-qa-infra/index.ts") ||
 		f.exists(".omp/profiles/work/agent/extensions/hepos-gateway-hep-qa-infra/index.ts") {
@@ -366,7 +324,7 @@ func TestRegistryUpgradeFailedProfileKeepsOld(t *testing.T) {
 	f, fake := newRegistryFixture(t)
 	f.withOMPProfiles()
 
-	f.mustRun(testKey, "install", "registry", "--auth", "key", "--key-stdin", "--yes", "--agent", "reviewer",
+	f.mustAdd(testKey, "--auth", "key", "--key-stdin", "--yes", "--agent", "reviewer",
 		"--harness", "omp", "--omp-profile", "default", "--omp-profile", "work")
 
 	newer := strings.Repeat("3", 40)
@@ -395,7 +353,7 @@ func TestRegistryUpgradeFailedProfileKeepsOld(t *testing.T) {
 	// what hep recorded, whatever the lock's shared revision says.
 	delete(f.env, "FAKE_AGNTHUB_FAILS_PROFILE")
 
-	if _, stderr, code := f.run("", "uninstall", "registry", "--yes", "--omp-profile", "work"); code != 0 ||
+	if _, stderr, code := f.run("", "uninstall", "--yes", "--omp-profile", "work"); code != 0 ||
 		f.exists(".omp/profiles/work/agent/agents/reviewer.md") || !f.exists(".omp/agent/agents/reviewer.md") {
 		t.Fatalf("uninstall of the kept receipt = %d, %q", code, stderr)
 	}
@@ -424,9 +382,9 @@ func TestRegistryCleanupBindsEachProfile(t *testing.T) {
 	f, _ := newRegistryFixture(t)
 	f.withOMPProfiles()
 
-	f.mustRun(testKey, "install", "registry", "--auth", "key", "--key-stdin", "--yes", "--agent", "greeter",
+	f.mustAdd(testKey, "--auth", "key", "--key-stdin", "--yes", "--agent", "greeter",
 		"--harness", "omp", "--omp-profile", "default", "--omp-profile", "work")
-	f.mustRun("", "uninstall", "registry", "--yes")
+	f.mustRun("", "uninstall", "--yes")
 
 	if cleanups := f.cleanups(); len(cleanups) != 2 || cleanups[0] != "agnthub remove --clean-dependencies "+
 		"--harness omp --extra omp.profile=default --global --yes -- fixture-greeter" ||
@@ -462,13 +420,13 @@ func TestRegistryRemovesOnlyTheRecordedFile(t *testing.T) {
 	f, _ := newRegistryFixture(t)
 	f.withOMPProfiles()
 
-	f.mustRun(testKey, "install", "registry", "--auth", "key", "--key-stdin", "--yes", "--agent", "reviewer",
+	f.mustAdd(testKey, "--auth", "key", "--key-stdin", "--yes", "--agent", "reviewer",
 		"--harness", "omp", "--omp-profile", "work")
 
 	other := ".omp/profiles/work/agent/agents/reviewer-copy.md"
 	f.plantAgnthubCopy(other, "work")
 
-	if _, stderr, code := f.run("", "uninstall", "registry", "--yes"); code != int(exit.Blocked) ||
+	if _, stderr, code := f.run("", "uninstall", "--yes"); code != int(exit.Blocked) ||
 		!f.exists(other) || !f.exists(".omp/profiles/work/agent/agents/reviewer.md") {
 		t.Fatalf("uninstall with another file in the binding = %d, %q", code, stderr)
 	}
@@ -484,13 +442,13 @@ func TestRegistryRemovalCountsTheBindingEverywhere(t *testing.T) {
 	f, _ := newRegistryFixture(t)
 	f.withOMPProfiles()
 
-	f.mustRun(testKey, "install", "registry", "--auth", "key", "--key-stdin", "--yes", "--agent", "reviewer",
+	f.mustAdd(testKey, "--auth", "key", "--key-stdin", "--yes", "--agent", "reviewer",
 		"--harness", "omp", "--omp-profile", "work")
 
 	other := ".omp-alt/profiles/work/agent/agents/reviewer.md"
 	f.plantAgnthubCopy(other, "work")
 
-	if _, stderr, code := f.run("", "uninstall", "registry", "--yes"); code != int(exit.Blocked) ||
+	if _, stderr, code := f.run("", "uninstall", "--yes"); code != int(exit.Blocked) ||
 		!f.exists(other) || !f.exists(".omp/profiles/work/agent/agents/reviewer.md") {
 		t.Fatalf("uninstall with the binding's file under another root = %d, %q", code, stderr)
 	}
@@ -506,7 +464,7 @@ func TestRegistryRemovalNeedsTheRecordedFileSelected(t *testing.T) {
 	f, _ := newRegistryFixture(t)
 	f.withOMPProfiles()
 
-	f.mustRun(testKey, "install", "registry", "--auth", "key", "--key-stdin", "--yes", "--agent", "reviewer",
+	f.mustAdd(testKey, "--auth", "key", "--key-stdin", "--yes", "--agent", "reviewer",
 		"--harness", "omp", "--omp-profile", "work")
 
 	other := ".omp-alt/profiles/work/agent/agents/reviewer.md"
@@ -523,7 +481,7 @@ func TestRegistryRemovalNeedsTheRecordedFileSelected(t *testing.T) {
 	f.write(records, strings.Replace(f.read(records), record,
 		`"settings":{"profile":"home"},"path":"`+f.path(mine)+`"`, 1))
 
-	if _, stderr, code := f.run("", "uninstall", "registry", "--yes"); code != int(exit.Blocked) ||
+	if _, stderr, code := f.run("", "uninstall", "--yes"); code != int(exit.Blocked) ||
 		!f.exists(other) || !f.exists(mine) {
 		t.Fatalf("uninstall with only another copy in the binding = %d, %q", code, stderr)
 	}
@@ -539,12 +497,12 @@ func TestRegistryCleanupNamesOnlyTheRunsHarnesses(t *testing.T) {
 	f, _ := newRegistryFixture(t)
 	f.withOMPProfiles()
 
-	f.mustRun(testKey, "install", "registry", "--auth", "key", "--key-stdin", "--yes", "--agent", "greeter",
+	f.mustAdd(testKey, "--auth", "key", "--key-stdin", "--yes", "--agent", "greeter",
 		"--harness", "claude-code")
-	f.mustRun("", "install", "registry", "--auth", "key", "--yes", "--agent", "reviewer", "--harness", "omp",
+	f.mustAdd("", "--auth", "key", "--yes", "--agent", "reviewer", "--harness", "omp",
 		"--omp-profile", "default", "--omp-profile", "work")
 
-	if _, stderr, code := f.run("", "uninstall", "registry", "--yes", "--harness", "omp"); code != 0 ||
+	if _, stderr, code := f.run("", "uninstall", "--yes", "--harness", "omp"); code != 0 ||
 		strings.Contains(stderr, "failed") || !f.exists(".claude/skills/fixture-greeter") {
 		t.Fatalf("uninstall --harness omp = %d, %q", code, stderr)
 	}
@@ -564,12 +522,12 @@ func TestRegistryCleanupNamesOnlyTheRunsBinding(t *testing.T) {
 	f, _ := newRegistryFixture(t)
 	f.withOMPProfiles()
 
-	f.mustRun(testKey, "install", "registry", "--auth", "key", "--key-stdin", "--yes", "--agent", "reviewer",
+	f.mustAdd(testKey, "--auth", "key", "--key-stdin", "--yes", "--agent", "reviewer",
 		"--harness", "omp", "--omp-profile", "default")
-	f.mustRun("", "install", "registry", "--auth", "key", "--yes", "--agent", "greeter", "--harness", "omp",
+	f.mustAdd("", "--auth", "key", "--yes", "--agent", "greeter", "--harness", "omp",
 		"--omp-profile", "work")
 
-	if _, stderr, code := f.run("", "uninstall", "registry", "--yes"); code != 0 ||
+	if _, stderr, code := f.run("", "uninstall", "--yes"); code != 0 ||
 		f.exists(".agents/skills/fixture-greeter") {
 		t.Fatalf("uninstall = %d, %q", code, stderr)
 	}
@@ -605,7 +563,7 @@ func TestRegistryCredentialFailureKeepsHepsGit(t *testing.T) {
 		f.login("--replace")
 	}
 
-	_, stderr, code := f.run("", "install", "registry", "--yes", "--agent", "reviewer", "--harness", "omp",
+	_, stderr, code := f.addArtifacts("", "--yes", "--agent", "reviewer", "--harness", "omp",
 		"--omp-profile", "default", "--omp-profile", "work")
 	if code != int(exit.Blocked) || !replaced.Load() {
 		t.Fatalf("install across a new sign-in = %d, %q", code, stderr)
@@ -636,12 +594,12 @@ func TestRegistryUninstallUsesRecordedPath(t *testing.T) {
 	f, _ := newRegistryFixture(t)
 	f.withOMPProfiles()
 
-	f.mustRun(testKey, "install", "registry", "--auth", "key", "--key-stdin", "--yes", "--agent", "reviewer",
+	f.mustAdd(testKey, "--auth", "key", "--key-stdin", "--yes", "--agent", "reviewer",
 		"--harness", "omp", "--omp-profile", "work")
 
 	f.env["PI_CONFIG_DIR"] = ".omp-alt"
 
-	if _, stderr, code := f.run("", "uninstall", "registry", "--yes"); code != 0 ||
+	if _, stderr, code := f.run("", "uninstall", "--yes"); code != 0 ||
 		f.exists(".omp/profiles/work/agent/agents/reviewer.md") {
 		t.Fatalf("uninstall after PI_CONFIG_DIR changed = %d, %q", code, stderr)
 	}
@@ -722,7 +680,7 @@ func TestRegistrySkillPerOMPProfile(t *testing.T) {
 		{"omp", "work", "omp:home pi", "omp (profile home), Pi"},
 		{"pi", "", "omp:home", "omp (profile home)"},
 	} {
-		args := []string{"uninstall", "registry", "--yes", "--harness", step.harness}
+		args := []string{"uninstall", "--yes", "--harness", step.harness}
 		if step.profile != "" {
 			args = append(args, "--omp-profile", step.profile)
 		}
@@ -738,7 +696,7 @@ func TestRegistrySkillPerOMPProfile(t *testing.T) {
 		}
 	}
 
-	f.mustRun("", "uninstall", "registry", "--yes", "--harness", "omp")
+	f.mustRun("", "uninstall", "--yes", "--harness", "omp")
 
 	if f.exists(sharedSkill) || strings.Contains(f.read(".agents/.skill-lock.json"), `"pdf"`) {
 		t.Error("the last uninstall left the skill")
@@ -769,7 +727,7 @@ func TestRegistrySkillForOMPKeepsOthers(t *testing.T) {
 
 	f.write(sharedSkill+"/SKILL.md", "edited")
 
-	if _, stderr, code := f.run("", "uninstall", "registry", "--yes"); code != int(exit.Blocked) ||
+	if _, stderr, code := f.run("", "uninstall", "--yes"); code != int(exit.Blocked) ||
 		f.read(sharedSkill+"/SKILL.md") != "edited" {
 		t.Fatalf("uninstall of an edited skill = %d, %q", code, stderr)
 	}

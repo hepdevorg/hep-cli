@@ -27,12 +27,15 @@ type doctorReport struct {
 }
 
 type doctorCheck struct {
-	ID        string `json:"id"`
-	State     string `json:"state"`
-	Reason    string `json:"reason"`
-	Source    string `json:"source"`
-	Action    string `json:"action,omitempty"`
-	Age       *int64 `json:"age_seconds,omitempty"`
+	ID     string `json:"id"`
+	State  string `json:"state"`
+	Reason string `json:"reason"`
+	Source string `json:"source"`
+	Action string `json:"action,omitempty"`
+	Age    *int64 `json:"age_seconds,omitempty"`
+	// Installed (registry.installs) is how many approved skills and agents hep
+	// has a receipt for; hepos's own skills are the plugin's.
+	Installed *int   `json:"installed,omitempty"`
 	Workspace string `json:"workspace_id,omitempty"`
 }
 
@@ -183,7 +186,7 @@ func (d *doctorReport) collect(r *gatewayRun, probe bool) {
 	cli := finding("ok", "credential_present", "credential_store", "")
 
 	switch {
-	case err != nil:
+	case err != nil && !r.service.NoSignIn(r.profile, err):
 		cli = finding("unavailable", "credential_unreadable", "credential_store", "check_credentials")
 	case session == nil || session.Issuer != r.profile.Issuer:
 		session = nil
@@ -274,12 +277,11 @@ func (d *doctorReport) collect(r *gatewayRun, probe bool) {
 }
 
 // ownModels reports a harness that takes the hepos plugin but runs only its
-// own models, so hep has no Gateway install for it. Kiro and Antigravity are
-// not among the harnesses hep installs into.
+// own models, so hep has no Gateway install for it.
 func ownModels(harness string) bool {
 	h, ok := gateway.LookupHarness(harness)
 
-	return ok && h.Plan == nil && !h.PluginModels || harness == "kiro" || harness == "antigravity"
+	return ok && h.Plan == nil && !h.PluginModels
 }
 
 func doctorConfig(r *gatewayRun, i *gateway.Install, provider bool) (doctorCheck, bool) {
@@ -363,7 +365,10 @@ func doctorOwnRegistry(r *gatewayRun, harness string, unsupported doctorCheck) d
 }
 
 func doctorRegistry(i *gateway.Install, target string) doctorCheck {
+	installed := 0
 	result := finding("ok", "empty", "manifest", "")
+	result.Installed = &installed
+
 	if i == nil {
 		return result
 	}
@@ -375,6 +380,10 @@ func doctorRegistry(i *gateway.Install, target string) doctorCheck {
 			}
 
 			result.Reason = "installed"
+
+			if !fromPlugin(p) {
+				installed++
+			}
 		}
 	}
 

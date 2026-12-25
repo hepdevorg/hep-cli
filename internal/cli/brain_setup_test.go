@@ -313,7 +313,7 @@ func TestBrainInitWithoutAPick(t *testing.T) {
 
 			if c.scopeKeys != "" {
 				term.expect(brainAsksScopes)
-				term.expect("enter confirm · q cancel")
+				term.expect("enter continue")
 				term.keys(c.scopeKeys)
 			}
 
@@ -560,14 +560,14 @@ func TestInstallOffersBrainProjects(t *testing.T) {
 
 	f := newBrainSetup(t, "todo", "registry")
 	f.login()
-	f.mustRun("", "install", "gateway", "--yes", "--harness", "claude-code")
+	f.mustRun("", "install", "--yes", "--harness", "omp")
 
 	term := f.openTTY()
 
 	install := func(want exit.Code, steps ...string) {
 		t.Helper()
 
-		done := term.start(f.fixture, "install", "gateway", "--harness", "claude-code")
+		done := term.start(f.fixture, "install", "--harness", "omp")
 
 		// Text to expect, then keys to type, in turn.
 		for i, step := range steps {
@@ -621,7 +621,7 @@ func TestInstallOffersBrainProjects(t *testing.T) {
 	install(exit.OK, "hep: Brain was not set up: you can read no Brain project in workspace Acme QA, qa;")
 
 	f.projects, f.render = []string{"todo", "registry"}, http.StatusServiceUnavailable
-	done := term.start(f.fixture, "install", "gateway", "--harness", "claude-code")
+	done := term.start(f.fixture, "install", "--harness", "omp")
 	term.expect(offer)
 	term.expect("Never in this repository")
 	term.keys(yes)
@@ -645,7 +645,7 @@ func TestInstallOffersNoBrainSignedOut(t *testing.T) {
 
 	f := newBrainSetup(t, "hep-cli")
 
-	install := []string{"install", "gateway", "--auth", "key", "--harness", "claude-code"}
+	install := []string{"install", "--auth", "key", "--harness", "omp"}
 	f.mustRun(testKey, append(install, "--yes", "--key-stdin")...)
 
 	term := f.openTTY()
@@ -832,11 +832,11 @@ func TestInstallWaitsShortlyForBrain(t *testing.T) {
 
 	f := newBrainSetup(t, "hep-cli")
 	f.login()
-	f.mustRun("", "install", "gateway", "--yes", "--harness", "claude-code")
+	f.mustRun("", "install", "--yes", "--harness", "omp")
 
 	f.hang = true
 	term := f.openTTY()
-	done := term.start(f.fixture, "install", "gateway", "--harness", "claude-code")
+	done := term.start(f.fixture, "install", "--harness", "omp")
 	term.expect("Reading the Brain projects you can use…")
 	term.expect("Brain did not answer in time")
 	term.end(done, exit.OK)

@@ -147,7 +147,7 @@ func TestDoctorRefusesAmbiguousScopeWithoutEcho(t *testing.T) {
 func TestDoctorHistoricalReportIsNotLive(t *testing.T) {
 	f := newFixture(t)
 	f.write(".omp/profiles/work/agent/settings.yml", "")
-	f.mustRun("", "install", "gateway", "--yes", "--harness", "omp", "--omp-profile", "work")
+	f.mustRun("", "install", "--yes", "--harness", "omp", "--omp-profile", "work")
 
 	f.now = func() time.Time { return time.Date(2026, 12, 20, 20, 0, 0, 0, time.UTC) }
 	status := f.statusFile("omp", ".omp/profiles/work/agent/extensions/hepos-gateway-hep-qa-infra")
@@ -226,7 +226,7 @@ func TestDoctorHistoricalReportIsNotLive(t *testing.T) {
 func TestDoctorHarnessProbeDoesNotBorrowCLISession(t *testing.T) {
 	f := newFixture(t)
 	f.login()
-	f.mustRun("", "install", "gateway", "--harness", "pi", "--yes")
+	f.mustRun("", "install", "--harness", "pi", "--yes")
 	f.write(f.statusFile("pi", ".pi/agent/extensions/hepos-gateway-hep-qa-infra"),
 		`{"version":1,"client_id":"hepg-pi","updated_at":"2026-12-01T12:00:00Z","signed_in":true,"models":null}`)
 
@@ -333,9 +333,9 @@ func TestDoctorComparesOnlyLiveGatewayIdentity(t *testing.T) {
 			harness, identity := "claude-code", "/v1/session/self"
 			if mode == "key" {
 				harness, identity = "omp", "/v1/credentials/self"
-				f.mustRun(testKey, "install", "gateway", "--harness", harness, "--auth", "key", "--key-stdin", "--yes")
+				f.mustRun(testKey, "install", "--harness", harness, "--auth", "key", "--key-stdin", "--yes")
 			} else {
-				f.mustRun("", "install", "gateway", "--harness", harness, "--yes")
+				f.mustRun("", "install", "--harness", harness, "--yes")
 			}
 
 			before, secrets := f.snapshot(), maps.Clone(f.ring.secrets)
@@ -399,7 +399,7 @@ func TestDoctorComparesOnlyLiveGatewayIdentity(t *testing.T) {
 func TestDoctorProbeNoEvidenceOnFailure(t *testing.T) {
 	f := newFixture(t)
 	f.login()
-	f.mustRun(testKey, "install", "gateway", "--harness", "omp", "--auth", "key", "--key-stdin", "--yes")
+	f.mustRun(testKey, "install", "--harness", "omp", "--auth", "key", "--key-stdin", "--yes")
 
 	for _, tc := range []struct {
 		status int
@@ -493,7 +493,7 @@ func TestDoctorProbeNoEvidenceOnFailure(t *testing.T) {
 func TestDoctorCodexAlternateSelectionIsNotBroken(t *testing.T) {
 	f := newFixture(t)
 	f.codexVersion = "codex-cli 0.172.0"
-	f.mustRun("", "install", "gateway", "--harness", "codex", "--yes", "--make-default")
+	f.mustRun("", "install", "--harness", "codex", "--yes", "--make-default")
 
 	const path = ".codex/config.toml"
 
@@ -548,7 +548,7 @@ func TestDoctorCodexKeyModeOtherProviderIsNotDamage(t *testing.T) {
 		t.Run(tc.name, func(t *testing.T) {
 			f := newFixture(t)
 			f.codexVersion = "codex-cli 0.172.0"
-			f.mustRun(testKey, "install", "gateway", "--harness", "codex", "--auth", "key", "--key-stdin", "--yes",
+			f.mustRun(testKey, "install", "--harness", "codex", "--auth", "key", "--key-stdin", "--yes",
 				"--make-default")
 
 			before := f.read(path)
@@ -619,7 +619,7 @@ func TestDoctorNeverPrompts(t *testing.T) {
 func TestDoctorHumanAndJSONAgree(t *testing.T) {
 	f := newFixture(t)
 	f.login()
-	f.mustRun(testKey, "install", "gateway", "--harness", "omp", "--auth", "key", "--key-stdin", "--yes")
+	f.mustRun(testKey, "install", "--harness", "omp", "--auth", "key", "--key-stdin", "--yes")
 
 	text := f.mustRun("", "doctor", "--harness", "omp", "--env", "qa")
 	rows := doctorRows(t, f.mustRun("", "doctor", "--harness", "omp", "--env", "qa", "--json"), "omp", "qa", "default")
@@ -646,7 +646,7 @@ func TestDoctorHumanAndJSONAgree(t *testing.T) {
 func TestDoctorLateIdentityDoesNotFollowSwitch(t *testing.T) {
 	f := newFixture(t)
 	f.login()
-	f.mustRun("", "install", "gateway", "--harness", "claude-code", "--yes")
+	f.mustRun("", "install", "--harness", "claude-code", "--yes")
 
 	out, code := doctorProbe(t.Context(), f, "claude-code", func(req *http.Request) (*http.Response, error) {
 		if req.URL.Path == "/v1/session/self" {
@@ -713,5 +713,25 @@ func TestDoctorRefusedOrExpiredAccessNeverRefreshes(t *testing.T) {
 	if f.accounts.reads.Load() != requests+1 || f.issuer.refreshes.Load() != refreshes ||
 		!maps.Equal(credentials, f.ring.secrets) {
 		t.Fatal("doctor retried a refused request, refreshed or changed credentials")
+	}
+}
+
+// TestDoctorWithoutKeyring: without an OS credential store nobody has signed
+// in; a sign-in hep kept in one that is locked now is there but unreadable.
+func TestDoctorWithoutKeyring(t *testing.T) {
+	t.Parallel()
+
+	for reason, signIn := range map[string]bool{"signed_out": false, "credential_unreadable": true} {
+		f := newFixture(t)
+		if signIn {
+			f.login()
+		}
+
+		f.keyringDown = true
+
+		out := f.mustRun("", "doctor", "--harness", "claude-code", "--env", "qa", "--json")
+		if row := doctorRows(t, out, "claude-code", "qa", "")["cli.session"]; row.Reason != reason {
+			t.Errorf("signed in before: %v: cli.session = %+v, want %s", signIn, row, reason)
+		}
 	}
 }

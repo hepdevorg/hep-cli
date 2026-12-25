@@ -68,7 +68,7 @@ func TestHepmConcurrentRefusalsRenewOnce(t *testing.T) {
 
 	f := newFixture(t)
 	f.login()
-	f.mustRun("", "install", "hepm", "--yes", "--harness", "omp")
+	f.serveOnce()
 
 	var (
 		first            atomic.Pointer[string]
@@ -137,7 +137,7 @@ func TestHepmNotGrantedWhileServing(t *testing.T) {
 
 	f := newFixture(t)
 	f.login()
-	f.mustRun("", "install", "hepm", "--yes", "--harness", "omp")
+	f.serveOnce()
 
 	var turnedOff atomic.Bool
 
@@ -231,11 +231,11 @@ func TestHepmUninstallLogoutWithoutKeyring(t *testing.T) {
 	f := newFixture(t)
 	f.keyringDown = true
 	f.login()
-	f.mustRun("", "install", "hepm", "--yes", "--harness", "omp")
+	f.hadHepm("login", "omp")
 
 	token := f.issuer.refreshToken()
 
-	stdout, stderr, code := f.run("", "uninstall", "hepm", "--yes", "--logout")
+	stdout, stderr, code := f.run("", "uninstall", "--yes", "--logout")
 	if code != 0 || !strings.Contains(stdout, "Signed hep out") ||
 		f.exists(".local/state/hep/session/credentials/session-qa.hep.dev.secret") ||
 		!slices.Contains(listOf(&f.issuer.revoked), token) {
@@ -251,7 +251,7 @@ func TestLoginKeepsTheUnrevokedSignIn(t *testing.T) {
 
 	f := newFixture(t)
 	f.login()
-	f.mustRun("", "install", "gateway", "--yes", "--harness", "claude-code")
+	f.mustRun("", "install", "--yes", "--harness", "claude-code")
 
 	previous := f.issuer.refreshToken()
 

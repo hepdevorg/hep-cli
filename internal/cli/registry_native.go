@@ -8,67 +8,49 @@ import (
 	"github.com/spf13/cobra"
 
 	"github.com/hepdevorg/hep-cli/internal/exit"
-	"github.com/hepdevorg/hep-cli/internal/gateway"
 	"github.com/hepdevorg/hep-cli/internal/registry"
 )
 
-func nativeSkillCommand(env *Env) *cobra.Command {
-	return nativeRegistryCommand(env, "skills", registry.KindSkill, "skill", "agent")
+// nativeFlags select the project preview: one artifact of a repository for
+// Claude Code in the working directory.
+type nativeFlags struct{ names, targets []string }
+
+// intoProject reports whether cmd's flags ask for the project preview.
+func (a artifacts) intoProject(cmd *cobra.Command) bool {
+	return cmd.Flags().Changed(a.nameFlag) || a.kind == registry.KindSkill && cmd.Flags().Changed(a.targetFlag)
 }
 
-func nativeSubagentCommand(env *Env) *cobra.Command {
-	return nativeRegistryCommand(env, "subagent", registry.KindAgent, "agent", "harness")
-}
-
-func nativeRegistryCommand(env *Env, group, kind, nameFlag, targetFlag string) *cobra.Command {
-	article := "a "
-	if kind == registry.KindAgent {
-		article = "an "
+// addToProject is `hep skills add owner/repo --skill name --agent claude-code`
+// (hep subagent: --agent name --harness claude-code). It never runs Git or an
+// upstream installer, and does not replace an existing install.
+func (a artifacts) addToProject(
+	env *Env, cmd *cobra.Command, flags artifactFlags, project nativeFlags, args []string,
+) error {
+	if len(args) != 1 || !registry.GitHubRepo(args[0]) {
+		return exit.New(exit.Usage, "specify one GitHub owner/repo")
 	}
 
-	root := &cobra.Command{
-		Use:   group,
-		Short: "Install " + article + kind + " from hepos Registry (project preview)",
-		RunE:  func(cmd *cobra.Command, _ []string) error { return cmd.Help() },
+	if len(project.names) != 1 || !registry.ValidName(project.names[0]) || len(project.targets) != 1 ||
+		project.targets[0] != claudeCode && (a.kind != registry.KindAgent || project.targets[0] != "claude") {
+		return exit.New(exit.Usage, "select one --"+a.nameFlag+" and --"+a.targetFlag+" claude-code")
 	}
 
-	var (
-		options        nativeRegistryOptions
-		names, targets []string
-	)
-
-	add := &cobra.Command{
-		Use:   "add <owner/repo>",
-		Short: "Install one approved " + kind + " into this project's Claude Code configuration",
-		Long: "Preview: resolves a GitHub owner/repo through hepos Registry and installs just one " + kind +
-			" into Claude Code in the working directory. It never runs Git or an upstream installer, " +
-			"and will not replace an existing install.",
-		Args: func(_ *cobra.Command, args []string) error {
-			if len(args) != 1 || !registry.GitHubRepo(args[0]) {
-				return exit.New(exit.Usage, "specify one GitHub owner/repo")
-			}
-
-			return nil
-		},
-		RunE: func(cmd *cobra.Command, args []string) error {
-			if len(names) != 1 || !registry.ValidName(names[0]) || len(targets) != 1 ||
-				targets[0] != "claude-code" && (kind != registry.KindAgent || targets[0] != "claude") {
-				return exit.New(exit.Usage, "select one --"+nameFlag+" and --"+targetFlag+" claude-code")
-			}
-
-			options.name = names[0]
-
-			return runNativeRegistry(env, cmd, options, args[0], kind)
-		},
+	for _, name := range []string{"auth", "key-stdin", "dry-run", "force", "omp-profile", "harness"} {
+		if name != a.targetFlag && cmd.Flags().Changed(name) {
+			return exit.New(
+				exit.Usage,
+				"--"+name+" does not work with --"+a.nameFlag+", which installs into this project",
+			)
+		}
 	}
-	flags := add.Flags()
-	flags.StringArrayVar(&names, nameFlag, nil, "Name of the "+kind+" to install (required)")
-	flags.StringArrayVar(&targets, targetFlag, nil, "Target harness: claude-code (required)")
-	flags.StringVar(&options.env, "env", gateway.DefaultEnv, "hepos environment: qa or prod")
-	flags.BoolVarP(&options.yes, "yes", "y", false, "Install without confirmation")
-	root.AddCommand(add)
 
-	return root
+	if a.kind == registry.KindSkill && registry.OwnSkills("github.com/"+args[0]) {
+		return errOwnSkill(project.names[0])
+	}
+
+	return runNativeRegistry(env, cmd, nativeRegistryOptions{
+		name: project.names[0], env: flags.envName, yes: flags.yes,
+	}, args[0], a.kind)
 }
 
 type nativeRegistryOptions struct {
@@ -90,9 +72,20 @@ func runNativeRegistry(env *Env, cmd *cobra.Command, options nativeRegistryOptio
 		return exit.New(exit.Blocked, "use --yes to install without an interactive terminal")
 	}
 
+	twice := ""
+	if kind == registry.KindSkill {
+		if twice, err = run.forPerson(options.name); err != nil {
+			return err
+		}
+	}
+
+	if twice != "" && options.yes {
+		return errTwice([]string{twice})
+	}
+
 	ctx := cmd.Context()
 
-	signIn, err := run.registrySignIn(ctx)
+	signIn, err := run.registrySignIn(ctx, true)
 	if err != nil {
 		return err
 	}
@@ -101,7 +94,7 @@ func runNativeRegistry(env *Env, cmd *cobra.Command, options nativeRegistryOptio
 		HTTP:       run.service.HTTP,
 		API:        run.profile.Registry,
 		UserAgent:  "hep/" + versionString(),
-		Credential: run.registryTokens(signIn, false),
+		Credential: run.registryTokens(signIn),
 		Remedy:     "check hepos Registry access with `hep workspaces list --env " + run.profile.Name + "`",
 	}
 
@@ -110,8 +103,12 @@ func runNativeRegistry(env *Env, cmd *cobra.Command, options nativeRegistryOptio
 		return err
 	}
 
-	if err = showIdentity(run.errOut(), bundle.Identity(), repo, kind, options.name); err != nil {
+	if err = showIdentity(run.errOut(), bundle.Identity(), "github.com/"+repo, kind, options.name); err != nil {
 		return err
+	}
+
+	if twice != "" {
+		fmt.Fprintln(run.errOut(), "hep: "+twice)
 	}
 
 	if !options.yes {

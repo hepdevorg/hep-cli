@@ -25,7 +25,7 @@ func TestGatewayRefreshSurvivesLostAnswer(t *testing.T) {
 
 	f := newFixture(t)
 	f.login()
-	f.mustRun("", "install", "gateway", "--yes", "--harness", "claude-code")
+	f.mustRun("", "install", "--yes", "--harness", "claude-code")
 
 	f.issuer.dropRefresh.Store(1)
 	f.shift(14 * time.Minute)
@@ -72,11 +72,11 @@ func TestGatewayUninstallLogoutIssuerDown(t *testing.T) {
 
 	f := newFixture(t)
 	f.login()
-	f.mustRun("", "install", "gateway", "--yes", "--harness", "claude-code,pi")
-	f.mustRun(testKey, "install", "gateway", "--auth", "key", "--yes", "--key-stdin", "--harness", "omp")
+	f.mustRun("", "install", "--yes", "--harness", "claude-code,pi")
+	f.mustRun(testKey, "install", "--auth", "key", "--yes", "--key-stdin", "--harness", "omp")
 	f.issuer.revokeStatus.Store(503)
 
-	stdout, stderr, code := f.run("", "uninstall", "gateway", "--yes", "--logout")
+	stdout, stderr, code := f.run("", "uninstall", "--yes", "--logout")
 	if code != int(exit.Failure) || !strings.Contains(stdout+stderr, "hep logout --env qa") {
 		t.Fatalf("uninstall --logout with the issuer down = %d, %q, %q", code, stdout, stderr)
 	}
@@ -109,7 +109,7 @@ func TestGatewaySanitizesIssuerText(t *testing.T) {
 		t.Fatalf("login printed %q", stdout)
 	}
 
-	f.mustRun("", "install", "gateway", "--yes", "--harness", "omp")
+	f.mustRun("", "install", "--yes", "--harness", "omp")
 	f.write(f.statusFile("omp", ".omp/agent/extensions/hepos-gateway-hep-qa-infra"),
 		`{"version":1,"signed_in":true,"subject":"u\u202e\u001b]0;x\u0007","updated_at":"t"}`)
 
@@ -149,7 +149,7 @@ func TestGatewayTokenRefusesOtherIssuer(t *testing.T) {
 
 	f := newFixture(t)
 	f.login()
-	f.mustRun("", "install", "gateway", "--yes", "--harness", "claude-code")
+	f.mustRun("", "install", "--yes", "--harness", "claude-code")
 
 	name := credentials.Service + "/session-qa.hep.dev"
 	f.ring.secrets[name] = strings.Replace(f.ring.secrets[name], `"issuer":"`+f.gateway.URL,
@@ -181,7 +181,7 @@ func TestGatewayTokenLoginOnlyForHepHarnesses(t *testing.T) {
 
 	f := newFixture(t)
 	f.login()
-	f.mustRun("", "install", "gateway", "--yes", "--harness", "omp")
+	f.mustRun("", "install", "--yes", "--harness", "omp")
 
 	stdout, _, code := f.run("", "gateway", "token", "--realm=qa.hep.dev", "--harness", "omp", "--auth", "login")
 	if code != int(exit.Usage) || stdout != "" {
@@ -195,8 +195,8 @@ func TestGatewayMixedModesOpenCode(t *testing.T) {
 	t.Parallel()
 
 	f := newFixture(t)
-	f.mustRun("", "install", "gateway", "--yes", "--harness", "opencode")
-	f.mustRun(testKey, "install", "gateway", "--auth", "key", "--yes", "--key-stdin", "--harness", "omp")
+	f.mustRun("", "install", "--yes", "--harness", "opencode")
+	f.mustRun(testKey, "install", "--auth", "key", "--yes", "--key-stdin", "--harness", "omp")
 
 	if !f.exists(".config/opencode/plugins/hepos-gateway-hep-qa-infra/index.ts") ||
 		f.exists(".config/hep/credentials/opencode-hep-qa-infra.key") {
@@ -226,7 +226,7 @@ func TestGatewayHelperNamesItsCredential(t *testing.T) {
 
 	f := newFixture(t)
 	f.login()
-	f.mustRun(testKey, "install", "gateway", "--auth", "key", "--yes", "--key-stdin", "--harness", "claude-code")
+	f.mustRun(testKey, "install", "--auth", "key", "--yes", "--key-stdin", "--harness", "claude-code")
 
 	if !strings.Contains(
 		f.read(".claude/settings.json"),
@@ -264,7 +264,7 @@ func TestGatewayCodex166FileStore(t *testing.T) {
 	f.codexVersion = "codex-cli 0.166.0"
 	f.keyringDown = true
 
-	_, stderr, code := f.run("", "install", "gateway", "--yes", "--harness", "codex")
+	_, stderr, code := f.run("", "install", "--yes", "--harness", "codex")
 	if code != int(exit.Blocked) || !strings.Contains(stderr, "0.167") || f.exists(".codex/config.toml") {
 		t.Fatalf("Codex 0.166 with file storage = %d, %q", code, stderr)
 	}
@@ -279,7 +279,7 @@ func TestGatewayCodexGlobalCatalogRefused(t *testing.T) {
 	original := "model_catalog_json = \"/opt/models.json\"\n"
 	f.write(".codex/config.toml", original)
 
-	_, stderr, code := f.run("", "install", "gateway", "--yes", "--harness", "codex")
+	_, stderr, code := f.run("", "install", "--yes", "--harness", "codex")
 	if code != int(exit.Blocked) || !strings.Contains(stderr, "model_catalog_json") ||
 		f.read(".codex/config.toml") != original {
 		t.Fatalf("login mode over a global catalog = %d, %q", code, stderr)
@@ -293,11 +293,11 @@ func TestGatewayPiLogoutUsesInstalledDir(t *testing.T) {
 
 	f := newFixture(t)
 	f.env = config.Source{"PI_CODING_AGENT_DIR": f.path("pi-a")}
-	f.mustRun("", "install", "gateway", "--yes", "--harness", "pi")
+	f.mustRun("", "install", "--yes", "--harness", "pi")
 	f.write("pi-a/auth.json", `{"hep-qa-infra":{"type":"oauth","refresh":"rt-a"}}`)
 
 	f.env = config.Source{"PI_CODING_AGENT_DIR": f.path("pi-b")}
-	f.mustRun("", "uninstall", "gateway", "--yes", "--logout")
+	f.mustRun("", "uninstall", "--yes", "--logout")
 
 	if !f.ranMatching("PI_CODING_AGENT_DIR="+f.path("pi-a")+" ", "auth logout hep-qa-infra") ||
 		f.issuer.revokeForm.Load() == nil || f.issuer.revokeForm.Load().Get("token") != "rt-a" {
@@ -313,7 +313,7 @@ func TestGatewayInstallSignsInAfterConfirm(t *testing.T) {
 	f := newFixture(t)
 	f.terminal = true
 
-	_, _, code := f.run("n\n", "install", "gateway", "--harness", "claude-code")
+	_, _, code := f.run("n\n", "install", "--harness", "claude-code")
 	if code != 0 || f.issuer.deviceForm.Load() != nil || f.session() != "" {
 		t.Fatalf("a declined install signed in (%d)", code)
 	}
@@ -328,7 +328,7 @@ func TestGatewayKeyFlagsNeedAuthKey(t *testing.T) {
 	before := f.snapshot()
 
 	for _, flag := range []string{"--key-stdin", "--opencode-key-file"} {
-		if _, stderr, code := f.run(testKey, "install", "gateway", "--yes", flag, "--harness", "omp"); code !=
+		if _, stderr, code := f.run(testKey, "install", "--yes", flag, "--harness", "omp"); code !=
 			int(exit.Usage) || !strings.Contains(stderr, "--auth key") {
 			t.Fatalf("%s without --auth key = %d, %q", flag, code, stderr)
 		}
@@ -344,7 +344,7 @@ func TestGatewayEndedSignInIsDeleted(t *testing.T) {
 
 	f := newFixture(t)
 	f.login()
-	f.mustRun("", "install", "gateway", "--yes", "--harness", "claude-code")
+	f.mustRun("", "install", "--yes", "--harness", "claude-code")
 	f.issuer.ended.Store(true)
 	f.shift(14 * time.Minute)
 
@@ -376,7 +376,7 @@ func TestGatewayShortSessionRefused(t *testing.T) {
 	f := newFixture(t)
 	f.issuer.ttl.Store(300)
 	f.login()
-	f.mustRun("", "install", "gateway", "--yes", "--harness", "claude-code")
+	f.mustRun("", "install", "--yes", "--harness", "claude-code")
 
 	stdout, stderr, code := f.run(
 		"",
@@ -401,7 +401,7 @@ func TestGatewayInstallWithExpiringSession(t *testing.T) {
 	f.issuer.ttl.Store(300)
 	f.login()
 
-	_, stderr, code := f.run("", "install", "gateway", "--yes", "--harness", "claude-code")
+	_, stderr, code := f.run("", "install", "--yes", "--harness", "claude-code")
 	if code != int(exit.Auth) || !strings.Contains(stderr, "--replace") || f.issuer.redemptions.Load() != 1 {
 		t.Fatal("installation did not report an unusable token or replaced the sign-in")
 	}
@@ -440,12 +440,12 @@ func TestGatewayStatusFileBoundToDir(t *testing.T) {
 	t.Parallel()
 
 	f := newFixture(t)
-	f.mustRun("", "install", "gateway", "--yes", "--harness", "omp")
+	f.withOMPProfiles()
+	f.mustRun("", "install", "--yes", "--harness", "omp")
 	f.write(f.statusFile("omp", ".omp/agent/extensions/hepos-gateway-hep-qa-infra"),
 		`{"version":1,"signed_in":true,"subject":"old-profile","updated_at":"t"}`)
 
-	f.env = config.Source{"OMP_PROFILE": "work"}
-	f.mustRun("", "install", "gateway", "--yes", "--harness", "omp")
+	f.mustRun("", "install", "--yes", "--harness", "omp", "--omp-profile", "work")
 
 	text := f.mustRun("", "status")
 

@@ -148,7 +148,7 @@ type Toolbox struct {
 	HTTP *http.Client
 	// Source is the environment npm runs with (PATH finds npm and node).
 	Source config.Source
-	// Output receives npm's output.
+	// Output receives warnings, and npm's output when it fails.
 	Output io.Writer
 	Pin    Pin
 	// Dir is hep's tools directory, $XDG_DATA_HOME/hep/tools.
@@ -668,10 +668,15 @@ func (t *Toolbox) ensureSkills(ctx context.Context) error {
 		command := exec.CommandContext(ctx, npm, "ci", "--ignore-scripts", "--no-audit", "--no-fund")
 		command.Dir = dir
 		command.Env = Environ(t.Source, map[string]string{"npm_config_update_notifier": "false"})
-		command.Stdout, command.Stderr = t.Output, t.Output
+
+		var output bytes.Buffer
+
+		command.Stdout, command.Stderr = &output, &output
 
 		if err := command.Run(); err != nil {
-			return fmt.Errorf("install the skills CLI %s (npm ci): %w", SkillsVersion, err)
+			_, writeErr := output.WriteTo(t.Output)
+
+			return errors.Join(fmt.Errorf("install the skills CLI %s (npm ci): %w", SkillsVersion, err), writeErr)
 		}
 
 		if !t.skillsIntact(dir) {

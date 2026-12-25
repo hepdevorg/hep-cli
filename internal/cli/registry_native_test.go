@@ -256,7 +256,7 @@ func TestNativeRegistryHelpNamesItsKind(t *testing.T) {
 	f := newFixture(t)
 
 	for command, want := range map[string]string{
-		"subagent": "Install an agent from hepos Registry", "skills": "Install a skill from hepos Registry",
+		"subagent": "lists the agents your workspace approved", "skills": "lists the skills your workspace approved",
 	} {
 		if out := f.mustRun("", command, "--help"); !strings.Contains(out, want) {
 			t.Errorf("hep %s --help lacks %q:\n%s", command, want, out)

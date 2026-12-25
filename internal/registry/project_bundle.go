@@ -71,7 +71,7 @@ func (b *Bundle) planProject(root *os.Root) (*projectInstall, error) {
 
 func (b *Bundle) planSkill(root *os.Root) (*projectInstall, error) {
 	m := &b.manifest
-	name := skillDir(m.Name)
+	name := SkillDir(m.Name)
 	files := slices.DeleteFunc(slices.Clone(m.Files), func(f bundleFile) bool { return skillExcluded(f.Path) })
 
 	var definition bool
