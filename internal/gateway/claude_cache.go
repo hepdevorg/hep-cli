@@ -12,10 +12,10 @@ const (
 	// direct Claude sign-in gives an hour (Claude Code 2.1.242 and later).
 	claudeCacheSetting = "promptCacheTtl"
 	claudeCacheHour    = "1h"
-	// claudePlanPayer is how the gateway's harness listing names a person's own
-	// Claude plan (hepg sourceDescription). Other words never get the hour.
-	claudePlanPayer = "Your Claude subscription"
 )
+
+// claudePlan is the person's own Claude plan (hepg's hepCredential).
+var claudePlan = Credential{Provider: "anthropic", Billing: "provider_subscription"}
 
 // claudeCacheVariables also choose the lifetime, over the setting or beside it.
 var claudeCacheVariables = []string{
@@ -33,7 +33,7 @@ func ClaudePlanPays(models []Model) bool {
 			continue
 		}
 
-		if model.PaidBy != claudePlanPayer {
+		if model.Credential != claudePlan {
 			return false
 		}
 

@@ -8,7 +8,6 @@
 import type { ExtensionAPI, ExtensionContext, ProviderConfig, ProviderModelConfig } from "@earendil-works/pi-coding-agent";
 
 import {
-  answeredByClaude,
   CacheLives,
   createGateway,
   displayText,
@@ -78,7 +77,7 @@ export function register(pi: Pick<ExtensionAPI, "registerProvider" | "on" | "set
 
   pi.registerProvider(provider, config);
   keepListCurrent(pi, gateway, listing);
-  keepCacheAfterPause(pi, provider);
+  keepCacheAfterPause(pi, gateway);
 
   pi.on("message_end", ({ message }) => {
     if (message.role !== "assistant" || message.provider !== provider || message.stopReason !== "error") return undefined;
@@ -94,16 +93,17 @@ export function register(pi: Pick<ExtensionAPI, "registerProvider" | "on" | "set
  * (CacheLives). PI_CACHE_RETENTION is the person's own choice: Pi applies it,
  * and this leaves the request alone.
  */
-function keepCacheAfterPause(pi: Pick<ExtensionAPI, "on">, provider: string): void {
+function keepCacheAfterPause(pi: Pick<ExtensionAPI, "on">, gateway: Gateway): void {
   const lives = new CacheLives();
 
-  pi.on("before_provider_request", ({ payload }, ctx) => {
+  pi.on("before_provider_request", async ({ payload }, ctx) => {
     const { model } = ctx;
     if (!model || !isRecord(payload) || !inConversation(payload, ctx.getSystemPrompt())) return undefined;
 
     const history = () => pastRequests(ctx.sessionManager.getBranch());
     const paused = lives.hour(ctx.sessionManager.getSessionId(), Date.now(), history);
-    if (!paused || process.env.PI_CACHE_RETENTION || model.provider !== provider || !answeredByClaude(model.id)) return undefined;
+    if (!paused || process.env.PI_CACHE_RETENTION || model.provider !== gateway.profile.provider) return undefined;
+    if (!(await gateway.servedByAnthropic(model.id))) return undefined;
 
     return withHourCache(model.api as string, payload);
   });

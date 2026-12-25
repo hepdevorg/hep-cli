@@ -9,7 +9,6 @@ import type { ExtensionAPI, ExtensionContext, ProviderConfig, ProviderModelConfi
 
 import {
   agentCacheTokens,
-  answeredByClaude,
   CacheLives,
   claudeThinking,
   createGateway,
@@ -92,7 +91,7 @@ export function register(pi: Host, gateway: Gateway): void {
 
   pi.registerProvider(provider, config);
   keepListCurrent(pi, gateway, reader);
-  keepCacheAfterPause(pi, provider);
+  keepCacheAfterPause(pi, gateway);
 }
 
 /**
@@ -296,7 +295,7 @@ async function cancelledWhile(ctx: ExtensionContext, name: string, list: Promise
  * (CacheLives). omp itself never asks through a gateway. An agent with a short
  * context stays at 5 minutes, and the person's own setting decides over this.
  */
-function keepCacheAfterPause(pi: Host, provider: string): void {
+function keepCacheAfterPause(pi: Host, gateway: Gateway): void {
   const lives = new CacheLives();
 
   pi.on("before_provider_request", async ({ payload }, ctx) => {
@@ -306,11 +305,12 @@ function keepCacheAfterPause(pi: Host, provider: string): void {
     const history = () => pastRequests(ctx.sessionManager.getBranch());
     const atLeast = agent.kind === "sub" ? agentCacheTokens : 0;
     const paused = lives.hour(ctx.sessionManager.getSessionId(), Date.now(), history, atLeast);
-    if (model.provider !== provider || !answeredByClaude(model.id)) return undefined;
+    if (model.provider !== gateway.profile.provider) return undefined;
 
     const chosen = await cacheRetention(pi, agent.name);
+    if (!(chosen === "auto" ? paused : chosen === "long") || !(await gateway.servedByAnthropic(model.id))) return undefined;
 
-    return (chosen === "auto" ? paused : chosen === "long") ? withHourCache(model.api, payload) : undefined;
+    return withHourCache(model.api, payload);
   });
 }
 

@@ -131,7 +131,9 @@ highest input price. So in omp and Pi, hep's extension asks for **one hour from 
 more than 6 minutes, and for the rest of that session, also when you resume it later. A session without pauses
 stays at 5 minutes, because an hour costs more to write.
 
-- It applies to Claude models on hepos, whoever pays. Other models and providers are left alone.
+- It applies to Claude models that only Anthropic itself serves, whoever pays. A model that OpenRouter, Vercel or a
+  custom provider serves, or may serve under the same name, stays at 5 minutes. To be sure of Anthropic, choose
+  Anthropic Coding or a model whose ID starts with `anthropic/`, when your workspace offers them.
 - An omp agent with less than 100,000 tokens of context stays at 5 minutes.
 - **Your own setting always wins**: `providers.cacheRetention` and `task.agentCacheRetentionOverrides` in omp,
   `PI_CACHE_RETENTION` in both. `short` keeps 5 minutes; `long` asks for an hour from the start.

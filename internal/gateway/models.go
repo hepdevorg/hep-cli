@@ -26,26 +26,32 @@ type Model struct {
 	EndpointTypes   []string
 	ReasoningLevels []string
 	DefaultLevel    string
-	// PaidBy is who pays for the model, in the gateway's words ("hepos credits").
-	PaidBy string
+	// Credential is what serves the person's requests for the model.
+	Credential Credential
+}
+
+// Credential is a listed model's provider and who pays it.
+type Credential struct {
+	Provider string `json:"provider"`
+	Billing  string `json:"billing"`
 }
 
 // listedModel is the subset of a /v1/models entry hep reads. Slug entries
 // carry members; row entries carry model_slug (null when the row belongs to
 // no slug) and the row facts.
 type listedModel struct {
-	ModelSlug       *string  `json:"model_slug"`
-	ID              string   `json:"id"`
-	Name            string   `json:"name"`
-	OwnedBy         string   `json:"owned_by"`
-	DisplayName     string   `json:"display_name"`
-	DefaultLevel    string   `json:"default_reasoning_level"`
-	Description     string   `json:"description"`
-	Members         []string `json:"members"`
-	Protocols       []string `json:"protocols"`
-	EndpointTypes   []string `json:"supported_endpoint_types"`
-	ReasoningLevels []string `json:"supported_reasoning_levels"`
-	ContextLength   int64    `json:"context_length"`
+	ModelSlug       *string    `json:"model_slug"`
+	ID              string     `json:"id"`
+	Name            string     `json:"name"`
+	OwnedBy         string     `json:"owned_by"`
+	DisplayName     string     `json:"display_name"`
+	DefaultLevel    string     `json:"default_reasoning_level"`
+	Members         []string   `json:"members"`
+	Protocols       []string   `json:"protocols"`
+	EndpointTypes   []string   `json:"supported_endpoint_types"`
+	Credential      Credential `json:"hep_credential"`
+	ReasoningLevels []string   `json:"supported_reasoning_levels"`
+	ContextLength   int64      `json:"context_length"`
 }
 
 const maxModelList = 8 << 20
@@ -194,7 +200,7 @@ func harnessView(entries []listedModel) ([]Model, []string) {
 					model.EndpointTypes = row.EndpointTypes
 					model.ReasoningLevels = row.ReasoningLevels
 					model.DefaultLevel = row.DefaultLevel
-					model.PaidBy = row.Description
+					model.Credential = row.Credential
 				}
 			}
 
@@ -208,7 +214,7 @@ func harnessView(entries []listedModel) ([]Model, []string) {
 			models = append(models, Model{
 				ID: entry.ID, Name: name, OwnedBy: entry.OwnedBy, ContextLength: entry.ContextLength,
 				EndpointTypes:   entry.EndpointTypes,
-				ReasoningLevels: entry.ReasoningLevels, DefaultLevel: entry.DefaultLevel, PaidBy: entry.Description,
+				ReasoningLevels: entry.ReasoningLevels, DefaultLevel: entry.DefaultLevel, Credential: entry.Credential,
 			})
 		}
 	}

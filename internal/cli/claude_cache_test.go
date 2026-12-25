@@ -7,9 +7,9 @@ import (
 
 // planList is a workspace whose Claude models the person's own plan pays for.
 const planList = `{"data":[
- {"id":"claude-opus-5.6","model_slug":null,"name":"Claude Opus 5.6","description":"Your Claude subscription"},
- {"id":"claude-haiku-5.5","model_slug":null,"name":"Claude Haiku 5.5","description":"Your Claude subscription"},
- {"id":"gpt-5.5","model_slug":null,"name":"GPT-5.5","description":"hepos credits"}
+ {"id":"claude-opus-5.6","model_slug":null,"name":"Claude Opus 5.6","hep_credential":{"provider":"anthropic","billing":"provider_subscription"}},
+ {"id":"claude-haiku-5.5","model_slug":null,"name":"Claude Haiku 5.5","hep_credential":{"provider":"anthropic","billing":"provider_subscription"}},
+ {"id":"gpt-5.5","model_slug":null,"name":"GPT-5.5","hep_credential":{"provider":"openai","billing":"hepos_credits"}}
 ]}`
 
 const (
@@ -64,7 +64,12 @@ func TestClaudeCacheOffer(t *testing.T) {
 	}
 
 	// Another payer: the hour would cost them more.
-	f.models = strings.Replace(planList, "Your Claude subscription", "Workspace Anthropic", 1)
+	f.models = strings.Replace(
+		planList,
+		`"anthropic","billing":"provider_subscription"`,
+		`"anthropic","billing":"provider_account"`,
+		1,
+	)
 	f.refreshClaude()
 
 	if strings.Contains(f.read(claudeSettingsFile), "promptCacheTtl") {
@@ -86,9 +91,9 @@ func TestClaudeCacheNotOffered(t *testing.T) {
 	t.Parallel()
 
 	for name, c := range map[string]struct{ models, settings, variable string }{
-		"one other payer":    {models: strings.Replace(planList, "Your Claude subscription", "hepos credits", 1)},
-		"no Claude model":    {models: `{"data":[{"id":"gpt-5.5","description":"Your ChatGPT subscription"}]}`},
-		"a gateway before":   {models: strings.ReplaceAll(planList, `,"description":"Your Claude subscription"`, "")},
+		"one other payer":    {models: strings.Replace(planList, `"anthropic","billing":"provider_subscription"`, `"anthropic","billing":"hepos_credits"`, 1)},
+		"no Claude model":    {models: `{"data":[{"id":"gpt-5.5","hep_credential":{"provider":"openai","billing":"provider_subscription"}}]}`},
+		"a gateway before":   {models: strings.ReplaceAll(planList, `,"hep_credential":{"provider":"anthropic","billing":"provider_subscription"}`, "")},
 		"their setting":      {models: planList, settings: `{"promptCacheTtl": "5m"}`},
 		"their settings env": {models: planList, settings: `{"env": {"CLAUDE_CODE_PROMPT_CACHE_TTL": "5m"}}`},
 		"their environment":  {models: planList, variable: "FORCE_PROMPT_CACHING_5M"},

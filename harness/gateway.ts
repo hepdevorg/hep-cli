@@ -90,6 +90,8 @@ export type ModelFacts = {
   readonly images?: boolean;
   readonly maxOutputTokens?: number;
   readonly cost?: ModelCost;
+  /** Set when only Anthropic itself can serve the model, never another provider under the same name. */
+  readonly anthropic?: true;
 };
 
 /** One harness model: a slug or a row in no slug (owner decision D6). */
@@ -180,6 +182,8 @@ export type Gateway = {
   listFailed(reader: string, message: string): Promise<void>;
   /** Whether reader's saved list priced the model at zero, rather than not at all. */
   listedFree(reader: string, id: string): Promise<boolean>;
+  /** Whether the latest list says only Anthropic itself serves the model, from status_file; false when unknown. */
+  servedByAnthropic(id: string): Promise<boolean>;
   /** Records in status_file who the access token signs in (a harness switched accounts). */
   signedIn(accessToken: string): Promise<void>;
   /** Records in status_file that the harness holds no sign-in; nothing is revoked. */
@@ -200,13 +204,13 @@ const tokenBodyLimit = 64 << 10;
 const modelBodyLimit = 8 << 20;
 // What modelFacts reads from a listing. Raise it when it reads more, so that a
 // list a harness saved through an older hep is fetched again after an upgrade.
-const listVersion = 1;
+const listVersion = 2;
 const listMaxAgeMs = 7_200_000;
 const listRetryMs = 300_000;
 /** Why a list a harness stopped waiting for is not current. */
 export const listLate = "hepos Gateway: the model list did not arrive in time";
-// Free models the status file names at most.
-const maxListedFree = 200;
+// Models each list in the status file names at most.
+const maxListedNames = 200;
 const listWaitMs = 5_000;
 // The issuer's polling interval is held to [1 s, 60 s] and an access token's
 // lifetime to at most an hour.
@@ -439,11 +443,6 @@ export function inConversation(payload: Record<string, unknown>, systemPrompt: s
   return start !== "" && texts.some((text) => typeof text === "string" && text.includes(start));
 }
 
-/** Whether Claude answers for a model: by its name, or the Virtual Model that has only Claude models. */
-export function answeredByClaude(id: string): boolean {
-  return /claude/i.test(id) || claudeThinking(id) !== undefined || id === "hep/virtual/anthropic-coding";
-}
-
 /**
  * The request asking for a one-hour prompt cache; undefined when it already
  * names a lifetime or has nothing to cache. On Anthropic Messages every cache
@@ -559,7 +558,20 @@ export function modelFacts(entry: Record<string, unknown>): ModelFacts {
       ? { maxOutputTokens: output }
       : {}),
     ...(cost ? { cost } : {}),
+    ...(anthropicOnly(entry) ? { anthropic: true } : {}),
   };
+}
+
+/**
+ * A listed name says its first model's provider, but any of its models may
+ * serve a request. One connection has one provider, and so has a row's own ID
+ * or a Virtual Model (the only IDs with a slash): the Gateway names itself for
+ * a Virtual Model of several.
+ */
+function anthropicOnly({ id, hep_credential: credential }: Record<string, unknown>): boolean {
+  if (!isRecord(credential) || credential.provider !== "anthropic") return false;
+
+  return (typeof credential.connection_id === "string" && credential.connection_id !== "") || (typeof id === "string" && id.includes("/"));
 }
 
 function strings(value: unknown): string[] {
@@ -1177,6 +1189,8 @@ export function createGateway(profile: Profile, options: GatewayOptions = {}): G
 
     listedFree: (reader, id) => status.listedFree(listReader(reader), id),
 
+    servedByAnthropic: (id) => status.servedByAnthropic(id),
+
     async models(accessToken, signal, reader) {
       const observation = status.beginListing(decodeClaims(accessToken));
       const named = reader === undefined ? {} : { reader: listReader(reader) };
@@ -1233,7 +1247,10 @@ export function createGateway(profile: Profile, options: GatewayOptions = {}): G
         ...named,
         ...(reader === undefined
           ? {}
-          : { free: models.flatMap(({ id, cost }) => (cost?.input === 0 && cost.output === 0 ? [id] : [])).slice(0, maxListedFree) }),
+          : {
+              free: models.flatMap(({ id, cost }) => (cost?.input === 0 && cost.output === 0 ? [id] : [])).slice(0, maxListedNames),
+              anthropic: models.flatMap(({ id, anthropic }) => (anthropic ? [id] : [])).slice(0, maxListedNames),
+            }),
       });
 
       return models;
@@ -1633,6 +1650,8 @@ export type Status = {
     readonly reader?: string;
     /** The models listed at a price of zero; the harness's own list cannot tell them from unpriced ones. */
     readonly free?: readonly string[];
+    /** The models only Anthropic itself serves, kept while a listing fails. */
+    readonly anthropic?: readonly string[];
   } | null;
 };
 
@@ -1702,12 +1721,25 @@ class StatusFile {
     return (await this.listed(reader))?.free?.includes(id) ?? false;
   }
 
+  async servedByAnthropic(id: string): Promise<boolean> {
+    const file = this.profile.status_file;
+
+    return file !== undefined && ((await this.read(file)).models?.anthropic?.includes(id) ?? false);
+  }
+
   listFailed(reader: string, message: string): Promise<void> {
     const checkedAt = new Date(this.now()).toISOString();
 
     return this.update((current) => ({
       ...current,
-      models: { ok: false, count: current.models?.count ?? 0, checked_at: checkedAt, reader, error: message.slice(0, 200) },
+      models: {
+        ok: false,
+        count: current.models?.count ?? 0,
+        checked_at: checkedAt,
+        reader,
+        error: message.slice(0, 200),
+        anthropic: current.models?.anthropic,
+      },
     }));
   }
 
@@ -1754,7 +1786,7 @@ class StatusFile {
 
   models(
     observation: Listing,
-    result: ({ count: number; workspace_id?: string; free?: string[] } | { error: string }) & { reader?: string },
+    result: ({ count: number; workspace_id?: string; free?: string[]; anthropic?: string[] } | { error: string }) & { reader?: string },
   ): Promise<void> {
     // A sign-in, sign-out or newer request in this process supersedes even a successful late response.
     if (observation.generation !== this.generation) return Promise.resolve();
@@ -1774,6 +1806,7 @@ class StatusFile {
                     checked_at: checkedAt,
                     reader: result.reader,
                     error: result.error.slice(0, 200),
+                    anthropic: current.models?.anthropic,
                   }
                 : { ok: true, ...result, checked_at: checkedAt },
           },
@@ -1851,7 +1884,8 @@ class StatusFile {
                 checked_at: typeof models.checked_at === "string" ? models.checked_at : empty.updated_at,
                 ...(typeof models.error === "string" ? { error: models.error } : {}),
                 ...(typeof models.reader === "string" ? { reader: displayText(models.reader) } : {}),
-                ...(Array.isArray(models.free) ? { free: strings(models.free).slice(0, maxListedFree) } : {}),
+                ...(Array.isArray(models.free) ? { free: strings(models.free).slice(0, maxListedNames) } : {}),
+                ...(Array.isArray(models.anthropic) ? { anthropic: strings(models.anthropic).slice(0, maxListedNames) } : {}),
               },
       };
     } catch {
