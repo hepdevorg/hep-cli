@@ -157,7 +157,7 @@ conversation, for example to choose its model. These headers grant nothing, and 
 The IDs are omp's own session IDs. Names you or a model gave an agent are never sent.
 
 **Your agents follow the default model, not always the one you chose for a session.** After `/model` for one session, the
-bundled `scout` and `reviewer` still use the default model. To move all bundled agents, set it as the `default` role in
+bundled `scout` and `reviewer` still use the default model. To move all bundled agents, set the model as `default` in
 `/model`'s Roles view, or in `config.yml`:
 
 ```yaml
