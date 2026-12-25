@@ -103,9 +103,9 @@ Shows what is yours to look at in the selected workspace, with a console link fo
   if you have a daily budget of your own. BYOK is what your requests on your own connections and on
   the workspace's key cost, as an estimate; hepos does not charge it. See
   [what the amounts mean](#what-the-amounts-mean).
-- **Left**: for each of your subscriptions and keys, and for hepos, the limit with the least left.
-  It is part of Spending, and missing when the Gateway does not tell it. [hep usage](#hep-usage)
-  shows every limit.
+- **Left**: for each of your own subscriptions and keys, the limit with the least left, as in the
+  hepos panel. One without a figure is left out, and one read more than a day ago when another is
+  newer. Your budgets at hepos are part of Spending. [hep usage](#hep-usage) shows every limit.
 - **Approvals**: how many proposals you can decide now and have not.
 - **Brain**: how many current shared entries you can read, how many items need attention, and how
   many shared entries changed in the last 7 days. Suspended, contested and quarantined items need

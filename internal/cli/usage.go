@@ -42,11 +42,14 @@ type usageSource struct {
 	Limits   []gateway.Limit `json:"limits"`
 }
 
+// heposSource is the provider of the limits hepos itself sets.
+const heposSource = "hepos"
+
 // usageProviders are the short names of the providers the Gateway knows; a
 // custom one has the name its owner gave it.
 var usageProviders = map[string]string{
 	"anthropic": "Claude", "openai": "ChatGPT", "openrouter": "OpenRouter", "huggingface": "Hugging Face",
-	"hepos": "hepos",
+	heposSource: "hepos",
 }
 
 // usageSources is sources to show, nil when there is nothing to tell from.

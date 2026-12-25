@@ -329,37 +329,95 @@ func readAgo(at, now time.Time) string {
 	}
 }
 
-// leftSummary is the limit of each source that stops the person first.
-func leftSummary(sources []usageSource, st style.Style) []string {
-	var parts []string
+// usageOld is the age from which a figure gives way to those of other sources.
+const usageOld = usageDay
 
-	for i := range sources {
-		source := &sources[i]
-		name := st.Named(source.Name)
+// leftSummary is the limit that stops the person first of each subscription or
+// key of their own, the one with the least left first, as in the hepos panel.
+// What hepos itself limits is part of the spending. A source without a figure is
+// left out, and one with an old figure when another has a newer one.
+func leftSummary(sources []usageSource, st style.Style, now time.Time) []string {
+	type entry struct {
+		limit  *gateway.Limit
+		source *usageSource
+	}
 
-		if source.Status == gateway.SourceSignedOut {
-			parts = append(parts, name+" "+st.Warn("signed out"))
+	find := func(old bool) []entry {
+		var found []entry
 
-			continue
+		for i := range sources {
+			source := &sources[i]
+			if source.Provider == heposSource || source.Status == gateway.SourceSignedOut {
+				continue
+			}
+
+			counts := slices.DeleteFunc(slices.Clone(source.Limits), func(l gateway.Limit) bool {
+				return source.isOld(&l, now) != old
+			})
+
+			// Used up for every model says more than used up for some.
+			every := slices.DeleteFunc(slices.Clone(counts), func(l gateway.Limit) bool {
+				return !*l.Reached || modelsText(l.Models) != ""
+			})
+
+			if limit := cmp.Or(tightest(every), tightest(counts)); limit != nil {
+				found = append(found, entry{limit, source})
+			}
 		}
 
-		if limit := tightest(source.Limits); limit != nil {
-			of := limitShare(limit)
+		slices.SortStableFunc(
+			found,
+			func(a, b entry) int { return cmp.Compare(shareLeft(a.limit), shareLeft(b.limit)) },
+		)
 
-			switch toneOf(limit) {
-			case toneUsed:
-				parts = append(parts, name+" "+st.Warn(of+" used up"))
-			case toneLow:
-				parts = append(parts, name+" "+st.Warn(shareText(limit))+" of "+of)
-			default:
-				parts = append(parts, name+" "+st.Amount(shareText(limit))+" of "+of)
-			}
-		} else if slices.ContainsFunc(source.Limits, func(l gateway.Limit) bool { return toneOf(&l) == toneUnknown }) {
-			parts = append(parts, name+" "+st.Note("not known"))
+		return found
+	}
+
+	found, age := find(false), ""
+	if len(found) == 0 {
+		if found = find(true); len(found) > 0 {
+			found = found[:1]
+			age = ", read " + readAgo(*found[0].source.readAt(found[0].limit), now)
 		}
 	}
 
+	parts := make([]string, len(found))
+
+	for i, e := range found {
+		name, of := st.Named(e.source.Name), limitShare(e.limit)
+
+		switch toneOf(e.limit) {
+		case toneUsed:
+			parts[i] = name + " " + st.Warn(of+" used up")
+		case toneLow:
+			parts[i] = name + " " + st.Warn(shareText(e.limit)) + " of " + of
+		default:
+			parts[i] = name + " " + st.Amount(shareText(e.limit)) + " of " + of
+		}
+
+		parts[i] += age
+	}
+
 	return parts
+}
+
+func (s *usageSource) readAt(limit *gateway.Limit) *time.Time { return cmp.Or(limit.ReadAt, s.ReadAt) }
+
+// isOld is whether the figure of limit is older than usageOld. A limit that is
+// used up until a reset to come is so at any age.
+func (s *usageSource) isOld(limit *gateway.Limit, now time.Time) bool {
+	at := s.readAt(limit)
+
+	return at != nil && now.Sub(*at) > usageOld && (!*limit.Reached || limit.ResetsAt == nil)
+}
+
+// shareLeft orders limits by what is left, a used-up one first.
+func shareLeft(limit *gateway.Limit) int64 {
+	if *limit.Reached {
+		return -1
+	}
+
+	return *limit.LeftPercent
 }
 
 // tightest is the limit with the least left of those with a figure; a used-up
@@ -368,13 +426,6 @@ func leftSummary(sources []usageSource, st style.Style) []string {
 func tightest(limits []gateway.Limit) *gateway.Limit {
 	var best *gateway.Limit
 
-	left := func(limit *gateway.Limit) int64 {
-		if *limit.Reached {
-			return -1
-		}
-
-		return *limit.LeftPercent
-	}
 	later := func(a, b *gateway.Limit) bool {
 		return b.ResetsAt != nil && (a.ResetsAt == nil || a.ResetsAt.After(*b.ResetsAt))
 	}
@@ -385,7 +436,7 @@ func tightest(limits []gateway.Limit) *gateway.Limit {
 			continue
 		}
 
-		if best == nil || cmp.Or(cmp.Compare(left(limit), left(best)), boolCompare(later(limit, best))) < 0 {
+		if best == nil || cmp.Or(cmp.Compare(shareLeft(limit), shareLeft(best)), boolCompare(later(limit, best))) < 0 {
 			best = limit
 		}
 	}

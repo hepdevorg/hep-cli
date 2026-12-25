@@ -257,25 +257,25 @@ func TestUsageNeverGuesses(t *testing.T) {
 		},
 		"read without a figure": {
 			limit: map[string]any{"window_seconds": 18_000},
-			text:  "5 hours              unknown  reset not known", left: "Claude not known",
+			text:  "5 hours              unknown  reset not known", left: "",
 		},
 		"never read": {
 			limit: map[string]any{"kind": "account", "reading": "never"},
 			text:  "Subscription limits              not read yet  shows after your next request on it",
-			left:  "Claude not known",
+			left:  "",
 		},
 		"reset since": {
 			limit: map[string]any{"window_seconds": 18_000, "reading": "reset_passed", "resets_at": at(-time.Hour)},
-			text:  "5 hours              unknown  not read since it reset", left: "Claude not known",
+			text:  "5 hours              unknown  not read since it reset", left: "",
 		},
 		"not reported": {
 			limit: map[string]any{"kind": "key_limit", "reading": "not_reported", "limit_micros": 5_000_000},
-			text:  "Key credit limit              unknown  Claude did not say", left: "Claude not known",
+			text:  "Key credit limit              unknown  Claude did not say", left: "",
 		},
 		"a figure from before the sign-in ended": {
 			status: "reauthorization_required",
 			limit:  map[string]any{"window_seconds": 18_000, "left_percent": 0, "reached": true, "resets_at": at(time.Hour)},
-			text:   "5 hours              unknown  sign in to Claude again to read it", left: "Claude signed out",
+			text:   "5 hours              unknown  sign in to Claude again to read it", left: "",
 		},
 		"never funded": {
 			limit: map[string]any{"kind": "credits", "reading": "never_funded"},
@@ -283,7 +283,7 @@ func TestUsageNeverGuesses(t *testing.T) {
 		},
 		"a kind and reading from a newer Gateway": {
 			limit: map[string]any{"kind": "seats", "reading": "paused", "left_percent": 0},
-			text:  "Limit              unknown", left: "Claude not known",
+			text:  "Limit              unknown", left: "",
 		},
 	} {
 		sources := []map[string]any{wireSource("anthropic", first(tc.status, "active"), "", wireLimit(tc.limit))}
@@ -337,8 +337,7 @@ func TestOverviewLimits(t *testing.T) {
 		t.Error("the overview sent another request for the limits")
 	}
 
-	const left = "\nLeft       Claude 62% of 5 hours · ChatGPT 88% of the week\n" +
-		"           hepos at most 68% of your monthly quota\n"
+	const left = "\nLeft       Claude 62% of 5 hours · ChatGPT 88% of the week\nApprovals "
 	if out := f.mustRun("", "overview"); !strings.Contains(out, left) {
 		t.Errorf("overview =\n%s\nwant %s", out, left)
 	}
@@ -359,6 +358,82 @@ func TestOverviewLimits(t *testing.T) {
 
 		if out := f.mustRun("", "overview"); strings.Contains(out, "Left") {
 			t.Errorf("%s:\n%s", name, out)
+		}
+	}
+}
+
+// TestOverviewLeft: the line names the subscriptions and keys of the person's own
+// that have a figure, as the hepos panel does: the least left first, no old
+// figure beside a newer one, and nothing that hepos itself limits.
+func TestOverviewLeft(t *testing.T) {
+	t.Parallel()
+
+	const week, hours = 604_800, 18_000
+
+	f := newLimitsFixture(t)
+	claude := func(status string, limits ...map[string]any) map[string]any {
+		return wireSource("anthropic", status, "Max", limits...)
+	}
+	limit := func(seconds, left int, more map[string]any) map[string]any {
+		fields := map[string]any{
+			"window_seconds": seconds,
+			"left_percent":   left,
+			"reached":        left == 0,
+			"resets_at":      at(time.Hour),
+		}
+		maps.Copy(fields, more)
+
+		return wireLimit(fields)
+	}
+	old := map[string]any{"read_at": at(-75 * time.Hour)}
+	hepos := wireSource(
+		"hepos",
+		"active",
+		"",
+		wireLimit(map[string]any{"kind": "budget", "period": "month", "left_percent": 1}),
+	)
+	chatGPT := func(left int, more map[string]any) map[string]any {
+		return wireSource("openai", "active", "Pro", limit(week, left, more))
+	}
+	unread := wireSource("openrouter", "active", "", wireLimit(map[string]any{"kind": "key_limit", "reading": "never"}))
+	signedOut := wireSource(
+		"huggingface",
+		"reauthorization_required",
+		"",
+		wireLimit(map[string]any{"kind": "account", "reading": "never"}),
+	)
+
+	for name, tc := range map[string]struct {
+		want    string
+		sources []map[string]any
+	}{
+		"as in the design":        {"Claude 62% of 5 hours · ChatGPT 88% of the week", []map[string]any{claude("active", limit(hours, 62, nil)), chatGPT(88, nil), unread, signedOut, hepos}},
+		"the least left first":    {"ChatGPT 9% of the week · Claude 62% of 5 hours", []map[string]any{claude("active", limit(hours, 62, nil)), chatGPT(9, nil)}},
+		"nobody knows":            {"", []map[string]any{unread, signedOut, hepos}},
+		"an old one gives way":    {"ChatGPT 88% of the week", []map[string]any{claude("active", limit(hours, 5, old)), chatGPT(88, nil)}},
+		"only old ones":           {"ChatGPT 40% of the week, read 3 days ago", []map[string]any{claude("active", limit(hours, 62, old)), chatGPT(40, old)}},
+		"used up until its reset": {"Claude 5 hours used up · ChatGPT 88% of the week", []map[string]any{claude("active", limit(hours, 0, old)), chatGPT(88, nil)}},
+		"used up for every model": {
+			"Claude 5 hours used up",
+			[]map[string]any{claude("active", limit(week, 0, map[string]any{"models": "opus", "resets_at": at(60 * time.Hour)}), limit(hours, 0, nil))},
+		},
+		"used up for some": {"Claude the week for Opus used up", []map[string]any{claude("active", limit(week, 0, map[string]any{"models": "opus"}), limit(hours, 62, nil))}},
+	} {
+		f.answers[spendingRead] = usageCharged + `,"limits":` + toJSON(t, tc.sources) + `}`
+
+		_, left, _ := strings.Cut(f.mustRun("", "overview"), "\nLeft       ")
+		if left, _, _ = strings.Cut(
+			left,
+			"\nApprovals",
+		); strings.Join(
+			strings.Fields(strings.ReplaceAll(left, "\n", " · ")),
+			" ",
+		) !=
+			strings.Join(
+				strings.Fields(tc.want),
+				" ",
+			) {
+			t.Errorf("%s: %q, want %q", name, left, tc.want)
 		}
 	}
 }
