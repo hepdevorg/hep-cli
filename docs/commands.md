@@ -37,7 +37,7 @@
 | `hep login [--env]`, `hep logout [--env]` | Start or revoke the one human hepos sign-in for that environment |
 | `hep key store\|remove todo\|approvals\|publish\|brain\|hepm [--env]` | Store or remove a local scoped workspace key without changing the human sign-in; `remove` also takes `gateway` and `registry`, once no tool uses them |
 | `hep gateway token --harness <id> --auth login\|key [--realm <domain>]` | Print a hepos Gateway access token from hep's sign-in (login) or the key (key) for a harness's helper; `hep install` supplies the required QA realm (refuses a terminal) |
-| `hep gateway refresh --harness claude-code\|copilot\|grok` | Rewrite only the models hep wrote there, within 3 seconds ([Refresh the models](commands/gateway.md#refresh-the-models)) |
+| `hep gateway refresh --harness claude-code\|copilot` | Rewrite only the models hep wrote there, within 3 seconds ([Refresh the models](commands/gateway.md#refresh-the-models)) |
 | `hep todo <command> [--env qa\|prod]` | Work the hepos Todo queue; see [Todo commands](commands/todo.md#hep-todo) |
 | `hep flows <command> [--env qa\|prod]` | Build, test, promote and run hepos Flows workflows; see [Flows commands](commands/flows.md#hep-flows) |
 | `hep brain category list [--env qa\|prod] [--json]` | List every distinct [Brain category](commands/brain.md#brain-categories) you can read |

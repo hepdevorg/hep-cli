@@ -108,6 +108,17 @@ func TestDoctorOfflineWithoutConfig(t *testing.T) {
 				if rows["gateway.config"].State != "not_applicable" || rows["registry.installs"].Reason != "empty" {
 					t.Fatal("Cursor CLI takes Registry skills but no Gateway install")
 				}
+			case "grok":
+				for _, id := range []string{"gateway.config", "gateway.session", "gateway.selection"} {
+					if row := rows[id]; row.State != "not_applicable" || row.Reason != "models_later" ||
+						row.Action != "" {
+						t.Fatalf("hepos models that come later look like a fault: %+v", row)
+					}
+				}
+
+				if rows["registry.installs"].Reason != "empty" {
+					t.Fatal("Registry skills install into it")
+				}
 			case "kiro", "antigravity":
 				if rows["gateway.config"].State != "not_applicable" ||
 					rows["registry.installs"].State != "not_applicable" {

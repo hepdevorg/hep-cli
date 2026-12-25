@@ -224,7 +224,7 @@ func Detect(ctx context.Context, source config.Source, run Runner) []Detected {
 		if path, ok := LookPath(source, harness.Binary); ok {
 			detected.Path, detected.Found = path, true
 
-			if harness.Plan != nil {
+			if harness.Plan != nil || harness.MinPlugin != (Version{}) {
 				if output, err := run(ctx, path, "--version"); err == nil {
 					detected.Version, detected.Known = ParseVersion(string(output))
 				}

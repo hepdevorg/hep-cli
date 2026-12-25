@@ -7,7 +7,7 @@
 ```sh
 hep install --env qa                               # pick your tools
 hep install --env qa --harness omp,pi,opencode,codex,claude-code
-hep login --env qa                                 # hep's own sign-in (Claude Code, Copilot CLI, Grok Build, Codex < 0.166)
+hep login --env qa                                 # hep's own sign-in (Claude Code, Copilot CLI, Codex < 0.166)
 ```
 
 Each harness signs in to hepos itself; no key and no token is written to any configuration
@@ -52,11 +52,12 @@ file:
 - Without an OS credential store, Codex 0.167 and later keep their sign-in in
   `$CODEX_HOME/secrets/gateway_oauth.json` (mode 0600), which the install says on stderr; hep
   refuses Codex 0.166 there (upgrade it, or use `--auth key`).
-- Claude Code, [Copilot CLI](setup.md#github-copilot-cli) and [Grok Build](setup.md#grok-build) get the same settings as in key mode; their
+- Claude Code and [Copilot CLI](setup.md#github-copilot-cli) get the same settings as in key mode; their
   helper `hep gateway token` prints a short-lived access token from hep's sign-in, refreshed when 11
-  minutes or less remain (the 10 minutes Claude Code, Grok Build and Codex keep it, plus one).
+  minutes or less remain (the 10 minutes Claude Code and Codex keep it, plus one).
+- hepos models are not in [Grok Build](setup.md#grok-build) yet: it keeps its own, and hep hands it no credential.
 
-Installing Claude Code, Copilot CLI or Grok Build (or Codex before 0.166) without hep's sign-in runs `hep login` in a
+Installing Claude Code or Copilot CLI (or Codex before 0.166) without hep's sign-in runs `hep login` in a
 terminal, and otherwise installs and says to run it (see [hep login](account.md#hep-login)).
 `hep uninstall --logout` also signs hep out once no remaining tool
 uses its sign-in; revokes Pi's hepos sign-in at the
@@ -73,10 +74,9 @@ Re-installing in the other `--auth` mode removes the first mode's values.
 ```sh
 hep gateway refresh --harness claude-code --env qa
 hep gateway refresh --harness copilot --env qa --json
-hep gateway refresh --harness grok --env qa
 ```
 
-Claude Code, Copilot CLI and Grok Build do not list the Gateway's models themselves, so hep writes them. `hep gateway refresh`
+Claude Code and Copilot CLI do not list the Gateway's models themselves, so hep writes them. `hep gateway refresh`
 rewrites only those models from the current listing, with the install's own credential and scope. It takes at most 3
 seconds and never installs anything. When the Gateway does not answer, it changes nothing and exits 0. It exits
 3 when hepos is not set up in that tool, 4 when you changed a model hep wrote, 5 when the sign-in or key is refused, and

@@ -118,14 +118,6 @@ func TestEveryToolListsAModelOnce(t *testing.T) {
 
 		return slices.Collect(maps.Keys(models))
 	}
-	grok := func(f *fixture) []string {
-		var ids []string
-		for _, model := range f.grokConfig(grokFile).Model {
-			ids = append(ids, model.Model)
-		}
-
-		return ids
-	}
 	claude := func(f *fixture) []string {
 		settings := f.claudeUserSettings()
 
@@ -227,14 +219,11 @@ func TestEveryToolListsAModelOnce(t *testing.T) {
 		"Claude Code, sign-in": {harness: "claude-code", login: true, shown: claude},
 		"Copilot CLI, key":     {harness: "copilot", shown: copilot},
 		"Copilot CLI, sign-in": {harness: "copilot", login: true, shown: copilot},
-		"Grok Build, key":      {harness: "grok", shown: grok},
-		"Grok Build, sign-in":  {harness: "grok", login: true, shown: grok},
 	} {
 		t.Run(name, func(t *testing.T) {
 			t.Parallel()
 
 			f := newFixture(t)
-			writeExecutable(t, f.path("bin/grok"))
 			f.servesViews()
 
 			args := []string{"install", "--harness", tool.harness, "--no-plugin", "--yes"}

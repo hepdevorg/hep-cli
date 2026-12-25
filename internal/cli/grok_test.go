@@ -5,180 +5,288 @@ import (
 	"strings"
 	"testing"
 
-	"github.com/pelletier/go-toml/v2"
-
+	"github.com/hepdevorg/hep-cli/internal/edit"
 	"github.com/hepdevorg/hep-cli/internal/exit"
+	"github.com/hepdevorg/hep-cli/internal/gateway"
 )
 
 const grokFile = ".grok/config.toml"
 
-type grokConfig struct {
-	Auth map[string]struct {
-		Command string   `toml:"command"`
-		Args    []string `toml:"args"`
-		TTL     int      `toml:"token_ttl_secs"`
-	} `toml:"auth_provider"`
-	Providers map[string]struct {
-		Headers map[string]string `toml:"extra_headers"`
-		BaseURL string            `toml:"base_url"`
-		Auth    string            `toml:"auth_provider"`
-	} `toml:"model_providers"`
-	Model map[string]struct {
-		Model    string `toml:"model"`
-		Provider string `toml:"model_provider"`
-		Backend  string `toml:"api_backend"`
-		Efforts  []struct {
-			Value   string `toml:"value"`
-			Default bool   `toml:"default"`
-		} `toml:"reasoning_efforts"`
-	} `toml:"model"`
-	Models map[string]string `toml:"models"`
-}
-
-// grokConfig reads Grok Build's configuration, in whatever layout. Each model
-// needs its provider, and that its credential command.
-func (f *fixture) grokConfig(rel string) grokConfig {
+// earlierGrok makes the install the one of an earlier build of hep, which wrote
+// hepos's models beside theirs in Grok Build's file.
+func (f *fixture) earlierGrok(theirs string) {
 	f.t.Helper()
 
-	var config grokConfig
-	if err := toml.Unmarshal([]byte(f.read(rel)), &config); err != nil {
-		f.t.Fatal(err)
+	const manifestFile = ".config/hep/gateway/install.json"
+
+	content := []byte(theirs)
+
+	var values []gateway.ValueRecord
+
+	for _, table := range []struct {
+		value string
+		path  []string
+	}{
+		{`{"command":"hep","args":["gateway","token"]}`, []string{"auth_provider", "hep-qa-infra"}},
+		{`{"base_url":"https://gw.llm.qa.hep.dev/v1","auth_provider":"hep-qa-infra"}`, []string{"model_providers", "hep-qa-infra"}},
+		{`{"model":"gpt-5.5","model_provider":"hep-qa-infra"}`, []string{"model", "hep-qa-infra/gpt-5.5"}},
+	} {
+		var err error
+		if content, err = edit.TOMLSetTable(content, []byte(table.value), table.path...); err != nil {
+			f.t.Fatal(err)
+		}
+
+		raw, _, err := edit.TOMLGetTable(content, table.path...)
+		if err != nil {
+			f.t.Fatal(err)
+		}
+
+		values = append(
+			values,
+			gateway.ValueRecord{Kind: gateway.KindTOMLTable, Path: table.path, Hash: sha(string(raw))},
+		)
 	}
 
-	for id, model := range config.Model {
-		provider, ok := config.Providers[model.Provider]
-		if _, auth := config.Auth[provider.Auth]; model.Provider != "" && (!ok || !auth) {
-			f.t.Fatalf("model %s has no provider %s, or that no command", id, model.Provider)
+	f.write(grokFile, string(content))
+
+	if !f.exists(manifestFile) {
+		f.write(manifestFile, `{"version":4,"installs":{}}`)
+	}
+
+	f.editManifest(func(manifest *gateway.Manifest) {
+		manifest.Installs["gateway/qa/grok"] = &gateway.Install{
+			Product: "gateway", Env: "qa", Harness: "grok", Auth: "login", SignIn: "hep", Scope: "user",
+			Files: map[string]*gateway.FileRecord{f.path(grokFile): {
+				Existed: theirs != "", Pristine: true, Mode: 0o600, Target: f.path(grokFile),
+				Written: sha(string(content)), Values: values,
+			}},
+		}
+	})
+}
+
+// TestGrokGetsNoModels: Grok Build gets the plugin and skills alone, and wherever
+// a person looks hep says that hepos models come later, not that one is at fault.
+func TestGrokGetsNoModels(t *testing.T) {
+	t.Parallel()
+
+	const later = "hepos models are not in Grok Build yet"
+
+	f := newFixture(t)
+	writeExecutable(t, f.path("bin/grok"))
+	f.login()
+
+	install := []string{"install", "--harness", "grok"}
+
+	if out := f.mustRun("", append(install, "--yes", "--dry-run")...); !strings.Contains(out, "note: "+later+"\n") {
+		t.Errorf("dry run:\n%s", out)
+	}
+
+	f.confirmAfter(func() {})
+
+	stdout, stderr, code := f.run("", install...)
+	if code != 0 || !strings.Contains(stderr, "new, no hepos models yet") ||
+		!strings.Contains(stderr, "Note: "+later+".\n") ||
+		!strings.Contains(stderr, "keeps its own models.") ||
+		!strings.Contains(stdout, "+ Grok Build  installed, no hepos models yet\n") ||
+		strings.Contains(stderr, "gateway refresh") {
+		t.Errorf("install = %d, %q:\n%s", code, stderr, stdout)
+	}
+
+	f.noTerminal()
+
+	if got := f.read(grokFile); got != "[plugins]\nenabled = ['hep-qa']\n" {
+		t.Errorf("Grok's file has\n%s", got)
+	}
+
+	if out := f.mustRun("", append(install, "--yes")...); !strings.Contains(out, "already up to date") {
+		t.Errorf("second install:\n%s", out)
+	}
+
+	if out := f.mustRun("", "status"); !strings.Contains(out, "ok; "+later+"\n") || strings.Contains(out, "problem") {
+		t.Errorf("status:\n%s", out)
+	}
+
+	if out := f.mustRun(
+		"",
+		"doctor",
+		"--harness",
+		"grok",
+	); !strings.Contains(
+		out,
+		"This is no fault: "+later+". It keeps its own.",
+	) {
+		t.Errorf("doctor:\n%s", out)
+	}
+
+	for _, args := range [][]string{
+		{"gateway", "refresh", "--harness", "grok"}, append(install, "--no-plugin", "--yes"),
+	} {
+		if _, stderr, code = f.run("", args...); code == 0 || !strings.Contains(stderr, later) {
+			t.Errorf("%q = %d, %q", args, code, stderr)
 		}
 	}
 
-	return config
+	f.grokVersion = "grok 1.0.116 (d45bc0d81417)"
+
+	if _, stderr, code = f.run("", append(install, "--yes")...); code != int(exit.Blocked) ||
+		!strings.Contains(stderr, "too old; hep needs 2.0.25 or later") {
+		t.Errorf("an earlier Grok = %d, %q", code, stderr)
+	}
 }
 
-// TestGrokLogin: a login install puts each model on its own wire next to the
-// person's, with hep's sign-in handed out by a command and no credential in the
-// file. Grok then writes the file anew, to save a choice of /model: hep still finds its own
-// values, refreshes only the models, and takes all of it back.
-func TestGrokLogin(t *testing.T) {
+// TestGrokEarlierModelsGo: what an earlier build of hep wrote goes with the next
+// install as with an uninstall; what the person changed since stays, and is named.
+func TestGrokEarlierModelsGo(t *testing.T) {
+	t.Parallel()
+
+	const theirs = "# mine\n[model.mine]\nmodel = \"m\" # keep\n"
+
+	for _, before := range []string{"", theirs} {
+		f := newFixture(t)
+		writeExecutable(t, f.path("bin/grok"))
+		f.earlierGrok(before)
+
+		if out := f.mustRun("", "status"); !strings.Contains(out, "takes out those an earlier hep wrote") {
+			t.Errorf("status:\n%s", out)
+		}
+
+		if out := f.mustRun(
+			"",
+			"install",
+			"--harness",
+			"grok",
+			"--yes",
+			"--dry-run",
+		); !strings.Contains(
+			out,
+			"-auth_provider.hep-qa-infra",
+		) {
+			t.Errorf("dry run:\n%s", out)
+		}
+
+		f.mustRun("", "install", "--harness", "grok", "--yes")
+
+		if got := f.read(
+			grokFile,
+		); !strings.HasPrefix(got, before) || strings.Contains(got, "infra") ||
+			!strings.Contains(got, "'hep-qa'") && !strings.Contains(got, `"hep-qa"`) {
+			t.Errorf("install left\n%s", got)
+		}
+
+		if out := f.mustRun("", "install", "--harness", "grok", "--yes"); !strings.Contains(out, "already up to date") {
+			t.Errorf("second install:\n%s", out)
+		}
+
+		f.mustRun("", "uninstall", "--yes")
+
+		if before == "" && f.exists(grokFile) || before != "" && f.read(grokFile) != before {
+			t.Error("uninstall did not leave the file as it was")
+		}
+
+		f.earlierGrok(before)
+		f.mustRun("", "uninstall", "--yes")
+
+		if before == "" && f.exists(grokFile) || before != "" && f.read(grokFile) != before {
+			t.Error("uninstall alone left hepos's models")
+		}
+	}
+
+	f := newFixture(t)
+	writeExecutable(t, f.path("bin/grok"))
+	f.earlierGrok(theirs)
+	f.write(grokFile, strings.Replace(f.read(grokFile), `model = "gpt-5.5"`, `model = "other"`, 1))
+
+	_, stderr, code := f.run("", "install", "--harness", "grok", "--yes")
+	if code != 0 || !strings.Contains(stderr, "you changed the hepos models in Grok Build, so hep left them") ||
+		!strings.Contains(f.read(grokFile), `"other"`) {
+		t.Errorf("a changed model = %d, %q", code, stderr)
+	}
+
+	if out := f.mustRun(
+		"",
+		"status",
+	); !strings.Contains(
+		out,
+		"`hep install --harness grok --env qa --force` takes out",
+	) {
+		t.Errorf("status with a changed model:\n%s", out)
+	}
+
+	if out := f.mustRun("", "install", "--harness", "grok", "--yes", "--dry-run"); !strings.Contains(out,
+		"note: you changed the hepos models in Grok Build, so hep left them") {
+		t.Errorf("dry run with a changed model:\n%s", out)
+	}
+
+	f.grokVersion = "grok 1.0.116 (d45bc0d81417)"
+
+	if out := f.mustRun(
+		"",
+		"status",
+	); !strings.Contains(
+		out,
+		"`hep uninstall --harness grok --env qa --force` takes out",
+	) {
+		t.Errorf("status with an earlier Grok:\n%s", out)
+	}
+
+	f.grokVersion = ""
+
+	f.mustRun("", "install", "--harness", "grok", "--yes", "--force")
+
+	if got := f.read(grokFile); strings.Contains(got, "infra") {
+		t.Errorf("--force left\n%s", got)
+	}
+}
+
+// TestGrokBrokenFileStopsGrokAlone: a file hep cannot read, with models of an
+// earlier build in it, fails Grok Build and no other tool.
+func TestGrokBrokenFileStopsGrokAlone(t *testing.T) {
 	t.Parallel()
 
 	f := newFixture(t)
 	writeExecutable(t, f.path("bin/grok"))
-	f.write(grokFile, "[model.mine]\nmodel = \"m\"\n")
-	f.models = `{"data":[` +
-		`{"id":"claude-opus-5.5","supported_endpoint_types":["anthropic"],"supported_reasoning_levels":["low","turbo","high"],"default_reasoning_level":"high"},` +
-		`{"id":"gpt-5.5","supported_endpoint_types":["openai"],"supported_reasoning_levels":["low","medium","high"]},` +
-		`{"id":"plain","supported_endpoint_types":["openai"],"supported_reasoning_levels":["none","high"]}]}`
-	f.login()
+	f.earlierGrok("")
+	f.write(grokFile, "= broken\n")
 
-	if out := f.mustRun("", "install", "--harness", "grok", "--yes"); !strings.Contains(out, "Grok Build  installed") {
-		t.Errorf("install = %q", out)
-	}
-
-	f.grokWrites(func(config map[string]any) { config["models"] = map[string]any{"default": "mine"} })
-
-	body := f.read(grokFile)
-	if !strings.Contains(body, "[[model.'hep-qa-infra/claude-opus-5.5'.reasoning_efforts]]") {
-		t.Fatalf("the fake Grok kept hep's layout:\n%s", body)
-	}
-
-	config := f.grokConfig(grokFile)
-	auth, provider := config.Auth["hep-qa-infra"], config.Providers["hep-qa-infra"]
-	claude, gpt := config.Model["hep-qa-infra/claude-opus-5.5"], config.Model["hep-qa-infra/gpt-5.5"]
-
-	if auth.Command != f.self || auth.TTL != 600 || provider.Headers["X-Harness-ID"] != "grok" ||
-		provider.BaseURL != f.gateway.URL+"/v1" || len(config.Model) != 4 || claude.Backend != "messages" ||
-		gpt.Backend != "chat_completions" || gpt.Model != "gpt-5.5" {
-		t.Errorf("configuration = %+v", config)
-	}
-
-	// Grok drops all levels for one it does not know.
-	if len(claude.Efforts) != 2 || claude.Efforts[0].Value != "low" || claude.Efforts[1].Value != "high" ||
-		!claude.Efforts[1].Default || claude.Efforts[0].Default || len(gpt.Efforts) != 3 || !gpt.Efforts[1].Default {
-		t.Errorf("levels = %+v, %+v", claude.Efforts, gpt.Efforts)
-	}
-
-	if plain := config.Model["hep-qa-infra/plain"].Efforts; len(plain) != 2 || !plain[1].Default {
-		t.Errorf("a model without a default level starts without reasoning: %+v", plain)
-	}
-
-	token, _, code := f.run("", auth.Args...)
-	if code != 0 || !f.issuer.validAccess("Bearer "+token, gatewayAudience) || strings.Contains(body, token) {
-		t.Fatalf("the command %q printed no access token, or the file has it: exit %d", auth.Args, code)
-	}
-
-	// In another layout, nothing is changed.
-	if out := f.mustRun("", "install", "--harness", "grok", "--yes"); !strings.Contains(out, "already up to date") {
-		t.Errorf("second install = %q", out)
-	}
-
-	if got := f.read(grokFile); got != body {
-		t.Errorf("a second install changed the file:\n%s", got)
-	}
-
-	f.models = `{"data":[{"id":"new","supported_endpoint_types":["openai"]}]}`
-	refresh := []string{"gateway", "refresh", "--harness", "grok"}
-
-	if out := f.mustRun("", refresh...); !strings.Contains(out, "Grok Build's models updated (1 in /model)") {
-		t.Errorf("refresh = %q", out)
-	}
-
-	config = f.grokConfig(grokFile)
-	if len(config.Model) != 2 || config.Model["hep-qa-infra/new"].Model != "new" || config.Model["mine"].Model != "m" {
-		t.Errorf("after a refresh: %+v", config.Model)
-	}
-
-	if out := f.mustRun("", refresh...); !strings.Contains(out, "up to date") {
-		t.Errorf("second refresh = %q", out)
-	}
-
-	refreshed := f.read(grokFile)
-	f.write(grokFile, strings.Replace(refreshed, `model = "new"`, `model = "other"`, 1))
-
-	if _, stderr, code := f.run("", refresh...); code != int(exit.Conflict) ||
-		!strings.Contains(stderr, "run `hep install --harness grok --env qa --force` to overwrite them") {
-		t.Errorf("a refresh over a change = %d, %q", code, stderr)
-	}
-
-	f.write(grokFile, refreshed)
-	*f.ran = nil
-	f.mustRun("", "uninstall", "--harness", "grok", "--yes")
-
-	if config = f.grokConfig(grokFile); len(config.Auth)+len(config.Providers) != 0 || len(config.Model) != 1 {
-		t.Errorf("uninstall left %+v", config)
-	}
-
-	if f.exists(".grok/installed-plugins/registry.json") || f.ranMatching("marketplace") {
-		t.Errorf("the plugin is still there, or hep touched Claude Code's marketplaces: %q", *f.ran)
+	stdout, stderr, code := f.run("", "install", "--harness", "grok,pi", "--yes")
+	if code == 0 || !strings.Contains(squash(stdout), squash("+ Pi installed")) ||
+		!strings.Contains(stderr, "Grok Build: ") ||
+		!strings.Contains(stderr, "config.toml") ||
+		!f.exists(".pi/agent/extensions") ||
+		f.read(grokFile) != "= broken\n" {
+		t.Errorf("install = %d, %q:\n%s", code, stderr, stdout)
 	}
 }
 
-// TestGrokKeepsTheFile: until Grok writes the file itself, hep's tables come and
-// go around the person's own text.
-func TestGrokKeepsTheFile(t *testing.T) {
+// TestGrokEarlierKeyStays: models of an earlier build that used the stored key free
+// it: hep says that it keeps the key once no other tool uses it.
+func TestGrokEarlierKeyStays(t *testing.T) {
 	t.Parallel()
 
-	const theirs = "# mine\n[models]\ndefault = \"mine\" # yes\n\n[model.mine]\nmodel = \"m\"\n"
+	const line = keepsKey + "hepos Gateway; `hep key remove gateway --env qa` deletes it.\n"
 
-	f := newFixture(t)
-	writeExecutable(t, f.path("bin/grok"))
-	f.write(grokFile, theirs)
-	f.mustRun(testKey, "install", "--harness", "grok", "--no-plugin", "--auth", "key", "--key-stdin", "--yes")
+	for _, other := range []bool{false, true} {
+		f := newFixture(t)
+		writeExecutable(t, f.path("bin/grok"))
+		f.mustRun(testKey, "install", "--harness", "pi", "--auth", "key", "--key-stdin", "--yes")
 
-	if got := f.read(grokFile); !strings.HasPrefix(got, theirs+"\n[auth_provider.hep-qa-infra]\n") ||
-		strings.Contains(got, testKey) {
-		t.Errorf("install wrote %s", got)
-	}
+		if !other {
+			f.mustRun("", "uninstall", "--harness", "pi", "--yes")
+		}
 
-	auth := f.grokConfig(grokFile).Auth["hep-qa-infra"]
-	if out := f.mustRun("", auth.Args...); out != testKey {
-		t.Errorf("%q printed %q", auth.Args, out)
-	}
+		f.earlierGrok("")
+		f.editManifest(func(manifest *gateway.Manifest) {
+			manifest.Installs["gateway/qa/grok"].Auth, manifest.Installs["gateway/qa/grok"].SignIn = "key", ""
+		})
 
-	f.mustRun("", "uninstall", "--harness", "grok", "--yes")
+		_, stderr, code := f.run("", "install", "--harness", "grok", "--yes")
+		if code != 0 || strings.Contains(stderr, line) == other || f.storedKey() != testKey {
+			t.Errorf("other=%v: install = %d, %q", other, code, stderr)
+		}
 
-	if got := f.read(grokFile); got != theirs {
-		t.Errorf("uninstall left %s", got)
+		if _, stderr, _ = f.run("", "install", "--harness", "grok", "--yes"); strings.Contains(stderr, keepsKey) {
+			t.Errorf("other=%v: said again: %q", other, stderr)
+		}
 	}
 }
 
@@ -194,53 +302,47 @@ func TestGrokFileComesBack(t *testing.T) {
 		"with plugins":  "# mine\n[plugins]\nenabled = [\n  \"other\", # keep\n]\npaths = [\"~/p\"]\n",
 		"in braces":     "plugins = { enabled = [\"other\"] }\n",
 	} {
-		for _, models := range []bool{false, true} {
-			f := newFixture(t)
-			writeExecutable(t, f.path("bin/grok"))
+		f := newFixture(t)
+		writeExecutable(t, f.path("bin/grok"))
 
-			if theirs != "" {
-				f.write(grokFile, theirs)
-			}
-
-			if models {
-				f.login()
-			}
-
-			before := f.snapshot()
-			install := []string{"install", "--harness", "grok", "--yes"}
-			f.mustRun("", install...)
-
-			installed := f.read(grokFile)
-			if !strings.Contains(installed, "hep-qa") ||
-				name != "in braces" && strings.Count(installed, "#") != strings.Count(theirs, "#") {
-				t.Errorf("%s: install left %s", name, installed)
-			}
-
-			if out := f.mustRun(
-				"",
-				install...); !strings.Contains(out, "already up to date") ||
-				f.read(grokFile) != installed {
-				t.Errorf("%s: second install = %q, %s", name, out, f.read(grokFile))
-			}
-
-			if name == "in braces" {
-				// Grok's own layout, where hep cannot edit the person's.
-				f.mustRun("", "uninstall", "--yes")
-
-				if got := f.read(grokFile); strings.Contains(got, "hep") || !strings.Contains(got, "other") {
-					t.Errorf("%s: uninstall left %s", name, got)
-				}
-
-				continue
-			}
-
-			if diff := f.mustRun("", "uninstall", "--yes", "--dry-run"); !strings.Contains(diff, `"hep-qa"`) {
-				t.Errorf("%s: a dry run does not show the name:\n%s", name, diff)
-			}
-
-			f.mustRun("", "uninstall", "--yes")
-			assertSame(t, before, withoutManifest(f.snapshot()), name+": uninstall")
+		if theirs != "" {
+			f.write(grokFile, theirs)
 		}
+
+		before := f.snapshot()
+		install := []string{"install", "--harness", "grok", "--yes"}
+		f.mustRun("", install...)
+
+		installed := f.read(grokFile)
+		if !strings.Contains(installed, "hep-qa") ||
+			name != "in braces" && strings.Count(installed, "#") != strings.Count(theirs, "#") {
+			t.Errorf("%s: install left %s", name, installed)
+		}
+
+		if out := f.mustRun(
+			"",
+			install...); !strings.Contains(out, "already up to date") ||
+			f.read(grokFile) != installed {
+			t.Errorf("%s: second install = %q, %s", name, out, f.read(grokFile))
+		}
+
+		if name == "in braces" {
+			// Grok's own layout, where hep cannot edit the person's.
+			f.mustRun("", "uninstall", "--yes")
+
+			if got := f.read(grokFile); strings.Contains(got, "hep") || !strings.Contains(got, "other") {
+				t.Errorf("%s: uninstall left %s", name, got)
+			}
+
+			continue
+		}
+
+		if diff := f.mustRun("", "uninstall", "--yes", "--dry-run"); !strings.Contains(diff, `"hep-qa"`) {
+			t.Errorf("%s: a dry run does not show the name:\n%s", name, diff)
+		}
+
+		f.mustRun("", "uninstall", "--yes")
+		assertSame(t, before, withoutManifest(f.snapshot()), name+": uninstall")
 	}
 }
 
@@ -312,12 +414,12 @@ func TestGrokDefaultModel(t *testing.T) {
 		f := newFixture(t)
 		writeExecutable(t, f.path("bin/grok"))
 
+		own := ""
 		if c.own != "" {
-			f.write(grokFile, "[model.\""+c.own+"\"]\nmodel = \"m\"\n")
+			own = "[model.\"" + c.own + "\"]\nmodel = \"m\"\n"
 		}
 
-		f.login()
-		f.mustRun("", "install", "--harness", "grok", "--yes")
+		f.earlierGrok(own)
 		f.write(grokFile, f.read(grokFile)+"\n[models]\ndefault = \""+c.saved+"\"\nweb_search = \"x\"\n")
 
 		if diff := f.mustRun("", "uninstall", "--harness", "grok", "--dry-run", "--yes"); !c.stays &&
@@ -327,9 +429,13 @@ func TestGrokDefaultModel(t *testing.T) {
 
 		f.mustRun("", "uninstall", "--harness", "grok", "--yes")
 
-		models := f.grokConfig(grokFile).Models
-		if _, stays := models["default"]; stays != c.stays || models["web_search"] != "x" {
-			t.Errorf("%s: uninstall left %v", name, models)
+		left := f.read(grokFile)
+		if stays := strings.Contains(
+			left,
+			"default = \""+c.saved,
+		); stays != c.stays ||
+			!strings.Contains(left, "web_search = \"x\"") {
+			t.Errorf("%s: uninstall left %s", name, left)
 		}
 	}
 }
@@ -344,14 +450,15 @@ func TestGrokDefaultInAnotherLayout(t *testing.T) {
 	} {
 		f := newFixture(t)
 		writeExecutable(t, f.path("bin/grok"))
-		f.login()
-		f.mustRun("", "install", "--harness", "grok", "--no-plugin", "--yes")
+		f.earlierGrok("")
 		f.write(grokFile, theirs+f.read(grokFile))
 
 		const note = "still names one of the hepos models hep takes out as Grok Build's default"
 
-		if out := f.mustRun("", "uninstall", "--yes", "--dry-run"); !strings.Contains(out, note) {
-			t.Errorf("%q: the dry run does not say it:\n%s", theirs, out)
+		for _, command := range []string{"uninstall", "install"} {
+			if out := f.mustRun("", command, "--yes", "--dry-run", "--harness", "grok"); !strings.Contains(out, note) {
+				t.Errorf("%q: the dry run of %s does not say it:\n%s", theirs, command, out)
+			}
 		}
 
 		_, stderr, code := f.run("", "uninstall", "--yes")
@@ -359,30 +466,6 @@ func TestGrokDefaultInAnotherLayout(t *testing.T) {
 			strings.TrimSpace(f.read(grokFile)) != strings.TrimSpace(theirs) {
 			t.Errorf("%q: uninstall = %d, %q, left\n%s", theirs, code, stderr, f.read(grokFile))
 		}
-	}
-}
-
-// TestGrokSignedOut: without a sign-in the install writes no models and says how
-// to list them; a later install keeps the ones it has.
-func TestGrokSignedOut(t *testing.T) {
-	t.Parallel()
-
-	f := newFixture(t)
-	writeExecutable(t, f.path("bin/grok"))
-
-	_, stderr, code := f.run("", "install", "--harness", "grok", "--yes")
-	if code != 0 ||
-		!strings.Contains(stderr, "hep gateway refresh --harness grok --env qa` sets up Grok Build's models") {
-		t.Fatalf("install = %d, %q", code, stderr)
-	}
-
-	f.login()
-	f.mustRun("", "gateway", "refresh", "--harness", "grok")
-	f.mustRun("", "logout")
-	f.run("", "install", "--harness", "grok", "--yes")
-
-	if config := f.grokConfig(grokFile); len(config.Model) != 3 {
-		t.Errorf("signed out again: %+v", config.Model)
 	}
 }
 

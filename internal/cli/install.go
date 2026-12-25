@@ -183,6 +183,25 @@ func elsewhere(harness gateway.Harness) string {
 	return harness.Name + ": install the hepos plugin yourself: " + pluginInstall
 }
 
+// modelsLater says of a tool that it gets no hepos models yet, which is no fault;
+// "" of any other.
+func modelsLater(harness gateway.Harness) string {
+	if !harness.ModelsLater {
+		return ""
+	}
+
+	return "hepos models are not in " + harness.Name + " yet"
+}
+
+// noModelsYet follows a tool's state in a list.
+func (t *tool) noModelsYet() string {
+	if !t.ModelsLater {
+		return ""
+	}
+
+	return ", no hepos models yet"
+}
+
 // installable is why hep cannot set up d; nil when it can.
 func installable(d gateway.Detected, auth string) error {
 	switch {
@@ -190,10 +209,15 @@ func installable(d gateway.Detected, auth string) error {
 		return exit.New(exit.Blocked, elsewhere(d.Harness))
 	case !d.Found:
 		return exit.New(exit.NotFound, d.Name+" ("+d.Binary+") is not on PATH")
-	case d.PluginOnly:
+	case d.PluginOnly && d.MinPlugin == (gateway.Version{}):
 		return nil
 	case !d.Known:
 		return exit.New(exit.Blocked, "could not read "+d.Name+"'s version (`"+d.Binary+" --version`)")
+	case d.PluginOnly:
+		if d.Version.Less(d.MinPlugin) {
+			return exit.New(exit.Blocked, fmt.Sprintf("%s %s is too old; hep needs %s or later",
+				d.Name, d.Version, d.MinPlugin))
+		}
 	case !d.Supports(auth):
 		return exit.New(exit.Blocked, fmt.Sprintf("%s %s is too old; hep needs %s or later",
 			d.Name, d.Version, d.Min(auth)))
@@ -372,7 +396,9 @@ func (s *setup) candidates(ctx context.Context) (tools []*tool, notes []string, 
 		}
 
 		if s.flags.noPlugin && d.Plan == nil {
-			return nil, nil, exit.New(exit.Blocked, d.Name+" runs only its own models; leave out --no-plugin")
+			only := first(modelsLater(d.Harness), d.Name+" runs only its own models")
+
+			return nil, nil, exit.New(exit.Blocked, only+"; leave out --no-plugin")
 		}
 
 		if d.ID == openCode && !s.flags.openCodeAllowed() {
@@ -577,12 +603,20 @@ func (s *setup) confirmSetUp(ctx context.Context, tools []*tool, named, rules bo
 		gets = "Each tool gets your hepos models."
 	case len(own) == len(tools):
 		gets = "Each tool gets hepos's tools (hepm) and skills, and keeps its own models."
+	case len(own) == 1:
+		gets += " " + own[0] + " keeps its own models."
 	case len(own) > 0:
 		gets += " " + andList(own) + " keep their own models."
 	}
 
 	if slices.ContainsFunc(tools, (*tool).pending) {
 		fmt.Fprintln(w, gets)
+	}
+
+	for _, t := range tools {
+		if later := modelsLater(t.Harness); later != "" {
+			fmt.Fprintln(w, "Note: "+later+".")
+		}
 	}
 
 	if rules {

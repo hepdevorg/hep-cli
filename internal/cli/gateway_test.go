@@ -113,6 +113,8 @@ type fixture struct {
 	// codexVersion replaces Codex's version when set, and codexModels the
 	// gateway's Codex catalog.
 	codexVersion, codexModels string
+	// grokVersion replaces Grok Build's version when set.
+	grokVersion string
 	// codexChecks replaces how long an install may ask about Codex, and
 	// onCodexCheck, when set, runs as each of those two requests arrives.
 	codexChecks time.Duration
@@ -531,6 +533,10 @@ func (f *fixture) runHarness(_ context.Context, path string, args ...string) ([]
 	case len(args) == 1 && args[0] == "--version":
 		if name == "codex" && f.codexVersion != "" {
 			return []byte(f.codexVersion), nil
+		}
+
+		if name == "grok" && f.grokVersion != "" {
+			return []byte(f.grokVersion), nil
 		}
 
 		return []byte(versions[name]), nil

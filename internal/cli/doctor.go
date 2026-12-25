@@ -88,6 +88,10 @@ func (d *doctorReport) print(cmd *cobra.Command) error {
 		}
 
 		switch c.Reason {
+		case "models_later":
+			if h, _ := gateway.LookupHarness(d.Harness); c.ID == "gateway.config" {
+				fmt.Fprintf(&text, "  This is no fault: %s. It keeps its own.\n", modelsLater(h))
+			}
 		case "default_without_settings":
 			fmt.Fprintf(&text, "  Codex uses hepos by default with its web search on, which hepos refuses on some "+
 				"models and plans. `hep status --env %s` names the command that turns it off.\n", d.Environment)
@@ -238,7 +242,7 @@ func (d *doctorReport) collect(r *gatewayRun, probe bool) {
 		}
 	default:
 		d.add("plugin.registration", native)
-		d.add("gateway.config", unsupported)
+		d.add("gateway.config", doctorModels(d.Harness, unsupported))
 		d.add("hepm.stdio", unsupported)
 		d.add("registry.installs", doctorOwnRegistry(r, d.Harness, unsupported))
 	}
@@ -269,11 +273,20 @@ func (d *doctorReport) collect(r *gatewayRun, probe bool) {
 		d.add("registry.loaded", loaded)
 
 		for _, id := range []string{"gateway.provider", "gateway.selection", "gateway.turn"} {
-			d.add(id, unsupported)
+			d.add(id, doctorModels(d.Harness, unsupported))
 		}
 	}
 
 	d.connections(r, session, install, provider, probe)
+}
+
+// doctorModels is what doctor says of the models in a harness hep sets up none for.
+func doctorModels(harness string, unsupported doctorCheck) doctorCheck {
+	if h, _ := gateway.LookupHarness(harness); h.ModelsLater {
+		unsupported.Reason = "models_later"
+	}
+
+	return unsupported
 }
 
 // ownModels reports a harness that takes the hepos plugin but runs only its

@@ -14,7 +14,8 @@ hep install --dry-run --yes               # show the changes and commands, chang
 `hep install` gives each of your coding tools everything it can take from hepos:
 
 1. **Models** of your workspace, through [hepos Gateway](gateway.md): omp, Claude Code, Codex, OpenCode,
-   Pi, GitHub Copilot CLI and Grok Build. Antigravity and Kiro keep their own models.
+   Pi and GitHub Copilot CLI. Grok Build, Antigravity and Kiro keep their own models; hepos models are
+   [not in Grok Build yet](#grok-build).
 2. **The hepos plugin**, installed with the tool's own commands from
    [hepdevorg/hep-plugins](https://github.com/hepdevorg/hep-plugins). It brings hepos MCP Gateway
    (hepm), which the tool signs in to itself, and hepos's own skills.
@@ -441,33 +442,21 @@ it. hep needs Copilot CLI 1.0.129 or later.
 ## Grok Build
 
 ```sh
-hep install --harness grok                             # next to your own models
-hep gateway refresh --harness grok                     # refresh the models only
-grok --model hep/claude-opus-5.5                       # or pick one with /model
+hep install --harness grok
 ```
+
+**hepos models are not in Grok Build yet.** `hep install` gives it the hepos plugin, which brings hepos's tools (hepm) and
+skills. Grok keeps its own models and its own sign-in, and hep hands it no credential. `hep install`, `hep status` and
+`hep doctor` say so too; it is no fault. Models that an earlier build of hep wrote into Grok's file go with the next
+`hep install` or `hep uninstall` for that environment. If you changed one of them, all of them stay until you add `--force`,
+and hep says so.
 
 hep needs Grok Build 2.0.25 or later: `grok --version` starts with `2.`. The Grok CLI before that, and `cursor-agent`
 when its version starts with a year, are other programs.
 
-`hep install --harness grok` adds these tables to `~/.grok/config.toml` (or `$GROK_HOME/config.toml`), and leaves your
-own as they are:
-
-- `[auth_provider.hep]`: the command that Grok runs for a credential, `hep gateway token`. The file holds none.
-- `[model_providers.hep]`: the address of hepos Gateway.
-- `[model."hep/<model>"]`: one for each model of your workspace. Models that serve Anthropic Messages use it, all
-  others Chat Completions.
-
-With `--env qa` they are named `hep-qa-infra`. `/model` shows hepos's models with "hepos Gateway" after their name. They
-need no Grok sign-in. Grok reads the file when it starts, so new models are there in the next session. A Gateway request
-follows the workspace selected in hep; refresh the models after switching it. The hepos plugin refreshes them at most
-every 6 hours, unless you changed them.
-
-**Grok writes that file anew** when it installs a plugin or saves your choice of `/model`: it drops your comments and
-changes the layout, not the values. When hep installs the plugin it puts your text back, with what Grok added; after a
-`/model` it can't. hep keeps a backup from before its first change, and compares only values.
-
-`/model` also saves your choice as the default. `hep uninstall` takes that out when it is a hepos model, and leaves any
-other. It also takes out the plugin's name, which Grok leaves under `[plugins]`.
+Grok writes `~/.grok/config.toml` (or `$GROK_HOME/config.toml`) anew when it installs a plugin, without your comments. hep
+puts your text back, with what Grok added. `hep uninstall` also takes out the plugin's name, which Grok leaves under
+`[plugins]`.
 
 hep installs the plugin from the repository, not from a marketplace. **Never run `grok plugin marketplace remove hepos` if
 you also use Claude Code:** Grok shares Claude Code's marketplaces, and the plugin then no longer loads in Claude Code.

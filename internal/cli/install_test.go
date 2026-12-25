@@ -1021,12 +1021,25 @@ func TestTokenIsNotForPluginOnlyTools(t *testing.T) {
 	t.Parallel()
 
 	f := newFixture(t)
+	f.login()
 	f.ring.secrets[credentials.Service+"/gateway-qa.hep.dev"] = testKey
 
-	for _, id := range []string{"kiro", "antigravity"} {
-		stdout, stderr, code := f.run("", "gateway", "token", "--harness", id, "--auth", "key", "--realm", "qa.hep.dev")
-		if code != int(exit.Usage) || stdout != "" {
-			t.Errorf("token --harness %s = %d, %q, %q", id, code, stdout, stderr)
+	for _, id := range []string{"kiro", "antigravity", "grok"} {
+		for _, auth := range []string{"key", "login"} {
+			stdout, stderr, code := f.run(
+				"",
+				"gateway",
+				"token",
+				"--harness",
+				id,
+				"--auth",
+				auth,
+				"--realm",
+				"qa.hep.dev",
+			)
+			if code != int(exit.Usage) || stdout != "" {
+				t.Errorf("token --harness %s --auth %s = %d, %q, %q", id, auth, code, stdout, stderr)
+			}
 		}
 	}
 }
