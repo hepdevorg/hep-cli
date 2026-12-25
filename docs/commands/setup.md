@@ -51,6 +51,8 @@ published yet, it says that and sets up everything else.
 
 hep never touches a plugin you installed from a fork or a local checkout, nor one you keep at a tag or a commit
 (`@<tag>` in Pi, `#<tag>` in OpenCode, a marketplace added at one in Claude Code, Codex and Copilot CLI): it names the tag and goes on.
+Claude Code is the exception for now: `hep install` there replaces a `hepos` marketplace of your own, or
+reports that it cannot; leave Claude Code out of the list to keep yours.
 `--dry-run` names the commands:
 
 | Tool | Update of `hep@hepos` (`hep-qa@hepos` on QA) |
