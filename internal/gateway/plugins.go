@@ -499,32 +499,44 @@ func (p *Plugin) unreadable(err error) error {
 	return exit.New(exit.Blocked, "hep cannot tell whether "+p.detected.Name+" has the hepos plugin: "+err.Error())
 }
 
-// run calls run for each command until one fails, and keeps the links to
-// OpenCode's configuration files and the person's text in Grok Build's.
+// run calls run for each command until one fails, and keeps the links to the
+// configuration files of OpenCode and Grok Build, and the person's text in the
+// latter's.
 func (p *Plugin) run(commands []PluginCommand, run func(PluginCommand) error) (resultErr error) {
-	if p.detected.ID == "grok" && len(commands) > 0 {
+	var (
+		files []string
+		err   error
+	)
+
+	switch p.detected.ID {
+	case "grok":
+		// The text goes back through the link, so after it.
 		restore, err := p.keepGrokText()
 		if err != nil {
 			return err
 		}
 
 		defer func() { resultErr = errors.Join(resultErr, restore()) }()
-	}
 
-	if p.detected.ID == "opencode" {
-		files, err := p.openCodeFiles()
+		path, _, _, err := p.grokFile()
 		if err != nil {
 			return err
 		}
 
-		for _, file := range files {
-			restore, err := p.keepLink(file)
-			if err != nil {
-				return err
-			}
-
-			defer func() { resultErr = errors.Join(resultErr, restore()) }()
+		files = []string{path}
+	case "opencode":
+		if files, err = p.openCodeFiles(); err != nil {
+			return err
 		}
+	}
+
+	for _, file := range files {
+		restore, err := p.keepLink(file)
+		if err != nil {
+			return err
+		}
+
+		defer func() { resultErr = errors.Join(resultErr, restore()) }()
 	}
 
 	for _, command := range commands {
@@ -1426,7 +1438,9 @@ func (p *Plugin) keepLink(path string) (restore func() error, err error) {
 			if err = writeFile(target, after, mode, func() error {
 				now, _, _, err := readFile(target)
 				if err == nil && !bytes.Equal(now, before) {
-					err = errors.New(target + " changed meanwhile; OpenCode's new settings are in " + path)
+					err = errors.New(
+						target + " changed meanwhile; " + p.detected.Name + "'s new settings are in " + path,
+					)
 				}
 
 				return err
@@ -2051,7 +2065,10 @@ func (p *Plugin) forgetGrok() error {
 	}
 
 	if info, err := os.Lstat(path); err == nil && info.Mode().IsRegular() && len(bytes.TrimSpace(after)) == 0 {
-		return removeFile(path)
+		// One that changed meanwhile is edited as it is now.
+		if err = removeUnchanged(path, before); !errors.Is(err, errStale) {
+			return err
+		}
 	}
 
 	return editSettings(path, func(now []byte) ([]byte, error) { return p.withoutGrokName(now), nil })

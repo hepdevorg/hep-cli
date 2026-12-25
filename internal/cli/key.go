@@ -267,12 +267,19 @@ func (a productKeyStore) removeInstalled() (deleted bool, err error) {
 			a.profile.Name+"` names them")
 	}
 
+	// One can be left without the stored key.
+	if a.id == gateway.ProductGateway {
+		if deleted, err = deleteKeyFile(a.service, a.profile); err != nil {
+			return deleted, err
+		}
+	}
+
 	name := a.id + "-" + a.profile.StoreName()
 
 	if _, _, err = a.service.Store.Load(name); errors.Is(err, credentials.ErrNotFound) {
-		return false, nil
+		return deleted, nil
 	} else if err != nil {
-		return false, err
+		return deleted, err
 	}
 
 	return true, a.service.Store.Delete(name)

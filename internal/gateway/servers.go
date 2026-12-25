@@ -45,6 +45,10 @@ type ServerPage struct {
 
 var errServers = errors.New("hep cannot read the answer of hepos MCP")
 
+// ErrServersUnreached is a request of Servers without a whole answer. It does
+// not say why: that names the address, which holds what the person typed.
+var ErrServersUnreached = errors.New("hep cannot reach hepos MCP")
+
 // ServersRefused is an answer other than 200 to Servers; Code is the
 // service's own name for the problem, if it gave one.
 type ServersRefused struct {
@@ -107,12 +111,12 @@ func (s *Service) Servers(
 
 	response, err := s.HTTP.Do(request)
 	if err != nil {
-		return ServerPage{}, err
+		return ServerPage{}, ErrServersUnreached
 	}
 
 	body, readErr := io.ReadAll(io.LimitReader(response.Body, maxServers+1))
 	if err = errors.Join(readErr, response.Body.Close()); err != nil {
-		return ServerPage{}, err
+		return ServerPage{}, ErrServersUnreached
 	}
 
 	if response.StatusCode != http.StatusOK {

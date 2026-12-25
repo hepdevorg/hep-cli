@@ -60,6 +60,8 @@ type planned struct {
 	// kept are backups left in place: their files are not restored byte for
 	// byte.
 	kept []KeptBackup
+	// notes say what else the changes leave.
+	notes []string
 }
 
 func (p *planned) add(change *Change) {

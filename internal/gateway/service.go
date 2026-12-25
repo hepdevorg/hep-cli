@@ -200,6 +200,8 @@ type HarnessPlan struct {
 	// Kept are the backups hep leaves in place because applying the plan
 	// does not restore their files byte for byte.
 	Kept []KeptBackup
+	// Notes say what else it leaves.
+	Notes []string
 }
 
 // KeptBackup is a backup of File that hep no longer tracks; the person
@@ -460,7 +462,12 @@ func (s *Service) PlanInstall(ctx context.Context, request InstallRequest) (*Ins
 		}
 
 		plan.Plans = append(plan.Plans, HarnessPlan{
-			Detected: detected, Changes: out.changes, Files: files, records: out.records, Kept: out.kept,
+			Detected: detected,
+			Changes:  out.changes,
+			Files:    files,
+			records:  out.records,
+			Kept:     out.kept,
+			Notes:    out.notes,
 		})
 	}
 
@@ -700,7 +707,7 @@ func (s *Service) PlanUninstall(
 
 		plan.Plans = append(plan.Plans, HarnessPlan{
 			Detected: Detected{Harness: harness, Profile: install.HarnessProfile}, Changes: out.changes,
-			Files: sortedFiles(install), Kept: out.kept,
+			Files: sortedFiles(install), Kept: out.kept, Notes: out.notes,
 		})
 	}
 

@@ -94,10 +94,25 @@ func TestUninstallKeyBesideOtherTools(t *testing.T) {
 		t.Errorf("uninstall of omp alone:\n%s", out)
 	}
 
+	// OpenCode's copy goes with it, wherever it is left from.
+	const copied = ".config/hep/credentials/opencode-hep-qa-infra.key"
+
+	f.write(copied, testKey)
+
 	for _, want := range []string{"Deleted the stored hepos Gateway key", "No stored hepos Gateway key"} {
 		if out := f.mustRun("", remove...); !strings.Contains(out, want) {
 			t.Errorf("%q: %s", want, out)
 		}
+
+		if f.exists(copied) {
+			t.Error("OpenCode's copy of the key is left")
+		}
+	}
+
+	f.write(copied, testKey)
+
+	if out := f.mustRun("", remove...); !strings.Contains(out, "Deleted") || f.exists(copied) {
+		t.Errorf("OpenCode's copy alone: %s", out)
 	}
 
 	if f.session() == "" || !strings.Contains(f.read(claudeSettings), "apiKeyHelper") {

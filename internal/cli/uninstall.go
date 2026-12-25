@@ -747,7 +747,7 @@ func (u *uninstallation) signOut(ctx context.Context) error {
 		}
 
 		if product == gateway.ProductGateway {
-			err = u.deleteKeyFile()
+			_, err = deleteKeyFile(u.service, u.profile)
 		}
 
 		if err = errors.Join(err, u.service.Store.Delete(credential)); err != nil {
@@ -861,14 +861,15 @@ func (u *uninstallation) keptKeyLines(kept []keptKey) []string {
 	return lines
 }
 
-// deleteKeyFile deletes OpenCode's copy of the environment's key.
-func (r *gatewayRun) deleteKeyFile() error {
-	err := os.Remove(gateway.OpenCodeKeyFile(r.credentialsDir(), r.profile))
+// deleteKeyFile deletes OpenCode's copy of the environment's key; deleted is
+// whether there was one.
+func deleteKeyFile(service *gateway.Service, profile gateway.Profile) (deleted bool, err error) {
+	err = os.Remove(gateway.OpenCodeKeyFile(credentialsDir(service), profile))
 	if errors.Is(err, fs.ErrNotExist) {
-		return nil
+		return false, nil
 	}
 
-	return err
+	return err == nil, err
 }
 
 // refuseLogoutWhileInstalled refuses --logout while key-mode installs of
@@ -1032,7 +1033,7 @@ func (u *uninstallation) printDryRun(chosen []*removal) error {
 
 		for _, p := range t.plans {
 			for _, plan := range p.Plans {
-				changes = append(changes, plan.Changes...)
+				changes, lines = append(changes, plan.Changes...), append(lines, plan.Notes...)
 			}
 
 			t.removed = append(t.removed, productPart(p.Product))

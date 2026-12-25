@@ -1,6 +1,7 @@
 package gateway
 
 import (
+	"errors"
 	"path/filepath"
 	"slices"
 	"strings"
@@ -190,9 +191,20 @@ func releaseGrokDefault(provider string, out *planned) error {
 			continue
 		}
 
-		if change.After, err = edit.TOMLDeleteTableKey(change.After, grokDefault[1], grokDefault[0]); err != nil {
+		after, err := edit.TOMLDeleteTableKey(change.After, grokDefault[1], grokDefault[0])
+		if errors.Is(err, edit.ErrLayout) {
+			// A dotted key or an inline table, which only the person writes.
+			out.notes = append(out.notes, change.Path+" still names one of the hepos models hep takes out as Grok "+
+				"Build's default; hep cannot edit it safely, so take "+strings.Join(grokDefault, ".")+" out yourself")
+
+			continue
+		}
+
+		if err != nil {
 			return layoutError(change.Path, err)
 		}
+
+		change.After = after
 
 		change.values = append(slices.Clone(change.values), ValueRecord{Kind: KindTOMLTable, Path: grokDefault})
 

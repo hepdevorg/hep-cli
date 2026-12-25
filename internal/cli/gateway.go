@@ -264,7 +264,11 @@ const (
 	codex    = "codex"
 )
 
-func (r *gatewayRun) credentialsDir() string { return filepath.Join(r.service.Dir, "credentials") }
+func (r *gatewayRun) credentialsDir() string { return credentialsDir(r.service) }
+
+func credentialsDir(service *gateway.Service) string {
+	return filepath.Join(service.Dir, "credentials")
+}
 
 // errOpenCodeOptIn refuses OpenCode without --opencode-key-file.
 var errOpenCodeOptIn = exit.New(exit.Usage, "OpenCode cannot run a key helper, so hep keeps its key in a "+
@@ -409,7 +413,8 @@ func (r *gatewayRun) printSummary(plans []gateway.HarnessPlan) {
 	}
 }
 
-// printKept names the backups an applied plan left in place.
+// printKept names the backups an applied plan left in place, and what else it
+// left.
 func (r *gatewayRun) printKept(plans []gateway.HarnessPlan) {
 	for _, plan := range plans {
 		for _, kept := range plan.Kept {
@@ -422,6 +427,10 @@ func (r *gatewayRun) printKept(plans []gateway.HarnessPlan) {
 
 			fmt.Fprintf(r.errOut(), "hep: kept the backup %s; %s was not restored byte for byte\n",
 				kept.Backup, kept.File)
+		}
+
+		for _, note := range plan.Notes {
+			fmt.Fprintln(r.errOut(), "hep: "+note)
 		}
 	}
 }

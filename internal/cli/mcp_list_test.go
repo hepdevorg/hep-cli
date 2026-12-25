@@ -2,6 +2,8 @@ package cli_test
 
 import (
 	"fmt"
+	"net/http"
+	"net/http/httptest"
 	"strings"
 	"testing"
 	"time"
@@ -205,17 +207,52 @@ func TestMCPListRefusesBadFlagsBeforeAsking(t *testing.T) {
 		{"--cursor", "a b"},
 		{strings.Repeat("a", 201)},
 		{"--env", "staging"},
+		{testKey},
+		{"linear", "docs " + testKey},
+		{"--cursor", testKey},
 	} {
 		if _, stderr, code := f.run(
 			"",
 			append([]string{"mcp", "list"}, args...)...); code != int(exit.Usage) ||
-			stderr == "" {
+			stderr == "" || strings.Contains(stderr, testKey) {
 			t.Errorf("mcp list %q = %d, %q", args, code, stderr)
 		}
 	}
 
 	if asked := listOf(&f.received); len(asked) != 0 {
 		t.Errorf("a usage error sent %q", asked)
+	}
+}
+
+// TestMCPListUnreached: an answer that never comes, or stops, is an outage, and the
+// message has neither the address nor the search.
+func TestMCPListUnreached(t *testing.T) {
+	t.Parallel()
+
+	for name, answer := range map[string]http.HandlerFunc{
+		"no answer": func(http.ResponseWriter, *http.Request) { panic(http.ErrAbortHandler) },
+		"half an answer": func(w http.ResponseWriter, _ *http.Request) {
+			w.Header().Set("Content-Length", "100")
+			w.WriteHeader(http.StatusOK)
+		},
+	} {
+		f := newOverviewFixture(t)
+		server := httptest.NewServer(answer)
+		t.Cleanup(server.Close)
+
+		f.env["HEP_MCP_URL"] = server.URL
+		f.login("--replace")
+
+		stdout, stderr, code := f.run("", "mcp", "list", "my secret plan", "--json")
+		_, stderr, _ = strings.Cut(stderr, `{"error"`)
+
+		if code != int(exit.Failure) || stdout != "" || !strings.Contains(stderr, `"problem":"unavailable"`) ||
+			strings.Contains(
+				stderr,
+				"secret",
+			) || strings.Contains(stderr, "127.0.0.1") || strings.Contains(stderr, "/v1/servers") {
+			t.Errorf("%s = %d, %q", name, code, stderr)
+		}
 	}
 }
 

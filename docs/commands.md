@@ -35,7 +35,7 @@
 | `hep skills [list\|add\|update\|remove]` | List, install, update or remove the [skills your workspace approved](commands/registry.md#approved-skills-and-agents); pick them in a terminal |
 | `hep subagent [list\|add\|update\|remove]` | The same for [approved agents](commands/registry.md#approved-skills-and-agents) |
 | `hep login [--env]`, `hep logout [--env]` | Start or revoke the one human hepos sign-in for that environment |
-| `hep key store\|remove todo\|approvals\|publish\|brain\|hepm [--env]` | Store or remove a local scoped workspace key without changing the human sign-in |
+| `hep key store\|remove todo\|approvals\|publish\|brain\|hepm [--env]` | Store or remove a local scoped workspace key without changing the human sign-in; `remove` also takes `gateway` and `registry`, once no tool uses them |
 | `hep gateway token --harness <id> --auth login\|key [--realm <domain>]` | Print a hepos Gateway access token from hep's sign-in (login) or the key (key) for a harness's helper; `hep install` supplies the required QA realm (refuses a terminal) |
 | `hep gateway refresh --harness claude-code\|copilot\|grok` | Rewrite only the models hep wrote there, within 3 seconds ([Refresh the models](commands/gateway.md#refresh-the-models)) |
 | `hep todo <command> [--env qa\|prod]` | Work the hepos Todo queue; see [Todo commands](commands/todo.md#hep-todo) |

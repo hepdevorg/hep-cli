@@ -6,6 +6,7 @@ import (
 	"fmt"
 	"net/http"
 	"net/url"
+	"slices"
 	"strings"
 	"sync"
 	"time"
@@ -85,6 +86,13 @@ func mcpListCommand(env *Env) *cobra.Command {
 				return exit.New(exit.Usage, "the search is too long: at most 200 characters")
 			case search.Limit < 1 || search.Limit > mcpListMax:
 				return exit.New(exit.Usage, "--limit must be from 1 to 50")
+			case strings.HasPrefix(search.Cursor, gateway.ScopedKeyPrefix) ||
+				slices.ContainsFunc(strings.Fields(search.Query), func(word string) bool {
+					return strings.HasPrefix(word, gateway.ScopedKeyPrefix)
+				}):
+				// It would go into an address, and never into a message.
+				return exit.New(exit.Usage, "a hep_ key is no search word, and was not sent; search for a server by "+
+					"its name or description")
 			case cmd.Flags().Changed("cursor") && !gateway.ValidServerCursor(search.Cursor):
 				return exit.New(exit.Usage, "--cursor must be the next_cursor of the page before")
 			}
@@ -208,6 +216,10 @@ func newMCPListReport(profile gateway.Profile, session *gateway.Session, page *g
 // what a program can tell apart.
 func mcpListFailure(cmd *cobra.Command, answer *mcpListAnswer) error {
 	refused, ok := errors.AsType[*gateway.ServersRefused](answer.err)
+	_, unreached := errors.AsType[*url.Error](answer.err)
+	unavailable := &apiFailure{
+		code: exit.Failure, problem: "unavailable", message: "hepos MCP cannot answer now; try again later",
+	}
 
 	switch {
 	case errors.Is(answer.err, context.DeadlineExceeded):
@@ -216,6 +228,9 @@ func mcpListFailure(cmd *cobra.Command, answer *mcpListAnswer) error {
 		}
 	case errors.Is(answer.err, gateway.ErrSignInChanged):
 		return exit.New(exit.Auth, "hep's sign-in or workspace changed in another terminal; try again")
+	case unreached || errors.Is(answer.err, gateway.ErrServersUnreached):
+		// The error itself holds the address, and that the search.
+		return unavailable
 	case !ok && exit.CodeOf(answer.err) != exit.Auth:
 		return answer.err
 	case !ok && answer.session != nil && answer.session.Workspace == "":
@@ -244,9 +259,7 @@ func mcpListFailure(cmd *cobra.Command, answer *mcpListAnswer) error {
 	case refused.Status == http.StatusBadRequest:
 		return &apiFailure{code: exit.Usage, problem: "request_invalid", message: "hepos MCP does not take this search"}
 	default:
-		return &apiFailure{
-			code: exit.Failure, problem: "unavailable", message: "hepos MCP cannot answer now; try again later",
-		}
+		return unavailable
 	}
 }
 

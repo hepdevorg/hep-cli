@@ -1,6 +1,7 @@
 package cli_test
 
 import (
+	"os"
 	"strings"
 	"testing"
 
@@ -243,6 +244,56 @@ func TestGrokFileComesBack(t *testing.T) {
 	}
 }
 
+// TestGrokLinkStays: a config.toml in a repository of settings stays a link, also
+// where Grok's command puts a file in its place.
+func TestGrokLinkStays(t *testing.T) {
+	t.Parallel()
+
+	const (
+		target = "dotfiles/grok.toml"
+		theirs = "# mine\n[ui]\ntheme = \"x\"\n"
+	)
+
+	for _, replaces := range []bool{false, true} {
+		f := newFixture(t)
+		writeExecutable(t, f.path("bin/grok"))
+		f.write(target, theirs)
+		f.mkdirMode(".grok", 0o700)
+
+		if err := os.Symlink("../"+target, f.path(grokFile)); err != nil {
+			t.Fatal(err)
+		}
+
+		f.onHarness = func(string, []string) error {
+			if !replaces || !f.exists(grokFile) {
+				return nil
+			}
+
+			body := f.read(grokFile)
+			f.remove(grokFile)
+			f.write(grokFile, body)
+
+			return nil
+		}
+
+		f.mustRun("", "install", "--harness", "grok", "--yes")
+
+		if link, err := os.Readlink(f.path(grokFile)); err != nil || link != "../"+target {
+			t.Errorf("replaces=%v: the link is %q, %v", replaces, link, err)
+		}
+
+		if got := f.read(target); !strings.HasPrefix(got, theirs) || !strings.Contains(got, `enabled = ["hep-qa"]`) {
+			t.Errorf("replaces=%v: the linked file has\n%s", replaces, got)
+		}
+
+		f.mustRun("", "uninstall", "--yes")
+
+		if link, err := os.Readlink(f.path(grokFile)); err != nil || link != "../"+target || f.read(target) != theirs {
+			t.Errorf("replaces=%v: uninstall left %q, %v:\n%s", replaces, link, err, f.read(target))
+		}
+	}
+}
+
 // TestGrokDefaultModel: the default that Grok's /model saved goes with the
 // models only when it is one of hepos's.
 func TestGrokDefaultModel(t *testing.T) {
@@ -279,6 +330,34 @@ func TestGrokDefaultModel(t *testing.T) {
 		models := f.grokConfig(grokFile).Models
 		if _, stays := models["default"]; stays != c.stays || models["web_search"] != "x" {
 			t.Errorf("%s: uninstall left %v", name, models)
+		}
+	}
+}
+
+// TestGrokDefaultInAnotherLayout: a default hep cannot take out safely stays and is
+// named; everything else goes, without --force.
+func TestGrokDefaultInAnotherLayout(t *testing.T) {
+	t.Parallel()
+
+	for _, theirs := range []string{
+		"models.default = \"hep-qa-infra/gpt-5.5\" # mine\n", "models = { default = \"hep-qa-infra/gpt-5.5\" }\n",
+	} {
+		f := newFixture(t)
+		writeExecutable(t, f.path("bin/grok"))
+		f.login()
+		f.mustRun("", "install", "--harness", "grok", "--no-plugin", "--yes")
+		f.write(grokFile, theirs+f.read(grokFile))
+
+		const note = "still names one of the hepos models hep takes out as Grok Build's default"
+
+		if out := f.mustRun("", "uninstall", "--yes", "--dry-run"); !strings.Contains(out, note) {
+			t.Errorf("%q: the dry run does not say it:\n%s", theirs, out)
+		}
+
+		_, stderr, code := f.run("", "uninstall", "--yes")
+		if code != 0 || !strings.Contains(stderr, note) ||
+			strings.TrimSpace(f.read(grokFile)) != strings.TrimSpace(theirs) {
+			t.Errorf("%q: uninstall = %d, %q, left\n%s", theirs, code, stderr, f.read(grokFile))
 		}
 	}
 }

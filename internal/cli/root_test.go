@@ -195,11 +195,6 @@ func TestNoCommandEchoesArguments(t *testing.T) {
 			args = append(args, "Acme")
 		}
 
-		if len(path) == 2 && path[0] == "mcp" && path[1] == "list" {
-			// Every argument is a word to search for; without a sign-in none is sent.
-			want = exit.Auth
-		}
-
 		if len(path) == 1 && path[0] == "claude" {
 			// Every argument is Claude Code's; without claude on PATH none starts.
 			want = exit.NotFound
