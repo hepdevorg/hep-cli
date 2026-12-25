@@ -1,0 +1,141 @@
+package cli_test
+
+import (
+	"strings"
+	"testing"
+)
+
+// planList is a workspace whose Claude models the person's own plan pays for.
+const planList = `{"data":[
+ {"id":"claude-opus-5.6","model_slug":null,"name":"Claude Opus 5.6","description":"Your Claude subscription"},
+ {"id":"claude-haiku-5.5","model_slug":null,"name":"Claude Haiku 5.5","description":"Your Claude subscription"},
+ {"id":"gpt-5.5","model_slug":null,"name":"GPT-5.5","description":"hepos credits"}
+]}`
+
+const (
+	cacheOffer = "keep your conversation cached for an hour, not 5 minutes"
+	cacheNote  = "Claude Code can keep your conversation cached for an hour"
+	cacheHour  = `"promptCacheTtl": "1h"`
+)
+
+func (f *fixture) installClaudeAnswering(answer string, args ...string) string {
+	f.t.Helper()
+
+	f.terminal = answer != ""
+
+	_, stderr, code := f.run(answer, append([]string{"install", "--harness", "claude-code"}, args...)...)
+	if code != 0 {
+		f.t.Fatalf("install %v = %d, %q", args, code, stderr)
+	}
+
+	return stderr
+}
+
+// TestClaudeCacheOffer: only a yes in a terminal gives Claude Code the one-hour
+// cache, it goes with the plan that pays for it, and uninstall takes it out.
+func TestClaudeCacheOffer(t *testing.T) {
+	t.Parallel()
+
+	f := newFixture(t)
+	f.login()
+	f.models = planList
+
+	for _, args := range [][]string{{"--yes"}, {"--json"}, {"--dry-run", "--yes"}} {
+		if stderr := f.installClaudeAnswering("", args...); strings.Count(stderr, cacheNote) != 1 ||
+			strings.Contains(f.read(claudeSettingsFile), "promptCacheTtl") {
+			t.Errorf("%v: %q", args, stderr)
+		}
+	}
+
+	if stderr := f.installClaudeAnswering("n\n"); !strings.Contains(stderr, cacheOffer) ||
+		strings.Contains(f.read(claudeSettingsFile), "promptCacheTtl") {
+		t.Errorf("no: %q", stderr)
+	}
+
+	f.installClaudeAnswering("y\n")
+
+	if !strings.Contains(f.read(claudeSettingsFile), cacheHour) {
+		t.Fatalf("yes left the settings at %s", f.read(claudeSettingsFile))
+	}
+
+	if stderr := f.installClaudeAnswering("", "--yes"); strings.Contains(stderr, "cached for an hour") ||
+		!strings.Contains(f.read(claudeSettingsFile), cacheHour) {
+		t.Errorf("once agreed: %q", stderr)
+	}
+
+	// Another payer: the hour would cost them more.
+	f.models = strings.Replace(planList, "Your Claude subscription", "Workspace Anthropic", 1)
+	f.refreshClaude()
+
+	if strings.Contains(f.read(claudeSettingsFile), "promptCacheTtl") {
+		t.Error("the refresh kept the hour with another payer")
+	}
+
+	f.models = planList
+	f.installClaudeAnswering("y\n")
+	f.mustRun("", "uninstall", "--yes", "--harness", "claude-code")
+
+	if f.exists(claudeSettingsFile) && strings.Contains(f.read(claudeSettingsFile), "promptCacheTtl") {
+		t.Error("uninstall kept the hour")
+	}
+}
+
+// TestClaudeCacheNotOffered: with another payer, or a lifetime the person chose,
+// hep says nothing and changes nothing.
+func TestClaudeCacheNotOffered(t *testing.T) {
+	t.Parallel()
+
+	for name, c := range map[string]struct{ models, settings, variable string }{
+		"one other payer":    {models: strings.Replace(planList, "Your Claude subscription", "hepos credits", 1)},
+		"no Claude model":    {models: `{"data":[{"id":"gpt-5.5","description":"Your ChatGPT subscription"}]}`},
+		"a gateway before":   {models: strings.ReplaceAll(planList, `,"description":"Your Claude subscription"`, "")},
+		"their setting":      {models: planList, settings: `{"promptCacheTtl": "5m"}`},
+		"their settings env": {models: planList, settings: `{"env": {"CLAUDE_CODE_PROMPT_CACHE_TTL": "5m"}}`},
+		"their environment":  {models: planList, variable: "FORCE_PROMPT_CACHING_5M"},
+	} {
+		t.Run(name, func(t *testing.T) {
+			t.Parallel()
+
+			f := newFixture(t)
+			f.login()
+			f.models = c.models
+
+			if c.settings != "" {
+				f.write(claudeSettingsFile, c.settings)
+			}
+
+			if c.variable != "" {
+				f.env = map[string]string{c.variable: "1"}
+			}
+
+			if stderr := f.installClaudeAnswering("y\n"); strings.Contains(stderr, "cached for an hour") ||
+				strings.Contains(f.read(claudeSettingsFile), cacheHour) {
+				t.Errorf("offered: %q", stderr)
+			}
+		})
+	}
+}
+
+// TestClaudeCacheKeepsThePersons: a lifetime the person changes after hep's is
+// theirs: no refresh, install or uninstall touches or reports it.
+func TestClaudeCacheKeepsThePersons(t *testing.T) {
+	t.Parallel()
+
+	f := newFixture(t)
+	f.login()
+	f.models = planList
+	f.installClaudeAnswering("y\n")
+	f.write(claudeSettingsFile, strings.Replace(f.read(claudeSettingsFile), cacheHour, `"promptCacheTtl": "5m"`, 1))
+
+	if status := f.mustRun("", "status"); strings.Contains(status, "modified") {
+		t.Errorf("status calls it drift:\n%s", status)
+	}
+
+	f.refreshClaude()
+	f.installClaudeAnswering("y\n", "--force")
+	f.mustRun("", "uninstall", "--yes", "--harness", "claude-code")
+
+	if !strings.Contains(f.read(claudeSettingsFile), `"promptCacheTtl": "5m"`) {
+		t.Errorf("hep changed the person's lifetime: %s", f.read(claudeSettingsFile))
+	}
+}

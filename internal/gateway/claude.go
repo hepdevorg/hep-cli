@@ -308,18 +308,18 @@ func (d claudeDirect) item(settings string) (Item, error) {
 }
 
 // ClaudeModelValue reports whether a managed value of a Claude Code install
-// is one of its model settings: the picker rows, an alias mapping or the
-// context window.
+// is one of its model settings: the picker rows, an alias mapping, the
+// context window or the cache lifetime, which depends on who pays for them.
 func ClaudeModelValue(value ValueRecord) bool {
 	if value.Kind != KindJSON {
 		return false
 	}
 
 	if len(value.Path) == 1 {
-		return value.Path[0] == claudeModelPicker
+		return value.Path[0] == claudeModelPicker || value.Path[0] == claudeCacheSetting
 	}
 
-	return value.yields() || len(value.Path) == 2 && value.Path[0] == "env" &&
+	return value.claudeContext() || len(value.Path) == 2 && value.Path[0] == "env" &&
 		slices.ContainsFunc(ClaudeAliases, func(a ClaudeAlias) bool { return a.Variable == value.Path[1] })
 }
 
@@ -593,7 +593,7 @@ func (m *Manifest) personalClaudeContext(file string) (bool, error) {
 			return false, err
 		}
 
-		if record != nil && slices.ContainsFunc(record.Values, ValueRecord.yields) {
+		if record != nil && slices.ContainsFunc(record.Values, ValueRecord.claudeContext) {
 			return false, nil
 		}
 	}
@@ -605,7 +605,7 @@ func (m *Manifest) personalClaudeContext(file string) (bool, error) {
 // once the plan is applied.
 func (p *HarnessPlan) ManagesClaudeContext() bool {
 	for _, record := range p.records {
-		if slices.ContainsFunc(record.Values, ValueRecord.yields) {
+		if slices.ContainsFunc(record.Values, ValueRecord.claudeContext) {
 			return true
 		}
 	}
@@ -653,7 +653,12 @@ func planClaudeModels(in PlanInput, file string) ([]Item, error) {
 		return nil, err
 	}
 
-	items = append(items, window...)
+	cache, err := planClaudeCache(in, file)
+	if err != nil {
+		return nil, err
+	}
+
+	items = append(append(items, window...), cache...)
 
 	if in.Scope == ScopeProject || len(setup.Rows) == 0 {
 		return items, nil

@@ -362,6 +362,122 @@ export function modelWire(id: string, endpointTypes: readonly string[], ownedBy:
   return "openai-completions";
 }
 
+// Anthropic keeps a prompt cache for 5 minutes from the start of the last
+// request that used it. The extra minute is for one that has not gone yet:
+// asking for another lifetime then writes the whole conversation twice.
+const pauseMs = 6 * 60_000;
+/** A conversation of an agent's own under this many tokens costs more in a one-hour cache than a pause does. */
+export const agentCacheTokens = 100_000;
+
+/** One request of a conversation: when it began, and the conversation's size with its answer. */
+export type PastRequest = { readonly at: number; readonly tokens: number };
+
+/**
+ * Which conversations get Anthropic's one-hour prompt cache instead of its
+ * 5-minute one: those that paused. A pause has ended the 5-minute cache, so
+ * all of it is written again anyway. It stays for the rest of the session,
+ * because changing the lifetime of a live cache writes it all again.
+ */
+export class CacheLives {
+  private readonly sessions = new Map<string, { last: number; hour: boolean }>();
+
+  /**
+   * Counts a request of session's conversation that begins now, and reports
+   * whether it asks for an hour. history is what the session file holds: a
+   * resumed session continues from it. A conversation under atLeast tokens
+   * stays at 5 minutes.
+   */
+  hour(session: string, now: number, history: () => readonly PastRequest[], atLeast = 0): boolean {
+    let life = this.sessions.get(session);
+
+    if (life === undefined) {
+      life = { last: now, hour: false };
+      this.sessions.set(session, life);
+
+      let tokens = 0;
+
+      for (const [index, past] of history().entries()) {
+        life.hour ||= index > 0 && past.at - life.last > pauseMs && tokens >= atLeast;
+        life.last = past.at;
+        tokens = past.tokens;
+      }
+    }
+
+    life.hour ||= now - life.last > pauseMs && (atLeast === 0 || (history().at(-1)?.tokens ?? 0) >= atLeast);
+    life.last = now;
+
+    return life.hour;
+  }
+}
+
+/** The requests a session file holds, oldest first: one per answer. */
+export function pastRequests(branch: readonly unknown[]): PastRequest[] {
+  return branch.flatMap((entry) => {
+    if (!isRecord(entry) || !isRecord(entry.message) || entry.message.role !== "assistant") return [];
+
+    const { timestamp, usage } = entry.message;
+    if (typeof timestamp !== "number") return [];
+
+    const count = (value: unknown) => (typeof value === "number" ? value : 0);
+    const tokens = isRecord(usage) ? count(usage.input) + count(usage.cacheRead) + count(usage.cacheWrite) + count(usage.output) : 0;
+
+    return [{ at: timestamp, tokens }];
+  });
+}
+
+/**
+ * Whether a request carries the session's own system prompt: a turn of its
+ * conversation, or a side request that reads the same cache. Titles and other
+ * side requests have a prompt of their own and never touch that cache.
+ */
+export function inConversation(payload: Record<string, unknown>, systemPrompt: string): boolean {
+  const first = Array.isArray(payload.messages) ? (payload.messages as unknown[])[0] : undefined;
+  const system = payload.system ?? (isRecord(first) && (first.role === "system" || first.role === "developer") ? first.content : undefined);
+  const texts = Array.isArray(system) ? system.map((block) => (isRecord(block) ? block.text : undefined)) : [system];
+  const start = systemPrompt.trim().slice(0, 200);
+
+  return start !== "" && texts.some((text) => typeof text === "string" && text.includes(start));
+}
+
+/** Whether Claude answers for a model: by its name, or the Virtual Model that has only Claude models. */
+export function answeredByClaude(id: string): boolean {
+  return /claude/i.test(id) || claudeThinking(id) !== undefined || id === "hep/virtual/anthropic-coding";
+}
+
+/**
+ * The request asking for a one-hour prompt cache; undefined when it already
+ * names a lifetime or has nothing to cache. On Anthropic Messages every cache
+ * marker gets it, since an hour may not follow 5 minutes. Chat Completions has
+ * no markers: the Gateway turns its longest retention into an hour.
+ */
+export function withHourCache(wire: string, payload: Record<string, unknown>): Record<string, unknown> | undefined {
+  if (wire !== "anthropic-messages") {
+    return "prompt_cache_retention" in payload ? undefined : { ...payload, prompt_cache_retention: "24h" };
+  }
+
+  const lifetimes: unknown[] = [];
+  const raise = <T>(value: T): T => {
+    if (!isRecord(value) || !isRecord(value.cache_control)) return value;
+
+    lifetimes.push(value.cache_control.ttl);
+
+    return { ...value, cache_control: { ...value.cache_control, ttl: "1h" } };
+  };
+  const each = (value: unknown): unknown => (Array.isArray(value) ? value.map((block: unknown) => raise(block)) : value);
+
+  const raised: Record<string, unknown> = raise(payload);
+  const out = {
+    ...raised,
+    ...("system" in payload ? { system: each(payload.system) } : {}),
+    ...("tools" in payload ? { tools: each(payload.tools) } : {}),
+    messages: Array.isArray(payload.messages)
+      ? payload.messages.map((message: unknown) => (isRecord(message) ? { ...message, content: each(message.content) } : message))
+      : payload.messages,
+  };
+
+  return lifetimes.length > 0 && lifetimes.every((ttl) => ttl === undefined) ? out : undefined;
+}
+
 /**
  * How a Claude model thinks, by the family and version in its ID (undefined
  * for any other model): opus45 takes a budget with an effort; the other

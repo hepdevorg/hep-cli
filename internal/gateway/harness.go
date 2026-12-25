@@ -123,6 +123,9 @@ type PlanInput struct {
 	// ClaudeContextSet: the person's user settings or the project's shared ones
 	// set Claude Code's context window, which a project install must not outrank.
 	ClaudeContextSet bool
+	// ClaudeCacheHour: the person agreed to Claude Code's one-hour prompt cache,
+	// now or in the install before.
+	ClaudeCacheHour bool
 	// Warn receives what the person should know about the plan (nil: dropped).
 	Warn func(text string)
 }

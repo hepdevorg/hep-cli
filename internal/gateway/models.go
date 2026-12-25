@@ -26,6 +26,8 @@ type Model struct {
 	EndpointTypes   []string
 	ReasoningLevels []string
 	DefaultLevel    string
+	// PaidBy is who pays for the model, in the gateway's words ("hepos credits").
+	PaidBy string
 }
 
 // listedModel is the subset of a /v1/models entry hep reads. Slug entries
@@ -38,6 +40,7 @@ type listedModel struct {
 	OwnedBy         string   `json:"owned_by"`
 	DisplayName     string   `json:"display_name"`
 	DefaultLevel    string   `json:"default_reasoning_level"`
+	Description     string   `json:"description"`
 	Members         []string `json:"members"`
 	Protocols       []string `json:"protocols"`
 	EndpointTypes   []string `json:"supported_endpoint_types"`
@@ -191,6 +194,7 @@ func harnessView(entries []listedModel) ([]Model, []string) {
 					model.EndpointTypes = row.EndpointTypes
 					model.ReasoningLevels = row.ReasoningLevels
 					model.DefaultLevel = row.DefaultLevel
+					model.PaidBy = row.Description
 				}
 			}
 
@@ -204,7 +208,7 @@ func harnessView(entries []listedModel) ([]Model, []string) {
 			models = append(models, Model{
 				ID: entry.ID, Name: name, OwnedBy: entry.OwnedBy, ContextLength: entry.ContextLength,
 				EndpointTypes:   entry.EndpointTypes,
-				ReasoningLevels: entry.ReasoningLevels, DefaultLevel: entry.DefaultLevel,
+				ReasoningLevels: entry.ReasoningLevels, DefaultLevel: entry.DefaultLevel, PaidBy: entry.Description,
 			})
 		}
 	}

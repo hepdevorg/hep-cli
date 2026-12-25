@@ -1,0 +1,110 @@
+package gateway
+
+import (
+	"slices"
+
+	"github.com/hepdevorg/hep-cli/internal/edit"
+)
+
+const (
+	// claudeCacheSetting is how long Claude Code keeps the main conversation in
+	// Anthropic's prompt cache. Through a gateway it takes 5 minutes, where a
+	// direct Claude sign-in gives an hour (Claude Code 2.1.242 and later).
+	claudeCacheSetting = "promptCacheTtl"
+	claudeCacheHour    = "1h"
+	// claudePlanPayer is how the gateway's harness listing names a person's own
+	// Claude plan (hepg sourceDescription). Other words never get the hour.
+	claudePlanPayer = "Your Claude subscription"
+)
+
+// claudeCacheVariables also choose the lifetime, over the setting or beside it.
+var claudeCacheVariables = []string{
+	"CLAUDE_CODE_PROMPT_CACHE_TTL", "ENABLE_PROMPT_CACHING_1H", "FORCE_PROMPT_CACHING_5M",
+}
+
+// ClaudePlanPays reports whether the person's own Claude plan pays for every
+// listed Claude model: a one-hour cache write costs more, so with another payer
+// hep leaves the lifetime alone.
+func ClaudePlanPays(models []Model) bool {
+	pays := false
+
+	for _, model := range models {
+		if _, claude := parseClaude(model.ID); !claude {
+			continue
+		}
+
+		if model.PaidBy != claudePlanPayer {
+			return false
+		}
+
+		pays = true
+	}
+
+	return pays
+}
+
+// ClaudeCacheUnset reports whether nothing chooses a cache lifetime for Claude
+// Code yet: neither hep, nor the person in their user settings or environment.
+func (s *Service) ClaudeCacheUnset() (bool, error) {
+	home, err := s.Source.Home()
+	if err != nil {
+		return false, err
+	}
+
+	file, err := ClaudeUserSettings(s.Source, home)
+	if err != nil {
+		return false, err
+	}
+
+	content, _, _, err := readFile(file)
+	if err != nil {
+		return false, err
+	}
+
+	_, found, err := edit.JSONGet(content, claudeCacheSetting)
+	if err != nil {
+		return false, layoutError(file, err)
+	}
+
+	for _, name := range claudeCacheVariables {
+		if found || s.Source.Get(name) != "" {
+			return false, nil
+		}
+
+		if _, found, err = claudeEnv(file, name); err != nil {
+			return false, err
+		}
+	}
+
+	return !found, nil
+}
+
+// planClaudeCache is the one-hour cache the person agreed to, for as long as
+// their own Claude plan pays. A value they set themselves stays theirs.
+func planClaudeCache(in PlanInput, file string) ([]Item, error) {
+	if !in.ClaudeCacheHour || in.Scope == ScopeProject || !ClaudePlanPays(in.Models) {
+		return nil, nil
+	}
+
+	value, err := item(file, KindJSON, claudeCacheHour, claudeCacheSetting)
+	value.Yields = true
+
+	return []Item{value}, err
+}
+
+// managesClaudeCache reports whether install wrote the cache lifetime.
+func managesClaudeCache(install *Install) bool {
+	if install == nil {
+		return false
+	}
+
+	for _, record := range install.Files {
+		if slices.ContainsFunc(record.Values, func(v ValueRecord) bool {
+			return v.Kind == KindJSON && slices.Equal(v.Path, []string{claudeCacheSetting})
+		}) {
+			return true
+		}
+	}
+
+	return false
+}

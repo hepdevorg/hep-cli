@@ -54,7 +54,12 @@ func (it Item) record() ValueRecord {
 // yields reports whether a person's change of the value makes it theirs: hep
 // then neither overwrites, restores nor reports it.
 func (v ValueRecord) yields() bool {
-	return v.Yields || v.Kind == KindJSON && slices.Equal(v.Path, []string{"env", claudeContextVariable})
+	return v.Yields || v.claudeContext()
+}
+
+// claudeContext reports whether v is Claude Code's context window.
+func (v ValueRecord) claudeContext() bool {
+	return v.Kind == KindJSON && slices.Equal(v.Path, []string{"env", claudeContextVariable})
 }
 
 // getValue reads the canonical form of the value r names in src.
