@@ -214,19 +214,26 @@ func movedMarketplace(settings string, value ValueRecord, content []byte) bool {
 		return false
 	}
 
-	wrote, err := sonic.ConfigStd.Marshal(claudeMarketplaceValue(
-		map[string]any{"source": "github", "repo": ClaudeMarketplaceRepo}))
-	if err != nil {
-		return false
-	}
-
-	if wrote, err = canonical(value, wrote); err != nil || digest(wrote) == value.Hash {
-		return false
-	}
-
 	known, err := knownMarketplace(settings)
 	if err != nil || (!currentRepo(known) && !formerMarketplace(known)) {
 		return false
+	}
+
+	// What hep writes, for the marketplace Claude Code adds and for the one it has.
+	var wrote []byte
+
+	for _, source := range []map[string]any{known, {"source": "github", "repo": ClaudeMarketplaceRepo}} {
+		if !currentRepo(source) {
+			continue
+		}
+
+		if wrote, err = sonic.ConfigStd.Marshal(claudeMarketplaceValue(source)); err != nil {
+			return false
+		}
+
+		if wrote, err = canonical(value, wrote); err != nil || digest(wrote) == value.Hash {
+			return false
+		}
 	}
 
 	current, found, err := getValue(value, content)

@@ -181,3 +181,125 @@ func TestFailureLineIsNoStackTrace(t *testing.T) {
 		}
 	}
 }
+
+// hepForms are hepos marketplaces from hep's own repository as Claude Code 2.1.358
+// records them for the ways to add one.
+var hepForms = map[string]string{
+	"a URL":    `{"source":{"source":"git","url":"https://github.com/hepdevorg/hep-plugins.git"}}`,
+	"a branch": `{"source":{"ref":"main","repo":"hepdevorg/hep-plugins","source":"github"}}`,
+	"sparse": `{"source":{"repo":"hepdevorg/hep-plugins","source":"github",` +
+		`"sparsePaths":[".claude-plugin","plugins"]}}`,
+}
+
+// claudeRefusesAdd is Claude Code with a hepos marketplace in another form: it adds
+// no other, and neither installs nor updates while the settings' entry names
+// another source.
+func (f *fixture) claudeRefusesAdd(form string) {
+	f.onHarness = func(_ string, args []string) error {
+		if strings.Contains(strings.Join(args, " "), "marketplace add") {
+			return errors.New("already added from another source")
+		}
+
+		if entry := f.marketplace(); entry != "null" && entry != form {
+			return errors.New("its source doesn't match")
+		}
+
+		return nil
+	}
+}
+
+// breakEntry is an earlier hep's install: hep's short form in the settings, for a
+// marketplace Claude Code has in another.
+func (f *fixture) breakEntry() {
+	f.t.Helper()
+
+	known := f.read(claudeKnownFile)
+	f.remove(claudeKnownFile)
+	f.mustRun("", "install", "--yes", "--harness", "claude-code")
+	f.write(claudeKnownFile, known)
+
+	if f.marketplace() != movedAuto {
+		f.t.Fatalf("the entry is %s", f.marketplace())
+	}
+}
+
+// TestClaudeKeepsMarketplaceForm: hep adds no marketplace where Claude Code has one
+// from hep's repository, writes the source it has it from, also over the entry of an
+// earlier hep, updates the plugin, and an uninstall brings the person's entry back.
+func TestClaudeKeepsMarketplaceForm(t *testing.T) {
+	t.Parallel()
+
+	const current = `"hep-qa@hepos":[{"scope":"user","version":"0.12.1"}]`
+
+	for name, form := range hepForms {
+		for state, plugins := range map[string]string{"missing": "", "outdated": oldQA, "current": current} {
+			for _, broken := range []bool{false, true} {
+				if broken && plugins == "" {
+					continue
+				}
+
+				t.Run(name+"/"+state, func(t *testing.T) {
+					t.Parallel()
+
+					f := newFixture(t)
+					f.login()
+					f.ownClaude(form, current)
+
+					if broken {
+						f.breakEntry()
+
+						if status := f.mustRun("", "status"); !strings.Contains(status, "not loaded") {
+							t.Errorf("broken status:\n%s", status)
+						}
+					}
+
+					f.write(".claude/plugins/installed_plugins.json", `{"version":2,"plugins":{`+plugins+"}}\n")
+
+					f.claudeRefusesAdd(form)
+
+					*f.ran = nil
+					want := strings.Replace(form, `{"source"`, `{"autoUpdate":true,"source"`, 1)
+
+					if dry := f.mustRun(
+						"",
+						"install",
+						"--yes",
+						"--harness",
+						"claude-code",
+						"--dry-run",
+					); strings.Contains(
+						dry,
+						"marketplace add",
+					) {
+						t.Errorf("a dry run:\n%s", dry)
+					}
+
+					first := f.mustRun("", "install", "--yes", "--harness", "claude-code")
+					ran := strings.Join(*f.ran, "\n")
+
+					if f.marketplace() != want || strings.Contains(ran, "marketplace add") ||
+						(state != "current" && ran == "") || (state == "current" && broken && ran != "") || strings.Contains(first, "up to date") {
+						t.Errorf("broken %v: hep ran %q, wrote %s and says:\n%s", broken, ran, f.marketplace(), first)
+					}
+
+					*f.ran = nil
+
+					if again := f.mustRun("", "install", "--yes", "--harness", "claude-code"); len(*f.ran) != 0 ||
+						!strings.Contains(again, "already up to date") {
+						t.Errorf("broken %v: again hep ran %q and says:\n%s", broken, *f.ran, again)
+					}
+
+					if status := f.mustRun("", "status"); strings.Contains(status, "not loaded") {
+						t.Errorf("status:\n%s", status)
+					}
+
+					f.mustRun("", "uninstall", "--yes", "--harness", "claude-code")
+
+					if f.marketplace() != form {
+						t.Errorf("broken %v: uninstall left %s", broken, f.marketplace())
+					}
+				})
+			}
+		}
+	}
+}

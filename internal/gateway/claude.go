@@ -3,6 +3,7 @@ package gateway
 import (
 	"fmt"
 	"path/filepath"
+	"reflect"
 	"slices"
 	"strconv"
 	"strings"
@@ -91,6 +92,14 @@ func (r ClaudeRegistration) Former() bool {
 // Own reports whether the hepos marketplace is the person's own: from another
 // source (a fork, a local checkout), or kept at a tag or a commit.
 func (r ClaudeRegistration) Own() bool { return ownClaudeMarketplace(r.declared, r.known) }
+
+// Mismatched reports whether the settings' entry names another source than Claude
+// Code added the marketplace from, in any form: it then loads no plugin of it,
+// except from a local directory.
+func (r ClaudeRegistration) Mismatched() bool {
+	return r.declared != nil && r.known != nil && r.known["source"] != "directory" &&
+		!reflect.DeepEqual(r.declared, r.known)
+}
 
 // ReadClaudeRegistration reads Claude Code's user settings and its records
 // of added marketplaces and installed plugins (plugins/known_marketplaces.json,
@@ -674,8 +683,9 @@ func planClaudeModels(in PlanInput, file string) ([]Item, error) {
 // planClaudePlugin registers the hepos marketplace (updated automatically)
 // and enables the environment's plugin in Claude Code's user settings. While
 // Claude Code still has the marketplace from its former repository, the
-// entry has to name that one, or Claude Code stops loading the plugin. For the
-// same reason hep writes neither where the marketplace is the person's own.
+// entry has to name that one, or Claude Code stops loading the plugin; so it does
+// in whichever form Claude Code has ClaudeMarketplaceRepo (a URL, a branch). For
+// the same reason hep writes neither where the marketplace is the person's own.
 func planClaudePlugin(in PlanInput, file string) ([]Item, error) {
 	source := map[string]any{"source": "github", "repo": ClaudeMarketplaceRepo}
 
@@ -692,7 +702,7 @@ func planClaudePlugin(in PlanInput, file string) ([]Item, error) {
 	switch {
 	case ownClaudeMarketplace(declared, known):
 		return nil, nil
-	case in.KeepClaudeMarketplace && formerMarketplace(known):
+	case currentRepo(known) || in.KeepClaudeMarketplace && formerMarketplace(known):
 		source = known
 	}
 

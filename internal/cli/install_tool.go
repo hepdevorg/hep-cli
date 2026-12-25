@@ -1232,7 +1232,7 @@ func (s *setup) printChanges(tools []*tool) {
 
 		commands := t.plugin.InstallCommands()
 		if t.ID == claudeCode && !t.had.Outdated {
-			commands = claudePluginCommands(s.profile)
+			commands = claudePluginCommands(t)
 		}
 
 		for _, command := range commands {
