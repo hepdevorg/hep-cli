@@ -452,7 +452,7 @@ export function answeredByClaude(id: string): boolean {
  */
 export function withHourCache(wire: string, payload: Record<string, unknown>): Record<string, unknown> | undefined {
   if (wire !== "anthropic-messages") {
-    return "prompt_cache_retention" in payload ? undefined : { ...payload, prompt_cache_retention: "24h" };
+    return payload.prompt_cache_retention === undefined ? { ...payload, prompt_cache_retention: "24h" } : undefined;
   }
 
   const lifetimes: unknown[] = [];

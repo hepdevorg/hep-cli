@@ -175,6 +175,16 @@ for (const harness of ["omp", "pi"] as const) {
     assert.deepEqual(await send(main, chat(), { id: "hep/virtual/anthropic-coding" }), chatHour());
   });
 
+  void test(`${harness}: a request with an empty retention, as Pi builds it, names no lifetime`, async (t) => {
+    const { session, send, wait } = host(t, harness);
+    const main = session();
+    const empty = { ...chat(), prompt_cache_retention: undefined };
+
+    await send(main, empty);
+    wait(10 * minute);
+    assert.deepEqual(await send(main, empty), chatHour());
+  });
+
   void test(`${harness}: a lifetime the request already names stays`, async (t) => {
     const { session, send, wait } = host(t, harness);
     const main = session();
