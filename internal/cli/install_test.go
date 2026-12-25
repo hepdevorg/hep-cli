@@ -225,13 +225,6 @@ func TestInstallSetsUpEveryTool(t *testing.T) {
 		t.Errorf("uninstall reports %+v", report.Harnesses)
 	}
 
-	// Grok itself leaves the name of a plugin it removed.
-	if got := strings.TrimSpace(f.read(grokFile)); got != "[plugins]\nenabled = ['hep-qa']" {
-		t.Errorf("left in Grok's configuration: %q", got)
-	}
-
-	f.remove(".grok")
-
 	assertSame(t, before, withoutManifest(f.snapshot()), "uninstall")
 }
 
@@ -1142,5 +1135,24 @@ func TestStatusJSONIsOneDocument(t *testing.T) {
 	text, _, code := f.run("", "status")
 	if code != 0 || !strings.Contains(text, "omp") {
 		t.Fatalf("status = %d, %q", code, text)
+	}
+}
+
+// TestInstallSignInList: the tools left to sign in to read as a list, however many
+// omp profiles there are, and the commands stand in one column.
+func TestInstallSignInList(t *testing.T) {
+	t.Parallel()
+
+	f := newFixture(t)
+	f.write(".omp/profiles/work/agent/config.yml", "")
+
+	install := []string{"install", "--yes", "--harness", "omp,pi,opencode", "--omp-profile", "all"}
+
+	const want = "ign in once inside:\n  omp, omp - work and Pi  /login\n  OpenCode                /connect\n"
+
+	for _, run := range []string{"first", "second"} {
+		if stdout := f.mustRun("", install...); !strings.Contains(stdout, want) {
+			t.Errorf("%s install:\n%s\nwant %s", run, stdout, want)
+		}
 	}
 }

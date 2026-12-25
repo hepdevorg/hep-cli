@@ -356,7 +356,7 @@ func logoutCommand(env *Env) *cobra.Command {
 
 			if len(users) > 0 {
 				fmt.Fprintf(run.out(), "%s will ask for a sign-in until you run `hep login --env %s`.\n",
-					strings.Join(users, " and "), run.profile.Name)
+					andList(users), run.profile.Name)
 			}
 
 			return nil

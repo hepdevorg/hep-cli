@@ -51,7 +51,7 @@ func (env *Env) printOverview(cmd *cobra.Command, report *overviewReport) error 
 	section(st.Label("💰", "Spending"), report.Spending.State, report.Spending.URL,
 		report.Spending.text(report.CheckedAt, st)...)
 
-	if left := leftSummary(report.Spending.Limits, st); len(left) > 0 {
+	if left := leftSummary(report.Spending.Limits, st, report.CheckedAt); len(left) > 0 {
 		writeOverviewSection(&b, st.Label("⏳", "Left"), [][]string{left}, "",
 			style.Width(st.Label("💰", overviewIndent)))
 	}
@@ -449,6 +449,16 @@ func counted(count int64, one, many string) string {
 	}
 
 	return grouped(count) + " " + many
+}
+
+// andList is names as a sentence lists them: "a", "a and b", "a, b and c".
+func andList(names []string) string {
+	last := len(names) - 1
+	if last < 1 {
+		return strings.Join(names, "")
+	}
+
+	return strings.Join(names[:last], ", ") + " and " + names[last]
 }
 
 // atLeast is count, with a + when there may be more.

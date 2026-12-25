@@ -578,7 +578,7 @@ func (s *setup) confirmSetUp(ctx context.Context, tools []*tool, named, rules bo
 	case len(own) == len(tools):
 		gets = "Each tool gets hepos's tools (hepm) and skills, and keeps its own models."
 	case len(own) > 0:
-		gets += " " + strings.Join(own, " and ") + " keep their own models."
+		gets += " " + andList(own) + " keep their own models."
 	}
 
 	if slices.ContainsFunc(tools, (*tool).pending) {

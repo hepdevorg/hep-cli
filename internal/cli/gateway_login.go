@@ -476,7 +476,7 @@ func (r *gatewayRun) printLogout(report *logoutReport) {
 	case "signed_out":
 		fmt.Fprintf(w, "Signed hep out of %s.\n", r.env.styleOf(w).Named(heposName(r.profile)))
 	case "kept":
-		fmt.Fprintf(w, "Kept hep's sign-in: %s still use it.\n", strings.Join(report.KeptFor, " and "))
+		fmt.Fprintf(w, "Kept hep's sign-in: %s still use it.\n", andList(report.KeptFor))
 	case "revoke_failed":
 		fmt.Fprintf(w, "The issuer did not confirm hep's sign-out; hep kept its sign-in. Run `hep logout "+
 			"--env %s` later.\n", r.profile.Name)

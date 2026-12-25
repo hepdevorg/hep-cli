@@ -1313,9 +1313,15 @@ func (s *setup) signInSteps(tools []*tool) []string {
 
 	var steps []string
 
+	// The commands stand in one column, after the longest list.
+	width := len("Claude Code")
+	for _, command := range commands {
+		width = max(width, style.Width(andList(names[command])))
+	}
+
 	for _, command := range commands {
 		if len(names[command]) > 0 {
-			steps = append(steps, fmt.Sprintf("  %-12s %s", strings.Join(names[command], " and "), command))
+			steps = append(steps, "  "+pad(andList(names[command]), width)+"  "+command)
 		}
 	}
 
@@ -1341,7 +1347,7 @@ func (s *setup) noteSignIn(tools []*tool) {
 		verb = " signs in"
 	}
 
-	fmt.Fprintln(s.errOut(), "hep: "+strings.Join(names, " and ")+verb+" to hepos through hep; run `hep login "+
+	fmt.Fprintln(s.errOut(), "hep: "+andList(names)+verb+" to hepos through hep; run `hep login "+
 		"--env "+s.profile.Name+"`")
 
 	for _, t := range tools {
