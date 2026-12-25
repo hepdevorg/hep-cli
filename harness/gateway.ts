@@ -403,11 +403,12 @@ export class CacheLives {
       for (const [index, past] of history().entries()) {
         life.hour ||= index > 0 && past.at - life.last > pauseMs && tokens >= atLeast;
         life.last = past.at;
-        tokens = past.tokens;
+        // A failed answer names no size.
+        tokens = past.tokens || tokens;
       }
     }
 
-    life.hour ||= now - life.last > pauseMs && (atLeast === 0 || (history().at(-1)?.tokens ?? 0) >= atLeast);
+    life.hour ||= now - life.last > pauseMs && (atLeast === 0 || (history().findLast(({ tokens }) => tokens > 0)?.tokens ?? 0) >= atLeast);
     life.last = now;
 
     return life.hour;

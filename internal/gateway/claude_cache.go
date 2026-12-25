@@ -14,8 +14,11 @@ const (
 	claudeCacheHour    = "1h"
 )
 
-// claudePlan is the person's own Claude plan (hepg's hepCredential).
-var claudePlan = Credential{Provider: "anthropic", Billing: "provider_subscription"}
+// claudePlan reports whether c is one Claude plan of the person's own. Their
+// other connections, an OpenRouter key too, are billed as a subscription.
+func (c Credential) claudePlan() bool {
+	return c.Provider == "anthropic" && c.Billing == "provider_subscription" && c.ConnectionID != ""
+}
 
 // claudeCacheVariables also choose the lifetime, over the setting or beside it.
 var claudeCacheVariables = []string{
@@ -33,7 +36,7 @@ func ClaudePlanPays(models []Model) bool {
 			continue
 		}
 
-		if model.Credential != claudePlan {
+		if !model.Credential.claudePlan() {
 			return false
 		}
 

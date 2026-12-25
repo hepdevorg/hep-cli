@@ -30,10 +30,12 @@ type Model struct {
 	Credential Credential
 }
 
-// Credential is a listed model's provider and who pays it.
+// Credential is a listed model's provider and who pays it. With several
+// connections it is the first one's, and ConnectionID is "".
 type Credential struct {
-	Provider string `json:"provider"`
-	Billing  string `json:"billing"`
+	Provider     string `json:"provider"`
+	ConnectionID string `json:"connection_id"`
+	Billing      string `json:"billing"`
 }
 
 // listedModel is the subset of a /v1/models entry hep reads. Slug entries

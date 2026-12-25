@@ -99,7 +99,7 @@ async function host(t: TestContext, harness: "omp" | "pi", settings: Record<stri
     return current as Payload;
   };
   const answered = (to: Session, tokens = 20_000) => {
-    to.branch.push({ type: "message", message: { role: "assistant", timestamp: Date.now(), usage: { input: 2, cacheRead: tokens } } });
+    to.branch.push({ type: "message", message: { role: "assistant", timestamp: Date.now(), usage: { input: tokens, cacheRead: 0 } } });
   };
   const wait = (ms: number) => {
     t.mock.timers.tick(ms);
@@ -175,6 +175,19 @@ for (const harness of ["omp", "pi"] as const) {
     answered(soon);
     wait(minute);
     assert.deepEqual(await send(soon, chat()), chat(), "resumed within 5 minutes");
+  });
+
+  void test(`${harness}: a clock set back is no pause, and does not hide the next one`, async (t) => {
+    const { session, send, wait } = await host(t, harness);
+    const main = session();
+
+    await send(main, chat());
+    t.mock.timers.setTime(Date.now() - 120 * minute);
+    assert.deepEqual(await send(main, chat()), chat(), "just after it was set back");
+    wait(10 * minute);
+    assert.deepEqual(await send(main, chat()), chatHour(), "the next pause");
+    t.mock.timers.setTime(Date.now() - 120 * minute);
+    assert.deepEqual(await send(main, chat()), chatHour(), "the hour stays");
   });
 
   void test(`${harness}: side requests count only when they read the conversation`, async (t) => {
@@ -258,6 +271,15 @@ void test("omp: an agent stays at 5 minutes until its own context is long", asyn
   answered(agent, 100_000);
   wait(10 * minute);
   assert.deepEqual(await send(agent, chat()), chatHour());
+
+  const failed = session("failed", { kind: "sub", name: "task" });
+
+  await send(failed, chat());
+  answered(failed, 150_000);
+  answered(failed, 0);
+  wait(10 * minute);
+  assert.deepEqual(await send(failed, chat()), chatHour(), "a failed answer does not hide its size");
+  assert.deepEqual(await send({ ...failed, id: "failed, resumed" }, chat()), chatHour());
 
   const revived = session("revived", { kind: "sub", name: "task" });
 
