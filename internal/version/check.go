@@ -13,11 +13,13 @@ import (
 	"golang.org/x/mod/semver"
 )
 
-// LatestURL answers with a redirect to the newest hep release's tag page,
-// tagPath followed by the tag, on the same host.
+// LatestURL and PluginsLatestURL answer with a redirect to the newest release's
+// tag page, on the same host: hep's, and the hepos plugin's, whose tags start
+// with pluginTag.
 const (
-	LatestURL = "https://github.com/hepdevorg/hep-cli/releases/latest"
-	tagPath   = "/hepdevorg/hep-cli/releases/tag/"
+	LatestURL        = "https://github.com/hepdevorg/hep-cli/releases/latest"
+	PluginsLatestURL = "https://github.com/hepdevorg/hep-plugins/releases/latest"
+	pluginTag        = "hep--"
 )
 
 // CheckTimeout bounds one release check, the request included.
@@ -30,7 +32,7 @@ const (
 		"https://github.com/hepdevorg/hep-cli/releases/latest/download/install.sh -o install.sh && sh install.sh"
 )
 
-// Releases reports the tag of the newest published hep release.
+// Releases reports the version (vX.Y.Z) of the newest published release.
 type Releases interface {
 	Latest(ctx context.Context) (string, error)
 }
@@ -40,7 +42,10 @@ type Releases interface {
 // rate limit.
 type GitHub struct {
 	HTTP *http.Client
-	URL  string
+	// URL is the repository's releases/latest page.
+	URL string
+	// Prefix is what its tags have before the version.
+	Prefix string
 }
 
 // NewGitHub is the GitHub release source of hep, bounded by CheckTimeout and
@@ -55,7 +60,15 @@ func NewGitHub() GitHub {
 	}
 }
 
-// Latest returns the tag the releases/latest redirect names.
+// NewPlugins is NewGitHub for the releases of the hepos plugin.
+func NewPlugins() GitHub {
+	source := NewGitHub()
+	source.URL, source.Prefix = PluginsLatestURL, pluginTag
+
+	return source
+}
+
+// Latest returns the version the releases/latest redirect names.
 func (g GitHub) Latest(ctx context.Context) (string, error) {
 	req, err := http.NewRequestWithContext(ctx, http.MethodHead, g.URL, http.NoBody)
 	if err != nil {
@@ -82,7 +95,7 @@ func (g GitHub) Latest(ctx context.Context) (string, error) {
 		return "", noTag
 	}
 
-	tag, ok := strings.CutPrefix(location.Path, tagPath)
+	tag, ok := strings.CutPrefix(location.Path, strings.TrimSuffix(req.URL.Path, "latest")+"tag/"+g.Prefix)
 	if !ok || location.Host != req.URL.Host || location.RawQuery != "" || !semver.IsValid(tag) {
 		return "", noTag
 	}

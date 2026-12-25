@@ -129,5 +129,10 @@ With `--json` it adds three fields to `hep version --json`:
 {"version":"v0.1.3","go":"go1.26.0","platform":"darwin/arm64","latest":"v0.1.4","update_available":true,"upgrade_command":"brew upgrade hepdevorg/hep/hep"}
 ```
 
+`hep install` asks for the newest release of the hepos plugin on
+[hep-plugins Releases](https://github.com/hepdevorg/hep-plugins/releases/latest) once in every run, for up to 3 seconds too, and
+remembers it in `plugin-release-check.json` beside that file. A lookup that fails leaves what is there. `hep status` asks
+nobody and uses what is remembered; `--no-plugin` needs neither.
+
 When the release cannot be found (offline, GitHub unreachable), `latest` is `null`,
 `update_available` is `false`, and the command still exits 0.
