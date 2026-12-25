@@ -1,0 +1,131 @@
+package cli_test
+
+import (
+	"strings"
+	"testing"
+
+	"github.com/bytedance/sonic"
+
+	"github.com/hepdevorg/hep-cli/internal/credentials"
+	"github.com/hepdevorg/hep-cli/internal/exit"
+)
+
+const keepsKey = "hep still keeps your workspace key for "
+
+// TestUninstallSaysTheKeyStays: an uninstall keeps the key of the tools, says so
+// before it asks and at the end once no tool uses it, and the command it names
+// deletes it with nothing installed any more.
+func TestUninstallSaysTheKeyStays(t *testing.T) {
+	t.Parallel()
+
+	const line = keepsKey + "hepos Gateway; `hep uninstall --logout --env qa` deletes it and signs hep out.\n"
+
+	f := newFixture(t)
+	install := []string{"install", "--auth", "key", "--yes", "--harness", "omp,pi"}
+	f.mustRun(testKey, append(install, "--key-stdin")...)
+
+	if out := f.mustRun("", "uninstall", "--yes", "--harness", "pi"); strings.Contains(out, keepsKey) {
+		t.Errorf("omp still uses the key:\n%s", out)
+	}
+
+	if out := f.mustRun("", "uninstall", "--yes", "--dry-run"); !strings.Contains(out, line) {
+		t.Errorf("dry run:\n%s", out)
+	}
+
+	f.confirmAfter(func() {})
+
+	stdout, stderr, code := f.run("", "uninstall", "--harness", "omp")
+	if before, _, asked := strings.Cut(stderr, "Continue?"); code != 0 || !asked || !strings.Contains(before, line) ||
+		strings.Count(stdout, line) != 1 {
+		t.Errorf("uninstall = %d, %q:\n%s", code, stderr, stdout)
+	}
+
+	f.noTerminal()
+
+	// A later install needs no key again.
+	f.mustRun("", install...)
+
+	var report struct {
+		Kept []struct {
+			Product    string `json:"product"`
+			RemoveWith string `json:"remove_with"`
+		} `json:"keys_kept"`
+	}
+
+	out := f.mustRun("", "uninstall", "--yes", "--json")
+	if err := sonic.UnmarshalString(out, &report); err != nil || len(report.Kept) != 1 ||
+		report.Kept[0].Product != "gateway" || report.Kept[0].RemoveWith != "hep uninstall --logout --env qa" {
+		t.Errorf("--json = %s", out)
+	}
+
+	if f.storedKey() != testKey {
+		t.Fatal("a plain uninstall deleted the key")
+	}
+
+	if out = f.mustRun("", "uninstall", "--yes", "--logout"); f.keyStored() ||
+		!strings.Contains(out, "Deleted the stored key.") || strings.Contains(out, keepsKey) {
+		t.Errorf("--logout with nothing installed:\n%s", out)
+	}
+
+	if out = f.mustRun("", "uninstall", "--yes"); strings.Contains(out, keepsKey) {
+		t.Errorf("without a key:\n%s", out)
+	}
+}
+
+// TestUninstallKeyBesideOtherTools: while other tools keep hepos, hep names the
+// command that deletes the key alone, which refuses as long as a tool uses it.
+func TestUninstallKeyBesideOtherTools(t *testing.T) {
+	t.Parallel()
+
+	remove := []string{"key", "remove", "gateway"}
+
+	f := newFixture(t)
+	f.login()
+	f.mustRun("", "install", "--yes", "--harness", "claude-code")
+	f.mustRun(testKey, "install", "--auth", "key", "--key-stdin", "--yes", "--harness", "omp")
+
+	if _, stderr, code := f.run("", remove...); code != int(exit.Blocked) || !strings.Contains(stderr, "still use") ||
+		f.storedKey() != testKey {
+		t.Errorf("removing a used key = %d, %q", code, stderr)
+	}
+
+	if out := f.mustRun("", "uninstall", "--yes", "--harness", "omp"); !strings.Contains(out,
+		keepsKey+"hepos Gateway; `hep key remove gateway --env qa` deletes it.\n") {
+		t.Errorf("uninstall of omp alone:\n%s", out)
+	}
+
+	for _, want := range []string{"Deleted the stored hepos Gateway key", "No stored hepos Gateway key"} {
+		if out := f.mustRun("", remove...); !strings.Contains(out, want) {
+			t.Errorf("%q: %s", want, out)
+		}
+	}
+
+	if f.session() == "" || !strings.Contains(f.read(claudeSettings), "apiKeyHelper") {
+		t.Error("the key took the sign-in or Claude Code along")
+	}
+
+	if _, stderr, code := f.run(testKey, "key", "store", "gateway", "--key-stdin"); code != int(exit.Usage) {
+		t.Errorf("key store gateway = %d, %q", code, stderr)
+	}
+}
+
+// TestUninstallRegistryKeyStays: the key given to hep skills or hep subagent is
+// named too.
+func TestUninstallRegistryKeyStays(t *testing.T) {
+	t.Parallel()
+
+	f, _ := newRegistryFixture(t)
+	f.mustRun(testKey, "skills", "add", "pdf", "--harness", "codex", "--auth", "key", "--key-stdin", "--yes")
+
+	out := f.mustRun("", "uninstall", "--yes")
+	if !strings.Contains(out, keepsKey+"hepos Registry; `hep uninstall --logout --env qa` deletes it") ||
+		f.ring.secrets[credentials.Service+"/registry-qa.hep.dev"] != testKey {
+		t.Errorf("uninstall:\n%s", out)
+	}
+
+	f.mustRun("", "uninstall", "--yes", "--logout")
+
+	if f.keyStored() {
+		t.Error("--logout kept the Registry's key")
+	}
+}

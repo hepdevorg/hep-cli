@@ -85,7 +85,8 @@ workspace explicitly. There is no automatic fallback.
 
 `hep key store todo|approvals|publish|brain|hepm` reads a scoped workspace key at a no-echo prompt or from
 piped stdin with `--key-stdin`. The key is used by that product's commands that accept a key,
-unless their API key environment variable is set; `hepm` is for [`hep mcp serve --auth key`](mcp.md). `hep key remove` deletes only the local copy.
+unless their API key environment variable is set; `hepm` is for [`hep mcp serve --auth key`](mcp.md). `hep key remove` deletes only the local copy;
+it also takes `gateway` and `registry`, the keys of `hep install --auth key` and `hep skills`, once no tool uses them.
 To invalidate the key itself, revoke it in Accounts. Human login and logout do not change keys.
 
 ## hep overview

@@ -11,6 +11,7 @@ import (
 
 	"github.com/spf13/cobra"
 
+	"github.com/hepdevorg/hep-cli/internal/credentials"
 	"github.com/hepdevorg/hep-cli/internal/exit"
 	"github.com/hepdevorg/hep-cli/internal/gateway"
 	"github.com/hepdevorg/hep-cli/internal/style"
@@ -159,7 +160,9 @@ type uninstallation struct {
 	// keyed are the products that had key-mode installs: their keys go even when
 	// the credential store does not answer whether it has them.
 	keyed []string
-	flags uninstallFlags
+	// keysKept are the keys that stay though no tool uses them any more.
+	keysKept []keptKey
+	flags    uninstallFlags
 }
 
 // fileProducts are the products whose files an uninstall restores per tool.
@@ -257,6 +260,10 @@ func runUninstall(ctx context.Context, env *Env, cmd *cobra.Command, flags unins
 		if err = u.signOut(ctx); err != nil {
 			sharedErrs = append(sharedErrs, err)
 		}
+	}
+
+	if u.keysKept, err = u.keysLeft(nil); err != nil {
+		sharedErrs = append(sharedErrs, err)
 	}
 
 	return u.print(chosen, sharedErrs)
@@ -461,7 +468,18 @@ func (u *uninstallation) confirmRemoval(ctx context.Context, chosen []*removal) 
 		}
 	}
 
-	fmt.Fprint(w, "\nWhat was there before comes back.\n\n")
+	fmt.Fprint(w, "\nWhat was there before comes back.\n")
+
+	kept, err := u.keysLeft(chosen)
+	if err != nil {
+		return err
+	}
+
+	for _, line := range u.keptKeyLines(kept) {
+		fmt.Fprintln(w, line)
+	}
+
+	fmt.Fprintln(w)
 
 	ok, err := u.confirm(ctx, "Continue?")
 	if err != nil {
@@ -684,7 +702,7 @@ func (u *uninstallation) refuseLogout() error {
 }
 
 func (u *uninstallation) findKeyed() error {
-	for _, product := range []string{gateway.ProductGateway, hepm.id, gateway.ProductRegistry} {
+	for _, product := range keyProducts {
 		installs, err := u.service.Installed(product, u.profile)
 		if err != nil {
 			return err
@@ -711,7 +729,7 @@ func (u *uninstallation) signOut(ctx context.Context) error {
 
 	deleted := false
 
-	for _, product := range []string{gateway.ProductGateway, hepm.id, gateway.ProductRegistry} {
+	for _, product := range keyProducts {
 		installs, err := u.service.Installed(product, u.profile)
 		if err != nil {
 			return err
@@ -742,6 +760,105 @@ func (u *uninstallation) signOut(ctx context.Context) error {
 	u.logout.KeyDeleted = &deleted
 
 	return errors.Join(append(errs, u.signOutHep(ctx, u.logout))...)
+}
+
+// keptKey is a stored key that no tool uses and an uninstall without --logout
+// keeps, so that a later install needs none.
+type keptKey struct {
+	Product    string `json:"product"`
+	RemoveWith string `json:"remove_with"`
+}
+
+// keysLeft are the keys that stay unused once hepos is out of the tools of going.
+func (u *uninstallation) keysLeft(going []*removal) ([]keptKey, error) {
+	if u.flags.logout {
+		return nil, nil
+	}
+
+	stays := func(target string) bool {
+		return !slices.ContainsFunc(going, func(t *removal) bool { return t.err == nil && t.Target() == target })
+	}
+
+	var (
+		kept []keptKey
+		// left: a tool still has something of hep's, which --logout would take out.
+		left bool
+	)
+
+	for _, product := range append(fileProducts(), gateway.ProductPlugin, gateway.ProductRegistry) {
+		installs, err := u.service.Installed(product, u.profile)
+		if err != nil {
+			return nil, err
+		}
+
+		used := false
+
+		for _, install := range installs {
+			here := stays(install.Target())
+			if product == gateway.ProductRegistry {
+				here = slices.ContainsFunc(install.Packages, func(p gateway.Package) bool {
+					return p.Harness != "" && stays(p.Harness)
+				})
+			}
+
+			left, used = left || here, used || here && install.Auth == gateway.AuthKey
+		}
+
+		// One from `hep key store` is not the tools' alone.
+		if used || !slices.Contains(keyProducts, product) || product == hepm.id && !slices.Contains(u.keyed, product) {
+			continue
+		}
+
+		// Where the store does not answer, what the tools used is still there.
+		_, _, err = u.service.Store.Load(product + "-" + u.profile.StoreName())
+		if err == nil || !errors.Is(err, credentials.ErrNotFound) && slices.Contains(u.keyed, product) {
+			kept = append(
+				kept,
+				keptKey{Product: product, RemoveWith: "hep key remove " + product + " --env " + u.profile.Name},
+			)
+		}
+	}
+
+	if !left {
+		for i := range kept {
+			if kept[i].Product != hepm.id {
+				kept[i].RemoveWith = "hep uninstall --logout --env " + u.profile.Name
+			}
+		}
+	}
+
+	return kept, nil
+}
+
+// keyProducts are the products whose keys tools use.
+var keyProducts = []string{gateway.ProductGateway, hepm.id, gateway.ProductRegistry}
+
+// keptKeyLines say which keys stay, a line per command that deletes them.
+func (u *uninstallation) keptKeyLines(kept []keptKey) []string {
+	var lines []string
+
+	for i, key := range kept {
+		if slices.ContainsFunc(kept[:i], func(other keptKey) bool { return other.RemoveWith == key.RemoveWith }) {
+			continue
+		}
+
+		var names []string
+
+		for _, other := range kept[i:] {
+			if other.RemoveWith == key.RemoveWith {
+				names = append(names, keyNames[other.Product])
+			}
+		}
+
+		line := "hep still keeps your workspace key for " + andList(names) + "; `" + key.RemoveWith + "` deletes it"
+		if strings.Contains(key.RemoveWith, "--logout") {
+			line += " and signs hep out"
+		}
+
+		lines = append(lines, line+".")
+	}
+
+	return lines
 }
 
 // deleteKeyFile deletes OpenCode's copy of the environment's key.
@@ -784,6 +901,8 @@ type uninstallReport struct {
 	installReport
 
 	Logout *logoutReport `json:"logout,omitempty"`
+	// KeysKept are the stored keys that no tool uses any more.
+	KeysKept []keptKey `json:"keys_kept,omitempty"`
 	// Registry is what went of the skills and agents from hepos Registry.
 	Registry *registryUninstallReport `json:"registry,omitempty"`
 }
@@ -797,7 +916,7 @@ func (u *uninstallation) report(chosen []*removal) uninstallReport {
 			Env: u.profile.Name, Provider: u.profile.Provider, DryRun: u.flags.dryRun,
 			Harnesses: make([]harnessReport, 0, len(chosen)),
 		},
-		Logout: u.logout,
+		Logout: u.logout, KeysKept: u.keysKept,
 	}
 
 	if u.registry != nil {
@@ -889,6 +1008,10 @@ func (u *uninstallation) print(chosen []*removal, shared []error) error {
 		u.printLogout(u.logout)
 	}
 
+	for _, line := range u.keptKeyLines(u.keysKept) {
+		fmt.Fprintln(w, line)
+	}
+
 	return errors.Join(errs...)
 }
 
@@ -942,6 +1065,10 @@ func (u *uninstallation) printDryRun(chosen []*removal) error {
 
 	changes, lines = append(changes, config...), append(lines, actions...)
 
+	if u.keysKept, err = u.keysLeft(chosen); err != nil {
+		errs = append(errs, err)
+	}
+
 	if jsonOutput(u.cmd) {
 		report := u.report(chosen)
 		if len(actions) > 0 || len(config) > 0 {
@@ -961,6 +1088,10 @@ func (u *uninstallation) printDryRun(chosen []*removal) error {
 
 	if len(errs) == 0 && len(changes) == 0 && len(lines) == 0 {
 		fmt.Fprintln(u.out(), "Nothing to change.")
+	}
+
+	for _, line := range u.keptKeyLines(u.keysKept) {
+		fmt.Fprintln(u.out(), line)
 	}
 
 	return errors.Join(errs...)
