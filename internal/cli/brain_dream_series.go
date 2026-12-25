@@ -5,6 +5,7 @@ import (
 	"fmt"
 	"io"
 	"net/http"
+	"strconv"
 	"strings"
 
 	"github.com/bytedance/sonic"
@@ -79,8 +80,9 @@ type dreamSeriesScope struct {
 	CompanyChecked           *int64                  `json:"company_checked"`
 	CompanyLeft              *int64                  `json:"company_left"`
 	Suggestions              []dreamSeriesSuggestion `json:"suggestions"`
-	// AlreadyRaised are findings an earlier run had raised about the same
-	// two entries (brains#130): not suggestions again, nor in the count.
+	// AlreadyRaised are this run's findings that an earlier run had raised
+	// about the same two entries (brains#130): not suggestions again, nor in
+	// the count. Only RunID, Index and SeriesID name the earlier one.
 	AlreadyRaised []dreamSeriesSuggestion `json:"already_raised"`
 	Notes         []struct {
 		Code  string `json:"code"`
@@ -88,8 +90,9 @@ type dreamSeriesScope struct {
 	} `json:"notes"`
 }
 
-// dreamSeriesSuggestion is a suggestion of a run, or one an earlier run
-// raised (with SeriesID when that run was one of several calls).
+// dreamSeriesSuggestion is a suggestion of a run. For a finding raised
+// before, it is this run's finding, and RunID, Index and SeriesID (when the
+// earlier run was one of several calls) name the earlier suggestion.
 type dreamSeriesSuggestion struct {
 	RunID    string            `json:"run_id"`
 	Index    int64             `json:"index"`
@@ -407,12 +410,16 @@ func printDreamSeriesScope(w io.Writer, scope *dreamSeriesScope, one bool) {
 	}
 
 	// Findings raised before aren't suggestions again, so a run that found
-	// only those doesn't look as if it found nothing.
-	switch raised := len(scope.AlreadyRaised); {
-	case raised == 1:
+	// only those doesn't look as if it found nothing. Calls that found one
+	// again count once.
+	raisedBefore := scope.raisedBefore()
+
+	switch len(raisedBefore) {
+	case 0:
+	case 1:
 		suggestions += " and 1 finding raised before"
-	case raised > 1:
-		suggestions += fmt.Sprintf(" and %d findings raised before", raised)
+	default:
+		suggestions += fmt.Sprintf(" and %d findings raised before", len(raisedBefore))
 	}
 
 	// A level's last call may hold more than its target, so a run can check
@@ -495,19 +502,47 @@ func printDreamSeriesScope(w io.Writer, scope *dreamSeriesScope, one bool) {
 		suggestion.printReasons(w)
 	}
 
-	for i := range scope.AlreadyRaised {
-		raised := &scope.AlreadyRaised[i]
+	for _, found := range raisedBefore {
+		first := found[0]
 
 		run := ""
-		if brainclient.ValidID(raised.SeriesID) {
-			run = " (run " + raised.SeriesID + ")"
+		if brainclient.ValidID(first.SeriesID) {
+			run = " (run " + first.SeriesID + ")"
 		}
 
-		// The earlier suggestion is the one to review; this run made none.
-		fmt.Fprintf(w, "    Raised before in %s #%d%s, review that one: %s\n", terminalText(raised.RunID),
-			raised.Index, run, raised.about())
-		raised.printReasons(w)
+		// The earlier suggestion may have been reviewed already, whatever
+		// the verdict.
+		fmt.Fprintf(w, "    Found again: %s. An earlier run raised it as %s #%d%s; if nobody has reviewed it "+
+			"yet, review it there.\n", first.about(), terminalText(first.RunID), first.Index, run)
+
+		for _, again := range found {
+			again.printReasons(w)
+		}
 	}
+}
+
+// raisedBefore groups this run's findings raised before by the earlier
+// suggestion they repeat, in order.
+func (scope *dreamSeriesScope) raisedBefore() [][]*dreamSeriesSuggestion {
+	var groups [][]*dreamSeriesSuggestion
+
+	at := make(map[string]int, len(scope.AlreadyRaised))
+
+	for i := range scope.AlreadyRaised {
+		raised := &scope.AlreadyRaised[i]
+		key := raised.RunID + "#" + strconv.FormatInt(raised.Index, 10)
+
+		if group, seen := at[key]; seen {
+			groups[group] = append(groups[group], raised)
+
+			continue
+		}
+
+		at[key] = len(groups)
+		groups = append(groups, []*dreamSeriesSuggestion{raised})
+	}
+
+	return groups
 }
 
 func dreamCompanyEntries(n int64) string {
