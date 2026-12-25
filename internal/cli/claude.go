@@ -175,13 +175,14 @@ func (r *gatewayRun) registerClaudePlugin(ctx context.Context, t *tool) (done cl
 	// another source; Finish writes the one it has.
 	installed := slices.Contains(before.Installed, plugin)
 	if before.Moved() && before.Mismatched() && !before.Former() && (t.had.Outdated || !installed) {
-		move, err := r.service.BeginClaudeMarketplaceMove(home)
-		if err != nil {
-			return done, err
+		move, beginErr := r.service.BeginClaudeMarketplaceMove(home)
+		if beginErr != nil {
+			return done, beginErr
 		}
 
 		done.ran = true
 
+		// err is the function's result.
 		defer func() { err = errors.Join(err, move.Finish()) }()
 	}
 

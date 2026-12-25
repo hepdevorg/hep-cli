@@ -303,3 +303,31 @@ func TestClaudeKeepsMarketplaceForm(t *testing.T) {
 		}
 	}
 }
+
+// TestClaudeEntryLostIsAnError: hep takes the entry out of the settings while Claude
+// Code updates the plugin. When it cannot write it back, the run fails and names the
+// copy of the settings.
+func TestClaudeEntryLostIsAnError(t *testing.T) {
+	t.Parallel()
+
+	const current = `"hep-qa@hepos":[{"scope":"user","version":"0.12.1"}]`
+
+	f := newFixture(t)
+	f.login()
+	f.ownClaude(hepForms["a URL"], current)
+	f.breakEntry()
+	f.write(".claude/plugins/installed_plugins.json", `{"version":2,"plugins":{`+oldQA+"}}\n")
+
+	f.onHarness = func(_ string, args []string) error {
+		if strings.Contains(strings.Join(args, " "), "plugin update") {
+			f.write(claudeSettingsFile, "{ not finished")
+		}
+
+		return nil
+	}
+
+	_, stderr, code := f.run("", "install", "--yes", "--harness", "claude-code")
+	if code == 0 || !strings.Contains(stderr, "the settings from before are in") {
+		t.Errorf("exit %d: %s", code, stderr)
+	}
+}
