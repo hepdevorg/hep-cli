@@ -88,6 +88,10 @@ func (r ClaudeRegistration) Former() bool {
 	return formerMarketplace(r.declared) || formerMarketplace(r.known)
 }
 
+// Own reports whether the hepos marketplace is the person's own: from another
+// source (a fork, a local checkout), or kept at a tag or a commit.
+func (r ClaudeRegistration) Own() bool { return ownClaudeMarketplace(r.declared, r.known) }
+
 // ReadClaudeRegistration reads Claude Code's user settings and its records
 // of added marketplaces and installed plugins (plugins/known_marketplaces.json,
 // plugins/installed_plugins.json) in its configuration directory.
@@ -670,19 +674,26 @@ func planClaudeModels(in PlanInput, file string) ([]Item, error) {
 // planClaudePlugin registers the hepos marketplace (updated automatically)
 // and enables the environment's plugin in Claude Code's user settings. While
 // Claude Code still has the marketplace from its former repository, the
-// entry has to name that one, or Claude Code stops loading the plugin.
+// entry has to name that one, or Claude Code stops loading the plugin. For the
+// same reason hep writes neither where the marketplace is the person's own.
 func planClaudePlugin(in PlanInput, file string) ([]Item, error) {
 	source := map[string]any{"source": "github", "repo": ClaudeMarketplaceRepo}
 
-	if in.KeepClaudeMarketplace {
-		known, err := knownMarketplace(file)
-		if err != nil {
-			return nil, err
-		}
+	content, _, _, err := readFile(file)
+	if err != nil {
+		return nil, err
+	}
 
-		if formerMarketplace(known) {
-			source = known
-		}
+	declared, known, err := claudeMarketplaces(file, content)
+	if err != nil {
+		return nil, err
+	}
+
+	switch {
+	case ownClaudeMarketplace(declared, known):
+		return nil, nil
+	case in.KeepClaudeMarketplace && formerMarketplace(known):
+		source = known
 	}
 
 	marketplace, err := item(file, KindJSON, claudeMarketplaceValue(source), claudeMarketplacePath...)

@@ -54,6 +54,9 @@ type PluginStatus struct {
 	// Pin is the tag or commit the person keeps an Own plugin of
 	// ClaudeMarketplaceRepo at; "" for none.
 	Pin string
+	// Leave is whether hep neither installs nor updates it, though it is missing:
+	// Claude Code's hepos marketplace is the person's own.
+	Leave bool
 	// Known is false when the tool's files could not be read or have a format
 	// hep does not know. That never means the plugin is absent.
 	Known bool
@@ -128,6 +131,8 @@ type pluginState struct {
 	// the person's own, or kept at pin.
 	own bool
 	pin string
+	// leave is PluginStatus's.
+	leave bool
 	// marketplace is whether the tool has a hepos marketplace, moved whether
 	// it is not the former repository, and shared whether another plugin of it
 	// is installed.
@@ -217,7 +222,7 @@ func (p *Plugin) Status() PluginStatus {
 	status := PluginStatus{
 		Version: state.version, Installed: state.installed, Current: state.current && !state.outdated,
 		Outdated: state.outdated, Own: state.installed && state.own, Known: true, Marketplace: state.marketplace,
-		Pin: state.pin,
+		Pin: state.pin, Leave: state.leave,
 	}
 	if len(state.copies) > 1 {
 		status.Twice = strings.Join(state.copies, " and ")
@@ -685,18 +690,16 @@ func readClaudePlugin(p *Plugin) (pluginState, error) {
 	}
 
 	state := pluginState{installed: slices.Contains(registration.Installed, p.ID())}
+	if registration.Own() {
+		state.own, state.leave = true, true
+		state.pin = cmp.Or(marketplacePin(registration.known), marketplacePin(registration.declared))
+	}
+
 	if !state.installed {
 		return state, nil
 	}
 
 	state.current = registration.Marketplace && !registration.Former()
-	state.own = state.current && !registration.Moved() && !currentRepo(registration.declared)
-
-	for _, source := range []map[string]any{registration.known, registration.declared} {
-		if ref, ok := source["ref"].(string); ok && pinned(ref) && state.current {
-			state.own, state.pin = true, ref
-		}
-	}
 
 	dir, err := claudeConfigDir(p.source, p.home)
 	if err != nil {

@@ -123,6 +123,11 @@ func (r *gatewayRun) registerClaudePlugin(ctx context.Context, t *tool) (claudeR
 		return done, err
 	}
 
+	// Any command of hep's would replace the person's marketplace.
+	if before.Own() {
+		return done, nil
+	}
+
 	plugin := gateway.ClaudePlugin(r.profile)
 	managed := t.models != nil && gateway.ClaudeMarketplaceManaged(t.models)
 	moved := false
@@ -372,7 +377,7 @@ func (r *gatewayRun) claudeDryRun(t *removal) ([]string, error) {
 			}
 
 			registered.Plugins = slices.DeleteFunc(registered.Plugins, func(name string) bool { return name == p.Name })
-		} else if len(registered.Plugins) > 0 {
+		} else if len(registered.Plugins) > 0 || registered.Own() {
 			continue
 		}
 
@@ -438,6 +443,10 @@ func (r *gatewayRun) removeClaudePackage(ctx context.Context, t *removal, p gate
 			return err
 		}
 
+		if left.Own() {
+			return nil
+		}
+
 		if len(left.Plugins) > 0 {
 			fmt.Fprintf(r.errOut(), "hep: kept the %s marketplace, which %s still use\n", gateway.ClaudeMarketplace,
 				strings.Join(left.Plugins, " and "))
@@ -458,13 +467,19 @@ func (r *gatewayRun) removeClaudePackage(ctx context.Context, t *removal, p gate
 	return nil
 }
 
-// lastLine is the last line of text that shows something, else fallback.
+// lastLine is the last line of text that starts with "Error", else the last one
+// that shows something and is no part of a stack trace, else fallback.
 func lastLine(text, fallback string) string {
-	last := fallback
+	last, failed := fallback, false
 
 	for line := range strings.Lines(text) {
-		if line = shorten(line); line != "" {
-			last = line
+		line = strings.TrimSpace(shorten(line))
+		if line == "" || strings.HasPrefix(line, "at ") {
+			continue
+		}
+
+		if says := strings.HasPrefix(strings.ToLower(line), "error"); says || !failed {
+			last, failed = line, says
 		}
 	}
 

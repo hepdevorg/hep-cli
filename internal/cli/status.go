@@ -107,6 +107,8 @@ type pluginStatusEntry struct {
 	Outdated bool `json:"outdated,omitempty"`
 	// Pin is the tag or commit the person keeps it at.
 	Pin string `json:"pin,omitempty"`
+	// leave: it is missing, and Claude Code's marketplace is the person's own.
+	leave bool
 	// Twice names a second copy of the plugin.
 	Twice string `json:"twice,omitempty"`
 }
@@ -177,7 +179,7 @@ func pluginStatus(ctx context.Context, env *Env, cmd *cobra.Command, envName str
 				Known:     status.Known,
 				Installed: status.Installed,
 				Current:   status.Current,
-				Outdated:  status.Outdated, Pin: shorten(status.Pin),
+				Outdated:  status.Outdated, Pin: shorten(status.Pin), leave: status.Leave && !status.Installed,
 				Twice: shorten(status.Twice),
 			})
 		}
@@ -196,6 +198,8 @@ func (r *gatewayRun) printPluginStatus(report *pluginStatusReport) {
 		switch {
 		case !entry.Known:
 			state = "hep could not read the tool's plugins"
+		case entry.leave:
+			state = ownMarketplace(report.ID)
 		case !entry.Installed:
 			state = "not installed; run `hep install`"
 		case entry.Outdated:
