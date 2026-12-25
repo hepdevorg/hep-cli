@@ -389,6 +389,15 @@ func (s *Service) PlanInstall(ctx context.Context, request InstallRequest) (*Ins
 			items = slices.DeleteFunc(items, func(it Item) bool { return claudePluginValue(it.record()) })
 		}
 
+		if gatewayProduct && detected.ID == "omp" {
+			if icon := planOMPIcon(input, previous); icon != nil {
+				items = append(icon, items...)
+			} else {
+				rest := keep
+				keep = func(v ValueRecord) bool { return ompIconValue(v) || rest != nil && rest(v) }
+			}
+		}
+
 		taken, env, err := claimed(manifest, key, items)
 		if err != nil {
 			return nil, err
@@ -748,6 +757,12 @@ func (s *Service) ApplyUninstall(plan *UninstallPlan) (err error) {
 			return manifest.handOver(kept.File, backups[kept.File])
 		})
 
+		for path, record := range backups {
+			if !record.Existed {
+				manifest.passOn(path)
+			}
+		}
+
 		err := manifest.save(s.Dir)
 		harness.Kept, manifest.spared = append(harness.Kept, manifest.spared...), nil
 
@@ -831,7 +846,9 @@ func inspectDrift(install *Install, separateSelection bool) ([]string, bool) {
 
 		content, exists, _, err := readFile(path)
 		if err != nil || !exists {
-			drift = append(drift, path+" (missing)")
+			if !record.yields() {
+				drift = append(drift, path+" (missing)")
+			}
 
 			continue
 		}
@@ -847,7 +864,7 @@ func inspectDrift(install *Install, separateSelection bool) ([]string, bool) {
 
 		for _, value := range record.Values {
 			current, present, err := getValue(value, content)
-			if err == nil && (present && digest(current) == value.Hash || value.yields()) {
+			if value.yields() || err == nil && present && digest(current) == value.Hash {
 				continue
 			}
 

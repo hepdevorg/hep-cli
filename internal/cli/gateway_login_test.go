@@ -50,6 +50,10 @@ func TestGatewayLoginIsTheDefault(t *testing.T) {
 				continue
 			}
 
+			if rel == ompModels {
+				body = withIcon(body)
+			}
+
 			if got := f.read(rel); got != body {
 				t.Fatalf("login mode changed %s:\n%s", rel, got)
 			}
@@ -504,7 +508,12 @@ func TestGatewaySwitchAuthModes(t *testing.T) {
 	f.checkCodexLogin(true, "", "Codex 0.172.0 signs in itself")
 
 	for _, rel := range []string{".omp/agent/models.yml", ".pi/agent/models.json", ".config/opencode/opencode.json"} {
-		if f.read(rel) != before[rel] {
+		want := before[rel]
+		if rel == ompModels {
+			want = withIcon(want)
+		}
+
+		if f.read(rel) != want {
 			t.Fatalf("login mode kept key mode's values in %s:\n%s", rel, f.read(rel))
 		}
 	}

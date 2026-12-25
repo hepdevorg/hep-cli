@@ -539,6 +539,12 @@ and the `profile.json` hep writes:
 | Pi | `<agent dir>/extensions/hepos-gateway-<provider>/` (`~/.pi/agent` by default) | `/login <provider>` (Pi 1.5.2's `pi auth login` does not load extensions) |
 | OpenCode | `${OPENCODE_CONFIG_DIR:-${XDG_CONFIG_HOME:-~/.config}/opencode}/plugins/hepos-gateway-<provider>/` | `opencode auth login <provider>` or `/connect` |
 
+omp 19.8 and later also shows the hepos anvil beside the provider in its model picker, for a sign-in and
+for a key. hep puts the picture in `<agent dir>/provider-icons/` and names it in `models.yml`, under
+`providerIcons.<provider>`. Choose another picture or none, in omp or in that file, and hep leaves
+your choice alone. While hep cannot safely edit `models.yml`, or omp has yet to move your old `models.json` into it,
+omp shows the provider's initials.
+
 Each model comes with what the gateway lists for it; a fact it leaves out, or an impossible
 number, keeps hep's default:
 

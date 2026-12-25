@@ -57,6 +57,12 @@ func (v ValueRecord) yields() bool {
 	return v.Yields || v.Kind == KindJSON && slices.Equal(v.Path, []string{"env", claudeContextVariable})
 }
 
+// yields reports whether all hep has in the file are values that yield, so a
+// file that is gone lacks nothing.
+func (r *FileRecord) yields() bool {
+	return !slices.ContainsFunc(r.Values, func(v ValueRecord) bool { return !v.yields() })
+}
+
 // getValue reads the canonical form of the value r names in src.
 func getValue(r ValueRecord, src []byte) ([]byte, bool, error) {
 	switch r.Kind {
