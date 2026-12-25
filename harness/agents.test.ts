@@ -1,217 +1,149 @@
-// Which agent a request serves, as the omp extension tells hepos: the class,
-// IDs that stay an agent's own, and nothing a person or a model wrote.
+// Which agent a request serves, as the omp extension tells the Gateway: only
+// where it asks, only what is certain, and nothing a person or a model wrote.
 
 import assert from "node:assert/strict";
-import { registerHooks } from "node:module";
-import { test } from "node:test";
-
-import type { ProviderConfig } from "@oh-my-pi/pi-coding-agent";
+import { join } from "node:path";
+import { test, type TestContext } from "node:test";
 
 import { createGateway } from "./gateway.ts";
-import { install } from "./omp.ts";
-import { defined, testProfile } from "./testkit.ts";
+import { register } from "./omp.ts";
+import { jwt, scratch, testProfile } from "./testkit.ts";
 
-type Sent = { wire: string; model: unknown; context: unknown; options: Record<string, unknown> };
-type Send = (model: unknown, context: unknown, options: unknown) => void;
+type Payload = Record<string, unknown>;
 type Handler = (event: unknown, ctx: unknown) => unknown;
+type Agent = { kind: "main" | "sub"; id: string; name: string };
 
-// omp serves its adapters from inside its binary. These two report what they
-// were asked to send; without them, as in an omp that moved them, nothing changes.
-let adaptersMoved = false;
-const sent: Sent[] = [];
-
-Object.assign(globalThis, { hepSent: sent });
-
-registerHooks({
-  resolve: (specifier, context, next) => {
-    if (specifier !== "@oh-my-pi/pi-ai/providers/register-builtins") return next(specifier, context);
-    if (adaptersMoved) throw new Error(`Cannot find package '${specifier}'`);
-
-    const adapter = (name: string, wire: string) =>
-      `export const ${name} = (model, context, options) => { hepSent.push({ wire: "${wire}", model, context, options }); };`;
-
-    return {
-      url: `data:text/javascript,${encodeURIComponent(adapter("streamAnthropic", "messages") + adapter("streamOpenAICompletions", "chat"))}`,
-      shortCircuit: true,
-    };
-  },
-});
-
+const conversation = "01a2af9f-9494-7166-a499-42464ae931ab";
+const agentId = "01a2af9f-99e4-727c-97f9-82202317f2b6";
+const folder = `/home/person/.omp/agent/sessions/--project--/2026-12-25T23-53-20-788Z_${conversation}`;
 const systemPrompt = "You are a coding agent.";
+const main: Agent = { kind: "main", id: "Main", name: "main" };
+const task: Agent = { kind: "sub", id: "FixAcmeLogin", name: "task" };
 
-/** One omp process: every session loads the extension, and the last one's hook serves them all. */
-function process() {
-  let stream: ProviderConfig["stream"];
+/** One omp session, whose requests go out through the extension. */
+async function session(t: TestContext, agent: Agent, file: string | undefined, id = agent.kind === "main" ? conversation : agentId) {
+  const { dir } = await scratch(t, "omp-agents-");
+  const listing = { status: 200, data: [{ id: "coding", harness_context: true }, { id: "plain" }] as unknown[] };
+  const gateway = createGateway(testProfile({ status_file: join(dir, "status.json") }), {
+    fetch: () => Promise.resolve(Response.json({ data: listing.data }, { status: listing.status })),
+  });
+  const access = jwt({ sub: "user_a", wid: "ws_a", exp: 2_000_000_000 });
+  const relist = () => gateway.models(access, undefined, "omp");
 
-  const open = async (id: string, agent: { kind: "main" | "sub"; id: string; name: string; parentId?: string }) => {
-    const handlers = new Map<string, Handler>();
-    const session = { id, branch: [] as unknown[] };
-    const ctx = {
-      agent,
-      getSystemPrompt: () => [systemPrompt],
-      sessionManager: { getSessionId: () => session.id, getBranch: () => session.branch },
-    };
-    const pi = {
-      registerProvider: (_name: string, config: ProviderConfig) => {
-        ({ stream } = config);
-      },
-      on: (event: string, handler: Handler) => {
-        const earlier = handlers.get(event);
-        handlers.set(event, (e, c) => (earlier?.(e, c), handler(e, c)));
-      },
+  await gateway.signedIn(access);
+  await relist();
+
+  const handlers: [string, Handler][] = [];
+  const branch: unknown[] = [];
+  const ctx = {
+    agent,
+    model: { provider: "hep-qa", id: "coding", api: "anthropic-messages" },
+    getSystemPrompt: () => [systemPrompt],
+    sessionManager: { getSessionId: () => id, getSessionFile: () => file, getBranch: () => branch },
+  };
+
+  register(
+    {
+      registerProvider: () => undefined,
+      on: (event: string, handler: Handler) => handlers.push([event, handler]),
       setModel: () => Promise.resolve(true),
       pi: { VERSION: "19.8.14", settings: {} },
-    };
+    } as unknown as Parameters<typeof register>[0],
+    gateway,
+  );
 
-    await install(pi as unknown as Parameters<typeof install>[0], createGateway(testProfile()));
+  const emit = async (event: string, value: unknown = {}, model: Payload = {}) => {
+    let result: unknown;
 
-    // The session list is asked for at a session's start; these handlers must not need a sign-in.
-    const emit = (event: string) =>
-      handlers.get(event)?.({}, { ...ctx, modelRegistry: { authStorage: { credentials: { hasOAuth: () => false } } } });
+    for (const [name, handler] of handlers) {
+      if (name === event) result = (await handler(value, { ...ctx, model: { ...ctx.model, ...model } })) ?? result;
+    }
 
-    emit("session_start");
-
-    return {
-      session,
-      emit,
-      answered: (stopReason = "stop") => session.branch.push({ type: "message", message: { role: "assistant", stopReason } }),
-    };
+    return result;
   };
-  const send = (options: Record<string, unknown>, api = "anthropic-messages", prompt = systemPrompt) => {
-    sent.length = 0;
-    (defined(stream) as Send)({ api, isOAuth: true }, { systemPrompt: [prompt], messages: [] }, options);
+  /** What the extension adds to a request; undefined when it leaves it as it is. */
+  const said = async (prompt = systemPrompt, model: Payload = {}) => {
+    const payload = { model: "coding", system: [{ type: "text", text: prompt }], messages: [] };
+    const sent = (await emit("before_provider_request", { payload }, model)) as Payload | undefined;
+    if (sent === undefined) return undefined;
 
-    return sent[0];
+    const { harness_context: context, ...rest } = sent;
+    assert.deepEqual(rest, payload);
+
+    return context;
   };
-  const headers = (id: string, options: Record<string, unknown> = {}) => send({ sessionId: id, ...options }).options.headers;
 
-  return { open, send, headers, registered: () => stream };
+  return {
+    said,
+    emit,
+    branch,
+    listing,
+    relist,
+    answered: (stopReason = "stop") => branch.push({ type: "message", message: { role: "assistant", stopReason } }),
+  };
 }
 
-const main = { kind: "main", id: "Main", name: "main" } as const;
+const started = { request_class: "subagent", session_id: conversation, agent_id: agentId, agent_type: "task", agent_start: true };
 
-void test("each request says whether it serves the conversation, an agent or an agent's agent", async () => {
-  const omp = process();
-  const conversation = await omp.open("s1", main);
-  const task = await omp.open("a1", { kind: "sub", id: "FixAcmeLogin", name: "task", parentId: "Main" });
-  const scout = await omp.open("a2", { kind: "sub", id: "FixAcmeLogin.Look", name: "scout", parentId: "FixAcmeLogin" });
-  const own = await omp.open("a3", { kind: "sub", id: "Other", name: "acme-helper", parentId: "Main" });
-
-  for (const { emit } of [conversation, task, scout, own]) emit("turn_start");
-
-  const session = { "X-Harness-Session-ID": "s1" };
-  const start = { "X-Harness-Request-Class": "subagent", "X-Harness-Agent-Start": "true", ...session };
-
-  assert.deepEqual(omp.headers("s1"), { "X-Harness-Request-Class": "main", ...session });
-  assert.deepEqual(omp.headers("a1"), { ...start, "X-Harness-Agent-ID": "a1", "X-Harness-Agent-Type": "task" });
-  assert.deepEqual(omp.headers("a2"), {
-    ...start,
-    "X-Harness-Agent-ID": "a2",
-    "X-Harness-Agent-Type": "scout",
-    "X-Harness-Parent-Agent-ID": "a1",
-  });
-  assert.deepEqual(omp.headers("a3"), { ...start, "X-Harness-Agent-ID": "a3", "X-Harness-Agent-Type": "custom" });
+void test("a request says whether it serves the conversation, an agent or an agent's agent", async (t) => {
+  assert.deepEqual(await (await session(t, main, `${folder}.jsonl`)).said(), { request_class: "main", session_id: conversation });
+  assert.deepEqual(await (await session(t, task, `${folder}/FixAcmeLogin.jsonl`)).said(), started);
+  assert.deepEqual(
+    await (await session(t, { ...task, name: "scout" }, `${folder}/FixAcmeLogin/FixAcmeLogin.Look.jsonl`)).said(),
+    { ...started, agent_type: "scout" },
+    "an agent's agent belongs to the same conversation",
+  );
+  assert.deepEqual(
+    await (await session(t, { ...task, name: "acme-helper" }, `${folder}/Helper.jsonl`)).said(),
+    { ...started, agent_type: "custom" },
+    "a person's own agent name stays with them",
+  );
 });
 
-void test("an agent starts once: not after an answer, a summary or a restart, but still after a failure", async () => {
-  const omp = process();
-  const agent = { kind: "sub", id: "A", name: "task", parentId: "Main" } as const;
-
-  await omp.open("s1", main);
-
-  const starts = (id: string) => "X-Harness-Agent-Start" in (omp.headers(id) as object);
-  const task = await omp.open("a1", agent);
-
-  task.emit("turn_start");
-  assert.equal(starts("a1"), true);
-  task.answered("error");
-  assert.equal(starts("a1"), true, "the first request failed");
-  task.answered();
-  assert.equal(starts("a1"), false);
-  task.session.branch.splice(0, Infinity, { type: "compaction" });
-  assert.equal(starts("a1"), false, "only a summary is left");
-
-  const later = process();
-
-  await later.open("s1", main);
-
-  const revived = await later.open("a1", agent);
-
-  revived.answered();
-  revived.emit("turn_start");
-  assert.deepEqual(later.headers("a1"), {
-    "X-Harness-Request-Class": "subagent",
-    "X-Harness-Session-ID": "s1",
-    "X-Harness-Agent-ID": "a1",
-    "X-Harness-Agent-Type": "task",
-  });
+void test("an agent whose conversation is unknown is not named", async (t) => {
+  assert.equal(await (await session(t, task, undefined)).said(), undefined);
+  assert.equal(await (await session(t, task, "/home/person/sessions/other/FixAcmeLogin.jsonl")).said(), undefined);
 });
 
-void test("side jobs and compaction are no turns, also with an ID of their own", async () => {
-  const omp = process();
-  const { emit } = await omp.open("s1", main);
-  const kind = (...args: Parameters<typeof omp.send>) =>
-    (omp.send(...args).options.headers as Record<string, string>)["X-Harness-Request-Class"];
+void test("an agent starts once: not after an answer or a summary, but still after a failure", async (t) => {
+  const { agent_start: _, ...running } = started;
+  const { said, answered, branch } = await session(t, task, `${folder}/FixAcmeLogin.jsonl`);
 
-  assert.equal(kind({ sessionId: "s1" }), "auxiliary", "between turns");
-  emit("turn_start");
-  assert.equal(kind({ sessionId: "s1" }, "anthropic-messages", "Write a title."), "auxiliary");
-  assert.equal(kind({ sessionId: "s1:side:1", parentSessionId: "s1" }), "auxiliary");
-  emit("session_before_compact");
-  assert.equal(kind({ sessionId: "s1:side:2", parentSessionId: "s1" }), "compaction");
-  emit("session_compact");
-  assert.equal(kind({ sessionId: "s1" }), "main");
-  emit("session_before_compact");
-  emit("turn_start");
-  assert.equal(kind({ sessionId: "s1" }), "main", "a cancelled compaction ends with the next turn");
-  assert.equal(kind({ sessionId: "another process" }), undefined);
+  answered("error");
+  assert.deepEqual(await said(), started, "its first request failed");
+  answered();
+  assert.deepEqual(await said(), running);
+  branch.splice(0, Infinity, { type: "compaction" });
+  assert.deepEqual(await said(), running, "only a summary is left");
 });
 
-void test("a new conversation in the same omp takes its agents with it", async () => {
-  const omp = process();
-  const conversation = await omp.open("s1", main);
+void test("side jobs and compaction are no turns, and what looks like both is not named", async (t) => {
+  const { said, emit } = await session(t, task, `${folder}/FixAcmeLogin.jsonl`);
+  const { agent_start: _, ...running } = started;
 
-  conversation.session.id = "s2";
-  conversation.emit("session_switch");
+  assert.deepEqual(await said("Write a title."), { ...running, request_class: "auxiliary" });
 
-  const { emit } = await omp.open("a1", { kind: "sub", id: "A", name: "task", parentId: "Main" });
-
-  emit("turn_start");
-  assert.equal((omp.headers("a1") as Record<string, string>)["X-Harness-Session-ID"], "s2");
-  assert.deepEqual(omp.headers("s1"), {}, "the earlier one is gone");
-});
-
-void test("the request itself stays omp's: adapter, model, context, options and the caller's headers", async () => {
-  const omp = process();
-  const { emit } = await omp.open("s1", main);
-
-  emit("turn_start");
-
-  const options = { sessionId: "s1", apiKey: "key", waitForTerminalDrain: true, headers: { "X-Mine": "1" } };
-
-  for (const [api, wire] of [
-    ["anthropic-messages", "messages"],
-    ["openai-completions", "chat"],
-  ]) {
-    const request = omp.send(options, api);
-    const named = { "X-Mine": "1", "X-Harness-Request-Class": "main", "X-Harness-Session-ID": "s1" };
-
-    assert.equal(request.wire, wire);
-    assert.deepEqual(request.options, { ...options, isOAuth: true, headers: named });
-    assert.deepEqual(request.context, { systemPrompt: [systemPrompt], messages: [] });
+  for (const end of ["session_compact", "turn_start"]) {
+    await emit("session_before_compact");
+    assert.deepEqual(await said("Summarize."), { ...running, request_class: "compaction" });
+    assert.equal(await said(), undefined);
+    await emit(end);
+    assert.deepEqual(await said(), started, end);
   }
-
-  assert.equal(omp.send({ ...options, isOAuth: false }).options.isOAuth, false);
 });
 
-void test("an omp that moved its adapters sends requests itself, without the headers", async (t) => {
-  adaptersMoved = true;
-  t.after(() => {
-    adaptersMoved = false;
-  });
+void test("only a model that asks for it is told, also while the list cannot be read", async (t) => {
+  const { said, listing, relist } = await session(t, main, `${folder}.jsonl`);
 
-  const omp = process();
+  assert.equal(await said(systemPrompt, { id: "plain" }), undefined);
+  assert.equal(await said(systemPrompt, { provider: "anthropic" }), undefined);
 
-  await omp.open("s1", main);
-  assert.equal(omp.registered(), undefined);
+  listing.status = 503;
+  await assert.rejects(relist());
+  assert.notEqual(await said(), undefined);
+
+  listing.status = 200;
+  listing.data = [{ id: "coding" }];
+  await relist();
+  assert.equal(await said(), undefined, "a Gateway that no longer asks");
 });
