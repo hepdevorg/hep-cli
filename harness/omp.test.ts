@@ -69,11 +69,11 @@ void test("the installed extension registers the profile's provider", async () =
   const dir = await install("omp.ts", testProfile({ provider: "hep-dev", name: "hepos Gateway (dev)" }));
   // Loads the installed copy, as omp does, so profile.json is read beside it.
   const { default: extension } = (await import(pathToFileURL(join(dir, "index.ts")).href)) as {
-    default: (pi: ExtensionAPI) => void;
+    default: (pi: ExtensionAPI) => Promise<void>;
   };
   const { pi, registered } = capture();
 
-  extension(pi as ExtensionAPI);
+  await extension(pi as ExtensionAPI);
 
   assert.equal(registered.length, 1);
 

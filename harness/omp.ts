@@ -32,8 +32,13 @@ const defaultContextWindow = 128_000;
 // omp refreshes once `expires` is less than 60 s away (OAUTH_REFRESH_SKEW_MS).
 const ompRefreshSkewMs = 60_000;
 
-export default function heposGateway(pi: ExtensionAPI): void {
-  register(pi, createGateway(loadProfile(new URL("./profile.json", import.meta.url))));
+export default async function heposGateway(pi: ExtensionAPI): Promise<void> {
+  await install(pi, createGateway(loadProfile(new URL("./profile.json", import.meta.url))));
+}
+
+/** Registers the provider, and says on each request which agent it serves when this omp lets an extension do so. */
+export async function install(pi: Host, gateway: Gateway): Promise<void> {
+  register(pi, gateway, await builtInStreams());
 }
 
 type Host = Pick<ExtensionAPI, "registerProvider" | "on" | "setModel"> & {
@@ -41,7 +46,7 @@ type Host = Pick<ExtensionAPI, "registerProvider" | "on" | "setModel"> & {
 };
 
 /** Registers the profile's provider; the default export passes the installed profile. */
-export function register(pi: Host, gateway: Gateway): void {
+export function register(pi: Host, gateway: Gateway, streams?: BuiltInStreams): void {
   const { provider } = gateway.profile;
   const reader = `omp ${pi.pi.VERSION}`;
   const list = modelLister(pi, gateway, reader);
@@ -87,11 +92,134 @@ export function register(pi: Host, gateway: Gateway): void {
       getApiKey: (credentials) => credentials.access,
     },
     fetchDynamicModels: (apiKey) => list(apiKey === "" ? undefined : apiKey),
+    ...(streams ? { stream: namingAgents(pi, streams) } : {}),
   };
 
   pi.registerProvider(provider, config);
   keepListCurrent(pi, gateway, reader);
   keepCacheAfterPause(pi, gateway);
+}
+
+type Stream = NonNullable<ProviderConfig["stream"]>;
+type StreamOptions = Parameters<Stream>[2];
+type BuiltInStreams = Readonly<Record<GatewayModel["wire"], Stream>>;
+
+/** omp's own adapters for the wires hepos models use; undefined when this omp has moved them. */
+async function builtInStreams(): Promise<BuiltInStreams | undefined> {
+  try {
+    const { streamAnthropic, streamOpenAICompletions } = await import("@oh-my-pi/pi-ai/providers/register-builtins");
+    if (typeof streamAnthropic !== "function" || typeof streamOpenAICompletions !== "function") return undefined;
+
+    return { "anthropic-messages": streamAnthropic, "openai-completions": streamOpenAICompletions };
+  } catch {
+    return undefined;
+  }
+}
+
+/** A session of omp's: the conversation, or one agent, which always has its own. */
+type AgentSession = { readonly ctx: ExtensionContext; turning: boolean; compacting: boolean };
+
+// omp keeps one stream hook for all sessions of a process, so they share these.
+const sessions = new Map<string, AgentSession>();
+
+// The agents omp ships. What a person calls their own agents stays with them.
+const bundledAgents = new Set(["task", "scout", "reviewer", "security-reviewer"]);
+
+/**
+ * Sends each request as omp would, with headers that say whether it serves the
+ * conversation, an agent or a side job. omp gives an extension no hook for the
+ * headers of one request, only this one, which sends it.
+ */
+function namingAgents(pi: Host, streams: BuiltInStreams): Stream {
+  const enter = (ctx: ExtensionContext): AgentSession => {
+    const id = ctx.sessionManager.getSessionId();
+    const session = { ctx, turning: false, compacting: false };
+
+    // After /new or a switch the same manager holds another session.
+    for (const [other, { ctx: known }] of sessions) if (known.sessionManager === ctx.sessionManager) sessions.delete(other);
+
+    sessions.set(id, session);
+
+    return session;
+  };
+  const current = (ctx: ExtensionContext) => sessions.get(ctx.sessionManager.getSessionId()) ?? enter(ctx);
+
+  pi.on("session_start", (_event, ctx) => void enter(ctx));
+  pi.on("session_switch", (_event, ctx) => void enter(ctx));
+  pi.on("session_branch", (_event, ctx) => void enter(ctx));
+  pi.on("turn_start", (_event, ctx) => {
+    Object.assign(current(ctx), { turning: true, compacting: false });
+  });
+  pi.on("turn_end", (_event, ctx) => {
+    current(ctx).turning = false;
+  });
+  pi.on("session_before_compact", (_event, ctx) => {
+    current(ctx).compacting = true;
+  });
+  pi.on("session_compact", (_event, ctx) => {
+    current(ctx).compacting = false;
+  });
+  pi.on("session_shutdown", (_event, ctx) => {
+    sessions.delete(ctx.sessionManager.getSessionId());
+  });
+
+  return (model, context, options) => {
+    const headers = { ...options.headers, ...agentHeaders(options, context) };
+    // As omp's own dispatch does: how it writes an Anthropic request depends on it.
+    const isOAuth = (options as { isOAuth?: boolean }).isOAuth ?? model.isOAuth;
+
+    return streams[model.api as GatewayModel["wire"]](model, context, { ...options, isOAuth, headers } as StreamOptions);
+  };
+}
+
+/** The headers for one request; none for one that names no session of this process. */
+function agentHeaders({ sessionId, parentSessionId }: StreamOptions, { systemPrompt }: Parameters<Stream>[1]): Record<string, string> {
+  // A side job may have an ID of its own, and then names the session it is for.
+  const side = sessionId === undefined || !sessions.has(sessionId);
+  const id = side ? parentSessionId : sessionId;
+  const session = id === undefined ? undefined : sessions.get(id);
+  if (id === undefined || session === undefined) return {};
+
+  const { agent } = session.ctx;
+  const turn = !side && session.turning && !session.compacting && systemPrompt?.[0] === session.ctx.getSystemPrompt()[0];
+  const parent = sessionOf(agent.parentId);
+
+  let root: string | undefined = agent.kind === "main" ? id : parent;
+  for (let next = root; next !== undefined; next = sessionOf(sessions.get(next)?.ctx.agent.parentId)) root = next;
+
+  return {
+    "X-Harness-Request-Class": session.compacting ? "compaction" : !turn ? "auxiliary" : agent.kind === "sub" ? "subagent" : "main",
+    ...(root === undefined ? {} : { "X-Harness-Session-ID": root }),
+    ...(agent.kind === "main"
+      ? {}
+      : {
+          "X-Harness-Agent-ID": id,
+          "X-Harness-Agent-Type": bundledAgents.has(agent.name) ? agent.name : "custom",
+          ...(parent === undefined || parent === root ? {} : { "X-Harness-Parent-Agent-ID": parent }),
+          ...(turn && unanswered(session.ctx.sessionManager.getBranch()) ? { "X-Harness-Agent-Start": "true" } : {}),
+        }),
+  };
+}
+
+/** Whether a session starts here: no answer yet, copied from a parent or summed up either. A failed request is none. */
+function unanswered(branch: readonly unknown[]): boolean {
+  return !branch.some((entry) => {
+    if (!isRecord(entry)) return false;
+    const { type, message } = entry;
+
+    return type === "compaction" || (isRecord(message) && message.role === "assistant" && message.stopReason !== "error");
+  });
+}
+
+/**
+ * The session of the agent omp calls agentId, a name that can hold words of
+ * the work and so is never sent. Undefined when several conversations of one
+ * process use the name.
+ */
+function sessionOf(agentId: string | undefined): string | undefined {
+  const found = agentId === undefined ? [] : [...sessions].filter(([, { ctx }]) => ctx.agent.id === agentId);
+
+  return found.length === 1 ? found[0][0] : undefined;
 }
 
 /**
