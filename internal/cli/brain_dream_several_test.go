@@ -378,6 +378,8 @@ func TestBrainDreamSeriesSaysWhatWasRaisedBefore(t *testing.T) {
 	item = strings.Replace(item, `"notes":[`, `"already_raised":[{"run_id":"`+dreamRunID+`","index":2,`+
 		`"series_id":"`+dreamSeriesID+`","action":"merge","reason":"they say the same",`+
 		`"target":{"item_id":"`+dreamRunID+`","title":"Retries","readable":true,"revision_checked":1,`+
+		`"changed_since":false,"context":false},"evidence":[]},{"run_id":"`+dreamRunID2+`","index":0,"action":"merge",`+
+		`"target":{"item_id":"`+dreamRunID+`","title":"Retries","readable":true,"revision_checked":1,`+
 		`"changed_since":false,"context":false},"evidence":[]}],"notes":[`, 1)
 
 	d := newLevelFixture(t)
@@ -385,7 +387,9 @@ func TestBrainDreamSeriesSaysWhatWasRaisedBefore(t *testing.T) {
 
 	out, _, code := d.run("", "brain", "dream-series", dreamSeriesID)
 	for _, want := range []string{
-		"1 suggestion and 1 finding raised before",
+		"1 suggestion and 2 findings raised before",
+		// A finding of a run without a series names no series.
+		"    Raised before in " + dreamRunID2 + " #0, review that one: ",
 		"      The model's reason: same\n      Also put as: one says three tries\\x1b[31m\n" +
 			"      Also put as: the other says five\n",
 		"    Raised before in " + dreamRunID + " #2 (run " + dreamSeriesID + "), review that one: ",
