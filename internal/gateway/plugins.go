@@ -2,9 +2,14 @@ package gateway
 
 import (
 	"bytes"
+	"cmp"
+	"context"
+	"crypto/sha256"
+	"encoding/hex"
 	"errors"
 	"fmt"
 	"io/fs"
+	"maps"
 	"net/url"
 	"os"
 	"path/filepath"
@@ -13,6 +18,7 @@ import (
 	"time"
 
 	"github.com/bytedance/sonic"
+	"golang.org/x/mod/semver"
 
 	"github.com/hepdevorg/hep-cli/internal/config"
 	"github.com/hepdevorg/hep-cli/internal/edit"
@@ -21,7 +27,7 @@ import (
 
 // PluginStatus is what a tool has of the hepos plugin for an environment.
 type PluginStatus struct {
-	// Version is the installed plugin's ("" where it has or tells none).
+	// Version is the installed plugin's release (0.12.1); "" where it tells none.
 	Version string
 	// Replaces is another environment's plugin that installing would replace, as
 	// a noun phrase: Pi holds one hepos plugin. "" otherwise.
@@ -38,9 +44,13 @@ type PluginStatus struct {
 	// leaves it.
 	Own bool
 	// Current is whether hep has nothing to do for it: all of it is from
-	// ClaudeMarketplaceRepo and updates from there, or it is from a source of
-	// the person's own (a fork, a local checkout), which hep never replaces.
+	// ClaudeMarketplaceRepo, updates from there and is not Outdated, or it is
+	// from a source of the person's own (a fork, a local checkout), which hep
+	// never replaces.
 	Current bool
+	// Outdated is whether it is from ClaudeMarketplaceRepo and older than the
+	// release Want names.
+	Outdated bool
 	// Known is false when the tool's files could not be read or have a format
 	// hep does not know. That never means the plugin is absent.
 	Known bool
@@ -62,7 +72,9 @@ type Plugin struct {
 	// name is the plugin's own name (hep, hep-qa), and ref its git ref in Pi.
 	name, ref string
 	env       string
-	detected  Detected
+	// newest is the release (vX.Y.Z) an older plugin is outdated by.
+	newest   string
+	detected Detected
 }
 
 // pluginTool is what differs between the tools. install and remove are the
@@ -74,6 +86,10 @@ type pluginTool struct {
 	// leave removes the hepos marketplace (nil: the tool has none).
 	leave func(p *Plugin) PluginCommand
 }
+
+// minPlugin is the oldest hepos plugin this hep works with. It is also the first
+// whose packages tell their release in a file (pluginVersion).
+const minPlugin = "v0.12.1"
 
 // pluginState is what a tool's files say.
 type pluginState struct {
@@ -90,7 +106,9 @@ type pluginState struct {
 	// former repository.
 	copies    []string
 	installed bool
-	current   bool
+	// current is whether it is from the right repository, and outdated
+	// whether that one has a newer release.
+	current, outdated bool
 	// own is whether the plugin, or the hepos marketplace, is from a source of
 	// the person's own.
 	own bool
@@ -104,7 +122,7 @@ type pluginState struct {
 // Claude Code's with its own code.
 var pluginTools = map[string]pluginTool{
 	"omp":         {readOMPPlugin, installOMPPlugin, removeOMPPlugin, leaveOMPMarketplace},
-	"claude-code": {read: readClaudePlugin},
+	"claude-code": {read: readClaudePlugin, install: updateClaudePlugin},
 	"codex":       {readCodexPlugin, installCodexPlugin, removeCodexPlugin, leaveMarketplace("codex")},
 	"opencode":    {readOpenCodePlugin, installOpenCodePlugin, removeOpenCodePlugin, nil},
 	"pi":          {readPiPlugin, installPiPlugin, removePiPlugin, nil},
@@ -125,7 +143,7 @@ func PluginFor(source config.Source, home string, profile Profile, d Detected) (
 	}
 
 	name, _, _ := strings.Cut(ClaudePlugin(profile), "@")
-	p := &Plugin{source: source, tool: tool, home: home, name: name, env: profile.Name, detected: d}
+	p := &Plugin{source: source, tool: tool, home: home, name: name, env: profile.Name, newest: minPlugin, detected: d}
 
 	if profile.Name != DefaultEnv {
 		p.ref = "pi-" + profile.Name
@@ -137,16 +155,34 @@ func PluginFor(source config.Source, home string, profile Profile, d Detected) (
 // ID is the plugin's ID in the hepos marketplace (hep@hepos, hep-qa@hepos).
 func (p *Plugin) ID() string { return p.name + "@" + ClaudeMarketplace }
 
+// Want makes a plugin older than release (vX.Y.Z; "" for unknown) outdated, and
+// any older than the oldest one this hep works with.
+func (p *Plugin) Want(release string) {
+	if semver.Compare(release, p.newest) > 0 {
+		p.newest = release
+	}
+}
+
+// read is the tool's state. A plugin that tells no version is older than the
+// first that does.
+func (p *Plugin) read() (pluginState, error) {
+	state, err := p.tool.read(p)
+	state.outdated = state.installed && state.current && !state.own &&
+		(state.version == "" || semver.Compare("v"+state.version, p.newest) < 0)
+
+	return state, err
+}
+
 // Status reads the tool's files; it starts no program.
 func (p *Plugin) Status() PluginStatus {
-	state, err := p.tool.read(p)
+	state, err := p.read()
 	if err != nil {
 		return PluginStatus{}
 	}
 
 	status := PluginStatus{
-		Version: state.version, Installed: state.installed, Current: state.current, Own: state.installed && state.own,
-		Known: true, Marketplace: state.marketplace,
+		Version: state.version, Installed: state.installed, Current: state.current && !state.outdated,
+		Outdated: state.outdated, Own: state.installed && state.own, Known: true, Marketplace: state.marketplace,
 	}
 	if len(state.copies) > 1 {
 		status.Twice = strings.Join(state.copies, " and ")
@@ -162,20 +198,61 @@ func (p *Plugin) Status() PluginStatus {
 // InstallCommands are the commands Install runs in the present state: none
 // when the plugin is current or its state is unknown. They are for showing:
 // Kiro's name no real directory for the clone.
-func (p *Plugin) InstallCommands() []PluginCommand {
-	state, err := p.tool.read(p)
-	if err != nil || state.current || p.tool.install == nil {
+func (p *Plugin) InstallCommands() []PluginCommand { return p.installCommands("<temporary directory>") }
+
+// ByHand is InstallCommands as one line for a shell.
+func (p *Plugin) ByHand() string {
+	commands := p.installCommands("$PWD/hep-plugins")
+	parts := make([]string, len(commands))
+
+	for i, c := range commands {
+		words := c.Args
+
+		if len(c.Env) > 0 {
+			env := []string{"env"}
+
+			for _, name := range slices.Sorted(maps.Keys(c.Env)) {
+				if c.Env[name] == "" {
+					env = append(env, "-u", name)
+				}
+			}
+
+			for _, name := range slices.Sorted(maps.Keys(c.Env)) {
+				if c.Env[name] != "" {
+					env = append(env, name+"="+c.Env[name])
+				}
+			}
+
+			words = append(env, words...)
+		}
+
+		// OpenCode's address has a #.
+		for i, word := range words {
+			if strings.Contains(word, "#") {
+				words[i] = ShellQuote(word)
+			}
+		}
+
+		parts[i] = strings.Join(words, " ")
+	}
+
+	return strings.Join(parts, " && ")
+}
+
+func (p *Plugin) installCommands(clone string) []PluginCommand {
+	state, err := p.read()
+	if err != nil || state.current && !state.outdated {
 		return nil
 	}
 
-	return p.tool.install(p, state, "<temporary directory>")
+	return p.tool.install(p, state, clone)
 }
 
 // InstallChanges are the edits of the tool's files that Install makes itself
 // in the present state, besides those of the tool's commands. They are for
 // showing.
 func (p *Plugin) InstallChanges() ([]*Change, error) {
-	state, err := p.tool.read(p)
+	state, err := p.read()
 	if err != nil {
 		return nil, p.unreadable(err)
 	}
@@ -194,7 +271,7 @@ func (p *Plugin) InstallChanges() ([]*Change, error) {
 
 // RemoveCommands are the commands Remove runs in the present state.
 func (p *Plugin) RemoveCommands(marketplace bool) []PluginCommand {
-	state, err := p.tool.read(p)
+	state, err := p.read()
 	if err != nil {
 		return nil
 	}
@@ -221,26 +298,39 @@ func (p *Plugin) removal(state pluginState, marketplace bool) []PluginCommand {
 	return commands
 }
 
-// Install installs the plugin, or moves it from the former repository, by
-// calling run for each of InstallCommands until one fails. It does what the
-// tools' commands leave undone (a link to opencode.json, the address of
-// Copilot CLI's marketplace, Kiro's clone), and fails when the plugin is not
-// current afterwards: some tools do nothing and exit 0.
-func (p *Plugin) Install(run func(PluginCommand) error) error {
-	state, err := p.tool.read(p)
+// Install installs the plugin, updates it, or moves it from the former
+// repository, by calling run for each of InstallCommands until one fails. It
+// does what the tools' commands leave undone (a link to opencode.json, the
+// address of Copilot CLI's marketplace, Kiro's clone), and fails when
+// the plugin is not from ClaudeMarketplaceRepo afterwards, or not newer than an
+// outdated one: some tools do nothing and exit 0.
+func (p *Plugin) Install(ctx context.Context, run func(PluginCommand) error) error {
+	state, err := p.read()
 	if err != nil {
 		return p.unreadable(err)
 	}
 
-	if state.current {
+	if state.current && !state.outdated {
 		return nil
 	}
 
-	if err = p.install(state, run); err != nil {
+	if err = p.install(ctx, state, run); err != nil {
 		return err
 	}
 
-	if !p.Status().Current {
+	after, err := p.read()
+
+	switch {
+	case err != nil:
+		return p.unreadable(err)
+	case state.outdated && !after.newer(state):
+		had := state.version
+		if had == "" {
+			had = "one from before " + strings.TrimPrefix(minPlugin, "v")
+		}
+
+		return exit.New(exit.Failure, p.detected.Name+" still has "+had)
+	case !after.current:
 		return exit.New(exit.Failure, p.detected.Name+" did not install "+p.name+" from "+ClaudeMarketplaceRepo+
 			"; install it yourself: "+pluginRepoURL+"#install")
 	}
@@ -248,7 +338,15 @@ func (p *Plugin) Install(run func(PluginCommand) error) error {
 	return nil
 }
 
-func (p *Plugin) install(state pluginState, run func(PluginCommand) error) (resultErr error) {
+// newer is whether the plugin is a later release than before.
+func (state *pluginState) newer(before pluginState) bool {
+	return state.version != "" &&
+		(before.version == "" || semver.Compare("v"+state.version, "v"+before.version) > 0)
+}
+
+func (p *Plugin) install(
+	ctx context.Context, state pluginState, run func(PluginCommand) error,
+) (resultErr error) {
 	var clone string
 
 	switch p.detected.ID {
@@ -269,6 +367,10 @@ func (p *Plugin) install(state pluginState, run func(PluginCommand) error) (resu
 		clone = dir
 	case "pi":
 		return p.installPi(state, run)
+	case "opencode":
+		if state.outdated {
+			return p.updateOpenCode(ctx, state, run)
+		}
 	}
 
 	return p.run(p.tool.install(p, state, clone), run)
@@ -281,7 +383,7 @@ func (p *Plugin) install(state pluginState, run func(PluginCommand) error) (resu
 // plugin from a source of the person's own stays; kept reports that one is
 // there.
 func (p *Plugin) Remove(run func(PluginCommand) error, marketplace bool) (kept bool, err error) {
-	state, err := p.tool.read(p)
+	state, err := p.read()
 	if err != nil {
 		return false, p.unreadable(err)
 	}
@@ -290,7 +392,7 @@ func (p *Plugin) Remove(run func(PluginCommand) error, marketplace bool) (kept b
 		return false, err
 	}
 
-	if state, err = p.tool.read(p); err != nil {
+	if state, err = p.read(); err != nil {
 		return false, p.unreadable(err)
 	}
 
@@ -438,10 +540,27 @@ func (state *pluginState) readManifest(path string) error {
 		return errPluginFormat(path)
 	}
 
-	state.version, state.repo = manifest.Version, manifest.Repository
+	state.version, state.repo = pluginVersion(filepath.Dir(path), manifest.Version), manifest.Repository
 	state.current = !fromRepo(manifest.Repository, claudeFormerRepo)
 
 	return nil
+}
+
+// pluginVersion is the release of the plugin whose package is in dir: as its
+// file version tells it, which every package has from minPlugin on, else as told
+// elsewhere, where QA's ends in -qa. It is "" for no release.
+func pluginVersion(dir, elsewhere string) string {
+	if content, _, _, err := readFile(filepath.Join(dir, "version")); err == nil {
+		if release := strings.TrimSpace(string(content)); semver.IsValid("v" + release) {
+			return release
+		}
+	}
+
+	if release := strings.TrimSuffix(elsewhere, "-qa"); semver.IsValid("v" + release) {
+		return release
+	}
+
+	return ""
 }
 
 // addMarketplace records the tool's hepos marketplace, added from address.
@@ -472,6 +591,7 @@ func (p *Plugin) marketplaceID(id string) bool {
 // pluginRecord is a plugin in the installed_plugins.json of omp and Claude
 // Code.
 type pluginRecord struct {
+	Scope   string `json:"scope"`
 	Path    string `json:"installPath"`
 	Version string `json:"version"`
 }
@@ -526,11 +646,31 @@ func readClaudePlugin(p *Plugin) (pluginState, error) {
 		return state, err
 	}
 
-	if records := plugins[p.ID()]; len(records) > 0 {
-		state.version = records[0].Version
+	// The one hep installs is the user's; a project can have another.
+	records := plugins[p.ID()]
+	if i := max(
+		0,
+		slices.IndexFunc(records, func(r pluginRecord) bool { return r.Scope == ScopeUser }),
+	); len(
+		records,
+	) > 0 {
+		state.version = pluginVersion(records[i].Path, records[i].Version)
 	}
 
 	return state, nil
+}
+
+// updateClaudePlugin only updates: hep installs and moves Claude Code's plugin
+// with its own code.
+func updateClaudePlugin(p *Plugin, state pluginState, _ string) []PluginCommand {
+	if !state.outdated {
+		return nil
+	}
+
+	return []PluginCommand{
+		command("claude", "plugin", "marketplace", "update", ClaudeMarketplace),
+		command("claude", "plugin", "update", p.ID()),
+	}
 }
 
 // ---------------------------------------------------------------- omp
@@ -612,7 +752,7 @@ func readOMPPlugin(p *Plugin) (pluginState, error) {
 			return state, err
 		}
 
-		state.version = records[0].Version
+		state.version = pluginVersion(records[0].Path, records[0].Version)
 	}
 
 	state.settle()
@@ -741,14 +881,17 @@ func readCodexPlugin(p *Plugin) (pluginState, error) {
 	}
 
 	for _, version := range versions {
-		if state.current {
-			break
+		state.installed = true
+		copied, dir := pluginState{}, filepath.Join(cache, version.Name())
+
+		if err = copied.readManifest(filepath.Join(dir, ".codex-plugin", "plugin.json")); err != nil {
+			return state, err
 		}
 
-		state.installed = true
+		copied.version = pluginVersion(dir, copied.version)
 
-		if err = state.readManifest(filepath.Join(cache, version.Name(), ".codex-plugin", "plugin.json")); err != nil {
-			return state, err
+		if !state.current || copied.current && copied.newer(state) {
+			state.version, state.current = copied.version, copied.current
 		}
 	}
 
@@ -973,7 +1116,75 @@ func readOpenCodePlugin(p *Plugin) (pluginState, error) {
 		}
 	}
 
-	return state, nil
+	if len(state.entries) > 0 {
+		state.version, err = p.openCodeVersion(state.entries[0])
+	}
+
+	return state, err
+}
+
+// openCodeVersion is the version of the plugin OpenCode installed last for
+// target, in its cache: npm/git-<repository>-<hash of target>/<time>/ (OpenCode
+// 2.5.1).
+func (p *Plugin) openCodeVersion(target string) (string, error) {
+	cache := p.source.Get("XDG_CACHE_HOME")
+	if !filepath.IsAbs(cache) {
+		cache = filepath.Join(p.home, ".cache")
+	}
+
+	sum := sha256.Sum256([]byte(target))
+	dir := filepath.Join(cache, "opencode", "npm",
+		"git-"+filepath.Base(ClaudeMarketplaceRepo)+"-"+hex.EncodeToString(sum[:6]))
+
+	installs, err := os.ReadDir(dir)
+	if errors.Is(err, fs.ErrNotExist) || err == nil && len(installs) == 0 {
+		return "", nil
+	}
+
+	if err != nil {
+		return "", err
+	}
+
+	last := slices.MaxFunc(installs, func(a, b fs.DirEntry) int {
+		return cmp.Or(cmp.Compare(len(a.Name()), len(b.Name())), strings.Compare(a.Name(), b.Name()))
+	})
+
+	copied := pluginState{}
+	err = copied.readManifest(
+		filepath.Join(dir, last.Name(), "node_modules", "@hepos", p.name+"-opencode", "package.json"),
+	)
+
+	return copied.version, err
+}
+
+// openCodeTries is how often hep asks OpenCode to update the plugin, a second
+// apart.
+const openCodeTries = 10
+
+// updateOpenCode asks OpenCode until it knows the plugin. Its background service
+// does the update, and says that the plugin is not configured until it has
+// loaded it, which it does after it starts for the first command.
+func (p *Plugin) updateOpenCode(ctx context.Context, state pluginState, run func(PluginCommand) error) error {
+	again := time.NewTicker(time.Second)
+	defer again.Stop()
+
+	for try := 1; ; try++ {
+		err := p.run(installOpenCodePlugin(p, state, ""), run)
+		if err == nil || try == openCodeTries {
+			return err
+		}
+
+		// It also updates its plugins by itself when it starts.
+		if after, readErr := p.read(); readErr == nil && after.newer(state) {
+			return nil
+		}
+
+		select {
+		case <-ctx.Done():
+			return err
+		case <-again.C:
+		}
+	}
 }
 
 // packageEntries are the packages listed in the member key of the JSON file
@@ -1024,6 +1235,12 @@ func installOpenCodePlugin(p *Plugin, state pluginState, _ string) []PluginComma
 	if len(state.entries) == 0 && !state.own {
 		commands = append(commands, command("opencode", "plugin", "add",
 			"github:"+ClaudeMarketplaceRepo+"#main::path:opencode/"+p.name))
+	}
+
+	if state.outdated {
+		for _, target := range state.entries {
+			commands = append(commands, command("opencode", "plugin", "update", target))
+		}
 	}
 
 	for _, target := range state.former {
@@ -1143,7 +1360,8 @@ func readPiPlugin(p *Plugin) (pluginState, error) {
 			return state, err
 		}
 
-		state.version = manifest.version
+		// Prod's package is the whole repository, whose root loads this one.
+		state.version = pluginVersion(filepath.Join(copied, "pi", p.name), manifest.version)
 	}
 
 	return state, nil
@@ -1333,6 +1551,12 @@ func installPiPlugin(p *Plugin, state pluginState, _ string) []PluginCommand {
 		}
 
 		commands = append(commands, p.pi("install", address))
+	}
+
+	if state.outdated {
+		for _, address := range state.entries {
+			commands = append(commands, p.pi("update", address))
+		}
 	}
 
 	for _, address := range state.former {

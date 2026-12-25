@@ -29,7 +29,7 @@ In a terminal it lists the tools it finds, a row per [omp profile](#omp-profiles
 |---|---|---|
 | `+` | new | Neither hep's models nor the plugin are there |
 | `↑` | update | A run would change something |
-| `✓` | up to date | hep would write the same models, and the plugin is there |
+| `✓` | up to date | hep would write the same models, and the plugin is there in its newest release |
 
 A tool whose hep settings you changed says "changed by you" and starts unticked. hep leaves it alone (exit 4,
 naming what you changed) unless you pass `--force`, which overwrites your changes. **A tool you untick stays out of later
@@ -40,6 +40,23 @@ One question follows. After a yes hep signs in if a tool needs [its sign-in](acc
 sets up one tool after another. A tool that fails does not stop the others: hep names what failed and the command to
 run, and exits with the first failure's code. The last lines say what is left, such as `/login` inside Pi and omp or
 `/connect` in OpenCode.
+
+**A plugin older than its newest release is an update**: hep runs the tool's own update command and checks that the
+version went up. When it did not, that tool fails, and the line names the command to run yourself. hep looks the newest
+release up as [`hep version --check`](conventions.md#update-check) does: at most once a day, for up to 3 seconds. When it
+can't, it updates a plugin older than the oldest one this hep works with. Your data and sign-ins stay, and hep
+never touches a plugin you installed from a fork or a local checkout. `--dry-run` names the commands:
+
+| Tool | Update of `hep@hepos` (`hep-qa@hepos` on QA) |
+|---|---|
+| omp, in each profile | `omp plugin marketplace update hepos`, `omp plugin upgrade hep@hepos` |
+| Claude Code | `claude plugin marketplace update hepos`, `claude plugin update hep@hepos` |
+| Codex | `codex plugin marketplace upgrade hepos` (it updates both hepos plugins) |
+| OpenCode | `opencode plugin update 'github:hepdevorg/hep-plugins#main::path:opencode/hep'` (it starts OpenCode's background service when that is not running) |
+| Pi | `pi update git:github.com/hepdevorg/hep-plugins` |
+| Copilot CLI | `copilot plugin update hep@hepos` |
+| Antigravity | `agy plugin install` with the plugin's address again |
+| Kiro | `kiro-cli powers install` from a fresh clone |
 
 Where the plugin is installed, hep also removes what an earlier hep put there and the plugin now brings: its own
 `hepm` server ([hep mcp serve](mcp.md)) and hepos's own skills, by its records. A copy of such a skill hep
@@ -239,7 +256,7 @@ again. When that fails, the settings go back to what they were, the plugin keeps
 version it has, and the next `hep install --harness claude-code` tries again. An uninstall
 restores your own entry with the new repository in it. The plugin brings hepos MCP
 Gateway as a remote server that Claude Code signs in to itself (`/mcp`). Every value is in hep's manifest: a re-install
-changes only what differs (and runs no `claude` command, except to move the marketplace), and
+changes only what differs (and runs no `claude` command, except to move the marketplace or update the plugin), and
 `hep uninstall --harness claude-code` restores the settings and removes only what hep
 added: hep records whether the marketplace (in `extraKnownMarketplaces` or
 `plugins/known_marketplaces.json`) and the plugin (in `enabledPlugins` or

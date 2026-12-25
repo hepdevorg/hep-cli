@@ -92,6 +92,8 @@ type setup struct {
 	models    []gateway.Model
 	catalog   gateway.CodexCatalog
 	flags     installFlags
+	// newest is what newestPlugin found.
+	newest    *string
 	keyStored bool
 	device    bool
 	noKeyring bool
@@ -114,7 +116,7 @@ func (r *gatewayRun) record(product, target string) (*gateway.Install, error) {
 }
 
 // tool reads what d has from hepos.
-func (s *setup) tool(d gateway.Detected) (*tool, error) {
+func (s *setup) tool(ctx context.Context, d gateway.Detected) (*tool, error) {
 	t := &tool{Detected: d}
 
 	var err error
@@ -141,6 +143,12 @@ func (s *setup) tool(d gateway.Detected) (*tool, error) {
 
 	t.plugin, t.had = plugin, plugin.Status()
 
+	// Only a plugin that is otherwise fine is worth asking for a newer one.
+	if t.had.Installed && t.had.Current && !t.had.Own {
+		plugin.Want(s.newestPlugin(ctx))
+		t.had = plugin.Status()
+	}
+
 	if t.had.Known {
 		if t.edits, err = plugin.InstallChanges(); err != nil {
 			return nil, err
@@ -163,6 +171,17 @@ func (s *setup) tool(d gateway.Detected) (*tool, error) {
 	}
 
 	return t, err
+}
+
+// newestPlugin is the hepos plugin's newest release, looked up at most once a
+// run; "" when it is not known.
+func (s *setup) newestPlugin(ctx context.Context) string {
+	if s.newest == nil {
+		newest := latestPlugin(ctx, s.env)
+		s.newest = &newest
+	}
+
+	return *s.newest
 }
 
 // keepChoices sets how hep sets the tool up: a run without a flag keeps what an
@@ -195,7 +214,7 @@ func (s *setup) keepChoices(t *tool) error {
 
 // targets are d, or its omp profiles: the --omp-profile ones, every one in
 // the list, else those with hepos, or the active one when none has it.
-func (s *setup) targets(d gateway.Detected) ([]gateway.Detected, error) {
+func (s *setup) targets(ctx context.Context, d gateway.Detected) ([]gateway.Detected, error) {
 	if d.ID != ompHarness {
 		return []gateway.Detected{d}, nil
 	}
@@ -217,7 +236,7 @@ func (s *setup) targets(d gateway.Detected) ([]gateway.Detected, error) {
 	var have []gateway.Detected
 
 	for _, d := range all {
-		t, err := s.tool(d)
+		t, err := s.tool(ctx, d)
 		if err != nil {
 			return nil, err
 		}
@@ -367,7 +386,7 @@ func (s *setup) staleOpenCode(ctx context.Context, tools []*tool) ([]*tool, erro
 		)
 	}
 
-	t, err := s.tool(d)
+	t, err := s.tool(ctx, d)
 
 	return append(tools, t), err
 }
@@ -459,7 +478,7 @@ func (t *tool) judge() {
 	}
 }
 
-// needsPlugin: the plugin is missing, or from the former repository.
+// needsPlugin: the plugin is missing, outdated or from the former repository.
 func (t *tool) needsPlugin() bool { return t.plugin != nil && (!t.had.Installed || !t.had.Current) }
 
 // replaces is what installing the plugin replaces that the person may miss; ""
@@ -682,9 +701,19 @@ func (s *setup) setUpPlugin(ctx context.Context, t *tool) error {
 		return nil
 	}
 
+	if t.had.Outdated {
+		if err := s.updatePlugin(ctx, t); err != nil {
+			return err
+		}
+
+		t.changed, t.pluginChanged = true, true
+
+		return nil
+	}
+
 	fmt.Fprintf(s.errOut(), "hep: installing the hepos plugin in %s…\n", s.label(t.Harness, t.Profile))
 
-	if err := t.plugin.Install(s.runPlugin(ctx)); err != nil {
+	if err := t.plugin.Install(ctx, s.runPlugin(ctx)); err != nil {
 		what := "the hepos plugin was not installed"
 
 		// A command can do its work and fail afterwards.
@@ -698,6 +727,21 @@ func (s *setup) setUpPlugin(ctx context.Context, t *tool) error {
 	}
 
 	t.changed, t.pluginChanged = true, true
+
+	return nil
+}
+
+// updatePlugin updates an outdated plugin with the tool's own commands, which the
+// error names for the person to run.
+func (r *gatewayRun) updatePlugin(ctx context.Context, t *tool) error {
+	fmt.Fprintf(r.errOut(), "hep: updating the hepos plugin in %s…\n", r.label(t.Harness, t.Profile))
+
+	byHand := t.plugin.ByHand()
+
+	if err := t.plugin.Install(ctx, r.runPlugin(ctx)); err != nil {
+		return exit.With(exit.CodeOf(err), fmt.Errorf("the hepos plugin was not updated: %w; to update it yourself, "+
+			"run `%s`", err, byHand))
+	}
 
 	return nil
 }
@@ -1140,7 +1184,7 @@ func (s *setup) printChanges(tools []*tool) {
 		}
 
 		commands := t.plugin.InstallCommands()
-		if t.ID == claudeCode {
+		if t.ID == claudeCode && !t.had.Outdated {
 			commands = claudePluginCommands(s.profile)
 		}
 

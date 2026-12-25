@@ -1,6 +1,8 @@
 package gateway_test
 
 import (
+	"crypto/sha256"
+	"encoding/hex"
 	"errors"
 	"maps"
 	"os"
@@ -81,6 +83,13 @@ func pluginFor(t *testing.T, source config.Source, home, env, target string) *ga
 	return plugin
 }
 
+// installing is plugin's Install for the test's time.
+func installing(t *testing.T, plugin *gateway.Plugin) func(func(gateway.PluginCommand) error) error {
+	t.Helper()
+
+	return func(run func(gateway.PluginCommand) error) error { return plugin.Install(t.Context(), run) }
+}
+
 // removing is plugin's Remove without what it kept.
 func removing(plugin *gateway.Plugin) func(func(gateway.PluginCommand) error) error {
 	return func(run func(gateway.PluginCommand) error) error {
@@ -153,6 +162,14 @@ func openCodeTarget(name, repo string) string {
 	return "github:" + repo + "#main::path:opencode/" + name
 }
 
+// openCodeCopy is the directory OpenCode installed the plugin into at a time.
+func openCodeCopy(name, at string) string {
+	sum := sha256.Sum256([]byte(openCodeTarget(name, currentRepo)))
+
+	return ".cache/opencode/npm/git-hep-plugins-" + hex.EncodeToString(sum[:6]) + "/" + at + "/node_modules/@hepos/" +
+		name + "-opencode/"
+}
+
 func pluginTools(env string) map[string]pluginTool {
 	pi, piRef := "git:github.com/", ""
 	if env == "qa" {
@@ -203,10 +220,15 @@ func pluginTools(env string) map[string]pluginTool {
 			removed: []string{"codex plugin remove $N@hepos", "codex plugin marketplace remove hepos"},
 		},
 		"opencode": {
-			files: func(name, _, repo string) map[string]string {
-				return map[string]string{
+			files: func(name, version, repo string) map[string]string {
+				files := map[string]string{
 					".config/opencode/opencode.json": `{"plugins":["mine","` + openCodeTarget(name, repo) + `"]}`,
 				}
+				if repo == currentRepo {
+					files[openCodeCopy(name, "1798232961992")+"package.json"] = manifest(version, repo)
+				}
+
+				return files
 			},
 			record: ".config/opencode/opencode.json",
 			absent: []string{"opencode plugin add " + openCodeTarget("$N", currentRepo)},
@@ -326,7 +348,7 @@ func TestPluginStates(t *testing.T) {
 					equalLines(t, state+" remove", plugin.RemoveCommands(true), named(remove))
 				}
 
-				former, current := tool.files(name, "0.11.0", formerRepo), tool.files(name, "0.11.3", currentRepo)
+				former, current := tool.files(name, "0.11.0", formerRepo), tool.files(name, "0.12.1", currentRepo)
 
 				check("absent", nil, env, gateway.PluginStatus{Known: true}, tool.absent, nil)
 
@@ -338,11 +360,6 @@ func TestPluginStates(t *testing.T) {
 
 				equalLines(t, "former install", formerPlugin.InstallCommands(), named(tool.former))
 
-				version := tool.version
-				if version != "" {
-					version = "0.11.3"
-				}
-
 				check(
 					"current",
 					current,
@@ -351,7 +368,7 @@ func TestPluginStates(t *testing.T) {
 						Known:     true,
 						Installed: true,
 						Current:   true,
-						Version:   version,
+						Version:   "0.12.1",
 					},
 					nil,
 					tool.removed,
@@ -373,7 +390,7 @@ func TestPluginStates(t *testing.T) {
 
 				unreadable := pluginFor(t, nil, pluginHome(t, current), env, target)
 				for what, do := range map[string]func(func(gateway.PluginCommand) error) error{
-					"install": unreadable.Install, "remove": removing(unreadable),
+					"install": installing(t, unreadable), "remove": removing(unreadable),
 				} {
 					err := do(func(c gateway.PluginCommand) error {
 						t.Errorf("%s ran %v", what, c.Args)
@@ -414,7 +431,7 @@ func TestPluginSharedMarketplace(t *testing.T) {
 		"omp plugin marketplace update hepos", "omp plugin upgrade hep@hepos",
 	})
 
-	config := pluginTools("prod")["codex"].files("hep", "0.11.3", currentRepo)
+	config := pluginTools("prod")["codex"].files("hep", "0.12.1", currentRepo)
 	config[".codex/config.toml"] += "[plugins.\"hep-qa@hepos\"]\nenabled = true\n"
 	plugin = pluginFor(t, nil, pluginHome(t, config), "prod", "codex")
 	equalLines(t, "remove", plugin.RemoveCommands(true), []string{"codex plugin remove hep@hepos"})
@@ -464,7 +481,7 @@ func TestPluginDirectories(t *testing.T) {
 		"claude-code": {"CLAUDE_CONFIG_DIR", "alt", ".claude/", "alt/"},
 	} {
 		files := map[string]string{}
-		for path, content := range pluginTools("qa")[target].files("hep-qa", "0.11.3", currentRepo) {
+		for path, content := range pluginTools("qa")[target].files("hep-qa", "0.12.1", currentRepo) {
 			files[strings.Replace(path, move.from, move.to, 1)] = strings.ReplaceAll(content, move.from, move.to)
 		}
 
@@ -492,6 +509,8 @@ func TestPluginKeepsOpenCodeLink(t *testing.T) {
 			t.Fatal(err)
 		}
 
+		writeHome(t, home, openCodeCopy("hep", "1")+"package.json", manifest("0.12.1", currentRepo))
+
 		plugin := pluginFor(t, nil, home, "prod", "opencode")
 		if got := plugin.Status(); !got.Installed || got.Current {
 			t.Fatalf("status %+v", got)
@@ -499,7 +518,7 @@ func TestPluginKeepsOpenCodeLink(t *testing.T) {
 
 		failure := errors.New("offline")
 		// OpenCode's write: a new file renamed over the link.
-		err := plugin.Install(func(c gateway.PluginCommand) error {
+		err := plugin.Install(t.Context(), func(c gateway.PluginCommand) error {
 			plugins := `"` + openCodeTarget("hep", currentRepo) + `"`
 			if c.Args[2] == "add" {
 				plugins += `,"` + openCodeTarget("hep", formerRepo) + `"`
@@ -548,7 +567,7 @@ func TestPluginMovesCopilotMarketplace(t *testing.T) {
 		t.Errorf("the diff is\n%s", diff)
 	}
 
-	if err := plugin.Install(func(gateway.PluginCommand) error {
+	if err := plugin.Install(t.Context(), func(gateway.PluginCommand) error {
 		settings := readHome(t, home, ".copilot/settings.json")
 		for _, want := range []string{"// mine", `"dark"`, `"` + currentRepo + `"`, `"autoUpdate": true`} {
 			if !strings.Contains(settings, want) {
@@ -556,7 +575,7 @@ func TestPluginMovesCopilotMarketplace(t *testing.T) {
 			}
 		}
 
-		writeHome(t, home, ".copilot/installed-plugins/hepos/hep/plugin.json", manifest("0.11.3", currentRepo))
+		writeHome(t, home, ".copilot/installed-plugins/hepos/hep/plugin.json", manifest("0.12.1", currentRepo))
 
 		return nil
 	}); err != nil {
@@ -586,7 +605,7 @@ func TestPluginChecksTheResult(t *testing.T) {
 
 	var clone string
 
-	err := pluginFor(t, source, home, "qa", "kiro").Install(func(c gateway.PluginCommand) error {
+	err := pluginFor(t, source, home, "qa", "kiro").Install(t.Context(), func(c gateway.PluginCommand) error {
 		if c.Args[0] == "git" {
 			clone = c.Args[len(c.Args)-1]
 			writeHome(t, clone, "kiro/hep-qa/plugin.json", "{}")
@@ -604,7 +623,7 @@ func TestPluginChecksTheResult(t *testing.T) {
 		t.Errorf("the clone %q is still there: %v", clone, err)
 	}
 
-	files := pluginTools("prod")["antigravity"].files("hep", "0.11.3", currentRepo)
+	files := pluginTools("prod")["antigravity"].files("hep", "0.12.1", currentRepo)
 	if err := removing(pluginFor(t, nil, pluginHome(t, files), "prod", "antigravity"))(
 		func(gateway.PluginCommand) error { return nil }); exit.CodeOf(err) != exit.Failure {
 		t.Errorf("remove: %v", err)
@@ -688,7 +707,7 @@ func TestPluginOwnSource(t *testing.T) {
 
 		equalLines(t, name+" install", plugin.InstallCommands(), nil)
 
-		if err := plugin.Install(func(c gateway.PluginCommand) error {
+		if err := plugin.Install(t.Context(), func(c gateway.PluginCommand) error {
 			return errors.New("ran " + strings.Join(c.Args, " "))
 		}); err != nil {
 			t.Errorf("%s: %v", name, err)
@@ -750,7 +769,7 @@ func TestPluginReplacesInPi(t *testing.T) {
 	for _, c := range []struct{ has, installs, replaces string }{
 		{"prod", "qa", "its hepos plugin for prod"}, {"qa", "prod", "its hepos plugin for qa"}, {"qa", "qa", ""},
 	} {
-		home := pluginHome(t, pluginTools(c.has)["pi"].files("", "0.11.3", currentRepo))
+		home := pluginHome(t, pluginTools(c.has)["pi"].files("", "0.12.1", currentRepo))
 		if got := pluginFor(t, nil, home, c.installs, "pi").Status(); got.Replaces != c.replaces || !got.Known {
 			t.Errorf("%s over %s: %+v", c.installs, c.has, got)
 		}
@@ -768,7 +787,7 @@ func TestPluginRemovesMarketplaceLater(t *testing.T) {
 			continue
 		}
 
-		files := tool.files("hep", "0.11.3", currentRepo)
+		files := tool.files("hep", "0.12.1", currentRepo)
 
 		plugin := pluginFor(t, nil, pluginHome(t, files), "prod", target)
 		if got := lines(plugin.RemoveCommands(false)); len(got) != last {
@@ -819,7 +838,7 @@ func TestPluginRemovesMarketplaceLater(t *testing.T) {
 func TestPluginTwice(t *testing.T) {
 	t.Parallel()
 
-	copilot := pluginTools("prod")["copilot"].files("hep", "0.11.3", currentRepo)
+	copilot := pluginTools("prod")["copilot"].files("hep", "0.12.1", currentRepo)
 	copilot[".copilot/config.json"] = `{"installedPlugins":[{"name":"hep","marketplace":"hepos"},` +
 		`{"name":"hep","marketplace":""}]}`
 
@@ -883,7 +902,7 @@ func TestPluginClearsCutPiClone(t *testing.T) {
 		}
 
 		ran := false
-		err := pluginFor(t, nil, home, "prod", "pi").Install(func(gateway.PluginCommand) error {
+		err := pluginFor(t, nil, home, "prod", "pi").Install(t.Context(), func(gateway.PluginCommand) error {
 			ran = true
 
 			if _, err := os.Stat(filepath.Join(home, piClone)); c.gone != os.IsNotExist(err) {
@@ -901,6 +920,164 @@ func TestPluginClearsCutPiClone(t *testing.T) {
 
 		if _, err := os.Stat(filepath.Join(home, piClone)); c.gone != os.IsNotExist(err) {
 			t.Errorf("%s: afterwards: %v", name, err)
+		}
+	}
+}
+
+// Catches hep calling an old plugin up to date, taking another command than the
+// tool's own update, or updating the other environment's plugin along.
+func TestPluginOutdated(t *testing.T) {
+	t.Parallel()
+
+	updates := map[string][]string{
+		"omp:default": {"omp plugin marketplace update hepos", "omp plugin upgrade $N@hepos"},
+		"omp:work": {
+			"omp --profile work plugin marketplace update hepos", "omp --profile work plugin upgrade $N@hepos",
+		},
+		"claude-code": {"claude plugin marketplace update hepos", "claude plugin update $N@hepos"},
+		"codex":       {"codex plugin marketplace upgrade hepos"},
+		"opencode":    {"opencode plugin update " + openCodeTarget("$N", currentRepo)},
+		"pi":          {"pi update git:github.com/" + currentRepo},
+		"copilot":     {"copilot plugin update $N@hepos"},
+		"antigravity": {"agy plugin install https://github.com/" + currentRepo + "/tree/main/antigravity/$N"},
+		"kiro": {
+			"GIT_TERMINAL_PROMPT=0 git clone --quiet --depth 1 https://github.com/" + currentRepo +
+				" <temporary directory>",
+			"kiro-cli powers install <temporary directory>/kiro/$N",
+		},
+	}
+
+	for env, name := range map[string]string{"prod": "hep", "qa": "hep-qa"} {
+		for target, tool := range pluginTools(env) {
+			want := make([]string, len(updates[target]))
+			for i, line := range updates[target] {
+				want[i] = strings.ReplaceAll(line, "$N", name)
+			}
+
+			// Some QA packages tell no version before 0.12.1.
+			for has, version := range map[string]string{"0.11.3": "0.11.3", "0.12.0-qa": "0.12.0", "": ""} {
+				home := pluginHome(t, tool.files(name, has, currentRepo))
+				plugin := pluginFor(t, nil, home, env, target)
+
+				got := withoutMarketplace(plugin.Status())
+				if got != (gateway.PluginStatus{Known: true, Installed: true, Outdated: true, Version: version}) {
+					t.Errorf("%s %s at %q: %+v", env, target, has, got)
+				}
+
+				equalLines(t, env+" "+target, plugin.InstallCommands(), want)
+			}
+
+			home := pluginHome(t, tool.files(name, "0.12.1", currentRepo))
+
+			for release, outdated := range map[string]bool{"": false, "v0.12.0": false, "v0.12.1": false, "v0.13.0": true} {
+				plugin := pluginFor(t, nil, home, env, target)
+				plugin.Want(release)
+
+				if got := plugin.Status(); got.Outdated != outdated || got.Current == outdated {
+					t.Errorf("%s %s with %q out: %+v", env, target, release, got)
+				}
+			}
+		}
+	}
+}
+
+// Catches a manifest that keeps its version, as QA's do, hiding what the
+// package is.
+func TestPluginVersionFile(t *testing.T) {
+	t.Parallel()
+
+	for target, file := range map[string]string{
+		"omp:default": ".omp/plugins/cache/plugins/hepos___hep-qa/version",
+		"codex":       ".codex/plugins/cache/hepos/hep-qa/local/version",
+		"opencode":    openCodeCopy("hep-qa", "1798232961992") + "version",
+		"pi":          piClone + "/version",
+		"copilot":     ".copilot/installed-plugins/hepos/hep-qa/version",
+		"antigravity": ".gemini/config/plugins/hep-qa/version",
+		"kiro":        ".kiro/powers/installed/hep-qa/version",
+	} {
+		for content, want := range map[string]string{"0.12.1\n": "0.12.1", "not one\n": "0.11.3"} {
+			files := pluginTools("qa")[target].files("hep-qa", "0.11.3", currentRepo)
+			files[file] = content
+
+			if got := pluginFor(t, nil, pluginHome(t, files), "qa", target).Status(); got.Version != want {
+				t.Errorf("%s with %q: %+v", target, content, got)
+			}
+		}
+	}
+
+	claude := pluginTools("qa")["claude-code"].files("hep-qa", "0123456789ab", currentRepo)
+	claude[".claude/plugins/installed_plugins.json"] = `{"plugins":{"hep-qa@hepos":[{"scope":"project"},` +
+		`{"scope":"user","version":"0123456789ab","installPath":"$HOME/cache"}]}}`
+
+	claude["cache/version"] = "0.12.1\n"
+	if got := pluginFor(t, nil, pluginHome(t, claude), "qa", "claude-code").Status(); got.Version != "0.12.1" {
+		t.Errorf("Claude Code: %+v", got)
+	}
+
+	// Prod's Pi package is the whole repository.
+	pi := pluginTools("prod")["pi"].files("hep", "0.11.3", currentRepo)
+	pi[piClone+"/pi/hep/version"], pi[piClone+"/pi/hep-qa/version"] = "0.12.1\n", "0.12.9\n"
+
+	if got := pluginFor(t, nil, pluginHome(t, pi), "prod", "pi").Status(); got.Version != "0.12.1" {
+		t.Errorf("Pi: %+v", got)
+	}
+
+	// OpenCode keeps the copies from before.
+	opencode := pluginTools("prod")["opencode"].files("hep", "0.12.1", currentRepo)
+	opencode[openCodeCopy("hep", "998232961992")+"package.json"] = manifest("0.11.3", currentRepo)
+
+	if got := pluginFor(t, nil, pluginHome(t, opencode), "prod", "opencode").Status(); got.Version != "0.12.1" {
+		t.Errorf("OpenCode: %+v", got)
+	}
+}
+
+// Catches an update that changed nothing passing for one, and OpenCode's first
+// refusal, before its service has loaded the plugin, for its last word.
+func TestPluginUpdateIsChecked(t *testing.T) {
+	t.Parallel()
+
+	home := pluginHome(t, pluginTools("prod")["codex"].files("hep", "0.11.3", currentRepo))
+	plugin := pluginFor(t, nil, home, "prod", "codex")
+
+	err := plugin.Install(t.Context(), func(gateway.PluginCommand) error { return nil })
+	if exit.CodeOf(err) != exit.Failure || !strings.Contains(err.Error(), "0.11.3") {
+		t.Errorf("unchanged: %v", err)
+	}
+
+	home = pluginHome(t, pluginTools("prod")["opencode"].files("hep", "0.11.3", currentRepo))
+	plugin = pluginFor(t, nil, home, "prod", "opencode")
+	tries := 0
+
+	if err = plugin.Install(t.Context(), func(gateway.PluginCommand) error {
+		if tries++; tries == 1 {
+			return errors.New("Plugin is not configured")
+		}
+
+		writeHome(t, home, openCodeCopy("hep", "1798232961993")+"package.json", manifest("0.12.1", currentRepo))
+
+		return nil
+	}); err != nil || tries != 2 {
+		t.Errorf("after %d tries: %v", tries, err)
+	}
+}
+
+// Catches a line for the person that a shell takes for something else, or that
+// runs in the omp profile of their terminal.
+func TestPluginByHand(t *testing.T) {
+	t.Parallel()
+
+	inside := config.Source{"OMP_PROFILE": "work"}
+
+	for target, want := range map[string]string{
+		"omp:default": "env -u OMP_PROFILE omp plugin marketplace update hepos && " +
+			"env -u OMP_PROFILE omp plugin upgrade hep@hepos",
+		"opencode": "opencode plugin update '" + openCodeTarget("hep", currentRepo) + "'",
+		"kiro": "env GIT_TERMINAL_PROMPT=0 git clone --quiet --depth 1 https://github.com/" + currentRepo +
+			" $PWD/hep-plugins && kiro-cli powers install $PWD/hep-plugins/kiro/hep",
+	} {
+		home := pluginHome(t, pluginTools("prod")[target].files("hep", "0.11.3", currentRepo))
+		if got := pluginFor(t, inside, home, "prod", target).ByHand(); got != want {
+			t.Errorf("%s:\n got %s\nwant %s", target, got, want)
 		}
 	}
 }

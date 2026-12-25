@@ -330,7 +330,7 @@ func (s *setup) candidates(ctx context.Context) (tools []*tool, notes []string, 
 
 	// refused is why hep cannot set d up.
 	add := func(d gateway.Detected) (refused, err error) {
-		targets, err := s.targets(d)
+		targets, err := s.targets(ctx, d)
 		if err != nil {
 			return nil, err
 		}
@@ -351,7 +351,7 @@ func (s *setup) candidates(ctx context.Context) (tools []*tool, notes []string, 
 				return refused, nil
 			}
 
-			t, err := s.tool(d)
+			t, err := s.tool(ctx, d)
 			if err != nil {
 				return nil, err
 			}

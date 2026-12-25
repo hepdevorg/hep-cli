@@ -122,6 +122,11 @@ asks GitHub again only after a day, or an hour after a lookup that failed; each 
 after 3 seconds. A build without a release version (built from source) is never told to
 upgrade.
 
+`hep install` looks up the newest release of the hepos plugin on
+[hep-plugins Releases](https://github.com/hepdevorg/hep-plugins/releases/latest) by the same rules, once a run,
+when a tool has the plugin, and remembers it in `plugin-release-check.json` beside that file. `hep status` looks nothing up:
+it uses what is remembered. `--no-plugin` needs neither.
+
 With `--json` it adds three fields to `hep version --json`:
 
 ```json

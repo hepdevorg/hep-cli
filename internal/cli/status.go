@@ -101,8 +101,10 @@ type pluginStatusEntry struct {
 	// fields then say nothing.
 	Known     bool `json:"known"`
 	Installed bool `json:"installed"`
-	// Current is whether it comes from the plugin's present repository.
-	Current bool `json:"current"`
+	// Current is whether hep install has nothing to do for it, and Outdated
+	// whether it would update it.
+	Current  bool `json:"current"`
+	Outdated bool `json:"outdated,omitempty"`
 	// Twice names a second copy of the plugin.
 	Twice string `json:"twice,omitempty"`
 }
@@ -156,14 +158,24 @@ func pluginStatus(ctx context.Context, env *Env, cmd *cobra.Command, envName str
 				return nil, nil, err
 			}
 
+			// Status looks nothing up; an earlier install may have.
+			plugin.Want(knownPlugin(run.env))
+
 			status := plugin.Status()
 			if !status.Installed && models == nil {
 				continue
 			}
 
 			report.Plugins = append(report.Plugins, pluginStatusEntry{
-				Harness: d.ID, Name: d.Name, Profile: d.Profile, Version: shorten(status.Version),
-				Known: status.Known, Installed: status.Installed, Current: status.Current, Twice: shorten(status.Twice),
+				Harness:   d.ID,
+				Name:      d.Name,
+				Profile:   d.Profile,
+				Version:   shorten(status.Version),
+				Known:     status.Known,
+				Installed: status.Installed,
+				Current:   status.Current,
+				Outdated:  status.Outdated,
+				Twice:     shorten(status.Twice),
 			})
 		}
 	}
@@ -183,6 +195,8 @@ func (r *gatewayRun) printPluginStatus(report *pluginStatusReport) {
 			state = "hep could not read the tool's plugins"
 		case !entry.Installed:
 			state = "not installed; run `hep install`"
+		case entry.Outdated:
+			state = "outdated; run `hep install`"
 		case !entry.Current:
 			state = "from its former repository; run `hep install`"
 		case entry.Twice != "":

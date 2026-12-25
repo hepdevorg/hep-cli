@@ -18,6 +18,8 @@ import (
 type VersionHooks struct {
 	// Releases replaces GitHub as the source of the newest release.
 	Releases version.Releases
+	// Plugins replaces GitHub as the source of the hepos plugin's newest release.
+	Plugins version.Releases
 	// Now replaces the clock the check's cache is aged by.
 	Now func() time.Time
 	// Build replaces this binary's build identity.
@@ -142,21 +144,45 @@ func executablePath(env *Env) string {
 	return path
 }
 
-// latestRelease is the newest release's tag, from the cache while its answer
-// is fresh, else from the release source; "" when it is not known.
+// latestRelease is hep's newest release; "" when it is not known.
 func latestRelease(ctx context.Context, env *Env) string {
-	now, releases := time.Now, version.Releases(version.NewGitHub())
-	if hooks := env.Version; hooks != nil {
-		if hooks.Now != nil {
-			now = hooks.Now
-		}
-
-		if hooks.Releases != nil {
-			releases = hooks.Releases
-		}
+	releases := version.Releases(version.NewGitHub())
+	if hooks := env.Version; hooks != nil && hooks.Releases != nil {
+		releases = hooks.Releases
 	}
 
-	path := releaseCachePath(env)
+	return newestRelease(ctx, env, releases, releaseCachePath(env, "release-check.json"))
+}
+
+// pluginCache is the cache file of the hepos plugin's newest release.
+const pluginCache = "plugin-release-check.json"
+
+// latestPlugin is the hepos plugin's newest release; "" when it is not known.
+func latestPlugin(ctx context.Context, env *Env) string {
+	releases := version.Releases(version.NewPlugins())
+	if hooks := env.Version; hooks != nil && hooks.Plugins != nil {
+		releases = hooks.Plugins
+	}
+
+	return newestRelease(ctx, env, releases, releaseCachePath(env, pluginCache))
+}
+
+// knownPlugin is the hepos plugin's newest release as an earlier run found it,
+// however long ago; "" when none did.
+func knownPlugin(env *Env) string {
+	cached, _ := readReleaseCache(releaseCachePath(env, pluginCache))
+
+	return cached.Latest
+}
+
+// newestRelease is the newest release's version, from the cache file at path
+// while its answer is fresh, else from releases; "" when it is not known.
+func newestRelease(ctx context.Context, env *Env, releases version.Releases, path string) string {
+	now := time.Now
+	if hooks := env.Version; hooks != nil && hooks.Now != nil {
+		now = hooks.Now
+	}
+
 	if cached, ok := readReleaseCache(path); ok {
 		ttl := releaseCheckTTL
 		if cached.Latest == "" {
@@ -184,15 +210,14 @@ func latestRelease(ctx context.Context, env *Env) string {
 	return tag
 }
 
-// releaseCachePath is <state home>/hep/release-check.json; "" without a
-// usable home.
-func releaseCachePath(env *Env) string {
+// releaseCachePath is <state home>/hep/<name>; "" without a usable home.
+func releaseCachePath(env *Env, name string) string {
 	dir, err := env.Source.StateHome()
 	if err != nil {
 		return ""
 	}
 
-	return filepath.Join(dir, "hep", "release-check.json")
+	return filepath.Join(dir, "hep", name)
 }
 
 func readReleaseCache(path string) (releaseCache, bool) {

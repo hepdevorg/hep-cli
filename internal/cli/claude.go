@@ -147,6 +147,14 @@ func (r *gatewayRun) registerClaudePlugin(ctx context.Context, t *tool) (claudeR
 		}
 	}
 
+	if t.plugin.Status().Outdated {
+		done.ran = true
+
+		if done.failed = r.updatePlugin(ctx, t); done.failed != nil {
+			return done, nil //nolint:nilerr // done carries it: the models are still set up.
+		}
+	}
+
 	if managed && slices.Contains(before.Installed, plugin) {
 		return done, nil
 	}

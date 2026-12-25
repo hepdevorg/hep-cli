@@ -110,3 +110,26 @@ func TestUpgradeCommand(t *testing.T) {
 		}
 	}
 }
+
+// Catches a release of the plugin read by hep's tags, or the other way around.
+func TestGitHubReadsThePluginsRelease(t *testing.T) {
+	t.Parallel()
+
+	server := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
+		w.Header().Set("Location", "/hepdevorg/hep-plugins/releases/tag/hep--v0.12.1")
+		w.WriteHeader(http.StatusFound)
+	}))
+	t.Cleanup(server.Close)
+
+	source := version.NewPlugins()
+	source.URL = server.URL + "/hepdevorg/hep-plugins/releases/latest"
+
+	if tag, err := source.Latest(t.Context()); err != nil || tag != "v0.12.1" {
+		t.Errorf("Latest = %q, %v; want v0.12.1", tag, err)
+	}
+
+	source.Prefix = ""
+	if tag, err := source.Latest(t.Context()); err == nil {
+		t.Errorf("without the prefix: %q", tag)
+	}
+}
