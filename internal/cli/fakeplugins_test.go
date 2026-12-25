@@ -1,6 +1,9 @@
 package cli_test
 
 import (
+	"cmp"
+	"crypto/sha256"
+	"encoding/hex"
 	"os"
 	"path/filepath"
 	"slices"
@@ -18,9 +21,20 @@ const (
 	pluginRepo   = "hepdevorg/hep-plugins"
 	formerRepo   = "hepdevorg/hep-plugin"
 	qaPlugin     = "hep-qa@hepos"
-	fakeVersion  = "0.12.0"
+	fakeVersion  = "0.12.1"
 	fakeManifest = `{"version":"` + fakeVersion + `","repository":"https://github.com/` + pluginRepo + `"}`
 )
+
+// putPackage writes a tool's copy of the plugin: its manifest at rel in dir and,
+// as from 0.12.1 on, its release.
+func (f *fixture) putPackage(dir, rel string) {
+	release := cmp.Or(f.pluginVersion, fakeVersion)
+	f.write(filepath.Join(dir, rel), strings.Replace(fakeManifest, fakeVersion, release, 1))
+
+	if release != "0.11.3" && release != "0.12.0" {
+		f.write(filepath.Join(dir, "version"), release+"\n")
+	}
+}
 
 // actPlugin acts out a tool's plugin command.
 func (f *fixture) actPlugin(name string, args []string) {
@@ -41,6 +55,10 @@ func (f *fixture) actPlugin(name string, args []string) {
 
 	line := strings.Join(args, " ")
 
+	if name == f.stuck {
+		return
+	}
+
 	switch name {
 	case "claude":
 		f.actClaudePlugin(line)
@@ -53,6 +71,7 @@ func (f *fixture) actPlugin(name string, args []string) {
 	case "opencode":
 		config := f.toolDir("OPENCODE_CONFIG_DIR", filepath.Join(f.toolDir("XDG_CONFIG_HOME", ".config"), "opencode"))
 		f.actListPlugin(filepath.Join(config, "opencode.json"), "plugins", args, "plugin add", "plugin remove")
+		f.putListed(name, args)
 	case "pi":
 		dir := ".pi/agent"
 		if f.env["PI_PROFILE"] == "" {
@@ -60,6 +79,7 @@ func (f *fixture) actPlugin(name string, args []string) {
 		}
 
 		f.actListPlugin(filepath.Join(dir, "settings.json"), "packages", args, "install", "remove")
+		f.putListed(name, args)
 	case "git", "kiro-cli", "agy":
 		f.actCopiedPlugin(name, args)
 	}
@@ -146,9 +166,18 @@ func (f *fixture) actClaudePlugin(line string) {
 		f.remove(dir)
 	}
 
-	if rest, ok := strings.CutPrefix(line, "plugin install "); ok {
+	rest, ok := strings.CutPrefix(line, "plugin install ")
+	if !ok {
+		rest, ok = strings.CutPrefix(line, "plugin update ")
+	}
+
+	if ok {
 		id, _, _ := strings.Cut(rest, " ")
-		f.editJSON(installed, []any{map[string]any{"scope": "user", "version": fakeVersion}}, "plugins", id)
+		cache := filepath.Join(dir, "cache/hepos", strings.TrimSuffix(id, "@hepos"))
+		f.putPackage(cache, ".claude-plugin/plugin.json")
+		f.editJSON(installed, []any{map[string]any{
+			"scope": "user", "version": cmp.Or(f.pluginVersion, fakeVersion), "installPath": f.path(cache),
+		}}, "plugins", id)
 	}
 
 	if rest, ok := strings.CutPrefix(line, "plugin uninstall "); ok {
@@ -190,10 +219,10 @@ func (f *fixture) actOMPPlugin(args []string) {
 	case "plugin marketplace remove":
 		f.remove(marketplaces)
 	case "plugin install " + id, "plugin upgrade " + id:
-		f.write(filepath.Join(cache, "package.json"), fakeManifest)
+		f.putPackage(cache, "package.json")
 		f.editJSON(
 			installed,
-			[]any{map[string]any{"installPath": f.path(cache), "version": fakeVersion}},
+			[]any{map[string]any{"installPath": f.path(cache), "version": cmp.Or(f.pluginVersion, fakeVersion)}},
 			"plugins",
 			id,
 		)
@@ -228,8 +257,14 @@ func (f *fixture) actCodexPlugin(line string) {
 	case strings.HasPrefix(line, "plugin add "):
 		id := strings.TrimPrefix(line, "plugin add ")
 		set(`{"enabled":true}`, "plugins", id)
-		f.write(filepath.Join(home, "plugins/cache/hepos", strings.TrimSuffix(id, "@hepos"), fakeVersion,
-			".codex-plugin/plugin.json"), fakeManifest)
+		f.putPackage(filepath.Join(home, "plugins/cache/hepos", strings.TrimSuffix(id, "@hepos"), "local"),
+			".codex-plugin/plugin.json")
+	case line == "plugin marketplace upgrade hepos":
+		for _, name := range []string{"hep", "hep-qa"} {
+			if cache := filepath.Join(home, "plugins/cache/hepos", name); f.exists(cache) {
+				f.putPackage(filepath.Join(cache, "local"), ".codex-plugin/plugin.json")
+			}
+		}
 	case strings.HasPrefix(line, "plugin remove "):
 		id := strings.TrimPrefix(line, "plugin remove ")
 		drop("plugins", id)
@@ -262,10 +297,36 @@ func (f *fixture) actCopilotPlugin(line string) {
 	case strings.HasPrefix(line, "plugin install "), strings.HasPrefix(line, "plugin update "):
 		name := strings.TrimSuffix(line[strings.LastIndexByte(line, ' ')+1:], "@hepos")
 		f.editJSON(config, []any{map[string]any{"name": name, "marketplace": "hepos"}}, "installedPlugins")
-		f.write(filepath.Join(dir, "installed-plugins/hepos", name, "plugin.json"), fakeManifest)
+		f.putPackage(filepath.Join(dir, "installed-plugins/hepos", name), "plugin.json")
 	case strings.HasPrefix(line, "plugin uninstall "):
 		f.editJSON(config, nil, "installedPlugins")
 		f.remove(filepath.Join(dir, "installed-plugins"))
+	}
+}
+
+// putListed is where OpenCode and Pi keep the package an install or update
+// brought.
+func (f *fixture) putListed(name string, args []string) {
+	entry, verb := args[len(args)-1], args[len(args)-2]
+
+	switch {
+	case name == "pi" && slices.Contains([]string{"install", "update", "remove"}, verb):
+		dir := ".pi/agent"
+		if f.env["PI_PROFILE"] == "" {
+			dir = f.toolDir("PI_CODING_AGENT_DIR", dir)
+		}
+
+		repo, _, _ := strings.Cut(strings.TrimPrefix(entry, "git:"), "@")
+		if copied := filepath.Join(dir, "git", repo); verb == "remove" {
+			f.remove(filepath.Join(dir, "git"))
+		} else {
+			f.putPackage(copied, "package.json")
+		}
+	case verb == "add" || verb == "update":
+		sum := sha256.Sum256([]byte(entry))
+		f.putPackage(filepath.Join(f.toolDir("XDG_CACHE_HOME", ".cache"), "opencode/npm",
+			"git-hep-plugins-"+hex.EncodeToString(sum[:6]), "1/node_modules/@hepos",
+			entry[strings.LastIndexByte(entry, '/')+1:]+"-opencode"), "package.json")
 	}
 }
 
@@ -316,12 +377,12 @@ func (f *fixture) actCopiedPlugin(name string, args []string) {
 			}
 		}
 	case name == "kiro-cli" && args[1] == "install":
-		f.write(filepath.Join(".kiro/powers/installed", plugin, "plugin.json"), fakeManifest)
+		f.putPackage(filepath.Join(".kiro/powers/installed", plugin), "plugin.json")
 		f.editJSON(".kiro/powers/installed.json", []any{map[string]any{"name": plugin}}, "installedPowers")
 	case name == "kiro-cli":
 		f.remove(".kiro/powers")
 	case name == "agy" && args[1] == "install":
-		f.write(filepath.Join(".gemini/config/plugins", plugin, "plugin.json"), fakeManifest)
+		f.putPackage(filepath.Join(".gemini/config/plugins", plugin), "plugin.json")
 	case name == "agy":
 		f.remove(filepath.Join(".gemini/config/plugins", plugin))
 	}

@@ -95,7 +95,7 @@ wait
 	plugin := pluginFor(t, source, home, "prod", "kiro")
 
 	go func() {
-		if err := plugin.Install(func(c gateway.PluginCommand) error {
+		if err := plugin.Install(ctx, func(c gateway.PluginCommand) error {
 			_, err := run(ctx, git, c.Args[1:]...)
 
 			return err
