@@ -33,7 +33,7 @@ hep keeps secrets in the OS credential store (macOS Keychain, the Linux Secret S
 the service `hep` when available at sign-in. Without one (for example WSL or a headless server), hep
 keeps each secret in a private mode-0600 file instead, with no flag to pass: the sign-in and
 its tokens in `~/.local/state/hep/session/credentials`, the Chat device seat in
-`~/.local/state/hep/chat-device/credentials`, keys in `~/.config/hep/credentials` (each mode
+`~/.local/state/hep/chat-device/credentials`, keys, and the key of [`hep history`](history.md), in `~/.config/hep/credentials` (each mode
 0700).
 A command that stores into one says so once on stderr, never on stdout and never with the
 secret, for example `hep: keeping hep's sign-in in
