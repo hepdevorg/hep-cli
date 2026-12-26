@@ -66,6 +66,9 @@ type resolveVersion struct {
 	Dependencies []json.RawMessage `json:"dependencies"`
 	// Identity is nil from a Registry that does not check publishers.
 	Identity *Identity `json:"identity"`
+	// Advice is nil from a Registry whose skills no model reads, and for an
+	// agent or a skill the workspace published itself.
+	Advice *Advice `json:"advice"`
 }
 
 // refusal is why the Registry would not serve the version, or nil when it may
@@ -134,10 +137,14 @@ type bundleManifest struct {
 type Bundle struct {
 	manifest bundleManifest
 	identity *Identity
+	advice   *Advice
 }
 
 // Identity is who published the version; nil when the Registry does not say.
 func (b *Bundle) Identity() *Identity { return b.identity }
+
+// Advice is what the version does; nil when the Registry does not say.
+func (b *Bundle) Advice() *Advice { return b.advice }
 
 // Commit returns the exact commit selected by the Registry.
 func (b *Bundle) Commit() string { return b.manifest.Version.Commit }
@@ -214,7 +221,7 @@ func (c *Client) downloadResolvedBundle(
 		return nil, err
 	}
 
-	bundle.identity = selected.Identity
+	bundle.identity, bundle.advice = selected.Identity, selected.Advice
 
 	return bundle, nil
 }

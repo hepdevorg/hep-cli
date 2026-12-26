@@ -103,7 +103,14 @@ func runNativeRegistry(env *Env, cmd *cobra.Command, options nativeRegistryOptio
 		return err
 	}
 
-	if err = showIdentity(run.errOut(), bundle.Identity(), "github.com/"+repo, kind, options.name); err != nil {
+	if err = showIdentity(
+		run.errOut(),
+		bundle.Identity(),
+		bundle.Advice(),
+		"github.com/"+repo,
+		kind,
+		options.name,
+	); err != nil {
 		return err
 	}
 
@@ -141,7 +148,7 @@ func runNativeRegistry(env *Env, cmd *cobra.Command, options nativeRegistryOptio
 	if jsonOutput(cmd) {
 		return printJSON(cmd, nativeRegistryResult{
 			Kind: kind, Name: options.name, Commit: bundle.Commit(), Path: path, Changed: changed,
-			Identity: bundle.Identity(),
+			Identity: bundle.Identity(), Advice: bundle.Advice(),
 		})
 	}
 
@@ -155,15 +162,26 @@ func runNativeRegistry(env *Env, cmd *cobra.Command, options nativeRegistryOptio
 	return err
 }
 
-// showIdentity says who published the artifact and what the Registry noticed
-// about its source, on stderr, before anything is installed: also with --yes,
+// showIdentity says who published the artifact, what the Registry noticed about
+// its source, and what two AI models found that it does, on stderr, before anything is installed: also with --yes,
 // where it is all a person or an agent gets to see.
-func showIdentity(w io.Writer, identity *registry.Identity, repo, kind, name string) error {
-	if identity == nil {
+func showIdentity(
+	w io.Writer, identity *registry.Identity, advice *registry.Advice, repo, kind, name string,
+) error {
+	var lines []string
+
+	if identity != nil {
+		lines = append([]string{identity.PublishedBy(repo)}, identity.Notices(repo, kind, name)...)
+	}
+
+	if advice != nil {
+		lines = append(lines, advice.Notices()...)
+	}
+
+	if len(lines) == 0 {
 		return nil
 	}
 
-	lines := append([]string{identity.PublishedBy(repo)}, identity.Notices(repo, kind, name)...)
 	_, err := fmt.Fprintln(w, strings.Join(lines, "\n"))
 
 	return err
@@ -176,4 +194,5 @@ type nativeRegistryResult struct {
 	Path     string             `json:"path"`
 	Changed  bool               `json:"changed"`
 	Identity *registry.Identity `json:"identity,omitempty"`
+	Advice   *registry.Advice   `json:"advice,omitempty"`
 }

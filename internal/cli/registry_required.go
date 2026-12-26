@@ -17,8 +17,10 @@ import (
 type requirement struct {
 	// Identity is who published it, when the Registry lists it and says.
 	Identity *registry.Identity `json:"identity,omitempty"`
-	Kind     string             `json:"kind"`
-	Name     string             `json:"name"`
+	// Advice is what a skill does, when the Registry lists it and says.
+	Advice *registry.Advice `json:"advice,omitempty"`
+	Kind   string           `json:"kind"`
+	Name   string           `json:"name"`
 	// Source is the repository, host/owner/repo.
 	Source string `json:"source"`
 	// installs is whether agnthub would place a skill, not use one that is there.
@@ -92,7 +94,7 @@ func (s *artifactRun) planRequired(ctx context.Context, actions []registryAction
 			if at := slices.IndexFunc(entries, func(e registry.Entry) bool {
 				return e.Name == needs.Name && registry.SameRepo(e.Repo, needs.Source)
 			}); at >= 0 {
-				needs.Identity = entries[at].Identity
+				needs.Identity, needs.Advice = entries[at].Identity, entries[at].Advice
 			}
 		}
 	}
@@ -110,7 +112,14 @@ func (s *artifactRun) announceRequired(a registryAction) error {
 			return err
 		}
 
-		if err := showIdentity(indented{w}, needs.Identity, needs.Source, needs.Kind, needs.Name); err != nil {
+		if err := showIdentity(
+			indented{w},
+			needs.Identity,
+			needs.Advice,
+			needs.Source,
+			needs.Kind,
+			needs.Name,
+		); err != nil {
 			return err
 		}
 	}
