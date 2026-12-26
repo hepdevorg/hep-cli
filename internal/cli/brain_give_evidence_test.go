@@ -88,6 +88,12 @@ func TestBrainGiveEvidenceRefusals(t *testing.T) {
 			http.StatusUnprocessableEntity, exit.Usage, "the entry may already have that piece",
 		},
 		{"unsafe", `{"code":"quarantined"}`, http.StatusUnprocessableEntity, exit.Usage, "something unsafe in the evidence"},
+		{
+			// The scanner names the field it refused, as for a capture.
+			"unsafe field", `{"code":"quarantined","problems":[{"field":"evidence[0].ref",` +
+				`"message":"looks like a phone number"}]}`,
+			http.StatusUnprocessableEntity, exit.Usage, "\n  evidence[0].ref: looks like a phone number",
+		},
 		{"stopped Brain", `{"code":"pilot_stopped"}`, http.StatusServiceUnavailable, exit.Blocked, "hepos Brain is stopped"},
 		{"server error", `{"code":"internal_error"}`, http.StatusInternalServerError, exit.Failure, "Give it again"},
 	} {

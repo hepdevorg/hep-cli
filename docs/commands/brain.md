@@ -179,8 +179,10 @@ nothing is saved.
 When Brain refuses a capture, proposal or other report (exit 2), hep shows what
 Brain says about it and each field it names, such as `evidence[2].ref: looks
 like a phone number`; `--json` has them as `reason` and `fields`. Brain's words
-are made safe for the terminal and cut short, and hep leaves out any that repeat
-something you sent, so a refused value is never printed.
+are made safe for the terminal and cut short. Brain builds its words on unsafe
+content from fixed text; any other words that may repeat something you sent,
+such as a quoted piece or a word with a digit or an @ found in your request, are
+left out, so the refused value isn't printed.
 
 To correct an entry that waits, capture it at the same path with `revision_of`
 (its ID) and `expected_revision` (the revision `hep brain show` gave you); Brain
