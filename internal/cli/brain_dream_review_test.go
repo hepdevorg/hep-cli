@@ -7,6 +7,7 @@ import (
 	"strings"
 	"sync/atomic"
 	"testing"
+	"time"
 
 	"github.com/hepdevorg/hep-cli/internal/config"
 	"github.com/hepdevorg/hep-cli/internal/exit"
@@ -46,7 +47,7 @@ func TestBrainDreamReviewTakesAReason(t *testing.T) {
 			status, body, _ := strings.Cut(refusal, " ")
 
 			w.Header().Set("Content-Type", "application/problem+json")
-			w.WriteHeader(map[string]int{"400": 400, "403": 403, "404": 404, "409": 409}[status])
+			w.WriteHeader(map[string]int{"400": 400, "403": 403, "404": 404, "409": 409, "503": 503}[status])
 			fmt.Fprint(w, body)
 
 			return
@@ -129,6 +130,15 @@ func TestBrainDreamReviewTakesAReason(t *testing.T) {
 			"dream-review-reason", later, `409 {"code":"dream_not_reviewed"}`, exit.Conflict,
 			"nobody has given a verdict on that suggestion",
 		},
+		// A second verdict, sent to add a reason, points at the reason alone.
+		{
+			"dream-review", review, `409 {"code":"dream_conflict"}`, exit.Conflict,
+			"if the suggestion already has your verdict, add the reason with `hep brain dream-review-reason --stdin",
+		},
+		{
+			"dream-review-reason", later, `503 {"code":"pilot_stopped"}`, exit.Blocked,
+			"hepos Brain is stopped, and nothing was saved",
+		},
 		// A verdict without a reason refused as before.
 		{
 			"dream-review", strings.Replace(review, `,"reason":"`+reason+`"`, ``, 1),
@@ -161,10 +171,23 @@ func TestBrainDreamSeriesShowsTheVerdictAndWhy(t *testing.T) {
 	d := newLevelFixture(t)
 	setString(&d.series, `{"series":[`+item+`]}`)
 
+	// Dates are local, as when the run started.
+	day := func(at string) string {
+		t.Helper()
+
+		when, err := time.Parse(time.RFC3339, at)
+		if err != nil {
+			t.Fatal(err)
+		}
+
+		return when.Local().Format(time.DateOnly)
+	}
+
 	out, _, code := d.run("", "brain", "dream-series", dreamSeriesID)
 	for _, want := range []string{
-		"\n      An owner judged inappropriate on 2026-12-20, saying: Both rules stand\\x1b[31m\n",
-		"An earlier run raised it as " + dreamRunID2 + " #0, and an owner judged unsafe on 2026-12-19\n",
+		"\n      An owner judged inappropriate on " + day("2026-12-20T10:00:00Z") + ", saying: Both rules stand\\x1b[31m\n",
+		"An earlier run raised it as " + dreamRunID2 + " #0, and an owner judged unsafe on " +
+			day("2026-12-19T10:00:00Z") + "\n",
 	} {
 		if code != 0 || !strings.Contains(out, want) {
 			t.Errorf("series lacks %q (%d):\n%s", want, code, out)

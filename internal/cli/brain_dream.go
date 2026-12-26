@@ -77,10 +77,11 @@ func (c *brainCommands) dream(name, short string) *cobra.Command {
 		flags.IntVar(&limit, "limit", 0, "Maximum runs to return (1–50)")
 	case "dream-review":
 		cmd.Long = short + ". As owner, pipe scope, run_id, zero-based suggestion, verdict, optional rehearsed " +
-			"and an optional reason (at most 500 characters) as JSON using --stdin."
+			"and an optional reason (at most 500 characters) as JSON using --stdin. " + dreamReasonReaders
 	case "dream-review-reason":
 		cmd.Long = short + ". As the owner who gave the verdict, pipe scope, run_id, zero-based suggestion " +
-			"and reason (at most 500 characters; empty clears it) as JSON using --stdin. The verdict stays."
+			"and reason (at most 500 characters; empty clears it) as JSON using --stdin. The verdict stays. " +
+			dreamReasonReaders
 	}
 
 	return cmd
@@ -194,6 +195,12 @@ func validateDreamRequest(name string, body []byte) error {
 	return nil
 }
 
+// dreamReasonReaders says who reads a reason for a verdict: Brain shows it
+// to everybody who can read the suggestion, and refuses only credentials
+// and embedded instructions in it.
+const dreamReasonReaders = "Everybody who can read the suggestion sees the reason, which may be the whole " +
+	"company: leave out people's names and other personal details."
+
 // dreamReasonRunes is the most characters a reason for a verdict on a
 // dream suggestion has, as Brain counts them: code points, once trimmed.
 const dreamReasonRunes = 500
@@ -211,18 +218,29 @@ func validDreamReason(reason string) error {
 // refuses a verdict with one as JSON it doesn't take, and has no route for
 // a reason on its own. It is nil for any other refusal.
 func dreamReviewRefusal(name string, problem *brainclient.Problem, sent []byte) error {
+	if problem.Code == "pilot_stopped" && strings.HasPrefix(name, "dream-review") {
+		return exit.New(exit.Blocked, "hepos Brain is stopped, and nothing was saved; try again once it runs again")
+	}
+
 	switch name {
 	case "dream-review":
 		var request struct {
 			Reason *string `json:"reason"`
 		}
 
+		// hep checked the request before sending it.
+		withReason := sonic.Unmarshal(sent, &request) == nil && request.Reason != nil
+
+		switch {
 		// hep checked every other field, so only the reason is new to it.
-		if problem.Status == http.StatusBadRequest && problem.Code == "invalid_request" &&
-			sonic.Unmarshal(sent, &request) == nil && request.Reason != nil {
+		case withReason && problem.Status == http.StatusBadRequest && problem.Code == "invalid_request":
 			return exit.New(exit.Usage, "this Brain doesn't take a reason for a verdict yet, and nothing was saved, "+
 				"not even the verdict; give the verdict without reason, and add the reason with `hep brain "+
 				"dream-review-reason --stdin` once Brain takes it")
+		case withReason && problem.Code == "dream_conflict":
+			return exit.New(exit.Conflict, "Brain dream state changed, and nothing was saved; if the suggestion "+
+				"already has your verdict, add the reason with `hep brain dream-review-reason --stdin`, or else "+
+				"inspect the current policy and run history")
 		}
 	case "dream-review-reason":
 		switch {

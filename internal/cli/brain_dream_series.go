@@ -134,7 +134,7 @@ func (r *dreamReview) text() string {
 
 	text := "judged " + dreamWord(dreamVerdicts, r.Verdict, "in a way this hep doesn't know")
 	if !r.ReviewedAt.IsZero() {
-		text += " on " + r.ReviewedAt.UTC().Format(time.DateOnly)
+		text += " on " + r.ReviewedAt.Local().Format(time.DateOnly)
 	}
 
 	if reason := strings.TrimSpace(r.Reason); reason != "" {

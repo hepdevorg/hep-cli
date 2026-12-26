@@ -516,8 +516,13 @@ after actually verifying the revert. The reason says why, for example why a
 suggestion is wrong, in at most 500 characters. To add, change or clear it later
 without touching the verdict, pipe `scope`, `run_id`, `suggestion` and `reason`
 (empty clears it) to `hep brain dream-review-reason --stdin`; only the owner
-who gave the verdict can. `hep brain dream-series` shows each verdict with its
-reason, and `dream-history` has them as `review`. A Brain that doesn't take
+who gave the verdict can. Everybody who can read the suggestion sees the
+reason, which may be the whole company, and Brain refuses only credentials and
+embedded instructions in it: leave out people's names and other personal
+details. `hep brain dream-series` shows each verdict with its reason, and
+`dream-history` has them as `review`. A suggestion that already has your verdict
+takes no second one, with or without a reason: add the reason with
+`hep brain dream-review-reason --stdin`. A Brain that doesn't take
 reasons yet refuses the verdict with one, and hep says so: nothing is saved,
 not even the verdict.
 
