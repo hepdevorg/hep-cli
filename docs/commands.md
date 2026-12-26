@@ -15,6 +15,7 @@
 | [hepos Approvals](commands/approvals.md) | Visual change approvals. |
 | [hep flows](commands/flows.md) | Workflows. |
 | [hepos Chat](commands/chat.md) | Channels, the omp Chat extension and device enrollment. [hep chat](commands/chat.md#hep-chat), [Join QA Chat](commands/chat.md#join-qa-chat) |
+| [hep history](commands/history.md) | Your own agent conversations on this computer: search, show, quote. [What it keeps](commands/history.md#what-it-keeps), [Search](commands/history.md#search-show-and-quote), [Forget and turn off](commands/history.md#forget-and-turn-off), [What protects it](commands/history.md#what-protects-it) |
 | [hep publish](commands/publish.md) | Shared documents. |
 | [Sign-in and overview](commands/account.md) | One sign-in, workspaces and the at-a-glance summary. [hep login](commands/account.md#hep-login), [hep overview](commands/account.md#hep-overview), [hep usage](commands/account.md#hep-usage) |
 | [Conventions](commands/conventions.md) | Exit codes, credentials, service URLs and update checks. [Exit codes](commands/conventions.md#exit-codes), [Credentials](commands/conventions.md#credentials), [Service URLs](commands/conventions.md#service-urls), [Update check](commands/conventions.md#update-check) |
@@ -74,6 +75,7 @@
 | `hep approvals projects delete SLUG [--yes]` | Delete a project after confirmation; its slugs stay reserved |
 | `hep claude [--direct] [--] [claude arguments]` | Start Claude Code with the arguments given; `--direct` runs the session on your own claude.ai login and Anthropic's models instead of hepos Gateway; see [Direct sessions](commands/setup.md#direct-sessions) |
 | `hep mcp list [SEARCH] [--limit N] [--cursor CURSOR] [--env qa\|prod] [--json]` | [List or search the MCP servers](commands/mcp.md#find-mcp-servers) of your workspace and the catalog, with what each needs and its page |
+| `hep history setup\|search\|show\|quote\|forget\|status\|off` | [Search your own agent conversations](commands/history.md) on this computer and check a quote from them; not a list of past hep commands |
 | `hep mcp serve --server hepm --auth login\|key` | The stdio MCP server harnesses start for hepos MCP Gateway; adds an access token from hep's sign-in (login) or the stored key (key) to each request |
 
 Every command but `hep claude` accepts `--json` for one machine-readable JSON document on stdout;
