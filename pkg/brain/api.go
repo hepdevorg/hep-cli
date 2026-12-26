@@ -70,7 +70,7 @@ var apiRoutes = []apiRoute{
 	route(http.MethodPost, `render`, http.StatusOK, true),
 	route(
 		http.MethodPost,
-		`dream-(?:policy|history|review|run|stop|queue|estimate|series|defaults)`,
+		`dream-(?:policy|history|review|review-reason|run|stop|queue|estimate|series|defaults)`,
 		http.StatusOK,
 		true,
 	),

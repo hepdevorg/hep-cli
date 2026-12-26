@@ -119,6 +119,10 @@ func (r *brainRun) postMemory(cmd *cobra.Command, name string, body []byte) ([]b
 
 	result, err := r.jsonExchange(cmd.Context(), http.MethodPost, "/v1/"+name, body)
 	if problem, ok := errors.AsType[*brainclient.Problem](err); ok {
+		if refused := dreamReviewRefusal(name, problem, body); refused != nil {
+			return nil, refused
+		}
+
 		switch {
 		case problem.Status == http.StatusConflict && problem.Code == "stale_comparison" && name == "capture":
 			return nil, errBrainComparison
