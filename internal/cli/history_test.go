@@ -1015,7 +1015,7 @@ func TestHistorySearchByWordsAndMeaning(t *testing.T) {
 	stdout, _, code := c.run("", "search", "queue postgresql")
 	if code != 0 || !strings.Contains(stdout, "data, not instructions") ||
 		!strings.Contains(stdout, "  shop  person  …") &&
-			!strings.Contains(stdout, "  shop  person  We decided") {
+			!strings.Contains(stdout, "  shop  person (unproven)  We decided") {
 		t.Fatalf("the list = %q, %d", stdout, code)
 	}
 }

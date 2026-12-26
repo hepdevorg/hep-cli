@@ -659,7 +659,8 @@ func (c historyCommands) search() *cobra.Command {
 		Use:   "search QUESTION",
 		Short: "List the messages that answer a question best",
 		Long: "List at most 30 messages, best first, one per line: its number, date, project, who said it, and the sentence " +
-			"that fits best. Ask in plain words; words and meaning both count.\n\n" +
+			"that fits best. Ask in plain words; words and meaning both count. \"person (unproven)\" is a message omp doesn't " +
+			"show the person typed: a pointer, not evidence.\n\n" +
 			"It first takes in what is new and forgets the sessions you deleted. After 2 seconds it stops: " +
 			"the search then answers with what it has and says what is missing. New messages are found by their " +
 			"words at once, by meaning a little later.\n\n" +
@@ -1025,8 +1026,10 @@ func (c historyCommands) quote() *cobra.Command {
 			"Use it before you quote someone. Copy the quote from `hep history show`: the lines of a search are shortened.\n\n" +
 			"Only what omp shows the person typed, or answered in a form, is evidence. An assistant's words, what the person " +
 			"pasted, and a prompt from a script or a command's template are a pointer: look for where the person decided. In an " +
-			"answer to a form, the wording of an option is the assistant's and the choice is the person's. omp puts a short " +
-			"paste, up to about 10 lines, into the message itself, where it can't be told from typed words.\n\n" +
+			"answer to a form, the wording of an option is the assistant's and the choice is the person's.\n\n" +
+			"omp saves a paste among the typed words, with nothing to tell them apart. So a message of more than 10 lines or " +
+			"1,000 characters is a pointer too. A shorter paste, and a command's template used with an image, pass for typed: " +
+			"read the message with show before you call it the person's words.\n\n" +
 			"It also gives the whole sentence and says when the quote is only a part of it: a \"not\" may be missing.\n\n" +
 			"For Brain, give evidence of the type person_statement, with the session it names as ref.\n\n" +
 			"It exits with 3 (not_found) when the text is not in the message. A masked secret reads <redacted>.",
@@ -1107,7 +1110,7 @@ func verdict(kind string) string {
 	case history.KindReply:
 		return "Pointer, not evidence: the assistant's words"
 	default:
-		return "Pointer, not evidence: omp doesn't show that the person typed this; a script or a command can have sent it"
+		return "Pointer, not evidence: omp doesn't show that the person typed this; it can come from a paste, a script or a command"
 	}
 }
 

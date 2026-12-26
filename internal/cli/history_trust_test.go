@@ -248,6 +248,9 @@ func TestHistoryQuoteProvesWhoSaidIt(t *testing.T) {
 				`{"type":"paste","content":"LOG 42"}," - keep the kumquat here"],"attribution":"user"}`,
 		),
 		person("a3", "Ship it. Keep the kumquat whole. Done"),
+		person("a4", "look at "+strings.Repeat("a line of a log\n", 10)+"the long kumquat"),
+		person("a5", strings.Repeat("words ", 170)+"the wide kumquat"),
+		person("a6", strings.Repeat("a line I typed\n", 9)+"the short kumquat"),
 	)
 	c.setup()
 
@@ -274,6 +277,9 @@ func TestHistoryQuoteProvesWhoSaidIt(t *testing.T) {
 		{"a2", "keep the kumquat in Redis", quoted{true, "message", "We do not\nkeep the kumquat in Redis.", true}},
 		{"a2", "We do not\nkeep the kumquat in Redis.", quoted{true, "message", "We do not\nkeep the kumquat in Redis.", false}},
 		{"a3", "Keep the kumquat whole", quoted{true, "message", "Keep the kumquat whole.", false}},
+		{"a4", "a log\nthe long kumquat", quoted{false, "unproven", "", true}},
+		{"a5", "the wide kumquat", quoted{false, "unproven", "", true}},
+		{"a6", "the short kumquat", quoted{true, "message", "", true}},
 		{"a3", "it. Keep the kumquat whole.", quoted{true, "message", "Ship it. Keep the kumquat whole.", true}},
 	} {
 		var got quoted
@@ -296,6 +302,17 @@ func TestHistoryQuoteProvesWhoSaidIt(t *testing.T) {
 	}
 
 	if _, _, code := c.run("", "quote", numbers["a2"], "[pasted text]"); code != 3 {
+	if stdout, _, _ = c.run(
+		"",
+		"search",
+		"the script wants the kumquat",
+	); !strings.Contains(
+		stdout,
+		"person (unproven)",
+	) {
+		t.Errorf("a search does not say that a script's prompt is unproven: %q", stdout)
+	}
+
 		t.Errorf("hep's own mark as a quote ended in %d; want not_found", code)
 	}
 }

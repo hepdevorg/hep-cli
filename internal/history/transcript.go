@@ -11,6 +11,7 @@ import (
 	"regexp"
 	"strings"
 	"time"
+	"unicode/utf8"
 
 	"github.com/bytedance/sonic"
 
@@ -26,7 +27,8 @@ const (
 	KindPasted  = "pasted"
 	KindReply   = "reply"
 	// KindUnproven came in as the person's, but omp doesn't show that they
-	// typed it: a script's prompt, or the text a command stands for.
+	// typed it: a script's prompt, the text a command stands for, or a message
+	// long enough to hold a paste.
 	KindUnproven = "unproven"
 )
 
@@ -382,6 +384,10 @@ func (r *record) statements() []statement {
 		}
 
 		if words, pasted := typed(rich); words != "" {
+			if mayHoldPaste(words) {
+				kind = KindUnproven
+			}
+
 			add(kind, "", redact.Conversation("/skill:"+r.Details.Name+" "+words))
 			addPasted(words, pasted)
 		}
@@ -390,7 +396,13 @@ func (r *record) statements() []statement {
 		// omp keeps what the person composed in richText. Neither a prompt from
 		// a script nor the text a command expands to has it.
 		words, pasted := typed(m.RichText)
-		add(KindMessage, "", redact.Conversation(words))
+		kind := KindMessage
+
+		if mayHoldPaste(words) {
+			kind = KindUnproven
+		}
+
+		add(kind, "", redact.Conversation(words))
 		addPasted(words, pasted)
 	case m.Role == "user" && m.Attribution == "user":
 		add(KindUnproven, "", redact.Conversation(texts(m.Content)))
@@ -466,6 +478,13 @@ const (
 	imageMark  = "[image]"
 	otherMark  = "[attachment]"
 )
+
+// mayHoldPaste reports whether words are longer than what omp shows as it is in
+// the composer. It shows a longer paste as a chip, and yet saves it as plain
+// text among the typed words, with nothing to tell them apart.
+func mayHoldPaste(words string) bool {
+	return strings.Count(strings.TrimRight(words, "\n"), "\n") >= 10 || utf8.RuneCountInString(words) > 1000
+}
 
 // typed splits what the person composed into their own words and the texts
 // they pasted. Chips stand for themselves: a saved secret by its name.
