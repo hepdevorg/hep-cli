@@ -315,8 +315,10 @@ function keepCacheAfterPause(pi: Host, gateway: Gateway): void {
   });
 }
 
-// The agents omp ships. What a person calls their own agents stays with them.
-const bundledAgents = new Set(["task", "scout", "reviewer", "security-reviewer"]);
+// The agent names that are sent. A person's own agent may have the name of one
+// omp ships, and omp does not say which it is. So `scout`, whose name alone
+// would promise read-only work, is not here; the names that are promise nothing.
+const namedAgents = new Set(["task", "reviewer", "security-reviewer"]);
 
 /**
  * Says in each turn whether it serves the conversation or an agent, where the
@@ -344,7 +346,7 @@ function nameAgents(pi: Host, gateway: Gateway): void {
         request_class: "subagent",
         session_id: conversation,
         agent_id: id,
-        agent_type: bundledAgents.has(agent.name) ? agent.name : "custom",
+        agent_type: namedAgents.has(agent.name) ? agent.name : "custom",
         ...(unanswered(sessionManager.getBranch()) ? { agent_start: true } : {}),
       },
     };

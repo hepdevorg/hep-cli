@@ -91,8 +91,8 @@ void test("a request says whether it serves the conversation, an agent or an age
   assert.deepEqual(await (await session(t, task, `${folder}/FixAcmeLogin.jsonl`)).said(), started);
   assert.deepEqual(
     await (await session(t, { ...task, name: "scout" }, `/data_${agentId}${folder}/FixAcmeLogin/FixAcmeLogin.Look.jsonl`)).said(),
-    { ...started, agent_type: "scout" },
-    "an agent's agent belongs to the same conversation",
+    { ...started, agent_type: "custom" },
+    "an agent's agent belongs to the same conversation; its name does not prove that it is omp's read-only scout",
   );
   assert.deepEqual(
     await (await session(t, { ...task, name: "acme-helper" }, `${folder}/Helper.jsonl`)).said(),

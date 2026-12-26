@@ -151,7 +151,7 @@ request goes to the provider. It grants nothing.
 | `request_class` | `main` for your conversation, `subagent` for an agent |
 | `session_id` | your conversation, in its agents' requests too |
 | `agent_id` | the agent, the same for its whole life |
-| `agent_type` | `task`, `scout`, `reviewer` or `security-reviewer`; `custom` for any other |
+| `agent_type` | `task`, `reviewer` or `security-reviewer`; `custom` for any other, `scout` too |
 | `agent_start` | `true` until the agent has its first answer |
 
 The IDs are omp's own session IDs. Names you or a model gave an agent are never sent. Other requests have no such field,
