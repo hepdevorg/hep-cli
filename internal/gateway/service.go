@@ -181,6 +181,9 @@ type InstallRequest struct {
 	// KeepClaudeMarketplace: Claude Code did not move the hepos marketplace
 	// (PlanInput).
 	KeepClaudeMarketplace bool
+	// ClaudeCacheHour: the person agreed to Claude Code's one-hour prompt cache
+	// (PlanInput).
+	ClaudeCacheHour bool
 	// NoPlugin leaves the hepos plugin's settings (Claude Code's marketplace
 	// entry and enabled plugin) as they are.
 	NoPlugin bool
@@ -341,6 +344,7 @@ func (s *Service) PlanInstall(ctx context.Context, request InstallRequest) (*Ins
 		key := installKey(request.Product, request.Profile.Name, detected.Target())
 		previous := manifest.Installs[key]
 		gatewayCodex := gatewayProduct && detected.ID == "codex"
+		input.ClaudeCacheHour = request.ClaudeCacheHour || managesClaudeCache(previous)
 
 		if gatewayCodex {
 			if err = readCodex(previous, &input); err != nil {

@@ -238,6 +238,7 @@ settings (`~/.claude/settings.json`, or `$CLAUDE_CONFIG_DIR/settings.json`) also
 | `env.ANTHROPIC_DEFAULT_MODEL` | The newest Sonnet, else the model Sonnet maps to (the Gateway's model listing names no workspace default) |
 | `modelPicker` | `replaceBuiltInOptions: false` (the built-in rows stay) and one row `{model, label, description}` for every other workspace model, Claude or not; a Claude model listed under another ID than Anthropic's (`anthropic/claude-sonnet-4.6`) gets `behavesAs` with Anthropic's (`claude-sonnet-4-6`). The mapped models get no row of their own |
 | `env.CLAUDE_CODE_MAX_CONTEXT_TOKENS` | The smallest context window among the workspace's non-Claude models, for which Claude Code otherwise assumes 1M tokens or another default. See [Context window](#context-window) |
+| `promptCacheTtl` | `1h`, only once you agree and only while your own Claude plan pays. See [One-hour cache](#one-hour-cache) |
 | `extraKnownMarketplaces.hepos` | `{"source": {"source": "github", "repo": "hepdevorg/hep-plugins"}, "autoUpdate": true}` |
 | `enabledPlugins["hep@hepos"]` | `true` (`hep-qa@hepos` with `--env qa`) |
 
@@ -279,8 +280,8 @@ picker needs Claude Code 2.1.242 and `behavesAs` 2.1.257, the minimum hep suppor
 
 In login mode the models come from the Gateway with hep's sign-in; without one (or when the
 Gateway does not answer) the install leaves Claude Code's model settings as they were and says
-so. `hep gateway refresh` rewrites only `modelPicker`, the four model variables and the context window from the current
-listing, with the install's recorded `--auth` and `--scope` (a project install's own project,
+so. `hep gateway refresh` rewrites only `modelPicker`, the four model variables, the context window and hep's
+`promptCacheTtl` from the current listing, with the install's recorded `--auth` and `--scope` (a project install's own project,
 wherever it runs): it prints one line (exit 0), leaves
 everything else in the file alone even when you changed it, and changes nothing when the Gateway
 does not answer within 3 seconds, or another hep command holds the sign-in or the install lock
@@ -321,6 +322,23 @@ install, hep writes none. **If you export it later, hep's value still wins** unt
 (`hep gateway refresh`) in that shell, outside Claude Code; hep then removes its own. The plugin's automatic
 refresh runs inside Claude Code, where your export can't be told from the settings, so it keeps hep's
 value. To be sure, set your value in the settings instead.
+
+### One-hour cache
+
+Claude keeps a conversation in a prompt cache, which is much cheaper to read than to write. Signed in to Claude directly,
+Claude Code keeps it for an hour. Through a gateway it takes 5 minutes, and after a longer pause the whole
+conversation is written again.
+
+When every Claude model in the workspace is paid by **your own Claude plan**, `hep install` in a terminal offers to
+set `promptCacheTtl` to `1h`. Pauses then use less of your plan, and a session without any uses a little more. Sub-agents
+stay at 5 minutes.
+
+- **hep never turns it on by itself**: with `--yes`, `--json` or without a terminal it only says so.
+- When somebody else starts to pay, the next `hep gateway refresh` takes it out again.
+- Your own `promptCacheTtl`, `CLAUDE_CODE_PROMPT_CACHE_TTL`, `ENABLE_PROMPT_CACHING_1H` or
+  `FORCE_PROMPT_CACHING_5M` always stays, and hep then offers nothing. To decline for good, set
+  `"promptCacheTtl": "5m"`.
+- A project install (`--scope project`) does not set it.
 
 ### Brain reads without asking
 

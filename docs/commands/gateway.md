@@ -125,6 +125,21 @@ Chat Completions. hep fixes each model's wire from the listing at install time (
 `hep install` after the workspace's models change. Minimum versions: omp 19,
 Claude Code 2.1.257, Codex 0.164, OpenCode 2.1, Pi 1.5.2.
 
+### Prompt cache in omp and Pi
+
+Claude keeps a conversation in its prompt cache for 5 minutes. After a longer pause all of it is written again, at the
+highest input price. So in omp and Pi, hep's extension asks for **one hour from the first request after a pause** of
+more than 6 minutes, and for the rest of that session, also when you resume it later. A session without pauses
+stays at 5 minutes, because an hour costs more to write.
+
+- It applies to Claude models that only Anthropic itself serves, whoever pays. A model that OpenRouter, Vercel or a
+  custom provider serves, or may serve under the same name, stays at 5 minutes. To be sure of Anthropic, choose
+  Anthropic Coding or a model whose ID starts with `anthropic/`, when your workspace offers them.
+- An omp agent with less than 100,000 tokens of context stays at 5 minutes.
+- **Your own setting always wins**: `providers.cacheRetention` and `task.agentCacheRetentionOverrides` in omp,
+  `PI_CACHE_RETENTION` in both. `short` keeps 5 minutes; `long` asks for an hour from the start.
+- For Claude Code see [One-hour cache](setup.md#one-hour-cache).
+
 ## Provider credentials (BYOK)
 
 After `hep login`, check your personal connections with `hep byok`, or name one

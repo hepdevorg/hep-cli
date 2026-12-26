@@ -276,20 +276,26 @@ func runInstall(ctx context.Context, env *Env, cmd *cobra.Command, flags install
 		return false, err
 	}
 
+	cache, err := s.offersCacheHour(tools)
+	if err != nil {
+		return false, err
+	}
+
 	if flags.dryRun {
 		s.noteBrainRules(rules)
+		s.noteCacheHour(cache)
 
 		return false, s.report(tools, false)
 	}
 
 	agreed := false
 
-	if pending := slices.ContainsFunc(tools, (*tool).pending); asks && (pending || rules) {
-		if err = s.confirmSetUp(ctx, tools, named, rules); err != nil {
+	if pending := slices.ContainsFunc(tools, (*tool).pending); asks && (pending || rules || cache) {
+		if err = s.confirmSetUp(ctx, tools, named, rules, cache); err != nil {
 			return false, err
 		}
 
-		agreed = rules
+		agreed, s.cacheHour = rules, cache
 	}
 
 	if !agreed {
@@ -303,6 +309,15 @@ func runInstall(ctx context.Context, env *Env, cmd *cobra.Command, flags install
 	signedIn, err := s.signInFor(ctx, tools)
 	if err != nil {
 		return false, err
+	}
+
+	// A sign-in made just now is the first to say who pays.
+	if !s.cacheHour {
+		if cache, err = s.offersCacheHour(tools); err != nil {
+			return false, err
+		}
+
+		s.noteCacheHour(cache)
 	}
 
 	for _, t := range tools {
@@ -554,7 +569,7 @@ func (s *setup) remember(chosen []*tool, left []string) error {
 }
 
 // confirmSetUp says once what every tool gets, and asks. A no ends the run.
-func (s *setup) confirmSetUp(ctx context.Context, tools []*tool, named, rules bool) error {
+func (s *setup) confirmSetUp(ctx context.Context, tools []*tool, named, rules, cache bool) error {
 	w := s.errOut()
 
 	// The list shows them, unless --harness named the tools.
@@ -587,6 +602,11 @@ func (s *setup) confirmSetUp(ctx context.Context, tools []*tool, named, rules bo
 
 	if rules {
 		fmt.Fprintln(w, "Claude Code will also read Brain without asking you each time.")
+	}
+
+	if cache {
+		fmt.Fprintln(w, "Claude Code will also keep your conversation cached for an hour, not 5 minutes: pauses use "+
+			"less of your Claude plan, sessions without any a little more.")
 	}
 
 	for _, t := range tools {

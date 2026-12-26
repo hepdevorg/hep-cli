@@ -8,18 +8,24 @@
 import type { ExtensionAPI, ExtensionContext, ProviderConfig, ProviderModelConfig } from "@oh-my-pi/pi-coding-agent";
 
 import {
+  agentCacheTokens,
+  CacheLives,
   claudeThinking,
   createGateway,
   finishBrowserLogin,
   type Gateway,
   type GatewayModel,
+  inConversation,
+  isRecord,
   listLate,
   listOwner,
   type ListUpdate,
   listUpdate,
   loadProfile,
   outputLimit,
+  pastRequests,
   sameFacts,
+  withHourCache,
 } from "./gateway.ts";
 
 const defaultContextWindow = 128_000;
@@ -85,6 +91,7 @@ export function register(pi: Host, gateway: Gateway): void {
 
   pi.registerProvider(provider, config);
   keepListCurrent(pi, gateway, reader);
+  keepCacheAfterPause(pi, gateway);
 }
 
 /**
@@ -281,6 +288,52 @@ async function cancelledWhile(ctx: ExtensionContext, name: string, list: Promise
   ended();
 
   return result;
+}
+
+/**
+ * Asks for Claude's one-hour prompt cache once a conversation paused
+ * (CacheLives). omp itself never asks through a gateway. An agent with a short
+ * context stays at 5 minutes, and the person's own setting decides over this.
+ */
+function keepCacheAfterPause(pi: Host, gateway: Gateway): void {
+  const lives = new CacheLives();
+
+  pi.on("before_provider_request", async ({ payload }, ctx) => {
+    const { model, agent } = ctx;
+    if (!model || !isRecord(payload) || !inConversation(payload, ctx.getSystemPrompt()[0] ?? "")) return undefined;
+
+    const history = () => pastRequests(ctx.sessionManager.getBranch());
+    const atLeast = agent.kind === "sub" ? agentCacheTokens : 0;
+    const paused = lives.hour(ctx.sessionManager.getSessionId(), Date.now(), history, atLeast);
+    if (model.provider !== gateway.profile.provider) return undefined;
+
+    const chosen = await cacheRetention(pi, agent.name);
+    if (!(chosen === "auto" ? paused : chosen === "long") || !(await gateway.servedByAnthropic(model.id))) return undefined;
+
+    return withHourCache(model.api, payload);
+  });
+}
+
+/**
+ * How long the person wants prompt caches kept: their setting for this agent,
+ * for all, or PI_CACHE_RETENTION; "auto" without one. Undefined when omp moved
+ * its settings: a choice hep cannot read is not overruled.
+ */
+async function cacheRetention({ pi }: Host, agent: string): Promise<unknown> {
+  try {
+    const { lookup } = await import("@oh-my-pi/pi-coding-agent/config/registry");
+    const agents = lookup("task.agentCacheRetentionOverrides")?.get(pi.settings);
+    const own = isRecord(agents) ? agents[agent] : undefined;
+    const setting = lookup("providers.cacheRetention");
+    if (!setting) return undefined;
+
+    const chosen = own ?? setting.get(pi.settings);
+    const exported = process.env.PI_CACHE_RETENTION;
+
+    return chosen === "auto" && (exported === "long" || exported === "short" || exported === "none") ? exported : chosen;
+  } catch {
+    return undefined;
+  }
 }
 
 /** Whether the person set `--max-cost` or session.maxCost. */

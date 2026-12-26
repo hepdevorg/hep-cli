@@ -100,6 +100,8 @@ type setup struct {
 	keyStored bool
 	device    bool
 	noKeyring bool
+	// cacheHour: the person agreed to Claude Code's one-hour prompt cache.
+	cacheHour bool
 }
 
 // record is hep's install of product in target; nil for none.
@@ -477,7 +479,7 @@ func (s *setup) planModels(ctx context.Context, t *tool, keepMarketplace bool) (
 		Harnesses: []gateway.Detected{t.Detected}, Models: models, Key: key,
 		ModelsUnlisted: t.auth == gateway.AuthLogin && s.unlisted != nil,
 		MakeDefault:    t.makeDefault, Force: s.flags.force, CodexFileStore: s.noKeyring,
-		CodexCatalog: s.catalog, CodexDevice: s.device,
+		CodexCatalog: s.catalog, CodexDevice: s.device, ClaudeCacheHour: s.cacheHour,
 		NoPlugin: s.flags.noPlugin, KeepClaudeMarketplace: keepMarketplace,
 	})
 }
@@ -591,6 +593,39 @@ func (s *setup) printWarnings(tools []*tool) {
 			fmt.Fprintln(s.errOut(), "hep: the OS credential store is unavailable; Codex keeps its hepos sign-in in "+
 				codexSignInFile)
 		}
+	}
+}
+
+// offersCacheHour reports whether to offer Claude Code's one-hour prompt cache:
+// the person's own Claude plan pays for it, and nothing chooses a lifetime yet.
+func (s *setup) offersCacheHour(tools []*tool) (bool, error) {
+	i := slices.IndexFunc(tools, func(t *tool) bool { return t.ID == claudeCode && t.err == nil && t.plan != nil })
+	if i < 0 || tools[i].scope == gateway.ScopeProject {
+		return false, nil
+	}
+
+	models := s.models
+	if tools[i].auth == gateway.AuthKey {
+		models = s.keyModels
+	}
+
+	if !gateway.ClaudePlanPays(models) {
+		return false, nil
+	}
+
+	return s.service.ClaudeCacheUnset()
+}
+
+// noteCacheHour says how to get the one-hour cache: only a person's yes in a
+// terminal changes what their plan is used for.
+func (s *setup) noteCacheHour(offered bool) {
+	if offered {
+		fmt.Fprintf(
+			s.errOut(),
+			"hep: Claude Code can keep your conversation cached for an hour, so pauses use less of "+
+				"your Claude plan; to choose that, run `hep install --env %s` in a terminal\n",
+			s.profile.Name,
+		)
 	}
 }
 
