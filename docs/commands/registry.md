@@ -60,7 +60,17 @@ RED FLAG: the owner is getpaperclipai, but Paperclip (paperclip.ing) publishes a
 RED FLAG: the repository was created 9 days ago.
 ```
 
-No flag does not mean the skill is safe. The `--json` receipt has the same under `identity`.
+Then it says what a skill does, when that is of concern. Two AI models read every public skill for
+the Registry, and hepos's own rules decide what counts. A serious concern is a reason to look at the
+skill in the Registry before you go on, not proof that it is bad:
+
+```text
+SERIOUS CONCERN: it tells the agent to hide something from you.
+It also reads files of yours outside the project.
+```
+
+No flag and no concern don't mean the skill is safe. The `--json` receipt has the same under
+`identity` and `advice`.
 
 When the Registry has refused the skill or agent, or has not approved it yet, the command
 names it and says why, without changing anything:
