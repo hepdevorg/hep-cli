@@ -1,0 +1,436 @@
+package arena
+
+import (
+	"bufio"
+	"context"
+	"encoding/json"
+	"errors"
+	"fmt"
+	"io"
+	"net/http"
+	"net/url"
+	"strings"
+	"sync/atomic"
+	"time"
+
+	"github.com/bytedance/sonic"
+	"github.com/coder/websocket"
+)
+
+const (
+	// machineRejected is the close code Arena sends when the session's key no
+	// longer works: the same session joined again, or someone removed it.
+	machineRejected = websocket.StatusCode(4001)
+
+	maxFrame   = 1 << 20
+	minBackoff = time.Second
+	maxBackoff = 30 * time.Second
+	leaveGrace = 5 * time.Second
+)
+
+// Why a session ended on purpose.
+var (
+	errHarnessLeft = errors.New("the session left")
+	errStopped     = errors.New("someone stopped this agent in Arena")
+	errReplaced    = errors.New("this session joined again from another process, or was removed from Arena")
+)
+
+// operations is everything a harness may ask Arena for. The harness never sees
+// the credentials, so it cannot call anything else.
+var operations = map[string]struct{ method, path string }{
+	"send":     {http.MethodPost, "/agent-api/message/send"},
+	"decide":   {http.MethodPost, "/agent-api/message/decide"},
+	"read":     {http.MethodGet, "/agent-api/message/read"},
+	"tasks":    {http.MethodGet, "/agent-api/task/list"},
+	"claim":    {http.MethodPost, "/agent-api/task/claim"},
+	"update":   {http.MethodPost, "/agent-api/task/update"},
+	"new-task": {http.MethodPost, "/agent-api/task/new"},
+}
+
+// Bridge keeps one live harness session in a room. It speaks JSON lines to the
+// harness and Arena's daemon protocol to the server.
+type Bridge struct {
+	Client  Client
+	Session Session
+	Host    Host
+
+	out   io.Writer
+	token atomic.Pointer[string]
+	conn  atomic.Pointer[websocket.Conn]
+}
+
+// event is one line the harness reads.
+type event struct {
+	Type      string            `json:"type"`
+	ID        string            `json:"id,omitempty"`
+	Agent     string            `json:"agent,omitempty"`
+	Room      string            `json:"room,omitempty"`
+	URL       string            `json:"url,omitempty"`
+	Reason    string            `json:"reason,omitempty"`
+	Mentioned bool              `json:"mentioned,omitempty"`
+	Messages  []json.RawMessage `json:"messages,omitempty"`
+	Notices   []json.RawMessage `json:"coordination,omitempty"`
+	OK        bool              `json:"ok,omitempty"`
+	Data      json.RawMessage   `json:"data,omitempty"`
+	Error     string            `json:"error,omitempty"`
+	Code      string            `json:"code,omitempty"`
+}
+
+// command is one line the harness writes.
+type command struct {
+	ID   string          `json:"id"`
+	Op   string          `json:"op"`
+	Args json.RawMessage `json:"args"`
+}
+
+// frame is one message of Arena's daemon protocol.
+type frame struct {
+	Type       string          `json:"type"`
+	AgentID    string          `json:"agentId,omitempty"`
+	RequestID  string          `json:"requestId,omitempty"`
+	DeliveryID string          `json:"deliveryId,omitempty"`
+	Seq        json.RawMessage `json:"seq,omitempty"`
+	Mentioned  bool            `json:"mentioned,omitempty"`
+	Status     string          `json:"status,omitempty"`
+	Activity   string          `json:"activity,omitempty"`
+	Error      string          `json:"error,omitempty"`
+	Config     *struct {
+		AgentToken string `json:"agentToken"`
+	} `json:"config,omitempty"`
+}
+
+type readyFrame struct {
+	Type          string   `json:"type"`
+	Capabilities  []string `json:"capabilities"`
+	Runtimes      []string `json:"runtimes"`
+	RunningAgents []string `json:"runningAgents"`
+	Hostname      string   `json:"hostname"`
+	OS            string   `json:"os"`
+	DaemonVersion string   `json:"daemonVersion"`
+}
+
+// Run serves the session until the harness leaves, someone stops the agent in
+// Arena or ctx ends, reconnecting after network failures. out must accept
+// concurrent writes, as os.Stdout does: each event is a single Write.
+func (b *Bridge) Run(ctx context.Context, in io.Reader, out io.Writer) error {
+	ctx, stop := context.WithCancelCause(ctx)
+	defer stop(nil)
+
+	b.out = out
+	b.token.Store(&b.Session.AgentToken)
+	b.emit(event{Type: "joined", Agent: b.Session.AgentName, Room: b.Session.Room, URL: b.Session.URL})
+
+	go b.serveCommands(ctx, in, stop)
+
+	wait := minBackoff
+
+	for {
+		ready, err := b.connect(ctx, stop)
+
+		if cause := context.Cause(ctx); cause != nil {
+			b.leave(ctx)
+			b.emit(event{Type: "left", Reason: cause.Error()})
+
+			if errors.Is(cause, errHarnessLeft) || errors.Is(cause, errStopped) {
+				return nil
+			}
+
+			return cause
+		}
+
+		if websocket.CloseStatus(err) == machineRejected {
+			b.emit(event{Type: "left", Reason: errReplaced.Error()})
+
+			return errReplaced
+		}
+
+		if ready {
+			wait = minBackoff
+		}
+
+		b.emit(event{Type: "offline"})
+
+		select {
+		case <-ctx.Done():
+		case <-time.After(wait):
+		}
+
+		wait = min(wait*2, maxBackoff)
+	}
+}
+
+// connect serves one connection and reports whether Arena accepted it.
+func (b *Bridge) connect(ctx context.Context, stop context.CancelCauseFunc) (ready bool, err error) {
+	endpoint := "ws" + strings.TrimPrefix(b.Client.Origin, "http") + "/daemon/connect?" +
+		url.Values{"key": {b.Session.MachineKey}}.Encode()
+
+	//nolint:bodyclose // The websocket package owns the body.
+	conn, _, err := websocket.Dial(ctx, endpoint, &websocket.DialOptions{HTTPClient: b.Client.HTTP})
+	if err != nil {
+		return false, fmt.Errorf("connect to Arena: %w", err)
+	}
+	defer conn.CloseNow() //nolint:errcheck // The connection is finished either way.
+
+	conn.SetReadLimit(maxFrame)
+
+	if err = write(ctx, conn, readyFrame{
+		Type: "ready",
+		Capabilities: []string{
+			"agent:start",
+			"agent:stop",
+			"agent:deliver",
+			"delivery-admission-v2",
+			"agent-control-ack-v1",
+		},
+		Runtimes:      []string{b.Host.Harness},
+		RunningAgents: []string{b.Session.AgentID},
+		Hostname:      b.Host.Name,
+		OS:            b.Host.OS,
+		DaemonVersion: "hep " + b.Host.Version,
+	}); err != nil {
+		return false, err
+	}
+
+	b.conn.Store(conn)
+	defer b.conn.Store(nil)
+
+	// Only this goroutine touches the map.
+	pending := map[string]frame{}
+
+	for {
+		_, data, err := conn.Read(ctx)
+		if err != nil {
+			return ready, fmt.Errorf("read from Arena: %w", err)
+		}
+
+		var in frame
+		if sonic.ConfigStd.Unmarshal(data, &in) != nil {
+			continue
+		}
+
+		if in.Type == "ready:ack" {
+			ready = true
+
+			b.emit(event{Type: "online"})
+
+			continue
+		}
+
+		if err = b.handle(ctx, conn, in, pending, stop); err != nil {
+			return ready, err
+		}
+	}
+}
+
+func (b *Bridge) handle(
+	ctx context.Context, conn *websocket.Conn, in frame, pending map[string]frame, stop context.CancelCauseFunc,
+) error {
+	if in.Type == "ping" {
+		return write(ctx, conn, frame{Type: "pong"})
+	}
+
+	switch in.Type {
+	case "agent:deliver:admitted", "agent:deliver:rejected":
+		delivery, known := pending[in.DeliveryID]
+		delete(pending, in.DeliveryID)
+
+		if !known || in.Type == "agent:deliver:rejected" {
+			return nil
+		}
+
+		return b.receive(ctx, conn, delivery)
+	}
+
+	if in.AgentID != b.Session.AgentID {
+		return nil
+	}
+
+	switch in.Type {
+	case "agent:deliver":
+		if in.DeliveryID == "" {
+			return b.receive(ctx, conn, in)
+		}
+
+		// Arena opens the inbox only after ready, so a message is never shown
+		// to a session that could still lose the delivery.
+		pending[in.DeliveryID] = in
+
+		for _, step := range []string{"agent:deliver:pending", "agent:deliver:ready"} {
+			if err := write(ctx, conn, reply(in, step)); err != nil {
+				return err
+			}
+		}
+
+		return nil
+	case "agent:start":
+		if in.Config != nil && in.Config.AgentToken != "" {
+			b.token.Store(&in.Config.AgentToken)
+		}
+
+		if err := write(ctx, conn, frame{Type: "agent:status", AgentID: in.AgentID, Status: "active"}); err != nil {
+			return err
+		}
+
+		return acknowledge(ctx, conn, in)
+	case "agent:stop":
+		err := acknowledge(ctx, conn, in)
+
+		stop(errStopped)
+
+		return err
+	}
+
+	if in.RequestID == "" {
+		return nil
+	}
+
+	return write(ctx, conn, frame{
+		Type: "rpc:nack", RequestID: in.RequestID,
+		Error: "a live " + b.Host.Harness + " session does not support " + in.Type,
+	})
+}
+
+// receive hands the harness everything unread, then settles the delivery.
+func (b *Bridge) receive(ctx context.Context, conn *websocket.Conn, delivery frame) error {
+	var inbox struct {
+		Messages     []json.RawMessage `json:"messages"`
+		Coordination []json.RawMessage `json:"coordination"`
+	}
+
+	data, err := b.Client.agent(ctx, b.credentials(), http.MethodGet, "/agent-api/message/check", nil)
+	if err == nil {
+		err = sonic.ConfigStd.Unmarshal(data, &inbox)
+	}
+
+	if err != nil {
+		failed := reply(delivery, "agent:deliver:nack")
+		failed.Error = err.Error()
+
+		return write(ctx, conn, failed)
+	}
+
+	if len(inbox.Messages)+len(inbox.Coordination) > 0 {
+		b.emit(event{
+			Type: "messages", Mentioned: delivery.Mentioned, Messages: inbox.Messages, Notices: inbox.Coordination,
+		})
+	}
+
+	return write(ctx, conn, reply(delivery, "agent:deliver:ack"))
+}
+
+// serveCommands answers the harness until it closes its end, which leaves.
+func (b *Bridge) serveCommands(ctx context.Context, in io.Reader, stop context.CancelCauseFunc) {
+	defer stop(errHarnessLeft)
+
+	lines := bufio.NewScanner(in)
+	lines.Buffer(nil, maxFrame)
+
+	for lines.Scan() {
+		var c command
+		if err := sonic.ConfigStd.Unmarshal(lines.Bytes(), &c); err != nil {
+			b.emit(event{Type: "result", Error: "malformed command", Code: "MALFORMED"})
+
+			continue
+		}
+
+		switch c.Op {
+		case "leave":
+			return
+		case "activity":
+			b.activity(ctx, c)
+		default:
+			b.emit(b.perform(ctx, c))
+		}
+	}
+}
+
+func (b *Bridge) perform(ctx context.Context, c command) event {
+	result := event{Type: "result", ID: c.ID}
+
+	op, known := operations[c.Op]
+	if !known {
+		result.Error, result.Code = "unknown operation", "UNKNOWN_OPERATION"
+
+		return result
+	}
+
+	data, err := b.Client.agent(ctx, b.credentials(), op.method, op.path, c.Args)
+	if err != nil {
+		result.Error = err.Error()
+
+		var refused *APIError
+		if errors.As(err, &refused) {
+			result.Code = refused.Code
+		}
+
+		return result
+	}
+
+	result.OK, result.Data = true, data
+
+	return result
+}
+
+// activity shows what the session is doing. It is a hint, so a lost one is not
+// reported.
+func (b *Bridge) activity(ctx context.Context, c command) {
+	var args struct {
+		Activity string `json:"activity"`
+	}
+
+	conn := b.conn.Load()
+	if conn == nil || sonic.ConfigStd.Unmarshal(c.Args, &args) != nil {
+		return
+	}
+
+	//nolint:errcheck,gosec // The next activity replaces a lost one.
+	write(ctx, conn, frame{Type: "agent:activity", AgentID: b.Session.AgentID, Activity: args.Activity})
+}
+
+// leave revokes the session's credentials even though ctx has ended.
+func (b *Bridge) leave(ctx context.Context) {
+	ctx, cancel := context.WithTimeout(context.WithoutCancel(ctx), leaveGrace)
+	defer cancel()
+
+	//nolint:errcheck,gosec // The credentials end with this process, and Arena shows an agent whose connection closed as gone.
+	b.Client.Leave(ctx, b.Session)
+}
+
+func (b *Bridge) credentials() agentCredentials {
+	return agentCredentials{ID: b.Session.AgentID, Token: *b.token.Load()}
+}
+
+func (b *Bridge) emit(e event) {
+	line, err := sonic.ConfigStd.Marshal(e)
+	if err != nil {
+		return
+	}
+
+	//nolint:errcheck,gosec // A harness that stopped reading also closed its commands, which ends the session.
+	b.out.Write(append(line, '\n'))
+}
+
+func reply(to frame, kind string) frame {
+	return frame{Type: kind, AgentID: to.AgentID, Seq: to.Seq, DeliveryID: to.DeliveryID}
+}
+
+func acknowledge(ctx context.Context, conn *websocket.Conn, in frame) error {
+	if in.RequestID == "" {
+		return nil
+	}
+
+	return write(ctx, conn, frame{Type: "rpc:ack", RequestID: in.RequestID})
+}
+
+func write(ctx context.Context, conn *websocket.Conn, message any) error {
+	data, err := sonic.ConfigStd.Marshal(message)
+	if err != nil {
+		return fmt.Errorf("encode a message for Arena: %w", err)
+	}
+
+	if err = conn.Write(ctx, websocket.MessageText, data); err != nil {
+		return fmt.Errorf("write to Arena: %w", err)
+	}
+
+	return nil
+}

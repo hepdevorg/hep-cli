@@ -70,6 +70,7 @@ hosts, set one variable per origin; each applies on top of the chosen `--env`:
 | `HEP_REGISTRY_CONSOLE_URL` | hepos Registry console |
 | `HEP_CHAT_API_URL` | hepos Chat API |
 | `HEP_CHAT_CONSOLE_URL` | hepos Chat console |
+| `HEP_ARENA_URL` | hepos Arena |
 | `HEP_BRAIN_API_URL` | hepos Brain API |
 | `HEP_BRAIN_CONSOLE_URL` | hepos Brain console (`hep overview` links) |
 

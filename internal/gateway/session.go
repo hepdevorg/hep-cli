@@ -283,7 +283,7 @@ func (s *Service) cachedToken(profile Profile, session *Session, audience Audien
 func (a Audience) tokenFresh(token *AccessToken, now time.Time) bool {
 	switch a.ID {
 	case AudienceAccounts, AudienceTodo, AudienceApprovals, AudiencePublish, AudienceChat,
-		AudienceChatDevice, AudienceBrain:
+		AudienceChatDevice, AudienceBrain, AudienceArena:
 		// The CLI uses the token immediately rather than handing it to a caching harness.
 		return token.Token != "" && token.ExpiresAt.Sub(now) > cachedUse
 	default:
@@ -1052,7 +1052,7 @@ func errNotSignedIn(profile Profile, audience Audience) error {
 	switch audience.ID {
 	case AudienceChatDevice:
 		return exit.New(exit.Auth, "hep has no Chat device sign-in; run `"+profile.loginCommand()+"`")
-	case AudienceTodo, AudienceApprovals, AudiencePublish, AudienceChat, AudienceBrain:
+	case AudienceTodo, AudienceApprovals, AudiencePublish, AudienceChat, AudienceBrain, AudienceArena:
 		return exit.New(exit.Auth, "hep is not signed in to "+audience.Name+" for --env "+profile.Name+
 			"; run `"+profile.loginCommand()+"`")
 	}
