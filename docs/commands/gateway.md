@@ -148,15 +148,15 @@ request goes to the provider. It grants nothing.
 
 | In `harness_context` | Value |
 | --- | --- |
-| `request_class` | `main` for your conversation, `subagent` for an agent, `compaction` or `auxiliary` for other work |
+| `request_class` | `main` for your conversation, `subagent` for an agent |
 | `session_id` | your conversation, in its agents' requests too |
 | `agent_id` | the agent, the same for its whole life |
 | `agent_type` | `task`, `scout`, `reviewer` or `security-reviewer`; `custom` for any other |
 | `agent_start` | `true` until the agent has its first answer |
 
-The IDs are omp's own session IDs. Names you or a model gave an agent are never sent. When omp cannot tell for certain,
-it leaves the field out, and hepos serves the request as it serves your conversation. That is so for some of omp's small
-side jobs, and for agents in a session without a file (`--no-session`).
+The IDs are omp's own session IDs. Names you or a model gave an agent are never sent. Other requests have no such field,
+and hepos serves them as it serves your conversation: titles, summaries, advisors, and agents in a session without a file
+(`--no-session`).
 
 **Your agents follow the default model, not always the one you chose for a session.** After `/model` for one session, the
 bundled `scout` and `reviewer` still use the default model. To move all bundled agents, set the model as `default` in

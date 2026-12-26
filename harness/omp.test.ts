@@ -637,11 +637,7 @@ void test("only prompts wait, all share one five-second deadline, and a cost cap
     const f = await session(t, { maxCost, mode: "rpc" });
 
     // A wait before omp has a turn could not be cancelled.
-    assert.deepEqual([...f.handlers.keys()].filter((event) => event.endsWith("start")).sort(), [
-      "before_agent_start",
-      "session_start",
-      "turn_start",
-    ]);
+    assert.deepEqual([...f.handlers.keys()].sort(), ["before_agent_start", "before_provider_request", "session_start"]);
 
     const first = await held(f);
     const second = f.prompt();

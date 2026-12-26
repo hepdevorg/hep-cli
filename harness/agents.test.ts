@@ -76,6 +76,7 @@ async function session(t: TestContext, agent: Agent, file: string | undefined, i
   return {
     said,
     emit,
+    events: handlers.map(([event]) => event),
     branch,
     listing,
     relist,
@@ -89,7 +90,7 @@ void test("a request says whether it serves the conversation, an agent or an age
   assert.deepEqual(await (await session(t, main, `${folder}.jsonl`)).said(), { request_class: "main", session_id: conversation });
   assert.deepEqual(await (await session(t, task, `${folder}/FixAcmeLogin.jsonl`)).said(), started);
   assert.deepEqual(
-    await (await session(t, { ...task, name: "scout" }, `${folder}/FixAcmeLogin/FixAcmeLogin.Look.jsonl`)).said(),
+    await (await session(t, { ...task, name: "scout" }, `/data_${agentId}${folder}/FixAcmeLogin/FixAcmeLogin.Look.jsonl`)).said(),
     { ...started, agent_type: "scout" },
     "an agent's agent belongs to the same conversation",
   );
@@ -117,19 +118,21 @@ void test("an agent starts once: not after an answer or a summary, but still aft
   assert.deepEqual(await said(), running, "only a summary is left");
 });
 
-void test("side jobs and compaction are no turns, and what looks like both is not named", async (t) => {
-  const { said, emit } = await session(t, task, `${folder}/FixAcmeLogin.jsonl`);
-  const { agent_start: _, ...running } = started;
+void test("what is no turn is not named: an advisor looks like any side job", async (t) => {
+  const conversation = await session(t, main, `${folder}.jsonl`);
+  const agent = await session(t, task, `${folder}/FixAcmeLogin.jsonl`);
 
-  assert.deepEqual(await said("Write a title."), { ...running, request_class: "auxiliary" });
+  assert.equal(await conversation.said("You advise the agent."), undefined);
+  assert.equal(await agent.said("Write a title."), undefined);
+});
 
-  for (const end of ["session_compact", "turn_start"]) {
-    await emit("session_before_compact");
-    assert.deepEqual(await said("Summarize."), { ...running, request_class: "compaction" });
-    assert.equal(await said(), undefined);
-    await emit(end);
-    assert.deepEqual(await said(), started, end);
-  }
+void test("omp keeps compacting in the background, which any handler for it would stop", async (t) => {
+  const { events } = await session(t, main, `${folder}.jsonl`);
+
+  assert.deepEqual(
+    events.filter((event) => event.includes("compact")),
+    [],
+  );
 });
 
 void test("only a model that asks for it is told, also while the list cannot be read", async (t) => {
