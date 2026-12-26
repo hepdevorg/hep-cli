@@ -123,7 +123,7 @@ func (r *brainRun) postMemory(cmd *cobra.Command, name string, body []byte) ([]b
 		case problem.Status == http.StatusConflict && problem.Code == "stale_comparison" && name == "capture":
 			return nil, errBrainComparison
 		case problem.Code == "invalid_evidence" || problem.Code == "evidence_required":
-			return nil, errBrainEvidence(problem)
+			return nil, brainRefusalWhy(errBrainEvidence(problem), problem, body)
 		case problem.Code == "rejected":
 			// A proposal's rejection names the rejected proposal; a capture's,
 			// the entry.
@@ -146,12 +146,104 @@ func (r *brainRun) postMemory(cmd *cobra.Command, name string, body []byte) ([]b
 			return nil, errBrainCaptureFields
 		case problem.Status == http.StatusBadRequest ||
 			(problem.Status == http.StatusUnprocessableEntity && problem.Code != "idempotency_key_reused"):
-			return nil, exit.New(exit.Usage, "Brain refused the "+name+" request; check the request fields"+
-				brainNamedFields(problem))
+			return nil, brainRefusalWhy(exit.New(exit.Usage, "Brain refused the "+name+" request, and nothing "+
+				"was saved"), problem, body)
 		}
 	}
 
 	return result.Body, brainError(err, r.profile.Name)
+}
+
+// brainRefusalWhy adds what Brain said about the refusal to base: its words,
+// and each field it named with its words on it, in text and in --json.
+// Brain's words are untrusted: made safe for a terminal, cut short, and left
+// out where they hold anything the request sent, so a refused value, which
+// may be personal or secret, is never printed.
+func brainRefusalWhy(base error, problem *brainclient.Problem, sent []byte) error {
+	words := brainSentWords(sent)
+	why := func(text string) string {
+		text = strings.TrimSpace(text)
+		if text == "" || len(text) > 4096 {
+			return ""
+		}
+
+		lower := strings.ToLower(text)
+		for _, word := range words {
+			if strings.Contains(lower, word) {
+				return ""
+			}
+		}
+
+		return terminalText(truncateUTF8(text, brainReasonBytes))
+	}
+
+	var message strings.Builder
+
+	message.WriteString(base.Error())
+
+	reason := why(problem.Detail)
+	if reason != "" {
+		message.WriteString("\nBrain says: " + reason)
+	}
+
+	fields := make([]problemField, 0, len(problem.Reasons))
+
+	for _, refused := range problem.Reasons {
+		field := problemField{Path: refused.Field, Message: why(refused.Message)}
+		fields = append(fields, field)
+
+		message.WriteString("\n  " + field.Path)
+
+		if field.Message != "" {
+			message.WriteString(": " + field.Message)
+		}
+	}
+
+	if len(fields) == 0 && reason == "" {
+		return base
+	}
+
+	return &apiFailure{
+		code: exit.CodeOf(base), problem: problem.Code, message: message.String(), fields: fields,
+		facts: problemFacts{Reason: reason},
+	}
+}
+
+// brainReasonBytes is the most of Brain's words hep shows for one reason.
+const brainReasonBytes = 200
+
+// brainSentWords are the strings a request sent, in lower case, that Brain's
+// words must not repeat; very short ones, such as a type, can't be a secret.
+func brainSentWords(sent []byte) []string {
+	var request any
+	if sonic.Unmarshal(sent, &request) != nil {
+		return nil
+	}
+
+	var words []string
+
+	var collect func(value any)
+
+	collect = func(value any) {
+		switch v := value.(type) {
+		case string:
+			if len(strings.TrimSpace(v)) >= 4 {
+				words = append(words, strings.ToLower(strings.TrimSpace(v)))
+			}
+		case []any:
+			for _, item := range v {
+				collect(item)
+			}
+		case map[string]any:
+			for _, item := range v {
+				collect(item)
+			}
+		}
+	}
+
+	collect(request)
+
+	return words
 }
 
 type brainActivity struct {

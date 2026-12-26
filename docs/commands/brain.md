@@ -176,6 +176,12 @@ again, and may cite the same references; one that only adds tags, citations or
 links needs none. A refusal for missing evidence names the field (exit 2), and
 nothing is saved.
 
+When Brain refuses a capture, proposal or other report (exit 2), hep shows what
+Brain says about it and each field it names, such as `evidence[2].ref: looks
+like a phone number`; `--json` has them as `reason` and `fields`. Brain's words
+are made safe for the terminal and cut short, and hep leaves out any that repeat
+something you sent, so a refused value is never printed.
+
 To correct an entry that waits, capture it at the same path with `revision_of`
 (its ID) and `expected_revision` (the revision `hep brain show` gave you); Brain
 refuses if it changed since. `hep brain capture --help` lists every evidence

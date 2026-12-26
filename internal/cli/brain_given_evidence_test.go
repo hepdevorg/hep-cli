@@ -233,12 +233,48 @@ func TestBrainEvidenceRefusalsSayWhatToDo(t *testing.T) {
 		unwanted   []string
 	}{
 		{
+			// Main: Brain's words on why are shown, made safe; a field name
+			// that isn't plain is dropped.
 			"invalid evidence",
 			`{"code":"invalid_evidence","detail":"SERVER-DETAIL","problems":[{"field":"evidence[0].ref",` +
-				`"message":"SERVER-MESSAGE"},{"field":"evidence[1]\u001b[2J","message":"x"}]}`,
+				`"message":"SERVER-MESSAGE\u001b[31m"},{"field":"evidence[1]\u001b[2J","message":"x"}]}`,
 			http.StatusUnprocessableEntity, exit.Usage,
-			[]string{"Brain refused the evidence (evidence[0].ref)", "nothing was saved", "checkable reference"},
-			[]string{"SERVER-", "\x1b"},
+			[]string{
+				"Brain refused the evidence (evidence[0].ref)", "nothing was saved", "checkable reference",
+				"Brain says: SERVER-DETAIL", "\n  evidence[0].ref: SERVER-MESSAGE\\x1b[31m",
+			},
+			[]string{"\x1b", "evidence[1]"},
+		},
+		{
+			// Words that repeat what the request sent are left out: the refused
+			// value may be personal or secret.
+			"repeats the value",
+			`{"code":"invalid_evidence","detail":"0123456789abcdef0123456789abcdef01234567 is not a commit",` +
+				`"problems":[{"field":"evidence[0].ref","message":"no commit 0123456789ABCDEF0123456789abcdef01234567"}]}`,
+			http.StatusUnprocessableEntity, exit.Usage,
+			[]string{"Brain refused the evidence (evidence[0].ref)", "\n  evidence[0].ref\n"},
+			[]string{"0123456789abcdef", "Brain says"},
+		},
+		{
+			// BrainEmbeddings: the scanner names each field it refused.
+			"quarantined",
+			`{"code":"quarantined","detail":"Remove emails, phone numbers and credentials.","problems":[` +
+				`{"field":"considered[0].evidence[0].ref","message":"looks like a phone number"}]}`,
+			http.StatusUnprocessableEntity, exit.Usage,
+			[]string{
+				"Brain refused the capture request, and nothing was saved",
+				"Brain says: Remove emails, phone numbers and credentials.",
+				"  considered[0].evidence[0].ref: looks like a phone number",
+			},
+			nil,
+		},
+		{
+			// A Brain before field names: its words alone.
+			"quarantined, older Brain",
+			`{"code":"quarantined","detail":"Remove emails, phone numbers and credentials."}`,
+			http.StatusUnprocessableEntity, exit.Usage,
+			[]string{"Brain refused the capture request, and nothing was saved\nBrain says: Remove emails"},
+			nil,
 		},
 		{
 			"evidence required",
@@ -325,5 +361,42 @@ func TestBrainCompareShowsARejection(t *testing.T) {
 	if !strings.Contains(out, `"rejected":{`) || !strings.Contains(out, `"by_role":"owner"`) ||
 		!strings.Contains(out, `"rejected_nearby":[`) {
 		t.Errorf("compare --json: %s", out)
+	}
+}
+
+// Main: --json carries the refused fields with Brain's words, as refused
+// imports do, never what was sent.
+func TestBrainCaptureRefusalJSONNamesFieldsAndWhy(t *testing.T) {
+	t.Parallel()
+
+	env := brainFixture(t, func(w http.ResponseWriter, r *http.Request) {
+		brainMemoryRequest(t, w, r, "capture")
+		w.Header().Set("Content-Type", "application/problem+json")
+		w.WriteHeader(http.StatusUnprocessableEntity)
+		fmt.Fprint(w, `{"code":"quarantined","detail":"Remove phone numbers.","problems":[`+
+			`{"field":"evidence[0].ref","message":"looks like a phone number"},`+
+			`{"field":"evidence[1].supports","message":"The release notes say so. is a phone number"}]}`)
+	})
+
+	_, stderr := brainExecute(t, env, evidenceCapture, exit.Usage, "capture", "--stdin", "--json")
+
+	var refusal struct {
+		Error struct {
+			Problem string `json:"problem"`
+			Reason  string `json:"reason"`
+			Fields  []struct {
+				Path    string `json:"path"`
+				Message string `json:"message"`
+			} `json:"fields"`
+		} `json:"error"`
+	}
+
+	lines := strings.Split(strings.TrimSpace(stderr), "\n")
+	if sonic.UnmarshalString(lines[len(lines)-1], &refusal) != nil || refusal.Error.Problem != "quarantined" ||
+		refusal.Error.Reason != "Remove phone numbers." || len(refusal.Error.Fields) != 2 ||
+		refusal.Error.Fields[0].Path != "evidence[0].ref" ||
+		refusal.Error.Fields[0].Message != "looks like a phone number" ||
+		refusal.Error.Fields[1].Path != "evidence[1].supports" || refusal.Error.Fields[1].Message != "" {
+		t.Fatalf("--json refusal = %s", stderr)
 	}
 }
