@@ -79,6 +79,39 @@ func TestNativeRegistryShowsWhatASkillDoes(t *testing.T) {
 	}
 }
 
+// A new skill is installed once the Registry's models have read it, without
+// being asked for again; hep gives up only when they don't answer at all.
+func TestNativeRegistryWaitsWhileANewSkillIsRead(t *testing.T) {
+	const notice = "hep: The skill binary-skill is new to hepos Registry, and AI models are reading it. " +
+		"This usually takes less than a minute.\n"
+
+	reading := func(answers int) (string, string, int, int) {
+		asked := 0
+		bundle := nativeSkillBundle()
+		bundle.version = func(version map[string]any) {
+			if asked++; asked <= answers {
+				version["state"], version["reasons"] = "pending", []map[string]string{{"code": "advice_pending"}}
+			}
+		}
+
+		out, stderr, code := nativeBundleFixture(t, bundle).run("", "skills", "add", "acme/approved",
+			"--skill", "binary-skill", "--agent", "claude-code", "-y")
+
+		return out, stderr, code, asked
+	}
+
+	if out, stderr, code, asked := reading(3); code != 0 || !strings.HasPrefix(out, "Installed skill binary-skill") ||
+		strings.Count(stderr, notice) != 1 || asked != 4 {
+		t.Errorf("read at the fourth look: exit %d after %d, %q, %q", code, asked, out, stderr)
+	}
+
+	if out, stderr, code, asked := reading(1000); code != 6 || out != "" || asked < 2 || asked > 100 ||
+		stderr != notice+"hep: The skill binary-skill is not approved yet in hepos Registry: AI models are still reading it. "+
+			"Run this command again in a few minutes.\n" {
+		t.Errorf("never read: exit %d after %d, %q, %q", code, asked, out, stderr)
+	}
+}
+
 func TestNativeRegistryAsksAfterShowingAConcern(t *testing.T) {
 	f := nativeBundleFixture(t, advised(map[string]any{
 		"status":       "complete",

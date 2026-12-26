@@ -1,9 +1,12 @@
 package cli
 
 import (
+	"context"
+	"errors"
 	"fmt"
 	"io"
 	"strings"
+	"time"
 
 	"github.com/spf13/cobra"
 
@@ -98,7 +101,7 @@ func runNativeRegistry(env *Env, cmd *cobra.Command, options nativeRegistryOptio
 		Remedy:     "check hepos Registry access with `hep workspaces list --env " + run.profile.Name + "`",
 	}
 
-	bundle, err := client.ResolveBundle(ctx, repo, kind, options.name)
+	bundle, err := resolveOnceRead(ctx, run, client, repo, kind, options.name)
 	if err != nil {
 		return err
 	}
@@ -160,6 +163,37 @@ func runNativeRegistry(env *Env, cmd *cobra.Command, options nativeRegistryOptio
 	_, err = fmt.Fprintf(cmd.OutOrStdout(), "%s %s %s at %s\n", status, kind, options.name, path)
 
 	return err
+}
+
+// hep asks readingTries times, readingPause apart, for a new skill the
+// Registry's models are still reading, which rarely takes them a minute.
+const (
+	readingTries = 36
+	readingPause = 5 * time.Second
+)
+
+// resolveOnceRead is ResolveBundle that waits, saying so, while AI models read
+// a new skill for the Registry, instead of failing.
+func resolveOnceRead(
+	ctx context.Context, run *gatewayRun, client *registry.Client, repo, kind, name string,
+) (*registry.Bundle, error) {
+	for try := 1; ; try++ {
+		bundle, err := client.ResolveBundle(ctx, repo, kind, name)
+
+		refusal, refused := errors.AsType[*registry.Refusal](err)
+		if !refused || !refusal.BeingRead() || try == readingTries {
+			return bundle, err
+		}
+
+		if try == 1 {
+			fmt.Fprintf(run.errOut(), "hep: The %s %s is new to hepos Registry, and AI models are reading it. "+
+				"This usually takes less than a minute.\n", kind, name)
+		}
+
+		if err = run.service.Sleep(ctx, readingPause); err != nil {
+			return nil, err
+		}
+	}
 }
 
 // showIdentity says who published the artifact, what the Registry noticed about

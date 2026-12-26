@@ -72,15 +72,19 @@ It also reads files of yours outside the project.
 No flag and no concern don't mean the skill is safe. The `--json` receipt has the same under
 `identity` and `advice`.
 
+A skill nobody has imported before is read first, which usually takes less than a minute. The command
+says so, waits up to a few minutes and goes on by itself. A skill with a serious concern is installed
+only once a workspace owner or admin approved it.
+
 When the Registry has refused the skill or agent, or has not approved it yet, the command
 names it and says why, without changing anything:
 
 ```text
 hep: hepos Registry refused the skill pr: its header is not valid (metadata must be a mapping), in skills/engineering/pr/SKILL.md.
-hep: The skill deploy is waiting for review in hepos Registry. Ask a workspace owner or admin to review it there, then run this command again.
+hep: The skill deploy is waiting for review in hepos Registry; AI models found that it tells the agent to hide something from you. Ask a workspace owner or admin to review it there, then run this command again.
 ```
 
-A refused one exits 6, and so does one waiting for a scan or a dependency; one a person must
+A refused one exits 6, and so does one waiting for a scan, for the AI models or for a dependency; one a person must
 review exits 7; a name the Registry does not have exits 3. With `--json` the error also has
 the version's `state` (`pending` or `rejected`) and its `reasons`, each with a `code` and,
 where known, a `path` and a `detail`. A Registry that does not report reasons gets a general
