@@ -348,6 +348,12 @@ func (s *Service) PlanInstall(ctx context.Context, request InstallRequest) (*Ins
 			}
 		}
 
+		if request.Only == nil && !request.NoPlugin {
+			if previous, err = releaseClaudePlugin(previous); err != nil {
+				return nil, err
+			}
+		}
+
 		planItems := detected.Plan
 		if request.Items != nil {
 			planItems = func(in PlanInput) ([]Item, error) { return request.Items(in, detected) }
@@ -662,7 +668,12 @@ func (s *Service) PlanUninstall(
 			harness = Harness{ID: install.Harness, Name: install.Harness}
 		}
 
-		out, err := planUninstall(install, force)
+		released, err := releaseClaudePlugin(install)
+		if err != nil {
+			return nil, err
+		}
+
+		out, err := planUninstall(released, force)
 		if err == nil && product == ProductGateway && install.Harness == "codex" {
 			err = releaseCodexProvider(install, profile.Provider, out)
 		}
