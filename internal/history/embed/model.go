@@ -123,8 +123,7 @@ func (m *Model) guard(f func() error) (err error) {
 			return
 		}
 
-		info, statErr := m.file.Stat()
-		if _, ok := fault.(runtime.Error); !ok || statErr != nil || info.Size() >= int64(len(m.mapped)) {
+		if !m.gone(fault) {
 			panic(fault)
 		}
 
@@ -133,6 +132,24 @@ func (m *Model) guard(f func() error) (err error) {
 
 	return f()
 }
+
+// gone reports whether a panic is a fault in the mapped file. Where the system
+// does not tell the address, as an emulator, a shorter file is the sign.
+func (m *Model) gone(fault any) bool {
+	if at, ok := fault.(interface{ Addr() uintptr }); ok {
+		start := uintptr(unsafe.Pointer(&m.mapped[0])) //nolint:gosec // G103: compared, never read through.
+
+		return at.Addr() >= start && at.Addr()-start < uintptr(len(m.mapped))
+	}
+
+	info, err := m.file.Stat()
+	_, ok := fault.(runtime.Error)
+
+	return ok && err == nil && info.Size() < int64(len(m.mapped))
+}
+
+// File is the state of the mapped file, whatever has its name now.
+func (m *Model) File() (os.FileInfo, error) { return m.file.Stat() }
 
 type tensor struct {
 	Type    string `json:"dtype"`
@@ -159,7 +176,7 @@ func (b *binder) take(name string, shape ...int) []float32 {
 	}
 
 	from, to := t.Offsets[0], t.Offsets[1]
-	if !ok || t.Type != "F32" || from < 0 || from%4 != 0 || to-from != size || to > len(b.data) {
+	if !ok || t.Type != "F32" || from < 0 || from%4 != 0 || to < from || to-from != size || to > len(b.data) {
 		if b.err == nil {
 			b.err = fmt.Errorf("%w: tensor %s", ErrModel, name)
 		}

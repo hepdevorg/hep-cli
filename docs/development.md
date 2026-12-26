@@ -52,8 +52,10 @@ race suite and release reproducibility without publishing anything. See
 ### The search model of `hep history`
 
 `internal/history/embed` runs BAAI/bge-small-en-v1.5 in Go. Its tests compare tokens and vectors with
-Hugging Face's own code on a tiny random model in `testdata/`. After a change to the package, compare
-with the real model too (133 MB, downloaded by `hep history setup`):
+Hugging Face's own code on a tiny random model in `testdata/`. A change to the package also needs a
+comparison with the real model (133 MB, downloaded by `hep history setup`), on amd64 and, through QEMU
+as below, on arm64. It writes `testdata/compared.sha256`; commit that file, or
+`TestComparedWithTheRealModel` fails:
 
 ```sh
 HEP_TEST_HISTORY_MODEL=~/.local/share/hep/history/model go test ./internal/history/embed
@@ -63,7 +65,8 @@ Run the arm64 kernel on an amd64 Linux machine through QEMU (`docker run --privi
 tonistiigi/binfmt --install arm64` once):
 
 ```sh
-cd internal/history/embed && GOARCH=arm64 go test -c -o /tmp/embed.test . && /tmp/embed.test
+cd internal/history/embed && GOARCH=arm64 go test -c -o /tmp/embed.test . &&
+  HEP_TEST_HISTORY_MODEL=~/.local/share/hep/history/model /tmp/embed.test
 ```
 
 `GODEBUG=cpu.avx2=off` makes any `hep history` command use the plain Go path on amd64.

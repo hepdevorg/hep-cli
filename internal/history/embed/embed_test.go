@@ -1,14 +1,20 @@
 package embed_test
 
 import (
+	"bytes"
+	"crypto/sha256"
 	"encoding/base64"
 	"encoding/binary"
+	"encoding/hex"
 	"errors"
+	"fmt"
 	"math"
 	"os"
 	"path/filepath"
 	"slices"
+	"strings"
 	"testing"
+	"unsafe"
 
 	"github.com/bytedance/sonic"
 
@@ -130,6 +136,63 @@ func TestVectorsMatchTheRealModel(t *testing.T) {
 			compare(t, m, 384, references(t, "bge-small.json"), 0.999999)
 		})
 	}
+
+	if !t.Failed() {
+		if err := os.WriteFile(comparedFile, []byte(sources(t)+"\n"), 0o600); err != nil {
+			t.Fatal(err)
+		}
+	}
+}
+
+// comparedFile has the checksum of the sources that were last compared with the
+// real model.
+const comparedFile = "testdata/compared.sha256"
+
+// sources is the checksum of what computes a vector, and of what it is compared
+// with.
+func sources(t *testing.T) string {
+	t.Helper()
+
+	files, err := filepath.Glob("*")
+	if err != nil {
+		t.Fatal(err)
+	}
+
+	sum := sha256.New()
+
+	for _, name := range append(files, "testdata/bge-small.json") {
+		if strings.HasSuffix(name, "_test.go") || filepath.Ext(name) == "" {
+			continue
+		}
+
+		body, err := os.ReadFile(name) //nolint:gosec // G304: this package's own sources.
+		if err != nil {
+			t.Fatal(err)
+		}
+
+		fmt.Fprintf(sum, "%s %d\n%s", filepath.ToSlash(name), len(body), body)
+	}
+
+	return hex.EncodeToString(sum.Sum(nil))
+}
+
+// A change to this package can move every vector a little and pass the tiny
+// model's tests, so whoever changes it compares it with the real model: that
+// writes the checksum this test looks for.
+func TestComparedWithTheRealModel(t *testing.T) {
+	if os.Getenv(modelDir) != "" { //nolint:forbidigo // the test's own switch.
+		t.Skip("this run compares")
+	}
+
+	compared, err := os.ReadFile(comparedFile)
+	if err != nil {
+		t.Fatal(err)
+	}
+
+	if strings.TrimSpace(string(compared)) != sources(t) {
+		t.Error("internal/history/embed changed since it was compared with the real model; do it again as " +
+			"docs/development.md says, and commit " + comparedFile)
+	}
 }
 
 // A model file that is truncated, of another shape or no model at all is an
@@ -159,6 +222,41 @@ func TestDamagedModelFiles(t *testing.T) {
 		if m, err := embed.Open(path, "testdata/tiny-vocab.txt", tinyShape()); !errors.Is(err, embed.ErrModel) {
 			t.Errorf("%s: Open = %v, %v; want ErrModel", name, m, err)
 		}
+	}
+
+	// Offsets whose difference is a tensor's size only because it overflows.
+	var table map[string]map[string]any
+	if err = sonic.Unmarshal(whole[8:header], &table); err != nil {
+		t.Fatal(err)
+	}
+
+	for name, entry := range table {
+		if offsets, ok := entry["data_offsets"].([]any); ok && strings.HasSuffix(name, "LayerNorm.bias") {
+			//nolint:errcheck,forcetypeassert // the fixture's own header.
+			begin, end := offsets[0].(float64), offsets[1].(float64)
+			size := int64(end - begin)
+			from := int64(math.MaxInt64 - 3)
+			entry["data_offsets"] = []int64{from, from + size}
+		}
+	}
+
+	names, err := sonic.Marshal(table)
+	if err != nil {
+		t.Fatal(err)
+	}
+
+	// Padded, as the format has it, so that the weights are aligned.
+	names = append(names, bytes.Repeat([]byte(" "), (8-len(names)%8)%8)...)
+	path := filepath.Join(t.TempDir(), "model")
+	body := slices.Concat(binary.LittleEndian.AppendUint64(nil, uint64(len(names))), names, whole[header:])
+
+	//nolint:gosec // G703: the test's own temporary file.
+	if err = os.WriteFile(path, body, 0o600); err != nil {
+		t.Fatal(err)
+	}
+
+	if m, err := embed.Open(path, "testdata/tiny-vocab.txt", tinyShape()); !errors.Is(err, embed.ErrModel) {
+		t.Errorf("offsets that overflow: Open = %v, %v; want ErrModel", m, err)
 	}
 
 	other := tinyShape()
@@ -227,3 +325,36 @@ func TestModelCutShortWhileMapped(t *testing.T) {
 		restore()
 	}
 }
+
+// cp cuts a file short and writes it again: the pages are gone at the fault and
+// back when it is handled. Only where the fault is tells that it was the file.
+func TestFaultIsTheFilesWhateverItsSizeIsNow(t *testing.T) {
+	whole, err := os.ReadFile("testdata/tiny.safetensors")
+	if err != nil {
+		t.Fatal(err)
+	}
+
+	path := filepath.Join(t.TempDir(), "model")
+	//nolint:gosec // G703: the test's own temporary file.
+	if err = os.WriteFile(path, whole, 0o600); err != nil {
+		t.Fatal(err)
+	}
+
+	m := open(t, path, "testdata/tiny-vocab.txt", tinyShape())
+
+	if !m.Gone(fault(m.Mapped())) {
+		t.Error("a fault in the mapped file, which has all its bytes again, is not the file's")
+	}
+
+	other := new([8]byte)
+	if m.Gone(fault(uintptr(unsafe.Pointer(other)))) { //nolint:gosec // G103: only its address counts.
+		t.Error("a fault elsewhere is the file's")
+	}
+}
+
+// fault is a runtime error with an address, as the runtime panics with.
+type fault uintptr
+
+func (f fault) Error() string { return "fault" }
+func (f fault) RuntimeError() {}
+func (f fault) Addr() uintptr { return uintptr(f) }
