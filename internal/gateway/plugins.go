@@ -40,7 +40,7 @@ type PluginStatus struct {
 	// Installed is whether the environment's plugin is installed.
 	Installed bool
 	// Marketplace is whether the tool has a hepos marketplace, with or without
-	// the plugin.
+	// the plugin; in Claude Code, whether it added one from ClaudeMarketplaceRepo.
 	Marketplace bool
 	// Own is whether it is from a source of the person's own, so that Remove
 	// leaves it.
@@ -56,6 +56,12 @@ type PluginStatus struct {
 	// Pin is the tag or commit the person keeps an Own plugin of
 	// ClaudeMarketplaceRepo at; "" for none.
 	Pin string
+	// Leave is whether hep neither installs nor updates it, though it is missing:
+	// Claude Code's hepos marketplace is the person's own.
+	Leave bool
+	// Mismatched is whether Claude Code does not load it, because the settings name
+	// another source for its marketplace than the one it was added from.
+	Mismatched bool
 	// Known is false when the tool's files could not be read or have a format
 	// hep does not know. That never means the plugin is absent.
 	Known bool
@@ -143,6 +149,8 @@ type pluginState struct {
 	// disabled is whether Grok Build's configuration turns the plugin off, which
 	// it does not take back when the plugin goes or comes.
 	disabled bool
+	// leave and mismatched are PluginStatus's.
+	leave, mismatched bool
 	// marketplace is whether the tool has a hepos marketplace, moved whether
 	// it is not the former repository, and shared whether another plugin of it
 	// is installed.
@@ -231,9 +239,16 @@ func (p *Plugin) Status() PluginStatus {
 	}
 
 	status := PluginStatus{
-		Version: state.version, Installed: state.installed, Current: state.current && !state.outdated,
-		Outdated: state.outdated, Own: state.installed && state.own, Known: true, Marketplace: state.marketplace,
-		Pin: state.pin,
+		Version:     state.version,
+		Installed:   state.installed,
+		Current:     state.current && !state.outdated && !state.mismatched,
+		Mismatched:  state.mismatched,
+		Outdated:    state.outdated,
+		Own:         state.installed && state.own,
+		Known:       true,
+		Marketplace: state.marketplace,
+		Pin:         state.pin,
+		Leave:       state.leave,
 	}
 	if len(state.copies) > 1 {
 		status.Twice = strings.Join(state.copies, " and ")
@@ -753,19 +768,18 @@ func readClaudePlugin(p *Plugin) (pluginState, error) {
 		return pluginState{}, err
 	}
 
-	state := pluginState{installed: slices.Contains(registration.Installed, p.ID())}
+	state := pluginState{installed: slices.Contains(registration.Installed, p.ID()), marketplace: registration.Moved()}
+	if registration.Own() {
+		state.own, state.leave = true, true
+		state.pin = cmp.Or(marketplacePin(registration.known), marketplacePin(registration.declared))
+	}
+
 	if !state.installed {
 		return state, nil
 	}
 
 	state.current = registration.Marketplace && !registration.Former()
-	state.own = state.current && !registration.Moved() && !currentRepo(registration.declared)
-
-	for _, source := range []map[string]any{registration.known, registration.declared} {
-		if ref, ok := source["ref"].(string); ok && pinned(ref) && state.current {
-			state.own, state.pin = true, ref
-		}
-	}
+	state.mismatched = state.current && registration.Mismatched()
 
 	dir, err := claudeConfigDir(p.source, p.home)
 	if err != nil {

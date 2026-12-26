@@ -288,17 +288,8 @@ func TestInstallLeavesThePersonsOldPlugin(t *testing.T) {
 	f.write(".pi/agent/settings.json", `{"packages":["../../src/pi/hep-qa"]}`)
 	f.mustRun("", "install", "--yes", "--harness", "pi")
 
-	if stdout := f.mustRun(
-		"",
-		"install",
-		"--yes",
-		"--harness",
-		"pi",
-	); !strings.Contains(
-		stdout,
-		"already up to date",
-	) ||
-		len(*f.ran) != 0 {
+	if stdout := f.mustRun("", "install", "--yes", "--harness", "pi"); len(*f.ran) != 0 ||
+		!strings.Contains(stdout, "Pi  its hepos plugin stays, from a source of your own") {
 		t.Errorf("hep ran %q and says:\n%s", *f.ran, stdout)
 	}
 }

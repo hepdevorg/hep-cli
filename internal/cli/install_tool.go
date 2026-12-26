@@ -158,7 +158,7 @@ func (s *setup) tool(ctx context.Context, d gateway.Detected) (*tool, error) {
 		t.err = err
 	}
 
-	if t.had.Known && !t.had.Own {
+	if t.had.Known && !t.had.Own && !t.had.Leave {
 		s.lookUpPlugin(ctx)
 		plugin.Want(s.newest, s.checked)
 		t.had = plugin.Status()
@@ -539,7 +539,32 @@ func (t *tool) judge() {
 }
 
 // needsPlugin: the plugin is missing, outdated or from the former repository.
-func (t *tool) needsPlugin() bool { return t.plugin != nil && (!t.had.Installed || !t.had.Current) }
+func (t *tool) needsPlugin() bool {
+	return t.plugin != nil && !t.had.Leave && (!t.had.Installed || !t.had.Current)
+}
+
+// keeps says that the plugin stays as the person set it; "" when hep sets it up.
+func (t *tool) keeps() string {
+	switch {
+	case t.plugin == nil:
+		return ""
+	case t.had.Leave && !t.had.Installed:
+		return ownMarketplace(t.plugin.ID())
+	case t.had.Pin != "":
+		return "its hepos plugin stays at " + shorten(t.had.Pin) + ", as you set it"
+	case t.had.Own:
+		return "its hepos plugin stays, from a source of your own"
+	}
+
+	return ""
+}
+
+// ownMarketplace says how to add the plugin to Claude Code from the person's own
+// marketplace.
+func ownMarketplace(plugin string) string {
+	return "its hepos marketplace is your own and stays; to add the plugin from it, run `claude plugin install " +
+		plugin + "`"
+}
 
 // replaces is what installing the plugin replaces that the person may miss; ""
 // for nothing.
@@ -601,11 +626,24 @@ func (s *setup) printWarnings(tools []*tool) {
 				"run `%s`\n", t.Name, s.unlisted, s.refreshCommand(t.ID))
 		}
 
-		if t.ID == codex && s.noKeyring {
+		// When Codex starts to keep it there; `hep status` says it from then on.
+		if t.ID == codex && s.noKeyring && !s.codexInFile(t.models) {
 			fmt.Fprintln(s.errOut(), "hep: the OS credential store is unavailable; Codex keeps its hepos sign-in in "+
-				"$CODEX_HOME/secrets/gateway_oauth.json (mode 0600)")
+				codexSignInFile)
 		}
 	}
+}
+
+// codexInFile reports whether Codex, as install set it up, already keeps its
+// sign-in in a file.
+func (s *setup) codexInFile(install *gateway.Install) bool {
+	if install == nil || install.Auth != gateway.AuthLogin {
+		return false
+	}
+
+	state, err := gateway.InspectCodex(install, s.profile)
+
+	return err == nil && state.FileStore
 }
 
 // ---------------------------------------------------------------- setting up
@@ -1297,7 +1335,7 @@ func (s *setup) printChanges(tools []*tool) {
 
 		commands := t.plugin.InstallCommands()
 		if t.ID == claudeCode && !t.had.Outdated {
-			commands = claudePluginCommands(s.profile)
+			commands = claudePluginCommands(t)
 		}
 
 		for _, command := range commands {
@@ -1334,8 +1372,8 @@ func (s *setup) printSetUp(tools []*tool) {
 		switch {
 		case t.err != nil:
 			return oneLine(t.err)
-		case t.had.Pin != "" && t.plugin != nil:
-			return "its hepos plugin stays at " + shorten(t.had.Pin) + ", as you set it"
+		case t.keeps() != "":
+			return t.keeps()
 		case !t.changed:
 			return "already up to date"
 		case t.state == stateNew:

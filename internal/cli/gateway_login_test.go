@@ -248,6 +248,13 @@ func TestGatewayCodexFileStore(t *testing.T) {
 
 	f := newFixture(t)
 	f.codexVersion = "codex-cli 0.172.0"
+
+	// The credential store goes away after a first install.
+	if _, stderr, code := f.run("", "install", "--yes", "--harness", "codex"); code != 0 ||
+		strings.Contains(stderr, "credential store") {
+		t.Fatalf("install with a store = %d, %q", code, stderr)
+	}
+
 	f.keyringDown = true
 
 	_, stderr, code := f.run("", "install", "--yes", "--harness", "codex")
@@ -258,6 +265,16 @@ func TestGatewayCodexFileStore(t *testing.T) {
 
 	if !strings.Contains(f.read(".codex/config.toml"), `credentials_store = "file"`) {
 		t.Fatal("Codex keeps its sign-in in the unreachable keyring")
+	}
+
+	// The next install does not repeat it; status has it.
+	if _, stderr, code = f.run("", "install", "--yes", "--harness", "codex"); code != 0 ||
+		strings.Contains(stderr, "credential store") {
+		t.Errorf("a second install = %d, %q", code, stderr)
+	}
+
+	if status := f.mustRun("", "status"); !strings.Contains(status, "secrets/gateway_oauth.json (mode 0600)") {
+		t.Errorf("status:\n%s", status)
 	}
 }
 

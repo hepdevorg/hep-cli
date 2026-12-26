@@ -279,15 +279,11 @@ func TestClaudeMoveCutShort(t *testing.T) {
 func TestClaudeMarketplaceStaysThePersons(t *testing.T) {
 	t.Parallel()
 
-	const fork = `{"source":{"repo":"me/hep-plugins","source":"github"}}`
-
 	for name, state := range map[string]struct {
 		known, entry string
 		moved        bool
 	}{
 		"autoUpdate off":           {movedEntry, strings.Replace(movedAuto, "true", "false", 1), false},
-		"a fork":                   {fork, fork, false},
-		"a fork after the move":    {fork, fork, true},
 		"no autoUpdate afterwards": {movedEntry, movedEntry, true},
 		"no entry afterwards":      {movedEntry, "", true},
 	} {

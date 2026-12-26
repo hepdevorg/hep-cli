@@ -52,8 +52,6 @@ published yet, it says that and sets up everything else.
 
 hep never touches a plugin you installed from a fork or a local checkout, nor one you keep at a tag or a commit
 (`@<tag>` in Pi and Grok Build, `#<tag>` in OpenCode, a marketplace added at one in Claude Code, Codex and Copilot CLI): it names the tag and goes on.
-Claude Code is the exception for now: `hep install` there replaces a `hepos` marketplace of your own, or
-reports that it cannot; leave Claude Code out of the list to keep yours.
 `--dry-run` names the commands:
 
 | Tool | Update of `hep@hepos` (`hep-qa@hepos` on QA) |
@@ -270,7 +268,10 @@ data and sign-ins stay. It takes the marketplace's entry out of the settings, ru
 marketplace add hepdevorg/hep-plugins` and `claude plugin update` for each, and writes the entry
 again. When that fails, the settings go back to what they were, the plugin keeps working in the
 version it has, and the next `hep install --harness claude-code` tries again. An uninstall
-restores your own entry with the new repository in it. The plugin brings hepos MCP
+restores your own entry with the new repository in it. A marketplace you added yourself from
+`hepdevorg/hep-plugins` in another form (its URL, `#main`, `--sparse`) stays in that form. **A `hepos` marketplace of your own** (a fork, a local checkout,
+or one added at a tag) stays: hep runs no `claude` command, writes neither of the two plugin settings, says so in one line, and
+sets up the models. When the plugin is not there yet, that line has the command to add it. The plugin brings hepos MCP
 Gateway as a remote server that Claude Code signs in to itself (`/mcp`). Every value is in hep's manifest: a re-install
 changes only what differs (and runs no `claude` command, except to move the marketplace or update the plugin), and
 `hep uninstall --harness claude-code` restores the settings and removes only what hep
