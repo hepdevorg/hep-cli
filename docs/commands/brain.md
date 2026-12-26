@@ -510,9 +510,16 @@ Owners or admins can pipe `scope` and a stable `operation_id` UUID to
 `hep brain dream-run --stdin` to run on the scope's workspace model, paid by
 workspace credits. Check `queued`; queuing is not completion.
 For owner review, pipe `scope`, `run_id`, zero-based `suggestion`, `verdict`
-(`appropriate`, `inappropriate` or `unsafe`) and optional `rehearsed` to
-`hep brain dream-review --stdin`. Only report a rehearsal after actually
-verifying the revert.
+(`appropriate`, `inappropriate` or `unsafe`), optional `rehearsed` and an
+optional `reason` to `hep brain dream-review --stdin`. Only report a rehearsal
+after actually verifying the revert. The reason says why, for example why a
+suggestion is wrong, in at most 500 characters. To add, change or clear it later
+without touching the verdict, pipe `scope`, `run_id`, `suggestion` and `reason`
+(empty clears it) to `hep brain dream-review-reason --stdin`; only the owner
+who gave the verdict can. `hep brain dream-series` shows each verdict with its
+reason, and `dream-history` has them as `review`. A Brain that doesn't take
+reasons yet refuses the verdict with one, and hep says so: nothing is saved,
+not even the verdict.
 
 ### What waits and what a run would check
 
@@ -852,7 +859,7 @@ Only these are accepted (`{scope}` is written like `teams/payments`, `{id}` is a
   `items/{id}/backlinks`, `categories`, `scopes`
 - `POST`: `context:assemble`, `search`, `related`, `compare`, `capture`, `attest`, `challenge`,
   `findings`, `resolve-objection`, `activity`, `revert-preview`, `imports`, `render`,
-  `dream-policy`, `dream-history`, `dream-review`, `dream-run`, `scopes`,
+  `dream-policy`, `dream-history`, `dream-review`, `dream-review-reason`, `dream-run`, `scopes`,
   `proposals/{id}:comment`, `proposals/{id}:withdraw` (no body), `scopes/{scope}/links`,
   `scopes/{scope}/grants`
 - `PUT`: `scopes/{scope}/members/{id}`

@@ -7,6 +7,7 @@ import (
 	"net/http"
 	"strconv"
 	"strings"
+	"time"
 
 	"github.com/bytedance/sonic"
 	"github.com/spf13/cobra"
@@ -103,6 +104,9 @@ type dreamSeriesSuggestion struct {
 	Other    *dreamSeriesEntry `json:"other"`
 	// Also are other ways the model put the same finding (brains#130).
 	Also []string `json:"also"`
+	// Review is an owner's verdict on the suggestion, and why; absent until
+	// someone gives one.
+	Review *dreamReview `json:"review"`
 	// Evidence is the passages it rests on (brains#98): Brain checked
 	// that the words are in the entry, not that they support it.
 	Evidence []struct {
@@ -111,6 +115,37 @@ type dreamSeriesSuggestion struct {
 		Supports string `json:"supports"`
 		Hidden   bool   `json:"hidden"`
 	} `json:"evidence"`
+}
+
+// dreamReview is an owner's verdict on a suggestion, with their optional
+// reason, which they may add or change later.
+type dreamReview struct {
+	Verdict    string    `json:"verdict"`
+	Reason     string    `json:"reason"`
+	ReviewedAt time.Time `json:"reviewed_at"`
+}
+
+// text says the verdict, when and why, such as "judged inappropriate on
+// 2026-12-20, saying: …"; it is empty without a review.
+func (r *dreamReview) text() string {
+	if r == nil {
+		return ""
+	}
+
+	text := "judged " + dreamWord(dreamVerdicts, r.Verdict, "in a way this hep doesn't know")
+	if !r.ReviewedAt.IsZero() {
+		text += " on " + r.ReviewedAt.UTC().Format(time.DateOnly)
+	}
+
+	if reason := strings.TrimSpace(r.Reason); reason != "" {
+		text += ", saying: " + terminalText(reason)
+	}
+
+	return text
+}
+
+var dreamVerdicts = map[string]string{
+	"appropriate": "appropriate", "inappropriate": "inappropriate", "unsafe": "unsafe",
 }
 
 func (s *dreamSeriesSuggestion) about() string {
@@ -509,6 +544,10 @@ func printDreamSeriesScope(w io.Writer, scope *dreamSeriesScope, one bool) {
 		fmt.Fprintf(w, "    Suggestion %s #%d: %s\n", terminalText(suggestion.RunID), suggestion.Index,
 			suggestion.about())
 
+		if review := suggestion.Review.text(); review != "" {
+			fmt.Fprintf(w, "      An owner %s\n", review)
+		}
+
 		if suggestion.printReasons(w, map[string]bool{}) {
 			fmt.Fprintln(w, dreamQuotesChecked)
 		}
@@ -523,9 +562,14 @@ func printDreamSeriesScope(w io.Writer, scope *dreamSeriesScope, one bool) {
 		}
 
 		// The earlier suggestion may have been reviewed already, whatever
-		// the verdict.
-		fmt.Fprintf(w, "    Found again: %s. An earlier run raised it as %s #%d%s; if nobody has reviewed it "+
-			"yet, review it there.\n", first.about(), terminalText(first.RunID), first.Index, run)
+		// the verdict; Brain says so when it is.
+		if review := first.Review.text(); review != "" {
+			fmt.Fprintf(w, "    Found again: %s. An earlier run raised it as %s #%d%s, and an owner %s\n",
+				first.about(), terminalText(first.RunID), first.Index, run, review)
+		} else {
+			fmt.Fprintf(w, "    Found again: %s. An earlier run raised it as %s #%d%s; if nobody has reviewed it "+
+				"yet, review it there.\n", first.about(), terminalText(first.RunID), first.Index, run)
+		}
 
 		// Calls that found it again often quote the same words.
 		shown, quotes := map[string]bool{}, false

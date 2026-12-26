@@ -2,8 +2,10 @@ package cli
 
 import (
 	"encoding/json"
+	"net/http"
 	"net/url"
 	"strings"
+	"unicode/utf8"
 
 	"github.com/bytedance/sonic"
 	"github.com/spf13/cobra"
@@ -74,8 +76,11 @@ func (c *brainCommands) dream(name, short string) *cobra.Command {
 		flags.StringVar(&input.Before, "before", "", "Continue from the previous page's next run UUID")
 		flags.IntVar(&limit, "limit", 0, "Maximum runs to return (1–50)")
 	case "dream-review":
-		cmd.Long = short + ". As owner, pipe scope, run_id, zero-based suggestion, verdict and optional rehearsed " +
-			"as JSON using --stdin."
+		cmd.Long = short + ". As owner, pipe scope, run_id, zero-based suggestion, verdict, optional rehearsed " +
+			"and an optional reason (at most 500 characters) as JSON using --stdin."
+	case "dream-review-reason":
+		cmd.Long = short + ". As the owner who gave the verdict, pipe scope, run_id, zero-based suggestion " +
+			"and reason (at most 500 characters; empty clears it) as JSON using --stdin. The verdict stays."
 	}
 
 	return cmd
@@ -146,6 +151,21 @@ func validateDreamRequest(name string, body []byte) error {
 			!brainclient.ValidID(request.OperationID) {
 			return exit.New(exit.Usage, "provide a company or project scope and an operation_id UUID")
 		}
+	case "dream-review-reason":
+		var request struct {
+			Scope      string  `json:"scope"`
+			RunID      string  `json:"run_id"`
+			Suggestion *int    `json:"suggestion"`
+			Reason     *string `json:"reason"`
+		}
+		if brainStrictJSON.Unmarshal(body, &request) != nil || !validDreamScope(request.Scope) ||
+			!brainclient.ValidID(request.RunID) || request.Suggestion == nil || *request.Suggestion < 0 ||
+			request.Reason == nil {
+			return exit.New(exit.Usage, "provide scope, run_id UUID, a zero-based suggestion number and the reason "+
+				"(empty clears it); the verdict stays as given")
+		}
+
+		return validDreamReason(*request.Reason)
 	case "dream-review":
 		var request struct {
 			Scope      string `json:"scope"`
@@ -153,16 +173,71 @@ func validateDreamRequest(name string, body []byte) error {
 			Suggestion *int   `json:"suggestion"`
 			Verdict    string `json:"verdict"`
 			Rehearsed  bool   `json:"rehearsed"`
+			Reason     string `json:"reason"`
 		}
 		if brainStrictJSON.Unmarshal(body, &request) != nil || !validDreamScope(request.Scope) ||
 			!brainclient.ValidID(request.RunID) || request.Suggestion == nil || *request.Suggestion < 0 {
 			return exit.New(exit.Usage, "provide scope, run_id UUID and a zero-based suggestion number")
 		}
 
+		if err := validDreamReason(request.Reason); err != nil {
+			return err
+		}
+
 		switch request.Verdict {
 		case "appropriate", "inappropriate", "unsafe":
 		default:
 			return exit.New(exit.Usage, "set verdict to appropriate, inappropriate or unsafe")
+		}
+	}
+
+	return nil
+}
+
+// dreamReasonRunes is the most characters a reason for a verdict on a
+// dream suggestion has, as Brain counts them: code points, once trimmed.
+const dreamReasonRunes = 500
+
+func validDreamReason(reason string) error {
+	if utf8.RuneCountInString(strings.TrimSpace(reason)) > dreamReasonRunes {
+		return exit.New(exit.Usage, "keep the reason to at most 500 characters, and nothing was saved")
+	}
+
+	return nil
+}
+
+// dreamReviewRefusal says why Brain refused a verdict or its reason where
+// Brain's answer alone doesn't: a Brain that doesn't take reasons yet
+// refuses a verdict with one as JSON it doesn't take, and has no route for
+// a reason on its own. It is nil for any other refusal.
+func dreamReviewRefusal(name string, problem *brainclient.Problem, sent []byte) error {
+	switch name {
+	case "dream-review":
+		var request struct {
+			Reason *string `json:"reason"`
+		}
+
+		// hep checked every other field, so only the reason is new to it.
+		if problem.Status == http.StatusBadRequest && problem.Code == "invalid_request" &&
+			sonic.Unmarshal(sent, &request) == nil && request.Reason != nil {
+			return exit.New(exit.Usage, "this Brain doesn't take a reason for a verdict yet, and nothing was saved, "+
+				"not even the verdict; give the verdict without reason, and add the reason with `hep brain "+
+				"dream-review-reason --stdin` once Brain takes it")
+		}
+	case "dream-review-reason":
+		switch {
+		case problem.Status == http.StatusNotFound || problem.Status == http.StatusMethodNotAllowed:
+			// Brain answers an unknown route with not_found too, so a 404 can't
+			// tell a scope you can't read from a Brain without the route.
+			return exit.New(exit.NotFound, "Brain has no such scope you can read, or this Brain can't take a "+
+				"reason for a verdict yet, and nothing was saved")
+		case problem.Code == "not_your_review":
+			return exit.New(exit.Auth, "only the owner who gave the verdict can change its reason, and nothing "+
+				"was saved")
+		case problem.Code == "dream_not_reviewed":
+			return exit.New(exit.Conflict, "nobody has given a verdict on that suggestion, or it can't be read any "+
+				"more, and nothing was saved; give the verdict with its reason using `hep brain dream-review "+
+				"--stdin`")
 		}
 	}
 
@@ -194,6 +269,7 @@ func (c *brainCommands) runDream(cmd *cobra.Command, body []byte) error {
 	var result struct {
 		Queued  *bool           `json:"queued"`
 		Runs    json.RawMessage `json:"runs"`
+		Review  json.RawMessage `json:"review"`
 		Scope   string          `json:"scope"`
 		Version *int64          `json:"version"`
 	}
@@ -208,6 +284,10 @@ func (c *brainCommands) runDream(cmd *cobra.Command, body []byte) error {
 		}
 	case "dream-history":
 		if len(result.Runs) == 0 || result.Runs[0] != '[' {
+			return brainclient.ErrResponse
+		}
+	case "dream-review-reason":
+		if len(result.Review) == 0 || result.Review[0] != '{' {
 			return brainclient.ErrResponse
 		}
 	default:
