@@ -74,8 +74,113 @@ func TestConversationTakesCredentialsOut(t *testing.T) {
 	}
 }
 
-// A message that is nothing but a code, and an answer to a form that asked for
-// a secret, are masked whole.
+// The forms a review found: a name next to the secret is enough, whatever is
+// between them and whatever characters the secret has.
+func TestConversationMasksNamedSecretsInEveryForm(t *testing.T) {
+	t.Parallel()
+
+	const word = "kum-quat"
+
+	for _, c := range []struct{ before, secret, after string }{
+		{"DB_PASS=", word, " make"},
+		{"SMTP_PASS=", "x!", " make"},
+		{"pw: ", word, ""},
+		{"pass: ", word, " ok"},
+		{"PWD_ADMIN_PW=", word, ""},
+		{"API_KEY=", "abcd", " make"},
+		{`{\"password\": \"`, "kum quat", `\"}`},
+		{`{"password": "`, "kum quat; da", `"}`},
+		{`{"password": "`, `ku\"mquat`, `"}`},
+		{`{"token": "`, "abcdef", `"}`},
+		{"password: '", "a, b; c", "' then"},
+		{"password: `", "kum quat", "` then"},
+		{"password: ", "ku(mq)[ua]{t}", " ok"},
+		{"password: ", "$ecret", " ok"},
+		{"password: ", "<kum9uat", " ok"},
+		{"password: ", "ab;cd,ef", ", then"},
+		{"password=", "p{x", " ok"},
+		{"postgres://", "u:p@ss", "@db.example.test/app"},
+		{"redis://", ":kumquat", "@cache.example.test"},
+		{"mysql --password ", word, " shop"},
+		{"run --token ", "abcdef", " now"},
+		{"run --db-password=", word, " now"},
+		{"sshpass -p ", word, " ssh x"},
+		{"curl -u ", "ada:kumquat", " https://example.test"},
+		{"curl -s --user '", "ada:kum quat", "' https://example.test"},
+		{"<password>", word, "</password>"},
+		{`<db-password type="x">`, "kum quat", "</db-password>"},
+		{"| password | ", word, " |"},
+		{"| **Password** | ", "`kum9uat`", " |"},
+		{"**Password:** ", word, " ok"},
+		{"**Password**: ", word, " ok"},
+		{"_senha_: ", word, " ok"},
+		{"the password for staging is ", word, ", ok"},
+		{"a senha do banco de teste é ", word, " ok"},
+		{"the password is: ", word, " ok"},
+		{"Password:\n", word, "\nthen"},
+		{"Password:\n  ", word, ""},
+		{`{"name":"DB_PASSWORD","value":"`, word, `"}`},
+		{"- name: DB_PASSWORD\n  value: ", word, "\n"},
+		{"enter ", "482913", " there"},
+		{"Digite ", "4829", " ali"},
+		{"the code is ", "482 913", " now"},
+		{"code: ", "482-913", " now"},
+		{"use ", "wdjb-mjht", " there"},
+		{"use ", "WDAB-MEHT", " there"},
+		{"use ", "k7p2-9qxm", " there"},
+	} {
+		got := redact.Conversation(c.before + c.secret + c.after)
+		if want := c.before + redact.Mark + c.after; got != want {
+			t.Errorf("Conversation(%q)\n got %q\nwant %q", c.before+c.secret+c.after, got, want)
+		}
+	}
+}
+
+// What answers a request for a secret is one, however ordinary it looks; what
+// answers a question about secrets is a decision.
+func TestSecretsByWhatTheyAnswer(t *testing.T) {
+	t.Parallel()
+
+	for _, c := range []struct{ question, answer, want string }{
+		{"What is the database password?", "correct horse battery staple", redact.Mark},
+		{"Senha", "cavalo certo", redact.Mark},
+		{"Paste the code from the browser", "wxyz", redact.Mark},
+		{"Qual é a senha do banco?", "cavalo", redact.Mark},
+		{"API key", "abcdefgh", redact.Mark},
+		{"Enter the password", "no", "no"},
+		{"Where should the password live?", "In the keychain", "In the keychain"},
+		{"Which key store?", "Keychain", "Keychain"},
+		{"Should we rotate the token?", "Yes, tomorrow", "Yes, tomorrow"},
+		{"Which database?", "PostgreSQL", "PostgreSQL"},
+	} {
+		if got := redact.Answer(c.question, c.answer); got != c.want {
+			t.Errorf("Answer(%q, %q) = %q", c.question, c.answer, got)
+		}
+	}
+
+	for _, c := range []struct{ asked, reply, want string }{
+		{"I can't reach the database. What is the password?", "kumquat ledger", redact.Mark},
+		{"The page wants a code. Paste the code here:", "wxyz", redact.Mark},
+		{"Please send me the token", "ok, later", "ok, later"},
+		{"Should I store the token in the keychain?", "the keychain", "the keychain"},
+		{"What is the password? Done otherwise.", "keep the blue one", "keep the blue one"},
+		{"What is the password?", "I would rather not paste it here, read it from the file", "I would rather not paste it here, read it from the file"},
+	} {
+		if got := redact.Reply(c.asked, c.reply); got != c.want {
+			t.Errorf("Reply(%q, %q) = %q", c.asked, c.reply, got)
+		}
+	}
+
+	if got := redact.After("see the log, the password is", "kumquat"); got != redact.Mark {
+		t.Errorf("a paste after its name = %q", got)
+	}
+
+	if got := redact.After("see this", "kumquat"); got != "kumquat" {
+		t.Errorf("another paste = %q", got)
+	}
+}
+
+// A message that is nothing but a code is masked whole.
 func TestCodesOnTheirOwn(t *testing.T) {
 	t.Parallel()
 
@@ -83,18 +188,6 @@ func TestCodesOnTheirOwn(t *testing.T) {
 		if got := redact.Conversation(message); got != redact.Mark {
 			t.Errorf("Conversation(%q) = %q", message, got)
 		}
-	}
-
-	for question, answer := range map[string]string{
-		"Paste the code from the browser": "wxyz", "Qual é a senha do banco?": "cavalo", "API key": "abcdefgh",
-	} {
-		if got := redact.Answer(question, answer); got != redact.Mark {
-			t.Errorf("Answer(%q, %q) = %q", question, answer, got)
-		}
-	}
-
-	if got := redact.Answer("Which database?", "PostgreSQL"); got != "PostgreSQL" {
-		t.Errorf("an ordinary answer changed: %q", got)
 	}
 }
 
@@ -117,10 +210,35 @@ func TestConversationKeepsOrdinaryText(t *testing.T) {
 		"set HEP_BRAIN_API_KEY and HEP_TODO_API_URL, id=019c625b-b900-7000-8000-000000000001",
 		"HEP_TOKEN_FILE=/home/ada/src/client-a/wt/feat-2/tmp/token-file-2026, /src/App/Main2/View3/Item4/Row5/Cell6",
 		"não, ação e coração 🚀",
+		"All tests pass: 12 of 12, the compass: north, bypass is on",
+		"The password reset flow is broken and the password field to the left is empty",
+		"The token to use depends; a token -> refresh token exchange; the --token flag is optional",
+		"password: ${DB_PASSWORD}, token: $TOKEN, secret: <your secret>, key = $(cat file)",
+		"| Password | Role |\n|---|---|",
+		"end-to-end, up-to-date, long-term, well-known, day-to-day, sha1-hash, READ-ONLY, REAL-TIME",
 		"",
 	} {
 		if got := redact.Conversation(text); got != text {
 			t.Errorf("Conversation changed ordinary text:\n got %q\nwant %q", got, text)
+		}
+	}
+}
+
+// hep install's diffs show a person what changes in their configuration: only
+// the credentials go.
+func TestCredentialsKeepConfigurationReadable(t *testing.T) {
+	t.Parallel()
+
+	//nolint:gosec // G101: invented values.
+	for text, want := range map[string]string{
+		"apiKey: $HEP_BRAIN_API_KEY":               "apiKey: $HEP_BRAIN_API_KEY",
+		"http://localhost:4873/@scope/package":     "http://localhost:4873/@scope/package",
+		"password: string, token: keep":            "password: string, token: keep",
+		"https://ada:kum@quat@api.example.test/v1": "https://" + redact.Mark + "@api.example.test/v1",
+		"https://api.example.test:8443/v1":         "https://api.example.test:8443/v1",
+	} {
+		if got := redact.Credentials(text); got != want {
+			t.Errorf("Credentials(%q) = %q; want %q", text, got, want)
 		}
 	}
 }
