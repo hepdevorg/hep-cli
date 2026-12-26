@@ -13,11 +13,13 @@ import (
 	"net/url"
 	"os"
 	"path/filepath"
+	"reflect"
 	"slices"
 	"strings"
 	"time"
 
 	"github.com/bytedance/sonic"
+	"github.com/pelletier/go-toml/v2"
 	"golang.org/x/mod/semver"
 
 	"github.com/hepdevorg/hep-cli/internal/config"
@@ -83,6 +85,15 @@ func (e *CommandError) Error() string { return e.Err.Error() }
 
 func (e *CommandError) Unwrap() error { return e.Err }
 
+// PluginNotOut reports whether err is a tool's word that the published hepos plugin
+// has no folder for it, as before its first release for that tool. Trying again does
+// not help then.
+func PluginNotOut(err error) bool {
+	failed, ok := errors.AsType[*CommandError](err)
+
+	return ok && strings.Contains(failed.Output, "not found in source")
+}
+
 // Plugin is how one tool installs an environment's hepos plugin.
 type Plugin struct {
 	source config.Source
@@ -108,9 +119,10 @@ type pluginTool struct {
 	leave func(p *Plugin) PluginCommand
 }
 
-// MinPlugin is the oldest hepos plugin this hep works with. It is also the first
-// whose packages tell their release in a file (pluginVersion).
-const MinPlugin = "v0.12.1"
+// MinPlugin is the oldest hepos plugin this hep works with: the first with one for
+// Grok Build. Every package from before 0.12.1, the first to tell its release in a
+// file (pluginVersion), is older.
+const MinPlugin = "v0.13.0"
 
 // pluginState is what a tool's files say.
 type pluginState struct {
@@ -134,6 +146,9 @@ type pluginState struct {
 	// the person's own, or kept at pin.
 	own bool
 	pin string
+	// disabled is whether Grok Build's configuration turns the plugin off, which
+	// it does not take back when the plugin goes or comes.
+	disabled bool
 	// leave and mismatched are PluginStatus's.
 	leave, mismatched bool
 	// marketplace is whether the tool has a hepos marketplace, moved whether
@@ -153,6 +168,7 @@ var pluginTools = map[string]pluginTool{
 	"copilot":     {readCopilotPlugin, installCopilotPlugin, removeCopilotPlugin, leaveMarketplace("copilot")},
 	"antigravity": {readAntigravityPlugin, installAntigravityPlugin, removeAntigravityPlugin, nil},
 	"kiro":        {readKiroPlugin, installKiroPlugin, removeKiroPlugin, nil},
+	"grok":        {readGrokPlugin, installGrokPlugin, removeGrokPlugin, nil},
 }
 
 // pluginRepoURL is ClaudeMarketplaceRepo's address.
@@ -469,30 +485,83 @@ func (p *Plugin) Remove(run func(PluginCommand) error, marketplace bool) (kept b
 			p.detected.Name+" yourself")
 	}
 
-	return state.installed, nil
+	if p.detected.ID == "grok" && !state.installed {
+		err = p.forgetGrok()
+	}
+
+	return state.installed, err
+}
+
+// RemoveChanges are the edits of the tool's files that Remove makes itself in the
+// present state, besides those of the tool's commands. They are for showing.
+func (p *Plugin) RemoveChanges() ([]*Change, error) {
+	state, err := p.read()
+	if err != nil {
+		return nil, p.unreadable(err)
+	}
+
+	if p.detected.ID != "grok" || state.own {
+		return nil, nil
+	}
+
+	path, before, mode, err := p.grokFile()
+	if err != nil {
+		return nil, err
+	}
+
+	after := p.withoutGrokName(before)
+	if bytes.Equal(after, before) {
+		return nil, nil
+	}
+
+	return []*Change{{
+		Path: path, Before: before, After: after, Mode: mode, Existed: true,
+		values: []ValueRecord{{Kind: KindTOMLTable, Path: []string{grokPlugins, grokEnabled}}},
+	}}, nil
 }
 
 func (p *Plugin) unreadable(err error) error {
 	return exit.New(exit.Blocked, "hep cannot tell whether "+p.detected.Name+" has the hepos plugin: "+err.Error())
 }
 
-// run calls run for each command until one fails, and keeps the links to
-// OpenCode's configuration files.
+// run calls run for each command until one fails, and keeps the links to the
+// configuration files of OpenCode and Grok Build, and the person's text in the
+// latter's.
 func (p *Plugin) run(commands []PluginCommand, run func(PluginCommand) error) (resultErr error) {
-	if p.detected.ID == "opencode" {
-		files, err := p.openCodeFiles()
+	var (
+		files []string
+		err   error
+	)
+
+	switch p.detected.ID {
+	case "grok":
+		// The text goes back through the link, so after it.
+		restore, err := p.keepGrokText()
 		if err != nil {
 			return err
 		}
 
-		for _, file := range files {
-			restore, err := p.keepLink(file)
-			if err != nil {
-				return err
-			}
+		defer func() { resultErr = errors.Join(resultErr, restore()) }()
 
-			defer func() { resultErr = errors.Join(resultErr, restore()) }()
+		path, _, _, err := p.grokFile()
+		if err != nil {
+			return err
 		}
+
+		files = []string{path}
+	case "opencode":
+		if files, err = p.openCodeFiles(); err != nil {
+			return err
+		}
+	}
+
+	for _, file := range files {
+		restore, err := p.keepLink(file)
+		if err != nil {
+			return err
+		}
+
+		defer func() { resultErr = errors.Join(resultErr, restore()) }()
 	}
 
 	for _, command := range commands {
@@ -610,7 +679,7 @@ func (state *pluginState) readManifest(path string) error {
 }
 
 // pluginVersion is the release of the plugin whose package is in dir: as its
-// file version tells it, which every package has from minPlugin on, else as told
+// file version tells it, which every package has from 0.12.1 on, else as told
 // elsewhere, where QA's ends in -qa. It is "" for no release.
 func pluginVersion(dir, elsewhere string) string {
 	if content, _, _, err := readFile(filepath.Join(dir, "version")); err == nil {
@@ -1393,7 +1462,9 @@ func (p *Plugin) keepLink(path string) (restore func() error, err error) {
 			if err = writeFile(target, after, mode, func() error {
 				now, _, _, err := readFile(target)
 				if err == nil && !bytes.Equal(now, before) {
-					err = errors.New(target + " changed meanwhile; OpenCode's new settings are in " + path)
+					err = errors.New(
+						target + " changed meanwhile; " + p.detected.Name + "'s new settings are in " + path,
+					)
 				}
 
 				return err
@@ -1755,4 +1826,284 @@ func installKiroPlugin(p *Plugin, _ pluginState, clone string) []PluginCommand {
 
 func removeKiroPlugin(p *Plugin, _ pluginState) []PluginCommand {
 	return []PluginCommand{command("kiro-cli", "powers", "uninstall", p.name)}
+}
+
+// ---------------------------------------------------------------- Grok Build
+
+// grokInstall is an entry of Grok's registry.json: a repository, a directory, or
+// a plugin of a marketplace, which Grok copies from its own clone.
+type grokInstall struct {
+	Kind struct {
+		URL    string `json:"url"`
+		Ref    string `json:"git_ref"`
+		Subdir string `json:"subdir"`
+	} `json:"kind"`
+	Marketplace *struct {
+		Source string `json:"source_url_or_path"`
+		Subdir string `json:"plugin_subdir"`
+	} `json:"marketplace"`
+	Path    string `json:"path"`
+	Plugins map[string]struct {
+		Version string `json:"version"`
+		Subdir  string `json:"subdir"`
+	} `json:"plugins"`
+}
+
+func readGrokPlugin(p *Plugin) (pluginState, error) {
+	var state pluginState
+
+	dir, err := grokHome(p.source, p.home)
+	if err != nil {
+		return state, err
+	}
+
+	var installs map[string]grokInstall
+	if err = readRecords(filepath.Join(dir, "installed-plugins", "registry.json"), &installs, "repos"); err != nil {
+		return state, err
+	}
+
+	for _, key := range slices.Sorted(maps.Keys(installs)) {
+		install := installs[key]
+
+		plugin, ok := install.Plugins[p.name]
+		if !ok {
+			continue
+		}
+
+		address, subdir := install.Kind.URL, install.Kind.Subdir
+		if install.Marketplace != nil {
+			address, subdir = install.Marketplace.Source, install.Marketplace.Subdir
+		}
+
+		// Of two by one name, Grok loads the first.
+		if !state.installed {
+			state.version = pluginVersion(filepath.Join(install.Path, plugin.Subdir), plugin.Version)
+		}
+
+		state.installed = true
+
+		// The repository itself is hep's plugin for Grok too. Any other directory
+		// has another tool's.
+		switch {
+		case fromRepo(address, claudeFormerRepo),
+			fromRepo(address, ClaudeMarketplaceRepo) && subdir != "" && subdir != "grok/"+p.name:
+			state.former = append(state.former, p.name)
+		case fromRepo(address, ClaudeMarketplaceRepo) && install.Kind.Ref != "":
+			// Grok updates none that is installed at a ref, not even a branch.
+			state.own, state.pin = true, install.Kind.Ref
+		case fromRepo(address, ClaudeMarketplaceRepo):
+			state.entries = append(state.entries, p.name)
+		default:
+			state.own = true
+		}
+	}
+
+	// Grok takes plugins by name alone, so none goes while one is the person's.
+	if state.own {
+		state.former, state.entries = nil, nil
+	}
+
+	state.current = state.installed && len(state.former) == 0
+
+	path := filepath.Join(dir, "config.toml")
+
+	content, _, _, err := readFile(path)
+	if err != nil {
+		return state, err
+	}
+
+	var off []string
+
+	raw, found, err := edit.TOMLGetTable(content, grokPlugins, grokDisabled)
+	if err != nil || found && sonic.ConfigStd.Unmarshal(raw, &off) != nil {
+		return state, errPluginFormat(path)
+	}
+
+	state.disabled = slices.Contains(off, p.name)
+
+	return state, nil
+}
+
+// installGrokPlugin installs from the repository, not from a marketplace:
+// Grok shares Claude Code's marketplaces, and its `plugin marketplace remove`
+// takes hepos out of Claude Code, which then loads the plugin no more. So hep
+// never runs that.
+func installGrokPlugin(p *Plugin, state pluginState, _ string) []PluginCommand {
+	if state.outdated {
+		return []PluginCommand{command("grok", "plugin", "update", p.name)}
+	}
+
+	commands := removeGrokPlugin(p, state)
+
+	commands = append(commands, command("grok", "plugin", "install", ClaudeMarketplaceRepo+"#grok/"+p.name, "--trust"))
+	if state.disabled && !state.installed {
+		commands = append(commands, command("grok", "plugin", "enable", p.name))
+	}
+
+	return commands
+}
+
+// removeGrokPlugin removes one of the plugin's installs per command.
+func removeGrokPlugin(_ *Plugin, state pluginState) []PluginCommand {
+	names := slices.Concat(state.entries, state.former)
+	commands := make([]PluginCommand, len(names))
+
+	for i, name := range names {
+		commands[i] = command("grok", "plugin", "uninstall", name, "--confirm")
+	}
+
+	return commands
+}
+
+// The lists of plugins in Grok's config.toml: `plugin install` adds to the
+// enabled ones, and `plugin enable` moves one there from the disabled ones.
+const (
+	grokPlugins  = "plugins"
+	grokEnabled  = "enabled"
+	grokDisabled = "disabled"
+)
+
+// grokFile reads Grok's config.toml.
+func (p *Plugin) grokFile() (path string, content []byte, mode fs.FileMode, err error) {
+	dir, err := grokHome(p.source, p.home)
+	if err != nil {
+		return "", nil, 0, err
+	}
+
+	path = filepath.Join(dir, "config.toml")
+	content, _, mode, err = readFile(path)
+
+	return path, content, mode, err
+}
+
+// keepGrokText returns what puts the person's text back into config.toml: Grok
+// writes the whole file anew to change its lists of plugins, and drops the
+// comments. Where hep cannot make the same change to the text, what Grok wrote
+// stays.
+func (p *Plugin) keepGrokText() (restore func() error, err error) {
+	path, before, _, err := p.grokFile()
+	if err != nil {
+		return nil, err
+	}
+
+	return func() error {
+		return editSettings(path, func(now []byte) ([]byte, error) {
+			if kept, ok := withGrokLists(before, now); ok {
+				return kept, nil
+			}
+
+			return now, nil
+		})
+	}, nil
+}
+
+// withGrokLists is text with the lists of plugins of now; false when that is not
+// all that differs.
+func withGrokLists(text, now []byte) ([]byte, bool) {
+	if len(bytes.TrimSpace(text)) == 0 {
+		return nil, false
+	}
+
+	for _, key := range []string{grokEnabled, grokDisabled} {
+		had, err := grokList(text, key)
+		if err != nil {
+			return nil, false
+		}
+
+		has, err := grokList(now, key)
+		if err != nil {
+			return nil, false
+		}
+
+		for _, name := range has {
+			if text, err = edit.TOMLStringAdd(text, name, key, grokPlugins); err != nil {
+				return nil, false
+			}
+		}
+
+		for _, name := range had {
+			if slices.Contains(has, name) {
+				continue
+			}
+
+			if text, err = edit.TOMLStringRemove(text, name, key, grokPlugins); err != nil {
+				return nil, false
+			}
+		}
+	}
+
+	return text, sameGrokConfig(text, now)
+}
+
+func grokList(content []byte, key string) ([]string, error) {
+	var names []string
+
+	raw, found, err := edit.TOMLGetTable(content, grokPlugins, key)
+	if err == nil && found {
+		err = sonic.ConfigStd.Unmarshal(raw, &names)
+	}
+
+	return names, err
+}
+
+// sameGrokConfig reports whether a and b say the same to Grok, to which an empty
+// list of plugins is none.
+func sameGrokConfig(a, b []byte) bool {
+	var configs [2]map[string]any
+
+	for i, content := range [][]byte{a, b} {
+		if toml.Unmarshal(content, &configs[i]) != nil {
+			return false
+		}
+
+		plugins, ok := configs[i][grokPlugins].(map[string]any)
+		if !ok {
+			continue
+		}
+
+		maps.DeleteFunc(plugins, func(key string, value any) bool {
+			names, ok := value.([]any)
+
+			return ok && len(names) == 0 && (key == grokEnabled || key == grokDisabled)
+		})
+
+		if len(plugins) == 0 {
+			delete(configs[i], grokPlugins)
+		}
+	}
+
+	return reflect.DeepEqual(configs[0], configs[1])
+}
+
+// forgetGrok takes the plugin's name out of the enabled ones, where Grok leaves
+// it, and the file with it when that was all.
+func (p *Plugin) forgetGrok() error {
+	path, before, _, err := p.grokFile()
+	if err != nil {
+		return err
+	}
+
+	after := p.withoutGrokName(before)
+	if bytes.Equal(after, before) {
+		return nil
+	}
+
+	if info, err := os.Lstat(path); err == nil && info.Mode().IsRegular() && len(bytes.TrimSpace(after)) == 0 {
+		// One that changed meanwhile is edited as it is now.
+		if err = removeUnchanged(path, before); !errors.Is(err, errStale) {
+			return err
+		}
+	}
+
+	return editSettings(path, func(now []byte) ([]byte, error) { return p.withoutGrokName(now), nil })
+}
+
+// withoutGrokName is content as it is where hep cannot edit it: the name of a
+// plugin that is gone does nothing.
+func (p *Plugin) withoutGrokName(content []byte) []byte {
+	if after, err := edit.TOMLStringRemove(content, p.name, grokEnabled, grokPlugins); err == nil {
+		return after
+	}
+
+	return content
 }

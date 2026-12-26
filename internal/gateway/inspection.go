@@ -91,6 +91,8 @@ func (s *Service) TargetsCurrentConfig(i *Install, profile Profile) bool {
 		root, err = codexHome(in)
 	case "claude-code":
 		return manages(claudeSettings(in))
+	case "grok":
+		return manages(grokConfig(in))
 	case "copilot":
 		return manages(copilotProviders(in))
 	default:

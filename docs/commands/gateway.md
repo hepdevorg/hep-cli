@@ -55,6 +55,7 @@ file:
 - Claude Code and [Copilot CLI](setup.md#github-copilot-cli) get the same settings as in key mode; their
   helper `hep gateway token` prints a short-lived access token from hep's sign-in, refreshed when 11
   minutes or less remain (the 10 minutes Claude Code and Codex keep it, plus one).
+- hepos models are not in [Grok Build](setup.md#grok-build) yet: it keeps its own, and hep hands it no credential.
 
 Installing Claude Code or Copilot CLI (or Codex before 0.166) without hep's sign-in runs `hep login` in a
 terminal, and otherwise installs and says to run it (see [hep login](account.md#hep-login)).
@@ -64,8 +65,10 @@ issuer and removes it with `pi auth logout <provider>` (a revoke the issuer does
 keeps Pi installed, to retry); removes every stored OpenCode account of the integration with
 `opencode auth logout` while the plugin is still installed (the plugin ends each sign-in at hepos
 too, unless hepos cannot be reached then; end it in the account console if so); and names what is left:
-`/logout hep-qa-infra` inside omp (`omp --profile <name>` for a named profile), and Codex's own store,
-which Codex has no command to clear.
+a sign-in inside omp, with `omp auth-broker logout hep-qa-infra` (`omp --profile <name> auth-broker …` for a named
+profile), which works after hep's extension is gone, as omp's own `/logout` does not; and one Codex may keep in
+`$CODEX_HOME/secrets`, which Codex has no command to clear. Where hep cannot tell whether
+there is a sign-in, as in omp when it has not run since the install, it says "may still be signed in".
 Re-installing in the other `--auth` mode removes the first mode's values.
 
 ### Refresh the models

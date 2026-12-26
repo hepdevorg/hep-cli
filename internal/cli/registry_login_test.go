@@ -137,7 +137,8 @@ func TestRegistryUninstallLogout(t *testing.T) {
 	}
 
 	_, stderr, code := f.run("", "uninstall", "--yes", "--harness", "omp", "--logout")
-	if code != int(exit.Usage) || !strings.Contains(stderr, "--logout deletes the key Claude Code still use;") ||
+	if code != int(exit.Usage) ||
+		!strings.Contains(stderr, "--logout deletes the workspace key that Claude Code still uses; uninstall it too") ||
 		f.ring.secrets[credentials.Service+"/registry-qa.hep.dev"] != testKey {
 		t.Fatalf("a partial --logout = %d, %q", code, stderr)
 	}

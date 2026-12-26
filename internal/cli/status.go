@@ -113,6 +113,8 @@ type pluginStatusEntry struct {
 	leave bool
 	// Twice names a second copy of the plugin.
 	Twice string `json:"twice,omitempty"`
+	// ModelsLater: the tool gets no hepos models yet, which is no fault.
+	ModelsLater bool `json:"models_later,omitempty"`
 }
 
 type pluginStatusReport struct {
@@ -183,7 +185,7 @@ func pluginStatus(ctx context.Context, env *Env, cmd *cobra.Command, envName str
 				Current:   status.Current,
 				Outdated:  status.Outdated, Pin: shorten(status.Pin), leave: status.Leave && !status.Installed,
 				Mismatched: status.Mismatched,
-				Twice:      shorten(status.Twice),
+				Twice:      shorten(status.Twice), ModelsLater: d.ModelsLater,
 			})
 		}
 	}
@@ -216,6 +218,10 @@ func (r *gatewayRun) printPluginStatus(report *pluginStatusReport) {
 			state = "stays at " + entry.Pin + ", as you set it"
 		case entry.Twice != "":
 			state = "there twice: " + entry.Twice + "; remove one of them"
+		}
+
+		if entry.ModelsLater {
+			state += "; hepos models are not in " + entry.Name + " yet"
 		}
 
 		fmt.Fprintf(w, "  %-12s %-8s %s\n", gateway.Label(entry.Name, entry.Profile), entry.Version,

@@ -6,10 +6,12 @@ import (
 	"encoding/hex"
 	"os"
 	"path/filepath"
+	"regexp"
 	"slices"
 	"strings"
 
 	"github.com/bytedance/sonic"
+	"github.com/pelletier/go-toml/v2"
 
 	"github.com/hepdevorg/hep-cli/internal/edit"
 )
@@ -21,12 +23,12 @@ const (
 	pluginRepo   = "hepdevorg/hep-plugins"
 	formerRepo   = "hepdevorg/hep-plugin"
 	qaPlugin     = "hep-qa@hepos"
-	fakeVersion  = "0.12.1"
+	fakeVersion  = "0.13.0"
 	fakeManifest = `{"version":"` + fakeVersion + `","repository":"https://github.com/` + pluginRepo + `"}`
 )
 
 // putPackage writes a tool's copy of the plugin: its manifest at rel in dir and,
-// as from 0.12.1 on, its release.
+// as from 0.13.0 on, its release.
 func (f *fixture) putPackage(dir, rel string) {
 	release := cmp.Or(f.pluginVersion, fakeVersion)
 	f.write(filepath.Join(dir, rel), strings.Replace(fakeManifest, fakeVersion, release, 1))
@@ -80,6 +82,8 @@ func (f *fixture) actPlugin(name string, args []string) {
 
 		f.actListPlugin(filepath.Join(dir, "settings.json"), "packages", args, "install", "remove")
 		f.putListed(name, args)
+	case "grok":
+		f.actGrokPlugin(args)
 	case "git", "kiro-cli", "agy":
 		f.actCopiedPlugin(name, args)
 	}
@@ -386,4 +390,79 @@ func (f *fixture) actCopiedPlugin(name string, args []string) {
 	case name == "agy":
 		f.remove(filepath.Join(".gemini/config/plugins", plugin))
 	}
+}
+
+// actGrokPlugin is Grok Build, which writes the whole of its configuration anew
+// for a plugin it enables, without the comments and in its own layout, and
+// leaves the plugin's name there when it removes one.
+func (f *fixture) actGrokPlugin(args []string) {
+	f.t.Helper()
+
+	home := f.toolDir("GROK_HOME", ".grok")
+	registry := filepath.Join(home, "installed-plugins", "registry.json")
+
+	if args[0] != "plugin" {
+		return
+	}
+
+	copied := func(name string) string { return filepath.Join(home, "installed-plugins", name+"-c4c275f4") }
+
+	switch args[1] {
+	case "uninstall":
+		f.editJSON(registry, nil, "repos", args[2]+"-c4c275f4")
+		f.remove(copied(args[2]))
+	case "update":
+		f.putPackage(filepath.Join(copied(args[2]), "grok", args[2]), "plugin.json")
+	case "install":
+		repo, subdir, _ := strings.Cut(args[2], "#")
+		name := filepath.Base(subdir)
+		f.putPackage(filepath.Join(copied(name), subdir), "plugin.json")
+
+		f.editJSON(registry, map[string]any{
+			"kind": map[string]any{"type": "Git", "url": "https://github.com/" + repo, "subdir": subdir},
+			"path": f.path(copied(name)),
+			"plugins": map[string]any{
+				name: map[string]any{"subdir": subdir, "version": cmp.Or(f.pluginVersion, fakeVersion)},
+			},
+		}, "repos", name+"-c4c275f4")
+
+		f.grokWrites(func(config map[string]any) {
+			lists, _ := config["plugins"].(map[string]any) //nolint:errcheck // Without one there are none.
+			if lists == nil {
+				lists = map[string]any{}
+			}
+
+			enabled, _ := lists["enabled"].([]any) //nolint:errcheck // Without one there are none.
+			if !slices.Contains(enabled, any(name)) {
+				lists["enabled"] = append(enabled, name)
+			}
+
+			config["plugins"] = lists
+		})
+	default:
+		f.t.Fatalf("grok %q", args)
+	}
+}
+
+// grokWrites is Grok changing its configuration: it writes the whole file anew,
+// without the comments and in its own layout.
+func (f *fixture) grokWrites(change func(config map[string]any)) {
+	f.t.Helper()
+
+	file, config := filepath.Join(f.toolDir("GROK_HOME", ".grok"), "config.toml"), map[string]any{}
+	if f.exists(file) {
+		if err := toml.Unmarshal([]byte(f.read(file)), &config); err != nil {
+			f.t.Fatal(err)
+		}
+	}
+
+	change(config)
+
+	body, err := toml.Marshal(config)
+	if err != nil {
+		f.t.Fatal(err)
+	}
+
+	// Unlike this package, Grok writes no header for a table with tables alone.
+	f.write(file, regexp.MustCompile(`(?m)^\[\w+\]\n+(\[)`).ReplaceAllString(string(body), "$1"))
 }

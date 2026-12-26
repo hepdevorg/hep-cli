@@ -64,6 +64,7 @@ hosts, set one variable per origin; each applies on top of the chosen `--env`:
 | `HEP_FLOWS_CONSOLE_URL` | hepos Flows console |
 | `HEP_FLOWS_HOOKS_URL` | hepos Flows webhooks |
 | `HEP_MCP_URL` | hepos MCP Gateway |
+| `HEP_MCP_CONSOLE_URL` | hepos MCP console (`hep mcp list` and `hep overview` links) |
 | `HEP_REGISTRY_API_URL` | hepos Registry API |
 | `HEP_REGISTRY_GIT_URL` | hepos Registry git |
 | `HEP_REGISTRY_CONSOLE_URL` | hepos Registry console |

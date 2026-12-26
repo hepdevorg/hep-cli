@@ -11,6 +11,14 @@ import (
 //go:embed gateway.ts omp.ts pi.ts opencode.ts
 var files embed.FS
 
+// Icon is the hepos anvil, which omp shows beside the provider: icon.svg at the
+// 64 px omp draws. After a change of icon.svg, make it again in this directory:
+//
+//	npx @resvg/resvg-js-cli@2.6.2-beta.1 --no-system-font --fit-width 64 icon.svg icon.png
+//
+//go:embed icon.png
+var Icon []byte
+
 // Entry is the installed name of the entry module; Shared is the installed
 // name of the shared Gateway module the entry imports as "./gateway.ts".
 const (

@@ -143,7 +143,7 @@ func (r *gatewayRun) signIn(ctx context.Context, replace bool) (*gateway.SignedI
 
 	// The replaced sign-in stays recorded and is revoked again later.
 	if signedIn.RevokeErr != nil {
-		fmt.Fprintln(r.errOut(), "hep: warning: the issuer did not confirm signing out the earlier sign-in; hep "+
+		fmt.Fprintln(r.errOut(), "hep: warning: hepos did not confirm signing out the earlier sign-in; hep "+
 			"keeps it and tries again at the next token, `hep login` or `hep logout`: "+signedIn.RevokeErr.Error())
 	}
 
@@ -319,9 +319,9 @@ func logoutCommand(env *Env) *cobra.Command {
 	command := &cobra.Command{
 		Use:   "logout",
 		Short: "Revoke hep's human sign-in for one hepos environment",
-		Long: "Revokes hep's sign-in at the issuer and deletes it with its cached access tokens. Commands " +
-			"that rely on the sign-in need `hep login` again. When the issuer does not confirm, hep keeps " +
-			"the sign-in so a later logout can revoke it. Scoped workspace keys and Chat devices are unaffected.",
+		Long: "Ends hep's sign-in at hepos and deletes it with its cached access tokens. Commands " +
+			"that rely on the sign-in need `hep login` again. When hepos does not confirm, hep keeps " +
+			"the sign-in so a later logout can end it. Scoped workspace keys and Chat devices are unaffected.",
 		RunE: func(cmd *cobra.Command, _ []string) error {
 			run, err := newSignInRun(env, cmd, envName)
 			if err != nil {
@@ -356,7 +356,7 @@ func logoutCommand(env *Env) *cobra.Command {
 
 			if len(users) > 0 {
 				fmt.Fprintf(run.out(), "%s will ask for a sign-in until you run `hep login --env %s`.\n",
-					strings.Join(users, " and "), run.profile.Name)
+					andList(users), run.profile.Name)
 			}
 
 			return nil
