@@ -55,6 +55,11 @@ type tool struct {
 	// stdio is the removal of the hepm server hep added before the plugin
 	// brought it; nil for none.
 	stdio *gateway.UninstallPlan
+	// former is the removal of the models an earlier build of hep wrote in a tool
+	// that gets none (Harness.ModelsLater).
+	former *gateway.UninstallPlan
+	// formerStays: the person changed those models, so they stay.
+	formerStays bool
 	// edits are the changes to the tool's files hep makes itself to install
 	// the plugin.
 	edits []*gateway.Change
@@ -98,8 +103,12 @@ type setup struct {
 	checked   bool
 	lookedUp  bool
 	keyStored bool
+	// keyFreed: this run took out models that used the stored key.
+	keyFreed  bool
 	device    bool
 	noKeyring bool
+	// cacheHour: the person agreed to Claude Code's one-hour prompt cache.
+	cacheHour bool
 }
 
 // record is hep's install of product in target; nil for none.
@@ -146,6 +155,11 @@ func (s *setup) tool(ctx context.Context, d gateway.Detected) (*tool, error) {
 
 	t.plugin, t.had = plugin, plugin.Status()
 
+	// A file of one tool that hep cannot read stops that tool alone.
+	if err = s.planFormer(t); err != nil && t.err == nil {
+		t.err = err
+	}
+
 	if t.had.Known && !t.had.Own && !t.had.Leave {
 		s.lookUpPlugin(ctx)
 		plugin.Want(s.newest, s.checked)
@@ -168,12 +182,40 @@ func (s *setup) tool(ctx context.Context, d gateway.Detected) (*tool, error) {
 	}
 
 	t.stdio, err = s.service.PlanUninstall(hepm.id, s.profile, []string{d.Target()}, s.flags.force)
-	if exit.CodeOf(err) == exit.Conflict {
-		// The person changed it: it stays, and finish says so.
-		err = nil
+	// One the person changed stays, and finish says so.
+	if err != nil && exit.CodeOf(err) != exit.Conflict && t.err == nil {
+		t.err = err
 	}
 
-	return t, err
+	return t, nil
+}
+
+// planFormer plans the removal of t.former, or notes that the person changed it.
+func (s *setup) planFormer(t *tool) error {
+	if !t.ModelsLater || t.models == nil {
+		return nil
+	}
+
+	plan, err := s.service.PlanUninstall(gateway.ProductGateway, s.profile, []string{t.Target()}, s.flags.force)
+	if exit.CodeOf(err) == exit.Conflict {
+		t.formerStays = true
+
+		return nil
+	}
+
+	if err != nil {
+		return err
+	}
+
+	t.former = plan
+
+	return nil
+}
+
+// formerKept says that the models the person changed stay.
+func (s *setup) formerKept(t *tool) string {
+	return "you changed the hepos models in " + s.label(t.Harness, t.Profile) + ", so hep left them; " +
+		modelsLater(t.Harness)
 }
 
 // lookUpPlugin looks up the hepos plugin's newest release, once a run, and says
@@ -477,7 +519,7 @@ func (s *setup) planModels(ctx context.Context, t *tool, keepMarketplace bool) (
 		Harnesses: []gateway.Detected{t.Detected}, Models: models, Key: key,
 		ModelsUnlisted: t.auth == gateway.AuthLogin && s.unlisted != nil,
 		MakeDefault:    t.makeDefault, Force: s.flags.force, CodexFileStore: s.noKeyring,
-		CodexCatalog: s.catalog, CodexDevice: s.device,
+		CodexCatalog: s.catalog, CodexDevice: s.device, ClaudeCacheHour: s.cacheHour,
 		NoPlugin: s.flags.noPlugin, KeepClaudeMarketplace: keepMarketplace,
 	})
 }
@@ -536,7 +578,7 @@ func (t *tool) replaces() string {
 	return t.had.Replaces
 }
 
-// leavePlugin has this run set up the tool's models alone.
+// leavePlugin has this run set up the tool's models alone, or take them out.
 func (t *tool) leavePlugin() {
 	t.plugin, t.stdio, t.skills, t.edits = nil, nil, nil, nil
 	t.judge()
@@ -545,7 +587,7 @@ func (t *tool) leavePlugin() {
 // pending is whether setting the tool up changes anything.
 func (t *tool) pending() bool {
 	return t.err == nil && (t.plan != nil && t.plan.Changed() || t.needsPlugin() || t.stdio != nil ||
-		len(t.skills) > 0)
+		t.former != nil || len(t.skills) > 0)
 }
 
 // word is the tool's state in the list.
@@ -558,10 +600,10 @@ func (t *tool) word() string {
 	case t.state == stateCurrent && t.had.Pin != "":
 		return "stays at " + shorten(t.had.Pin)
 	case t.state == stateCurrent:
-		return "up to date"
+		return "up to date" + t.noModelsYet()
 	}
 
-	return t.state
+	return t.state + t.noModelsYet()
 }
 
 // printWarnings says what the plans leave for the person to know.
@@ -591,6 +633,39 @@ func (s *setup) printWarnings(tools []*tool) {
 			fmt.Fprintln(s.errOut(), "hep: the OS credential store is unavailable; Codex keeps its hepos sign-in in "+
 				codexSignInFile)
 		}
+	}
+}
+
+// offersCacheHour reports whether to offer Claude Code's one-hour prompt cache:
+// the person's own Claude plan pays for it, and nothing chooses a lifetime yet.
+func (s *setup) offersCacheHour(tools []*tool) (bool, error) {
+	i := slices.IndexFunc(tools, func(t *tool) bool { return t.ID == claudeCode && t.err == nil && t.plan != nil })
+	if i < 0 || tools[i].scope == gateway.ScopeProject {
+		return false, nil
+	}
+
+	models := s.models
+	if tools[i].auth == gateway.AuthKey {
+		models = s.keyModels
+	}
+
+	if !gateway.ClaudePlanPays(models) {
+		return false, nil
+	}
+
+	return s.service.ClaudeCacheUnset()
+}
+
+// noteCacheHour says how to get the one-hour cache: only a person's yes in a
+// terminal changes what their plan is used for.
+func (s *setup) noteCacheHour(offered bool) {
+	if offered {
+		fmt.Fprintf(
+			s.errOut(),
+			"hep: Claude Code can keep your conversation cached for an hour, so pauses use less of "+
+				"your Claude plan; to choose that, run `hep install --env %s` in a terminal\n",
+			s.profile.Name,
+		)
 	}
 }
 
@@ -669,6 +744,12 @@ func (s *setup) signInFor(ctx context.Context, tools []*tool) (signedIn bool, er
 func (s *setup) setUp(ctx context.Context, t *tool, rules bool) error {
 	if t.plan != nil {
 		if err := s.setUpModels(ctx, t); err != nil {
+			return err
+		}
+	}
+
+	if t.ModelsLater {
+		if err := s.dropFormer(t); err != nil {
 			return err
 		}
 	}
@@ -777,6 +858,8 @@ func (s *setup) setUpPlugin(ctx context.Context, t *tool) error {
 		if t.gotPlugin() {
 			t.changed, t.pluginChanged = true, true
 			what = "the hepos plugin is there, but its installation failed"
+		} else if gateway.PluginNotOut(err) {
+			return exit.New(exit.Blocked, "hepos's plugin for "+t.Name+" is not out yet")
 		}
 
 		return exit.With(exit.CodeOf(err), fmt.Errorf("%s: %w; run `%s` again", what, err,
@@ -996,14 +1079,14 @@ func (s *setup) noteOtherHepm(t *tool) {
 		return
 	}
 
-	file, names, err := s.service.OtherHepm(s.profile, t.Detected, receipt)
+	others, err := s.service.OtherHepm(s.profile, t.Detected, receipt)
 	if err != nil {
 		s.env.noteOnce("hep: could not look for a second hepos MCP Gateway in " + s.label(t.Harness, t.Profile) + ": " +
 			shorten(err.Error()))
 	}
 
-	for _, name := range names {
-		s.env.noteOnce("hep: hepos MCP Gateway is also in " + s.home(file) + " as " + shorten(name) +
+	for _, other := range others {
+		s.env.noteOnce("hep: hepos MCP Gateway is also in " + s.home(other.File) + " as " + shorten(other.Name) +
 			", not from hep; remove one of them")
 	}
 }
@@ -1011,17 +1094,57 @@ func (s *setup) noteOtherHepm(t *tool) {
 // dropStdio removes the hepm server hep added to the tool before: the plugin
 // brings it now, signed in by the tool itself.
 func (s *setup) dropStdio(t *tool) error {
-	stdio, err := s.record(hepm.id, t.Target())
-	if err != nil || stdio == nil {
+	return s.dropRecorded(t, hepm.id, "you changed hep's "+hepm.name+" server in "+s.label(t.Harness, t.Profile)+
+		", so hep left it; the hepos plugin serves it now")
+}
+
+// dropFormer removes the models an earlier build of hep wrote in the tool.
+func (s *setup) dropFormer(t *tool) error {
+	unlock, err := s.service.Lock()
+	if err != nil {
+		return err
+	}
+	defer unlock()
+
+	if err = s.dropRecorded(t, gateway.ProductGateway, s.formerKept(t)); err != nil {
 		return err
 	}
 
-	name := s.label(t.Harness, t.Profile)
+	left, err := s.record(gateway.ProductGateway, t.Target())
+	s.keyFreed = s.keyFreed || left == nil && t.models != nil && t.models.Auth == gateway.AuthKey
 
-	plan, err := s.service.PlanUninstall(hepm.id, s.profile, []string{t.Target()}, s.flags.force)
+	return err
+}
+
+// noteFreedKey says that hep keeps the stored key, once no tool uses it any more
+// because this run took out what did.
+func (s *setup) noteFreedKey() error {
+	if !s.keyFreed {
+		return nil
+	}
+
+	u := &uninstallation{gatewayRun: s.gatewayRun, keyed: []string{gateway.ProductGateway}}
+
+	kept, err := u.keysLeft(nil)
+
+	for _, line := range u.keptKeyLines(kept) {
+		fmt.Fprintln(s.errOut(), line)
+	}
+
+	return err
+}
+
+// dropRecorded takes what hep recorded of product out of the tool; what the
+// person changed stays, and changed says so.
+func (s *setup) dropRecorded(t *tool, product, changed string) error {
+	recorded, err := s.record(product, t.Target())
+	if err != nil || recorded == nil {
+		return err
+	}
+
+	plan, err := s.service.PlanUninstall(product, s.profile, []string{t.Target()}, s.flags.force)
 	if exit.CodeOf(err) == exit.Conflict {
-		fmt.Fprintf(s.errOut(), "hep: warning: you changed hep's %s server in %s, so hep left it; the hepos plugin "+
-			"serves it now: %s --force\n", hepm.name, name, s.setUpCommand(t.ID, t.Profile))
+		fmt.Fprintf(s.errOut(), "hep: warning: %s: %s --force\n", changed, s.setUpCommand(t.ID, t.Profile))
 
 		return nil
 	}
@@ -1103,7 +1226,7 @@ func (s *setup) report(tools []*tool, signedIn bool) error {
 		s.noteSignIn(tools)
 	}
 
-	return errors.Join(failed, err)
+	return errors.Join(failed, err, s.noteFreedKey())
 }
 
 func (s *setup) jsonReport(tools []*tool) installReport {
@@ -1196,9 +1319,11 @@ func (t *tool) changes() []*gateway.Change {
 		}
 	}
 
-	if t.stdio != nil {
-		for _, plan := range t.stdio.Plans {
-			changes = append(changes, plan.Changes...)
+	for _, gone := range []*gateway.UninstallPlan{t.stdio, t.former} {
+		if gone != nil {
+			for _, plan := range gone.Plans {
+				changes = append(changes, plan.Changes...)
+			}
 		}
 	}
 
@@ -1252,6 +1377,26 @@ func (s *setup) printChanges(tools []*tool) {
 			fmt.Fprintln(w, "would run: "+strings.Join(command.Args, " "))
 		}
 	}
+
+	for _, t := range tools {
+		if t.err != nil || !t.ModelsLater {
+			continue
+		}
+
+		fmt.Fprintln(w, "note: "+modelsLater(t.Harness))
+
+		if t.formerStays {
+			fmt.Fprintln(w, "note: "+s.formerKept(t)+": "+s.setUpCommand(t.ID, t.Profile)+" --force")
+		}
+
+		if t.former != nil {
+			for _, plan := range t.former.Plans {
+				for _, note := range plan.Notes {
+					fmt.Fprintln(w, "note: "+note)
+				}
+			}
+		}
+	}
 }
 
 // printSetUp is the summary: a line per tool, then what is left to do.
@@ -1267,9 +1412,9 @@ func (s *setup) printSetUp(tools []*tool) {
 		case !t.changed:
 			return "already up to date"
 		case t.state == stateNew:
-			return "installed"
+			return "installed" + t.noModelsYet()
 		default:
-			return "updated"
+			return "updated" + t.noModelsYet()
 		}
 	})
 
@@ -1351,9 +1496,15 @@ func (s *setup) signInSteps(tools []*tool) []string {
 
 	var steps []string
 
+	// The commands stand in one column, after the longest list.
+	width := len("Claude Code")
+	for _, command := range commands {
+		width = max(width, style.Width(andList(names[command])))
+	}
+
 	for _, command := range commands {
 		if len(names[command]) > 0 {
-			steps = append(steps, fmt.Sprintf("  %-12s %s", strings.Join(names[command], " and "), command))
+			steps = append(steps, "  "+pad(andList(names[command]), width)+"  "+command)
 		}
 	}
 
@@ -1379,7 +1530,7 @@ func (s *setup) noteSignIn(tools []*tool) {
 		verb = " signs in"
 	}
 
-	fmt.Fprintln(s.errOut(), "hep: "+strings.Join(names, " and ")+verb+" to hepos through hep; run `hep login "+
+	fmt.Fprintln(s.errOut(), "hep: "+andList(names)+verb+" to hepos through hep; run `hep login "+
 		"--env "+s.profile.Name+"`")
 
 	for _, t := range tools {

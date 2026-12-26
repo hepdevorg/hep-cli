@@ -225,6 +225,8 @@ type harnessLogout struct {
 	Result  string `json:"result"`
 	Command string `json:"command,omitempty"`
 	Note    string `json:"note,omitempty"`
+	// Unsure: hep cannot tell whether there is a sign-in.
+	Unsure bool `json:"unsure,omitempty"`
 }
 
 // Results of a harness logout.
@@ -284,7 +286,7 @@ func (r *gatewayRun) signOutHep(ctx context.Context, report *logoutReport) error
 	case errors.Is(err, gateway.ErrRevokeFailed):
 		report.Session = "revoke_failed"
 
-		return exit.New(exit.Failure, "the issuer did not confirm hep's sign-out; hep kept its sign-in: run "+
+		return exit.New(exit.Failure, "hepos did not confirm hep's sign-out, so hep kept its sign-in; run "+
 			"`hep logout --env "+r.profile.Name+"` later")
 	case err != nil:
 		return err
@@ -309,10 +311,27 @@ func (r *gatewayRun) signOutHarness(ctx context.Context, install *gateway.Instal
 	case openCode:
 		return r.signOutOpenCode(ctx, install, entry), nil
 	case "omp":
-		entry.Command = "/logout " + provider
-		entry.Note = "inside " + ompCommand(install.HarnessProfile) + ", which has no command line sign-out; " +
-			"that removes the local sign-in, and " + stillValid
+		report, err := gateway.ReadExtensionStatus(r.service.Dir, r.profile, install)
+		if err == nil && report != nil && !report.SignedIn {
+			entry.Result = logoutNothing
+
+			return entry, nil
+		}
+
+		// Without a report omp may not have run since the install, and can have a
+		// sign-in from before.
+		// omp's own /logout knows the provider only while hep's extension is there.
+		entry.Unsure = err != nil || report == nil
+		entry.Command = ompCommand(install.HarnessProfile) + " auth-broker logout " + provider
+		entry.Note = "that removes the local sign-in, and " + stillValid
 	case "codex":
+		if !gateway.CodexMaySignIn(install) {
+			entry.Result = logoutNothing
+
+			return entry, nil
+		}
+
+		entry.Unsure = true
 		entry.Note = "Codex keeps its hepos sign-in in its own store (encrypted with a key in the OS credential " +
 			"store, or $CODEX_HOME/secrets/gateway_oauth.json) and has no command that removes it; " + stillValid
 	}
@@ -353,7 +372,7 @@ func (r *gatewayRun) signOutPi(
 
 	if refresh != "" {
 		if err = r.service.RevokeFor(ctx, r.profile, gateway.ExtensionClient("pi"), refresh); err != nil {
-			entry.Note = "the issuer did not confirm the sign-out; " + r.retryPi()
+			entry.Note = "hepos did not confirm the sign-out; " + r.retryPi()
 
 			return entry, exit.New(exit.Failure, "Pi's hepos sign-in: "+err.Error())
 		}
@@ -479,17 +498,14 @@ func (r *gatewayRun) printLogout(report *logoutReport) {
 	case "signed_out":
 		fmt.Fprintf(w, "Signed hep out of %s.\n", r.env.styleOf(w).Named(heposName(r.profile)))
 	case "kept":
-		fmt.Fprintf(w, "Kept hep's sign-in: %s still use it.\n", strings.Join(report.KeptFor, " and "))
-	case "revoke_failed":
-		fmt.Fprintf(w, "The issuer did not confirm hep's sign-out; hep kept its sign-in. Run `hep logout "+
-			"--env %s` later.\n", r.profile.Name)
+		fmt.Fprintf(w, "Kept hep's sign-in: %s it.\n", stillUse(report.KeptFor))
 	case "unreachable":
 		fmt.Fprintf(w, "Could not reach the OS credential store to sign hep out; run `hep logout --env %s` "+
 			"once it is available.\n", r.profile.Name)
 	}
 
 	if report.PendingRevoke {
-		fmt.Fprintf(w, "The issuer did not confirm signing out earlier hep sign-ins; hep keeps them and tries "+
+		fmt.Fprintf(w, "hepos did not confirm signing out earlier sign-ins of hep; hep keeps them and tries "+
 			"again at the next `hep login` or `hep logout --env %s`.\n", r.profile.Name)
 	}
 
@@ -508,6 +524,10 @@ func (r *gatewayRun) printLogout(report *logoutReport) {
 			fmt.Fprintf(w, "  %-12s was not signed in\n", entry.Name)
 		default:
 			line := "still signed in"
+			if entry.Unsure {
+				line = "may still be signed in"
+			}
+
 			if entry.Command != "" {
 				line += "; run `" + entry.Command + "`"
 			}

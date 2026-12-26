@@ -107,14 +107,13 @@ func (f *fixture) listedIDs() []string {
 
 // checkClaudeModels requires the aliases mapped to the newest gateway
 // model of each family, every mapping served, and one picker row for each
-// other model.
+// model, with none of Claude Code's own beside them.
 func (f *fixture) checkClaudeModels(want map[string]string) {
 	t := f.t
 	t.Helper()
 
 	settings := f.claudeUserSettings()
 	listed := f.listedIDs()
-	mapped := map[string]bool{}
 
 	for _, alias := range gateway.ClaudeAliases {
 		id := settings.Env[alias.Variable]
@@ -125,8 +124,6 @@ func (f *fixture) checkClaudeModels(want map[string]string) {
 		if id != "" && !slices.Contains(listed, id) {
 			t.Errorf("%s maps to %q, which the gateway does not serve", alias.Variable, id)
 		}
-
-		mapped[id] = true
 	}
 
 	if _, ok := settings.Env["CLAUDE_CODE_DISABLE_NONESSENTIAL_TRAFFIC"]; ok {
@@ -134,8 +131,8 @@ func (f *fixture) checkClaudeModels(want map[string]string) {
 	}
 
 	picker := settings.ModelPicker
-	if picker == nil || picker.ReplaceBuiltInOptions == nil || *picker.ReplaceBuiltInOptions {
-		t.Fatalf("modelPicker must keep the built-in rows (replaceBuiltInOptions: false): %s",
+	if picker == nil || picker.ReplaceBuiltInOptions == nil || !*picker.ReplaceBuiltInOptions {
+		t.Fatalf("modelPicker must replace the built-in rows, which show models again: %s",
 			f.read(claudeSettingsFile))
 	}
 
@@ -146,10 +143,6 @@ func (f *fixture) checkClaudeModels(want map[string]string) {
 			t.Errorf("modelPicker lists %q twice", row.Model)
 		}
 
-		if mapped[row.Model] {
-			t.Errorf("modelPicker lists %q, which an alias already maps", row.Model)
-		}
-
 		if row.Label == "" || row.Description == "" {
 			t.Errorf("modelPicker row %q has no label or description", row.Model)
 		}
@@ -158,7 +151,7 @@ func (f *fixture) checkClaudeModels(want map[string]string) {
 	}
 
 	for _, id := range listed {
-		if !mapped[id] && !slices.Contains(rows, id) {
+		if !slices.Contains(rows, id) {
 			t.Errorf("modelPicker lacks the workspace model %q", id)
 		}
 	}
@@ -173,7 +166,7 @@ var claudeWant = map[string]string{
 
 // TestClaudeInstallSetsUpModelsAndPlugin: hep install maps Opus, Sonnet and
 // Haiku and the default to the newest gateway Claude models, lists every
-// other workspace model once in the picker (behavesAs for Claude ones),
+// workspace model once in the picker (behavesAs for Claude ones),
 // registers and installs the hepos plugin, and uninstall removes all of it.
 func TestClaudeInstallSetsUpModelsAndPlugin(t *testing.T) {
 	t.Parallel()
@@ -200,6 +193,7 @@ func TestClaudeInstallSetsUpModelsAndPlugin(t *testing.T) {
 	wantBehaves := map[string]string{
 		"anthropic/claude-sonnet-4.6": "claude-sonnet-4-6", "claude-opus-4-8": "",
 		"openrouter/anthropic/claude-sonnet-5": "claude-sonnet-5", "claude-haiku-4-5-20251001": "",
+		"claude-opus-5.5": "claude-opus-5-5", "claude-sonnet-5": "", "claude-haiku-5": "",
 		"claude-fable-1": "", "gpt-5.5": "", "local/qwen": "",
 	}
 	if !reflect.DeepEqual(behaves, wantBehaves) {
@@ -1095,7 +1089,7 @@ func TestClaudeMissingFamiliesFallBack(t *testing.T) {
 }
 
 // TestClaudeNoClaudeModelLeavesAliasesUnset: a workspace with no Claude
-// model maps no alias, says the built-in rows won't work, and status
+// model maps no alias, says so, and status
 // reports nothing mapped.
 func TestClaudeNoClaudeModelLeavesAliasesUnset(t *testing.T) {
 	t.Parallel()

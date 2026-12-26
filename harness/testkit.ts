@@ -73,6 +73,18 @@ export const harnessRows = [
   },
 ];
 
+/** The Gateway's whole listing: each model by its slug, and once more by its row. */
+export const wholeListing: Answer = {
+  status: 200,
+  body: {
+    object: "list",
+    data: harnessRows.flatMap(({ id, owned_by, display_name, ...facts }) => [
+      { ...facts, id: `${owned_by}/${id}`, owned_by, model_slug: id },
+      { id, object: "model", owned_by: "hepg", display_name, members: [`${owned_by}/${id}`] },
+    ]),
+  },
+};
+
 /**
  * A fake issuer and gateway. Refresh tokens rotate: each refresh answers a new
  * one and the presented one stops working (invalid_grant).

@@ -240,6 +240,12 @@ func TestNoCommandEchoesArguments(t *testing.T) {
 			}
 		}
 
+		if len(path) == 2 && path[0] == "history" {
+			for range map[string]int{"search": 1, "show": 3, "quote": 2}[path[1]] {
+				args = append(args, "1")
+			}
+		}
+
 		stdout, stderr, code := run(t, append(args, sentinel)...)
 		if strings.Contains(stdout, "SENTINEL") || strings.Contains(stderr, "SENTINEL") {
 			t.Fatalf("%q echoed the argument: %q %q", path, stdout, stderr)

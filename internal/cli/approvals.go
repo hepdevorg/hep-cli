@@ -28,8 +28,10 @@ import (
 type ApprovalsHooks struct {
 	// HTTP replaces the API HTTP client; hep still refuses redirects.
 	HTTP *http.Client
-	// Now replaces the clock for `hep approvals wait`.
+	// Now replaces the clock for `hep approvals wait` and `answers`.
 	Now func() time.Time
+	// Sleep replaces the pause between two reads of `hep approvals answers --wait`.
+	Sleep func(ctx context.Context, pause time.Duration) error
 	// Browser replaces the Chrome `hep approvals capture` renders with.
 	Browser func(ctx context.Context) (capture.Browser, error)
 	// Preview replaces the HTTP client that reads a preview's build proof.
@@ -83,6 +85,7 @@ func approvalsCommand(env *Env) *cobra.Command {
 		approvalsProposeCommand(env, &envName),
 		approvalsStatusCommand(env, &envName),
 		approvalsWaitCommand(env, &envName),
+		approvalsAnswersCommand(env, &envName),
 		approvalsCheckCommand(env, &envName),
 		approvalsWithdrawCommand(env, &envName),
 		approvalsProjectsCommand(env, &envName),
@@ -124,12 +127,8 @@ func newApprovalsRun(env *Env, cmd *cobra.Command, envName string) (*approvalsRu
 	}
 
 	run := &approvalsRun{
-		env: env, cmd: cmd, profile: profile, now: time.Now,
+		env: env, cmd: cmd, profile: profile, now: approvalsClock(env),
 		client: client,
-	}
-
-	if env.Approvals != nil && env.Approvals.Now != nil {
-		run.now = env.Approvals.Now
 	}
 
 	if env.Getwd != nil {
@@ -139,6 +138,15 @@ func newApprovalsRun(env *Env, cmd *cobra.Command, envName string) (*approvalsRu
 	}
 
 	return run, nil
+}
+
+// approvalsClock is the clock of the approvals commands.
+func approvalsClock(env *Env) func() time.Time {
+	if env.Approvals != nil && env.Approvals.Now != nil {
+		return env.Approvals.Now
+	}
+
+	return time.Now
 }
 
 func (r *approvalsRun) out() io.Writer { return r.cmd.OutOrStdout() }
@@ -368,6 +376,8 @@ func (r *approvalsRun) propose(ctx context.Context, bundle *approvals.Bundle, fl
 		}
 	}
 
+	r.remember(id, bundle.Revision)
+
 	report := proposeReport{
 		ProposalID: id, Revision: bundle.Revision, Verdict: result.Verdict,
 		ConsoleURL: r.consoleURL(id, bundle.Revision), Uploaded: uploaded,
@@ -504,6 +514,8 @@ func (r *approvalsRun) status(ctx context.Context, id string) error {
 		// The proposal's verdict, tally and the current revision's history
 		// entry come from the revision read, so a decision between the two
 		// reads cannot show two verdicts.
+		defer r.heard(id, view.Revision, view.Decisions)
+
 		status.Verdict, status.Tally = view.Verdict, view.Tally
 		status.WinningOptionID = view.WinningOptionID
 
@@ -549,6 +561,8 @@ func (r *approvalsRun) revisionStatus(ctx context.Context, id, revision string) 
 	if err != nil {
 		return apiError(err)
 	}
+
+	defer r.heard(id, view.Revision, view.Decisions)
 
 	if jsonOutput(r.cmd) {
 		return printJSON(r.cmd, view)
@@ -729,6 +743,8 @@ func (r *approvalsRun) wait(ctx context.Context, id, revision string, timeout ti
 	if err := r.printWait(report); err != nil {
 		return err
 	}
+
+	r.heard(id, revision, report.Decisions)
 
 	return outcomeError(report.Outcome, waitMessage(report))
 }

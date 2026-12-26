@@ -8,6 +8,7 @@ import (
 	"os"
 	"path/filepath"
 	"slices"
+	"strconv"
 	"strings"
 	"testing"
 
@@ -162,6 +163,28 @@ func openCodeTarget(name, repo string) string {
 	return "github:" + repo + "#main::path:opencode/" + name
 }
 
+// grokRecord is an entry of Grok's registry.json: of a repository, or of a
+// directory without an address.
+func grokRecord(name, version, address, subdir string) string {
+	kind := `{"type":"Git","url":"` + address + `","commit":"b704bb1","subdir":"` + subdir + `"}`
+	if address == "" {
+		kind = `{"type":"Local","source_path":"/src/grok/` + name + `"}`
+	}
+
+	return `{"kind":` + kind + `,"path":"$HOME/.grok/installed-plugins/` + name + `","plugins":{"` + name +
+		`":{"version":"` + version + `","subdir":"` + subdir + `"}}}`
+}
+
+func grokRegistry(records ...string) map[string]string {
+	for i := range records {
+		records[i] = `"r` + strconv.Itoa(i) + `":` + records[i]
+	}
+
+	return map[string]string{
+		".grok/installed-plugins/registry.json": `{"version":1,"repos":{` + strings.Join(records, ",") + `}}`,
+	}
+}
+
 // openCodeCopy is the directory OpenCode installed the plugin into at a time.
 func openCodeCopy(name, at string) string {
 	sum := sha256.Sum256([]byte(openCodeTarget(name, currentRepo)))
@@ -298,6 +321,17 @@ func pluginTools(env string) map[string]pluginTool {
 			},
 			removed: []string{"kiro-cli powers uninstall $N"},
 		},
+		"grok": {
+			files: func(name, version, repo string) map[string]string {
+				return grokRegistry(grokRecord(name, version, "https://github.com/"+repo, "grok/"+name))
+			},
+			record: ".grok/installed-plugins/registry.json", version: "0.11.0",
+			absent: []string{"grok plugin install " + currentRepo + "#grok/$N --trust"},
+			former: []string{
+				"grok plugin uninstall $N --confirm", "grok plugin install " + currentRepo + "#grok/$N --trust",
+			},
+			removed: []string{"grok plugin uninstall $N --confirm"},
+		},
 		"claude-code": {
 			files: func(name, version, repo string) map[string]string {
 				return map[string]string{
@@ -348,7 +382,7 @@ func TestPluginStates(t *testing.T) {
 					equalLines(t, state+" remove", plugin.RemoveCommands(true), named(remove))
 				}
 
-				former, current := tool.files(name, "0.11.0", formerRepo), tool.files(name, "0.12.1", currentRepo)
+				former, current := tool.files(name, "0.11.0", formerRepo), tool.files(name, "0.13.0", currentRepo)
 
 				check("absent", nil, env, gateway.PluginStatus{Known: true}, tool.absent, nil)
 
@@ -368,7 +402,7 @@ func TestPluginStates(t *testing.T) {
 						Known:     true,
 						Installed: true,
 						Current:   true,
-						Version:   "0.12.1",
+						Version:   "0.13.0",
 					},
 					nil,
 					tool.removed,
@@ -431,7 +465,7 @@ func TestPluginSharedMarketplace(t *testing.T) {
 		"omp plugin marketplace update hepos", "omp plugin upgrade hep@hepos",
 	})
 
-	config := pluginTools("prod")["codex"].files("hep", "0.12.1", currentRepo)
+	config := pluginTools("prod")["codex"].files("hep", "0.13.0", currentRepo)
 	config[".codex/config.toml"] += "[plugins.\"hep-qa@hepos\"]\nenabled = true\n"
 	plugin = pluginFor(t, nil, pluginHome(t, config), "prod", "codex")
 	equalLines(t, "remove", plugin.RemoveCommands(true), []string{"codex plugin remove hep@hepos"})
@@ -478,10 +512,11 @@ func TestPluginDirectories(t *testing.T) {
 		"pi":          {"PI_CODING_AGENT_DIR", "alt", ".pi/agent/", "alt/"},
 		"copilot":     {"COPILOT_HOME", "alt", ".copilot/", "alt/"},
 		"kiro":        {"KIRO_HOME", "alt", ".kiro/", "alt/"},
+		"grok":        {"GROK_HOME", "alt", ".grok/", "alt/"},
 		"claude-code": {"CLAUDE_CONFIG_DIR", "alt", ".claude/", "alt/"},
 	} {
 		files := map[string]string{}
-		for path, content := range pluginTools("qa")[target].files("hep-qa", "0.12.1", currentRepo) {
+		for path, content := range pluginTools("qa")[target].files("hep-qa", "0.13.0", currentRepo) {
 			files[strings.Replace(path, move.from, move.to, 1)] = strings.ReplaceAll(content, move.from, move.to)
 		}
 
@@ -509,7 +544,7 @@ func TestPluginKeepsOpenCodeLink(t *testing.T) {
 			t.Fatal(err)
 		}
 
-		writeHome(t, home, openCodeCopy("hep", "1")+"package.json", manifest("0.12.1", currentRepo))
+		writeHome(t, home, openCodeCopy("hep", "1")+"package.json", manifest("0.13.0", currentRepo))
 
 		plugin := pluginFor(t, nil, home, "prod", "opencode")
 		if got := plugin.Status(); !got.Installed || got.Current {
@@ -575,7 +610,7 @@ func TestPluginMovesCopilotMarketplace(t *testing.T) {
 			}
 		}
 
-		writeHome(t, home, ".copilot/installed-plugins/hepos/hep/plugin.json", manifest("0.12.1", currentRepo))
+		writeHome(t, home, ".copilot/installed-plugins/hepos/hep/plugin.json", manifest("0.13.0", currentRepo))
 
 		return nil
 	}); err != nil {
@@ -623,7 +658,7 @@ func TestPluginChecksTheResult(t *testing.T) {
 		t.Errorf("the clone %q is still there: %v", clone, err)
 	}
 
-	files := pluginTools("prod")["antigravity"].files("hep", "0.12.1", currentRepo)
+	files := pluginTools("prod")["antigravity"].files("hep", "0.13.0", currentRepo)
 	if err := removing(pluginFor(t, nil, pluginHome(t, files), "prod", "antigravity"))(
 		func(gateway.PluginCommand) error { return nil }); exit.CodeOf(err) != exit.Failure {
 		t.Errorf("remove: %v", err)
@@ -697,6 +732,11 @@ func TestPluginOwnSource(t *testing.T) {
 		"kiro": {
 			pluginTools("qa")["kiro"].files("hep-qa", "1.0.0", fork), "kiro",
 		},
+		"grok": {pluginTools("qa")["grok"].files("hep-qa", "1.0.0", fork), "grok"},
+		"grok path beside hepos's": {
+			grokRegistry(grokRecord("hep-qa", "1.0.0", "", ""),
+				grokRecord("hep-qa", "0.11.3", "https://github.com/"+currentRepo, "grok/hep-qa")), "grok",
+		},
 	} {
 		home := pluginHome(t, own.files)
 
@@ -769,7 +809,7 @@ func TestPluginReplacesInPi(t *testing.T) {
 	for _, c := range []struct{ has, installs, replaces string }{
 		{"prod", "qa", "its hepos plugin for prod"}, {"qa", "prod", "its hepos plugin for qa"}, {"qa", "qa", ""},
 	} {
-		home := pluginHome(t, pluginTools(c.has)["pi"].files("", "0.12.1", currentRepo))
+		home := pluginHome(t, pluginTools(c.has)["pi"].files("", "0.13.0", currentRepo))
 		if got := pluginFor(t, nil, home, c.installs, "pi").Status(); got.Replaces != c.replaces || !got.Known {
 			t.Errorf("%s over %s: %+v", c.installs, c.has, got)
 		}
@@ -787,7 +827,7 @@ func TestPluginRemovesMarketplaceLater(t *testing.T) {
 			continue
 		}
 
-		files := tool.files("hep", "0.12.1", currentRepo)
+		files := tool.files("hep", "0.13.0", currentRepo)
 
 		plugin := pluginFor(t, nil, pluginHome(t, files), "prod", target)
 		if got := lines(plugin.RemoveCommands(false)); len(got) != last {
@@ -838,7 +878,7 @@ func TestPluginRemovesMarketplaceLater(t *testing.T) {
 func TestPluginTwice(t *testing.T) {
 	t.Parallel()
 
-	copilot := pluginTools("prod")["copilot"].files("hep", "0.12.1", currentRepo)
+	copilot := pluginTools("prod")["copilot"].files("hep", "0.13.0", currentRepo)
 	copilot[".copilot/config.json"] = `{"installedPlugins":[{"name":"hep","marketplace":"hepos"},` +
 		`{"name":"hep","marketplace":""}]}`
 
@@ -945,6 +985,7 @@ func TestPluginOutdated(t *testing.T) {
 				" <temporary directory>",
 			"kiro-cli powers install <temporary directory>/kiro/$N",
 		},
+		"grok": {"grok plugin update $N"},
 	}
 
 	for env, name := range map[string]string{"prod": "hep", "qa": "hep-qa"} {
@@ -954,7 +995,7 @@ func TestPluginOutdated(t *testing.T) {
 				want[i] = strings.ReplaceAll(line, "$N", name)
 			}
 
-			// Some QA packages tell no version before 0.12.1.
+			// Some QA packages tell no version before 0.13.0.
 			for has, version := range map[string]string{"0.11.3": "0.11.3", "0.12.0-qa": "0.12.0", "": ""} {
 				home := pluginHome(t, tool.files(name, has, currentRepo))
 				plugin := pluginFor(t, nil, home, env, target)
@@ -967,9 +1008,9 @@ func TestPluginOutdated(t *testing.T) {
 				equalLines(t, env+" "+target, plugin.InstallCommands(), want)
 			}
 
-			home := pluginHome(t, tool.files(name, "0.12.1", currentRepo))
+			home := pluginHome(t, tool.files(name, "0.13.0", currentRepo))
 
-			for release, outdated := range map[string]bool{"": false, "v0.12.0": false, "v0.12.1": false, "v0.13.0": true} {
+			for release, outdated := range map[string]bool{"": false, "v0.12.0": false, "v0.13.0": false, "v0.14.0": true} {
 				plugin := pluginFor(t, nil, home, env, target)
 				plugin.Want(release, release != "")
 
@@ -994,8 +1035,9 @@ func TestPluginVersionFile(t *testing.T) {
 		"copilot":     ".copilot/installed-plugins/hepos/hep-qa/version",
 		"antigravity": ".gemini/config/plugins/hep-qa/version",
 		"kiro":        ".kiro/powers/installed/hep-qa/version",
+		"grok":        ".grok/installed-plugins/hep-qa/grok/hep-qa/version",
 	} {
-		for content, want := range map[string]string{"0.12.1\n": "0.12.1", "not one\n": "0.11.3"} {
+		for content, want := range map[string]string{"0.13.0\n": "0.13.0", "not one\n": "0.11.3"} {
 			files := pluginTools("qa")[target].files("hep-qa", "0.11.3", currentRepo)
 			files[file] = content
 
@@ -1009,24 +1051,24 @@ func TestPluginVersionFile(t *testing.T) {
 	claude[".claude/plugins/installed_plugins.json"] = `{"plugins":{"hep-qa@hepos":[{"scope":"project"},` +
 		`{"scope":"user","version":"0123456789ab","installPath":"$HOME/cache"}]}}`
 
-	claude["cache/version"] = "0.12.1\n"
-	if got := pluginFor(t, nil, pluginHome(t, claude), "qa", "claude-code").Status(); got.Version != "0.12.1" {
+	claude["cache/version"] = "0.13.0\n"
+	if got := pluginFor(t, nil, pluginHome(t, claude), "qa", "claude-code").Status(); got.Version != "0.13.0" {
 		t.Errorf("Claude Code: %+v", got)
 	}
 
 	// Prod's Pi package is the whole repository.
 	pi := pluginTools("prod")["pi"].files("hep", "0.11.3", currentRepo)
-	pi[piClone+"/pi/hep/version"], pi[piClone+"/pi/hep-qa/version"] = "0.12.1\n", "0.12.9\n"
+	pi[piClone+"/pi/hep/version"], pi[piClone+"/pi/hep-qa/version"] = "0.13.0\n", "0.13.9\n"
 
-	if got := pluginFor(t, nil, pluginHome(t, pi), "prod", "pi").Status(); got.Version != "0.12.1" {
+	if got := pluginFor(t, nil, pluginHome(t, pi), "prod", "pi").Status(); got.Version != "0.13.0" {
 		t.Errorf("Pi: %+v", got)
 	}
 
 	// OpenCode keeps the copies from before.
-	opencode := pluginTools("prod")["opencode"].files("hep", "0.12.1", currentRepo)
+	opencode := pluginTools("prod")["opencode"].files("hep", "0.13.0", currentRepo)
 	opencode[openCodeCopy("hep", "998232961992")+"package.json"] = manifest("0.11.3", currentRepo)
 
-	if got := pluginFor(t, nil, pluginHome(t, opencode), "prod", "opencode").Status(); got.Version != "0.12.1" {
+	if got := pluginFor(t, nil, pluginHome(t, opencode), "prod", "opencode").Status(); got.Version != "0.13.0" {
 		t.Errorf("OpenCode: %+v", got)
 	}
 }
@@ -1055,7 +1097,7 @@ func TestPluginUpdateIsChecked(t *testing.T) {
 			}
 		}
 
-		writeHome(t, home, openCodeCopy("hep", "1798232961993")+"package.json", manifest("0.12.1", currentRepo))
+		writeHome(t, home, openCodeCopy("hep", "1798232961993")+"package.json", manifest("0.13.0", currentRepo))
 
 		return nil
 	}); err != nil || tries != 2 {
@@ -1114,7 +1156,7 @@ func TestPluginEndsAtTheNewest(t *testing.T) {
 		".copilot/settings.json": tool.files("hep", "", currentRepo)[".copilot/settings.json"],
 	})
 	plugin := pluginFor(t, nil, home, "prod", "copilot")
-	plugin.Want("v0.13.0", true)
+	plugin.Want("v0.14.0", true)
 
 	put := func(version string) {
 		for path, content := range tool.files("hep", version, currentRepo) {
@@ -1126,12 +1168,12 @@ func TestPluginEndsAtTheNewest(t *testing.T) {
 
 	if err := plugin.Install(t.Context(), func(c gateway.PluginCommand) error {
 		if ran = append(ran, c); c.Args[2] == "install" {
-			put("0.12.1")
+			put("0.13.0")
 
 			return nil
 		}
 
-		put("0.13.0")
+		put("0.14.0")
 
 		return errors.New("exit status 1")
 	}); err != nil || !plugin.Status().Current {
@@ -1140,7 +1182,7 @@ func TestPluginEndsAtTheNewest(t *testing.T) {
 
 	equalLines(t, "commands", ran, []string{"copilot plugin install hep@hepos", "copilot plugin update hep@hepos"})
 
-	put("0.12.1")
+	put("0.13.0")
 
 	if err := plugin.Install(
 		t.Context(),
@@ -1148,7 +1190,7 @@ func TestPluginEndsAtTheNewest(t *testing.T) {
 	); exit.CodeOf(
 		err,
 	) != exit.Failure ||
-		!strings.Contains(err.Error(), "still has 0.12.1, and 0.13.0 is out") {
+		!strings.Contains(err.Error(), "still has 0.13.0, and 0.14.0 is out") {
 		t.Errorf("unchanged: %v", err)
 	}
 }
@@ -1232,6 +1274,7 @@ func TestPluginPinned(t *testing.T) {
 		"Copilot CLI": {
 			replace("copilot", `"repo":"`+currentRepo+`"`, `"repo":"`+currentRepo+`","ref":"`+pin+`"`), "prod", "copilot", pin,
 		},
+		"Grok Build": {replace("grok", `"commit"`, `"git_ref":"`+pin+`","commit"`), "prod", "grok", pin},
 	} {
 		plugin := pluginFor(t, nil, pluginHome(t, c.files), c.env, c.target)
 
@@ -1253,5 +1296,50 @@ func TestPluginPinned(t *testing.T) {
 	// It is not the other environment's either.
 	if got := pluginFor(t, nil, pluginHome(t, pi(pin, "@hepos/hep-pi")), "qa", "pi").Status(); got.Installed {
 		t.Errorf("QA: %+v", got)
+	}
+}
+
+// Catches hep taking Claude Code's plugin, or the repository itself, for the
+// one of Grok Build, and commands that reach the marketplace Grok shares with
+// Claude Code: removing it there breaks the plugin in Claude Code.
+func TestPluginOfGrok(t *testing.T) {
+	t.Parallel()
+
+	const (
+		install = "grok plugin install " + currentRepo + "#grok/hep --trust"
+		remove  = "grok plugin uninstall hep --confirm"
+	)
+
+	market := func(subdir string) string {
+		return `{"kind":{"type":"Local","source_path":"/h/.grok/marketplace-cache/df25/` + subdir + `"},` +
+			`"plugins":{"hep":{"version":"0.13.0"}},"marketplace":{"source_url_or_path":"https://github.com/` + currentRepo +
+			`.git","source_display_name":"hepos","plugin_subdir":"` + subdir + `"}}`
+	}
+	address := "https://github.com/" + currentRepo
+
+	for name, c := range map[string]struct {
+		files           map[string]string
+		install, remove []string
+	}{
+		"the marketplace's": {grokRegistry(market("grok/hep")), nil, []string{remove}},
+		"the repository":    {grokRegistry(grokRecord("hep", "0.13.0", address, "")), nil, []string{remove}},
+		"Claude Code's":     {grokRegistry(market("plugins/hep")), []string{remove, install}, []string{remove}},
+		"Copilot CLI's":     {grokRegistry(grokRecord("hep", "0.13.0", address, "copilot/hep")), []string{remove, install}, []string{remove}},
+		"twice":             {grokRegistry(market("grok/hep"), grokRecord("hep", "0.13.0", address, "grok/hep")), nil, []string{remove, remove}},
+		"none, but disabled": {
+			map[string]string{".grok/config.toml": "[plugins]\ndisabled = [\"hep\"]\n"},
+			[]string{install, "grok plugin enable hep"},
+			nil,
+		},
+	} {
+		plugin := pluginFor(t, nil, pluginHome(t, c.files), "prod", "grok")
+		equalLines(t, name+" install", plugin.InstallCommands(), c.install)
+		equalLines(t, name+" remove", plugin.RemoveCommands(true), c.remove)
+
+		for _, line := range slices.Concat(lines(plugin.InstallCommands()), lines(plugin.RemoveCommands(true))) {
+			if strings.Contains(line, "marketplace") {
+				t.Errorf("%s: %s", name, line)
+			}
+		}
 	}
 }

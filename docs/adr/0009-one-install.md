@@ -38,6 +38,8 @@ the tool itself, so hep's own stdio server and its copies of those skills were s
 6. **Only a person widens permissions.** Claude Code gets the rules to read Brain without asking after a yes in a terminal.
    No flag of `hep install` turns them on. The hepos panel has a narrow hidden command, `hep brain reads allow|ask`. An
    `ask` is remembered in `choices.json`, so `hep install` does not offer the rules again until `allow`.
+   The one-hour prompt cache is offered the same way, and only while the person's own Claude plan pays: it changes what
+   that plan is used for. The setting is the person's once they change it, so it needs no remembered choice.
 
 7. **Installs are recorded apart, as before.** The plugin hep installed is a record of its own
    (`plugin/<env>/<target>`), without files; an earlier hep recorded Claude Code's with its Gateway install. It is recorded

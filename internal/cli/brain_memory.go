@@ -119,11 +119,15 @@ func (r *brainRun) postMemory(cmd *cobra.Command, name string, body []byte) ([]b
 
 	result, err := r.jsonExchange(cmd.Context(), http.MethodPost, "/v1/"+name, body)
 	if problem, ok := errors.AsType[*brainclient.Problem](err); ok {
+		if refused := dreamReviewRefusal(name, problem, body); refused != nil {
+			return nil, refused
+		}
+
 		switch {
 		case problem.Status == http.StatusConflict && problem.Code == "stale_comparison" && name == "capture":
 			return nil, errBrainComparison
 		case problem.Code == "invalid_evidence" || problem.Code == "evidence_required":
-			return nil, errBrainEvidence(problem)
+			return nil, brainRefusalWhy(errBrainEvidence(problem), problem, body)
 		case problem.Code == "rejected":
 			// A proposal's rejection names the rejected proposal; a capture's,
 			// the entry.
@@ -146,8 +150,8 @@ func (r *brainRun) postMemory(cmd *cobra.Command, name string, body []byte) ([]b
 			return nil, errBrainCaptureFields
 		case problem.Status == http.StatusBadRequest ||
 			(problem.Status == http.StatusUnprocessableEntity && problem.Code != "idempotency_key_reused"):
-			return nil, exit.New(exit.Usage, "Brain refused the "+name+" request; check the request fields"+
-				brainNamedFields(problem))
+			return nil, brainRefusalWhy(exit.New(exit.Usage, "Brain refused the "+name+" request, and nothing "+
+				"was saved"), problem, body)
 		}
 	}
 

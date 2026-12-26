@@ -34,8 +34,8 @@ type copilotSupports struct {
 	ReasoningEffort []string `json:"reasoning_effort"`
 }
 
-// copilotEfforts are the reasoning levels Copilot CLI knows.
-var copilotEfforts = []string{"none", "minimal", "low", "medium", "high", "xhigh", "max"}
+// effortLevels are the reasoning levels that Copilot CLI and Grok Build know.
+var effortLevels = []string{"none", "minimal", "low", "medium", "high", "xhigh", "max"}
 
 // copilotDir is Copilot CLI's configuration directory: $COPILOT_HOME, else
 // ~/.copilot.
@@ -152,7 +152,7 @@ func newCopilotModel(profile Profile, model Model) copilotModel {
 		var efforts []string
 
 		for _, level := range model.ReasoningLevels {
-			if slices.Contains(copilotEfforts, level) {
+			if slices.Contains(effortLevels, level) {
 				efforts = append(efforts, level)
 			}
 		}

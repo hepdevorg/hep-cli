@@ -55,6 +55,7 @@ file:
 - Claude Code and [Copilot CLI](setup.md#github-copilot-cli) get the same settings as in key mode; their
   helper `hep gateway token` prints a short-lived access token from hep's sign-in, refreshed when 11
   minutes or less remain (the 10 minutes Claude Code and Codex keep it, plus one).
+- hepos models are not in [Grok Build](setup.md#grok-build) yet: it keeps its own, and hep hands it no credential.
 
 Installing Claude Code or Copilot CLI (or Codex before 0.166) without hep's sign-in runs `hep login` in a
 terminal, and otherwise installs and says to run it (see [hep login](account.md#hep-login)).
@@ -64,8 +65,10 @@ issuer and removes it with `pi auth logout <provider>` (a revoke the issuer does
 keeps Pi installed, to retry); removes every stored OpenCode account of the integration with
 `opencode auth logout` while the plugin is still installed (the plugin ends each sign-in at hepos
 too, unless hepos cannot be reached then; end it in the account console if so); and names what is left:
-`/logout hep-qa-infra` inside omp (`omp --profile <name>` for a named profile), and Codex's own store,
-which Codex has no command to clear.
+a sign-in inside omp, with `omp auth-broker logout hep-qa-infra` (`omp --profile <name> auth-broker …` for a named
+profile), which works after hep's extension is gone, as omp's own `/logout` does not; and one Codex may keep in
+`$CODEX_HOME/secrets`, which Codex has no command to clear. Where hep cannot tell whether
+there is a sign-in, as in omp when it has not run since the install, it says "may still be signed in".
 Re-installing in the other `--auth` mode removes the first mode's values.
 
 ### Refresh the models
@@ -124,6 +127,50 @@ Chat Completions. hep fixes each model's wire from the listing at install time (
 `modelOverrides`, needed until the gateway lists endpoint types for slugs, hepg#333); re-run
 `hep install` after the workspace's models change. Minimum versions: omp 19,
 Claude Code 2.1.257, Codex 0.164, OpenCode 2.1, Pi 1.5.2.
+
+### Prompt cache in omp and Pi
+
+Claude keeps a conversation in its prompt cache for 5 minutes. After a longer pause all of it is written again, at the
+highest input price. So in omp and Pi, hep's extension asks for **one hour from the first request after a pause** of
+more than 6 minutes, and for the rest of that session, also when you resume it later. A session without pauses
+stays at 5 minutes, because an hour costs more to write.
+
+- It applies to Claude models that only Anthropic itself serves, whoever pays. A model that OpenRouter, Vercel or a
+  custom provider serves, or may serve under the same name, stays at 5 minutes. To be sure of Anthropic, choose
+  Anthropic Coding or a model whose ID starts with `anthropic/`, when your workspace offers them.
+- An omp agent with less than 100,000 tokens of context stays at 5 minutes.
+- **Your own setting always wins**: `providers.cacheRetention` and `task.agentCacheRetentionOverrides` in omp,
+  `PI_CACHE_RETENTION` in both. `short` keeps 5 minutes; `long` asks for an hour from the start.
+- For Claude Code see [One-hour cache](setup.md#one-hour-cache).
+
+### What omp tells hepos about its agents
+
+Some models, such as Anthropic Coding, can choose a model for each agent. For those, and only when hepos asks for it,
+omp says in each request what the request serves, in the field `harness_context`. hepos removes the field before the
+request goes to the provider. It grants nothing.
+
+| In `harness_context` | Value |
+| --- | --- |
+| `request_class` | `main` for your conversation, `subagent` for an agent |
+| `session_id` | your conversation, in its agents' requests too |
+| `agent_id` | the agent, the same for its whole life |
+| `agent_type` | `task`, `reviewer` or `security-reviewer`; `custom` for any other, `scout` too |
+| `agent_start` | `true` until the agent has its first answer |
+
+The IDs are omp's own session IDs. Names you or a model gave an agent are never sent. Other requests have no such field,
+and hepos serves them as it serves your conversation: titles, summaries, advisors, and agents in a session without a file
+(`--no-session`).
+
+**Your agents follow the default model, not always the one you chose for a session.** After `/model` for one session, the
+bundled `scout` and `reviewer` still use the default model. To move all bundled agents, set the model as `default` in
+`/model`'s Roles view, or in `config.yml`:
+
+```yaml
+modelRoles:
+  default: hep-qa/hep/virtual/anthropic-coding # your provider's name, then the model
+```
+
+An agent file with its own `model:` keeps that model. `task.agentModelOverrides` changes it without editing the file.
 
 ## Provider credentials (BYOK)
 

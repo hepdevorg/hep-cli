@@ -66,6 +66,7 @@ type overviewReport struct {
 	Brain     overviewBrain      `json:"brain"`
 	Todo      overviewTodo       `json:"todo"`
 	Registry  overviewRegistry   `json:"registry"`
+	MCP       overviewMCP        `json:"mcp"`
 	// noWorkspace is a sign-in without a workspace, which no product serves.
 	noWorkspace bool
 }
@@ -86,7 +87,9 @@ type overviewSpending struct {
 	Budgets       []overviewBudget `json:"budgets,omitzero"`
 	// Usage is the Gateway's own answer, checked, with its model names cleaned.
 	Usage *gateway.Usage `json:"usage,omitempty"`
-	URL   string         `json:"url,omitempty"`
+	// Limits are what is left on every limit that can stop the person.
+	Limits []usageSource `json:"limits,omitzero"`
+	URL    string        `json:"url,omitempty"`
 	// month is what Month and Unpriced say, and today what Today and
 	// TodayUnpriced do, when the section was read; for the text.
 	month, today *gateway.SpendingAmount
@@ -154,14 +157,26 @@ type overviewRegistry struct {
 	URL  string `json:"url,omitempty"`
 }
 
+// overviewMCP counts the MCP servers the workspace offers that work for the
+// person, and those that wait for them.
+type overviewMCP struct {
+	State     string `json:"state"`
+	Connected *int   `json:"connected,omitempty"`
+	NeedsYou  *int   `json:"needs_you,omitempty"`
+	// More is whether there may be more of either.
+	More *bool  `json:"more,omitempty"`
+	URL  string `json:"url,omitempty"`
+}
+
 func overviewCommand(env *Env) *cobra.Command {
 	var envName, project string
 
 	command := &cobra.Command{
 		Use:   "overview",
-		Short: "Show your spending, waiting approvals, Brain, Todo decisions and Registry at a glance",
+		Short: "Show your spending, waiting approvals, Brain, Todo decisions, Registry and MCP at a glance",
 		Long: "Show your own hepos Gateway spending, the approvals waiting for you, Brain, the open Todo " +
-			"decisions of your workspace, and how many skills and subagents it approved. hep reads them at the same time and gives each 4 seconds; one that is " +
+			"decisions of your workspace, how many skills and subagents it approved, and which MCP servers wait " +
+			"for you. hep reads them at the same time and gives each 4 seconds; one that is " +
 			"slow, signed out or missing says so and does not hold back the others. It changes nothing and never " +
 			"starts a sign-in. It uses hep's sign-in (`hep login`) only, never a scoped key. " +
 			"--project defaults to the project of the checkout's .brain.yaml.",
@@ -234,8 +249,8 @@ func runOverview(ctx context.Context, env *Env, cmd *cobra.Command, envName, pro
 }
 
 func (r *overviewReport) setState(state string) {
-	r.Spending.State, r.Approvals.State, r.Brain.State, r.Todo.State, r.Registry.State =
-		state, state, state, state, state
+	r.Spending.State, r.Approvals.State, r.Brain.State, r.Todo.State, r.Registry.State, r.MCP.State =
+		state, state, state, state, state, state
 }
 
 func (r *overviewReport) setLinks(profile gateway.Profile, workspace string) {
@@ -249,6 +264,7 @@ func (r *overviewReport) setLinks(profile gateway.Profile, workspace string) {
 	r.Brain.URL = profile.BrainConsole + "/brain"
 	r.Todo.URL = profile.TodoConsole + "/inbox"
 	r.Registry.URL = profile.RegistryConsole + "/skills?state=approved"
+	r.MCP.URL = mcpConsolePage(profile, workspace)
 }
 
 // overviewSignIn is hep's stored sign-in as read.
@@ -261,6 +277,19 @@ type overviewSignIn struct {
 // when all have answered or the time is up. Nothing after that can hold the
 // report back; see settle for what gather still waits for.
 func (o *overviewRun) gather(ctx context.Context, cmd *cobra.Command, report *overviewReport) error {
+	return gatherSections(ctx, o, report, report.setState, func() error {
+		report.setSession(o)
+
+		return o.env.printOverview(cmd, report)
+	}, o.spending, o.approvals, o.brain, o.todo, o.registry, o.mcp)
+}
+
+// gatherSections is gather for any report: without a sign-in, fail gets every
+// section's state; finish prints it.
+func gatherSections[R any](
+	ctx context.Context, o *overviewRun, report *R, fail func(state string), finish func() error,
+	sections ...func(context.Context) func(*R),
+) error {
 	limit := overviewLimit
 	if hooks := o.env.Overview; hooks != nil && hooks.Limit > 0 {
 		limit = hooks.Limit
@@ -275,10 +304,7 @@ func (o *overviewRun) gather(ctx context.Context, cmd *cobra.Command, report *ov
 	var readers sync.WaitGroup
 	defer settle(&readers, limit/8)
 
-	sections := [...]func(context.Context) func(*overviewReport){
-		o.spending, o.approvals, o.brain, o.todo, o.registry,
-	}
-	answers := make(chan func(*overviewReport), len(sections))
+	answers := make(chan func(*R), len(sections))
 	waiting := 0
 
 	// The OS credential store can take any time, for example while it asks the
@@ -294,7 +320,7 @@ func (o *overviewRun) gather(ctx context.Context, cmd *cobra.Command, report *ov
 	case signIn := <-signIns:
 		if signIn.err != nil {
 			// Without a sign-in there is nothing to ask any service.
-			report.setState(overviewState(signIn.err))
+			fail(overviewState(signIn.err))
 
 			break
 		}
@@ -325,30 +351,32 @@ func (o *overviewRun) gather(ctx context.Context, cmd *cobra.Command, report *ov
 		return err
 	}
 
-	report.setSession(o)
-
-	return o.env.printOverview(cmd, report)
+	return finish()
 }
 
-// setSession names the sign-in's workspace, unless the sign-in is gone, and
-// sets every section's link.
+// setSession names the sign-in's workspace and sets every section's link.
 func (r *overviewReport) setSession(o *overviewRun) {
-	if o.session == nil {
-		r.setLinks(o.profile, "")
-
-		return
+	id := ""
+	if o.session != nil {
+		id = o.session.Workspace
 	}
 
-	r.setLinks(o.profile, o.session.Workspace)
+	r.setLinks(o.profile, id)
+	r.Workspace, r.noWorkspace = o.workspace()
+}
 
-	if o.ended.Load() {
-		return
+// workspace is the sign-in's, nil when the sign-in is gone; none is a sign-in
+// without one.
+func (o *overviewRun) workspace() (workspace *overviewWorkspace, none bool) {
+	if o.session == nil || o.ended.Load() {
+		return nil, false
 	}
 
-	r.noWorkspace = o.session.Workspace == ""
-	if !r.noWorkspace {
-		r.Workspace = &overviewWorkspace{ID: o.session.Workspace, Name: overviewText(o.session.WorkspaceName)}
+	if o.session.Workspace == "" {
+		return nil, true
 	}
+
+	return &overviewWorkspace{ID: o.session.Workspace, Name: overviewText(o.session.WorkspaceName)}, false
 }
 
 // settle waits for readers to stop. One that is renewing the sign-in must
@@ -456,6 +484,10 @@ func overviewStatus(err error) int {
 		return refused.Status
 	}
 
+	if refused, ok := errors.AsType[*gateway.ServersRefused](err); ok {
+		return refused.Status
+	}
+
 	return 0
 }
 
@@ -507,6 +539,8 @@ func (o *overviewRun) spending(ctx context.Context) func(*overviewReport) {
 		for i := range read.Budgets {
 			out.Budgets[i] = overviewBudgetOf(&read.Budgets[i])
 		}
+
+		out.Limits = usageSources(read.Limits)
 
 		if out.Usage = read.Usage; out.Usage != nil {
 			for i := range out.Usage.Models {
@@ -843,8 +877,39 @@ func (o *overviewRun) registry(ctx context.Context) func(*overviewReport) {
 	return func(report *overviewReport) { report.Registry = out }
 }
 
+// mcp counts the servers the workspace offers, in one read.
+func (o *overviewRun) mcp(ctx context.Context) func(*overviewReport) {
+	out, err := overviewRead(ctx, o, gateway.AudienceHepm, func(token string) (overviewMCP, error) {
+		page, err := o.service.Servers(ctx, o.profile, o.session, token, gateway.ServerSearch{
+			Limit: mcpListMax, Workspace: true,
+		})
+		if err != nil {
+			return overviewMCP{}, err
+		}
+
+		connected, needsYou := 0, 0
+
+		for i := range page.Servers {
+			switch server := &page.Servers[i]; {
+			case server.State == mcpConnected:
+				connected++
+			case mcpNeedsYou(server):
+				needsYou++
+			}
+		}
+
+		return overviewMCP{Connected: &connected, NeedsYou: &needsYou, More: new(page.NextCursor != "")}, nil
+	})
+	out.State = overviewState(err)
+
+	return func(report *overviewReport) { report.MCP = out }
+}
+
 // overviewText makes a name or title somebody else wrote one short line.
-func overviewText(text string) string {
+func overviewText(text string) string { return clippedLine(text, overviewTitle) }
+
+// clippedLine makes text somebody else wrote one line of at most limit bytes.
+func clippedLine(text string, limit int) string {
 	text = strings.Map(func(r rune) rune {
 		switch {
 		case unicode.IsSpace(r):
@@ -856,5 +921,5 @@ func overviewText(text string) string {
 		}
 	}, text)
 
-	return strings.TrimSpace(gateway.Clean(text, overviewTitle))
+	return strings.TrimSpace(gateway.Clean(text, limit))
 }

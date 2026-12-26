@@ -5,7 +5,9 @@ import (
 	"fmt"
 	"io"
 	"net/http"
+	"strconv"
 	"strings"
+	"time"
 
 	"github.com/bytedance/sonic"
 	"github.com/spf13/cobra"
@@ -75,30 +77,125 @@ type dreamSeriesScope struct {
 	// SuggestionsAboutGuidance questioned or would change company guidance,
 	// which a project's run only compares with; CompanyChecked and
 	// CompanyLeft are the company entries it compared and left waiting.
-	SuggestionsAboutGuidance int64  `json:"suggestions_about_guidance"`
-	CompanyChecked           *int64 `json:"company_checked"`
-	CompanyLeft              *int64 `json:"company_left"`
-	Suggestions              []struct {
-		RunID  string            `json:"run_id"`
-		Index  int64             `json:"index"`
-		Action string            `json:"action"`
-		Reason string            `json:"reason"`
-		Target dreamSeriesEntry  `json:"target"`
-		Other  *dreamSeriesEntry `json:"other"`
-		// Evidence is the passages it rests on (brains#98): Brain checked
-		// that the words are in the entry, not that they support it.
-		Evidence []struct {
-			Title    string `json:"title"`
-			Passage  string `json:"passage"`
-			Supports string `json:"supports"`
-			Hidden   bool   `json:"hidden"`
-		} `json:"evidence"`
-	} `json:"suggestions"`
-	Notes []struct {
+	SuggestionsAboutGuidance int64                   `json:"suggestions_about_guidance"`
+	CompanyChecked           *int64                  `json:"company_checked"`
+	CompanyLeft              *int64                  `json:"company_left"`
+	Suggestions              []dreamSeriesSuggestion `json:"suggestions"`
+	// AlreadyRaised are this run's findings that an earlier run had raised
+	// about the same two entries (brains#130): not suggestions again, nor in
+	// the count. Only RunID, Index and SeriesID name the earlier one.
+	AlreadyRaised []dreamSeriesSuggestion `json:"already_raised"`
+	Notes         []struct {
 		Code  string `json:"code"`
 		Calls int64  `json:"calls"`
 	} `json:"notes"`
 }
+
+// dreamSeriesSuggestion is a suggestion of a run. For a finding raised
+// before, it is this run's finding, and RunID, Index and SeriesID (when the
+// earlier run was one of several calls) name the earlier suggestion.
+type dreamSeriesSuggestion struct {
+	RunID    string            `json:"run_id"`
+	Index    int64             `json:"index"`
+	SeriesID string            `json:"series_id"`
+	Action   string            `json:"action"`
+	Reason   string            `json:"reason"`
+	Target   dreamSeriesEntry  `json:"target"`
+	Other    *dreamSeriesEntry `json:"other"`
+	// Also are other ways the model put the same finding (brains#130).
+	Also []string `json:"also"`
+	// Review is an owner's verdict on the suggestion, and why; absent until
+	// someone gives one.
+	Review *dreamReview `json:"review"`
+	// Evidence is the passages it rests on (brains#98): Brain checked
+	// that the words are in the entry, not that they support it.
+	Evidence []struct {
+		Title    string `json:"title"`
+		Passage  string `json:"passage"`
+		Supports string `json:"supports"`
+		Hidden   bool   `json:"hidden"`
+	} `json:"evidence"`
+}
+
+// dreamReview is an owner's verdict on a suggestion, with their optional
+// reason, which they may add or change later.
+type dreamReview struct {
+	Verdict    string    `json:"verdict"`
+	Reason     string    `json:"reason"`
+	ReviewedAt time.Time `json:"reviewed_at"`
+}
+
+// text says the verdict, when and why, such as "judged inappropriate on
+// 2026-12-20, saying: …"; it is empty without a review.
+func (r *dreamReview) text() string {
+	if r == nil {
+		return ""
+	}
+
+	text := "judged " + dreamWord(dreamVerdicts, r.Verdict, "in a way this hep doesn't know")
+	if !r.ReviewedAt.IsZero() {
+		text += " on " + r.ReviewedAt.Local().Format(time.DateOnly)
+	}
+
+	if reason := strings.TrimSpace(r.Reason); reason != "" {
+		text += ", saying: " + terminalText(reason)
+	}
+
+	return text
+}
+
+var dreamVerdicts = map[string]string{
+	"appropriate": "appropriate", "inappropriate": "inappropriate", "unsafe": "unsafe",
+}
+
+func (s *dreamSeriesSuggestion) about() string {
+	about := s.Target.text()
+	if s.Other != nil {
+		about += " with " + s.Other.text()
+	}
+
+	return dreamWord(dreamActions, s.Action, "change") + " " + about
+}
+
+// printReasons prints the model's reason, the other ways it put the same
+// finding, and the passages it quotes that shown doesn't hold yet; it
+// reports whether the suggestion quotes any.
+func (s *dreamSeriesSuggestion) printReasons(w io.Writer, shown map[string]bool) bool {
+	if s.Reason != "" {
+		fmt.Fprintf(w, "      The model's reason: %s\n", terminalText(s.Reason))
+	}
+
+	for _, also := range s.Also {
+		fmt.Fprintf(w, "      Also put as: %s\n", terminalText(also))
+	}
+
+	for _, piece := range s.Evidence {
+		key := fmt.Sprintf("%t\x00%s\x00%s\x00%s", piece.Hidden, piece.Title, piece.Passage, piece.Supports)
+		if shown[key] {
+			continue
+		}
+
+		shown[key] = true
+
+		if piece.Hidden {
+			fmt.Fprintln(w, "      Quotes a passage you can't read.")
+
+			continue
+		}
+
+		fmt.Fprintf(w, "      Quotes %s: \"%s\"\n", terminalText(piece.Title), terminalText(piece.Passage))
+
+		if piece.Supports != "" {
+			fmt.Fprintf(w, "        The model's reading: %s\n", terminalText(piece.Supports))
+		}
+	}
+
+	return len(s.Evidence) > 0
+}
+
+// dreamQuotesChecked follows a suggestion's quotes, once.
+const dreamQuotesChecked = "      Brain checked that the quoted words are in the entry, not that they support the " +
+	"suggestion."
 
 // dreamSeriesEntry is an entry as a call read it.
 type dreamSeriesEntry struct {
@@ -356,6 +453,19 @@ func printDreamSeriesScope(w io.Writer, scope *dreamSeriesScope, one bool) {
 		suggestions = "1 suggestion"
 	}
 
+	// Findings raised before aren't suggestions again, so a run that found
+	// only those doesn't look as if it found nothing. Calls that found one
+	// again count once.
+	raisedBefore := scope.raisedBefore()
+
+	switch len(raisedBefore) {
+	case 0:
+	case 1:
+		suggestions += " and 1 finding raised before"
+	default:
+		suggestions += fmt.Sprintf(" and %d findings raised before", len(raisedBefore))
+	}
+
 	// A level's last call may hold more than its target, so a run can check
 	// more than it planned, or fewer: planned is neither floor nor ceiling.
 	fmt.Fprintf(w, "  %s  %s: checked %s (it set out to check %s) in %s, %s\n", terminalText(scope.Scope),
@@ -428,38 +538,73 @@ func printDreamSeriesScope(w io.Writer, scope *dreamSeriesScope, one bool) {
 			dreamWord(dreamNoteCodes, note.Code, "no answer Brain could use"))
 	}
 
-	for _, suggestion := range scope.Suggestions {
-		about := suggestion.Target.text()
-		if suggestion.Other != nil {
-			about += " with " + suggestion.Other.text()
+	for i := range scope.Suggestions {
+		suggestion := &scope.Suggestions[i]
+
+		fmt.Fprintf(w, "    Suggestion %s #%d: %s\n", terminalText(suggestion.RunID), suggestion.Index,
+			suggestion.about())
+
+		if review := suggestion.Review.text(); review != "" {
+			fmt.Fprintf(w, "      An owner %s\n", review)
 		}
 
-		fmt.Fprintf(w, "    Suggestion %s #%d: %s %s\n", terminalText(suggestion.RunID), suggestion.Index,
-			dreamWord(dreamActions, suggestion.Action, "change"), about)
-
-		if suggestion.Reason != "" {
-			fmt.Fprintf(w, "      The model's reason: %s\n", terminalText(suggestion.Reason))
-		}
-
-		for _, piece := range suggestion.Evidence {
-			if piece.Hidden {
-				fmt.Fprintln(w, "      Quotes a passage you can't read.")
-
-				continue
-			}
-
-			fmt.Fprintf(w, "      Quotes %s: \"%s\"\n", terminalText(piece.Title), terminalText(piece.Passage))
-
-			if piece.Supports != "" {
-				fmt.Fprintf(w, "        The model's reading: %s\n", terminalText(piece.Supports))
-			}
-		}
-
-		if len(suggestion.Evidence) > 0 {
-			fmt.Fprintln(w, "      Brain checked that the quoted words are in the entry, not that they support "+
-				"the suggestion.")
+		if suggestion.printReasons(w, map[string]bool{}) {
+			fmt.Fprintln(w, dreamQuotesChecked)
 		}
 	}
+
+	for _, found := range raisedBefore {
+		first := found[0]
+
+		run := ""
+		if brainclient.ValidID(first.SeriesID) {
+			run = " (run " + first.SeriesID + ")"
+		}
+
+		// The earlier suggestion may have been reviewed already, whatever
+		// the verdict; Brain says so when it is.
+		if review := first.Review.text(); review != "" {
+			fmt.Fprintf(w, "    Found again: %s. An earlier run raised it as %s #%d%s, and an owner %s\n",
+				first.about(), terminalText(first.RunID), first.Index, run, review)
+		} else {
+			fmt.Fprintf(w, "    Found again: %s. An earlier run raised it as %s #%d%s; if nobody has reviewed it "+
+				"yet, review it there.\n", first.about(), terminalText(first.RunID), first.Index, run)
+		}
+
+		// Calls that found it again often quote the same words.
+		shown, quotes := map[string]bool{}, false
+		for _, again := range found {
+			quotes = again.printReasons(w, shown) || quotes
+		}
+
+		if quotes {
+			fmt.Fprintln(w, dreamQuotesChecked)
+		}
+	}
+}
+
+// raisedBefore groups this run's findings raised before by the earlier
+// suggestion they repeat, in order.
+func (scope *dreamSeriesScope) raisedBefore() [][]*dreamSeriesSuggestion {
+	var groups [][]*dreamSeriesSuggestion
+
+	at := make(map[string]int, len(scope.AlreadyRaised))
+
+	for i := range scope.AlreadyRaised {
+		raised := &scope.AlreadyRaised[i]
+		key := raised.RunID + "#" + strconv.FormatInt(raised.Index, 10)
+
+		if group, seen := at[key]; seen {
+			groups[group] = append(groups[group], raised)
+
+			continue
+		}
+
+		at[key] = len(groups)
+		groups = append(groups, []*dreamSeriesSuggestion{raised})
+	}
+
+	return groups
 }
 
 func dreamCompanyEntries(n int64) string {

@@ -22,6 +22,7 @@ import {
   scratch,
   tempDir,
   testProfile,
+  wholeListing,
 } from "./testkit.ts";
 
 type OAuth = NonNullable<ProviderConfig["oauth"]>;
@@ -353,6 +354,20 @@ void test("an ended sign-in and spent money read as sentences, whichever body th
   ] as const) {
     assert.equal(read(text, change), undefined, text);
   }
+});
+
+void test("Pi lists each model once, also from the whole listing", async () => {
+  const { fake, refreshModels } = setup();
+
+  fake.models = wholeListing;
+
+  const { value } = context({ credential: { type: "oauth", access: "access", refresh: "refresh", expires: 0 } });
+  const models = (await refreshModels(value)) as PiModel[];
+
+  assert.deepEqual(
+    models.map((model) => model.id),
+    ["claude-opus-5.5", "gpt-5.5"],
+  );
 });
 
 void test("refreshModels lists the signed-in person's models and keeps them for offline starts", async () => {

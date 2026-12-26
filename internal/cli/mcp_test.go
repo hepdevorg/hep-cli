@@ -192,7 +192,7 @@ func TestHepmUninstallLogout(t *testing.T) {
 	before := f.snapshot()
 
 	_, stderr, code := f.run("", "uninstall", "--yes", "--harness", "omp", "--logout")
-	if code != int(exit.Usage) || !strings.Contains(stderr, "codex") {
+	if code != int(exit.Usage) || !strings.Contains(stderr, "Codex still uses; uninstall it too") {
 		t.Fatalf("uninstall --logout while codex uses the key = %d, %q", code, stderr)
 	}
 

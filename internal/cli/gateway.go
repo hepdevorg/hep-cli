@@ -39,9 +39,11 @@ type GatewayHooks struct {
 	Now      func() time.Time
 	Sleep    func(ctx context.Context, d time.Duration) error
 	Hostname func() (string, error)
-	// CodexChecks replaces codexCheckBudget, and PluginLimit pluginLimit.
+	// CodexChecks replaces codexCheckBudget, PluginLimit pluginLimit, and
+	// KeyLimit keyLimit.
 	CodexChecks time.Duration
 	PluginLimit time.Duration
+	KeyLimit    time.Duration
 }
 
 // maxKey bounds a key read from stdin or the prompt.
@@ -264,7 +266,11 @@ const (
 	codex    = "codex"
 )
 
-func (r *gatewayRun) credentialsDir() string { return filepath.Join(r.service.Dir, "credentials") }
+func (r *gatewayRun) credentialsDir() string { return credentialsDir(r.service) }
+
+func credentialsDir(service *gateway.Service) string {
+	return filepath.Join(service.Dir, "credentials")
+}
 
 // errOpenCodeOptIn refuses OpenCode without --opencode-key-file.
 var errOpenCodeOptIn = exit.New(exit.Usage, "OpenCode cannot run a key helper, so hep keeps its key in a "+
@@ -409,7 +415,8 @@ func (r *gatewayRun) printSummary(plans []gateway.HarnessPlan) {
 	}
 }
 
-// printKept names the backups an applied plan left in place.
+// printKept names the backups an applied plan left in place, and what else it
+// left.
 func (r *gatewayRun) printKept(plans []gateway.HarnessPlan) {
 	for _, plan := range plans {
 		for _, kept := range plan.Kept {
@@ -422,6 +429,10 @@ func (r *gatewayRun) printKept(plans []gateway.HarnessPlan) {
 
 			fmt.Fprintf(r.errOut(), "hep: kept the backup %s; %s was not restored byte for byte\n",
 				kept.Backup, kept.File)
+		}
+
+		for _, note := range plan.Notes {
+			fmt.Fprintln(r.errOut(), "hep: "+note)
 		}
 	}
 }
@@ -475,6 +486,21 @@ type statusReport struct {
 	OpenCodeKeyStale bool `json:"opencode_key_stale"`
 }
 
+// formerCommand takes out the models an earlier build of hep wrote in d, also
+// where hep does not install into this version, or the person changed one.
+func (r *gatewayRun) formerCommand(d gateway.Detected, drift []string) string {
+	command := r.setUpCommand(d.ID, "")
+	if installable(d, "") != nil {
+		command = "hep uninstall " + gateway.TargetArgs(d.ID, "") + " --env " + r.profile.Name
+	}
+
+	if len(drift) > 0 {
+		command += " --force"
+	}
+
+	return command
+}
+
 // collectStatus is the hepos Gateway's part of `hep status`.
 func (r *gatewayRun) collectStatus(ctx context.Context) (*statusReport, error) {
 	installs, err := r.service.Installed(gateway.ProductGateway, r.profile)
@@ -504,6 +530,12 @@ func (r *gatewayRun) collectStatus(ctx context.Context) (*statusReport, error) {
 
 		if d.Known {
 			entry.Version = d.Version.String()
+		}
+
+		if later := modelsLater(d.Harness); later != "" {
+			entry.Notes = []string{
+				later + "; `" + r.formerCommand(d, entry.Drift) + "` takes out those an earlier hep wrote",
+			}
 		}
 
 		for path := range install.Files {

@@ -704,14 +704,14 @@ func TestHepmUninstallLogoutSignsOut(t *testing.T) {
 
 	stdout := f.mustRun("", "uninstall", "--harness", "omp", "--yes", "--logout")
 	if f.session() == "" || f.issuer.revokes.Load() != 0 ||
-		!strings.Contains(stdout, "Kept hep's sign-in: Claude Code (hepos Gateway) still use it") {
+		!strings.Contains(stdout, "Kept hep's sign-in: Claude Code (hepos Gateway) still uses it") {
 		t.Fatalf("--logout of hepm with the Gateway on hep's sign-in = %q", stdout)
 	}
 
 	f.hadHepm("login", "omp")
 
 	stdout = f.mustRun("", "uninstall", "--harness", "claude-code", "--yes", "--logout")
-	if f.session() == "" || !strings.Contains(stdout, "Kept hep's sign-in: omp (hepos MCP Gateway) still use it") {
+	if f.session() == "" || !strings.Contains(stdout, "Kept hep's sign-in: omp (hepos MCP Gateway) still uses it") {
 		t.Fatalf("--logout of the Gateway with hepm on hep's sign-in = %q", stdout)
 	}
 

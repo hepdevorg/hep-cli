@@ -1,6 +1,7 @@
 package cli_test
 
 import (
+	"strconv"
 	"strings"
 	"testing"
 
@@ -363,5 +364,64 @@ func TestBrainDreamSendsTheModelOutputLimit(t *testing.T) {
 		!strings.Contains(loadString(&d.runBody), `"model_max_output_tokens":4096`) {
 		t.Fatalf("older estimate = %d, %d estimates, run %s: %s", code, d.estimates.Load(),
 			loadString(&d.runBody), stderr)
+	}
+}
+
+// brains#130: one suggestion carries the other ways the model put the same
+// finding. A run read whole names this run's findings an earlier run raised:
+// they aren't suggestions again, so it doesn't look as if it found nothing,
+// and calls that found one again count once.
+func TestBrainDreamSeriesSaysWhatWasFoundAgain(t *testing.T) {
+	t.Parallel()
+
+	found := func(runID string, index int, series, reason string) string {
+		withSeries := ""
+		if series != "" {
+			withSeries = `"series_id":"` + series + `",`
+		}
+
+		return `{"run_id":"` + runID + `","index":` + strconv.Itoa(index) + `,` + withSeries +
+			`"action":"finding","reason":"` + reason + `","target":{"item_id":"` + dreamRunID + `","title":"Retries",` +
+			`"readable":true,"revision_checked":1,"changed_since":false,"context":false},"other":{"item_id":"` +
+			dreamRunID2 + `","title":"Backoff","readable":true,"revision_checked":1,"changed_since":false,` +
+			`"context":false},"evidence":[{"title":"Retries","passage":"three tries","supports":"x"}]}`
+	}
+
+	item := dreamSeriesItem("complete", "", false)
+	item = strings.Replace(item, `"action":"merge","reason":"same",`,
+		`"action":"merge","reason":"same","also":["one says three tries\u001b[31m","the other says five"],`, 1)
+	item = strings.Replace(item, `"notes":[`, `"already_raised":[`+
+		found(
+			dreamRunID,
+			2,
+			dreamSeriesID,
+			"three or five",
+		)+","+found(dreamRunID, 2, dreamSeriesID, "again, three")+","+
+		found(dreamRunID2, 0, "", "older")+`],"notes":[`, 1)
+
+	d := newLevelFixture(t)
+	setString(&d.series, `{"series":[`+item+`]}`)
+
+	out, _, code := d.run("", "brain", "dream-series", dreamSeriesID)
+	for _, want := range []string{
+		"1 suggestion and 2 findings raised before",
+		"      The model's reason: same\n      Also put as: one says three tries\\x1b[31m\n" +
+			"      Also put as: the other says five\n",
+		"    Found again: finding on Retries with Backoff. An earlier run raised it as " + dreamRunID + " #2 (run " +
+			dreamSeriesID + "); if nobody has reviewed it yet, review it there.\n" +
+			"      The model's reason: three or five\n",
+		"      The model's reason: again, three\n",
+		// A finding of a run without a series names no series.
+		"An earlier run raised it as " + dreamRunID2 + " #0; if nobody",
+	} {
+		if code != 0 || !strings.Contains(out, want) {
+			t.Errorf("series lacks %q (%d):\n%s", want, code, out)
+		}
+	}
+
+	// Repeats quoting the same words show them once, with one note on what Brain checked.
+	if strings.Count(out, "Found again:") != 2 || strings.Count(out, "Quotes Retries: \"three tries\"") != 2 ||
+		strings.Count(out, "Brain checked that the quoted words") != 2 || strings.Contains(out, "\x1b") {
+		t.Errorf("found again twice, quotes once per block, escaped:\n%q", out)
 	}
 }

@@ -51,6 +51,16 @@ type Problem struct {
 	Fields []string `json:"-"`
 	// Rejected is the decision a `rejected` refusal names, unvalidated.
 	Rejected *Rejection `json:"-"`
+	// Detail and Reasons are Brain's words on why, as it sent them: untrusted
+	// text for a caller to make safe before showing it, never in Error.
+	Detail  string          `json:"-"`
+	Reasons []ProblemReason `json:"-"`
+}
+
+// ProblemReason is a field a refusal names and Brain's words on it, as sent.
+type ProblemReason struct {
+	Field   string
+	Message string
 }
 
 // Rejection is a person's decision to turn an entry down, as Brain sent it.
@@ -366,19 +376,25 @@ func (c *Client) exchange(
 
 			// Read apart, so an unexpected shape loses the entries, not the code.
 			var named struct {
+				Detail   string         `json:"detail"`
 				Changes  []ProblemEntry `json:"changes"`
 				Files    []TakenFile    `json:"files"`
 				Problems []struct {
-					Field string `json:"field"`
+					Field   string `json:"field"`
+					Message string `json:"message"`
 				} `json:"problems"`
 				Rejected *Rejection `json:"rejected"`
 			}
 
 			decoded := sonic.Unmarshal(data, &named) == nil
+			problem.Detail = named.Detail
 
-			// Any refusal may name the fields it is about; hep keeps their
-			// names, never Brain's words.
+			// Any refusal may name the fields it is about.
 			for _, refused := range named.Problems {
+				if len(problem.Reasons) < maxProblemFields && problemField.MatchString(refused.Field) {
+					problem.Reasons = append(problem.Reasons, ProblemReason{refused.Field, refused.Message})
+				}
+
 				if len(problem.Fields) < maxProblemFields && problemField.MatchString(refused.Field) &&
 					!slices.Contains(problem.Fields, refused.Field) {
 					problem.Fields = append(problem.Fields, refused.Field)

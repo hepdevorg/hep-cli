@@ -176,6 +176,14 @@ again, and may cite the same references; one that only adds tags, citations or
 links needs none. A refusal for missing evidence names the field (exit 2), and
 nothing is saved.
 
+When Brain refuses a capture, proposal or other report (exit 2), hep shows what
+Brain says about it and each field it names, such as `evidence[2].ref: looks
+like a phone number`; `--json` has them as `reason` and `fields`. Brain's words
+are made safe for the terminal and cut short. Brain builds its words on unsafe
+content from fixed text; any other words that may repeat something you sent,
+such as a quoted piece or a word with a digit or an @ found in your request, are
+left out, so the refused value isn't printed.
+
 To correct an entry that waits, capture it at the same path with `revision_of`
 (its ID) and `expected_revision` (the revision `hep brain show` gave you); Brain
 refuses if it changed since. `hep brain capture --help` lists every evidence
@@ -502,9 +510,21 @@ Owners or admins can pipe `scope` and a stable `operation_id` UUID to
 `hep brain dream-run --stdin` to run on the scope's workspace model, paid by
 workspace credits. Check `queued`; queuing is not completion.
 For owner review, pipe `scope`, `run_id`, zero-based `suggestion`, `verdict`
-(`appropriate`, `inappropriate` or `unsafe`) and optional `rehearsed` to
-`hep brain dream-review --stdin`. Only report a rehearsal after actually
-verifying the revert.
+(`appropriate`, `inappropriate` or `unsafe`), optional `rehearsed` and an
+optional `reason` to `hep brain dream-review --stdin`. Only report a rehearsal
+after actually verifying the revert. The reason says why, for example why a
+suggestion is wrong, in at most 500 characters. To add, change or clear it later
+without touching the verdict, pipe `scope`, `run_id`, `suggestion` and `reason`
+(empty clears it) to `hep brain dream-review-reason --stdin`; only the owner
+who gave the verdict can. Everybody who can read the suggestion sees the
+reason, which may be the whole company, and Brain refuses only credentials and
+embedded instructions in it: leave out people's names and other personal
+details. `hep brain dream-series` shows each verdict with its reason, and
+`dream-history` has them as `review`. A suggestion that already has your verdict
+takes no second one, with or without a reason: add the reason with
+`hep brain dream-review-reason --stdin`. A Brain that doesn't take
+reasons yet refuses the verdict with one, and hep says so: nothing is saved,
+not even the verdict.
 
 ### What waits and what a run would check
 
@@ -572,7 +592,11 @@ with the project (and why) and those that still wait, entries added while it
 ran, calls that published nothing, suggestions Brain didn't keep (because they
 quoted nothing their entries say, or questioned company guidance, which a
 project's run only compares with), and its suggestions with the passages each
-quotes. Suggestions are model output, not evidence: Brain checked that the
+quotes and the other ways the model put the same finding. Findings of the run
+that an earlier run already raised about the same two entries aren't
+suggestions again: hep lists them as found again, naming the earlier suggestion
+to review if nobody has yet.
+Suggestions are model output, not evidence: Brain checked that the
 quoted words are in the entry, not that they support the suggestion. In a run
 over several scopes, each scope says why it ended when it ended before the
 others, such as its starter no longer being able to read it, or a model that
@@ -840,7 +864,7 @@ Only these are accepted (`{scope}` is written like `teams/payments`, `{id}` is a
   `items/{id}/backlinks`, `categories`, `scopes`
 - `POST`: `context:assemble`, `search`, `related`, `compare`, `capture`, `attest`, `challenge`,
   `findings`, `resolve-objection`, `activity`, `revert-preview`, `imports`, `render`,
-  `dream-policy`, `dream-history`, `dream-review`, `dream-run`, `scopes`,
+  `dream-policy`, `dream-history`, `dream-review`, `dream-review-reason`, `dream-run`, `scopes`,
   `proposals/{id}:comment`, `proposals/{id}:withdraw` (no body), `scopes/{scope}/links`,
   `scopes/{scope}/grants`
 - `PUT`: `scopes/{scope}/members/{id}`

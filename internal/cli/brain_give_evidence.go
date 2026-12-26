@@ -90,7 +90,7 @@ func (c *brainCommands) giveEvidence() *cobra.Command {
 
 			res, err := run.jsonExchange(cmd.Context(), http.MethodPost, "/v1/evidence", body)
 			if err != nil {
-				return giveEvidenceRefusal(err, run.profile.Name)
+				return giveEvidenceRefusal(err, run.profile.Name, body)
 			}
 
 			var answer struct {
@@ -130,7 +130,7 @@ func (c *brainCommands) giveEvidence() *cobra.Command {
 var errBrainEvidenceUnknown = exit.New(exit.Failure, "hep couldn't tell whether Brain recorded the evidence. "+
 	"Give it again: Brain refuses pieces the entry already has, so nothing is recorded twice")
 
-func giveEvidenceRefusal(err error, env string) error {
+func giveEvidenceRefusal(err error, env string, sent []byte) error {
 	problem, ok := errors.AsType[*brainclient.Problem](err)
 
 	switch {
@@ -150,8 +150,8 @@ func giveEvidenceRefusal(err error, env string) error {
 		return exit.New(exit.Blocked, "hepos Brain is stopped, and nothing was saved; give the evidence once it "+
 			"runs again")
 	case problem.Code == "quarantined":
-		return exit.New(exit.Usage, "Brain found something unsafe in the evidence, harness or model, and nothing "+
-			"was saved; remove it and give the evidence again")
+		return brainRefusalWhy(exit.New(exit.Usage, "Brain found something unsafe in the evidence, harness or "+
+			"model, and nothing was saved; remove it and give the evidence again"), problem, sent)
 	case problem.Code == "invalid_transition":
 		// brains#103: for one text of an entry, one person gives at most 16
 		// pieces, and all together at most 32.
@@ -160,8 +160,8 @@ func giveEvidenceRefusal(err error, env string) error {
 	case problem.Code == "invalid_evidence":
 		refused := errBrainEvidence(problem)
 
-		return exit.New(exit.CodeOf(refused), refused.Error()+" If you're giving it again after a lost answer, "+
-			"the entry may already have that piece.")
+		return brainRefusalWhy(exit.New(exit.CodeOf(refused), refused.Error()+" If you're giving it again after a "+
+			"lost answer, the entry may already have that piece."), problem, sent)
 	case problem.Code == "evidence_required":
 		return errBrainEvidence(problem)
 	case problem.Status == http.StatusBadRequest:

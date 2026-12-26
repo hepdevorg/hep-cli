@@ -6,6 +6,7 @@ import (
 	"encoding/hex"
 	"errors"
 	"fmt"
+	"path/filepath"
 	"slices"
 	"time"
 
@@ -810,6 +811,14 @@ func (s *Service) CurrentSession(profile Profile) (*Session, error) {
 	return session, err
 }
 
+// KeepsSignIn reports whether hep keeps a sign-in for profile, by its files alone:
+// the sign-in itself, or the marker of one in the OS credential store, which is not
+// asked and can take any time.
+func (s *Service) KeepsSignIn(profile Profile) bool {
+	return s.SessionDir != "" && (s.sessionCredentials().marked(profile.SessionName()) ||
+		credentialPathMayExist(filepath.Join(s.SessionDir, "credentials", profile.SessionName()+".secret")))
+}
+
 // NoSignIn reports whether err, from LoadSession, only means that nobody has
 // signed in: there is no OS credential store, and hep never kept a sign-in in
 // one.
@@ -1013,7 +1022,7 @@ func (s *Service) signOutLocked(
 
 // ErrPendingRevoke is a sign-out that left pending revocations the issuer
 // did not confirm; hep keeps them to try again.
-var ErrPendingRevoke = exit.New(exit.Failure, "the issuer did not confirm signing out earlier hep sign-ins; hep "+
+var ErrPendingRevoke = exit.New(exit.Failure, "hepos did not confirm signing out earlier sign-ins of hep; hep "+
 	"keeps them and tries again at the next `hep login` or `hep logout`")
 
 func pendingRevokeError(profile Profile, err error) error {
@@ -1027,7 +1036,7 @@ func pendingRevokeError(profile Profile, err error) error {
 
 // ErrRevokeFailed is a sign-out the issuer did not confirm; the sign-in is
 // kept so it can be revoked later.
-var ErrRevokeFailed = errors.New("the issuer did not confirm the sign-out")
+var ErrRevokeFailed = errors.New("hepos did not confirm the sign-out")
 
 func errOtherIssuer(profile Profile) error {
 	if profile.chatDevice {

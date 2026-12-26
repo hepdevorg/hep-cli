@@ -675,3 +675,28 @@ func writeManifest(t *testing.T, body string) string {
 
 	return dir
 }
+
+// TestRemoveUnchanged: a file that changed since hep read it stays.
+func TestRemoveUnchanged(t *testing.T) {
+	t.Parallel()
+
+	path := filepath.Join(t.TempDir(), "config.toml")
+	if err := os.WriteFile(path, []byte("theirs"), 0o600); err != nil {
+		t.Fatal(err)
+	}
+
+	if err := removeUnchanged(path, []byte("read before")); !errors.Is(err, errStale) {
+		t.Errorf("a changed file: %v", err)
+	}
+
+	if _, err := os.Stat(path); err != nil {
+		t.Fatal("the changed file is gone")
+	}
+
+	// The second time it is already gone.
+	for range 2 {
+		if err := removeUnchanged(path, []byte("theirs")); err != nil {
+			t.Errorf("an unchanged file: %v", err)
+		}
+	}
+}

@@ -9,6 +9,7 @@ import (
 	"io"
 	"net/http"
 	"net/http/httptest"
+	"net/url"
 	"os"
 	"os/exec"
 	"path/filepath"
@@ -95,6 +96,11 @@ type approvalsFixture struct {
 	compiled bool
 	// terminal makes stdin an interactive terminal.
 	terminal bool
+	// said answers each read of people's answers, with its number (from 1).
+	said     func(call int64, query url.Values) (status int, body string)
+	saidCall atomic.Int64
+	// sleep replaces the pause between two of those reads.
+	sleep func(ctx context.Context, pause time.Duration) error
 }
 
 // artifacts of the fixture bundle: one capture, one mockup file, the diff.
@@ -319,6 +325,13 @@ func (f *approvalsFixture) serve(w http.ResponseWriter, r *http.Request) {
 		return
 	}
 
+	if f.said != nil && r.Method == http.MethodGet && r.URL.Path == "/v1/answers" {
+		status, answer := f.said(f.saidCall.Add(1), r.URL.Query())
+		f.reply(w, status, "application/json", answer)
+
+		return
+	}
+
 	route := r.Method + " " + r.URL.Path
 	if answer, ok := f.answers[route]; ok {
 		code := http.StatusOK
@@ -475,6 +488,7 @@ func (f *approvalsFixture) run(args ...string) (stdout, stderr string, code int)
 			HTTP:    f.api.Client(),
 			Now:     func() time.Time { return time.Unix(0, f.clock.Load()) },
 			Browser: f.launchBrowser,
+			Sleep:   f.sleep,
 		},
 	}
 

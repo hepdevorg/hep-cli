@@ -36,7 +36,7 @@ func (f *fixture) withEveryTool() {
 		f.t.Fatal(err)
 	}
 
-	for _, name := range []string{"agy", "kiro-cli", "git"} {
+	for _, name := range []string{"agy", "kiro-cli", "git", "grok"} {
 		writeExecutable(f.t, f.path("bin/"+name))
 	}
 }
@@ -178,7 +178,7 @@ func TestInstallSetsUpEveryTool(t *testing.T) {
 	stdout := f.mustRun("", "install", "--yes")
 
 	for _, name := range []string{
-		"omp", "Claude Code", "Codex", "OpenCode", "Pi", "Copilot CLI", "Antigravity", "Kiro",
+		"omp", "Claude Code", "Codex", "OpenCode", "Pi", "Copilot CLI", "Grok Build", "Antigravity", "Kiro",
 	} {
 		if !strings.Contains(squash(stdout), squash("+ "+name+" installed")) {
 			t.Errorf("no line for %s in:\n%s", name, stdout)
@@ -199,7 +199,7 @@ func TestInstallSetsUpEveryTool(t *testing.T) {
 		"omp plugin install hep-qa@hepos", "claude plugin install hep-qa@hepos", "codex plugin add hep-qa@hepos",
 		"opencode plugin add github:hepdevorg/hep-plugins", "pi install git:github.com/hepdevorg/hep-plugins@pi-qa",
 		"copilot plugin install hep-qa@hepos", "agy plugin install https://github.com/hepdevorg/hep-plugins",
-		"kiro-cli powers install",
+		"kiro-cli powers install", "grok plugin install hepdevorg/hep-plugins#grok/hep-qa --trust",
 	} {
 		if !f.ranMatching(want) {
 			t.Errorf("never ran %q: %q", want, *f.ran)
@@ -214,14 +214,14 @@ func TestInstallSetsUpEveryTool(t *testing.T) {
 	*f.ran = nil
 
 	stdout = f.mustRun("", "install", "--yes")
-	if strings.Count(stdout, "already up to date") != 8 || strings.Contains(stdout, "Restart") || len(*f.ran) != 0 {
+	if strings.Count(stdout, "already up to date") != 9 || strings.Contains(stdout, "Restart") || len(*f.ran) != 0 {
 		t.Errorf("a second install ran %q and says:\n%s", *f.ran, stdout)
 	}
 
 	assertSame(t, installed, f.snapshot(), "a second install")
 
 	report := setupJSON(t, f.mustRun("", "uninstall", "--yes", "--json"))
-	if len(report.Harnesses) != 8 {
+	if len(report.Harnesses) != 9 {
 		t.Errorf("uninstall reports %+v", report.Harnesses)
 	}
 
@@ -1021,12 +1021,25 @@ func TestTokenIsNotForPluginOnlyTools(t *testing.T) {
 	t.Parallel()
 
 	f := newFixture(t)
+	f.login()
 	f.ring.secrets[credentials.Service+"/gateway-qa.hep.dev"] = testKey
 
-	for _, id := range []string{"kiro", "antigravity"} {
-		stdout, stderr, code := f.run("", "gateway", "token", "--harness", id, "--auth", "key", "--realm", "qa.hep.dev")
-		if code != int(exit.Usage) || stdout != "" {
-			t.Errorf("token --harness %s = %d, %q, %q", id, code, stdout, stderr)
+	for _, id := range []string{"kiro", "antigravity", "grok"} {
+		for _, auth := range []string{"key", "login"} {
+			stdout, stderr, code := f.run(
+				"",
+				"gateway",
+				"token",
+				"--harness",
+				id,
+				"--auth",
+				auth,
+				"--realm",
+				"qa.hep.dev",
+			)
+			if code != int(exit.Usage) || stdout != "" {
+				t.Errorf("token --harness %s --auth %s = %d, %q, %q", id, auth, code, stdout, stderr)
+			}
 		}
 	}
 }
@@ -1135,5 +1148,24 @@ func TestStatusJSONIsOneDocument(t *testing.T) {
 	text, _, code := f.run("", "status")
 	if code != 0 || !strings.Contains(text, "omp") {
 		t.Fatalf("status = %d, %q", code, text)
+	}
+}
+
+// TestInstallSignInList: the tools left to sign in to read as a list, however many
+// omp profiles there are, and the commands stand in one column.
+func TestInstallSignInList(t *testing.T) {
+	t.Parallel()
+
+	f := newFixture(t)
+	f.write(".omp/profiles/work/agent/config.yml", "")
+
+	install := []string{"install", "--yes", "--harness", "omp,pi,opencode", "--omp-profile", "all"}
+
+	const want = "ign in once inside:\n  omp, omp - work and Pi  /login\n  OpenCode                /connect\n"
+
+	for _, run := range []string{"first", "second"} {
+		if stdout := f.mustRun("", install...); !strings.Contains(stdout, want) {
+			t.Errorf("%s install:\n%s\nwant %s", run, stdout, want)
+		}
 	}
 }

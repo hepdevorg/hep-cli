@@ -142,7 +142,7 @@ func oauthError(body []byte) string {
 
 // issuerError classifies a rejection without printing any issuer-controlled text.
 func issuerError(action string, status int, code string) error {
-	err := fmt.Errorf("%s: the issuer answered HTTP %d", action, status)
+	err := fmt.Errorf("%s: hepos answered HTTP %d", action, status)
 
 	switch code {
 	case "invalid_client", "unauthorized_client", "access_denied", "invalid_target":
@@ -240,7 +240,7 @@ func (s *Service) issuerDo(request *http.Request) ([]byte, int, error) {
 
 // errNoAnswer marks a request whose answer hep did not read: the issuer may
 // have acted on it (rotated a refresh token) all the same.
-var errNoAnswer = errors.New("no answer from the issuer")
+var errNoAnswer = errors.New("no answer from hepos")
 
 // issuerTransportError preserves cancellation and deadline checks without
 // retaining transport text, which can include a URL or a malformed Location.
@@ -576,11 +576,11 @@ func (s *Service) revoke(ctx context.Context, profile Profile, client, refreshTo
 		"client_id": {client}, "token": {refreshToken}, "token_type_hint": {"refresh_token"},
 	})
 	if err != nil {
-		return fmt.Errorf("sign out at the issuer: %w", err)
+		return fmt.Errorf("sign out at hepos: %w", err)
 	}
 
 	if status != http.StatusOK {
-		return issuerError("sign out at the issuer", status, oauthError(body))
+		return issuerError("sign out at hepos", status, oauthError(body))
 	}
 
 	return nil

@@ -8,18 +8,24 @@
 import type { ExtensionAPI, ExtensionContext, ProviderConfig, ProviderModelConfig } from "@oh-my-pi/pi-coding-agent";
 
 import {
+  agentCacheTokens,
+  CacheLives,
   claudeThinking,
   createGateway,
   finishBrowserLogin,
   type Gateway,
   type GatewayModel,
+  inConversation,
+  isRecord,
   listLate,
   listOwner,
   type ListUpdate,
   listUpdate,
   loadProfile,
   outputLimit,
+  pastRequests,
   sameFacts,
+  withHourCache,
 } from "./gateway.ts";
 
 const defaultContextWindow = 128_000;
@@ -85,6 +91,8 @@ export function register(pi: Host, gateway: Gateway): void {
 
   pi.registerProvider(provider, config);
   keepListCurrent(pi, gateway, reader);
+  keepCacheAfterPause(pi, gateway);
+  nameAgents(pi, gateway);
 }
 
 /**
@@ -281,6 +289,105 @@ async function cancelledWhile(ctx: ExtensionContext, name: string, list: Promise
   ended();
 
   return result;
+}
+
+/**
+ * Asks for Claude's one-hour prompt cache once a conversation paused
+ * (CacheLives). omp itself never asks through a gateway. An agent with a short
+ * context stays at 5 minutes, and the person's own setting decides over this.
+ */
+function keepCacheAfterPause(pi: Host, gateway: Gateway): void {
+  const lives = new CacheLives();
+
+  pi.on("before_provider_request", async ({ payload }, ctx) => {
+    const { model, agent } = ctx;
+    if (!model || !isRecord(payload) || !inConversation(payload, ctx.getSystemPrompt()[0] ?? "")) return undefined;
+
+    const history = () => pastRequests(ctx.sessionManager.getBranch());
+    const atLeast = agent.kind === "sub" ? agentCacheTokens : 0;
+    const paused = lives.hour(ctx.sessionManager.getSessionId(), Date.now(), history, atLeast);
+    if (model.provider !== gateway.profile.provider) return undefined;
+
+    const chosen = await cacheRetention(pi, agent.name);
+    if (!(chosen === "auto" ? paused : chosen === "long") || !(await gateway.servedByAnthropic(model.id))) return undefined;
+
+    return withHourCache(model.api, payload);
+  });
+}
+
+// The agent names that are sent. A person's own agent may have the name of one
+// omp ships, and omp does not say which it is. So `scout`, whose name alone
+// would promise read-only work, is not here; the names that are promise nothing.
+const namedAgents = new Set(["task", "reviewer", "security-reviewer"]);
+
+/**
+ * Says in each turn whether it serves the conversation or an agent, where the
+ * Gateway asks for that: omp itself sends them all alike. It goes into the body
+ * because omp gives an extension no hook for headers. A request with another
+ * system prompt is left alone: it may be a side job, but also an advisor. And
+ * no handler here is for compaction, since one makes omp stop compacting in the
+ * background.
+ */
+function nameAgents(pi: Host, gateway: Gateway): void {
+  pi.on("before_provider_request", async ({ payload }, ctx) => {
+    const { model, agent, sessionManager } = ctx;
+    if (!isRecord(payload) || model?.provider !== gateway.profile.provider) return undefined;
+    if (!inConversation(payload, ctx.getSystemPrompt()[0] ?? "") || !(await gateway.takesHarnessContext(model.id))) return undefined;
+
+    const id = sessionManager.getSessionId();
+    if (agent.kind === "main") return { ...payload, harness_context: { request_class: "main", session_id: id } };
+
+    const conversation = conversationOf(sessionManager.getSessionFile());
+    if (conversation === undefined) return undefined;
+
+    return {
+      ...payload,
+      harness_context: {
+        request_class: "subagent",
+        session_id: conversation,
+        agent_id: id,
+        agent_type: namedAgents.has(agent.name) ? agent.name : "custom",
+        ...(unanswered(sessionManager.getBranch()) ? { agent_start: true } : {}),
+      },
+    };
+  });
+}
+
+/** The conversation an agent works for: omp keeps the agent's file in a folder named after that session. */
+function conversationOf(file: string | undefined): string | undefined {
+  return /^.*_([0-9a-f]{8}(?:-[0-9a-f]{4}){3}-[0-9a-f]{12})[/\\]/.exec(file ?? "")?.[1];
+}
+
+/** Whether a session starts here: no answer yet, copied from a parent or summed up either. A failed request is none. */
+function unanswered(branch: readonly unknown[]): boolean {
+  return !branch.some((entry) => {
+    if (!isRecord(entry)) return false;
+    const { type, message } = entry;
+
+    return type === "compaction" || (isRecord(message) && message.role === "assistant" && message.stopReason !== "error");
+  });
+}
+
+/**
+ * How long the person wants prompt caches kept: their setting for this agent,
+ * for all, or PI_CACHE_RETENTION; "auto" without one. Undefined when omp moved
+ * its settings: a choice hep cannot read is not overruled.
+ */
+async function cacheRetention({ pi }: Host, agent: string): Promise<unknown> {
+  try {
+    const { lookup } = await import("@oh-my-pi/pi-coding-agent/config/registry");
+    const agents = lookup("task.agentCacheRetentionOverrides")?.get(pi.settings);
+    const own = isRecord(agents) ? agents[agent] : undefined;
+    const setting = lookup("providers.cacheRetention");
+    if (!setting) return undefined;
+
+    const chosen = own ?? setting.get(pi.settings);
+    const exported = process.env.PI_CACHE_RETENTION;
+
+    return chosen === "auto" && (exported === "long" || exported === "short" || exported === "none") ? exported : chosen;
+  } catch {
+    return undefined;
+  }
 }
 
 /** Whether the person set `--max-cost` or session.maxCost. */

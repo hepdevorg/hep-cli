@@ -113,6 +113,8 @@ type fixture struct {
 	// codexVersion replaces Codex's version when set, and codexModels the
 	// gateway's Codex catalog.
 	codexVersion, codexModels string
+	// grokVersion replaces Grok Build's version when set.
+	grokVersion string
 	// codexChecks replaces how long an install may ask about Codex, and
 	// onCodexCheck, when set, runs as each of those two requests arrives.
 	codexChecks time.Duration
@@ -130,6 +132,10 @@ type fixture struct {
 	onHarness func(name string, args []string) error
 	// keyringDown makes the OS credential store unreachable.
 	keyringDown bool
+	// silentRing, when set, makes it answer no read, and counts them.
+	silentRing *atomic.Int64
+	// keyLimit replaces how long an uninstall may ask it for a key.
+	keyLimit time.Duration
 	// openCodeAuth is what `opencode auth list --format json` prints.
 	openCodeAuth string
 	// deleteFails makes the OS credential store refuse deletions.
@@ -375,7 +381,7 @@ func qaTestArgs(args []string) []string {
 var versions = map[string]string{
 	"omp": "omp/19.1.1", "claude": "2.1.309 (Claude Code)", "codex": "codex-cli 0.164.0",
 	"opencode": "2.1.3", "pi": "1.5.2", "copilot": "GitHub Copilot CLI 1.0.129.",
-	"cursor-agent": "2026.12.15-99da7c2",
+	"cursor-agent": "2026.12.15-99da7c2", "grok": "grok 2.0.25 (d45bc0d81417, public 1.0.116) [unified]",
 }
 
 func (f *fixture) run(stdin string, args ...string) (stdout, stderr string, code int) {
@@ -407,6 +413,10 @@ func (f *fixture) run(stdin string, args ...string) (stdout, stderr string, code
 
 	if f.deleteFails {
 		ring = failDeleteRing{f.ring}
+	}
+
+	if f.silentRing != nil {
+		ring = silentRing{f.ring, f.silentRing}
 	}
 
 	if f.unreadable != "" || f.unwritable != "" {
@@ -476,7 +486,7 @@ func (f *fixture) run(stdin string, args ...string) (stdout, stderr string, code
 				return ctx.Err()
 			},
 			Hostname:    func() (string, error) { return "devbox", nil },
-			CodexChecks: f.codexChecks, PluginLimit: f.pluginLimit,
+			CodexChecks: f.codexChecks, PluginLimit: f.pluginLimit, KeyLimit: f.keyLimit,
 		},
 	}
 
@@ -525,6 +535,10 @@ func (f *fixture) runHarness(_ context.Context, path string, args ...string) ([]
 			return []byte(f.codexVersion), nil
 		}
 
+		if name == "grok" && f.grokVersion != "" {
+			return []byte(f.grokVersion), nil
+		}
+
 		return []byte(versions[name]), nil
 	default:
 		command := strings.Join(append([]string{name}, args...), " ")
@@ -554,6 +568,19 @@ var errNoSecretService = errors.New("no secret service")
 func (downRing) Get(string, string) (string, error) { return "", errNoSecretService }
 func (downRing) Set(string, string, string) error   { return errNoSecretService }
 func (downRing) Delete(string, string) error        { return errNoSecretService }
+
+// silentRing is an OS credential store that never answers a read, as a locked one
+// that waits for a person elsewhere; asked counts the reads.
+type silentRing struct {
+	memRing
+	asked *atomic.Int64
+}
+
+func (r silentRing) Get(string, string) (string, error) {
+	r.asked.Add(1)
+
+	select {}
+}
 
 // failDeleteRing reads and writes, but cannot delete.
 type failDeleteRing struct{ memRing }
@@ -1757,7 +1784,7 @@ func TestGatewayOpenCodeKeyFollowsKey(t *testing.T) {
 	}
 
 	_, stderr, code := f.run("", "uninstall", "--yes", "--logout", "--harness", "omp")
-	if code != int(exit.Usage) || !strings.Contains(stderr, "opencode") || !f.keyStored() ||
+	if code != int(exit.Usage) || !strings.Contains(stderr, "OpenCode still uses") || !f.keyStored() ||
 		!f.exists(".omp/agent/models.yml") {
 		t.Fatalf("uninstall --logout of a subset = %d, %q", code, stderr)
 	}

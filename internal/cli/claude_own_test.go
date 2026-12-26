@@ -229,7 +229,7 @@ func (f *fixture) breakEntry() {
 func TestClaudeKeepsMarketplaceForm(t *testing.T) {
 	t.Parallel()
 
-	const current = `"hep-qa@hepos":[{"scope":"user","version":"0.12.1"}]`
+	const current = `"hep-qa@hepos":[{"scope":"user","version":"0.13.0"}]`
 
 	for name, form := range hepForms {
 		for state, plugins := range map[string]string{"missing": "", "outdated": oldQA, "current": current} {
@@ -310,7 +310,7 @@ func TestClaudeKeepsMarketplaceForm(t *testing.T) {
 func TestClaudeEntryLostIsAnError(t *testing.T) {
 	t.Parallel()
 
-	const current = `"hep-qa@hepos":[{"scope":"user","version":"0.12.1"}]`
+	const current = `"hep-qa@hepos":[{"scope":"user","version":"0.13.0"}]`
 
 	f := newFixture(t)
 	f.login()
