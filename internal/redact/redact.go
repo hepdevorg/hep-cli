@@ -16,7 +16,7 @@ const Mark = "<redacted>"
 // Names of secrets, for the patterns below. The short ones count only as a word
 // or a word's last part: DB_PASS, not compass.
 const (
-	passwords  = `password|passwd|passphrase|passcode|passwort|senha`
+	passwords  = `password|passwd|passphrase|passcode|passwort|senha|(?:recovery|seed)[ _-](?:phrase|words)|mnemonic`
 	keys       = `segredo|secret|token|api[_ -]?key|access[_ -]?key|private[_ -]?key|signing[_ -]?key|encryption[_ -]?key|chave|credential|cookie`
 	shortNames = `pass|pw|pwd|psw`
 	// name is a secret's name with what is around it: DB_PASSWORD, apiToken2.
@@ -60,8 +60,13 @@ var (
 	assigned = regexp.MustCompile(`(?i)(` + name + `)` + marks + where + `[ \t]*(?::=|=>|->|=|:)[ \t]*[*_]*[ \t]*`)
 	// stated: the password is x, the password for staging was reset to x, a senha é x.
 	stated = regexp.MustCompile(
-		`(?i)(` + name + `)` + marks + where + `[ \t]+(is|was|has[ \t]+been|to|(?:has[ \t]+)?(?:set|reset|changed|updated|rotated)[ \t]+to|` +
+		`(?i)(` + name + `)` + marks + where + `[ \t]+(is|was|has[ \t]+been|will[ \t]+be|agora[ \t]+é|to|(?:has[ \t]+)?(?:set|reset|changed|updated|rotated)[ \t]+to|` +
 			`é|eh|era|foi|mudou|ficou|virou)` + became + `[ \t]*:?[ \t]+`,
+	)
+	// changed: I changed the password to x, troquei a senha para x.
+	changed = regexp.MustCompile(
+		`(?i)\b(?:changed?|set|reset|updated?|rotated?|mudei|troquei|alterei|redefini)[ \t]+(?:[a-z]+[ \t]+){0,3}?(` + name + `)` +
+			marks + where + `[ \t]+(?:to|para)[ \t]*:?[ \t]+`,
 	)
 	// below: "Password:" with the value alone on the next line.
 	below = regexp.MustCompile(`(?im)(` + name + `)` + marks + `[ \t]*:[ \t]*[*_]*[ \t]*\r?\n[ \t]*(\S+)[ \t]*$`)
@@ -147,6 +152,9 @@ func Conversation(s string) string {
 		// "The password to staging" names no password; "to hunter2" does.
 		return secretValue(lead[1], v, quoted, "") && (!strings.EqualFold(lead[2], "to") || quoted || !letters(v))
 	})
+	s = replaceValue(changed, s, func(lead []string, v string, quoted bool) bool {
+		return secretValue(lead[1], v, quoted, "")
+	})
 	s = replaceValue(flagged, s, func(lead []string, v string, quoted bool) bool {
 		return !strings.HasPrefix(v, "-") && !harmless(v) && (quoted || isPassword.MatchString(lead[1]) || len(v) >= 6)
 	})
@@ -203,10 +211,18 @@ var (
 	)
 )
 
+// aside reports whether question is about something of a secret's, and names no
+// password besides: "the credential store password" is one.
+func aside(question string) bool {
+	rest := about.ReplaceAllString(question, " ")
+
+	return rest != question && !passwordNamed.MatchString(rest)
+}
+
 // asks reports whether question wants a secret for an answer: it says so, or it
 // is no more than the secret's name, as a form's label is.
 func asks(question string) bool {
-	return secretNamed.MatchString(question) && !about.MatchString(question) &&
+	return secretNamed.MatchString(question) && !aside(question) &&
 		(asking.MatchString(question) || len(strings.Fields(question)) <= 5 && !deciding.MatchString(question))
 }
 
@@ -220,8 +236,12 @@ func whole(asked, answer string) bool {
 // Answer is Conversation for the answer to a form's question, which can be the
 // secret the question asks for, however ordinary it looks.
 func Answer(question, answer string) string {
-	if strings.TrimSpace(answer) != "" && !consent(answer) && asks(question) && whole(question, answer) {
-		return Mark
+	if strings.TrimSpace(answer) != "" && !consent(answer) && asks(question) {
+		if whole(question, answer) {
+			return Mark
+		}
+
+		answer = codes(answer)
 	}
 
 	return After(question, answer)
@@ -234,11 +254,29 @@ func After(before, text string) string {
 	if word := strings.TrimSpace(text); secretNamed.MatchString(last) && !strings.ContainsAny(word, " \t\n") &&
 		utf8.RuneCountInString(
 			word,
-		) >= 3 && !harmless(word) && !deciding.MatchString(last) && !about.MatchString(last) {
+		) >= 3 && !harmless(word) && !deciding.MatchString(last) && !aside(last) {
 		return Mark
 	}
 
 	return Conversation(text)
+}
+
+var word = regexp.MustCompile(`[^\s"'` + "`" + `*,;:()]+`)
+
+// codes masks the words of a short answer that can be the token or the code it
+// was asked for, as in "it's 482913".
+func codes(answer string) string {
+	if len(strings.Fields(answer)) > 2*replyWords {
+		return answer
+	}
+
+	return word.ReplaceAllStringFunc(answer, func(w string) string {
+		if v := strings.TrimRight(w, ".!?"); len(v) >= 6 && strings.ContainsAny(v, "0123456789") {
+			return Mark + w[len(v):]
+		}
+
+		return w
+	})
 }
 
 // replyWords is how long a reply can be and still be only a password.
@@ -257,11 +295,11 @@ func Reply(asked, text string) (masked string, waiting bool) {
 		return text, true
 	}
 
-	if len(strings.Fields(text)) > replyWords || !whole(last, text) {
-		return text, false
+	if len(strings.Fields(text)) <= replyWords && whole(last, text) {
+		return Mark, false
 	}
 
-	return Mark, false
+	return codes(text), false
 }
 
 var sentenceEnd = regexp.MustCompile(`[.!?…:]\s+|\n+`)
@@ -280,7 +318,7 @@ func lastSentence(text string) string {
 
 // consent reports whether a reply only agrees, refuses or puts off.
 func consent(reply string) bool {
-	return !slices.ContainsFunc(
+	return !strings.ContainsAny(reply, "0123456789") && !slices.ContainsFunc(
 		strings.FieldsFunc(strings.ToLower(reply), func(r rune) bool { return !unicode.IsLetter(r) && r != '\'' }),
 		func(word string) bool { return !slices.Contains(agreeing, word) },
 	)

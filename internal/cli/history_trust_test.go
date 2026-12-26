@@ -532,6 +532,8 @@ func TestHistoryMasksWhatAnswersARequest(t *testing.T) {
 	path := c.transcript("s1", header("s1", "/src/shop"), answered("a1", "I need the database. What is the password?"),
 		person("a0", "one moment"), person("a2", "durian ledger"), answered("a3", "It works. Please paste the code:"))
 	c.setup()
+	c.extend(path, person("a31", "one moment"))
+	c.search("anything")
 	c.extend(
 		path,
 		person("a4", "papaya"),
@@ -543,6 +545,14 @@ func TestHistoryMasksWhatAnswersARequest(t *testing.T) {
 		),
 	)
 	c.search("anything")
+
+	// Answered, and read; what comes next is no answer.
+	c.extend(path, person("a8", "the blue one"))
+	c.search("anything")
+
+	if len(c.sql("SELECT text FROM passage WHERE text='the blue one'")) != 1 {
+		t.Error("a message after the answer is masked too")
+	}
 
 	if inside := c.inside(); strings.Contains(inside, "durian") || strings.Contains(inside, "tamarind") ||
 		len(c.sql("SELECT text FROM passage WHERE text='<redacted>'")) != 3 {

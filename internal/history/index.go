@@ -414,8 +414,8 @@ func (s *Store) follow(k *known, file transcript, input *os.File, until time.Tim
 		file.size, file.modified, end, tail, k.id)
 }
 
-// lastReply is the assistant's text a transcript was left at, "" when the last
-// turn up to position is the person's.
+// lastReply is the assistant's text a transcript was left at, "" when the
+// person has answered it, by more than "one moment".
 func (s *Store) lastReply(session, position int64) (string, error) {
 	if position == 0 {
 		return "", nil
@@ -426,7 +426,35 @@ func (s *Store) lastReply(session, position int64) (string, error) {
 		return "", err
 	}
 
-	return s.assemble(turn, func(int64, string, string) {})
+	asked, err := s.assemble(turn, func(int64, string, string) {})
+	if err != nil {
+		return "", err
+	}
+
+	var since []int64
+
+	err = s.run(`SELECT id FROM turn WHERE session=?1 AND position>(SELECT position FROM turn WHERE id=?2)`,
+		func(row *sqlite3.Stmt) error {
+			since = append(since, row.ColumnInt64(0))
+
+			return nil
+		}, session, turn)
+	if err != nil {
+		return "", err
+	}
+
+	for _, id := range since {
+		text, err := s.assemble(id, func(int64, string, string) {})
+		if err != nil {
+			return "", err
+		}
+
+		if _, waiting := redact.Reply(asked, text); !waiting {
+			return "", nil
+		}
+	}
+
+	return asked, nil
 }
 
 func tailAt(input io.ReaderAt, end int64) ([]byte, error) {

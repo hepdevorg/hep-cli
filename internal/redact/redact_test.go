@@ -128,6 +128,10 @@ func TestConversationMasksNamedSecretsInEveryForm(t *testing.T) {
 		{"the password has been changed to ", word, " ok"},
 		{"the password changed to ", word, " ok"},
 		{"a senha mudou para ", word, " ok"},
+		{"I changed the password to ", word, " ok"},
+		{"troquei a senha para ", word, " ok"},
+		{"the new password will be ", word, " ok"},
+		{"a senha agora é ", word, " ok"},
 		{"password (prod): ", word, " ok"},
 		{"senha do banco: ", word, " ok"},
 		{"password for staging = ", word, " ok"},
@@ -175,6 +179,13 @@ func TestSecretsByWhatTheyAnswer(t *testing.T) {
 		{"What is the secret store for production?", "Vault", "Vault"},
 		{"Token storage", "Keychain first, file fallback", "Keychain first, file fallback"},
 		{"What is the password policy?", "twelve letters or more", "twelve letters or more"},
+		{"What is the API token?", "it's k3yz9ab", "it's " + redact.Mark},
+		{"What is the code?", "it's 482913.", "it's " + redact.Mark + "."},
+		{"Qual é o código?", "é 482913", "é " + redact.Mark},
+		{"Tell me the access key", "use k3yz9ab please", "use " + redact.Mark + " please"},
+		{"Enter the credential store password", "swordfish", redact.Mark},
+		{"What is the password manager master password?", "swordfish", redact.Mark},
+		{"What is the secret recovery phrase?", "kum quat ledger", redact.Mark},
 		{"Paste the recovery token", "kum quat ledger", redact.Mark},
 	} {
 		if got := redact.Answer(c.question, c.answer); got != c.want {
@@ -190,6 +201,7 @@ func TestSecretsByWhatTheyAnswer(t *testing.T) {
 		{"What is the password? Done otherwise.", "keep the blue one", "keep the blue one"},
 		{"What is the token lifetime?", "15 minutes", "15 minutes"},
 		{"What is the token?", "the old one", "the old one"},
+		{"Send me the code from the email.", "here: 482913", "here: " + redact.Mark},
 		{"What is the token?", "abcdefgh", redact.Mark},
 		{"What is the password?", "one moment", "one moment"},
 		{"Me passa a senha?", "um momento", "um momento"}, //nolint:misspell // Portuguese.
