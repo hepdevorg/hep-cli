@@ -38,10 +38,10 @@ passages read did nearly as well as a reranker model of 1 GB, and gave no false 
 
 4. **Secrets are masked before the first write**, by `internal/redact`, the list `hep`'s configuration diffs use.
    It prefers masking a harmless word to keeping a secret. A short reply right after an assistant asked for a
-   password is masked whole; after a question about a token, a key or a code only a single word is, so that decisions
-   about them stay. It is not complete: a secret that nothing names and that does not look random stays, and so does
-   one in a sentence without a pattern. The documentation says so. Directories are stored as they are, because
-   exclusions compare them, and masked when shown.
+   password is masked whole; after a question about a token, a key or a code only a single word is, or the words with
+   a digit and at least 6 characters, so that decisions about them stay. It is not complete: a secret that nothing
+   names and that does not look random stays, and so does one in a sentence without a pattern. The documentation says
+   so. Directories are stored as they are, because exclusions compare them, and masked when shown.
 
 5. **One encrypted SQLite file, without cgo.** `github.com/ncruces/go-sqlite3` (MIT) with FTS5 and its Adiantum file
    layer. A random key per history in `internal/credentials`. The file is in `~/.local/share/hep/history`
@@ -62,11 +62,13 @@ passages read did nearly as well as a reranker model of 1 GB, and gave no false 
    file system or an SSD keeps of overwritten blocks is out of reach, and encrypted. A session whose transcript is
    gone is forgotten; one that omp archived or moved is not.
 
-   A project is left out by every directory a session works or worked in, as recorded and as it resolves today. A
-   directory that exists can be left out before its first conversation, as a client's project should be. One that
-   does not exist and has no conversation is an error, so that a misspelled project never looks forgotten. `off`
-   deletes the key first; if the credential store refuses, the empty directory stays and the next `off` tries again.
-   If omp's directory can't be read, nothing is.
+   A project is left out by every directory a session works or worked in, as recorded and as it resolves today. One
+   function, `Excluded.LeavesOut`, decides this for setup, `forget` and reading, from the list `status` shows, so that
+   what hep says and does can't differ; a property test compares both on random trees of links. Where a link can't be
+   followed, hep claims nothing and does not read the session. A directory that exists can be left out before its first
+   conversation, as a client's project should be. One that does not exist and has no conversation is an error, so
+   that a misspelled project never looks forgotten. `off` deletes the key first; if the credential store refuses, the
+   empty directory stays and the next `off` tries again. If omp's directory can't be read, nothing is.
 
 7. **The model runs in hep.** BAAI/bge-small-en-v1.5 (MIT), 384 dimensions, float32, pinned by revision, size and
    SHA-256. `internal/history/embed` is our own BERT forward pass over the mapped file, with one assembly kernel each

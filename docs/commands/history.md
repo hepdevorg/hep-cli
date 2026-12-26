@@ -99,7 +99,10 @@ the sessions that work there as an additional directory. A session you add to su
 the next search. omp's own files stay.
 
 To leave out a project before its first conversation, `forget --project` its directory: it says that nothing was
-stored and that nothing there will be read. When the directory doesn't exist either, `forget` exits with 3
+stored and that nothing there will be read. A link inside a project you left out that leads out of it is another
+project: leave it out by itself. When a link is broken or goes in a circle, or a directory needs a permission, hep
+says that it can't tell where it leads, and records nothing; while anything is left out, a search doesn't read
+a session whose directory it can't follow, and says so. When the directory doesn't exist either, `forget` exits with 3
 (`not_found`) and names the closest projects. `hep history status` lists what is left out. When you went back in a
 conversation, or forked it, omp copied its beginning to another session: `forget` names those. `--yes` skips the
 question.
