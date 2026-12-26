@@ -9,6 +9,7 @@ import (
 
 	"github.com/bytedance/sonic"
 
+	"github.com/hepdevorg/hep-cli/internal/cli"
 	"github.com/hepdevorg/hep-cli/internal/exit"
 )
 
@@ -233,12 +234,48 @@ func TestBrainEvidenceRefusalsSayWhatToDo(t *testing.T) {
 		unwanted   []string
 	}{
 		{
+			// Main: Brain's words on why are shown, made safe; a field name
+			// that isn't plain is dropped.
 			"invalid evidence",
 			`{"code":"invalid_evidence","detail":"SERVER-DETAIL","problems":[{"field":"evidence[0].ref",` +
-				`"message":"SERVER-MESSAGE"},{"field":"evidence[1]\u001b[2J","message":"x"}]}`,
+				`"message":"SERVER-MESSAGE\u001b[31m"},{"field":"evidence[1]\u001b[2J","message":"x"}]}`,
 			http.StatusUnprocessableEntity, exit.Usage,
-			[]string{"Brain refused the evidence (evidence[0].ref)", "nothing was saved", "checkable reference"},
-			[]string{"SERVER-", "\x1b"},
+			[]string{
+				"Brain refused the evidence (evidence[0].ref)", "nothing was saved", "checkable reference",
+				"Brain says: SERVER-DETAIL", "\n  evidence[0].ref: SERVER-MESSAGE\\x1b[31m",
+			},
+			[]string{"\x1b", "evidence[1]"},
+		},
+		{
+			// Words that repeat what the request sent are left out: the refused
+			// value may be personal or secret.
+			"repeats the value",
+			`{"code":"invalid_evidence","detail":"0123456789abcdef0123456789abcdef01234567 is not a commit",` +
+				`"problems":[{"field":"evidence[0].ref","message":"no commit 0123456789ABCDEF0123456789abcdef01234567"}]}`,
+			http.StatusUnprocessableEntity, exit.Usage,
+			[]string{"Brain refused the evidence (evidence[0].ref)", "\n  evidence[0].ref\n"},
+			[]string{"0123456789abcdef", "Brain says"},
+		},
+		{
+			// BrainEmbeddings: the scanner names each field it refused.
+			"quarantined",
+			`{"code":"quarantined","detail":"Remove emails, phone numbers and credentials.","problems":[` +
+				`{"field":"considered[0].evidence[0].ref","message":"looks like a phone number"}]}`,
+			http.StatusUnprocessableEntity, exit.Usage,
+			[]string{
+				"Brain refused the capture request, and nothing was saved",
+				"Brain says: Remove emails, phone numbers and credentials.",
+				"  considered[0].evidence[0].ref: looks like a phone number",
+			},
+			nil,
+		},
+		{
+			// A Brain before field names: its words alone.
+			"quarantined, older Brain",
+			`{"code":"quarantined","detail":"Remove emails, phone numbers and credentials."}`,
+			http.StatusUnprocessableEntity, exit.Usage,
+			[]string{"Brain refused the capture request, and nothing was saved\nBrain says: Remove emails"},
+			nil,
 		},
 		{
 			"evidence required",
@@ -325,5 +362,98 @@ func TestBrainCompareShowsARejection(t *testing.T) {
 	if !strings.Contains(out, `"rejected":{`) || !strings.Contains(out, `"by_role":"owner"`) ||
 		!strings.Contains(out, `"rejected_nearby":[`) {
 		t.Errorf("compare --json: %s", out)
+	}
+}
+
+// Main: --json carries the refused fields with Brain's words, as refused
+// imports do, never what was sent.
+func TestBrainCaptureRefusalJSONNamesFieldsAndWhy(t *testing.T) {
+	t.Parallel()
+
+	env := brainFixture(t, func(w http.ResponseWriter, r *http.Request) {
+		brainMemoryRequest(t, w, r, "capture")
+		w.Header().Set("Content-Type", "application/problem+json")
+		w.WriteHeader(http.StatusUnprocessableEntity)
+		fmt.Fprint(w, `{"code":"quarantined","detail":"Remove phone numbers.","problems":[`+
+			`{"field":"evidence[0].ref","message":"looks like a phone number"},`+
+			`{"field":"evidence[1].supports","message":"looks like an email address"}]}`)
+	})
+
+	_, stderr := brainExecute(t, env, evidenceCapture, exit.Usage, "capture", "--stdin", "--json")
+
+	var refusal struct {
+		Error struct {
+			Problem string `json:"problem"`
+			Reason  string `json:"reason"`
+			Fields  []struct {
+				Path    string `json:"path"`
+				Message string `json:"message"`
+			} `json:"fields"`
+		} `json:"error"`
+	}
+
+	lines := strings.Split(strings.TrimSpace(stderr), "\n")
+	if sonic.UnmarshalString(lines[len(lines)-1], &refusal) != nil || refusal.Error.Problem != "quarantined" ||
+		refusal.Error.Reason != "Remove phone numbers." || len(refusal.Error.Fields) != 2 ||
+		refusal.Error.Fields[0].Path != "evidence[0].ref" ||
+		refusal.Error.Fields[0].Message != "looks like a phone number" ||
+		refusal.Error.Fields[1].Path != "evidence[1].supports" ||
+		refusal.Error.Fields[1].Message != "looks like an email address" {
+		t.Fatalf("--json refusal = %s", stderr)
+	}
+}
+
+// ReviewCliSubs: Brain's words that quote a piece of what was sent, even
+// inside the document, are left out; words naming an evidence type stay;
+// commands in Brain's words are left as written; and Brain saying nothing
+// was saved isn't said twice.
+func TestBrainRefusalWordsNeverRepeatWhatWasSent(t *testing.T) {
+	t.Parallel()
+
+	answer := func(status int, body string) cli.Env {
+		return brainFixture(t, func(w http.ResponseWriter, r *http.Request) {
+			brainMemoryRequest(t, w, r, "capture")
+			w.Header().Set("Content-Type", "application/problem+json")
+			w.WriteHeader(status)
+			fmt.Fprint(w, body)
+		})
+	}
+
+	secret := strings.Replace(evidenceCapture, `"document":"private draft\n"`,
+		`"document":"---\ntitle: *ghp_abcdef0123456789\n---\nprivate draft\n"`, 1)
+	env := answer(http.StatusUnprocessableEntity, `{"code":"invalid_item",`+
+		`"detail":"unknown anchor 'ghp_abcdef0123456789' referenced","problems":[{"field":"document",`+
+		`"message":"line 2: token GHP_ABCDEF0123456789 is unknown"}]}`)
+
+	if _, stderr := brainExecute(t, env, secret, exit.Usage, "capture", "--stdin"); strings.Contains(
+		strings.ToLower(stderr), "ghp_") || !strings.Contains(stderr, "\n  document") {
+		t.Errorf("a value inside the document = %s", stderr)
+	}
+
+	// A value sent with JSON escapes comes back decoded; an apostrophe opens no quote.
+	escaped := strings.Replace(evidenceCapture, `"document":"private draft\n"`,
+		`"document":"---\ntitle: *m\u00fcller7\u0040example.com\n---\nprivate draft\n"`, 1)
+	env = answer(http.StatusUnprocessableEntity, `{"code":"invalid_item",`+
+		`"detail":"Brain can't read the anchor 'm\u00fcller7@example.com' here"}`)
+
+	if _, stderr := brainExecute(t, env, escaped, exit.Usage, "capture", "--stdin"); strings.Contains(stderr,
+		"example.com") {
+		t.Errorf("an escaped value = %s", stderr)
+	}
+
+	env = answer(http.StatusUnprocessableEntity, `{"code":"invalid_evidence","detail":"Run `+"`hep brain show x`"+
+		`.","problems":[{"field":"evidence[0].ref","message":"use the full 40-character commit hash"}]}`)
+
+	_, stderr := brainExecute(t, env, evidenceCapture, exit.Usage, "capture", "--stdin")
+	if !strings.Contains(stderr, "evidence[0].ref: use the full 40-character commit hash") ||
+		!strings.Contains(stderr, "Brain says: Run `hep brain show x`.") {
+		t.Errorf("fixed words and Brain's commands = %s", stderr)
+	}
+
+	env = answer(http.StatusUnprocessableEntity, `{"code":"quarantined","detail":"Nothing was saved: `+
+		`evidence[0].ref looks like a phone number."}`)
+	if _, stderr = brainExecute(t, env, evidenceCapture, exit.Usage, "capture", "--stdin"); strings.Count(
+		strings.ToLower(stderr), "nothing was saved") != 1 {
+		t.Errorf("nothing was saved twice = %s", stderr)
 	}
 }
