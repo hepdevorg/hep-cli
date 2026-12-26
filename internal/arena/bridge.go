@@ -26,7 +26,12 @@ const (
 	minBackoff = time.Second
 	maxBackoff = 30 * time.Second
 	leaveGrace = 5 * time.Second
+	// renewEvery leaves room for one failure in the two hours Arena grants.
+	renewEvery = time.Hour
 )
+
+// ErrAccessEnded says the person can no longer bring agents into the workspace.
+var ErrAccessEnded = errors.New("your access to this workspace ended")
 
 // Why a session ended on purpose.
 var (
@@ -53,6 +58,9 @@ type Bridge struct {
 	Client  Client
 	Session Session
 	Host    Host
+	// Renew extends the session's access as its person. It returns
+	// ErrAccessEnded when they no longer have any.
+	Renew func(context.Context, Session) error
 
 	out   io.Writer
 	token atomic.Pointer[string]
@@ -121,6 +129,7 @@ func (b *Bridge) Run(ctx context.Context, in io.Reader, out io.Writer) error {
 	b.emit(event{Type: "joined", Agent: b.Session.AgentName, Room: b.Session.Room, URL: b.Session.URL})
 
 	go b.serveCommands(ctx, in, stop)
+	go b.keepAccess(ctx, stop)
 
 	wait := minBackoff
 
@@ -153,9 +162,33 @@ func (b *Bridge) Run(ctx context.Context, in io.Reader, out io.Writer) error {
 		select {
 		case <-ctx.Done():
 		case <-time.After(wait):
+			// A computer that slept through the hourly renewals comes back here.
+			b.renew(ctx, stop)
 		}
 
 		wait = min(wait*2, maxBackoff)
+	}
+}
+
+func (b *Bridge) keepAccess(ctx context.Context, stop context.CancelCauseFunc) {
+	ticker := time.NewTicker(renewEvery)
+	defer ticker.Stop()
+
+	for {
+		select {
+		case <-ctx.Done():
+			return
+		case <-ticker.C:
+			b.renew(ctx, stop)
+		}
+	}
+}
+
+// renew leaves the room only when the person lost their access. Arena enforces
+// the deadline itself, so any other failure can wait for the next attempt.
+func (b *Bridge) renew(ctx context.Context, stop context.CancelCauseFunc) {
+	if err := b.Renew(ctx, b.Session); errors.Is(err, ErrAccessEnded) {
+		stop(err)
 	}
 }
 

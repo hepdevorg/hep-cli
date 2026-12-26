@@ -1,6 +1,7 @@
 package cli
 
 import (
+	"context"
 	"errors"
 	"fmt"
 	"net/http"
@@ -175,46 +176,56 @@ func (o *arenaOptions) connect(cmd *cobra.Command, env *Env) error {
 
 	host := arena.Host{Harness: harness.name, Name: hostname, OS: runtime.GOOS, Version: buildInfo(env).Version}
 	bridge := arena.Bridge{Client: arena.Client{Origin: run.profile.Arena, HTTP: &client}, Host: host}
+	bridge.Renew = func(ctx context.Context, session arena.Session) error {
+		err := asPerson(ctx, run, func(token string) error { return bridge.Client.Renew(ctx, token, session) })
+		if code := exit.CodeOf(err); code == exit.Auth || code == exit.NotFound {
+			return fmt.Errorf("%w: %w", arena.ErrAccessEnded, err)
+		}
 
-	bridge.Session, err = o.enter(cmd, run, bridge.Client, host)
-	if err != nil {
+		return err
+	}
+
+	request := arena.JoinRequest{Host: host, SessionID: o.session, Room: o.room, Name: o.name}
+
+	if err = asPerson(cmd.Context(), run, func(token string) (err error) {
+		bridge.Session, err = bridge.Client.Join(cmd.Context(), token, request)
+
+		return err
+	}); err != nil {
 		return err
 	}
 
 	return bridge.Run(cmd.Context(), env.Stdin, env.Stdout)
 }
 
-// enter joins the room, minting once more when Arena refuses a cached token.
-func (o *arenaOptions) enter(
-	cmd *cobra.Command, run *gatewayRun, client arena.Client, host arena.Host,
-) (arena.Session, error) {
-	request := arena.JoinRequest{Host: host, SessionID: o.session, Room: o.room, Name: o.name}
-
+// asPerson calls Arena with the person's token, minting once more when Arena
+// refuses a cached one.
+func asPerson(ctx context.Context, run *gatewayRun, call func(token string) error) error {
 	var signIn, rejected string
 
 	for {
-		minted, err := run.service.Mint(cmd.Context(), run.profile, gateway.AudienceArena, signIn, rejected)
+		minted, err := run.service.Mint(ctx, run.profile, gateway.AudienceArena, signIn, rejected)
 		if err != nil {
-			return arena.Session{}, err
+			return err
 		}
 
-		session, err := client.Join(cmd.Context(), minted.Access.Token, request)
+		err = call(minted.Access.Token)
 
 		var refused *arena.APIError
 
 		switch {
 		case err == nil:
-			return session, nil
+			return nil
 		case !errors.As(err, &refused):
-			return session, err
+			return err
 		case refused.Status == http.StatusUnauthorized && rejected == "":
 			signIn, rejected = minted.Session.ID, minted.Access.Token
 		case refused.Status == http.StatusUnauthorized:
-			return session, exit.With(exit.Auth, err)
+			return exit.With(exit.Auth, err)
 		case refused.Status == http.StatusNotFound:
-			return session, exit.With(exit.NotFound, err)
+			return exit.With(exit.NotFound, err)
 		default:
-			return session, exit.With(exit.Blocked, err)
+			return exit.With(exit.Blocked, err)
 		}
 	}
 }

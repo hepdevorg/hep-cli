@@ -90,6 +90,13 @@ func (c Client) Join(ctx context.Context, accessToken string, request JoinReques
 	return session, nil
 }
 
+// Renew extends the agent's access as the person accessToken belongs to.
+func (c Client) Renew(ctx context.Context, accessToken string, session Session) error {
+	_, err := c.do(ctx, http.MethodPut, "/api/hep/sessions/"+url.PathEscape(session.AgentID), accessToken, "", nil)
+
+	return err
+}
+
 // Leave revokes the session's credentials and shows its agent as gone.
 func (c Client) Leave(ctx context.Context, session Session) error {
 	_, err := c.do(

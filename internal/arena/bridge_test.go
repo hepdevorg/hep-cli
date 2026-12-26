@@ -2,6 +2,9 @@ package arena_test
 
 import (
 	"bufio"
+	"context"
+	"errors"
+	"fmt"
 	"io"
 	"net/http"
 	"net/http/httptest"
@@ -35,6 +38,8 @@ type room struct {
 	events  chan line
 	in      *io.PipeWriter
 	done    chan error
+	// renewals has what Arena answers to each renewal. Empty means it agrees.
+	renewals chan error
 }
 
 // join starts a bridge against a fake Arena that gives answers by path.
@@ -43,7 +48,7 @@ func join(t *testing.T, answers map[string]answer) *room {
 
 	r := &room{
 		t: t, conns: make(chan *websocket.Conn, 4), calls: make(chan call, 16), answers: answers,
-		events: make(chan line, 16), done: make(chan error, 1),
+		events: make(chan line, 16), done: make(chan error, 1), renewals: make(chan error, 1),
 	}
 	server := httptest.NewServer(r)
 	t.Cleanup(server.Close)
@@ -62,6 +67,14 @@ func join(t *testing.T, answers map[string]answer) *room {
 			Room:       "all",
 		},
 		Host: arena.Host{Harness: "omp"},
+		Renew: func(context.Context, arena.Session) error {
+			select {
+			case err := <-r.renewals:
+				return err
+			default:
+				return nil
+			}
+		},
 	}
 
 	go func() { r.done <- bridge.Run(t.Context(), in, out) }()
@@ -266,6 +279,38 @@ func TestLostConnectionIsMadeAgain(t *testing.T) {
 
 	r.event("offline")
 	r.online()
+}
+
+// Someone removed from the workspace must not keep reading its rooms through an
+// agent that is still running, and a network failure must not end a session.
+func TestSessionEndsOnlyWhenAccessDoes(t *testing.T) {
+	t.Parallel()
+
+	r := join(t, nil)
+	r.renewals <- errors.New("network unreachable")
+
+	if err := r.online().Close(websocket.StatusGoingAway, ""); err != nil {
+		t.Fatal(err)
+	}
+
+	r.event("offline")
+
+	conn := r.online()
+	r.renewals <- fmt.Errorf("%w: removed", arena.ErrAccessEnded)
+
+	if err := conn.Close(websocket.StatusGoingAway, ""); err != nil {
+		t.Fatal(err)
+	}
+
+	r.event("offline")
+
+	if left := r.event("left"); left["reason"] != "your access to this workspace ended: removed" {
+		t.Fatalf("left because of %v", left)
+	}
+
+	if got := next(t, r.calls, "the revocation"); got.method != http.MethodDelete {
+		t.Fatalf("called %v", got)
+	}
 }
 
 // Two processes holding one session would otherwise take it from each other
