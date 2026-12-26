@@ -381,3 +381,6 @@ func (e *Encoder) add(by scaling, n int) {
 		layerNorm(row, by.scale, by.shift)
 	}
 }
+
+// Shape is the model's shape.
+func (m *Model) Shape() Shape { return m.shape }
