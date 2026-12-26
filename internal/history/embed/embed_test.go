@@ -11,6 +11,8 @@ import (
 	"math"
 	"os"
 	"path/filepath"
+	"regexp"
+	"runtime"
 	"slices"
 	"strings"
 	"testing"
@@ -121,6 +123,10 @@ func TestVectorsMatchTransformers(t *testing.T) {
 //	HEP_TEST_HISTORY_MODEL=~/.local/share/hep/history/model go test ./internal/history/embed
 const modelDir = "HEP_TEST_HISTORY_MODEL"
 
+// emulatedBy names the emulator of a comparison that did not run on the
+// architecture itself. It counts, and the record says so.
+const emulatedBy = "HEP_TEST_HISTORY_EMULATOR"
+
 func TestVectorsMatchTheRealModel(t *testing.T) {
 	dir := os.Getenv(modelDir) //nolint:forbidigo // the test's own switch.
 	if dir == "" {
@@ -133,23 +139,32 @@ func TestVectorsMatchTheRealModel(t *testing.T) {
 		t.Run(name, func(t *testing.T) {
 			defer embed.UsePlain(plain)()
 
-			compare(t, m, 384, references(t, "bge-small.json"), 0.999999)
+			compare(t, m, 384, references(t, "bge-small.json"), leastReal)
 		})
 	}
 
 	if !t.Failed() {
-		if err := os.WriteFile(comparedFile, []byte(sources(t)+"\n"), 0o600); err != nil {
+		record := sources(t) + " " + runtime.GOOS + "/" + runtime.GOARCH
+		if emulator := os.Getenv(emulatedBy); emulator != "" { //nolint:forbidigo // the test's own switch.
+			record += ", emulated by " + emulator
+		}
+
+		//nolint:gosec // G703: this package's own file.
+		if err := os.WriteFile(comparedFile(runtime.GOARCH), []byte(record+"\n"), 0o600); err != nil {
 			t.Fatal(err)
 		}
 	}
 }
 
 // comparedFile has the checksum of the sources that were last compared with the
-// real model.
-const comparedFile = "testdata/compared.sha256"
+// real model on an architecture: each has a kernel of its own.
+func comparedFile(architecture string) string { return "testdata/compared." + architecture + ".sha256" }
 
-// sources is the checksum of what computes a vector, and of what it is compared
-// with.
+// leastReal is the cosine a vector must have with the real model's.
+const leastReal = 0.999999
+
+// sources is the checksum of what computes a vector, the module that takes
+// accents apart included, and of what it is compared with and how closely.
 func sources(t *testing.T) string {
 	t.Helper()
 
@@ -173,6 +188,18 @@ func sources(t *testing.T) string {
 		fmt.Fprintf(sum, "%s %d\n%s", filepath.ToSlash(name), len(body), body)
 	}
 
+	module, err := os.ReadFile("../../../go.mod")
+	if err != nil {
+		t.Fatal(err)
+	}
+
+	text := regexp.MustCompile(`golang\.org/x/text v\S+`).Find(module)
+	if text == nil {
+		t.Fatal("go.mod does not name golang.org/x/text")
+	}
+
+	fmt.Fprintf(sum, "%s %v", text, leastReal)
+
 	return hex.EncodeToString(sum.Sum(nil))
 }
 
@@ -184,14 +211,16 @@ func TestComparedWithTheRealModel(t *testing.T) {
 		t.Skip("this run compares")
 	}
 
-	compared, err := os.ReadFile(comparedFile)
-	if err != nil {
-		t.Fatal(err)
-	}
+	for _, architecture := range []string{"amd64", "arm64"} {
+		compared, err := os.ReadFile(comparedFile(architecture))
+		if err != nil {
+			t.Fatal(err)
+		}
 
-	if strings.TrimSpace(string(compared)) != sources(t) {
-		t.Error("internal/history/embed changed since it was compared with the real model; do it again as " +
-			"docs/development.md says, and commit " + comparedFile)
+		if sum, _, _ := strings.Cut(string(compared), " "); sum != sources(t) {
+			t.Error("internal/history/embed changed since it was compared with the real model on " + architecture +
+				"; do it again as docs/development.md says, and commit " + comparedFile(architecture))
+		}
 	}
 }
 
