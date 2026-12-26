@@ -64,11 +64,12 @@ passages read did nearly as well as a reranker model of 1 GB, and gave no false 
 
    A project is left out by every directory a session works or worked in, as recorded and as it resolves today. One
    function, `Excluded.LeavesOut`, decides this for setup, `forget` and reading, from the list `status` shows, so that
-   what hep says and does can't differ; a property test compares both on random trees of links. Where a link can't be
-   followed, hep claims nothing and does not read the session. A directory that exists can be left out before its first
-   conversation, as a client's project should be. One that does not exist and has no conversation is an error, so
-   that a misspelled project never looks forgotten. `off` deletes the key first; if the credential store refuses, the
-   empty directory stays and the next `off` tries again. If omp's directory can't be read, nothing is.
+   what hep says and does can't differ; a property test compares both on random trees of links. Directories are the
+   same by name or by identity (device and inode), for disks that ignore case or how an accent is written. Where a
+   link can't be followed, hep claims nothing and does not read the session. A directory that exists can be left out
+   before its first conversation, as a client's project should be. One that does not exist and has no conversation is
+   an error, so that a misspelled project never looks forgotten. `off` deletes the key first; if the credential store
+   refuses, the empty directory stays and the next `off` tries again. If omp's directory can't be read, nothing is.
 
 7. **The model runs in hep.** BAAI/bge-small-en-v1.5 (MIT), 384 dimensions, float32, pinned by revision, size and
    SHA-256. `internal/history/embed` is our own BERT forward pass over the mapped file, with one assembly kernel each
