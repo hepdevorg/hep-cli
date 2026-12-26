@@ -28,7 +28,7 @@ hep approvals capture --id checkout-redesign --title "Checkout redesign" \
   --before http://127.0.0.1:4317/?story=checkout --after http://127.0.0.1:4318/?story=checkout \
   --covered web --out ./bundle
 hep approvals propose ./bundle --pr 12 --blocks HEP-482
-hep approvals wait checkout-redesign --revision <revision> --timeout 30m
+hep approvals answers            # what people answered, in omp or Claude Code
 hep approvals check --pr 12      # in the pull request's clone, at its head
 ```
 
@@ -148,6 +148,34 @@ is required without one), and slugs stay reserved after a delete. Changing proje
 personal key of a workspace owner or admin holding `approvals.write_projects` (`HEP_APPROVALS_API_KEY`
 or one stored with `hep key store approvals`), or the console; a `hep login` session cannot change
 projects (hepos Approvals refuses it with `recent_sign_in_required`).
+
+### Hear the answer
+
+In omp and Claude Code, `propose` notes which session proposed the change, in
+`~/.local/state/hep/approvals/sessions` (or under `$XDG_STATE_HOME`). A subagent's proposal belongs to
+the session a person talks to.
+
+- **`hep approvals answers`** shows the comments and decisions that session hasn't read yet, on the
+  revisions it submitted. Screenshots are saved to private files under `~/.local/state/hep/approvals/images`,
+  and their paths are shown. Showing an answer marks it as read; so does a decision that `wait` or
+  `status` shows. `hep approvals answers <id>` shows every answer on a proposal, in any terminal.
+- **`hep approvals answers --wait`** asks until there is something to tell the session, then prints who
+  answered which proposal, and never what they wrote. The hepos plugin runs it while omp or Claude Code
+  is idle and starts the agent again with that note. A lost network or an ended sign-in only delays it.
+  It asks every 5 seconds at first and every minute after an hour, for 14 days after the last
+  submission. It tells of an answer once in each run of the harness, three times at most, until the
+  session reads it.
+  `--session <id>` names the session, and `--while <pid>` ends it with that process or when the process
+  moves to another session. It exits 3 when the session proposed nothing, and 6 when another hep already
+  waits for it.
+
+hep removes these files 30 days after their last use. In other tools, use `wait`:
+
+```sh
+hep approvals wait checkout-redesign --revision <revision> --timeout 30m
+```
+
+`wait` ends at its timeout (exit 7) and hears decisions only, not comments.
 
 For ordinary changes, `check` and `wait` exit 0 only for an approved current revision with
 intact evidence whose covered paths are unchanged at the local `HEAD`: each path's tree entry
