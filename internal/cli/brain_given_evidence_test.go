@@ -445,7 +445,9 @@ func TestBrainRefusalWordsNeverRepeatWhatWasSent(t *testing.T) {
 	shortened := strings.Replace(evidenceCapture, `"document":"private draft\n"`,
 		`"document":"---\ntitle: *correcthorsebatterystaple\n---\nprivate draft\n"`, 1)
 
-	for _, detail := range []string{"unknown anchor 'correcthorse...' referenced", "unknown anchor “corr…aple”"} {
+	for _, detail := range []string{
+		"unknown anchor 'correcthorse...' referenced", "unknown anchor “corr…aple”", "token correct... is unknown",
+	} {
 		env = answer(http.StatusUnprocessableEntity, `{"code":"invalid_item","detail":"`+detail+`"}`)
 		if _, stderr := brainExecute(t, env, shortened, exit.Usage, "capture", "--stdin"); strings.Contains(stderr,
 			"corr") {

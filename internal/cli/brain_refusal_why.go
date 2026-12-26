@@ -116,6 +116,9 @@ func brainRepeatsRequest(text, request string, values []string) bool {
 		}
 	}
 
+	// Shortening may have cut away the digits that give a value away.
+	pieces = append(pieces, brainShortenedToken.FindAllString(lower, -1)...)
+
 	// Brain may shorten a value ("ghp_abc…" or "ghp_ab...89"): each part
 	// around the ellipsis counts.
 	for _, piece := range pieces {
@@ -129,8 +132,13 @@ func brainRepeatsRequest(text, request string, values []string) bool {
 	return false
 }
 
-// brainEllipsis is where Brain may have shortened a value.
-var brainEllipsis = regexp.MustCompile(`\.{2,}|\x{2026}`)
+var (
+	// brainEllipsis is where Brain may have shortened a value.
+	brainEllipsis = regexp.MustCompile(`\.{2,}|\x{2026}`)
+	// brainShortenedToken is a word that touches an ellipsis.
+	brainShortenedToken = regexp.MustCompile(`[^\s,;:()'"` + "`" + `\x{201c}\x{201d}]*(?:\.{2,}|\x{2026})` +
+		`[^\s,;:()'"` + "`" + `\x{201c}\x{201d}]*`)
+)
 
 // brainProblemField is a field name such as evidence[2].ref.
 var brainProblemField = regexp.MustCompile(`^[a-z_]+(\[[0-9]{1,3}\])?(\.[a-z_]+(\[[0-9]{1,3}\])?)*$`)
