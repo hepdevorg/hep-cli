@@ -507,7 +507,7 @@ func TestHistoryMasksWhatAnswersARequest(t *testing.T) {
 	c := newChat(t)
 	c.plain = true
 	path := c.transcript("s1", header("s1", "/src/shop"), answered("a1", "I need the database. What is the password?"),
-		person("a2", "durian ledger"), answered("a3", "It works. Please paste the code:"))
+		person("a0", "one moment"), person("a2", "durian ledger"), answered("a3", "It works. Please paste the code:"))
 	c.setup()
 	c.extend(
 		path,

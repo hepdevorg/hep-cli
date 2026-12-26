@@ -121,6 +121,23 @@ func TestConversationMasksNamedSecretsInEveryForm(t *testing.T) {
 		{"Password:\n  ", word, ""},
 		{`{"name":"DB_PASSWORD","value":"`, word, `"}`},
 		{"- name: DB_PASSWORD\n  value: ", word, "\n"},
+		{"the password was reset to ", word, ", ok"},
+		{"the password is set to ", word, " ok"},
+		{"the password is now ", word, " ok"},
+		{"the password was changed to ", word, " ok"},
+		{"the password has been changed to ", word, " ok"},
+		{"the password changed to ", word, " ok"},
+		{"a senha mudou para ", word, " ok"},
+		{"password (prod): ", word, " ok"},
+		{"senha do banco: ", word, " ok"},
+		{"password for staging = ", word, " ok"},
+		{"", "Authorization: Token abcd-efgh", " ok"},
+		{"docker login -u ada -p ", word, " registry.example.test"},
+		{"mysql -u ada -p", word, " shop"},
+		{"machine example.test login ada password ", word, "\n"},
+		{"machine example.test\n  login ada\n  password ", word, "\n"},
+		{"password: >-\n  ", "kum quat", "\nuser: ada"},
+		{"password: |\n  ", word, "\n"},
 		{"enter ", "482913", " there"},
 		{"Digite ", "4829", " ali"},
 		{"the code is ", "482 913", " now"},
@@ -152,6 +169,13 @@ func TestSecretsByWhatTheyAnswer(t *testing.T) {
 		{"Which key store?", "Keychain", "Keychain"},
 		{"Should we rotate the token?", "Yes, tomorrow", "Yes, tomorrow"},
 		{"Which database?", "PostgreSQL", "PostgreSQL"},
+		{"What is the token?", "abcdefgh", redact.Mark},
+		{"What is the token lifetime we want?", "15 minutes, then refresh", "15 minutes, then refresh"},
+		{"What is the token we should use here?", "the one Accounts gives us", "the one Accounts gives us"},
+		{"What is the secret store for production?", "Vault", "Vault"},
+		{"Token storage", "Keychain first, file fallback", "Keychain first, file fallback"},
+		{"What is the password policy?", "twelve letters or more", "twelve letters or more"},
+		{"Paste the recovery token", "kum quat ledger", redact.Mark},
 	} {
 		if got := redact.Answer(c.question, c.answer); got != c.want {
 			t.Errorf("Answer(%q, %q) = %q", c.question, c.answer, got)
@@ -164,9 +188,14 @@ func TestSecretsByWhatTheyAnswer(t *testing.T) {
 		{"Please send me the token", "ok, later", "ok, later"},
 		{"Should I store the token in the keychain?", "the keychain", "the keychain"},
 		{"What is the password? Done otherwise.", "keep the blue one", "keep the blue one"},
+		{"What is the token lifetime?", "15 minutes", "15 minutes"},
+		{"What is the token?", "the old one", "the old one"},
+		{"What is the token?", "abcdefgh", redact.Mark},
+		{"What is the password?", "one moment", "one moment"},
+		{"Me passa a senha?", "um momento", "um momento"}, //nolint:misspell // Portuguese.
 		{"What is the password?", "I would rather not paste it here, read it from the file", "I would rather not paste it here, read it from the file"},
 	} {
-		if got := redact.Reply(c.asked, c.reply); got != c.want {
+		if got, _ := redact.Reply(c.asked, c.reply); got != c.want {
 			t.Errorf("Reply(%q, %q) = %q", c.asked, c.reply, got)
 		}
 	}
@@ -223,6 +252,9 @@ func TestConversationKeepsOrdinaryText(t *testing.T) {
 		"All tests pass: 12 of 12, the compass: north, bypass is on",
 		"The password reset flow is broken and the password field to the left is empty",
 		"The token to use depends; a token -> refresh token exchange; the --token flag is optional",
+		"The password was changed. The password is set in the console and was reset by Ada; it is updated every week",
+		"the password has three parts, and a senha foi trocada",
+		"password (optional): string, docker run -p 8080:80, hep login, mysql -p shop",
 		"password: ${DB_PASSWORD}, token: $TOKEN, secret: <your secret>, key = $(cat file)",
 		"| Password | Role |\n|---|---|",
 		"end-to-end, up-to-date, long-term, well-known, day-to-day, sha1-hash, READ-ONLY, REAL-TIME",

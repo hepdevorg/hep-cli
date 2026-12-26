@@ -340,8 +340,14 @@ func (s *Store) follow(k *known, file transcript, input *os.File, until time.Tim
 				asked = ""
 			}
 
-			if reply = t.entry; t.text != pastedMark {
-				t.text = redact.Reply(asked, t.text)
+			// "One moment" leaves the question open.
+			waiting := false
+			if t.text != pastedMark {
+				t.text, waiting = redact.Reply(asked, t.text)
+			}
+
+			if !waiting {
+				reply = t.entry
 			}
 		}
 

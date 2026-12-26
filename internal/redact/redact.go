@@ -23,13 +23,18 @@ const (
 	name = `(?:[a-z0-9_.-]*(?:` + passwords + `|` + keys + `)[a-z0-9_-]*|\b(?:[a-z0-9]+[_.-])*(?:` + shortNames + `)\b)`
 	// marks are quotes and emphasis around a name or before a value.
 	marks = "[\"'`*_\\\\]*"
+	// where says which of several secrets it is: (prod), for staging, do banco.
+	where = `(?:[ \t]*\([^()\n]{1,40}\)|[ \t]+(?:for|of|on|in|para|do|da|de|no|na)(?:[ \t]+[^\s.:;,]+){1,5}?)?`
+	// became is what can stand between "is" and the value: is now, was reset to.
+	became = `(?:[ \t]+(?:now|currently|still|again|been|set|reset|changed|updated|rotated|to|as|agora|para|alterada|alterado|` +
+		`trocada|trocado|mudada|mudado|redefinida|definida)\b)*`
 )
 
 var (
 	// literal is a credential written out: a bearer or basic header, a JSON Web
 	// Token, or a key with a well-known prefix.
 	literal = regexp.MustCompile(
-		`(?i:\bbearer\s+[A-Za-z0-9._~+/=-]{8,}|\bauthorization["']?\s*[:=]\s*["']?basic\s+[A-Za-z0-9+/=]{8,})|` +
+		`(?i:\bbearer\s+[A-Za-z0-9._~+/=-]{8,}|\bauthorization["']?\s*[:=]\s*["']?(?:basic|token|apikey|digest)\s+[A-Za-z0-9._~+/=-]{8,})|` +
 			`\beyJ[A-Za-z0-9_-]{8,}\.[A-Za-z0-9_-]+(?:\.[A-Za-z0-9_-]*)*|` +
 			`\b(?:hep_|hep-v1-|sk-|sk_|rk_|whsec_|gh[oprsu]_|github_pat_|gl(?:pat|dt|rt|cbt|ptt|ft|imt|agent|oas|soat|ffct)-|` +
 			`xox[a-z]-|xapp-|AKIA|ASIA|AIza|ya29\.|npm_|pypi-|hf_|SG\.|do[op]_v1_|shp[a-z]{2}_|lin_api_|ntn_|gsk_|xai-|r8_|tvly-|` +
@@ -52,14 +57,24 @@ var (
 	// What leads to a secret's value, which value takes from there.
 
 	// assigned: password: x, API_KEY="x", "password": "x", **Password:** x.
-	assigned = regexp.MustCompile(`(?i)(` + name + `)` + marks + `[ \t]*(?::=|=>|->|=|:)[ \t]*[*_]*[ \t]*`)
-	// stated: the password is x, the password for staging is x, a senha é x.
+	assigned = regexp.MustCompile(`(?i)(` + name + `)` + marks + where + `[ \t]*(?::=|=>|->|=|:)[ \t]*[*_]*[ \t]*`)
+	// stated: the password is x, the password for staging was reset to x, a senha é x.
 	stated = regexp.MustCompile(
-		`(?i)(` + name + `)` + marks + `(?:[ \t]+(?:for|of|on|in|para|do|da|de|no|na)(?:[ \t]+[^\s.:;,]+){1,5}?)?` +
-			`[ \t]+(is|was|to|é|eh|era)[ \t]*:?[ \t]+`,
+		`(?i)(` + name + `)` + marks + where + `[ \t]+(is|was|has[ \t]+been|to|(?:has[ \t]+)?(?:set|reset|changed|updated|rotated)[ \t]+to|` +
+			`é|eh|era|foi|mudou|ficou|virou)` + became + `[ \t]*:?[ \t]+`,
 	)
 	// below: "Password:" with the value alone on the next line.
 	below = regexp.MustCompile(`(?im)(` + name + `)` + marks + `[ \t]*:[ \t]*[*_]*[ \t]*\r?\n[ \t]*(\S+)[ \t]*$`)
+	// block: password: >- with the value on the next line.
+	block = regexp.MustCompile(`(?im)(` + name + `)` + marks + `[ \t]*:[ \t]*[|>][-+0-9]*[ \t]*\r?\n[ \t]*([^\r\n]+)`)
+	// netrc is a password in a .netrc file, on a line of its own or with the rest.
+	netrc = regexp.MustCompile(
+		`(?m)(?:^[ \t]*password|\b(?:machine\s+\S+|default)\s+login\s+\S+\s+password)[ \t]+(\S+)[ \t]*$`,
+	)
+	// short is a password after -p: docker login -p x, mysql -px.
+	short = regexp.MustCompile(
+		`(?i)(?:\blogin\b[^\n|;&,]*?[ \t]-p[ \t=]+|\b(?:mysql|mysqldump|mysqladmin|mariadb)\b[^\n|;&]*?[ \t]-p)`,
+	)
 	// flagged: --password x, --token x, sshpass -p x.
 	flagged = regexp.MustCompile(
 		`(?i)(?:\s|^)(--?(?:[a-z0-9]+-)*(?:` + passwords + `|` + keys + `|` + shortNames + `)|sshpass[ \t]+-p)[ \t]+`,
@@ -140,6 +155,9 @@ func Conversation(s string) string {
 		s,
 		func(_ []string, v string, _ bool) bool { return strings.Contains(v, ":") && !harmless(v) },
 	)
+	s = replaceValue(short, s, func(_ []string, v string, _ bool) bool { return !harmless(v) })
+	s = replaceLast(netrc, s, func(m []string) bool { return !harmless(m[1]) })
+	s = replaceLast(block, s, func(m []string) bool { return secretValue(m[1], m[2], false, "") })
 	s = replaceLast(below, s, func(m []string) bool { return secretValue(m[1], m[2], false, "") })
 	s = replaceLast(element, s, func(m []string) bool { return !harmless(strings.TrimSpace(m[1])) })
 	s = replaceLast(cell, s, func(m []string) bool {
@@ -163,7 +181,10 @@ func Conversation(s string) string {
 }
 
 var (
-	secretNamed = regexp.MustCompile(`(?i)` + passwords + `|\b(?:` + keys + `|code|c[óo]digo|otp|pin|2fa)\b`)
+	secretNamed   = regexp.MustCompile(`(?i)` + passwords + `|\b(?:` + keys + `|code|c[óo]digo|otp|pin|2fa)\b`)
+	passwordNamed = regexp.MustCompile(`(?i)` + passwords)
+	// entering is a sentence that wants the secret typed or pasted.
+	entering = regexp.MustCompile(`(?i)\b(?:paste|enter|type|cole|digite|informe|insira)\b`)
 	// asking is a sentence that wants the secret itself, not an opinion on it.
 	asking = regexp.MustCompile(
 		`(?i)\b(?:paste|enter|type|send|give|tell|share|provide|cole|digite|informe|insira|mande|envie|passe|` +
@@ -173,19 +194,33 @@ var (
 	deciding = regexp.MustCompile(
 		`(?i)\b(?:should|shall|where|which|how|when|who|do|does|can|could|may|onde|como|quando|devo|devemos|quem|posso)\b`,
 	)
+	// about is something of a secret's that is none: its lifetime, its store.
+	about = regexp.MustCompile(
+		`(?i)(?:` + passwords + `|\b(?:` + keys + `|code))s?[ \t_-]+(?:lifetime|life|ttl|expiry|expiration|` +
+			`duration|age|length|size|format|prefix|name|type|kind|scopes?|audience|store|storage|stores|manager|vault|location|` +
+			`policy|policies|rules?|rotation|reset|refresh|exchange|flow|field|label|budget|limits?|count|usage|costs?|review|` +
+			`style|owner|base|path|quality|coverage|handling|strategy|provider)\b`,
+	)
 )
 
 // asks reports whether question wants a secret for an answer: it says so, or it
 // is no more than the secret's name, as a form's label is.
 func asks(question string) bool {
-	return secretNamed.MatchString(question) &&
+	return secretNamed.MatchString(question) && !about.MatchString(question) &&
 		(asking.MatchString(question) || len(strings.Fields(question)) <= 5 && !deciding.MatchString(question))
 }
 
-// Answer is Conversation for the answer to a form's question. All of an answer
-// to a question that asks for a secret is that secret, however many words.
+// whole reports whether all of an answer to asked, which wants a secret, is the
+// secret. Of several words only a password is, or what was to be entered: a
+// token, a key and a code are one word, and more words are about them.
+func whole(asked, answer string) bool {
+	return len(strings.Fields(answer)) == 1 || passwordNamed.MatchString(asked) || entering.MatchString(asked)
+}
+
+// Answer is Conversation for the answer to a form's question, which can be the
+// secret the question asks for, however ordinary it looks.
 func Answer(question, answer string) string {
-	if strings.TrimSpace(answer) != "" && !consent(answer) && asks(question) {
+	if strings.TrimSpace(answer) != "" && !consent(answer) && asks(question) && whole(question, answer) {
 		return Mark
 	}
 
@@ -197,7 +232,9 @@ func Answer(question, answer string) string {
 func After(before, text string) string {
 	last := lastSentence(before)
 	if word := strings.TrimSpace(text); secretNamed.MatchString(last) && !strings.ContainsAny(word, " \t\n") &&
-		utf8.RuneCountInString(word) >= 3 && !harmless(word) && !deciding.MatchString(last) {
+		utf8.RuneCountInString(
+			word,
+		) >= 3 && !harmless(word) && !deciding.MatchString(last) && !about.MatchString(last) {
 		return Mark
 	}
 
@@ -208,15 +245,23 @@ func After(before, text string) string {
 const replyWords = 6
 
 // Reply masks a short text, already masked by Conversation, that answers an
-// assistant who asked for a secret.
-func Reply(asked, text string) string {
+// assistant who asked for a secret. It is waiting when the text only agrees or
+// puts off, and the secret can still come.
+func Reply(asked, text string) (masked string, waiting bool) {
 	last := lastSentence(asked)
-	if len(strings.Fields(text)) > replyWords || strings.TrimSpace(text) == "" || consent(text) ||
-		!secretNamed.MatchString(last) || !asking.MatchString(last) {
-		return text
+	if strings.TrimSpace(text) == "" || !asking.MatchString(last) || !asks(last) {
+		return text, false
 	}
 
-	return Mark
+	if consent(text) {
+		return text, true
+	}
+
+	if len(strings.Fields(text)) > replyWords || !whole(last, text) {
+		return text, false
+	}
+
+	return Mark, false
 }
 
 var sentenceEnd = regexp.MustCompile(`[.!?…:]\s+|\n+`)
@@ -241,9 +286,12 @@ func consent(reply string) bool {
 	)
 }
 
+//nolint:misspell // Portuguese words too.
 var agreeing = strings.Fields(
 	`yes no ok okay sure fine done later skip not now yet go ahead please thanks i do don't it won't will you
-	sim não nao pode claro depois feito pronto agora ainda obrigado cancel stop never mind`,
+	one a moment minute second sec let me check hold on wait here it is
+	sim não nao pode claro depois feito pronto agora ainda obrigado um momento minuto segundo espera já ja vou ver
+	cancel stop never mind`,
 )
 
 // replaceLast puts Mark in place of the last group of each match of pattern
@@ -371,7 +419,8 @@ var ordinary = strings.Fields(
 	sent read only always still also now gone lost correct incorrect needed used reused rotated revoked encrypted
 	redacted masked plain what how why when where which who this that these those in on at for from by with without
 	your my our their its it be being been and or if of to is was ok yes value description role user name type field
-	flag option argument parameter
+	flag option argument parameter changed reset updated every each daily weekly monthly after before once again
+	automatically salva salvo criada usada enviada perdida trocada alterada mudada redefinida
 	os um uma não nao nunca que para com sem errada errado certa certo obrigatória ou se`,
 )
 
