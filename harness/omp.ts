@@ -440,7 +440,8 @@ async function ompRules(): Promise<Rules | undefined> {
 /**
  * omp tells from a model's ID what it refuses, such as a forced tool or a
  * temperature, and then leaves that out. A Virtual Model's ID tells it nothing,
- * so this asks omp about each model that may serve it and keeps every limit.
+ * so this asks omp about each model that may serve it and keeps the limits on
+ * forced tools, sampling and thinking. An omp that cannot say lists it as before.
  */
 export function withServingLimits(
   config: ProviderModelConfig,
@@ -451,7 +452,14 @@ export function withServingLimits(
   if (!serving || !rules) return config;
 
   const { api = "openai-completions", thinking } = config;
-  const models = serving.map((id) => rules({ ...config, ...host, api, id }));
+  let models: ReturnType<Rules>[];
+
+  try {
+    models = serving.map((id) => rules({ ...config, ...host, api, id }));
+  } catch {
+    return config;
+  }
+
   const refused = (key: "supportsForcedToolChoice" | "supportsSamplingParams") =>
     models.some((model) => new Map(Object.entries(model.compat ?? {})).get(key) === false) ? { [key]: false } : {};
   const compat = { ...config.compat, ...refused("supportsForcedToolChoice"), ...refused("supportsSamplingParams") };

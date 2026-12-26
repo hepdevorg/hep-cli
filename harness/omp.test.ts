@@ -39,6 +39,7 @@ const rules = [
   [/kimi/, true, true, { requiresEffort: true }],
 ];
 export const buildModel = (spec) => {
+  if (spec.id === "unreadable") throw new Error("cannot build");
   const [, supportsForcedToolChoice, supportsSamplingParams, thinking] = rules.find(([id]) => id.test(spec.id)) ?? [0, true, true, {}];
 
   return { ...spec, compat: { ...spec.compat, supportsForcedToolChoice, supportsSamplingParams }, thinking: { ...spec.thinking, ...thinking } };
@@ -359,6 +360,7 @@ void test("a Virtual Model has every limit of the models that may serve it", asy
   const plain = { compat: undefined, thinking: adaptive };
   assert.deepEqual(await listed("anthropic/claude-opus-5-6"), plain);
   assert.deepEqual(await listed(id), plain);
+  assert.deepEqual(await listed(id, ["anthropic/claude-opus-5-6", "unreadable"]), plain);
   rulesMoved = true;
   t.after(() => {
     rulesMoved = false;
