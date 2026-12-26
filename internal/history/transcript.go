@@ -62,6 +62,8 @@ type header struct {
 // directories are those the session works in.
 func (h *header) directories() []string { return append([]string{h.Directory}, h.Additional...) }
 
+func (h *header) session() Session { return Session{ID: h.ID, Directories: h.directories()} }
+
 // transcripts lists the main sessions' files below omp's sessions directory:
 // those directly in a project's directory. A session's own directory beside
 // its file holds its subagents'.
@@ -121,9 +123,6 @@ type Session struct {
 	Directories []string
 }
 
-// Covers reports whether e leaves the session out.
-func (e *Excluded) Covers(s Session) bool { return e.covers(s.ID, s.Directories) }
-
 // Survey lists the main sessions below omp's sessions directory. It reads no
 // message.
 func Survey(sessions string) ([]Session, error) {
@@ -141,7 +140,7 @@ func Survey(sessions string) ([]Session, error) {
 		}
 
 		if h != nil {
-			found = append(found, Session{ID: h.ID, Directories: h.directories()})
+			found = append(found, h.session())
 		}
 	}
 

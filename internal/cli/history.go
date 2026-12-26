@@ -196,23 +196,18 @@ func (c historyCommands) interactive() bool {
 	return c.env.Terminal != nil && c.env.Terminal(c.env.Stdin) && c.env.Terminal(c.env.Stderr)
 }
 
-// folders are the directory name the person gave, and where it leads when it
-// is a symlink: a session records either.
+// folders are the names sessions can have for the directory the person named.
 func (c historyCommands) folders(name string) ([]string, error) {
 	path, err := c.env.path(name)
 	if err != nil {
 		return nil, err
 	}
 
-	if path = filepath.Clean(path); !filepath.IsAbs(path) {
+	if !filepath.IsAbs(path) {
 		return nil, exit.New(exit.Usage, "name the project's directory")
 	}
 
-	if target, err := filepath.EvalSymlinks(path); err == nil && target != path {
-		return []string{path, target}, nil
-	}
-
-	return []string{path}, nil
+	return history.Names(path)
 }
 
 func isDirectory(path string) bool {
@@ -418,11 +413,23 @@ func (c historyCommands) leftOut(w io.Writer, sessions string, options *historyS
 
 	for i, name := range options.projects {
 		folders, err := c.folders(name)
+		if errors.Is(err, history.ErrUnclear) {
+			return nil, exit.With(
+				exit.Blocked,
+				fmt.Errorf("--exclude-project, value %d: %w. Nothing was set up", i+1, err),
+			)
+		}
+
 		if err != nil {
 			return nil, err
 		}
 
-		if !slices.ContainsFunc(there, (&history.Excluded{Projects: folders}).Covers) {
+		left := &history.Excluded{Projects: folders}
+		if !slices.ContainsFunc(there, func(s history.Session) bool {
+			out, err := left.LeavesOutSession(s)
+
+			return err == nil && out
+		}) {
 			// A client's project can be left out before the first conversation.
 			if !isDirectory(folders[0]) {
 				return nil, unknownExclusion(
@@ -792,6 +799,15 @@ func (f *historyFound) print(cmd *cobra.Command) error {
 	if f.Refresh.Unread > 0 {
 		fmt.Fprintf(notes, "hep: %s with new messages could not be read in time; search again to include them\n",
 			count(f.Refresh.Unread, "session"))
+	}
+
+	if f.Refresh.Unclear > 0 {
+		fmt.Fprintf(
+			notes,
+			"hep: %s not read: hep can't tell whether it is in a project you left out, because its directory "+
+				"has a link that goes in a circle, or needs a permission\n",
+			count(f.Refresh.Unclear, "session"),
+		)
 	}
 
 	if f.Refresh.Pending > 0 {
@@ -1226,6 +1242,10 @@ func (c historyCommands) runForget(cmd *cobra.Command, session, directory string
 
 	if directory != "" {
 		folders, err := c.folders(directory)
+		if errors.Is(err, history.ErrUnclear) {
+			return exit.With(exit.Blocked, fmt.Errorf("%w. Nothing was forgotten or left out", err))
+		}
+
 		if err != nil {
 			return err
 		}
@@ -1262,6 +1282,12 @@ func (c historyCommands) runForget(cmd *cobra.Command, session, directory string
 		return err
 	}
 
+	return forgetNow(cmd, run, left, there)
+}
+
+// forgetNow forgets what left covers and says what that was: another command can
+// have stored or forgotten something since the person was asked.
+func forgetNow(cmd *cobra.Command, run *historyRun, left *history.Excluded, there []history.Session) error {
 	done, err := run.Forget(left, there)
 	if err != nil {
 		return err
@@ -1294,6 +1320,18 @@ func (c historyCommands) runForget(cmd *cobra.Command, session, directory string
 		said = append(said, count(done.Unread, "session")+" had not been read yet.")
 	}
 
+	if len(said) == 0 {
+		where := "that session"
+		if len(left.Projects) > 0 {
+			where = folder(left.Projects[0])
+		}
+
+		_, err = fmt.Fprintf(cmd.OutOrStdout(),
+			"Nothing was stored from %s, so nothing was deleted. hep history will never read it.\n", where)
+
+		return err
+	}
+
 	_, err = fmt.Fprintln(cmd.OutOrStdout(), strings.Join(said, " "), "hep history will not read this again.")
 
 	if copies != "" {
@@ -1314,12 +1352,25 @@ func (c historyCommands) leaveOut(
 		return err
 	}
 
-	named := history.Session{Directories: left.Projects}
-	if len(left.Sessions) > 0 {
-		named.ID = left.Sessions[0]
+	already, err := false, error(nil)
+
+	if len(left.Projects) > 0 {
+		already, err = excluded.LeavesOutEvery(left.Projects)
+	} else {
+		// omp can have it in a project that is left out.
+		named := history.Session{ID: left.Sessions[0]}
+		if i := slices.IndexFunc(there, func(s history.Session) bool { return s.ID == named.ID }); i >= 0 {
+			named = there[i]
+		}
+
+		already, err = excluded.LeavesOutSession(named)
 	}
 
-	if excluded.Covers(named) {
+	if err != nil {
+		return err
+	}
+
+	if already {
 		if err = run.Purge(); err != nil {
 			return err
 		}
@@ -1350,22 +1401,7 @@ func (c historyCommands) leaveOut(
 			return err
 		}
 
-		done, err := run.Forget(left, there)
-		if err != nil {
-			return err
-		}
-
-		if jsonOutput(cmd) {
-			return historyJSON(cmd, done)
-		}
-
-		_, err = fmt.Fprintf(
-			cmd.OutOrStdout(),
-			"Nothing was stored from %s, so nothing was deleted. hep history will never read conversations there.\n",
-			where,
-		)
-
-		return err
+		return forgetNow(cmd, run, left, there)
 	}
 
 	totals, err := run.Totals()

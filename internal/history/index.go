@@ -7,6 +7,7 @@ import (
 	"errors"
 	"io"
 	"os"
+	"path/filepath"
 	"runtime"
 	"slices"
 	"sync"
@@ -26,6 +27,9 @@ type Progress struct {
 	Damaged int `json:"damaged_lines"`
 	// Unread counts sessions with new messages the refresh had no time for.
 	Unread int `json:"unread_sessions"`
+	// Unclear counts sessions that are not read because nobody can tell whether
+	// a directory of theirs is in a project that is left out.
+	Unclear int `json:"unclear_sessions"`
 	// Missing is whether omp's sessions could not be read, so that nothing was
 	// added or forgotten.
 	Missing bool `json:"sessions_missing"`
@@ -98,7 +102,13 @@ func (s *Store) Read(ctx context.Context, from Source, until time.Time) (*Progre
 			continue
 		}
 
-		if !excluded.covers(h.ID, h.directories()) {
+		// One that can't be told is told when it is read.
+		out, err := excluded.LeavesOutSession(h.session())
+		if err != nil && !errors.Is(err, ErrUnclear) {
+			return nil, err
+		}
+
+		if !out {
 			present[h.ID] = true // new, or moved here
 
 			changed = append(changed, file)
@@ -115,8 +125,14 @@ func (s *Store) Read(ctx context.Context, from Source, until time.Time) (*Progre
 			return nil, err
 		}
 
-		// A project left out can be reached by another name since.
-		if !excluded.covers(k.name, directories) && (present[k.name] || archived(from.Sessions, k.path)) {
+		// A project left out can be reached by another name since. Where the
+		// directories led is stored with them.
+		out, err := excluded.LeavesOutSession(Session{ID: k.name, Directories: directories})
+		if err != nil && !errors.Is(err, ErrUnclear) {
+			return nil, err
+		}
+
+		if !out && (present[k.name] || archived(from.Sessions, k.path)) {
 			continue
 		}
 
@@ -211,7 +227,18 @@ func (s *Store) readTranscript(file transcript, until time.Time, done *Progress)
 
 		// A session can come into a project that is left out, by a directory
 		// added to it: then what it said before goes too.
-		if excluded.covers(h.ID, h.directories()) {
+		out, err := excluded.LeavesOutSession(h.session())
+		if errors.Is(err, ErrUnclear) {
+			step.Unclear++
+
+			return nil
+		}
+
+		if err != nil {
+			return err
+		}
+
+		if out {
 			step.Forgotten, err = s.forgetNamed(h.ID)
 
 			return err
@@ -229,6 +256,7 @@ func (s *Store) readTranscript(file transcript, until time.Time, done *Progress)
 		done.Forgotten += step.Forgotten
 		done.Damaged += step.Damaged
 		done.Unread += step.Unread
+		done.Unclear += step.Unclear
 	}
 
 	return err
@@ -274,9 +302,18 @@ func (s *Store) sessionFor(h *header, file transcript, done *Progress) (*known, 
 		}
 	}
 
-	for _, directory := range resolved(h.directories()) {
-		if err = s.run("INSERT OR IGNORE INTO place VALUES(?,?)", nil, found.id, directory); err != nil {
-			return nil, err
+	for _, directory := range h.directories() {
+		directory = filepath.Clean(directory)
+		names := []string{directory}
+
+		if target, _, err := follow(directory); err == nil {
+			names = append(names, target)
+		}
+
+		for _, name := range names {
+			if err = s.run("INSERT OR IGNORE INTO place VALUES(?,?)", nil, found.id, name); err != nil {
+				return nil, err
+			}
 		}
 	}
 
@@ -421,7 +458,10 @@ func (s *Store) lastReply(session, position int64) (string, error) {
 		return "", nil
 	}
 
-	turn, err := s.number("SELECT id FROM turn WHERE session=? AND position=? AND kind='reply'", session, position)
+	turn, err := s.number(
+		"SELECT id FROM turn WHERE session=? AND kind='reply' ORDER BY position DESC LIMIT 1",
+		session,
+	)
 	if err != nil || turn == 0 {
 		return "", err
 	}

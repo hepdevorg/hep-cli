@@ -5,8 +5,6 @@ import (
 	"io/fs"
 	"os"
 	"path/filepath"
-	"slices"
-	"strings"
 	"time"
 
 	"github.com/ncruces/go-sqlite3"
@@ -106,47 +104,6 @@ func (s *Store) Purge() error {
 	return s.run("DELETE FROM setting WHERE name=?", nil, purging)
 }
 
-// Excluded are the directories and sessions the person left out.
-type Excluded struct {
-	Projects []string `json:"projects"`
-	Sessions []string `json:"sessions"`
-}
-
-// covers reports whether session, which works in directories, is left out.
-func (e *Excluded) covers(session string, directories []string) bool {
-	if slices.Contains(e.Sessions, session) {
-		return true
-	}
-
-	if len(e.Projects) == 0 {
-		return false
-	}
-
-	projects := resolved(e.Projects)
-
-	return slices.ContainsFunc(resolved(directories), func(directory string) bool {
-		return slices.ContainsFunc(projects, func(project string) bool { return within(directory, project) })
-	})
-}
-
-// resolved adds to directories where they lead today, when that is somewhere else:
-// a project reached through a symlink has two names.
-func resolved(directories []string) []string {
-	all := slices.Clone(directories)
-
-	for _, directory := range directories {
-		if target, err := filepath.EvalSymlinks(directory); err == nil && !slices.Contains(all, target) {
-			all = append(all, target)
-		}
-	}
-
-	return all
-}
-
-func within(directory, project string) bool {
-	return directory == project || strings.HasPrefix(directory, strings.TrimSuffix(project, "/")+"/")
-}
-
 // Excluded lists what the person left out.
 func (s *Store) Excluded() (*Excluded, error) {
 	e := &Excluded{Projects: []string{}, Sessions: []string{}}
@@ -212,13 +169,30 @@ func (s *Store) Matching(left *Excluded, there []Session) (stored []int64, unrea
 
 		names[sessions[i].name] = true
 
-		if left.covers(sessions[i].name, directories) {
+		// Where its directories led is stored with it, so an unclear one today
+		// changes nothing.
+		out, err := left.LeavesOutSession(Session{ID: sessions[i].name, Directories: directories})
+		if err != nil && !errors.Is(err, ErrUnclear) {
+			return nil, 0, err
+		}
+
+		if out {
 			stored = append(stored, sessions[i].id)
 		}
 	}
 
 	for _, session := range there {
-		if !names[session.ID] && !before.Covers(session) && left.covers(session.ID, session.Directories) {
+		if names[session.ID] {
+			continue
+		}
+
+		// What is unclear is not counted: the next search says so.
+		out, err := left.LeavesOutSession(session)
+		if err != nil || !out {
+			continue
+		}
+
+		if already, err := before.LeavesOutSession(session); err != nil || !already {
 			unread++
 		}
 	}

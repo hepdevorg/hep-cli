@@ -237,7 +237,7 @@ func TestHistoryLeavesOutAProjectBeforeItsFirstConversation(t *testing.T) {
 
 	stdout, _, code := c.run("", "forget", "--project", link, "--yes")
 	if code != 0 ||
-		!strings.Contains(stdout, "so nothing was deleted. hep history will never read conversations there") {
+		!strings.Contains(stdout, "so nothing was deleted. hep history will never read it") {
 		t.Errorf("leaving out a project = %q, %d", stdout, code)
 	}
 
@@ -249,6 +249,47 @@ func TestHistoryLeavesOutAProjectBeforeItsFirstConversation(t *testing.T) {
 	if got := c.status().Excluded.Projects; !slices.Equal(got, []string{early, later, link}) {
 		t.Errorf("status lists %v as left out", got)
 	}
+
+	// omp has it, and it is in a project that is left out.
+	c.transcript("s8", header("s8", later), person("a8", "session kumquat"))
+
+	if stdout, _, code = c.run(
+		"",
+		"forget",
+		"--session",
+		"s8",
+		"--yes",
+	); code != 0 ||
+		!strings.Contains(stdout, "Already left out") {
+		t.Errorf("forgetting a session of a project left out = %q, %d", stdout, code)
+	}
+
+	// While forget asks, a conversation starts there and a search reads it.
+	racing := filepath.Join(c.home, "racing")
+	if err := os.Mkdir(racing, 0o700); err != nil {
+		t.Fatal(err)
+	}
+
+	raced := false
+	c.stderr = writerFunc(func(p []byte) (int, error) {
+		if !raced && strings.Contains(string(p), "Never read one from there?") {
+			raced = true
+
+			c.transcript("s9", header("s9", racing), person("a9", "racing kumquat"))
+
+			c.stderr = nil
+			c.search("racing kumquat")
+		}
+
+		return len(p), nil
+	})
+
+	stdout, _, code = c.run("y\n", "forget", "--project", racing)
+	if !raced || code != 0 || !strings.Contains(stdout, "Forgot 1 session with 1 message.") || c.status().Purging {
+		t.Errorf("leaving out a project that a search just read = %t, %q, %d", raced, stdout, code)
+	}
+
+	c.stderr = nil
 
 	c.transcript("s2", header("s2", filepath.Join(early, "app")), person("a2", "early kumquat"))
 	c.transcript("s3", header("s3", filepath.Join(link, "app")), person("a3", "linked kumquat"))
