@@ -181,6 +181,9 @@ type InstallRequest struct {
 	// KeepClaudeMarketplace: Claude Code did not move the hepos marketplace
 	// (PlanInput).
 	KeepClaudeMarketplace bool
+	// ClaudeCacheHour: the person agreed to Claude Code's one-hour prompt cache
+	// (PlanInput).
+	ClaudeCacheHour bool
 	// NoPlugin leaves the hepos plugin's settings (Claude Code's marketplace
 	// entry and enabled plugin) as they are.
 	NoPlugin bool
@@ -200,6 +203,8 @@ type HarnessPlan struct {
 	// Kept are the backups hep leaves in place because applying the plan
 	// does not restore their files byte for byte.
 	Kept []KeptBackup
+	// Notes say what else it leaves.
+	Notes []string
 }
 
 // KeptBackup is a backup of File that hep no longer tracks; the person
@@ -341,9 +346,16 @@ func (s *Service) PlanInstall(ctx context.Context, request InstallRequest) (*Ins
 		key := installKey(request.Product, request.Profile.Name, detected.Target())
 		previous := manifest.Installs[key]
 		gatewayCodex := gatewayProduct && detected.ID == "codex"
+		input.ClaudeCacheHour = request.ClaudeCacheHour || managesClaudeCache(previous)
 
 		if gatewayCodex {
 			if err = readCodex(previous, &input); err != nil {
+				return nil, err
+			}
+		}
+
+		if request.Only == nil && !request.NoPlugin {
+			if previous, err = releaseClaudePlugin(previous); err != nil {
 				return nil, err
 			}
 		}
@@ -387,6 +399,15 @@ func (s *Service) PlanInstall(ctx context.Context, request InstallRequest) (*Ins
 			models := keep
 			keep = func(v ValueRecord) bool { return claudePluginValue(v) || models != nil && models(v) }
 			items = slices.DeleteFunc(items, func(it Item) bool { return claudePluginValue(it.record()) })
+		}
+
+		if gatewayProduct && detected.ID == "omp" {
+			if icon := planOMPIcon(input, previous); icon != nil {
+				items = append(icon, items...)
+			} else {
+				rest := keep
+				keep = func(v ValueRecord) bool { return ompIconValue(v) || rest != nil && rest(v) }
+			}
 		}
 
 		taken, env, err := claimed(manifest, key, items)
@@ -445,7 +466,12 @@ func (s *Service) PlanInstall(ctx context.Context, request InstallRequest) (*Ins
 		}
 
 		plan.Plans = append(plan.Plans, HarnessPlan{
-			Detected: detected, Changes: out.changes, Files: files, records: out.records, Kept: out.kept,
+			Detected: detected,
+			Changes:  out.changes,
+			Files:    files,
+			records:  out.records,
+			Kept:     out.kept,
+			Notes:    out.notes,
 		})
 	}
 
@@ -580,12 +606,17 @@ func (s *Service) Apply(plan *InstallPlan) (err error) {
 		}
 
 		manifest.Installs[key] = install
+		before := install.records()
 
 		if err := manifest.applyChanges(s.Dir, install, harness.Changes, now); err != nil {
 			return err
 		}
 
 		install.Files = harness.records
+
+		for path, record := range before {
+			manifest.passOn(path, record, install.Files[path])
+		}
 
 		// An install that manages nothing any more is none.
 		if len(install.Files) == 0 && len(install.Packages) == 0 {
@@ -662,9 +693,18 @@ func (s *Service) PlanUninstall(
 			harness = Harness{ID: install.Harness, Name: install.Harness}
 		}
 
-		out, err := planUninstall(install, force)
+		released, err := releaseClaudePlugin(install)
+		if err != nil {
+			return nil, err
+		}
+
+		out, err := planUninstall(released, force)
 		if err == nil && product == ProductGateway && install.Harness == "codex" {
 			err = releaseCodexProvider(install, profile.Provider, out)
+		}
+
+		if err == nil && product == ProductGateway && install.Harness == "grok" {
+			err = releaseGrokDefault(profile.Provider, out)
 		}
 
 		if err != nil {
@@ -679,7 +719,7 @@ func (s *Service) PlanUninstall(
 
 		plan.Plans = append(plan.Plans, HarnessPlan{
 			Detected: Detected{Harness: harness, Profile: install.HarnessProfile}, Changes: out.changes,
-			Files: sortedFiles(install), Kept: out.kept,
+			Files: sortedFiles(install), Kept: out.kept, Notes: out.notes,
 		})
 	}
 
@@ -721,10 +761,7 @@ func (s *Service) ApplyUninstall(plan *UninstallPlan) (err error) {
 			continue
 		}
 
-		backups := map[string]FileRecord{}
-		for path, record := range install.Files {
-			backups[path] = *record
-		}
+		backups := install.records()
 
 		if err := manifest.applyChanges(s.Dir, install, harness.Changes, now); err != nil {
 			return err
@@ -735,6 +772,10 @@ func (s *Service) ApplyUninstall(plan *UninstallPlan) (err error) {
 		harness.Kept = slices.DeleteFunc(harness.Kept, func(kept KeptBackup) bool {
 			return manifest.handOver(kept.File, backups[kept.File])
 		})
+
+		for path, record := range backups {
+			manifest.passOn(path, record, nil)
+		}
 
 		err := manifest.save(s.Dir)
 		harness.Kept, manifest.spared = append(harness.Kept, manifest.spared...), nil
@@ -819,7 +860,9 @@ func inspectDrift(install *Install, separateSelection bool) ([]string, bool) {
 
 		content, exists, _, err := readFile(path)
 		if err != nil || !exists {
-			drift = append(drift, path+" (missing)")
+			if !record.yields() {
+				drift = append(drift, path+" (missing)")
+			}
 
 			continue
 		}
@@ -835,7 +878,7 @@ func inspectDrift(install *Install, separateSelection bool) ([]string, bool) {
 
 		for _, value := range record.Values {
 			current, present, err := getValue(value, content)
-			if err == nil && (present && digest(current) == value.Hash || value.yields()) {
+			if value.yields() || err == nil && present && digest(current) == value.Hash {
 				continue
 			}
 

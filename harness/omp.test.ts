@@ -9,7 +9,20 @@ import type { ExtensionAPI, ExtensionContext, ProviderConfig } from "@oh-my-pi/p
 
 import { createGateway, harnessView, refreshLeadMs } from "./gateway.ts";
 import { ompModel, register } from "./omp.ts";
-import { defined, desktop, FakeService, fakeClock, gateway, headless, install, issuer, jwt, scratch, testProfile } from "./testkit.ts";
+import {
+  defined,
+  desktop,
+  FakeService,
+  fakeClock,
+  gateway,
+  headless,
+  install,
+  issuer,
+  jwt,
+  scratch,
+  testProfile,
+  wholeListing,
+} from "./testkit.ts";
 
 // omp serves its settings registry from inside its binary. This one knows the
 // one setting the extension reads, and reads it from the settings it is given.
@@ -150,6 +163,16 @@ void test("login shows the device code through onAuth and returns rotating crede
   aborted.abort();
   await assert.rejects(withSignal.refreshToken(refreshed, aborted.signal), /cancelled/);
   assert.notEqual(refreshed.access, credentials.access);
+});
+
+void test("omp lists each model once, also from the whole listing", async () => {
+  const { fake, config } = setup();
+
+  fake.models = wholeListing;
+  assert.deepEqual(
+    (await config.fetchDynamicModels?.("access"))?.map((model) => model.id),
+    ["claude-opus-5.5", "gpt-5.5"],
+  );
 });
 
 void test("fetchDynamicModels maps each model to its wire", async () => {
@@ -637,7 +660,7 @@ void test("only prompts wait, all share one five-second deadline, and a cost cap
     const f = await session(t, { maxCost, mode: "rpc" });
 
     // A wait before omp has a turn could not be cancelled.
-    assert.deepEqual([...f.handlers.keys()].sort(), ["before_agent_start", "session_start"]);
+    assert.deepEqual([...f.handlers.keys()].sort(), ["before_agent_start", "before_provider_request", "session_start"]);
 
     const first = await held(f);
     const second = f.prompt();

@@ -112,7 +112,7 @@ func (d *doctorReport) connections(
 
 	switch {
 	case !provider:
-		checks = sameChecks(finding("not_applicable", "no_installer", "cli", ""))
+		checks = sameChecks(doctorModels(d.Harness, finding("not_applicable", "no_installer", "cli", "")))
 	case pluginProvider(d.Harness):
 		checks = sameChecks(finding("unavailable", "requires_running_harness", "harness", "inspect_in_harness"))
 	case install == nil:

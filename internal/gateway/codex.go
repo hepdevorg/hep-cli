@@ -455,6 +455,9 @@ type CodexState struct {
 	Models []CodexModel
 	// Device is whether Codex can sign in with a link and a code.
 	Device bool
+	// FileStore is whether Codex keeps its sign-in in a file of its own instead
+	// of the OS credential store.
+	FileStore bool
 }
 
 // InspectCodex reads the Codex configuration of install, changing nothing.
@@ -471,9 +474,12 @@ func InspectCodex(install *Install, profile Profile) (CodexState, error) {
 	if err == nil && found {
 		var oauth struct {
 			Device string `json:"device_authorization_url"`
+			Store  string `json:"credentials_store"`
 		}
 
-		state.Device = sonic.Unmarshal(raw, &oauth) == nil && oauth.Device != ""
+		if sonic.Unmarshal(raw, &oauth) == nil {
+			state.Device, state.FileStore = oauth.Device != "", oauth.Store == codexInFile
+		}
 	}
 
 	files, err := codexConfigs(home, profile.Provider)
@@ -630,4 +636,20 @@ func deselectCodexProvider(change *Change, provider string, out *planned) error 
 	change.Delete = !change.record.Existed && emptyDocument(after)
 
 	return nil
+}
+
+// CodexMaySignIn reports whether the Codex of install may keep a gateway sign-in:
+// it has one of the files it keeps those in, encrypted beside a key in the OS
+// credential store, or plain without one (openai/codex, oauth_session_storage.rs).
+// The encrypted one does not say of which gateways.
+func CodexMaySignIn(install *Install) bool {
+	for path := range install.Files {
+		for _, name := range []string{"gateway_oauth.age", "gateway_oauth.json"} {
+			if credentialPathMayExist(filepath.Join(filepath.Dir(path), "secrets", name)) {
+				return true
+			}
+		}
+	}
+
+	return false
 }

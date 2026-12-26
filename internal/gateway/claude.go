@@ -3,6 +3,7 @@ package gateway
 import (
 	"fmt"
 	"path/filepath"
+	"reflect"
 	"slices"
 	"strconv"
 	"strings"
@@ -39,7 +40,7 @@ const claudeContextVariable = "CLAUDE_CODE_MAX_CONTEXT_TOKENS"
 // and the one setting would stop every other model too.
 const claudeMinContext = 64_000
 
-// claudeModelPicker is the user setting that lists extra /model rows
+// claudeModelPicker is the user setting that lists /model's rows
 // (Claude Code 2.1.242 and later; behavesAs 2.1.257). Claude Code ignores it
 // in project and local settings.
 const claudeModelPicker = "modelPicker"
@@ -86,6 +87,18 @@ func (r ClaudeRegistration) Moved() bool { return currentRepo(r.known) }
 // from its former repository.
 func (r ClaudeRegistration) Former() bool {
 	return formerMarketplace(r.declared) || formerMarketplace(r.known)
+}
+
+// Own reports whether the hepos marketplace is the person's own: from another
+// source (a fork, a local checkout), or kept at a tag or a commit.
+func (r ClaudeRegistration) Own() bool { return ownClaudeMarketplace(r.declared, r.known) }
+
+// Mismatched reports whether the settings' entry names another source than Claude
+// Code added the marketplace from, in any form: it then loads no plugin of it,
+// except from a local directory.
+func (r ClaudeRegistration) Mismatched() bool {
+	return r.declared != nil && r.known != nil && r.known["source"] != "directory" &&
+		!reflect.DeepEqual(r.declared, r.known)
 }
 
 // ReadClaudeRegistration reads Claude Code's user settings and its records
@@ -308,18 +321,18 @@ func (d claudeDirect) item(settings string) (Item, error) {
 }
 
 // ClaudeModelValue reports whether a managed value of a Claude Code install
-// is one of its model settings: the picker rows, an alias mapping or the
-// context window.
+// is one of its model settings: the picker rows, an alias mapping, the
+// context window or the cache lifetime, which depends on who pays for them.
 func ClaudeModelValue(value ValueRecord) bool {
 	if value.Kind != KindJSON {
 		return false
 	}
 
 	if len(value.Path) == 1 {
-		return value.Path[0] == claudeModelPicker
+		return value.Path[0] == claudeModelPicker || value.Path[0] == claudeCacheSetting
 	}
 
-	return value.yields() || len(value.Path) == 2 && value.Path[0] == "env" &&
+	return value.claudeContext() || len(value.Path) == 2 && value.Path[0] == "env" &&
 		slices.ContainsFunc(ClaudeAliases, func(a ClaudeAlias) bool { return a.Variable == value.Path[1] })
 }
 
@@ -338,7 +351,9 @@ type claudePicker struct {
 
 // ClaudeModels is Claude Code's model setup from a gateway listing: the
 // gateway ID each alias maps to (by Variable; absent when the gateway lists
-// no Claude model) and the picker rows for every other model.
+// no Claude model) and one picker row for every model. The rows take the place
+// of Claude Code's own for the aliases, which show a model twice when two
+// aliases share it, and one the gateway may not have (Fable).
 type ClaudeModels struct {
 	Mapped map[string]string
 	Rows   []ClaudeRow
@@ -414,8 +429,8 @@ var claudeFallback = map[string][]string{
 
 // ClaudeSetup maps each alias to the newest gateway model of its family (of
 // one release, the one served over Messages, then the shortest ID), or of
-// the nearest family the gateway has (claudeFallback), and lists every other model as a picker row
-// labelled for the gateway.
+// the nearest family the gateway has (claudeFallback), and lists every model
+// as a picker row labelled for the gateway.
 func ClaudeSetup(models []Model, display string) ClaudeModels {
 	setup := ClaudeModels{Mapped: map[string]string{}}
 	best := map[string]claudeID{}
@@ -448,16 +463,7 @@ func ClaudeSetup(models []Model, display string) ClaudeModels {
 		}
 	}
 
-	mapped := make(map[string]bool, len(setup.Mapped))
-	for _, id := range setup.Mapped {
-		mapped[id] = true
-	}
-
 	for _, model := range models {
-		if mapped[model.ID] {
-			continue
-		}
-
 		row := ClaudeRow{Model: model.ID, Label: model.Name, Description: display}
 		if _, ok := parseClaude(model.ID); ok && anthropicID(model.ID) != model.ID {
 			row.BehavesAs = anthropicID(model.ID)
@@ -593,7 +599,7 @@ func (m *Manifest) personalClaudeContext(file string) (bool, error) {
 			return false, err
 		}
 
-		if record != nil && slices.ContainsFunc(record.Values, ValueRecord.yields) {
+		if record != nil && slices.ContainsFunc(record.Values, ValueRecord.claudeContext) {
 			return false, nil
 		}
 	}
@@ -605,7 +611,7 @@ func (m *Manifest) personalClaudeContext(file string) (bool, error) {
 // once the plan is applied.
 func (p *HarnessPlan) ManagesClaudeContext() bool {
 	for _, record := range p.records {
-		if slices.ContainsFunc(record.Values, ValueRecord.yields) {
+		if slices.ContainsFunc(record.Values, ValueRecord.claudeContext) {
 			return true
 		}
 	}
@@ -653,13 +659,23 @@ func planClaudeModels(in PlanInput, file string) ([]Item, error) {
 		return nil, err
 	}
 
-	items = append(items, window...)
+	cache, err := planClaudeCache(in, file)
+	if err != nil {
+		return nil, err
+	}
+
+	items = append(append(items, window...), cache...)
 
 	if in.Scope == ScopeProject || len(setup.Rows) == 0 {
 		return items, nil
 	}
 
-	value, err := item(file, KindJSON, claudePicker{Options: setup.Rows}, claudeModelPicker)
+	value, err := item(
+		file,
+		KindJSON,
+		claudePicker{Options: setup.Rows, ReplaceBuiltInOptions: true},
+		claudeModelPicker,
+	)
 	if err != nil {
 		return nil, err
 	}
@@ -670,19 +686,27 @@ func planClaudeModels(in PlanInput, file string) ([]Item, error) {
 // planClaudePlugin registers the hepos marketplace (updated automatically)
 // and enables the environment's plugin in Claude Code's user settings. While
 // Claude Code still has the marketplace from its former repository, the
-// entry has to name that one, or Claude Code stops loading the plugin.
+// entry has to name that one, or Claude Code stops loading the plugin; so it does
+// in whichever form Claude Code has ClaudeMarketplaceRepo (a URL, a branch). For
+// the same reason hep writes neither where the marketplace is the person's own.
 func planClaudePlugin(in PlanInput, file string) ([]Item, error) {
 	source := map[string]any{"source": "github", "repo": ClaudeMarketplaceRepo}
 
-	if in.KeepClaudeMarketplace {
-		known, err := knownMarketplace(file)
-		if err != nil {
-			return nil, err
-		}
+	content, _, _, err := readFile(file)
+	if err != nil {
+		return nil, err
+	}
 
-		if formerMarketplace(known) {
-			source = known
-		}
+	declared, known, err := claudeMarketplaces(file, content)
+	if err != nil {
+		return nil, err
+	}
+
+	switch {
+	case ownClaudeMarketplace(declared, known):
+		return nil, nil
+	case currentRepo(known) || in.KeepClaudeMarketplace && formerMarketplace(known):
+		source = known
 	}
 
 	marketplace, err := item(file, KindJSON, claudeMarketplaceValue(source), claudeMarketplacePath...)

@@ -89,13 +89,34 @@ type claudeRegistration struct {
 	kept bool
 }
 
-// claudePluginCommands add the hepos marketplace and install the
-// environment's plugin with Claude Code's own commands.
-func claudePluginCommands(profile gateway.Profile) []gateway.PluginCommand {
-	return []gateway.PluginCommand{
-		{Args: []string{"claude", "plugin", "marketplace", "add", gateway.ClaudeMarketplaceRepo}},
-		{Args: []string{"claude", "plugin", "install", gateway.ClaudePlugin(profile), "--scope", "user"}},
+// claudeAddMarketplace and claudeInstallPlugin are Claude Code's own commands that
+// add the hepos marketplace and install the plugin from it.
+func claudeAddMarketplace() []string {
+	return []string{"plugin", "marketplace", "add", gateway.ClaudeMarketplaceRepo}
+}
+
+func claudeInstallPlugin(plugin string) []string {
+	return []string{"plugin", "install", plugin, "--scope", "user"}
+}
+
+// claudePluginCommands are the commands registerClaudePlugin would run for a plugin
+// that is not just outdated.
+func claudePluginCommands(t *tool) []gateway.PluginCommand {
+	var commands []gateway.PluginCommand
+
+	if !t.had.Marketplace {
+		commands = append(commands, gateway.PluginCommand{Args: append([]string{"claude"}, claudeAddMarketplace()...)})
 	}
+
+	switch {
+	case !t.had.Installed:
+		commands = append(commands,
+			gateway.PluginCommand{Args: append([]string{"claude"}, claudeInstallPlugin(t.plugin.ID())...)})
+	case !t.had.Marketplace:
+		commands = append(commands, gateway.PluginCommand{Args: []string{"claude", "plugin", "update", t.plugin.ID()}})
+	}
+
+	return commands
 }
 
 // registerClaudePlugin adds the hepos marketplace and installs the
@@ -104,9 +125,7 @@ func claudePluginCommands(profile gateway.Profile) []gateway.PluginCommand {
 // it in settings is not enough), and adding one rewrites its settings entry
 // without autoUpdate; so this runs before hep plans the settings it writes,
 // which then add autoUpdate.
-func (r *gatewayRun) registerClaudePlugin(ctx context.Context, t *tool) (claudeRegistration, error) {
-	var done claudeRegistration
-
+func (r *gatewayRun) registerClaudePlugin(ctx context.Context, t *tool) (done claudeRegistration, err error) {
 	// What the person confirmed must still be what hep planned on, even
 	// though hep plans again once Claude Code has changed its settings.
 	if err := t.plan.Plans[0].Unchanged(); err != nil {
@@ -121,6 +140,11 @@ func (r *gatewayRun) registerClaudePlugin(ctx context.Context, t *tool) (claudeR
 	before, err := gateway.ReadClaudeRegistration(r.service.Source, home)
 	if err != nil {
 		return done, err
+	}
+
+	// Any command of hep's would replace the person's marketplace.
+	if before.Own() {
+		return done, nil
 	}
 
 	plugin := gateway.ClaudePlugin(r.profile)
@@ -147,7 +171,35 @@ func (r *gatewayRun) registerClaudePlugin(ctx context.Context, t *tool) (claudeR
 		}
 	}
 
-	if managed && slices.Contains(before.Installed, plugin) {
+	// Claude Code neither installs nor updates from a marketplace whose entry names
+	// another source; Finish writes the one it has.
+	installed := slices.Contains(before.Installed, plugin)
+	if before.Moved() && before.Mismatched() && !before.Former() && (t.had.Outdated || !installed) {
+		move, beginErr := r.service.BeginClaudeMarketplaceMove(home)
+		if beginErr != nil {
+			return done, beginErr
+		}
+
+		done.ran = true
+
+		// err is the function's result.
+		defer func() { err = errors.Join(err, move.Finish()) }()
+	}
+
+	update := func() bool {
+		if !t.plugin.Status().Outdated {
+			return true
+		}
+
+		var changed bool
+
+		changed, done.failed = r.updatePlugin(ctx, t)
+		done.ran = done.ran || changed || done.failed != nil
+
+		return done.failed == nil
+	}
+
+	if !update() || managed && installed {
 		return done, nil
 	}
 
@@ -157,20 +209,21 @@ func (r *gatewayRun) registerClaudePlugin(ctx context.Context, t *tool) (claudeR
 	}
 	had := []bool{
 		before.Marketplace,
-		slices.Contains(before.Installed, plugin) || (!managed && slices.Contains(before.Plugins, plugin)),
+		installed || (!managed && slices.Contains(before.Plugins, plugin)),
 	}
 
-	for i, command := range claudePluginCommands(r.profile) {
-		if (moved || managed) && added[i].Kind == gateway.PackageClaudeMarketplace {
+	for i, args := range [][]string{claudeAddMarketplace(), claudeInstallPlugin(plugin)} {
+		// Claude Code refuses to add one it has in another form.
+		if (moved || managed || before.Moved()) && added[i].Kind == gateway.PackageClaudeMarketplace {
 			continue
 		}
 
 		done.ran = true
 
-		failed := r.runSlow(ctx, t.Path, command.Args[1:]...)
+		failed := r.runSlow(ctx, t.Path, args...)
 		if failed != "" {
-			done.failed = exit.New(exit.Failure, "the hepos plugin was not installed: `"+
-				strings.Join(command.Args, " ")+"` failed ("+failed+"); run `"+r.setUpCommand(claudeCode, "")+
+			done.failed = exit.New(exit.Failure, "the hepos plugin was not installed: `claude "+
+				strings.Join(args, " ")+"` failed ("+failed+"); run `"+r.setUpCommand(claudeCode, "")+
 				"` again")
 		}
 
@@ -181,8 +234,13 @@ func (r *gatewayRun) registerClaudePlugin(ctx context.Context, t *tool) (claudeR
 		}
 
 		if failed != "" {
-			break
+			return done, nil
 		}
+	}
+
+	// Claude Code installs from the copy of the marketplace it has.
+	if !installed {
+		update()
 	}
 
 	return done, nil
@@ -201,6 +259,13 @@ func claudeHas(source config.Source, home string, p gateway.Package) bool {
 // runSlow runs a tool with pluginLimit and returns why it failed in one line (""
 // when it did not): the last one it printed, as the first ones are progress.
 func (r *gatewayRun) runSlow(ctx context.Context, path string, args ...string) string {
+	failed, _ := r.runOutput(ctx, path, args...)
+
+	return failed
+}
+
+// runOutput is runSlow with all that the tool printed.
+func (r *gatewayRun) runOutput(ctx context.Context, path string, args ...string) (failed, output string) {
 	limit := pluginLimit
 	if hooks := r.env.Gateway; hooks != nil && hooks.PluginLimit > 0 {
 		limit = hooks.PluginLimit
@@ -213,12 +278,12 @@ func (r *gatewayRun) runSlow(ctx context.Context, path string, args ...string) s
 
 	switch {
 	case err == nil:
-		return ""
+		return "", string(out)
 	case ctx.Err() == nil && limited.Err() != nil:
-		return fmt.Sprintf("took longer than %g minutes", limit.Minutes())
+		return fmt.Sprintf("took longer than %g minutes", limit.Minutes()), string(out)
 	}
 
-	return lastLine(string(out), shorten(err.Error()))
+	return lastLine(string(out), shorten(err.Error())), string(out)
 }
 
 // moveClaudeMarketplace makes Claude Code take the hepos marketplace from
@@ -240,7 +305,7 @@ func (r *gatewayRun) moveClaudeMarketplace(
 		return false, nil, err
 	}
 
-	add := []string{"plugin", "marketplace", "add", gateway.ClaudeMarketplaceRepo}
+	add := claudeAddMarketplace()
 	if failed := r.runSlow(ctx, claude, add...); failed != "" {
 		// Claude Code can fail, or be stopped, after it added it.
 		after, err := gateway.ReadClaudeRegistration(r.service.Source, home)
@@ -346,7 +411,7 @@ func (r *gatewayRun) claudeDryRun(t *removal) ([]string, error) {
 			}
 
 			registered.Plugins = slices.DeleteFunc(registered.Plugins, func(name string) bool { return name == p.Name })
-		} else if len(registered.Plugins) > 0 {
+		} else if len(registered.Plugins) > 0 || registered.Own() {
 			continue
 		}
 
@@ -412,9 +477,13 @@ func (r *gatewayRun) removeClaudePackage(ctx context.Context, t *removal, p gate
 			return err
 		}
 
+		if left.Own() {
+			return nil
+		}
+
 		if len(left.Plugins) > 0 {
-			fmt.Fprintf(r.errOut(), "hep: kept the %s marketplace, which %s still use\n", gateway.ClaudeMarketplace,
-				strings.Join(left.Plugins, " and "))
+			fmt.Fprintf(r.errOut(), "hep: kept the %s marketplace, which %s\n", gateway.ClaudeMarketplace,
+				stillUse(left.Plugins))
 
 			return nil
 		}
@@ -432,13 +501,19 @@ func (r *gatewayRun) removeClaudePackage(ctx context.Context, t *removal, p gate
 	return nil
 }
 
-// lastLine is the last line of text that shows something, else fallback.
+// lastLine is the last line of text that starts with "Error", else the last one
+// that shows something and is no part of a stack trace, else fallback.
 func lastLine(text, fallback string) string {
-	last := fallback
+	last, failed := fallback, false
 
 	for line := range strings.Lines(text) {
-		if line = shorten(line); line != "" {
-			last = line
+		line = strings.TrimSpace(shorten(line))
+		if line == "" || strings.HasPrefix(line, "at ") {
+			continue
+		}
+
+		if says := strings.HasPrefix(strings.ToLower(line), "error"); says || !failed {
+			last, failed = line, says
 		}
 	}
 
@@ -457,7 +532,7 @@ type modelsReport struct {
 	// ContextTokens is the context window hep set for the models Claude Code
 	// does not recognise; absent when it set none.
 	ContextTokens int64 `json:"context_tokens,omitempty"`
-	// Rows is how many other models the picker lists.
+	// Rows is how many models the picker lists.
 	Rows    int  `json:"rows"`
 	Changed bool `json:"changed"`
 }
@@ -495,6 +570,10 @@ func refreshModels(ctx context.Context, env *Env, cmd *cobra.Command, id, envNam
 
 	only := gateway.ModelValue(harness.ID)
 	if only == nil {
+		if later := modelsLater(harness); later != "" {
+			return exit.New(exit.Usage, later)
+		}
+
 		return exit.New(exit.Usage, "hep refreshes the models it wrote for Claude Code or Copilot CLI; name one with "+
 			"--harness claude-code or --harness copilot")
 	}
@@ -628,15 +707,15 @@ func (r *gatewayRun) skipRefresh(harness gateway.Harness, report *modelsReport, 
 	return nil
 }
 
-// warnNoClaudeModel says Claude Code's built-in rows will not work when the
-// gateway listed models but no Claude one, so no alias could be mapped.
+// warnNoClaudeModel says Claude Code's own names for models will not work when
+// the gateway listed models but no Claude one, so no alias could be mapped.
 func (r *gatewayRun) warnNoClaudeModel(models []gateway.Model) {
 	if len(models) == 0 || len(gateway.ClaudeSetup(models, "").Mapped) > 0 {
 		return
 	}
 
-	fmt.Fprintf(r.errOut(), "hep: warning: your %s workspace has no Claude model, so Claude Code's built-in "+
-		"Opus, Sonnet and Haiku rows won't work until one is enabled\n", r.profile.Display)
+	fmt.Fprintf(r.errOut(), "hep: warning: your %s workspace has no Claude model, so Claude Code's opus, sonnet "+
+		"and haiku won't work until one is enabled\n", r.profile.Display)
 }
 
 // noteClaudeContext says which context window an install set for the models
@@ -684,7 +763,7 @@ func (r *gatewayRun) printModels(harness gateway.Harness, report *modelsReport) 
 		window = fmt.Sprintf("; %d-token context for non-Claude models", report.ContextTokens)
 	}
 
-	_, err := fmt.Fprintf(r.out(), "Claude Code's models updated (%s; %d more in /model%s); restart Claude Code to "+
+	_, err := fmt.Fprintf(r.out(), "Claude Code's models updated (%s; %d in /model%s); restart Claude Code to "+
 		"use them.\n", strings.Join(mapped, ", "), report.Rows, window)
 
 	return err

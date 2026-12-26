@@ -224,7 +224,7 @@ func Detect(ctx context.Context, source config.Source, run Runner) []Detected {
 		if path, ok := LookPath(source, harness.Binary); ok {
 			detected.Path, detected.Found = path, true
 
-			if harness.Plan != nil {
+			if harness.Plan != nil || harness.MinPlugin != (Version{}) {
 				if output, err := run(ctx, path, "--version"); err == nil {
 					detected.Version, detected.Known = ParseVersion(string(output))
 				}
@@ -400,7 +400,8 @@ func checkSelf(source config.Source, self string) ([]string, error) {
 // CheckChain checks path and every directory above it up to / (no symlinks:
 // path is resolved): another owner than you or root, or writable by others,
 // is the reason another user could replace it; groupWritable names the ones
-// a group can write ("<path> is writable by group <name>").
+// a group can write ("<path> is writable by group <name>"), but for a group
+// that holds only you.
 func CheckChain(path string) (groupWritable []string, reason string) {
 	for ; ; path = filepath.Dir(path) {
 		info, err := os.Lstat(path)
@@ -417,7 +418,7 @@ func CheckChain(path string) (groupWritable []string, reason string) {
 			return nil, path + " is writable by others"
 		}
 
-		if info.Mode().Perm()&0o020 != 0 {
+		if info.Mode().Perm()&0o020 != 0 && !groupIsYou(path, stat.Gid) {
 			groupWritable = append(groupWritable, path+" is writable by group "+groupName(stat.Gid))
 		}
 

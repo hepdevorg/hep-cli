@@ -64,6 +64,7 @@ hosts, set one variable per origin; each applies on top of the chosen `--env`:
 | `HEP_FLOWS_CONSOLE_URL` | hepos Flows console |
 | `HEP_FLOWS_HOOKS_URL` | hepos Flows webhooks |
 | `HEP_MCP_URL` | hepos MCP Gateway |
+| `HEP_MCP_CONSOLE_URL` | hepos MCP console (`hep mcp list` and `hep overview` links) |
 | `HEP_REGISTRY_API_URL` | hepos Registry API |
 | `HEP_REGISTRY_GIT_URL` | hepos Registry git |
 | `HEP_REGISTRY_CONSOLE_URL` | hepos Registry console |
@@ -127,6 +128,11 @@ With `--json` it adds three fields to `hep version --json`:
 ```json
 {"version":"v0.1.3","go":"go1.26.0","platform":"darwin/arm64","latest":"v0.1.4","update_available":true,"upgrade_command":"brew upgrade hepdevorg/hep/hep"}
 ```
+
+`hep install` asks for the newest release of the hepos plugin on
+[hep-plugins Releases](https://github.com/hepdevorg/hep-plugins/releases/latest) once in every run, for up to 3 seconds too, and
+remembers it in `plugin-release-check.json` beside that file. A lookup that fails leaves what is there. `hep status` asks
+nobody and uses what is remembered; `--no-plugin` needs neither.
 
 When the release cannot be found (offline, GitHub unreachable), `latest` is `null`,
 `update_available` is `false`, and the command still exits 0.

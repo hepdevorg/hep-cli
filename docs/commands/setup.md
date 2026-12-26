@@ -14,7 +14,8 @@ hep install --dry-run --yes               # show the changes and commands, chang
 `hep install` gives each of your coding tools everything it can take from hepos:
 
 1. **Models** of your workspace, through [hepos Gateway](gateway.md): omp, Claude Code, Codex, OpenCode,
-   Pi and GitHub Copilot CLI. Antigravity and Kiro keep their own models.
+   Pi and GitHub Copilot CLI. Grok Build, Antigravity and Kiro keep their own models; hepos models are
+   [not in Grok Build yet](#grok-build).
 2. **The hepos plugin**, installed with the tool's own commands from
    [hepdevorg/hep-plugins](https://github.com/hepdevorg/hep-plugins). It brings hepos MCP Gateway
    (hepm), which the tool signs in to itself, and hepos's own skills.
@@ -29,7 +30,7 @@ In a terminal it lists the tools it finds, a row per [omp profile](#omp-profiles
 |---|---|---|
 | `+` | new | Neither hep's models nor the plugin are there |
 | `↑` | update | A run would change something |
-| `✓` | up to date | hep would write the same models, and the plugin is there |
+| `✓` | up to date | hep would write the same models, and the plugin is there in its newest release |
 
 A tool whose hep settings you changed says "changed by you" and starts unticked. hep leaves it alone (exit 4,
 naming what you changed) unless you pass `--force`, which overwrites your changes. **A tool you untick stays out of later
@@ -41,10 +42,35 @@ sets up one tool after another. A tool that fails does not stop the others: hep 
 run, and exits with the first failure's code. The last lines say what is left, such as `/login` inside Pi and omp or
 `/connect` in OpenCode.
 
+**A plugin older than its newest release is an update**: hep runs the tool's own update command, then reads which version is
+installed. One run ends at the newest release, also when a tool first installs from an older copy of the marketplace. When a
+tool still has an older one, that tool fails, and the line names the command to run yourself. Your data and sign-ins stay.
+
+hep looks the newest release up at every install, for [up to 3 seconds](conventions.md#update-check). When it can't, it
+says so and goes by the newest one it knows of and the oldest one this hep works with. When the one this hep needs is not
+published yet, it says that and sets up everything else.
+
+hep never touches a plugin you installed from a fork or a local checkout, nor one you keep at a tag or a commit
+(`@<tag>` in Pi and Grok Build, `#<tag>` in OpenCode, a marketplace added at one in Claude Code, Codex and Copilot CLI): it names the tag and goes on.
+`--dry-run` names the commands:
+
+| Tool | Update of `hep@hepos` (`hep-qa@hepos` on QA) |
+|---|---|
+| omp, in each profile | `omp plugin marketplace update hepos`, `omp plugin upgrade hep@hepos` |
+| Claude Code | `claude plugin marketplace update hepos`, `claude plugin update hep@hepos` |
+| Codex | `codex plugin marketplace upgrade hepos` (it updates both hepos plugins) |
+| OpenCode | `opencode plugin update 'github:hepdevorg/hep-plugins#main::path:opencode/hep'` (it starts OpenCode's background service when that is not running) |
+| Pi | `pi update git:github.com/hepdevorg/hep-plugins` |
+| Copilot CLI | `copilot plugin update hep@hepos` |
+| Grok Build | `grok plugin update hep` |
+| Antigravity | `agy plugin install` with the plugin's address again |
+| Kiro | `kiro-cli powers install` from a fresh clone |
+
 Where the plugin is installed, hep also removes what an earlier hep put there and the plugin now brings: its own
 `hepm` server ([hep mcp serve](mcp.md)) and hepos's own skills, by its records. A copy of such a skill hep
 did not install stays, and hep names it. It also names a second hepm it did not add in the tool's own
-configuration, and a plugin the tool loads from two places.
+configuration, and a plugin the tool loads from two places. Grok Build loads Claude Code's servers too, so hep looks
+there as well.
 
 Pi holds one hepos plugin, so installing QA's replaces prod's. hep says so; `--yes` leaves the plugin and sets up Pi's
 models alone, unless `--harness pi` names it. Claude Code takes one environment at a time: while the other one is set
@@ -116,6 +142,11 @@ changed since stop it for that tool (exit 4); `--force` restores them anyway. `-
 tries the rest again. A plugin hep did not install stays, and hep says so, with the tool's
 own command to remove it (`plugin.remove_with` in `--json`).
 
+A stored workspace key stays, so that a later `hep install --auth key` needs none. When no tool uses it any more, hep says so
+before it asks and at the end (`keys_kept` in `--json`), with the command that deletes it: `hep uninstall --logout`, or
+`hep key remove gateway` (`registry` for the key you gave `hep skills`) while other tools keep hepos. Once no tool has hepos any
+more, hep says in the same place that it stays signed in itself, and that `hep logout` ends that (`sign_in_kept`).
+
 `--logout` also deletes the stored keys (refused while a tool that stays uses one), signs hep out once no remaining
 tool uses its sign-in, and signs the tools out where they have a command for it
 ([details](gateway.md#hepos-gateway-login-mode-the-default)).
@@ -129,7 +160,7 @@ hep doctor --harness claude-code --env prod --probe
 ```
 
 Run this in a terminal even when the harness cannot start. Choose one of `omp`, `pi`,
-`claude-code`, `codex`, `opencode`, `copilot`, `cursor`, `kiro`, `antigravity`, `hermes` or
+`claude-code`, `codex`, `opencode`, `copilot`, `grok`, `cursor`, `kiro`, `antigravity`, `hermes` or
 `openclaw`. For omp, omit `--omp-profile`
 to use the [active profile](#omp-profiles), or name one (including `default`, not `all`).
 Kiro, Antigravity and Cursor CLI have no Gateway settings of hep's. Doctor checks the installed
@@ -211,16 +242,17 @@ settings (`~/.claude/settings.json`, or `$CLAUDE_CONFIG_DIR/settings.json`) also
 
 | Setting | Value |
 |---|---|
-| `env.ANTHROPIC_DEFAULT_OPUS_MODEL`, `…_SONNET_MODEL`, `…_HAIKU_MODEL` | The newest gateway model of each Claude family in your workspace's `GET /v1/models` (of one release, the one served over Anthropic Messages, then the shortest ID), so Claude Code's built-in Opus, Sonnet and Haiku rows, and the background tasks that run on Haiku, run through the Gateway. A family the workspace lacks maps to the nearest one it has: Sonnet to the newest Opus, then Haiku; Haiku to the newest Sonnet, then Opus; Opus to the newest Sonnet, then Haiku |
+| `env.ANTHROPIC_DEFAULT_OPUS_MODEL`, `…_SONNET_MODEL`, `…_HAIKU_MODEL` | The newest gateway model of each Claude family in your workspace's `GET /v1/models` (of one release, the one served over Anthropic Messages, then the shortest ID), so `opus`, `sonnet` and `haiku`, and the background tasks that run on Haiku, run through the Gateway. A family the workspace lacks maps to the nearest one it has: Sonnet to the newest Opus, then Haiku; Haiku to the newest Sonnet, then Opus; Opus to the newest Sonnet, then Haiku |
 | `env.ANTHROPIC_DEFAULT_MODEL` | The newest Sonnet, else the model Sonnet maps to (the Gateway's model listing names no workspace default) |
-| `modelPicker` | `replaceBuiltInOptions: false` (the built-in rows stay) and one row `{model, label, description}` for every other workspace model, Claude or not; a Claude model listed under another ID than Anthropic's (`anthropic/claude-sonnet-4.6`) gets `behavesAs` with Anthropic's (`claude-sonnet-4-6`). The mapped models get no row of their own |
+| `modelPicker` | `replaceBuiltInOptions: true` and one row `{model, label, description}` for every workspace model, Claude or not, so `/model` shows each once. Claude Code's own rows would show a model again when two of them map to it, and offer Fable to a workspace without it; a Claude model listed under another ID than Anthropic's (`anthropic/claude-sonnet-4.6`) gets `behavesAs` with Anthropic's (`claude-sonnet-4-6`). |
 | `env.CLAUDE_CODE_MAX_CONTEXT_TOKENS` | The smallest context window among the workspace's non-Claude models, for which Claude Code otherwise assumes 1M tokens or another default. See [Context window](#context-window) |
+| `promptCacheTtl` | `1h`, only once you agree and only while your own Claude plan pays. See [One-hour cache](#one-hour-cache) |
 | `extraKnownMarketplaces.hepos` | `{"source": {"source": "github", "repo": "hepdevorg/hep-plugins"}, "autoUpdate": true}` |
 | `enabledPlugins["hep@hepos"]` | `true` (`hep-qa@hepos` with `--env qa`) |
 
 and the [direct-session settings](#direct-sessions) next to them (`hep-direct.settings.json`).
-When the workspace has no Claude model, hep sets none of the four variables and says Claude Code's
-built-in rows won't work until a Claude model is enabled; `hep status --json` then lists no
+When the workspace has no Claude model, hep sets none of the four variables and says that Claude
+Code's `opus`, `sonnet` and `haiku` won't work until one is enabled; `hep status --json` then lists no
 `mapped_models`.
 
 hep never writes `CLAUDE_CODE_DISABLE_NONESSENTIAL_TRAFFIC`, which turns the plugin's
@@ -237,9 +269,12 @@ data and sign-ins stay. It takes the marketplace's entry out of the settings, ru
 marketplace add hepdevorg/hep-plugins` and `claude plugin update` for each, and writes the entry
 again. When that fails, the settings go back to what they were, the plugin keeps working in the
 version it has, and the next `hep install --harness claude-code` tries again. An uninstall
-restores your own entry with the new repository in it. The plugin brings hepos MCP
+restores your own entry with the new repository in it. A marketplace you added yourself from
+`hepdevorg/hep-plugins` in another form (its URL, `#main`, `--sparse`) stays in that form. **A `hepos` marketplace of your own** (a fork, a local checkout,
+or one added at a tag) stays: hep runs no `claude` command, writes neither of the two plugin settings, says so in one line, and
+sets up the models. When the plugin is not there yet, that line has the command to add it. The plugin brings hepos MCP
 Gateway as a remote server that Claude Code signs in to itself (`/mcp`). Every value is in hep's manifest: a re-install
-changes only what differs (and runs no `claude` command, except to move the marketplace), and
+changes only what differs (and runs no `claude` command, except to move the marketplace or update the plugin), and
 `hep uninstall --harness claude-code` restores the settings and removes only what hep
 added: hep records whether the marketplace (in `extraKnownMarketplaces` or
 `plugins/known_marketplaces.json`) and the plugin (in `enabledPlugins` or
@@ -253,8 +288,8 @@ picker needs Claude Code 2.1.242 and `behavesAs` 2.1.257, the minimum hep suppor
 
 In login mode the models come from the Gateway with hep's sign-in; without one (or when the
 Gateway does not answer) the install leaves Claude Code's model settings as they were and says
-so. `hep gateway refresh` rewrites only `modelPicker`, the four model variables and the context window from the current
-listing, with the install's recorded `--auth` and `--scope` (a project install's own project,
+so. `hep gateway refresh` rewrites only `modelPicker`, the four model variables, the context window and hep's
+`promptCacheTtl` from the current listing, with the install's recorded `--auth` and `--scope` (a project install's own project,
 wherever it runs): it prints one line (exit 0), leaves
 everything else in the file alone even when you changed it, and changes nothing when the Gateway
 does not answer within 3 seconds, or another hep command holds the sign-in or the install lock
@@ -295,6 +330,23 @@ install, hep writes none. **If you export it later, hep's value still wins** unt
 (`hep gateway refresh`) in that shell, outside Claude Code; hep then removes its own. The plugin's automatic
 refresh runs inside Claude Code, where your export can't be told from the settings, so it keeps hep's
 value. To be sure, set your value in the settings instead.
+
+### One-hour cache
+
+Claude keeps a conversation in a prompt cache, which is much cheaper to read than to write. Signed in to Claude directly,
+Claude Code keeps it for an hour. Through a gateway it takes 5 minutes, and after a longer pause the whole
+conversation is written again.
+
+When every Claude model in the workspace is paid by **your own Claude plan**, `hep install` in a terminal offers to
+set `promptCacheTtl` to `1h`. Pauses then use less of your plan, and a session without any uses a little more. Sub-agents
+stay at 5 minutes.
+
+- **hep never turns it on by itself**: with `--yes`, `--json` or without a terminal it only says so.
+- When somebody else starts to pay, the next `hep gateway refresh` takes it out again.
+- Your own `promptCacheTtl`, `CLAUDE_CODE_PROMPT_CACHE_TTL`, `ENABLE_PROMPT_CACHING_1H` or
+  `FORCE_PROMPT_CACHING_5M` always stays, and hep then offers nothing. To decline for good, set
+  `"promptCacheTtl": "5m"`.
+- A project install (`--scope project`) does not set it.
 
 ### Brain reads without asking
 
@@ -407,6 +459,30 @@ stop Copilot CLI from starting. `hep install --harness copilot` moves the instal
 `~/.agents/skills`, which it does not read while `COPILOT_HOME` is set: hep then refuses skills for
 it. hep needs Copilot CLI 1.0.129 or later.
 
+## Grok Build
+
+```sh
+hep install --harness grok
+```
+
+**hepos models are not in Grok Build yet.** `hep install` gives it the hepos plugin, which brings hepos's tools (hepm) and
+skills. Grok keeps its own models and its own sign-in, and hep hands it no credential. `hep install`, `hep status` and
+`hep doctor` say so too; it is no fault. Models that an earlier build of hep wrote into Grok's file go with the next
+`hep install` or `hep uninstall` for that environment. If you changed one of them, all of them stay until you add `--force`,
+and hep says so.
+
+hep needs Grok Build 2.0.25 or later: `grok --version` starts with `2.`. The Grok CLI before that, and `cursor-agent`
+when its version starts with a year, are other programs.
+
+Grok writes `~/.grok/config.toml` (or `$GROK_HOME/config.toml`) anew when it installs a plugin, without your comments. hep
+puts your text back, with what Grok added. `hep uninstall` also takes out the plugin's name, which Grok leaves under
+`[plugins]`.
+
+hep installs the plugin from the repository, not from a marketplace. **Never run `grok plugin marketplace remove hepos` if
+you also use Claude Code:** Grok shares Claude Code's marketplaces, and the plugin then no longer loads in Claude Code.
+
+[hepos Registry](registry.md) puts approved skills in `~/.agents/skills`, which Grok reads. It has no agents for Grok.
+
 ## Cursor CLI
 
 Cursor CLI runs only its own models: it has no setting for another provider, and it installs the hepos plugin
@@ -502,6 +578,12 @@ and the `profile.json` hep writes:
 | omp | `<agent dir>/extensions/hepos-gateway-<provider>/` (`~/.omp/agent` by default) | `/login <provider>` or `omp login <provider>` |
 | Pi | `<agent dir>/extensions/hepos-gateway-<provider>/` (`~/.pi/agent` by default) | `/login <provider>` (Pi 1.5.2's `pi auth login` does not load extensions) |
 | OpenCode | `${OPENCODE_CONFIG_DIR:-${XDG_CONFIG_HOME:-~/.config}/opencode}/plugins/hepos-gateway-<provider>/` | `opencode auth login <provider>` or `/connect` |
+
+omp 19.8 and later also shows the hepos anvil beside the provider in its model picker, for a sign-in and
+for a key. hep puts the picture in `<agent dir>/provider-icons/` and names it in `models.yml`, under
+`providerIcons.<provider>`. Choose another picture or none, in omp or in that file, and hep leaves
+your choice alone. While hep cannot safely edit `models.yml`, or omp has yet to move your old `models.json` into it,
+omp shows the provider's initials.
 
 Each model comes with what the gateway lists for it; a fact it leaves out, or an impossible
 number, keeps hep's default:

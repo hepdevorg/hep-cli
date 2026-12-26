@@ -18,6 +18,8 @@ import (
 type VersionHooks struct {
 	// Releases replaces GitHub as the source of the newest release.
 	Releases version.Releases
+	// Plugins replaces GitHub as the source of the hepos plugin's newest release.
+	Plugins version.Releases
 	// Now replaces the clock the check's cache is aged by.
 	Now func() time.Time
 	// Build replaces this binary's build identity.
@@ -142,21 +144,15 @@ func executablePath(env *Env) string {
 	return path
 }
 
-// latestRelease is the newest release's tag, from the cache while its answer
-// is fresh, else from the release source; "" when it is not known.
+// latestRelease is hep's newest release, from the cache while its answer is
+// fresh, else from the release source; "" when it is not known.
 func latestRelease(ctx context.Context, env *Env) string {
-	now, releases := time.Now, version.Releases(version.NewGitHub())
-	if hooks := env.Version; hooks != nil {
-		if hooks.Now != nil {
-			now = hooks.Now
-		}
-
-		if hooks.Releases != nil {
-			releases = hooks.Releases
-		}
+	now, releases := env.clock(), version.Releases(version.NewGitHub())
+	if hooks := env.Version; hooks != nil && hooks.Releases != nil {
+		releases = hooks.Releases
 	}
 
-	path := releaseCachePath(env)
+	path := releaseCachePath(env, "release-check.json")
 	if cached, ok := readReleaseCache(path); ok {
 		ttl := releaseCheckTTL
 		if cached.Latest == "" {
@@ -168,31 +164,76 @@ func latestRelease(ctx context.Context, env *Env) string {
 		}
 	}
 
-	lookup, cancel := context.WithTimeout(ctx, version.CheckTimeout)
-	defer cancel()
-
-	tag, err := releases.Latest(lookup)
-	if err != nil {
-		tag = ""
-	}
+	tag := lookUpRelease(ctx, releases)
 
 	// An interrupted lookup says nothing about the network.
-	if path != "" && ctx.Err() == nil {
+	if ctx.Err() == nil {
 		writeReleaseCache(path, releaseCache{CheckedAt: now().UTC(), Latest: tag})
 	}
 
 	return tag
 }
 
-// releaseCachePath is <state home>/hep/release-check.json; "" without a
-// usable home.
-func releaseCachePath(env *Env) string {
+// clock is the clock release checks go by.
+func (env *Env) clock() func() time.Time {
+	if hooks := env.Version; hooks != nil && hooks.Now != nil {
+		return hooks.Now
+	}
+
+	return time.Now
+}
+
+// lookUpRelease asks releases for the newest one, for up to CheckTimeout; "" when
+// it does not answer.
+func lookUpRelease(ctx context.Context, releases version.Releases) string {
+	lookup, cancel := context.WithTimeout(ctx, version.CheckTimeout)
+	defer cancel()
+
+	tag, err := releases.Latest(lookup)
+	if err != nil {
+		return ""
+	}
+
+	return tag
+}
+
+// pluginCache is the cache file of the hepos plugin's newest release.
+const pluginCache = "plugin-release-check.json"
+
+// latestPlugin asks for the hepos plugin's newest release, always: an install must
+// end at it. checked is whether that worked; else newest is the one hep knew of
+// ("" for none).
+func latestPlugin(ctx context.Context, env *Env) (newest string, checked bool) {
+	releases := version.Releases(version.NewPlugins())
+	if hooks := env.Version; hooks != nil && hooks.Plugins != nil {
+		releases = hooks.Plugins
+	}
+
+	if newest = lookUpRelease(ctx, releases); newest == "" {
+		return knownPlugin(env), false
+	}
+
+	writeReleaseCache(releaseCachePath(env, pluginCache), releaseCache{CheckedAt: env.clock()().UTC(), Latest: newest})
+
+	return newest, true
+}
+
+// knownPlugin is the hepos plugin's newest release as an earlier install found it,
+// however long ago; "" when none did.
+func knownPlugin(env *Env) string {
+	cached, _ := readReleaseCache(releaseCachePath(env, pluginCache))
+
+	return cached.Latest
+}
+
+// releaseCachePath is <state home>/hep/<name>; "" without a usable home.
+func releaseCachePath(env *Env, name string) string {
 	dir, err := env.Source.StateHome()
 	if err != nil {
 		return ""
 	}
 
-	return filepath.Join(dir, "hep", "release-check.json")
+	return filepath.Join(dir, "hep", name)
 }
 
 func readReleaseCache(path string) (releaseCache, bool) {
@@ -218,7 +259,7 @@ func readReleaseCache(path string) (releaseCache, bool) {
 // only means the next check asks GitHub again.
 func writeReleaseCache(path string, cached releaseCache) {
 	body, err := sonic.Marshal(cached)
-	if err != nil {
+	if err != nil || path == "" {
 		return
 	}
 

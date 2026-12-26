@@ -61,7 +61,8 @@ func doctorRows(t *testing.T, out, harness, environment, profile string) map[str
 
 func TestDoctorOfflineWithoutConfig(t *testing.T) {
 	for _, harness := range []string{
-		"omp", "pi", "opencode", "claude-code", "codex", "copilot", "cursor", "kiro", "antigravity", "hermes", "openclaw",
+		"omp", "pi", "opencode", "claude-code", "codex", "copilot", "grok", "cursor", "kiro", "antigravity",
+		"hermes", "openclaw",
 	} {
 		t.Run(harness, func(t *testing.T) {
 			var stdout, stderr bytes.Buffer
@@ -106,6 +107,17 @@ func TestDoctorOfflineWithoutConfig(t *testing.T) {
 			case "cursor":
 				if rows["gateway.config"].State != "not_applicable" || rows["registry.installs"].Reason != "empty" {
 					t.Fatal("Cursor CLI takes Registry skills but no Gateway install")
+				}
+			case "grok":
+				for _, id := range []string{"gateway.config", "gateway.session", "gateway.selection"} {
+					if row := rows[id]; row.State != "not_applicable" || row.Reason != "models_later" ||
+						row.Action != "" {
+						t.Fatalf("hepos models that come later look like a fault: %+v", row)
+					}
+				}
+
+				if rows["registry.installs"].Reason != "empty" {
+					t.Fatal("Registry skills install into it")
 				}
 			case "kiro", "antigravity":
 				if rows["gateway.config"].State != "not_applicable" ||

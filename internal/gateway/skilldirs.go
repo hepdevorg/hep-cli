@@ -89,6 +89,7 @@ func UserSkillDirs(source config.Source, id, profile string) []string {
 		"opencode":    {func() (string, error) { return openCodeConfigDir(in) }, claude},
 		"pi":          {func() (string, error) { return piAgentDir(in) }},
 		"copilot":     {func() (string, error) { return copilotDir(source, home) }},
+		"grok":        {func() (string, error) { return grokHome(source, home) }, claude, under(".cursor")},
 		"cursor":      {under(".cursor"), claude, codex},
 		"hermes":      {func() (string, error) { return hermesHome(source) }},
 		"openclaw":    {func() (string, error) { return openClawHome(source) }},

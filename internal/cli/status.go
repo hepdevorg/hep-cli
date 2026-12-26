@@ -101,10 +101,20 @@ type pluginStatusEntry struct {
 	// fields then say nothing.
 	Known     bool `json:"known"`
 	Installed bool `json:"installed"`
-	// Current is whether it comes from the plugin's present repository.
-	Current bool `json:"current"`
+	// Current is whether hep install has nothing to do for it, and Outdated
+	// whether it would update it.
+	Current  bool `json:"current"`
+	Outdated bool `json:"outdated,omitempty"`
+	// Pin is the tag or commit the person keeps it at.
+	Pin string `json:"pin,omitempty"`
+	// Mismatched is whether Claude Code does not load it, for its marketplace's entry.
+	Mismatched bool `json:"mismatched,omitempty"`
+	// leave: it is missing, and Claude Code's marketplace is the person's own.
+	leave bool
 	// Twice names a second copy of the plugin.
 	Twice string `json:"twice,omitempty"`
+	// ModelsLater: the tool gets no hepos models yet, which is no fault.
+	ModelsLater bool `json:"models_later,omitempty"`
 }
 
 type pluginStatusReport struct {
@@ -156,14 +166,26 @@ func pluginStatus(ctx context.Context, env *Env, cmd *cobra.Command, envName str
 				return nil, nil, err
 			}
 
+			// Status looks nothing up; an earlier install may have.
+			known := knownPlugin(run.env)
+			plugin.Want(known, known != "")
+
 			status := plugin.Status()
 			if !status.Installed && models == nil {
 				continue
 			}
 
 			report.Plugins = append(report.Plugins, pluginStatusEntry{
-				Harness: d.ID, Name: d.Name, Profile: d.Profile, Version: shorten(status.Version),
-				Known: status.Known, Installed: status.Installed, Current: status.Current, Twice: shorten(status.Twice),
+				Harness:   d.ID,
+				Name:      d.Name,
+				Profile:   d.Profile,
+				Version:   shorten(status.Version),
+				Known:     status.Known,
+				Installed: status.Installed,
+				Current:   status.Current,
+				Outdated:  status.Outdated, Pin: shorten(status.Pin), leave: status.Leave && !status.Installed,
+				Mismatched: status.Mismatched,
+				Twice:      shorten(status.Twice), ModelsLater: d.ModelsLater,
 			})
 		}
 	}
@@ -181,12 +203,25 @@ func (r *gatewayRun) printPluginStatus(report *pluginStatusReport) {
 		switch {
 		case !entry.Known:
 			state = "hep could not read the tool's plugins"
+		case entry.leave:
+			state = ownMarketplace(report.ID)
 		case !entry.Installed:
 			state = "not installed; run `hep install`"
+		case entry.Mismatched:
+			state = "not loaded: Claude Code's settings name another source for its marketplace than it was added " +
+				"from; run `hep install`"
+		case entry.Outdated:
+			state = "outdated; run `hep install`"
 		case !entry.Current:
 			state = "from its former repository; run `hep install`"
+		case entry.Pin != "":
+			state = "stays at " + entry.Pin + ", as you set it"
 		case entry.Twice != "":
 			state = "there twice: " + entry.Twice + "; remove one of them"
+		}
+
+		if entry.ModelsLater {
+			state += "; hepos models are not in " + entry.Name + " yet"
 		}
 
 		fmt.Fprintf(w, "  %-12s %-8s %s\n", gateway.Label(entry.Name, entry.Profile), entry.Version,

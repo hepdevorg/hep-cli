@@ -5,6 +5,7 @@ import (
 	"fmt"
 	"slices"
 
+	"github.com/bytedance/sonic"
 	"github.com/pelletier/go-toml/v2"
 	"github.com/pelletier/go-toml/v2/unstable"
 	"github.com/tailscale/hujson"
@@ -433,6 +434,215 @@ func TOMLDeleteKey(src []byte, key string) ([]byte, error) {
 	from, to := removeLines(src, kv.start, nextLine(src, kv.end), false)
 
 	return d.finish([]splice{{start: from, end: to}}, []string{key}, nil, false)
+}
+
+// TOMLDeleteTableKey removes the line(s) of key in table name, and the table when nothing else
+// is in it. An absent key leaves src unchanged. One defined any other way than below the
+// table's own header is ErrLayout.
+func TOMLDeleteTableKey(src []byte, key string, name ...string) ([]byte, error) {
+	path := slices.Concat(name, []string{key})
+
+	if _, found, err := tomlGet(src, path); err != nil || !found {
+		return src, err
+	}
+
+	d, err := parseTOML(src)
+	if err != nil {
+		return nil, err
+	}
+
+	for _, b := range d.blocks {
+		if b.header.kind != unstable.Table || !slices.Equal(b.header.key, name) {
+			continue
+		}
+
+		for _, kv := range b.kvs {
+			if !slices.Equal(kv.key, []string{key}) {
+				continue
+			}
+
+			from, to := removeLines(src, kv.start, nextLine(src, kv.end), false)
+
+			out, err := d.finish([]splice{{start: from, end: to}}, path, nil, false)
+			if err != nil {
+				return nil, err
+			}
+
+			if left, _, err := tomlGet(out, name); err != nil || string(left) != "{}" {
+				return out, err
+			}
+
+			return TOMLDeleteTable(out, name...)
+		}
+	}
+
+	return nil, fmt.Errorf("%w: %q is not below its table's header", ErrLayout, key)
+}
+
+// TOMLStringAdd adds text after the strings that the array key of table name holds, on the
+// line of the last one, and creates what is missing of them. One it already holds leaves src
+// unchanged. Any other definition of the array is ErrLayout.
+func TOMLStringAdd(src []byte, text, key string, name ...string) ([]byte, error) {
+	list, err := tomlStrings(src, key, name)
+	if err != nil || slices.Contains(list.values, text) {
+		return src, err
+	}
+
+	want := make([]any, 0, len(list.values)+1)
+	for _, value := range list.values {
+		want = append(want, value)
+	}
+
+	var (
+		at     splice
+		quoted = quote(nil, text, true)
+	)
+
+	switch {
+	case !list.table:
+		return TOMLSetTable(
+			src,
+			slices.Concat([]byte(`{`), quote(nil, key, true), []byte(`:[`), quoted, []byte(`]}`)),
+			name...)
+	case !list.found:
+		line := append(tomlKey([]byte(list.doc.nl), key), " = ["...)
+		at = splice{start: list.after, end: list.after, text: append(append(line, quoted...), ']')}
+	case len(list.spans) == 0:
+		at = splice{start: list.after, end: list.after, text: quoted}
+	default:
+		end := list.spans[len(list.spans)-1].end
+		at = splice{start: end, end: end, text: append([]byte(", "), quoted...)}
+	}
+
+	return list.doc.finish([]splice{at}, slices.Concat(name, []string{key}), append(want, text), true)
+}
+
+// TOMLStringRemove removes text from the array key of table name, so it undoes a
+// TOMLStringAdd: the array goes with its last string, and the table with its last key. One it
+// does not hold leaves src unchanged. An array not written as TOMLStringAdd takes it is
+// ErrLayout.
+func TOMLStringRemove(src []byte, text, key string, name ...string) ([]byte, error) {
+	list, err := tomlStrings(src, key, name)
+	if err != nil {
+		return nil, err
+	}
+
+	i := slices.Index(list.values, text)
+
+	switch {
+	case i < 0:
+		return src, nil
+	case len(list.values) == 1:
+		return TOMLDeleteTableKey(src, key, name...)
+	}
+
+	want := make([]any, 0, len(list.values)-1)
+
+	for j, value := range list.values {
+		if j != i {
+			want = append(want, value)
+		}
+	}
+
+	// The comma beside it goes along, but no comment.
+	cut := splice{start: list.spans[i].start}
+
+	switch {
+	case i > 0 && !slices.Contains(src[list.spans[i-1].end:cut.start], '#'):
+		cut.start, cut.end = list.spans[i-1].end, list.spans[i].end
+	case i+1 < len(list.spans) && !slices.Contains(src[list.spans[i].end:list.spans[i+1].start], '#'):
+		cut.end = list.spans[i+1].start
+	default:
+		return nil, fmt.Errorf("%w: comments surround %q", ErrLayout, text)
+	}
+
+	return list.doc.finish([]splice{cut}, slices.Concat(name, []string{key}), want, true)
+}
+
+// tomlList is an array of strings in a table: its strings, and where each is. after is where
+// to add the first one, or without the array the line for it.
+type tomlList struct {
+	doc          *tomlDoc
+	values       []string
+	spans        []struct{ start, end int }
+	after        int
+	table, found bool
+}
+
+func tomlStrings(src []byte, key string, name []string) (tomlList, error) {
+	d, err := parseTOML(src)
+	if err != nil {
+		return tomlList{}, err
+	}
+
+	list := tomlList{doc: d}
+
+	if _, list.table, err = tomlGet(src, name); err != nil || !list.table {
+		return list, err
+	}
+
+	raw, found, err := tomlGet(src, slices.Concat(name, []string{key}))
+	if err != nil {
+		return list, err
+	}
+
+	list.found = found
+	elsewhere := fmt.Errorf("%w: %q is not a plain array below its table's header", ErrLayout, key)
+
+	if found && sonic.Unmarshal(raw, &list.values) != nil {
+		return list, elsewhere
+	}
+
+	for _, b := range d.blocks {
+		if b.header.kind != unstable.Table || !slices.Equal(b.header.key, name) {
+			continue
+		}
+
+		list.after = lineEnd(src, b.header.end)
+
+		for _, kv := range b.kvs {
+			list.after = lineEnd(src, kv.end)
+
+			if slices.Equal(kv.key, []string{key}) {
+				list.after = kv.value + 1
+
+				if !list.scan(src[:kv.end]) {
+					return list, elsewhere
+				}
+
+				return list, nil
+			}
+		}
+
+		if !found {
+			return list, nil
+		}
+	}
+
+	return list, elsewhere
+}
+
+// scan finds the strings of the array that starts right before after and ends src; false for
+// one with anything else in it.
+func (l *tomlList) scan(src []byte) bool {
+	for i := l.after; i < len(src); i++ {
+		switch src[i] {
+		case '#':
+			i = lineEnd(src, i)
+		case '"', '\'':
+			start, mark := i, src[i]
+			for i++; i < len(src) && src[i] != mark; i++ {
+				if src[i] == '\\' && mark == '"' {
+					i++
+				}
+			}
+
+			l.spans = append(l.spans, struct{ start, end int }{start, i + 1})
+		}
+	}
+
+	// A multi-line string counts as three.
+	return len(l.spans) == len(l.values)
 }
 
 // finish applies splices and verifies the result.

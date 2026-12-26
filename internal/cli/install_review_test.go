@@ -550,7 +550,7 @@ func TestToolOutputIsMadeSafe(t *testing.T) {
 		[]any{map[string]any{"scope": "user", "version": "1.2" + nasty}}, "plugins", qaPlugin)
 
 	status := f.mustRun("", "status")
-	if !strings.Contains(status, "1.2") {
+	if !strings.Contains(status, "outdated") {
 		t.Errorf("status = %q", status)
 	}
 

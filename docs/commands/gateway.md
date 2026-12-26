@@ -50,11 +50,12 @@ file:
   both QA and production installed, the setting belongs to the one that wrote it: after uninstalling
   that one, install the other again if `hep status` asks for it.
 - Without an OS credential store, Codex 0.167 and later keep their sign-in in
-  `$CODEX_HOME/secrets/gateway_oauth.json` (mode 0600), which the install says on stderr; hep
+  `$CODEX_HOME/secrets/gateway_oauth.json` (mode 0600), which the install that starts it says on stderr and `hep status` always; hep
   refuses Codex 0.166 there (upgrade it, or use `--auth key`).
 - Claude Code and [Copilot CLI](setup.md#github-copilot-cli) get the same settings as in key mode; their
   helper `hep gateway token` prints a short-lived access token from hep's sign-in, refreshed when 11
   minutes or less remain (the 10 minutes Claude Code and Codex keep it, plus one).
+- hepos models are not in [Grok Build](setup.md#grok-build) yet: it keeps its own, and hep hands it no credential.
 
 Installing Claude Code or Copilot CLI (or Codex before 0.166) without hep's sign-in runs `hep login` in a
 terminal, and otherwise installs and says to run it (see [hep login](account.md#hep-login)).
@@ -64,8 +65,10 @@ issuer and removes it with `pi auth logout <provider>` (a revoke the issuer does
 keeps Pi installed, to retry); removes every stored OpenCode account of the integration with
 `opencode auth logout` while the plugin is still installed (the plugin ends each sign-in at hepos
 too, unless hepos cannot be reached then; end it in the account console if so); and names what is left:
-`/logout hep-qa-infra` inside omp (`omp --profile <name>` for a named profile), and Codex's own store,
-which Codex has no command to clear.
+a sign-in inside omp, with `omp auth-broker logout hep-qa-infra` (`omp --profile <name> auth-broker …` for a named
+profile), which works after hep's extension is gone, as omp's own `/logout` does not; and one Codex may keep in
+`$CODEX_HOME/secrets`, which Codex has no command to clear. Where hep cannot tell whether
+there is a sign-in, as in omp when it has not run since the install, it says "may still be signed in".
 Re-installing in the other `--auth` mode removes the first mode's values.
 
 ### Refresh the models
@@ -100,7 +103,8 @@ that you own in a directory that you own. hep writes that command only when it f
 otherwise it names the path. That hep must be one no other user can replace: `hep install` refuses (exit 6) a
 `go run` build, one under `TMPDIR` (default `/tmp`), or one where the file or any directory
 above it is writable by others or owned by someone other than you or root. Where one is
-group-writable instead (Homebrew's `/usr/local/bin` on Intel macOS), it installs and warns,
+group-writable instead (Homebrew's `/usr/local/bin` on Intel macOS), it installs and warns, unless
+the group is your own and holds nobody else according to the local account files (usual on Linux),
 naming the path and the group. Install hep in a directory only you can write, such as
 `~/.local/bin`. After moving hep, re-run `hep install` so the configs name the new
 path. A Homebrew upgrade needs no re-run, unless the configs still name a `Cellar` path: hep
@@ -123,6 +127,21 @@ Chat Completions. hep fixes each model's wire from the listing at install time (
 `modelOverrides`, needed until the gateway lists endpoint types for slugs, hepg#333); re-run
 `hep install` after the workspace's models change. Minimum versions: omp 19,
 Claude Code 2.1.257, Codex 0.164, OpenCode 2.1, Pi 1.5.2.
+
+### Prompt cache in omp and Pi
+
+Claude keeps a conversation in its prompt cache for 5 minutes. After a longer pause all of it is written again, at the
+highest input price. So in omp and Pi, hep's extension asks for **one hour from the first request after a pause** of
+more than 6 minutes, and for the rest of that session, also when you resume it later. A session without pauses
+stays at 5 minutes, because an hour costs more to write.
+
+- It applies to Claude models that only Anthropic itself serves, whoever pays. A model that OpenRouter, Vercel or a
+  custom provider serves, or may serve under the same name, stays at 5 minutes. To be sure of Anthropic, choose
+  Anthropic Coding or a model whose ID starts with `anthropic/`, when your workspace offers them.
+- An omp agent with less than 100,000 tokens of context stays at 5 minutes.
+- **Your own setting always wins**: `providers.cacheRetention` and `task.agentCacheRetentionOverrides` in omp,
+  `PI_CACHE_RETENTION` in both. `short` keeps 5 minutes; `long` asks for an hour from the start.
+- For Claude Code see [One-hour cache](setup.md#one-hour-cache).
 
 ## Provider credentials (BYOK)
 

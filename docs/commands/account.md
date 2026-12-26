@@ -85,7 +85,8 @@ workspace explicitly. There is no automatic fallback.
 
 `hep key store todo|approvals|publish|brain|hepm` reads a scoped workspace key at a no-echo prompt or from
 piped stdin with `--key-stdin`. The key is used by that product's commands that accept a key,
-unless their API key environment variable is set; `hepm` is for [`hep mcp serve --auth key`](mcp.md). `hep key remove` deletes only the local copy.
+unless their API key environment variable is set; `hepm` is for [`hep mcp serve --auth key`](mcp.md). `hep key remove` deletes only the local copy;
+it also takes `gateway` and `registry`, the keys of `hep install --auth key` and `hep skills`, once no tool uses them.
 To invalidate the key itself, revoke it in Accounts. Human login and logout do not change keys.
 
 ## hep overview
@@ -103,6 +104,9 @@ Shows what is yours to look at in the selected workspace, with a console link fo
   if you have a daily budget of your own. BYOK is what your requests on your own connections and on
   the workspace's key cost, as an estimate; hepos does not charge it. See
   [what the amounts mean](#what-the-amounts-mean).
+- **Left**: for each of your own subscriptions and keys, the limit with the least left, as in the
+  hepos panel. One without a figure is left out, and one read more than a day ago when another is
+  newer. Your budgets at hepos are part of Spending. [hep usage](#hep-usage) shows every limit.
 - **Approvals**: how many proposals you can decide now and have not.
 - **Brain**: how many current shared entries you can read, how many items need attention, and how
   many shared entries changed in the last 7 days. Suspended, contested and quarantined items need
@@ -113,8 +117,10 @@ Shows what is yours to look at in the selected workspace, with a console link fo
   Todo shows your own inbox only in its console.
 - **Registry**: how many skills and subagents of your workspace have an approved version you can
   install now. One whose latest version waits for review counts if an earlier one is approved.
+- **MCP**: how many of your workspace's MCP servers work for you, and how many wait for you to
+  connect your account or finish their setup. [`hep mcp list`](mcp.md#find-mcp-servers) names them.
 
-hep reads all five at the same time and gives each 4 seconds, so the report comes within 5
+hep reads all six at the same time and gives each 4 seconds, so the report comes within 5
 seconds. It changes nothing, never starts a sign-in and uses only `hep login`, never a scoped key.
 What waits for an OS credential store that does not answer, for example a locked one, is
 `unavailable`.
@@ -125,7 +131,7 @@ it, send `SIGTERM`, press Ctrl+C or close the terminal (`SIGHUP`), and hep store
 might have to sign in again.
 
 `--json` prints one line with `schema: "hep.overview/v1"`, `env`, `checked_at`, `workspace` and
-the sections `spending`, `approvals`, `brain`, `todo` and `registry`. Each section has a `state`:
+the sections `spending`, `approvals`, `brain`, `todo`, `registry` and `mcp`. Each section has a `state`:
 
 | `state` | Meaning |
 |---|---|
@@ -144,6 +150,8 @@ the sections `spending`, `approvals`, `brain`, `todo` and `registry`. Each secti
   no `url`: Todo's console opens a decision only for someone who can answer it.
 - `registry` has `skills` and `subagents`. `more: true` means that both counts are lower bounds: hep
   reads at most 1,000 of each, and asks for at most 10 of each whether an earlier version is approved.
+- `mcp` has `connected` and `needs_you`, from one read of at most 50 servers. `more: true` means that
+  both counts are lower bounds. The rest of the catalog is not counted.
 - `spending` amounts are dollars as text, with 2 to 6 decimals. They leave out requests without a
   known charge: `unpriced_requests` counts those of the month, `today_unpriced_requests` today's
   and `unpriced_requests` in a budget of your own that budget's. In `budgets`, `kind` is `own` or
@@ -155,6 +163,9 @@ the sections `spending`, `approvals`, `brain`, `todo` and `registry`. Each secti
   `cached_input_tokens` is a part of `input_tokens`. A model that two payers paid for is there
   twice, with another `paid_by`. `usage` is left out when the Gateway does not send it or hep
   cannot read it.
+- `spending.limits` is what is left on every limit that can stop you, as in
+  [`hep usage --json`](#hep-usage). It is left out when the Gateway does not send it or hep cannot
+  read it.
 - Titles and names are untrusted text. hep shortens them and removes control characters.
 
 ### What the amounts mean
@@ -187,3 +198,54 @@ colored.
 
 A printed report exits `0`, also when sections failed. Invalid flags exit `2`; an interruption
 exits `130`.
+
+## hep usage
+
+```sh
+hep usage --env qa
+hep usage --env qa --json
+```
+
+Shows what is left on every limit that can stop your requests on hepos Gateway, then your requests
+of the last 365 days:
+
+```text
+Claude · Max plan · read 4 min ago
+  5 hours       ██████░░░░  62% left  resets 15:12
+  7 days, Opus  █████████░  91% left  resets Sun 10:00
+
+hepos
+  Your monthly quota  ███████░░░  68% left  $6.80 of $10.00, resets 1 Jan 01:00
+  hepos credits                   available
+
+Last 365 days
+  1,450 requests on 87 days · busiest 22 Dec 2026 with 120
+  hepos $0.12 · BYOK ~$48.20+
+```
+
+- A provider's figures come with its answers to your requests. Neither hep nor hepos asks the provider,
+  so they are as old as `read` says. They count what you used elsewhere up to then.
+- `unknown`, `not read yet` and `not reported` mean that nobody knows what is left. That is not zero
+  and not `used up`.
+- `at most` means that some of your charges are not known yet. `under 5%` is a workspace budget, which
+  the Gateway rounds down to 5 points.
+- Less than 10% left is shown as a warning, here, in the overview and in the hepos panel.
+- Reset times are on your clock. The days of the year are UTC, and each mark below them is a week:
+  blank before the Gateway's records start, a dot without requests.
+- **hepos** and **BYOK** mean the same as [in the overview](#what-the-amounts-mean), and are never added.
+- Your provider account's email address is private. hep does not read, show or store it.
+
+`--json` prints one line with `schema: "hep.usage/v1"`, `env`, `checked_at`, `workspace`, `state`,
+`url` and, when `state` is `ok`, `as_of`, `limits` and `activity`. The states, the 4 seconds and the
+exit codes are those of `hep overview`.
+
+- `limits` has one entry per source: `provider`, `name`, `plan`, `status` (`active`,
+  `reauthorization_required` or `failing`), `read_at` and its `limits`.
+- A limit has `kind` (`window`, `key_limit`, `account`, `quota`, `budget` or `credits`), `reading`,
+  `rounded`, `reached` and `unknown_charges`, and what applies of `name`, `models`, `window_seconds`,
+  `period`, `action`, `left_percent`, `left_micros`, `limit_micros`, `resets_at` and `read_at`.
+- Without `left_percent`, what is left is not known, whatever else the limit says. Only
+  `reached: true` means used up.
+- `activity` has `from`, `to`, `recorded_from` and `days`: only days with requests, each with `requests`,
+  `charged` and `byok` as `{micros, unknown}`. A day before `recorded_from` is not known; a later
+  one that is missing had none.
