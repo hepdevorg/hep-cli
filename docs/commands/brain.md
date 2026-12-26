@@ -572,7 +572,11 @@ with the project (and why) and those that still wait, entries added while it
 ran, calls that published nothing, suggestions Brain didn't keep (because they
 quoted nothing their entries say, or questioned company guidance, which a
 project's run only compares with), and its suggestions with the passages each
-quotes. Suggestions are model output, not evidence: Brain checked that the
+quotes and the other ways the model put the same finding. Findings of the run
+that an earlier run already raised about the same two entries aren't
+suggestions again: hep lists them as found again, naming the earlier suggestion
+to review if nobody has yet.
+Suggestions are model output, not evidence: Brain checked that the
 quoted words are in the entry, not that they support the suggestion. In a run
 over several scopes, each scope says why it ended when it ended before the
 others, such as its starter no longer being able to read it, or a model that

@@ -23,7 +23,8 @@ const (
 func TestUninstallSaysTheKeyStays(t *testing.T) {
 	t.Parallel()
 
-	const line = keepsKey + "hepos Gateway; `hep uninstall --logout --env qa` deletes it and signs hep out.\n"
+	// Nobody is signed in to hep, so nothing says that it is signed out.
+	const line = keepsKey + "hepos Gateway; `hep uninstall --logout --env qa` deletes it.\n"
 
 	f := newFixture(t)
 	install := []string{"install", "--auth", "key", "--yes", "--harness", "omp,pi"}

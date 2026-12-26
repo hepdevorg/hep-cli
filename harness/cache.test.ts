@@ -56,7 +56,12 @@ const minute = 60_000;
 const systemPrompt = "You are a coding assistant. Work in the person's repository.";
 
 /** One harness with the extension: `send` is one provider request, answered with its final payload. */
-async function host(t: TestContext, harness: "omp" | "pi", settings: Record<string, unknown> = { "providers.cacheRetention": "auto" }) {
+async function host(
+  t: TestContext,
+  harness: "omp" | "pi",
+  settings: Record<string, unknown> = { "providers.cacheRetention": "auto" },
+  prompt = systemPrompt,
+) {
   t.mock.timers.enable({ apis: ["Date"], now: 1_700_000_000_000 });
 
   const handlers: Handler[] = [];
@@ -89,8 +94,8 @@ async function host(t: TestContext, harness: "omp" | "pi", settings: Record<stri
     const ctx = {
       model: { provider: "hep-qa", id: "claude-opus-5.6", api: wire, ...model },
       agent: from.agent,
-      getSystemPrompt: () => (harness === "omp" ? [systemPrompt] : systemPrompt),
-      sessionManager: { getSessionId: () => from.id, getBranch: () => from.branch },
+      getSystemPrompt: () => (harness === "omp" ? [prompt] : prompt),
+      sessionManager: { getSessionId: () => from.id, getSessionFile: () => undefined, getBranch: () => from.branch },
     };
     let current: unknown = payload;
 
@@ -205,6 +210,17 @@ for (const harness of ["omp", "pi"] as const) {
     wait(4 * minute);
     assert.deepEqual(await send(main, chat()), chatHour(), "a title did not");
     assert.deepEqual(await send(main, title), title, "a title is never read again");
+  });
+
+  void test(`${harness}: a system prompt with markup is still the session's own`, async (t) => {
+    const { session, send, wait } = await host(t, harness, undefined, "Use <thinking> tags.");
+    const main = session();
+    // omp breaks the tag up with an invisible space before it sends it.
+    const sent = { ...chat(), messages: [{ role: "system", content: "Use <\u200bthinking> tags." }] };
+
+    await send(main, sent);
+    wait(10 * minute);
+    assert.deepEqual(await send(main, sent), { ...sent, prompt_cache_retention: "24h" });
   });
 
   void test(`${harness}: only models that Anthropic alone serves are asked for an hour`, async (t) => {

@@ -957,7 +957,7 @@ func (u *uninstallation) keptKeyLines(kept []keptKey) []string {
 		}
 
 		line += "; `" + key.RemoveWith + "` deletes it"
-		if strings.Contains(key.RemoveWith, "--logout") {
+		if u.signInKept != "" && strings.Contains(key.RemoveWith, "--logout") {
 			line += " and signs hep out"
 		}
 
