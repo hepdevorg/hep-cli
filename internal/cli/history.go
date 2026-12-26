@@ -215,6 +215,12 @@ func (c historyCommands) folders(name string) ([]string, error) {
 	return []string{path}, nil
 }
 
+func isDirectory(path string) bool {
+	info, err := os.Stat(path)
+
+	return err == nil && info.IsDir()
+}
+
 type historySetup struct {
 	profile            string
 	projects, sessions []string
@@ -308,8 +314,13 @@ func (c historyCommands) runSetup(cmd *cobra.Command, options *historySetup) err
 		return historyJSON(cmd, totals)
 	}
 
-	_, err = fmt.Fprintf(cmd.OutOrStdout(), "hep history is on: %s of yours and %s of your assistants', from %s.\n",
-		count(totals.Person, "message"), count(totals.Assistant, "answer"), count(totals.Sessions, "session"))
+	_, err = fmt.Fprintf(
+		cmd.OutOrStdout(),
+		"hep history is on: %s from your side and %s of your assistants', from %s.\n",
+		count(totals.Person, "message"),
+		count(totals.Assistant, "answer"),
+		count(totals.Sessions, "session"),
+	)
 
 	return err
 }
@@ -341,7 +352,7 @@ func (c historyCommands) consent(cmd *cobra.Command, dir string, options *histor
 			". Nothing was written or downloaded; use omp first, or name another profile with --omp-profile")
 	}
 
-	projects, err := c.leftOut(sessions, options)
+	projects, err := c.leftOut(w, sessions, options)
 	if err != nil {
 		return nil, err
 	}
@@ -384,11 +395,11 @@ Agents     whatever an agent reads through hep history goes to that agent's
 	return func() error { return c.create(ctx, dir, sessions, profile, projects, options.sessions) }, nil
 }
 
-// leftOut are the directories to leave out. One that no conversation is in, or
-// an unknown session, stops the setup: a misspelled one would be read after
-// all, and it can be a client's. It looks at the sessions' headers, and only
+// leftOut are the directories to leave out. One that does not exist and that no
+// conversation is in, or an unknown session, stops the setup: a misspelled one
+// would be read after all, and it can be a client's. It looks at the sessions' headers, and only
 // when there is something to leave out.
-func (c historyCommands) leftOut(sessions string, options *historySetup) ([]string, error) {
+func (c historyCommands) leftOut(w io.Writer, sessions string, options *historySetup) ([]string, error) {
 	if len(options.projects)+len(options.sessions) == 0 {
 		return nil, nil
 	}
@@ -412,8 +423,17 @@ func (c historyCommands) leftOut(sessions string, options *historySetup) ([]stri
 		}
 
 		if !slices.ContainsFunc(there, (&history.Excluded{Projects: folders}).Covers) {
-			return nil, unknownExclusion("--exclude-project", "no conversation is in that directory", i,
-				closest(folders[0], directories))
+			// A client's project can be left out before the first conversation.
+			if !isDirectory(folders[0]) {
+				return nil, unknownExclusion(
+					"--exclude-project",
+					"no conversation is in that directory, and it does not exist",
+					i,
+					closest(folders[0], directories),
+				)
+			}
+
+			fmt.Fprintf(w, "%s: no conversations yet; will never be read\n", folder(folders[0]))
 		}
 
 		projects = append(projects, folders...)
@@ -1151,10 +1171,12 @@ func (c historyCommands) forget() *cobra.Command {
 
 	cmd := &cobra.Command{
 		Use:   "forget --session ID | --project DIR",
-		Short: "Delete a session or project from the history, for good",
+		Short: "Delete a session or project from the history for good, and never read it again",
 		Long: "Delete everything the history has from one omp session, or from every session that works in a directory or " +
-			"below it, and never read it again. omp's own files stay. When nothing matches it exits with 3 (not_found) and " +
-			"names the closest projects.\n\n" +
+			"below it, and never read it again. omp's own files stay.\n\n" +
+			"A project's directory can also be left out before its first conversation: then nothing is deleted, and nothing " +
+			"there is ever read. When there is no such directory or session it exits with 3 (not_found) and names the " +
+			"closest projects.\n\n" +
 			"It exits with 6 (blocked) when another command is reading the history just then, and deleted text is still in " +
 			"the history's encrypted log file; the next hep history command finishes the deletion.",
 		Args: noArgs,
@@ -1181,12 +1203,12 @@ func (c historyCommands) sure(cmd *cobra.Command, yes bool, question string) err
 	}
 
 	if !c.interactive() {
-		return exit.New(exit.Blocked, "this deletes for good; confirm at a terminal or pass --yes")
+		return exit.New(exit.Blocked, "this can't be undone; confirm at a terminal or pass --yes")
 	}
 
 	agreed, err := c.env.confirm(cmd.Context(), cmd.ErrOrStderr(), question)
 	if err == nil && !agreed {
-		err = exit.New(exit.OK, "cancelled; nothing was deleted")
+		err = exit.New(exit.OK, "cancelled; nothing was changed")
 	}
 
 	return err
@@ -1229,7 +1251,7 @@ func (c historyCommands) runForget(cmd *cobra.Command, session, directory string
 	}
 
 	if len(stored)+unread == 0 {
-		return c.nothingToForget(cmd, run, left, there)
+		return c.leaveOut(cmd, run, left, there, yes)
 	}
 
 	if err = c.sure(
@@ -1281,21 +1303,23 @@ func (c historyCommands) runForget(cmd *cobra.Command, session, directory string
 	return err
 }
 
-// nothingToForget is a forget that matches nothing. Repeated, one that is done
-// is confirmed; anything else is an error, with the closest names: a misspelled
-// project must never look forgotten.
-func (c historyCommands) nothingToForget(
-	cmd *cobra.Command, run *historyRun, left *history.Excluded, there []history.Session,
+// leaveOut is a forget that nothing matches yet. A directory that exists is left
+// out from now on, and what is left out already is confirmed. Anything else is an
+// error, with the closest names: a misspelled project must never look left out.
+func (c historyCommands) leaveOut(
+	cmd *cobra.Command, run *historyRun, left *history.Excluded, there []history.Session, yes bool,
 ) error {
 	excluded, err := run.Excluded()
 	if err != nil {
 		return err
 	}
 
-	again := func(name string) bool {
-		return slices.Contains(slices.Concat(excluded.Projects, excluded.Sessions), name)
+	named := history.Session{Directories: left.Projects}
+	if len(left.Sessions) > 0 {
+		named.ID = left.Sessions[0]
 	}
-	if slices.ContainsFunc(slices.Concat(left.Projects, left.Sessions), again) {
+
+	if excluded.Covers(named) {
 		if err = run.Purge(); err != nil {
 			return err
 		}
@@ -1306,7 +1330,7 @@ func (c historyCommands) nothingToForget(
 
 		_, err = fmt.Fprintln(
 			cmd.OutOrStdout(),
-			"Already forgotten: nothing of it is left, and hep history does not read it.",
+			"Already left out: the history has nothing of it and does not read it.",
 		)
 
 		return err
@@ -1318,6 +1342,30 @@ func (c historyCommands) nothingToForget(
 			"nothing was forgotten: neither the history nor omp has a session with that ID; "+
 				"`hep history show` prints a passage's",
 		)
+	}
+
+	if isDirectory(left.Projects[0]) {
+		where := folder(left.Projects[0])
+		if err = c.sure(cmd, yes, "No conversation in "+where+" is stored. Never read one from there?"); err != nil {
+			return err
+		}
+
+		done, err := run.Forget(left, there)
+		if err != nil {
+			return err
+		}
+
+		if jsonOutput(cmd) {
+			return historyJSON(cmd, done)
+		}
+
+		_, err = fmt.Fprintf(
+			cmd.OutOrStdout(),
+			"Nothing was stored from %s, so nothing was deleted. hep history will never read conversations there.\n",
+			where,
+		)
+
+		return err
 	}
 
 	totals, err := run.Totals()
@@ -1334,7 +1382,7 @@ func (c historyCommands) nothingToForget(
 		directories = append(directories, s.Directories...)
 	}
 
-	return exit.New(exit.NotFound, "nothing was forgotten: no conversation is in that directory"+
+	return exit.New(exit.NotFound, "nothing was forgotten: no conversation is in that directory, and it does not exist"+
 		closest(left.Projects[0], directories))
 }
 
@@ -1473,7 +1521,7 @@ func (s *historyStatus) print(out io.Writer) error {
 	}
 
 	fmt.Fprintf(out, "Reads      %s\n", terminalText(s.Sessions))
-	fmt.Fprintf(out, "Holds      %s of yours and %s of your assistants', from %s\n", count(s.Person, "message"),
+	fmt.Fprintf(out, "Holds      %s from your side and %s of your assistants', from %s\n", count(s.Person, "message"),
 		count(s.Assistant, "answer"), count(s.Totals.Sessions, "session"))
 	fmt.Fprintf(
 		out,

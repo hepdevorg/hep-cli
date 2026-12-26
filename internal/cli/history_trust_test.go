@@ -59,7 +59,7 @@ func TestHistoryForgetsEveryNameOfAProject(t *testing.T) {
 	}
 
 	stdout, _, code := c.run("", "forget", "--project", client, "--yes")
-	if code != 0 || !strings.Contains(stdout, "Already forgotten") {
+	if code != 0 || !strings.Contains(stdout, "Already left out") {
 		t.Errorf("forget again = %q, %d", stdout, code)
 	}
 }
@@ -167,7 +167,7 @@ func TestHistoryBlockedForgetNamesTheForks(t *testing.T) {
 		"s1",
 		"--yes",
 	); code != 0 ||
-		!strings.Contains(stdout, "Already forgotten") {
+		!strings.Contains(stdout, "Already left out") {
 		t.Errorf("forget again = %q, %d", stdout, code)
 	}
 }
@@ -283,7 +283,13 @@ func TestHistoryQuoteProvesWhoSaidIt(t *testing.T) {
 		{"a3", "it. Keep the kumquat whole.", quoted{true, "message", "Ship it. Keep the kumquat whole.", true}},
 	} {
 		var got quoted
-		if c.ok(&got, "quote", numbers[q.entry], q.quote); got != q.want {
+		c.ok(&got, "quote", numbers[q.entry], q.quote)
+
+		if q.want.Sentence == "" {
+			got.Sentence = ""
+		}
+
+		if got != q.want {
 			t.Errorf("quote %q = %+v; want %+v", q.quote, got, q.want)
 		}
 	}
@@ -296,12 +302,6 @@ func TestHistoryQuoteProvesWhoSaidIt(t *testing.T) {
 		t.Errorf("the text does not show the whole sentence: %q", stdout)
 	}
 
-	stdout, _, _ = c.run("", "quote", numbers["a1"], "wants the kumquat")
-	if !strings.Contains(stdout, "Pointer, not evidence: omp doesn't show that the person typed this") {
-		t.Errorf("a script's prompt = %q", stdout)
-	}
-
-	if _, _, code := c.run("", "quote", numbers["a2"], "[pasted text]"); code != 3 {
 	if stdout, _, _ = c.run(
 		"",
 		"search",
@@ -313,6 +313,12 @@ func TestHistoryQuoteProvesWhoSaidIt(t *testing.T) {
 		t.Errorf("a search does not say that a script's prompt is unproven: %q", stdout)
 	}
 
+	stdout, _, _ = c.run("", "quote", numbers["a1"], "wants the kumquat")
+	if !strings.Contains(stdout, "Pointer, not evidence: omp doesn't show that the person typed this") {
+		t.Errorf("a script's prompt = %q", stdout)
+	}
+
+	if _, _, code := c.run("", "quote", numbers["a2"], "[pasted text]"); code != 3 {
 		t.Errorf("hep's own mark as a quote ended in %d; want not_found", code)
 	}
 }

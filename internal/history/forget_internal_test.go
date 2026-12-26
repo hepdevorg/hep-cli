@@ -298,16 +298,8 @@ func (w *world) forget(s *Store, excluded *Excluded, sessions string) {
 		left = &Excluded{Sessions: []string{there[w.r.IntN(len(there))].ID}}
 	}
 
-	done, err := s.Forget(left, there)
-	if errors.Is(err, ErrNothing) {
-		return // nothing matched, so nothing is recorded
-	}
-
+	_, err = s.Forget(left, there)
 	w.must(err)
-
-	if done.Sessions+done.Unread == 0 {
-		w.t.Error("a forget that matched nothing succeeded")
-	}
 
 	excluded.Projects = append(excluded.Projects, left.Projects...)
 	excluded.Sessions = append(excluded.Sessions, left.Sessions...)

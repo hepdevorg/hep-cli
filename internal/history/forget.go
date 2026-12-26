@@ -188,9 +188,6 @@ type Forgotten struct {
 	Copies []string `json:"copies"`
 }
 
-// ErrNothing is a session or project that neither the history nor omp has.
-var ErrNothing = errors.New("nothing to forget")
-
 // Matching lists the stored sessions left covers, by any directory they work
 // or worked in, and counts those of omp's sessions there that are neither stored
 // nor left out yet.
@@ -240,9 +237,8 @@ func (s *Store) places(session int64) (directories []string, err error) {
 	return directories, err
 }
 
-// Forget deletes what left covers and leaves it out from now on. there are
-// omp's own sessions; when nothing matches in them or in the history, it is
-// ErrNothing and nothing is recorded.
+// Forget deletes what left covers and leaves it out from now on, also when there
+// is nothing of it yet. there are omp's own sessions.
 func (s *Store) Forget(left *Excluded, there []Session) (*Forgotten, error) {
 	done := &Forgotten{Copies: []string{}}
 
@@ -250,10 +246,6 @@ func (s *Store) Forget(left *Excluded, there []Session) (*Forgotten, error) {
 		ids, unread, err := s.Matching(left, there)
 		if err != nil {
 			return err
-		}
-
-		if len(ids)+unread == 0 {
-			return ErrNothing
 		}
 
 		done.Unread = unread

@@ -6,6 +6,7 @@ import (
 	"os"
 	"path/filepath"
 	"regexp"
+	"slices"
 	"strconv"
 	"strings"
 	"testing"
@@ -23,7 +24,7 @@ func TestHistoryNoDeletesNothing(t *testing.T) {
 	for _, args := range [][]string{{"off"}, {"forget", "--session", "s1"}, {"forget", "--project", "/src/shop"}} {
 		for _, answer := range []string{"n\n", "\n"} {
 			stdout, stderr, code := c.run(answer, args...)
-			if code != 0 || stdout != "" || !strings.Contains(stderr, "cancelled; nothing was deleted") {
+			if code != 0 || stdout != "" || !strings.Contains(stderr, "cancelled; nothing was changed") {
 				t.Errorf("history %v answered %q = %q, %q, %d; want it cancelled", args, answer, stdout, stderr, code)
 			}
 		}
@@ -209,6 +210,56 @@ func TestHistorySetupStopsAtAnUnknownExclusion(t *testing.T) {
 	if code != 3 || stdout != "" || !strings.Contains(stderr, "nothing was forgotten") ||
 		!strings.Contains(stderr, "the closest known: /src/shop") {
 		t.Errorf("forget of a misspelled project = %q, %q, %d; want it refused, with the closest", stdout, stderr, code)
+	}
+}
+
+// Regression: a client's project can't be left out before its first
+// conversation, which a search then reads; or leaving it out says that something
+// was deleted.
+func TestHistoryLeavesOutAProjectBeforeItsFirstConversation(t *testing.T) {
+	c := newChat(t)
+	early, later, link := filepath.Join(c.home, "early"), filepath.Join(c.home, "later"), filepath.Join(c.home, "link")
+
+	if err := errors.Join(os.Mkdir(early, 0o700), os.Mkdir(later, 0o700), os.Symlink(later, link)); err != nil {
+		t.Fatal(err)
+	}
+
+	c.transcript("s1", header("s1", "/src/shop"), person("a1", "shop kumquat"))
+
+	_, stderr, code := c.run("y\n", "setup", "--exclude-project", early)
+	if code != 0 || !strings.Contains(stderr, "early: no conversations yet; will never be read") {
+		t.Fatalf("setup without a project that has no conversations = %q, %d", stderr, code)
+	}
+
+	if _, stderr, code = c.run("", "forget", "--project", link); code != 6 || strings.Contains(stderr, "delete") {
+		t.Errorf("leaving out without a terminal or --yes = %q, %d; want it blocked", stderr, code)
+	}
+
+	stdout, _, code := c.run("", "forget", "--project", link, "--yes")
+	if code != 0 ||
+		!strings.Contains(stdout, "so nothing was deleted. hep history will never read conversations there") {
+		t.Errorf("leaving out a project = %q, %d", stdout, code)
+	}
+
+	if stdout, _, code = c.run("", "forget", "--project", filepath.Join(later, "app"), "--yes"); code != 0 ||
+		!strings.Contains(stdout, "Already left out") {
+		t.Errorf("leaving out a directory below it = %q, %d", stdout, code)
+	}
+
+	if got := c.status().Excluded.Projects; !slices.Equal(got, []string{early, later, link}) {
+		t.Errorf("status lists %v as left out", got)
+	}
+
+	c.transcript("s2", header("s2", filepath.Join(early, "app")), person("a2", "early kumquat"))
+	c.transcript("s3", header("s3", filepath.Join(link, "app")), person("a3", "linked kumquat"))
+	c.transcript("s4", alsoIn("s4", "/src/shop", later), person("a4", "added kumquat"))
+
+	if got := c.search("kumquat").entries(); !slices.Equal(got, []string{"a1"}) {
+		t.Fatalf("a search lists %v; want the projects left out never read", got)
+	}
+
+	if inside := c.status(); inside.Sessions != 1 {
+		t.Errorf("the history holds %d sessions; want 1", inside.Sessions)
 	}
 }
 
