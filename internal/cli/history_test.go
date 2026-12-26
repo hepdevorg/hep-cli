@@ -992,8 +992,8 @@ func TestHistorySearchByWordsAndMeaning(t *testing.T) {
 }
 
 // Regression: a quote that nobody said passes, the assistant's words, a paste or
-// a form's question pass as the person's, or a passage comes without what it
-// replies to.
+// a form's question pass as the person's, or a passage comes without what came
+// before and after it.
 func TestHistoryShowAndQuote(t *testing.T) {
 	c := newChat(t)
 	long := strings.Repeat("Some words before. ", 80) + "Shall I keep the kumquat queue?"
@@ -1029,6 +1029,13 @@ func TestHistoryShowAndQuote(t *testing.T) {
 		!strings.HasSuffix(yes.ReplyTo.Text, "Shall I keep the kumquat queue?") ||
 		yes.ReplyTo.Speaker != "assistant" {
 		t.Errorf("a3 replies to %+v; want the end of the assistant's question", yes.ReplyTo)
+	}
+
+	// The decision is the person's answer to what the assistant asked.
+	if asked.Followed == nil || !strings.HasPrefix(asked.Followed.Text, "Yes,  keep it") ||
+		asked.Followed.Speaker != "person" ||
+		yes.Followed != nil {
+		t.Errorf("a2 is followed by %+v, a3 by %+v", asked.Followed, yes.Followed)
 	}
 
 	if asked.Parts != 2 || asked.Part == 0 || asked.ReplyTo.Text != "Plan the kumquat queue" ||

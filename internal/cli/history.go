@@ -58,7 +58,7 @@ func historyCommand(env *Env) *cobra.Command {
 		Long: "Search your own agent conversations on this computer: what you wrote to omp and what it answered, by words " +
 			"and by meaning. It is not a list of past hep commands.\n\n" +
 			"A person turns it on with `hep history setup`. Then an agent can answer \"why did we decide this\": search, " +
-			"show up to 3 passages, and check a quote letter for letter before using it as evidence. Only the person's " +
+			"show up to 3 passages with what came before and after, and check a quote letter for letter before using it as evidence. Only the person's " +
 			"own words are evidence; an assistant's words point to where to look.\n\n" +
 			"The conversations stay in one encrypted file on this computer. What an agent reads with these commands goes " +
 			"to that agent's model provider.",
@@ -726,9 +726,10 @@ func (c historyCommands) show() *cobra.Command {
 
 	cmd := &cobra.Command{
 		Use:   "show NUMBER...",
-		Short: "Show up to 3 passages, each with what it replies to",
-		Long: "Show up to 3 passages a search listed, each with what the other side said last before it. It shows the " +
-			"passage that was found, about 1,200 characters; --full shows its whole message and all it replies to.",
+		Short: "Show up to 3 passages, each with what came before and after",
+		Long: "Show up to 3 passages a search listed, each with what the other side said before and after it: a " +
+			"decision is often the person's answer to what an assistant proposed. It shows the passage that was found, about " +
+			"1,200 characters, and parts of the others; --full shows whole messages.",
 		Args: brainArgs(1, historyShowMax),
 		RunE: func(cmd *cobra.Command, args []string) error {
 			numbers := make([]int64, len(args))
@@ -769,9 +770,7 @@ func (c historyCommands) show() *cobra.Command {
 			fmt.Fprintln(cmd.OutOrStdout(), historyData)
 
 			for _, shown := range passages {
-				if err := printShown(cmd.OutOrStdout(), shown); err != nil {
-					return err
-				}
+				printShown(cmd.OutOrStdout(), shown)
 			}
 
 			return nil
@@ -782,7 +781,7 @@ func (c historyCommands) show() *cobra.Command {
 	return cmd
 }
 
-func printShown(out io.Writer, shown *history.Shown) error {
+func printShown(out io.Writer, shown *history.Shown) {
 	fmt.Fprintf(out, "\n%d  %s  %s  %s  session %s  turn %s\n", shown.Number, day(shown.Time), project(shown.Directory),
 		speaker(&shown.Turn), terminalText(shown.Session), terminalText(shown.Entry))
 
@@ -791,24 +790,29 @@ func printShown(out io.Writer, shown *history.Shown) error {
 		fmt.Fprintln(out, indent(passageText(shown.Question)))
 	}
 
-	if said := shown.ReplyTo; said != nil {
-		cut := ""
-		if said.Cut {
-			cut = ", in part"
-		}
-
-		fmt.Fprintf(out, "In reply to the %s (%d, %s%s):\n%s\n", said.Speaker, said.Number, day(said.Time), cut,
-			indent(passageText(said.Text)))
-	}
+	printSaid(out, "In reply to", shown.ReplyTo)
 
 	head := "The " + speaker(&shown.Turn)
 	if shown.Part > 0 {
 		head += fmt.Sprintf(", part %d of %d (--full shows all)", shown.Part, shown.Parts)
 	}
 
-	_, err := fmt.Fprintf(out, "%s:\n%s\n", head, indent(passageText(shown.Text)))
+	fmt.Fprintf(out, "%s:\n%s\n", head, indent(passageText(shown.Text)))
+	printSaid(out, "Followed by", shown.Followed)
+}
 
-	return err
+func printSaid(out io.Writer, how string, said *history.Said) {
+	if said == nil {
+		return
+	}
+
+	cut := ""
+	if said.Cut {
+		cut = ", in part"
+	}
+
+	fmt.Fprintf(out, "%s the %s (%d, %s%s):\n%s\n", how, said.Speaker, said.Number, day(said.Time), cut,
+		indent(passageText(said.Text)))
 }
 
 func indent(text string) string { return "  | " + strings.ReplaceAll(text, "\n", "\n  | ") }
