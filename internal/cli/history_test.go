@@ -24,6 +24,7 @@ import (
 
 	"github.com/hepdevorg/hep-cli/internal/cli"
 	"github.com/hepdevorg/hep-cli/internal/config"
+	"github.com/hepdevorg/hep-cli/internal/credentials"
 	"github.com/hepdevorg/hep-cli/internal/history"
 	"github.com/hepdevorg/hep-cli/internal/history/embed"
 )
@@ -31,9 +32,11 @@ import (
 // chat is a home directory with omp transcripts, all invented, and the search
 // model's tiny stand-in behind a fake network.
 type chat struct {
-	t        *testing.T
-	home     string
-	ring     memRing
+	t    *testing.T
+	home string
+	ring memRing
+	// keyring replaces ring.
+	keyring  credentials.Keyring
 	model    *history.Model
 	requests []string
 	// answer replaces the fake network's answers.
@@ -93,9 +96,14 @@ func (c *chat) runContext(ctx context.Context, answers string, args ...string) (
 
 	var out, errs bytes.Buffer
 
+	keyring := c.keyring
+	if keyring == nil {
+		keyring = c.ring
+	}
+
 	env := &cli.Env{
 		Stdin: strings.NewReader(answers), Stdout: &out, Stderr: &errs,
-		Source: config.Source{"HOME": c.home}, AccountHome: c.home, Keyring: c.ring,
+		Source: config.Source{"HOME": c.home}, AccountHome: c.home, Keyring: keyring,
 		Terminal: func(any) bool { return answers != "" },
 		History: &cli.HistoryHooks{
 			HTTP: &http.Client{Transport: todoRoundTripFunc(c.network)}, Model: c.model, Wait: c.wait, Plain: c.plain,
@@ -143,6 +151,7 @@ type foundJSON struct {
 		Kind      string `json:"kind"`
 		Directory string `json:"directory"`
 		Snippet   string `json:"snippet"`
+		Copies    int    `json:"copies"`
 		Evidence  bool   `json:"evidence"`
 	} `json:"hits"`
 	Refresh  history.Progress `json:"refresh"`
@@ -274,9 +283,20 @@ func entry(id, rest string) string {
 	return `{"type":"message","id":"` + id + `","parentId":null,"timestamp":"` + stamp + `",` + rest + `}`
 }
 
+// person is what someone typed: omp keeps it in richText too.
 func person(id, text string) string {
 	return entry(id, `"message":{"role":"user","content":[{"type":"text","text":`+jsonText(text)+
-		`}],"attribution":"user","timestamp":1}`)
+		`}],"richText":[`+jsonText(text)+`],"attribution":"user","timestamp":1}`)
+}
+
+// sent is a prompt omp has no typed words for: a script's or a command's text.
+func sent(id, text string) string {
+	return entry(
+		id,
+		`"message":{"role":"user","content":[{"type":"text","text":`+jsonText(
+			text,
+		)+`}],"attribution":"user","timestamp":1}`,
+	)
 }
 
 func answered(id, text string) string {
@@ -364,7 +384,7 @@ func TestHistoryKeepsOnlyWhatWasSaid(t *testing.T) {
 			`"message":{"role":"user","content":[],"richText":["keepsix ",{"type":"paste","content":["keepseven pasted"]},`+
 				`{"type":"secret","id":"db"}],"attribution":"user"}`,
 		),
-		`{"type":"custom_message","customType":"skill-prompt","content":"dropone","details":{"name":"plan","args":"keepeight it",`+
+		`{"type":"custom_message","customType":"skill-prompt","content":"dropone","details":{"name":"plan","args":"keepeight it","argsRichText":["keepeight it"],`+
 			`"prompt":"droptwo"},"attribution":"user","id":"a5","timestamp":"2026-01-02T03:00:05Z"}`,
 		block("b1", "assistant", `,"stopReason":"toolUse"`, "dropthree"),
 		block("b2", "toolResult", `,"toolName":"bash"`, "dropfour"),

@@ -120,7 +120,7 @@ func TestHistoryTextSaysWhoAndWhat(t *testing.T) {
 
 	stdout, _, code := c.run("", "forget", "--session", "s1", "--yes")
 	if code != 0 || !strings.Contains(stdout, "Forgot 1 session with 4 messages.") ||
-		!strings.Contains(stdout, "forked from it, which stay: s2\n") {
+		!strings.Contains(stdout, "forked from there, which stay: s2\n") {
 		t.Errorf("forget = %q, %d; want the fork named", stdout, code)
 	}
 }
@@ -205,9 +205,10 @@ func TestHistorySetupStopsAtAnUnknownExclusion(t *testing.T) {
 
 	c.setup("--exclude-project", "/src/client-a")
 
-	stdout, _, code := c.run("", "forget", "--project", "/src/shpo", "--yes")
-	if code != 0 || !strings.Contains(stdout, "nothing from that directory; the closest known: /src/shop") {
-		t.Errorf("forget of a misspelled project = %q, %d; want the closest named", stdout, code)
+	stdout, stderr, code := c.run("", "forget", "--project", "/src/shpo", "--yes")
+	if code != 3 || stdout != "" || !strings.Contains(stderr, "nothing was forgotten") ||
+		!strings.Contains(stderr, "the closest known: /src/shop") {
+		t.Errorf("forget of a misspelled project = %q, %q, %d; want it refused, with the closest", stdout, stderr, code)
 	}
 }
 

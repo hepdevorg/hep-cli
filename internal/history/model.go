@@ -259,15 +259,82 @@ func (s *Store) checkFile(file File) (err error) {
 	return s.Set("checked "+file.Name, now)
 }
 
+// Loaded is the model that was checked, open.
+type Loaded struct {
+	*embed.Model
+
+	// weights is the mapped file as it was when it was checked.
+	weights string
+}
+
+// Unchanged is ErrModelChanged once the file the vectors are computed from is no
+// longer as it was checked. A vector computed before that call is the model's.
+func (l *Loaded) Unchanged() error {
+	info, err := l.File()
+	if err != nil {
+		return err
+	}
+
+	if identity(info) != l.weights {
+		return ErrModelChanged
+	}
+
+	return nil
+}
+
+// Vector computes the vector of one text.
+func (l *Loaded) Vector(text string) ([]float32, error) {
+	vector := make([]float32, l.Shape().Dim)
+	if err := l.NewEncoder().Embed(vector, text); err != nil {
+		return nil, changed(err)
+	}
+
+	return vector, l.Unchanged()
+}
+
+// changed is what a damaged model means here: the file was good at setup.
+func changed(err error) error {
+	if errors.Is(err, embed.ErrModel) {
+		return ErrModelChanged
+	}
+
+	return err
+}
+
 // OpenModel opens the downloaded model.
-func (s *Store) OpenModel(model *Model) (*embed.Model, error) {
+func (s *Store) OpenModel(model *Model) (*Loaded, error) {
+	dir := filepath.Join(s.dir, modelDirectory)
+
 	for _, file := range model.files() {
 		if err := s.checkFile(file); err != nil {
 			return nil, err
 		}
 	}
 
-	dir := filepath.Join(s.dir, modelDirectory)
+	opened, err := embed.Open(
+		filepath.Join(dir, model.Weights.Name),
+		filepath.Join(dir, model.Vocabulary.Name),
+		model.Shape,
+	)
+	if err != nil {
+		return nil, changed(err)
+	}
 
-	return embed.Open(filepath.Join(dir, model.Weights.Name), filepath.Join(dir, model.Vocabulary.Name), model.Shape)
+	loaded := &Loaded{Model: opened}
+
+	// The vocabulary is in memory now, and the file that is mapped is the one
+	// that was checked: neither was replaced in between.
+	if err = s.checkFile(model.Vocabulary); err == nil {
+		loaded.weights, err = s.Setting("checked " + model.Weights.Name)
+	}
+
+	if err == nil {
+		err = loaded.Unchanged()
+	}
+
+	if err != nil {
+		return nil, errors.Join(err, loaded.Close())
+	}
+
+	return loaded, nil
 }

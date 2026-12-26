@@ -14,7 +14,7 @@ import (
 
 	"github.com/ncruces/go-sqlite3"
 
-	"github.com/hepdevorg/hep-cli/internal/history/embed"
+	"github.com/hepdevorg/hep-cli/internal/redact"
 )
 
 // Progress is what a refresh did.
@@ -90,12 +90,12 @@ func (s *Store) Read(ctx context.Context, from Source, until time.Time) (*Progre
 		}
 
 		h, err := readHeader(file.path)
-		if errors.Is(err, os.ErrNotExist) || h == nil && err == nil {
-			continue
+		if err != nil && !errors.Is(err, os.ErrNotExist) {
+			return nil, err
 		}
 
-		if err != nil {
-			return nil, err
+		if h == nil {
+			continue
 		}
 
 		if !excluded.covers(h.ID, h.directories()) {
@@ -109,11 +109,18 @@ func (s *Store) Read(ctx context.Context, from Source, until time.Time) (*Progre
 
 	for i := range sessions {
 		k := &sessions[i]
-		if present[k.name] || archived(from.Sessions, k.path) {
+
+		directories, err := s.places(k.id)
+		if err != nil {
+			return nil, err
+		}
+
+		// A project left out can be reached by another name since.
+		if !excluded.covers(k.name, directories) && (present[k.name] || archived(from.Sessions, k.path)) {
 			continue
 		}
 
-		err := s.write(func() error {
+		err = s.write(func() error {
 			messages, err := s.forgetSession(k.id)
 			done.Forgotten += messages
 
@@ -133,12 +140,12 @@ func (s *Store) Read(ctx context.Context, from Source, until time.Time) (*Progre
 		}
 
 		if i > 0 && !until.IsZero() && time.Now().After(until) {
-			done.Unread = len(changed) - i
+			done.Unread += len(changed) - i
 
 			break
 		}
 
-		if err := s.readTranscript(file, done); err != nil {
+		if err := s.readTranscript(file, until, done); err != nil {
 			return nil, err
 		}
 	}
@@ -149,7 +156,7 @@ func (s *Store) Read(ctx context.Context, from Source, until time.Time) (*Progre
 func (s *Store) sessions() ([]known, error) {
 	var found []known
 
-	return found, s.run(
+	err := s.run(
 		"SELECT id, name, path, size, modified, read, tail FROM session",
 		func(row *sqlite3.Stmt) error {
 			found = append(found, scanKnown(row))
@@ -157,6 +164,8 @@ func (s *Store) sessions() ([]known, error) {
 			return nil
 		},
 	)
+
+	return found, err
 }
 
 func scanKnown(row *sqlite3.Stmt) known {
@@ -166,9 +175,10 @@ func scanKnown(row *sqlite3.Stmt) known {
 	}
 }
 
-// readTranscript adds what is new in one transcript, all of it or nothing: an
-// interruption leaves the session as it was.
-func (s *Store) readTranscript(file transcript, done *Progress) (err error) {
+// readTranscript adds what is new in one transcript in one transaction: an
+// interruption leaves the session as it was. Past until it stops at the end of
+// a message, and the next refresh goes on from there.
+func (s *Store) readTranscript(file transcript, until time.Time, done *Progress) (err error) {
 	h, err := readHeader(file.path)
 	if errors.Is(err, os.ErrNotExist) || h == nil && err == nil {
 		return nil // gone or being rewritten; the next refresh sees what became of it
@@ -195,48 +205,82 @@ func (s *Store) readTranscript(file transcript, done *Progress) (err error) {
 		// Read under the write lock: another hep may have been here, or the
 		// person may have left the session out since.
 		excluded, err := s.Excluded()
-		if err != nil || excluded.covers(h.ID, h.directories()) {
-			return err
-		}
-
-		k, err := s.sessionFor(h, file)
 		if err != nil {
 			return err
 		}
 
-		return s.follow(k, file, input, &step)
+		// A session can come into a project that is left out, by a directory
+		// added to it: then what it said before goes too.
+		if excluded.covers(h.ID, h.directories()) {
+			step.Forgotten, err = s.forgetNamed(h.ID)
+
+			return err
+		}
+
+		k, err := s.sessionFor(h, file, &step)
+		if err != nil {
+			return err
+		}
+
+		return s.follow(k, file, input, until, &step)
 	})
 	if err == nil {
 		done.Added += step.Added
 		done.Forgotten += step.Forgotten
 		done.Damaged += step.Damaged
+		done.Unread += step.Unread
 	}
 
 	return err
 }
 
+// forgetNamed forgets the session with that name, if it is stored.
+func (s *Store) forgetNamed(name string) (messages int, err error) {
+	id, err := s.number("SELECT id FROM session WHERE name=?", name)
+	if err != nil || id == 0 {
+		return 0, err
+	}
+
+	return s.forgetSession(id)
+}
+
 // sessionFor is the stored session of the header h, created when it is new. A
-// different session that had the same file before is not it.
-func (s *Store) sessionFor(h *header, file transcript) (*known, error) {
+// different session that had the same file before is gone.
+func (s *Store) sessionFor(h *header, file transcript, done *Progress) (*known, error) {
 	err := s.run(`INSERT INTO session(name, directory, path, size, modified, read, tail) VALUES(?1,?2,?3,0,0,0,x'')
 		ON CONFLICT(name) DO UPDATE SET directory=?2, path=?3`, nil, h.ID, h.Directory, file.path)
 	if err != nil {
 		return nil, err
 	}
 
-	var found known
+	sessions, err := s.sessions()
+	if err != nil {
+		return nil, err
+	}
 
-	err = s.run(
-		"SELECT id, name, path, size, modified, read, tail FROM session WHERE name=?",
-		func(row *sqlite3.Stmt) error {
-			found = scanKnown(row)
+	var found *known
 
-			return nil
-		},
-		h.ID,
-	)
+	for i := range sessions {
+		switch k := &sessions[i]; {
+		case k.name == h.ID:
+			found = k
+		case k.path == file.path:
+			messages, err := s.forgetSession(k.id)
+			if err != nil {
+				return nil, err
+			}
 
-	return &found, err
+			done.Forgotten += messages
+		}
+	}
+
+	for _, directory := range resolved(h.directories()) {
+		if err = s.run("INSERT OR IGNORE INTO place VALUES(?,?)", nil, found.id, directory); err != nil {
+			return nil, err
+		}
+	}
+
+	return found, nil
 }
 
 // tailLength is how many bytes before the place reading ended are compared to
@@ -249,7 +293,7 @@ const titleLength = 256
 // follow reads on from where the last refresh ended. When what was there has
 // changed (omp rewrote the file), it reads all of it again and deletes what the
 // transcript no longer has.
-func (s *Store) follow(k *known, file transcript, input *os.File, done *Progress) error {
+func (s *Store) follow(k *known, file transcript, input *os.File, until time.Time, done *Progress) error {
 	tail, err := tailAt(input, k.read)
 	if err != nil {
 		return err
@@ -271,11 +315,36 @@ func (s *Store) follow(k *known, file transcript, input *os.File, done *Progress
 		return err
 	}
 
+	// What the assistant said last can ask for a password; the reply is one,
+	// typed or pasted.
+	var reply string
+
+	asked, err := s.lastReply(k.id, position)
+	if err != nil {
+		return err
+	}
+
+	// A rewritten transcript is read whole, to know what is no longer in it.
+	stop := func() bool { return len(existing) == 0 && !until.IsZero() && time.Now().After(until) }
+
 	if _, err = input.Seek(from, io.SeekStart); err != nil {
 		return err
 	}
 
-	end, damaged, err := read(input, from, func(t *statement) error {
+	end, damaged, whole, err := read(input, from, stop, func(t *statement) error {
+		switch t.kind {
+		case KindReply:
+			asked, reply = t.text, ""
+		case KindMessage, KindUnproven, KindPasted:
+			if reply != "" && reply != t.entry {
+				asked = ""
+			}
+
+			if reply = t.entry; t.text != pastedMark {
+				t.text = redact.Reply(asked, t.text)
+			}
+		}
+
 		position++
 		at := place{t.entry, t.part}
 
@@ -289,6 +358,23 @@ func (s *Store) follow(k *known, file transcript, input *os.File, done *Progress
 			if _, err := s.deleteTurns("id=?", old.id); err != nil {
 				return err
 			}
+		}
+
+		// Each entry has an ID of its own; one that comes twice is damaged.
+		twice, err := s.number(
+			"SELECT count(*) FROM turn WHERE session=? AND entry=? AND part=?",
+			k.id,
+			t.entry,
+			t.part,
+		)
+		if err != nil {
+			return err
+		}
+
+		if twice > 0 {
+			done.Damaged++
+
+			return nil
 		}
 
 		done.Added++
@@ -313,8 +399,28 @@ func (s *Store) follow(k *known, file transcript, input *os.File, done *Progress
 		return err
 	}
 
+	if !whole {
+		done.Unread++
+		file.size = -1 // looks changed to the next refresh
+	}
+
 	return s.run("UPDATE session SET size=?, modified=?, read=?, tail=? WHERE id=?", nil,
 		file.size, file.modified, end, tail, k.id)
+}
+
+// lastReply is the assistant's text a transcript was left at, "" when the last
+// turn up to position is the person's.
+func (s *Store) lastReply(session, position int64) (string, error) {
+	if position == 0 {
+		return "", nil
+	}
+
+	turn, err := s.number("SELECT id FROM turn WHERE session=? AND position=? AND kind='reply'", session, position)
+	if err != nil || turn == 0 {
+		return "", err
+	}
+
+	return s.assemble(turn, func(int64, string, string) {})
 }
 
 func tailAt(input io.ReaderAt, end int64) ([]byte, error) {
@@ -351,7 +457,7 @@ func (o *stored) same(t *statement) bool {
 func (s *Store) stored(session int64) (map[place]*stored, error) {
 	found := map[place]*stored{}
 
-	return found, s.run(`SELECT t.entry, t.part, t.id, t.kind, p.question, p.start, p.text
+	err := s.run(`SELECT t.entry, t.part, t.id, t.kind, p.question, p.start, p.text
 		FROM turn t JOIN passage p ON p.turn=t.id WHERE t.session=? ORDER BY t.id, p.id`, func(row *sqlite3.Stmt) error {
 		at := place{row.ColumnText(0), row.ColumnInt(1)}
 
@@ -365,6 +471,8 @@ func (s *Store) stored(session int64) (map[place]*stored, error) {
 
 		return nil
 	}, session)
+
+	return found, err
 }
 
 // add stores a turn. A message copied from another session, as going back in a
@@ -437,7 +545,7 @@ type job struct {
 // Embed gives the passages without a vector one, the newest first, until none
 // is left or until is past; the zero time is no limit. report, when not nil,
 // hears how many are done and how many there were.
-func (s *Store) Embed(ctx context.Context, model *embed.Model, until time.Time, report func(done, all int)) error {
+func (s *Store) Embed(ctx context.Context, model *Loaded, until time.Time, report func(done, all int)) error {
 	var jobs []job
 
 	err := s.run(
@@ -502,7 +610,7 @@ func (s *Store) Embed(ctx context.Context, model *embed.Model, until time.Time, 
 	done, waiting := 0, make([]job, 0, batch)
 
 	for j := range ready {
-		if err = errors.Join(err, j.err); err != nil {
+		if err = errors.Join(err, changed(j.err)); err != nil {
 			stop()
 
 			continue // the workers end what they began
@@ -512,8 +620,10 @@ func (s *Store) Embed(ctx context.Context, model *embed.Model, until time.Time, 
 			continue
 		}
 
-		if err = s.keepVectors(waiting); err != nil {
+		if err = s.keepVectors(model, waiting); err != nil {
 			stop()
+
+			continue
 		}
 
 		done += len(waiting)
@@ -525,7 +635,7 @@ func (s *Store) Embed(ctx context.Context, model *embed.Model, until time.Time, 
 	}
 
 	if err == nil {
-		err = s.keepVectors(waiting)
+		err = s.keepVectors(model, waiting)
 	}
 
 	if err == nil {
@@ -535,9 +645,15 @@ func (s *Store) Embed(ctx context.Context, model *embed.Model, until time.Time, 
 	return err
 }
 
-func (s *Store) keepVectors(jobs []job) error {
+// keepVectors stores what the workers computed, unless the model's file is no
+// longer the checked one: those vectors would be wrong for good.
+func (s *Store) keepVectors(model *Loaded, jobs []job) error {
 	if len(jobs) == 0 {
 		return nil
+	}
+
+	if err := model.Unchanged(); err != nil {
+		return err
 	}
 
 	return s.write(func() error {

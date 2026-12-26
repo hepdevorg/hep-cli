@@ -19,6 +19,7 @@ import (
 	_ "github.com/ncruces/go-sqlite3/vfs/adiantum" // the encrypting file layer named in the URI below.
 
 	"github.com/hepdevorg/hep-cli/internal/exit"
+	"github.com/hepdevorg/hep-cli/internal/redact"
 )
 
 // KeySize is the length of the database's encryption key.
@@ -42,6 +43,7 @@ CREATE TABLE excluded(kind TEXT, value TEXT, PRIMARY KEY(kind, value)) WITHOUT R
 CREATE TABLE session(
 	id INTEGER PRIMARY KEY, name TEXT NOT NULL UNIQUE, directory TEXT NOT NULL, path TEXT NOT NULL,
 	size INTEGER NOT NULL, modified INTEGER NOT NULL, read INTEGER NOT NULL, tail BLOB NOT NULL);
+CREATE TABLE place(session INTEGER, directory TEXT, PRIMARY KEY(session, directory)) WITHOUT ROWID;
 CREATE TABLE turn(
 	id INTEGER PRIMARY KEY, session INTEGER NOT NULL REFERENCES session, entry TEXT NOT NULL, part INTEGER NOT NULL,
 	position INTEGER NOT NULL, time INTEGER NOT NULL, kind TEXT NOT NULL, UNIQUE(session, entry, part));
@@ -80,7 +82,12 @@ func Exists(dir string) (bool, error) {
 
 // Create makes an empty database in the private directory dir, encrypted with
 // key. A nil key leaves it plain, for tests that look inside the file.
-func Create(ctx context.Context, dir string, key []byte, settings map[string]string) (*Store, error) {
+//
+// What the person leaves out is written with the rest, in one transaction:
+// there is never a history without it.
+func Create(
+	ctx context.Context, dir string, key []byte, settings map[string]string, left *Excluded,
+) (*Store, error) {
 	if err := os.MkdirAll(dir, 0o700); err != nil {
 		return nil, err
 	}
@@ -117,7 +124,7 @@ func Create(ctx context.Context, dir string, key []byte, settings map[string]str
 			}
 		}
 
-		return nil
+		return s.exclude(left)
 	})
 	if err != nil {
 		return nil, errors.Join(err, s.Close(), os.Remove(path))
@@ -219,6 +226,18 @@ func unreadable(err error) error {
 	return err
 }
 
+// Remove deletes the database and the model in dir.
+func Remove(dir string) error {
+	err := os.RemoveAll(filepath.Join(dir, modelDirectory))
+	for _, suffix := range []string{"", "-wal", "-shm"} {
+		if e := os.Remove(filepath.Join(dir, databaseName+suffix)); e != nil && !errors.Is(e, fs.ErrNotExist) {
+			err = errors.Join(err, e)
+		}
+	}
+
+	return err
+}
+
 // Close closes the database.
 func (s *Store) Close() error { return s.db.Close() }
 
@@ -226,9 +245,18 @@ func (s *Store) Close() error { return s.db.Close() }
 func (s *Store) write(f func() error) (err error) {
 	tx, err := s.db.BeginImmediate()
 	if err != nil {
-		return err
+		return unreadable(err)
 	}
 
+	defer tx.End(&err)
+
+	return f()
+}
+
+// snapshot runs f, which only reads, on the history as it is now: what another
+// hep forgets meanwhile stays whole until f ends.
+func (s *Store) snapshot(f func() error) (err error) {
+	tx := s.db.Begin()
 	defer tx.End(&err)
 
 	return f()
@@ -238,10 +266,15 @@ func (s *Store) write(f func() error) (err error) {
 func (s *Store) run(sql string, each func(row *sqlite3.Stmt) error, args ...any) (err error) {
 	stmt, _, err := s.db.Prepare(sql)
 	if err != nil {
-		return err
+		return unreadable(err)
 	}
 
-	defer func() { err = errors.Join(err, stmt.Close()) }()
+	// Closing repeats the error of the last step.
+	defer func() {
+		if e := stmt.Close(); err == nil {
+			err = unreadable(e)
+		}
+	}()
 
 	for i, arg := range args {
 		if err = bind(stmt, i+1, arg); err != nil {
@@ -259,7 +292,7 @@ func (s *Store) run(sql string, each func(row *sqlite3.Stmt) error, args ...any)
 		}
 	}
 
-	return stmt.Err()
+	return unreadable(stmt.Err())
 }
 
 func bind(stmt *sqlite3.Stmt, i int, arg any) error {
@@ -378,7 +411,10 @@ func (s *Store) Totals() (*Totals, error) {
 
 	return t, s.run(`SELECT directory, count(DISTINCT session.id), count(turn.id) FROM session
 		LEFT JOIN turn ON turn.session=session.id GROUP BY directory ORDER BY 3 DESC, 1`, func(row *sqlite3.Stmt) error {
-		t.Projects = append(t.Projects, Project{row.ColumnText(0), row.ColumnInt(1), row.ColumnInt(2)})
+		t.Projects = append(
+			t.Projects,
+			Project{redact.Credentials(row.ColumnText(0)), row.ColumnInt(1), row.ColumnInt(2)},
+		)
 
 		return nil
 	})

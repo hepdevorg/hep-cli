@@ -6,6 +6,7 @@ import (
 	"path/filepath"
 	"strings"
 	"testing"
+	"time"
 	"unicode/utf8"
 )
 
@@ -23,7 +24,7 @@ func TestForgottenAfterListing(t *testing.T) {
 		t.Fatal(err)
 	}
 
-	s, err := Create(t.Context(), filepath.Join(t.TempDir(), "history"), nil, nil)
+	s, err := Create(t.Context(), filepath.Join(t.TempDir(), "history"), nil, nil, &Excluded{})
 	if err != nil {
 		t.Fatal(err)
 	}
@@ -39,12 +40,12 @@ func TestForgottenAfterListing(t *testing.T) {
 		t.Fatalf("transcripts = %v, %v", files, err)
 	}
 
-	if _, err = s.Forget("s1", ""); err != nil {
+	if _, err = s.Forget(&Excluded{Sessions: []string{"s1"}}, []Session{{ID: "s1"}}); err != nil {
 		t.Fatal(err)
 	}
 
 	var done Progress
-	if err = s.readTranscript(files[0], &done); err != nil || done.Added != 0 {
+	if err = s.readTranscript(files[0], time.Time{}, &done); err != nil || done.Added != 0 {
 		t.Fatalf("a forgotten session added %d messages, %v", done.Added, err)
 	}
 

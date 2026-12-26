@@ -9,7 +9,6 @@ import (
 	"os"
 	"path/filepath"
 	"regexp"
-	"slices"
 	"strings"
 	"time"
 
@@ -26,6 +25,9 @@ const (
 	KindAnswer  = "answer"
 	KindPasted  = "pasted"
 	KindReply   = "reply"
+	// KindUnproven came in as the person's, but omp doesn't show that they
+	// typed it: a script's prompt, or the text a command stands for.
+	KindUnproven = "unproven"
 )
 
 // statement is one turn as the transcript has it, with its secrets masked.
@@ -55,6 +57,7 @@ type header struct {
 	ForkTrigger string   `json:"forkTrigger"`
 }
 
+// directories are those the session works in.
 func (h *header) directories() []string { return append([]string{h.Directory}, h.Additional...) }
 
 // transcripts lists the main sessions' files below omp's sessions directory:
@@ -116,10 +119,8 @@ type Session struct {
 	Directories []string
 }
 
-// In reports whether the session works in project or below it.
-func (s *Session) In(project string) bool {
-	return slices.ContainsFunc(s.Directories, func(d string) bool { return within(d, project) })
-}
+// Covers reports whether e leaves the session out.
+func (e *Excluded) Covers(s Session) bool { return e.covers(s.ID, s.Directories) }
 
 // Survey lists the main sessions below omp's sessions directory. It reads no
 // message.
@@ -218,6 +219,7 @@ type details struct {
 	Name         string `json:"name"`
 	Arguments    string `json:"args"`
 	RichArgument []any  `json:"argsRichText"`
+	RichText     []any  `json:"richText"`
 	// The answers to a form.
 	Answers  []answer `json:"answers"`
 	Notes    any      `json:"notes"`
@@ -262,14 +264,19 @@ func wanted(start []byte) bool {
 
 // read passes every turn after the first from bytes of the transcript to each,
 // in order, and returns where the last whole line ends and how many lines it
-// could not decode. A line without its end is still being written.
-func read(file io.Reader, from int64, each func(*statement) error) (end int64, damaged int, err error) {
+// could not decode. A line without its end is still being written. Once stop
+// says so it ends before the next entry with a turn, and whole is false; it
+// always gets past one.
+func read(
+	file io.Reader, from int64, stop func() bool, each func(*statement) error,
+) (end int64, damaged int, whole bool, err error) {
 	var (
 		lines = bufio.NewReaderSize(file, 256<<10)
 		line  []byte
 	)
 
 	end = from
+	some := false
 
 	for {
 		line = line[:0]
@@ -287,13 +294,14 @@ func read(file io.Reader, from int64, each func(*statement) error) (end int64, d
 		}
 
 		if errors.Is(err, io.EOF) {
-			return end, damaged, nil
+			return end, damaged, true, nil
 		}
 
 		if err != nil {
-			return end, damaged, err
+			return end, damaged, false, err
 		}
 
+		start := end
 		end += int64(length)
 
 		if !keep {
@@ -312,9 +320,16 @@ func read(file io.Reader, from int64, each func(*statement) error) (end int64, d
 			continue
 		}
 
-		for _, turn := range entry.statements() {
-			if err := each(&turn); err != nil {
-				return end, damaged, err
+		said := entry.statements()
+		if some && len(said) > 0 && stop() {
+			return start, damaged, false, nil
+		}
+
+		some = some || len(said) > 0
+
+		for i := range said {
+			if err := each(&said[i]); err != nil {
+				return end, damaged, false, err
 			}
 		}
 	}
@@ -345,33 +360,40 @@ func (r *record) statements() []statement {
 		})
 	}
 
+	// A password can be pasted right after "the password is".
+	addPasted := func(words string, pasted []string) {
+		parts := strings.Split(words, pastedMark)
+
+		for i, text := range pasted {
+			add(KindPasted, "", redact.After(parts[min(i, len(parts)-1)], text))
+		}
+	}
+
 	switch m := &r.Message; {
 	case r.ID == "" || r.Time.IsZero():
 	case r.Type == "custom_message" && r.CustomType == "skill-prompt" && r.Attribution == "user" && r.Details.Name != "":
-		rich := r.Details.RichArgument
+		kind, rich := KindMessage, r.Details.RichArgument
 		if len(rich) == 0 {
 			rich = []any{r.Details.Arguments}
+
+			if len(r.Details.RichText) == 0 {
+				kind = KindUnproven
+			}
 		}
 
 		if words, pasted := typed(rich); words != "" {
-			add(KindMessage, "", redact.Conversation("/skill:"+r.Details.Name+" "+words))
-
-			for _, text := range pasted {
-				add(KindPasted, "", redact.Conversation(text))
-			}
+			add(kind, "", redact.Conversation("/skill:"+r.Details.Name+" "+words))
+			addPasted(words, pasted)
 		}
 	case r.Type != "message":
-	case m.Role == "user" && m.Attribution == "user":
-		words, pasted := texts(m.Content), []string(nil)
-		if len(m.RichText) > 0 {
-			words, pasted = typed(m.RichText)
-		}
-
+	case m.Role == "user" && m.Attribution == "user" && len(m.RichText) > 0:
+		// omp keeps what the person composed in richText. Neither a prompt from
+		// a script nor the text a command expands to has it.
+		words, pasted := typed(m.RichText)
 		add(KindMessage, "", redact.Conversation(words))
-
-		for _, text := range pasted {
-			add(KindPasted, "", redact.Conversation(text))
-		}
+		addPasted(words, pasted)
+	case m.Role == "user" && m.Attribution == "user":
+		add(KindUnproven, "", redact.Conversation(texts(m.Content)))
 	case m.Role == "assistant" && m.StopReason == "stop":
 		add(KindReply, "", redact.Conversation(texts(m.Content)))
 	case m.Role == "toolResult" && m.ToolName == "ask" && !m.Details.TimedOut:
@@ -437,6 +459,14 @@ func texts(content any) string {
 	return strings.Join(parts, "\n")
 }
 
+// What stands in the person's words for what is not words. Quote takes none of
+// them for something the person said.
+const (
+	pastedMark = "[pasted text]"
+	imageMark  = "[image]"
+	otherMark  = "[attachment]"
+)
+
 // typed splits what the person composed into their own words and the texts
 // they pasted. Chips stand for themselves: a saved secret by its name.
 func typed(rich []any) (words string, pasted []string) {
@@ -454,9 +484,9 @@ func typed(rich []any) (words string, pasted []string) {
 			continue
 		}
 
-		switch kind := field(chip, "type"); kind {
+		switch field(chip, "type") {
 		case "paste":
-			b.WriteString("[pasted text]")
+			b.WriteString(pastedMark)
 
 			content := field(chip, "content")
 			if lines, ok := chip["content"].([]any); ok {
@@ -481,8 +511,10 @@ func typed(rich []any) (words string, pasted []string) {
 			} else {
 				b.WriteString(field(chip, "label"))
 			}
+		case "image":
+			b.WriteString(imageMark)
 		default:
-			b.WriteString("[" + kind + "]")
+			b.WriteString(otherMark)
 		}
 	}
 

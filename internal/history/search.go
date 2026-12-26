@@ -2,6 +2,7 @@ package history
 
 import (
 	"cmp"
+	"errors"
 	"math"
 	"slices"
 	"strings"
@@ -13,18 +14,14 @@ import (
 	"github.com/ncruces/go-sqlite3"
 
 	"github.com/hepdevorg/hep-cli/internal/exit"
+	"github.com/hepdevorg/hep-cli/internal/redact"
 )
 
 // MaxHits is the most messages a search lists.
 const MaxHits = 30
 
-const (
-	// candidates is how many passages each side ranks: enough for MaxHits
-	// messages when several passages are of the same one.
-	candidates = 10 * MaxHits
-	// fusion is the usual constant of reciprocal rank fusion.
-	fusion = 60
-)
+// fusion is the usual constant of reciprocal rank fusion.
+const fusion = 60
 
 // Turn is where a passage comes from.
 type Turn struct {
@@ -35,8 +32,8 @@ type Turn struct {
 	Kind      string    `json:"kind"`
 	// Speaker is "person" or "assistant".
 	Speaker string `json:"speaker"`
-	// Evidence is whether these are the person's own words; anything else only
-	// points to where evidence may be.
+	// Evidence is whether omp shows that the person typed this, or chose it in a
+	// form; anything else only points to where evidence may be.
 	Evidence bool `json:"evidence"`
 
 	id, session, position int64
@@ -58,10 +55,16 @@ type Hit struct {
 	// Number names the passage for Show and Quote.
 	Number  int64  `json:"number"`
 	Snippet string `json:"snippet"`
+	// Copies counts the other sessions that have the same message: going back
+	// in a conversation, or forking it, copies its beginning.
+	Copies int `json:"copies,omitempty"`
+
+	part, start int64
 }
 
-// pack is a unit vector as signed bytes, which keeps its direction within
-// 0.0004 of the cosine in a quarter of the room.
+// pack is a unit vector as signed bytes, in a quarter of the room. Its cosine
+// with the vector it stands for is at least 0.9996; that with another one can
+// be off by about 0.002.
 func pack(vector []float32) []byte {
 	var top float32
 	for _, v := range vector {
@@ -96,90 +99,148 @@ func cosine(unit []float32, packed []byte) float32 {
 
 // Search ranks messages by words and by meaning, and lists at most MaxHits,
 // each once, by its best passage. vector is the question's.
-func (s *Store) Search(question string, vector []float32) ([]Hit, error) {
-	near, err := s.byMeaning(vector)
-	if err != nil {
-		return nil, err
-	}
+func (s *Store) Search(question string, vector []float32) (hits []Hit, err error) {
+	err = s.snapshot(func() error {
+		worded, err := s.byWords(question)
+		if err != nil {
+			return err
+		}
 
-	worded, err := s.byWords(question)
-	if err != nil {
-		return nil, err
-	}
+		near, err := s.byMeaning(vector)
+		if err != nil {
+			return err
+		}
 
-	return s.fuse(question, worded, near)
+		hits, err = s.fuse(question, worded, near)
+
+		return err
+	})
+
+	return hits, err
 }
 
-func (s *Store) byMeaning(vector []float32) ([]int64, error) {
+// located is a ranked passage, the best of its message.
+type located struct {
+	hit  *Hit
+	text string
+}
+
+// side is one ranking of messages, each by its best passage, up to MaxHits.
+type side struct {
+	seen map[spoken]bool
+	list []located
+}
+
+// errFull ends the reading of a ranking.
+var errFull = errors.New("enough messages")
+
+// take adds the next best passage unless its message is there already. It is
+// errFull once there are enough messages.
+func (s *Store) take(into *side, id int64) error {
+	hit, text, err := s.passage(id)
+	if err != nil {
+		return err
+	}
+
+	if message := hit.spoken(); !into.seen[message] {
+		into.seen[message] = true
+		into.list = append(into.list, located{hit, text})
+	}
+
+	if len(into.list) == MaxHits {
+		return errFull
+	}
+
+	return nil
+}
+
+func (s *Store) byMeaning(vector []float32) (*side, error) {
 	type scored struct {
 		id    int64
 		score float32
 	}
 
-	best := make([]scored, 0, 2*candidates)
-	nearest := func(a, b scored) int { return cmp.Or(cmp.Compare(b.score, a.score), cmp.Compare(a.id, b.id)) }
+	var all []scored
 
 	err := s.run("SELECT passage, value FROM vector", func(row *sqlite3.Stmt) error {
-		if len(best) == cap(best) {
-			slices.SortFunc(best, nearest)
-			best = best[:candidates]
-		}
-
-		best = append(best, scored{row.ColumnInt64(0), cosine(vector, row.ColumnRawBlob(1))})
+		all = append(all, scored{row.ColumnInt64(0), cosine(vector, row.ColumnRawBlob(1))})
 
 		return nil
 	})
-
-	slices.SortFunc(best, nearest)
-
-	ids := make([]int64, 0, candidates)
-	for _, b := range best[:min(len(best), candidates)] {
-		ids = append(ids, b.id)
+	if err != nil {
+		return nil, err
 	}
 
-	return ids, err
+	slices.SortFunc(
+		all,
+		func(a, b scored) int { return cmp.Or(cmp.Compare(b.score, a.score), cmp.Compare(a.id, b.id)) },
+	)
+
+	near := &side{seen: map[spoken]bool{}}
+
+	for _, passage := range all {
+		if err := s.take(near, passage.id); errors.Is(err, errFull) {
+			break
+		} else if err != nil {
+			return nil, err
+		}
+	}
+
+	return near, nil
 }
 
 // maxWords bounds how many of a question's words are looked for.
 const maxWords = 64
 
+// words are the different words of text, in its order, as the index takes them
+// apart.
 func words(text string) []string {
-	split := func(r rune) bool { return !unicode.IsLetter(r) && !unicode.IsDigit(r) && !unicode.Is(unicode.M, r) }
-	found := strings.FieldsFunc(strings.ToLower(text), split)
-	slices.Sort(found)
+	split := func(r rune) bool { return !unicode.IsLetter(r) && !unicode.IsNumber(r) && !unicode.Is(unicode.M, r) }
+	seen := map[string]bool{}
 
-	return slices.Compact(found)
+	return slices.DeleteFunc(strings.FieldsFunc(strings.ToLower(text), split), func(word string) bool {
+		again := seen[word]
+		seen[word] = true
+
+		return again
+	})
 }
 
-func (s *Store) byWords(question string) ([]int64, error) {
+func (s *Store) byWords(question string) (*side, error) {
+	worded := &side{seen: map[spoken]bool{}}
+
 	all := words(question)
 	if len(all) == 0 {
-		return nil, nil
+		return worded, nil
 	}
-
-	var ids []int64
 
 	// Letters and digits only, each a quoted string: no query syntax gets in.
 	query := `"` + strings.Join(all[:min(len(all), maxWords)], `" OR "`) + `"`
 
-	return ids, s.run("SELECT rowid FROM word WHERE word MATCH ? ORDER BY rank LIMIT ?", func(row *sqlite3.Stmt) error {
-		ids = append(ids, row.ColumnInt64(0))
+	err := s.run("SELECT rowid FROM word WHERE word MATCH ? ORDER BY rank", func(row *sqlite3.Stmt) error {
+		return s.take(worded, row.ColumnInt64(0))
+	}, query)
+	if errors.Is(err, errFull) {
+		err = nil
+	}
 
-		return nil
-	}, query, candidates)
+	return worded, err
 }
 
-// spoken identifies a message across sessions: a fork keeps the entry and time
-// of what it copies.
+// spoken identifies what was said, across sessions: a fork keeps the entry and
+// time of what it copies. A message, what was pasted into it, and each answer of
+// a form are parts of their own.
 type spoken struct {
-	entry string
-	time  int64
+	entry      string
+	time, part int64
 }
 
-func (s *Store) fuse(question string, sides ...[]int64) ([]Hit, error) {
+func (h *Hit) spoken() spoken { return spoken{h.Entry, h.Time.UnixMilli(), h.part} }
+
+func (s *Store) fuse(question string, sides ...*side) ([]Hit, error) {
 	type found struct {
-		hit   Hit
-		text  string
+		located
+
 		score float64
 		rank  int
 	}
@@ -188,40 +249,22 @@ func (s *Store) fuse(question string, sides ...[]int64) ([]Hit, error) {
 
 	var order []*found
 
-	for _, side := range sides {
-		seen := map[spoken]bool{}
-
-		for _, id := range side {
-			if len(seen) == MaxHits {
-				break
-			}
-
-			hit, text, err := s.passage(id)
-			if err != nil {
-				return nil, err
-			}
-
-			message := spoken{hit.Entry, hit.Time.UnixMilli()}
-			if seen[message] {
-				continue
-			}
-
-			seen[message] = true
-
-			f := messages[message]
+	for _, ranking := range sides {
+		for i, l := range ranking.list {
+			f := messages[l.hit.spoken()]
 			if f == nil {
 				f = &found{rank: math.MaxInt}
-				messages[message] = f
+				messages[l.hit.spoken()] = f
 				order = append(order, f)
 			}
 
 			// The side that ranks the message higher says which passage it is;
 			// words do when both agree.
-			if len(seen) < f.rank {
-				f.rank, f.hit, f.text = len(seen), *hit, text
+			if i < f.rank {
+				f.rank, f.located = i, l
 			}
 
-			f.score += 1 / float64(fusion+len(seen))
+			f.score += 1 / float64(fusion+i+1)
 		}
 	}
 
@@ -237,11 +280,48 @@ func (s *Store) fuse(question string, sides ...[]int64) ([]Hit, error) {
 	hits := make([]Hit, len(order))
 
 	for i, f := range order {
-		f.hit.Snippet = snippets[i]
-		hits[i] = f.hit
+		hit, err := s.original(f.hit)
+		if err != nil {
+			return nil, err
+		}
+
+		hits[i] = *hit
+		hits[i].Snippet = snippets[i]
 	}
 
 	return hits, nil
+}
+
+// original is hit in the first session that has it, with how many others do.
+func (s *Store) original(hit *Hit) (*Hit, error) {
+	var (
+		first    int64
+		sessions int
+	)
+
+	err := s.run(`SELECT p.id FROM turn t JOIN session s ON s.id=t.session JOIN passage p ON p.turn=t.id
+		WHERE t.entry=? AND t.time=? AND t.part=? AND p.start=? ORDER BY s.name`, func(row *sqlite3.Stmt) error {
+		if sessions == 0 {
+			first = row.ColumnInt64(0)
+		}
+
+		sessions++
+
+		return nil
+	}, hit.Entry, hit.Time.UnixMilli(), hit.part, hit.start)
+	if err != nil {
+		return nil, err
+	}
+
+	if first != hit.Number {
+		if hit, _, err = s.passage(first); err != nil {
+			return nil, err
+		}
+	}
+
+	hit.Copies = sessions - 1
+
+	return hit, nil
 }
 
 // passage reads a passage's place and what its snippet is taken from.
@@ -251,24 +331,27 @@ func (s *Store) passage(id int64) (*Hit, string, error) {
 		text string
 	)
 
-	err := s.run(`SELECT s.name, t.entry, t.time, s.directory, t.kind, t.id, t.session, t.position, p.question, p.text
-		FROM passage p JOIN turn t ON t.id=p.turn JOIN session s ON s.id=t.session WHERE p.id=?`, func(row *sqlite3.Stmt) error {
-		hit = &Hit{Number: id, Turn: Turn{
-			Session: row.ColumnText(0),
-			Entry:   row.ColumnText(1),
-			Time:    time.UnixMilli(row.ColumnInt64(2)).UTC(),
-			Directory: row.ColumnText(
-				3,
-			),
-			id:       row.ColumnInt64(5),
-			session:  row.ColumnInt64(6),
-			position: row.ColumnInt64(7),
-		}}
-		hit.describe(row.ColumnText(4))
-		text = meaning(row.ColumnText(8), row.ColumnText(9))
+	err := s.run(
+		`SELECT s.name, t.entry, t.time, s.directory, t.kind, t.id, t.session, t.position, p.question, p.text, t.part, p.start
+		FROM passage p JOIN turn t ON t.id=p.turn JOIN session s ON s.id=t.session WHERE p.id=?`,
+		func(row *sqlite3.Stmt) error {
+			hit = &Hit{Number: id, Turn: Turn{
+				Session:   row.ColumnText(0),
+				Entry:     row.ColumnText(1),
+				Time:      time.UnixMilli(row.ColumnInt64(2)).UTC(),
+				Directory: redact.Credentials(row.ColumnText(3)),
+				id:        row.ColumnInt64(5),
+				session:   row.ColumnInt64(6),
+				position:  row.ColumnInt64(7),
+			}}
+			hit.part, hit.start = row.ColumnInt64(10), row.ColumnInt64(11)
+			hit.describe(row.ColumnText(4))
+			text = meaning(row.ColumnText(8), row.ColumnText(9))
 
-		return nil
-	}, id)
+			return nil
+		},
+		id,
+	)
 	if err == nil && hit == nil {
 		err = exit.New(exit.NotFound, "no passage has that number; `hep history search` lists the numbers")
 	}

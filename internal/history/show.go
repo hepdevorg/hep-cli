@@ -1,8 +1,10 @@
 package history
 
 import (
+	"regexp"
 	"strings"
 	"time"
+	"unicode"
 
 	"github.com/ncruces/go-sqlite3"
 )
@@ -19,6 +21,8 @@ type Shown struct {
 	// Part of Parts is which passage of its message this is; 0 for all of it.
 	Part  int `json:"part,omitempty"`
 	Parts int `json:"parts"`
+	// PastedInto is the message a pasted text came with.
+	PastedInto *Said `json:"pasted_into,omitempty"`
 	// ReplyTo is what the other side said last before it, and Followed what it
 	// said next: after an assistant's proposal, that is where the person decided.
 	ReplyTo  *Said `json:"in_reply_to,omitempty"`
@@ -48,7 +52,17 @@ type SaidText struct {
 const contextLength = 600
 
 // Show is the passage with that number, or with full its whole message.
-func (s *Store) Show(number int64, full bool) (*Shown, error) {
+func (s *Store) Show(number int64, full bool) (shown *Shown, err error) {
+	err = s.snapshot(func() error {
+		shown, err = s.show(number, full)
+
+		return err
+	})
+
+	return shown, err
+}
+
+func (s *Store) show(number int64, full bool) (*Shown, error) {
 	hit, _, err := s.passage(number)
 	if err != nil {
 		return nil, err
@@ -77,6 +91,19 @@ func (s *Store) Show(number int64, full bool) (*Shown, error) {
 		// An assistant's question is at its end.
 		shown.ReplyTo, err = s.said(hit, "t.position<? ORDER BY t.position DESC", full, hit.Kind == KindReply)
 		if err != nil {
+			return nil, err
+		}
+	}
+
+	if hit.Kind == KindPasted {
+		shown.PastedInto = &Said{Speaker: "person", Time: hit.Time}
+
+		turns, err := s.turnsOf(hit.session, hit.Entry, "'message','unproven'")
+		if err != nil {
+			return nil, err
+		}
+
+		if err = s.fill(shown.PastedInto, turns, full, true); err != nil {
 			return nil, err
 		}
 	}
@@ -111,7 +138,7 @@ func (s *Store) assemble(turn int64, each func(id int64, question, text string))
 func (s *Store) said(hit *Hit, nearest string, full, beginning bool) (*Said, error) {
 	other, speaker := "'reply'", "assistant"
 	if hit.Kind == KindReply {
-		other, speaker = "'message','answer'", "person"
+		other, speaker = "'message','answer','unproven'", "person"
 	}
 
 	var (
@@ -134,24 +161,34 @@ func (s *Store) said(hit *Hit, nearest string, full, beginning bool) (*Said, err
 		return nil, err
 	}
 
-	var turns []int64
-
-	err = s.run("SELECT id FROM turn t WHERE t.kind IN ("+other+") AND session=? AND entry=? ORDER BY part",
-		func(row *sqlite3.Stmt) error {
-			turns = append(turns, row.ColumnInt64(0))
-
-			return nil
-		}, hit.session, entry)
+	turns, err := s.turnsOf(hit.session, entry, other)
 	if err != nil {
 		return nil, err
 	}
 
+	return said, s.fill(said, turns, full, beginning)
+}
+
+// turnsOf are the turns of an entry that are of the kinds, in their order.
+func (s *Store) turnsOf(session int64, entry, kinds string) (turns []int64, err error) {
+	err = s.run("SELECT id FROM turn WHERE kind IN ("+kinds+") AND session=? AND entry=? ORDER BY part",
+		func(row *sqlite3.Stmt) error {
+			turns = append(turns, row.ColumnInt64(0))
+
+			return nil
+		}, session, entry)
+
+	return turns, err
+}
+
+// fill puts the turns' texts in said.
+func (s *Store) fill(said *Said, turns []int64, full, beginning bool) error {
 	said.Texts = make([]SaidText, len(turns))
 
 	for i, turn := range turns {
 		part := &said.Texts[i]
 
-		part.Text, err = s.assemble(turn, func(id int64, question, _ string) {
+		text, err := s.assemble(turn, func(id int64, question, _ string) {
 			part.Question = question
 
 			if part.Number == 0 {
@@ -159,15 +196,15 @@ func (s *Store) said(hit *Hit, nearest string, full, beginning bool) (*Said, err
 			}
 		})
 		if err != nil {
-			return nil, err
+			return err
 		}
 
-		if !full {
+		if part.Text = text; !full {
 			part.shorten(beginning)
 		}
 	}
 
-	return said, nil
+	return nil
 }
 
 func (t *SaidText) shorten(beginning bool) {
@@ -189,31 +226,124 @@ type Match int
 const (
 	// NoMatch is a quote that is not in the message.
 	NoMatch Match = iota
-	// SpacingDiffers is the same words with other spaces or line breaks.
+	// SpacingDiffers is the same words with other spaces, line breaks or
+	// invisible characters.
 	SpacingDiffers
 	// Exact is the quote, letter for letter.
 	Exact
 )
 
+// Quoted is a quote's place.
+type Quoted struct {
+	Turn
+
+	Match Match `json:"-"`
+	// Sentence is the whole sentence or sentences the quote is from, and Part
+	// whether it leaves some of them out: that can be the "not".
+	Sentence string `json:"sentence"`
+	Part     bool   `json:"part_of_sentence"`
+}
+
+// notWords are marks hep put where the person's message has no words.
+var notWords = strings.NewReplacer(pastedMark, "\x00", imageMark, "\x00", otherMark, "\x00")
+
 // Quote compares quote with the whole message of the passage with that number.
 // The question of a form is the assistant's and no part of the answer.
-func (s *Store) Quote(number int64, quote string) (*Turn, Match, error) {
-	hit, _, err := s.passage(number)
-	if err != nil {
-		return nil, NoMatch, err
-	}
+func (s *Store) Quote(number int64, quote string) (quoted *Quoted, err error) {
+	err = s.snapshot(func() error {
+		hit, _, err := s.passage(number)
+		if err != nil {
+			return err
+		}
 
-	text, err := s.assemble(hit.id, func(int64, string, string) {})
-	if err != nil {
-		return nil, NoMatch, err
-	}
+		text, err := s.assemble(hit.id, func(int64, string, string) {})
+		if err != nil {
+			return err
+		}
 
-	switch {
-	case strings.Contains(text, quote):
-		return &hit.Turn, Exact, nil
-	case strings.Contains(strings.Join(strings.Fields(text), " "), strings.Join(strings.Fields(quote), " ")):
-		return &hit.Turn, SpacingDiffers, nil
-	default:
-		return &hit.Turn, NoMatch, nil
+		quoted = &Quoted{Turn: hit.Turn}
+
+		// Replaced by a byte no text has, a mark matches nothing.
+		if hidden := notWords.Replace(text); strings.Contains(hidden, quote) {
+			quoted.Match = Exact
+			quoted.Sentence, quoted.Part = around(text, quote)
+		} else if strings.Contains(visible(hidden), visible(quote)) {
+			quoted.Match = SpacingDiffers
+		}
+
+		return nil
+	})
+
+	return quoted, err
+}
+
+// visible is text with single spaces and without characters nobody sees.
+func visible(text string) string {
+	text = strings.Map(func(r rune) rune {
+		if unicode.Is(unicode.Cf, r) {
+			return -1
+		}
+
+		return r
+	}, text)
+
+	return strings.Join(strings.Fields(text), " ")
+}
+
+// sentenceEnd is where a sentence ends: its mark before a space, an empty line,
+// or a line that starts a heading, a quote or an item. A line break alone is no
+// end: people break lines within sentences.
+var sentenceEnd = regexp.MustCompile(`[.!?…]["')\]*_]*(?:\s+|$)|\n[ \t]*\n\s*|\n(?:[ \t]*(?:[-*+•>#|]|\d+[.)])[ \t])`)
+
+// around is the sentence or sentences of text that quote is from. Of several
+// places it takes one where the quote is whole, if there is one.
+func around(text, quote string) (sentence string, part bool) {
+	ends := sentenceEnd.FindAllStringIndex(text, -1)
+	edge := func(s string) string { return strings.Trim(s, " \t\r\n.!?…\"'()[]*_`#>|-+•") }
+
+	for at := 0; ; {
+		found := strings.Index(text[at:], quote)
+		if found < 0 {
+			return sentence, true
+		}
+
+		at += found
+		from, to := 0, len(text)
+
+		for _, end := range ends {
+			if end[1] <= at || strings.TrimSpace(text[at:min(end[1], at+len(quote))]) == "" {
+				from = end[1]
+			}
+
+			if end[0] >= at+len(strings.TrimRight(quote, " \t\r\n.!?…\"'()[]*_")) {
+				to = end[1]
+
+				break
+			}
+		}
+
+		to = max(to, at+len(quote))
+		whole := strings.TrimSpace(text[from:to])
+
+		// A log without a full stop is one long sentence.
+		if sentence == "" {
+			start := max(from, backward(text, at, contextLength))
+			end := min(to, forward(text, at+len(quote), contextLength))
+			sentence = strings.TrimSpace(text[start:end])
+
+			if start > from {
+				sentence = "…" + sentence
+			}
+
+			if end < to {
+				sentence += "…"
+			}
+		}
+
+		if edge(whole) == edge(quote) {
+			return whole, false
+		}
+
+		at += max(1, len(quote))
 	}
 }

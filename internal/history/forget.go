@@ -5,6 +5,7 @@ import (
 	"io/fs"
 	"os"
 	"path/filepath"
+	"slices"
 	"strings"
 	"time"
 
@@ -32,7 +33,7 @@ func (s *Store) deleteTurns(where string, args ...any) (int, error) {
 	passages := "(SELECT id FROM passage WHERE turn IN " + turns + ")"
 
 	count, err := s.number("SELECT count(*) FROM turn WHERE "+where, args...)
-	if err != nil || count == 0 {
+	if err != nil {
 		return 0, err
 	}
 
@@ -56,6 +57,11 @@ func (s *Store) deleteTurns(where string, args ...any) (int, error) {
 func (s *Store) forgetSession(id int64) (int, error) {
 	turns, err := s.deleteTurns("session=?", id)
 	if err != nil {
+		return 0, err
+	}
+
+	// Its name and directories go too, also when it said nothing.
+	if err = s.run("DELETE FROM place WHERE session=?", nil, id); err != nil {
 		return 0, err
 	}
 
@@ -108,21 +114,33 @@ type Excluded struct {
 
 // covers reports whether session, which works in directories, is left out.
 func (e *Excluded) covers(session string, directories []string) bool {
-	for _, name := range e.Sessions {
-		if name == session {
-			return true
+	if slices.Contains(e.Sessions, session) {
+		return true
+	}
+
+	if len(e.Projects) == 0 {
+		return false
+	}
+
+	projects := resolved(e.Projects)
+
+	return slices.ContainsFunc(resolved(directories), func(directory string) bool {
+		return slices.ContainsFunc(projects, func(project string) bool { return within(directory, project) })
+	})
+}
+
+// resolved adds to directories where they lead today, when that is somewhere else:
+// a project reached through a symlink has two names.
+func resolved(directories []string) []string {
+	all := slices.Clone(directories)
+
+	for _, directory := range directories {
+		if target, err := filepath.EvalSymlinks(directory); err == nil && !slices.Contains(all, target) {
+			all = append(all, target)
 		}
 	}
 
-	for _, project := range e.Projects {
-		for _, directory := range directories {
-			if within(directory, project) {
-				return true
-			}
-		}
-	}
-
-	return false
+	return all
 }
 
 func within(directory, project string) bool {
@@ -145,40 +163,102 @@ func (s *Store) Excluded() (*Excluded, error) {
 	return e, err
 }
 
+// exclude records what the person leaves out from now on.
+func (s *Store) exclude(left *Excluded) error {
+	for kind, values := range map[string][]string{"project": left.Projects, "session": left.Sessions} {
+		for _, value := range values {
+			if err := s.run("INSERT OR IGNORE INTO excluded VALUES(?,?)", nil, kind, value); err != nil {
+				return err
+			}
+		}
+	}
+
+	return nil
+}
+
 // Forgotten is what Forget deleted.
 type Forgotten struct {
 	Sessions int `json:"sessions"`
 	Messages int `json:"messages"`
+	// Unread counts sessions of omp's that the history had not read yet and
+	// now never will.
+	Unread int `json:"unread_sessions"`
 	// Copies are other sessions that hold some of the same messages: going back
 	// in a conversation, or forking it, copies its beginning.
 	Copies []string `json:"copies"`
 }
 
-// Forget deletes the named session, or every session that works in the
-// directory project or below it, and leaves it out from now on.
-func (s *Store) Forget(session, project string) (*Forgotten, error) {
+// ErrNothing is a session or project that neither the history nor omp has.
+var ErrNothing = errors.New("nothing to forget")
+
+// Matching lists the stored sessions left covers, by any directory they work
+// or worked in, and counts those of omp's sessions there that are neither stored
+// nor left out yet.
+func (s *Store) Matching(left *Excluded, there []Session) (stored []int64, unread int, err error) {
+	before, err := s.Excluded()
+	if err != nil {
+		return nil, 0, err
+	}
+
+	names := map[string]bool{}
+
+	sessions, err := s.sessions()
+	if err != nil {
+		return nil, 0, err
+	}
+
+	for i := range sessions {
+		directories, err := s.places(sessions[i].id)
+		if err != nil {
+			return nil, 0, err
+		}
+
+		names[sessions[i].name] = true
+
+		if left.covers(sessions[i].name, directories) {
+			stored = append(stored, sessions[i].id)
+		}
+	}
+
+	for _, session := range there {
+		if !names[session.ID] && !before.Covers(session) && left.covers(session.ID, session.Directories) {
+			unread++
+		}
+	}
+
+	return stored, unread, nil
+}
+
+// places are the directories a session works in, or did when it was read.
+func (s *Store) places(session int64) (directories []string, err error) {
+	err = s.run("SELECT directory FROM place WHERE session=?", func(row *sqlite3.Stmt) error {
+		directories = append(directories, row.ColumnText(0))
+
+		return nil
+	}, session)
+
+	return directories, err
+}
+
+// Forget deletes what left covers and leaves it out from now on. there are
+// omp's own sessions; when nothing matches in them or in the history, it is
+// ErrNothing and nothing is recorded.
+func (s *Store) Forget(left *Excluded, there []Session) (*Forgotten, error) {
 	done := &Forgotten{Copies: []string{}}
 
 	err := s.write(func() error {
-		kind, value := "session", session
-		if project != "" {
-			kind, value = "project", project
-		}
-
-		if err := s.run("INSERT OR IGNORE INTO excluded VALUES(?,?)", nil, kind, value); err != nil {
+		ids, unread, err := s.Matching(left, there)
+		if err != nil {
 			return err
 		}
 
-		var ids []int64
+		if len(ids)+unread == 0 {
+			return ErrNothing
+		}
 
-		err := s.run("SELECT id, name, directory FROM session", func(row *sqlite3.Stmt) error {
-			if row.ColumnText(1) == session || project != "" && within(row.ColumnText(2), project) {
-				ids = append(ids, row.ColumnInt64(0))
-			}
+		done.Unread = unread
 
-			return nil
-		})
-		if err != nil {
+		if err = s.exclude(left); err != nil {
 			return err
 		}
 
