@@ -120,6 +120,9 @@ func (r *gatewayRun) codexHasDevice() bool {
 	return err == nil && state.Device
 }
 
+// codexSignInFile is where Codex keeps its sign-in without an OS credential store.
+const codexSignInFile = "$CODEX_HOME/secrets/gateway_oauth.json (mode 0600)"
+
 // codexSignInHow is what Codex does to sign in itself, with a link and a code
 // too when device.
 func codexSignInHow(device bool) string {
@@ -655,7 +658,12 @@ func (r *gatewayRun) signInOf(install *gateway.Install, session *sessionStatus) 
 	if install.Harness == codex {
 		state, err := gateway.InspectCodex(install, r.profile)
 
-		return &signInStatus{By: codex, How: "Codex " + codexSignInHow(err == nil && state.Device)}
+		how := "Codex " + codexSignInHow(err == nil && state.Device)
+		if err == nil && state.FileStore {
+			how += "; it keeps the sign-in in " + codexSignInFile
+		}
+
+		return &signInStatus{By: codex, How: how}
 	}
 
 	status := &signInStatus{By: "extension"}

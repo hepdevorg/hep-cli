@@ -586,11 +586,24 @@ func (s *setup) printWarnings(tools []*tool) {
 				"run `%s`\n", t.Name, s.unlisted, s.refreshCommand(t.ID))
 		}
 
-		if t.ID == codex && s.noKeyring {
+		// When Codex starts to keep it there; `hep status` says it from then on.
+		if t.ID == codex && s.noKeyring && !s.codexInFile(t.models) {
 			fmt.Fprintln(s.errOut(), "hep: the OS credential store is unavailable; Codex keeps its hepos sign-in in "+
-				"$CODEX_HOME/secrets/gateway_oauth.json (mode 0600)")
+				codexSignInFile)
 		}
 	}
+}
+
+// codexInFile reports whether Codex, as install set it up, already keeps its
+// sign-in in a file.
+func (s *setup) codexInFile(install *gateway.Install) bool {
+	if install == nil || install.Auth != gateway.AuthLogin {
+		return false
+	}
+
+	state, err := gateway.InspectCodex(install, s.profile)
+
+	return err == nil && state.FileStore
 }
 
 // ---------------------------------------------------------------- setting up
