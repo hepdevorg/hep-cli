@@ -88,6 +88,10 @@ Reviews pull requests on GitHub.
 
 Makes workspace content searchable while respecting who can read it.
 
+## Your own agent conversations
+
+Ask why you decided something, and get what you said, word for word. `hep history setup` asks first, then keeps a private, encrypted, searchable copy of what you and your assistants said to each other in omp, on this computer only. No hepos account is needed. [History commands](docs/commands/history.md)
+
 ## Commands
 
 - [Command reference](docs/commands.md) — options, examples, and setup by product. Run `hep --help` for the commands in your installed version.
