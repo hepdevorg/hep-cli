@@ -13,6 +13,7 @@ import (
 	"sync/atomic"
 	"time"
 
+	"github.com/bytedance/sonic"
 	"github.com/chromedp/cdproto/browser"
 	"github.com/chromedp/cdproto/cdp"
 	"github.com/chromedp/cdproto/emulation"
@@ -229,9 +230,9 @@ func (c *Chrome) Close() error {
 // cancels it.
 //
 //nolint:contextcheck // the tab descends from the browser's context; ctx cancels it through AfterFunc.
-func (c *Chrome) Shoot(ctx context.Context, target *url.URL, viewport Viewport, theme string) ([]byte, error) {
+func (c *Chrome) Shoot(ctx context.Context, target *url.URL, viewport Viewport, theme string) (Shot, error) {
 	if !Loopback(target) {
-		return nil, fmt.Errorf("%w: capture URLs are http(s) loopback URLs without credentials", ErrRefused)
+		return Shot{}, fmt.Errorf("%w: capture URLs are http(s) loopback URLs without credentials", ErrRefused)
 	}
 
 	tab, cancel := chromedp.NewContext(c.ctx, chromedp.WithNewBrowserContext())
@@ -242,26 +243,26 @@ func (c *Chrome) Shoot(ctx context.Context, target *url.URL, viewport Viewport, 
 
 	s := &shot{}
 	if err := chromedp.Listen(tab, s.follow); err != nil {
-		return nil, err
+		return Shot{}, err
 	}
 
 	go s.intercept(tab)
 
 	if err := chromedp.Do(tab, prepare(viewport, theme)); err != nil {
-		return nil, err
+		return Shot{}, err
 	}
 
 	sunk := c.sink.connections.Load()
 
 	shot, err := s.load(tab, WithTheme(target, theme))
 	if err != nil {
-		return nil, err
+		return Shot{}, err
 	}
 
 	// Chrome itself sends nothing off loopback (browserFlags): whatever
 	// reached the sink came from the page, outside what the tab sees.
 	if c.sink.connections.Load() != sunk {
-		return nil, fmt.Errorf("%w: the page made a request off loopback during the capture", ErrRefused)
+		return Shot{}, fmt.Errorf("%w: the page made a request off loopback during the capture", ErrRefused)
 	}
 
 	return shot, nil
@@ -478,9 +479,43 @@ func freezeFrames() chromedp.Action[chromedp.Void] {
 	})
 }
 
+// readParts runs partsScript in the page's document, in a world its own
+// scripts do not reach.
+func readParts(ctx context.Context, t *chromedp.Target) ([]byte, error) {
+	tree, err := cdp.Call(ctx, t, page.GetFrameTree, cdp.Empty{})
+	if err != nil {
+		return nil, err
+	}
+
+	world, err := cdp.Call(ctx, t, page.CreateIsolatedWorld, page.CreateIsolatedWorldParams{
+		FrameID: tree.FrameTree.Frame.ID, WorldName: "hep-parts",
+	})
+	if err != nil {
+		return nil, err
+	}
+
+	reply, err := cdp.Call(ctx, t, cdpruntime.Evaluate, cdpruntime.EvaluateParams{
+		Expression: partsScript, ContextID: world.ExecutionContextID, ReturnByValue: new(true),
+	})
+	if err != nil {
+		return nil, err
+	}
+
+	if reply.ExceptionDetails != nil {
+		return nil, fmt.Errorf("reading what is where on the page: %s", reply.ExceptionDetails.Text)
+	}
+
+	var parts string
+	if err = sonic.Unmarshal(reply.Result.Value, &parts); err != nil {
+		return nil, err
+	}
+
+	return []byte(parts), nil
+}
+
 // load navigates, checks the document, waits for the page to settle and
 // takes the screenshot of that same document.
-func (s *shot) load(tab context.Context, target *url.URL) ([]byte, error) {
+func (s *shot) load(tab context.Context, target *url.URL) (Shot, error) {
 	loadCtx, cancel := context.WithTimeout(tab, loadTimeout)
 	defer cancel()
 
@@ -489,7 +524,7 @@ func (s *shot) load(tab context.Context, target *url.URL) ([]byte, error) {
 
 	response, err := chromedp.Run(loadCtx, chromedp.NavigateResponse(target.String()))
 	if err != nil {
-		return nil, s.loadError(err)
+		return Shot{}, s.loadError(err)
 	}
 
 	if response == nil || response.Status < 200 || response.Status > 299 {
@@ -498,62 +533,67 @@ func (s *shot) load(tab context.Context, target *url.URL) ([]byte, error) {
 			status = "HTTP " + strconv.FormatInt(response.Status, 10)
 		}
 
-		return nil, fmt.Errorf("%w: unable to load the page: %s", ErrRefused, status)
+		return Shot{}, fmt.Errorf("%w: unable to load the page: %s", ErrRefused, status)
 	}
 
 	if s.documents.Load() != documents {
-		return nil, fmt.Errorf("%w: the page navigated away from %s during the capture", ErrRefused, target.Host)
+		return Shot{}, fmt.Errorf("%w: the page navigated away from %s during the capture", ErrRefused, target.Host)
 	}
 
 	err = s.idle(loadCtx, documents)
 	if refused := s.refusal(); refused != nil {
-		return nil, refused
+		return Shot{}, refused
 	}
 
 	if err != nil {
-		return nil, err
+		return Shot{}, err
 	}
 
 	if s.documents.Load() != documents {
-		return nil, fmt.Errorf("%w: the page navigated away from %s during the capture", ErrRefused, target.Host)
+		return Shot{}, fmt.Errorf("%w: the page navigated away from %s during the capture", ErrRefused, target.Host)
 	}
 
 	if _, err = chromedp.Run(loadCtx, chromedp.Evaluate[bool](readyScript, chromedp.EvalAwaitPromise)); err != nil {
-		return nil, fmt.Errorf("%w: the page's fonts or images did not load: %w", ErrRefused, err)
+		return Shot{}, fmt.Errorf("%w: the page's fonts or images did not load: %w", ErrRefused, err)
 	}
 
 	if err = chromedp.Do(loadCtx, freezeFrames()); err != nil {
-		return nil, err
+		return Shot{}, err
 	}
 
 	if err = chromedp.Do(loadCtx, chromedp.Sleep(settle)); err != nil {
-		return nil, err
+		return Shot{}, err
 	}
 
-	shot, err := chromedp.Run(loadCtx, func(ctx context.Context, t *chromedp.Target) ([]byte, error) {
+	shot, err := chromedp.Run(loadCtx, func(ctx context.Context, t *chromedp.Target) (Shot, error) {
 		shot, err := cdp.Call(ctx, t, page.CaptureScreenshot, page.CaptureScreenshotParams{
 			Format: page.CaptureScreenshotFormatPng, FromSurface: new(true),
 		})
+		if err != nil {
+			return Shot{}, err
+		}
 
-		return shot.Data, err
+		parts, err := readParts(ctx, t)
+
+		return Shot{PNG: shot.Data, Parts: parts}, err
 	})
 	if err != nil {
-		return nil, err
+		return Shot{}, err
 	}
 
 	// The screenshot shows the document loaded from target, nothing that
 	// replaced it, and no request was refused meanwhile.
 	location, err := chromedp.Run(loadCtx, chromedp.Location())
 	if err != nil {
-		return nil, err
+		return Shot{}, err
 	}
 
 	if refused := s.refusal(); refused != nil {
-		return nil, refused
+		return Shot{}, refused
 	}
 
 	if s.documents.Load() != documents || !sameOrigin(location, target) {
-		return nil, fmt.Errorf("%w: the page navigated away from %s during the capture", ErrRefused, target.Host)
+		return Shot{}, fmt.Errorf("%w: the page navigated away from %s during the capture", ErrRefused, target.Host)
 	}
 
 	return shot, nil

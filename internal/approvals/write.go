@@ -15,10 +15,13 @@ import (
 	"os/exec"
 	"path"
 	"path/filepath"
+	"regexp"
+	"slices"
 	"strings"
 
 	"github.com/bytedance/sonic"
 
+	"github.com/hepdevorg/hep-cli/internal/capture"
 	"github.com/hepdevorg/hep-cli/pkg/approvals/manifest"
 )
 
@@ -180,7 +183,8 @@ func (w *BundleWriter) put(r io.Reader) (string, error) {
 // PutMockup stores the static mockup in dir as one mockup of side under the
 // api's rules: regular files only (no links), each of a lowercase allowlisted
 // extension within its media type's size cap, at a path the viewer can serve,
-// and index.html as the entry and only HTML file.
+// and index.html as the entry and only HTML file. The entry gets hep's helper
+// (capture.MockupHelper), so a person can point at the mockup in the review.
 func (w *BundleWriter) PutMockup(dir, side, optionID string) (mockup manifest.Mockup, err error) {
 	mockup = manifest.Mockup{Side: side, OptionID: optionID, Name: side, Entry: "index.html"}
 	prefix := mockup.ViewPrefix()
@@ -204,7 +208,8 @@ func (w *BundleWriter) PutMockup(dir, side, optionID string) (mockup manifest.Mo
 			return err
 		}
 
-		if entry.IsDir() {
+		// A helper an earlier capture left in the directory is replaced.
+		if entry.IsDir() || name == capture.MockupHelperFile {
 			return nil
 		}
 
@@ -260,6 +265,15 @@ func (w *BundleWriter) PutMockup(dir, side, optionID string) (mockup manifest.Mo
 			body = io.MultiReader(bytes.NewReader(prelude[:n]), body)
 		}
 
+		if name == mockup.Entry {
+			page, err := io.ReadAll(body)
+			if err != nil {
+				return errors.Join(err, file.Close())
+			}
+
+			body = bytes.NewReader(withHelper(page))
+		}
+
 		ref, err := w.put(body)
 		if err = errors.Join(err, file.Close()); err != nil {
 			return err
@@ -279,11 +293,39 @@ func (w *BundleWriter) PutMockup(dir, side, optionID string) (mockup manifest.Mo
 
 	for _, file := range mockup.Files {
 		if file.Path == mockup.Entry {
-			return mockup, nil
+			ref, err := w.Put(capture.MockupHelper)
+			mockup.Files = append(mockup.Files, manifest.MockupFile{Path: capture.MockupHelperFile, Artifact: ref})
+
+			return mockup, err
 		}
 	}
 
 	return mockup, bundleError("%s has no index.html", source)
+}
+
+// headStart is where a page's own scripts can first be: after its head tag,
+// or after the doctype of a page that leaves the tag out.
+var headStart = regexp.MustCompile(`(?i)<head(?:\s[^>]*)?>|<!doctype[^>]*>`)
+
+// withHelper is the HTML page with the helper's script before every other.
+func withHelper(page []byte) []byte {
+	const tag = `<script src="` + capture.MockupHelperFile + `"></script>`
+
+	if bytes.Contains(page, []byte(tag)) {
+		return page
+	}
+
+	at := 0
+
+	for _, match := range headStart.FindAllIndex(page, 2) {
+		at = match[1]
+
+		if page[match[0]+1] != '!' {
+			break
+		}
+	}
+
+	return slices.Concat(page[:at], []byte(tag), page[at:])
 }
 
 // Finish writes m as manifest.json and returns the bundle as hep reads it

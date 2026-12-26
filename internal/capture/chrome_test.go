@@ -102,7 +102,7 @@ func TestChromeShootsAViewportInATheme(t *testing.T) {
 			t.Fatalf("%s: %v", tc.theme, err)
 		}
 
-		img, err := png.Decode(bytes.NewReader(shot))
+		img, err := png.Decode(bytes.NewReader(shot.PNG))
 		if err != nil {
 			t.Fatal(err)
 		}
@@ -342,7 +342,7 @@ func TestChromeFinishesAnimations(t *testing.T) {
 		t.Fatal(err)
 	}
 
-	img, err := png.Decode(bytes.NewReader(shot))
+	img, err := png.Decode(bytes.NewReader(shot.PNG))
 	if err != nil {
 		t.Fatal(err)
 	}
@@ -423,7 +423,7 @@ func TestChromeFinishesAnimationsInFrames(t *testing.T) {
 		t.Fatal(err)
 	}
 
-	img, err := png.Decode(bytes.NewReader(shot))
+	img, err := png.Decode(bytes.NewReader(shot.PNG))
 	if err != nil {
 		t.Fatal(err)
 	}

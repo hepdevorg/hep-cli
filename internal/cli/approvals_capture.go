@@ -516,19 +516,24 @@ func (r *approvalsRun) render(
 				}
 
 				// The api stores a capture only as a PNG of its viewport's size.
-				if w, h, ok := approvals.PNGSize(shot); !ok || w != viewport.Width || h != viewport.Height {
+				if w, h, ok := approvals.PNGSize(shot.PNG); !ok || w != viewport.Width || h != viewport.Height {
 					return "", nil, exit.New(exit.Failure, fmt.Sprintf("the %s %s %s screenshot is not a %dx%d PNG",
 						side, viewport.Name, theme, viewport.Width, viewport.Height))
 				}
 
-				ref, err := writer.Put(shot)
+				ref, err := writer.Put(shot.PNG)
+				if err != nil {
+					return "", nil, bundleError(err)
+				}
+
+				parts, err := writer.Put(shot.Parts)
 				if err != nil {
 					return "", nil, bundleError(err)
 				}
 
 				captures = append(captures, manifest.Capture{
 					Side: side, Viewport: viewport.Name, Theme: theme, Width: viewport.Width, Height: viewport.Height,
-					Artifact: ref, OptionID: preview.optionID,
+					Artifact: ref, Parts: parts, OptionID: preview.optionID,
 				})
 			}
 		}
