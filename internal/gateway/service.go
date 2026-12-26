@@ -346,7 +346,12 @@ func (s *Service) PlanInstall(ctx context.Context, request InstallRequest) (*Ins
 		key := installKey(request.Product, request.Profile.Name, detected.Target())
 		previous := manifest.Installs[key]
 		gatewayCodex := gatewayProduct && detected.ID == "codex"
-		input.ClaudeCacheHour = request.ClaudeCacheHour || managesClaudeCache(previous)
+
+		if input.ClaudeCacheHour = request.ClaudeCacheHour; !input.ClaudeCacheHour {
+			if input.ClaudeCacheHour, err = keepsClaudeCache(previous); err != nil {
+				return nil, err
+			}
+		}
 
 		if gatewayCodex {
 			if err = readCodex(previous, &input); err != nil {
