@@ -29,9 +29,11 @@ const (
 	uploadTimeout = 5 * time.Minute
 	// MaxWait is the longest supported poll duration in seconds.
 	MaxWait = 60
-	// maxAnswer limits the response size. A revision view carries
-	// its manifest (at most 1 MiB) and its decisions.
-	maxAnswer = 8 << 20
+	// maxAnswer limits the response size. The largest is a person's note
+	// with its screenshots: 6 MiB of images in base64.
+	maxAnswer = 9 << 20
+	// MaxAnswerProposals is the most proposals one read of answers names.
+	MaxAnswerProposals = 50
 	// maxDetail bounds the problem detail in an error message.
 	maxDetail = 512
 )
@@ -205,6 +207,36 @@ type (
 		Superseded      bool   `json:"superseded"`
 		TimedOut        bool   `json:"timed_out"`
 		WinningOptionID string `json:"winning_option_id,omitempty"`
+	}
+
+	// Answer is what a person said on a proposal: a comment, or a decision.
+	Answer struct {
+		At         time.Time `json:"at"`
+		ID         string    `json:"id"`
+		ProposalID string    `json:"proposal_id"`
+		Title      string    `json:"title"`
+		Revision   string    `json:"revision"`
+		Kind       string    `json:"kind"`
+		Decision   string    `json:"decision,omitempty"`
+		OptionID   string    `json:"option_id,omitempty"`
+		By         string    `json:"by"`
+		Body       string    `json:"body"`
+		ImageCount int       `json:"image_count"`
+		Current    bool      `json:"current"`
+	}
+
+	// AnswerPage lists answers, oldest first. With More, read on since the
+	// last one's At. Now is the server's clock.
+	AnswerPage struct {
+		Now     time.Time `json:"now"`
+		Answers []Answer  `json:"answers"`
+		More    bool      `json:"more"`
+	}
+
+	// FeedbackImage is a screenshot in a person's note.
+	FeedbackImage struct {
+		MediaType string `json:"media_type"`
+		Data      []byte `json:"data"`
 	}
 
 	// Submission is the body of a revision's submission.
@@ -453,6 +485,41 @@ func (c *Client) Wait(ctx context.Context, id, revision string, seconds int) (Wa
 		url.Values{"timeout": {strconv.Itoa(seconds)}}, nil, 0, "", &answer)
 
 	return answer, err
+}
+
+// Answers is GET /v1/answers: what people said on proposals (at most
+// MaxAnswerProposals) from since on, that instant included; a zero since
+// reads from the first.
+func (c *Client) Answers(ctx context.Context, proposals []string, since time.Time) (AnswerPage, error) {
+	var page AnswerPage
+
+	query := url.Values{"proposal": proposals}
+	if !since.IsZero() {
+		query.Set("since", since.UTC().Format(time.RFC3339Nano))
+	}
+
+	if err := c.call(ctx, requestTimeout, http.MethodGet, "/answers", query, nil, 0, "", &page); err != nil {
+		return AnswerPage{}, err
+	}
+
+	if page.Answers == nil || page.Now.IsZero() {
+		return AnswerPage{}, errors.New("hepos Approvals did not say what people answered")
+	}
+
+	return page, nil
+}
+
+// FeedbackImages is GET /v1/proposals/{id}/revisions/{revision}/feedback/{entry}:
+// the screenshots of one answer, in the order its text names them.
+func (c *Client) FeedbackImages(ctx context.Context, id, revision, entry string) ([]FeedbackImage, error) {
+	var note struct {
+		Images []FeedbackImage `json:"images"`
+	}
+
+	err := c.call(ctx, requestTimeout, http.MethodGet, proposalPath(id)+"/revisions/"+url.PathEscape(revision)+
+		"/feedback/"+url.PathEscape(entry), nil, nil, 0, "", &note)
+
+	return note.Images, err
 }
 
 // Withdraw is POST /v1/proposals/{id}/withdraw.
