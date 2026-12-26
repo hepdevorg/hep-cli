@@ -430,6 +430,17 @@ func TestBrainRefusalWordsNeverRepeatWhatWasSent(t *testing.T) {
 		t.Errorf("a value inside the document = %s", stderr)
 	}
 
+	// A value sent with JSON escapes comes back decoded; an apostrophe opens no quote.
+	escaped := strings.Replace(evidenceCapture, `"document":"private draft\n"`,
+		`"document":"---\ntitle: *m\u00fcller7\u0040example.com\n---\nprivate draft\n"`, 1)
+	env = answer(http.StatusUnprocessableEntity, `{"code":"invalid_item",`+
+		`"detail":"Brain can't read the anchor 'm\u00fcller7@example.com' here"}`)
+
+	if _, stderr := brainExecute(t, env, escaped, exit.Usage, "capture", "--stdin"); strings.Contains(stderr,
+		"example.com") {
+		t.Errorf("an escaped value = %s", stderr)
+	}
+
 	env = answer(http.StatusUnprocessableEntity, `{"code":"invalid_evidence","detail":"Run `+"`hep brain show x`"+
 		`.","problems":[{"field":"evidence[0].ref","message":"use the full 40-character commit hash"}]}`)
 

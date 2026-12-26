@@ -20,7 +20,9 @@ const (
 
 var (
 	// brainQuoted is something Brain's words quote.
-	brainQuoted = regexp.MustCompile("'([^']{3,})'|\"([^\"]{3,})\"|`([^`]{3,})`|\u201c([^\u201d]{3,})\u201d")
+	// An apostrophe after a letter or digit, as in "can't", opens no quote.
+	brainQuoted = regexp.MustCompile("(?:^|[^\\p{L}\\p{N}])'([^']{3,})'|\"([^\"]{3,})\"|`([^`]{3,})`|" +
+		"\u201c([^\u201d]{3,})\u201d")
 	// brainValueToken is a word that may be a value: it has a digit or an @.
 	brainValueToken = regexp.MustCompile(`[^\s,;:()]*[0-9@][^\s,;:()]*`)
 	// brainFixedWords are request fields that take one of a few words, such
@@ -39,8 +41,7 @@ var (
 // not printed.
 func brainRefusalWhy(base error, problem *brainclient.Problem, sent []byte) error {
 	safe := problem.Code == "quarantined"
-	request := strings.ToLower(string(sent))
-	values := brainSentValues(sent)
+	request, values := brainSentValues(sent)
 
 	why := func(text string, limit int) string {
 		text = strings.TrimSpace(text)
@@ -111,7 +112,7 @@ func brainRepeatsRequest(text, request string, values []string) bool {
 
 	for _, token := range brainValueToken.FindAllString(lower, -1) {
 		if !brainProblemField.MatchString(strings.Trim(token, ".")) {
-			pieces = append(pieces, strings.Trim(token, ".!?"))
+			pieces = append(pieces, strings.Trim(token, ".!?'\"`\u201c\u201d"))
 		}
 	}
 
@@ -127,16 +128,21 @@ func brainRepeatsRequest(text, request string, values []string) bool {
 // brainProblemField is a field name such as evidence[2].ref.
 var brainProblemField = regexp.MustCompile(`^[a-z_]+(\[[0-9]{1,3}\])?(\.[a-z_]+(\[[0-9]{1,3}\])?)*$`)
 
-// brainSentValues are the strings a request sent, in lower case, that could
-// be a value: long ones, and short ones with a digit or an @. Fields that
-// take one of a few words, such as type, are left out.
-func brainSentValues(sent []byte) []string {
+// brainSentValues are everything the request sent, decoded and in lower
+// case, to search Brain's words against (JSON escapes such as \u00fc are
+// what Brain reads, not what it says), and the strings that could be a
+// value: long ones, and short ones with a digit or an @. Fields that take
+// one of a few words, such as type, aren't values.
+func brainSentValues(sent []byte) (string, []string) {
 	var request any
 	if sonic.Unmarshal(sent, &request) != nil {
-		return nil
+		return strings.ToLower(string(sent)), nil
 	}
 
-	var values []string
+	var (
+		text   strings.Builder
+		values []string
+	)
 
 	var collect func(key string, value any)
 
@@ -144,6 +150,8 @@ func brainSentValues(sent []byte) []string {
 		switch v := value.(type) {
 		case string:
 			word := strings.ToLower(strings.TrimSpace(v))
+			text.WriteString(word + "\n")
+
 			if !brainFixedWords[key] && (len(word) >= 8 || len(word) >= 4 && strings.ContainsAny(word, "0123456789@")) {
 				values = append(values, word)
 			}
@@ -160,5 +168,5 @@ func brainSentValues(sent []byte) []string {
 
 	collect("", request)
 
-	return values
+	return text.String(), values
 }
