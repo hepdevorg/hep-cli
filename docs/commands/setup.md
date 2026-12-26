@@ -337,11 +337,13 @@ Claude keeps a conversation in a prompt cache, which is much cheaper to read tha
 Claude Code keeps it for an hour. Through a gateway it takes 5 minutes, and after a longer pause the whole
 conversation is written again.
 
-When every Claude model in the workspace is paid by **your own Claude plan**, `hep install` in a terminal offers to
+When every Claude model in the workspace, and every virtual model that can use one, is paid by **your own Claude
+plan**, `hep install` in a terminal offers to
 set `promptCacheTtl` to `1h`. Pauses then use less of your plan, and a session without any uses a little more. Sub-agents
 stay at 5 minutes.
 
 - **hep never turns it on by itself**: with `--yes`, `--json` or without a terminal it only says so.
+- To turn it off, delete `promptCacheTtl`: hep sets it again only after another yes.
 - When somebody else starts to pay, the next `hep gateway refresh` takes it out again.
 - Your own `promptCacheTtl`, `CLAUDE_CODE_PROMPT_CACHE_TTL`, `ENABLE_PROMPT_CACHING_1H` or
   `FORCE_PROMPT_CACHING_5M` always stays, and hep then offers nothing. To decline for good, set
