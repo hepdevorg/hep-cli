@@ -92,6 +92,8 @@ export type ModelFacts = {
   readonly cost?: ModelCost;
   /** Set when only Anthropic itself can serve the model, never another provider under the same name. */
   readonly anthropic?: true;
+  /** Set when the Gateway takes harness_context in a request for the model, and removes it. */
+  readonly harnessContext?: true;
 };
 
 /** One harness model: a slug or a row in no slug (owner decision D6). */
@@ -184,6 +186,8 @@ export type Gateway = {
   listedFree(reader: string, id: string): Promise<boolean>;
   /** Whether the latest list says only Anthropic itself serves the model, from status_file; false when unknown. */
   servedByAnthropic(id: string): Promise<boolean>;
+  /** Whether the latest list says the Gateway takes harness_context for the model, from status_file. */
+  takesHarnessContext(id: string): Promise<boolean>;
   /** Records in status_file who the access token signs in (a harness switched accounts). */
   signedIn(accessToken: string): Promise<void>;
   /** Records in status_file that the harness holds no sign-in; nothing is revoked. */
@@ -204,7 +208,7 @@ const tokenBodyLimit = 64 << 10;
 const modelBodyLimit = 8 << 20;
 // What modelFacts reads from a listing. Raise it when it reads more, so that a
 // list a harness saved through an older hep is fetched again after an upgrade.
-const listVersion = 2;
+const listVersion = 3;
 const listMaxAgeMs = 7_200_000;
 const listRetryMs = 300_000;
 /** Why a list a harness stopped waiting for is not current. */
@@ -439,9 +443,11 @@ export function inConversation(payload: Record<string, unknown>, systemPrompt: s
   const first = Array.isArray(payload.messages) ? (payload.messages as unknown[])[0] : undefined;
   const system = payload.system ?? (isRecord(first) && (first.role === "system" || first.role === "developer") ? first.content : undefined);
   const texts = Array.isArray(system) ? system.map((block) => (isRecord(block) ? block.text : undefined)) : [system];
-  const start = systemPrompt.trim().slice(0, 200);
+  // omp breaks up markup such as <thinking> in what it sends with an invisible space.
+  const visible = (text: string) => text.replaceAll("\u200b", "");
+  const start = visible(systemPrompt.trim()).slice(0, 200);
 
-  return start !== "" && texts.some((text) => typeof text === "string" && text.includes(start));
+  return start !== "" && texts.some((text) => typeof text === "string" && visible(text).includes(start));
 }
 
 /**
@@ -560,6 +566,7 @@ export function modelFacts(entry: Record<string, unknown>): ModelFacts {
       : {}),
     ...(cost ? { cost } : {}),
     ...(anthropicOnly(entry) ? { anthropic: true } : {}),
+    ...(entry.harness_context === true ? { harnessContext: true } : {}),
   };
 }
 
@@ -1190,7 +1197,8 @@ export function createGateway(profile: Profile, options: GatewayOptions = {}): G
 
     listedFree: (reader, id) => status.listedFree(listReader(reader), id),
 
-    servedByAnthropic: (id) => status.servedByAnthropic(id),
+    servedByAnthropic: (id) => status.names("anthropic", id),
+    takesHarnessContext: (id) => status.names("harness_context", id),
 
     async models(accessToken, signal, reader) {
       const observation = status.beginListing(decodeClaims(accessToken));
@@ -1251,6 +1259,7 @@ export function createGateway(profile: Profile, options: GatewayOptions = {}): G
           : {
               free: models.flatMap(({ id, cost }) => (cost?.input === 0 && cost.output === 0 ? [id] : [])).slice(0, maxListedNames),
               anthropic: models.flatMap(({ id, anthropic }) => (anthropic ? [id] : [])).slice(0, maxListedNames),
+              harness_context: models.flatMap(({ id, harnessContext }) => (harnessContext ? [id] : [])).slice(0, maxListedNames),
             }),
       });
 
@@ -1653,6 +1662,8 @@ export type Status = {
     readonly free?: readonly string[];
     /** The models only Anthropic itself serves, kept while a listing fails. */
     readonly anthropic?: readonly string[];
+    /** The models the Gateway takes harness_context for, kept likewise. */
+    readonly harness_context?: readonly string[];
   } | null;
 };
 
@@ -1722,10 +1733,10 @@ class StatusFile {
     return (await this.listed(reader))?.free?.includes(id) ?? false;
   }
 
-  async servedByAnthropic(id: string): Promise<boolean> {
+  async names(list: "anthropic" | "harness_context", id: string): Promise<boolean> {
     const file = this.profile.status_file;
 
-    return file !== undefined && ((await this.read(file)).models?.anthropic?.includes(id) ?? false);
+    return file !== undefined && ((await this.read(file)).models?.[list]?.includes(id) ?? false);
   }
 
   listFailed(reader: string, message: string): Promise<void> {
@@ -1740,6 +1751,7 @@ class StatusFile {
         reader,
         error: message.slice(0, 200),
         anthropic: current.models?.anthropic,
+        harness_context: current.models?.harness_context,
       },
     }));
   }
@@ -1787,7 +1799,10 @@ class StatusFile {
 
   models(
     observation: Listing,
-    result: ({ count: number; workspace_id?: string; free?: string[]; anthropic?: string[] } | { error: string }) & { reader?: string },
+    result: (
+      | { count: number; workspace_id?: string; free?: string[]; anthropic?: string[]; harness_context?: string[] }
+      | { error: string }
+    ) & { reader?: string },
   ): Promise<void> {
     // A sign-in, sign-out or newer request in this process supersedes even a successful late response.
     if (observation.generation !== this.generation) return Promise.resolve();
@@ -1808,6 +1823,7 @@ class StatusFile {
                     reader: result.reader,
                     error: result.error.slice(0, 200),
                     anthropic: current.models?.anthropic,
+                    harness_context: current.models?.harness_context,
                   }
                 : { ok: true, ...result, checked_at: checkedAt },
           },
@@ -1887,6 +1903,9 @@ class StatusFile {
                 ...(typeof models.reader === "string" ? { reader: displayText(models.reader) } : {}),
                 ...(Array.isArray(models.free) ? { free: strings(models.free).slice(0, maxListedNames) } : {}),
                 ...(Array.isArray(models.anthropic) ? { anthropic: strings(models.anthropic).slice(0, maxListedNames) } : {}),
+                ...(Array.isArray(models.harness_context)
+                  ? { harness_context: strings(models.harness_context).slice(0, maxListedNames) }
+                  : {}),
               },
       };
     } catch {

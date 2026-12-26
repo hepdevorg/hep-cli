@@ -143,6 +143,35 @@ stays at 5 minutes, because an hour costs more to write.
   `PI_CACHE_RETENTION` in both. `short` keeps 5 minutes; `long` asks for an hour from the start.
 - For Claude Code see [One-hour cache](setup.md#one-hour-cache).
 
+### What omp tells hepos about its agents
+
+Some models, such as Anthropic Coding, can choose a model for each agent. For those, and only when hepos asks for it,
+omp says in each request what the request serves, in the field `harness_context`. hepos removes the field before the
+request goes to the provider. It grants nothing.
+
+| In `harness_context` | Value |
+| --- | --- |
+| `request_class` | `main` for your conversation, `subagent` for an agent |
+| `session_id` | your conversation, in its agents' requests too |
+| `agent_id` | the agent, the same for its whole life |
+| `agent_type` | `task`, `reviewer` or `security-reviewer`; `custom` for any other, `scout` too |
+| `agent_start` | `true` until the agent has its first answer |
+
+The IDs are omp's own session IDs. Names you or a model gave an agent are never sent. Other requests have no such field,
+and hepos serves them as it serves your conversation: titles, summaries, advisors, and agents in a session without a file
+(`--no-session`).
+
+**Your agents follow the default model, not always the one you chose for a session.** After `/model` for one session, the
+bundled `scout` and `reviewer` still use the default model. To move all bundled agents, set the model as `default` in
+`/model`'s Roles view, or in `config.yml`:
+
+```yaml
+modelRoles:
+  default: hep-qa/hep/virtual/anthropic-coding # your provider's name, then the model
+```
+
+An agent file with its own `model:` keeps that model. `task.agentModelOverrides` changes it without editing the file.
+
 ## Provider credentials (BYOK)
 
 After `hep login`, check your personal connections with `hep byok`, or name one
