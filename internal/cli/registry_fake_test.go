@@ -31,6 +31,11 @@ func TestMain(m *testing.M) {
 		os.Exit(runFakeTool(tool, os.Args[1:]))
 	}
 
+	//nolint:forbidigo // as above.
+	if home := os.Getenv(historyProcessEnv); home != "" {
+		os.Exit(runHistoryProcess(home, os.Args[1:]))
+	}
+
 	os.Exit(runIsolated(m))
 }
 

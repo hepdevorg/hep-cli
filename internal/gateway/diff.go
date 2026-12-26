@@ -11,6 +11,8 @@ import (
 
 	"github.com/bytedance/sonic"
 	"github.com/pelletier/go-toml/v2"
+
+	"github.com/hepdevorg/hep-cli/internal/redact"
 )
 
 // displayJSON reads values with exact numbers and writes them without HTML
@@ -58,19 +60,11 @@ func Diff(change *Change) string {
 }
 
 // redacted replaces a value in a diff.
-const redacted = "<redacted>"
+const redacted = redact.Mark
 
-var (
-	// literalSecret is a credential written out: a bearer token or a key with
-	// a well-known prefix.
-	literalSecret = regexp.MustCompile(`(?i)\bbearer\s+[A-Za-z0-9._~+/=-]{8,}|` +
-		`\b(?:hep_|hep-v1-|sk-|sk_|ghp_|gho_|ghs_|ghu_|github_pat_|glpat-|xox[abposr]-|AKIA|AIza)[A-Za-z0-9_\-]{8,}`)
-	// urlUserinfo is the credentials part of a URL.
-	urlUserinfo = regexp.MustCompile(`(?i)\b([a-z][a-z0-9+.-]*://)[^/\s@]+@`)
-	// urlQuery is a URL's query and fragment, which can carry an API key or
-	// an access token.
-	urlQuery = regexp.MustCompile(`(?i)\b([a-z][a-z0-9+.-]*://[^\s?#]*)([?#])\S*`)
-)
+// urlQuery is a URL's query and fragment, which can carry an API key or
+// an access token.
+var urlQuery = regexp.MustCompile(`(?i)\b([a-z][a-z0-9+.-]*://[^\s?#]*)([?#])\S*`)
 
 // sensitiveKey reports whether a setting named name can hold a credential or
 // a command that prints one: helper commands, API keys, tokens, headers,
@@ -214,9 +208,7 @@ func redactLeaf(v any, sensitive bool) string {
 	}
 
 	if s, ok := v.(string); ok {
-		s = literalSecret.ReplaceAllString(s, redacted)
-		s = urlQuery.ReplaceAllString(s, "${1}${2}"+redacted)
-		v = urlUserinfo.ReplaceAllString(s, "${1}"+redacted+"@")
+		v = redact.Credentials(urlQuery.ReplaceAllString(s, "${1}${2}"+redacted))
 	}
 
 	return render(v)

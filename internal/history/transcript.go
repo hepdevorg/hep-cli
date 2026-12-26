@@ -1,0 +1,448 @@
+package history
+
+import (
+	"bufio"
+	"bytes"
+	"errors"
+	"io"
+	"os"
+	"path/filepath"
+	"regexp"
+	"strings"
+	"time"
+
+	"github.com/bytedance/sonic"
+
+	"github.com/hepdevorg/hep-cli/internal/exit"
+	"github.com/hepdevorg/hep-cli/internal/redact"
+)
+
+// The kinds of turn. A person's message, or their answer to a form, is what
+// they said. What they pasted is not their words, and a reply is the assistant's.
+const (
+	KindMessage = "message"
+	KindAnswer  = "answer"
+	KindPasted  = "pasted"
+	KindReply   = "reply"
+)
+
+// statement is one turn as the transcript has it, with its secrets masked.
+type statement struct {
+	entry string
+	part  int
+	time  time.Time
+	kind  string
+	// question is what an answer to a form answers.
+	question, text string
+}
+
+// transcript is an omp session file. omp's own format is described in its
+// docs/session.md: JSON lines, a header of type "session" after an optional
+// title line, then entries that omp appends, or rewrites as a whole.
+type transcript struct {
+	path           string
+	size, modified int64
+}
+
+// header is a session's first record.
+type header struct {
+	Type        string   `json:"type"`
+	ID          string   `json:"id"`
+	Directory   string   `json:"cwd"`
+	Additional  []string `json:"additionalDirectories"`
+	ForkTrigger string   `json:"forkTrigger"`
+}
+
+func (h *header) directories() []string { return append([]string{h.Directory}, h.Additional...) }
+
+// transcripts lists the main sessions' files below omp's sessions directory:
+// those directly in a project's directory. A session's own directory beside
+// its file holds its subagents'.
+func transcripts(sessions string) ([]transcript, error) {
+	projects, err := os.ReadDir(sessions)
+	if err != nil {
+		return nil, exit.With(
+			exit.Blocked,
+			errors.Join(errors.New("omp's sessions can't be read; nothing was changed"), err),
+		)
+	}
+
+	var found []transcript
+
+	for _, project := range projects {
+		if !project.IsDir() {
+			continue
+		}
+
+		files, err := os.ReadDir(filepath.Join(sessions, project.Name()))
+		if err != nil {
+			return nil, exit.With(exit.Blocked, err)
+		}
+
+		for _, file := range files {
+			if !file.Type().IsRegular() || filepath.Ext(file.Name()) != ".jsonl" {
+				continue
+			}
+
+			info, err := file.Info()
+			if errors.Is(err, os.ErrNotExist) {
+				continue // deleted meanwhile
+			}
+
+			if err != nil {
+				return nil, err
+			}
+
+			found = append(found, transcript{
+				path: filepath.Join(sessions, project.Name(), file.Name()),
+				size: info.Size(), modified: info.ModTime().UnixNano(),
+			})
+		}
+	}
+
+	return found, nil
+}
+
+// archived reports whether omp moved the session of the file path into its
+// archive (`omp gc --archive`), which is not a deletion.
+func archived(sessions, path string) bool {
+	rel, err := filepath.Rel(sessions, path)
+	if err != nil {
+		return false
+	}
+
+	_, err = os.Stat(filepath.Join(filepath.Dir(sessions), "archive", "sessions", rel+".gz"))
+
+	return err == nil
+}
+
+// maxHeader bounds how far into a file its header is looked for.
+const maxHeader = 1 << 20
+
+// readHeader is the session header of the file path; nil when it has none,
+// as a file omp just created, or belongs to a subagent.
+func readHeader(path string) (h *header, err error) {
+	file, err := os.Open(path) //nolint:gosec // G304: a file of omp's sessions directory.
+	if err != nil {
+		return nil, err
+	}
+
+	defer func() { err = errors.Join(err, file.Close()) }()
+
+	lines := bufio.NewReader(io.LimitReader(file, maxHeader))
+
+	for range 2 { // a title may come first
+		line, err := lines.ReadBytes('\n')
+		if err != nil {
+			return nil, nil // no whole header yet
+		}
+
+		var found header
+		if sonic.Unmarshal(line, &found) == nil && found.Type == "session" && found.ID != "" {
+			if found.ForkTrigger == "task" {
+				return nil, nil // a subagent's
+			}
+
+			return &found, nil
+		}
+	}
+
+	return nil, nil // not a session
+}
+
+// record is the part of an entry this package reads.
+type record struct {
+	Type        string    `json:"type"`
+	ID          string    `json:"id"`
+	Time        time.Time `json:"timestamp"`
+	Message     message   `json:"message"`
+	Attribution string    `json:"attribution"`
+	CustomType  string    `json:"customType"`
+	Details     details   `json:"details"`
+}
+
+type message struct {
+	Role        string  `json:"role"`
+	Attribution string  `json:"attribution"`
+	StopReason  string  `json:"stopReason"`
+	ToolName    string  `json:"toolName"`
+	Content     any     `json:"content"`
+	RichText    []any   `json:"richText"`
+	Details     details `json:"details"`
+}
+
+type details struct {
+	// A skill the person ran, with what they typed after it.
+	Name         string `json:"name"`
+	Arguments    string `json:"args"`
+	RichArgument []any  `json:"argsRichText"`
+	// The answers to a form.
+	Answers  []answer `json:"answers"`
+	Notes    any      `json:"notes"`
+	TimedOut bool     `json:"timedOut"`
+}
+
+type answer struct {
+	Question string `json:"question"`
+	Answer   string `json:"answer"`
+}
+
+var roleField = regexp.MustCompile(`"message":\{"role":"(\w+)"`)
+
+// sniff is how much of a line tells whether it is worth decoding.
+const sniff = 4 << 10
+
+// wanted reports whether the line that begins with start can hold a turn. Most
+// of a transcript is tool output and state, in lines of up to megabytes. A line
+// it does not recognize is decoded.
+func wanted(start []byte) bool {
+	start = start[:min(len(start), sniff)]
+
+	kind, ok := bytes.CutPrefix(start, []byte(`{"type":"`))
+	if !ok {
+		return true
+	}
+
+	switch {
+	case bytes.HasPrefix(kind, []byte(`message"`)):
+		role := roleField.FindSubmatch(start)
+		if role == nil || string(role[1]) != "toolResult" {
+			return role == nil || string(role[1]) == "user" || string(role[1]) == "assistant"
+		}
+
+		return bytes.Contains(start, []byte(`"toolName":"ask"`))
+	case bytes.HasPrefix(kind, []byte(`custom_message"`)):
+		return bytes.Contains(start, []byte(`"customType":"skill-prompt"`))
+	default:
+		return false
+	}
+}
+
+// read passes every turn after the first from bytes of the transcript to each,
+// in order, and returns where the last whole line ends and how many lines it
+// could not decode. A line without its end is still being written.
+func read(file io.Reader, from int64, each func(*statement) error) (end int64, damaged int, err error) {
+	var (
+		lines = bufio.NewReaderSize(file, 256<<10)
+		line  []byte
+	)
+
+	end = from
+
+	for {
+		line = line[:0]
+
+		part, err := lines.ReadSlice('\n')
+		length, keep := len(part), wanted(part)
+
+		for errors.Is(err, bufio.ErrBufferFull) {
+			if keep {
+				line = append(line, part...)
+			}
+
+			part, err = lines.ReadSlice('\n')
+			length += len(part)
+		}
+
+		if errors.Is(err, io.EOF) {
+			return end, damaged, nil
+		}
+
+		if err != nil {
+			return end, damaged, err
+		}
+
+		end += int64(length)
+
+		if !keep {
+			continue
+		}
+
+		if len(line) > 0 {
+			line = append(line, part...)
+			part = line
+		}
+
+		var entry record
+		if sonic.Unmarshal(part, &entry) != nil {
+			damaged++
+
+			continue
+		}
+
+		for _, turn := range entry.statements() {
+			if err := each(&turn); err != nil {
+				return end, damaged, err
+			}
+		}
+	}
+}
+
+// statements are the turns of an entry: only what the person sent themselves
+// (omp marks it with attribution "user"; injected text, other agents' messages
+// and a guest's have another attribution or type), their answers to a form, and
+// the text an assistant ended its work with. A form that timed out was
+// submitted by omp, not by the person.
+func (r *record) statements() []statement {
+	var said []statement
+
+	add := func(kind, question, text string) {
+		text = strings.ToValidUTF8(text, "\uFFFD")
+
+		if strings.TrimSpace(text) == "" {
+			return
+		}
+
+		said = append(said, statement{
+			entry:    r.ID,
+			part:     len(said),
+			time:     r.Time,
+			kind:     kind,
+			question: strings.ToValidUTF8(redact.Conversation(question), "\uFFFD"),
+			text:     text,
+		})
+	}
+
+	switch m := &r.Message; {
+	case r.ID == "" || r.Time.IsZero():
+	case r.Type == "custom_message" && r.CustomType == "skill-prompt" && r.Attribution == "user" && r.Details.Name != "":
+		rich := r.Details.RichArgument
+		if len(rich) == 0 {
+			rich = []any{r.Details.Arguments}
+		}
+
+		if words, pasted := typed(rich); words != "" {
+			add(KindMessage, "", redact.Conversation("/skill:"+r.Details.Name+" "+words))
+
+			for _, text := range pasted {
+				add(KindPasted, "", redact.Conversation(text))
+			}
+		}
+	case r.Type != "message":
+	case m.Role == "user" && m.Attribution == "user":
+		words, pasted := texts(m.Content), []string(nil)
+		if len(m.RichText) > 0 {
+			words, pasted = typed(m.RichText)
+		}
+
+		add(KindMessage, "", redact.Conversation(words))
+
+		for _, text := range pasted {
+			add(KindPasted, "", redact.Conversation(text))
+		}
+	case m.Role == "assistant" && m.StopReason == "stop":
+		add(KindReply, "", redact.Conversation(texts(m.Content)))
+	case m.Role == "toolResult" && m.ToolName == "ask" && !m.Details.TimedOut:
+		for _, a := range m.Details.Answers {
+			add(KindAnswer, a.Question, redact.Answer(a.Question, a.Answer))
+		}
+
+		for _, note := range notes(m.Details.Notes) {
+			add(KindAnswer, note.Question, redact.Answer(note.Question, note.Answer))
+		}
+	}
+
+	return said
+}
+
+// notes are what the person wrote next to a form's options.
+func notes(value any) []answer {
+	if text, ok := value.(string); ok {
+		return []answer{{Answer: text}}
+	}
+
+	list, _ := value.([]any) //nolint:errcheck // Anything else is no list of notes.
+	found := make([]answer, 0, len(list))
+
+	for _, item := range list {
+		note, ok := item.(map[string]any)
+		if !ok {
+			continue
+		}
+
+		question := field(note, "question")
+		if option := field(note, "option"); option != "" {
+			question += " (" + option + ")"
+		}
+
+		found = append(found, answer{Question: question, Answer: field(note, "text")})
+	}
+
+	return found
+}
+
+func field(object map[string]any, name string) string {
+	text, _ := object[name].(string) //nolint:errcheck // Absent and not a text are both nothing.
+
+	return text
+}
+
+// texts joins the text blocks of a message's content.
+func texts(content any) string {
+	if text, ok := content.(string); ok {
+		return text
+	}
+
+	blocks, _ := content.([]any) //nolint:errcheck // Anything else has no text.
+	parts := make([]string, 0, len(blocks))
+
+	for _, item := range blocks {
+		if block, ok := item.(map[string]any); ok && field(block, "type") == "text" {
+			parts = append(parts, field(block, "text"))
+		}
+	}
+
+	return strings.Join(parts, "\n")
+}
+
+// typed splits what the person composed into their own words and the texts
+// they pasted. Chips stand for themselves: a saved secret by its name.
+func typed(rich []any) (words string, pasted []string) {
+	var b strings.Builder
+
+	for _, item := range rich {
+		if text, ok := item.(string); ok {
+			b.WriteString(text)
+
+			continue
+		}
+
+		chip, ok := item.(map[string]any)
+		if !ok {
+			continue
+		}
+
+		switch kind := field(chip, "type"); kind {
+		case "paste":
+			b.WriteString("[pasted text]")
+
+			content := field(chip, "content")
+			if lines, ok := chip["content"].([]any); ok {
+				var whole strings.Builder
+
+				for _, line := range lines {
+					text, _ := line.(string) //nolint:errcheck // Pasted text is made of texts.
+					whole.WriteString(text)
+				}
+
+				content = whole.String()
+			}
+
+			pasted = append(pasted, content)
+		case "secret":
+			b.WriteString("@s:" + field(chip, "id"))
+		case "skill":
+			b.WriteString("/skill:" + field(chip, "name"))
+		case "mention":
+			if url := field(chip, "url"); url != "" {
+				b.WriteString(url)
+			} else {
+				b.WriteString(field(chip, "label"))
+			}
+		default:
+			b.WriteString("[" + kind + "]")
+		}
+	}
+
+	return strings.TrimSpace(b.String()), pasted
+}
