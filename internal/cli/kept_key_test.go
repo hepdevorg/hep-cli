@@ -243,34 +243,64 @@ func TestUninstallSaysHepStaysSignedIn(t *testing.T) {
 	}
 }
 
-// TestUninstallLogoutOfNobody: where nobody signed in, --logout says so instead of
-// asking for a sign-out; one it knows of gets a command that works without hep's
-// extension, in the omp profile it is in.
-func TestUninstallLogoutOfNobody(t *testing.T) {
+// TestUninstallLogoutOfOMP: only the report of hep's extension tells whether omp is
+// signed in. Without one, as after an install that omp has not run since, a sign-in
+// from before can still be there. The command works without the extension, in the omp
+// profile it is for.
+func TestUninstallLogoutOfOMP(t *testing.T) {
 	t.Parallel()
+
+	const command = "; run `omp --profile work auth-broker logout hep-qa-infra`"
 
 	f := newFixture(t)
 	f.codexVersion = "codex-cli 0.172.0"
 	f.write(".omp/profiles/work/agent/config.yml", "")
 
-	install := []string{"install", "--yes", "--harness", "omp,codex", "--omp-profile", "all"}
-	f.mustRun("", install...)
+	file := f.statusFile("omp", ".omp/profiles/work/agent/extensions/hepos-gateway-hep-qa-infra")
 
-	out := f.mustRun("", "uninstall", "--yes", "--logout")
-	if strings.Contains(out, "still") || strings.Count(out, "was not signed in") != 3 ||
-		strings.Contains(out, "logout") {
-		t.Errorf("nobody signed in:\n%s", out)
-	}
+	for _, tc := range []struct{ report, says, result string }{
+		{`{"version":1,"signed_in":true}`, "still signed in" + command, "left"},
+		// The uninstall took the report away, and omp has not run since.
+		{"", "may still be signed in" + command, "left"},
+		{`{"version":1,"signed_in":false}`, "was not signed in\n", "not_signed_in"},
+	} {
+		for _, asJSON := range []bool{false, true} {
+			f.mustRun("", "install", "--yes", "--harness", "omp,codex", "--omp-profile", "work")
 
-	f.mustRun("", install...)
-	f.write(
-		f.statusFile("omp", ".omp/profiles/work/agent/extensions/hepos-gateway-hep-qa-infra"),
-		`{"version":1,"signed_in":true}`,
-	)
+			if tc.report != "" {
+				f.write(file, tc.report)
+			}
 
-	out = f.mustRun("", "uninstall", "--yes", "--logout")
-	if !strings.Contains(out, "still signed in; run `omp --profile work auth-broker logout hep-qa-infra`") ||
-		strings.Count(out, "was not signed in") != 2 {
-		t.Errorf("signed in inside one profile:\n%s", out)
+			if !asJSON {
+				out := f.mustRun("", "uninstall", "--yes", "--logout")
+				if !strings.Contains(out, "omp (profile work) "+tc.says) ||
+					!strings.Contains(out, "Codex        was not signed in\n") {
+					t.Errorf("report %q:\n%s", tc.report, out)
+				}
+
+				continue
+			}
+
+			var report struct {
+				Logout struct {
+					Harnesses []struct {
+						ID     string `json:"id"`
+						Result string `json:"result"`
+						Unsure bool   `json:"unsure"`
+					} `json:"harnesses"`
+				} `json:"logout"`
+			}
+
+			out := f.mustRun("", "uninstall", "--yes", "--logout", "--json")
+			if err := sonic.UnmarshalString(out, &report); err != nil || len(report.Logout.Harnesses) != 2 {
+				t.Fatalf("report %q: --json = %s", tc.report, out)
+			}
+
+			for _, h := range report.Logout.Harnesses {
+				if h.ID == "omp" && (h.Result != tc.result || h.Unsure != (tc.report == "")) {
+					t.Errorf("report %q: omp = %+v", tc.report, h)
+				}
+			}
+		}
 	}
 }

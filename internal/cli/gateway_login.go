@@ -312,14 +312,16 @@ func (r *gatewayRun) signOutHarness(ctx context.Context, install *gateway.Instal
 		return r.signOutOpenCode(ctx, install, entry), nil
 	case "omp":
 		report, err := gateway.ReadExtensionStatus(r.service.Dir, r.profile, install)
-		if err == nil && (report == nil || !report.SignedIn) {
-			entry.Result, entry.Note = logoutNothing, "as far as hep knows"
+		if err == nil && report != nil && !report.SignedIn {
+			entry.Result = logoutNothing
 
 			return entry, nil
 		}
 
+		// Without a report omp may not have run since the install, and can have a
+		// sign-in from before.
 		// omp's own /logout knows the provider only while hep's extension is there.
-		entry.Unsure = err != nil
+		entry.Unsure = err != nil || report == nil
 		entry.Command = ompCommand(install.HarnessProfile) + " auth-broker logout " + provider
 		entry.Note = "that removes the local sign-in, and " + stillValid
 	case "codex":
@@ -519,12 +521,7 @@ func (r *gatewayRun) printLogout(report *logoutReport) {
 			fmt.Fprintf(w, "  %-12s local sign-in removed in the harness (%s); %s\n", entry.Name, entry.Command,
 				entry.Note)
 		case logoutNothing:
-			line := "was not signed in"
-			if entry.Note != "" {
-				line += ", " + entry.Note
-			}
-
-			fmt.Fprintf(w, "  %-12s %s\n", entry.Name, line)
+			fmt.Fprintf(w, "  %-12s was not signed in\n", entry.Name)
 		default:
 			line := "still signed in"
 			if entry.Unsure {

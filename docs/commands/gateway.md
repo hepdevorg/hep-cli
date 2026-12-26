@@ -67,7 +67,8 @@ keeps Pi installed, to retry); removes every stored OpenCode account of the inte
 too, unless hepos cannot be reached then; end it in the account console if so); and names what is left:
 a sign-in inside omp, with `omp auth-broker logout hep-qa-infra` (`omp --profile <name> auth-broker …` for a named
 profile), which works after hep's extension is gone, as omp's own `/logout` does not; and one Codex may keep in
-`$CODEX_HOME/secrets`, which Codex has no command to clear. Where hep knows of no sign-in it says so.
+`$CODEX_HOME/secrets`, which Codex has no command to clear. Where hep cannot tell whether
+there is a sign-in, as in omp when it has not run since the install, it says "may still be signed in".
 Re-installing in the other `--auth` mode removes the first mode's values.
 
 ### Refresh the models
