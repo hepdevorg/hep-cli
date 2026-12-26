@@ -41,6 +41,9 @@ func TestMain(m *testing.M) {
 // switches (HEP_TEST_*, HEP_FAKE_*) stay. cli.Env's account home is guarded
 // separately (accounthome_guard_test.go).
 func runIsolated(m *testing.M) int {
+	// No account files: hep cannot tell who is in a group, whoever runs the tests.
+	gateway.AccountFiles = "/nonexistent"
+
 	// Below the user cache directory, not the shared temporary directory:
 	// hep refuses to trust paths others can write, and fixtures keep their
 	// private directories in the (isolated) cache directory.

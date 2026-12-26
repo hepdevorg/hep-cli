@@ -255,6 +255,16 @@ func TestGatewayCodexFileStore(t *testing.T) {
 	if !strings.Contains(f.read(".codex/config.toml"), `credentials_store = "file"`) {
 		t.Fatal("Codex keeps its sign-in in the unreachable keyring")
 	}
+
+	// The next install does not repeat it; status has it.
+	if _, stderr, code = f.run("", "install", "--yes", "--harness", "codex"); code != 0 ||
+		strings.Contains(stderr, "credential store") {
+		t.Errorf("a second install = %d, %q", code, stderr)
+	}
+
+	if status := f.mustRun("", "status"); !strings.Contains(status, "secrets/gateway_oauth.json (mode 0600)") {
+		t.Errorf("status:\n%s", status)
+	}
 }
 
 func TestNativeProviderToken(t *testing.T) {

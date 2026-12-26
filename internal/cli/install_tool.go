@@ -586,9 +586,10 @@ func (s *setup) printWarnings(tools []*tool) {
 				"run `%s`\n", t.Name, s.unlisted, s.refreshCommand(t.ID))
 		}
 
-		if t.ID == codex && s.noKeyring {
+		// Once: `hep status` says it from then on.
+		if t.ID == codex && s.noKeyring && t.models == nil {
 			fmt.Fprintln(s.errOut(), "hep: the OS credential store is unavailable; Codex keeps its hepos sign-in in "+
-				"$CODEX_HOME/secrets/gateway_oauth.json (mode 0600)")
+				codexSignInFile)
 		}
 	}
 }
