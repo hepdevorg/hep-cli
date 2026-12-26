@@ -106,6 +106,9 @@ type (
 		Height   int    `json:"height"`
 		Label    string `json:"label,omitempty"`
 		Artifact string `json:"artifact"`
+		// Parts references what is where on the screenshot (application/json):
+		// a guide for pointing at it, which the evidence digest leaves out.
+		Parts string `json:"parts,omitempty"`
 	}
 
 	// Mockup is one interactive static bundle of one side.
@@ -246,7 +249,8 @@ func (m *Manifest) EvidenceDigest() (string, error) {
 }
 
 // Artifacts returns the hex SHA-256 of every artifact the manifest
-// references (diff, captures, mockup files), sorted and without duplicates.
+// references (diff, captures and their parts, mockup files), sorted and
+// without duplicates.
 func (m *Manifest) Artifacts() []string {
 	refs := make([]string, 0, 1+len(m.Captures))
 	if m.Diff != nil {
@@ -255,6 +259,9 @@ func (m *Manifest) Artifacts() []string {
 
 	for _, c := range m.Captures {
 		refs = append(refs, c.Artifact)
+		if c.Parts != "" {
+			refs = append(refs, c.Parts)
+		}
 	}
 
 	for _, mockup := range m.Mockups {
@@ -506,6 +513,10 @@ func (m *Manifest) validateCaptures(fail func(string, ...any)) {
 
 		if !IsArtifact(c.Artifact) {
 			fail("captures[%d].artifact must be sha256:<64 lowercase hex>", i)
+		}
+
+		if c.Parts != "" && !IsArtifact(c.Parts) {
+			fail("captures[%d].parts must be sha256:<64 lowercase hex>", i)
 		}
 
 		key := [4]string{c.Side, c.OptionID, c.Viewport, c.Theme}

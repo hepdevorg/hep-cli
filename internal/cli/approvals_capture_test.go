@@ -37,7 +37,12 @@ type fakeBrowser struct {
 
 func (b *fakeBrowser) Product() string { return "chrome/131.0.6778.85" }
 
-func (b *fakeBrowser) Shoot(_ context.Context, target *url.URL, v capture.Viewport, theme string) ([]byte, error) {
+func (b *fakeBrowser) Shoot(
+	_ context.Context,
+	target *url.URL,
+	v capture.Viewport,
+	theme string,
+) (capture.Shot, error) {
 	host := target.Host
 
 	switch b.shots.Add(1) {
@@ -52,10 +57,13 @@ func (b *fakeBrowser) Shoot(_ context.Context, target *url.URL, v capture.Viewpo
 	}
 
 	if b.fail != nil {
-		return nil, b.fail
+		return capture.Shot{}, b.fail
 	}
 
-	return pngBytes(v.Width, v.Height, target.Host+" "+v.Name+" "+theme), nil
+	return capture.Shot{
+		PNG:   pngBytes(v.Width, v.Height, target.Host+" "+v.Name+" "+theme),
+		Parts: []byte(`{"v":1,"parts":[]}`),
+	}, nil
 }
 
 func (b *fakeBrowser) hosts() []string {
@@ -643,8 +651,22 @@ func TestApprovalsCaptureMockups(t *testing.T) {
 
 	mockups := bundle.Manifest.Mockups
 	if len(mockups) != 1 || mockups[0].Side != "after" || mockups[0].Entry != "index.html" ||
-		len(mockups[0].Files) != 2 || mockups[0].Files[0].Path != "assets/app.css" {
-		t.Errorf("mockups %+v; want the after mockup's two files", mockups)
+		len(mockups[0].Files) != 3 || mockups[0].Files[0].Path != "assets/app.css" ||
+		mockups[0].Files[2].Path != capture.MockupHelperFile {
+		t.Fatalf("mockups %+v; want the after mockup's two files and the helper", mockups)
+	}
+
+	// Without the helper before every other script, a person could not point
+	// at the mockup, or their click would also press what they point at.
+	entry, _, err := bundle.Artifact(strings.TrimPrefix(mockups[0].Files[1].Artifact, manifest.ArtifactPrefix))
+	if err != nil {
+		t.Fatal(err)
+	}
+
+	page, err := io.ReadAll(entry)
+	if err = errors.Join(err, entry.Close()); err != nil ||
+		string(page) != `<!doctype html><script src="hep-point.js"></script><p>after</p>` {
+		t.Errorf("the captured page %q, %v", page, err)
 	}
 
 	for name, write := range map[string]func(dir string){

@@ -29,6 +29,8 @@ const (
 	captureMedia = "image/png"
 	// diffMedia is the diff summary's media type.
 	diffMedia = "text/x-diff"
+	// partsMedia is the media type of what is where on a capture.
+	partsMedia = "application/json"
 )
 
 // ErrBundle marks a local bundle hep cannot submit as it is.
@@ -234,7 +236,7 @@ func (b *Bundle) unchanged(previous []byte) error {
 }
 
 // Media maps each artifact's hex SHA-256 to the media type it is uploaded
-// as: PNG for captures, the extension's type for mockup files, a diff for
+// as: PNG for captures, JSON for their parts, the extension's type for mockup files, a diff for
 // the diff summary.
 func (b *Bundle) Media() (map[string]string, error) {
 	media := make(map[string]string, len(b.Manifest.Captures)+1)
@@ -253,6 +255,14 @@ func (b *Bundle) Media() (map[string]string, error) {
 
 	for _, c := range b.Manifest.Captures {
 		if err := add(c.Artifact, captureMedia); err != nil {
+			return nil, err
+		}
+
+		if c.Parts == "" {
+			continue
+		}
+
+		if err := add(c.Parts, partsMedia); err != nil {
 			return nil, err
 		}
 	}
