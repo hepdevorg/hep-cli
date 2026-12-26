@@ -106,7 +106,7 @@ func (s *Store) Purge() error {
 
 // Excluded lists what the person left out.
 func (s *Store) Excluded() (*Excluded, error) {
-	e := &Excluded{Projects: []string{}, Sessions: []string{}}
+	e := &Excluded{Projects: []string{}, Sessions: []string{}, Disk: s.Disk}
 	err := s.run("SELECT kind, value FROM excluded ORDER BY kind, value", func(row *sqlite3.Stmt) error {
 		if row.ColumnText(0) == "project" {
 			e.Projects = append(e.Projects, row.ColumnText(1))
@@ -226,6 +226,13 @@ func (s *Store) Forget(left *Excluded, there []Session) (*Forgotten, error) {
 
 		if err = s.exclude(left); err != nil {
 			return err
+		}
+
+		// The names omp's sessions have for the project count too.
+		for _, session := range there {
+			if _, err = s.leavesOut(left, session); err != nil && !errors.Is(err, ErrUnclear) {
+				return err
+			}
 		}
 
 		copies := map[string]bool{}

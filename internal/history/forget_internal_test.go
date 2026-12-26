@@ -293,9 +293,9 @@ func (w *world) forget(s *Store, excluded *Excluded, sessions string) {
 	there, err := Survey(sessions)
 	w.must(err)
 
-	left := &Excluded{Projects: []string{w.place()}}
+	left := &Excluded{Disk: OSDisk{}, Projects: []string{w.place()}}
 	if w.r.IntN(2) == 0 && len(there) > 0 {
-		left = &Excluded{Sessions: []string{there[w.r.IntN(len(there))].ID}}
+		left = &Excluded{Disk: OSDisk{}, Sessions: []string{there[w.r.IntN(len(there))].ID}}
 	}
 
 	_, err = s.Forget(left, there)
@@ -423,7 +423,7 @@ func TestSearchBesideForget(t *testing.T) {
 			return err
 		}
 
-		if _, err = other.Forget(&Excluded{Sessions: []string{"s1"}}, nil); err != nil {
+		if _, err = other.Forget(&Excluded{Disk: OSDisk{}, Sessions: []string{"s1"}}, nil); err != nil {
 			return err
 		}
 

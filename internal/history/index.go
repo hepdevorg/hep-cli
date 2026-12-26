@@ -103,7 +103,7 @@ func (s *Store) Read(ctx context.Context, from Source, until time.Time) (*Progre
 		}
 
 		// One that can't be told is told when it is read.
-		out, err := excluded.LeavesOutSession(h.session())
+		out, err := s.leavesOut(excluded, h.session())
 		if err != nil && !errors.Is(err, ErrUnclear) {
 			return nil, err
 		}
@@ -127,7 +127,7 @@ func (s *Store) Read(ctx context.Context, from Source, until time.Time) (*Progre
 
 		// A project left out can be reached by another name since. Where the
 		// directories led is stored with them.
-		out, err := excluded.LeavesOutSession(Session{ID: k.name, Directories: directories})
+		out, err := s.leavesOut(excluded, Session{ID: k.name, Directories: directories})
 		if err != nil && !errors.Is(err, ErrUnclear) {
 			return nil, err
 		}
@@ -227,7 +227,7 @@ func (s *Store) readTranscript(file transcript, until time.Time, done *Progress)
 
 		// A session can come into a project that is left out, by a directory
 		// added to it: then what it said before goes too.
-		out, err := excluded.LeavesOutSession(h.session())
+		out, err := s.leavesOut(excluded, h.session())
 		if errors.Is(err, ErrUnclear) {
 			step.Unclear++
 
@@ -306,7 +306,7 @@ func (s *Store) sessionFor(h *header, file transcript, done *Progress) (*known, 
 		directory = filepath.Clean(directory)
 		names := []string{directory}
 
-		if target, _, err := follow(directory); err == nil {
+		if target, _, err := follow(s.Disk, directory); err == nil {
 			names = append(names, target)
 		}
 

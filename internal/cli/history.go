@@ -40,6 +40,8 @@ type HistoryHooks struct {
 	Wait time.Duration
 	// Plain leaves the database unencrypted, for tests that look inside it.
 	Plain bool
+	// Disk replaces the computer's, for one that ignores case.
+	Disk history.Disk
 }
 
 const (
@@ -160,6 +162,8 @@ func (c historyCommands) open(ctx context.Context) (*historyRun, error) {
 		return nil, err
 	}
 
+	store.Disk = c.disk()
+
 	// Whatever command comes next ends a deletion another process held up.
 	if err = store.Purge(); err != nil && !errors.Is(err, history.ErrDeletionPending) {
 		return nil, errors.Join(err, store.Close())
@@ -207,11 +211,19 @@ func (c historyCommands) folders(name string) ([]string, error) {
 		return nil, exit.New(exit.Usage, "name the project's directory")
 	}
 
-	return history.Names(path)
+	return history.Names(c.disk(), path)
 }
 
-func isDirectory(path string) bool {
-	info, err := os.Stat(path)
+func (c historyCommands) disk() history.Disk {
+	if disk := c.hooks().Disk; disk != nil {
+		return disk
+	}
+
+	return history.OSDisk{}
+}
+
+func (c historyCommands) isDirectory(path string) bool {
+	info, err := c.disk().Stat(path)
 
 	return err == nil && info.IsDir()
 }
@@ -424,14 +436,14 @@ func (c historyCommands) leftOut(w io.Writer, sessions string, options *historyS
 			return nil, err
 		}
 
-		left := &history.Excluded{Projects: folders}
+		left := &history.Excluded{Projects: folders, Disk: c.disk()}
 		if !slices.ContainsFunc(there, func(s history.Session) bool {
 			out, err := left.LeavesOutSession(s)
 
 			return err == nil && out
 		}) {
 			// A client's project can be left out before the first conversation.
-			if !isDirectory(folders[0]) {
+			if !c.isDirectory(folders[0]) {
 				return nil, unknownExclusion(
 					"--exclude-project",
 					"no conversation is in that directory, and it does not exist",
@@ -1238,7 +1250,7 @@ func (c historyCommands) runForget(cmd *cobra.Command, session, directory string
 
 	defer func() { err = errors.Join(err, run.Close()) }()
 
-	left, what := &history.Excluded{Sessions: []string{session}}, "this session"
+	left, what := &history.Excluded{Sessions: []string{session}, Disk: c.disk()}, "this session"
 
 	if directory != "" {
 		folders, err := c.folders(directory)
@@ -1250,7 +1262,7 @@ func (c historyCommands) runForget(cmd *cobra.Command, session, directory string
 			return err
 		}
 
-		left, what = &history.Excluded{Projects: folders}, "every conversation in "+folder(folders[0])
+		left, what = &history.Excluded{Projects: folders, Disk: c.disk()}, "every conversation in "+folder(folders[0])
 	}
 
 	sessions, err := run.Setting("sessions")
@@ -1395,7 +1407,7 @@ func (c historyCommands) leaveOut(
 		)
 	}
 
-	if isDirectory(left.Projects[0]) {
+	if c.isDirectory(left.Projects[0]) {
 		where := folder(left.Projects[0])
 		if err = c.sure(cmd, yes, "No conversation in "+where+" is stored. Never read one from there?"); err != nil {
 			return err

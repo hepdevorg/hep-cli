@@ -36,7 +36,9 @@ type chat struct {
 	home string
 	ring memRing
 	// keyring replaces ring.
-	keyring  credentials.Keyring
+	keyring credentials.Keyring
+	// disk replaces the computer's.
+	disk     history.Disk
 	model    *history.Model
 	requests []string
 	// answer replaces the fake network's answers.
@@ -106,7 +108,13 @@ func (c *chat) runContext(ctx context.Context, answers string, args ...string) (
 		Source: config.Source{"HOME": c.home}, AccountHome: c.home, Keyring: keyring,
 		Terminal: func(any) bool { return answers != "" },
 		History: &cli.HistoryHooks{
-			HTTP: &http.Client{Transport: todoRoundTripFunc(c.network)}, Model: c.model, Wait: c.wait, Plain: c.plain,
+			HTTP: &http.Client{
+				Transport: todoRoundTripFunc(c.network),
+			},
+			Model: c.model,
+			Wait:  c.wait,
+			Plain: c.plain,
+			Disk:  c.disk,
 		},
 	}
 	if c.stderr != nil {

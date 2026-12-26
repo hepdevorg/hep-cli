@@ -3,6 +3,7 @@ package cli_test
 import (
 	"errors"
 	"fmt"
+	"io/fs"
 	"math/rand/v2"
 	"os"
 	"path/filepath"
@@ -10,6 +11,8 @@ import (
 	"strconv"
 	"strings"
 	"testing"
+
+	"golang.org/x/text/unicode/norm"
 )
 
 // Regression: hep says "left out" of a link in a project that is left out, which
@@ -88,6 +91,76 @@ func TestHistoryLeavesOutALinkThatLeadsElsewhere(t *testing.T) {
 	}
 }
 
+// foldingDisk is a disk that takes names in other case, or with accents written
+// another way, for the same, as macOS's does. Below root the real one is looked up
+// in that way.
+type foldingDisk struct {
+	root string
+	// accents is whether it ignores how those are written; Windows's doesn't.
+	accents bool
+}
+
+func (d foldingDisk) fold(name string) string {
+	if d.accents {
+		name = norm.NFC.String(name)
+	}
+
+	return strings.ToLower(name)
+}
+
+// real is name as the real disk has it, as far as it exists.
+func (d foldingDisk) real(name string) string {
+	rel, err := filepath.Rel(d.root, name)
+	if err != nil || !below(name, d.root) || rel == "." {
+		return name
+	}
+
+	path := d.root
+
+	for _, part := range strings.Split(rel, "/") {
+		entries, _ := os.ReadDir(path) //nolint:errcheck // What is not there has no other name.
+		for _, entry := range entries {
+			if d.fold(entry.Name()) == d.fold(part) {
+				part = entry.Name()
+
+				break
+			}
+		}
+
+		path = filepath.Join(path, part)
+	}
+
+	return path
+}
+
+func (d foldingDisk) Stat(name string) (fs.FileInfo, error)      { return os.Stat(d.real(name)) }
+func (d foldingDisk) Lstat(name string) (fs.FileInfo, error)     { return os.Lstat(d.real(name)) }
+func (d foldingDisk) Readlink(name string) (string, error)       { return os.Readlink(d.real(name)) }
+func (d foldingDisk) ReadDir(name string) ([]fs.DirEntry, error) { return os.ReadDir(d.real(name)) }
+
+// respell writes each part of a path below root in another way at random.
+func (d foldingDisk) respell(r *rand.Rand, path string) string {
+	if !below(path, d.root) {
+		return path
+	}
+
+	parts := strings.Split(strings.TrimPrefix(path, d.root), "/")
+	for i, part := range parts {
+		switch r.IntN(4) {
+		case 0:
+			parts[i] = strings.ToUpper(part)
+		case 1:
+			if d.accents {
+				parts[i] = norm.NFD.String(part)
+			}
+		case 2:
+			parts[i] = norm.NFC.String(part)
+		}
+	}
+
+	return d.root + strings.Join(parts, "/")
+}
+
 // places is a random tree: directories in each other, links between them in
 // both directions and through each other, names of nothing, and what is unclear.
 type places struct {
@@ -108,7 +181,7 @@ func newPlaces(t *testing.T, r *rand.Rand, root string) *places {
 	}
 
 	for i := range 7 {
-		directory := filepath.Join(directories[r.IntN(len(directories))], "d"+strconv.Itoa(i))
+		directory := filepath.Join(directories[r.IntN(len(directories))], "dé"+strconv.Itoa(i))
 		must(os.Mkdir(directory, 0o700))
 
 		directories = append(directories, directory)
@@ -180,22 +253,42 @@ func below(path, directory string) bool {
 // out is not in the history, by whatever name it records; and each session that is
 // not there is in a project that status lists.
 func TestHistoryLeftOutProperty(t *testing.T) {
-	for seed := range uint64(8) {
+	for seed := range uint64(16) {
+		// Every other disk ignores case and how accents are written.
+		folding := seed%2 == 1
+
 		t.Run(strconv.FormatUint(seed, 10), func(t *testing.T) {
 			t.Parallel()
 
 			c := newChat(t)
 			c.plain = true
 
-			root, err := filepath.EvalSymlinks(t.TempDir())
-			if err != nil {
-				t.Fatal(err)
+			root := foldingRoot(t)
+			spell := func(path string) string { return path }
+			actual := spell
+
+			if folding {
+				disk := foldingDisk{root, os.Getenv(foldingDir) == ""} //nolint:forbidigo // the test's own switch.
+				if disk.accents {
+					c.disk = disk
+				}
+
+				r := rand.New(rand.NewPCG(seed, 11)) //nolint:gosec // G404: repeatable test values.
+				spell = func(path string) string { return disk.respell(r, path) }
+				actual = disk.real
 			}
+
+			var err error
 
 			p := newPlaces(t, rand.New(rand.NewPCG(seed, 7)), root) //nolint:gosec // G404: repeatable test values.
 			sessions := map[string][]string{}
 			start := func(directories ...string) {
 				id := fmt.Sprintf("s%03d", len(sessions))
+
+				for i := range directories {
+					directories[i] = spell(directories[i])
+				}
+
 				sessions[id] = directories
 				c.transcript(id, alsoIn(id, directories[0], directories[1:]...), person("a"+id, "kumquat "+id))
 			}
@@ -211,6 +304,7 @@ func TestHistoryLeftOutProperty(t *testing.T) {
 
 			for _, place := range []string{p.any(), p.any()} {
 				if _, err = os.Stat(place); err == nil {
+					place = spell(place)
 					said, args = append(said, place), append(args, "--exclude-project", place)
 				}
 			}
@@ -218,10 +312,10 @@ func TestHistoryLeftOutProperty(t *testing.T) {
 			c.setup(args...)
 
 			for range 5 {
-				place := p.any()
+				place := spell(p.any())
 
 				_, stderr, code := c.run("", "forget", "--project", place, "--yes")
-				if _, err = os.Stat(place); code == 0 {
+				if _, err = os.Stat(actual(place)); code == 0 {
 					said = append(said, place)
 				} else if code != 3 || err == nil {
 					t.Fatalf("leaving out a directory = %q, %d", stderr, code)
@@ -234,7 +328,7 @@ func TestHistoryLeftOutProperty(t *testing.T) {
 				}
 
 				// A session by each name of what was said, and some elsewhere.
-				for _, name := range []string{place, leads(place), filepath.Join(place, "new"), p.any()} {
+				for _, name := range []string{place, leads(actual(place)), filepath.Join(place, "new"), p.any()} {
 					start(name)
 				}
 
@@ -248,11 +342,15 @@ func TestHistoryLeftOutProperty(t *testing.T) {
 					out, explained := false, false
 
 					for _, d := range directories {
+						d = actual(d)
+
 						for _, s := range said {
+							s = actual(s)
 							out = out || below(d, s) || below(leads(d), leads(s))
 						}
 
 						for _, l := range listed {
+							l = actual(l)
 							explained = explained || below(d, l) || below(leads(d), l) || below(leads(d), leads(l))
 						}
 					}
@@ -267,4 +365,107 @@ func TestHistoryLeftOutProperty(t *testing.T) {
 			}
 		})
 	}
+}
+
+// foldingDir names a directory on a disk that ignores case, for these tests on a
+// system whose own disk doesn't; without it such a disk is simulated:
+//
+//	HEP_TEST_FOLDING_DIR=/mnt/c/Users/Public go test ./internal/cli -run 'Spelling|LeftOut'
+const foldingDir = "HEP_TEST_FOLDING_DIR"
+
+// Regression: setup and forget take a project written in other case, say that it
+// is left out, and a search reads it.
+func TestHistoryLeavesOutAnotherSpelling(t *testing.T) {
+	root := foldingRoot(t)
+
+	early, later := filepath.Join(root, "Ação"), filepath.Join(root, "Later")
+	if err := errors.Join(os.Mkdir(early, 0o700), os.Mkdir(later, 0o700)); err != nil {
+		t.Fatal(err)
+	}
+
+	c := newChat(t)
+
+	typed := "AÇÃO"
+
+	if _, err := os.Stat(filepath.Join(root, "later")); err != nil {
+		c.disk = foldingDisk{root, true}
+		typed = norm.NFD.String(typed)
+	}
+
+	c.transcript("s1", header("s1", "/src/shop"), person("a1", "shop kumquat"))
+	c.setup("--exclude-project", filepath.Join(root, typed))
+
+	if stdout, _, code := c.run("", "forget", "--project", filepath.Join(root, "LATER"), "--yes"); code != 0 ||
+		!strings.Contains(stdout, later) {
+		t.Fatalf("leaving out in other case = %q, %d; want it, by the disk's spelling", stdout, code)
+	}
+
+	if got := c.status().Excluded.Projects; !slices.Equal(got, []string{early, later}) {
+		t.Fatalf("status lists %v; want what the disk has", got)
+	}
+
+	c.transcript("s2", header("s2", early), person("a2", "early kumquat"))
+	c.transcript("s3", header("s3", filepath.Join(root, "lATER", "app")), person("a3", "later kumquat"))
+
+	// Deleted, the disk can't tell any more that both names are one.
+	for range 2 {
+		if got := c.search("kumquat").entries(); !slices.Equal(got, []string{"a1"}) {
+			t.Fatalf("a search lists %v", got)
+		}
+
+		if err := errors.Join(os.RemoveAll(early), os.RemoveAll(later)); err != nil {
+			t.Fatal(err)
+		}
+	}
+
+	// Nothing can tell what this was, so nothing is claimed.
+	if stdout, _, code := c.run(
+		"",
+		"forget",
+		"--project",
+		filepath.Join(root, "Later2"),
+		"--yes",
+	); code != 3 ||
+		stdout != "" {
+		t.Errorf("leaving out a directory that is gone = %q, %d; want it refused", stdout, code)
+	}
+
+	if stdout, _, code := c.run(
+		"",
+		"forget",
+		"--project",
+		filepath.Join(root, "LATER"),
+		"--yes",
+	); code != 3 ||
+		stdout != "" {
+		t.Errorf("leaving out another spelling of what is gone = %q, %d; want it refused", stdout, code)
+	}
+}
+
+// foldingRoot is an empty directory, below foldingDir when that is set.
+func foldingRoot(t *testing.T) string {
+	t.Helper()
+
+	in := os.Getenv(foldingDir) //nolint:forbidigo // the test's own switch.
+	if in == "" {
+		in = t.TempDir()
+	}
+
+	root, err := os.MkdirTemp(in, "hep-history-")
+	if err == nil {
+		root, err = filepath.EvalSymlinks(root)
+	}
+
+	if err != nil {
+		t.Fatal(err)
+	}
+
+	t.Cleanup(func() {
+		//nolint:gosec // G703: the test's own directory.
+		if err := os.RemoveAll(root); err != nil {
+			t.Error(err)
+		}
+	})
+
+	return root
 }

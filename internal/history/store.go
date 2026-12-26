@@ -66,6 +66,9 @@ var ErrNotSetUp = exit.New(exit.Blocked,
 
 // Store is the open database. One goroutine uses it.
 type Store struct {
+	// Disk tells which directories are the same.
+	Disk Disk
+
 	db  *sqlite3.Conn
 	dir string
 }
@@ -193,7 +196,7 @@ func connect(ctx context.Context, dir string, key []byte) (*Store, error) {
 		return nil, unreadable(err)
 	}
 
-	s := &Store{db: db, dir: dir}
+	s := &Store{Disk: OSDisk{}, db: db, dir: dir}
 
 	err = db.BusyTimeout(busyWait)
 	if err == nil {

@@ -40,7 +40,7 @@ func TestForgottenAfterListing(t *testing.T) {
 		t.Fatalf("transcripts = %v, %v", files, err)
 	}
 
-	if _, err = s.Forget(&Excluded{Sessions: []string{"s1"}}, []Session{{ID: "s1"}}); err != nil {
+	if _, err = s.Forget(&Excluded{Disk: OSDisk{}, Sessions: []string{"s1"}}, []Session{{ID: "s1"}}); err != nil {
 		t.Fatal(err)
 	}
 
