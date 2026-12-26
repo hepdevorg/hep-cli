@@ -25,19 +25,23 @@ passages read did nearly as well as a reranker model of 1 GB, and gave no false 
    drives the person's own terminal can still type `y`: the terminal requirement narrows this and does not rule it out.
 
 3. **Little is kept.** What the person sent, pasted and answered, and the text an assistant ended with
-   (`stopReason: stop`), from main sessions. omp marks what comes from the person's side with `attribution: user`; everything else is
-   injected. A form that timed out was submitted by omp and is not the person's answer. Pasted text is kept apart
-   from the person's words.
+   (`stopReason: stop`), from main sessions. omp marks what comes from the person's side with `attribution: user`;
+   everything else is injected. A form that timed out was submitted by omp and is not the person's answer. Pasted
+   text is kept apart from the person's words.
 
-   *Evidence needs proof that the person typed it.* `attribution: user` is no proof: omp gives it to `omp -p` prompts and
-   to the text a command template expands to. Only the composer writes `richText`, so a message without it is
-   `unproven`, a pointer. *Limit:* omp puts a paste of up to 10 lines and 1,000 characters into the message itself,
-   where nothing tells it from typed words.
+   *Evidence needs proof that the person typed it.* `attribution: user` is no proof: omp gives it to `omp -p` prompts
+   and to the text a command template expands to. Only the composer writes `richText`, so a message without it is
+   `unproven`, a pointer. omp also saves pastes as plain text in `richText`, long ones too (seen in 19.8.14), so a
+   message of more than 10 lines or 1,000 characters is `unproven` as well; that was 7 of 537 in the owner's profile.
+   *Limit:* a shorter paste, and a template used with an image or another attachment, can't be told from typed words
+   and count as evidence.
 
 4. **Secrets are masked before the first write**, by `internal/redact`, the list `hep`'s configuration diffs use.
-   It prefers masking a harmless word to keeping a secret. A short reply right after an assistant asked for a password or
-   code is masked whole. It is not complete: a secret that nothing names and that does not look random stays, and the
-   documentation says so. Directories are stored as they are, because exclusions compare them, and masked when shown.
+   It prefers masking a harmless word to keeping a secret. A short reply right after an assistant asked for a
+   password is masked whole; after a question about a token, a key or a code only a single word is, so that decisions
+   about them stay. It is not complete: a secret that nothing names and that does not look random stays, and so does
+   one in a sentence without a pattern. The documentation says so. Directories are stored as they are, because
+   exclusions compare them, and masked when shown.
 
 5. **One encrypted SQLite file, without cgo.** `github.com/ncruces/go-sqlite3` (MIT) with FTS5 and its Adiantum file
    layer. A random key per history in `internal/credentials`. The file is in `~/.local/share/hep/history`
@@ -48,28 +52,31 @@ passages read did nearly as well as a reranker model of 1 GB, and gave no false 
    *Limit:* this protects a copied file or a backup without the key. It does not protect against programs
    running as the same user: they can ask for the key as hep does, or read omp's own files. Without a credential
    store the key is a file beside the person's other files, so a backup of the home directory has both. Adiantum
-   does not authenticate: a changed block is read as noise, which SQLite mostly reports as damage and not always, and several copies show which blocks changed.
+   does not authenticate: a changed block is read as noise, which SQLite mostly reports as damage and not always, and
+   several copies show which blocks changed.
 
 6. **Deletion is finished or reported as unfinished.** SQLite's `secure_delete` and FTS5's `secure-delete`
    overwrite text, words and vectors; then the write-ahead log is copied and cut to nothing
    (`wal_checkpoint(TRUNCATE)`). Another process reading at that moment blocks it: the command exits `blocked`
    and the next one finishes. FTS5's contentless-delete tables do not support this and are not used. What a
-   file system or an SSD keeps of overwritten blocks is out of reach, and encrypted. A session whose transcript is gone is
-   forgotten; one that omp archived or moved is not.
+   file system or an SSD keeps of overwritten blocks is out of reach, and encrypted. A session whose transcript is
+   gone is forgotten; one that omp archived or moved is not.
 
-   A project is left out by every directory a session works or worked in, as recorded and as it resolves today. `forget`
-   that matches nothing is an error, so that a misspelled project never looks forgotten. `off` deletes the key first; if
-   the credential store refuses, the empty directory stays and the next `off` tries again. If omp's directory can't be read, nothing is.
+   A project is left out by every directory a session works or worked in, as recorded and as it resolves today. A
+   directory that exists can be left out before its first conversation, as a client's project should be. One that
+   does not exist and has no conversation is an error, so that a misspelled project never looks forgotten. `off`
+   deletes the key first; if the credential store refuses, the empty directory stays and the next `off` tries again.
+   If omp's directory can't be read, nothing is.
 
 7. **The model runs in hep.** BAAI/bge-small-en-v1.5 (MIT), 384 dimensions, float32, pinned by revision, size and
-   SHA-256. `internal/history/embed` is our own BERT forward pass over the mapped file, with one assembly kernel each for
-   amd64 (AVX2, FMA) and arm64 (NEON) and plain Go elsewhere, chosen at run time.
+   SHA-256. `internal/history/embed` is our own BERT forward pass over the mapped file, with one assembly kernel each
+   for amd64 (AVX2, FMA) and arm64 (NEON) and plain Go elsewhere, chosen at run time.
 
    | Considered (one question, new process) | Time | Memory | Why not |
    |---|---|---|---|
    | rembed (Apache-2.0) | 0.5 s | 376 MB | Copies BERT weights into memory; one maintainer; its own downloader |
    | hugot with GoMLX (Apache-2.0) | 0.4–0.6 s | 470 MB | A 43 MB program |
-   | goformer (MIT) | not run | | Takes the mean of the tokens where this model needs the first: other vectors (cosine 0.93) |
+   | goformer (MIT) | 0.34 s, without a search | 266 MB | Takes the mean of the tokens where this model needs the first: other vectors (cosine 0.93) |
    | Go's `simd` package | | | Behind an experiment flag that release builds turn off |
 
    The file is checked against its SHA-256 at setup, and again when its size, times or inode differ from the
@@ -85,8 +92,8 @@ passages read did nearly as well as a reranker model of 1 GB, and gave no false 
 8. **The network is used once**, by `setup`, for the model.
 
 9. **A search has a time limit.** New messages are searchable by words in the same command. Their vectors follow
-   for up to 2 seconds per search, counted from its start, and the search says what is missing. Reading stops between two
-   messages of a session as well. A transcript omp rewrote is the exception: it is read whole, to know what is gone.
+   for up to 2 seconds per search, counted from its start, and the search says what is missing. Reading stops between
+   two messages of a session as well. A transcript omp rewrote is the exception: it is read whole, to know what is gone.
 
 ## Consequences
 
