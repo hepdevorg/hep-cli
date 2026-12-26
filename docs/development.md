@@ -49,6 +49,26 @@ The `cli-quality` workflow runs the fast checks in parallel, then checks the Go
 race suite and release reproducibility without publishing anything. See
 [RULES.md](../RULES.md) for the exact-head verification required before merge.
 
+### The search model of `hep history`
+
+`internal/history/embed` runs BAAI/bge-small-en-v1.5 in Go. Its tests compare tokens and vectors with
+Hugging Face's own code on a tiny random model in `testdata/`. After a change to the package, compare
+with the real model too (133 MB, downloaded by `hep history setup`):
+
+```sh
+HEP_TEST_HISTORY_MODEL=~/.local/share/hep/history/model go test ./internal/history/embed
+```
+
+Run the arm64 kernel on an amd64 Linux machine through QEMU (`docker run --privileged --rm
+tonistiigi/binfmt --install arm64` once):
+
+```sh
+cd internal/history/embed && GOARCH=arm64 go test -c -o /tmp/embed.test . && /tmp/embed.test
+```
+
+`GODEBUG=cpu.avx2=off` makes any `hep history` command use the plain Go path on amd64.
+`testdata/generate.py` writes the reference files.
+
 ### Releases
 
 For internal QA builds, build from a clean checkout of a commit on `origin/main`:
