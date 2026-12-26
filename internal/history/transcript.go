@@ -4,10 +4,12 @@ import (
 	"bufio"
 	"bytes"
 	"errors"
+	"fmt"
 	"io"
 	"os"
 	"path/filepath"
 	"regexp"
+	"slices"
 	"strings"
 	"time"
 
@@ -61,10 +63,7 @@ func (h *header) directories() []string { return append([]string{h.Directory}, h
 func transcripts(sessions string) ([]transcript, error) {
 	projects, err := os.ReadDir(sessions)
 	if err != nil {
-		return nil, exit.With(
-			exit.Blocked,
-			errors.Join(errors.New("omp's sessions can't be read; nothing was changed"), err),
-		)
+		return nil, unreadableSessions(err)
 	}
 
 	var found []transcript
@@ -76,7 +75,7 @@ func transcripts(sessions string) ([]transcript, error) {
 
 		files, err := os.ReadDir(filepath.Join(sessions, project.Name()))
 		if err != nil {
-			return nil, exit.With(exit.Blocked, err)
+			return nil, unreadableSessions(err)
 		}
 
 		for _, file := range files {
@@ -97,6 +96,49 @@ func transcripts(sessions string) ([]transcript, error) {
 				path: filepath.Join(sessions, project.Name(), file.Name()),
 				size: info.Size(), modified: info.ModTime().UnixNano(),
 			})
+		}
+	}
+
+	return found, nil
+}
+
+// ErrSessions is omp's sessions directory missing or unreadable. Nothing is
+// taken for deleted then.
+var ErrSessions = errors.New("omp's sessions can't be read, and nothing was changed")
+
+func unreadableSessions(err error) error {
+	return exit.With(exit.Blocked, fmt.Errorf("%w: %w", ErrSessions, err))
+}
+
+// Session is a main session omp has, by its header alone.
+type Session struct {
+	ID          string
+	Directories []string
+}
+
+// In reports whether the session works in project or below it.
+func (s *Session) In(project string) bool {
+	return slices.ContainsFunc(s.Directories, func(d string) bool { return within(d, project) })
+}
+
+// Survey lists the main sessions below omp's sessions directory. It reads no
+// message.
+func Survey(sessions string) ([]Session, error) {
+	files, err := transcripts(sessions)
+	if err != nil {
+		return nil, err
+	}
+
+	found := make([]Session, 0, len(files))
+
+	for _, file := range files {
+		h, err := readHeader(file.path)
+		if err != nil && !errors.Is(err, os.ErrNotExist) {
+			return nil, err
+		}
+
+		if h != nil {
+			found = append(found, Session{ID: h.ID, Directories: h.directories()})
 		}
 	}
 

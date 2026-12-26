@@ -25,16 +25,22 @@ type Shown struct {
 	Followed *Said `json:"followed_by,omitempty"`
 }
 
-// Said is a message quoted for context.
+// Said is what the other side said, quoted for context: one text, or all
+// answers of a form.
 type Said struct {
-	Number  int64     `json:"number"`
-	Speaker string    `json:"speaker"`
-	Time    time.Time `json:"time"`
-	Text    string    `json:"text"`
-	// Cut is whether Text leaves some of the message out.
-	Cut bool `json:"cut,omitempty"`
+	Speaker string     `json:"speaker"`
+	Time    time.Time  `json:"time"`
+	Texts   []SaidText `json:"texts"`
+}
 
-	whole string
+// SaidText is one of them, with the number that Show and Quote take.
+type SaidText struct {
+	Number int64 `json:"number"`
+	// Question is the form's question it answers.
+	Question string `json:"question,omitempty"`
+	Text     string `json:"text"`
+	// Cut is whether Text leaves some of it out.
+	Cut bool `json:"cut,omitempty"`
 }
 
 // contextLength is about how many characters of what comes before and after a
@@ -68,16 +74,14 @@ func (s *Store) Show(number int64, full bool) (*Shown, error) {
 
 	// What an answer to a form replies to is the form's question.
 	if hit.Kind != KindAnswer {
-		if shown.ReplyTo, err = s.said(hit, "t.position<? ORDER BY t.position DESC", full); err != nil {
+		// An assistant's question is at its end.
+		shown.ReplyTo, err = s.said(hit, "t.position<? ORDER BY t.position DESC", full, hit.Kind == KindReply)
+		if err != nil {
 			return nil, err
-		}
-
-		if shown.ReplyTo != nil && hit.Kind != KindReply && !full {
-			shown.ReplyTo.keep(false) // an assistant's question is at its end
 		}
 	}
 
-	shown.Followed, err = s.said(hit, "t.position>? ORDER BY t.position", full)
+	shown.Followed, err = s.said(hit, "t.position>? ORDER BY t.position", full, true)
 
 	return shown, err
 }
@@ -103,7 +107,8 @@ func (s *Store) assemble(turn int64, each func(id int64, question, text string))
 
 // said is what the other side of hit said nearest to it, as the condition and
 // order on the transcript's position pick it: all answers of a form together.
-func (s *Store) said(hit *Hit, nearest string, full bool) (*Said, error) {
+// Unless full, only the beginning of a long text is kept, or else its end.
+func (s *Store) said(hit *Hit, nearest string, full, beginning bool) (*Said, error) {
 	other, speaker := "'reply'", "assistant"
 	if hit.Kind == KindReply {
 		other, speaker = "'message','answer'", "person"
@@ -141,45 +146,40 @@ func (s *Store) said(hit *Hit, nearest string, full bool) (*Said, error) {
 		return nil, err
 	}
 
-	parts := make([]string, len(turns))
+	said.Texts = make([]SaidText, len(turns))
 
 	for i, turn := range turns {
-		asked := ""
+		part := &said.Texts[i]
 
-		text, err := s.assemble(turn, func(id int64, question, _ string) {
-			asked = question
+		part.Text, err = s.assemble(turn, func(id int64, question, _ string) {
+			part.Question = question
 
-			if said.Number == 0 {
-				said.Number = id
+			if part.Number == 0 {
+				part.Number = id
 			}
 		})
 		if err != nil {
 			return nil, err
 		}
 
-		parts[i] = meaning(asked, text)
-	}
-
-	said.whole = strings.Join(parts, "\n")
-	said.Text = said.whole
-
-	if !full {
-		said.keep(true)
+		if !full {
+			part.shorten(beginning)
+		}
 	}
 
 	return said, nil
 }
 
-// keep cuts what is shown to its beginning or its end.
-func (s *Said) keep(beginning bool) {
-	end := forward(s.whole, 0, contextLength)
-	if s.Cut = end < len(s.whole); !s.Cut {
+func (t *SaidText) shorten(beginning bool) {
+	end := forward(t.Text, 0, contextLength)
+	if t.Cut = end < len(t.Text); !t.Cut {
 		return
 	}
 
-	s.Text = s.whole[:end]
-	if !beginning {
-		s.Text = s.whole[backward(s.whole, len(s.whole), contextLength):]
+	if beginning {
+		t.Text = t.Text[:end]
+	} else {
+		t.Text = t.Text[backward(t.Text, len(t.Text), contextLength):]
 	}
 }
 

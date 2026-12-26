@@ -9,9 +9,11 @@ import (
 	"hash"
 	"io"
 	"net/http"
+	"net/url"
 	"os"
 	"path/filepath"
 	"syscall"
+	"time"
 
 	"github.com/hepdevorg/hep-cli/internal/exit"
 	"github.com/hepdevorg/hep-cli/internal/history/embed"
@@ -27,7 +29,14 @@ type Model struct {
 	Shape  embed.Shape
 	// Weights and Vocabulary are its files.
 	Weights, Vocabulary File
+	// Stall is how long a download may send nothing; 0 is stalled.
+	Stall time.Duration
 }
+
+// stalled is how long hep waits for a silent server.
+const stalled = 30 * time.Second
+
+var errStalled = errors.New("the server stopped sending")
 
 // File is a file to download.
 type File struct {
@@ -93,9 +102,17 @@ func (s *Store) Download(ctx context.Context, client *http.Client, model *Model,
 				return err
 			}
 
-			err = download(ctx, client, model.Origin+file.Name, filepath.Join(dir, file.Name), file, func(done int64) {
-				report(before+done, model.Size())
-			})
+			err = download(
+				ctx,
+				client,
+				model.Origin+file.Name,
+				filepath.Join(dir, file.Name),
+				file,
+				model.Stall,
+				func(done int64) {
+					report(before+done, model.Size())
+				},
+			)
 			if err != nil {
 				return err
 			}
@@ -112,8 +129,31 @@ func (s *Store) Download(ctx context.Context, client *http.Client, model *Model,
 }
 
 func download(
-	ctx context.Context, client *http.Client, address, path string, file File, report func(done int64),
+	ctx context.Context, client *http.Client, address, path string, file File, patience time.Duration,
+	report func(done int64),
 ) (err error) {
+	if patience == 0 {
+		patience = stalled
+	}
+
+	ctx, cancel := context.WithCancelCause(ctx)
+	defer cancel(nil)
+
+	silence := time.AfterFunc(patience, func() { cancel(errStalled) })
+	defer silence.Stop()
+
+	defer func() {
+		// The address in Go's error says nothing to a person, and a silent
+		// server shows as a cancellation.
+		if failed, ok := errors.AsType[*url.Error](err); ok {
+			err = failed.Err
+		}
+
+		if err != nil && errors.Is(context.Cause(ctx), errStalled) {
+			err = errStalled
+		}
+	}()
+
 	request, err := http.NewRequestWithContext(ctx, http.MethodGet, address, http.NoBody)
 	if err != nil {
 		return err
@@ -121,13 +161,13 @@ func download(
 
 	response, err := client.Do(request)
 	if err != nil {
-		return fmt.Errorf("download the search model: %w", err)
+		return err
 	}
 
 	defer func() { err = errors.Join(err, response.Body.Close()) }()
 
 	if response.StatusCode != http.StatusOK {
-		return fmt.Errorf("download the search model: %s answered %d", request.URL.Host, response.StatusCode)
+		return fmt.Errorf("%s answered %d", request.URL.Host, response.StatusCode)
 	}
 
 	temporary, err := os.CreateTemp(filepath.Dir(path), "."+file.Name+"-*")
@@ -141,16 +181,18 @@ func download(
 		}
 	}()
 
-	body := &counted{from: io.LimitReader(response.Body, file.Size+1), sum: sha256.New(), report: report}
+	body := &counted{from: io.LimitReader(response.Body, file.Size+1), sum: sha256.New(), report: func(done int64) {
+		silence.Reset(patience)
+		report(done)
+	}}
 
 	_, err = io.Copy(temporary, body)
 	if err = errors.Join(err, temporary.Sync(), temporary.Close()); err != nil {
-		return fmt.Errorf("download the search model: %w", err)
+		return err
 	}
 
 	if body.size != file.Size || hex.EncodeToString(body.sum.Sum(nil)) != file.SHA256 {
-		return exit.New(exit.Failure, "the downloaded search model is not the one hep expects (its size or SHA-256 "+
-			"differs); nothing was kept of it")
+		return errors.New("what came is not the one hep expects (its size or SHA-256 differs)")
 	}
 
 	return os.Rename(temporary.Name(), path)

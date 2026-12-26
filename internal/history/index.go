@@ -26,6 +26,9 @@ type Progress struct {
 	Damaged int `json:"damaged_lines"`
 	// Unread counts sessions with new messages the refresh had no time for.
 	Unread int `json:"unread_sessions"`
+	// Missing is whether omp's sessions could not be read, so that nothing was
+	// added or forgotten.
+	Missing bool `json:"sessions_missing"`
 	// Pending counts messages that only words find, until they have a vector.
 	Pending int `json:"without_vectors"`
 }

@@ -107,6 +107,10 @@ func Create(ctx context.Context, dir string, key []byte, settings map[string]str
 			return err
 		}
 
+		if err := s.Set(unfinished, "1"); err != nil {
+			return err
+		}
+
 		for name, value := range settings {
 			if err := s.Set(name, value); err != nil {
 				return err
@@ -311,6 +315,26 @@ type Project struct {
 	Directory string `json:"directory"`
 	Sessions  int    `json:"sessions"`
 	Messages  int    `json:"messages"`
+}
+
+// unfinished is the setting that stands from Create until the first time all
+// conversations are in, with their vectors.
+const unfinished = "unfinished"
+
+// Finished reports whether the setup came to its end.
+func (s *Store) Finished() (bool, error) {
+	waiting, err := s.Setting(unfinished)
+
+	return waiting == "", err
+}
+
+// Finish records that everything there was to take in is in.
+func (s *Store) Finish() error {
+	if done, err := s.Finished(); err != nil || done {
+		return err
+	}
+
+	return s.run("DELETE FROM setting WHERE name=?", nil, unfinished)
 }
 
 // Pending counts the messages that have no vector yet, or only for some of

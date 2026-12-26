@@ -193,6 +193,7 @@ func (c *chat) status() (s struct {
 	Pending  int              `json:"without_vectors"`
 	Purging  bool             `json:"deletion_pending"`
 	Key      string           `json:"key"`
+	Finished bool             `json:"setup_finished"`
 	Excluded history.Excluded `json:"excluded"`
 },
 ) {
@@ -309,13 +310,13 @@ func TestHistoryIsOffUntilAPersonSaysYes(t *testing.T) {
 	}
 
 	_, stderr, code := c.run("n\n", "setup")
-	if code != 6 || !strings.Contains(stderr, "stays off") {
-		t.Fatalf("setup answered no = %q, %d; want blocked", stderr, code)
+	if code != 0 || !strings.Contains(stderr, "cancelled; hep history stays off") {
+		t.Fatalf("setup answered no = %q, %d; want it cancelled", stderr, code)
 	}
 
 	for _, said := range []string{
 		`profile "default"`, filepath.Join(c.home, transcripts), c.dir(), "from huggingface.co", "model provider",
-		"assistants' final answers", "masked", "hep history off",
+		"final answers", "new ones at each search", "masked", "hep history off",
 	} {
 		if !strings.Contains(stderr, said) {
 			t.Errorf("setup does not say %q:\n%s", said, stderr)
@@ -898,13 +899,21 @@ func TestHistoryKeepsWhatWasNotDeleted(t *testing.T) {
 		t.Fatal(err)
 	}
 
+	if found := c.search("kumquat"); len(found.Hits) != 2 || !found.Refresh.Missing || found.Refresh.Forgotten != 0 {
+		t.Fatalf(
+			"without omp's directory = %+v, %v; want what is there, and that it is missing",
+			found.Refresh,
+			found.entries(),
+		)
+	}
+
 	if _, stderr, code := c.run(
 		"",
 		"search",
 		"kumquat",
-	); code != 6 ||
-		!strings.Contains(stderr, "nothing was changed") {
-		t.Fatalf("search without omp's directory = %q, %d; want blocked", stderr, code)
+	); code != 0 ||
+		!strings.Contains(stderr, "new messages are missing here") {
+		t.Fatalf("search without omp's directory = %q, %d; want it said", stderr, code)
 	}
 
 	if s := c.status(); s.Person != 2 {
@@ -1025,20 +1034,20 @@ func TestHistoryShowAndQuote(t *testing.T) {
 	c.ok(&shown, "show", numbers["a3"], numbers["a2"], numbers["a4"])
 
 	yes, asked, chosen := shown.Passages[0], shown.Passages[1], shown.Passages[2]
-	if yes.ReplyTo == nil || !yes.ReplyTo.Cut ||
-		!strings.HasSuffix(yes.ReplyTo.Text, "Shall I keep the kumquat queue?") ||
+	if yes.ReplyTo == nil || !yes.ReplyTo.Texts[0].Cut ||
+		!strings.HasSuffix(yes.ReplyTo.Texts[0].Text, "Shall I keep the kumquat queue?") ||
 		yes.ReplyTo.Speaker != "assistant" {
 		t.Errorf("a3 replies to %+v; want the end of the assistant's question", yes.ReplyTo)
 	}
 
 	// The decision is the person's answer to what the assistant asked.
-	if asked.Followed == nil || !strings.HasPrefix(asked.Followed.Text, "Yes,  keep it") ||
+	if asked.Followed == nil || !strings.HasPrefix(asked.Followed.Texts[0].Text, "Yes,  keep it") ||
 		asked.Followed.Speaker != "person" ||
 		yes.Followed != nil {
 		t.Errorf("a2 is followed by %+v, a3 by %+v", asked.Followed, yes.Followed)
 	}
 
-	if asked.Parts != 2 || asked.Part == 0 || asked.ReplyTo.Text != "Plan the kumquat queue" ||
+	if asked.Parts != 2 || asked.Part == 0 || asked.ReplyTo.Texts[0].Text != "Plan the kumquat queue" ||
 		len(asked.Text) >= len(long) {
 		t.Errorf("a2 = part %d of %d, in reply to %+v", asked.Part, asked.Parts, asked.ReplyTo)
 	}
