@@ -465,35 +465,57 @@ func TestOverviewTodayFromAnOlderGateway(t *testing.T) {
 func TestOverviewSlowServicesDoNotHoldBackTheOthers(t *testing.T) {
 	t.Parallel()
 
+	// The others have the limit that people do, so that a busy machine is not taken
+	// for a service held back; the slow ones wait for it side by side.
+	const limit = 4 * time.Second
+
+	for section, request := range overviewSections {
+		t.Run(section, func(t *testing.T) {
+			t.Parallel()
+
+			f := newOverviewFixture(t)
+			f.overview()
+
+			f.overviewLimit, f.hangs = limit, map[string]bool{request: true}
+			report := f.overview()
+
+			for name := range overviewSections {
+				if name == section {
+					onlyState(t, name, report[name], "unavailable")
+				} else if report[name]["state"] != "ok" {
+					t.Errorf("a slow %s made %s %v", section, name, report[name])
+				}
+			}
+		})
+	}
+
+	// A slow extra read costs its field only.
+	t.Run("extra reads", func(t *testing.T) {
+		t.Parallel()
+
+		f := newOverviewFixture(t)
+		f.overview()
+
+		f.overviewLimit, f.hangs = limit, map[string]bool{activityRead: true, projectRead: true}
+
+		brain := f.overview("--project", "hep-plugin")["brain"]
+		project := object(brain["project"])
+
+		if brain["state"] != "ok" || brain["entries"] != 128.0 || brain["changed_7d"] != nil ||
+			project["slug"] != "hep-plugin" || project["exists"] != nil {
+			t.Errorf("brain with slow extras = %v", brain)
+		}
+	})
+}
+
+// TestOverviewWithEveryServiceSlow: each section then says so for itself.
+func TestOverviewWithEveryServiceSlow(t *testing.T) {
+	t.Parallel()
+
 	f := newOverviewFixture(t)
 	f.overview()
 
 	f.overviewLimit = 500 * time.Millisecond
-
-	for section, request := range overviewSections {
-		f.hangs = map[string]bool{request: true}
-		report := f.overview()
-
-		for name := range overviewSections {
-			if name == section {
-				onlyState(t, name, report[name], "unavailable")
-			} else if report[name]["state"] != "ok" {
-				t.Errorf("a slow %s made %s %v", section, name, report[name])
-			}
-		}
-	}
-
-	// A slow extra read costs its field only.
-	f.hangs = map[string]bool{activityRead: true, projectRead: true}
-
-	brain := f.overview("--project", "hep-plugin")["brain"]
-	project := object(brain["project"])
-
-	if brain["state"] != "ok" || brain["entries"] != 128.0 || brain["changed_7d"] != nil ||
-		project["slug"] != "hep-plugin" || project["exists"] != nil {
-		t.Errorf("brain with slow extras = %v", brain)
-	}
-
 	f.hangs = map[string]bool{
 		spendingRead: true, approvalsRead: true, healthRead: true, todoRead: true, agentsRead: true,
 		serversRead: true,
