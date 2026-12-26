@@ -79,6 +79,15 @@ func (e *CommandError) Error() string { return e.Err.Error() }
 
 func (e *CommandError) Unwrap() error { return e.Err }
 
+// PluginNotOut reports whether err is a tool's word that the published hepos plugin
+// has no folder for it, as before its first release for that tool. Trying again does
+// not help then.
+func PluginNotOut(err error) bool {
+	failed, ok := errors.AsType[*CommandError](err)
+
+	return ok && strings.Contains(failed.Output, "not found in source")
+}
+
 // Plugin is how one tool installs an environment's hepos plugin.
 type Plugin struct {
 	source config.Source
@@ -104,9 +113,10 @@ type pluginTool struct {
 	leave func(p *Plugin) PluginCommand
 }
 
-// MinPlugin is the oldest hepos plugin this hep works with. It is also the first
-// whose packages tell their release in a file (pluginVersion).
-const MinPlugin = "v0.12.1"
+// MinPlugin is the oldest hepos plugin this hep works with: the first with one for
+// Grok Build. Every package from before 0.12.1, the first to tell its release in a
+// file (pluginVersion), is older.
+const MinPlugin = "v0.13.0"
 
 // pluginState is what a tool's files say.
 type pluginState struct {
@@ -654,7 +664,7 @@ func (state *pluginState) readManifest(path string) error {
 }
 
 // pluginVersion is the release of the plugin whose package is in dir: as its
-// file version tells it, which every package has from minPlugin on, else as told
+// file version tells it, which every package has from 0.12.1 on, else as told
 // elsewhere, where QA's ends in -qa. It is "" for no release.
 func pluginVersion(dir, elsewhere string) string {
 	if content, _, _, err := readFile(filepath.Join(dir, "version")); err == nil {

@@ -23,12 +23,12 @@ const (
 	pluginRepo   = "hepdevorg/hep-plugins"
 	formerRepo   = "hepdevorg/hep-plugin"
 	qaPlugin     = "hep-qa@hepos"
-	fakeVersion  = "0.12.1"
+	fakeVersion  = "0.13.0"
 	fakeManifest = `{"version":"` + fakeVersion + `","repository":"https://github.com/` + pluginRepo + `"}`
 )
 
 // putPackage writes a tool's copy of the plugin: its manifest at rel in dir and,
-// as from 0.12.1 on, its release.
+// as from 0.13.0 on, its release.
 func (f *fixture) putPackage(dir, rel string) {
 	release := cmp.Or(f.pluginVersion, fakeVersion)
 	f.write(filepath.Join(dir, rel), strings.Replace(fakeManifest, fakeVersion, release, 1))

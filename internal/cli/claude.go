@@ -439,8 +439,8 @@ func (r *gatewayRun) removeClaudePackage(ctx context.Context, t *removal, p gate
 		}
 
 		if len(left.Plugins) > 0 {
-			fmt.Fprintf(r.errOut(), "hep: kept the %s marketplace, which %s still use\n", gateway.ClaudeMarketplace,
-				strings.Join(left.Plugins, " and "))
+			fmt.Fprintf(r.errOut(), "hep: kept the %s marketplace, which %s\n", gateway.ClaudeMarketplace,
+				stillUse(left.Plugins))
 
 			return nil
 		}

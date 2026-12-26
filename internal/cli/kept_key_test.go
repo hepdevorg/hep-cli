@@ -12,7 +12,10 @@ import (
 	"github.com/hepdevorg/hep-cli/internal/exit"
 )
 
-const keepsKey = "hep still keeps your workspace key for "
+const (
+	keepsKey      = "hep still keeps your workspace key for "
+	staysSignedIn = "hep itself stays signed in to hepos (QA); `hep logout --env qa` signs it out.\n"
+)
 
 // TestUninstallSaysTheKeyStays: an uninstall keeps the key of the tools, says so
 // before it asks and at the end once no tool uses it, and the command it names
@@ -160,6 +163,8 @@ func TestUninstallAsksNoSilentStore(t *testing.T) {
 		f := newFixture(t)
 		f.keyLimit = 50 * time.Millisecond
 
+		f.login()
+
 		if keyed {
 			f.mustRun(testKey, "install", "--auth", "key", "--key-stdin", "--yes", "--harness", "omp,pi")
 		} else {
@@ -180,6 +185,11 @@ func TestUninstallAsksNoSilentStore(t *testing.T) {
 		stdout, stderr, code := f.run("", "uninstall", "--harness", "omp,pi")
 		before, _, asked := strings.Cut(stderr, "Continue?")
 
+		// Its own files tell hep of its sign-in.
+		if !strings.Contains(before, staysSignedIn) || !strings.Contains(stdout, staysSignedIn) {
+			t.Errorf("keyed=%v: nothing says that hep stays signed in: %q\n%s", keyed, stderr, stdout)
+		}
+
 		if code != 0 || !asked || strings.Count(before, unchecked) != want ||
 			strings.Count(stdout, unchecked) != want ||
 			f.exists(".omp/agent/models.yml") ||
@@ -192,5 +202,75 @@ func TestUninstallAsksNoSilentStore(t *testing.T) {
 		if got := f.silentRing.Load(); got != int64(2*want) {
 			t.Errorf("keyed=%v: the store was asked %d times", keyed, got)
 		}
+	}
+}
+
+// TestUninstallSaysHepStaysSignedIn: a plain uninstall of everything says that hep
+// keeps its own sign-in, and how to end it; not while a tool still has hepos, and
+// not without a sign-in.
+func TestUninstallSaysHepStaysSignedIn(t *testing.T) {
+	t.Parallel()
+
+	f := newFixture(t)
+	f.login()
+	f.mustRun("", "install", "--yes", "--harness", "claude-code,pi")
+
+	if out := f.mustRun("", "uninstall", "--yes", "--harness", "pi"); strings.Contains(out, "stays signed in") {
+		t.Errorf("Claude Code still has hepos:\n%s", out)
+	}
+
+	if out := f.mustRun(
+		"",
+		"uninstall",
+		"--yes",
+		"--json",
+		"--dry-run",
+	); !strings.Contains(
+		out,
+		`"sign_in_kept":"hep logout --env qa"`,
+	) {
+		t.Errorf("--json = %s", out)
+	}
+
+	if out := f.mustRun("", "uninstall", "--yes"); !strings.Contains(out, staysSignedIn) || f.session() == "" {
+		t.Errorf("uninstall:\n%s", out)
+	}
+
+	f.mustRun("", "logout")
+
+	if out := f.mustRun("", "uninstall", "--yes"); strings.Contains(out, "stays signed in") {
+		t.Errorf("signed out:\n%s", out)
+	}
+}
+
+// TestUninstallLogoutOfNobody: where nobody signed in, --logout says so instead of
+// asking for a sign-out; one it knows of gets a command that works without hep's
+// extension, in the omp profile it is in.
+func TestUninstallLogoutOfNobody(t *testing.T) {
+	t.Parallel()
+
+	f := newFixture(t)
+	f.codexVersion = "codex-cli 0.172.0"
+	f.write(".omp/profiles/work/agent/config.yml", "")
+
+	install := []string{"install", "--yes", "--harness", "omp,codex", "--omp-profile", "all"}
+	f.mustRun("", install...)
+
+	out := f.mustRun("", "uninstall", "--yes", "--logout")
+	if strings.Contains(out, "still") || strings.Count(out, "was not signed in") != 3 ||
+		strings.Contains(out, "logout") {
+		t.Errorf("nobody signed in:\n%s", out)
+	}
+
+	f.mustRun("", install...)
+	f.write(
+		f.statusFile("omp", ".omp/profiles/work/agent/extensions/hepos-gateway-hep-qa-infra"),
+		`{"version":1,"signed_in":true}`,
+	)
+
+	out = f.mustRun("", "uninstall", "--yes", "--logout")
+	if !strings.Contains(out, "still signed in; run `omp --profile work auth-broker logout hep-qa-infra`") ||
+		strings.Count(out, "was not signed in") != 2 {
+		t.Errorf("signed in inside one profile:\n%s", out)
 	}
 }

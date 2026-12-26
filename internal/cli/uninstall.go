@@ -165,7 +165,10 @@ type uninstallation struct {
 	// stored what the credential store said of each product's, asked once.
 	keysKept []keptKey
 	stored   map[string]keyState
-	flags    uninstallFlags
+	// signInKept is the command that ends hep's own sign-in, which stays though no
+	// tool has anything of hep's any more; "" for none.
+	signInKept string
+	flags      uninstallFlags
 }
 
 // fileProducts are the products whose files an uninstall restores per tool.
@@ -478,7 +481,7 @@ func (u *uninstallation) confirmRemoval(ctx context.Context, chosen []*removal) 
 		return err
 	}
 
-	for _, line := range u.keptKeyLines(kept) {
+	for _, line := range u.keptLines(kept) {
 		fmt.Fprintln(w, line)
 	}
 
@@ -675,6 +678,17 @@ func (u *uninstallation) settleSkills(chosen []*removal) error {
 	return nil
 }
 
+// errKeyInUse refuses --logout while targets, which stay, use a key it deletes.
+func errKeyInUse(targets []string) error {
+	them := "them"
+	if len(targets) == 1 {
+		them = "it"
+	}
+
+	return exit.New(exit.Usage, "--logout deletes the workspace key that "+stillUse(harnessNames(targets))+
+		"; uninstall "+them+" too, or leave out --logout")
+}
+
 // refuseLogout refuses --logout while tools that stay use a key it deletes.
 func (u *uninstallation) refuseLogout() error {
 	for _, product := range []string{gateway.ProductGateway, hepm.id} {
@@ -697,8 +711,7 @@ func (u *uninstallation) refuseLogout() error {
 	}
 
 	if len(remaining) > 0 {
-		return exit.New(exit.Usage, "--logout deletes the key "+strings.Join(harnessNames(remaining), ", ")+
-			" still use; uninstall them too, or leave out --logout")
+		return errKeyInUse(remaining)
 	}
 
 	return nil
@@ -883,7 +896,13 @@ func (u *uninstallation) keysLeft(going []*removal) ([]keptKey, error) {
 		}
 	}
 
+	u.signInKept = ""
+
 	if !left {
+		if u.service.KeepsSignIn(u.profile) {
+			u.signInKept = "hep logout --env " + u.profile.Name
+		}
+
 		for i := range kept {
 			if kept[i].Product != hepm.id {
 				kept[i].RemoveWith = "hep uninstall --logout --env " + u.profile.Name
@@ -896,6 +915,19 @@ func (u *uninstallation) keysLeft(going []*removal) ([]keptKey, error) {
 
 // keyProducts are the products whose keys tools use.
 var keyProducts = []string{gateway.ProductGateway, hepm.id, gateway.ProductRegistry}
+
+// keptLines say what of hep's own stays: the keys, and its sign-in.
+func (u *uninstallation) keptLines(kept []keptKey) []string {
+	lines := u.keptKeyLines(kept)
+	if u.signInKept != "" {
+		lines = append(
+			lines,
+			"hep itself stays signed in to "+heposName(u.profile)+"; `"+u.signInKept+"` signs it out.",
+		)
+	}
+
+	return lines
+}
 
 // keptKeyLines say which keys stay, a line per command that deletes them.
 func (u *uninstallation) keptKeyLines(kept []keptKey) []string {
@@ -963,8 +995,7 @@ func (r *gatewayRun) refuseLogoutWhileInstalled(product string, names []string) 
 	}
 
 	if len(remaining) > 0 {
-		return exit.New(exit.Usage, "--logout deletes the key "+strings.Join(remaining, ", ")+
-			" still use; uninstall them too, or leave out --logout")
+		return errKeyInUse(remaining)
 	}
 
 	return nil
@@ -978,6 +1009,8 @@ type uninstallReport struct {
 	Logout *logoutReport `json:"logout,omitempty"`
 	// KeysKept are the stored keys that no tool uses any more.
 	KeysKept []keptKey `json:"keys_kept,omitempty"`
+	// SignInKept is the command that ends hep's own sign-in, which stays.
+	SignInKept string `json:"sign_in_kept,omitempty"`
 	// Registry is what went of the skills and agents from hepos Registry.
 	Registry *registryUninstallReport `json:"registry,omitempty"`
 }
@@ -991,7 +1024,7 @@ func (u *uninstallation) report(chosen []*removal) uninstallReport {
 			Env: u.profile.Name, Provider: u.profile.Provider, DryRun: u.flags.dryRun,
 			Harnesses: make([]harnessReport, 0, len(chosen)),
 		},
-		Logout: u.logout, KeysKept: u.keysKept,
+		Logout: u.logout, KeysKept: u.keysKept, SignInKept: u.signInKept,
 	}
 
 	if u.registry != nil {
@@ -1083,7 +1116,7 @@ func (u *uninstallation) print(chosen []*removal, shared []error) error {
 		u.printLogout(u.logout)
 	}
 
-	for _, line := range u.keptKeyLines(u.keysKept) {
+	for _, line := range u.keptLines(u.keysKept) {
 		fmt.Fprintln(w, line)
 	}
 
@@ -1165,7 +1198,7 @@ func (u *uninstallation) printDryRun(chosen []*removal) error {
 		fmt.Fprintln(u.out(), "Nothing to change.")
 	}
 
-	for _, line := range u.keptKeyLines(u.keysKept) {
+	for _, line := range u.keptLines(u.keysKept) {
 		fmt.Fprintln(u.out(), line)
 	}
 

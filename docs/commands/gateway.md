@@ -65,8 +65,9 @@ issuer and removes it with `pi auth logout <provider>` (a revoke the issuer does
 keeps Pi installed, to retry); removes every stored OpenCode account of the integration with
 `opencode auth logout` while the plugin is still installed (the plugin ends each sign-in at hepos
 too, unless hepos cannot be reached then; end it in the account console if so); and names what is left:
-`/logout hep-qa-infra` inside omp (`omp --profile <name>` for a named profile), and Codex's own store,
-which Codex has no command to clear.
+a sign-in inside omp, with `omp auth-broker logout hep-qa-infra` (`omp --profile <name> auth-broker …` for a named
+profile), which works after hep's extension is gone, as omp's own `/logout` does not; and one Codex may keep in
+`$CODEX_HOME/secrets`, which Codex has no command to clear. Where hep knows of no sign-in it says so.
 Re-installing in the other `--auth` mode removes the first mode's values.
 
 ### Refresh the models

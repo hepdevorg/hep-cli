@@ -461,6 +461,15 @@ func andList(names []string) string {
 	return strings.Join(names[:last], ", ") + " and " + names[last]
 }
 
+// stillUse is names with the verb that fits them.
+func stillUse(names []string) string {
+	if len(names) == 1 {
+		return names[0] + " still uses"
+	}
+
+	return andList(names) + " still use"
+}
+
 // atLeast is count, with a + when there may be more.
 func atLeast(count int, more *bool) string {
 	text := strconv.Itoa(count)

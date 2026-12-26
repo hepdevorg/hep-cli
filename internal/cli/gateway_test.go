@@ -1784,7 +1784,7 @@ func TestGatewayOpenCodeKeyFollowsKey(t *testing.T) {
 	}
 
 	_, stderr, code := f.run("", "uninstall", "--yes", "--logout", "--harness", "omp")
-	if code != int(exit.Usage) || !strings.Contains(stderr, "opencode") || !f.keyStored() ||
+	if code != int(exit.Usage) || !strings.Contains(stderr, "OpenCode still uses") || !f.keyStored() ||
 		!f.exists(".omp/agent/models.yml") {
 		t.Fatalf("uninstall --logout of a subset = %d, %q", code, stderr)
 	}

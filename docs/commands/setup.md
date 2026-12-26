@@ -146,7 +146,8 @@ own command to remove it (`plugin.remove_with` in `--json`).
 
 A stored workspace key stays, so that a later `hep install --auth key` needs none. When no tool uses it any more, hep says so
 before it asks and at the end (`keys_kept` in `--json`), with the command that deletes it: `hep uninstall --logout`, or
-`hep key remove gateway` (`registry` for the key you gave `hep skills`) while other tools keep hepos.
+`hep key remove gateway` (`registry` for the key you gave `hep skills`) while other tools keep hepos. Once no tool has hepos any
+more, hep says in the same place that it stays signed in itself, and that `hep logout` ends that (`sign_in_kept`).
 
 `--logout` also deletes the stored keys (refused while a tool that stays uses one), signs hep out once no remaining
 tool uses its sign-in, and signs the tools out where they have a command for it

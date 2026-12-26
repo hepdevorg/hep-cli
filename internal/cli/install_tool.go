@@ -785,6 +785,8 @@ func (s *setup) setUpPlugin(ctx context.Context, t *tool) error {
 		if t.gotPlugin() {
 			t.changed, t.pluginChanged = true, true
 			what = "the hepos plugin is there, but its installation failed"
+		} else if gateway.PluginNotOut(err) {
+			return exit.New(exit.Blocked, "hepos's plugin for "+t.Name+" is not out yet")
 		}
 
 		return exit.With(exit.CodeOf(err), fmt.Errorf("%s: %w; run `%s` again", what, err,

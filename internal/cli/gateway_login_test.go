@@ -689,6 +689,10 @@ func TestGatewayUninstallLogoutLogin(t *testing.T) {
 		t.Fatalf("Pi was not signed out: %q", *f.ran)
 	}
 
+	// omp's extension reports its sign-in; of Codex's hep sees only the file.
+	f.write(f.statusFile("omp", ".omp/agent/extensions/hepos-gateway-hep-qa-infra"), `{"version":1,"signed_in":true}`)
+	f.write(".codex/secrets/gateway_oauth.age", "encrypted")
+
 	token := f.issuer.refreshToken()
 	f.openCodeAuth = `[{"id":"hep-qa-infra","connections":[{"type":"credential","id":"cred_1","label":"hepos Gateway (QA)"}]}]`
 	stdout = f.mustRun("", "uninstall", "--yes", "--logout")
@@ -702,7 +706,10 @@ func TestGatewayUninstallLogoutLogin(t *testing.T) {
 		t.Fatalf("OpenCode was not signed out: %q", *f.ran)
 	}
 
-	for _, fragment := range []string{"/logout hep-qa-infra", "OpenCode     local sign-in removed", "Codex", "stays valid"} {
+	for _, fragment := range []string{
+		"omp          still signed in; run `omp auth-broker logout hep-qa-infra`", "OpenCode     local sign-in removed",
+		"Codex        may still be signed in", "stays valid",
+	} {
 		if !strings.Contains(stdout, fragment) {
 			t.Fatalf("uninstall --logout does not name %q:\n%s", fragment, stdout)
 		}

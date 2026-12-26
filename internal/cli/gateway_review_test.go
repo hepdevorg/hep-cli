@@ -81,6 +81,11 @@ func TestGatewayUninstallLogoutIssuerDown(t *testing.T) {
 		t.Fatalf("uninstall --logout with the issuer down = %d, %q, %q", code, stdout, stderr)
 	}
 
+	if said := stdout + stderr; strings.Count(said, "did not confirm hep's sign-out") != 1 ||
+		strings.Contains(said, "issuer") {
+		t.Errorf("an unconfirmed sign-out is told as\n%s%s", stdout, stderr)
+	}
+
 	if f.storedKey() != "" || f.session() == "" || !f.ranMatching("auth logout hep-qa-infra") ||
 		f.exists(".pi/agent/extensions") || f.exists(".omp/agent/models.yml") {
 		t.Fatalf("cleanup stopped at the revoke failure: key %v, session %v, ran %q", f.storedKey() != "",
