@@ -180,6 +180,16 @@ func TestSecretsByWhatTheyAnswer(t *testing.T) {
 	}
 }
 
+// A sign-in link carries its secrets in parameters with names of their own.
+func TestConversationMasksLinkParameters(t *testing.T) {
+	t.Parallel()
+
+	got := redact.Conversation("open https://app.example.test/cb?state=quat7&next=/home&sig=um3#session=kum9 now")
+	if want := "open https://app.example.test/cb?state=<redacted>&next=/home&sig=<redacted>#session=<redacted> now"; got != want {
+		t.Errorf("Conversation = %q; want %q", got, want)
+	}
+}
+
 // A message that is nothing but a code is masked whole.
 func TestCodesOnTheirOwn(t *testing.T) {
 	t.Parallel()
