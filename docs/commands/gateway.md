@@ -50,7 +50,7 @@ file:
   both QA and production installed, the setting belongs to the one that wrote it: after uninstalling
   that one, install the other again if `hep status` asks for it.
 - Without an OS credential store, Codex 0.167 and later keep their sign-in in
-  `$CODEX_HOME/secrets/gateway_oauth.json` (mode 0600), which the first install says on stderr and `hep status` always; hep
+  `$CODEX_HOME/secrets/gateway_oauth.json` (mode 0600), which the install that starts it says on stderr and `hep status` always; hep
   refuses Codex 0.166 there (upgrade it, or use `--auth key`).
 - Claude Code and [Copilot CLI](setup.md#github-copilot-cli) get the same settings as in key mode; their
   helper `hep gateway token` prints a short-lived access token from hep's sign-in, refreshed when 11
@@ -101,7 +101,7 @@ otherwise it names the path. That hep must be one no other user can replace: `he
 `go run` build, one under `TMPDIR` (default `/tmp`), or one where the file or any directory
 above it is writable by others or owned by someone other than you or root. Where one is
 group-writable instead (Homebrew's `/usr/local/bin` on Intel macOS), it installs and warns, unless
-the group is your own and provably holds nobody else (usual on Linux),
+the group is your own and holds nobody else according to the local account files (usual on Linux),
 naming the path and the group. Install hep in a directory only you can write, such as
 `~/.local/bin`. After moving hep, re-run `hep install` so the configs name the new
 path. A Homebrew upgrade needs no re-run, unless the configs still name a `Cellar` path: hep

@@ -418,7 +418,7 @@ func CheckChain(path string) (groupWritable []string, reason string) {
 			return nil, path + " is writable by others"
 		}
 
-		if info.Mode().Perm()&0o020 != 0 && !ownGroup(stat.Gid) {
+		if info.Mode().Perm()&0o020 != 0 && !groupIsYou(path, stat.Gid) {
 			groupWritable = append(groupWritable, path+" is writable by group "+groupName(stat.Gid))
 		}
 

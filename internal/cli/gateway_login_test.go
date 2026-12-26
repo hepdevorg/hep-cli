@@ -244,6 +244,13 @@ func TestGatewayCodexFileStore(t *testing.T) {
 
 	f := newFixture(t)
 	f.codexVersion = "codex-cli 0.172.0"
+
+	// The credential store goes away after a first install.
+	if _, stderr, code := f.run("", "install", "--yes", "--harness", "codex"); code != 0 ||
+		strings.Contains(stderr, "credential store") {
+		t.Fatalf("install with a store = %d, %q", code, stderr)
+	}
+
 	f.keyringDown = true
 
 	_, stderr, code := f.run("", "install", "--yes", "--harness", "codex")

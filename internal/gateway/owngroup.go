@@ -1,103 +1,169 @@
 package gateway
 
 import (
+	"errors"
+	"io/fs"
 	"os"
 	"os/user"
 	"path/filepath"
 	"slices"
 	"strconv"
 	"strings"
+
+	"golang.org/x/sys/unix"
 )
 
-// AccountFiles is where the system keeps passwd, group and nsswitch.conf.
-// Tests replace it before they run.
-var AccountFiles = "/etc"
+// AccountRoot is the root of the file system that hep reads the system's
+// account files in. Tests replace it before they run.
+var AccountRoot = "/"
+
+// groupIsYou reports whether only you can use the group write permission of
+// path, whose group is gid: it is your own group, and no access control list
+// gives anybody else what the permission allows.
+func groupIsYou(path string, gid uint32) bool {
+	return ownGroup(AccountRoot, gid) && noACL(path)
+}
+
+// noACL reports whether path has no POSIX access control list. With one, the
+// group permission is the most any named person or group gets.
+func noACL(path string) bool {
+	_, err := unix.Lgetxattr(path, "system.posix_acl_access", nil)
+
+	return errors.Is(err, unix.ENODATA) || errors.Is(err, unix.ENOTSUP)
+}
 
 // ownGroup reports whether gid is the group of your own that Linux systems
 // make for each person: your primary group, named like you, with nobody else
-// in it. Writable by that group is writable by you. When the accounts come
-// from elsewhere than the local files (a directory service, macOS), nobody
-// can tell who else is in it, and it reports false.
-func ownGroup(gid uint32) bool { return ownGroupIn(AccountFiles, gid) }
-
-// ownGroupIn is ownGroup with the account files in dir.
-func ownGroupIn(dir string, gid uint32) bool {
-	id := strconv.FormatUint(uint64(gid), 10)
-
+// in it according to the account files below root. Writable by that group is
+// writable by you. When accounts can come from elsewhere (a directory
+// service, macOS) or a file does not tell, it reports false. It cannot see a
+// group password in gshadow, which only root reads, nor who has the same
+// number outside a container or on a network drive.
+func ownGroup(root string, gid uint32) bool {
 	you, err := user.LookupId(strconv.Itoa(os.Getuid()))
-	if err != nil || you.Gid != id || !localAccounts(dir) {
+	if err != nil || !localAccounts(root) {
 		return false
 	}
 
+	uid, uidErr := accountID(you.Uid)
+	primary, gidErr := accountID(you.Gid)
+
+	if uidErr != nil || gidErr != nil || primary != uint64(gid) {
+		return false
+	}
+
+	return groupHasOnly(root, primary, you.Username) && accountHasOnly(root, primary, uid)
+}
+
+// groupHasOnly reports whether the group file has gid once, named name, that
+// nobody can join with a password, and with no other member.
+func groupHasOnly(root string, gid uint64, name string) bool {
 	found := false
 
-	for _, group := range accountLines(dir, "group", 4) {
-		if group[2] != id {
+	for _, group := range accountLines(root, "group", 4) {
+		id, err := accountID(group[2])
+		if err != nil {
+			return false
+		}
+
+		if id != gid {
 			continue
 		}
 
 		members := strings.FieldsFunc(group[3], func(r rune) bool { return r == ',' })
-		if found || group[0] != you.Username ||
-			slices.ContainsFunc(members, func(name string) bool { return name != you.Username }) {
+		if found || group[0] != name || !slices.Contains([]string{"", "x", "!", "*"}, group[1]) ||
+			slices.ContainsFunc(members, func(member string) bool { return member != name }) {
 			return false
 		}
 
 		found = true
 	}
 
-	if !found {
-		return false
-	}
+	return found
+}
 
-	// Your own account has to be there, or the file does not tell.
-	listed := false
+// accountHasOnly reports whether the passwd file has uid, and no other
+// account whose primary group is gid.
+func accountHasOnly(root string, gid, uid uint64) bool {
+	found := false
 
-	for _, account := range accountLines(dir, "passwd", 7) {
+	for _, account := range accountLines(root, "passwd", 7) {
+		id, idErr := accountID(account[2])
+		primary, gidErr := accountID(account[3])
+
 		switch {
-		case account[2] == you.Uid:
-			listed = true
-		case account[3] == id:
+		case idErr != nil || gidErr != nil:
+			return false
+		case id == uid:
+			found = true
+		case primary == gid:
 			return false
 		}
 	}
 
-	return listed
+	return found
 }
 
-// localAccounts reports whether nsswitch.conf takes accounts and groups only
-// from the local files, and from systemd, which adds none to a person's group.
-func localAccounts(dir string) bool {
-	body, err := os.ReadFile(filepath.Join(dir, "nsswitch.conf")) //nolint:gosec // G304: a system file.
+// accountID is a user or group number as the C library reads it: "01000" is 1000.
+func accountID(text string) (uint64, error) { return strconv.ParseUint(text, 10, 32) }
+
+// localAccounts reports whether nsswitch.conf takes accounts, groups and
+// their members only from the local files, or from systemd while it has none
+// of its own.
+func localAccounts(root string) bool {
+	body, err := os.ReadFile(filepath.Join(root, "etc/nsswitch.conf")) //nolint:gosec // G304: a system file.
 	if err != nil {
 		return false
 	}
 
-	databases := map[string]bool{"passwd": false, "group": false}
+	files := map[string]bool{}
 
 	for line := range strings.Lines(string(body)) {
 		line, _, _ = strings.Cut(line, "#")
 
-		name, services, ok := strings.Cut(line, ":")
-		if _, wanted := databases[strings.TrimSpace(name)]; !ok || !wanted {
+		name, services, _ := strings.Cut(line, ":")
+		if name = strings.TrimSpace(name); name != "passwd" && name != "group" && name != "initgroups" {
 			continue
 		}
 
 		for _, service := range strings.Fields(services) {
-			if service != "files" && service != "systemd" {
+			switch {
+			case service == "files":
+				files[name] = true
+			case service == "systemd" && noSystemdAccounts(root):
+			default:
 				return false
 			}
 		}
-
-		databases[strings.TrimSpace(name)] = strings.Contains(services, "files")
 	}
 
-	return databases["passwd"] && databases["group"]
+	return files["passwd"] && files["group"]
+}
+
+// noSystemdAccounts reports whether systemd has no account or membership of
+// its own, which neither passwd nor group shows.
+func noSystemdAccounts(root string) bool {
+	for _, dir := range []string{
+		"etc/userdb", "run/userdb", "run/host/userdb", "usr/local/lib/userdb", "usr/lib/userdb", "var/lib/systemd/home",
+	} {
+		records, err := os.ReadDir(filepath.Join(root, dir))
+		if err != nil && !errors.Is(err, fs.ErrNotExist) {
+			return false
+		}
+
+		// The socket of a service is not a record.
+		if slices.ContainsFunc(records, func(record fs.DirEntry) bool { return record.Type()&fs.ModeSocket == 0 }) {
+			return false
+		}
+	}
+
+	return true
 }
 
 // accountLines are the entries of an account file with fields fields; one
 // with another number makes the file unreadable, which leaves none.
-func accountLines(dir, name string, fields int) [][]string {
-	body, err := os.ReadFile(filepath.Join(dir, name)) //nolint:gosec // G304: a system file.
+func accountLines(root, name string, fields int) [][]string {
+	body, err := os.ReadFile(filepath.Join(root, "etc", name)) //nolint:gosec // G304: a system file.
 	if err != nil {
 		return nil
 	}
