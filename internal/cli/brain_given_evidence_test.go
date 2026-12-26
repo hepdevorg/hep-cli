@@ -441,6 +441,18 @@ func TestBrainRefusalWordsNeverRepeatWhatWasSent(t *testing.T) {
 		t.Errorf("an escaped value = %s", stderr)
 	}
 
+	// A value Brain shortened is still a value (security review of #246).
+	shortened := strings.Replace(evidenceCapture, `"document":"private draft\n"`,
+		`"document":"---\ntitle: *correcthorsebatterystaple\n---\nprivate draft\n"`, 1)
+
+	for _, detail := range []string{"unknown anchor 'correcthorse...' referenced", "unknown anchor “corr…aple”"} {
+		env = answer(http.StatusUnprocessableEntity, `{"code":"invalid_item","detail":"`+detail+`"}`)
+		if _, stderr := brainExecute(t, env, shortened, exit.Usage, "capture", "--stdin"); strings.Contains(stderr,
+			"corr") {
+			t.Errorf("a shortened value = %s", stderr)
+		}
+	}
+
 	env = answer(http.StatusUnprocessableEntity, `{"code":"invalid_evidence","detail":"Run `+"`hep brain show x`"+
 		`.","problems":[{"field":"evidence[0].ref","message":"use the full 40-character commit hash"}]}`)
 
