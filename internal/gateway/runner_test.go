@@ -5,6 +5,7 @@ import (
 	"context"
 	"io"
 	"os"
+	"os/exec"
 	"path/filepath"
 	"strings"
 	"syscall"
@@ -19,13 +20,20 @@ import (
 // far below what they take when it does not.
 const runnerLimit = 20 * time.Second
 
+// writeProgram has a child process write the program: while the tests' own
+// process had it open, a child another test starts would hold it too, and
+// running it would fail with "text file busy".
 func writeProgram(t *testing.T, home, name, script string) string {
 	t.Helper()
-	writeHome(t, home, name, "#!/bin/sh\n"+script)
 
 	path := filepath.Join(home, name)
-	if err := os.Chmod(path, 0o700); err != nil { //nolint:gosec // G302: the test runs it.
-		t.Fatal(err)
+
+	//nolint:gosec // G204: a fixed command; the path is an argument.
+	command := exec.CommandContext(t.Context(), "/bin/sh", "-c", `/bin/cat > "$1" && /bin/chmod 700 "$1"`, "sh", path)
+	command.Stdin = strings.NewReader("#!/bin/sh\n" + script)
+
+	if out, err := command.CombinedOutput(); err != nil {
+		t.Fatalf("write %s: %v, %s", path, err, out)
 	}
 
 	return path
@@ -95,7 +103,7 @@ wait
 	plugin := pluginFor(t, source, home, "prod", "kiro")
 
 	go func() {
-		if err := plugin.Install(func(c gateway.PluginCommand) error {
+		if err := plugin.Install(ctx, func(c gateway.PluginCommand) error {
 			_, err := run(ctx, git, c.Args[1:]...)
 
 			return err

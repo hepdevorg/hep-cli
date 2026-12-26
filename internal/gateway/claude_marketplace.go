@@ -4,6 +4,7 @@ import (
 	"bytes"
 	"errors"
 	"fmt"
+	"maps"
 	"os"
 	"path/filepath"
 	"reflect"
@@ -83,6 +84,103 @@ func knownMarketplace(settings string) (map[string]any, error) {
 	return source, nil
 }
 
+// claudeMarketplaces are the hepos marketplace's sources in the settings content
+// of the file at settings, and where Claude Code added it from.
+func claudeMarketplaces(settings string, content []byte) (declared, known map[string]any, err error) {
+	if declared, _, err = marketplaceIn(content, claudeMarketplacePath...); err != nil {
+		return nil, nil, fmt.Errorf("%s: %w", settings, err)
+	}
+
+	known, err = knownMarketplace(settings)
+
+	return declared, known, err
+}
+
+// ownClaudeMarketplace reports whether a marketplace with these sources (nil for
+// none) is the person's own (ClaudeRegistration.Own). One from the former
+// repository is not: hep moves it.
+func ownClaudeMarketplace(declared, known map[string]any) bool {
+	if formerMarketplace(declared) || formerMarketplace(known) {
+		return false
+	}
+
+	return slices.ContainsFunc([]map[string]any{declared, known}, func(source map[string]any) bool {
+		return source != nil && (!currentRepo(source) || marketplacePin(source) != "")
+	})
+}
+
+// marketplacePin is the tag or commit source is kept at; "" for none.
+func marketplacePin(source map[string]any) string {
+	if ref, ok := source["ref"].(string); ok && pinned(ref) {
+		return ref
+	}
+
+	return ""
+}
+
+// releaseClaudePlugin is install without the plugin's settings where the
+// marketplace is the person's own by now: what they changed stays, and so does
+// the enabled plugin. An entry still as hep wrote it goes, or is again the one
+// Claude Code added it from: with any other, it does not load the plugin.
+func releaseClaudePlugin(install *Install) (*Install, error) {
+	if install == nil || install.Harness != "claude-code" || install.Product != ProductGateway {
+		return install, nil
+	}
+
+	released := *install
+	released.Files = maps.Clone(install.Files)
+
+	for path, record := range install.Files {
+		if !slices.ContainsFunc(record.Values, claudePluginValue) {
+			continue
+		}
+
+		content, _, _, err := readFile(path)
+		if err != nil {
+			return nil, err
+		}
+
+		declared, known, err := claudeMarketplaces(path, content)
+		if err != nil {
+			return nil, err
+		}
+
+		if !ownClaudeMarketplace(declared, known) {
+			continue
+		}
+
+		file := *record
+		file.Values = nil
+
+		for _, value := range record.Values {
+			if claudePluginValue(value) {
+				current, present, err := getValue(value, content)
+				if err != nil {
+					return nil, layoutError(path, err)
+				}
+
+				if !slices.Equal(value.Path, claudeMarketplacePath) || !present || digest(current) != value.Hash {
+					continue
+				}
+
+				if value.Previous != nil {
+					var entry any
+					if err = sonic.ConfigStd.Unmarshal([]byte(*value.Previous), &entry); err != nil ||
+						!reflect.DeepEqual(marketplaceSource(entry), known) {
+						value.Previous = nil
+					}
+				}
+			}
+
+			file.Values = append(file.Values, value)
+		}
+
+		released.Files[path] = &file
+	}
+
+	return &released, nil
+}
+
 // marketplaceIn is the source of the marketplace's entry at path in content,
 // and whether the entry sets autoUpdate.
 func marketplaceIn(content []byte, path ...string) (source map[string]any, auto bool, err error) {
@@ -116,19 +214,26 @@ func movedMarketplace(settings string, value ValueRecord, content []byte) bool {
 		return false
 	}
 
-	wrote, err := sonic.ConfigStd.Marshal(claudeMarketplaceValue(
-		map[string]any{"source": "github", "repo": ClaudeMarketplaceRepo}))
-	if err != nil {
-		return false
-	}
-
-	if wrote, err = canonical(value, wrote); err != nil || digest(wrote) == value.Hash {
-		return false
-	}
-
 	known, err := knownMarketplace(settings)
 	if err != nil || (!currentRepo(known) && !formerMarketplace(known)) {
 		return false
+	}
+
+	// What hep writes, for the marketplace Claude Code adds and for the one it has.
+	var wrote []byte
+
+	for _, source := range []map[string]any{known, {"source": "github", "repo": ClaudeMarketplaceRepo}} {
+		if !currentRepo(source) {
+			continue
+		}
+
+		if wrote, err = sonic.ConfigStd.Marshal(claudeMarketplaceValue(source)); err != nil {
+			return false
+		}
+
+		if wrote, err = canonical(value, wrote); err != nil || digest(wrote) == value.Hash {
+			return false
+		}
 	}
 
 	current, found, err := getValue(value, content)

@@ -117,8 +117,13 @@ type fixture struct {
 	// onCodexCheck, when set, runs as each of those two requests arrives.
 	codexChecks time.Duration
 	// pluginLimit replaces how long a tool's plugin command may take.
-	pluginLimit  time.Duration
-	onCodexCheck func(r *http.Request)
+	pluginLimit time.Duration
+	// plugins are the hepos plugin's releases, pluginVersion the one the tools
+	// install ("": fakeVersion), and stuck a tool whose updates do nothing.
+	plugins       *fakeReleases
+	pluginVersion string
+	stuck         string
+	onCodexCheck  func(r *http.Request)
 	// ran records the harness commands hep ran (beyond version checks), and
 	// onHarness, when set, acts out each one as the harness would.
 	ran       *[]string
@@ -487,6 +492,12 @@ func (f *fixture) run(stdin string, args ...string) (stdout, stderr string, code
 		env.Chat = &cli.ChatHooks{APIURL: f.chatURL, HTTP: f.gateway.Client()}
 	}
 
+	if f.plugins == nil {
+		f.plugins = newFakeReleases("v" + fakeVersion)
+	}
+
+	env.Version = &cli.VersionHooks{Plugins: f.plugins}
+
 	ctx := context.Background()
 	if f.ctx != nil {
 		ctx = f.ctx
@@ -633,6 +644,12 @@ func (f *fixture) snapshot() map[string]string {
 			case f.path(".config/hep/gateway"), f.path(".local/state/hep/session/gateway"):
 				return nil
 			}
+		}
+
+		// What hep last looked up, and OpenCode's cache.
+		if rel := strings.TrimPrefix(path, f.home+"/"); rel == ".local/state/hep/plugin-release-check.json" ||
+			strings.HasPrefix(rel, ".cache/opencode/") {
+			return nil
 		}
 
 		body, err := os.ReadFile(path) //nolint:gosec // G122: a test fixture tree.

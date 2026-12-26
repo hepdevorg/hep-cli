@@ -917,13 +917,17 @@ func codexSignIn(in PlanInput, provider map[string]any) error {
 				" or later, or install Codex with --auth key")
 		}
 
-		oauth["credentials_store"] = "file"
+		oauth["credentials_store"] = codexInFile
 	}
 
 	provider["gateway_oauth"] = oauth
 
 	return nil
 }
+
+// codexInFile is the credentials_store that keeps Codex's sign-in in
+// $CODEX_HOME/secrets/gateway_oauth.json.
+const codexInFile = "file"
 
 // codexFileStore is the first Codex with gateway_oauth.credentials_store.
 var codexFileStore = Version{0, 167, 0}

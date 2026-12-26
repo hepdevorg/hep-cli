@@ -455,6 +455,9 @@ type CodexState struct {
 	Models []CodexModel
 	// Device is whether Codex can sign in with a link and a code.
 	Device bool
+	// FileStore is whether Codex keeps its sign-in in a file of its own instead
+	// of the OS credential store.
+	FileStore bool
 }
 
 // InspectCodex reads the Codex configuration of install, changing nothing.
@@ -471,9 +474,12 @@ func InspectCodex(install *Install, profile Profile) (CodexState, error) {
 	if err == nil && found {
 		var oauth struct {
 			Device string `json:"device_authorization_url"`
+			Store  string `json:"credentials_store"`
 		}
 
-		state.Device = sonic.Unmarshal(raw, &oauth) == nil && oauth.Device != ""
+		if sonic.Unmarshal(raw, &oauth) == nil {
+			state.Device, state.FileStore = oauth.Device != "", oauth.Store == codexInFile
+		}
 	}
 
 	files, err := codexConfigs(home, profile.Provider)

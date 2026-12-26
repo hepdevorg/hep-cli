@@ -118,6 +118,10 @@ func (u *uninstallation) keeping(t *removal) string {
 		) + "`"
 	}
 
+	if pin := t.plugin.Status().Pin; pin != "" {
+		return "the hepos plugin stays, as you keep it at " + shorten(pin) + "; remove it in " + t.Name
+	}
+
 	return "the hepos plugin stays, as it is from a source of your own; remove it in " + t.Name
 }
 

@@ -11,6 +11,7 @@ import (
 	"time"
 
 	"github.com/charmbracelet/x/ansi"
+	"golang.org/x/mod/semver"
 
 	"github.com/hepdevorg/hep-cli/internal/exit"
 	"github.com/hepdevorg/hep-cli/internal/gateway"
@@ -92,6 +93,10 @@ type setup struct {
 	models    []gateway.Model
 	catalog   gateway.CodexCatalog
 	flags     installFlags
+	// newest and checked are what lookUpPlugin found.
+	newest    string
+	checked   bool
+	lookedUp  bool
 	keyStored bool
 	device    bool
 	noKeyring bool
@@ -116,7 +121,7 @@ func (r *gatewayRun) record(product, target string) (*gateway.Install, error) {
 }
 
 // tool reads what d has from hepos.
-func (s *setup) tool(d gateway.Detected) (*tool, error) {
+func (s *setup) tool(ctx context.Context, d gateway.Detected) (*tool, error) {
 	t := &tool{Detected: d}
 
 	var err error
@@ -143,6 +148,12 @@ func (s *setup) tool(d gateway.Detected) (*tool, error) {
 
 	t.plugin, t.had = plugin, plugin.Status()
 
+	if t.had.Known && !t.had.Own && !t.had.Leave {
+		s.lookUpPlugin(ctx)
+		plugin.Want(s.newest, s.checked)
+		t.had = plugin.Status()
+	}
+
 	if t.had.Known {
 		if t.edits, err = plugin.InstallChanges(); err != nil {
 			return nil, err
@@ -165,6 +176,34 @@ func (s *setup) tool(d gateway.Detected) (*tool, error) {
 	}
 
 	return t, err
+}
+
+// lookUpPlugin looks up the hepos plugin's newest release, once a run, and says
+// when hep has to go without it or without one that it needs.
+func (s *setup) lookUpPlugin(ctx context.Context) {
+	if s.lookedUp {
+		return
+	}
+
+	s.lookedUp = true
+	s.newest, s.checked = latestPlugin(ctx, s.env)
+	needs := strings.TrimPrefix(gateway.MinPlugin, "v")
+
+	switch {
+	case ctx.Err() != nil:
+	case !s.checked && s.newest != "":
+		fmt.Fprintf(s.errOut(), "hep: could not look up the newest hepos plugin; the newest hep knows of is %s\n",
+			strings.TrimPrefix(s.newest, "v"))
+	case !s.checked:
+		fmt.Fprintf(s.errOut(), "hep: could not look up the newest hepos plugin; this hep needs %s or later\n", needs)
+	case semver.Compare(s.newest, gateway.MinPlugin) < 0:
+		fmt.Fprintf(
+			s.errOut(),
+			"hep: the hepos plugin %s this hep needs is not published yet; run `hep install` again "+
+				"once it is\n",
+			needs,
+		)
+	}
 }
 
 // keepChoices sets how hep sets the tool up: a run without a flag keeps what an
@@ -197,7 +236,7 @@ func (s *setup) keepChoices(t *tool) error {
 
 // targets are d, or its omp profiles: the --omp-profile ones, every one in
 // the list, else those with hepos, or the active one when none has it.
-func (s *setup) targets(d gateway.Detected) ([]gateway.Detected, error) {
+func (s *setup) targets(ctx context.Context, d gateway.Detected) ([]gateway.Detected, error) {
 	if d.ID != ompHarness {
 		return []gateway.Detected{d}, nil
 	}
@@ -219,7 +258,7 @@ func (s *setup) targets(d gateway.Detected) ([]gateway.Detected, error) {
 	var have []gateway.Detected
 
 	for _, d := range all {
-		t, err := s.tool(d)
+		t, err := s.tool(ctx, d)
 		if err != nil {
 			return nil, err
 		}
@@ -369,7 +408,7 @@ func (s *setup) staleOpenCode(ctx context.Context, tools []*tool) ([]*tool, erro
 		)
 	}
 
-	t, err := s.tool(d)
+	t, err := s.tool(ctx, d)
 
 	return append(tools, t), err
 }
@@ -461,8 +500,33 @@ func (t *tool) judge() {
 	}
 }
 
-// needsPlugin: the plugin is missing, or from the former repository.
-func (t *tool) needsPlugin() bool { return t.plugin != nil && (!t.had.Installed || !t.had.Current) }
+// needsPlugin: the plugin is missing, outdated or from the former repository.
+func (t *tool) needsPlugin() bool {
+	return t.plugin != nil && !t.had.Leave && (!t.had.Installed || !t.had.Current)
+}
+
+// keeps says that the plugin stays as the person set it; "" when hep sets it up.
+func (t *tool) keeps() string {
+	switch {
+	case t.plugin == nil:
+		return ""
+	case t.had.Leave && !t.had.Installed:
+		return ownMarketplace(t.plugin.ID())
+	case t.had.Pin != "":
+		return "its hepos plugin stays at " + shorten(t.had.Pin) + ", as you set it"
+	case t.had.Own:
+		return "its hepos plugin stays, from a source of your own"
+	}
+
+	return ""
+}
+
+// ownMarketplace says how to add the plugin to Claude Code from the person's own
+// marketplace.
+func ownMarketplace(plugin string) string {
+	return "its hepos marketplace is your own and stays; to add the plugin from it, run `claude plugin install " +
+		plugin + "`"
+}
 
 // replaces is what installing the plugin replaces that the person may miss; ""
 // for nothing.
@@ -493,6 +557,8 @@ func (t *tool) word() string {
 		return "changed by you"
 	case t.err != nil:
 		return "cannot be set up"
+	case t.state == stateCurrent && t.had.Pin != "":
+		return "stays at " + shorten(t.had.Pin)
 	case t.state == stateCurrent:
 		return "up to date"
 	}
@@ -522,9 +588,10 @@ func (s *setup) printWarnings(tools []*tool) {
 				"run `%s`\n", t.Name, s.unlisted, s.refreshCommand(t.ID))
 		}
 
-		if t.ID == codex && s.noKeyring {
+		// When Codex starts to keep it there; `hep status` says it from then on.
+		if t.ID == codex && s.noKeyring && !s.codexInFile(t.models) {
 			fmt.Fprintln(s.errOut(), "hep: the OS credential store is unavailable; Codex keeps its hepos sign-in in "+
-				"$CODEX_HOME/secrets/gateway_oauth.json (mode 0600)")
+				codexSignInFile)
 		}
 	}
 }
@@ -560,6 +627,18 @@ func (s *setup) noteCacheHour(offered bool) {
 			s.profile.Name,
 		)
 	}
+}
+
+// codexInFile reports whether Codex, as install set it up, already keeps its
+// sign-in in a file.
+func (s *setup) codexInFile(install *gateway.Install) bool {
+	if install == nil || install.Auth != gateway.AuthLogin {
+		return false
+	}
+
+	state, err := gateway.InspectCodex(install, s.profile)
+
+	return err == nil && state.FileStore
 }
 
 // ---------------------------------------------------------------- setting up
@@ -717,9 +796,16 @@ func (s *setup) setUpPlugin(ctx context.Context, t *tool) error {
 		return nil
 	}
 
+	if t.had.Outdated {
+		changed, err := s.updatePlugin(ctx, t)
+		t.changed, t.pluginChanged = t.changed || changed, t.pluginChanged || changed
+
+		return err
+	}
+
 	fmt.Fprintf(s.errOut(), "hep: installing the hepos plugin in %s…\n", s.label(t.Harness, t.Profile))
 
-	if err := t.plugin.Install(s.runPlugin(ctx)); err != nil {
+	if err := t.plugin.Install(ctx, s.runPlugin(ctx)); err != nil {
 		what := "the hepos plugin was not installed"
 
 		// A command can do its work and fail afterwards.
@@ -735,6 +821,21 @@ func (s *setup) setUpPlugin(ctx context.Context, t *tool) error {
 	t.changed, t.pluginChanged = true, true
 
 	return nil
+}
+
+// updatePlugin updates an outdated plugin with the tool's own commands, which the
+// error names for the person to run. changed is whether it is another one now.
+func (r *gatewayRun) updatePlugin(ctx context.Context, t *tool) (changed bool, err error) {
+	fmt.Fprintf(r.errOut(), "hep: updating the hepos plugin in %s…\n", r.label(t.Harness, t.Profile))
+
+	byHand, had := t.plugin.ByHand(), t.plugin.Status().Version
+
+	if err = t.plugin.Install(ctx, r.runPlugin(ctx)); err != nil {
+		err = exit.With(exit.CodeOf(err), fmt.Errorf("the hepos plugin was not updated: %w; to update it yourself, "+
+			"run `%s`", err, byHand))
+	}
+
+	return t.plugin.Status().Version != had, err
 }
 
 // gotPlugin: the plugin is there now, and was not before this run.
@@ -762,8 +863,11 @@ func (r *gatewayRun) runPlugin(ctx context.Context) func(gateway.PluginCommand) 
 			path = "/usr/bin/env"
 		}
 
-		if failed := r.runSlow(ctx, path, args...); failed != "" {
-			return exit.New(exit.Failure, "`"+strings.Join(command.Args, " ")+"` failed ("+failed+")")
+		if failed, output := r.runOutput(ctx, path, args...); failed != "" {
+			return &gateway.CommandError{
+				Err:    exit.New(exit.Failure, "`"+strings.Join(command.Args, " ")+"` failed ("+failed+")"),
+				Output: output,
+			}
 		}
 
 		return nil
@@ -1175,8 +1279,8 @@ func (s *setup) printChanges(tools []*tool) {
 		}
 
 		commands := t.plugin.InstallCommands()
-		if t.ID == claudeCode {
-			commands = claudePluginCommands(s.profile)
+		if t.ID == claudeCode && !t.had.Outdated {
+			commands = claudePluginCommands(t)
 		}
 
 		for _, command := range commands {
@@ -1193,6 +1297,8 @@ func (s *setup) printSetUp(tools []*tool) {
 		switch {
 		case t.err != nil:
 			return oneLine(t.err)
+		case t.keeps() != "":
+			return t.keeps()
 		case !t.changed:
 			return "already up to date"
 		case t.state == stateNew:
