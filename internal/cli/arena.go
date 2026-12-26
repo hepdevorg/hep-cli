@@ -79,7 +79,7 @@ func arenaJoinCommand(env *Env) *cobra.Command {
 		Use:   "join [--room name] [--] [harness arguments]",
 		Short: "Start a session here that joins a room",
 		Long: "Start a coding harness in this folder and join a hepos Arena room as your agent. Arguments after " +
-			"`--` go to the harness, so `hep arena join -- --continue` joins with your last session here.\n\n" +
+			"`--` go to the harness, so `hep alpha arena join -- --continue` joins with your last session here.\n\n" +
 			"To join from a session that is already open, type /hep-join in it (/hep-qa-join on QA).",
 		Args: func(cmd *cobra.Command, args []string) error {
 			if len(args) > 0 && cmd.ArgsLenAtDash() != 0 {

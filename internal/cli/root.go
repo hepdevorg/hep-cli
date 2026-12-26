@@ -245,7 +245,7 @@ func newTree(env *Env, interrupt context.CancelFunc) *cobra.Command {
 			env,
 		),
 		chatCommand(env),
-		arenaCommand(env),
+		alphaCommand(env),
 		brainCommand(env),
 		workspacesCommand(env),
 		byokCommand(env),

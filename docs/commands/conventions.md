@@ -27,6 +27,12 @@ When hep suggests a command, in an error or in its output, the command carries t
 (`--env qa`) and the `--workspace` the current one ran with, where that command takes them, so
 copying it from QA output runs it against QA. The default environment, `prod`, needs no flag.
 
+## Alpha commands
+
+`hep alpha` holds commands that are not finished, such as [`hep alpha arena join`](arena.md). Any release may
+change or remove them without notice, so do not build scripts on them. A command that is ready loses the word
+`alpha`, and its alpha name stops working in the same release.
+
 ## Credentials
 
 hep keeps secrets in the OS credential store (macOS Keychain, the Linux Secret Service) under
