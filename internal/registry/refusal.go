@@ -166,7 +166,7 @@ func (r *Refusal) awaitsReview() bool {
 		return reason.Code == reviewRequired || reason.Code == "publisher_lookalike" ||
 			reason.Code == "repository_replaced" || reason.Code == "disposable_source" ||
 			reason.Code == "rejected_author" || reason.Code == "unmerged_source" || reason.Code == "repository_unreadable" ||
-			reason.Code == seriousConcern || reason.Code == "advice_unavailable"
+			reason.Code == seriousConcern || reason.Code == "advice_unavailable" || reason.Code == "too_large_to_read"
 	})
 }
 
@@ -322,7 +322,8 @@ var reasonWords = map[string]reasonWord{
 	"advice_unavailable": {
 		text: "the AI models that read skills could not read it in time", hidePath: true,
 	},
-	seriousConcern: {text: "AI models found something serious in it", hideDetail: true, hidePath: true},
+	seriousConcern:      {text: "AI models found something serious in it", hideDetail: true, hidePath: true},
+	"too_large_to_read": {text: "it is too large for AI models to read", hidePath: true},
 
 	// What an agent depends on.
 	"dependency_revoked":   {text: "something it depends on was revoked", next: askAdmin, hidePath: true},

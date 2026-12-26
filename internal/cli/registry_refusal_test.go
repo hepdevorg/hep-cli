@@ -194,6 +194,13 @@ func TestNativeRegistryRefusalFromResolve(t *testing.T) {
 			exit.Waiting,
 		},
 		{
+			"too large to read", "pending",
+			[]reasonFixture{{"code": "too_large_to_read", "path": refusedSkillPath}},
+			"hep: The skill pr is waiting for review in hepos Registry; it is too large for AI models to read. " +
+				"Ask a workspace owner or admin to review it there, then run this command again.",
+			exit.Waiting,
+		},
+		{
 			"pending without reasons", "pending",
 			[]reasonFixture{},
 			"hep: The skill pr is not approved yet in hepos Registry. Run this command again once it is approved.",
