@@ -60,6 +60,8 @@ type planned struct {
 	// kept are backups left in place: their files are not restored byte for
 	// byte.
 	kept []KeptBackup
+	// notes say what else the changes leave.
+	notes []string
 }
 
 func (p *planned) add(change *Change) {
@@ -422,15 +424,16 @@ func canonical(value ValueRecord, raw []byte) ([]byte, error) {
 }
 
 // restoreValue puts back what value replaced, unless a person changed it
-// since (then it is a conflict, or with force restored anyway).
+// since (then it is a conflict, or with force restored anyway). A value that
+// yields stays where it was changed or hep cannot edit the file.
 func restoreValue(path string, value ValueRecord, content []byte, force bool, found *conflicts) ([]byte, error) {
 	current, present, err := getValue(value, content)
-	if err != nil {
-		return nil, layoutError(path, err)
-	}
 
-	if value.yields() && present && digest(current) != value.Hash {
-		return content, nil
+	switch {
+	case value.yields() && (err != nil || present && digest(current) != value.Hash):
+		return content, nil //nolint:nilerr // A yielding value hep cannot read stays.
+	case err != nil:
+		return nil, layoutError(path, err)
 	}
 
 	if !present {
@@ -451,19 +454,24 @@ func restoreValue(path string, value ValueRecord, content []byte, force bool, fo
 		return content, nil
 	}
 
+	var restored []byte
+
 	if value.Previous != nil {
-		if content, err = setValue(value, content, []byte(*value.Previous)); err == nil {
-			content, err = currentMarketplace(path, content)
+		if restored, err = setValue(value, content, []byte(*value.Previous)); err == nil {
+			restored, err = currentMarketplace(path, restored)
 		}
 	} else {
-		content, err = deleteValue(value, content)
+		restored, err = deleteValue(value, content)
 	}
 
-	if err != nil {
+	switch {
+	case err != nil && value.yields():
+		return content, nil
+	case err != nil:
 		return nil, layoutError(path, err)
 	}
 
-	return content, nil
+	return restored, nil
 }
 
 // planUninstall computes the changes that remove an install.
@@ -517,6 +525,13 @@ func (m *Manifest) handOver(path string, record FileRecord) bool {
 	var other *FileRecord
 
 	for _, install := range m.Installs {
+		if file := install.Files[path]; file != nil && !file.Existed {
+			// hep created the file, so the backup holds only what came after.
+			m.orphans = append(m.orphans, orphan{file: path, path: record.Backup, hash: record.BackupHash})
+
+			return true
+		}
+
 		// A backup's name ends in when hep took it.
 		if file := install.Files[path]; file != nil && file.Backup != "" &&
 			(other == nil || file.Backup < other.Backup) {
@@ -537,6 +552,51 @@ func (m *Manifest) handOver(path string, record FileRecord) bool {
 	m.orphans = append(m.orphans, orphan{file: path, path: record.Backup, hash: record.BackupHash})
 
 	return true
+}
+
+// passOn gives what hep created in the file at path, for an install that no
+// longer has it (gone, by its old record), to the installs that still manage
+// the file: the last one removes the objects and arrays, and the file, once
+// they are empty. left is the install's present record; nil for none.
+func (m *Manifest) passOn(path string, gone FileRecord, left *FileRecord) {
+	created := func(v ValueRecord) bool {
+		return v.Prune &&
+			(left == nil || !slices.ContainsFunc(left.Values, func(o ValueRecord) bool { return o.key() == v.key() }))
+	}
+
+	for _, install := range m.Installs {
+		file := install.Files[path]
+		if file == nil || file == left {
+			continue
+		}
+
+		for i, value := range file.Values {
+			file.Values[i].Prune = value.Prune || slices.ContainsFunc(gone.Values, func(v ValueRecord) bool {
+				return created(v) && slices.Equal(v.parent(), value.parent())
+			})
+		}
+
+		if gone.Existed || left != nil || !file.Existed {
+			continue
+		}
+
+		// A backup that was taken since holds hep's own values.
+		if file.Backup != "" {
+			m.orphans = append(m.orphans, orphan{file: path, path: file.Backup, hash: file.BackupHash})
+		}
+
+		file.Existed, file.Pristine, file.Backup, file.BackupHash = false, false, "", ""
+	}
+}
+
+// records copies install's file records, which applying changes replaces.
+func (i *Install) records() map[string]FileRecord {
+	copied := make(map[string]FileRecord, len(i.Files))
+	for path, record := range i.Files {
+		copied[path] = *record
+	}
+
+	return copied
 }
 
 // movedTarget refuses a path that now names another file than the one hep
@@ -607,7 +667,7 @@ func removal(path string, record *FileRecord, force bool, found *conflicts) (*Ch
 	change.backupInfo = backupInfo
 
 	if !exists {
-		if !hasBackup {
+		if !hasBackup || record.yields() && !force {
 			return nil, nil
 		}
 
@@ -743,7 +803,7 @@ func (m *Manifest) applyChange(dir string, install *Install, change *Change, now
 			}
 
 			if len(missing) == 0 {
-				missing = createdFor(install, filepath.Dir(change.Path))
+				missing = m.createdFor(filepath.Dir(change.Path))
 			}
 
 			record.CreatedDirs = missing
@@ -809,15 +869,19 @@ func (m *Manifest) applyChange(dir string, install *Install, change *Change, now
 	return nil
 }
 
-// createdFor is the directories hep created for another file of install
+// createdFor is the directories hep created for another file, of any install,
 // down to dir, outermost first, when dir is one of them: each file hep
 // creates there then removes them once the directory is empty, whichever of
 // them goes last.
-func createdFor(install *Install, dir string) []string {
-	for _, path := range sortedFiles(install) {
-		dirs := install.Files[path].CreatedDirs
-		if i := slices.Index(dirs, dir); i >= 0 {
-			return slices.Clone(dirs[:i+1])
+func (m *Manifest) createdFor(dir string) []string {
+	for _, key := range m.sortedKeys() {
+		install := m.Installs[key]
+
+		for _, path := range sortedFiles(install) {
+			dirs := install.Files[path].CreatedDirs
+			if i := slices.Index(dirs, dir); i >= 0 {
+				return slices.Clone(dirs[:i+1])
+			}
 		}
 	}
 

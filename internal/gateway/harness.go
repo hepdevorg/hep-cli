@@ -38,7 +38,8 @@ const (
 // Sign-in of a login-mode install: who holds the harness's hepos session.
 const (
 	// SignInHep: hep's sign-in (`hep login`), handed out by `hep gateway
-	// token` (Claude Code, Copilot CLI, Codex before 0.166) or `hep mcp serve`.
+	// token` (Claude Code, Copilot CLI, Codex before 0.166) or `hep
+	// mcp serve`.
 	SignInHep = "hep"
 	// SignInHarness: the harness signs in and stores its tokens itself (the
 	// omp/Pi extension, the OpenCode plugin, Codex gateway_oauth).
@@ -56,7 +57,8 @@ const codexRedirectPort = 43127
 // LoginSignIn is who signs harness id at version in to hepos in login mode.
 func LoginSignIn(id string, version Version) string {
 	switch {
-	case id == "claude-code", id == "copilot", id == "codex" && version.Less(codexNativeSignIn):
+	// grok: only an earlier build of hep set its models up.
+	case id == "claude-code", id == "copilot", id == "grok", id == "codex" && version.Less(codexNativeSignIn):
 		return SignInHep
 	default:
 		return SignInHarness
@@ -151,6 +153,11 @@ type Harness struct {
 	PluginModels bool
 	// PluginOnly: hep installs the hepos plugin there and nothing else.
 	PluginOnly bool
+	// ModelsLater: hepos models are meant for a PluginOnly tool, but hep does not
+	// set them up there yet. What an earlier build of hep wrote goes.
+	ModelsLater bool
+	// MinPlugin is the lowest version of a PluginOnly tool; zero for any.
+	MinPlugin Version
 	// MinKey and MinLogin are the lowest versions that support each mode.
 	MinKey   Version
 	MinLogin Version
@@ -190,6 +197,12 @@ func Harnesses() []Harness {
 			// The oldest version checked to run apiKeyCommand from providers.json.
 			MinKey: Version{1, 0, 129}, MinLogin: Version{1, 0, 129},
 			Plan: planCopilot,
+		},
+		{
+			ID: "grok", Name: "Grok Build", Binary: "grok",
+			// The version checked with the plugin; 1.x is an earlier CLI.
+			MinPlugin:  Version{2, 0, 25},
+			PluginOnly: true, ModelsLater: true,
 		},
 		{ID: "antigravity", Name: "Antigravity", Binary: "agy", PluginOnly: true},
 		{ID: "kiro", Name: "Kiro", Binary: "kiro-cli", PluginOnly: true},

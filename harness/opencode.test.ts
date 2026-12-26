@@ -21,6 +21,7 @@ import {
   readStatus,
   tempDir,
   testProfile,
+  wholeListing,
 } from "./testkit.ts";
 
 // The plugin reads profile.json beside itself when it loads (its ID names the
@@ -697,6 +698,19 @@ void test("a new session lists the models again once the list is old, and not af
   host.emit("session.created");
   await until(() => false, 20);
   assert.equal(listings(), 2);
+  stop();
+});
+
+void test("OpenCode lists each model once, also from the whole listing", async () => {
+  const host = new Host();
+
+  signIn(host, "cred_1", "user_a");
+
+  const { fake, stop } = await start(host);
+
+  fake.models = wholeListing;
+  await defined(host.rpc.get("hepos.gateway.hep-qa/list"))();
+  assert.deepEqual(offered(host).toSorted(), ["claude-opus-5.5", "gpt-5.5"]);
   stop();
 });
 

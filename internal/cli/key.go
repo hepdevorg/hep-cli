@@ -1,7 +1,9 @@
 package cli
 
 import (
+	"errors"
 	"fmt"
+	"slices"
 	"strings"
 
 	"github.com/spf13/cobra"
@@ -24,18 +26,20 @@ func keyCommand(env *Env) *cobra.Command {
 	}
 	group.PersistentFlags().StringVar(&envName, "env", gateway.DefaultEnv, "hepos environment: qa or prod")
 
-	command := func(use, short string, run func(*cobra.Command, productKeyStore) error) *cobra.Command {
+	command := func(
+		use, short, products string, run func(*cobra.Command, productKeyStore) error,
+	) *cobra.Command {
 		return &cobra.Command{
 			Use: use + " PRODUCT", Short: short,
 			Args: func(cmd *cobra.Command, args []string) error {
 				if len(args) != 1 {
-					return exit.New(exit.Usage, "usage: "+cmd.CommandPath()+" todo|approvals|publish|brain|hepm")
+					return exit.New(exit.Usage, "usage: "+cmd.CommandPath()+" "+products)
 				}
 
 				return nil
 			},
 			RunE: func(cmd *cobra.Command, args []string) error {
-				key, err := newProductKeyStore(env, cmd, envName, args[0])
+				key, err := newProductKeyStore(env, cmd, envName, args[0], use == "remove")
 				if err != nil {
 					return err
 				}
@@ -46,12 +50,14 @@ func keyCommand(env *Env) *cobra.Command {
 	}
 
 	store := command("store", "Store a scoped workspace key from Accounts for one product",
+		"todo|approvals|publish|brain|hepm",
 		func(cmd *cobra.Command, key productKeyStore) error {
 			return key.store(env, cmd, keyStdin)
 		})
 	store.Flags().
 		BoolVar(&keyStdin, "key-stdin", false, "Read the hep_ key from piped stdin instead of a no-echo prompt")
 	group.AddCommand(store, command("remove", "Remove a locally stored key without revoking it in Accounts",
+		"todo|approvals|publish|brain|hepm|gateway|registry",
 		func(cmd *cobra.Command, key productKeyStore) error { return key.remove(cmd) }))
 
 	return group
@@ -62,27 +68,43 @@ type productKeyStore struct {
 	service *gateway.Service
 	id      string
 	name    string
+	// ofInstall: `hep install` or `hep skills` stored it, for the tools.
+	ofInstall bool
 }
 
-func newProductKeyStore(env *Env, cmd *cobra.Command, envName, product string) (productKeyStore, error) {
-	var name string
+// keyNames are the products hep stores a key for. `hep install` and `hep skills`
+// store those of hepos Gateway and hepos Registry.
+var keyNames = map[string]string{
+	gateway.AudienceTodo: "Todo", gateway.AudienceApprovals: "Approvals", gateway.AudiencePublish: "Publish",
+	gateway.AudienceBrain: "Brain", hepm.id: "MCP Gateway",
+	gateway.ProductGateway: "hepos Gateway", gateway.ProductRegistry: "hepos Registry",
+}
 
-	switch product {
-	case gateway.AudienceTodo:
-		name = "Todo"
-	case gateway.AudienceApprovals:
-		name = "Approvals"
-	case gateway.AudiencePublish:
-		name = "Publish"
-	case gateway.AudienceBrain:
-		name = "Brain"
-	case hepm.id:
-		name = "MCP Gateway"
-	default:
-		return productKeyStore{}, exit.New(
-			exit.Usage,
-			"unknown product; choose todo, approvals, publish, brain or hepm",
-		)
+func newProductKeyStore(
+	env *Env,
+	cmd *cobra.Command,
+	envName, product string,
+	installed bool,
+) (productKeyStore, error) {
+	name := keyNames[product]
+	ofInstall := product == gateway.ProductGateway || product == gateway.ProductRegistry
+
+	switch {
+	case name == "" || ofInstall && !installed:
+		products := "todo, approvals, publish, brain or hepm"
+		if installed {
+			products = "todo, approvals, publish, brain, hepm, gateway or registry"
+		}
+
+		return productKeyStore{}, exit.New(exit.Usage, "unknown product; choose "+products)
+	case ofInstall:
+		if err := refuseOverrides(
+			env,
+			cmd,
+			"hep keeps the keys of your tools for the compiled --env hosts",
+		); err != nil {
+			return productKeyStore{}, err
+		}
 	}
 
 	profile, err := lookupProfile(env, cmd, envName)
@@ -95,7 +117,7 @@ func newProductKeyStore(env *Env, cmd *cobra.Command, envName, product string) (
 		return productKeyStore{}, err
 	}
 
-	return productKeyStore{profile: profile, service: service, id: product, name: name}, nil
+	return productKeyStore{profile: profile, service: service, id: product, name: name, ofInstall: ofInstall}, nil
 }
 
 // envAPIKey is the scoped workspace key in variable; found is false when it
@@ -194,7 +216,17 @@ func (a productKeyStore) store(env *Env, cmd *cobra.Command, keyStdin bool) erro
 }
 
 func (a productKeyStore) remove(cmd *cobra.Command) error {
-	deleted, err := a.service.DeleteKey(a.id + "-" + a.profile.StoreName())
+	var (
+		deleted bool
+		err     error
+	)
+
+	if a.ofInstall {
+		deleted, err = a.removeInstalled()
+	} else {
+		deleted, err = a.service.DeleteKey(a.id + "-" + a.profile.StoreName())
+	}
+
 	if err != nil {
 		return err
 	}
@@ -215,4 +247,40 @@ func (a productKeyStore) remove(cmd *cobra.Command) error {
 	}
 
 	return nil
+}
+
+// removeInstalled deletes a key of the tools, once none uses it.
+func (a productKeyStore) removeInstalled() (deleted bool, err error) {
+	unlock, err := a.service.Lock()
+	if err != nil {
+		return false, err
+	}
+	defer unlock()
+
+	installs, err := a.service.Installed(a.id, a.profile)
+	if err != nil {
+		return false, err
+	}
+
+	if slices.ContainsFunc(installs, func(i *gateway.Install) bool { return i.Auth == gateway.AuthKey }) {
+		return false, exit.New(exit.Blocked, "your tools still use the "+a.name+" key; `hep status --env "+
+			a.profile.Name+"` names them")
+	}
+
+	// One can be left without the stored key.
+	if a.id == gateway.ProductGateway {
+		if deleted, err = deleteKeyFile(a.service, a.profile); err != nil {
+			return deleted, err
+		}
+	}
+
+	name := a.id + "-" + a.profile.StoreName()
+
+	if _, _, err = a.service.Store.Load(name); errors.Is(err, credentials.ErrNotFound) {
+		return deleted, nil
+	} else if err != nil {
+		return deleted, err
+	}
+
+	return true, a.service.Store.Delete(name)
 }

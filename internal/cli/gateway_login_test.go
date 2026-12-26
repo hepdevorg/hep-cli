@@ -50,6 +50,10 @@ func TestGatewayLoginIsTheDefault(t *testing.T) {
 				continue
 			}
 
+			if rel == ompModels {
+				body = withIcon(body)
+			}
+
 			if got := f.read(rel); got != body {
 				t.Fatalf("login mode changed %s:\n%s", rel, got)
 			}
@@ -521,7 +525,12 @@ func TestGatewaySwitchAuthModes(t *testing.T) {
 	f.checkCodexLogin(true, "", "Codex 0.172.0 signs in itself")
 
 	for _, rel := range []string{".omp/agent/models.yml", ".pi/agent/models.json", ".config/opencode/opencode.json"} {
-		if f.read(rel) != before[rel] {
+		want := before[rel]
+		if rel == ompModels {
+			want = withIcon(want)
+		}
+
+		if f.read(rel) != want {
 			t.Fatalf("login mode kept key mode's values in %s:\n%s", rel, f.read(rel))
 		}
 	}
@@ -697,6 +706,10 @@ func TestGatewayUninstallLogoutLogin(t *testing.T) {
 		t.Fatalf("Pi was not signed out: %q", *f.ran)
 	}
 
+	// omp's extension reports its sign-in; of Codex's hep sees only the file.
+	f.write(f.statusFile("omp", ".omp/agent/extensions/hepos-gateway-hep-qa-infra"), `{"version":1,"signed_in":true}`)
+	f.write(".codex/secrets/gateway_oauth.age", "encrypted")
+
 	token := f.issuer.refreshToken()
 	f.openCodeAuth = `[{"id":"hep-qa-infra","connections":[{"type":"credential","id":"cred_1","label":"hepos Gateway (QA)"}]}]`
 	stdout = f.mustRun("", "uninstall", "--yes", "--logout")
@@ -710,7 +723,10 @@ func TestGatewayUninstallLogoutLogin(t *testing.T) {
 		t.Fatalf("OpenCode was not signed out: %q", *f.ran)
 	}
 
-	for _, fragment := range []string{"/logout hep-qa-infra", "OpenCode     local sign-in removed", "Codex", "stays valid"} {
+	for _, fragment := range []string{
+		"omp          still signed in; run `omp auth-broker logout hep-qa-infra`", "OpenCode     local sign-in removed",
+		"Codex        may still be signed in", "stays valid",
+	} {
 		if !strings.Contains(stdout, fragment) {
 			t.Fatalf("uninstall --logout does not name %q:\n%s", fragment, stdout)
 		}

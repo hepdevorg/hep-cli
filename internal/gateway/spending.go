@@ -70,6 +70,11 @@ type Spending struct {
 	Budgets []SpendingBudget `json:"budgets"`
 	// Usage is nil from a Gateway that does not tell it.
 	Usage *Usage `json:"-"`
+	// AsOf is the Gateway's clock at the answer; zero when it does not tell.
+	AsOf time.Time `json:"as_of"`
+	// Limits are what is left on every limit that can stop the person; nil
+	// from a Gateway that does not tell it.
+	Limits []LimitSource `json:"-"`
 }
 
 var errSpending = errors.New("invalid Gateway spending response")
@@ -96,7 +101,8 @@ func (s *Service) Spending(ctx context.Context, profile Profile, token string) (
 	var (
 		spending Spending
 		extra    struct {
-			Usage json.RawMessage `json:"usage"`
+			Usage  json.RawMessage `json:"usage"`
+			Limits json.RawMessage `json:"limits"`
 		}
 	)
 
@@ -113,7 +119,7 @@ func (s *Service) Spending(ctx context.Context, profile Profile, token string) (
 		}
 	}
 
-	spending.Usage = readUsage(extra.Usage)
+	spending.Usage, spending.Limits = readUsage(extra.Usage), readLimits(extra.Limits)
 
 	return spending, nil
 }

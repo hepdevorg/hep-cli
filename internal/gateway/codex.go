@@ -637,3 +637,19 @@ func deselectCodexProvider(change *Change, provider string, out *planned) error 
 
 	return nil
 }
+
+// CodexMaySignIn reports whether the Codex of install may keep a gateway sign-in:
+// it has one of the files it keeps those in, encrypted beside a key in the OS
+// credential store, or plain without one (openai/codex, oauth_session_storage.rs).
+// The encrypted one does not say of which gateways.
+func CodexMaySignIn(install *Install) bool {
+	for path := range install.Files {
+		for _, name := range []string{"gateway_oauth.age", "gateway_oauth.json"} {
+			if credentialPathMayExist(filepath.Join(filepath.Dir(path), "secrets", name)) {
+				return true
+			}
+		}
+	}
+
+	return false
+}

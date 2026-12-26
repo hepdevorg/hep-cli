@@ -1,6 +1,7 @@
 package gateway
 
 import (
+	"bytes"
 	"crypto/sha256"
 	"encoding/hex"
 	"errors"
@@ -164,6 +165,21 @@ func removeFile(path string) error {
 	}
 
 	return notDurable(syncDir(filepath.Dir(path)))
+}
+
+// removeUnchanged is removeFile for a file that still holds content; errStale for
+// another one.
+func removeUnchanged(path string, content []byte) error {
+	now, exists, _, err := readFile(path)
+	if err != nil {
+		return err
+	}
+
+	if exists && !bytes.Equal(now, content) {
+		return errStale
+	}
+
+	return removeFile(path)
 }
 
 // privateFileError refuses a credential file hep keeps that is not a

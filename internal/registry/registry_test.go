@@ -131,6 +131,7 @@ func TestToolArgs(t *testing.T) {
 		{"claude-code", true, "claude-code"},
 		{"omp:work", false, "universal"},
 		{"copilot", false, "github-copilot"},
+		{"grok", false, "universal"},
 		{"openclaw", false, "universal"},
 		{"hermes", true, "hermes-agent"},
 		{"hermes", false, "universal"},
