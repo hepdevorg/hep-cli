@@ -2,6 +2,7 @@ package gateway
 
 import (
 	"slices"
+	"strings"
 
 	"github.com/hepdevorg/hep-cli/internal/edit"
 )
@@ -25,14 +26,27 @@ var claudeCacheVariables = []string{
 	"CLAUDE_CODE_PROMPT_CACHE_TTL", "ENABLE_PROMPT_CACHING_1H", "FORCE_PROMPT_CACHING_5M",
 }
 
+// maybeClaude reports whether Claude can serve model: its ID says so, or it is a
+// virtual model, whose listing names no members. One OpenAI connection serves
+// every member of a virtual model it pays for, so none of them is Claude.
+func maybeClaude(model Model) bool {
+	if _, claude := parseClaude(model.ID); claude {
+		return true
+	}
+
+	return strings.HasPrefix(model.ID, "hep/virtual/") &&
+		(model.Credential.Provider != "openai" || model.Credential.ConnectionID == "")
+}
+
 // ClaudePlanPays reports whether the person's own Claude plan pays for every
-// listed Claude model: a one-hour cache write costs more, so with another payer
-// hep leaves the lifetime alone.
+// listed model that can be Claude: a one-hour cache write costs more, and Claude
+// Code asks for it whatever the model, so with another payer hep leaves the
+// lifetime alone.
 func ClaudePlanPays(models []Model) bool {
 	pays := false
 
 	for _, model := range models {
-		if _, claude := parseClaude(model.ID); !claude {
+		if !maybeClaude(model) {
 			continue
 		}
 
@@ -95,19 +109,32 @@ func planClaudeCache(in PlanInput, file string) ([]Item, error) {
 	return []Item{value}, err
 }
 
-// managesClaudeCache reports whether install wrote the cache lifetime.
-func managesClaudeCache(install *Install) bool {
+// keepsClaudeCache reports whether the person's earlier yes still holds: install
+// wrote the cache lifetime, and they have not deleted it since.
+func keepsClaudeCache(install *Install) (bool, error) {
 	if install == nil {
-		return false
+		return false, nil
 	}
 
-	for _, record := range install.Files {
-		if slices.ContainsFunc(record.Values, func(v ValueRecord) bool {
+	for path, record := range install.Files {
+		if !slices.ContainsFunc(record.Values, func(v ValueRecord) bool {
 			return v.Kind == KindJSON && slices.Equal(v.Path, []string{claudeCacheSetting})
 		}) {
-			return true
+			continue
 		}
+
+		content, _, _, err := readFile(path)
+		if err != nil {
+			return false, err
+		}
+
+		_, found, err := edit.JSONGet(content, claudeCacheSetting)
+		if err != nil {
+			return false, layoutError(path, err)
+		}
+
+		return found, nil
 	}
 
-	return false
+	return false, nil
 }
