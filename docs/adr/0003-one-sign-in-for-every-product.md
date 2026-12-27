@@ -6,6 +6,8 @@ Amended 2026-12-14: the Suite MCP is removed (hepdevorg/planning#370); hepos MCP
 it. The Suite audience and `hep install suite` described below no longer exist.
 Amended 2026-12-24 by [ADR 0009](0009-one-install.md): the install and uninstall commands per product named below are
 one `hep install` and one `hep uninstall`; the Registry's are `hep skills` and `hep subagent`.
+Amended 2026-12-27 (owner decision): hep has no Chat commands. The Chat audience, the `hepy-device` client and
+its credential in decision 7 no longer exist in hep.
 Sources: accounts ADR 0014 (one device sign-in for several products) and its "The `hep` CLI's
 obligations", accounts ADR 0013 (harness sign-in sessions).
 

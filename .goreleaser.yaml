@@ -38,7 +38,6 @@ archives:
 checksum:
   name_template: SHA256SUMS
   extra_files: &extras
-    - glob: .local/goreleaser-assets/omp-chat*.ts
     - glob: .local/goreleaser-assets/GOVERSION
     - glob: scripts/install.sh
 

@@ -68,12 +68,6 @@ var apiRoutes = []apiRoute{
 	route(http.MethodGet, `imports`, http.StatusOK, false, "limit", "cursor"),
 	route(http.MethodGet, `resolve`, http.StatusOK, false, "project", "path", "language", "as_of"),
 	route(http.MethodPost, `render`, http.StatusOK, true),
-	route(
-		http.MethodPost,
-		`dream-(?:policy|history|review|review-reason|run|stop|queue|estimate|series|defaults)`,
-		http.StatusOK,
-		true,
-	),
 	route(http.MethodGet, `proposals`, http.StatusOK, false, "limit", "cursor", "action"),
 	route(http.MethodGet, `waiting`, http.StatusOK, false, "action", "kind", "scope_ids", "pending", "sort", "after_id",
 		"facets", "limit", "cursor"),

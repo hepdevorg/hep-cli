@@ -85,6 +85,32 @@ func TestByokStatusScopesAndRedactsCredentials(t *testing.T) {
 	}
 }
 
+func TestByokJSONPassesRunGrantFieldsThrough(t *testing.T) {
+	t.Parallel()
+
+	// Regression: hep byok --json dropped run_grant_eligible, ineligible_reason and output_limit_enforced.
+	fields := []string{
+		`"run_grant_eligible":true,"ineligible_reason":null,"output_limit_enforced":false`,
+		`"run_grant_eligible":false,"ineligible_reason":"renewal_pending","output_limit_enforced":true`,
+	}
+
+	f := byokFixture(t, func(w http.ResponseWriter, _ *http.Request) {
+		fmt.Fprint(w, `{"data":[{"id":"`+byokFixtureID+`","provider":"openai","status":"active",`+fields[0]+`},`+
+			`{"id":"`+byokFixtureID+`","provider":"openrouter","status":"active",`+fields[1]+`}]}`)
+	})
+
+	out, stderr, code := f.run("", "byok", "--json")
+	if code != 0 {
+		t.Fatalf("byok --json = %d: %s", code, stderr)
+	}
+
+	for _, want := range fields {
+		if !strings.Contains(out, want) {
+			t.Errorf("byok --json lacks %s: %s", want, out)
+		}
+	}
+}
+
 func TestByokSetAPIKeyRequiresExplicitWorkspaceAndNeverPrintsKey(t *testing.T) {
 	t.Parallel()
 

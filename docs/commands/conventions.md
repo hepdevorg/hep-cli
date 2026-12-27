@@ -38,9 +38,8 @@ change or remove them without notice, so do not build scripts on them. A command
 hep keeps secrets in the OS credential store (macOS Keychain, the Linux Secret Service) under
 the service `hep` when available at sign-in. Without one (for example WSL or a headless server), hep
 keeps each secret in a private mode-0600 file instead, with no flag to pass: the sign-in and
-its tokens in `~/.local/state/hep/session/credentials`, the Chat device seat in
-`~/.local/state/hep/chat-device/credentials`, keys, and the key of [`hep history`](history.md), in `~/.config/hep/credentials` (each mode
-0700).
+its tokens in `~/.local/state/hep/session/credentials`, keys, and the key of [`hep history`](history.md), in
+`~/.config/hep/credentials` (each mode 0700).
 A command that stores into one says so once on stderr, never on stdout and never with the
 secret, for example `hep: keeping hep's sign-in in
 /home/you/.local/state/hep/session/credentials (mode 0600)`. hep refuses a credential file or directory with
@@ -74,8 +73,6 @@ hosts, set one variable per origin; each applies on top of the chosen `--env`:
 | `HEP_REGISTRY_API_URL` | hepos Registry API |
 | `HEP_REGISTRY_GIT_URL` | hepos Registry git |
 | `HEP_REGISTRY_CONSOLE_URL` | hepos Registry console |
-| `HEP_CHAT_API_URL` | hepos Chat API |
-| `HEP_CHAT_CONSOLE_URL` | hepos Chat console |
 | `HEP_ARENA_URL` | hepos Arena |
 | `HEP_BRAIN_API_URL` | hepos Brain API |
 | `HEP_BRAIN_CONSOLE_URL` | hepos Brain console (`hep overview` links) |

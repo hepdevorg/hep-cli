@@ -19,11 +19,13 @@ import (
 // The resulting bearer token grants no product access.
 const AccountAudience = "hepaccount-api"
 
-// Problem codes returned by Workspaces.
+// Problem codes of the account API.
 const (
 	InvalidToken = "invalid_token"
 	SessionEnded = "session_ended"
 	RateLimited  = "rate_limited"
+	// NotInteractive: this kind of credential can't make the request.
+	NotInteractive = "credential_not_allowed"
 )
 
 const maxAnswer = 1 << 20

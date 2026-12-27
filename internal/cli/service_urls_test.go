@@ -30,8 +30,7 @@ var serviceURLVariables = []string{
 	"HEP_GATEWAY_CONSOLE_URL", "HEP_TODO_API_URL", "HEP_TODO_CONSOLE_URL", "HEP_APPROVALS_API_URL",
 	"HEP_APPROVALS_CONSOLE_URL", "HEP_PUBLISH_API_URL", "HEP_FLOWS_API_URL", "HEP_FLOWS_CONSOLE_URL",
 	"HEP_FLOWS_HOOKS_URL", "HEP_MCP_URL", "HEP_MCP_CONSOLE_URL", "HEP_REGISTRY_API_URL", "HEP_REGISTRY_GIT_URL",
-	"HEP_REGISTRY_CONSOLE_URL", "HEP_CHAT_API_URL", "HEP_CHAT_CONSOLE_URL", "HEP_ARENA_URL",
-	"HEP_BRAIN_API_URL", "HEP_BRAIN_CONSOLE_URL",
+	"HEP_REGISTRY_CONSOLE_URL", "HEP_ARENA_URL", "HEP_BRAIN_API_URL", "HEP_BRAIN_CONSOLE_URL",
 }
 
 // newApprovalsStatusFixture answers `hep approvals status proposalID`.
@@ -361,7 +360,7 @@ func TestSignInThroughOverriddenIssuer(t *testing.T) {
 	}))
 	t.Cleanup(issuerServer.Close)
 	issuer.base = issuerServer.URL
-	issuer.refuse(hepmAudience, registryAudience, flowsAudience, publishAudience, chatAudience)
+	issuer.refuse(hepmAudience, registryAudience, flowsAudience, publishAudience)
 
 	var reads atomic.Int64
 

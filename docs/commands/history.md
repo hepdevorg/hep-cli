@@ -239,8 +239,8 @@ history's, `off` changes nothing and exits with 6.
 
 It stays off: no search turns it on again. A person does, with `hep history on` at a terminal, which asks and
 takes no `--yes`: an agent's own shell can't. The other way around hep can't tell: when your own variables name other
-directories and a command lacks them, it starts a history in the usual ones. (A program that drives your terminal still could answer for you, as with
-[`hep brain dream-run`](brain.md#runs-on-your-own-connection).) What you left out with `forget` is
+directories and a command lacks them, it starts a history in the usual ones. (A program that drives your terminal still could answer
+for you.) What you left out with `forget` is
 in `history-left-out.json` beside the history's directory from the start, and stays left out. When that is lost, or can't
 be read, hep reads nothing until you run `hep history on`, which says so and asks. `history-settings.json` there keeps which
 `history.yaml` the history goes by, the profile you chose with `hep history setup`, and the projects that hep has

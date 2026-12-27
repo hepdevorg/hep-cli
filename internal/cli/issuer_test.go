@@ -30,7 +30,6 @@ const (
 	todoAudience      = "hept-api"
 	approvalsAudience = "hepa-api"
 	publishAudience   = "hepf-api"
-	chatAudience      = "hepy-api"
 	brainAudience     = "brains-api"
 	// accountsAudience is the only resource at human sign-in.
 	accountsAudience = "hepaccount-api"
@@ -39,7 +38,7 @@ const (
 
 var hepAudiences = []string{
 	gatewayAudience, hepmAudience, registryAudience, flowsAudience,
-	todoAudience, approvalsAudience, publishAudience, chatAudience, brainAudience,
+	todoAudience, approvalsAudience, publishAudience, brainAudience,
 }
 
 // fakeIssuer is the hepaccount customer issuer on the fixture gateway's

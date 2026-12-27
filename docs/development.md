@@ -128,11 +128,3 @@ its contents.
 Release binaries are built without cgo, with `-trimpath`, no build ID, the `go.mod` toolchain
 and pinned target levels (`GOAMD64=v1`, `GOARM64=v8.0`), and no inherited `GOFLAGS`.
 The same commit and version reproduce the binaries.
-
-Each release also carries the omp Chat extension's modules, byte for byte from `harness/`:
-`omp-chat.ts`, every non-test `omp-chat-*.ts`, and every module they import, found by
-following their relative imports. `SHA256SUMS` lists them with the binaries. The build fails,
-and publishes nothing, if an import does not resolve to a module beside it, a module is not a
-regular file (a symlink would ship what it points to), a module is not named `omp-chat*.ts`
-(the only assets users download), or the staged bundle differs from that set
-(`go run ./harness/cmd/omp-chat-release check harness DIR`).

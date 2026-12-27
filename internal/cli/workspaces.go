@@ -5,6 +5,7 @@ import (
 	"errors"
 	"fmt"
 	"net/http"
+	"regexp"
 	"slices"
 	"strconv"
 	"strings"
@@ -22,9 +23,11 @@ import (
 // maxWorkspaceText bounds a workspace name or role hep keeps and prints.
 const maxWorkspaceText = 128
 
+var workspaceUUID = regexp.MustCompile(`^(?i)[0-9a-f]{8}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{12}$`)
+
 // workspaceEntry is one workspace hep's sign-in can use. Products are the
 // products on there: hep's ID for a product its sign-in serves (gateway,
-// flows, chat, ...), else the Accounts catalog ID.
+// flows, brain, ...), else the Accounts catalog ID.
 type workspaceEntry struct {
 	ID       string   `json:"id"`
 	Name     string   `json:"name"`
@@ -39,12 +42,11 @@ type workspaceEntry struct {
 var catalogAudiences = map[string]string{
 	"hepg": gateway.AudienceGateway, "hepm": gateway.AudienceHepm,
 	"heps": gateway.AudienceRegistry, "hepw": gateway.AudienceFlows, "hept": gateway.AudienceTodo,
-	"hepa": gateway.AudienceApprovals, "hepf": gateway.AudiencePublish, "hepy": gateway.AudienceChat,
-	"brains": gateway.AudienceBrain,
+	"hepa": gateway.AudienceApprovals, "hepf": gateway.AudiencePublish, "brains": gateway.AudienceBrain,
 }
 
 // otherProducts names the catalog's products hep's sign-in does not serve.
-var otherProducts = map[string]string{"hepc": "hepos Content", "hepcr": "hepos Code Review"}
+var otherProducts = map[string]string{"hepc": "hepos Content", "hepcr": "hepos Code Review", "hepy": "hepos Chat"}
 
 // workspaceDirectory names the workspaces of hep's sign-in. Its source is
 // Accounts' GET /v1/me/workspaces (client/accountapi Person), with the
@@ -221,49 +223,9 @@ func (d *workspaceDirectory) resolve(ctx context.Context, name string) (workspac
 	return d.named(entries, name)
 }
 
-// choose is the workspace ref (a name or an ID) names when it is the
-// sign-in's own. Another workspace is refused with the switch guidance,
-// naming both workspaces and never showing an ID, before any product token
-// is minted.
-func (d *workspaceDirectory) choose(ctx context.Context, ref string) (workspaceEntry, error) {
-	signIn := d.session.Workspace
-	if chatUUID.MatchString(ref) && strings.EqualFold(ref, signIn) {
-		return workspaceEntry{ID: signIn, Name: d.session.WorkspaceName, Current: true}, nil
-	}
-
-	entries, err := d.list(ctx)
-	if err != nil {
-		return workspaceEntry{}, err
-	}
-
-	target, err := d.named(entries, ref)
-	if err != nil {
-		return workspaceEntry{}, err
-	}
-
-	if target.ID == signIn {
-		return target, nil
-	}
-
-	current := d.session.WorkspaceName
-	if at := slices.IndexFunc(entries, func(entry workspaceEntry) bool { return entry.ID == signIn }); at >= 0 {
-		current = entries[at].Name
-	}
-
-	return workspaceEntry{}, d.otherWorkspace(current, target.Name)
-}
-
-// otherWorkspace refuses a command for a workspace other than the sign-in's,
-// naming both when known and never by ID.
-func (d *workspaceDirectory) otherWorkspace(signIn, target string) error {
-	return exit.New(exit.Auth, "hep's sign-in for --env "+d.profile.Name+" is for "+
-		first(terminalText(signIn), "another workspace")+", not "+terminalText(target)+
-		"; run `hep workspaces use <name-or-id> --env "+d.profile.Name+"`")
-}
-
 // named resolves only current directory entries, including for explicit IDs.
 func (d *workspaceDirectory) named(entries []workspaceEntry, name string) (workspaceEntry, error) {
-	if chatUUID.MatchString(strings.ToLower(name)) {
+	if workspaceUUID.MatchString(name) {
 		for _, entry := range entries {
 			if strings.EqualFold(entry.ID, name) {
 				return entry, nil

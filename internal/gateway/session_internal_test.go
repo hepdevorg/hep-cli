@@ -45,14 +45,14 @@ func TestHumanSessionDoesNotUseAnotherClient(t *testing.T) {
 	service, _, profile := markedService(t)
 	session := &Session{
 		Version: sessionVersion, ID: "session-1", Issuer: profile.Issuer,
-		ClientID: chatSeatClient, RefreshToken: "fixture-refresh-token",
+		ClientID: "another-client", RefreshToken: "fixture-refresh-token",
 	}
 
 	if _, err := service.saveSession(profile, session, false); err != nil {
 		t.Fatal(err)
 	}
 
-	if _, err := service.Mint(t.Context(), profile, AudienceChat, "", ""); exit.CodeOf(err) != exit.Auth ||
+	if _, err := service.Mint(t.Context(), profile, AudienceBrain, "", ""); exit.CodeOf(err) != exit.Auth ||
 		!strings.Contains(err.Error(), "hep login --env qa") {
 		t.Fatalf("the shared session accepted a machine credential or gave no remedy: %v", err)
 	}

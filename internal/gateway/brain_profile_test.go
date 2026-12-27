@@ -21,10 +21,6 @@ func TestBrainUsesItsQAAPIAndIssuer(t *testing.T) {
 		t.Fatal("the shared QA sign-in is not using the deployed Accounts hosts")
 	}
 
-	if _, ok := qa.ForChatDevice().Audience(gateway.AudienceBrain); ok {
-		t.Fatal("a Chat device must not be able to mint for Brain")
-	}
-
 	const issuer = "http://127.0.0.1:8090"
 
 	local, _, err := qa.Override(config.Source{"HEP_ISSUER_URL": issuer})

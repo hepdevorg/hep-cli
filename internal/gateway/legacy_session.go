@@ -15,7 +15,7 @@ import (
 // legacyCredentialDir identifies only the previous file store in the config
 // root this command is using. No other root is searched.
 func (s *Service) legacyCredentialDir(profile Profile) string {
-	if profile.chatDevice || s.Dir == "" || s.SessionDir == "" || s.Dir == s.SessionDir {
+	if s.Dir == "" || s.SessionDir == "" || s.Dir == s.SessionDir {
 		return ""
 	}
 
@@ -272,7 +272,7 @@ func (s *Service) revokeLegacyGrant(ctx context.Context, profile Profile, active
 		return nil
 	}
 
-	if err := s.revoke(ctx, profile, profile.deviceClient(), entry.Token); err != nil {
+	if err := s.revoke(ctx, profile, HepClient, entry.Token); err != nil {
 		return errors.Join(ErrRevokeFailed, err)
 	}
 
