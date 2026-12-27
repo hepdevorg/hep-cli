@@ -89,6 +89,36 @@ unless their API key environment variable is set; `hepm` is for [`hep mcp serve 
 it also takes `gateway` and `registry`, the keys of `hep install --auth key` and `hep skills`, once no tool uses them.
 To invalidate the key itself, revoke it in Accounts. Human login and logout do not change keys.
 
+## hep key link
+
+```sh
+hep key link gateway.read gateway.execute
+HEP_ACCOUNTS_API_KEY=… hep key link todo.read --json    # asked by an agent's own key
+```
+
+Prints a link that opens **Create API key** in hepos Accounts with these permissions already chosen,
+for a person to check, change and create. hep never opens the link and never sees the key. The link
+grants nothing by itself.
+
+- Name each permission by its exact ID, such as `todo.read`, up to 64. Wildcards and preset names
+  are not taken. If one ID does not exist or is not for keys, no link is made.
+- The page shows who asked, as hepos Accounts verified it: the key in `HEP_ACCOUNTS_API_KEY`, or
+  else your hep sign-in. Any workspace key made in Accounts works, whatever its permissions. Keys stored
+  with `hep key store` are not used. The page does not say whether the request is a good idea.
+- The link opens for 5 minutes, and only for members of the workspace. A page that is already
+  open can still create the key later.
+- The workspace is the key's own, or the selected one (`hep workspaces use`). `--workspace ID` only
+  checks it: hep exits 10 when the credential is for another workspace.
+- `--json` prints `env`, `auth` (`key` or `login`), `id`, `url` and `expires_at`.
+
+| Exit | When |
+|---|---|
+| 2 | A permission is not an ID, does not exist or is not for keys |
+| 3 | You are not a member of the selected workspace |
+| 5 | You are not signed in, or Accounts refused the sign-in or key |
+| 6 | Too many links were asked for (`retry_after_seconds`), the workspace is archived, or this Accounts does not make key links yet |
+| 10 | The credential is for another workspace than `--workspace` names |
+
 ## hep overview
 
 ```sh

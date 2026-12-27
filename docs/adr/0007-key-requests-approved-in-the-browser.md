@@ -162,6 +162,16 @@ Backends sit behind `internal/credentials` so Bitwarden (`bw`) or `pass` can fol
   covers any store, but it is an extension point that hands secrets to arbitrary executables.
   One audited backend per manager is smaller to secure.
 
+## First step: a link without delivery
+
+`hep key link <permission>...` ships before the decisions above are accepted and changes none of
+them. It asks Accounts (`POST /v1/key-requests`, `pkg/accounts/keyrequest`) for a link that opens
+Create API key for 5 minutes with permissions already chosen and names who asked. The person creates
+and copies the key as today; hep does not wait, redeem or store anything. Since such a link delivers
+nothing to whoever asked, a scoped key (`HEP_ACCOUNTS_API_KEY`) may ask for one too, and any member of
+the workspace may open it. `hep key request <product>` stays reserved for the flow above, which only
+hep's sign-in may start.
+
 ## Rollout
 
 Each phase merges with the evidence RULES.md asks for. Commands are tested through the real
