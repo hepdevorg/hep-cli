@@ -1,0 +1,94 @@
+package daemon
+
+import (
+	"errors"
+	"os"
+	"syscall"
+	"time"
+
+	"github.com/hepdevorg/hep-cli/internal/exit"
+)
+
+// Stop ends the daemon and returns once it is gone: ask tells it to end, and when
+// that does not work it gets SIGTERM, then SIGKILL. The first result is the one
+// that ran, nil for none.
+func (p Place) Stop(ask func(*Running) error) (*Running, error) {
+	ran, err := p.Find()
+	if err != nil || ran == nil || ran.Socket == "" {
+		return nil, err
+	}
+
+	process, err := os.FindProcess(ran.PID)
+	if err != nil {
+		return nil, err
+	}
+
+	defer process.Release() //nolint:errcheck // Nothing to undo.
+
+	for _, step := range []struct {
+		do   func() error
+		wait time.Duration
+	}{
+		{func() error { return ask(ran) }, 10 * time.Second},
+		{func() error { return ran.signal(syscall.SIGTERM) }, 5 * time.Second},
+		{func() error { return ran.signal(syscall.SIGKILL) }, 2 * time.Second},
+	} {
+		if err = step.do(); err != nil {
+			continue
+		}
+
+		err = until(step.wait, func() (bool, error) {
+			now, err := p.Find()
+
+			return err == nil && (now == nil || now.PID != ran.PID), err
+		})
+		if err == nil {
+			// The lock goes a moment before the process. One that nobody collects, as
+			// in a container without an init, stays as a name only.
+			until(2*time.Second, func() (bool, error) { //nolint:errcheck,gosec // As above.
+				return process.Signal(syscall.Signal(0)) != nil, nil
+			})
+
+			return ran, nil
+		}
+	}
+
+	return ran, exit.With(exit.Blocked, errors.Join(errors.New("the background process could not be stopped"), err))
+}
+
+// TakeOver ends the daemon and takes its lock: until Release none can start.
+func (p Place) TakeOver(ask func(*Running) error) (*Lock, *Running, error) {
+	var ended *Running
+
+	end := time.Now().Add(15 * time.Second)
+
+	for {
+		ran, err := p.Stop(ask)
+		if err != nil {
+			return nil, ended, err
+		}
+
+		if ran != nil {
+			ended = ran
+		}
+
+		var lock *Lock
+
+		// Another command can hold it for a moment, or have just started one.
+		err = until(200*time.Millisecond, func() (bool, error) {
+			lock, err = p.Take()
+			if errors.Is(err, ErrHeld) {
+				return false, nil
+			}
+
+			return err == nil, err
+		})
+		if err == nil {
+			return lock, ended, nil
+		}
+
+		if !errors.Is(err, ErrLate) || time.Now().After(end) {
+			return nil, ended, exit.With(exit.Blocked, errors.Join(errors.New("another hep is at work on it"), err))
+		}
+	}
+}
