@@ -160,6 +160,18 @@ or alias exactly as given (hepos Approvals resolves it); without it the assignme
 `--project ''` clears it, so the proposal follows its repository's project again. A value that
 names no project is refused (exit 2) with the workspace's projects listed.
 
+`--metadata KEY=VALUE` attaches your own references to the proposal, and `--webhook URL` a public
+https URL that hepos Approvals calls once the proposal is approved and when it is rejected. Both are
+optional and not evidence: change them later with `update`, without a new capture. `KEY=` removes a
+key and `--webhook ''` the webhook. `status` shows them, with only the URL's origin, and how the last
+call went. Never put a secret in metadata: everyone who can read the proposal reads it. How to
+check a call is in the hepos Approvals README, "Metadata and webhooks".
+
+```sh
+hep approvals propose ./bundle --metadata build=812 --webhook https://ci.example.com/hooks/hep
+hep approvals update checkout-redesign --metadata build=813
+```
+
 `projects` lists and manages the workspace's projects. A project has a display name, one slug and
 any number of alias slugs; commands name a project by its slug or any alias. A repository
 (`github.com/<owner>/<name>`) belongs to at most one project, and its proposals follow that project
