@@ -451,6 +451,44 @@ func counted(count int64, one, many string) string {
 	return grouped(count) + " " + many
 }
 
+// grouped writes n with thousands separators, as people read counts.
+func grouped(n int64) string {
+	digits := strconv.FormatInt(n, 10)
+	if n < 0 || len(digits) <= 3 {
+		return digits
+	}
+
+	var b strings.Builder
+
+	for i, d := range digits {
+		if i > 0 && (len(digits)-i)%3 == 0 {
+			b.WriteByte(',')
+		}
+
+		b.WriteRune(d)
+	}
+
+	return b.String()
+}
+
+// usd writes exact microdollars as dollars, with at least two decimals and
+// no rounding: a fee of 2,000 micros is $0.002.
+func usd(micros int64) string {
+	return "$" + grouped(micros/1_000_000) + "." + usdFraction(micros)
+}
+
+// usdFraction is the part of microdollars after the point: 2 to 6 decimals.
+func usdFraction(micros int64) string {
+	fraction := fmt.Sprintf("%06d", micros%1_000_000)
+	fraction = strings.TrimRight(fraction, "0")
+
+	for len(fraction) < 2 {
+		fraction += "0"
+	}
+
+	return fraction
+}
+
 // andList is names as a sentence lists them: "a", "a and b", "a, b and c".
 func andList(names []string) string {
 	last := len(names) - 1

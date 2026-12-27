@@ -10,8 +10,8 @@ import (
 )
 
 // A command hep suggests runs where this one ran: it carries the
-// environment and the --workspace given, where it takes them, in errors,
-// their JSON and in output alike.
+// environment and the --workspace given, where it takes them, in errors and
+// their JSON alike.
 func TestHintsCarryEnvironmentAndWorkspace(t *testing.T) {
 	t.Parallel()
 
@@ -25,16 +25,6 @@ func TestHintsCarryEnvironmentAndWorkspace(t *testing.T) {
 	_, stderr = brainExecute(t, env, `{}`, exit.Usage, "give-evidence", "--stdin", "--json")
 	if !strings.Contains(stderr, "`hep brain give-evidence --help --env qa`") {
 		t.Errorf("JSON error hint = %s", stderr)
-	}
-
-	// Text output suggests commands the same way.
-	d := newLevelFixture(t)
-	setString(&d.queue, dreamSeveralQueue)
-
-	out, stderr, code := d.run("", "brain", "dream-queue", "--workspace", acmeWorkspace)
-	if code != 0 || !strings.Contains(out, "A run is in progress here: `hep brain dream-series "+dreamSeriesID+
-		" --env qa --workspace "+acmeWorkspace+"`") {
-		t.Errorf("output hint = %d: %s%s", code, out, stderr)
 	}
 }
 

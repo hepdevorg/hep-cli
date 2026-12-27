@@ -70,7 +70,14 @@ func TestCommandsNeverReachTheRealAccountHome(t *testing.T) {
 func TestCommandsHepLeavesToTheConsoles(t *testing.T) {
 	t.Parallel()
 
-	for _, path := range [][]string{{"chat"}} {
+	paths := [][]string{{"chat"}}
+	for _, name := range []string{
+		"defaults", "estimate", "history", "policy", "queue", "review", "review-reason", "run", "series", "stop",
+	} {
+		paths = append(paths, []string{"brain", "dream-" + name})
+	}
+
+	for _, path := range paths {
 		for _, args := range [][]string{path, append([]string{"help"}, path...)} {
 			if stdout, stderr, code := run(t, args...); code != int(exit.Usage) || stdout != "" {
 				t.Errorf("hep %s = %d: %s%s; want an unknown command", strings.Join(args, " "), code, stdout, stderr)

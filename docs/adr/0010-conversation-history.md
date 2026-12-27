@@ -25,7 +25,7 @@ passages read did nearly as well as a reranker model of 1 GB, and gave no false 
    it. This replaces the earlier decision that a person says yes at a terminal first: the copy stays on the
    computer, encrypted, holds less than the files it is read from, and shows an agent only what its own profile said.
    `hep history off` lasts. Only `hep history on` undoes it, which asks at a terminal and has no `--yes`, as with
-   [ADR 0008](0008-dream-runs-on-your-own-connection.md). As there, an agent that drives the person's own terminal can
+   [ADR 0008](0008-dream-runs-on-your-own-connection.md) (since superseded). As there, an agent that drives the person's own terminal can
    still type `y`: this narrows it and does not rule it out.
 
    *Who ran `setup`* chose one profile and was told "No other profile". That promise outlives the command: hep takes the
