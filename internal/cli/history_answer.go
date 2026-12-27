@@ -162,6 +162,12 @@ func (c historyCommands) begin(ctx context.Context) error {
 func (c historyCommands) answer(
 	ctx context.Context, ask *historyAsk, resident *historyResident,
 ) (answer *historyAnswer, err error) {
+	defer func() {
+		if history.Busy(err) {
+			answer, err = nil, errHistoryBusy
+		}
+	}()
+
 	policy, err := c.policy(ctx)
 	if err != nil {
 		return nil, err
@@ -244,6 +250,14 @@ func (c historyCommands) answer(
 		return answer, nil
 	}
 }
+
+// errHistoryBusy is another process that lets nobody read, as one does that was
+// suspended while it closed the database.
+var errHistoryBusy = exit.New(
+	exit.Blocked,
+	"another hep holds the history and does not go on, so nothing can be read; try "+
+		"again, or end the background process with `hep history shutdown`",
+)
 
 var errHistoryEmpty = exit.New(
 	exit.NotFound,

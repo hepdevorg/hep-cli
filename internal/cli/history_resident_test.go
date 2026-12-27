@@ -482,6 +482,13 @@ func TestHistoryAnswersWithoutTheBackground(t *testing.T) {
 		m.transcript("s1", m.messages("s1", 0, 1)...)
 		m.find("kumquat")
 
+		// In the middle of closing the database it would let nobody read it.
+		eventually(t, "it has nothing to do", func() bool {
+			stdout, _, _ := m.hep("status")
+
+			return strings.Contains(stdout, "it does: nothing")
+		})
+
 		pid := m.pid()
 		if err := syscall.Kill(pid, syscall.SIGSTOP); err != nil {
 			t.Fatal(err)
@@ -1008,14 +1015,30 @@ func TestHistoryAnswersWhileAnotherHolds(t *testing.T) {
 		t.Fatal(err)
 	}
 
-	defer db.Close() //nolint:errcheck // Nothing was written.
-
 	c.transcript("s2", header("s2", "/src/shop"), person("a2", "a new kumquat"))
 
 	stdout, stderr, code := c.run("", "search", "kumquat")
 	if code != 0 || !strings.Contains(stdout, "the kumquat ledger") ||
 		!strings.Contains(stderr, "this answer is incomplete") {
 		t.Errorf("search = %q, %q, %d; want what is in, and that something is missing", stdout, stderr, code)
+	}
+
+	// One that holds all of it lets nobody read.
+	if err := db.Exec(
+		"ROLLBACK; PRAGMA locking_mode=EXCLUSIVE; BEGIN IMMEDIATE; DELETE FROM setting WHERE name='none'",
+	); err != nil {
+		t.Fatal(err)
+	}
+
+	defer db.Close() //nolint:errcheck // Nothing was written.
+
+	if stdout, stderr, code = c.run(
+		"",
+		"search",
+		"kumquat",
+	); code != 6 || stdout != "" ||
+		!strings.Contains(stderr, "`hep history shutdown`") {
+		t.Errorf("search = %q, %q, %d; want what to do", stdout, stderr, code)
 	}
 }
 

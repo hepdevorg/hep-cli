@@ -121,7 +121,9 @@ question.
 | Your last logout | Where systemd ends what a person leaves (`loginctl show-user -p Linger` says `Linger=no`, or `KillUserProcesses=yes`). The next search starts it again |
 | A newer `hep` | Replaces it at its next search. An older `hep` leaves the newer process alone and does the work itself, with a note |
 
-When it can't start or doesn't answer, or runs in another container that shares your home directory, the command does the work itself and says so once. It then downloads nothing.
+When it can't start or doesn't answer, or runs in another container that shares your home directory, the command does the work itself and says so once. It then downloads nothing. Only while
+that process holds the database so that nobody can read it, the command exits with 6 (`blocked`) and names
+`hep history shutdown`.
 macOS is untested: hep's checks run on Linux.
 
 Idle, it waits for a call; once an hour it looks whether its files are still its own, and ends if not. 30 seconds after its last work it starts itself anew in the same
