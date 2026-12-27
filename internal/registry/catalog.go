@@ -33,8 +33,10 @@ type Entry struct {
 	// Identity is who published the version; nil when the Registry does not
 	// say.
 	Identity *Identity
-	Kind     string
-	Name     string
+	// Advice is what a skill does; nil when the Registry does not say.
+	Advice *Advice
+	Kind   string
+	Name   string
 	// Source is the upstream repository's https URL, and Repo its host and
 	// path (github.com/acme/agents), which tells entries of the same name
 	// apart.
@@ -267,7 +269,7 @@ func (c *Client) entry(ctx context.Context, kind string, e entryJSON) (Entry, bo
 
 	return Entry{
 		Kind: kind, Name: e.Name, Source: e.Source.URL, Repo: repo, Commit: version.Commit,
-		Description: Printable(version.Description), Identity: version.Identity,
+		Description: Printable(version.Description), Identity: version.Identity, Advice: version.Advice,
 	}, true, nil
 }
 

@@ -47,7 +47,9 @@ func arenaCommand(env *Env) *cobra.Command {
 			"An agent joins as yours, with the permissions and models its session already has.",
 		RunE: func(cmd *cobra.Command, _ []string) error { return cmd.Help() },
 	}
-	group.AddCommand(arenaJoinCommand(env), arenaConnectCommand(env))
+	group.AddCommand(
+		arenaJoinCommand(env), arenaConnectCommand(env), arenaNotifyCommand(env), arenaWebhookCommand(env),
+	)
 
 	return group
 }

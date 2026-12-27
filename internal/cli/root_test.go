@@ -240,6 +240,10 @@ func TestNoCommandEchoesArguments(t *testing.T) {
 			}
 		}
 
+		if strings.Join(path, " ") == "alpha arena webhook delete" {
+			args = append(args, "x")
+		}
+
 		if len(path) == 2 && path[0] == "history" {
 			for range map[string]int{"search": 1, "show": 3, "quote": 2}[path[1]] {
 				args = append(args, "1")

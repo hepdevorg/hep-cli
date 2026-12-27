@@ -162,6 +162,8 @@ type registryEntryReport struct {
 	State string `json:"state,omitempty"`
 	// Identity is who published the version, when the Registry says.
 	Identity *registry.Identity `json:"identity,omitempty"`
+	// Advice is what a skill does, when the Registry says.
+	Advice *registry.Advice `json:"advice,omitempty"`
 	// Requires are the agents and skills an agent brings along.
 	Requires []requirement `json:"requires,omitempty"`
 	// Error is why the run did not install it.
