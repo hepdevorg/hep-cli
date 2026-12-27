@@ -206,7 +206,8 @@ func TestMockupHelper(t *testing.T) {
 			t.Errorf("the replied note shows at %s, %v", got.Get("shown"), err)
 		}
 
-		if got.Get("quiet") != "true" || got.Get("tried") != "3" || got.Get("once") != "true" || got.Get("pressed") != "3" {
+		if got.Get("quiet") != "true" || got.Get("tried") != "3" || got.Get("once") != "true" ||
+			got.Get("pressed") != "3" {
 			t.Errorf("before being asked quiet=%s; presses the mockup got: %s tried, %s in all, want 3 and 3; "+
 				"only the asked-for Shift press pointed: %s", got.Get("quiet"), got.Get("tried"), got.Get("pressed"),
 				got.Get("once"))
