@@ -118,7 +118,42 @@ type (
 		Revisions       []RevisionSummary `json:"revisions"`
 		PullRequests    []PullRequest     `json:"pull_requests"`
 		Blocks          []string          `json:"blocks"`
+		Metadata        map[string]string `json:"metadata,omitempty"`
+		Webhook         *Webhook          `json:"webhook,omitempty"`
 		Version         int64             `json:"version"`
+	}
+
+	// Extras are what a submitter attaches to a proposal beside its
+	// evidence. Metadata is merged by key and an empty value removes one; a
+	// nil WebhookURL keeps the webhook and an empty one removes it.
+	Extras struct {
+		Metadata   map[string]string `json:"metadata,omitempty"`
+		WebhookURL *string           `json:"webhook_url,omitempty"`
+	}
+
+	// Attached is a proposal's metadata and webhook after a change.
+	Attached struct {
+		ProposalID string            `json:"proposal_id"`
+		Metadata   map[string]string `json:"metadata"`
+		Webhook    *Webhook          `json:"webhook,omitempty"`
+	}
+
+	// Webhook is where a proposal's approval and rejection are sent: only
+	// its origin, as the rest may carry a token.
+	Webhook struct {
+		Origin   string       `json:"origin"`
+		LastCall *WebhookCall `json:"last_call,omitempty"`
+	}
+
+	// WebhookCall is how the newest call went: State is pending, delivered
+	// or failed, and Status the receiver's last HTTP status.
+	WebhookCall struct {
+		At       time.Time `json:"at"`
+		Event    string    `json:"event"`
+		Revision string    `json:"revision"`
+		State    string    `json:"state"`
+		Attempts int       `json:"attempts"`
+		Status   int       `json:"status,omitempty"`
 	}
 
 	// Waiting is a proposal as the list names it.
@@ -244,6 +279,8 @@ type (
 
 	// Submission is the body of a revision's submission.
 	Submission struct {
+		Extras
+
 		Manifest json.RawMessage `json:"manifest"`
 		PR       *PullRequest    `json:"pr,omitempty"`
 		Blocks   []string        `json:"blocks,omitempty"`
@@ -564,6 +601,22 @@ func (c *Client) Reply(ctx context.Context, id, revision string, replies []Reply
 		"application/json",
 		nil,
 	)
+}
+
+// Update is PATCH /v1/proposals/{id}: it changes an open proposal's metadata
+// and webhook without a new revision.
+func (c *Client) Update(ctx context.Context, id string, extras Extras) (Attached, error) {
+	var attached Attached
+
+	body, err := sonic.ConfigStd.Marshal(extras)
+	if err != nil {
+		return attached, err
+	}
+
+	err = c.call(ctx, requestTimeout, http.MethodPatch, proposalPath(id), nil, bytes.NewReader(body),
+		int64(len(body)), "application/json", &attached)
+
+	return attached, err
 }
 
 // Withdraw is POST /v1/proposals/{id}/withdraw.

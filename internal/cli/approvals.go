@@ -87,6 +87,7 @@ func approvalsCommand(env *Env) *cobra.Command {
 		approvalsWaitCommand(env, &envName),
 		approvalsAnswersCommand(env, &envName),
 		approvalsReplyCommand(env, &envName),
+		approvalsUpdateCommand(env, &envName),
 		approvalsCheckCommand(env, &envName),
 		approvalsWithdrawCommand(env, &envName),
 		approvalsProjectsCommand(env, &envName),
@@ -219,6 +220,7 @@ func clean(text string) string {
 // ---------------------------------------------------------------- propose
 
 type proposeFlags struct {
+	extras  extrasFlags
 	policy  string
 	blocks  []string
 	pr      int
@@ -268,6 +270,7 @@ func approvalsProposeCommand(env *Env, envName *string) *cobra.Command {
 	command.Flags().IntVar(&flags.pr, "pr", 0, "Link the pull request with this number in the manifest's repository")
 	command.Flags().StringVar(&flags.project, "project", "",
 		"Assign the proposal to an existing project, named by its name, slug or alias (empty clears it)")
+	flags.extras.register(command)
 
 	return command
 }
@@ -281,6 +284,10 @@ func propose(env *Env, cmd *cobra.Command, envName string, args []string, flags 
 
 	if flags.policy != "" && !manifest.IsUUID(flags.policy) {
 		return exit.New(exit.Usage, "--policy is a policy id: a lowercase UUID")
+	}
+
+	if _, err = flags.extras.parse(cmd); err != nil {
+		return err
 	}
 
 	cwd := ""
@@ -337,6 +344,10 @@ func (r *approvalsRun) propose(ctx context.Context, bundle *approvals.Bundle, fl
 	submission := hepa.Submission{Manifest: bundle.Raw}
 	if flags.pr > 0 {
 		submission.PR = &hepa.PullRequest{Repository: bundle.Manifest.Source.Repository, Number: flags.pr}
+	}
+
+	if submission.Extras, err = flags.extras.parse(r.cmd); err != nil {
+		return err
 	}
 
 	if flags.labelled {
@@ -547,6 +558,8 @@ func (r *approvalsRun) status(ctx context.Context, id string) error {
 	if len(proposal.Blocks) > 0 {
 		fmt.Fprintf(&text, "Blocks: %s\n", gateway.Clean(strings.Join(proposal.Blocks, ", "), maxText))
 	}
+
+	writeAttached(&text, proposal.Metadata, proposal.Webhook)
 
 	if status.Revision != nil {
 		r.writeRevision(&text, id, status.Revision)
