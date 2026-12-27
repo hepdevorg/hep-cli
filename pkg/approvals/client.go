@@ -91,6 +91,7 @@ type (
 		EvidenceState              string            `json:"evidence_state"`
 		CarriedFrom                string            `json:"carried_from,omitempty"`
 		Options                    []manifest.Option `json:"options,omitempty"`
+		Screens                    []manifest.Screen `json:"screens,omitempty"`
 		WinningOptionID            string            `json:"winning_option_id,omitempty"`
 	}
 
@@ -176,13 +177,23 @@ type (
 	// Decision is one person's decision on a revision (or the carry-over
 	// of earlier approvals).
 	Decision struct {
-		At           time.Time `json:"at"`
-		Decision     string    `json:"decision"`
-		OptionID     string    `json:"option_id,omitempty"`
-		DeciderName  string    `json:"decider_name,omitempty"`
-		Role         string    `json:"role,omitempty"`
-		Comment      string    `json:"comment,omitempty"`
-		FromRevision string    `json:"from_revision,omitempty"`
+		At       time.Time `json:"at"`
+		Decision string    `json:"decision"`
+		OptionID string    `json:"option_id,omitempty"`
+		// Screens are the outcomes by screen, of a revision with several.
+		Screens      []ScreenDecision `json:"screens,omitempty"`
+		DeciderName  string           `json:"decider_name,omitempty"`
+		Role         string           `json:"role,omitempty"`
+		Comment      string           `json:"comment,omitempty"`
+		FromRevision string           `json:"from_revision,omitempty"`
+	}
+
+	// ScreenDecision is what was decided on one screen; an approval of a
+	// screen with designs names one.
+	ScreenDecision struct {
+		ID       string `json:"id"`
+		Decision string `json:"decision"`
+		OptionID string `json:"option_id,omitempty"`
 	}
 
 	// PolicyRef is the policy version a revision is bound to.
@@ -204,7 +215,9 @@ type (
 		Policy     PolicyRef          `json:"policy"`
 		Tally      Tally              `json:"tally"`
 		Decisions  []Decision         `json:"decisions"`
-		Current    bool               `json:"current"`
+		// ApprovedScreens name the design chosen of each screen, once approved.
+		ApprovedScreens []ScreenDecision `json:"approved_screens,omitempty"`
+		Current         bool             `json:"current"`
 	}
 
 	// GateEntry is one proposal as a gate sees it: its current revision.
